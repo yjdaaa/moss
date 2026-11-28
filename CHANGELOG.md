@@ -4,6 +4,13 @@
 
 ## [Unreleased]
 
+### 「AI 联调与测试」与录音台说明同步唤醒词录音、需重录与合成降级（2026-11-28）
+
+- **现象**：状态清单仍写“无需你开口说话”，没提唤醒词网上找不到时要录一次，也不显示唤醒词是否就绪、哪几句需重录；录音台说明只提 13 句标准语料。
+- **根因与修复**：`aiBench.js` 状态清单与 e2e / text 提示词显示唤醒词就绪（本机录音或网上匹配样本）与需重录句数，`bench_recordings.rs` 补只读 `wake_word_online_matched`；录音台与折叠栏说明写明 13 句 + 1 条唤醒词、旧录音标“请重录”；文字直通汇报补合成降级项。只改说明与展示，流程不变。
+- **验证**：`node scripts/verify.mjs --finish` 通过；更新前端与宿主单测断言。
+- **关联**：`frontend/src/voiceState/{aiBench,benchRecordings}.js`、`frontend/src/components/voice-builtin/{AiBenchAssistantCard,BenchRecordingsSection}.jsx`、`crates/moss-voice-host/src/builtin/bench_recordings.rs`。
+
 ### 测试语料不再写死“小智”称呼，录音台按句子内容判断已录（2026-11-28）
 
 - **现象**：标准语料“把小智音量调到五十”“把小智屏幕亮度调到七十”把称呼写死，唤醒词改了就不对；录音台按语料编号判断已录，句子改了以后界面显示已录齐，测试脚本却不用这些旧录音。

@@ -26,7 +26,7 @@ export const BENCH_RECORDINGS_DELETE_ITEM_CONFIRM_OPTIONS = {
 };
 
 export const BENCH_RECORDINGS_CLEAR_ALL_CONFIRM_TEXT =
-  "确定删除全部测试录音？这会永久删除运行目录 voice-bench/recordings/ 下所有说话人的测试录音，且无法恢复。";
+  "确定删除全部测试录音？这会永久删除运行目录 voice-bench/recordings/ 下所有说话人与网上缓存的测试录音，且无法恢复。";
 
 export const BENCH_RECORDINGS_CLEAR_ALL_CONFIRM_OPTIONS = {
   title: "删除全部测试录音？",

@@ -29,6 +29,10 @@ function summarizeBenchRecordingCoverage(benchRec, corpusCount) {
       standardRecordedCount: null,
       onlineSampleCount: null,
       userSpeakers: [],
+      wakeWordRecorded: false,
+      wakeWordOnlineMatched: false,
+      wakeWordReady: false,
+      staleCount: 0,
     };
   }
   const speakers = Array.isArray(benchRec.speakers) ? benchRec.speakers : [];
@@ -71,10 +75,28 @@ function summarizeBenchRecordingCoverage(benchRec, corpusCount) {
     onlineSampleCount = 0;
   }
 
+  const wakeWordRecorded = benchRec.wake_word_recorded === true;
+  const wakeWordOnlineMatched = benchRec.wake_word_online_matched === true;
+  const wakeWordReady = wakeWordRecorded || wakeWordOnlineMatched;
+  const speakerStaleSum = userSpeakers.reduce(
+    (sum, s) => sum + Math.max(0, Number(s?.stale_count) || 0),
+    0,
+  );
+  const topStale = Number.isFinite(Number(benchRec.stale_recordings_count))
+    ? Math.max(0, Number(benchRec.stale_recordings_count))
+    : Number.isFinite(Number(benchRec.stale_count))
+      ? Math.max(0, Number(benchRec.stale_count))
+      : 0;
+  const staleCount = Math.max(topStale, speakerStaleSum);
+
   return {
     standardRecordedCount,
     onlineSampleCount,
     userSpeakers,
+    wakeWordRecorded,
+    wakeWordOnlineMatched,
+    wakeWordReady,
+    staleCount,
   };
 }
 
@@ -149,6 +171,26 @@ export function aiBenchChecklistView(status) {
   const benchSpeakers = Array.isArray(benchRec?.speakers) ? benchRec.speakers : [];
   const recordingsReady = completeSpeakerCount > 0;
   const coverage = summarizeBenchRecordingCoverage(benchRec, corpusCount);
+  const { wakeWordRecorded, wakeWordOnlineMatched, wakeWordReady, staleCount } = coverage;
+  const wakeStatusPart = wakeWordReady ? "唤醒词已就绪" : "唤醒词未录";
+  const recordingsBaseStatus = recordingsReady
+    ? `${completeSpeakerCount} 位说话人已录齐`
+    : totalRecordings > 0
+      ? `已缓存 ${totalRecordings} 条`
+      : "按需准备";
+  const recordingsStatusText = [
+    recordingsBaseStatus,
+    wakeStatusPart,
+    staleCount > 0 ? `${staleCount} 句需重录` : "",
+  ]
+    .filter(Boolean)
+    .join(" · ");
+  const staleHintPrefix = staleCount > 0 ? `有 ${staleCount} 句句子已更新，请重录。` : "";
+  const recordingsFixHint = wakeWordReady
+    ? staleCount > 0
+      ? `${staleHintPrefix}${wakeWordRecorded ? "唤醒词录音已就绪" : "网上样本已匹配当前唤醒词"}；网上能找到就不用你录，展开下方录音台可重录或补录。`
+      : `${wakeWordRecorded ? "唤醒词录音已就绪" : "网上样本已匹配当前唤醒词"}，每次测试直接复用本机缓存的真人语音；网上能找到就不用你录，想补录可展开下方录音台。`
+    : `${staleHintPrefix}网上能找到就不用你录；唤醒词找不到时请录一次，长期复用。需要测工作室术语也可展开下方自行录制。`;
 
   const items = [
     {
@@ -180,15 +222,9 @@ export function aiBenchChecklistView(status) {
       key: "bench_recordings",
       label: "测试真人语音素材",
       ok: recordingsReady,
-      statusText: recordingsReady
-        ? `${completeSpeakerCount} 位说话人已录齐（${totalRecordings} 条）`
-        : totalRecordings > 0
-          ? `已缓存 ${totalRecordings} 条`
-          : "AI 自动拉取缓存",
-      fixHint:
-        totalRecordings > 0
-          ? "每次测试直接复用本机已缓存的真人语音，无需重复说话；想补录可展开下方录音台。"
-          : "无需你开口说话：发提示词给 AI 后会自动下载公开中文真人语音并缓存复用，也可展开下方自行录制。",
+      warn: staleCount > 0,
+      statusText: recordingsStatusText,
+      fixHint: recordingsFixHint,
       goto: { tab: "records", group: "ai-bench-hub", target: "voice-bench-recordings-box" },
     },
     {
@@ -224,6 +260,10 @@ export function aiBenchChecklistView(status) {
     completeSpeakerCount,
     benchSpeakers,
     recordingsReady,
+    wakeWordRecorded,
+    wakeWordOnlineMatched,
+    wakeWordReady,
+    staleRecordingsCount: staleCount,
     standardRecordedCount: coverage.standardRecordedCount,
     onlineSampleCount: coverage.onlineSampleCount,
   };
@@ -258,6 +298,11 @@ export function buildAiBenchPrompt(status, kind = "e2e", options = {}) {
       ? "暂无在线小智（建议开启常连模式；脚本会用唤醒词录音自动唤醒）"
       : `已有 ${view.onlineDevices.length} 台小智在线（${view.onlineDevices.join(", ")}）`;
   const localModelsArg = resolveLocalAsrBenchModelsArg(status);
+  const wakePromptText = view.wakeWordRecorded
+    ? "唤醒词已录"
+    : view.wakeWordOnlineMatched
+      ? "唤醒词网上已匹配"
+      : "唤醒词未录";
 
   if (kind === "text") {
     const prompt = [
@@ -266,15 +311,15 @@ export function buildAiBenchPrompt(status, kind = "e2e", options = {}) {
       "遵守仓库 `AGENTS.md` 与 `docs/developer/safety.md`（含 §4.6 联调安全边界）。",
       "",
       "## 前提",
-      `- 本机状态：调试注入开关${debugStateText}；${deviceStateText}。`,
-      "- 开关由用户完成，待机时脚本用唤醒词录音自动唤醒（缺录音或不能外放时降级为仅服务端验证，不让用户手动喊）；预检不满足即暂停。只测小智语音（只到“生成预览”），不要测试激光雕刻机（不跑 `scripts/laser-bench/*`、不开空跑）。",
+      `- 本机状态：调试注入开关${debugStateText}；${deviceStateText}；${wakePromptText}。`,
+      "- 开关由用户开，待机时脚本用唤醒词录音自动唤醒（缺录音或不能外放时降级仅服务端验证，不让用户手动喊）；预检不满足即暂停。只测语音（仅生成预览），不要测试激光雕刻机（不跑 `scripts/laser-bench/*`、不开空跑）。",
       "",
       "## 运行与归档",
       `- 运行：\`node scripts/voice-bench/live-xiaozhi-debug.mjs${targetArg}\``,
       "- 归档在 `<runtime>/voice-bench/<run-id>/`，详见 `scripts/voice-bench/README.md`。",
       "",
       "## 汇报与收尾",
-      "- 汇总路径、耗时、工具与门禁结果及异常项；如有改动，复测后再汇报。",
+      "- 汇总路径、耗时、合成降级、工具与门禁及异常项；改动后复测再汇报。",
       "- 收尾提醒用户关闭“允许本机 AI 调试注入”开关。",
     ].join("\n");
     return stripSecretsAndPaths(prompt);
@@ -312,9 +357,10 @@ export function buildAiBenchPrompt(status, kind = "e2e", options = {}) {
       : `${view.standardRecordedCount} / ${view.corpusCount}`;
   const onlineText =
     view.onlineSampleCount === null ? "未知" : `${view.onlineSampleCount} 条`;
+  const stalePromptSuffix = view.staleRecordingsCount > 0 ? `，${view.staleRecordingsCount} 句需重录` : "";
   const materialStatusLine = view.recordingsReady
-    ? `标准语料已录 ${stdText} 句（${view.completeSpeakerCount} 位说话人已录齐），网上样本 ${onlineText}`
-    : `标准语料已录 ${stdText} 句，网上样本 ${onlineText}`;
+    ? `标准语料已录 ${stdText} 句（${view.completeSpeakerCount} 位说话人已录齐），网上样本 ${onlineText}，${wakePromptText}${stalePromptSuffix}`
+    : `标准语料已录 ${stdText} 句，网上样本 ${onlineText}，${wakePromptText}${stalePromptSuffix}`;
 
   const rawMaxOnline = options?.maxOnline;
   const maxOnline =
@@ -340,7 +386,7 @@ export function buildAiBenchPrompt(status, kind = "e2e", options = {}) {
     "## 素材",
     "- 优先复用 `<runtime>/voice-bench/recordings/` 下的真人录音缓存。",
     "- 不够时从公开中文真人语音集按许可补充，转 16 kHz 单声道 WAV 放 `recordings/online/`，同名 `.json` 写 `text`、`dataset`、`license`、`source_url`。",
-    "- 网上语音不含 13 句标准语料，缺失句由文字直通覆盖。",
+    "- 网上语音不含 13 句标准语料，缺失或过期旧录音句由文字直通覆盖。",
     "",
     "## 工具",
     `- 文字直通（跳过麦克风测后半段）：\`node scripts/voice-bench/live-xiaozhi-debug.mjs${targetArg}\``,

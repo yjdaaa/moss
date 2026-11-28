@@ -632,6 +632,99 @@ impl BuiltinVoice {
         })
     }
 
+    /// 检查 `recordings/online/` 是否已有带完整 4 字段 `.json`（`text`/`dataset`/`license`/`source_url`）
+    /// 且规范化文字匹配当前生效唤醒词的样本（与 `scripts/voice-bench/voice-assets.mjs` 规则一致）。
+    fn has_matching_online_wake_recording(&self, wake_word: &str) -> bool {
+        let target = normalize_corpus_text(wake_word);
+        if target.is_empty() {
+            return false;
+        }
+        let root = self.bench_recordings_root();
+        if ensure_safe_existing_ancestry(&self.host.runtime_root.path, &root).is_err() {
+            return false;
+        }
+        let Ok(root_meta) = fs::symlink_metadata(&root) else {
+            return false;
+        };
+        if is_link_or_reparse(&root_meta) || !root_meta.is_dir() {
+            return false;
+        }
+        let Ok(entries) = fs::read_dir(&root) else {
+            return false;
+        };
+        for entry in entries.flatten() {
+            let dir_path = entry.path();
+            let Ok(meta) = fs::symlink_metadata(&dir_path) else {
+                continue;
+            };
+            if is_link_or_reparse(&meta) || !meta.is_dir() {
+                continue;
+            }
+            let Some(name) = dir_path.file_name().and_then(|s| s.to_str()) else {
+                continue;
+            };
+            if !name.eq_ignore_ascii_case("online") {
+                continue;
+            }
+            let Ok(files) = fs::read_dir(&dir_path) else {
+                continue;
+            };
+            for file in files.flatten() {
+                let wav_path = file.path();
+                let Ok(fmeta) = fs::symlink_metadata(&wav_path) else {
+                    continue;
+                };
+                if is_link_or_reparse(&fmeta) || !fmeta.is_file() {
+                    continue;
+                }
+                if wav_path.extension().and_then(|e| e.to_str()) != Some("wav") {
+                    continue;
+                }
+                let Some(stem) = wav_path.file_stem().and_then(|s| s.to_str()) else {
+                    continue;
+                };
+                let Ok(corpus_id) = sanitize_corpus_id(stem) else {
+                    continue;
+                };
+                let json_path = dir_path.join(format!("{corpus_id}.json"));
+                let Ok(jmeta) = fs::symlink_metadata(&json_path) else {
+                    continue;
+                };
+                if is_link_or_reparse(&jmeta)
+                    || !jmeta.is_file()
+                    || jmeta.len() > MAX_META_JSON_BYTES
+                {
+                    continue;
+                }
+                let Ok(raw) = fs::read_to_string(&json_path) else {
+                    continue;
+                };
+                let Ok(val) = serde_json::from_str::<Value>(&raw) else {
+                    continue;
+                };
+                let Some(obj) = val.as_object() else {
+                    continue;
+                };
+                let required_ok = ["text", "dataset", "license", "source_url"]
+                    .iter()
+                    .all(|k| {
+                        obj.get(*k)
+                            .and_then(Value::as_str)
+                            .is_some_and(|s| !s.trim().is_empty())
+                    });
+                if !required_ok {
+                    continue;
+                }
+                if let Some(text) = obj.get("text").and_then(Value::as_str)
+                    && normalize_corpus_text(text) == target
+                {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
     fn annotate_recordings(
         corpus_items: &[BenchCorpusItem],
         recordings: Vec<BenchRecordingMeta>,
@@ -730,6 +823,7 @@ impl BuiltinVoice {
         let speakers = Self::summarize_speakers(&corpus_items, &recordings);
         let complete_speaker_count = speakers.iter().filter(|s| s.complete).count();
         let wake_word_recorded = Self::has_matching_wake_recording(&recordings, &wake_word);
+        let wake_word_online_matched = self.has_matching_online_wake_recording(&wake_word);
         let annotated = Self::annotate_recordings(&corpus_items, recordings);
         let stale_recordings_count = annotated.iter().filter(|r| r.stale).count();
         let total_recordings = annotated.len();
@@ -750,6 +844,7 @@ impl BuiltinVoice {
             "corpus_count": corpus_count,
             "wake_word": wake_word,
             "wake_word_recorded": wake_word_recorded,
+            "wake_word_online_matched": wake_word_online_matched,
             "online_count": online_count,
             "stale_recordings_count": stale_recordings_count,
             "total_recordings": total_recordings,
@@ -778,6 +873,7 @@ impl BuiltinVoice {
             .count();
         let speakers = Self::summarize_speakers(&corpus_items, &recordings);
         let wake_word_recorded = Self::has_matching_wake_recording(&recordings, &wake_word);
+        let wake_word_online_matched = self.has_matching_online_wake_recording(&wake_word);
         let annotated = Self::annotate_recordings(&corpus_items, recordings);
         let stale_recordings_count = annotated.iter().filter(|r| r.stale).count();
         let total_recordings = annotated.len();
@@ -792,6 +888,7 @@ impl BuiltinVoice {
             "corpus_count": corpus_count,
             "wake_word": wake_word,
             "wake_word_recorded": wake_word_recorded,
+            "wake_word_online_matched": wake_word_online_matched,
             "online_count": online_count,
             "stale_recordings_count": stale_recordings_count,
             "corpus_items": corpus_items,

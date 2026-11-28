@@ -2718,10 +2718,85 @@ test("VC4/VD4/VD6 AI 联调与测试状态清单、真人录音前提提示词�
   assert.equal(coldView.items.length, 4);
   assert.equal(coldView.items.find((i) => i.key === "debug_inject").ok, false);
   assert.equal(coldView.items.find((i) => i.key === "online_device").ok, false);
-  assert.equal(coldView.items.find((i) => i.key === "bench_recordings").ok, false);
+  const coldRecItem = coldView.items.find((i) => i.key === "bench_recordings");
+  assert.equal(coldRecItem.ok, false);
+  assert.equal(coldRecItem.warn, false);
+  assert.match(coldRecItem.statusText, /唤醒词未录/);
+  assert.doesNotMatch(coldRecItem.fixHint, /无需你开口说话/);
+  assert.match(coldRecItem.fixHint, /网上能找到就不用你录；唤醒词找不到时请录一次，长期复用/);
   assert.equal(coldView.items.find((i) => i.key === "bench_window").active, false);
   assert.equal(coldView.items.some((i) => i.key === "local_tts"), false);
   assert.equal(coldView.items.some((i) => i.key === "asr_corpus"), false);
+
+  // 1b. 唤醒词已录 / 网上已有匹配唤醒词样本 / 有需重录句时的状态清单与提示文案
+  const wakeRecordedView = aiBenchChecklistView({
+    ...coldStatus,
+    bench_recordings: {
+      corpus_count: 13,
+      total_recordings: 1,
+      wake_word_recorded: true,
+      speaker_count: 1,
+      complete_speaker_count: 0,
+    },
+  });
+  const wakeRecordedItem = wakeRecordedView.items.find((i) => i.key === "bench_recordings");
+  assert.equal(wakeRecordedView.wakeWordReady, true);
+  assert.match(wakeRecordedItem.statusText, /唤醒词已就绪/);
+  assert.match(wakeRecordedItem.fixHint, /唤醒词录音已就绪/);
+
+  const wakeOnlineView = aiBenchChecklistView({
+    ...coldStatus,
+    bench_recordings: {
+      corpus_count: 13,
+      total_recordings: 3,
+      online_count: 3,
+      wake_word_recorded: false,
+      wake_word_online_matched: true,
+      speaker_count: 1,
+      complete_speaker_count: 0,
+    },
+  });
+  const wakeOnlineItem = wakeOnlineView.items.find((i) => i.key === "bench_recordings");
+  assert.equal(wakeOnlineView.wakeWordReady, true);
+  assert.equal(wakeOnlineView.wakeWordOnlineMatched, true);
+  assert.match(wakeOnlineItem.statusText, /唤醒词已就绪/);
+  assert.match(wakeOnlineItem.fixHint, /网上样本已匹配当前唤醒词/);
+
+  const staleView = aiBenchChecklistView({
+    ...coldStatus,
+    bench_recordings: {
+      corpus_count: 13,
+      total_recordings: 13,
+      wake_word_recorded: false,
+      speaker_count: 1,
+      complete_speaker_count: 0,
+      speakers: [{ speaker: "我", recorded_count: 11, stale_count: 2, corpus_count: 13, complete: false }],
+    },
+  });
+  const staleRecItem = staleView.items.find((i) => i.key === "bench_recordings");
+  assert.equal(staleView.staleRecordingsCount, 2);
+  assert.equal(staleRecItem.warn, true);
+  assert.match(staleRecItem.statusText, /唤醒词未录/);
+  assert.match(staleRecItem.statusText, /2 句需重录/);
+  assert.match(staleRecItem.fixHint, /有 2 句句子已更新，请重录/);
+  assert.match(staleRecItem.fixHint, /网上能找到就不用你录；唤醒词找不到时请录一次，长期复用/);
+  const staleE2ePrompt = buildAiBenchPrompt(
+    {
+      ...coldStatus,
+      bench_recordings: {
+        corpus_count: 13,
+        total_recordings: 13,
+        online_count: 0,
+        wake_word_recorded: false,
+        stale_recordings_count: 2,
+        speaker_count: 1,
+        complete_speaker_count: 0,
+        speakers: [{ speaker: "我", recorded_count: 11, stale_count: 2, corpus_count: 13, complete: false }],
+      },
+    },
+    "e2e",
+  );
+  assert.match(staleE2ePrompt, /标准语料已录 11 \/ 13 句，网上样本 0 条，唤醒词未录，2 句需重录/);
 
   // 2. 全就绪 + 测试时间窗打开态
   const readyStatus = {
@@ -2851,6 +2926,8 @@ test("VC4/VD4/VD6 AI 联调与测试状态清单、真人录音前提提示词�
   const textPrompt = buildAiBenchPrompt(readyStatus, "text");
   assert.match(textPrompt, /live-xiaozhi-debug\.mjs/);
   assert.match(textPrompt, /唤醒词录音自动唤醒/);
+  assert.match(textPrompt, /唤醒词未录/);
+  assert.match(textPrompt, /合成降级/);
   assert.doesNotMatch(textPrompt, /请先唤醒小智|开关与设备唤醒由用户完成/);
   assert.match(textPrompt, /不要测试激光雕刻机/);
   assert.ok(textPrompt.length < 500, `精简后的文字直通提示词应明显缩短，当前 ${textPrompt.length} 字符`);
@@ -2878,6 +2955,9 @@ test("VC4/VD4/VD6 AI 联调与测试状态清单、真人录音前提提示词�
   );
   assert.match(assistantSrc, /一键复制 AI 全自动调试提示词/);
   assert.match(assistantSrc, /id="voice-bench-recordings-fold"/);
+  assert.match(assistantSrc, /13 句标准语料 \+ 1 条唤醒词/);
+  assert.match(assistantSrc, /句需重录/);
+  assert.doesNotMatch(assistantSrc, /默认不用录|无需你开口说话/);
   assert.match(assistantSrc, /buildAiBenchPrompt\(/);
   assert.match(assistantSrc, /aiBenchChecklistView\(/);
   const idxChecklist = assistantSrc.indexOf('id="voice-ai-bench-checklist"');
@@ -3089,6 +3169,10 @@ test("VD2/VD5 录制测试语料：状态切换、16k 重采样、时长/电平/
   assert.match(recSrc, /showConfirm\(\s*BENCH_RECORDINGS_DELETE_ITEM_CONFIRM_TEXT/);
   assert.match(recSrc, /voiceApi\.benchRecordingsManage\(/);
   assert.match(recSrc, /不用于声纹/);
+  assert.match(recSrc, /13 句标准语料 \+ 1 条唤醒词（给测试自动唤醒用，不计入 13 句覆盖率）/);
+  assert.match(recSrc, /网上能找到就不用你录；唤醒词找不到时请录一次，长期复用/);
+  assert.match(recSrc, /句子更新后旧录音会标“请重录”/);
+  assert.doesNotMatch(recSrc, /默认不录也可用|无需你开口说话/);
   assert.match(recSrc, /if\s*\(!active\)/);
   assert.match(recSrc, /stopPreviewAudio/);
   assert.match(recSrc, /BENCH_RECORDING_STALE_TEXT/);

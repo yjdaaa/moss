@@ -459,7 +459,10 @@ export function BenchRecordingsSection({ builtin, active = true }) {
       if (!mountedRef.current) return;
       setData(res);
       setSavedAudioUrl("");
-      setFeedback({ tone: "info", text: `已删除「${guide.speaker}」的当前句测试录音` });
+      setFeedback({
+        tone: "info",
+        text: `已删除「${guide.speaker}」的${guide.isCurrentWakeWord ? "唤醒词" : "当前句"}测试录音`,
+      });
       await builtin?.refresh?.();
     } catch (error) {
       await showAlert(voiceErrorText(error), { title: "删除测试录音失败", tone: "error" });
@@ -555,9 +558,9 @@ export function BenchRecordingsSection({ builtin, active = true }) {
       </div>
 
       <p className="voice-muted">
-        可选补充你自己的声音，用于补齐 13 句工作室标准语料（默认不录也可用，AI 会自动准备网上真人语音；录音为 16 kHz 单声道 WAV 存本机{" "}
+        包含 13 句标准语料 + 1 条唤醒词（给测试自动唤醒用，不计入 13 句覆盖率）。网上能找到就不用你录；唤醒词找不到时请录一次，长期复用。句子更新后旧录音会标“请重录”，不计入已录。录音为 16 kHz 单声道 WAV，仅存本机{" "}
         <code className="mono">{`<运行目录>/${data.recordings_dir_rel || "voice-bench/recordings"}/`}</code>
-        ，支持多说话人标签，不进诊断包与过程记录，不用于声纹）。
+        （支持多说话人标签，不进诊断包与过程记录，不用于声纹）。
       </p>
 
       {/* 说话人标签选择 / 新建（左选标签、右紧凑新建，统一等高对齐） */}
@@ -681,7 +684,7 @@ export function BenchRecordingsSection({ builtin, active = true }) {
                 disabled={recording || openingMic || saving}
                 onClick={() => void deleteCurrentRecording()}
               >
-                {guide.currentStale ? "删除旧录音" : "删除此句录音"}
+                {guide.currentStale ? "删除旧录音" : guide.isCurrentWakeWord ? "删除唤醒词录音" : "删除此句录音"}
               </button>
             )}
           </div>
@@ -689,7 +692,9 @@ export function BenchRecordingsSection({ builtin, active = true }) {
           {guide.currentStale && (
             <div className="voice-hint voice-hint--warn" id="voice-bench-rec-stale-hint">
               {guide.currentStale.stale_reason || BENCH_RECORDING_STALE_TEXT}：原录音为「
-              {guide.currentStale.text || "无原文"}」，与当前语料不一致，整体测试不会使用该条旧录音，请按下方新句子重新录制。
+              {guide.currentStale.text || "无原文"}」，与当前{guide.isCurrentWakeWord ? "唤醒词" : "语料"}不一致，
+              {guide.isCurrentWakeWord ? "自动唤醒" : "整体测试"}不会使用该条旧录音，请按下方
+              {guide.isCurrentWakeWord ? "当前唤醒词" : "新句子"}重新录制。
             </div>
           )}
 

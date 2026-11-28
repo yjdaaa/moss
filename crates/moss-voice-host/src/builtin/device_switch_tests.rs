@@ -2366,6 +2366,48 @@ fn bench_recordings_wake_item_follows_effective_wake_word_and_excludes_from_stan
         list_custom["wake_word_recorded"], false,
         "旧录音文本是“你好小智”，切换为“你好大白”后不再视作当前唤醒词已录"
     );
+    assert_eq!(list_custom["wake_word_online_matched"], false);
+
+    // 网上目录缺少许可字段（license）的样本不算匹配；补齐 4 字段后 wake_word_online_matched 变为 true
+    let online_dir = temp.path().join("voice-bench/recordings/online");
+    std::fs::create_dir_all(&online_dir).unwrap();
+    let wav_bytes = moss_voice_providers::wav::encode_wav(&samples, 16_000);
+    std::fs::write(online_dir.join("wake_missing_lic.wav"), &wav_bytes).unwrap();
+    std::fs::write(
+        online_dir.join("wake_missing_lic.json"),
+        serde_json::json!({
+            "text": "你好大白",
+            "dataset": "open-zh",
+            "source_url": "https://example.org/a.wav"
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let summary_missing = builtin.bench_recordings_summary();
+    assert_eq!(summary_missing["wake_word_recorded"], false);
+    assert_eq!(
+        summary_missing["wake_word_online_matched"], false,
+        "online 样本缺少 license 字段时不得视为有效唤醒词样本"
+    );
+
+    std::fs::write(online_dir.join("wake_valid.wav"), &wav_bytes).unwrap();
+    std::fs::write(
+        online_dir.join("wake_valid.json"),
+        serde_json::json!({
+            "text": "你好，大白！",
+            "dataset": "open-zh",
+            "license": "CC0-1.0",
+            "source_url": "https://example.org/b.wav"
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let summary_online = builtin.bench_recordings_summary();
+    assert_eq!(summary_online["wake_word_recorded"], false);
+    assert_eq!(
+        summary_online["wake_word_online_matched"], true,
+        "带完整 4 字段且规范化文字匹配的 online 样本应使 wake_word_online_matched 为 true"
+    );
 }
 
 /// n148：标准语料去除写死“小智”称呼，且录音台按规范化句子文字核对“已录”与“已录齐”，
