@@ -345,6 +345,7 @@ pub fn init(host: Option<Arc<laser_host::HostApplication>>) -> BuiltinState {
                 audiocpp_worker: Mutex::new(None),
                 local_clone_io: Mutex::new(()),
                 fallback_tts: Mutex::new(None),
+                debug_tts_bench: Mutex::new(None),
                 running_local: Mutex::new(None),
                 chain_test_lock: Mutex::new(()),
                 jev_start_lock: Arc::new(Mutex::new(())),
@@ -530,8 +531,13 @@ impl BuiltinVoice {
                 }
             }
 
+            let fallback_speed = super::conversation::effective_fallback_tts_speed(
+                &settings.builtin_models,
+                &settings.builtin_local,
+                colab.as_ref().map(|(c, _)| c),
+            );
             let (mut local, helper_and_spec) =
-                self.local_parts(&settings.builtin_local, colab.is_some())?;
+                self.local_parts(&settings.builtin_local, colab.is_some(), fallback_speed)?;
             let (helper, running_spec) = match helper_and_spec {
                 Some((h, spec)) => (Some(h), Some(spec)),
                 None => (None, None),
@@ -589,6 +595,12 @@ impl BuiltinVoice {
                 settings_file: self.settings_file(),
                 trace: self.host.api_service.process_trace().cloned(),
             });
+            let debug_tts_bench = Arc::new(super::tts_bench::DesktopTtsBenchControl::new(
+                self.self_weak.clone(),
+            ));
+            if let Ok(mut slot) = self.debug_tts_bench.lock() {
+                *slot = Some(debug_tts_bench.clone());
+            }
             let config = ServerConfig {
                 ws_port: settings.builtin_ws_port,
                 http_port: settings.builtin_http_port,
@@ -637,6 +649,7 @@ impl BuiltinVoice {
                         })
                 })),
                 debug_process_trace: Some(debug_trace_control),
+                debug_tts_bench: Some(debug_tts_bench),
                 asr_corpus: Some(self.asr_corpus.clone()),
                 timers,
                 ..defaults
@@ -760,6 +773,12 @@ impl BuiltinVoice {
         }
         if let Ok(mut slot) = self.running_local.lock() {
             *slot = None;
+        }
+        if let Ok(mut bench) = self.debug_tts_bench.lock()
+            && let Some(ctrl) = bench.take()
+            && ctrl.stop_cached_worker()
+        {
+            ended.push("离线合成横评程序");
         }
         if let Ok(mut fb) = self.fallback_tts.lock()
             && let Some(fb) = fb.take()

@@ -1081,8 +1081,40 @@ export async function prepareVoiceAssets({
     speakerFilter,
     maxOnline: parsedMaxOnline,
   });
-  const userRecordings = rawUserRecordings.filter((r) => !isWakeRecording(r));
-  const onlineRecordings = rawOnlineRecordings.filter((r) => !isWakeRecording(r));
+
+  // n148：标准语料条目按规范化后的句子文字核对录音，文字不一致的旧录音标为跳过且绝不被脚本使用（也不落入自由句池）
+  const standardExpectedById = new Map();
+  for (const spec of standardTurns) {
+    if (spec?.id) {
+      standardExpectedById.set(String(spec.id), normalizeForCer(spec.text).join(""));
+    }
+  }
+  const filterStaleStandard = (list) => {
+    const kept = [];
+    for (const rec of list) {
+      if (isWakeRecording(rec)) continue;
+      if (standardExpectedById.has(rec.corpus_id)) {
+        const expectedNorm = standardExpectedById.get(rec.corpus_id);
+        const actualNorm = normalizeForCer(rec.text).join("");
+        if (expectedNorm && actualNorm !== expectedNorm) {
+          skippedAssets.push({
+            id: rec.corpus_id,
+            filename: rec.filename,
+            source_type: rec.source_type,
+            ...(rec.dataset ? { dataset: rec.dataset } : {}),
+            ...(rec.license ? { license: rec.license } : {}),
+            text: rec.text || "",
+            reason: "句子已更新，请重录（录音保存文字与当前标准语料不一致，已跳过）",
+          });
+          continue;
+        }
+      }
+      kept.push(rec);
+    }
+    return kept;
+  };
+  const userRecordings = filterStaleStandard(rawUserRecordings);
+  const onlineRecordings = filterStaleStandard(rawOnlineRecordings);
 
   // VE3：对 `online/` 有效池按 `.rotation.json` 轮换抽取至多 `maxOnline` 条，避免每次重复测同一批
   const sortedOnlinePool = [...onlineRecordings].sort((a, b) => a.corpus_id.localeCompare(b.corpus_id));
@@ -1136,14 +1168,15 @@ export async function prepareVoiceAssets({
     const spec = standardTurns[i];
     const targetNorm = normalizeForCer(spec.text).join("");
 
-    // 优先匹配用户自录语音，其次匹配本轮抽中的网上真人语音
-    let candidates = userRecordings.filter((r) => r.corpus_id === spec.id);
+    // 优先匹配用户自录语音，其次匹配本轮抽中的网上真人语音；必须规范化文字一致才算命中
+    const matchesSpecText = (r) => !targetNorm || normalizeForCer(r.text).join("") === targetNorm;
+    let candidates = userRecordings.filter((r) => r.corpus_id === spec.id && matchesSpecText(r));
     if (candidates.length === 0 && targetNorm) {
       candidates = userRecordings.filter((r) => normalizeForCer(r.text).join("") === targetNorm);
     }
     let matchedFromOnline = false;
     if (candidates.length === 0 && selectedOnline.length > 0) {
-      candidates = selectedOnline.filter((r) => r.corpus_id === spec.id);
+      candidates = selectedOnline.filter((r) => r.corpus_id === spec.id && matchesSpecText(r));
       if (candidates.length === 0 && targetNorm) {
         candidates = selectedOnline.filter((r) => normalizeForCer(r.text).join("") === targetNorm);
       }

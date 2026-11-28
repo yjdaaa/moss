@@ -13,6 +13,7 @@ export const BENCH_REC_MAX_CLIPPED_RATIO = 0.005;
 export const BENCH_REC_MAX_CLIPPED_SAMPLES = 80;
 
 export const DEFAULT_SPEAKER_PRESETS = ["我", "家人 A"];
+export const BENCH_RECORDING_STALE_TEXT = "句子已更新，请重录";
 
 export const BENCH_RECORDINGS_DELETE_ITEM_CONFIRM_TEXT =
   "确定删除这条测试录音？删除后无法恢复，对应语料在整体测试中将缺少该说话人的录音。";
@@ -231,7 +232,7 @@ const EXPECT_ROUTE_LABELS = {
 
 const EXPECT_TOOL_LABELS = {
   laser_workflow_tool: "雕刻任务 / 生成预览",
-  "self.audio_speaker.set_volume": "调节小智音量",
+  "self.audio_speaker.set_volume": "调节设备音量",
   "self.screen.set_brightness": "调节屏幕亮度",
 };
 
@@ -240,10 +241,21 @@ export function isWakeCorpusItem(item) {
   return Boolean(item && (String(item.purpose || "").trim().toLowerCase() === "wake" || item.id === "wake_word"));
 }
 
-function normalizeWakeCompareText(text) {
-  return String(text || "")
-    .replace(/[\s\p{P}\p{S}]+/gu, "")
-    .toLowerCase();
+/** 统一语料文本规范化（与后端 `normalize_corpus_text` 及脚本 `normalizeForCer` 一致）。 */
+export function normalizeCorpusCompareText(text) {
+  return String(text ?? "")
+    .normalize("NFKC")
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}]+/gu, "");
+}
+
+/** 判断一条已保存录音是否与当前语料句子不一致（过期需重录）。 */
+export function isBenchRecordingStale(rec, item) {
+  if (!rec || !item) return false;
+  if (rec.stale === true) return true;
+  const expectedNorm = normalizeCorpusCompareText(item.text);
+  if (!expectedNorm) return false;
+  return normalizeCorpusCompareText(rec.text) !== expectedNorm;
 }
 
 /** 提炼单条测试语料的预期考核点胶囊（唤醒用途、考核词、预期路由、预期工具、安全门禁、空闲约束）。 */
@@ -341,14 +353,24 @@ export function benchRecordingGuideState({
     currentItem && !isCurrentWakeWord ? standardItems.findIndex((it) => it.id === currentItem.id) + 1 : 0;
   const speakerCheck = validateSpeakerLabel(speaker);
 
+  const corpusById = new Map();
+  for (const item of items) {
+    if (item?.id) corpusById.set(item.id, item);
+  }
   const byCorpusId = new Map();
+  const staleByCorpusId = new Map();
   if (speakerCheck.ok) {
     for (const rec of Array.isArray(recordings) ? recordings : []) {
       if (rec && rec.speaker === speakerCheck.speaker && rec.corpus_id) {
-        if (wakeItem && rec.corpus_id === wakeItem.id && wakeItem.text && rec.text) {
-          if (normalizeWakeCompareText(rec.text) !== normalizeWakeCompareText(wakeItem.text)) {
-            continue;
-          }
+        const matchedItem = corpusById.get(rec.corpus_id);
+        if (matchedItem && isBenchRecordingStale(rec, matchedItem)) {
+          staleByCorpusId.set(rec.corpus_id, {
+            ...rec,
+            stale: true,
+            stale_reason: rec.stale_reason || BENCH_RECORDING_STALE_TEXT,
+            expected_text: rec.expected_text || matchedItem.text,
+          });
+          continue;
         }
         byCorpusId.set(rec.corpus_id, rec);
       }
@@ -356,12 +378,17 @@ export function benchRecordingGuideState({
   }
 
   let recordedCount = 0;
+  let staleCount = 0;
   for (const item of standardItems) {
     if (byCorpusId.has(item.id)) recordedCount += 1;
+    else if (staleByCorpusId.has(item.id)) staleCount += 1;
   }
   const wakeRecorded = Boolean(wakeItem && byCorpusId.has(wakeItem.id));
+  const wakeStale = Boolean(wakeItem && !wakeRecorded && staleByCorpusId.has(wakeItem.id));
 
   const currentSaved = currentItem ? byCorpusId.get(currentItem.id) || null : null;
+  const currentStale = currentItem && !currentSaved ? staleByCorpusId.get(currentItem.id) || null : null;
+  const currentRecording = currentSaved || currentStale;
   const busy = recording || openingMic || saving;
   const draftOk = Boolean(draft && draft.wavDataUrl && draft.quality?.ok);
   const nextUnrecordedIndex = findNextUnrecordedIndex(items, byCorpusId, safeIndex);
@@ -374,8 +401,11 @@ export function benchRecordingGuideState({
     itemCount,
     totalCount,
     recordedCount,
+    staleCount,
+    totalStaleCount: staleByCorpusId.size,
     hasWakeItem: Boolean(wakeItem),
     wakeRecorded,
+    wakeStale,
     isCurrentWakeWord,
     currentStandardPosition,
     complete: totalCount > 0 && recordedCount >= totalCount,
@@ -383,13 +413,16 @@ export function benchRecordingGuideState({
     currentIndex: safeIndex,
     currentItem,
     currentSaved,
+    currentStale,
+    currentRecording,
     recordedMap: byCorpusId,
+    staleMap: staleByCorpusId,
     expectBadges,
     nextUnrecordedIndex,
     canStart: speakerCheck.ok && Boolean(currentItem) && !busy,
     canStop: recording,
-    canRetry: speakerCheck.ok && Boolean(currentItem) && !busy && Boolean(draft || currentSaved),
-    canPreview: !recording && !openingMic && Boolean(draft?.wavDataUrl || currentSaved),
+    canRetry: speakerCheck.ok && Boolean(currentItem) && !busy && Boolean(draft || currentRecording),
+    canPreview: !recording && !openingMic && Boolean(draft?.wavDataUrl || currentRecording),
     canSave: speakerCheck.ok && Boolean(currentItem) && !busy && draftOk,
     canNext: itemCount > 1 && !busy && safeIndex < itemCount - 1,
     nextIndex: itemCount > 0 ? Math.min(itemCount - 1, safeIndex + 1) : 0,

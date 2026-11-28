@@ -4,6 +4,20 @@
 
 ## [Unreleased]
 
+### 测试语料不再写死“小智”称呼，录音台按句子内容判断已录（2026-11-28）
+
+- **现象**：标准语料“把小智音量调到五十”“把小智屏幕亮度调到七十”把称呼写死，唤醒词改了就不对；录音台按语料编号判断已录，句子改了以后界面显示已录齐，测试脚本却不用这些旧录音。
+- **根因与修复**：按内置语音技术书 n148 两句改为“把你的音量调到五十”“把你的屏幕亮度调到七十”；`bench_recordings.rs` 规范化比对录音文字与当前语料，不一致的标“句子已更新，请重录”，不计入已录数与已录齐；`voice-assets.mjs` 跳过旧文字录音并记入汇报；录音台显示需重录状态与计数。
+- **验证**：`node scripts/verify.mjs --finish` 通过；新增 Rust 判定、脚本跳过与前端显示测试。已录这两句的用户需在录音台重录。
+- **关联**：`scripts/voice-bench/e2e-corpus.json`、`crates/moss-voice-host/src/builtin/bench_recordings.rs`、`scripts/voice-bench/voice-assets.mjs`、`frontend/src/voiceState/benchRecordings.js`、`frontend/src/components/voice-builtin/BenchRecordingsSection.jsx`。
+
+### 小智回答声音不再忽快忽慢、来回换音色，新增离线合成横评（2026-11-28）
+
+- **现象**：主合成（云端）某句失败时这一句改用本地兜底，下一句又回云端，一轮回答里音色来回换；本地兜底按本地语速、坏了还会顺延到别的模型，听起来忽快忽慢；同一句后续音频块复用首块重采样器，不查采样率。
+- **根因与修复**：按内置语音技术书 n147：本轮一旦降级，剩余句子（含已预取句与固定话术）都用同一兜底，下一轮再试主合成；兜底语速跟随主合成；兜底优先用户所选模型，整句失败才顺延并固定；采样率变化时重建重采样器并记事件；降级事件写明失败类别，识别为并发 / 限流时本会话停止预取；过程记录与测试汇报统计每轮降级句数。新增只读调试接口 `GET /debug/v1/tts/models`、`POST /debug/v1/tts/synthesize`（沿用联调开关与令牌门禁）与 `scripts/voice-bench/tts-bench.mjs`，默认只测本地模型，云端需显式指定并征得用户同意。
+- **验证**：`node scripts/verify.mjs --finish` 通过；新增单轮不回切、兜底语速、模型固定、采样率重建、限流停预取、调试接口门禁与横评脚本测试。未用真实云端账号验证限流错误码，未实机试听。
+- **关联**：`crates/moss-voice-server/src/{conversation,debug_api}.rs`、`crates/moss-voice-server/src/session/turn.rs`、`crates/moss-voice-host/src/builtin/{conversation,tts_bench}.rs`、`crates/moss-voice-providers/src/{resample,doubao}.rs`、`scripts/voice-bench/tts-bench.mjs`。
+
 ### 说“再见”后两条链路都回到待机；语音联调用唤醒词真人录音自动唤醒小智，测试与正常对话一致（2026-11-28）
 
 - **现象**：常连模式退出瞬间若有到点提醒或后台播报，可能抢在 `goodbye` 前开新一轮；空闲再见可能丢掉关会话标记；测试时小智常在待机里没声音，只能提示用户手动喊唤醒词。

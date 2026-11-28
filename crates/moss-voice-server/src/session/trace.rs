@@ -632,14 +632,21 @@ pub(crate) fn voice_step_text(kind: &str, data: &Value) -> String {
             ms_of(data, "elapsed_ms")
         ),
         "tts_failed" => format!(
-            "第{}句合成失败（{} ms）：{}{}",
+            "第{}句合成失败（{} ms{}）：{}{}",
             data["index"].as_u64().unwrap_or(1),
             ms_of(data, "elapsed_ms"),
+            match data["failure_category_label"].as_str() {
+                Some(label) if !label.is_empty() => format!(" · {label}"),
+                _ => String::new(),
+            },
             clip(text_of(data, "error"), 120),
             if data["fallback"].as_bool() == Some(true) {
-                "，改用本地合成"
+                match data["fallback_model"].as_str() {
+                    Some(model) if !model.is_empty() => format!("，改用本地合成（{model}）"),
+                    _ => "，改用本地合成".to_owned(),
+                }
             } else {
-                ""
+                String::new()
             }
         ),
         "jev" => {
@@ -681,8 +688,19 @@ pub(crate) fn voice_step_text(kind: &str, data: &Value) -> String {
                 Some(file) => format!("，合成语音：{file}"),
                 None => String::new(),
             };
+            let fb_count = data["tts_fallback_sentences"].as_u64().unwrap_or(0);
+            let fb_note = if fb_count > 0 {
+                match data["tts_fallback_model"].as_str() {
+                    Some(model) if !model.is_empty() => {
+                        format!("，本地兜底合成 {fb_count} 句（模型：{model}）")
+                    }
+                    _ => format!("，本地兜底合成 {fb_count} 句"),
+                }
+            } else {
+                String::new()
+            };
             format!(
-                "本轮结束（{}）：{said}{audio}",
+                "本轮结束（{}）：{said}{audio}{fb_note}",
                 outcome_label(text_of(data, "outcome"))
             )
         }
@@ -1131,6 +1149,9 @@ impl<'a> Session<'a> {
             "tools_ms": turn.timing.as_ref().map(|t| &t.tools),
             "elapsed_ms": turn.started.elapsed().as_millis() as u64,
             "frames_sent": turn.frames_sent,
+            "tts_fallback_sentences": turn.tts_fallback_sentences,
+            "tts_fallback_model": turn.tts_fallback_model,
+            "tts_fallback_reasons": turn.tts_fallback_reasons,
         });
         let downlink = self.shared.config.downlink_sample_rate;
         let pinned = self

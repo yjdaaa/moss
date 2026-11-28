@@ -53,8 +53,8 @@ node scripts/voice-bench/live-xiaozhi-debug.mjs
 - `turns.jsonl`：每轮一行完整明细（注入与纠偏文字、路径、阶段耗时、工具与参数、门禁拒绝、回复全文与已播文本、播放欠载与卡顿时长）；
 - `timeline.jsonl`：本次运行时间窗内的 `ProcessTrace` 机器可读片段；
 - `timeline.txt`：本次运行时间窗内的 `ProcessTrace` 中文时间线片段；
-- `report.md`：人类与 AI 均可直接阅读的逐轮诊断表、自动唤醒记录（所用录音、来源、成功/失败、耗时）及常连待机降级原因（如有）；
-- `summary.json`：通过/失败/跳过计数、各阶段 P50/P90 耗时、失败轮次列表、门禁命中数，以及 `wake_word` / `wake_summary` / `wake_events` / `wake_degraded_reason`。
+- `report.md`：人类与 AI 均可直接阅读的逐轮诊断表（含每轮语音合成降级句数、兜底模型与主合成失败类别）、语音合成降级明细表、自动唤醒记录（所用录音、来源、成功/失败、耗时）及常连待机降级原因（如有）；
+- `summary.json`：通过/失败/跳过计数、各阶段 P50/P90 耗时、失败轮次列表、门禁命中数、`playback.total_fallback_sentences` / `fallback_turns_count` / `fallback_turns`，以及 `wake_word` / `wake_summary` / `wake_events` / `wake_degraded_reason`。
 
 脚本退出前会在标准输出打印归档目录路径。
 - 退出码 `0`：全部执行轮次通过；
@@ -128,7 +128,7 @@ node scripts/voice-bench/asr-bench.mjs
   3. 两者都没有时，明确报“缺唤醒词录音”（提示 AI 先按 ② 从公开中文真人语音集查找，找不到再请用户在 App 录一次）。唤醒重试用尽未进入聆听态时，明确报“唤醒失败”并非 `0` 退出。
   - 每当执行完退出类语料（如“退下”“再见”）后，下一句前会自动等设备回到待机并用唤醒词录音再次唤醒；若 WebSocket 断连重连换了新 `session_id`，脚本仅在旧时间窗明确因 `device_disconnected` 关闭且属于上一轮绑定 `session_id` 时重开时间窗，且 `max_minutes` 传整轮剩余分钟（自首次开窗算起向上取整，至少 1；剩余为 0 或检测到 `user_stopped` / `expired` / 其他关窗原因时立即停止后续外放，并在报告写明“用户已结束测试 / 时间窗到期”）。
 - **来源判定按目录**：
-  - 用户自录目录 `<runtime>/voice-bench/recordings/<speaker>/`（非 `online`）：标为 `source_type: "human-recording"`（支持 `.json` 或 `.txt` 原话回退）；未指定 `--speaker` 时按已录制说话人轮流覆盖各句；
+  - 用户自录目录 `<runtime>/voice-bench/recordings/<speaker>/`（非 `online`）：标为 `source_type: "human-recording"`（支持 `.json` 或 `.txt` 原话回退）；未指定 `--speaker` 时按已录制说话人轮流覆盖各句。标准语料统一采用第二人称（如“把你的音量调到五十”“把你的屏幕亮度调到七十”），不写死“小智”称呼；若语料句子更新导致旧录音保存的规范化文字与当前语料不一致，App 录音台会标“句子已更新，请重录”且不计入已录数/录齐，脚本同样跳过该旧录音（不匹配标准句也不落入自由句池，列入报告“被跳过素材”）；
   - 网上真人目录 `<runtime>/voice-bench/recordings/online/`：一律标为 `source_type: "online-human"`（不看 `speaker` 字段），同名 `.json` **必须**包含 `text`、`dataset`、`license`、`source_url`（禁止仅用 `.txt`，缺少许可/数据集信息或命中“播放/放首歌/音量/亮度/静音/关机/重启/停/退下/开始”等疑似指令句的条目一律跳过并在报告“被跳过素材”列出）。
 - **联网下载合规约束（VE2）**：仅限公开允许使用的数据（如 Mozilla Common Voice 中文 CC0、AISHELL-1 Apache-2.0、`sherpa-onnx` 测试音频），禁用“非商用 / 禁止演绎”，遇登录/申请/条款限制直接跳过不得绕过；单次 ≤200 条、总计 ≤300 MB；先在独立临时目录下载音文且不运行任何下载脚本或程序，转换后仅把 16 kHz WAV 与 `.json` 放进运行目录 `recordings/online/`，绝不加入仓库或提交。
 - **网上样本上限、轮换与自动分批（VE3）**：默认 `--max-online 20`（`0` 表示不用网上语音），位置保存在 `<runtime>/voice-bench/recordings/online/.rotation.json` 每次轮换抽样。开测前保守估算每句耗时，若超过 `--max-minutes` 则打印预估时长并自动分批正常关窗/重开，每批重开前复核仍为同一设备会话（会话变更即中止，绝不延长单窗超过 60 分钟上限）。
@@ -179,8 +179,8 @@ node scripts/voice-bench/xiaozhi-e2e.mjs --max-online 20 --max-minutes 30
 
 - `turns.jsonl`：每轮一行 4 环节归因及 `source_type`、`audio_origin`、`dataset`、`license`、说话人标签与批号；
 - `timeline.jsonl` / `timeline.txt`：本次时间窗内的 `ProcessTrace` 片段，附外放轮次的素材来源（`online-human` / `human-recording`、`dataset`、`license`）说明；
-- `report.md`：总览表、**自动唤醒记录表（触发时机、所用录音、来源、成功/失败、耗时与原因）**、**按语音来源分组统计表（网上真人 / 我的录音 / 小智实时说话 / 数字直通，并注明网上语音只反映通用识别能力）**、**按说话人分组统计表**、**被跳过素材表**、**缺少真人录音的语料清单**、4 个环节各自最差项置顶诊断表，以及按严重程度排序的“建议优先调整的环节”；
-- `summary.json`：各环节通过率、`wake_word` / `wake_summary` / `wake_events`、按来源指标 `by_source`、按说话人指标 `by_speaker`、被跳过素材 `skipped_assets`、网上轮换与分批摘要（`online_rotation` / `batch_plan`）、缺失语料 `missing_turns`、P50/P90 耗时、平均 CER 与数字对照差值；
+- `report.md`：总览表（含合成降级轮数与句数）、**自动唤醒记录表（触发时机、所用录音、来源、成功/失败、耗时与原因）**、**按语音来源分组统计表（网上真人 / 我的录音 / 小智实时说话 / 数字直通，并注明网上语音只反映通用识别能力）**、**按说话人分组统计表**、**被跳过素材表**、**缺少真人录音的语料清单**、4 个环节各自最差项置顶诊断表（合成播放表标注降级句数、兜底模型与失败类别并附降级明细表），以及按严重程度排序的“建议优先调整的环节”；
+- `summary.json`：各环节通过率、`playback.total_fallback_sentences` / `fallback_turns_count` / `fallback_turns`、`wake_word` / `wake_summary` / `wake_events`、按来源指标 `by_source`、按说话人指标 `by_speaker`、被跳过素材 `skipped_assets`、网上轮换与分批摘要（`online_rotation` / `batch_plan`）、缺失语料 `missing_turns`、P50/P90 耗时、平均 CER 与数字对照差值；
 - `audio-manifest.json`：外放音频清单（含 `source_type`、`audio_origin`、`dataset`、`license`、`source_url`、`skipped_assets` 以及 `wake_word` / `wake_asset` / `wake_events`，绝不复制用户原始录音）。
 
 若开启了完整过程记录（默认开跑期间自动打开）或独立的 `asr-corpus` 采集，外放经真麦克风保存的每条录音都会按对应录音文件名自动生成 `<录音前缀>.label.json`（不覆盖已有标注，正确文字 = 外放原句，`input_source: "e2e_playback"`、`audio_origin: "online-human" | "human-recording"`、`dataset` / `license`、`label_source: "e2e-playback"` 及说话人信息）；`--compare-digital` 数字对照注入绝不写入 `asr-corpus`。
@@ -192,3 +192,48 @@ node scripts/voice-bench/xiaozhi-e2e.mjs --max-online 20 --max-minutes 30
 2. 停止快路径测试句（如“停”）必须标记 `"require_idle_laser": true`，确保存在活跃激光任务时自动跳过；
 3. 句中停顿抢话测试句使用 `segments: [{ text, pause_ms_after }]` 精确标注停顿时间（例如 `700` ms），App 内录制引导会自动向朗读者显示“这里停顿约 0.7 秒”；
 4. 每句可填写 `expect_route`、`expect_tool`、`key_terms`（关键术语验收词）与 `tags`；**严禁通过删改语料或放宽预期来让失败的测试“看起来通过”**。
+
+---
+
+# 离线语音合成（TTS）横评脚本（n147）
+
+不经过小智硬件，直接通过本机 `127.0.0.1` 调试入口的只读接口（`GET /debug/v1/tts/models` 与 `POST /debug/v1/tts/synthesize`）对同一批典型回复句逐个合成模型生成音频并量化首块等待、整句耗时、音频时长、有效语速（字/秒）与采样率，同时按模型分目录保存试听 WAV，帮助排查回答声音忽快忽慢或音色切换原因。
+
+## 前提条件与费用边界
+
+1. 在 MOSS 桌面端主窗口打开 **语音中心 → 记录与诊断 → AI 联调与测试**，开启 **“允许本机 AI 调试注入”**（无需连接或唤醒小智，接口完全只读：不改设置、不影响在线对话、不向设备下发音频）。
+2. **默认只跑本机已安装且就绪的本地合成模型，绝不默认调用付费云端**。如需把当前云端/Colab 主合成纳入对比，**必须先征得用户同意**再显式传入 `--models cloud`（或包含 `cloud` 的逗号列表，如 `--models kokoro,matcha_zh_en,cloud`）；单独传 `--models primary` 而当前主合成为云端付费模型时脚本会拒绝执行，防止意外产生费用。
+
+## 运行方式
+
+```bash
+# 默认仅测本机已安装且就绪的本地合成模型（零费用）
+node scripts/voice-bench/tts-bench.mjs
+
+# 征得用户同意后，显式加入云端主合成对比语速与音色
+node scripts/voice-bench/tts-bench.mjs --models kokoro,matcha_zh_en,cloud
+```
+
+### 常用参数
+
+| 参数 | 说明 | 默认值 |
+| --- | --- | --- |
+| `--models <list>` | 逗号分隔的模型 ID（支持具体本地模型 id、`local`、`fallback`、`primary`［云端需同时显式含 `cloud`］、`cloud`） | 本机全部已安装且就绪的本地合成模型（不含云端） |
+| `--corpus <path>` | 横评短语料 JSON（含长短句、数字小数百分比、英文缩略词与激光术语） | `scripts/voice-bench/tts-corpus.json` |
+| `--speed <0.5..2.0>` | 统一覆盖所有可调速模型的语速 | 省略（沿用各模型真实运行语速，本地兜底自动对齐主合成语速） |
+| `--runtime-dir <path>` | 指定 MOSS 运行目录 | 系统默认运行目录 |
+| `--url http://127.0.0.1:<port>` | 显式指定本机回环调试地址 | 读取 `<runtime>/debug/voice-debug.json` |
+| `--token-file <path>` | 显式指定调试令牌文件 | `<runtime>/debug/voice-debug.token` |
+| `--out-dir <path>` | 显式指定归档输出目录 | `<runtime>/voice-bench/tts-<run-id>/` |
+| `--timeout-ms <ms>` | 单句合成超时 | `120000` |
+
+## 输出归档
+
+每次运行在 `<runtime>/voice-bench/tts-<run-id>/` 生成全脱敏归档（不含密钥、令牌与本机绝对路径）：
+
+- `audio/<model-id>/<sentence-id>.wav`：按模型分目录保存的试听 WAV 音频；
+- `results.jsonl`：每模型 × 每句一行指标（`first_chunk_ms`、`total_ms`、`duration_ms`、`chars_per_sec`、`sample_rate`、`rate_changed`、成败与失败类别/原因）；
+- `summary.json`：按“与当前主合成的语速差（实测字/秒差优先，未测云端时按配置语速差）、首块等待 P50”排序的模型汇总，以及 `primary_vs_fallback` 专项对比；
+- `report.md`：总览、**当前主合成 vs 当前兜底（语速与音色差异）**、排序后的模型汇总表、未运行模型说明及逐句明细表。
+
+退出前在标准输出打印归档目录路径；全部成功返回 `0`，无可运行模型、鉴权失败或存在失败句返回非 `0`。

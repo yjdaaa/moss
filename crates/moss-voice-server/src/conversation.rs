@@ -718,6 +718,133 @@ pub trait TurnEndPredictor: Send + Sync {
     ) -> BoxFuture<'a, Option<f32>>;
 }
 
+/// n147 主语音合成失败类别：用于降级事件可见性、`turn_end` / `TurnDetail` 归因以及并发/限流时停用预取。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TtsFailureCategory {
+    Timeout,
+    RateLimit,
+    Auth,
+    Network,
+    Other,
+}
+
+impl TtsFailureCategory {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Timeout => "timeout",
+            Self::RateLimit => "rate_limit",
+            Self::Auth => "auth",
+            Self::Network => "network",
+            Self::Other => "other",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Timeout => "超时",
+            Self::RateLimit => "并发或限流",
+            Self::Auth => "鉴权",
+            Self::Network => "网络",
+            Self::Other => "其他",
+        }
+    }
+}
+
+/// 按 `ProviderError` 分类与实际服务商错误码/文案归类主合成失败原因。
+/// 仅在存在明确并发/限流信号时归为 `RateLimit`，识别不了时保守归为其他类别而不误停预取。
+pub fn classify_tts_failure(error: &ProviderError) -> TtsFailureCategory {
+    use moss_voice_providers::DiagCategory;
+    let mut combined = error.message.to_ascii_lowercase();
+    if let Some(detail) = error.detail.as_deref() {
+        combined.push(' ');
+        combined.push_str(&detail.to_ascii_lowercase());
+    }
+    let is_balance_only = (combined.contains("余额不足")
+        || combined.contains("http 402")
+        || combined.contains("arrearage"))
+        && !combined.contains("并发")
+        && !combined.contains("限流")
+        && !combined.contains("concurrency")
+        && !combined.contains("concurrent")
+        && !combined.contains("rate limit")
+        && !combined.contains("too many requests")
+        && !combined.contains("qps");
+
+    // 1. 超时优先（豆包 45000081 / 网络或等待超时）
+    if combined.contains("超时")
+        || combined.contains("timeout")
+        || combined.contains("timed out")
+        || combined.contains("45000081")
+    {
+        return TtsFailureCategory::Timeout;
+    }
+
+    // 2. 并发 / 限流（HTTP 429、豆包 45000003 / 45000292 / 55000031、千问 Throttling 等明确信号）
+    if !is_balance_only
+        && (error.category == DiagCategory::Quota
+            || combined.contains("http 429")
+            || combined.contains("45000292")
+            || combined.contains("45000003")
+            || combined.contains("55000031")
+            || combined.contains("并发")
+            || combined.contains("限流")
+            || combined.contains("请求太频繁")
+            || combined.contains("concurrency")
+            || combined.contains("concurrent")
+            || combined.contains("rate limit")
+            || combined.contains("rate_limit")
+            || combined.contains("ratelimit")
+            || combined.contains("too many requests")
+            || combined.contains("throttl")
+            || combined.contains("quota exceeded")
+            || combined.contains("qps"))
+    {
+        return TtsFailureCategory::RateLimit;
+    }
+
+    // 3. 鉴权（HTTP 401 / 403、密钥无效或无权限、豆包 45000010）
+    if error.category == DiagCategory::Auth
+        || combined.contains("http 401")
+        || combined.contains("http 403")
+        || combined.contains("45000010")
+        || combined.contains("unauthorized")
+        || combined.contains("invalidapikey")
+        || combined.contains("invalid api key")
+        || combined.contains("accessdenied")
+        || combined.contains("鉴权")
+    {
+        return TtsFailureCategory::Auth;
+    }
+
+    // 4. 网络（断连 / DNS / TLS / 拒绝连接等）
+    if error.category == DiagCategory::Network
+        || combined.contains("连接失败")
+        || combined.contains("连接已关闭")
+        || combined.contains("连接中断")
+        || combined.contains("网络")
+        || combined.contains("connection reset")
+        || combined.contains("connection refused")
+        || combined.contains("broken pipe")
+        || combined.contains("dns")
+        || combined.contains("tls")
+    {
+        return TtsFailureCategory::Network;
+    }
+
+    TtsFailureCategory::Other
+}
+
+fn clip_tts_summary(text: &str, max_chars: usize) -> String {
+    let flat = text.replace(['\r', '\n'], " ");
+    let trimmed = flat.trim();
+    if trimmed.chars().count() <= max_chars {
+        trimmed.to_owned()
+    } else {
+        format!("{}…", trimmed.chars().take(max_chars).collect::<String>())
+    }
+}
+
 /// 对话所需的模型与工具。整个服务共享一份，每台设备的历史在各自的会话里。
 pub struct Conversation {
     pub asr: Arc<dyn Asr>,
@@ -864,28 +991,7 @@ impl Conversation {
         is_exit_phrase(text, &self.settings.exit_words)
     }
 
-    async fn cached_speech(&self, text: &str) -> Result<Pcm, ProviderError> {
-        if let Ok(cache) = self.cache.lock()
-            && let Some((_, pcm)) = cache.iter().find(|(key, _)| key == text)
-        {
-            return Ok(pcm.clone());
-        }
-        let epoch_before = self.cache_epoch.load(std::sync::atomic::Ordering::Acquire);
-        // 备用合成出的音色和主合成不同，只用这一次、不进缓存（n114）：启动预热时云端还连不上，
-        // 否则固定话术会一直是本地音色，直到重启
-        let (mut pcm, from_fallback) = match self.tts.synthesize(text).await {
-            Ok(pcm) => (pcm, false),
-            Err(primary_err) => {
-                if let Some(fallback) = &self.fallback_tts {
-                    (
-                        fallback.synthesize(text).await.map_err(|_| primary_err)?,
-                        true,
-                    )
-                } else {
-                    return Err(primary_err);
-                }
-            }
-        };
+    fn postprocess_fixed_pcm(mut pcm: Pcm) -> Pcm {
         crate::audio::trim_trailing_silence_i16(
             &mut pcm.samples,
             pcm.sample_rate,
@@ -902,8 +1008,52 @@ impl Conversation {
             pcm.sample_rate,
             crate::audio::BOUNDARY_FADE_MS,
         );
+        pcm
+    }
+
+    async fn synthesize_fixed_fallback(
+        fallback: &Arc<dyn Tts>,
+        text: &str,
+    ) -> Result<Pcm, ProviderError> {
+        let pcm = fallback.synthesize(text).await?;
+        Ok(Self::postprocess_fixed_pcm(pcm))
+    }
+
+    async fn cached_speech(&self, text: &str) -> Result<Pcm, ProviderError> {
+        self.cached_speech_detailed(text).await.map(|(pcm, _)| pcm)
+    }
+
+    /// 固定话术合成：返回 `(pcm, fallback_primary_error)`。
+    /// 备用合成结果绝不写入缓存（n114）；若主合成失败并由备用合成完成，第二项返回主合成原始错误供本轮记录与锁定兜底。
+    async fn cached_speech_detailed(
+        &self,
+        text: &str,
+    ) -> Result<(Pcm, Option<ProviderError>), ProviderError> {
+        if let Ok(cache) = self.cache.lock()
+            && let Some((_, pcm)) = cache.iter().find(|(key, _)| key == text)
+        {
+            return Ok((pcm.clone(), None));
+        }
+        let epoch_before = self.cache_epoch.load(std::sync::atomic::Ordering::Acquire);
+        // 备用合成出的音色和主合成不同，只用这一次、不进缓存（n114）：启动预热时云端还连不上，
+        // 否则固定话术会一直是本地音色，直到重启
+        let (pcm, fallback_primary_err) = match self.tts.synthesize(text).await {
+            Ok(pcm) => (pcm, None),
+            Err(primary_err) => {
+                if let Some(fallback) = &self.fallback_tts {
+                    let fb_pcm = fallback
+                        .synthesize(text)
+                        .await
+                        .map_err(|_| primary_err.clone())?;
+                    (fb_pcm, Some(primary_err))
+                } else {
+                    return Err(primary_err);
+                }
+            }
+        };
+        let pcm = Self::postprocess_fixed_pcm(pcm);
         const MAX_SPEECH_CACHE_ENTRIES: usize = 32;
-        if !from_fallback
+        if fallback_primary_err.is_none()
             && self.cache_epoch.load(std::sync::atomic::Ordering::Acquire) == epoch_before
             && let Ok(mut cache) = self.cache.lock()
             && self.cache_epoch.load(std::sync::atomic::Ordering::Acquire) == epoch_before
@@ -919,7 +1069,7 @@ impl Conversation {
             }
             cache.push((text.to_owned(), pcm.clone()));
         }
-        Ok(pcm)
+        Ok((pcm, fallback_primary_err))
     }
     /// 返回需要预合成缓存的高频固定话术清单（去重、过滤空白）。
     pub fn fixed_phrases(&self) -> Vec<String> {
@@ -1018,6 +1168,16 @@ struct PreparedSentence {
     /// 本轮第几句（完整过程记录里“第 N 句开始合成 / 合成出音频 / 合成失败”，n110）
     index: u32,
     began: Instant,
+    /// 本句是否正在使用本地兜底合成（n147）
+    using_fallback: bool,
+    /// 若本句是由主合成报错当场降级触发，携带主合成失败类别
+    fallback_trigger_category: Option<TtsFailureCategory>,
+}
+
+/// 下一句预取槽：正常情况下已预启主合成任务；若当前句降级到本地兜底，立即中止已预取的主合成任务并退回 `DeferredText` 改用兜底逐句合成（n147）。
+enum LookaheadSentence {
+    Prepared(PreparedSentence),
+    DeferredText(String),
 }
 
 /// 设备自带 MCP 工具的一次调用：由对话任务发给会话，会话经 WebSocket 转给设备并把结果文字送回。
@@ -1250,6 +1410,11 @@ pub enum TurnEvent {
     Failed(ProviderError),
     /// 出了问题但已自动补救（如流式识别失败改整段识别、主合成失败降级本地合成），记为警告。
     Warning(ProviderError),
+    /// n147 本轮有一句通过本地兜底合成产出（供 `turn_end` 过程记录与 `TurnDetail` 统计降级句数、兜底模型与失败类别）。
+    TtsFallback {
+        model: Option<String>,
+        failure_category: Option<TtsFailureCategory>,
+    },
     /// 结束：要追加到历史的消息；`close` 为真时播完后结束会话
     Done {
         messages: Vec<ChatMessage>,
@@ -1307,6 +1472,10 @@ struct Turn {
     simulated: bool,
     /// VC1 工具/急停执行当刻的实时测试时间窗检查（防止真实轮次思考期间中段开窗后绕过门禁）
     live_bench_window: Option<Arc<dyn Fn() -> bool + Send + Sync>>,
+    /// n147 本轮是否已降级到本地兜底合成：一旦置 true，本轮剩余句子（含已预取的下一句）统一改用兜底合成；下一轮重置为 false。
+    tts_fallen_back: std::sync::atomic::AtomicBool,
+    /// n147 本会话是否因主合成并发/限流停用“下一句提前合成”预取（跨轮共享直到会话结束）。
+    tts_prefetch_disabled: Arc<std::sync::atomic::AtomicBool>,
 }
 
 /// 命令词类别的中文名（完整过程记录用）。
@@ -1657,12 +1826,91 @@ impl Turn {
         self.emit_trace("smart_turn", data);
     }
 
+    fn fallback_model_name(&self) -> Option<String> {
+        self.conversation
+            .fallback_tts
+            .as_ref()
+            .and_then(|fb| fb.model_name())
+    }
+
+    fn note_rate_limit_disable_prefetch(&self, category: TtsFailureCategory) {
+        if category == TtsFailureCategory::RateLimit
+            && !self
+                .tts_prefetch_disabled
+                .swap(true, std::sync::atomic::Ordering::AcqRel)
+        {
+            self.send(TurnEvent::Warning(ProviderError::with_category(
+                moss_voice_providers::DiagCategory::Quota,
+                "主语音合成触发并发或限流，本会话已停用下一句提前合成（改为逐句合成）",
+            )));
+        }
+    }
+
+    fn emit_fallback_warning(
+        &self,
+        error: &ProviderError,
+        category: TtsFailureCategory,
+        sentence: &str,
+        fallback_model: Option<&str>,
+    ) {
+        let model_note = fallback_model
+            .map(|m| format!("（{m}）"))
+            .unwrap_or_default();
+        let summary = clip_tts_summary(sentence, 40);
+        let prefix = format!(
+            "主语音合成失败（类别：{}），本句及本轮剩余句子已自动降级为本地语音合成{model_note}；原文摘要：「{summary}」；原因：",
+            category.label()
+        );
+        self.send(TurnEvent::Warning(error.clone().prefixed(&prefix)));
+    }
+
     async fn speak_fixed(&self, text: &str) -> bool {
         self.timing("first_synthesis_start");
-        let index = self.next_sentence(text, true, false);
+        let use_pinned_fallback = self
+            .tts_fallen_back
+            .load(std::sync::atomic::Ordering::Acquire)
+            && self.conversation.fallback_tts.is_some();
+        let index = self.next_sentence(text, true, use_pinned_fallback);
         let began = Instant::now();
-        match self.conversation.cached_speech(text).await {
-            Ok(pcm) => {
+        if use_pinned_fallback && let Some(fallback) = self.conversation.fallback_tts.clone() {
+            match Conversation::synthesize_fixed_fallback(&fallback, text).await {
+                Ok(pcm) => {
+                    self.timing("first_synthesis_ready");
+                    self.trace_tts_ready(index, began);
+                    self.send(TurnEvent::TtsFallback {
+                        model: self.fallback_model_name(),
+                        failure_category: None,
+                    });
+                    self.send(TurnEvent::Speech {
+                        text: text.to_owned(),
+                        pcm,
+                    });
+                    self.send(TurnEvent::SentenceEnd);
+                    return true;
+                }
+                Err(error) => {
+                    self.trace_tts_failed(index, text, began, &error, false, None);
+                    self.send(TurnEvent::Failed(error));
+                    self.send(TurnEvent::TextReply(text.to_owned()));
+                    return false;
+                }
+            }
+        }
+        match self.conversation.cached_speech_detailed(text).await {
+            Ok((pcm, primary_err)) => {
+                if let Some(primary_err) = primary_err {
+                    self.tts_fallen_back
+                        .store(true, std::sync::atomic::Ordering::Release);
+                    let category = classify_tts_failure(&primary_err);
+                    let model = self.fallback_model_name();
+                    self.trace_tts_failed(index, text, began, &primary_err, true, Some(category));
+                    self.emit_fallback_warning(&primary_err, category, text, model.as_deref());
+                    self.note_rate_limit_disable_prefetch(category);
+                    self.send(TurnEvent::TtsFallback {
+                        model,
+                        failure_category: Some(category),
+                    });
+                }
                 self.timing("first_synthesis_ready");
                 self.trace_tts_ready(index, began);
                 self.send(TurnEvent::Speech {
@@ -1673,7 +1921,9 @@ impl Turn {
                 true
             }
             Err(error) => {
-                self.trace_tts_failed(index, text, began, &error, false);
+                let category = classify_tts_failure(&error);
+                self.trace_tts_failed(index, text, began, &error, false, Some(category));
+                self.note_rate_limit_disable_prefetch(category);
                 self.send(TurnEvent::Failed(error));
                 self.send(TurnEvent::TextReply(text.to_owned()));
                 false
@@ -1692,10 +1942,15 @@ impl Turn {
     }
 
     fn trace_tts_start(&self, index: u32, text: &str, fixed: bool, fallback: bool) {
+        let fallback_model = fallback.then(|| self.fallback_model_name()).flatten();
         self.emit_trace(
             "tts_start",
             serde_json::json!({
-                "index": index, "text": text, "fixed": fixed, "fallback": fallback,
+                "index": index,
+                "text": text,
+                "fixed": fixed,
+                "fallback": fallback,
+                "fallback_model": fallback_model,
             }),
         );
     }
@@ -1717,15 +1972,21 @@ impl Turn {
         began: Instant,
         error: &ProviderError,
         fallback: bool,
+        failure_category: Option<TtsFailureCategory>,
     ) {
+        let category = failure_category.unwrap_or_else(|| classify_tts_failure(error));
+        let fallback_model = fallback.then(|| self.fallback_model_name()).flatten();
         self.emit_trace(
             "tts_failed",
             serde_json::json!({
                 "index": index,
                 "text": text,
                 "error": error.to_string(),
+                "failure_category": category.as_str(),
+                "failure_category_label": category.label(),
                 "elapsed_ms": began.elapsed().as_millis() as u64,
                 "fallback": fallback,
+                "fallback_model": fallback_model,
             }),
         );
     }
@@ -1738,6 +1999,8 @@ impl Turn {
         tts: Arc<dyn Tts>,
         text: String,
         fallback_of: Option<u32>,
+        using_fallback: bool,
+        fallback_trigger_category: Option<TtsFailureCategory>,
     ) -> PreparedSentence {
         let index = match fallback_of {
             Some(index) => {
@@ -1746,7 +2009,7 @@ impl Turn {
             }
             None => {
                 self.timing("first_synthesis_start");
-                self.next_sentence(&text, false, false)
+                self.next_sentence(&text, false, using_fallback)
             }
         };
         let (chunks_tx, chunks_rx) = unbounded_channel::<Pcm>();
@@ -1758,11 +2021,20 @@ impl Turn {
             handle: AbortOnDrop::new(handle),
             index,
             began: Instant::now(),
+            using_fallback,
+            fallback_trigger_category,
         }
     }
 
     fn start_sentence_tts(&self, text: String) -> PreparedSentence {
-        self.start_sentence_tts_with(self.conversation.tts.clone(), text, None)
+        if self
+            .tts_fallen_back
+            .load(std::sync::atomic::Ordering::Acquire)
+            && let Some(fallback) = self.conversation.fallback_tts.clone()
+        {
+            return self.start_sentence_tts_with(fallback, text, None, true, None);
+        }
+        self.start_sentence_tts_with(self.conversation.tts.clone(), text, None, false, None)
     }
 
     /// 消费一句已启动的 TTS 音频流（首尾 12ms 线性淡入淡出 + 句尾冗余静音裁剪）；
@@ -1771,11 +2043,13 @@ impl Turn {
         &self,
         mut current: PreparedSentence,
         mut sentence_rx: Option<&mut tokio::sync::mpsc::Receiver<String>>,
-        mut lookahead: Option<&mut Option<PreparedSentence>>,
+        mut lookahead: Option<&mut Option<LookaheadSentence>>,
         sentence_rx_closed: &mut bool,
         allow_fallback: bool,
     ) -> bool {
         let (index, began) = (current.index, current.began);
+        let using_fallback = current.using_fallback;
+        let fallback_trigger_category = current.fallback_trigger_category;
         let sentence = current.text.clone();
         let (clause_keep_ms, clause_trigger_ms) = crate::audio::clause_silence_bounds_ms(&sentence);
         let mut pending_text = Some(current.text);
@@ -1786,8 +2060,14 @@ impl Turn {
         let mut emitted_trailing_silent: usize = 0;
 
         loop {
-            let can_prefetch =
-                lookahead.as_ref().is_some_and(|slot| slot.is_none()) && !*sentence_rx_closed;
+            let can_prefetch = lookahead.as_ref().is_some_and(|slot| slot.is_none())
+                && !*sentence_rx_closed
+                && !self
+                    .tts_fallen_back
+                    .load(std::sync::atomic::Ordering::Acquire)
+                && !self
+                    .tts_prefetch_disabled
+                    .load(std::sync::atomic::Ordering::Acquire);
             let maybe_pcm = if can_prefetch && let Some(rx) = sentence_rx.as_deref_mut() {
                 tokio::select! {
                     biased;
@@ -1796,7 +2076,9 @@ impl Turn {
                         match next {
                             Some(next_sentence) => {
                                 if let Some(slot) = lookahead.as_deref_mut() {
-                                    *slot = Some(self.start_sentence_tts(next_sentence));
+                                    *slot = Some(LookaheadSentence::Prepared(
+                                        self.start_sentence_tts(next_sentence),
+                                    ));
                                 }
                             }
                             None => {
@@ -1816,6 +2098,33 @@ impl Turn {
             if pcm.samples.is_empty() || pcm.sample_rate == 0 {
                 continue;
             };
+            // 若同一流式合成中途采样率变化，先把旧采样率暂存尾窗按原采样率送出，避免不同采样率混拼在同一缓冲中
+            if sample_rate != 0 && pcm.sample_rate != sample_rate && !held_tail.is_empty() {
+                let mut prev_tail = std::mem::take(&mut held_tail);
+                if !head_faded {
+                    crate::audio::fade_head_i16(
+                        &mut prev_tail,
+                        sample_rate,
+                        crate::audio::BOUNDARY_FADE_MS,
+                    );
+                    head_faded = true;
+                }
+                let prev_pcm = Pcm {
+                    samples: prev_tail,
+                    sample_rate,
+                };
+                match pending_text.take() {
+                    Some(text) => {
+                        self.timing("first_synthesis_ready");
+                        self.trace_tts_ready(index, began);
+                        self.send(TurnEvent::Speech {
+                            text,
+                            pcm: prev_pcm,
+                        });
+                    }
+                    None => self.send(TurnEvent::SpeechMore(prev_pcm)),
+                }
+            }
             sample_rate = pcm.sample_rate;
             let fade_samples = ((u64::from(sample_rate)
                 * u64::from(crate::audio::BOUNDARY_FADE_MS))
@@ -1978,20 +2287,47 @@ impl Turn {
         }
 
         if let Some(Ok(Err(error))) = current.handle.join().await {
+            let category = classify_tts_failure(&error);
             let will_fallback = allow_fallback
+                && !using_fallback
                 && self.conversation.fallback_tts.is_some()
                 && pending_text.is_some();
-            self.trace_tts_failed(index, &sentence, began, &error, will_fallback);
+            self.trace_tts_failed(
+                index,
+                &sentence,
+                began,
+                &error,
+                will_fallback,
+                Some(category),
+            );
+            if !using_fallback {
+                self.note_rate_limit_disable_prefetch(category);
+            }
             if allow_fallback
+                && !using_fallback
                 && let Some(fallback) = self.conversation.fallback_tts.clone()
                 && let Some(retry_text) = pending_text.take()
             {
-                self.send(TurnEvent::Warning(
-                    error
-                        .clone()
-                        .prefixed("主语音合成失败，本句已自动降级为本地语音合成："),
-                ));
-                let fb_prepared = self.start_sentence_tts_with(fallback, retry_text, Some(index));
+                // n147：本轮一旦降级，立即锁定剩余句子使用同一兜底，并中止已预取的主合成任务改由兜底接手
+                self.tts_fallen_back
+                    .store(true, std::sync::atomic::Ordering::Release);
+                if let Some(slot) = lookahead
+                    && matches!(slot, Some(LookaheadSentence::Prepared(p)) if !p.using_fallback)
+                    && let Some(LookaheadSentence::Prepared(prefetched)) = slot.take()
+                {
+                    let deferred_text = prefetched.text.clone();
+                    drop(prefetched);
+                    *slot = Some(LookaheadSentence::DeferredText(deferred_text));
+                }
+                let fb_model = self.fallback_model_name();
+                self.emit_fallback_warning(&error, category, &sentence, fb_model.as_deref());
+                let fb_prepared = self.start_sentence_tts_with(
+                    fallback,
+                    retry_text,
+                    Some(index),
+                    true,
+                    Some(category),
+                );
                 let mut fb_closed = true;
                 return Box::pin(self.drain_prepared_sentence(
                     fb_prepared,
@@ -2012,6 +2348,12 @@ impl Turn {
         }
         let emitted = pending_text.is_none();
         if emitted {
+            if using_fallback {
+                self.send(TurnEvent::TtsFallback {
+                    model: self.fallback_model_name(),
+                    failure_category: fallback_trigger_category,
+                });
+            }
             self.send(TurnEvent::SentenceEnd);
         }
         emitted
@@ -2019,8 +2361,9 @@ impl Turn {
 
     async fn speak(&self, text: String) -> bool {
         let prepared = self.start_sentence_tts(text);
+        let allow_fb = !prepared.using_fallback;
         let mut closed = true;
-        self.drain_prepared_sentence(prepared, None, None, &mut closed, true)
+        self.drain_prepared_sentence(prepared, None, None, &mut closed, allow_fb)
             .await
     }
 
@@ -2182,11 +2525,28 @@ impl Turn {
             };
             let tts_consumer = async {
                 let mut spoke = false;
-                let mut lookahead: Option<PreparedSentence> = None;
+                let mut lookahead: Option<LookaheadSentence> = None;
                 let mut rx_closed = false;
                 loop {
-                    let next_prepared = if let Some(prefetched) = lookahead.take() {
-                        Some(prefetched)
+                    let next_prepared = if let Some(slot) = lookahead.take() {
+                        match slot {
+                            LookaheadSentence::Prepared(prefetched) => {
+                                if self
+                                    .tts_fallen_back
+                                    .load(std::sync::atomic::Ordering::Acquire)
+                                    && !prefetched.using_fallback
+                                {
+                                    let text = prefetched.text.clone();
+                                    drop(prefetched);
+                                    Some(self.start_sentence_tts(text))
+                                } else {
+                                    Some(prefetched)
+                                }
+                            }
+                            LookaheadSentence::DeferredText(text) => {
+                                Some(self.start_sentence_tts(text))
+                            }
+                        }
                     } else if rx_closed {
                         None
                     } else {
@@ -2201,13 +2561,14 @@ impl Turn {
                     let Some(current) = next_prepared else {
                         break;
                     };
+                    let allow_fb = !current.using_fallback;
                     spoke |= self
                         .drain_prepared_sentence(
                             current,
                             Some(&mut sentence_rx),
                             Some(&mut lookahead),
                             &mut rx_closed,
-                            true,
+                            allow_fb,
                         )
                         .await;
                 }
@@ -3398,6 +3759,7 @@ pub fn spawn_turn_gated(
         None,
         simulated,
         None,
+        Arc::new(std::sync::atomic::AtomicBool::new(false)),
     )
 }
 
@@ -3413,6 +3775,7 @@ pub(crate) fn spawn_turn_traced(
     turn_trace: Option<TurnTrace>,
     simulated: bool,
     live_bench_window: Option<Arc<dyn Fn() -> bool + Send + Sync>>,
+    tts_prefetch_disabled: Arc<std::sync::atomic::AtomicBool>,
 ) -> (
     tokio::task::JoinHandle<()>,
     tokio::sync::mpsc::UnboundedReceiver<TurnEvent>,
@@ -3441,6 +3804,8 @@ pub(crate) fn spawn_turn_traced(
         tool_descriptions: Mutex::default(),
         simulated,
         live_bench_window,
+        tts_fallen_back: std::sync::atomic::AtomicBool::new(false),
+        tts_prefetch_disabled,
     };
     let handle = tokio::spawn(async move {
         match input {

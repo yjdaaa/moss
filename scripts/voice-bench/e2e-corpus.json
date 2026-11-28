@@ -76,14 +76,14 @@
     {
       "id": "device_volume",
       "label": "设备自身控制 · 音量",
-      "text": "把小智音量调到五十",
+      "text": "把你的音量调到五十",
       "expect_tool": "self.audio_speaker.set_volume",
       "tags": ["数字"]
     },
     {
       "id": "device_brightness",
       "label": "设备自身控制 · 屏幕亮度",
-      "text": "把小智屏幕亮度调到七十",
+      "text": "把你的屏幕亮度调到七十",
       "expect_tool": "self.screen.set_brightness",
       "tags": ["数字"]
     },

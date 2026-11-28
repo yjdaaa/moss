@@ -2368,6 +2368,130 @@ fn bench_recordings_wake_item_follows_effective_wake_word_and_excludes_from_stan
     );
 }
 
+/// n148：标准语料去除写死“小智”称呼，且录音台按规范化句子文字核对“已录”与“已录齐”，
+/// 语料文字更新后旧录音标为“句子已更新，请重录”、不计入已录数与录齐统计，重录后恢复。
+#[test]
+fn n148_bench_recordings_marks_stale_on_text_mismatch_and_excludes_from_completion() {
+    use base64::Engine as _;
+
+    let temp = tempfile::tempdir().unwrap();
+    let host = std::sync::Arc::new(
+        laser_host::HostApplication::init_with_runtime_dir(Some(temp.path())).unwrap(),
+    );
+    let builtin = init(Some(host)).0.unwrap();
+
+    let samples: Vec<i16> = (0..16_000)
+        .map(|i| {
+            let phase = 2.0 * std::f32::consts::PI * 440.0 * (i as f32) / 16_000.0;
+            (phase.sin() * 0.4 * 32767.0).round() as i16
+        })
+        .collect();
+    let wav_b64 = base64::engine::general_purpose::STANDARD
+        .encode(moss_voice_providers::wav::encode_wav(&samples, 16_000));
+
+    let list0 = builtin
+        .bench_recordings_manage(&serde_json::json!({"action": "list"}))
+        .unwrap();
+    let items = list0["corpus_items"].as_array().unwrap();
+    let standard_items: Vec<&serde_json::Value> = items
+        .iter()
+        .filter(|it| {
+            it["purpose"].as_str() != Some("wake") && it["id"].as_str() != Some("wake_word")
+        })
+        .collect();
+    assert_eq!(standard_items.len(), 13);
+
+    // 确认标准语料已改为第二人称且不再写死“小智”称呼
+    for it in &standard_items {
+        let text = it["text"].as_str().unwrap_or("");
+        assert!(
+            !text.contains("小智"),
+            "标准语料 {} 不应写死“小智”称呼，实际：{}",
+            it["id"],
+            text
+        );
+    }
+    let vol_item = standard_items
+        .iter()
+        .find(|it| it["id"] == "device_volume")
+        .unwrap();
+    let bri_item = standard_items
+        .iter()
+        .find(|it| it["id"] == "device_brightness")
+        .unwrap();
+    assert_eq!(vol_item["text"], "把你的音量调到五十");
+    assert_eq!(bri_item["text"], "把你的屏幕亮度调到七十");
+
+    // 录齐 13 句，但 device_volume 故意存旧文本“把小智音量调到五十”，device_brightness 带末尾标点（规范化后应视为一致）
+    for it in &standard_items {
+        let id = it["id"].as_str().unwrap();
+        let save_text = if id == "device_volume" {
+            "把小智音量调到五十".to_owned()
+        } else if id == "device_brightness" {
+            format!("{}。", it["text"].as_str().unwrap())
+        } else {
+            it["text"].as_str().unwrap().to_owned()
+        };
+        builtin
+            .bench_recordings_manage(&serde_json::json!({
+                "action": "save",
+                "speaker": "我",
+                "corpus_id": id,
+                "text": save_text,
+                "audio_wav_base64": wav_b64,
+            }))
+            .unwrap();
+    }
+
+    let listed = builtin
+        .bench_recordings_manage(&serde_json::json!({"action": "list"}))
+        .unwrap();
+    assert_eq!(listed["stale_recordings_count"], 1);
+    assert_eq!(listed["complete_speaker_count"], 0);
+    assert_eq!(listed["speakers"][0]["recorded_count"], 12);
+    assert_eq!(listed["speakers"][0]["stale_count"], 1);
+    assert_eq!(listed["speakers"][0]["complete"], false);
+
+    let recs = listed["recordings"].as_array().unwrap();
+    let vol_rec = recs
+        .iter()
+        .find(|r| r["corpus_id"] == "device_volume")
+        .unwrap();
+    assert_eq!(vol_rec["stale"], true);
+    assert_eq!(vol_rec["stale_reason"], "句子已更新，请重录");
+    assert_eq!(vol_rec["expected_text"], "把你的音量调到五十");
+    let bri_rec = recs
+        .iter()
+        .find(|r| r["corpus_id"] == "device_brightness")
+        .unwrap();
+    assert_eq!(
+        bri_rec["stale"], false,
+        "仅标点/空白差异在规范化后应判定为一致"
+    );
+
+    let summary = builtin.bench_recordings_summary();
+    assert_eq!(summary["complete_speaker_count"], 0);
+    assert_eq!(summary["stale_recordings_count"], 1);
+    assert_eq!(summary["speakers"][0]["recorded_count"], 12);
+    assert_eq!(summary["speakers"][0]["stale_count"], 1);
+    assert_eq!(summary["speakers"][0]["complete"], false);
+
+    // 按当前句子重录 device_volume 后恢复为 13/13 已录齐
+    let fixed = builtin
+        .bench_recordings_manage(&serde_json::json!({
+            "action": "save",
+            "speaker": "我",
+            "corpus_id": "device_volume",
+            "audio_wav_base64": wav_b64,
+        }))
+        .unwrap();
+    assert_eq!(fixed["stale_recordings_count"], 0);
+    assert_eq!(fixed["complete_speaker_count"], 1);
+    assert_eq!(fixed["speakers"][0]["recorded_count"], 13);
+    assert_eq!(fixed["speakers"][0]["stale_count"], 0);
+    assert_eq!(fixed["speakers"][0]["complete"], true);
+}
+
 #[cfg(unix)]
 #[test]
 fn bench_recordings_rejects_symlinked_parent_dir_on_read_and_delete() {

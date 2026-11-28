@@ -20,6 +20,7 @@ import {
   debugFetch,
   defaultRuntimeDir,
   formatRunId,
+  formatTtsFallbackBrief,
   mdCell,
   percentile,
   redactText,
@@ -29,6 +30,7 @@ import {
   resolveProcessTraceDir,
   sleep,
   sliceProcessTrace,
+  ttsFailureCategoryLabel,
   writeTimelineFiles,
 } from "./bench-common.mjs";
 import {
@@ -104,6 +106,23 @@ export function buildSummary({
   const stopSkipped = executed.filter((t) => Boolean(t.detail?.stop_skipped_reason)).length;
   const totalUnderruns = executed.reduce((acc, t) => acc + (Number(t.detail?.playback?.underruns) || 0), 0);
   const totalStallMs = executed.reduce((acc, t) => acc + (Number(t.detail?.playback?.stall_ms) || 0), 0);
+  const fallbackTurns = executed
+    .filter((t) => (Number(t.detail?.tts_fallback_sentences) || 0) > 0)
+    .map((t) => {
+      const reasons = Array.isArray(t.detail?.tts_fallback_reasons)
+        ? t.detail.tts_fallback_reasons.filter((r) => typeof r === "string" && r.trim().length > 0)
+        : [];
+      return {
+        index: t.index,
+        id: t.id,
+        label: t.label,
+        fallback_sentences: Number(t.detail?.tts_fallback_sentences) || 0,
+        fallback_model: t.detail?.tts_fallback_model || null,
+        fallback_reasons: reasons,
+        fallback_reason_labels: [...new Set(reasons.map((r) => ttsFailureCategoryLabel(r)))],
+      };
+    });
+  const totalFallbackSentences = fallbackTurns.reduce((acc, row) => acc + row.fallback_sentences, 0);
 
   const silentTurns = executed.filter((t) => t.detail?.audio_channel_open === false).length;
 
@@ -131,6 +150,9 @@ export function buildSummary({
     playback: {
       total_underruns: totalUnderruns,
       total_stall_ms: totalStallMs,
+      total_fallback_sentences: totalFallbackSentences,
+      fallback_turns_count: fallbackTurns.length,
+      fallback_turns: fallbackTurns,
     },
     wall_ms: {
       p50_ms: percentile(wallVals, 50),
@@ -148,6 +170,16 @@ export function buildSummary({
 
 /** 生成诊断 Markdown 报告（VA4 `report.md`）。 */
 export function buildReportMarkdown(summary, turns) {
+  const fallbackTurnsList = Array.isArray(summary.playback?.fallback_turns)
+    ? summary.playback.fallback_turns
+    : [];
+  const fallbackReasonAll = [
+    ...new Set(fallbackTurnsList.flatMap((row) => row.fallback_reason_labels || [])),
+  ];
+  const fallbackHeadline =
+    fallbackTurnsList.length > 0
+      ? `${fallbackTurnsList.length} 轮 / ${summary.playback.total_fallback_sentences || 0} 句（主合成失败类别：${fallbackReasonAll.join("、") || "其他"}）`
+      : "0 轮（全部走主合成）";
   const lines = [
     `# 真小智文字直通联调报告（${summary.run_id}）`,
     "",
@@ -157,6 +189,7 @@ export function buildReportMarkdown(summary, turns) {
     `- **结果**：总计 ${summary.counts.total} 轮 · 通过 ${summary.counts.passed} · 失败 ${summary.counts.failed} · 跳过 ${summary.counts.skipped}`,
     `- **安全门禁命中**：工具拒绝 ${summary.gate_hits} 次，模拟停止跳过 ${summary.stop_skipped_count} 次`,
     `- **播放卡顿**：欠载 ${summary.playback.total_underruns} 次，累计卡顿 ${summary.playback.total_stall_ms} ms`,
+    `- **合成降级**：${fallbackHeadline}`,
     `- **整轮耗时**：P50 = ${summary.wall_ms.p50_ms ?? "—"} ms，P90 = ${summary.wall_ms.p90_ms ?? "—"} ms`,
     ...(summary.wake_summary && summary.wake_summary.total > 0
       ? [
@@ -185,8 +218,8 @@ export function buildReportMarkdown(summary, turns) {
     "",
     "## 逐轮诊断表",
     "",
-    "| # | 场景 | 路径 | 阶段耗时 (ms) | 工具与参数 | 模拟门禁拒绝 | 播放卡顿 | 回复摘要 | 结论 |",
-    "| --- | --- | --- | --- | --- | --- | --- | --- | --- |",
+    "| # | 场景 | 路径 | 阶段耗时 (ms) | 工具与参数 | 模拟门禁拒绝 | 播放卡顿 | 合成降级 | 回复摘要 | 结论 |",
+    "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
   );
   for (const t of turns) {
     const d = t.detail || {};
@@ -205,6 +238,11 @@ export function buildReportMarkdown(summary, turns) {
       .join("; ") || "—";
     const pb = d.playback || {};
     const stallStr = `${pb.underruns ?? 0} 次 / ${pb.stall_ms ?? 0} ms`;
+    const fallbackStr = formatTtsFallbackBrief({
+      sentences: d.tts_fallback_sentences,
+      model: d.tts_fallback_model,
+      reasons: d.tts_fallback_reasons,
+    });
     const replySummary = mdCell(d.reply || d.spoken || t.failure_reason || "", 60);
     const verdict =
       t.verdict === "passed"
@@ -213,8 +251,22 @@ export function buildReportMarkdown(summary, turns) {
           ? `跳过（${mdCell(t.skip_reason, 30)}）`
           : `失败（${mdCell(t.failure_reason, 40)}）`;
     lines.push(
-      `| ${t.index} | ${mdCell(t.label || t.id, 24)} | ${d.route || "—"} | ${mdCell(stageStr, 60)} | ${mdCell(toolsStr, 80)} | ${mdCell(blockedStr, 60)} | ${stallStr} | ${replySummary} | ${verdict} |`,
+      `| ${t.index} | ${mdCell(t.label || t.id, 24)} | ${d.route || "—"} | ${mdCell(stageStr, 60)} | ${mdCell(toolsStr, 80)} | ${mdCell(blockedStr, 60)} | ${stallStr} | ${mdCell(fallbackStr, 48)} | ${replySummary} | ${verdict} |`,
     );
+  }
+  if (fallbackTurnsList.length > 0) {
+    lines.push(
+      "",
+      "## 语音合成降级明细",
+      "",
+      "| # | 场景 | 降级句数 | 兜底模型 | 主合成失败类别 |",
+      "| ---: | --- | ---: | --- | --- |",
+    );
+    for (const row of fallbackTurnsList) {
+      lines.push(
+        `| ${row.index} | ${mdCell(row.label || row.id, 24)} | ${row.fallback_sentences} | ${mdCell(row.fallback_model || "—", 28)} | ${mdCell((row.fallback_reason_labels || []).join("、") || "其他", 36)} |`,
+      );
+    }
   }
   lines.push("");
   return lines.join("\n");

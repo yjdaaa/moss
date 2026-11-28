@@ -222,6 +222,9 @@ impl<'a> Session<'a> {
                     peak_uplink_level: turn.peak_uplink_level,
                     corpus_date,
                     corpus_turn_id,
+                    tts_fallback_sentences: turn.tts_fallback_sentences,
+                    tts_fallback_model: turn.tts_fallback_model.clone(),
+                    tts_fallback_reasons: turn.tts_fallback_reasons.clone(),
                 });
             }
         }
@@ -344,6 +347,7 @@ impl<'a> Session<'a> {
             next_turn_is_digital: false,
             pending_bench_window: false,
             pending_timers: VecDeque::new(),
+            tts_prefetch_disabled: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         })
     }
 

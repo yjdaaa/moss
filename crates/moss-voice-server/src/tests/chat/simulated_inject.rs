@@ -2069,3 +2069,731 @@ fn bench_window_last_closed_tracks_all_close_reasons_on_debug_api() {
     drop(dev3);
     server.stop();
 }
+
+/// n147：同一轮内任一句降级到本地兜底后，本轮剩余句子（含已预取下一句）都固定走同一兜底合成，
+/// 不再切回主合成；下一轮重新先试主合成；事件记录带失败类别与原文摘要，`TurnDetail` 与 `ProcessTrace`
+/// `turn_end` 均记录本轮降级句数、兜底模型名与失败类别。
+#[test]
+fn n147_in_turn_fallback_stays_pinned_and_next_turn_retries_primary() {
+    struct ScriptedPrimaryTts {
+        calls: Mutex<Vec<String>>,
+        fail_first_turn_sentence: AtomicBool,
+    }
+
+    impl Tts for ScriptedPrimaryTts {
+        fn synthesize<'a>(&'a self, text: &'a str) -> BoxFuture<'a, Result<Pcm, ProviderError>> {
+            Box::pin(async move {
+                self.calls.lock().unwrap().push(text.to_owned());
+                if text.contains("第一句失败")
+                    && self.fail_first_turn_sentence.load(Ordering::Acquire)
+                {
+                    // 故意稍作等待，确保第二句已经进入并发预取队列（lookahead）
+                    tokio::time::sleep(Duration::from_millis(25)).await;
+                    return Err(ProviderError::with_category(
+                        DiagCategory::Network,
+                        "豆包合成等待超时 (timeout)",
+                    ));
+                }
+                Ok(Pcm {
+                    samples: tone(24_000, 440.0, 180, 6000.0),
+                    sample_rate: 24_000,
+                })
+            })
+        }
+    }
+
+    struct NamedFallbackTts {
+        calls: Mutex<Vec<String>>,
+    }
+
+    impl Tts for NamedFallbackTts {
+        fn model_name(&self) -> Option<String> {
+            Some("kokoro".to_owned())
+        }
+
+        fn synthesize<'a>(&'a self, text: &'a str) -> BoxFuture<'a, Result<Pcm, ProviderError>> {
+            Box::pin(async move {
+                self.calls.lock().unwrap().push(text.to_owned());
+                Ok(Pcm {
+                    samples: tone(24_000, 660.0, 180, 6000.0),
+                    sample_rate: 24_000,
+                })
+            })
+        }
+    }
+
+    let temp = tempfile::tempdir().unwrap();
+    laser_runtime::settings_store::update(
+        &laser_runtime::settings_store::settings_path(temp.path()),
+        |map| {
+            map.insert(
+                laser_runtime::process_trace::SETTING_KEY.into(),
+                Value::Bool(true),
+            );
+            Ok(())
+        },
+    )
+    .unwrap();
+    let trace_dir = temp.path().join(laser_runtime::process_trace::TRACE_DIR);
+    let trace = laser_runtime::ProcessTrace::new(temp.path());
+
+    let primary = Arc::new(ScriptedPrimaryTts {
+        calls: Mutex::new(Vec::new()),
+        fail_first_turn_sentence: AtomicBool::new(true),
+    });
+    let fallback = Arc::new(NamedFallbackTts {
+        calls: Mutex::new(Vec::new()),
+    });
+    let asr = Arc::new(FakeAsr {
+        replies: Mutex::new(VecDeque::from([
+            Ok("请播报三句话".into()),
+            Ok("下一轮恢复主合成".into()),
+        ])),
+        ..Default::default()
+    });
+    let llm = Arc::new(FakeLlm {
+        rounds: Mutex::new(VecDeque::from([
+            say(&[
+                "第一句失败，测试降级。",
+                "第二句即使已预取也必须用兜底。",
+                "第三句同样只走兜底。",
+            ]),
+            say(&["下一轮重新主合成成功。"]),
+        ])),
+        ..Default::default()
+    });
+    let mut conversation = Conversation::new(
+        asr,
+        llm,
+        primary.clone(),
+        Arc::new(SimTestTools::default()),
+        ConversationSettings::default(),
+    )
+    .with_fallback_tts(fallback.clone());
+    conversation.process_trace = Some(trace.clone());
+
+    let diagnostics = DiagnosticsLog::new();
+    diagnostics.set_process_trace(trace.clone());
+    let registry = Arc::new(FakeRegistry::default());
+    let server = VoiceServer::start(
+        ServerConfig {
+            bind: IpAddr::V4(Ipv4Addr::LOCALHOST),
+            ws_port: 0,
+            http_port: 0,
+            mode: ServerMode::Chat,
+            conversation: Some(Arc::new(conversation)),
+            diagnostics,
+            idle_timeout: Duration::from_secs(60),
+            ..ServerConfig::default()
+        },
+        registry.clone(),
+    )
+    .unwrap();
+
+    let mut device = chat_device(&server, &registry, 1);
+
+    // 第 1 轮：第 1 句主合成超时，整轮 3 句都必须改走本地兜底，第 3 句绝不能再试主合成
+    speak_manual(&mut device, 1, 500);
+    let items1 = collect_items(&mut device);
+    assert!(
+        texts(&items1)
+            .iter()
+            .any(|t| t.contains("第三句同样只走兜底"))
+    );
+
+    let fb_turn1 = fallback.calls.lock().unwrap().clone();
+    assert_eq!(
+        fb_turn1,
+        vec![
+            "第一句失败，测试降级。",
+            "第二句即使已预取也必须用兜底。",
+            "第三句同样只走兜底。",
+        ],
+        "本轮一旦降级，剩余句子（含已预取的第二句与第三句）都必须由同一兜底合成"
+    );
+    let pri_turn1 = primary.calls.lock().unwrap().clone();
+    assert!(
+        !pri_turn1.iter().any(|s| s.contains("第三句")),
+        "降级锁定后绝不应再对本轮第三句调用主合成，实际调用：{pri_turn1:?}"
+    );
+
+    // 查第 1 轮 TurnDetail 与警告事件（等 end_turn 写完最终状态）
+    wait_until("第 1 轮明细收尾", || {
+        server
+            .turn_details_for_device(DEVICE, 5)
+            .iter()
+            .any(|d| d.turn == 1 && d.status == "done")
+    });
+    let details1 = server.turn_details_for_device(DEVICE, 5);
+    let t1 = details1
+        .iter()
+        .find(|d| d.turn == 1)
+        .expect("应存在第 1 轮明细");
+    assert_eq!(t1.tts_fallback_sentences, 3);
+    assert_eq!(t1.tts_fallback_model.as_deref(), Some("kokoro"));
+    assert_eq!(t1.tts_fallback_reasons, vec!["timeout".to_owned()]);
+    let events = server.status().events;
+    assert!(
+        events
+            .iter()
+            .any(|e| e.text.contains("主语音合成失败（类别：超时）")
+                && e.text.contains("第一句失败")),
+        "降级事件应写明主合成失败类别与原文摘要，实际事件：{events:?}"
+    );
+
+    // 第 2 轮：下一轮重新先试主合成且不走兜底
+    speak_manual(&mut device, 1, 500);
+    let items2 = collect_items(&mut device);
+    assert!(
+        texts(&items2)
+            .iter()
+            .any(|t| t.contains("下一轮重新主合成成功"))
+    );
+
+    let fb_after = fallback.calls.lock().unwrap().clone();
+    assert_eq!(fb_after.len(), 3, "第 2 轮主合成恢复正常后不应再调用兜底");
+    let pri_after = primary.calls.lock().unwrap().clone();
+    assert!(
+        pri_after.iter().any(|s| s.contains("下一轮重新主合成成功")),
+        "第 2 轮必须重新优先尝试主合成"
+    );
+    wait_until("第 2 轮明细收尾", || {
+        server
+            .turn_details_for_device(DEVICE, 5)
+            .iter()
+            .any(|d| d.turn == 2 && d.status == "done")
+    });
+    let details2 = server.turn_details_for_device(DEVICE, 5);
+    let t2 = details2
+        .iter()
+        .find(|d| d.turn == 2)
+        .expect("应存在第 2 轮明细");
+    assert_eq!(t2.tts_fallback_sentences, 0);
+
+    // 校验 ProcessTrace `turn_end` 记录了降级句数与兜底模型名（ProcessTrace 异步落盘，把 data 展平到顶层）
+    trace.flush();
+    wait_until("ProcessTrace turn_end 落盘", || {
+        std::fs::read_dir(&trace_dir)
+            .ok()
+            .into_iter()
+            .flatten()
+            .filter_map(|e| e.ok().map(|e| e.path()))
+            .filter(|p| p.is_dir())
+            .any(|day| {
+                std::fs::read_to_string(day.join(laser_runtime::process_trace::TIMELINE_JSONL))
+                    .ok()
+                    .is_some_and(|text| {
+                        text.lines().any(|line| {
+                            serde_json::from_str::<Value>(line).ok().is_some_and(|obj| {
+                                obj["kind"] == "turn_end" && obj["tts_fallback_sentences"] == 3
+                            })
+                        })
+                    })
+            })
+    });
+    let day = std::fs::read_dir(&trace_dir)
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .map(|e| e.path())
+        .find(|p| p.is_dir())
+        .expect("应生成过程记录日期目录");
+    let jsonl =
+        std::fs::read_to_string(day.join(laser_runtime::process_trace::TIMELINE_JSONL)).unwrap();
+    let turn1_end = jsonl
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .find(|obj| obj["kind"] == "turn_end" && obj["tts_fallback_sentences"] == 3)
+        .expect("ProcessTrace turn_end 应记录 tts_fallback_sentences=3");
+    assert_eq!(turn1_end["tts_fallback_model"], "kokoro");
+    assert_eq!(
+        turn1_end["tts_fallback_reasons"],
+        serde_json::json!(["timeout"])
+    );
+
+    drop(device);
+    server.stop();
+}
+
+/// n147：主合成出现可识别的并发 / 限流错误码（如豆包 45000292 / HTTP 429）后，
+/// 本会话停止“下一句提前合成”并写警告事件；后续轮次逐句合成（并发数恒为 1）。
+#[test]
+fn n147_rate_limit_failure_disables_session_prefetch_and_classifies_errors() {
+    use crate::{TtsFailureCategory, classify_tts_failure};
+
+    // 先核对各类错误码分类边界（尤其余额不足 402 不得误判为限流）
+    assert_eq!(
+        classify_tts_failure(&ProviderError::with_category(
+            DiagCategory::Quota,
+            "豆包合成失败：45000292 并发超限"
+        )),
+        TtsFailureCategory::RateLimit
+    );
+    assert_eq!(
+        classify_tts_failure(&ProviderError::with_category(
+            DiagCategory::Quota,
+            "HTTP 429 Too Many Requests"
+        )),
+        TtsFailureCategory::RateLimit
+    );
+    assert_eq!(
+        classify_tts_failure(&ProviderError::with_category(
+            DiagCategory::Quota,
+            "HTTP 402 账户余额不足 arrearage"
+        )),
+        TtsFailureCategory::Other
+    );
+    assert_eq!(
+        classify_tts_failure(&ProviderError::with_category(
+            DiagCategory::Auth,
+            "HTTP 401 invalid api key"
+        )),
+        TtsFailureCategory::Auth
+    );
+    assert_eq!(
+        classify_tts_failure(&ProviderError::with_category(
+            DiagCategory::Network,
+            "request timed out"
+        )),
+        TtsFailureCategory::Timeout
+    );
+
+    struct ConcurrencyTrackingTts {
+        fail_first: AtomicBool,
+        in_flight: AtomicUsize,
+        max_in_flight_turn2: AtomicUsize,
+        turn2_active: AtomicBool,
+    }
+
+    impl Tts for ConcurrencyTrackingTts {
+        fn synthesize<'a>(&'a self, text: &'a str) -> BoxFuture<'a, Result<Pcm, ProviderError>> {
+            Box::pin(async move {
+                if self.fail_first.swap(false, Ordering::AcqRel) {
+                    return Err(ProviderError::with_category(
+                        DiagCategory::Quota,
+                        "豆包合成失败：45000292 QPS 并发超限",
+                    ));
+                }
+                let current = self.in_flight.fetch_add(1, Ordering::AcqRel) + 1;
+                if self.turn2_active.load(Ordering::Acquire) {
+                    self.max_in_flight_turn2
+                        .fetch_max(current, Ordering::AcqRel);
+                }
+                tokio::time::sleep(Duration::from_millis(40)).await;
+                self.in_flight.fetch_sub(1, Ordering::AcqRel);
+                let _ = text;
+                Ok(Pcm {
+                    samples: tone(24_000, 440.0, 180, 6000.0),
+                    sample_rate: 24_000,
+                })
+            })
+        }
+    }
+
+    let primary = Arc::new(ConcurrencyTrackingTts {
+        fail_first: AtomicBool::new(true),
+        in_flight: AtomicUsize::new(0),
+        max_in_flight_turn2: AtomicUsize::new(0),
+        turn2_active: AtomicBool::new(false),
+    });
+    let asr = Arc::new(FakeAsr {
+        replies: Mutex::new(VecDeque::from([
+            Ok("第一轮触发限流".into()),
+            Ok("第二轮验证串行合成".into()),
+        ])),
+        ..Default::default()
+    });
+    let llm = Arc::new(FakeLlm {
+        rounds: Mutex::new(VecDeque::from([
+            say(&["触发限流的一句。"]),
+            say(&["第一句串行合成。", "第二句不提前预取。", "第三句继续串行。"]),
+        ])),
+        ..Default::default()
+    });
+    let conversation = Conversation::new(
+        asr,
+        llm,
+        primary.clone(),
+        Arc::new(SimTestTools::default()),
+        ConversationSettings::default(),
+    )
+    .with_fallback_tts(Arc::new(FakeTts::default()));
+
+    let registry = Arc::new(FakeRegistry::default());
+    let server = VoiceServer::start(
+        ServerConfig {
+            bind: IpAddr::V4(Ipv4Addr::LOCALHOST),
+            ws_port: 0,
+            http_port: 0,
+            mode: ServerMode::Chat,
+            conversation: Some(Arc::new(conversation)),
+            idle_timeout: Duration::from_secs(60),
+            ..ServerConfig::default()
+        },
+        registry.clone(),
+    )
+    .unwrap();
+
+    let mut device = chat_device(&server, &registry, 1);
+
+    // 第 1 轮触发并发限流 -> 降级兜底并停用本会话预取
+    speak_manual(&mut device, 1, 500);
+    let _ = collect_items(&mut device);
+    assert!(
+        server
+            .status()
+            .events
+            .iter()
+            .any(|e| e.text.contains("并发或限流") && e.text.contains("本会话已停用下一句提前合成")),
+        "触发限流后应记录停止预取的警告事件，实际事件：{:?}",
+        server.status().events
+    );
+
+    // 第 2 轮三句话：即使每句慢 40ms，也不得同时存在 2 个并发合成请求
+    primary.turn2_active.store(true, Ordering::Release);
+    speak_manual(&mut device, 1, 500);
+    let items2 = collect_items(&mut device);
+    assert!(texts(&items2).iter().any(|t| t.contains("第三句继续串行")));
+    assert_eq!(
+        primary.max_in_flight_turn2.load(Ordering::Acquire),
+        1,
+        "限流停预取后本会话后续句子必须逐句合成（并发数为 1）"
+    );
+
+    drop(device);
+    server.stop();
+}
+
+/// n147：`TurnEvent::SpeechMore` 收到与首块采样率不同的后续块时，重建重采样器按正确比例输出并写警告事件。
+#[test]
+fn n147_speech_more_sample_rate_change_rebuilds_resampler_and_emits_warning() {
+    struct RateSwitchingStreamTts;
+
+    impl Tts for RateSwitchingStreamTts {
+        fn synthesize<'a>(&'a self, _: &'a str) -> BoxFuture<'a, Result<Pcm, ProviderError>> {
+            Box::pin(async {
+                Ok(Pcm {
+                    samples: tone(24_000, 440.0, 240, 6000.0),
+                    sample_rate: 24_000,
+                })
+            })
+        }
+
+        fn synthesize_stream<'a>(
+            &'a self,
+            _: &'a str,
+            tx: tokio::sync::mpsc::UnboundedSender<Pcm>,
+        ) -> BoxFuture<'a, Result<(), ProviderError>> {
+            Box::pin(async move {
+                // 首块：240 ms @ 24 kHz（5760 样本 -> 下行 24 kHz 下 4 帧）
+                let _ = tx.send(Pcm {
+                    samples: tone(24_000, 440.0, 240, 6000.0),
+                    sample_rate: 24_000,
+                });
+                // 后续块：240 ms @ 16 kHz（3840 样本 -> 正确重建重采样器到 24 kHz 后也是 5760 样本 = 4 帧）
+                let _ = tx.send(Pcm {
+                    samples: tone(16_000, 520.0, 240, 6000.0),
+                    sample_rate: 16_000,
+                });
+                Ok(())
+            })
+        }
+    }
+
+    let asr = Arc::new(FakeAsr {
+        replies: Mutex::new(VecDeque::from([Ok("测试采样率切换".into())])),
+        ..Default::default()
+    });
+    let llm = Arc::new(FakeLlm {
+        rounds: Mutex::new(VecDeque::from([say(&["流内采样率切换测试。"])])),
+        ..Default::default()
+    });
+    let conversation = Conversation::new(
+        asr,
+        llm,
+        Arc::new(RateSwitchingStreamTts),
+        Arc::new(SimTestTools::default()),
+        ConversationSettings::default(),
+    );
+    let registry = Arc::new(FakeRegistry::default());
+    let server = VoiceServer::start(
+        ServerConfig {
+            bind: IpAddr::V4(Ipv4Addr::LOCALHOST),
+            ws_port: 0,
+            http_port: 0,
+            mode: ServerMode::Chat,
+            conversation: Some(Arc::new(conversation)),
+            idle_timeout: Duration::from_secs(60),
+            ..ServerConfig::default()
+        },
+        registry.clone(),
+    )
+    .unwrap();
+
+    let mut device = chat_device(&server, &registry, 1);
+    speak_manual(&mut device, 1, 500);
+    let items = collect_items(&mut device);
+    let frames = items
+        .iter()
+        .filter(|item| matches!(item, Item::Frame))
+        .count();
+    assert_eq!(
+        frames, 8,
+        "240ms@24k + 240ms@16k 正确重采样到 24kHz（60ms/帧）应准确产出 8 帧，实际 {frames} 帧"
+    );
+    assert!(
+        server.status().events.iter().any(|e| e
+            .text
+            .contains("后续音频块采样率变化（24000 Hz → 16000 Hz），已重建重采样器")),
+        "采样率变化时必须记一条警告事件，实际事件：{:?}",
+        server.status().events
+    );
+
+    drop(device);
+    server.stop();
+}
+
+/// n147：调试只读合成接口 `/debug/v1/tts/models` 与 `/debug/v1/tts/synthesize`
+/// 强制校验开关/令牌/Origin 门禁，返回有效 WAV/采样率/耗时，且绝不干扰在线设备会话。
+#[test]
+fn n147_debug_tts_endpoints_enforce_auth_and_do_not_interfere_with_active_session() {
+    use crate::{
+        DebugTtsBenchControl, DebugTtsBenchError, DebugTtsModelEntry, DebugTtsModelsOverview,
+        DebugTtsRoleInfo, DebugTtsSynthOutput, DebugTtsSynthRequest,
+    };
+
+    struct FakeTtsBenchControl {
+        reset_count: AtomicUsize,
+    }
+
+    impl DebugTtsBenchControl for FakeTtsBenchControl {
+        fn list_models(&self) -> Result<DebugTtsModelsOverview, DebugTtsBenchError> {
+            Ok(DebugTtsModelsOverview {
+                primary: Some(DebugTtsRoleInfo {
+                    id: "cloud".into(),
+                    label: "云端合成（doubao / seed-tts-2.0）".into(),
+                    kind: "cloud".into(),
+                    provider: "doubao".into(),
+                    model: "seed-tts-2.0".into(),
+                    voice: "zh_female_test".into(),
+                    speed: 1.2,
+                    speed_adjustable: true,
+                }),
+                fallback: Some(DebugTtsRoleInfo {
+                    id: "kokoro".into(),
+                    label: "Kokoro 中文".into(),
+                    kind: "local".into(),
+                    provider: "local".into(),
+                    model: "kokoro".into(),
+                    voice: "50 · 小智".into(),
+                    speed: 1.2,
+                    speed_adjustable: true,
+                }),
+                models: vec![
+                    DebugTtsModelEntry {
+                        id: "kokoro".into(),
+                        label: "Kokoro 中文".into(),
+                        kind: "local".into(),
+                        provider: "local".into(),
+                        installed: true,
+                        ready: true,
+                        reason: None,
+                        voice: "50 · 小智".into(),
+                        speed: 1.2,
+                        speed_adjustable: true,
+                        is_primary: false,
+                        is_fallback: true,
+                        paid: false,
+                    },
+                    DebugTtsModelEntry {
+                        id: "cloud".into(),
+                        label: "云端合成（doubao / seed-tts-2.0）".into(),
+                        kind: "cloud".into(),
+                        provider: "doubao".into(),
+                        installed: true,
+                        ready: true,
+                        reason: None,
+                        voice: "zh_female_test".into(),
+                        speed: 1.2,
+                        speed_adjustable: true,
+                        is_primary: true,
+                        is_fallback: false,
+                        paid: true,
+                    },
+                ],
+            })
+        }
+
+        fn synthesize(
+            &self,
+            req: DebugTtsSynthRequest,
+        ) -> Result<DebugTtsSynthOutput, DebugTtsBenchError> {
+            if req.model_id != "kokoro" {
+                return Err(DebugTtsBenchError::new(
+                    404,
+                    "unknown_tts_model",
+                    "未找到模型",
+                ));
+            }
+            Ok(DebugTtsSynthOutput {
+                model_id: "kokoro".into(),
+                label: "Kokoro 中文".into(),
+                kind: "local".into(),
+                voice: "50 · 小智".into(),
+                speed: req.speed.unwrap_or(1.2),
+                sample_rate: 24_000,
+                first_chunk_ms: 42,
+                total_ms: 95,
+                rate_changed: false,
+                samples: tone(24_000, 440.0, 200, 6000.0),
+            })
+        }
+
+        fn reset_workers(&self) {
+            self.reset_count.fetch_add(1, Ordering::AcqRel);
+        }
+    }
+
+    let bench_ctrl = Arc::new(FakeTtsBenchControl {
+        reset_count: AtomicUsize::new(0),
+    });
+    let asr = Arc::new(FakeAsr {
+        replies: Mutex::new(VecDeque::from([Ok("会话照常工作".into())])),
+        ..Default::default()
+    });
+    let llm = Arc::new(FakeLlm {
+        rounds: Mutex::new(VecDeque::from([say(&["收到，会话未受干扰。"])])),
+        ..Default::default()
+    });
+    let conversation = Conversation::new(
+        asr,
+        llm,
+        Arc::new(FakeTts::default()),
+        Arc::new(SimTestTools::default()),
+        ConversationSettings::default(),
+    );
+    let registry = Arc::new(FakeRegistry::default());
+    let server = VoiceServer::start(
+        ServerConfig {
+            bind: IpAddr::V4(Ipv4Addr::LOCALHOST),
+            ws_port: 0,
+            http_port: 0,
+            mode: ServerMode::Chat,
+            conversation: Some(Arc::new(conversation)),
+            debug_tts_bench: Some(bench_ctrl.clone()),
+            idle_timeout: Duration::from_secs(60),
+            ..ServerConfig::default()
+        },
+        registry.clone(),
+    )
+    .unwrap();
+
+    let mut device = chat_device(&server, &registry, 1);
+    wait_until("设备在线", || {
+        !server.active_device_sessions().is_empty()
+    });
+
+    let token = "n147-tts-bench-token-0123456789abcdef0123456789";
+    let now = crate::unix_now();
+    let port = server
+        .enable_debug_api(0, token.into(), now, now + 3600, None)
+        .unwrap();
+    let base = format!("http://127.0.0.1:{port}");
+    let client = reqwest::blocking::Client::builder()
+        .no_proxy()
+        .build()
+        .unwrap();
+
+    // 1. 无令牌、错误令牌与带 Origin 均拒绝
+    assert_eq!(
+        client
+            .get(format!("{base}/debug/v1/tts/models"))
+            .send()
+            .unwrap()
+            .status(),
+        401
+    );
+    assert_eq!(
+        client
+            .post(format!("{base}/debug/v1/tts/synthesize"))
+            .header("Authorization", "Bearer wrong-token")
+            .json(&serde_json::json!({"model_id": "kokoro", "text": "测试"}))
+            .send()
+            .unwrap()
+            .status(),
+        401
+    );
+    assert_eq!(
+        client
+            .post(format!("{base}/debug/v1/tts/synthesize"))
+            .header("Authorization", format!("Bearer {token}"))
+            .header("Origin", "http://localhost:5173")
+            .json(&serde_json::json!({"model_id": "kokoro", "text": "测试"}))
+            .send()
+            .unwrap()
+            .status(),
+        403
+    );
+
+    // 2. 合法令牌调用 GET /debug/v1/tts/models 与 POST /debug/v1/tts/synthesize
+    let models_res = client
+        .get(format!("{base}/debug/v1/tts/models"))
+        .header("Authorization", format!("Bearer {token}"))
+        .send()
+        .unwrap();
+    assert_eq!(models_res.status(), 200);
+    let models_json: Value = models_res.json().unwrap();
+    assert_eq!(models_json["primary"]["id"], "cloud");
+    assert_eq!(models_json["fallback"]["id"], "kokoro");
+    assert_eq!(models_json["models"].as_array().unwrap().len(), 2);
+
+    let synth_res = client
+        .post(format!("{base}/debug/v1/tts/synthesize"))
+        .header("Authorization", format!("Bearer {token}"))
+        .json(&serde_json::json!({
+            "model_id": "kokoro",
+            "text": "你好，这是离线横评测试。",
+            "format": "wav"
+        }))
+        .send()
+        .unwrap();
+    assert_eq!(synth_res.status(), 200);
+    let synth_json: Value = synth_res.json().unwrap();
+    assert_eq!(synth_json["model_id"], "kokoro");
+    assert_eq!(synth_json["sample_rate"], 24_000);
+    assert_eq!(synth_json["duration_ms"], 200);
+    assert_eq!(synth_json["first_chunk_ms"], 42);
+    assert_eq!(synth_json["total_ms"], 95);
+    let b64 = synth_json["audio_base64"].as_str().unwrap();
+    assert!(b64.starts_with("UklGR"), "WAV base64 应以 RIFF 头开头");
+
+    // 3. 验证在线设备完全不受离线合成接口干扰，且随后仍能正常对话
+    assert!(
+        server.turn_details_for_device(DEVICE, 5).is_empty(),
+        "离线合成不应产生设备轮次记录"
+    );
+    speak_manual(&mut device, 1, 500);
+    let items = collect_items(&mut device);
+    assert!(
+        texts(&items)
+            .iter()
+            .any(|t| t.contains("收到，会话未受干扰"))
+    );
+
+    // 4. 关闭调试开关后拒绝访问并回收横评子进程
+    server.disable_debug_api();
+    assert!(
+        bench_ctrl.reset_count.load(Ordering::Acquire) >= 1,
+        "关闭调试开关时必须回收横评缓存进程"
+    );
+    assert!(
+        client
+            .get(format!("{base}/debug/v1/tts/models"))
+            .header("Authorization", format!("Bearer {token}"))
+            .send()
+            .is_err(),
+        "关闭调试开关后 127.0.0.1 调试监听应停止接受请求"
+    );
+
+    drop(device);
+    server.stop();
+}

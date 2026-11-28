@@ -701,3 +701,78 @@ test("n146 文字直通在常连待机（audio_channel_open=false）时先用唤
     }
   }
 });
+
+test("n147 文字直通报告统计每轮合成降级句数、兜底模型与失败类别", async () => {
+  const runtimeDir = mkdtempSync(join(tmpdir(), "moss-n147-live-fb-"));
+  const debugToken = "fake_n147_live_fb_token_0123456789abcdef";
+  const fake = await startFakeDebugServer({
+    token: debugToken,
+    devices: [
+      {
+        device_id: "aa:bb:cc:11:22:33",
+        session_id: "sess-fb",
+        state: "listening",
+        level: 0,
+        audio_channel_open: true,
+      },
+    ],
+    turnBehavior: ({ deviceId, turnId, turn, text }) => ({
+      turn_id: turnId,
+      device_id: deviceId,
+      session_id: "sess-fb",
+      turn,
+      simulated: true,
+      status: "done",
+      outcome: "done",
+      route: "llm",
+      injected_text: text,
+      corrected_text: text,
+      stages_ms: { llm_done: 300, turn_end: 850 },
+      tools: [],
+      reply: "第一句。第二句。",
+      spoken: "第一句。第二句。",
+      playback: { frames: 8, underruns: 0, stall_ms: 0 },
+      tts_fallback_sentences: turn === 1 ? 2 : 0,
+      tts_fallback_model: turn === 1 ? "kokoro" : null,
+      tts_fallback_reasons: turn === 1 ? ["rate_limit"] : [],
+      device_online: true,
+      device_state: "listening",
+      device_level: 0,
+    }),
+  });
+  try {
+    mkdirSync(join(runtimeDir, "debug"), { recursive: true });
+    writeFileSync(join(runtimeDir, "debug", "voice-debug.token"), debugToken, "utf8");
+    const corpusFile = join(runtimeDir, "corpus.json");
+    writeFileSync(
+      corpusFile,
+      JSON.stringify({
+        name: "n147-fb",
+        turns: [
+          { id: "t1", label: "限流降级轮", text: "报一下机器状态" },
+          { id: "t2", label: "主合成恢复轮", text: "再说一遍" },
+        ],
+      }),
+      "utf8",
+    );
+    const res = await runLiveDebugBench({
+      runtimeDir,
+      url: fake.baseUrl,
+      corpus: corpusFile,
+      pollIntervalMs: 20,
+    });
+    assert.equal(res.exitCode, 0);
+    assert.equal(res.summary.playback.total_fallback_sentences, 2);
+    assert.equal(res.summary.playback.fallback_turns_count, 1);
+    assert.equal(res.summary.playback.fallback_turns[0].fallback_model, "kokoro");
+    assert.deepEqual(res.summary.playback.fallback_turns[0].fallback_reason_labels, ["并发或限流"]);
+
+    const report = readFileSync(join(res.archiveDir, "report.md"), "utf8");
+    assert.match(report, /合成降级.*1 轮 \/ 2 句.*并发或限流/);
+    assert.match(report, /语音合成降级明细/);
+    assert.match(report, /降级 2 句（兜底 kokoro · 并发或限流）/);
+  } finally {
+    await fake.close();
+    rmSync(runtimeDir, { recursive: true, force: true });
+  }
+});

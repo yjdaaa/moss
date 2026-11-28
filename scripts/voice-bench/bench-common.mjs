@@ -14,6 +14,38 @@ export const DEFAULT_TURN_TIMEOUT_MS = 90_000;
 export const DEFAULT_IDLE_WAIT_MS = 30_000;
 export const DEFAULT_POLL_INTERVAL_MS = 250;
 
+export const TTS_FAILURE_CATEGORY_LABELS = {
+  timeout: "超时",
+  rate_limit: "并发或限流",
+  auth: "鉴权",
+  network: "网络",
+  other: "其他",
+};
+
+/** 把服务端返回的 TTS 主合成失败类别 slug 转成可读中文标签。 */
+export function ttsFailureCategoryLabel(slug) {
+  const key = String(slug || "").trim().toLowerCase();
+  if (!key) return "其他";
+  return TTS_FAILURE_CATEGORY_LABELS[key] || String(slug).trim();
+}
+
+/** 格式化单轮的语音合成降级摘要（用于诊断表单元格）。 */
+export function formatTtsFallbackBrief({ sentences = 0, model = null, reasons = [] } = {}) {
+  const count = Number(sentences) || 0;
+  if (count <= 0) return "—";
+  const reasonLabels = [
+    ...new Set(
+      (Array.isArray(reasons) ? reasons : [])
+        .filter((r) => typeof r === "string" && r.trim().length > 0)
+        .map((r) => ttsFailureCategoryLabel(r)),
+    ),
+  ];
+  const extras = [];
+  if (model) extras.push(`兜底 ${model}`);
+  if (reasonLabels.length > 0) extras.push(reasonLabels.join("、"));
+  return extras.length > 0 ? `降级 ${count} 句（${extras.join(" · ")}）` : `降级 ${count} 句`;
+}
+
 /** 与 `laser_runtime::RuntimeRoot::default_base` 一致的运行目录推断。 */
 export function defaultRuntimeDir(platform = process.platform, env = process.env, home = homedir()) {
   if (env.MOSS_RUNTIME_DIR && String(env.MOSS_RUNTIME_DIR).trim()) {
@@ -363,6 +395,26 @@ export function controlBenchWindow(baseUrl, token, { deviceId, action, maxMinute
   return debugFetch(baseUrl, token, "/debug/v1/bench-window", {
     method: "POST",
     body,
+  });
+}
+
+export function listDebugTtsModels(baseUrl, token, { timeoutMs = 15_000 } = {}) {
+  return debugFetch(baseUrl, token, "/debug/v1/tts/models", { timeoutMs });
+}
+
+export function synthesizeDebugTts(
+  baseUrl,
+  token,
+  { modelId, text, format = "wav", speed = undefined, speaker = undefined },
+  { timeoutMs = 120_000 } = {},
+) {
+  const body = { model_id: modelId, text, format };
+  if (typeof speed === "number" && Number.isFinite(speed)) body.speed = speed;
+  if (Number.isInteger(speaker)) body.speaker = speaker;
+  return debugFetch(baseUrl, token, "/debug/v1/tts/synthesize", {
+    method: "POST",
+    body,
+    timeoutMs,
   });
 }
 

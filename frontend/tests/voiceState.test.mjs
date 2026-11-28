@@ -2791,6 +2791,7 @@ test("VC4/VD4/VD6 AI 联调与测试状态清单、真人录音前提提示词�
     e2ePrompt,
     /asr-bench\.mjs --models sense_voice,sense_voice_2025,x_asr_streaming,qwen3_asr_0_6b,firered_asr2_ctc --noise-levels clean,fan,pump/,
   );
+  assert.match(e2ePrompt, /离线合成横评.*默认本地.*--models cloud.*同意.*tts-bench\.mjs/);
   assert.match(e2ePrompt, /云端.*费用/);
   assert.match(e2ePrompt, /scripts\/voice-bench\/README\.md/);
   // 子代理 4 角色分工 + 无子代理回退 + 真机串行 + 最多 3 轮 + 收尾关闭开关
@@ -2908,6 +2909,7 @@ test("VD2/VD5 录制测试语料：状态切换、16k 重采样、时长/电平/
   const {
     BENCH_RECORDINGS_CLEAR_ALL_CONFIRM_TEXT,
     BENCH_RECORDINGS_DELETE_ITEM_CONFIRM_TEXT,
+    BENCH_RECORDING_STALE_TEXT,
     analyzeRecordingQuality,
     asrCorpusItemSourceView,
     asrCorpusTextDiffView,
@@ -2917,6 +2919,7 @@ test("VD2/VD5 录制测试语料：状态切换、16k 重采样、时长/电平/
     formatCorpusPromptSegments,
     liveMicLevelView,
     micPermissionErrorHint,
+    normalizeCorpusCompareText,
     resampleFloatTo16k,
     validateSpeakerLabel,
   } = await import("../src/voiceState.js");
@@ -2993,7 +2996,7 @@ test("VD2/VD5 录制测试语料：状态切换、16k 重采样、时长/电平/
 
   const okDraftGuide = benchRecordingGuideState({
     corpusItems: corpus,
-    recordings: [{ speaker: "我", corpus_id: "c1", duration_ms: 1200, peak_level: 40 }],
+    recordings: [{ speaker: "我", corpus_id: "c1", text: "第一句。", duration_ms: 1200, peak_level: 40 }],
     speaker: "我",
     currentIndex: 0,
     draft: { wavDataUrl: "data:audio/wav;base64,AA==", quality: good },
@@ -3001,6 +3004,42 @@ test("VD2/VD5 录制测试语料：状态切换、16k 重采样、时长/电平/
   assert.equal(okDraftGuide.progressText, "已录 1 / 2");
   assert.equal(okDraftGuide.canSave, true);
   assert.equal(okDraftGuide.canPreview, true);
+
+  // 5a. n148 语料句子更新后，旧文字录音标为“句子已更新，请重录”，不计入已录数与录齐，导航按未录处理并跳向该句
+  assert.equal(normalizeCorpusCompareText("把你的音量调到五十！"), normalizeCorpusCompareText("把你的音量调到五十"));
+  const staleStandardGuide = benchRecordingGuideState({
+    corpusItems: corpus,
+    recordings: [
+      { speaker: "我", corpus_id: "c1", text: "第一句", duration_ms: 1200, peak_level: 40 },
+      { speaker: "我", corpus_id: "c2", text: "旧版第二句", duration_ms: 1100, peak_level: 38 },
+    ],
+    speaker: "我",
+    currentIndex: 1,
+  });
+  assert.equal(staleStandardGuide.recordedCount, 1);
+  assert.equal(staleStandardGuide.staleCount, 1);
+  assert.equal(staleStandardGuide.complete, false);
+  assert.equal(staleStandardGuide.progressText, "已录 1 / 2");
+  assert.equal(staleStandardGuide.recordedMap.has("c2"), false, "过期句在导航里按未录处理");
+  assert.equal(staleStandardGuide.staleMap.has("c2"), true);
+  assert.equal(staleStandardGuide.currentSaved, null);
+  assert.equal(staleStandardGuide.currentStale?.stale, true);
+  assert.equal(staleStandardGuide.currentStale?.stale_reason, BENCH_RECORDING_STALE_TEXT);
+  assert.equal(staleStandardGuide.canRetry, true);
+  assert.equal(staleStandardGuide.canPreview, true);
+  assert.equal(
+    benchRecordingGuideState({
+      corpusItems: corpus,
+      recordings: [
+        { speaker: "我", corpus_id: "c1", text: "第一句", duration_ms: 1200, peak_level: 40 },
+        { speaker: "我", corpus_id: "c2", text: "旧版第二句", duration_ms: 1100, peak_level: 38 },
+      ],
+      speaker: "我",
+      currentIndex: 0,
+    }).nextUnrecordedIndex,
+    1,
+    "保存当前句后应自动跳向过期未重录句",
+  );
 
   // 5b. n146 唤醒词条目独立标注、动态匹配当前唤醒词文本，不计入 13 句标准语料进度
   const corpusWithWake = [
@@ -3031,6 +3070,7 @@ test("VD2/VD5 录制测试语料：状态切换、16k 重采样、时长/电平/
     currentIndex: 0,
   });
   assert.equal(staleWakeGuide.wakeRecorded, false, "唤醒词变更后旧文本录音不再视为已录");
+  assert.equal(staleWakeGuide.wakeStale, true, "唤醒词变更后旧文本录音应标为过期需重录");
 
   // 6. 权限拒绝提示覆盖 macOS / Windows / Linux
   const deniedErr = Object.assign(new Error("Permission denied"), { name: "NotAllowedError" });
@@ -3051,6 +3091,11 @@ test("VD2/VD5 录制测试语料：状态切换、16k 重采样、时长/电平/
   assert.match(recSrc, /不用于声纹/);
   assert.match(recSrc, /if\s*\(!active\)/);
   assert.match(recSrc, /stopPreviewAudio/);
+  assert.match(recSrc, /BENCH_RECORDING_STALE_TEXT/);
+  assert.match(recSrc, /is-unrecorded is-stale/);
+  assert.match(recSrc, /id="voice-bench-rec-stale-badge"/);
+  assert.match(recSrc, /id="voice-bench-rec-stale-hint"/);
+  assert.match(recSrc, /id="voice-bench-recordings-stale-count"/);
 
   // 8. 预期考核点胶囊、自动跳下一未录句、实时麦克风电平视图与识别语料来源/错字对比视图
   const badges = formatCorpusExpectBadges({

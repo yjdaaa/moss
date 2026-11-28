@@ -109,6 +109,15 @@ pub struct TurnDetail {
     pub corpus_date: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub corpus_turn_id: Option<String>,
+    /// n147 本轮通过本地兜底合成产出的句数（0 表示全部由主合成完成）
+    #[serde(default)]
+    pub tts_fallback_sentences: u32,
+    /// n147 本轮使用的本地兜底模型标识
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tts_fallback_model: Option<String>,
+    /// n147 本轮触发主合成降级的失败类别列表（`timeout` / `rate_limit` / `auth` / `network` / `other`）
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tts_fallback_reasons: Vec<String>,
 }
 
 /// 已脱敏的语音对话记录（说了什么、调了什么工具、回了什么）。

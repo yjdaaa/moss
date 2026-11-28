@@ -712,11 +712,44 @@ fn service_error(message: &Message) -> ProviderError {
         .and_then(serde_json::Value::as_str)
         .map(str::to_owned)
         .unwrap_or(text);
-    let code = message
-        .error_code
+    let numeric_code = message.error_code.map(i64::from).or_else(|| {
+        value
+            .as_ref()
+            .and_then(|value| value.get("status_code").and_then(serde_json::Value::as_i64))
+    });
+    let code = numeric_code
         .map(|code| format!("（错误码 {code}）"))
         .unwrap_or_default();
-    ProviderError::new(format!("豆包合成出错{code}{}", safe_hint(&detail)))
+    let lower = detail.to_ascii_lowercase();
+    let category = match numeric_code {
+        Some(45_000_003 | 45_000_292 | 55_000_031) => crate::DiagCategory::Quota,
+        Some(45_000_081) => crate::DiagCategory::Network,
+        Some(45_000_010) => crate::DiagCategory::Auth,
+        _ if lower.contains("concurrency")
+            || lower.contains("concurrent")
+            || lower.contains("rate limit")
+            || lower.contains("ratelimit")
+            || lower.contains("too many requests")
+            || lower.contains("quota exceeded")
+            || lower.contains("qps") =>
+        {
+            crate::DiagCategory::Quota
+        }
+        _ if lower.contains("timeout") || lower.contains("timed out") => {
+            crate::DiagCategory::Network
+        }
+        _ if lower.contains("unauthorized")
+            || lower.contains("auth fail")
+            || lower.contains("invalid api key") =>
+        {
+            crate::DiagCategory::Auth
+        }
+        _ => crate::DiagCategory::Model,
+    };
+    ProviderError::with_category(
+        category,
+        format!("豆包合成出错{code}{}", safe_hint(&detail)),
+    )
 }
 
 async fn send_message(ws: &mut Ws, message: &Message) -> Result<(), ProviderError> {
@@ -729,7 +762,9 @@ async fn next_message(ws: &mut Ws) -> Result<Message, ProviderError> {
     loop {
         let message = tokio::time::timeout(TTS_IDLE_TIMEOUT, ws.next())
             .await
-            .map_err(|_| ProviderError::new("豆包合成等待超时"))?;
+            .map_err(|_| {
+                ProviderError::with_category(crate::DiagCategory::Network, "豆包合成等待超时")
+            })?;
         match message {
             Some(Ok(WsMessage::Binary(data))) => return bidirection::unmarshal(&data),
             Some(Ok(WsMessage::Close(_))) | None => return Err(server_closed("豆包合成")),
@@ -763,7 +798,12 @@ impl Tts for DoubaoTts {
         Box::pin(async move {
             tokio::time::timeout(TTS_TOTAL_TIMEOUT, self.speak(text, &chunks))
                 .await
-                .unwrap_or_else(|_| Err(ProviderError::new("豆包合成超时")))
+                .unwrap_or_else(|_| {
+                    Err(ProviderError::with_category(
+                        crate::DiagCategory::Network,
+                        "豆包合成超时",
+                    ))
+                })
         })
     }
 }

@@ -1010,7 +1010,7 @@ test("VE1/VE3/VE4 网上真人语音按目录标为 online-human、强制 4 字�
   };
 
   // 1. 指令句过滤规则：停止/退出/播放音乐/音量/亮度/静音/关机/重启一律拦截，日常句放行
-  for (const bad of ["停", "退下", "请播放一首轻音乐", "帮我放首歌吧", "把音量调大一点", "调高屏幕亮度", "现在静音", "帮我关机", "重启一下小智", "开始雕刻"]) {
+  for (const bad of ["停", "退下", "请播放一首轻音乐", "帮我放首歌吧", "把音量调大一点", "调高屏幕亮度", "现在静音", "帮我关机", "帮我重启一下设备", "开始雕刻"]) {
     assert.equal(isOnlineCommandLikeText(bad).blocked, true, `疑似指令句必须被过滤：${bad}`);
   }
   assert.equal(isOnlineCommandLikeText("今天北京天气晴朗适合出门散步").blocked, false);
@@ -1931,6 +1931,120 @@ test("n146 返工：退出后仅 device_disconnected 且同会话才重开、用
     } finally {
       await expiredServer.close();
     }
+  } finally {
+    rmSync(runtimeDir, { recursive: true, force: true });
+  }
+});
+
+test("n147 整体测试报告标记合成降级轮次、句数与主合成失败类别", async () => {
+  const { buildE2eReportMarkdown, buildE2eSummary, buildTurnAttribution } = await import(
+    "../voice-bench/xiaozhi-e2e.mjs"
+  );
+  const spec = { id: "t1", label: "长回复降级", text: "报一下三毫米椴木参数" };
+  const attr = buildTurnAttribution({
+    spec,
+    playback: { started_at_ms: 1000, ended_at_ms: 2000, duration_ms: 1000 },
+    detail: {
+      route: "llm",
+      injected_text: spec.text,
+      corrected_text: spec.text,
+      speech_began_at_ms: 1050,
+      speech_end_at_ms: 2200,
+      first_audio_frame_at_ms: 2600,
+      stages_ms: { first_synthesis_ready: 220, first_audio_frame: 600, turn_end: 1800 },
+      tools: [],
+      reply: "建议功率百分之六十五。速度一千二。",
+      spoken: "建议功率百分之六十五。速度一千二。",
+      playback: { frames: 12, underruns: 0, stall_ms: 0 },
+      tts_fallback_sentences: 2,
+      tts_fallback_model: "kokoro",
+      tts_fallback_reasons: ["timeout", "rate_limit"],
+    },
+  });
+  assert.equal(attr.tts_playback.fallback_sentences, 2);
+  assert.equal(attr.tts_playback.fallback_model, "kokoro");
+  assert.deepEqual(attr.tts_playback.fallback_reasons, ["timeout", "rate_limit"]);
+
+  const turns = [
+    {
+      index: 1,
+      id: "t1",
+      label: spec.label,
+      verdict: "passed",
+      wall_ms: 1900,
+      speaker: "我",
+      source_type: "human-recording",
+      attribution: attr,
+    },
+  ];
+  const summary = buildE2eSummary({
+    runId: "e2e-n147-test",
+    deviceId: "aa:bb:cc:11:22:33",
+    corpusName: "test",
+    noisePreset: null,
+    noiseGain: 0,
+    compareDigital: false,
+    startedAtMs: 1000,
+    finishedAtMs: 3000,
+    calibration: null,
+    autoLabeledCount: 0,
+    turns,
+  });
+  assert.equal(summary.playback.total_fallback_sentences, 2);
+  assert.equal(summary.playback.fallback_turns_count, 1);
+  assert.deepEqual(summary.playback.fallback_turns[0].fallback_reason_labels, ["超时", "并发或限流"]);
+
+  const report = buildE2eReportMarkdown(summary, turns);
+  assert.match(report, /\| 合成降级 \| 降级 1 轮 \/ 2 句（超时、并发或限流） \|/);
+  assert.match(report, /通过（已降级）/);
+  assert.match(report, /### 4\.1 语音合成降级明细/);
+  assert.match(report, /tts-bench\.mjs/);
+});
+
+test("n148 标准语料第二人称去“小智”称呼，且旧文字录音不命中标准句也不落入自由句池", async () => {
+  const { DEFAULT_E2E_CORPUS_PATH } = await import("../voice-bench/xiaozhi-e2e.mjs");
+  const { prepareVoiceAssets } = await import("../voice-bench/voice-assets.mjs");
+
+  const defaultCorpus = JSON.parse(readFileSync(DEFAULT_E2E_CORPUS_PATH, "utf8"));
+  const standardTurns = defaultCorpus.turns.filter((t) => t.purpose !== "wake" && t.id !== "wake_word");
+  for (const t of standardTurns) {
+    assert.ok(!t.text.includes("小智"), `标准语料 ${t.id} 不应写死“小智”称呼：${t.text}`);
+  }
+  const volTurn = standardTurns.find((t) => t.id === "device_volume");
+  const briTurn = standardTurns.find((t) => t.id === "device_brightness");
+  assert.equal(volTurn.text, "把你的音量调到五十");
+  assert.equal(volTurn.expect_tool, "self.audio_speaker.set_volume");
+  assert.equal(briTurn.text, "把你的屏幕亮度调到七十");
+  assert.equal(briTurn.expect_tool, "self.screen.set_brightness");
+
+  const runtimeDir = mkdtempSync(join(tmpdir(), "moss-n148-stale-"));
+  try {
+    // status_fast_read 仅多一个句号（规范化后一致 -> 应命中）；device_volume 为旧句（规范化不一致 -> 绝不被使用）
+    writeHumanRecording(runtimeDir, "我", "status_fast_read", "激光机现在什么状态。", 440);
+    writeHumanRecording(runtimeDir, "我", "device_volume", "把小智音量调到五十", 480);
+
+    const prepared = await prepareVoiceAssets({
+      turns: [
+        { id: "status_fast_read", label: "状态快查", text: "激光机现在什么状态" },
+        { id: "device_volume", label: "设备音量", text: "把你的音量调到五十", expect_tool: "self.audio_speaker.set_volume" },
+      ],
+      runtimeDir,
+      maxOnline: 0,
+      persistRotation: false,
+    });
+
+    assert.deepEqual(
+      prepared.preparedTurns.map((t) => t.spec.id),
+      ["status_fast_read"],
+      "旧文字录音既不能命中 device_volume，也不能落入自由句池被播放",
+    );
+    assert.deepEqual(
+      prepared.missingTurns.map((m) => m.id),
+      ["device_volume"],
+    );
+    const skippedStale = prepared.skippedAssets.find((s) => s.id === "device_volume");
+    assert.ok(skippedStale, "skippedAssets 应列出过期录音");
+    assert.match(skippedStale.reason, /句子已更新，请重录/);
   } finally {
     rmSync(runtimeDir, { recursive: true, force: true });
   }

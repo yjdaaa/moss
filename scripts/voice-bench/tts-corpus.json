@@ -1,0 +1,54 @@
+{
+  "name": "moss-studio-tts-bench-v1",
+  "description": "离线合成横评默认短语料：覆盖短句确认、长句多顿号、数字小数百分比、英文缩略词与激光工作室常用术语。",
+  "sentences": [
+    {
+      "id": "reply_short_ack",
+      "label": "短句确认",
+      "category": "short",
+      "text": "好的，已收到，马上帮你处理。"
+    },
+    {
+      "id": "reply_status_numbers",
+      "label": "状态与坐标数字",
+      "category": "numbers",
+      "text": "激光机当前空闲，坐标 X 12.5 毫米、Y 48 毫米，工作区域 400 乘 400 毫米。"
+    },
+    {
+      "id": "reply_wood_preview",
+      "label": "椴木铭牌与参数",
+      "category": "terms",
+      "text": "已生成 3 毫米椴木铭牌预览，功率 65%，速度 1200 毫米每分钟，切缝补偿 0.15 毫米。"
+    },
+    {
+      "id": "reply_acrylic_overscan",
+      "label": "亚克力过扫描与走边框",
+      "category": "terms",
+      "text": "2 毫米亚克力切割建议焦距调到 2 毫米，过扫描设为 3%，走边框确认位置后再启动。"
+    },
+    {
+      "id": "reply_english_terms",
+      "label": "中英混排术语",
+      "category": "english",
+      "text": "MOSS 已连接 FluidNC 控制器，G-code 路径校验通过，请先在桌面端确认 PVC 禁用提醒。"
+    },
+    {
+      "id": "reply_gate_refusal",
+      "label": "门禁锁定答复",
+      "category": "safety",
+      "text": "当前处于整体测试时间窗，已自动锁定所有移动和出光动作，本次只生成预览不发送。"
+    },
+    {
+      "id": "reply_multi_clause_long",
+      "label": "多顿号长句估算",
+      "category": "long",
+      "text": "这次雕刻预计耗时 4 分 35 秒，包含两处镂空轮廓和一行居中小字；如果要改尺寸或功率，直接告诉我就好。"
+    },
+    {
+      "id": "reply_goodbye",
+      "label": "退下结束语",
+      "category": "short",
+      "text": "好的，我先退下了，有需要随时叫我。"
+    }
+  ]
+}

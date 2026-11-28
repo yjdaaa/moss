@@ -2128,6 +2128,10 @@ button.conn-pill:hover {
   border-style: dashed;
   color: var(--ob-ink-3);
 }
+.ai-bench-step-btn.is-stale:not(.is-cur) {
+  border-color: color-mix(in srgb, var(--ob-amber) 60%, var(--ob-line-2));
+  color: var(--ob-amber);
+}
 .ai-bench-rec-head {
   display: flex;
   flex-wrap: wrap;

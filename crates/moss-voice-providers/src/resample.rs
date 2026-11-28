@@ -21,6 +21,14 @@ impl Resampler {
         }
     }
 
+    pub fn input_rate(&self) -> u32 {
+        self.from
+    }
+
+    pub fn output_rate(&self) -> u32 {
+        self.to
+    }
+
     pub fn process(&mut self, input: &[i16]) -> Vec<i16> {
         if self.from == self.to || input.is_empty() {
             return input.to_vec();

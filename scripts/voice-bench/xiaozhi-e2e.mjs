@@ -24,6 +24,7 @@ import {
   controlBenchWindow,
   debugFetch,
   formatRunId,
+  formatTtsFallbackBrief,
   getTurnDetail,
   listDebugDevices,
   listDeviceTurns,
@@ -37,6 +38,7 @@ import {
   setProcessTrace,
   sleep,
   sliceProcessTrace,
+  ttsFailureCategoryLabel,
   writeTimelineFiles,
 } from "./bench-common.mjs";
 import { computeCer, normalizeForCer, readWavPcm16 } from "./asr-bench.mjs";
@@ -299,6 +301,11 @@ export function buildTurnAttribution({
         ? Math.max(0, stagesMs.first_audio_frame - stagesMs.utterance_end)
         : null;
   const pb = detail?.playback || { frames: 0, underruns: 0, stall_ms: 0 };
+  const fallbackSentences = Number(detail?.tts_fallback_sentences) || 0;
+  const fallbackModel = detail?.tts_fallback_model || null;
+  const fallbackReasons = Array.isArray(detail?.tts_fallback_reasons)
+    ? detail.tts_fallback_reasons.filter((r) => typeof r === "string" && r.trim().length > 0)
+    : [];
   const expectSpoken = route !== "ignored" && route !== "not_for_me";
   const hasOutput =
     (Number(pb.frames) || 0) > 0 ||
@@ -367,6 +374,9 @@ export function buildTurnAttribution({
       frames: Number(pb.frames) || 0,
       underruns: Number(pb.underruns) || 0,
       stall_ms: Number(pb.stall_ms) || 0,
+      fallback_sentences: fallbackSentences,
+      fallback_model: fallbackModel,
+      fallback_reasons: fallbackReasons,
       reply: detail?.reply || "",
       spoken: detail?.spoken || "",
       passed: playbackPassed,
@@ -463,6 +473,29 @@ export function buildPrioritizedRecommendations(turns) {
   }
 
   const stallTurns = executed.filter((t) => t.attribution.tts_playback.underruns > 0 || t.attribution.tts_playback.stall_ms > 0);
+  const fallbackTurns = executed.filter((t) => (t.attribution.tts_playback.fallback_sentences || 0) > 0);
+  if (fallbackTurns.length > 0) {
+    const totalFbSentences = fallbackTurns.reduce(
+      (sum, t) => sum + (t.attribution.tts_playback.fallback_sentences || 0),
+      0,
+    );
+    const fbReasons = [
+      ...new Set(
+        fallbackTurns.flatMap((t) =>
+          (t.attribution.tts_playback.fallback_reasons || []).map((r) => ttsFailureCategoryLabel(r)),
+        ),
+      ),
+    ];
+    recs.push({
+      severity: 65 + fallbackTurns.length * 8,
+      level: fallbackTurns.length >= 2 ? "高" : "中",
+      stage: "合成播放",
+      issue: `有 ${fallbackTurns.length}/${executed.length} 轮（共 ${totalFbSentences} 句）触发本地兜底合成（主合成失败类别：${fbReasons.join("、") || "其他"}）`,
+      action:
+        "先查主合成网络、并发限流或密钥配置；如需对比当前主合成与各本地兜底模型的语速/音色差异，可运行 `node scripts/voice-bench/tts-bench.mjs` 离线横评（默认仅本地模型，测云端需先征得用户同意后加 `--models cloud`）。",
+      affected: fallbackTurns.map((t) => t.id),
+    });
+  }
   const endToFirstVals = executed
     .map((t) => t.attribution.tts_playback.end_to_first_audio_ms)
     .filter((v) => typeof v === "number");
@@ -927,6 +960,21 @@ export function buildE2eSummary({
   const overlaps = withAttr.filter((t) => t.attribution.capture_endpoint.overlap_detected).length;
   const totalUnderruns = withAttr.reduce((s, t) => s + t.attribution.tts_playback.underruns, 0);
   const totalStallMs = withAttr.reduce((s, t) => s + t.attribution.tts_playback.stall_ms, 0);
+  const fallbackTurns = withAttr
+    .filter((t) => (t.attribution.tts_playback.fallback_sentences || 0) > 0)
+    .map((t) => {
+      const reasons = t.attribution.tts_playback.fallback_reasons || [];
+      return {
+        index: t.index,
+        id: t.id,
+        label: t.label,
+        fallback_sentences: t.attribution.tts_playback.fallback_sentences,
+        fallback_model: t.attribution.tts_playback.fallback_model || null,
+        fallback_reasons: reasons,
+        fallback_reason_labels: [...new Set(reasons.map((r) => ttsFailureCategoryLabel(r)))],
+      };
+    });
+  const totalFallbackSentences = fallbackTurns.reduce((s, row) => s + row.fallback_sentences, 0);
 
   const bySpeaker = buildSpeakerStats(turns);
   const bySource = buildSourceStats(turns);
@@ -998,6 +1046,9 @@ export function buildE2eSummary({
     playback: {
       total_underruns: totalUnderruns,
       total_stall_ms: totalStallMs,
+      total_fallback_sentences: totalFallbackSentences,
+      fallback_turns_count: fallbackTurns.length,
+      fallback_turns: fallbackTurns,
     },
     gate_hits: gateHits,
     auto_labeled_corpus_count: autoLabeledCount,
@@ -1022,6 +1073,16 @@ function msFmt(val) {
 
 /** 生成 VC3 `report.md`：总览表 + 4 环节最差置顶表 + 可选数字注入对照 + 严重程度排序调优建议。 */
 export function buildE2eReportMarkdown(summary, turns) {
+  const fallbackTurnsList = Array.isArray(summary.playback?.fallback_turns)
+    ? summary.playback.fallback_turns
+    : [];
+  const fallbackReasonsSummary = [
+    ...new Set(fallbackTurnsList.flatMap((row) => row.fallback_reason_labels || [])),
+  ];
+  const fallbackOverview =
+    fallbackTurnsList.length > 0
+      ? `降级 ${fallbackTurnsList.length} 轮 / ${summary.playback.total_fallback_sentences || 0} 句（${fallbackReasonsSummary.join("、") || "其他"}）`
+      : "0 轮（全部走主合成）";
   const lines = [
     `# 真小智整体测试报告（${summary.run_id}）`,
     "",
@@ -1038,6 +1099,7 @@ export function buildE2eReportMarkdown(summary, turns) {
     `| 识别纠偏通过率 | ${pct(summary.stage_pass_rates.asr_correction)}（原识别 CER ${pct(summary.cer.raw_cer)} → 纠偏后 CER ${pct(summary.cer.corrected_cer)}） |`,
     `| 意图工具通过率 | ${pct(summary.stage_pass_rates.intent_tools)}（模拟门禁拒绝 ${summary.gate_hits} 次） |`,
     `| 合成播放通过率 | ${pct(summary.stage_pass_rates.tts_playback)}（欠载 ${summary.playback.total_underruns} 次 / 卡顿 ${summary.playback.total_stall_ms} ms） |`,
+    `| 合成降级 | ${fallbackOverview} |`,
     `| 外放结束 → 首帧延迟 P50 / P90 | ${msFmt(summary.latency_ms.end_to_first_audio_p50_ms)} / ${msFmt(summary.latency_ms.end_to_first_audio_p90_ms)} |`,
     `| 判停延迟 P50 / P90 | ${msFmt(summary.capture_metrics.endpoint_delay_p50_ms)} / ${msFmt(summary.capture_metrics.endpoint_delay_p90_ms)} |`,
     `| 自动回写识别语料标注 | ${summary.auto_labeled_corpus_count} 条（\`label_source: "e2e-playback"\`） |`,
@@ -1281,6 +1343,7 @@ export function buildE2eReportMarkdown(summary, turns) {
     const pb = b.attribution.tts_playback;
     return (
       Number(pa.passed) - Number(pb.passed) ||
+      (pb.fallback_sentences || 0) - (pa.fallback_sentences || 0) ||
       pb.stall_ms - pa.stall_ms ||
       (pb.end_to_first_audio_ms ?? -1) - (pa.end_to_first_audio_ms ?? -1)
     );
@@ -1289,18 +1352,40 @@ export function buildE2eReportMarkdown(summary, turns) {
     "",
     "## 4. 合成播放（最差置顶）",
     "",
-    "| # | 场景 | 外放结束→首帧 | 首包合成 | 欠载次数 | 卡顿时长 | 回复摘要 | 结论 |",
-    "| ---: | --- | ---: | ---: | ---: | ---: | --- | --- |",
+    "| # | 场景 | 外放结束→首帧 | 首包合成 | 欠载次数 | 卡顿时长 | 合成降级 | 回复摘要 | 结论 |",
+    "| ---: | --- | ---: | ---: | ---: | ---: | --- | --- | --- |",
   );
   for (const t of playbackSorted) {
     const p = t.attribution.tts_playback;
+    const fbCell = formatTtsFallbackBrief({
+      sentences: p.fallback_sentences,
+      model: p.fallback_model,
+      reasons: p.fallback_reasons,
+    });
+    const statusText = p.passed
+      ? (p.fallback_sentences || 0) > 0
+        ? "通过（已降级）"
+        : "通过"
+      : "异常";
     lines.push(
       `| ${t.index} | ${mdCell(t.label, 22)} | ${msFmt(p.end_to_first_audio_ms)} | ${msFmt(
         p.first_synthesis_ready_ms,
-      )} | ${p.underruns} | ${msFmt(p.stall_ms)} | ${mdCell(p.reply || p.spoken, 48)} | ${
-        p.passed ? "通过" : "异常"
-      } |`,
+      )} | ${p.underruns} | ${msFmt(p.stall_ms)} | ${mdCell(fbCell, 44)} | ${mdCell(p.reply || p.spoken, 48)} | ${statusText} |`,
     );
+  }
+  if (fallbackTurnsList.length > 0) {
+    lines.push(
+      "",
+      "### 4.1 语音合成降级明细",
+      "",
+      "| # | 场景 | 降级句数 | 兜底模型 | 主合成失败类别 |",
+      "| ---: | --- | ---: | --- | --- |",
+    );
+    for (const row of fallbackTurnsList) {
+      lines.push(
+        `| ${row.index} | ${mdCell(row.label || row.id, 24)} | ${row.fallback_sentences} | ${mdCell(row.fallback_model || "—", 28)} | ${mdCell((row.fallback_reason_labels || []).join("、") || "其他", 36)} |`,
+      );
+    }
   }
 
   // 5. 建议优先调整的环节（按严重程度排序）

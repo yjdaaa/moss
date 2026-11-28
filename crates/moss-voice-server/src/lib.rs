@@ -64,11 +64,12 @@ pub use asr_corpus::{
 pub use audio::{EnergyVad, LocalVadFactory, Vad, VadConfig, VadEvent, VadFactory};
 pub use conversation::{
     Conversation, ConversationSettings, NoTools, ToolContext, ToolExecutor, ToolOutcome,
-    TurnEndPredictor,
+    TtsFailureCategory, TurnEndPredictor, classify_tts_failure,
 };
 pub use debug_api::{
     BenchWindowCloseReason, BenchWindowCloseRecord, BenchWindowView, DEFAULT_BENCH_WINDOW_MINUTES,
-    MAX_BENCH_WINDOW_MINUTES,
+    DebugTtsBenchControl, DebugTtsBenchError, DebugTtsModelEntry, DebugTtsModelsOverview,
+    DebugTtsRoleInfo, DebugTtsSynthOutput, DebugTtsSynthRequest, MAX_BENCH_WINDOW_MINUTES,
 };
 pub use goggle_bot::{BotPose, GoggleBotGifItem, ScreenCardStyle, cached_goggle_bot_gifs};
 pub use jev::{
@@ -262,6 +263,8 @@ pub struct ServerConfig {
     pub wake_word_for_device: Option<Arc<dyn Fn(Option<&str>) -> String + Send + Sync>>,
     /// VA2 #5 本机调试入口的过程记录启停控制（由宿主注入，读写 `settings.json` 与 `ProcessTrace`）。
     pub debug_process_trace: Option<Arc<dyn debug_api::ProcessTraceControl>>,
+    /// n147 本机调试入口的只读离线合成横评回调（由宿主注入，不改设置、不影响会话、不下发设备）。
+    pub debug_tts_bench: Option<Arc<dyn debug_api::DebugTtsBenchControl>>,
     /// VB1 识别（ASR）真实录音语料库（默认关闭；模拟轮次不保存，不进诊断包与过程记录）。
     pub asr_corpus: Option<Arc<asr_corpus::AsrCorpusStore>>,
     /// r77 / n144 内置语音计时提醒存储（仅存内存，重启清空；与 `TimerTools` 共用同一实例）。
@@ -315,6 +318,7 @@ impl Default for ServerConfig {
             active_laser_job: None,
             wake_word_for_device: None,
             debug_process_trace: None,
+            debug_tts_bench: None,
             asr_corpus: None,
             timers: Arc::new(timer::TimerStore::new()),
             screen_card_style: ScreenCardStyle::MossHud,
@@ -1842,6 +1846,7 @@ impl VoiceServer {
             shared: self.shared.clone(),
             gate: self.shared.debug_gate.clone(),
             trace_control: self.shared.config.debug_process_trace.clone(),
+            tts_bench: self.shared.config.debug_tts_bench.clone(),
             active_laser_job: self.shared.config.active_laser_job.clone(),
             wake_word_for_device: self.shared.config.wake_word_for_device.clone(),
         });
@@ -1884,6 +1889,9 @@ impl VoiceServer {
         self.shared.debug_gate.disable();
         self.shared
             .close_all_bench_windows(BenchWindowCloseReason::DebugDisabled, "调试开关已关闭");
+        if let Some(bench) = self.shared.config.debug_tts_bench.as_ref() {
+            bench.reset_workers();
+        }
         if let Ok(mut slot) = self.debug_listener.lock()
             && let Some((_, stop_tx)) = slot.take()
         {

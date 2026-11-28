@@ -1,0 +1,855 @@
+//! n147 离线合成横评：本机 `127.0.0.1` 调试入口的只读合成控制实现。
+//!
+//! 严格隔离：
+//! - 只读读取当前模型配置与密钥（绝不回显密钥、URL 或本机绝对路径），不修改 `settings.json`；
+//! - 不影响任何正在进行的语音会话，不下发设备；
+//! - 本地合成全部在独立临时子进程中运行（复用单槽缓存加速同一模型多句横评），
+//!   并接入 `enter_in_flight_tts_preview` 卸载门禁；调试开关关闭或服务停止时立即回收子进程。
+
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex, Weak};
+use std::time::Instant;
+
+use moss_voice::local_models::{self, ModelKind, ModelSpec};
+use moss_voice::{ProviderKind, Section};
+use moss_voice_providers::audio_cpp::{AudioCppTts, AudioCppWorker};
+use moss_voice_providers::dashscope::DashscopeTts;
+use moss_voice_providers::doubao::DoubaoTts;
+use moss_voice_providers::local::{LocalHelper, LocalTts};
+use moss_voice_providers::openai::OpenAiTts;
+use moss_voice_providers::speech_cpp::{SpeechCppTts, SpeechCppWorker};
+use moss_voice_providers::{Pcm, Tts};
+use moss_voice_server::{
+    DebugTtsBenchControl, DebugTtsBenchError, DebugTtsModelEntry, DebugTtsModelsOverview,
+    DebugTtsRoleInfo, DebugTtsSynthOutput, DebugTtsSynthRequest, classify_tts_failure,
+};
+
+use super::conversation::{
+    FallbackTtsBackend, effective_fallback_tts_speed, helper_tts_engine,
+    ordered_local_tts_candidates, resolve_model_entry_file,
+};
+use super::tts_preview::PreviewRunner;
+use super::{BuiltinVoice, helper_path};
+
+enum CachedBenchRunner {
+    Helper { helper: LocalHelper, speakers: u32 },
+    SpeechCpp(SpeechCppWorker),
+    AudioCpp(AudioCppWorker),
+}
+
+impl CachedBenchRunner {
+    fn is_alive(&self) -> bool {
+        match self {
+            Self::Helper { helper, .. } => helper.is_alive(),
+            Self::SpeechCpp(w) => w.is_alive(),
+            Self::AudioCpp(worker) => worker.is_alive(),
+        }
+    }
+
+    fn terminate(&self) {
+        match self {
+            Self::Helper { helper, .. } => helper.terminate_with_reason("离线合成横评已结束"),
+            Self::SpeechCpp(w) => w.terminate_with_reason("离线合成横评已结束"),
+            Self::AudioCpp(worker) => worker.terminate_with_reason("离线合成横评已结束"),
+        }
+    }
+
+    fn as_preview_runner(&self) -> PreviewRunner {
+        match self {
+            Self::Helper { helper, .. } => PreviewRunner::Helper(helper.clone()),
+            Self::SpeechCpp(w) => PreviewRunner::SpeechCpp(w.clone()),
+            Self::AudioCpp(worker) => PreviewRunner::AudioCpp(worker.clone()),
+        }
+    }
+}
+
+impl Drop for CachedBenchRunner {
+    fn drop(&mut self) {
+        self.terminate();
+    }
+}
+
+struct CachedBenchWorker {
+    model_id: &'static str,
+    dir: PathBuf,
+    runner: CachedBenchRunner,
+}
+
+pub(super) struct DesktopTtsBenchControl {
+    builtin: Weak<BuiltinVoice>,
+    worker: Mutex<Option<CachedBenchWorker>>,
+}
+
+impl DesktopTtsBenchControl {
+    pub(super) fn new(builtin: Weak<BuiltinVoice>) -> Self {
+        Self {
+            builtin,
+            worker: Mutex::new(None),
+        }
+    }
+
+    pub(super) fn drop_model(&self, model_id: &str) {
+        if let Ok(mut slot) = self.worker.lock()
+            && slot.as_ref().is_some_and(|w| w.model_id == model_id)
+        {
+            *slot = None;
+        }
+    }
+
+    pub(super) fn stop_cached_worker(&self) -> bool {
+        self.worker
+            .lock()
+            .ok()
+            .and_then(|mut slot| slot.take())
+            .is_some()
+    }
+
+    fn upgrade(&self) -> Result<Arc<BuiltinVoice>, DebugTtsBenchError> {
+        self.builtin.upgrade().ok_or_else(|| {
+            DebugTtsBenchError::new(503, "builtin_unavailable", "内置语音宿主已停止")
+        })
+    }
+
+    fn speaker_label(spec: &ModelSpec, speaker: i32) -> String {
+        if spec.engine.uses_audiocpp_runtime() {
+            return "本地声音克隆参考音色".to_owned();
+        }
+        if let Some(meta) = moss_voice::tts_voices::tts_speaker_meta(spec.id, speaker) {
+            return format!("{} · {}", meta.id, meta.name);
+        }
+        format!("音色 {speaker}")
+    }
+
+    fn candidate_speaker_for(spec: &ModelSpec, local: &moss_voice::settings::BuiltinLocal) -> i32 {
+        let is_preferred = local.tts_model == spec.id;
+        let default_speaker = spec.voices.map(|v| v.default).unwrap_or(0);
+        let out_of_range = spec
+            .voices
+            .is_some_and(|v| local.tts_speaker < 0 || local.tts_speaker > v.max);
+        if !is_preferred
+            || out_of_range
+            || (spec.id == "kokoro" && !(45..=52).contains(&local.tts_speaker))
+            || (spec.id == "kokoro_v11" && !(3..=102).contains(&local.tts_speaker))
+        {
+            default_speaker
+        } else {
+            local.tts_speaker
+        }
+    }
+
+    fn provider_slug(kind: ProviderKind) -> &'static str {
+        match kind {
+            ProviderKind::Doubao => "doubao",
+            ProviderKind::Dashscope => "dashscope",
+            ProviderKind::Openai => "openai",
+        }
+    }
+
+    fn resolve_active_fallback_id(
+        builtin: &BuiltinVoice,
+        local: &moss_voice::settings::BuiltinLocal,
+        colab_active: bool,
+    ) -> Option<&'static str> {
+        if local.tts && !colab_active {
+            return None;
+        }
+        if let Some(active) = builtin
+            .fallback_tts
+            .lock()
+            .ok()
+            .and_then(|g| g.as_ref().and_then(|fb| fb.active_model_id()))
+        {
+            return Some(active);
+        }
+        let helper_ready = helper_path().is_some_and(|p| p.is_file());
+        let speech_ready =
+            moss_voice::speech_cpp::resolve_speech_binary(builtin.models.speech_runtime_root())
+                .is_some();
+        let audiocpp_ready =
+            moss_voice::audio_cpp::resolve_audiocpp_binary(builtin.models.audiocpp_runtime_root())
+                .is_some()
+                && (builtin.clone_voice_ref_resolver())().is_ok();
+        ordered_local_tts_candidates(&local.tts_model, local.tts_speaker, |id| {
+            builtin.models.path_if_installed(id)
+        })
+        .into_iter()
+        .find(|cand| match &cand.backend {
+            FallbackTtsBackend::Helper(_) => helper_ready,
+            FallbackTtsBackend::SpeechCpp { .. } => speech_ready,
+            FallbackTtsBackend::AudioCpp { .. } => audiocpp_ready,
+            #[cfg(test)]
+            FallbackTtsBackend::Mock(_) => true,
+        })
+        .map(|cand| cand.id)
+    }
+
+    fn build_cloud_tts(
+        builtin: &BuiltinVoice,
+        settings: &moss_voice::settings::VoiceSettings,
+        speed_override: Option<f32>,
+    ) -> Result<(Arc<dyn Tts>, String, String, String, f32), DebugTtsBenchError> {
+        let colab = builtin.active_colab(settings).map_err(|e| {
+            DebugTtsBenchError::new(
+                400,
+                "cloud_tts_invalid",
+                format!("Colab 配置无效：{}", e.message),
+            )
+        })?;
+        if let Some((c, c_key)) = colab {
+            let speed = speed_override.unwrap_or(c.tts_speed).clamp(0.5, 2.0);
+            let tts =
+                OpenAiTts::new(&c.url, &c_key, &c.tts_model, &c.tts_voice, speed).map_err(|e| {
+                    DebugTtsBenchError::new(400, "cloud_tts_invalid", e.to_string())
+                        .with_category(classify_tts_failure(&e).as_str())
+                })?;
+            return Ok((
+                Arc::new(tts),
+                format!("Colab 合成（{}）", c.tts_model),
+                "colab".to_owned(),
+                c.tts_voice,
+                speed,
+            ));
+        }
+        let Some(cloud) = &settings.builtin_models.tts else {
+            return Err(DebugTtsBenchError::new(
+                404,
+                "cloud_tts_unconfigured",
+                "未配置云端语音合成模型",
+            ));
+        };
+        let key = builtin
+            .secret(Section::Tts)
+            .map_err(|e| DebugTtsBenchError::new(500, "secret_read_failed", e.message))?
+            .unwrap_or_default();
+        let speed = speed_override.unwrap_or(cloud.speed).clamp(0.5, 2.0);
+        let label = format!(
+            "云端合成（{} / {}）",
+            Self::provider_slug(cloud.kind),
+            cloud.model
+        );
+        let voice = cloud.voice.clone();
+        let tts: Arc<dyn Tts> = match cloud.kind {
+            ProviderKind::Doubao => Arc::new(
+                DoubaoTts::new(&cloud.url, &key, &cloud.model, &cloud.voice, speed).map_err(
+                    |e| {
+                        DebugTtsBenchError::new(400, "cloud_tts_invalid", e.to_string())
+                            .with_category(classify_tts_failure(&e).as_str())
+                    },
+                )?,
+            ),
+            ProviderKind::Dashscope => Arc::new(
+                DashscopeTts::new(&cloud.url, &key, &cloud.model, &cloud.voice, speed).map_err(
+                    |e| {
+                        DebugTtsBenchError::new(400, "cloud_tts_invalid", e.to_string())
+                            .with_category(classify_tts_failure(&e).as_str())
+                    },
+                )?,
+            ),
+            ProviderKind::Openai => Arc::new(
+                OpenAiTts::new(&cloud.url, &key, &cloud.model, &cloud.voice, speed).map_err(
+                    |e| {
+                        DebugTtsBenchError::new(400, "cloud_tts_invalid", e.to_string())
+                            .with_category(classify_tts_failure(&e).as_str())
+                    },
+                )?,
+            ),
+        };
+        Ok((tts, label, "cloud".to_owned(), voice, speed))
+    }
+
+    fn build_local_tts(
+        &self,
+        builtin: &BuiltinVoice,
+        spec: &'static ModelSpec,
+        speaker: i32,
+        requested_speed: f32,
+        preview_guard: &super::tts_preview::TtsInFlightPreviewGuard<'_>,
+    ) -> Result<(Arc<dyn Tts>, String, f32), DebugTtsBenchError> {
+        let Some(dir) = builtin.models.path_if_installed(spec.id) else {
+            return Err(DebugTtsBenchError::new(
+                404,
+                "local_tts_not_installed",
+                format!("本地合成模型 {} 尚未安装", spec.label),
+            ));
+        };
+        let effective_speed = if spec.tts_speed_adjustable() == Some(true) {
+            requested_speed.clamp(0.5, 2.0)
+        } else {
+            1.0
+        };
+        let root = builtin.models.root_for(spec.id);
+        let mut slot = self
+            .worker
+            .lock()
+            .map_err(|_| DebugTtsBenchError::new(500, "bench_lock_failed", "横评合成锁异常"))?;
+
+        let reusable = slot
+            .as_ref()
+            .is_some_and(|w| w.model_id == spec.id && w.dir == dir && w.runner.is_alive());
+        if !reusable {
+            *slot = None;
+            let runner = if spec.engine.uses_audiocpp_runtime() {
+                let voice_dir =
+                    moss_voice::audio_cpp::clone_voices_dir(&builtin.local_clone_root());
+                (builtin.clone_voice_ref_resolver())().map_err(|e| {
+                    DebugTtsBenchError::new(
+                        409,
+                        "clone_voice_missing",
+                        format!("声音克隆模型缺少参考录音：{e}"),
+                    )
+                })?;
+                let exe =
+                    moss_voice::audio_cpp::resolve_audiocpp_binary(root).ok_or_else(|| {
+                        DebugTtsBenchError::new(
+                            409,
+                            "local_runtime_missing",
+                            "未找到声音克隆推理引擎 audiocpp_server",
+                        )
+                    })?;
+                let backend = moss_voice::audio_cpp::recommended_audiocpp_backend(&exe);
+                let model_file = resolve_model_entry_file(&dir, spec);
+                let worker = AudioCppWorker::spawn_as_cancellable(
+                    &exe,
+                    &model_file,
+                    &voice_dir,
+                    backend,
+                    "离线合成横评程序",
+                    &|| preview_guard.is_cancelled(),
+                )
+                .map_err(|e| {
+                    DebugTtsBenchError::new(500, "local_tts_load_failed", format!("加载失败：{e}"))
+                })?;
+                CachedBenchRunner::AudioCpp(worker)
+            } else if spec.engine.uses_speech_runtime() {
+                let exe = moss_voice::speech_cpp::resolve_speech_binary(root).ok_or_else(|| {
+                    DebugTtsBenchError::new(
+                        409,
+                        "local_runtime_missing",
+                        "未找到 Qwen3-TTS 推理引擎 speech",
+                    )
+                })?;
+                let model_file = resolve_model_entry_file(&dir, spec);
+                let worker = SpeechCppWorker::spawn_as_cancellable(
+                    &exe,
+                    &model_file,
+                    "离线合成横评程序",
+                    &|| preview_guard.is_cancelled(),
+                )
+                .map_err(|e| {
+                    DebugTtsBenchError::new(500, "local_tts_load_failed", format!("加载失败：{e}"))
+                })?;
+                CachedBenchRunner::SpeechCpp(worker)
+            } else {
+                let exe = helper_path().filter(|p| p.is_file()).ok_or_else(|| {
+                    DebugTtsBenchError::new(
+                        409,
+                        "local_helper_missing",
+                        "未找到本地模型辅助程序 moss-voice-local",
+                    )
+                })?;
+                let engine = helper_tts_engine(spec.engine).ok_or_else(|| {
+                    DebugTtsBenchError::new(
+                        400,
+                        "unsupported_tts_engine",
+                        format!("不支持的本地合成引擎：{}", spec.label),
+                    )
+                })?;
+                let helper = LocalHelper::spawn_as(&exe, "离线合成横评程序").map_err(|e| {
+                    DebugTtsBenchError::new(500, "local_helper_failed", format!("启动失败：{e}"))
+                })?;
+                let info = helper.load_tts(&dir, engine).map_err(|e| {
+                    helper.terminate();
+                    DebugTtsBenchError::new(500, "local_tts_load_failed", format!("加载失败：{e}"))
+                })?;
+                CachedBenchRunner::Helper {
+                    helper,
+                    speakers: info.speakers,
+                }
+            };
+            *slot = Some(CachedBenchWorker {
+                model_id: spec.id,
+                dir,
+                runner,
+            });
+        }
+
+        let cached = slot.as_ref().ok_or_else(|| {
+            DebugTtsBenchError::new(500, "local_tts_load_failed", "横评合成进程未就绪")
+        })?;
+        preview_guard
+            .attach_helper(cached.runner.as_preview_runner())
+            .map_err(|e| DebugTtsBenchError::new(e.status, e.code, e.message))?;
+
+        let (tts, voice_label): (Arc<dyn Tts>, String) = match &cached.runner {
+            CachedBenchRunner::Helper { helper, speakers } => {
+                let clamped_speaker = if *speakers > 1 {
+                    let default_sp = spec.voices.map(|v| v.default).unwrap_or(0);
+                    if speaker >= 0 && (speaker as u32) < *speakers {
+                        speaker
+                    } else {
+                        default_sp.clamp(0, (*speakers as i32) - 1)
+                    }
+                } else {
+                    0
+                };
+                let tts: Arc<dyn Tts> = Arc::new(LocalTts {
+                    helper: helper.clone(),
+                    speaker: clamped_speaker,
+                    speed: effective_speed,
+                });
+                (tts, Self::speaker_label(spec, clamped_speaker))
+            }
+            CachedBenchRunner::SpeechCpp(worker) => {
+                let voice = moss_voice::tts_voices::qwen3_tts_voice_slug(speaker).to_owned();
+                let instructions =
+                    moss_voice::tts_voices::speech_tts_instructions(spec, effective_speed)
+                        .to_owned();
+                let tts: Arc<dyn Tts> = Arc::new(SpeechCppTts {
+                    worker: worker.clone(),
+                    voice,
+                    instructions,
+                });
+                (tts, Self::speaker_label(spec, speaker))
+            }
+            CachedBenchRunner::AudioCpp(worker) => {
+                let tts: Arc<dyn Tts> = Arc::new(AudioCppTts {
+                    worker: worker.clone(),
+                    resolve_ref: builtin.clone_voice_ref_resolver(),
+                });
+                (tts, Self::speaker_label(spec, 0))
+            }
+        };
+        Ok((tts, voice_label, effective_speed))
+    }
+
+    fn run_stream_synth(
+        tts: Arc<dyn Tts>,
+        text: &str,
+    ) -> Result<(Vec<i16>, u32, u64, u64, bool), DebugTtsBenchError> {
+        let input = text.to_owned();
+        crate::block_on(async move {
+            let started = Instant::now();
+            let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Pcm>();
+            let synth_tts = tts.clone();
+            let synth_text = input.clone();
+            let handle =
+                tokio::spawn(async move { synth_tts.synthesize_stream(&synth_text, tx).await });
+            let mut samples = Vec::new();
+            let mut sample_rate = 0u32;
+            let mut first_chunk_ms: Option<u64> = None;
+            let mut rate_changed = false;
+            while let Some(chunk) = rx.recv().await {
+                if chunk.samples.is_empty() || chunk.sample_rate == 0 {
+                    continue;
+                }
+                if first_chunk_ms.is_none() {
+                    first_chunk_ms = Some(started.elapsed().as_millis() as u64);
+                }
+                if sample_rate == 0 {
+                    sample_rate = chunk.sample_rate;
+                } else if chunk.sample_rate != sample_rate {
+                    rate_changed = true;
+                    sample_rate = chunk.sample_rate;
+                }
+                samples.extend_from_slice(&chunk.samples);
+            }
+            let synth_res = handle.await.map_err(|_| {
+                DebugTtsBenchError::new(500, "tts_task_aborted", "离线合成任务异常中断")
+            })?;
+            if let Err(err) = synth_res {
+                let cat = classify_tts_failure(&err);
+                return Err(
+                    DebugTtsBenchError::new(502, "tts_synth_failed", err.to_string())
+                        .with_category(cat.as_str()),
+                );
+            }
+            let total_ms = started.elapsed().as_millis() as u64;
+            let first_ms = first_chunk_ms.unwrap_or(total_ms);
+            Ok((samples, sample_rate, first_ms, total_ms, rate_changed))
+        })
+    }
+}
+
+impl DebugTtsBenchControl for DesktopTtsBenchControl {
+    fn list_models(&self) -> Result<DebugTtsModelsOverview, DebugTtsBenchError> {
+        let builtin = self.upgrade()?;
+        let settings = builtin.settings();
+        let local = &settings.builtin_local;
+        let colab = builtin.active_colab(&settings).ok().flatten();
+        let fallback_speed = effective_fallback_tts_speed(
+            &settings.builtin_models,
+            local,
+            colab.as_ref().map(|(c, _)| c),
+        );
+        let active_fallback_id = Self::resolve_active_fallback_id(&builtin, local, colab.is_some());
+
+        let primary_local_id = if colab.is_none() && local.tts {
+            local_models::spec_of(&local.tts_model, ModelKind::Tts).map(|s| s.id)
+        } else {
+            None
+        };
+
+        let primary = if let Some((c, _)) = &colab {
+            Some(DebugTtsRoleInfo {
+                id: "cloud".to_owned(),
+                label: format!("Colab 合成（{}）", c.tts_model),
+                kind: "colab".to_owned(),
+                provider: "colab".to_owned(),
+                model: c.tts_model.clone(),
+                voice: c.tts_voice.clone(),
+                speed: c.tts_speed.clamp(0.5, 2.0),
+                speed_adjustable: true,
+            })
+        } else if let Some(spec) =
+            primary_local_id.and_then(|id| local_models::spec_of(id, ModelKind::Tts))
+        {
+            let speaker = Self::candidate_speaker_for(spec, local);
+            let adj = spec.tts_speed_adjustable().unwrap_or(false);
+            Some(DebugTtsRoleInfo {
+                id: spec.id.to_owned(),
+                label: spec.label.to_owned(),
+                kind: "local".to_owned(),
+                provider: "local".to_owned(),
+                model: spec.id.to_owned(),
+                voice: Self::speaker_label(spec, speaker),
+                speed: if adj {
+                    local.tts_speed.clamp(0.5, 2.0)
+                } else {
+                    1.0
+                },
+                speed_adjustable: adj,
+            })
+        } else {
+            settings
+                .builtin_models
+                .tts
+                .as_ref()
+                .map(|cloud| DebugTtsRoleInfo {
+                    id: "cloud".to_owned(),
+                    label: format!(
+                        "云端合成（{} / {}）",
+                        Self::provider_slug(cloud.kind),
+                        cloud.model
+                    ),
+                    kind: "cloud".to_owned(),
+                    provider: Self::provider_slug(cloud.kind).to_owned(),
+                    model: cloud.model.clone(),
+                    voice: cloud.voice.clone(),
+                    speed: cloud.speed.clamp(0.5, 2.0),
+                    speed_adjustable: true,
+                })
+        };
+
+        let fallback = active_fallback_id
+            .and_then(|id| local_models::spec_of(id, ModelKind::Tts))
+            .map(|spec| {
+                let speaker = Self::candidate_speaker_for(spec, local);
+                let adj = spec.tts_speed_adjustable().unwrap_or(false);
+                let speed = builtin
+                    .fallback_tts
+                    .lock()
+                    .ok()
+                    .and_then(|g| g.as_ref().map(|fb| fb.configured_speed()))
+                    .unwrap_or(fallback_speed);
+                DebugTtsRoleInfo {
+                    id: spec.id.to_owned(),
+                    label: spec.label.to_owned(),
+                    kind: "local".to_owned(),
+                    provider: "local".to_owned(),
+                    model: spec.id.to_owned(),
+                    voice: Self::speaker_label(spec, speaker),
+                    speed: if adj { speed.clamp(0.5, 2.0) } else { 1.0 },
+                    speed_adjustable: adj,
+                }
+            });
+
+        let helper_ready = helper_path().is_some_and(|p| p.is_file());
+        let clone_ref_ok = (builtin.clone_voice_ref_resolver())().is_ok();
+        let mut models = Vec::new();
+        for spec in local_models::CATALOG
+            .iter()
+            .filter(|spec| spec.kind == ModelKind::Tts)
+        {
+            let installed = builtin.models.path_if_installed(spec.id).is_some();
+            let root = builtin.models.root_for(spec.id);
+            let (ready, reason) = if !installed {
+                (false, Some("未安装".to_owned()))
+            } else if spec.engine.uses_audiocpp_runtime() {
+                if moss_voice::audio_cpp::resolve_audiocpp_binary(root).is_none() {
+                    (false, Some("缺少 audiocpp_server 推理引擎".to_owned()))
+                } else if !clone_ref_ok {
+                    (false, Some("尚未上传声音克隆参考录音".to_owned()))
+                } else {
+                    (true, None)
+                }
+            } else if spec.engine.uses_speech_runtime() {
+                if moss_voice::speech_cpp::resolve_speech_binary(root).is_none() {
+                    (false, Some("缺少 Qwen3-TTS 推理引擎 speech".to_owned()))
+                } else {
+                    (true, None)
+                }
+            } else if !helper_ready {
+                (false, Some("缺少本地辅助程序 moss-voice-local".to_owned()))
+            } else {
+                (true, None)
+            };
+            let speaker = Self::candidate_speaker_for(spec, local);
+            let adj = spec.tts_speed_adjustable().unwrap_or(false);
+            let target_speed = if primary_local_id == Some(spec.id) {
+                local.tts_speed.clamp(0.5, 2.0)
+            } else {
+                fallback_speed
+            };
+            models.push(DebugTtsModelEntry {
+                id: spec.id.to_owned(),
+                label: spec.label.to_owned(),
+                kind: "local".to_owned(),
+                provider: "local".to_owned(),
+                installed,
+                ready,
+                reason,
+                voice: Self::speaker_label(spec, speaker),
+                speed: if adj { target_speed } else { 1.0 },
+                speed_adjustable: adj,
+                is_primary: primary_local_id == Some(spec.id),
+                is_fallback: active_fallback_id == Some(spec.id),
+                paid: false,
+            });
+        }
+
+        if let Some((c, _)) = &colab {
+            models.push(DebugTtsModelEntry {
+                id: "cloud".to_owned(),
+                label: format!("Colab 合成（{}）", c.tts_model),
+                kind: "colab".to_owned(),
+                provider: "colab".to_owned(),
+                installed: true,
+                ready: true,
+                reason: None,
+                voice: c.tts_voice.clone(),
+                speed: c.tts_speed.clamp(0.5, 2.0),
+                speed_adjustable: true,
+                is_primary: true,
+                is_fallback: false,
+                paid: true,
+            });
+        } else if let Some(cloud) = &settings.builtin_models.tts {
+            let key_set = builtin
+                .secret(Section::Tts)
+                .ok()
+                .flatten()
+                .is_some_and(|k| !k.trim().is_empty());
+            models.push(DebugTtsModelEntry {
+                id: "cloud".to_owned(),
+                label: format!(
+                    "云端合成（{} / {}）",
+                    Self::provider_slug(cloud.kind),
+                    cloud.model
+                ),
+                kind: "cloud".to_owned(),
+                provider: Self::provider_slug(cloud.kind).to_owned(),
+                installed: true,
+                ready: key_set,
+                reason: (!key_set).then(|| "未填写云端合成密钥".to_owned()),
+                voice: cloud.voice.clone(),
+                speed: cloud.speed.clamp(0.5, 2.0),
+                speed_adjustable: true,
+                is_primary: !local.tts,
+                is_fallback: false,
+                paid: true,
+            });
+        }
+
+        Ok(DebugTtsModelsOverview {
+            primary,
+            fallback,
+            models,
+        })
+    }
+
+    fn synthesize(
+        &self,
+        req: DebugTtsSynthRequest,
+    ) -> Result<DebugTtsSynthOutput, DebugTtsBenchError> {
+        let builtin = self.upgrade()?;
+        let settings = builtin.settings();
+        let local = &settings.builtin_local;
+        let colab = builtin.active_colab(&settings).ok().flatten();
+        let fallback_speed = effective_fallback_tts_speed(
+            &settings.builtin_models,
+            local,
+            colab.as_ref().map(|(c, _)| c),
+        );
+
+        let resolved_id: String = match req.model_id.as_str() {
+            "primary" => {
+                if colab.is_some() || !local.tts {
+                    "cloud".to_owned()
+                } else {
+                    local.tts_model.clone()
+                }
+            }
+            "fallback" => Self::resolve_active_fallback_id(&builtin, local, colab.is_some())
+                .ok_or_else(|| {
+                    DebugTtsBenchError::new(
+                        404,
+                        "fallback_tts_unavailable",
+                        "当前没有可用的本地兜底合成模型",
+                    )
+                })?
+                .to_owned(),
+            other => other.to_owned(),
+        };
+
+        if resolved_id == "cloud" {
+            let (tts, label, kind, voice, speed) =
+                Self::build_cloud_tts(&builtin, &settings, req.speed)?;
+            let (samples, sample_rate, first_chunk_ms, total_ms, rate_changed) =
+                Self::run_stream_synth(tts, &req.text)?;
+            return Ok(DebugTtsSynthOutput {
+                model_id: "cloud".to_owned(),
+                label,
+                kind,
+                voice,
+                speed,
+                sample_rate,
+                first_chunk_ms,
+                total_ms,
+                rate_changed,
+                samples,
+            });
+        }
+
+        let spec = local_models::spec_of(&resolved_id, ModelKind::Tts).ok_or_else(|| {
+            DebugTtsBenchError::new(
+                404,
+                "unknown_tts_model",
+                format!("不支持的合成模型：{resolved_id}"),
+            )
+        })?;
+        if builtin.is_tts_warmup_blocked(spec.id) {
+            return Err(DebugTtsBenchError::new(
+                409,
+                "local_tts_busy",
+                "该本地合成模型正在卸载或宿主正在关闭",
+            ));
+        }
+        let preview_guard = builtin
+            .enter_in_flight_tts_preview(spec.id)
+            .map_err(|e| DebugTtsBenchError::new(e.status, e.code, e.message))?;
+        let speaker = req
+            .speaker
+            .unwrap_or_else(|| Self::candidate_speaker_for(spec, local));
+        let requested_speed = req.speed.unwrap_or_else(|| {
+            if local.tts && local.tts_model == spec.id && colab.is_none() {
+                local.tts_speed
+            } else {
+                fallback_speed
+            }
+        });
+        let (tts, voice_label, effective_speed) =
+            self.build_local_tts(&builtin, spec, speaker, requested_speed, &preview_guard)?;
+        let synth_res = Self::run_stream_synth(tts, &req.text);
+        if synth_res.is_ok() && !preview_guard.is_cancelled() {
+            preview_guard.detach_helper();
+        } else {
+            self.drop_model(spec.id);
+        }
+        let (samples, sample_rate, first_chunk_ms, total_ms, rate_changed) = synth_res?;
+        Ok(DebugTtsSynthOutput {
+            model_id: spec.id.to_owned(),
+            label: spec.label.to_owned(),
+            kind: "local".to_owned(),
+            voice: voice_label,
+            speed: effective_speed,
+            sample_rate,
+            first_chunk_ms,
+            total_ms,
+            rate_changed,
+            samples,
+        })
+    }
+
+    fn reset_workers(&self) {
+        if let Ok(mut slot) = self.worker.lock() {
+            *slot = None;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::builtin::init;
+    use moss_voice::models::ProviderKind;
+    use moss_voice::settings::BuiltinProvider;
+
+    #[test]
+    fn list_models_exposes_primary_fallback_and_never_leaks_secret_or_paths() {
+        let temp = tempfile::tempdir().unwrap();
+        let host = Arc::new(
+            laser_host::HostApplication::init_with_runtime_dir(Some(temp.path())).unwrap(),
+        );
+        let builtin = init(Some(host)).0.unwrap();
+
+        let fake_secret = "dummy-cloud-tts-credential-n147";
+        let settings_file = builtin.host.runtime_root.path.join("settings.json");
+        let mut st = moss_voice::settings::load(&settings_file);
+        st.builtin_local.tts = false;
+        st.builtin_models.tts = Some(BuiltinProvider {
+            kind: ProviderKind::Doubao,
+            url: "wss://openspeech.example.invalid/tts".into(),
+            model: "seed-tts-2.0".into(),
+            voice: "zh_female_test".into(),
+            speed: 1.3,
+        });
+        moss_voice::settings::save(&settings_file, &st).unwrap();
+        builtin
+            .host
+            .db
+            .lock()
+            .unwrap()
+            .set_secret(
+                moss_voice::settings::builtin_secret_name(Section::Tts),
+                fake_secret,
+                1.0,
+            )
+            .unwrap();
+
+        let ctrl = DesktopTtsBenchControl::new(Arc::downgrade(&builtin));
+        let overview = ctrl.list_models().unwrap();
+        let serialized = serde_json::to_string(&overview).unwrap();
+
+        assert!(
+            !serialized.contains(fake_secret),
+            "模型清单绝不能泄露云端密钥"
+        );
+        assert!(
+            !serialized.contains(&temp.path().to_string_lossy().to_string()),
+            "模型清单绝不能泄露本机运行目录绝对路径"
+        );
+        assert!(
+            !serialized.contains("openspeech.example.invalid"),
+            "模型清单绝不能泄露完整服务端 URL"
+        );
+        let primary = overview.primary.expect("应返回云端主合成信息");
+        assert_eq!(primary.id, "cloud");
+        assert_eq!(primary.kind, "cloud");
+        assert_eq!(primary.provider, "doubao");
+        assert!((primary.speed - 1.3).abs() < 1e-4);
+        assert!(
+            overview
+                .models
+                .iter()
+                .any(|m| m.id == "cloud" && m.paid && m.ready),
+            "已填密钥的云端模型应标为 paid=true, ready=true"
+        );
+        assert!(
+            overview
+                .models
+                .iter()
+                .any(|m| m.id == "kokoro" && m.kind == "local" && !m.paid),
+            "本地合成模型应标为 paid=false"
+        );
+    }
+}

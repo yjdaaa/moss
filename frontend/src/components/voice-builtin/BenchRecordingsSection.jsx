@@ -9,12 +9,14 @@ import {
   BENCH_RECORDINGS_CLEAR_ALL_CONFIRM_TEXT,
   BENCH_RECORDINGS_DELETE_ITEM_CONFIRM_OPTIONS,
   BENCH_RECORDINGS_DELETE_ITEM_CONFIRM_TEXT,
+  BENCH_RECORDING_STALE_TEXT,
   DEFAULT_SPEAKER_PRESETS,
   analyzeRecordingQuality,
   benchRecordingGuideState,
   encodeMonoWavDataUrl,
   findNextUnrecordedIndex,
   formatCorpusPromptSegments,
+  isBenchRecordingStale,
   liveMicLevelView,
   micPermissionErrorHint,
   resampleFloatTo16k,
@@ -345,7 +347,7 @@ export function BenchRecordingsSection({ builtin, active = true }) {
       }
       return;
     }
-    if (!guide.currentSaved || !guide.currentItem) return;
+    if (!guide.currentRecording || !guide.currentItem) return;
     const reqEpoch = ++previewEpochRef.current;
     try {
       const res = await voiceApi.benchRecordingsManage({
@@ -389,9 +391,14 @@ export function BenchRecordingsSection({ builtin, active = true }) {
 
       const nextItems = Array.isArray(res?.corpus_items) ? res.corpus_items : data.corpus_items;
       const nextRecs = Array.isArray(res?.recordings) ? res.recordings : data.recordings;
+      const nextItemById = new Map(nextItems.filter((it) => it?.id).map((it) => [it.id, it]));
       const recMap = new Map();
       for (const r of nextRecs) {
-        if (r && r.speaker === guide.speaker && r.corpus_id) recMap.set(r.corpus_id, r);
+        if (r && r.speaker === guide.speaker && r.corpus_id) {
+          const item = nextItemById.get(r.corpus_id);
+          if (item && isBenchRecordingStale(r, item)) continue;
+          recMap.set(r.corpus_id, r);
+        }
       }
       recMap.set(savedCorpusId, true);
       const allDone = nextItems.length > 0 && nextItems.every((item) => recMap.has(item.id));
@@ -435,7 +442,7 @@ export function BenchRecordingsSection({ builtin, active = true }) {
   };
 
   const deleteCurrentRecording = async () => {
-    if (!guide.currentSaved || !guide.currentItem) return;
+    if (!guide.currentRecording || !guide.currentItem) return;
     const ok = await showConfirm(
       BENCH_RECORDINGS_DELETE_ITEM_CONFIRM_TEXT,
       BENCH_RECORDINGS_DELETE_ITEM_CONFIRM_OPTIONS,
@@ -515,12 +522,23 @@ export function BenchRecordingsSection({ builtin, active = true }) {
         >
           {guide.progressText}
         </span>
+        {guide.staleCount > 0 && (
+          <span className="ob-pill ob-pill--warn" id="voice-bench-recordings-stale-count">
+            {guide.staleCount} 句已更新，请重录
+          </span>
+        )}
         {guide.hasWakeItem && (
           <span
-            className={`ob-pill ${guide.wakeRecorded ? "ob-pill--ok" : "ob-pill--off"}`}
+            className={`ob-pill ${
+              guide.wakeRecorded ? "ob-pill--ok" : guide.wakeStale ? "ob-pill--warn" : "ob-pill--off"
+            }`}
             id="voice-bench-wake-progress"
           >
-            {guide.wakeRecorded ? "唤醒词已录" : "唤醒词未录"}
+            {guide.wakeRecorded
+              ? "唤醒词已录"
+              : guide.wakeStale
+                ? `唤醒词：${BENCH_RECORDING_STALE_TEXT}`
+                : "唤醒词未录"}
           </span>
         )}
         {data.total_recordings > 0 && (
@@ -558,7 +576,11 @@ export function BenchRecordingsSection({ builtin, active = true }) {
                 onClick={() => selectSpeaker(label)}
               >
                 {label}
-                {spInfo ? ` (${spInfo.recorded_count}/${spInfo.corpus_count})` : ""}
+                {spInfo
+                  ? ` (${spInfo.recorded_count}/${spInfo.corpus_count}${
+                      spInfo.stale_count > 0 ? ` · 需重录 ${spInfo.stale_count}` : ""
+                    })`
+                  : ""}
               </button>
             );
           })}
@@ -602,23 +624,29 @@ export function BenchRecordingsSection({ builtin, active = true }) {
           tabIndex={0}
           onKeyDown={handleRecorderKeyDown}
         >
-          {/* 句序号三态快捷导航（已录绿边 / 当前高亮 / 未录虚线；唤醒词独立标“唤醒”，不计入 13 句标准语料） */}
+          {/* 句序号三态快捷导航（已录绿边 / 当前高亮 / 未录虚线［含过期重录提示］；唤醒词独立标“唤醒”，不计入 13 句标准语料） */}
           <div className="ai-bench-sentence-nav" role="navigation" aria-label="测试语料句号导航">
             {data.corpus_items.map((item, idx) => {
               const recorded = guide.recordedMap.has(item.id);
+              const stale = guide.staleMap.has(item.id);
               const isCur = idx === guide.currentIndex;
               const isWake = item.purpose === "wake" || item.id === "wake_word";
               const pillText = isWake ? "唤醒" : String(++standardSeq);
+              const statusSuffix = recorded
+                ? "（已录）"
+                : stale
+                  ? `（${BENCH_RECORDING_STALE_TEXT}）`
+                  : "（未录）";
               return (
                 <button
                   key={item.id}
                   type="button"
                   className={`btn ${isCur ? "btn-primary is-cur" : "btn-ghost"} ai-bench-step-btn ${
-                    recorded ? "is-recorded" : "is-unrecorded"
+                    recorded ? "is-recorded" : stale ? "is-unrecorded is-stale" : "is-unrecorded"
                   }`}
                   disabled={recording || openingMic || saving}
                   onClick={() => selectSentence(idx)}
-                  title={`${isWake ? "唤醒词" : `第 ${pillText} 句`}. ${item.label}${recorded ? "（已录）" : "（未录）"}`}
+                  title={`${isWake ? "唤醒词" : `第 ${pillText} 句`}. ${item.label}${statusSuffix}`}
                 >
                   {recorded ? <Check size={11} /> : null} {pillText}
                 </button>
@@ -637,11 +665,15 @@ export function BenchRecordingsSection({ builtin, active = true }) {
                 <span className="ob-pill ob-pill--ok">
                   已录（{((guide.currentSaved.duration_ms || 0) / 1000).toFixed(1)}s · 电平 {guide.currentSaved.peak_level}%）
                 </span>
+              ) : guide.currentStale ? (
+                <span className="ob-pill ob-pill--warn" id="voice-bench-rec-stale-badge">
+                  {guide.currentStale.stale_reason || BENCH_RECORDING_STALE_TEXT}
+                </span>
               ) : (
                 <span className="ob-pill ob-pill--off">未录</span>
               )}
             </span>
-            {guide.currentSaved && (
+            {guide.currentRecording && (
               <button
                 type="button"
                 className="btn btn-ghost voice-inline-btn"
@@ -649,10 +681,17 @@ export function BenchRecordingsSection({ builtin, active = true }) {
                 disabled={recording || openingMic || saving}
                 onClick={() => void deleteCurrentRecording()}
               >
-                删除此句录音
+                {guide.currentStale ? "删除旧录音" : "删除此句录音"}
               </button>
             )}
           </div>
+
+          {guide.currentStale && (
+            <div className="voice-hint voice-hint--warn" id="voice-bench-rec-stale-hint">
+              {guide.currentStale.stale_reason || BENCH_RECORDING_STALE_TEXT}：原录音为「
+              {guide.currentStale.text || "无原文"}」，与当前语料不一致，整体测试不会使用该条旧录音，请按下方新句子重新录制。
+            </div>
+          )}
 
           {/* 朗读正文 + 句中停顿醒目提示 */}
           <div className="ai-bench-rec-prompt" id="voice-bench-rec-prompt">

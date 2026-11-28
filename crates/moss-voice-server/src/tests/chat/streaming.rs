@@ -425,16 +425,16 @@ fn primary_tts_failure_automatically_falls_back_to_local_tts_without_dropping_se
     );
     assert_eq!(
         *fallback_tts.fallback_said.lock().unwrap(),
-        vec!["云端本句合成失败，"],
-        "只有主 TTS 失败的那一句走本地降级 TTS，恢复正常的后续句子继续走主 TTS"
+        vec!["云端本句合成失败，", "第二句恢复正常。"],
+        "n147：本轮一旦有一句降级到本地兜底，本轮剩余句子固定继续走同一兜底合成，避免同轮声音来回切换"
     );
     assert!(
-        server
-            .status()
-            .events
-            .iter()
-            .any(|e| e.text.contains("本句已自动降级为本地语音合成")),
-        "事件记录应明确提示发生了本地 TTS 自动降级"
+        server.status().events.iter().any(|e| {
+            e.text.contains("主语音合成失败（类别：")
+                && e.text
+                    .contains("本句及本轮剩余句子已自动降级为本地语音合成")
+        }),
+        "事件记录应明确提示主合成失败类别与本地 TTS 自动降级"
     );
 }
 

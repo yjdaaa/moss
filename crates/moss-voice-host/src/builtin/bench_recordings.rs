@@ -19,6 +19,7 @@ use super::*;
 
 pub const BENCH_RECORDINGS_DIR_REL: &str = "voice-bench/recordings";
 pub const BENCH_RECORDING_SAMPLE_RATE: u32 = 16_000;
+pub const BENCH_RECORDING_STALE_REASON: &str = "句子已更新，请重录";
 pub const MIN_DURATION_MS: u64 = 500;
 pub const MAX_DURATION_MS: u64 = 15_000;
 const MAX_UPLOAD_WAV_BYTES: usize = 4 * 1024 * 1024;
@@ -93,11 +94,22 @@ fn is_wake_corpus_item(item: &BenchCorpusItem) -> bool {
     item.purpose.as_deref() == Some("wake") || item.id == "wake_word"
 }
 
-fn normalize_wake_text(text: &str) -> String {
+/// 统一语料文字规范化（去除空白与标点符号、全角 ASCII 转半角、转小写），与脚本 `normalizeForCer`
+/// 及前端 `normalizeCorpusCompareText` 保持一致。
+pub(crate) fn normalize_corpus_text(text: &str) -> String {
     text.chars()
+        .map(|c| match c as u32 {
+            0xFF01..=0xFF5E => char::from_u32(c as u32 - 0xFEE0).unwrap_or(c),
+            _ => c,
+        })
         .filter(|c| c.is_alphanumeric())
         .flat_map(char::to_lowercase)
         .collect()
+}
+
+fn recording_matches_corpus_item(rec: &BenchRecordingMeta, item: &BenchCorpusItem) -> bool {
+    let expected = normalize_corpus_text(&item.text);
+    !expected.is_empty() && normalize_corpus_text(&rec.text) == expected
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -117,10 +129,22 @@ pub struct BenchRecordingMeta {
 }
 
 #[derive(Debug, Clone, Serialize)]
+struct BenchRecordingView {
+    #[serde(flatten)]
+    meta: BenchRecordingMeta,
+    stale: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    stale_reason: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    expected_text: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
 struct SpeakerSummary {
     speaker: String,
     speaker_dir: String,
     recorded_count: usize,
+    stale_count: usize,
     corpus_count: usize,
     complete: bool,
     updated_at_ms: u64,
@@ -597,47 +621,89 @@ impl BuiltinVoice {
     }
 
     fn has_matching_wake_recording(recordings: &[BenchRecordingMeta], wake_word: &str) -> bool {
-        let target = normalize_wake_text(wake_word);
+        let target = normalize_corpus_text(wake_word);
         if target.is_empty() {
             return false;
         }
         recordings.iter().any(|rec| {
             let is_online = rec.speaker_dir.eq_ignore_ascii_case("online")
                 || rec.speaker.eq_ignore_ascii_case("online");
-            !is_online && normalize_wake_text(&rec.text) == target
+            !is_online && normalize_corpus_text(&rec.text) == target
         })
+    }
+
+    fn annotate_recordings(
+        corpus_items: &[BenchCorpusItem],
+        recordings: Vec<BenchRecordingMeta>,
+    ) -> Vec<BenchRecordingView> {
+        let corpus_by_id: BTreeMap<&str, &BenchCorpusItem> = corpus_items
+            .iter()
+            .map(|item| (item.id.as_str(), item))
+            .collect();
+        recordings
+            .into_iter()
+            .map(|meta| {
+                let is_online = meta.speaker_dir.eq_ignore_ascii_case("online")
+                    || meta.speaker.eq_ignore_ascii_case("online");
+                if !is_online && let Some(item) = corpus_by_id.get(meta.corpus_id.as_str()) {
+                    let stale = !recording_matches_corpus_item(&meta, item);
+                    BenchRecordingView {
+                        stale,
+                        stale_reason: stale.then(|| BENCH_RECORDING_STALE_REASON.to_owned()),
+                        expected_text: stale.then(|| item.text.clone()),
+                        meta,
+                    }
+                } else {
+                    BenchRecordingView {
+                        meta,
+                        stale: false,
+                        stale_reason: None,
+                        expected_text: None,
+                    }
+                }
+            })
+            .collect()
     }
 
     fn summarize_speakers(
         corpus_items: &[BenchCorpusItem],
         recordings: &[BenchRecordingMeta],
     ) -> Vec<SpeakerSummary> {
-        let standard_ids: BTreeSet<&str> = corpus_items
+        let standard_by_id: BTreeMap<&str, &BenchCorpusItem> = corpus_items
             .iter()
             .filter(|c| !is_wake_corpus_item(c))
-            .map(|c| c.id.as_str())
+            .map(|c| (c.id.as_str(), c))
             .collect();
-        let corpus_count = standard_ids.len();
-        let mut by_speaker: BTreeMap<String, (String, BTreeSet<String>, u64)> = BTreeMap::new();
+        let corpus_count = standard_by_id.len();
+        let mut by_speaker: BTreeMap<String, (String, BTreeSet<String>, BTreeSet<String>, u64)> =
+            BTreeMap::new();
         for rec in recordings {
             let entry = by_speaker
                 .entry(rec.speaker.clone())
-                .or_insert_with(|| (rec.speaker_dir.clone(), BTreeSet::new(), 0));
-            if standard_ids.contains(rec.corpus_id.as_str()) {
-                entry.1.insert(rec.corpus_id.clone());
+                .or_insert_with(|| (rec.speaker_dir.clone(), BTreeSet::new(), BTreeSet::new(), 0));
+            let is_online = rec.speaker_dir.eq_ignore_ascii_case("online")
+                || rec.speaker.eq_ignore_ascii_case("online");
+            if let Some(item) = standard_by_id.get(rec.corpus_id.as_str()) {
+                if recording_matches_corpus_item(rec, item) {
+                    entry.1.insert(rec.corpus_id.clone());
+                } else if !is_online {
+                    entry.2.insert(rec.corpus_id.clone());
+                }
             }
-            if rec.recorded_at_ms > entry.2 {
-                entry.2 = rec.recorded_at_ms;
+            if rec.recorded_at_ms > entry.3 {
+                entry.3 = rec.recorded_at_ms;
             }
         }
         by_speaker
             .into_iter()
-            .map(|(speaker, (speaker_dir, matched, updated_at_ms))| {
+            .map(|(speaker, (speaker_dir, matched, stale, updated_at_ms))| {
                 let recorded_count = matched.len();
+                let stale_count = stale.len();
                 SpeakerSummary {
                     speaker,
                     speaker_dir,
                     recorded_count,
+                    stale_count,
                     corpus_count,
                     complete: corpus_count > 0 && recorded_count >= corpus_count,
                     updated_at_ms,
@@ -664,12 +730,16 @@ impl BuiltinVoice {
         let speakers = Self::summarize_speakers(&corpus_items, &recordings);
         let complete_speaker_count = speakers.iter().filter(|s| s.complete).count();
         let wake_word_recorded = Self::has_matching_wake_recording(&recordings, &wake_word);
+        let annotated = Self::annotate_recordings(&corpus_items, recordings);
+        let stale_recordings_count = annotated.iter().filter(|r| r.stale).count();
+        let total_recordings = annotated.len();
         let speaker_briefs: Vec<Value> = speakers
             .iter()
             .map(|s| {
                 json!({
                     "speaker": s.speaker,
                     "recorded_count": s.recorded_count,
+                    "stale_count": s.stale_count,
                     "corpus_count": s.corpus_count,
                     "complete": s.complete,
                 })
@@ -681,7 +751,8 @@ impl BuiltinVoice {
             "wake_word": wake_word,
             "wake_word_recorded": wake_word_recorded,
             "online_count": online_count,
-            "total_recordings": recordings.len(),
+            "stale_recordings_count": stale_recordings_count,
+            "total_recordings": total_recordings,
             "speaker_count": speakers.len(),
             "complete_speaker_count": complete_speaker_count,
             "speakers": speaker_briefs,
@@ -707,6 +778,9 @@ impl BuiltinVoice {
             .count();
         let speakers = Self::summarize_speakers(&corpus_items, &recordings);
         let wake_word_recorded = Self::has_matching_wake_recording(&recordings, &wake_word);
+        let annotated = Self::annotate_recordings(&corpus_items, recordings);
+        let stale_recordings_count = annotated.iter().filter(|r| r.stale).count();
+        let total_recordings = annotated.len();
         let complete_speakers: Vec<String> = speakers
             .iter()
             .filter(|s| s.complete)
@@ -719,13 +793,14 @@ impl BuiltinVoice {
             "wake_word": wake_word,
             "wake_word_recorded": wake_word_recorded,
             "online_count": online_count,
+            "stale_recordings_count": stale_recordings_count,
             "corpus_items": corpus_items,
-            "total_recordings": recordings.len(),
+            "total_recordings": total_recordings,
             "speaker_count": speakers.len(),
             "complete_speaker_count": complete_speakers.len(),
             "complete_speakers": complete_speakers,
             "speakers": speakers,
-            "recordings": recordings,
+            "recordings": annotated,
         });
         if let (Some((k, v)), Some(obj)) = (extra, out.as_object_mut()) {
             obj.insert(k.into(), v);

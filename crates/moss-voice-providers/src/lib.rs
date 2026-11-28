@@ -663,6 +663,11 @@ pub trait Tts: Send + Sync {
             Ok(())
         })
     }
+
+    /// 当前合成实际使用的模型标识（供降级事件与 `turn_end` 过程记录展示兜底模型名，默认 `None`）。
+    fn model_name(&self) -> Option<String> {
+        None
+    }
 }
 
 /// 服务端返回的错误说明：截断，含地址或疑似密钥时不回显（服务端可能把请求内容带回来）。

@@ -64,6 +64,7 @@ mod settings;
 mod speaker;
 mod status;
 mod tool_host;
+mod tts_bench;
 mod tts_preview;
 mod usb_provision;
 mod vision;
@@ -148,6 +149,8 @@ pub struct BuiltinVoice {
     local_clone_io: Mutex<()>,
     /// 运行中的本地降级兜底合成句柄（用于停止服务与删除模型时隔离和回收延迟加载的子进程）
     fallback_tts: Mutex<Option<Arc<LazyLocalFallbackTts>>>,
+    /// n147 离线合成横评隔离控制器（卸载模型与停止服务时回收横评临时子进程）
+    debug_tts_bench: Mutex<Option<Arc<tts_bench::DesktopTtsBenchControl>>>,
     /// 运行中 `helper` 已加载的本地模型规格快照（配置一致时供全链连贯试跑直接复用，免去另起子进程重载模型）
     running_local: Mutex<Option<RunningLocalSpec>>,
     /// 全链路连贯试跑单飞互斥（拒绝并发重入）

@@ -475,6 +475,10 @@ struct ActiveTurn {
     corpus_audio: Option<(Vec<i16>, u32)>,
     /// VB1 语料采集开启时的本轮流式中间识别序列
     corpus_interims: Vec<crate::asr_corpus::InterimEntry>,
+    /// n147 本轮通过本地兜底合成的句数、模型名与失败类别
+    tts_fallback_sentences: u32,
+    tts_fallback_model: Option<String>,
+    tts_fallback_reasons: Vec<String>,
 }
 
 impl Drop for ActiveTurn {
@@ -1008,6 +1012,8 @@ struct Session<'a> {
     pending_bench_window: bool,
     /// r77 / n144 已到点、等待本轮对话结束再播报的计时提醒队列（不打断正在进行的对话）
     pending_timers: VecDeque<(String, String)>,
+    /// n147 本会话是否因主合成并发或限流停用“下一句提前合成”预取（跨轮共享）
+    tts_prefetch_disabled: Arc<std::sync::atomic::AtomicBool>,
 }
 
 /// n70 完工 / 急停全屏画面停留多久（雕刻时的刀路卡最多再挡 5 秒，固件计时到了才露出底下的完工画面）。

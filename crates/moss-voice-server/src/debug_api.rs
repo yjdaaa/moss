@@ -389,6 +389,105 @@ pub struct ProcessTraceToggleResult {
     pub using_custom_dir: bool,
 }
 
+/// n147 当前主合成或当前兜底合成的只读配置摘要（绝不含密钥、URL 或本机绝对路径）。
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct DebugTtsRoleInfo {
+    pub id: String,
+    pub label: String,
+    pub kind: String,
+    pub provider: String,
+    pub model: String,
+    pub voice: String,
+    pub speed: f32,
+    pub speed_adjustable: bool,
+}
+
+/// n147 离线合成横评可用模型条目（只读）。
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct DebugTtsModelEntry {
+    pub id: String,
+    pub label: String,
+    pub kind: String,
+    pub provider: String,
+    pub installed: bool,
+    pub ready: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    pub voice: String,
+    pub speed: f32,
+    pub speed_adjustable: bool,
+    pub is_primary: bool,
+    pub is_fallback: bool,
+    pub paid: bool,
+}
+
+/// n147 `GET /debug/v1/tts/models` 响应体。
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct DebugTtsModelsOverview {
+    pub primary: Option<DebugTtsRoleInfo>,
+    pub fallback: Option<DebugTtsRoleInfo>,
+    pub models: Vec<DebugTtsModelEntry>,
+}
+
+/// n147 只读离线合成请求。
+#[derive(Debug, Clone)]
+pub struct DebugTtsSynthRequest {
+    pub model_id: String,
+    pub text: String,
+    pub speed: Option<f32>,
+    pub speaker: Option<i32>,
+}
+
+/// n147 只读离线合成原始产出。
+#[derive(Debug, Clone)]
+pub struct DebugTtsSynthOutput {
+    pub model_id: String,
+    pub label: String,
+    pub kind: String,
+    pub voice: String,
+    pub speed: f32,
+    pub sample_rate: u32,
+    pub first_chunk_ms: u64,
+    pub total_ms: u64,
+    pub rate_changed: bool,
+    pub samples: Vec<i16>,
+}
+
+/// n147 离线合成错误（不含密钥与绝对路径）。
+#[derive(Debug, Clone)]
+pub struct DebugTtsBenchError {
+    pub http_status: u16,
+    pub code: String,
+    pub message: String,
+    pub failure_category: Option<String>,
+}
+
+impl DebugTtsBenchError {
+    pub fn new(http_status: u16, code: impl Into<String>, message: impl Into<String>) -> Self {
+        Self {
+            http_status,
+            code: code.into(),
+            message: message.into(),
+            failure_category: None,
+        }
+    }
+
+    pub fn with_category(mut self, category: impl Into<String>) -> Self {
+        self.failure_category = Some(category.into());
+        self
+    }
+}
+
+/// n147 本机调试入口只读离线合成控制回调（由宿主注入，不改设置、不影响会话、不下发设备）。
+pub trait DebugTtsBenchControl: Send + Sync {
+    fn list_models(&self) -> Result<DebugTtsModelsOverview, DebugTtsBenchError>;
+    fn synthesize(
+        &self,
+        req: DebugTtsSynthRequest,
+    ) -> Result<DebugTtsSynthOutput, DebugTtsBenchError>;
+    fn reset_workers(&self) {}
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct DebugApiAuthState {
     pub enabled: bool,
@@ -680,6 +779,8 @@ fn is_allowed_loopback_host(host: &str) -> bool {
 const DEBUG_JSON_BODY_LIMIT: usize = 64 * 1024;
 const DEBUG_AUDIO_BODY_LIMIT: usize = 2_400_000;
 const DEBUG_MAX_CONCURRENT_REQUESTS: usize = 16;
+const MAX_BENCH_TTS_TEXT_CHARS: usize = 500;
+const MAX_BENCH_TTS_PCM_BYTES: usize = 4 * 1024 * 1024;
 
 /// n146 未推送自定义唤醒词时的默认官方唤醒词。
 pub const DEFAULT_WAKE_WORD: &str = "你好小智";
@@ -689,6 +790,7 @@ pub(crate) struct DebugApiState {
     pub shared: Arc<Shared>,
     pub gate: Arc<DebugApiGate>,
     pub trace_control: Option<Arc<dyn ProcessTraceControl>>,
+    pub tts_bench: Option<Arc<dyn DebugTtsBenchControl>>,
     pub active_laser_job: Option<Arc<dyn Fn() -> bool + Send + Sync>>,
     pub wake_word_for_device: Option<Arc<dyn Fn(Option<&str>) -> String + Send + Sync>>,
 }
@@ -736,6 +838,8 @@ pub(crate) fn router(state: DebugApiState) -> Router {
         .route("/debug/v1/bench-window", post(control_bench_window))
         .route("/debug/v1/turns/{turn_id}", get(get_turn_detail))
         .route("/debug/v1/process-trace", post(toggle_process_trace))
+        .route("/debug/v1/tts/models", get(list_tts_models))
+        .route("/debug/v1/tts/synthesize", post(synthesize_tts_bench))
         .layer(DefaultBodyLimit::max(DEBUG_JSON_BODY_LIMIT))
         .merge(audio_route)
         .with_state(state)
@@ -1242,6 +1346,217 @@ async fn toggle_process_trace(
     }
 }
 
+fn encode_base64(input: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
+    for chunk in input.chunks(3) {
+        let b0 = chunk[0];
+        let b1 = *chunk.get(1).unwrap_or(&0);
+        let b2 = *chunk.get(2).unwrap_or(&0);
+        out.push(TABLE[(b0 >> 2) as usize] as char);
+        out.push(TABLE[(((b0 & 0x03) << 4) | (b1 >> 4)) as usize] as char);
+        if chunk.len() > 1 {
+            out.push(TABLE[(((b1 & 0x0f) << 2) | (b2 >> 6)) as usize] as char);
+        } else {
+            out.push('=');
+        }
+        if chunk.len() > 2 {
+            out.push(TABLE[(b2 & 0x3f) as usize] as char);
+        } else {
+            out.push('=');
+        }
+    }
+    out
+}
+
+async fn list_tts_models(State(state): State<DebugApiState>) -> Response {
+    let Some(control) = state.tts_bench.clone() else {
+        return json_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            json!({
+                "error": "tts_bench_unavailable",
+                "message": "离线合成测评接口未挂载"
+            }),
+        );
+    };
+    let outcome = tokio::task::spawn_blocking(move || control.list_models()).await;
+    match outcome {
+        Ok(Ok(overview)) => (StatusCode::OK, Json(overview)).into_response(),
+        Ok(Err(err)) => {
+            let status =
+                StatusCode::from_u16(err.http_status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+            json_error(
+                status,
+                json!({
+                    "error": err.code,
+                    "message": err.message,
+                    "failure_category": err.failure_category,
+                }),
+            )
+        }
+        Err(_) => json_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            json!({
+                "error": "tts_bench_failed",
+                "message": "读取合成模型清单任务异常中断",
+            }),
+        ),
+    }
+}
+
+#[derive(Deserialize)]
+struct DebugTtsSynthBody {
+    model_id: String,
+    text: String,
+    #[serde(default)]
+    speed: Option<f32>,
+    #[serde(default)]
+    speaker: Option<i32>,
+    #[serde(default)]
+    format: Option<String>,
+}
+
+async fn synthesize_tts_bench(
+    State(state): State<DebugApiState>,
+    Json(body): Json<DebugTtsSynthBody>,
+) -> Response {
+    let Some(control) = state.tts_bench.clone() else {
+        return json_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            json!({
+                "error": "tts_bench_unavailable",
+                "message": "离线合成测评接口未挂载"
+            }),
+        );
+    };
+    let model_id = body.model_id.trim();
+    if model_id.is_empty()
+        || model_id.len() > 64
+        || !model_id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))
+        || model_id.contains("..")
+    {
+        return json_error(
+            StatusCode::BAD_REQUEST,
+            json!({
+                "error": "invalid_model_id",
+                "message": "model_id 格式无效"
+            }),
+        );
+    }
+    let text = body.text.trim();
+    if text.is_empty() || text.chars().count() > MAX_BENCH_TTS_TEXT_CHARS {
+        return json_error(
+            StatusCode::BAD_REQUEST,
+            json!({
+                "error": "invalid_text",
+                "message": format!("合成文字不能为空且不超过 {MAX_BENCH_TTS_TEXT_CHARS} 字")
+            }),
+        );
+    }
+    if let Some(speed) = body.speed
+        && (!speed.is_finite() || !(0.5..=2.0).contains(&speed))
+    {
+        return json_error(
+            StatusCode::BAD_REQUEST,
+            json!({
+                "error": "invalid_speed",
+                "message": "speed 须在 0.5 ~ 2.0 之间"
+            }),
+        );
+    }
+    let format = body.format.as_deref().map(str::trim).unwrap_or("wav");
+    if !matches!(format, "wav" | "pcm") {
+        return json_error(
+            StatusCode::BAD_REQUEST,
+            json!({
+                "error": "invalid_format",
+                "message": "format 仅支持 wav 或 pcm"
+            }),
+        );
+    }
+    let req = DebugTtsSynthRequest {
+        model_id: model_id.to_owned(),
+        text: text.to_owned(),
+        speed: body.speed,
+        speaker: body.speaker,
+    };
+    let format_owned = format.to_owned();
+    let outcome = tokio::task::spawn_blocking(move || control.synthesize(req)).await;
+    match outcome {
+        Ok(Ok(out)) => {
+            if out.sample_rate == 0 || out.samples.is_empty() {
+                return json_error(
+                    StatusCode::BAD_GATEWAY,
+                    json!({
+                        "error": "empty_audio",
+                        "message": "合成未返回有效音频样本"
+                    }),
+                );
+            }
+            if out.samples.len().saturating_mul(2) > MAX_BENCH_TTS_PCM_BYTES {
+                return json_error(
+                    StatusCode::PAYLOAD_TOO_LARGE,
+                    json!({
+                        "error": "audio_too_large",
+                        "message": "合成音频超过单次只读接口返回上限"
+                    }),
+                );
+            }
+            let duration_ms =
+                (out.samples.len() as u64).saturating_mul(1000) / u64::from(out.sample_rate).max(1);
+            let raw_bytes = if format_owned == "pcm" {
+                let mut buf = Vec::with_capacity(out.samples.len() * 2);
+                for s in &out.samples {
+                    buf.extend_from_slice(&s.to_le_bytes());
+                }
+                buf
+            } else {
+                moss_voice_providers::wav::encode_wav(&out.samples, out.sample_rate)
+            };
+            (
+                StatusCode::OK,
+                Json(json!({
+                    "model_id": out.model_id,
+                    "label": out.label,
+                    "kind": out.kind,
+                    "voice": out.voice,
+                    "speed": out.speed,
+                    "sample_rate": out.sample_rate,
+                    "channels": 1,
+                    "format": format_owned,
+                    "first_chunk_ms": out.first_chunk_ms,
+                    "total_ms": out.total_ms,
+                    "duration_ms": duration_ms,
+                    "rate_changed": out.rate_changed,
+                    "audio_base64": encode_base64(&raw_bytes),
+                })),
+            )
+                .into_response()
+        }
+        Ok(Err(err)) => {
+            let status =
+                StatusCode::from_u16(err.http_status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+            json_error(
+                status,
+                json!({
+                    "error": err.code,
+                    "message": err.message,
+                    "failure_category": err.failure_category,
+                }),
+            )
+        }
+        Err(_) => json_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            json!({
+                "error": "tts_bench_failed",
+                "message": "离线合成任务异常中断",
+            }),
+        ),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1472,10 +1787,21 @@ mod tests {
         );
         assert_eq!(store.last_closed_for("dev-1").unwrap().session_id, "sess-7");
 
-        // base64 解码校验：正常填充、非法字符与超长拦截
+        // base64 编解码校验：正常填充、非法字符、超长拦截与往返一致
         assert_eq!(decode_base64("AAECAw==", 16).unwrap(), vec![0, 1, 2, 3]);
         assert_eq!(decode_base64("AQID", 16).unwrap(), vec![1, 2, 3]);
         assert!(decode_base64("!!!", 16).is_err());
         assert!(decode_base64("AAECAw==", 2).is_err());
+        assert_eq!(encode_base64(&[]), "");
+        for sample in [
+            vec![0x00],
+            vec![0x01, 0x02],
+            vec![0x01, 0x02, 0x03],
+            vec![0x52, 0x49, 0x46, 0x46, 0xff, 0xfe, 0x80, 0x7f],
+        ] {
+            let encoded = encode_base64(&sample);
+            let decoded = decode_base64(&encoded, 64).unwrap();
+            assert_eq!(decoded, sample, "encode_base64/decode_base64 必须可逆");
+        }
     }
 }

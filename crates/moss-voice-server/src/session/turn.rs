@@ -297,6 +297,9 @@ impl<'a> Session<'a> {
                 peak_uplink_level,
                 corpus_date: None,
                 corpus_turn_id: None,
+                tts_fallback_sentences: 0,
+                tts_fallback_model: None,
+                tts_fallback_reasons: Vec::new(),
             });
             if digital_audio && let Some(ack_tx) = self.pending_digital_ack.take() {
                 let _ = ack_tx.send(Ok(crate::InjectTurnAck {
@@ -339,6 +342,7 @@ impl<'a> Session<'a> {
             Some(direct_trace),
             simulated,
             live_bench_window,
+            self.tts_prefetch_disabled.clone(),
         );
         if let Some(mut replaced) = self.turn.replace(ActiveTurn {
             turn_number: self.turn_number,
@@ -406,6 +410,9 @@ impl<'a> Session<'a> {
             last_error: None,
             corpus_audio,
             corpus_interims,
+            tts_fallback_sentences: 0,
+            tts_fallback_model: None,
+            tts_fallback_reasons: Vec::new(),
         }) && !replaced.close
         {
             self.stash_uncommitted_photo(&mut replaced);
@@ -646,7 +653,8 @@ impl<'a> Session<'a> {
                     | TurnEvent::PersonResolved { .. }
                     | TurnEvent::Trace { .. }
                     | TurnEvent::SpeechSoon
-                    | TurnEvent::Warning(_),
+                    | TurnEvent::Warning(_)
+                    | TurnEvent::TtsFallback { .. },
                 ) => {}
                 Some(TurnEvent::Heard(text)) if self.can_ask_whether_addressed() => {
                     // 先不打断：大模型带着“原回答说到哪、被插话打断”的历史判断这句是不是对小智说的，
@@ -1063,8 +1071,16 @@ impl<'a> Session<'a> {
                 let Some(turn) = self.turn.as_mut() else {
                     return Ok(());
                 };
-                if !turn.audio_started {
+                if !turn.audio_started || pcm.samples.is_empty() || pcm.sample_rate == 0 {
                     return Ok(());
+                }
+                let rate_changed = turn
+                    .resampler
+                    .as_ref()
+                    .filter(|r| r.input_rate() != pcm.sample_rate || r.output_rate() != downlink)
+                    .map(|r| (r.input_rate(), pcm.sample_rate));
+                if rate_changed.is_some() {
+                    turn.resampler = Some(Resampler::new(pcm.sample_rate, downlink));
                 }
                 let resampler = turn
                     .resampler
@@ -1077,6 +1093,14 @@ impl<'a> Session<'a> {
                     && let Phase::Speaking { next, .. } = &mut self.phase
                 {
                     *next = Instant::now();
+                }
+                if let Some((prev_rate, next_rate)) = rate_changed {
+                    self.event(EventRecord::warn(
+                        DiagCategory::Audio,
+                        format!(
+                            "合成后续音频块采样率变化（{prev_rate} Hz → {next_rate} Hz），已重建重采样器（目标 {downlink} Hz）"
+                        ),
+                    ));
                 }
             }
             TurnEvent::SentenceEnd => {
@@ -1102,6 +1126,23 @@ impl<'a> Session<'a> {
             }
             TurnEvent::Warning(error) => {
                 self.event(EventRecord::from_provider(EventLevel::Warn, "", &error))
+            }
+            TurnEvent::TtsFallback {
+                model,
+                failure_category,
+            } => {
+                if let Some(turn) = self.turn.as_mut() {
+                    turn.tts_fallback_sentences = turn.tts_fallback_sentences.saturating_add(1);
+                    if let Some(model) = model.filter(|m| !m.trim().is_empty()) {
+                        turn.tts_fallback_model = Some(model);
+                    }
+                    if let Some(category) = failure_category {
+                        let slug = category.as_str().to_owned();
+                        if !turn.tts_fallback_reasons.iter().any(|r| r == &slug) {
+                            turn.tts_fallback_reasons.push(slug);
+                        }
+                    }
+                }
             }
             TurnEvent::Done { messages, close } => {
                 if self.music.as_ref().is_some_and(|music| music.active()) {

@@ -58,14 +58,14 @@ impl Drop for TtsModelDeleteGuard<'_> {
     }
 }
 
-struct TtsInFlightPreviewGuard<'a> {
+pub(super) struct TtsInFlightPreviewGuard<'a> {
     builtin: &'a BuiltinVoice,
     seq: u64,
     model_id: &'static str,
 }
 
 impl TtsInFlightPreviewGuard<'_> {
-    fn is_cancelled(&self) -> bool {
+    pub(super) fn is_cancelled(&self) -> bool {
         let Ok(st) = self.builtin.tts_preview_warmer.0.lock() else {
             return true;
         };
@@ -77,7 +77,7 @@ impl TtsInFlightPreviewGuard<'_> {
                 .is_none_or(|(_, _, _, cancelled)| *cancelled)
     }
 
-    fn attach_helper(&self, helper: PreviewRunner) -> Result<(), CenterError> {
+    pub(super) fn attach_helper(&self, helper: PreviewRunner) -> Result<(), CenterError> {
         let blocked = {
             let Ok(mut st) = self.builtin.tts_preview_warmer.0.lock() else {
                 helper.terminate();
@@ -115,6 +115,20 @@ impl TtsInFlightPreviewGuard<'_> {
         }
         Ok(())
     }
+
+    /// 正常结束且未被卸载取消时解绑临时句柄（供离线横评复用单槽缓存，不随本句结束杀掉子进程）。
+    pub(super) fn detach_helper(&self) {
+        if let Ok(mut st) = self.builtin.tts_preview_warmer.0.lock()
+            && !st.is_blocked(self.model_id)
+            && let Some((_, _, slot, cancelled)) = st
+                .in_flight_previews
+                .iter_mut()
+                .find(|(seq, _, _, _)| *seq == self.seq)
+            && !*cancelled
+        {
+            let _ = slot.take();
+        }
+    }
 }
 
 impl Drop for TtsInFlightPreviewGuard<'_> {
@@ -149,7 +163,7 @@ impl BuiltinVoice {
             .unwrap_or(false)
     }
 
-    fn is_tts_warmup_blocked(&self, model_id: &str) -> bool {
+    pub(super) fn is_tts_warmup_blocked(&self, model_id: &str) -> bool {
         self.tts_preview_warmer
             .0
             .lock()
@@ -172,6 +186,11 @@ impl BuiltinVoice {
                 model_id: None,
             };
         };
+        if let Ok(slot) = self.debug_tts_bench.lock()
+            && let Some(ctrl) = slot.as_ref()
+        {
+            ctrl.drop_model(spec.id);
+        }
         let (lock, cv) = &self.tts_preview_warmer;
         let helpers = {
             let Ok(mut st) = lock.lock() else {
@@ -637,7 +656,7 @@ impl BuiltinVoice {
         }))
     }
 
-    fn enter_in_flight_tts_preview(
+    pub(super) fn enter_in_flight_tts_preview(
         &self,
         model_id: &'static str,
     ) -> Result<TtsInFlightPreviewGuard<'_>, CenterError> {

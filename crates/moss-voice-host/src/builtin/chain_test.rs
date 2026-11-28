@@ -110,10 +110,17 @@ impl BuiltinVoice {
                 .unwrap_or_default()
         };
 
+        let fallback_speed = super::conversation::effective_fallback_tts_speed(
+            models,
+            experience,
+            colab.as_ref().map(|(c, _)| c),
+        );
         // 内置服务已运行且加载了同款本地模型时直接复用，否则按需启动隔离的临时 LocalHelper（结束即自动回收）
-        let (mut local_parts, _helper_guard) = match self
-            .local_parts_for_chain_test(experience, colab.is_some())
-        {
+        let (mut local_parts, _helper_guard) = match self.local_parts_for_chain_test(
+            experience,
+            colab.is_some(),
+            fallback_speed,
+        ) {
             Ok(pair) => pair,
             Err(err) => {
                 let msg = err.message.clone();

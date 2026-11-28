@@ -147,25 +147,84 @@ impl TurnEndPredictor for LocalTurnEndPredictor {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-enum FallbackTtsBackend {
+#[derive(Clone)]
+pub(super) enum FallbackTtsBackend {
     Helper(TtsEngine),
-    SpeechCpp { model_file: std::path::PathBuf },
-    AudioCpp { model_file: std::path::PathBuf },
+    SpeechCpp {
+        model_file: std::path::PathBuf,
+    },
+    AudioCpp {
+        model_file: std::path::PathBuf,
+    },
+    #[cfg(test)]
+    Mock(Arc<dyn Tts>),
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct LocalFallbackCandidate {
-    id: &'static str,
-    dir: std::path::PathBuf,
-    backend: FallbackTtsBackend,
-    preferred_speaker: i32,
-    default_speaker: i32,
+impl std::fmt::Debug for FallbackTtsBackend {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Helper(engine) => f.debug_tuple("Helper").field(engine).finish(),
+            Self::SpeechCpp { model_file } => f
+                .debug_struct("SpeechCpp")
+                .field("model_file", model_file)
+                .finish(),
+            Self::AudioCpp { model_file } => f
+                .debug_struct("AudioCpp")
+                .field("model_file", model_file)
+                .finish(),
+            #[cfg(test)]
+            Self::Mock(_) => f.write_str("Mock(..)"),
+        }
+    }
+}
+
+impl PartialEq for FallbackTtsBackend {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Helper(a), Self::Helper(b)) => a == b,
+            (Self::SpeechCpp { model_file: a }, Self::SpeechCpp { model_file: b }) => a == b,
+            (Self::AudioCpp { model_file: a }, Self::AudioCpp { model_file: b }) => a == b,
+            #[cfg(test)]
+            (Self::Mock(a), Self::Mock(b)) => Arc::ptr_eq(a, b),
+            _ => false,
+        }
+    }
+}
+
+#[derive(Clone)]
+pub(super) struct LocalFallbackCandidate {
+    pub(super) id: &'static str,
+    pub(super) dir: std::path::PathBuf,
+    pub(super) backend: FallbackTtsBackend,
+    pub(super) preferred_speaker: i32,
+    pub(super) default_speaker: i32,
+}
+
+/// n147 计算本地兜底合成语速：跟随当前主合成语速设置（Colab / 云端主合成 / 本地主合成），避免降级后语速突变。
+pub(super) fn effective_fallback_tts_speed(
+    models: &moss_voice::settings::BuiltinModels,
+    local: &BuiltinLocal,
+    colab: Option<&moss_voice::colab::BuiltinColab>,
+) -> f32 {
+    let raw = if let Some(c) = colab {
+        c.tts_speed
+    } else if !local.tts
+        && let Some(cloud) = &models.tts
+    {
+        cloud.speed
+    } else {
+        local.tts_speed
+    };
+    if raw.is_finite() {
+        raw.clamp(0.5, 2.0)
+    } else {
+        1.0
+    }
 }
 
 /// 按「用户指定模型优先 → 其余已安装本地 TTS 模型顺延」顺序生成候选列表。
 /// 顺延到非用户所选的另一款模型（或音色编号落在 Kokoro 英文音色区 / 超出模型音色范围）时，回退为该候选模型自带的默认中文音色。
-fn ordered_local_tts_candidates(
+pub(super) fn ordered_local_tts_candidates(
     preferred_id: &str,
     preferred_speaker: i32,
     mut path_if_installed: impl FnMut(&str) -> Option<std::path::PathBuf>,
@@ -243,6 +302,8 @@ enum LoadedFallbackTts {
         worker: AudioCppWorker,
         resolve_ref: moss_voice_providers::audio_cpp::VoiceRefResolver,
     },
+    #[cfg(test)]
+    Mock(Arc<dyn Tts>),
 }
 
 impl Drop for LoadedFallbackTts {
@@ -259,6 +320,8 @@ impl Drop for LoadedFallbackTts {
             Self::AudioCpp { worker, .. } => {
                 worker.terminate();
             }
+            #[cfg(test)]
+            Self::Mock(_) => {}
         }
     }
 }
@@ -269,6 +332,8 @@ impl LoadedFallbackTts {
             Self::Helper { tts, .. } => tts.helper.is_alive(),
             Self::SpeechCpp { worker, .. } => worker.is_alive(),
             Self::AudioCpp { worker, .. } => worker.is_alive(),
+            #[cfg(test)]
+            Self::Mock(_) => true,
         }
     }
 
@@ -305,6 +370,8 @@ impl LoadedFallbackTts {
                 worker: worker.clone(),
                 resolve_ref: resolve_ref.clone(),
             }),
+            #[cfg(test)]
+            Self::Mock(tts) => tts.clone(),
         }
     }
 }
@@ -322,6 +389,8 @@ impl Drop for OwnedHelperCache {
 #[derive(Default)]
 struct FallbackRuntimeState {
     loaded: Option<(usize, LoadedFallbackTts)>,
+    /// n147 固定兜底模型游标：优先用户选中的本地模型（0）；仅在整句失败顺延并成功后固定为新索引，不再跳回前面坏掉的模型。
+    pinned_index: usize,
     deleting: std::collections::HashSet<String>,
 }
 
@@ -393,6 +462,7 @@ impl LazyLocalFallbackTts {
                     owns_helper: true,
                 },
             )),
+            pinned_index: 0,
             deleting: Default::default(),
         };
         Arc::new(Self {
@@ -424,6 +494,69 @@ impl LazyLocalFallbackTts {
             shared_helper: None,
             state: Arc::new(Mutex::new(state)),
         })
+    }
+
+    #[cfg(test)]
+    pub(super) fn for_test_mocks(
+        items: Vec<(&'static str, Arc<dyn Tts>)>,
+        speed: f32,
+    ) -> Arc<Self> {
+        let candidates = items
+            .into_iter()
+            .map(|(id, tts)| LocalFallbackCandidate {
+                id,
+                dir: std::path::PathBuf::new(),
+                backend: FallbackTtsBackend::Mock(tts),
+                preferred_speaker: 0,
+                default_speaker: 0,
+            })
+            .collect();
+        Arc::new(Self {
+            helper_exe: None,
+            speech_exe: None,
+            audiocpp_exe: None,
+            audiocpp_voice_dir: std::path::PathBuf::new(),
+            audiocpp_backend: "cpu",
+            audiocpp_resolve_ref: Arc::new(|| {
+                Err(moss_voice_providers::ProviderError::new("test"))
+            }),
+            candidates,
+            speed: speed.clamp(0.5, 2.0),
+            shared_helper: None,
+            state: Arc::new(Mutex::new(FallbackRuntimeState::default())),
+        })
+    }
+
+    pub(super) fn active_model_id(&self) -> Option<&'static str> {
+        let guard = self.state.lock().ok()?;
+        if let Some((idx, _)) = guard.loaded.as_ref()
+            && let Some(cand) = self.candidates.get(*idx)
+        {
+            return Some(cand.id);
+        }
+        self.candidates
+            .get(guard.pinned_index)
+            .or_else(|| self.candidates.first())
+            .map(|c| c.id)
+    }
+
+    pub(super) fn configured_speed(&self) -> f32 {
+        self.speed.clamp(0.5, 2.0)
+    }
+
+    fn current_start_index(&self) -> usize {
+        self.state
+            .lock()
+            .map(|g| g.pinned_index.min(self.candidates.len().saturating_sub(1)))
+            .unwrap_or(0)
+    }
+
+    fn pin_index(&self, idx: usize) {
+        if let Ok(mut guard) = self.state.lock()
+            && idx < self.candidates.len()
+        {
+            guard.pinned_index = idx;
+        }
     }
 
     #[cfg(test)]
@@ -617,6 +750,13 @@ impl LazyLocalFallbackTts {
                             }
                         }
                     }
+                    #[cfg(test)]
+                    FallbackTtsBackend::Mock(mock_tts) => {
+                        let entry = LoadedFallbackTts::Mock(mock_tts.clone());
+                        let tts = entry.to_arc_tts();
+                        guard.loaded = Some((idx, entry));
+                        return Ok((idx, tts));
+                    }
                 }
             }
             Err(last_err)
@@ -646,13 +786,16 @@ impl Tts for LazyLocalFallbackTts {
         Result<moss_voice_providers::Pcm, moss_voice_providers::ProviderError>,
     > {
         Box::pin(async move {
-            let mut start_idx = 0;
+            let mut start_idx = self.current_start_index();
             let mut last_err =
                 moss_voice_providers::ProviderError::new("没有可用的本地降级语音合成模型");
             while start_idx < self.candidates.len() {
                 let (idx, tts) = self.get_or_init_from(start_idx).await?;
                 match tts.synthesize(text).await {
-                    Ok(pcm) => return Ok(pcm),
+                    Ok(pcm) => {
+                        self.pin_index(idx);
+                        return Ok(pcm);
+                    }
                     Err(err) => {
                         self.invalidate_index(idx);
                         last_err = err;
@@ -670,7 +813,7 @@ impl Tts for LazyLocalFallbackTts {
         chunks: tokio::sync::mpsc::UnboundedSender<moss_voice_providers::Pcm>,
     ) -> moss_voice_providers::BoxFuture<'a, Result<(), moss_voice_providers::ProviderError>> {
         Box::pin(async move {
-            let mut start_idx = 0;
+            let mut start_idx = self.current_start_index();
             let mut last_err =
                 moss_voice_providers::ProviderError::new("没有可用的本地降级语音合成模型");
             while start_idx < self.candidates.len() {
@@ -683,7 +826,10 @@ impl Tts for LazyLocalFallbackTts {
                     let _ = chunks.send(pcm);
                 }
                 match res {
-                    Ok(()) => return Ok(()),
+                    Ok(()) => {
+                        self.pin_index(idx);
+                        return Ok(());
+                    }
                     Err(err) if !emitted && idx + 1 < self.candidates.len() => {
                         self.invalidate_index(idx);
                         last_err = err;
@@ -694,6 +840,10 @@ impl Tts for LazyLocalFallbackTts {
             }
             Err(last_err)
         })
+    }
+
+    fn model_name(&self) -> Option<String> {
+        self.active_model_id().map(str::to_owned)
     }
 }
 
@@ -740,21 +890,24 @@ impl BuiltinVoice {
         local: &BuiltinLocal,
         shared_helper: Option<LocalHelper>,
         colab_tts_override: bool,
+        fallback_speed: f32,
     ) {
         if parts.tts.is_none()
-            && let Some(fb) = self.local_fallback_tts(local, shared_helper, colab_tts_override)
+            && let Some(fb) =
+                self.local_fallback_tts(local, shared_helper, colab_tts_override, fallback_speed)
         {
             parts.fallback_tts_handle = Some(fb.clone());
             parts.fallback_tts = Some(fb);
         }
     }
 
-    /// 查找本机已安装的本地 TTS 模型作为主用云端 TTS 失败时的自动降级兜底（优先使用用户选中的 `tts_model`，坏了自动顺延其他已安装模型）。
+    /// 查找本机已安装的本地 TTS 模型作为主用云端 TTS 失败时的自动降级兜底（优先使用用户选中的 `tts_model`，坏了自动顺延其他已安装模型并固定）。
     fn local_fallback_tts(
         &self,
         local: &BuiltinLocal,
         shared_helper: Option<LocalHelper>,
         colab_tts_override: bool,
+        fallback_speed: f32,
     ) -> Option<Arc<LazyLocalFallbackTts>> {
         if local.tts && !colab_tts_override {
             return None;
@@ -778,6 +931,8 @@ impl BuiltinVoice {
                 FallbackTtsBackend::Helper(_) => helper_exe.is_some(),
                 FallbackTtsBackend::SpeechCpp { .. } => speech_exe.is_some(),
                 FallbackTtsBackend::AudioCpp { .. } => audiocpp_exe.is_some(),
+                #[cfg(test)]
+                FallbackTtsBackend::Mock(_) => true,
             })
             .collect();
         if candidates.is_empty() {
@@ -791,7 +946,11 @@ impl BuiltinVoice {
             audiocpp_backend,
             audiocpp_resolve_ref: self.clone_voice_ref_resolver(),
             candidates,
-            speed: local.tts_speed,
+            speed: if fallback_speed.is_finite() {
+                fallback_speed.clamp(0.5, 2.0)
+            } else {
+                local.tts_speed.clamp(0.5, 2.0)
+            },
             shared_helper,
             state: Arc::new(Mutex::new(FallbackRuntimeState::default())),
         }))
@@ -807,6 +966,7 @@ impl BuiltinVoice {
         &self,
         local: &BuiltinLocal,
         colab_tts_override: bool,
+        fallback_speed: f32,
     ) -> Result<(LocalParts, Option<(LocalHelper, RunningLocalSpec)>), CenterError> {
         struct TerminateSpeechOnErr(Option<SpeechCppWorker>);
         impl Drop for TerminateSpeechOnErr {
@@ -932,7 +1092,7 @@ impl BuiltinVoice {
         let needs_helper =
             vad.is_some() || asr.is_some() || helper_tts.is_some() || denoise.is_some();
         if !needs_helper {
-            self.attach_fallback_tts(&mut parts, local, None, colab_tts_override);
+            self.attach_fallback_tts(&mut parts, local, None, colab_tts_override, fallback_speed);
             parts.speech_worker = speech_guard.0.take();
             parts.audiocpp_worker = audiocpp_guard.0.take();
             parts.turn_worker = turn_guard.0.take();
@@ -1028,7 +1188,13 @@ impl BuiltinVoice {
                 speed: local.tts_speed,
             }));
         } else {
-            self.attach_fallback_tts(&mut parts, local, Some(helper.clone()), colab_tts_override);
+            self.attach_fallback_tts(
+                &mut parts,
+                local,
+                Some(helper.clone()),
+                colab_tts_override,
+                fallback_speed,
+            );
         }
         parts.speech_worker = speech_guard.0.take();
         parts.audiocpp_worker = audiocpp_guard.0.take();
@@ -1041,6 +1207,7 @@ impl BuiltinVoice {
         &self,
         local: &BuiltinLocal,
         colab_tts_override: bool,
+        fallback_speed: f32,
     ) -> Result<(LocalParts, ChainTestLocalGuard), CenterError> {
         let pick = |kind| {
             local.selected(kind).and_then(|spec| {
@@ -1069,7 +1236,7 @@ impl BuiltinVoice {
         };
         if vad.is_none() && asr.is_none() && tts.is_none() && turn.is_none() && denoise.is_none() {
             let mut parts = LocalParts::default();
-            self.attach_fallback_tts(&mut parts, local, None, colab_tts_override);
+            self.attach_fallback_tts(&mut parts, local, None, colab_tts_override, fallback_speed);
             let guard = ChainTestLocalGuard {
                 _helper: None,
                 turn_worker: None,
@@ -1280,7 +1447,13 @@ impl BuiltinVoice {
             } else if parts.tts.is_none() {
                 // 兜底合成不向常驻运行中的 helper 发 LoadTts（避免覆盖线上兜底槽位或永久滞留 ONNX 会话）；
                 // 主云端 TTS 可用时惰性不拉起任何进程，真触发兜底时单独拉起临时进程并在试跑结束后自动回收。
-                self.attach_fallback_tts(&mut parts, local, None, colab_tts_override);
+                self.attach_fallback_tts(
+                    &mut parts,
+                    local,
+                    None,
+                    colab_tts_override,
+                    fallback_speed,
+                );
                 guard.fallback_tts = parts.fallback_tts_handle.take();
             }
             if let Some((spec, path)) = turn {
@@ -1308,7 +1481,7 @@ impl BuiltinVoice {
             }
             return Ok((parts, guard));
         }
-        let (mut parts, spawned) = self.local_parts(local, colab_tts_override)?;
+        let (mut parts, spawned) = self.local_parts(local, colab_tts_override, fallback_speed)?;
         let guard = ChainTestLocalGuard {
             _helper: spawned.map(|(h, _)| h),
             turn_worker: parts.turn_worker.take(),
@@ -1744,5 +1917,175 @@ mod local_fallback_tests {
             zip_invalid_spk[0].preferred_speaker, 0,
             "音色编号超出模型上限时须回退为该模型默认中文音色"
         );
+    }
+
+    #[test]
+    fn n147_fallback_speed_follows_primary_cloud_and_colab_speed() {
+        use super::effective_fallback_tts_speed;
+        use moss_voice::models::ProviderKind;
+        use moss_voice::settings::{BuiltinColab, BuiltinLocal, BuiltinModels, BuiltinProvider};
+
+        let mut local = BuiltinLocal {
+            tts: false,
+            tts_speed: 0.85,
+            ..BuiltinLocal::default()
+        };
+
+        let cloud_models = BuiltinModels {
+            tts: Some(BuiltinProvider {
+                kind: ProviderKind::Doubao,
+                url: "wss://example.invalid/tts".into(),
+                model: "seed-tts-2.0".into(),
+                voice: "zh_female_test".into(),
+                speed: 1.35,
+            }),
+            ..BuiltinModels::default()
+        };
+        assert!(
+            (effective_fallback_tts_speed(&cloud_models, &local, None) - 1.35).abs() < 1e-4,
+            "云端为主合成时，本地兜底语速应跟随云端语速 1.35 而非本地默认 0.85"
+        );
+
+        let colab = BuiltinColab {
+            enabled: true,
+            url: "https://example.invalid/v1".into(),
+            tts_speed: 1.25,
+            ..BuiltinColab::default()
+        };
+        assert!(
+            (effective_fallback_tts_speed(&cloud_models, &local, Some(&colab)) - 1.25).abs() < 1e-4,
+            "Colab 接管合成时，本地兜底语速应跟随 Colab 语速 1.25"
+        );
+
+        local.tts = true;
+        assert!(
+            (effective_fallback_tts_speed(&cloud_models, &local, None) - 0.85).abs() < 1e-4,
+            "主合成本身就是本地模型时保持本地语速设置不变"
+        );
+    }
+
+    #[test]
+    fn n147_lazy_fallback_pins_candidate_and_only_switches_on_whole_sentence_failure() {
+        use super::LazyLocalFallbackTts;
+        use moss_voice_providers::{BoxFuture, DiagCategory, Pcm, ProviderError, Tts};
+        use std::sync::{
+            Arc, Mutex,
+            atomic::{AtomicU8, Ordering},
+        };
+
+        // mode: 0 = 正常, 1 = 已发半截音频后报错（半句失败）, 2 = 未发音频直接报错（整句失败）
+        struct MockCandidate {
+            mode: AtomicU8,
+            calls: Mutex<Vec<String>>,
+        }
+
+        impl Tts for MockCandidate {
+            fn synthesize<'a>(
+                &'a self,
+                text: &'a str,
+            ) -> BoxFuture<'a, Result<Pcm, ProviderError>> {
+                Box::pin(async move {
+                    self.calls.lock().unwrap().push(text.to_owned());
+                    Ok(Pcm {
+                        samples: vec![100; 240],
+                        sample_rate: 24_000,
+                    })
+                })
+            }
+
+            fn synthesize_stream<'a>(
+                &'a self,
+                text: &'a str,
+                tx: tokio::sync::mpsc::UnboundedSender<Pcm>,
+            ) -> BoxFuture<'a, Result<(), ProviderError>> {
+                Box::pin(async move {
+                    self.calls.lock().unwrap().push(text.to_owned());
+                    match self.mode.load(Ordering::Acquire) {
+                        0 => {
+                            let _ = tx.send(Pcm {
+                                samples: vec![100; 240],
+                                sample_rate: 24_000,
+                            });
+                            Ok(())
+                        }
+                        1 => {
+                            let _ = tx.send(Pcm {
+                                samples: vec![100; 120],
+                                sample_rate: 24_000,
+                            });
+                            Err(ProviderError::with_category(
+                                DiagCategory::Model,
+                                "流中途中断",
+                            ))
+                        }
+                        _ => Err(ProviderError::with_category(
+                            DiagCategory::Model,
+                            "整句加载失败",
+                        )),
+                    }
+                })
+            }
+        }
+
+        let first = Arc::new(MockCandidate {
+            mode: AtomicU8::new(0),
+            calls: Mutex::new(Vec::new()),
+        });
+        let second = Arc::new(MockCandidate {
+            mode: AtomicU8::new(0),
+            calls: Mutex::new(Vec::new()),
+        });
+        let fb = LazyLocalFallbackTts::for_test_mocks(
+            vec![
+                ("kokoro", first.clone() as Arc<dyn Tts>),
+                ("matcha_zh_en", second.clone() as Arc<dyn Tts>),
+            ],
+            1.25,
+        );
+        assert_eq!(fb.active_model_id(), Some("kokoro"));
+        assert!((fb.configured_speed() - 1.25).abs() < 1e-4);
+
+        crate::block_on(async {
+            // 1. 优先用首选 kokoro
+            let (tx1, mut rx1) = tokio::sync::mpsc::unbounded_channel();
+            fb.synthesize_stream("第一句", tx1).await.unwrap();
+            assert!(rx1.recv().await.is_some());
+            assert_eq!(fb.model_name().as_deref(), Some("kokoro"));
+            assert_eq!(first.calls.lock().unwrap().len(), 1);
+            assert_eq!(second.calls.lock().unwrap().len(), 0);
+
+            // 2. 半句失败（已发出音频后报错）：不得顺延切换，仍固定在 kokoro
+            first.mode.store(1, Ordering::Release);
+            let (tx2, _rx2) = tokio::sync::mpsc::unbounded_channel();
+            assert!(fb.synthesize_stream("第二句半截失败", tx2).await.is_err());
+            assert_eq!(fb.model_name().as_deref(), Some("kokoro"));
+            assert_eq!(
+                second.calls.lock().unwrap().len(),
+                0,
+                "已播出一部分音频时不能顺延到下一个模型"
+            );
+
+            // 3. 整句失败（未发出任何音频）：顺延到 matcha_zh_en 并固定
+            first.mode.store(2, Ordering::Release);
+            let (tx3, mut rx3) = tokio::sync::mpsc::unbounded_channel();
+            fb.synthesize_stream("第三句整句失败", tx3).await.unwrap();
+            assert!(rx3.recv().await.is_some());
+            assert_eq!(fb.model_name().as_deref(), Some("matcha_zh_en"));
+            assert_eq!(second.calls.lock().unwrap().len(), 1);
+
+            // 4. 顺延成功后，即使原模型恢复正常，本会话后续句子也固定走 matcha_zh_en，不在句间来回换
+            first.mode.store(0, Ordering::Release);
+            let first_calls_before = first.calls.lock().unwrap().len();
+            let (tx4, mut rx4) = tokio::sync::mpsc::unbounded_channel();
+            fb.synthesize_stream("第四句保持固定", tx4).await.unwrap();
+            assert!(rx4.recv().await.is_some());
+            assert_eq!(fb.model_name().as_deref(), Some("matcha_zh_en"));
+            assert_eq!(
+                first.calls.lock().unwrap().len(),
+                first_calls_before,
+                "顺延固定后不得再回退试旧模型"
+            );
+            assert_eq!(second.calls.lock().unwrap().len(), 2);
+        });
     }
 }
