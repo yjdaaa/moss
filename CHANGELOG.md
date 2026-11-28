@@ -4,6 +4,13 @@
 
 ## [Unreleased]
 
+### SVG 导入补齐 `<use>` / `<symbol>` 复用图形，工作台可直接导入 SVG，跳过的文字看得见（2026-11-28）
+
+- **现象**：Figma / Illustrator / Inkscape 导出的阵列图标用 `<use>` / `<symbol>` 复用图形，导入后缺块；只有创作画板能导 SVG，工作台不收 `.svg`；`<text>` 被丢掉时只给计数，看不出哪段字没了。
+- **根因与修复**：按融合技术书 r80，`svgImport.js` 清洗前在内存展开同文件 `#id` 引用（套用 `x` / `y` / `transform` 与 `<symbol>` 的 `viewBox` 缩放；外部、`data:`、`javascript:` 引用丢弃；嵌套深度 8、展开元素 2 万上限、循环检测），展开结果再过原白名单；工作台图片入口接受 `.svg`，在浏览器内解析后交给画板落图，不上传、不落盘原始 SVG，语音“最近上传的图片”仍只认位图；导入提示分列已展开、丢弃与跳过文字（附前几段内容与改用「矢量文字」的引导）。门禁不变。
+- **验证**：`node scripts/verify.mjs --finish` 通过；新增展开、缩放、嵌套、外链阻断、循环与超限截停、文字提示与工作台路由单测及导入浏览器测试。非默认 `preserveAspectRatio` 按默认处理并提示，手机浏览器选择 `.svg` 的实机体验未验证。
+- **关联**：`frontend/src/svgImport.js`、`frontend/src/components/workbench/WorkbenchImageTool.jsx`、`frontend/src/pages/{DrawPage,HomePage}.jsx`、`frontend/tests/{svgImport.test,svg-import.browser}.mjs`。
+
 ### 「AI 联调与测试」与录音台说明同步唤醒词录音、需重录与合成降级（2026-11-28）
 
 - **现象**：状态清单仍写“无需你开口说话”，没提唤醒词网上找不到时要录一次，也不显示唤醒词是否就绪、哪几句需重录；录音台说明只提 13 句标准语料。

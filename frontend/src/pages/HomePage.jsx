@@ -1584,6 +1584,7 @@ export function HomePage({
             {activeTool === "image" && (
               <WorkbenchImageTool
                 addLog={addLog}
+                onNavigate={onNavigate}
                 uploadedImagePath={uploadedImagePath}
                 setUploadedImagePath={setUploadedImagePath}
                 uploadedImageName={uploadedImageName}

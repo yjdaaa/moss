@@ -3,6 +3,7 @@ import { Upload, X } from "lucide-react";
 import { postJson } from "../../api/client.js";
 import { showAlert } from "../../appDialog.js";
 import { IMAGE_PRESET_HINTS, detectImagePreset } from "../../qualityPresets.js";
+import { handleWorkbenchSvgFile, isSvgFile } from "../../svgImport.js";
 import {
   IMAGE_ENGRAVING_MODE_OPTIONS,
   IMAGE_INTERVAL_SCALE_LIMITS,
@@ -16,6 +17,7 @@ import { OriginBadge } from "../OriginBadge.jsx";
 /** 雕刻工作台 ② 加工内容 · 图片处理：上传原图、雕刻方式（位图扫描 / 矢量轮廓描边）、质量预设、成品尺寸与图片高级设置。原样搬自 pages/HomePage.jsx（2026-11-16 按职责拆分） */
 export function WorkbenchImageTool({
   addLog,
+  onNavigate = null,
   uploadedImagePath,
   setUploadedImagePath,
   uploadedImageName,
@@ -46,7 +48,7 @@ export function WorkbenchImageTool({
     <div className="tool-body wb-spacer">
       <div className="wb-spacer-2">
         <label className="wb-label-2">
-          上传图像文件 (PNG / JPG / BMP / GIF / WebP)
+          上传图像文件 (PNG / JPG / BMP / GIF / WebP / SVG)
         </label>
         <div className="wb-file-picker-row">
           <label className="btn btn-ghost wb-file-picker-btn" id="wb-image-picker-btn">
@@ -55,11 +57,20 @@ export function WorkbenchImageTool({
             <input
               id="wb-image-file-input"
               type="file"
-              accept=".png,.jpg,.jpeg,.bmp,.gif,.webp"
+              accept=".png,.jpg,.jpeg,.bmp,.gif,.webp,.svg,image/svg+xml"
               onChange={async (e) => {
                 const file = e.target.files?.[0];
                 e.target.value = "";
                 if (!file) return;
+                // r80：SVG 仅在前端本地清洗展开，不经 /api/upload 落盘，直接按矢量移交创作画板
+                if (isSvgFile(file)) {
+                  await handleWorkbenchSvgFile(file, {
+                    addLog,
+                    onNavigate,
+                    alert: showAlert,
+                  });
+                  return;
+                }
                 if (file.size > 14 * 1024 * 1024) {
                   showAlert("图片文件过大（上限 14 MB，Base64 传输请求体限 20 MB），请先压缩分辨率后再上传。", {
                     title: "图片超出大小限制",

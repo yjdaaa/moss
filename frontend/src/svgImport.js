@@ -1,25 +1,40 @@
 /**
- * 创作画板导入 SVG（2026-11-26）：把外部 SVG 转成画板里一个带矢量轮廓的图片元素。
+ * SVG 矢量导入（2026-11-26；2026-11-28 r80 补齐 `<use>` / `<symbol>` 安全展开、`<text>` 提示与工作台直导）：
+ * 把外部 SVG 转成画板里一个带矢量轮廓的图片元素。
  *
  * - 画布上显示的是清洗后的 SVG 原图（孔洞、颜色与设计软件一致），可拖动、缩放、旋转、翻转；
  * - 刀路用的是同一份轮廓：元素的 `customData.moss_vector`（版本 1），由后端 `sketch.rs::push_vector_image`
  *   放进元素框后按画板刻法（按画布颜色 / 轮廓 / 填充 / 切割）规划，不经过位图；
  * - 几何交给浏览器原生 SVG 引擎（变换、圆弧、单位、CSS 类样式都按标准算），在 Shadow DOM 里离屏测量，
  *   样式不会漏到应用界面；
- * - 安全：先按白名单清洗（只留图形元素与几何 / 样式属性），去掉脚本、事件属性、外链、`<use>`、
- *   `<image>`、`<foreignObject>` 等，`url(...)` 引用一律改成纯色，清洗后才插入页面。
+ * - 安全：仅在内存中展开同文件 `#id` 引用的 `<use>` / `<symbol>`（受嵌套深度、展开元素总数与循环检测保护；
+ *   外链、`data:`、`javascript:` 一律丢弃），展开后再按严格白名单清洗（只留图形元素与几何 / 样式属性，
+ *   去掉脚本、事件属性、外链、`<image>`、`<foreignObject>`、`<text>` 等，`url(...)` 改纯色），清洗后才插入页面，
+ *   且原始 SVG 绝不上传到后端目录。
  */
+
+const SVG_NS = "http://www.w3.org/2000/svg";
+const XLINK_NS = "http://www.w3.org/1999/xlink";
 
 export const SVG_IMPORT_LIMITS = Object.freeze({
   maxBytes: 5 * 1024 * 1024,
   /** 与后端 `MAX_VECTOR_IMAGE_POINTS` / `MAX_VECTOR_IMAGE_PATHS` 一致 */
   maxPoints: 400_000,
   maxPaths: 20_000,
+  /** `<use>` 嵌套展开的最大深度（防恶意嵌套或循环） */
+  maxUseDepth: 8,
+  /** `<use>` 展开期间允许克隆的最大元素总数（防指数爆炸） */
+  maxExpandedElements: 20_000,
   /** 沿路径取点的间距（mm）；总点数超上限时自动放宽 */
   sampleStepMm: 0.05,
   /** 折线化后的简化容差（mm） */
   simplifyMm: 0.01,
 });
+
+export const SKIPPED_TEXT_GUIDANCE = "文字请用工作台『矢量文字』重新添加，或在设计软件里先把文字转曲再导出";
+
+const MAX_SKIPPED_TEXT_SAMPLES = 3;
+const MAX_SKIPPED_TEXT_EXCERPT_CHARS = 16;
 
 const UNIT_MM = { "": 25.4 / 96, px: 25.4 / 96, mm: 1, cm: 10, in: 25.4, pt: 25.4 / 72, pc: 25.4 / 6, q: 0.25 };
 
@@ -30,6 +45,18 @@ export function parseSvgLengthMm(value) {
   const number = Number(match[1]);
   if (!Number.isFinite(number) || number <= 0) return null;
   return number * UNIT_MM[(match[2] || "").toLowerCase()];
+}
+
+/** 带符号的 SVG 坐标 / 尺寸换算为当前根 SVG 用户单位；不带单位直接按用户单位取值。 */
+function parseSvgUserLength(value, unitMm, { requirePositive = false } = {}) {
+  const match = /^\s*([+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?)\s*(px|mm|cm|in|pt|pc|q)?\s*$/i.exec(String(value ?? ""));
+  if (!match) return null;
+  const number = Number(match[1]);
+  if (!Number.isFinite(number)) return null;
+  if (requirePositive && number <= 0) return null;
+  const unit = (match[2] || "").toLowerCase();
+  if (!unit) return number;
+  return (number * UNIT_MM[unit]) / (unitMm > 0 ? unitMm : UNIT_MM.px);
 }
 
 /** `viewBox="x y w h"`（逗号或空格分隔）；宽高须为正。 */
@@ -60,11 +87,17 @@ export function svgUserUnitMm({ width, height, viewBox }) {
 
 const ALLOWED_ELEMENTS = new Set(["svg", "g", "path", "rect", "circle", "ellipse", "line", "polyline", "polygon", "defs", "style", "title", "desc"]);
 export const GEOMETRY_ELEMENTS = new Set(["path", "rect", "circle", "ellipse", "line", "polyline", "polygon"]);
+const EXPANDABLE_USE_TARGETS = new Set(["g", "path", "rect", "circle", "ellipse", "line", "polyline", "polygon", "symbol", "svg", "use"]);
 const ALLOWED_ATTRS = new Set([
   "id", "class", "style", "transform", "d", "x", "y", "width", "height", "rx", "ry", "cx", "cy", "r",
   "x1", "y1", "x2", "y2", "points", "fill", "fill-rule", "fill-opacity", "stroke", "stroke-width",
   "stroke-opacity", "opacity", "display", "visibility", "viewBox", "preserveAspectRatio", "clip-rule",
 ]);
+/** `<use>` / `<symbol>` 展开到 `<g>` 时继承的展示属性白名单（绝不放行事件或链接属性）。 */
+const USE_STYLE_ATTRS = [
+  "class", "style", "fill", "fill-rule", "fill-opacity", "stroke", "stroke-width",
+  "stroke-opacity", "opacity", "display", "visibility", "clip-rule",
+];
 /** 设计软件常带、本来就不画出来的元素：去掉但不算“忽略了的图形” */
 const SILENT_DROPS = new Set(["metadata", "namedview", "lineargradient", "radialgradient", "stop", "clippath", "mask", "pattern", "filter", "symbol", "marker", "sodipodi:namedview"]);
 
@@ -76,19 +109,346 @@ export function sanitizeStyleText(text) {
     .replace(/expression\s*\(/gi, "(");
 }
 
+function fmtTransformNumber(value) {
+  const rounded = Math.round(value * 1e6) / 1e6;
+  return Object.is(rounded, -0) ? "0" : String(rounded);
+}
+
+function combineTransforms(...parts) {
+  return parts
+    .map((part) => String(part ?? "").trim())
+    .filter(Boolean)
+    .join(" ");
+}
+
+function translateTransform(x, y) {
+  if (Math.abs(x) <= 1e-9 && Math.abs(y) <= 1e-9) return "";
+  return `translate(${fmtTransformNumber(x)} ${fmtTransformNumber(y)})`;
+}
+
+function copyAllowedAttrs(fromEl, toEl, allowList, { skipId = false } = {}) {
+  for (const attr of Array.from(fromEl.attributes || [])) {
+    const name = attr.name;
+    if (skipId && name === "id") continue;
+    if (!allowList.has(name)) continue;
+    toEl.setAttribute(name, attr.value);
+  }
+}
+
+const USE_STYLE_ATTR_SET = new Set(USE_STYLE_ATTRS);
+
+function readUseHref(element) {
+  const direct = element.getAttribute("href");
+  if (direct !== null && direct !== "") return direct;
+  if (typeof element.getAttributeNS === "function") {
+    const nsVal = element.getAttributeNS(XLINK_NS, "href");
+    if (nsVal !== null && nsVal !== "") return nsVal;
+  }
+  const prefixed = element.getAttribute("xlink:href");
+  if (prefixed !== null && prefixed !== "") return prefixed;
+  return "";
+}
+
+/** 解析 `<use>` 引用：仅放行同文件 `#id`，外链 / `data:` / `javascript:` 一律拒绝。 */
+export function parseUseReference(rawHref) {
+  const trimmed = String(rawHref ?? "").trim();
+  if (!trimmed) return { kind: "missing", id: "" };
+  const match = /^#([^\s#]+)$/.exec(trimmed);
+  if (match) return { kind: "local", id: match[1] };
+  return { kind: "external", id: "" };
+}
+
+/**
+ * 计算 `<symbol>`（或被 `<use>` 引用的 `<svg>`）的 `viewBox` 缩放变换。
+ * 默认按 `xMidYMid meet` 等比居中缩放；遇到非默认 `preserveAspectRatio` 时退化为默认并标记提示。
+ */
+export function computeSymbolViewBoxTransform({ viewBox, preserveAspectRatio, useWidth, useHeight, symbolWidth, symbolHeight }) {
+  const box = parseViewBox(viewBox);
+  if (!box) return { transform: "", parFallback: false };
+
+  const rawPar = String(preserveAspectRatio ?? "")
+    .trim()
+    .replace(/\s+/g, " ")
+    .replace(/^defer\s+/i, "");
+  const parFallback = Boolean(rawPar && rawPar !== "xMidYMid meet" && rawPar !== "xMidYMid");
+
+  const width = useWidth ?? symbolWidth ?? null;
+  const height = useHeight ?? symbolHeight ?? null;
+
+  let scale = 1;
+  let offsetX = 0;
+  let offsetY = 0;
+  if (width !== null || height !== null) {
+    const targetW = width !== null ? width : height * (box.w / box.h);
+    const targetH = height !== null ? height : width * (box.h / box.w);
+    scale = Math.min(targetW / box.w, targetH / box.h);
+    offsetX = (targetW - box.w * scale) / 2;
+    offsetY = (targetH - box.h * scale) / 2;
+  }
+
+  const parts = [];
+  const offPart = translateTransform(offsetX, offsetY);
+  if (offPart) parts.push(offPart);
+  if (Math.abs(scale - 1) > 1e-9) parts.push(`scale(${fmtTransformNumber(scale)})`);
+  const shiftPart = translateTransform(-box.x, -box.y);
+  if (shiftPart) parts.push(shiftPart);
+
+  return { transform: parts.join(" "), parFallback };
+}
+
+function createEmptyReport() {
+  return {
+    useExpanded: 0,
+    useDroppedExternal: 0,
+    useDroppedCycle: 0,
+    useDroppedLimit: 0,
+    useDroppedMissing: 0,
+    preserveAspectRatioFallback: 0,
+    skippedTextCount: 0,
+    skippedTexts: [],
+    dropped: {},
+  };
+}
+
+function recordSkippedText(element, report) {
+  report.skippedTextCount += 1;
+  report.dropped.text = (report.dropped.text || 0) + 1;
+  const raw = String(element?.textContent ?? "").replace(/\s+/g, " ").trim();
+  if (!raw || report.skippedTexts.length >= MAX_SKIPPED_TEXT_SAMPLES) return;
+  const chars = Array.from(raw);
+  const excerpt = chars.length > MAX_SKIPPED_TEXT_EXCERPT_CHARS
+    ? `${chars.slice(0, MAX_SKIPPED_TEXT_EXCERPT_CHARS).join("")}…`
+    : raw;
+  report.skippedTexts.push(excerpt);
+}
+
+function recordNonSilentDrop(element, report) {
+  const tag = String(element?.localName || "");
+  const key = String(element?.nodeName || tag).toLowerCase();
+  if (!SILENT_DROPS.has(key) && !SILENT_DROPS.has(tag.toLowerCase())) {
+    report.dropped[tag] = (report.dropped[tag] || 0) + 1;
+  }
+}
+
+function indexSvgIds(root) {
+  const idMap = new Map();
+  const walk = (node) => {
+    for (const child of Array.from(node.childNodes || [])) {
+      if (child.nodeType !== 1) continue;
+      if (child.namespaceURI === SVG_NS) {
+        const id = String(child.getAttribute("id") || "").trim();
+        if (id && !idMap.has(id)) idMap.set(id, child);
+        walk(child);
+      }
+    }
+  };
+  const rootId = String(root.getAttribute("id") || "").trim();
+  if (rootId) idMap.set(rootId, root);
+  walk(root);
+  return idMap;
+}
+
+function expandUseElement(useEl, ctx, depth, activeIds) {
+  const { doc, idMap, unitMm, limits, budget, report } = ctx;
+  const ref = parseUseReference(readUseHref(useEl));
+  if (ref.kind === "external") {
+    report.useDroppedExternal += 1;
+    return null;
+  }
+  if (ref.kind !== "local") {
+    report.useDroppedMissing += 1;
+    return null;
+  }
+  const targetId = ref.id;
+  if (activeIds.has(targetId)) {
+    report.useDroppedCycle += 1;
+    return null;
+  }
+  if (depth > limits.maxUseDepth || budget.exceeded) {
+    report.useDroppedLimit += 1;
+    return null;
+  }
+  const target = idMap.get(targetId);
+  if (!target) {
+    report.useDroppedMissing += 1;
+    return null;
+  }
+  const targetTag = target.localName;
+  if (targetTag === "text") {
+    recordSkippedText(target, report);
+    return null;
+  }
+  if (!EXPANDABLE_USE_TARGETS.has(targetTag)) {
+    report.useDroppedMissing += 1;
+    return null;
+  }
+
+  budget.count += 1;
+  if (budget.count > limits.maxExpandedElements) {
+    budget.exceeded = true;
+    report.useDroppedLimit += 1;
+    return null;
+  }
+
+  const wrapper = doc.createElementNS(SVG_NS, "g");
+  copyAllowedAttrs(useEl, wrapper, USE_STYLE_ATTR_SET);
+  const ux = parseSvgUserLength(useEl.getAttribute("x"), unitMm) ?? 0;
+  const uy = parseSvgUserLength(useEl.getAttribute("y"), unitMm) ?? 0;
+  const wrapperTransform = combineTransforms(useEl.getAttribute("transform"), translateTransform(ux, uy));
+  if (wrapperTransform) wrapper.setAttribute("transform", wrapperTransform);
+
+  const nextActive = new Set(activeIds);
+  nextActive.add(targetId);
+
+  if (targetTag === "use") {
+    const inner = expandUseElement(target, ctx, depth + 1, nextActive);
+    if (!inner) return null;
+    wrapper.appendChild(inner);
+    report.useExpanded += 1;
+    return wrapper;
+  }
+
+  if (targetTag === "symbol" || targetTag === "svg") {
+    budget.count += 1;
+    if (budget.count > limits.maxExpandedElements) {
+      budget.exceeded = true;
+      report.useDroppedLimit += 1;
+      return null;
+    }
+    const symGroup = doc.createElementNS(SVG_NS, "g");
+    copyAllowedAttrs(target, symGroup, USE_STYLE_ATTR_SET);
+    const { transform: vbTransform, parFallback } = computeSymbolViewBoxTransform({
+      viewBox: target.getAttribute("viewBox"),
+      preserveAspectRatio: target.getAttribute("preserveAspectRatio"),
+      useWidth: parseSvgUserLength(useEl.getAttribute("width"), unitMm, { requirePositive: true }),
+      useHeight: parseSvgUserLength(useEl.getAttribute("height"), unitMm, { requirePositive: true }),
+      symbolWidth: parseSvgUserLength(target.getAttribute("width"), unitMm, { requirePositive: true }),
+      symbolHeight: parseSvgUserLength(target.getAttribute("height"), unitMm, { requirePositive: true }),
+    });
+    if (parFallback) report.preserveAspectRatioFallback += 1;
+    const symTransform = combineTransforms(target.getAttribute("transform"), vbTransform);
+    if (symTransform) symGroup.setAttribute("transform", symTransform);
+
+    const ok = copyChildrenExpandingUses(target, symGroup, ctx, depth + 1, nextActive);
+    if (!ok) return null;
+    wrapper.appendChild(symGroup);
+    report.useExpanded += 1;
+    return wrapper;
+  }
+
+  const cloned = cloneElementExpandingUses(target, ctx, depth + 1, nextActive);
+  if (!cloned) return null;
+  wrapper.appendChild(cloned);
+  report.useExpanded += 1;
+  return wrapper;
+}
+
+function cloneElementExpandingUses(sourceEl, ctx, depth, activeIds) {
+  const { doc, limits, budget, report } = ctx;
+  budget.count += 1;
+  if (budget.count > limits.maxExpandedElements) {
+    budget.exceeded = true;
+    report.useDroppedLimit += 1;
+    return null;
+  }
+  const cloned = doc.createElementNS(SVG_NS, sourceEl.localName);
+  copyAllowedAttrs(sourceEl, cloned, ALLOWED_ATTRS, { skipId: true });
+  const ok = copyChildrenExpandingUses(sourceEl, cloned, ctx, depth, activeIds);
+  if (!ok) return null;
+  return cloned;
+}
+
+function copyChildrenExpandingUses(sourceParent, destParent, ctx, depth, activeIds) {
+  const { report, budget } = ctx;
+  for (const child of Array.from(sourceParent.childNodes || [])) {
+    if (child.nodeType !== 1) continue;
+    if (child.namespaceURI !== SVG_NS) {
+      recordNonSilentDrop(child, report);
+      continue;
+    }
+    const tag = child.localName;
+    if (tag === "defs" || tag === "symbol") continue;
+    if (tag === "text") {
+      recordSkippedText(child, report);
+      continue;
+    }
+    if (tag === "use") {
+      const wasExceeded = budget.exceeded;
+      const expanded = expandUseElement(child, ctx, depth, activeIds);
+      if (expanded) {
+        destParent.appendChild(expanded);
+      } else if (!wasExceeded && budget.exceeded) {
+        return false;
+      }
+      continue;
+    }
+    if (!ALLOWED_ELEMENTS.has(tag)) {
+      recordNonSilentDrop(child, report);
+      continue;
+    }
+    if (tag === "style") continue;
+    const clonedChild = cloneElementExpandingUses(child, ctx, depth, activeIds);
+    if (!clonedChild) return false;
+    destParent.appendChild(clonedChild);
+  }
+  return true;
+}
+
+function expandRenderedUses(root, ctx) {
+  const walk = (parent, ancestorIds) => {
+    for (const child of Array.from(parent.childNodes || [])) {
+      if (child.nodeType !== 1) continue;
+      if (child.namespaceURI !== SVG_NS) continue;
+      const tag = child.localName;
+      if (tag === "defs" || tag === "symbol") continue;
+      if (tag === "use") {
+        const expanded = expandUseElement(child, ctx, 1, ancestorIds);
+        if (expanded) {
+          parent.insertBefore(expanded, child);
+        }
+        child.remove();
+        continue;
+      }
+      const childId = String(child.getAttribute("id") || "").trim();
+      const nextAncestors = childId ? new Set([...ancestorIds, childId]) : ancestorIds;
+      walk(child, nextAncestors);
+    }
+  };
+  const rootId = String(root.getAttribute("id") || "").trim();
+  walk(root, rootId ? new Set([rootId]) : new Set());
+}
+
 /**
  * 白名单清洗 SVG 文本（需要 `DOMParser` / `XMLSerializer`，浏览器里运行）。
- * 返回 `{ svg, dropped }`：清洗后的 SVG 文本与被忽略的图形类元素计数（如 `{ text: 2, image: 1 }`）。
+ * 1. 先在内存中安全展开同文件 `#id` 的 `<use>` / `<symbol>`（深度、元素总数、循环均受控）；
+ * 2. 再全树按白名单清洗，记录跳过 `<text>` 摘录与其他被忽略元素。
+ * 返回 `{ svg, dropped, report }`。
  */
-export function sanitizeSvgText(text, { DOMParserImpl = globalThis.DOMParser, XMLSerializerImpl = globalThis.XMLSerializer } = {}) {
+export function sanitizeSvgText(
+  text,
+  { DOMParserImpl = globalThis.DOMParser, XMLSerializerImpl = globalThis.XMLSerializer, limits = SVG_IMPORT_LIMITS } = {},
+) {
+  const effectiveLimits = { ...SVG_IMPORT_LIMITS, ...(limits || {}) };
   const doc = new DOMParserImpl().parseFromString(String(text ?? ""), "image/svg+xml");
   const root = doc.documentElement;
   if (!root || doc.getElementsByTagName("parsererror").length > 0 || root.localName !== "svg") {
     throw new Error("这个文件不是有效的 SVG，打不开");
   }
-  const dropped = {};
-  const clean = (element) => {
-    for (const attr of Array.from(element.attributes)) {
+  const unitMm = svgUserUnitMm({
+    width: root.getAttribute("width"),
+    height: root.getAttribute("height"),
+    viewBox: root.getAttribute("viewBox"),
+  });
+  const report = createEmptyReport();
+  const idMap = indexSvgIds(root);
+  const budget = { count: 0, exceeded: false };
+
+  // 阶段 1：安全展开渲染树里的同文件 <use> / <symbol>
+  expandRenderedUses(root, { doc, idMap, unitMm, limits: effectiveLimits, budget, report });
+
+  // 阶段 2：全树严格白名单清洗（展开后的全部元素同样过白名单）
+  const clean = (element, { insideDefs = false } = {}) => {
+    for (const attr of Array.from(element.attributes || [])) {
       const name = attr.name;
       if (!ALLOWED_ATTRS.has(name)) {
         element.removeAttribute(name);
@@ -98,7 +458,7 @@ export function sanitizeSvgText(text, { DOMParserImpl = globalThis.DOMParser, XM
         element.setAttribute(name, sanitizeStyleText(attr.value));
       }
     }
-    for (const child of Array.from(element.childNodes)) {
+    for (const child of Array.from(element.childNodes || [])) {
       if (child.nodeType === 8 || child.nodeType === 7) {
         child.remove();
         continue;
@@ -109,23 +469,37 @@ export function sanitizeSvgText(text, { DOMParserImpl = globalThis.DOMParser, XM
         continue;
       }
       const tag = child.localName;
-      if (!ALLOWED_ELEMENTS.has(tag) || child.namespaceURI !== "http://www.w3.org/2000/svg") {
-        const key = String(child.nodeName || tag).toLowerCase();
-        if (!SILENT_DROPS.has(key) && !SILENT_DROPS.has(String(tag).toLowerCase())) dropped[tag] = (dropped[tag] || 0) + 1;
+      if (tag === "text" && child.namespaceURI === SVG_NS) {
+        if (!insideDefs) recordSkippedText(child, report);
+        child.remove();
+        continue;
+      }
+      if (!ALLOWED_ELEMENTS.has(tag) || child.namespaceURI !== SVG_NS) {
+        // <defs> 里未被引用的模板 <use> 直接移除，不误报为可见图形被丢弃
+        if (!(insideDefs && tag === "use" && child.namespaceURI === SVG_NS)) {
+          recordNonSilentDrop(child, report);
+        }
         child.remove();
         continue;
       }
       if (tag === "style") {
         child.textContent = sanitizeStyleText(child.textContent);
-        for (const attr of Array.from(child.attributes)) child.removeAttribute(attr.name);
+        for (const attr of Array.from(child.attributes || [])) child.removeAttribute(attr.name);
         continue;
       }
-      clean(child);
+      clean(child, { insideDefs: insideDefs || tag === "defs" });
     }
   };
-  clean(root);
-  root.setAttribute("xmlns", "http://www.w3.org/2000/svg");
-  return { svg: new XMLSerializerImpl().serializeToString(root), dropped };
+  clean(root, { insideDefs: false });
+
+  const totalUseDropped =
+    report.useDroppedExternal + report.useDroppedCycle + report.useDroppedLimit + report.useDroppedMissing;
+  if (totalUseDropped > 0) {
+    report.dropped.use = (report.dropped.use || 0) + totalUseDropped;
+  }
+
+  root.setAttribute("xmlns", SVG_NS);
+  return { svg: new XMLSerializerImpl().serializeToString(root), dropped: report.dropped, report };
 }
 
 /** 按相邻采样点的跳变拆子路径（`getPointAtLength` 跨过 moveto 时坐标会跳）。 */
@@ -325,13 +699,14 @@ function visiblePaint(value) {
 
 /**
  * 在浏览器里测量清洗后的 SVG：每个图形元素沿路径取点、套上累计变换、换算成毫米并简化。
- * 返回 `{ data, sizeMm, ignored }`；`ignored` 是被忽略的图形类元素计数。
+ * 返回 `{ data, sizeMm, ignored, report, svg }`。
  */
 export function extractSvgVectors(svgText, { document: doc = globalThis.document, limits = SVG_IMPORT_LIMITS } = {}) {
-  if (String(svgText ?? "").length > limits.maxBytes) {
-    throw new Error(`SVG 文件太大（上限 ${Math.round(limits.maxBytes / 1024 / 1024)} MB），请先在设计软件里简化`);
+  const effectiveLimits = { ...SVG_IMPORT_LIMITS, ...(limits || {}) };
+  if (String(svgText ?? "").length > effectiveLimits.maxBytes) {
+    throw new Error(`SVG 文件太大（上限 ${Math.round(effectiveLimits.maxBytes / 1024 / 1024)} MB），请先在设计软件里简化`);
   }
-  const { svg, dropped } = sanitizeSvgText(svgText);
+  const { svg, dropped, report } = sanitizeSvgText(svgText, { limits: effectiveLimits });
   const host = doc.createElement("div");
   host.setAttribute("aria-hidden", "true");
   // 不能用 visibility:hidden：会被子元素继承，图形全被当成“隐藏”跳过
@@ -359,8 +734,8 @@ export function extractSvgVectors(svgText, { document: doc = globalThis.document
     const elements = Array.from(root.querySelectorAll(Array.from(GEOMETRY_ELEMENTS).join(","))).filter(
       (el) => !el.closest("defs"),
     );
-    if (elements.length > limits.maxPaths) {
-      throw new Error(`SVG 图形太多（${elements.length} 个，上限 ${limits.maxPaths}），请先在设计软件里合并或简化`);
+    if (elements.length > effectiveLimits.maxPaths) {
+      throw new Error(`SVG 图形太多（${elements.length} 个，上限 ${effectiveLimits.maxPaths}），请先在设计软件里合并或简化`);
     }
     const measured = [];
     let totalLengthMm = 0;
@@ -379,7 +754,7 @@ export function extractSvgVectors(svgText, { document: doc = globalThis.document
       totalLengthMm += length * stretch * unitMm;
       measured.push({ el, matrix, length, stretch, fill, stroke, evenOdd: style.fillRule === "evenodd" });
     }
-    const stepMm = Math.max(limits.sampleStepMm, totalLengthMm / (limits.maxPoints * 0.9));
+    const stepMm = Math.max(effectiveLimits.sampleStepMm, totalLengthMm / (effectiveLimits.maxPoints * 0.9));
     const shapes = [];
     for (const { el, matrix, length, stretch, fill, stroke, evenOdd } of measured) {
       const stepUser = stepMm / (stretch * unitMm);
@@ -390,13 +765,20 @@ export function extractSvgVectors(svgText, { document: doc = globalThis.document
         points.push([(matrix.a * p.x + matrix.c * p.y + matrix.e) * unitMm, (matrix.b * p.x + matrix.d * p.y + matrix.f) * unitMm]);
       }
       const gap = stepMm * 1.5 + 1e-6;
-      const subpaths = splitAtJumps(points, gap).map((sub) => simplifyPolyline(sub, limits.simplifyMm));
+      const subpaths = splitAtJumps(points, gap).map((sub) => simplifyPolyline(sub, effectiveLimits.simplifyMm));
       shapes.push(shapeFromSubpaths(subpaths, { fill, stroke, evenOdd, closeGap: gap }));
     }
     const data = buildVectorData(shapes);
-    if (!data) throw new Error("SVG 里没有可刻的图形（路径没有填充也没有描边，或文字没有转曲）");
-    if (countVectorPoints(data) > limits.maxPoints) {
-      throw new Error(`SVG 轮廓点数超过 ${limits.maxPoints}，请先在设计软件里简化路径`);
+    if (!data) {
+      const extra = ignoredSummary(dropped, report);
+      throw new Error(
+        extra
+          ? `SVG 里没有可刻的图形（${extra}）`
+          : "SVG 里没有可刻的图形（路径没有填充也没有描边，或文字没有转曲）",
+      );
+    }
+    if (countVectorPoints(data) > effectiveLimits.maxPoints) {
+      throw new Error(`SVG 轮廓点数超过 ${effectiveLimits.maxPoints}，请先在设计软件里简化路径`);
     }
     // 显示用的 SVG 裁到图形外框：画布上的图片与刀路轮廓按同一个框对齐（原画幅四周留白不能算进去）
     const bounds = shapesBounds(shapes);
@@ -410,20 +792,160 @@ export function extractSvgVectors(svgText, { document: doc = globalThis.document
       widthMm,
       heightMm,
     });
-    return { data, sizeMm: { width: data.size[0], height: data.size[1] }, ignored: dropped, svg: cropped };
+    return { data, sizeMm: { width: data.size[0], height: data.size[1] }, ignored: dropped, report, svg: cropped };
   } finally {
     host.remove();
   }
 }
 
-const IGNORED_LABEL = { text: "文字（请先转曲）", image: "位图", use: "引用图形 <use>", foreignObject: "嵌入网页", script: "脚本", a: "链接" };
+const IGNORED_LABEL = { image: "位图", use: "引用图形 <use>", foreignObject: "嵌入网页", script: "脚本", a: "链接" };
 
-/** 导入结果提示：被忽略的元素说清楚是什么。 */
-export function ignoredSummary(ignored) {
-  const parts = Object.entries(ignored || {})
-    .filter(([, n]) => n > 0)
+function isStructuredReport(value) {
+  return Boolean(
+    value
+    && typeof value === "object"
+    && ("useExpanded" in value || "useDroppedExternal" in value || "skippedTextCount" in value || "skippedTexts" in value),
+  );
+}
+
+/**
+ * 统一 SVG 导入结果提示（r80）：区分
+ * - 已展开的复用图形 N 个
+ * - 因外部链接 / 超限 / 循环（/ 目标缺失）丢弃 N 个
+ * - 跳过文字 N 段（带内容摘录与工作台『矢量文字』/ 转曲引导）
+ * - 其他被忽略的标签
+ * 兼容旧调用 `ignoredSummary(dropped)` 与新调用 `ignoredSummary(dropped, report)` / `ignoredSummary(report)`。
+ */
+export function ignoredSummary(ignoredOrReport, maybeReport = null) {
+  const report = isStructuredReport(maybeReport)
+    ? maybeReport
+    : isStructuredReport(ignoredOrReport)
+      ? ignoredOrReport
+      : null;
+  const dropped = report ? (report.dropped || (ignoredOrReport !== report ? ignoredOrReport : {}) || {}) : (ignoredOrReport || {});
+  const sections = [];
+
+  if (report?.useExpanded > 0) {
+    sections.push(`已展开的复用图形 ${report.useExpanded} 个`);
+  }
+
+  if (report) {
+    const reasons = [];
+    if (report.useDroppedExternal > 0) reasons.push("外部链接");
+    if (report.useDroppedLimit > 0) reasons.push("超限");
+    if (report.useDroppedCycle > 0) reasons.push("循环");
+    if (report.useDroppedMissing > 0) reasons.push("目标缺失");
+    const totalUseDropped =
+      (report.useDroppedExternal || 0)
+      + (report.useDroppedLimit || 0)
+      + (report.useDroppedCycle || 0)
+      + (report.useDroppedMissing || 0);
+    if (totalUseDropped > 0) {
+      sections.push(`因${reasons.join(" / ")}丢弃 ${totalUseDropped} 个`);
+    }
+    if (report.preserveAspectRatioFallback > 0) {
+      sections.push(`非默认缩放对齐已按默认居中处理 ${report.preserveAspectRatioFallback} 个`);
+    }
+  }
+
+  const textCount = report ? (report.skippedTextCount || 0) : (Number(dropped.text) || 0);
+  if (textCount > 0) {
+    const samples = Array.isArray(report?.skippedTexts) ? report.skippedTexts.filter(Boolean) : [];
+    const excerptPart = samples.length > 0
+      ? `${samples.map((s) => `「${s}」`).join("、")}${textCount > samples.length ? "等" : ""}；`
+      : "";
+    sections.push(`跳过文字 ${textCount} 段（${excerptPart}${SKIPPED_TEXT_GUIDANCE}）`);
+  }
+
+  const otherParts = Object.entries(dropped)
+    .filter(([tag, n]) => n > 0 && tag !== "text" && !(report && tag === "use"))
     .map(([tag, n]) => `${IGNORED_LABEL[tag] || `<${tag}>`} ${n} 个`);
-  return parts.length > 0 ? `已忽略：${parts.join("、")}` : "";
+  if (otherParts.length > 0) {
+    sections.push(`已忽略：${otherParts.join("、")}`);
+  }
+
+  return sections.join("；");
+}
+
+/** 统一拼装画板导入 SVG 后的状态栏提示文案。 */
+export function formatSvgImportStatus({ name, sizeMm, ignored, report, fromWorkbench = false }) {
+  const sizeText = `${sizeMm.width.toFixed(1)} × ${sizeMm.height.toFixed(1)} mm`;
+  const summary = ignoredSummary(ignored, report);
+  const prefix = fromWorkbench ? `已从工作台导入 SVG：${name}` : `已导入 SVG：${name}`;
+  return `${prefix}（原始尺寸 ${sizeText}；宽、高留空时按原尺寸 1:1 输出，超出机器行程自动等比缩小，填了宽 / 高就按填的）${summary ? `；${summary}` : ""}`;
+}
+
+/** 判断所选文件是否为 SVG 矢量图（不走后端位图上传）。 */
+export function isSvgFile(file) {
+  if (!file) return false;
+  if (/\.svg$/i.test(String(file.name || ""))) return true;
+  return String(file.type || "").toLowerCase() === "image/svg+xml";
+}
+
+/** 工作台 → 创作画板的内存矢量移交（不写 localStorage，也不上传原始 SVG 到后端）。 */
+export const DRAW_VECTOR_EVENT = "moss:draw-vector";
+let pendingDrawVector = null;
+
+export function offerDrawVector(payload) {
+  pendingDrawVector = payload && payload.data && typeof payload.svg === "string" ? payload : null;
+  if (pendingDrawVector && typeof window !== "undefined" && typeof window.dispatchEvent === "function") {
+    window.dispatchEvent(new CustomEvent(DRAW_VECTOR_EVENT));
+  }
+}
+
+export function takeDrawVector() {
+  const out = pendingDrawVector;
+  pendingDrawVector = null;
+  return out;
+}
+
+/**
+ * 工作台图片入口收到 `.svg` 时的本地矢量导入路由（r80）：
+ * 仅在前端解析清洗并通过内存移交给创作画板，绝不调用 `/api/upload` 存盘原始 SVG。
+ */
+export async function handleWorkbenchSvgFile(
+  file,
+  {
+    extractSvg = extractSvgVectors,
+    offerVector = offerDrawVector,
+    onNavigate = null,
+    addLog = null,
+    alert = null,
+    limits = SVG_IMPORT_LIMITS,
+  } = {},
+) {
+  if (!isSvgFile(file)) return { handled: false };
+  try {
+    if (Number(file.size) > limits.maxBytes) {
+      throw new Error(`SVG 文件太大（上限 ${Math.round(limits.maxBytes / 1024 / 1024)} MB），请先在设计软件里简化`);
+    }
+    addLog?.("FILE", `正在本地解析 SVG 矢量图: ${file.name}...`, "info");
+    const text = await file.text();
+    const parsed = extractSvg(text, { limits });
+    offerVector({
+      name: file.name || "import.svg",
+      data: parsed.data,
+      sizeMm: parsed.sizeMm,
+      ignored: parsed.ignored,
+      report: parsed.report,
+      svg: parsed.svg,
+      fromWorkbench: true,
+    });
+    const detail = ignoredSummary(parsed.ignored, parsed.report);
+    const sizeText = `${parsed.sizeMm.width.toFixed(1)} × ${parsed.sizeMm.height.toFixed(1)} mm`;
+    addLog?.(
+      "FILE",
+      `已解析 SVG 矢量图 ${file.name}（${sizeText}${detail ? `；${detail}` : ""}），已转入创作画板按矢量规划`,
+      detail ? "warn" : "ok",
+    );
+    onNavigate?.("/draw");
+    return { handled: true, ok: true, parsed };
+  } catch (error) {
+    const msg = error?.message || String(error);
+    addLog?.("FILE", `SVG 导入失败: ${msg}`, "error");
+    alert?.(msg, { title: "无法导入 SVG 矢量图", tone: "warning" });
+    return { handled: true, ok: false, error: msg };
+  }
 }
 
 /** 画布单位：导入时 1 mm 放成多少画布像素（只影响画布上的显示大小，成品尺寸由“宽 / 高”决定）。 */

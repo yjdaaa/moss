@@ -1,5 +1,6 @@
-// 创作画板导入 SVG：在真实浏览器 SVG 引擎里测量与清洗（2026-11-26）
-// 验证：单位与 viewBox 换算、变换与 CSS 类样式、奇偶规则孔洞、开放线、白名单清洗（脚本不执行、忽略项计数）、错误提示。
+// 创作画板导入 SVG：在真实浏览器 SVG 引擎里测量与清洗（2026-11-26；2026-11-28 r80 扩展 <use>/<symbol> 与 <text> 提示）
+// 验证：单位与 viewBox 换算、变换与 CSS 类样式、奇偶规则孔洞、开放线、白名单清洗（脚本不执行、外链/循环/超限丢弃）、
+// <use>/<symbol> 安全展开后图形数量与几何坐标准确、<text> 跳过内容提示、错误提示。
 // Run: PLAYWRIGHT_CHANNEL=chrome node tests/svg-import.browser.mjs (from frontend/)
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
@@ -26,11 +27,11 @@ try {
   page.on("pageerror", (err) => errors.push(err.message));
   await page.goto(new URL("src/svgImport.js", local).href);
 
-  const run = (svg) =>
-    page.evaluate(async (text) => {
+  const run = (svg, limits = undefined) =>
+    page.evaluate(async ({ text, opts }) => {
       const mod = await import("/src/svgImport.js");
       try {
-        const out = mod.extractSvgVectors(text);
+        const out = mod.extractSvgVectors(text, opts ? { limits: opts } : undefined);
         const area = (ring) => mod.signedArea(ring.slice(0, -1));
         return {
           ok: true,
@@ -45,13 +46,15 @@ try {
             openLast: p.open[0]?.[p.open[0].length - 1],
           })),
           ignored: out.ignored,
+          report: out.report,
+          summary: mod.ignoredSummary(out.ignored, out.report),
           svg: out.svg,
           hostsLeft: document.querySelectorAll("div[aria-hidden='true']").length,
         };
       } catch (error) {
         return { ok: false, message: error.message };
       }
-    }, svg);
+    }, { text: svg, opts: limits });
 
   // 1. viewBox + 毫米宽高，奇偶规则孔洞
   const holed = await run(
@@ -85,18 +88,22 @@ try {
   assert.equal(line.paths[0].rings, 0);
   assert.ok(Math.abs(line.paths[0].openLast[0] - line.paths[0].openFirst[0] - 25.4) < 0.01);
 
-  // 4. 白名单清洗：脚本、事件属性、外链、foreignObject、image、text、use 都去掉，脚本不执行
+  // 4. 白名单清洗：脚本、事件属性、外链、foreignObject、image、text 与外部/javascript: <use> 都去掉，脚本不执行；同文件 <use> 安全展开
   const hostile = await run(
-    '<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" onload="window.__pwned=1" viewBox="0 0 10 10" width="10mm">' +
+    '<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" onload="window.__pwned=1" viewBox="0 0 30 10" width="30mm">' +
       '<script>window.__pwned=2</script><foreignObject><div xmlns="http://www.w3.org/1999/xhtml">x</div></foreignObject>' +
-      '<image href="http://example.invalid/a.png"/><text>hi</text><use href="#r"/>' +
+      '<image href="http://example.invalid/a.png"/><text>hi</text>' +
+      '<use href="http://example.invalid/x.svg#r"/><use xlink:href="javascript:window.__pwned=4"/><use href="#r" x="15"/>' +
       '<style>@import url(http://example.invalid/x.css); .f{fill:url(http://example.invalid/g)}</style>' +
       '<rect id="r" class="f" x="0" y="0" width="10" height="10" onclick="window.__pwned=3" style="stroke:url(#g)"/></svg>',
   );
   assert.ok(hostile.ok, hostile.message);
   assert.equal(await page.evaluate(() => window.__pwned), undefined, "脚本与事件属性都没执行");
-  assert.doesNotMatch(hostile.svg, /script|onload|onclick|foreignObject|<image|<text|<use|example\.invalid|@import/i);
-  assert.deepEqual(hostile.ignored, { script: 1, foreignObject: 1, image: 1, text: 1, use: 1 });
+  assert.doesNotMatch(hostile.svg, /script|onload|onclick|foreignObject|<image|<text|<use|example\.invalid|@import|javascript:/i);
+  assert.deepEqual(hostile.ignored, { script: 1, foreignObject: 1, image: 1, text: 1, use: 2 });
+  assert.equal(hostile.report.useExpanded, 1, "同文件 #r 已安全展开");
+  assert.equal(hostile.report.useDroppedExternal, 2, "外链与 javascript: 引用已丢弃");
+  assert.equal(hostile.paths.length, 2, "原矩形与展开的复用矩形均保留");
   assert.ok(hostile.paths[0].fill && hostile.paths[0].stroke, "url() 引用的渐变改成纯色，仍算填充 / 描边");
 
   // 4b. 画幅四周有留白：显示用的 SVG 裁到图形外框，画布图片与刀路轮廓同框对齐
@@ -109,13 +116,70 @@ try {
   assert.match(margin.svg, /width="20mm"/);
   assert.match(margin.svg, /height="10mm"/);
 
-  // 5. 错误提示
+  // 5. 错误提示（纯文字 SVG 给出跳过文字内容与转曲/矢量文字引导）
   const notSvg = await run("<html><body>hi</body></html>");
   assert.equal(notSvg.ok, false);
   assert.match(notSvg.message, /不是有效的 SVG/);
   const empty = await run('<svg xmlns="http://www.w3.org/2000/svg"><rect width="10" height="10" fill="none"/><text>只有文字</text></svg>');
   assert.equal(empty.ok, false);
   assert.match(empty.message, /没有可刻的图形/);
+  assert.match(empty.message, /跳过文字 1 段（「只有文字」；文字请用工作台『矢量文字』重新添加/);
+
+  // 6. r80：带 <use> + <symbol viewBox> + 嵌套 + transform 叠加的 SVG 展开后图形数量与尺寸完全正确
+  const useGrid = await run(
+    '<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="100mm" height="100mm" viewBox="0 0 100 100">' +
+      '<symbol id="icon" viewBox="0 0 100 100"><rect x="0" y="0" width="100" height="100"/></symbol>' +
+      '<symbol id="icon-par" viewBox="0 0 100 50" preserveAspectRatio="none"><rect x="0" y="0" width="100" height="50"/></symbol>' +
+      '<defs>' +
+        '<g id="pair">' +
+          '<use href="#icon" x="0" y="0" width="10" height="10"/>' +
+          '<use xlink:href="#icon" x="15" y="0" width="10" height="10"/>' +
+        '</g>' +
+      '</defs>' +
+      '<use href="#pair" x="0" y="0"/>' +
+      '<use href="#pair" transform="translate(0 20)" x="5"/>' +
+      '<use href="#icon-par" x="0" y="40" width="20" height="20"/>' +
+    '</svg>',
+  );
+  assert.ok(useGrid.ok, useGrid.message);
+  assert.equal(useGrid.paths.length, 5, "展开 2 组复用对（4 个）+ 1 个 symbol 图标共 5 个图形");
+  assert.ok(Math.abs(useGrid.size[0] - 30) < 0.05 && Math.abs(useGrid.size[1] - 55) < 0.05, `外框应为 30×55 mm：${useGrid.size}`);
+  assert.equal(useGrid.report.useExpanded, 7);
+  assert.equal(useGrid.report.preserveAspectRatioFallback, 1);
+  assert.doesNotMatch(useGrid.svg, /<use|<symbol/i);
+  assert.match(useGrid.summary, /已展开的复用图形 7 个/);
+  assert.match(useGrid.summary, /非默认缩放对齐已按默认居中处理 1 个/);
+
+  // 7. r80：循环引用与元素超限在真实浏览器里安全截停且不阻塞，并展示跳过文字内容
+  const cyclic = await run(
+    '<svg xmlns="http://www.w3.org/2000/svg" width="50mm" height="50mm" viewBox="0 0 50 50">' +
+      '<defs><g id="ca"><use href="#cb"/></g><g id="cb"><use href="#ca"/></g></defs>' +
+      '<g id="self"><rect x="0" y="0" width="10" height="10"/><use href="#self" x="15"/></g>' +
+      '<use href="#ca"/>' +
+      '<text x="0" y="20">雕刻铭牌标题</text>' +
+    '</svg>',
+  );
+  assert.ok(cyclic.ok, cyclic.message);
+  assert.equal(cyclic.paths.length, 1, "循环引用不生成重复图形，只保留有效矩形");
+  assert.ok(cyclic.report.useDroppedCycle >= 2);
+  assert.match(cyclic.summary, /因循环丢弃/);
+  assert.match(cyclic.summary, /跳过文字 1 段（「雕刻铭牌标题」；文字请用工作台『矢量文字』重新添加/);
+
+  const bomb = await run(
+    '<svg xmlns="http://www.w3.org/2000/svg" width="50mm" height="50mm" viewBox="0 0 50 50">' +
+      '<defs>' +
+        '<g id="b0"><rect width="2" height="2"/><rect x="3" width="2" height="2"/></g>' +
+        '<g id="b1"><use href="#b0"/><use href="#b0"/><use href="#b0"/><use href="#b0"/></g>' +
+        '<g id="b2"><use href="#b1"/><use href="#b1"/><use href="#b1"/><use href="#b1"/></g>' +
+      '</defs>' +
+      '<rect x="0" y="0" width="10" height="10"/>' +
+      '<use href="#b2"/>' +
+    '</svg>',
+    { maxExpandedElements: 12 },
+  );
+  assert.ok(bomb.ok, bomb.message);
+  assert.ok(bomb.report.useDroppedLimit >= 1, "超限炸弹应截停并计数");
+  assert.match(bomb.summary, /超限/);
 
   assert.deepEqual(errors, []);
   console.log("svg-import browser: OK");

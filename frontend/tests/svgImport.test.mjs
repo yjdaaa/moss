@@ -1,22 +1,192 @@
-// 创作画板导入 SVG 的纯函数单测（2026-11-26）；依赖浏览器 SVG 引擎的测量部分见 svg-import.browser.mjs。
+// 创作画板与工作台导入 SVG 的纯函数单测（2026-11-26；2026-11-28 r80 扩展）；
+// 依赖真实浏览器 SVG 引擎（getCTM / getTotalLength / Shadow DOM）的测量部分见 svg-import.browser.mjs。
 import assert from "node:assert/strict";
 import test from "node:test";
+import fs from "node:fs";
 import {
+  SKIPPED_TEXT_GUIDANCE,
   buildVectorData,
+  computeSymbolViewBoxTransform,
   countVectorPoints,
+  formatSvgImportStatus,
+  handleWorkbenchSvgFile,
   ignoredSummary,
+  isSvgFile,
   isVectorImageElement,
+  offerDrawVector,
   orientForEvenOdd,
   parseSvgLengthMm,
+  parseUseReference,
   parseViewBox,
   sanitizeStyleText,
+  sanitizeSvgText,
   shapeFromSubpaths,
   signedArea,
   simplifyPolyline,
   splitAtJumps,
   svgUserUnitMm,
+  takeDrawVector,
 } from "../src/svgImport.js";
 import { hasSceneImageElements } from "../src/drawConnection.js";
+
+const SVG_NS = "http://www.w3.org/2000/svg";
+const XLINK_NS = "http://www.w3.org/1999/xlink";
+
+/** 轻量内存 XML/SVG DOM 替身，供 Node 端直接单测 `sanitizeSvgText` 的 `<use>` 展开与白名单清洗。 */
+class MiniNode {
+  constructor(nodeType, { localName = "", nodeName = "", namespaceURI = SVG_NS, textContent = "" } = {}) {
+    this.nodeType = nodeType;
+    this.localName = localName;
+    this.nodeName = nodeName || localName;
+    this.namespaceURI = namespaceURI;
+    this._text = textContent;
+    this.parentNode = null;
+    this.childNodes = [];
+    this._attrs = new Map();
+  }
+
+  get attributes() {
+    return Array.from(this._attrs.entries()).map(([name, value]) => ({ name, value }));
+  }
+
+  get textContent() {
+    if (this.nodeType === 3) return this._text;
+    return this.childNodes.map((c) => c.textContent).join("");
+  }
+
+  set textContent(val) {
+    this.childNodes = [];
+    if (val !== "" && val !== null && val !== undefined) {
+      const t = new MiniNode(3, { textContent: String(val) });
+      t.parentNode = this;
+      this.childNodes.push(t);
+    }
+  }
+
+  getAttribute(name) {
+    return this._attrs.has(name) ? this._attrs.get(name) : null;
+  }
+
+  getAttributeNS(ns, local) {
+    if (ns === XLINK_NS && this._attrs.has(`xlink:${local}`)) return this._attrs.get(`xlink:${local}`);
+    return null;
+  }
+
+  setAttribute(name, value) {
+    this._attrs.set(name, String(value));
+  }
+
+  removeAttribute(name) {
+    this._attrs.delete(name);
+  }
+
+  appendChild(node) {
+    if (node.parentNode) node.remove();
+    node.parentNode = this;
+    this.childNodes.push(node);
+    return node;
+  }
+
+  insertBefore(newNode, refNode) {
+    if (newNode.parentNode) newNode.remove();
+    const idx = this.childNodes.indexOf(refNode);
+    newNode.parentNode = this;
+    if (idx === -1) this.childNodes.push(newNode);
+    else this.childNodes.splice(idx, 0, newNode);
+    return newNode;
+  }
+
+  remove() {
+    if (!this.parentNode) return;
+    const idx = this.parentNode.childNodes.indexOf(this);
+    if (idx >= 0) this.parentNode.childNodes.splice(idx, 1);
+    this.parentNode = null;
+  }
+}
+
+class MiniDocument {
+  constructor(root, hasError = false) {
+    this.documentElement = root;
+    this._hasError = hasError;
+  }
+
+  createElementNS(ns, tag) {
+    return new MiniNode(1, { localName: tag, nodeName: tag, namespaceURI: ns });
+  }
+
+  getElementsByTagName(name) {
+    if (name === "parsererror") return this._hasError ? [{}] : [];
+    const out = [];
+    const walk = (n) => {
+      if (!n) return;
+      if (n.nodeType === 1 && n.localName === name) out.push(n);
+      for (const c of n.childNodes) walk(c);
+    };
+    walk(this.documentElement);
+    return out;
+  }
+}
+
+class MiniDOMParser {
+  parseFromString(xml) {
+    const src = String(xml ?? "");
+    const tokenRe = /<!--[\s\S]*?-->|<\?[\s\S]*?\?>|<\/([A-Za-z_][\w:.-]*)\s*>|<([A-Za-z_][\w:.-]*)((?:\s+[^<>]*?)?)\s*(\/?)>|([^<]+)/g;
+    const stack = [];
+    let root = null;
+    let match;
+    while ((match = tokenRe.exec(src)) !== null) {
+      if (match[0].startsWith("<!--") || match[0].startsWith("<?")) continue;
+      if (match[1]) {
+        const closed = stack.pop();
+        if (!closed || closed.nodeName !== match[1]) return new MiniDocument(null, true);
+        continue;
+      }
+      if (match[2]) {
+        const fullTag = match[2];
+        const rawAttrs = match[3] || "";
+        const selfClosing = Boolean(match[4]);
+        const attrRe = /([A-Za-z_][\w:.-]*)\s*=\s*(?:"([^"]*)"|'([^']*)')/g;
+        const attrs = [];
+        let am;
+        while ((am = attrRe.exec(rawAttrs)) !== null) {
+          attrs.push([am[1], am[2] ?? am[3] ?? ""]);
+        }
+        const parent = stack[stack.length - 1] || null;
+        const explicitNs = attrs.find(([k]) => k === "xmlns")?.[1];
+        const ns = explicitNs || parent?.namespaceURI || SVG_NS;
+        const localName = fullTag.includes(":") ? fullTag.split(":")[1] : fullTag;
+        const el = new MiniNode(1, { localName, nodeName: fullTag, namespaceURI: ns });
+        for (const [k, v] of attrs) {
+          if (k === "xmlns" || k.startsWith("xmlns:")) continue;
+          el.setAttribute(k, v);
+        }
+        if (parent) parent.appendChild(el);
+        else if (!root) root = el;
+        if (!selfClosing) stack.push(el);
+        continue;
+      }
+      if (match[5] && stack.length > 0) {
+        const t = new MiniNode(3, { textContent: match[5] });
+        stack[stack.length - 1].appendChild(t);
+      }
+    }
+    if (stack.length > 0 || !root) return new MiniDocument(null, true);
+    return new MiniDocument(root, false);
+  }
+}
+
+class MiniXMLSerializer {
+  serializeToString(node) {
+    if (node.nodeType === 3) return node.textContent;
+    const attrs = node.attributes.map((a) => ` ${a.name}="${a.value}"`).join("");
+    if (node.childNodes.length === 0) return `<${node.localName}${attrs}/>`;
+    const inner = node.childNodes.map((c) => this.serializeToString(c)).join("");
+    return `<${node.localName}${attrs}>${inner}</${node.localName}>`;
+  }
+}
+
+const miniSanitize = (svg, limits) =>
+  sanitizeSvgText(svg, { DOMParserImpl: MiniDOMParser, XMLSerializerImpl: MiniXMLSerializer, limits });
 
 test("SVG 长度与 viewBox 换算成毫米", () => {
   assert.equal(parseSvgLengthMm("100mm"), 100);
@@ -28,6 +198,7 @@ test("SVG 长度与 viewBox 换算成毫米", () => {
   assert.equal(parseSvgLengthMm("-3mm"), null);
   assert.deepEqual(parseViewBox("0,0 200 100"), { x: 0, y: 0, w: 200, h: 100 });
   assert.equal(parseViewBox("0 0 0 100"), null);
+  assert.equal(svgUserUnitMm({ width: "20mm", height: "10mm", viewBox: "200 100" }), 25.4 / 96);
   assert.equal(svgUserUnitMm({ width: "20mm", height: "10mm", viewBox: "0 0 200 100" }), 0.1);
   assert.equal(svgUserUnitMm({ width: null, height: "10mm", viewBox: "0 0 200 100" }), 0.1);
   assert.ok(Math.abs(svgUserUnitMm({ width: "200", viewBox: null }) - 25.4 / 96) < 1e-12, "没有 viewBox 时用户单位就是像素");
@@ -78,11 +249,225 @@ test("矢量数据平移到左上角原点、闭合环首尾相同，空图形�
   assert.equal(buildVectorData([{ rings: [], open: [], fill: true, stroke: true }]), null);
 });
 
-test("样式清洗去掉外链与 @import；导入提示说清楚忽略了什么", () => {
+test("样式清洗去掉外链与 @import；r80 统一导入提示区分展开、丢弃原因与跳过文字", () => {
   assert.equal(sanitizeStyleText("@import url(http://x/a.css); .a{fill:url(#g)}"), " .a{fill:#000000}");
   assert.equal(sanitizeStyleText("background:url( 'http://x' )"), "background:#000000");
-  assert.equal(ignoredSummary({ text: 2, image: 1, use: 0 }), "已忽略：文字（请先转曲） 2 个、位图 1 个");
+
+  // 兼容旧入参
+  const legacy = ignoredSummary({ text: 2, image: 1, use: 0 });
+  assert.match(legacy, /跳过文字 2 段/);
+  assert.match(legacy, new RegExp(SKIPPED_TEXT_GUIDANCE));
+  assert.match(legacy, /已忽略：位图 1 个/);
   assert.equal(ignoredSummary({}), "");
+
+  // 结构化 r80 报告
+  const summary = ignoredSummary(
+    { text: 2, image: 1, use: 3 },
+    {
+      useExpanded: 4,
+      useDroppedExternal: 1,
+      useDroppedLimit: 1,
+      useDroppedCycle: 1,
+      useDroppedMissing: 0,
+      preserveAspectRatioFallback: 1,
+      skippedTextCount: 2,
+      skippedTexts: ["你好世界", "MOSS"],
+      dropped: { text: 2, image: 1, use: 3 },
+    },
+  );
+  assert.match(summary, /已展开的复用图形 4 个/);
+  assert.match(summary, /因外部链接 \/ 超限 \/ 循环丢弃 3 个/);
+  assert.match(summary, /非默认缩放对齐已按默认居中处理 1 个/);
+  assert.match(summary, /跳过文字 2 段（「你好世界」、「MOSS」；文字请用工作台『矢量文字』重新添加/);
+  assert.match(summary, /已忽略：位图 1 个/);
+});
+
+test("r80 <use> 引用校验与 <symbol> viewBox 缩放计算", () => {
+  assert.deepEqual(parseUseReference("#icon_1"), { kind: "local", id: "icon_1" });
+  assert.deepEqual(parseUseReference("  #a-b.c  "), { kind: "local", id: "a-b.c" });
+  assert.equal(parseUseReference("http://example.invalid/a.svg#icon").kind, "external");
+  assert.equal(parseUseReference("https://example.invalid/a.svg#icon").kind, "external");
+  assert.equal(parseUseReference("data:image/svg+xml,<svg/>").kind, "external");
+  assert.equal(parseUseReference("javascript:alert(1)").kind, "external");
+  assert.equal(parseUseReference("other.svg#icon").kind, "external");
+  assert.equal(parseUseReference("").kind, "missing");
+
+  const exact = computeSymbolViewBoxTransform({
+    viewBox: "0 0 100 100",
+    useWidth: 20,
+    useHeight: 20,
+  });
+  assert.equal(exact.parFallback, false);
+  assert.equal(exact.transform, "scale(0.2)");
+
+  const centered = computeSymbolViewBoxTransform({
+    viewBox: "10 20 100 50",
+    preserveAspectRatio: "none",
+    useWidth: 20,
+    useHeight: 20,
+  });
+  assert.equal(centered.parFallback, true, "非默认 preserveAspectRatio 退化为默认并标记提示");
+  assert.equal(centered.transform, "translate(0 5) scale(0.2) translate(-10 -20)");
+});
+
+test("r80 内存展开 <use>/<symbol>（viewBox 缩放、嵌套、transform 叠加）并严格过白名单", () => {
+  const raw =
+    '<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="100mm" height="100mm" viewBox="0 0 100 100">' +
+      '<defs>' +
+        '<symbol id="sym" viewBox="0 0 100 100" preserveAspectRatio="xMinYMin slice" onclick="evil()">' +
+          '<rect x="0" y="0" width="100" height="100" onload="evil()"/>' +
+        '</symbol>' +
+        '<g id="pair">' +
+          '<use href="#sym" x="0" y="0" width="10" height="10"/>' +
+          '<use xlink:href="#sym" x="20" y="0" width="10" height="10"/>' +
+        '</g>' +
+      '</defs>' +
+      '<use href="#pair" transform="rotate(90)" x="5" y="10" fill="url(http://example.invalid/x)" onclick="evil()"/>' +
+    '</svg>';
+
+  const { svg, report } = miniSanitize(raw);
+  assert.equal(report.useExpanded, 3, "外层 pair + 内层 2 个 sym 均已展开");
+  assert.equal(report.preserveAspectRatioFallback, 2);
+  assert.equal(report.useDroppedExternal, 0);
+  assert.doesNotMatch(svg, /<use|<symbol|onclick|onload|href|example\.invalid/i);
+  assert.match(svg, /transform="rotate\(90\) translate\(5 10\)"/, "叠加 transform 与 x/y 平移");
+  assert.match(svg, /transform="scale\(0\.1\)"/, "symbol viewBox 100→10 缩放到 0.1");
+  assert.match(svg, /fill="#000000"/, "展开后属性仍走样式白名单清洗");
+  assert.equal((svg.match(/<rect\b/g) || []).length, 2, "展开得到 2 个矩形");
+});
+
+test("r80 拒绝外链 / data: / javascript: 的 <use>，截停循环引用与深度 / 元素超限", () => {
+  // 1. 外部链接、data:、javascript: 一律丢弃
+  const extSvg =
+    '<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink">' +
+      '<rect id="ok" width="10" height="10"/>' +
+      '<use href="https://example.invalid/a.svg#ok"/>' +
+      '<use xlink:href="javascript:alert(1)"/>' +
+      '<use href="data:image/svg+xml;base64,PHN2Zz48L3N2Zz4="/>' +
+      '<use href="#missing"/>' +
+    '</svg>';
+  const extRes = miniSanitize(extSvg);
+  assert.equal(extRes.report.useExpanded, 0);
+  assert.equal(extRes.report.useDroppedExternal, 3);
+  assert.equal(extRes.report.useDroppedMissing, 1);
+  assert.doesNotMatch(extRes.svg, /<use|example\.invalid|javascript:|data:/i);
+
+  // 2. 直接自循环与互相循环立刻截停（零死循环、不生成多余拷贝）
+  const cycleSvg =
+    '<svg xmlns="http://www.w3.org/2000/svg">' +
+      '<defs>' +
+        '<g id="a"><use href="#b"/></g>' +
+        '<g id="b"><use href="#a"/></g>' +
+      '</defs>' +
+      '<g id="self"><rect width="5" height="5"/><use href="#self" x="10"/></g>' +
+      '<use href="#a"/>' +
+    '</svg>';
+  const cycleRes = miniSanitize(cycleSvg);
+  assert.ok(cycleRes.report.useDroppedCycle >= 2, `应检测到直接与互相循环: ${JSON.stringify(cycleRes.report)}`);
+  assert.equal((cycleRes.svg.match(/<rect\b/g) || []).length, 1, "自循环不再多展开副本");
+
+  // 3. 嵌套深度超限截停
+  const deepSvg =
+    '<svg xmlns="http://www.w3.org/2000/svg">' +
+      '<defs>' +
+        '<g id="d0"><rect width="2" height="2"/></g>' +
+        '<g id="d1"><use href="#d0"/></g>' +
+        '<g id="d2"><use href="#d1"/></g>' +
+        '<g id="d3"><use href="#d2"/></g>' +
+      '</defs>' +
+      '<use href="#d3"/>' +
+    '</svg>';
+  const deepRes = miniSanitize(deepSvg, { maxUseDepth: 2 });
+  assert.ok(deepRes.report.useDroppedLimit >= 1, "超过 maxUseDepth 应停止展开并计数");
+  const renderedDeep = deepRes.svg.replace(/<defs>[\s\S]*?<\/defs>/g, "");
+  assert.equal((renderedDeep.match(/<rect\b/g) || []).length, 0, "渲染区不应展开超过深度的矩形");
+
+  // 4. 指数展开炸弹触发元素总数上限立即截停
+  const bombSvg =
+    '<svg xmlns="http://www.w3.org/2000/svg">' +
+      '<defs>' +
+        '<g id="b0"><rect width="1" height="1"/><rect width="1" height="1"/></g>' +
+        '<g id="b1"><use href="#b0"/><use href="#b0"/><use href="#b0"/><use href="#b0"/></g>' +
+        '<g id="b2"><use href="#b1"/><use href="#b1"/><use href="#b1"/><use href="#b1"/></g>' +
+      '</defs>' +
+      '<use href="#b2"/>' +
+    '</svg>';
+  const bombRes = miniSanitize(bombSvg, { maxExpandedElements: 12 });
+  assert.ok(bombRes.report.useDroppedLimit >= 1, "触发 maxExpandedElements 上限应停止展开");
+  assert.doesNotMatch(bombRes.svg, /<use/);
+});
+
+test("r80 跳过 <text> 记录截断文字摘录并附工作台『矢量文字』与转曲引导", () => {
+  const svgWithText =
+    '<svg xmlns="http://www.w3.org/2000/svg">' +
+      '<rect width="20" height="10"/>' +
+      '<text x="0" y="10">这是一段很长很长超过十六个字符会被截断的标题文字</text>' +
+      '<text x="0" y="20"><tspan>副标题</tspan></text>' +
+      '<text x="0" y="30">第三段</text>' +
+      '<text x="0" y="40">第四段</text>' +
+    '</svg>';
+  const { svg, report } = miniSanitize(svgWithText);
+  assert.doesNotMatch(svg, /<text/i);
+  assert.equal(report.skippedTextCount, 4);
+  assert.equal(report.skippedTexts.length, 3, "最多展示前 3 段摘录");
+  assert.ok(report.skippedTexts[0].endsWith("…"), `超长文字应截断: ${report.skippedTexts[0]}`);
+  assert.equal(report.skippedTexts[1], "副标题");
+  const status = formatSvgImportStatus({
+    name: "card.svg",
+    sizeMm: { width: 20, height: 10 },
+    ignored: report.dropped,
+    report,
+    fromWorkbench: true,
+  });
+  assert.match(status, /已从工作台导入 SVG：card\.svg/);
+  assert.match(status, /跳过文字 4 段（.*「副标题」.*等；/);
+  assert.match(status, new RegExp(SKIPPED_TEXT_GUIDANCE));
+});
+
+test("r80 工作台 .svg 路由：本地解析并移交画板，绝不上传原始 SVG 到后端", async () => {
+  assert.equal(isSvgFile({ name: "logo.SVG", type: "" }), true);
+  assert.equal(isSvgFile({ name: "icon", type: "image/svg+xml" }), true);
+  assert.equal(isSvgFile({ name: "photo.png", type: "image/png" }), false);
+
+  const logs = [];
+  const alerts = [];
+  const nav = [];
+  const parsedStub = {
+    data: { version: 1, size: [40, 20], paths: [{ rings: [[[0, 0], [40, 0], [40, 20], [0, 20], [0, 0]]], open: [], fill: true, stroke: false }] },
+    sizeMm: { width: 40, height: 20 },
+    ignored: { text: 1 },
+    report: { useExpanded: 2, useDroppedExternal: 0, useDroppedCycle: 0, useDroppedLimit: 0, useDroppedMissing: 0, preserveAspectRatioFallback: 0, skippedTextCount: 1, skippedTexts: ["铭牌"], dropped: { text: 1 } },
+    svg: '<svg xmlns="http://www.w3.org/2000/svg"/>',
+  };
+  const fakeSvgFile = {
+    name: "badge.svg",
+    type: "image/svg+xml",
+    size: 128,
+    text: async () => "<svg/>",
+  };
+  const res = await handleWorkbenchSvgFile(fakeSvgFile, {
+    extractSvg: () => parsedStub,
+    offerVector: offerDrawVector,
+    onNavigate: (path) => nav.push(path),
+    addLog: (tag, msg, level) => logs.push({ tag, msg, level }),
+    alert: (msg) => alerts.push(msg),
+  });
+  assert.equal(res.handled, true);
+  assert.equal(res.ok, true);
+  assert.deepEqual(nav, ["/draw"]);
+  assert.equal(alerts.length, 0);
+  const handed = takeDrawVector();
+  assert.equal(handed?.name, "badge.svg");
+  assert.equal(handed?.fromWorkbench, true);
+  assert.equal(handed?.report?.useExpanded, 2);
+  assert.equal(takeDrawVector(), null, "内存移交取一次即清空");
+
+  // 确认后端 IMAGE_UPLOAD_SUFFIXES 与 WorkbenchImageTool 未放开 .svg 走 /api/upload
+  const backendFiles = fs.readFileSync(new URL("../../crates/laser-api/src/files.rs", import.meta.url), "utf8");
+  const suffixMatch = /IMAGE_UPLOAD_SUFFIXES[^=]*=\s*&\[([^\]]+)\]/.exec(backendFiles);
+  assert.ok(suffixMatch && !suffixMatch[1].includes(".svg"), "后端 IMAGE_UPLOAD_SUFFIXES 绝不包含 .svg");
+  const wbImageSrc = fs.readFileSync(new URL("../src/components/workbench/WorkbenchImageTool.jsx", import.meta.url), "utf8");
+  assert.match(wbImageSrc, /if\s*\(\s*isSvgFile\(file\)\s*\)\s*\{[\s\S]*handleWorkbenchSvgFile[\s\S]*return;/, "工作台识别 SVG 后立即本地处理并返回，不触达 /api/upload");
 });
 
 test("带矢量轮廓的导入 SVG 不算位图，矢量模式照样可刻", () => {

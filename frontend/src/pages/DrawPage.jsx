@@ -58,7 +58,16 @@ import { apiFetch, getJson, postJson } from "../api/client.js";
 import { approvalPendingMessage, isApprovalRequiredResponse } from "../approvalState.js";
 import { showAlert, showConfirm } from "../appDialog.js";
 import { exportFile, savedMessage } from "../saveFile.js";
-import { MIN_VECTOR_IMAGE_MM, SVG_CANVAS_PX_PER_MM, SVG_IMPORT_LIMITS, extractSvgVectors, ignoredSummary, svgDataUrl } from "../svgImport.js";
+import {
+  DRAW_VECTOR_EVENT,
+  MIN_VECTOR_IMAGE_MM,
+  SVG_CANVAS_PX_PER_MM,
+  SVG_IMPORT_LIMITS,
+  extractSvgVectors,
+  formatSvgImportStatus,
+  svgDataUrl,
+  takeDrawVector,
+} from "../svgImport.js";
 import { extractDxfVectors, ignoredDxfSummary } from "../dxfImport.js";
 import { DRAW_REFERENCE_EVENT, drawReferenceSkeleton, isDrawReferenceElement, takeDrawReference } from "../drawReference.js";
 import { drawEstopContexts, estopTargetArgs } from "../globalEstop.js";
@@ -1093,22 +1102,13 @@ export function DrawPage({
     };
   }, [excalidrawAPI]);
 
-  // 导入 SVG / DXF（2026-11-26）：转成一个带矢量轮廓的图片元素放进画板，刀路用同一份轮廓按矢量规划
-  async function handleImportSvgFile(event) {
-    const file = event.target.files?.[0];
-    event.target.value = "";
-    if (!file || !excalidrawAPI) return;
-    try {
-      const isDxf = /\.dxf$/i.test(file.name);
-      const kind = isDxf ? "DXF" : "SVG";
-      if (file.size > SVG_IMPORT_LIMITS.maxBytes) {
-        throw new Error(`${kind} 文件太大（上限 ${Math.round(SVG_IMPORT_LIMITS.maxBytes / 1024 / 1024)} MB），请先简化`);
-      }
-      const text = await file.text();
-      const { data, sizeMm, ignored, svg, units } = isDxf ? extractDxfVectors(text) : extractSvgVectors(text);
+  const placeImportedVector = useCallback(
+    ({ name, kind = "SVG", data, sizeMm, ignored, report = null, svg, units = null, fromWorkbench = false, api: apiOverride = null }) => {
+      const api = apiOverride || excalidrawApiRef.current;
+      if (!api) return false;
       const fileId = `moss-svg-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
-      excalidrawAPI.addFiles([{ id: fileId, dataURL: svgDataUrl(svg), mimeType: "image/svg+xml", created: Date.now() }]);
-      const current = excalidrawAPI.getSceneElements();
+      api.addFiles([{ id: fileId, dataURL: svgDataUrl(svg), mimeType: "image/svg+xml", created: Date.now() }]);
+      const current = api.getSceneElements();
       const live = current.filter((el) => !el.isDeleted);
       // 已有图形时放在现有内容右侧，避免压住
       let x = 0;
@@ -1127,22 +1127,66 @@ export function DrawPage({
           fileId,
           status: "saved",
           // canvas_mm_per_unit（r70）：宽、高留空时后端按这个比例 1:1 输出
-          customData: { moss_vector: { ...data, canvas_mm_per_unit: 1 / SVG_CANVAS_PX_PER_MM }, source_name: file.name },
+          customData: { moss_vector: { ...data, canvas_mm_per_unit: 1 / SVG_CANVAS_PX_PER_MM }, source_name: name },
         },
       ]);
       const next = [...current, element];
       sceneDirtyRef.current = true;
-      excalidrawAPI.updateScene({ elements: next });
-      setTimeout(() => excalidrawAPI.scrollToContent?.([element], { fitToContent: true }), 40);
+      api.updateScene({ elements: next });
+      setTimeout(() => api.scrollToContent?.([element], { fitToContent: true }), 40);
       setSceneRev(computeSceneRevision(next.filter((el) => !el.isDeleted)));
       setHasSceneImages(hasSceneImageElements(next));
-      const sizeText = `${sizeMm.width.toFixed(1)} × ${sizeMm.height.toFixed(1)} mm`;
-      // 宽、高留空时后端按原尺寸 1:1 输出（r70），超出机器行程自动等比缩小；填了宽 / 高就按填的
-      const ignoredText = isDxf ? ignoredDxfSummary(ignored) : ignoredSummary(ignored);
-      const unitNote = isDxf && units?.assumed ? "；文件没写单位，按毫米算" : "";
-      setStatus(
-        `已导入 ${kind}：${file.name}（原始尺寸 ${sizeText}${unitNote}；宽、高留空时按原尺寸 1:1 输出，超出机器行程自动等比缩小，填了宽 / 高就按填的）${ignoredText ? `；${ignoredText}` : ""}`,
-      );
+      if (kind === "DXF") {
+        const sizeText = `${sizeMm.width.toFixed(1)} × ${sizeMm.height.toFixed(1)} mm`;
+        const ignoredText = ignoredDxfSummary(ignored);
+        const unitNote = units?.assumed ? "；文件没写单位，按毫米算" : "";
+        setStatus(
+          `已导入 DXF：${name}（原始尺寸 ${sizeText}${unitNote}；宽、高留空时按原尺寸 1:1 输出，超出机器行程自动等比缩小，填了宽 / 高就按填的）${ignoredText ? `；${ignoredText}` : ""}`,
+        );
+      } else {
+        setStatus(formatSvgImportStatus({ name, sizeMm, ignored, report, fromWorkbench }));
+      }
+      return true;
+    },
+    [],
+  );
+
+  // 工作台直接导入 .svg（r80）：前端本地解析清洗后经内存移交到画板，按矢量放置
+  useEffect(() => {
+    if (!excalidrawAPI) return undefined;
+    const consume = () => {
+      const incoming = takeDrawVector();
+      if (!incoming) return;
+      placeImportedVector({ ...incoming, kind: "SVG", api: excalidrawAPI });
+    };
+    consume();
+    window.addEventListener(DRAW_VECTOR_EVENT, consume);
+    return () => window.removeEventListener(DRAW_VECTOR_EVENT, consume);
+  }, [excalidrawAPI, placeImportedVector]);
+
+  // 导入 SVG / DXF（2026-11-26）：转成一个带矢量轮廓的图片元素放进画板，刀路用同一份轮廓按矢量规划
+  async function handleImportSvgFile(event) {
+    const file = event.target.files?.[0];
+    event.target.value = "";
+    if (!file || !excalidrawAPI) return;
+    try {
+      const isDxf = /\.dxf$/i.test(file.name);
+      const kind = isDxf ? "DXF" : "SVG";
+      if (file.size > SVG_IMPORT_LIMITS.maxBytes) {
+        throw new Error(`${kind} 文件太大（上限 ${Math.round(SVG_IMPORT_LIMITS.maxBytes / 1024 / 1024)} MB），请先简化`);
+      }
+      const text = await file.text();
+      const parsed = isDxf ? extractDxfVectors(text) : extractSvgVectors(text);
+      placeImportedVector({
+        name: file.name,
+        kind,
+        data: parsed.data,
+        sizeMm: parsed.sizeMm,
+        ignored: parsed.ignored,
+        report: parsed.report || null,
+        svg: parsed.svg,
+        units: parsed.units || null,
+      });
     } catch (error) {
       const msg = error?.message || String(error);
       setStatus(`导入矢量图失败：${msg}`);
