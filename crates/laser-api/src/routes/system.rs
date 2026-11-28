@@ -548,7 +548,11 @@ impl ApiService {
                 }
             }
         };
-        if dry_run_enabled_update == Some(true) && !self.is_laser_connected() {
+        // r79 / r81：仅拦截“从关到开”且未连接激光机；空跑已在生效时允许调整限速而不被 409 拦下
+        if dry_run_enabled_update == Some(true)
+            && !self.is_dry_run_active()
+            && !self.is_laser_connected()
+        {
             return http_json(
                 409,
                 failure(
@@ -557,6 +561,7 @@ impl ApiService {
                 ),
             );
         }
+        let mut lan_static_pin_update: Option<Option<String>> = None;
         if let Some(pin_val) = object.get("lan_static_pin") {
             let Some(pin_str) = pin_val.as_str() else {
                 return http_json(400, failure("lan_static_pin 必须是字符串", None));
@@ -567,10 +572,8 @@ impl ApiService {
             {
                 return http_json(400, failure("自定义配对码必须是 6 位数字", None));
             }
-            if let Some(auth) = self.auth.as_ref() {
-                if let Err(err) = auth.set_static_pin((!trimmed.is_empty()).then_some(trimmed)) {
-                    return http_json(500, failure(err, None));
-                }
+            if self.auth.is_some() {
+                lan_static_pin_update = Some((!trimmed.is_empty()).then(|| trimmed.to_owned()));
             } else {
                 let hash = (!trimmed.is_empty()).then(|| {
                     serde_json::Value::String(hex::encode(Sha256::digest(trimmed.as_bytes())))
@@ -578,18 +581,12 @@ impl ApiService {
                 file_changes.push(("lan_static_pin_hash", hash));
             }
         }
-        if object
+        let lan_revoke_paired = object
             .get("lan_revoke_paired")
             .and_then(|v| v.as_bool())
-            .unwrap_or(false)
-        {
-            if let Some(auth) = self.auth.as_ref() {
-                if let Err(err) = auth.revoke_all_tokens() {
-                    return http_json(500, failure(err, None));
-                }
-            } else {
-                file_changes.push(("lan_paired_tokens", None));
-            }
+            .unwrap_or(false);
+        if lan_revoke_paired && self.auth.is_none() {
+            file_changes.push(("lan_paired_tokens", None));
         }
         if let Some(endpoint) = object.get("jev_endpoint") {
             let Some(endpoint) = endpoint.as_str() else {
@@ -607,6 +604,30 @@ impl ApiService {
                 (!endpoint.is_empty()).then(|| serde_json::json!(endpoint)),
             ));
         }
+        let jev_api_key_update: Option<String> = match object.get("jev_api_key") {
+            None => None,
+            Some(api_key) => {
+                let Some(api_key) = api_key.as_str() else {
+                    return http_json(400, failure("jev_api_key 必须是字符串", None));
+                };
+                let trimmed = api_key.trim();
+                if trimmed.is_empty() {
+                    None
+                } else {
+                    if self.runtime_db.is_none() {
+                        return http_json(
+                            503,
+                            failure("运行时数据库未启用，无法保存 Jev API Key", None),
+                        );
+                    }
+                    Some(trimmed.to_owned())
+                }
+            }
+        };
+        let jev_delete_api_key = object
+            .get("jev_delete_api_key")
+            .and_then(|value| value.as_bool())
+            .unwrap_or(false);
         let has_mcp_setting = mcp_endpoint.is_some();
         if let Some(endpoint) = mcp_endpoint {
             file_changes.push(("mcp_endpoint", endpoint.map(serde_json::Value::String)));
@@ -646,7 +667,7 @@ impl ApiService {
         if let Some(ref updated_profiles) = next_profiles {
             file_changes.push((
                 crate::machine_profiles::MACHINE_PROFILES_KEY,
-                Some(updated_profiles.to_json()),
+                Some(updated_profiles.to_storage_json()),
             ));
         }
         let mut next_framing_shape: Option<crate::machine_profiles::FramingShape> = None;
@@ -681,6 +702,44 @@ impl ApiService {
                 Some(serde_json::Value::String(shape.as_str().into())),
             ));
         }
+        // r81：全部校验通过后再应用空跑状态（带回滚点），若空跑状态更新失败则尚未写盘、零部分落盘；
+        // 若后续写盘或持久化失败，立即回滚空跑状态且不提交内存档案/走边框形状。
+        let dry_run_savepoint = self.dry_run.save_point();
+        // r81：关闭空跑始终放行——即使本次请求的其他字段失败，也不把已关闭的空跑回滚成开启
+        let rollback_dry_run = |point: &laser_device::DryRunSavePoint| {
+            if dry_run_enabled_update != Some(false) {
+                self.dry_run.restore(point.clone());
+            }
+        };
+        let dry_run_result = match (dry_run_enabled_update, dry_run_max_feed_update) {
+            (Some(true), feed) => self.dry_run.enable(feed).map(|_| ()),
+            (Some(false), feed) => {
+                self.dry_run.disable();
+                match feed {
+                    Some(f) => self.dry_run.set_max_feed(f).map(|_| ()),
+                    None => Ok(()),
+                }
+            }
+            (None, Some(feed)) => self.dry_run.set_max_feed(feed).map(|_| ()),
+            (None, None) => Ok(()),
+        };
+        if let Err(error) = dry_run_result {
+            rollback_dry_run(&dry_run_savepoint);
+            return http_json(400, failure(error, None));
+        }
+        if let (Some(auth), Some(pin_opt)) = (self.auth.as_ref(), lan_static_pin_update.as_ref())
+            && let Err(err) = auth.set_static_pin(pin_opt.as_deref())
+        {
+            rollback_dry_run(&dry_run_savepoint);
+            return http_json(500, failure(err, None));
+        }
+        if lan_revoke_paired
+            && let Some(auth) = self.auth.as_ref()
+            && let Err(err) = auth.revoke_all_tokens()
+        {
+            rollback_dry_run(&dry_run_savepoint);
+            return http_json(500, failure(err, None));
+        }
         // 纯内存测试实例无 runtime_path 时，允许机器档案与走边框形状更新内存状态；其他落盘设置沿用原错处理
         let only_profile_or_framing = !file_changes.is_empty()
             && file_changes.iter().all(|(k, _)| {
@@ -697,6 +756,7 @@ impl ApiService {
                 }
             });
             if let Err(error) = written {
+                rollback_dry_run(&dry_run_savepoint);
                 return http_json(
                     500,
                     failure(
@@ -709,6 +769,38 @@ impl ApiService {
                 trace.invalidate();
             }
         }
+        if let Some(api_key) = jev_api_key_update
+            && let Some(db) = self.runtime_db.as_ref()
+        {
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|duration| duration.as_secs_f64())
+                .unwrap_or(0.0);
+            if let Err(error) = db
+                .lock()
+                .map_err(|_| "运行时数据库锁失败".to_owned())
+                .and_then(|db| {
+                    db.set_secret(JEV_API_KEY_SECRET, &api_key, now)
+                        .map_err(|error| format!("{error:?}"))
+                })
+            {
+                rollback_dry_run(&dry_run_savepoint);
+                return http_json(500, failure(error, None));
+            }
+        }
+        if jev_delete_api_key
+            && let Some(db) = self.runtime_db.as_ref()
+            && let Err(error) = db
+                .lock()
+                .map_err(|_| "运行时数据库锁失败".to_owned())
+                .and_then(|db| {
+                    db.delete_secret(JEV_API_KEY_SECRET)
+                        .map_err(|error| format!("{error:?}"))
+                })
+        {
+            rollback_dry_run(&dry_run_savepoint);
+            return http_json(500, failure(error, None));
+        }
         if let Some(updated_profiles) = next_profiles
             && let Ok(mut slot) = self.machine_profiles.write()
         {
@@ -719,71 +811,7 @@ impl ApiService {
         {
             *slot = Some(shape);
         }
-        // 更新运行时空跑模式状态（开启时计时 60 分钟自动关闭，重启不持久化开启状态）
-        match (dry_run_enabled_update, dry_run_max_feed_update) {
-            (Some(true), feed) => {
-                if let Err(error) = self.dry_run.enable(feed) {
-                    return http_json(400, failure(error, None));
-                }
-            }
-            (Some(false), feed) => {
-                self.dry_run.disable();
-                if let Some(f) = feed
-                    && let Err(error) = self.dry_run.set_max_feed(f)
-                {
-                    return http_json(400, failure(error, None));
-                }
-            }
-            (None, Some(feed)) => {
-                if let Err(error) = self.dry_run.set_max_feed(feed) {
-                    return http_json(400, failure(error, None));
-                }
-            }
-            (None, None) => {}
-        }
         let dry_run = self.dry_run_snapshot();
-        if let Some(api_key) = object.get("jev_api_key") {
-            let Some(api_key) = api_key.as_str() else {
-                return http_json(400, failure("jev_api_key 必须是字符串", None));
-            };
-            if !api_key.trim().is_empty() {
-                let Some(db) = self.runtime_db.as_ref() else {
-                    return http_json(
-                        503,
-                        failure("运行时数据库未启用，无法保存 Jev API Key", None),
-                    );
-                };
-                let now = std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map(|duration| duration.as_secs_f64())
-                    .unwrap_or(0.0);
-                if let Err(error) = db
-                    .lock()
-                    .map_err(|_| "运行时数据库锁失败".to_owned())
-                    .and_then(|db| {
-                        db.set_secret(JEV_API_KEY_SECRET, api_key.trim(), now)
-                            .map_err(|error| format!("{error:?}"))
-                    })
-                {
-                    return http_json(500, failure(error, None));
-                }
-            }
-        }
-        if object
-            .get("jev_delete_api_key")
-            .and_then(|value| value.as_bool())
-            .unwrap_or(false)
-            && let Some(db) = self.runtime_db.as_ref()
-            && let Err(error) = db
-                .lock()
-                .map_err(|_| "运行时数据库锁失败".to_owned())
-                .and_then(|db| {
-                    db.delete_secret(JEV_API_KEY_SECRET)
-                        .map_err(|error| format!("{error:?}"))
-                })
-        {
-            return http_json(500, failure(error, None));
-        }
         http_json(
             200,
             success(serde_json::json!({

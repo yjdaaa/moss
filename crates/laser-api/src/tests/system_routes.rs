@@ -3080,7 +3080,7 @@ fn r78_machine_profiles_crud_cap_legacy_compat_and_access_gate() {
         320.0
     );
 
-    // 5. 一次性迁移：后端已有值不覆盖，只补齐缺失字段与新目标
+    // 5. 一次性迁移（r78 / r81）：后端已有该目标档案时整目标跳过不回填子字段，只迁入后端从未有过的新目标
     let migrate_body = serde_json::json!({
         "laser_framing_shape_migrate": "box",
         "machine_profiles_migrate": {
@@ -3109,7 +3109,10 @@ fn r78_machine_profiles_crud_cap_legacy_compat_and_access_gate() {
     );
     let existing = &migrated["result"]["machine_profiles"]["targets"]["network:10.0.0.20:23"];
     assert_eq!(existing["manual_travel"]["x_travel_mm"], 320.0);
-    assert_eq!(existing["manual_travel"]["z_travel_mm"], 45.0);
+    assert!(
+        existing["manual_travel"].get("z_travel_mm").is_none(),
+        "后端已有目标档案时迁移不得回填缺失子字段（防已清空字段复活）: {existing}"
+    );
     assert_eq!(existing["scan_offset_mm"], 0.15);
     assert_eq!(
         migrated["result"]["machine_profiles"]["targets"]["serial:/dev/ttyUSB0:115200"]["manual_travel"]
@@ -3570,5 +3573,662 @@ fn r78_backend_profile_priority_voice_mcp_framing_and_firmware_send_gate() {
     assert_ne!(
         box_lines, hull_lines,
         "box 与 hull 的实际走边框轨迹应当不同"
+    );
+}
+
+/// r81（#2）：请求未点名端口/主机时，不论 connection_mode 都优先用已握手目标；
+/// 既无已握手目标又未点名时返回 None，绝不枚举系统首个串口猜测机器档案。
+#[test]
+fn r81_resolve_target_key_never_guesses_serial_port() {
+    let service = ApiService::new(
+        laser_runtime::LaserSettings {
+            default_connection_mode: "serial".into(),
+            engraving_mode: "raster".into(),
+            web_host: "127.0.0.1".into(),
+            web_port: 9666,
+            material_params_file: None,
+        },
+        laser_contracts::builtin_material_library(),
+    )
+    .with_serial_port_lister(std::sync::Arc::new(|| vec!["/dev/ttyUSB0".into()]));
+
+    // 分别给串口与网络目标保存不同的手填行程
+    let (st1, _) = service.dispatch_json(
+        "POST",
+        "/api/settings",
+        &serde_json::json!({
+            "machine_profile_patch": {
+                "target_key": "serial:/dev/ttyUSB0:115200",
+                "manual_travel": { "x_travel_mm": 400, "y_travel_mm": 400 }
+            }
+        }),
+        laser_contracts::CallerContext::Desktop,
+    );
+    assert_eq!(st1, 200);
+    let (st2, _) = service.dispatch_json(
+        "POST",
+        "/api/settings",
+        &serde_json::json!({
+            "machine_profile_patch": {
+                "target_key": "network:10.0.0.20:23",
+                "manual_travel": { "x_travel_mm": 260, "y_travel_mm": 180 }
+            }
+        }),
+        laser_contracts::CallerContext::Desktop,
+    );
+    assert_eq!(st2, 200);
+
+    // 1. 没有已握手目标且未点名具体目标：无论传 serial / network 还是空对象都必须返回 None
+    for payload in [
+        serde_json::json!({}),
+        serde_json::json!({ "connection_mode": "serial" }),
+        serde_json::json!({ "connection_mode": "serial", "port": "" }),
+        serde_json::json!({ "connection_mode": "network" }),
+    ] {
+        let obj = payload.as_object().unwrap();
+        assert_eq!(
+            service.resolve_target_key_for_request(obj),
+            None,
+            "无已握手目标且未点名时不得猜测系统串口: {payload}"
+        );
+        assert_eq!(service.remembered_work_area(obj), (None, None));
+    }
+
+    // 2. 已有握手目标 network:10.0.0.20:23：只给 connection_mode=serial（未点名 port）仍优先用已握手目标
+    service.remember_verified_connection(&laser_device::ConnectionSpec::Tcp {
+        host: "10.0.0.20".into(),
+        port: 23,
+    });
+    for payload in [
+        serde_json::json!({}),
+        serde_json::json!({ "connection_mode": "serial" }),
+        serde_json::json!({ "connection_mode": "network" }),
+    ] {
+        let obj = payload.as_object().unwrap();
+        assert_eq!(
+            service.resolve_target_key_for_request(obj).as_deref(),
+            Some("network:10.0.0.20:23"),
+            "未点名目标时应优先用已握手目标: {payload}"
+        );
+        assert_eq!(
+            service.remembered_work_area(obj),
+            (Some(260.0), Some(180.0))
+        );
+    }
+
+    // 3. 显式点名具体目标（即使未传 connection_mode）按点名目标取值，不猜测系统串口
+    let net_only = serde_json::json!({ "network_host": "10.0.0.20", "network_telnet_port": 23 });
+    assert_eq!(
+        service
+            .resolve_target_key_for_request(net_only.as_object().unwrap())
+            .as_deref(),
+        Some("network:10.0.0.20:23")
+    );
+    let serial_explicit =
+        serde_json::json!({ "connection_mode": "serial", "port": "/dev/ttyUSB0" });
+    assert_eq!(
+        service
+            .resolve_target_key_for_request(serial_explicit.as_object().unwrap())
+            .as_deref(),
+        Some("serial:/dev/ttyUSB0:115200")
+    );
+}
+
+/// r81（#3）：连接检查在 Active / Busy / Uncertain 时保持原连通标记，不误清为 false；
+/// 明确连不上或工作台切换到另一连接目标时清掉旧标记。
+#[test]
+fn r81_connection_check_preserves_connected_on_active_busy_uncertain_and_clears_on_switch() {
+    use std::io::{BufRead, BufReader, Write};
+
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port1 = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        if let Ok((stream, _)) = listener.accept() {
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut writer = stream;
+            let mut line = String::new();
+            while reader.read_line(&mut line).is_ok() && !line.is_empty() {
+                match line.trim() {
+                    "$$" => {
+                        let _ = write!(writer, "$30=1000\r\n$32=1\r\nok\r\n");
+                        let _ = writer.flush();
+                    }
+                    "$CD" => {
+                        let _ = write!(writer, "error:3\r\n");
+                        let _ = writer.flush();
+                    }
+                    "$I" => {
+                        let _ = write!(writer, "[VER:1.1h:]\r\nok\r\n");
+                        let _ = writer.flush();
+                    }
+                    _ => {
+                        let _ = write!(writer, "ok\r\n");
+                        let _ = writer.flush();
+                    }
+                }
+                line.clear();
+            }
+        }
+    });
+
+    let closed_listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port2 = closed_listener.local_addr().unwrap().port();
+    drop(closed_listener);
+
+    let service = ApiService::new(
+        test_loopback_settings(),
+        laser_contracts::builtin_material_library(),
+    );
+    let spec1 = laser_device::ConnectionSpec::Tcp {
+        host: "127.0.0.1".into(),
+        port: port1,
+    };
+    let spec2 = laser_device::ConnectionSpec::Tcp {
+        host: "127.0.0.1".into(),
+        port: port2,
+    };
+    let target1 = spec1.describe();
+    let target2 = spec2.describe();
+    let probe_t1 = serde_json::json!({
+        "connection_mode": "network",
+        "network_host": "127.0.0.1",
+        "network_telnet_port": port1,
+        "auto_fallback": false,
+        "network_timeout": 1
+    });
+    let probe_t2 = serde_json::json!({
+        "connection_mode": "network",
+        "network_host": "127.0.0.1",
+        "network_telnet_port": port2,
+        "auto_fallback": false,
+        "network_timeout": 1
+    });
+
+    // 1. 初始未连接时遇到 Active，保持 false（不误标为已通过完整握手）
+    let fake_transport: std::sync::Arc<dyn laser_device::DeviceTransport> =
+        std::sync::Arc::new(laser_device::FakeGrbl::new(Vec::<String>::new()));
+    let active_job = std::sync::Arc::new(crate::jobs::ActiveJob {
+        workflow_id: "wf-active-1".into(),
+        mode: "network",
+        target: target1.clone(),
+        cancel: laser_device::CancellationToken::default(),
+        progress: std::sync::Arc::new(laser_device::JobProgress::default()),
+        transport: fake_transport.clone(),
+        started_at: std::time::Instant::now(),
+        spec: Some(laser_device::ConnectionSpec::Tcp {
+            host: "127.0.0.1".into(),
+            port: port1,
+        }),
+    });
+    service
+        .active_jobs
+        .lock()
+        .unwrap()
+        .insert("wf-active-1".into(), active_job.clone());
+    let (st0, body0) = service.dispatch_json(
+        "POST",
+        "/api/connection/check",
+        &probe_t1,
+        laser_contracts::CallerContext::Desktop,
+    );
+    assert_eq!(st0, 200, "{body0}");
+    assert_eq!(body0["result"]["connected"], true);
+    assert!(
+        !service.is_laser_connected(),
+        "初始未连接遇到 Active 应保持原值 false"
+    );
+    service.active_jobs.lock().unwrap().remove("wf-active-1");
+
+    // 2. 完整握手成功后置为 true
+    let (st1, body1) = service.dispatch_json(
+        "POST",
+        "/api/connection/check",
+        &probe_t1,
+        laser_contracts::CallerContext::Desktop,
+    );
+    assert_eq!(st1, 200, "{body1}");
+    assert_eq!(body1["result"]["connected"], true);
+    assert!(service.is_laser_connected());
+
+    // 3. 加工中（Active）检查同一目标：保持 true 不清零
+    service
+        .active_jobs
+        .lock()
+        .unwrap()
+        .insert("wf-active-1".into(), active_job);
+    let (st_act, body_act) = service.dispatch_json(
+        "POST",
+        "/api/connection/check",
+        &probe_t1,
+        laser_contracts::CallerContext::Desktop,
+    );
+    assert_eq!(st_act, 200, "{body_act}");
+    assert!(service.is_laser_connected(), "Active 时不得清掉已连接标记");
+    service.active_jobs.lock().unwrap().remove("wf-active-1");
+
+    // 4. Busy（另一次短 I/O 占用）检查同一目标：保持 true 不清零
+    {
+        let _guard = crate::jobs::register_short_io_target(
+            &service.short_io_targets,
+            &target1,
+            fake_transport.clone(),
+        );
+        let (st_busy, body_busy) = service.dispatch_json(
+            "POST",
+            "/api/connection/check",
+            &probe_t1,
+            laser_contracts::CallerContext::Desktop,
+        );
+        assert_eq!(st_busy, 200, "{body_busy}");
+        assert!(service.is_laser_connected(), "Busy 时不得清掉已连接标记");
+    }
+
+    // 5. Uncertain（待确认停机任务）检查同一目标：保持 true 不清零
+    let uncertain_job = std::sync::Arc::new(crate::jobs::UncertainJob {
+        workflow_id: "wf-uncertain-1".into(),
+        mode: "network",
+        target: target1.clone(),
+        spec: Some(laser_device::ConnectionSpec::Tcp {
+            host: "127.0.0.1".into(),
+            port: port1,
+        }),
+        cancel: laser_device::CancellationToken::default(),
+        transport: std::sync::Mutex::new(Some(fake_transport.clone())),
+    });
+    service
+        .uncertain_jobs
+        .lock()
+        .unwrap()
+        .insert("wf-uncertain-1".into(), uncertain_job);
+    let (st_unc, body_unc) = service.dispatch_json(
+        "POST",
+        "/api/connection/check",
+        &probe_t1,
+        laser_contracts::CallerContext::Desktop,
+    );
+    assert_eq!(st_unc, 200, "{body_unc}");
+    assert!(
+        service.is_laser_connected(),
+        "Uncertain 时不得清掉已连接标记"
+    );
+    service
+        .uncertain_jobs
+        .lock()
+        .unwrap()
+        .remove("wf-uncertain-1");
+
+    // 6. 工作台切换到另一连接目标（即便新目标处于 Busy），旧目标的已连接标记必须立即清掉
+    {
+        let _guard2 = crate::jobs::register_short_io_target(
+            &service.short_io_targets,
+            &target2,
+            fake_transport,
+        );
+        let (st_sw, body_sw) = service.dispatch_json(
+            "POST",
+            "/api/connection/check",
+            &probe_t2,
+            laser_contracts::CallerContext::Desktop,
+        );
+        assert_eq!(st_sw, 200, "{body_sw}");
+        assert!(
+            !service.is_laser_connected(),
+            "切换到不同连接目标时必须清掉旧目标已连接标记"
+        );
+    }
+
+    // 7. 明确连不上（OpenFailed）置为 false
+    service.set_laser_connected_target(format!("network:127.0.0.1:{port2}"));
+    assert!(service.is_laser_connected());
+    let (st_fail, body_fail) = service.dispatch_json(
+        "POST",
+        "/api/connection/check",
+        &probe_t2,
+        laser_contracts::CallerContext::Desktop,
+    );
+    assert_eq!(st_fail, 200, "{body_fail}");
+    assert_eq!(body_fail["result"]["connected"], false);
+    assert!(!service.is_laser_connected(), "明确连不上时必须写 false");
+}
+
+/// r81（#5 / #6）：空跑已生效时允许未连接状态下调整限速；任意校验失败或写盘失败不留部分落盘/内存污染。
+#[test]
+fn r81_dry_run_update_when_active_and_settings_atomicity() {
+    let temp = tempfile::tempdir().unwrap();
+    let service = ApiService::new(
+        test_loopback_settings(),
+        laser_contracts::builtin_material_library(),
+    )
+    .with_runtime_path(temp.path().to_path_buf());
+
+    // 1. 先连上并开启空跑
+    service.set_laser_connected_target("network:10.0.0.5:23".into());
+    let (st_on, on_body) = service.dispatch_json(
+        "POST",
+        "/api/settings",
+        &serde_json::json!({
+            "laser_dry_run_enabled": true,
+            "dry_run_max_feed_mm_min": 1800
+        }),
+        laser_contracts::CallerContext::Desktop,
+    );
+    assert_eq!(st_on, 200, "{on_body}");
+    assert_eq!(on_body["result"]["laser_dry_run_enabled"], true);
+    assert_eq!(on_body["result"]["dry_run_max_feed_mm_min"], 1800);
+
+    // 2. 中途断连但空跑仍在生效：带 laser_dry_run_enabled=true + 新限速不得被 409 拒绝
+    service.set_laser_connected(false);
+    let (st_adj, adj_body) = service.dispatch_json(
+        "POST",
+        "/api/settings",
+        &serde_json::json!({
+            "laser_dry_run_enabled": true,
+            "dry_run_max_feed_mm_min": 1200
+        }),
+        laser_contracts::CallerContext::Desktop,
+    );
+    assert_eq!(
+        st_adj, 200,
+        "空跑已生效时调整限速不应被 409 拒绝: {adj_body}"
+    );
+    assert_eq!(adj_body["result"]["laser_dry_run_enabled"], true);
+    assert_eq!(adj_body["result"]["dry_run_max_feed_mm_min"], 1200);
+
+    // 3. 关闭空跑后（从关到开），未连接仍被 409 拒绝，且同请求里的机器档案与走边框形状不得落盘
+    let (st_off, _) = service.dispatch_json(
+        "POST",
+        "/api/settings",
+        &serde_json::json!({ "laser_dry_run_enabled": false }),
+        laser_contracts::CallerContext::Desktop,
+    );
+    assert_eq!(st_off, 200);
+
+    let (st_409, body_409) = service.dispatch_json(
+        "POST",
+        "/api/settings",
+        &serde_json::json!({
+            "laser_dry_run_enabled": true,
+            "machine_profile_patch": {
+                "target_key": "network:10.0.0.5:23",
+                "manual_travel": { "x_travel_mm": 350 }
+            },
+            "laser_framing_shape": "hull"
+        }),
+        laser_contracts::CallerContext::Desktop,
+    );
+    assert_eq!(st_409, 409, "{body_409}");
+    assert_eq!(
+        service.machine_profiles_json(),
+        serde_json::json!({ "targets": {} }),
+        "409 失败时机器档案不得被写入内存"
+    );
+    assert_eq!(service.framing_shape().as_str(), "box");
+
+    // 4. 组合请求里 jev_api_key 因无 runtime_db 返回 503 时，同样不得落盘机器档案/走边框或打开空跑
+    service.set_laser_connected_target("network:10.0.0.5:23".into());
+    let (st_503, body_503) = service.dispatch_json(
+        "POST",
+        "/api/settings",
+        &serde_json::json!({
+            "laser_dry_run_enabled": true,
+            "dry_run_max_feed_mm_min": 1400,
+            "jev_api_key": "sk-test-placeholder",
+            "machine_profile_patch": {
+                "target_key": "network:10.0.0.5:23",
+                "manual_travel": { "x_travel_mm": 360 }
+            },
+            "laser_framing_shape": "hull"
+        }),
+        laser_contracts::CallerContext::Desktop,
+    );
+    assert_eq!(st_503, 503, "{body_503}");
+    assert!(!service.is_dry_run_active(), "503 失败时不得开启空跑");
+    assert_eq!(
+        service.machine_profiles_json(),
+        serde_json::json!({ "targets": {} })
+    );
+    assert_eq!(service.framing_shape().as_str(), "box");
+
+    // 5. 写盘失败（runtime_path 指向普通文件而非目录）返回 500 时，空跑状态必须回滚且不改内存档案
+    let not_a_dir = temp.path().join("blocked_runtime_file");
+    std::fs::write(&not_a_dir, "not a directory").unwrap();
+    let bad_disk = ApiService::new(
+        test_loopback_settings(),
+        laser_contracts::builtin_material_library(),
+    )
+    .with_runtime_path(not_a_dir);
+    bad_disk.set_laser_connected_target("network:10.0.0.5:23".into());
+    let (st_500, body_500) = bad_disk.dispatch_json(
+        "POST",
+        "/api/settings",
+        &serde_json::json!({
+            "laser_dry_run_enabled": true,
+            "dry_run_max_feed_mm_min": 1500,
+            "machine_profile_patch": {
+                "target_key": "network:10.0.0.5:23",
+                "manual_travel": { "x_travel_mm": 370 }
+            },
+            "laser_framing_shape": "hull"
+        }),
+        laser_contracts::CallerContext::Desktop,
+    );
+    assert_eq!(st_500, 500, "{body_500}");
+    assert!(
+        !bad_disk.is_dry_run_active(),
+        "写盘 500 失败必须回滚空跑开关"
+    );
+    assert_eq!(bad_disk.dry_run_snapshot().max_feed_mm_min, 2000);
+    assert_eq!(
+        bad_disk.machine_profiles_json(),
+        serde_json::json!({ "targets": {} })
+    );
+    assert_eq!(bad_disk.framing_shape().as_str(), "box");
+}
+
+/// r81（#7）：断点续刻进入 awaiting_completion 时按剩余占比折算预计时长，不再用整份工时高估剩余时间。
+#[test]
+fn r81_resumed_job_remaining_seconds_scales_awaiting_completion() {
+    use std::sync::atomic::Ordering;
+
+    // 1. streaming 阶段：total_lines 为整份行数、lines_sent 含 start_from_line
+    let resumed_streaming = serde_json::json!({
+        "phase": "streaming",
+        "mode": "network",
+        "start_from_line": 800,
+        "lines_sent": 900,
+        "total_lines": 1000,
+        "elapsed_ms": 10_000
+    });
+    assert_eq!(
+        crate::jobs::compute_remaining_seconds(Some(100.0), &resumed_streaming),
+        Some(10.0)
+    );
+
+    // 2. awaiting_completion 阶段：本轮续刻仅占 20%（20s），已耗时 15s -> 预计剩 5s（原 bug 会误算成 85s）
+    let resumed_awaiting = serde_json::json!({
+        "phase": "awaiting_completion",
+        "mode": "network",
+        "start_from_line": 800,
+        "lines_sent": 1000,
+        "total_lines": 1000,
+        "elapsed_ms": 15_000
+    });
+    assert_eq!(
+        crate::jobs::compute_remaining_seconds(Some(100.0), &resumed_awaiting),
+        Some(5.0)
+    );
+
+    // 3. 超过续刻占比预计时长时归零（不出现负数）
+    let resumed_over = serde_json::json!({
+        "phase": "awaiting_completion",
+        "mode": "network",
+        "start_from_line": 800,
+        "lines_sent": 1000,
+        "total_lines": 1000,
+        "elapsed_ms": 25_000
+    });
+    assert_eq!(
+        crate::jobs::compute_remaining_seconds(Some(100.0), &resumed_over),
+        Some(0.0)
+    );
+
+    // 4. ActiveJob::live_send_result 在 start_from_line > 0 时透出 start_from_line 与 resumed=true
+    let progress = std::sync::Arc::new(laser_device::JobProgress::default());
+    progress.total_lines.store(1000, Ordering::Relaxed);
+    progress.lines_sent.store(1000, Ordering::Relaxed);
+    progress.start_from_line.store(800, Ordering::Relaxed);
+    progress.awaiting_completion.store(true, Ordering::Release);
+    let job = crate::jobs::ActiveJob {
+        workflow_id: "wf-resume-rem".into(),
+        mode: "network",
+        target: "tcp://127.0.0.1:23".into(),
+        cancel: laser_device::CancellationToken::default(),
+        progress,
+        transport: std::sync::Arc::new(laser_device::FakeGrbl::new(Vec::<String>::new())),
+        started_at: std::time::Instant::now(),
+        spec: None,
+    };
+    let live = job.live_send_result();
+    assert_eq!(live["start_from_line"], 800);
+    assert_eq!(live["resumed"], true);
+    let mut payload = serde_json::json!({
+        "status": "sending",
+        "artifacts": { "time_estimate": { "estimated_seconds": 100.0 } },
+        "send_result": live
+    });
+    crate::jobs::enrich_progress_timing(&mut payload);
+    let rem = payload["remaining_seconds"].as_f64().unwrap();
+    assert!(
+        rem <= 20.0,
+        "续刻收尾剩余时间必须按剩余 20% 占比估算（<= 20s），实际 {rem}"
+    );
+}
+
+/// r81（#8）：后端清空某字段或整个目标档案后，另一可写客户端的旧 localStorage 迁移不得将其复活（含重启持久化）。
+#[test]
+fn r81_machine_profile_migration_does_not_resurrect_cleared_fields_or_targets() {
+    let temp = tempfile::tempdir().unwrap();
+    let service = ApiService::new(
+        test_loopback_settings(),
+        laser_contracts::builtin_material_library(),
+    )
+    .with_runtime_path(temp.path().to_path_buf());
+
+    // 1. 客户端 A 写入目标档案，随后清空 scan_offset_mm
+    let (st_save, _) = service.dispatch_json(
+        "POST",
+        "/api/settings",
+        &serde_json::json!({
+            "machine_profile_patch": {
+                "target_key": "network:10.0.0.20:23",
+                "manual_travel": { "x_travel_mm": 300, "y_travel_mm": 200 },
+                "scan_offset_mm": 0.2
+            }
+        }),
+        laser_contracts::CallerContext::Desktop,
+    );
+    assert_eq!(st_save, 200);
+    let (st_clr_field, _) = service.dispatch_json(
+        "POST",
+        "/api/settings",
+        &serde_json::json!({
+            "machine_profile_patch": {
+                "target_key": "network:10.0.0.20:23",
+                "scan_offset_mm": null
+            }
+        }),
+        laser_contracts::CallerContext::Desktop,
+    );
+    assert_eq!(st_clr_field, 200);
+
+    // 2. 另一可写客户端 B 携旧本地值发起迁移：不得复活已清空的 scan_offset_mm，也不得回填 z_travel_mm
+    let (st_mig1, mig1) = service.dispatch_json(
+        "POST",
+        "/api/settings",
+        &serde_json::json!({
+            "machine_profiles_migrate": {
+                "targets": {
+                    "network:10.0.0.20:23": {
+                        "manual_travel": { "x_travel_mm": 999, "z_travel_mm": 50 },
+                        "scan_offset_mm": 0.2
+                    }
+                }
+            }
+        }),
+        laser_contracts::CallerContext::Loopback,
+    );
+    assert_eq!(st_mig1, 200, "{mig1}");
+    let prof = &mig1["result"]["machine_profiles"]["targets"]["network:10.0.0.20:23"];
+    assert_eq!(prof["manual_travel"]["x_travel_mm"], 300.0);
+    assert!(prof["manual_travel"].get("z_travel_mm").is_none());
+    assert!(prof.get("scan_offset_mm").is_none());
+
+    // 3. 客户端 A 清空整机（手动清空全部字段）与显式 clear=true 清空另一目标，并重启重新加载
+    let (st_empty, _) = service.dispatch_json(
+        "POST",
+        "/api/settings",
+        &serde_json::json!({
+            "machine_profile_patch": {
+                "target_key": "network:10.0.0.20:23",
+                "manual_travel": null
+            }
+        }),
+        laser_contracts::CallerContext::Desktop,
+    );
+    assert_eq!(st_empty, 200);
+    let (st_clear, _) = service.dispatch_json(
+        "POST",
+        "/api/settings",
+        &serde_json::json!({
+            "machine_profile_patch": {
+                "target_key": "serial:/dev/ttyUSB1:115200",
+                "clear": true
+            }
+        }),
+        laser_contracts::CallerContext::Desktop,
+    );
+    assert_eq!(st_clear, 200);
+
+    let reloaded = ApiService::new(
+        test_loopback_settings(),
+        laser_contracts::builtin_material_library(),
+    )
+    .with_runtime_path(temp.path().to_path_buf());
+    // 对外接口不暴露内部 cleared_targets 墓碑
+    assert_eq!(
+        reloaded.machine_profiles_json(),
+        serde_json::json!({ "targets": {} })
+    );
+
+    // 4. 重启后客户端 B 再次发迁移：已清空的两个目标均不得复活，从未见过的第三目标正常迁入
+    let (st_mig2, mig2) = reloaded.dispatch_json(
+        "POST",
+        "/api/settings",
+        &serde_json::json!({
+            "machine_profiles_migrate": {
+                "targets": {
+                    "network:10.0.0.20:23": {
+                        "manual_travel": { "x_travel_mm": 300, "y_travel_mm": 200 }
+                    },
+                    "serial:/dev/ttyUSB1:115200": {
+                        "manual_travel": { "x_travel_mm": 220 }
+                    },
+                    "serial:/dev/ttyUSB2:115200": {
+                        "manual_travel": { "x_travel_mm": 180, "y_travel_mm": 150 }
+                    }
+                }
+            }
+        }),
+        laser_contracts::CallerContext::Loopback,
+    );
+    assert_eq!(st_mig2, 200, "{mig2}");
+    let targets = mig2["result"]["machine_profiles"]["targets"]
+        .as_object()
+        .unwrap();
+    assert!(!targets.contains_key("network:10.0.0.20:23"));
+    assert!(!targets.contains_key("serial:/dev/ttyUSB1:115200"));
+    assert_eq!(
+        targets["serial:/dev/ttyUSB2:115200"]["manual_travel"]["x_travel_mm"],
+        180.0
     );
 }

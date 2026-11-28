@@ -1190,6 +1190,9 @@ impl ApiService {
         progress
             .lines_sent
             .store(plan.start_from_line, Ordering::Relaxed);
+        progress
+            .start_from_line
+            .store(plan.start_from_line, Ordering::Relaxed);
         let job = std::sync::Arc::new(ActiveJob {
             workflow_id: workflow_id.to_owned(),
             mode: if plan.is_offline_sd {
@@ -1614,6 +1617,14 @@ impl ApiService {
             "resumed": plan.start_from_line > 0,
             "elapsed_ms": 0,
         });
+        if plan.start_from_line > 0
+            && let Some(map) = initial_result.as_object_mut()
+        {
+            map.insert(
+                "start_from_line".into(),
+                serde_json::json!(plan.start_from_line),
+            );
+        }
         if !preflight_warnings.is_empty()
             && let Some(map) = initial_result.as_object_mut()
         {

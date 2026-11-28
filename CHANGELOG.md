@@ -4,6 +4,13 @@
 
 ## [Unreleased]
 
+### 修复激光链路审查发现的问题：SVG 复用放大卡界面、机器档案猜串口、加工中检查连接清掉已连接标记（2026-11-28）
+
+- **现象**：一条超长路径经多层 `<use>` 复用可放大上万倍，导入时桌面窗口（含屏幕急停按钮）卡死；请求给了连接方式却没给端口时机器档案按系统第一个串口取；加工中检查连接会把“已连接”标记清掉，空跑开关点不开；AI 给的行程被标成“手填”；空跑已开时改限速被拒；请求失败前改的设置已落盘；续刻剩余时间偏大；迁移可把已清空的档案写回。
+- **根因与修复**：按融合技术书 r81：`svgImport.js` 展开时累计几何数据量并设上限；`resolve_target_key_for_request` 未点名目标时优先用已握手目标，都没有就不取档案；连通标记只在明确连上 / 连不上时更新，加工中 / 忙 / 不确定保持原值，换目标时清除；MCP 转发丢弃 `work_area_*`；空跑已生效时改限速不再要求已连接；`/api/settings` 全部校验通过后才写盘，失败回滚空跑状态（关闭空跑始终放行，不回滚成开启）；续刻剩余时间按续刻起点折算；迁移只迁入后端从未有过且未清空的目标。发送前固件行程复核与空跑强制不出光不变。
+- **验证**：`node scripts/verify.mjs --finish`（隔离 worktree，含 E2E）通过；新增放大截停、目标键、连通标记、限速、写盘原子性、续刻剩余时间与迁移不复活回归测试。
+- **关联**：`frontend/src/svgImport.js`、`crates/laser-api/src/{connection,machine_profiles,jobs,send}.rs`、`crates/laser-api/src/routes/{device,system}.rs`、`crates/laser-device/src/{dry_run.rs,connection/job.rs}`、`crates/laser-mcp/src/dispatch.rs`。
+
 ### SVG 导入补齐 `<use>` / `<symbol>` 复用图形，工作台可直接导入 SVG，跳过的文字看得见（2026-11-28）
 
 - **现象**：Figma / Illustrator / Inkscape 导出的阵列图标用 `<use>` / `<symbol>` 复用图形，导入后缺块；只有创作画板能导 SVG，工作台不收 `.svg`；`<text>` 被丢掉时只给计数，看不出哪段字没了。

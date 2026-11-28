@@ -24,6 +24,8 @@ pub struct JobProgress {
     /// 经规划器状态或空闲回检确认实际完成执行的行数（不高于 `lines_sent`，避免 `ok` 入队未刻行在续雕时被跳过）。
     pub lines_completed: AtomicUsize,
     pub total_lines: AtomicUsize,
+    /// 断点续刻起点行号（0 表示全新加工；非 0 时供收尾阶段按剩余占比修正剩余时间估算）。
+    pub start_from_line: AtomicUsize,
     pub updated_at_millis: AtomicU64,
     pub awaiting_completion: AtomicBool,
     /// 短作业已登记急停目标，握手和预检尚未结束。

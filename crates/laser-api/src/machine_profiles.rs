@@ -16,6 +16,7 @@ use serde_json::{Map, Value, json};
 pub(crate) const MACHINE_PROFILES_KEY: &str = "laser_machine_profiles";
 pub(crate) const FRAMING_SHAPE_KEY: &str = "laser_framing_shape";
 pub(crate) const MAX_MACHINE_PROFILES: usize = 16;
+const MAX_CLEARED_TARGETS: usize = 64;
 
 const MAX_XY_TRAVEL_MM: f64 = 2000.0;
 const MAX_Z_TRAVEL_MM: f64 = 500.0;
@@ -204,6 +205,8 @@ impl MachineProfile {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub(crate) struct MachineProfileStore {
     pub(crate) targets: BTreeMap<String, MachineProfile>,
+    /// r81 已显式清空过的目标键（持久化到 settings.json，不对外暴露），防止其他可写客户端旧本地存储通过迁移复活已清空配置。
+    pub(crate) cleared_targets: Vec<String>,
 }
 
 fn parse_pos_limit(value: &Value, field: &str, max: f64) -> Result<Option<f64>, String> {
@@ -407,28 +410,63 @@ fn parse_profile_lenient(raw: &Value) -> Option<MachineProfile> {
 }
 
 impl MachineProfileStore {
+    fn mark_cleared(&mut self, key: &str) {
+        self.cleared_targets.retain(|k| k != key);
+        self.cleared_targets.push(key.to_owned());
+        if self.cleared_targets.len() > MAX_CLEARED_TARGETS {
+            let excess = self.cleared_targets.len() - MAX_CLEARED_TARGETS;
+            self.cleared_targets.drain(0..excess);
+        }
+    }
+
+    fn unmark_cleared(&mut self, key: &str) {
+        self.cleared_targets.retain(|k| k != key);
+    }
+
     /// 从 `settings.json` 的 `laser_machine_profiles` 加载（旧文件无该键或损坏项时静默跳过）。
     pub(crate) fn from_settings_value(value: Option<&Value>) -> Self {
-        let Some(targets_obj) = value
-            .and_then(Value::as_object)
-            .and_then(|root| root.get("targets"))
-            .and_then(Value::as_object)
-        else {
+        let Some(root) = value.and_then(Value::as_object) else {
             return Self::default();
         };
         let mut targets = BTreeMap::new();
-        for (raw_key, raw_entry) in targets_obj {
-            let Ok(key) = validate_target_key(raw_key) else {
-                continue;
-            };
-            if let Some(profile) = parse_profile_lenient(raw_entry) {
-                targets.insert(key, profile);
+        if let Some(targets_obj) = root.get("targets").and_then(Value::as_object) {
+            for (raw_key, raw_entry) in targets_obj {
+                let Ok(key) = validate_target_key(raw_key) else {
+                    continue;
+                };
+                if let Some(profile) = parse_profile_lenient(raw_entry) {
+                    targets.insert(key, profile);
+                }
             }
         }
         prune_targets(&mut targets);
-        Self { targets }
+        let mut cleared_targets = Vec::new();
+        if let Some(cleared_arr) = root.get("cleared_targets").and_then(Value::as_array) {
+            for raw in cleared_arr {
+                let Some(raw_key) = raw.as_str() else {
+                    continue;
+                };
+                let Ok(key) = validate_target_key(raw_key) else {
+                    continue;
+                };
+                if targets.contains_key(&key) {
+                    continue;
+                }
+                cleared_targets.retain(|k| k != &key);
+                cleared_targets.push(key);
+            }
+            if cleared_targets.len() > MAX_CLEARED_TARGETS {
+                let excess = cleared_targets.len() - MAX_CLEARED_TARGETS;
+                cleared_targets.drain(0..excess);
+            }
+        }
+        Self {
+            targets,
+            cleared_targets,
+        }
     }
 
+    /// 对外 API 展示的机器档案 JSON（仅暴露当前有效 `targets`，不含内部清空墓碑列表）。
     pub(crate) fn to_json(&self) -> Value {
         let mut targets = Map::new();
         for (key, profile) in &self.targets {
@@ -439,11 +477,22 @@ impl MachineProfileStore {
         json!({ "targets": targets })
     }
 
+    /// 持久化到 `settings.json` 的完整机器档案 JSON（包含已清空目标记录，重启后仍阻止旧本地迁移回写）。
+    pub(crate) fn to_storage_json(&self) -> Value {
+        let mut root = self.to_json();
+        if !self.cleared_targets.is_empty()
+            && let Some(map) = root.as_object_mut()
+        {
+            map.insert("cleared_targets".into(), json!(self.cleared_targets));
+        }
+        root
+    }
+
     pub(crate) fn get(&self, target_key: &str) -> Option<&MachineProfile> {
         self.targets.get(target_key)
     }
 
-    /// 严格校验并增量更新单个目标的档案；某目标所有字段都清空时自动删除该目标条目。
+    /// 严格校验并增量更新单个目标的档案；某目标所有字段都清空时自动删除该目标条目并记录已清空。
     pub(crate) fn apply_patch(&mut self, patch: &Map<String, Value>) -> Result<(), String> {
         let Some(raw_key) = patch.get("target_key").and_then(Value::as_str) else {
             return Err("machine_profile_patch 缺少 target_key".into());
@@ -451,6 +500,7 @@ impl MachineProfileStore {
         let key = validate_target_key(raw_key)?;
         if patch.get("clear").and_then(Value::as_bool) == Some(true) {
             self.targets.remove(&key);
+            self.mark_cleared(&key);
             return Ok(());
         }
         let mut entry = self.targets.get(&key).cloned().unwrap_or_default();
@@ -473,7 +523,9 @@ impl MachineProfileStore {
         }
         if entry.is_empty() {
             self.targets.remove(&key);
+            self.mark_cleared(&key);
         } else {
+            self.unmark_cleared(&key);
             entry.updated_at = next_updated_at(&self.targets);
             self.targets.insert(key, entry);
             prune_targets(&mut self.targets);
@@ -481,7 +533,9 @@ impl MachineProfileStore {
         Ok(())
     }
 
-    /// 一次性迁移前端历史手填值：后端已有值的目标 / 子字段严格保留不覆盖，且绝不挤掉后端已有目标。
+    /// 一次性迁移前端历史手填值（r81 修正）：
+    /// 仅在后端从未建立过（且未清空过）该目标档案时迁入；后端已有该目标或曾清空过时一律跳过，
+    /// 避免另一可写客户端的旧 `localStorage` 把已清空的子字段或整机档案复活。
     pub(crate) fn merge_migration(&mut self, migrate: &Map<String, Value>) -> Result<bool, String> {
         let Some(targets_val) = migrate.get("targets") else {
             return Ok(false);
@@ -507,71 +561,10 @@ impl MachineProfileStore {
 
         let mut changed = false;
         for (key, mut src) in incoming {
-            if let Some(existing) = self.targets.get_mut(&key) {
-                let mut entry_changed = false;
-                if existing.manual_travel.x_travel_mm.is_none()
-                    && src.manual_travel.x_travel_mm.is_some()
-                {
-                    existing.manual_travel.x_travel_mm = src.manual_travel.x_travel_mm;
-                    entry_changed = true;
-                }
-                if existing.manual_travel.y_travel_mm.is_none()
-                    && src.manual_travel.y_travel_mm.is_some()
-                {
-                    existing.manual_travel.y_travel_mm = src.manual_travel.y_travel_mm;
-                    entry_changed = true;
-                }
-                if existing.manual_travel.z_travel_mm.is_none()
-                    && src.manual_travel.z_travel_mm.is_some()
-                {
-                    existing.manual_travel.z_travel_mm = src.manual_travel.z_travel_mm;
-                    entry_changed = true;
-                }
-                if existing.manual_motion.x_accel_mm_s2.is_none()
-                    && src.manual_motion.x_accel_mm_s2.is_some()
-                {
-                    existing.manual_motion.x_accel_mm_s2 = src.manual_motion.x_accel_mm_s2;
-                    entry_changed = true;
-                }
-                if existing.manual_motion.y_accel_mm_s2.is_none()
-                    && src.manual_motion.y_accel_mm_s2.is_some()
-                {
-                    existing.manual_motion.y_accel_mm_s2 = src.manual_motion.y_accel_mm_s2;
-                    entry_changed = true;
-                }
-                if existing.manual_motion.x_max_rate_mm_per_min.is_none()
-                    && src.manual_motion.x_max_rate_mm_per_min.is_some()
-                {
-                    existing.manual_motion.x_max_rate_mm_per_min =
-                        src.manual_motion.x_max_rate_mm_per_min;
-                    entry_changed = true;
-                }
-                if existing.manual_motion.y_max_rate_mm_per_min.is_none()
-                    && src.manual_motion.y_max_rate_mm_per_min.is_some()
-                {
-                    existing.manual_motion.y_max_rate_mm_per_min =
-                        src.manual_motion.y_max_rate_mm_per_min;
-                    entry_changed = true;
-                }
-                if existing.manual_motion.junction_deviation_mm.is_none()
-                    && src.manual_motion.junction_deviation_mm.is_some()
-                {
-                    existing.manual_motion.junction_deviation_mm =
-                        src.manual_motion.junction_deviation_mm;
-                    entry_changed = true;
-                }
-                if existing.scan_offset_mm.is_none()
-                    && existing.scan_offset_table.is_empty()
-                    && (src.scan_offset_mm.is_some() || !src.scan_offset_table.is_empty())
-                {
-                    existing.scan_offset_mm = src.scan_offset_mm;
-                    existing.scan_offset_table = src.scan_offset_table;
-                    entry_changed = true;
-                }
-                if entry_changed {
-                    changed = true;
-                }
-            } else if self.targets.len() < MAX_MACHINE_PROFILES {
+            if self.targets.contains_key(&key) || self.cleared_targets.iter().any(|k| k == &key) {
+                continue;
+            }
+            if self.targets.len() < MAX_MACHINE_PROFILES {
                 if src.updated_at == 0 {
                     src.updated_at = next_updated_at(&self.targets);
                 }

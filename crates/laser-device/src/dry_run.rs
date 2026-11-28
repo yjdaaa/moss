@@ -174,12 +174,16 @@ pub struct DryRunSnapshot {
     pub expires_at: Option<u64>,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 struct DryRunInner {
     enabled: bool,
     max_feed_mm_min: u32,
     expires_at_unix: Option<u64>,
 }
+
+/// 空跑状态回滚点：用于在设置写盘失败时恢复调用前的开关、限速与到期时间。
+#[derive(Debug, Clone)]
+pub struct DryRunSavePoint(DryRunInner);
 
 /// 进程内空跑模式运行时状态：默认关闭，开启后 60 分钟自动到期关闭，重启不继承开启状态。
 #[derive(Debug)]
@@ -311,6 +315,22 @@ impl DryRunState {
 
     pub fn active_policy_now(&self) -> Option<DryRunPolicy> {
         self.active_policy_at(Self::now_unix())
+    }
+
+    pub fn save_point(&self) -> DryRunSavePoint {
+        let guard = self
+            .inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        DryRunSavePoint(guard.clone())
+    }
+
+    pub fn restore(&self, point: DryRunSavePoint) {
+        let mut guard = self
+            .inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        *guard = point.0;
     }
 }
 

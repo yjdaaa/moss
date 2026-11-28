@@ -409,11 +409,6 @@ fn probe_connection_via_backend(
     if let Some(timeout) = arguments.get("timeout").filter(|v| !v.is_null()) {
         body.insert("network_timeout".into(), timeout.clone());
     }
-    for key in ["work_area_width_mm", "work_area_height_mm"] {
-        if let Some(val) = arguments.get(key).filter(|v| !v.is_null()) {
-            body.insert(key.into(), val.clone());
-        }
-    }
     let response = backend.request(
         "POST",
         "/api/connection/check",

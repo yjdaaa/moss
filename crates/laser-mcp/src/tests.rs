@@ -1836,6 +1836,38 @@ fn r77_capabilities_latest_upload_image_and_status_remaining_time_in_mcp() {
     );
     assert!(c2.detail.as_deref().unwrap().contains("$30=1000"));
 
+    // r81：AI 自填未声明的 work_area_width_mm / work_area_height_mm 时必须丢弃，绝不转给 /api/connection/check 冒充“手填”
+    let drop_backend = FakeBackend::new(vec![(
+        200,
+        serde_json::json!({
+            "success": true,
+            "result": {
+                "connected": true,
+                "summary": "已连接"
+            }
+        }),
+    )]);
+    let c3 = dispatch_tool_call_with(
+        "check_laser_connection_tool",
+        &serde_json::json!({
+            "host": "192.0.2.10",
+            "work_area_width_mm": 999,
+            "work_area_height_mm": 888
+        }),
+        false,
+        Some(&drop_backend),
+    );
+    assert!(c3.success);
+    let sent_calls = drop_backend.calls();
+    assert_eq!(sent_calls.len(), 1);
+    assert_eq!(sent_calls[0].1, "/api/connection/check");
+    assert!(
+        sent_calls[0].2.get("work_area_width_mm").is_none()
+            && sent_calls[0].2.get("work_area_height_mm").is_none(),
+        "MCP 转发 /api/connection/check 不得透传 work_area_* 字段: {}",
+        sent_calls[0].2
+    );
+
     // 3. 图片 preview 走 /api/workflow 且带 source_type=image，禁止同时传 text 和 image
     let conflict = dispatch_tool_call_with(
         "laser_workflow_tool",

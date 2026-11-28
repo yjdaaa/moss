@@ -25,6 +25,12 @@ export const SVG_IMPORT_LIMITS = Object.freeze({
   maxUseDepth: 8,
   /** `<use>` 展开期间允许克隆的最大元素总数（防指数爆炸） */
   maxExpandedElements: 20_000,
+  /** `<use>` 展开期间允许累计的几何与属性数据上限（字节，2 × maxBytes，防小文件大放大卡死界面） */
+  maxExpandedBytes: 10 * 1024 * 1024,
+  /** 测量前允许渲染几何元素的总几何数据上限（字节，覆盖 `d` / `points` 等） */
+  maxGeometryBytes: 10 * 1024 * 1024,
+  /** 测量前与展开期允许的总路径段数上限，防 `getTotalLength` / `getPointAtLength` 卡死主线程 */
+  maxPathSegments: 250_000,
   /** 沿路径取点的间距（mm）；总点数超上限时自动放宽 */
   sampleStepMm: 0.05,
   /** 折线化后的简化容差（mm） */
@@ -196,6 +202,199 @@ export function computeSymbolViewBoxTransform({ viewBox, preserveAspectRatio, us
   return { transform: parts.join(" "), parFallback };
 }
 
+const GEOMETRY_PRIMITIVE_ATTRS = ["x", "y", "width", "height", "rx", "ry", "cx", "cy", "r", "x1", "y1", "x2", "y2"];
+const PATH_CMD_NUMS = Object.freeze({
+  H: 1, V: 1,
+  M: 2, L: 2, T: 2,
+  Q: 4, S: 4,
+  C: 6,
+  A: 7,
+});
+
+function isAsciiDigit(code) {
+  return code >= 48 && code <= 57;
+}
+
+function advanceSvgNumber(text, start) {
+  const len = text.length;
+  let i = start;
+  if (i < len && (text.charCodeAt(i) === 43 || text.charCodeAt(i) === 45)) i += 1;
+  let hasDigits = false;
+  while (i < len && isAsciiDigit(text.charCodeAt(i))) {
+    hasDigits = true;
+    i += 1;
+  }
+  if (i < len && text.charCodeAt(i) === 46) {
+    i += 1;
+    while (i < len && isAsciiDigit(text.charCodeAt(i))) {
+      hasDigits = true;
+      i += 1;
+    }
+  }
+  if (!hasDigits) return start + 1;
+  if (i < len && (text.charCodeAt(i) === 101 || text.charCodeAt(i) === 69)) {
+    let exp = i + 1;
+    if (exp < len && (text.charCodeAt(exp) === 43 || text.charCodeAt(exp) === 45)) exp += 1;
+    const expStart = exp;
+    while (exp < len && isAsciiDigit(text.charCodeAt(exp))) exp += 1;
+    if (exp > expStart) i = exp;
+  }
+  return i;
+}
+
+/** 线性扫描估算 SVG `<path d="...">` 的路径段数（无正则回溯，覆盖隐式重复坐标参数）。 */
+export function estimatePathSegments(d) {
+  const text = String(d ?? "");
+  const len = text.length;
+  let segments = 0;
+  let numsPerSeg = 0;
+  let numsInCmd = 0;
+  let i = 0;
+  while (i < len) {
+    const code = text.charCodeAt(i);
+    if (code <= 32 || code === 44) {
+      i += 1;
+      continue;
+    }
+    if ((code >= 65 && code <= 90) || (code >= 97 && code <= 122)) {
+      if (numsInCmd > 0) {
+        segments += 1;
+        numsInCmd = 0;
+      }
+      const cmd = text[i].toUpperCase();
+      if (cmd === "Z") {
+        segments += 1;
+        numsPerSeg = 0;
+      } else {
+        numsPerSeg = PATH_CMD_NUMS[cmd] || 2;
+      }
+      i += 1;
+      continue;
+    }
+    if (isAsciiDigit(code) || code === 46 || code === 43 || code === 45) {
+      i = advanceSvgNumber(text, i);
+      if (numsPerSeg > 0) {
+        numsInCmd += 1;
+        if (numsInCmd === numsPerSeg) {
+          segments += 1;
+          numsInCmd = 0;
+        }
+      }
+      continue;
+    }
+    i += 1;
+  }
+  if (numsInCmd > 0) segments += 1;
+  return segments;
+}
+
+function countSvgNumbers(text) {
+  const str = String(text ?? "");
+  const len = str.length;
+  let count = 0;
+  let i = 0;
+  while (i < len) {
+    const code = str.charCodeAt(i);
+    if (isAsciiDigit(code) || code === 46 || code === 43 || code === 45) {
+      const next = advanceSvgNumber(str, i);
+      if (next > i) count += 1;
+      i = Math.max(next, i + 1);
+    } else {
+      i += 1;
+    }
+  }
+  return count;
+}
+
+function measureAttrBytes(element, allowList) {
+  let bytes = 0;
+  for (const attr of Array.from(element?.attributes || [])) {
+    if (allowList && !allowList.has(attr.name)) continue;
+    bytes += String(attr.name).length + String(attr.value ?? "").length + 4;
+  }
+  return bytes;
+}
+
+function measureElementGeometryMetrics(element, cache = null) {
+  if (cache && cache.has(element)) return cache.get(element);
+  const tag = String(element?.localName || "").toLowerCase();
+  let geometryBytes = 0;
+  let segments = 0;
+  if (tag === "path") {
+    const d = String(element.getAttribute("d") || "");
+    geometryBytes = d.length;
+    segments = estimatePathSegments(d);
+  } else if (tag === "polyline" || tag === "polygon") {
+    const pts = String(element.getAttribute("points") || "");
+    geometryBytes = pts.length;
+    segments = pts.trim() ? Math.max(1, Math.floor(countSvgNumbers(pts) / 2)) : 0;
+  } else if (GEOMETRY_ELEMENTS.has(tag)) {
+    for (const attr of GEOMETRY_PRIMITIVE_ATTRS) {
+      const val = element.getAttribute(attr);
+      if (val !== null) geometryBytes += String(val).length;
+    }
+    segments = 1;
+  }
+  const metrics = {
+    geometryBytes,
+    attrBytes: measureAttrBytes(element, ALLOWED_ATTRS),
+    segments,
+  };
+  if (cache) cache.set(element, metrics);
+  return metrics;
+}
+
+/** 测量前按总几何数据量与路径段数做预检，避免把超大展开图喂给 `getTotalLength` / `getPointAtLength` 卡死主线程。 */
+export function checkSvgGeometryBudget(elements, limits = SVG_IMPORT_LIMITS) {
+  const effectiveLimits = resolveSvgLimits(limits);
+  let totalGeometryBytes = 0;
+  let totalPathSegments = 0;
+  for (const el of elements) {
+    const m = measureElementGeometryMetrics(el);
+    totalGeometryBytes += m.geometryBytes;
+    totalPathSegments += m.segments;
+  }
+  if (totalGeometryBytes > effectiveLimits.maxGeometryBytes) {
+    throw new Error(
+      `SVG 几何数据太大（约 ${(totalGeometryBytes / 1024 / 1024).toFixed(1)} MB，上限 ${(effectiveLimits.maxGeometryBytes / 1024 / 1024).toFixed(1)} MB），请先在设计软件里简化路径`,
+    );
+  }
+  if (totalPathSegments > effectiveLimits.maxPathSegments) {
+    throw new Error(
+      `SVG 路径段数太多（${totalPathSegments} 段，上限 ${effectiveLimits.maxPathSegments}），请先在设计软件里简化路径`,
+    );
+  }
+  return { totalGeometryBytes, totalPathSegments };
+}
+
+function resolveSvgLimits(limits) {
+  const merged = { ...SVG_IMPORT_LIMITS, ...(limits || {}) };
+  if (limits?.maxBytes && limits.maxExpandedBytes === undefined) {
+    merged.maxExpandedBytes = limits.maxBytes * 2;
+  }
+  if (limits?.maxBytes && limits.maxGeometryBytes === undefined) {
+    merged.maxGeometryBytes = limits.maxBytes * 2;
+  }
+  return merged;
+}
+
+function consumeExpansionBudget(budget, limits, report, { elements = 1, bytes = 0, segments = 0 } = {}) {
+  if (
+    budget.exceeded
+    || budget.count + elements > limits.maxExpandedElements
+    || budget.bytes + bytes > limits.maxExpandedBytes
+    || budget.segments + segments > limits.maxPathSegments
+  ) {
+    budget.exceeded = true;
+    report.useDroppedLimit += 1;
+    return false;
+  }
+  budget.count += elements;
+  budget.bytes += bytes;
+  budget.segments += segments;
+  return true;
+}
+
 function createEmptyReport() {
   return {
     useExpanded: 0,
@@ -204,6 +403,8 @@ function createEmptyReport() {
     useDroppedLimit: 0,
     useDroppedMissing: 0,
     preserveAspectRatioFallback: 0,
+    expandedBytes: 0,
+    expandedSegments: 0,
     skippedTextCount: 0,
     skippedTexts: [],
     dropped: {},
@@ -283,18 +484,16 @@ function expandUseElement(useEl, ctx, depth, activeIds) {
     return null;
   }
 
-  budget.count += 1;
-  if (budget.count > limits.maxExpandedElements) {
-    budget.exceeded = true;
-    report.useDroppedLimit += 1;
+  const ux = parseSvgUserLength(useEl.getAttribute("x"), unitMm) ?? 0;
+  const uy = parseSvgUserLength(useEl.getAttribute("y"), unitMm) ?? 0;
+  const wrapperTransform = combineTransforms(useEl.getAttribute("transform"), translateTransform(ux, uy));
+  const wrapperBytes = measureAttrBytes(useEl, USE_STYLE_ATTR_SET) + (wrapperTransform ? wrapperTransform.length + 14 : 0);
+  if (!consumeExpansionBudget(budget, limits, report, { elements: 1, bytes: wrapperBytes, segments: 0 })) {
     return null;
   }
 
   const wrapper = doc.createElementNS(SVG_NS, "g");
   copyAllowedAttrs(useEl, wrapper, USE_STYLE_ATTR_SET);
-  const ux = parseSvgUserLength(useEl.getAttribute("x"), unitMm) ?? 0;
-  const uy = parseSvgUserLength(useEl.getAttribute("y"), unitMm) ?? 0;
-  const wrapperTransform = combineTransforms(useEl.getAttribute("transform"), translateTransform(ux, uy));
   if (wrapperTransform) wrapper.setAttribute("transform", wrapperTransform);
 
   const nextActive = new Set(activeIds);
@@ -309,14 +508,6 @@ function expandUseElement(useEl, ctx, depth, activeIds) {
   }
 
   if (targetTag === "symbol" || targetTag === "svg") {
-    budget.count += 1;
-    if (budget.count > limits.maxExpandedElements) {
-      budget.exceeded = true;
-      report.useDroppedLimit += 1;
-      return null;
-    }
-    const symGroup = doc.createElementNS(SVG_NS, "g");
-    copyAllowedAttrs(target, symGroup, USE_STYLE_ATTR_SET);
     const { transform: vbTransform, parFallback } = computeSymbolViewBoxTransform({
       viewBox: target.getAttribute("viewBox"),
       preserveAspectRatio: target.getAttribute("preserveAspectRatio"),
@@ -325,8 +516,14 @@ function expandUseElement(useEl, ctx, depth, activeIds) {
       symbolWidth: parseSvgUserLength(target.getAttribute("width"), unitMm, { requirePositive: true }),
       symbolHeight: parseSvgUserLength(target.getAttribute("height"), unitMm, { requirePositive: true }),
     });
-    if (parFallback) report.preserveAspectRatioFallback += 1;
     const symTransform = combineTransforms(target.getAttribute("transform"), vbTransform);
+    const symBytes = measureAttrBytes(target, USE_STYLE_ATTR_SET) + (symTransform ? symTransform.length + 14 : 0);
+    if (!consumeExpansionBudget(budget, limits, report, { elements: 1, bytes: symBytes, segments: 0 })) {
+      return null;
+    }
+    const symGroup = doc.createElementNS(SVG_NS, "g");
+    copyAllowedAttrs(target, symGroup, USE_STYLE_ATTR_SET);
+    if (parFallback) report.preserveAspectRatioFallback += 1;
     if (symTransform) symGroup.setAttribute("transform", symTransform);
 
     const ok = copyChildrenExpandingUses(target, symGroup, ctx, depth + 1, nextActive);
@@ -344,11 +541,10 @@ function expandUseElement(useEl, ctx, depth, activeIds) {
 }
 
 function cloneElementExpandingUses(sourceEl, ctx, depth, activeIds) {
-  const { doc, limits, budget, report } = ctx;
-  budget.count += 1;
-  if (budget.count > limits.maxExpandedElements) {
-    budget.exceeded = true;
-    report.useDroppedLimit += 1;
+  const { doc, limits, budget, report, metricsCache } = ctx;
+  const metrics = measureElementGeometryMetrics(sourceEl, metricsCache);
+  const bytes = Math.max(metrics.geometryBytes, metrics.attrBytes);
+  if (!consumeExpansionBudget(budget, limits, report, { elements: 1, bytes, segments: metrics.segments })) {
     return null;
   }
   const cloned = doc.createElementNS(SVG_NS, sourceEl.localName);
@@ -373,11 +569,10 @@ function copyChildrenExpandingUses(sourceParent, destParent, ctx, depth, activeI
       continue;
     }
     if (tag === "use") {
-      const wasExceeded = budget.exceeded;
       const expanded = expandUseElement(child, ctx, depth, activeIds);
       if (expanded) {
         destParent.appendChild(expanded);
-      } else if (!wasExceeded && budget.exceeded) {
+      } else if (budget.exceeded) {
         return false;
       }
       continue;
@@ -392,6 +587,26 @@ function copyChildrenExpandingUses(sourceParent, destParent, ctx, depth, activeI
     destParent.appendChild(clonedChild);
   }
   return true;
+}
+
+function sumRenderedGeometry(root, metricsCache) {
+  let bytes = 0;
+  let segments = 0;
+  const walk = (parent) => {
+    for (const child of Array.from(parent.childNodes || [])) {
+      if (child.nodeType !== 1 || child.namespaceURI !== SVG_NS) continue;
+      const tag = child.localName;
+      if (tag === "defs" || tag === "symbol" || tag === "use") continue;
+      if (GEOMETRY_ELEMENTS.has(tag)) {
+        const m = measureElementGeometryMetrics(child, metricsCache);
+        bytes += m.geometryBytes;
+        segments += m.segments;
+      }
+      walk(child);
+    }
+  };
+  walk(root);
+  return { bytes, segments };
 }
 
 function expandRenderedUses(root, ctx) {
@@ -420,7 +635,7 @@ function expandRenderedUses(root, ctx) {
 
 /**
  * 白名单清洗 SVG 文本（需要 `DOMParser` / `XMLSerializer`，浏览器里运行）。
- * 1. 先在内存中安全展开同文件 `#id` 的 `<use>` / `<symbol>`（深度、元素总数、循环均受控）；
+ * 1. 先在内存中安全展开同文件 `#id` 的 `<use>` / `<symbol>`（深度、元素总数、几何字节、路径段数与循环均受控）；
  * 2. 再全树按白名单清洗，记录跳过 `<text>` 摘录与其他被忽略元素。
  * 返回 `{ svg, dropped, report }`。
  */
@@ -428,7 +643,7 @@ export function sanitizeSvgText(
   text,
   { DOMParserImpl = globalThis.DOMParser, XMLSerializerImpl = globalThis.XMLSerializer, limits = SVG_IMPORT_LIMITS } = {},
 ) {
-  const effectiveLimits = { ...SVG_IMPORT_LIMITS, ...(limits || {}) };
+  const effectiveLimits = resolveSvgLimits(limits);
   const doc = new DOMParserImpl().parseFromString(String(text ?? ""), "image/svg+xml");
   const root = doc.documentElement;
   if (!root || doc.getElementsByTagName("parsererror").length > 0 || root.localName !== "svg") {
@@ -441,10 +656,14 @@ export function sanitizeSvgText(
   });
   const report = createEmptyReport();
   const idMap = indexSvgIds(root);
-  const budget = { count: 0, exceeded: false };
+  const metricsCache = new Map();
+  const baseGeometry = sumRenderedGeometry(root, metricsCache);
+  const budget = { count: 0, bytes: baseGeometry.bytes, segments: baseGeometry.segments, exceeded: false };
 
   // 阶段 1：安全展开渲染树里的同文件 <use> / <symbol>
-  expandRenderedUses(root, { doc, idMap, unitMm, limits: effectiveLimits, budget, report });
+  expandRenderedUses(root, { doc, idMap, unitMm, limits: effectiveLimits, budget, report, metricsCache });
+  report.expandedBytes = Math.max(0, budget.bytes - baseGeometry.bytes);
+  report.expandedSegments = Math.max(0, budget.segments - baseGeometry.segments);
 
   // 阶段 2：全树严格白名单清洗（展开后的全部元素同样过白名单）
   const clean = (element, { insideDefs = false } = {}) => {
@@ -702,7 +921,7 @@ function visiblePaint(value) {
  * 返回 `{ data, sizeMm, ignored, report, svg }`。
  */
 export function extractSvgVectors(svgText, { document: doc = globalThis.document, limits = SVG_IMPORT_LIMITS } = {}) {
-  const effectiveLimits = { ...SVG_IMPORT_LIMITS, ...(limits || {}) };
+  const effectiveLimits = resolveSvgLimits(limits);
   if (String(svgText ?? "").length > effectiveLimits.maxBytes) {
     throw new Error(`SVG 文件太大（上限 ${Math.round(effectiveLimits.maxBytes / 1024 / 1024)} MB），请先在设计软件里简化`);
   }
@@ -737,6 +956,7 @@ export function extractSvgVectors(svgText, { document: doc = globalThis.document
     if (elements.length > effectiveLimits.maxPaths) {
       throw new Error(`SVG 图形太多（${elements.length} 个，上限 ${effectiveLimits.maxPaths}），请先在设计软件里合并或简化`);
     }
+    checkSvgGeometryBudget(elements, effectiveLimits);
     const measured = [];
     let totalLengthMm = 0;
     for (const el of elements) {

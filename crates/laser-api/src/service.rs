@@ -57,6 +57,7 @@ impl ApiService {
             voice_telemetry: laser_contracts::global_voice_telemetry_arc(),
             dry_run: std::sync::Arc::new(laser_device::DryRunState::default()),
             laser_connected: std::sync::atomic::AtomicBool::new(false),
+            laser_connected_target: std::sync::RwLock::new(None),
         }
     }
 
@@ -76,8 +77,32 @@ impl ApiService {
     }
 
     pub(crate) fn set_laser_connected(&self, connected: bool) {
+        if !connected && let Ok(mut target) = self.laser_connected_target.write() {
+            *target = None;
+        }
         self.laser_connected
             .store(connected, std::sync::atomic::Ordering::Release);
+    }
+
+    pub(crate) fn set_laser_connected_target(&self, target_key: String) {
+        if let Ok(mut target) = self.laser_connected_target.write() {
+            *target = Some(target_key);
+        }
+        self.laser_connected
+            .store(true, std::sync::atomic::Ordering::Release);
+    }
+
+    /// 工作台切换到另一连接目标时清空旧目标的连通标记，避免拿上一台机器的连通态给新目标放行空跑。
+    pub(crate) fn clear_laser_connected_if_different_target(&self, next_target_key: &str) {
+        let switched = self
+            .laser_connected_target
+            .read()
+            .ok()
+            .and_then(|slot| slot.as_deref().map(|prev| prev != next_target_key))
+            .unwrap_or(false);
+        if switched {
+            self.set_laser_connected(false);
+        }
     }
 
     /// 注入隔离的 MCP 遥测实例（默认使用进程级全局单例）。

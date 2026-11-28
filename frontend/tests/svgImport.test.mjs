@@ -5,9 +5,12 @@ import test from "node:test";
 import fs from "node:fs";
 import {
   SKIPPED_TEXT_GUIDANCE,
+  SVG_IMPORT_LIMITS,
   buildVectorData,
+  checkSvgGeometryBudget,
   computeSymbolViewBoxTransform,
   countVectorPoints,
+  estimatePathSegments,
   formatSvgImportStatus,
   handleWorkbenchSvgFile,
   ignoredSummary,
@@ -395,6 +398,74 @@ test("r80 拒绝外链 / data: / javascript: 的 <use>，截停循环引用与�
   const bombRes = miniSanitize(bombSvg, { maxExpandedElements: 12 });
   assert.ok(bombRes.report.useDroppedLimit >= 1, "触发 maxExpandedElements 上限应停止展开");
   assert.doesNotMatch(bombRes.svg, /<use/);
+});
+
+test("r81 小文件大放大：<use> 复用长路径/点列在默认上限内截停并提示，测量前同样按字节与段数拦截", () => {
+  // 1. 估算路径段数覆盖显式指令、隐式重复坐标、贝塞尔与闭合
+  assert.equal(estimatePathSegments("M0 0 L10 0 L10 10 Z"), 4);
+  assert.equal(estimatePathSegments("M0 0 L1 1 2 2 3 3 4 4"), 5);
+  assert.equal(estimatePathSegments("M0 0 H10 20 V30 C1 2 3 4 5 6 7 8 9 10 11 12 Z"), 7);
+
+  // 2. 小文件（约 24 KB）内一条 2500 段路径被多层 <use> 放大 4096 倍（元素数远低于 20000，但展开数据约 100 MB / 1000 万段）
+  const heavyD = `M0 0 ${"L1 1 2 0 ".repeat(1250)}`;
+  const ampSvg =
+    '<svg xmlns="http://www.w3.org/2000/svg" width="100mm" height="100mm" viewBox="0 0 100 100">' +
+      "<defs>" +
+        `<path id="heavy" d="${heavyD}" fill="none" stroke="#000"/>` +
+        `<g id="lv1">${'<use href="#heavy"/>'.repeat(8)}</g>` +
+        `<g id="lv2">${'<use href="#lv1"/>'.repeat(8)}</g>` +
+        `<g id="lv3">${'<use href="#lv2"/>'.repeat(8)}</g>` +
+        `<g id="lv4">${'<use href="#lv3"/>'.repeat(8)}</g>` +
+      "</defs>" +
+      '<use href="#lv4"/>' +
+    "</svg>";
+  assert.ok(ampSvg.length < 30 * 1024, `原始测试文件应为小文件，当前 ${ampSvg.length} B`);
+
+  const t0 = Date.now();
+  const ampRes = miniSanitize(ampSvg);
+  const elapsedMs = Date.now() - t0;
+  assert.ok(ampRes.report.useDroppedLimit >= 1, "默认上限应拦截小文件大放大");
+  assert.ok(
+    ampRes.report.expandedBytes <= SVG_IMPORT_LIMITS.maxExpandedBytes,
+    `展开字节应受限: ${ampRes.report.expandedBytes} <= ${SVG_IMPORT_LIMITS.maxExpandedBytes}`,
+  );
+  assert.ok(
+    ampRes.report.expandedSegments <= SVG_IMPORT_LIMITS.maxPathSegments,
+    `展开路径段数应受限: ${ampRes.report.expandedSegments} <= ${SVG_IMPORT_LIMITS.maxPathSegments}`,
+  );
+  assert.ok(
+    ampRes.svg.length <= SVG_IMPORT_LIMITS.maxExpandedBytes + ampSvg.length * 2,
+    `序列化后体积不应爆炸: ${ampRes.svg.length}`,
+  );
+  assert.match(ignoredSummary(ampRes.dropped, ampRes.report), /因超限丢弃/);
+  assert.ok(elapsedMs < 3000, `小文件放大截停应在合理时间内完成，实际耗时 ${elapsedMs} ms`);
+
+  // 3. 纯字节放大（单条长坐标字符串段数很少，但字节超 maxExpandedBytes）也截停
+  const paddedD = `M0 0 L${"0".repeat(400)}1 ${"0".repeat(400)}2`;
+  const byteBombSvg =
+    '<svg xmlns="http://www.w3.org/2000/svg">' +
+      `<defs><path id="wide" d="${paddedD}"/></defs>` +
+      `${'<use href="#wide"/>'.repeat(10)}` +
+    "</svg>";
+  const byteRes = miniSanitize(byteBombSvg, { maxExpandedBytes: 2000, maxPathSegments: 10_000 });
+  assert.ok(byteRes.report.useDroppedLimit >= 1, "超出 maxExpandedBytes 时应停止继续展开");
+  const renderedWide = byteRes.svg.replace(/<defs>[\s\S]*?<\/defs>/g, "");
+  assert.ok((renderedWide.match(/<path\b/g) || []).length < 10, "后续 <use> 不应被展开");
+
+  // 4. 测量前预检：总几何字节或总路径段数超限时直接抛错，不进入 getTotalLength()
+  const fakeLongPath = {
+    localName: "path",
+    attributes: [{ name: "d", value: "M0 0 L10 10" }],
+    getAttribute: (k) => (k === "d" ? `M0 0 ${"L1 1 ".repeat(120)}` : null),
+  };
+  assert.throws(
+    () => checkSvgGeometryBudget([fakeLongPath], { maxGeometryBytes: 100 }),
+    /SVG 几何数据太大/,
+  );
+  assert.throws(
+    () => checkSvgGeometryBudget([fakeLongPath], { maxPathSegments: 50 }),
+    /SVG 路径段数太多/,
+  );
 });
 
 test("r80 跳过 <text> 记录截断文字摘录并附工作台『矢量文字』与转曲引导", () => {

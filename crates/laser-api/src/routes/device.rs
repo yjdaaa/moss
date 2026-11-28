@@ -198,7 +198,17 @@ impl ApiService {
             Ok(value) => value,
             Err(error) => return http_json(400, failure(error, None)),
         };
-        let (result, verified) = self.probe_connections(&object);
+        let is_workbench = matches!(
+            ctx,
+            laser_contracts::CallerContext::Desktop
+                | laser_contracts::CallerContext::Loopback
+                | laser_contracts::CallerContext::Lan { .. }
+        );
+        // 工作台显式切换连接目标发起探测时，先清掉旧目标的连通态，防止未连通新目标沿用旧标记
+        if is_workbench && let Some(req_target) = self.explicit_target_key_for_request(&object) {
+            self.clear_laser_connected_if_different_target(&req_target);
+        }
+        let (result, verdict) = self.probe_connections(&object);
         let summary = result["summary"].as_str().unwrap_or("").to_owned();
         if result["connected"].as_bool() == Some(true) {
             // 握手成功但有配置提醒（off_on_alarm、verbose_errors、$10 等）时记为警告
@@ -227,16 +237,26 @@ impl ApiService {
                 detail: Some(result["attempts"].to_string()),
             });
         }
-        // n73 / r66 / r79：工作台（桌面、本机网页、局域网配对）同步本进程激光连通态；握手成功时记下连接与固件行程
-        if matches!(
-            ctx,
-            laser_contracts::CallerContext::Desktop
-                | laser_contracts::CallerContext::Loopback
-                | laser_contracts::CallerContext::Lan { .. }
-        ) {
-            self.set_laser_connected(verified.is_some());
-            if let Some(spec) = verified {
-                self.remember_verified_connection_with_limits(&spec, result.get("machine_limits"));
+        // n73 / r66 / r79 / r81：工作台仅在明确连上 / 明确连不上时更新本进程激光连通态，
+        // Active / Busy / Uncertain 保持原值（命中另一台目标时按切换清掉旧标记）；握手成功时记下连接与固件行程。
+        if is_workbench {
+            match verdict {
+                crate::connection::ConnectionProbeVerdict::Connected(spec) => {
+                    let key = crate::machine_profiles::connection_target_key(&spec);
+                    self.set_laser_connected_target(key);
+                    self.remember_verified_connection_with_limits(
+                        &spec,
+                        result.get("machine_limits"),
+                    );
+                }
+                crate::connection::ConnectionProbeVerdict::Disconnected => {
+                    self.set_laser_connected(false);
+                }
+                crate::connection::ConnectionProbeVerdict::Indeterminate { target_key } => {
+                    if let Some(key) = target_key {
+                        self.clear_laser_connected_if_different_target(&key);
+                    }
+                }
             }
         }
         http_json(200, success(result))

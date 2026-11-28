@@ -21,7 +21,7 @@ pub use discovery::{
 pub use dry_run::{
     DRY_RUN_DEFAULT_MAX_FEED_MM_MIN, DRY_RUN_FEED_OVERRIDE_DIVISOR, DRY_RUN_MAX_FEED_MM_MIN,
     DRY_RUN_MIN_FEED_MM_MIN, DRY_RUN_TTL_SECS, DryRunBlockHandler, DryRunBlockedCommand,
-    DryRunBlockedKind, DryRunPolicy, DryRunSnapshot, DryRunState, DryRunTransport,
+    DryRunBlockedKind, DryRunPolicy, DryRunSavePoint, DryRunSnapshot, DryRunState, DryRunTransport,
     check_gcode_lines_for_dry_run, detect_dry_run_blocked_line,
     detect_dry_run_blocked_line_for_transport, rewrite_gcode_line_for_dry_run,
     rewrite_gcode_lines_for_dry_run, validate_dry_run_max_feed,

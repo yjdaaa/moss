@@ -83,6 +83,14 @@ pub(crate) fn valid_verified_connection(value: &serde_json::Value) -> bool {
 /// 串口枚举函数类型（见 [`ApiService::with_serial_port_lister`]）。
 pub type SerialPortLister = std::sync::Arc<dyn Fn() -> Vec<String> + Send + Sync>;
 
+/// r81 `/api/connection/check` 探测结论：区分明确连通、明确连不上与未完成完整握手（加工中 / 占用 / 待确认停机 / 关停）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum ConnectionProbeVerdict {
+    Connected(laser_device::ConnectionSpec),
+    Disconnected,
+    Indeterminate { target_key: Option<String> },
+}
+
 /// 局域网扫描的候选地址（2026-11-09）：mDNS 广播到的设备 + 本网段开着 23 端口的设备。
 /// 候选只是“可能是”，必须再经 [`laser_device::identify_controller`] 只读识别出 GRBL / FluidNC 才算找到。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -209,11 +217,9 @@ impl ApiService {
         Some(crate::machine_profiles::connection_target_key(&spec))
     }
 
-    /// r78 解析本次请求对应的连接目标键：
-    /// 1. 请求显式给了串口 / 网络地址 → 按该目标；
-    /// 2. 请求未显式给连接目标 → 优先用最近一次握手记住的目标（`laser_verified_connection`），
-    ///    否则回退 `.env` 默认配置目标；均无时返回 `None`（绝不猜测其他机器档案）。
-    pub(crate) fn resolve_target_key_for_request(
+    /// 仅当请求显式点名了具体连接目标（串口号或网络主机）时解析出规范目标键；
+    /// 绝不调用系统串口枚举猜测串口，也不回退到已握手目标。
+    pub(crate) fn explicit_target_key_for_request(
         &self,
         request: &serde_json::Map<String, serde_json::Value>,
     ) -> Option<String> {
@@ -231,25 +237,50 @@ impl ApiService {
             .and_then(|v| v.as_str())
             .map(str::trim)
             .filter(|v| !v.is_empty());
-        let explicit = match mode {
-            Some(m) if m.eq_ignore_ascii_case("serial") => has(&["port", "serial_port"]),
-            Some(_) => has(&["network_host", "host"]),
-            None => has(&["port", "serial_port", "network_host", "host"]),
-        };
-        if explicit {
-            return self
-                .connection_spec_from_request(request)
-                .ok()
-                .map(|spec| crate::machine_profiles::connection_target_key(&spec));
-        }
-        if mode.is_none()
-            && let Some(key) = self.verified_connection_target_key()
-        {
-            return Some(key);
-        }
-        self.connection_spec_from_request(request)
+        let has_serial = has(&["port", "serial_port"]);
+        let has_network = has(&["network_host", "host"]);
+        let resolved_mode = match mode {
+            Some(m) if m.eq_ignore_ascii_case("serial") => has_serial.then_some("serial"),
+            Some(_) => has_network.then_some("network"),
+            None => match (has_serial, has_network) {
+                (true, false) => Some("serial"),
+                (false, true) => Some("network"),
+                (true, true) => Some(
+                    if self
+                        .settings
+                        .default_connection_mode
+                        .eq_ignore_ascii_case("serial")
+                    {
+                        "serial"
+                    } else {
+                        "network"
+                    },
+                ),
+                (false, false) => None,
+            },
+        }?;
+        let mut normalized = request.clone();
+        normalized.insert(
+            "connection_mode".into(),
+            serde_json::Value::String(resolved_mode.to_owned()),
+        );
+        self.connection_spec_from_request(&normalized)
             .ok()
             .map(|spec| crate::machine_profiles::connection_target_key(&spec))
+    }
+
+    /// r78 / r81 解析本次请求对应的连接目标键：
+    /// 1. 请求显式点名了串口 / 网络地址 → 按该目标；
+    /// 2. 请求未点名具体目标（无论是否传 `connection_mode`）→ 优先用最近一次握手记住的目标（`laser_verified_connection`）；
+    /// 3. 既未点名目标又没有已握手目标 → 返回 `None`（绝不枚举系统串口猜测其他机器档案）。
+    pub(crate) fn resolve_target_key_for_request(
+        &self,
+        request: &serde_json::Map<String, serde_json::Value>,
+    ) -> Option<String> {
+        if let Some(key) = self.explicit_target_key_for_request(request) {
+            return Some(key);
+        }
+        self.verified_connection_target_key()
     }
 
     /// 仅读取最近一次工作台握手记下的**固件** X/Y 行程（不含手填；供能力摘要忙态回退区分来源）。
@@ -830,11 +861,11 @@ impl ApiService {
     }
 
     /// 握手探测：只发 `$$` 读取固件设置（不移动轴、不出光）。先探首选模式，
-    /// 失败且另一模式参数可用时回退探测，输出与前端契约一致的 attempts/summary 结构。
+    /// 失败且另一模式参数可用时回退探测，输出与前端契约一致的 attempts/summary 结构与连通判定。
     pub(crate) fn probe_connections(
         &self,
         object: &serde_json::Map<String, serde_json::Value>,
-    ) -> (serde_json::Value, Option<laser_device::ConnectionSpec>) {
+    ) -> (serde_json::Value, ConnectionProbeVerdict) {
         if self.is_shutdown_requested() {
             return (
                 serde_json::json!({
@@ -843,10 +874,11 @@ impl ApiService {
                     "summary": "服务正在关闭，已拒绝建立连接探测",
                     "attempts": [],
                 }),
-                None,
+                ConnectionProbeVerdict::Indeterminate { target_key: None },
             );
         }
         let mut verified: Option<laser_device::ConnectionSpec> = None;
+        let mut indeterminate_target: Option<String> = None;
         let preferred = object
             .get("connection_mode")
             .or_else(|| object.get("preferred_mode"))
@@ -997,6 +1029,8 @@ impl ApiService {
                     }
                     selected = Some(mode);
                     summary = busy_summary;
+                    indeterminate_target =
+                        Some(crate::machine_profiles::connection_target_key(&spec));
                     break;
                 }
                 ProbeOpenOutcome::Uncertain(wf_id) => {
@@ -1013,6 +1047,9 @@ impl ApiService {
                     if index == 0 || summary.is_empty() {
                         summary = pending_summary;
                     }
+                    indeterminate_target.get_or_insert_with(|| {
+                        crate::machine_profiles::connection_target_key(&spec)
+                    });
                     continue;
                 }
                 ProbeOpenOutcome::Busy => {
@@ -1028,6 +1065,9 @@ impl ApiService {
                     if index == 0 || summary.is_empty() {
                         summary = busy_summary;
                     }
+                    indeterminate_target.get_or_insert_with(|| {
+                        crate::machine_profiles::connection_target_key(&spec)
+                    });
                     continue;
                 }
                 ProbeOpenOutcome::OpenFailed(error) => {
@@ -1106,6 +1146,7 @@ impl ApiService {
             let profile_target = verified
                 .as_ref()
                 .map(crate::machine_profiles::connection_target_key)
+                .or_else(|| indeterminate_target.clone())
                 .or_else(|| self.resolve_target_key_for_request(object));
             let profile = profile_target
                 .as_deref()
@@ -1188,7 +1229,16 @@ impl ApiService {
             "timeout_seconds": timeout_secs,
             "summary": summary,
         });
-        (result, verified)
+        let verdict = if let Some(spec) = verified {
+            ConnectionProbeVerdict::Connected(spec)
+        } else if let Some(target_key) = indeterminate_target {
+            ConnectionProbeVerdict::Indeterminate {
+                target_key: Some(target_key),
+            }
+        } else {
+            ConnectionProbeVerdict::Disconnected
+        };
+        (result, verdict)
     }
 }
 

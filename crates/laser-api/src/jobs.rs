@@ -40,6 +40,13 @@ impl ActiveJob {
         if let (Some(raw), Some(map)) = (self.progress.status_report(), val.as_object_mut()) {
             map.insert("last_status_report".into(), serde_json::json!(raw));
         }
+        let start_from_line = self.progress.start_from_line.load(Ordering::Relaxed);
+        if start_from_line > 0
+            && let Some(map) = val.as_object_mut()
+        {
+            map.insert("start_from_line".into(), serde_json::json!(start_from_line));
+            map.insert("resumed".into(), serde_json::json!(true));
+        }
         val
     }
 }
@@ -669,7 +676,10 @@ pub(crate) fn record_estimated_seconds(payload: &serde_json::Value) -> Option<f6
     .filter(|v| v.is_finite() && *v > 0.0)
 }
 
-/// 基于已校准预计总时长与实时发送进度计算预计剩余秒数（r77）；信息不足时返回 `None`（由调用方标为“未知”，不编造）。
+/// 基于已校准预计总时长与实时发送进度计算预计剩余秒数（r77 / r81）；信息不足时返回 `None`（由调用方标为“未知”，不编造）。
+/// 断点续刻时 `total_lines` 为整份文件总行数、`lines_sent` 从 `start_from_line` 起步：
+/// - `streaming` 按整份累计进度 `lines_sent / total_lines` 估算；
+/// - `awaiting_completion`（`elapsed_ms` 仅计本轮续刻耗时）按本轮续刻占比 `1 - start_from_line / total_lines` 折算预计时长再减 `elapsed_secs`。
 pub(crate) fn compute_remaining_seconds(
     estimated_total_secs: Option<f64>,
     send_result: &serde_json::Value,
@@ -684,8 +694,23 @@ pub(crate) fn compute_remaining_seconds(
         .and_then(serde_json::Value::as_u64)
         .unwrap_or(0) as f64
         / 1000.0;
+    let total_lines = send_result
+        .get("total_lines")
+        .and_then(serde_json::Value::as_u64)
+        .filter(|&n| n > 0);
+    let start_from_line = send_result
+        .get("start_from_line")
+        .and_then(serde_json::Value::as_u64)
+        .unwrap_or(0);
+    let run_estimated_total = match total_lines {
+        Some(total) if start_from_line > 0 => {
+            let skipped = (start_from_line.min(total) as f64 / total as f64).clamp(0.0, 1.0);
+            estimated_total * (1.0 - skipped)
+        }
+        _ => estimated_total,
+    };
     if phase == "awaiting_completion" {
-        let remaining = (estimated_total - elapsed_secs).max(0.0);
+        let remaining = (run_estimated_total - elapsed_secs).max(0.0);
         return Some((remaining * 10.0).round() / 10.0);
     }
     let mode = send_result
@@ -706,17 +731,15 @@ pub(crate) fn compute_remaining_seconds(
         let remaining = estimated_total * (1.0 - sd_pct / 100.0);
         return Some((remaining.max(0.0) * 10.0).round() / 10.0);
     }
-    let total_lines = send_result
-        .get("total_lines")
-        .and_then(serde_json::Value::as_u64)
-        .filter(|&n| n > 0)?;
+    let total_lines = total_lines?;
     let lines_sent = send_result
         .get("lines_sent")
         .and_then(serde_json::Value::as_u64)
         .unwrap_or(0)
+        .max(start_from_line)
         .min(total_lines);
     let remaining = if lines_sent == 0 {
-        (estimated_total - elapsed_secs).max(0.0)
+        (run_estimated_total - elapsed_secs).max(0.0)
     } else {
         let progress = (lines_sent as f64 / total_lines as f64).clamp(0.0, 1.0);
         estimated_total * (1.0 - progress)
