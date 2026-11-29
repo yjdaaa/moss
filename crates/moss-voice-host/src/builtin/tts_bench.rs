@@ -25,8 +25,8 @@ use moss_voice_server::{
 };
 
 use super::conversation::{
-    FallbackTtsBackend, effective_fallback_tts_speed, helper_tts_engine,
-    ordered_local_tts_candidates, resolve_model_entry_file,
+    FallbackTtsBackend, effective_fallback_tts_speed, fallback_candidates_for_settings,
+    helper_tts_engine, resolve_model_entry_file,
 };
 use super::tts_preview::PreviewRunner;
 use super::{BuiltinVoice, helper_path};
@@ -150,9 +150,6 @@ impl DesktopTtsBenchControl {
         local: &moss_voice::settings::BuiltinLocal,
         colab_active: bool,
     ) -> Option<&'static str> {
-        if local.tts && !colab_active {
-            return None;
-        }
         if let Some(active) = builtin
             .fallback_tts
             .lock()
@@ -169,7 +166,7 @@ impl DesktopTtsBenchControl {
             moss_voice::audio_cpp::resolve_audiocpp_binary(builtin.models.audiocpp_runtime_root())
                 .is_some()
                 && (builtin.clone_voice_ref_resolver())().is_ok();
-        ordered_local_tts_candidates(&local.tts_model, local.tts_speaker, |id| {
+        fallback_candidates_for_settings(local, colab_active, |id| {
             builtin.models.path_if_installed(id)
         })
         .into_iter()

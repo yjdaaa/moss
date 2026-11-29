@@ -222,6 +222,23 @@ pub(super) fn effective_fallback_tts_speed(
     }
 }
 
+/// 按当前合成设置筛选本地降级候选：
+/// - 主用云端 / Colab 时保留 `ordered_local_tts_candidates` 全序（用户所选本地模型优先）；
+/// - 主合成本身就是本地模型时，排除该主模型自身并把轻量 `Helper` 模型排在前面。
+pub(super) fn fallback_candidates_for_settings(
+    local: &BuiltinLocal,
+    colab_tts_override: bool,
+    path_if_installed: impl FnMut(&str) -> Option<std::path::PathBuf>,
+) -> Vec<LocalFallbackCandidate> {
+    let mut cands =
+        ordered_local_tts_candidates(&local.tts_model, local.tts_speaker, path_if_installed);
+    if local.tts && !colab_tts_override {
+        cands.retain(|c| c.id != local.tts_model);
+        cands.sort_by_key(|c| !matches!(c.backend, FallbackTtsBackend::Helper(_)));
+    }
+    cands
+}
+
 /// 按「用户指定模型优先 → 其余已安装本地 TTS 模型顺延」顺序生成候选列表。
 /// 顺延到非用户所选的另一款模型（或音色编号落在 Kokoro 英文音色区 / 超出模型音色范围）时，回退为该候选模型自带的默认中文音色。
 pub(super) fn ordered_local_tts_candidates(
@@ -982,7 +999,7 @@ impl BuiltinVoice {
         colab_tts_override: bool,
         fallback_speed: f32,
     ) {
-        if parts.tts.is_none()
+        if parts.fallback_tts.is_none()
             && let Some(fb) =
                 self.local_fallback_tts(local, shared_helper, colab_tts_override, fallback_speed)
         {
@@ -991,7 +1008,9 @@ impl BuiltinVoice {
         }
     }
 
-    /// 查找本机已安装的本地 TTS 模型作为主用云端 TTS 失败时的自动降级兜底（优先使用用户选中的 `tts_model`，坏了自动顺延其他已安装模型并固定）。
+    /// 查找本机已安装的备用 TTS 模型作为主合成失败时的自动降级兜底：
+    /// - 主用云端 / Colab 时，优先使用用户选中的 `local.tts_model`，坏了自动顺延其他已安装模型并固定；
+    /// - 主用本地模型时，排除该主模型自身并优先使用轻量的 `moss-voice-local` ONNX 模型（如 Kokoro / VITS），防止 `Qwen3-TTS` 异常时整轮失声。
     fn local_fallback_tts(
         &self,
         local: &BuiltinLocal,
@@ -999,9 +1018,6 @@ impl BuiltinVoice {
         colab_tts_override: bool,
         fallback_speed: f32,
     ) -> Option<Arc<LazyLocalFallbackTts>> {
-        if local.tts && !colab_tts_override {
-            return None;
-        }
         let helper_exe = helper_path().filter(|path| path.is_file());
         let speech_exe =
             moss_voice::speech_cpp::resolve_speech_binary(self.models.speech_runtime_root());
@@ -1013,7 +1029,7 @@ impl BuiltinVoice {
             .unwrap_or("cpu");
         let clone_root = self.local_clone_root();
         let candidates: Vec<_> =
-            ordered_local_tts_candidates(&local.tts_model, local.tts_speaker, |id| {
+            fallback_candidates_for_settings(local, colab_tts_override, |id| {
                 self.models.path_if_installed(id)
             })
             .into_iter()
@@ -1277,6 +1293,8 @@ impl BuiltinVoice {
                 speaker,
                 speed: local.tts_speed,
             }));
+            // 主合成已占用当前 helper 的 TTS 槽位，备用合成不共享该 helper，真触发降级时按需拉起独立进程
+            self.attach_fallback_tts(&mut parts, local, None, colab_tts_override, fallback_speed);
         } else {
             self.attach_fallback_tts(
                 &mut parts,
@@ -1534,18 +1552,11 @@ impl BuiltinVoice {
                     worker,
                     resolve_ref: self.clone_voice_ref_resolver(),
                 }));
-            } else if parts.tts.is_none() {
-                // 兜底合成不向常驻运行中的 helper 发 LoadTts（避免覆盖线上兜底槽位或永久滞留 ONNX 会话）；
-                // 主云端 TTS 可用时惰性不拉起任何进程，真触发兜底时单独拉起临时进程并在试跑结束后自动回收。
-                self.attach_fallback_tts(
-                    &mut parts,
-                    local,
-                    None,
-                    colab_tts_override,
-                    fallback_speed,
-                );
-                guard.fallback_tts = parts.fallback_tts_handle.take();
             }
+            // 兜底合成不向常驻运行中的 helper 发 LoadTts（避免覆盖线上槽位或永久滞留 ONNX 会话）；
+            // 主合成正常时惰性不拉起任何进程，真触发兜底时单独拉起临时进程并在试跑结束后自动回收。
+            self.attach_fallback_tts(&mut parts, local, None, colab_tts_override, fallback_speed);
+            guard.fallback_tts = parts.fallback_tts_handle.take();
             if let Some((spec, path)) = turn {
                 let file = resolve_model_entry_file(&path, spec);
                 let reusable_turn = self.turn_worker.lock().ok().and_then(|w| {
@@ -2303,5 +2314,46 @@ mod local_fallback_tests {
             fb.synthesize("非流式回绕").await.unwrap();
             assert_eq!(fb.model_name().as_deref(), Some("kokoro"));
         });
+    }
+
+    #[test]
+    fn n154_local_primary_tts_excludes_self_and_prioritizes_helper_fallback_models() {
+        use super::{FallbackTtsBackend, fallback_candidates_for_settings};
+        use moss_voice::settings::BuiltinLocal;
+        use std::path::PathBuf;
+
+        let installed = |id: &str| match id {
+            "qwen3_tts_1_7b" | "qwen3_tts_0_6b" | "kokoro" | "moss_vits" => {
+                Some(PathBuf::from(format!("/fake/models/{id}")))
+            }
+            _ => None,
+        };
+        let local = BuiltinLocal {
+            tts: true,
+            tts_model: "qwen3_tts_1_7b".into(),
+            tts_speaker: 0,
+            ..BuiltinLocal::default()
+        };
+        let cands = fallback_candidates_for_settings(&local, false, installed);
+        let ids: Vec<&str> = cands.iter().map(|c| c.id).collect();
+        assert!(
+            !ids.contains(&"qwen3_tts_1_7b"),
+            "主用本地合成模型自身不得重复出现在降级候选中：{ids:?}"
+        );
+        assert!(
+            matches!(cands[0].backend, FallbackTtsBackend::Helper(_))
+                && matches!(cands[1].backend, FallbackTtsBackend::Helper(_)),
+            "轻量 ONNX helper 模型（Kokoro / VITS）应排在另一套重型 Qwen3-TTS 之前：{ids:?}"
+        );
+        assert!(
+            ids.contains(&"kokoro")
+                && ids.contains(&"moss_vits")
+                && ids.contains(&"qwen3_tts_0_6b"),
+            "其余已安装模型均保留作顺延退路：{ids:?}"
+        );
+
+        // Colab 接管主合成时仍保留用户选中的本地主模型作为第 0 候选
+        let colab_cands = fallback_candidates_for_settings(&local, true, installed);
+        assert_eq!(colab_cands[0].id, "qwen3_tts_1_7b");
     }
 }

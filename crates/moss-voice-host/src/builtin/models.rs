@@ -837,7 +837,7 @@ impl BuiltinVoice {
                 && self
                     .speech_worker
                     .lock()
-                    .map(|w| w.as_ref().is_some_and(SpeechCppWorker::is_alive))
+                    .map(|w| w.is_some())
                     .unwrap_or(false)
             {
                 return Err(CenterError::new(

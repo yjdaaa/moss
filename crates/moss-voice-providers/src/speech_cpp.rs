@@ -23,11 +23,23 @@ use crate::{BoxFuture, DiagCategory, Pcm, ProviderError, Tts, scrub_diagnostic_t
 
 pub const SPEECH_CPP_SAMPLE_RATE: u32 = 24_000;
 const READY_TIMEOUT: Duration = Duration::from_secs(90);
-const SYNTHESIZE_TIMEOUT: Duration = Duration::from_secs(60);
+const SYNTHESIZE_IDLE_TIMEOUT: Duration = Duration::from_secs(60);
+const SYNTHESIZE_TOTAL_TIMEOUT: Duration = Duration::from_secs(180);
 const CANCEL_DRAIN_TIMEOUT: Duration = Duration::from_secs(5);
 const STDERR_TAIL_LIMIT: usize = 24;
 
 use moss_process::JobHandle;
+
+type StreamSpawner =
+    dyn Fn(&dyn Fn() -> bool) -> Result<SpawnedStreams, ProviderError> + Send + Sync;
+
+struct SpawnedStreams {
+    reader: Box<dyn std::io::Read + Send>,
+    writer: Box<dyn Write + Send>,
+    child: Option<Child>,
+    job: Option<JobHandle>,
+    stderr_tail: Arc<Mutex<VecDeque<String>>>,
+}
 
 struct WorkerIo {
     writer: Box<dyn Write + Send>,
@@ -37,22 +49,29 @@ struct WorkerIo {
 struct WorkerInner {
     model_path: PathBuf,
     role: &'static str,
-    alive: AtomicBool,
+    generation: AtomicU64,
+    child_gen: AtomicU64,
+    ready_gen: AtomicU64,
+    terminated_by_host: AtomicBool,
     next_id: AtomicU64,
+    respawn_lock: Mutex<()>,
+    spawner: Option<Arc<StreamSpawner>>,
     io: Mutex<Option<WorkerIo>>,
     child: Mutex<Option<Child>>,
-    stderr_tail: Arc<Mutex<VecDeque<String>>>,
+    stderr_tail: Mutex<Arc<Mutex<VecDeque<String>>>>,
     job: Mutex<Option<JobHandle>>,
 }
 
 impl WorkerInner {
     fn kill_child_quiet(&self) {
-        self.alive.store(false, Ordering::SeqCst);
+        self.ready_gen.store(0, Ordering::SeqCst);
+        self.child_gen.store(0, Ordering::SeqCst);
         self.reap_child();
     }
 
     fn kill_child_with_reason(&self, reason: &str) {
-        if self.alive.swap(false, Ordering::SeqCst)
+        self.ready_gen.store(0, Ordering::SeqCst);
+        if self.child_gen.swap(0, Ordering::SeqCst) != 0
             && self.child.lock().ok().is_some_and(|c| c.is_some())
             && let Some(observer) = crate::local::helper_observer()
         {
@@ -76,7 +95,10 @@ impl WorkerInner {
     }
 
     fn stderr_hint(&self) -> String {
-        let Ok(lines) = self.stderr_tail.lock() else {
+        let Ok(tail_arc) = self.stderr_tail.lock().map(|g| g.clone()) else {
+            return String::new();
+        };
+        let Ok(lines) = tail_arc.lock() else {
             return String::new();
         };
         let joined: Vec<&str> = lines.iter().rev().take(4).map(String::as_str).collect();
@@ -91,6 +113,7 @@ impl WorkerInner {
 
 impl Drop for WorkerInner {
     fn drop(&mut self) {
+        self.terminated_by_host.store(true, Ordering::SeqCst);
         self.kill_child_with_reason("MOSS 不再使用它，已结束");
     }
 }
@@ -121,6 +144,104 @@ fn prepend_library_search_path(cmd: &mut Command, exe: &Path) {
     }
     if let Ok(joined) = std::env::join_paths(paths) {
         cmd.env(var, joined);
+    }
+}
+
+fn parse_speech_device_memory_mb(line: &str) -> u64 {
+    for part in line.split(',') {
+        let mut tokens = part.split_whitespace();
+        let Some(num_raw) = tokens.next() else {
+            continue;
+        };
+        let Some(unit) = tokens.next() else {
+            continue;
+        };
+        if tokens.next().is_some() {
+            continue;
+        }
+        if let Ok(val) = num_raw.parse::<f64>()
+            && val.is_finite()
+            && val >= 0.0
+        {
+            if unit.eq_ignore_ascii_case("GB") || unit.eq_ignore_ascii_case("GiB") {
+                return (val * 1024.0).round() as u64;
+            }
+            if unit.eq_ignore_ascii_case("MB") || unit.eq_ignore_ascii_case("MiB") {
+                return val.round() as u64;
+            }
+        }
+    }
+    0
+}
+
+/// 解析 `speech devices` 表格输出：双显卡机器（如 `Vulkan0 igpu` + `Vulkan1 gpu`）优先选独立显卡（第 2 列 `gpu`），
+/// 避免默认 `auto` 落在核显导致 1.7B 模型推理超时被杀。仅核显或仅 CPU 时返回 `None` 沿用默认 `auto`。
+fn select_preferred_speech_device(devices_output: &str) -> Option<String> {
+    devices_output
+        .lines()
+        .filter_map(|raw_line| {
+            let line = raw_line.trim();
+            let mut cols = line.split_whitespace();
+            let name = cols.next()?;
+            let kind = cols.next()?;
+            if !kind.eq_ignore_ascii_case("gpu") {
+                return None;
+            }
+            Some((name.to_owned(), parse_speech_device_memory_mb(line)))
+        })
+        .max_by_key(|(_, total_mb)| *total_mb)
+        .map(|(name, _)| name)
+}
+
+fn pick_preferred_speech_device(exe: &Path) -> Option<String> {
+    if let Ok(raw) = std::env::var("MOSS_SPEECH_CPP_DEVICE") {
+        let trimmed = raw.trim();
+        if !trimmed.is_empty() {
+            return Some(trimmed.to_owned());
+        }
+    }
+    if cfg!(target_os = "macos") {
+        return None;
+    }
+    let mut cmd = Command::new(exe);
+    if let Some(exe_dir) = exe.parent() {
+        cmd.current_dir(exe_dir);
+    }
+    cmd.arg("devices")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    prepend_library_search_path(&mut cmd, exe);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000);
+    }
+    let Ok(mut child) = cmd.spawn() else {
+        return None;
+    };
+    let Some(stdout) = child.stdout.take() else {
+        let _ = child.kill();
+        let _ = child.wait();
+        return None;
+    };
+    let (tx, rx) = channel();
+    std::thread::spawn(move || {
+        use std::io::Read as _;
+        let mut buf = Vec::new();
+        let res = stdout.take(64 * 1024).read_to_end(&mut buf).map(|_| buf);
+        let _ = tx.send(res);
+    });
+    match rx.recv_timeout(Duration::from_secs(3)) {
+        Ok(Ok(buf)) => {
+            let _ = child.wait();
+            select_preferred_speech_device(&String::from_utf8_lossy(&buf))
+        }
+        _ => {
+            let _ = child.kill();
+            let _ = child.wait();
+            None
+        }
     }
 }
 
@@ -193,11 +314,39 @@ impl SpeechCppWorker {
         if !model_path.is_file() {
             return Err(model_err("Qwen3-TTS 模型文件缺失，请重新下载"));
         }
+        let exe_buf = exe.to_path_buf();
+        let model_buf = model_path.to_path_buf();
+        let preferred_device = pick_preferred_speech_device(exe);
+        let spawner: Arc<StreamSpawner> = Arc::new(move |cancelled| {
+            if cancelled() {
+                return Err(model_err("Qwen3-TTS 推理进程已退出"));
+            }
+            Self::spawn_child_streams(&exe_buf, &model_buf, role, preferred_device.as_deref())
+        });
+        Self::from_spawner_internal(model_path.to_path_buf(), role, spawner, is_cancelled)
+    }
+
+    fn spawn_child_streams(
+        exe: &Path,
+        model_path: &Path,
+        role: &'static str,
+        preferred_device: Option<&str>,
+    ) -> Result<SpawnedStreams, ProviderError> {
+        if !exe.is_file() {
+            return Err(model_err(
+                "未找到 speech.cpp 推理程序，请先下载 Qwen3-TTS 模型",
+            ));
+        }
+        if !model_path.is_file() {
+            return Err(model_err("Qwen3-TTS 模型文件缺失，请重新下载"));
+        }
         let observer = crate::local::helper_observer();
         let mut cmd = Command::new(exe);
-        cmd.arg("worker")
-            .arg(model_path)
-            .stdin(Stdio::piped())
+        cmd.arg("worker").arg(model_path);
+        if let Some(dev) = preferred_device {
+            cmd.args(["--device", dev]);
+        }
+        cmd.stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         prepend_library_search_path(&mut cmd, exe);
@@ -256,17 +405,39 @@ impl SpeechCppWorker {
                 })
                 .ok();
         }
-        let worker = Self::from_streams_internal(
-            Box::new(stdout),
-            Box::new(stdin),
-            model_path.to_path_buf(),
-            role,
-            Some(child),
+        Ok(SpawnedStreams {
+            reader: Box::new(stdout),
+            writer: Box::new(stdin),
+            child: Some(child),
             job,
             stderr_tail,
-            is_cancelled,
-        )?;
-        Ok(worker)
+        })
+    }
+
+    fn from_spawner_internal(
+        model_path: PathBuf,
+        role: &'static str,
+        spawner: Arc<StreamSpawner>,
+        is_cancelled: &dyn Fn() -> bool,
+    ) -> Result<Self, ProviderError> {
+        let streams = (spawner)(is_cancelled)?;
+        let inner = Arc::new(WorkerInner {
+            model_path,
+            role,
+            generation: AtomicU64::new(0),
+            child_gen: AtomicU64::new(0),
+            ready_gen: AtomicU64::new(0),
+            terminated_by_host: AtomicBool::new(false),
+            next_id: AtomicU64::new(1),
+            respawn_lock: Mutex::new(()),
+            spawner: Some(spawner),
+            io: Mutex::new(None),
+            child: Mutex::new(None),
+            stderr_tail: Mutex::new(Arc::new(Mutex::new(VecDeque::new()))),
+            job: Mutex::new(None),
+        });
+        Self::install_streams_and_wait_ready(&inner, streams, is_cancelled)?;
+        Ok(Self { inner })
     }
 
     /// 用自定义输入/输出流建立 worker 客户端并完成 `"ready"` 握手（单测使用）。
@@ -275,41 +446,59 @@ impl SpeechCppWorker {
         writer: Box<dyn Write + Send>,
         model_path: PathBuf,
     ) -> Result<Self, ProviderError> {
-        Self::from_streams_internal(
-            reader,
-            writer,
-            model_path,
-            "Qwen3-TTS 合成程序",
-            None,
-            None,
-            Arc::new(Mutex::new(VecDeque::new())),
-            &|| false,
-        )
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn from_streams_internal(
-        reader: Box<dyn std::io::Read + Send>,
-        writer: Box<dyn Write + Send>,
-        model_path: PathBuf,
-        role: &'static str,
-        child: Option<Child>,
-        job: Option<JobHandle>,
-        stderr_tail: Arc<Mutex<VecDeque<String>>>,
-        is_cancelled: &dyn Fn() -> bool,
-    ) -> Result<Self, ProviderError> {
-        let (tx, rx) = channel::<Result<Value, String>>();
         let inner = Arc::new(WorkerInner {
             model_path,
-            role,
-            alive: AtomicBool::new(true),
+            role: "Qwen3-TTS 合成程序",
+            generation: AtomicU64::new(0),
+            child_gen: AtomicU64::new(0),
+            ready_gen: AtomicU64::new(0),
+            terminated_by_host: AtomicBool::new(false),
             next_id: AtomicU64::new(1),
+            respawn_lock: Mutex::new(()),
+            spawner: None,
             io: Mutex::new(None),
-            child: Mutex::new(child),
-            stderr_tail,
-            job: Mutex::new(job),
+            child: Mutex::new(None),
+            stderr_tail: Mutex::new(Arc::new(Mutex::new(VecDeque::new()))),
+            job: Mutex::new(None),
         });
-        let weak = Arc::downgrade(&inner);
+        let streams = SpawnedStreams {
+            reader,
+            writer,
+            child: None,
+            job: None,
+            stderr_tail: Arc::new(Mutex::new(VecDeque::new())),
+        };
+        Self::install_streams_and_wait_ready(&inner, streams, &|| false)?;
+        Ok(Self { inner })
+    }
+
+    fn install_streams_and_wait_ready(
+        inner: &Arc<WorkerInner>,
+        streams: SpawnedStreams,
+        is_cancelled: &dyn Fn() -> bool,
+    ) -> Result<(), ProviderError> {
+        let SpawnedStreams {
+            reader,
+            writer,
+            child,
+            job,
+            stderr_tail,
+        } = streams;
+        let my_gen = inner.generation.fetch_add(1, Ordering::SeqCst) + 1;
+        inner.ready_gen.store(0, Ordering::SeqCst);
+        if let Ok(mut slot) = inner.child.lock() {
+            *slot = child;
+        }
+        if let Ok(mut slot) = inner.job.lock() {
+            *slot = job;
+        }
+        if let Ok(mut slot) = inner.stderr_tail.lock() {
+            *slot = stderr_tail;
+        }
+        inner.child_gen.store(my_gen, Ordering::SeqCst);
+
+        let (tx, rx) = channel::<Result<Value, String>>();
+        let weak = Arc::downgrade(inner);
         std::thread::Builder::new()
             .name("speech-cpp-stdout".into())
             .spawn(move || {
@@ -319,19 +508,29 @@ impl SpeechCppWorker {
                     line.clear();
                     match reader.read_line(&mut line) {
                         Ok(0) => {
-                            if let Some(inner) = weak.upgrade()
-                                && inner.alive.swap(false, Ordering::SeqCst)
-                                && inner.child.lock().ok().is_some_and(|c| c.is_some())
-                                && let Some(obs) = crate::local::helper_observer()
-                            {
-                                let status = inner
-                                    .child
-                                    .lock()
-                                    .ok()
-                                    .and_then(|mut c| c.as_mut()?.try_wait().ok().flatten())
-                                    .map(crate::local::exit_status_text)
-                                    .unwrap_or_else(|| "标准输出关闭".into());
-                                obs.exited(inner.role, &format!("意外退出（{status}）"));
+                            if let Some(inner) = weak.upgrade() {
+                                let _ = inner.ready_gen.compare_exchange(
+                                    my_gen,
+                                    0,
+                                    Ordering::SeqCst,
+                                    Ordering::SeqCst,
+                                );
+                                if inner
+                                    .child_gen
+                                    .compare_exchange(my_gen, 0, Ordering::SeqCst, Ordering::SeqCst)
+                                    .is_ok()
+                                    && inner.child.lock().ok().is_some_and(|c| c.is_some())
+                                    && let Some(obs) = crate::local::helper_observer()
+                                {
+                                    let status = inner
+                                        .child
+                                        .lock()
+                                        .ok()
+                                        .and_then(|mut c| c.as_mut()?.try_wait().ok().flatten())
+                                        .map(crate::local::exit_status_text)
+                                        .unwrap_or_else(|| "标准输出关闭".into());
+                                    obs.exited(inner.role, &format!("意外退出（{status}）"));
+                                }
                             }
                             let _ = tx.send(Err("Qwen3-TTS 推理进程已退出".to_owned()));
                             return;
@@ -365,8 +564,7 @@ impl SpeechCppWorker {
         let ready_deadline = Instant::now() + READY_TIMEOUT;
         let ready = loop {
             if is_cancelled() {
-                let worker = Self { inner };
-                worker.terminate_with_reason("操作已取消，MOSS 结束了它");
+                inner.kill_child_with_reason("操作已取消，MOSS 结束了它");
                 return Err(model_err("已取消加载 Qwen3-TTS 模型"));
             }
             let remaining = ready_deadline.saturating_duration_since(Instant::now());
@@ -378,28 +576,43 @@ impl SpeechCppWorker {
                 other => break other,
             }
         };
-        if let Ok(mut io_slot) = inner.io.lock() {
-            *io_slot = Some(WorkerIo { writer, rx });
-        }
-        let worker = Self { inner };
 
         match ready {
             Ok(Ok(msg)) => match msg.get("type").and_then(Value::as_str) {
-                Some("ready") => Ok(worker),
+                Some("ready") => {
+                    if is_cancelled() {
+                        inner.kill_child_with_reason("操作已取消，MOSS 结束了它");
+                        return Err(model_err("已取消加载 Qwen3-TTS 模型"));
+                    }
+                    let mut io_slot = inner
+                        .io
+                        .lock()
+                        .map_err(|_| model_err("Qwen3-TTS 推理通道不可用"))?;
+                    *io_slot = Some(WorkerIo { writer, rx });
+                    inner.ready_gen.store(my_gen, Ordering::SeqCst);
+                    if inner.child_gen.load(Ordering::SeqCst) != my_gen || is_cancelled() {
+                        inner.ready_gen.store(0, Ordering::SeqCst);
+                        *io_slot = None;
+                        drop(io_slot);
+                        inner.kill_child_quiet();
+                        return Err(model_err("Qwen3-TTS 推理进程启动时提前退出"));
+                    }
+                    Ok(())
+                }
                 Some("fatal") => {
                     let detail = extract_worker_error(&msg, "模型加载失败");
-                    worker.terminate_with_reason(&format!("启动失败：{detail}"));
+                    inner.kill_child_with_reason(&format!("启动失败：{detail}"));
                     Err(model_err(format!("Qwen3-TTS 启动失败：{detail}")))
                 }
                 other => {
                     let kind = other.unwrap_or("unknown");
-                    worker.terminate_with_reason(&format!("握手响应异常（{kind}）"));
+                    inner.kill_child_with_reason(&format!("握手响应异常（{kind}）"));
                     Err(model_err(format!("Qwen3-TTS 握手响应异常（{kind}）")))
                 }
             },
             Ok(Err(reason)) => {
-                let hint = worker.inner.stderr_hint();
-                worker.terminate_with_reason(&reason);
+                let hint = inner.stderr_hint();
+                inner.kill_child_with_reason(&reason);
                 Err(if hint.is_empty() {
                     model_err(reason)
                 } else {
@@ -407,8 +620,8 @@ impl SpeechCppWorker {
                 })
             }
             Err(RecvTimeoutError::Timeout) => {
-                let hint = worker.inner.stderr_hint();
-                worker.terminate_with_reason("模型加载超时，MOSS 结束了它");
+                let hint = inner.stderr_hint();
+                inner.kill_child_with_reason("模型加载超时，MOSS 结束了它");
                 let err = model_err("Qwen3-TTS 模型加载超时，请确认显存/内存充足后重试");
                 Err(if hint.is_empty() {
                     err
@@ -417,8 +630,8 @@ impl SpeechCppWorker {
                 })
             }
             Err(RecvTimeoutError::Disconnected) => {
-                let hint = worker.inner.stderr_hint();
-                worker.terminate_with_reason("启动时提前退出");
+                let hint = inner.stderr_hint();
+                inner.kill_child_with_reason("启动时提前退出");
                 let err = model_err("Qwen3-TTS 推理进程启动时提前退出");
                 Err(if hint.is_empty() {
                     err
@@ -434,10 +647,13 @@ impl SpeechCppWorker {
     }
 
     pub fn is_alive(&self) -> bool {
-        self.inner.alive.load(Ordering::SeqCst)
+        self.inner.ready_gen.load(Ordering::SeqCst) != 0
     }
 
     pub fn terminate(&self) {
+        self.inner.terminated_by_host.store(true, Ordering::SeqCst);
+        self.inner.kill_child_quiet();
+        let _respawn_guard = self.inner.respawn_lock.lock();
         self.inner.kill_child_quiet();
         if let Ok(mut slot) = self.inner.io.lock() {
             *slot = None;
@@ -445,10 +661,51 @@ impl SpeechCppWorker {
     }
 
     pub fn terminate_with_reason(&self, reason: &str) {
+        self.inner.terminated_by_host.store(true, Ordering::SeqCst);
+        self.inner.kill_child_with_reason(reason);
+        let _respawn_guard = self.inner.respawn_lock.lock();
         self.inner.kill_child_with_reason(reason);
         if let Ok(mut slot) = self.inner.io.lock() {
             *slot = None;
         }
+    }
+
+    fn ensure_alive_or_respawn(&self) -> Result<(), ProviderError> {
+        if self.is_alive() {
+            return Ok(());
+        }
+        if self.inner.terminated_by_host.load(Ordering::SeqCst) {
+            return Err(model_err("Qwen3-TTS 推理进程已退出"));
+        }
+        let _respawn_guard = self
+            .inner
+            .respawn_lock
+            .lock()
+            .map_err(|_| model_err("Qwen3-TTS 推理通道不可用"))?;
+        if self.is_alive() {
+            return Ok(());
+        }
+        if self.inner.terminated_by_host.load(Ordering::SeqCst) {
+            return Err(model_err("Qwen3-TTS 推理进程已退出"));
+        }
+        let Some(spawner) = self.inner.spawner.clone() else {
+            return Err(model_err("Qwen3-TTS 推理进程已退出"));
+        };
+        if let Ok(mut slot) = self.inner.io.lock() {
+            *slot = None;
+        }
+        self.inner.reap_child();
+        let cancelled = || self.inner.terminated_by_host.load(Ordering::SeqCst);
+        let streams = (spawner)(&cancelled)?;
+        Self::install_streams_and_wait_ready(&self.inner, streams, &cancelled)?;
+        if self.inner.terminated_by_host.load(Ordering::SeqCst) {
+            self.inner.kill_child_quiet();
+            if let Ok(mut slot) = self.inner.io.lock() {
+                *slot = None;
+            }
+            return Err(model_err("Qwen3-TTS 推理进程已退出"));
+        }
+        Ok(())
     }
 
     pub fn synthesize_blocking(&self, text: &str, voice: &str) -> Result<Pcm, ProviderError> {
@@ -490,14 +747,28 @@ impl SpeechCppWorker {
         if text.trim().is_empty() {
             return Ok(());
         }
-        if !self.is_alive() {
-            return Err(model_err("Qwen3-TTS 推理进程已退出"));
-        }
-        let mut io_guard = self
-            .inner
-            .io
-            .lock()
-            .map_err(|_| model_err("Qwen3-TTS 推理通道不可用"))?;
+        let mut io_guard = loop {
+            if !self.is_alive()
+                && let ChunkSink::Stream(tx) = &sink
+                && tx.is_closed()
+            {
+                return Ok(());
+            }
+            self.ensure_alive_or_respawn()?;
+            let guard = self
+                .inner
+                .io
+                .lock()
+                .map_err(|_| model_err("Qwen3-TTS 推理通道不可用"))?;
+            if guard.is_some() {
+                break guard;
+            }
+            drop(guard);
+            if self.inner.terminated_by_host.load(Ordering::SeqCst) || self.inner.spawner.is_none()
+            {
+                return Err(model_err("Qwen3-TTS 推理进程已退出"));
+            }
+        };
         let Some(io) = io_guard.as_mut() else {
             return Err(model_err("Qwen3-TTS 推理进程已退出"));
         };
@@ -531,7 +802,8 @@ impl SpeechCppWorker {
             return Err(model_err(format!("向 Qwen3-TTS 发送请求失败：{err}")));
         }
 
-        let deadline = Instant::now() + SYNTHESIZE_TIMEOUT;
+        let hard_deadline = Instant::now() + SYNTHESIZE_TOTAL_TIMEOUT;
+        let mut idle_deadline = (Instant::now() + SYNTHESIZE_IDLE_TIMEOUT).min(hard_deadline);
         loop {
             if let ChunkSink::Stream(tx) = &sink
                 && tx.is_closed()
@@ -546,6 +818,7 @@ impl SpeechCppWorker {
                 return Ok(());
             }
 
+            let deadline = idle_deadline.min(hard_deadline);
             let remaining = deadline.saturating_duration_since(Instant::now());
             if remaining.is_zero() {
                 Self::drop_io_and_kill(io_guard, &self.inner, "合成超时，MOSS 结束了它");
@@ -574,6 +847,8 @@ impl SpeechCppWorker {
                     }
                     match msg.get("type").and_then(Value::as_str) {
                         Some("chunk") => {
+                            idle_deadline =
+                                (Instant::now() + SYNTHESIZE_IDLE_TIMEOUT).min(hard_deadline);
                             let decoded = msg
                                 .get("pcm")
                                 .and_then(Value::as_str)
@@ -602,7 +877,11 @@ impl SpeechCppWorker {
                                 }
                             }
                         }
-                        Some("progress") => continue,
+                        Some("progress") => {
+                            idle_deadline =
+                                (Instant::now() + SYNTHESIZE_IDLE_TIMEOUT).min(hard_deadline);
+                            continue;
+                        }
                         Some("end") => break Ok(()),
                         Some("cancelled") => break Ok(()),
                         Some("error") => {
@@ -646,6 +925,7 @@ impl SpeechCppWorker {
         inner: &WorkerInner,
         reason: &str,
     ) {
+        inner.ready_gen.store(0, Ordering::SeqCst);
         *io_guard = None;
         drop(io_guard);
         inner.kill_child_with_reason(reason);
@@ -1076,5 +1356,237 @@ mod tests {
             );
             server.join().unwrap();
         }
+    }
+
+    #[test]
+    fn prefers_discrete_vulkan_gpu_over_igpu_and_keeps_auto_for_igpu_only() {
+        let dual_gpu = "\
+Vulkan0    igpu  Intel(R) RaptorLake-S Mobile Graphics Controller, 8.4 GB, 7.7 GB free
+Vulkan1    gpu   NVIDIA GeForce RTX 4060 Laptop GPU, 8.3 GB, 7.5 GB free
+CPU        cpu   13th Gen Intel(R) Core(TM) i7-13650HX, 16.8 GB, 5.4 GB free
+";
+        assert_eq!(
+            select_preferred_speech_device(dual_gpu).as_deref(),
+            Some("Vulkan1"),
+            "双显卡机器必须选独显 Vulkan1 (gpu) 避开核显 Vulkan0 (igpu)"
+        );
+
+        let multi_discrete = "\
+Vulkan0    igpu  Intel(R) UHD Graphics, 16.0 GB, 15.0 GB free
+Vulkan1    gpu   NVIDIA T600, 4.0 GB, 3.8 GB free
+Vulkan2    gpu   NVIDIA GeForce RTX 4080, 16.0 GB, 15.2 GB free
+";
+        assert_eq!(
+            select_preferred_speech_device(multi_discrete).as_deref(),
+            Some("Vulkan2"),
+            "多张独显时优先选显存更大的独显"
+        );
+
+        let igpu_only = "\
+Vulkan0    igpu  Intel(R) Iris Xe Graphics, 8.0 GB, 7.1 GB free
+CPU        cpu   Intel Core i5, 16.0 GB, 10.0 GB free
+";
+        assert_eq!(
+            select_preferred_speech_device(igpu_only),
+            None,
+            "仅核显与 CPU 时返回 None，保留 speech worker 默认 auto 核显加速"
+        );
+    }
+
+    #[test]
+    fn worker_auto_respawns_after_unexpected_exit_until_host_terminates() {
+        let spawn_count = Arc::new(AtomicU64::new(0));
+        let count_for_spawner = spawn_count.clone();
+
+        let spawner: Arc<StreamSpawner> = Arc::new(move |_cancelled| {
+            let turn = count_for_spawner.fetch_add(1, Ordering::SeqCst) + 1;
+            let (client_in_r, mut server_out_w) = memory_pipe();
+            let (mut server_in_r, client_out_w) = memory_pipe();
+            std::thread::spawn(move || {
+                writeln!(server_out_w, "{}", json!({"type": "ready", "protocol": 4})).unwrap();
+                let mut reader = BufReader::new(&mut server_in_r);
+                let mut line = String::new();
+                loop {
+                    line.clear();
+                    if reader.read_line(&mut line).unwrap_or(0) == 0 {
+                        return;
+                    }
+                    let req: Value = serde_json::from_str(&line).unwrap();
+                    let id = req["id"].as_str().unwrap();
+                    if turn == 1 {
+                        // 第 1 代进程在请求中途崩溃退出（关闭 stdout）
+                        drop(server_out_w);
+                        return;
+                    }
+                    // 第 2 代自愈拉起的常驻进程正常流式返回音频并继续等待后续请求，直到宿主关闭 stdin
+                    writeln!(
+                        server_out_w,
+                        "{}",
+                        json!({"type": "chunk", "id": id, "seq": 0, "pcm": encode_samples(&[42, -42])})
+                    )
+                    .unwrap();
+                    writeln!(
+                        server_out_w,
+                        "{}",
+                        json!({"type": "end", "id": id, "samples": 2, "stop": "complete"})
+                    )
+                    .unwrap();
+                }
+            });
+            Ok(SpawnedStreams {
+                reader: Box::new(client_in_r),
+                writer: Box::new(client_out_w),
+                child: None,
+                job: None,
+                stderr_tail: Arc::new(Mutex::new(VecDeque::new())),
+            })
+        });
+
+        let worker = SpeechCppWorker::from_spawner_internal(
+            PathBuf::from("qwen3-1.7b.gguf"),
+            "Qwen3-TTS 合成程序",
+            spawner,
+            &|| false,
+        )
+        .unwrap();
+        assert_eq!(spawn_count.load(Ordering::SeqCst), 1);
+
+        // 第 1 次合成遭遇子进程退出报错，worker 标为未存活
+        let first_err = worker.synthesize_blocking("第一句", "vivian").unwrap_err();
+        assert!(
+            first_err.message.contains("已退出"),
+            "{}",
+            first_err.message
+        );
+        assert!(!worker.is_alive());
+
+        // 下一句合成自动拉起第 2 代 worker 恢复出声，不再整场会话永久失声
+        let pcm = worker
+            .synthesize_blocking("第二句恢复发声", "vivian")
+            .expect("子进程意外退出后下一句应自动重启恢复");
+        assert_eq!(pcm.samples, vec![42, -42]);
+        assert_eq!(spawn_count.load(Ordering::SeqCst), 2);
+        assert!(worker.is_alive());
+
+        // 宿主主动调用 terminate() 停服后，严禁再次自动拉起子进程
+        worker.terminate();
+        assert!(!worker.is_alive());
+        let after_term = worker
+            .synthesize_blocking("停服后不得拉起", "vivian")
+            .unwrap_err();
+        assert!(
+            after_term.message.contains("已退出"),
+            "{}",
+            after_term.message
+        );
+        assert_eq!(spawn_count.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn concurrent_requests_wait_for_respawn_ready_and_recover_after_queued_crash() {
+        let spawn_count = Arc::new(AtomicU64::new(0));
+        let count_for_spawner = spawn_count.clone();
+        let (gen1_req_tx, gen1_req_rx) = channel::<()>();
+        let gen1_req_tx = Arc::new(Mutex::new(Some(gen1_req_tx)));
+        let (crash_gen1_tx, crash_gen1_rx) = channel::<()>();
+        let crash_gen1_rx = Arc::new(Mutex::new(Some(crash_gen1_rx)));
+        let (gen2_started_tx, gen2_started_rx) = channel::<()>();
+        let gen2_started_tx = Arc::new(Mutex::new(Some(gen2_started_tx)));
+        let (allow_gen2_ready_tx, allow_gen2_ready_rx) = channel::<()>();
+        let allow_gen2_ready_rx = Arc::new(Mutex::new(Some(allow_gen2_ready_rx)));
+
+        let spawner: Arc<StreamSpawner> = Arc::new(move |_cancelled| {
+            let turn = count_for_spawner.fetch_add(1, Ordering::SeqCst) + 1;
+            let (client_in_r, mut server_out_w) = memory_pipe();
+            let (mut server_in_r, client_out_w) = memory_pipe();
+            let gen1_req_tx = gen1_req_tx.clone();
+            let crash_gen1_rx = crash_gen1_rx.clone();
+            let gen2_started_tx = gen2_started_tx.clone();
+            let allow_gen2_ready_rx = allow_gen2_ready_rx.clone();
+
+            std::thread::spawn(move || {
+                if turn == 2 {
+                    if let Some(tx) = gen2_started_tx.lock().unwrap().take() {
+                        let _ = tx.send(());
+                    }
+                    if let Some(rx) = allow_gen2_ready_rx.lock().unwrap().take() {
+                        let _ = rx.recv();
+                    }
+                }
+                writeln!(server_out_w, "{}", json!({"type": "ready", "protocol": 4})).unwrap();
+                let mut reader = BufReader::new(&mut server_in_r);
+                let mut line = String::new();
+                loop {
+                    line.clear();
+                    if reader.read_line(&mut line).unwrap_or(0) == 0 {
+                        return;
+                    }
+                    let req: Value = serde_json::from_str(&line).unwrap();
+                    let id = req["id"].as_str().unwrap().to_owned();
+                    if turn == 1 {
+                        if let Some(tx) = gen1_req_tx.lock().unwrap().take() {
+                            let _ = tx.send(());
+                        }
+                        if let Some(rx) = crash_gen1_rx.lock().unwrap().take() {
+                            let _ = rx.recv();
+                        }
+                        drop(server_out_w);
+                        return;
+                    }
+                    writeln!(
+                        server_out_w,
+                        "{}",
+                        json!({"type": "chunk", "id": id, "seq": 0, "pcm": encode_samples(&[99])})
+                    )
+                    .unwrap();
+                    writeln!(
+                        server_out_w,
+                        "{}",
+                        json!({"type": "end", "id": id, "samples": 1, "stop": "complete"})
+                    )
+                    .unwrap();
+                }
+            });
+            Ok(SpawnedStreams {
+                reader: Box::new(client_in_r),
+                writer: Box::new(client_out_w),
+                child: None,
+                job: None,
+                stderr_tail: Arc::new(Mutex::new(VecDeque::new())),
+            })
+        });
+
+        let worker = SpeechCppWorker::from_spawner_internal(
+            PathBuf::from("qwen3-1.7b.gguf"),
+            "Qwen3-TTS 合成程序",
+            spawner,
+            &|| false,
+        )
+        .unwrap();
+
+        // 句子 1 占用 io 锁，句子 2 排队阻塞在 io 锁外
+        let w1 = worker.clone();
+        let t1 = std::thread::spawn(move || w1.synthesize_blocking("句子一", "vivian"));
+        gen1_req_rx.recv().unwrap();
+
+        let w2 = worker.clone();
+        let t2 = std::thread::spawn(move || w2.synthesize_blocking("排队句子二", "vivian"));
+        std::thread::sleep(Duration::from_millis(20));
+        crash_gen1_tx.send(()).unwrap();
+        assert!(t1.join().unwrap().is_err(), "第 1 句因进程退出应报错");
+
+        // 排队唤醒的句子 2 触发第 2 代重拉；在收到 ready 之前 is_alive() 必须保持 false，
+        // 且此时并发进入的句子 3 必须等待重拉完成而非拿到空 io 直接报错
+        gen2_started_rx.recv().unwrap();
+        assert!(!worker.is_alive(), "重拉尚未收到 ready 前不得提前标为存活");
+        let w3 = worker.clone();
+        let t3 = std::thread::spawn(move || w3.synthesize_blocking("并发句子三", "vivian"));
+        std::thread::sleep(Duration::from_millis(20));
+        allow_gen2_ready_tx.send(()).unwrap();
+
+        assert_eq!(t2.join().unwrap().unwrap().samples, vec![99]);
+        assert_eq!(t3.join().unwrap().unwrap().samples, vec![99]);
+        assert_eq!(spawn_count.load(Ordering::SeqCst), 2);
+        worker.terminate();
     }
 }

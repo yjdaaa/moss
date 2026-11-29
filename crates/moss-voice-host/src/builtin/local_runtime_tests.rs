@@ -1516,7 +1516,7 @@ fn model_delete_waits_for_lifecycle_lock_before_deleting_running_speech_worker()
     )
     .unwrap();
     *builtin.server.lock().unwrap() = Some(server);
-    let (_tx, rx) = std::sync::mpsc::sync_channel::<u8>(1);
+    let (hold_tx, rx) = std::sync::mpsc::sync_channel::<u8>(1);
     struct HoldPipe(std::sync::mpsc::Receiver<u8>);
     impl std::io::Read for HoldPipe {
         fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
@@ -1536,13 +1536,26 @@ fn model_delete_waits_for_lifecycle_lock_before_deleting_running_speech_worker()
         qwen_dir.join(spec.required[0]),
     )
     .unwrap();
-    *builtin.speech_worker.lock().unwrap() = Some(worker);
+    *builtin.speech_worker.lock().unwrap() = Some(worker.clone());
     drop(lifecycle_guard);
 
     let err = deleter.join().unwrap().unwrap_err();
     assert_eq!(err.code, "local_model_in_use");
     assert_eq!(err.status, 409);
     assert!(builtin.models.path_if_installed("qwen3_tts_0_6b").is_some());
+
+    // n154：即便子进程短暂退出等待下一句自愈重拉（!worker.is_alive()），只要服务仍在运行就拒绝删除并保留句柄
+    drop(hold_tx);
+    for _ in 0..50 {
+        if !worker.is_alive() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert!(!worker.is_alive());
+    let err_dead_window = builtin.model_delete("qwen3_tts_0_6b").unwrap_err();
+    assert_eq!(err_dead_window.code, "local_model_in_use");
+    assert!(builtin.speech_worker.lock().unwrap().is_some());
 
     let env = builtin.status()["local"]["speech_env"].clone();
     assert!(env.get("summary").and_then(Value::as_str).is_some());

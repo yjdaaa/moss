@@ -4,6 +4,13 @@
 
 ## [Unreleased]
 
+### 修复双显卡下 Qwen3-TTS 误用核显超时失声，补齐推理进程自愈重启与本地备用合成兜底（2026-11-29）
+
+- **现象**：在核显 + 独显 Windows 机器上启用本地 `Qwen3-TTS 1.7B` 后，小智仅“我在”“好的，再见”等缓存短句有声，正常对话轮次文字回复已生成但 `frames_sent: 0`、全程不出声。
+- **根因与修复**：按内置语音技术书 n154：`speech.cpp` 默认落在 `Vulkan0`（`igpu`）导致启动预合成第 3 句超 60 秒被杀，且杀后既不自动重拉子进程、主用本地合成时又未挂备用兜底。① `speech_cpp` 启动前解析 `speech devices`（支持 `MOSS_SPEECH_CPP_DEVICE`），有独立显卡（`gpu`，如 `Vulkan1`）时自动指定 `--device <name>`，仅核显时保持默认 `auto`；② 单句合成改为 60 秒空闲续期（`chunk`/`progress` 刷新）+ 180 秒硬上限，意外退出或超时回收后下一句自动重启 `speech worker`（宿主 `terminate` 后不复活）；③ 主用本地合成时惰性挂载排除自身、优先轻量 ONNX（Kokoro / VITS）的本地备用合成兜底。安全门禁不变。
+- **验证**：`node scripts/verify.mjs --finish` 通过（含 `speech_cpp` 独显选择与进程自愈单测、`moss-voice-host` 本地主合成兜底候选排序单测）；Windows 双显卡真机实测 `speech worker` 自动命中 `Vulkan1`（加载由 23.2s 降至 1.53s、首块 83ms），回归集 2 条 `--asr-only` 离线识别核查通过；待用户开启调试注入并连接小智完成端到端回放（`unverified`）。
+- **关联**：`crates/moss-voice-providers/src/speech_cpp.rs`、`crates/moss-voice-host/src/builtin/{conversation,models,tts_bench}.rs`、`docs/integration/revisions/native-voice-spec.md`。
+
 ### 修复 Windows 双显卡高刷大屏下核显抢占、滚动大卡片模糊失效与光标聚光重绘导致的滚动掉帧（2026-11-29）
 
 - **现象**：Windows 双显卡高刷屏（如 `2560×1600 @ 240Hz`）上打开桌面端滚动页面或移动鼠标时仍明显掉帧：`msedgewebview2.exe` 默认落在共享显存核显上与系统合成器争抢带宽，随页面滚动的大卡片每动 1 像素仍相对固定背景重算整屏模糊，且鼠标滑过卡片触发数百子节点样式级联重算与遮罩重绘。
