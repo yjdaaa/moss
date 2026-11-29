@@ -389,9 +389,16 @@ export function setProcessTrace(baseUrl, token, enabled, flush) {
   });
 }
 
-export function controlBenchWindow(baseUrl, token, { deviceId, action, maxMinutes = undefined }) {
+export function controlBenchWindow(
+  baseUrl,
+  token,
+  { deviceId, action, maxMinutes = undefined, allowOffline = false },
+) {
   const body = { device_id: deviceId, action };
-  if (action === "open" && maxMinutes !== undefined) body.max_minutes = maxMinutes;
+  if (action === "open") {
+    if (maxMinutes !== undefined) body.max_minutes = maxMinutes;
+    if (allowOffline) body.allow_offline = true;
+  }
   return debugFetch(baseUrl, token, "/debug/v1/bench-window", {
     method: "POST",
     body,

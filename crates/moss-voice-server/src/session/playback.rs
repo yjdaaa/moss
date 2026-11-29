@@ -86,6 +86,9 @@ impl<'a> Session<'a> {
                     if self.listen.playback_started.is_none() {
                         self.listen.playback_started = Some(Instant::now());
                         self.listen.barge.reset();
+                        if let Some(turn_no) = self.turn.as_ref().map(|t| t.turn_number) {
+                            self.confirm_timer_spoken(turn_no);
+                        }
                     }
                     if let Some(turn) = self.turn.as_mut() {
                         turn.first_audio_frame_at_ms

@@ -16,12 +16,12 @@ use crate::conversation::{ToolContext, ToolExecutor, ToolOutcome};
 /// 内置语音计时提醒工具名。
 pub const TIMER_TOOL: &str = "voice_timer_tool";
 /// 工具说明（发给大模型；保持精简、面向用户意图）。
-pub const TIMER_TOOL_DESCRIPTION: &str = "设置、查看或取消倒计时提醒（10秒到3小时，最多5个，仅存内存重启丢失）。用户说“几分钟后提醒我…”“查一下提醒”“取消提醒”时用。";
+pub const TIMER_TOOL_DESCRIPTION: &str = "设置、查看或取消倒计时提醒（10秒到3小时，每台设备最多5个，仅存内存，重启 MOSS 或内置语音服务后丢失）。用户说“几分钟后提醒我…”“查一下提醒”“取消提醒”时用。";
 /// 最短倒计时（10 秒）。
 pub const MIN_TIMER_SECONDS: u64 = 10;
 /// 最长倒计时（3 小时）。
 pub const MAX_TIMER_SECONDS: u64 = 3 * 3600;
-/// 同时最多保持的计时提醒数。
+/// 单台设备同时最多保持的计时提醒数。
 pub const MAX_ACTIVE_TIMERS: usize = 5;
 /// 提醒内容最长字符数。
 pub const MAX_CONTENT_CHARS: usize = 120;
@@ -150,7 +150,41 @@ impl TimerStore {
         self.inner.lock().map(|g| g.entries.len()).unwrap_or(0)
     }
 
-    /// 新增一条计时提醒（校验 10 秒 ~ 3 小时、总上限 5 个）。
+    /// 指定设备当前进行中的计时提醒数。
+    pub fn active_count_for(&self, device_id: &str) -> usize {
+        self.inner
+            .lock()
+            .map(|g| {
+                g.entries
+                    .iter()
+                    .filter(|e| e.device_id == device_id)
+                    .count()
+            })
+            .unwrap_or(0)
+    }
+
+    /// 停机时清空并返回全部尚未到期的计时提醒快照（按到期先后排序），用于逐条写入事件记录。
+    pub fn drain_all(&self) -> Vec<TimerSnapshot> {
+        let now = self.clock.now();
+        let mut inner = self
+            .inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut drained: Vec<TimerEntry> = std::mem::take(&mut inner.entries);
+        drained.sort_by_key(|entry| entry.due_at);
+        drained
+            .into_iter()
+            .map(|entry| TimerSnapshot {
+                id: entry.id,
+                device_id: entry.device_id,
+                content: entry.content,
+                duration_seconds: entry.duration_seconds,
+                remaining_seconds: entry.due_at.saturating_duration_since(now).as_secs(),
+            })
+            .collect()
+    }
+
+    /// 新增一条计时提醒（校验 10 秒 ~ 3 小时、每台设备上限 5 个）。
     pub fn set(
         &self,
         device_id: &str,
@@ -175,9 +209,14 @@ impl TimerStore {
                 .inner
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
-            if inner.entries.len() >= MAX_ACTIVE_TIMERS {
+            let device_count = inner
+                .entries
+                .iter()
+                .filter(|entry| entry.device_id == device_id)
+                .count();
+            if device_count >= MAX_ACTIVE_TIMERS {
                 return Err(format!(
-                    "同时最多只能设置 {MAX_ACTIVE_TIMERS} 个计时提醒，请先取消已有的提醒"
+                    "这台设备同时最多只能设置 {MAX_ACTIVE_TIMERS} 个计时提醒，请先取消已有的提醒"
                 ));
             }
             inner.next_id += 1;
@@ -459,7 +498,7 @@ pub fn execute_timer_call(store: &TimerStore, context: &ToolContext, arguments: 
                         format!("「{}」", snap.content)
                     };
                     let result = format!(
-                        "已设置 {dur_text} 后提醒{content_note}（编号 {}）。计时提醒仅保存在内存中，重启 MOSS 后会丢失。",
+                        "已设置 {dur_text} 后提醒{content_note}（编号 {}）。计时提醒仅保存在内存中，重启 MOSS 或内置语音服务后会丢失。",
                         snap.id
                     );
                     json!({
@@ -467,7 +506,7 @@ pub fn execute_timer_call(store: &TimerStore, context: &ToolContext, arguments: 
                         "timer_id": snap.id,
                         "duration_seconds": snap.duration_seconds,
                         "content": snap.content,
-                        "active_count": store.active_count(),
+                        "active_count": store.active_count_for(&context.device_id),
                         "memory_only": true,
                         "result": result,
                     })
@@ -703,38 +742,57 @@ mod tests {
         assert!(store.set("dev-a", 9, Some("太短")).is_err());
         assert!(store.set("dev-a", 10_801, Some("太长")).is_err());
 
-        // 边界 10 秒与 3 小时（10800 秒）都允许，最多同时 5 个
+        // 边界 10 秒与 3 小时（10800 秒）都允许，每台设备独立最多同时 5 个
         let t1 = store.set("dev-a", 10, Some("关机")).unwrap();
         let _t2 = store.set("dev-a", 60, Some("翻面")).unwrap();
         let _t3 = store.set("dev-a", 120, None).unwrap();
         let _t4 = store.set("dev-b", 300, Some("B 的提醒")).unwrap();
         let _t5 = store.set("dev-a", 10_800, Some("三小时")).unwrap();
-        assert_eq!(store.active_count(), 5);
+        let _t6 = store.set("dev-a", 240, Some("A 的第 5 个")).unwrap();
+        assert_eq!(store.active_count_for("dev-a"), 5);
+        assert_eq!(store.active_count_for("dev-b"), 1);
+        assert_eq!(store.active_count(), 6);
         assert!(
-            store.set("dev-a", 30, Some("第 6 个")).is_err(),
-            "超过 5 个上限必须拒绝"
+            store.set("dev-a", 30, Some("A 的第 6 个")).is_err(),
+            "单台设备超过 5 个上限必须拒绝"
+        );
+        // 设备 B 计数独立，不受设备 A 已满影响，可独立设满 5 个后再拒绝第 6 个
+        for idx in 2..=5 {
+            store
+                .set("dev-b", idx * 60, Some(&format!("B 的第 {idx} 个")))
+                .expect("设备 B 应独立允许最多 5 个提醒");
+        }
+        assert_eq!(store.active_count_for("dev-b"), 5);
+        assert!(
+            store.set("dev-b", 400, Some("B 的第 6 个")).is_err(),
+            "设备 B 满 5 个后也必须拒绝第 6 个"
         );
 
         // 列表按设备隔离且按剩余时间排序
         let a_list = store.list("dev-a");
-        assert_eq!(a_list.len(), 4);
+        assert_eq!(a_list.len(), 5);
         assert_eq!(a_list[0].id, t1.id);
         let b_list = store.list("dev-b");
-        assert_eq!(b_list.len(), 1);
-        assert_eq!(b_list[0].content, "B 的提醒");
+        assert_eq!(b_list.len(), 5);
+        assert!(b_list.iter().any(|t| t.content == "B 的提醒"));
 
         // 不能跨设备取消别人的提醒
         assert!(store.cancel("dev-a", Some(&b_list[0].id)).is_err());
-        // 设备 B 只有 1 个提醒时省略 timer_id 可直接取消
+        // 清理 B 到只剩 1 个后，省略 timer_id 可直接取消
+        for item in &b_list[1..] {
+            store.cancel("dev-b", Some(&item.id)).unwrap();
+        }
         let cancelled_b = store.cancel("dev-b", None).unwrap();
         assert_eq!(cancelled_b.id, b_list[0].id);
-        assert_eq!(store.active_count(), 4);
+        assert_eq!(store.active_count_for("dev-b"), 0);
+        assert_eq!(store.active_count(), 5);
 
         // 设备 A 有多个提醒时省略 timer_id 须报错要求指定
         assert!(store.cancel("dev-a", None).is_err());
         let cancelled_a1 = store.cancel("dev-a", Some(&t1.id)).unwrap();
         assert_eq!(cancelled_a1.id, t1.id);
-        assert_eq!(store.active_count(), 3);
+        assert_eq!(store.active_count_for("dev-a"), 4);
+        assert_eq!(store.active_count(), 4);
     }
 
     #[test]

@@ -559,6 +559,14 @@ impl LazyLocalFallbackTts {
         }
     }
 
+    /// n150 固定位置及其后续候选均不可用时重置回 0（用户所选本地模型优先）并释放失效实例。
+    fn reset_pin(&self) {
+        if let Ok(mut guard) = self.state.lock() {
+            guard.pinned_index = 0;
+            guard.loaded = None;
+        }
+    }
+
     #[cfg(test)]
     pub(super) fn is_deleting(&self, id: &str) -> bool {
         self.state
@@ -567,11 +575,13 @@ impl LazyLocalFallbackTts {
             .unwrap_or(false)
     }
 
-    async fn get_or_init_from(
+    async fn get_or_init_in_range(
         &self,
         start_index: usize,
+        end_exclusive: usize,
     ) -> Result<(usize, Arc<dyn Tts>), moss_voice_providers::ProviderError> {
-        if start_index >= self.candidates.len() {
+        let end = end_exclusive.min(self.candidates.len());
+        if start_index >= end {
             return Err(moss_voice_providers::ProviderError::new(
                 "没有可用的本地降级语音合成模型",
             ));
@@ -579,6 +589,7 @@ impl LazyLocalFallbackTts {
         if let Ok(mut guard) = self.state.lock()
             && let Some((idx, existing)) = guard.loaded.as_ref()
             && *idx >= start_index
+            && *idx < end
             && existing.is_alive()
             && !guard.deleting.contains(self.candidates[*idx].id)
         {
@@ -609,6 +620,7 @@ impl LazyLocalFallbackTts {
                 .map_err(|_| moss_voice_providers::ProviderError::new("本地降级合成锁失败"))?;
             if let Some((idx, existing)) = guard.loaded.as_ref()
                 && *idx >= start_index
+                && *idx < end
                 && existing.is_alive()
                 && !guard.deleting.contains(candidates[*idx].id)
             {
@@ -630,7 +642,7 @@ impl LazyLocalFallbackTts {
             let mut helper_cache = OwnedHelperCache(reused);
             let mut last_err =
                 moss_voice_providers::ProviderError::new("没有可用的本地降级语音合成模型");
-            for (idx, cand) in candidates.iter().enumerate().skip(start_index) {
+            for (idx, cand) in candidates.iter().enumerate().take(end).skip(start_index) {
                 if guard.deleting.contains(cand.id) {
                     continue;
                 }
@@ -786,20 +798,53 @@ impl Tts for LazyLocalFallbackTts {
         Result<moss_voice_providers::Pcm, moss_voice_providers::ProviderError>,
     > {
         Box::pin(async move {
-            let mut start_idx = self.current_start_index();
+            let initial_start = self.current_start_index();
+            let mut start_idx = initial_start;
             let mut last_err =
                 moss_voice_providers::ProviderError::new("没有可用的本地降级语音合成模型");
             while start_idx < self.candidates.len() {
-                let (idx, tts) = self.get_or_init_from(start_idx).await?;
-                match tts.synthesize(text).await {
-                    Ok(pcm) => {
-                        self.pin_index(idx);
-                        return Ok(pcm);
-                    }
+                match self
+                    .get_or_init_in_range(start_idx, self.candidates.len())
+                    .await
+                {
+                    Ok((idx, tts)) => match tts.synthesize(text).await {
+                        Ok(pcm) => {
+                            self.pin_index(idx);
+                            return Ok(pcm);
+                        }
+                        Err(err) => {
+                            self.invalidate_index(idx);
+                            last_err = err;
+                            start_idx = idx + 1;
+                        }
+                    },
                     Err(err) => {
-                        self.invalidate_index(idx);
                         last_err = err;
-                        start_idx = idx + 1;
+                        break;
+                    }
+                }
+            }
+            // n150 固定位置及其后续候选均不可用时，重置回 0 再试前半段（优先回到用户所选本地模型）
+            if initial_start > 0 {
+                self.reset_pin();
+                let mut wrap_idx = 0;
+                while wrap_idx < initial_start {
+                    match self.get_or_init_in_range(wrap_idx, initial_start).await {
+                        Ok((idx, tts)) => match tts.synthesize(text).await {
+                            Ok(pcm) => {
+                                self.pin_index(idx);
+                                return Ok(pcm);
+                            }
+                            Err(err) => {
+                                self.invalidate_index(idx);
+                                last_err = err;
+                                wrap_idx = idx + 1;
+                            }
+                        },
+                        Err(err) => {
+                            last_err = err;
+                            break;
+                        }
                     }
                 }
             }
@@ -813,29 +858,74 @@ impl Tts for LazyLocalFallbackTts {
         chunks: tokio::sync::mpsc::UnboundedSender<moss_voice_providers::Pcm>,
     ) -> moss_voice_providers::BoxFuture<'a, Result<(), moss_voice_providers::ProviderError>> {
         Box::pin(async move {
-            let mut start_idx = self.current_start_index();
+            let initial_start = self.current_start_index();
+            let mut start_idx = initial_start;
             let mut last_err =
                 moss_voice_providers::ProviderError::new("没有可用的本地降级语音合成模型");
             while start_idx < self.candidates.len() {
-                let (idx, tts) = self.get_or_init_from(start_idx).await?;
-                let (stage_tx, mut stage_rx) = tokio::sync::mpsc::unbounded_channel();
-                let res = tts.synthesize_stream(text, stage_tx).await;
-                let mut emitted = false;
-                while let Ok(pcm) = stage_rx.try_recv() {
-                    emitted = true;
-                    let _ = chunks.send(pcm);
-                }
-                match res {
-                    Ok(()) => {
-                        self.pin_index(idx);
-                        return Ok(());
+                match self
+                    .get_or_init_in_range(start_idx, self.candidates.len())
+                    .await
+                {
+                    Ok((idx, tts)) => {
+                        let (stage_tx, mut stage_rx) = tokio::sync::mpsc::unbounded_channel();
+                        let res = tts.synthesize_stream(text, stage_tx).await;
+                        let mut emitted = false;
+                        while let Ok(pcm) = stage_rx.try_recv() {
+                            emitted = true;
+                            let _ = chunks.send(pcm);
+                        }
+                        match res {
+                            Ok(()) => {
+                                self.pin_index(idx);
+                                return Ok(());
+                            }
+                            Err(err) if !emitted => {
+                                self.invalidate_index(idx);
+                                last_err = err;
+                                start_idx = idx + 1;
+                            }
+                            Err(err) => return Err(err),
+                        }
                     }
-                    Err(err) if !emitted && idx + 1 < self.candidates.len() => {
-                        self.invalidate_index(idx);
+                    Err(err) => {
                         last_err = err;
-                        start_idx = idx + 1;
+                        break;
                     }
-                    Err(err) => return Err(err),
+                }
+            }
+            // n150 未发出任何音频即全部失败时，重置回 0 再试 0..initial_start
+            if initial_start > 0 {
+                self.reset_pin();
+                let mut wrap_idx = 0;
+                while wrap_idx < initial_start {
+                    match self.get_or_init_in_range(wrap_idx, initial_start).await {
+                        Ok((idx, tts)) => {
+                            let (stage_tx, mut stage_rx) = tokio::sync::mpsc::unbounded_channel();
+                            let res = tts.synthesize_stream(text, stage_tx).await;
+                            let mut emitted = false;
+                            while let Ok(pcm) = stage_rx.try_recv() {
+                                emitted = true;
+                                let _ = chunks.send(pcm);
+                            }
+                            match res {
+                                Ok(()) => {
+                                    self.pin_index(idx);
+                                    return Ok(());
+                                }
+                                Err(err) if !emitted => {
+                                    self.invalidate_index(idx);
+                                    last_err = err;
+                                    wrap_idx = idx + 1;
+                                }
+                                Err(err) => return Err(err),
+                            }
+                        }
+                        Err(err) => {
+                            last_err = err;
+                            break;
+                        }
+                    }
                 }
             }
             Err(last_err)
@@ -2086,6 +2176,132 @@ mod local_fallback_tests {
                 "顺延固定后不得再回退试旧模型"
             );
             assert_eq!(second.calls.lock().unwrap().len(), 2);
+        });
+    }
+
+    #[test]
+    fn n150_lazy_fallback_wraps_around_to_candidate_zero_when_pinned_candidate_fails() {
+        use super::LazyLocalFallbackTts;
+        use moss_voice_providers::{BoxFuture, DiagCategory, Pcm, ProviderError, Tts};
+        use std::sync::{
+            Arc, Mutex,
+            atomic::{AtomicU8, Ordering},
+        };
+
+        // mode: 0 = 正常, 1 = 流式半句失败, 2 = 整句失败（流式与非流式均失败）
+        struct MockCandidate {
+            mode: AtomicU8,
+            calls: Mutex<Vec<String>>,
+        }
+
+        impl Tts for MockCandidate {
+            fn synthesize<'a>(
+                &'a self,
+                text: &'a str,
+            ) -> BoxFuture<'a, Result<Pcm, ProviderError>> {
+                Box::pin(async move {
+                    self.calls.lock().unwrap().push(format!("sync:{text}"));
+                    if self.mode.load(Ordering::Acquire) == 0 {
+                        Ok(Pcm {
+                            samples: vec![100; 240],
+                            sample_rate: 24_000,
+                        })
+                    } else {
+                        Err(ProviderError::with_category(
+                            DiagCategory::Model,
+                            "非流式合成失败",
+                        ))
+                    }
+                })
+            }
+
+            fn synthesize_stream<'a>(
+                &'a self,
+                text: &'a str,
+                tx: tokio::sync::mpsc::UnboundedSender<Pcm>,
+            ) -> BoxFuture<'a, Result<(), ProviderError>> {
+                Box::pin(async move {
+                    self.calls.lock().unwrap().push(format!("stream:{text}"));
+                    match self.mode.load(Ordering::Acquire) {
+                        0 => {
+                            let _ = tx.send(Pcm {
+                                samples: vec![100; 240],
+                                sample_rate: 24_000,
+                            });
+                            Ok(())
+                        }
+                        1 => {
+                            let _ = tx.send(Pcm {
+                                samples: vec![100; 120],
+                                sample_rate: 24_000,
+                            });
+                            Err(ProviderError::with_category(
+                                DiagCategory::Model,
+                                "流式半句失败",
+                            ))
+                        }
+                        _ => Err(ProviderError::with_category(
+                            DiagCategory::Model,
+                            "流式整句失败",
+                        )),
+                    }
+                })
+            }
+        }
+
+        let cand0 = Arc::new(MockCandidate {
+            mode: AtomicU8::new(2),
+            calls: Mutex::new(Vec::new()),
+        });
+        let cand1 = Arc::new(MockCandidate {
+            mode: AtomicU8::new(0),
+            calls: Mutex::new(Vec::new()),
+        });
+        let fb = LazyLocalFallbackTts::for_test_mocks(
+            vec![
+                ("kokoro", cand0.clone() as Arc<dyn Tts>),
+                ("matcha_zh_en", cand1.clone() as Arc<dyn Tts>),
+            ],
+            1.0,
+        );
+
+        crate::block_on(async {
+            // 1. 流式：首选失败 -> 固定到候选 1（matcha_zh_en）
+            let (tx1, mut rx1) = tokio::sync::mpsc::unbounded_channel();
+            fb.synthesize_stream("第一句", tx1).await.unwrap();
+            assert!(rx1.recv().await.is_some());
+            assert_eq!(fb.model_name().as_deref(), Some("matcha_zh_en"));
+
+            // 2. 流式半句失败：已发部分音频时仍不得回绕切回候选 0
+            cand0.mode.store(0, Ordering::Release);
+            cand1.mode.store(1, Ordering::Release);
+            let calls0_before = cand0.calls.lock().unwrap().len();
+            let (tx2, _rx2) = tokio::sync::mpsc::unbounded_channel();
+            assert!(fb.synthesize_stream("半句失败不回绕", tx2).await.is_err());
+            assert_eq!(fb.model_name().as_deref(), Some("matcha_zh_en"));
+            assert_eq!(cand0.calls.lock().unwrap().len(), calls0_before);
+
+            // 3. 流式：候选 1 整句失败且候选 0 已恢复 -> 重置固定位并回绕到候选 0 成功
+            cand1.mode.store(2, Ordering::Release);
+            let (tx3, mut rx3) = tokio::sync::mpsc::unbounded_channel();
+            fb.synthesize_stream("回绕首选", tx3).await.unwrap();
+            assert!(rx3.recv().await.is_some());
+            assert_eq!(
+                fb.model_name().as_deref(),
+                Some("kokoro"),
+                "固定候选失败时应重置并回绕到用户所选候选 0"
+            );
+
+            // 4. 非流式 synthesize 同样支持固定到候选 1 后再回绕回候选 0
+            cand0.mode.store(2, Ordering::Release);
+            cand1.mode.store(0, Ordering::Release);
+            fb.synthesize("非流式顺延").await.unwrap();
+            assert_eq!(fb.model_name().as_deref(), Some("matcha_zh_en"));
+
+            cand0.mode.store(0, Ordering::Release);
+            cand1.mode.store(2, Ordering::Release);
+            fb.synthesize("非流式回绕").await.unwrap();
+            assert_eq!(fb.model_name().as_deref(), Some("kokoro"));
         });
     }
 }

@@ -865,7 +865,7 @@ pub fn set_voice_pulse(api: &ApiService, phase: Option<&str>, level: u8) {
 /// 仅内置语音链路提供的工具（不在 `tests/golden/mcp_tools.json` 中，也不暴露给官方小智接入点；r77 / n144）。
 const BUILTIN_VOICE_ONLY_TOOLS: [(&str, &str); 1] = [(
     "voice_timer_tool",
-    "设置、查看或取消倒计时提醒（10秒到3小时，最多5个，仅存内存重启丢失）。",
+    "设置、查看或取消倒计时提醒（10秒到3小时，每台设备最多5个，仅存内存，重启 MOSS 或内置语音服务后丢失）。",
 )];
 
 /// 语音中心“接入点与工具”卡片的数据（NV8）：各接入点的状态与身份、每个工具的开关与调用统计。地址均已脱敏。

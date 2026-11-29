@@ -241,10 +241,19 @@ export function isWakeCorpusItem(item) {
   return Boolean(item && (String(item.purpose || "").trim().toLowerCase() === "wake" || item.id === "wake_word"));
 }
 
-/** 统一语料文本规范化（与后端 `normalize_corpus_text` 及脚本 `normalizeForCer` 一致）。 */
+/** 将全角 ASCII（U+FF01..=U+FF5E）折叠为半角，与后端 `normalize_corpus_text` 及脚本 `normalizeForCer` 一致。 */
+function foldFullwidthAscii(text) {
+  let out = "";
+  for (const ch of String(text ?? "")) {
+    const code = ch.codePointAt(0);
+    out += code >= 0xff01 && code <= 0xff5e ? String.fromCodePoint(code - 0xfee0) : ch;
+  }
+  return out;
+}
+
+/** 统一语料文本规范化（全角 ASCII 转半角、小写、仅保留 Unicode 字母与数字），与后端/脚本一致。 */
 export function normalizeCorpusCompareText(text) {
-  return String(text ?? "")
-    .normalize("NFKC")
+  return foldFullwidthAscii(text)
     .toLowerCase()
     .replace(/[^\p{L}\p{N}]+/gu, "");
 }

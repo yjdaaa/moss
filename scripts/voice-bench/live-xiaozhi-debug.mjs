@@ -17,6 +17,7 @@ import {
   DEFAULT_POLL_INTERVAL_MS,
   DEFAULT_TURN_TIMEOUT_MS,
   NO_ONLINE_DEVICE_MESSAGE,
+  controlBenchWindow,
   debugFetch,
   defaultRuntimeDir,
   formatRunId,
@@ -417,9 +418,40 @@ export async function runLiveDebugBench(opts = {}) {
   });
   const wakeEvents = [];
   let wakeDegradedReason = null;
+  let wakeBenchDeviceId = null;
+  const closeWakeBenchWindow = async () => {
+    if (!wakeBenchDeviceId) return;
+    const idToClose = wakeBenchDeviceId;
+    wakeBenchDeviceId = null;
+    try {
+      await controlBenchWindow(baseUrl, token, { deviceId: idToClose, action: "close" });
+    } catch {
+      // 尽力关闭，不掩盖主流程结果
+    }
+  };
 
   if (onlineDevices.length === 0) {
     if (canDetectPlayer && wakeResolved.ok) {
+      const preArmDeviceId = opts.device || "*";
+      const preArmRes = await controlBenchWindow(baseUrl, token, {
+        deviceId: preArmDeviceId,
+        action: "open",
+        maxMinutes: 30,
+        allowOffline: true,
+      });
+      if (!preArmRes.ok) {
+        return {
+          exitCode: 1,
+          archiveDir: null,
+          summary: null,
+          turns: [],
+          wakeEvents,
+          errorMessage:
+            preArmRes.data?.message ||
+            `唤醒前预置测试时间窗失败（HTTP ${preArmRes.status}），已停止外放唤醒录音`,
+        };
+      }
+      wakeBenchDeviceId = preArmDeviceId;
       const wakeRes = await attemptAutoWake({
         baseUrl,
         token,
@@ -438,9 +470,11 @@ export async function runLiveDebugBench(opts = {}) {
       wakeEvents.push(wakeRes.event);
       if (wakeRes.ok && wakeRes.device) {
         targetDevice = wakeRes.device;
+        wakeBenchDeviceId = targetDevice.device_id;
         const devWord = String(targetDevice.wake_word || "").trim();
         if (devWord) wakeWord = devWord;
       } else {
+        await closeWakeBenchWindow();
         return {
           exitCode: 1,
           archiveDir: null,
@@ -463,6 +497,7 @@ export async function runLiveDebugBench(opts = {}) {
     }
   }
   if (!targetDevice) {
+    await closeWakeBenchWindow();
     return {
       exitCode: 1,
       archiveDir: null,
@@ -529,6 +564,34 @@ export async function runLiveDebugBench(opts = {}) {
       });
       return devSnapshot;
     }
+    if (!wakeBenchDeviceId) {
+      const winRes = await controlBenchWindow(baseUrl, token, {
+        deviceId,
+        action: "open",
+        maxMinutes: 30,
+      });
+      if (!winRes.ok) {
+        wakeDegradedReason = `${winRes.data?.message || `唤醒前打开测试时间窗失败（HTTP ${winRes.status}）`}，已降级为仅服务端验证`;
+        wakeEvents.push({
+          at: new Date().toISOString(),
+          trigger,
+          wake_word: wakeWord,
+          recording: wakeResolved.asset?.filename || null,
+          source_type: wakeResolved.asset?.source_type || null,
+          audio_origin: wakeResolved.asset?.audio_origin || wakeResolved.asset?.source_type || null,
+          speaker: wakeResolved.asset?.speaker || null,
+          dataset: wakeResolved.asset?.dataset || null,
+          license: wakeResolved.asset?.license || null,
+          attempts: 0,
+          success: false,
+          elapsed_ms: 0,
+          session_id_after: devSnapshot.session_id || null,
+          error: wakeDegradedReason,
+        });
+        return devSnapshot;
+      }
+      wakeBenchDeviceId = deviceId;
+    }
     const wakeRes = await attemptAutoWake({
       baseUrl,
       token,
@@ -553,13 +616,12 @@ export async function runLiveDebugBench(opts = {}) {
     return devSnapshot;
   };
 
-  targetDevice = await ensureAwakeForInject(targetDevice, "standby");
-
-  // 2. 开启完整过程记录（并记住原始状态，结束与信号中断必恢复）
+  // 2. 注册清理与过程记录恢复（无论唤醒/注入/异常/中断，必定恢复过程记录并关闭唤醒前打开的测试时间窗）
   const startedAtMs = Date.now();
   let previousTraceEnabled = null;
   let traceRestored = false;
   const restoreTrace = async () => {
+    await closeWakeBenchWindow();
     if (traceRestored || previousTraceEnabled === null) return;
     traceRestored = true;
     try {
@@ -572,16 +634,17 @@ export async function runLiveDebugBench(opts = {}) {
     }
   };
   const unregisterSignals = registerSignalCleanup(restoreTrace);
-  const enableTraceRes = await debugFetch(baseUrl, token, "/debug/v1/process-trace", {
-    method: "POST",
-    body: { enabled: true, flush: false },
-  });
-  if (enableTraceRes.ok && typeof enableTraceRes.data?.previous_enabled === "boolean") {
-    previousTraceEnabled = enableTraceRes.data.previous_enabled;
-  }
-
   const results = [];
   try {
+    targetDevice = await ensureAwakeForInject(targetDevice, "standby");
+    const enableTraceRes = await debugFetch(baseUrl, token, "/debug/v1/process-trace", {
+      method: "POST",
+      body: { enabled: true, flush: false },
+    });
+    if (enableTraceRes.ok && typeof enableTraceRes.data?.previous_enabled === "boolean") {
+      previousTraceEnabled = enableTraceRes.data.previous_enabled;
+    }
+
     for (let i = 0; i < corpusTurns.length; i += 1) {
       const spec = corpusTurns[i];
       const turnIndex = i + 1;

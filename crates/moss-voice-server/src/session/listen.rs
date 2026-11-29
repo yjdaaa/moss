@@ -926,6 +926,30 @@ impl<'a> Session<'a> {
             _ => false,
         }
     }
+
+    /// n150 计时提醒专用的拾音占用检查：
+    /// 自动聆听下只要用户没在说话（非 speaking、未开启流式识别、无待收尾录音）即视为可播；
+    /// 按住说话（`manual`）或正在出声、识别、半句续听期间继续等待。
+    pub(super) fn timer_listening_occupied(&self) -> bool {
+        if self.listen.hold_check.is_some() || self.pending_listen_stop {
+            return true;
+        }
+        match &self.phase {
+            Phase::Listening(listening) => {
+                listening.manual
+                    || listening.speaking
+                    || listening.stream.is_some()
+                    || !listening.utterance.is_empty()
+                    || listening.hold_deadline.is_some()
+                    || listening.finalize_after_vad_seq.is_some()
+                    || self
+                        .vad_worker
+                        .as_ref()
+                        .is_some_and(crate::audio::worker::VadWorker::pending)
+            }
+            _ => false,
+        }
+    }
 }
 
 fn keyword_label(kind: moss_voice_providers::local::CommandKeyword) -> &'static str {

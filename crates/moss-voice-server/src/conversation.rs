@@ -1450,6 +1450,68 @@ impl TurnTrace {
     }
 }
 
+/// n150 主合成限流后暂停“下一句提前合成”预取的冷却时长（到期自动恢复；常连本轮对话结束也会立即重置）。
+pub(crate) const TTS_PREFETCH_COOLDOWN: Duration = Duration::from_secs(180);
+
+/// n150 同一会话内的“下一句提前合成”预取闸门：触发限流后冷却期改逐句合成，
+/// 冷却到期或本轮对话结束（`end_conversation`）时自动恢复预取。
+#[derive(Debug)]
+pub(crate) struct TtsPrefetchGate {
+    disabled_until: Mutex<Option<Instant>>,
+    cooldown: Duration,
+}
+
+impl Default for TtsPrefetchGate {
+    fn default() -> Self {
+        Self::new(TTS_PREFETCH_COOLDOWN)
+    }
+}
+
+impl TtsPrefetchGate {
+    pub(crate) fn new(cooldown: Duration) -> Self {
+        Self {
+            disabled_until: Mutex::new(None),
+            cooldown,
+        }
+    }
+
+    pub(crate) fn is_disabled(&self) -> bool {
+        let mut guard = self
+            .disabled_until
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        match *guard {
+            Some(until) if Instant::now() < until => true,
+            Some(_) => {
+                *guard = None;
+                false
+            }
+            None => false,
+        }
+    }
+
+    /// 触发限流后暂停预取。返回 `true` 表示本次是从“启用”转为“暂停”，用于避免同一次冷却内重复发警告。
+    pub(crate) fn disable_for_cooldown(&self) -> bool {
+        let now = Instant::now();
+        let mut guard = self
+            .disabled_until
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let was_disabled = guard.is_some_and(|until| now < until);
+        *guard = Some(now + self.cooldown);
+        !was_disabled
+    }
+
+    /// 立即恢复预取（常连会话 `end_conversation` 时调用）。
+    pub(crate) fn reset(&self) {
+        let mut guard = self
+            .disabled_until
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        *guard = None;
+    }
+}
+
 struct Turn {
     started: Instant,
     measured: Mutex<std::collections::HashSet<&'static str>>,
@@ -1474,8 +1536,8 @@ struct Turn {
     live_bench_window: Option<Arc<dyn Fn() -> bool + Send + Sync>>,
     /// n147 本轮是否已降级到本地兜底合成：一旦置 true，本轮剩余句子（含已预取的下一句）统一改用兜底合成；下一轮重置为 false。
     tts_fallen_back: std::sync::atomic::AtomicBool,
-    /// n147 本会话是否因主合成并发/限流停用“下一句提前合成”预取（跨轮共享直到会话结束）。
-    tts_prefetch_disabled: Arc<std::sync::atomic::AtomicBool>,
+    /// n147 / n150 本会话的“下一句提前合成”预取闸门（限流暂停，冷却到期或 `end_conversation` 恢复）。
+    tts_prefetch_disabled: Arc<TtsPrefetchGate>,
 }
 
 /// 命令词类别的中文名（完整过程记录用）。
@@ -1835,13 +1897,11 @@ impl Turn {
 
     fn note_rate_limit_disable_prefetch(&self, category: TtsFailureCategory) {
         if category == TtsFailureCategory::RateLimit
-            && !self
-                .tts_prefetch_disabled
-                .swap(true, std::sync::atomic::Ordering::AcqRel)
+            && self.tts_prefetch_disabled.disable_for_cooldown()
         {
             self.send(TurnEvent::Warning(ProviderError::with_category(
                 moss_voice_providers::DiagCategory::Quota,
-                "主语音合成触发并发或限流，本会话已停用下一句提前合成（改为逐句合成）",
+                "主语音合成触发并发或限流，本会话已停用下一句提前合成（改为逐句合成，本轮对话结束或冷却后自动恢复）",
             )));
         }
     }
@@ -2065,9 +2125,7 @@ impl Turn {
                 && !self
                     .tts_fallen_back
                     .load(std::sync::atomic::Ordering::Acquire)
-                && !self
-                    .tts_prefetch_disabled
-                    .load(std::sync::atomic::Ordering::Acquire);
+                && !self.tts_prefetch_disabled.is_disabled();
             let maybe_pcm = if can_prefetch && let Some(rx) = sentence_rx.as_deref_mut() {
                 tokio::select! {
                     biased;
@@ -3759,7 +3817,7 @@ pub fn spawn_turn_gated(
         None,
         simulated,
         None,
-        Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        Arc::new(TtsPrefetchGate::default()),
     )
 }
 
@@ -3775,7 +3833,7 @@ pub(crate) fn spawn_turn_traced(
     turn_trace: Option<TurnTrace>,
     simulated: bool,
     live_bench_window: Option<Arc<dyn Fn() -> bool + Send + Sync>>,
-    tts_prefetch_disabled: Arc<std::sync::atomic::AtomicBool>,
+    tts_prefetch_disabled: Arc<TtsPrefetchGate>,
 ) -> (
     tokio::task::JoinHandle<()>,
     tokio::sync::mpsc::UnboundedReceiver<TurnEvent>,

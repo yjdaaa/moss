@@ -18,10 +18,13 @@ import {
 const execFileAsync = promisify(execFile);
 const SCRIPT_PATH = fileURLToPath(new URL("../voice-bench/live-xiaozhi-debug.mjs", import.meta.url));
 
-function startFakeDebugServer({ token, devices, turnBehavior }) {
+function startFakeDebugServer({ token, devices, turnBehavior, userStopped = false }) {
   const traceCalls = [];
+  const benchActions = [];
   const turnStore = new Map();
   let turnSeq = 0;
+  let benchWindowOpen = false;
+  let pendingBench = null;
 
   const server = http.createServer((req, res) => {
     const auth = req.headers.authorization || "";
@@ -37,16 +40,84 @@ function startFakeDebugServer({ token, devices, turnBehavior }) {
     });
     req.on("end", () => {
       const jsonBody = body ? JSON.parse(body) : {};
+      const currentDevices = typeof devices === "function" ? devices() : devices;
       if (req.method === "GET" && url.pathname === "/debug/v1/devices") {
         res.writeHead(200, { "Content-Type": "application/json" });
         res.end(
           JSON.stringify({
             mode: "chat",
             active_laser_job: false,
-            devices: typeof devices === "function" ? devices() : devices,
+            devices: currentDevices,
           }),
         );
         return;
+      }
+      if (req.method === "POST" && url.pathname === "/debug/v1/bench-window") {
+        benchActions.push({ ...jsonBody, at: Date.now() });
+        if (jsonBody.action === "open") {
+          if (userStopped) {
+            res.writeHead(403, { "Content-Type": "application/json" });
+            res.end(
+              JSON.stringify({
+                error: "bench_window_user_stopped",
+                message: "用户已在桌面结束测试，请在桌面重新开启联调开关授权",
+              }),
+            );
+            return;
+          }
+          const online = currentDevices.find(
+            (d) => jsonBody.device_id === "*" || d.device_id === jsonBody.device_id,
+          );
+          if (!online) {
+            if (jsonBody.allow_offline === true) {
+              pendingBench = { device_id: jsonBody.device_id, max_minutes: jsonBody.max_minutes ?? 30 };
+              res.writeHead(200, { "Content-Type": "application/json" });
+              res.end(
+                JSON.stringify({
+                  device_id: jsonBody.device_id,
+                  action: "open",
+                  pending: true,
+                  bench_window: null,
+                }),
+              );
+              return;
+            }
+            res.writeHead(404, { "Content-Type": "application/json" });
+            res.end(JSON.stringify({ error: "device_offline", message: "设备当前不在线" }));
+            return;
+          }
+          benchWindowOpen = true;
+          pendingBench = null;
+          res.writeHead(200, { "Content-Type": "application/json" });
+          res.end(
+            JSON.stringify({
+              device_id: online.device_id,
+              action: "open",
+              bench_window: {
+                device_id: online.device_id,
+                session_id: online.session_id,
+                active: true,
+                max_minutes: jsonBody.max_minutes ?? 30,
+              },
+            }),
+          );
+          return;
+        }
+        if (jsonBody.action === "close") {
+          const closed = benchWindowOpen || Boolean(pendingBench);
+          benchWindowOpen = false;
+          pendingBench = null;
+          res.writeHead(200, { "Content-Type": "application/json" });
+          res.end(
+            JSON.stringify({
+              device_id: jsonBody.device_id,
+              action: "close",
+              closed,
+              bench_window: null,
+            }),
+          );
+          return;
+        }
       }
       if (req.method === "POST" && url.pathname === "/debug/v1/process-trace") {
         const prev = traceCalls.length === 0 ? false : traceCalls[traceCalls.length - 1].enabled;
@@ -107,6 +178,13 @@ function startFakeDebugServer({ token, devices, turnBehavior }) {
         port: addr.port,
         baseUrl: `http://127.0.0.1:${addr.port}`,
         traceCalls,
+        benchActions,
+        get benchWindowOpen() {
+          return benchWindowOpen;
+        },
+        get pendingBench() {
+          return pendingBench;
+        },
         close: () => new Promise((r) => server.close(r)),
       });
     });
@@ -594,6 +672,7 @@ test("n146 文字直通在常连待机（audio_channel_open=false）时先用唤
       "utf8",
     );
     const playedWavs = [];
+    let benchOpenBeforeWakePlay = false;
     const res = await runLiveDebugBench({
       runtimeDir: runtimeWake,
       url: fakeWake.baseUrl,
@@ -601,6 +680,7 @@ test("n146 文字直通在常连待机（audio_channel_open=false）时先用唤
       pollIntervalMs: 20,
       wakeTimeoutMs: 500,
       playWavFn: async (wavPath, { spec }) => {
+        benchOpenBeforeWakePlay = fakeWake.benchWindowOpen;
         playedWavs.push({ wavPath, text: spec.text });
         liveDevice.audio_channel_open = true;
         liveDevice.state = "listening";
@@ -609,6 +689,10 @@ test("n146 文字直通在常连待机（audio_channel_open=false）时先用唤
     });
     assert.equal(res.exitCode, 0);
     assert.equal(playedWavs.length, 1, "常连待机态注入前须先外放唤醒词录音");
+    assert.equal(benchOpenBeforeWakePlay, true, "外放唤醒词录音前必须先打开测试时间窗");
+    assert.equal(fakeWake.benchWindowOpen, false, "联调结束后必须关闭唤醒前打开的测试时间窗");
+    assert.ok(fakeWake.benchActions.some((a) => a.action === "open"));
+    assert.ok(fakeWake.benchActions.some((a) => a.action === "close"));
     assert.equal(playedWavs[0].text, "你好大白");
     assert.equal(injectedWhileAudioOpen, true, "文字注入必须在音频通道打开后进行");
     assert.equal(res.summary.audio_channel_closed_turns, 0);
@@ -774,5 +858,140 @@ test("n147 文字直通报告统计每轮合成降级句数、兜底模型与失
   } finally {
     await fake.close();
     rmSync(runtimeDir, { recursive: true, force: true });
+  }
+});
+
+test("n150 文字直通离线唤醒前须预置测试时间窗，遇 403 user_stopped 时不得外放唤醒录音", async () => {
+  const debugToken = "fake_n150_live_prearm_token_0123456789abcdef";
+  const makeWav = (filePath) => {
+    const numSamples = 1600;
+    const dataSize = numSamples * 2;
+    const buf = Buffer.alloc(44 + dataSize);
+    buf.write("RIFF", 0);
+    buf.writeUInt32LE(36 + dataSize, 4);
+    buf.write("WAVE", 8);
+    buf.write("fmt ", 12);
+    buf.writeUInt32LE(16, 16);
+    buf.writeUInt16LE(1, 20);
+    buf.writeUInt16LE(1, 22);
+    buf.writeUInt32LE(16000, 24);
+    buf.writeUInt32LE(32000, 28);
+    buf.writeUInt16LE(2, 32);
+    buf.writeUInt16LE(16, 34);
+    buf.write("data", 36);
+    buf.writeUInt32LE(dataSize, 40);
+    writeFileSync(filePath, buf);
+  };
+
+  // 1. 离线设备 -> 预置 allow_offline=true 成功后再外放唤醒录音，结束后关闭窗口
+  const runtime1 = mkdtempSync(join(tmpdir(), "moss-n150-live-off-"));
+  const spDir1 = join(runtime1, "voice-bench", "recordings", "我");
+  mkdirSync(spDir1, { recursive: true });
+  makeWav(join(spDir1, "wake_word.wav"));
+  writeFileSync(join(spDir1, "wake_word.json"), JSON.stringify({ text: "你好小智", speaker: "我" }), "utf8");
+  mkdirSync(join(runtime1, "debug"), { recursive: true });
+  writeFileSync(join(runtime1, "debug", "voice-debug.token"), debugToken, "utf8");
+  const corpus1 = join(runtime1, "corpus.json");
+  writeFileSync(
+    corpus1,
+    JSON.stringify({ name: "n150-off", turns: [{ id: "t1", label: "快查", text: "激光机现在什么状态" }] }),
+    "utf8",
+  );
+  const liveDevices = [];
+  const fake1 = await startFakeDebugServer({
+    token: debugToken,
+    devices: () => liveDevices,
+    turnBehavior: ({ deviceId, turnId, turn, text }) => ({
+      turn_id: turnId,
+      device_id: deviceId,
+      session_id: "sess-n150-woke",
+      turn,
+      simulated: true,
+      status: "done",
+      outcome: "done",
+      route: "fast_read",
+      injected_text: text,
+      corrected_text: text,
+      stages_ms: { turn_end: 40 },
+      tools: [],
+      reply: "激光机空闲。",
+      spoken: "激光机空闲。",
+      playback: { frames: 6, underruns: 0, stall_ms: 0 },
+      device_online: true,
+      device_state: "listening",
+      device_level: 0,
+    }),
+  });
+  try {
+    let pendingBeforePlay = false;
+    const res = await runLiveDebugBench({
+      runtimeDir: runtime1,
+      url: fake1.baseUrl,
+      corpus: corpus1,
+      pollIntervalMs: 20,
+      wakeTimeoutMs: 500,
+      playWavFn: async () => {
+        pendingBeforePlay = Boolean(fake1.pendingBench);
+        liveDevices.push({
+          device_id: "aa:bb:cc:dd:ee:01",
+          session_id: "sess-n150-woke",
+          state: "listening",
+          level: 0,
+          transport: "websocket",
+          audio_channel_open: true,
+          wake_word: "你好小智",
+        });
+        return { started_at_ms: Date.now(), ended_at_ms: Date.now() + 10, duration_ms: 10 };
+      },
+    });
+    assert.equal(res.exitCode, 0, `离线预置后唤醒注入应通过：${res.errorMessage}`);
+    assert.equal(pendingBeforePlay, true, "外放唤醒录音前必须已调用 allow_offline=true 预置时间窗");
+    assert.equal(fake1.benchActions[0]?.action, "open");
+    assert.equal(fake1.benchActions[0]?.allow_offline, true);
+    assert.equal(fake1.benchActions.at(-1)?.action, "close");
+  } finally {
+    await fake1.close();
+    rmSync(runtime1, { recursive: true, force: true });
+  }
+
+  // 2. 服务端返回 403 bench_window_user_stopped -> 不得调用 playWavFn，直接非 0 退出
+  const fake2 = await startFakeDebugServer({
+    token: debugToken,
+    devices: [],
+    userStopped: true,
+    turnBehavior: () => ({}),
+  });
+  const runtime2 = mkdtempSync(join(tmpdir(), "moss-n150-live-403-"));
+  const spDir2 = join(runtime2, "voice-bench", "recordings", "我");
+  mkdirSync(spDir2, { recursive: true });
+  makeWav(join(spDir2, "wake_word.wav"));
+  writeFileSync(join(spDir2, "wake_word.json"), JSON.stringify({ text: "你好小智", speaker: "我" }), "utf8");
+  mkdirSync(join(runtime2, "debug"), { recursive: true });
+  writeFileSync(join(runtime2, "debug", "voice-debug.token"), debugToken, "utf8");
+  const corpus2 = join(runtime2, "corpus.json");
+  writeFileSync(
+    corpus2,
+    JSON.stringify({ name: "n150-403", turns: [{ id: "t1", label: "快查", text: "激光机现在什么状态" }] }),
+    "utf8",
+  );
+  try {
+    let playCalls = 0;
+    const res = await runLiveDebugBench({
+      runtimeDir: runtime2,
+      url: fake2.baseUrl,
+      corpus: corpus2,
+      pollIntervalMs: 20,
+      wakeTimeoutMs: 500,
+      playWavFn: async () => {
+        playCalls += 1;
+        return { started_at_ms: 0, ended_at_ms: 10, duration_ms: 10 };
+      },
+    });
+    assert.equal(res.exitCode, 1);
+    assert.equal(playCalls, 0, "403 user_stopped 时绝不得外放唤醒词录音");
+    assert.match(res.errorMessage || "", /用户已在桌面结束测试/);
+  } finally {
+    await fake2.close();
+    rmSync(runtime2, { recursive: true, force: true });
   }
 });

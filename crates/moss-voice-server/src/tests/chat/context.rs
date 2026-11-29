@@ -477,3 +477,364 @@ fn r77_timer_reminder_waits_for_active_turn_without_interrupting_and_speaks_afte
         vec!["tts:start", "句:提醒：关掉气泵", "tts:stop"]
     );
 }
+
+/// n150 回归：
+/// 1. 自动聆听模式（mode=auto）且用户安静时，到点计时提醒必须立刻播报，不被 `listening_occupied` 永久卡住；
+/// 2. 计时提醒播报期间收到紧随上轮结束的固件 `listen start`，不得打断提醒，播完再恢复聆听；
+/// 3. 计时提醒在开口发首帧前被打断或合成失败，保留在队首且不记“正在播报”，冷却后重试成功；
+///    连续达到上限（3 次）失败时出队并写警告事件；
+/// 4. WebSocket 会话优雅关闭前若仍有未播计时提醒，先下发屏幕 `Alert` 再断开并记事件。
+#[test]
+fn n150_timer_auto_listening_trailing_listen_start_retry_and_ws_close_alert() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    // --- 场景 1 & 2：自动聆听下安静可播 + 紧随的 listen start 不打断提醒 ---
+    let llm1 = Arc::new(FakeLlm {
+        rounds: Mutex::new(VecDeque::from([say(&["当前状态正常。"])])),
+        ..FakeLlm::default()
+    });
+    let asr1 = Arc::new(FakeAsr {
+        replies: Mutex::new(VecDeque::from([Ok("今天天气怎么样".into())])),
+        ..Default::default()
+    });
+    let conv1 = Conversation::new(
+        asr1,
+        llm1,
+        Arc::new(FakeTts::default()),
+        Arc::new(FastTools::default()),
+        ConversationSettings {
+            read_only_shortcuts: false,
+            ..ConversationSettings::default()
+        },
+    );
+    let registry1 = Arc::new(FakeRegistry::default());
+    let server1 = VoiceServer::start(
+        ServerConfig {
+            bind: IpAddr::V4(Ipv4Addr::LOCALHOST),
+            ws_port: 0,
+            http_port: 0,
+            mode: ServerMode::Chat,
+            conversation: Some(Arc::new(conv1)),
+            ..ServerConfig::default()
+        },
+        registry1.clone(),
+    )
+    .unwrap();
+    let mut dev1 = chat_device(&server1, &registry1, 1);
+
+    // 进入自动聆听模式且保持安静（未发上行语音）
+    send_json(
+        &mut dev1,
+        r#"{"type":"listen","state":"start","mode":"auto"}"#,
+    );
+    wait_until("进入自动聆听态", || {
+        server1
+            .active_device_sessions()
+            .iter()
+            .any(|s| s.state == "listening")
+    });
+    server1
+        .device_request(
+            DEVICE,
+            crate::DeviceRequest::TimerReminder {
+                id: "t-auto-quiet".into(),
+                speech: "提醒：检查水冷".into(),
+            },
+        )
+        .unwrap();
+    let auto_items = collect_items(&mut dev1);
+    assert_eq!(
+        texts(&auto_items),
+        vec!["tts:start", "句:提醒：检查水冷", "tts:stop"],
+        "自动聆听安静期到点计时提醒应立即播报"
+    );
+
+    // 紧接着测试：正常对话播报期间到点 -> 提醒开始 tts:start 后收到固件补发 listen start，不能打断提醒
+    speak_manual(&mut dev1, 1, 300);
+    assert_eq!(read_json(&mut dev1)["text"], "今天天气怎么样");
+    server1
+        .device_request(
+            DEVICE,
+            crate::DeviceRequest::TimerReminder {
+                id: "t-trailing-listen".into(),
+                speech: "提醒：清理排风".into(),
+            },
+        )
+        .unwrap();
+    let first = collect_items(&mut dev1);
+    assert_eq!(
+        texts(&first),
+        vec!["tts:start", "句:当前状态正常。", "tts:stop"]
+    );
+    // 等提醒开始播报（tts:start）瞬间补发固件 listen start（模拟固件收到上轮 tts:stop 后紧跟发来的消息）
+    let mut reminder_events = Vec::new();
+    let mut sent_trailing_listen = false;
+    loop {
+        match dev1.read().unwrap() {
+            Message::Text(t) => {
+                let v: Value = serde_json::from_str(&t).unwrap();
+                if v["type"] == "tts" {
+                    let st = v["state"].as_str().unwrap_or("");
+                    match st {
+                        "start" => {
+                            reminder_events.push("tts:start".to_owned());
+                            if !sent_trailing_listen {
+                                sent_trailing_listen = true;
+                                send_json(
+                                    &mut dev1,
+                                    r#"{"type":"listen","state":"start","mode":"auto"}"#,
+                                );
+                            }
+                        }
+                        "sentence_start" => {
+                            reminder_events
+                                .push(format!("句:{}", v["text"].as_str().unwrap_or("")));
+                        }
+                        "stop" => {
+                            reminder_events.push("tts:stop".to_owned());
+                            break;
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            Message::Binary(_) => {}
+            other => panic!("意外消息：{other:?}"),
+        }
+    }
+    assert_eq!(
+        reminder_events,
+        vec!["tts:start", "句:提醒：清理排风", "tts:stop"],
+        "计时提醒播报期间收到紧随的 listen start 不得打断提醒"
+    );
+    wait_until(
+        "提醒播完后自动进入补发请求的 listening 态",
+        || {
+            server1
+                .active_device_sessions()
+                .iter()
+                .any(|s| s.state == "listening")
+        },
+    );
+    drop(dev1);
+    server1.stop();
+
+    // --- 场景 3：开口发首帧前失败/打断时保留队首重试，超 3 次放弃并记警告 ---
+    struct ScriptedTimerTts {
+        fail_until: AtomicUsize,
+        calls: AtomicUsize,
+    }
+    impl Tts for ScriptedTimerTts {
+        fn synthesize<'a>(&'a self, _text: &'a str) -> BoxFuture<'a, Result<Pcm, ProviderError>> {
+            Box::pin(async move {
+                let n = self.calls.fetch_add(1, Ordering::AcqRel) + 1;
+                if n <= self.fail_until.load(Ordering::Acquire) {
+                    return Err(ProviderError::new("合成临时失败"));
+                }
+                Ok(Pcm {
+                    samples: tone(24_000, 440.0, 160, 6000.0),
+                    sample_rate: 24_000,
+                })
+            })
+        }
+    }
+    let tts3 = Arc::new(ScriptedTimerTts {
+        fail_until: AtomicUsize::new(1),
+        calls: AtomicUsize::new(0),
+    });
+    let conv3 = Conversation::new(
+        Arc::new(FakeAsr::default()),
+        Arc::new(FakeLlm::default()),
+        tts3.clone(),
+        Arc::new(NoTools),
+        ConversationSettings::default(),
+    );
+    let registry3 = Arc::new(FakeRegistry::default());
+    let server3 = VoiceServer::start(
+        ServerConfig {
+            bind: IpAddr::V4(Ipv4Addr::LOCALHOST),
+            ws_port: 0,
+            http_port: 0,
+            mode: ServerMode::Chat,
+            conversation: Some(Arc::new(conv3)),
+            ..ServerConfig::default()
+        },
+        registry3.clone(),
+    )
+    .unwrap();
+    let mut dev3 = chat_device(&server3, &registry3, 1);
+
+    // 第 1 次合成失败（未发首帧）-> 不出队、不记“正在播报”，500ms 退避后第 2 次重试成功
+    server3
+        .device_request(
+            DEVICE,
+            crate::DeviceRequest::TimerReminder {
+                id: "t-retry-ok".into(),
+                speech: "提醒：重试播报".into(),
+            },
+        )
+        .unwrap();
+    let retried = collect_items(&mut dev3);
+    assert_eq!(
+        texts(&retried),
+        vec!["tts:start", "句:提醒：重试播报", "tts:stop"]
+    );
+    assert!(
+        retried.iter().any(|it| matches!(it, Item::Frame)),
+        "重试成功后应实际发出音频帧"
+    );
+    assert_eq!(tts3.calls.load(Ordering::Acquire), 2);
+    let spoken_count = server3
+        .status()
+        .events
+        .iter()
+        .filter(|e| e.text.contains("正在播报：提醒：重试播报"))
+        .count();
+    assert_eq!(spoken_count, 1, "真正开口后只应记 1 次“正在播报”");
+
+    // 连续 3 次未开口即失败 -> 放弃并写入警告事件
+    tts3.fail_until.store(usize::MAX, Ordering::Release);
+    server3
+        .device_request(
+            DEVICE,
+            crate::DeviceRequest::TimerReminder {
+                id: "t-retry-drop".into(),
+                speech: "提醒：彻底失败".into(),
+            },
+        )
+        .unwrap();
+    wait_until("连续 3 次失败后出队并记警告事件", || {
+        server3.status().events.iter().any(|e| {
+            e.text.contains("连续 3 次被打断或合成失败，未播报")
+                && e.text.contains("提醒：彻底失败")
+        })
+    });
+    assert!(
+        !server3
+            .status()
+            .events
+            .iter()
+            .any(|e| e.text.contains("正在播报：提醒：彻底失败")),
+        "未发首帧的失败提醒绝不能误记“正在播报”"
+    );
+    drop(dev3);
+    server3.stop();
+
+    // --- 场景 4：WebSocket 退出关闭前仍有未播计时提醒 -> 先发屏幕 Alert 再断开并记事件 ---
+    let conv4 = Conversation::new(
+        Arc::new(FakeAsr {
+            replies: Mutex::new(VecDeque::from([Ok("再见".into())])),
+            ..Default::default()
+        }),
+        Arc::new(FakeLlm::default()),
+        Arc::new(FakeTts::default()),
+        Arc::new(NoTools),
+        ConversationSettings::default(),
+    );
+    let registry4 = Arc::new(FakeRegistry::default());
+    let server4 = VoiceServer::start(
+        ServerConfig {
+            bind: IpAddr::V4(Ipv4Addr::LOCALHOST),
+            ws_port: 0,
+            http_port: 0,
+            mode: ServerMode::Chat,
+            conversation: Some(Arc::new(conv4)),
+            ..ServerConfig::default()
+        },
+        registry4.clone(),
+    )
+    .unwrap();
+    let mut dev4 = chat_device(&server4, &registry4, 1);
+    speak_manual(&mut dev4, 1, 300);
+    assert_eq!(read_json(&mut dev4)["text"], "再见");
+    // 等退出轮进入 tts:start 后投递计时提醒（此时正在播报再见，不会打断退出）
+    loop {
+        let v = read_json(&mut dev4);
+        if v["type"] == "tts" && v["state"] == "start" {
+            break;
+        }
+    }
+    server4
+        .device_request(
+            DEVICE,
+            crate::DeviceRequest::TimerReminder {
+                id: "t-ws-close".into(),
+                speech: "提醒：带走钥匙".into(),
+            },
+        )
+        .unwrap();
+
+    let mut saw_tts_stop = false;
+    let mut alert_msg: Option<Value> = None;
+    loop {
+        match dev4.read() {
+            Ok(Message::Text(t)) => {
+                let v: Value = serde_json::from_str(&t).unwrap();
+                if v["type"] == "tts" && v["state"] == "stop" {
+                    saw_tts_stop = true;
+                } else if v["type"] == "alert" {
+                    assert!(saw_tts_stop, "Alert 应在退出再见 tts:stop 之后下发");
+                    alert_msg = Some(v);
+                }
+            }
+            Ok(Message::Binary(_)) => {}
+            Ok(Message::Close(_)) | Err(_) => break,
+            _ => {}
+        }
+    }
+    let alert = alert_msg.expect("WebSocket 断开前必须先下发屏幕 Alert");
+    assert_eq!(alert["status"], "计时提醒");
+    assert_eq!(alert["message"], "提醒：带走钥匙");
+    wait_until("写入连接关闭前已在屏幕提示事件", || {
+        server4.status().events.iter().any(|e| {
+            e.text.contains("连接即将关闭，已在屏幕提示") && e.text.contains("提醒：带走钥匙")
+        })
+    });
+    server4.stop();
+}
+
+/// n150 回归：内置语音服务停机时，把仍未到期的计时提醒逐条写入来源小智的警告事件并清空计时器表。
+#[test]
+fn n150_voice_server_shutdown_logs_unfired_timers() {
+    use crate::state::{DiagSource, DiagnosticsLog, EventLevel};
+    use crate::timer::TimerStore;
+
+    let diagnostics = DiagnosticsLog::new();
+    let timers = Arc::new(TimerStore::new());
+    timers.set("dev-a", 120, Some("关掉气泵")).unwrap();
+    timers.set("dev-b", 300, None).unwrap();
+    assert_eq!(timers.active_count(), 2);
+
+    let server = VoiceServer::start(
+        ServerConfig {
+            bind: IpAddr::V4(Ipv4Addr::LOCALHOST),
+            ws_port: 0,
+            http_port: 0,
+            mode: ServerMode::Echo,
+            diagnostics: diagnostics.clone(),
+            timers: timers.clone(),
+            ..ServerConfig::default()
+        },
+        Arc::new(FakeRegistry::default()),
+    )
+    .unwrap();
+    server.stop();
+
+    assert_eq!(timers.active_count(), 0, "停机后未到期计时器应已清空");
+    let events = diagnostics.events();
+    let lost_events: Vec<_> = events
+        .iter()
+        .filter(|e| {
+            e.source == DiagSource::Xiaozhi
+                && e.level == EventLevel::Warn
+                && e.text.contains("内置语音服务已停止，未到期计时提醒已丢失")
+        })
+        .collect();
+    assert_eq!(
+        lost_events.len(),
+        2,
+        "每条未到期提醒停机时都应逐条写入来源小智的警告事件，实际：{events:?}"
+    );
+    assert!(lost_events.iter().any(|e| e.text.contains("关掉气泵")));
+    assert!(lost_events.iter().any(|e| e.text.contains("计时时间到了")));
+}

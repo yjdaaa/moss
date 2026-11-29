@@ -117,9 +117,46 @@ impl BenchWindowEntry {
     }
 }
 
+/// VC1 / n150 离线预开窗（待设备接入即锁定）视图。
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct PendingBenchWindowView {
+    pub device_id: String,
+    pub max_minutes: u32,
+    pub armed_at: u64,
+    pub wait_expires_at: u64,
+}
+
+/// VC1 / n150 开窗返回：在线设备立即生效，离线预开窗等待设备接入即锁定。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BenchWindowOpenOutcome {
+    Active(BenchWindowView),
+    Pending(PendingBenchWindowView),
+}
+
+#[derive(Debug, Clone)]
+struct PendingBenchWindow {
+    device_id: String,
+    max_minutes: u32,
+    armed_at: u64,
+    wait_expires_at: u64,
+    wait_deadline: Instant,
+}
+
+impl PendingBenchWindow {
+    fn to_view(&self) -> PendingBenchWindowView {
+        PendingBenchWindowView {
+            device_id: self.device_id.clone(),
+            max_minutes: self.max_minutes,
+            armed_at: self.armed_at,
+            wait_expires_at: self.wait_expires_at,
+        }
+    }
+}
+
 #[derive(Debug, Default)]
 struct BenchWindowStoreInner {
     entries: BTreeMap<String, BenchWindowEntry>,
+    pending: BTreeMap<String, PendingBenchWindow>,
     last_closed: BTreeMap<String, BenchWindowCloseRecord>,
 }
 
@@ -214,13 +251,133 @@ impl BenchWindowStore {
         device_id: &str,
         reason: BenchWindowCloseReason,
     ) -> Option<BenchWindowView> {
+        self.close_with_session(device_id, None, reason).0
+    }
+
+    /// 关闭指定设备的测试时间窗并清理其离线预开窗。
+    ///
+    /// 当 `reason == BenchWindowCloseReason::UserStopped` 且当前无打开窗口（例如两窗切换间隙）时，
+    /// 仍写入 `user_stopped` 关窗记录以阻断脚本自动重开，返回值第二项标记是否记录了用户终止或清除了预开窗。
+    pub fn close_with_session(
+        &self,
+        device_id: &str,
+        current_session_id: Option<&str>,
+        reason: BenchWindowCloseReason,
+    ) -> (Option<BenchWindowView>, bool) {
         let now = (self.now_fn)();
+        let Ok(mut guard) = self.inner.lock() else {
+            return (None, false);
+        };
+        let cancelled_pending = guard.pending.remove(device_id).is_some();
+        if let Some(entry) = guard.entries.remove(device_id) {
+            guard
+                .last_closed
+                .insert(device_id.to_owned(), entry.to_close_record(reason, now));
+            return (Some(entry.to_view(false)), true);
+        }
+        if reason == BenchWindowCloseReason::UserStopped {
+            let sid = current_session_id
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+                .or_else(|| {
+                    guard
+                        .last_closed
+                        .get(device_id)
+                        .map(|rec| rec.session_id.clone())
+                })
+                .unwrap_or_default();
+            guard.last_closed.insert(
+                device_id.to_owned(),
+                BenchWindowCloseRecord {
+                    device_id: device_id.to_owned(),
+                    session_id: sid,
+                    reason: BenchWindowCloseReason::UserStopped,
+                    closed_at: now,
+                },
+            );
+            return (None, true);
+        }
+        (None, cancelled_pending)
+    }
+
+    /// 该设备最近一次关窗是否为用户在桌面手动点击“立即结束测试”。
+    pub fn is_user_stopped(&self, device_id: &str) -> bool {
+        self.inner.lock().ok().is_some_and(|guard| {
+            guard
+                .last_closed
+                .get(device_id)
+                .is_some_and(|rec| rec.reason == BenchWindowCloseReason::UserStopped)
+        })
+    }
+
+    /// 用户在桌面重新开启调试授权时清除 `user_stopped` 阻断标记。
+    pub fn clear_user_stopped(&self) {
+        if let Ok(mut guard) = self.inner.lock() {
+            guard
+                .last_closed
+                .retain(|_, rec| rec.reason != BenchWindowCloseReason::UserStopped);
+        }
+    }
+
+    /// 为离线待唤醒设备登记短期预开窗（设备接入并登记会话时在回 `hello` 前自动转为正式测试时间窗）。
+    pub fn pre_arm(
+        &self,
+        device_id: &str,
+        max_minutes: u32,
+        wait_ttl: Duration,
+    ) -> PendingBenchWindowView {
+        let clamped = max_minutes.clamp(1, MAX_BENCH_WINDOW_MINUTES);
+        let max_ttl = Duration::from_secs(u64::from(clamped) * 60);
+        let eff_wait = wait_ttl.min(max_ttl).max(Duration::from_secs(1));
+        let now = (self.now_fn)();
+        let wait_expires_at = now.saturating_add(eff_wait.as_secs().max(1));
+        let entry = PendingBenchWindow {
+            device_id: device_id.to_owned(),
+            max_minutes: clamped,
+            armed_at: now,
+            wait_expires_at,
+            wait_deadline: Instant::now() + eff_wait,
+        };
+        let view = entry.to_view();
+        if let Ok(mut guard) = self.inner.lock() {
+            guard.pending.insert(device_id.to_owned(), entry);
+        }
+        view
+    }
+
+    /// 若存在针对该设备（或一次性通配 `*`）且未过期的离线预开窗，且设备未被用户手动停止，
+    /// 则立即消费该预开窗并打开绑定 `(device_id, session_id)` 的正式测试时间窗。
+    pub fn activate_pending(&self, device_id: &str, session_id: &str) -> Option<BenchWindowView> {
+        let now = (self.now_fn)();
+        let now_inst = Instant::now();
         let mut guard = self.inner.lock().ok()?;
-        let entry = guard.entries.remove(device_id)?;
         guard
+            .pending
+            .retain(|_, p| now < p.wait_expires_at && now_inst < p.wait_deadline);
+        if guard
             .last_closed
-            .insert(device_id.to_owned(), entry.to_close_record(reason, now));
-        Some(entry.to_view(false))
+            .get(device_id)
+            .is_some_and(|rec| rec.reason == BenchWindowCloseReason::UserStopped)
+        {
+            guard.pending.remove(device_id);
+            return None;
+        }
+        let pending = guard
+            .pending
+            .remove(device_id)
+            .or_else(|| guard.pending.remove("*"))?;
+        let ttl = Duration::from_secs(u64::from(pending.max_minutes) * 60);
+        let entry = BenchWindowEntry {
+            device_id: device_id.to_owned(),
+            session_id: session_id.to_owned(),
+            opened_at: now,
+            expires_at: now.saturating_add(ttl.as_secs().max(1)),
+            max_minutes: pending.max_minutes,
+            deadline: now_inst + ttl,
+        };
+        let view = entry.to_view(true);
+        guard.entries.insert(device_id.to_owned(), entry);
+        Some(view)
     }
 
     pub fn close_if_session(
@@ -251,6 +408,7 @@ impl BenchWindowStore {
         let Ok(mut guard) = self.inner.lock() else {
             return Vec::new();
         };
+        guard.pending.clear();
         let keys: Vec<String> = guard.entries.keys().cloned().collect();
         let mut out = Vec::with_capacity(keys.len());
         for key in keys {
@@ -270,6 +428,9 @@ impl BenchWindowStore {
         let Ok(mut guard) = self.inner.lock() else {
             return Vec::new();
         };
+        guard
+            .pending
+            .retain(|_, p| now < p.wait_expires_at && now_inst < p.wait_deadline);
         let expired_keys: Vec<String> = guard
             .entries
             .iter()
@@ -991,6 +1152,8 @@ struct BenchWindowBody {
     open: Option<bool>,
     #[serde(default)]
     max_minutes: Option<u32>,
+    #[serde(default)]
+    allow_offline: bool,
 }
 
 async fn control_bench_window(
@@ -1032,13 +1195,30 @@ async fn control_bench_window(
                 }),
             );
         }
-        match state.shared.open_bench_window(device_id, max_minutes) {
-            Ok(view) => (
+        match state.shared.open_bench_window_with_options(
+            device_id,
+            max_minutes,
+            body.allow_offline,
+        ) {
+            Ok(BenchWindowOpenOutcome::Active(view)) => (
                 StatusCode::OK,
                 Json(json!({
                     "device_id": device_id,
                     "action": "open",
+                    "pending": false,
                     "bench_window": view,
+                })),
+            )
+                .into_response(),
+            Ok(BenchWindowOpenOutcome::Pending(pending)) => (
+                StatusCode::OK,
+                Json(json!({
+                    "device_id": device_id,
+                    "action": "open",
+                    "pending": true,
+                    "bench_window": Value::Null,
+                    "max_minutes": pending.max_minutes,
+                    "wait_expires_at": pending.wait_expires_at,
                 })),
             )
                 .into_response(),

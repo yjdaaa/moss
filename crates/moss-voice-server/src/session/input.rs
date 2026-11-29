@@ -543,9 +543,9 @@ impl<'a> Session<'a> {
                         "mode": if manual { "按住说话" } else if realtime { "实时" } else { "自动" },
                     }),
                 );
-                // 唤醒后设备紧接着发 listen start：不打断唤醒回应，播完再拾音
+                // 唤醒回应或到点计时提醒播报期间，设备紧随发来的 listen start 不打断播报，播完再拾音
                 if let Some(turn) = self.turn.as_mut()
-                    && turn.kind == TurnKind::Greeting
+                    && (turn.kind == TurnKind::Greeting || turn.is_timer_reminder)
                 {
                     turn.listen_after = Some(manual);
                     self.listen.listen_manual = manual;

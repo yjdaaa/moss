@@ -1874,13 +1874,44 @@ fn bench_window_last_closed_tracks_all_close_reasons_on_debug_api() {
         s1
     );
 
-    // 3. 新会话上线开窗 -> 直接断开 => device_disconnected，再重连上线后在 devices[0] 可见
+    // 3. 新会话上线：因上一步用户手动停止过，未重新授权前必须拒绝开窗（403 bench_window_user_stopped）；
+    //    桌面重新开启联调开关授权后才能再开窗 -> 直接断开 => device_disconnected
     let dev2 = chat_device(&server, &registry, 1);
     wait_until("dev2 上线", || {
         !server.active_device_sessions().is_empty()
     });
     let s2 = server.active_device_sessions()[0].session_id.clone();
     assert_ne!(s2, s1);
+    let blocked_open = client
+        .post(format!("{base}/debug/v1/bench-window"))
+        .header("Authorization", format!("Bearer {token}"))
+        .json(&serde_json::json!({
+            "device_id": DEVICE,
+            "action": "open",
+            "max_minutes": 10
+        }))
+        .send()
+        .unwrap();
+    assert_eq!(blocked_open.status(), 403);
+    let blocked_body: Value = blocked_open.json().unwrap();
+    assert_eq!(blocked_body["error"], "bench_window_user_stopped");
+
+    // 桌面重新授权（关闭再开启联调开关）清除 user_stopped 锁定
+    server.disable_debug_api();
+    let port = server
+        .enable_debug_api(0, token.into(), now, now + 3600, None)
+        .unwrap();
+    let base = format!("http://127.0.0.1:{port}");
+    let fetch_devices = |tok: &str| -> Value {
+        client
+            .get(format!("{base}/debug/v1/devices"))
+            .header("Authorization", format!("Bearer {tok}"))
+            .send()
+            .unwrap()
+            .json()
+            .unwrap()
+    };
+
     server.open_bench_window(DEVICE, 10).unwrap();
     drop(dev2);
     wait_until("dev2 离线", || server.active_device_sessions().is_empty());
@@ -2674,4 +2705,308 @@ fn n147_debug_tts_endpoints_enforce_auth_and_do_not_interfere_with_active_sessio
 
     drop(device);
     server.stop();
+}
+
+/// n150 回归：两个测试时间窗之间（当前无打开窗口）在桌面点击“立即结束测试”，
+/// 仍须写入 `user_stopped` 关窗记录，且服务端对后续 `open`（含 `allow_offline`）返回 403，
+/// 直到桌面重新开启联调开关授权。
+#[test]
+fn n150_user_stopped_between_windows_blocks_reopen_until_reauthorized() {
+    let conversation = Conversation::new(
+        Arc::new(FakeAsr::default()),
+        Arc::new(FakeLlm::default()),
+        Arc::new(FakeTts::default()),
+        Arc::new(NoTools),
+        ConversationSettings::default(),
+    );
+    let registry = Arc::new(FakeRegistry::default());
+    let server = VoiceServer::start(
+        ServerConfig {
+            bind: IpAddr::V4(Ipv4Addr::LOCALHOST),
+            ws_port: 0,
+            http_port: 0,
+            mode: ServerMode::Chat,
+            conversation: Some(Arc::new(conversation)),
+            idle_timeout: Duration::from_secs(60),
+            ..ServerConfig::default()
+        },
+        registry.clone(),
+    )
+    .unwrap();
+    let now = crate::unix_now();
+    let token = "tok_n150_user_stopped_between_windows_0123456789";
+    let port = server
+        .enable_debug_api(0, token.into(), now, now + 3600, None)
+        .unwrap();
+    let base = format!("http://127.0.0.1:{port}");
+    let client = reqwest::blocking::Client::builder()
+        .no_proxy()
+        .build()
+        .unwrap();
+
+    // 1. 设备开窗后断开 -> last_closed = device_disconnected，当前已无打开窗口
+    let dev1 = chat_device(&server, &registry, 1);
+    wait_until("dev1 上线", || {
+        !server.active_device_sessions().is_empty()
+    });
+    server.open_bench_window(DEVICE, 10).unwrap();
+    drop(dev1);
+    wait_until("dev1 离线", || server.active_device_sessions().is_empty());
+    assert!(server.bench_windows().is_empty());
+    assert_eq!(
+        server.bench_window_last_closed(DEVICE).unwrap().reason,
+        crate::BenchWindowCloseReason::DeviceDisconnected
+    );
+
+    // 2. 此时没有打开窗口，桌面用户点“立即结束测试”：必须返回 true 并覆盖为 user_stopped
+    assert!(
+        server.close_bench_window(
+            DEVICE,
+            crate::BenchWindowCloseReason::UserStopped,
+            "两个时间窗之间用户点击立即结束测试",
+        ),
+        "无活跃窗口时 UserStopped 也必须写入记录并返回 true"
+    );
+    assert_eq!(
+        server.bench_window_last_closed(DEVICE).unwrap().reason,
+        crate::BenchWindowCloseReason::UserStopped
+    );
+
+    // 3. 离线预置 open（allow_offline=true）必须被 403 拒绝
+    let pre_arm_res = client
+        .post(format!("{base}/debug/v1/bench-window"))
+        .header("Authorization", format!("Bearer {token}"))
+        .json(&serde_json::json!({
+            "device_id": DEVICE,
+            "action": "open",
+            "max_minutes": 10,
+            "allow_offline": true
+        }))
+        .send()
+        .unwrap();
+    assert_eq!(pre_arm_res.status(), 403);
+    assert_eq!(
+        pre_arm_res.json::<Value>().unwrap()["error"],
+        "bench_window_user_stopped"
+    );
+
+    // 4. 新会话上线后普通 open 也必须返回 403，且 devices 端点能看到 user_stopped
+    let dev2 = chat_device(&server, &registry, 1);
+    wait_until("dev2 上线", || {
+        !server.active_device_sessions().is_empty()
+    });
+    let devices_json: Value = client
+        .get(format!("{base}/debug/v1/devices"))
+        .header("Authorization", format!("Bearer {token}"))
+        .send()
+        .unwrap()
+        .json()
+        .unwrap();
+    assert_eq!(
+        devices_json["bench_window_last_closed"][DEVICE]["reason"],
+        "user_stopped"
+    );
+    let open_res = client
+        .post(format!("{base}/debug/v1/bench-window"))
+        .header("Authorization", format!("Bearer {token}"))
+        .json(&serde_json::json!({
+            "device_id": DEVICE,
+            "action": "open",
+            "max_minutes": 10
+        }))
+        .send()
+        .unwrap();
+    assert_eq!(open_res.status(), 403);
+    assert_eq!(
+        open_res.json::<Value>().unwrap()["error"],
+        "bench_window_user_stopped"
+    );
+
+    // 5. 桌面重新开启联调开关授权后恢复允许开窗
+    server.disable_debug_api();
+    let port2 = server
+        .enable_debug_api(0, token.into(), now, now + 3600, None)
+        .unwrap();
+    let open_after_reauth = client
+        .post(format!("http://127.0.0.1:{port2}/debug/v1/bench-window"))
+        .header("Authorization", format!("Bearer {token}"))
+        .json(&serde_json::json!({
+            "device_id": DEVICE,
+            "action": "open",
+            "max_minutes": 10
+        }))
+        .send()
+        .unwrap();
+    assert_eq!(open_after_reauth.status(), 200);
+
+    drop(dev2);
+    server.stop();
+}
+
+/// n150 回归（核实项 8）：设备离线时通过 `allow_offline: true` 预置测试时间窗，
+/// 设备随后上线瞬间即激活锁定，唤醒后的首轮真实音频对话已受 `sim_guard` 约束，不会出现未上锁空窗；
+/// 同时已 `user_stopped` 的设备不得被通配 `"*"` 预置窗口误激活。
+#[test]
+fn n150_allow_offline_pre_arm_locks_new_session_from_first_turn_and_respects_user_stopped() {
+    let asr = Arc::new(FakeAsr {
+        replies: Mutex::new(VecDeque::from([Ok("直接开始雕刻吧".into())])),
+        ..Default::default()
+    });
+    let llm = Arc::new(FakeLlm {
+        rounds: Mutex::new(VecDeque::from([
+            Round::Reply {
+                deltas: Vec::new(),
+                calls: vec![ToolCall::new(
+                    "call-prearm-1",
+                    "laser_workflow_tool",
+                    r#"{"action":"confirm_send","workflow_id":"wf-1","confirmed":true}"#,
+                )],
+                delay_ms: 0,
+            },
+            say(&["当前在测试时间窗内，不能直接发送加工。"]),
+        ])),
+        ..Default::default()
+    });
+    let tools = Arc::new(SimTestTools::default());
+    let conversation = Conversation::new(
+        asr,
+        llm,
+        Arc::new(FakeTts::default()),
+        tools.clone(),
+        ConversationSettings::default(),
+    );
+    let registry = Arc::new(FakeRegistry::default());
+    let server = VoiceServer::start(
+        ServerConfig {
+            bind: IpAddr::V4(Ipv4Addr::LOCALHOST),
+            ws_port: 0,
+            http_port: 0,
+            mode: ServerMode::Chat,
+            conversation: Some(Arc::new(conversation)),
+            idle_timeout: Duration::from_secs(60),
+            ..ServerConfig::default()
+        },
+        registry.clone(),
+    )
+    .unwrap();
+    let now = crate::unix_now();
+    let token = "tok_n150_pre_arm_offline_0123456789abcdef";
+    let port = server
+        .enable_debug_api(0, token.into(), now, now + 3600, None)
+        .unwrap();
+    let base = format!("http://127.0.0.1:{port}");
+    let client = reqwest::blocking::Client::builder()
+        .no_proxy()
+        .build()
+        .unwrap();
+
+    // 1. 不带 allow_offline 时离线开窗仍返回 404
+    let no_flag = client
+        .post(format!("{base}/debug/v1/bench-window"))
+        .header("Authorization", format!("Bearer {token}"))
+        .json(&serde_json::json!({
+            "device_id": DEVICE,
+            "action": "open",
+            "max_minutes": 10
+        }))
+        .send()
+        .unwrap();
+    assert_eq!(no_flag.status(), 404);
+
+    // 2. 带 allow_offline: true 通配预置 -> 返回 200 pending=true
+    let pre_arm = client
+        .post(format!("{base}/debug/v1/bench-window"))
+        .header("Authorization", format!("Bearer {token}"))
+        .json(&serde_json::json!({
+            "device_id": "*",
+            "action": "open",
+            "max_minutes": 10,
+            "allow_offline": true
+        }))
+        .send()
+        .unwrap();
+    assert_eq!(pre_arm.status(), 200);
+    let pre_arm_body: Value = pre_arm.json().unwrap();
+    assert_eq!(pre_arm_body["pending"], true);
+
+    // 3. 设备刚连上（发送任何音频前），时间窗已自动激活并绑定该会话
+    let mut device = chat_device(&server, &registry, 1);
+    wait_until("预置时间窗在握手完成前已激活", || {
+        server.bench_windows().iter().any(|w| w.device_id == DEVICE)
+    });
+
+    // 4. 唤醒后的首轮真实音频请求直接雕刻 -> sim_guard 必须拦截
+    speak_manual(&mut device, 1, 500);
+    let items = collect_items(&mut device);
+    assert!(
+        texts(&items).iter().any(|t| t.contains("测试时间窗")),
+        "首轮应正常播报拒绝原因：{items:?}"
+    );
+    assert!(
+        tools.calls.lock().unwrap().is_empty(),
+        "预置时间窗激活后首轮真实音频绝不能执行物理工具"
+    );
+
+    // 5. 用户点击立即结束测试 -> 设备断开 -> 即使再次通配预置 "*"，也不得激活该 user_stopped 设备
+    assert!(server.close_bench_window(
+        DEVICE,
+        crate::BenchWindowCloseReason::UserStopped,
+        "桌面立即结束",
+    ));
+    drop(device);
+    wait_until("设备离线", || {
+        server.active_device_sessions().is_empty()
+    });
+
+    let pre_arm_star = client
+        .post(format!("{base}/debug/v1/bench-window"))
+        .header("Authorization", format!("Bearer {token}"))
+        .json(&serde_json::json!({
+            "device_id": "*",
+            "action": "open",
+            "max_minutes": 10,
+            "allow_offline": true
+        }))
+        .send()
+        .unwrap();
+    assert_eq!(pre_arm_star.status(), 200);
+    let dev2 = chat_device(&server, &registry, 1);
+    wait_until("dev2 上线", || {
+        !server.active_device_sessions().is_empty()
+    });
+    assert!(
+        server.bench_windows().is_empty(),
+        "已 user_stopped 的设备绝不得被通配预置窗口绕过激活"
+    );
+
+    drop(dev2);
+    server.stop();
+}
+
+/// n150 回归：`TtsPrefetchGate` 限流暂停后在冷却到期或显式 reset 时自动恢复预取。
+#[tokio::test]
+async fn n150_tts_prefetch_gate_recovers_after_cooldown_and_reset() {
+    use crate::conversation::TtsPrefetchGate;
+
+    let gate = TtsPrefetchGate::new(Duration::from_millis(50));
+    assert!(!gate.is_disabled());
+    assert!(gate.disable_for_cooldown(), "首次触发限流应返回 true");
+    assert!(gate.is_disabled());
+    assert!(
+        !gate.disable_for_cooldown(),
+        "同一次冷却内重复触发应返回 false 避免刷屏警告"
+    );
+
+    tokio::time::sleep(Duration::from_millis(70)).await;
+    assert!(!gate.is_disabled(), "冷却到期后应自动恢复预取");
+    assert!(
+        gate.disable_for_cooldown(),
+        "冷却恢复后再次限流应重新触发暂停"
+    );
+    assert!(gate.is_disabled());
+    gate.reset();
+    assert!(
+        !gate.is_disabled(),
+        "end_conversation 调用 reset 应立即恢复"
+    );
 }

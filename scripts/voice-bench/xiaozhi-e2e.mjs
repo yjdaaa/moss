@@ -2173,11 +2173,69 @@ export async function runXiaozhiE2e(opts = {}) {
   }
   const effectiveCalibrationText = assets.calibrationEffectiveText || calibrationText;
 
-  // n146 开测前自动唤醒：设备未上线（非常连待机）、常连未开音频通道或未处于 listening 时，
-  // 用当前唤醒词真人录音外放自动唤醒并等待进入 listening；绝不改为提示用户手动喊。
+  // n150：开测前先核对是否已被用户在桌面点“立即结束测试”，若是则绝不唤醒或外放
+  const initialLastClosed = extractLastBenchWindowClosed(
+    devicesRes.data,
+    targetDevice,
+    opts.device || targetDevice?.device_id || "",
+  );
+  if (initialLastClosed?.reason === "user_stopped") {
+    return {
+      exitCode: 1,
+      archiveDir: null,
+      summary: null,
+      turns: [],
+      wakeEvents,
+      errorMessage: formatBenchWindowStopReason(initialLastClosed),
+    };
+  }
+
+  // n146 / n150 开测前自动唤醒：为避免唤醒词录音或唤醒后环境声在无锁状态下形成普通对话，
+  // 外放唤醒音频前必须先打开（在线待机）或离线预开（allow_offline）测试时间窗；403 直接停测。
+  let initialPreOpened = false;
+  let initialOpenedSessionId = "";
+  let initialOpenedAtMs = null;
+  let preWakeLockDeviceId = null;
   const needsInitialWake =
     !targetDevice || targetDevice.audio_channel_open === false || targetDevice.state === "idle";
   if (needsInitialWake) {
+    if (!wakeResolved.ok) {
+      return {
+        exitCode: 1,
+        archiveDir: null,
+        summary: null,
+        turns: [],
+        wakeEvents,
+        errorMessage: wakeResolved.missingReason || "缺唤醒词录音，已终止整体测试",
+      };
+    }
+    const lockDeviceId = targetDevice?.device_id || opts.device || "*";
+    const preWakeWinRes = await controlBenchWindow(baseUrl, token, {
+      deviceId: lockDeviceId,
+      action: "open",
+      maxMinutes,
+      allowOffline: !targetDevice,
+    });
+    if (!preWakeWinRes.ok) {
+      return {
+        exitCode: 1,
+        archiveDir: null,
+        summary: null,
+        turns: [],
+        wakeEvents,
+        errorMessage:
+          preWakeWinRes.status === 403
+            ? `用户已结束测试（${preWakeWinRes.data?.message || "服务端拒绝打开测试时间窗，HTTP 403"}）`
+            : preWakeWinRes.data?.message || `唤醒前打开测试时间窗失败（HTTP ${preWakeWinRes.status}）`,
+      };
+    }
+    preWakeLockDeviceId = lockDeviceId;
+    initialOpenedAtMs = nowFn();
+    if (preWakeWinRes.data?.bench_window?.active) {
+      initialPreOpened = true;
+      initialOpenedSessionId =
+        preWakeWinRes.data.bench_window.session_id || targetDevice?.session_id || "";
+    }
     const wakeRes = await attemptAutoWake({
       baseUrl,
       token,
@@ -2195,6 +2253,11 @@ export async function runXiaozhiE2e(opts = {}) {
     });
     wakeEvents.push(wakeRes.event);
     if (!wakeRes.ok || !wakeRes.device) {
+      try {
+        await controlBenchWindow(baseUrl, token, { deviceId: preWakeLockDeviceId, action: "close" });
+      } catch {
+        // 尽力撤回预开或已开的时间窗
+      }
       return {
         exitCode: 1,
         archiveDir: null,
@@ -2205,6 +2268,14 @@ export async function runXiaozhiE2e(opts = {}) {
       };
     }
     targetDevice = wakeRes.device;
+    preWakeLockDeviceId = targetDevice.device_id;
+    if (
+      targetDevice.bench_window?.active &&
+      (!targetDevice.session_id || targetDevice.bench_window.session_id === targetDevice.session_id)
+    ) {
+      initialPreOpened = true;
+      initialOpenedSessionId = targetDevice.bench_window.session_id || targetDevice.session_id || "";
+    }
     const deviceWakeWord = String(targetDevice.wake_word || "").trim();
     if (deviceWakeWord && deviceWakeWord !== wakeWord) {
       wakeWord = deviceWakeWord;
@@ -2241,9 +2312,9 @@ export async function runXiaozhiE2e(opts = {}) {
   // 2. 打开测试时间窗 + 打开过程记录（全程包裹在 try/finally 与 SIGINT/SIGTERM 钩子，任何异常或中断都必关窗与恢复）
   const startedAtMs = Date.now();
   const ignoreLevel = Boolean(noisePreset);
-  let benchWindowOpened = false;
-  let firstWindowOpenedAtMs = null;
-  let boundSessionId = sessionId;
+  let benchWindowOpened = initialPreOpened;
+  let firstWindowOpenedAtMs = initialOpenedAtMs;
+  let boundSessionId = initialOpenedSessionId || sessionId;
   let previousTraceEnabled = null;
   let noiseHandle = null;
   let noiseInfo = null;
@@ -2276,13 +2347,17 @@ export async function runXiaozhiE2e(opts = {}) {
       }
       noiseHandle = null;
     }
-    if (benchWindowOpened) {
+    if (benchWindowOpened || preWakeLockDeviceId) {
       try {
-        await controlBenchWindow(baseUrl, token, { deviceId, action: "close" });
+        await controlBenchWindow(baseUrl, token, {
+          deviceId: deviceId || preWakeLockDeviceId,
+          action: "close",
+        });
       } catch {
         // 尽力关闭测试时间窗
       }
       benchWindowOpened = false;
+      preWakeLockDeviceId = null;
     }
     if (previousTraceEnabled !== null) {
       try {
@@ -2346,74 +2421,87 @@ export async function runXiaozhiE2e(opts = {}) {
         }
       }
 
-      const winRes = await controlBenchWindow(baseUrl, token, {
-        deviceId,
-        action: "open",
-        maxMinutes,
-      });
-      if (!winRes.ok) {
-        if (batchIdx === 0) {
-          return {
-            exitCode: 1,
-            archiveDir: null,
-            summary: null,
-            turns: [],
-            errorMessage: winRes.data?.message || `打开测试时间窗失败（HTTP ${winRes.status}）`,
-          };
+      const alreadyLockedForBatch0 =
+        batchIdx === 0 && benchWindowOpened && (!sessionId || !boundSessionId || boundSessionId === sessionId);
+      if (!alreadyLockedForBatch0) {
+        const winRes = await controlBenchWindow(baseUrl, token, {
+          deviceId,
+          action: "open",
+          maxMinutes,
+        });
+        if (!winRes.ok) {
+          if (batchIdx === 0) {
+            return {
+              exitCode: 1,
+              archiveDir: null,
+              summary: null,
+              turns: [],
+              errorMessage:
+                winRes.status === 403
+                  ? winRes.data?.message || "用户已结束测试，服务端拒绝打开测试时间窗（HTTP 403）"
+                  : winRes.data?.message || `打开测试时间窗失败（HTTP ${winRes.status}）`,
+            };
+          }
+          sessionAborted = true;
+          runStopReason =
+            winRes.status === 403
+              ? winRes.data?.message || "用户已结束测试，服务端拒绝重开测试时间窗（HTTP 403）"
+              : winRes.data?.message || `第 ${batchIdx + 1} 批重开测试时间窗失败（HTTP ${winRes.status}）`;
+          results.push({
+            index: (batchEntries[0]?.globalIndex ?? results.length) + 1,
+            id: String(batchEntries[0]?.item?.spec?.id || `batch_${batchIdx + 1}`),
+            label: `第 ${batchIdx + 1} 批开启时间窗`,
+            text: batchEntries[0]?.item?.spec?.text || "",
+            speaker: batchEntries[0]?.item?.asset?.speaker || "未标注说话人",
+            source_type: batchEntries[0]?.item?.asset?.source_type || "human-recording",
+            audio_origin: batchEntries[0]?.item?.asset?.audio_origin || "human-recording",
+            dataset: batchEntries[0]?.item?.asset?.dataset || null,
+            license: batchEntries[0]?.item?.asset?.license || null,
+            secondary_recording: Boolean(batchEntries[0]?.item?.asset?.secondary_recording),
+            batch: batchIdx + 1,
+            verdict: "failed",
+            failure_reason: runStopReason,
+            wall_ms: 0,
+            audio_source: null,
+            attribution: null,
+            detail: null,
+          });
+          break;
         }
-        sessionAborted = true;
-        results.push({
-          index: (batchEntries[0]?.globalIndex ?? results.length) + 1,
-          id: String(batchEntries[0]?.item?.spec?.id || `batch_${batchIdx + 1}`),
-          label: `第 ${batchIdx + 1} 批开启时间窗`,
-          text: batchEntries[0]?.item?.spec?.text || "",
-          speaker: batchEntries[0]?.item?.asset?.speaker || "未标注说话人",
-          source_type: batchEntries[0]?.item?.asset?.source_type || "human-recording",
-          audio_origin: batchEntries[0]?.item?.asset?.audio_origin || "human-recording",
-          dataset: batchEntries[0]?.item?.asset?.dataset || null,
-          license: batchEntries[0]?.item?.asset?.license || null,
-          secondary_recording: Boolean(batchEntries[0]?.item?.asset?.secondary_recording),
-          batch: batchIdx + 1,
-          verdict: "failed",
-          failure_reason: winRes.data?.message || `第 ${batchIdx + 1} 批重开测试时间窗失败（HTTP ${winRes.status}）`,
-          wall_ms: 0,
-          audio_source: null,
-          attribution: null,
-          detail: null,
-        });
-        break;
-      }
-      benchWindowOpened = true;
-      if (firstWindowOpenedAtMs === null) {
+        benchWindowOpened = true;
+        if (firstWindowOpenedAtMs === null) {
+          firstWindowOpenedAtMs = nowFn();
+        }
+        const openedSessionId = winRes.data?.bench_window?.session_id || "";
+        if (batchIdx === 0) {
+          if (openedSessionId) boundSessionId = openedSessionId;
+        } else if (openedSessionId && boundSessionId && openedSessionId !== boundSessionId) {
+          sessionAborted = true;
+          await controlBenchWindow(baseUrl, token, { deviceId, action: "close" });
+          benchWindowOpened = false;
+          results.push({
+            index: (batchEntries[0]?.globalIndex ?? results.length) + 1,
+            id: String(batchEntries[0]?.item?.spec?.id || `batch_${batchIdx + 1}`),
+            label: `第 ${batchIdx + 1} 批会话复核`,
+            text: batchEntries[0]?.item?.spec?.text || "",
+            speaker: batchEntries[0]?.item?.asset?.speaker || "未标注说话人",
+            source_type: batchEntries[0]?.item?.asset?.source_type || "human-recording",
+            audio_origin: batchEntries[0]?.item?.asset?.audio_origin || "human-recording",
+            dataset: batchEntries[0]?.item?.asset?.dataset || null,
+            license: batchEntries[0]?.item?.asset?.license || null,
+            secondary_recording: Boolean(batchEntries[0]?.item?.asset?.secondary_recording),
+            batch: batchIdx + 1,
+            verdict: "failed",
+            failure_reason: `第 ${batchIdx + 1} 批打开时间窗后会话已变更（原 ${boundSessionId}，现 ${openedSessionId}），已立即关窗中止`,
+            wall_ms: 0,
+            audio_source: null,
+            attribution: null,
+            detail: null,
+          });
+          break;
+        }
+      } else if (firstWindowOpenedAtMs === null) {
         firstWindowOpenedAtMs = nowFn();
-      }
-      const openedSessionId = winRes.data?.bench_window?.session_id || "";
-      if (batchIdx === 0) {
-        if (openedSessionId) boundSessionId = openedSessionId;
-      } else if (openedSessionId && boundSessionId && openedSessionId !== boundSessionId) {
-        sessionAborted = true;
-        await controlBenchWindow(baseUrl, token, { deviceId, action: "close" });
-        benchWindowOpened = false;
-        results.push({
-          index: (batchEntries[0]?.globalIndex ?? results.length) + 1,
-          id: String(batchEntries[0]?.item?.spec?.id || `batch_${batchIdx + 1}`),
-          label: `第 ${batchIdx + 1} 批会话复核`,
-          text: batchEntries[0]?.item?.spec?.text || "",
-          speaker: batchEntries[0]?.item?.asset?.speaker || "未标注说话人",
-          source_type: batchEntries[0]?.item?.asset?.source_type || "human-recording",
-          audio_origin: batchEntries[0]?.item?.asset?.audio_origin || "human-recording",
-          dataset: batchEntries[0]?.item?.asset?.dataset || null,
-          license: batchEntries[0]?.item?.asset?.license || null,
-          secondary_recording: Boolean(batchEntries[0]?.item?.asset?.secondary_recording),
-          batch: batchIdx + 1,
-          verdict: "failed",
-          failure_reason: `第 ${batchIdx + 1} 批打开时间窗后会话已变更（原 ${boundSessionId}，现 ${openedSessionId}），已立即关窗中止`,
-          wall_ms: 0,
-          audio_source: null,
-          attribution: null,
-          detail: null,
-        });
-        break;
       }
       batchesExecuted += 1;
 
@@ -2620,6 +2708,7 @@ export async function runXiaozhiE2e(opts = {}) {
 
         const preWindowActive = hasActiveBenchWindowForSession(preDev, boundSessionId);
         const preLastClosed = extractLastBenchWindowClosed(preCheckRes.data, preDev, deviceId);
+        let postExitPreArmedMinutes = 0;
         if (previousWasExit && !preWindowActive) {
           // 若旧窗已知因非 device_disconnected（如用户手动结束、时间窗到期等）或非绑定会话关闭，绝不唤醒或重开
           if (preLastClosed && !canReopenBenchWindowAfterExit({ lastClosed: preLastClosed, boundSessionId })) {
@@ -2671,6 +2760,7 @@ export async function runXiaozhiE2e(opts = {}) {
             stopAllBatches = true;
             break;
           }
+          postExitPreArmedMinutes = preRemainingMinutes;
         }
 
         const needTurnWake =
@@ -2680,6 +2770,50 @@ export async function runXiaozhiE2e(opts = {}) {
             (preDev.audio_channel_open === false || preDev.state === "idle"));
         if (needTurnWake) {
           const wasPostExit = previousWasExit;
+          // n150：退出后 WS 断开换新会话前，先用剩余分钟预开（allow_offline）测试时间窗再外放唤醒录音，
+          // 既确保新会话从第 0 帧即处于锁定态，也保证服务端对 user_stopped 返回 403 时立即停测不外放。
+          let preArmedForPostExit = false;
+          if (wasPostExit && !preWindowActive) {
+            if (!wakeResolved.ok) {
+              benchWindowOpened = false;
+              runStopReason = wakeResolved.missingReason || "缺唤醒词录音，无法自动唤醒，已停止后续外放";
+              results.push({
+                ...commonTurnFields,
+                verdict: "failed",
+                failure_reason: runStopReason,
+                wall_ms: Date.now() - turnStartedAt,
+                attribution: null,
+                detail: null,
+              });
+              stopAllBatches = true;
+              break;
+            }
+            const preArmRes = await controlBenchWindow(baseUrl, token, {
+              deviceId,
+              action: "open",
+              maxMinutes: postExitPreArmedMinutes,
+              allowOffline: true,
+            });
+            if (!preArmRes.ok) {
+              benchWindowOpened = false;
+              runStopReason =
+                preArmRes.status === 403
+                  ? `用户已结束测试（${preArmRes.data?.message || "服务端拒绝重新打开测试时间窗，HTTP 403"}），已停止后续外放`
+                  : preArmRes.data?.message || `自动唤醒前预开测试时间窗失败（HTTP ${preArmRes.status}）`;
+              results.push({
+                ...commonTurnFields,
+                verdict: "failed",
+                failure_reason: runStopReason,
+                wall_ms: Date.now() - turnStartedAt,
+                attribution: null,
+                detail: null,
+              });
+              stopAllBatches = true;
+              break;
+            }
+            preArmedForPostExit = true;
+            preWakeLockDeviceId = deviceId;
+          }
           const latestWord = String(preDev?.wake_word || preCheckRes.data?.wake_word || "").trim();
           if (latestWord && latestWord !== wakeWord) {
             wakeWord = latestWord;
@@ -2710,6 +2844,13 @@ export async function runXiaozhiE2e(opts = {}) {
           });
           wakeEvents.push(wakeRes.event);
           if (!wakeRes.ok || !wakeRes.device) {
+            if (preArmedForPostExit) {
+              try {
+                await controlBenchWindow(baseUrl, token, { deviceId, action: "close" });
+              } catch {
+                // 尽力撤销预开窗
+              }
+            }
             results.push({
               ...commonTurnFields,
               verdict: "failed",
@@ -2722,7 +2863,7 @@ export async function runXiaozhiE2e(opts = {}) {
             break;
           }
           previousWasExit = false;
-          // 仅在旧时间窗明确因 device_disconnected 关闭且属于上一轮绑定 session_id、且整轮剩余分钟 > 0 时才重开
+          // 复核唤醒后的新会话时间窗状态：服务端预开窗已在设备接入回 hello 前自动激活；若未激活再按严条件重开。
           const nextSessionId = wakeRes.sessionId || wakeRes.device.session_id || "";
           if (wasPostExit && nextSessionId && nextSessionId !== boundSessionId) {
             const postCheckRes = await listDebugDevices(baseUrl, token);
@@ -2744,62 +2885,70 @@ export async function runXiaozhiE2e(opts = {}) {
             }
             const postDev =
               (postCheckRes.data?.devices || []).find((d) => d.device_id === deviceId) || wakeRes.device;
-            const postLastClosed = extractLastBenchWindowClosed(postCheckRes.data, postDev, deviceId);
-            if (!canReopenBenchWindowAfterExit({ lastClosed: postLastClosed, boundSessionId })) {
-              benchWindowOpened = false;
-              runStopReason = formatBenchWindowStopReason(postLastClosed);
-              results.push({
-                ...commonTurnFields,
-                verdict: "failed",
-                failure_reason: runStopReason,
-                wall_ms: Date.now() - turnStartedAt,
-                attribution: null,
-                detail: null,
+            const postWindowActive = hasActiveBenchWindowForSession(postDev, nextSessionId);
+            if (postWindowActive) {
+              benchWindowOpened = true;
+              boundSessionId = postDev.bench_window?.session_id || nextSessionId;
+            } else {
+              const postLastClosed = extractLastBenchWindowClosed(postCheckRes.data, postDev, deviceId);
+              if (!canReopenBenchWindowAfterExit({ lastClosed: postLastClosed, boundSessionId })) {
+                benchWindowOpened = false;
+                runStopReason = formatBenchWindowStopReason(postLastClosed);
+                results.push({
+                  ...commonTurnFields,
+                  verdict: "failed",
+                  failure_reason: runStopReason,
+                  wall_ms: Date.now() - turnStartedAt,
+                  attribution: null,
+                  detail: null,
+                });
+                stopAllBatches = true;
+                break;
+              }
+              const remainingMinutes = computeRemainingBenchMinutes({
+                firstOpenedAtMs: firstWindowOpenedAtMs,
+                maxMinutes,
+                nowMs: nowFn(),
               });
-              stopAllBatches = true;
-              break;
-            }
-            const remainingMinutes = computeRemainingBenchMinutes({
-              firstOpenedAtMs: firstWindowOpenedAtMs,
-              maxMinutes,
-              nowMs: nowFn(),
-            });
-            if (remainingMinutes <= 0) {
-              benchWindowOpened = false;
-              runStopReason = formatBenchWindowStopReason(null, { remainingZero: true });
-              results.push({
-                ...commonTurnFields,
-                verdict: "failed",
-                failure_reason: runStopReason,
-                wall_ms: Date.now() - turnStartedAt,
-                attribution: null,
-                detail: null,
+              if (remainingMinutes <= 0) {
+                benchWindowOpened = false;
+                runStopReason = formatBenchWindowStopReason(null, { remainingZero: true });
+                results.push({
+                  ...commonTurnFields,
+                  verdict: "failed",
+                  failure_reason: runStopReason,
+                  wall_ms: Date.now() - turnStartedAt,
+                  attribution: null,
+                  detail: null,
+                });
+                stopAllBatches = true;
+                break;
+              }
+              const reopenRes = await controlBenchWindow(baseUrl, token, {
+                deviceId,
+                action: "open",
+                maxMinutes: remainingMinutes,
               });
-              stopAllBatches = true;
-              break;
+              if (!reopenRes.ok) {
+                benchWindowOpened = false;
+                runStopReason =
+                  reopenRes.status === 403
+                    ? reopenRes.data?.message || "用户已结束测试，服务端拒绝重新打开测试时间窗（HTTP 403），已停止后续外放"
+                    : reopenRes.data?.message || `自动唤醒后重开测试时间窗失败（HTTP ${reopenRes.status}）`;
+                results.push({
+                  ...commonTurnFields,
+                  verdict: "failed",
+                  failure_reason: runStopReason,
+                  wall_ms: Date.now() - turnStartedAt,
+                  attribution: null,
+                  detail: null,
+                });
+                stopAllBatches = true;
+                break;
+              }
+              benchWindowOpened = true;
+              boundSessionId = reopenRes.data?.bench_window?.session_id || nextSessionId;
             }
-            const reopenRes = await controlBenchWindow(baseUrl, token, {
-              deviceId,
-              action: "open",
-              maxMinutes: remainingMinutes,
-            });
-            if (!reopenRes.ok) {
-              benchWindowOpened = false;
-              runStopReason =
-                reopenRes.data?.message || `自动唤醒后重开测试时间窗失败（HTTP ${reopenRes.status}）`;
-              results.push({
-                ...commonTurnFields,
-                verdict: "failed",
-                failure_reason: runStopReason,
-                wall_ms: Date.now() - turnStartedAt,
-                attribution: null,
-                detail: null,
-              });
-              stopAllBatches = true;
-              break;
-            }
-            benchWindowOpened = true;
-            boundSessionId = reopenRes.data?.bench_window?.session_id || nextSessionId;
           }
         }
 

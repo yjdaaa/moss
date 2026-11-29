@@ -209,9 +209,19 @@ export const DEFAULT_WORKSHOP_TERMS = [
   "毫米",
 ];
 
-/** 归一化为可比对字符序列（NFKC、小写、仅保留字母/数字/CJK）。 */
+/** 将全角 ASCII（U+FF01..=U+FF5E）折叠为半角，与后端 `normalize_corpus_text` 及前端保持一致。 */
+function foldFullwidthAscii(text) {
+  let out = "";
+  for (const ch of String(text ?? "")) {
+    const code = ch.codePointAt(0);
+    out += code >= 0xff01 && code <= 0xff5e ? String.fromCodePoint(code - 0xfee0) : ch;
+  }
+  return out;
+}
+
+/** 归一化为可比对字符序列（全角 ASCII 转半角、小写、仅保留 Unicode 字母与数字），与后端/前端统一。 */
 export function normalizeForCer(text) {
-  const s = String(text ?? "").normalize("NFKC").toLowerCase();
+  const s = foldFullwidthAscii(text).toLowerCase();
   const chars = [];
   for (const ch of s) {
     if (/[\p{L}\p{N}]/u.test(ch)) chars.push(ch);

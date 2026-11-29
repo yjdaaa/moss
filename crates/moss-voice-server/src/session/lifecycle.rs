@@ -277,7 +277,8 @@ impl<'a> Session<'a> {
             next_turn_is_digital: false,
             pending_bench_window: false,
             pending_timers: VecDeque::new(),
-            tts_prefetch_disabled: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            speaking_timer_turn: None,
+            tts_prefetch_disabled: Arc::new(crate::conversation::TtsPrefetchGate::default()),
         })
     }
 
@@ -575,6 +576,11 @@ impl<'a> Session<'a> {
         self.music_failed = false;
         // 先收尾在途轮次的完整过程记录与耗时，再清空 self.turn，避免常连结束时漏记 turn_end 与合成语音
         self.finish_timing("disconnected");
+        if self.speaking_timer_turn.take().is_some()
+            && let Some(front) = self.pending_timers.front_mut()
+        {
+            front.retry_after = None;
+        }
         self.turn = None;
         self.listen.paused = None;
         self.listen.paused_waits_for_model = false;
@@ -605,11 +611,69 @@ impl<'a> Session<'a> {
         self.history.clear();
         self.memory_history.clear();
         self.last_verified_person = None;
+        self.tts_prefetch_disabled.reset();
         self.event(format!("这一轮对话结束（{reason}），设备保持常连在线"));
         Ok(())
     }
 
-    /// r77 / n144 到点计时提醒播报：设备空闲且未在拾音/放歌时才播，绝不打断正在进行的对话。
+    /// n150 计时提醒首帧音频实际发往设备后正式出队并记“正在播报”事件。
+    pub(super) fn confirm_timer_spoken(&mut self, turn_number: u64) {
+        if self.speaking_timer_turn == Some(turn_number) {
+            self.speaking_timer_turn = None;
+            if let Some(timer) = self.pending_timers.pop_front() {
+                self.shared.state.event_in_flow(
+                    EventRecord::info(
+                        DiagCategory::Device,
+                        format!("计时提醒已到期，正在播报：{}", timer.speech),
+                    )
+                    .source(crate::DiagSource::Xiaozhi),
+                    device_flow(self.device_id),
+                );
+            }
+        }
+    }
+
+    /// n150 计时提醒轮在真正开口发首帧前被打断或合成失败：保留在队首等待重播，超过次数上限则出队并记警告。
+    pub(super) fn requeue_unspoken_timer(&mut self, turn_number: u64) {
+        if self.speaking_timer_turn != Some(turn_number) {
+            return;
+        }
+        self.speaking_timer_turn = None;
+        let Some(front) = self.pending_timers.front_mut() else {
+            return;
+        };
+        front.attempts = front.attempts.saturating_add(1);
+        if front.attempts >= MAX_TIMER_ATTEMPTS {
+            if let Some(dropped) = self.pending_timers.pop_front() {
+                self.shared.state.event_in_flow(
+                    EventRecord::warn(
+                        DiagCategory::Device,
+                        format!(
+                            "计时提醒已到期（连续 {} 次被打断或合成失败，未播报）：{}",
+                            dropped.attempts, dropped.speech
+                        ),
+                    )
+                    .source(crate::DiagSource::Xiaozhi),
+                    device_flow(self.device_id),
+                );
+            }
+        } else {
+            front.retry_after = Some(Instant::now() + TIMER_RETRY_BACKOFF);
+        }
+    }
+
+    /// n150 待重试计时提醒的下一次唤醒时刻（没有退避中的提醒时为 `None`）。
+    fn timer_retry_deadline(&self, socket: &crate::link::Link) -> Option<Instant> {
+        if self.busy() || (self.mqtt && !socket.audio_open()) || self.conversation.is_none() {
+            return None;
+        }
+        self.pending_timers
+            .front()
+            .and_then(|timer| timer.retry_after)
+    }
+
+    /// r77 / n144 / n150 到点计时提醒播报：
+    /// 空闲或自动聆听下用户未在说话/识别时可播，绝不打断正在进行的对话；真正开口发首帧前不出队。
     pub(super) async fn deliver_due_timers(
         &mut self,
         socket: &mut crate::link::Link,
@@ -618,25 +682,26 @@ impl<'a> Session<'a> {
             return Ok(());
         }
         if !self.permission.load(std::sync::atomic::Ordering::Acquire) {
-            self.flush_unplayed_timers("设备授权已撤销");
+            self.flush_unplayed_timers_log_only("设备授权已撤销");
             return Ok(());
         }
         if self.busy()
-            || self.listening_occupied()
+            || self.timer_listening_occupied()
             || self.music.as_ref().is_some_and(|m| m.active())
         {
             return Ok(());
         }
-        let Some((_id, speech)) = self.pending_timers.pop_front() else {
-            return Ok(());
-        };
         if (self.mqtt && !socket.audio_open()) || self.conversation.is_none() {
+            let Some(speech) = self.pending_timers.front().map(|t| t.speech.clone()) else {
+                return Ok(());
+            };
             let alert = ServerMessage::Alert {
                 status: "计时提醒".into(),
                 message: speech.clone(),
                 emotion: "happy".into(),
             };
             if !send_json(socket, &alert).await {
+                let _ = self.pending_timers.pop_front();
                 self.shared.state.event_in_flow(
                     EventRecord::warn(
                         DiagCategory::Device,
@@ -650,6 +715,7 @@ impl<'a> Session<'a> {
                 );
                 return Err("发送失败".into());
             }
+            let _ = self.pending_timers.pop_front();
             self.shared.state.event_in_flow(
                 EventRecord::info(
                     DiagCategory::Device,
@@ -660,14 +726,13 @@ impl<'a> Session<'a> {
             );
             return Ok(());
         }
-        self.shared.state.event_in_flow(
-            EventRecord::info(
-                DiagCategory::Device,
-                format!("计时提醒已到期，正在播报：{speech}"),
-            )
-            .source(crate::DiagSource::Xiaozhi),
-            device_flow(self.device_id),
-        );
+        let Some(front) = self.pending_timers.front() else {
+            return Ok(());
+        };
+        if front.retry_after.is_some_and(|at| Instant::now() < at) {
+            return Ok(());
+        }
+        let speech = front.speech.clone();
         self.start_turn(
             TurnInput::Say {
                 text: speech,
@@ -675,18 +740,73 @@ impl<'a> Session<'a> {
             },
             TurnKind::Notice,
         );
+        if let Some(turn) = self.turn.as_mut() {
+            turn.is_timer_reminder = true;
+            self.speaking_timer_turn = Some(turn.turn_number);
+        }
         Ok(())
     }
 
-    /// 会话断开或授权撤销时，把排队尚未播报的到点提醒写入「事件记录」（来源小智），不静默丢失。
-    pub(super) fn flush_unplayed_timers(&mut self, reason: &str) {
-        while let Some((_id, speech)) = self.pending_timers.pop_front() {
+    fn flush_unplayed_timers_log_only(&mut self, reason: &str) {
+        self.speaking_timer_turn = None;
+        while let Some(timer) = self.pending_timers.pop_front() {
             self.shared.state.event_in_flow(
                 EventRecord::warn(
                     DiagCategory::Device,
                     format!(
-                        "计时提醒已到期（设备 {} {reason}，未播报）：{speech}",
-                        self.device_id
+                        "计时提醒已到期（设备 {} {reason}，未播报）：{}",
+                        self.device_id, timer.speech
+                    ),
+                )
+                .source(crate::DiagSource::Xiaozhi),
+                device_flow(self.device_id),
+            );
+        }
+    }
+
+    /// n150 会话即将关闭或授权撤销时处理排队未播的到点提醒：
+    /// WebSocket 正常关闭前先发屏幕 `Alert` 再断开并记事件；连接已断或授权撤销则记警告事件，不静默丢失。
+    pub(super) async fn flush_unplayed_timers_on_close(
+        &mut self,
+        socket: &mut crate::link::Link,
+        reason: &str,
+    ) {
+        self.speaking_timer_turn = None;
+        let mut can_alert = !self.mqtt
+            && self.permission.load(std::sync::atomic::Ordering::Acquire)
+            && !matches!(
+                reason,
+                "设备关闭了连接" | "连接出错" | "发送失败" | "设备授权已撤销"
+            );
+        while let Some(timer) = self.pending_timers.pop_front() {
+            if can_alert {
+                let alert = ServerMessage::Alert {
+                    status: "计时提醒".into(),
+                    message: timer.speech.clone(),
+                    emotion: "happy".into(),
+                };
+                if send_json(socket, &alert).await {
+                    self.shared.state.event_in_flow(
+                        EventRecord::info(
+                            DiagCategory::Device,
+                            format!(
+                                "计时提醒已到期（连接即将关闭，已在屏幕提示）：{}",
+                                timer.speech
+                            ),
+                        )
+                        .source(crate::DiagSource::Xiaozhi),
+                        device_flow(self.device_id),
+                    );
+                    continue;
+                }
+                can_alert = false;
+            }
+            self.shared.state.event_in_flow(
+                EventRecord::warn(
+                    DiagCategory::Device,
+                    format!(
+                        "计时提醒已到期（设备 {} {reason}，未播报）：{}",
+                        self.device_id, timer.speech
                     ),
                 )
                 .source(crate::DiagSource::Xiaozhi),
@@ -739,6 +859,7 @@ impl<'a> Session<'a> {
             // 加工结束播报与副屏 HUD 用固定节拍（不随消息重置），否则 realtime 一直上传音频时永远轮不到
             let job_deadline = self.notices.next_job_poll;
             let report_deadline = self.background_report_deadline(socket);
+            let timer_retry_deadline = self.timer_retry_deadline(socket);
             let bench_window_deadline = self
                 .shared
                 .bench_window_deadline_for_session(self.device_id, self.session_id);
@@ -862,6 +983,12 @@ impl<'a> Session<'a> {
                 },
                 _ = async {
                     match report_deadline {
+                        Some(at) => tokio::time::sleep_until(at).await,
+                        None => std::future::pending().await,
+                    }
+                } => Ok(()),
+                _ = async {
+                    match timer_retry_deadline {
                         Some(at) => tokio::time::sleep_until(at).await,
                         None => std::future::pending().await,
                     }

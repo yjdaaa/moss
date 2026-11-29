@@ -169,7 +169,7 @@ node scripts/voice-bench/xiaozhi-e2e.mjs --max-online 20 --max-minutes 30
 
 ## 安全锁、校准与串行执行
 
-- **测试时间窗（VC1 / VE4）**：开跑前自动调用 `POST /debug/v1/bench-window` 锁定该设备，期间包括真实麦克风拾音在内的**所有轮次**一律走 `simulated = true`（`sim_guard` 拦截物理/外部工具及 `play_music` 防止播歌干扰后续串行测试、有加工任务时不发 `0x18`、不写长期记忆、对话记录标“模拟（整体测试）”）；桌面“已连接设备”显示“整体测试中（物理动作已锁定）”与“立即结束测试”按钮。无论正常结束还是异常中断，脚本都在 `finally` 中关闭时间窗、停掉背景噪声并恢复 `ProcessTrace` 原状。
+- **测试时间窗（VC1 / VE4 / n150）**：开跑及**自动唤醒录音外放之前**自动调用 `POST /debug/v1/bench-window` 锁定该设备（设备离线或退出断开后带 `allow_offline: true` 预置，设备连入发 `hello` 前即激活锁定，确保唤醒与首轮已受 `sim_guard` 约束），期间包括真实麦克风拾音在内的**所有轮次**一律走 `simulated = true`（`sim_guard` 拦截物理/外部工具及 `play_music` 防止播歌干扰后续串行测试、有加工任务时不发 `0x18`、不写长期记忆、对话记录标“模拟（整体测试）”）；桌面“已连接设备”显示“整体测试中（物理动作已锁定）”与“立即结束测试”按钮（即使在两窗切换间隙点击也会写入 `user_stopped` 并让后续开窗返回 403，脚本立即停止不再外放，须桌面重新开启联调开关授权后才能继续）。无论正常结束还是异常中断，脚本都在 `finally` 中关闭时间窗、停掉背景噪声并恢复 `ProcessTrace` 原状。
 - **开跑前校准**：选用第一条可用真人录音外放校准，读取该设备的 `recent_peak_level` 与识别结果；若识别不到或电平明显过低/过高，打印“把小智放到离喇叭 30–50 cm、调高或调低电脑音量”并以非 `0` 状态码退出。
 - **严格串行**：只在设备处于 `listening` 且连续安静 1 秒后开始外放；外放结束后等待 `thinking` → `speaking` → 回到 `listening` 且安静 1 秒再放下一句，确保外放与小智播报零重叠。
 
@@ -202,7 +202,7 @@ node scripts/voice-bench/xiaozhi-e2e.mjs --max-online 20 --max-minutes 30
 ## 前提条件与费用边界
 
 1. 在 MOSS 桌面端主窗口打开 **语音中心 → 记录与诊断 → AI 联调与测试**，开启 **“允许本机 AI 调试注入”**（无需连接或唤醒小智，接口完全只读：不改设置、不影响在线对话、不向设备下发音频）。
-2. **默认只跑本机已安装且就绪的本地合成模型，绝不默认调用付费云端**。如需把当前云端/Colab 主合成纳入对比，**必须先征得用户同意**再显式传入 `--models cloud`（或包含 `cloud` 的逗号列表，如 `--models kokoro,matcha_zh_en,cloud`）；单独传 `--models primary` 而当前主合成为云端付费模型时脚本会拒绝执行，防止意外产生费用。
+2. **默认只跑本机已安装且就绪的本地合成模型，绝不默认调用付费云端**。如需把当前云端/Colab 主合成纳入对比，**必须先征得用户同意**再显式传入 `--models cloud`（或包含 `cloud` 的逗号列表，如 `--models kokoro,matcha_zh_en,cloud`）；当前主合成为付费云端或 Colab 时，服务端对 `POST /debug/v1/tts/synthesize` 的 `model_id: "primary"` 直接返回 403 `cloud_tts_requires_explicit_model` 拒绝，脚本单独传 `--models primary` 同样拒绝执行，防止意外产生费用。
 
 ## 运行方式
 

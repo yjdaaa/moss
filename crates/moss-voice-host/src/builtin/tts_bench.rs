@@ -684,10 +684,13 @@ impl DebugTtsBenchControl for DesktopTtsBenchControl {
         let resolved_id: String = match req.model_id.as_str() {
             "primary" => {
                 if colab.is_some() || !local.tts {
-                    "cloud".to_owned()
-                } else {
-                    local.tts_model.clone()
+                    return Err(DebugTtsBenchError::new(
+                        403,
+                        "cloud_tts_requires_explicit_model",
+                        "当前主合成为付费云端或 Colab 模型，禁止通过 primary 别名隐式调用；如已征得用户同意，请显式传入 model_id: \"cloud\"",
+                    ));
                 }
+                local.tts_model.clone()
             }
             "fallback" => Self::resolve_active_fallback_id(&builtin, local, colab.is_some())
                 .ok_or_else(|| {
@@ -850,6 +853,44 @@ mod tests {
                 .iter()
                 .any(|m| m.id == "kokoro" && m.kind == "local" && !m.paid),
             "本地合成模型应标为 paid=false"
+        );
+    }
+
+    #[test]
+    fn n150_primary_alias_rejects_paid_cloud_tts_unless_explicitly_named() {
+        let temp = tempfile::tempdir().unwrap();
+        let host = Arc::new(
+            laser_host::HostApplication::init_with_runtime_dir(Some(temp.path())).unwrap(),
+        );
+        let builtin = init(Some(host)).0.unwrap();
+
+        let settings_file = builtin.host.runtime_root.path.join("settings.json");
+        let mut st = moss_voice::settings::load(&settings_file);
+        st.builtin_local.tts = false;
+        st.builtin_models.tts = Some(BuiltinProvider {
+            kind: ProviderKind::Doubao,
+            url: "wss://openspeech.example.invalid/tts".into(),
+            model: "seed-tts-2.0".into(),
+            voice: "zh_female_test".into(),
+            speed: 1.0,
+        });
+        moss_voice::settings::save(&settings_file, &st).unwrap();
+
+        let ctrl = DesktopTtsBenchControl::new(Arc::downgrade(&builtin));
+        let err = ctrl
+            .synthesize(DebugTtsSynthRequest {
+                model_id: "primary".into(),
+                text: "测试主合成别名拦截".into(),
+                speed: None,
+                speaker: None,
+            })
+            .expect_err("本地合成关闭时 primary 解析为付费云端必须拒绝");
+        assert_eq!(err.http_status, 403);
+        assert_eq!(err.code, "cloud_tts_requires_explicit_model");
+        assert!(
+            err.message.contains("cloud"),
+            "报错应明确提示须显式传入 cloud：{}",
+            err.message
         );
     }
 }

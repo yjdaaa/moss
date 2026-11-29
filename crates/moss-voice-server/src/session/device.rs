@@ -453,7 +453,16 @@ impl<'a> Session<'a> {
             return self.show_scene_request(socket, scene, style).await;
         }
         if let crate::DeviceRequest::TimerReminder { id, speech } = request {
-            enqueue_bounded_notice(&mut self.pending_timers, (id, speech), |a, b| a.0 == b.0);
+            enqueue_bounded_notice(
+                &mut self.pending_timers,
+                PendingTimer {
+                    id,
+                    speech,
+                    attempts: 0,
+                    retry_after: None,
+                },
+                |a, b| a.id == b.id,
+            );
             return Ok(());
         }
         if matches!(request, crate::DeviceRequest::PreviewScreen { .. })
@@ -785,7 +794,16 @@ impl<'a> Session<'a> {
                     .await;
             }
             crate::DeviceRequest::TimerReminder { id, speech } => {
-                enqueue_bounded_notice(&mut self.pending_timers, (id, speech), |a, b| a.0 == b.0);
+                enqueue_bounded_notice(
+                    &mut self.pending_timers,
+                    PendingTimer {
+                        id,
+                        speech,
+                        attempts: 0,
+                        retry_after: None,
+                    },
+                    |a, b| a.id == b.id,
+                );
                 Ok(())
             }
             crate::DeviceRequest::InjectAudio {

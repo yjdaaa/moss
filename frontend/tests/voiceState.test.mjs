@@ -2987,8 +2987,25 @@ test("VD2/VD5 录制测试语料：状态切换、16k 重采样、时长/电平/
   assert.equal(okDraftGuide.canSave, true);
   assert.equal(okDraftGuide.canPreview, true);
 
-  // 5a. n148 语料句子更新后，旧文字录音标为“句子已更新，请重录”，不计入已录数与录齐，导航按未录处理并跳向该句
+  // 5a. n148/n150 语料句子更新与跨端统一规范化（全角 ASCII 转半角 + 小写 + Unicode 字母数字，不用 NFKC）
   assert.equal(normalizeCorpusCompareText("把你的音量调到五十！"), normalizeCorpusCompareText("把你的音量调到五十"));
+  for (const [input, expected] of [
+    ["３ＭＭ　椴木，ＧＣｏｄｅ！", "3mm椴木gcode"],
+    ["把你的音量调到五十。", "把你的音量调到五十"],
+    ["3㎜", "3"],
+    ["10²", "10²"],
+    ["①", "①"],
+    ["Ⅲ", "ⅲ"],
+    ["İ", "i"],
+    ["Hello—World 50%", "helloworld50"],
+    ["你好，小智！", "你好小智"],
+  ]) {
+    assert.equal(
+      normalizeCorpusCompareText(input),
+      expected,
+      `前端 normalizeCorpusCompareText(${JSON.stringify(input)}) 必须与后端/脚本黄金用例一致`,
+    );
+  }
   const staleStandardGuide = benchRecordingGuideState({
     corpusItems: corpus,
     recordings: [

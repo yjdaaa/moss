@@ -100,6 +100,15 @@ struct BackgroundReport {
 }
 
 const MAX_REPORT_ATTEMPTS: u8 = 2;
+/// 一条到点待播报的计时提醒（n150：真正开口前不出队，开口前被打断或合成失败放回队列重试，最多尝试 [`MAX_TIMER_ATTEMPTS`] 次）。
+struct PendingTimer {
+    id: String,
+    speech: String,
+    attempts: u8,
+    retry_after: Option<Instant>,
+}
+const MAX_TIMER_ATTEMPTS: u8 = 3;
+const TIMER_RETRY_BACKOFF: Duration = Duration::from_millis(500);
 /// 用户安静这么久（且最近没有别的交互）才主动播报，免得和用户刚开口撞上
 const QUIET_BEFORE_REPORT: Duration = Duration::from_millis(1500);
 /// 一段话说完后继续把尾音送进判停流（只为收命令词结果）这么久
@@ -432,6 +441,8 @@ struct ActiveTurn {
     released_at: Option<Instant>,
     /// 本轮触发点歌但歌曲无法启动时待补播的短提示（在本轮 Done 收尾后播报）
     music_error: Option<&'static str>,
+    /// n150 是否为到点计时提醒播报轮（像 Greeting 一样不被紧随的 `listen start` 打断，播完再进聆听）
+    is_timer_reminder: bool,
     /// VA1/VA2 模拟联调轮次标记
     simulated: bool,
     /// 常连待机态（MQTT 未唤醒开 UDP 音频通道）下进行的文字直通注入：仅在服务端验证链路与合成，
@@ -1003,10 +1014,12 @@ struct Session<'a> {
     next_turn_is_digital: bool,
     /// VC1 由拾音/停顿复核移交到 `start_turn` 的时间窗锁存标记
     pending_bench_window: bool,
-    /// r77 / n144 已到点、等待本轮对话结束再播报的计时提醒队列（不打断正在进行的对话）
-    pending_timers: VecDeque<(String, String)>,
-    /// n147 本会话是否因主合成并发或限流停用“下一句提前合成”预取（跨轮共享）
-    tts_prefetch_disabled: Arc<std::sync::atomic::AtomicBool>,
+    /// r77 / n144 / n150 已到点、等待安全播报的计时提醒队列（真正开口发首帧前不出队，不打断正在进行的对话）
+    pending_timers: VecDeque<PendingTimer>,
+    /// n150 当前正在尝试播报队首计时提醒的轮次编号（首帧下发后出队并清空）
+    speaking_timer_turn: Option<u64>,
+    /// n147 / n150 本会话的“下一句提前合成”预取闸门（限流暂停，冷却到期或 `end_conversation` 恢复）
+    tts_prefetch_disabled: Arc<crate::conversation::TtsPrefetchGate>,
 }
 
 /// n70 完工 / 急停全屏画面停留多久（雕刻时的刀路卡最多再挡 5 秒，固件计时到了才露出底下的完工画面）。

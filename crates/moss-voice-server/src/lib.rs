@@ -755,6 +755,20 @@ impl Shared {
         device_id: &str,
         max_minutes: u32,
     ) -> Result<BenchWindowView, InjectTurnError> {
+        match self.open_bench_window_with_options(device_id, max_minutes, false)? {
+            debug_api::BenchWindowOpenOutcome::Active(view) => Ok(view),
+            debug_api::BenchWindowOpenOutcome::Pending(_) => Err(InjectTurnError::offline(
+                format!("设备 {device_id} 当前不在线"),
+            )),
+        }
+    }
+
+    pub(crate) fn open_bench_window_with_options(
+        &self,
+        device_id: &str,
+        max_minutes: u32,
+        allow_offline: bool,
+    ) -> Result<debug_api::BenchWindowOpenOutcome, InjectTurnError> {
         self.sync_bench_windows();
         if self.config.mode == ServerMode::Echo || self.config.conversation.is_none() {
             return Err(InjectTurnError::conflict(
@@ -776,16 +790,43 @@ impl Shared {
                 message: format!("max_minutes 须为 1 ~ {MAX_BENCH_WINDOW_MINUTES} 分钟"),
             });
         }
-        let (session_id, allowed) = {
+        if device_id == "*" {
+            if !allow_offline {
+                return Err(InjectTurnError {
+                    code: "invalid_device_id".into(),
+                    http_status: 400,
+                    message: "device_id 为 * 仅支持 allow_offline 预开窗".into(),
+                });
+            }
+            let pending = self
+                .bench_windows
+                .pre_arm("*", max_minutes, Duration::from_secs(60));
+            return Ok(debug_api::BenchWindowOpenOutcome::Pending(pending));
+        }
+        if self.bench_windows.is_user_stopped(device_id) {
+            return Err(InjectTurnError {
+                code: "bench_window_user_stopped".into(),
+                http_status: 403,
+                message: "用户已在桌面点击“立即结束测试”，禁止脚本重新打开测试时间窗；如需再次测试，请关闭再重新开启“允许本机 AI 调试注入”开关".into(),
+            });
+        }
+        let online = {
             let map = self.device_requests.lock().map_err(|_| {
                 InjectTurnError::conflict("session_lock_failed", "设备会话表锁失败")
             })?;
-            let Some(handle) = map.get(device_id) else {
-                return Err(InjectTurnError::offline(format!(
-                    "设备 {device_id} 当前不在线"
-                )));
-            };
-            (handle.session_id.clone(), handle.permission.clone())
+            map.get(device_id)
+                .map(|handle| (handle.session_id.clone(), handle.permission.clone()))
+        };
+        let Some((session_id, allowed)) = online else {
+            if allow_offline {
+                let pending =
+                    self.bench_windows
+                        .pre_arm(device_id, max_minutes, Duration::from_secs(120));
+                return Ok(debug_api::BenchWindowOpenOutcome::Pending(pending));
+            }
+            return Err(InjectTurnError::offline(format!(
+                "设备 {device_id} 当前不在线"
+            )));
         };
         if !allowed.load(std::sync::atomic::Ordering::Acquire) {
             return Err(InjectTurnError::forbidden(
@@ -823,7 +864,36 @@ impl Shared {
             .source(DiagSource::Moss),
             session::device_flow(device_id),
         );
-        Ok(view)
+        Ok(debug_api::BenchWindowOpenOutcome::Active(view))
+    }
+
+    /// n150 设备新会话接入（发 `hello` 之前）检查离线预开窗：若存在则立即激活锁定，消除自动唤醒后的无锁空档。
+    pub(crate) fn activate_pending_bench_window(
+        &self,
+        device_id: &str,
+        session_id: &str,
+    ) -> Option<BenchWindowView> {
+        if self.config.mode == ServerMode::Echo
+            || self.config.conversation.is_none()
+            || !self.debug_gate.is_enabled_valid()
+        {
+            return None;
+        }
+        let view = self.bench_windows.activate_pending(device_id, session_id)?;
+        self.state.set_bench_window(device_id, Some(view.clone()));
+        self.bench_window_changed.notify_waiters();
+        self.state.event_in_flow(
+            EventRecord::info(
+                DiagCategory::Config,
+                format!(
+                    "测试时间窗已随设备接入自动锁定（最长 {} 分钟）：设备 {} 的全部轮次将按模拟处理，物理动作已锁定",
+                    view.max_minutes, device_id
+                ),
+            )
+            .source(DiagSource::Moss),
+            session::device_flow(device_id),
+        );
+        Some(view)
     }
 
     #[cfg(test)]
@@ -838,6 +908,13 @@ impl Shared {
                 code: "debug_disabled".into(),
                 http_status: 403,
                 message: "调试开关未开启".into(),
+            });
+        }
+        if self.bench_windows.is_user_stopped(device_id) {
+            return Err(InjectTurnError {
+                code: "bench_window_user_stopped".into(),
+                http_status: 403,
+                message: "用户已在桌面点击“立即结束测试”，禁止脚本重新打开测试时间窗".into(),
             });
         }
         let Some(session) = self.active_session(device_id) else {
@@ -859,24 +936,49 @@ impl Shared {
         kind: BenchWindowCloseReason,
         reason: &str,
     ) -> bool {
-        let Some(closed) = self.bench_windows.close(device_id, kind) else {
-            self.state.set_bench_window(device_id, None);
-            return false;
-        };
-        self.state.set_bench_window(&closed.device_id, None);
-        self.bench_window_changed.notify_waiters();
-        self.state.event_in_flow(
-            EventRecord::info(
-                DiagCategory::Config,
-                format!(
-                    "测试时间窗已关闭（{reason}）：设备 {} 已恢复普通轮次",
-                    closed.device_id
-                ),
-            )
-            .source(DiagSource::Moss),
-            session::device_flow(&closed.device_id),
-        );
-        true
+        let current_sid = self
+            .device_requests
+            .lock()
+            .ok()
+            .and_then(|map| map.get(device_id).map(|h| h.session_id.clone()));
+        let (closed, changed) =
+            self.bench_windows
+                .close_with_session(device_id, current_sid.as_deref(), kind);
+        self.state.set_bench_window(device_id, None);
+        if let Some(closed) = closed {
+            self.bench_window_changed.notify_waiters();
+            self.state.event_in_flow(
+                EventRecord::info(
+                    DiagCategory::Config,
+                    format!(
+                        "测试时间窗已关闭（{reason}）：设备 {} 已恢复普通轮次",
+                        closed.device_id
+                    ),
+                )
+                .source(DiagSource::Moss),
+                session::device_flow(&closed.device_id),
+            );
+            return true;
+        }
+        if kind == BenchWindowCloseReason::UserStopped {
+            self.bench_window_changed.notify_waiters();
+            self.state.event_in_flow(
+                EventRecord::info(
+                    DiagCategory::Config,
+                    format!(
+                        "已登记用户手动结束测试（{reason}）：设备 {device_id} 后续禁止脚本自动重开测试时间窗，重新开启调试开关后恢复"
+                    ),
+                )
+                .source(DiagSource::Moss),
+                session::device_flow(device_id),
+            );
+            return true;
+        }
+        if changed {
+            self.bench_window_changed.notify_waiters();
+            return true;
+        }
+        false
     }
 
     pub(crate) fn close_bench_window_for_session(
@@ -1850,6 +1952,8 @@ impl VoiceServer {
         });
         self.shared.debug_gate.set_on_expired(Some(wrapped_expired));
         self.shared.debug_gate.enable(token, issued_at, expires_at);
+        // 桌面主窗口重新开启调试开关视为用户重新授权：清除此前“立即结束测试”遗留的开窗拦截
+        self.shared.bench_windows.clear_user_stopped();
         self.shared.bench_window_changed.notify_waiters();
         let mut slot = self
             .debug_listener
@@ -1938,6 +2042,25 @@ impl VoiceServer {
     fn shutdown_now(&mut self) {
         self.disable_debug_api();
         self.shared.camera_preview.clear_all();
+        for pending in self.shared.timers.drain_all() {
+            let speech = if pending.content.is_empty() {
+                "提醒：计时时间到了。".to_owned()
+            } else {
+                format!("提醒：{}", pending.content)
+            };
+            let rem = timer::format_timer_duration_zh(pending.remaining_seconds);
+            self.shared.state.event_in_flow(
+                EventRecord::warn(
+                    DiagCategory::Device,
+                    format!(
+                        "内置语音服务已停止，未到期计时提醒已丢失（设备 {}，剩余约 {rem}）：{speech}",
+                        pending.device_id
+                    ),
+                )
+                .source(DiagSource::Xiaozhi),
+                session::device_flow(&pending.device_id),
+            );
+        }
         if let Some(daemon) = self.mdns.take() {
             let _ = daemon.shutdown();
         }

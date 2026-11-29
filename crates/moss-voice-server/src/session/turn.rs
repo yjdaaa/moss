@@ -383,6 +383,7 @@ impl<'a> Session<'a> {
             endpoint_wait: None,
             released_at: None,
             music_error: None,
+            is_timer_reminder: false,
             simulated,
             device_silent,
             bench_window: in_bench_window,
@@ -407,9 +408,11 @@ impl<'a> Session<'a> {
             tts_fallback_sentences: 0,
             tts_fallback_model: None,
             tts_fallback_reasons: Vec::new(),
-        }) && !replaced.close
-        {
-            self.stash_uncommitted_photo(&mut replaced);
+        }) {
+            self.requeue_unspoken_timer(replaced.turn_number);
+            if !replaced.close {
+                self.stash_uncommitted_photo(&mut replaced);
+            }
         }
         self.phase = Phase::Thinking;
         self.set_state("thinking");
@@ -831,6 +834,21 @@ impl<'a> Session<'a> {
                 }
             }
             TurnEvent::TextReply(text) => {
+                // n150 计时提醒合成失败且还有重试次数时，不先向固件闪发无声 tts:start/stop，留待退避重播
+                let timer_will_retry = self
+                    .turn
+                    .as_ref()
+                    .is_some_and(|turn| turn.is_timer_reminder && !turn.audio_started)
+                    && self
+                        .pending_timers
+                        .front()
+                        .is_some_and(|timer| timer.attempts + 1 < MAX_TIMER_ATTEMPTS);
+                if timer_will_retry {
+                    if let Some(turn) = self.turn.as_mut() {
+                        turn.debug_text_reply.push(text);
+                    }
+                    return Ok(());
+                }
                 // 合成不可用仍给设备文字，不用静音音频冒充已播报。
                 let (audio_started, early_start) =
                     self.turn.as_mut().map_or((false, false), |turn| {
@@ -1183,6 +1201,7 @@ impl<'a> Session<'a> {
         let Some(mut turn) = self.turn.take() else {
             return Ok(());
         };
+        self.requeue_unspoken_timer(turn.turn_number);
         if turn.kind == TurnKind::Answer
             && let Some(conversation) = &self.conversation
         {
@@ -1628,6 +1647,7 @@ impl<'a> Session<'a> {
         self.music_failed = false;
         let silent = self.current_turn_silent();
         if let Some(mut turn) = self.turn.take() {
+            self.requeue_unspoken_timer(turn.turn_number);
             if turn.kind == TurnKind::Answer
                 && let Some(user) = turn.user.clone()
                 && let Some(conversation) = &self.conversation

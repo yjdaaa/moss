@@ -94,16 +94,16 @@ fn is_wake_corpus_item(item: &BenchCorpusItem) -> bool {
     item.purpose.as_deref() == Some("wake") || item.id == "wake_word"
 }
 
-/// 统一语料文字规范化（去除空白与标点符号、全角 ASCII 转半角、转小写），与脚本 `normalizeForCer`
-/// 及前端 `normalizeCorpusCompareText` 保持一致。
+/// 统一语料文字规范化（仅折叠全角 ASCII `0xFF01..=0xFF5E` 为半角、转小写、保留 Unicode 字母与数字），
+/// 与脚本 `normalizeForCer` 及前端 `normalizeCorpusCompareText` 采用完全一致的规则。
 pub(crate) fn normalize_corpus_text(text: &str) -> String {
     text.chars()
         .map(|c| match c as u32 {
             0xFF01..=0xFF5E => char::from_u32(c as u32 - 0xFEE0).unwrap_or(c),
             _ => c,
         })
-        .filter(|c| c.is_alphanumeric())
         .flat_map(char::to_lowercase)
+        .filter(|c| c.is_alphanumeric())
         .collect()
 }
 
@@ -1215,6 +1215,35 @@ impl BuiltinVoice {
                 )))
             }
             _ => Err(invalid("不支持的测试录音操作")),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::normalize_corpus_text;
+
+    /// n150 跨端语料规范化黄金用例：与 `scripts/voice-bench/asr-bench.mjs::normalizeForCer`
+    /// 及 `frontend/src/voiceState/benchRecordings.js::normalizeCorpusCompareText` 逐项完全一致。
+    #[test]
+    fn n150_normalize_corpus_text_matches_cross_end_golden_vectors() {
+        let cases = [
+            ("３ＭＭ　椴木，ＧＣｏｄｅ！", "3mm椴木gcode"),
+            ("把你的音量调到五十。", "把你的音量调到五十"),
+            ("3㎜", "3"),
+            ("10²", "10²"),
+            ("①", "①"),
+            ("Ⅲ", "ⅲ"),
+            ("İ", "i"),
+            ("Hello—World 50%", "helloworld50"),
+            ("你好，小智！", "你好小智"),
+        ];
+        for (input, expected) in cases {
+            assert_eq!(
+                normalize_corpus_text(input),
+                expected,
+                "输入 {input:?} 的规范化结果须与前端/脚本一致"
+            );
         }
     }
 }

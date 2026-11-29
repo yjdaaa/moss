@@ -73,7 +73,21 @@ function startFakeE2eServer({
   const turns = new Map();
   let overlapObserved = false;
 
+  let pendingBench = null;
+
   function closeBenchWindowInternal(reason, expectedSessionId = null) {
+    if (reason === "user_stopped") {
+      benchWindowOpen = false;
+      pendingBench = null;
+      lastBenchWindowClosed = {
+        device_id: deviceId,
+        session_id: benchWindowSessionId || currentSessionId,
+        reason,
+        closed_at: Math.floor(Date.now() / 1000),
+      };
+      benchWindowSessionId = null;
+      return true;
+    }
     if (!benchWindowOpen) return false;
     if (expectedSessionId && benchWindowSessionId !== expectedSessionId) return false;
     benchWindowOpen = false;
@@ -142,10 +156,45 @@ function startFakeE2eServer({
     }
 
     if (req.method === "POST" && url.pathname === "/debug/v1/bench-window") {
-      benchActions.push({ ...body });
       if (body.action === "open") {
+        if (lastBenchWindowClosed?.reason === "user_stopped") {
+          benchActions.push({ ...body, status: 403 });
+          res.writeHead(403, { "Content-Type": "application/json" });
+          res.end(
+            JSON.stringify({
+              error: "bench_window_user_stopped",
+              message: "用户已在桌面点击“立即结束测试”，请在桌面重新开启联调开关授权后再开始测试",
+            }),
+          );
+          return;
+        }
+        if (!deviceOnline) {
+          if (body.allow_offline === true) {
+            benchActions.push({ ...body, status: 200 });
+            pendingBench = {
+              device_id: body.device_id || deviceId,
+              max_minutes: body.max_minutes ?? 30,
+            };
+            res.writeHead(200, { "Content-Type": "application/json" });
+            res.end(
+              JSON.stringify({
+                device_id: body.device_id || deviceId,
+                action: "open",
+                pending: true,
+                bench_window: null,
+              }),
+            );
+            return;
+          }
+          benchActions.push({ ...body, status: 404 });
+          res.writeHead(404, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ error: "device_offline", message: "设备当前不在线" }));
+          return;
+        }
+        benchActions.push({ ...body, status: 200 });
         benchWindowOpen = true;
         benchWindowSessionId = currentSessionId;
+        pendingBench = null;
         res.writeHead(200, { "Content-Type": "application/json" });
         res.end(
           JSON.stringify({
@@ -162,7 +211,10 @@ function startFakeE2eServer({
         return;
       }
       if (body.action === "close") {
-        const closed = closeBenchWindowInternal("script_closed");
+        benchActions.push({ ...body, status: 200 });
+        const hadPending = Boolean(pendingBench);
+        pendingBench = null;
+        const closed = closeBenchWindowInternal("script_closed") || hadPending;
         res.writeHead(200, { "Content-Type": "application/json" });
         res.end(JSON.stringify({ device_id: deviceId, action: "close", closed, bench_window: null }));
         return;
@@ -387,6 +439,12 @@ function startFakeE2eServer({
         get overlapObserved() {
           return overlapObserved;
         },
+        get benchWindowOpen() {
+          return benchWindowOpen;
+        },
+        get pendingBench() {
+          return pendingBench;
+        },
         setSessionId(nextId, resetTurn = false) {
           currentSessionId = nextId;
           if (resetTurn) latestTurn = 0;
@@ -399,7 +457,13 @@ function startFakeE2eServer({
         },
         setOnline(online) {
           deviceOnline = Boolean(online);
-          if (!deviceOnline) closeBenchWindowInternal("device_disconnected", currentSessionId);
+          if (!deviceOnline) {
+            closeBenchWindowInternal("device_disconnected", currentSessionId);
+          } else if (pendingBench && lastBenchWindowClosed?.reason !== "user_stopped") {
+            benchWindowOpen = true;
+            benchWindowSessionId = currentSessionId;
+            pendingBench = null;
+          }
         },
         closeBenchWindowWithReason(reason) {
           return closeBenchWindowInternal(reason);
@@ -1762,10 +1826,19 @@ test("n146 返工：退出后仅 device_disconnected 且同会话才重开、用
         });
         assert.equal(res.exitCode, 1, "用户结束测试应停止并返回非 0");
         assert.equal(
-          userStopServer.benchActions.filter((a) => a.action === "open").length,
+          userStopServer.benchActions.filter((a) => a.action === "open" && a.status === 200).length,
           1,
           `user_stopped 绝不得重开测试时间窗（omitTopLevel=${omitTopLevelLastClosed}）`,
         );
+        if (!omitTopLevelLastClosed) {
+          assert.equal(
+            userStopServer.benchActions.filter((a) => a.action === "open").length,
+            1,
+            "顶层可见 user_stopped 时连预开请求也不再发出",
+          );
+        }
+        assert.equal(userStopServer.benchWindowOpen, false);
+        assert.equal(played.includes("wake_word"), false, "user_stopped 后绝不得外放唤醒词");
         assert.equal(played.includes("t2"), false, "用户结束后绝不得外放后续语料 t2");
         assert.match(res.summary.stop_reason || "", /用户已结束测试/);
         assert.match(res.errorMessage || "", /用户已结束测试/);
@@ -1790,6 +1863,7 @@ test("n146 返工：退出后仅 device_disconnected 且同会话才重开、用
       },
     });
     try {
+      let wakePreArmedBeforePlay = false;
       const res = await runXiaozhiE2e({
         runtimeDir,
         url: reopenServer.url,
@@ -1806,8 +1880,7 @@ test("n146 返工：退出后仅 device_disconnected 且同会话才重开、用
           await new Promise((r) => setTimeout(r, 20));
           const ended = Date.now();
           if (spec.purpose === "wake") {
-            // 距首次开窗已过 3.2 分钟，剩余 6.8 分钟 -> 向上取整应传 7 分钟
-            virtualNow += Math.round(3.2 * 60_000);
+            wakePreArmedBeforePlay = Boolean(reopenServer.pendingBench);
             reopenServer.setSessionId("sess-e2e-rewoke-rem7", true);
             reopenServer.setOnline(true);
             reopenServer.setAudioOpen(true);
@@ -1819,14 +1892,20 @@ test("n146 返工：退出后仅 device_disconnected 且同会话才重开、用
             playbackStartedAtMs: started,
             playbackEndedAtMs: ended,
           });
+          if (spec.id === "fast_exit") {
+            // 距首次开窗已过 3.2 分钟，剩余 6.8 分钟 -> 退出后预置重开窗应传向上取整 7 分钟
+            virtualNow += Math.round(3.2 * 60_000);
+          }
           return { started_at_ms: started, ended_at_ms: ended, duration_ms: ended - started };
         },
       });
       assert.equal(res.exitCode, 0, `设备断开且有剩余时长应正常重开并跑完：${res.errorMessage}`);
+      assert.equal(wakePreArmedBeforePlay, true, "退出后外放唤醒录音前必须先预置测试时间窗");
       const opens = reopenServer.benchActions.filter((a) => a.action === "open");
-      assert.equal(opens.length, 2, "应在退出重连后重开 1 次");
+      assert.equal(opens.length, 2, "应在退出重连后预置重开 1 次");
       assert.equal(opens[0].max_minutes, 10, "首次开窗传完整 maxMinutes");
       assert.equal(opens[1].max_minutes, 7, "重开窗口须传整轮剩余分钟（向上取整）");
+      assert.equal(opens[1].allow_offline, true, "退出断开后重开须在唤醒前以 allow_offline=true 预置");
     } finally {
       await reopenServer.close();
     }
@@ -2047,5 +2126,156 @@ test("n148 标准语料第二人称去“小智”称呼，且旧文字录音不
     assert.match(skippedStale.reason, /句子已更新，请重录/);
   } finally {
     rmSync(runtimeDir, { recursive: true, force: true });
+  }
+});
+
+test("n150 两个时间窗之间用户结束（403）时停止且不外放唤醒/后续语料；初始离线唤醒前必先预置时间窗", async () => {
+  const token = "n150-e2e-prearm-stop-token-0123456789abcdef012345";
+  const runtimeDir = setupRuntimeWithToken("moss-n150-e2e-", token);
+  const corpusPath = join(runtimeDir, "n150-corpus.json");
+  writeHumanRecording(runtimeDir, "我", "wake_word", "你好小智", 460);
+  writeHumanRecording(runtimeDir, "我", "fast_exit", "退下", 480);
+  writeHumanRecording(runtimeDir, "我", "t2", "三毫米椴木切割功率", 520);
+  writeFileSync(
+    corpusPath,
+    JSON.stringify({
+      name: "n150-prearm-stop",
+      turns: [
+        { id: "fast_exit", label: "退出词", text: "退下", expect_route: "fast_exit" },
+        { id: "t2", label: "退出后下一句", text: "三毫米椴木切割功率", key_terms: ["椴木"] },
+      ],
+    }),
+    "utf8",
+  );
+
+  try {
+    // 1. 初始设备离线 -> 必先 POST bench-window(allow_offline=true) 再调用 playWavFn 放唤醒录音
+    const offlineServer = await startFakeE2eServer({
+      token,
+      runtimeDir,
+      transport: "websocket",
+      initialOnline: false,
+      initialAudioOpen: false,
+      initialState: "idle",
+      onAcousticTurn: ({ spec }) => {
+        if (spec.id === "fast_exit") {
+          return { raw_asr: "退下", route: "fast_exit", reply: "好的，再见。", exitToStandby: "ws_disconnect" };
+        }
+        return { raw_asr: "三毫米椴木切割功率", route: "llm", reply: "建议功率 70%。" };
+      },
+    });
+    try {
+      const wakeStatesBeforePlay = [];
+      const res = await runXiaozhiE2e({
+        runtimeDir,
+        url: offlineServer.url,
+        corpus: corpusPath,
+        maxMinutes: 10,
+        skipCalibration: true,
+        quietMs: 20,
+        pollIntervalMs: 15,
+        wakeTimeoutMs: 500,
+        wakeRetries: 1,
+        playWavFn: async (_wavPath, { spec }) => {
+          const started = Date.now();
+          await new Promise((r) => setTimeout(r, 15));
+          const ended = Date.now();
+          if (spec.purpose === "wake") {
+            wakeStatesBeforePlay.push({
+              pending: Boolean(offlineServer.pendingBench),
+              open: offlineServer.benchWindowOpen,
+            });
+            offlineServer.setSessionId(`sess-n150-wake-${wakeStatesBeforePlay.length}`, true);
+            offlineServer.setOnline(true);
+            offlineServer.setAudioOpen(true);
+            offlineServer.setDeviceState("listening");
+            return { started_at_ms: started, ended_at_ms: ended, duration_ms: ended - started };
+          }
+          offlineServer.simulateAcousticPlayback({
+            spec,
+            playbackStartedAtMs: started,
+            playbackEndedAtMs: ended,
+          });
+          return { started_at_ms: started, ended_at_ms: ended, duration_ms: ended - started };
+        },
+      });
+      assert.equal(res.exitCode, 0, `离线预置开窗后应跑通整轮：${res.errorMessage}`);
+      assert.equal(wakeStatesBeforePlay.length, 2, "初始离线和退出重连共应自动唤醒 2 次");
+      assert.ok(
+        wakeStatesBeforePlay.every((s) => s.pending || s.open),
+        `每次外放唤醒录音前服务端必须已打开或预置时间窗：${JSON.stringify(wakeStatesBeforePlay)}`,
+      );
+      const opens = offlineServer.benchActions.filter((a) => a.action === "open");
+      assert.equal(opens[0].allow_offline, true, "初始离线首次开窗须带 allow_offline=true");
+    } finally {
+      await offlineServer.close();
+    }
+
+    // 2. 初始时设备已记录 user_stopped（哪怕设备当前离线、无活跃窗口）-> 脚本拒绝外放唤醒录音，立即退出非 0
+    const stoppedBeforeStart = await startFakeE2eServer({
+      token,
+      runtimeDir,
+      transport: "websocket",
+      initialOnline: false,
+      initialAudioOpen: false,
+      initialState: "idle",
+      onAcousticTurn: () => ({ raw_asr: "退下", route: "fast_exit", reply: "好的，再见。" }),
+    });
+    try {
+      // 无活跃窗口时桌面写入 user_stopped
+      assert.equal(stoppedBeforeStart.closeBenchWindowWithReason("user_stopped"), true);
+      const played = [];
+      const res = await runXiaozhiE2e({
+        runtimeDir,
+        url: stoppedBeforeStart.url,
+        corpus: corpusPath,
+        maxMinutes: 10,
+        skipCalibration: true,
+        quietMs: 20,
+        pollIntervalMs: 15,
+        wakeTimeoutMs: 500,
+        wakeRetries: 1,
+        playWavFn: async (_wavPath, { spec }) => {
+          played.push(spec.id);
+          return { started_at_ms: Date.now(), ended_at_ms: Date.now() + 10, duration_ms: 10 };
+        },
+      });
+      assert.equal(res.exitCode, 1, "已 user_stopped 时必须中止并返回非 0");
+      assert.deepEqual(played, [], "已 user_stopped 时绝不得外放唤醒词或任何语料");
+      assert.match(res.errorMessage || "", /用户已结束测试|立即结束测试/);
+    } finally {
+      await stoppedBeforeStart.close();
+    }
+  } finally {
+    rmSync(runtimeDir, { recursive: true, force: true });
+  }
+});
+
+test("n150 跨端语料规范化一致性：脚本 normalizeForCer 与前端 normalizeCorpusCompareText 逐项对齐后端黄金用例", async () => {
+  const { normalizeForCer } = await import("../voice-bench/asr-bench.mjs");
+  const { normalizeCorpusCompareText } = await import("../../frontend/src/voiceState/benchRecordings.js");
+
+  const golden = [
+    ["３ＭＭ　椴木，ＧＣｏｄｅ！", "3mm椴木gcode"],
+    ["把你的音量调到五十。", "把你的音量调到五十"],
+    ["3㎜", "3"],
+    ["10²", "10²"],
+    ["①", "①"],
+    ["Ⅲ", "ⅲ"],
+    ["İ", "i"],
+    ["Hello—World 50%", "helloworld50"],
+    ["你好，小智！", "你好小智"],
+  ];
+  for (const [input, expected] of golden) {
+    assert.equal(
+      normalizeForCer(input).join(""),
+      expected,
+      `脚本 normalizeForCer(${JSON.stringify(input)}) 必须匹配黄金用例`,
+    );
+    assert.equal(
+      normalizeCorpusCompareText(input),
+      expected,
+      `前端 normalizeCorpusCompareText(${JSON.stringify(input)}) 必须匹配黄金用例`,
+    );
   }
 });

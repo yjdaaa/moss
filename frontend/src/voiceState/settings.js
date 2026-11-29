@@ -86,7 +86,7 @@ export const TOOL_META = {
   refine_laser_params_from_feedback_tool: { label: "按效果给调参建议", group: "tuning", risk: "file", summary: "你说“太焦”“太浅”后给出调整建议，不改参数、不动机器。" },
   run_calibration_grid_tool: { label: "测试矩阵", group: "tuning", risk: "confirm", summary: "刻一块不同功率×速度的小方格找最佳参数；开始刻前要你确认。" },
   select_calibration_cell_tool: { label: "保存最佳格子", group: "tuning", risk: "file", summary: "你说第几格最好，就把它的参数存进材料库。" },
-  voice_timer_tool: { label: "计时提醒", group: "voice", risk: "voice", summary: "倒计时 10 秒到 3 小时，到点对发起提醒的小智播报；仅存内存，重启后清空。" },
+  voice_timer_tool: { label: "计时提醒", group: "voice", risk: "voice", summary: "倒计时 10 秒到 3 小时，每台设备最多 5 个，到点对发起提醒的小智播报；仅存内存，重启 MOSS 或内置语音服务后清空。" },
   open_app_tool: { label: "打开电脑应用", group: "desktop", risk: "desktop", summary: "打开浏览器、微信等应用或网址。" },
   command_execution_tool: { label: "执行终端命令（开发者）", group: "desktop", risk: "desktop", summary: "只在开发者模式出现。" },
 };

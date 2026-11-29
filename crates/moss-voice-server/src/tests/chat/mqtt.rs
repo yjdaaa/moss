@@ -1288,3 +1288,226 @@ fn mqtt_exit_sends_goodbye_before_due_timer_and_delivers_timer_as_standby_alert(
     assert!(!s.audio_channel_open);
     server.stop();
 }
+
+/// n150 回归：常连 MQTT 模式下，第 1 场对话触发限流暂停预取后，
+/// 说“再见”触发 `end_conversation` 必须重置 `tts_prefetch_disabled`，
+/// 同一条常连连接再次唤醒开启新对话时恢复下一句提前合成（并发数 >= 2）。
+#[test]
+fn n150_mqtt_end_conversation_resets_tts_prefetch_disabled() {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+    struct PrefetchTrackTts {
+        fail_first: AtomicBool,
+        in_flight: AtomicUsize,
+        max_in_flight_next_conv: AtomicUsize,
+        track_next_conv: AtomicBool,
+    }
+    impl Tts for PrefetchTrackTts {
+        fn synthesize<'a>(&'a self, _text: &'a str) -> BoxFuture<'a, Result<Pcm, ProviderError>> {
+            Box::pin(async move {
+                if self.fail_first.swap(false, Ordering::AcqRel) {
+                    return Err(ProviderError::with_category(
+                        DiagCategory::Quota,
+                        "豆包合成失败：45000292 并发超限",
+                    ));
+                }
+                let cur = self.in_flight.fetch_add(1, Ordering::AcqRel) + 1;
+                if self.track_next_conv.load(Ordering::Acquire) {
+                    self.max_in_flight_next_conv
+                        .fetch_max(cur, Ordering::AcqRel);
+                }
+                tokio::time::sleep(Duration::from_millis(80)).await;
+                self.in_flight.fetch_sub(1, Ordering::AcqRel);
+                Ok(Pcm {
+                    samples: tone(24_000, 440.0, 220, 6000.0),
+                    sample_rate: 24_000,
+                })
+            })
+        }
+    }
+
+    let primary = Arc::new(PrefetchTrackTts {
+        fail_first: AtomicBool::new(true),
+        in_flight: AtomicUsize::new(0),
+        max_in_flight_next_conv: AtomicUsize::new(0),
+        track_next_conv: AtomicBool::new(false),
+    });
+    let asr = Arc::new(FakeAsr {
+        replies: Mutex::new(VecDeque::from([
+            Ok("第一轮触发限流".into()),
+            Ok("再见".into()),
+            Ok("新一场对话恢复预取".into()),
+        ])),
+        ..Default::default()
+    });
+    let llm = Arc::new(FakeLlm {
+        rounds: Mutex::new(VecDeque::from([
+            say(&["触发限流的一句。"]),
+            say(&[
+                "第一句较长用来测试预取。",
+                "第二句应提前开始合成。",
+                "第三句继续并发。",
+            ]),
+        ])),
+        ..Default::default()
+    });
+    let conversation = Conversation::new(
+        asr,
+        llm,
+        primary.clone(),
+        Arc::new(NoTools),
+        ConversationSettings::default(),
+    )
+    .with_fallback_tts(Arc::new(FakeTts::default()));
+
+    let registry = Arc::new(FakeRegistry::default());
+    let server = VoiceServer::start(
+        ServerConfig {
+            bind: IpAddr::V4(Ipv4Addr::LOCALHOST),
+            ws_port: 0,
+            http_port: 0,
+            mode: ServerMode::Chat,
+            conversation: Some(Arc::new(conversation)),
+            playback_start_ms: 60,
+            idle_timeout: Duration::from_secs(60),
+            mqtt: Some(crate::MqttConfig {
+                port: 0,
+                udp_port: 0,
+            }),
+            ..ServerConfig::default()
+        },
+        registry.clone(),
+    )
+    .unwrap();
+    let ports = server.mqtt_ports().expect("常连模式已开启");
+    registry.set(DEVICE, DeviceStatus::Allowed);
+    let (_, body) = ota(&server, Some(DEVICE));
+    let token = body["mqtt"]["password"].as_str().unwrap().to_owned();
+
+    let (mut device, accepted) = MqttDevice::connect(ports.port, CLIENT, DEVICE, &token);
+    assert_eq!(accepted, 0);
+    let init = device.read_mcp();
+    device.reply_mcp(
+        &init["id"],
+        serde_json::json!({"protocolVersion": "2024-11-05", "capabilities": {"tools": {}}}),
+    );
+    assert_eq!(device.read_mcp()["method"], "notifications/initialized");
+    let list = device.read_mcp();
+    device.reply_mcp(&list["id"], serde_json::json!({"tools": []}));
+
+    let open_audio = |device: &mut MqttDevice| -> (String, UdpVoice) {
+        device.publish(&serde_json::json!({
+            "type": "hello", "version": 3, "transport": "udp",
+            "features": {"mcp": true},
+            "audio_params": {"format": "opus", "sample_rate": 16000, "channels": 1, "frame_duration": 60}
+        }));
+        let hello = loop {
+            let v = device.read_json();
+            if v["type"] == "hello" {
+                break v;
+            }
+        };
+        let sid = hello["session_id"].as_str().unwrap().to_owned();
+        let voice = UdpVoice::open(&hello);
+        (sid, voice)
+    };
+
+    let (sid1, mut voice1) = open_audio(&mut device);
+
+    // 1. 第 1 轮触发限流停预取
+    device.publish(&serde_json::json!({
+        "session_id": sid1, "type": "listen", "state": "start", "mode": "manual"
+    }));
+    wait_until("进入拾音态 1", || {
+        server
+            .active_device_sessions()
+            .iter()
+            .any(|s| s.session_id == sid1 && s.state == "listening")
+    });
+    voice1.send(&uplink(&tone(UP, 300.0, 400, 8000.0)));
+    wait_until("上行到达 1", || {
+        server
+            .active_device_sessions()
+            .iter()
+            .any(|s| s.session_id == sid1 && s.level > 0)
+    });
+    device.publish(&serde_json::json!({"session_id": sid1, "type": "listen", "state": "stop"}));
+    loop {
+        let v = device.read_json();
+        if v["type"] == "tts" && v["state"] == "stop" {
+            break;
+        }
+    }
+    assert!(
+        server
+            .status()
+            .events
+            .iter()
+            .any(|e| e.text.contains("本会话已停用下一句提前合成"))
+    );
+
+    // 2. 说“再见”触发 end_conversation -> 重置 tts_prefetch_disabled
+    device.publish(&serde_json::json!({
+        "session_id": sid1, "type": "listen", "state": "start", "mode": "manual"
+    }));
+    wait_until("进入拾音态 2", || {
+        server
+            .active_device_sessions()
+            .iter()
+            .any(|s| s.session_id == sid1 && s.state == "listening")
+    });
+    voice1.send(&uplink(&tone(UP, 300.0, 400, 8000.0)));
+    wait_until("上行到达 2", || {
+        server
+            .active_device_sessions()
+            .iter()
+            .any(|s| s.session_id == sid1 && s.level > 0)
+    });
+    device.publish(&serde_json::json!({"session_id": sid1, "type": "listen", "state": "stop"}));
+    loop {
+        let v = device.read_json();
+        if v["type"] == "goodbye" {
+            break;
+        }
+    }
+    wait_until("回到常连待机", || {
+        server
+            .active_device_sessions()
+            .iter()
+            .any(|s| s.session_id == sid1 && s.state == "idle" && !s.audio_channel_open)
+    });
+
+    // 3. 同一条常连连接再次唤醒开启新对话 -> 预取必须已恢复（并发数 >= 2）
+    primary.track_next_conv.store(true, Ordering::Release);
+    let (sid2, mut voice2) = open_audio(&mut device);
+    device.publish(&serde_json::json!({
+        "session_id": sid2, "type": "listen", "state": "start", "mode": "manual"
+    }));
+    wait_until("进入拾音态 3", || {
+        server
+            .active_device_sessions()
+            .iter()
+            .any(|s| s.session_id == sid2 && s.state == "listening")
+    });
+    voice2.send(&uplink(&tone(UP, 300.0, 400, 8000.0)));
+    wait_until("上行到达 3", || {
+        server
+            .active_device_sessions()
+            .iter()
+            .any(|s| s.session_id == sid2 && s.level > 0)
+    });
+    device.publish(&serde_json::json!({"session_id": sid2, "type": "listen", "state": "stop"}));
+    loop {
+        let v = device.read_json();
+        if v["type"] == "tts" && v["state"] == "stop" {
+            break;
+        }
+    }
+    assert!(
+        primary.max_in_flight_next_conv.load(Ordering::Acquire) >= 2,
+        "常连 end_conversation 后新对话必须恢复下一句提前合成预取，实际最大并发={}",
+        primary.max_in_flight_next_conv.load(Ordering::Acquire)
+    );
+
+    server.stop();
+}

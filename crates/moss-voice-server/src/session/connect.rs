@@ -447,6 +447,8 @@ pub(crate) async fn serve_session(
                 latest_turn: 0,
                 recent_peak_level: 0,
             });
+            // n150：若脚本在唤醒离线设备前已预开测试时间窗，须在回 hello（设备可发 listen start / 音频帧）之前立即激活锁定
+            let _ = shared.activate_pending_bench_window(&device_id, &session_id);
             shared.state.event_in_flow(if mqtt {
                 format!("设备 {device_id} 已常连在线（MQTT，唤醒后语音走加密 UDP）")
             } else {
@@ -532,7 +534,9 @@ pub(crate) async fn serve_session(
             .fail_if_pending(&device_id, "设备连接已断开，画面未回传".into());
     }
     session.finish_timing("disconnected");
-    session.flush_unplayed_timers("已断开");
+    session
+        .flush_unplayed_timers_on_close(&mut socket, &reason)
+        .await;
     // VC1：设备断开或被撤销时立即关闭该会话绑定的测试时间窗并记录原因类别，防止状态残留
     let close_kind = if permission.load(std::sync::atomic::Ordering::Acquire) {
         crate::BenchWindowCloseReason::DeviceDisconnected

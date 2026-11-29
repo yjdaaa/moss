@@ -4,6 +4,13 @@
 
 ## [Unreleased]
 
+### 修复语音链路审查发现的问题：两次测试之间点“立即结束测试”无效、计时提醒播不出来、本地兜底回不到所选模型等（2026-11-29）
+
+- **现象**：两个测试时间窗之间点“立即结束测试”不留记录，脚本照样重开继续外放；自动聆听下计时提醒一直等、刚开口就被紧随的 `listen start` 打断且丢失无记录；本地兜底固定到后面的候选后回不到用户所选模型；计时器上限全局计数；服务重启丢提醒无记录；一次限流后整条常连不再预取；调试合成 `primary` 别名可悄悄走付费云端；唤醒录音在时间窗打开前外放会形成一轮未上锁对话；三端“需重录”文字规范化不一致。
+- **根因与修复**：按内置语音技术书 n150：无窗口时“立即结束测试”也写入 `user_stopped`，之后开窗返回 403，须重新打开联调开关才解除；新增离线预置时间窗（指定设备 120 秒、任意下一台 60 秒一次），会话 `hello` 前即上锁，脚本先开窗再外放唤醒；计时提醒自动聆听安静期可播、播报不被紧随 `listen start` 打断、首帧发出前不出队并有限重试、WebSocket 关闭前改发屏幕提示；兜底整句失败回绕到候选 0；计时器按设备限 5 个，停机逐条记未播提醒；限流停预取 180 秒冷却后恢复；`primary` 解析到付费云端时拒绝；三端统一文字规范化规则。审批、TurnGate 与 `sim_guard` 不变。
+- **验证**：`node scripts/verify.mjs --finish` 通过；新增无窗口结束不可重开、预置上锁、自动聆听提醒播报与重试、兜底回绕、按设备上限、限流冷却、`primary` 拦截与跨端规范化一致测试。计时提醒在真机上的播报与关闭前屏幕提示时长未实机验证。
+- **关联**：`crates/moss-voice-server/src/{debug_api,lib,timer,conversation}.rs`、`crates/moss-voice-server/src/session/{connect,input,lifecycle,listen,playback,turn}.rs`、`crates/moss-voice-host/src/builtin/{conversation,tts_bench,bench_recordings}.rs`、`scripts/voice-bench/{xiaozhi-e2e,live-xiaozhi-debug,asr-bench}.mjs`。
+
 ### 清退旧版独立“识别语料”重复存储、未接生产的沙箱/固件实验夹具与早期 Python 数据搬家工具（2026-11-28）
 
 - **现象**：「识别语料」试听与改错并入「对话记录与排障」后，前端无入口的 `VoiceAsrCorpusCard` 与后台 `<runtime>/asr-corpus/` 双轨录音存储仍残留逾两千行代码；未接正式版的 Agent 容器/假模型代理与旧固件签名下载实验夹具、以及早期导入 Python 版数据的 `moss-host migrate` 子命令长期空置。
