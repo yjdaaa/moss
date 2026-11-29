@@ -34,6 +34,7 @@ import { useLocalGroup } from "./useLocalGroup.js";
 import { ColabBridgeSection } from "./ColabBridgeSection.jsx";
 import { ModelPairingGuide } from "./ModelPairingGuide.jsx";
 import { LocalTtsSettings } from "./LocalTtsSettings.jsx";
+import { SchemeCardsSection } from "./SchemeCardsSection.jsx";
 
 /** 本地模型（NV6）：判停、识别、合成各有几个可选模型，每类选一个、可分别下载。 */
 export function LocalModelsGroup({ builtin }) {
@@ -363,8 +364,20 @@ export function LocalModelsGroup({ builtin }) {
     );
   };
 
+  const syncDraftAfterSchemeApply = (next, patch) => {
+    const saved = localSettingsForm(next?.local?.settings);
+    setDraft((prev) => {
+      if (!prev) return saved;
+      const merged = { ...prev };
+      for (const key of [...Object.keys(patch || {}), "tts_speaker"]) merged[key] = saved[key];
+      return merged;
+    });
+  };
+
   return (
-    <VoiceGroup id="local-models" title="本地模型与音色" summary={on.length ? `已开启：${on.join("、")}` : "未开启"} dirty={dirty}>
+    <>
+      <SchemeCardsSection builtin={builtin} onApplied={syncDraftAfterSchemeApply} />
+      <VoiceGroup id="local-models" title="本地模型与音色" summary={on.length ? `已开启：${on.join("、")}` : "未开启"} dirty={dirty}>
       <div id="voice-local-models" className="voice-stack">
         {!local.helper_found && (
           <div className="voice-hint voice-hint--warn">没有找到本地模型程序 moss-voice-local（应与 MOSS 放在同一目录）。可以先下载模型，但打开本地开关后内置服务将无法启动。</div>
@@ -643,5 +656,6 @@ export function LocalModelsGroup({ builtin }) {
         />
       </div>
     </VoiceGroup>
+    </>
   );
 }

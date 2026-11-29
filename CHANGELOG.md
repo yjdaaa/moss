@@ -4,6 +4,13 @@
 
 ## [Unreleased]
 
+### 语音中心本地模型顶部新增「一键套用方案」卡片，支持自动下载套用与单方案首音频测速（2026-11-29）
+
+- **现象**：用户想尝试 EchoKit 全本地、Pipecat 语义判停或声网 TEN 流式判停等成熟搭配时，需要自己在多张本地模型表里逐个找模型下载再手动切换，也无法直观对比不同方案在自己电脑上的开口速度。
+- **根因与修复**：按内置语音技术书 n165：① 在语音中心「本地模型（断网可用）」顶部新增 4 张方案卡片（「当前最稳 · MOSS 推荐」「全本地省钱 · 参考 EchoKit」「判停优先 · 参考 Pipecat」「TEN 风格 · 参考声网 TEN」），全部复用现有 `local_models.rs` 模型 ID，沿用当前大模型且不改五栏混搭行为；② 点「一键使用」自动下载缺失模型、实时显示“下载中 XX%”并在就绪后自动调用 `voice_local_save` 套用（已在用显示“使用中”并置灰，失败显示原因与「重试」）；③ `chain_test` 支持内存级 `local_override`，点「测一下」单测该卡首音频估算耗时并以一位小数缓存在浏览器本地（未下齐时提示先点一键使用下载）。默认值与安全门禁不变。
+- **验证**：`node scripts/verify.mjs --affected --fmt-write` 与 `voice-center.browser.mjs` 浏览器交互测试通过（覆盖 `n165_chain_test_local_override_switches_combo_in_memory_and_validates_ids`、`voiceSchemeCards.test.mjs` 模型清单对齐与四态按钮/实测文案单测，以及浏览器点击一键使用触发下载与自动保存请求）；真实模型下载与真机实测速度待本机联网跑通验证（`unverified`）。
+- **关联**：`frontend/src/voiceState/schemeCards.js`、`frontend/src/components/voice-builtin/{SchemeCardsSection,LocalModelsGroup}.jsx`、`frontend/src/styles/09-voice-center.css`、`crates/moss-voice-host/src/builtin/chain_test.rs`、`docs/developer/{api-contracts,frontend-behavior}.md`。
+
 ### 常连待机时计时提醒和加工结果直接说出来（官方固件 2.5.0 起的 notify），新增“念错的词改读法”（2026-11-29）
 
 - **现象**：常连模式下小智待机（没开语音通道）时，到点的计时提醒、加工结束和 Agent 任务结束只能弹屏幕提示、响一声，听不到内容；合成把 G-code、MOSS 等词念错时没有办法只改念法。

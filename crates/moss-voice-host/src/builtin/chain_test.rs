@@ -92,9 +92,12 @@ impl BuiltinVoice {
         let started_all = std::time::Instant::now();
         let mut steps = serde_json::Map::new();
         let settings = self.settings();
-        let experience = &settings.builtin_local;
+        let (effective_local, override_forces_local_tts) =
+            apply_chain_test_local_override(&settings.builtin_local, input)?;
+        let experience = &effective_local;
         let models = &settings.builtin_models;
         let colab = self.active_colab(&settings)?;
+        let colab_takes_tts = colab.is_some() && !override_forces_local_tts;
 
         // n111：选了但还没下载的本地模型，实际对话会退回能量判停 / 云端（见 `local_models_report`），试跑跟它一致，
         // 只在退回后的那一项也不可用时报错，并写明本地模型还没下载
@@ -120,7 +123,7 @@ impl BuiltinVoice {
         // 内置服务已运行且加载了同款本地模型时直接复用，否则按需启动隔离的临时 LocalHelper（结束即自动回收）
         let (mut local_parts, _helper_guard) = match self.local_parts_for_chain_test(
             experience,
-            colab.is_some(),
+            colab_takes_tts,
             fallback_speed,
         ) {
             Ok(pair) => pair,
@@ -184,7 +187,7 @@ impl BuiltinVoice {
         // 提前构造主 TTS（第 5 棒必用；免麦模式下第 0 棒也可借它生成真实中文人声种子录音）
         let local_tts_taken = local_parts.tts.take();
         let build_main_tts = || -> Result<(Arc<dyn Tts>, String), String> {
-            if let Some((c, c_key)) = colab.as_ref() {
+            if colab_takes_tts && let Some((c, c_key)) = colab.as_ref() {
                 let tts = OpenAiTts::new(&c.url, c_key, &c.tts_model, &c.tts_voice, c.tts_speed)
                     .map_err(|e| e.to_string())?;
                 return Ok((Arc::new(tts), format!("Colab {}", c.tts_model)));
@@ -1461,5 +1464,141 @@ impl BuiltinVoice {
             );
         }
         Ok(response)
+    }
+}
+
+/// n165：单次方案卡片「测一下」允许在内存中覆盖本地模型组合字段，不写盘、不重启服务，大模型沿用当前设置。
+fn apply_chain_test_local_override(
+    base: &moss_voice::settings::BuiltinLocal,
+    input: &Value,
+) -> Result<(moss_voice::settings::BuiltinLocal, bool), CenterError> {
+    let Some(ov) = input.get("local_override").filter(|v| !v.is_null()) else {
+        return Ok((base.clone(), false));
+    };
+    let Some(map) = ov.as_object() else {
+        return Err(CenterError::new(
+            "model_input_invalid",
+            400,
+            "local_override 必须是对象",
+        ));
+    };
+    let mut out = base.clone();
+    let check_id = |id: &str, kind: ModelKind, name: &str| -> Result<String, CenterError> {
+        let trimmed = id.trim();
+        let Some(spec) = local_models::spec_of(trimmed, kind) else {
+            return Err(CenterError::new(
+                "model_input_invalid",
+                400,
+                format!("未知或类别不符的本地{name}模型：{trimmed}"),
+            ));
+        };
+        Ok(spec.id.to_owned())
+    };
+    if let Some(v) = map.get("vad").and_then(Value::as_bool) {
+        out.vad = v;
+    }
+    if let Some(id) = map.get("vad_model").and_then(Value::as_str) {
+        out.vad_model = check_id(id, ModelKind::Vad, "判停")?;
+    }
+    if let Some(v) = map.get("kws").and_then(Value::as_bool) {
+        out.kws = v;
+    }
+    if let Some(id) = map.get("kws_model").and_then(Value::as_str) {
+        out.kws_model = check_id(id, ModelKind::Kws, "命令词抗噪")?;
+    }
+    if let Some(v) = map.get("denoise").and_then(Value::as_bool) {
+        out.denoise = v;
+    }
+    if let Some(id) = map.get("denoise_model").and_then(Value::as_str) {
+        out.denoise_model = check_id(id, ModelKind::Denoise, "前端降噪")?;
+    }
+    if let Some(v) = map.get("turn").and_then(Value::as_bool) {
+        out.turn = v;
+    }
+    if let Some(id) = map.get("turn_model").and_then(Value::as_str) {
+        out.turn_model = check_id(id, ModelKind::Turn, "语义判停")?;
+    }
+    if let Some(v) = map.get("asr").and_then(Value::as_bool) {
+        out.asr = v;
+    }
+    if let Some(id) = map.get("asr_model").and_then(Value::as_str) {
+        out.asr_model = check_id(id, ModelKind::Asr, "语音识别")?;
+    }
+    let mut force_local_tts = false;
+    if let Some(v) = map.get("tts").and_then(Value::as_bool) {
+        out.tts = v;
+        force_local_tts = v;
+    }
+    if let Some(id) = map.get("tts_model").and_then(Value::as_str) {
+        let next_tts = check_id(id, ModelKind::Tts, "语音合成")?;
+        if next_tts != out.tts_model
+            && let Some(spec) = local_models::spec_of(&next_tts, ModelKind::Tts)
+        {
+            out.tts_speaker = spec.voices.map(|voices| voices.default).unwrap_or(0);
+            if next_tts == local_models::QWEN3_TTS_1_7B_ID && !(0.6..=1.4).contains(&out.tts_speed)
+            {
+                out.tts_speed = 1.0;
+            }
+        }
+        out.tts_model = next_tts;
+    }
+    Ok((out, force_local_tts))
+}
+
+#[cfg(test)]
+mod scheme_override_tests {
+    use super::*;
+
+    #[test]
+    fn n165_chain_test_local_override_switches_combo_in_memory_and_validates_ids() {
+        let base = moss_voice::settings::BuiltinLocal {
+            vad: true,
+            vad_model: "silero_vad_v6".into(),
+            kws: true,
+            kws_model: "kws_zipformer_zh".into(),
+            asr: true,
+            asr_model: "qwen3_asr_0_6b".into(),
+            tts: true,
+            tts_model: "kokoro".into(),
+            tts_speaker: 50,
+            ..Default::default()
+        };
+        let (same, forced) =
+            apply_chain_test_local_override(&base, &serde_json::json!({})).unwrap();
+        assert_eq!(same.vad_model, "silero_vad_v6");
+        assert!(!forced);
+
+        let (ten, forced_tts) = apply_chain_test_local_override(
+            &base,
+            &serde_json::json!({
+                "local_override": {
+                    "vad": true,
+                    "vad_model": "ten_vad",
+                    "kws": false,
+                    "turn": true,
+                    "turn_model": "smart_turn_v3",
+                    "asr": true,
+                    "asr_model": "x_asr_streaming",
+                    "tts": true,
+                    "tts_model": "qwen3_tts_1_7b"
+                }
+            }),
+        )
+        .unwrap();
+        assert!(forced_tts);
+        assert_eq!(ten.vad_model, "ten_vad");
+        assert!(!ten.kws);
+        assert!(ten.turn);
+        assert_eq!(ten.turn_model, "smart_turn_v3");
+        assert_eq!(ten.asr_model, "x_asr_streaming");
+        assert_eq!(ten.tts_model, "qwen3_tts_1_7b");
+        assert_eq!(ten.tts_speaker, 0, "切换合成模型时默认音色同步归位");
+
+        let err = apply_chain_test_local_override(
+            &base,
+            &serde_json::json!({ "local_override": { "vad_model": "nonexistent_vad" } }),
+        )
+        .unwrap_err();
+        assert_eq!(err.status, 400);
     }
 }

@@ -309,3 +309,37 @@
   .voice-group-summary, .voice-private-item > summary small { display: none; }
 }
 
+/* n165 本地模型区顶部「一键套用方案」卡片组 */
+.voice-scheme-section { display: flex; flex-direction: column; gap: 8px; margin: 2px 0 4px; }
+.voice-scheme-head { display: flex; align-items: center; justify-content: space-between; font-size: 13px; color: var(--ob-ink-2); }
+.voice-scheme-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+.voice-scheme-card {
+  display: flex; flex-direction: column; gap: 6px; padding: 12px 14px;
+  border: 1px solid var(--ob-line); border-radius: 12px;
+  background: var(--ob-raise); min-width: 0;
+}
+.voice-scheme-card.is-active {
+  border-color: var(--ob-accent);
+  background: var(--ob-accent-bg);
+}
+.voice-scheme-title { font-size: 13.5px; font-weight: 600; color: var(--ob-ink); }
+.voice-scheme-models { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 6px; font-size: 12px; line-height: 1.5; color: var(--ob-ink-2); }
+.voice-scheme-seg { white-space: nowrap; }
+.voice-scheme-sep { color: var(--ob-ink-3); user-select: none; }
+.voice-scheme-pub { font-size: 11.5px; line-height: 1.4; color: var(--ob-ink-3); }
+.voice-scheme-measured {
+  margin-top: auto; align-self: flex-start;
+  padding: 3px 9px; border-radius: 7px;
+  font-size: 13px; font-weight: 700;
+  color: var(--ob-ink); background: var(--ob-well); border: 1px solid var(--ob-line-2);
+}
+.voice-scheme-measured.is-measured {
+  color: var(--ob-accent-2); background: var(--ob-accent-bg); border-color: var(--ob-accent);
+}
+.voice-scheme-feedback { font-size: 11.5px; line-height: 1.4; }
+.voice-scheme-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding-top: 4px; }
+@media (max-width: 820px) {
+  .voice-scheme-grid { grid-template-columns: minmax(0, 1fr); }
+}
+
+

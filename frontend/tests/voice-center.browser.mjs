@@ -362,6 +362,23 @@ try {
           };
         }
       }
+      if (section === "chain") {
+        return {
+          section: "chain",
+          ok: true,
+          total_ms: 1120,
+          first_audio_ms: 860,
+          first_audio_breakdown: { asr_ms: 140, first_sentence_ms: 490, tts_first_chunk_ms: 230 },
+          steps: {
+            vad: { ok: true, skipped: false, elapsed_ms: 12, detail: "通过" },
+            asr: { ok: true, skipped: false, elapsed_ms: 140, detail: "通过" },
+            jev: { ok: true, skipped: true, elapsed_ms: 0, detail: "已关闭" },
+            llm: { ok: true, skipped: false, elapsed_ms: 560, detail: "通过" },
+            tts: { ok: true, skipped: false, elapsed_ms: 310, detail: "通过" },
+          },
+          detail: "五步全链路连贯试跑通过",
+        };
+      }
       return section === "local_tts"
         ? {
             section: "local_tts",
@@ -506,10 +523,12 @@ try {
     voice_local_model_download: async ({ id }) => {
       await new Promise((resolve) => setTimeout(resolve, 600));
       const model = state.builtin.local.models.find((item) => item.id === id.replace(/:force$/, ""));
-      if (model.id === "laya_multilingual") {
+      if (model?.id === "laya_multilingual") {
         model.progress = { state: "downloading", done: 0, total: model.size };
         state.builtin.local.laya_setup = { state: "running", stage: "安装 PyTorch（CUDA 12.4 · cu124，约 2.5 GB）", step: 4, steps: 6, detail: "Downloading torch-2.5.1+cu124", elapsed_secs: 65 };
-      } else {
+      } else if (model?.id === "sense_voice") {
+        model.progress = { state: "downloading", done: 37, total: 100 };
+      } else if (model) {
         model.progress = { state: "waiting_runtime" };
       }
       return structuredClone(state.builtin);
@@ -1927,10 +1946,50 @@ try {
   await wakeGroup.locator("#voice-wakeword-regenerate").click();
   assert.equal(await wakeCommand.inputValue(), "ni hao xiao le le");
   // 8e. 记住的旧标签 "wake" 重新打开时落到“设备”
+  state.builtin.local.models.push(
+    { id: "silero_vad_v6", kind: "vad", label: "Silero v6.2 判停", size: 2327524, installed: true },
+    { id: "sense_voice", kind: "asr", label: "SenseVoice 2024", size: 163002883, installed: false },
+  );
   await page.evaluate(() => localStorage.setItem("moss_voice_tab", "wake"));
   await page.reload({ waitUntil: "domcontentloaded" });
   await page.locator("#voice-page-tab-devices[aria-selected=true]").waitFor();
   await page.locator("#voice-group-builtin-devices").waitFor();
+  // 8f. n165 一键套用方案卡片：未下载先提示、点一键使用触发下载进度并在下完后自动保存套用、测一下缓存一位小数实测值
+  await tab("模型").click();
+  await page.locator("#voice-scheme-cards").waitFor();
+  assert.equal(await page.locator("#voice-scheme-cards .voice-scheme-card").count(), 4, "展示 4 张方案卡片");
+  if (process.env.VOICE_QA_DIR) await page.locator("#voice-scheme-cards").screenshot({ path: path.join(process.env.VOICE_QA_DIR, "voice-scheme-cards.png") });
+  const segWrapStyles = await page.locator("#voice-scheme-card-pipecat .voice-scheme-seg").evaluateAll((els) =>
+    els.map((el) => getComputedStyle(el).whiteSpace),
+  );
+  assert.ok(segWrapStyles.length === 5 && segWrapStyles.every((ws) => ws === "nowrap"), "每段模型键值整体 nowrap 不断开");
+  assert.equal(await page.locator("#voice-scheme-pub-moss_recommended").count(), 0, "MOSS 推荐不写外部公布速度");
+  assert.equal((await page.locator("#voice-scheme-measured-echokit").innerText()).trim(), "这台电脑实测：还没测");
+  await page.locator("#voice-scheme-test-echokit").click();
+  await page.locator("#voice-scheme-note-echokit").filter({ hasText: "请先点一键使用下载" }).waitFor();
+  await page.locator("#voice-scheme-apply-echokit").click();
+  await page.locator("#voice-scheme-apply-echokit").filter({ hasText: "下载中 37%" }).waitFor();
+  assert.equal(last("voice_local_model_download").args.id, "sense_voice", "自动下载缺失模型");
+  const senseVoiceItem = state.builtin.local.models.find((m) => m.id === "sense_voice");
+  senseVoiceItem.installed = true;
+  delete senseVoiceItem.progress;
+  await page.locator("#voice-scheme-apply-echokit").filter({ hasText: "使用中" }).waitFor();
+  assert.equal(await page.locator("#voice-scheme-apply-echokit").isDisabled(), true, "使用中的方案按钮置灰");
+  assert.deepEqual(last("voice_local_save").args.settings, {
+    vad: true,
+    vad_model: "silero_vad_v6",
+    kws: false,
+    denoise: false,
+    turn: false,
+    asr: true,
+    asr_model: "sense_voice",
+    tts: true,
+    tts_model: "kokoro",
+  });
+  await page.locator("#voice-scheme-test-echokit").click();
+  await page.locator("#voice-scheme-measured-echokit").filter({ hasText: "这台电脑实测：约 0.9 秒（估算）" }).waitFor();
+  assert.equal(last("voice_builtin_models_test").args.section, "chain");
+  assert.equal(last("voice_builtin_models_test").args.input.local_override.asr_model, "sense_voice");
   // 9. 窄屏无横向滚动
   await page.setViewportSize({ width: 820, height: 1000 });
   await tab("设备").click();
