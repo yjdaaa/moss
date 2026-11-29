@@ -104,8 +104,30 @@ export const DASHSCOPE_MODEL_OPTIONS = {
   ],
 };
 
+/** 微软 Edge 在线朗读免费合成默认配置与常用中文音色（n167，非官方接口，免密钥）。 */
+export const EDGE_DEFAULTS = {
+  tts: {
+    url: "wss://speech.platform.bing.com/consumer/speech/synthesize/readaloud/edge/v1",
+    model: "edge-tts",
+    voice: "zh-CN-XiaoxiaoNeural",
+  },
+};
+
+export const EDGE_VOICE_PRESETS = [
+  { id: "zh-CN-XiaoxiaoNeural", hint: "晓晓 · 温暖自然女声（默认）" },
+  { id: "zh-CN-YunxiNeural", hint: "云希 · 阳光青年男声" },
+  { id: "zh-CN-XiaoyiNeural", hint: "晓伊 · 活泼甜美女声" },
+  { id: "zh-CN-YunjianNeural", hint: "云健 · 沉稳磁性男声" },
+  { id: "zh-CN-XiaohanNeural", hint: "晓涵 · 温柔亲和女声" },
+  { id: "zh-CN-YunyangNeural", hint: "云扬 · 标准播报男声" },
+];
+
 export function isDoubao(form) {
   return form?.kind === "doubao";
+}
+
+export function isEdge(form) {
+  return form?.kind === "edge";
 }
 
 function isLoopbackHost(hostname) {
@@ -222,6 +244,7 @@ export function ownKeyReusable(entry, form = null, section = "") {
   if (!form || (!entry.configured && !entry.url && !entry.kind)) return true;
   const savedKind = entry.kind || "openai";
   const formKind = form.kind || "openai";
+  if (savedKind === "edge" || formKind === "edge") return false;
   if (savedKind === "doubao" || formKind === "doubao") {
     if (savedKind !== "doubao" || formKind !== "doubao") return false;
     const defUrl = DOUBAO_DEFAULTS[section]?.url || "";
@@ -340,6 +363,9 @@ export function isLlmFastReplySupported(status) {
 /** 根据当前语音合成表单（接口类型 + 模型名）返回推荐音色列表，仍支持手动填写任意音色。 */
 export function ttsVoiceOptionsFor(form) {
   const model = String(form?.model || "").trim();
+  if (isEdge(form)) {
+    return EDGE_VOICE_PRESETS;
+  }
   if (isDashscope(form)) {
     if (!model || /^qwen-audio-3\.1-tts/i.test(model)) return DASHSCOPE_QWEN_VOICE_PRESETS;
     if (/^qwen3-tts/i.test(model)) return DASHSCOPE_QWEN3_TTS_VOICE_PRESETS;
@@ -363,6 +389,11 @@ const ALL_DOUBAO_PRESET_IDS = new Set([...DOUBAO_V2_VOICE_PRESETS, ...DOUBAO_V1_
 const ALL_DASHSCOPE_PRESET_IDS = new Set(
   [...DASHSCOPE_QWEN_VOICE_PRESETS, ...DASHSCOPE_QWEN3_TTS_VOICE_PRESETS].map((v) => v.id),
 );
+const ALL_EDGE_PRESET_IDS = new Set(EDGE_VOICE_PRESETS.map((v) => v.id));
+
+function isEdgeNeuralVoice(voiceId) {
+  return ALL_EDGE_PRESET_IDS.has(voiceId) || /^[a-z]{2}-[a-z]{2}-[\w-]+Neural$/i.test(String(voiceId || "").trim());
+}
 
 /** 选定合成模型或切换接口类型时，若音色为空或与新模型/接口不兼容，自动填入新模型默认音色。 */
 export function applyDefaultTtsVoice(form, nextModel = form?.model) {
@@ -372,6 +403,12 @@ export function applyDefaultTtsVoice(form, nextModel = form?.model) {
   const currentVoice = String(next.voice || "").trim();
   if (!currentVoice) {
     next.voice = defaultVoice;
+    return next;
+  }
+  if (isEdge(next)) {
+    if (!isEdgeNeuralVoice(currentVoice)) {
+      next.voice = defaultVoice;
+    }
     return next;
   }
   if (isDashscope(next)) {
@@ -384,6 +421,7 @@ export function applyDefaultTtsVoice(form, nextModel = form?.model) {
     if (
       ALL_OPENAI_PRESET_IDS.has(currentVoice) ||
       ALL_DOUBAO_PRESET_IDS.has(currentVoice) ||
+      isEdgeNeuralVoice(currentVoice) ||
       currentVoice.includes(":") ||
       presetMismatch ||
       cloneModelMismatch
@@ -397,6 +435,7 @@ export function applyDefaultTtsVoice(form, nextModel = form?.model) {
     if (
       ALL_OPENAI_PRESET_IDS.has(currentVoice) ||
       ALL_DASHSCOPE_PRESET_IDS.has(currentVoice) ||
+      isEdgeNeuralVoice(currentVoice) ||
       /_v3\.1$/i.test(currentVoice) ||
       isLikelyDashscopeClonedVoice(currentVoice) ||
       currentVoice.includes(":") ||
@@ -409,6 +448,7 @@ export function applyDefaultTtsVoice(form, nextModel = form?.model) {
   if (
     ALL_DOUBAO_PRESET_IDS.has(currentVoice) ||
     ALL_DASHSCOPE_PRESET_IDS.has(currentVoice) ||
+    isEdgeNeuralVoice(currentVoice) ||
     /_v3\.1$/i.test(currentVoice) ||
     isLikelyDashscopeClonedVoice(currentVoice)
   ) {
@@ -426,7 +466,7 @@ export function applyDefaultTtsVoice(form, nextModel = form?.model) {
   return next;
 }
 
-/** 切换接口类型：豆包与千问百炼自动填入默认地址与模型；切回 OpenAI 兼容时清理协议专属地址。 */
+/** 切换接口类型：豆包、千问百炼与微软 Edge 自动填入默认参数；切回 OpenAI 兼容时清理协议专属地址。 */
 export function switchKind(section, form, kind) {
   const next = { ...form };
   if (kind === "doubao" && DOUBAO_DEFAULTS[section]) {
@@ -447,6 +487,13 @@ export function switchKind(section, form, kind) {
     }
     return next;
   }
+  if (kind === "edge" && section === "tts") {
+    next.kind = "edge";
+    next.url = "";
+    next.api_key = "";
+    next.model = EDGE_DEFAULTS.tts.model;
+    return next;
+  }
   delete next.kind;
   if (/^wss?:\/\//i.test(String(next.url || "").trim())) next.url = "";
   if (isDashscope(form)) {
@@ -457,7 +504,7 @@ export function switchKind(section, form, kind) {
       next.url = cleanUrlInput(rawUrl.replace(/\/api\/v1.*$/i, ""));
     }
   }
-  if (isDoubao(form) || isDashscope(form)) next.model = "";
+  if (isDoubao(form) || isDashscope(form) || isEdge(form)) next.model = "";
   return next;
 }
 
@@ -687,7 +734,7 @@ export function chatOnlyAudioGatewayError(section, url) {
 
 /** 检测语音合成误将千问 / 百炼地址留在 OpenAI 兼容模式（无 `/audio/speech` 端点），提示一键切到千问 / 百炼原生接口。 */
 export function alibabaOpenaiTtsMismatch(section, form) {
-  if (section !== "tts" || isDoubao(form) || isDashscope(form)) return null;
+  if (section !== "tts" || isDoubao(form) || isDashscope(form) || isEdge(form)) return null;
   const raw = cleanSchemeAndWhitespace(form?.url);
   if (!raw || !/^https?:\/\//i.test(raw)) return null;
   try {
@@ -703,11 +750,12 @@ export function alibabaOpenaiTtsMismatch(section, form) {
   }
 }
 
-/** 与桌面端一致的最终地址规则：大模型写基础地址，语音识别 / 合成写完整接口地址；豆包 / 千问百炼留空用默认地址；仅对话网关在语音分区不拼凑虚假音频路径。 */
+/** 与桌面端一致的最终地址规则：大模型写基础地址，语音识别 / 合成写完整接口地址；豆包 / 千问百炼 / 微软 Edge 留空用默认地址；仅对话网关在语音分区不拼凑虚假音频路径。 */
 export function finalUrl(section, url, kind) {
   const cleaned = cleanSchemeAndWhitespace(url);
   if (kind === "doubao") return cleaned || DOUBAO_DEFAULTS[section]?.url || "";
   if (kind === "dashscope") return dashscopeTtsUrl(cleaned);
+  if (kind === "edge") return cleaned || EDGE_DEFAULTS.tts.url;
   if (!cleaned) return "";
   if (section === "llm") {
     const stripped = trimEndSlash(cleaned.replace(/\/chat\/completions$/, ""));
@@ -743,6 +791,7 @@ export function modelsListUrl(url) {
  * - `reusable`: 当前分区可一键填入的已配置服务商地址与本机密钥来源（优先大模型 `llm`；仅支持大模型的网关不会提供给语音识别/合成）。
  */
 export function findPeerCloudSource(section, status, formUrl = "", formKind = "openai") {
+  if (formKind === "edge") return { sameOrigin: null, reusable: null };
   const models = status?.models || {};
   if (formKind === "dashscope") {
     if (section !== "tts") return { sameOrigin: null, reusable: null };
@@ -752,7 +801,7 @@ export function findPeerCloudSource(section, status, formUrl = "", formKind = "o
     for (const item of SECTIONS) {
       if (item.key === section) continue;
       const peer = models[item.key];
-      if (!peer?.configured || peer.kind === "doubao") continue;
+      if (!peer?.configured || peer.kind === "doubao" || peer.kind === "edge") continue;
       if (chatOnlyGatewayName(peer.url)) continue;
       const peerApiBase = dashscopeApiBaseUrl(peer.url);
       const info = {
@@ -777,7 +826,7 @@ export function findPeerCloudSource(section, status, formUrl = "", formKind = "o
   for (const item of SECTIONS) {
     if (item.key === section) continue;
     const peer = models[item.key];
-    if (!peer?.configured || peer.kind === "doubao") continue;
+    if (!peer?.configured || peer.kind === "doubao" || peer.kind === "edge") continue;
     if (section !== "llm" && (chatOnlyGatewayName(peer.url) || peer.kind === "dashscope" || isAlibabaHostUrl(peer.url))) {
       continue;
     }
@@ -807,7 +856,7 @@ export function findPeerCloudSource(section, status, formUrl = "", formKind = "o
 
 /** 读取模型列表前的地址检查（不要求提前填写模型名与音色）。 */
 export function modelsListError(form, section = "") {
-  if (isDoubao(form) || isDashscope(form)) return "";
+  if (isDoubao(form) || isDashscope(form) || isEdge(form)) return "";
   const url = cleanUrlInput(form?.url);
   if (!url) return "请先填写地址";
   if (!/^https?:\/\//i.test(url)) return "地址必须以 http:// 或 https:// 开头";
@@ -819,7 +868,7 @@ export function modelsListError(form, section = "") {
 
 /** 是否满足自动读取模型列表的条件：OpenAI 兼容、地址有效，且已有密钥（含同源已存密钥或本机回环服务）。 */
 export function canAutoFetchModels(form, entry, status = null, section = "") {
-  if (isDoubao(form) || isDashscope(form) || modelsListError(form, section)) return false;
+  if (isDoubao(form) || isDashscope(form) || isEdge(form) || modelsListError(form, section)) return false;
   const cleanedUrl = cleanUrlInput(form?.url);
   if (String(form?.api_key || "").trim() || ownKeyReusable(entry, form, section)) return true;
   if (status && section && findPeerCloudSource(section, status, cleanedUrl).sameOrigin) return true;
@@ -829,6 +878,7 @@ export function canAutoFetchModels(form, entry, status = null, section = "") {
 export function modelsListKey(form, entry, peerKeySet = false, section = "") {
   if (isDoubao(form)) return `doubao:${cleanSchemeAndWhitespace(form?.url)}`;
   if (isDashscope(form)) return `dashscope:${dashscopeApiBaseUrl(form?.url)}`;
+  if (isEdge(form)) return "edge:tts";
   return JSON.stringify([
     modelsListUrl(form?.url),
     String(form?.api_key || "").trim(),
@@ -939,7 +989,7 @@ export function emptyForm(section) {
 
 export function isSectionBlank(form) {
   const value = form || {};
-  const hasVoiceForPreset = (isDoubao(value) || isDashscope(value)) && Boolean(String(value.voice || "").trim());
+  const hasVoiceForPreset = (isDoubao(value) || isDashscope(value) || isEdge(value)) && Boolean(String(value.voice || "").trim());
   return !String(value.url || "").trim() && !String(value.model || "").trim() && !String(value.api_key || "").trim() && !hasVoiceForPreset;
 }
 
@@ -948,11 +998,12 @@ export function sectionPayload(section, form) {
   const value = form || {};
   const payload = {
     url: isDashscope(value) ? dashscopeApiBaseUrl(value.url) : cleanUrlInput(value.url),
-    api_key: String(value.api_key || "").trim(),
-    model: String(value.model || "").trim(),
+    api_key: isEdge(value) ? "" : String(value.api_key || "").trim(),
+    model: isEdge(value) ? String(value.model || "").trim() || EDGE_DEFAULTS.tts.model : String(value.model || "").trim(),
   };
   if (isDoubao(value)) payload.kind = "doubao";
   else if (isDashscope(value)) payload.kind = "dashscope";
+  else if (isEdge(value)) payload.kind = "edge";
   if (section === "tts") {
     payload.voice = String(value.voice || "").trim();
     const speed = Number(value.speed);
@@ -1013,6 +1064,13 @@ export function sectionInputError(section, form) {
     if (!(payload.speed >= 0.5 && payload.speed <= 2)) return "千问 / 百炼语速须在 0.5 ~ 2.0 之间";
     return "";
   }
+  if (payload.kind === "edge") {
+    if (section !== "tts") return "微软 Edge 免费接口仅用于语音合成";
+    if (!payload.voice) return "请选择微软 Edge 音色";
+    if (!/^[A-Za-z0-9_-]{1,64}$/.test(payload.voice)) return "微软 Edge 音色名称格式不正确";
+    if (!(payload.speed >= 0.5 && payload.speed <= 2)) return "微软 Edge 语速须在 0.5 ~ 2.0 之间";
+    return "";
+  }
   if (!payload.url) return "请填写地址";
   if (!/^https?:\/\//i.test(payload.url)) return "地址必须以 http:// 或 https:// 开头";
   if (/[<>\s]/.test(payload.url)) return "地址包含空白或占位符";
@@ -1039,10 +1097,16 @@ export function canSaveSection(section, form, test) {
 export function builtinModelForm(section, entry) {
   const form = emptyForm(section);
   if (!entry?.configured) return form;
-  form.url = entry.kind === "dashscope" ? dashscopeApiBaseUrl(entry.url || "") : entry.url || "";
-  form.model = entry.model || "";
-  if (entry.kind === "doubao") form.kind = "doubao";
-  else if (entry.kind === "dashscope") form.kind = "dashscope";
+  if (entry.kind === "edge") {
+    form.kind = "edge";
+    form.url = entry.url && entry.url !== EDGE_DEFAULTS.tts.url ? entry.url : "";
+    form.model = entry.model || EDGE_DEFAULTS.tts.model;
+  } else {
+    form.url = entry.kind === "dashscope" ? dashscopeApiBaseUrl(entry.url || "") : entry.url || "";
+    form.model = entry.model || "";
+    if (entry.kind === "doubao") form.kind = "doubao";
+    else if (entry.kind === "dashscope") form.kind = "dashscope";
+  }
   if (section === "tts") {
     form.voice = entry.voice || "";
     form.speed = String(entry.speed ?? 1);
@@ -1061,6 +1125,9 @@ export function builtinKeyPlaceholder(entry, sameOriginPeer = null, form = null,
 export function builtinModelSummary(section, entry, localOn = false) {
   if (localOn && section !== "llm") return entry?.configured ? "使用本地模型（云端设置作备用）" : "使用本地模型";
   if (!entry?.configured) return "未配置";
+  if (entry.kind === "edge") {
+    return ["已配置", "微软 Edge（免费）", entry.voice].filter(Boolean).join(" · ");
+  }
   const kind = entry.kind === "doubao" ? "豆包流式" : entry.kind === "dashscope" ? "千问 / 百炼" : "";
   return ["已配置", kind, entry.model].filter(Boolean).join(" · ");
 }

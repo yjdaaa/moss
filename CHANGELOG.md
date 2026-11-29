@@ -4,6 +4,13 @@
 
 ## [Unreleased]
 
+### 云端语音合成新增微软 Edge 免费朗读（EdgeTTS 非官方接口，免密钥）（2026-11-29）
+
+- **现象**：初次使用内置语音且尚未下载本地合成模型或购买付费语音服务时，缺少小智社区常用的免密钥入门合成选项。
+- **根因与修复**：按内置语音技术书 n167：① 新增 `moss_voice_providers::edge::EdgeTts` 与 `ProviderKind::Edge`，按公开 Edge 朗读 WebSocket **非官方接口**携带 `TrustedClientToken` 与 `Sec-MS-GEC` v2 校验按句请求 SSML 音频；因 Edge 消费者端点以 1007 拒收裸 PCM，默认请求 `audio-24khz-48kbitrate-mono-mp3` 并用纯 Rust 库 `nanomp3`（`MIT OR Apache-2.0`）解码（同时支持原始 PCM 解码及 1007 自动回退），超时、断网或接口失效时返回明确错误并由现有本地备用合成自动接手；② 前端合成服务商下拉新增“微软 Edge（免费 · 非官方接口，可能随时失效）”，选中后隐藏密钥框、地址框与模型框，只显示 6 个常用中文音色下拉与语速，保存时保持 `KeyChange::Keep`（不读、不发、不删已存合成密钥，切回原服务商无需重填）。默认配置与安全门禁不变。
+- **验证**：`node scripts/verify.mjs --affected --fmt-write` 通过（回环假 WebSocket 服务端覆盖握手校验、SSML 转义、MP3/PCM 双解码与 1007 回退，`n167_edge_tts_keeps_existing_doubao_secret_across_switch_and_builds_conversation` 覆盖豆包 → Edge → 豆包往返保留密钥，`voiceState.test.mjs` 覆盖隐藏密钥框与音色下拉）；外层已对真实微软接口实测通过。
+- **关联**：`crates/moss-voice-providers/src/edge.rs`、`crates/moss-voice-providers/src/edge/drm.rs`、`crates/moss-voice/src/{models,builtin}.rs`、`crates/moss-voice-host/src/builtin/{models,conversation,chain_test,tts_bench}.rs`、`frontend/src/{voiceState/sections.js,components/voice-builtin/BuiltinModelGroup.jsx}`、`THIRD_PARTY_NOTICES.md`。
+
 ### 云端大模型预设补入小智测速报告型号，选中时显示首字参考速度小字（2026-11-29）
 
 - **现象**：配置云端大模型时，常用低延迟型号（如 `qwen3-8b`、`qwen-flash-2025-07-28`、`doubao-seed-2-0-mini-260215`）不在预设列表里需手抄名称，且选择模型时没有直观的首字响应速度参考。

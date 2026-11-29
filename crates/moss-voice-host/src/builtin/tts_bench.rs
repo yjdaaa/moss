@@ -15,6 +15,7 @@ use moss_voice::{ProviderKind, Section};
 use moss_voice_providers::audio_cpp::{AudioCppTts, AudioCppWorker};
 use moss_voice_providers::dashscope::DashscopeTts;
 use moss_voice_providers::doubao::DoubaoTts;
+use moss_voice_providers::edge::EdgeTts;
 use moss_voice_providers::local::{LocalHelper, LocalTts};
 use moss_voice_providers::openai::OpenAiTts;
 use moss_voice_providers::speech_cpp::{SpeechCppTts, SpeechCppWorker};
@@ -141,6 +142,7 @@ impl DesktopTtsBenchControl {
         match kind {
             ProviderKind::Doubao => "doubao",
             ProviderKind::Dashscope => "dashscope",
+            ProviderKind::Edge => "edge",
             ProviderKind::Openai => "openai",
         }
     }
@@ -242,6 +244,12 @@ impl DesktopTtsBenchControl {
                     },
                 )?,
             ),
+            ProviderKind::Edge => {
+                Arc::new(EdgeTts::new(&cloud.url, &cloud.voice, speed).map_err(|e| {
+                    DebugTtsBenchError::new(400, "cloud_tts_invalid", e.to_string())
+                        .with_category(classify_tts_failure(&e).as_str())
+                })?)
+            }
             ProviderKind::Openai => Arc::new(
                 OpenAiTts::new(&cloud.url, &key, &cloud.model, &cloud.voice, speed).map_err(
                     |e| {

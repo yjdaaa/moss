@@ -1745,6 +1745,14 @@ impl BuiltinVoice {
                         format!("TTS:{}", cloud.model),
                     )
                 }
+                (None, None, Some(cloud)) if cloud.kind == ProviderKind::Edge => {
+                    let edge = EdgeTts::new(&cloud.url, &cloud.voice, cloud.speed);
+                    (
+                        Arc::new(edge.map_err(invalid)?),
+                        false,
+                        format!("TTS:edge/{}", cloud.voice),
+                    )
+                }
                 (None, None, Some(cloud)) => {
                     let openai = OpenAiTts::new(
                         &cloud.url,

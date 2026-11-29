@@ -92,7 +92,69 @@ fn test_dashscope(resolved: &moss_voice::models::ResolvedSection) -> moss_voice:
     }
 }
 
+/// 测试微软 Edge 在线朗读免费合成（n167）：合成短句并返回 WAV Data URL 供页面试听，无需密钥。
+fn test_edge(resolved: &moss_voice::models::ResolvedSection) -> moss_voice::TestResult {
+    let started = std::time::Instant::now();
+    let outcome: Result<(String, Option<String>), moss_voice_providers::ProviderError> =
+        crate::block_on(async {
+            let tts = EdgeTts::new(&resolved.url, &resolved.voice, resolved.speed as f32)?;
+            let pcm = tts.synthesize("你好，我是 MOSS。").await?;
+            let seconds = pcm.samples.len() as f64 / pcm.sample_rate as f64;
+            let wav = moss_voice_providers::wav::encode_wav(&pcm.samples, pcm.sample_rate);
+            let data_url = moss_voice::models::audio_data_url(&wav, "audio/wav");
+            Ok((
+                format!("连接成功，合成了 {seconds:.1} 秒音频（微软 Edge 非官方免费接口）"),
+                Some(data_url),
+            ))
+        });
+    let (ok, detail, audio_data_url) = match outcome {
+        Ok((detail, audio_data_url)) => (true, detail, audio_data_url),
+        Err(error) => (false, error.to_string(), None),
+    };
+    moss_voice::TestResult {
+        section: resolved.section,
+        ok,
+        elapsed_ms: started.elapsed().as_millis() as u64,
+        http_status: None,
+        final_url: moss_voice::redact::redact_line(&resolved.url),
+        detail,
+        audio_data_url,
+        thinking_off: None,
+    }
+}
+
+const TTS_KEY_ORIGIN_SECRET_NAME: &str = "voice.tts.key_origin";
+
 impl BuiltinVoice {
+    /// 当合成当前暂存为免密钥的 Edge 时，取回切到 Edge 之前拥有 `voice.tts.main` 密钥的服务商信息，
+    /// 使用户试完 Edge 切回原服务商（豆包 / 千问百炼 / OpenAI）时仍可沿用原密钥，同时阻止跨域名泄露。
+    fn effective_saved_provider_for_key(
+        &self,
+        section: Section,
+        settings: &moss_voice::settings::VoiceSettings,
+    ) -> Result<Option<moss_voice::settings::BuiltinProvider>, CenterError> {
+        let Some(saved) = settings.builtin_models.get(section) else {
+            return Ok(None);
+        };
+        if section == Section::Tts && saved.kind == ProviderKind::Edge {
+            let origin_json = self
+                .host
+                .db
+                .lock()
+                .map_err(|_| internal("数据库锁失败"))?
+                .get_secret(TTS_KEY_ORIGIN_SECRET_NAME)
+                .map_err(db_failure)?;
+            if let Some(raw) = origin_json
+                && let Ok(prev) =
+                    serde_json::from_str::<moss_voice::settings::BuiltinProvider>(&raw)
+                && prev.kind != ProviderKind::Edge
+            {
+                return Ok(Some(prev));
+            }
+        }
+        Ok(Some(saved.clone()))
+    }
+
     /// 保存本地模型开关、音色、语速与镜像；运行中则重启服务以生效。
     pub fn local_save(&self, patch: &Value) -> Result<Value, CenterError> {
         let invalid = |message: &str| CenterError::new("voice_settings_invalid", 400, message);
@@ -955,9 +1017,13 @@ impl BuiltinVoice {
         section: Section,
         input: &SectionInput,
     ) -> Result<Option<String>, CenterError> {
+        if input.kind == ProviderKind::Edge {
+            return Ok(None);
+        }
         let settings = self.settings();
         if let Some(own) = self.secret(section)?.filter(|value| !value.is_empty()) {
-            let own_usable = match settings.builtin_models.get(section) {
+            let effective_saved = self.effective_saved_provider_for_key(section, &settings)?;
+            let own_usable = match effective_saved.as_ref() {
                 Some(saved) => {
                     moss_voice::models::saved_provider_matches_input(section, saved, input)
                 }
@@ -989,6 +1055,7 @@ impl BuiltinVoice {
                     continue;
                 };
                 if provider.kind == ProviderKind::Doubao
+                    || provider.kind == ProviderKind::Edge
                     || moss_voice::models::is_alibaba_token_plan_url(&provider.url)
                     || moss_voice::models::chat_only_gateway_name(&provider.url).is_some()
                 {
@@ -1071,6 +1138,7 @@ impl BuiltinVoice {
             }
             ProviderKind::Doubao => test_doubao(&resolved),
             ProviderKind::Dashscope => test_dashscope(&resolved),
+            ProviderKind::Edge => test_edge(&resolved),
         };
         serde_json::to_value(result).map_err(|error| internal(error.to_string()))
     }
@@ -1314,15 +1382,31 @@ impl BuiltinVoice {
                 KeyChange::Keep => {
                     if let Some(raw_input) = input.section(*section) {
                         let own_existing = self.secret(*section)?.filter(|v| !v.is_empty());
-                        let saved_matches =
-                            settings.builtin_models.get(*section).is_none_or(|saved| {
-                                moss_voice::models::saved_provider_matches_input(
-                                    *section, saved, raw_input,
-                                )
-                            }) && !own_existing.as_ref().is_some_and(|own| {
-                                raw_input.kind == ProviderKind::Dashscope
-                                    && own.trim().starts_with("sk-sp-")
-                            });
+                        if raw_input.kind == ProviderKind::Edge {
+                            // Edge 不读、不发、不删已保存的合成密钥；记下切换前拥有该密钥的服务商供切回时比对复用
+                            if *section == Section::Tts
+                                && own_existing.is_some()
+                                && let Some(prev) = settings.builtin_models.get(*section)
+                                && prev.kind != ProviderKind::Edge
+                                && let Ok(origin_json) = serde_json::to_string(prev)
+                            {
+                                changes.push((
+                                    TTS_KEY_ORIGIN_SECRET_NAME.to_owned(),
+                                    Some(origin_json),
+                                ));
+                            }
+                            continue;
+                        }
+                        let effective_saved =
+                            self.effective_saved_provider_for_key(*section, &settings)?;
+                        let saved_matches = effective_saved.as_ref().is_none_or(|saved| {
+                            moss_voice::models::saved_provider_matches_input(
+                                *section, saved, raw_input,
+                            )
+                        }) && !own_existing.as_ref().is_some_and(|own| {
+                            raw_input.kind == ProviderKind::Dashscope
+                                && own.trim().starts_with("sk-sp-")
+                        });
                         if !saved_matches {
                             match self.secret_or_same_origin(*section, raw_input)? {
                                 Some(peer_key) => changes.push((name, Some(peer_key))),
@@ -1334,10 +1418,23 @@ impl BuiltinVoice {
                         {
                             changes.push((name, Some(peer_key)));
                         }
+                        if *section == Section::Tts {
+                            changes.push((TTS_KEY_ORIGIN_SECRET_NAME.to_owned(), None));
+                        }
                     }
                 }
-                KeyChange::Set(value) => changes.push((name, Some(value.clone()))),
-                KeyChange::Clear => changes.push((name, None)),
+                KeyChange::Set(value) => {
+                    changes.push((name, Some(value.clone())));
+                    if *section == Section::Tts {
+                        changes.push((TTS_KEY_ORIGIN_SECRET_NAME.to_owned(), None));
+                    }
+                }
+                KeyChange::Clear => {
+                    changes.push((name, None));
+                    if *section == Section::Tts {
+                        changes.push((TTS_KEY_ORIGIN_SECRET_NAME.to_owned(), None));
+                    }
+                }
             }
         }
         {

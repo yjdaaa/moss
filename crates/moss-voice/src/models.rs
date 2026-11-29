@@ -67,7 +67,7 @@ impl Section {
     }
 }
 
-/// 模型接口类型（NV7 / n123）。
+/// 模型接口类型（NV7 / n123 / n167）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ProviderKind {
@@ -78,6 +78,8 @@ pub enum ProviderKind {
     Doubao,
     /// 千问 AI / 阿里云百炼原生语音合成与声音复刻（HTTP + SSE 流式合成）
     Dashscope,
+    /// 微软 Edge 在线朗读免费语音合成（WebSocket 非官方接口，免密钥，随时可能失效）
+    Edge,
 }
 
 impl ProviderKind {
@@ -85,6 +87,20 @@ impl ProviderKind {
         *self == Self::Openai
     }
 }
+
+/// 微软 Edge 在线朗读免费语音合成默认地址、模型标识与常用中文音色（n167，非官方接口，免密钥）。
+pub const EDGE_TTS_URL: &str =
+    "wss://speech.platform.bing.com/consumer/speech/synthesize/readaloud/edge/v1";
+pub const EDGE_TTS_MODEL: &str = "edge-tts";
+pub const EDGE_TTS_DEFAULT_VOICE: &str = "zh-CN-XiaoxiaoNeural";
+pub const EDGE_TTS_VOICES: [&str; 6] = [
+    EDGE_TTS_DEFAULT_VOICE,
+    "zh-CN-YunxiNeural",
+    "zh-CN-XiaoyiNeural",
+    "zh-CN-YunjianNeural",
+    "zh-CN-XiaohanNeural",
+    "zh-CN-YunyangNeural",
+];
 
 /// 千问 AI / 阿里云百炼原生语音合成与声音复刻默认地址和模型（n123）。
 pub const DASHSCOPE_API_BASE_URL: &str = "https://maas.qianwenaiapi.com/api/v1";
@@ -788,6 +804,9 @@ pub fn saved_provider_matches_input(
     saved: &crate::settings::BuiltinProvider,
     input: &SectionInput,
 ) -> bool {
+    if saved.kind == ProviderKind::Edge || input.kind == ProviderKind::Edge {
+        return false;
+    }
     if saved.kind == ProviderKind::Doubao || input.kind == ProviderKind::Doubao {
         if saved.kind != ProviderKind::Doubao || input.kind != ProviderKind::Doubao {
             return false;
@@ -820,7 +839,7 @@ pub fn saved_provider_matches_input(
     let target_url = match input.kind {
         ProviderKind::Dashscope => dashscope_tts_url(&input.url),
         ProviderKind::Openai => models_list_url(&input.url),
-        ProviderKind::Doubao => unreachable!(),
+        ProviderKind::Doubao | ProviderKind::Edge => unreachable!(),
     };
     if target_url.is_empty() {
         return false;
@@ -931,6 +950,21 @@ pub fn resolve_list_request(
                 api_key: input.api_key.trim().to_owned(),
             })
         }
+        ProviderKind::Edge => {
+            if section != Section::Tts {
+                return Err(format!(
+                    "{}：微软 Edge 免费接口仅用于语音合成",
+                    section.label()
+                ));
+            }
+            let url = validate_edge_tts_url(&input.url)?;
+            Ok(ResolvedListRequest {
+                section,
+                kind: ProviderKind::Edge,
+                url,
+                api_key: String::new(),
+            })
+        }
     }
 }
 
@@ -970,7 +1004,70 @@ pub fn resolve_builtin(
         ProviderKind::Openai => resolve_openai(section, input),
         ProviderKind::Doubao => resolve_doubao(section, input).map(Some),
         ProviderKind::Dashscope => resolve_dashscope(section, input).map(Some),
+        ProviderKind::Edge => resolve_edge(section, input).map(Some),
     }
+}
+
+fn validate_edge_tts_url(raw: &str) -> Result<String, String> {
+    let cleaned = clean_url_input(raw);
+    if cleaned.is_empty() || cleaned == EDGE_TTS_URL {
+        return Ok(EDGE_TTS_URL.to_owned());
+    }
+    if cleaned
+        .chars()
+        .any(|c| c.is_whitespace() || c == '<' || c == '>')
+    {
+        return Err("语音合成：地址包含空白或占位符".into());
+    }
+    if let Ok(parsed) = reqwest::Url::parse(&cleaned)
+        && parsed.scheme() == "ws"
+        && parsed.username().is_empty()
+        && parsed.password().is_none()
+        && parsed.host_str().is_some_and(is_loopback_host)
+    {
+        return Ok(cleaned);
+    }
+    Err("语音合成：微软 Edge 免费接口无需自定义外网地址（留空即使用默认接口）".into())
+}
+
+fn resolve_edge(section: Section, input: &SectionInput) -> Result<ResolvedSection, String> {
+    if section != Section::Tts {
+        return Err(format!(
+            "{}：微软 Edge 免费接口仅用于语音合成",
+            section.label()
+        ));
+    }
+    let url = validate_edge_tts_url(&input.url)?;
+    let model = input.model.trim();
+    let model = if model.is_empty() {
+        EDGE_TTS_MODEL.to_owned()
+    } else {
+        model.to_owned()
+    };
+    let voice = input.voice.trim().to_owned();
+    if voice.is_empty() {
+        return Err("语音合成：请选择微软 Edge 音色".into());
+    }
+    if voice.len() > 64
+        || !voice
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
+    {
+        return Err("语音合成：微软 Edge 音色名称格式不正确".into());
+    }
+    let speed = input.speed.unwrap_or(1.0);
+    if !(0.5..=2.0).contains(&speed) {
+        return Err("语音合成：微软 Edge 语速须在 0.5 ~ 2.0 之间".into());
+    }
+    Ok(ResolvedSection {
+        section,
+        kind: ProviderKind::Edge,
+        url,
+        api_key: String::new(),
+        model,
+        voice,
+        speed,
+    })
 }
 
 fn resolve_dashscope(section: Section, input: &SectionInput) -> Result<ResolvedSection, String> {
@@ -2407,6 +2504,19 @@ pub fn list_models(resolved: &ResolvedListRequest) -> ModelsListResult {
             presets,
             std::collections::BTreeMap::new(),
             "已列出千问 / 百炼支持流式语音合成与声音克隆的模型，也可手动填写其他模型名".into(),
+        );
+    }
+    if resolved.kind == ProviderKind::Edge {
+        let presets: Vec<String> = EDGE_TTS_VOICES
+            .iter()
+            .map(|item| (*item).to_owned())
+            .collect();
+        return finish(
+            true,
+            None,
+            presets,
+            std::collections::BTreeMap::new(),
+            "微软 Edge 免费朗读接口无需模型名，已列出常用中文音色".into(),
         );
     }
     let cline_llm = section == Section::Llm && is_cline_api_url(&resolved.url);

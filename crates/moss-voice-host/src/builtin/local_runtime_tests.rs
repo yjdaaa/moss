@@ -2015,3 +2015,211 @@ fn n162_wait_cue_hot_applies_without_restart_and_colab_reuses_cloud_llm_as_fallb
         Some("gpt-4o-mini")
     );
 }
+
+#[test]
+fn n167_edge_tts_keeps_existing_doubao_secret_across_switch_and_builds_conversation() {
+    let temp = tempfile::tempdir().unwrap();
+    let host =
+        Arc::new(laser_host::HostApplication::init_with_runtime_dir(Some(temp.path())).unwrap());
+    let builtin = init(Some(host)).0.unwrap();
+
+    let listed = builtin
+        .models_list(
+            Section::Tts,
+            &SectionInput {
+                kind: ProviderKind::Edge,
+                ..SectionInput::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(listed["ok"], true);
+    assert!(
+        listed["models"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|v| v.as_str() == Some("zh-CN-XiaoxiaoNeural"))
+    );
+
+    // 1. 先存豆包合成密钥
+    let saved_doubao = builtin
+        .models_save(
+            &ModelsInput {
+                llm: Some(SectionInput {
+                    url: "https://api.openai.com/v1".into(),
+                    api_key: "sk-llm-key".into(),
+                    model: "gpt-4o-mini".into(),
+                    ..SectionInput::default()
+                }),
+                asr: Some(SectionInput {
+                    url: "https://api.openai.com/v1/audio/transcriptions".into(),
+                    api_key: "sk-asr-key".into(),
+                    model: "whisper-1".into(),
+                    ..SectionInput::default()
+                }),
+                tts: Some(SectionInput {
+                    kind: ProviderKind::Doubao,
+                    api_key: "doubao-tts-secret".into(),
+                    voice: "zh_female_vv_uranus_bigtts".into(),
+                    speed: Some(1.0),
+                    ..SectionInput::default()
+                }),
+            },
+            &[],
+        )
+        .unwrap();
+    assert_eq!(saved_doubao["models"]["tts"]["kind"], "doubao");
+    assert_eq!(saved_doubao["models"]["tts"]["key_set"], true);
+    assert_eq!(
+        builtin.secret(Section::Tts).unwrap().as_deref(),
+        Some("doubao-tts-secret")
+    );
+
+    // 2. 切到微软 Edge 保存（甚至再改一次 Edge 音色）：不读、不发、不删除已保存的豆包密钥
+    let saved_edge = builtin
+        .models_save(
+            &ModelsInput {
+                tts: Some(SectionInput {
+                    kind: ProviderKind::Edge,
+                    voice: "zh-CN-XiaoxiaoNeural".into(),
+                    speed: Some(1.1),
+                    ..SectionInput::default()
+                }),
+                ..ModelsInput::default()
+            },
+            &[],
+        )
+        .unwrap();
+    assert_eq!(saved_edge["models"]["tts"]["configured"], true);
+    assert_eq!(saved_edge["models"]["tts"]["kind"], "edge");
+    assert_eq!(saved_edge["models"]["tts"]["key_set"], true);
+    assert_eq!(
+        builtin.secret(Section::Tts).unwrap().as_deref(),
+        Some("doubao-tts-secret")
+    );
+
+    let saved_edge_2 = builtin
+        .models_save(
+            &ModelsInput {
+                tts: Some(SectionInput {
+                    kind: ProviderKind::Edge,
+                    voice: "zh-CN-YunxiNeural".into(),
+                    speed: Some(1.15),
+                    ..SectionInput::default()
+                }),
+                ..ModelsInput::default()
+            },
+            &[],
+        )
+        .unwrap();
+    assert_eq!(saved_edge_2["models"]["tts"]["voice"], "zh-CN-YunxiNeural");
+    assert_eq!(
+        builtin.secret(Section::Tts).unwrap().as_deref(),
+        Some("doubao-tts-secret")
+    );
+
+    // Edge 对话流水线正常组装，且 Edge 探测不会读取密钥
+    assert_eq!(
+        builtin
+            .secret_or_same_origin(
+                Section::Tts,
+                &SectionInput {
+                    kind: ProviderKind::Edge,
+                    voice: "zh-CN-YunxiNeural".into(),
+                    ..SectionInput::default()
+                },
+            )
+            .unwrap(),
+        None
+    );
+    let settings = builtin.settings();
+    let (conv, streaming_tts) = builtin
+        .conversation(
+            &settings.builtin_models,
+            &mut LocalParts::default(),
+            &settings.builtin_local,
+            None,
+            Arc::new(moss_voice_server::TimerStore::new()),
+        )
+        .unwrap()
+        .unwrap();
+    assert!(!streaming_tts);
+    assert!(
+        conv.settings
+            .model_labels
+            .iter()
+            .any(|l| l == "TTS:edge/zh-CN-YunxiNeural")
+    );
+
+    // 异源第三方地址在切回前不能偷用保留的豆包密钥
+    assert_eq!(
+        builtin
+            .secret_or_same_origin(
+                Section::Tts,
+                &SectionInput {
+                    kind: ProviderKind::Openai,
+                    url: "https://other.example.com/v1".into(),
+                    model: "tts-1".into(),
+                    voice: "alloy".into(),
+                    ..SectionInput::default()
+                },
+            )
+            .unwrap(),
+        None
+    );
+
+    // 3. 切回豆包（密钥栏留空）：原有豆包密钥仍在且可直接复用
+    let doubao_blank_key = SectionInput {
+        kind: ProviderKind::Doubao,
+        api_key: String::new(),
+        voice: "zh_female_vv_uranus_bigtts".into(),
+        speed: Some(1.0),
+        ..SectionInput::default()
+    };
+    assert_eq!(
+        builtin
+            .secret_or_same_origin(Section::Tts, &doubao_blank_key)
+            .unwrap()
+            .as_deref(),
+        Some("doubao-tts-secret")
+    );
+    let restored_doubao = builtin
+        .models_save(
+            &ModelsInput {
+                tts: Some(doubao_blank_key),
+                ..ModelsInput::default()
+            },
+            &[],
+        )
+        .unwrap();
+    assert_eq!(restored_doubao["models"]["tts"]["kind"], "doubao");
+    assert_eq!(restored_doubao["models"]["tts"]["key_set"], true);
+    assert_eq!(
+        builtin.secret(Section::Tts).unwrap().as_deref(),
+        Some("doubao-tts-secret")
+    );
+
+    let dead_port = {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.local_addr().unwrap().port()
+    };
+    let probe = builtin
+        .models_test(
+            Section::Tts,
+            &SectionInput {
+                kind: ProviderKind::Edge,
+                url: format!("ws://127.0.0.1:{dead_port}/edge/v1"),
+                voice: "zh-CN-XiaoxiaoNeural".into(),
+                speed: Some(1.0),
+                ..SectionInput::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(probe["ok"], false);
+    assert!(
+        probe["detail"]
+            .as_str()
+            .is_some_and(|d| d.contains("微软 Edge")),
+        "{probe}"
+    );
+}

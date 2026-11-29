@@ -3439,6 +3439,148 @@ test("n166 云端大模型预设同步与小智测速报告首字参考小字（
   }
 });
 
+test("n167 微软 Edge 免费合成：服务商选项文案、免密钥表单校验、隐藏密钥框与音色下拉渲染", async () => {
+  const {
+    EDGE_DEFAULTS,
+    EDGE_VOICE_PRESETS,
+    applyDefaultTtsVoice,
+    builtinModelForm,
+    builtinModelSummary,
+    emptyForm,
+    finalUrl,
+    formDirty,
+    isEdge,
+    isSectionBlank,
+    sectionFingerprint,
+    sectionInputError,
+    sectionPayload,
+    switchKind,
+    ttsVoiceOptionsFor,
+  } = await import("../src/voiceState.js");
+
+  // 1. 常用中文音色列表与切换默认音色、免密钥表单校验、保存前后指纹一致
+  assert.ok(EDGE_VOICE_PRESETS.length >= 4 && EDGE_VOICE_PRESETS.length <= 6);
+  for (const required of [
+    "zh-CN-XiaoxiaoNeural",
+    "zh-CN-YunxiNeural",
+    "zh-CN-XiaoyiNeural",
+    "zh-CN-YunjianNeural",
+  ]) {
+    assert.ok(EDGE_VOICE_PRESETS.some((v) => v.id === required), `应内置 ${required}`);
+  }
+
+  const switched = applyDefaultTtsVoice(
+    switchKind("tts", { ...emptyForm("tts"), url: "https://old.test/v1", api_key: "sk-old", voice: "alloy" }, "edge"),
+  );
+  assert.equal(isEdge(switched), true);
+  assert.equal(switched.url, "");
+  assert.equal(switched.api_key, "");
+  assert.equal(switched.voice, "zh-CN-XiaoxiaoNeural");
+  assert.equal(isSectionBlank(switched), false);
+  assert.equal(sectionInputError("tts", switched), "");
+  assert.equal(sectionInputError("tts", { ...switched, speed: "2.5" }), "微软 Edge 语速须在 0.5 ~ 2.0 之间");
+  assert.equal(sectionInputError("asr", switched), "微软 Edge 免费接口仅用于语音合成");
+  assert.deepEqual(ttsVoiceOptionsFor(switched), EDGE_VOICE_PRESETS);
+
+  const payload = sectionPayload("tts", switched);
+  assert.deepEqual(payload, {
+    kind: "edge",
+    url: "",
+    api_key: "",
+    model: EDGE_DEFAULTS.tts.model,
+    voice: "zh-CN-XiaoxiaoNeural",
+    speed: 1,
+  });
+  assert.equal(finalUrl("tts", payload.url, payload.kind), EDGE_DEFAULTS.tts.url);
+
+  const savedEntry = {
+    configured: true,
+    kind: "edge",
+    url: EDGE_DEFAULTS.tts.url,
+    model: EDGE_DEFAULTS.tts.model,
+    voice: "zh-CN-YunxiNeural",
+    speed: 1.15,
+    key_set: false,
+  };
+  const restored = builtinModelForm("tts", savedEntry);
+  assert.equal(formDirty(restored, restored), false, "保存后回填不误判脏状态");
+  assert.equal(formDirty(restored, { ...restored, voice: "zh-CN-XiaoxiaoNeural" }), true, "切换音色后正确识别脏状态");
+  assert.equal(
+    sectionFingerprint("tts", restored),
+    sectionFingerprint("tts", { ...restored, url: EDGE_DEFAULTS.tts.url }),
+  );
+  assert.equal(builtinModelSummary("tts", savedEntry, false), "已配置 · 微软 Edge（免费） · zh-CN-YunxiNeural");
+
+  // 切回 OpenAI 兼容时自动换回 OpenAI 默认音色
+  const backToOpenai = applyDefaultTtsVoice(switchKind("tts", restored, "openai"));
+  assert.equal(isEdge(backToOpenai), false);
+  assert.equal(backToOpenai.voice, "alloy");
+
+  // 2. BuiltinModelGroup 渲染：显示“微软 Edge（免费 · 非官方接口，可能随时失效）”，选中后隐藏密钥框/地址框/模型框，只显示音色下拉与语速
+  const [{ createServer }, { default: React }, { renderToStaticMarkup }] = await Promise.all([
+    import("vite"),
+    import("react"),
+    import("react-dom/server"),
+  ]);
+  const prevWindow = globalThis.window;
+  globalThis.window = {
+    location: { origin: "http://127.0.0.1:18888" },
+    addEventListener() {},
+    removeEventListener() {},
+  };
+  const server = await createServer({
+    root: new URL("../", import.meta.url).pathname,
+    logLevel: "silent",
+    server: { middlewareMode: true },
+  });
+  try {
+    const { BuiltinModelGroup } = await server.ssrLoadModule(
+      "/src/components/voice-builtin/BuiltinModelGroup.jsx",
+    );
+    const edgeStatus = {
+      running: false,
+      mode: "chat",
+      models: { tts: savedEntry },
+      local: { settings: { vad: false, asr: false, tts: false }, models: [] },
+    };
+    const html = renderToStaticMarkup(
+      React.createElement(BuiltinModelGroup, {
+        section: "tts",
+        builtin: { status: edgeStatus, busy: false, setBusy() {}, setStatus() {} },
+      }),
+    );
+    assert.match(
+      html,
+      /<option value="edge"[^>]*>微软 Edge（免费 · 非官方接口，可能随时失效）<\/option>/,
+    );
+    assert.doesNotMatch(html, /voice-builtin-model-key-tts|type="password"/, "选中 Edge 后隐藏密钥输入框");
+    assert.doesNotMatch(html, /voice-builtin-model-url-tts/, "选中 Edge 后隐藏地址输入框");
+    assert.doesNotMatch(html, /voice-builtin-model-name-tts/, "选中 Edge 后隐藏模型输入框");
+    assert.match(
+      html,
+      /<select class="text-input" id="voice-builtin-model-voice-tts">/,
+      "选中 Edge 后显示音色下拉框",
+    );
+    assert.match(
+      html,
+      /<option value="zh-CN-YunxiNeural" selected="">/,
+      "音色下拉框正确选中当前音色",
+    );
+    for (const voiceId of [
+      "zh-CN-XiaoxiaoNeural",
+      "zh-CN-YunxiNeural",
+      "zh-CN-XiaoyiNeural",
+      "zh-CN-YunjianNeural",
+    ]) {
+      assert.match(html, new RegExp(`value="${voiceId}"`), `音色下拉包含 ${voiceId}`);
+    }
+  } finally {
+    await server.close();
+    globalThis.window = prevWindow;
+  }
+});
+
+
 
 
 

@@ -87,7 +87,7 @@ pub fn resolve_for_test(
 ) -> Result<ResolvedSection, String> {
     let mut resolved = models::resolve_builtin(section, input)?
         .ok_or_else(|| format!("{}：请填写地址与模型", section.label()))?;
-    if resolved.api_key.is_empty() {
+    if resolved.kind != crate::models::ProviderKind::Edge && resolved.api_key.is_empty() {
         resolved.api_key = stored.unwrap_or_default();
     }
     Ok(resolved)
@@ -100,7 +100,7 @@ pub fn resolve_for_list(
     stored: Option<String>,
 ) -> Result<models::ResolvedListRequest, String> {
     let mut resolved = models::resolve_list_request(section, input)?;
-    if resolved.api_key.is_empty() {
+    if resolved.kind != crate::models::ProviderKind::Edge && resolved.api_key.is_empty() {
         resolved.api_key = stored.unwrap_or_default();
     }
     Ok(resolved)
@@ -361,5 +361,75 @@ mod tests {
         assert_eq!(view["asr"]["configured"], false);
         assert_eq!(view["complete"], false);
         assert!(!view.to_string().contains("sk-"));
+
+        // 微软 Edge 免费朗读合成（n167）：免密钥保存并保留已存的其他合成服务商密钥（Keep），切回豆包无需重填
+        let doubao_saved = plan_save(
+            &BuiltinModels::default(),
+            &ModelsInput {
+                tts: Some(SectionInput {
+                    kind: crate::models::ProviderKind::Doubao,
+                    voice: "zh_female_vv_uranus_bigtts".into(),
+                    ..input("", "doubao-secret", "")
+                }),
+                ..ModelsInput::default()
+            },
+            &[],
+        )
+        .unwrap();
+        assert_eq!(
+            doubao_saved.keys,
+            vec![(Section::Tts, KeyChange::Set("doubao-secret".into()))]
+        );
+
+        let edge_plan = plan_save(
+            &doubao_saved.models,
+            &ModelsInput {
+                tts: Some(SectionInput {
+                    kind: crate::models::ProviderKind::Edge,
+                    voice: "zh-CN-XiaoxiaoNeural".into(),
+                    speed: Some(1.1),
+                    ..input("", "ignored-secret", "")
+                }),
+                ..ModelsInput::default()
+            },
+            &[],
+        )
+        .unwrap();
+        let edge_tts = edge_plan.models.tts.as_ref().unwrap();
+        assert_eq!(edge_tts.kind, crate::models::ProviderKind::Edge);
+        assert_eq!(edge_tts.url, crate::models::EDGE_TTS_URL);
+        assert_eq!(edge_tts.model, crate::models::EDGE_TTS_MODEL);
+        assert_eq!(edge_tts.voice, "zh-CN-XiaoxiaoNeural");
+        assert_eq!(edge_plan.keys, vec![(Section::Tts, KeyChange::Keep)]);
+
+        let back_to_doubao = plan_save(
+            &edge_plan.models,
+            &ModelsInput {
+                tts: Some(SectionInput {
+                    kind: crate::models::ProviderKind::Doubao,
+                    voice: "zh_female_vv_uranus_bigtts".into(),
+                    ..input("", "", "")
+                }),
+                ..ModelsInput::default()
+            },
+            &[],
+        )
+        .unwrap();
+        assert_eq!(
+            back_to_doubao.models.tts.as_ref().unwrap().kind,
+            crate::models::ProviderKind::Doubao
+        );
+        assert_eq!(back_to_doubao.keys, vec![(Section::Tts, KeyChange::Keep)]);
+        assert!(
+            crate::models::resolve_builtin(
+                Section::Asr,
+                &SectionInput {
+                    kind: crate::models::ProviderKind::Edge,
+                    voice: "zh-CN-XiaoxiaoNeural".into(),
+                    ..SectionInput::default()
+                },
+            )
+            .is_err()
+        );
     }
 }

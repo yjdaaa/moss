@@ -4,7 +4,7 @@ MOSS 内置语音服务（见 `docs/integration/moss-native-voice-spec.md`）借
 
 - 借用代码的源文件，会在文件头部注明“来源项目 / 提交号 / 原文件路径”。
 - 只参考行为、按其行为重写的模块，在模块文档注释中注明参考来源。
-- 通过 Cargo 依赖引入的库（如 `sherpa-onnx`、`rmcp`、`opus2`）不属于本文范围，它们的许可证由各自的 crate 携带，可用 `cargo metadata` 或 `cargo about` 列出。
+- 通过 Cargo 依赖引入的库（如 `sherpa-onnx`、`rmcp`、`opus2`；含用于 EdgeTTS MP3 解码的纯 Rust 无 C 依赖库 [`nanomp3`](https://github.com/robbie01/nanomp3) / `nanomp3-core` `0.2.0`，许可证 `MIT OR Apache-2.0`，Copyright Robert B. Langer，移植自 CC0-1.0 的 `minimp3`）许可证由各自的 crate 携带，可用 `cargo metadata` 或 `cargo about` 列出。
 
 ## 随包前端字体（UI-03）
 
@@ -28,11 +28,12 @@ Geist 与 Geist Mono 来自官方 [vercel/geist-font](https://github.com/vercel/
 | xiaozhi-esp32-server | <https://github.com/xinnan-tech/xiaozhi-esp32-server> | `7a260ee` | MIT，Copyright (c) 2025 xinnan-tech | 设备鉴权与 OTA 语义、VAD 参数、对话与工具调度、设备 MCP、插件、记忆、视觉、固件下发规则（按行为用 Rust 重写） |
 | xiaozhi-client | <https://github.com/shenjingnan/xiaozhi-client> | `fe3c382` | MIT，Copyright (c) 2025 shenjingnan | 多接入点、工具命名与开关、第三方 MCP 聚合、心跳与重连（按思路用 Rust 重写） |
 | univoice（Rust 版，`main-rs` 分支） | <https://github.com/shenjingnan/univoice> | `021113f` | MIT，Copyright (c) 2026 shenjingnan | 豆包流式识别与双向流式合成的二进制帧协议，已移植到 `crates/moss-voice-providers/src/doubao/{sauc.rs,bidirection.rs}`（NV7；按 crates.io 0.1.6 源码移植，与该提交对应） |
+| msedge-tts | <https://github.com/hs-CN/msedge-tts> | `79d6d83` | MIT，Copyright (c) 2024 shuai.huang | 微软 Edge 在线朗读 WebSocket 握手 `Sec-MS-GEC` v2 校验令牌计算与帧结构，已移植到 `crates/moss-voice-providers/src/edge/drm.rs`（n167；按 crates.io 0.4.1 源码移植，与该提交对应） |
 | OneJev | <https://github.com/OmniJev/OneJev> | `main`（1.6） | Apache-2.0，OmniJev | `qev-labels-v2` / `onejev-slot-v2` 结构化提示词格式与单 token 对数概率读出规则，已在 `crates/moss-voice/src/onejev.rs` 按协议用 Rust 重写 |
 
 ## 许可文本
 
-以上四个项目都使用相同的 MIT 许可正文，只是版权行不同（见上表）：
+以上 MIT 许可项目都使用相同的 MIT 许可正文，只是版权行不同（见上表）：
 
 ```text
 MIT License
@@ -58,4 +59,4 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-本文件中的许可正文已与四个仓库的 `LICENSE` 文件逐行核对（2026-10-07）。
+本文件中的许可正文已与上述 MIT 仓库的 `LICENSE` 文件逐行核对（2026-10-07；`msedge-tts` 于 2026-11-29 核对）。

@@ -3,6 +3,7 @@ import {
   modelsListKey,
   isDashscope,
   isDoubao,
+  isEdge,
   ownKeyReusable,
 } from "../../voiceState.js";
 
@@ -11,7 +12,7 @@ const REMOTE_MODELS_CACHE = new Map();
 
 function remoteCacheKey(section, form, entry, peerKeySet = false) {
   const baseKey = modelsListKey(form, entry, peerKeySet, section);
-  if (isDoubao(form) || isDashscope(form)) return baseKey;
+  if (isDoubao(form) || isDashscope(form) || isEdge(form)) return baseKey;
   const hasKey = Boolean(String(form?.api_key || "").trim() || ownKeyReusable(entry, form, section) || peerKeySet);
   const isClineLlm = section === "llm" && chatOnlyGatewayName(form?.url) === "Cline (api.cline.bot)";
   return hasKey && !isClineLlm ? `shared:${baseKey}` : `${section}:${baseKey}`;

@@ -24,6 +24,7 @@ import {
   formDirty,
   inferDashscopeVoiceTargetModel,
   isDashscope,
+  isEdge,
   isSectionBlank,
   llmBenchmarkHintFor,
   modelsListError,
@@ -75,7 +76,8 @@ function BuiltinModelGroup({ section, builtin }) {
   const saveEnabled = canSaveSection(section, form, test);
   const doubao = isDoubao(form);
   const dashscope = isDashscope(form);
-  const presetKind = doubao || dashscope;
+  const edge = isEdge(form);
+  const presetKind = doubao || dashscope || edge;
   const sourceView = builtinSectionSourceView(section, status);
   const localOn = sourceView.localOn;
   const sectionBusy = Boolean(busy || localBusy);
@@ -211,7 +213,7 @@ function BuiltinModelGroup({ section, builtin }) {
   };
 
   const fetchModels = async ({ auto = false, nextForm = form } = {}) => {
-    if (isDoubao(nextForm) || isDashscope(nextForm)) return;
+    if (isDoubao(nextForm) || isDashscope(nextForm) || isEdge(nextForm)) return;
     const err = modelsListError(nextForm, section);
     if (err) {
       if (!auto) setRemoteModels({ key: "", items: [], modelSections: null, detail: err, ok: false, loading: false });
@@ -660,7 +662,7 @@ function BuiltinModelGroup({ section, builtin }) {
             <select
               className="text-input"
               disabled={cloning}
-              value={doubao ? "doubao" : dashscope ? "dashscope" : "openai"}
+              value={doubao ? "doubao" : dashscope ? "dashscope" : edge ? "edge" : "openai"}
               onChange={(e) => {
                 setForm((all) => {
                   const switched = switchKind(section, all, e.target.value);
@@ -677,358 +679,389 @@ function BuiltinModelGroup({ section, builtin }) {
               <option value="openai">OpenAI 兼容（整段{section === "asr" ? "识别" : "合成"}）</option>
               <option value="doubao">豆包流式（{section === "asr" ? "边说边识别" : "边合成边播放"}，首句更快）</option>
               {section === "tts" && (
-                <option value="dashscope">千问 / 百炼（流式合成 · 支持声音克隆）</option>
+                <>
+                  <option value="dashscope">千问 / 百炼（流式合成 · 支持声音克隆）</option>
+                  <option value="edge">微软 Edge（免费 · 非官方接口，可能随时失效）</option>
+                </>
               )}
             </select>
           </label>
         )}
-        <div className="voice-field voice-wide">
-          <div className="voice-field-head">
-            <label htmlFor={n("model-url")}>
-              地址（{doubao ? "豆包 WebSocket 地址，一般不用改" : dashscope ? "千问或百炼地址，填根域名或大模型地址会自动转换" : current.hint}）
-            </label>
-            {!doubao && peerCloud.reusable && (
-              <button
-                type="button"
-                className="voice-link-btn"
-                disabled={sectionBusy}
-                onClick={reusePeerSource}
-                id={n("reuse-peer")}
-              >
-                复用{peerCloud.reusable.label}地址{peerCloud.reusable.keySet ? "与密钥" : ""}
-              </button>
-            )}
-          </div>
-          <input
-            className="text-input mono"
-            disabled={cloning}
-            value={form.url}
-            onChange={(e) => update("url", e.target.value)}
-            spellCheck="false"
-            autoComplete="off"
-            id={n("model-url")}
-          />
-        </div>
-        <label>
-          <span>{doubao || dashscope ? "API Key" : "密钥"}</span>
-          <input
-            className="text-input"
-            type="password"
-            disabled={cloning}
-            value={form.api_key}
-            placeholder={
-              doubao && !ownKeySet
-                ? "控制台 API Key；旧版控制台填“APP ID:Access Token”"
-                : dashscope && !ownKeySet && !peerKeySet
-                  ? "千问 / 百炼按量付费 API Key（sk- 开头）"
-                  : builtinKeyPlaceholder(entry, peerCloud.sameOrigin, form, section)
-            }
-            onChange={(e) => update("api_key", e.target.value)}
-            autoComplete="new-password"
-            spellCheck="false"
-            id={n("model-key")}
-          />
-        </label>
-        <div
-          className="voice-field"
-          ref={comboRef}
-          onBlur={(e) => {
-            if (e.relatedTarget && !e.currentTarget.contains(e.relatedTarget)) {
-              setMenuOpen(false);
-              setFiltering(false);
-            }
-          }}
-        >
-          <div className="voice-field-head">
-            <label htmlFor={n("model-name")}>{doubao ? "资源 ID（留空用默认）" : "模型"}</label>
-            {!presetKind && (
-              <button
-                type="button"
-                className="voice-link-btn"
-                disabled={remoteModels.loading || sectionBusy}
-                onMouseDown={(e) => e.preventDefault()}
-                onClick={() => {
-                  setMenuOpen(true);
-                  setFiltering(false);
-                  fetchModels({ auto: false });
-                }}
-                id={n("model-fetch")}
-              >
-                <RefreshCw size={11} className={remoteModels.loading ? "voice-spin" : ""} />
-                {remoteModels.loading
-                  ? "读取中…"
-                  : allOptions.length > 0 && !usingPresets
-                    ? `刷新列表（${onlyMatched && matchedOptions.length < allOptions.length ? `${matchedOptions.length}/${allOptions.length}` : allOptions.length}）`
-                    : usingPresets
-                      ? "读取全量模型"
-                      : "读取模型"}
-              </button>
-            )}
-          </div>
-          <div className="voice-combo-wrap">
-            <input
-              className="text-input mono voice-combo-input"
-              disabled={cloning}
-              value={form.model}
-              placeholder={
-                doubao
-                  ? "下拉选择或手动填写资源 ID"
-                  : dashscope
-                    ? "下拉选择或手动填写千问 / 百炼语音模型"
-                    : usingPresets
-                      ? `已预置 ${allOptions.length} 个常用模型，点击选择或填密钥读取全量`
-                      : allOptions.length > 0
-                        ? onlyMatched && matchedOptions.length < allOptions.length
-                          ? `已筛出 ${matchedOptions.length} 个${current.label}模型（共 ${allOptions.length} 个），点击选择或输入查询`
-                          : `已读 ${allOptions.length} 个，输入关键词查询或下拉选择`
-                        : "输入关键词筛选，或填好地址密钥读取"
-              }
-              onFocus={handleModelFocus}
-              onChange={handleModelChange}
-              onKeyDown={handleModelKeyDown}
-              spellCheck="false"
-              autoComplete="off"
-              id={n("model-name")}
-            />
-            <button
-              type="button"
-              className="voice-combo-toggle"
-              disabled={cloning}
-              aria-label={doubao ? "展开常用资源 ID" : "展开模型列表"}
-              aria-expanded={menuOpen}
-              onClick={toggleMenu}
-              id={n("model-toggle")}
-            >
-              <ChevronDown size={14} />
-            </button>
-          </div>
-          {llmBenchHint && (
-            <small className="voice-muted" id={n("model-bench-hint")}>
-              {llmBenchHint}
-            </small>
-          )}
-          {menuOpen && (
-            <div className="voice-combo-menu" role="listbox" aria-label={`${current.label}可选模型`} id={n("model-options")}>
-              <div className="voice-combo-meta">
-                {remoteModels.loading ? (
-                  <span>正在读取服务商支持的全部模型…</span>
-                ) : !presetKind && listErr ? (
-                  <span className="voice-combo-err">{listErr}</span>
-                ) : !presetKind && remoteModels.ok === false && remoteModels.detail ? (
-                  <span className="voice-combo-err">
-                    {remoteModels.detail}（{usingPresets ? "下方仍可选择预置模型或手动输入" : "仍可直接手动输入模型名"}）
-                  </span>
-                ) : usingPresets ? (
-                  <span>
-                    已列出 {allOptions.length} 个常用预设模型（填好密钥点“读取全量模型”可拉取账号全部可用模型）
-                  </span>
-                ) : allOptions.length > 0 ? (
-                  <>
-                    <span>
-                      {doubao
-                        ? `常用资源 ID（${allOptions.length} 个）`
-                        : dashscope
-                          ? `支持流式合成与声音克隆的模型（${allOptions.length} 个）`
-                          : matchedOptions.length === 0
-                            ? onlyMatched
-                              ? `该服务商返回的 ${allOptions.length} 个模型均为大模型，无${current.label}模型`
-                              : `未发现专用${current.label}模型，已显示全部 ${allOptions.length} 个`
-                            : matchedOptions.length < allOptions.length
-                              ? onlyMatched
-                                ? `已自动筛出 ${matchedOptions.length} 个${current.label}模型（共 ${allOptions.length} 个）`
-                                : `全部 ${allOptions.length} 个模型（含 ${matchedOptions.length} 个${current.label}模型）`
-                              : `共 ${allOptions.length} 个${current.label}模型`}
-                      {filtering && filteredOptions.length !== scopedOptions.length ? ` · 筛出 ${filteredOptions.length} 个` : matchedOptions.length > 0 || !onlyMatched ? " · 输入关键词可查询" : ""}
-                    </span>
-                    <span className="voice-actions">
-                      {!presetKind && matchedOptions.length < allOptions.length && (
-                        <button
-                          type="button"
-                          className="voice-link-btn"
-                          onClick={() => setShowAllModels((prev) => !prev)}
-                          id={n("model-scope-toggle")}
-                        >
-                          {showAllModels ? `只看${current.label}（${matchedOptions.length}）` : `显示全部（${allOptions.length}）`}
-                        </button>
-                      )}
-                      {filtering && filteredOptions.length !== scopedOptions.length && (
-                        <button type="button" className="voice-link-btn" onClick={() => setFiltering(false)}>
-                          清除筛选
-                        </button>
-                      )}
-                    </span>
-                  </>
-                ) : !presetKind && remoteModels.ok === true ? (
-                  <span>{remoteModels.detail || "未返回可选模型，请直接手动输入"}</span>
-                ) : (
-                  <span>先填好上方地址与密钥，点“读取模型”即可拉取全部模型</span>
-                )}
-              </div>
-              {filteredOptions.length > 0 ? (
-                <div className="voice-combo-list">
-                  {filteredOptions.map((option, idx) => (
-                    <button
-                      type="button"
-                      role="option"
-                      aria-selected={option.id === form.model}
-                      key={option.id}
-                      className={`voice-combo-option mono${option.id === form.model ? " is-selected" : ""}${idx === activeIndex ? " is-active" : ""}`}
-                      onClick={() => pickModel(option.id)}
-                    >
-                      <span className="voice-combo-id">{option.id}</span>
-                      {(option.displayHint || option.hint) && <span className="voice-combo-hint">{option.displayHint || option.hint}</span>}
-                    </button>
-                  ))}
-                </div>
-              ) : (
-                allOptions.length > 0 && !remoteModels.loading && (
-                  <div className="voice-combo-empty">
-                    {onlyMatched && matchedOptions.length === 0
-                      ? `该服务商没有${current.label}模型，建议在上方顶部下拉框切换为「本地${current.label}」，或点右上角“显示全部”手动选择`
-                      : `没有包含“${form.model}”的模型，可直接使用当前手动输入的名称`}
-                  </div>
-                )
+        {!edge && (
+          <div className="voice-field voice-wide">
+            <div className="voice-field-head">
+              <label htmlFor={n("model-url")}>
+                地址（{doubao ? "豆包 WebSocket 地址，一般不用改" : dashscope ? "千问或百炼地址，填根域名或大模型地址会自动转换" : current.hint}）
+              </label>
+              {!doubao && peerCloud.reusable && (
+                <button
+                  type="button"
+                  className="voice-link-btn"
+                  disabled={sectionBusy}
+                  onClick={reusePeerSource}
+                  id={n("reuse-peer")}
+                >
+                  复用{peerCloud.reusable.label}地址{peerCloud.reusable.keySet ? "与密钥" : ""}
+                </button>
               )}
             </div>
-          )}
-        </div>
-        {section === "tts" && (
-          <>
-            <div
-              className="voice-field"
-              ref={voiceComboRef}
-              onBlur={(e) => {
-                if (e.relatedTarget && !e.currentTarget.contains(e.relatedTarget)) {
-                  setVoiceMenuOpen(false);
-                }
-              }}
-            >
-              <div className="voice-field-head">
-                <label htmlFor={n("model-voice")}>
-                  {doubao
-                    ? "音色 ID（可下拉选常用或手填）"
+            <input
+              className="text-input mono"
+              disabled={cloning}
+              value={form.url}
+              onChange={(e) => update("url", e.target.value)}
+              spellCheck="false"
+              autoComplete="off"
+              id={n("model-url")}
+            />
+          </div>
+        )}
+        {!edge && (
+          <label>
+            <span>{doubao || dashscope ? "API Key" : "密钥"}</span>
+            <input
+              className="text-input"
+              type="password"
+              disabled={cloning}
+              value={form.api_key}
+              placeholder={
+                doubao && !ownKeySet
+                  ? "控制台 API Key；旧版控制台填“APP ID:Access Token”"
+                  : dashscope && !ownKeySet && !peerKeySet
+                    ? "千问 / 百炼按量付费 API Key（sk- 开头）"
+                    : builtinKeyPlaceholder(entry, peerCloud.sameOrigin, form, section)
+              }
+              onChange={(e) => update("api_key", e.target.value)}
+              autoComplete="new-password"
+              spellCheck="false"
+              id={n("model-key")}
+            />
+          </label>
+        )}
+        {!edge && (
+          <div
+            className="voice-field"
+            ref={comboRef}
+            onBlur={(e) => {
+              if (e.relatedTarget && !e.currentTarget.contains(e.relatedTarget)) {
+                setMenuOpen(false);
+                setFiltering(false);
+              }
+            }}
+          >
+            <div className="voice-field-head">
+              <label htmlFor={n("model-name")}>{doubao ? "资源 ID（留空用默认）" : "模型"}</label>
+              {!presetKind && (
+                <button
+                  type="button"
+                  className="voice-link-btn"
+                  disabled={remoteModels.loading || sectionBusy}
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => {
+                    setMenuOpen(true);
+                    setFiltering(false);
+                    fetchModels({ auto: false });
+                  }}
+                  id={n("model-fetch")}
+                >
+                  <RefreshCw size={11} className={remoteModels.loading ? "voice-spin" : ""} />
+                  {remoteModels.loading
+                    ? "读取中…"
+                    : allOptions.length > 0 && !usingPresets
+                      ? `刷新列表（${onlyMatched && matchedOptions.length < allOptions.length ? `${matchedOptions.length}/${allOptions.length}` : allOptions.length}）`
+                      : usingPresets
+                        ? "读取全量模型"
+                        : "读取模型"}
+                </button>
+              )}
+            </div>
+            <div className="voice-combo-wrap">
+              <input
+                className="text-input mono voice-combo-input"
+                disabled={cloning}
+                value={form.model}
+                placeholder={
+                  doubao
+                    ? "下拉选择或手动填写资源 ID"
                     : dashscope
-                      ? dashscopeCloneOnly
-                        ? "克隆音色 ID"
-                        : canCloneVoice
-                          ? "音色 ID（系统音色或克隆音色）"
-                          : "系统音色"
-                      : "音色（可下拉选常用或手填）"}
-                </label>
-                {canCloneVoice && (
-                  <>
-                    <input
-                      ref={cloneFileRef}
-                      type="file"
-                      accept=".wav,.mp3,.m4a,audio/wav,audio/mpeg,audio/mp4"
-                      hidden
-                      onChange={handleCloneFilePick}
-                      id={n("voice-clone-input")}
-                    />
-                    <button
-                      type="button"
-                      className="voice-link-btn"
-                      disabled={sectionBusy}
-                      onClick={() => cloneFileRef.current?.click()}
-                      title="选择一段 5～20 秒清晰无伴奏的单人说话录音（WAV / MP3 / M4A，自有或获授权音频），自动克隆并生成专属音色 ID"
-                      id={n("voice-clone-btn")}
-                    >
-                      <Upload size={11} className={localBusy === "builtin-clone-tts" ? "voice-spin" : ""} />
-                      {localBusy === "builtin-clone-tts" ? "正在克隆音色…" : "上传录音克隆音色"}
-                    </button>
-                  </>
+                      ? "下拉选择或手动填写千问 / 百炼语音模型"
+                      : usingPresets
+                        ? `已预置 ${allOptions.length} 个常用模型，点击选择或填密钥读取全量`
+                        : allOptions.length > 0
+                          ? onlyMatched && matchedOptions.length < allOptions.length
+                            ? `已筛出 ${matchedOptions.length} 个${current.label}模型（共 ${allOptions.length} 个），点击选择或输入查询`
+                            : `已读 ${allOptions.length} 个，输入关键词查询或下拉选择`
+                          : "输入关键词筛选，或填好地址密钥读取"
+                }
+                onFocus={handleModelFocus}
+                onChange={handleModelChange}
+                onKeyDown={handleModelKeyDown}
+                spellCheck="false"
+                autoComplete="off"
+                id={n("model-name")}
+              />
+              <button
+                type="button"
+                className="voice-combo-toggle"
+                disabled={cloning}
+                aria-label={doubao ? "展开常用资源 ID" : "展开模型列表"}
+                aria-expanded={menuOpen}
+                onClick={toggleMenu}
+                id={n("model-toggle")}
+              >
+                <ChevronDown size={14} />
+              </button>
+            </div>
+            {llmBenchHint && (
+              <small className="voice-muted" id={n("model-bench-hint")}>
+                {llmBenchHint}
+              </small>
+            )}
+            {menuOpen && (
+              <div className="voice-combo-menu" role="listbox" aria-label={`${current.label}可选模型`} id={n("model-options")}>
+                <div className="voice-combo-meta">
+                  {remoteModels.loading ? (
+                    <span>正在读取服务商支持的全部模型…</span>
+                  ) : !presetKind && listErr ? (
+                    <span className="voice-combo-err">{listErr}</span>
+                  ) : !presetKind && remoteModels.ok === false && remoteModels.detail ? (
+                    <span className="voice-combo-err">
+                      {remoteModels.detail}（{usingPresets ? "下方仍可选择预置模型或手动输入" : "仍可直接手动输入模型名"}）
+                    </span>
+                  ) : usingPresets ? (
+                    <span>
+                      已列出 {allOptions.length} 个常用预设模型（填好密钥点“读取全量模型”可拉取账号全部可用模型）
+                    </span>
+                  ) : allOptions.length > 0 ? (
+                    <>
+                      <span>
+                        {doubao
+                          ? `常用资源 ID（${allOptions.length} 个）`
+                          : dashscope
+                            ? `支持流式合成与声音克隆的模型（${allOptions.length} 个）`
+                            : matchedOptions.length === 0
+                              ? onlyMatched
+                                ? `该服务商返回的 ${allOptions.length} 个模型均为大模型，无${current.label}模型`
+                                : `未发现专用${current.label}模型，已显示全部 ${allOptions.length} 个`
+                              : matchedOptions.length < allOptions.length
+                                ? onlyMatched
+                                  ? `已自动筛出 ${matchedOptions.length} 个${current.label}模型（共 ${allOptions.length} 个）`
+                                  : `全部 ${allOptions.length} 个模型（含 ${matchedOptions.length} 个${current.label}模型）`
+                                : `共 ${allOptions.length} 个${current.label}模型`}
+                        {filtering && filteredOptions.length !== scopedOptions.length ? ` · 筛出 ${filteredOptions.length} 个` : matchedOptions.length > 0 || !onlyMatched ? " · 输入关键词可查询" : ""}
+                      </span>
+                      <span className="voice-actions">
+                        {!presetKind && matchedOptions.length < allOptions.length && (
+                          <button
+                            type="button"
+                            className="voice-link-btn"
+                            onClick={() => setShowAllModels((prev) => !prev)}
+                            id={n("model-scope-toggle")}
+                          >
+                            {showAllModels ? `只看${current.label}（${matchedOptions.length}）` : `显示全部（${allOptions.length}）`}
+                          </button>
+                        )}
+                        {filtering && filteredOptions.length !== scopedOptions.length && (
+                          <button type="button" className="voice-link-btn" onClick={() => setFiltering(false)}>
+                            清除筛选
+                          </button>
+                        )}
+                      </span>
+                    </>
+                  ) : !presetKind && remoteModels.ok === true ? (
+                    <span>{remoteModels.detail || "未返回可选模型，请直接手动输入"}</span>
+                  ) : (
+                    <span>先填好上方地址与密钥，点“读取模型”即可拉取全部模型</span>
+                  )}
+                </div>
+                {filteredOptions.length > 0 ? (
+                  <div className="voice-combo-list">
+                    {filteredOptions.map((option, idx) => (
+                      <button
+                        type="button"
+                        role="option"
+                        aria-selected={option.id === form.model}
+                        key={option.id}
+                        className={`voice-combo-option mono${option.id === form.model ? " is-selected" : ""}${idx === activeIndex ? " is-active" : ""}`}
+                        onClick={() => pickModel(option.id)}
+                      >
+                        <span className="voice-combo-id">{option.id}</span>
+                        {(option.displayHint || option.hint) && <span className="voice-combo-hint">{option.displayHint || option.hint}</span>}
+                      </button>
+                    ))}
+                  </div>
+                ) : (
+                  allOptions.length > 0 && !remoteModels.loading && (
+                    <div className="voice-combo-empty">
+                      {onlyMatched && matchedOptions.length === 0
+                        ? `该服务商没有${current.label}模型，建议在上方顶部下拉框切换为「本地${current.label}」，或点右上角“显示全部”手动选择`
+                        : `没有包含“${form.model}”的模型，可直接使用当前手动输入的名称`}
+                    </div>
+                  )
                 )}
               </div>
-              <div className="voice-combo-wrap">
-                <input
-                  className="text-input mono voice-combo-input"
-                  disabled={cloning}
+            )}
+          </div>
+        )}
+        {section === "tts" && (
+          <>
+            {edge ? (
+              <label>
+                <span>音色</span>
+                <select
+                  className="text-input"
+                  disabled={sectionBusy}
                   value={form.voice}
-                  placeholder={
-                    dashscope && voiceOptions.length === 0
-                      ? canCloneVoice
-                        ? "点右上角“上传录音克隆音色”生成专属音色 ID"
-                        : "填写系统音色名称"
-                      : voiceOptions[0]
-                        ? `如 ${voiceOptions[0].id}`
-                        : "填写或下拉选择音色"
-                  }
-                  onFocus={() => {
-                    if (!hideEmptyVoiceToggle) setVoiceMenuOpen(true);
-                    if (canCloneVoice && clonedVoices.key !== currentVoicesKey) {
-                      loadClonedVoices(form);
-                    }
-                  }}
                   onChange={(e) => update("voice", e.target.value)}
-                  spellCheck="false"
-                  autoComplete="off"
                   id={n("model-voice")}
-                />
-                {!hideEmptyVoiceToggle && (
-                  <button
-                    type="button"
-                    className="voice-combo-toggle"
+                >
+                  {form.voice && !voiceOptions.some((opt) => opt.id === form.voice) && (
+                    <option value={form.voice}>{form.voice}</option>
+                  )}
+                  {voiceOptions.map((opt) => (
+                    <option key={opt.id} value={opt.id}>
+                      {opt.hint ? `${opt.id}（${opt.hint}）` : opt.id}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            ) : (
+              <div
+                className="voice-field"
+                ref={voiceComboRef}
+                onBlur={(e) => {
+                  if (e.relatedTarget && !e.currentTarget.contains(e.relatedTarget)) {
+                    setVoiceMenuOpen(false);
+                  }
+                }}
+              >
+                <div className="voice-field-head">
+                  <label htmlFor={n("model-voice")}>
+                    {doubao
+                      ? "音色 ID（可下拉选常用或手填）"
+                      : dashscope
+                        ? dashscopeCloneOnly
+                          ? "克隆音色 ID"
+                          : canCloneVoice
+                            ? "音色 ID（系统音色或克隆音色）"
+                            : "系统音色"
+                        : "音色（可下拉选常用或手填）"}
+                  </label>
+                  {canCloneVoice && (
+                    <>
+                      <input
+                        ref={cloneFileRef}
+                        type="file"
+                        accept=".wav,.mp3,.m4a,audio/wav,audio/mpeg,audio/mp4"
+                        hidden
+                        onChange={handleCloneFilePick}
+                        id={n("voice-clone-input")}
+                      />
+                      <button
+                        type="button"
+                        className="voice-link-btn"
+                        disabled={sectionBusy}
+                        onClick={() => cloneFileRef.current?.click()}
+                        title="选择一段 5～20 秒清晰无伴奏的单人说话录音（WAV / MP3 / M4A，自有或获授权音频），自动克隆并生成专属音色 ID"
+                        id={n("voice-clone-btn")}
+                      >
+                        <Upload size={11} className={localBusy === "builtin-clone-tts" ? "voice-spin" : ""} />
+                        {localBusy === "builtin-clone-tts" ? "正在克隆音色…" : "上传录音克隆音色"}
+                      </button>
+                    </>
+                  )}
+                </div>
+                <div className="voice-combo-wrap">
+                  <input
+                    className="text-input mono voice-combo-input"
                     disabled={cloning}
-                    aria-label="展开常用音色列表"
-                    aria-expanded={voiceMenuOpen}
-                    onClick={() => {
-                      const nextOpen = !voiceMenuOpen;
-                      setVoiceMenuOpen(nextOpen);
-                      if (nextOpen && canCloneVoice) {
+                    value={form.voice}
+                    placeholder={
+                      dashscope && voiceOptions.length === 0
+                        ? canCloneVoice
+                          ? "点右上角“上传录音克隆音色”生成专属音色 ID"
+                          : "填写系统音色名称"
+                        : voiceOptions[0]
+                          ? `如 ${voiceOptions[0].id}`
+                          : "填写或下拉选择音色"
+                    }
+                    onFocus={() => {
+                      if (!hideEmptyVoiceToggle) setVoiceMenuOpen(true);
+                      if (canCloneVoice && clonedVoices.key !== currentVoicesKey) {
                         loadClonedVoices(form);
                       }
                     }}
-                    id={n("voice-toggle")}
-                  >
-                    <ChevronDown size={14} />
-                  </button>
-                )}
-              </div>
-              {voiceMenuOpen && (voiceOptions.length > 0 || (dashscope && (clonedVoices.loading || Boolean(clonedVoices.error)))) && (
-                <div className="voice-combo-menu" role="listbox" aria-label="语音合成常用音色" id={n("voice-options")}>
-                  <div className="voice-combo-meta">
-                    {dashscope && clonedVoices.loading ? (
-                      <span>正在读取账号已克隆音色…</span>
-                    ) : dashscope && clonedVoices.error ? (
-                      <span className="voice-combo-err">{clonedVoices.error}</span>
-                    ) : (
-                      <span>
-                        {dashscope && clonedVoiceOptions.length > 0
-                          ? `已含账号下 ${clonedVoiceOptions.length} 个克隆音色（共 ${voiceOptions.length} 个可选，点选自动匹配绑定模型）`
-                          : `推荐常用音色（共 ${voiceOptions.length} 个，也可直接手动输入）`}
-                      </span>
-                    )}
-                  </div>
-                  {voiceOptions.length > 0 && (
-                    <div className="voice-combo-list">
-                      {voiceOptions.map((opt) => (
-                        <button
-                          type="button"
-                          role="option"
-                          aria-selected={opt.id === form.voice}
-                          key={opt.id}
-                          className={`voice-combo-option mono${opt.id === form.voice ? " is-selected" : ""}`}
-                          onClick={() => {
-                            setForm((all) => ({
-                              ...all,
-                              voice: opt.id,
-                              ...(opt.targetModel ? { model: opt.targetModel } : {}),
-                            }));
-                            setResult(null);
-                            setVoiceMenuOpen(false);
-                          }}
-                        >
-                          <span className="voice-combo-id">{opt.id}</span>
-                          {opt.hint && <span className="voice-combo-hint">{opt.hint}</span>}
-                        </button>
-                      ))}
-                    </div>
+                    onChange={(e) => update("voice", e.target.value)}
+                    spellCheck="false"
+                    autoComplete="off"
+                    id={n("model-voice")}
+                  />
+                  {!hideEmptyVoiceToggle && (
+                    <button
+                      type="button"
+                      className="voice-combo-toggle"
+                      disabled={cloning}
+                      aria-label="展开常用音色列表"
+                      aria-expanded={voiceMenuOpen}
+                      onClick={() => {
+                        const nextOpen = !voiceMenuOpen;
+                        setVoiceMenuOpen(nextOpen);
+                        if (nextOpen && canCloneVoice) {
+                          loadClonedVoices(form);
+                        }
+                      }}
+                      id={n("voice-toggle")}
+                    >
+                      <ChevronDown size={14} />
+                    </button>
                   )}
                 </div>
-              )}
-            </div>
+                {voiceMenuOpen && (voiceOptions.length > 0 || (dashscope && (clonedVoices.loading || Boolean(clonedVoices.error)))) && (
+                  <div className="voice-combo-menu" role="listbox" aria-label="语音合成常用音色" id={n("voice-options")}>
+                    <div className="voice-combo-meta">
+                      {dashscope && clonedVoices.loading ? (
+                        <span>正在读取账号已克隆音色…</span>
+                      ) : dashscope && clonedVoices.error ? (
+                        <span className="voice-combo-err">{clonedVoices.error}</span>
+                      ) : (
+                        <span>
+                          {dashscope && clonedVoiceOptions.length > 0
+                            ? `已含账号下 ${clonedVoiceOptions.length} 个克隆音色（共 ${voiceOptions.length} 个可选，点选自动匹配绑定模型）`
+                            : `推荐常用音色（共 ${voiceOptions.length} 个，也可直接手动输入）`}
+                        </span>
+                      )}
+                    </div>
+                    {voiceOptions.length > 0 && (
+                      <div className="voice-combo-list">
+                        {voiceOptions.map((opt) => (
+                          <button
+                            type="button"
+                            role="option"
+                            aria-selected={opt.id === form.voice}
+                            key={opt.id}
+                            className={`voice-combo-option mono${opt.id === form.voice ? " is-selected" : ""}`}
+                            onClick={() => {
+                              setForm((all) => ({
+                                ...all,
+                                voice: opt.id,
+                                ...(opt.targetModel ? { model: opt.targetModel } : {}),
+                              }));
+                              setResult(null);
+                              setVoiceMenuOpen(false);
+                            }}
+                          >
+                            <span className="voice-combo-id">{opt.id}</span>
+                            {opt.hint && <span className="voice-combo-hint">{opt.hint}</span>}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
             <label>
-              <span>{doubao || dashscope ? "语速（0.5 ~ 2.0）" : "语速（0.25 ~ 4.0）"}</span>
+              <span>{doubao || dashscope || edge ? "语速（0.5 ~ 2.0）" : "语速（0.25 ~ 4.0）"}</span>
               <input className="text-input" disabled={cloning} inputMode="decimal" value={form.speed} onChange={(e) => update("speed", e.target.value)} />
             </label>
           </>
@@ -1110,7 +1143,9 @@ function BuiltinModelGroup({ section, builtin }) {
           )}
         </div>
       ) : (
-        <p className="voice-muted">先测试连接，通过后才能保存。密钥留空时测试用已保存的密钥。</p>
+        <p className="voice-muted">
+          {edge ? "先测试连接，通过后才能保存（免密钥）。" : "先测试连接，通过后才能保存。密钥留空时测试用已保存的密钥。"}
+        </p>
       )}
       <SaveBar
         id={n("model-save")}
