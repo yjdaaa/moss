@@ -10,7 +10,7 @@ use std::collections::VecDeque;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -41,6 +41,52 @@ struct SpawnedStreams {
     stderr_tail: Arc<Mutex<VecDeque<String>>>,
 }
 
+/// 推理设备尝试顺序（n155）：探测到且剩余显存够用的独显在前（剩余显存从大到小），最后一项恒为 `None`
+/// （不传 `--device`，沿用 speech.cpp 默认 `auto`）。某个设备启动失败（报错、握手超时、提前退出）就换下一个；
+/// 成功的那个被记住，之后子进程自愈重启直接沿用。这样核显、独显、双显卡、小显存独显、驱动异常的机器都能出声，
+/// 最差退回默认 `auto`，不会比修复前更糟。
+pub(crate) struct DevicePlan {
+    candidates: Vec<Option<String>>,
+    current: AtomicUsize,
+}
+
+impl DevicePlan {
+    fn new(mut candidates: Vec<Option<String>>) -> Self {
+        candidates.retain(Option::is_some);
+        candidates.dedup();
+        candidates.push(None);
+        Self {
+            candidates,
+            current: AtomicUsize::new(0),
+        }
+    }
+
+    fn current(&self) -> Option<String> {
+        let idx = self
+            .current
+            .load(Ordering::SeqCst)
+            .min(self.candidates.len() - 1);
+        self.candidates[idx].clone()
+    }
+
+    /// 换到下一个候选；已经是最后一个（默认 `auto`）时返回 `false`。
+    fn advance(&self) -> bool {
+        let idx = self.current.load(Ordering::SeqCst);
+        if idx + 1 >= self.candidates.len() {
+            return false;
+        }
+        self.current.store(idx + 1, Ordering::SeqCst);
+        true
+    }
+}
+
+fn device_label(device: Option<&str>) -> String {
+    device.map_or_else(
+        || "默认自动选择（auto）".to_owned(),
+        |d| format!("设备 {d}"),
+    )
+}
+
 struct WorkerIo {
     writer: Box<dyn Write + Send>,
     rx: Receiver<Result<Value, String>>,
@@ -56,6 +102,7 @@ struct WorkerInner {
     next_id: AtomicU64,
     respawn_lock: Mutex<()>,
     spawner: Option<Arc<StreamSpawner>>,
+    device_plan: Option<Arc<DevicePlan>>,
     io: Mutex<Option<WorkerIo>>,
     child: Mutex<Option<Child>>,
     stderr_tail: Mutex<Arc<Mutex<VecDeque<String>>>>,
@@ -147,37 +194,43 @@ fn prepend_library_search_path(cmd: &mut Command, exe: &Path) {
     }
 }
 
-fn parse_speech_device_memory_mb(line: &str) -> u64 {
+/// 解析一行里的显存（`8.3 GB, 7.5 GB free`）：返回 `(总量 MB, 剩余 MB)`，缺哪项哪项为 `None`。
+fn parse_speech_device_memory_mb(line: &str) -> (Option<u64>, Option<u64>) {
+    let mut total = None;
+    let mut free = None;
     for part in line.split(',') {
-        let mut tokens = part.split_whitespace();
-        let Some(num_raw) = tokens.next() else {
+        let tokens: Vec<&str> = part.split_whitespace().collect();
+        let (num_raw, unit, is_free) = match tokens.as_slice() {
+            [num, unit] => (*num, *unit, false),
+            [num, unit, tag] if tag.eq_ignore_ascii_case("free") => (*num, *unit, true),
+            _ => continue,
+        };
+        let Ok(val) = num_raw.parse::<f64>() else {
             continue;
         };
-        let Some(unit) = tokens.next() else {
-            continue;
-        };
-        if tokens.next().is_some() {
+        if !val.is_finite() || val < 0.0 {
             continue;
         }
-        if let Ok(val) = num_raw.parse::<f64>()
-            && val.is_finite()
-            && val >= 0.0
-        {
-            if unit.eq_ignore_ascii_case("GB") || unit.eq_ignore_ascii_case("GiB") {
-                return (val * 1024.0).round() as u64;
-            }
-            if unit.eq_ignore_ascii_case("MB") || unit.eq_ignore_ascii_case("MiB") {
-                return val.round() as u64;
-            }
+        let mb = if unit.eq_ignore_ascii_case("GB") || unit.eq_ignore_ascii_case("GiB") {
+            (val * 1024.0).round() as u64
+        } else if unit.eq_ignore_ascii_case("MB") || unit.eq_ignore_ascii_case("MiB") {
+            val.round() as u64
+        } else {
+            continue;
+        };
+        if is_free {
+            free = free.or(Some(mb));
+        } else {
+            total = total.or(Some(mb));
         }
     }
-    0
+    (total, free)
 }
 
-/// 解析 `speech devices` 表格输出：双显卡机器（如 `Vulkan0 igpu` + `Vulkan1 gpu`）优先选独立显卡（第 2 列 `gpu`），
-/// 避免默认 `auto` 落在核显导致 1.7B 模型推理超时被杀。仅核显或仅 CPU 时返回 `None` 沿用默认 `auto`。
-fn select_preferred_speech_device(devices_output: &str) -> Option<String> {
-    devices_output
+/// 从 `speech devices` 表格里挑独显候选（第 2 列为 `gpu`；`igpu` 核显与 `cpu` 交给默认 `auto`）：
+/// 剩余显存已知且低于 `need_mb` 的独显直接跳过（如 2 GB 小显存独显装不下 1.7B），其余按剩余显存（未知时按总量）从大到小排。
+fn speech_device_candidates(devices_output: &str, need_mb: u64) -> Vec<String> {
+    let mut gpus: Vec<(String, u64)> = devices_output
         .lines()
         .filter_map(|raw_line| {
             let line = raw_line.trim();
@@ -187,22 +240,28 @@ fn select_preferred_speech_device(devices_output: &str) -> Option<String> {
             if !kind.eq_ignore_ascii_case("gpu") {
                 return None;
             }
-            Some((name.to_owned(), parse_speech_device_memory_mb(line)))
+            let (total, free) = parse_speech_device_memory_mb(line);
+            if free.is_some_and(|f| f < need_mb) {
+                return None;
+            }
+            Some((name.to_owned(), free.or(total).unwrap_or(0)))
         })
-        .max_by_key(|(_, total_mb)| *total_mb)
-        .map(|(name, _)| name)
+        .collect();
+    gpus.sort_by_key(|a| std::cmp::Reverse(a.1));
+    gpus.into_iter().map(|(name, _)| name).collect()
 }
 
-fn pick_preferred_speech_device(exe: &Path) -> Option<String> {
-    if let Ok(raw) = std::env::var("MOSS_SPEECH_CPP_DEVICE") {
-        let trimmed = raw.trim();
-        if !trimmed.is_empty() {
-            return Some(trimmed.to_owned());
-        }
-    }
-    if cfg!(target_os = "macos") {
-        return None;
-    }
+/// 估算加载模型所需显存：权重文件大小 × 1.3 + 512 MB（激活、KV 与解码器余量）。只用来跳过明显装不下的独显，
+/// 估不准也无妨——候选启动失败会自动换下一个。
+fn estimated_vram_need_mb(model_path: &Path) -> u64 {
+    let weights_mb = std::fs::metadata(model_path)
+        .map(|m| m.len() / (1024 * 1024))
+        .unwrap_or(0);
+    weights_mb.saturating_mul(13) / 10 + 512
+}
+
+/// 运行 `speech devices`（3 秒超时，输出最多读 64 KiB）；失败或旧版不支持时返回空串，交给默认 `auto`。
+fn probe_speech_devices(exe: &Path) -> String {
     let mut cmd = Command::new(exe);
     if let Some(exe_dir) = exe.parent() {
         cmd.current_dir(exe_dir);
@@ -218,12 +277,12 @@ fn pick_preferred_speech_device(exe: &Path) -> Option<String> {
         cmd.creation_flags(0x0800_0000);
     }
     let Ok(mut child) = cmd.spawn() else {
-        return None;
+        return String::new();
     };
     let Some(stdout) = child.stdout.take() else {
         let _ = child.kill();
         let _ = child.wait();
-        return None;
+        return String::new();
     };
     let (tx, rx) = channel();
     std::thread::spawn(move || {
@@ -232,17 +291,35 @@ fn pick_preferred_speech_device(exe: &Path) -> Option<String> {
         let res = stdout.take(64 * 1024).read_to_end(&mut buf).map(|_| buf);
         let _ = tx.send(res);
     });
-    match rx.recv_timeout(Duration::from_secs(3)) {
-        Ok(Ok(buf)) => {
-            let _ = child.wait();
-            select_preferred_speech_device(&String::from_utf8_lossy(&buf))
-        }
-        _ => {
-            let _ = child.kill();
-            let _ = child.wait();
-            None
+    let out = match rx.recv_timeout(Duration::from_secs(3)) {
+        Ok(Ok(buf)) => String::from_utf8_lossy(&buf).into_owned(),
+        _ => String::new(),
+    };
+    // 输出超过 64 KiB 时子进程可能卡在写管道上：先 kill 再 wait，绝不无限等待
+    let _ = child.kill();
+    let _ = child.wait();
+    out
+}
+
+/// 生成设备尝试顺序：`MOSS_SPEECH_CPP_DEVICE` 手动指定的设备排最前；macOS 交给默认（Metal）；
+/// 其余平台探测独显候选；无论哪种，最后都兜底默认 `auto`。
+fn plan_speech_devices(exe: &Path, model_path: &Path) -> DevicePlan {
+    let mut candidates = Vec::new();
+    if let Ok(raw) = std::env::var("MOSS_SPEECH_CPP_DEVICE") {
+        let trimmed = raw.trim();
+        if !trimmed.is_empty() {
+            candidates.push(Some(trimmed.to_owned()));
         }
     }
+    if !cfg!(target_os = "macos") {
+        let need_mb = estimated_vram_need_mb(model_path);
+        candidates.extend(
+            speech_device_candidates(&probe_speech_devices(exe), need_mb)
+                .into_iter()
+                .map(Some),
+        );
+    }
+    DevicePlan::new(candidates)
 }
 
 fn extract_worker_error(msg: &Value, fallback: &str) -> String {
@@ -316,14 +393,22 @@ impl SpeechCppWorker {
         }
         let exe_buf = exe.to_path_buf();
         let model_buf = model_path.to_path_buf();
-        let preferred_device = pick_preferred_speech_device(exe);
+        let plan = Arc::new(plan_speech_devices(exe, model_path));
+        let plan_for_spawner = plan.clone();
         let spawner: Arc<StreamSpawner> = Arc::new(move |cancelled| {
             if cancelled() {
                 return Err(model_err("Qwen3-TTS 推理进程已退出"));
             }
-            Self::spawn_child_streams(&exe_buf, &model_buf, role, preferred_device.as_deref())
+            let device = plan_for_spawner.current();
+            Self::spawn_child_streams(&exe_buf, &model_buf, role, device.as_deref())
         });
-        Self::from_spawner_internal(model_path.to_path_buf(), role, spawner, is_cancelled)
+        Self::from_spawner_internal(
+            model_path.to_path_buf(),
+            role,
+            spawner,
+            Some(plan),
+            is_cancelled,
+        )
     }
 
     fn spawn_child_streams(
@@ -418,9 +503,9 @@ impl SpeechCppWorker {
         model_path: PathBuf,
         role: &'static str,
         spawner: Arc<StreamSpawner>,
+        device_plan: Option<Arc<DevicePlan>>,
         is_cancelled: &dyn Fn() -> bool,
     ) -> Result<Self, ProviderError> {
-        let streams = (spawner)(is_cancelled)?;
         let inner = Arc::new(WorkerInner {
             model_path,
             role,
@@ -430,14 +515,52 @@ impl SpeechCppWorker {
             terminated_by_host: AtomicBool::new(false),
             next_id: AtomicU64::new(1),
             respawn_lock: Mutex::new(()),
-            spawner: Some(spawner),
+            spawner: Some(spawner.clone()),
+            device_plan,
             io: Mutex::new(None),
             child: Mutex::new(None),
             stderr_tail: Mutex::new(Arc::new(Mutex::new(VecDeque::new()))),
             job: Mutex::new(None),
         });
-        Self::install_streams_and_wait_ready(&inner, streams, is_cancelled)?;
+        Self::start_with_device_fallback(&inner, &spawner, is_cancelled)?;
         Ok(Self { inner })
+    }
+
+    /// 按设备计划逐个尝试启动并完成握手：某个设备失败就换下一个（最后是默认 `auto`），
+    /// 全部失败才报错；取消或宿主已停止时立即返回，不再换设备。
+    fn start_with_device_fallback(
+        inner: &Arc<WorkerInner>,
+        spawner: &Arc<StreamSpawner>,
+        is_cancelled: &dyn Fn() -> bool,
+    ) -> Result<(), ProviderError> {
+        loop {
+            let streams = (spawner)(is_cancelled)?;
+            let Err(err) = Self::install_streams_and_wait_ready(inner, streams, is_cancelled)
+            else {
+                return Ok(());
+            };
+            if is_cancelled() || inner.terminated_by_host.load(Ordering::SeqCst) {
+                return Err(err);
+            }
+            let Some(plan) = inner.device_plan.as_ref() else {
+                return Err(err);
+            };
+            let failed = plan.current();
+            if !plan.advance() {
+                return Err(err);
+            }
+            if let Some(obs) = crate::local::helper_observer() {
+                obs.stderr_line(
+                    inner.role,
+                    &format!(
+                        "用{}启动失败（{}），改用{}重试",
+                        device_label(failed.as_deref()),
+                        err.message,
+                        device_label(plan.current().as_deref()),
+                    ),
+                );
+            }
+        }
     }
 
     /// 用自定义输入/输出流建立 worker 客户端并完成 `"ready"` 握手（单测使用）。
@@ -456,6 +579,7 @@ impl SpeechCppWorker {
             next_id: AtomicU64::new(1),
             respawn_lock: Mutex::new(()),
             spawner: None,
+            device_plan: None,
             io: Mutex::new(None),
             child: Mutex::new(None),
             stderr_tail: Mutex::new(Arc::new(Mutex::new(VecDeque::new()))),
@@ -696,8 +820,7 @@ impl SpeechCppWorker {
         }
         self.inner.reap_child();
         let cancelled = || self.inner.terminated_by_host.load(Ordering::SeqCst);
-        let streams = (spawner)(&cancelled)?;
-        Self::install_streams_and_wait_ready(&self.inner, streams, &cancelled)?;
+        Self::start_with_device_fallback(&self.inner, &spawner, &cancelled)?;
         if self.inner.terminated_by_host.load(Ordering::SeqCst) {
             self.inner.kill_child_quiet();
             if let Ok(mut slot) = self.inner.io.lock() {
@@ -1359,16 +1482,17 @@ mod tests {
     }
 
     #[test]
-    fn prefers_discrete_vulkan_gpu_over_igpu_and_keeps_auto_for_igpu_only() {
+    fn device_candidates_adapt_to_igpu_dgpu_small_vram_and_unknown_memory() {
+        let need = 3_000;
         let dual_gpu = "\
 Vulkan0    igpu  Intel(R) RaptorLake-S Mobile Graphics Controller, 8.4 GB, 7.7 GB free
 Vulkan1    gpu   NVIDIA GeForce RTX 4060 Laptop GPU, 8.3 GB, 7.5 GB free
 CPU        cpu   13th Gen Intel(R) Core(TM) i7-13650HX, 16.8 GB, 5.4 GB free
 ";
         assert_eq!(
-            select_preferred_speech_device(dual_gpu).as_deref(),
-            Some("Vulkan1"),
-            "双显卡机器必须选独显 Vulkan1 (gpu) 避开核显 Vulkan0 (igpu)"
+            speech_device_candidates(dual_gpu, need),
+            vec!["Vulkan1"],
+            "双显卡只把独显列为候选，核显交给 auto"
         );
 
         let multi_discrete = "\
@@ -1377,19 +1501,172 @@ Vulkan1    gpu   NVIDIA T600, 4.0 GB, 3.8 GB free
 Vulkan2    gpu   NVIDIA GeForce RTX 4080, 16.0 GB, 15.2 GB free
 ";
         assert_eq!(
-            select_preferred_speech_device(multi_discrete).as_deref(),
-            Some("Vulkan2"),
-            "多张独显时优先选显存更大的独显"
+            speech_device_candidates(multi_discrete, need),
+            vec!["Vulkan2", "Vulkan1"],
+            "多张独显按剩余显存从大到小"
+        );
+
+        let small_vram = "\
+Vulkan0    igpu  Intel(R) Iris Xe Graphics, 8.0 GB, 7.1 GB free
+Vulkan1    gpu   NVIDIA GeForce MX450, 2.0 GB, 1.8 GB free
+";
+        assert!(
+            speech_device_candidates(small_vram, need).is_empty(),
+            "2 GB 小显存独显装不下时跳过，交给默认 auto"
         );
 
         let igpu_only = "\
 Vulkan0    igpu  Intel(R) Iris Xe Graphics, 8.0 GB, 7.1 GB free
 CPU        cpu   Intel Core i5, 16.0 GB, 10.0 GB free
 ";
+        assert!(
+            speech_device_candidates(igpu_only, need).is_empty(),
+            "仅核显与 CPU 时不指定设备"
+        );
+
+        let unknown_free = "CUDA0      gpu   NVIDIA GeForce RTX 3060\n";
         assert_eq!(
-            select_preferred_speech_device(igpu_only),
-            None,
-            "仅核显与 CPU 时返回 None，保留 speech worker 默认 auto 核显加速"
+            speech_device_candidates(unknown_free, need),
+            vec!["CUDA0"],
+            "剩余显存读不到时不猜，保留为候选（失败会自动换下一个）"
+        );
+        assert!(
+            speech_device_candidates("", need).is_empty(),
+            "旧版不支持 devices 时沿用 auto"
+        );
+
+        assert_eq!(
+            parse_speech_device_memory_mb("x, 8.3 GB, 7.5 GB free"),
+            (Some(8499), Some(7680))
+        );
+        assert_eq!(
+            parse_speech_device_memory_mb("NVIDIA RTX 3060"),
+            (None, None)
+        );
+
+        let plan = DevicePlan::new(vec![Some("Vulkan1".into()), Some("Vulkan1".into())]);
+        assert_eq!(plan.current().as_deref(), Some("Vulkan1"));
+        assert!(plan.advance());
+        assert_eq!(plan.current(), None, "最后一项恒为默认 auto");
+        assert!(!plan.advance());
+    }
+
+    #[test]
+    fn failed_preferred_device_falls_back_to_auto_and_respawn_keeps_working_device() {
+        let devices_seen = Arc::new(Mutex::new(Vec::<Option<String>>::new()));
+        let plan = Arc::new(DevicePlan::new(vec![Some("Vulkan1".into())]));
+        let plan_for_spawner = plan.clone();
+        let seen = devices_seen.clone();
+        let spawner: Arc<StreamSpawner> = Arc::new(move |_cancelled| {
+            let device = plan_for_spawner.current();
+            seen.lock().unwrap().push(device.clone());
+            let (client_in_r, mut server_out_w) = memory_pipe();
+            let (mut server_in_r, client_out_w) = memory_pipe();
+            std::thread::spawn(move || {
+                if device.is_some() {
+                    // 独显驱动异常 / 显存不足：握手阶段直接 fatal
+                    writeln!(
+                        server_out_w,
+                        "{}",
+                        json!({"type": "fatal", "error": {"message": "vk::Device::allocateMemory: ErrorOutOfDeviceMemory"}})
+                    )
+                    .unwrap();
+                    return;
+                }
+                writeln!(server_out_w, "{}", json!({"type": "ready", "protocol": 4})).unwrap();
+                let mut reader = BufReader::new(&mut server_in_r);
+                let mut line = String::new();
+                let mut served = 0;
+                loop {
+                    line.clear();
+                    if reader.read_line(&mut line).unwrap_or(0) == 0 {
+                        return;
+                    }
+                    let _req: Value = serde_json::from_str(&line).unwrap();
+                    served += 1;
+                    if served == 1 {
+                        // auto 下第 1 句后进程意外退出，触发自愈重启
+                        drop(server_out_w);
+                        return;
+                    }
+                }
+            });
+            Ok(SpawnedStreams {
+                reader: Box::new(client_in_r),
+                writer: Box::new(client_out_w),
+                child: None,
+                job: None,
+                stderr_tail: Arc::new(Mutex::new(VecDeque::new())),
+            })
+        });
+
+        let worker = SpeechCppWorker::from_spawner_internal(
+            PathBuf::from("qwen3-1.7b.gguf"),
+            "Qwen3-TTS 合成程序",
+            spawner,
+            Some(plan.clone()),
+            &|| false,
+        )
+        .expect("独显启动失败应自动退回默认 auto 并成功握手");
+        assert!(worker.is_alive());
+        assert_eq!(
+            *devices_seen.lock().unwrap(),
+            vec![Some("Vulkan1".to_owned()), None]
+        );
+
+        // auto 下进程退出后自愈重启：直接沿用已验证可用的 auto，不再先撞一次坏掉的独显
+        assert!(worker.synthesize_blocking("第一句", "vivian").is_err());
+        let _ = worker.synthesize_blocking("第二句", "vivian");
+        assert_eq!(
+            *devices_seen.lock().unwrap(),
+            vec![Some("Vulkan1".to_owned()), None, None],
+            "自愈重启沿用成功的设备"
+        );
+        worker.terminate();
+    }
+
+    #[test]
+    fn startup_fails_only_after_every_device_including_auto_fails() {
+        let attempts = Arc::new(AtomicU64::new(0));
+        let plan = Arc::new(DevicePlan::new(vec![
+            Some("Vulkan2".into()),
+            Some("Vulkan1".into()),
+        ]));
+        let count = attempts.clone();
+        let spawner: Arc<StreamSpawner> = Arc::new(move |_cancelled| {
+            count.fetch_add(1, Ordering::SeqCst);
+            let (client_in_r, mut server_out_w) = memory_pipe();
+            let (_server_in_r, client_out_w) = memory_pipe();
+            std::thread::spawn(move || {
+                writeln!(
+                    server_out_w,
+                    "{}",
+                    json!({"type": "fatal", "error": {"message": "model load failed"}})
+                )
+                .unwrap();
+            });
+            Ok(SpawnedStreams {
+                reader: Box::new(client_in_r),
+                writer: Box::new(client_out_w),
+                child: None,
+                job: None,
+                stderr_tail: Arc::new(Mutex::new(VecDeque::new())),
+            })
+        });
+        let err = SpeechCppWorker::from_spawner_internal(
+            PathBuf::from("qwen3-1.7b.gguf"),
+            "Qwen3-TTS 合成程序",
+            spawner,
+            Some(plan),
+            &|| false,
+        )
+        .err()
+        .expect("全部设备都失败时才报错");
+        assert!(err.message.contains("启动失败"), "{}", err.message);
+        assert_eq!(
+            attempts.load(Ordering::SeqCst),
+            3,
+            "Vulkan2 → Vulkan1 → auto 各试一次"
         );
     }
 
@@ -1446,6 +1723,7 @@ CPU        cpu   Intel Core i5, 16.0 GB, 10.0 GB free
             PathBuf::from("qwen3-1.7b.gguf"),
             "Qwen3-TTS 合成程序",
             spawner,
+            None,
             &|| false,
         )
         .unwrap();
@@ -1560,6 +1838,7 @@ CPU        cpu   Intel Core i5, 16.0 GB, 10.0 GB free
             PathBuf::from("qwen3-1.7b.gguf"),
             "Qwen3-TTS 合成程序",
             spawner,
+            None,
             &|| false,
         )
         .unwrap();

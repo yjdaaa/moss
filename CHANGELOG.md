@@ -4,6 +4,13 @@
 
 ## [Unreleased]
 
+### Qwen3-TTS 推理设备改为逐个尝试，独显起不来自动退回默认，适配不同电脑（2026-11-29）
+
+- **现象**：上一条修复只要探测到独显就强制指定，独显显存不够（如 2 GB 小显存独显）或驱动异常的电脑上本地合成会直接启动失败、全程不出声，比修复前更糟。
+- **根因与修复**：按内置语音技术书 n155 改为设备计划 `DevicePlan`：手动指定 → 剩余显存够用的独显（按剩余显存从大到小，明显装不下的跳过）→ 默认 `auto`；任一设备启动失败自动换下一个并写入过程记录，成功的设备在自愈重启时沿用；全部失败才报错。`speech devices` 探测改为先 `kill` 再 `wait`，不会卡住启动。默认值与安全门禁不变。
+- **验证**：`moss-voice-providers` `speech_cpp` 单测 10 项通过（新增设备候选适配 6 类机器、独显失败退回 auto 且自愈沿用、全部失败才报错）；`verify.mjs --finish` 通过；不同显卡组合的真机未逐一实测（`unverified`）。
+- **关联**：`crates/moss-voice-providers/src/speech_cpp.rs::{DevicePlan,plan_speech_devices,speech_device_candidates,start_with_device_fallback}`。
+
 ### 修复双显卡下 Qwen3-TTS 误用核显超时失声，补齐推理进程自愈重启与本地备用合成兜底（2026-11-29）
 
 - **现象**：在核显 + 独显 Windows 机器上启用本地 `Qwen3-TTS 1.7B` 后，小智仅“我在”“好的，再见”等缓存短句有声，正常对话轮次文字回复已生成但 `frames_sent: 0`、全程不出声。
