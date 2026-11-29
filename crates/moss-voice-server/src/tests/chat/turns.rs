@@ -272,12 +272,14 @@ fn n158_all_tts_sentences_failing_marks_tts_failed_and_skips_history_and_memory(
     speak_manual(&mut device, 1, 600);
     let _ = collect_items(&mut device);
 
+    // finish_timing 先写计时、后写对话记录：等对话记录本身落盘，避免高负载下读到尚未写入的 debug_traces
     wait_until("第 1 轮问答记为 tts_failed", || {
-        server
-            .status()
-            .timings
-            .iter()
-            .any(|t| t.outcome == "tts_failed")
+        let status = server.status();
+        status.timings.iter().any(|t| t.outcome == "tts_failed")
+            && status
+                .debug_traces
+                .iter()
+                .any(|t| t.raw_asr == "第一问" && t.outcome == "tts_failed")
     });
     let status1 = server.status();
     assert!(
