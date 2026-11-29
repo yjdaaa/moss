@@ -4,6 +4,13 @@
 
 ## [Unreleased]
 
+### 新增“真实对话 → 标问题 → 回放验证”回归闭环，「AI 联调与测试」主区收敛为两个入口（2026-11-29）
+
+- **现象**：用户平时真人对话最能暴露问题，但出过的问题没法固化，AI 改完也没法用同一段声音验证；联调区按钮与素材选项多，主流程不清楚。
+- **根因与修复**：按内置语音技术书 n151：「对话记录与排障」有原始录音的轮次可标“这轮有问题”（类型、期望说明，可选正确文字 / 应调用工具 / 是否应答 / 时延上限，存过程记录标注，主窗口 ACL，诊断包剥离），标记即把原始录音与期望写入 `<runtime>/voice-bench/regression/<case-id>/`；新增 `scripts/voice-bench/regression-replay.mjs` 在测试时间窗内经 `inject-audio` 回放并按文字 / 工具 / 应答 / 时延判定，`--asr-only` 无需在线设备；新增提示词“分析我标记的真实对话”“回放回归集”，联调区主区只留这两个入口与必要状态，外放全链路、网上真人语音、13 句录音台、合成横评收进默认折叠的“高级”。门禁不变。
+- **验证**：`node scripts/verify.mjs --finish`（隔离 worktree，含浏览器测试）通过；新增标注扩字段与 ACL、回归集路径安全、回放判定、时间窗外不注入、`--asr-only` 与界面布局测试。真机数字注入回放未实机验证。
+- **关联**：`crates/moss-voice-host/src/builtin/{asr_corpus,status}.rs`、`scripts/voice-bench/regression-replay.mjs`、`frontend/src/voiceState/aiBench.js`、`frontend/src/components/voice-builtin/{LiveDebugTraces,AiBenchAssistantCard,BenchRecordingsSection}.jsx`。
+
 ### 修复语音链路审查发现的问题：两次测试之间点“立即结束测试”无效、计时提醒播不出来、本地兜底回不到所选模型等（2026-11-29）
 
 - **现象**：两个测试时间窗之间点“立即结束测试”不留记录，脚本照样重开继续外放；自动聆听下计时提醒一直等、刚开口就被紧随的 `listen start` 打断且丢失无记录；本地兜底固定到后面的候选后回不到用户所选模型；计时器上限全局计数；服务重启丢提醒无记录；一次限流后整条常连不再预取；调试合成 `primary` 别名可悄悄走付费云端；唤醒录音在时间窗打开前外放会形成一轮未上锁对话；三端“需重录”文字规范化不一致。

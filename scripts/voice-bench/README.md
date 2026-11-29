@@ -237,3 +237,51 @@ node scripts/voice-bench/tts-bench.mjs --models kokoro,matcha_zh_en,cloud
 - `report.md`：总览、**当前主合成 vs 当前兜底（语速与音色差异）**、排序后的模型汇总表、未运行模型说明及逐句明细表。
 
 退出前在标准输出打印归档目录路径；全部成功返回 `0`，无可运行模型、鉴权失败或存在失败句返回非 `0`。
+
+---
+
+# 真实对话问题回归集回放脚本（n151）
+
+平时真人和小智说话时，在 MOSS 桌面端「语音中心 › 记录与诊断 › 对话记录与排障」对保存了原始录音的异常轮次点击 **“这轮有问题”**，选择问题类型（识别错了 / 回答或动作不对 / 没说完就抢答 / 声音不对 / 其他）与可选期望后，该轮录音与期望会自动落盘到 `<runtime>/voice-bench/regression/<case-id>/{audio.wav,case.json}`。
+
+`scripts/voice-bench/regression-replay.mjs` 负责把回归集逐条重放、量化通过率并写回每条用例的 `last_replay`（供联调区与录音台展示总条数与最近通过数）。
+
+## 运行方式
+
+```bash
+# 端到端数字注入回放（需要 1 台小智在线，不需出声，自动打开并在结束后关闭测试时间窗）
+node scripts/voice-bench/regression-replay.mjs
+
+# 指定设备、用例或容许字错率上限（默认 --max-cer 0 为规范化精确匹配）
+node scripts/voice-bench/regression-replay.mjs --device <device-id> --case <case-id-1>,<case-id-2> --max-cer 0.1
+
+# 无需小智在线或调试令牌：离线复用 asr-bench 识别器仅核查识别层字错率（默认只跑已安装本地模型）
+node scripts/voice-bench/regression-replay.mjs --asr-only
+```
+
+### 常用参数
+
+| 参数 | 说明 | 默认值 |
+| --- | --- | --- |
+| `--asr-only` | 离线仅跑识别层对比（不需小智在线、不需调试开关与令牌；复用 `asr-bench.mjs` 本地识别器） | 关闭 |
+| `--models <list>` | 仅 `--asr-only` 生效：逗号分隔模型 ID（云端 `--models cloud` 会产生费用，须先征得用户同意） | 本机全部已安装本地 ASR 模型 |
+| `--case <id1,id2>` | 仅回放指定的回归用例编号 | 全部回归用例 |
+| `--device <id>` | 指定目标在线设备 ID | 自动选用唯一或首个在线设备 |
+| `--max-cer <0..1>` | 期望文字允许的最大字错率（经三端统一规范化比对） | `0`（精确匹配） |
+| `--max-minutes <1..60>` | 测试时间窗最长锁定时长（分钟） | `30`（硬上限 `60`） |
+| `--regression-dir <path>` | 指定回归集目录 | `<runtime>/voice-bench/regression` |
+| `--runtime-dir <path>` | 指定 MOSS 运行目录 | 系统默认运行目录 |
+| `--url http://127.0.0.1:<port>` | 显式指定本机回环调试地址 | 读取 `<runtime>/debug/voice-debug.json` |
+| `--token-file <path>` | 显式指定调试令牌文件 | `<runtime>/debug/voice-debug.token` |
+| `--out-dir <path>` | 指定归档输出目录 | `<runtime>/voice-bench/regression-<run-id>/` |
+
+## 判定规则与安全门禁
+
+- **测试时间窗硬门禁**：端到端模式必须先通过 `POST /debug/v1/bench-window` 打开测试时间窗再调用 `POST /debug/v1/devices/{id}/inject-audio`；每条用例注入前复核时间窗仍绑定同一会话，用户在桌面点击“立即结束测试”（`user_stopped` / HTTP 403）或时间窗失效时立即中止，绝不在时间窗外注入，退出与信号清理均在 `finally` 中关闭时间窗并恢复 `ProcessTrace`。
+- **无在线小智提示**：端到端模式检测到无在线设备时以非 `0` 状态码退出，并明确提示可改跑 `node scripts/voice-bench/regression-replay.mjs --asr-only` 核查识别层，不要求用户手动操作小智。
+- **逐项判定规则（`evaluateRegressionCase`）**：
+  1. **期望文字（`expect.text`）**：对期望文字与实测 `corrected_text || injected_text` 按统一规范化计算 CER，满足 `cer <= --max-cer`（默认 `0` 精确匹配）即通过；
+  2. **期望工具（`expect.tool`）**：检查 `detail.tools` 是否调用了同名工具（测试时间窗内被 `sim_guard` 安全拦截的物理工具也会记录在 `detail.tools` 并按命中意图计通过，同时注明已拦截）；
+  3. **是否应答（`expect.should_reply`）**：`true` 要求非 `ignored` 且有回复文字或播放帧，`false` 要求被忽略且无回复；
+  4. **时延上限（`expect.max_latency_ms`）**：按 `stages_ms.first_audio_frame ?? stages_ms.turn_end ?? wall_ms <= expect.max_latency_ms` 判定。
+- **写回与全脱敏归档**：每条结果原子写回 `<case-id>/case.json` 的 `last_replay`（拒绝符号链接），同时在 `<runtime>/voice-bench/regression-<run-id>/` 输出脱敏后的 `results.jsonl`、`summary.json`、`report.md`（端到端模式另附 `timeline.jsonl` / `timeline.txt`）。全部通过返回 `0`，存在失败、提前中止或回归集为空返回非 `0`。

@@ -700,15 +700,19 @@ Jev 是可选的加工反馈判断服务，只接入 OpenRouter。固定模型 `
 
 不提供任何直接调用工具、修改其他设置或下发设备命令的接口。配套桌面 Tauri 命令沿用主窗口来源校验（`require_main_window`）：`voice_local_save({debug_text_inject_enabled})` 热启停上述入口（不断开在线小智，关闭时同步关闭全部测试时间窗，重新开启时清除此前 `user_stopped` 锁定）；`voice_device_request({deviceId, request:"inject_text", value:{text}})` 仅在调试开关开启且未过期时走同一模拟注入链路（关闭时返回 403 `debug_inject_disabled`）；`voice_device_request({deviceId, request:"close_bench_window"})` 供桌面“立即结束测试”按钮主动关闭该设备的测试时间窗（即使当前处于两个时间窗切换间隙无活跃窗口，仍写入 `user_stopped` 并阻止脚本重开）；`voice_builtin_status` 返回无密钥字段 `debug_inject{enabled, active, host, port, issued_at, expires_at, ttl_hours, token_file_rel, meta_file_rel, bench_windows[]}` 与 `process_trace_enabled: bool`，在线会话对象附带 `bench_window`、`latest_turn`、`recent_peak_level`，`debug_traces[]` 每条附带 `date`、`simulated`、`bench_window`、`input_source`（`live_mic` / `e2e_playback` / `digital_inject` / `text_inject`）、`has_audio`、`trace_audio_file?`、`reference_text?`、`label_source?`（工具摘要附带 `blocked` / `block_reason`；`diagnostics_bundle()` 导出时自动剥离 `reference_text` / `label_source` / `has_audio` / `trace_audio_file`）。
 
-### 5.4 过程记录录音试听与真值标注命令（n140 / n149，2026-11-28）
+### 5.4 过程记录录音试听、真值标注、问题标记与回归集命令（n140 / n149 / n151，2026-11-29）
 
-无 HTTP 接口；仅通过敏感 Tauri 命令 `voice_asr_corpus_manage({input})` 提供，只授权给 `capabilities/voice-private-main.json` 的桌面主窗口，入口校验 `require_private_settings_window(&window)?`（不在 `default.json`）。独立 `asr-corpus` 存储与旧版面板动作（`status`/`list`/`set_config`/`audio`/`save_label`/`delete`/`clear`）已于 2026-11-28（n149）移除，现仅支持以下 3 个过程记录操作（其余返回 400 `asr_corpus_invalid`）：
+无 HTTP 接口；仅通过敏感 Tauri 命令 `voice_asr_corpus_manage({input})` 提供，只授权给 `capabilities/voice-private-main.json` 的桌面主窗口，入口校验 `require_private_settings_window(&window)?`（不在 `default.json`）。独立 `asr-corpus` 存储与旧版面板动作已于 2026-11-28（n149）移除，现支持以下 7 个过程记录与回归集操作（其余返回 400 `asr_corpus_invalid`）：
 
 - `"set_process_trace"`：`{enabled: bool}`（热启停完整过程记录并返回 `{process_trace_enabled, previous_enabled}`）；
 - `"trace_audio"`：`{date, device_id?, session_id?, turn, at_ms?, trace_audio_file?}`（匹配 `<trace_root>/<date>/voice-files/` 下带时间戳序号前缀的真实过程记录 WAV，拒软链并限 16 MB 返回 `{date, turn, trace_audio_file, audio_data_url}`；未找到该轮过程记录录音时返回 404 `trace_audio_not_found`）；
-- `"trace_label"`：`{date, device_id?, session_id?, turn, at_ms?, trace_audio_file?, raw_text?, corrected_text?, reference_text, input_source?, verified_correct?, tags?}`（校验非空 `reference_text` ≤ 500 字与合法标签 `["命令词","数字","材料名","有噪声"]` 后，按对应过程记录 WAV 文件前缀原子写入 `0600` `.label.json`，拒软链与路径穿越，并向开启中的过程记录写入 `user_asr_label` 事件）。
+- `"trace_label"`：`{date, device_id?, session_id?, turn, at_ms?, trace_audio_file?, raw_text?, corrected_text?, reference_text, input_source?, verified_correct?, tags?}`（校验非空 `reference_text` ≤ 500 字与合法标签 `["命令词","数字","材料名","有噪声"]` 后，按对应过程记录 WAV 文件前缀原子写入 `0600` `.label.json`，保留已有 `issue` 字段，拒软链与路径穿越，并向开启中的过程记录写入 `user_asr_label` 事件）；
+- `"trace_mark_issue"`（n151）：`{date, device_id?, session_id?, turn, at_ms?, trace_audio_file?, raw_text?, corrected_text?, reply?, spoken?, outcome?, tools?, input_source?, issue_type:"asr_wrong"|"reply_or_action_wrong"|"premature_interrupt"|"voice_wrong"|"other", note?, expected_text?, expected_tool?, should_reply?:bool|null, max_latency_ms?:100..=120000|null}`（要求该轮存在已保存的原始录音，否则 404 `trace_audio_not_found`；扩写对应 `.label.json` 的 `issue` 字段并复用 `expected_text` 更新 `reference_text`，同时原子复制录音与期望至 `<runtime>/voice-bench/regression/<case-id>/{audio.wav,case.json}`［目录 `0700`、文件 `0600`，拒软链与路径穿越］，返回 `{ok, case_id, label, regression_case, regression}`）；
+- `"trace_unmark_issue"`（n151）：`{date, device_id?, session_id?, turn, at_ms?, trace_audio_file?, case_id?, remove_regression?:bool}`（清除 `.label.json` 中的 `issue` 字段、保留 `reference_text`；`remove_regression` 默认 `false` 保留回归集用例，传入 `true` 时安全删除对应回归用例目录，返回 `{ok, case_id, removed_regression, regression}`）；
+- `"regression_list"`（n151）：返回 `{ok, dir_rel:"voice-bench/regression", summary:{dir_rel, total_cases, passed_count, failed_count, untested_count, last_run_at_ms}, cases[]}`（无音频原文、无本机绝对路径）；
+- `"regression_delete"`（n151）：`{case_id}` 删除单条回归用例，或 `{clear:true, confirmed:true}` 清空全部回归用例（缺 `confirmed:true` 返回 400 `confirmation_required`）。
 
-`diagnostics_bundle()` 严禁包含任何过程记录录音或真值标注，并在 `excluded` 显式列出“识别测评录音语料与标注”。
+`voice_builtin_status` 同步附带无音频、无绝对路径的 `regression{dir_rel, total_cases, passed_count, failed_count, untested_count, last_run_at_ms}`，且 `debug_traces[]` 每条附带可选 `issue` 对象；`diagnostics_bundle()` 严禁包含任何过程记录录音、真值标注、问题标记（自动剥离 `issue`）或回归集内容，并在 `excluded` 显式列出“识别测评录音语料与标注”与“本机回归集录音与问题标注”。
 
 ### 5.5 整体测试真人录音语料管理命令（VD2，2026-11-27）
 

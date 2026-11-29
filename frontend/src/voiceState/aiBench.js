@@ -14,6 +14,67 @@ export const LOCAL_ASR_BENCH_MODEL_IDS = [
   "firered_asr2_ctc",
 ];
 
+/** n151 真实对话问题标记类型清单（与后端 `VALID_ISSUE_TYPES` 及 `regression-replay.mjs` 对齐）。 */
+export const TRACE_ISSUE_TYPES = [
+  { key: "asr_wrong", label: "识别错了", hint: "听错词、漏字或数字术语不对" },
+  { key: "reply_or_action_wrong", label: "回答或动作不对", hint: "回复内容、路由或工具调用不对" },
+  { key: "premature_interrupt", label: "没说完就抢答", hint: "还没说完就被判停抢答或吞字" },
+  { key: "voice_wrong", label: "声音不对", hint: "音色突切、语速忽快忽慢或卡顿" },
+  { key: "other", label: "其他", hint: "其他对话体验或时延问题" },
+];
+
+export function traceIssueTypeLabel(type) {
+  const found = TRACE_ISSUE_TYPES.find((item) => item.key === type);
+  return found ? found.label : String(type || "其他");
+}
+
+/** n151 汇总本机回归集条数与最近一次回放通过数（无音频、无绝对路径）。 */
+export function regressionSummaryView(status) {
+  const reg =
+    status?.regression && typeof status.regression === "object" ? status.regression : null;
+  const totalCases = Math.max(0, Number(reg?.total_cases) || 0);
+  const passedCount = Math.max(0, Number(reg?.passed_count) || 0);
+  const failedCount = Math.max(0, Number(reg?.failed_count) || 0);
+  const untestedCount = Math.max(
+    0,
+    Number.isFinite(Number(reg?.untested_count))
+      ? Number(reg.untested_count)
+      : Math.max(0, totalCases - passedCount - failedCount),
+  );
+  const checkedCount = passedCount + failedCount;
+  const lastRunAtMs =
+    Number.isFinite(Number(reg?.last_run_at_ms)) && Number(reg.last_run_at_ms) > 0
+      ? Number(reg.last_run_at_ms)
+      : null;
+
+  let statusText = "暂无用例";
+  let fixHint =
+    "平时和小智说话发现不对，在下方「对话记录与排障」点“这轮有问题”即自动收入回归集。";
+  if (totalCases > 0 && checkedCount > 0) {
+    statusText = `共 ${totalCases} 条 · 最近通过 ${passedCount} / ${checkedCount}`;
+    fixHint =
+      failedCount > 0
+        ? `仍有 ${failedCount} 条未通过，点下方“分析我标记的真实对话”让 AI 排查并复测。`
+        : "最近一次回放全部通过；新增问题标注后可随时再次回放回归集。";
+  } else if (totalCases > 0) {
+    statusText = `共 ${totalCases} 条 · 尚未回放`;
+    fixHint = "已收入真实问题录音，复制下方提示词发给 AI 分析修复或直接回放。";
+  }
+
+  return {
+    dirRel: String(reg?.dir_rel || "voice-bench/regression"),
+    totalCases,
+    passedCount,
+    failedCount,
+    untestedCount,
+    checkedCount,
+    lastRunAtMs,
+    statusText,
+    fixHint,
+    warn: failedCount > 0,
+  };
+}
+
 function resolveLocalAsrBenchModelsArg(status) {
   const localModels = Array.isArray(status?.local?.models) ? status.local.models : [];
   const installedIds = localModels
@@ -137,7 +198,7 @@ export function voiceInputSourceView(trace) {
   return { key: "live_mic", ...VOICE_INPUT_SOURCE_LABELS.live_mic };
 }
 
-/** 汇总本机 4 项联调就绪状态清单（每项含打勾/打叉与一句修复指引；识别录音标注已并入完整过程记录与对话记录）。 */
+/** 汇总本机联调就绪状态清单：主区聚焦 3 项必要状态（联调开关、小智在线、回归集条数与最近通过数），同时保留外放素材统计供高级分组使用。 */
 export function aiBenchChecklistView(status) {
   const debugInject = debugInjectStateView(status);
   const sessions = Array.isArray(status?.sessions) ? status.sessions : [];
@@ -156,7 +217,9 @@ export function aiBenchChecklistView(status) {
   const corpusEnabled = status?.process_trace_enabled === true;
   const traces = Array.isArray(status?.debug_traces) ? status.debug_traces : [];
   const labeledCount = traces.filter((t) => Boolean(t?.has_audio && t?.reference_text)).length;
+  const markedIssueCount = traces.filter((t) => Boolean(t?.issue && typeof t.issue === "object")).length;
   const totalCorpusCount = traces.filter((t) => Boolean(t?.has_audio)).length;
+  const regression = regressionSummaryView(status);
 
   const benchRec =
     status?.bench_recordings && typeof status.bench_recordings === "object"
@@ -212,38 +275,34 @@ export function aiBenchChecklistView(status) {
       statusText: onlineDevices.length > 0 ? `${onlineDevices.length} 台在线` : "无在线设备",
       fixHint:
         onlineDevices.length > 0
-          ? "已连上小智，放在离电脑喇叭 30–50 cm 处即可。"
-          : "小智通电联网即可，建议在“服务”页开启常连模式；联调时脚本会用唤醒词录音自动唤醒。",
+          ? "已连上小智，回放回归集走数字注入（不需要出声），自动锁死物理动作。"
+          : "端到端回放需 1 台小智在线；不连小智也能用 --asr-only 核查识别层。",
       goto: { tab: "devices", group: "builtin-devices" },
     },
     {
-      key: "bench_recordings",
-      label: "测试真人语音素材",
-      ok: recordingsReady,
-      warn: staleCount > 0,
-      statusText: recordingsStatusText,
-      fixHint: recordingsFixHint,
-      goto: { tab: "records", group: "ai-bench-hub", target: "voice-bench-recordings-box" },
-    },
-    {
-      key: "bench_window",
-      label: "真机安全锁",
-      ok: true,
-      active: activeBenchWindows.length > 0,
-      statusText:
-        activeBenchWindows.length > 0
-          ? `整体测试中（物理动作已锁定 · ${activeBenchWindows.length} 台）`
-          : "测试时自动锁机",
-      fixHint:
-        activeBenchWindows.length > 0
-          ? "当前已锁定该设备所有物理动作；如需提前停止请点“立即结束测试”。"
-          : "AI 开测时自动上锁并开启完整过程记录，测完自动解锁恢复，绝不误触发真机移动或出光。",
-      goto: { tab: "devices", group: "builtin-devices" },
+      key: "regression",
+      label: "问题回归集",
+      ok: regression.totalCases > 0 && regression.failedCount === 0,
+      warn: regression.warn,
+      statusText: regression.statusText,
+      fixHint: regression.fixHint,
+      goto: { tab: "records", group: "live-debug-traces", target: "voice-live-debug" },
     },
   ];
 
+  const recordingsSummaryItem = {
+    key: "bench_recordings",
+    label: "测试真人语音素材",
+    ok: recordingsReady,
+    warn: staleCount > 0,
+    statusText: recordingsStatusText,
+    fixHint: recordingsFixHint,
+    goto: { tab: "records", group: "ai-bench-hub", target: "voice-bench-recordings-box" },
+  };
+
   return {
     items,
+    recordingsSummaryItem,
     readyCount: items.filter((item) => item.ok).length,
     totalCount: items.length,
     debugEnabled: debugInject.enabled,
@@ -252,6 +311,8 @@ export function aiBenchChecklistView(status) {
     corpusEnabled,
     totalCorpusCount,
     labeledCount,
+    markedIssueCount,
+    regression,
     corpusCount,
     totalRecordings,
     speakerCount,
@@ -269,11 +330,15 @@ export function aiBenchChecklistView(status) {
 
 /**
  * 根据本机实时状态生成可直接粘贴给 Claude / Codex / agy 的联调提示词。
- * `kind`: `"e2e"`（整体测试，主推） | `"text"`（VA 文字直通） | `"asr"`（VB 离线识别测评）。
- * `options`: `{ compareDigital?: boolean, noise?: "" | "fan" | "pump" | "burst", speaker?: string }`
+ * `kind`:
+ * - `"analyze_issues"`（n151 主推：分析我标记的真实对话、对症最小修改并用回归集回放验证）
+ * - `"replay_regression"`（n151：只回放回归集与汇报，不改代码）
+ * - `"e2e"`（高级：外放全链路自动联调）
+ * - `"text"`（文字直通）
+ * - `"asr"`（离线识别测评）
  * 严禁包含任何令牌原文、API 密钥、设备 token 或本机绝对路径。
  */
-export function buildAiBenchPrompt(status, kind = "e2e", options = {}) {
+export function buildAiBenchPrompt(status, kind = "analyze_issues", options = {}) {
   const view = aiBenchChecklistView(status);
   const targetArg = view.onlineDevices.length === 1 ? ` --device ${view.onlineDevices[0]}` : "";
   const compareDigital = Boolean(options?.compareDigital);
@@ -293,14 +358,81 @@ export function buildAiBenchPrompt(status, kind = "e2e", options = {}) {
     : "未开启（需用户在「语音中心 › 记录与诊断 › AI 联调与测试」开启）";
   const deviceStateText =
     view.onlineDevices.length === 0
-      ? "暂无在线小智（建议开启常连模式；脚本会用唤醒词录音自动唤醒）"
+      ? "暂无在线小智（端到端回放需 1 台小智在线；离线仅测识别层可用 --asr-only）"
       : `已有 ${view.onlineDevices.length} 台小智在线（${view.onlineDevices.join(", ")}）`;
+  const regressionStateText =
+    view.regression.totalCases > 0
+      ? view.regression.checkedCount > 0
+        ? `回归集 ${view.regression.totalCases} 条（最近通过 ${view.regression.passedCount} / ${view.regression.checkedCount}，未测 ${view.regression.untestedCount} 条）`
+        : `回归集 ${view.regression.totalCases} 条（尚未回放）`
+      : "回归集暂无用例（需用户在「对话记录与排障」对有录音的问题轮次点“这轮有问题”）";
   const localModelsArg = resolveLocalAsrBenchModelsArg(status);
   const wakePromptText = view.wakeWordRecorded
     ? "唤醒词已录"
     : view.wakeWordOnlineMatched
       ? "唤醒词网上已匹配"
       : "唤醒词未录";
+
+  if (kind === "analyze_issues") {
+    const prompt = [
+      "# 分析我标记的真实对话并回放验证",
+      "",
+      "遵守仓库 `AGENTS.md` 与 `docs/developer/safety.md`（含 §4.6 / §4.7 联调与录音隐私边界）。",
+      "",
+      "## 目标",
+      "读取我在「对话记录与排障」标记的真实对话问题与回归集，按问题类型诊断根因、做最小对症修改，并用回归集回放验证修复效果。",
+      "",
+      "## 前提与范围",
+      `- 本机状态：调试注入开关${debugStateText}；${deviceStateText}；${regressionStateText}。`,
+      "- 开关由用户操作；缺少标记用例或缺少在线设备时明确说明（无在线小智可先用 `--asr-only` 排查识别层），不让用户手动配合喊唤醒词。",
+      "- 范围：只处理小智语音链路（只到“生成预览”），不要测试激光雕刻机（不跑 `scripts/laser-bench/*`、不开空跑模式）。",
+      "",
+      "## 读取问题与回放工具",
+      "- 问题数据：读取 `<runtime>/voice-bench/regression/<case-id>/case.json`、`<runtime>/logs/process-trace/<date>/voice-files/*.label.json`（含 `issue` 字段）及同日 `timeline.jsonl` / 调试接口 `/debug/v1/devices/{id}/turns`。",
+      `- 端到端数字注入回放（自动开测试时间窗、不需出声）：\`node scripts/voice-bench/regression-replay.mjs${targetArg}\``,
+      `- 无需小智在线仅核查识别层（默认本地，云端 \`--models cloud\` 产生费用需先征得同意）：\`node scripts/voice-bench/regression-replay.mjs --asr-only --models ${localModelsArg}\``,
+      "- 归档在 `<runtime>/voice-bench/regression-<run-id>/`，参数与判定规则见 `scripts/voice-bench/README.md`。",
+      "",
+      "## 流程",
+      "如果你支持子代理，按以下角色分工；不支持就由你自己按同样的阶段顺序执行。",
+      "1. 诊断（只测不改）：读取标记的问题轮次与过程记录，按类型（识别错了 / 回答或动作不对 / 没说完就抢答 / 声音不对 / 其他）归因，出诊断单与证据。",
+      "2. 对症修复：一次修一个问题，最小改动并补测试。",
+      "3. 独立复测：由未参与修复一方运行 `regression-replay.mjs` 复测；改了 MOSS 本体先跑 `node scripts/verify.mjs --finish` 快更并请用户重启 MOSS、确认调试注入开关仍开再回放（纯脚本或测试改动免快更重启）。变好保留，否则撤回。",
+      "4. 提交前审查：未参与修复一方只审 diff，确认后本地提交。",
+      "",
+      "端到端回放一次只能跑一个，修复排队做；`--asr-only` 可并行。最多 3 轮。",
+      "",
+      "## 汇报与收尾",
+      "- 明确报告修好几条、还剩几条，每条附回放前后证据（期望 vs 实测文字/CER、工具、应答、时延及归档路径）。",
+      "- 收尾确认测试时间窗已关闭，并提醒用户关闭“允许本机 AI 调试注入”开关。",
+    ].join("\n");
+    return stripSecretsAndPaths(prompt);
+  }
+
+  if (kind === "replay_regression") {
+    const prompt = [
+      "# 回放小智语音回归集（只测不改）",
+      "",
+      "遵守仓库 `AGENTS.md` 与 `docs/developer/safety.md`（含 §4.6 / §4.7 联调安全边界）。",
+      "",
+      "## 约束",
+      "- **只运行回放并汇报结果，禁止修改任何代码、语料、配置或测试**。",
+      "- 只测小智语音回归集（测试时间窗锁死物理动作，仅到生成预览），不要测试激光雕刻机（不跑 `scripts/laser-bench/*`、不开空跑）。",
+      "",
+      "## 本机状态",
+      `- 调试注入开关${debugStateText}；${deviceStateText}；${regressionStateText}。`,
+      "",
+      "## 运行命令",
+      `- 在线小智端到端回放（自动开时间窗、不需出声）：\`node scripts/voice-bench/regression-replay.mjs${targetArg}\``,
+      `- 无在线小智仅查识别层（默认本地，云端 \`--models cloud\` 产生费用需先征得同意）：\`node scripts/voice-bench/regression-replay.mjs --asr-only --models ${localModelsArg}\``,
+      "- 归档在 `<runtime>/voice-bench/regression-<run-id>/`，详细参数见 `scripts/voice-bench/README.md`。",
+      "",
+      "## 汇报与收尾",
+      "- 汇总总条数、通过数、失败数与分类型统计；逐条列出失败用例的期望 vs 实测证据（文字/CER、工具、应答、时延）和归档目录。",
+      "- 确认测试时间窗已关闭，提醒用户按需关闭“允许本机 AI 调试注入”开关。",
+    ].join("\n");
+    return stripSecretsAndPaths(prompt);
+  }
 
   if (kind === "text") {
     const prompt = [

@@ -56,10 +56,13 @@ try {
       debug_enabled: true,
       debug_inject: { enabled: false, active: false, host: "127.0.0.1", port: null, ttl_hours: 24, token_file_rel: "debug/voice-debug.token", bench_windows: [] },
       bench_recordings: { recordings_dir_rel: "voice-bench/recordings", corpus_count: 2, total_recordings: 0, speaker_count: 0, complete_speaker_count: 0, speakers: [] },
+      regression: { dir_rel: "voice-bench/regression", total_cases: 0, passed_count: 0, failed_count: 0, untested_count: 0, last_run_at_ms: null },
       debug_traces: [
         {
           id: 1,
           at_ms: 1_790_000_100_000,
+          date: "2026-11-29",
+          has_audio: true,
           device_id: "aa:bb:cc:11:22:33",
           session_id: "s-dev1",
           turn: 1,
@@ -70,6 +73,7 @@ try {
           reply: "已准备 3 毫米椴木预览，确认开始吗？",
           spoken: "已准备 3 毫米椴木预览，",
           outcome: "interrupted",
+          issue: null,
         },
       ],
       device_prefs: {},
@@ -202,6 +206,48 @@ try {
       }
       if (input?.action === "trace_audio") {
         return { date: input.date, turn: input.turn, audio_data_url: "data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YQAAAAA=" };
+      }
+      if (input?.action === "trace_mark_issue") {
+        const caseId = `2026-11-29_mock-t${input.turn || 1}`;
+        const issueObj = {
+          type: input.issue_type,
+          note: input.note || "",
+          expected_text: input.expected_text || null,
+          expected_tool: input.expected_tool || null,
+          should_reply: input.should_reply ?? null,
+          max_latency_ms: input.max_latency_ms ?? null,
+          case_id: caseId,
+          marked_at_ms: 1_790_000_200_000,
+        };
+        if (state.builtin.debug_traces[0]) {
+          state.builtin.debug_traces[0].issue = issueObj;
+          if (input.expected_text) state.builtin.debug_traces[0].reference_text = input.expected_text;
+        }
+        state.builtin.regression = {
+          dir_rel: "voice-bench/regression",
+          total_cases: 1,
+          passed_count: 0,
+          failed_count: 0,
+          untested_count: 1,
+          last_run_at_ms: null,
+        };
+        return { ok: true, case_id: caseId, label: { issue: issueObj }, regression: structuredClone(state.builtin.regression) };
+      }
+      if (input?.action === "trace_unmark_issue") {
+        if (state.builtin.debug_traces[0]) {
+          state.builtin.debug_traces[0].issue = null;
+        }
+        if (input.remove_regression) {
+          state.builtin.regression = {
+            dir_rel: "voice-bench/regression",
+            total_cases: 0,
+            passed_count: 0,
+            failed_count: 0,
+            untested_count: 0,
+            last_run_at_ms: null,
+          };
+        }
+        return { ok: true, removed_regression: Boolean(input.remove_regression), regression: structuredClone(state.builtin.regression) };
       }
       throw new Error(`unsupported action: ${input?.action}`);
     },
@@ -1396,7 +1442,7 @@ try {
     }
     const distinctCols = new Set(cardRects.map((c) => Math.round(c.left / 20))).size;
     const distinctRows = new Set(cardRects.map((c) => Math.round(c.top / 20))).size;
-    const fold = document.getElementById("voice-bench-recordings-fold");
+    const fold = document.getElementById("voice-ai-bench-advanced-fold");
     const foldStyle = fold ? getComputedStyle(fold) : null;
     return {
       hubOverflow: hub ? hub.scrollWidth > hub.clientWidth + 1 : true,
@@ -1407,6 +1453,7 @@ try {
       anyPillOverflow: cardRects.some((c) => c.pillOverflow),
       anyBtnOverflow: cardRects.some((c) => c.btnOverflow),
       anyHintNowrap: cardRects.some((c) => c.hintNowrap || c.hintClipped),
+      foldClosedByDefault: Boolean(fold && !fold.open),
       foldStyled: Boolean(
         fold &&
           fold.classList.contains("voice-fold") &&
@@ -1416,20 +1463,23 @@ try {
     };
   });
   assert.equal(benchLayout.hubOverflow, false, "AI 联调与测试分组不得横向溢出");
-  assert.equal(benchLayout.cardCount, 4, "联调清单固定 4 张状态卡");
-  assert.equal(benchLayout.distinctCols, 2, "桌面宽度下联调清单须为 2 列网格");
-  assert.equal(benchLayout.distinctRows, 2, "桌面宽度下联调清单须为 2 行网格");
-  assert.equal(benchLayout.overlapCount, 0, "4 张状态卡彼此不得重叠");
+  assert.equal(benchLayout.cardCount, 3, "n151 主区联调清单固定 3 张必要状态卡（联调开关、小智在线、问题回归集）");
+  assert.equal(benchLayout.distinctCols, 3, "桌面宽度下主区 3 张状态卡须并排 3 列");
+  assert.equal(benchLayout.distinctRows, 1, "桌面宽度下主区 3 张状态卡须为 1 行");
+  assert.equal(benchLayout.overlapCount, 0, "3 张状态卡彼此不得重叠");
   assert.equal(benchLayout.anyPillOverflow, false, "状态胶囊不得穿出卡片边框");
   assert.equal(benchLayout.anyBtnOverflow, false, "卡片操作按钮不得穿出卡片边框");
   assert.equal(benchLayout.anyHintNowrap, false, "状态卡提示说明不得单行强制截断");
-  assert.equal(benchLayout.foldStyled, true, "可选麦克风录音折叠栏须应用 .voice-fold 边框与内边距");
+  assert.equal(benchLayout.foldClosedByDefault, true, "n151 高级分组默认折叠");
+  assert.equal(benchLayout.foldStyled, true, "高级折叠栏须应用 .voice-fold 边框与内边距");
+  assert.ok(await page.locator("#voice-ai-bench-copy-analyze").isVisible(), "主区显示“分析我标记的真实对话（推荐）”按钮");
+  assert.ok(await page.locator("#voice-ai-bench-copy-replay").isVisible(), "主区显示“回放回归集”按钮");
   if (process.env.VOICE_QA_DIR) {
     await page.evaluate(() => window.scrollTo(0, 0));
     await page.locator("#voice-group-ai-bench-hub").screenshot({
       path: path.join(process.env.VOICE_QA_DIR, "voice-ai-bench-hub.png"),
     });
-    const foldSummary = page.locator("#voice-bench-recordings-fold > summary");
+    const foldSummary = page.locator("#voice-ai-bench-advanced-fold > summary");
     await foldSummary.click();
     await page.locator("#voice-bench-recordings-box").waitFor({ state: "visible" });
     await page.locator("#voice-group-ai-bench-hub").screenshot({
@@ -1465,6 +1515,7 @@ try {
     const ids = [
       "voice-ai-bench-checklist",
       "voice-ai-bench-prompt-actions",
+      "voice-ai-bench-advanced-fold",
       "voice-bench-recordings-box",
       "voice-laser-bench-box",
     ];
@@ -1475,7 +1526,7 @@ try {
     }
     return true;
   });
-  assert.equal(hubOrderOk, true, "VD6/LD：AI 联调与测试内部四块顺序（语音三块［清单含联调开关 → 复制按钮 → 录制测试语料］→ 激光雕刻机测试）必须严格一致");
+  assert.equal(hubOrderOk, true, "VD6/LD/n151：AI 联调与测试内部顺序（状态清单 → 双主按钮 → 默认折叠高级分组［含外放与录音台］→ 激光雕刻机测试）必须严格一致");
   assert.equal(await page.locator("#voice-debug-inject-box").count(), 0, "不再在底部重复渲染第二份调试注入开关卡片");
   assert.equal(await page.locator("#voice-asr-corpus-section").count(), 0, "识别语料已并入完整过程记录与对话记录与排障");
   // 验证合并进清单首卡的调试注入开关仍保留确认弹窗、原 id 与开启后令牌元信息
@@ -1540,6 +1591,18 @@ try {
   await page.locator("#voice-debug-add-correction").click();
   await page.locator("#voice-live-debug").getByText(/已添加同音纠偏/).waitFor();
   assert.ok(state.builtin.local.settings.custom_asr_corrections.includes("帮我切段木书签=帮我切东北椴木书签"));
+  // 8b-2. n151：对话记录标记“这轮有问题”自动进回归集、状态卡联动更新、取消标记默认保留回归集
+  await page.locator('#voice-live-debug button[data-action="mark-issue"]').first().click();
+  await page.locator("#voice-live-debug .voice-issue-editor").getByRole("button", { name: "回答或动作不对" }).click();
+  await page.locator('#voice-live-debug .voice-issue-editor input[aria-label="期望说明"]').fill("应先询问材料厚度");
+  await page.locator('#voice-live-debug .voice-issue-editor input[aria-label="应调用的工具名"]').fill("laser_workflow_tool");
+  await page.locator('#voice-live-debug button[data-action="save-issue"]').click();
+  await page.locator("#voice-live-debug").getByText(/问题：回答或动作不对 · 已入回归集/).waitFor();
+  assert.match(await page.locator("#voice-ai-bench-item-regression").innerText(), /共 1 条 · 尚未回放/);
+  await page.locator('#voice-live-debug button[data-action="unmark-issue"]').first().click();
+  await page.locator(".app-dialog").getByRole("button", { name: "保留在回归集" }).click();
+  await page.locator("#voice-live-debug").getByText(/回归集用例已保留/).waitFor();
+  assert.match(await page.locator("#voice-ai-bench-item-regression").innerText(), /共 1 条 · 尚未回放/);
   await page.locator("#voice-debug-trace-switch").uncheck();
   assert.equal(state.builtin.debug_enabled, false, "关闭开关暂停记录新对话");
   assert.equal(state.builtin.debug_traces.length, 1, "关闭开关不误删已落盘历史记录");

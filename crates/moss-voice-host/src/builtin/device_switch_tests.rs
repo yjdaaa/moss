@@ -2534,3 +2534,316 @@ fn process_trace_prefixed_wav_pairs_with_trace_audio_label_and_excludes_from_dia
     assert!(!bundle_json.contains(label_canary));
     assert!(!bundle_json.contains(&prefixed_name));
 }
+
+/// n151 回归：真实对话“这轮有问题”标注扩字段读写、自动写入本机回归集、取消标记保留/移出、
+/// 路径穿越与软链拦截、以及诊断包彻底剥离 `issue` 与 `regression`。
+#[test]
+fn n151_trace_issue_mark_auto_regression_unmark_path_safety_and_diagnostics_strip() {
+    let dir = tempfile::tempdir().unwrap();
+    let runtime_root = dir.path().join("runtime");
+    std::fs::create_dir_all(&runtime_root).unwrap();
+    let host =
+        Arc::new(laser_host::HostApplication::init_with_runtime_dir(Some(&runtime_root)).unwrap());
+    let builtin = init(Some(host.clone())).0.unwrap();
+
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64;
+    let date = moss_voice_server::local_date_from_ms(now_ms);
+    let dev = "aa:bb:cc:11:22:33";
+    let dev_short = moss_voice_server::device_short(dev);
+    let wav_name = format!("101500123-000001-{dev_short}-t1-user.wav");
+    let voice_files_dir = runtime_root
+        .join(laser_runtime::process_trace::TRACE_DIR)
+        .join(&date)
+        .join("voice-files");
+    std::fs::create_dir_all(&voice_files_dir).unwrap();
+    let wav_path = voice_files_dir.join(&wav_name);
+    let wav_bytes =
+        b"RIFF$\0\0\0WAVEfmt \x10\0\0\0\x01\0\x01\0\x80>\0\0\0}\0\0\x02\0\x10\0data\0\0\0\0";
+    std::fs::write(&wav_path, wav_bytes).unwrap();
+
+    {
+        let db = host.db.lock().unwrap();
+        db.append_voice_chat_log(&laser_runtime::db::VoiceChatLogRecord {
+            id: 0,
+            at_ms: now_ms as i64,
+            device_id: dev.into(),
+            session_id: "sess-issue-1".into(),
+            turn: 1,
+            raw_asr: "三毫米段木".into(),
+            corrected_asr: "三毫米段木".into(),
+            tools_json: "[]".into(),
+            reply: "没听清材料。".into(),
+            spoken: "没听清材料。".into(),
+            outcome: "done".into(),
+            truncated: false,
+            tools_dropped: 0,
+            simulated: false,
+            bench_window: false,
+        })
+        .unwrap();
+    }
+
+    // 1. 无原始录音的轮次不可标记问题（返回 404 trace_audio_not_found）
+    let missing_wav_err = builtin
+        .asr_corpus_manage(&serde_json::json!({
+            "action": "trace_mark_issue",
+            "date": &date,
+            "device_id": dev,
+            "session_id": "sess-no-wav",
+            "turn": 9,
+            "issue_type": "asr_wrong"
+        }))
+        .unwrap_err();
+    assert_eq!(missing_wav_err.status, 404);
+    assert_eq!(missing_wav_err.code, "trace_audio_not_found");
+
+    // 2. 非法 issue_type / expected_tool / max_latency_ms 均返回 400
+    assert_eq!(
+        builtin
+            .asr_corpus_manage(&serde_json::json!({
+                "action": "trace_mark_issue",
+                "date": &date,
+                "device_id": dev,
+                "turn": 1,
+                "issue_type": "unknown_kind"
+            }))
+            .unwrap_err()
+            .status,
+        400
+    );
+    assert_eq!(
+        builtin
+            .asr_corpus_manage(&serde_json::json!({
+                "action": "trace_mark_issue",
+                "date": &date,
+                "device_id": dev,
+                "turn": 1,
+                "issue_type": "reply_or_action_wrong",
+                "expected_tool": "../bad tool"
+            }))
+            .unwrap_err()
+            .status,
+        400
+    );
+    assert_eq!(
+        builtin
+            .asr_corpus_manage(&serde_json::json!({
+                "action": "trace_mark_issue",
+                "date": &date,
+                "device_id": dev,
+                "turn": 1,
+                "issue_type": "other",
+                "max_latency_ms": 50
+            }))
+            .unwrap_err()
+            .status,
+        400
+    );
+
+    // 3. 标记“这轮有问题”：写入 .label.json 扩字段并自动生成 <runtime>/voice-bench/regression/<case-id>/{audio.wav,case.json}
+    let note_canary = "隐私期望说明CANARY_椴木被听成段木";
+    let expected_canary = "三毫米椴木书签CANARY";
+    let marked = builtin
+        .asr_corpus_manage(&serde_json::json!({
+            "action": "trace_mark_issue",
+            "date": &date,
+            "device_id": dev,
+            "session_id": "sess-issue-1",
+            "turn": 1,
+            "at_ms": now_ms,
+            "raw_text": "三毫米段木",
+            "corrected_text": "三毫米段木",
+            "reply": "没听清材料。",
+            "outcome": "done",
+            "input_source": "live_mic",
+            "issue_type": "asr_wrong",
+            "note": note_canary,
+            "expected_text": expected_canary,
+            "expected_tool": "laser_workflow_tool",
+            "should_reply": true,
+            "max_latency_ms": 3000
+        }))
+        .unwrap();
+    let case_id = marked["case_id"].as_str().unwrap().to_owned();
+    assert!(!case_id.is_empty());
+    assert_eq!(marked["regression"]["total_cases"], 1);
+    assert_eq!(marked["regression"]["untested_count"], 1);
+
+    let reg_dir = runtime_root
+        .join("voice-bench")
+        .join("regression")
+        .join(&case_id);
+    assert!(reg_dir.join("audio.wav").is_file());
+    assert!(reg_dir.join("case.json").is_file());
+    assert_eq!(std::fs::read(reg_dir.join("audio.wav")).unwrap(), wav_bytes);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(
+            std::fs::metadata(&reg_dir).unwrap().permissions().mode() & 0o777,
+            0o700
+        );
+        assert_eq!(
+            std::fs::metadata(reg_dir.join("case.json"))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o600
+        );
+    }
+
+    // 4. 随后调用 trace_label 更新真值不得擦除已有 issue 标记
+    builtin
+        .asr_corpus_manage(&serde_json::json!({
+            "action": "trace_label",
+            "date": &date,
+            "device_id": dev,
+            "session_id": "sess-issue-1",
+            "turn": 1,
+            "at_ms": now_ms,
+            "raw_text": "三毫米段木",
+            "reference_text": expected_canary,
+            "input_source": "live_mic",
+            "verified_correct": false
+        }))
+        .unwrap();
+    let st = builtin.status();
+    let trace_row = st["debug_traces"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["session_id"] == "sess-issue-1")
+        .unwrap();
+    assert_eq!(trace_row["issue"]["type"], "asr_wrong");
+    assert_eq!(trace_row["issue"]["note"], note_canary);
+    assert_eq!(trace_row["issue"]["expected_tool"], "laser_workflow_tool");
+    assert_eq!(trace_row["issue"]["case_id"], case_id);
+    assert_eq!(st["regression"]["total_cases"], 1);
+
+    // 5. 诊断包必须彻底剥离 issue、reference_text、regression，绝不泄露隐私标注与回归用例
+    let bundle = builtin.diagnostics_bundle();
+    assert!(bundle.get("regression").is_none());
+    let bundle_json = serde_json::to_string(&bundle).unwrap();
+    assert!(!bundle_json.contains(note_canary));
+    assert!(!bundle_json.contains(expected_canary));
+    assert!(!bundle_json.contains(&case_id));
+    assert!(
+        bundle["excluded"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|v| v.as_str().is_some_and(|s| s.contains("回归集")))
+    );
+
+    // 6. 路径穿越与符号链接防护
+    assert_eq!(
+        builtin
+            .asr_corpus_manage(&serde_json::json!({
+                "action": "regression_delete",
+                "case_id": "../evil"
+            }))
+            .unwrap_err()
+            .status,
+        400
+    );
+    assert_eq!(
+        builtin
+            .asr_corpus_manage(&serde_json::json!({
+                "action": "regression_delete",
+                "clear": true
+            }))
+            .unwrap_err()
+            .code,
+        "confirmation_required"
+    );
+    #[cfg(unix)]
+    {
+        let external = dir.path().join("outside-case");
+        std::fs::create_dir_all(&external).unwrap();
+        std::fs::write(external.join("case.json"), "{}").unwrap();
+        std::fs::write(external.join("audio.wav"), wav_bytes).unwrap();
+        std::os::unix::fs::symlink(
+            &external,
+            runtime_root
+                .join("voice-bench")
+                .join("regression")
+                .join("symlink_evil_case"),
+        )
+        .unwrap();
+        let list = builtin
+            .asr_corpus_manage(&serde_json::json!({"action": "regression_list"}))
+            .unwrap();
+        assert_eq!(
+            list["cases"].as_array().unwrap().len(),
+            1,
+            "扫描回归集必须跳过符号链接目录"
+        );
+        assert!(
+            builtin
+                .asr_corpus_manage(&serde_json::json!({
+                    "action": "regression_delete",
+                    "case_id": "symlink_evil_case"
+                }))
+                .is_err(),
+            "拒绝删除符号链接回归用例目录"
+        );
+        assert!(
+            external.join("case.json").is_file(),
+            "外部目标文件绝不能被误删"
+        );
+    }
+
+    // 7. 取消标记默认保留回归集，显式 remove_regression=true 才移出回归集
+    let unmark_keep = builtin
+        .asr_corpus_manage(&serde_json::json!({
+            "action": "trace_unmark_issue",
+            "date": &date,
+            "device_id": dev,
+            "turn": 1,
+            "at_ms": now_ms
+        }))
+        .unwrap();
+    assert_eq!(unmark_keep["removed_regression"], false);
+    assert_eq!(unmark_keep["regression"]["total_cases"], 1);
+    assert!(reg_dir.join("case.json").is_file());
+    let st_after_keep = builtin.status();
+    let row_after_keep = st_after_keep["debug_traces"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["session_id"] == "sess-issue-1")
+        .unwrap();
+    assert!(row_after_keep["issue"].is_null());
+    assert_eq!(row_after_keep["reference_text"], expected_canary);
+
+    // 重新标记后再取消并选择同时移出回归集
+    builtin
+        .asr_corpus_manage(&serde_json::json!({
+            "action": "trace_mark_issue",
+            "date": &date,
+            "device_id": dev,
+            "session_id": "sess-issue-1",
+            "turn": 1,
+            "at_ms": now_ms,
+            "issue_type": "voice_wrong",
+            "note": "音色漂移"
+        }))
+        .unwrap();
+    let unmark_remove = builtin
+        .asr_corpus_manage(&serde_json::json!({
+            "action": "trace_unmark_issue",
+            "date": &date,
+            "device_id": dev,
+            "turn": 1,
+            "at_ms": now_ms,
+            "remove_regression": true
+        }))
+        .unwrap();
+    assert_eq!(unmark_remove["removed_regression"], true);
+    assert_eq!(unmark_remove["regression"]["total_cases"], 0);
+    assert!(!reg_dir.exists());
+}

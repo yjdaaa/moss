@@ -2208,3 +2208,62 @@ button.conn-pill:hover {
   width: 100%;
   height: 32px;
 }
+
+/* n151 联调区 3 卡主区、双按钮行、高级分组与对话记录问题标记表单 */
+.ai-bench-checklist-grid.is-three-up {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+@media (max-width: 780px) {
+  .ai-bench-checklist-grid.is-three-up {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+.ai-bench-prompt-btn-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.ai-bench-advanced-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 14px;
+  margin-bottom: 10px;
+}
+.ai-bench-advanced-copy {
+  flex: 1 1 260px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.voice-issue-editor {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--ob-line-2);
+  background: var(--ob-well);
+}
+.voice-issue-types {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.voice-issue-types .btn.is-selected {
+  border-color: color-mix(in srgb, var(--ob-amber) 75%, var(--ob-line-2));
+  background: color-mix(in srgb, var(--ob-amber) 18%, transparent);
+  color: var(--ob-ink);
+}
+.voice-issue-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+@media (max-width: 680px) {
+  .voice-issue-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

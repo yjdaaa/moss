@@ -14,6 +14,7 @@ pub(super) struct StatusProbeCache {
     local_ips: Vec<String>,
     helper_found: bool,
     bench_recordings_summary: Value,
+    regression_summary: Value,
 }
 
 /// 诊断包里的审批记录条数（与 `/v1/approvals` 列表上限一致）。
@@ -36,6 +37,7 @@ pub(super) const BUNDLE_EXCLUDED: &[&str] = &[
     "录音和合成音频",
     "识别测评录音语料与标注",
     "本机整体测试真人录音与元数据",
+    "本机回归集录音与问题标注",
     "排障开关关闭时的对话文字",
     "对话记忆、长期记忆、资料库内容与声纹",
     "家居地址与令牌、固件文件",
@@ -171,6 +173,7 @@ impl BuiltinVoice {
             detected_ips,
             helper_found,
             bench_recordings_summary,
+            regression_summary,
         ) = if let Some(entry) = cached_probes {
             (
                 entry.onejev_env,
@@ -181,6 +184,7 @@ impl BuiltinVoice {
                 entry.local_ips,
                 entry.helper_found,
                 entry.bench_recordings_summary,
+                entry.regression_summary,
             )
         } else {
             let onejev_env = serde_json::to_value(moss_voice::onejev::detect_onejev_env(
@@ -206,6 +210,7 @@ impl BuiltinVoice {
             }
             let helper_found = helper_path().is_some_and(|path| path.is_file());
             let bench_recordings_summary = self.bench_recordings_summary();
+            let regression_summary = self.regression_summary();
             if let Ok(mut slot) = self.status_probe_cache.lock() {
                 *slot = Some(StatusProbeCache {
                     captured_at: std::time::Instant::now(),
@@ -218,6 +223,7 @@ impl BuiltinVoice {
                     local_ips: detected_ips.clone(),
                     helper_found,
                     bench_recordings_summary: bench_recordings_summary.clone(),
+                    regression_summary: regression_summary.clone(),
                 });
             }
             (
@@ -229,6 +235,7 @@ impl BuiltinVoice {
                 detected_ips,
                 helper_found,
                 bench_recordings_summary,
+                regression_summary,
             )
         };
         let mut root = serde_json::json!({
@@ -311,6 +318,7 @@ impl BuiltinVoice {
             "debug_traces": self.persisted_chat_traces(view.as_ref()),
             "debug_inject": self.debug_inject_status(),
             "bench_recordings": bench_recordings_summary,
+            "regression": regression_summary,
             "device_prefs": settings.builtin_device_prefs,
             "memory_enabled": self.memory.enabled(),
             "devices": self.devices(),
@@ -436,6 +444,11 @@ impl BuiltinVoice {
                             .and_then(|v| v.get("label_source"))
                             .and_then(Value::as_str)
                             .map(str::to_owned);
+                        let issue = label_val
+                            .as_ref()
+                            .and_then(|v| v.get("issue"))
+                            .filter(|v| v.is_object())
+                            .cloned();
 
                         serde_json::json!({
                             "id": r.id,
@@ -460,6 +473,7 @@ impl BuiltinVoice {
                             "trace_audio_file": trace_audio_file,
                             "reference_text": reference_text,
                             "label_source": label_source,
+                            "issue": issue,
                         })
                     })
                     .collect();
@@ -576,6 +590,7 @@ impl BuiltinVoice {
                                         obj.remove("label_source");
                                         obj.remove("has_audio");
                                         obj.remove("trace_audio_file");
+                                        obj.remove("issue");
                                     }
                                     item
                                 })

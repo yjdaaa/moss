@@ -2604,23 +2604,30 @@ test("VC4/VD4/VD6 AI 联调与测试状态清单、真人录音前提提示词�
   const fakeSecret = ["sk", "LeakTestKey0123456789ABCDEF"].join("-");
   const fakeToken = "debugtoken0123456789abcdef0123456789abcdef";
 
-  // 1. 未就绪态：4 项清单逐项给出打叉与修复指引（识别语料标注已并入完整过程记录与对话记录）
+  // 1. n151 未就绪态：主区聚焦 3 项必要状态（联调开关、小智在线、问题回归集），外放素材统计收归高级分组
   const coldStatus = {
     debug_inject: { enabled: false, active: false, token: fakeToken },
     sessions: [],
     bench_recordings: { corpus_count: 13, total_recordings: 0, speaker_count: 0, complete_speaker_count: 0 },
+    regression: { dir_rel: "voice-bench/regression", total_cases: 0, passed_count: 0, failed_count: 0, untested_count: 0 },
   };
   const coldView = aiBenchChecklistView(coldStatus);
-  assert.equal(coldView.items.length, 4);
+  assert.equal(coldView.items.length, 3);
+  assert.deepEqual(
+    coldView.items.map((i) => i.key),
+    ["debug_inject", "online_device", "regression"],
+  );
   assert.equal(coldView.items.find((i) => i.key === "debug_inject").ok, false);
   assert.equal(coldView.items.find((i) => i.key === "online_device").ok, false);
-  const coldRecItem = coldView.items.find((i) => i.key === "bench_recordings");
+  const coldRegItem = coldView.items.find((i) => i.key === "regression");
+  assert.equal(coldRegItem.ok, false);
+  assert.equal(coldRegItem.statusText, "暂无用例");
+  const coldRecItem = coldView.recordingsSummaryItem;
   assert.equal(coldRecItem.ok, false);
   assert.equal(coldRecItem.warn, false);
   assert.match(coldRecItem.statusText, /唤醒词未录/);
   assert.doesNotMatch(coldRecItem.fixHint, /无需你开口说话/);
   assert.match(coldRecItem.fixHint, /网上能找到就不用你录；唤醒词找不到时请录一次，长期复用/);
-  assert.equal(coldView.items.find((i) => i.key === "bench_window").active, false);
   assert.equal(coldView.items.some((i) => i.key === "local_tts"), false);
   assert.equal(coldView.items.some((i) => i.key === "asr_corpus"), false);
 
@@ -2635,7 +2642,7 @@ test("VC4/VD4/VD6 AI 联调与测试状态清单、真人录音前提提示词�
       complete_speaker_count: 0,
     },
   });
-  const wakeRecordedItem = wakeRecordedView.items.find((i) => i.key === "bench_recordings");
+  const wakeRecordedItem = wakeRecordedView.recordingsSummaryItem;
   assert.equal(wakeRecordedView.wakeWordReady, true);
   assert.match(wakeRecordedItem.statusText, /唤醒词已就绪/);
   assert.match(wakeRecordedItem.fixHint, /唤醒词录音已就绪/);
@@ -2652,7 +2659,7 @@ test("VC4/VD4/VD6 AI 联调与测试状态清单、真人录音前提提示词�
       complete_speaker_count: 0,
     },
   });
-  const wakeOnlineItem = wakeOnlineView.items.find((i) => i.key === "bench_recordings");
+  const wakeOnlineItem = wakeOnlineView.recordingsSummaryItem;
   assert.equal(wakeOnlineView.wakeWordReady, true);
   assert.equal(wakeOnlineView.wakeWordOnlineMatched, true);
   assert.match(wakeOnlineItem.statusText, /唤醒词已就绪/);
@@ -2669,7 +2676,7 @@ test("VC4/VD4/VD6 AI 联调与测试状态清单、真人录音前提提示词�
       speakers: [{ speaker: "我", recorded_count: 11, stale_count: 2, corpus_count: 13, complete: false }],
     },
   });
-  const staleRecItem = staleView.items.find((i) => i.key === "bench_recordings");
+  const staleRecItem = staleView.recordingsSummaryItem;
   assert.equal(staleView.staleRecordingsCount, 2);
   assert.equal(staleRecItem.warn, true);
   assert.match(staleRecItem.statusText, /唤醒词未录/);
@@ -2706,6 +2713,7 @@ test("VC4/VD4/VD6 AI 联调与测试状态清单、真人录音前提提示词�
       },
     ],
     bench_recordings: { corpus_count: 13, total_recordings: 26, speaker_count: 2, complete_speaker_count: 2 },
+    regression: { dir_rel: "voice-bench/regression", total_cases: 4, passed_count: 3, failed_count: 1, untested_count: 0 },
     process_trace_enabled: true,
     debug_traces: [
       ...Array.from({ length: 12 }, (_, idx) => ({
@@ -2717,10 +2725,40 @@ test("VC4/VD4/VD6 AI 联调与测试状态清单、真人录音前提提示词�
     ],
   };
   const readyView = aiBenchChecklistView(readyStatus);
-  assert.equal(readyView.readyCount, 4);
+  assert.equal(readyView.items.length, 3);
   assert.equal(readyView.activeBenchWindows.length, 1);
-  assert.match(readyView.items.find((i) => i.key === "bench_recordings").statusText, /2 位说话人已录齐/);
-  assert.match(readyView.items.find((i) => i.key === "bench_window").statusText, /整体测试中（物理动作已锁定/);
+  assert.match(readyView.recordingsSummaryItem.statusText, /2 位说话人已录齐/);
+  const readyRegItem = readyView.items.find((i) => i.key === "regression");
+  assert.equal(readyRegItem.statusText, "共 4 条 · 最近通过 3 / 4");
+  assert.equal(readyRegItem.warn, true);
+
+  // 2a. n151 两份核心提示词（分析我标记的真实对话 / 回放回归集）
+  const analyzePrompt = buildAiBenchPrompt({ ...readyStatus, extra: fakeSecret }, "analyze_issues");
+  assert.match(analyzePrompt, /分析我标记的真实对话并回放验证/);
+  assert.match(analyzePrompt, /AGENTS\.md/);
+  assert.match(analyzePrompt, /docs\/developer\/safety\.md.*§4\.6 \/ §4\.7/);
+  assert.match(analyzePrompt, /回归集 4 条（最近通过 3 \/ 4/);
+  assert.match(analyzePrompt, /regression-replay\.mjs --device aa:bb:cc:11:22:33/);
+  assert.match(analyzePrompt, /regression-replay\.mjs --asr-only/);
+  assert.match(analyzePrompt, /1\. 诊断（只测不改）/);
+  assert.match(analyzePrompt, /2\. 对症修复/);
+  assert.match(analyzePrompt, /3\. 独立复测[\s\S]*verify\.mjs --finish[\s\S]*重启 MOSS/);
+  assert.match(analyzePrompt, /最多 3 轮/);
+  assert.match(analyzePrompt, /报告修好几条、还剩几条/);
+  assert.match(analyzePrompt, /不要测试激光雕刻机/);
+  assert.ok(!analyzePrompt.includes(fakeToken));
+  assert.ok(!analyzePrompt.includes(fakeSecret));
+  assert.ok(!/\/Users\/|\/home\/|[A-Z]:\\Users\\/i.test(analyzePrompt));
+
+  const replayPrompt = buildAiBenchPrompt({ ...readyStatus, extra: fakeSecret }, "replay_regression");
+  assert.match(replayPrompt, /回放小智语音回归集（只测不改）/);
+  assert.match(replayPrompt, /禁止修改任何代码/);
+  assert.match(replayPrompt, /regression-replay\.mjs --device aa:bb:cc:11:22:33/);
+  assert.match(replayPrompt, /regression-replay\.mjs --asr-only/);
+  assert.match(replayPrompt, /不要测试激光雕刻机/);
+  assert.ok(!replayPrompt.includes(fakeToken));
+  assert.ok(!replayPrompt.includes(fakeSecret));
+  assert.ok(!/\/Users\/|\/home\/|[A-Z]:\\Users\\/i.test(replayPrompt));
 
   // 2b. 4 种音源分类视图
   assert.equal(voiceInputSourceView({ simulated: false, bench_window: false }).key, "live_mic");
@@ -2857,9 +2895,14 @@ test("VC4/VD4/VD6 AI 联调与测试状态清单、真人录音前提提示词�
     new URL("../src/components/voice-builtin/AiBenchAssistantCard.jsx", import.meta.url),
     "utf8",
   );
+  assert.match(assistantSrc, /分析我标记的真实对话（推荐）/);
+  assert.match(assistantSrc, /回放回归集/);
+  assert.match(assistantSrc, /id="voice-ai-bench-copy-analyze"/);
+  assert.match(assistantSrc, /id="voice-ai-bench-copy-replay"/);
+  assert.match(assistantSrc, /id="voice-ai-bench-advanced-fold"/);
   assert.match(assistantSrc, /一键复制 AI 全自动调试提示词/);
   assert.match(assistantSrc, /id="voice-bench-recordings-fold"/);
-  assert.match(assistantSrc, /13 句标准语料 \+ 1 条唤醒词/);
+  assert.match(assistantSrc, /13 句标准语料录音台/);
   assert.match(assistantSrc, /句需重录/);
   assert.doesNotMatch(assistantSrc, /默认不用录|无需你开口说话/);
   assert.match(assistantSrc, /buildAiBenchPrompt\(/);
@@ -2867,11 +2910,17 @@ test("VC4/VD4/VD6 AI 联调与测试状态清单、真人录音前提提示词�
   const idxChecklist = assistantSrc.indexOf('id="voice-ai-bench-checklist"');
   const idxSwitch = assistantSrc.indexOf('id="voice-debug-inject-switch"');
   const idxCopy = assistantSrc.indexOf('id="voice-ai-bench-prompt-actions"');
+  const idxAdvanced = assistantSrc.indexOf('id="voice-ai-bench-advanced-fold"');
   const idxRecorder = assistantSrc.indexOf("<BenchRecordingsSection");
   const idxLaser = assistantSrc.indexOf("<LaserBenchSection");
   assert.ok(
-    idxChecklist > 0 && idxChecklist < idxSwitch && idxSwitch < idxCopy && idxCopy < idxRecorder && idxRecorder < idxLaser,
-    "VD6/LD：AI 联调与测试分组内必须严格按 语音（状态清单［首项内置调试注入开关］→ 复制按钮 → 录制测试语料）→ 激光雕刻机测试 排列",
+    idxChecklist > 0 &&
+      idxChecklist < idxSwitch &&
+      idxSwitch < idxCopy &&
+      idxCopy < idxAdvanced &&
+      idxAdvanced < idxRecorder &&
+      idxRecorder < idxLaser,
+    "VD6/LD/n151：AI 联调与测试分组内必须按 状态清单［含联调开关］→ 双核心复制按钮 → 默认折叠高级分组［含外放与录音台］→ 激光雕刻机测试 排列",
   );
   assert.match(assistantSrc, /const isBuiltin = mode === "builtin"/, "LD：语音子块仅在 builtin 下展示，激光子块始终展示");
   assert.doesNotMatch(assistantSrc, /<VoiceAsrCorpusCard/, "识别语料已合并进完整过程记录与对话记录与排障");
@@ -2882,6 +2931,10 @@ test("VC4/VD4/VD6 AI 联调与测试状态清单、真人录音前提提示词�
   );
   assert.match(tracesSrc, /模拟（整体测试）/);
   assert.match(tracesSrc, /trace\.bench_window/);
+  assert.match(tracesSrc, /这轮有问题/);
+  assert.match(tracesSrc, /trace_mark_issue/);
+  assert.match(tracesSrc, /trace_unmark_issue/);
+  assert.match(tracesSrc, /取消标记/);
 
   const pageSrc = readFileSync(new URL("../src/pages/VoicePage.jsx", import.meta.url), "utf8");
   assert.match(pageSrc, /<AiBenchAssistantCard/);

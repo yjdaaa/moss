@@ -19,6 +19,7 @@ import {
   isBenchRecordingStale,
   liveMicLevelView,
   micPermissionErrorHint,
+  regressionSummaryView,
   resampleFloatTo16k,
   validateSpeakerLabel,
   voiceErrorText,
@@ -513,6 +514,7 @@ export function BenchRecordingsSection({ builtin, active = true }) {
   const promptParts = formatCorpusPromptSegments(guide.currentItem);
   const previewSrc = draft?.wavDataUrl || savedAudioUrl;
   const vu = liveMicLevelView(livePeak);
+  const regView = regressionSummaryView(builtin?.status);
   let standardSeq = 0;
 
   return (
@@ -524,6 +526,13 @@ export function BenchRecordingsSection({ builtin, active = true }) {
           id="voice-bench-recordings-progress"
         >
           {guide.progressText}
+        </span>
+        <span
+          className={`ob-pill ${regView.warn ? "ob-pill--warn" : regView.totalCases > 0 ? "ob-pill--ok" : "ob-pill--off"}`}
+          id="voice-bench-regression-pill"
+          title="在「对话记录与排障」标为“这轮有问题”的轮次自动进入本机回归集"
+        >
+          回归集：{regView.statusText}
         </span>
         {guide.staleCount > 0 && (
           <span className="ob-pill ob-pill--warn" id="voice-bench-recordings-stale-count">

@@ -203,7 +203,10 @@ test("VD2/VD6：测试录音主窗口 ACL、macOS 麦克风权限说明与 AI �
   assert.doesNotMatch(aiHub, /<VoiceAsrCorpusCard/, "识别语料已合并进完整过程记录与对话记录与排障，不在 AI 联调与测试单独展示");
 
   const liveTraces = frontend("src/components/voice-builtin/LiveDebugTraces.jsx");
-  assert.match(liveTraces, /voiceApi\.asrCorpusManage\(/, "对话记录与排障复用主窗口受控命令读写过程记录真值与录音");
+  assert.match(liveTraces, /voiceApi\.asrCorpusManage\(/, "对话记录与排障复用主窗口受控命令读写过程记录真值、问题标记与录音");
+  assert.match(liveTraces, /action:\s*"trace_mark_issue"/, "n151：标问题经主窗口 ACL 命令 voice_asr_corpus_manage 落盘");
+  assert.match(liveTraces, /action:\s*"trace_unmark_issue"/, "n151：取消标记经主窗口 ACL 命令 voice_asr_corpus_manage 处理");
+  assert.match(liveTraces, /showConfirm\([\s\S]*保留在回归集/, "n151：取消标记前经应用内确认框询问是否移出回归集");
   assert.match(liveTraces, /data-input-source=/);
 
   const page = frontend("src/pages/VoicePage.jsx");

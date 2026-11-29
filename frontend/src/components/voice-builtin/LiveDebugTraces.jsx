@@ -3,8 +3,10 @@ import { showAlert, showConfirm } from "../../appDialog.js";
 import { voiceApi } from "../../voiceApi.js";
 import { VoiceGroup } from "../VoiceLayout.jsx";
 import {
+  TRACE_ISSUE_TYPES,
   isAsrHotwordsSupported,
   localSettingsForm,
+  traceIssueTypeLabel,
   voiceErrorText,
   voiceInputSourceView,
   voiceOutcomeLabel,
@@ -31,6 +33,16 @@ export function LiveDebugTraces({ builtin }) {
   const [activeTrace, setActiveTrace] = useState(null);
   const [audioUrls, setAudioUrls] = useState({});
   const [localLabels, setLocalLabels] = useState({});
+  const [localIssues, setLocalIssues] = useState({});
+  const [issueDraftKey, setIssueDraftKey] = useState("");
+  const [issueForm, setIssueForm] = useState({
+    issueType: "asr_wrong",
+    note: "",
+    expectedText: "",
+    expectedTool: "",
+    shouldReply: "",
+    maxLatencyMs: "",
+  });
   const [feedback, setFeedback] = useState("");
   const [saving, setSaving] = useState(false);
 
@@ -48,6 +60,7 @@ export function LiveDebugTraces({ builtin }) {
   const filteredTraces = trimmedQuery
     ? traces.filter((t) => {
         const srcView = voiceInputSourceView(t);
+        const issue = Object.hasOwn(localIssues, traceKey(t)) ? localIssues[traceKey(t)] : t.issue;
         const hay = [
           t.raw_asr,
           t.corrected_asr,
@@ -58,6 +71,7 @@ export function LiveDebugTraces({ builtin }) {
           deviceLabel(t.device_id),
           srcView.text,
           srcView.key,
+          issue ? `有问题 ${issue.type} ${traceIssueTypeLabel(issue.type)} ${issue.note || ""} ${issue.expected_tool || ""}` : "",
           t.bench_window ? "模拟（整体测试） 整体测试 bench_window" : "",
           t.simulated ? "模拟 simulated" : "",
           ...(Array.isArray(t.tools) ? t.tools.map((x) => `${x.name} ${x.arguments} ${x.result} ${x.block_reason || ""}`) : []),
@@ -265,6 +279,141 @@ export function LiveDebugTraces({ builtin }) {
     }
   };
 
+  const openIssueEditor = (trace, key, currentIssue, currentRefText) => {
+    setIssueDraftKey(key);
+    setIssueForm({
+      issueType: currentIssue?.type || "asr_wrong",
+      note: currentIssue?.note || "",
+      expectedText: currentIssue?.expected_text || currentRefText || "",
+      expectedTool: currentIssue?.expected_tool || "",
+      shouldReply:
+        currentIssue?.should_reply === true
+          ? "true"
+          : currentIssue?.should_reply === false
+            ? "false"
+            : "",
+      maxLatencyMs:
+        currentIssue?.max_latency_ms != null ? String(currentIssue.max_latency_ms) : "",
+    });
+    setFeedback("");
+  };
+
+  const saveTraceIssue = async (trace, key) => {
+    if (!trace?.date) return;
+    const rawLatency = issueForm.maxLatencyMs.trim();
+    let maxLatencyMs = null;
+    if (rawLatency) {
+      const parsed = Number(rawLatency);
+      if (!Number.isInteger(parsed) || parsed < 100 || parsed > 120_000) {
+        await showAlert("时延上限须为 100～120000 之间的整数毫秒，或留空。", {
+          title: "参数不正确",
+          tone: "warning",
+        });
+        return;
+      }
+      maxLatencyMs = parsed;
+    }
+    const srcView = voiceInputSourceView(trace);
+    setSaving(true);
+    setFeedback("");
+    try {
+      const res = await voiceApi.asrCorpusManage({
+        action: "trace_mark_issue",
+        date: trace.date,
+        device_id: trace.device_id || "",
+        session_id: trace.session_id || "",
+        turn: trace.turn || 0,
+        at_ms: trace.at_ms || 0,
+        trace_audio_file: trace.trace_audio_file || "",
+        raw_text: trace.raw_asr || "",
+        corrected_text: trace.corrected_asr || trace.raw_asr || "",
+        reply: trace.reply || "",
+        spoken: trace.spoken || "",
+        outcome: trace.outcome || "",
+        tools: Array.isArray(trace.tools) ? trace.tools : [],
+        input_source: srcView.key,
+        issue_type: issueForm.issueType,
+        note: issueForm.note.trim(),
+        expected_text: issueForm.expectedText.trim() || null,
+        expected_tool: issueForm.expectedTool.trim() || null,
+        should_reply:
+          issueForm.shouldReply === "true"
+            ? true
+            : issueForm.shouldReply === "false"
+              ? false
+              : null,
+        max_latency_ms: maxLatencyMs,
+      });
+      const savedIssue = res?.label?.issue || {
+        type: issueForm.issueType,
+        note: issueForm.note.trim(),
+        expected_text: issueForm.expectedText.trim() || null,
+        expected_tool: issueForm.expectedTool.trim() || null,
+        should_reply:
+          issueForm.shouldReply === "true"
+            ? true
+            : issueForm.shouldReply === "false"
+              ? false
+              : null,
+        max_latency_ms: maxLatencyMs,
+        case_id: res?.case_id || "",
+      };
+      setLocalIssues((prev) => ({ ...prev, [key]: savedIssue }));
+      if (issueForm.expectedText.trim()) {
+        setLocalLabels((prev) => ({ ...prev, [key]: issueForm.expectedText.trim() }));
+      }
+      setIssueDraftKey("");
+      await builtin?.refresh?.();
+      setFeedback(
+        `已标记第 ${trace.turn} 轮问题（${traceIssueTypeLabel(savedIssue.type)}）并自动加入回归集${res?.case_id ? `（${res.case_id}）` : ""}`,
+      );
+    } catch (error) {
+      await showAlert(voiceErrorText(error), { title: "标记问题失败", tone: "error" });
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const unmarkTraceIssue = async (trace, key, currentIssue) => {
+    if (!trace?.date) return;
+    const removeReg = await showConfirm(
+      "取消该轮问题标记后，是否同时从回归集移出这条用例？\n点“保留在回归集”将仅取消本轮标记，回归集继续保留（可独立管理）。",
+      {
+        title: "取消问题标记",
+        confirmText: "同时移出回归集",
+        cancelText: "保留在回归集",
+        tone: "warning",
+      },
+    );
+    setSaving(true);
+    setFeedback("");
+    try {
+      await voiceApi.asrCorpusManage({
+        action: "trace_unmark_issue",
+        date: trace.date,
+        device_id: trace.device_id || "",
+        session_id: trace.session_id || "",
+        turn: trace.turn || 0,
+        at_ms: trace.at_ms || 0,
+        trace_audio_file: trace.trace_audio_file || "",
+        case_id: currentIssue?.case_id || "",
+        remove_regression: Boolean(removeReg),
+      });
+      setLocalIssues((prev) => ({ ...prev, [key]: null }));
+      if (issueDraftKey === key) setIssueDraftKey("");
+      await builtin?.refresh?.();
+      setFeedback(
+        removeReg
+          ? `已取消第 ${trace.turn} 轮问题标记并移出回归集`
+          : `已取消第 ${trace.turn} 轮问题标记（回归集用例已保留）`,
+      );
+    } catch (error) {
+      await showAlert(voiceErrorText(error), { title: "取消问题标记失败", tone: "error" });
+    } finally {
+      setSaving(false);
+    }
+  };
+
   return (
     <VoiceGroup
       id="live-debug-traces"
@@ -395,7 +544,9 @@ export function LiveDebugTraces({ builtin }) {
             const spokenDiffers = trace.spoken && trace.reply && trace.spoken !== trace.reply;
             const srcView = voiceInputSourceView(trace);
             const refText = localLabels[key] || trace.reference_text || "";
+            const issue = Object.hasOwn(localIssues, key) ? localIssues[key] : trace.issue;
             const audioSrc = audioUrls[key];
+            const editingIssue = issueDraftKey === key;
             return (
               <div className="voice-debug-card" key={key}>
                 <div className="voice-debug-head" style={{ flexWrap: "wrap" }}>
@@ -427,22 +578,158 @@ export function LiveDebugTraces({ builtin }) {
                       测评真值：{refText}
                     </span>
                   )}
+                  {issue && (
+                    <span
+                      className="ob-pill ob-pill--warn voice-tag"
+                      data-issue-type={issue.type}
+                      title={[
+                        issue.note ? `期望说明：${issue.note}` : "",
+                        issue.expected_tool ? `期望工具：${issue.expected_tool}` : "",
+                        issue.case_id ? `回归用例：${issue.case_id}` : "",
+                      ]
+                        .filter(Boolean)
+                        .join(" · ") || "已标记问题并收入回归集"}
+                    >
+                      问题：{traceIssueTypeLabel(issue.type)} · 已入回归集
+                    </span>
+                  )}
                   {trace.truncated && (
                     <span className="ob-pill ob-pill--warn" title="超长文本或过多工具调用已按上限裁剪">
                       已截断{trace.tools_dropped ? `（另有 ${trace.tools_dropped} 个工具调用未保留）` : ""}
                     </span>
                   )}
                   {trace.has_audio && (
-                    <button
-                      type="button"
-                      className="btn btn-ghost voice-inline-btn"
-                      disabled={saving}
-                      onClick={() => void playTraceAudio(trace)}
-                    >
-                      {audioSrc ? "重新加载录音" : "▶ 听录音"}
-                    </button>
+                    <>
+                      <button
+                        type="button"
+                        className="btn btn-ghost voice-inline-btn"
+                        disabled={saving}
+                        onClick={() => void playTraceAudio(trace)}
+                      >
+                        {audioSrc ? "重新加载录音" : "▶ 听录音"}
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-ghost voice-inline-btn"
+                        data-action="mark-issue"
+                        disabled={saving}
+                        onClick={() =>
+                          editingIssue
+                            ? setIssueDraftKey("")
+                            : openIssueEditor(trace, key, issue, refText)
+                        }
+                      >
+                        {issue ? "编辑问题" : "这轮有问题"}
+                      </button>
+                      {issue && (
+                        <button
+                          type="button"
+                          className="btn btn-ghost voice-inline-btn"
+                          data-action="unmark-issue"
+                          disabled={saving}
+                          onClick={() => void unmarkTraceIssue(trace, key, issue)}
+                        >
+                          取消标记
+                        </button>
+                      )}
+                    </>
                   )}
                 </div>
+                {editingIssue && (
+                  <div className="voice-issue-editor" data-issue-editor={key}>
+                    <div className="voice-issue-types" role="radiogroup" aria-label="问题类型">
+                      {TRACE_ISSUE_TYPES.map((t) => (
+                        <button
+                          key={t.key}
+                          type="button"
+                          className={`btn btn-ghost voice-inline-btn${issueForm.issueType === t.key ? " is-selected" : ""}`}
+                          aria-pressed={issueForm.issueType === t.key}
+                          title={t.hint}
+                          onClick={() => setIssueForm((prev) => ({ ...prev, issueType: t.key }))}
+                        >
+                          {t.label}
+                        </button>
+                      ))}
+                    </div>
+                    <input
+                      type="text"
+                      className="text-input"
+                      maxLength={500}
+                      placeholder="期望说明（可选，例如：应该问清厚度再生成预览）"
+                      value={issueForm.note}
+                      onChange={(e) => setIssueForm((prev) => ({ ...prev, note: e.target.value }))}
+                      aria-label="期望说明"
+                    />
+                    <div className="voice-issue-grid">
+                      <input
+                        type="text"
+                        className="text-input"
+                        maxLength={500}
+                        placeholder="正确文字（可选，复用真值）"
+                        value={issueForm.expectedText}
+                        onChange={(e) =>
+                          setIssueForm((prev) => ({ ...prev, expectedText: e.target.value }))
+                        }
+                        aria-label="期望正确文字"
+                      />
+                      <input
+                        type="text"
+                        className="text-input"
+                        maxLength={100}
+                        placeholder="应调用的工具名（可选，如 laser_workflow_tool）"
+                        value={issueForm.expectedTool}
+                        onChange={(e) =>
+                          setIssueForm((prev) => ({ ...prev, expectedTool: e.target.value }))
+                        }
+                        aria-label="应调用的工具名"
+                      />
+                      <select
+                        className="text-input"
+                        value={issueForm.shouldReply}
+                        onChange={(e) =>
+                          setIssueForm((prev) => ({ ...prev, shouldReply: e.target.value }))
+                        }
+                        aria-label="这句是否应该回答"
+                      >
+                        <option value="">是否应答：不限制</option>
+                        <option value="true">应该回答</option>
+                        <option value="false">不应回答（忽略）</option>
+                      </select>
+                      <input
+                        type="number"
+                        className="text-input"
+                        min={100}
+                        max={120000}
+                        step={100}
+                        placeholder="时延上限 ms（可选，如 3000）"
+                        value={issueForm.maxLatencyMs}
+                        onChange={(e) =>
+                          setIssueForm((prev) => ({ ...prev, maxLatencyMs: e.target.value }))
+                        }
+                        aria-label="时延上限毫秒"
+                      />
+                    </div>
+                    <div className="voice-actions">
+                      <button
+                        type="button"
+                        className="btn btn-primary voice-inline-btn"
+                        data-action="save-issue"
+                        disabled={saving}
+                        onClick={() => void saveTraceIssue(trace, key)}
+                      >
+                        保存并加入回归集
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-ghost voice-inline-btn"
+                        disabled={saving}
+                        onClick={() => setIssueDraftKey("")}
+                      >
+                        取消
+                      </button>
+                    </div>
+                  </div>
+                )}
                 {audioSrc && (
                   <audio controls src={audioSrc} className="ai-bench-audio-player" />
                 )}
