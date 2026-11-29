@@ -4,6 +4,13 @@
 
 ## [Unreleased]
 
+### 自定义唤醒词改用更省内存的 MultiNet7，给带摄像头的小智腾出拍照内存（2026-11-29）
+
+- **现象**：带摄像头的小智推送自定义唤醒词（如“MOSS”）后点“抓拍一张”失败（`Failed to capture photo`），恢复“你好小智”才能拍；原因是 MultiNet6 运行时约占 4100 KB PSRAM，“你好小智”的 WakeNet9 只占约 324 KB，拍照时临时申请的画面与编码缓冲就不够了。
+- **根因与修复**：按内置语音技术书 n160，所有设备的自定义唤醒词资源包把 `mn6_cn` 换成乐鑫 MultiNet7 中文模型 `mn7_cn`（乐鑫实测约 2920 KB，省约 1.2 MB；资源包 3.70 → 2.68 MB）；固件按 `mn` 前缀 + `cn` 语言选模型（ESP-SR 1.6.0 起有中文 MultiNet7，固件 2.0.2 用 2.1.5），拼音词表与命令词表与 MultiNet6 逐字节相同，保存契约、校验与界面不变。已推过旧版的设备不会自动更新，需手动重推一次；不是接口破坏性变更。
+- **验证**：`moss-xiaozhi-display` 26 项单测通过，`n61_vendored_esp_sr_models_are_byte_exact` 核对 mn7 文件 SHA-256（与生成器与 esp-sr master 一致），`n61_package_matches_the_official_generator_byte_for_byte` 参考值由官方生成器脚本复算（同脚本先复现旧 mn6 参考值）；未实机验证 MultiNet7 唤醒率与拍照是否恢复。
+- **关联**：`crates/moss-xiaozhi-display/src/wake_pack.rs`（`srmodels_for`、`pinyin_syllables`）、`wake_pack/tests.rs`、`assets/esp-sr/mn7_cn/`、`THIRD_PARTY_NOTICES.md`。
+
 ### 统一语音链路“说完到出声”测速、近期中位数/P90 汇总与全链路试跑首音频估算（2026-11-29）
 
 - **现象**：每轮对话虽记录了 18 个阶段时刻，但缺少统一的“用户说完 → 设备开始出声”单一耗时指标与近期统计汇总；全链路五步连贯试跑只给串行整段总耗时，无法反映首句首包出声速度。

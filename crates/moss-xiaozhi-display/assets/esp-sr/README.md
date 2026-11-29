@@ -3,7 +3,9 @@
 这些文件原样取自乐鑫 ESP-SR 的模型目录，经 `78/xiaozhi-assets-generator`（MIT）提交
 `55517b40d724014faff00f941ca700cbf9d14b51` 的 `web/public/static/` 转载：
 
-- `mn6_cn/`：MultiNet6 中文命令词模型，用作自定义唤醒词（`multinet_model`）。
+- `mn7_cn/`：MultiNet7 中文命令词模型，用作自定义唤醒词（`multinet_model`）。2026-11-29（n160）起取代 MultiNet6：
+  乐鑫实测 ESP32-S3 上 PSRAM 约 2920 KB（MultiNet6 约 4100 KB），给带摄像头的设备留出拍照缓冲；
+  文件同时与乐鑫 `esp-sr` master 的 `model/multinet_model/mn7_cn` 逐字节一致。
 - `fst/`：MultiNet6/7 需要的默认命令词表。
 - `wn9_nihaoxiaozhi_tts/`：WakeNet9“你好小智”，用于恢复默认唤醒词。
 

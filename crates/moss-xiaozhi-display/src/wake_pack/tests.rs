@@ -51,20 +51,21 @@ fn moss() -> WakeTarget {
 fn n61_vendored_esp_sr_models_are_byte_exact() {
     // 与 78/xiaozhi-assets-generator@55517b4 web/public/static 下的文件逐字节相同（见 assets/esp-sr/README.md）
     for (data, expected) in [
+        // n160：mn7_cn 另与乐鑫 espressif/esp-sr master 的 model/multinet_model/mn7_cn 逐字节相同
         (
-            MN6_DATA,
-            "a2fbc1935df3032431f963c01a88bde725d0048e045eaf6b02d8f4495f428671",
+            MN7_DATA,
+            "21bf13f3dc4792bdac9a9d6d6d3e69c782ded4071bba24df3da98ee14151120f",
         ),
         (
-            MN6_INDEX,
-            "cd57e5b2bcd364ca9bdd5b886590715d3bd81e179ac072c0959935abb4b98981",
+            MN7_INDEX,
+            "8a018cc23671dcee23a80ff343c37e87f3b893f144198a2dba09bcb9f745af75",
         ),
         (
-            MN6_INFO,
-            "a292558227a95f415a0c0f3af1fdca639f5e87c4f51740161ec7997aed559651",
+            MN7_INFO,
+            "251cee555d800867c5279cb5c88ef2cca10d0d250a17baf48f87830d502244aa",
         ),
         (
-            MN6_VOCAB,
+            MN7_VOCAB,
             "7505578a7543455554a3d0a45cad7e2fd2f258097ba3b5f381d18d20d3f7ed51",
         ),
         (
@@ -95,7 +96,8 @@ fn n61_vendored_esp_sr_models_are_byte_exact() {
 #[test]
 fn n61_package_matches_the_official_generator_byte_for_byte() {
     // 参照值由官方生成器的 SpiffsGenerator + WakenetModelPacker（Node 运行，输入同一份 index.json 字节）算出，
-    // 证明 MOSS 打出的资源包与网页生成器格式完全一致。
+    // 证明 MOSS 打出的资源包与网页生成器格式完全一致。n160 起模型为 mn7_cn（生成器 `loadModelFromShare` 支持 mn7 前缀），
+    // 同一驱动脚本先复算出旧 mn6_cn 参考值 de987e7f…，再换 mn7_cn 得到下面的值。
     let package = build_package(None, &moss()).unwrap();
     assert_eq!(
         String::from_utf8(
@@ -115,7 +117,7 @@ fn n61_package_matches_the_official_generator_byte_for_byte() {
 }
 
 const GENERATOR_REFERENCE_SHA256: &str =
-    "de987e7f7a7b6a8f175082af44426c583bc9f13a4f02ab4ca3dc5a65347765f1";
+    "14c194fcd52b5c488d2d4a937e5c354d8cb79f563dbca32f624b0fbc825cde34";
 const GENERATOR_REFERENCE_DEFAULT_SHA256: &str =
     "9796ebe0d306b40d134b1354c01b4c7a9461726e2e0ffce4cc9b220e4abf339a";
 
@@ -150,8 +152,8 @@ fn n61_custom_wake_word_package_without_base_holds_only_models_and_index() {
     let srmodels = &entries[0].data;
     assert_eq!(
         model_names(srmodels),
-        ["fst", "mn6_cn"],
-        "MultiNet 存在时固件改走自定义唤醒词"
+        ["fst", "mn7_cn"],
+        "MultiNet 存在时固件改走自定义唤醒词；n160 只放 MultiNet7，固件按 mn 前缀 + cn 语言选中它"
     );
     let index = index_of(&package);
     assert_eq!(
@@ -244,7 +246,11 @@ fn n61_base_package_must_be_a_valid_and_supported_assets_file() {
     );
     let huge = pack_assets(&[
         entry("index.json", b"{}"),
-        entry("big.bin", &vec![0; ASSETS_MAX_BYTES - 3 * 1024 * 1024]),
+        // 按实际模型大小凑：底包 + 模型刚好超出 8 MB（n160 换成更小的 MultiNet7 后不再写死 3 MB 余量）
+        entry(
+            "big.bin",
+            &vec![0; ASSETS_MAX_BYTES - srmodels_for(&moss()).len() + 1024],
+        ),
     ])
     .unwrap();
     assert!(

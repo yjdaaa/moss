@@ -36,10 +36,12 @@ const NAME_LEN: usize = 32;
 const SRMODELS_FILE: &str = "srmodels.bin";
 const INDEX_FILE: &str = "index.json";
 
-const MN6_INFO: &[u8] = include_bytes!("../assets/esp-sr/mn6_cn/_MODEL_INFO_");
-const MN6_DATA: &[u8] = include_bytes!("../assets/esp-sr/mn6_cn/mn6_data");
-const MN6_INDEX: &[u8] = include_bytes!("../assets/esp-sr/mn6_cn/mn6_index");
-const MN6_VOCAB: &[u8] = include_bytes!("../assets/esp-sr/mn6_cn/vocab");
+// n160（2026-11-29）：自定义唤醒词改用 MultiNet7（乐鑫实测 PSRAM 约 2920 KB，MultiNet6 约 4100 KB），
+// 给带摄像头的小智留出拍照缓冲；词表与命令词表和 MultiNet6 逐字节相同。
+const MN7_INFO: &[u8] = include_bytes!("../assets/esp-sr/mn7_cn/_MODEL_INFO_");
+const MN7_DATA: &[u8] = include_bytes!("../assets/esp-sr/mn7_cn/mn7_data");
+const MN7_INDEX: &[u8] = include_bytes!("../assets/esp-sr/mn7_cn/mn7_index");
+const MN7_VOCAB: &[u8] = include_bytes!("../assets/esp-sr/mn7_cn/vocab");
 const FST_CN: &[u8] = include_bytes!("../assets/esp-sr/fst/commands_cn.txt");
 const FST_EN: &[u8] = include_bytes!("../assets/esp-sr/fst/commands_en.txt");
 const WN9_INFO: &[u8] = include_bytes!("../assets/esp-sr/wn9_nihaoxiaozhi_tts/_MODEL_INFO_");
@@ -215,9 +217,9 @@ pub fn pack_srmodels(models: &[(&str, &[(&str, &[u8])])]) -> Vec<u8> {
     out
 }
 
-/// MultiNet6 中文模型认识的拼音音节（取自模型 `vocab`，形如 `▁mo\t-6.0`）。
+/// MultiNet7 中文模型认识的拼音音节（取自模型 `vocab`，形如 `▁mo\t-6.0`）。
 pub fn pinyin_syllables() -> BTreeSet<&'static str> {
-    std::str::from_utf8(MN6_VOCAB)
+    std::str::from_utf8(MN7_VOCAB)
         .unwrap_or_default()
         .lines()
         .filter_map(|line| line.split('\t').next()?.strip_prefix('\u{2581}'))
@@ -287,7 +289,7 @@ impl WakeWord {
 /// 要装到设备上的唤醒词。
 #[derive(Debug, Clone, PartialEq)]
 pub enum WakeTarget {
-    /// 自定义唤醒词（MultiNet6 中文模型，仅 ESP32-S3 / P4）
+    /// 自定义唤醒词（MultiNet7 中文模型，仅 ESP32-S3 / P4）
     Custom(WakeWord),
     /// 恢复官方“你好小智”（WakeNet9）
     Default,
@@ -301,12 +303,12 @@ fn srmodels_for(target: &WakeTarget) -> Vec<u8> {
                 &[("commands_cn.txt", FST_CN), ("commands_en.txt", FST_EN)],
             ),
             (
-                "mn6_cn",
+                "mn7_cn",
                 &[
-                    ("_MODEL_INFO_", MN6_INFO),
-                    ("mn6_data", MN6_DATA),
-                    ("mn6_index", MN6_INDEX),
-                    ("vocab", MN6_VOCAB),
+                    ("_MODEL_INFO_", MN7_INFO),
+                    ("mn7_data", MN7_DATA),
+                    ("mn7_index", MN7_INDEX),
+                    ("vocab", MN7_VOCAB),
                 ],
             ),
         ]),
@@ -488,7 +490,7 @@ pub fn build_package_with_screen_and_font_info(
         Err(ref err)
             if fallback_font.is_some_and(|p| p.size == 30) && err.contains("超过设备资源分区") =>
         {
-            // 超大屏若 30_4 + MultiNet6 超过 8 MB，自动回退 20_4 保证装得下且不丢汉字
+            // 超大屏若 30_4 + MultiNet7 超过 8 MB，自动回退 20_4 保证装得下且不丢汉字
             try_build_package(base, target, screen, Some(crate::glyph_font::PROFILES[2]))
         }
         other => other,
