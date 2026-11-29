@@ -4,6 +4,13 @@
 
 ## [Unreleased]
 
+### 加载本地模型前先看内存、慢电脑自动放宽超时、Laya 显卡起不来改用 CPU（2026-11-29）
+
+- **现象**：内存小的电脑上加载装不下的本地模型会长时间换页后才失败、报错看不出原因；只能用 CPU 或内存吃紧的电脑上，固定超时会在模型快加载完时把进程杀掉；Laya 在小显存或驱动不兼容的 CUDA / MPS 上起不来时只会等满 28 秒报超时。
+- **根因与修复**：按内置语音技术书 n157：新增 `moss-process::sysmem` 跨平台读取物理内存，加载 Qwen3-TTS、声音克隆、OneJev、本地视觉前估算所需内存，总量不够直接说明原因（随即走备用合成或普通回答），可用偏少则放宽超时；各推理进程超时按“CPU、内存吃紧各加一档、封顶 3 倍”自适应；Laya 进程在 GPU 上就绪前退出时自动改用 CPU 重起，CPU 等待放宽到 56 秒。Windows 强制独显保持不变（选卡时已按剩余显存扣除 WebView 占用）。
+- **验证**：`moss-process` 新增内存分类、`/proc/meminfo` 与 `vm_stat` 解析、本机读数合理性测试，并在 Windows / Linux 目标上编译与 clippy 通过；`moss-voice` 新增内存检查测试（稀疏文件模拟超大模型）；`speech_cpp` 新增“只有 CPU”判定测试；`verify.mjs --finish` 通过。Laya GPU→CPU 重起没有可在 CI 运行的假推理进程，未做自动化测试；不同内存与显卡组合的真机未逐一实测（`unverified`）。
+- **关联**：`crates/moss-process/src/sysmem.rs`、`crates/moss-voice-providers/src/{speech_cpp,audio_cpp}.rs`、`crates/moss-voice/src/{onejev.rs::llama_memory_factor,onejev/gateway.rs,local_vision.rs}`、`crates/moss-voice-host/src/builtin/laya_jev.rs::spawn_laya_serve`、`docs/developer/architecture.md`。
+
 ### 本地语音合成、声音克隆、本地大模型与视觉换到不同电脑也能起来：显卡不合适自动换设备或改用 CPU，合成起不来改用备用音色（2026-11-29）
 
 - **现象**：显卡、显存、驱动不合适的电脑（小显存独显、双显卡、虚拟机或远程桌面、老显卡）上，Qwen3-TTS / 声音克隆启动失败会让整个内置语音起不来；声音克隆选设备不看显存、失败不换设备，探测还可能卡住落到核显；本地大模型与视觉在小显存独显上把全部层放显存、失败不改 CPU。

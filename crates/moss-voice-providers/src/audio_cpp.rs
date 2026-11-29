@@ -55,6 +55,8 @@ struct WorkerInner {
     stderr_tail: Arc<Mutex<VecDeque<String>>>,
     http_client: reqwest::Client,
     synth_lock: Arc<tokio::sync::Mutex<()>>,
+    /// 超时放宽倍数（1～3）：CPU 后端、或本机可用内存吃紧时放宽（n157）
+    timeout_factor: u32,
 }
 
 impl WorkerInner {
@@ -427,9 +429,40 @@ impl AudioCppWorker {
 
         let http_client = build_loopback_client()?;
         let backend = canonical_backend(backend);
+        // 加载前看本机内存（n157）：物理内存都装不下就直接说清楚（宿主会改用备用合成），吃紧则放宽超时并记一笔
+        let fit = moss_process::sysmem::memory_fit(estimated_audiocpp_need_bytes(model_path));
+        if let moss_process::sysmem::MemoryFit::TooSmall {
+            total_bytes,
+            need_bytes,
+        } = fit
+        {
+            return Err(model_err(format!(
+                "这台电脑内存 {} 装不下 Qwen3-TTS 声音克隆模型（约需 {}），请换更小的合成模型",
+                moss_process::sysmem::gib_text(total_bytes),
+                moss_process::sysmem::gib_text(need_bytes),
+            )));
+        }
+        if let moss_process::sysmem::MemoryFit::Tight {
+            available_bytes,
+            need_bytes,
+        } = fit
+            && let Some(obs) = crate::local::helper_observer()
+        {
+            obs.stderr_line(
+                role,
+                &format!(
+                    "本机可用内存偏少（{} / 约需 {}），加载可能较慢，已放宽超时",
+                    moss_process::sysmem::gib_text(available_bytes),
+                    moss_process::sysmem::gib_text(need_bytes),
+                ),
+            );
+        }
+        let memory_factor = fit.timeout_factor();
         let attempts = plan_audiocpp_attempts(exe, backend, model_path);
         let mut last_err = None;
         for (i, &(try_backend, device_id)) in attempts.iter().enumerate() {
+            // CPU 加载与合成都慢得多：再放宽一档，总倍数封顶 3
+            let timeout_factor = (memory_factor + u32::from(try_backend == "cpu")).min(3);
             match Self::spawn_on_device(
                 exe,
                 model_path,
@@ -438,6 +471,7 @@ impl AudioCppWorker {
                 device_id,
                 role,
                 &http_client,
+                timeout_factor,
                 is_cancelled,
             ) {
                 Ok(worker) => return Ok(worker),
@@ -474,6 +508,7 @@ impl AudioCppWorker {
         device_id: u32,
         role: &'static str,
         http_client: &reqwest::Client,
+        timeout_factor: u32,
         is_cancelled: &dyn Fn() -> bool,
     ) -> Result<Self, ProviderError> {
         let mut last_err = None;
@@ -491,6 +526,7 @@ impl AudioCppWorker {
                 role,
                 port,
                 http_client.clone(),
+                timeout_factor,
                 is_cancelled,
             ) {
                 Ok(worker) => return Ok(worker),
@@ -513,6 +549,7 @@ impl AudioCppWorker {
         role: &'static str,
         port: u16,
         http_client: reqwest::Client,
+        timeout_factor: u32,
         is_cancelled: &dyn Fn() -> bool,
     ) -> Result<Self, (bool, ProviderError)> {
         let state_parent = voice_dir.parent().unwrap_or(voice_dir);
@@ -648,10 +685,11 @@ impl AudioCppWorker {
                 stderr_tail,
                 http_client,
                 synth_lock: Arc::new(tokio::sync::Mutex::new(())),
+                timeout_factor,
             }),
         };
 
-        let deadline = Instant::now() + READY_TIMEOUT;
+        let deadline = Instant::now() + READY_TIMEOUT * timeout_factor;
         loop {
             if is_cancelled() {
                 worker.terminate_with_reason("操作已取消，MOSS 结束了它");
@@ -715,6 +753,7 @@ impl AudioCppWorker {
                 stderr_tail: Arc::new(Mutex::new(VecDeque::new())),
                 http_client: build_loopback_client()?,
                 synth_lock: Arc::new(tokio::sync::Mutex::new(())),
+                timeout_factor: 1,
             }),
         })
     }
@@ -774,7 +813,8 @@ impl AudioCppWorker {
             });
         }
 
-        let deadline = tokio::time::Instant::now() + STREAM_TOTAL_TIMEOUT;
+        let factor = self.inner.timeout_factor;
+        let deadline = tokio::time::Instant::now() + STREAM_TOTAL_TIMEOUT * factor;
         let _guard = tokio::select! {
             biased;
             _ = chunks.closed() => return Ok(()),
@@ -811,7 +851,7 @@ impl AudioCppWorker {
             "options": options,
         });
         let url = format!("{}/v1/audio/speech", self.inner.base_url);
-        let send_wait = STREAM_IDLE_TIMEOUT
+        let send_wait = (STREAM_IDLE_TIMEOUT * factor)
             .min(deadline.saturating_duration_since(tokio::time::Instant::now()));
         if send_wait.is_zero() {
             return Err(model_err("本地声音克隆请求超时"));
@@ -919,7 +959,7 @@ impl AudioCppWorker {
             let wait = if saw_done {
                 Duration::from_millis(60)
             } else {
-                STREAM_IDLE_TIMEOUT
+                (STREAM_IDLE_TIMEOUT * factor)
                     .min(deadline.saturating_duration_since(tokio::time::Instant::now()))
             };
             if wait.is_zero() {

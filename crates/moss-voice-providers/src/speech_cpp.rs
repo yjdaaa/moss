@@ -48,6 +48,8 @@ struct SpawnedStreams {
 pub(crate) struct DevicePlan {
     candidates: Vec<Option<String>>,
     current: AtomicUsize,
+    /// `speech devices` 只列出 CPU、没有任何 GPU（含核显）：推理会跑在 CPU 上，超时需要放宽
+    cpu_only: bool,
 }
 
 impl DevicePlan {
@@ -58,6 +60,7 @@ impl DevicePlan {
         Self {
             candidates,
             current: AtomicUsize::new(0),
+            cpu_only: false,
         }
     }
 
@@ -103,6 +106,8 @@ struct WorkerInner {
     respawn_lock: Mutex<()>,
     spawner: Option<Arc<StreamSpawner>>,
     device_plan: Option<Arc<DevicePlan>>,
+    /// 超时放宽倍数（1～3）：跑在 CPU 上、或本机可用内存吃紧时放宽，慢电脑上不至于刚要加载完就被杀
+    timeout_factor: u32,
     io: Mutex<Option<WorkerIo>>,
     child: Mutex<Option<Child>>,
     stderr_tail: Mutex<Arc<Mutex<VecDeque<String>>>>,
@@ -311,15 +316,29 @@ fn plan_speech_devices(exe: &Path, model_path: &Path) -> DevicePlan {
             candidates.push(Some(trimmed.to_owned()));
         }
     }
+    let mut cpu_only = false;
     if !cfg!(target_os = "macos") {
         let need_mb = estimated_vram_need_mb(model_path);
+        let devices = probe_speech_devices(exe);
+        cpu_only = devices_are_cpu_only(&devices);
         candidates.extend(
-            speech_device_candidates(&probe_speech_devices(exe), need_mb)
+            speech_device_candidates(&devices, need_mb)
                 .into_iter()
                 .map(Some),
         );
     }
-    DevicePlan::new(candidates)
+    let mut plan = DevicePlan::new(candidates);
+    plan.cpu_only = cpu_only;
+    plan
+}
+
+/// 探测输出里有设备行、但没有任何 `gpu` / `igpu`：只能跑 CPU。输出为空（旧版或探测失败）按未知处理，返回 `false`。
+fn devices_are_cpu_only(devices_output: &str) -> bool {
+    let kinds: Vec<String> = devices_output
+        .lines()
+        .filter_map(|line| line.split_whitespace().nth(1).map(str::to_ascii_lowercase))
+        .collect();
+    kinds.iter().any(|k| k == "cpu") && !kinds.iter().any(|k| k == "gpu" || k == "igpu")
 }
 
 fn extract_worker_error(msg: &Value, fallback: &str) -> String {
@@ -391,9 +410,39 @@ impl SpeechCppWorker {
         if !model_path.is_file() {
             return Err(model_err("Qwen3-TTS 模型文件缺失，请重新下载"));
         }
+        // 加载前看本机内存（n157）：物理内存都装不下就直接说清楚（宿主会改用备用合成），吃紧则放宽超时并记一笔
+        let need_bytes = estimated_vram_need_mb(model_path).saturating_mul(1024 * 1024);
+        let fit = moss_process::sysmem::memory_fit(need_bytes);
+        if let moss_process::sysmem::MemoryFit::TooSmall {
+            total_bytes,
+            need_bytes,
+        } = fit
+        {
+            return Err(model_err(format!(
+                "这台电脑内存 {} 装不下 Qwen3-TTS（约需 {}），请换更小的合成模型",
+                moss_process::sysmem::gib_text(total_bytes),
+                moss_process::sysmem::gib_text(need_bytes),
+            )));
+        }
+        if let moss_process::sysmem::MemoryFit::Tight {
+            available_bytes,
+            need_bytes,
+        } = fit
+            && let Some(obs) = crate::local::helper_observer()
+        {
+            obs.stderr_line(
+                role,
+                &format!(
+                    "本机可用内存偏少（{} / 约需 {}），加载可能较慢，已放宽超时",
+                    moss_process::sysmem::gib_text(available_bytes),
+                    moss_process::sysmem::gib_text(need_bytes),
+                ),
+            );
+        }
         let exe_buf = exe.to_path_buf();
         let model_buf = model_path.to_path_buf();
         let plan = Arc::new(plan_speech_devices(exe, model_path));
+        let timeout_factor = (1 + u32::from(plan.cpu_only) + fit.timeout_factor() - 1).min(3);
         let plan_for_spawner = plan.clone();
         let spawner: Arc<StreamSpawner> = Arc::new(move |cancelled| {
             if cancelled() {
@@ -407,6 +456,7 @@ impl SpeechCppWorker {
             role,
             spawner,
             Some(plan),
+            timeout_factor,
             is_cancelled,
         )
     }
@@ -504,6 +554,7 @@ impl SpeechCppWorker {
         role: &'static str,
         spawner: Arc<StreamSpawner>,
         device_plan: Option<Arc<DevicePlan>>,
+        timeout_factor: u32,
         is_cancelled: &dyn Fn() -> bool,
     ) -> Result<Self, ProviderError> {
         let inner = Arc::new(WorkerInner {
@@ -517,6 +568,7 @@ impl SpeechCppWorker {
             respawn_lock: Mutex::new(()),
             spawner: Some(spawner.clone()),
             device_plan,
+            timeout_factor: timeout_factor.clamp(1, 3),
             io: Mutex::new(None),
             child: Mutex::new(None),
             stderr_tail: Mutex::new(Arc::new(Mutex::new(VecDeque::new()))),
@@ -580,6 +632,7 @@ impl SpeechCppWorker {
             respawn_lock: Mutex::new(()),
             spawner: None,
             device_plan: None,
+            timeout_factor: 1,
             io: Mutex::new(None),
             child: Mutex::new(None),
             stderr_tail: Mutex::new(Arc::new(Mutex::new(VecDeque::new()))),
@@ -685,7 +738,7 @@ impl SpeechCppWorker {
             })
             .map_err(|err| model_err(format!("创建 Qwen3-TTS 读线程失败：{err}")))?;
 
-        let ready_deadline = Instant::now() + READY_TIMEOUT;
+        let ready_deadline = Instant::now() + READY_TIMEOUT * inner.timeout_factor;
         let ready = loop {
             if is_cancelled() {
                 inner.kill_child_with_reason("操作已取消，MOSS 结束了它");
@@ -925,8 +978,10 @@ impl SpeechCppWorker {
             return Err(model_err(format!("向 Qwen3-TTS 发送请求失败：{err}")));
         }
 
-        let hard_deadline = Instant::now() + SYNTHESIZE_TOTAL_TIMEOUT;
-        let mut idle_deadline = (Instant::now() + SYNTHESIZE_IDLE_TIMEOUT).min(hard_deadline);
+        let factor = self.inner.timeout_factor;
+        let hard_deadline = Instant::now() + SYNTHESIZE_TOTAL_TIMEOUT * factor;
+        let mut idle_deadline =
+            (Instant::now() + SYNTHESIZE_IDLE_TIMEOUT * factor).min(hard_deadline);
         loop {
             if let ChunkSink::Stream(tx) = &sink
                 && tx.is_closed()
@@ -970,8 +1025,8 @@ impl SpeechCppWorker {
                     }
                     match msg.get("type").and_then(Value::as_str) {
                         Some("chunk") => {
-                            idle_deadline =
-                                (Instant::now() + SYNTHESIZE_IDLE_TIMEOUT).min(hard_deadline);
+                            idle_deadline = (Instant::now() + SYNTHESIZE_IDLE_TIMEOUT * factor)
+                                .min(hard_deadline);
                             let decoded = msg
                                 .get("pcm")
                                 .and_then(Value::as_str)
@@ -1001,8 +1056,8 @@ impl SpeechCppWorker {
                             }
                         }
                         Some("progress") => {
-                            idle_deadline =
-                                (Instant::now() + SYNTHESIZE_IDLE_TIMEOUT).min(hard_deadline);
+                            idle_deadline = (Instant::now() + SYNTHESIZE_IDLE_TIMEOUT * factor)
+                                .min(hard_deadline);
                             continue;
                         }
                         Some("end") => break Ok(()),
@@ -1535,6 +1590,14 @@ CPU        cpu   Intel Core i5, 16.0 GB, 10.0 GB free
             "旧版不支持 devices 时沿用 auto"
         );
 
+        assert!(!devices_are_cpu_only(dual_gpu), "有独显不算只有 CPU");
+        assert!(!devices_are_cpu_only(igpu_only), "有核显不算只有 CPU");
+        assert!(
+            devices_are_cpu_only("CPU        cpu   Intel Core i5, 16.0 GB, 10.0 GB free\n"),
+            "只列出 CPU 时放宽超时"
+        );
+        assert!(!devices_are_cpu_only(""), "探测不到按未知处理，不放宽");
+
         assert_eq!(
             parse_speech_device_memory_mb("x, 8.3 GB, 7.5 GB free"),
             (Some(8499), Some(7680))
@@ -1605,6 +1668,7 @@ CPU        cpu   Intel Core i5, 16.0 GB, 10.0 GB free
             "Qwen3-TTS 合成程序",
             spawner,
             Some(plan.clone()),
+            1,
             &|| false,
         )
         .expect("独显启动失败应自动退回默认 auto 并成功握手");
@@ -1658,6 +1722,7 @@ CPU        cpu   Intel Core i5, 16.0 GB, 10.0 GB free
             "Qwen3-TTS 合成程序",
             spawner,
             Some(plan),
+            1,
             &|| false,
         )
         .err()
@@ -1724,6 +1789,7 @@ CPU        cpu   Intel Core i5, 16.0 GB, 10.0 GB free
             "Qwen3-TTS 合成程序",
             spawner,
             None,
+            1,
             &|| false,
         )
         .unwrap();
@@ -1839,6 +1905,7 @@ CPU        cpu   Intel Core i5, 16.0 GB, 10.0 GB free
             "Qwen3-TTS 合成程序",
             spawner,
             None,
+            1,
             &|| false,
         )
         .unwrap();

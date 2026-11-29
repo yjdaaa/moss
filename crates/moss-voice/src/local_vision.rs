@@ -49,6 +49,11 @@ impl LocalVisionServer {
         if !gguf_path.is_file() || !mmproj_path.is_file() {
             return Err("本地视觉模型还没下载完整，请先在“本地模型”里下载".into());
         }
+        // 本机内存装不下就直接说清楚；吃紧则放宽加载超时（n157）
+        let memory_factor = crate::onejev::llama_memory_factor(
+            "本地视觉模型",
+            &[gguf_path.as_path(), mmproj_path.as_path()],
+        )?;
         let llama_bin = ensure_llama_runtime(models_root, mirror_hint, cancel, &|_| {})?;
         let cancelled = || cancel.load(Ordering::SeqCst);
         if cancelled() {
@@ -62,6 +67,7 @@ impl LocalVisionServer {
             &mmproj_path,
             &llama_bin,
             accelerator.clone(),
+            memory_factor,
             cancel,
         ) {
             Err(gpu_err) if accelerator.kind.uses_gpu() && !cancelled() => {
@@ -69,8 +75,16 @@ impl LocalVisionServer {
                     kind: crate::onejev::AcceleratorKind::Cpu,
                     device_detail: Some("GPU 启动失败后自动改用".into()),
                 };
-                Self::launch(model_id, &gguf_path, &mmproj_path, &llama_bin, cpu, cancel)
-                    .map_err(|cpu_err| format!("{gpu_err}；改用 CPU 重试也失败：{cpu_err}"))
+                Self::launch(
+                    model_id,
+                    &gguf_path,
+                    &mmproj_path,
+                    &llama_bin,
+                    cpu,
+                    memory_factor,
+                    cancel,
+                )
+                .map_err(|cpu_err| format!("{gpu_err}；改用 CPU 重试也失败：{cpu_err}"))
             }
             other => other,
         }
@@ -82,6 +96,7 @@ impl LocalVisionServer {
         mmproj_path: &Path,
         llama_bin: &Path,
         accelerator: DetectedAccelerator,
+        memory_factor: u32,
         cancel: &AtomicBool,
     ) -> Result<Self, String> {
         let cancelled = || cancel.load(Ordering::SeqCst);
@@ -124,13 +139,9 @@ impl LocalVisionServer {
         } else {
             Duration::from_secs(60)
         };
-        // CPU 加载比 GPU 慢得多：超时放宽一倍
-        let deadline = Instant::now()
-            + if accelerator.kind.uses_gpu() {
-                base_timeout
-            } else {
-                base_timeout * 2
-            };
+        // CPU 加载比 GPU 慢得多、内存吃紧会换页：各放宽一档（封顶 3 倍）
+        let factor = (memory_factor + u32::from(!accelerator.kind.uses_gpu())).min(3);
+        let deadline = Instant::now() + base_timeout * factor;
         loop {
             if cancelled() {
                 let _ = child.kill();

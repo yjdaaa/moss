@@ -284,6 +284,42 @@ impl BuiltinVoice {
                 || moss_voice::settings::jev_feedback_enabled(&self.settings_file()))
     }
 
+    /// 拉起 `python -m laya.serve`（无窗口、输出丢弃），设备由 `LAYA_DEVICE` 指定。
+    fn spawn_laya_serve(
+        py: &std::path::Path,
+        tmp_dir: &std::path::Path,
+        extra_models: &str,
+        device: &str,
+    ) -> Result<std::process::Child, String> {
+        let mut cmd = std::process::Command::new(py);
+        cmd.args(["-m", "laya.serve"])
+            .env("USE_TF", "0")
+            .env("HF_HUB_OFFLINE", "1")
+            .env("TMP", tmp_dir)
+            .env("TEMP", tmp_dir)
+            .env("LAYA_HOST", "127.0.0.1")
+            .env("LAYA_PORT", "18090")
+            .env("LAYA_DEVICE", device)
+            .env("LAYA_PRELOAD", "1")
+            .env("LAYA_MODELS", "multilingual")
+            .env("LAYA_DEFAULT_MODEL", "multilingual")
+            .env("LAYA_MAX_LOADED", "1")
+            .env("LAYA_IDLE_UNLOAD_SECONDS", "0")
+            .env("LAYA_MAX_TOKEN_BUDGET", "4096")
+            .env("LAYA_EXTRA_MODELS", extra_models)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            cmd.creation_flags(CREATE_NO_WINDOW);
+        }
+        cmd.spawn()
+            .map_err(|e| format!("启动本地 Laya 服务失败：{e}"))
+    }
+
     pub(super) fn select_laya_device(
         cuda_available: bool,
         mps_available: bool,
@@ -745,6 +781,9 @@ impl BuiltinVoice {
         }
 
         if canonical_id == moss_voice::settings::LOCAL_LAYA_JEV_MODEL {
+            // 本次调用亲自拉起的进程（解释器、临时目录、模型参数、设备），用于 GPU 起不来时改用 CPU 重起（n157）
+            let mut spawned: Option<(std::path::PathBuf, std::path::PathBuf, String, String)> =
+                None;
             if !already_alive {
                 let (laya_root, py) = Self::resolve_laya_python();
                 let env_device = std::env::var("MOSS_LAYA_DEVICE")
@@ -787,43 +826,55 @@ impl BuiltinVoice {
                         .as_deref()
                         != Some(canonical_id)
                 {
-                    let mut cmd = std::process::Command::new(&py);
-                    cmd.args(["-m", "laya.serve"])
-                        .env("USE_TF", "0")
-                        .env("HF_HUB_OFFLINE", "1")
-                        .env("TMP", &tmp_dir)
-                        .env("TEMP", &tmp_dir)
-                        .env("LAYA_HOST", "127.0.0.1")
-                        .env("LAYA_PORT", "18090")
-                        .env("LAYA_DEVICE", &laya_device)
-                        .env("LAYA_PRELOAD", "1")
-                        .env("LAYA_MODELS", "multilingual")
-                        .env("LAYA_DEFAULT_MODEL", "multilingual")
-                        .env("LAYA_MAX_LOADED", "1")
-                        .env("LAYA_IDLE_UNLOAD_SECONDS", "0")
-                        .env("LAYA_MAX_TOKEN_BUDGET", "4096")
-                        .env("LAYA_EXTRA_MODELS", extra_models)
-                        .stdin(std::process::Stdio::null())
-                        .stdout(std::process::Stdio::null())
-                        .stderr(std::process::Stdio::null());
-                    #[cfg(windows)]
-                    {
-                        use std::os::windows::process::CommandExt;
-                        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-                        cmd.creation_flags(CREATE_NO_WINDOW);
-                    }
-                    let child = cmd
-                        .spawn()
-                        .map_err(|e| format!("启动本地 Laya 服务失败：{e}"))?;
+                    let child = Self::spawn_laya_serve(&py, &tmp_dir, &extra_models, &laya_device)?;
                     runner.job = moss_voice::job::JobHandle::for_child(&child);
                     runner.child = Some(child);
                     runner.active_model = Some(canonical_id.to_owned());
                     runner.last_failure = None;
+                    spawned = Some((
+                        py.clone(),
+                        tmp_dir.clone(),
+                        extra_models.clone(),
+                        laya_device,
+                    ));
                 }
             }
             if wait_ready {
-                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(28);
+                let on_cpu = spawned.as_ref().is_some_and(|(_, _, _, dev)| dev == "cpu");
+                // CPU 上加载慢得多：等待放宽一倍（进程不会因超时被杀，下次请求仍可接上）
+                let mut deadline = std::time::Instant::now()
+                    + std::time::Duration::from_secs(if on_cpu { 56 } else { 28 });
                 while std::time::Instant::now() < deadline {
+                    // CUDA / MPS 显存不够或驱动不兼容时进程会在就绪前退出：自动改用 CPU 重起一次（n157）
+                    if let Some((py, tmp_dir, extra_models, device)) = spawned.as_ref()
+                        && device != "cpu"
+                        && let Ok(mut runner) = self.laya.lock()
+                        && runner.generation == start_generation
+                        && runner
+                            .child
+                            .as_mut()
+                            .is_some_and(|c| matches!(c.try_wait(), Ok(Some(_))))
+                    {
+                        let note = format!(
+                            "本地 Laya 在 {device} 上启动后提前退出（可能是显存不足或驱动不兼容），已自动改用 CPU 重新启动"
+                        );
+                        eprintln!("[moss-desktop] {note}");
+                        self.diagnostics.push_from(
+                            moss_voice_server::DiagSource::Moss,
+                            EventRecord::warn(DiagCategory::Model, note),
+                        );
+                        let child = Self::spawn_laya_serve(py, tmp_dir, extra_models, "cpu")?;
+                        runner.job = moss_voice::job::JobHandle::for_child(&child);
+                        runner.child = Some(child);
+                        spawned = Some((
+                            py.clone(),
+                            tmp_dir.clone(),
+                            extra_models.clone(),
+                            "cpu".to_owned(),
+                        ));
+                        deadline = std::time::Instant::now() + std::time::Duration::from_secs(56);
+                        continue;
+                    }
                     if self
                         .laya
                         .lock()

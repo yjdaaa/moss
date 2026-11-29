@@ -196,3 +196,61 @@ pub fn expected_gpu(models_root: &Path) -> bool {
 
 #[cfg(test)]
 mod tests;
+
+/// 加载 llama-server 模型前看本机内存（n157）：返回超时放宽倍数（吃紧 2、否则 1）；物理内存都装不下时返回清楚的错误。
+/// 所需内存按权重文件（含视觉投影）× 1.3 + 512 MB 估算——KV 缓存与运行时余量；读不到内存按未知不拦截。
+pub(crate) fn llama_memory_factor(
+    label: &str,
+    weight_files: &[&std::path::Path],
+) -> Result<u32, String> {
+    use moss_process::sysmem::{MemoryFit, gib_text, memory_fit};
+    let weights: u64 = weight_files
+        .iter()
+        .filter_map(|p| std::fs::metadata(p).ok())
+        .map(|m| m.len())
+        .sum();
+    let need = weights.saturating_mul(13) / 10 + 512 * 1024 * 1024;
+    match memory_fit(need) {
+        MemoryFit::TooSmall {
+            total_bytes,
+            need_bytes,
+        } => Err(format!(
+            "这台电脑内存 {} 装不下{label}（约需 {}），请换更小的模型",
+            gib_text(total_bytes),
+            gib_text(need_bytes)
+        )),
+        fit => Ok(fit.timeout_factor()),
+    }
+}
+
+#[cfg(test)]
+mod memory_check_tests {
+    use super::llama_memory_factor;
+
+    #[test]
+    fn missing_weights_never_block_and_return_a_valid_factor() {
+        let factor =
+            llama_memory_factor("测试模型", &[std::path::Path::new("/nonexistent.gguf")]).unwrap();
+        assert!(matches!(factor, 1 | 2), "{factor}");
+    }
+
+    // 稀疏文件：报告大小 64 TiB 但不占磁盘，模拟“物理内存装不下”的超大模型
+    #[cfg(unix)]
+    #[test]
+    fn model_larger_than_physical_memory_is_refused_with_a_clear_reason() {
+        if moss_process::sysmem::system_memory().is_none() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let huge = dir.path().join("huge.gguf");
+        std::fs::File::create(&huge)
+            .unwrap()
+            .set_len(64 << 40)
+            .unwrap();
+        let err = llama_memory_factor("本地 OneJev 模型", &[huge.as_path()]).unwrap_err();
+        assert!(
+            err.contains("装不下本地 OneJev 模型") && err.contains("GB"),
+            "{err}"
+        );
+    }
+}

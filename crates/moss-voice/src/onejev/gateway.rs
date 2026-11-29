@@ -207,6 +207,9 @@ impl OneJevGateway {
             );
         }
 
+        // 本机内存装不下就直接说清楚（Jev 失败会退回普通回答路径）；吃紧则放宽加载超时（n157）
+        let memory_factor =
+            super::llama_memory_factor("本地 OneJev 模型", &[&gguf_path, &mmproj_path])?;
         let llama_bin = ensure_llama_runtime(models_root, mirror_hint, cancel, &|_| {})?;
         if cancel.load(Ordering::SeqCst) {
             return Err("本地 OneJev 启动已取消".into());
@@ -278,12 +281,9 @@ impl OneJevGateway {
             } else {
                 Duration::from_secs(30)
             };
-            // CPU 加载数 GB 权重比 GPU 慢得多：超时放宽一倍，避免慢电脑上刚要加载完就被杀
-            let load_timeout = if accel.kind.uses_gpu() {
-                load_timeout
-            } else {
-                load_timeout * 2
-            };
+            // CPU 加载数 GB 权重比 GPU 慢得多、内存吃紧会换页：各放宽一档（封顶 3 倍），避免慢电脑上刚要加载完就被杀
+            let factor = (memory_factor + u32::from(!accel.kind.uses_gpu())).min(3);
+            let load_timeout = load_timeout * factor;
             let deadline = Instant::now() + load_timeout;
             let mut ready = false;
             while Instant::now() < deadline {

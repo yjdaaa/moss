@@ -1,6 +1,6 @@
 //! 子进程所在的 Job Object 句柄（Windows）：句柄关闭（含 MOSS 异常退出）时结束整个进程树，
 //! 不留孤儿进程。供 `moss-voice`（OneJev、本地视觉）、`moss-voice-providers`（`moss-voice-local`、`speech.cpp`）
-//! 与 `moss-voice-host`（Laya）统一共用。
+//! 与 `moss-voice-host`（Laya）统一共用。另提供 [`sysmem`]：加载本地大模型前读取本机物理内存。
 
 #[cfg(windows)]
 mod imp {
@@ -75,6 +75,8 @@ mod imp {
 }
 
 pub use imp::JobHandle;
+
+pub mod sysmem;
 
 #[cfg(test)]
 mod tests {
