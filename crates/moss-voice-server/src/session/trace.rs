@@ -691,6 +691,10 @@ pub(crate) fn voice_step_text(kind: &str, data: &Value) -> String {
             } else {
                 format!("播出「{}」", clip(&spoken.join(""), 100))
             };
+            let v2v_note = match data["voice_to_voice_ms"].as_u64() {
+                Some(ms) => format!("，说完到出声 {ms} ms"),
+                None => String::new(),
+            };
             let audio = match data["tts_file"].as_str() {
                 Some(file) => format!("，合成语音：{file}"),
                 None => String::new(),
@@ -707,7 +711,7 @@ pub(crate) fn voice_step_text(kind: &str, data: &Value) -> String {
                 String::new()
             };
             format!(
-                "本轮结束（{}）：{said}{audio}{fb_note}",
+                "本轮结束（{}）：{said}{audio}{v2v_note}{fb_note}",
                 outcome_label(text_of(data, "outcome"))
             )
         }
@@ -765,8 +769,12 @@ pub(crate) fn timing_step_text(timing: &Value) -> String {
                 .join("、")
         })
         .unwrap_or_default();
+    let v2v_note = match timing["voice_to_voice_ms"].as_u64() {
+        Some(ms) => format!("，说完到出声 {ms} ms"),
+        None => String::new(),
+    };
     format!(
-        "本轮各阶段耗时（{}，从开始拾音算起，毫秒）：{stages}",
+        "本轮各阶段耗时（{}，从开始拾音算起，毫秒{v2v_note}）：{stages}",
         outcome_label(text_of(timing, "outcome"))
     )
 }
@@ -1166,6 +1174,23 @@ impl<'a> Session<'a> {
             .rev()
             .find(|m| m.role == moss_voice_providers::Role::Assistant)
             .and_then(|m| m.content.clone());
+        let empty_stages = BTreeMap::new();
+        let stages_ref = turn
+            .timing
+            .as_ref()
+            .map(|t| &t.stages)
+            .unwrap_or(&empty_stages);
+        let voice_to_voice_ms = if turn.kind == TurnKind::Answer && !turn.report {
+            crate::compute_voice_to_voice_ms(
+                outcome,
+                turn.device_silent,
+                stages_ref,
+                turn.speech_end_at_ms,
+                turn.first_audio_frame_at_ms,
+            )
+        } else {
+            None
+        };
         let data = serde_json::json!({
             "turn_kind": format!("{:?}", turn.kind),
             "turn_kind_label": turn_kind_label(&format!("{:?}", turn.kind)),
@@ -1184,6 +1209,7 @@ impl<'a> Session<'a> {
             "text_reply": turn.debug_text_reply,
             "stages_ms": turn.timing.as_ref().map(|t| &t.stages),
             "tools_ms": turn.timing.as_ref().map(|t| &t.tools),
+            "voice_to_voice_ms": voice_to_voice_ms,
             "elapsed_ms": turn.started.elapsed().as_millis() as u64,
             "frames_sent": turn.frames_sent,
             "tts_fallback_sentences": turn.tts_fallback_sentences,

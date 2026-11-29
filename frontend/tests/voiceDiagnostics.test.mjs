@@ -12,10 +12,13 @@ import {
   readDismissedVoiceHints,
   restoreVoiceHint,
   visibleVoiceHints,
+  VOICE_TURN_LATENCY_HINT,
   voiceErrorText,
   voiceEventDropNotices,
   voiceEventView,
+  voiceLatencySummaryView,
   voiceOutcomeLabel,
+  voiceTurnLatencyText,
 } from "../src/voiceState.js";
 
 test("诊断分类闭集与 Rust DiagCategory 一致，每类都有大白话原因；出问题的类有下一步", () => {
@@ -183,4 +186,160 @@ test("语音中心顶部提示拆成独立可关闭条目，严格模式条保�
   assert.deepEqual(readDismissedVoiceHints(throwingStorage), []);
   assert.deepEqual(dismissVoiceHint([], "strict_off", throwingStorage), ["strict_off"]);
   assert.deepEqual(restoreVoiceHint(["strict_off", "ota_official"], "strict_off", throwingStorage), ["ota_official"]);
+});
+
+test("n159 语音链路测速统一：大白话一位小数文案、服务摘要单处展示与禁统计术语", async () => {
+  assert.equal(voiceTurnLatencyText(1234), "说完到出声 1.2 秒");
+  assert.equal(voiceTurnLatencyText(850), "说完到出声 0.9 秒");
+  assert.equal(voiceTurnLatencyText(0), "说完到出声 0.0 秒");
+  assert.equal(voiceTurnLatencyText(null), "", "未出声轮次为 null 时不显示 0.0 秒");
+  assert.equal(voiceTurnLatencyText(undefined), "");
+  assert.equal(voiceTurnLatencyText(Number.NaN), "");
+  assert.equal(voiceTurnLatencyText(-10), "");
+  assert.equal(VOICE_TURN_LATENCY_HINT, "从你说完到小智开始出声");
+
+  assert.equal(voiceLatencySummaryView(null), null);
+  assert.equal(
+    voiceLatencySummaryView({
+      latency_summary: { window: 20, sample_count: 0, latest_ms: null, median_ms: null, p90_ms: null },
+    }),
+    null,
+  );
+  const summaryView = voiceLatencySummaryView({
+    latency_summary: {
+      window: 20,
+      sample_count: 8,
+      latest_ms: 860,
+      median_ms: 1240,
+      p90_ms: 1620,
+    },
+  });
+  assert.equal(summaryView.shortText, "小智开口约 1.2 秒");
+  assert.equal(summaryView.hintText, "最近 8 轮的一般水平：从你说完到小智开始出声");
+  assert.equal(summaryView.medianMs, 1240);
+  assert.equal(summaryView.p90Ms, 1620);
+
+  // SSR 渲染核验：仅在 BuiltinServicePanel 折叠摘要显示最近轮次一般水平，对话记录与计时列表显示一位小数，全界面不含“中位/P90/首帧/VAD”
+  const [{ createServer }, React, { renderToStaticMarkup }] = await Promise.all([
+    import("vite"),
+    import("react"),
+    import("react-dom/server"),
+  ]);
+  const prevWindow = globalThis.window;
+  globalThis.window = {
+    location: { origin: "http://127.0.0.1:18888" },
+    addEventListener() {},
+    removeEventListener() {},
+  };
+  const server = await createServer({
+    root: new URL("../", import.meta.url).pathname,
+    logLevel: "silent",
+    server: { middlewareMode: true },
+  });
+  try {
+    const [{ LiveDebugTraces }, { BuiltinServicePanel }, { BuiltinModelGroups }] = await Promise.all([
+      server.ssrLoadModule("/src/components/voice-builtin/LiveDebugTraces.jsx"),
+      server.ssrLoadModule("/src/components/voice-builtin/BuiltinServicePanel.jsx"),
+      server.ssrLoadModule("/src/components/voice-builtin/BuiltinModelGroups.jsx"),
+    ]);
+    const status = {
+      running: true,
+      mode: "chat",
+      ws_port: 8000,
+      http_port: 8003,
+      ota_url: "http://moss.local:8003/xiaozhi/ota/",
+      sessions: [],
+      devices: [],
+      debug_enabled: true,
+      latency_summary: {
+        window: 20,
+        sample_count: 6,
+        latest_ms: 850,
+        median_ms: 1240,
+        p90_ms: 1480,
+      },
+      debug_traces: [
+        {
+          id: 1,
+          turn: 1,
+          session_id: "s-1",
+          device_id: "dev-1",
+          at: 1_790_000_001,
+          raw_asr: "你好",
+          corrected_asr: "你好",
+          tools: [],
+          reply: "我在待命。",
+          spoken: "我在待命。",
+          outcome: "done",
+          voice_to_voice_ms: 850,
+        },
+        {
+          id: 2,
+          turn: 2,
+          session_id: "s-1",
+          device_id: "dev-1",
+          at: 1_790_000_010,
+          raw_asr: "嗯",
+          corrected_asr: "嗯",
+          tools: [],
+          reply: "",
+          spoken: "",
+          outcome: "ignored",
+          voice_to_voice_ms: null,
+        },
+      ],
+      timings: [
+        {
+          session_id: "s-1",
+          device_id: "dev-1",
+          at_ms: 1_790_000_001_000,
+          turn: 1,
+          outcome: "done",
+          voice_to_voice_ms: 850,
+          models: ["qwen-asr", "qwen-llm", "qwen-tts"],
+          stages: { recording_start: 0, vad_start: 120, vad_end: 800, first_audio_frame: 1650, turn_end: 2500 },
+          tools: [],
+        },
+      ],
+      models: {
+        asr: { configured: true, kind: "openai", url: "https://example.invalid/v1", model: "asr-1", key_set: true },
+        llm: { configured: true, kind: "openai", url: "https://example.invalid/v1", model: "llm-1", key_set: true },
+        tts: { configured: true, kind: "openai", url: "https://example.invalid/v1", model: "tts-1", voice: "alloy", key_set: true },
+      },
+      local: {
+        settings: { vad: false, asr: false, tts: false, jev_filter_enabled: false },
+        models: [],
+      },
+    };
+    const tracesHtml = renderToStaticMarkup(
+      React.createElement(LiveDebugTraces, { builtin: { status } }),
+    );
+    assert.match(tracesHtml, /title="从你说完到小智开始出声"[^>]*>说完到出声 0\.9 秒/, "对话记录与计时列表显示一位小数与大白话提示");
+    assert.doesNotMatch(tracesHtml, /说完到出声 0\.0 秒/, "未出声轮次绝不显示 0.0 秒");
+    assert.doesNotMatch(tracesHtml, /小智开口约|最近 6 轮/, "对话记录分组摘要不重复显示最近轮次汇总");
+
+    const serviceHtml = renderToStaticMarkup(
+      React.createElement(BuiltinServicePanel, { builtin: { status, busy: false, act() {} } }),
+    );
+    assert.match(
+      serviceHtml,
+      /class="voice-group-summary[^"]*"[^>]*>运行中 · 对话模式 · 0 台在线 · <span title="最近 6 轮的一般水平：从你说完到小智开始出声">小智开口约 1\.2 秒<\/span>/,
+      "最近轮次汇总只在服务面板折叠摘要行显示",
+    );
+    assert.doesNotMatch(serviceHtml, /voice-service-latency-summary/, "不保留重复胶囊");
+
+    const modelsHtml = renderToStaticMarkup(
+      React.createElement(BuiltinModelGroups, {
+        builtin: { status, busy: false, setBusy() {}, setStatus() {} },
+      }),
+    );
+    assert.doesNotMatch(modelsHtml, /voice-builtin-latency-summary|小智开口约/, "当前语音链路旁不再重复显示汇总胶囊");
+
+    for (const html of [tracesHtml, serviceHtml, modelsHtml]) {
+      assert.doesNotMatch(html, /中位|P90|首帧|VAD/, "界面不出现统计或协议术语");
+    }
+  } finally {
+    await server.close();
+    globalThis.window = prevWindow;
+  }
 });

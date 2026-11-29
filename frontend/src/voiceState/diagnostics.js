@@ -402,11 +402,47 @@ export function maskLogLine(line) {
 
 export const VOICE_TIMING_STAGES = {
   barge_in: "自然插话确认",
-  recording_start: "开始拾音", vad_start: "VAD 确认开始", vad_end: "VAD 判停", utterance_end: "说完 / 松开", text_injected: "文字直通注入", smart_turn: "语义判停",
+  recording_start: "开始拾音", vad_start: "判停确认开口", vad_end: "判停确认说完", utterance_end: "说完 / 松开", text_injected: "文字直通注入", smart_turn: "语义判停",
   interim_stop: "中间结果命中停止", final_asr: "最终识别", jev_filter: "Jev 筛选分流", fast_route: "快捷路由",
   first_llm_delta: "模型首字", llm_done: "模型完成", first_sentence: "第一句切出", first_synthesis_start: "首次合成开始",
-  first_synthesis_ready: "首段音频就绪", first_audio_frame: "首帧发给设备", turn_end: "本轮结束",
+  first_synthesis_ready: "首段音频就绪", first_audio_frame: "开始向小智出声", turn_end: "本轮结束",
 };
+
+/** 单轮“说完到出声”鼠标悬停提示。 */
+export const VOICE_TURN_LATENCY_HINT = "从你说完到小智开始出声";
+
+/** 毫秒转一位小数秒数字串（四舍五入到 0.1 秒）；空值、非数字或负数返回空串（未出声轮次绝不显示 `0.0`）。 */
+export function formatVoiceSeconds(ms) {
+  if (typeof ms !== "number" || !Number.isFinite(ms) || ms < 0) return "";
+  return (Math.round(ms / 100) / 10).toFixed(1);
+}
+
+/** 单轮“说完到出声 X.X 秒”文案；未出声或无语音输入轮次返回空串。 */
+export function voiceTurnLatencyText(ms) {
+  const sec = formatVoiceSeconds(ms);
+  return sec ? `说完到出声 ${sec} 秒` : "";
+}
+
+/** 最近有效轮次的一般水平摘要视图（来自 `voice_builtin_status.latency_summary`，仅在服务面板折叠摘要显示）；无有效样本时返回 `null`。 */
+export function voiceLatencySummaryView(statusOrSummary) {
+  const summary = statusOrSummary && typeof statusOrSummary === "object" && "latency_summary" in statusOrSummary
+    ? statusOrSummary.latency_summary
+    : statusOrSummary;
+  const sampleCount = Number(summary?.sample_count) || 0;
+  const windowSize = Number(summary?.window) || 20;
+  if (sampleCount <= 0) return null;
+  const typicalSec = formatVoiceSeconds(summary?.median_ms);
+  if (!typicalSec) return null;
+  return {
+    sampleCount,
+    windowSize,
+    medianMs: summary.median_ms,
+    p90Ms: typeof summary?.p90_ms === "number" && Number.isFinite(summary.p90_ms) && summary.p90_ms >= 0 ? summary.p90_ms : null,
+    latestMs: typeof summary?.latest_ms === "number" && Number.isFinite(summary.latest_ms) && summary.latest_ms >= 0 ? summary.latest_ms : null,
+    shortText: `小智开口约 ${typicalSec} 秒`,
+    hintText: `最近 ${sampleCount} 轮的一般水平：从你说完到小智开始出声`,
+  };
+}
 
 /** 复制只取诊断字段；不复制完整服务状态、对话或模型地址。
  * n68：带会话号、设备编号与结束时间；后端新增的阶段也照抄（名称为原始键），只要值是有限数字。 */
@@ -415,11 +451,14 @@ export function voiceTimingReport(timings) {
     const stages = item?.stages && typeof item.stages === "object" ? item.stages : {};
     const known = Object.keys(VOICE_TIMING_STAGES).filter((key) => Number.isFinite(stages[key]));
     const extra = Object.keys(stages).filter((key) => !VOICE_TIMING_STAGES[key] && Number.isFinite(stages[key])).sort();
+    const rawV2v = item?.voice_to_voice_ms;
+    const voiceToVoiceMs = typeof rawV2v === "number" && Number.isFinite(rawV2v) && rawV2v >= 0 ? rawV2v : null;
     return {
       session_id: String(item?.session_id ?? ""),
       device_id: String(item?.device_id ?? ""),
       at_ms: Number.isFinite(item?.at_ms) ? item.at_ms : null,
       turn: item?.turn, outcome: item?.outcome,
+      voice_to_voice_ms: voiceToVoiceMs,
       models: (Array.isArray(item?.models) ? item.models : []).map(String),
       stages: Object.fromEntries([...known, ...extra].map((key) => [key, stages[key]])),
       tools: (Array.isArray(item?.tools) ? item.tools : []).slice(0, 50).map(({ name, ms }) => ({ name, ms })),

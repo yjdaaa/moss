@@ -17,6 +17,8 @@ pub const MAX_INFO_EVENTS: usize = 300;
 pub const MAX_PROBLEM_EVENTS: usize = 200;
 /// 对话耗时最多保留轮数。
 pub const MAX_TIMINGS: usize = 50;
+/// 近期“说完 → 首帧下发”速度汇总窗口（最多统计最近 20 个有效出声轮次）。
+pub const LATENCY_SUMMARY_WINDOW: usize = 20;
 const MAX_DEBUG_TRACES: usize = 100;
 const MAX_TURN_DETAILS: usize = 100;
 const MAX_DEBUG_TEXT_CHARS: usize = 2000;
@@ -103,6 +105,9 @@ pub struct TurnDetail {
     pub speech_end_at_ms: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub first_audio_frame_at_ms: Option<u64>,
+    /// 用户说完（`vad_end` / `speech_end`）到第一帧音频下发给设备（`first_audio_frame`）的毫秒数；未出声或无语音输入轮次为 `None`。
+    #[serde(default)]
+    pub voice_to_voice_ms: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub peak_uplink_level: Option<u8>,
     /// n147 本轮通过本地兜底合成产出的句数（0 表示全部由主合成完成）
@@ -155,6 +160,9 @@ pub struct TurnDebugTrace {
     /// 完整过程记录开启时落盘的用户录音相对路径。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trace_audio_file: Option<String>,
+    /// 用户说完（`vad_end` / `speech_end`）到第一帧音频下发给设备（`first_audio_frame`）的毫秒数；未出声或无语音输入轮次为 `None`（兼容旧记录反序列化）。
+    #[serde(default)]
+    pub voice_to_voice_ms: Option<u64>,
 }
 
 pub fn scrub_debug_text(raw: &str) -> String {
@@ -166,14 +174,14 @@ pub fn scrub_debug_text_flagged(raw: &str) -> (String, bool) {
     moss_voice_providers::scrub_text_with_options(raw, false, MAX_DEBUG_TEXT_CHARS, false)
 }
 
-#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, serde::Deserialize, PartialEq, Eq)]
 pub struct ToolTiming {
     pub name: String,
     pub ms: u64,
 }
 
 /// 内存诊断：受控字段，不保存对话、音频、地址或凭据。
-#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, serde::Deserialize, PartialEq, Eq)]
 pub struct TurnTiming {
     pub session_id: String,
     /// 本轮所在设备（2026-11-07 n68：排障时要知道是哪台小智）。
@@ -186,6 +194,97 @@ pub struct TurnTiming {
     pub stages: BTreeMap<String, u64>,
     pub tools: Vec<ToolTiming>,
     pub outcome: String,
+    /// 用户说完（VAD 判停 `vad_end` 或松键/快路径 `utterance_end`/`interim_stop`）到第一帧音频下发给设备（`first_audio_frame`）的毫秒数；
+    /// 没有出声的轮次（被忽略、合成失败、常连静音待机、被打断前未出声、纯文字直通）为 `None`，绝不记 0。
+    #[serde(default)]
+    pub voice_to_voice_ms: Option<u64>,
+}
+
+/// 最近有效对话轮次的“说完 → 首帧下发”速度汇总（最多统计最近 [`LATENCY_SUMMARY_WINDOW`] = 20 个有效出声轮次）。
+#[derive(Debug, Clone, Default, Serialize, serde::Deserialize, PartialEq, Eq)]
+pub struct VoiceLatencySummary {
+    /// 统计窗口大小（固定为 [`LATENCY_SUMMARY_WINDOW`] = 20）。
+    pub window: usize,
+    /// 实际纳入统计的有效出声轮次数（`0..=20`）。
+    pub sample_count: usize,
+    /// 最近一轮有效 `voice_to_voice_ms`（无有效轮次时为 `None`）。
+    pub latest_ms: Option<u64>,
+    /// 中位数（毫秒；偶数样本取中间两项均值，无有效轮次时为 `None`）。
+    pub median_ms: Option<u64>,
+    /// P90 分位数（毫秒；nearest-rank `ceil(0.9 * N) - 1`，无有效轮次时为 `None`）。
+    pub p90_ms: Option<u64>,
+}
+
+/// 计算单轮 `voice_to_voice_ms`（用户说完 → 第一帧音频下发给设备）。
+///
+/// - 起点：优先取 VAD 判定说完时刻 `stages["vad_end"]`；按键说话、超长收口或停止快路径无 `vad_end` 时取
+///   `stages["utterance_end"]` / `stages["interim_stop"]`；阶段表未给出时回退 `speech_end_at_ms`。
+///   纯文字直通（`text_injected`）无语音说完时刻，返回 `None`。
+/// - 终点：`stages["first_audio_frame"]`（或回退 `first_audio_frame_at_ms`）。
+/// - 未实际向设备下发语音帧的轮次（`ignored`、`not_for_me`、`tts_failed`、`music_started`、
+///   常连静音待机 `device_silent`、被打断或断开前未出声）一律返回 `None`，不记 `0`。
+pub fn compute_voice_to_voice_ms(
+    outcome: &str,
+    device_silent: bool,
+    stages: &BTreeMap<String, u64>,
+    speech_end_at_ms: Option<u64>,
+    first_audio_frame_at_ms: Option<u64>,
+) -> Option<u64> {
+    if device_silent
+        || matches!(
+            outcome,
+            "ignored" | "not_for_me" | "tts_failed" | "music_started"
+        )
+    {
+        return None;
+    }
+    if let Some(&first_frame) = stages.get("first_audio_frame") {
+        let start = stages
+            .get("vad_end")
+            .or_else(|| stages.get("utterance_end"))
+            .or_else(|| stages.get("interim_stop"))
+            .copied()?;
+        return Some(first_frame.saturating_sub(start));
+    }
+    let (end_ms, first_ms) = speech_end_at_ms.zip(first_audio_frame_at_ms)?;
+    Some(first_ms.saturating_sub(end_ms))
+}
+
+/// 按时间从新到旧传入有效轮次耗时样本，截取最近 [`LATENCY_SUMMARY_WINDOW`] 个计算中位数与 P90。
+pub fn summarize_voice_to_voice_ms(
+    newest_first_samples: impl IntoIterator<Item = u64>,
+) -> VoiceLatencySummary {
+    let recent: Vec<u64> = newest_first_samples
+        .into_iter()
+        .take(LATENCY_SUMMARY_WINDOW)
+        .collect();
+    if recent.is_empty() {
+        return VoiceLatencySummary {
+            window: LATENCY_SUMMARY_WINDOW,
+            sample_count: 0,
+            latest_ms: None,
+            median_ms: None,
+            p90_ms: None,
+        };
+    }
+    let latest_ms = recent.first().copied();
+    let mut sorted = recent;
+    sorted.sort_unstable();
+    let n = sorted.len();
+    let mid = n / 2;
+    let median_ms = if n.is_multiple_of(2) {
+        (sorted[mid - 1] + sorted[mid]) / 2
+    } else {
+        sorted[mid]
+    };
+    let p90_idx = (n * 90).div_ceil(100).saturating_sub(1).min(n - 1);
+    VoiceLatencySummary {
+        window: LATENCY_SUMMARY_WINDOW,
+        sample_count: n,
+        latest_ms,
+        median_ms: Some(median_ms),
+        p90_ms: Some(sorted[p90_idx]),
+    }
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -401,6 +500,7 @@ struct LogInner {
     info: VecDeque<ServerEvent>,
     problems: VecDeque<ServerEvent>,
     timings: VecDeque<TurnTiming>,
+    voice_to_voice_samples: VecDeque<u64>,
     drops: EventDrops,
 }
 
@@ -541,6 +641,12 @@ impl DiagnosticsLog {
             trace.record("voice", &flow, "timing", &step, value);
         }
         let mut inner = self.lock();
+        if let Some(ms) = timing.voice_to_voice_ms {
+            inner.voice_to_voice_samples.push_back(ms);
+            while inner.voice_to_voice_samples.len() > LATENCY_SUMMARY_WINDOW {
+                inner.voice_to_voice_samples.pop_front();
+            }
+        }
         inner.timings.push_back(timing);
         while inner.timings.len() > MAX_TIMINGS {
             inner.timings.pop_front();
@@ -551,6 +657,12 @@ impl DiagnosticsLog {
     /// 耗时记录，新的在前。
     pub fn timings(&self) -> Vec<TurnTiming> {
         self.lock().timings.iter().rev().cloned().collect()
+    }
+
+    /// 最近 20 个有效出声轮次的“说完 → 首帧下发”速度汇总（中位数与 P90）。
+    pub fn latency_summary(&self) -> VoiceLatencySummary {
+        let inner = self.lock();
+        summarize_voice_to_voice_ms(inner.voice_to_voice_samples.iter().rev().copied())
     }
 }
 
@@ -594,6 +706,9 @@ impl LiveState {
     }
     pub fn timings(&self) -> Vec<TurnTiming> {
         self.log.timings()
+    }
+    pub fn latency_summary(&self) -> VoiceLatencySummary {
+        self.log.latency_summary()
     }
     pub fn debug_enabled(&self) -> bool {
         self.debug_enabled
@@ -1053,6 +1168,7 @@ mod tests {
                 stages: BTreeMap::from([("final_asr".into(), 12)]),
                 tools: vec![],
                 outcome: "done".into(),
+                voice_to_voice_ms: None,
             });
         }
         assert_eq!(state.timings().len(), MAX_TIMINGS);
@@ -1069,8 +1185,148 @@ mod tests {
                 "session_id",
                 "stages",
                 "tools",
-                "turn"
+                "turn",
+                "voice_to_voice_ms"
             ]
+        );
+    }
+
+    #[test]
+    fn voice_to_voice_ms_computation_and_recent_20_median_p90_summary() {
+        // 1. 正常 VAD 出声：优先以 vad_end 为起点，first_audio_frame 为终点
+        let normal_vad = BTreeMap::from([
+            ("recording_start".to_owned(), 0),
+            ("vad_start".to_owned(), 120),
+            ("vad_end".to_owned(), 980),
+            ("utterance_end".to_owned(), 1_130),
+            ("final_asr".to_owned(), 1_310),
+            ("first_audio_frame".to_owned(), 1_830),
+            ("turn_end".to_owned(), 2_600),
+        ]);
+        assert_eq!(
+            compute_voice_to_voice_ms("done", false, &normal_vad, Some(10_980), Some(11_830)),
+            Some(850)
+        );
+
+        // 2. 手动按住说话（无 vad_end）以 utterance_end 为起点
+        let manual = BTreeMap::from([
+            ("recording_start".to_owned(), 0),
+            ("utterance_end".to_owned(), 700),
+            ("first_audio_frame".to_owned(), 1_420),
+        ]);
+        assert_eq!(
+            compute_voice_to_voice_ms("done", false, &manual, Some(5_700), Some(6_420)),
+            Some(720)
+        );
+
+        // 3. 没有出声的轮次（被忽略、合成失败、静音待机、被打断前未出声、纯文字直通）一律记为空（None），绝不记 0
+        assert_eq!(
+            compute_voice_to_voice_ms("ignored", false, &normal_vad, Some(1_000), Some(1_800)),
+            None
+        );
+        assert_eq!(
+            compute_voice_to_voice_ms("not_for_me", false, &normal_vad, Some(1_000), Some(1_800)),
+            None
+        );
+        assert_eq!(
+            compute_voice_to_voice_ms("tts_failed", false, &normal_vad, Some(1_000), Some(1_800)),
+            None
+        );
+        assert_eq!(
+            compute_voice_to_voice_ms("done", true, &normal_vad, Some(1_000), Some(1_800)),
+            None,
+            "常连静音待机未向设备发音频，须记为空"
+        );
+        let interrupted_before_audio = BTreeMap::from([
+            ("recording_start".to_owned(), 0),
+            ("vad_end".to_owned(), 900),
+            ("utterance_end".to_owned(), 900),
+            ("first_llm_delta".to_owned(), 1_250),
+            ("turn_end".to_owned(), 1_300),
+        ]);
+        assert_eq!(
+            compute_voice_to_voice_ms(
+                "interrupted",
+                false,
+                &interrupted_before_audio,
+                Some(1_900),
+                None
+            ),
+            None,
+            "被打断前未出声须记为空"
+        );
+        let text_inject = BTreeMap::from([
+            ("text_injected".to_owned(), 0),
+            ("first_audio_frame".to_owned(), 410),
+        ]);
+        assert_eq!(
+            compute_voice_to_voice_ms("done", false, &text_inject, None, Some(2_410)),
+            None,
+            "纯文字直通无语音说完时刻，记为空"
+        );
+
+        // 4. 旧版 TurnDebugTrace JSON 缺省兼容反序列化为 None
+        let legacy_trace: TurnDebugTrace = serde_json::from_value(serde_json::json!({
+            "session_id": "s-legacy",
+            "turn": 1,
+            "at": 100,
+            "raw_asr": "你好",
+            "corrected_asr": "你好",
+            "tools": [],
+            "reply": "我在",
+            "outcome": "done"
+        }))
+        .unwrap();
+        assert_eq!(legacy_trace.voice_to_voice_ms, None);
+
+        // 5. DiagnosticsLog 最近 20 个有效轮次中位数与 P90（忽略 None 轮次，超过 20 个有效轮次时只看最近 20 个）
+        let log = DiagnosticsLog::new();
+        assert_eq!(
+            log.latency_summary(),
+            VoiceLatencySummary {
+                window: 20,
+                sample_count: 0,
+                latest_ms: None,
+                median_ms: None,
+                p90_ms: None,
+            }
+        );
+
+        // 先推入 5 个较早的极端慢轮（9000 ms），随后推入 20 个有效轮次（100, 200, ..., 2000 ms）并夹杂若干未出声轮次
+        let mut turn_id = 0u64;
+        let mut push_turn = |outcome: &str, v2v: Option<u64>| {
+            turn_id += 1;
+            log.finish_timing(TurnTiming {
+                session_id: "s-sum".into(),
+                device_id: "dev-sum".into(),
+                at_ms: 10_000 + turn_id,
+                turn: turn_id,
+                models: vec!["asr".into(), "llm".into(), "tts".into()],
+                stages: BTreeMap::new(),
+                tools: vec![],
+                outcome: outcome.into(),
+                voice_to_voice_ms: v2v,
+            });
+        };
+        for _ in 0..5 {
+            push_turn("done", Some(9_000));
+        }
+        for i in 1..=20u64 {
+            push_turn("ignored", None);
+            push_turn("tts_failed", None);
+            push_turn("done", Some(i * 100));
+        }
+        let summary = log.latency_summary();
+        // 最近 20 个有效样本为 100..=2000：中位数 = (1000 + 1100) / 2 = 1050，P90 = 第 18 个 = 1800，最新 = 2000
+        assert_eq!(
+            summary,
+            VoiceLatencySummary {
+                window: 20,
+                sample_count: 20,
+                latest_ms: Some(2_000),
+                median_ms: Some(1_050),
+                p90_ms: Some(1_800),
+            }
         );
     }
 

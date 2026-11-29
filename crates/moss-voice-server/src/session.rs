@@ -188,6 +188,8 @@ struct Listening {
     speech_began_at: Option<Instant>,
     /// VC3 本轮确认开始说话的 Unix 毫秒时间戳（供拾音判停归因与外放时间轴对齐）
     speech_began_at_ms: Option<u64>,
+    /// VAD 判定说完的 Unix 毫秒时间戳（续听再次开口时重置；无 VAD 时由松键收口时刻补齐）
+    speech_end_at_ms: Option<u64>,
     /// VC2/VC3 本轮拾音期间上行峰值音量（0..=100）
     peak_uplink_level: u8,
     /// 本轮已累计的有效说话采样数（不含自动模式起音前的纯静音 preroll）

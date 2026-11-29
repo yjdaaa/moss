@@ -1906,6 +1906,7 @@ test("整链连贯测试视图与麦克风单声道 WAV 打包编码（2026-11-1
   const okView = chainTestPipelineView({
     ok: true,
     total_ms: 1420,
+    first_audio_ms: 880,
     seed_source: "内置测试人声：“你好”",
     input_audio_data_url: "data:audio/wav;base64,AA==",
     recognized_text: "你好",
@@ -1925,9 +1926,23 @@ test("整链连贯测试视图与麦克风单声道 WAV 打包编码（2026-11-1
   assert.equal(okView.summary.ok, true);
   assert.equal(okView.results.vad.ok, true);
   assert.equal(okView.results.jev.skipped, true);
+  assert.equal(okView.chainMeta.firstAudioMs, 880);
+  assert.equal(okView.chainMeta.firstAudioText, "首音频约 0.9 秒（估算）");
+  assert.equal(okView.chainMeta.firstAudioHint, "识别 + 想出第一句 + 合成第一段 的大概用时");
   assert.equal(okView.chainMeta.recognizedText, "你好");
   assert.equal(okView.chainMeta.replyText, "我在待命。");
   assert.equal(okView.chainMeta.replyAudioUrl, "data:audio/wav;base64,BB==");
+
+  const failStepView = chainTestPipelineView({
+    ok: false,
+    failed_step: "llm",
+    total_ms: 400,
+    first_audio_ms: null,
+    steps: { llm: { ok: false, skipped: false, detail: "HTTP 401" } },
+  });
+  assert.equal(failStepView.chainMeta.firstAudioMs, null);
+  assert.equal(failStepView.chainMeta.firstAudioText, "");
+  assert.equal(failStepView.chainMeta.firstAudioHint, "");
 
   const errView = chainTestPipelineView(null, new Error("后台未启动"));
   assert.equal(errView.summary.ok, false);

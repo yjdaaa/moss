@@ -42,13 +42,14 @@ pub use voice::DeleteVoiceDeviceOutcome;
 /// v20（2026-11-18）：`voice_devices` 增加 `status_revision` 递增修订号，用于 USB 配网并发撤销 CAS 校验。
 /// v21（2026-11-27 VA）：`voice_chat_logs` 增加 `simulated` 模拟轮次标记，区分真实语音与文字直通联调轮次。
 /// v22（2026-11-27 VC1）：`voice_chat_logs` 增加 `bench_window` 测试时间窗标记，区分“模拟（整体测试）”与文字直通“模拟”。
-pub const SCHEMA_VERSION: i64 = 22;
+/// v23（2026-11-29 n159）：`voice_chat_logs` 增加可空 `voice_to_voice_ms` 列，保存单轮“说完→首帧下发”毫秒数（未出声或旧记录为 NULL）。
+pub const SCHEMA_VERSION: i64 = 23;
 
 const AUDIT_LOG_MAX_ROWS: i64 = 2000;
 pub const VOICE_CHAT_LOGS_MAX_ROWS: i64 = 500;
 
 /// n81 本机持久化的语音对话记录（单轮识别原话、纠偏文本、工具调用 JSON、完整回复与实际已播句子）。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct VoiceChatLogRecord {
     pub id: i64,
     pub at_ms: i64,
@@ -67,6 +68,8 @@ pub struct VoiceChatLogRecord {
     pub simulated: bool,
     #[serde(default)]
     pub bench_window: bool,
+    #[serde(default)]
+    pub voice_to_voice_ms: Option<u64>,
 }
 
 /// NV10 语音记忆摘要；仅受用户开启开关后由上层服务读写，不含原始语音。

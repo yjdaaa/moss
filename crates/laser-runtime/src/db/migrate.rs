@@ -569,6 +569,24 @@ impl RuntimeDb {
                 "INSERT INTO schema_version(version,applied_at) VALUES(22,unixepoch());",
             )?;
         }
+        if current.unwrap_or(0) < 23 {
+            // 2026-11-29（n159）：voice_chat_logs 增加可空 voice_to_voice_ms 列，记录单轮“说完→首帧下发”毫秒数（未出声或旧记录为 NULL）。
+            let existing = {
+                let mut statement =
+                    tx.prepare("SELECT name FROM pragma_table_info('voice_chat_logs')")?;
+                statement
+                    .query_map([], |r| r.get::<_, String>(0))?
+                    .collect::<Result<Vec<_>, _>>()?
+            };
+            if !existing.iter().any(|name| name == "voice_to_voice_ms") {
+                tx.execute_batch(
+                    "ALTER TABLE voice_chat_logs ADD COLUMN voice_to_voice_ms INTEGER;",
+                )?;
+            }
+            tx.execute_batch(
+                "INSERT INTO schema_version(version,applied_at) VALUES(23,unixepoch());",
+            )?;
+        }
         tx.commit()?;
         Ok(())
     }

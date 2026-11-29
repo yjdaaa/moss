@@ -378,6 +378,7 @@ v11（NV19-04）：外部内容 FTS5 虚表 `context_memories_fts(content)`，`t
 | truncated / tools_dropped | INTEGER | 是否截断过（0/1）与超上限未保留的工具调用数 |
 | simulated | INTEGER | v21（n136）：是否为模拟联调轮次（0/1，默认 0） |
 | bench_window | INTEGER | v22（n138 / VC1）：是否在整体测试时间窗内执行（0/1，默认 0；为 1 时界面显示“模拟（整体测试）”） |
+| voice_to_voice_ms | INTEGER NULL | v23（n159）：单轮“说完→首帧下发”毫秒数；未出声轮次或旧记录为 NULL |
 | created_at / updated_at | REAL | Unix 秒 |
 
 `RuntimeDb`：`append_voice_chat_log`（插入后即定额保留最近 `VOICE_CHAT_LOGS_MAX_ROWS` = 500 条）、`list_voice_chat_logs`（倒序，上限 500）、`clear_voice_chat_logs`。

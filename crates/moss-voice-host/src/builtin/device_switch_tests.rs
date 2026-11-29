@@ -887,12 +887,17 @@ fn chat_logs_are_on_by_default_persist_across_restarts_and_clear_on_demand() {
         tools_dropped: 0,
         simulated: false,
         bench_window: false,
+        voice_to_voice_ms: Some(1_240),
         ..Default::default()
     });
 
     // 模拟重启 BuiltinVoice 实例：历史记录仍在
     let restarted = init(Some(host)).0.unwrap();
     let after = restarted.status();
+    assert_eq!(after["latency_summary"]["window"], 20);
+    assert_eq!(after["latency_summary"]["sample_count"], 0);
+    assert!(after["latency_summary"]["median_ms"].is_null());
+    assert!(after["latency_summary"]["p90_ms"].is_null());
     let traces = after["debug_traces"].as_array().unwrap();
     assert_eq!(traces.len(), 1);
     assert_eq!(traces[0]["device_id"], "dev-chat");
@@ -900,6 +905,7 @@ fn chat_logs_are_on_by_default_persist_across_restarts_and_clear_on_demand() {
     assert_eq!(traces[0]["reply"], "今天天气晴朗，气温22度，非常适合出门。");
     assert_eq!(traces[0]["spoken"], "今天天气晴朗，");
     assert_eq!(traces[0]["outcome"], "interrupted");
+    assert_eq!(traces[0]["voice_to_voice_ms"], 1_240);
 
     // 关掉开关：停录且导出诊断包不含历史对话，但本机数据库里的旧记录不被误删
     let toggled = restarted
@@ -1687,6 +1693,7 @@ fn remove_device_clears_records_prefs_approvals_deliveries_rejects_revoked_and_r
             tools_dropped: 0,
             simulated: false,
             bench_window: false,
+            voice_to_voice_ms: None,
         })
         .unwrap();
     }
@@ -2431,6 +2438,7 @@ fn process_trace_prefixed_wav_pairs_with_trace_audio_label_and_excludes_from_dia
             tools_dropped: 0,
             simulated: false,
             bench_window: false,
+            voice_to_voice_ms: None,
         })
         .unwrap();
         db.append_voice_chat_log(&laser_runtime::db::VoiceChatLogRecord {
@@ -2449,6 +2457,7 @@ fn process_trace_prefixed_wav_pairs_with_trace_audio_label_and_excludes_from_dia
             tools_dropped: 0,
             simulated: false,
             bench_window: false,
+            voice_to_voice_ms: None,
         })
         .unwrap();
     }
@@ -2582,6 +2591,7 @@ fn n151_trace_issue_mark_auto_regression_unmark_path_safety_and_diagnostics_stri
             tools_dropped: 0,
             simulated: false,
             bench_window: false,
+            voice_to_voice_ms: None,
         })
         .unwrap();
     }

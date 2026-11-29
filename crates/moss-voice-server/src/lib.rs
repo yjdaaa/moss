@@ -104,8 +104,9 @@ pub use preview_push::{StyleSceneGifCatalog, cached_style_scene_gifs};
 pub use session::{classify_turn_input_source, device_short};
 pub use state::{
     DebugToolTrace, DiagCategory, DiagSource, DiagnosticsLog, EventDrops, EventLevel, EventRecord,
-    MAX_INFO_EVENTS, MAX_PROBLEM_EVENTS, MAX_TIMINGS, PlaybackDetail, ServerEvent, SessionView,
-    ToolTiming, TurnDebugTrace, TurnDetail, TurnTiming, TurnToolDetail, scrub_debug_text,
+    LATENCY_SUMMARY_WINDOW, MAX_INFO_EVENTS, MAX_PROBLEM_EVENTS, MAX_TIMINGS, PlaybackDetail,
+    ServerEvent, SessionView, ToolTiming, TurnDebugTrace, TurnDetail, TurnTiming, TurnToolDetail,
+    VoiceLatencySummary, compute_voice_to_voice_ms, scrub_debug_text, summarize_voice_to_voice_ms,
 };
 pub use timer::{
     FiredTimer, MAX_ACTIVE_TIMERS, MAX_TIMER_SECONDS, MIN_TIMER_SECONDS, ManualTimerClock,
@@ -364,6 +365,7 @@ pub struct ServerStatusView {
     /// 被覆盖的事件 / 耗时计数（界面显示“有 N 条较早的记录已被覆盖”）
     pub events_dropped: EventDrops,
     pub timings: Vec<TurnTiming>,
+    pub latency_summary: VoiceLatencySummary,
     #[serde(default)]
     pub debug_enabled: bool,
     #[serde(default)]
@@ -1481,6 +1483,7 @@ impl VoiceServer {
             events: self.shared.state.events(),
             events_dropped: self.shared.state.event_drops(),
             timings: self.shared.state.timings(),
+            latency_summary: self.shared.state.latency_summary(),
             debug_enabled: self.shared.state.debug_enabled(),
             debug_traces: self.shared.state.debug_traces(),
         }

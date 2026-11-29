@@ -131,8 +131,9 @@ impl<'a> Session<'a> {
             TurnInput::Text { text, .. } => Some(text.clone()),
             _ => None,
         };
+        let is_report = matches!(input, TurnInput::Report { .. });
         let (speech_began_at_ms, speech_end_at_ms, peak_uplink_level) =
-            if kind == TurnKind::Answer && !is_text_inject {
+            if kind == TurnKind::Answer && !is_text_inject && !is_report {
                 (
                     self.pending_speech_began_at_ms.take(),
                     self.pending_speech_end_at_ms.take(),
@@ -146,7 +147,7 @@ impl<'a> Session<'a> {
             };
         let started_at_ms = crate::unix_now_ms();
         let timing = if kind == TurnKind::Answer {
-            let mut stages = if is_text_inject {
+            let mut stages = if is_text_inject || is_report {
                 self.recording_marks.clear();
                 BTreeMap::new()
             } else {
@@ -169,6 +170,7 @@ impl<'a> Session<'a> {
                 stages,
                 tools: Vec::new(),
                 outcome: "running".into(),
+                voice_to_voice_ms: None,
             })
         } else {
             None
@@ -235,7 +237,6 @@ impl<'a> Session<'a> {
         } else {
             None
         };
-        let is_report = matches!(input, TurnInput::Report { .. });
         let debug_capture_epoch = self.shared.state.debug_capture_epoch();
         if kind == TurnKind::Answer {
             self.shared
@@ -275,6 +276,7 @@ impl<'a> Session<'a> {
                 speech_began_at_ms,
                 speech_end_at_ms,
                 first_audio_frame_at_ms: None,
+                voice_to_voice_ms: None,
                 peak_uplink_level,
                 tts_fallback_sentences: 0,
                 tts_fallback_model: None,

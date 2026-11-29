@@ -77,6 +77,8 @@ impl BuiltinVoice {
                 "ok": ok,
                 "failed_step": failed_step,
                 "total_ms": total_ms,
+                "first_audio_ms": Value::Null,
+                "first_audio_breakdown": Value::Null,
                 "seed_source": seed_source,
                 "input_audio_data_url": input_audio,
                 "recognized_text": recognized,
@@ -1143,42 +1145,67 @@ impl BuiltinVoice {
             ChatMessage::system(sys_prompt),
             ChatMessage::user(recognized_text.clone()),
         ];
-        let (llm_outcome, first_delta_ms, segmented_sentences) = crate::block_on(async {
-            use moss_voice_providers::text::{Segmenter, ThinkFilter};
-            let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<String>();
-            let t0 = std::time::Instant::now();
-            let first_slot = Arc::new(Mutex::new(None::<u64>));
-            let first_clone = first_slot.clone();
-            let drain = tokio::spawn(async move {
-                let mut think = ThinkFilter::default();
-                let mut segmenter = Segmenter::new();
-                let mut sentences = Vec::new();
-                while let Some(chunk) = rx.recv().await {
-                    let clean_delta = think.push(&chunk);
-                    if !clean_delta.is_empty() {
-                        if let Ok(mut guard) = first_clone.lock()
+        let (llm_outcome, first_delta_ms, first_sentence_ms, segmented_sentences) =
+            crate::block_on(async {
+                use moss_voice_providers::text::{Segmenter, ThinkFilter};
+                let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<String>();
+                let t0 = llm_started;
+                let first_slot = Arc::new(Mutex::new(None::<u64>));
+                let first_clone = first_slot.clone();
+                let first_sentence_slot = Arc::new(Mutex::new(None::<u64>));
+                let first_sentence_clone = first_sentence_slot.clone();
+                let drain = tokio::spawn(async move {
+                    let mut think = ThinkFilter::default();
+                    let mut segmenter = Segmenter::new();
+                    let mut sentences = Vec::new();
+                    while let Some(chunk) = rx.recv().await {
+                        let clean_delta = think.push(&chunk);
+                        if !clean_delta.is_empty() {
+                            if let Ok(mut guard) = first_clone.lock()
+                                && guard.is_none()
+                            {
+                                *guard = Some(t0.elapsed().as_millis() as u64);
+                            }
+                            let produced = segmenter.push(&clean_delta, std::time::Instant::now());
+                            if produced.iter().any(|s| !s.trim().is_empty())
+                                && let Ok(mut guard) = first_sentence_clone.lock()
+                                && guard.is_none()
+                            {
+                                *guard = Some(t0.elapsed().as_millis() as u64);
+                            }
+                            sentences.extend(produced);
+                        }
+                    }
+                    let tail = think.finish();
+                    if !tail.is_empty() {
+                        let produced = segmenter.push(&tail, std::time::Instant::now());
+                        if produced.iter().any(|s| !s.trim().is_empty())
+                            && let Ok(mut guard) = first_sentence_clone.lock()
                             && guard.is_none()
                         {
                             *guard = Some(t0.elapsed().as_millis() as u64);
                         }
-                        sentences.extend(segmenter.push(&clean_delta, std::time::Instant::now()));
+                        sentences.extend(produced);
                     }
-                }
-                let tail = think.finish();
-                if !tail.is_empty() {
-                    sentences.extend(segmenter.push(&tail, std::time::Instant::now()));
-                }
-                if let Some(rest) = segmenter.finish() {
-                    sentences.push(rest);
-                }
-                sentences
+                    if let Some(rest) = segmenter.finish() {
+                        if !rest.trim().is_empty()
+                            && let Ok(mut guard) = first_sentence_clone.lock()
+                            && guard.is_none()
+                        {
+                            *guard = Some(t0.elapsed().as_millis() as u64);
+                        }
+                        sentences.push(rest);
+                    }
+                    sentences
+                });
+                let reply = llm_client.chat(&messages, &[], tx).await;
+                let sentences = drain.await.unwrap_or_default();
+                let first_ms = first_slot.lock().ok().and_then(|g| *g);
+                let first_sent_ms = first_sentence_slot.lock().ok().and_then(|g| *g);
+                (reply, first_ms, first_sent_ms, sentences)
             });
-            let reply = llm_client.chat(&messages, &[], tx).await;
-            let sentences = drain.await.unwrap_or_default();
-            let first_ms = first_slot.lock().ok().and_then(|g| *g);
-            (reply, first_ms, sentences)
-        });
         let llm_ms = llm_started.elapsed().as_millis() as u64;
+        let llm_first_sentence_ms = first_sentence_ms.unwrap_or(llm_ms).min(llm_ms);
         let raw_reply_text = match llm_outcome {
             Ok(rep) => moss_voice_providers::text::strip_think(&rep.text)
                 .trim()
@@ -1274,6 +1301,7 @@ impl BuiltinVoice {
             sentences_to_speak.push(fallback);
         }
         let sentence_count = sentences_to_speak.len();
+        let mut tts_first_chunk_ms: Option<u64> = None;
         let stream_tts_res: Result<moss_voice_providers::Pcm, moss_voice_providers::ProviderError> =
             crate::block_on(async {
                 use moss_voice_server::audio::{
@@ -1286,12 +1314,17 @@ impl BuiltinVoice {
                     let (chunks_tx, mut chunks_rx) =
                         tokio::sync::mpsc::unbounded_channel::<moss_voice_providers::Pcm>();
                     let synth_fut = tts_provider.synthesize_stream(sentence, chunks_tx);
+                    let need_first_chunk = tts_first_chunk_ms.is_none();
                     let collect_fut = async {
                         let mut clause = Vec::new();
                         let mut clause_rate: u32 = 0;
+                        let mut first_chunk_at: Option<u64> = None;
                         while let Some(pcm) = chunks_rx.recv().await {
                             if pcm.samples.is_empty() || pcm.sample_rate == 0 {
                                 continue;
+                            }
+                            if need_first_chunk && first_chunk_at.is_none() {
+                                first_chunk_at = Some(tts_started.elapsed().as_millis() as u64);
                             }
                             if clause_rate == 0 {
                                 clause_rate = pcm.sample_rate;
@@ -1307,11 +1340,14 @@ impl BuiltinVoice {
                                 clause.extend_from_slice(&resampled);
                             }
                         }
-                        (clause, clause_rate)
+                        (clause, clause_rate, first_chunk_at)
                     };
-                    let (synth_res, (mut clause_samples, clause_rate)) =
+                    let (synth_res, (mut clause_samples, clause_rate, first_chunk_at)) =
                         tokio::join!(synth_fut, collect_fut);
                     synth_res?;
+                    if tts_first_chunk_ms.is_none() {
+                        tts_first_chunk_ms = first_chunk_at;
+                    }
                     if clause_samples.is_empty() || clause_rate == 0 {
                         continue;
                     }
@@ -1377,6 +1413,10 @@ impl BuiltinVoice {
             }
         };
         let tts_ms = tts_started.elapsed().as_millis() as u64;
+        let tts_first_chunk_ms = tts_first_chunk_ms.unwrap_or(tts_ms).min(tts_ms);
+        let first_audio_ms = asr_ms
+            .saturating_add(llm_first_sentence_ms)
+            .saturating_add(tts_first_chunk_ms);
         let reply_secs = reply_pcm.samples.len() as f64 / reply_pcm.sample_rate as f64;
         let reply_wav =
             moss_voice_providers::wav::encode_wav(&reply_pcm.samples, reply_pcm.sample_rate);
@@ -1397,7 +1437,7 @@ impl BuiltinVoice {
         );
 
         let total_ms = started_all.elapsed().as_millis() as u64;
-        Ok(make_response(
+        let mut response = make_response(
             true,
             None,
             total_ms,
@@ -1408,6 +1448,18 @@ impl BuiltinVoice {
             Some(reply_audio_url),
             &steps,
             format!("五步全链路连贯试跑通过（总耗时 {total_ms} ms），可点击下方按钮试听合成回复"),
-        ))
+        );
+        if let Some(obj) = response.as_object_mut() {
+            obj.insert("first_audio_ms".into(), serde_json::json!(first_audio_ms));
+            obj.insert(
+                "first_audio_breakdown".into(),
+                serde_json::json!({
+                    "asr_ms": asr_ms,
+                    "first_sentence_ms": llm_first_sentence_ms,
+                    "tts_first_chunk_ms": tts_first_chunk_ms,
+                }),
+            );
+        }
+        Ok(response)
     }
 }

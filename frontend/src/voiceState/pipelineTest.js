@@ -3,6 +3,10 @@
 import { builtinModelForm, sectionInputError, sectionPayload } from "./sections.js";
 import { MIX_SECTIONS, builtinSectionSourceView } from "./modelSources.js";
 import { isAudioCppTtsModel, isSpeechTtsModel } from "./localModels.js";
+import { formatVoiceSeconds } from "./diagnostics.js";
+
+/** 全链路试跑“首音频”估算的鼠标悬停提示。 */
+export const CHAIN_FIRST_AUDIO_HINT = "识别 + 想出第一句 + 合成第一段 的大概用时";
 
 /**
  * “测试全部环节”（2026-11-08 用户要求：链路栏右上角一键测试，哪个环节不通就在哪里报错）。
@@ -180,6 +184,13 @@ export function chainTestPipelineView(result, error, errorText = (e) => String(e
   const ok = Boolean(result?.ok);
   const summaryText = String(result?.detail || "").trim()
     || (ok ? "五步全链路连贯试跑通过" : "连贯试跑未全部通过，请查看上方红叉环节");
+  const rawFirstAudioMs = result?.first_audio_ms;
+  const firstAudioMs =
+    ok && typeof rawFirstAudioMs === "number" && Number.isFinite(rawFirstAudioMs) && rawFirstAudioMs >= 0
+      ? rawFirstAudioMs
+      : null;
+  const firstAudioSec = firstAudioMs !== null ? formatVoiceSeconds(firstAudioMs) : "";
+  const firstAudioText = firstAudioSec ? `首音频约 ${firstAudioSec} 秒（估算）` : "";
   return {
     running: false,
     mode: "chain",
@@ -188,6 +199,9 @@ export function chainTestPipelineView(result, error, errorText = (e) => String(e
     chainMeta: {
       ok,
       totalMs: Number(result?.total_ms) || 0,
+      firstAudioMs,
+      firstAudioText,
+      firstAudioHint: firstAudioText ? CHAIN_FIRST_AUDIO_HINT : "",
       seedSource: String(result?.seed_source || ""),
       inputAudioUrl: result?.input_audio_data_url || null,
       recognizedText: result?.recognized_text || "",

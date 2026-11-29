@@ -501,6 +501,15 @@ export function BuiltinModelGroups({ builtin }) {
             <div>{pipeline.summary.text}</div>
             {pipeline.chainMeta && (
               <div className="voice-chain-meta" id="voice-builtin-chain-meta">
+                {pipeline.chainMeta.firstAudioText && (
+                  <span
+                    className="ob-pill ob-pill--info"
+                    id="voice-chain-first-audio"
+                    title={pipeline.chainMeta.firstAudioHint}
+                  >
+                    {pipeline.chainMeta.firstAudioText}
+                  </span>
+                )}
                 {pipeline.chainMeta.seedSource && <span>音源：{pipeline.chainMeta.seedSource}</span>}
                 {pipeline.chainMeta.recognizedText && <span>识别：<b>“{pipeline.chainMeta.recognizedText}”</b></span>}
                 {pipeline.chainMeta.replyText && <span>回复：<b>“{pipeline.chainMeta.replyText}”</b></span>}

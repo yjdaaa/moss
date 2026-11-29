@@ -629,6 +629,7 @@ fn chain_test_runs_five_steps_end_to_end_and_reports_exact_failing_stage() {
     assert_eq!(unconfigured["ok"], false);
     assert_eq!(unconfigured["failed_step"], "tts");
     assert_eq!(unconfigured["steps"]["tts"]["ok"], false);
+    assert!(unconfigured["first_audio_ms"].is_null());
 
     // 2. 启动本机回环假 OpenAI 语音 + 对话服务端（覆盖 TTS 种子语音 + ASR 识别 + LLM 流式回复 + TTS 最终合成）
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -680,6 +681,10 @@ fn chain_test_runs_five_steps_end_to_end_and_reports_exact_failing_stage() {
             let first_line = req_head.lines().next().unwrap_or("");
             if first_line.contains("/audio/speech") {
                 let call_idx = tts_call_count_srv.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                if call_idx == 2 {
+                    // 第 2 句回复合成故意延迟 60ms，验证非流式 TTS 下首音频只算第 1 句整句耗时、不含第 2 句
+                    std::thread::sleep(std::time::Duration::from_millis(60));
+                }
                 let samples: Vec<i16> = if call_idx == 0 {
                     // 第 0 棒种子音频：两段人声中间隔 360 ms 逗号静音（> 250ms 静音判停阈值），验证不会在“你好，”处提前截断后半句
                     let mut two_clauses = Vec::with_capacity(5_600 + 5_760 + 7_200);
@@ -738,17 +743,21 @@ fn chain_test_runs_five_steps_end_to_end_and_reports_exact_failing_stage() {
                 let _ = stream.write_all(head.as_bytes());
                 let _ = stream.write_all(body);
             } else if first_line.contains("/chat/completions") {
-                let sse = concat!(
-                    "data: {\"choices\":[{\"delta\":{\"content\":\"<think>先过一遍椴木参数</think>😊 三毫米椴木建议先对准焦距，\"}}]}\n\n",
+                let sse_first = "data: {\"choices\":[{\"delta\":{\"content\":\"<think>先过一遍椴木参数</think>😊 三毫米椴木建议先对准焦距，\"}}]}\n\n";
+                let sse_second = concat!(
                     "data: {\"choices\":[{\"delta\":{\"content\":\"雕刻前走一遍边框确认位置。\"}}]}\n\n",
                     "data: [DONE]\n\n"
                 );
                 let head = format!(
                     "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                    sse.len()
+                    sse_first.len() + sse_second.len()
                 );
                 let _ = stream.write_all(head.as_bytes());
-                let _ = stream.write_all(sse.as_bytes());
+                let _ = stream.write_all(sse_first.as_bytes());
+                let _ = stream.flush();
+                // 第 1 句切出后再等 60ms 发第 2 句，验证 first_sentence_ms 早于整轮 llm_ms
+                std::thread::sleep(std::time::Duration::from_millis(60));
+                let _ = stream.write_all(sse_second.as_bytes());
             }
         }
     });
@@ -830,6 +839,159 @@ fn chain_test_runs_five_steps_end_to_end_and_reports_exact_failing_stage() {
         assert_eq!(out["steps"][step]["ok"], true, "step {step} failed: {out}");
     }
     assert_eq!(out["steps"]["jev"]["skipped"], true);
+    let first_audio_ms = out["first_audio_ms"]
+        .as_u64()
+        .expect("连贯试跑通过时须返回 first_audio_ms 估算");
+    let breakdown = &out["first_audio_breakdown"];
+    let asr_step_ms = out["steps"]["asr"]["elapsed_ms"].as_u64().unwrap();
+    let llm_step_ms = out["steps"]["llm"]["elapsed_ms"].as_u64().unwrap();
+    let tts_step_ms = out["steps"]["tts"]["elapsed_ms"].as_u64().unwrap();
+    let first_sent_ms = breakdown["first_sentence_ms"].as_u64().unwrap();
+    let first_tts_ms = breakdown["tts_first_chunk_ms"].as_u64().unwrap();
+    assert_eq!(breakdown["asr_ms"].as_u64(), Some(asr_step_ms));
+    assert!(
+        first_sent_ms < llm_step_ms,
+        "first_sentence_ms ({first_sent_ms}) 应早于整段 llm_ms ({llm_step_ms})"
+    );
+    assert!(
+        first_tts_ms < tts_step_ms,
+        "非流式多句合成下首句整句耗时 ({first_tts_ms}) 应小于全部两句总耗时 ({tts_step_ms})"
+    );
+    assert_eq!(first_audio_ms, asr_step_ms + first_sent_ms + first_tts_ms);
+    assert!(first_audio_ms < out["total_ms"].as_u64().unwrap());
+
+    // 2a-stream. 流式 TTS（千问原生 SSE 分块）：合成首包耗时取流式首块而非整句完成时刻
+    {
+        use base64::Engine as _;
+        let mic_samples: Vec<i16> = (0..9_600)
+            .map(|i| {
+                ((i as f64 / 16_000.0 * 320.0 * std::f64::consts::TAU).sin() * 12_000.0) as i16
+            })
+            .collect();
+        let mic_b64 = base64::engine::general_purpose::STANDARD
+            .encode(moss_voice_providers::wav::encode_wav(&mic_samples, 16_000));
+        let stream_listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let stream_addr = stream_listener.local_addr().unwrap();
+        let stream_srv = std::thread::spawn(move || {
+            for _ in 0..3 {
+                let Ok((mut s, _)) = stream_listener.accept() else {
+                    break;
+                };
+                s.set_read_timeout(Some(std::time::Duration::from_secs(3)))
+                    .ok();
+                let mut req_buf = Vec::new();
+                let mut chunk = [0u8; 4096];
+                let mut header_end = None;
+                let mut content_len = 0usize;
+                loop {
+                    match s.read(&mut chunk) {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => {
+                            req_buf.extend_from_slice(&chunk[..n]);
+                            if header_end.is_none()
+                                && let Some(pos) = req_buf.windows(4).position(|w| w == b"\r\n\r\n")
+                            {
+                                let head_str = String::from_utf8_lossy(&req_buf[..pos]);
+                                for line in head_str.lines() {
+                                    if let Some(rest) =
+                                        line.to_ascii_lowercase().strip_prefix("content-length:")
+                                    {
+                                        content_len = rest.trim().parse().unwrap_or(0);
+                                    }
+                                }
+                                header_end = Some(pos + 4);
+                            }
+                            if let Some(h_end) = header_end
+                                && req_buf.len() >= h_end + content_len
+                            {
+                                break;
+                            }
+                        }
+                    }
+                }
+                let first_line = String::from_utf8_lossy(&req_buf)
+                    .lines()
+                    .next()
+                    .unwrap_or("")
+                    .to_owned();
+                if first_line.contains("/audio/transcriptions") {
+                    let body = r#"{"text":"你好"}"#.as_bytes();
+                    let head = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        body.len()
+                    );
+                    let _ = s.write_all(head.as_bytes());
+                    let _ = s.write_all(body);
+                } else if first_line.contains("/chat/completions") {
+                    let sse = concat!(
+                        "data: {\"choices\":[{\"delta\":{\"content\":\"我在待命。\"}}]}\n\n",
+                        "data: [DONE]\n\n"
+                    );
+                    let head = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        sse.len()
+                    );
+                    let _ = s.write_all(head.as_bytes());
+                    let _ = s.write_all(sse.as_bytes());
+                } else if first_line.contains("SpeechSynthesizer") {
+                    let pcm_a: Vec<u8> = (0..2_400).flat_map(|_| 4_000i16.to_le_bytes()).collect();
+                    let pcm_b: Vec<u8> = (0..2_400).flat_map(|_| 3_000i16.to_le_bytes()).collect();
+                    let b64_a = base64::engine::general_purpose::STANDARD.encode(&pcm_a);
+                    let b64_b = base64::engine::general_purpose::STANDARD.encode(&pcm_b);
+                    let ev1 = format!(
+                        "id:1\nevent:result\ndata:{{\"output\":{{\"finish_reason\":\"null\",\"audio\":{{\"data\":\"{b64_a}\"}}}}}}\n\n"
+                    );
+                    let ev2 = format!(
+                        "id:2\nevent:result\ndata:{{\"output\":{{\"finish_reason\":\"stop\",\"audio\":{{\"data\":\"{b64_b}\"}}}}}}\n\n"
+                    );
+                    let head = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        ev1.len() + ev2.len()
+                    );
+                    let _ = s.write_all(head.as_bytes());
+                    let _ = s.write_all(ev1.as_bytes());
+                    let _ = s.flush();
+                    std::thread::sleep(std::time::Duration::from_millis(80));
+                    let _ = s.write_all(ev2.as_bytes());
+                }
+            }
+        });
+        let stream_base = format!("http://{stream_addr}/v1");
+        builtin
+            .models_save(
+                &serde_json::from_value(serde_json::json!({
+                    "asr": { "kind": "openai", "url": format!("{stream_base}/audio/transcriptions"), "api_key": "test-key", "model": "whisper-1" },
+                    "llm": { "kind": "openai", "url": stream_base, "api_key": "test-key", "model": "qwen-test" },
+                    "tts": { "kind": "dashscope", "url": format!("http://{stream_addr}/compatible-mode/v1"), "api_key": "test-key", "model": "qwen-audio-3.1-tts-flash", "voice": "longanhuan_v3.1", "speed": 1.0 }
+                }))
+                .unwrap(),
+                &[],
+            )
+            .unwrap();
+        let stream_out = builtin
+            .chain_test(&serde_json::json!({ "audio_wav_base64": mic_b64 }))
+            .unwrap();
+        let _ = stream_srv.join();
+        assert_eq!(stream_out["ok"], true, "{stream_out}");
+        let stream_tts_total = stream_out["steps"]["tts"]["elapsed_ms"].as_u64().unwrap();
+        let stream_tts_first = stream_out["first_audio_breakdown"]["tts_first_chunk_ms"]
+            .as_u64()
+            .unwrap();
+        assert!(
+            stream_tts_first + 40 <= stream_tts_total,
+            "流式 TTS 应记录首块到达耗时 ({stream_tts_first} ms) 而非整句完成耗时 ({stream_tts_total} ms)"
+        );
+        assert_eq!(
+            stream_out["first_audio_ms"].as_u64().unwrap(),
+            stream_out["first_audio_breakdown"]["asr_ms"]
+                .as_u64()
+                .unwrap()
+                + stream_out["first_audio_breakdown"]["first_sentence_ms"]
+                    .as_u64()
+                    .unwrap()
+                + stream_tts_first
+        );
+    }
     // n111：新安装默认选着本地判停 / 识别 / 合成，但都还没下载——和实际对话一样退回能量判停与云端，并如实写明
     assert_eq!(
         builtin.settings().builtin_local.tts_model,

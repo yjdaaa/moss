@@ -57,6 +57,7 @@ impl<'a> Session<'a> {
             speaking: false,
             speech_began_at: manual.then(Instant::now),
             speech_began_at_ms: manual.then(crate::unix_now_ms),
+            speech_end_at_ms: None,
             peak_uplink_level: 0,
             voiced_samples: 0,
             last_interim_stt_at: None,
@@ -116,12 +117,15 @@ impl<'a> Session<'a> {
                 match event {
                     VadEvent::SpeechStart => {
                         listening.speaking = true;
+                        listening.speech_end_at_ms = None;
+                        self.recording_marks.remove("vad_end");
                         self.recording_marks
                             .entry("vad_start".into())
                             .or_insert(self.recording_started.elapsed().as_millis() as u64);
                     }
                     VadEvent::SpeechEnd => {
                         ended = true;
+                        listening.speech_end_at_ms = Some(crate::unix_now_ms());
                         self.recording_marks.insert(
                             "vad_end".into(),
                             self.recording_started.elapsed().as_millis() as u64,
@@ -630,18 +634,19 @@ impl<'a> Session<'a> {
             self.digital_feed = None;
             self.next_turn_is_digital = true;
         }
-        let (stream, began_ms, peak_lvl, latched_bench) =
+        let (stream, began_ms, vad_end_ms, peak_lvl, latched_bench) =
             match std::mem::replace(&mut self.phase, Phase::Idle) {
                 Phase::Listening(mut listening) => (
                     listening.stream.take().map(|(stream, _)| stream),
                     listening.speech_began_at_ms,
+                    listening.speech_end_at_ms,
                     (listening.peak_uplink_level > 0).then_some(listening.peak_uplink_level),
                     listening.bench_window,
                 ),
-                _ => (None, None, None, false),
+                _ => (None, None, None, None, false),
             };
         self.pending_speech_began_at_ms = began_ms;
-        self.pending_speech_end_at_ms = Some(crate::unix_now_ms());
+        self.pending_speech_end_at_ms = Some(vad_end_ms.unwrap_or_else(crate::unix_now_ms));
         self.pending_peak_uplink_level = peak_lvl;
         self.set_state("idle");
         let seconds = pcm.len() as f64 / self.uplink_rate as f64;

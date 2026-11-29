@@ -90,7 +90,10 @@ impl<'a> Session<'a> {
                             self.confirm_timer_spoken(turn_no);
                         }
                     }
-                    if let Some(turn) = self.turn.as_mut() {
+                    if let Some(turn) = self.turn.as_mut()
+                        && !turn.device_silent
+                        && !was_music
+                    {
                         turn.first_audio_frame_at_ms
                             .get_or_insert_with(crate::unix_now_ms);
                         if let Some(timing) = turn.timing.as_mut() {

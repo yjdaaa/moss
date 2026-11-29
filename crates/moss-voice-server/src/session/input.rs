@@ -293,6 +293,7 @@ impl<'a> Session<'a> {
             None
         };
         self.pending_bench_window = stop_in_bench;
+        self.pending_speech_end_at_ms = Some(crate::unix_now_ms());
         self.start_turn(TurnInput::FastStop { text, source }, TurnKind::Answer);
         Ok(())
     }

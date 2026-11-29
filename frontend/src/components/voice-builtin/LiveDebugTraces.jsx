@@ -12,6 +12,8 @@ import {
   voiceErrorText,
   voiceInputSourceView,
   voiceOutcomeLabel,
+  VOICE_TURN_LATENCY_HINT,
+  voiceTurnLatencyText,
   VOICE_TIMING_STAGES,
   voiceTimingReport,
 } from "../../voiceState.js";
@@ -594,6 +596,10 @@ export function LiveDebugTraces({ builtin }) {
             const issue = Object.hasOwn(localIssues, key) ? localIssues[key] : trace.issue;
             const audioSrc = audioUrls[key];
             const editingIssue = issueDraftKey === key;
+            const v2vMs = typeof trace.voice_to_voice_ms === "number" && Number.isFinite(trace.voice_to_voice_ms)
+              ? trace.voice_to_voice_ms
+              : timingItems.find((t) => t.session_id === trace.session_id && t.turn === trace.turn)?.voice_to_voice_ms ?? null;
+            const v2vText = voiceTurnLatencyText(v2vMs);
             return (
               <div className="voice-debug-card" key={key}>
                 <div className="voice-debug-head" style={{ flexWrap: "wrap" }}>
@@ -620,6 +626,15 @@ export function LiveDebugTraces({ builtin }) {
                   <span className="voice-muted mono">{formatTime(trace.at)}</span>
                   {trace.device_id && <span className="voice-muted">{deviceLabel(trace.device_id)}</span>}
                   <span className={`ob-pill ob-pill--${voiceOutcomeLabel(trace.outcome).tone}`}>{voiceOutcomeLabel(trace.outcome).text}</span>
+                  {v2vText && (
+                    <span
+                      className="ob-pill ob-pill--info voice-tag"
+                      data-voice-to-voice-ms={v2vMs}
+                      title={VOICE_TURN_LATENCY_HINT}
+                    >
+                      {v2vText}
+                    </span>
+                  )}
                   {refText && (
                     <span className="ob-pill ob-pill--ok" title="已写入过程记录真值标注，可直接用于离线识别测评">
                       测评真值：{refText}
@@ -880,7 +895,12 @@ export function LiveDebugTraces({ builtin }) {
             {timingItems.map((item, index) => (
               <details key={index} open={index === 0}>
                 <summary>
-                  第 {item.turn} 轮 · {voiceOutcomeLabel(item.outcome).text} · {item.models.join(" / ")}{item.device_id ? ` · 设备 ${item.device_id}` : ""}
+                  第 {item.turn} 轮 · {voiceOutcomeLabel(item.outcome).text} · {item.models.join(" / ")}{item.device_id ? ` · 设备 ${item.device_id}` : ""}{voiceTurnLatencyText(item.voice_to_voice_ms) ? (
+                    <>
+                      {" · "}
+                      <span title={VOICE_TURN_LATENCY_HINT}>{voiceTurnLatencyText(item.voice_to_voice_ms)}</span>
+                    </>
+                  ) : null}
                 </summary>
                 <div className="voice-table-wrap">
                   <table className="voice-table">

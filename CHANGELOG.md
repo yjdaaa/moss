@@ -4,6 +4,13 @@
 
 ## [Unreleased]
 
+### 统一语音链路“说完到出声”测速、近期中位数/P90 汇总与全链路试跑首音频估算（2026-11-29）
+
+- **现象**：每轮对话虽记录了 18 个阶段时刻，但缺少统一的“用户说完 → 设备开始出声”单一耗时指标与近期统计汇总；全链路五步连贯试跑只给串行整段总耗时，无法反映首句首包出声速度。
+- **根因与修复**：按内置语音技术书 n159：① 新增 `compute_voice_to_voice_ms` 计算单轮 `voice_to_voice_ms`（起点为 VAD 判停 `vad_end` / `speech_end`，终点为首帧下发 `first_audio_frame`；被忽略、合成失败、静音待机、纯文字直通及打断前未出声轮次记 `null` 而非 `0`），写入 `TurnTiming`、`TurnDebugTrace`（`#[serde(default)]`）、SQLite schema v23 `voice_chat_logs` 与过程记录；② `voice_builtin_status` 新增最近 20 个有效轮次汇总 `latency_summary{window, sample_count, latest_ms, median_ms, p90_ms}`；③ `chain_test` 额外给出 `first_audio_ms`（识别 + 大模型首句 + 合成首块或整句耗时）；④ 前端统一一位小数大白话展示，仅在语音服务折叠摘要显示“小智开口约 X.X 秒”，单轮显示“说完到出声 X.X 秒”，试跑显示“首音频约 X.X 秒（估算）”。安全门禁与默认值不变。
+- **验证**：`node scripts/verify.mjs --affected --fmt-write` 通过（含 `voice_to_voice_ms_computation_and_recent_20_median_p90_summary`、`voice_to_voice_ms_is_recorded_across_timings_debug_traces_and_process_trace_and_null_when_silent`、schema v23 往返单测、`chain_test_runs_five_steps_end_to_end_and_reports_exact_failing_stage` 流式与非流式 `first_audio_ms` 断言，以及前端 `voiceDiagnostics.test.mjs` / `voiceState.test.mjs` 文案与 SSR 渲染单测）；真小智实机对话延迟体验待连接设备核验（`unverified`）。
+- **关联**：`crates/moss-voice-server/src/{state.rs,lib.rs,session.rs,session/{listen,input,playback,turn,lifecycle,trace}.rs}`、`crates/moss-voice-host/src/builtin/{chain_test,status,devices}.rs`、`crates/laser-runtime/src/db/{mod,migrate,voice}.rs`、`frontend/src/voiceState/{diagnostics,pipelineTest}.js`、`frontend/src/components/voice-builtin/{LiveDebugTraces,BuiltinServicePanel,BuiltinModelGroups}.jsx`、`docs/developer/{api-contracts,frontend-behavior,db-schema}.md`。
+
 ### 修复整轮合成失败假装“正常播完”并污染记忆、补齐半句停顿防抢话与无声回放判定（2026-11-29）
 
 - **现象**：整轮合成全部失败且 0 帧播出时，对话记录仍显示绿标“完成/正常播完”、隐藏空的播报行，还把用户没听见的话写进上下文与长期记忆，且多句失败时每句重复发 `tts:stop`；“激光机现在是…”这类半句停顿只等 400 ms 被截断抢跑；回归集 `no_reply` 用例只要生成了文字就可能被回放误判为通过。

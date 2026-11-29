@@ -1106,3 +1106,116 @@ fn process_trace_captures_streaming_fast_stop_user_audio_for_debug_and_bench() {
 
     server.stop();
 }
+
+#[test]
+fn voice_to_voice_ms_is_recorded_across_timings_debug_traces_and_process_trace_and_null_when_silent()
+ {
+    let runtime = tempfile::tempdir().unwrap();
+    set_switch(runtime.path(), true);
+    let trace_dir = runtime.path().join(laser_runtime::process_trace::TRACE_DIR);
+    let trace = laser_runtime::ProcessTrace::new(runtime.path());
+
+    let asr = Arc::new(FakeAsr {
+        replies: Mutex::new(VecDeque::from([Ok("你好".into()), Ok("。。。".into())])),
+        heard: Mutex::default(),
+    });
+    let llm = Arc::new(FakeLlm {
+        rounds: Mutex::new(VecDeque::from([say(&["我在待命。"])])),
+        repeat: None,
+        seen: Mutex::default(),
+    });
+    let mut conversation = Conversation::new(
+        asr,
+        llm,
+        Arc::new(FakeTts::default()),
+        Arc::new(FakeTools::default()),
+        ConversationSettings::default(),
+    );
+    conversation.process_trace = Some(trace.clone());
+    let diagnostics = crate::DiagnosticsLog::new();
+    diagnostics.set_process_trace(trace.clone());
+    let registry = Arc::new(FakeRegistry::default());
+    let server = VoiceServer::start(
+        ServerConfig {
+            bind: IpAddr::V4(Ipv4Addr::LOCALHOST),
+            ws_port: 0,
+            http_port: 0,
+            mode: ServerMode::Chat,
+            conversation: Some(Arc::new(conversation)),
+            diagnostics,
+            ..ServerConfig::default()
+        },
+        registry.clone(),
+    )
+    .unwrap();
+    server.set_debug_enabled(true);
+
+    let mut device = chat_device(&server, &registry, 1);
+    send_json(
+        &mut device,
+        r#"{"type":"listen","state":"start","mode":"auto"}"#,
+    );
+    let mut pcm = tone(UP, 300.0, 480, 8_000.0);
+    pcm.extend(silence(UP, 600));
+
+    // 第 1 轮：自动拾音 VAD 判停并正常出声
+    send_audio(&mut device, 1, &uplink(&pcm));
+    let items1 = collect_items(&mut device);
+    assert!(items1.iter().any(|i| matches!(i, Item::Frame)));
+    wait_until("第 1 轮对话记录落盘", || {
+        server.status().debug_traces.len() == 1
+    });
+
+    // 第 2 轮：识别为空/标点被忽略（未出声）
+    send_json(
+        &mut device,
+        r#"{"type":"listen","state":"start","mode":"auto"}"#,
+    );
+    send_audio(&mut device, 1, &uplink(&pcm));
+    wait_until("第 2 轮被忽略耗时写入", || {
+        server.status().timings.len() == 2
+    });
+
+    let status = server.status();
+    let t1 = status.timings.iter().find(|t| t.turn == 1).unwrap();
+    let t2 = status.timings.iter().find(|t| t.turn == 2).unwrap();
+    let expected_v2v = t1.stages["first_audio_frame"] - t1.stages["vad_end"];
+    assert!(expected_v2v > 0, "真实首帧受保护间隔约束必大于 0：{t1:?}");
+    assert_eq!(t1.voice_to_voice_ms, Some(expected_v2v));
+    assert_eq!(t2.outcome, "ignored");
+    assert_eq!(t2.voice_to_voice_ms, None, "未出声轮次须记为空而非 0");
+
+    assert_eq!(status.debug_traces[0].turn, 1);
+    assert_eq!(status.debug_traces[0].voice_to_voice_ms, Some(expected_v2v));
+
+    assert_eq!(status.latency_summary.sample_count, 1);
+    assert_eq!(status.latency_summary.median_ms, Some(expected_v2v));
+    assert_eq!(status.latency_summary.p90_ms, Some(expected_v2v));
+
+    trace.flush();
+    let lines = trace_lines(&trace_dir);
+    let end1 = lines
+        .iter()
+        .find(|l| l["kind"] == "turn_end" && l["turn"] == 1)
+        .expect("第 1 轮 turn_end");
+    let end2 = lines
+        .iter()
+        .find(|l| l["kind"] == "turn_end" && l["turn"] == 2)
+        .expect("第 2 轮 turn_end");
+    assert_eq!(end1["voice_to_voice_ms"].as_u64(), Some(expected_v2v));
+    assert!(end2["voice_to_voice_ms"].is_null());
+    assert!(
+        end1["step"]
+            .as_str()
+            .unwrap_or("")
+            .contains(&format!("说完到出声 {expected_v2v} ms"))
+    );
+
+    let timing1 = lines
+        .iter()
+        .find(|l| l["kind"] == "timing" && l["turn"] == 1)
+        .expect("第 1 轮 timing");
+    assert_eq!(timing1["voice_to_voice_ms"].as_u64(), Some(expected_v2v));
+
+    server.stop();
+}

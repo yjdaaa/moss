@@ -3,7 +3,7 @@ import { Play, Square, Copy, Usb } from "lucide-react";
 import { showAlert } from "../../appDialog.js";
 import { voiceApi } from "../../voiceApi.js";
 import { VoiceGroup, gotoVoiceGroup } from "../VoiceLayout.jsx";
-import { builtinModeView } from "../../voiceState.js";
+import { builtinModeView, voiceLatencySummaryView } from "../../voiceState.js";
 import { TONE_CLASS } from "./shared.js";
 
 /** 服务：运行状态、启停、设备要填的连接地址（n69 起设备表移到“设备 › 已连接设备”，副屏预览移到“设备 › 副屏预览”；VD6 起 AI 调试注入开关移到“记录与诊断 › AI 联调与测试”）。 */
@@ -15,6 +15,7 @@ export function BuiltinServicePanel({ builtin }) {
   const running = Boolean(status.running);
   const sessions = Array.isArray(status.sessions) ? status.sessions : [];
   const modeView = builtinModeView(status);
+  const latencySummary = voiceLatencySummaryView(status);
   const copyOta = async (url = status.ota_url, label = "设备 OTA 地址") => {
     if (!url) return;
     try {
@@ -28,7 +29,16 @@ export function BuiltinServicePanel({ builtin }) {
     <VoiceGroup
       id="builtin-service"
       title="内置语音服务"
-      summary={`${running ? "运行中" : "未运行"} · ${modeView.text}模式 · ${sessions.length} 台在线`}
+      summary={
+        latencySummary ? (
+          <>
+            {`${running ? "运行中" : "未运行"} · ${modeView.text}模式 · ${sessions.length} 台在线 · `}
+            <span title={latencySummary.hintText}>{latencySummary.shortText}</span>
+          </>
+        ) : (
+          `${running ? "运行中" : "未运行"} · ${modeView.text}模式 · ${sessions.length} 台在线`
+        )
+      }
       tone={running ? "ok" : undefined}
       defaultOpen
     >

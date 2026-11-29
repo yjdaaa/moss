@@ -308,6 +308,7 @@ impl BuiltinVoice {
             "events": self.diagnostics.events(),
             "events_dropped": self.diagnostics.drops(),
             "timings": self.diagnostics.timings(),
+            "latency_summary": self.diagnostics.latency_summary(),
             "warnings": self.warnings(&settings),
             "debug_enabled": settings.builtin_local.chat_log_enabled,
             "process_trace_enabled": self
@@ -450,6 +451,10 @@ impl BuiltinVoice {
                             .filter(|v| v.is_object())
                             .cloned();
 
+                        let voice_to_voice_ms = r
+                            .voice_to_voice_ms
+                            .or_else(|| mem_trace.and_then(|t| t.voice_to_voice_ms));
+
                         serde_json::json!({
                             "id": r.id,
                             "at_ms": at_ms,
@@ -464,6 +469,7 @@ impl BuiltinVoice {
                             "reply": r.reply,
                             "spoken": r.spoken,
                             "outcome": r.outcome,
+                            "voice_to_voice_ms": voice_to_voice_ms,
                             "truncated": r.truncated,
                             "tools_dropped": usize::try_from(r.tools_dropped.max(0)).unwrap_or(0),
                             "simulated": r.simulated,
@@ -578,6 +584,7 @@ impl BuiltinVoice {
             "events": status["events"],
             "events_dropped": status["events_dropped"],
             "timings": status["timings"],
+            "latency_summary": status["latency_summary"],
             "debug_enabled": status["debug_enabled"],
             "debug_traces": if status["debug_enabled"].as_bool() == Some(true) {
                 status["debug_traces"]

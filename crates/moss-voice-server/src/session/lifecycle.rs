@@ -16,6 +16,18 @@ impl<'a> Session<'a> {
             let at_ms = crate::unix_now_ms();
             timing.outcome = outcome.into();
             timing.at_ms = at_ms;
+            let voice_to_voice_ms = if turn.kind == TurnKind::Answer && !turn.report {
+                crate::compute_voice_to_voice_ms(
+                    outcome,
+                    turn.device_silent,
+                    &timing.stages,
+                    turn.speech_end_at_ms,
+                    turn.first_audio_frame_at_ms,
+                )
+            } else {
+                None
+            };
+            timing.voice_to_voice_ms = voice_to_voice_ms;
             let turn_no = timing.turn;
             let stages_snapshot = timing.stages.clone();
             self.shared
@@ -96,6 +108,7 @@ impl<'a> Session<'a> {
                                 bench_window: turn.bench_window,
                                 input_source: turn.input_source.into(),
                                 trace_audio_file: turn.trace_audio_file.clone(),
+                                voice_to_voice_ms,
                             },
                             captured_epoch,
                         )
@@ -152,6 +165,7 @@ impl<'a> Session<'a> {
                     speech_began_at_ms: turn.speech_began_at_ms,
                     speech_end_at_ms: turn.speech_end_at_ms,
                     first_audio_frame_at_ms: turn.first_audio_frame_at_ms,
+                    voice_to_voice_ms,
                     peak_uplink_level: turn.peak_uplink_level,
                     tts_fallback_sentences: turn.tts_fallback_sentences,
                     tts_fallback_model: turn.tts_fallback_model.clone(),

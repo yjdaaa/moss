@@ -1049,6 +1049,7 @@ mod tests {
             tools_dropped: 0,
             simulated: true,
             bench_window: false,
+            voice_to_voice_ms: None,
         })
         .unwrap();
         db.append_voice_chat_log(&VoiceChatLogRecord {
@@ -1067,6 +1068,7 @@ mod tests {
             tools_dropped: 0,
             simulated: true,
             bench_window: true,
+            voice_to_voice_ms: Some(920),
         })
         .unwrap();
         db.append_voice_chat_log(&VoiceChatLogRecord {
@@ -1085,12 +1087,19 @@ mod tests {
             tools_dropped: 0,
             simulated: false,
             bench_window: false,
+            voice_to_voice_ms: Some(1_180),
         })
         .unwrap();
         let rows = db.list_voice_chat_logs(10).unwrap();
         assert_eq!(rows.len(), 3);
         assert!(!rows[0].simulated && !rows[0].bench_window);
+        assert_eq!(rows[0].voice_to_voice_ms, Some(1_180));
         assert!(rows[1].simulated && rows[1].bench_window);
+        assert_eq!(rows[1].voice_to_voice_ms, Some(920));
         assert!(rows[2].simulated && !rows[2].bench_window);
+        assert_eq!(
+            rows[2].voice_to_voice_ms, None,
+            "未出声/文字注入记为空而非 0"
+        );
     }
 }
