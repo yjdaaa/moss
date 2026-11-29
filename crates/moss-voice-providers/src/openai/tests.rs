@@ -695,3 +695,247 @@ async fn fast_reply_adds_thinking_param_and_drops_it_when_the_service_rejects_it
         "已证实不支持后，同一地址与模型不再携带"
     );
 }
+
+#[tokio::test]
+async fn llm_first_token_timeout_only_bounds_first_output_not_subsequent_stream_intervals() {
+    use super::{LLM_FIRST_TOKEN_TIMEOUT, llm_first_token_timeout_error};
+    assert_eq!(LLM_FIRST_TOKEN_TIMEOUT, Duration::from_secs(8));
+    let eight_sec_err = llm_first_token_timeout_error(LLM_FIRST_TOKEN_TIMEOUT);
+    assert_eq!(eight_sec_err.message, "大模型 8 秒没回应");
+    assert!(eight_sec_err.first_token_timeout);
+    assert_eq!(eight_sec_err.category, crate::DiagCategory::Network);
+
+    // 1) 发完 SSE 响应头与空 role 声明但无任何实际输出即卡住 -> 命中首个输出超时
+    let listener1 = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr1 = listener1.local_addr().unwrap();
+    tokio::spawn(async move {
+        let (mut stream, _) = listener1.accept().await.unwrap();
+        let mut buf = [0u8; 2048];
+        let _ = stream.read(&mut buf).await;
+        stream.write_all(&sse_head()).await.unwrap();
+        stream
+            .write_all(
+                "data: {\"choices\":[{\"delta\":{\"role\":\"assistant\",\"content\":\"\"}}]}\n\n"
+                    .as_bytes(),
+            )
+            .await
+            .unwrap();
+        stream.flush().await.unwrap();
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    });
+    let llm1 = OpenAiLlm::new(&format!("http://{addr1}/v1"), KEY, "slow-model").unwrap();
+    let (tx1, _rx1) = mpsc::unbounded_channel();
+    let err = llm1
+        .chat_dialog(
+            &[ChatMessage::user("你好")],
+            &[],
+            tx1,
+            Duration::from_millis(120),
+        )
+        .await
+        .unwrap_err();
+    assert!(err.first_token_timeout, "{err:?}");
+    assert!(err.message.contains("没回应"), "{err}");
+
+    // 2) 首个增量在上限（120 ms）内到达，后续两块间隔 220 ms（> 首字上限、但 < 30 秒空闲超时）-> 正常流完
+    let listener2 = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr2 = listener2.local_addr().unwrap();
+    tokio::spawn(async move {
+        let (mut stream, _) = listener2.accept().await.unwrap();
+        let mut buf = [0u8; 2048];
+        let _ = stream.read(&mut buf).await;
+        stream.write_all(&sse_head()).await.unwrap();
+        stream
+            .write_all("data: {\"choices\":[{\"delta\":{\"content\":\"先出\"}}]}\n\n".as_bytes())
+            .await
+            .unwrap();
+        stream.flush().await.unwrap();
+        tokio::time::sleep(Duration::from_millis(220)).await;
+        stream
+            .write_all(
+                "data: {\"choices\":[{\"delta\":{\"content\":\"后半句\"}}]}\n\ndata: [DONE]\n\n"
+                    .as_bytes(),
+            )
+            .await
+            .unwrap();
+        stream.flush().await.unwrap();
+    });
+    let llm2 = OpenAiLlm::new(&format!("http://{addr2}/v1"), KEY, "stream-model").unwrap();
+    assert_eq!(llm2.model_name().as_deref(), Some("stream-model"));
+    let (tx2, _rx2) = mpsc::unbounded_channel();
+    let reply = llm2
+        .chat_dialog(
+            &[ChatMessage::user("你好")],
+            &[],
+            tx2,
+            Duration::from_millis(120),
+        )
+        .await
+        .unwrap();
+    assert_eq!(reply.text, "先出后半句");
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn n162_thinking_over_10s_and_reasoning_content_lift_8s_timeout_while_zero_output_triggers_at_8s()
+ {
+    use super::LLM_FIRST_TOKEN_TIMEOUT;
+    use tokio::time::Instant;
+
+    async fn advance_paused(dur: Duration) {
+        // 先让回环 socket 把已发出的字节交给客户端任务，再暂停时钟精确推进
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        tokio::time::pause();
+        tokio::time::advance(dur).await;
+        tokio::time::resume();
+    }
+
+    // 1) 只吐 <think> 思考内容长达 12 秒（> 10 秒）后才出正文：不触发 8 秒超时，最终正文正常返回且过滤思考内容
+    let listener_think = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr_think = listener_think.local_addr().unwrap();
+    tokio::spawn(async move {
+        let (mut stream, _) = listener_think.accept().await.unwrap();
+        let mut buf = [0u8; 2048];
+        let _ = stream.read(&mut buf).await;
+        stream.write_all(&sse_head()).await.unwrap();
+        stream
+            .write_all(
+                "data: {\"choices\":[{\"delta\":{\"content\":\"<think>第一步推理参数\"}}]}\n\n"
+                    .as_bytes(),
+            )
+            .await
+            .unwrap();
+        stream.flush().await.unwrap();
+        advance_paused(Duration::from_secs(6)).await;
+        stream
+            .write_all(
+                "data: {\"choices\":[{\"delta\":{\"content\":\"第二步核对行程\"}}]}\n\n".as_bytes(),
+            )
+            .await
+            .unwrap();
+        stream.flush().await.unwrap();
+        advance_paused(Duration::from_secs(6)).await;
+        stream
+            .write_all(
+                "data: {\"choices\":[{\"delta\":{\"content\":\"</think>最终正文回答。\"}}]}\n\ndata: [DONE]\n\n"
+                    .as_bytes(),
+            )
+            .await
+            .unwrap();
+        stream.flush().await.unwrap();
+    });
+    let llm_think = OpenAiLlm::new(&format!("http://{addr_think}/v1"), KEY, "deepseek-r1").unwrap();
+    let (tx_think, mut rx_think) = mpsc::unbounded_channel();
+    let t0 = Instant::now();
+    let reply_think = llm_think
+        .chat_dialog(
+            &[ChatMessage::user("怎么切 3 毫米椴木")],
+            &[],
+            tx_think,
+            LLM_FIRST_TOKEN_TIMEOUT,
+        )
+        .await
+        .expect("<think> 持续输出超 10 秒不应触发 8 秒无输出超时");
+    assert!(t0.elapsed() >= Duration::from_secs(12));
+    assert_eq!(
+        crate::text::strip_think(&reply_think.text),
+        "最终正文回答。"
+    );
+    let mut filter = crate::text::ThinkFilter::default();
+    let mut visible = String::new();
+    while let Ok(delta) = rx_think.try_recv() {
+        visible.push_str(&filter.push(&delta));
+    }
+    visible.push_str(&filter.finish());
+    assert_eq!(visible, "最终正文回答。", "思考内容绝不进入可见播报文本");
+
+    // 2) 只吐 reasoning_content / reasoning 思考字段长达 12 秒（> 10 秒）后才出正文：不触发 8 秒超时，思考字段绝不进入正文或 deltas
+    let listener_rc = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr_rc = listener_rc.local_addr().unwrap();
+    tokio::spawn(async move {
+        let (mut stream, _) = listener_rc.accept().await.unwrap();
+        let mut buf = [0u8; 2048];
+        let _ = stream.read(&mut buf).await;
+        stream.write_all(&sse_head()).await.unwrap();
+        stream
+            .write_all(
+                "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"先看木材密度\"}}]}\n\n"
+                    .as_bytes(),
+            )
+            .await
+            .unwrap();
+        stream.flush().await.unwrap();
+        advance_paused(Duration::from_secs(6)).await;
+        stream
+            .write_all(
+                "data: {\"choices\":[{\"delta\":{\"reasoning\":\"再算进给速度\"}}]}\n\n".as_bytes(),
+            )
+            .await
+            .unwrap();
+        stream.flush().await.unwrap();
+        advance_paused(Duration::from_secs(6)).await;
+        stream
+            .write_all(
+                "data: {\"choices\":[{\"delta\":{\"content\":\"建议功率 85%，速度 240。\"}}]}\n\ndata: [DONE]\n\n"
+                    .as_bytes(),
+            )
+            .await
+            .unwrap();
+        stream.flush().await.unwrap();
+    });
+    let llm_rc = OpenAiLlm::new(&format!("http://{addr_rc}/v1"), KEY, "qwen3-thinking").unwrap();
+    let (tx_rc, mut rx_rc) = mpsc::unbounded_channel();
+    let t1 = Instant::now();
+    let reply_rc = llm_rc
+        .chat_dialog(
+            &[ChatMessage::user("参数建议")],
+            &[],
+            tx_rc,
+            LLM_FIRST_TOKEN_TIMEOUT,
+        )
+        .await
+        .expect("reasoning_content 持续输出超 10 秒不应触发 8 秒无输出超时");
+    assert!(t1.elapsed() >= Duration::from_secs(12));
+    assert_eq!(reply_rc.text, "建议功率 85%，速度 240。");
+    let mut rc_deltas = Vec::new();
+    while let Ok(d) = rx_rc.try_recv() {
+        rc_deltas.push(d);
+    }
+    assert_eq!(
+        rc_deltas,
+        vec!["建议功率 85%，速度 240。".to_owned()],
+        "reasoning_content / reasoning 字段不得送入朗读流"
+    );
+
+    // 3) 完全无输出满 8 秒（发完响应头后 0 增量）：准时在 8 秒触发“大模型 8 秒没回应”
+    let listener_silent = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr_silent = listener_silent.local_addr().unwrap();
+    tokio::spawn(async move {
+        let (mut stream, _) = listener_silent.accept().await.unwrap();
+        let mut buf = [0u8; 2048];
+        let _ = stream.read(&mut buf).await;
+        stream.write_all(&sse_head()).await.unwrap();
+        stream.flush().await.unwrap();
+        advance_paused(Duration::from_millis(8050)).await;
+        tokio::time::sleep(Duration::from_secs(5)).await;
+    });
+    let llm_silent =
+        OpenAiLlm::new(&format!("http://{addr_silent}/v1"), KEY, "stuck-model").unwrap();
+    let (tx_silent, _rx_silent) = mpsc::unbounded_channel();
+    let t2 = Instant::now();
+    let err_silent = llm_silent
+        .chat_dialog(
+            &[ChatMessage::user("还在吗")],
+            &[],
+            tx_silent,
+            LLM_FIRST_TOKEN_TIMEOUT,
+        )
+        .await
+        .unwrap_err();
+    let elapsed_silent = t2.elapsed();
+    assert!(
+        elapsed_silent >= Duration::from_secs(8) && elapsed_silent < Duration::from_secs(9),
+        "应在 8 秒准时触发无输出超时，实际 {elapsed_silent:?}"
+    );
+    assert!(err_silent.first_token_timeout);
+    assert_eq!(err_silent.message, "大模型 8 秒没回应");
+}

@@ -1914,3 +1914,104 @@ fn n156_local_primary_tts_start_failure_promotes_fallback_instead_of_blocking_vo
         err.message
     );
 }
+
+#[test]
+fn n162_wait_cue_hot_applies_without_restart_and_colab_reuses_cloud_llm_as_fallback() {
+    let temp = tempfile::tempdir().unwrap();
+    let host =
+        Arc::new(laser_host::HostApplication::init_with_runtime_dir(Some(temp.path())).unwrap());
+    let builtin = init(Some(host)).0.unwrap();
+
+    let initial = builtin.status();
+    assert_eq!(initial["local"]["settings"]["wait_cue"], true);
+
+    let off = builtin
+        .local_save(&serde_json::json!({ "wait_cue": false }))
+        .unwrap();
+    assert_eq!(off["local"]["settings"]["wait_cue"], false);
+    assert_eq!(off["hot_applied"], true);
+    assert_eq!(off["restarted"], false);
+
+    let on = builtin
+        .local_save(&serde_json::json!({ "wait_cue": true }))
+        .unwrap();
+    assert_eq!(on["local"]["settings"]["wait_cue"], true);
+    assert_eq!(on["hot_applied"], true);
+    assert_eq!(on["restarted"], false);
+
+    // 配置云端 ASR + TTS + LLM 后，纯云端模式无第二大模型配置（fallback_llm 为 None）；
+    // 开启 Colab 接管后，自动将本机已保存的云端 LLM 挂为 fallback_llm
+    {
+        let guard = builtin.host.db.lock().unwrap();
+        for section in [Section::Llm, Section::Asr, Section::Tts] {
+            guard
+                .set_secret(builtin_secret_name(section), "sk-cloud-key", 1.0)
+                .unwrap();
+        }
+    }
+    let models = moss_voice::settings::BuiltinModels {
+        llm: Some(moss_voice::settings::BuiltinProvider {
+            kind: ProviderKind::Openai,
+            url: "https://api.openai.com/v1".into(),
+            model: "gpt-4o-mini".into(),
+            voice: String::new(),
+            speed: 1.0,
+        }),
+        asr: Some(moss_voice::settings::BuiltinProvider {
+            kind: ProviderKind::Openai,
+            url: "https://api.openai.com/v1/audio/transcriptions".into(),
+            model: "whisper-1".into(),
+            voice: String::new(),
+            speed: 1.0,
+        }),
+        tts: Some(moss_voice::settings::BuiltinProvider {
+            kind: ProviderKind::Openai,
+            url: "https://api.openai.com/v1/audio/speech".into(),
+            model: "tts-1".into(),
+            voice: "alloy".into(),
+            speed: 1.0,
+        }),
+    };
+    let exp = BuiltinLocal::default();
+    let (conv_cloud_only, _) = builtin
+        .conversation(
+            &models,
+            &mut LocalParts::default(),
+            &exp,
+            None,
+            Arc::new(moss_voice_server::TimerStore::new()),
+        )
+        .unwrap()
+        .unwrap();
+    assert!(conv_cloud_only.fallback_llm.is_none());
+
+    let colab_cfg = (
+        moss_voice::colab::BuiltinColab {
+            enabled: true,
+            url: "https://demo-colab.trycloudflare.com/v1".into(),
+            llm_model: "qwen3-vl-8b".into(),
+            tts_model: "qwen3-tts".into(),
+            tts_voice: "moss".into(),
+            tts_speed: 1.0,
+        },
+        "sk-colab".to_owned(),
+    );
+    let (conv_with_colab, _) = builtin
+        .conversation(
+            &models,
+            &mut LocalParts::default(),
+            &exp,
+            Some(&colab_cfg),
+            Arc::new(moss_voice_server::TimerStore::new()),
+        )
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        conv_with_colab
+            .fallback_llm
+            .as_ref()
+            .and_then(|fb| fb.model_name())
+            .as_deref(),
+        Some("gpt-4o-mini")
+    );
+}

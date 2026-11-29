@@ -1128,3 +1128,793 @@ fn ws_awake_normal_voice_exit_via_fast_exit_and_end_conversation_closes_cleanly(
         server.status().sessions.is_empty()
     });
 }
+
+#[tokio::test]
+async fn n162_llm_8s_first_token_timeout_switches_to_fallback_or_speaks_plain_notice_and_ends_failed()
+ {
+    use crate::conversation::{LLM_SLOW_NO_REPLY, TurnEvent, TurnInput, spawn_turn};
+    use moss_voice_providers::openai::{LLM_FIRST_TOKEN_TIMEOUT, llm_first_token_timeout_error};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    assert_eq!(
+        ConversationSettings::default().llm_first_token_timeout,
+        Duration::from_secs(8)
+    );
+    assert_eq!(
+        llm_first_token_timeout_error(LLM_FIRST_TOKEN_TIMEOUT).message,
+        "大模型 8 秒没回应"
+    );
+
+    struct HungLlm {
+        calls: AtomicUsize,
+    }
+    impl Llm for HungLlm {
+        fn chat<'a>(
+            &'a self,
+            _: &'a [ChatMessage],
+            _: &'a [ToolSpec],
+            _: tokio::sync::mpsc::UnboundedSender<String>,
+        ) -> BoxFuture<'a, Result<LlmReply, ProviderError>> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async move {
+                tokio::time::sleep(Duration::from_secs(5)).await;
+                Ok(LlmReply {
+                    text: "不该等到这里".into(),
+                    tool_calls: Vec::new(),
+                })
+            })
+        }
+    }
+
+    struct NamedBackupLlm {
+        calls: AtomicUsize,
+    }
+    impl Llm for NamedBackupLlm {
+        fn chat<'a>(
+            &'a self,
+            _: &'a [ChatMessage],
+            _: &'a [ToolSpec],
+            deltas: tokio::sync::mpsc::UnboundedSender<String>,
+        ) -> BoxFuture<'a, Result<LlmReply, ProviderError>> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async move {
+                let text = "备用模型接手回答。";
+                let _ = deltas.send(text.into());
+                Ok(LlmReply {
+                    text: text.into(),
+                    tool_calls: Vec::new(),
+                })
+            })
+        }
+        fn model_name(&self) -> Option<String> {
+            Some("backup-qwen".into())
+        }
+    }
+
+    let ctx = ToolContext {
+        device_id: "d-n162".into(),
+        session_id: "s-n162".into(),
+    };
+    let fast_settings = ConversationSettings {
+        llm_first_token_timeout: Duration::from_millis(100),
+        ..ConversationSettings::default()
+    };
+
+    // 1. 有备用大模型：主模型首字超时 -> 警告写明“没回应”并切到备用模型重试一次，本轮正常回答
+    let primary = Arc::new(HungLlm {
+        calls: AtomicUsize::new(0),
+    });
+    let backup = Arc::new(NamedBackupLlm {
+        calls: AtomicUsize::new(0),
+    });
+    let conv_with_fb = Arc::new(
+        Conversation::new(
+            Arc::new(FakeAsr {
+                replies: Mutex::new(VecDeque::from([Ok("刻一块木牌".into())])),
+                ..Default::default()
+            }),
+            primary.clone(),
+            Arc::new(FakeTts::default()),
+            Arc::new(FakeTools::default()),
+            fast_settings.clone(),
+        )
+        .with_fallback_llm(backup.clone()),
+    );
+    let (h1, mut rx1) = spawn_turn(
+        conv_with_fb,
+        ctx.clone(),
+        TurnInput::Utterance {
+            pcm: vec![0; 960],
+            sample_rate: UP,
+            stream: None,
+        },
+        vec![],
+        None,
+    );
+    let mut warnings1 = Vec::new();
+    let mut spoken1 = Vec::new();
+    let mut marked_failed1 = false;
+    while let Some(ev) = rx1.recv().await {
+        match ev {
+            TurnEvent::Warning(err) => warnings1.push(err.message),
+            TurnEvent::Speech { text, .. } => spoken1.push(text),
+            TurnEvent::MarkTurnFailed => marked_failed1 = true,
+            _ => {}
+        }
+    }
+    h1.await.unwrap();
+    assert_eq!(primary.calls.load(Ordering::SeqCst), 1);
+    assert_eq!(backup.calls.load(Ordering::SeqCst), 1);
+    assert!(!marked_failed1, "备用模型重试成功时本轮不应标失败");
+    assert_eq!(spoken1, vec!["备用模型接手回答。"]);
+    assert!(
+        warnings1
+            .iter()
+            .any(|w| w.contains("没回应") && w.contains("backup-qwen")),
+        "警告须写明没回应与备用模型名：{warnings1:?}"
+    );
+
+    // 2. 无备用大模型：首字超时 -> 诊断错误写清“没回应”，小智播大白话，标记失败并收尾
+    let primary2 = Arc::new(HungLlm {
+        calls: AtomicUsize::new(0),
+    });
+    let conv_no_fb = Arc::new(Conversation::new(
+        Arc::new(FakeAsr {
+            replies: Mutex::new(VecDeque::from([Ok("帮我想个词".into())])),
+            ..Default::default()
+        }),
+        primary2.clone(),
+        Arc::new(FakeTts::default()),
+        Arc::new(FakeTools::default()),
+        fast_settings.clone(),
+    ));
+    let (h2, mut rx2) = spawn_turn(
+        conv_no_fb,
+        ctx.clone(),
+        TurnInput::Utterance {
+            pcm: vec![0; 960],
+            sample_rate: UP,
+            stream: None,
+        },
+        vec![],
+        None,
+    );
+    let mut errors2 = Vec::new();
+    let mut spoken2 = Vec::new();
+    let mut marked_failed2 = false;
+    let mut done_msgs2 = None;
+    while let Some(ev) = rx2.recv().await {
+        match ev {
+            TurnEvent::Failed(err) => errors2.push(err.message),
+            TurnEvent::Speech { text, .. } => spoken2.push(text),
+            TurnEvent::MarkTurnFailed => marked_failed2 = true,
+            TurnEvent::Done { messages, close } => {
+                assert!(!close);
+                done_msgs2 = Some(messages);
+            }
+            _ => {}
+        }
+    }
+    h2.await.unwrap();
+    assert!(marked_failed2, "无兜底首个输出超时须标记本轮失败");
+    assert_eq!(errors2, vec!["大模型 100 ms 没回应".to_owned()]);
+    assert_eq!(spoken2, vec![LLM_SLOW_NO_REPLY.to_owned()]);
+    assert_eq!(
+        done_msgs2,
+        Some(Vec::new()),
+        "0 输出超时收尾不向历史塞入未回答的用户问句"
+    );
+
+    // 3. 推理模型先吐 <think> 思考超 280ms（> 100ms 上限）再出正文：首个思考块即解除上限，不切兜底也不播思考内容
+    struct ThinkingFirstLlm;
+    impl Llm for ThinkingFirstLlm {
+        fn chat<'a>(
+            &'a self,
+            _: &'a [ChatMessage],
+            _: &'a [ToolSpec],
+            deltas: tokio::sync::mpsc::UnboundedSender<String>,
+        ) -> BoxFuture<'a, Result<LlmReply, ProviderError>> {
+            Box::pin(async move {
+                let _ = deltas.send("<think>先推理十几秒".into());
+                tokio::time::sleep(Duration::from_millis(280)).await;
+                let _ = deltas.send("</think>思考完的正文。".into());
+                Ok(LlmReply {
+                    text: "<think>先推理十几秒</think>思考完的正文。".into(),
+                    tool_calls: Vec::new(),
+                })
+            })
+        }
+    }
+    let backup3 = Arc::new(NamedBackupLlm {
+        calls: AtomicUsize::new(0),
+    });
+    let conv_think = Arc::new(
+        Conversation::new(
+            Arc::new(FakeAsr {
+                replies: Mutex::new(VecDeque::from([Ok("怎么调功率".into())])),
+                ..Default::default()
+            }),
+            Arc::new(ThinkingFirstLlm),
+            Arc::new(FakeTts::default()),
+            Arc::new(FakeTools::default()),
+            fast_settings,
+        )
+        .with_fallback_llm(backup3.clone()),
+    );
+    let (h3, mut rx3) = spawn_turn(
+        conv_think,
+        ctx,
+        TurnInput::Utterance {
+            pcm: vec![0; 960],
+            sample_rate: UP,
+            stream: None,
+        },
+        vec![],
+        None,
+    );
+    let mut spoken3 = Vec::new();
+    let mut marked_failed3 = false;
+    while let Some(ev) = rx3.recv().await {
+        match ev {
+            TurnEvent::Speech { text, .. } => spoken3.push(text),
+            TurnEvent::MarkTurnFailed | TurnEvent::Failed(_) => marked_failed3 = true,
+            _ => {}
+        }
+    }
+    h3.await.unwrap();
+    assert_eq!(
+        backup3.calls.load(Ordering::SeqCst),
+        0,
+        "推理思考中模型有输出，不得误切备用模型"
+    );
+    assert!(!marked_failed3, "推理思考中不应触发 8 秒无输出失败");
+    assert_eq!(spoken3, vec!["思考完的正文。".to_owned()]);
+}
+
+#[test]
+fn n162_session_records_failed_outcome_when_llm_first_token_times_out() {
+    struct StallLlm;
+    impl Llm for StallLlm {
+        fn chat<'a>(
+            &'a self,
+            _: &'a [ChatMessage],
+            _: &'a [ToolSpec],
+            _: tokio::sync::mpsc::UnboundedSender<String>,
+        ) -> BoxFuture<'a, Result<LlmReply, ProviderError>> {
+            Box::pin(async move {
+                tokio::time::sleep(Duration::from_secs(5)).await;
+                Ok(LlmReply::default())
+            })
+        }
+    }
+
+    let conversation = Conversation::new(
+        Arc::new(FakeAsr {
+            replies: Mutex::new(VecDeque::from([Ok("今天刻什么".into())])),
+            ..Default::default()
+        }),
+        Arc::new(StallLlm),
+        Arc::new(FakeTts::default()),
+        Arc::new(FakeTools::default()),
+        ConversationSettings {
+            llm_first_token_timeout: Duration::from_millis(120),
+            ..ConversationSettings::default()
+        },
+    );
+    let registry = Arc::new(FakeRegistry::default());
+    let server = VoiceServer::start(
+        ServerConfig {
+            bind: IpAddr::V4(Ipv4Addr::LOCALHOST),
+            ws_port: 0,
+            http_port: 0,
+            mode: ServerMode::Chat,
+            conversation: Some(Arc::new(conversation)),
+            idle_timeout: Duration::from_secs(120),
+            ..ServerConfig::default()
+        },
+        registry.clone(),
+    )
+    .unwrap();
+    server.set_debug_enabled(true);
+    let mut device = chat_device(&server, &registry, 1);
+
+    speak_manual(&mut device, 1, 600);
+    let items = collect_items(&mut device);
+    let line_texts = texts(&items);
+    assert_eq!(
+        line_texts.first().map(String::as_str),
+        Some("听:今天刻什么")
+    );
+    assert_eq!(line_texts.last().map(String::as_str), Some("tts:stop"));
+    let spoken: String = line_texts
+        .iter()
+        .filter_map(|s| s.strip_prefix("句:"))
+        .collect();
+    assert_eq!(spoken, crate::conversation::LLM_SLOW_NO_REPLY);
+
+    wait_until("对话记录与计时落盘为 failed", || {
+        let st = server.status();
+        st.timings.iter().any(|t| t.outcome == "failed")
+            && st
+                .debug_traces
+                .iter()
+                .any(|t| t.raw_asr == "今天刻什么" && t.outcome == "failed")
+    });
+    let st = server.status();
+    let timing = st.timings.iter().find(|t| t.outcome == "failed").unwrap();
+    assert_eq!(
+        timing.voice_to_voice_ms, None,
+        "失败轮次不得计入说完到出声速度统计"
+    );
+    assert!(
+        st.events
+            .iter()
+            .any(|ev| ev.level == crate::EventLevel::Error && ev.text.contains("没回应")),
+        "诊断事件须记录没回应错误：{:?}",
+        st.events
+    );
+}
+
+#[test]
+fn n162_session_plays_wait_cue_and_hot_toggles_without_polluting_spoken_or_voice_to_voice_ms() {
+    let llm = FakeLlm {
+        rounds: Mutex::new(VecDeque::from([
+            Round::Reply {
+                deltas: vec!["叫晨光吧。"],
+                calls: Vec::new(),
+                delay_ms: 360,
+            },
+            Round::Reply {
+                deltas: vec!["叫星河吧。"],
+                calls: Vec::new(),
+                delay_ms: 360,
+            },
+        ])),
+        ..Default::default()
+    };
+    let conversation = Arc::new(Conversation::new(
+        Arc::new(FakeAsr {
+            replies: Mutex::new(VecDeque::from([
+                Ok("想个名字".into()),
+                Ok("再想一个".into()),
+            ])),
+            ..Default::default()
+        }),
+        Arc::new(llm),
+        Arc::new(FakeTts::default()),
+        Arc::new(FakeTools::default()),
+        ConversationSettings {
+            wait_cue_delay: Duration::from_millis(100),
+            ..ConversationSettings::default()
+        },
+    ));
+    let registry = Arc::new(FakeRegistry::default());
+    let server = VoiceServer::start(
+        ServerConfig {
+            bind: IpAddr::V4(Ipv4Addr::LOCALHOST),
+            ws_port: 0,
+            http_port: 0,
+            mode: ServerMode::Chat,
+            conversation: Some(conversation.clone()),
+            idle_timeout: Duration::from_secs(120),
+            ..ServerConfig::default()
+        },
+        registry.clone(),
+    )
+    .unwrap();
+    server.prewarm_speech_cache();
+    wait_until("固定话术预热就绪", || {
+        conversation
+            .cached_speech_if_ready(crate::conversation::THINKING_WAIT_CUE)
+            .is_some()
+    });
+    server.set_debug_enabled(true);
+    let mut device = chat_device(&server, &registry, 1);
+
+    speak_manual(&mut device, 1, 600);
+    let items1 = collect_items(&mut device);
+    assert_eq!(
+        texts(&items1),
+        vec![
+            "听:想个名字",
+            "tts:start",
+            "句:嗯，我想一下",
+            "句:叫晨光吧。",
+            "tts:stop"
+        ]
+    );
+    wait_until("首轮对话记录落盘", || {
+        server
+            .status()
+            .debug_traces
+            .iter()
+            .any(|t| t.raw_asr == "想个名字")
+    });
+    let st1 = server.status();
+    let trace1 = st1
+        .debug_traces
+        .iter()
+        .find(|t| t.raw_asr == "想个名字")
+        .unwrap();
+    assert_eq!(
+        trace1.spoken, "叫晨光吧。",
+        "等待提示语不得混入对话记录 spoken"
+    );
+    assert!(
+        trace1.voice_to_voice_ms.is_some_and(|ms| ms >= 300),
+        "说完到出声耗时须以正式回复首帧为准，不被 100ms 等待提示语压低：{:?}",
+        trace1.voice_to_voice_ms
+    );
+
+    // 热关闭开关立即生效，无需重启服务
+    server.set_wait_cue_enabled(false);
+    speak_manual(&mut device, 1, 600);
+    let items2 = collect_items(&mut device);
+    assert_eq!(
+        texts(&items2),
+        vec!["听:再想一个", "tts:start", "句:叫星河吧。", "tts:stop"]
+    );
+}
+
+#[tokio::test]
+async fn n162_wait_cue_plays_once_after_turn_gate_release_never_when_abandoned_or_with_tool_filler_and_hot_switches()
+ {
+    use crate::conversation::{
+        SLOW_QUERY_FILLER, THINKING_WAIT_CUE, ToolLatch, TurnEvent, TurnGate, TurnInput,
+        spawn_turn_gated,
+    };
+
+    assert!(ConversationSettings::default().wait_cue);
+    assert_eq!(
+        ConversationSettings::default().wait_cue_delay,
+        Duration::from_millis(1500)
+    );
+
+    struct ScriptedSlowLlm {
+        script: Mutex<VecDeque<(Duration, Vec<ToolCall>, &'static str)>>,
+    }
+    impl Llm for ScriptedSlowLlm {
+        fn chat<'a>(
+            &'a self,
+            _: &'a [ChatMessage],
+            _: &'a [ToolSpec],
+            deltas: tokio::sync::mpsc::UnboundedSender<String>,
+        ) -> BoxFuture<'a, Result<LlmReply, ProviderError>> {
+            let (delay, tool_calls, text) =
+                self.script
+                    .lock()
+                    .unwrap()
+                    .pop_front()
+                    .unwrap_or((Duration::ZERO, Vec::new(), ""));
+            Box::pin(async move {
+                if !delay.is_zero() {
+                    tokio::time::sleep(delay).await;
+                }
+                if !text.is_empty() {
+                    let _ = deltas.send(text.into());
+                }
+                Ok(LlmReply {
+                    text: text.into(),
+                    tool_calls,
+                })
+            })
+        }
+    }
+
+    struct SlowSearchAndCheckTools;
+    impl ToolExecutor for SlowSearchAndCheckTools {
+        fn tools(&self) -> Vec<ToolSpec> {
+            vec![
+                ToolSpec {
+                    name: "web_search".into(),
+                    description: "联网搜索".into(),
+                    parameters: serde_json::json!({"type": "object"}),
+                },
+                ToolSpec {
+                    name: "check_laser_connection_tool".into(),
+                    description: "检查机器连接".into(),
+                    parameters: serde_json::json!({"type": "object"}),
+                },
+            ]
+        }
+        fn call<'a>(
+            &'a self,
+            _: &'a ToolContext,
+            name: &'a str,
+            _: &'a str,
+        ) -> BoxFuture<'a, ToolOutcome> {
+            let sleep_dur = if name == "web_search" {
+                Duration::from_millis(1650)
+            } else {
+                Duration::from_millis(80)
+            };
+            Box::pin(async move {
+                tokio::time::sleep(sleep_dur).await;
+                ToolOutcome::Reply("工具完成".into())
+            })
+        }
+    }
+
+    let tts = Arc::new(FakeTts::default());
+    let llm = Arc::new(ScriptedSlowLlm {
+        script: Mutex::new(VecDeque::from([
+            // 轮次 1（抢跑未放行 -> 被作废）：慢 1s
+            (Duration::from_secs(1), Vec::new(), "作废轮回答"),
+            // 轮次 2（抢跑 120ms 后放行，总计 460ms，放行后 340ms > 160ms）：播一次“嗯，我想一下”
+            (Duration::from_millis(460), Vec::new(), "真正回答。"),
+            // 轮次 4（260ms > 160ms 才返回慢工具调用）：160ms 已播“嗯，我想一下”，后续工具不再叠播垫音
+            (
+                Duration::from_millis(260),
+                vec![ToolCall::new("c-chk", "check_laser_connection_tool", "{}")],
+                "",
+            ),
+            (Duration::from_millis(20), Vec::new(), "检查完回答。"),
+            // 轮次 5（静音待机 device_silent=true）：慢 320ms > 160ms 也不播提示语
+            (Duration::from_millis(320), Vec::new(), "静音文字回答。"),
+            // 轮次 6（热关闭开关 set_wait_cue_enabled(false)）：慢 320ms > 160ms 不播提示语
+            (Duration::from_millis(320), Vec::new(), "关掉开关后的回答。"),
+        ])),
+    });
+    let asr = Arc::new(FakeAsr {
+        replies: Mutex::new(VecDeque::from([
+            Ok("半句话".into()),
+            Ok("请帮我想一想".into()),
+            Ok("看下机器".into()),
+            Ok("关掉提示语后问一句".into()),
+        ])),
+        ..Default::default()
+    });
+    let conversation = Arc::new(Conversation::new(
+        asr,
+        llm,
+        tts.clone(),
+        Arc::new(SlowSearchAndCheckTools),
+        ConversationSettings {
+            wait_cue_delay: Duration::from_millis(160),
+            ..ConversationSettings::default()
+        },
+    ));
+    let _ = conversation.prewarm_cache().await;
+    let synth_before = tts.said.lock().unwrap().len();
+    assert!(
+        conversation
+            .cached_speech_if_ready(THINKING_WAIT_CUE)
+            .is_some(),
+        "预热后缓存中须已有“嗯，我想一下”"
+    );
+
+    let ctx = ToolContext {
+        device_id: "d-cue".into(),
+        session_id: "s-cue".into(),
+    };
+    let mk_gate = |released: bool| {
+        let (tx, rx) = tokio::sync::watch::channel(released);
+        let latch = Arc::new(ToolLatch::default());
+        (
+            tx,
+            latch.clone(),
+            TurnGate {
+                release: rx,
+                tool_latch: latch,
+                speculative: !released,
+                hold_llm: false,
+                fresh_history: Arc::new(Mutex::new(None)),
+                allow_silent: false,
+                allow_background: false,
+                command_hint: Arc::new(Mutex::new(None)),
+                command_hint_until: None,
+            },
+        )
+    };
+
+    // 1. 抢先生成尚未放行（已过 340ms > 2 × 160ms）绝不播；被作废后也绝不播
+    let (tx1, latch1, gate1) = mk_gate(false);
+    let (h1, mut rx1) = spawn_turn_gated(
+        conversation.clone(),
+        ctx.clone(),
+        TurnInput::Utterance {
+            pcm: vec![0; 960],
+            sample_rate: UP,
+            stream: None,
+        },
+        vec![],
+        None,
+        None,
+        Some(gate1),
+    );
+    tokio::time::sleep(Duration::from_millis(340)).await;
+    while let Ok(ev) = rx1.try_recv() {
+        assert!(
+            !matches!(ev, TurnEvent::WaitCue { .. }),
+            "TurnGate 放行前严禁播等待提示语：{ev:?}"
+        );
+    }
+    assert!(latch1.try_abandon());
+    drop(tx1);
+    h1.abort();
+    let _ = h1.await;
+    while let Ok(ev) = rx1.try_recv() {
+        assert!(
+            !matches!(ev, TurnEvent::WaitCue { .. }),
+            "被作废轮次严禁播等待提示语：{ev:?}"
+        );
+    }
+
+    // 2. 抢跑 120ms 后放行：放行后 60ms 仍未播，满 160ms 播一次且仅播一次，不发起新 TTS 合成，不写入历史
+    let (tx2, _latch2, gate2) = mk_gate(false);
+    let (h2, mut rx2) = spawn_turn_gated(
+        conversation.clone(),
+        ctx.clone(),
+        TurnInput::Utterance {
+            pcm: vec![0; 960],
+            sample_rate: UP,
+            stream: None,
+        },
+        vec![],
+        None,
+        None,
+        Some(gate2),
+    );
+    tokio::time::sleep(Duration::from_millis(120)).await;
+    tx2.send(true).unwrap();
+    tokio::time::sleep(Duration::from_millis(60)).await;
+    while let Ok(ev) = rx2.try_recv() {
+        assert!(
+            !matches!(ev, TurnEvent::WaitCue { .. }),
+            "放行后未到阈值不应提前播：{ev:?}"
+        );
+    }
+    let mut cues2 = Vec::new();
+    let mut speeches2 = Vec::new();
+    let mut done2 = Vec::new();
+    while let Some(ev) = rx2.recv().await {
+        match ev {
+            TurnEvent::WaitCue { text, .. } => cues2.push(text),
+            TurnEvent::Speech { text, .. } => speeches2.push(text),
+            TurnEvent::Done { messages, .. } => done2 = messages,
+            _ => {}
+        }
+    }
+    h2.await.unwrap();
+    assert_eq!(cues2, vec![THINKING_WAIT_CUE.to_owned()], "每轮最多播一次");
+    assert_eq!(speeches2, vec!["真正回答。".to_owned()]);
+    assert_eq!(
+        tts.said.lock().unwrap().len() - synth_before,
+        1,
+        "提示语必须直接命中预合成缓存，只为正式回答调用一次 TTS"
+    );
+    assert!(
+        done2
+            .iter()
+            .all(|m| m.content.as_deref() != Some(THINKING_WAIT_CUE)),
+        "提示语不写入对话历史：{done2:?}"
+    );
+
+    // 3. 真实 1.5s 默认阈值下：已播慢工具提示语（“稍等，正在查询。”在 ~1.03s 播出）时，1.5s 不再重复播“嗯，我想一下”
+    let prod_conv = Arc::new(Conversation::new(
+        Arc::new(FakeAsr {
+            replies: Mutex::new(VecDeque::from([Ok("查今天天气".into())])),
+            ..Default::default()
+        }),
+        Arc::new(ScriptedSlowLlm {
+            script: Mutex::new(VecDeque::from([
+                (
+                    Duration::from_millis(30),
+                    vec![ToolCall::new("c-s1", "web_search", "{}")],
+                    "",
+                ),
+                (Duration::from_millis(20), Vec::new(), "查完回答。"),
+            ])),
+        }),
+        Arc::new(FakeTts::default()),
+        Arc::new(SlowSearchAndCheckTools),
+        ConversationSettings::default(),
+    ));
+    let _ = prod_conv.prewarm_cache().await;
+    let (_tx3, _latch3, gate3) = mk_gate(true);
+    let (h3, mut rx3) = spawn_turn_gated(
+        prod_conv,
+        ctx.clone(),
+        TurnInput::Utterance {
+            pcm: vec![0; 960],
+            sample_rate: UP,
+            stream: None,
+        },
+        vec![],
+        None,
+        None,
+        Some(gate3),
+    );
+    let mut cues3 = Vec::new();
+    let mut speeches3 = Vec::new();
+    while let Some(ev) = rx3.recv().await {
+        match ev {
+            TurnEvent::WaitCue { text, .. } => cues3.push(text),
+            TurnEvent::Speech { text, .. } => speeches3.push(text),
+            _ => {}
+        }
+    }
+    h3.await.unwrap();
+    assert!(cues3.is_empty(), "已播工具提示语时不再播等待提示语");
+    assert_eq!(
+        speeches3,
+        vec![SLOW_QUERY_FILLER.to_owned(), "查完回答。".to_owned()]
+    );
+
+    // 4. 反向互斥：已播过“嗯，我想一下”后，后续触发慢工具不再叠播工具垫音
+    let (_tx4, _latch4, gate4) = mk_gate(true);
+    let (h4, mut rx4) = spawn_turn_gated(
+        conversation.clone(),
+        ctx.clone(),
+        TurnInput::Utterance {
+            pcm: vec![0; 960],
+            sample_rate: UP,
+            stream: None,
+        },
+        vec![],
+        None,
+        None,
+        Some(gate4),
+    );
+    let mut cues4 = Vec::new();
+    let mut speeches4 = Vec::new();
+    while let Some(ev) = rx4.recv().await {
+        match ev {
+            TurnEvent::WaitCue { text, .. } => cues4.push(text),
+            TurnEvent::Speech { text, .. } => speeches4.push(text),
+            _ => {}
+        }
+    }
+    h4.await.unwrap();
+    assert_eq!(cues4, vec![THINKING_WAIT_CUE.to_owned()]);
+    assert_eq!(
+        speeches4,
+        vec!["检查完回答。".to_owned()],
+        "已播等待提示语后不再叠播慢工具垫音"
+    );
+
+    // 5. 静音待机（device_silent=true）与热关闭开关（set_wait_cue_enabled(false)）均不播
+    let (h5, mut rx5) = spawn_turn_gated(
+        conversation.clone(),
+        ctx.clone(),
+        TurnInput::Text {
+            text: "静音测试".into(),
+            simulated: true,
+            device_silent: true,
+        },
+        vec![],
+        None,
+        None,
+        None,
+    );
+    while let Some(ev) = rx5.recv().await {
+        assert!(
+            !matches!(ev, TurnEvent::WaitCue { .. }),
+            "静音待机时不播等待提示语"
+        );
+    }
+    h5.await.unwrap();
+
+    conversation.set_wait_cue_enabled(false);
+    let (_tx6, _latch6, gate6) = mk_gate(true);
+    let (h6, mut rx6) = spawn_turn_gated(
+        conversation.clone(),
+        ctx,
+        TurnInput::Utterance {
+            pcm: vec![0; 960],
+            sample_rate: UP,
+            stream: None,
+        },
+        vec![],
+        None,
+        None,
+        Some(gate6),
+    );
+    while let Some(ev) = rx6.recv().await {
+        assert!(
+            !matches!(ev, TurnEvent::WaitCue { .. }),
+            "热关闭开关后立即不播等待提示语"
+        );
+    }
+    h6.await.unwrap();
+}

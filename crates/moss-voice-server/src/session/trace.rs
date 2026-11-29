@@ -305,6 +305,7 @@ fn outcome_label(outcome: &str) -> &str {
     match outcome {
         "done" => "正常播完",
         "tts_failed" => "合成失败未出声",
+        "failed" => "失败",
         "interrupted" => "被打断",
         "ignored" => "没听到有效内容，已忽略",
         "not_for_me" => "判断不是对小智说的，不回应",
@@ -679,6 +680,11 @@ pub(crate) fn voice_step_text(kind: &str, data: &Value) -> String {
             "开始播放第{}句：「{}」",
             data["index"].as_u64().unwrap_or(1),
             clip(text_of(data, "text"), 100)
+        ),
+        "wait_cue" => format!(
+            "等待超过 {} ms 尚未出声，先播预合成提示语：「{}」",
+            ms_of(data, "delay_ms"),
+            clip(text_of(data, "text"), 60)
         ),
         "interrupt" => format!("打断当前回答：{}", text_of(data, "reason")),
         "turn_end" => {

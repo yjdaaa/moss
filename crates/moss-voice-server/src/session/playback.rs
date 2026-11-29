@@ -66,7 +66,9 @@ impl<'a> Session<'a> {
                         self.tts(socket, TtsState::SentenceStart, Some(text.clone()))
                             .await?;
                         self.shared.state.inc_spoken_sentences(self.session_id);
-                        if let Some(turn) = self.turn.as_mut() {
+                        if let Some(turn) = self.turn.as_mut()
+                            && text != crate::conversation::THINKING_WAIT_CUE
+                        {
                             turn.spoken.push(text);
                             turn.spoken_at.push(turn.frames_sent);
                         }
@@ -92,6 +94,7 @@ impl<'a> Session<'a> {
                     }
                     if let Some(turn) = self.turn.as_mut()
                         && !turn.device_silent
+                        && !turn.playing_wait_cue
                         && !was_music
                     {
                         turn.first_audio_frame_at_ms

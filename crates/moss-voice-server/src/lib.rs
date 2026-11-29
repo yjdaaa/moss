@@ -1858,6 +1858,13 @@ impl VoiceServer {
         }
     }
 
+    /// n162 热更新“等待时先说一句‘嗯，我想一下’”开关（立即生效，无需重启服务）。
+    pub fn set_wait_cue_enabled(&self, enabled: bool) {
+        if let Some(conversation) = self.shared.config.conversation.as_ref() {
+            conversation.set_wait_cue_enabled(enabled);
+        }
+    }
+
     /// VA1 同步向指定在线设备注入一段文字（供桌面 UI 与测试调用；不阻塞或死锁 Tokio 运行时线程）。
     pub fn inject_text(
         &self,

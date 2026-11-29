@@ -105,6 +105,8 @@ pub struct ProviderError {
     pub category: DiagCategory,
     pub hint: Option<String>,
     pub detail: Option<String>,
+    /// 是否因对话中等待大模型首个输出（含思考内容与工具调用增量）超时而终止（供上层区分 8 秒完全无输出与常规超时）。
+    pub first_token_timeout: bool,
 }
 
 impl ProviderError {
@@ -115,6 +117,7 @@ impl ProviderError {
             category: DiagCategory::Model,
             hint: None,
             detail: None,
+            first_token_timeout: false,
         }
     }
 
@@ -123,6 +126,11 @@ impl ProviderError {
             category,
             ..Self::new(message)
         }
+    }
+
+    pub fn mark_first_token_timeout(mut self) -> Self {
+        self.first_token_timeout = true;
+        self
     }
 
     pub fn hint(mut self, hint: impl Into<String>) -> Self {
@@ -644,6 +652,81 @@ pub trait Llm: Send + Sync {
         tools: &'a [ToolSpec],
         deltas: tokio::sync::mpsc::UnboundedSender<String>,
     ) -> BoxFuture<'a, Result<LlmReply, ProviderError>>;
+
+    /// 对话中调用大模型：为“首个输出（含 `<think>` 思考内容、正文或工具调用完结）”单独施加 `first_token_timeout` 上限，
+    /// 一旦出现任意非空增量输出，后续流式间隔仍按提供方原有空闲超时运行。
+    fn chat_dialog<'a>(
+        &'a self,
+        messages: &'a [ChatMessage],
+        tools: &'a [ToolSpec],
+        deltas: tokio::sync::mpsc::UnboundedSender<String>,
+        first_token_timeout: std::time::Duration,
+    ) -> BoxFuture<'a, Result<LlmReply, ProviderError>> {
+        Box::pin(async move {
+            let (proxy_tx, mut proxy_rx) = tokio::sync::mpsc::unbounded_channel::<String>();
+            let mut chat_fut = self.chat(messages, tools, proxy_tx);
+            let mut got_first = false;
+            let mut rx_open = true;
+            let first_deadline = tokio::time::Instant::now() + first_token_timeout;
+            let mut finished: Option<Result<LlmReply, ProviderError>> = None;
+
+            while finished.is_none() && !got_first {
+                tokio::select! {
+                    biased;
+                    maybe_delta = proxy_rx.recv(), if rx_open => {
+                        if let Some(delta) = maybe_delta {
+                            if !delta.is_empty() {
+                                got_first = true;
+                            }
+                            let _ = deltas.send(delta);
+                        } else {
+                            rx_open = false;
+                        }
+                    }
+                    res = &mut chat_fut => {
+                        finished = Some(res);
+                    }
+                    _ = tokio::time::sleep_until(first_deadline) => {
+                        return Err(openai::llm_first_token_timeout_error(first_token_timeout));
+                    }
+                }
+            }
+
+            if let Some(res) = finished {
+                while let Ok(delta) = proxy_rx.try_recv() {
+                    let _ = deltas.send(delta);
+                }
+                return res;
+            }
+
+            loop {
+                tokio::select! {
+                    biased;
+                    maybe_delta = proxy_rx.recv(), if rx_open => {
+                        match maybe_delta {
+                            Some(delta) => {
+                                let _ = deltas.send(delta);
+                            }
+                            None => {
+                                rx_open = false;
+                            }
+                        }
+                    }
+                    res = &mut chat_fut => {
+                        while let Ok(delta) = proxy_rx.try_recv() {
+                            let _ = deltas.send(delta);
+                        }
+                        return res;
+                    }
+                }
+            }
+        })
+    }
+
+    /// 当前大模型标识（供兜底切换事件记录，不含地址与密钥；默认 `None`）。
+    fn model_name(&self) -> Option<String> {
+        None
+    }
 }
 
 /// 语音合成：一句话 → PCM（采样率由提供方决定，调用方重采样）。

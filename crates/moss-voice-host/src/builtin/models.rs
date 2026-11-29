@@ -210,6 +210,7 @@ impl BuiltinVoice {
             "job_done_announce",
             "ignore_bystanders",
             "llm_fast_reply",
+            "wait_cue",
             "jev_filter_enabled",
             "jev_unfinished_hold",
             "jev_fast_route",
@@ -535,6 +536,7 @@ impl BuiltinVoice {
                                 "job_done_announce" => local.job_done_announce = *val,
                                 "ignore_bystanders" => local.ignore_bystanders = *val,
                                 "llm_fast_reply" => local.llm_fast_reply = *val,
+                                "wait_cue" => local.wait_cue = *val,
                                 "jev_filter_enabled" => local.jev_filter_enabled = *val,
                                 "jev_unfinished_hold" => local.jev_unfinished_hold = *val,
                                 "jev_fast_route" => local.jev_fast_route = *val,
@@ -696,6 +698,12 @@ impl BuiltinVoice {
                 card_style,
             ));
         }
+        if let Some((_, val)) = bool_patches.iter().find(|(k, _)| *k == "wait_cue")
+            && let Ok(guard) = self.server.lock()
+            && let Some(server) = guard.as_ref()
+        {
+            server.set_wait_cue_enabled(*val);
+        }
         let hot_only = patch.as_object().is_some_and(|obj| {
             !obj.is_empty()
                 && obj.keys().all(|k| {
@@ -711,6 +719,7 @@ impl BuiltinVoice {
                             | "persona_risk_notes"
                             | "screen_pack_auto_keep"
                             | "auto_allow_devices"
+                            | "wait_cue"
                     )
                 })
         });

@@ -233,7 +233,7 @@ pub fn compute_voice_to_voice_ms(
     if device_silent
         || matches!(
             outcome,
-            "ignored" | "not_for_me" | "tts_failed" | "music_started"
+            "ignored" | "not_for_me" | "tts_failed" | "failed" | "music_started"
         )
     {
         return None;

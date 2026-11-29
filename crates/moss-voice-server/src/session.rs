@@ -413,6 +413,12 @@ struct ActiveTurn {
     /// 当前句子的重采样器（流式合成的后续分段沿用，保证分段之间连续）
     resampler: Option<Resampler>,
     audio_started: bool,
+    /// 本轮是否已有正式回复或工具话术开始推入（不含 n162 等待提示语）
+    reply_audio_started: bool,
+    /// 当前是否仍在播放 n162 等待提示语（正式回复到达前不把提示语首帧计为 `first_audio_frame`）
+    playing_wait_cue: bool,
+    /// 本轮是否因识别、大模型首字超时或报错、工具轮数超限等原因整体失败（收尾记 `outcome = "failed"`）
+    turn_failed: bool,
     done: bool,
     close: bool,
     /// 唤醒回应期间设备发来的 `listen start`：回应播完后按这个模式开始拾音

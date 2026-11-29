@@ -4,6 +4,13 @@
 
 ## [Unreleased]
 
+### 对话大模型首个输出（含思考内容）限制 8 秒超时兜底，新增放行后 1.5 秒“嗯，我想一下”等待提示语与热开关（2026-11-29）
+
+- **现象**：对话时大模型若完全无响应会沉默干等满 30 秒空闲超时才报错；用户说完放行后模型思考超过一两秒时小智全程静音，听不出是否收到。
+- **根因与修复**：按内置语音技术书 n162：① `OpenAiLlm` 对话请求单独设 8 秒首个输出（含 `<think>`、`reasoning_content` / `reasoning` 思考内容、正文与工具调用增量）超时上限，出现任意首个增量即解除并恢复 30 秒流式间隔（推理模型持续思考不误判、思考内容不播报，其他超时与默认模型不变）；8 秒完全无输出时若已有备用大模型（Colab 接管且保存了云端大模型）则切换重试一次，否则诊断记“大模型 8 秒没回应”、播报“网络有点慢，这次没想出来，你再说一遍吧”并以 `outcome: "failed"` 收尾；② `Turn::wait_release` 放行后 1.5 秒仍无回复音频时，从固定话术预合成缓存播一次“嗯，我想一下”（抢跑未放行、已作废、已播工具提示语、放歌或静音待机时不播）；③ 语音中心「模型 › 对话体验」新增默认开启的「等待时先说一句“嗯，我想一下”」热开关（`wait_cue`），切换立即生效、无需重启服务。安全门禁不变。
+- **验证**：`node scripts/verify.mjs --affected --fmt-write` 通过（覆盖 `<think>` 与 `reasoning_content` 持续思考超 10 秒不超时且不播思考内容、8 秒完全无输出触发超时并切备用或以 `outcome: "failed"` 收尾、放行后 1.5 秒等待提示语单次触发与互斥、`wait_cue` 热生效及前端 `voiceState.test.mjs`）；真小智实机听感待连接设备核验（`unverified`）。
+- **关联**：`crates/moss-voice-providers/src/{lib.rs,openai.rs}`、`crates/moss-voice/src/settings.rs`、`crates/moss-voice-server/src/{conversation.rs,lib.rs,session.rs,session/{turn,playback,trace}.rs,state.rs}`、`crates/moss-voice-host/src/builtin/{conversation,models}.rs`、`frontend/src/{voiceState/{localModels,settings}.js,components/voice-builtin/ExperienceGroup.jsx}`、`docs/developer/{api-contracts,frontend-behavior}.md`。
+
 ### 设备信息显示小智最低剩余内存，拍照失败先提示内存原因，带摄像头的设备推自定义唤醒词前提醒（2026-11-29）
 
 - **现象**：设备信息的“Flash / PSRAM”里 PSRAM 永远显示“—”（固件根本不上报 PSRAM 大小）；拍照失败一律提示“检查摄像头排线或供电”，而最常见的原因是自定义唤醒词把内存占满；推送自定义唤醒词时也没有提醒。

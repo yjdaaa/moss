@@ -1812,6 +1812,26 @@ impl BuiltinVoice {
         let llm = OpenAiLlm::new(llm_url, &llm_key, llm_model)
             .map_err(invalid)?
             .with_fast_reply(experience.llm_fast_reply);
+        // n162：开启 Colab T4 接管且本机同时保存了有效云端大模型时，复用该云端大模型作为 8 秒无输出的备用大模型（不新造额外配置项）
+        let fallback_llm: Option<Arc<dyn moss_voice_providers::Llm>> = if colab.is_some()
+            && let Some(cloud_llm) = &models.llm
+            && !cloud_llm.url.trim().is_empty()
+            && !cloud_llm.model.trim().is_empty()
+            && let Ok(fb_key) = key(Section::Llm)
+            && (!fb_key.trim().is_empty()
+                || cloud_llm.url.contains("://127.0.0.1")
+                || cloud_llm.url.contains("://localhost"))
+            && (moss_voice_providers::openai::llm_base_url(&cloud_llm.url)
+                != moss_voice_providers::openai::llm_base_url(llm_url)
+                || cloud_llm.model.trim() != llm_model.trim())
+        {
+            OpenAiLlm::new(&cloud_llm.url, &fb_key, &cloud_llm.model)
+                .ok()
+                .map(|fb| fb.with_fast_reply(experience.llm_fast_reply))
+                .map(|fb| Arc::new(fb) as Arc<dyn moss_voice_providers::Llm>)
+        } else {
+            None
+        };
 
         self.persona.configure(persona_config(experience));
         let tools = self.base_tool_executor_with_timers(timers)?;
@@ -1833,6 +1853,7 @@ impl BuiltinVoice {
                 ignore_bystanders: experience.ignore_bystanders,
                 command_keywords: local.kws_active.is_some(),
                 screen_preview_sync: experience.screen_preview_sync,
+                wait_cue: experience.wait_cue,
                 model_labels: labels,
                 ..Default::default()
             },
@@ -1842,6 +1863,9 @@ impl BuiltinVoice {
         .with_persona(self.persona.clone());
         // n105 完整过程记录（默认关）：与激光侧共用同一个记录器，开关在偏好设置里，改了不用重启
         conversation.process_trace = self.host.api_service.process_trace().cloned();
+        if let Some(fallback_llm) = fallback_llm {
+            conversation = conversation.with_fallback_llm(fallback_llm);
+        }
         if let Some(fallback_tts) = local.fallback_tts.take() {
             conversation = conversation.with_fallback_tts(fallback_tts);
         }

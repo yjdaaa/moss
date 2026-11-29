@@ -370,6 +370,9 @@ impl<'a> Session<'a> {
             pending_messages: Vec::new(),
             resampler: None,
             audio_started: false,
+            reply_audio_started: false,
+            playing_wait_cue: false,
+            turn_failed: false,
             done: false,
             close: initial_close,
             listen_after: None,
@@ -507,6 +510,8 @@ impl<'a> Session<'a> {
                 .await?;
             if let Some(turn) = self.turn.as_mut() {
                 turn.audio_started = false;
+                turn.reply_audio_started = false;
+                turn.playing_wait_cue = false;
                 turn.tts_started_at = None;
             }
         } else if self
@@ -659,9 +664,20 @@ impl<'a> Session<'a> {
                     | TurnEvent::PersonResolved { .. }
                     | TurnEvent::Trace { .. }
                     | TurnEvent::SpeechSoon
+                    | TurnEvent::WaitCue { .. }
+                    | TurnEvent::MarkTurnFailed
                     | TurnEvent::Warning(_)
                     | TurnEvent::TtsFallback { .. },
-                ) => {}
+                ) => {
+                    if matches!(event, Some(TurnEvent::MarkTurnFailed))
+                        && let Some(turn) = self.turn.as_mut()
+                    {
+                        turn.turn_failed = true;
+                    }
+                    if matches!(event, Some(TurnEvent::WaitCue { .. })) {
+                        return Ok(());
+                    }
+                }
                 Some(TurnEvent::Heard(text)) if self.can_ask_whether_addressed() => {
                     // 先不打断：大模型带着“原回答说到哪、被插话打断”的历史判断这句是不是对小智说的，
                     // 它开口（或调用工具）时才作废原回答；判断不是对小智说的就接着说（n100）
@@ -1037,14 +1053,65 @@ impl<'a> Session<'a> {
                     turn.music_error = Some(reason);
                 }
             }
+            TurnEvent::MarkTurnFailed => {
+                if let Some(turn) = self.turn.as_mut() {
+                    turn.turn_failed = true;
+                }
+            }
+            TurnEvent::WaitCue { text, pcm } => {
+                if self.current_turn_silent()
+                    || self.listen.paused.is_some()
+                    || self.music.as_ref().is_some_and(|music| music.active())
+                {
+                    return Ok(());
+                }
+                let Some(turn) = self.turn.as_mut() else {
+                    return Ok(());
+                };
+                if turn.audio_started || turn.done || turn.close {
+                    return Ok(());
+                }
+                turn.audio_started = true;
+                turn.playing_wait_cue = true;
+                let early_start = turn.tts_started_at;
+                self.listen.playback_started = None;
+                self.pump.begin();
+                self.phase = match early_start {
+                    Some(at) => Phase::speaking_after_tts_start_at(at),
+                    None => {
+                        self.tts(socket, TtsState::Start, None).await?;
+                        Phase::speaking_after_tts_start()
+                    }
+                };
+                self.set_state("speaking");
+                let downlink = self.shared.config.downlink_sample_rate;
+                let mut resampler = Resampler::new(pcm.sample_rate, downlink);
+                let samples = resampler.process(&pcm.samples);
+                self.trace_tts_push(&samples);
+                self.pump.push_marked(&samples, text);
+                self.pump.mark_sentence_end();
+                if let Some(turn) = self.turn.as_mut() {
+                    turn.resampler = Some(resampler);
+                }
+                if self.listen.playback_started.is_none()
+                    && self.pump.ready_to_start()
+                    && let Phase::Speaking { next, .. } = &mut self.phase
+                {
+                    *next = Instant::now();
+                }
+            }
             TurnEvent::Speech { text, pcm } => {
                 let Some(turn) = self.turn.as_mut() else {
                     return Ok(());
                 };
                 let first = !turn.audio_started;
+                let first_reply = !turn.reply_audio_started;
+                let wake_after_cue = !first && turn.underrun_started_at.is_some();
                 turn.audio_started = true;
+                turn.reply_audio_started = true;
+                turn.playing_wait_cue = false;
                 let early_start = turn.tts_started_at;
-                if first
+                if first_reply
                     && self
                         .bg
                         .reporting
@@ -1054,7 +1121,7 @@ impl<'a> Session<'a> {
                     // 播报已经开口：不再重来
                     self.bg.reporting = None;
                 }
-                if first && turn.kind == TurnKind::Answer {
+                if first_reply && turn.kind == TurnKind::Answer {
                     let latency = turn.started.elapsed().as_millis();
                     self.event(format!("首句延迟：{latency} ms（说完到首句音频就绪）"));
                 }
@@ -1079,8 +1146,8 @@ impl<'a> Session<'a> {
                 if let Some(turn) = self.turn.as_mut() {
                     turn.resampler = Some(resampler);
                 }
-                if self.listen.playback_started.is_none()
-                    && self.pump.ready_to_start()
+                if ((self.listen.playback_started.is_none() && self.pump.ready_to_start())
+                    || wake_after_cue)
                     && let Phase::Speaking { next, .. } = &mut self.phase
                 {
                     *next = Instant::now();
@@ -1205,14 +1272,23 @@ impl<'a> Session<'a> {
 
     /// 一轮对话结束（音频已播完或没有音频）。返回 `Err` 表示结束会话。
     pub(super) async fn end_turn(&mut self, played: bool) -> Result<(), String> {
+        let turn_failed = self.turn.as_ref().is_some_and(|turn| turn.turn_failed);
         let tts_all_failed = self.turn.as_ref().is_some_and(|turn| {
-            !turn.device_silent
-                && !turn.audio_started
+            !turn_failed
+                && !turn.device_silent
+                && !turn.reply_audio_started
                 && turn.spoken.is_empty()
                 && !turn.debug_text_reply.is_empty()
                 && turn.last_error.is_some()
         });
-        self.finish_timing(if tts_all_failed { "tts_failed" } else { "done" });
+        let outcome = if turn_failed {
+            "failed"
+        } else if tts_all_failed {
+            "tts_failed"
+        } else {
+            "done"
+        };
+        self.finish_timing(outcome);
         let Some(mut turn) = self.turn.take() else {
             return Ok(());
         };

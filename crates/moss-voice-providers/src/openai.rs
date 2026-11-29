@@ -16,12 +16,28 @@ use crate::{Asr, BoxFuture, Llm, LlmReply, Pcm, ProviderError, Tts};
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 /// 识别与合成单次请求的总超时
 pub(crate) const AUDIO_TIMEOUT: Duration = Duration::from_secs(30);
-/// 大模型：等响应头、以及流中两段数据之间的最长间隔
+/// 对话中等待大模型首个输出（含 `<think>`、`reasoning_content` / `reasoning` 思考内容、正文或工具调用增量）的上限；
+/// 一旦出现首个增量，后续流式间隔仍按 [`LLM_IDLE_TIMEOUT`]
+pub const LLM_FIRST_TOKEN_TIMEOUT: Duration = Duration::from_secs(8);
+/// 大模型：常规请求等响应头、以及流中两段数据之间的最长间隔
 const LLM_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
 /// 大模型一次回复的总时长上限
 const LLM_TOTAL_TIMEOUT: Duration = Duration::from_secs(120);
 pub(crate) const MAX_AUDIO_BYTES: usize = 20 * 1024 * 1024;
 pub(crate) const MAX_ERROR_BYTES: usize = 64 * 1024;
+
+/// 对话中大模型首字超时错误（诊断事件明确写出“大模型 8 秒没回应”）。
+pub fn llm_first_token_timeout_error(timeout: Duration) -> ProviderError {
+    let secs = timeout.as_secs();
+    let message = if secs > 0 && timeout.subsec_millis() == 0 {
+        format!("大模型 {secs} 秒没回应")
+    } else {
+        format!("大模型 {} ms 没回应", timeout.as_millis())
+    };
+    ProviderError::with_category(crate::DiagCategory::Network, message)
+        .mark_first_token_timeout()
+        .hint("网络慢或模型服务卡住了；再试一次，一直这样就换一个更快的模型或服务地址")
+}
 
 fn is_alibaba_compat_host(host: &str) -> bool {
     let lower = host.to_ascii_lowercase();
@@ -629,6 +645,67 @@ struct PartialCall {
     arguments: String,
 }
 
+fn value_has_non_empty_content(val: &Value) -> bool {
+    match val {
+        Value::String(s) => !s.is_empty(),
+        Value::Array(items) => items.iter().any(|item| match item {
+            Value::String(s) => !s.is_empty(),
+            Value::Object(map) => [
+                "text",
+                "thinking",
+                "reasoning",
+                "reasoning_content",
+                "content",
+            ]
+            .iter()
+            .any(|k| map.get(*k).is_some_and(value_has_non_empty_content)),
+            _ => false,
+        }),
+        Value::Object(map) => [
+            "text",
+            "thinking",
+            "reasoning",
+            "reasoning_content",
+            "content",
+        ]
+        .iter()
+        .any(|k| map.get(*k).is_some_and(value_has_non_empty_content)),
+        _ => false,
+    }
+}
+
+/// 判断流式块中是否包含任意模型输出增量（正文、`<think>`、`reasoning_content` / `reasoning` 等思考字段或工具调用增量）。
+/// 仅用于解除对话 8 秒首个输出超时上限；思考字段不进入 [`StreamAccumulator`]，不会被合成播报。
+fn chunk_has_any_model_delta(chunk: &Value) -> bool {
+    let payload = if chunk.get("choices").is_some() || chunk.get("error").is_some() {
+        chunk
+    } else {
+        chunk.get("data").unwrap_or(chunk)
+    };
+    let Some(choice) = payload.get("choices").and_then(|choices| choices.get(0)) else {
+        return false;
+    };
+    let Some(delta) = choice.get("delta").or_else(|| choice.get("message")) else {
+        return false;
+    };
+    if delta
+        .get("tool_calls")
+        .and_then(Value::as_array)
+        .is_some_and(|calls| !calls.is_empty())
+    {
+        return true;
+    }
+    [
+        "content",
+        "reasoning_content",
+        "reasoning",
+        "reasoning_details",
+        "thinking",
+    ]
+    .iter()
+    .any(|field| delta.get(*field).is_some_and(value_has_non_empty_content))
+}
+
 /// 把流式的 `choices[0].delta` 累积成完整回复。
 #[derive(Default)]
 pub struct StreamAccumulator {
@@ -725,6 +802,8 @@ pub struct OpenAiLlm {
     model: String,
     /// 快速回答开启且服务商在表里时要附带的关闭思考参数（见 [`thinking_off_params`]）
     thinking_off: Option<serde_json::Map<String, Value>>,
+    /// 可选首字超时上限（后台摘要等非实时对话调用保持 `None`，沿用 30 秒 [`LLM_IDLE_TIMEOUT`]）
+    first_token_timeout: Option<Duration>,
 }
 
 impl OpenAiLlm {
@@ -735,6 +814,7 @@ impl OpenAiLlm {
             api_key: api_key.trim().to_owned(),
             model: model.trim().to_owned(),
             thinking_off: None,
+            first_token_timeout: None,
         })
     }
 
@@ -745,6 +825,12 @@ impl OpenAiLlm {
         } else {
             None
         };
+        self
+    }
+
+    /// 为首个输出（含思考内容、正文或工具调用增量）单独设置超时上限，后续流式间隔仍按 30 秒。
+    pub fn with_first_token_timeout(mut self, timeout: Duration) -> Self {
+        self.first_token_timeout = Some(timeout);
         self
     }
 
@@ -795,6 +881,7 @@ impl OpenAiLlm {
         &self,
         endpoint: &str,
         body: &Value,
+        first_deadline: Option<(Duration, Instant)>,
     ) -> Result<reqwest::Response, ProviderError> {
         let send = with_llm_compat(
             self.client.post(endpoint).json(body),
@@ -802,10 +889,28 @@ impl OpenAiLlm {
             &self.api_key,
         )
         .send();
-        tokio::time::timeout(LLM_IDLE_TIMEOUT, send)
-            .await
-            .map_err(|_| ProviderError::new("大模型请求超时（30 秒无响应）"))?
-            .map_err(|error| describe_send_error("大模型", &error))
+        if let Some((limit, dl)) = first_deadline {
+            let remain = dl.saturating_duration_since(Instant::now());
+            if remain.is_zero() {
+                return Err(llm_first_token_timeout_error(limit));
+            }
+            let wait = remain.min(LLM_IDLE_TIMEOUT);
+            tokio::time::timeout(wait, send)
+                .await
+                .map_err(|_| {
+                    if wait < LLM_IDLE_TIMEOUT {
+                        llm_first_token_timeout_error(limit)
+                    } else {
+                        ProviderError::new("大模型请求超时（30 秒无响应）")
+                    }
+                })?
+                .map_err(|error| describe_send_error("大模型", &error))
+        } else {
+            tokio::time::timeout(LLM_IDLE_TIMEOUT, send)
+                .await
+                .map_err(|_| ProviderError::new("大模型请求超时（30 秒无响应）"))?
+                .map_err(|error| describe_send_error("大模型", &error))
+        }
     }
 
     async fn run(
@@ -813,21 +918,29 @@ impl OpenAiLlm {
         messages: &[ChatMessage],
         tools: &[ToolSpec],
         deltas: UnboundedSender<String>,
+        first_token_timeout: Option<Duration>,
     ) -> Result<LlmReply, ProviderError> {
         const LABEL: &str = "大模型";
-        let deadline = Instant::now() + LLM_TOTAL_TIMEOUT;
+        let now = Instant::now();
+        let deadline = now + LLM_TOTAL_TIMEOUT;
+        let first_deadline = first_token_timeout.map(|limit| (limit, now + limit));
         let endpoint = format!("{}/chat/completions", self.base_url);
         let extra = self.extra_params();
         let mut response = self
             .send_once(
                 &endpoint,
                 &self.request_body_with(messages, tools, extra.as_ref()),
+                first_deadline,
             )
             .await?;
         if extra.is_some() && matches!(response.status().as_u16(), 400 | 422) {
             // 服务不认“关闭思考”参数：去掉后重试一次；重试成功才记为不支持，免得把别的 400 误记
             let retry = self
-                .send_once(&endpoint, &self.request_body_with(messages, tools, None))
+                .send_once(
+                    &endpoint,
+                    &self.request_body_with(messages, tools, None),
+                    first_deadline,
+                )
                 .await?;
             if retry.status().is_success() {
                 mark_thinking_off_unsupported(&self.base_url, &self.model);
@@ -837,41 +950,71 @@ impl OpenAiLlm {
         let mut response = check_status(LABEL, response).await?;
         let mut decoder = SseDecoder::default();
         let mut accumulator = StreamAccumulator::default();
+        let mut got_first_output = false;
         let mut raw = Vec::new();
         let mut saw_event = false;
-        let handle =
-            |payload: &str, accumulator: &mut StreamAccumulator| -> Result<bool, ProviderError> {
-                if payload.trim() == "[DONE]" {
-                    return Ok(true);
-                }
-                let Ok(value) = serde_json::from_str::<Value>(payload) else {
-                    return Ok(false);
-                };
-                if let Some(text) = accumulator.apply(&value)? {
-                    let _ = deltas.send(text);
-                }
-                Ok(false)
+        let handle = |payload: &str,
+                      accumulator: &mut StreamAccumulator,
+                      got_first_output: &mut bool|
+         -> Result<bool, ProviderError> {
+            if payload.trim() == "[DONE]" {
+                return Ok(true);
+            }
+            let Ok(value) = serde_json::from_str::<Value>(payload) else {
+                return Ok(false);
             };
+            if chunk_has_any_model_delta(&value) {
+                *got_first_output = true;
+            }
+            if let Some(text) = accumulator.apply(&value)? {
+                *got_first_output = true;
+                let _ = deltas.send(text);
+            }
+            if !accumulator.calls.is_empty() {
+                *got_first_output = true;
+            }
+            Ok(false)
+        };
         'stream: loop {
-            let wait = LLM_IDLE_TIMEOUT.min(deadline.saturating_duration_since(Instant::now()));
-            let chunk = tokio::time::timeout(wait, response.chunk())
-                .await
-                .map_err(|_| ProviderError::new("大模型输出中断（超时）"))?
-                .map_err(|error| describe_send_error(LABEL, &error))?;
+            let chunk = if !got_first_output && let Some((limit, dl)) = first_deadline {
+                let remain = dl.saturating_duration_since(Instant::now());
+                if remain.is_zero() {
+                    return Err(llm_first_token_timeout_error(limit));
+                }
+                let wait = remain
+                    .min(LLM_IDLE_TIMEOUT)
+                    .min(deadline.saturating_duration_since(Instant::now()));
+                tokio::time::timeout(wait, response.chunk())
+                    .await
+                    .map_err(|_| {
+                        if remain <= LLM_IDLE_TIMEOUT {
+                            llm_first_token_timeout_error(limit)
+                        } else {
+                            ProviderError::new("大模型输出中断（超时）")
+                        }
+                    })?
+                    .map_err(|error| describe_send_error(LABEL, &error))?
+            } else {
+                let wait = LLM_IDLE_TIMEOUT.min(deadline.saturating_duration_since(Instant::now()));
+                tokio::time::timeout(wait, response.chunk())
+                    .await
+                    .map_err(|_| ProviderError::new("大模型输出中断（超时）"))?
+                    .map_err(|error| describe_send_error(LABEL, &error))?
+            };
             let Some(chunk) = chunk else { break };
             if !saw_event && raw.len() < MAX_ERROR_BYTES {
                 raw.extend_from_slice(&chunk);
             }
             for payload in decoder.push(&chunk) {
                 saw_event = true;
-                if handle(&payload, &mut accumulator)? {
+                if handle(&payload, &mut accumulator, &mut got_first_output)? {
                     break 'stream;
                 }
             }
         }
         if let Some(payload) = decoder.finish() {
             saw_event = true;
-            handle(&payload, &mut accumulator)?;
+            handle(&payload, &mut accumulator, &mut got_first_output)?;
         }
         if !saw_event {
             // 服务忽略了 stream=true，直接返回完整 JSON
@@ -892,7 +1035,25 @@ impl Llm for OpenAiLlm {
         tools: &'a [ToolSpec],
         deltas: UnboundedSender<String>,
     ) -> BoxFuture<'a, Result<LlmReply, ProviderError>> {
-        Box::pin(self.run(messages, tools, deltas))
+        Box::pin(self.run(messages, tools, deltas, self.first_token_timeout))
+    }
+
+    fn chat_dialog<'a>(
+        &'a self,
+        messages: &'a [ChatMessage],
+        tools: &'a [ToolSpec],
+        deltas: UnboundedSender<String>,
+        first_token_timeout: Duration,
+    ) -> BoxFuture<'a, Result<LlmReply, ProviderError>> {
+        let effective = match self.first_token_timeout {
+            Some(configured) => configured.min(first_token_timeout),
+            None => first_token_timeout,
+        };
+        Box::pin(self.run(messages, tools, deltas, Some(effective)))
+    }
+
+    fn model_name(&self) -> Option<String> {
+        (!self.model.trim().is_empty()).then(|| self.model.clone())
     }
 }
 

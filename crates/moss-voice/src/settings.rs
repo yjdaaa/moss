@@ -766,6 +766,10 @@ pub struct BuiltinLocal {
     /// 复述确认、审批与急停由代码把关，不依赖模型推理
     #[serde(default = "default_on")]
     pub llm_fast_reply: bool,
+    /// 等待提示语（默认开，2026-11-29 n162）：确认用户说完放行后，若 1.5 秒内尚未开始播放任何回复语音，
+    /// 先播一句预合成缓存提示语“嗯，我想一下”；已播工具提示语、正在放歌或静音待机时不播
+    #[serde(default = "default_on")]
+    pub wait_cue: bool,
     /// 内置语音 Jev 信息筛选与提速总开关（默认关闭；开启后识别文本发往 OpenRouter Decisions 接口）
     #[serde(default)]
     pub jev_filter_enabled: bool,
@@ -847,6 +851,7 @@ impl Default for BuiltinLocal {
             ignore_bystanders: true,
             chat_log_enabled: true,
             llm_fast_reply: true,
+            wait_cue: true,
             jev_filter_enabled: false,
             jev_model: default_jev_model(),
             jev_unfinished_hold: true,
@@ -2599,6 +2604,7 @@ mod tests {
     fn barge_settings_default_and_bounds() {
         let old: BuiltinLocal = serde_json::from_str("{}").unwrap();
         assert!(!old.barge_in);
+        assert!(old.wait_cue);
         assert_eq!(old.barge_in_ms, 400);
         for value in [300, 400, 600] {
             assert_eq!(validate_barge_in_ms(value).unwrap(), value as u32);
@@ -2609,6 +2615,7 @@ mod tests {
         let enabled = BuiltinLocal {
             barge_in: true,
             barge_in_ms: 600,
+            wait_cue: false,
             ..Default::default()
         };
         let value = serde_json::to_string(&enabled).unwrap();

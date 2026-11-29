@@ -320,7 +320,7 @@ test("NV6: 本地模型状态、设置表单与校验", () => {
   assert.deepEqual(form, {
     asr: true, tts: false, vad: false, denoise: false, kws: false, turn: false,
     vad_model: "silero_vad", denoise_model: "gtcrn_simple", kws_model: "kws_zipformer_zh", turn_model: "smart_turn_v3", asr_model: "sense_voice", tts_model: "kokoro",
-    read_only_shortcuts: true, asr_beam_search: true, job_done_announce: true, ignore_bystanders: true, llm_fast_reply: true, custom_hotwords: "",
+    read_only_shortcuts: true, asr_beam_search: true, job_done_announce: true, ignore_bystanders: true, llm_fast_reply: true, wait_cue: true, custom_hotwords: "",
     asr_homophone_fix: true, custom_asr_corrections: "", persona_style: "workshop", persona_risk_notes: false, persona_prompt: "", custom_personas: "[]", screen_preview_sync: true, screen_card_style: "moss_hud",
     jev_filter_enabled: false, jev_model: "typesafe/jev-1.14", jev_unfinished_hold: true, jev_fast_route: true, jev_tool_prune: true, jev_memory_filter: true,
     barge_in: false, barge_in_ms: "400",
@@ -333,7 +333,7 @@ test("NV6: 本地模型状态、设置表单与校验", () => {
   assert.deepEqual(localSettingsPayload({ ...form, mirror: " https://m.test/x " }), {
     asr: true, tts: false, vad: false, denoise: false, kws: false, turn: false,
     vad_model: "silero_vad", denoise_model: "gtcrn_simple", kws_model: "kws_zipformer_zh", turn_model: "smart_turn_v3", asr_model: "sense_voice", tts_model: "kokoro",
-    read_only_shortcuts: true, asr_beam_search: true, job_done_announce: true, ignore_bystanders: true, llm_fast_reply: true, custom_hotwords: [],
+    read_only_shortcuts: true, asr_beam_search: true, job_done_announce: true, ignore_bystanders: true, llm_fast_reply: true, wait_cue: true, custom_hotwords: [],
     asr_homophone_fix: true, custom_asr_corrections: [], persona_style: "workshop", persona_risk_notes: false, persona_prompt: "", custom_personas: [], screen_preview_sync: true, screen_card_style: "moss_hud",
     jev_filter_enabled: false, jev_model: "typesafe/jev-1.14", jev_unfinished_hold: true, jev_fast_route: true, jev_tool_prune: true, jev_memory_filter: true,
     barge_in: false, barge_in_ms: 400,
@@ -1724,6 +1724,73 @@ test("快速回答默认开并随对话体验保存；大模型结果自带分�
     pipelineTestOutcome({ ok: true, elapsed_ms: 1500, detail: "连接成功，模型返回了工具调用（tool_calls）；首次响应 0.4 秒，工具调用 1.5 秒" }),
     { ok: true, detail: "连接成功，模型返回了工具调用（tool_calls）；首次响应 0.4 秒，工具调用 1.5 秒" },
   );
+});
+
+test("n162 等待提示语开关默认开启、在对话体验中直白展示并支持热生效保存载荷", async () => {
+  const React = (await import("react")).default;
+  const { renderToStaticMarkup } = await import("react-dom/server");
+  const { createServer } = await import("vite");
+  const {
+    EXPERIENCE_KEYS,
+    localGroupPatch,
+    localSettingsForm,
+    localSettingsPayload,
+  } = await import("../src/voiceState.js");
+
+  assert.equal(localSettingsForm({}).wait_cue, true, "默认开启");
+  assert.equal(localSettingsForm({ wait_cue: false }).wait_cue, false);
+  assert.equal(localSettingsPayload(localSettingsForm({ wait_cue: false })).wait_cue, false);
+  assert.equal(localSettingsPayload(localSettingsForm({ wait_cue: true })).wait_cue, true);
+  assert.ok(EXPERIENCE_KEYS.includes("wait_cue"), "随对话体验分组保存");
+
+  const saved = localSettingsForm({});
+  assert.deepEqual(
+    localGroupPatch(saved, { ...saved, wait_cue: false }, EXPERIENCE_KEYS),
+    { wait_cue: false },
+    "单独切换等待提示语时仅提交 wait_cue 以命中热生效",
+  );
+
+  const prevWindow = globalThis.window;
+  globalThis.window = globalThis.window || { localStorage: { getItem: () => null, setItem() {} } };
+  const server = await createServer({
+    root: new URL("../", import.meta.url).pathname,
+    logLevel: "silent",
+    server: { middlewareMode: true },
+  });
+  try {
+    const [{ ExperienceGroup }, { restartEffect }] = await Promise.all([
+      server.ssrLoadModule("/src/components/voice-builtin/ExperienceGroup.jsx"),
+      server.ssrLoadModule("/src/components/voice-builtin/shared.js"),
+    ]);
+    assert.equal(restartEffect({ hot_applied: true, restarted: false }), "已立即生效，无需重启");
+
+    const html = renderToStaticMarkup(
+      React.createElement(ExperienceGroup, {
+        builtin: {
+          busy: false,
+          setBusy() {},
+          setStatus() {},
+          status: {
+            running: true,
+            mode: "chat",
+            models: {
+              llm: { configured: true, kind: "openai", url: "https://openrouter.ai/api/v1", model: "qwen-plus", key_set: true },
+            },
+            local: {
+              settings: {},
+              models: [],
+            },
+          },
+        },
+      }),
+    );
+    assert.match(html, /id="voice-wait-cue"/, "渲染等待提示语开关");
+    assert.match(html, /checked=""[^>]*id="voice-wait-cue"|id="voice-wait-cue"[^>]*checked=""/, "默认勾选开启");
+    assert.match(html, /等待时先说一句“嗯，我想一下”/, "一行大白话文案准确");
+  } finally {
+    await server.close();
+    globalThis.window = prevWindow;
+  }
 });
 
 test("视觉理解看图来源：对话大模型优先、其次本地、否则云端；切到本地优先选已下载的模型（n74）", async () => {

@@ -240,6 +240,10 @@ pub const SLOW_GENERATE_FILLER: &str = "好，我生成下预览。";
 pub const SLOW_CHECK_FILLER: &str = "好，我看下机器。";
 /// 小智拍照看图（设备 MCP 的 `self.camera.take_photo`：拍照、上传、视觉模型回答，要几秒）时的过渡垫音（n113）
 pub const SLOW_LOOK_FILLER: &str = "好，我看一眼。";
+/// 确认用户说完放行后，超过 1.5 秒尚未开始播放回复语音时的等待提示语（n162，仅从预合成缓存读取）
+pub const THINKING_WAIT_CUE: &str = "嗯，我想一下";
+/// 放行后触发等待提示语的默认等待时长（1.5 秒）
+pub const THINKING_WAIT_CUE_DELAY: Duration = Duration::from_millis(1500);
 /// 小智固件的拍照工具在大模型工具清单里的名字（[`DeviceTools`] 加 `device__` 前缀、`.` 换成 `_`）
 const DEVICE_CAMERA_TOOL: &str = "device__self_camera_take_photo";
 
@@ -559,15 +563,24 @@ pub struct ConversationSettings {
     pub include_local_clock: bool,
     /// 0ms 本地 ASR 同音错词纠偏规则（按错词长度降序）
     pub asr_corrections: Vec<(String, String)>,
+    /// 对话中等待大模型首个输出（含思考内容与工具调用增量）的超时上限（n162，默认 8 秒）
+    pub llm_first_token_timeout: Duration,
+    /// 放行后超过 `wait_cue_delay` 仍未开始播放回复语音时是否先播一句“嗯，我想一下”（n162，默认开）
+    pub wait_cue: bool,
+    /// 放行后触发等待提示语的时长（默认 1.5 秒）
+    pub wait_cue_delay: Duration,
 }
 
 pub(crate) const DEFAULT_ERROR_REPLY: &str = "抱歉，我这边出了点问题，请稍后再试";
+/// 大模型 8 秒完全无输出且无备用大模型时播报的大白话（n162）
+pub const LLM_SLOW_NO_REPLY: &str = "网络有点慢，这次没想出来，你再说一遍吧";
 /// 断网 / 超时类报错话术：出这类错时云端合成多半也连不上，所以随固定话术在启动时预合成（见 `fixed_phrases`）。
 pub(crate) const LLM_TIMEOUT_REPLY: &str = "连接大模型超时";
 pub(crate) const LLM_OFFLINE_REPLY: &str = "连不上大模型，请检查网络";
 pub(crate) const ASR_TIMEOUT_REPLY: &str = "语音识别超时";
 pub(crate) const ASR_OFFLINE_REPLY: &str = "连不上语音识别，请检查网络";
-const NETWORK_ERROR_REPLIES: [&str; 4] = [
+const NETWORK_ERROR_REPLIES: [&str; 5] = [
+    LLM_SLOW_NO_REPLY,
     LLM_TIMEOUT_REPLY,
     LLM_OFFLINE_REPLY,
     ASR_TIMEOUT_REPLY,
@@ -627,7 +640,9 @@ pub(crate) fn spoken_error_reply<'a>(
 
     match stage {
         ErrorStage::Llm => {
-            if is_auth {
+            if error.first_token_timeout || has(&["没回应"]) {
+                LLM_SLOW_NO_REPLY
+            } else if is_auth {
                 "大模型密钥无效或没权限"
             } else if is_quota {
                 if has(&["余额", "402"]) {
@@ -705,6 +720,9 @@ impl Default for ConversationSettings {
             model_labels: Vec::new(),
             include_local_clock: true,
             asr_corrections: Vec::new(),
+            llm_first_token_timeout: moss_voice_providers::openai::LLM_FIRST_TOKEN_TIMEOUT,
+            wait_cue: true,
+            wait_cue_delay: THINKING_WAIT_CUE_DELAY,
         }
     }
 }
@@ -851,6 +869,8 @@ pub struct Conversation {
     /// 流式识别（NV7）；有时会话边说边识别，`asr` 作为它失败时的退路
     pub streaming_asr: Option<Arc<dyn StreamingAsr>>,
     pub llm: Arc<dyn Llm>,
+    /// 主大模型首字 8 秒没回应时的备用大模型（如开启 Colab T4 接管时本机已保存的云端大模型）。
+    pub fallback_llm: Option<Arc<dyn Llm>>,
     pub tts: Arc<dyn Tts>,
     /// 主云端 TTS 失败且未产出本句音频时的本地降级 TTS（如本机已安装的 Kokoro / Matcha）。
     pub fallback_tts: Option<Arc<dyn Tts>>,
@@ -876,6 +896,8 @@ pub struct Conversation {
     cache: Mutex<Vec<(String, Pcm)>>,
     /// 缓存代次：热更换合成音色时递增，防止旧声线的在途预合成写回缓存
     cache_epoch: std::sync::atomic::AtomicU64,
+    /// n162 等待提示语热开关（语音中心“对话体验”修改后立即更新，无需重启服务）
+    wait_cue_enabled: std::sync::atomic::AtomicBool,
 }
 
 impl fmt::Debug for Conversation {
@@ -894,10 +916,12 @@ impl Conversation {
         tools: Arc<dyn ToolExecutor>,
         settings: ConversationSettings,
     ) -> Self {
+        let wait_cue = settings.wait_cue;
         Self {
             asr,
             streaming_asr: None,
             llm,
+            fallback_llm: None,
             tts,
             fallback_tts: None,
             tools,
@@ -913,6 +937,7 @@ impl Conversation {
             process_trace: None,
             cache: Mutex::new(Vec::new()),
             cache_epoch: std::sync::atomic::AtomicU64::new(0),
+            wait_cue_enabled: std::sync::atomic::AtomicBool::new(wait_cue),
         }
     }
 
@@ -980,10 +1005,38 @@ impl Conversation {
         self
     }
 
+    /// 配置主大模型 8 秒首字未回应时的备用大模型（仅在 0 字输出首字超时时重试一次）。
+    pub fn with_fallback_llm(mut self, fallback_llm: Arc<dyn Llm>) -> Self {
+        self.fallback_llm = Some(fallback_llm);
+        self
+    }
+
     /// 配置主 TTS 失败时的本地降级 TTS（当句尚未产出音频即报错时自动降级，避免整轮静音）。
     pub fn with_fallback_tts(mut self, fallback_tts: Arc<dyn Tts>) -> Self {
         self.fallback_tts = Some(fallback_tts);
         self
+    }
+
+    /// 热更新等待提示语开关（立即生效，无需重启服务）。
+    pub fn set_wait_cue_enabled(&self, enabled: bool) {
+        self.wait_cue_enabled
+            .store(enabled, std::sync::atomic::Ordering::Release);
+    }
+
+    /// 当前是否启用等待提示语。
+    pub fn wait_cue_enabled(&self) -> bool {
+        self.wait_cue_enabled
+            .load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    /// 仅从现有固定话术预合成内存缓存中读取音频；未命中时返回 `None`，绝不发起新合成流程。
+    pub fn cached_speech_if_ready(&self, text: &str) -> Option<Pcm> {
+        self.cache.lock().ok().and_then(|cache| {
+            cache
+                .iter()
+                .find(|(key, _)| key == text)
+                .map(|(_, pcm)| pcm.clone())
+        })
     }
     /// 整句退出意图：去掉称呼、起头词与句尾语气词后与退出词（或其连说两三遍，如“退下退下”“再见再见”）完全相等
     /// （“小智退下吧”“好了你退下”算，“不要退下”“退出登录”不算，留给正常对话）。
@@ -1101,6 +1154,7 @@ impl Conversation {
         push_unique(SLOW_CHECK_FILLER);
         push_unique(SLOW_LOOK_FILLER);
         push_unique(BACKGROUND_QUERY_FILLER);
+        push_unique(THINKING_WAIT_CUE);
         phrases
     }
 
@@ -1406,6 +1460,13 @@ pub enum TurnEvent {
         track_id: String,
         title: String,
     },
+    /// n162 放行后超过 1.5 秒尚未开始播放任何回复语音时，从预合成缓存送出的单次短提示语（如“嗯，我想一下”）。
+    WaitCue {
+        text: String,
+        pcm: Pcm,
+    },
+    /// n162 标记本轮因识别、大模型、工具轮数超限等原因整体失败（会话收尾 `outcome` 记为 `"failed"`）。
+    MarkTurnFailed,
     /// 出错（记入事件；不含密钥与地址）。带诊断分类、建议与技术细节（2026-11-07 n68）。
     Failed(ProviderError),
     /// 出了问题但已自动补救（如流式识别失败改整段识别、主合成失败降级本地合成），记为警告。
@@ -1512,6 +1573,12 @@ impl TtsPrefetchGate {
     }
 }
 
+#[derive(Default)]
+struct SpeechGateState {
+    reply_or_filler_started: bool,
+    wait_cue_sent: bool,
+}
+
 struct Turn {
     started: Instant,
     measured: Mutex<std::collections::HashSet<&'static str>>,
@@ -1532,8 +1599,14 @@ struct Turn {
     tool_descriptions: Mutex<HashMap<String, String>>,
     /// VA1/VA2 模拟联调轮次标记：开启时强制在工具执行入口拦截所有物理/外部/重启控制并跳过记忆提取
     simulated: bool,
+    /// 常连静音待机标记（文字注入 `device_silent: true` 时不播等待提示语）
+    device_silent: bool,
     /// VC1 工具/急停执行当刻的实时测试时间窗检查（防止真实轮次思考期间中段开窗后绕过门禁）
     live_bench_window: Option<Arc<dyn Fn() -> bool + Send + Sync>>,
+    /// n162 本轮是否已因主大模型首字超时切到备用大模型
+    llm_fallen_back: std::sync::atomic::AtomicBool,
+    /// n162 本轮等待提示语与正式语音/垫音互斥状态（保证至多播一次且不与工具垫音重复）
+    speech_gate: Arc<Mutex<SpeechGateState>>,
     /// n147 本轮是否已降级到本地兜底合成：一旦置 true，本轮剩余句子（含已预取的下一句）统一改用兜底合成；下一轮重置为 false。
     tts_fallen_back: std::sync::atomic::AtomicBool,
     /// n147 / n150 本会话的“下一句提前合成”预取闸门（限流暂停，冷却到期或 `end_conversation` 恢复）。
@@ -1880,7 +1953,96 @@ impl Turn {
             ms: self.started.elapsed().as_millis() as u64,
         });
     }
+    fn mark_reply_or_filler_started(&self) {
+        let mut guard = self.speech_gate.lock().unwrap_or_else(|p| p.into_inner());
+        guard.reply_or_filler_started = true;
+    }
+
+    fn wait_cue_sent(&self) -> bool {
+        self.speech_gate
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .wait_cue_sent
+    }
+
+    fn spawn_wait_cue_timer(&self) -> Option<AbortOnDrop<()>> {
+        if self.device_silent || !self.conversation.wait_cue_enabled() {
+            return None;
+        }
+        let delay = self.conversation.settings.wait_cue_delay;
+        let conversation = self.conversation.clone();
+        let gate = self.gate.clone();
+        let speech_gate = self.speech_gate.clone();
+        let events = self.events.clone();
+        let turn_trace = self.turn_trace.clone();
+        let context = self.context.clone();
+        let trace_on = self.trace_on();
+        let handle = tokio::spawn(async move {
+            if let Some(mut release) = gate.as_ref().map(|g| g.release.clone())
+                && release.wait_for(|released| *released).await.is_err()
+            {
+                return;
+            }
+            tokio::time::sleep(delay).await;
+            if !conversation.wait_cue_enabled() {
+                return;
+            }
+            if let Some(ref g) = gate
+                && (!*g.release.borrow() || g.tool_latch.is_abandoned())
+            {
+                return;
+            }
+            let Some(pcm) = conversation.cached_speech_if_ready(THINKING_WAIT_CUE) else {
+                return;
+            };
+            let should_send = {
+                let mut state = speech_gate.lock().unwrap_or_else(|p| p.into_inner());
+                if state.reply_or_filler_started || state.wait_cue_sent {
+                    false
+                } else {
+                    state.wait_cue_sent = true;
+                    let _ = events.send(TurnEvent::WaitCue {
+                        text: THINKING_WAIT_CUE.to_owned(),
+                        pcm,
+                    });
+                    true
+                }
+            };
+            if should_send && trace_on {
+                let data = serde_json::json!({
+                    "text": THINKING_WAIT_CUE,
+                    "delay_ms": delay.as_millis() as u64,
+                    "cached": true,
+                });
+                if let Some(ref tt) = turn_trace {
+                    let _ = tt.emit(&context, "wait_cue", data);
+                } else {
+                    let _ = events.send(TurnEvent::Trace {
+                        kind: "wait_cue",
+                        data,
+                    });
+                }
+            }
+        });
+        Some(AbortOnDrop::new(handle))
+    }
+
     fn send(&self, event: TurnEvent) {
+        if matches!(
+            event,
+            TurnEvent::Speech { .. }
+                | TurnEvent::TextReply(_)
+                | TurnEvent::PlayMusic { .. }
+                | TurnEvent::Closing
+                | TurnEvent::NotForMe
+                | TurnEvent::Ignored
+                | TurnEvent::Done { .. }
+        ) {
+            let mut guard = self.speech_gate.lock().unwrap_or_else(|p| p.into_inner());
+            guard.reply_or_filler_started = true;
+            let _ = self.events.send(event);
+            return;
+        }
         let _ = self.events.send(event);
     }
 
@@ -2482,7 +2644,13 @@ impl Turn {
         PendingSpeech<'s>,
     ) {
         let (delta_tx, mut delta_rx) = unbounded_channel::<String>();
-        let llm = self.conversation.llm.clone();
+        let primary_llm = self.conversation.llm.clone();
+        let fallback_llm = self.conversation.fallback_llm.clone();
+        let already_fallen_back = self
+            .llm_fallen_back
+            .load(std::sync::atomic::Ordering::Acquire)
+            && fallback_llm.is_some();
+        let first_timeout = self.conversation.settings.llm_first_token_timeout;
         let round = self
             .llm_rounds
             .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
@@ -2494,6 +2662,7 @@ impl Turn {
                 "llm_request",
                 serde_json::json!({
                     "round": round,
+                    "fallback": already_fallen_back,
                     "message_count": messages.len(),
                     "tool_count": tools.len(),
                     "messages": messages,
@@ -2507,25 +2676,129 @@ impl Turn {
         let first_delta = &*first_delta_ms;
         let speaking_first_delta = first_delta_ms.clone();
         let generation = async move {
-            let reply = llm.chat(messages, tools, delta_tx).await;
-            self.timing_overwrite("llm_done");
+            if already_fallen_back && let Some(fb) = fallback_llm {
+                let reply = fb
+                    .chat_dialog(messages, tools, delta_tx, first_timeout)
+                    .await;
+                self.timing_overwrite("llm_done");
+                if trace_on {
+                    let first = first_delta.load(std::sync::atomic::Ordering::SeqCst);
+                    self.emit_trace(
+                        "llm_round",
+                        serde_json::json!({
+                            "round": round,
+                            "fallback": true,
+                            "first_token_ms": (first != u64::MAX).then_some(first),
+                            "elapsed_ms": trace_began.elapsed().as_millis() as u64,
+                            "message_count": messages.len(),
+                            "reply_text": reply.as_ref().ok().map(|r| r.text.clone()),
+                            "reply_tool_calls": reply.as_ref().ok().map(|r| r.tool_calls.clone()),
+                            "error": reply.as_ref().err().map(ToString::to_string),
+                        }),
+                    );
+                }
+                return reply;
+            }
+
+            let mut fallback_tx = fallback_llm.as_ref().map(|_| delta_tx.clone());
+            let reply = primary_llm
+                .chat_dialog(messages, tools, delta_tx, first_timeout)
+                .await;
+            let can_retry_fallback = match &reply {
+                Err(err) => {
+                    err.first_token_timeout
+                        && first_delta.load(std::sync::atomic::Ordering::SeqCst) == u64::MAX
+                        && fallback_llm.is_some()
+                }
+                Ok(_) => false,
+            };
+            if !can_retry_fallback {
+                drop(fallback_tx.take());
+                self.timing_overwrite("llm_done");
+                if trace_on {
+                    // 回复一完整就记（不等合成播完），耗时只含大模型本身
+                    let first = first_delta.load(std::sync::atomic::Ordering::SeqCst);
+                    self.emit_trace(
+                        "llm_round",
+                        serde_json::json!({
+                            "round": round,
+                            "first_token_ms": (first != u64::MAX).then_some(first),
+                            "elapsed_ms": trace_began.elapsed().as_millis() as u64,
+                            "message_count": messages.len(),
+                            "reply_text": reply.as_ref().ok().map(|r| r.text.clone()),
+                            "reply_tool_calls": reply.as_ref().ok().map(|r| r.tool_calls.clone()),
+                            "error": reply.as_ref().err().map(ToString::to_string),
+                        }),
+                    );
+                }
+                return reply;
+            }
+
+            let primary_err = reply.unwrap_err();
             if trace_on {
-                // 回复一完整就记（不等合成播完），耗时只含大模型本身
-                let first = first_delta.load(std::sync::atomic::Ordering::SeqCst);
                 self.emit_trace(
                     "llm_round",
                     serde_json::json!({
                         "round": round,
-                        "first_token_ms": (first != u64::MAX).then_some(first),
+                        "first_token_ms": Value::Null,
                         "elapsed_ms": trace_began.elapsed().as_millis() as u64,
                         "message_count": messages.len(),
-                        "reply_text": reply.as_ref().ok().map(|r| r.text.clone()),
-                        "reply_tool_calls": reply.as_ref().ok().map(|r| r.tool_calls.clone()),
-                        "error": reply.as_ref().err().map(ToString::to_string),
+                        "reply_text": Value::Null,
+                        "reply_tool_calls": Value::Null,
+                        "error": primary_err.to_string(),
+                        "will_fallback": true,
                     }),
                 );
             }
-            reply
+            let fb = fallback_llm.expect("checked Some above");
+            let fb_tx = fallback_tx.take().expect("cloned for fallback above");
+            self.llm_fallen_back
+                .store(true, std::sync::atomic::Ordering::Release);
+            let fb_note = fb
+                .model_name()
+                .filter(|m| !m.trim().is_empty())
+                .map(|m| format!("（{m}）"))
+                .unwrap_or_default();
+            self.send(TurnEvent::Warning(primary_err.prefixed(&format!(
+                "主大模型首字超时，已切到备用大模型{fb_note}重试一次："
+            ))));
+            let fb_round = self
+                .llm_rounds
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+                + 1;
+            if trace_on {
+                self.emit_trace(
+                    "llm_request",
+                    serde_json::json!({
+                        "round": fb_round,
+                        "fallback": true,
+                        "message_count": messages.len(),
+                        "tool_count": tools.len(),
+                        "messages": messages,
+                        "tools": tools.iter().map(ToolSpec::to_openai).collect::<Vec<_>>(),
+                    }),
+                );
+            }
+            let fb_began = Instant::now();
+            let fb_reply = fb.chat_dialog(messages, tools, fb_tx, first_timeout).await;
+            self.timing_overwrite("llm_done");
+            if trace_on {
+                let first = first_delta.load(std::sync::atomic::Ordering::SeqCst);
+                self.emit_trace(
+                    "llm_round",
+                    serde_json::json!({
+                        "round": fb_round,
+                        "fallback": true,
+                        "first_token_ms": (first != u64::MAX).then_some(first.saturating_sub(fb_began.saturating_duration_since(trace_began).as_millis() as u64)),
+                        "elapsed_ms": fb_began.elapsed().as_millis() as u64,
+                        "message_count": messages.len(),
+                        "reply_text": fb_reply.as_ref().ok().map(|r| r.text.clone()),
+                        "reply_tool_calls": fb_reply.as_ref().ok().map(|r| r.tool_calls.clone()),
+                        "error": fb_reply.as_ref().err().map(ToString::to_string),
+                    }),
+                );
+            }
+            fb_reply
         };
         let speaking = async move {
             let first_delta = &*speaking_first_delta;
@@ -2962,6 +3235,7 @@ impl Turn {
                     task.abort();
                 }
                 let reply_text = spoken_error_reply(&settings.error_reply, ErrorStage::Asr, &error);
+                self.send(TurnEvent::MarkTurnFailed);
                 self.send(TurnEvent::Failed(error));
                 self.speak_fixed(reply_text).await;
                 self.send(TurnEvent::Done {
@@ -3099,6 +3373,7 @@ impl Turn {
             });
             return;
         }
+        let _wait_cue_guard = self.spawn_wait_cue_timer();
         if let Some(gate) = self.gate.as_ref().filter(|gate| gate.hold_llm) {
             // 这一轮是对正在播的回答的插话：会话确认它不是附和之前不请求大模型；
             // 确认后被打断的回答才进历史，用会话给的最新历史
@@ -3346,9 +3621,13 @@ impl Turn {
                     if spoke && !streamed.trim().is_empty() {
                         // 大模型说到一半出错：已经说出去的半句照样记进历史（n114），下一轮它才知道自己说过什么
                         messages.push(ChatMessage::assistant(streamed));
+                    } else if rounds == 0 && !spoke_any {
+                        // 首轮 0 字失败：不把孤立的用户问句写进历史，保留未提交的照片供用户重说时沿用
+                        messages.truncate(first_new);
                     }
                     let reply_text =
                         spoken_error_reply(&settings.error_reply, ErrorStage::Llm, &error);
+                    self.send(TurnEvent::MarkTurnFailed);
                     self.send(TurnEvent::Failed(error));
                     self.speak_fixed(reply_text).await;
                     break;
@@ -3394,6 +3673,7 @@ impl Turn {
                 .hint("大模型反复调用工具没有收尾：换个说法再试，或换一个更擅长工具调用的模型");
                 let reply_text =
                     spoken_error_reply(&settings.error_reply, ErrorStage::ToolLimit, &error);
+                self.send(TurnEvent::MarkTurnFailed);
                 self.send(TurnEvent::Failed(error));
                 self.speak_fixed(reply_text).await;
                 break;
@@ -3462,6 +3742,7 @@ impl Turn {
                 .any(|call| call.function.name == "play_music")
                 && reply.tool_calls.len() != 1
             {
+                self.send(TurnEvent::MarkTurnFailed);
                 self.send(TurnEvent::Failed(ProviderError::new(
                     "音乐播放不能和其他工具同时执行",
                 )));
@@ -3510,6 +3791,7 @@ impl Turn {
                             .collect()
                     }),
                     Err(_) => {
+                        self.mark_reply_or_filler_started();
                         self.send(TurnEvent::Background(running));
                         self.send(TurnEvent::ToolsFinished(
                             reply
@@ -3529,6 +3811,7 @@ impl Turn {
                 }
             } else if !spoke_any
                 && !filler_spoken
+                && !self.wait_cue_sent()
                 && rounds == 1
                 && let Some(filler) = slow_tool_filler(&reply.tool_calls)
             {
@@ -3543,10 +3826,15 @@ impl Turn {
                 match early {
                     Some(outcomes) => outcomes,
                     None => {
-                        // 一定要几秒的工具：闸门已放行，边应一声边跑工具（n113）
-                        filler_spoken = true;
-                        let (_, outcomes) = tokio::join!(self.speak_fixed(filler), running);
-                        outcomes
+                        // 一定要几秒的工具：闸门已放行，边应一声边跑工具（n113）；若等待提示语刚播过则不再叠播
+                        if self.wait_cue_sent() {
+                            running.await
+                        } else {
+                            filler_spoken = true;
+                            self.mark_reply_or_filler_started();
+                            let (_, outcomes) = tokio::join!(self.speak_fixed(filler), running);
+                            outcomes
+                        }
                     }
                 }
             } else if let Some(speech) = pending.take() {
@@ -3784,6 +4072,10 @@ impl ToolLatch {
     pub fn tools_started(&self) -> bool {
         self.0.load(std::sync::atomic::Ordering::Acquire) == LATCH_TOOLS_STARTED
     }
+
+    pub fn is_abandoned(&self) -> bool {
+        self.0.load(std::sync::atomic::Ordering::Acquire) == LATCH_ABANDONED
+    }
 }
 
 /// 同 [`spawn_turn_with_person_hint`]，另带抢跑闸门。
@@ -3847,6 +4139,13 @@ pub(crate) fn spawn_turn_traced(
                 ..
             }
         );
+    let device_silent = matches!(
+        input,
+        TurnInput::Text {
+            device_silent: true,
+            ..
+        }
+    );
     let turn = Turn {
         conversation,
         context,
@@ -3861,7 +4160,10 @@ pub(crate) fn spawn_turn_traced(
         tts_sentences: Default::default(),
         tool_descriptions: Mutex::default(),
         simulated,
+        device_silent,
         live_bench_window,
+        llm_fallen_back: std::sync::atomic::AtomicBool::new(false),
+        speech_gate: Arc::new(Mutex::new(SpeechGateState::default())),
         tts_fallen_back: std::sync::atomic::AtomicBool::new(false),
         tts_prefetch_disabled,
     };

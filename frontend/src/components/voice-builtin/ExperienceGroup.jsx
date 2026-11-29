@@ -1,4 +1,5 @@
 import React from "react";
+import { voiceApi } from "../../voiceApi.js";
 import { SaveBar, VoiceGroup } from "../VoiceLayout.jsx";
 import {
   DEFAULT_JEV_MODEL,
@@ -14,8 +15,10 @@ import {
   isJevUnfinishedHoldSupported,
   isLlmFastReplySupported,
   isSpecificLocalJevInstalled,
+  savedNoteText,
+  voiceErrorText,
 } from "../../voiceState.js";
-import { JEV_GROUP_TITLE } from "./shared.js";
+import { JEV_GROUP_TITLE, restartEffect } from "./shared.js";
 import { useLocalGroup } from "./useLocalGroup.js";
 
 /** n59 自建角色：名字 + 人设，最多 6 个；表单里存 JSON 文字。 */
@@ -101,9 +104,24 @@ export function ExperienceGroup({ builtin }) {
   const fastReplySupported = isLlmFastReplySupported(builtin.status);
   const unfinishedHoldSupported = isJevUnfinishedHoldSupported(form, builtin.status);
   const xAsrInUse = localAsrModel.startsWith("x_asr");
+  const toggleWaitCue = async (checked) => {
+    update("wait_cue", checked);
+    builtin.setBusy("local-save-wait-cue");
+    try {
+      const next = await voiceApi.localSave({ wait_cue: checked });
+      builtin.setStatus(next);
+      group.setResult({ ok: true, text: savedNoteText("等待提示语设置", restartEffect(next)) });
+    } catch (e) {
+      update("wait_cue", baseline.wait_cue);
+      group.setResult({ ok: false, text: `保存失败：${voiceErrorText(e)}` });
+    } finally {
+      builtin.setBusy("");
+    }
+  };
   const summary = [
     styleLabel,
     ...(fastReplySupported ? [baseline.llm_fast_reply !== false ? "快速回答开" : "快速回答关"] : []),
+    baseline.wait_cue !== false ? "等待提示开" : "等待提示关",
     baseline.barge_in ? "插话开" : "插话关",
     baseline.asr_homophone_fix !== false ? `同音纠偏开${corrCount ? `(+${corrCount})` : ""}` : "同音纠偏关",
   ].join(" · ");
@@ -169,6 +187,18 @@ export function ExperienceGroup({ builtin }) {
             </span>
           </label>
         )}
+        <label className="voice-check voice-wide">
+          <input
+            type="checkbox"
+            checked={form.wait_cue !== false}
+            disabled={Boolean(busy)}
+            onChange={(e) => void toggleWaitCue(e.target.checked)}
+            id="voice-wait-cue"
+          />
+          <span title="确认你说完后，若超过 1.5 秒还没开始回答，先播一句预合成好的短提示语；已经播过慢工具提示语、正在放歌或静音待机时不播。">
+            等待时先说一句“嗯，我想一下”
+          </span>
+        </label>
         <label className="voice-check voice-wide">
           <input type="checkbox" checked={form.job_done_announce} onChange={(e) => update("job_done_announce", e.target.checked)} id="voice-job-announce" />
           <span title="只在设备在线且当前不在说话时播报；播报中被打断按插话机制处理。">加工结束后主动播报结果</span>
