@@ -158,6 +158,13 @@ impl DeviceRegistry for DbRegistry {
         })
     }
 
+    /// n163：开机 OTA 上报时登记的固件版本（判断支不支持待机语音通知）。
+    fn device_firmware_version(&self, device: &str) -> Option<String> {
+        let db = self.db.lock().ok()?;
+        let row = db.voice_device(device).ok()??;
+        (!row.firmware_version.trim().is_empty()).then(|| row.firmware_version.clone())
+    }
+
     fn device_text_font(&self, device: &str) -> Option<moss_voice_server::TextFontCapability> {
         let db = self.db.lock().ok()?;
         let row = db.voice_device(device).ok()??;

@@ -1,6 +1,6 @@
 // 本地模型：下载状态、本地设置表单与载荷、视觉看图来源与 Colab T4 联动。
 
-import { canonicalPersonaStyle, experienceSettingsError, parseAsrCorrectionLine, parseCustomPersonas } from "./experience.js";
+import { canonicalPersonaStyle, experienceSettingsError, parseAsrCorrectionLine, parseCustomPersonas, parseTtsReadingLine } from "./experience.js";
 import { canonicalLocalJevModel } from "./jev.js";
 
 /** 字节数显示为 MB（保留 1 位小数，小于 1 MB 显示 KB）。 */
@@ -219,6 +219,7 @@ export function localSettingsForm(settings) {
     custom_hotwords: (Array.isArray(value.custom_hotwords) ? value.custom_hotwords : []).join("\n"),
     asr_homophone_fix: value.asr_homophone_fix !== false,
     custom_asr_corrections: (Array.isArray(value.custom_asr_corrections) ? value.custom_asr_corrections : []).join("\n"),
+    custom_tts_readings: (Array.isArray(value.custom_tts_readings) ? value.custom_tts_readings : []).join("\n"),
     persona_style: canonicalPersonaStyle(value.persona_style || "workshop"),
     persona_risk_notes: value.persona_risk_notes === true,
     persona_prompt: value.persona_prompt || "",
@@ -412,6 +413,14 @@ export function localSettingsPayload(form) {
       for (const line of String(form.custom_asr_corrections || "").split(/\r?\n/)) {
         const parsed = parseAsrCorrectionLine(line);
         if (!parsed.empty && !parsed.error) map.set(parsed.wrong, parsed.formatted);
+      }
+      return [...map.values()];
+    })(),
+    custom_tts_readings: (() => {
+      const map = new Map();
+      for (const line of String(form.custom_tts_readings || "").split(/\r?\n/)) {
+        const parsed = parseTtsReadingLine(line);
+        if (!parsed.empty && !parsed.error) map.set(parsed.text, parsed.formatted);
       }
       return [...map.values()];
     })(),

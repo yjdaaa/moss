@@ -714,6 +714,19 @@ impl<'a> Session<'a> {
                 message: speech.clone(),
                 emotion: "happy".into(),
             };
+            // n163 常连待机：固件支持就让设备直接说出提醒，后台合成，用不了时自动改发这条屏幕提示
+            if self.spawn_standby_notify(socket, &speech, &alert) {
+                let _ = self.pending_timers.pop_front();
+                self.shared.state.event_in_flow(
+                    EventRecord::info(
+                        DiagCategory::Device,
+                        format!("计时提醒已到期（常连待机：先试让设备直接说出来，用不了改发屏幕提示）：{speech}"),
+                    )
+                    .source(crate::DiagSource::Xiaozhi),
+                    device_flow(self.device_id),
+                );
+                return Ok(());
+            }
             if !send_json(socket, &alert).await {
                 let _ = self.pending_timers.pop_front();
                 self.shared.state.event_in_flow(

@@ -271,6 +271,17 @@ impl BuiltinVoice {
             }
             None => None,
         };
+        let custom_readings_patch = match patch.get("custom_tts_readings") {
+            Some(value) => {
+                let entries: Vec<String> = serde_json::from_value(value.clone())
+                    .map_err(|_| invalid("读音纠正须为文字数组"))?;
+                Some(
+                    moss_voice::settings::normalize_tts_readings(&entries)
+                        .map_err(|message| invalid(&message))?,
+                )
+            }
+            None => None,
+        };
         let custom_corrections_patch = match patch.get("custom_asr_corrections") {
             Some(value) => {
                 let entries: Vec<String> = serde_json::from_value(value.clone())
@@ -561,6 +572,9 @@ impl BuiltinVoice {
                         }
                         if let Some(rules) = &custom_corrections_patch {
                             local.custom_asr_corrections = rules.clone();
+                        }
+                        if let Some(rules) = &custom_readings_patch {
+                            local.custom_tts_readings = rules.clone();
                         }
                         if let Some(roles) = &custom_personas_patch {
                             local.custom_personas = roles.clone();

@@ -116,6 +116,10 @@ schema v8 的 voice_agent_runs 最近 50 条记录包含 run id、approval id、
 - `voice_firmware_status()`：返回 `enabled`、`artifacts`（已导入固件：sha256/version/project/size/created_at）、`devices`（已允许设备的型号与当前版本）、`records`（推送记录：delivery_id、device_id、firmware_version、download_status、device_report_status、expires_at、revision）与 `now`、`offer_hours`。
 - `voice_firmware_import()`：弹本机文件框（只筛 `.bin`，不接受前端给的路径），校验 ESP32 应用镜像头与数字版本（≤16 MB），按 SHA-256 存到运行目录 `firmware/<sha256>.bin` 并登记；文件完全重复时只登记不重写。取消选择返回 `null`，校验失败返回 `firmware_invalid`。
 - `voice_firmware_manage({input})`：只接受三种 action，字段集合必须完全匹配，否则 `firmware_invalid`。`offer{device_id,sha256,confirmed:true}` 要求设备已允许、固件已导入，且固件带 ELF 哈希（可按内容比对，允许同版本号重新编译与降级，n87）或版本比设备当前版本新，否则分别返回 `firmware_device_invalid` / `firmware_missing` / `firmware_not_newer`；成功时生成绑定设备的下载令牌，有效期 24 小时。`cancel{delivery_id}` 未开始下载的直接删除，已开始下载的保留记录并让令牌失效；已完成或已取消返回 `firmware_conflict`。`delete{sha256,confirmed:true}` 在还有有效推送时返回 `firmware_in_use`，否则删除记录与文件，返回最新的 status。
+### n163 常连待机语音通知（内置语音 HTTP 路由）
+
+`GET /xiaozhi/notify/{token}.ogg`：令牌 32 位十六进制、对应内存里一段未过期（2 分钟）的待机通知音频，否则 404；成功返回 `audio/ogg`（单声道 Ogg Opus）、精确 `Content-Length` 与 `Cache-Control: no-store`，并记为“设备已来取”。只由会话在设备固件 ≥ 2.5.0、常连待机时随 `{"type":"notify","audio_url","subtitles"}` 下发；设备 8 秒内没来取会改发原 `alert`。合成读音纠正 `custom_tts_readings`（n164）经 `voice_local_save` 保存，非热生效。
+
 ### n61 设备唤醒词（内置语音 HTTP 路由 + 主窗口 Tauri 命令）
 
 `GET /xiaozhi/assets/{token}.bin`：令牌 32 位十六进制、对应内存里一份未过期（30 分钟）的暂存资源包，否则 404；成功返回 `application/octet-stream` 且带精确 `Content-Length`（固件据此判断分区放不放得下）。资源包由桌面经 `VoiceServer::install_wake_assets(device_id, bytes)` 暂存，同时向该设备发 `self.assets.set_download_url{url}` 与 `self.reboot`；设备当前会话未上报该 user-only 工具时直接报错、不发送。

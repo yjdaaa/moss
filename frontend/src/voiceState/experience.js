@@ -130,6 +130,24 @@ export function parseAsrCorrectionLine(rawLine) {
   return { wrong, right, formatted: `${wrong}=${right}` };
 }
 
+/** n164 解析一条合成读音纠正“原文=读法”（与后端 `normalize_tts_readings` 同规则）。 */
+export function parseTtsReadingLine(rawLine) {
+  const line = String(rawLine || "");
+  if (/[\x00-\x1f\x7f]/.test(line)) return { error: "读音纠正不能包含控制字符" };
+  const trimmed = line.trim();
+  if (!trimmed) return { empty: true };
+  const match = trimmed.match(/^(.*?)(?:=|->|→|＝)(.*)$/);
+  if (!match) return { error: "每条读音纠正请按“原文=读法”填写（如 G-code=G 代码）" };
+  const text = match[1].trim();
+  const reading = match[2].trim();
+  if (!text || !reading) return { error: "读音纠正的原文与读法都不能为空" };
+  if (text === reading) return { error: "读音纠正的原文与读法不能相同" };
+  if (text.includes("=") || reading.includes("=")) return { error: "单条读音纠正只能包含一个“=”分隔符" };
+  if ([...text].length > 32 || [...reading].length > 32) return { error: "读音纠正单侧最多 32 个字符" };
+  if (text.includes("急停") || reading.includes("急停")) return { error: "读音纠正不能改写“急停”" };
+  return { text, reading, formatted: `${text}=${reading}` };
+}
+
 /** 前端先做的检查，按保存分组拆开；返回错误文字或空串。语音体验分组（插话、热词）： */
 export function experienceSettingsError(form) {
   const bargeMs = Number(form.barge_in_ms ?? 400);
@@ -160,5 +178,14 @@ export function experienceSettingsError(form) {
   }
   if (seenWrong.size > 64) return "自定义同音纠错最多 64 条";
   if (new TextEncoder().encode([...seenWrong.values()].join("")).length > 4096) return "同音纠错总长度超过 4096 字节";
+  const seenText = new Map();
+  for (const line of String(form.custom_tts_readings || "").split(/\r?\n/)) {
+    const parsed = parseTtsReadingLine(line);
+    if (parsed.empty) continue;
+    if (parsed.error) return parsed.error;
+    seenText.set(parsed.text, parsed.formatted);
+  }
+  if (seenText.size > 64) return "读音纠正最多 64 条";
+  if (new TextEncoder().encode([...seenText.values()].join("")).length > 4096) return "读音纠正总长度超过 4096 字节";
   return "";
 }

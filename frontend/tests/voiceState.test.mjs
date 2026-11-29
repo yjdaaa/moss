@@ -47,6 +47,7 @@ import {
   deviceView,
   builtinDeviceControlsView,
   parseAsrCorrectionLine,
+  parseTtsReadingLine,
   emptyForm,
   finalUrl,
   isSectionBlank,
@@ -321,7 +322,7 @@ test("NV6: 本地模型状态、设置表单与校验", () => {
     asr: true, tts: false, vad: false, denoise: false, kws: false, turn: false,
     vad_model: "silero_vad", denoise_model: "gtcrn_simple", kws_model: "kws_zipformer_zh", turn_model: "smart_turn_v3", asr_model: "sense_voice", tts_model: "kokoro",
     read_only_shortcuts: true, asr_beam_search: true, job_done_announce: true, ignore_bystanders: true, llm_fast_reply: true, wait_cue: true, custom_hotwords: "",
-    asr_homophone_fix: true, custom_asr_corrections: "", persona_style: "workshop", persona_risk_notes: false, persona_prompt: "", custom_personas: "[]", screen_preview_sync: true, screen_card_style: "moss_hud",
+    asr_homophone_fix: true, custom_asr_corrections: "", custom_tts_readings: "", persona_style: "workshop", persona_risk_notes: false, persona_prompt: "", custom_personas: "[]", screen_preview_sync: true, screen_card_style: "moss_hud",
     jev_filter_enabled: false, jev_model: "typesafe/jev-1.14", jev_unfinished_hold: true, jev_fast_route: true, jev_tool_prune: true, jev_memory_filter: true,
     barge_in: false, barge_in_ms: "400",
     tts_speaker: "3", tts_speed: "1.2", mirror: "",
@@ -334,7 +335,7 @@ test("NV6: 本地模型状态、设置表单与校验", () => {
     asr: true, tts: false, vad: false, denoise: false, kws: false, turn: false,
     vad_model: "silero_vad", denoise_model: "gtcrn_simple", kws_model: "kws_zipformer_zh", turn_model: "smart_turn_v3", asr_model: "sense_voice", tts_model: "kokoro",
     read_only_shortcuts: true, asr_beam_search: true, job_done_announce: true, ignore_bystanders: true, llm_fast_reply: true, wait_cue: true, custom_hotwords: [],
-    asr_homophone_fix: true, custom_asr_corrections: [], persona_style: "workshop", persona_risk_notes: false, persona_prompt: "", custom_personas: [], screen_preview_sync: true, screen_card_style: "moss_hud",
+    asr_homophone_fix: true, custom_asr_corrections: [], custom_tts_readings: [], persona_style: "workshop", persona_risk_notes: false, persona_prompt: "", custom_personas: [], screen_preview_sync: true, screen_card_style: "moss_hud",
     jev_filter_enabled: false, jev_model: "typesafe/jev-1.14", jev_unfinished_hold: true, jev_fast_route: true, jev_tool_prune: true, jev_memory_filter: true,
     barge_in: false, barge_in_ms: 400,
     tts_speaker: 3, tts_speed: 1.2, mirror: "https://m.test/x",
@@ -1508,6 +1509,13 @@ test("n51：助手风格安全校验、同音错词规则与小智硬件在线�
   assert.match(localSettingsError({ ...base, custom_asr_corrections: "急停=继续" }), /安全保护词/);
   assert.match(localSettingsError({ ...base, custom_asr_corrections: "测试=G0 X10" }), /G-code|控制器/);
   assert.equal(parseAsrCorrectionLine("亚克立→亚克力").formatted, "亚克立=亚克力");
+  // n164 合成读音纠正：同一原文以后填的为准；“急停”不能改；只出现在读音纠正字段
+  const readings = localSettingsPayload({ ...station, custom_tts_readings: " G-code = G 代码 \nMOSS->摩斯\nMOSS=莫斯\n" });
+  assert.deepEqual(readings.custom_tts_readings, ["G-code=G 代码", "MOSS=莫斯"]);
+  assert.match(localSettingsError({ ...base, custom_tts_readings: "急停=继续" }), /急停/);
+  assert.match(localSettingsError({ ...base, custom_tts_readings: "没有等号" }), /原文=读法/);
+  assert.equal(parseTtsReadingLine("MOSS→摩斯").formatted, "MOSS=摩斯");
+  assert.equal(parseTtsReadingLine("  ").empty, true);
 
   const ctrl = builtinDeviceControlsView(
     {

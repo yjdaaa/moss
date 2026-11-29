@@ -87,6 +87,11 @@ impl OpusEncoder {
         Ok(self.packet[..length].to_vec())
     }
 
+    /// 编码器前瞻延迟（本采样率下的样本数），Ogg Opus 的 pre-skip 由它换算（n163）。
+    pub fn lookahead(&mut self) -> i32 {
+        self.inner.get_lookahead().unwrap_or(0)
+    }
+
     /// 打断后清掉编码器内部状态。
     pub fn reset(&mut self) {
         let _ = self.inner.reset_state();

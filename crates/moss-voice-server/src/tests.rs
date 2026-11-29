@@ -32,6 +32,8 @@ struct FakeRegistry {
     hardware_prefs: Mutex<Option<HardwarePrefs>>,
     /// 整包下载完资源包的设备（2026-11-09）
     assets_downloaded: Mutex<Vec<String>>,
+    /// n163 开机 OTA 登记的固件版本
+    firmware: Mutex<Option<String>>,
 }
 
 impl FakeRegistry {
@@ -141,6 +143,10 @@ impl DeviceRegistry for FakeRegistry {
 
     fn token_secret(&self) -> Result<Vec<u8>, String> {
         Ok(SECRET.to_vec())
+    }
+
+    fn device_firmware_version(&self, _device: &str) -> Option<String> {
+        self.firmware.lock().unwrap().clone()
     }
 
     fn device_snapshot(&self, device: &str, kind: &str, json: &str) {

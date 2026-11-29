@@ -605,6 +605,80 @@ pub fn normalize_asr_corrections(entries: &[String]) -> Result<Vec<String>, Stri
     Ok(formatted)
 }
 
+/// n164 解析一条合成读音纠正 `原文=读法`（也认 `->`、`→`、全角等号）；空行返回 `None`。
+fn parse_reading_pair(raw: &str) -> Result<Option<(String, String)>, String> {
+    if raw.chars().any(char::is_control) {
+        return Err("读音纠正不能包含控制字符".into());
+    }
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    let split = trimmed
+        .split_once('=')
+        .or_else(|| trimmed.split_once("->"))
+        .or_else(|| trimmed.split_once('→'))
+        .or_else(|| trimmed.split_once('＝'));
+    let Some((text_raw, reading_raw)) = split else {
+        return Err("每条读音纠正请按“原文=读法”填写（如 G-code=G 代码）".into());
+    };
+    let (text, reading) = (text_raw.trim(), reading_raw.trim());
+    if text.is_empty() || reading.is_empty() {
+        return Err("读音纠正的原文与读法都不能为空".into());
+    }
+    if text == reading {
+        return Err("读音纠正的原文与读法不能相同".into());
+    }
+    if text.contains('=') || reading.contains('=') {
+        return Err("单条读音纠正只能包含一个“=”分隔符".into());
+    }
+    if text.chars().count() > 32 || reading.chars().count() > 32 {
+        return Err("读音纠正单侧最多 32 个字符".into());
+    }
+    // 安全相关的话必须按原文念出来
+    if text.contains("急停") || reading.contains("急停") {
+        return Err("读音纠正不能改写“急停”".into());
+    }
+    Ok(Some((text.to_owned(), reading.to_owned())))
+}
+
+/// n164 校验并规范化合成读音纠正：最多 64 条、同一原文以后填的为准、总长不超过 4096 字节。
+pub fn normalize_tts_readings(entries: &[String]) -> Result<Vec<String>, String> {
+    if entries.len() > 64 {
+        return Err("读音纠正最多 64 条".into());
+    }
+    let mut pairs: Vec<(String, String)> = Vec::new();
+    for entry in entries {
+        let Some((text, reading)) = parse_reading_pair(entry)? else {
+            continue;
+        };
+        if let Some(existing) = pairs.iter_mut().find(|(t, _)| t == &text) {
+            existing.1 = reading;
+        } else {
+            pairs.push((text, reading));
+        }
+    }
+    let formatted: Vec<String> = pairs.into_iter().map(|(t, r)| format!("{t}={r}")).collect();
+    if formatted.iter().map(String::len).sum::<usize>() > 4096 {
+        return Err("读音纠正总长度超过 4096 字节".into());
+    }
+    Ok(formatted)
+}
+
+/// n164 运行时用的读音纠正表：按原文字数降序，长词先替换，免得短词截断长词。没有内置规则（没实测过的读法不猜）。
+pub fn effective_tts_readings(custom: &[String]) -> Vec<(String, String)> {
+    let mut pairs: Vec<(String, String)> = Vec::new();
+    for item in custom {
+        if let Ok(Some((t, r))) = parse_reading_pair(item)
+            && !pairs.iter().any(|(et, _)| et == &t)
+        {
+            pairs.push((t, r));
+        }
+    }
+    pairs.sort_by_key(|pair| std::cmp::Reverse(pair.0.chars().count()));
+    pairs
+}
+
 /// 合并自定义纠错与内置激光行业同音词（自定义优先覆盖同错词），按错词字数降序排列避免短词截断长词。
 pub fn effective_asr_corrections(
     include_builtin: bool,
@@ -723,6 +797,9 @@ pub struct BuiltinLocal {
     /// 用户自定义同音纠错规则（形如 `错词=正词`）
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub custom_asr_corrections: Vec<String>,
+    /// n164 合成读音纠正（形如 `原文=读法`）：只改交给语音合成的文字，屏幕字幕与对话记录保持原文
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub custom_tts_readings: Vec<String>,
     /// 当前说话角色：内置编号（见 `BUILTIN_PERSONA_IDS`）或自建角色编号；底层安全铁律不可覆盖
     #[serde(default = "default_persona_style")]
     pub persona_style: String,
@@ -838,6 +915,7 @@ impl Default for BuiltinLocal {
             custom_hotwords: Vec::new(),
             asr_homophone_fix: true,
             custom_asr_corrections: Vec::new(),
+            custom_tts_readings: Vec::new(),
             persona_style: default_persona_style(),
             persona_prompt: String::new(),
             custom_personas: Vec::new(),
@@ -3081,6 +3159,27 @@ mod tests {
         assert!(normalize_asr_corrections(&["急停=继续".into()]).is_err());
         assert!(normalize_asr_corrections(&["停=好".into()]).is_err());
         assert!(normalize_asr_corrections(&["测试=G0 X10".into()]).is_err());
+
+        // n164 合成读音纠正：同一原文以后填的为准，长词排前；“急停”不许改写
+        let readings = normalize_tts_readings(&[
+            " G-code = G 代码 ".into(),
+            "MOSS->摩斯".into(),
+            "MOSS=莫斯".into(),
+            "".into(),
+        ])
+        .unwrap();
+        assert_eq!(readings, vec!["G-code=G 代码", "MOSS=莫斯"]);
+        assert_eq!(
+            effective_tts_readings(&readings)
+                .first()
+                .map(|p| p.0.as_str()),
+            Some("G-code")
+        );
+        assert!(normalize_tts_readings(&["急停=继续".into()]).is_err());
+        assert!(normalize_tts_readings(&["停下=急停".into()]).is_err());
+        assert!(normalize_tts_readings(&["没有等号".into()]).is_err());
+        assert!(normalize_tts_readings(&["同=同".into()]).is_err());
+        assert!(normalize_tts_readings(&vec!["a=b".to_owned(); 65]).is_err());
 
         let merged = effective_asr_corrections(true, &rules);
         assert_eq!(

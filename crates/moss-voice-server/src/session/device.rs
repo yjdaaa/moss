@@ -820,6 +820,18 @@ impl<'a> Session<'a> {
                     .handle_inject_text(socket, text, simulated, reply)
                     .await;
             }
+            crate::DeviceRequest::StandbyNotify {
+                token,
+                speech,
+                duration_ms,
+                alert,
+            } => {
+                self.deliver_standby_notify(socket, token, speech, duration_ms, alert)
+                    .await
+            }
+            crate::DeviceRequest::StandbyAlert { alert, reason } => {
+                self.deliver_standby_alert(socket, alert, reason).await
+            }
             crate::DeviceRequest::TimerReminder { id, speech } => {
                 enqueue_bounded_notice(
                     &mut self.pending_timers,

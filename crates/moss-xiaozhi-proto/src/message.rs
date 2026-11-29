@@ -221,6 +221,13 @@ pub enum TtsState {
     Stop,
 }
 
+/// n163 `notify` 的一条字幕：播放到 `start_ms` 时屏幕换成这段文字。
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct NotifySubtitle {
+    pub start_ms: u64,
+    pub text: String,
+}
+
 /// 发往设备的消息。
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -258,6 +265,13 @@ pub enum ServerMessage {
         status: String,
         message: String,
         emotion: String,
+    },
+    /// n163 官方固件 2.5.0 起：设备待机时单向播放一段 Ogg Opus 语音通知（不开麦、不进对话，没有回执；
+    /// 设备只在待机时接受，忙时直接忽略）。
+    Notify {
+        audio_url: String,
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        subtitles: Vec<NotifySubtitle>,
     },
     /// 设备 MCP 的 JSON-RPC 负载
     Mcp {
@@ -403,5 +417,22 @@ mod tests {
         let value: Value = serde_json::from_str(&alert.to_text()).unwrap();
         assert_eq!(value["type"], "alert");
         assert_eq!(value["emotion"], "sad");
+        // n163 与官方 docs/notify.md 的字段一致；没有字幕时不带 subtitles
+        let notify = ServerMessage::Notify {
+            audio_url: "http://h/a.ogg".into(),
+            subtitles: vec![NotifySubtitle {
+                start_ms: 0,
+                text: "提醒".into(),
+            }],
+        };
+        assert_eq!(
+            serde_json::from_str::<Value>(&notify.to_text()).unwrap(),
+            serde_json::json!({"type":"notify","audio_url":"http://h/a.ogg","subtitles":[{"start_ms":0,"text":"提醒"}]})
+        );
+        let bare = ServerMessage::Notify {
+            audio_url: "http://h/a.ogg".into(),
+            subtitles: Vec::new(),
+        };
+        assert!(!bare.to_text().contains("subtitles"));
     }
 }

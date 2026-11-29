@@ -1848,6 +1848,9 @@ impl BuiltinVoice {
             ConversationSettings {
                 system_prompt,
                 asr_corrections,
+                tts_readings: moss_voice::settings::effective_tts_readings(
+                    &experience.custom_tts_readings,
+                ),
                 read_only_shortcuts: experience.read_only_shortcuts,
                 announce_job_done: experience.job_done_announce,
                 ignore_bystanders: experience.ignore_bystanders,

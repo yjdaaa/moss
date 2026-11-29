@@ -31,6 +31,7 @@ mod link; // n71 会话底下的设备连接：WebSocket 或常连模式
 pub mod memory;
 mod mqtt; // n71 常连模式：内置精简 MQTT 服务端 + UDP 语音（2026-11-08 用户决定）
 pub mod music;
+pub mod notify_audio; // n163 常连待机语音通知（官方固件 2.5.0 起的 notify）
 mod ota;
 pub mod person_context;
 pub mod persona; // n59 说话角色（只改语气，安全铁律锁死在末尾）
@@ -186,6 +187,11 @@ pub trait DeviceRegistry: Send + Sync {
 
     /// 读取设备最近一次 `hello` 握手快照中已确认支持 `glyph_push` 的字库规格（常连模式开机尚未唤醒前恢复动态补字）。
     fn device_text_font(&self, _device: &str) -> Option<TextFontCapability> {
+        None
+    }
+
+    /// n163 读取设备最近一次开机 OTA 上报的固件版本（判断支不支持待机语音通知 `notify`）；读不到返回 `None`。
+    fn device_firmware_version(&self, _device: &str) -> Option<String> {
         None
     }
 
@@ -485,6 +491,18 @@ pub enum DeviceRequest {
     SyncTools,
     /// r77 / n144 计时提醒到点：仅投递给发起提醒的那台小智；设备正忙时排队等本轮结束再播，不打断。
     TimerReminder { id: String, speech: String },
+    /// n163 后台合成好的待机语音通知：会话确认设备仍待机后下发 `notify`，否则改为语音轮次或屏幕提示。
+    StandbyNotify {
+        token: String,
+        speech: String,
+        duration_ms: u64,
+        alert: moss_xiaozhi_proto::ServerMessage,
+    },
+    /// n163 待机语音通知用不了（固件不支持、合成失败或设备没来取音频）时改发的屏幕提示。
+    StandbyAlert {
+        alert: moss_xiaozhi_proto::ServerMessage,
+        reason: String,
+    },
 }
 
 pub(crate) struct DeviceRequestHandle {
@@ -507,6 +525,8 @@ pub(crate) struct Shared {
     pub preview_store: Arc<preview_push::PreviewStore>,
     /// n61：待设备下载的唤醒词资源包（只在内存里，30 分钟过期）
     pub assets_store: wake_assets::AssetsStore,
+    /// n163：待设备来取的待机语音通知音频（只在内存里，2 分钟过期）
+    pub notify_store: Arc<notify_audio::NotifyStore>,
     /// n83：小智三层字库服务端 `glyph_push` 协调器（支持 `noto-v1-full` 热加载与内置 `common` 离线兜底）
     pub glyph_fonts: Arc<glyph_font::GlyphFontService>,
     pub screen_card_style: std::sync::Mutex<ScreenCardStyle>,
@@ -1281,6 +1301,7 @@ impl VoiceServer {
             camera_preview: Arc::new(vision::CameraPreviewStore::default()),
             preview_store: Arc::new(preview_push::PreviewStore::default()),
             assets_store: wake_assets::AssetsStore::default(),
+            notify_store: Default::default(),
             glyph_fonts: Arc::new(glyph_font::GlyphFontService::new(
                 config.full_font_dir.clone(),
             )),
@@ -1316,6 +1337,7 @@ impl VoiceServer {
             .merge(vision::router(shared.clone()))
             .merge(firmware::router(shared.clone()))
             .merge(wake_assets::router(shared.clone()))
+            .merge(notify_audio::router(shared.clone()))
             .merge(preview_push::router(shared.clone()))
             .layer(axum::middleware::from_fn(
                 move |req: axum::extract::Request, next: axum::middleware::Next| {

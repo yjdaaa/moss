@@ -266,6 +266,7 @@ export const EXPERIENCE_KEYS = [
   "persona_risk_notes",
   "asr_homophone_fix",
   "custom_asr_corrections",
+  "custom_tts_readings",
   "jev_unfinished_hold",
   "jev_fast_route",
   "jev_tool_prune",

@@ -17,8 +17,8 @@ pub mod token;
 
 pub use frame::{DecodedFrame, FrameError, decode_frame, encode_frame};
 pub use message::{
-    AudioParams, ClientMessage, Features, GlyphItem, GlyphPushPayload, ListenState, ServerMessage,
-    TextFontCapability, TtsState,
+    AudioParams, ClientMessage, Features, GlyphItem, GlyphPushPayload, ListenState, NotifySubtitle,
+    ServerMessage, TextFontCapability, TtsState,
 };
 pub use ota::{FirmwareOffer, OtaInfo, OtaReply, is_newer_version};
 pub use token::TokenSigner;

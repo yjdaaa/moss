@@ -4,6 +4,13 @@
 
 ## [Unreleased]
 
+### 常连待机时计时提醒和加工结果直接说出来（官方固件 2.5.0 起的 notify），新增“念错的词改读法”（2026-11-29）
+
+- **现象**：常连模式下小智待机（没开语音通道）时，到点的计时提醒、加工结束和 Agent 任务结束只能弹屏幕提示、响一声，听不到内容；合成把 G-code、MOSS 等词念错时没有办法只改念法。
+- **根因与修复**：按内置语音技术书 n163 / n164：① 常连待机时后台合成通知、打成单声道 Ogg Opus 暂存（`GET /xiaozhi/notify/{token}.ogg`，随机令牌、单台、2 分钟过期），设备固件 ≥ 2.5.0 时下发 `{"type":"notify","audio_url","subtitles"}`；固件更旧、合成失败、或设备 8 秒内没来取音频，都改发原来的屏幕提示；Agent 只有完成 / 失败 / 已停止才出声，进度仍只上屏。② 新设置 `custom_tts_readings`（每行“原文=读法”，最多 64 条，单侧 32 字，不能改写“急停”），一遍扫描取最长匹配，只改交给合成的文字，字幕、对话记录与上下文保持原文；保存后重启内置服务生效。`DeviceRegistry` 新增默认方法 `device_firmware_version`。不是接口破坏性变更。
+- **验证**：在隔离工作树跑 `--finish`；新增 `n163_standby_timer_is_spoken_through_notify_and_falls_back_when_audio_is_not_fetched`、`n163_old_firmware_or_failed_synthesis_keeps_the_standby_alert`、`n163_ogg_opus_has_valid_headers_and_decodes_back_to_the_same_length`、`n164_tts_readings_change_only_what_is_spoken` 等，前端 `voiceState.test.mjs` 读音纠正用例；未实机验证固件播放 Ogg 与真实合成的读法。
+- **关联**：`crates/moss-voice-server/src/{notify_audio.rs,session/notify.rs,session/lifecycle.rs,session/job_watch.rs,conversation.rs}`（`apply_tts_readings`、`notice_pcm`）、`crates/moss-xiaozhi-proto/src/message.rs`（`ServerMessage::Notify`）、`crates/moss-voice/src/settings.rs`（`normalize_tts_readings`）、`crates/moss-voice-host/src/builtin/{devices,models,conversation}.rs`、`frontend/src/components/voice-builtin/ExperienceGroup.jsx`。
+
 ### 对话大模型首个输出（含思考内容）限制 8 秒超时兜底，新增放行后 1.5 秒“嗯，我想一下”等待提示语与热开关（2026-11-29）
 
 - **现象**：对话时大模型若完全无响应会沉默干等满 30 秒空闲超时才报错；用户说完放行后模型思考超过一两秒时小智全程静音，听不出是否收到。

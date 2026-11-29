@@ -147,6 +147,11 @@ impl<'a> Session<'a> {
                         message: job.speech(),
                         emotion,
                     };
+                    // n163 常连待机：固件支持就直接说出加工结果，用不了时自动改发这条屏幕提示
+                    if self.spawn_standby_notify(socket, &job.speech(), &alert) {
+                        self.event("加工任务已结束：设备在常连待机，先试让设备直接说出结果，用不了改发屏幕提示");
+                        return Ok(());
+                    }
                     if !send_json(socket, &alert).await {
                         return Err("发送失败".into());
                     }
@@ -201,11 +206,18 @@ impl<'a> Session<'a> {
                     } else {
                         emotion.into()
                     };
+                    let finished =
+                        matches!(notice.status.as_str(), "completed" | "failed" | "cancelled");
                     let alert = ServerMessage::Alert {
                         status: status.into(),
-                        message: notice.speech,
+                        message: notice.speech.clone(),
                         emotion,
                     };
+                    // n163 只有结束类结果在待机时出声；“执行中 / 暂停输出”这类进度仍只上屏，免得反复打扰
+                    if finished && self.spawn_standby_notify(socket, &notice.speech, &alert) {
+                        self.event("Agent 任务结束：设备在常连待机，先试让设备直接说出来，用不了改发屏幕提示");
+                        return Ok(());
+                    }
                     if !send_json(socket, &alert).await {
                         return Err("发送失败".into());
                     }

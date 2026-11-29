@@ -262,6 +262,17 @@ export function ExperienceGroup({ builtin }) {
               id="voice-asr-corrections"
             />
           </label>
+          <label className="voice-wide">
+            <span title="只改小智念出来的读法，屏幕字幕和对话记录仍显示原文；“急停”不能改。">念错的词改读法（每行一条“原文=读法”，最多 64 条）</span>
+            <textarea
+              className="text-input"
+              rows={3}
+              placeholder={"例如：\nG-code=G 代码\nMOSS=摩斯"}
+              value={form.custom_tts_readings || ""}
+              onChange={(e) => update("custom_tts_readings", e.target.value)}
+              id="voice-tts-readings"
+            />
+          </label>
           {xAsrInUse && (
             <label className="voice-check voice-wide">
               <input type="checkbox" checked={form.asr_beam_search} onChange={(e) => update("asr_beam_search", e.target.checked)} id="voice-asr-beam" />

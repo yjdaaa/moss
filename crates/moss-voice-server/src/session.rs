@@ -54,6 +54,7 @@ mod input;
 mod job_watch;
 mod lifecycle;
 mod listen;
+mod notify;
 mod playback;
 mod screen;
 pub(crate) mod trace;

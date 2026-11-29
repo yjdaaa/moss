@@ -123,6 +123,33 @@ pub fn apply_asr_corrections(raw: &str, rules: &[(String, String)]) -> String {
     text
 }
 
+/// n164 合成读音纠正：从左到右一遍扫描，每处取最长匹配的原文换成读法，换上去的读法不再参与替换；
+/// 只用于交给合成的文字（字幕、记录、上下文都保持原文）。
+pub fn apply_tts_readings(text: &str, rules: &[(String, String)]) -> String {
+    if rules.is_empty() || text.is_empty() {
+        return text.to_owned();
+    }
+    let mut spoken = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(ch) = rest.chars().next() {
+        let hit = rules
+            .iter()
+            .filter(|(original, _)| !original.is_empty() && rest.starts_with(original.as_str()))
+            .max_by_key(|(original, _)| original.len());
+        match hit {
+            Some((original, reading)) => {
+                spoken.push_str(reading);
+                rest = &rest[original.len()..];
+            }
+            None => {
+                spoken.push(ch);
+                rest = &rest[ch.len_utf8()..];
+            }
+        }
+    }
+    spoken
+}
+
 /// 工具调用的上下文（NV4 用于构造 `CallerContext::Voice` 与审计）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ToolContext {
@@ -569,6 +596,8 @@ pub struct ConversationSettings {
     pub wait_cue: bool,
     /// 放行后触发等待提示语的时长（默认 1.5 秒）
     pub wait_cue_delay: Duration,
+    /// n164 合成读音纠正（按原文长度降序）：只改交给合成的文字，字幕与对话记录保持原文
+    pub tts_readings: Vec<(String, String)>,
 }
 
 pub(crate) const DEFAULT_ERROR_REPLY: &str = "抱歉，我这边出了点问题，请稍后再试";
@@ -723,6 +752,7 @@ impl Default for ConversationSettings {
             llm_first_token_timeout: moss_voice_providers::openai::LLM_FIRST_TOKEN_TIMEOUT,
             wait_cue: true,
             wait_cue_delay: THINKING_WAIT_CUE_DELAY,
+            tts_readings: Vec::new(),
         }
     }
 }
@@ -1072,6 +1102,21 @@ impl Conversation {
         Ok(Self::postprocess_fixed_pcm(pcm))
     }
 
+    /// n163 常连待机语音通知：主合成一句（失败时用备用合成），不进固定话术缓存。
+    pub(crate) async fn notice_pcm(&self, text: &str) -> Result<Pcm, ProviderError> {
+        let spoken = apply_tts_readings(text, &self.settings.tts_readings);
+        let text = spoken.as_str();
+        match self.tts.synthesize(text).await {
+            Ok(pcm) => Ok(Self::postprocess_fixed_pcm(pcm)),
+            Err(primary) => match &self.fallback_tts {
+                Some(fallback) => Self::synthesize_fixed_fallback(fallback, text)
+                    .await
+                    .map_err(|_| primary),
+                None => Err(primary),
+            },
+        }
+    }
+
     async fn cached_speech(&self, text: &str) -> Result<Pcm, ProviderError> {
         self.cached_speech_detailed(text).await.map(|(pcm, _)| pcm)
     }
@@ -1090,12 +1135,13 @@ impl Conversation {
         let epoch_before = self.cache_epoch.load(std::sync::atomic::Ordering::Acquire);
         // 备用合成出的音色和主合成不同，只用这一次、不进缓存（n114）：启动预热时云端还连不上，
         // 否则固定话术会一直是本地音色，直到重启
-        let (pcm, fallback_primary_err) = match self.tts.synthesize(text).await {
+        let spoken = apply_tts_readings(text, &self.settings.tts_readings);
+        let (pcm, fallback_primary_err) = match self.tts.synthesize(&spoken).await {
             Ok(pcm) => (pcm, None),
             Err(primary_err) => {
                 if let Some(fallback) = &self.fallback_tts {
                     let fb_pcm = fallback
-                        .synthesize(text)
+                        .synthesize(&spoken)
                         .await
                         .map_err(|_| primary_err.clone())?;
                     (fb_pcm, Some(primary_err))
@@ -2235,7 +2281,8 @@ impl Turn {
             }
         };
         let (chunks_tx, chunks_rx) = unbounded_channel::<Pcm>();
-        let input = text.clone();
+        // n164 只改念法：`text` 原样留给字幕（sentence_start）与记录
+        let input = apply_tts_readings(&text, &self.conversation.settings.tts_readings);
         let handle = tokio::spawn(async move { tts.synthesize_stream(&input, chunks_tx).await });
         PreparedSentence {
             text,

@@ -1511,3 +1511,159 @@ fn n150_mqtt_end_conversation_resets_tts_prefetch_disabled() {
 
     server.stop();
 }
+
+/// n163：常连待机的设备（只连了 MQTT、没开语音通道），对话模型用会说话的假合成。
+fn standby_mqtt_device(firmware: Option<&str>) -> (VoiceServer, Arc<FakeRegistry>, MqttDevice) {
+    let conversation = Conversation::new(
+        Arc::new(FakeAsr::default()),
+        Arc::new(FakeLlm::default()),
+        Arc::new(FakeTts::default()),
+        Arc::new(NoTools),
+        ConversationSettings::default(),
+    );
+    let registry = Arc::new(FakeRegistry::default());
+    *registry.firmware.lock().unwrap() = firmware.map(str::to_owned);
+    let server = VoiceServer::start(
+        ServerConfig {
+            bind: IpAddr::V4(Ipv4Addr::LOCALHOST),
+            ws_port: 0,
+            http_port: 0,
+            mode: ServerMode::Chat,
+            conversation: Some(Arc::new(conversation)),
+            playback_start_ms: 60,
+            idle_timeout: Duration::from_secs(60),
+            mqtt: Some(crate::MqttConfig {
+                port: 0,
+                udp_port: 0,
+            }),
+            ..ServerConfig::default()
+        },
+        registry.clone(),
+    )
+    .unwrap();
+    let ports = server.mqtt_ports().expect("常连模式已开启");
+    registry.set(DEVICE, DeviceStatus::Allowed);
+    let (_, body) = ota(&server, Some(DEVICE));
+    let token = body["mqtt"]["password"].as_str().unwrap().to_owned();
+    let (mut device, accepted) = MqttDevice::connect(ports.port, CLIENT, DEVICE, &token);
+    assert_eq!(accepted, 0);
+    let init = device.read_mcp();
+    device.reply_mcp(
+        &init["id"],
+        serde_json::json!({"protocolVersion": "2024-11-05", "capabilities": {"tools": {}}}),
+    );
+    assert_eq!(device.read_mcp()["method"], "notifications/initialized");
+    let list = device.read_mcp();
+    device.reply_mcp(&list["id"], serde_json::json!({"tools": []}));
+    (server, registry, device)
+}
+
+fn standby_timer(server: &VoiceServer, id: &str, speech: &str) {
+    server
+        .device_request(
+            DEVICE,
+            crate::DeviceRequest::TimerReminder {
+                id: id.into(),
+                speech: speech.into(),
+            },
+        )
+        .unwrap();
+}
+
+/// 读到 `notify` 或 `alert` 为止（中间的表情、MCP 等消息跳过）。
+fn next_notify_or_alert(device: &mut MqttDevice) -> Value {
+    loop {
+        let value = device.read_json();
+        if value["type"] == "notify" || value["type"] == "alert" {
+            return value;
+        }
+    }
+}
+
+/// n163：固件 2.5.0 起，常连待机时到点的计时提醒经 `notify` 直接说出来；设备取了音频就不再补发屏幕提示，
+/// 设备没来取音频（固件其实不支持或正忙）就改发原来的 `alert`，提醒不会被悄悄吞掉。
+#[test]
+fn n163_standby_timer_is_spoken_through_notify_and_falls_back_when_audio_is_not_fetched() {
+    let (server, _registry, mut device) = standby_mqtt_device(Some("2.5.0"));
+
+    standby_timer(&server, "timer-notify-1", "提醒：检查木料");
+    let notify = next_notify_or_alert(&mut device);
+    assert_eq!(notify["type"], "notify", "新固件待机时直接出声：{notify}");
+    assert_eq!(notify["subtitles"][0]["start_ms"], 0);
+    assert_eq!(notify["subtitles"][0]["text"], "提醒：检查木料");
+    let url = notify["audio_url"].as_str().unwrap().to_owned();
+    assert!(
+        url.starts_with("http://") && url.contains("/xiaozhi/notify/") && url.ends_with(".ogg")
+    );
+    let response = reqwest::blocking::get(&url).unwrap();
+    assert_eq!(response.status().as_u16(), 200);
+    assert_eq!(
+        response.headers()["content-type"].to_str().unwrap(),
+        "audio/ogg"
+    );
+    let ogg = response.bytes().unwrap();
+    assert!(ogg.starts_with(b"OggS") && ogg.windows(8).any(|w| w == b"OpusHead"));
+    // 取过音频：等过补发时限也不会再弹屏幕提示
+    std::thread::sleep(crate::notify_audio::NOTIFY_FETCH_GRACE + Duration::from_millis(300));
+    device.publish(&serde_json::json!({"type": "ping"}));
+    loop {
+        let value = device.read_json();
+        assert_ne!(value["type"], "alert", "设备取了音频就不再补发屏幕提示");
+        if value["type"] == "pong" {
+            break;
+        }
+    }
+    assert!(
+        server
+            .status()
+            .events
+            .iter()
+            .any(|e| e.text.contains("已让设备直接说出通知"))
+    );
+
+    // 设备没来取音频：补发屏幕提示
+    standby_timer(&server, "timer-notify-2", "提醒：关掉风扇");
+    let notify = next_notify_or_alert(&mut device);
+    assert_eq!(notify["type"], "notify");
+    let alert = next_notify_or_alert(&mut device);
+    assert_eq!(alert["type"], "alert", "没来取音频就改发屏幕提示");
+    assert_eq!(alert["status"], "计时提醒");
+    assert_eq!(alert["message"], "提醒：关掉风扇");
+    assert!(
+        server
+            .status()
+            .events
+            .iter()
+            .any(|e| e.text.contains("没来取通知音频"))
+    );
+}
+
+/// n163：旧固件（2.5.0 以前）或合成失败时，照旧只发屏幕提示，并在事件记录里写明原因。
+#[test]
+fn n163_old_firmware_or_failed_synthesis_keeps_the_standby_alert() {
+    let (server, registry, mut device) = standby_mqtt_device(Some("2.4.2"));
+    standby_timer(&server, "timer-old-1", "提醒：检查木料");
+    let alert = next_notify_or_alert(&mut device);
+    assert_eq!(alert["type"], "alert", "旧固件不发 notify：{alert}");
+    assert_eq!(alert["message"], "提醒：检查木料");
+    wait_until("记下旧固件原因", || {
+        server
+            .status()
+            .events
+            .iter()
+            .any(|e| e.text.contains("2.4.2") && e.text.contains("不支持待机语音通知"))
+    });
+
+    *registry.firmware.lock().unwrap() = Some("2.6.0".into());
+    standby_timer(&server, "timer-old-2", "提醒：合成失败也要送到");
+    let alert = next_notify_or_alert(&mut device);
+    assert_eq!(alert["type"], "alert", "合成失败改发屏幕提示：{alert}");
+    assert_eq!(alert["message"], "提醒：合成失败也要送到");
+    wait_until("记下合成失败原因", || {
+        server
+            .status()
+            .events
+            .iter()
+            .any(|e| e.text.contains("待机语音通知合成失败"))
+    });
+}
