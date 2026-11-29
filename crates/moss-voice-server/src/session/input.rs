@@ -416,6 +416,10 @@ impl<'a> Session<'a> {
             self.listen.playback_started = None;
         } else {
             let silent = self.current_turn_silent();
+            let had_early_start = self
+                .turn
+                .as_ref()
+                .is_some_and(|turn| turn.tts_started_at.is_some() && !turn.audio_started);
             self.interrupt(
                 socket,
                 if follow_up {
@@ -425,7 +429,7 @@ impl<'a> Session<'a> {
                 },
             )
             .await?;
-            if thinking && !follow_up && !silent {
+            if thinking && !follow_up && !silent && !had_early_start {
                 self.tts(socket, TtsState::Stop, None).await?;
             }
         }

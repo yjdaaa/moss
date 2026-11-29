@@ -1644,6 +1644,15 @@ try {
   await page.locator("#voice-debug-trace-switch").uncheck();
   assert.equal(state.builtin.debug_enabled, false, "关闭开关暂停记录新对话");
   assert.equal(state.builtin.debug_traces.length, 1, "关闭开关不误删已落盘历史记录");
+  // n158：整轮合成失败 0 帧播出（spoken 为空）时，卡片显式标出「合成失败未出声」与「实际播报：未播出声音」
+  state.builtin.debug_traces[0] = {
+    ...state.builtin.debug_traces[0],
+    spoken: "",
+    outcome: "tts_failed",
+  };
+  await page.locator("#voice-debug-trace-switch").check();
+  await page.locator("#voice-live-debug").getByText("合成失败未出声").waitFor();
+  await page.locator("#voice-live-debug [data-unspoken-warning]").getByText("未播出声音").waitFor();
 
   // 8c. n51 + n52（n69 起在“设备”标签）：在线小智硬件快捷控制（320×240 彩屏识别、一键静音记忆 0%、投送雕刻预览、一键切换长按说话抗噪模式）
   await tab("服务").click();

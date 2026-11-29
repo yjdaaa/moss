@@ -304,6 +304,7 @@ fn ms_of(data: &Value, key: &str) -> u64 {
 fn outcome_label(outcome: &str) -> &str {
     match outcome {
         "done" => "正常播完",
+        "tts_failed" => "合成失败未出声",
         "interrupted" => "被打断",
         "ignored" => "没听到有效内容，已忽略",
         "not_for_me" => "判断不是对小智说的，不回应",

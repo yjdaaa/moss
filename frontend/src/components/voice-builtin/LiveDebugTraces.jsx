@@ -580,8 +580,16 @@ export function LiveDebugTraces({ builtin }) {
           filteredTraces.map((trace, idx) => {
             const key = traceKey(trace, idx);
             const correctedChanged = trace.corrected_asr && trace.corrected_asr !== trace.raw_asr;
-            const spokenDiffers = trace.spoken && trace.reply && trace.spoken !== trace.reply;
+            const spokenDiffers = Boolean(trace.spoken && trace.reply && trace.spoken !== trace.reply);
             const srcView = voiceInputSourceView(trace);
+            const unspokenReply = Boolean(
+              trace.reply &&
+                !trace.spoken &&
+                !String(trace.reply).startsWith("[播放本地音乐]") &&
+                (trace.outcome === "tts_failed" ||
+                  trace.outcome === "failed" ||
+                  (trace.outcome === "done" && !trace.simulated && srcView.key !== "text_inject")),
+            );
             const refText = localLabels[key] || trace.reference_text || "";
             const issue = Object.hasOwn(localIssues, key) ? localIssues[key] : trace.issue;
             const audioSrc = audioUrls[key];
@@ -854,6 +862,12 @@ export function LiveDebugTraces({ builtin }) {
                   <div className="voice-debug-line">
                     <span className="voice-muted">屏幕已播：</span>
                     <span>{trace.spoken}</span>
+                  </div>
+                )}
+                {unspokenReply && (
+                  <div className="voice-debug-line" data-unspoken-warning>
+                    <span className="voice-warn">实际播报：</span>
+                    <span className="voice-warn">未播出声音</span>
                   </div>
                 )}
               </div>

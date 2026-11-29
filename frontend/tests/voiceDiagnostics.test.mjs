@@ -55,11 +55,12 @@ test("voiceErrorText：错误码优先、附具体原因与建议，任何输入
 });
 
 test("每种对话结果都有中文标签，未知结果原样标出不冒充“未完成”", () => {
-  for (const outcome of ["running", "done", "interrupted", "ignored", "music_started", "disconnected", "failed"]) {
+  for (const outcome of ["running", "done", "tts_failed", "interrupted", "ignored", "music_started", "disconnected", "failed"]) {
     const label = voiceOutcomeLabel(outcome);
     assert.equal(label, VOICE_OUTCOMES[outcome]);
     assert.doesNotMatch(label.text, /[a-z_]/, `${outcome} 必须是中文`);
   }
+  assert.deepEqual(voiceOutcomeLabel("tts_failed"), { text: "合成失败未出声", tone: "bad" });
   assert.equal(voiceOutcomeLabel("ignored").text, "没识别出文字，已忽略");
   assert.equal(voiceOutcomeLabel("disconnected").text, "设备断开，本轮中止");
   assert.deepEqual(voiceOutcomeLabel("weird"), { text: "未知结果（weird）", tone: "off" });

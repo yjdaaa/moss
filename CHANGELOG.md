@@ -4,6 +4,13 @@
 
 ## [Unreleased]
 
+### 修复整轮合成失败假装“正常播完”并污染记忆、补齐半句停顿防抢话与无声回放判定（2026-11-29）
+
+- **现象**：整轮合成全部失败且 0 帧播出时，对话记录仍显示绿标“完成/正常播完”、隐藏空的播报行，还把用户没听见的话写进上下文与长期记忆，且多句失败时每句重复发 `tts:stop`；“激光机现在是…”这类半句停顿只等 400 ms 被截断抢跑；回归集 `no_reply` 用例只要生成了文字就可能被回放误判为通过。
+- **根因与修复**：按内置语音技术书 n158：① `session/turn.rs` 对非静音待机、有回复文本但因合成失败 0 帧播出的轮次记 `outcome: "tts_failed"`（`合成失败未出声`），跳过写入未播出的回复话术与长期记忆（保留已执行工具记录以防重复执行），并将多句 `TextReply` 合并在轮末/切歌/打断时成对发一次 `tts:stop`；`LiveDebugTraces.jsx` 显式展示 `实际播报：未播出声音`（排除正常点歌与中途打断）；② `fast.rs` 未说完词表补入 `现在是` / `目前是` / `当前是` / `到底是` 等半句停顿词（等待延至 1300 ms）；③ `regression-replay.mjs` 对 `no_reply` 强制校验真实语音帧输出，且不应答用例兼容服务端真实 `ignored` / `not_for_me` 终态。安全门禁不变。
+- **验证**：`node scripts/verify.mjs --finish` 通过（含 `n158_all_tts_sentences_failing_marks_tts_failed_and_skips_history_and_memory`、`completeness_only_trusts_clear_endings`、`regression-replay.test.mjs`、`voiceDiagnostics.test.mjs` 与 `voice-center.browser.mjs` 浏览器交互断言及桌面端快更）；真小智在线数字注入回放待连接设备验收（`unverified`）。
+- **关联**：`crates/moss-voice-server/src/{fast.rs,session/turn.rs,session/input.rs,session/trace.rs}`、`frontend/src/voiceState/diagnostics.js`、`frontend/src/components/voice-builtin/LiveDebugTraces.jsx`、`scripts/voice-bench/regression-replay.mjs`、`docs/integration/revisions/native-voice-spec.md`。
+
 ### 加载本地模型前先看内存、慢电脑自动放宽超时、Laya 显卡起不来改用 CPU（2026-11-29）
 
 - **现象**：内存小的电脑上加载装不下的本地模型会长时间换页后才失败、报错看不出原因；只能用 CPU 或内存吃紧的电脑上，固定超时会在模型快加载完时把进程杀掉；Laya 在小显存或驱动不兼容的 CUDA / MPS 上起不来时只会等满 28 秒报超时。

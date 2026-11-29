@@ -247,6 +247,85 @@ fn model_errors_and_failed_sentences_are_handled() {
     );
 }
 
+#[test]
+fn n158_all_tts_sentences_failing_marks_tts_failed_and_skips_history_and_memory() {
+    let llm = FakeLlm {
+        rounds: Mutex::new(VecDeque::from([
+            // FakeTts 对包含“失败”的句子返回 Err：第 1 轮两句纯问答全部合成失败（0 帧音频）
+            say(&["第一句合成失败。", "第二句也合成失败。"]),
+            // 第 2 轮已执行工具，但工具后的口头汇报合成失败：工具记录须保留进历史（n114），未播出的口头文本不入历史
+            call("get_time"),
+            say(&["工具后的口头汇报合成失败。"]),
+            // 第 3 轮正常出声：核对第 1 轮纯问答未混入历史、第 2 轮工具调用与结果保留而未播文本不混入
+            say(&["这次正常出声了。"]),
+        ])),
+        ..FakeLlm::default()
+    };
+    let (server, registry, fakes) = start_chat(
+        llm,
+        &["第一问", "查时间", "第三问"],
+        Duration::from_secs(120),
+    );
+    server.set_debug_enabled(true);
+    let mut device = chat_device(&server, &registry, 1);
+
+    speak_manual(&mut device, 1, 600);
+    let _ = collect_items(&mut device);
+
+    wait_until("第 1 轮问答记为 tts_failed", || {
+        server
+            .status()
+            .timings
+            .iter()
+            .any(|t| t.outcome == "tts_failed")
+    });
+    let status1 = server.status();
+    assert!(
+        status1
+            .debug_traces
+            .iter()
+            .any(|t| t.raw_asr == "第一问" && t.outcome == "tts_failed" && t.spoken.is_empty()),
+        "debug_traces 应记录 tts_failed 且 spoken 为空：{:?}",
+        status1.debug_traces
+    );
+
+    speak_manual(&mut device, 1, 600);
+    let _ = collect_items(&mut device);
+    wait_until(
+        "第 2 轮带工具但未出声同样记为 tts_failed",
+        || {
+            server
+                .status()
+                .debug_traces
+                .iter()
+                .any(|t| t.raw_asr == "查时间" && t.outcome == "tts_failed")
+        },
+    );
+
+    speak_manual(&mut device, 1, 600);
+    let third_items = texts(&collect_items(&mut device));
+    assert_eq!(
+        third_items,
+        vec!["听:第三问", "tts:start", "句:这次正常出声了。", "tts:stop"]
+    );
+    let seen = fakes.llm.seen.lock().unwrap();
+    let last_prompt = &seen.last().unwrap().0;
+    assert!(
+        !last_prompt.iter().any(|m| {
+            m.content.as_deref().is_some_and(|c| {
+                c.contains("第一句合成失败") || c.contains("工具后的口头汇报合成失败")
+            })
+        }),
+        "用户未听见的哑巴回复不得写入后续轮次对话历史：{last_prompt:?}"
+    );
+    assert!(
+        last_prompt
+            .iter()
+            .any(|m| m.role == moss_voice_providers::Role::Tool),
+        "本轮已执行过的工具调用与结果必须保留进历史防止重复执行：{last_prompt:?}"
+    );
+}
+
 /// 退出词前后带称呼或语气词也算整句退出；否定句、带其他内容的话留给大模型。
 #[test]
 fn exit_phrases_tolerate_address_and_particles_but_not_other_content() {

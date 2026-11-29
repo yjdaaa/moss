@@ -228,6 +228,7 @@ export function voiceErrorText(error) {
 export const VOICE_OUTCOMES = {
   running: { text: "进行中", tone: "info" },
   done: { text: "完成", tone: "ok" },
+  tts_failed: { text: "合成失败未出声", tone: "bad" },
   interrupted: { text: "被打断", tone: "warn" },
   ignored: { text: "没识别出文字，已忽略", tone: "off" },
   music_started: { text: "转去播放音乐", tone: "info" },

@@ -522,3 +522,64 @@ test("n153 issue labels: preset types show the label, “other” carries an exc
   assert.equal(issueTypeLabel("other", "材料库名字显示乱码。别的正常"), "其他 · 材料库名字显示乱码");
   assert.equal(issueTypeLabel("other", ""), "其他");
 });
+
+test("n158 no_reply 强制校验真实语音帧输出，且不应答用例兼容服务端真实 ignored/not_for_me 状态", () => {
+  // 1. no_reply 用例：即便生成了文字回复且未报错，只要 spoken 为空或 playback.frames=0 一律判失败
+  const silentTextOnly = evaluateRegressionCase(
+    {
+      issue_type: "no_reply",
+      expect: { should_reply: true },
+    },
+    {
+      status: "done",
+      outcome: "done",
+      route: "llm",
+      audio_channel_open: true,
+      reply: "我不清楚你的声音情况。",
+      spoken: "",
+      playback: { frames: 0 },
+    },
+  );
+  assert.equal(silentTextOnly.passed, false);
+  assert.ok(silentTextOnly.failure_reasons.some((r) => /未播出语音/.test(r)));
+
+  // 2. 服务端返回真实 status=tts_failed, outcome=tts_failed 时，did_reply 为 false 且明确失败
+  const ttsFailedTurn = evaluateRegressionCase(
+    {
+      issue_type: "no_reply",
+      expect: { should_reply: true },
+    },
+    {
+      status: "tts_failed",
+      outcome: "tts_failed",
+      route: "llm",
+      audio_channel_open: true,
+      reply: "激光机现在没连上。",
+      spoken: "",
+      error: "Qwen3-TTS 推理进程已退出",
+      playback: { frames: 0 },
+    },
+  );
+  assert.equal(ttsFailedTurn.passed, false);
+  assert.equal(ttsFailedTurn.did_reply, false);
+
+  // 3. false_trigger 用例（should_reply: false）：服务端真实返回 status=ignored / not_for_me 时必须通过
+  for (const st of ["ignored", "not_for_me"]) {
+    const realSilentPass = evaluateRegressionCase(
+      {
+        issue_type: "false_trigger",
+        expect: { should_reply: false },
+      },
+      {
+        status: st,
+        outcome: st,
+        route: st,
+        reply: "",
+        spoken: "",
+        playback: { frames: 0 },
+      },
+    );
+    assert.equal(realSilentPass.passed, true, `${st} 应判通过：${realSilentPass.failure_reasons.join("; ")}`);
+    assert.equal(realSilentPass.did_reply, false);
+  }
+});

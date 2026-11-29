@@ -215,7 +215,11 @@ export function evaluateRegressionCase(caseObj, detail, { maxCer = 0, wallMs = n
   const playbackFrames = Number(detail.playback?.frames) || 0;
   const didReply =
     outcome !== "ignored" &&
+    outcome !== "not_for_me" &&
+    outcome !== "tts_failed" &&
+    outcome !== "failed" &&
     route !== "ignored" &&
+    route !== "not_for_me" &&
     (Boolean(replyText || spokenText) || playbackFrames > 0);
 
   const stages = detail.stages_ms && typeof detail.stages_ms === "object" ? detail.stages_ms : {};
@@ -232,8 +236,11 @@ export function evaluateRegressionCase(caseObj, detail, { maxCer = 0, wallMs = n
     latencyMetric = "wall_ms";
   }
 
-  // 0. 轮次基础完成态检查（若明确期望不应答且为 ignored 则不因 ignored 判错）
-  if (detail.status && detail.status !== "done") {
+  // 0. 轮次基础完成态检查（若明确期望不应答且为 ignored / not_for_me 则不因未进入对话判错）
+  const expectedSilentStatus =
+    expect.should_reply === false &&
+    (detail.status === "ignored" || detail.status === "not_for_me");
+  if (detail.status && detail.status !== "done" && !expectedSilentStatus) {
     const msg = `轮次未正常完成（status=${detail.status}${detail.error ? `，error=${detail.error}` : ""}）`;
     checks.push({ name: "turn_status", passed: false, detail: msg });
     failureReasons.push(msg);
@@ -288,7 +295,9 @@ export function evaluateRegressionCase(caseObj, detail, { maxCer = 0, wallMs = n
     if (!toolPass) failureReasons.push(msg);
   }
 
-  // 3. 是否应答检查
+  // 3. 是否应答检查（对 no_reply 用例额外要求在音频通道开启时真实发出语音帧，杜绝仅生成文字却静音漏判通过）
+  const issueType = String(caseObj?.issue_type || "").trim();
+  const requireAudibleOutput = issueType === "no_reply" && expect.should_reply !== false;
   if (typeof expect.should_reply === "boolean") {
     const replyPass = expect.should_reply === didReply;
     const msg = replyPass
@@ -306,6 +315,22 @@ export function evaluateRegressionCase(caseObj, detail, { maxCer = 0, wallMs = n
       detail: msg,
     });
     if (!replyPass) failureReasons.push(msg);
+  }
+  if (requireAudibleOutput && detail.audio_channel_open !== false) {
+    const hasAudio = Boolean(spokenText) && (detail.playback == null || playbackFrames > 0);
+    const audioMsg = hasAudio
+      ? `实测已播出语音（frames=${playbackFrames || "n/a"}，播报「${spokenText.slice(0, 40)}」）`
+      : replyText
+        ? `仅生成回复文字「${replyText.slice(0, 32)}」但未播出语音（spoken=${spokenText ? "非空" : "空"}，playback.frames=${playbackFrames}）`
+        : `本轮未播出任何语音（spoken 为空，playback.frames=${playbackFrames}）`;
+    checks.push({
+      name: "audible_output",
+      passed: hasAudio,
+      actual_frames: playbackFrames,
+      actual_spoken: spokenText,
+      detail: audioMsg,
+    });
+    if (!hasAudio) failureReasons.push(audioMsg);
   }
 
   // 4. 时延上限检查

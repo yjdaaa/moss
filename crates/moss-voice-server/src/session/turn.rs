@@ -507,6 +507,13 @@ impl<'a> Session<'a> {
                 turn.audio_started = false;
                 turn.tts_started_at = None;
             }
+        } else if self
+            .turn
+            .as_mut()
+            .and_then(|turn| turn.tts_started_at.take())
+            .is_some()
+        {
+            self.tts(socket, TtsState::Stop, None).await?;
         }
         let Some(music) = self.music.as_mut() else {
             return Ok(Some("本地音乐还没开启"));
@@ -861,14 +868,13 @@ impl<'a> Session<'a> {
                     return Ok(());
                 }
                 if !early_start {
+                    if let Some(turn) = self.turn.as_mut() {
+                        turn.tts_started_at = Some(Instant::now());
+                    }
                     self.tts(socket, TtsState::Start, None).await?;
-                }
-                if let Some(turn) = self.turn.as_mut() {
-                    turn.tts_started_at = None;
                 }
                 self.tts(socket, TtsState::SentenceStart, Some(text))
                     .await?;
-                self.tts(socket, TtsState::Stop, None).await?;
             }
             TurnEvent::Heard(text) => {
                 let chars = text.chars().count();
@@ -1197,12 +1203,69 @@ impl<'a> Session<'a> {
 
     /// 一轮对话结束（音频已播完或没有音频）。返回 `Err` 表示结束会话。
     pub(super) async fn end_turn(&mut self, played: bool) -> Result<(), String> {
-        self.finish_timing("done");
+        let tts_all_failed = self.turn.as_ref().is_some_and(|turn| {
+            !turn.device_silent
+                && !turn.audio_started
+                && turn.spoken.is_empty()
+                && !turn.debug_text_reply.is_empty()
+                && turn.last_error.is_some()
+        });
+        self.finish_timing(if tts_all_failed { "tts_failed" } else { "done" });
         let Some(mut turn) = self.turn.take() else {
             return Ok(());
         };
         self.requeue_unspoken_timer(turn.turn_number);
-        if turn.kind == TurnKind::Answer
+        if tts_all_failed {
+            // n158：整轮回复因合成失败而 0 帧播出时，不写入未播出的 Assistant 话术、不触发长期记忆提取；
+            // 但若本轮已执行过工具（n114），仍保留 [photo?, User, AssistantTools, Tool] 防止下一轮重复执行工具或丢失 workflow_id。
+            let tool_msgs = Self::interrupted_tool_messages(&turn);
+            if turn.kind == TurnKind::Answer
+                && !tool_msgs.is_empty()
+                && let Some(user) = turn.user.clone()
+                && let Some(conversation) = &self.conversation
+            {
+                let mut messages = Vec::with_capacity(2 + tool_msgs.len());
+                if let Some(photo) = &turn.pending_photo {
+                    messages.push(photo.clone());
+                }
+                messages.push(ChatMessage::user(user));
+                messages.extend(tool_msgs);
+                if turn.simulated {
+                    append_history(
+                        &mut self.history,
+                        messages,
+                        conversation.settings.history_budget,
+                    );
+                } else if let Some(personal) = &conversation.personal_context {
+                    let commit_scope = turn.person_scope.as_ref().filter(|_| turn.person_verified);
+                    let committed = personal.commit(
+                        &ToolContext {
+                            device_id: self.device_id.into(),
+                            session_id: self.session_id.into(),
+                        },
+                        commit_scope,
+                        messages,
+                        conversation.settings.history_budget,
+                    );
+                    if committed {
+                        turn.pending_photo = None;
+                    } else if !turn.close {
+                        self.stash_uncommitted_photo(&mut turn);
+                    }
+                } else {
+                    append_history(
+                        &mut self.history,
+                        messages,
+                        conversation.settings.history_budget,
+                    );
+                    if !turn.close {
+                        self.stash_uncommitted_photo(&mut turn);
+                    }
+                }
+            } else if !turn.close {
+                self.stash_uncommitted_photo(&mut turn);
+            }
+        } else if turn.kind == TurnKind::Answer
             && let Some(conversation) = &self.conversation
         {
             let messages = std::mem::take(&mut turn.pending_messages);
