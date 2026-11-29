@@ -127,9 +127,7 @@
 }
 .ob-rail .bottom-drawer {
   margin-top: 0;
-  background: rgba(10, 10, 16, 0.38);
-  backdrop-filter: blur(11px) saturate(135%);
-  -webkit-backdrop-filter: blur(11px) saturate(135%);
+  background: rgba(10, 10, 16, 0.54);
   border: 1px solid var(--ob-line);
   border-radius: var(--ob-radius);
   box-shadow: 0 24px 52px -28px rgba(0, 0, 0, 0.65);
@@ -271,8 +269,6 @@ input:not([type]):focus {
   border: 1px solid var(--ob-line) !important;
   border-radius: var(--ob-radius);
   background: linear-gradient(180deg, var(--ob-panel-2), var(--ob-panel)) !important;
-  backdrop-filter: blur(11px) saturate(135%) !important;
-  -webkit-backdrop-filter: blur(11px) saturate(135%) !important;
 }
 .ob-draw-page .control-panel > .wb-card-body,
 .ob-draw-page .result-panel > .wb-card-body {

@@ -21,10 +21,10 @@
 
 :root {
   color-scheme: dark;
-  /* ===== 曜石 Obsidian 令牌（技术书 §9.5.5 C，UI-2 定稿 2026-10-06） ===== */
+  /* ===== 曜石 Obsidian 令牌（技术书 §9.5.5 C，UI-2 定稿 2026-10-06；r85 卡片去模糊后保持通透暗底对比度） ===== */
   --ob-bg: #09090b;
-  --ob-panel: rgba(12, 12, 18, 0.42);
-  --ob-panel-2: rgba(20, 20, 28, 0.36);
+  --ob-panel: rgba(12, 12, 18, 0.58);
+  --ob-panel-2: rgba(20, 20, 28, 0.50);
   --ob-raise: rgba(255, 255, 255, 0.045);
   --ob-raise-2: rgba(255, 255, 255, 0.075);
   --ob-well: rgba(8, 8, 14, 0.36);
@@ -196,10 +196,9 @@ a:hover {
   height: 100%;
 }
 
-/* 着色器以低分辨率渲染，由浏览器平滑放大 */
+/* 着色器以低分辨率渲染（片元内已完成 1.15 倍饱和度增强），由浏览器平滑放大，不再叠加全屏 CSS filter */
 .plasma-bg__fluid {
   image-rendering: auto;
-  filter: saturate(1.15);
 }
 
 .plasma-bg--fallback .plasma-bg__fluid {
@@ -253,17 +252,32 @@ a:hover {
   display: inline-block;
 }
 
-/* 卡片：半透明玻璃 + 光标聚光 + 渐变描边（曜石设计）。--mx/--my 由 spotlight.js 写入 */
+/* 卡片聚光坐标禁止向子元素继承（r85）：避免鼠标移动写入 --mx/--my 时级联触发整卡数百个子节点样式重算 */
+@property --mx {
+  syntax: "<length-percentage>";
+  inherits: false;
+  initial-value: 50%;
+}
+@property --my {
+  syntax: "<length-percentage>";
+  inherits: false;
+  initial-value: 0%;
+}
+
+/* 卡片：半透明曜石渐变底 + 光标聚光 + 渐变描边（r85 去掉随滚轮逐像素失效重算的 backdrop-filter，保留顶栏与浮层真毛玻璃） */
 .hud-card {
   position: relative;
   isolation: isolate;
   background: linear-gradient(180deg, var(--ob-panel-2), var(--ob-panel)) !important;
-  backdrop-filter: blur(11px) saturate(135%);
-  -webkit-backdrop-filter: blur(11px) saturate(135%);
   border: 1px solid var(--ob-line) !important;
   border-radius: var(--ob-radius);
   box-shadow: 0 1px 0 rgba(255, 255, 255, 0.05) inset, 0 24px 52px -28px rgba(0, 0, 0, 0.65);
   transition: border-color 0.3s var(--ob-ease);
+}
+.hud-card::before,
+.hud-card::after {
+  --mx: inherit;
+  --my: inherit;
 }
 .hud-card::before {
   content: "";
@@ -293,6 +307,11 @@ a:hover {
 .hud-card:hover::before,
 .hud-card:hover::after {
   opacity: 1;
+}
+[data-scrolling="true"] .hud-card::before,
+[data-scrolling="true"] .hud-card::after {
+  opacity: 0 !important;
+  transition: none !important;
 }
 
 /* 旧 HUD 四角准星：曜石设计不使用，保留类名以免影响结构 */

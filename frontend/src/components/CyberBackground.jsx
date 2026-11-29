@@ -35,6 +35,8 @@ void main(){
   c=mix(c,vec3(0.23,0.45,1.0),clamp(w.y*w.y*1.2,0.0,1.0)*0.55);
   c+=pow(clamp(f,0.0,1.0),5.0)*vec3(1.0,0.82,0.92)*1.6;
   c*=(1.0-smoothstep(0.15,1.5,length(p-vec2(0.15,0.1))))*0.78;
+  float luma=dot(c,vec3(0.2126,0.7152,0.0722));
+  c=clamp(mix(vec3(luma),c,1.15),0.0,1.0);
   gl_FragColor=vec4(c,1.0);
 }`;
 }
@@ -45,7 +47,7 @@ const LOW_FPS_THRESHOLD = 28;
 const SCROLL_IDLE_MS = 150;
 
 function createPlasma(canvas) {
-  const gl = canvas.getContext("webgl", { premultipliedAlpha: false, antialias: false, powerPreference: "low-power" });
+  const gl = canvas.getContext("webgl", { premultipliedAlpha: false, antialias: false });
   if (!gl) return null;
   const compile = (type, source) => {
     const shader = gl.createShader(type);
@@ -122,6 +124,7 @@ export function CyberBackground() {
     const ctx = starCanvas.getContext("2d");
 
     let animId = null;
+    let scrollTimer = null;
     let focused = typeof document.hasFocus === "function" ? document.hasFocus() : true;
     let isVisible = !document.hidden && focused;
     let lowPower = false;
@@ -134,7 +137,7 @@ export function CyberBackground() {
     let W = 0;
     let H = 0;
     let stars = [];
-    // 滚动暂停：scrollUntil 之前不重画；pausedTotal 累计暂停时长，从动画时钟里扣掉
+    // 滚动暂停：滚动期间取消 rAF 空转并标记 data-scrolling="true" 暂停卡片聚光重绘；pausedTotal 累计暂停时长并从动画时钟扣掉
     let scrollUntil = 0;
     let pauseStart = 0;
     let pausedTotal = 0;
@@ -224,15 +227,19 @@ export function CyberBackground() {
       }
       if (time < scrollUntil) {
         if (!pauseStart) pauseStart = time;
-      } else {
-        if (pauseStart) {
-          pausedTotal += time - pauseStart;
-          pauseStart = 0;
+        if (!scrollTimer) {
+          scrollTimer = setTimeout(onScrollIdle, Math.max(1, Math.ceil(scrollUntil - time)));
         }
-        if (lastFrame === 0 || time - lastFrame >= FRAME_INTERVAL_MS) {
-          lastFrame = time;
-          drawFrame(time - pausedTotal, true);
-        }
+        animId = null;
+        return;
+      }
+      if (pauseStart) {
+        pausedTotal += time - pauseStart;
+        pauseStart = 0;
+      }
+      if (lastFrame === 0 || time - lastFrame >= FRAME_INTERVAL_MS) {
+        lastFrame = time;
+        drawFrame(time - pausedTotal, true);
       }
       animId = requestAnimationFrame(loop);
     };
@@ -251,7 +258,7 @@ export function CyberBackground() {
       }
       if (isVisible) {
         lastFrame = 0;
-        if (!reduceMotion && !animId) animId = requestAnimationFrame(loop);
+        if (!reduceMotion && !animId && !scrollTimer) animId = requestAnimationFrame(loop);
       }
       markState();
     };
@@ -263,8 +270,34 @@ export function CyberBackground() {
       focused = false;
       onVisibility();
     };
+    const onScrollIdle = () => {
+      scrollTimer = null;
+      const remaining = scrollUntil - performance.now();
+      if (remaining > 1) {
+        scrollTimer = setTimeout(onScrollIdle, Math.ceil(remaining));
+        return;
+      }
+      scrollUntil = 0;
+      delete document.documentElement.dataset.scrolling;
+      if (isVisible && !reduceMotion && !animId) {
+        animId = requestAnimationFrame(loop);
+      }
+    };
     const onScroll = () => {
-      scrollUntil = performance.now() + SCROLL_IDLE_MS;
+      const now = performance.now();
+      scrollUntil = now + SCROLL_IDLE_MS;
+      if (!pauseStart) pauseStart = now;
+      if (probeStart > 0) {
+        probeStart = 0;
+        probeFrames = 0;
+      }
+      document.documentElement.dataset.scrolling = "true";
+      if (animId) {
+        cancelAnimationFrame(animId);
+        animId = null;
+      }
+      if (scrollTimer) clearTimeout(scrollTimer);
+      scrollTimer = setTimeout(onScrollIdle, SCROLL_IDLE_MS);
     };
     const onResize = () => {
       if (!resize()) return;
@@ -289,12 +322,14 @@ export function CyberBackground() {
 
     return () => {
       if (animId) cancelAnimationFrame(animId);
+      if (scrollTimer) clearTimeout(scrollTimer);
       window.removeEventListener("resize", onResize);
       window.removeEventListener("scroll", onScroll, { capture: true });
       document.removeEventListener("visibilitychange", onVisibility);
       window.removeEventListener("focus", onFocus);
       window.removeEventListener("blur", onBlur);
       delete document.documentElement.dataset.appActive;
+      delete document.documentElement.dataset.scrolling;
       plasma?.dispose();
     };
   }, []);

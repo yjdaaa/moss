@@ -9,9 +9,23 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const SRC_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../src");
+const REPO_DIR = path.resolve(SRC_DIR, "../..");
 
-/** backdrop-filter 规则上限。只给大块容器（侧栏、顶栏、卡片、弹窗、浮层）用；提高前先确认没有更便宜的写法。 */
-export const BACKDROP_FILTER_RULE_BUDGET = 25;
+/** backdrop-filter 规则上限（r85 起收紧至 19）。只给吸顶顶栏、弹窗、下拉菜单、固定浮层用；随页面滚动的大卡片与全高侧栏不得使用。 */
+export const BACKDROP_FILTER_RULE_BUDGET = 19;
+
+/** 随页面滚动的大块流式容器与全高侧栏：不得挂 backdrop-filter（滚轮每动 1px 都会相对固定背景失效并重算数百万像素模糊）。 */
+const FORBIDDEN_SCROLL_FLOW_BLUR = new Set([
+  ".hud-card",
+  ".ob-side",
+  ".bottom-drawer",
+  ".ob-rail .bottom-drawer",
+  ".control-panel",
+  ".result-panel",
+  ".ob-draw-page .control-panel",
+  ".ob-draw-page .result-panel",
+  ".twin-mode-tabs",
+]);
 
 /** 小控件或会成批重复出现的元素：不许单独做毛玻璃（每个实例一个模糊图层）。 */
 const REPEATED_SMALL_ELEMENT = /(?:^|[\s>+~,.#])(?:btn|button|chip|pill|badge|tag|th|td|tr|li)\b|-(?:btn|button|chip|pill|badge|tag|item|row|cell|box)\b/;
@@ -75,6 +89,45 @@ test("small or repeated elements do not get their own backdrop-filter", () => {
   assert.deepEqual(offenders, [], "按钮、标签、表头格、列表项这类元素一页几十个，单独毛玻璃会成倍增加模糊图层；靠外层容器的模糊即可");
 });
 
+test("scrolling flow cards and full-height side rail do not carry backdrop-filter", () => {
+  const offenders = [];
+  for (const rule of blurRules) {
+    for (const selector of rule.selector.split(",").map((s) => s.trim())) {
+      if (FORBIDDEN_SCROLL_FLOW_BLUR.has(selector)) offenders.push(`${rule.file} ${selector}`);
+    }
+  }
+  assert.deepEqual(
+    offenders,
+    [],
+    "随页面滚动的大卡片与全高侧栏直压柔和等离子底，挂 backdrop-filter 会在 2.5K/高刷屏上每滚 1px 重算整屏高斯模糊；毛玻璃仅保留给顶栏与浮层/弹窗",
+  );
+});
+
+test("card spotlight custom properties block subtree inheritance, forward to pseudo-elements, and pause during scroll", () => {
+  const baseCss = fs.readFileSync(path.join(SRC_DIR, "styles/01-base.css"), "utf8");
+  assert.match(baseCss, /@property\s+--mx\s*\{[^}]*inherits:\s*false\s*;/, "--mx 必须声明 inherits: false，避免鼠标移动级联重算整卡子节点样式");
+  assert.match(baseCss, /@property\s+--my\s*\{[^}]*inherits:\s*false\s*;/, "--my 必须声明 inherits: false，避免鼠标移动级联重算整卡子节点样式");
+  assert.match(
+    baseCss,
+    /\.hud-card::before\s*,\s*\.hud-card::after\s*\{[^}]*--mx:\s*inherit\s*;[^}]*--my:\s*inherit\s*;/,
+    "inherits: false 下伪元素需显式声明 --mx/--my: inherit 才能读取卡片内联聚光坐标",
+  );
+  assert.match(baseCss, /\[data-scrolling="true"\]\s*\.hud-card::before/, "滚动期间须关闭卡片聚光伪元素过渡与遮罩重绘");
+  const spotlightSrc = fs.readFileSync(path.join(SRC_DIR, "spotlight.js"), "utf8");
+  assert.match(spotlightSrc, /dataset\?\.scrolling\s*===\s*["']true["']/, "spotlight.js 在滚动期间须跳过布局读取与属性写入");
+});
+
+test("Windows desktop WebView2 enables high-performance GPU while keeping wry default disabled features", () => {
+  const tauriConf = JSON.parse(fs.readFileSync(path.join(REPO_DIR, "apps/desktop/src-tauri/tauri.conf.json"), "utf8"));
+  const mainWin = tauriConf?.app?.windows?.find((w) => w.label === "main");
+  assert.ok(mainWin, "tauri.conf.json 必须包含 main 窗口配置");
+  const args = String(mainWin.additionalBrowserArgs || "");
+  assert.match(args, /--force-high-performance-gpu\b/, "Windows 双显卡机型须启用 --force-high-performance-gpu 避免落在共享显存核显上");
+  for (const feat of ["msWebOOUI", "msPdfOOUI", "msSmartScreenProtection"]) {
+    assert.match(args, new RegExp(`\\b${feat}\\b`), `自定义 additionalBrowserArgs 时须显式保留 wry 默认禁用的 ${feat}`);
+  }
+});
+
 test("infinite animations only animate compositor-friendly properties", () => {
   const offenders = [];
   for (const { file, selector, body } of rules) {
@@ -124,10 +177,12 @@ test("wheel and touch listeners on window/document never block scrolling", () =>
   assert.deepEqual(offenders, [], "全局非 passive 的滚轮 / 触摸监听会让每次滚动都等主线程；需要拦截时只挂在具体元素上（如 TwinStage3D 视口）");
 });
 
-test("animated background stays cheap: ≤30 fps, half resolution, paused while scrolling", () => {
+test("animated background stays cheap: ≤30 fps, half resolution, paused without rAF spin while scrolling", () => {
   const src = fs.readFileSync(path.join(SRC_DIR, "components/CyberBackground.jsx"), "utf8");
   const interval = Number(/const FRAME_INTERVAL_MS = (\d+)/.exec(src)?.[1]);
   assert.ok(interval >= 33, `背景限帧间隔 ${interval}ms，不得低于 33ms（约 30 fps）：背景每变一帧，上面所有毛玻璃都要重算`);
   assert.match(src, /const scale = lowPower \? 0\.33 : 0\.5;/, "等离子着色器以不高于 50% 分辨率渲染");
   assert.match(src, /if \(time < scrollUntil\)/, "滚动期间暂停背景重绘");
+  assert.match(src, /cancelAnimationFrame\(animId\)/, "滚动暂停期间应取消 rAF 空转，避免 240Hz 屏每秒空转唤醒主线程");
+  assert.doesNotMatch(src, /powerPreference:\s*["']low-power["']/, "WebGL 不得强制绑定 low-power 核显");
 });

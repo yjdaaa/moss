@@ -38,9 +38,7 @@
   padding: 3px;
   border-radius: 10px;
   border: 1px solid var(--ob-line);
-  background: rgba(14, 14, 22, 0.42);
-  backdrop-filter: blur(10px) saturate(135%);
-  -webkit-backdrop-filter: blur(10px) saturate(135%);
+  background: rgba(14, 14, 22, 0.56);
 }
 
 .twin-mode-tab {

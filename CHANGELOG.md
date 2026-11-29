@@ -4,6 +4,13 @@
 
 ## [Unreleased]
 
+### 修复 Windows 双显卡高刷大屏下核显抢占、滚动大卡片模糊失效与光标聚光重绘导致的滚动掉帧（2026-11-29）
+
+- **现象**：Windows 双显卡高刷屏（如 `2560×1600 @ 240Hz`）上打开桌面端滚动页面或移动鼠标时仍明显掉帧：`msedgewebview2.exe` 默认落在共享显存核显上与系统合成器争抢带宽，随页面滚动的大卡片每动 1 像素仍相对固定背景重算整屏模糊，且鼠标滑过卡片触发数百子节点样式级联重算与遮罩重绘。
+- **根因与修复**：按融合技术书 r85：① `tauri.conf.json` 主窗口新增 `additionalBrowserArgs` 开启 `--force-high-performance-gpu`（保留 wry 默认禁用的三项特性），`CyberBackground.jsx` 去掉 `powerPreference: "low-power"`、将 `1.15` 倍饱和度并入半分辨率着色器并在滚动暂停期停掉 `rAF` 空转；② 保留吸顶顶栏、下拉菜单、固定浮层与弹窗的真毛玻璃，去掉随页面滚动的 `.hud-card`、`.bottom-drawer`、画板侧卡、`.twin-mode-tabs` 与全高侧栏 `.ob-side` 的 `backdrop-filter`（渲染预算收紧至 19 条）；③ 为 `--mx`/`--my` 声明 `@property { inherits: false; }`，滚动期间暂停 `spotlight.js` 与卡片聚光伪元素遮罩重绘。激光与语音安全门禁不变。
+- **验证**：`node scripts/verify.mjs --finish` 通过（分层与仓库规范、脚本单测 123 项、全工作区 Rust clippy / 单测、前端 ESLint / 单测 453 项［含新增 `spotlight.test.mjs` 与 `renderBudget.test.mjs` 流式卡片禁模糊、聚光禁继承及独显参数门禁］、生产构建、浏览器交互测试 20 项及 macOS 桌面快更）；Windows 双显卡真机待推送后拉取复测（`unverified`）。
+- **关联**：`apps/desktop/src-tauri/tauri.conf.json`、`frontend/src/components/CyberBackground.jsx`、`frontend/src/spotlight.js`、`frontend/src/styles/{01-base,04-draw-workspace,05-console,06-shell,07-pages,11-twin}.css`、`frontend/tests/{renderBudget,cyberBackground,spotlight}.test.mjs`、`docs/integration/revisions/fusion-technical-spec.md`。
+
 ### “这轮有问题”不再默认记成“识别错了”，新增「没出声 / 没回应」类型（2026-11-29）
 
 - **现象**：在对话记录里点“这轮有问题”只写了“小智不出声”就保存，结果被记成“问题：识别错了 · 已入回归集”，回归集分类与 AI 排查方向都错了。

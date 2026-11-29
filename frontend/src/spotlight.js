@@ -13,17 +13,30 @@ export function installCardSpotlight(doc = globalThis.document) {
   let pendingTarget = null;
   let pendingX = 0;
   let pendingY = 0;
+  let lastCard = null;
+  let lastX = NaN;
+  let lastY = NaN;
+
+  const isScrolling = () => doc.documentElement?.dataset?.scrolling === "true";
 
   const flush = () => {
     rafId = 0;
+    if (isScrolling()) return;
     const card = pendingTarget?.closest?.(".hud-card");
     if (!card) return;
     const rect = card.getBoundingClientRect();
-    card.style.setProperty("--mx", `${pendingX - rect.left}px`);
-    card.style.setProperty("--my", `${pendingY - rect.top}px`);
+    const x = Math.round(pendingX - rect.left);
+    const y = Math.round(pendingY - rect.top);
+    if (card === lastCard && x === lastX && y === lastY) return;
+    lastCard = card;
+    lastX = x;
+    lastY = y;
+    card.style.setProperty("--mx", `${x}px`);
+    card.style.setProperty("--my", `${y}px`);
   };
 
   const onMove = (event) => {
+    if (isScrolling()) return;
     pendingTarget = event.target;
     pendingX = event.clientX;
     pendingY = event.clientY;

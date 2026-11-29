@@ -43,6 +43,8 @@ test("CyberBackground restores flowing plasma + 2D stars fixed in space without 
 test("CyberBackground pauses redraw while scrolling and resumes without skipping the clock", () => {
   const bgSrc = fs.readFileSync(path.join(SRC_DIR, "components/CyberBackground.jsx"), "utf8");
   assert.match(bgSrc, /const SCROLL_IDLE_MS = 150;/, "停止滚动约 150ms 后恢复重绘");
+  assert.doesNotMatch(bgSrc, /powerPreference:\s*["']low-power["']/, "不得把 WebGL 绑死在低功耗核显上，避免双显卡机器忽略独显配置");
+  assert.match(bgSrc, /document\.documentElement\.dataset\.scrolling = "true"/, "滚动期间标记 data-scrolling 暂停卡片聚光遮罩重绘");
   assert.match(
     bgSrc,
     /window\.addEventListener\("scroll", onScroll, \{ capture: true, passive: true \}\)/,
@@ -52,18 +54,25 @@ test("CyberBackground pauses redraw while scrolling and resumes without skipping
   assert.match(bgSrc, /drawFrame\(time - pausedTotal, true\)/, "动画时钟扣除暂停时长，恢复时不跳帧");
 });
 
-test("small controls do not stack their own backdrop-filter layers", () => {
+test("small controls and scrolling cards do not stack backdrop-filter layers while sticky topbar keeps glass", () => {
   const ruleBody = (css, selector) => {
     const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
     const match = new RegExp(`(?:^|\\n)${escaped}\\s*\\{([^}]*)\\}`).exec(css);
     assert.ok(match, `应找到 ${selector} 规则`);
     return match[1];
   };
+  const base = fs.readFileSync(path.join(SRC_DIR, "styles/01-base.css"), "utf8");
   const controls = fs.readFileSync(path.join(SRC_DIR, "styles/02-controls.css"), "utf8");
+  const consoleCss = fs.readFileSync(path.join(SRC_DIR, "styles/05-console.css"), "utf8");
+  const shell = fs.readFileSync(path.join(SRC_DIR, "styles/06-shell.css"), "utf8");
   const pages = fs.readFileSync(path.join(SRC_DIR, "styles/07-pages.css"), "utf8");
   const inlineCss = fs.readFileSync(path.join(SRC_DIR, "styles/10-component-inline.css"), "utf8");
   const twin = fs.readFileSync(path.join(SRC_DIR, "styles/11-twin.css"), "utf8");
   for (const [css, selector] of [
+    [base, ".hud-card"],
+    [shell, ".ob-side"],
+    [consoleCss, ".bottom-drawer"],
+    [pages, ".ob-rail .bottom-drawer"],
     [controls, ".btn"],
     [controls, ".ghost-button"],
     [controls, ".chamber-viewport"],
@@ -72,17 +81,14 @@ test("small controls do not stack their own backdrop-filter layers", () => {
     [pages, ".ob-tbl thead th"],
     [pages, ".ob-chip"],
     [inlineCss, ".voice-private-more"],
+    [twin, ".twin-mode-tabs"],
     [twin, ".twin-metric-box"],
     [twin, ".twin-pins-box"],
   ]) {
-    assert.doesNotMatch(ruleBody(css, selector), /backdrop-filter\s*:/, `${selector} 不再单独做毛玻璃（每个实例一个模糊图层）`);
+    assert.doesNotMatch(ruleBody(css, selector), /backdrop-filter\s*:/, `${selector} 不再单独做毛玻璃（避免滚动逐像素失效重算或成批图层）`);
   }
 
-  // 外层壳与主卡片保留曜石毛玻璃，噪点层改为静态平铺不走 feTurbulence / mix-blend-mode
-  const base = fs.readFileSync(path.join(SRC_DIR, "styles/01-base.css"), "utf8");
-  const shell = fs.readFileSync(path.join(SRC_DIR, "styles/06-shell.css"), "utf8");
-  assert.match(ruleBody(base, ".hud-card"), /backdrop-filter:\s*blur\(11px\)/);
-  assert.match(ruleBody(shell, ".ob-side"), /backdrop-filter:\s*blur\(12px\)/);
+  // 吸顶顶栏保留真毛玻璃，噪点层改为静态平铺不走 feTurbulence / mix-blend-mode
   assert.match(ruleBody(shell, ".ob-top"), /backdrop-filter:\s*blur\(12px\)/);
   assert.doesNotMatch(ruleBody(base, ".cyber-noise-overlay"), /feTurbulence|mix-blend-mode/, "噪点层不得使用实时 SVG 滤镜或 overlay 混合模式");
 

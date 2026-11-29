@@ -49,9 +49,7 @@
   min-height: 0;
   height: 100%;
   overflow-y: auto;
-  background: linear-gradient(180deg, rgba(26, 26, 29, 0.58) 0%, rgba(17, 17, 20, 0.68) 100%);
-  backdrop-filter: blur(14px);
-  -webkit-backdrop-filter: blur(14px);
+  background: linear-gradient(180deg, rgba(26, 26, 29, 0.62) 0%, rgba(17, 17, 20, 0.72) 100%);
 }
 
 .control-panel {

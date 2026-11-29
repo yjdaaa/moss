@@ -19,7 +19,8 @@
         "height": 900,
         "minWidth": 960,
         "minHeight": 640,
-        "label": "main"
+        "label": "main",
+        "additionalBrowserArgs": "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --force-high-performance-gpu"
       }
     ],
     "security": {

@@ -145,9 +145,7 @@
    底部控制台抽屉 (ConsoleDrawer) - 半透明通透毛玻璃
    ============================================================ */
 .bottom-drawer {
-  background: rgba(11, 11, 18, 0.42);
-  backdrop-filter: blur(11px) saturate(135%);
-  -webkit-backdrop-filter: blur(11px) saturate(135%);
+  background: rgba(11, 11, 18, 0.56);
   border: 1px solid rgba(139, 123, 255, 0.22);
   border-radius: 10px;
   margin-top: 20px;
