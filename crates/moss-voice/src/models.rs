@@ -150,10 +150,28 @@ pub const CLINE_FREE_MODELS: [&str; 4] = [
     "stealth/space-bunny-alpha",
 ];
 
+/// 阿里云百炼 / 千问开放平台按量付费常用大模型预设（对齐前端 `QWEN_MAAS_PRESET_MODELS`，含小智测速报告参考模型）：
+/// 读取大模型列表时置顶常用型号与快照模型，不改默认模型。
+pub const DASHSCOPE_LLM_PRESET_MODELS: [&str; 13] = [
+    "qwen3.8-flash",
+    "qwen3.8-max",
+    "qwen3.7-plus",
+    "qwen3.7-max",
+    "qwen3.6-flash",
+    "qwen3-8b",
+    "qwen-flash-2025-07-28",
+    "qwen4-max",
+    "qwen3-max",
+    "qwen-plus",
+    "qwen-turbo",
+    "qwen-max",
+    "qwen3-coder-plus",
+];
+
 /// 千问开放平台 / 阿里云百炼 / Qwen Cloud 的 Token Plan 套餐可用模型（对齐 `yetone/magpie` `alibabaPlanModels`）：
 /// 套餐端点（`token-plan.maas.qianwenaiapi.com`、`token-plan.*.maas.aliyuncs.com`、`token-plan.maas.qwencloudapi.com`）
 /// 的 `/models` 可能返回 404 或不完整列表，读取大模型列表时兜底并置顶补齐。
-pub const ALIBABA_TOKEN_PLAN_MODELS: [&str; 15] = [
+pub const ALIBABA_TOKEN_PLAN_MODELS: [&str; 17] = [
     "auto",
     "qwen4-max",
     "qwen4-max-preview",
@@ -162,6 +180,8 @@ pub const ALIBABA_TOKEN_PLAN_MODELS: [&str; 15] = [
     "qwen3.7-max",
     "qwen3.7-plus",
     "qwen3.6-flash",
+    "qwen3-8b",
+    "qwen-flash-2025-07-28",
     "deepseek-v4.1-flash",
     "deepseek-v4.1-flash-1017",
     "deepseek-v4-pro",
@@ -171,14 +191,18 @@ pub const ALIBABA_TOKEN_PLAN_MODELS: [&str; 15] = [
     "glm-5.2",
 ];
 
+/// 火山方舟按量端点（`*.volces.com/api/v3`）常用大模型预设（含小智测速报告参考模型）。
+pub const ARK_LLM_PRESET_MODELS: [&str; 1] = ["doubao-seed-2-0-mini-260215"];
+
 /// 火山方舟 Coding Plan / Agent Plan 套餐可用模型（对齐 `yetone/magpie` `arkPlanModels`）：
 /// `/api/coding/v3` 的 `/models` 会返回套餐不可用的通用模型、`/api/plan/v3` 返回 404，统一置顶并兜底。
-pub const ARK_PLAN_MODELS: [&str; 15] = [
+pub const ARK_PLAN_MODELS: [&str; 16] = [
     "ark-code-latest",
     "doubao-seed-evolving",
     "doubao-seed-2.1-pro",
     "doubao-seed-2.1-lite",
     "doubao-seed-2.0-mini",
+    "doubao-seed-2-0-mini-260215",
     "minimax-m3",
     "glm-5.3",
     "glm-5.3-flash",
@@ -190,6 +214,37 @@ pub const ARK_PLAN_MODELS: [&str; 15] = [
     "kimi-k3",
     "kimi-k3.1-pro",
 ];
+
+/// 判断目标地址是否为千问 / 百炼 / Qwen Cloud 按量付费端点（不含 `token-plan.*`）。
+pub fn is_alibaba_llm_url(url: &str) -> bool {
+    let cleaned = clean_url_input(url);
+    reqwest::Url::parse(&cleaned)
+        .ok()
+        .and_then(|parsed| {
+            parsed.host_str().map(|host| {
+                let lower = host.to_ascii_lowercase();
+                !lower.starts_with("token-plan.") && is_alibaba_compat_host(&lower)
+            })
+        })
+        .unwrap_or(false)
+}
+
+/// 判断目标地址是否为火山方舟按量端点（`*.volces.com`，不含 Coding / Agent Plan 路径）。
+pub fn is_ark_llm_url(url: &str) -> bool {
+    let cleaned = clean_url_input(url);
+    reqwest::Url::parse(&cleaned)
+        .ok()
+        .and_then(|parsed| {
+            let host = parsed.host_str()?.to_ascii_lowercase();
+            let path = parsed.path().to_ascii_lowercase();
+            Some(
+                (host == "volces.com" || host.ends_with(".volces.com"))
+                    && !path.contains("/api/coding")
+                    && !path.contains("/api/plan"),
+            )
+        })
+        .unwrap_or(false)
+}
 
 fn is_alibaba_compat_host(host: &str) -> bool {
     let lower = host.to_ascii_lowercase();
@@ -2356,7 +2411,9 @@ pub fn list_models(resolved: &ResolvedListRequest) -> ModelsListResult {
     }
     let cline_llm = section == Section::Llm && is_cline_api_url(&resolved.url);
     let alibaba_plan_llm = section == Section::Llm && is_alibaba_token_plan_url(&resolved.url);
+    let alibaba_llm = section == Section::Llm && is_alibaba_llm_url(&resolved.url);
     let ark_plan_llm = section == Section::Llm && is_ark_plan_url(&resolved.url);
+    let ark_llm = section == Section::Llm && is_ark_llm_url(&resolved.url);
     let plan_fallback = |code: Option<u16>| -> Option<ModelsListResult> {
         if cline_llm {
             return Some(finish(
@@ -2383,6 +2440,15 @@ pub fn list_models(resolved: &ResolvedListRequest) -> ModelsListResult {
                 prepend_preset_models(&ARK_PLAN_MODELS, Vec::new()),
                 std::collections::BTreeMap::new(),
                 "已列出火山方舟套餐可用模型（也可手动输入其他模型名）".into(),
+            ));
+        }
+        if ark_llm {
+            return Some(finish(
+                true,
+                code,
+                prepend_preset_models(&ARK_LLM_PRESET_MODELS, Vec::new()),
+                std::collections::BTreeMap::new(),
+                "已列出火山方舟常用预设模型（也可手动输入其他模型名或接入点 ID）".into(),
             ));
         }
         None
@@ -2587,6 +2653,17 @@ pub fn list_models(resolved: &ResolvedListRequest) -> ModelsListResult {
             format!("已读取 {count} 个模型（Token Plan 套餐模型已置顶）"),
         );
     }
+    if alibaba_llm {
+        let models = prepend_preset_models(&DASHSCOPE_LLM_PRESET_MODELS, models);
+        let count = models.len();
+        return finish(
+            true,
+            Some(code),
+            models,
+            model_sections,
+            format!("已读取 {count} 个模型（常用千问 / 百炼模型已置顶）"),
+        );
+    }
     if ark_plan_llm {
         let models = prepend_preset_models(&ARK_PLAN_MODELS, models);
         let count = models.len();
@@ -2596,6 +2673,17 @@ pub fn list_models(resolved: &ResolvedListRequest) -> ModelsListResult {
             models,
             model_sections,
             format!("已读取 {count} 个模型（方舟套餐模型已置顶）"),
+        );
+    }
+    if ark_llm {
+        let models = prepend_preset_models(&ARK_LLM_PRESET_MODELS, models);
+        let count = models.len();
+        return finish(
+            true,
+            Some(code),
+            models,
+            model_sections,
+            format!("已读取 {count} 个模型（常用火山方舟模型已置顶）"),
         );
     }
     if models.is_empty() {
@@ -3777,5 +3865,86 @@ mod tests {
             h2.starts_with("GET /v1/models?limit=1000&after_id=qwen3.8-max "),
             "{h2}"
         );
+    }
+
+    #[test]
+    fn n166_xiaozhi_bench_llm_presets_are_included_per_provider_without_changing_defaults() {
+        // 1. 阿里百炼 / 千问按量预设与 Token Plan 套餐预设均含小智测速报告对应模型，且不删原有预设
+        for model in ["qwen3-8b", "qwen3.6-flash", "qwen-flash-2025-07-28"] {
+            assert!(
+                DASHSCOPE_LLM_PRESET_MODELS.contains(&model),
+                "DASHSCOPE_LLM_PRESET_MODELS 缺少 {model}"
+            );
+            assert!(
+                ALIBABA_TOKEN_PLAN_MODELS.contains(&model),
+                "ALIBABA_TOKEN_PLAN_MODELS 缺少 {model}"
+            );
+        }
+        assert_eq!(DASHSCOPE_LLM_PRESET_MODELS[0], "qwen3.8-flash");
+        assert!(DASHSCOPE_LLM_PRESET_MODELS.contains(&"qwen-plus"));
+        assert_eq!(ALIBABA_TOKEN_PLAN_MODELS[0], "auto");
+        assert!(ALIBABA_TOKEN_PLAN_MODELS.contains(&"qwen4-max"));
+
+        // 2. 火山方舟按量预设与套餐预设均含 doubao-seed-2-0-mini-260215，保留原有预设
+        assert!(ARK_LLM_PRESET_MODELS.contains(&"doubao-seed-2-0-mini-260215"));
+        assert!(ARK_PLAN_MODELS.contains(&"doubao-seed-2-0-mini-260215"));
+        assert_eq!(ARK_PLAN_MODELS[0], "ark-code-latest");
+        assert!(ARK_PLAN_MODELS.contains(&"doubao-seed-2.0-mini"));
+        assert!(ARK_PLAN_MODELS.contains(&"deepseek-v4-flash"));
+
+        // 3. 地址归属严格区分按量与套餐，且不给月之暗面 / DeepSeek / 智谱凭空新增服务商预设
+        assert!(is_alibaba_llm_url(
+            "https://dashscope.aliyuncs.com/compatible-mode/v1"
+        ));
+        assert!(is_alibaba_llm_url(
+            "https://maas.qianwenaiapi.com/compatible-mode/v1"
+        ));
+        assert!(!is_alibaba_llm_url(
+            "https://token-plan.maas.qianwenaiapi.com/compatible-mode/v1"
+        ));
+        assert!(is_ark_llm_url("https://ark.cn-beijing.volces.com/api/v3"));
+        assert!(!is_ark_llm_url(
+            "https://ark.cn-beijing.volces.com/api/coding/v3"
+        ));
+        for other in [
+            "https://api.moonshot.cn/v1",
+            "https://api.deepseek.com/v1",
+            "https://open.bigmodel.cn/api/paas/v4",
+        ] {
+            assert!(!is_alibaba_llm_url(other), "{other}");
+            assert!(!is_alibaba_token_plan_url(other), "{other}");
+            assert!(!is_ark_llm_url(other), "{other}");
+            assert!(!is_ark_plan_url(other), "{other}");
+        }
+
+        // 4. 置顶合并去重：远端返回同名模型不重复，远端其余模型保留在后
+        let merged_alibaba = prepend_preset_models(
+            &DASHSCOPE_LLM_PRESET_MODELS,
+            vec!["qwen-flash-2025-07-28".into(), "qwen-long".into()],
+        );
+        assert_eq!(
+            merged_alibaba
+                .iter()
+                .filter(|m| m.as_str() == "qwen-flash-2025-07-28")
+                .count(),
+            1
+        );
+        assert_eq!(merged_alibaba.last().unwrap(), "qwen-long");
+
+        // 5. 默认模型与新装默认配置完全不受影响
+        assert_eq!(crate::settings::BuiltinModels::default().llm, None);
+        assert_eq!(
+            crate::settings::VoiceSettings::default().builtin_models.llm,
+            None
+        );
+        assert_eq!(
+            crate::settings::VoiceSettings::new_install()
+                .builtin_models
+                .llm,
+            None
+        );
+        assert_eq!(DASHSCOPE_TTS_MODEL, "qwen-audio-3.1-tts-flash");
+        assert_eq!(DOUBAO_ASR_RESOURCE, "volc.bigasr.sauc.duration");
+        assert_eq!(DOUBAO_TTS_RESOURCE, "seed-tts-2.0");
     }
 }

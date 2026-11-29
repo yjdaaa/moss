@@ -470,6 +470,8 @@ export const ALIBABA_TOKEN_PLAN_MODELS = [
   "qwen3.7-max",
   "qwen3.7-plus",
   "qwen3.6-flash",
+  "qwen3-8b",
+  "qwen-flash-2025-07-28",
   "deepseek-v4.1-flash",
   "deepseek-v4.1-flash-1017",
   "deepseek-v4-pro",
@@ -485,6 +487,8 @@ export const QWEN_MAAS_PRESET_MODELS = [
   "qwen3.7-plus",
   "qwen3.7-max",
   "qwen3.6-flash",
+  "qwen3-8b",
+  "qwen-flash-2025-07-28",
   "qwen4-max",
   "qwen3-max",
   "qwen-plus",
@@ -493,12 +497,15 @@ export const QWEN_MAAS_PRESET_MODELS = [
   "qwen3-coder-plus",
 ];
 
+export const ARK_PRESET_MODELS = ["doubao-seed-2-0-mini-260215"];
+
 export const ARK_PLAN_MODELS = [
   "ark-code-latest",
   "doubao-seed-evolving",
   "doubao-seed-2.1-pro",
   "doubao-seed-2.1-lite",
   "doubao-seed-2.0-mini",
+  "doubao-seed-2-0-mini-260215",
   "minimax-m3",
   "glm-5.3",
   "glm-5.3-flash",
@@ -512,7 +519,32 @@ export const ARK_PLAN_MODELS = [
 ];
 
 /**
- * 尚未填写密钥或服务端 `/models` 不可用时，为千问开放平台 / 百炼 / Token Plan / 方舟套餐预先提供可选模型列表（对齐 `yetone/magpie` 内置目录与套餐列表）。
+ * 小智官方服务端组件测速报告中的云端大模型“首个 token 时间”（单位：秒）。
+ * 来源：https://github.com/xinnan-tech/xiaozhi-performance-research
+ * 测试条件：广州联通，2026-08-07，超长角色提示词（非本机实测，仅供参考）。
+ */
+export const XIAOZHI_LLM_FIRST_TOKEN_SECONDS = Object.freeze({
+  "qwen3-8b": 0.587,
+  "qwen3.6-flash": 0.6,
+  "qwen-flash-2025-07-28": 0.67,
+  "doubao-seed-2-0-mini-260215": 0.7,
+  "kimi-k2": 0.774,
+  "deepseek-v4-flash": 0.901,
+  "glm-4-flash": 1.112,
+});
+
+/**
+ * 若当前选中的云端大模型名在 `XIAOZHI_LLM_FIRST_TOKEN_SECONDS` 测速表内，返回下拉框下方灰色参考小字；不在表内返回空串。
+ */
+export function llmBenchmarkHintFor(model) {
+  const key = String(model || "").trim().toLowerCase();
+  if (!key || !Object.hasOwn(XIAOZHI_LLM_FIRST_TOKEN_SECONDS, key)) return "";
+  const seconds = XIAOZHI_LLM_FIRST_TOKEN_SECONDS[key];
+  return `参考：小智测速报告首字约 ${seconds.toFixed(2)} 秒（广州联通 · 长提示词 · 非本机）`;
+}
+
+/**
+ * 尚未填写密钥或服务端 `/models` 不可用时，为千问开放平台 / 百炼 / Token Plan / 火山方舟预先提供可选模型列表（对齐 `yetone/magpie` 内置目录与套餐列表）。
  */
 export function presetModelOptionsFor(section, url) {
   if (section !== "llm") return [];
@@ -528,8 +560,11 @@ export function presetModelOptionsFor(section, url) {
     if (isAlibabaCompatHost(host)) {
       return QWEN_MAAS_PRESET_MODELS.map((id) => ({ id, hint: "千问常用预设 · 大模型", sections: ["llm"] }));
     }
-    if ((host === "volces.com" || host.endsWith(".volces.com")) && (path.includes("/api/coding") || path.includes("/api/plan"))) {
-      return ARK_PLAN_MODELS.map((id) => ({ id, hint: "方舟套餐 · 大模型", sections: ["llm"] }));
+    if (host === "volces.com" || host.endsWith(".volces.com")) {
+      if (path.includes("/api/coding") || path.includes("/api/plan")) {
+        return ARK_PLAN_MODELS.map((id) => ({ id, hint: "方舟套餐 · 大模型", sections: ["llm"] }));
+      }
+      return ARK_PRESET_MODELS.map((id) => ({ id, hint: "火山方舟预设 · 大模型", sections: ["llm"] }));
     }
   } catch {
     return [];

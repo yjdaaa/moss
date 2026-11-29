@@ -4,6 +4,13 @@
 
 ## [Unreleased]
 
+### 云端大模型预设补入小智测速报告型号，选中时显示首字参考速度小字（2026-11-29）
+
+- **现象**：配置云端大模型时，常用低延迟型号（如 `qwen3-8b`、`qwen-flash-2025-07-28`、`doubao-seed-2-0-mini-260215`）不在预设列表里需手抄名称，且选择模型时没有直观的首字响应速度参考。
+- **根因与修复**：按内置语音技术书 n166：① 在现有服务商预设中，为阿里百炼/千问按量与 Token Plan 预设补齐 `qwen3-8b`、`qwen3.6-flash`、`qwen-flash-2025-07-28`，为火山方舟按量与套餐预设补入 `doubao-seed-2-0-mini-260215`（保留全部原有预设、不新增服务商、不改默认模型）；② 前端在 `XIAOZHI_LLM_FIRST_TOKEN_SECONDS` 单一常量维护小智官方测速报告 7 个型号首字耗时，云端大模型选中表内型号时在下拉框下方显示灰色小字“参考：小智测速报告首字约 X.XX 秒（广州联通 · 长提示词 · 非本机）”，不在表内不显示。
+- **验证**：`node scripts/verify.mjs --affected --fmt-write` 通过（覆盖 `n166_xiaozhi_bench_llm_presets_are_included_per_provider_without_changing_defaults` 与前端 `voiceState.test.mjs` 预设列表、7 个测速型号文案及 `BuiltinModelGroup` 显隐渲染断言）。
+- **关联**：`crates/moss-voice/src/models.rs`、`frontend/src/voiceState/sections.js`、`frontend/src/components/voice-builtin/BuiltinModelGroup.jsx`、`docs/developer/frontend-behavior.md`。
+
 ### 语音中心本地模型顶部新增「一键套用方案」卡片，支持自动下载套用与单方案首音频测速（2026-11-29）
 
 - **现象**：用户想尝试 EchoKit 全本地、Pipecat 语义判停或声网 TEN 流式判停等成熟搭配时，需要自己在多张本地模型表里逐个找模型下载再手动切换，也无法直观对比不同方案在自己电脑上的开口速度。

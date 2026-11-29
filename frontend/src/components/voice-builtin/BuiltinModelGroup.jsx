@@ -25,6 +25,7 @@ import {
   inferDashscopeVoiceTargetModel,
   isDashscope,
   isSectionBlank,
+  llmBenchmarkHintFor,
   modelsListError,
   modelsListKey,
   ownKeyReusable,
@@ -139,6 +140,7 @@ function BuiltinModelGroup({ section, builtin }) {
     voiceOptions.length === 0 &&
     (!hasDashscopeKey || (clonedVoices.key === currentVoicesKey && !clonedVoices.loading && !clonedVoices.error));
   const gatewayAudioErr = !presetKind ? chatOnlyAudioGatewayError(section, form.url) : "";
+  const llmBenchHint = section === "llm" ? llmBenchmarkHintFor(form.model) : "";
   const alibabaTtsHint = section === "tts" ? alibabaOpenaiTtsMismatch(section, form) : null;
   const endpointMismatch = !presetKind && section === "llm" ? tokenPlanEndpointMismatch(form.url, form.api_key) : null;
   const listErr = !presetKind && form.url.trim() ? modelsListError(form, section) : "";
@@ -800,6 +802,11 @@ function BuiltinModelGroup({ section, builtin }) {
               <ChevronDown size={14} />
             </button>
           </div>
+          {llmBenchHint && (
+            <small className="voice-muted" id={n("model-bench-hint")}>
+              {llmBenchHint}
+            </small>
+          )}
           {menuOpen && (
             <div className="voice-combo-menu" role="listbox" aria-label={`${current.label}可选模型`} id={n("model-options")}>
               <div className="voice-combo-meta">

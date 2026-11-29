@@ -3270,6 +3270,176 @@ test("VD2/VD5 录制测试语料：状态切换、16k 重采样、时长/电平/
   assert.equal(liveMicLevelView(92).tone, "high");
 });
 
+test("n166 云端大模型预设同步与小智测速报告首字参考小字（在表里显示、不在表里不显示）", async () => {
+  const {
+    ALIBABA_TOKEN_PLAN_MODELS,
+    ARK_PLAN_MODELS,
+    ARK_PRESET_MODELS,
+    DASHSCOPE_DEFAULTS,
+    DOUBAO_DEFAULTS,
+    QWEN_MAAS_PRESET_MODELS,
+    XIAOZHI_LLM_FIRST_TOKEN_SECONDS,
+    classifyModelSections,
+    emptyForm,
+    llmBenchmarkHintFor,
+    presetModelOptionsFor,
+  } = await import("../src/voiceState.js");
+
+  // 1. 阿里百炼与火山方舟预设包含测速报告对应模型，原有预设与默认模型不变；未建预设的服务商不新增
+  for (const id of ["qwen3-8b", "qwen3.6-flash", "qwen-flash-2025-07-28"]) {
+    assert.ok(QWEN_MAAS_PRESET_MODELS.includes(id), `QWEN_MAAS_PRESET_MODELS 应包含 ${id}`);
+    assert.ok(ALIBABA_TOKEN_PLAN_MODELS.includes(id), `ALIBABA_TOKEN_PLAN_MODELS 应包含 ${id}`);
+  }
+  assert.ok(ARK_PRESET_MODELS.includes("doubao-seed-2-0-mini-260215"));
+  assert.ok(ARK_PLAN_MODELS.includes("doubao-seed-2-0-mini-260215"));
+  assert.ok(ARK_PLAN_MODELS.includes("doubao-seed-2.0-mini"));
+  assert.ok(ARK_PLAN_MODELS.includes("deepseek-v4-flash"));
+
+  assert.deepEqual(
+    presetModelOptionsFor("llm", "https://dashscope.aliyuncs.com/compatible-mode/v1").map((m) => m.id),
+    QWEN_MAAS_PRESET_MODELS,
+  );
+  assert.deepEqual(
+    presetModelOptionsFor("llm", "https://ark.cn-beijing.volces.com/api/v3").map((m) => m.id),
+    ARK_PRESET_MODELS,
+  );
+  for (const otherUrl of [
+    "https://api.moonshot.cn/v1",
+    "https://api.deepseek.com/v1",
+    "https://open.bigmodel.cn/api/paas/v4",
+  ]) {
+    assert.deepEqual(presetModelOptionsFor("llm", otherUrl), [], `${otherUrl} 不新增服务商预设`);
+  }
+  assert.equal(emptyForm("llm").model, "", "大模型默认表单仍为空");
+  assert.equal(DASHSCOPE_DEFAULTS.tts.model, "qwen-audio-3.1-tts-flash");
+  assert.equal(DOUBAO_DEFAULTS.asr.model, "volc.bigasr.sauc.duration");
+  assert.equal(DOUBAO_DEFAULTS.tts.model, "seed-tts-2.0");
+
+  // 2. 测速表常量与文案格式校验（在表里显示，不在表里返回空串）
+  assert.deepEqual(Object.keys(XIAOZHI_LLM_FIRST_TOKEN_SECONDS), [
+    "qwen3-8b",
+    "qwen3.6-flash",
+    "qwen-flash-2025-07-28",
+    "doubao-seed-2-0-mini-260215",
+    "kimi-k2",
+    "deepseek-v4-flash",
+    "glm-4-flash",
+  ]);
+  for (const id of Object.keys(XIAOZHI_LLM_FIRST_TOKEN_SECONDS)) {
+    assert.deepEqual(classifyModelSections(id), ["llm"], `${id} 应归入大模型分区`);
+  }
+  assert.equal(
+    llmBenchmarkHintFor("qwen-flash-2025-07-28"),
+    "参考：小智测速报告首字约 0.67 秒（广州联通 · 长提示词 · 非本机）",
+  );
+  assert.equal(
+    llmBenchmarkHintFor("qwen3-8b"),
+    "参考：小智测速报告首字约 0.59 秒（广州联通 · 长提示词 · 非本机）",
+  );
+  assert.equal(
+    llmBenchmarkHintFor("qwen3.6-flash"),
+    "参考：小智测速报告首字约 0.60 秒（广州联通 · 长提示词 · 非本机）",
+  );
+  assert.equal(
+    llmBenchmarkHintFor("doubao-seed-2-0-mini-260215"),
+    "参考：小智测速报告首字约 0.70 秒（广州联通 · 长提示词 · 非本机）",
+  );
+  assert.equal(
+    llmBenchmarkHintFor("kimi-k2"),
+    "参考：小智测速报告首字约 0.77 秒（广州联通 · 长提示词 · 非本机）",
+  );
+  assert.equal(
+    llmBenchmarkHintFor("deepseek-v4-flash"),
+    "参考：小智测速报告首字约 0.90 秒（广州联通 · 长提示词 · 非本机）",
+  );
+  assert.equal(
+    llmBenchmarkHintFor("glm-4-flash"),
+    "参考：小智测速报告首字约 1.11 秒（广州联通 · 长提示词 · 非本机）",
+  );
+  assert.equal(
+    llmBenchmarkHintFor("  Qwen-Flash-2025-07-28 "),
+    "参考：小智测速报告首字约 0.67 秒（广州联通 · 长提示词 · 非本机）",
+  );
+  for (const unlisted of ["", "qwen-plus", "gpt-4o", "deepseek-chat", "toString", "constructor"]) {
+    assert.equal(llmBenchmarkHintFor(unlisted), "", `不在表内的 ${unlisted} 不显示参考小字`);
+  }
+
+  // 3. BuiltinModelGroup 组件渲染：云端大模型选中表内型号在下拉框下方显示灰色小字，不在表内或非大模型分区不显示
+  const [{ createServer }, { default: React }, { renderToStaticMarkup }] = await Promise.all([
+    import("vite"),
+    import("react"),
+    import("react-dom/server"),
+  ]);
+  const prevWindow = globalThis.window;
+  globalThis.window = {
+    location: { origin: "http://127.0.0.1:18888" },
+    addEventListener() {},
+    removeEventListener() {},
+  };
+  const server = await createServer({
+    root: new URL("../", import.meta.url).pathname,
+    logLevel: "silent",
+    server: { middlewareMode: true },
+  });
+  try {
+    const { BuiltinModelGroup } = await server.ssrLoadModule(
+      "/src/components/voice-builtin/BuiltinModelGroup.jsx",
+    );
+    const makeStatus = (llmModel) => ({
+      running: false,
+      mode: "chat",
+      models: {
+        llm: {
+          configured: true,
+          kind: "openai",
+          url: "https://dashscope.aliyuncs.com/compatible-mode/v1",
+          model: llmModel,
+          key_set: true,
+        },
+        asr: {
+          configured: true,
+          kind: "openai",
+          url: "https://example.invalid/v1/audio/transcriptions",
+          model: "qwen3-8b",
+          key_set: true,
+        },
+      },
+      local: { settings: { vad: false, asr: false, tts: false }, models: [] },
+    });
+
+    const hitHtml = renderToStaticMarkup(
+      React.createElement(BuiltinModelGroup, {
+        section: "llm",
+        builtin: { status: makeStatus("qwen-flash-2025-07-28"), busy: false, setBusy() {}, setStatus() {} },
+      }),
+    );
+    assert.match(
+      hitHtml,
+      /<small class="voice-muted" id="voice-builtin-model-bench-hint-llm">参考：小智测速报告首字约 0\.67 秒（广州联通 · 长提示词 · 非本机）<\/small>/,
+    );
+
+    const missHtml = renderToStaticMarkup(
+      React.createElement(BuiltinModelGroup, {
+        section: "llm",
+        builtin: { status: makeStatus("qwen-plus"), busy: false, setBusy() {}, setStatus() {} },
+      }),
+    );
+    assert.doesNotMatch(missHtml, /voice-builtin-model-bench-hint-llm|小智测速报告/);
+
+    const asrHtml = renderToStaticMarkup(
+      React.createElement(BuiltinModelGroup, {
+        section: "asr",
+        builtin: { status: makeStatus("qwen-flash-2025-07-28"), busy: false, setBusy() {}, setStatus() {} },
+      }),
+    );
+    assert.doesNotMatch(asrHtml, /model-bench-hint|小智测速报告/);
+  } finally {
+    await server.close();
+    globalThis.window = prevWindow;
+  }
+});
+
+
 
 
 
