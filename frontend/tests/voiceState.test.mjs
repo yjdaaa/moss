@@ -979,7 +979,7 @@ test("schema 14 设备信息快照：缺字段显示破折号，AEC 只认设备
     info_json: JSON.stringify({
       language: "zh-CN",
       flash_size: 16 * 1024 * 1024,
-      psram_size: 8 * 1024 * 1024,
+      minimum_free_heap_size: "81920",
       chip_model_name: "esp32s3",
       mac_address: "aa:bb:cc:dd:ee:ff",
       uuid: "uuid-1",
@@ -997,7 +997,9 @@ test("schema 14 设备信息快照：缺字段显示破折号，AEC 只认设备
   const view = builtinDeviceInfoView(device);
   assert.equal(value(view, "固件版本"), "2.5.0", "以上报的 application.version 为准");
   assert.equal(value(view, "服务端 AEC 声明"), "已声明");
-  assert.equal(value(view, "Flash / PSRAM"), "16 MB / 8 MB");
+  assert.equal(value(view, "Flash"), "16 MB");
+  assert.equal(value(view, "最低剩余内存"), "80 KB（开机以来最低）", "固件把最低剩余内存报成字符串");
+  assert.equal(value(empty, "最低剩余内存"), "—", "没上报就不猜");
   assert.equal(value(view, "上行音频"), "24000 Hz · opus · 60 ms");
   assert.equal(value(view, "MAC"), "aa:bb:cc:dd:ee:ff");
   assert.equal(view.updatedAt, 12);

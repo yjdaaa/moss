@@ -386,6 +386,8 @@ impl BuiltinVoice {
                     serde_json::json!({
                         "device_id":r.device_id,"name":dev_row.map(|d| &d.name),
                         "supported":r.device_tools.iter().any(|t|t=="self.assets.set_download_url"),
+                        // n161：带摄像头的设备推自定义唤醒词前提醒内存（MultiNet 比 WakeNet 多占约 2.5 MB）
+                        "camera":r.device_tools.iter().any(|t|t=="self.camera.take_photo"),
                         "tools_loading":r.device_mcp_enabled && !r.device_tools_ready,
                         "screen_pack_size":screen.map(|(w,h)|[w,h]),
                         "screen_pack":installed,

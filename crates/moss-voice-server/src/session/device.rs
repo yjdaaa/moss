@@ -268,6 +268,15 @@ impl<'a> Session<'a> {
                 let _ = reply.send(device_result_text(&payload));
                 Ok(())
             }
+            Some(McpPending::Snapshot(kind)) if kind == crate::SNAPSHOT_INFO => {
+                // n161：`self.get_system_info` 回的是开机 OTA 上报的同一份 JSON（含开机以来最低剩余内存
+                // `minimum_free_heap_size`）；只认完整的 JSON 对象，报错或残缺时保留原快照
+                if let Some(text) = system_info_json(&payload) {
+                    self.shared
+                        .schedule_device_snapshot(self.device_id, kind, text);
+                }
+                Ok(())
+            }
             Some(McpPending::Snapshot(kind)) => {
                 let text = device_result_text(&payload);
                 self.shared
@@ -350,8 +359,7 @@ impl<'a> Session<'a> {
                             self.shared.http_port
                         )
                     } else if detail.contains("Failed to capture photo") {
-                        "设备摄像头抓拍失败（Failed to capture photo），请检查摄像头排线或供电"
-                            .into()
+                        CAPTURE_FAILED_HINT.into()
                     } else {
                         detail
                     };
@@ -364,6 +372,8 @@ impl<'a> Session<'a> {
                         DiagCategory::Device,
                         format!("摄像头抓拍未成功：{human}"),
                     ));
+                    // n161：失败后顺带读一次设备的最低剩余内存，设备信息里能看到是不是内存见底
+                    return self.request_system_info(socket).await;
                 }
                 Ok(())
             }
@@ -515,6 +525,23 @@ impl<'a> Session<'a> {
             return self.send_mcp_initialize(socket).await;
         }
         Ok(())
+    }
+
+    /// n161：设备支持 user-only 的 `self.get_system_info` 时请求一次，回包写成设备信息快照（含最低剩余内存）。
+    async fn request_system_info(&mut self, socket: &mut crate::link::Link) -> Result<(), String> {
+        let Some(device) = self
+            .device_mcp
+            .as_mut()
+            .filter(|d| d.has_tool("self.get_system_info"))
+        else {
+            return Ok(());
+        };
+        let payload = device.request(
+            "tools/call",
+            json!({ "name": "self.get_system_info", "arguments": {} }),
+            McpPending::Snapshot(crate::SNAPSHOT_INFO),
+        );
+        self.send_mcp(socket, payload).await
     }
 
     pub(super) async fn send_quiet_device_call(
@@ -852,7 +879,8 @@ impl<'a> Session<'a> {
                     McpPending::Snapshot(crate::SNAPSHOT_STATUS),
                 );
                 self.event("桌面端请求：self.get_device_status");
-                self.send_mcp(socket, payload).await
+                self.send_mcp(socket, payload).await?;
+                self.request_system_info(socket).await
             }
             crate::DeviceRequest::Reboot => {
                 let Some(device) = self.device_mcp.as_mut() else {
@@ -1201,5 +1229,59 @@ impl<'a> Session<'a> {
         let params = json!({"name": call.name, "arguments": call.arguments});
         let payload = device.request("tools/call", params, McpPending::Call(call.reply));
         self.send_mcp(socket, payload).await
+    }
+}
+
+/// n161：固件拍照时要临时申请整帧编码与预览缓冲，申请不到也报 `Failed to capture photo`；
+/// 自定义唤醒词（MultiNet）比“你好小智”多占约 2.5 MB 内存，是带摄像头小智拍不了照最常见的原因。
+const CAPTURE_FAILED_HINT: &str = "设备没拍成照片（Failed to capture photo）。最常见是设备内存不够：装了自定义唤醒词的，到「语音中心 → 设备 → 唤醒词」点「恢复“你好小智”」后再拍；不是这个原因再检查摄像头排线和供电";
+
+/// 设备信息快照最长保留的字节数（`self.get_system_info` 含分区表，比交给模型的结果长）。
+const SYSTEM_INFO_MAX_BYTES: usize = 16 * 1024;
+
+/// 取 `self.get_system_info` 回包里的 JSON 对象原文；报错、不是对象或不像系统信息时返回 `None`。
+fn system_info_json(payload: &Value) -> Option<String> {
+    if payload.get("error").is_some()
+        || payload
+            .pointer("/result/isError")
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+    {
+        return None;
+    }
+    let text = payload
+        .pointer("/result/content")?
+        .as_array()?
+        .iter()
+        .find_map(|item| item.get("text").and_then(Value::as_str))?;
+    if text.len() > SYSTEM_INFO_MAX_BYTES {
+        return None;
+    }
+    let value: Value = serde_json::from_str(text).ok()?;
+    let object = value.as_object()?;
+    (object.contains_key("minimum_free_heap_size") || object.contains_key("chip_model_name"))
+        .then(|| text.to_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::system_info_json;
+
+    /// n161：只把完整的系统信息 JSON 写成设备信息快照，报错、残缺或无关内容不覆盖原快照。
+    #[test]
+    fn system_info_snapshot_accepts_only_complete_system_info_json() {
+        let ok = serde_json::json!({"result": {"content": [{"type": "text", "text": r#"{"minimum_free_heap_size":"1024"}"#}]}});
+        assert_eq!(
+            system_info_json(&ok).as_deref(),
+            Some(r#"{"minimum_free_heap_size":"1024"}"#)
+        );
+        let tool_error = serde_json::json!({"result": {"isError": true, "content": [{"type": "text", "text": r#"{"chip_model_name":"x"}"#}]}});
+        assert_eq!(system_info_json(&tool_error), None);
+        let rpc_error = serde_json::json!({"error": {"code": -32601, "message": "no"}});
+        assert_eq!(system_info_json(&rpc_error), None);
+        let truncated = serde_json::json!({"result": {"content": [{"type": "text", "text": r#"{"chip_model_name":"es"#}]}});
+        assert_eq!(system_info_json(&truncated), None);
+        let unrelated = serde_json::json!({"result": {"content": [{"type": "text", "text": r#"{"volume":50}"#}]}});
+        assert_eq!(system_info_json(&unrelated), None);
     }
 }

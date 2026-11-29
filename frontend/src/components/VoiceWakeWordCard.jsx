@@ -95,6 +95,7 @@ export default function VoiceWakeWordCard() {
     const ok = await showConfirm(
       `把${what}推送给设备 ${name}？\n` +
       (screen ? `全屏画风按这台的屏幕 ${device.screen_pack_size[0]}×${device.screen_pack_size[1]} 和当前画风生成：对话、雕刻、审批、听歌画面铺满整屏一直显示；顶部“聆听中”等状态字由固件显示，改不了。\n` : (device.screen_pack ? "这次不带全屏画风：装好后屏幕回到官方表情。\n" : "")) +
+      (target === "custom" && device.camera ? "这台带摄像头：自定义唤醒词比“你好小智”多占约 2.5 MB 内存，可能拍不了照；拍不了时回来点「恢复“你好小智”」。\n" : "") +
       "设备会立即重启，开机后自己下载资源包并写入闪存的资源分区，屏幕会显示下载进度，期间不要断电。" +
       (data?.base ? "会保留基础资源包里的字体、表情和背景。" : "未导入基础资源包：会自动附带 MOSS 内置 6,845 常用中文字库。") +
       "\n只支持 ESP32-S3、16 MB 闪存、小智固件 2.0.2 以上（v2 分区表）的设备；不满足时设备会拒收，原有内容不变。" +

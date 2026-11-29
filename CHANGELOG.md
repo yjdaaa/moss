@@ -4,6 +4,13 @@
 
 ## [Unreleased]
 
+### 设备信息显示小智最低剩余内存，拍照失败先提示内存原因，带摄像头的设备推自定义唤醒词前提醒（2026-11-29）
+
+- **现象**：设备信息的“Flash / PSRAM”里 PSRAM 永远显示“—”（固件根本不上报 PSRAM 大小）；拍照失败一律提示“检查摄像头排线或供电”，而最常见的原因是自定义唤醒词把内存占满；推送自定义唤醒词时也没有提醒。
+- **根因与修复**：按内置语音技术书 n161：① 设备信息改显示 `minimum_free_heap_size`（开机以来最低剩余内存，内部内存与 PSRAM 合计）；拍照失败与点“刷新信息”后，向设备 user-only 工具 `self.get_system_info` 再读一次，回包须是完整系统信息 JSON 才覆盖信息快照；② `Failed to capture photo` 的提示改为先讲内存不够与「恢复“你好小智”」入口，再讲排线供电；③ `voice_wakeword_status` 设备项新增 `camera`，带摄像头的设备推自定义唤醒词时确认框说明多占约 2.5 MB、可能拍不了照。不是接口破坏性变更。
+- **验证**：在隔离工作树跑 `moss-voice-server` 的 `desktop_camera_capture_works_without_vision_provider_and_surfaces_errors`（失败提示与读系统信息写快照）、`system_info_snapshot_accepts_only_complete_system_info_json`，前端 `voiceState.test.mjs` 65 项与浏览器测试推送确认框用例；未实机验证设备回包与内存读数。
+- **关联**：`crates/moss-voice-server/src/session/device.rs`（`request_system_info`、`system_info_json`、`CAPTURE_FAILED_HINT`）、`crates/moss-voice-host/src/builtin/wakeword.rs`（`wakeword_status`）、`frontend/src/voiceState/devices.js`、`frontend/src/components/VoiceWakeWordCard.jsx`。
+
 ### 自定义唤醒词改用更省内存的 MultiNet7，给带摄像头的小智腾出拍照内存（2026-11-29）
 
 - **现象**：带摄像头的小智推送自定义唤醒词（如“MOSS”）后点“抓拍一张”失败（`Failed to capture photo`），恢复“你好小智”才能拍；原因是 MultiNet6 运行时约占 4100 KB PSRAM，“你好小智”的 WakeNet9 只占约 324 KB，拍照时临时申请的画面与编码缓冲就不够了。

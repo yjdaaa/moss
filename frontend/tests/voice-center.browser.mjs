@@ -38,7 +38,7 @@ try {
       word: { text: "你好小智", command: "ni hao xiao zhi", threshold: 0.2 },
       base: null,
       devices: [
-        { device_id: "aa:bb:cc:11:22:33", name: "工坊小智", supported: true, screen_pack_size: [320, 240], screen_pack: false, screen_pack_state: "none", wake_target: null },
+        { device_id: "aa:bb:cc:11:22:33", name: "工坊小智", supported: true, camera: true, screen_pack_size: [320, 240], screen_pack: false, screen_pack_state: "none", wake_target: null },
         { device_id: "aa:bb:cc:44:55:66", name: "书房小智", supported: true, screen_pack_size: [320, 240], screen_pack: true, screen_pack_state: "installed", wake_target: "default" },
         { device_id: "aa:bb:cc:77:88:99", name: "客厅小智", supported: true, screen_pack_size: [320, 240], screen_pack: true, screen_pack_state: "style_outdated", screen_pack_style: "goggle_bot", wake_target: "default" },
         { device_id: "aa:bb:cc:aa:bb:cc", name: "工作台小智", supported: true, screen_pack_size: [320, 240], screen_pack: true, screen_pack_state: "assets_outdated", screen_pack_style: "moss_hud", wake_target: "default" },
@@ -1907,6 +1907,14 @@ try {
   await wakeDevices.nth(0).getByText(/已推送，等设备下载全屏画风/).waitFor();
   assert.equal(await wakeGroup.locator('[data-quick-pack="aa:bb:cc:11:22:33"]').count(), 0, "等下载时不重复推送");
   await shot("voice-devices");
+  // n161：带摄像头的设备推自定义唤醒词，确认框先说清内存代价；取消后不推送
+  const pushCountBefore = calls.filter((c) => c.command === "voice_wakeword_manage").length;
+  await wakeDevices.nth(0).getByRole("button", { name: /^推送“/ }).click();
+  const camDialog = page.getByRole("alertdialog").filter({ hasText: "这台带摄像头" });
+  await camDialog.getByText(/多占约 2\.5 MB 内存，可能拍不了照/).waitFor();
+  await camDialog.locator('[data-dialog-action="cancel"]').click();
+  await camDialog.waitFor({ state: "detached" });
+  assert.equal(calls.filter((c) => c.command === "voice_wakeword_manage").length, pushCountBefore, "取消后不推送");
   // 2026-11-23 改显示文字拼音自动跟随；手动改过不覆盖，可按文字重新生成
   const wakeText = wakeGroup.locator("#voice-wakeword-text");
   const wakeCommand = wakeGroup.locator("#voice-wakeword-command");

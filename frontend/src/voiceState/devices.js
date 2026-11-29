@@ -35,7 +35,13 @@ export function builtinDeviceInfoView(device) {
     ["固件版本", text(app.version || device?.firmware_version)],
     ["应用名", text(app.name)],
     ["芯片", text(info?.chip_model_name)],
-    ["Flash / PSRAM", `${size(info?.flash_size)} / ${size(info?.psram_size)}`],
+    ["Flash", size(info?.flash_size)],
+    // n161：固件不上报 PSRAM 大小，只报开机以来的最低剩余内存（内部内存与 PSRAM 合计，字符串）；
+    // 拍照失败或点“刷新信息”后会重新读一次
+    [
+      "最低剩余内存",
+      size(info?.minimum_free_heap_size) === "—" ? "—" : `${size(info?.minimum_free_heap_size)}（开机以来最低）`,
+    ],
     ["服务端 AEC 声明", typeof hello?.aec === "boolean" ? (hello.aec ? "已声明" : "未声明") : "未上报"],
     ["设备端回声消除", "固件不上报，看实际拾音模式（realtime 即已开启），本面板不推断"],
     [

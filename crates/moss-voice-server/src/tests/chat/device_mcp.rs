@@ -100,7 +100,8 @@ fn desktop_camera_capture_works_without_vision_provider_and_surfaces_errors() {
         &list["id"],
         serde_json::json!({
             "tools": [
-                {"name": "self.camera.take_photo", "description": "拍照", "inputSchema": {"type": "object", "properties": {"question": {"type": "string"}}}}
+                {"name": "self.camera.take_photo", "description": "拍照", "inputSchema": {"type": "object", "properties": {"question": {"type": "string"}}}},
+                {"name": "self.get_system_info", "description": "Get the system information", "inputSchema": {"type": "object", "properties": {}}}
             ]
         }),
     );
@@ -202,11 +203,29 @@ fn desktop_camera_capture_works_without_vision_provider_and_surfaces_errors() {
     wait_until(&|| server.camera_frame_view(DEVICE, None)["last_error"].is_string());
     let err_view = server.camera_frame_view(DEVICE, None);
     assert_eq!(err_view["pending"], false);
+    let err_text = err_view["last_error"].as_str().unwrap_or("");
     assert!(
-        err_view["last_error"]
-            .as_str()
-            .unwrap_or("")
-            .contains("摄像头抓拍失败")
+        err_text.contains("内存不够") && err_text.contains("恢复“你好小智”"),
+        "n161 拍照失败先提示最常见的内存原因与恢复入口：{err_text}"
+    );
+
+    // n161：失败后顺带读一次 self.get_system_info，回包写成设备信息快照（最低剩余内存）
+    let info_req = read_mcp(&mut device);
+    assert_eq!(info_req["params"]["name"], "self.get_system_info");
+    let before = registry.snapshots(crate::SNAPSHOT_INFO).len();
+    let info = r#"{"version":2,"chip_model_name":"esp32s3","minimum_free_heap_size":"81234"}"#;
+    reply_mcp(
+        &mut device,
+        &info_req["id"],
+        serde_json::json!({"content": [{"type": "text", "text": info}], "isError": false}),
+    );
+    wait_until(&|| registry.snapshots(crate::SNAPSHOT_INFO).len() > before);
+    assert_eq!(
+        registry
+            .snapshots(crate::SNAPSHOT_INFO)
+            .last()
+            .map(String::as_str),
+        Some(info)
     );
 }
 
