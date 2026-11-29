@@ -16,7 +16,6 @@
 //! 运行在专用的 tokio 运行时中（2 个工作线程），只在用户启用内置语音时创建；停止时整个运行时随之关闭，
 //! 不影响 MOSS 现有的 HTTP 服务、发送线程与急停路径。设备登记与 token 密钥由宿主通过 [`DeviceRegistry`] 提供。
 
-pub mod asr_corpus; // VB1/VB2 识别语料采集与标注（默认关，不进诊断包与过程记录）
 pub mod audio;
 mod barge;
 pub mod context; // NV19-01 structured long-term context model (not wired yet)
@@ -57,11 +56,34 @@ pub use moss_xiaozhi_proto::TextFontCapability;
 use moss_xiaozhi_proto::TokenSigner;
 use serde::Serialize;
 
-pub use asr_corpus::{
-    AsrCorpusConfig, AsrCorpusItem, AsrCorpusLabel, AsrCorpusMeta, AsrCorpusStore,
-    CapturedUtterance,
-};
 pub use audio::{EnergyVad, LocalVadFactory, Vad, VadConfig, VadEvent, VadFactory};
+
+/// 将 Unix 毫秒时间戳转换为本机时区 `YYYY-MM-DD` 日期字符串（供过程记录录音与真值标注目录定位复用）。
+pub fn local_date_from_ms(ms: u64) -> String {
+    use chrono::{Local, TimeZone};
+    let secs = (ms / 1000) as i64;
+    let nanos = ((ms % 1000) * 1_000_000) as u32;
+    Local
+        .timestamp_opt(secs, nanos)
+        .single()
+        .map(|dt| dt.format("%Y-%m-%d").to_string())
+        .unwrap_or_else(|| Local::now().format("%Y-%m-%d").to_string())
+}
+
+/// 将会话编号与轮次规范化为安全文件标识符 `<session>-t<turn>`。
+pub fn sanitize_turn_id(session_id: &str, turn: u64) -> String {
+    let safe_session: String = session_id
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
+        .take(48)
+        .collect();
+    let prefix = if safe_session.is_empty() {
+        "session"
+    } else {
+        safe_session.as_str()
+    };
+    format!("{prefix}-t{turn}")
+}
 pub use conversation::{
     Conversation, ConversationSettings, NoTools, ToolContext, ToolExecutor, ToolOutcome,
     TtsFailureCategory, TurnEndPredictor, classify_tts_failure,
@@ -265,8 +287,6 @@ pub struct ServerConfig {
     pub debug_process_trace: Option<Arc<dyn debug_api::ProcessTraceControl>>,
     /// n147 本机调试入口的只读离线合成横评回调（由宿主注入，不改设置、不影响会话、不下发设备）。
     pub debug_tts_bench: Option<Arc<dyn debug_api::DebugTtsBenchControl>>,
-    /// VB1 识别（ASR）真实录音语料库（默认关闭；模拟轮次不保存，不进诊断包与过程记录）。
-    pub asr_corpus: Option<Arc<asr_corpus::AsrCorpusStore>>,
     /// r77 / n144 内置语音计时提醒存储（仅存内存，重启清空；与 `TimerTools` 共用同一实例）。
     pub timers: Arc<timer::TimerStore>,
 }
@@ -319,7 +339,6 @@ impl Default for ServerConfig {
             wake_word_for_device: None,
             debug_process_trace: None,
             debug_tts_bench: None,
-            asr_corpus: None,
             timers: Arc::new(timer::TimerStore::new()),
             screen_card_style: ScreenCardStyle::MossHud,
             diagnostics: DiagnosticsLog::new(),

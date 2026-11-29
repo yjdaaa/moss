@@ -32,73 +32,6 @@ impl<'a> Session<'a> {
                     .debug_corrected_asr
                     .clone()
                     .unwrap_or_else(|| raw_text.clone());
-                // VB1 + VC3 #7：采集真实麦克风上行语音（16 kHz 单声道 WAV + 元数据），包含整体测试时间窗内的外放录音；
-                // VA 文字直通注入与 VC2 数字音频对照注入绝不落盘，且绝不进诊断包、过程记录或声纹。
-                let mut corpus_date = None;
-                let mut corpus_turn_id = None;
-                let allow_corpus_save = turn.injected_text.is_none() && !turn.digital_audio;
-                if allow_corpus_save
-                    && let Some(corpus) = self
-                        .shared
-                        .config
-                        .asr_corpus
-                        .clone()
-                        .filter(|store| store.is_enabled())
-                    && let Some((pcm, sample_rate)) = turn.corpus_audio.take()
-                {
-                    let date_str = crate::asr_corpus::local_date_from_ms(at_ms);
-                    let turn_key = crate::asr_corpus::sanitize_turn_id(self.session_id, turn_no);
-                    corpus_date = Some(date_str);
-                    corpus_turn_id = Some(turn_key);
-                    let asr_model = self
-                        .conversation
-                        .as_ref()
-                        .and_then(|c| {
-                            c.settings
-                                .model_labels
-                                .iter()
-                                .find_map(|s| s.strip_prefix("ASR:"))
-                        })
-                        .unwrap_or_default()
-                        .to_owned();
-                    let endpoint = crate::asr_corpus::EndpointTiming {
-                        vad_start_ms: stages_snapshot.get("vad_start").copied(),
-                        vad_end_ms: stages_snapshot.get("vad_end").copied(),
-                        utterance_end_ms: stages_snapshot
-                            .get("utterance_end")
-                            .or_else(|| stages_snapshot.get("interim_stop"))
-                            .copied(),
-                        final_asr_ms: stages_snapshot.get("final_asr").copied(),
-                        endpoint_wait_ms: turn.endpoint_wait.map(|(_, total)| total),
-                    };
-                    let utterance = crate::asr_corpus::CapturedUtterance {
-                        session_id: self.session_id.to_owned(),
-                        device_id: self.device_id.to_owned(),
-                        turn: turn_no,
-                        captured_at_ms: at_ms,
-                        simulated: false,
-                        bench_window: turn.bench_window,
-                        pcm,
-                        sample_rate,
-                        raw_text: raw_text.clone(),
-                        corrected_text: corrected_text.clone(),
-                        interims: std::mem::take(&mut turn.corpus_interims),
-                        asr_model,
-                        vad_engine: self.vad_engine.clone(),
-                        endpoint,
-                        outcome: outcome.to_owned(),
-                    };
-                    if let Ok(handle) = tokio::runtime::Handle::try_current() {
-                        handle.spawn_blocking(move || {
-                            let _ = corpus.record(utterance);
-                        });
-                    } else {
-                        let _ = corpus.record(utterance);
-                    }
-                } else {
-                    turn.corpus_audio = None;
-                    turn.corpus_interims.clear();
-                }
                 let spoken = turn.spoken.join("");
                 let full_reply = turn
                     .pending_messages
@@ -220,8 +153,6 @@ impl<'a> Session<'a> {
                     speech_end_at_ms: turn.speech_end_at_ms,
                     first_audio_frame_at_ms: turn.first_audio_frame_at_ms,
                     peak_uplink_level: turn.peak_uplink_level,
-                    corpus_date,
-                    corpus_turn_id,
                     tts_fallback_sentences: turn.tts_fallback_sentences,
                     tts_fallback_model: turn.tts_fallback_model.clone(),
                     tts_fallback_reasons: turn.tts_fallback_reasons.clone(),
@@ -336,7 +267,6 @@ impl<'a> Session<'a> {
             device_mcp: None,
             mqtt: false,
             pending_goodbye: None,
-            pending_corpus_interims: Vec::new(),
             pending_fast_stop_pcm: None,
             recent_uplink_levels: VecDeque::new(),
             pending_speech_began_at_ms: None,
@@ -394,7 +324,6 @@ impl<'a> Session<'a> {
             // 完整拆除数字注入留下的聆听缓冲、流式 ASR 与 VAD 队列，防止残余数字音频在关窗后降级成无门禁真实轮次
             self.pending_listen_stop = false;
             self.listen.hold_check = None;
-            self.pending_corpus_interims.clear();
             self.pending_fast_stop_pcm = None;
             self.pending_speech_began_at_ms = None;
             self.pending_speech_end_at_ms = None;
@@ -872,7 +801,13 @@ impl<'a> Session<'a> {
                     Some(Err(_)) => return "连接出错".into(),
                 },
                 (paused_at, outcome) = next_listening_hold_check(&mut self.listen.hold_check) => self.on_hold_check_done(socket, paused_at, outcome).await,
-                (stop, stop_bench) = next_stop_check(&mut self.listen.stop_check) => self.on_stop_check_done(socket, stop, crate::conversation::FastStopSource::Recheck, stop_bench).await,
+                (stop, stop_bench) = next_stop_check(&mut self.listen.stop_check) => {
+                    let (stop_text, stop_pcm) = match stop {
+                        Some((text, pcm)) => (Some(text), Some(pcm)),
+                        None => (None, None),
+                    };
+                    self.on_stop_check_done(socket, stop_text, stop_pcm, crate::conversation::FastStopSource::Recheck, stop_bench).await
+                },
                 call = next_device_call(&mut self.device_mcp) => self.forward_device_call(socket, call).await,
                 request = async {
                     if requests_closed {

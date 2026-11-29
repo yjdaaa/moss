@@ -55,7 +55,6 @@ try {
       models: {}, jev: { endpoint: "https://openrouter.ai/api/alpha/decisions", model: "typesafe/jev-1.14", key_set: false, openrouter_llm_key_set: false, voice_enabled: false, feedback_enabled: false }, local: { settings: {}, jev_key_configured: false, onejev_env: { ready: true, installed: true, binary_found: true, accelerator: "metal", accelerator_label: "Apple Metal GPU 加速", summary: "OneJev 原生推理引擎已就绪（Apple Metal GPU 加速 · 免装 Python）" }, audiocpp_env: { ready: true, installed: true, binary_found: true, backend: "metal", accelerator_label: "Apple Metal 硬件加速", summary: "audio.cpp 原生克隆引擎已就绪（Apple Metal 硬件加速 · 免装 Python）" }, tts_clone_ref: { configured: false, file_name: "", sample_rate: 0, duration_secs: 0, transcript: "", mode: "none" }, jev_runtime: { model: "onejev_1_6_4b", state: "failed", accelerator: null, error: "OneJev 模型加载超时", notice: null }, laya_env: { ready: true, python_found: true, laya_serve_found: true, accelerator: "mps", cuda_found: false, mps_found: true, summary: "运行环境检测通过（Python + laya[serve] + Apple Metal MPS 加速已就绪），可直接下载并启用。" }, models: [{ id: "silero_vad", kind: "vad", label: "Silero VAD", installed: true }, { id: "gtcrn_simple", kind: "denoise", label: "GTCRN 降噪", installed: false }, { id: "dpdfnet_baseline", kind: "denoise", label: "DPDFNet 降噪", installed: true }, { id: "kws_zipformer_zh", kind: "kws", label: "命令词抗噪", installed: false }, { id: "smart_turn_v3", kind: "turn", label: "Smart Turn", installed: false }, { id: "kokoro", kind: "tts", label: "Kokoro v1.0", installed: true, voices: { default: 50, max: 53, hint: "45-48" } }, { id: "qwen3_tts_1_7b_clone", kind: "tts", engine: "audio_cpp_tts", label: "Qwen3-TTS 1.7B 声音克隆（离线复刻）", size: 2695186240, note: "上传 5～20 秒清晰干声即可断网克隆任意人声。", speed_adjustable: false, installed: true }, { id: "onejev_1_6_0_8b", kind: "jev", label: "OneJev 1.6 0.8B（轻量极速，推荐）", size: 1369128576, note: "Qwen3.5-0.8B 全参微调", installed: true }, { id: "onejev_1_6_4b", kind: "jev", label: "OneJev 1.6 4B（均衡主力）", size: 3328881152, note: "Qwen3.5-4B 全参微调", installed: true }, { id: "onejev_1_6_9b", kind: "jev", label: "OneJev 1.6 9B（高阶旗舰）", size: 6599787584, note: "Qwen3.5-9B 全参微调", installed: false }, { id: "laya_multilingual", kind: "jev", label: "Laya 决策模型（322M 多语种）", size: 1291563689, note: "mDeBERTa + RL", installed: true }, { id: "xiaozhi_noto_v1_full", kind: "font", label: "小智屏幕全量补字库（noto-v1-full · 48,662 字）", size: 17411352, note: "官方三层字库第 3 层（简/繁/日/韩/泰/阿 7 分片 × 4 档字号）。", installed: true }], helper_found: true },
       debug_enabled: true,
       debug_inject: { enabled: false, active: false, host: "127.0.0.1", port: null, ttl_hours: 24, token_file_rel: "debug/voice-debug.token", bench_windows: [] },
-      asr_corpus: { enabled: false, max_items: 500, max_days: 7, corpus_dir_rel: "asr-corpus", total_count: 0, labeled_count: 0 },
       bench_recordings: { recordings_dir_rel: "voice-bench/recordings", corpus_count: 2, total_recordings: 0, speaker_count: 0, complete_speaker_count: 0, speakers: [] },
       debug_traces: [
         {
@@ -201,17 +200,10 @@ try {
       if (input?.action === "trace_label") {
         return { ok: true, label: { reference_text: input.reference_text, input_source: input.input_source || "live_mic" } };
       }
-      return {
-        enabled: Boolean(state.builtin.asr_corpus?.enabled),
-        max_items: state.builtin.asr_corpus?.max_items || 500,
-        max_days: state.builtin.asr_corpus?.max_days || 7,
-        corpus_dir_rel: "asr-corpus",
-        valid_tags: ["命令词", "数字", "材料名", "有噪声"],
-        total_count: state.builtin.asr_corpus?.total_count || 0,
-        labeled_count: state.builtin.asr_corpus?.labeled_count || 0,
-        items: [],
-        ...(input?.action === "set_config" ? { enabled: Boolean(input.enabled) } : {}),
-      };
+      if (input?.action === "trace_audio") {
+        return { date: input.date, turn: input.turn, audio_data_url: "data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YQAAAAA=" };
+      }
+      throw new Error(`unsupported action: ${input?.action}`);
     },
     voice_bench_recordings_manage: () => ({
       recordings_dir_rel: "voice-bench/recordings",

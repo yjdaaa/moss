@@ -3118,20 +3118,15 @@ dependencies = [
 name = "moss-agent"
 version = "0.3.12"
 dependencies = [
- "getrandom 0.3.4",
  "laser-api",
  "laser-contracts",
  "laser-runtime",
  "libc",
  "moss-voice",
- "rcgen",
- "reqwest",
- "rustls",
  "serde",
  "serde_json",
  "sha2 0.10.9",
  "tempfile",
- "tokio",
  "windows-sys 0.59.0",
 ]
 

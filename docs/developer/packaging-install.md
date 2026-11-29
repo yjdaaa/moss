@@ -37,7 +37,7 @@
 | 项 | 代码事实 | 对安装包的影响 |
 | --- | --- | --- |
 | 打包开关 | `tauri.conf.json`：`bundle.active=true`，`targets=["nsis", "app", "dmg", "deb", "appimage"]`，`identifier=com.moss.laser`，`productName=MOSS` | Tauri 按当前编译宿主自动筛选目标产物（细则见 §2a） |
-| 运行数据目录 | `laser-host` 调用 `RuntimeRoot::resolve(None, None)`，默认目录由 `RuntimeRoot::default_base()` 决定：Windows 为 `%APPDATA%\moss`，macOS 为 `~/Library/Application Support/moss`，Linux 为 `$XDG_DATA_HOME/moss` 或 `~/.local/share/moss`，均缺失时退回当前目录 `.runtime/`；`moss-host migrate` 不写 `--target` 时也用它 | **各桌面系统实际写入当前用户的应用数据目录，不在程序目录旁**。安装到 `C:\Program Files` 或 `/Applications/MOSS.app` 都不需要程序目录写权限，Finder 双击启动不会因只读 `/` 失败，覆盖升级也不会碰到用户数据 |
+| 运行数据目录 | `laser-host` 调用 `RuntimeRoot::resolve(None, None)`，默认目录由 `RuntimeRoot::default_base()` 决定：Windows 为 `%APPDATA%\moss`，macOS 为 `~/Library/Application Support/moss`，Linux 为 `$XDG_DATA_HOME/moss` 或 `~/.local/share/moss`，均缺失时退回当前目录 `.runtime/` | **各桌面系统实际写入当前用户的应用数据目录，不在程序目录旁**。安装到 `C:\Program Files` 或 `/Applications/MOSS.app` 都不需要程序目录写权限，Finder 双击启动不会因只读 `/` 失败，覆盖升级也不会碰到用户数据 |
 | `.env` 读取 | `config::load_env_files`：先读进程环境变量，再读**启动时当前目录**（向上查找）的 `.env`，最后读**运行目录**的 `.env`（Windows 为 `%APPDATA%\moss\.env`）；先加载的优先，后者不覆盖前者 | 已修复（PKG-02）：快捷方式启动时当前目录不确定也不影响，运行目录里的 `.env` 一定能读到。`settings.json` 的 `web_port`、`mcp_endpoint` 照常可用 |
 | 实例锁 | 运行目录下 `moss.lock`（`fs4` 独占锁） | 安装器可据此判断是否有实例在运行 |
 | 语音中心外部目录 | 技术书 §9.4：`xiaozhi-server`、`mcp-endpoint-server` 源码目录由用户自备（2026-11-17 起自建链路删除，MOSS 不再记录其路径） | **卸载不得删除**这些外部目录；只删除 MOSS 自己的程序文件和（用户同意时）运行数据 |
@@ -218,7 +218,7 @@
 ## 6. 实施要点（供实施清单引用）
 
 1. 开启 `bundle.active`，`targets` 设为 `nsis`，补全 §3.3 配置与安装器图片。
-2. 安装版配置读取：**已实施 (b)**——`LaserSettings` 额外读取运行目录的 `.env`（`%APPDATA%\moss\.env`），已记 CHANGELOG；界面设置 / `settings.json` 继续可用。后续若把默认连接方式、雕刻模式等也搬进界面设置（原方案 (a)），可在 UI-2 中再做，不影响本修复。`moss-host migrate` 不写 `--target` 时的默认目标也已改为同一运行目录。
+2. 安装版配置读取：**已实施 (b)**——`LaserSettings` 额外读取运行目录的 `.env`（`%APPDATA%\moss\.env`），已记 CHANGELOG；界面设置 / `settings.json` 继续可用。后续若把默认连接方式、雕刻模式等也搬进界面设置（原方案 (a)），可在 UI-2 中再做，不影响本修复。
 3. 编写 `installer/hooks.nsh`：安装前与卸载前检测 `moss.lock`；卸载时按用户选择删除 `%APPDATA%\moss`，并做路径防误删校验。
 4. 交付构建命令改为 `cargo tauri build`（产物增加 `target/release/bundle/nsis/MOSS_<版本>_x64-setup.exe`）；`AGENTS.md` 中 `target/release/moss-desktop.exe` 的检查保留，另增安装包检查。
 5. 签名流程与证书管理（正式版）。

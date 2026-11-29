@@ -64,7 +64,6 @@ impl<'a> Session<'a> {
             preroll: VecDeque::new(),
             stream,
             last_interim: String::new(),
-            interims: Vec::new(),
             prewarm_task: None,
             hold_used: false,
             hold_deadline: None,
@@ -251,25 +250,6 @@ impl<'a> Session<'a> {
             &interim,
             &conversation.settings.asr_corrections,
         );
-        if self
-            .shared
-            .config
-            .asr_corpus
-            .as_ref()
-            .is_some_and(|store| store.is_enabled())
-            && !interim.trim().is_empty()
-            && let Phase::Listening(listening) = &mut self.phase
-            && listening.interims.len() < 64
-            && listening
-                .interims
-                .last()
-                .is_none_or(|prev| prev.text != interim)
-        {
-            listening.interims.push(crate::asr_corpus::InterimEntry {
-                at_ms: self.recording_started.elapsed().as_millis() as u64,
-                text: interim.clone(),
-            });
-        }
         if self.trace_handle().is_some() {
             // 识别流的降噪情况（辅助程序打开流时报告）在第一个中间结果时记下，按真实先后排在中间文字之前
             let denoise = match &self.phase {
@@ -301,41 +281,26 @@ impl<'a> Session<'a> {
                 self.digital_feed = None;
                 self.next_turn_is_digital = true;
             }
-            let corpus_enabled = self
-                .shared
-                .config
-                .asr_corpus
-                .as_ref()
-                .is_some_and(|store| store.is_enabled())
-                && !self.next_turn_is_digital;
-            let (fast_stop_pcm, fast_stop_interims, began_ms, peak_lvl, latched_bench) =
+            let capture_trace_pcm = self.trace_handle().is_some();
+            let (began_ms, peak_lvl, latched_bench, fast_stop_pcm) =
                 match std::mem::replace(&mut self.phase, Phase::Idle) {
                     Phase::Listening(mut listening) => {
-                        let began = listening.speech_began_at_ms;
-                        let peak = (listening.peak_uplink_level > 0)
-                            .then_some(listening.peak_uplink_level);
-                        let latched = listening.bench_window;
-                        if corpus_enabled {
-                            let pcm = std::mem::take(&mut listening.utterance);
-                            let interims = std::mem::take(&mut listening.interims);
-                            (
-                                (!pcm.is_empty()).then_some((pcm, self.uplink_rate)),
-                                interims,
-                                began,
-                                peak,
-                                latched,
-                            )
-                        } else {
-                            (None, Vec::new(), began, peak, latched)
-                        }
+                        let pcm = (capture_trace_pcm && !listening.utterance.is_empty())
+                            .then(|| (std::mem::take(&mut listening.utterance), self.uplink_rate));
+                        (
+                            listening.speech_began_at_ms,
+                            (listening.peak_uplink_level > 0)
+                                .then_some(listening.peak_uplink_level),
+                            listening.bench_window,
+                            pcm,
+                        )
                     }
-                    _ => (None, Vec::new(), None, None, false),
+                    _ => (None, None, false, None),
                 };
-            self.pending_fast_stop_pcm = fast_stop_pcm;
-            self.pending_corpus_interims = fast_stop_interims;
             self.pending_speech_began_at_ms = began_ms;
             self.pending_speech_end_at_ms = Some(crate::unix_now_ms());
             self.pending_peak_uplink_level = peak_lvl;
+            self.pending_fast_stop_pcm = fast_stop_pcm;
             self.pending_bench_window = latched_bench;
             self.event(format!(
                 "流式中间结果整句命中急停词（{}）：立即请求急停",
@@ -665,19 +630,16 @@ impl<'a> Session<'a> {
             self.digital_feed = None;
             self.next_turn_is_digital = true;
         }
-        let (stream, captured_interims, began_ms, peak_lvl, latched_bench) =
+        let (stream, began_ms, peak_lvl, latched_bench) =
             match std::mem::replace(&mut self.phase, Phase::Idle) {
                 Phase::Listening(mut listening) => (
                     listening.stream.take().map(|(stream, _)| stream),
-                    std::mem::take(&mut listening.interims),
                     listening.speech_began_at_ms,
                     (listening.peak_uplink_level > 0).then_some(listening.peak_uplink_level),
                     listening.bench_window,
                 ),
-                _ => (None, Vec::new(), None, None, false),
+                _ => (None, None, None, false),
             };
-        self.pending_corpus_interims = captured_interims;
-        self.pending_fast_stop_pcm = None;
         self.pending_speech_began_at_ms = began_ms;
         self.pending_speech_end_at_ms = Some(crate::unix_now_ms());
         self.pending_peak_uplink_level = peak_lvl;
@@ -807,17 +769,21 @@ impl<'a> Session<'a> {
             if let Some(task) = self.listen.stop_check.take() {
                 task.abort();
             }
-            let probe_bench = self
-                .listen
-                .follow_probe
-                .take()
-                .is_some_and(|probe| probe.bench_window);
+            let capture_trace_pcm = self.trace_handle().is_some();
+            let (probe_bench, probe_pcm) = match self.listen.follow_probe.take() {
+                Some(probe) => (
+                    probe.bench_window,
+                    (capture_trace_pcm && !probe.head.is_empty()).then_some(probe.head),
+                ),
+                None => (false, None),
+            };
             self.listen.follow.reset();
             self.event("思考中命令词模型听到“停”");
             return self
                 .on_stop_check_done(
                     socket,
                     Some("停".into()),
+                    probe_pcm,
                     crate::conversation::FastStopSource::Keyword,
                     probe_bench,
                 )

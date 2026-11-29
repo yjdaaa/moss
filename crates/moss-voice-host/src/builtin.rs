@@ -111,8 +111,6 @@ pub struct BuiltinVoice {
     chat_log_epoch: Arc<std::sync::atomic::AtomicU64>,
     /// VA2 #4 本机 AI 调试注入令牌与端口运行态（随开关热启停、24 小时自动作废）
     debug_inject: Arc<Mutex<DebugInjectRuntime>>,
-    /// VB1/VB2 识别（ASR）真实录音语料库（默认关闭、热生效、不进诊断包与过程记录）
-    asr_corpus: Arc<moss_voice_server::AsrCorpusStore>,
     memory: Arc<MemoryService>,
     speaker: Arc<moss_voice_server::speaker_enrollment::SpeakerEnrollment>,
     speaker_backend: Arc<DesktopSpeakerBackend>,

@@ -5,7 +5,6 @@ pub mod db;
 pub mod firmware_store;
 mod home_secret;
 pub mod knowledge_store;
-pub mod migration;
 pub mod paths;
 pub mod process_trace;
 pub mod root;
@@ -23,11 +22,6 @@ pub use db::{
 pub use firmware_store::{FirmwareArtifactRow, FirmwareOfferRow};
 pub use knowledge_store::{
     KnowledgeChunkHitRow, KnowledgeChunkRow, KnowledgeDirRow, KnowledgeFileRow, KnowledgeRootRow,
-};
-pub use migration::{
-    ConflictPolicy, MigrationCounts, MigrationError, MigrationOptions, MigrationReport,
-    normalize_material_version, remap_path, remap_path_to, run_migration, scan_uploads,
-    sha256_file,
 };
 pub use process_trace::{ProcessTrace, TraceUsage};
 pub use root::{RuntimeRoot, RuntimeRootError};

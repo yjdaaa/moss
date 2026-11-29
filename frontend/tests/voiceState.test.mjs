@@ -2597,109 +2597,6 @@ test("VA5 本机 AI 调试注入开关与设备发送测试文字输入框：默
   assert.match(tracesSrc, /模拟门禁已拒绝/);
 });
 
-test("VB2/VB4 识别语料面板：默认关闭、仅开关开启时可用、标注载荷校验与保存、删除前二次确认", async () => {
-  const { readFileSync } = await import("node:fs");
-  const {
-    ASR_CORPUS_CLEAR_ALL_CONFIRM_TEXT,
-    ASR_CORPUS_DELETE_ITEM_CONFIRM_TEXT,
-    ASR_CORPUS_DISABLE_CHOICE_TEXT,
-    ASR_CORPUS_ENABLE_CONFIRM_TEXT,
-    ASR_CORPUS_TAGS,
-    asrCorpusView,
-    buildAsrCorpusLabelPayload,
-    toggleAsrCorpusTag,
-  } = await import("../src/voiceState.js");
-
-  // 1. 开关默认关闭，关闭态 panelUsable 必须为 false 且不暴露正文条目，仅保留最小删除索引
-  const offView = asrCorpusView({
-    enabled: false,
-    total_count: 3,
-    labeled_count: 1,
-    items: [{ date: "2026-11-27", turn_id: "s-t1", raw_text: "不应该显示" }],
-    retained_items: [{ date: "2026-11-27", turn_id: "s-t1", captured_at_ms: 1000, duration_ms: 1200, labeled: true }],
-  });
-  assert.equal(offView.enabled, false);
-  assert.equal(offView.panelUsable, false);
-  assert.deepEqual(offView.items, []);
-  assert.equal(offView.retainedItems.length, 1);
-  assert.equal(offView.retainedItems[0].turn_id, "s-t1");
-  assert.match(offView.summary, /采集已关/);
-
-  // 2. 开启后 panelUsable 为 true
-  const onView = asrCorpusView({
-    enabled: true,
-    max_items: 500,
-    max_days: 7,
-    total_count: 1,
-    labeled_count: 0,
-    items: [{ date: "2026-11-27", turn_id: "s-t1", raw_text: "三毫米段木" }],
-  });
-  assert.equal(onView.enabled, true);
-  assert.equal(onView.panelUsable, true);
-  assert.equal(onView.items.length, 1);
-
-  // 3. 标注载荷与标签校验
-  assert.deepEqual(ASR_CORPUS_TAGS, ["命令词", "数字", "材料名", "有噪声"]);
-  assert.equal(
-    buildAsrCorpusLabelPayload({ date: "2026-11-27", turn_id: "s-t1" }, "   ", [], false).error,
-    "正确文字不能为空",
-  );
-  const tagsAfterToggle = toggleAsrCorpusTag(toggleAsrCorpusTag([], "材料名"), "数字");
-  assert.deepEqual(tagsAfterToggle, ["材料名", "数字"]);
-  assert.deepEqual(toggleAsrCorpusTag(tagsAfterToggle, "材料名"), ["数字"]);
-
-  const built = buildAsrCorpusLabelPayload(
-    { date: "2026-11-27", turn_id: "s-t1" },
-    "  三毫米椴木  ",
-    ["材料名", "非法标签", "材料名"],
-    false,
-  );
-  assert.deepEqual(built.payload, {
-    action: "save_label",
-    date: "2026-11-27",
-    turn_id: "s-t1",
-    reference_text: "三毫米椴木",
-    verified_correct: false,
-    tags: ["材料名"],
-  });
-
-  // 4. 隐私与删除确认文案校验 + 组件源码守卫
-  assert.match(ASR_CORPUS_ENABLE_CONFIRM_TEXT, /不.*诊断包/);
-  assert.match(ASR_CORPUS_ENABLE_CONFIRM_TEXT, /声纹/);
-  assert.match(ASR_CORPUS_DISABLE_CHOICE_TEXT, /删除/);
-  assert.match(ASR_CORPUS_DELETE_ITEM_CONFIRM_TEXT, /删除/);
-  assert.match(ASR_CORPUS_CLEAR_ALL_CONFIRM_TEXT, /清空/);
-
-  const cardSrc = readFileSync(
-    new URL("../src/components/voice-builtin/VoiceAsrCorpusCard.jsx", import.meta.url),
-    "utf8",
-  );
-  assert.match(cardSrc, /!view\.panelUsable/);
-  assert.match(cardSrc, /showConfirm\(\s*ASR_CORPUS_ENABLE_CONFIRM_TEXT/);
-  assert.match(cardSrc, /showChoice\(\s*ASR_CORPUS_DISABLE_CHOICE_TEXT/);
-  assert.match(cardSrc, /showConfirm\(\s*ASR_CORPUS_DELETE_ITEM_CONFIRM_TEXT/);
-  assert.match(cardSrc, /showConfirm\(\s*ASR_CORPUS_CLEAR_ALL_CONFIRM_TEXT/);
-  assert.match(cardSrc, /voiceApi\.asrCorpusManage\(/);
-  assert.match(cardSrc, /✓ 正确/);
-  assert.match(cardSrc, /id="voice-asr-corpus-retained-list"/);
-  assert.match(cardSrc, /builtin\?\.refresh\?\.\(\)/);
-
-  const statusHookSrc = readFileSync(
-    new URL("../src/components/voice-builtin/useBuiltinStatus.js", import.meta.url),
-    "utf8",
-  );
-  assert.match(statusHookSrc, /return\s*\{\s*status,\s*setStatus,\s*busy,\s*setBusy,\s*act,\s*refresh\s*\}/);
-
-  // 识别语料已合并进完整过程记录与 LiveDebugTraces（记录与诊断 › 对话记录与排障），不再在 AI 联调与测试中渲染独立子块
-  const aiHubForAsr = readFileSync(
-    new URL("../src/components/voice-builtin/AiBenchAssistantCard.jsx", import.meta.url),
-    "utf8",
-  );
-  assert.doesNotMatch(aiHubForAsr, /<VoiceAsrCorpusCard/);
-  const pageSrc = readFileSync(new URL("../src/pages/VoicePage.jsx", import.meta.url), "utf8");
-  assert.match(pageSrc, /key:\s*"ai-bench-hub"/);
-});
-
 test("VC4/VD4/VD6 AI 联调与测试状态清单、真人录音前提提示词脱敏与测试时间窗界面标记", async () => {
   const { readFileSync } = await import("node:fs");
   const { aiBenchChecklistView, buildAiBenchPrompt, voiceInputSourceView } = await import("../src/voiceState.js");
@@ -2712,7 +2609,6 @@ test("VC4/VD4/VD6 AI 联调与测试状态清单、真人录音前提提示词�
     debug_inject: { enabled: false, active: false, token: fakeToken },
     sessions: [],
     bench_recordings: { corpus_count: 13, total_recordings: 0, speaker_count: 0, complete_speaker_count: 0 },
-    asr_corpus: { enabled: false, total_count: 0, labeled_count: 0 },
   };
   const coldView = aiBenchChecklistView(coldStatus);
   assert.equal(coldView.items.length, 4);
@@ -2810,7 +2706,15 @@ test("VC4/VD4/VD6 AI 联调与测试状态清单、真人录音前提提示词�
       },
     ],
     bench_recordings: { corpus_count: 13, total_recordings: 26, speaker_count: 2, complete_speaker_count: 2 },
-    asr_corpus: { enabled: true, total_count: 12, labeled_count: 8 },
+    process_trace_enabled: true,
+    debug_traces: [
+      ...Array.from({ length: 12 }, (_, idx) => ({
+        id: idx + 1,
+        has_audio: true,
+        reference_text: idx < 8 ? `标准句${idx + 1}` : null,
+      })),
+      { id: 99, has_audio: false, reference_text: "无录音轮次不计入离线识别测评语料" },
+    ],
   };
   const readyView = aiBenchChecklistView(readyStatus);
   assert.equal(readyView.readyCount, 4);
@@ -2991,8 +2895,6 @@ test("VD2/VD5 录制测试语料：状态切换、16k 重采样、时长/电平/
     BENCH_RECORDINGS_DELETE_ITEM_CONFIRM_TEXT,
     BENCH_RECORDING_STALE_TEXT,
     analyzeRecordingQuality,
-    asrCorpusItemSourceView,
-    asrCorpusTextDiffView,
     benchRecordingGuideState,
     findNextUnrecordedIndex,
     formatCorpusExpectBadges,
@@ -3204,29 +3106,6 @@ test("VD2/VD5 录制测试语料：状态切换、16k 重采样、时长/电平/
   assert.equal(liveMicLevelView(1).tone, "low");
   assert.equal(liveMicLevelView(42).tone, "ok");
   assert.equal(liveMicLevelView(92).tone, "high");
-
-  const srcUnlabeled = asrCorpusItemSourceView({ raw_text: "测试" });
-  assert.equal(srcUnlabeled.kind, "unlabeled");
-  const srcPlayback = asrCorpusItemSourceView({
-    raw_text: "测试",
-    label: { reference_text: "测试", label_source: "e2e-playback", voice_profile: { speaker: "我" } },
-  });
-  assert.equal(srcPlayback.kind, "playback");
-  assert.equal(srcPlayback.badgeText, "外放回采 · 我");
-  const srcManual = asrCorpusItemSourceView({
-    raw_text: "测试",
-    label: { reference_text: "测试", label_source: "manual" },
-  });
-  assert.equal(srcManual.kind, "manual");
-
-  const diffRescued = asrCorpusTextDiffView({
-    raw_text: "三毫米段木",
-    corrected_text: "三毫米椴木",
-    label: { reference_text: "三毫米椴木" },
-  });
-  assert.equal(diffRescued.wasCorrected, true);
-  assert.equal(diffRescued.correctedRescued, true);
-  assert.equal(diffRescued.matchesReference, true);
 });
 
 

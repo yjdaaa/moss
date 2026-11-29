@@ -12,15 +12,9 @@ use std::path::{Component, Path, PathBuf};
 #[cfg(windows)]
 mod windows_process;
 // NV13 Unix / macOS process-group + pre-exec gate harness.
+pub mod engine;
 #[cfg(unix)]
 mod unix_process;
-// Offline fake-upstream HTTP request policy. Not a production model proxy.
-#[cfg(test)]
-mod model_proxy;
-// Digest-pinned, synthetic-only Docker invocation plan; not production runner.
-#[cfg(test)]
-mod docker_plan;
-pub mod engine;
 pub use engine::{AgentCoordinator, AgentRunner, CapabilitySnapshot};
 
 /// 运行中 CLI Agent 的只读活跃度计数（仅统计秒数与累计输出行数，绝不存原始 stdout/stderr 文本）。

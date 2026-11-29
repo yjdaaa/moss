@@ -4,6 +4,13 @@
 
 ## [Unreleased]
 
+### 清退旧版独立“识别语料”重复存储、未接生产的沙箱/固件实验夹具与早期 Python 数据搬家工具（2026-11-28）
+
+- **现象**：「识别语料」试听与改错并入「对话记录与排障」后，前端无入口的 `VoiceAsrCorpusCard` 与后台 `<runtime>/asr-corpus/` 双轨录音存储仍残留逾两千行代码；未接正式版的 Agent 容器/假模型代理与旧固件签名下载实验夹具、以及早期导入 Python 版数据的 `moss-host migrate` 子命令长期空置。
+- **根因与修复**：按融合技术书 r82 与内置语音技术书 n149（保留 Claude Code / Codex、智能家居与声纹识别三项功能不动）：① 删除 `VoiceAsrCorpusCard.jsx`、`asrCorpus.js`、`moss-voice-server::asr_corpus` 与 `BuiltinLocal::asr_corpus_*` 设置（旧 `settings.json` 静默忽略），`voice_asr_corpus_manage` 收敛为 `LiveDebugTraces` 使用的 `set_process_trace`、`trace_audio`、`trace_label`（主窗口 ACL 与诊断包剥离不变）；② 删除未接生产的 `moss-agent::{docker_plan, model_proxy}`、`scripts/agent-sandbox/`、`firmware/download_mock.rs` 与 `authenticated-download-*` 候选稿；③ 删除 `laser_runtime::migration` 与 `moss-host migrate` 子命令（**破坏性变更**：移除 `moss-host migrate` CLI，现行版本仅走 SQLite `schema_version` 自动迁移）。
+- **验证**：`node scripts/verify.mjs --finish` 通过（含全工作区 clippy/单测、前端 lint/单测/构建、Playwright 浏览器交互、回环 E2E 与本机桌面快更）；更新 `process_trace_prefixed_wav_pairs_with_trace_audio_label_and_excludes_from_diagnostics` 与联调单测回归；真小智声学实机未验证（`unverified`）。
+- **关联**：`apps/moss-host/src/main.rs`、`crates/laser-runtime/src/lib.rs`、`crates/moss-agent/{Cargo.toml,src/lib.rs}`、`crates/moss-voice/src/settings.rs`、`crates/moss-voice-server/src/{lib,state,session}.rs`、`crates/moss-voice-host/src/builtin/{asr_corpus,lifecycle,status}.rs`、`frontend/src/{voiceState.js,voiceState/aiBench.js,components/VoiceBuiltinCard.jsx}`。
+
 ### 修复激光链路审查发现的问题：SVG 复用放大卡界面、机器档案猜串口、加工中检查连接清掉已连接标记（2026-11-28）
 
 - **现象**：一条超长路径经多层 `<use>` 复用可放大上万倍，导入时桌面窗口（含屏幕急停按钮）卡死；请求给了连接方式却没给端口时机器档案按系统第一个串口取；加工中检查连接会把“已连接”标记清掉，空跑开关点不开；AI 给的行程被标成“手填”；空跑已开时改限速被拒；请求失败前改的设置已落盘；续刻剩余时间偏大；迁移可把已清空的档案写回。

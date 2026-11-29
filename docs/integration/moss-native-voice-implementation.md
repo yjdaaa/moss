@@ -278,7 +278,7 @@ Windows 进程专项 10/10、父子进程取消回收额外连续 5 次，Rust �
 
 - 使用 `scripts/agent-sandbox/build-codex-bwrap-test-image.ps1`，只在从 SHA 固定 Codex 镜像派生的 Ubuntu 测试镜像内安装 Ubuntu APT GPG 签名 `bubblewrap 0.6.1-1ubuntu0.3`。真实 `unshare --user --map-root-user` 非特权运行返回 `Operation not permitted`；真实 Codex `sandbox -P :read-only` 明确返回 `bwrap: No permissions to create new namespace`。**内层 Linux sandbox 仍 BLOCKED**，禁止提高 Docker 特权、关闭 seccomp、改 Windows 设置；不连接生产执行器。
 - 使用 `scripts/agent-sandbox/build-fake-api-gateway-image.ps1`、`scripts/agent-sandbox/test-internal-model-gateway.ps1` 运行一个只返回人工固定 HTTP 200 内容的临时代理：Codex 镜像所在客户端只连接 `docker network --internal` 内的假服务，网络无默认外网路由，未连接本轮 Windows 测试监听器；无工作区写权限、宿主机凭据或 Docker socket，测试结束后容器、Docker 网络和 canary 清理。**该测试没有访问真实 OpenAI、没有模型费用/登录，也未验证 TLS、DNS/IP 防绕过、正式代理密钥隔离或跨进程撤销。**
-- 后续受控模型代理、单次审批、外联授权与必须通过的负向测试列在 [`NV13 Codex Docker 安全设计与验收`](agent-sandbox-docker-security.md)。Docker 基础隔离与假 HTTP 路径可用不等于“Codex 真实可运行”。
+- 早期受控模型代理与 Docker 外联候选方案及离线测试脚本未接入生产，已于 2026-11-28（n149）清退。Docker 基础隔离与假 HTTP 路径可用不等于“Codex 真实可运行”。
 
 **NV19 衔接**：仅把 Agent 任务记录作为可检索的只读证据；不重放 `result_unknown` 或已消费审批（[NV19](#nv19)）。
 

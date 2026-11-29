@@ -1022,3 +1022,87 @@ fn process_trace_records_user_continuing_after_an_endpoint_decision() {
         continued["step"]
     );
 }
+
+#[test]
+fn process_trace_captures_streaming_fast_stop_user_audio_for_debug_and_bench() {
+    struct InterimStopAsr;
+    impl StreamingAsr for InterimStopAsr {
+        fn start(&self) -> AsrStream {
+            let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Vec<i16>>();
+            let (done_tx, done_rx) = tokio::sync::oneshot::channel();
+            let (interim_tx, interim_rx) = tokio::sync::watch::channel(String::new());
+            let handle = tokio::spawn(async move {
+                if rx.recv().await.is_some() {
+                    interim_tx.send_replace("停".into());
+                }
+                while rx.recv().await.is_some() {}
+                let _ = done_tx.send(Ok("停".into()));
+            });
+            AsrStream::new(tx, done_rx, handle).with_interim(interim_rx)
+        }
+    }
+
+    let runtime = tempfile::tempdir().unwrap();
+    set_switch(runtime.path(), true);
+    let trace_dir = runtime.path().join(laser_runtime::process_trace::TRACE_DIR);
+    let trace = laser_runtime::ProcessTrace::new(runtime.path());
+    let mut conversation = Conversation::new(
+        Arc::new(FakeAsr::default()),
+        Arc::new(FakeLlm::default()),
+        Arc::new(FakeTts::default()),
+        Arc::new(FakeTools::default()),
+        ConversationSettings::default(),
+    )
+    .with_streaming_asr(Arc::new(InterimStopAsr));
+    conversation.process_trace = Some(trace.clone());
+    let diagnostics = crate::DiagnosticsLog::new();
+    diagnostics.set_process_trace(trace.clone());
+    let registry = Arc::new(FakeRegistry::default());
+    let server = VoiceServer::start(
+        ServerConfig {
+            bind: IpAddr::V4(Ipv4Addr::LOCALHOST),
+            ws_port: 0,
+            http_port: 0,
+            mode: ServerMode::Chat,
+            conversation: Some(Arc::new(conversation)),
+            diagnostics,
+            ..ServerConfig::default()
+        },
+        registry.clone(),
+    )
+    .unwrap();
+    server.set_debug_enabled(true);
+
+    let mut device = chat_device(&server, &registry, 1);
+    send_json(
+        &mut device,
+        r#"{"type":"listen","state":"start","mode":"manual"}"#,
+    );
+    send_audio(&mut device, 1, &uplink(&tone(UP, 300.0, 360, 8000.0)));
+    let _ = collect_items(&mut device);
+
+    let lines = wait_for_kind(&trace_dir, "turn_end");
+    trace.flush();
+    let fast_stop = lines
+        .iter()
+        .find(|l| l["kind"] == "fast_stop")
+        .expect("应记录 fast_stop 步骤");
+    let rel_wav = fast_stop["file"]
+        .as_str()
+        .expect("开启过程记录时流式急停轮次必须保存用户录音 WAV");
+    assert!(
+        rel_wav.ends_with("-user.wav") && trace_dir.join(rel_wav).is_file(),
+        "过程记录 WAV 应已落盘：{rel_wav}"
+    );
+
+    let details = server.turn_details_for_device(DEVICE, 5);
+    assert_eq!(details.len(), 1);
+    assert_eq!(details[0].route, "fast_stop");
+    assert_eq!(details[0].trace_audio_file.as_deref(), Some(rel_wav));
+
+    let debug_traces = server.status().debug_traces;
+    assert_eq!(debug_traces.len(), 1);
+    assert_eq!(debug_traces[0].trace_audio_file.as_deref(), Some(rel_wav));
+
+    server.stop();
+}

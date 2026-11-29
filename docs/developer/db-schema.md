@@ -420,33 +420,23 @@ pub trait RuntimeStore {
 | 表 | 运行时写入方 | 运行时读取方 |
 |---|---|---|
 | workflows | `/api/workflow`（含 MCP `laser_workflow_tool` 转发）、`/api/draw/preview`、`/api/text-task/*`、发送线程终态回写 | 同左，`/api/material-lab/recent`，`/v1/events` |
-| text_tasks | 无（仅迁移器） | 无 |
-| jobs | 无（仅迁移器；启动恢复批量置 `failed`） | 无 |
+| text_tasks | 无（历史保留表） | 无 |
+| jobs | 无（历史保留表；启动恢复批量置 `failed`） | 无 |
 | calibrations | `/api/material-lab/preview` / `send` / `select-cell`、发送线程终态回写 | `/api/material-lab/status` |
 | materials / material_aliases / material_params(_history) | `/api/material-lab/manage`（save/delete/import）、`select-cell` | `/v1/material-lab/bootstrap`、`/api/material-lab/export`、`/api/ui/material-*` |
-| uploads | 无（仅迁移器） | 无 |
+| uploads | 无（历史保留表） | 无 |
 | audit_log | `laser-api` 审批服务（`ApprovalService`）、`laser-host` 进程内后端（接入点 R4 拒绝），实时定额最多保留 2000 条 | `RuntimeDb::recent_audit`（测试） |
 | voice_chat_logs | 桌面端 `voice_builtin::DbRegistry::record_chat_turn`（经凭据脱敏后按轮追加，实时与启动定额最多保留 500 条；`voice_local_save({clear_debug_traces:true})` 清空并使此前已开始的轮次失效） | 桌面端主窗口 `voice_builtin_status`（最多取最近 200 条） |
 
-## 7. 迁移流程（`moss-host migrate --from <旧根>`）
+## 7. 早期 Python 版数据迁移（已下线，2026-11-28 r82）
 
-1. 普通迁移先按本节 `schema_version` 规则升级目标数据库 schema；schema 迁移失败则停止，不进入数据导入。`--dry-run` 不写入生产库的数据、运行锁或上传目录：目标 `moss.sqlite` 存在时统一经由 SQLite 只读连接执行 `VACUUM INTO` 建立一致性临时快照（包含尚未 checkpoint 的 WAL 已提交数据，无法取得一致快照时直接报错而不退回原始文件复制）。快照写入目标运行目录的 `.moss-migration-dryrun/`（Unix 权限 0700）。正常退出删除快照，下一次试跑拿到目录锁后清理带归属标记的遗留快照。目标库不存在时初始化临时内存库与内置预设，再执行与普通迁移一致的 schema 升级、材料冲突与记录去重规则。
-2. 读旧根下的数据目录，只读。历史布局不统一：早期记录把 `.lasergrbl_text_tasks/` 放在仓库根下，现布局在 `.runtime/` 下，同一根内两种布局并存；按步骤 3 的布局映射定位，不假设单一布局。
-3. 路径重映射分两步：a) 历史根前缀替换——`--from` 可传多个历史根（实测 payload 同时含当前源目录与更早的 `moss-xiaozhi-mcp-main` 两代根，产物路径引用共 1581 处）；b) 目录布局映射——`<根>/.lasergrbl_text_tasks/` → `<根>/.runtime/lasergrbl_text_tasks/`。替换后文件不存在则该记录 `stale=1`。仅做单根前缀替换实测 1037 处 stale（约 65%），两步映射后仅 3 处缺失，迁移验收以此为基线并在报告中逐条列出。根从命令参数传入，不硬编码。
-4. 按 §3 逐表导入，并在同一工作库（普通迁移为目标库，试跑为临时快照库）上实时判重与写入。主键已存在时（含同批多来源或同目录重复主键，以及目标库已有或首次新建后同批再遇的记录）：payload 完全相同记跳过；不同记冲突，按 `--on-conflict keep|overwrite` 决定保留已有/首条记录还是覆盖写入（材料表走 §3.6 冲突规则与 `material_params_history`）。旧 job 的 `pending`、`running`、`queued` 状态一律强制改写为 `failed`（或等价终态），并在 canonical payload 的 `detail`/`result` 中写入“旧系统未完成任务，迁移时安全终止”；无法关联 workflow、缺少 G-code SHA 或缺少确认快照的旧 job 同样不得进入发送队列。
-5. 材料库：先按 §3.6.1 播种内置预设（目标库已存在时保留其已有定制与删改），再读 `LASER_MATERIAL_PARAMS_FILE`。文件缺失不是错误，报告记 `materials: preset_only`。顶层 `version` 按 §3.6.2 宽松归一化，无法归一化则整个文件判为数据错误：不导入任何材料，文件路径与原始值写入报告 `errors`，迁移其余表继续。内置格子的 `null`/`{}` 墓碑按 §3.6.1 第 3 条处理并计数。
-6. `uploads` 扫描目录建索引，计算 SHA-256（仅普通迁移复制文件并写入 `uploads` 表）。
-7. `--dry-run` 基于上述临时快照执行完整试跑并输出计划：各表与材料库的新增/跳过/冲突/stale 数量与实际迁移保持一致；不得修改目标数据库的数据、创建 `moss.lock` 或写入 `uploads/`。MOSS 写出迁移报告 JSON。SQLite 只读打开 WAL 模式的库时，也可能在目标目录生成 `moss.sqlite-wal` 和 `moss.sqlite-shm` 协调文件。
-8. 输出迁移报告到目标运行目录的 `migration-<时间戳>.json`。
-9. 幂等：重复执行结果相同。
-
-材料冲突规则见 §3.6；命令行入口 `moss-host migrate --from <旧根> [--target <运行目录>] [--dry-run] [--on-conflict keep|overwrite]`。
+早期用于导入 Python 版运行目录数据的 `moss-host migrate` 子命令与 `laser_runtime::migration` 已于 2026-11-28 按用户决定清退；现行版本仅通过 `RuntimeDb::migrate` 自动执行 SQLite `schema_version` 递增升级。下节旧数据字段宽容规则仍作为 `laser-runtime` 反序列化容错的回归参考保留。
 
 ## 8. 旧数据类型不一致清单（导入时需容错）
 
 | 字段 | 实测类型 | 处理 |
 |---|---|---|
-| 材料库顶层 `version` | 现文件为 int 1；历史上可能出现 `1.0` 或 `"1"` | 迁移与本地旧文件加载：`1`、`1.0`、`"1"` 归一为 1，缺失按 1；其他值整个文件判数据错误并隔离（§3.6.2、§7 第 5 步）。`manage(import)` 不走此规则，沿用 Python 严格判断 |
+| 材料库顶层 `version` | 现文件为 int 1；历史上可能出现 `1.0` 或 `"1"` | 本地旧文件加载：`1`、`1.0`、`"1"` 归一为 1，缺失按 1；其他值整个文件判数据错误并隔离（§3.6.2）。`manage(import)` 不走此规则，沿用 Python 严格判断 |
 | workflow `input.thickness_mm` | float 171、str 26、int 3 | 索引列尝试转 REAL，失败存 NULL；payload 原样 |
 | workflow `input.font_size` | int 121、str 42 | 同上 |
 | workflow `input.network_telnet_port` | int 36、str 42 | 同上 |

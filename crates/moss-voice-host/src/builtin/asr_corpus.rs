@@ -1,21 +1,20 @@
-//! VB1/VB2 识别语料采集与标注的宿主管理入口（仅经 `voice_asr_corpus_manage` 供受信任主窗口调用）。
+//! 「对话记录与排障」过程记录录音试听与真值标注的宿主管理入口（仅经 `voice_asr_corpus_manage` 供受信任主窗口调用）。
 //!
 //! 隐私与安全边界：
-//! - 开关 `asr_corpus_capture_enabled` 默认关闭，开启必须携带 `confirmed: true`；
-//! - 关闭开关时支持通过 `delete_existing: true` 同步删除已采集语料，关闭后仍允许调用 `delete` / `clear` 清理旧语料；
-//! - 音频读取与标注写入仅在开关开启时可用，且返回 WAV Data URL，绝不回传本机绝对路径；
-//! - 绝不进入 `diagnostics_bundle()`、`ProcessTrace` 或声纹识别链路。
+//! - 仅提供 `set_process_trace`、`trace_audio`、`trace_label` 三个过程记录操作；
+//! - 录音读取与 `.label.json` 写入前逐级校验祖先非符号链接/重解析点，返回 WAV Data URL，绝不暴露本机绝对路径；
+//! - 录音与真值标注绝不进入 `diagnostics_bundle()` 或声纹识别链路。
 
 use std::path::{Path, PathBuf};
 
 use moss_voice::CenterError;
-use moss_voice_server::asr_corpus::{ASR_CORPUS_DIR_REL, AsrCorpusConfig, VALID_CORPUS_TAGS};
 use serde_json::{Value, json};
 
 use super::*;
 
 const MAX_TRACE_WAV_BYTES: u64 = 16 * 1024 * 1024;
 const MAX_LABEL_JSON_BYTES: u64 = 256 * 1024;
+const VALID_CORPUS_TAGS: &[&str] = &["命令词", "数字", "材料名", "有噪声"];
 
 #[derive(Debug, Clone)]
 pub(super) struct TraceVoiceEntry {
@@ -146,215 +145,15 @@ pub(super) fn read_label_json_safe(
 }
 
 impl BuiltinVoice {
-    pub(super) fn asr_corpus_summary(&self) -> Value {
-        let cfg = self.asr_corpus.config();
-        let (total_count, labeled_count) = self
-            .asr_corpus
-            .list()
-            .map(|items| {
-                let total = items.len();
-                let labeled = items.iter().filter(|item| item.label.is_some()).count();
-                (total, labeled)
-            })
-            .unwrap_or((0, 0));
-        json!({
-            "enabled": cfg.enabled,
-            "max_items": cfg.max_items,
-            "max_days": cfg.max_days,
-            "corpus_dir_rel": ASR_CORPUS_DIR_REL,
-            "total_count": total_count,
-            "labeled_count": labeled_count,
-        })
-    }
-
     pub fn asr_corpus_manage(&self, input: &Value) -> Result<Value, CenterError> {
         let invalid = |msg: &str| CenterError::new("asr_corpus_invalid", 400, msg);
         let action = input
             .get("action")
             .and_then(Value::as_str)
             .map(str::trim)
-            .unwrap_or("list");
+            .unwrap_or("");
 
         match action {
-            "status" | "list" => self.asr_corpus_list_payload(None),
-            "set_config" => {
-                let current = self.asr_corpus.config();
-                let enabled = match input.get("enabled") {
-                    Some(v) => v.as_bool().ok_or_else(|| invalid("采集开关须为布尔值"))?,
-                    None => current.enabled,
-                };
-                let max_items = match input.get("max_items") {
-                    Some(v) => {
-                        let raw = v
-                            .as_u64()
-                            .ok_or_else(|| invalid("最多保留条数须为正整数"))?;
-                        moss_voice::settings::validate_asr_corpus_max_items(raw)
-                            .map_err(|msg| invalid(&msg))?
-                    }
-                    None => current.max_items,
-                };
-                let max_days = match input.get("max_days") {
-                    Some(v) => {
-                        let raw = v
-                            .as_u64()
-                            .ok_or_else(|| invalid("最多保留天数须为正整数"))?;
-                        moss_voice::settings::validate_asr_corpus_max_days(raw)
-                            .map_err(|msg| invalid(&msg))?
-                    }
-                    None => current.max_days,
-                };
-                let confirmed = input
-                    .get("confirmed")
-                    .and_then(Value::as_bool)
-                    .unwrap_or(false);
-                if enabled && !current.enabled && !confirmed {
-                    return Err(CenterError::new(
-                        "confirmation_required",
-                        400,
-                        "开启识别录音语料采集前需要明确确认",
-                    ));
-                }
-                let delete_existing = input
-                    .get("delete_existing")
-                    .and_then(Value::as_bool)
-                    .unwrap_or(false);
-
-                moss_voice::settings::update_voice(&self.settings_file(), |s| {
-                    s.builtin_local.asr_corpus_capture_enabled = enabled;
-                    s.builtin_local.asr_corpus_max_items = max_items;
-                    s.builtin_local.asr_corpus_max_days = max_days;
-                    Ok(())
-                })
-                .map_err(|msg| CenterError::new("voice_settings_write_failed", 500, msg))?;
-
-                self.asr_corpus
-                    .set_config(AsrCorpusConfig {
-                        enabled,
-                        max_items,
-                        max_days,
-                    })
-                    .map_err(internal)?;
-
-                let deleted = if !enabled && delete_existing {
-                    Some(self.asr_corpus.clear_all().map_err(internal)?)
-                } else {
-                    None
-                };
-                self.invalidate_status_probe_cache();
-                self.asr_corpus_list_payload(deleted)
-            }
-            "audio" => {
-                if !self.asr_corpus.is_enabled() {
-                    return Err(CenterError::new(
-                        "asr_corpus_disabled",
-                        403,
-                        "请先开启“保存最近的识别录音用于测评”开关",
-                    ));
-                }
-                let date = input
-                    .get("date")
-                    .and_then(Value::as_str)
-                    .ok_or_else(|| invalid("缺少语料日期"))?;
-                let turn_id = input
-                    .get("turn_id")
-                    .and_then(Value::as_str)
-                    .ok_or_else(|| invalid("缺少语料编号"))?;
-                let (wav, duration_ms) = self
-                    .asr_corpus
-                    .read_audio_wav(date, turn_id)
-                    .map_err(|msg| invalid(&msg))?;
-                let audio_data_url = moss_voice::models::audio_data_url(&wav, "audio/wav");
-                Ok(json!({
-                    "date": date,
-                    "turn_id": turn_id,
-                    "sample_rate": moss_voice_server::asr_corpus::ASR_CORPUS_SAMPLE_RATE,
-                    "duration_ms": duration_ms,
-                    "audio_data_url": audio_data_url,
-                }))
-            }
-            "save_label" => {
-                if !self.asr_corpus.is_enabled() {
-                    return Err(CenterError::new(
-                        "asr_corpus_disabled",
-                        403,
-                        "请先开启“保存最近的识别录音用于测评”开关",
-                    ));
-                }
-                let date = input
-                    .get("date")
-                    .and_then(Value::as_str)
-                    .ok_or_else(|| invalid("缺少语料日期"))?;
-                let turn_id = input
-                    .get("turn_id")
-                    .and_then(Value::as_str)
-                    .ok_or_else(|| invalid("缺少语料编号"))?;
-                let reference_text = input
-                    .get("reference_text")
-                    .and_then(Value::as_str)
-                    .ok_or_else(|| invalid("缺少正确文字"))?;
-                let verified_correct = input
-                    .get("verified_correct")
-                    .and_then(Value::as_bool)
-                    .unwrap_or(false);
-                let tags: Vec<String> = match input.get("tags") {
-                    Some(v) => {
-                        serde_json::from_value(v.clone()).map_err(|_| invalid("标签格式不正确"))?
-                    }
-                    None => Vec::new(),
-                };
-                let label = self
-                    .asr_corpus
-                    .save_label(date, turn_id, reference_text, verified_correct, tags)
-                    .map_err(|msg| invalid(&msg))?;
-                self.invalidate_status_probe_cache();
-                let items = self.asr_corpus.list().map_err(internal)?;
-                let labeled_count = items.iter().filter(|item| item.label.is_some()).count();
-                Ok(json!({
-                    "label": label,
-                    "total_count": items.len(),
-                    "labeled_count": labeled_count,
-                }))
-            }
-            "delete" => {
-                let date = input
-                    .get("date")
-                    .and_then(Value::as_str)
-                    .ok_or_else(|| invalid("缺少语料日期"))?;
-                let turn_id = input
-                    .get("turn_id")
-                    .and_then(Value::as_str)
-                    .ok_or_else(|| invalid("缺少语料编号"))?;
-                let deleted = self
-                    .asr_corpus
-                    .delete_item(date, turn_id)
-                    .map_err(|msg| invalid(&msg))?;
-                self.invalidate_status_probe_cache();
-                let mut payload = self.asr_corpus_list_payload(None)?;
-                if let Some(obj) = payload.as_object_mut() {
-                    obj.insert("deleted".into(), Value::Bool(deleted));
-                }
-                Ok(payload)
-            }
-            "clear" => {
-                let confirmed = input
-                    .get("confirmed")
-                    .and_then(Value::as_bool)
-                    .unwrap_or(false);
-                if !confirmed {
-                    return Err(CenterError::new(
-                        "confirmation_required",
-                        400,
-                        "清空全部识别语料前需要明确确认",
-                    ));
-                }
-                let cleared = self.asr_corpus.clear_all().map_err(internal)?;
-                self.invalidate_status_probe_cache();
-                let mut payload = self.asr_corpus_list_payload(Some(cleared))?;
-                if let Some(obj) = payload.as_object_mut() {
-                    obj.insert("cleared".into(), Value::from(cleared));
-                }
-                Ok(payload)
-            }
             "set_process_trace" => {
                 let enabled = input
                     .get("enabled")
@@ -383,10 +182,6 @@ impl BuiltinVoice {
                     .get("device_id")
                     .and_then(Value::as_str)
                     .unwrap_or_default();
-                let session_id = input
-                    .get("session_id")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default();
                 let turn = input.get("turn").and_then(Value::as_u64).unwrap_or(0);
                 let at_ms_hint = input.get("at_ms").and_then(Value::as_u64).unwrap_or(0);
                 let preferred_rel = input
@@ -409,50 +204,35 @@ impl BuiltinVoice {
                 let trace_entries =
                     index_trace_voice_wavs(&trace_root, &self.host.runtime_root.path, date)
                         .map_err(internal)?;
-                if let Some(hit) = match_trace_voice_wav(
+                let Some(hit) = match_trace_voice_wav(
                     &trace_entries,
                     &dev_short,
                     turn,
                     at_ms_hint,
                     preferred_rel,
-                ) {
-                    check_trace_ancestry(&trace_root, &self.host.runtime_root.path, &hit.path)
-                        .map_err(internal)?;
-                    let meta = std::fs::symlink_metadata(&hit.path)
-                        .map_err(|e| internal(e.to_string()))?;
-                    if super::bench_recordings::is_link_or_reparse(&meta) || !meta.is_file() {
-                        return Err(invalid("拒绝读取符号链接录音文件"));
-                    }
-                    if meta.len() > MAX_TRACE_WAV_BYTES {
-                        return Err(invalid("录音文件超过 16 MB 上限，拒绝读取"));
-                    }
-                    let wav = std::fs::read(&hit.path).map_err(|e| internal(e.to_string()))?;
-                    let audio_data_url = moss_voice::models::audio_data_url(&wav, "audio/wav");
-                    return Ok(json!({
-                        "date": date,
-                        "turn": turn,
-                        "trace_audio_file": hit.rel_path,
-                        "audio_data_url": audio_data_url,
-                    }));
-                }
-                if !self.asr_corpus.is_enabled() {
+                ) else {
                     return Err(CenterError::new(
-                        "asr_corpus_disabled",
-                        403,
-                        "未找到过程记录录音，且独立识别语料采集已关闭",
+                        "trace_audio_not_found",
+                        404,
+                        "未找到该轮过程记录录音",
                     ));
+                };
+                check_trace_ancestry(&trace_root, &self.host.runtime_root.path, &hit.path)
+                    .map_err(internal)?;
+                let meta =
+                    std::fs::symlink_metadata(&hit.path).map_err(|e| internal(e.to_string()))?;
+                if super::bench_recordings::is_link_or_reparse(&meta) || !meta.is_file() {
+                    return Err(invalid("拒绝读取符号链接录音文件"));
                 }
-                let turn_id = moss_voice_server::asr_corpus::sanitize_turn_id(session_id, turn);
-                let (wav, duration_ms) = self
-                    .asr_corpus
-                    .read_audio_wav(date, &turn_id)
-                    .map_err(|msg| invalid(&msg))?;
+                if meta.len() > MAX_TRACE_WAV_BYTES {
+                    return Err(invalid("录音文件超过 16 MB 上限，拒绝读取"));
+                }
+                let wav = std::fs::read(&hit.path).map_err(|e| internal(e.to_string()))?;
                 let audio_data_url = moss_voice::models::audio_data_url(&wav, "audio/wav");
                 Ok(json!({
                     "date": date,
                     "turn": turn,
-                    "turn_id": turn_id,
-                    "duration_ms": duration_ms,
+                    "trace_audio_file": hit.rel_path,
                     "audio_data_url": audio_data_url,
                 }))
             }
@@ -514,7 +294,7 @@ impl BuiltinVoice {
                     .unwrap_or_default();
                 let dev_short = moss_voice_server::device_short(device_id);
                 let bare_stem = format!("{dev_short}-t{turn}-user");
-                let turn_id = moss_voice_server::asr_corpus::sanitize_turn_id(session_id, turn);
+                let turn_id = moss_voice_server::sanitize_turn_id(session_id, turn);
                 let now_ms = std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)
                     .map(|d| d.as_millis() as u64)
@@ -589,30 +369,6 @@ impl BuiltinVoice {
                 )
                 .map_err(internal)?;
 
-                if self.asr_corpus.is_enabled() {
-                    let corpus_wav = self
-                        .asr_corpus
-                        .root()
-                        .join(date)
-                        .join(format!("{turn_id}.wav"));
-                    if super::bench_recordings::ensure_safe_existing_ancestry(
-                        &self.host.runtime_root.path,
-                        &corpus_wav,
-                    )
-                    .is_ok()
-                        && std::fs::symlink_metadata(&corpus_wav).is_ok_and(|m| {
-                            !super::bench_recordings::is_link_or_reparse(&m) && m.is_file()
-                        })
-                    {
-                        let _ = self.asr_corpus.save_label(
-                            date,
-                            &turn_id,
-                            reference_text,
-                            verified_correct,
-                            tags.clone(),
-                        );
-                    }
-                }
                 if let Some(trace) = self
                     .host
                     .api_service
@@ -631,47 +387,7 @@ impl BuiltinVoice {
                     "label": label_json,
                 }))
             }
-            _ => Err(invalid("不支持的识别语料操作")),
+            _ => Err(invalid("不支持的过程记录标注操作")),
         }
-    }
-
-    fn asr_corpus_list_payload(&self, deleted_count: Option<usize>) -> Result<Value, CenterError> {
-        let cfg = self.asr_corpus.config();
-        let all_items = self.asr_corpus.list().map_err(internal)?;
-        let total_count = all_items.len();
-        let labeled_count = all_items.iter().filter(|item| item.label.is_some()).count();
-        // 关闭开关时 items 保持空数组，仅在 retained_items 返回最小只删索引（不含原话与录音）供逐条删除（n137 VB1）
-        let (items, retained_items) = if cfg.enabled {
-            (all_items, Vec::new())
-        } else {
-            let retained: Vec<Value> = all_items
-                .iter()
-                .map(|item| {
-                    json!({
-                        "date": item.meta.date,
-                        "turn_id": item.meta.turn_id,
-                        "captured_at_ms": item.meta.captured_at_ms,
-                        "duration_ms": item.meta.duration_ms,
-                        "labeled": item.label.is_some(),
-                    })
-                })
-                .collect();
-            (Vec::new(), retained)
-        };
-        let mut out = json!({
-            "enabled": cfg.enabled,
-            "max_items": cfg.max_items,
-            "max_days": cfg.max_days,
-            "corpus_dir_rel": ASR_CORPUS_DIR_REL,
-            "valid_tags": VALID_CORPUS_TAGS,
-            "total_count": total_count,
-            "labeled_count": labeled_count,
-            "items": items,
-            "retained_items": retained_items,
-        });
-        if let (Some(count), Some(obj)) = (deleted_count, out.as_object_mut()) {
-            obj.insert("deleted_count".into(), Value::from(count));
-        }
-        Ok(out)
     }
 }

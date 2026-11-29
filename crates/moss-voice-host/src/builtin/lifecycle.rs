@@ -297,16 +297,6 @@ pub fn init(host: Option<Arc<laser_host::HostApplication>>) -> BuiltinState {
             }
             let initial_local = initial_settings.builtin_local;
             let initial_chat_log = initial_local.chat_log_enabled;
-            let asr_corpus = Arc::new(moss_voice_server::AsrCorpusStore::new(
-                host.runtime_root
-                    .path
-                    .join(moss_voice_server::asr_corpus::ASR_CORPUS_DIR_REL),
-                moss_voice_server::AsrCorpusConfig {
-                    enabled: initial_local.asr_corpus_capture_enabled,
-                    max_items: initial_local.asr_corpus_max_items,
-                    max_days: initial_local.asr_corpus_max_days,
-                },
-            ));
             let persona = Arc::new(PersonaSwitch::new(
                 persona_config(&initial_local),
                 Some(Arc::new(DesktopPersonaStore {
@@ -327,7 +317,6 @@ pub fn init(host: Option<Arc<laser_host::HostApplication>>) -> BuiltinState {
                 debug_trace_enabled: Arc::new(std::sync::atomic::AtomicBool::new(initial_chat_log)),
                 chat_log_epoch: Arc::new(std::sync::atomic::AtomicU64::new(0)),
                 debug_inject: Arc::new(Mutex::new(DebugInjectRuntime::default())),
-                asr_corpus,
                 last_error: Mutex::new(None),
                 diagnostics,
                 music_warning: Mutex::new(None),
@@ -650,7 +639,6 @@ impl BuiltinVoice {
                 })),
                 debug_process_trace: Some(debug_trace_control),
                 debug_tts_bench: Some(debug_tts_bench),
-                asr_corpus: Some(self.asr_corpus.clone()),
                 timers,
                 ..defaults
             };

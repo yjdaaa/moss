@@ -1931,196 +1931,6 @@ fn debug_text_inject_switch_creates_0600_token_hot_applies_and_revokes_on_disabl
 }
 
 #[test]
-fn asr_corpus_capture_defaults_off_excludes_diagnostics_and_allows_delete_after_disable() {
-    let temp = tempfile::tempdir().unwrap();
-    let host = std::sync::Arc::new(
-        laser_host::HostApplication::init_with_runtime_dir(Some(temp.path())).unwrap(),
-    );
-    let builtin = init(Some(host)).0.unwrap();
-
-    // 1. 默认关闭，不带 confirmed 拒绝开启，且关闭态下读取录音与保存标注返回 403
-    let initial = builtin.status();
-    assert_eq!(initial["asr_corpus"]["enabled"], false);
-    assert_eq!(
-        initial["local"]["settings"]["asr_corpus_capture_enabled"],
-        false
-    );
-    let list_off = builtin
-        .asr_corpus_manage(&serde_json::json!({"action": "list"}))
-        .unwrap();
-    assert_eq!(list_off["enabled"], false);
-    assert_eq!(list_off["items"].as_array().unwrap().len(), 0);
-
-    let need_confirm = builtin
-        .asr_corpus_manage(&serde_json::json!({"action": "set_config", "enabled": true}))
-        .unwrap_err();
-    assert_eq!(need_confirm.status, 400);
-    assert_eq!(need_confirm.code, "confirmation_required");
-
-    // 2. 带 confirmed 开启后写入一条真实语料并保存标注
-    let enabled = builtin
-        .asr_corpus_manage(&serde_json::json!({
-            "action": "set_config",
-            "enabled": true,
-            "max_items": 50,
-            "max_days": 5,
-            "confirmed": true
-        }))
-        .unwrap();
-    assert_eq!(enabled["enabled"], true);
-    assert_eq!(enabled["max_items"], 50);
-    assert_eq!(enabled["max_days"], 5);
-
-    let canary = "绝密测试语料CANARY_98765_椴木三毫米";
-    let now_ms = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_millis() as u64;
-    let saved_meta = builtin
-        .asr_corpus
-        .record(moss_voice_server::CapturedUtterance {
-            session_id: "sess-host".into(),
-            device_id: "aa:bb:cc:11:22:33".into(),
-            turn: 1,
-            captured_at_ms: now_ms,
-            simulated: false,
-            bench_window: false,
-            pcm: vec![900; 4_000],
-            sample_rate: 16_000,
-            raw_text: canary.into(),
-            corrected_text: canary.into(),
-            interims: Vec::new(),
-            asr_model: "本地 sense_voice".into(),
-            vad_engine: "本地判停 Silero v6.2".into(),
-            endpoint: Default::default(),
-            outcome: "done".into(),
-        })
-        .unwrap()
-        .expect("开启后真实语音应落盘");
-
-    let label_res = builtin
-        .asr_corpus_manage(&serde_json::json!({
-            "action": "save_label",
-            "date": saved_meta.date,
-            "turn_id": saved_meta.turn_id,
-            "reference_text": canary,
-            "verified_correct": true,
-            "tags": ["材料名", "数字"]
-        }))
-        .unwrap();
-    assert_eq!(label_res["labeled_count"], 1);
-
-    let audio_res = builtin
-        .asr_corpus_manage(&serde_json::json!({
-            "action": "audio",
-            "date": saved_meta.date,
-            "turn_id": saved_meta.turn_id,
-        }))
-        .unwrap();
-    assert!(
-        audio_res["audio_data_url"]
-            .as_str()
-            .is_some_and(|u| u.starts_with("data:audio/wav;base64,"))
-    );
-
-    // 3. 诊断包严禁包含任何语料文本、标注或录音数据
-    let bundle = builtin.diagnostics_bundle();
-    let bundle_json = serde_json::to_string(&bundle).unwrap();
-    assert!(
-        !bundle_json.contains(canary),
-        "诊断包绝不能包含识别语料原文或标注"
-    );
-    assert!(
-        !bundle_json.contains("asr-corpus"),
-        "诊断包绝不能包含识别语料路径或目录"
-    );
-    assert!(
-        bundle["excluded"]
-            .as_array()
-            .is_some_and(|arr| arr.iter().any(|v| v == "识别测评录音语料与标注")),
-        "诊断包 excluded 应显式注明排除识别语料"
-    );
-
-    // 4. 关闭开关但不立即删除：列表隐藏明细、audio/save_label 返回 403，但关闭后仍允许 delete/clear 删除已有语料
-    let disabled_keep = builtin
-        .asr_corpus_manage(&serde_json::json!({
-            "action": "set_config",
-            "enabled": false,
-            "delete_existing": false
-        }))
-        .unwrap();
-    assert_eq!(disabled_keep["enabled"], false);
-    assert_eq!(disabled_keep["total_count"], 1);
-    assert_eq!(disabled_keep["items"].as_array().unwrap().len(), 0);
-    let retained = disabled_keep["retained_items"].as_array().unwrap();
-    assert_eq!(retained.len(), 1);
-    assert_eq!(retained[0]["turn_id"], saved_meta.turn_id);
-    assert!(retained[0].get("raw_text").is_none());
-    assert!(retained[0].get("corrected_text").is_none());
-    assert!(retained[0].get("label").is_none());
-
-    let blocked_audio = builtin
-        .asr_corpus_manage(&serde_json::json!({
-            "action": "audio",
-            "date": saved_meta.date,
-            "turn_id": saved_meta.turn_id,
-        }))
-        .unwrap_err();
-    assert_eq!(blocked_audio.status, 403);
-    assert_eq!(blocked_audio.code, "asr_corpus_disabled");
-
-    let deleted_after_off = builtin
-        .asr_corpus_manage(&serde_json::json!({
-            "action": "delete",
-            "date": saved_meta.date,
-            "turn_id": saved_meta.turn_id,
-        }))
-        .unwrap();
-    assert_eq!(deleted_after_off["deleted"], true);
-    assert_eq!(deleted_after_off["total_count"], 0);
-
-    // 5. 关闭开关时勾选同时删除（delete_existing: true）应立即清空全部语料
-    builtin
-        .asr_corpus_manage(&serde_json::json!({
-            "action": "set_config",
-            "enabled": true,
-            "confirmed": true
-        }))
-        .unwrap();
-    builtin
-        .asr_corpus
-        .record(moss_voice_server::CapturedUtterance {
-            session_id: "sess-host".into(),
-            device_id: "aa:bb:cc:11:22:33".into(),
-            turn: 2,
-            captured_at_ms: now_ms + 5_000,
-            simulated: false,
-            bench_window: false,
-            pcm: vec![700; 3_200],
-            sample_rate: 16_000,
-            raw_text: "停下".into(),
-            corrected_text: "停下".into(),
-            interims: Vec::new(),
-            asr_model: "本地 sense_voice".into(),
-            vad_engine: "本地判停 Silero v6.2".into(),
-            endpoint: Default::default(),
-            outcome: "done".into(),
-        })
-        .unwrap()
-        .unwrap();
-    let disabled_wipe = builtin
-        .asr_corpus_manage(&serde_json::json!({
-            "action": "set_config",
-            "enabled": false,
-            "delete_existing": true
-        }))
-        .unwrap();
-    assert_eq!(disabled_wipe["enabled"], false);
-    assert_eq!(disabled_wipe["deleted_count"], 1);
-    assert_eq!(disabled_wipe["total_count"], 0);
-}
-
-#[test]
 fn bench_recordings_validates_quality_stores_per_speaker_excludes_diagnostics_and_requires_confirm_to_clear()
  {
     use base64::Engine as _;
@@ -2568,70 +2378,35 @@ fn bench_recordings_rejects_symlinked_parent_dir_on_read_and_delete() {
 }
 
 #[test]
-fn process_trace_prefixed_wav_pairs_with_trace_audio_label_and_respects_disabled_asr_corpus_gate() {
+fn process_trace_prefixed_wav_pairs_with_trace_audio_label_and_excludes_from_diagnostics() {
     let temp = tempfile::tempdir().unwrap();
     let host = std::sync::Arc::new(
         laser_host::HostApplication::init_with_runtime_dir(Some(temp.path())).unwrap(),
     );
     let builtin = init(Some(host.clone())).0.unwrap();
 
-    // 1. 构造一条开启时采集、随后关闭开关并保留在磁盘的独立 asr-corpus 条目
-    builtin
-        .asr_corpus_manage(&serde_json::json!({
-            "action": "set_config",
-            "enabled": true,
-            "confirmed": true
-        }))
+    // 1. 已下线的独立语料管理动作一律返回 400；过程记录开关可经 set_process_trace 热切换
+    let legacy_err = builtin
+        .asr_corpus_manage(&serde_json::json!({"action": "list"}))
+        .unwrap_err();
+    assert_eq!(legacy_err.status, 400);
+    assert_eq!(legacy_err.code, "asr_corpus_invalid");
+
+    let trace_on = builtin
+        .asr_corpus_manage(&serde_json::json!({"action": "set_process_trace", "enabled": true}))
         .unwrap();
+    assert_eq!(trace_on["process_trace_enabled"], true);
+
+    // 2. 写入两条对话日志：一条无过程记录 WAV，一条有 ProcessTrace 带前缀的真实 WAV
     let now_ms = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_millis() as u64;
-    let disabled_meta = builtin
-        .asr_corpus
-        .record(moss_voice_server::CapturedUtterance {
-            session_id: "sess-disabled".into(),
-            device_id: "aa:bb:cc:11:22:33".into(),
-            turn: 9,
-            captured_at_ms: now_ms,
-            simulated: false,
-            bench_window: false,
-            pcm: vec![700; 3_200],
-            sample_rate: 16_000,
-            raw_text: "停用后绝不能暴露".into(),
-            corrected_text: "停用后绝不能暴露".into(),
-            interims: Vec::new(),
-            asr_model: "本地 sense_voice".into(),
-            vad_engine: "能量判停".into(),
-            endpoint: Default::default(),
-            outcome: "done".into(),
-        })
-        .unwrap()
-        .unwrap();
-    builtin
-        .asr_corpus
-        .save_label(
-            &disabled_meta.date,
-            &disabled_meta.turn_id,
-            "停用语料隐私真值CANARY",
-            true,
-            vec!["材料名".into()],
-        )
-        .unwrap();
-    builtin
-        .asr_corpus_manage(&serde_json::json!({
-            "action": "set_config",
-            "enabled": false,
-            "delete_existing": false
-        }))
-        .unwrap();
-
-    // 2. 写入两条对话日志：一条只有禁用 asr-corpus 录音，一条有 ProcessTrace 带前缀的真实 WAV
-    let date = &disabled_meta.date;
+    let date = moss_voice_server::local_date_from_ms(now_ms);
     let voice_files_dir = temp
         .path()
         .join(laser_runtime::process_trace::TRACE_DIR)
-        .join(date)
+        .join(&date)
         .join("voice-files");
     std::fs::create_dir_all(&voice_files_dir).unwrap();
     let prefixed_stem = "2233-t1-user";
@@ -2644,10 +2419,10 @@ fn process_trace_prefixed_wav_pairs_with_trace_audio_label_and_respects_disabled
             id: 0,
             at_ms: now_ms as i64,
             device_id: "aa:bb:cc:11:22:33".into(),
-            session_id: "sess-disabled".into(),
+            session_id: "sess-no-wav".into(),
             turn: 9,
-            raw_asr: "停用后绝不能暴露".into(),
-            corrected_asr: "停用后绝不能暴露".into(),
+            raw_asr: "没有保存录音的轮次".into(),
+            corrected_asr: "没有保存录音的轮次".into(),
             tools_json: "[]".into(),
             reply: "收到".into(),
             spoken: "收到".into(),
@@ -2678,24 +2453,24 @@ fn process_trace_prefixed_wav_pairs_with_trace_audio_label_and_respects_disabled
         .unwrap();
     }
 
-    // 3. 禁用态的 asr-corpus 录音与标注绝不能经 trace_audio / trace_label / voice_builtin_status 泄漏
-    let blocked = builtin
+    // 3. 无过程记录 WAV 的轮次返回 404 trace_audio_not_found
+    let missing = builtin
         .asr_corpus_manage(&serde_json::json!({
             "action": "trace_audio",
-            "date": date,
+            "date": &date,
             "device_id": "aa:bb:cc:11:22:33",
-            "session_id": "sess-disabled",
+            "session_id": "sess-no-wav",
             "turn": 9
         }))
         .unwrap_err();
-    assert_eq!(blocked.status, 403);
-    assert_eq!(blocked.code, "asr_corpus_disabled");
+    assert_eq!(missing.status, 404);
+    assert_eq!(missing.code, "trace_audio_not_found");
 
     // 4. ProcessTrace 带时间戳序号前缀的 WAV 必须被 trace_audio / trace_label 与 status 精准配对
     let pt_audio = builtin
         .asr_corpus_manage(&serde_json::json!({
             "action": "trace_audio",
-            "date": date,
+            "date": &date,
             "device_id": "aa:bb:cc:11:22:33",
             "session_id": "sess-pt",
             "turn": 1,
@@ -2712,16 +2487,17 @@ fn process_trace_prefixed_wav_pairs_with_trace_audio_label_and_respects_disabled
             .is_some_and(|u| u.starts_with("data:audio/wav;base64,"))
     );
 
+    let label_canary = "过程记录隐私真值CANARY_三毫米椴木";
     builtin
         .asr_corpus_manage(&serde_json::json!({
             "action": "trace_label",
-            "date": date,
+            "date": &date,
             "device_id": "aa:bb:cc:11:22:33",
             "session_id": "sess-pt",
             "turn": 1,
             "at_ms": now_ms + 1_000,
             "raw_text": "三毫米段木",
-            "reference_text": "三毫米椴木",
+            "reference_text": label_canary,
             "input_source": "live_mic",
             "verified_correct": false
         }))
@@ -2734,26 +2510,27 @@ fn process_trace_prefixed_wav_pairs_with_trace_audio_label_and_respects_disabled
     );
 
     let st = builtin.status();
+    assert!(st.get("asr_corpus").is_none());
     let traces = st["debug_traces"].as_array().unwrap();
-    let disabled_trace = traces
+    let no_wav_trace = traces
         .iter()
-        .find(|t| t["session_id"] == "sess-disabled")
+        .find(|t| t["session_id"] == "sess-no-wav")
         .unwrap();
-    assert_eq!(disabled_trace["has_audio"], false);
-    assert!(disabled_trace["reference_text"].is_null());
+    assert_eq!(no_wav_trace["has_audio"], false);
+    assert!(no_wav_trace["reference_text"].is_null());
 
     let pt_trace = traces
         .iter()
         .find(|t| t["session_id"] == "sess-pt")
         .unwrap();
     assert_eq!(pt_trace["has_audio"], true);
-    assert_eq!(pt_trace["reference_text"], "三毫米椴木");
+    assert_eq!(pt_trace["reference_text"], label_canary);
     assert_eq!(
         pt_trace["trace_audio_file"],
         format!("{date}/voice-files/{prefixed_name}")
     );
 
     let bundle_json = serde_json::to_string(&builtin.diagnostics_bundle()).unwrap();
-    assert!(!bundle_json.contains("停用语料隐私真值CANARY"));
+    assert!(!bundle_json.contains(label_canary));
     assert!(!bundle_json.contains(&prefixed_name));
 }

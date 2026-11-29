@@ -27,12 +27,6 @@ libc = "0.2"
 [dev-dependencies]
 # 测试不读写 macOS 真实登录钥匙串（见 laser-runtime 的 test-memory-secret-store）
 laser-runtime = { path = "../laser-runtime", features = ["test-memory-secret-store"] }
-# 仅离线测试夹具（model_proxy / docker_plan）使用
-tokio = { workspace = true, features = ["rt-multi-thread", "time", "sync", "macros"] }
-reqwest = { workspace = true, features = ["blocking", "json", "rustls"] }
-getrandom.workspace = true
-rcgen.workspace = true
-rustls.workspace = true
 tempfile.workspace = true
 
 [lints]

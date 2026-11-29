@@ -105,10 +105,6 @@ pub struct TurnDetail {
     pub first_audio_frame_at_ms: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub peak_uplink_level: Option<u8>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub corpus_date: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub corpus_turn_id: Option<String>,
     /// n147 本轮通过本地兜底合成产出的句数（0 表示全部由主合成完成）
     #[serde(default)]
     pub tts_fallback_sentences: u32,
@@ -732,6 +728,15 @@ impl LiveState {
                     details.pop_front();
                 }
             }
+        }
+    }
+
+    /// 停止快路径在启动紧急停止任务后补写过程记录用户录音相对路径。
+    pub fn set_turn_trace_audio_file(&self, turn_id: &str, file: Option<String>) {
+        if let Ok(mut details) = self.turn_details.lock()
+            && let Some(existing) = details.iter_mut().find(|d| d.turn_id == turn_id)
+        {
+            existing.trace_audio_file = file;
         }
     }
 

@@ -9,7 +9,7 @@
 | `crates/laser-contracts` | 跨 crate 共享的强类型模型与 JSON Schema，无内部依赖 |
 | `crates/laser-core` | 纯算法（字体、光栅、矢量、G-code、材料推荐、参数范围），不做 I/O |
 | `crates/laser-device` | 串口 / Telnet 传输、握手、预检、流控、实时字节、`FakeGrbl` |
-| `crates/laser-runtime` | 激光与语音共用的运行时层：`.env` 配置、运行目录、SQLite schema 与各类存储（Agent / 上下文 / 知识库 / 固件）、`RuntimeStore`、旧数据迁移 |
+| `crates/laser-runtime` | 激光与语音共用的运行时层：`.env` 配置、运行目录、SQLite schema 与各类存储（Agent / 上下文 / 知识库 / 固件）、`RuntimeStore` |
 | `crates/laser-tools` | `ToolCatalog` 与不依赖宿主的工具实现 |
 | `crates/laser-mcp` | JSON-RPC 服务、工具分发、小智 WebSocket 桥 |
 | `crates/laser-api` | HTTP 路由、workflow 状态机、发送门禁、材料实验室、配对鉴权、嵌入前端 |
@@ -26,7 +26,7 @@
 | `crates/moss-voice-host` | 内置语音与长期记忆宿主总装配（零 Tauri/UI 依赖，`BuiltinVoice` / `ContextHost` 编排，仅桌面） |
 | `crates/moss-voice-local-proto` | 与本地模型 helper 的帧协议 |
 | `crates/moss-mcp-client` | 第三方 MCP 客户端（stdio / Streamable HTTP），默认拒绝 Ask |
-| `apps/moss-host` | 命令行宿主 `serve` / `migrate` |
+| `apps/moss-host` | 命令行宿主 `serve` |
 | `apps/desktop` | Tauri 2 桌面与 Android 外壳 |
 | `apps/moss-voice-local` | 本地模型 helper（GPL-3.0，独立 Cargo 工作区，不在根 workspace） |
 | `frontend/` | React + Vite；`tests/*.test.mjs` 单测，`tests/e2e/` 端到端 |
@@ -34,7 +34,6 @@
 | `tests/fixtures/` | 字体（编译期嵌入）与示例图片 |
 | `scripts/` | 根目录放日常入口：统一验证 `verify.mjs`、CHANGELOG 归档 `archive-changelog.mjs`、crate 分层 `check-crate-layers.mjs`、仓库规范 `check-repo-hygiene.mjs`、启动器、桌面热重载与快速同步、缓存清理、E2E 调度、安装包构建、发版；另有图标与架构图生成、合成音频夹具生成等开发工具 |
 | `scripts/voice-helper/` | 带语音 helper 的专用安装包构建、包内容核查、原生依赖许可审计与源码收集（NV18） |
-| `scripts/agent-sandbox/` | 本机 Agent 的 Docker 隔离测试镜像与验收脚本（NV13） |
 | `scripts/speaker/` | 声纹标定与 helper 实测（NV16） |
 | `scripts/voice-bench/` | 整条语音链路实测的说话片段生成与结果汇总（配合 `moss-voice-server` 的 `real_local_chain_matrix`）；`endpoint-review.mjs` 从完整过程记录统计判停抢话与白等（n112） |
 | `scripts/laser-bench/` | 激光雕刻机 AI 自主测试（L0 隔离回环模拟机全自动与不变量检查、L1 真机只读白名单核对与脱敏归档，r74） |

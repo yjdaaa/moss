@@ -69,7 +69,7 @@ node scripts/voice-bench/live-xiaozhi-debug.mjs
 ## 前提条件
 
 1. 在 MOSS 桌面端主窗口打开 **语音中心 → 记录与诊断 → 对话记录与排障**。
-2. 勾选 **“同时保存完整过程记录与原始录音（按音源打标，供离线识别测评复用）”**（录音按日期落盘 `<runtime>/logs/process-trace/<日期>/voice-files/`，并在时间线与 `.label.json` 显式区分 `live_mic` / `e2e_playback` / `digital_inject` / `text_inject` 4 种音源；兼容独立语料目录 `<runtime>/asr-corpus/<日期>/`）。
+2. 勾选 **“同时保存完整过程记录与原始录音（按音源打标，供离线识别测评复用）”**（录音按日期落盘 `<runtime>/logs/process-trace/<日期>/voice-files/`，并在时间线与 `.label.json` 显式区分 `live_mic` / `e2e_playback` / `digital_inject` / `text_inject` 4 种音源；脚本仍向后兼容读取本机历史残留的 `<runtime>/asr-corpus/<日期>/` 目录）。
 3. 对着真实小智说测试语料，随后在 **“对话记录与排障”** 逐条点击 **“▶ 听录音”**、**“✓ 识别正确”** 或 **“纠偏此句 → 加入同音纠偏”** 保存真值标注，生成与对应录音同名的 `<录音前缀>.label.json`。
 
 ## 运行方式
@@ -183,7 +183,7 @@ node scripts/voice-bench/xiaozhi-e2e.mjs --max-online 20 --max-minutes 30
 - `summary.json`：各环节通过率、`playback.total_fallback_sentences` / `fallback_turns_count` / `fallback_turns`、`wake_word` / `wake_summary` / `wake_events`、按来源指标 `by_source`、按说话人指标 `by_speaker`、被跳过素材 `skipped_assets`、网上轮换与分批摘要（`online_rotation` / `batch_plan`）、缺失语料 `missing_turns`、P50/P90 耗时、平均 CER 与数字对照差值；
 - `audio-manifest.json`：外放音频清单（含 `source_type`、`audio_origin`、`dataset`、`license`、`source_url`、`skipped_assets` 以及 `wake_word` / `wake_asset` / `wake_events`，绝不复制用户原始录音）。
 
-若开启了完整过程记录（默认开跑期间自动打开）或独立的 `asr-corpus` 采集，外放经真麦克风保存的每条录音都会按对应录音文件名自动生成 `<录音前缀>.label.json`（不覆盖已有标注，正确文字 = 外放原句，`input_source: "e2e_playback"`、`audio_origin: "online-human" | "human-recording"`、`dataset` / `license`、`label_source: "e2e-playback"` 及说话人信息）；`--compare-digital` 数字对照注入绝不写入 `asr-corpus`。
+若开启了完整过程记录（默认开跑期间自动打开），外放经真麦克风保存的每条录音都会按对应录音文件名自动生成 `<录音前缀>.label.json`（不覆盖已有标注，正确文字 = 外放原句，`input_source: "e2e_playback"`、`audio_origin: "online-human" | "human-recording"`、`dataset` / `license`、`label_source: "e2e-playback"` 及说话人信息）。
 
 ## 语料编写规范
 

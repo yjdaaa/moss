@@ -191,8 +191,6 @@ struct Listening {
     stream: Option<(AsrStream, Option<Resampler>)>,
     /// 最新流式中间识别文字（用于半截话防抢话判定与路由预热）
     last_interim: String,
-    /// VB1 语料采集开启时记录本轮流式中间识别序列（关闭时保持为空）
-    interims: Vec<crate::asr_corpus::InterimEntry>,
     /// 防抖中的流式预热任务（新 interim 到达时替换；同句进入静音判停时直接唤醒复用，避免自撞单槽推理）
     prewarm_task: Option<(
         String,
@@ -441,7 +439,7 @@ struct ActiveTurn {
     device_silent: bool,
     /// VC1 测试时间窗内按模拟处理的真实音频轮次标记
     bench_window: bool,
-    /// VC2 数字音频对照注入轮次标记（不写入 asr-corpus）
+    /// VC2 数字音频对照注入轮次标记
     digital_audio: bool,
     /// 本轮音源类型（`live_mic` / `e2e_playback` / `digital_inject` / `text_inject`）与中文标签
     input_source: &'static str,
@@ -471,10 +469,6 @@ struct ActiveTurn {
     stop_skipped_reason: Option<String>,
     /// VA3 本轮最后一次出错的摘要
     last_error: Option<String>,
-    /// VB1 语料采集开启时的本轮原始上行音频与采样率（仅真实语音、非模拟轮次填充）
-    corpus_audio: Option<(Vec<i16>, u32)>,
-    /// VB1 语料采集开启时的本轮流式中间识别序列
-    corpus_interims: Vec<crate::asr_corpus::InterimEntry>,
     /// n147 本轮通过本地兜底合成的句数、模型名与失败类别
     tts_fallback_sentences: u32,
     tts_fallback_model: Option<String>,
@@ -748,8 +742,8 @@ async fn next_listening_interim(phase: &mut Phase) -> String {
 /// 思考中那阵判停模型没认出人声的声音，识别一下是不是“停”（审查修正：短促的“停”可能短于模型判开口的最短语音）。
 /// 返回识别出的停止说法与启动检测时锁存的测试时间窗标记；不是停止说法或识别失败为 `(None, false)`。没有在查时永远等待。
 async fn next_stop_check(
-    slot: &mut Option<tokio::task::JoinHandle<(Option<String>, bool)>>,
-) -> (Option<String>, bool) {
+    slot: &mut Option<tokio::task::JoinHandle<(Option<(String, Vec<i16>)>, bool)>>,
+) -> (Option<(String, Vec<i16>)>, bool) {
     match slot.as_mut() {
         Some(task) => {
             let result = task.await.ok().unwrap_or((None, false));
@@ -911,8 +905,8 @@ struct ListenAndBargeState {
     utterance_keyword: Option<moss_voice_providers::local::CommandKeyword>,
     /// 一段话说完后继续把尾音送进判停流到这个时刻：命令词模型要在词说完后再听一小段才出结果（n101）
     kws_tail_until: Option<Instant>,
-    /// 思考中判停模型没认出人声的那阵声音正在识别是不是“停”（随任务携带启动时锁存的 `bench_window`）
-    stop_check: Option<tokio::task::JoinHandle<(Option<String>, bool)>>,
+    /// 思考中判停模型没认出人声的那阵声音正在识别是不是“停”（随任务携带该段 PCM 与启动时锁存的 `bench_window`）
+    stop_check: Option<tokio::task::JoinHandle<(Option<(String, Vec<i16>)>, bool)>>,
     /// 最近一次 `listen start` 是否为手动模式
     listen_manual: bool,
     listen_realtime: bool,
@@ -995,8 +989,7 @@ struct Session<'a> {
     mqtt: bool,
     /// n71 常连模式下这一轮对话要结束（说完再见、用户说退出、空闲到期）：在会话循环里关语音通道
     pending_goodbye: Option<String>,
-    /// VB1 拾音结束移交到 `start_turn` 的本轮中间识别序列与可选快停音频
-    pending_corpus_interims: Vec<crate::asr_corpus::InterimEntry>,
+    /// 完整过程记录开启时，由停止快路径入口暂存并移交给 `start_turn` 在派发急停后落盘的用户 PCM 与采样率
     pending_fast_stop_pcm: Option<(Vec<i16>, u32)>,
     /// VC2/VC3 最近 3 秒上行音量窗口与移交到 `start_turn` 的拾音墙钟时间/峰值音量
     recent_uplink_levels: VecDeque<(Instant, u8)>,

@@ -518,17 +518,23 @@ pub(crate) fn voice_step_text(kind: &str, data: &Value) -> String {
                 )
             }
         }
-        "fast_stop" => match text_of(data, "source") {
-            "kws" => "思考中命令词模型听到“停”，不等识别直接走停止快路径".to_owned(),
-            "recheck" => format!(
-                "思考中那阵声音单独识别出停止说法「{}」，打断回答走停止快路径",
-                clip(text_of(data, "text"), 60)
-            ),
-            _ => format!(
-                "边说边识别整句命中停止词「{}」，立即走停止快路径",
-                clip(text_of(data, "text"), 60)
-            ),
-        },
+        "fast_stop" => {
+            let base = match text_of(data, "source") {
+                "kws" => "思考中命令词模型听到“停”，不等识别直接走停止快路径".to_owned(),
+                "recheck" => format!(
+                    "思考中那阵声音单独识别出停止说法「{}」，打断回答走停止快路径",
+                    clip(text_of(data, "text"), 60)
+                ),
+                _ => format!(
+                    "边说边识别整句命中停止词「{}」，立即走停止快路径",
+                    clip(text_of(data, "text"), 60)
+                ),
+            };
+            match data["file"].as_str() {
+                Some(file) => format!("{base}，录音：{file}"),
+                None => base,
+            }
+        }
         "say" => format!("播报固定话术：「{}」", clip(text_of(data, "text"), 80)),
         "text_inject" => format!(
             "文字直通注入{}：「{}」",
@@ -1001,6 +1007,52 @@ impl<'a> Session<'a> {
         )
     }
 
+    /// 停止快路径在紧急停止任务已启动后，补写过程记录事件与用户录音 WAV（零阻塞急停主路径）。
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn trace_fast_stop_input(
+        &self,
+        text: &str,
+        source: crate::conversation::FastStopSource,
+        kind: TurnKind,
+        in_bench_window: bool,
+        digital_audio: bool,
+        pcm: Option<&(Vec<i16>, u32)>,
+        trace: Option<&laser_runtime::ProcessTrace>,
+    ) -> Option<String> {
+        let trace = trace?;
+        let turn_no = self.turn_number;
+        let flow = turn_flow(self.device_id, turn_no);
+        let kind_str = format!("{kind:?}");
+        let kind_label = turn_kind_label(&kind_str).to_owned();
+        let (input_source, input_source_label) =
+            classify_turn_input_source(false, digital_audio, in_bench_window);
+        let file = pcm.and_then(|(samples, sample_rate)| {
+            self.trace_audio_for(trace, turn_no, "user", samples, *sample_rate)
+        });
+        let mut payload = serde_json::json!({
+            "turn_kind": kind_str,
+            "turn_kind_label": kind_label,
+            "input_source": input_source,
+            "input_source_label": input_source_label,
+            "bench_window": in_bench_window,
+            "digital_audio": digital_audio,
+            "text": text,
+            "source": source.key(),
+        });
+        if let (Some((samples, sample_rate)), Some(obj)) = (pcm, payload.as_object_mut()) {
+            obj.insert("sample_rate".into(), Value::from(*sample_rate));
+            obj.insert(
+                "duration_ms".into(),
+                Value::from((samples.len() as u64) * 1000 / u64::from((*sample_rate).max(1))),
+            );
+            if let Some(ref f) = file {
+                obj.insert("file".into(), Value::String(f.clone()));
+            }
+        }
+        self.trace_record_in(trace, &flow, turn_no, "fast_stop", payload);
+        file
+    }
+
     /// 轮次开始：记下这一轮的输入（用户录音 / 快路径识别文字 / 固定话术 / 后台播报），并返回落盘的用户录音相对路径。
     /// `start_turn` 调用时 `self.turn` 尚未写入新轮次，这里显式使用本轮固定的 `trace` 与新的 `self.turn_number`。
     pub(super) fn trace_turn_input(
@@ -1043,23 +1095,7 @@ impl<'a> Session<'a> {
                 );
                 file
             }
-            TurnInput::FastStop { text, source } => {
-                self.trace_record_in(
-                    trace,
-                    &flow,
-                    turn_no,
-                    "fast_stop",
-                    serde_json::json!({
-                        "turn_kind": kind,
-                        "turn_kind_label": kind_label,
-                        "input_source": input_source,
-                        "input_source_label": input_source_label,
-                        "text": text,
-                        "source": source.key(),
-                    }),
-                );
-                None
-            }
+            TurnInput::FastStop { .. } => None,
             TurnInput::Text {
                 text,
                 simulated,

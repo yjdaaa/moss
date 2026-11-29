@@ -33,7 +33,7 @@ impl RuntimeRoot {
     /// - Linux / 桌面 Unix：`$XDG_DATA_HOME/moss`（绝对路径时）或 `~/.local/share/moss`；
     /// - 缺少对应用户目录环境变量时：回退到当前目录下的 `.runtime`。
     ///
-    /// `resolve(None, None)` 与 `moss-host migrate` 的默认目标都用这个函数，保证两处一致。
+    /// `resolve(None, None)` 使用这个函数作为默认运行目录。
     pub fn default_base() -> std::io::Result<PathBuf> {
         let cwd = std::env::current_dir()?;
         Ok(default_base_from(

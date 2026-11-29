@@ -652,106 +652,10 @@ fn debug_http_api_enforces_auth_ttl_disable_and_completes_full_turn() {
     server.stop();
 }
 
-/// VB1/VB4 端到端验证：开启识别语料采集后，真实小智语音轮次保存 16 kHz 单声道 WAV 与识别元数据，
-/// 而 VA 模拟轮次（文字直通）一律不保存。
-#[test]
-fn asr_corpus_captures_real_utterance_and_skips_simulated_turn() {
-    let temp = tempfile::tempdir().unwrap();
-    let corpus = Arc::new(crate::AsrCorpusStore::new(
-        temp.path().join("asr-corpus"),
-        crate::AsrCorpusConfig {
-            enabled: true,
-            max_items: 500,
-            max_days: 7,
-        },
-    ));
-    let asr = Arc::new(FakeAsr {
-        replies: Mutex::new(VecDeque::from([Ok("三毫米段木刻字".into())])),
-        ..Default::default()
-    });
-    let llm = Arc::new(FakeLlm {
-        rounds: Mutex::new(VecDeque::from([
-            say(&["好的，收到三毫米椴木刻字。"]),
-            say(&["模拟轮次已收到。"]),
-        ])),
-        ..Default::default()
-    });
-    let settings = ConversationSettings {
-        asr_corrections: vec![("段木".into(), "椴木".into())],
-        ..Default::default()
-    };
-    let conversation = Conversation::new(
-        asr,
-        llm,
-        Arc::new(FakeTts::default()),
-        Arc::new(SimTestTools::default()),
-        settings,
-    );
-    let registry = Arc::new(FakeRegistry::default());
-    let server = VoiceServer::start(
-        ServerConfig {
-            bind: IpAddr::V4(Ipv4Addr::LOCALHOST),
-            ws_port: 0,
-            http_port: 0,
-            mode: ServerMode::Chat,
-            conversation: Some(Arc::new(conversation)),
-            asr_corpus: Some(corpus.clone()),
-            idle_timeout: Duration::from_secs(60),
-            ..ServerConfig::default()
-        },
-        registry.clone(),
-    )
-    .unwrap();
-    let mut device = chat_device(&server, &registry, 1);
-    wait_until("设备会话上线", || {
-        !server.active_device_sessions().is_empty()
-    });
-
-    // 1. 真实语音轮次（手动拾音送入上行音频）应写入 1 条 16 kHz WAV + JSON
-    speak_manual(&mut device, 1, 500);
-    let _ = collect_items(&mut device);
-    wait_until("真实语音语料落盘", || {
-        corpus.list().map(|v| v.len()).unwrap_or(0) == 1
-    });
-    let items = corpus.list().unwrap();
-    assert_eq!(items.len(), 1);
-    assert!(!items[0].meta.simulated);
-    assert_eq!(items[0].meta.sample_rate, 16_000);
-    assert_eq!(items[0].meta.raw_text, "三毫米段木刻字");
-    assert_eq!(items[0].meta.corrected_text, "三毫米椴木刻字");
-
-    // 2. VA 模拟文字直通轮次绝不能写入语料库
-    let ack = server
-        .inject_text(DEVICE, "帮我查激光机状态", true)
-        .unwrap();
-    let _ = collect_items(&mut device);
-    wait_until("模拟轮次结束", || {
-        server
-            .turn_detail(&ack.turn_id)
-            .is_some_and(|d| d.status == "done")
-    });
-    assert_eq!(
-        corpus.list().unwrap().len(),
-        1,
-        "模拟轮次不得保存进识别语料"
-    );
-
-    server.stop();
-}
-
 /// VC1 核心安全测试：打开测试时间窗后，真实音频轮次的发送与移动被模拟门禁拒绝、有加工任务时停止快路径不发急停、
-/// 对话记录标为“模拟（整体测试）”、真实外放录音仍可落盘到 asr-corpus；主动关闭时间窗后立刻恢复普通轮次并记录事件。
+/// 对话记录标为“模拟（整体测试）”；主动关闭时间窗后立刻恢复普通轮次并记录事件。
 #[test]
 fn vc1_bench_window_locks_real_audio_turns_skips_estop_and_restores_after_close() {
-    let temp = tempfile::tempdir().unwrap();
-    let corpus = Arc::new(crate::AsrCorpusStore::new(
-        temp.path().join("asr-corpus"),
-        crate::AsrCorpusConfig {
-            enabled: true,
-            max_items: 500,
-            max_days: 7,
-        },
-    ));
     let tools = Arc::new(SimTestTools::default());
     tools.strict_mode.store(true, Ordering::Release);
     let asr = Arc::new(FakeAsr {
@@ -816,7 +720,6 @@ fn vc1_bench_window_locks_real_audio_turns_skips_estop_and_restores_after_close(
             http_port: 0,
             mode: ServerMode::Chat,
             conversation: Some(Arc::new(conversation)),
-            asr_corpus: Some(corpus.clone()),
             idle_timeout: Duration::from_secs(60),
             ..ServerConfig::default()
         },
@@ -904,19 +807,12 @@ fn vc1_bench_window_locks_real_audio_turns_skips_estop_and_restores_after_close(
     assert!(d1.speech_began_at_ms.is_some());
     assert!(d1.speech_end_at_ms.is_some());
     assert!(d1.first_audio_frame_at_ms.is_some());
-    assert!(d1.corpus_date.is_some() && d1.corpus_turn_id.is_some());
     assert_eq!(d1.tools.iter().filter(|t| t.blocked).count(), 2);
 
     // 对话记录面板标为 bench_window = true（前端渲染“模拟（整体测试）”）
     let traces = server.status().debug_traces;
     assert_eq!(traces.len(), 1);
     assert!(traces[0].simulated && traces[0].bench_window);
-
-    // VC3 #7：外放真实麦克风语音在时间窗内仍可保存进 asr-corpus 供自动标注
-    wait_until("时间窗内真实音频写入 asr-corpus", || {
-        corpus.list().map(|v| v.len()).unwrap_or(0) == 1
-    });
-    assert!(corpus.list().unwrap()[0].meta.bench_window);
 
     // 3. 时间窗内有激光任务在跑时，真实音频说“停”绝不发急停
     tools.active_laser_job.store(true, Ordering::Release);
@@ -1181,9 +1077,9 @@ fn vc1_bench_window_auto_closes_on_timeout_disconnect_disable_and_token_expiry()
 }
 
 /// VC2 + VC5：数字音频注入仅允许在测试时间窗内使用（窗外 403）、新接口全部经过鉴权与 Origin 校验，
-/// 且数字音频注入走完整 VAD/ASR/对话链路但不落盘进 asr-corpus。
+/// 且数字音频注入走完整 VAD/ASR/对话链路。
 #[test]
-fn vc2_digital_audio_inject_requires_bench_window_enforces_auth_and_skips_asr_corpus() {
+fn vc2_digital_audio_inject_requires_bench_window_and_enforces_auth() {
     fn encode_base64_for_test(bytes: &[u8]) -> String {
         const TABLE: &[u8; 64] =
             b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
@@ -1208,15 +1104,6 @@ fn vc2_digital_audio_inject_requires_bench_window_enforces_auth_and_skips_asr_co
         out
     }
 
-    let temp = tempfile::tempdir().unwrap();
-    let corpus = Arc::new(crate::AsrCorpusStore::new(
-        temp.path().join("asr-corpus"),
-        crate::AsrCorpusConfig {
-            enabled: true,
-            max_items: 500,
-            max_days: 7,
-        },
-    ));
     let asr = Arc::new(FakeAsr {
         replies: Mutex::new(VecDeque::from([Ok("三毫米椴木参数".into())])),
         ..Default::default()
@@ -1240,7 +1127,6 @@ fn vc2_digital_audio_inject_requires_bench_window_enforces_auth_and_skips_asr_co
             http_port: 0,
             mode: ServerMode::Chat,
             conversation: Some(Arc::new(conversation)),
-            asr_corpus: Some(corpus.clone()),
             idle_timeout: Duration::from_secs(60),
             ..ServerConfig::default()
         },
@@ -1355,7 +1241,6 @@ fn vc2_digital_audio_inject_requires_bench_window_enforces_auth_and_skips_asr_co
     assert_eq!(detail["bench_window"], true);
     assert_eq!(detail["digital_audio"], true);
     assert_eq!(detail["injected_text"], "三毫米椴木参数");
-    assert!(detail["corpus_turn_id"].is_null());
     assert!(
         !asr.heard.lock().unwrap().is_empty(),
         "数字音频注入必须经过真实 ASR 识别"
@@ -1370,13 +1255,6 @@ fn vc2_digital_audio_inject_requires_bench_window_enforces_auth_and_skips_asr_co
         .json()
         .unwrap();
     assert_eq!(turns_res["turns"][0]["turn_id"], turn_id);
-
-    // 数字对照音频绝不进入 asr-corpus
-    std::thread::sleep(Duration::from_millis(80));
-    assert!(
-        corpus.list().unwrap().is_empty(),
-        "服务端数字音频对照注入不得写入 asr-corpus"
-    );
 
     server.stop();
 }

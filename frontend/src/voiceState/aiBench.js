@@ -153,12 +153,10 @@ export function aiBenchChecklistView(status) {
     }))
     .filter((w) => w.device_id);
 
-  const asrCorpus = status?.asr_corpus && typeof status.asr_corpus === "object" ? status.asr_corpus : {};
-  const corpusEnabled = asrCorpus.enabled === true || status?.process_trace_enabled === true;
+  const corpusEnabled = status?.process_trace_enabled === true;
   const traces = Array.isArray(status?.debug_traces) ? status.debug_traces : [];
-  const traceLabeledCount = traces.filter((t) => Boolean(t?.reference_text)).length;
-  const totalCorpusCount = (Number(asrCorpus.total_count) || 0) + traces.filter((t) => Boolean(t?.has_audio)).length;
-  const labeledCount = Math.max(Number(asrCorpus.labeled_count) || 0, traceLabeledCount);
+  const labeledCount = traces.filter((t) => Boolean(t?.has_audio && t?.reference_text)).length;
+  const totalCorpusCount = traces.filter((t) => Boolean(t?.has_audio)).length;
 
   const benchRec =
     status?.bench_recordings && typeof status.bench_recordings === "object"

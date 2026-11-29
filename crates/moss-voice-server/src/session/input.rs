@@ -251,7 +251,10 @@ impl<'a> Session<'a> {
                 &text,
                 &conversation.settings.asr_corrections,
             );
-            (crate::fast::is_stop(&text).then_some(text), latched_bench)
+            (
+                crate::fast::is_stop(&text).then_some((text, head)),
+                latched_bench,
+            )
         }));
     }
 
@@ -260,6 +263,7 @@ impl<'a> Session<'a> {
         &mut self,
         socket: &mut crate::link::Link,
         stop: Option<String>,
+        stop_pcm: Option<Vec<i16>>,
         source: crate::conversation::FastStopSource,
         latched_bench: bool,
     ) -> Result<(), String> {
@@ -281,6 +285,13 @@ impl<'a> Session<'a> {
         if self.turn.is_some() || self.listen.paused.is_some() {
             self.interrupt(socket, "用户说停").await?;
         }
+        self.pending_fast_stop_pcm = if self.trace_handle().is_some() {
+            stop_pcm
+                .filter(|pcm| !pcm.is_empty())
+                .map(|pcm| (pcm, self.uplink_rate))
+        } else {
+            None
+        };
         self.pending_bench_window = stop_in_bench;
         self.start_turn(TurnInput::FastStop { text, source }, TurnKind::Answer);
         Ok(())

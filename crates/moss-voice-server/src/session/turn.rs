@@ -102,15 +102,24 @@ impl<'a> Session<'a> {
             .as_ref()
             .filter(|t| t.enabled())
             .map(laser_runtime::ProcessTrace::scoped);
+        let fast_stop_pcm = self.pending_fast_stop_pcm.take();
+        let fast_stop_meta = match &input {
+            TurnInput::FastStop { text, source } => Some((text.clone(), *source)),
+            _ => None,
+        };
         let (input_source, input_source_label) =
             trace::classify_turn_input_source(is_text_inject, digital_audio, in_bench_window);
-        let trace_audio_file = self.trace_turn_input(
-            &input,
-            kind,
-            in_bench_window,
-            digital_audio,
-            turn_trace.as_ref(),
-        );
+        let mut trace_audio_file = if fast_stop_meta.is_none() {
+            self.trace_turn_input(
+                &input,
+                kind,
+                in_bench_window,
+                digital_audio,
+                turn_trace.as_ref(),
+            )
+        } else {
+            None
+        };
         let trace_tts = turn_trace.as_ref().map(|_| Vec::new());
         let recording_offset =
             if kind == TurnKind::Answer && !matches!(&input, TurnInput::Text { .. }) {
@@ -121,34 +130,6 @@ impl<'a> Session<'a> {
         let injected_text = match &input {
             TurnInput::Text { text, .. } => Some(text.clone()),
             _ => None,
-        };
-        let corpus_enabled = self
-            .shared
-            .config
-            .asr_corpus
-            .as_ref()
-            .is_some_and(|store| store.is_enabled());
-        // VB1 + VC3 #7：仅真实麦克风上行语音（含整体测试时间窗内的外放录音）可进入 asr-corpus；
-        // VA 文字直通与 VC2 服务端数字音频对照注入绝不进入 asr-corpus。
-        let allow_corpus_capture =
-            kind == TurnKind::Answer && corpus_enabled && !is_text_inject && !digital_audio;
-        let corpus_interims = if allow_corpus_capture {
-            std::mem::take(&mut self.pending_corpus_interims)
-        } else {
-            self.pending_corpus_interims.clear();
-            Vec::new()
-        };
-        let fast_stop_pcm = self.pending_fast_stop_pcm.take();
-        let corpus_audio = if allow_corpus_capture {
-            match &input {
-                TurnInput::Utterance {
-                    pcm, sample_rate, ..
-                } if !pcm.is_empty() => Some((pcm.clone(), *sample_rate)),
-                TurnInput::FastStop { .. } => fast_stop_pcm,
-                _ => None,
-            }
-        } else {
-            None
         };
         let (speech_began_at_ms, speech_end_at_ms, peak_uplink_level) =
             if kind == TurnKind::Answer && !is_text_inject {
@@ -295,8 +276,6 @@ impl<'a> Session<'a> {
                 speech_end_at_ms,
                 first_audio_frame_at_ms: None,
                 peak_uplink_level,
-                corpus_date: None,
-                corpus_turn_id: None,
                 tts_fallback_sentences: 0,
                 tts_fallback_model: None,
                 tts_fallback_reasons: Vec::new(),
@@ -344,6 +323,23 @@ impl<'a> Session<'a> {
             live_bench_window,
             self.tts_prefetch_disabled.clone(),
         );
+        if let Some((ref stop_text, stop_source)) = fast_stop_meta {
+            trace_audio_file = self.trace_fast_stop_input(
+                stop_text,
+                stop_source,
+                kind,
+                in_bench_window,
+                digital_audio,
+                fast_stop_pcm.as_ref(),
+                turn_trace.as_ref(),
+            );
+            if kind == TurnKind::Answer && trace_audio_file.is_some() {
+                self.shared.state.set_turn_trace_audio_file(
+                    &format!("{}:{}", self.session_id, self.turn_number),
+                    trace_audio_file.clone(),
+                );
+            }
+        }
         if let Some(mut replaced) = self.turn.replace(ActiveTurn {
             turn_number: self.turn_number,
             person_scope: None,
@@ -408,8 +404,6 @@ impl<'a> Session<'a> {
             playback_stall_ms: 0,
             stop_skipped_reason: None,
             last_error: None,
-            corpus_audio,
-            corpus_interims,
             tts_fallback_sentences: 0,
             tts_fallback_model: None,
             tts_fallback_reasons: Vec::new(),
