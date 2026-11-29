@@ -4,6 +4,13 @@
 
 ## [Unreleased]
 
+### 本地语音合成新增 MeloTTS 中英双语 VITS（单女声，适合念英文单词与型号）（2026-11-29）
+
+- **现象**：现有轻量本地合成在朗读夹杂英文单词或模型型号（如“Monday”“Qwen3”）时发音不够自然，缺少专门的中英双语轻量 VITS 模型。
+- **根因与修复**：按内置语音技术书 n169：① `local_models::CATALOG` 新增 `melo_tts_zh_en`（`Engine::Vits`，单女声按单音色处理、支持调语速），沿用现有发布镜像机制拉取 `tts-models/vits-melo-tts-zh_en.tar.bz2`（167.0 MB，实测核对 SHA-256 与 7 项必需文件/词典目录，`tts_voice_catalog` 同步登记音色元数据）；② `apps/moss-voice-local` 在 `TtsEngine::Vits` 分支复用现有协议，非 `moss.onnx` 目录直接加载真实 `model.onnx`（避开官方包内 133 字节 LFS 指针 `model.int8.onnx`）、`lexicon.txt`、`tokens.txt` 与 `phone.fst,date.fst,number.fst` 读法规则；前端直接出现在普通本地合成列表并支持下载、选用与试听，方案卡片、默认模型与安全门禁不变。
+- **验证**：`node scripts/verify.mjs --affected --fmt-write` 与 `apps/moss-voice-local` 的 `cargo build` / `cargo test`（25 项）全部通过（覆盖 `melo_vits_tts_config_loads_direct_model_lexicon_and_plain_rule_fsts`、`every_tts_model_in_catalog_has_complete_voice_and_language_metadata`、`n169_melo_tts_maps_vits_engine_and_saves_single_speaker_in_local_settings` 及前端 `voiceState.test.mjs`）；已用真实模型在本机手动合成“今天是 Monday，用 Qwen3 模型”核对通过（耗时 447 ms，产出 2.95 秒 44.1 kHz 音频）。
+- **关联**：`crates/moss-voice/src/{local_models,tts_voices}.rs`、`apps/moss-voice-local/src/main.rs`、`crates/moss-voice-host/src/builtin/local_runtime_tests.rs`、`frontend/src/voiceState/modelSources.js`。
+
 ### 本地语音识别新增流式 Paraformer（中英双语 int8，边说边出字）（2026-11-29）
 
 - **现象**：本地流式识别此前只有流式 Zipformer（X-ASR），缺少小智官方免费入门配置同款思路的阿里 Paraformer 流式识别可选模型。

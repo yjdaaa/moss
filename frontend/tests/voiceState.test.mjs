@@ -3618,6 +3618,45 @@ test("n168 本地流式 Paraformer 识别：本地模型分组、混搭来源选
   assert.equal(sourceView.activeText, "本地（Paraformer 流式识别（中英双语））");
 });
 
+test("n169 本地 MeloTTS 中英合成：出现在本地合成列表、按单音色可调语速且不改方案卡片", async () => {
+  const { builtinSectionSourceView, localTtsSpeedFixed, selectedVoices, VOICE_SCHEME_CARDS } =
+    await import("../src/voiceState.js");
+  const models = [
+    { id: "kokoro", kind: "tts", engine: "kokoro", label: "Kokoro 合成 v1.0", installed: false, voices: { default: 50, max: 53, hint: "" } },
+    {
+      id: "melo_tts_zh_en",
+      kind: "tts",
+      engine: "vits",
+      label: "MeloTTS 中英合成（单女声）",
+      note: "中英混着说更自然，适合念英文单词和型号。",
+      size: 167_006_755,
+      voices: null,
+      speed_adjustable: true,
+      installed: true,
+    },
+  ];
+  const groups = localModelGroups(models);
+  const ttsGroup = groups.find((g) => g.kind === "tts");
+  assert.deepEqual(
+    ttsGroup.models.map((m) => m.id),
+    ["kokoro", "melo_tts_zh_en"],
+  );
+  const form = localSettingsForm({ tts: true, tts_model: "kokoro", tts_speaker: 50, tts_speed: 1 });
+  const selected = selectLocalModel(form, models, "tts", "melo_tts_zh_en");
+  assert.equal(selected.tts_model, "melo_tts_zh_en");
+  assert.equal(selectedVoices(selected, models), null, "单音色模型不展示多音色输入");
+  assert.equal(localTtsSpeedFixed(models[1]), false, "MeloTTS 支持语速调节");
+  const sourceView = builtinSectionSourceView("tts", {
+    local: { settings: { tts: true, tts_model: "melo_tts_zh_en" }, models },
+  });
+  assert.equal(sourceView.selectValue, "local:melo_tts_zh_en");
+  assert.equal(sourceView.localReady, true);
+  assert.equal(sourceView.activeText, "本地（MeloTTS 中英合成（单女声））");
+  for (const card of VOICE_SCHEME_CARDS) {
+    assert.notEqual(card.tts, "melo_tts_zh_en", "方案卡片保持不变");
+  }
+});
+
 
 
 

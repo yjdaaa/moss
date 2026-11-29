@@ -303,7 +303,7 @@ fn build_qwen3_tts_speaker(idx: usize) -> TtsSpeakerMeta {
     }
 }
 
-/// 查询指定本地合成模型（`kokoro` / `kokoro_v11` / `matcha_zh_en` / `qwen3_tts_0_6b` / `qwen3_tts_1_7b` / `zipvoice_distill` / `moss_vits`）的语言包与全量音色目录。
+/// 查询指定本地合成模型（`kokoro` / `kokoro_v11` / `matcha_zh_en` / `melo_tts_zh_en` / `qwen3_tts_0_6b` / `qwen3_tts_1_7b` / `zipvoice_distill` / `moss_vits`）的语言包与全量音色目录。
 pub fn tts_voice_catalog(model_id: &str) -> Option<TtsModelVoiceCatalog> {
     let spec = spec_of(model_id, ModelKind::Tts)?;
     let default_speaker = spec.voices.map(|v| v.default).unwrap_or(0);
@@ -322,6 +322,17 @@ pub fn tts_voice_catalog(model_id: &str) -> Option<TtsModelVoiceCatalog> {
             id: 0,
             code: "matcha_zh_en",
             name: "标准中英女声".to_owned(),
+            gender: "female",
+            gender_label: "女声",
+            lang: "zh",
+            lang_label: "中文普通话（中英混读）",
+            sample_text: SAMPLE_ZH,
+            recommended_for_zh: true,
+        }],
+        "melo_tts_zh_en" => vec![TtsSpeakerMeta {
+            id: 0,
+            code: "melo_zh_en",
+            name: "MeloTTS 中英女声".to_owned(),
             gender: "female",
             gender_label: "女声",
             lang: "zh",

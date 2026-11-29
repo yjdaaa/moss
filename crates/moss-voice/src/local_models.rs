@@ -131,7 +131,7 @@ pub enum Engine {
     SpeechCppTts,
     /// Qwen3-TTS 1.7B Base 零样本声音克隆，由 `audio.cpp` `audiocpp_server` 运行（n131）
     AudioCppTts,
-    /// 单说话人中文 VITS（注音符号输入；MOSS 原声，n122）
+    /// 单说话人中文 VITS（注音符号输入；MOSS 原声，n122）与 MeloTTS 中英双语 VITS（n169）
     Vits,
     Laya,
     OneJev,
@@ -418,9 +418,19 @@ const STREAMING_PARAFORMER_EXTRAS: [ExtraFile; 2] = [
     },
 ];
 
+const MELO_TTS_ZH_EN_FILES: [&str; 7] = [
+    "model.onnx",
+    "lexicon.txt",
+    "tokens.txt",
+    "dict",
+    "phone.fst",
+    "date.fst",
+    "number.fst",
+];
+
 /// 内置清单。SHA-256 取自官方发布页对各资产给出的摘要（并与实际下载的文件逐一核对一致）。
 /// 前三项是 NV6 的默认模型，其余为可选模型。
-pub const CATALOG: [ModelSpec; 31] = [
+pub const CATALOG: [ModelSpec; 32] = [
     ModelSpec {
         id: "campplus_sv_zh_cn_16k_common",
         kind: ModelKind::Speaker,
@@ -633,6 +643,23 @@ pub const CATALOG: [ModelSpec; 31] = [
             sha256: "b599142a1fb8ff03de3e84ac35ff537c619e56f4267a6fe894851a42844acf9e",
             size: 53_882_848,
         }],
+        voices: None,
+    },
+    ModelSpec {
+        id: "melo_tts_zh_en",
+        kind: ModelKind::Tts,
+        engine: Engine::Vits,
+        label: "MeloTTS 中英合成（单女声）",
+        note: "中英混着说更自然，适合念英文单词和型号。",
+        // k2-fsa/sherpa-onnx tts-models 发布页 vits-melo-tts-zh_en.tar.bz2（2024-11-03 上传，MIT 许可；2026-11-29 实际下载核对）
+        path: "tts-models/vits-melo-tts-zh_en.tar.bz2",
+        sha256: "e58351ed7149f290a54534538badd4077cdbe6fddc964b24d0bee870415d1514",
+        size: 167_006_755,
+        archive: Archive::TarBz2 {
+            dir: "vits-melo-tts-zh_en",
+        },
+        required: &MELO_TTS_ZH_EN_FILES,
+        extras: &[],
         voices: None,
     },
     ModelSpec {
@@ -3201,6 +3228,7 @@ mod local_vision_catalog_tests {
             "kokoro",
             "kokoro_v11",
             "matcha_zh_en",
+            "melo_tts_zh_en",
             "zipvoice_distill",
             "moss_vits",
         ] {
@@ -3258,5 +3286,15 @@ mod local_vision_catalog_tests {
         let para_bases = resolve_download_bases(paraformer, DEFAULT_BASE);
         assert_eq!(para_bases[0], DEFAULT_STREAMING_PARAFORMER_BASE);
         assert!(para_bases[1].starts_with("https://hf-mirror.com/"));
+
+        let melo = spec_of("melo_tts_zh_en", ModelKind::Tts).unwrap();
+        assert_eq!(melo.engine, Engine::Vits);
+        assert_eq!(melo.voices, None);
+        assert_eq!(melo.download_size(), 167_006_755);
+        assert_eq!(melo.required, &MELO_TTS_ZH_EN_FILES);
+        assert_eq!(
+            resolve_download_bases(melo, DEFAULT_BASE),
+            vec![DEFAULT_BASE.to_owned()]
+        );
     }
 }

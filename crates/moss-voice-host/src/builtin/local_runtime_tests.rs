@@ -2261,3 +2261,39 @@ fn n168_streaming_paraformer_maps_engine_and_saves_in_local_settings() {
         "paraformer_streaming"
     );
 }
+
+#[test]
+fn n169_melo_tts_maps_vits_engine_and_saves_single_speaker_in_local_settings() {
+    let temp = tempfile::tempdir().unwrap();
+    let host =
+        Arc::new(laser_host::HostApplication::init_with_runtime_dir(Some(temp.path())).unwrap());
+    let builtin = init(Some(host)).0.unwrap();
+
+    assert_eq!(
+        super::conversation::helper_tts_engine(Engine::Vits),
+        Some(TtsEngine::Vits)
+    );
+
+    let status = builtin.status();
+    let melo = status["local"]["models"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["id"] == "melo_tts_zh_en")
+        .expect("local.models 应包含 melo_tts_zh_en");
+    assert_eq!(melo["kind"], "tts");
+    assert_eq!(melo["engine"], "vits");
+    assert!(melo["voices"].is_null(), "单女声模型按单音色处理");
+    assert_eq!(melo["speed_adjustable"], true);
+    assert_eq!(melo["size"], 167_006_755u64);
+
+    let saved = builtin
+        .local_save(&serde_json::json!({
+            "tts": true,
+            "tts_model": "melo_tts_zh_en",
+            "tts_speed": 1.1
+        }))
+        .unwrap();
+    assert_eq!(saved["local"]["settings"]["tts"], true);
+    assert_eq!(saved["local"]["settings"]["tts_model"], "melo_tts_zh_en");
+}

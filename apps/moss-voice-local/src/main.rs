@@ -1335,24 +1335,45 @@ fn tts_config_and_vits_words(
             ..Default::default()
         },
         TtsEngine::Vits => {
-            let files = vits_zh::prepare_vits_files(dir)?;
-            let model_cfg = OfflineTtsModelConfig {
-                vits: OfflineTtsVitsModelConfig {
-                    model: Some(native_path_string(&files.model)),
-                    lexicon: Some(native_path_string(&files.lexicon)),
-                    tokens: Some(native_path_string(&files.tokens)),
-                    // 小样本微调 VITS 降低随机波形/时长噪声（0.667/0.8 -> 0.5/0.5），减少字音随机飘移
-                    noise_scale: 0.5,
-                    noise_scale_w: 0.5,
-                    length_scale: 1.0,
+            if dir.join("moss.onnx").is_file() {
+                let files = vits_zh::prepare_vits_files(dir)?;
+                let model_cfg = OfflineTtsModelConfig {
+                    vits: OfflineTtsVitsModelConfig {
+                        model: Some(native_path_string(&files.model)),
+                        lexicon: Some(native_path_string(&files.lexicon)),
+                        tokens: Some(native_path_string(&files.tokens)),
+                        // 小样本微调 VITS 降低随机波形/时长噪声（0.667/0.8 -> 0.5/0.5），减少字音随机飘移
+                        noise_scale: 0.5,
+                        noise_scale_w: 0.5,
+                        length_scale: 1.0,
+                        ..Default::default()
+                    },
+                    num_threads: inference_threads(),
+                    debug: false,
                     ..Default::default()
-                },
-                num_threads: inference_threads(),
-                debug: false,
-                ..Default::default()
-            };
-            vits_words = Some(files.words);
-            model_cfg
+                };
+                vits_words = Some(files.words);
+                model_cfg
+            } else {
+                // 标准 sherpa-onnx VITS（如 `vits-melo-tts-zh_en`）：归档内 `model.int8.onnx` 为 133 字节 Git LFS 指针，
+                // 必须直接取真实权重 `model.onnx`；sherpa-onnx >= 1.12.15 内置 PhraseMatcher 不再消费 `dict_dir`
+                //（传非空会打印告警），数字/日期/电话读法由下方 `rule_fsts` 统一挂载 `phone.fst,date.fst,number.fst`。
+                OfflineTtsModelConfig {
+                    vits: OfflineTtsVitsModelConfig {
+                        model: Some(require(&dir.join("model.onnx"))?),
+                        lexicon: Some(require(&dir.join("lexicon.txt"))?),
+                        tokens: Some(require(&dir.join("tokens.txt"))?),
+                        data_dir: dir
+                            .join("espeak-ng-data")
+                            .is_dir()
+                            .then(|| native_path_string(&dir.join("espeak-ng-data"))),
+                        ..Default::default()
+                    },
+                    num_threads: inference_threads(),
+                    debug: false,
+                    ..Default::default()
+                }
+            }
         }
     };
     Ok((
@@ -1414,7 +1435,13 @@ fn tts_worker(jobs: Receiver<Job>, out: Out, loaded: Arc<Loaded>) {
                         TtsEngine::Kokoro => "Kokoro",
                         TtsEngine::Matcha => "Matcha",
                         TtsEngine::ZipVoice => "ZipVoice",
-                        TtsEngine::Vits => "MOSS 原声（VITS）",
+                        TtsEngine::Vits => {
+                            if dir_path.join("moss.onnx").is_file() {
+                                "MOSS 原声（VITS）"
+                            } else {
+                                "VITS"
+                            }
+                        }
                     };
                     let created = OfflineTts::create(&config)
                         .ok_or_else(|| format!("{name} 模型加载失败"))?;
@@ -2535,6 +2562,60 @@ mod tests {
                 .tokens
                 .as_deref()
                 .is_some_and(|p| p.ends_with("tokens.txt"))
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn melo_vits_tts_config_loads_direct_model_lexicon_and_plain_rule_fsts() {
+        let dir = std::env::temp_dir().join(format!(
+            "moss-voice-local-melo-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        std::fs::create_dir_all(dir.join("dict")).unwrap();
+        // 复现官方 vits-melo-tts-zh_en.tar.bz2 内 133 字节 Git LFS 指针 model.int8.onnx，不得被误选
+        std::fs::write(
+            dir.join("model.int8.onnx"),
+            b"version https://git-lfs.github.com/spec/v1\n",
+        )
+        .unwrap();
+        std::fs::write(dir.join("tokens.txt"), "_ 0\n").unwrap();
+        std::fs::write(dir.join("lexicon.txt"), "三 s an 1 1\n").unwrap();
+        // 缺少 model.onnx 时报错（不能落到 LFS 指针）
+        assert!(tts_config(&dir, TtsEngine::Vits).is_err());
+
+        std::fs::write(dir.join("model.onnx"), b"real-onnx-stub").unwrap();
+        for fst in ["phone.fst", "date.fst", "number.fst"] {
+            std::fs::write(dir.join(fst), b"stub").unwrap();
+        }
+        let (cfg, vits_words) = tts_config_and_vits_words(&dir, TtsEngine::Vits).unwrap();
+        assert!(vits_words.is_none(), "MeloTTS 走原生词典，不启注音派生");
+        let vits = &cfg.model.vits;
+        assert!(
+            vits.model
+                .as_deref()
+                .is_some_and(|p| p.ends_with("model.onnx"))
+        );
+        assert!(
+            vits.lexicon
+                .as_deref()
+                .is_some_and(|p| p.ends_with("lexicon.txt"))
+        );
+        assert!(
+            vits.tokens
+                .as_deref()
+                .is_some_and(|p| p.ends_with("tokens.txt"))
+        );
+        assert_eq!(vits.dict_dir, None);
+        let fsts = cfg.rule_fsts.unwrap();
+        assert!(
+            ["phone.fst", "date.fst", "number.fst"]
+                .iter()
+                .all(|f| fsts.contains(f))
         );
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -147,6 +147,7 @@ const COMBO_SHORT_NAMES = {
   kokoro: "Kokoro v1.0",
   kokoro_v11: "Kokoro v1.1",
   matcha_zh_en: "Matcha",
+  melo_tts_zh_en: "MeloTTS",
   qwen3_tts_0_6b: "Qwen3-TTS 0.6B",
   qwen3_tts_1_7b: "Qwen3-TTS 1.7B",
   qwen3_tts_1_7b_clone: "Qwen3-TTS 1.7B 声音克隆",
