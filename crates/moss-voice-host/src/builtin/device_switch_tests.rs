@@ -2820,8 +2820,8 @@ fn n151_trace_issue_mark_auto_regression_unmark_path_safety_and_diagnostics_stri
     assert!(row_after_keep["issue"].is_null());
     assert_eq!(row_after_keep["reference_text"], expected_canary);
 
-    // 重新标记后再取消并选择同时移出回归集
-    builtin
+    // 重新标记（n152 新增“没出声 / 没回应”类型）后再取消并选择同时移出回归集
+    let remarked = builtin
         .asr_corpus_manage(&serde_json::json!({
             "action": "trace_mark_issue",
             "date": &date,
@@ -2829,10 +2829,13 @@ fn n151_trace_issue_mark_auto_regression_unmark_path_safety_and_diagnostics_stri
             "session_id": "sess-issue-1",
             "turn": 1,
             "at_ms": now_ms,
-            "issue_type": "voice_wrong",
-            "note": "音色漂移"
+            "issue_type": "no_reply",
+            "note": "小智不出声",
+            "should_reply": true
         }))
         .unwrap();
+    assert_eq!(remarked["label"]["issue"]["type"], "no_reply");
+    assert_eq!(remarked["label"]["issue"]["should_reply"], true);
     let unmark_remove = builtin
         .asr_corpus_manage(&serde_json::json!({
             "action": "trace_unmark_issue",

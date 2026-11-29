@@ -35,8 +35,9 @@ export function LiveDebugTraces({ builtin }) {
   const [localLabels, setLocalLabels] = useState({});
   const [localIssues, setLocalIssues] = useState({});
   const [issueDraftKey, setIssueDraftKey] = useState("");
+  // 问题类型不预选（n152）：此前默认“识别错了”，用户只写备注不改类型时会被错记成识别问题
   const [issueForm, setIssueForm] = useState({
-    issueType: "asr_wrong",
+    issueType: "",
     note: "",
     expectedText: "",
     expectedTool: "",
@@ -282,7 +283,7 @@ export function LiveDebugTraces({ builtin }) {
   const openIssueEditor = (trace, key, currentIssue, currentRefText) => {
     setIssueDraftKey(key);
     setIssueForm({
-      issueType: currentIssue?.type || "asr_wrong",
+      issueType: currentIssue?.type || "",
       note: currentIssue?.note || "",
       expectedText: currentIssue?.expected_text || currentRefText || "",
       expectedTool: currentIssue?.expected_tool || "",
@@ -300,6 +301,10 @@ export function LiveDebugTraces({ builtin }) {
 
   const saveTraceIssue = async (trace, key) => {
     if (!trace?.date) return;
+    if (!issueForm.issueType) {
+      await showAlert("请先选择这轮的问题类型。", { title: "还没选问题类型", tone: "warning" });
+      return;
+    }
     const rawLatency = issueForm.maxLatencyMs.trim();
     let maxLatencyMs = null;
     if (rawLatency) {
@@ -645,12 +650,22 @@ export function LiveDebugTraces({ builtin }) {
                           className={`btn btn-ghost voice-inline-btn${issueForm.issueType === t.key ? " is-selected" : ""}`}
                           aria-pressed={issueForm.issueType === t.key}
                           title={t.hint}
-                          onClick={() => setIssueForm((prev) => ({ ...prev, issueType: t.key }))}
+                          onClick={() =>
+                            setIssueForm((prev) => ({
+                              ...prev,
+                              issueType: t.key,
+                              // 没出声：回放要能检查“该回答却没回答”，未设置时自动要求应答
+                              shouldReply: t.key === "no_reply" && !prev.shouldReply ? "true" : prev.shouldReply,
+                            }))
+                          }
                         >
                           {t.label}
                         </button>
                       ))}
                     </div>
+                    {!issueForm.issueType && (
+                      <p className="voice-muted" data-issue-type-hint>先在上面选一个问题类型，再保存。</p>
+                    )}
                     <input
                       type="text"
                       className="text-input"
@@ -714,7 +729,7 @@ export function LiveDebugTraces({ builtin }) {
                         type="button"
                         className="btn btn-primary voice-inline-btn"
                         data-action="save-issue"
-                        disabled={saving}
+                        disabled={saving || !issueForm.issueType}
                         onClick={() => void saveTraceIssue(trace, key)}
                       >
                         保存并加入回归集

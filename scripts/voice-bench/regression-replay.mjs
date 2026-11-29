@@ -67,6 +67,7 @@ export const ISSUE_TYPE_LABELS = {
   reply_or_action_wrong: "回答或动作不对",
   premature_interrupt: "没说完就抢答",
   voice_wrong: "声音不对",
+  no_reply: "没出声 / 没回应",
   other: "其他",
 };
 

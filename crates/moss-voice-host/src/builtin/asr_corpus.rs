@@ -22,6 +22,8 @@ pub(super) const VALID_ISSUE_TYPES: &[&str] = &[
     "reply_or_action_wrong",
     "premature_interrupt",
     "voice_wrong",
+    // 2026-11-29 n152：该回答却没出声（没回复或没播报），与“声音不对”（音色、语速）分开统计
+    "no_reply",
     "other",
 ];
 
@@ -666,7 +668,7 @@ impl BuiltinVoice {
                     .filter(|s| VALID_ISSUE_TYPES.contains(s))
                     .ok_or_else(|| {
                         invalid(
-                            "问题类型无效（仅支持 asr_wrong / reply_or_action_wrong / premature_interrupt / voice_wrong / other）",
+                            "问题类型无效（仅支持 asr_wrong / reply_or_action_wrong / premature_interrupt / voice_wrong / no_reply / other）",
                         )
                     })?;
                 let note = input

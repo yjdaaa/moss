@@ -242,7 +242,7 @@ node scripts/voice-bench/tts-bench.mjs --models kokoro,matcha_zh_en,cloud
 
 # 真实对话问题回归集回放脚本（n151）
 
-平时真人和小智说话时，在 MOSS 桌面端「语音中心 › 记录与诊断 › 对话记录与排障」对保存了原始录音的异常轮次点击 **“这轮有问题”**，选择问题类型（识别错了 / 回答或动作不对 / 没说完就抢答 / 声音不对 / 其他）与可选期望后，该轮录音与期望会自动落盘到 `<runtime>/voice-bench/regression/<case-id>/{audio.wav,case.json}`。
+平时真人和小智说话时，在 MOSS 桌面端「语音中心 › 记录与诊断 › 对话记录与排障」对保存了原始录音的异常轮次点击 **“这轮有问题”**，必须手动选择问题类型（识别错了 / 回答或动作不对 / 没说完就抢答 / 声音不对 / 没出声或没回应 / 其他，不预选；选“没出声或没回应”会自动把“是否应答”设为应该回答）与可选期望后，该轮录音与期望会自动落盘到 `<runtime>/voice-bench/regression/<case-id>/{audio.wav,case.json}`。
 
 `scripts/voice-bench/regression-replay.mjs` 负责把回归集逐条重放、量化通过率并写回每条用例的 `last_replay`（供联调区与录音台展示总条数与最近通过数）。
 

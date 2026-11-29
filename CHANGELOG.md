@@ -4,6 +4,13 @@
 
 ## [Unreleased]
 
+### “这轮有问题”不再默认记成“识别错了”，新增「没出声 / 没回应」类型（2026-11-29）
+
+- **现象**：在对话记录里点“这轮有问题”只写了“小智不出声”就保存，结果被记成“问题：识别错了 · 已入回归集”，回归集分类与 AI 排查方向都错了。
+- **根因与修复**：表单打开时默认选中“识别错了”（内置语音技术书 n152）。改为不预选、未选类型不能保存；新增 `issue_type: "no_reply"`「没出声 / 没回应」（后端 `VALID_ISSUE_TYPES`、回放脚本标签、前端类型清单与排查提示词同步），选它时自动把“是否应答”设为应该回答，回放能检查该回答却没回答。契约新增枚举值，旧值不变。
+- **验证**：`moss-voice-host` 用例 `n151_trace_issue_mark_auto_regression_unmark_path_safety_and_diagnostics_strip` 覆盖 `no_reply` 落盘；`voice-center.browser.mjs` 断言不预选、未选置灰、选没出声自动应答并以 `no_reply` 提交（旧组件下该断言失败）；`verify.mjs --finish` 通过。
+- **关联**：`frontend/src/components/voice-builtin/LiveDebugTraces.jsx`、`frontend/src/voiceState/aiBench.js::TRACE_ISSUE_TYPES`、`crates/moss-voice-host/src/builtin/asr_corpus.rs::VALID_ISSUE_TYPES`、`scripts/voice-bench/regression-replay.mjs::ISSUE_TYPE_LABELS`。
+
 ### 新增前端渲染预算门禁，毛玻璃与逐帧重绘动画不再随提交悄悄累积（2026-11-29）
 
 - **现象**：滚动卡顿是逐次提交累积出来的：`backdrop-filter` 规则涨到 45 条、首页可见模糊图层从 12 个涨到 30 个，加工中进度条的 `box-shadow` 呼吸动画每帧重绘，此前没有任何检查能发现。

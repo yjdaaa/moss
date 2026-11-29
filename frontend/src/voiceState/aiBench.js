@@ -20,6 +20,7 @@ export const TRACE_ISSUE_TYPES = [
   { key: "reply_or_action_wrong", label: "回答或动作不对", hint: "回复内容、路由或工具调用不对" },
   { key: "premature_interrupt", label: "没说完就抢答", hint: "还没说完就被判停抢答或吞字" },
   { key: "voice_wrong", label: "声音不对", hint: "音色突切、语速忽快忽慢或卡顿" },
+  { key: "no_reply", label: "没出声 / 没回应", hint: "该回答却没有声音或没有回复（选它会自动把“是否应答”设为应该回答）" },
   { key: "other", label: "其他", hint: "其他对话体验或时延问题" },
 ];
 
@@ -395,7 +396,7 @@ export function buildAiBenchPrompt(status, kind = "analyze_issues", options = {}
       "",
       "## 流程",
       "如果你支持子代理，按以下角色分工；不支持就由你自己按同样的阶段顺序执行。",
-      "1. 诊断（只测不改）：读取标记的问题轮次与过程记录，按类型（识别错了 / 回答或动作不对 / 没说完就抢答 / 声音不对 / 其他）归因，出诊断单与证据。",
+      "1. 诊断（只测不改）：读取标记的问题轮次与过程记录，按类型（识别错了 / 回答或动作不对 / 没说完就抢答 / 声音不对 / 没出声或没回应 / 其他）归因，出诊断单与证据。",
       "2. 对症修复：一次修一个问题，最小改动并补测试。",
       "3. 独立复测：由未参与修复一方运行 `regression-replay.mjs` 复测；改了 MOSS 本体先跑 `node scripts/verify.mjs --finish` 快更并请用户重启 MOSS、确认调试注入开关仍开再回放（纯脚本或测试改动免快更重启）。变好保留，否则撤回。",
       "4. 提交前审查：未参与修复一方只审 diff，确认后本地提交。",

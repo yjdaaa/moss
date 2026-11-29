@@ -1593,6 +1593,10 @@ try {
   assert.ok(state.builtin.local.settings.custom_asr_corrections.includes("帮我切段木书签=帮我切东北椴木书签"));
   // 8b-2. n151：对话记录标记“这轮有问题”自动进回归集、状态卡联动更新、取消标记默认保留回归集
   await page.locator('#voice-live-debug button[data-action="mark-issue"]').first().click();
+  // n152：问题类型不预选，未选类型时不能保存（此前默认“识别错了”，只写备注会被错记）
+  assert.equal(await page.locator('#voice-live-debug .voice-issue-types button[aria-pressed="true"]').count(), 0, "问题类型不预选");
+  assert.ok(await page.locator('#voice-live-debug button[data-action="save-issue"]').isDisabled(), "未选类型时保存置灰");
+  await page.locator("#voice-live-debug [data-issue-type-hint]").waitFor();
   await page.locator("#voice-live-debug .voice-issue-editor").getByRole("button", { name: "回答或动作不对" }).click();
   await page.locator('#voice-live-debug .voice-issue-editor input[aria-label="期望说明"]').fill("应先询问材料厚度");
   await page.locator('#voice-live-debug .voice-issue-editor input[aria-label="应调用的工具名"]').fill("laser_workflow_tool");
@@ -1603,6 +1607,17 @@ try {
   await page.locator(".app-dialog").getByRole("button", { name: "保留在回归集" }).click();
   await page.locator("#voice-live-debug").getByText(/回归集用例已保留/).waitFor();
   assert.match(await page.locator("#voice-ai-bench-item-regression").innerText(), /共 1 条 · 尚未回放/);
+  // n152：“小智不出声”标成「没出声 / 没回应」，自动要求应答，回放能检查该回答却没回答
+  await page.locator('#voice-live-debug button[data-action="mark-issue"]').first().click();
+  await page.locator("#voice-live-debug .voice-issue-editor").getByRole("button", { name: "没出声 / 没回应" }).click();
+  assert.equal(await page.locator('#voice-live-debug .voice-issue-editor select[aria-label="这句是否应该回答"]').inputValue(), "true", "选没出声自动设为应该回答");
+  await page.locator('#voice-live-debug .voice-issue-editor input[aria-label="期望说明"]').fill("小智不出声");
+  await page.locator('#voice-live-debug button[data-action="save-issue"]').click();
+  await page.locator("#voice-live-debug").getByText(/问题：没出声 \/ 没回应 · 已入回归集/).waitFor();
+  const noReplyCall = calls.filter((c) => c.command === "voice_asr_corpus_manage" && c.args?.input?.action === "trace_mark_issue").at(-1);
+  assert.equal(noReplyCall.args.input.issue_type, "no_reply");
+  assert.equal(noReplyCall.args.input.should_reply, true);
+  assert.equal(noReplyCall.args.input.note, "小智不出声");
   await page.locator("#voice-debug-trace-switch").uncheck();
   assert.equal(state.builtin.debug_enabled, false, "关闭开关暂停记录新对话");
   assert.equal(state.builtin.debug_traces.length, 1, "关闭开关不误删已落盘历史记录");
