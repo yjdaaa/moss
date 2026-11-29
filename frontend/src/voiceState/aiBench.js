@@ -19,14 +19,55 @@ export const TRACE_ISSUE_TYPES = [
   { key: "asr_wrong", label: "识别错了", hint: "听错词、漏字或数字术语不对" },
   { key: "reply_or_action_wrong", label: "回答或动作不对", hint: "回复内容、路由或工具调用不对" },
   { key: "premature_interrupt", label: "没说完就抢答", hint: "还没说完就被判停抢答或吞字" },
-  { key: "voice_wrong", label: "声音不对", hint: "音色突切、语速忽快忽慢或卡顿" },
   { key: "no_reply", label: "没出声 / 没回应", hint: "该回答却没有声音或没有回复（选它会自动把“是否应答”设为应该回答）" },
-  { key: "other", label: "其他", hint: "其他对话体验或时延问题" },
+  { key: "false_trigger", label: "不该回却回了", hint: "电视声、跟别人说话时插嘴（选它会自动把“是否应答”设为不应回答）" },
+  { key: "too_slow", label: "反应太慢", hint: "等很久才回答（选它会自动填时延上限 3000 ms，可改）" },
+  { key: "cannot_interrupt", label: "插话打断不了", hint: "它说话时插话或喊停，它不停" },
+  { key: "voice_wrong", label: "声音不对", hint: "音色突切、语速忽快忽慢或卡顿" },
+  { key: "other", label: "其他", hint: "上面都不像：用一句话写清楚，标签直接显示你的原话" },
 ];
 
 export function traceIssueTypeLabel(type) {
   const found = TRACE_ISSUE_TYPES.find((item) => item.key === type);
   return found ? found.label : String(type || "其他");
+}
+
+/**
+ * n153 按用户原话自动归类：只在本地做关键词匹配（不调模型），按顺序取第一个命中的类型，都不像返回空串。
+ * 顺序有讲究：“没叫它却回了”先判不该回，“喊停它不停”先判打断不了，再判没出声。
+ */
+const ISSUE_TYPE_KEYWORDS = [
+  ["false_trigger", /不该回|不该说话|不该答|不该理|插嘴|没叫它|没叫他|没喊它|没跟它说|电视|跟别人说|误唤醒|自己醒|乱回应|自言自语/],
+  ["cannot_interrupt", /打断不了|打不断|停不下|停不了|喊停.*(没|不)|叫停.*(没|不)|插话.*(没用|不管用|不停)|说个不停/],
+  ["premature_interrupt", /没说完|抢答|抢话|吞字|话还没|说一半就/],
+  ["no_reply", /不出声|没出声|没声音|没有声音|声音都没|不说话|没说话|没反应|没有反应|反应都没|没回应|没有回应|没回答|没有回答|不回答|不理我|没理我|没动静|哑/],
+  ["too_slow", /太慢|好慢|很慢|有点慢|反应慢|回得慢|等了|等半天|半天|好久|很久|延迟|迟迟/],
+  ["asr_wrong", /听错|识别错|认错|听成|听岔|错字|漏字|没听清|听不清|听不懂|识别成|识别不对/],
+  ["voice_wrong", /音色|语速|声音变|声音怪|变声|忽快忽慢|卡顿|结巴|断断续续|破音|口音/],
+  ["reply_or_action_wrong", /答错|回答不对|回答错|答非所问|没执行|没去做|做错|动作不对|调错|乱说|胡说|说错/],
+];
+
+export function inferIssueTypeFromNote(note) {
+  const text = String(note || "").replace(/\s+/g, "");
+  if (!text) return "";
+  for (const [key, pattern] of ISSUE_TYPE_KEYWORDS) {
+    if (pattern.test(text)) return key;
+  }
+  return "";
+}
+
+/** 原话摘要：取第一句（遇句号、问号、感叹号、分号、换行即止），超过 maxChars 截断加省略号。 */
+export function issueNoteExcerpt(note, maxChars = 18) {
+  const first = String(note || "").trim().split(/[。！？!?；;\n]/)[0].trim();
+  const chars = Array.from(first);
+  return chars.length > maxChars ? `${chars.slice(0, maxChars).join("")}…` : first;
+}
+
+/** 问题胶囊上的文字：预设类型显示类型名；“其他”带原话摘要，让没对上预设的问题也一眼能看懂。 */
+export function traceIssueDisplayLabel(issue) {
+  const label = traceIssueTypeLabel(issue?.type);
+  const excerpt = issue?.type === "other" ? issueNoteExcerpt(issue?.note) : "";
+  return excerpt ? `${label} · ${excerpt}` : label;
 }
 
 /** n151 汇总本机回归集条数与最近一次回放通过数（无音频、无绝对路径）。 */
@@ -396,7 +437,7 @@ export function buildAiBenchPrompt(status, kind = "analyze_issues", options = {}
       "",
       "## 流程",
       "如果你支持子代理，按以下角色分工；不支持就由你自己按同样的阶段顺序执行。",
-      "1. 诊断（只测不改）：读取标记的问题轮次与过程记录，按类型（识别错了 / 回答或动作不对 / 没说完就抢答 / 声音不对 / 没出声或没回应 / 其他）归因，出诊断单与证据。",
+      "1. 诊断（只测不改）：读取标记的问题轮次与过程记录，按类型（识别错了 / 回答或动作不对 / 没说完就抢答 / 没出声或没回应 / 不该回却回了 / 反应太慢 / 插话打断不了 / 声音不对 / 其他；「其他」以用户写的原话为准）归因，出诊断单与证据。",
       "2. 对症修复：一次修一个问题，最小改动并补测试。",
       "3. 独立复测：由未参与修复一方运行 `regression-replay.mjs` 复测；改了 MOSS 本体先跑 `node scripts/verify.mjs --finish` 快更并请用户重启 MOSS、确认调试注入开关仍开再回放（纯脚本或测试改动免快更重启）。变好保留，否则撤回。",
       "4. 提交前审查：未参与修复一方只审 diff，确认后本地提交。",

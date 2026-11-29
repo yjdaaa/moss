@@ -68,11 +68,20 @@ export const ISSUE_TYPE_LABELS = {
   premature_interrupt: "没说完就抢答",
   voice_wrong: "声音不对",
   no_reply: "没出声 / 没回应",
+  false_trigger: "不该回却回了",
+  too_slow: "反应太慢",
+  cannot_interrupt: "插话打断不了",
   other: "其他",
 };
 
-export function issueTypeLabel(type) {
-  return ISSUE_TYPE_LABELS[type] || String(type || "其他");
+/** “其他”类型带上用户原话摘要（第一句、最多 18 字），与桌面端问题胶囊一致。 */
+export function issueTypeLabel(type, note = "") {
+  const label = ISSUE_TYPE_LABELS[type] || String(type || "其他");
+  if (type !== "other") return label;
+  const first = String(note || "").trim().split(/[。！？!?；;\n]/)[0].trim();
+  const chars = Array.from(first);
+  const excerpt = chars.length > 18 ? `${chars.slice(0, 18).join("")}…` : first;
+  return excerpt ? `${label} · ${excerpt}` : label;
 }
 
 function isSafeCaseId(raw) {
@@ -465,7 +474,7 @@ function buildInjectReportMarkdown(summary, rows) {
         ? r.failure_reasons.join("；")
         : r.skip_reason || r.note || "全部检查通过";
     lines.push(
-      `| \`${mdCell(r.case_id, 36)}\` | ${issueTypeLabel(r.issue_type)} | ${verdictText} | ${textCell} | ${toolCell} | ${mdCell(replyLatCell, 36)} | ${mdCell(reasonText, 80)} |`,
+      `| \`${mdCell(r.case_id, 36)}\` | ${mdCell(issueTypeLabel(r.issue_type, r.note), 40)} | ${verdictText} | ${textCell} | ${toolCell} | ${mdCell(replyLatCell, 36)} | ${mdCell(reasonText, 80)} |`,
     );
   }
   lines.push("");
@@ -501,7 +510,7 @@ function buildAsrOnlyReportMarkdown(summary, rows) {
     const verdictText =
       r.verdict === "passed" ? "通过" : r.verdict === "unchecked" ? "仅识别" : "失败";
     lines.push(
-      `| \`${mdCell(r.case_id, 34)}\` | ${issueTypeLabel(r.issue_type)} | ${mdCell(r.model_id, 20)} | ${verdictText} | ${mdCell(r.expected_text || "（未填）", 28)} | ${mdCell(r.hypothesis || r.error || "（空）", 28)} | ${r.cer !== null ? `${(r.cer * 100).toFixed(1)}%` : "—"} | ${r.final_ms !== null ? `${r.final_ms} ms` : "—"} |`,
+      `| \`${mdCell(r.case_id, 34)}\` | ${mdCell(issueTypeLabel(r.issue_type, r.note), 40)} | ${mdCell(r.model_id, 20)} | ${verdictText} | ${mdCell(r.expected_text || "（未填）", 28)} | ${mdCell(r.hypothesis || r.error || "（空）", 28)} | ${r.cer !== null ? `${(r.cer * 100).toFixed(1)}%` : "—"} | ${r.final_ms !== null ? `${r.final_ms} ms` : "—"} |`,
     );
   }
   lines.push("");

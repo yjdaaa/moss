@@ -19,6 +19,7 @@ import {
   evaluateRegressionCase,
   loadRegressionCases,
   runRegressionReplay,
+  issueTypeLabel,
 } from "../voice-bench/regression-replay.mjs";
 
 function writeSyntheticWav(filePath, durationSecs = 0.25, sampleRate = 16_000) {
@@ -513,4 +514,11 @@ test("n151 --asr-only 无需在线小智与调试令牌即可跑回归集识别�
   } finally {
     rmSync(runtimeDir, { recursive: true, force: true });
   }
+});
+
+test("n153 issue labels: preset types show the label, “other” carries an excerpt of the user's words", () => {
+  assert.equal(issueTypeLabel("no_reply", "小智不出声"), "没出声 / 没回应");
+  assert.equal(issueTypeLabel("too_slow"), "反应太慢");
+  assert.equal(issueTypeLabel("other", "材料库名字显示乱码。别的正常"), "其他 · 材料库名字显示乱码");
+  assert.equal(issueTypeLabel("other", ""), "其他");
 });

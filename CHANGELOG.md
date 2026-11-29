@@ -11,6 +11,13 @@
 - **验证**：`node scripts/verify.mjs --finish` 通过（分层与仓库规范、脚本单测 123 项、全工作区 Rust clippy / 单测、前端 ESLint / 单测 453 项［含新增 `spotlight.test.mjs` 与 `renderBudget.test.mjs` 流式卡片禁模糊、聚光禁继承及独显参数门禁］、生产构建、浏览器交互测试 20 项及 macOS 桌面快更）；Windows 双显卡真机待推送后拉取复测（`unverified`）。
 - **关联**：`apps/desktop/src-tauri/tauri.conf.json`、`frontend/src/components/CyberBackground.jsx`、`frontend/src/spotlight.js`、`frontend/src/styles/{01-base,04-draw-workspace,05-console,06-shell,07-pages,11-twin}.css`、`frontend/tests/{renderBudget,cyberBackground,spotlight}.test.mjs`、`docs/integration/revisions/fusion-technical-spec.md`。
 
+### “这轮有问题”新增 3 种预设类型，只写一句原话也能自动归类，对不上的显示原话摘要（2026-11-29）
+
+- **现象**：问题类型只有 6 种，“反应太慢”“插话打断不了”“不该回却回了”这类常见问题只能记成“其他”，标签也看不出具体是什么问题。
+- **根因与修复**：按内置语音技术书 n153 新增 `false_trigger` / `too_slow` / `cannot_interrupt`（自动补“不应回答”或时延上限 3000 ms）；不选类型时按原话本地关键词自动归类（`inferIssueTypeFromNote`，可改），都对不上记为“其他”，胶囊、保存提示与回放报告显示原话摘要。契约新增 3 个枚举值，旧值不变。
+- **验证**：新增 `frontend/tests/traceIssueTypes.test.mjs`（前后端与回放脚本清单一致、12 句原话归类、摘要）；`voice-center.browser.mjs` 覆盖原话自动归类、换类型撤回自动值、“其他”显示原话；`moss-voice-host` 用例覆盖 3 个新类型落盘；`regression-replay.test.mjs` 覆盖报告标签；`verify.mjs --finish` 通过。
+- **关联**：`frontend/src/voiceState/aiBench.js::{TRACE_ISSUE_TYPES,inferIssueTypeFromNote,traceIssueDisplayLabel}`、`frontend/src/components/voice-builtin/LiveDebugTraces.jsx::applyIssueType`、`crates/moss-voice-host/src/builtin/asr_corpus.rs::VALID_ISSUE_TYPES`、`scripts/voice-bench/regression-replay.mjs::issueTypeLabel`。
+
 ### “这轮有问题”不再默认记成“识别错了”，新增「没出声 / 没回应」类型（2026-11-29）
 
 - **现象**：在对话记录里点“这轮有问题”只写了“小智不出声”就保存，结果被记成“问题：识别错了 · 已入回归集”，回归集分类与 AI 排查方向都错了。

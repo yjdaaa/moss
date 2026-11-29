@@ -2836,6 +2836,21 @@ fn n151_trace_issue_mark_auto_regression_unmark_path_safety_and_diagnostics_stri
         .unwrap();
     assert_eq!(remarked["label"]["issue"]["type"], "no_reply");
     assert_eq!(remarked["label"]["issue"]["should_reply"], true);
+    // n153：不该回却回了 / 反应太慢 / 插话打断不了 同样可落盘
+    for kind in ["false_trigger", "too_slow", "cannot_interrupt"] {
+        let res = builtin
+            .asr_corpus_manage(&serde_json::json!({
+                "action": "trace_mark_issue",
+                "date": &date,
+                "device_id": dev,
+                "session_id": "sess-issue-1",
+                "turn": 1,
+                "at_ms": now_ms,
+                "issue_type": kind
+            }))
+            .unwrap();
+        assert_eq!(res["label"]["issue"]["type"], kind);
+    }
     let unmark_remove = builtin
         .asr_corpus_manage(&serde_json::json!({
             "action": "trace_unmark_issue",

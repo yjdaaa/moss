@@ -6,6 +6,8 @@ import {
   TRACE_ISSUE_TYPES,
   isAsrHotwordsSupported,
   localSettingsForm,
+  inferIssueTypeFromNote,
+  traceIssueDisplayLabel,
   traceIssueTypeLabel,
   voiceErrorText,
   voiceInputSourceView,
@@ -16,6 +18,28 @@ import {
 import { formatTime } from "./shared.js";
 
 /** 默认开启并落盘保存（本机 SQLite 最多保留 500 条）的语音对话记录与排障面板，联动完整过程记录区分 4 种音源并支持试听与顺手打标测评真值。 */
+/**
+ * 切换问题类型（n152 / n153）：先撤回上一个类型自动填的期望，再按新类型补默认值——
+ * 没出声要求应答、不该回要求不应答、反应太慢填时延上限 3000 ms；用户手填过的值不覆盖。
+ * `auto` 表示类型是按原话自动归类的（用户手点类型后不再随原话变化）。
+ */
+function applyIssueType(prev, type, auto) {
+  const next = { ...prev, issueType: type, typeAuto: auto };
+  if (prev.autoShouldReply) next.shouldReply = "";
+  if (prev.autoLatency) next.maxLatencyMs = "";
+  next.autoShouldReply = false;
+  next.autoLatency = false;
+  if ((type === "no_reply" || type === "false_trigger") && !next.shouldReply) {
+    next.shouldReply = type === "no_reply" ? "true" : "false";
+    next.autoShouldReply = true;
+  }
+  if (type === "too_slow" && !next.maxLatencyMs) {
+    next.maxLatencyMs = "3000";
+    next.autoLatency = true;
+  }
+  return next;
+}
+
 export function LiveDebugTraces({ builtin }) {
   const status = builtin?.status;
   // 保存期间先显示目标状态，避免受控复选框在后端返回前弹回；保存结束（成功或失败）后回到后端真实值。
@@ -35,9 +59,13 @@ export function LiveDebugTraces({ builtin }) {
   const [localLabels, setLocalLabels] = useState({});
   const [localIssues, setLocalIssues] = useState({});
   const [issueDraftKey, setIssueDraftKey] = useState("");
-  // 问题类型不预选（n152）：此前默认“识别错了”，用户只写备注不改类型时会被错记成识别问题
+  // 问题类型不预选（n152）：此前默认“识别错了”，用户只写备注不改类型时会被错记成识别问题；
+  // n153 起不选类型也能只写一句原话，按原话自动归类，都不像就记“其他”并在标签上显示原话摘要
   const [issueForm, setIssueForm] = useState({
     issueType: "",
+    typeAuto: false,
+    autoShouldReply: false,
+    autoLatency: false,
     note: "",
     expectedText: "",
     expectedTool: "",
@@ -284,6 +312,9 @@ export function LiveDebugTraces({ builtin }) {
     setIssueDraftKey(key);
     setIssueForm({
       issueType: currentIssue?.type || "",
+      typeAuto: false,
+      autoShouldReply: false,
+      autoLatency: false,
       note: currentIssue?.note || "",
       expectedText: currentIssue?.expected_text || currentRefText || "",
       expectedTool: currentIssue?.expected_tool || "",
@@ -301,8 +332,11 @@ export function LiveDebugTraces({ builtin }) {
 
   const saveTraceIssue = async (trace, key) => {
     if (!trace?.date) return;
-    if (!issueForm.issueType) {
-      await showAlert("请先选择这轮的问题类型。", { title: "还没选问题类型", tone: "warning" });
+    const note = issueForm.note.trim();
+    // 没选类型时按原话归类；原话也对不上预设就记“其他”，标签显示原话摘要
+    const issueType = issueForm.issueType || (note ? inferIssueTypeFromNote(note) || "other" : "");
+    if (!issueType) {
+      await showAlert("请选一个问题类型，或用一句话写下这轮哪里不对。", { title: "还没说明问题", tone: "warning" });
       return;
     }
     const rawLatency = issueForm.maxLatencyMs.trim();
@@ -337,8 +371,8 @@ export function LiveDebugTraces({ builtin }) {
         outcome: trace.outcome || "",
         tools: Array.isArray(trace.tools) ? trace.tools : [],
         input_source: srcView.key,
-        issue_type: issueForm.issueType,
-        note: issueForm.note.trim(),
+        issue_type: issueType,
+        note,
         expected_text: issueForm.expectedText.trim() || null,
         expected_tool: issueForm.expectedTool.trim() || null,
         should_reply:
@@ -350,8 +384,8 @@ export function LiveDebugTraces({ builtin }) {
         max_latency_ms: maxLatencyMs,
       });
       const savedIssue = res?.label?.issue || {
-        type: issueForm.issueType,
-        note: issueForm.note.trim(),
+        type: issueType,
+        note,
         expected_text: issueForm.expectedText.trim() || null,
         expected_tool: issueForm.expectedTool.trim() || null,
         should_reply:
@@ -370,7 +404,7 @@ export function LiveDebugTraces({ builtin }) {
       setIssueDraftKey("");
       await builtin?.refresh?.();
       setFeedback(
-        `已标记第 ${trace.turn} 轮问题（${traceIssueTypeLabel(savedIssue.type)}）并自动加入回归集${res?.case_id ? `（${res.case_id}）` : ""}`,
+        `已标记第 ${trace.turn} 轮问题（${traceIssueDisplayLabel(savedIssue)}）并自动加入回归集${res?.case_id ? `（${res.case_id}）` : ""}`,
       );
     } catch (error) {
       await showAlert(voiceErrorText(error), { title: "标记问题失败", tone: "error" });
@@ -595,7 +629,7 @@ export function LiveDebugTraces({ builtin }) {
                         .filter(Boolean)
                         .join(" · ") || "已标记问题并收入回归集"}
                     >
-                      问题：{traceIssueTypeLabel(issue.type)} · 已入回归集
+                      问题：{traceIssueDisplayLabel(issue)} · 已入回归集
                     </span>
                   )}
                   {trace.truncated && (
@@ -650,31 +684,37 @@ export function LiveDebugTraces({ builtin }) {
                           className={`btn btn-ghost voice-inline-btn${issueForm.issueType === t.key ? " is-selected" : ""}`}
                           aria-pressed={issueForm.issueType === t.key}
                           title={t.hint}
-                          onClick={() =>
-                            setIssueForm((prev) => ({
-                              ...prev,
-                              issueType: t.key,
-                              // 没出声：回放要能检查“该回答却没回答”，未设置时自动要求应答
-                              shouldReply: t.key === "no_reply" && !prev.shouldReply ? "true" : prev.shouldReply,
-                            }))
-                          }
+                          onClick={() => setIssueForm((prev) => applyIssueType(prev, t.key, false))}
                         >
                           {t.label}
                         </button>
                       ))}
                     </div>
-                    {!issueForm.issueType && (
-                      <p className="voice-muted" data-issue-type-hint>先在上面选一个问题类型，再保存。</p>
-                    )}
                     <input
                       type="text"
                       className="text-input"
                       maxLength={500}
-                      placeholder="期望说明（可选，例如：应该问清厚度再生成预览）"
+                      placeholder="用一句话说哪里不对（不选类型也行，会按这句话自动归类，例如：小智不出声）"
                       value={issueForm.note}
-                      onChange={(e) => setIssueForm((prev) => ({ ...prev, note: e.target.value }))}
+                      onChange={(e) => {
+                        const value = e.target.value;
+                        setIssueForm((prev) => {
+                          // 手点过类型就不再自动改；否则随原话实时归类
+                          if (prev.issueType && !prev.typeAuto) return { ...prev, note: value };
+                          return applyIssueType({ ...prev, note: value }, inferIssueTypeFromNote(value), true);
+                        });
+                      }}
                       aria-label="期望说明"
                     />
+                    <p className="voice-muted" data-issue-type-hint>
+                      {issueForm.issueType
+                        ? issueForm.typeAuto
+                          ? `已按你的描述自动选了「${traceIssueTypeLabel(issueForm.issueType)}」，不对可以点上面别的类型。`
+                          : `类型：${traceIssueTypeLabel(issueForm.issueType)}`
+                        : issueForm.note.trim()
+                          ? "没对上预设类型，将记为「其他」，标签直接显示你写的这句话。"
+                          : "选一个问题类型，或直接用一句话写下哪里不对。"}
+                    </p>
                     <div className="voice-issue-grid">
                       <input
                         type="text"
@@ -702,7 +742,7 @@ export function LiveDebugTraces({ builtin }) {
                         className="text-input"
                         value={issueForm.shouldReply}
                         onChange={(e) =>
-                          setIssueForm((prev) => ({ ...prev, shouldReply: e.target.value }))
+                          setIssueForm((prev) => ({ ...prev, shouldReply: e.target.value, autoShouldReply: false }))
                         }
                         aria-label="这句是否应该回答"
                       >
@@ -719,7 +759,7 @@ export function LiveDebugTraces({ builtin }) {
                         placeholder="时延上限 ms（可选，如 3000）"
                         value={issueForm.maxLatencyMs}
                         onChange={(e) =>
-                          setIssueForm((prev) => ({ ...prev, maxLatencyMs: e.target.value }))
+                          setIssueForm((prev) => ({ ...prev, maxLatencyMs: e.target.value, autoLatency: false }))
                         }
                         aria-label="时延上限毫秒"
                       />
@@ -729,7 +769,7 @@ export function LiveDebugTraces({ builtin }) {
                         type="button"
                         className="btn btn-primary voice-inline-btn"
                         data-action="save-issue"
-                        disabled={saving || !issueForm.issueType}
+                        disabled={saving || (!issueForm.issueType && !issueForm.note.trim())}
                         onClick={() => void saveTraceIssue(trace, key)}
                       >
                         保存并加入回归集

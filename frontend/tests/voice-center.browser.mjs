@@ -1607,17 +1607,40 @@ try {
   await page.locator(".app-dialog").getByRole("button", { name: "保留在回归集" }).click();
   await page.locator("#voice-live-debug").getByText(/回归集用例已保留/).waitFor();
   assert.match(await page.locator("#voice-ai-bench-item-regression").innerText(), /共 1 条 · 尚未回放/);
-  // n152：“小智不出声”标成「没出声 / 没回应」，自动要求应答，回放能检查该回答却没回答
+  // n152 / n153：不选类型只写原话也能保存——“小智不出声”自动归到「没出声 / 没回应」并要求应答
+  const editor = page.locator("#voice-live-debug .voice-issue-editor");
+  const shouldReplySel = page.locator('#voice-live-debug .voice-issue-editor select[aria-label="这句是否应该回答"]');
+  const latencyInput = page.locator('#voice-live-debug .voice-issue-editor input[aria-label="时延上限毫秒"]');
   await page.locator('#voice-live-debug button[data-action="mark-issue"]').first().click();
-  await page.locator("#voice-live-debug .voice-issue-editor").getByRole("button", { name: "没出声 / 没回应" }).click();
-  assert.equal(await page.locator('#voice-live-debug .voice-issue-editor select[aria-label="这句是否应该回答"]').inputValue(), "true", "选没出声自动设为应该回答");
-  await page.locator('#voice-live-debug .voice-issue-editor input[aria-label="期望说明"]').fill("小智不出声");
+  await editor.locator('input[aria-label="期望说明"]').fill("小智不出声");
+  assert.equal(await editor.getByRole("button", { name: "没出声 / 没回应" }).getAttribute("aria-pressed"), "true", "按原话自动归类");
+  assert.equal(await shouldReplySel.inputValue(), "true", "没出声自动要求应答");
+  assert.match(await page.locator("#voice-live-debug [data-issue-type-hint]").innerText(), /已按你的描述自动选了「没出声 \/ 没回应」/);
+  // 手动换类型：撤回上一类型自动填的期望，再按新类型补默认
+  await editor.getByRole("button", { name: "反应太慢" }).click();
+  assert.equal(await shouldReplySel.inputValue(), "", "换类型撤回自动应答");
+  assert.equal(await latencyInput.inputValue(), "3000", "反应太慢自动填时延上限");
+  await editor.getByRole("button", { name: "没出声 / 没回应" }).click();
+  assert.equal(await latencyInput.inputValue(), "", "换回没出声撤回自动时延");
+  assert.equal(await shouldReplySel.inputValue(), "true");
   await page.locator('#voice-live-debug button[data-action="save-issue"]').click();
   await page.locator("#voice-live-debug").getByText(/问题：没出声 \/ 没回应 · 已入回归集/).waitFor();
-  const noReplyCall = calls.filter((c) => c.command === "voice_asr_corpus_manage" && c.args?.input?.action === "trace_mark_issue").at(-1);
+  const markCalls = () => calls.filter((c) => c.command === "voice_asr_corpus_manage" && c.args?.input?.action === "trace_mark_issue");
+  const noReplyCall = markCalls().at(-1);
   assert.equal(noReplyCall.args.input.issue_type, "no_reply");
   assert.equal(noReplyCall.args.input.should_reply, true);
   assert.equal(noReplyCall.args.input.note, "小智不出声");
+  // 对不上预设的原话记为“其他”，标签直接显示原话摘要
+  await page.locator('#voice-live-debug button[data-action="unmark-issue"]').first().click();
+  await page.locator(".app-dialog").getByRole("button", { name: "保留在回归集" }).click();
+  await page.locator("#voice-live-debug").getByText(/回归集用例已保留/).waitFor();
+  await page.locator('#voice-live-debug button[data-action="mark-issue"]').first().click();
+  await editor.locator('input[aria-label="期望说明"]').fill("材料库名字显示乱码");
+  assert.equal(await editor.locator('.voice-issue-types button[aria-pressed="true"]').count(), 0);
+  assert.match(await page.locator("#voice-live-debug [data-issue-type-hint]").innerText(), /将记为「其他」/);
+  await page.locator('#voice-live-debug button[data-action="save-issue"]').click();
+  await page.locator("#voice-live-debug").getByText(/问题：其他 · 材料库名字显示乱码 · 已入回归集/).waitFor();
+  assert.equal(markCalls().at(-1).args.input.issue_type, "other");
   await page.locator("#voice-debug-trace-switch").uncheck();
   assert.equal(state.builtin.debug_enabled, false, "关闭开关暂停记录新对话");
   assert.equal(state.builtin.debug_traces.length, 1, "关闭开关不误删已落盘历史记录");

@@ -138,6 +138,8 @@ try {
   await settle();
   const drawLabel = page.locator(".ob-draw-page label").filter({ has: page.locator("select") }).first();
   await drawLabel.scrollIntoViewIfNeeded();
+  // 滚动事件在下一帧才派发，而下拉框收到滚动即关闭：等两帧让滚动事件先派发完再点，避免刚弹出就被迟到的 scroll 关掉
+  await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
   const drawLabelBox = await drawLabel.boundingBox();
   await page.mouse.click(drawLabelBox.x + 8, drawLabelBox.y + 6);
   await page.locator(".ob-select-popover").waitFor({ timeout: 5_000 });
