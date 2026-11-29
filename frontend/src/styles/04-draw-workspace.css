@@ -136,8 +136,6 @@
   border: 1px solid var(--line) !important;
   border-radius: 10px;
   background: rgba(14, 14, 22, 0.42) !important;
-  backdrop-filter: blur(12px) saturate(135%);
-  -webkit-backdrop-filter: blur(12px) saturate(135%);
   margin-bottom: 12px;
   padding: 12px 14px;
 }
@@ -239,8 +237,6 @@
   border: 1px solid var(--line);
   border-radius: 10px;
   background: rgba(14, 14, 22, 0.42);
-  backdrop-filter: blur(12px) saturate(135%);
-  -webkit-backdrop-filter: blur(12px) saturate(135%);
   padding: 10px 12px;
   margin-bottom: 12px;
   min-width: 0;

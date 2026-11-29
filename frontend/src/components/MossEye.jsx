@@ -1,4 +1,4 @@
-import React, { useId } from "react";
+import React from "react";
 import { mossEyeCorePalette } from "../voiceState.js";
 
 /** 7×7 点阵几何（viewBox 0..100）：点距 7.5、首点 27.5，四角距圆心约 31.8，落在外圈 r38 以内。 */
@@ -36,7 +36,7 @@ const spinner = {
  * 区分状态靠图形本身，不只靠颜色（2026-11-06 用户反馈旧版“状态之间看不出区别”）。
  */
 const PIXEL_ANIMS = {
-  idle: { seconds: 3.6, frames: [SMILE, SMILE, SMILE, SMILE, SMILE, SMILE_BLINK].map((on) => ({ on })) },
+  idle: { seconds: 3.6, blinkPair: true, frames: [{ on: SMILE }, { on: SMILE_BLINK }] },
   listening: {
     seconds: 0.8,
     frames: [
@@ -78,7 +78,6 @@ function Dot({ cell, className }) {
 export function MossEye({ state = "idle", level = 0, hardware = "", size = "sm", className = "" }) {
   const palette = mossEyeCorePalette(state);
   const ratio = Math.max(0, Math.min(1, (Number(level) || 0) / 100));
-  const glowId = `${useId().replace(/:/g, "")}-moss-eye-glow`;
   const offline = state === "offline";
   const anim = PIXEL_ANIMS[state] || PIXEL_ANIMS.idle;
   const frameCount = anim.frames.length;
@@ -90,60 +89,84 @@ export function MossEye({ state = "idle", level = 0, hardware = "", size = "sm",
     className,
   ].filter(Boolean).join(" ");
   return (
-    <svg
+    <span
       className={classes}
-      viewBox="0 0 100 100"
       aria-hidden="true"
       data-tempo={palette.tempo}
-      style={{ "--eye-level": ratio.toFixed(2), "--eye-accent": palette.accent }}
+      style={{
+        "--eye-level": ratio.toFixed(2),
+        "--eye-accent": palette.accent,
+        "--eye-glow-0": palette.glowStops[0],
+        "--eye-glow-1": palette.glowStops[1],
+        "--eye-glow-2": palette.glowStops[2],
+      }}
     >
-      <defs>
-        <radialGradient id={glowId} cx="50%" cy="50%" r="50%">
-          <stop offset="0%" stopColor={palette.glowStops[0]} />
-          <stop offset="66%" stopColor={palette.glowStops[1]} />
-          <stop offset="100%" stopColor={palette.glowStops[2]} />
-        </radialGradient>
-      </defs>
-      <circle className="moss-eye-halo" cx="50" cy="50" r="49" fill={`url(#${glowId})`} />
-      {hardware && <circle className="moss-eye-hw" cx="50" cy="50" r="46" fill="none" strokeWidth="5" />}
-      <circle className="moss-eye-socket" cx="50" cy="50" r="38" strokeWidth="4" />
-
-      {offline ? (
-        <g className="moss-eye-sleep">
-          <path d="M33 50 Q50 64 67 50" fill="none" strokeWidth="5" strokeLinecap="round" />
-          <text x="66" y="34" className="moss-eye-z">z</text>
-        </g>
-      ) : (
-        <g className="moss-eye-px">
-          {ALL_CELLS.map((cell) => (
-            <Dot key={`off-${cell[0]}-${cell[1]}`} cell={cell} className="moss-eye-px-off" />
-          ))}
-          <g className="moss-eye-px-lit">
-            {(anim.base || []).map((cell) => (
-              <Dot key={`base-${cell[0]}-${cell[1]}`} cell={cell} className="moss-eye-px-base" />
-            ))}
-            {anim.frames.map((frame, k) => (
-              <g
-                key={`frame-${k}`}
-                className={`moss-eye-px-frame moss-eye-pf--${frameCount}`}
-                style={{
-                  "--px-t": `${anim.seconds}s`,
-                  // 负延迟让第 k 帧恰好在第 k 段显示，且首次渲染就处于动画中（避免全部帧叠在一起）。
-                  "--px-d": `${((k * anim.seconds) / frameCount - anim.seconds).toFixed(3)}s`,
-                }}
-              >
-                {frame.on.map((cell) => (
-                  <Dot key={`on-${cell[0]}-${cell[1]}`} cell={cell} className="moss-eye-px-on" />
-                ))}
-                {(frame.tail || []).map((cell) => (
-                  <Dot key={`tail-${cell[0]}-${cell[1]}`} cell={cell} className="moss-eye-px-tail" />
-                ))}
-              </g>
-            ))}
-          </g>
-        </g>
+      <span className="moss-eye-halo" />
+      {hardware && (
+        <span className="moss-eye-hw-layer">
+          <svg className="moss-eye-layer-svg" viewBox="0 0 100 100" aria-hidden="true">
+            <circle className="moss-eye-hw" cx="50" cy="50" r="46" fill="none" strokeWidth="5" />
+          </svg>
+        </span>
       )}
-    </svg>
+      <span className="moss-eye-core">
+        <svg className="moss-eye-layer-svg" viewBox="0 0 100 100" aria-hidden="true">
+          <circle className="moss-eye-socket" cx="50" cy="50" r="38" strokeWidth="4" />
+          {offline ? (
+            <g className="moss-eye-sleep">
+              <path d="M33 50 Q50 64 67 50" fill="none" strokeWidth="5" strokeLinecap="round" />
+            </g>
+          ) : (
+            <g className="moss-eye-px">
+              {ALL_CELLS.map((cell) => (
+                <Dot key={`off-${cell[0]}-${cell[1]}`} cell={cell} className="moss-eye-px-off" />
+              ))}
+            </g>
+          )}
+        </svg>
+        {!offline && (
+          <span className="moss-eye-px-lit">
+            {(anim.base || []).length > 0 && (
+              <svg className="moss-eye-layer-svg" viewBox="0 0 100 100" aria-hidden="true">
+                {anim.base.map((cell) => (
+                  <Dot key={`base-${cell[0]}-${cell[1]}`} cell={cell} className="moss-eye-px-base" />
+                ))}
+              </svg>
+            )}
+            {anim.frames.map((frame, k) => (
+              <span
+                key={`frame-${k}`}
+                className={`moss-eye-px-frame ${anim.blinkPair ? (k === 0 ? "moss-eye-pf--blink-open" : "moss-eye-pf--blink-shut") : `moss-eye-pf--${frameCount}`}`}
+                style={
+                  anim.blinkPair
+                    ? { "--px-t": `${anim.seconds}s` }
+                    : {
+                        "--px-t": `${anim.seconds}s`,
+                        "--px-d": `${((k * anim.seconds) / frameCount - anim.seconds).toFixed(3)}s`,
+                      }
+                }
+              >
+                <svg className="moss-eye-layer-svg" viewBox="0 0 100 100" aria-hidden="true">
+                  {frame.on.map((cell) => (
+                    <Dot key={`on-${cell[0]}-${cell[1]}`} cell={cell} className="moss-eye-px-on" />
+                  ))}
+                  {(frame.tail || []).map((cell) => (
+                    <Dot key={`tail-${cell[0]}-${cell[1]}`} cell={cell} className="moss-eye-px-tail" />
+                  ))}
+                </svg>
+              </span>
+            ))}
+          </span>
+        )}
+      </span>
+      {offline && (
+        <span className="moss-eye-z-layer">
+          <svg className="moss-eye-layer-svg" viewBox="0 0 100 100" aria-hidden="true">
+            <text x="66" y="34" className="moss-eye-z">z</text>
+          </svg>
+        </span>
+      )}
+    </span>
   );
 }
 

@@ -39,8 +39,8 @@
   border-radius: 10px;
   border: 1px solid var(--ob-line);
   background: rgba(14, 14, 22, 0.42);
-  backdrop-filter: blur(14px) saturate(140%);
-  -webkit-backdrop-filter: blur(14px) saturate(140%);
+  backdrop-filter: blur(10px) saturate(135%);
+  -webkit-backdrop-filter: blur(10px) saturate(135%);
 }
 
 .twin-mode-tab {
@@ -455,8 +455,6 @@
   gap: 10px;
   padding: 12px 14px;
   background: rgba(12, 12, 20, 0.46);
-  backdrop-filter: blur(16px) saturate(140%);
-  -webkit-backdrop-filter: blur(16px) saturate(140%);
 }
 .twin-timeline-bar.is-collapsed {
   padding: 7px 14px;
@@ -611,8 +609,6 @@
   padding: 8px 10px;
   border-radius: 10px;
   background: rgba(12, 12, 20, 0.38);
-  backdrop-filter: blur(10px);
-  -webkit-backdrop-filter: blur(10px);
   border: 1px solid var(--ob-line);
 }
 label.twin-metric-box {
@@ -726,8 +722,6 @@ label.twin-metric-box > input.twin-range-slider {
   padding: 8px 10px;
   border-radius: 10px;
   background: rgba(12, 12, 20, 0.38);
-  backdrop-filter: blur(10px);
-  -webkit-backdrop-filter: blur(10px);
   border: 1px solid var(--ob-line);
 }
 .twin-pin-list {

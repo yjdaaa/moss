@@ -4,6 +4,20 @@
 
 ## [Unreleased]
 
+### 新增前端渲染预算门禁，毛玻璃与逐帧重绘动画不再随提交悄悄累积（2026-11-29）
+
+- **现象**：滚动卡顿是逐次提交累积出来的：`backdrop-filter` 规则涨到 45 条、首页可见模糊图层从 12 个涨到 30 个，加工中进度条的 `box-shadow` 呼吸动画每帧重绘，此前没有任何检查能发现。
+- **根因与修复**：新增 `frontend/tests/renderBudget.test.mjs`（融合技术书 r84）：`backdrop-filter` 规则上限 25 条（顺带去掉近不透明吸顶条 `.voice-mix-bar` 的模糊）、成批小元素不得单独毛玻璃、无限动画只许 `transform` / `opacity`、全屏层禁实时 SVG 滤镜与混合模式、全局滚轮 / 触摸监听必须 passive、背景限帧不高于 30 fps；进度条呼吸改为伪元素静态光晕 + `opacity`，删除死代码 `mossEyePulse`。
+- **验证**：新测试 6 项在当前代码通过，对 `eaefd12` 回跑 5 项失败（能拦住本次回归）；`verify.mjs --finish` 通过：前端单测 449 项、ESLint、生产构建、浏览器交互测试 20/20、本机桌面程序已快更；Windows 核显高刷屏实机未复测。
+- **关联**：`frontend/tests/renderBudget.test.mjs`、`frontend/src/styles/{01-base,05-console}.css`、`docs/developer/standards.md`。
+
+### 优化滚动与待机渲染性能：清理卡片内嵌重复毛玻璃、静态化噪点层、滚动暂停动态背景并消除机械眼主线程重排（2026-11-29）
+
+- **现象**：在核显与高刷屏设备上滚动工作台、材料实验室与语音中心时掉帧明显（全页多层嵌套 `backdrop-filter` 叠加动态 WebGL 背景与实时 SVG `<feTurbulence>` `overlay` 混合），且静止待机时左上角 `MossEye` 在 SVG 子节点上执行 `transform` 动画持续触发主线程 `Layout`。
+- **根因与修复**：按融合技术书 r83（保留顶栏、侧栏、主卡片与弹窗的曜石毛玻璃观感）：① 移除卡片内部按钮、芯片、表格、语音折叠块与数字孪生指标格等二级嵌套 `backdrop-filter`，常驻外表面模糊半径收紧至 `11–12px`；② `.cyber-noise-overlay` 改为 `64×64` 静态透明噪点贴图平铺（去掉实时 `feTurbulence` 与 `mix-blend-mode: overlay`），`CyberBackground` 限帧调至约 30 fps 并在滚动期间暂停重绘、停滚 `150ms` 后扣除暂停时长续播；③ `MossEye` 光晕呼吸、离线 `z` 漂浮与逐帧切换改挂在 HTML `<span>` 合成器层上。业务与安全门禁不变。
+- **验证**：`node scripts/verify.mjs --finish` 通过（含静态规范、脚本单测、前端 ESLint / 单测 / 生产构建、20 项 Playwright 浏览器交互测试与本机桌面端快更）；CDP 实测首页与语音中心静止 1 秒主线程 `LayoutCount` 均为 `0`，工作台可见毛玻璃层由 24 个降至 8 个外表面，截图复核观感一致；Windows 核显 240Hz 实机待拉取复测（`unverified`）。
+- **关联**：`frontend/src/components/{CyberBackground,MossEye}.jsx`、`frontend/src/styles/{01-base,02-controls,04-draw-workspace,05-console,06-shell,07-pages,09-voice-center,10-component-inline,11-twin,12-job-dock-moss-eye}.css`、`frontend/tests/cyberBackground.test.mjs`、`docs/integration/revisions/fusion-technical-spec.md`。
+
 ### 新增“真实对话 → 标问题 → 回放验证”回归闭环，「AI 联调与测试」主区收敛为两个入口（2026-11-29）
 
 - **现象**：用户平时真人对话最能暴露问题，但出过的问题没法固化，AI 改完也没法用同一段声音验证；联调区按钮与素材选项多，主流程不清楚。

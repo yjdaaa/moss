@@ -213,13 +213,15 @@ a:hover {
   background: radial-gradient(ellipse 120% 90% at 50% 40%, transparent 45%, rgba(3, 3, 8, 0.55) 100%);
 }
 
+/* 静态微型透明噪点平铺（融合技术书 r83）：不走实时 SVG feTurbulence 与 mix-blend-mode: overlay，避免动态背景每帧触发全屏重混合 */
 .cyber-noise-overlay {
   position: absolute;
   inset: 0;
   pointer-events: none;
-  opacity: 0.06;
-  mix-blend-mode: overlay;
-  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='2'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
+  opacity: 0.14;
+  background-repeat: repeat;
+  background-size: 64px 64px;
+  background-image: url("data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAEAAAABAAgMAAADXB5lNAAAADFBMVEX///////8AAAD///8FAGTCAAAABHRSTlMAEhIeLspcNAAABEtJREFUeNoBQAS/+wBp80jDp+IaSt6rdJbJTNQIAPgx/Pl8CMUcxZZLUfzfs1UARImdBBjk+oZNDLKH02uW5QCh6CFKqHliPgKOBhThblKLAJMh2Z0Dwb0ofDuXipwE8lcAM/NP9pfkuHla//iUhXLPLgCJiKtuqUS1D9hUdXbJEAE5ADVIuSCqO341KXYEQDzqbe0AEIiC8Xqp+kg+Nymg/ahOPQCV3tg/JQ+04ZX9ah8OXJsVAL04F9cuCuzdIRoorQguiAsAjvUV19NQ6FC+KDMQQC/88gB84QyglDaJMIBalo3S3qeTAK+fnck2fQmvV9aAPrvAo28AG20VkNJEE7ENyvje9jTZ+wDCxCbl0j8bNBUt8pHcaTzcAAoo55n1kZzkxNwjSCeiCi0AJlIFA8a96A5L0pM3MFX3lQBCcYHjsPreOGmHr9g/nmOYACfuBdSQiaabeiJeo5C4XnMAxjcJ7rw+XpsucKIZKgolJwDcpYQxNB+5Sj1TEwRtxLK0ANHSrnAjiUv/sKiKtmdAm40AlqbQ3RjcEd5ahi1wENj5cwBLZE6YK186dVEdL6pLBx/4AE31dgtnyrqqXEmz69yy1scAruG7rLEww97UhegTQ2Qj4wDY0L6MDU5UrC/AFOkA+0dTAInJQ5BWgp5qGRpVfOFCufsAliuI/0SEkwnFkJNOVR/pvQDTvz5XfaDFdBbbOd0XMwY0AMquVMF9TPueObcRskpFAbIA9VMEDEU9ZF3AsbLh/OD27gAWcjTqVEwEqawlfLW8eFG3AIyGHh6hzIcfwTJQMNn1cowAOnbM3/cs7lydbP8YSXYQlQB5WRW7eBpDTcN75uENJf2tAKi2vhl8t6K4jrAcdCqSGVEAyznhmo9bxqnyl+28RJtZGQBk4ZcS2CiQDNiMC0OfZPniAE7lVIuct3tt6YdsrGch4JwAcsURZKeRBSPT2DaZVoUQGABITNJ8GCMxWE6WM7PBUQX5AH4kcWgo/nBlYBEFetBtekoA+B/e3fm0tCepo6Pei+pbbQB+DI8fbuD3DClMo7VpmkpqAMthsSpefaO+rMvBS+LlkRsAPBmteMvQhIxZmeMxZbhG9AD+cxj9tz/fRLrhG3LKapezAI3OpkaKNuvS39VNBibjBaUAdqVQ5CNoiRmBcrm9gcTI+ABJ9JMamyjN0Nwx5HdTrLbvAHNDZQIPiO1c/c/W0mw7xE4AT1E8lb+xnDAEjaiwFVVLbQAt82Nq3zlggRGaU1JUDLHtAGQGO4sYxgnPnvsyNXxccjIA48/RH1XYqji8SIwGnnqWLABaw7yxBiGM4pdkYm+m7kMoAFKrCmgSACPtpqvYtHIWib4AAmoJqCtsnG4SjLL0iTWv8wBhWG11fWAeWME1+EoBV6IGABM/+AJmdeUDcs3q/ellDBcAOOE9AQRfoc3sLTybPFu5iQCmP5ghJxDr+h6/3vjeUwtBWwH5HuvNTEUAAAAASUVORK5CYII=");
 }
 
 /* ============================================================
@@ -248,19 +250,7 @@ a:hover {
   background: radial-gradient(circle, #ffffff 10%, #ff3b5c 45%, #990c1e 80%, #2a0005 100%);
   border: 1.5px solid rgba(255, 70, 90, 0.9);
   box-shadow: 0 0 12px #ff3b5c, 0 0 22px rgba(255, 59, 92, 0.5), inset 0 0 4px rgba(255, 255, 255, 0.9);
-  animation: mossEyePulse 2.8s ease-in-out infinite;
   display: inline-block;
-}
-
-@keyframes mossEyePulse {
-  0%, 100% {
-    box-shadow: 0 0 10px #ff3b5c, 0 0 18px rgba(255, 59, 92, 0.45);
-    transform: scale(1);
-  }
-  50% {
-    box-shadow: 0 0 18px #ff3b5c, 0 0 32px rgba(255, 59, 92, 0.85);
-    transform: scale(1.12);
-  }
 }
 
 /* 卡片：半透明玻璃 + 光标聚光 + 渐变描边（曜石设计）。--mx/--my 由 spotlight.js 写入 */
@@ -268,8 +258,8 @@ a:hover {
   position: relative;
   isolation: isolate;
   background: linear-gradient(180deg, var(--ob-panel-2), var(--ob-panel)) !important;
-  backdrop-filter: blur(18px) saturate(140%);
-  -webkit-backdrop-filter: blur(18px) saturate(140%);
+  backdrop-filter: blur(11px) saturate(135%);
+  -webkit-backdrop-filter: blur(11px) saturate(135%);
   border: 1px solid var(--ob-line) !important;
   border-radius: var(--ob-radius);
   box-shadow: 0 1px 0 rgba(255, 255, 255, 0.05) inset, 0 24px 52px -28px rgba(0, 0, 0, 0.65);

@@ -3,8 +3,6 @@
    ============================================================ */
 .job-dispatch-card {
   background: rgba(14, 14, 17, 0.55);
-  backdrop-filter: blur(12px);
-  -webkit-backdrop-filter: blur(12px);
   border: 1px solid rgba(139, 123, 255, 0.25);
   border-radius: 8px;
   padding: 14px 16px;
@@ -106,6 +104,7 @@
 }
 
 .streaming-progress-bar {
+  position: relative;
   height: 100%;
   background: linear-gradient(90deg, #7c6cff 0%, #8b7bff 100%);
   box-shadow: 0 0 10px #8b7bff;
@@ -113,13 +112,24 @@
   border-radius: 4px;
 }
 
-.streaming-progress-bar.active {
+/* 加工中的呼吸光晕：光晕画在伪元素上静止不变，只动 opacity，交给合成器，不逐帧重绘
+   （原 box-shadow 动画每帧重绘，加工期间一直占主线程；渲染预算见 tests/renderBudget.test.mjs） */
+.streaming-progress-bar::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  box-shadow: 0 0 18px #8b7bff, 0 0 4px #ffffff;
+  opacity: 0;
+}
+.streaming-progress-bar.active::after {
   animation: pulse-glow 1.5s infinite alternate;
 }
 
 @keyframes pulse-glow {
-  0% { box-shadow: 0 0 8px #8b7bff; }
-  100% { box-shadow: 0 0 18px #8b7bff, 0 0 4px #ffffff; }
+  from { opacity: 0; }
+  to { opacity: 1; }
 }
 
 .streaming-progress-footer {
@@ -136,8 +146,8 @@
    ============================================================ */
 .bottom-drawer {
   background: rgba(11, 11, 18, 0.42);
-  backdrop-filter: blur(18px) saturate(140%);
-  -webkit-backdrop-filter: blur(18px) saturate(140%);
+  backdrop-filter: blur(11px) saturate(135%);
+  -webkit-backdrop-filter: blur(11px) saturate(135%);
   border: 1px solid rgba(139, 123, 255, 0.22);
   border-radius: 10px;
   margin-top: 20px;
@@ -149,8 +159,6 @@
   display: flex;
   align-items: center;
   background: rgba(18, 18, 26, 0.44);
-  backdrop-filter: blur(12px);
-  -webkit-backdrop-filter: blur(12px);
   border-bottom: 1px solid rgba(139, 123, 255, 0.15);
   overflow-x: auto;
   user-select: none;
@@ -231,8 +239,6 @@
 
 .console-feed {
   background: rgba(10, 10, 16, 0.36);
-  backdrop-filter: blur(12px);
-  -webkit-backdrop-filter: blur(12px);
   padding: 12px 16px;
   max-height: 250px;
   min-height: 160px;
@@ -298,8 +304,6 @@
 .mcp-bridge-panel {
   padding: 16px;
   background: rgba(10, 10, 16, 0.36);
-  backdrop-filter: blur(12px);
-  -webkit-backdrop-filter: blur(12px);
   min-height: 180px;
 }
 
@@ -356,8 +360,6 @@
 /* G-code 实时行视图 */
 .gcode-viewer-container {
   background: rgba(10, 10, 16, 0.36);
-  backdrop-filter: blur(12px);
-  -webkit-backdrop-filter: blur(12px);
   padding: 10px 14px;
   max-height: 250px;
   min-height: 160px;

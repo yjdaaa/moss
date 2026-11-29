@@ -5,9 +5,11 @@ import React, { useEffect, useRef } from "react";
  *
  * - WebGL 片元着色器：多层域扭曲噪声，紫 / 赤红 / 蓝等离子在原地缓慢流动；移除指针偏移保持空间稳定不眩晕。
  * - 叠加一层 2D 星点（原位闪烁与极缓漂移），以及静态暗角与细噪点。
- * - 性能与合规：着色器以 50% 分辨率渲染后由 CSS 放大；限帧约 40 fps；页面隐藏或窗口不在前台（切到别的应用、
+ * - 性能与合规：着色器以 50% 分辨率渲染后由 CSS 放大；限帧约 30 fps；页面隐藏或窗口不在前台（切到别的应用、
  *   最小化、收进托盘）时暂停，回到前台继续，并给 <html> 标 `data-app-active="false"` 让页面 CSS 循环动画
- *   一起暂停；启动 2 秒内自测帧率，低于 28 fps 自动降到 33% 分辨率并减少星点；绝不调用 `gl.clear`。
+ *   一起暂停；页面或任一内部容器滚动期间暂停重绘，停止滚动 SCROLL_IDLE_MS 后接着播（动画时钟扣除暂停时长，
+ *   不跳帧）——背景每变一帧，压在上面的全部毛玻璃都要重新模糊，滚动时让出这份开销；
+ *   启动 2 秒内自测帧率，低于 28 fps 自动降到 33% 分辨率并减少星点；绝不调用 `gl.clear`。
  * - WebGL 不可用时退回 CSS 静态渐变（不报错、不影响业务）；prefers-reduced-motion 只绘制一帧静态画面。
  * - 纯装饰：aria-hidden、pointer-events: none，不参与任何业务逻辑。
  */
@@ -37,9 +39,10 @@ void main(){
 }`;
 }
 
-const FRAME_INTERVAL_MS = 24; // ≈ 40 fps
+const FRAME_INTERVAL_MS = 34; // ≈ 30 fps（等离子极缓流动，降低核显与前景毛玻璃重合成开销）
 const PROBE_WINDOW_MS = 2000;
 const LOW_FPS_THRESHOLD = 28;
+const SCROLL_IDLE_MS = 150;
 
 function createPlasma(canvas) {
   const gl = canvas.getContext("webgl", { premultipliedAlpha: false, antialias: false, powerPreference: "low-power" });
@@ -131,6 +134,10 @@ export function CyberBackground() {
     let W = 0;
     let H = 0;
     let stars = [];
+    // 滚动暂停：scrollUntil 之前不重画；pausedTotal 累计暂停时长，从动画时钟里扣掉
+    let scrollUntil = 0;
+    let pauseStart = 0;
+    let pausedTotal = 0;
 
     const buildStars = () => {
       const density = lowPower ? 0.15 : 0.35;
@@ -215,9 +222,17 @@ export function CyberBackground() {
         }
         probeStart = -1;
       }
-      if (lastFrame === 0 || time - lastFrame >= FRAME_INTERVAL_MS) {
-        lastFrame = time;
-        drawFrame(time, true);
+      if (time < scrollUntil) {
+        if (!pauseStart) pauseStart = time;
+      } else {
+        if (pauseStart) {
+          pausedTotal += time - pauseStart;
+          pauseStart = 0;
+        }
+        if (lastFrame === 0 || time - lastFrame >= FRAME_INTERVAL_MS) {
+          lastFrame = time;
+          drawFrame(time - pausedTotal, true);
+        }
       }
       animId = requestAnimationFrame(loop);
     };
@@ -248,6 +263,9 @@ export function CyberBackground() {
       focused = false;
       onVisibility();
     };
+    const onScroll = () => {
+      scrollUntil = performance.now() + SCROLL_IDLE_MS;
+    };
     const onResize = () => {
       if (!resize()) return;
       drawFrame(lastDrawTime, false);
@@ -255,6 +273,8 @@ export function CyberBackground() {
 
     resize();
     window.addEventListener("resize", onResize);
+    // scroll 不冒泡：在 window 捕获阶段监听，主文档和内部滚动容器都能收到；passive 不影响滚动
+    window.addEventListener("scroll", onScroll, { capture: true, passive: true });
     document.addEventListener("visibilitychange", onVisibility);
     window.addEventListener("focus", onFocus);
     window.addEventListener("blur", onBlur);
@@ -270,6 +290,7 @@ export function CyberBackground() {
     return () => {
       if (animId) cancelAnimationFrame(animId);
       window.removeEventListener("resize", onResize);
+      window.removeEventListener("scroll", onScroll, { capture: true });
       document.removeEventListener("visibilitychange", onVisibility);
       window.removeEventListener("focus", onFocus);
       window.removeEventListener("blur", onBlur);

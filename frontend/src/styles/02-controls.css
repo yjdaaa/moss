@@ -15,8 +15,8 @@
   transition: transform 0.2s var(--ob-ease), box-shadow 0.2s, border-color 0.2s, filter 0.2s, background 0.2s;
   border: 1px solid var(--ob-line-2);
   background: linear-gradient(180deg, var(--ob-raise-2), var(--ob-raise));
-  backdrop-filter: blur(10px);
-  -webkit-backdrop-filter: blur(10px);
+  /* 2026-11-29：按钮不再单独 backdrop-filter——它们几乎都压在已模糊的卡片 / 顶栏上，二次模糊看不出差别，
+     但每个按钮都是一个独立模糊图层，动态背景每变一帧就要全部重算（滚动卡顿排查，融合技术书 r83） */
   color: var(--ob-ink);
   box-shadow: 0 1px 0 rgba(255, 255, 255, 0.06) inset, 0 6px 16px -8px rgba(0, 0, 0, 0.55);
   user-select: none;
@@ -36,8 +36,6 @@
 .secondary-button,
 .ghost-button {
   background: linear-gradient(180deg, var(--ob-raise-2), var(--ob-raise)) !important;
-  backdrop-filter: blur(10px);
-  -webkit-backdrop-filter: blur(10px);
   color: var(--ob-ink) !important;
   border: 1px solid var(--ob-line-2) !important;
 }
@@ -263,8 +261,8 @@ input[type="radio"] {
   border-radius: 12px;
   border: 1px solid rgba(139, 123, 255, 0.34);
   background: rgba(14, 14, 22, 0.68);
-  backdrop-filter: blur(22px) saturate(150%);
-  -webkit-backdrop-filter: blur(22px) saturate(150%);
+  backdrop-filter: blur(14px) saturate(140%);
+  -webkit-backdrop-filter: blur(14px) saturate(140%);
   box-shadow:
     0 20px 48px rgba(0, 0, 0, 0.58),
     0 0 0 1px rgba(255, 255, 255, 0.06) inset,
@@ -445,8 +443,6 @@ input[type="radio"] {
   flex: 1;
   min-height: 380px;
   background: radial-gradient(circle at 50% 50%, rgba(28, 28, 31, 0.45) 0%, rgba(13, 13, 16, 0.65) 100%) !important;
-  backdrop-filter: blur(10px);
-  -webkit-backdrop-filter: blur(10px);
   border: 1px solid rgba(139, 123, 255, 0.35);
   border-radius: 8px;
   overflow: hidden;
