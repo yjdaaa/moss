@@ -10,6 +10,7 @@ export const LOCAL_ASR_BENCH_MODEL_IDS = [
   "sense_voice",
   "sense_voice_2025",
   "x_asr_streaming",
+  "paraformer_streaming",
   "qwen3_asr_0_6b",
   "firered_asr2_ctc",
 ];

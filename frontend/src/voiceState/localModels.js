@@ -305,7 +305,7 @@ export function isAsrHotwordsSupported(localSettings, status = null) {
   const s = localSettings || {};
   if (s.asr) {
     const model = String(s.asr_model || "");
-    if (model.startsWith("sense_voice") || model === "firered_asr2_ctc") return false;
+    if (model.startsWith("sense_voice") || model === "firered_asr2_ctc" || model === "paraformer_streaming") return false;
     if (model.startsWith("x_asr")) return s.asr_beam_search !== false;
     return true;
   }

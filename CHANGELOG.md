@@ -4,6 +4,13 @@
 
 ## [Unreleased]
 
+### 本地语音识别新增流式 Paraformer（中英双语 int8，边说边出字）（2026-11-29）
+
+- **现象**：本地流式识别此前只有流式 Zipformer（X-ASR），缺少小智官方免费入门配置同款思路的阿里 Paraformer 流式识别可选模型。
+- **根因与修复**：按内置语音技术书 n168：① `local_models::CATALOG` 新增 `paraformer_streaming`（`Engine::StreamingParaformer`），从 sherpa-onnx 官方固定提交按需拉取 int8 权重三件套（`encoder.int8.onnx`、`decoder.int8.onnx`、`tokens.txt`，共 237.2 MB，逐文件 SHA-256 校验并支持 `hf-mirror` 自动回退，免下 1.05 GB 全量包）；② `moss-voice-local-proto` 升至协议 10 新增 `AsrEngine::StreamingParaformer`（复用现有流式识别帧协议），`apps/moss-voice-local` 接入 `OnlineParaformerModelConfig`（固定 `greedy_search` 并在收尾置 `is_final=1`），宿主与前端模型列表、热词显隐门禁及离线测评清单同步对齐，默认模型与安全门禁不变。
+- **验证**：`node scripts/verify.mjs --affected --fmt-write` 与 `apps/moss-voice-local` 的 `cargo build` / `cargo test`（24 项）全部通过（覆盖 `streaming_paraformer_config_prefers_int8_sets_greedy_search_and_checks_files`、`n168_streaming_paraformer_maps_engine_and_saves_in_local_settings` 与前端 `voiceState.test.mjs`）；已用真实下载的 int8 模型在本机手动核对流式与整段识别通过。
+- **关联**：`crates/moss-voice/src/local_models.rs`、`crates/moss-voice-local-proto/src/lib.rs`、`apps/moss-voice-local/src/main.rs`、`crates/moss-voice-host/src/builtin/conversation.rs`、`frontend/src/voiceState/{localModels,modelSources,aiBench}.js`、`scripts/voice-bench/asr-bench.mjs`。
+
 ### 云端语音合成新增微软 Edge 免费朗读（EdgeTTS 非官方接口，免密钥）（2026-11-29）
 
 - **现象**：初次使用内置语音且尚未下载本地合成模型或购买付费语音服务时，缺少小智社区常用的免密钥入门合成选项。

@@ -62,6 +62,8 @@ pub const HUGGINGFACE_ROOT: &str = "https://huggingface.co";
 /// 尾音语义判停 Smart Turn v3.2（BSD-2-Clause；pipecat-ai 官方 ONNX，n87）
 pub const DEFAULT_SMART_TURN_V3_BASE: &str =
     "https://huggingface.co/pipecat-ai/smart-turn-v3/resolve/main";
+/// 流式 Paraformer 中英双语识别（Apache-2.0；sherpa-onnx 官方 int8 ONNX 仓库固定提交，支持 hf-mirror 自动回退，n168）
+pub const DEFAULT_STREAMING_PARAFORMER_BASE: &str = "https://huggingface.co/csukuangfj/sherpa-onnx-streaming-paraformer-bilingual-zh-en/resolve/8e40c43232a1c5c66c82111efc5820d3accca11b";
 /// 小智官方服务端全量动态补字分片包（`78/xiaozhi-fonts` `noto-v1-full`，SIL OFL 1.1；2026-11-12 n83）
 pub const DEFAULT_XIAOZHI_FONTS_BASE: &str = "https://files.xiaozhi.me/assets/fonts";
 pub const XIAOZHI_NOTO_V1_FULL_ID: &str = "xiaozhi_noto_v1_full";
@@ -115,6 +117,8 @@ pub enum Engine {
     SenseVoice,
     /// 流式识别：边说边识别
     StreamingTransducer,
+    /// 流式 Paraformer：阿里中英双语流式识别（n168）
+    StreamingParaformer,
     /// Qwen3-ASR 0.6B（中英方言高精度识别，n87）
     Qwen3Asr,
     /// FireRedASR2-CTC（中英轻量高精度，n87）
@@ -398,9 +402,25 @@ pub fn vision_model_files(id: &str) -> Option<(&'static str, &'static str)> {
     }
 }
 
+const STREAMING_PARAFORMER_FILES: [&str; 3] =
+    ["encoder.int8.onnx", "decoder.int8.onnx", "tokens.txt"];
+
+const STREAMING_PARAFORMER_EXTRAS: [ExtraFile; 2] = [
+    ExtraFile {
+        path: "decoder.int8.onnx",
+        sha256: "f3cca9f77bb9d93c8fcbfb63ae617b6b1ee96818df3aa3b151c40658fe38594f",
+        size: 71_664_561,
+    },
+    ExtraFile {
+        path: "tokens.txt",
+        sha256: "59aba8873a2ed1e122c25fee421e25f283b63290efbde85c1f01a853d83cb6e6",
+        size: 75_756,
+    },
+];
+
 /// 内置清单。SHA-256 取自官方发布页对各资产给出的摘要（并与实际下载的文件逐一核对一致）。
 /// 前三项是 NV6 的默认模型，其余为可选模型。
-pub const CATALOG: [ModelSpec; 30] = [
+pub const CATALOG: [ModelSpec; 31] = [
     ModelSpec {
         id: "campplus_sv_zh_cn_16k_common",
         kind: ModelKind::Speaker,
@@ -511,6 +531,24 @@ pub const CATALOG: [ModelSpec; 30] = [
             "tokens.txt",
         ],
         extras: &[],
+        voices: None,
+    },
+    ModelSpec {
+        id: "paraformer_streaming",
+        kind: ModelKind::Asr,
+        engine: Engine::StreamingParaformer,
+        label: "Paraformer 流式识别（中英双语）",
+        note: "小智官方免费配置同款思路：阿里 Paraformer 中英双语流式识别，边说边出字。",
+        // csukuangfj/sherpa-onnx-streaming-paraformer-bilingual-zh-en（仅取 int8 权重，免下 1 GB 全量包；2026-11-29 实际下载核对）
+        path: "encoder.int8.onnx",
+        sha256: "81a70226a8934e6ed92aa1d4fc486b428b5398e2f2619ed4897b7294cab90e9a",
+        size: 165_462_184,
+        archive: Archive::Directory {
+            dir: "sherpa-onnx-streaming-paraformer-bilingual-zh-en",
+            base_url: DEFAULT_STREAMING_PARAFORMER_BASE,
+        },
+        required: &STREAMING_PARAFORMER_FILES,
+        extras: &STREAMING_PARAFORMER_EXTRAS,
         voices: None,
     },
     ModelSpec {
@@ -1271,6 +1309,7 @@ impl ModelManager {
                 streaming: matches!(
                     spec.engine,
                     Engine::StreamingTransducer
+                        | Engine::StreamingParaformer
                         | Engine::SenseVoice
                         | Engine::Qwen3Asr
                         | Engine::FireRedAsr2Ctc
@@ -2671,6 +2710,7 @@ mod tests {
                 Engine::SileroVad | Engine::TenVad => ModelKind::Vad,
                 Engine::SenseVoice
                 | Engine::StreamingTransducer
+                | Engine::StreamingParaformer
                 | Engine::Qwen3Asr
                 | Engine::FireRedAsr2Ctc => ModelKind::Asr,
                 Engine::Kokoro
@@ -3204,5 +3244,19 @@ mod local_vision_catalog_tests {
         let turn = spec_of("smart_turn_v3", ModelKind::Turn).unwrap();
         assert_eq!(turn.engine, Engine::SmartTurn);
         assert_eq!(turn.required, &["smart-turn-v3.2-cpu.onnx"]);
+
+        let paraformer = spec_of("paraformer_streaming", ModelKind::Asr).unwrap();
+        assert_eq!(paraformer.engine, Engine::StreamingParaformer);
+        assert_eq!(
+            paraformer.download_size(),
+            165_462_184 + 71_664_561 + 75_756
+        );
+        assert_eq!(
+            paraformer.required,
+            &["encoder.int8.onnx", "decoder.int8.onnx", "tokens.txt"]
+        );
+        let para_bases = resolve_download_bases(paraformer, DEFAULT_BASE);
+        assert_eq!(para_bases[0], DEFAULT_STREAMING_PARAFORMER_BASE);
+        assert!(para_bases[1].starts_with("https://hf-mirror.com/"));
     }
 }

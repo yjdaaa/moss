@@ -17,6 +17,7 @@
 //! 协议 8（n110）：打开判停流 / 流式识别流回 [`Reply::Opened`]，如实说明这一路音频有没有先经前端降噪
 //! （[`DenoiseReport`]：用的哪个模型，或降噪器没建起来、改用原始音频的原因），供完整过程记录。
 //! 协议 9（n122）：新增 `TtsEngine::Vits`（单说话人中文 VITS，首个为 MOSS 原声模型 `moss_vits`）。
+//! 协议 10（n168）：新增 `AsrEngine::StreamingParaformer`（阿里 Paraformer 中英双语流式识别）。
 //! 辅助程序与桌面程序须一起升级，旧协议在握手时拒绝。
 
 use std::io::{self, Read, Write};
@@ -24,7 +25,7 @@ use std::io::{self, Read, Write};
 use serde::{Deserialize, Serialize};
 
 /// 协议版本：辅助程序与 MOSS 不一致时拒绝使用。
-pub const PROTOCOL_VERSION: u32 = 9;
+pub const PROTOCOL_VERSION: u32 = 10;
 
 /// NV16 fixed official CampPlus ONNX, acquired and hashed on 2026-10-11.
 /// ModelScope iic/speech_campplus_sv_zh-cn_16k-common v1.0.0: Apache-2.0.
@@ -114,6 +115,8 @@ pub enum AsrEngine {
     SenseVoice,
     /// 流式 Zipformer Transducer（`encoder*.onnx`、`decoder*.onnx`、`joiner*.onnx`、`tokens.txt`）：原生逐块流式识别
     StreamingTransducer,
+    /// 流式 Paraformer（`encoder*.onnx`、`decoder*.onnx`、`tokens.txt`）：阿里中英双语原生逐块流式识别（n168）
+    StreamingParaformer,
     /// Qwen3-ASR 0.6B（`conv_frontend.onnx`、`encoder.int8.onnx`、`decoder.int8.onnx`、`tokenizer/`）：
     /// 自回归离线整段模型，不做每 0.5 秒伪流式重解码，说完后单次整段识别。
     Qwen3Asr,
@@ -125,7 +128,10 @@ impl AsrEngine {
     pub fn streaming(self) -> bool {
         matches!(
             self,
-            Self::SenseVoice | Self::StreamingTransducer | Self::FireRedAsr2Ctc
+            Self::SenseVoice
+                | Self::StreamingTransducer
+                | Self::StreamingParaformer
+                | Self::FireRedAsr2Ctc
         )
     }
 }
@@ -810,6 +816,7 @@ mod tests {
         ));
         assert!(
             AsrEngine::StreamingTransducer.streaming()
+                && AsrEngine::StreamingParaformer.streaming()
                 && AsrEngine::SenseVoice.streaming()
                 && !AsrEngine::Qwen3Asr.streaming()
                 && AsrEngine::FireRedAsr2Ctc.streaming()
@@ -819,8 +826,22 @@ mod tests {
             VadParams::default()
         );
         assert_eq!(VadParams::for_engine(VadEngine::Ten).min_speech_ms, 100);
-        // 协议 6 新增变体往返验证（协议 7、8 起仍兼容这些请求）
-        assert_eq!(PROTOCOL_VERSION, 9);
+        // 协议 6 新增变体往返验证（协议 7、8、9、10 起仍兼容这些请求）
+        assert_eq!(PROTOCOL_VERSION, 10);
+        let paraformer_asr: Request = serde_json::from_value(serde_json::json!({
+            "id": 50,
+            "op": "load_asr",
+            "dir": "paraformer",
+            "engine": "streaming_paraformer"
+        }))
+        .unwrap();
+        assert!(matches!(
+            paraformer_asr.op,
+            Op::LoadAsr {
+                engine: AsrEngine::StreamingParaformer,
+                ..
+            }
+        ));
         let qwen_asr: Request = serde_json::from_value(serde_json::json!({
             "id": 5,
             "op": "load_asr",

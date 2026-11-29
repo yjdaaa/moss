@@ -2898,7 +2898,7 @@ test("VC4/VD4/VD6 AI 联调与测试状态清单、真人录音前提提示词�
   assert.match(e2ePrompt, /xiaozhi-e2e\.mjs --device aa:bb:cc:11:22:33 --max-online 20 --max-minutes 30/);
   assert.match(
     e2ePrompt,
-    /asr-bench\.mjs --models sense_voice,sense_voice_2025,x_asr_streaming,qwen3_asr_0_6b,firered_asr2_ctc --noise-levels clean,fan,pump/,
+    /asr-bench\.mjs --models sense_voice,sense_voice_2025,x_asr_streaming,paraformer_streaming,qwen3_asr_0_6b,firered_asr2_ctc --noise-levels clean,fan,pump/,
   );
   assert.match(e2ePrompt, /离线合成横评.*默认本地.*--models cloud.*同意.*tts-bench\.mjs/);
   assert.match(e2ePrompt, /云端.*费用/);
@@ -3579,6 +3579,45 @@ test("n167 微软 Edge 免费合成：服务商选项文案、免密钥表单校
     globalThis.window = prevWindow;
   }
 });
+
+test("n168 本地流式 Paraformer 识别：本地模型分组、混搭来源选择与热词门禁对齐", async () => {
+  const { builtinSectionSourceView, isAsrHotwordsSupported } = await import("../src/voiceState.js");
+  const models = [
+    { id: "sense_voice", kind: "asr", engine: "sense_voice", label: "SenseVoice 2024", installed: false, streaming: true },
+    { id: "x_asr_streaming", kind: "asr", engine: "streaming_transducer", label: "X-ASR 流式识别", installed: false, streaming: true },
+    {
+      id: "paraformer_streaming",
+      kind: "asr",
+      engine: "streaming_paraformer",
+      label: "Paraformer 流式识别（中英双语）",
+      note: "小智官方免费配置同款思路：阿里 Paraformer 中英双语流式识别，边说边出字。",
+      size: 237_202_501,
+      installed: true,
+      streaming: true,
+    },
+  ];
+  const groups = localModelGroups(models);
+  const asrGroup = groups.find((g) => g.kind === "asr");
+  assert.deepEqual(
+    asrGroup.models.map((m) => m.id),
+    ["sense_voice", "x_asr_streaming", "paraformer_streaming"],
+  );
+  const form = localSettingsForm({ asr: true, asr_model: "sense_voice" });
+  const selected = selectLocalModel(form, models, "asr", "paraformer_streaming");
+  assert.equal(selected.asr_model, "paraformer_streaming");
+  assert.equal(
+    isAsrHotwordsSupported({ asr: true, asr_model: "paraformer_streaming" }, null),
+    false,
+    "Paraformer 使用 greedy_search，不消费自定义热词",
+  );
+  const sourceView = builtinSectionSourceView("asr", {
+    local: { settings: { asr: true, asr_model: "paraformer_streaming" }, models },
+  });
+  assert.equal(sourceView.selectValue, "local:paraformer_streaming");
+  assert.equal(sourceView.localReady, true);
+  assert.equal(sourceView.activeText, "本地（Paraformer 流式识别（中英双语））");
+});
+
 
 
 

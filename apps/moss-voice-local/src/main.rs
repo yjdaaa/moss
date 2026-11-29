@@ -38,9 +38,10 @@ use sherpa_onnx::{
     OfflineSpeechDenoiserDpdfNetModelConfig, OfflineSpeechDenoiserGtcrnModelConfig,
     OfflineSpeechDenoiserModelConfig, OfflineTts, OfflineTtsConfig, OfflineTtsKokoroModelConfig,
     OfflineTtsMatchaModelConfig, OfflineTtsModelConfig, OfflineTtsVitsModelConfig,
-    OfflineTtsZipvoiceModelConfig, OnlineRecognizer, OnlineRecognizerConfig, OnlineSpeechDenoiser,
-    OnlineSpeechDenoiserConfig, OnlineStream, OnlineTransducerModelConfig, SileroVadModelConfig,
-    TenVadModelConfig, VadModelConfig, VoiceActivityDetector, Wave,
+    OfflineTtsZipvoiceModelConfig, OnlineParaformerModelConfig, OnlineRecognizer,
+    OnlineRecognizerConfig, OnlineSpeechDenoiser, OnlineSpeechDenoiserConfig, OnlineStream,
+    OnlineTransducerModelConfig, SileroVadModelConfig, TenVadModelConfig, VadModelConfig,
+    VoiceActivityDetector, Wave,
 };
 
 type Out = Arc<Mutex<BufWriter<io::Stdout>>>;
@@ -710,8 +711,23 @@ enum Recognizer {
         recognizer: OfflineRecognizer,
         interim_decode: bool,
     },
-    /// 流式识别（Zipformer Transducer）：也能整段识别
+    /// 流式识别（Zipformer Transducer / Paraformer）：也能整段识别
     Online(OnlineRecognizer),
+}
+
+fn online_paraformer_config(dir: &Path) -> Result<OnlineRecognizerConfig, String> {
+    let mut config = OnlineRecognizerConfig::default();
+    config.model_config.paraformer = OnlineParaformerModelConfig {
+        encoder: Some(first_of(dir, &["encoder.int8.onnx", "encoder.onnx"])?),
+        decoder: Some(first_of(dir, &["decoder.int8.onnx", "decoder.onnx"])?),
+    };
+    config.model_config.tokens = Some(require(&dir.join("tokens.txt"))?);
+    config.model_config.provider = Some("cpu".into());
+    config.model_config.num_threads = inference_threads();
+    config.model_config.debug = false;
+    // sherpa-onnx 在线 Paraformer 仅支持 greedy_search，传其他值会触发底层退出
+    config.decoding_method = Some("greedy_search".into());
+    Ok(config)
 }
 
 fn load_recognizer(
@@ -781,6 +797,12 @@ fn load_recognizer(
                 .map(Recognizer::Online)
                 .ok_or_else(|| "流式识别模型加载失败".to_owned())
         }
+        AsrEngine::StreamingParaformer => {
+            let config = online_paraformer_config(dir)?;
+            OnlineRecognizer::create(&config)
+                .map(Recognizer::Online)
+                .ok_or_else(|| "流式 Paraformer 识别模型加载失败".to_owned())
+        }
         AsrEngine::Qwen3Asr => {
             let mut config = OfflineRecognizerConfig::default();
             config.model_config.qwen3_asr = OfflineQwen3ASRModelConfig {
@@ -834,6 +856,7 @@ fn finish_online(recognizer: &OnlineRecognizer, stream: &OnlineStream) -> String
         16_000,
         &vec![0.0; (16_000.0 * STREAM_TAIL_SECONDS) as usize],
     );
+    stream.set_option("is_final", "1");
     stream.input_finished();
     decode_ready(recognizer, stream);
     recognizer
@@ -2470,5 +2493,49 @@ mod tests {
         // 不带后缀的读法规则只给中文 VITS 用，其他引擎照旧只认 `-zh` 那份
         assert_eq!(rule_fsts(&model_dir, TtsEngine::Matcha), None);
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn streaming_paraformer_config_prefers_int8_sets_greedy_search_and_checks_files() {
+        let dir = std::env::temp_dir().join(format!(
+            "moss-voice-local-paraformer-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("encoder.int8.onnx"), b"stub").unwrap();
+        std::fs::write(dir.join("encoder.onnx"), b"stub-fp32").unwrap();
+        std::fs::write(dir.join("decoder.int8.onnx"), b"stub").unwrap();
+        // 缺 tokens.txt 时报错
+        assert!(online_paraformer_config(&dir).is_err());
+
+        std::fs::write(dir.join("tokens.txt"), "<blank> 0\n").unwrap();
+        let cfg = online_paraformer_config(&dir).unwrap();
+        assert_eq!(cfg.decoding_method.as_deref(), Some("greedy_search"));
+        assert_eq!(cfg.model_config.provider.as_deref(), Some("cpu"));
+        assert!(
+            cfg.model_config
+                .paraformer
+                .encoder
+                .as_deref()
+                .is_some_and(|p| p.ends_with("encoder.int8.onnx"))
+        );
+        assert!(
+            cfg.model_config
+                .paraformer
+                .decoder
+                .as_deref()
+                .is_some_and(|p| p.ends_with("decoder.int8.onnx"))
+        );
+        assert!(
+            cfg.model_config
+                .tokens
+                .as_deref()
+                .is_some_and(|p| p.ends_with("tokens.txt"))
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

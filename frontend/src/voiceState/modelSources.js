@@ -141,6 +141,7 @@ const COMBO_SHORT_NAMES = {
   gtcrn_simple: "GTCRN 降噪",
   smart_turn_v3: "Smart Turn",
   sense_voice: "SenseVoice",
+  paraformer_streaming: "Paraformer 流式",
   qwen3_asr_0_6b: "Qwen3-ASR",
   firered_asr2_ctc: "FireRedASR2",
   kokoro: "Kokoro v1.0",

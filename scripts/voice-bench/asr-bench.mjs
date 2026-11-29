@@ -34,7 +34,7 @@ import {
 
 const SCRIPT_DIR = dirname(fileURLToPath(import.meta.url));
 const NOISE_MIX_SCRIPT = join(SCRIPT_DIR, "asr_noise_mix.py");
-const LOCAL_PROTO_VERSION = 9;
+const LOCAL_PROTO_VERSION = 10;
 
 export const NO_LABELED_CORPUS_MESSAGE =
   "未找到已标注的识别语料：请先在 MOSS 语音中心「记录与诊断 › 对话记录与排障」开启“同时保存完整过程记录与原始录音”，对着小智说几句话并点“✓ 识别正确”或“纠偏此句”完成真值标注后再运行测评。";
@@ -64,6 +64,14 @@ export const LOCAL_ASR_CATALOG = [
     streaming: true,
     dir: "sherpa-onnx-x-asr-480ms-streaming-zipformer-transducer-zh-en-punct-int8-2026-06-05",
     required: ["encoder.int8.onnx", "decoder.onnx", "joiner.int8.onnx", "tokens.txt"],
+  },
+  {
+    id: "paraformer_streaming",
+    label: "Paraformer 流式识别",
+    engine: "streaming_paraformer",
+    streaming: true,
+    dir: "sherpa-onnx-streaming-paraformer-bilingual-zh-en",
+    required: ["encoder.int8.onnx", "decoder.int8.onnx", "tokens.txt"],
   },
   {
     id: "qwen3_asr_0_6b",

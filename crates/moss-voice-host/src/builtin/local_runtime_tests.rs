@@ -2223,3 +2223,41 @@ fn n167_edge_tts_keeps_existing_doubao_secret_across_switch_and_builds_conversat
         "{probe}"
     );
 }
+
+#[test]
+fn n168_streaming_paraformer_maps_engine_and_saves_in_local_settings() {
+    let temp = tempfile::tempdir().unwrap();
+    let host =
+        Arc::new(laser_host::HostApplication::init_with_runtime_dir(Some(temp.path())).unwrap());
+    let builtin = init(Some(host)).0.unwrap();
+
+    assert_eq!(
+        super::conversation::helper_asr_engine(Engine::StreamingParaformer),
+        AsrEngine::StreamingParaformer
+    );
+    assert!(AsrEngine::StreamingParaformer.streaming());
+
+    let status = builtin.status();
+    let paraformer = status["local"]["models"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["id"] == "paraformer_streaming")
+        .expect("local.models 应包含 paraformer_streaming");
+    assert_eq!(paraformer["kind"], "asr");
+    assert_eq!(paraformer["engine"], "streaming_paraformer");
+    assert_eq!(paraformer["streaming"], true);
+    assert_eq!(paraformer["size"], 237_202_501u64);
+
+    let saved = builtin
+        .local_save(&serde_json::json!({
+            "asr": true,
+            "asr_model": "paraformer_streaming"
+        }))
+        .unwrap();
+    assert_eq!(saved["local"]["settings"]["asr"], true);
+    assert_eq!(
+        saved["local"]["settings"]["asr_model"],
+        "paraformer_streaming"
+    );
+}

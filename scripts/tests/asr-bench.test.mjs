@@ -392,6 +392,8 @@ test("Windows 适配与 Qwen3-ASR 离线策略：helper 路径探测、无 pytho
   const qwenSpec = LOCAL_ASR_CATALOG.find((m) => m.id === "qwen3_asr_0_6b");
   assert.ok(qwenSpec, "LOCAL_ASR_CATALOG 必须包含 qwen3_asr_0_6b");
   assert.equal(qwenSpec.streaming, false, "Qwen3-ASR 0.6B 不走伪流式重解码，应标记 streaming=false");
+  const paraSpec = LOCAL_ASR_CATALOG.find((m) => m.id === "paraformer_streaming");
+  assert.ok(paraSpec && paraSpec.streaming === true, "LOCAL_ASR_CATALOG 必须包含流式 paraformer_streaming");
 
   const tmp = mkdtempSync(join(tmpdir(), "moss-asr-win-"));
   const prevEnv = process.env.MOSS_VOICE_LOCAL_EXE;

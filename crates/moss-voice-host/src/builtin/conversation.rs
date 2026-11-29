@@ -105,6 +105,7 @@ pub(super) fn resolve_model_entry_file(
 pub(super) fn helper_asr_engine(engine: Engine) -> AsrEngine {
     match engine {
         Engine::StreamingTransducer => AsrEngine::StreamingTransducer,
+        Engine::StreamingParaformer => AsrEngine::StreamingParaformer,
         Engine::Qwen3Asr => AsrEngine::Qwen3Asr,
         Engine::FireRedAsr2Ctc => AsrEngine::FireRedAsr2Ctc,
         _ => AsrEngine::SenseVoice,
