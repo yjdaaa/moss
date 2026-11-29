@@ -484,12 +484,16 @@ impl BuiltinVoice {
     }
 
     /// 启动（或重启）失败都写进诊断记录，界面上的报错弹窗关掉后仍能查到原因。
-    /// 当前生效的降级与迁移提示（本地音乐目录不可用、声纹按人记忆未生效、`Windows.old` 旧配置模型未迁回）。
+    /// 当前生效的降级与迁移提示（本地音乐目录不可用、声纹按人记忆未生效、本地主合成已改用备用、`Windows.old` 旧配置模型未迁回）。
     fn warnings(&self, settings: &moss_voice::VoiceSettings) -> Vec<String> {
-        let mut out: Vec<String> = [&self.music_warning, &self.speaker_warning]
-            .into_iter()
-            .filter_map(|slot| slot.lock().ok().and_then(|warning| warning.clone()))
-            .collect();
+        let mut out: Vec<String> = [
+            &self.music_warning,
+            &self.speaker_warning,
+            &self.tts_warning,
+        ]
+        .into_iter()
+        .filter_map(|slot| slot.lock().ok().and_then(|warning| warning.clone()))
+        .collect();
         if let Some(notice) = &self.windows_old_notice
             && let Some(warning) = notice.warning_text(&self.models, settings)
         {

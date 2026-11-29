@@ -321,6 +321,7 @@ pub fn init(host: Option<Arc<laser_host::HostApplication>>) -> BuiltinState {
                 diagnostics,
                 music_warning: Mutex::new(None),
                 speaker_warning: Mutex::new(None),
+                tts_warning: Mutex::new(None),
                 windows_old_notice,
                 models,
                 laya_setup: moss_voice::laya_env::LayaSetup::new(Arc::new(
@@ -741,6 +742,9 @@ impl BuiltinVoice {
             *slot = None;
         }
         if let Ok(mut slot) = self.speaker_warning.lock() {
+            *slot = None;
+        }
+        if let Ok(mut slot) = self.tts_warning.lock() {
             *slot = None;
         }
         let server = self

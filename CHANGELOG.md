@@ -4,6 +4,13 @@
 
 ## [Unreleased]
 
+### 本地语音合成、声音克隆、本地大模型与视觉换到不同电脑也能起来：显卡不合适自动换设备或改用 CPU，合成起不来改用备用音色（2026-11-29）
+
+- **现象**：显卡、显存、驱动不合适的电脑（小显存独显、双显卡、虚拟机或远程桌面、老显卡）上，Qwen3-TTS / 声音克隆启动失败会让整个内置语音起不来；声音克隆选设备不看显存、失败不换设备，探测还可能卡住落到核显；本地大模型与视觉在小显存独显上把全部层放显存、失败不改 CPU。
+- **根因与修复**：按内置语音技术书 n156：① 本地主合成启动失败或推理程序缺失时改用备用本地合成继续启动，语音中心显示降级提示；② 声音克隆按“手动指定 → 显存够用的独显 → 其余 GPU → CPU”逐个尝试，报错写明设备与可能原因，修复探测先等退出再读输出导致的卡死；③ OneJev 与本地视觉 GPU 启动失败自动以 `-ngl 0` 改用 CPU，CPU 加载超时放宽一倍。默认值与安全门禁不变。
+- **验证**：新增 `n156_local_primary_tts_start_failure_promotes_fallback_instead_of_blocking_voice`、`audiocpp_device_candidates_adapt_to_dual_gpu_small_vram_and_bad_output`、`audiocpp_attempt_plan_always_ends_with_cpu`；`verify.mjs --finish` 通过。llama-server 的 GPU→CPU 重起与 audio.cpp 逐设备启动循环没有可在 CI 运行的假推理程序，未做自动化测试；不同显卡组合的真机未逐一实测（`unverified`）。
+- **关联**：`crates/moss-voice-host/src/builtin/conversation.rs::promote_fallback_if_primary_failed`、`crates/moss-voice-providers/src/audio_cpp.rs::{plan_audiocpp_attempts,audiocpp_device_candidates,probe_audiocpp_devices}`、`crates/moss-voice/src/onejev/gateway.rs`、`crates/moss-voice/src/local_vision.rs::launch`。
+
 ### Qwen3-TTS 推理设备改为逐个尝试，独显起不来自动退回默认，适配不同电脑（2026-11-29）
 
 - **现象**：上一条修复只要探测到独显就强制指定，独显显存不够（如 2 GB 小显存独显）或驱动异常的电脑上本地合成会直接启动失败、全程不出声，比修复前更糟。

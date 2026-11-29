@@ -55,6 +55,36 @@ impl LocalVisionServer {
             return Err("本地视觉模型启动已取消".into());
         }
         let accelerator = probe_llama_accelerator_with_cancel(&llama_bin, true, Some(cancel));
+        // GPU 显存不够或驱动不兼容时进程会提前退出或加载超时：自动改用 CPU 再起一次（n156），慢一些但能用
+        match Self::launch(
+            model_id,
+            &gguf_path,
+            &mmproj_path,
+            &llama_bin,
+            accelerator.clone(),
+            cancel,
+        ) {
+            Err(gpu_err) if accelerator.kind.uses_gpu() && !cancelled() => {
+                let cpu = DetectedAccelerator {
+                    kind: crate::onejev::AcceleratorKind::Cpu,
+                    device_detail: Some("GPU 启动失败后自动改用".into()),
+                };
+                Self::launch(model_id, &gguf_path, &mmproj_path, &llama_bin, cpu, cancel)
+                    .map_err(|cpu_err| format!("{gpu_err}；改用 CPU 重试也失败：{cpu_err}"))
+            }
+            other => other,
+        }
+    }
+
+    fn launch(
+        model_id: &str,
+        gguf_path: &Path,
+        mmproj_path: &Path,
+        llama_bin: &Path,
+        accelerator: DetectedAccelerator,
+        cancel: &AtomicBool,
+    ) -> Result<Self, String> {
+        let cancelled = || cancel.load(Ordering::SeqCst);
         let port = {
             let socket = TcpListener::bind(("127.0.0.1", 0))
                 .map_err(|e| format!("分配本地视觉端口失败：{e}"))?;
@@ -63,14 +93,14 @@ impl LocalVisionServer {
                 .map_err(|e| format!("读取本地视觉端口失败：{e}"))?
                 .port()
         };
-        let mut cmd = Command::new(&llama_bin);
+        let mut cmd = Command::new(llama_bin);
         cmd.args(["--host", "127.0.0.1", "--port", &port.to_string()])
             .args(["-c", &CONTEXT_TOKENS.to_string(), "-np", "1"])
             .args(["--image-max-tokens", &IMAGE_MAX_TOKENS.to_string()])
             .arg("-m")
-            .arg(&gguf_path)
+            .arg(gguf_path)
             .arg("--mmproj")
-            .arg(&mmproj_path);
+            .arg(mmproj_path);
         if accelerator.kind.uses_gpu() {
             cmd.args(["-ngl", "all", "-fa", "auto"]);
         } else {
@@ -89,11 +119,17 @@ impl LocalVisionServer {
             log.drain(stderr);
         }
         let addr = SocketAddr::from(([127, 0, 0, 1], port));
+        let base_timeout = if matches!(model_id, "qwen3_vl_4b" | "qwen3_5_4b") {
+            Duration::from_secs(90)
+        } else {
+            Duration::from_secs(60)
+        };
+        // CPU 加载比 GPU 慢得多：超时放宽一倍
         let deadline = Instant::now()
-            + if matches!(model_id, "qwen3_vl_4b" | "qwen3_5_4b") {
-                Duration::from_secs(90)
+            + if accelerator.kind.uses_gpu() {
+                base_timeout
             } else {
-                Duration::from_secs(60)
+                base_timeout * 2
             };
         loop {
             if cancelled() {

@@ -1680,3 +1680,75 @@ fn local_tts_clone_manage_persists_ref_guards_active_delete_and_redacts_bundle()
         .unwrap();
     assert_eq!(cleared["tts_clone_ref"]["configured"], false);
 }
+
+#[test]
+fn n156_local_primary_tts_start_failure_promotes_fallback_instead_of_blocking_voice() {
+    use super::conversation::LocalParts;
+    use moss_voice_providers::{BoxFuture, Pcm, ProviderError, Tts};
+
+    struct FakeFallback;
+    impl Tts for FakeFallback {
+        fn synthesize<'a>(&'a self, _text: &'a str) -> BoxFuture<'a, Result<Pcm, ProviderError>> {
+            Box::pin(async {
+                Ok(Pcm {
+                    samples: vec![1],
+                    sample_rate: 16_000,
+                })
+            })
+        }
+    }
+
+    let temp = tempfile::tempdir().unwrap();
+    let host =
+        Arc::new(laser_host::HostApplication::init_with_runtime_dir(Some(temp.path())).unwrap());
+    let builtin = init(Some(host)).0.unwrap();
+    let tts_warning = || builtin.tts_warning.lock().unwrap().clone();
+
+    // 主合成正常（没有失败）：什么都不动
+    let mut parts = LocalParts::default();
+    builtin
+        .promote_fallback_if_primary_failed(&mut parts, None)
+        .unwrap();
+    assert!(parts.tts.is_none());
+    assert!(tts_warning().is_none());
+
+    // 主合成启动失败但有备用：升为主合成，不再挂成自己的兜底，并给出降级提示
+    let fallback: Arc<dyn Tts> = Arc::new(FakeFallback);
+    let mut parts = LocalParts {
+        fallback_tts: Some(fallback.clone()),
+        ..LocalParts::default()
+    };
+    builtin
+        .promote_fallback_if_primary_failed(
+            &mut parts,
+            Some((
+                "Qwen3-TTS 1.7B",
+                "Qwen3-TTS 启动失败：ErrorOutOfDeviceMemory".to_owned(),
+            )),
+        )
+        .expect("有备用本地合成时不得阻断内置语音启动");
+    assert!(Arc::ptr_eq(parts.tts.as_ref().unwrap(), &fallback));
+    assert!(
+        parts.fallback_tts.is_none(),
+        "升为主合成后不再同时挂成自己的兜底"
+    );
+    let warning = tts_warning().expect("语音中心应出现降级提示");
+    assert!(
+        warning.contains("Qwen3-TTS 1.7B") && warning.contains("备用本地合成"),
+        "{warning}"
+    );
+
+    // 连备用都没有：才报启动失败，错误里带模型名与原因
+    let mut parts = LocalParts::default();
+    let err = builtin
+        .promote_fallback_if_primary_failed(
+            &mut parts,
+            Some(("声音克隆", "启动时提前退出".to_owned())),
+        )
+        .unwrap_err();
+    assert!(
+        err.message.contains("声音克隆") && err.message.contains("启动时提前退出"),
+        "{}",
+        err.message
+    );
+}

@@ -126,6 +126,8 @@ pub struct BuiltinVoice {
     music_warning: Mutex<Option<String>>,
     /// 声纹模型或辅助程序未就绪时的降级提示（保持个人上下文隔离，不回退共享设备记忆）
     speaker_warning: Mutex<Option<String>>,
+    /// 本地主合成（Qwen3-TTS / 声音克隆）启动失败、已改用备用本地合成时的降级提示（n156：不阻断内置语音启动）
+    tts_warning: Mutex<Option<String>>,
     /// Windows 系统重置后检测到 `Windows.old` 同名用户目录下仍有未迁回的旧版语音配置或模型时的启动提示
     windows_old_notice: Option<WindowsOldMossNotice>,
     /// 本地模型下载与安装（默认运行目录 `models/`，可通过 `MOSS_LAYA_ROOT` 指定外置 `<path>/models`）

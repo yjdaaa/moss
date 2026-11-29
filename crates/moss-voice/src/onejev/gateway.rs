@@ -216,99 +216,126 @@ impl OneJevGateway {
             return Err("本地 OneJev 启动已取消".into());
         }
 
-        let llama_port = {
-            let sock = TcpListener::bind(("127.0.0.1", 0))
-                .map_err(|e| format!("分配本地推理端口失败：{e}"))?;
-            sock.local_addr()
-                .map_err(|e| format!("读取本地推理端口失败：{e}"))?
-                .port()
-        };
+        // 加载并等待 llama-server 就绪（n156）：GPU 显存不够、驱动不兼容时进程会提前退出或加载超时，
+        // 这时自动改用 CPU（`-ngl 0`）再起一次，小显存独显、虚拟机、远程桌面的电脑也能用，只是慢一些。
+        let launch = |accel: &DetectedAccelerator| -> Result<(Child, Option<JobHandle>, LlamaLog, u16), String> {
+            let llama_port = {
+                let sock = TcpListener::bind(("127.0.0.1", 0))
+                    .map_err(|e| format!("分配本地推理端口失败：{e}"))?;
+                sock.local_addr()
+                    .map_err(|e| format!("读取本地推理端口失败：{e}"))?
+                    .port()
+            };
 
-        let mut cmd = Command::new(&llama_bin);
-        cmd.args([
-            "--host",
-            "127.0.0.1",
-            "--port",
-            &llama_port.to_string(),
-            "-c",
-            &DEFAULT_CTX_TOKENS.to_string(),
-            "-np",
-            "1",
-            "--image-min-tokens",
-            "64",
-            "--image-max-tokens",
-            "4096",
-            "-m",
-        ])
-        .arg(&gguf_path);
+            let mut cmd = Command::new(&llama_bin);
+            cmd.args([
+                "--host",
+                "127.0.0.1",
+                "--port",
+                &llama_port.to_string(),
+                "-c",
+                &DEFAULT_CTX_TOKENS.to_string(),
+                "-np",
+                "1",
+                "--image-min-tokens",
+                "64",
+                "--image-max-tokens",
+                "4096",
+                "-m",
+            ])
+            .arg(&gguf_path);
 
-        if mmproj_path.is_file() {
-            cmd.arg("--mmproj").arg(&mmproj_path);
-        }
-        if accel.kind.uses_gpu() {
-            cmd.args(["-ngl", "all", "-fa", "auto"]);
-        } else {
-            cmd.args(["-ngl", "0"]);
             if mmproj_path.is_file() {
-                cmd.arg("--no-mmproj-offload");
+                cmd.arg("--mmproj").arg(&mmproj_path);
             }
-        }
-        cmd.stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::piped());
-        configure_no_window(&mut cmd);
+            if accel.kind.uses_gpu() {
+                cmd.args(["-ngl", "all", "-fa", "auto"]);
+            } else {
+                cmd.args(["-ngl", "0"]);
+                if mmproj_path.is_file() {
+                    cmd.arg("--no-mmproj-offload");
+                }
+            }
+            cmd.stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::piped());
+            configure_no_window(&mut cmd);
 
-        let mut child = cmd
-            .spawn()
-            .map_err(|e| format!("启动 OneJev llama-server 失败：{e}"))?;
-        let job = JobHandle::for_child(&child);
-        let log = LlamaLog::default();
-        if let Some(stderr) = child.stderr.take() {
-            log.drain(stderr);
-        }
+            let mut child = cmd
+                .spawn()
+                .map_err(|e| format!("启动 OneJev llama-server 失败：{e}"))?;
+            let job = JobHandle::for_child(&child);
+            let log = LlamaLog::default();
+            if let Some(stderr) = child.stderr.take() {
+                log.drain(stderr);
+            }
 
-        let upstream_addr = SocketAddr::from(([127, 0, 0, 1], llama_port));
-        let load_timeout = if model_id == "onejev_1_6_9b" {
-            Duration::from_secs(60)
-        } else if model_id == "onejev_1_6_4b" {
-            Duration::from_secs(45)
-        } else {
-            Duration::from_secs(30)
-        };
-        let deadline = Instant::now() + load_timeout;
-        let mut ready = false;
-        while Instant::now() < deadline {
-            if cancel.load(Ordering::SeqCst) {
+            let upstream_addr = SocketAddr::from(([127, 0, 0, 1], llama_port));
+            let load_timeout = if model_id == "onejev_1_6_9b" {
+                Duration::from_secs(60)
+            } else if model_id == "onejev_1_6_4b" {
+                Duration::from_secs(45)
+            } else {
+                Duration::from_secs(30)
+            };
+            // CPU 加载数 GB 权重比 GPU 慢得多：超时放宽一倍，避免慢电脑上刚要加载完就被杀
+            let load_timeout = if accel.kind.uses_gpu() {
+                load_timeout
+            } else {
+                load_timeout * 2
+            };
+            let deadline = Instant::now() + load_timeout;
+            let mut ready = false;
+            while Instant::now() < deadline {
+                if cancel.load(Ordering::SeqCst) {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err("本地 OneJev 启动已取消".into());
+                }
+                if let Ok(Some(status)) = child.try_wait() {
+                    // 给日志线程一点时间读完最后的错误输出
+                    std::thread::sleep(Duration::from_millis(100));
+                    return Err(with_log_hint(
+                        format!(
+                            "OneJev 底层推理进程提前退出（状态码 {:?}，加速模式 {}）",
+                            status.code(),
+                            accel.display_text()
+                        ),
+                        &log,
+                    ));
+                }
+                if probe_http_health(upstream_addr, Duration::from_millis(150)) {
+                    ready = true;
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(60));
+            }
+            if !ready {
                 let _ = child.kill();
                 let _ = child.wait();
-                return Err("本地 OneJev 启动已取消".into());
-            }
-            if let Ok(Some(status)) = child.try_wait() {
-                // 给日志线程一点时间读完最后的错误输出
-                std::thread::sleep(Duration::from_millis(100));
                 return Err(with_log_hint(
-                    format!(
-                        "OneJev 底层推理进程提前退出（状态码 {:?}，加速模式 {}）",
-                        status.code(),
-                        accel.display_text()
-                    ),
+                    "OneJev 模型加载超时（首次加载权重到显存/统一内存较慢，请稍后重试）".into(),
                     &log,
                 ));
             }
-            if probe_http_health(upstream_addr, Duration::from_millis(150)) {
-                ready = true;
-                break;
+            Ok((child, job, log, llama_port))
+        };
+        let cpu_fallback = DetectedAccelerator {
+            kind: AcceleratorKind::Cpu,
+            device_detail: Some("GPU 启动失败后自动改用".into()),
+        };
+        let (mut child, job, log, llama_port, accel) = match launch(&accel) {
+            Ok((child, job, log, port)) => (child, job, log, port, accel),
+            Err(gpu_err) if accel.kind.uses_gpu() && !cancel.load(Ordering::SeqCst) => {
+                match launch(&cpu_fallback) {
+                    Ok((child, job, log, port)) => (child, job, log, port, cpu_fallback),
+                    Err(cpu_err) => {
+                        return Err(format!("{gpu_err}；改用 CPU 重试也失败：{cpu_err}"));
+                    }
+                }
             }
-            std::thread::sleep(Duration::from_millis(60));
-        }
-        if !ready {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err(with_log_hint(
-                "OneJev 模型加载超时（首次加载权重到显存/统一内存较慢，请稍后重试）".into(),
-                &log,
-            ));
-        }
+            Err(err) => return Err(err),
+        };
         if cancel.load(Ordering::SeqCst) {
             let _ = child.kill();
             let _ = child.wait();

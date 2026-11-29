@@ -1138,6 +1138,10 @@ impl BuiltinVoice {
         let mut parts = LocalParts::default();
         let mut speech_guard = TerminateSpeechOnErr(None);
         let mut audiocpp_guard = TerminateAudioCppOnErr(None);
+        let mut primary_tts_failure: Option<(&'static str, String)> = None;
+        if let Ok(mut slot) = self.tts_warning.lock() {
+            *slot = None;
+        }
         if let Some((spec, dir)) = speech_tts {
             if let Some(voices) = spec.voices
                 && (local.tts_speaker < 0 || local.tts_speaker > voices.max)
@@ -1147,43 +1151,58 @@ impl BuiltinVoice {
                     spec.label, voices.max
                 )));
             }
-            let speech_exe =
+            let model_file = resolve_model_entry_file(&dir, spec);
+            let spawned =
                 moss_voice::speech_cpp::resolve_speech_binary(self.models.root_for(spec.id))
                     .ok_or_else(|| {
-                        start_error(
-                            "未找到 Qwen3-TTS 推理引擎 speech，请删除并重新下载 Qwen3-TTS 模型包",
-                        )
-                    })?;
-            let model_file = resolve_model_entry_file(&dir, spec);
-            let worker = SpeechCppWorker::spawn(&speech_exe, &model_file)
-                .map_err(|error| start_error(format!("本地合成（{}）：{}", spec.label, error)))?;
-            let voice = moss_voice::tts_voices::qwen3_tts_voice_slug(local.tts_speaker).to_owned();
-            let instructions =
-                moss_voice::tts_voices::speech_tts_instructions(spec, local.tts_speed).to_owned();
-            parts.tts = Some(Arc::new(SpeechCppTts {
-                worker: worker.clone(),
-                voice,
-                instructions,
-            }));
-            speech_guard.0 = Some(worker);
+                        "未找到 Qwen3-TTS 推理引擎 speech，请删除并重新下载 Qwen3-TTS 模型包"
+                            .to_owned()
+                    })
+                    .and_then(|speech_exe| {
+                        SpeechCppWorker::spawn(&speech_exe, &model_file).map_err(|e| e.to_string())
+                    });
+            match spawned {
+                Ok(worker) => {
+                    let voice =
+                        moss_voice::tts_voices::qwen3_tts_voice_slug(local.tts_speaker).to_owned();
+                    let instructions =
+                        moss_voice::tts_voices::speech_tts_instructions(spec, local.tts_speed)
+                            .to_owned();
+                    parts.tts = Some(Arc::new(SpeechCppTts {
+                        worker: worker.clone(),
+                        voice,
+                        instructions,
+                    }));
+                    speech_guard.0 = Some(worker);
+                }
+                // 显卡、显存、驱动等机器差异导致起不来：先记下，稍后改用备用本地合成启动（n156）
+                Err(error) => primary_tts_failure = Some((spec.label, error)),
+            }
         } else if let Some((spec, dir)) = audiocpp_tts {
-            let audiocpp_exe =
-                moss_voice::audio_cpp::resolve_audiocpp_binary(self.models.root_for(spec.id))
-                    .ok_or_else(|| {
-                        start_error(
-                            "未找到声音克隆推理引擎 audiocpp_server，请删除并重新下载 Qwen3-TTS 声音克隆模型",
-                        )
-                    })?;
-            let backend = moss_voice::audio_cpp::recommended_audiocpp_backend(&audiocpp_exe);
             let voice_dir = moss_voice::audio_cpp::clone_voices_dir(&self.local_clone_root());
             let model_file = resolve_model_entry_file(&dir, spec);
-            let worker = AudioCppWorker::spawn(&audiocpp_exe, &model_file, &voice_dir, backend)
-                .map_err(|error| start_error(format!("本地合成（{}）：{}", spec.label, error)))?;
-            parts.tts = Some(Arc::new(AudioCppTts {
-                worker: worker.clone(),
-                resolve_ref: self.clone_voice_ref_resolver(),
-            }));
-            audiocpp_guard.0 = Some(worker);
+            let spawned = moss_voice::audio_cpp::resolve_audiocpp_binary(
+                self.models.root_for(spec.id),
+            )
+            .ok_or_else(|| {
+                "未找到声音克隆推理引擎 audiocpp_server，请删除并重新下载 Qwen3-TTS 声音克隆模型"
+                    .to_owned()
+            })
+            .and_then(|audiocpp_exe| {
+                let backend = moss_voice::audio_cpp::recommended_audiocpp_backend(&audiocpp_exe);
+                AudioCppWorker::spawn(&audiocpp_exe, &model_file, &voice_dir, backend)
+                    .map_err(|e| e.to_string())
+            });
+            match spawned {
+                Ok(worker) => {
+                    parts.tts = Some(Arc::new(AudioCppTts {
+                        worker: worker.clone(),
+                        resolve_ref: self.clone_voice_ref_resolver(),
+                    }));
+                    audiocpp_guard.0 = Some(worker);
+                }
+                Err(error) => primary_tts_failure = Some((spec.label, error)),
+            }
         }
         let mut turn_guard = TerminateTurnOnErr(None);
         if let Some((spec, path)) = turn {
@@ -1199,6 +1218,7 @@ impl BuiltinVoice {
             vad.is_some() || asr.is_some() || helper_tts.is_some() || denoise.is_some();
         if !needs_helper {
             self.attach_fallback_tts(&mut parts, local, None, colab_tts_override, fallback_speed);
+            self.promote_fallback_if_primary_failed(&mut parts, primary_tts_failure)?;
             parts.speech_worker = speech_guard.0.take();
             parts.audiocpp_worker = audiocpp_guard.0.take();
             parts.turn_worker = turn_guard.0.take();
@@ -1304,10 +1324,42 @@ impl BuiltinVoice {
                 fallback_speed,
             );
         }
+        self.promote_fallback_if_primary_failed(&mut parts, primary_tts_failure)?;
         parts.speech_worker = speech_guard.0.take();
         parts.audiocpp_worker = audiocpp_guard.0.take();
         parts.turn_worker = turn_guard.0.take();
         Ok((parts, Some((helper, running_spec))))
+    }
+
+    /// 本地主合成（Qwen3-TTS / 声音克隆）启动失败时（n156）：有备用本地合成就把它升为主合成继续启动，
+    /// 并写诊断记录与语音中心降级提示；连备用都没有才报启动失败——换到显卡、显存或驱动不合适的电脑上，
+    /// 小智至少还能用备用音色出声，而不是整个语音模式起不来。
+    pub(super) fn promote_fallback_if_primary_failed(
+        &self,
+        parts: &mut LocalParts,
+        failure: Option<(&'static str, String)>,
+    ) -> Result<(), CenterError> {
+        let Some((label, error)) = failure else {
+            return Ok(());
+        };
+        // 升为主合成后不再同时挂成它自己的兜底（句柄 fallback_tts_handle 仍保留，停服时照常回收）
+        let Some(fallback) = parts.fallback_tts.take() else {
+            return Err(start_error(format!("本地合成（{label}）：{error}")));
+        };
+        parts.tts = Some(fallback);
+        let warning = format!(
+            "本地合成（{label}）在这台电脑上没能启动（{error}），已临时改用备用本地合成出声，音色会不同"
+        );
+        eprintln!("[moss-desktop] {warning}");
+        self.diagnostics.push_from(
+            moss_voice_server::DiagSource::Moss,
+            EventRecord::warn(DiagCategory::Model, warning.clone())
+                .hint("可在“本地模型”里换一个更轻的合成模型，或查看过程记录里的设备尝试与报错"),
+        );
+        if let Ok(mut slot) = self.tts_warning.lock() {
+            *slot = Some(warning);
+        }
+        Ok(())
     }
 
     /// 全链连贯试跑：当内置服务已运行且已加载同款本地模型时直接复用现有进程（零重载），否则按需启动临时子进程。

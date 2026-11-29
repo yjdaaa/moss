@@ -160,55 +160,64 @@ fn pick_ephemeral_port() -> Result<u16, ProviderError> {
     Ok(port)
 }
 
-/// 解析 `audiocpp_server --backend <backend> --list-devices --json` 输出，双显卡机器优先选独立显卡（`type == "gpu"`）而非核显（`type == "igpu"`）。
-fn select_preferred_device_index(list_json: &str, backend: &str) -> u32 {
+/// 解析 `audiocpp_server --backend <backend> --list-devices --json` 输出，生成该后端的设备尝试顺序（n156）：
+/// 独显（`type == "gpu"`，或非核显非 CPU 且带 PCI 总线号）在前、其余 GPU（核显）在后，各自按剩余显存从大到小；
+/// 剩余显存已知且低于 `need_bytes` 的直接跳过（小显存独显装不下）。解析失败返回空，由调用方兜底设备 0 与 CPU。
+fn audiocpp_device_candidates(list_json: &str, backend: &str, need_bytes: u64) -> Vec<u32> {
     let trimmed = list_json
         .find('{')
         .map(|idx| &list_json[idx..])
         .unwrap_or(list_json);
     let Ok(parsed) = serde_json::from_str::<Value>(trimmed) else {
-        return 0;
+        return Vec::new();
     };
     let Some(devices) = parsed.get("devices").and_then(Value::as_array) else {
-        return 0;
+        return Vec::new();
     };
-    devices
+    let mut ranked: Vec<(bool, u64, u32)> = devices
         .iter()
         .filter(|d| {
             d.get("backend")
                 .and_then(Value::as_str)
                 .is_some_and(|b| b.eq_ignore_ascii_case(backend))
         })
-        .max_by_key(|d| {
+        .filter_map(|d| {
             let dev_type = d.get("type").and_then(Value::as_str).unwrap_or("");
+            if dev_type.eq_ignore_ascii_case("cpu") {
+                return None;
+            }
             let has_pci = d
                 .get("pci_bus_id")
                 .and_then(Value::as_str)
                 .is_some_and(|s| !s.is_empty());
             let is_discrete = dev_type.eq_ignore_ascii_case("gpu")
-                || (!dev_type.eq_ignore_ascii_case("igpu")
-                    && !dev_type.eq_ignore_ascii_case("cpu")
-                    && has_pci);
-            let total_bytes = d
-                .pointer("/memory/total_bytes")
+                || (!dev_type.eq_ignore_ascii_case("igpu") && has_pci);
+            let free = d.pointer("/memory/free_bytes").and_then(Value::as_u64);
+            if free.is_some_and(|f| f < need_bytes) {
+                return None;
+            }
+            let total = d.pointer("/memory/total_bytes").and_then(Value::as_u64);
+            let index = d
+                .get("index")
                 .and_then(Value::as_u64)
-                .unwrap_or(0);
-            (is_discrete, total_bytes)
+                .and_then(|i| u32::try_from(i).ok())?;
+            Some((is_discrete, free.or(total).unwrap_or(0), index))
         })
-        .and_then(|d| d.get("index").and_then(Value::as_u64))
-        .and_then(|idx| u32::try_from(idx).ok())
-        .unwrap_or(0)
+        .collect();
+    ranked
+        .sort_by_key(|(discrete, mem, _)| (std::cmp::Reverse(*discrete), std::cmp::Reverse(*mem)));
+    ranked.into_iter().map(|(_, _, idx)| idx).collect()
 }
 
-fn pick_preferred_backend_device(exe: &Path, backend: &str) -> u32 {
-    if let Ok(raw) = std::env::var("MOSS_AUDIOCPP_DEVICE")
-        && let Ok(explicit) = raw.trim().parse::<u32>()
-    {
-        return explicit;
-    }
-    if matches!(backend, "cpu" | "metal") {
-        return 0;
-    }
+/// 估算加载克隆模型所需显存：权重文件 × 1.3 + 512 MB。只用来跳过明显装不下的显卡，估不准也会在启动失败后换下一个。
+fn estimated_audiocpp_need_bytes(model_path: &Path) -> u64 {
+    let weights = fs::metadata(model_path).map(|m| m.len()).unwrap_or(0);
+    weights.saturating_mul(13) / 10 + 512 * 1024 * 1024
+}
+
+/// 运行 `--list-devices --json`（3 秒超时，最多读 64 KiB）。边运行边读输出：先等退出再读的话，输出超过管道缓冲
+/// （Windows 只有 4 KiB）时子进程会卡在写管道上，3 秒后被误判失败而落到设备 0（往往是核显）。
+fn probe_audiocpp_devices(exe: &Path, backend: &str) -> String {
     let mut cmd = Command::new(exe);
     if let Some(exe_dir) = exe.parent() {
         cmd.current_dir(exe_dir);
@@ -224,31 +233,78 @@ fn pick_preferred_backend_device(exe: &Path, backend: &str) -> u32 {
         cmd.creation_flags(0x0800_0000);
     }
     let Ok(mut child) = cmd.spawn() else {
-        return 0;
+        return String::new();
     };
-    let deadline = Instant::now() + Duration::from_secs(3);
-    loop {
-        match child.try_wait() {
-            Ok(Some(_)) => {
-                let Some(mut stdout) = child.stdout.take() else {
-                    return 0;
-                };
-                let mut buf = Vec::new();
-                if (&mut stdout).take(64 * 1024).read_to_end(&mut buf).is_err() {
-                    return 0;
-                }
-                return select_preferred_device_index(&String::from_utf8_lossy(&buf), backend);
-            }
-            Ok(None) if Instant::now() < deadline => {
-                std::thread::sleep(Duration::from_millis(25));
-            }
-            _ => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return 0;
+    let Some(stdout) = child.stdout.take() else {
+        let _ = child.kill();
+        let _ = child.wait();
+        return String::new();
+    };
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        let res = stdout.take(64 * 1024).read_to_end(&mut buf).map(|_| buf);
+        let _ = tx.send(res);
+    });
+    let out = match rx.recv_timeout(Duration::from_secs(3)) {
+        Ok(Ok(buf)) => String::from_utf8_lossy(&buf).into_owned(),
+        _ => String::new(),
+    };
+    let _ = child.kill();
+    let _ = child.wait();
+    out
+}
+
+/// 生成 `(后端, 设备号)` 尝试顺序（n156）：`MOSS_AUDIOCPP_DEVICE` 手动指定的设备排最前；GPU 后端按探测结果排
+/// （探测不到就用设备 0）；最后恒兜底 CPU，保证显卡、驱动、虚拟机或远程桌面不合适的电脑上至少能用 CPU 跑起来。
+/// 后端名归一为静态串：`recommended_audiocpp_backend` 只会给出这四种；其他写法按 GPU（vulkan）处理，失败仍会退 CPU。
+fn canonical_backend(backend: &str) -> &'static str {
+    match backend.trim().to_ascii_lowercase().as_str() {
+        "cpu" => "cpu",
+        "metal" => "metal",
+        "cuda" => "cuda",
+        _ => "vulkan",
+    }
+}
+
+fn plan_audiocpp_attempts(
+    exe: &Path,
+    backend: &'static str,
+    model_path: &Path,
+) -> Vec<(&'static str, u32)> {
+    let mut attempts: Vec<(&'static str, u32)> = Vec::new();
+    if let Ok(raw) = std::env::var("MOSS_AUDIOCPP_DEVICE")
+        && let Ok(explicit) = raw.trim().parse::<u32>()
+    {
+        attempts.push((backend, explicit));
+    }
+    match backend {
+        "cpu" => {}
+        "metal" => attempts.push(("metal", 0)),
+        gpu => {
+            let found = audiocpp_device_candidates(
+                &probe_audiocpp_devices(exe, gpu),
+                gpu,
+                estimated_audiocpp_need_bytes(model_path),
+            );
+            if found.is_empty() {
+                attempts.push((gpu, 0));
+            } else {
+                attempts.extend(found.into_iter().map(|idx| (gpu, idx)));
             }
         }
     }
+    attempts.push(("cpu", 0));
+    let mut seen = Vec::new();
+    attempts.retain(|a| {
+        if seen.contains(a) {
+            false
+        } else {
+            seen.push(*a);
+            true
+        }
+    });
+    attempts
 }
 
 fn probe_models_ready(port: u16) -> bool {
@@ -370,7 +426,56 @@ impl AudioCppWorker {
             .map_err(|e| model_err(format!("创建本地参考音色目录失败：{e}")))?;
 
         let http_client = build_loopback_client()?;
-        let device_id = pick_preferred_backend_device(exe, backend);
+        let backend = canonical_backend(backend);
+        let attempts = plan_audiocpp_attempts(exe, backend, model_path);
+        let mut last_err = None;
+        for (i, &(try_backend, device_id)) in attempts.iter().enumerate() {
+            match Self::spawn_on_device(
+                exe,
+                model_path,
+                voice_dir,
+                try_backend,
+                device_id,
+                role,
+                &http_client,
+                is_cancelled,
+            ) {
+                Ok(worker) => return Ok(worker),
+                Err(err) => {
+                    if is_cancelled() {
+                        return Err(err);
+                    }
+                    // 换下一个设备（最后是 CPU）；把这次失败写进过程记录，方便事后看是哪块显卡不行
+                    if let Some(&(next_backend, next_id)) = attempts.get(i + 1)
+                        && let Some(obs) = crate::local::helper_observer()
+                    {
+                        obs.stderr_line(
+                            role,
+                            &format!(
+                                "在 {try_backend} 设备 {device_id} 上启动失败（{}），改用 {next_backend} 设备 {next_id} 重试",
+                                err.message
+                            ),
+                        );
+                    }
+                    last_err = Some(err);
+                }
+            }
+        }
+        Err(last_err.unwrap_or_else(|| model_err("启动 Qwen3-TTS 声音克隆引擎失败")))
+    }
+
+    /// 在指定设备上启动；端口冲突时换端口再试一次。
+    #[allow(clippy::too_many_arguments)]
+    fn spawn_on_device(
+        exe: &Path,
+        model_path: &Path,
+        voice_dir: &Path,
+        backend: &str,
+        device_id: u32,
+        role: &'static str,
+        http_client: &reqwest::Client,
+        is_cancelled: &dyn Fn() -> bool,
+    ) -> Result<Self, ProviderError> {
         let mut last_err = None;
         for attempt in 0..2 {
             if is_cancelled() {
@@ -557,7 +662,9 @@ impl AudioCppWorker {
                 let port_conflict = hint.to_ascii_lowercase().contains("address already in use")
                     || hint.to_ascii_lowercase().contains("bind");
                 worker.terminate_with_reason("启动时提前退出");
-                let err = model_err("Qwen3-TTS 声音克隆引擎启动时提前退出，请确认内存充足后重试");
+                let err = model_err(format!(
+                    "Qwen3-TTS 声音克隆引擎在 {backend} 设备 {device_id} 上启动时提前退出（可能是显存或内存不足、显卡驱动不兼容）"
+                ));
                 return Err((
                     port_conflict,
                     if hint.is_empty() {
@@ -573,7 +680,9 @@ impl AudioCppWorker {
             if Instant::now() >= deadline {
                 let hint = worker.inner.stderr_hint();
                 worker.terminate_with_reason("模型加载超时，MOSS 结束了它");
-                let err = model_err("Qwen3-TTS 声音克隆模型加载超时，请确认内存/显存充足后重试");
+                let err = model_err(format!(
+                    "Qwen3-TTS 声音克隆模型在 {backend} 设备 {device_id} 上加载超时（可能是显存或内存不足、设备太慢）"
+                ));
                 return Err((
                     false,
                     if hint.is_empty() {
@@ -1083,14 +1192,58 @@ mod tests {
     }
 
     #[test]
-    fn select_preferred_device_index_prefers_discrete_gpu_over_igpu() {
-        // 真实双显卡笔记本（Intel 核显共享内存 8.39 GB > RTX 4060 独显 8.34 GB）：必须选 index=1 独显而非 index=0 核显
+    fn audiocpp_device_candidates_adapt_to_dual_gpu_small_vram_and_bad_output() {
+        let gib = 1024 * 1024 * 1024u64;
+        // 真实双显卡笔记本（Intel 核显共享内存 8.39 GB > RTX 4060 独显 8.34 GB）：独显排第一，核显排其后作退路
         let dual_gpu_json = r#"{"schema_version":1,"devices":[
             {"backend":"vulkan","registry":"Vulkan","index":0,"name":"Vulkan0","description":"Intel(R) RaptorLake-S Mobile Graphics Controller","type":"igpu","pci_bus_id":null,"memory":{"free_bytes":7702179943,"total_bytes":8390121472}},
             {"backend":"vulkan","registry":"Vulkan","index":1,"name":"Vulkan1","description":"NVIDIA GeForce RTX 4060 Laptop GPU","type":"gpu","pci_bus_id":"0000:01:00.0","memory":{"free_bytes":7537164288,"total_bytes":8342470656}},
             {"backend":"cpu","registry":"CPU","index":0,"name":"CPU","description":"13th Gen Intel(R) Core(TM) i7-13650HX","type":"cpu","pci_bus_id":null,"memory":{"free_bytes":5064302592,"total_bytes":16780242944}}
         ]}"#;
-        assert_eq!(select_preferred_device_index(dual_gpu_json, "vulkan"), 1);
-        assert_eq!(select_preferred_device_index("invalid", "vulkan"), 0);
+        assert_eq!(
+            audiocpp_device_candidates(dual_gpu_json, "vulkan", 3 * gib),
+            vec![1, 0]
+        );
+
+        // 2 GB 小显存独显装不下：跳过独显，只剩核显
+        let small_dgpu = r#"{"devices":[
+            {"backend":"vulkan","index":0,"type":"igpu","memory":{"free_bytes":7000000000}},
+            {"backend":"vulkan","index":1,"type":"gpu","pci_bus_id":"0000:01:00.0","memory":{"free_bytes":1800000000}}
+        ]}"#;
+        assert_eq!(
+            audiocpp_device_candidates(small_dgpu, "vulkan", 3 * gib),
+            vec![0]
+        );
+
+        // 显存读不到不猜，保留为候选；其他后端与 CPU 条目不算
+        let unknown_mem = r#"{"devices":[{"backend":"cuda","index":0,"type":"gpu"},{"backend":"vulkan","index":3,"type":"gpu"}]}"#;
+        assert_eq!(
+            audiocpp_device_candidates(unknown_mem, "cuda", 3 * gib),
+            vec![0]
+        );
+
+        // 探测输出损坏或为空（虚拟机、远程桌面、旧驱动）：返回空，由调用方兜底设备 0 与 CPU
+        assert!(audiocpp_device_candidates("invalid", "vulkan", 0).is_empty());
+        assert!(audiocpp_device_candidates("", "vulkan", 0).is_empty());
+    }
+
+    #[test]
+    fn audiocpp_attempt_plan_always_ends_with_cpu() {
+        let missing = Path::new("/nonexistent/audiocpp_server");
+        let model = Path::new("/nonexistent/model.gguf");
+        // 探测不到设备：GPU 后端先试设备 0，再退 CPU
+        assert_eq!(
+            plan_audiocpp_attempts(missing, "vulkan", model),
+            vec![("vulkan", 0), ("cpu", 0)]
+        );
+        assert_eq!(
+            plan_audiocpp_attempts(missing, "metal", model),
+            vec![("metal", 0), ("cpu", 0)]
+        );
+        assert_eq!(
+            plan_audiocpp_attempts(missing, "cpu", model),
+            vec![("cpu", 0)],
+            "CPU 不重复"
+        );
     }
 }
