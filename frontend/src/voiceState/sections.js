@@ -746,7 +746,8 @@ export function findPeerCloudSource(section, status, formUrl = "", formKind = "o
     if (section !== "llm" && (chatOnlyGatewayName(peer.url) || peer.kind === "dashscope" || isAlibabaHostUrl(peer.url))) {
       continue;
     }
-    const peerBase = peer.kind === "dashscope" ? completeAlibabaBareRoot(peer.url.replace(/\/api\/v1.*$/i, "")) : baseServiceUrl(peer.url);
+    const peerUrl = String(peer.url || "");
+    const peerBase = peer.kind === "dashscope" ? completeAlibabaBareRoot(peerUrl.replace(/\/api\/v1.*$/i, "")) : baseServiceUrl(peerUrl);
     const peerListUrl = modelsListUrl(peerBase);
     if (!peerBase || !peerListUrl) continue;
     const info = {
@@ -757,7 +758,7 @@ export function findPeerCloudSource(section, status, formUrl = "", formKind = "o
     };
     const isSame =
       peer.kind === "dashscope"
-        ? section === "llm" && Boolean(currentListUrl) && sameCloudOriginKey(currentListUrl, peer.url)
+        ? section === "llm" && Boolean(currentListUrl) && sameCloudOriginKey(currentListUrl, peerUrl)
         : Boolean(currentListUrl) && peerListUrl === currentListUrl;
     if (isSame && peer.key_set && !sameOrigin) {
       sameOrigin = info;

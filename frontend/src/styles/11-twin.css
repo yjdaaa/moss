@@ -617,27 +617,35 @@
 }
 label.twin-metric-box {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 56px;
+  grid-template-columns: minmax(0, 1fr) 54px;
   align-items: center;
-  gap: 5px 6px;
+  gap: 4px 8px;
   padding: 7px 9px;
 }
 label.twin-metric-box > span {
+  grid-column: 1 / -1;
   min-width: 0;
-  font-size: 10.5px;
+  font-size: 11px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 label.twin-metric-box > input.text-input {
+  grid-column: 1 / -1;
   width: 100%;
   min-width: 0;
-  padding: 3px 5px !important;
+  padding: 3px 6px !important;
   font-family: var(--ob-mono);
   font-size: 11.5px;
-  text-align: right;
+  text-align: left;
   appearance: textfield;
   -moz-appearance: textfield;
+}
+label.twin-metric-box:has(> input.twin-range-slider) > input.text-input {
+  grid-row: 2;
+  grid-column: 2;
+  padding: 3px 5px !important;
+  text-align: right;
 }
 label.twin-metric-box > input.text-input::-webkit-outer-spin-button,
 label.twin-metric-box > input.text-input::-webkit-inner-spin-button {
@@ -645,8 +653,10 @@ label.twin-metric-box > input.text-input::-webkit-inner-spin-button {
   margin: 0;
 }
 label.twin-metric-box > input.twin-range-slider {
-  grid-column: 1 / -1;
+  grid-row: 2;
+  grid-column: 1;
   width: 100%;
+  min-width: 0;
   margin: 0;
 }
 .twin-metric-box span {

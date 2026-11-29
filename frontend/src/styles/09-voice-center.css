@@ -229,15 +229,22 @@
 .voice-strict-toggle { font: inherit; cursor: pointer; border: 1px solid transparent; }
 .voice-strict-toggle:hover:not(:disabled) { border-color: var(--ob-accent-2); }
 .voice-strict-toggle:disabled { cursor: default; opacity: 0.6; }
+.voice-page, .voice-page > .ob-card { min-width: 0; max-width: 100%; }
 .voice-page > #voice-mode-card { padding-bottom: 4px; }
-/* 标签栏吸顶（2026-11-07 布局优化）：长设置页往下翻时仍能直接切换标签 */
+/* 标签栏吸顶（2026-11-07 布局优化）：长设置页往下翻时仍能直接切换标签；提高不透明度并给组内锚点预留额外滚动间距防遮挡 */
 .voice-pagetabs {
   display: flex; flex-wrap: wrap; gap: 8px; padding: 8px 18px;
   position: sticky; top: var(--ob-top-h, 52px); z-index: 20;
-  background: rgba(10, 10, 14, 0.34);
-  backdrop-filter: blur(16px) saturate(140%);
-  -webkit-backdrop-filter: blur(16px) saturate(140%);
+  background: rgba(12, 12, 18, 0.92);
+  box-shadow: inset 0 0 0 1px var(--ob-line), 0 10px 26px -12px rgba(0, 0, 0, 0.72);
+  backdrop-filter: blur(18px) saturate(150%);
+  -webkit-backdrop-filter: blur(18px) saturate(150%);
   border-radius: 12px;
+}
+.voice-page .voice-group,
+.voice-page details,
+.voice-page [id] {
+  scroll-margin-top: calc(var(--ob-top-h, 64px) + 64px);
 }
 .voice-panels { padding-top: 4px; }
 .voice-pagetab {
@@ -282,6 +289,10 @@
 .voice-hint > .voice-inline-btn { margin-left: 10px; }
 .voice-inline { display: flex; gap: 8px; align-items: center; }
 .voice-inline .text-input { flex: 1; min-width: 0; }
+.voice-ota-list { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.voice-ota-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; min-width: 0; }
+.voice-ota-label { flex: none; white-space: nowrap; }
+.voice-ota-url { min-width: 0; overflow-wrap: anywhere; }
 .voice-block { display: flex; flex-direction: column; gap: 10px; min-width: 0; padding: 4px 0 8px; }
 .voice-block + .voice-block { border-top: 1px solid var(--ob-line); padding-top: 12px; }
 .voice-block-h { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }

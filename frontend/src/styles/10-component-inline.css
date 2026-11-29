@@ -318,8 +318,8 @@
 .lab-label-2.lab-label-2.lab-label-2 { display: block; font-size: 11.5px; font-weight: 500; color: var(--ob-ink-2); margin-bottom: 5px; }
 .lab-field-3.lab-field-3 { width: 100%; min-width: 0; font-family: var(--ob-mono); }
 .lab-box-3.lab-box-3 { grid-column: span 2; }
-.lab-row-8 { display: flex; gap: 8px; margin-top: 16px; }
-.lab-btn-3.lab-btn-3.lab-btn-3 { flex: 1; }
+.lab-row-8 { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 16px; }
+.lab-btn-3.lab-btn-3.lab-btn-3 { flex: 1 1 auto; }
 .lab-row-9 { display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px; }
 .lab-heading-2.lab-heading-2 { margin: 0; font-size: 13px; color: var(--ink-dim, #b4b4bd); font-weight: 500; }
 .lab-text { font-size: 12px; color: var(--laser, #8b7bff); }

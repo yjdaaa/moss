@@ -11,6 +11,13 @@
 - **验证**：`node scripts/verify.mjs --finish`（隔离 worktree，含浏览器测试）通过；新增标注扩字段与 ACL、回归集路径安全、回放判定、时间窗外不注入、`--asr-only` 与界面布局测试。真机数字注入回放未实机验证。
 - **关联**：`crates/moss-voice-host/src/builtin/{asr_corpus,status}.rs`、`scripts/voice-bench/regression-replay.mjs`、`frontend/src/voiceState/aiBench.js`、`frontend/src/components/voice-builtin/{LiveDebugTraces,AiBenchAssistantCard,BenchRecordingsSection}.jsx`。
 
+### 修复材料库底部按钮截断、语音服务地址栏挤碎、吸顶标签栏透字与数字孪生参数标题省略等界面排版问题（2026-11-29）
+
+- **现象**：标准桌面三列布局下「材料实验室 › 材料参数」修改参数后，底部第三个『还原修改』按钮被卡片右边框截掉一半；「语音中心 › 服务」把两条完整 OTA 网址与三个按钮塞进单行导致文字与网址被挤碎断行；长页面滚动时吸顶子标签栏底色过透且挡住跳转锚点；「数字孪生」参数框标题与数字框同排导致标题被截为省略号；窄窗下语音状态条徽章竖向折字并伴随轻微横向溢出。
+- **根因与修复**：`.lab-row-8` 允许自动换行（`flex-wrap: wrap`），窄卡片下第三按钮自动落至次行铺满；`BuiltinServicePanel` 将固定 `moss.local` 地址与备用局域网 IP 拆分为 `.voice-ota-list` 上下两行独立展示；`.voice-pagetabs` 提高吸顶背景不透明度并为页内锚点补齐双吸顶 `scroll-margin-top`，`.voice-page` 补 `min-width: 0` 消除窄窗溢出；`label.twin-metric-box` 改为标题占首行全宽、滑杆与数值框并排次行（总高度不变）；`.moss-twin-state-pill` 与来源徽章设 `white-space: nowrap` 防窄窗竖排，并为 `findPeerCloudSource` 补齐 `peer.url` 空值兜底。功能与安全门禁不变。
+- **验证**：`node scripts/verify.mjs --finish` 通过（含静态规范、工作区测试、前端单测与打包、浏览器交互测试、回环 E2E 与桌面端快更），并在 `1440×900`、`1280×760` 与 `390×844` 视口实跑截图核对通过；未连接真机硬件（`PASS`，纯界面样式与状态兜底）。
+- **关联**：`frontend/src/components/voice-builtin/BuiltinServicePanel.jsx`、`frontend/src/voiceState/sections.js`、`frontend/src/styles/{09-voice-center,10-component-inline,11-twin,12-job-dock-moss-eye}.css`、`frontend/tests/uiPolishB.test.mjs`。
+
 ### 修复语音链路审查发现的问题：两次测试之间点“立即结束测试”无效、计时提醒播不出来、本地兜底回不到所选模型等（2026-11-29）
 
 - **现象**：两个测试时间窗之间点“立即结束测试”不留记录，脚本照样重开继续外放；自动聆听下计时提醒一直等、刚开口就被紧随的 `listen start` 打断且丢失无记录；本地兜底固定到后面的候选后回不到用户所选模型；计时器上限全局计数；服务重启丢提醒无记录；一次限流后整条常连不再预取；调试合成 `primary` 别名可悄悄走付费云端；唤醒录音在时间窗打开前外放会形成一轮未上锁对话；三端“需重录”文字规范化不一致。

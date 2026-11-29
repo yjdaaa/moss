@@ -1085,5 +1085,47 @@ test("B1/B2/B4/B5/B6/B7/B8：界面组件 SSR 渲染与状态交互契约全覆�
       }),
     );
     assert.match(drawRasterHtml, /class="dimension-grid"[\s\S]*?id="draw-image-mode"[\s\S]*?id="draw-image-interval-scale"/, "画板光栅模式转换方式与行间距倍数并排 2 列对齐");
+
+    // 10. 2026-11-29 跨页排版修复：材料库三按钮换行防截断、内置语音地址双行拆分、吸顶遮挡间距、孪生指标标题全宽与窄窗徽章防竖排
+    const { BuiltinServicePanel } = await server.ssrLoadModule("/src/components/voice-builtin/BuiltinServicePanel.jsx");
+    const { findPeerCloudSource } = await server.ssrLoadModule("/src/voiceState/sections.js");
+    const svcOtaHtml = renderToStaticMarkup(
+      React.createElement(BuiltinServicePanel, {
+        builtin: {
+          status: {
+            running: true,
+            mode: "chat",
+            ws_port: 8000,
+            http_port: 8003,
+            ota_url: "http://moss.local:8003/xiaozhi/ota/",
+            ota_ip_url: "http://192.168.1.20:8003/xiaozhi/ota/",
+            sessions: [],
+          },
+          busy: false,
+          act: () => {},
+        },
+      }),
+    );
+    assert.match(svcOtaHtml, /class="voice-ota-list"[\s\S]*?class="voice-ota-row"[\s\S]*?id="voice-builtin-ota"[\s\S]*?id="voice-builtin-usb-provision"[\s\S]*?class="voice-ota-row"[\s\S]*?id="voice-builtin-ota-ip"/, "内置服务固定 OTA 地址与备用局域网 IP 拆分为上下独立行");
+
+    // dashscope 节点缺失 url 时不抛异常
+    assert.doesNotThrow(() =>
+      findPeerCloudSource("llm", "https://openrouter.ai/api/v1", {
+        tts: { configured: true, kind: "dashscope", model: "qwen3-tts-flash", key_set: true },
+      }),
+    );
+
+    const labCss = readFileSync(path.join(srcRoot, "styles/10-component-inline.css"), "utf8");
+    assert.match(labCss, /\.lab-row-8\s*\{[^}]*flex-wrap:\s*wrap/, "材料参数底部操作栏允许换行，防止三列布局下截断还原按钮");
+
+    const voiceCss = readFileSync(path.join(srcRoot, "styles/09-voice-center.css"), "utf8");
+    assert.match(voiceCss, /\.voice-pagetabs\s*\{[\s\S]*?background:\s*rgba\(12,\s*12,\s*18,\s*0\.92\)/, "吸顶子标签栏提高底色不透明度防止滚动透字");
+    assert.match(voiceCss, /\.voice-page \[id\]\s*\{[\s\S]*?scroll-margin-top:\s*calc\(var\(--ob-top-h,\s*64px\)\s*\+\s*64px\)/, "语音中心锚点预留吸顶子标签栏高度");
+
+    const twinCss = readFileSync(path.join(srcRoot, "styles/11-twin.css"), "utf8");
+    assert.match(twinCss, /label\.twin-metric-box\s*>\s*span\s*\{[\s\S]*?grid-column:\s*1\s*\/\s*-1/, "数字孪生参数标题独占首行全宽避免省略截断");
+
+    const eyeCss = readFileSync(path.join(srcRoot, "styles/12-job-dock-moss-eye.css"), "utf8");
+    assert.match(eyeCss, /\.moss-twin-state-pill\s*\{[\s\S]*?white-space:\s*nowrap/, "语音状态条胶囊禁止窄窗竖向折字");
   });
 });
