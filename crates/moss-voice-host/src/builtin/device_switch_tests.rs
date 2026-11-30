@@ -1276,9 +1276,7 @@ fn helper_observer_traces_output_and_exit_with_secrets_scrubbed() {
     use moss_voice_providers::local::HelperObserver;
     let temp = tempfile::tempdir().unwrap();
     let trace = laser_runtime::ProcessTrace::new(temp.path());
-    let observer = TraceHelperObserver {
-        trace: trace.clone(),
-    };
+    let observer = TraceHelperObserver::new(trace.clone());
     observer.stderr_line("本地模型程序", "关着时不写");
     trace.flush();
     assert!(!trace.dir().exists(), "开关关着不建记录目录");
@@ -1295,14 +1293,20 @@ fn helper_observer_traces_output_and_exit_with_secrets_scrubbed() {
     .unwrap();
     // 开关每 2 秒最多读一次设置文件：换一个新记录器，免得测试干等缓存过期
     let trace = laser_runtime::ProcessTrace::new(temp.path());
-    let observer = TraceHelperObserver {
-        trace: trace.clone(),
-    };
+    let observer = TraceHelperObserver::new(trace.clone());
     observer.started("本地模型程序", Some(42));
     observer.stderr_line(
         "本地模型程序",
         "onnxruntime warning token=sk-abcdefghijklmnopqrstuv",
     );
+    // Qwen3-ASR 重复的说明性热词建议同进程只记首条；真正的报错继续每次都记；重启后重新记首条
+    let advisory = "offline-recognizer-qwen3-asr-impl.cc:Qwen3LogMaxTotalLenSuggestions:66 The max_total_len (512) caps prompt + audio KV";
+    observer.stderr_line("本地模型程序", advisory);
+    observer.stderr_line("本地模型程序", advisory);
+    observer.stderr_line("本地模型程序", "real decoder error");
+    observer.stderr_line("本地模型程序", "real decoder error");
+    observer.started("本地模型程序", Some(43));
+    observer.stderr_line("本地模型程序", advisory);
     observer.exited("语义判停程序", "意外退出（退出码 3）");
     trace.flush();
     let day = std::fs::read_dir(trace.dir())
@@ -1318,7 +1322,19 @@ fn helper_observer_traces_output_and_exit_with_secrets_scrubbed() {
         .filter_map(|line| serde_json::from_str(line).ok())
         .collect();
     let kinds: Vec<&str> = lines.iter().filter_map(|l| l["kind"].as_str()).collect();
-    assert_eq!(kinds, vec!["helper_start", "helper_stderr", "helper_exit"]);
+    assert_eq!(
+        kinds,
+        vec![
+            "helper_start",
+            "helper_stderr",
+            "helper_stderr",
+            "helper_stderr",
+            "helper_stderr",
+            "helper_start",
+            "helper_stderr",
+            "helper_exit",
+        ]
+    );
     assert!(lines.iter().all(|l| l["flow"] == "语音·本地模型程序"));
     assert!(!text.contains("sk-abcdefghijklmnopqrstuv"), "{text}");
     assert!(
@@ -1327,7 +1343,25 @@ fn helper_observer_traces_output_and_exit_with_secrets_scrubbed() {
             .unwrap()
             .starts_with("本地模型程序输出：onnxruntime warning")
     );
-    assert_eq!(lines[2]["step"], "语义判停程序停了：意外退出（退出码 3）");
+    assert_eq!(
+        lines
+            .iter()
+            .filter(|l| l["line"]
+                .as_str()
+                .is_some_and(|s| s.contains("Qwen3LogMaxTotalLenSuggestions")))
+            .count(),
+        2,
+        "首次启动记 1 次、重启后记 1 次，同进程重复项应去重"
+    );
+    assert_eq!(
+        lines
+            .iter()
+            .filter(|l| l["line"].as_str() == Some("real decoder error"))
+            .count(),
+        2,
+        "非说明性报错绝不去重"
+    );
+    assert_eq!(lines[7]["step"], "语义判停程序停了：意外退出（退出码 3）");
 }
 
 #[test]

@@ -4,6 +4,20 @@
 
 ## [Unreleased]
 
+### 远场旁人防误触发分级过滤与 Qwen3-ASR 模板幻觉及热词预算清理（2026-11-30）
+
+- **现象**：自动持续拾音下远处低音量旁人聊天与错乱残词会绕过 `stay_silent` 送进大模型回复并触发长期记忆提取；Qwen3-ASR 0.6B 在静音/弱杂音时偶尔输出孤立模板词 `system`，且全量材料与行业热词占满 50 个 prompt token 导致每句刷出 5 行 `max_total_len` 建议并挤压长句容量。
+- **根因与修复**：按内置语音技术书 n176：① 新增 60 ms 重叠滑窗响度统计 `utterance_loudness` 并收敛 `peak_uplink_level` 仅计有声段；在 `allow_silent` 开启且急停/停止（含 `FastStop` 与 KWS 救回）、退出、快查、重说及显式呼唤/口语停止关光指令全部豁免后，极低电平远场直接按 `NotForMe` 静默丢弃不进历史与记忆，偏弱远场在尾部动态 `system` 块附声学线索并强化 `STAY_SILENT_GUIDE` 与 `stay_silent` 说明；② 在 `moss-voice-local` 出口与服务端全链路统一剥离合法 ASCII `<|...|>` 控制标签（防未闭合 `<|` 跨正文吞字）并拦截孤立 `system`/`user`/`assistant` 幻觉词（KWS 命中停止/退出时优先救回）；③ 为 `AsrEngine::Qwen3Asr` 单独过滤脏词并按 ≤10 词/28 字裁剪热词（保底自定义词与核心激光词，不影响 SenseVoice/X-ASR），`TraceHelperObserver` 对重复的 Qwen3 说明性建议按进程角色仅保留首条。默认配置与安全门禁不变。
+- **验证**：`node scripts/verify.mjs --finish` 全部 15 项通过（全工作区 clippy / Rust 测试、`moss-voice-local` 27 项、脚本 125 项、前端 465 项、Playwright 浏览器测试与本机 `MOSS.app` / `moss-voice-local` 快更；覆盖远场分级与急停/KWS 豁免、模板幻觉清理、Qwen3 热词裁剪及日志去重回归）；尚未同步至 Windows 真机复测（`unverified`）。
+- **关联**：`crates/moss-voice-server/src/{audio/mod,fast,conversation,jev,session/{lifecycle,listen,input}}.rs`、`crates/moss-voice-host/src/builtin/lifecycle.rs`、`apps/moss-voice-local/src/main.rs`。
+
+### 锁死对话提示词静态前缀并展示云端大模型前缀缓存命中率（2026-11-30）
+
+- **现象**：语音对话每轮把精确到分钟的本机时间、按轮次开关的连贯约束与打断说明塞进第 1 条 `system` 消息，并在历史之前插入动态摘要与记忆检索块，导致云端大模型自动前缀缓存每轮从开头失效；同时流式接口未解析 `usage`，无法查看缓存命中情况。
+- **根因与修复**：按内置语音技术书 n175：① 会话内第 1 条 `system` 由 `build_session_system_prompt` 固定为角色提示词 +（激光工具在场时）`LASER_TOOL_GUIDE` + 条件式连贯约束 + 条件式打断约定，每轮变化的本机时间、摘要与记忆检索块合并为单条尾部 `system` 消息排在聊天历史之后、本轮用户话之前（不写入历史，`Turn::report` 同步后置动态项）；② `OpenAiLlm` 对 `STREAM_USAGE_HOSTS` 白名单服务（DeepSeek、百炼、火山方舟、OpenAI、OpenRouter、硅基流动等）附加 `stream_options.include_usage` 并解析末个 `usage` 分片的 `prompt_tokens` 与缓存命中数（`cached_tokens` / `prompt_cache_hit_tokens`，缺失记未知），前端 `LiveDebugTraces` 每轮在耗时旁显示小字“提示词缓存命中 XX%（1,234 / 1,450）”（未知不显示）。默认配置与安全门禁不变。
+- **验证**：`node scripts/verify.mjs --affected --fmt-write` 通过（覆盖 `n175_session_prefix_and_tools_stay_identical_across_minutes_turns_and_interrupted_history`、`n175_dynamic_tail_system_message_respects_clock_and_memory_toggles`、`n175_stream_options_allowlist_and_usage_parsing_covers_openai_deepseek_and_missing` 与 `voiceDiagnostics.test.mjs`）。
+- **关联**：`crates/moss-voice-server/src/{conversation,state,session}.rs`、`crates/moss-voice-providers/src/{lib,openai}.rs`、`crates/moss-voice-host/src/builtin/status.rs`、`frontend/src/voiceState/diagnostics.js`、`frontend/src/components/voice-builtin/LiveDebugTraces.jsx`。
+
 ### 语音中心未访问标签懒挂载与长记录分段加载，清退重复场景推荐并收起闲置云端卡片（2026-11-30）
 
 - **现象**：进入语音中心时会一次性挂载全部 6 个标签页、高频轮询审批列表并在后台反复重排最多数百条事件与对话记录；同时「模型」页既保留了旧版「按场景选一套模型」折叠条与「一键套用方案」两套整套推荐入口，又把已切到本地的云端识别/合成卡片展开占屏。

@@ -973,6 +973,7 @@ mod tests {
                         .unwrap_or_else(|| LlmReply {
                             text: "好的。".into(),
                             tool_calls: Vec::new(),
+                            usage: None,
                         });
                     if !reply.text.is_empty() {
                         let _ = deltas.send(reply.text.clone());
@@ -1005,10 +1006,12 @@ mod tests {
                         TIMER_TOOL,
                         r#"{"action":"set","duration_seconds":300,"content":"关机"}"#,
                     )],
+                    usage: None,
                 },
                 LlmReply {
                     text: "已设好提醒。".into(),
                     tool_calls: Vec::new(),
+                    usage: None,
                 },
             ]))));
             let conv = Arc::new(Conversation::new(
@@ -1061,10 +1064,12 @@ mod tests {
                 LlmReply {
                     text: String::new(),
                     tool_calls: vec![ToolCall::new("c2", TIMER_TOOL, r#"{"action":"cancel"}"#)],
+                    usage: None,
                 },
                 LlmReply {
                     text: "已取消提醒。".into(),
                     tool_calls: Vec::new(),
+                    usage: None,
                 },
             ]))));
             let conv2 = Arc::new(Conversation::new(

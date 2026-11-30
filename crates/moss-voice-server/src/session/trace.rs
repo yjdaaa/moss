@@ -1225,6 +1225,8 @@ impl<'a> Session<'a> {
             "tts_fallback_sentences": turn.tts_fallback_sentences,
             "tts_fallback_model": turn.tts_fallback_model,
             "tts_fallback_reasons": turn.tts_fallback_reasons,
+            "prompt_tokens": turn.prompt_tokens,
+            "cached_prompt_tokens": turn.cached_prompt_tokens,
         });
         let downlink = self.shared.config.downlink_sample_rate;
         let pinned = self
@@ -1608,6 +1610,7 @@ mod tests {
                     Ok(moss_voice_providers::LlmReply {
                         text: "记住密钥 sk-abcdefghijklmnopqrstuv 不要外泄".into(),
                         tool_calls: Vec::new(),
+                        usage: None,
                     })
                 })
             }

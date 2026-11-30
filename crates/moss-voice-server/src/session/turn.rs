@@ -181,6 +181,8 @@ impl<'a> Session<'a> {
                 tools: Vec::new(),
                 outcome: "running".into(),
                 voice_to_voice_ms: None,
+                prompt_tokens: None,
+                cached_prompt_tokens: None,
             })
         } else {
             None
@@ -291,6 +293,8 @@ impl<'a> Session<'a> {
                 tts_fallback_sentences: 0,
                 tts_fallback_model: None,
                 tts_fallback_reasons: Vec::new(),
+                prompt_tokens: None,
+                cached_prompt_tokens: None,
             });
             if digital_audio && let Some(ack_tx) = self.pending_digital_ack.take() {
                 let _ = ack_tx.send(Ok(crate::InjectTurnAck {
@@ -425,6 +429,9 @@ impl<'a> Session<'a> {
             tts_fallback_sentences: 0,
             tts_fallback_model: None,
             tts_fallback_reasons: Vec::new(),
+            prompt_tokens: None,
+            cached_prompt_tokens: None,
+            missing_cached_tokens: false,
         }) {
             self.requeue_unspoken_timer(replaced.turn_number);
             if !replaced.close {
@@ -679,7 +686,8 @@ impl<'a> Session<'a> {
                     | TurnEvent::WaitCue { .. }
                     | TurnEvent::MarkTurnFailed
                     | TurnEvent::Warning(_)
-                    | TurnEvent::TtsFallback { .. },
+                    | TurnEvent::TtsFallback { .. }
+                    | TurnEvent::LlmUsage(_),
                 ) => {
                     if matches!(event, Some(TurnEvent::MarkTurnFailed))
                         && let Some(turn) = self.turn.as_mut()
@@ -1245,6 +1253,28 @@ impl<'a> Session<'a> {
                         let slug = category.as_str().to_owned();
                         if !turn.tts_fallback_reasons.iter().any(|r| r == &slug) {
                             turn.tts_fallback_reasons.push(slug);
+                        }
+                    }
+                }
+            }
+            TurnEvent::LlmUsage(usage) => {
+                if let Some(turn) = self.turn.as_mut() {
+                    turn.prompt_tokens = Some(
+                        turn.prompt_tokens
+                            .unwrap_or(0)
+                            .saturating_add(usage.prompt_tokens),
+                    );
+                    match usage.cached_prompt_tokens {
+                        Some(cached) if !turn.missing_cached_tokens => {
+                            turn.cached_prompt_tokens = Some(
+                                turn.cached_prompt_tokens
+                                    .unwrap_or(0)
+                                    .saturating_add(cached),
+                            );
+                        }
+                        _ => {
+                            turn.missing_cached_tokens = true;
+                            turn.cached_prompt_tokens = None;
                         }
                     }
                 }

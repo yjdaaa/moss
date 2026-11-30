@@ -161,11 +161,26 @@ impl<'a> Session<'a> {
                     listening.speech_began_at_ms =
                         Some(crate::unix_now_ms().saturating_sub(voiced_ms));
                     listening.voiced_samples = voiced_span;
+                    let voiced_head = &merged[merged.len().saturating_sub(voiced_span)..];
+                    listening.peak_uplink_level =
+                        listening
+                            .peak_uplink_level
+                            .max(crate::audio::pcm_peak_frame_level(
+                                voiced_head,
+                                self.uplink_rate,
+                            ));
                     listening.utterance = merged;
                     began = true;
                 } else {
-                    // 半截话续听后再次开口：将中间短暂过渡音频无缝拼入同一段 utterance 与流式识别
+                    // 半截话续听后再次开口：将中间短暂过渡音频无缝拼入同一段 utterance 与流式识别，并回补续听段峰值电平
                     let bridge: Vec<i16> = listening.preroll.drain(..).collect();
+                    listening.peak_uplink_level = listening
+                        .peak_uplink_level
+                        .max(crate::audio::pcm_peak_frame_level(
+                            &bridge,
+                            self.uplink_rate,
+                        ))
+                        .max(crate::audio::pcm_peak_frame_level(pcm, self.uplink_rate));
                     listening.voiced_samples = listening
                         .voiced_samples
                         .saturating_add(bridge.len())
@@ -250,8 +265,9 @@ impl<'a> Session<'a> {
         if !matches!(self.phase, Phase::Listening(_)) {
             return Ok(());
         }
+        let cleaned_interim = crate::fast::strip_asr_control_tags(&interim);
         let corrected = crate::conversation::apply_asr_corrections(
-            &interim,
+            &cleaned_interim,
             &conversation.settings.asr_corrections,
         );
         if self.trace_handle().is_some() {
@@ -388,6 +404,7 @@ impl<'a> Session<'a> {
                     .is_none_or(|at| now.duration_since(at) >= INTERIM_STT_COOLDOWN)
                 && moss_voice_providers::text::speakable(&screen_tail)
                 && !crate::fast::is_noise_filler(&corrected)
+                && !crate::fast::is_asr_template_artifact(&corrected)
                 && crate::fast::normalized(&corrected).chars().count() >= 2
                 && self.screen.last_screen_stt.as_deref() != Some(screen_tail.as_str())
             {
@@ -409,6 +426,7 @@ impl<'a> Session<'a> {
             || crate::fast::is_repeat(text)
             || conversation.is_exit(text)
             || crate::fast::is_noise_filler(text)
+            || crate::fast::is_asr_template_artifact(text)
             || (conversation.settings.read_only_shortcuts
                 && crate::fast::read_intent(text).is_some())
     }
@@ -470,8 +488,9 @@ impl<'a> Session<'a> {
                     .as_ref()
                     .and_then(|(s, _)| s.latest_interim())
                     .map(|raw| {
+                        let cleaned = crate::fast::strip_asr_control_tags(&raw);
                         crate::conversation::apply_asr_corrections(
-                            &raw,
+                            &cleaned,
                             &conversation.settings.asr_corrections,
                         )
                     })

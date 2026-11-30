@@ -13,6 +13,7 @@ import {
   voiceErrorText,
   voiceInputSourceView,
   voiceOutcomeLabel,
+  voicePromptCacheHitText,
   VOICE_TURN_LATENCY_HINT,
   voiceTurnLatencyText,
   VOICE_TIMING_STAGES,
@@ -122,7 +123,7 @@ function LiveDebugTracesInner({ builtin }) {
   const shownTraces = filteredTraces.slice(0, visibleLimit);
   const remainingTraces = Math.max(0, filteredTraces.length - shownTraces.length);
   const timingByTurnKey = new Map(
-    timingItems.map((item) => [`${item.session_id || ""}:${item.turn}`, item.voice_to_voice_ms]),
+    timingItems.map((item) => [`${item.session_id || ""}:${item.turn}`, item]),
   );
 
   const copyTimings = async () => {
@@ -605,10 +606,18 @@ function LiveDebugTracesInner({ builtin }) {
               const issue = Object.hasOwn(localIssues, key) ? localIssues[key] : trace.issue;
               const audioSrc = audioUrls[key];
               const editingIssue = issueDraftKey === key;
+              const timingItem = timingByTurnKey.get(`${trace.session_id || ""}:${trace.turn}`);
               const v2vMs = typeof trace.voice_to_voice_ms === "number" && Number.isFinite(trace.voice_to_voice_ms)
                 ? trace.voice_to_voice_ms
-                : timingByTurnKey.get(`${trace.session_id || ""}:${trace.turn}`) ?? null;
+                : timingItem?.voice_to_voice_ms ?? null;
               const v2vText = voiceTurnLatencyText(v2vMs);
+              const promptTokens = typeof trace.prompt_tokens === "number" && Number.isFinite(trace.prompt_tokens)
+                ? trace.prompt_tokens
+                : timingItem?.prompt_tokens ?? null;
+              const cachedTokens = typeof trace.cached_prompt_tokens === "number" && Number.isFinite(trace.cached_prompt_tokens)
+                ? trace.cached_prompt_tokens
+                : timingItem?.cached_prompt_tokens ?? null;
+              const cacheHitText = voicePromptCacheHitText(promptTokens, cachedTokens);
               return (
                 <div className="voice-debug-card" key={key}>
                 <div className="voice-debug-head" style={{ flexWrap: "wrap" }}>
@@ -642,6 +651,14 @@ function LiveDebugTracesInner({ builtin }) {
                       title={VOICE_TURN_LATENCY_HINT}
                     >
                       {v2vText}
+                    </span>
+                  )}
+                  {cacheHitText && (
+                    <span
+                      className="voice-muted"
+                      data-prompt-cache-hit
+                    >
+                      {cacheHitText}
                     </span>
                   )}
                   {refText && (

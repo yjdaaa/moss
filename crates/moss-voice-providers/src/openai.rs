@@ -11,7 +11,7 @@ use tokio::time::Instant;
 
 use crate::history::{ChatMessage, ToolCall, ToolSpec};
 use crate::wav::{decode_wav, encode_wav};
-use crate::{Asr, BoxFuture, Llm, LlmReply, Pcm, ProviderError, Tts};
+use crate::{Asr, BoxFuture, Llm, LlmReply, LlmUsage, Pcm, ProviderError, Tts};
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 /// 识别与合成单次请求的总超时
@@ -49,6 +49,42 @@ fn is_alibaba_compat_host(host: &str) -> bool {
         || lower.ends_with(".qwencloudapi.com")
         || lower == "maas.aliyuncs.com"
         || lower.ends_with(".maas.aliyuncs.com")
+}
+
+/// 已知支持流式 `"stream_options": {"include_usage": true}` 的服务端主机后缀白名单（n175）：
+/// 覆盖 DeepSeek、阿里百炼 DashScope 兼容模式、火山方舟、OpenAI、OpenRouter、硅基流动与月之暗面；
+/// 名单外主机不附加该参数，避免不兼容服务返回 HTTP 400。
+pub const STREAM_USAGE_HOSTS: &[&str] = &[
+    "deepseek.com",
+    "dashscope.aliyuncs.com",
+    "dashscope-intl.aliyuncs.com",
+    "qianwenaiapi.com",
+    "qwencloudapi.com",
+    "maas.aliyuncs.com",
+    "volces.com",
+    "openai.com",
+    "openrouter.ai",
+    "siliconflow.cn",
+    "siliconflow.com",
+    "moonshot.cn",
+    "moonshot.ai",
+];
+
+/// 按 `base_url` 主机判断是否属于支持 `stream_options.include_usage` 的已知服务。
+pub fn supports_stream_usage(base_url: &str) -> bool {
+    let Ok(parsed) = reqwest::Url::parse(base_url) else {
+        return false;
+    };
+    let Some(host) = parsed.host_str() else {
+        return false;
+    };
+    let lower = host.to_ascii_lowercase();
+    STREAM_USAGE_HOSTS.iter().any(|allowed| {
+        lower == *allowed
+            || (lower.len() > allowed.len()
+                && lower.ends_with(allowed)
+                && lower.as_bytes()[lower.len() - allowed.len() - 1] == b'.')
+    })
 }
 
 pub(crate) fn clean_scheme_and_whitespace(input: &str) -> String {
@@ -706,17 +742,34 @@ fn chunk_has_any_model_delta(chunk: &Value) -> bool {
     .any(|field| delta.get(*field).is_some_and(value_has_non_empty_content))
 }
 
-/// 把流式的 `choices[0].delta` 累积成完整回复。
+fn parse_usage(usage: &Value) -> Option<LlmUsage> {
+    let obj = usage.as_object()?;
+    let prompt_tokens = obj.get("prompt_tokens")?.as_u64()?;
+    let cached_prompt_tokens = usage
+        .pointer("/prompt_tokens_details/cached_tokens")
+        .and_then(Value::as_u64)
+        .or_else(|| obj.get("prompt_cache_hit_tokens").and_then(Value::as_u64));
+    Some(LlmUsage {
+        prompt_tokens,
+        cached_prompt_tokens,
+    })
+}
+
+/// 把流式的 `choices[0].delta` 累积成完整回复，并记录最后一个带 `usage` 分片的输入与缓存命中统计。
 #[derive(Default)]
 pub struct StreamAccumulator {
     text: String,
     calls: Vec<PartialCall>,
+    usage: Option<LlmUsage>,
 }
 
 impl StreamAccumulator {
     /// 处理一个数据块，返回其中的文字增量。
     pub fn apply(&mut self, chunk: &Value) -> Result<Option<String>, ProviderError> {
-        let payload = if chunk.get("choices").is_some() || chunk.get("error").is_some() {
+        let payload = if chunk.get("choices").is_some()
+            || chunk.get("error").is_some()
+            || chunk.get("usage").is_some()
+        {
             chunk
         } else {
             chunk.get("data").unwrap_or(chunk)
@@ -728,6 +781,9 @@ impl StreamAccumulator {
                 .unwrap_or("未知错误");
             let short: String = message.chars().take(120).collect();
             return Err(ProviderError::new(format!("大模型返回错误：{short}")));
+        }
+        if let Some(usage) = payload.get("usage").and_then(parse_usage) {
+            self.usage = Some(usage);
         }
         let Some(choice) = payload.get("choices").and_then(|choices| choices.get(0)) else {
             return Ok(None);
@@ -791,6 +847,7 @@ impl StreamAccumulator {
         LlmReply {
             text: self.text,
             tool_calls,
+            usage: self.usage,
         }
     }
 }
@@ -865,6 +922,9 @@ impl OpenAiLlm {
         extra: Option<&serde_json::Map<String, Value>>,
     ) -> Value {
         let mut body = json!({"model": self.model, "messages": messages, "stream": true});
+        if supports_stream_usage(&self.base_url) {
+            body["stream_options"] = json!({"include_usage": true});
+        }
         if !tools.is_empty() {
             body["tools"] = Value::Array(tools.iter().map(ToolSpec::to_openai).collect());
             body["tool_choice"] = json!("auto");

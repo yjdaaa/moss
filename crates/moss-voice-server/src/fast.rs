@@ -94,6 +94,105 @@ pub fn is_noise_filler(text: &str) -> bool {
     )
 }
 
+fn is_valid_asr_control_tag_inner(inner: &str) -> bool {
+    !inner.is_empty()
+        && inner.len() <= 64
+        && inner
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'/' | b':' | b'.'))
+}
+
+fn strip_asr_control_tags_inner(text: &str) -> (String, bool) {
+    if !text.contains("<|") {
+        return (text.to_owned(), false);
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    let mut stripped_any = false;
+    while let Some(start) = rest.find("<|") {
+        out.push_str(&rest[..start]);
+        let after_open = &rest[start + 2..];
+        if let Some(end) = after_open.find("|>")
+            && is_valid_asr_control_tag_inner(&after_open[..end])
+        {
+            stripped_any = true;
+            rest = &after_open[end + 2..];
+            continue;
+        }
+        out.push_str("<|");
+        rest = after_open;
+    }
+    out.push_str(rest);
+    (out.trim().to_owned(), stripped_any)
+}
+
+/// 剥离自回归 ASR（如 Qwen3-ASR）偶尔漏出的 `<|...|>` 特殊控制标签（如 `<|im_start|>`、`<|asr_text|>`）。
+/// 严格校验标签内部仅含 ASCII 标识字符且长度 ≤ 64 字节，避免未闭合 `<|` 跨正文吞掉停止词或正常文本。
+pub fn strip_asr_control_tags(text: &str) -> String {
+    strip_asr_control_tags_inner(text).0
+}
+
+/// 识别结果是否为自回归 ASR（如 Qwen3-ASR）静音/弱杂音时吐出的孤立对话模板幻觉词（如单独的 `system` / `user` / `assistant` 或纯 `<|...|>` 控制标签）。
+/// 正常句子中夹杂英文词（如“查一下 system 状态”）返回 `false`，绝不误伤。
+pub fn is_asr_template_artifact(text: &str) -> bool {
+    let (stripped, stripped_any) = strip_asr_control_tags_inner(text);
+    let tokens: Vec<String> = stripped
+        .split(|c: char| !c.is_alphanumeric() && c != '_')
+        .filter(|part| !part.is_empty())
+        .map(str::to_ascii_lowercase)
+        .collect();
+    if tokens.is_empty() {
+        return stripped_any;
+    }
+    tokens.iter().all(|token| {
+        matches!(
+            token.as_str(),
+            "system" | "user" | "assistant" | "endoftext" | "im_start" | "im_end" | "asr_text"
+        )
+    })
+}
+
+/// 句中是否明显在呼叫小智/MOSS 或明确发出激光/设备/提醒指令：
+/// 极低电平远场防误触发门限对命中项一律豁免，避免远处呼唤或下指令被误吞。
+pub fn is_explicitly_addressed_or_command(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    const KEYWORDS: &[&str] = &[
+        "小智",
+        "moss",
+        "莫斯",
+        "莫丝",
+        "激光",
+        "雕刻",
+        "切割",
+        "急停",
+        "停止",
+        "停下",
+        "停机",
+        "快停",
+        "别刻",
+        "别打",
+        "关光",
+        "出光",
+        "暂停",
+        "恢复",
+        "回零",
+        "原点",
+        "走边框",
+        "功率",
+        "速度",
+        "椴木",
+        "亚克力",
+        "牛皮纸",
+        "音量",
+        "亮度",
+        "闹钟",
+        "定时",
+        "提醒",
+        "计时",
+    ];
+    KEYWORDS.iter().any(|word| lower.contains(word))
+}
+
 /// 附和（backchannel）：对方说话时随口应的一声，不是要抢话。只收不承担确认 / 控制语义的说法——
 /// “确认”“开始”“停”“好的开始”之类一律不算，必须照常处理。
 pub fn is_backchannel(text: &str) -> bool {
@@ -624,6 +723,93 @@ mod tests {
             assert!(
                 !is_repeat(non_match),
                 "包含但不等于的说法不应命中: {non_match}"
+            );
+        }
+    }
+
+    #[test]
+    fn asr_template_artifacts_and_control_tags_are_sanitized_without_harming_real_text() {
+        assert_eq!(strip_asr_control_tags("<|asr_text|>你好"), "你好");
+        assert_eq!(
+            strip_asr_control_tags("<|im_start|>查一下 system 状态<|im_end|>"),
+            "查一下 system 状态"
+        );
+        assert_eq!(
+            strip_asr_control_tags("功率 < 50 且 > 10"),
+            "功率 < 50 且 > 10"
+        );
+        // 审查回归：未闭合 `<|` 不得跨过正文吞掉后面的停止词或正常文本
+        assert_eq!(
+            strip_asr_control_tags("<|im_start 停<|im_end|>"),
+            "<|im_start 停"
+        );
+        assert_eq!(
+            strip_asr_control_tags("测试 <| 未闭合 <|asr_text|>你好"),
+            "测试 <| 未闭合 你好"
+        );
+        assert!(!is_asr_template_artifact("<| 未闭合 |>"));
+
+        for artifact in [
+            "system",
+            "System.",
+            "USER",
+            "assistant!",
+            "system user",
+            "<|im_start|>system<|im_end|>",
+            "<|im_start|><|im_end|>",
+            "<|endoftext|>",
+        ] {
+            assert!(
+                is_asr_template_artifact(artifact),
+                "应拦截模板幻觉词: {artifact}"
+            );
+        }
+        for valid in [
+            "",
+            "你好",
+            "停",
+            "急停",
+            "<|asr_text|>你好",
+            "查一下 system 状态",
+            "user guide",
+            "assistant mode",
+        ] {
+            assert!(
+                !is_asr_template_artifact(valid),
+                "正常句子或纯空串不应被误判为模板幻觉: {valid}"
+            );
+        }
+    }
+
+    #[test]
+    fn explicitly_addressed_or_command_exempts_commands_and_not_bystander_chatter() {
+        for addressed in [
+            "小智你好",
+            "MOSS 帮我看一下",
+            "把激光功率调到五十",
+            "椴木切割参数",
+            "把音量调大一点",
+            "设一个五分钟提醒",
+            "快停下来",
+            "帮我停下",
+            "立刻停机",
+            "别刻了",
+            "赶紧关光",
+        ] {
+            assert!(
+                is_explicitly_addressed_or_command(addressed),
+                "显式呼唤或指令应豁免: {addressed}"
+            );
+        }
+        for chatter in [
+            "说到底，就是想挣钱。",
+            "没有B模型就扣零了吗？",
+            "刚才那个快递放门口吧",
+            "中午吃什么",
+        ] {
+            assert!(
+                !is_explicitly_addressed_or_command(chatter),
+                "旁人闲聊不应命中显式呼唤豁免: {chatter}"
             );
         }
     }

@@ -46,6 +46,101 @@ pub fn pcm_rms_level(samples: &[i16]) -> u8 {
     ((rms / 8000.0).sqrt() * 100.0).round().clamp(0.0, 100.0) as u8
 }
 
+/// 一整段待识别语音的响度特征（按 60 ms 重叠滑窗计算，避免整段 RMS 被前导/尾静音摊薄，也避免单采样毛刺误导）。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct UtteranceLoudness {
+    /// 归一化峰值幅度（`0.0..=1.0`，`max(|sample|) / 32768.0`）。
+    pub peak: f32,
+    /// 按 60 ms 滑窗（50% 重叠）计算的最大帧归一化 RMS（`0.0..=1.0`）。
+    pub max_frame_rms: f32,
+}
+
+/// 极低电平远场上限：高于真机实测远处旁人背景声（peak 0.024–0.036），并与近场轻声（peak ≥ 0.097）保持两倍以上安全余量。
+pub const ULTRA_FAINT_FAR_FIELD_PEAK: f32 = 0.045;
+pub const ULTRA_FAINT_FAR_FIELD_FRAME_RMS: f32 = 0.018;
+/// 偏弱远场提示上限：覆盖中低音量远场残词（peak 0.045–0.080），不误标正常近场轻声（peak ≥ 0.097）。
+pub const WEAK_FAR_FIELD_PEAK: f32 = 0.085;
+pub const WEAK_FAR_FIELD_FRAME_RMS: f32 = 0.030;
+
+impl UtteranceLoudness {
+    /// 极低电平远场：峰值与最大 60 ms 帧 RMS 同时低于极低阈值，用于自动拾音下在急停/指令豁免后直接静默丢弃。
+    pub fn is_ultra_faint_far_field(self) -> bool {
+        self.peak < ULTRA_FAINT_FAR_FIELD_PEAK
+            && self.max_frame_rms < ULTRA_FAINT_FAR_FIELD_FRAME_RMS
+    }
+
+    /// 偏弱远场：未达到直接丢弃档，但在系统提示词中附带声学低音量线索辅助大模型判断 `stay_silent`。
+    pub fn is_weak_far_field(self) -> bool {
+        self.peak < WEAK_FAR_FIELD_PEAK && self.max_frame_rms < WEAK_FAR_FIELD_FRAME_RMS
+    }
+}
+
+fn normalized_window_rms(samples: &[i16]) -> f32 {
+    if samples.is_empty() {
+        return 0.0;
+    }
+    let sum_sq: f64 = samples
+        .iter()
+        .map(|&sample| {
+            let value = f64::from(sample);
+            value * value
+        })
+        .sum();
+    (((sum_sq / (samples.len() as f64)).sqrt()) / 32768.0).clamp(0.0, 1.0) as f32
+}
+
+/// 计算一整段 16-bit PCM 的峰值与 60 ms 滑窗最大帧 RMS；空缓冲或全零合成缓冲返回 `None`。
+pub fn utterance_loudness(samples: &[i16], sample_rate: u32) -> Option<UtteranceLoudness> {
+    if samples.is_empty() || sample_rate == 0 {
+        return None;
+    }
+    let max_abs = samples
+        .iter()
+        .map(|&s| i32::from(s).unsigned_abs())
+        .max()
+        .unwrap_or(0);
+    if max_abs == 0 {
+        return None;
+    }
+    let peak = ((max_abs as f64) / 32768.0).min(1.0) as f32;
+    let frame = ((u64::from(sample_rate) * 60) / 1000).max(1) as usize;
+    let max_frame_rms = if samples.len() <= frame {
+        normalized_window_rms(samples)
+    } else {
+        let step = (frame / 2).max(1);
+        let mut best = 0.0_f32;
+        let mut start = 0;
+        while start + frame <= samples.len() {
+            best = best.max(normalized_window_rms(&samples[start..start + frame]));
+            start += step;
+        }
+        best.max(normalized_window_rms(&samples[samples.len() - frame..]))
+    };
+    Some(UtteranceLoudness {
+        peak,
+        max_frame_rms,
+    })
+}
+
+/// 按 60 ms 滑窗计算一段 PCM 的最高 RMS 电平（0..=100），用于对齐有声段 `peak_uplink_level` 统计。
+pub fn pcm_peak_frame_level(samples: &[i16], sample_rate: u32) -> u8 {
+    if samples.is_empty() || sample_rate == 0 {
+        return 0;
+    }
+    let frame = ((u64::from(sample_rate) * 60) / 1000).max(1) as usize;
+    if samples.len() <= frame {
+        return pcm_rms_level(samples);
+    }
+    let step = (frame / 2).max(1);
+    let mut best = 0u8;
+    let mut start = 0;
+    while start + frame <= samples.len() {
+        best = best.max(pcm_rms_level(&samples[start..start + frame]));
+        start += step;
+    }
+    best.max(pcm_rms_level(&samples[samples.len() - frame..]))
+}
+
 /// 分句 TTS 拼接首尾线性淡入淡出时长（毫秒），消除分句直流跳变爆音（Click/Pop）。
 pub const BOUNDARY_FADE_MS: u32 = 12;
 /// 播放泵句间欠载（underrun）补零与恢复时的微淡入淡出时长（毫秒），避免残帧与静音帧硬切换咔哒声。
@@ -328,5 +423,37 @@ mod boundary_tests {
         assert_eq!(trailing_silence_samples(&[100, 0, -12, 24]), 3);
         assert_eq!(trailing_silence_samples(&[0, -10, 5]), 3);
         assert_eq!(trailing_silence_samples(&[0, 500]), 0);
+    }
+
+    #[test]
+    fn utterance_loudness_separates_far_field_from_padded_quiet_speech() {
+        let rate = 16_000;
+        assert_eq!(utterance_loudness(&[], rate), None);
+        assert_eq!(utterance_loudness(&vec![0i16; 1600], rate), None);
+
+        // 1. 极低电平远场（类似真机 T8/T4：peak ≈ 0.030，最大 60ms 帧 RMS ≈ 0.011）
+        let mut ultra_faint = silence(rate, 400);
+        ultra_faint.extend(tone(rate, 300.0, 120, 500.0));
+        let u = utterance_loudness(&ultra_faint, rate).unwrap();
+        assert!(u.is_ultra_faint_far_field(), "{u:?}");
+        assert!(u.is_weak_far_field(), "{u:?}");
+
+        // 2. 偏弱远场（peak ≈ 0.067，短突发有声使最大 60ms 帧 RMS ≈ 0.024）
+        let mut weak = silence(rate, 400);
+        weak.extend(tone(rate, 300.0, 20, 2200.0));
+        weak.extend(silence(rate, 400));
+        let w = utterance_loudness(&weak, rate).unwrap();
+        assert!(!w.is_ultra_faint_far_field(), "{w:?}");
+        assert!(w.is_weak_far_field(), "{w:?}");
+
+        // 3. 带 1 秒前导静音与尾静音的正常轻声（如真机 T1“你好”，peak ≈ 0.107）：
+        //    整段 RMS 被静音摊薄，但按 60ms 滑窗与峰值都不会被误判为远场
+        let mut quiet_near = silence(rate, 1000);
+        quiet_near.extend(tone(rate, 300.0, 240, 3500.0));
+        quiet_near.extend(silence(rate, 600));
+        let q = utterance_loudness(&quiet_near, rate).unwrap();
+        assert!(!q.is_ultra_faint_far_field(), "{q:?}");
+        assert!(!q.is_weak_far_field(), "{q:?}");
+        assert!(pcm_peak_frame_level(&quiet_near, rate) > 0);
     }
 }

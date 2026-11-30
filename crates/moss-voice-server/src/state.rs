@@ -119,6 +119,12 @@ pub struct TurnDetail {
     /// n147 本轮触发主合成降级的失败类别列表（`timeout` / `rate_limit` / `auth` / `network` / `other`）
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tts_fallback_reasons: Vec<String>,
+    /// n175 本轮大模型返回的输入 token 总数（服务商未返回时为 `None`）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt_tokens: Option<u64>,
+    /// n175 本轮大模型返回的前缀缓存命中 token 数（均未返回命中字段时为 `None`）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cached_prompt_tokens: Option<u64>,
 }
 
 /// 已脱敏的语音对话记录（说了什么、调了什么工具、回了什么）。
@@ -166,6 +172,12 @@ pub struct TurnDebugTrace {
     /// 本轮是否本应向设备播出声音（非静音待机且非纯文字直通为 `Some(true)`；静音待机或纯文字直通为 `Some(false)`；旧记录缺省为 `None`）。
     #[serde(default)]
     pub audio_expected: Option<bool>,
+    /// n175 本轮大模型返回的输入 token 总数（未知或未走大模型时为 `None`）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt_tokens: Option<u64>,
+    /// n175 本轮大模型返回的前缀缓存命中 token 数（服务商未返回命中字段时为 `None`）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cached_prompt_tokens: Option<u64>,
 }
 
 pub fn scrub_debug_text(raw: &str) -> String {
@@ -201,6 +213,12 @@ pub struct TurnTiming {
     /// 没有出声的轮次（被忽略、合成失败、常连静音待机、被打断前未出声、纯文字直通）为 `None`，绝不记 0。
     #[serde(default)]
     pub voice_to_voice_ms: Option<u64>,
+    /// n175 本轮大模型返回的输入 token 总数（服务商未返回或未走大模型时为 `None`）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt_tokens: Option<u64>,
+    /// n175 本轮大模型返回的前缀缓存命中 token 数（服务商未返回命中字段时为 `None`）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cached_prompt_tokens: Option<u64>,
 }
 
 /// 最近有效对话轮次的“说完 → 首帧下发”速度汇总（最多统计最近 [`LATENCY_SUMMARY_WINDOW`] = 20 个有效出声轮次）。
@@ -1172,6 +1190,8 @@ mod tests {
                 tools: vec![],
                 outcome: "done".into(),
                 voice_to_voice_ms: None,
+                prompt_tokens: None,
+                cached_prompt_tokens: None,
             });
         }
         assert_eq!(state.timings().len(), MAX_TIMINGS);
@@ -1310,6 +1330,8 @@ mod tests {
                 tools: vec![],
                 outcome: outcome.into(),
                 voice_to_voice_ms: v2v,
+                prompt_tokens: None,
+                cached_prompt_tokens: None,
             });
         };
         for _ in 0..5 {

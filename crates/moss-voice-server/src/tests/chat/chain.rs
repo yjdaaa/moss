@@ -160,6 +160,7 @@ impl Llm for CloudLikeLlm {
             Ok(LlmReply {
                 text,
                 tool_calls: Vec::new(),
+                usage: None,
             })
         })
     }

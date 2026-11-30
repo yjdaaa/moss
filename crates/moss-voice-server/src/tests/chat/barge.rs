@@ -702,7 +702,7 @@ fn speech_to_someone_else_while_speaking_lets_the_paused_answer_carry_on() {
             .any(|message| message.content.as_deref() == Some("第一句。第二句。")),
         "{history:?}"
     );
-    assert!(!said_anywhere(history, "被打断"));
+    assert!(!said_anywhere(&history[1..], "被打断"));
 }
 
 /// n100：自动拾音下小智说完后旁人说了一句：不回应（不发 tts start），也不进历史；之后对小智说的照常回答。
@@ -843,4 +843,362 @@ fn staying_silent_after_a_tool_round_ends_the_turn_normally() {
     // 这一轮（问题 + 工具调用与结果）照常进了历史
     let seen = llm.inner.seen.lock().unwrap();
     assert!(said_anywhere(&seen[2].0, "现在几点"), "{:?}", seen[2].0);
+}
+
+#[test]
+fn ultra_faint_far_field_drops_bystander_chatter_but_never_swallows_stop_or_addressed_speech() {
+    use crate::conversation::{ToolLatch, TurnEvent, TurnGate, TurnInput, spawn_turn_gated};
+
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let run_case = |asr_text: &str, pcm: Vec<i16>, allow_silent: bool| {
+        let asr = Arc::new(FakeAsr {
+            replies: Mutex::new(VecDeque::from([Ok(asr_text.to_owned())])),
+            ..Default::default()
+        });
+        let llm = Arc::new(FakeLlm {
+            rounds: Mutex::new(VecDeque::from([say(&["收到。"])])),
+            ..FakeLlm::default()
+        });
+        let tools = Arc::new(FakeTools::default());
+        let conversation = Arc::new(Conversation::new(
+            asr,
+            llm.clone(),
+            Arc::new(FakeTts::default()),
+            tools.clone(),
+            ConversationSettings::default(),
+        ));
+        let (_release, gate_rx) = tokio::sync::watch::channel(true);
+        let events = rt.block_on(async {
+            let (handle, mut rx) = spawn_turn_gated(
+                conversation,
+                ToolContext {
+                    device_id: "far-field-test".into(),
+                    session_id: "s1".into(),
+                },
+                TurnInput::Utterance {
+                    pcm,
+                    sample_rate: UP,
+                    stream: None,
+                },
+                Vec::new(),
+                None,
+                None,
+                Some(TurnGate {
+                    release: gate_rx,
+                    tool_latch: Arc::new(ToolLatch::default()),
+                    speculative: false,
+                    hold_llm: false,
+                    fresh_history: Arc::default(),
+                    allow_silent,
+                    allow_background: false,
+                    command_hint: Arc::default(),
+                    command_hint_until: None,
+                }),
+            );
+            let mut out = Vec::new();
+            while let Some(ev) = rx.recv().await {
+                out.push(ev);
+            }
+            let _ = handle.await;
+            out
+        });
+        let llm_calls = llm.seen.lock().unwrap().clone();
+        let tool_calls = tools.calls.lock().unwrap().clone();
+        (events, llm_calls, tool_calls)
+    };
+
+    // 1. 极低电平远场旁人闲聊（peak ≈ 0.015）：不调大模型、直接 NotForMe 且不下发屏幕 stt
+    let ultra_faint = tone(UP, 300.0, 300, 500.0);
+    let (events, llm_calls, _) = run_case("说到底，就是想挣钱。", ultra_faint.clone(), true);
+    assert!(
+        events.iter().any(|e| matches!(e, TurnEvent::NotForMe)),
+        "极低电平远场旁人应返回 NotForMe"
+    );
+    assert!(
+        !events.iter().any(|e| matches!(e, TurnEvent::Heard(_))),
+        "极低电平静默丢弃不应把旁人文字推上屏幕"
+    );
+    assert!(llm_calls.is_empty(), "不应调用大模型: {llm_calls:?}");
+
+    // 2. 安全红线：同等极低电平下喊“停”仍必须立刻执行急停快路径
+    let (events, llm_calls, tool_calls) = run_case("停", ultra_faint.clone(), true);
+    assert!(
+        !events.iter().any(|e| matches!(e, TurnEvent::NotForMe)),
+        "远场低音量喊停绝不能被静默丢弃"
+    );
+    assert!(llm_calls.is_empty(), "停止应走 0ms 快路径");
+    assert!(
+        tool_calls
+            .iter()
+            .any(|(name, _)| name == "laser_safe_action_tool"),
+        "远场喊停必须触发安全停止工具: {tool_calls:?}"
+    );
+
+    // 3. 显式呼叫小智/MOSS、非整句急停/关光口语，或关闭 allow_silent（按键模式）时即使极低电平也照常放行
+    let (_, llm_calls, _) = run_case("小智，帮我看一下", ultra_faint.clone(), true);
+    assert_eq!(llm_calls.len(), 1, "显式呼唤小智必须豁免");
+    let (_, llm_calls, _) = run_case("快停下来", ultra_faint.clone(), true);
+    assert_eq!(llm_calls.len(), 1, "远场非整句停止指令必须豁免");
+    let (_, llm_calls, _) = run_case("赶紧关光", ultra_faint.clone(), true);
+    assert_eq!(llm_calls.len(), 1, "远场关光指令必须豁免");
+    let (_, llm_calls, _) = run_case("说到底，就是想挣钱。", ultra_faint, false);
+    assert_eq!(llm_calls.len(), 1, "关闭旁人静默/按键说话不应丢弃");
+
+    // 4. 偏弱远场（peak ≈ 0.067，短突发有声）不硬丢，但在当轮动态系统块附上旁人规则与声学提示
+    let mut weak = silence(UP, 300);
+    weak.extend(tone(UP, 300.0, 20, 2200.0));
+    weak.extend(silence(UP, 300));
+    let (_, llm_calls, _) = run_case("刚拿个盒子给他买。", weak, true);
+    assert_eq!(llm_calls.len(), 1);
+    let weak_msgs = &llm_calls[0].0;
+    assert!(
+        !weak_msgs[0]
+            .content
+            .as_deref()
+            .unwrap_or("")
+            .contains("声学提示"),
+        "声学提示应进当轮动态块，不污染前缀缓存 messages[0]"
+    );
+    assert!(
+        said_anywhere(weak_msgs, "旁人静默规则") && said_anywhere(weak_msgs, "声学提示"),
+        "偏弱远场应附带旁人规则与声学低音量提示: {weak_msgs:?}"
+    );
+
+    // 5. 正常近场轻声（peak ≈ 0.107，带前后静音）：只附旁人规则，不附声学弱音提示
+    let mut normal_quiet = silence(UP, 800);
+    normal_quiet.extend(tone(UP, 300.0, 240, 3500.0));
+    normal_quiet.extend(silence(UP, 400));
+    let (_, llm_calls, _) = run_case("你好。", normal_quiet, true);
+    assert_eq!(llm_calls.len(), 1);
+    let normal_msgs = &llm_calls[0].0;
+    assert!(said_anywhere(normal_msgs, "旁人静默规则"));
+    assert!(
+        !said_anywhere(normal_msgs, "声学提示"),
+        "正常轻声不应误标远场弱音: {normal_msgs:?}"
+    );
+}
+
+#[test]
+fn asr_template_hallucinations_are_ignored_before_llm_while_tagged_real_text_is_kept() {
+    use crate::conversation::{TurnEvent, TurnInput, spawn_turn};
+
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    for hallucination in ["system", "Assistant.", "<|im_start|>system<|im_end|>"] {
+        let asr = Arc::new(FakeAsr {
+            replies: Mutex::new(VecDeque::from([Ok(hallucination.to_owned())])),
+            ..Default::default()
+        });
+        let llm = Arc::new(FakeLlm {
+            rounds: Mutex::new(VecDeque::from([say(&["不应该回复。"])])),
+            ..FakeLlm::default()
+        });
+        let conversation = Arc::new(Conversation::new(
+            asr,
+            llm.clone(),
+            Arc::new(FakeTts::default()),
+            Arc::new(FakeTools::default()),
+            ConversationSettings::default(),
+        ));
+        let events = rt.block_on(async {
+            let (handle, mut rx) = spawn_turn(
+                conversation,
+                ToolContext {
+                    device_id: "asr-clean-test".into(),
+                    session_id: "s1".into(),
+                },
+                TurnInput::Utterance {
+                    pcm: tone(UP, 300.0, 240, 8000.0),
+                    sample_rate: UP,
+                    stream: None,
+                },
+                Vec::new(),
+                None,
+            );
+            let mut out = Vec::new();
+            while let Some(ev) = rx.recv().await {
+                out.push(ev);
+            }
+            let _ = handle.await;
+            out
+        });
+        assert!(
+            events.iter().any(|e| matches!(e, TurnEvent::Ignored)),
+            "{hallucination} 应被静默忽略"
+        );
+        assert!(
+            llm.seen.lock().unwrap().is_empty(),
+            "{hallucination} 不应送进大模型"
+        );
+    }
+
+    // 正常句子带有控制标签且正文含英文词 system：剥标签后正常送大模型
+    let asr = Arc::new(FakeAsr {
+        replies: Mutex::new(VecDeque::from([Ok(
+            "<|asr_text|>查一下 system 状态<|im_end|>".to_owned(),
+        )])),
+        ..Default::default()
+    });
+    let llm = Arc::new(FakeLlm {
+        rounds: Mutex::new(VecDeque::from([say(&["状态正常。"])])),
+        ..FakeLlm::default()
+    });
+    let conversation = Arc::new(Conversation::new(
+        asr,
+        llm.clone(),
+        Arc::new(FakeTts::default()),
+        Arc::new(FakeTools::default()),
+        ConversationSettings::default(),
+    ));
+    rt.block_on(async {
+        let (handle, mut rx) = spawn_turn(
+            conversation,
+            ToolContext {
+                device_id: "asr-clean-test".into(),
+                session_id: "s2".into(),
+            },
+            TurnInput::Utterance {
+                pcm: tone(UP, 300.0, 240, 8000.0),
+                sample_rate: UP,
+                stream: None,
+            },
+            Vec::new(),
+            None,
+        );
+        while rx.recv().await.is_some() {}
+        let _ = handle.await;
+    });
+    let seen = llm.seen.lock().unwrap();
+    assert_eq!(seen.len(), 1);
+    assert!(
+        seen[0]
+            .0
+            .iter()
+            .any(|m| m.content.as_deref() == Some("查一下 system 状态")),
+        "应剥离控制标签并保留正文: {:?}",
+        seen[0].0
+    );
+}
+
+#[test]
+fn tagged_fast_stop_and_kws_stop_with_template_artifact_still_trigger_emergency_stop() {
+    use crate::conversation::{
+        FastStopSource, ToolLatch, TurnEvent, TurnGate, TurnInput, spawn_turn, spawn_turn_gated,
+    };
+    use moss_voice_providers::local::CommandKeyword;
+
+    let rt = tokio::runtime::Runtime::new().unwrap();
+
+    // 1. 审查回归：FastStop 携带未剥标签的原始中间文本（如 `<|asr_text|>停`）时必须剥标签并执行急停
+    let tools_fast = Arc::new(FakeTools::default());
+    let conv_fast = Arc::new(Conversation::new(
+        Arc::new(FakeAsr::default()),
+        Arc::new(FakeLlm::default()),
+        Arc::new(FakeTts::default()),
+        tools_fast.clone(),
+        ConversationSettings::default(),
+    ));
+    let events_fast = rt.block_on(async {
+        let (handle, mut rx) = spawn_turn(
+            conv_fast,
+            ToolContext {
+                device_id: "fast-stop-tag".into(),
+                session_id: "s1".into(),
+            },
+            TurnInput::FastStop {
+                text: "<|asr_text|>停".into(),
+                source: FastStopSource::Interim,
+            },
+            Vec::new(),
+            None,
+        );
+        let mut out = Vec::new();
+        while let Some(ev) = rx.recv().await {
+            out.push(ev);
+        }
+        let _ = handle.await;
+        out
+    });
+    assert!(
+        tools_fast
+            .calls
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|(name, _)| name == "laser_safe_action_tool"),
+        "带控制标签的 FastStop 必须执行急停工具"
+    );
+    assert!(
+        events_fast
+            .iter()
+            .any(|e| matches!(e, TurnEvent::Heard(text) if text == "停")),
+        "FastStop 上屏文字应剥离标签: {events_fast:?}"
+    );
+
+    // 2. 审查回归：ASR 吐出纯控制标签 `<|endoftext|>` 或孤立 `system`、但 KWS 听到 Stop 时，
+    //    必须允许 KWS 融合救回“停”并立即执行急停，绝不被模板幻觉判定吞掉。
+    for raw in ["<|endoftext|>", "system"] {
+        let asr = Arc::new(FakeAsr {
+            replies: Mutex::new(VecDeque::from([Ok(raw.to_owned())])),
+            ..Default::default()
+        });
+        let tools_kws = Arc::new(FakeTools::default());
+        let conv_kws = Arc::new(Conversation::new(
+            asr,
+            Arc::new(FakeLlm::default()),
+            Arc::new(FakeTts::default()),
+            tools_kws.clone(),
+            ConversationSettings::default(),
+        ));
+        let (_release, gate_rx) = tokio::sync::watch::channel(true);
+        let events_kws = rt.block_on(async {
+            let (handle, mut rx) = spawn_turn_gated(
+                conv_kws,
+                ToolContext {
+                    device_id: "kws-rescue-tag".into(),
+                    session_id: "s2".into(),
+                },
+                TurnInput::Utterance {
+                    // 哪怕在极低电平远场下，KWS 救回的急停也必须 100% 放行
+                    pcm: tone(UP, 300.0, 240, 500.0),
+                    sample_rate: UP,
+                    stream: None,
+                },
+                Vec::new(),
+                None,
+                None,
+                Some(TurnGate {
+                    release: gate_rx,
+                    tool_latch: Arc::new(ToolLatch::default()),
+                    speculative: false,
+                    hold_llm: false,
+                    fresh_history: Arc::default(),
+                    allow_silent: true,
+                    allow_background: false,
+                    command_hint: Arc::new(Mutex::new(Some(CommandKeyword::Stop))),
+                    command_hint_until: None,
+                }),
+            );
+            let mut out = Vec::new();
+            while let Some(ev) = rx.recv().await {
+                out.push(ev);
+            }
+            let _ = handle.await;
+            out
+        });
+        assert!(
+            !events_kws
+                .iter()
+                .any(|e| matches!(e, TurnEvent::Ignored | TurnEvent::NotForMe)),
+            "KWS 命中 Stop 时不得被模板幻觉或远场过滤吞掉（raw={raw}）: {events_kws:?}"
+        );
+        assert!(
+            tools_kws
+                .calls
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|(name, _)| name == "laser_safe_action_tool"),
+            "KWS 救回的急停必须调用安全停止工具（raw={raw}）"
+        );
+    }
 }

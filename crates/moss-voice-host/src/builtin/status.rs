@@ -356,6 +356,7 @@ impl BuiltinVoice {
         if let Ok(db) = self.host.db.lock()
             && let Ok(rows) = db.list_voice_chat_logs(200)
         {
+            let recent_timings = self.diagnostics.timings();
             let mut trace_index_by_date: std::collections::HashMap<
                 String,
                 Vec<super::asr_corpus::TraceVoiceEntry>,
@@ -457,6 +458,15 @@ impl BuiltinVoice {
                         let audio_expected = r
                             .audio_expected
                             .or_else(|| mem_trace.and_then(|t| t.audio_expected));
+                        let mem_timing = recent_timings
+                            .iter()
+                            .find(|t| t.session_id == r.session_id && t.turn == turn_no);
+                        let prompt_tokens = mem_trace
+                            .and_then(|t| t.prompt_tokens)
+                            .or_else(|| mem_timing.and_then(|t| t.prompt_tokens));
+                        let cached_prompt_tokens = mem_trace
+                            .and_then(|t| t.cached_prompt_tokens)
+                            .or_else(|| mem_timing.and_then(|t| t.cached_prompt_tokens));
 
                         serde_json::json!({
                             "id": r.id,
@@ -474,6 +484,8 @@ impl BuiltinVoice {
                             "outcome": r.outcome,
                             "voice_to_voice_ms": voice_to_voice_ms,
                             "audio_expected": audio_expected,
+                            "prompt_tokens": prompt_tokens,
+                            "cached_prompt_tokens": cached_prompt_tokens,
                             "truncated": r.truncated,
                             "tools_dropped": usize::try_from(r.tools_dropped.max(0)).unwrap_or(0),
                             "simulated": r.simulated,

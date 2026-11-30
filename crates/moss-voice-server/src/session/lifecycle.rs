@@ -28,6 +28,8 @@ impl<'a> Session<'a> {
                 None
             };
             timing.voice_to_voice_ms = voice_to_voice_ms;
+            timing.prompt_tokens = turn.prompt_tokens;
+            timing.cached_prompt_tokens = turn.cached_prompt_tokens;
             let turn_no = timing.turn;
             let stages_snapshot = timing.stages.clone();
             self.shared
@@ -112,6 +114,8 @@ impl<'a> Session<'a> {
                                 trace_audio_file: turn.trace_audio_file.clone(),
                                 voice_to_voice_ms,
                                 audio_expected,
+                                prompt_tokens: turn.prompt_tokens,
+                                cached_prompt_tokens: turn.cached_prompt_tokens,
                             },
                             captured_epoch,
                         )
@@ -173,6 +177,8 @@ impl<'a> Session<'a> {
                     tts_fallback_sentences: turn.tts_fallback_sentences,
                     tts_fallback_model: turn.tts_fallback_model.clone(),
                     tts_fallback_reasons: turn.tts_fallback_reasons.clone(),
+                    prompt_tokens: turn.prompt_tokens,
+                    cached_prompt_tokens: turn.cached_prompt_tokens,
                 });
             }
         }
@@ -318,7 +324,9 @@ impl<'a> Session<'a> {
             .map(|(_, v)| *v)
             .max()
             .unwrap_or(level);
-        if let Phase::Listening(listening) = &mut self.phase {
+        if let Phase::Listening(listening) = &mut self.phase
+            && (listening.manual || listening.speaking)
+        {
             listening.peak_uplink_level = listening.peak_uplink_level.max(level);
         }
         self.shared

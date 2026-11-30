@@ -103,7 +103,14 @@ fn answer_is_spoken_sentence_by_sentence_with_synced_text_and_history() {
     let roles: Vec<Role> = second.iter().map(|message| message.role).collect();
     assert_eq!(
         roles,
-        vec![Role::System, Role::User, Role::Assistant, Role::User]
+        vec![
+            Role::System,
+            Role::User,
+            Role::Assistant,
+            Role::System,
+            Role::User
+        ],
+        "n175：动态时间 system 块置于对话历史之后、本轮新用户消息之前"
     );
     assert_eq!(
         second[2].content.as_deref(),
@@ -1181,6 +1188,7 @@ async fn n162_llm_8s_first_token_timeout_switches_to_fallback_or_speaks_plain_no
                 Ok(LlmReply {
                     text: "不该等到这里".into(),
                     tool_calls: Vec::new(),
+                    usage: None,
                 })
             })
         }
@@ -1203,6 +1211,7 @@ async fn n162_llm_8s_first_token_timeout_switches_to_fallback_or_speaks_plain_no
                 Ok(LlmReply {
                     text: text.into(),
                     tool_calls: Vec::new(),
+                    usage: None,
                 })
             })
         }
@@ -1341,6 +1350,7 @@ async fn n162_llm_8s_first_token_timeout_switches_to_fallback_or_speaks_plain_no
                 Ok(LlmReply {
                     text: "<think>先推理十几秒</think>思考完的正文。".into(),
                     tool_calls: Vec::new(),
+                    usage: None,
                 })
             })
         }
@@ -1616,6 +1626,7 @@ async fn n162_wait_cue_plays_once_after_turn_gate_release_never_when_abandoned_o
                 Ok(LlmReply {
                     text: text.into(),
                     tool_calls,
+                    usage: None,
                 })
             })
         }
@@ -2167,6 +2178,7 @@ fn n170_reply_subtitles_emit_once_per_display_sentence_with_at_most_one_catchup_
                     Ok(LlmReply {
                         text: all,
                         tool_calls: vec![],
+                        usage: None,
                     })
                 } else {
                     // 第 2 轮（慢流式）：首段开播时整句尚未生成完，放行后继续吐第 2、第 3 逗号分句及下一显示句
@@ -2178,6 +2190,7 @@ fn n170_reply_subtitles_emit_once_per_display_sentence_with_at_most_one_catchup_
                     Ok(LlmReply {
                         text: format!("{head}{tail}"),
                         tool_calls: vec![],
+                        usage: None,
                     })
                 }
             })

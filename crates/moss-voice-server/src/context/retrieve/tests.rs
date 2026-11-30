@@ -311,6 +311,7 @@ impl Llm for Planner {
                 Ok(text) => Ok(LlmReply {
                     text: text.clone(),
                     tool_calls: vec![],
+                    usage: None,
                 }),
                 Err(()) => Err(ProviderError::new("fake failure")),
             }

@@ -638,11 +638,20 @@ impl Drop for AsrStream {
     }
 }
 
-/// 大模型的一次回复：完整文字与工具调用。
+/// 大模型单次请求的输入用量与前缀缓存命中统计（服务商未返回对应字段时记为 `None`）。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct LlmUsage {
+    pub prompt_tokens: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cached_prompt_tokens: Option<u64>,
+}
+
+/// 大模型的一次回复：完整文字、工具调用与可选输入用量。
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct LlmReply {
     pub text: String,
     pub tool_calls: Vec<ToolCall>,
+    pub usage: Option<LlmUsage>,
 }
 
 /// 大模型：流式生成，文字增量随到随发给 `deltas`，结束时返回完整回复。

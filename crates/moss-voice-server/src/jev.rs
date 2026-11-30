@@ -1007,6 +1007,7 @@ impl VoiceJevFilter {
         if clean.chars().count() < 2
             || crate::fast::is_stop(interim_text)
             || crate::fast::is_noise_filler(interim_text)
+            || crate::fast::is_asr_template_artifact(interim_text)
         {
             return JevHoldOutcome::default();
         }
@@ -1044,7 +1045,11 @@ impl VoiceJevFilter {
             return JevTurnDecision::local_bypass();
         }
         let clean = crate::fast::normalized(text);
-        if clean.is_empty() || crate::fast::is_stop(text) || crate::fast::is_noise_filler(text) {
+        if clean.is_empty()
+            || crate::fast::is_stop(text)
+            || crate::fast::is_noise_filler(text)
+            || crate::fast::is_asr_template_artifact(text)
+        {
             return JevTurnDecision::local_bypass();
         }
         self.evaluate_internal(

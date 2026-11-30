@@ -939,3 +939,135 @@ async fn n162_thinking_over_10s_and_reasoning_content_lift_8s_timeout_while_zero
     assert!(err_silent.first_token_timeout);
     assert_eq!(err_silent.message, "大模型 8 秒没回应");
 }
+
+#[tokio::test]
+async fn n175_stream_options_allowlist_and_usage_parsing_covers_openai_deepseek_and_missing() {
+    use crate::LlmUsage;
+
+    for allowed_url in [
+        "https://api.deepseek.com/v1",
+        "https://dashscope.aliyuncs.com/compatible-mode/v1",
+        "https://maas.qianwenaiapi.com/compatible-mode/v1",
+        "https://ark.cn-beijing.volces.com/api/v3",
+        "https://api.openai.com/v1",
+        "https://openrouter.ai/api/v1",
+        "https://api.siliconflow.cn/v1",
+    ] {
+        let llm = OpenAiLlm::new(allowed_url, KEY, "test-model").unwrap();
+        let body = llm.request_body(&[ChatMessage::user("你好")], &[]);
+        assert_eq!(
+            body.get("stream_options"),
+            Some(&json!({"include_usage": true})),
+            "白名单主机应自动附带 stream_options.include_usage：{allowed_url}"
+        );
+    }
+
+    for unlisted_url in [
+        "http://127.0.0.1:11434/v1",
+        "https://custom-gateway.example.com/v1",
+        "https://api.cline.bot/api/v1",
+        "https://evildeepseek.com/v1",
+    ] {
+        let llm = OpenAiLlm::new(unlisted_url, KEY, "test-model").unwrap();
+        let body = llm.request_body(&[ChatMessage::user("你好")], &[]);
+        assert!(
+            body.get("stream_options").is_none(),
+            "名单外主机绝不发送 stream_options 以免触发 400：{unlisted_url}"
+        );
+    }
+
+    // 1) OpenAI / 百炼 / 方舟形态：中间分片带 usage:null，末尾 choices:[] 分片带 prompt_tokens_details.cached_tokens
+    let openai_sse = concat!(
+        "data: {\"choices\":[{\"delta\":{\"content\":\"你好，\"}}],\"usage\":null}\n\n",
+        "data: {\"choices\":[{\"delta\":{\"content\":\"缓存命中。\"}}],\"usage\":null}\n\n",
+        "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":900,\"prompt_tokens_details\":{\"cached_tokens\":512}}}\n\n",
+        "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":1450,\"completion_tokens\":18,\"prompt_tokens_details\":{\"cached_tokens\":1234}}}\n\n",
+        "data: [DONE]\n\n",
+    );
+    let (url_oa, rec_oa) = serve_once(vec![sse_head(), openai_oa_bytes(openai_sse)]).await;
+    let llm_oa = OpenAiLlm::new(&format!("{url_oa}/v1"), KEY, "gpt-4o-mini").unwrap();
+    let (tx_oa, mut rx_oa) = mpsc::unbounded_channel();
+    let reply_oa = llm_oa
+        .chat(&[ChatMessage::user("测试")], &[], tx_oa)
+        .await
+        .unwrap();
+    assert_eq!(reply_oa.text, "你好，缓存命中。");
+    assert_eq!(rx_oa.try_recv().unwrap(), "你好，");
+    assert_eq!(rx_oa.try_recv().unwrap(), "缓存命中。");
+    assert_eq!(
+        reply_oa.usage,
+        Some(LlmUsage {
+            prompt_tokens: 1450,
+            cached_prompt_tokens: Some(1234),
+        }),
+        "应取最后一个带 usage 分片的 prompt_tokens 与 cached_tokens"
+    );
+    let wire_body: Value = serde_json::from_slice(&rec_oa.await.unwrap().body).unwrap();
+    assert!(
+        wire_body.get("stream_options").is_none(),
+        "回环非白名单地址实发请求体不应包含 stream_options"
+    );
+
+    // 2) DeepSeek 形态：末包带 prompt_cache_hit_tokens
+    let deepseek_sse = concat!(
+        "data: {\"choices\":[{\"delta\":{\"content\":\"收到。\"}}]}\n\n",
+        "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":2048,\"prompt_cache_hit_tokens\":1920,\"prompt_cache_miss_tokens\":128}}\n\n",
+        "data: [DONE]\n\n",
+    );
+    let (url_ds, _) = serve_once(vec![sse_head(), openai_oa_bytes(deepseek_sse)]).await;
+    let llm_ds = OpenAiLlm::new(&format!("{url_ds}/v1"), KEY, "deepseek-chat").unwrap();
+    let (tx_ds, _rx_ds) = mpsc::unbounded_channel();
+    let reply_ds = llm_ds
+        .chat(&[ChatMessage::user("测试")], &[], tx_ds)
+        .await
+        .unwrap();
+    assert_eq!(reply_ds.text, "收到。");
+    assert_eq!(
+        reply_ds.usage,
+        Some(LlmUsage {
+            prompt_tokens: 2048,
+            cached_prompt_tokens: Some(1920),
+        })
+    );
+
+    // 3a) 完全不返回 usage：usage 为 None（未知）
+    let no_usage_sse = concat!(
+        "data: {\"choices\":[{\"delta\":{\"content\":\"无用量。\"}}]}\n\n",
+        "data: [DONE]\n\n",
+    );
+    let (url_none, _) = serve_once(vec![sse_head(), openai_oa_bytes(no_usage_sse)]).await;
+    let llm_none = OpenAiLlm::new(&format!("{url_none}/v1"), KEY, "custom-llm").unwrap();
+    let (tx_none, _rx_none) = mpsc::unbounded_channel();
+    let reply_none = llm_none
+        .chat(&[ChatMessage::user("测试")], &[], tx_none)
+        .await
+        .unwrap();
+    assert_eq!(reply_none.text, "无用量。");
+    assert_eq!(reply_none.usage, None);
+
+    // 3b) 返回了 prompt_tokens 但没有任何缓存命中字段：cached_prompt_tokens 记为 None（未知，不伪造 0）
+    let partial_usage_sse = concat!(
+        "data: {\"choices\":[{\"delta\":{\"content\":\"仅有总数。\"}}]}\n\n",
+        "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":800,\"completion_tokens\":12}}\n\n",
+        "data: [DONE]\n\n",
+    );
+    let (url_partial, _) = serve_once(vec![sse_head(), openai_oa_bytes(partial_usage_sse)]).await;
+    let llm_partial = OpenAiLlm::new(&format!("{url_partial}/v1"), KEY, "custom-llm").unwrap();
+    let (tx_partial, _rx_partial) = mpsc::unbounded_channel();
+    let reply_partial = llm_partial
+        .chat(&[ChatMessage::user("测试")], &[], tx_partial)
+        .await
+        .unwrap();
+    assert_eq!(reply_partial.text, "仅有总数。");
+    assert_eq!(
+        reply_partial.usage,
+        Some(LlmUsage {
+            prompt_tokens: 800,
+            cached_prompt_tokens: None,
+        })
+    );
+
+    fn openai_oa_bytes(s: &str) -> Vec<u8> {
+        s.as_bytes().to_vec()
+    }
+}

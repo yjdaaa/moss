@@ -424,6 +424,31 @@ export function voiceTurnLatencyText(ms) {
 }
 
 /**
+ * 单轮提示词前缀缓存命中率小字（n175）：
+ * 仅在输入总数 `promptTokens > 0` 且命中数 `cachedTokens >= 0` 时返回
+ * `"提示词缓存命中 85%（1,234 / 1,450）"`；未知或缺失时返回空串。
+ */
+export function voicePromptCacheHitText(promptTokens, cachedTokens) {
+  if (
+    typeof promptTokens !== "number"
+    || !Number.isFinite(promptTokens)
+    || promptTokens <= 0
+    || typeof cachedTokens !== "number"
+    || !Number.isFinite(cachedTokens)
+    || cachedTokens < 0
+  ) {
+    return "";
+  }
+  const total = Math.round(promptTokens);
+  if (total <= 0) return "";
+  const cached = Math.min(Math.round(cachedTokens), total);
+  const pct = Math.round((cached / total) * 100);
+  const cachedFmt = cached.toLocaleString("en-US");
+  const totalFmt = total.toLocaleString("en-US");
+  return `提示词缓存命中 ${pct}%（${cachedFmt} / ${totalFmt}）`;
+}
+
+/**
  * 判断对话记录卡片是否展示「实际播报：未播出声音」（n173）：
  * 仅在 `audio_expected === true` 且有回复文字、`spoken` 为空、不是点歌也不是中途打断/断开/进行中时显示；
  * `audio_expected` 为 `false`（静音待机、纯文字直通）或缺失/`null`（历史旧记录）一律不显示。
@@ -476,12 +501,18 @@ export function voiceTimingReport(timings) {
     const extra = Object.keys(stages).filter((key) => !VOICE_TIMING_STAGES[key] && Number.isFinite(stages[key])).sort();
     const rawV2v = item?.voice_to_voice_ms;
     const voiceToVoiceMs = typeof rawV2v === "number" && Number.isFinite(rawV2v) && rawV2v >= 0 ? rawV2v : null;
+    const rawPrompt = item?.prompt_tokens;
+    const promptTokens = typeof rawPrompt === "number" && Number.isFinite(rawPrompt) && rawPrompt >= 0 ? rawPrompt : null;
+    const rawCached = item?.cached_prompt_tokens;
+    const cachedPromptTokens = typeof rawCached === "number" && Number.isFinite(rawCached) && rawCached >= 0 ? rawCached : null;
     return {
       session_id: String(item?.session_id ?? ""),
       device_id: String(item?.device_id ?? ""),
       at_ms: Number.isFinite(item?.at_ms) ? item.at_ms : null,
       turn: item?.turn, outcome: item?.outcome,
       voice_to_voice_ms: voiceToVoiceMs,
+      prompt_tokens: promptTokens,
+      cached_prompt_tokens: cachedPromptTokens,
       models: (Array.isArray(item?.models) ? item.models : []).map(String),
       stages: Object.fromEntries([...known, ...extra].map((key) => [key, stages[key]])),
       tools: (Array.isArray(item?.tools) ? item.tools : []).slice(0, 50).map(({ name, ms }) => ({ name, ms })),

@@ -495,6 +495,10 @@ struct ActiveTurn {
     tts_fallback_sentences: u32,
     tts_fallback_model: Option<String>,
     tts_fallback_reasons: Vec<String>,
+    /// n175 本轮大模型返回的输入 token 与前缀缓存命中累计（多轮工具调用时若有任一轮缺命中数则 `cached_prompt_tokens` 记 `None`）
+    prompt_tokens: Option<u64>,
+    cached_prompt_tokens: Option<u64>,
+    missing_cached_tokens: bool,
 }
 
 impl Drop for ActiveTurn {

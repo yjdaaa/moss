@@ -304,7 +304,7 @@ async fn n59_spoken_persona_switch_changes_the_next_turn_prompt_and_keeps_safety
         second.contains("冷面幽默风格"),
         "next turn uses the new role"
     );
-    let base = second.split("\n当前本机时间").next().unwrap();
+    let base = second.split("\n对话连贯约束：").next().unwrap();
     assert!(
         base.ends_with(IMMUTABLE_SAFETY_RULES),
         "safety rules stay last in the role prompt"
@@ -385,8 +385,17 @@ fn persona_style_clock_anti_parrot_asr_corrections_and_debug_traces_work_end_to_
     let seen = llm.seen.lock().unwrap();
     let sys1 = seen[0].0[0].content.as_deref().unwrap();
     let sys2 = seen[1].0[0].content.as_deref().unwrap();
-    assert!(sys1.contains("当前本机时间：") && !sys1.contains("对话连贯约束："));
-    assert!(sys2.contains("当前本机时间：") && sys2.contains("对话连贯约束："));
+    assert_eq!(sys1, sys2, "n175：同一会话第 1 条 system 必须逐字不变");
+    assert!(
+        sys1.contains("对话连贯约束：")
+            && sys1.contains("被打断约定：")
+            && !sys1.contains("当前本机时间：")
+    );
+    let dyn1 = seen[0].0[seen[0].0.len() - 2].content.as_deref().unwrap();
+    let dyn2 = seen[1].0[seen[1].0.len() - 2].content.as_deref().unwrap();
+    assert_eq!(seen[0].0[seen[0].0.len() - 2].role, Role::System);
+    assert_eq!(seen[1].0[seen[1].0.len() - 2].role, Role::System);
+    assert!(dyn1.contains("当前本机时间：") && dyn2.contains("当前本机时间："));
     assert_eq!(
         seen[0].0.last().unwrap().content.as_deref(),
         Some("帮我切 3 毫米椴木")
@@ -837,4 +846,477 @@ fn n150_voice_server_shutdown_logs_unfired_timers() {
     );
     assert!(lost_events.iter().any(|e| e.text.contains("关掉气泵")));
     assert!(lost_events.iter().any(|e| e.text.contains("计时时间到了")));
+}
+
+/// n175：同一会话连续多轮（跨分钟、首轮→次轮→三轮、出现【被打断，没说出口的：…】标记）发给大模型的第 1 条 `system`
+/// 与 `tools` JSON 列表逐字相同；动态时间/记忆块排在聊天历史之后、本轮用户话之前，且绝不写入对话历史；
+/// 同时验证 `LlmUsage` 流向 `debug_traces` 与 `timings`（含命中数与未知 `None`）。
+#[test]
+fn n175_session_prefix_and_tools_stay_identical_across_minutes_turns_and_interrupted_history() {
+    use crate::conversation::{INTERRUPTED_GUIDE, LASER_TOOL_GUIDE, ONGOING_DIALOGUE_GUIDE};
+    use crate::memory::{MemoryRecord, MemoryService, VoiceMemoryStore};
+    use moss_voice_providers::LlmUsage;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct LaserAndReadTools;
+    impl ToolExecutor for LaserAndReadTools {
+        fn tools(&self) -> Vec<ToolSpec> {
+            vec![
+                ToolSpec {
+                    name: "laser_workflow_tool".into(),
+                    description: "激光雕刻预览与发送".into(),
+                    parameters: serde_json::json!({"type": "object"}),
+                },
+                ToolSpec {
+                    name: "check_laser_connection_tool".into(),
+                    description: "检查连接".into(),
+                    parameters: serde_json::json!({"type": "object"}),
+                },
+            ]
+        }
+        fn call<'a>(
+            &'a self,
+            _: &'a ToolContext,
+            _: &'a str,
+            _: &'a str,
+        ) -> BoxFuture<'a, ToolOutcome> {
+            Box::pin(async { ToolOutcome::Reply("ok".into()) })
+        }
+    }
+
+    struct DynamicDeviceMemory(AtomicUsize);
+    impl VoiceMemoryStore for DynamicDeviceMemory {
+        fn allowed(&self, _: &str) -> Result<bool, String> {
+            Ok(true)
+        }
+        fn load(&self, id: &str) -> Result<Option<MemoryRecord>, String> {
+            let n = self.0.fetch_add(1, Ordering::SeqCst) + 1;
+            Ok(Some(MemoryRecord {
+                device_id: id.into(),
+                summary: format!("设备记忆第{n}版：常用 3mm 椴木"),
+                revision: n as i64,
+                updated_at: 0.0,
+            }))
+        }
+        fn ensure(&self, id: &str) -> Result<MemoryRecord, String> {
+            Ok(self.load(id)?.unwrap())
+        }
+        fn update(&self, _: &str, _: i64, _: &str) -> Result<Option<MemoryRecord>, String> {
+            Ok(None)
+        }
+        fn list(&self) -> Result<Vec<MemoryRecord>, String> {
+            Ok(vec![])
+        }
+    }
+
+    struct RecordingUsageLlm {
+        script: Mutex<VecDeque<(&'static str, Option<LlmUsage>)>>,
+        requests: Mutex<Vec<(Vec<ChatMessage>, Vec<Value>)>>,
+    }
+    impl Llm for RecordingUsageLlm {
+        fn chat<'a>(
+            &'a self,
+            messages: &'a [ChatMessage],
+            tools: &'a [ToolSpec],
+            deltas: tokio::sync::mpsc::UnboundedSender<String>,
+        ) -> BoxFuture<'a, Result<LlmReply, ProviderError>> {
+            let serialized_tools: Vec<Value> = tools.iter().map(ToolSpec::to_openai).collect();
+            self.requests
+                .lock()
+                .unwrap()
+                .push((messages.to_vec(), serialized_tools));
+            let (text, usage) = self
+                .script
+                .lock()
+                .unwrap()
+                .pop_front()
+                .unwrap_or(("好的。", None));
+            Box::pin(async move {
+                let _ = deltas.send(text.to_owned());
+                Ok(LlmReply {
+                    text: text.to_owned(),
+                    tool_calls: Vec::new(),
+                    usage,
+                })
+            })
+        }
+    }
+
+    struct LongFirstSentenceTts;
+    impl Tts for LongFirstSentenceTts {
+        fn synthesize<'a>(&'a self, text: &'a str) -> BoxFuture<'a, Result<Pcm, ProviderError>> {
+            let ms = if text.contains("第一句") {
+                1200
+            } else {
+                240
+            };
+            Box::pin(async move {
+                Ok(Pcm {
+                    samples: tone(16_000, 300.0, ms, 6000.0),
+                    sample_rate: 16_000,
+                })
+            })
+        }
+    }
+
+    let clocks = [
+        "当前本机时间：2026-11-30（星期一）14:01。",
+        "当前本机时间：2026-11-30（星期一）14:02。",
+        "当前本机时间：2026-11-30（星期一）14:03。",
+    ];
+    let clock_idx = Arc::new(AtomicUsize::new(0));
+    let clock_idx_hook = clock_idx.clone();
+
+    let memory = MemoryService::new(Arc::new(DynamicDeviceMemory(AtomicUsize::new(0))));
+    memory.configure(true, || Ok(())).unwrap();
+
+    let asr = Arc::new(FakeAsr {
+        replies: Mutex::new(VecDeque::from([
+            Ok("讲个椴木故事".into()),
+            Ok("刚才说到哪了".into()),
+            Ok("那记下了".into()),
+        ])),
+        heard: Mutex::default(),
+    });
+    let llm = Arc::new(RecordingUsageLlm {
+        script: Mutex::new(VecDeque::from([
+            (
+                "第一句椴木纹理很细腻。未播出的第二句功率用八十。",
+                Some(LlmUsage {
+                    prompt_tokens: 1200,
+                    cached_prompt_tokens: Some(0),
+                }),
+            ),
+            (
+                "刚才说到功率用八十。",
+                Some(LlmUsage {
+                    prompt_tokens: 1450,
+                    cached_prompt_tokens: Some(1234),
+                }),
+            ),
+            (
+                "好嘞。",
+                Some(LlmUsage {
+                    prompt_tokens: 1520,
+                    cached_prompt_tokens: None,
+                }),
+            ),
+        ])),
+        requests: Mutex::default(),
+    });
+
+    let conversation = Conversation::new(
+        asr,
+        llm.clone(),
+        Arc::new(LongFirstSentenceTts),
+        Arc::new(LaserAndReadTools),
+        ConversationSettings {
+            system_prompt: "你是工坊助手 MOSS。".into(),
+            include_local_clock: true,
+            read_only_shortcuts: false,
+            ..ConversationSettings::default()
+        },
+    )
+    .with_memory(memory)
+    .with_clock(Arc::new(move || {
+        let i = clock_idx_hook.fetch_add(1, Ordering::SeqCst);
+        clocks[i.min(clocks.len() - 1)].to_owned()
+    }));
+
+    let registry = Arc::new(FakeRegistry::default());
+    let server = VoiceServer::start(
+        ServerConfig {
+            bind: IpAddr::V4(Ipv4Addr::LOCALHOST),
+            ws_port: 0,
+            http_port: 0,
+            mode: ServerMode::Chat,
+            conversation: Some(Arc::new(conversation)),
+            ..ServerConfig::default()
+        },
+        registry.clone(),
+    )
+    .unwrap();
+    server.set_debug_enabled(true);
+
+    let mut device = chat_device(&server, &registry, 1);
+
+    // 第 1 轮（14:01，会话首轮无历史）：首帧音频到达后立即发送 abort，使历史产生【被打断，没说出口的：…】标记
+    speak_manual(&mut device, 1, 600);
+    loop {
+        match device.read().unwrap() {
+            Message::Binary(_) => break,
+            Message::Text(_) => {}
+            other => panic!("unexpected ws message: {other:?}"),
+        }
+    }
+    send_json(
+        &mut device,
+        r#"{"type":"abort","reason":"wake_word_detected"}"#,
+    );
+    loop {
+        match device.read().unwrap() {
+            Message::Text(t) => {
+                let v: Value = serde_json::from_str(&t).unwrap();
+                if v["type"] == "tts" && v["state"] == "stop" {
+                    break;
+                }
+            }
+            Message::Binary(_) => {}
+            other => panic!("unexpected ws message: {other:?}"),
+        }
+    }
+
+    // 第 2 轮（14:02，跨分钟 + 首轮→后续轮次 + 历史含打断标记）
+    speak_manual(&mut device, 1, 600);
+    let items2 = texts(&collect_items(&mut device));
+    assert!(
+        items2.contains(&"句:刚才说到功率用八十。".to_owned()),
+        "{items2:?}"
+    );
+
+    // 第 3 轮（14:03，再次跨分钟，验证前两轮动态 system 块均未进入会话历史）
+    speak_manual(&mut device, 1, 600);
+    let items3 = texts(&collect_items(&mut device));
+    assert!(items3.contains(&"句:好嘞。".to_owned()), "{items3:?}");
+
+    let reqs = llm.requests.lock().unwrap();
+    assert_eq!(reqs.len(), 3);
+    let (msgs1, tools1) = &reqs[0];
+    let (msgs2, tools2) = &reqs[1];
+    let (msgs3, tools3) = &reqs[2];
+
+    // 1) 第 1 条 system 与工具定义在三轮间逐字相同
+    assert_eq!(
+        msgs1[0], msgs2[0],
+        "第 1 轮→第 2 轮的第 1 条 system 必须逐字一致"
+    );
+    assert_eq!(
+        msgs2[0], msgs3[0],
+        "第 2 轮→第 3 轮的第 1 条 system 必须逐字一致"
+    );
+    assert_eq!(
+        tools1, tools2,
+        "第 1 轮→第 2 轮的工具列表 JSON 必须逐字一致"
+    );
+    assert_eq!(
+        tools2, tools3,
+        "第 2 轮→第 3 轮的工具列表 JSON 必须逐字一致"
+    );
+
+    let static_sys = msgs1[0].content.as_deref().unwrap();
+    assert!(static_sys.starts_with("你是工坊助手 MOSS。\n"));
+    assert!(static_sys.contains(LASER_TOOL_GUIDE));
+    assert!(static_sys.contains(ONGOING_DIALOGUE_GUIDE));
+    assert!(static_sys.contains(INTERRUPTED_GUIDE));
+    assert!(
+        !static_sys.contains("当前本机时间：") && !static_sys.contains("设备记忆"),
+        "动态时间与摘要不得混入第 1 条固定 system：{static_sys}"
+    );
+
+    // 2) 第 2 轮消息顺序：[静态 system, 历史 user, 历史被打断 assistant, 动态 system, 本轮 user]
+    let roles2: Vec<Role> = msgs2.iter().map(|m| m.role).collect();
+    assert_eq!(
+        roles2,
+        vec![
+            Role::System,
+            Role::User,
+            Role::Assistant,
+            Role::System,
+            Role::User,
+        ]
+    );
+    assert_eq!(msgs2[1].content.as_deref(), Some("讲个椴木故事"));
+    assert!(
+        msgs2[2]
+            .content
+            .as_deref()
+            .unwrap()
+            .contains("【被打断，没说出口的："),
+        "第 1 轮被打断标记应留在历史里：{:?}",
+        msgs2[2]
+    );
+    let dyn2 = msgs2[3].content.as_deref().unwrap();
+    let clock_pos = dyn2
+        .find("当前本机时间：2026-11-30（星期一）14:02。")
+        .expect(dyn2);
+    let mem_pos = dyn2.find("设备记忆第2版：常用 3mm 椴木").expect(dyn2);
+    assert!(
+        clock_pos < mem_pos,
+        "动态块内部保持原有顺序（时间在前、摘要在后）：{dyn2}"
+    );
+    assert_eq!(msgs2[4].content.as_deref(), Some("刚才说到哪了"));
+
+    // 3) 第 3 轮消息顺序：[静态 system, u1, a1, u2, a2, 动态 system(14:03), u3]，历史中绝无动态 system 块
+    let roles3: Vec<Role> = msgs3.iter().map(|m| m.role).collect();
+    assert_eq!(
+        roles3,
+        vec![
+            Role::System,
+            Role::User,
+            Role::Assistant,
+            Role::User,
+            Role::Assistant,
+            Role::System,
+            Role::User,
+        ],
+        "历史消息中不得残留前几轮的动态 system 块：{msgs3:?}"
+    );
+    assert!(
+        msgs3[5]
+            .content
+            .as_deref()
+            .unwrap()
+            .contains("当前本机时间：2026-11-30（星期一）14:03。")
+    );
+    assert_eq!(msgs3[6].content.as_deref(), Some("那记下了"));
+
+    // 4) 缓存命中数同步进入 debug_traces 与 timings，未知记为 None
+    wait_until("三轮对话记录均已写入", || {
+        server.status().debug_traces.len() == 3
+    });
+    let status = server.status();
+    let trace_t2 = status.debug_traces.iter().find(|t| t.turn == 2).unwrap();
+    assert_eq!(trace_t2.prompt_tokens, Some(1450));
+    assert_eq!(trace_t2.cached_prompt_tokens, Some(1234));
+    let trace_t3 = status.debug_traces.iter().find(|t| t.turn == 3).unwrap();
+    assert_eq!(trace_t3.prompt_tokens, Some(1520));
+    assert_eq!(trace_t3.cached_prompt_tokens, None);
+    let timing_t2 = status.timings.iter().find(|t| t.turn == 2).unwrap();
+    assert_eq!(timing_t2.prompt_tokens, Some(1450));
+    assert_eq!(timing_t2.cached_prompt_tokens, Some(1234));
+
+    server.stop();
+}
+
+/// n175：覆盖开/关当前时间 × 开/关记忆四种组合；全关时不额外塞空动态 `system` 消息。
+#[tokio::test]
+async fn n175_dynamic_tail_system_message_respects_clock_and_memory_toggles() {
+    use crate::conversation::{TurnEvent, TurnInput, spawn_turn};
+    use crate::memory::{MemoryRecord, MemoryService, VoiceMemoryStore};
+
+    struct FixedMemory;
+    impl VoiceMemoryStore for FixedMemory {
+        fn allowed(&self, _: &str) -> Result<bool, String> {
+            Ok(true)
+        }
+        fn load(&self, id: &str) -> Result<Option<MemoryRecord>, String> {
+            Ok(Some(MemoryRecord {
+                device_id: id.into(),
+                summary: "偏好：雕刻速度 1200".into(),
+                revision: 1,
+                updated_at: 0.0,
+            }))
+        }
+        fn ensure(&self, id: &str) -> Result<MemoryRecord, String> {
+            Ok(self.load(id)?.unwrap())
+        }
+        fn update(&self, _: &str, _: i64, _: &str) -> Result<Option<MemoryRecord>, String> {
+            Ok(None)
+        }
+        fn list(&self) -> Result<Vec<MemoryRecord>, String> {
+            Ok(vec![])
+        }
+    }
+
+    for (clock_on, memory_on) in [(true, true), (true, false), (false, true), (false, false)] {
+        let llm = Arc::new(FakeLlm::default());
+        let asr = Arc::new(FakeAsr {
+            replies: Mutex::new(VecDeque::from([Ok("继续刻".into())])),
+            ..Default::default()
+        });
+        let memory = MemoryService::new(Arc::new(FixedMemory));
+        memory.configure(memory_on, || Ok(())).unwrap();
+
+        let conversation = Conversation::new(
+            asr,
+            llm.clone(),
+            Arc::new(FakeTts::default()),
+            Arc::new(NoTools),
+            ConversationSettings {
+                system_prompt: "角色设定".into(),
+                include_local_clock: clock_on,
+                ignore_bystanders: false,
+                read_only_shortcuts: false,
+                ..ConversationSettings::default()
+            },
+        )
+        .with_memory(memory)
+        .with_clock(Arc::new(|| {
+            "当前本机时间：2026-11-30（星期一）15:00。".into()
+        }));
+
+        let history = vec![
+            ChatMessage::user("上一句"),
+            ChatMessage::assistant("上一句回答"),
+        ];
+        let (handle, mut events) = spawn_turn(
+            Arc::new(conversation),
+            ToolContext {
+                device_id: "dev-toggle".into(),
+                session_id: "s-toggle".into(),
+            },
+            TurnInput::Utterance {
+                pcm: vec![1200; 960],
+                sample_rate: UP,
+                stream: None,
+            },
+            history,
+            None,
+        );
+        let mut done_messages = Vec::new();
+        while let Some(ev) = events.recv().await {
+            if let TurnEvent::Done { messages, .. } = ev {
+                done_messages = messages;
+            }
+        }
+        handle.await.unwrap();
+
+        let seen = llm.seen.lock().unwrap();
+        let msgs = &seen[0].0;
+        assert!(
+            !msgs[0]
+                .content
+                .as_deref()
+                .unwrap()
+                .contains("当前本机时间：")
+                && !msgs[0]
+                    .content
+                    .as_deref()
+                    .unwrap()
+                    .contains("偏好：雕刻速度"),
+            "clock={clock_on} memory={memory_on}: 第 1 条 system 始终不含动态内容"
+        );
+        if !clock_on && !memory_on {
+            let roles: Vec<Role> = msgs.iter().map(|m| m.role).collect();
+            assert_eq!(
+                roles,
+                vec![Role::System, Role::User, Role::Assistant, Role::User],
+                "时间和记忆全关时不应插入空动态 system 消息"
+            );
+        } else {
+            let roles: Vec<Role> = msgs.iter().map(|m| m.role).collect();
+            assert_eq!(
+                roles,
+                vec![
+                    Role::System,
+                    Role::User,
+                    Role::Assistant,
+                    Role::System,
+                    Role::User,
+                ],
+                "clock={clock_on} memory={memory_on}: 动态 system 应位于历史后、当前 user 前"
+            );
+            let dyn_sys = msgs[3].content.as_deref().unwrap();
+            assert_eq!(
+                dyn_sys.contains("当前本机时间：2026-11-30（星期一）15:00。"),
+                clock_on
+            );
+            assert_eq!(dyn_sys.contains("偏好：雕刻速度 1200"), memory_on);
+        }
+        assert_eq!(
+            done_messages.iter().map(|m| m.role).collect::<Vec<_>>(),
+            vec![Role::User, Role::Assistant],
+            "写回会话历史的只有用户话与助手回答，动态 system 不进历史"
+        );
+    }
 }

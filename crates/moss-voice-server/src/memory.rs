@@ -393,6 +393,7 @@ mod tests {
                 Ok(LlmReply {
                     text: "喜欢喝绿茶".into(),
                     tool_calls: vec![],
+                    usage: None,
                 })
             })
         }

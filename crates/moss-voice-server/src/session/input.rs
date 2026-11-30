@@ -247,8 +247,9 @@ impl<'a> Session<'a> {
             let Some(text) = conversation.asr.transcribe(&head, rate).await.ok() else {
                 return (None, latched_bench);
             };
+            let cleaned = crate::fast::strip_asr_control_tags(&text);
             let text = crate::conversation::apply_asr_corrections(
-                &text,
+                &cleaned,
                 &conversation.settings.asr_corrections,
             );
             (

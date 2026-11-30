@@ -63,6 +63,7 @@ impl Llm for FakeLlm {
             Ok(LlmReply {
                 text: self.text.clone(),
                 tool_calls,
+                usage: None,
             })
         })
     }

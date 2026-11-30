@@ -119,6 +119,7 @@ impl Llm for SummaryLlm {
             Ok(LlmReply {
                 text: "新的合成偏好摘要".into(),
                 tool_calls: vec![],
+                usage: None,
             })
         })
     }

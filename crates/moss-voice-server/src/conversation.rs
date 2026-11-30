@@ -92,6 +92,31 @@ pub fn local_clock_line() -> String {
     )
 }
 
+pub const ONGOING_DIALOGUE_GUIDE: &str = "对话连贯约束：历史里已经有对话时，除用户主动询问身份或称呼外，请直接切入回答，不要每句话开头重复机械喊出用户称呼。";
+
+/// 同一场会话内逐字不变的第 1 条 `system` 提示词（n175）：
+/// 角色提示词 +（激光工具在场时）`LASER_TOOL_GUIDE` + 条件式对话连贯约束 + 条件式打断标记说明。
+/// 每轮变化的当前时间、摘要与记忆检索统一收进历史之后的尾部动态 `system` 消息，吃满云端自动前缀缓存。
+pub fn build_session_system_prompt(base_prompt: &str, has_laser_workflow_tool: bool) -> String {
+    let mut out = String::with_capacity(
+        base_prompt.len()
+            + LASER_TOOL_GUIDE.len()
+            + ONGOING_DIALOGUE_GUIDE.len()
+            + INTERRUPTED_GUIDE.len()
+            + 4,
+    );
+    out.push_str(base_prompt);
+    if has_laser_workflow_tool {
+        out.push('\n');
+        out.push_str(LASER_TOOL_GUIDE);
+    }
+    out.push('\n');
+    out.push_str(ONGOING_DIALOGUE_GUIDE);
+    out.push('\n');
+    out.push_str(INTERRUPTED_GUIDE);
+    out
+}
+
 pub fn build_turn_system_prompt(
     base_prompt: &str,
     include_clock: bool,
@@ -104,7 +129,8 @@ pub fn build_turn_system_prompt(
         out.push_str(&local_clock_line());
     }
     if ongoing_dialogue {
-        out.push_str("\n对话连贯约束：当前为同一场对话的后续轮次，除用户主动询问身份或称呼外，请直接切入回答，不要每句话开头重复机械喊出用户称呼。");
+        out.push('\n');
+        out.push_str(ONGOING_DIALOGUE_GUIDE);
     }
     out
 }
@@ -928,6 +954,8 @@ pub struct Conversation {
     cache_epoch: std::sync::atomic::AtomicU64,
     /// n162 等待提示语热开关（语音中心“对话体验”修改后立即更新，无需重启服务）
     wait_cue_enabled: std::sync::atomic::AtomicBool,
+    /// 测试用可控时钟钩子（默认 `None` 调真实 `local_clock_line()`）
+    clock_override: Option<Arc<dyn Fn() -> String + Send + Sync>>,
 }
 
 impl fmt::Debug for Conversation {
@@ -968,6 +996,20 @@ impl Conversation {
             cache: Mutex::new(Vec::new()),
             cache_epoch: std::sync::atomic::AtomicU64::new(0),
             wait_cue_enabled: std::sync::atomic::AtomicBool::new(wait_cue),
+            clock_override: None,
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_clock(mut self, clock: Arc<dyn Fn() -> String + Send + Sync>) -> Self {
+        self.clock_override = Some(clock);
+        self
+    }
+
+    fn clock_line(&self) -> String {
+        match &self.clock_override {
+            Some(clock) => clock(),
+            None => local_clock_line(),
         }
     }
 
@@ -1527,6 +1569,8 @@ pub enum TurnEvent {
         model: Option<String>,
         failure_category: Option<TtsFailureCategory>,
     },
+    /// n175 本次请求大模型返回的输入 token 与前缀缓存命中统计。
+    LlmUsage(moss_voice_providers::LlmUsage),
     /// 结束：要追加到历史的消息；`close` 为真时播完后结束会话
     Done {
         messages: Vec<ChatMessage>,
@@ -2853,6 +2897,11 @@ impl Turn {
                     .chat_dialog(messages, tools, delta_tx, first_timeout)
                     .await;
                 self.timing_overwrite("llm_done");
+                if let Ok(ref r) = reply
+                    && let Some(usage) = r.usage
+                {
+                    self.send(TurnEvent::LlmUsage(usage));
+                }
                 if trace_on {
                     let first = first_delta.load(std::sync::atomic::Ordering::SeqCst);
                     self.emit_trace(
@@ -2863,6 +2912,8 @@ impl Turn {
                             "first_token_ms": (first != u64::MAX).then_some(first),
                             "elapsed_ms": trace_began.elapsed().as_millis() as u64,
                             "message_count": messages.len(),
+                            "prompt_tokens": reply.as_ref().ok().and_then(|r| r.usage.map(|u| u.prompt_tokens)),
+                            "cached_tokens": reply.as_ref().ok().and_then(|r| r.usage.and_then(|u| u.cached_prompt_tokens)),
                             "reply_text": reply.as_ref().ok().map(|r| r.text.clone()),
                             "reply_tool_calls": reply.as_ref().ok().map(|r| r.tool_calls.clone()),
                             "error": reply.as_ref().err().map(ToString::to_string),
@@ -2887,6 +2938,11 @@ impl Turn {
             if !can_retry_fallback {
                 drop(fallback_tx.take());
                 self.timing_overwrite("llm_done");
+                if let Ok(ref r) = reply
+                    && let Some(usage) = r.usage
+                {
+                    self.send(TurnEvent::LlmUsage(usage));
+                }
                 if trace_on {
                     // 回复一完整就记（不等合成播完），耗时只含大模型本身
                     let first = first_delta.load(std::sync::atomic::Ordering::SeqCst);
@@ -2897,6 +2953,8 @@ impl Turn {
                             "first_token_ms": (first != u64::MAX).then_some(first),
                             "elapsed_ms": trace_began.elapsed().as_millis() as u64,
                             "message_count": messages.len(),
+                            "prompt_tokens": reply.as_ref().ok().and_then(|r| r.usage.map(|u| u.prompt_tokens)),
+                            "cached_tokens": reply.as_ref().ok().and_then(|r| r.usage.and_then(|u| u.cached_prompt_tokens)),
                             "reply_text": reply.as_ref().ok().map(|r| r.text.clone()),
                             "reply_tool_calls": reply.as_ref().ok().map(|r| r.tool_calls.clone()),
                             "error": reply.as_ref().err().map(ToString::to_string),
@@ -2954,6 +3012,11 @@ impl Turn {
             let fb_began = Instant::now();
             let fb_reply = fb.chat_dialog(messages, tools, fb_tx, first_timeout).await;
             self.timing_overwrite("llm_done");
+            if let Ok(ref r) = fb_reply
+                && let Some(usage) = r.usage
+            {
+                self.send(TurnEvent::LlmUsage(usage));
+            }
             if trace_on {
                 let first = first_delta.load(std::sync::atomic::Ordering::SeqCst);
                 self.emit_trace(
@@ -2964,6 +3027,8 @@ impl Turn {
                         "first_token_ms": (first != u64::MAX).then_some(first.saturating_sub(fb_began.saturating_duration_since(trace_began).as_millis() as u64)),
                         "elapsed_ms": fb_began.elapsed().as_millis() as u64,
                         "message_count": messages.len(),
+                        "prompt_tokens": fb_reply.as_ref().ok().and_then(|r| r.usage.map(|u| u.prompt_tokens)),
+                        "cached_tokens": fb_reply.as_ref().ok().and_then(|r| r.usage.and_then(|u| u.cached_prompt_tokens)),
                         "reply_text": fb_reply.as_ref().ok().map(|r| r.text.clone()),
                         "reply_tool_calls": fb_reply.as_ref().ok().map(|r| r.tool_calls.clone()),
                         "error": fb_reply.as_ref().err().map(ToString::to_string),
@@ -3312,18 +3377,18 @@ impl Turn {
     /// 后台查询结果出来后的主动播报：不给工具，只让大模型把结果说成一两句话。
     async fn report(&self, question: String, results: String, history: Vec<ChatMessage>) {
         let settings = &self.conversation.settings;
-        let mut system = build_turn_system_prompt(
-            &self.conversation.system_prompt(),
-            settings.include_local_clock,
-            true,
-        );
-        system.push('\n');
-        system.push_str(BACKGROUND_REPORT_GUIDE);
+        let system = build_session_system_prompt(&self.conversation.system_prompt(), false);
         let mut messages = vec![ChatMessage::system(system)];
         messages.extend(compact_stale_tool_results(&history, 2));
-        messages.push(ChatMessage::system(format!(
+        let mut tail_blocks = Vec::with_capacity(3);
+        if settings.include_local_clock {
+            tail_blocks.push(self.conversation.clock_line());
+        }
+        tail_blocks.push(BACKGROUND_REPORT_GUIDE.to_owned());
+        tail_blocks.push(format!(
             "后台查询完成。用户之前问：{question}\n查询结果：\n{results}"
-        )));
+        ));
+        messages.push(ChatMessage::system(tail_blocks.join("\n\n")));
         let mut emotion_sent = false;
         let (reply, spoke, streamed) = self.generate(&messages, &[], &mut emotion_sent).await;
         let messages = match reply {
@@ -3381,6 +3446,7 @@ impl Turn {
                 .as_ref()
                 .map(|context| context.start(&self.context, &pcm, sample_rate))
         };
+        let loudness = crate::audio::utterance_loudness(&pcm, sample_rate);
         let text = match self.transcribe(&pcm, sample_rate, stream).await {
             Ok(text) => text,
             Err(error) => {
@@ -3399,29 +3465,46 @@ impl Turn {
             }
         };
         self.timing("final_asr");
-        self.answer_from_text(text, history, smart_turn_task, identity)
+        self.answer_from_text(text, history, smart_turn_task, identity, loudness)
             .await;
     }
 
     /// 识别出最终文字（或 VA1 文字直通注入）之后的统一对话链路：
-    /// 同音纠偏 → 命令词融合 → 噪声过滤 → 下发 `stt` → 快路径（停止 / 只读 / 退出）→ Jev 筛选 → 大模型与工具 → TTS。
+    /// 模板标签清洗 → 同音纠偏 → 命令词融合 → 噪声/幻觉过滤 → 远场极低音量过滤（急停/退出/显式指令豁免）→ 下发 `stt` → 快路径（停止 / 只读 / 退出）→ Jev 筛选 → 大模型与工具 → TTS。
     async fn answer_from_text(
         &self,
         raw_text: String,
         mut history: Vec<ChatMessage>,
         mut smart_turn_task: Option<tokio::task::JoinHandle<(Option<f32>, u64)>>,
         mut identity: Option<crate::person_context::IdentityTask>,
+        loudness: Option<crate::audio::UtteranceLoudness>,
     ) {
         let settings = &self.conversation.settings;
-        let homophone = apply_asr_corrections(&raw_text, &settings.asr_corrections);
-        let (text, keyword) = self.fuse_command_hint(homophone.clone()).await;
-        if !moss_voice_providers::text::speakable(&text) || crate::fast::is_noise_filler(&text) {
+        let cleaned_raw = crate::fast::strip_asr_control_tags(&raw_text);
+        let raw_template_artifact = crate::fast::is_asr_template_artifact(&raw_text);
+        let homophone = apply_asr_corrections(&cleaned_raw, &settings.asr_corrections);
+        // 若原文是纯模板幻觉（如 `<|endoftext|>` 或孤立 `system`），向命令词融合传空串，
+        // 让 KWS 听到的“停 / 退下”仍能无障碍救回急停与退出。
+        let fusion_input = if raw_template_artifact {
+            String::new()
+        } else {
+            homophone.clone()
+        };
+        let (text, keyword) = self.fuse_command_hint(fusion_input).await;
+        let template_artifact = keyword.is_none()
+            && (raw_template_artifact || crate::fast::is_asr_template_artifact(&text));
+        if !moss_voice_providers::text::speakable(&text)
+            || crate::fast::is_noise_filler(&text)
+            || template_artifact
+        {
             if let Some(task) = smart_turn_task.take() {
                 task.abort();
             }
             if self.trace_on() {
                 // 被丢掉的识别结果也如实记下原文和原因（不进识别结果那一步，不交给大模型）
-                let reason = if moss_voice_providers::text::speakable(&text) {
+                let reason = if template_artifact {
+                    "是识别模型的模板幻觉词"
+                } else if moss_voice_providers::text::speakable(&text) {
                     "只是语气词或噪声词"
                 } else {
                     "没有可读的文字"
@@ -3440,7 +3523,46 @@ impl Turn {
             self.send(TurnEvent::Ignored);
             return;
         }
-        if crate::fast::is_stop(&text) || self.conversation.is_exit(&text) {
+        let allow_silent = self.gate.as_ref().is_some_and(|gate| gate.allow_silent);
+        let is_stop_or_exit = crate::fast::is_stop(&text) || self.conversation.is_exit(&text);
+        let is_read_shortcut =
+            settings.read_only_shortcuts && crate::fast::read_intent(&text).is_some();
+        if allow_silent
+            && !is_stop_or_exit
+            && !is_read_shortcut
+            && !crate::fast::is_repeat(&text)
+            && keyword.is_none()
+            && !crate::fast::is_explicitly_addressed_or_command(&text)
+            && let Some(level) = loudness.filter(|l| l.is_ultra_faint_far_field())
+        {
+            if let Some(task) = smart_turn_task.take() {
+                task.abort();
+            }
+            let _ = identity.take();
+            if self.trace_on() {
+                self.emit_trace(
+                    "asr_ignored",
+                    serde_json::json!({
+                        "raw": &raw_text,
+                        "homophone": &homophone,
+                        "corrected": &text,
+                        "reason": "拾音音量极低，疑似远处旁人背景声",
+                        "peak": (level.peak * 1000.0).round() / 1000.0,
+                        "max_frame_rms": (level.max_frame_rms * 1000.0).round() / 1000.0,
+                    }),
+                );
+            }
+            self.send(TurnEvent::RawHeard {
+                raw: raw_text,
+                homophone,
+                corrected: text,
+                keyword,
+            });
+            self.send(TurnEvent::Route("not_for_me"));
+            self.send(TurnEvent::NotForMe);
+            return;
+        }
+        if is_stop_or_exit {
             let had_task = smart_turn_task.take().inspect(|t| t.abort()).is_some();
             if had_task || self.conversation.turn_predictor.is_some() {
                 self.trace_smart_turn(serde_json::json!({
@@ -3635,29 +3757,23 @@ impl Turn {
                     .cloned(),
             );
         }
+        let has_laser_workflow_tool = tools.iter().any(|tool| tool.name == "laser_workflow_tool");
         let mut messages = Vec::with_capacity(history.len() + 4);
-        let mut system = build_turn_system_prompt(
+        messages.push(ChatMessage::system(build_session_system_prompt(
             &self.conversation.system_prompt(),
-            settings.include_local_clock,
-            !history.is_empty(),
-        );
-        // n100：最近被打断过，说明标记的含义
-        if history.iter().rev().take(8).any(|message| {
-            message.role == moss_voice_providers::Role::Assistant
-                && message
-                    .content
-                    .as_deref()
-                    .is_some_and(|content| content.contains(INTERRUPTED_MARK))
-        }) {
-            system.push('\n');
-            system.push_str(INTERRUPTED_GUIDE);
+            has_laser_workflow_tool,
+        )));
+
+        let mut dynamic_blocks = Vec::with_capacity(5);
+        if settings.include_local_clock {
+            dynamic_blocks.push(self.conversation.clock_line());
         }
-        // n72：激光工具在场时附上“说法 → 工具”用法表
-        if tools.iter().any(|tool| tool.name == "laser_workflow_tool") {
-            system.push('\n');
-            system.push_str(LASER_TOOL_GUIDE);
+        if allow_silent {
+            dynamic_blocks.push(STAY_SILENT_GUIDE.to_owned());
+            if loudness.is_some_and(crate::audio::UtteranceLoudness::is_weak_far_field) {
+                dynamic_blocks.push(WEAK_FAR_FIELD_GUIDE.to_owned());
+            }
         }
-        messages.push(ChatMessage::system(system));
 
         // n57: once structured memory retrieval is on, the old NV10 per-device summary (imported
         // as candidates when the switch was turned on) is no longer injected next to it.
@@ -3745,22 +3861,22 @@ impl Turn {
             }
             tools = decision.filter_tools(&tools, &text, &history);
             if let Some(context) = summary_block {
-                messages.push(ChatMessage::system(context));
+                dynamic_blocks.push(context);
             }
             if let Some(candidates) = retrieved
                 && let Some(context) = candidates.render(decision.keep_memories.as_deref())
             {
-                messages.push(ChatMessage::system(context));
+                dynamic_blocks.push(context);
             }
         } else {
             if let Some(personal) = &self.conversation.personal_context {
                 if let Some(context) = personal.prompt_for(&self.context, scope.as_ref()).await {
-                    messages.push(ChatMessage::system(context));
+                    dynamic_blocks.push(context);
                 }
             } else if let Some(memory) = self.conversation.memory.as_ref().filter(|_| nv10_summary)
                 && let Some(context) = memory.prompt_for(&self.context.device_id).await
             {
-                messages.push(ChatMessage::system(context));
+                dynamic_blocks.push(context);
             }
             // NV19-04: bounded, labelled read-only data; skipped for small talk; never blocks
             // beyond its own short timeout and adds nothing on any failure.
@@ -3769,10 +3885,13 @@ impl Turn {
                     retrieval.access.access(&self.context, scope.as_ref())
                 && let Some(context) = retrieval.retriever.prompt_for(access, &text, device).await
             {
-                messages.push(ChatMessage::system(context));
+                dynamic_blocks.push(context);
             }
         }
         messages.extend(compact_stale_tool_results(&history, 2));
+        if !dynamic_blocks.is_empty() {
+            messages.push(ChatMessage::system(dynamic_blocks.join("\n\n")));
+        }
         let first_new = messages.len();
         messages.extend(personal_turn_prefix);
         let question = text.clone();
@@ -4105,8 +4224,15 @@ impl Turn {
 /// 历史里标记“被打断、没说出口”的前缀（会话打断时写入，见 `session::heard`，n100）。
 pub(crate) const INTERRUPTED_MARK: &str = "【被打断";
 
-/// 历史里出现被打断标记时附在系统提示词后的说明：让大模型知道哪些话用户没听到，话题回来时能接上。
-const INTERRUPTED_GUIDE: &str = "被打断约定：历史里助手话后面的【被打断，没说出口的：……】是你上次被用户打断时还没说出来的内容，用户没有听到。先回应用户新说的话；等新话题说完，或用户问“刚才说到哪了”“你接着说”，再自然地把没说完的接上（换个说法，不重复已经说过的）。回答里不要出现【】标记。";
+/// 始终附在第 1 条系统提示词后的条件式打断标记说明（n100 / n175）：避免随历史有无打断而改动前缀。
+pub const INTERRUPTED_GUIDE: &str = "被打断约定：如果历史里助手话后面出现【被打断，没说出口的：……】，那是你上次被用户打断时还没说出来的内容，用户没有听到。先回应用户新说的话；等新话题说完，或用户问“刚才说到哪了”“你接着说”，再自然地把没说完的接上（换个说法，不重复已经说过的）。回答里不要出现【】标记。";
+
+/// 自动 / 实时拾音启用旁人静默（`allow_silent`）时追加在当轮动态块里的约束（不污染历史、不破坏前缀缓存），
+/// 避免模型对旁人闲聊或错乱残词强行接话并触发记忆提取。
+const STAY_SILENT_GUIDE: &str = "旁人静默规则：当前处于自动持续拾音，可能收到旁人聊天、电视/视频声或识别错乱的残词。只要这句话明显不是对你说的（例如旁人闲聊/议论、在和别人或电话说话、自言自语，或明显语意不通的误识别残词），请直接调用 stay_silent 保持静默，不要回复“没听清请再说一遍”或“这不在我的职能范围内”，也不要同时输出任何文字。如果确实是在问你、叫你做事或顺着上文回应你，则正常回答。";
+
+/// 拾音处于偏弱远场区间时追加在当轮动态块里的声学线索，辅助模型识别远场旁人背景声。
+const WEAK_FAR_FIELD_GUIDE: &str = "声学提示：本句拾音音量明显偏弱，疑似离麦克风较远的旁人或背景声；除非明显在对你说话或发出指令，否则优先调用 stay_silent。";
 
 const END_CONVERSATION_TOOL: &str = "end_conversation";
 /// 保留名：这句话不是对小智说的（旁人说话、打电话、自言自语、电视声），不回应（n100）
@@ -4115,7 +4241,7 @@ const STAY_SILENT_TOOL: &str = "stay_silent";
 fn stay_silent_tool() -> ToolSpec {
     ToolSpec {
         name: STAY_SILENT_TOOL.into(),
-        description: "这句话明显不是对你说的时调用，调用后你不出声、不回应：例如用户在跟身边的人说话、在打电话、在自言自语，或者是旁边电视、别人的声音。只要有可能是在问你、叫你做事、回答你的问题，就不要调用，正常回答。调用时不要同时输出任何文字。"
+        description: "这句话明显不是对你说的时调用，调用后你不出声、不回应：例如用户在跟身边的人聊天/议论、在打电话、在自言自语、旁边电视/视频声，或者明显语意不通的误识别残词。不要客套回复“没听清请再说一遍”或“这不在我的职能范围内”。只要确实是在问你、叫你做事或顺着上文回应你，就不要调用，正常回答。调用时不要同时输出任何文字。"
             .into(),
         parameters: serde_json::json!({"type": "object", "properties": {}}),
     }
@@ -4389,8 +4515,9 @@ pub(crate) fn spawn_turn_traced(
             TurnInput::FastStop { text, .. } => {
                 let mut no_identity = None;
                 let mut no_prefix = Vec::new();
+                let cleaned = crate::fast::strip_asr_control_tags(&text);
                 let corrected =
-                    apply_asr_corrections(&text, &turn.conversation.settings.asr_corrections);
+                    apply_asr_corrections(&cleaned, &turn.conversation.settings.asr_corrections);
                 turn.send(TurnEvent::RawHeard {
                     raw: text,
                     homophone: corrected.clone(),
@@ -4406,7 +4533,9 @@ pub(crate) fn spawn_turn_traced(
                 sample_rate,
                 stream,
             } => turn.answer(pcm, sample_rate, stream, history).await,
-            TurnInput::Text { text, .. } => turn.answer_from_text(text, history, None, None).await,
+            TurnInput::Text { text, .. } => {
+                turn.answer_from_text(text, history, None, None, None).await
+            }
             TurnInput::Report { question, results } => {
                 turn.report(question, results, history).await
             }

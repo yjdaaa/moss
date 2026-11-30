@@ -26,9 +26,17 @@ const SERVICE_FLOW: &str = "语音·服务";
 /// 完整过程记录（n110；记录关着时什么都不做）。输出先去掉疑似密钥再写。
 pub(super) struct TraceHelperObserver {
     pub(super) trace: laser_runtime::ProcessTrace,
+    seen_advisories: std::sync::Mutex<Vec<(String, String)>>,
 }
 
 impl TraceHelperObserver {
+    pub(super) fn new(trace: laser_runtime::ProcessTrace) -> Self {
+        Self {
+            trace,
+            seen_advisories: std::sync::Mutex::new(Vec::new()),
+        }
+    }
+
     fn record(&self, kind: &str, step: String, data: Value) {
         if self.trace.enabled() {
             self.trace.record("voice", HELPER_FLOW, kind, &step, data);
@@ -40,8 +48,17 @@ fn scrub_line(text: &str) -> String {
     moss_voice_providers::scrub_text_with_options(text, false, 0, false).0
 }
 
+/// sherpa-onnx 在 Qwen3-ASR 启用热词时每句重复打印的说明性建议（非错误、非真实截断告警）：
+/// 同一模型进程启动后保留首条便于排查热词 token 数，后续逐字相同的重复提示不再刷屏过程记录。
+fn is_repeatable_qwen3_advisory(line: &str) -> bool {
+    line.contains("Qwen3LogMaxTotalLenSuggestions:") || line.contains("qwen3-asr: hotwords add ")
+}
+
 impl moss_voice_providers::local::HelperObserver for TraceHelperObserver {
     fn started(&self, role: &str, pid: Option<u32>) {
+        if let Ok(mut seen) = self.seen_advisories.lock() {
+            seen.retain(|(seen_role, _)| seen_role != role);
+        }
         self.record(
             "helper_start",
             format!("{role}已启动"),
@@ -54,6 +71,20 @@ impl moss_voice_providers::local::HelperObserver for TraceHelperObserver {
             return;
         }
         let line = scrub_line(line);
+        if is_repeatable_qwen3_advisory(&line)
+            && let Ok(mut seen) = self.seen_advisories.lock()
+        {
+            if seen
+                .iter()
+                .any(|(seen_role, seen_line)| seen_role == role && seen_line == &line)
+            {
+                return;
+            }
+            if seen.len() >= 32 {
+                seen.remove(0);
+            }
+            seen.push((role.to_owned(), line.clone()));
+        }
         let shown: String = line.chars().take(200).collect();
         self.record(
             "helper_stderr",
@@ -77,9 +108,7 @@ pub fn init(host: Option<Arc<laser_host::HostApplication>>) -> BuiltinState {
             if let Some(trace) = host.api_service.process_trace() {
                 diagnostics.set_process_trace(trace.clone());
                 moss_voice_providers::local::set_helper_observer(Some(Arc::new(
-                    TraceHelperObserver {
-                        trace: trace.clone(),
-                    },
+                    TraceHelperObserver::new(trace.clone()),
                 )));
             }
             let _ = HOST_LOG.set(diagnostics.clone());

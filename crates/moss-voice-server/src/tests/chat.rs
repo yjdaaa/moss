@@ -129,6 +129,7 @@ impl Llm for FakeLlm {
                     Ok(LlmReply {
                         text,
                         tool_calls: calls,
+                        usage: None,
                     })
                 }
             }

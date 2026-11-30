@@ -446,6 +446,82 @@ test("n159 语音链路测速统一：大白话一位小数文案、服务摘要
       1,
       "三条无 spoken 记录中只有 audio_expected === true 的第 3 轮渲染未播出声音警告",
     );
+
+    const { voicePromptCacheHitText } = await server.ssrLoadModule("/src/voiceState/diagnostics.js");
+    assert.equal(
+      voicePromptCacheHitText(1450, 1234),
+      "提示词缓存命中 85%（1,234 / 1,450）",
+    );
+    assert.equal(
+      voicePromptCacheHitText(1200, 0),
+      "提示词缓存命中 0%（0 / 1,200）",
+    );
+    assert.equal(
+      voicePromptCacheHitText(980, 980),
+      "提示词缓存命中 100%（980 / 980）",
+    );
+    assert.equal(voicePromptCacheHitText(1450, null), "", "无缓存命中字段时记为未知不显示");
+    assert.equal(voicePromptCacheHitText(null, null), "", "无 usage 时不显示");
+    assert.equal(voicePromptCacheHitText(0, 0), "", "分母为 0 时不显示");
+    assert.equal(voicePromptCacheHitText(1450, undefined), "");
+
+    const cacheHtml = renderToStaticMarkup(
+      React.createElement(LiveDebugTraces, {
+        active: true,
+        builtin: {
+          status: {
+            running: true,
+            debug_enabled: true,
+            process_trace_enabled: false,
+            devices: [],
+            timings: [],
+            debug_traces: [
+              {
+                id: 21,
+                turn: 2,
+                session_id: "s-cache",
+                device_id: "dev-1",
+                at: 1_790_000_100,
+                raw_asr: "继续",
+                corrected_asr: "继续",
+                tools: [],
+                reply: "好的。",
+                spoken: "好的。",
+                outcome: "done",
+                voice_to_voice_ms: 860,
+                audio_expected: true,
+                prompt_tokens: 1450,
+                cached_prompt_tokens: 1234,
+              },
+              {
+                id: 20,
+                turn: 1,
+                session_id: "s-cache",
+                device_id: "dev-1",
+                at: 1_790_000_050,
+                raw_asr: "你好",
+                corrected_asr: "你好",
+                tools: [],
+                reply: "你好。",
+                spoken: "你好。",
+                outcome: "done",
+                voice_to_voice_ms: 920,
+                audio_expected: true,
+                prompt_tokens: 800,
+                cached_prompt_tokens: null,
+              },
+            ],
+          },
+        },
+      }),
+    );
+    assert.match(cacheHtml, /说完到出声 0\.9 秒/);
+    assert.match(cacheHtml, /提示词缓存命中 85%（1,234 \/ 1,450）/);
+    assert.equal(
+      (cacheHtml.match(/data-prompt-cache-hit/g) || []).length,
+      1,
+      "只有返回了有效缓存命中数的轮次显示小字，未知轮次不显示",
+    );
   } finally {
     await server.close();
     globalThis.window = prevWindow;

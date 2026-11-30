@@ -709,10 +709,173 @@ enum Recognizer {
     /// 整段识别（SenseVoice / FireRedASR2-CTC 支持伪流式周期重认；Qwen3-ASR 仅说完后单次整段解码）
     Offline {
         recognizer: OfflineRecognizer,
+        engine: AsrEngine,
         interim_decode: bool,
     },
     /// 流式识别（Zipformer Transducer / Paraformer）：也能整段识别
     Online(OnlineRecognizer),
+}
+
+/// Qwen3-ASR 将热词直接注入 LLM prompt 头部，受导出 ONNX `max_total_len=512` 约束，
+/// 单次热词严格限制在 10 词、28 字符以内（约 12–18 token），避免挤压长句 KV 预算。
+const QWEN3_MAX_HOTWORDS: usize = 10;
+const QWEN3_MAX_HOTWORD_CHARS: usize = 28;
+const QWEN3_FRONT_RESERVE_CHARS: usize = 12;
+const QWEN3_CORE_PRIORITY: &[&str] = &["急停", "椴木", "亚克力", "牛皮纸", "激光", "雕刻", "切割"];
+const QWEN3_GENERIC_SKIP: &[&str] = &["速度", "停止", "原点", "毫米", "功率"];
+
+fn normalize_qwen3_hotword(raw: &str) -> Option<String> {
+    let cleaned: String = raw
+        .trim()
+        .chars()
+        .filter(|&c| !c.is_control() && c != ',' && c != '，')
+        .collect();
+    let trimmed = cleaned.trim();
+    if trimmed.chars().count() < 2 || !trimmed.chars().any(char::is_alphabetic) {
+        return None;
+    }
+    Some(trimmed.to_owned())
+}
+
+/// 为 Qwen3-ASR 裁剪高价值热词（不影响 SenseVoice / Transducer 热词表）：
+/// 1. 过滤单字、纯数字、纯符号等低价值/脏词（如 `"1"`）；
+/// 2. 全量可装下预算时按原序保留；超出预算时优先保留前端自定义词/材料词（留 12 字预留位）与核心易错激光词。
+fn build_qwen3_hotwords(words: &[String]) -> Option<String> {
+    let mut valid = Vec::new();
+    for raw in words {
+        let Some(word) = normalize_qwen3_hotword(raw) else {
+            continue;
+        };
+        let key = word.to_ascii_lowercase();
+        if !valid
+            .iter()
+            .any(|existing: &String| existing.to_ascii_lowercase() == key)
+        {
+            valid.push(word);
+        }
+    }
+    if valid.is_empty() {
+        return None;
+    }
+    let total_chars: usize = valid.iter().map(|w| w.chars().count()).sum();
+    if valid.len() <= QWEN3_MAX_HOTWORDS && total_chars <= QWEN3_MAX_HOTWORD_CHARS {
+        return Some(valid.join(","));
+    }
+
+    let mut chosen: Vec<String> = Vec::with_capacity(QWEN3_MAX_HOTWORDS);
+    let mut used_chars = 0usize;
+    let try_push =
+        |chosen: &mut Vec<String>, used_chars: &mut usize, word: &str, max_chars: usize| {
+            if chosen.len() >= QWEN3_MAX_HOTWORDS {
+                return false;
+            }
+            let key = word.to_ascii_lowercase();
+            if chosen
+                .iter()
+                .any(|existing| existing.to_ascii_lowercase() == key)
+            {
+                return false;
+            }
+            let len = word.chars().count();
+            if *used_chars + len > max_chars {
+                return false;
+            }
+            chosen.push(word.to_owned());
+            *used_chars += len;
+            true
+        };
+
+    let core_present = QWEN3_CORE_PRIORITY
+        .iter()
+        .filter(|&&core| valid.iter().any(|w| w.as_str() == core))
+        .count();
+    let front_max_words = QWEN3_MAX_HOTWORDS.saturating_sub(core_present);
+
+    // 第 1 轮：前端自定义热词 / 头部材料词（跳过常见通用词与待第 2 轮保底的核心词），同时按字数与词数留足核心词配额
+    for word in &valid {
+        if chosen.len() >= front_max_words {
+            break;
+        }
+        if QWEN3_CORE_PRIORITY.contains(&word.as_str())
+            || QWEN3_GENERIC_SKIP.contains(&word.as_str())
+        {
+            continue;
+        }
+        let _ = try_push(
+            &mut chosen,
+            &mut used_chars,
+            word,
+            QWEN3_FRONT_RESERVE_CHARS,
+        );
+    }
+    // 第 2 轮：仅从调用方已传入的词里保底选入最易听错的核心激光专词
+    for &core in QWEN3_CORE_PRIORITY {
+        if let Some(found) = valid.iter().find(|w| w.as_str() == core) {
+            let _ = try_push(&mut chosen, &mut used_chars, found, QWEN3_MAX_HOTWORD_CHARS);
+        }
+    }
+    // 第 3 轮：按原序补齐剩余预算（优先非常见通用词）
+    for word in &valid {
+        if QWEN3_GENERIC_SKIP.contains(&word.as_str()) {
+            continue;
+        }
+        let _ = try_push(&mut chosen, &mut used_chars, word, QWEN3_MAX_HOTWORD_CHARS);
+    }
+    for word in &valid {
+        let _ = try_push(&mut chosen, &mut used_chars, word, QWEN3_MAX_HOTWORD_CHARS);
+    }
+    (!chosen.is_empty()).then(|| chosen.join(","))
+}
+
+/// 清理 Qwen3-ASR 自回归解码偶尔漏出的 `<|...|>` 控制标签与孤立模板角色词（`system` / `user` / `assistant` 等）。
+/// 严格校验标签内部仅含 ASCII 标识字符且长度 ≤ 64 字节，防止未闭合 `<|` 跨正文吞字；正常语句含英文词原样保留。
+fn sanitize_qwen3_asr_text(raw: &str) -> String {
+    let mut cleaned = if raw.contains("<|") {
+        let mut out = String::with_capacity(raw.len());
+        let mut rest = raw;
+        while let Some(start) = rest.find("<|") {
+            out.push_str(&rest[..start]);
+            let after_open = &rest[start + 2..];
+            if let Some(end) = after_open.find("|>") {
+                let inner = &after_open[..end];
+                if !inner.is_empty()
+                    && inner.len() <= 64
+                    && inner.bytes().all(|b| {
+                        b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'/' | b':' | b'.')
+                    })
+                {
+                    rest = &after_open[end + 2..];
+                    continue;
+                }
+            }
+            out.push_str("<|");
+            rest = after_open;
+        }
+        out.push_str(rest);
+        out
+    } else {
+        raw.to_owned()
+    };
+    cleaned = cleaned.trim().to_owned();
+    if cleaned.is_empty() {
+        return cleaned;
+    }
+    let tokens: Vec<String> = cleaned
+        .split(|c: char| !c.is_alphanumeric() && c != '_')
+        .filter(|part| !part.is_empty())
+        .map(str::to_ascii_lowercase)
+        .collect();
+    if !tokens.is_empty()
+        && tokens.iter().all(|token| {
+            matches!(
+                token.as_str(),
+                "system" | "user" | "assistant" | "endoftext" | "im_start" | "im_end" | "asr_text"
+            )
+        })
+    {
+        return String::new();
+    }
+    cleaned
 }
 
 fn online_paraformer_config(dir: &Path) -> Result<OnlineRecognizerConfig, String> {
@@ -759,6 +922,7 @@ fn load_recognizer(
             OfflineRecognizer::create(&config)
                 .map(|recognizer| Recognizer::Offline {
                     recognizer,
+                    engine,
                     interim_decode: engine.streaming(),
                 })
                 .ok_or_else(|| "SenseVoice 模型加载失败".to_owned())
@@ -810,7 +974,7 @@ fn load_recognizer(
                 encoder: Some(first_of(dir, &["encoder.int8.onnx", "encoder.onnx"])?),
                 decoder: Some(first_of(dir, &["decoder.int8.onnx", "decoder.onnx"])?),
                 tokenizer: Some(require(&dir.join("tokenizer"))?),
-                hotwords: (!options.hotwords.is_empty()).then(|| options.hotwords.join(",")),
+                hotwords: build_qwen3_hotwords(&options.hotwords),
                 ..Default::default()
             };
             config.model_config.tokens = Some(String::new());
@@ -820,6 +984,7 @@ fn load_recognizer(
             OfflineRecognizer::create(&config)
                 .map(|recognizer| Recognizer::Offline {
                     recognizer,
+                    engine,
                     interim_decode: engine.streaming(),
                 })
                 .ok_or_else(|| "Qwen3-ASR 模型加载失败".to_owned())
@@ -836,6 +1001,7 @@ fn load_recognizer(
             OfflineRecognizer::create(&config)
                 .map(|recognizer| Recognizer::Offline {
                     recognizer,
+                    engine,
                     interim_decode: engine.streaming(),
                 })
                 .ok_or_else(|| "FireRedASR2-CTC 模型加载失败".to_owned())
@@ -865,15 +1031,25 @@ fn finish_online(recognizer: &OnlineRecognizer, stream: &OnlineStream) -> String
         .unwrap_or_default()
 }
 
-/// 离线识别一次整段采样并取裁剪后的文字。
-fn decode_offline(recognizer: &OfflineRecognizer, sample_rate: i32, samples: &[f32]) -> String {
+/// 离线识别一次整段采样并取裁剪后的文字；Qwen3-ASR 额外清理模板标签与孤立角色幻觉词。
+fn decode_offline(
+    recognizer: &OfflineRecognizer,
+    engine: AsrEngine,
+    sample_rate: i32,
+    samples: &[f32],
+) -> String {
     let stream = recognizer.create_stream();
     stream.accept_waveform(sample_rate, samples);
     recognizer.decode(&stream);
-    stream
+    let text = stream
         .get_result()
         .map(|result| result.text.trim().to_owned())
-        .unwrap_or_default()
+        .unwrap_or_default();
+    if engine == AsrEngine::Qwen3Asr {
+        sanitize_qwen3_asr_text(&text)
+    } else {
+        text
+    }
 }
 
 const OFFLINE_ASR_SAMPLE_RATE: i32 = 16_000;
@@ -1071,9 +1247,9 @@ fn asr_worker(jobs: Receiver<Job>, out: Out, loaded: Arc<Loaded>) {
                         error(&out, id, "识别模型未加载");
                         continue;
                     }
-                    Some(Recognizer::Offline { recognizer, .. }) => {
-                        decode_offline(recognizer, rate, &samples)
-                    }
+                    Some(Recognizer::Offline {
+                        recognizer, engine, ..
+                    }) => decode_offline(recognizer, *engine, rate, &samples),
                     Some(Recognizer::Online(recognizer)) => {
                         let stream = recognizer.create_stream();
                         stream.accept_waveform(rate, &samples);
@@ -1125,7 +1301,9 @@ fn asr_worker(jobs: Receiver<Job>, out: Out, loaded: Arc<Loaded>) {
                     send(&out, id, Reply::Text { text }, &[]);
                 }
                 (
-                    Some(Recognizer::Offline { recognizer, .. }),
+                    Some(Recognizer::Offline {
+                        recognizer, engine, ..
+                    }),
                     Some(ActiveAsrStream {
                         kind: ActiveAsrStreamKind::Offline(buffer),
                         denoiser,
@@ -1134,7 +1312,7 @@ fn asr_worker(jobs: Receiver<Job>, out: Out, loaded: Arc<Loaded>) {
                     let raw = to_f32(&bytes_to_pcm(&payload));
                     let denoised = denoise_online_chunk(denoiser, &loaded, &raw);
                     match buffer.feed_with(&denoised, |samples| {
-                        decode_offline(recognizer, OFFLINE_ASR_SAMPLE_RATE, samples)
+                        decode_offline(recognizer, *engine, OFFLINE_ASR_SAMPLE_RATE, samples)
                     }) {
                         Some(text) => send(&out, id, Reply::Text { text }, &[]),
                         None => send(&out, id, Reply::Done, &[]),
@@ -1158,7 +1336,9 @@ fn asr_worker(jobs: Receiver<Job>, out: Out, loaded: Arc<Loaded>) {
                     send(&out, id, Reply::Text { text }, &[]);
                 }
                 (
-                    Some(Recognizer::Offline { recognizer, .. }),
+                    Some(Recognizer::Offline {
+                        recognizer, engine, ..
+                    }),
                     Some(ActiveAsrStream {
                         kind: ActiveAsrStreamKind::Offline(mut buffer),
                         mut denoiser,
@@ -1167,7 +1347,7 @@ fn asr_worker(jobs: Receiver<Job>, out: Out, loaded: Arc<Loaded>) {
                     let flushed = flush_online_denoiser(&mut denoiser);
                     buffer.push_tail(&flushed);
                     let text = buffer.finish_with(|samples| {
-                        decode_offline(recognizer, OFFLINE_ASR_SAMPLE_RATE, samples)
+                        decode_offline(recognizer, *engine, OFFLINE_ASR_SAMPLE_RATE, samples)
                     });
                     send(&out, id, Reply::Text { text }, &[]);
                 }
@@ -2618,5 +2798,115 @@ mod tests {
                 .all(|f| fsts.contains(f))
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn qwen3_hotwords_drops_junk_and_caps_budget_while_preserving_custom_and_core_terms() {
+        assert_eq!(build_qwen3_hotwords(&[]), None);
+        assert_eq!(
+            build_qwen3_hotwords(&["1".into(), " ".into(), "---".into(), "a".into()]),
+            None
+        );
+        assert_eq!(
+            build_qwen3_hotwords(&["莫斯".into(), "1".into(), "椴木".into()]).as_deref(),
+            Some("莫斯,椴木")
+        );
+
+        let many: Vec<String> = [
+            "1",
+            "莫斯",
+            "海棠木",
+            "黑色透明亚克力板",
+            "阳极氧化铝合金",
+            "三毫米椴木胶合板",
+            "五毫米竹木板",
+            "植鞣牛皮革",
+            "瓦楞纸板",
+            "不锈钢名片",
+            "激光",
+            "雕刻",
+            "切割",
+            "功率",
+            "速度",
+            "椴木",
+            "亚克力",
+            "牛皮纸",
+            "急停",
+            "停止",
+            "原点",
+            "毫米",
+        ]
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+        let built = build_qwen3_hotwords(&many).unwrap();
+        let parts: Vec<&str> = built.split(',').collect();
+        let char_budget: usize = parts.iter().map(|w| w.chars().count()).sum();
+        assert!(parts.len() <= QWEN3_MAX_HOTWORDS, "词数超预算: {built}");
+        assert!(
+            char_budget <= QWEN3_MAX_HOTWORD_CHARS,
+            "字数超预算 ({char_budget}): {built}"
+        );
+        assert!(!parts.contains(&"1"), "脏词 1 必须被过滤: {built}");
+        assert!(parts.contains(&"莫斯"), "自定义热词应保留: {built}");
+        assert!(parts.contains(&"海棠木"), "自定义热词应保留: {built}");
+        for core in ["急停", "椴木", "亚克力", "牛皮纸", "激光", "雕刻", "切割"] {
+            assert!(
+                parts.contains(&core),
+                "核心易错词 {core} 应保底保留: {built}"
+            );
+        }
+
+        // 审查回归：前端传入 6 个两字短词时，第 1 轮不得占满词数槽把保底核心词挤出预算
+        let six_short_front: Vec<String> = [
+            "莫斯",
+            "莫丝",
+            "竹板",
+            "松木",
+            "桦木",
+            "胡桃",
+            "激光",
+            "雕刻",
+            "切割",
+            "椴木",
+            "亚克力",
+            "牛皮纸",
+            "急停",
+        ]
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+        let built_short = build_qwen3_hotwords(&six_short_front).unwrap();
+        let parts_short: Vec<&str> = built_short.split(',').collect();
+        assert!(parts_short.len() <= QWEN3_MAX_HOTWORDS, "{built_short}");
+        for core in ["急停", "椴木", "亚克力", "牛皮纸", "激光", "雕刻", "切割"] {
+            assert!(
+                parts_short.contains(&core),
+                "前端短词较多时核心易错词 {core} 仍应保底保留: {built_short}"
+            );
+        }
+    }
+
+    #[test]
+    fn sanitize_qwen3_asr_text_filters_template_hallucinations_and_keeps_real_speech() {
+        assert_eq!(sanitize_qwen3_asr_text("system"), "");
+        assert_eq!(sanitize_qwen3_asr_text("User."), "");
+        assert_eq!(sanitize_qwen3_asr_text("ASSISTANT"), "");
+        assert_eq!(sanitize_qwen3_asr_text("<|im_start|>system<|im_end|>"), "");
+        assert_eq!(sanitize_qwen3_asr_text("<|im_start|><|im_end|>"), "");
+        assert_eq!(sanitize_qwen3_asr_text("<|asr_text|>你好。"), "你好。");
+        assert_eq!(
+            sanitize_qwen3_asr_text("查一下 system 状态"),
+            "查一下 system 状态"
+        );
+        // 审查回归：未闭合 `<|` 绝不能跨过中间正文吞掉停止词或正常文字
+        assert_eq!(
+            sanitize_qwen3_asr_text("<|im_start 停<|im_end|>"),
+            "<|im_start 停"
+        );
+        assert_eq!(
+            sanitize_qwen3_asr_text("测试 <| 未闭合 <|asr_text|>你好"),
+            "测试 <| 未闭合 你好"
+        );
     }
 }
