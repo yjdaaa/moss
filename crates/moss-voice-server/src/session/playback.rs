@@ -59,6 +59,8 @@ impl<'a> Session<'a> {
                     }
                     for mark in marks {
                         let text = mark.text;
+                        let is_wait_cue = mark.display.is_none()
+                            && text == crate::conversation::THINKING_WAIT_CUE;
                         let subtitle = match mark.display {
                             Some(display) => display.take_for_playback(),
                             None => Some(text.clone()),
@@ -78,7 +80,7 @@ impl<'a> Session<'a> {
                         }
                         self.shared.state.inc_spoken_sentences(self.session_id);
                         if let Some(turn) = self.turn.as_mut()
-                            && text != crate::conversation::THINKING_WAIT_CUE
+                            && !is_wait_cue
                         {
                             turn.spoken.push(text);
                             turn.spoken_at.push(turn.frames_sent);

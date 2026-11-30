@@ -1794,7 +1794,7 @@ test("n162 等待提示语开关默认开启、在对话体验中直白展示并
     );
     assert.match(html, /id="voice-wait-cue"/, "渲染等待提示语开关");
     assert.match(html, /checked=""[^>]*id="voice-wait-cue"|id="voice-wait-cue"[^>]*checked=""/, "默认勾选开启");
-    assert.match(html, /等待时先说一句“嗯，我想一下”/, "一行大白话文案准确");
+    assert.match(html, /等待时先说一句“稍等”/, "一行大白话文案准确");
   } finally {
     await server.close();
     globalThis.window = prevWindow;

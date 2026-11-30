@@ -293,10 +293,12 @@ pub const SLOW_GENERATE_FILLER: &str = "好，我生成下预览。";
 pub const SLOW_CHECK_FILLER: &str = "好，我看下机器。";
 /// 小智拍照看图（设备 MCP 的 `self.camera.take_photo`：拍照、上传、视觉模型回答，要几秒）时的过渡垫音（n113）
 pub const SLOW_LOOK_FILLER: &str = "好，我看一眼。";
-/// 确认用户说完放行后，超过 1.5 秒尚未开始播放回复语音时的等待提示语（n162，仅从预合成缓存读取）
-pub const THINKING_WAIT_CUE: &str = "嗯，我想一下";
+/// 确认用户说完放行后，超过 1.5 秒尚未开始出字（或已出字再等 1 秒宽限仍未出声）时的等待提示语（n162 / n177，仅从预合成缓存读取）
+pub const THINKING_WAIT_CUE: &str = "稍等";
 /// 放行后触发等待提示语的默认等待时长（1.5 秒）
 pub const THINKING_WAIT_CUE_DELAY: Duration = Duration::from_millis(1500);
+/// 阈值时刻大模型已开始输出可见正文但尚未出声时的额外宽限时长（n177，1 秒）
+pub const THINKING_WAIT_CUE_GRACE: Duration = Duration::from_secs(1);
 /// 小智固件的拍照工具在大模型工具清单里的名字（[`DeviceTools`] 加 `device__` 前缀、`.` 换成 `_`）
 const DEVICE_CAMERA_TOOL: &str = "device__self_camera_take_photo";
 
@@ -618,10 +620,12 @@ pub struct ConversationSettings {
     pub asr_corrections: Vec<(String, String)>,
     /// 对话中等待大模型首个输出（含思考内容与工具调用增量）的超时上限（n162，默认 8 秒）
     pub llm_first_token_timeout: Duration,
-    /// 放行后超过 `wait_cue_delay` 仍未开始播放回复语音时是否先播一句“嗯，我想一下”（n162，默认开）
+    /// 放行后超过 `wait_cue_delay` 仍未开始出字（或已出字再等 `wait_cue_grace` 仍未出声）时是否先播一句“稍等”（n162 / n177，默认开）
     pub wait_cue: bool,
     /// 放行后触发等待提示语的时长（默认 1.5 秒）
     pub wait_cue_delay: Duration,
+    /// 阈值时刻正文已开始但尚未出声时的宽限时长（默认 1 秒）
+    pub wait_cue_grace: Duration,
     /// n164 合成读音纠正（按原文长度降序）：只改交给合成的文字，字幕与对话记录保持原文
     pub tts_readings: Vec<(String, String)>,
 }
@@ -778,6 +782,7 @@ impl Default for ConversationSettings {
             llm_first_token_timeout: moss_voice_providers::openai::LLM_FIRST_TOKEN_TIMEOUT,
             wait_cue: true,
             wait_cue_delay: THINKING_WAIT_CUE_DELAY,
+            wait_cue_grace: THINKING_WAIT_CUE_GRACE,
             tts_readings: Vec::new(),
         }
     }
@@ -1553,7 +1558,7 @@ pub enum TurnEvent {
         track_id: String,
         title: String,
     },
-    /// n162 放行后超过 1.5 秒尚未开始播放任何回复语音时，从预合成缓存送出的单次短提示语（如“嗯，我想一下”）。
+    /// n162 / n177 放行后超过阈值仍未开始回答时，从预合成缓存送出的单次短提示语（“稍等”）。
     WaitCue {
         text: String,
         pcm: Pcm,
@@ -1670,6 +1675,7 @@ impl TtsPrefetchGate {
 
 #[derive(Default)]
 struct SpeechGateState {
+    reply_text_started: bool,
     reply_or_filler_started: bool,
     wait_cue_sent: bool,
 }
@@ -2050,6 +2056,11 @@ impl Turn {
             ms: self.started.elapsed().as_millis() as u64,
         });
     }
+    fn mark_reply_text_started(&self) {
+        let mut guard = self.speech_gate.lock().unwrap_or_else(|p| p.into_inner());
+        guard.reply_text_started = true;
+    }
+
     fn mark_reply_or_filler_started(&self) {
         let mut guard = self.speech_gate.lock().unwrap_or_else(|p| p.into_inner());
         guard.reply_or_filler_started = true;
@@ -2067,6 +2078,7 @@ impl Turn {
             return None;
         }
         let delay = self.conversation.settings.wait_cue_delay;
+        let grace = self.conversation.settings.wait_cue_grace;
         let conversation = self.conversation.clone();
         let gate = self.gate.clone();
         let speech_gate = self.speech_gate.clone();
@@ -2081,14 +2093,31 @@ impl Turn {
                 return;
             }
             tokio::time::sleep(delay).await;
-            if !conversation.wait_cue_enabled() {
+            let still_permitted = || {
+                conversation.wait_cue_enabled()
+                    && !gate
+                        .as_ref()
+                        .is_some_and(|g| !*g.release.borrow() || g.tool_latch.is_abandoned())
+            };
+            if !still_permitted() {
                 return;
             }
-            if let Some(ref g) = gate
-                && (!*g.release.borrow() || g.tool_latch.is_abandoned())
-            {
-                return;
-            }
+            let wait_grace = {
+                let state = speech_gate.lock().unwrap_or_else(|p| p.into_inner());
+                if state.reply_or_filler_started || state.wait_cue_sent {
+                    return;
+                }
+                state.reply_text_started && !grace.is_zero()
+            };
+            let waited = if wait_grace {
+                tokio::time::sleep(grace).await;
+                if !still_permitted() {
+                    return;
+                }
+                delay.saturating_add(grace)
+            } else {
+                delay
+            };
             let Some(pcm) = conversation.cached_speech_if_ready(THINKING_WAIT_CUE) else {
                 return;
             };
@@ -2108,7 +2137,8 @@ impl Turn {
             if should_send && trace_on {
                 let data = serde_json::json!({
                     "text": THINKING_WAIT_CUE,
-                    "delay_ms": delay.as_millis() as u64,
+                    "delay_ms": waited.as_millis() as u64,
+                    "grace_extended": wait_grace,
                     "cached": true,
                 });
                 if let Some(ref tt) = turn_trace {
@@ -3063,6 +3093,9 @@ impl Turn {
                         continue;
                     }
                     streamed.push_str(&delta);
+                    if moss_voice_providers::text::speakable(&delta) {
+                        self.mark_reply_text_started();
+                    }
                     if let Ok(mut tracker) = display_tracker.lock() {
                         tracker.push(&delta);
                     }
@@ -3091,6 +3124,9 @@ impl Turn {
                 let tail = think.finish();
                 if !tail.is_empty() {
                     streamed.push_str(&tail);
+                    if moss_voice_providers::text::speakable(&tail) {
+                        self.mark_reply_text_started();
+                    }
                     if let Ok(mut tracker) = display_tracker.lock() {
                         tracker.push(&tail);
                     }

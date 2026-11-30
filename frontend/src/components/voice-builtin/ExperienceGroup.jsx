@@ -195,8 +195,8 @@ export function ExperienceGroup({ builtin }) {
             onChange={(e) => void toggleWaitCue(e.target.checked)}
             id="voice-wait-cue"
           />
-          <span title="确认你说完后，若超过 1.5 秒还没开始回答，先播一句预合成好的短提示语；已经播过慢工具提示语、正在放歌或静音待机时不播。">
-            等待时先说一句“嗯，我想一下”
+          <span title="确认你说完后，若超过 1.5 秒还没开始出字（或已出字再等 1 秒仍没出声），先播一句预合成好的“稍等”；已经播过慢工具提示语、正在放歌或静音待机时不播。">
+            等待时先说一句“稍等”
           </span>
         </label>
         <label className="voice-check voice-wide">

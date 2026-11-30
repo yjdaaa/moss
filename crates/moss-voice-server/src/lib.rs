@@ -1880,7 +1880,7 @@ impl VoiceServer {
         }
     }
 
-    /// n162 热更新“等待时先说一句‘嗯，我想一下’”开关（立即生效，无需重启服务）。
+    /// n162 / n177 热更新“等待时先说一句‘稍等’”开关（立即生效，无需重启服务）。
     pub fn set_wait_cue_enabled(&self, enabled: bool) {
         if let Some(conversation) = self.shared.config.conversation.as_ref() {
             conversation.set_wait_cue_enabled(enabled);

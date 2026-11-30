@@ -4,6 +4,13 @@
 
 ## [Unreleased]
 
+### 等待提示语改为看正文输出加 1 秒宽限，并将提示语缩短为“稍等”（2026-11-30）
+
+- **现象**：开启本地 Jev + 云端大模型时，放行后 1.5 秒大模型已在输出正文、首句合成只差几十毫秒完成，旧等待提示语仍只看是否已出声而抢先播报约 2 秒的“嗯，我想一下”，反而把真正回答挤到后面，且“嗯”字开头不贴合 MOSS 角色语气。
+- **根因与修复**：按内置语音技术书 n177（细化 n162）：① `SpeechGateState` 在流式循环经 `ThinkFilter` 过滤后首次收到可见正文（不含 `<think>` / `reasoning` 思考内容与工具调用增量）时标记 `reply_text_started`，计时器满 1.5 秒时若正文已开始但尚未出声则再给 `THINKING_WAIT_CUE_GRACE`（1 秒）宽限，宽限内出声即不播、宽限到期仍未出声才播，正文未开始则照常在 1.5 秒播；② `THINKING_WAIT_CUE` 改短为“稍等”，界面 `#voice-wait-cue` 同步改为「等待时先说一句“稍等”」，热开关、`TurnGate` 门禁及与慢工具提示语互斥逻辑不变。
+- **验证**：`node scripts/verify.mjs --affected --fmt-write` 通过（覆盖 `n177_wait_cue_watches_visible_text_with_grace_window_and_ignores_thinking_only_deltas`、`n162_session_plays_wait_cue_and_hot_toggles_without_polluting_spoken_or_voice_to_voice_ms`、`n162_wait_cue_plays_once_after_turn_gate_release_never_when_abandoned_or_with_tool_filler_and_hot_switches` 与 `voiceState.test.mjs`）。
+- **关联**：`crates/moss-voice-server/src/{conversation,lib,session/playback}.rs`、`crates/moss-voice/src/settings.rs`、`frontend/src/components/voice-builtin/ExperienceGroup.jsx`。
+
 ### 远场旁人防误触发分级过滤与 Qwen3-ASR 模板幻觉及热词预算清理（2026-11-30）
 
 - **现象**：自动持续拾音下远处低音量旁人聊天与错乱残词会绕过 `stay_silent` 送进大模型回复并触发长期记忆提取；Qwen3-ASR 0.6B 在静音/弱杂音时偶尔输出孤立模板词 `system`，且全量材料与行业热词占满 50 个 prompt token 导致每句刷出 5 行 `max_total_len` 建议并挤压长句容量。

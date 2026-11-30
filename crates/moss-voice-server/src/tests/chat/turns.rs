@@ -1548,7 +1548,7 @@ fn n162_session_plays_wait_cue_and_hot_toggles_without_polluting_spoken_or_voice
         vec![
             "听:想个名字",
             "tts:start",
-            "句:嗯，我想一下",
+            "句:稍等",
             "句:叫晨光吧。",
             "tts:stop"
         ]
@@ -1671,9 +1671,9 @@ async fn n162_wait_cue_plays_once_after_turn_gate_release_never_when_abandoned_o
         script: Mutex::new(VecDeque::from([
             // 轮次 1（抢跑未放行 -> 被作废）：慢 1s
             (Duration::from_secs(1), Vec::new(), "作废轮回答"),
-            // 轮次 2（抢跑 120ms 后放行，总计 460ms，放行后 340ms > 160ms）：播一次“嗯，我想一下”
+            // 轮次 2（抢跑 120ms 后放行，总计 460ms，放行后 340ms > 160ms）：播一次“稍等”
             (Duration::from_millis(460), Vec::new(), "真正回答。"),
-            // 轮次 4（260ms > 160ms 才返回慢工具调用）：160ms 已播“嗯，我想一下”，后续工具不再叠播垫音
+            // 轮次 4（260ms > 160ms 才返回慢工具调用）：160ms 已播“稍等”，后续工具不再叠播垫音
             (
                 Duration::from_millis(260),
                 vec![ToolCall::new("c-chk", "check_laser_connection_tool", "{}")],
@@ -1711,7 +1711,7 @@ async fn n162_wait_cue_plays_once_after_turn_gate_release_never_when_abandoned_o
         conversation
             .cached_speech_if_ready(THINKING_WAIT_CUE)
             .is_some(),
-        "预热后缓存中须已有“嗯，我想一下”"
+        "预热后缓存中须已有“稍等”"
     );
 
     let ctx = ToolContext {
@@ -1821,7 +1821,7 @@ async fn n162_wait_cue_plays_once_after_turn_gate_release_never_when_abandoned_o
         "提示语不写入对话历史：{done2:?}"
     );
 
-    // 3. 真实 1.5s 默认阈值下：已播慢工具提示语（“稍等，正在查询。”在 ~1.03s 播出）时，1.5s 不再重复播“嗯，我想一下”
+    // 3. 真实 1.5s 默认阈值下：已播慢工具提示语（“稍等，正在查询。”在 ~1.03s 播出）时，1.5s 不再重复播“稍等”
     let prod_conv = Arc::new(Conversation::new(
         Arc::new(FakeAsr {
             replies: Mutex::new(VecDeque::from([Ok("查今天天气".into())])),
@@ -1872,7 +1872,7 @@ async fn n162_wait_cue_plays_once_after_turn_gate_release_never_when_abandoned_o
         vec![SLOW_QUERY_FILLER.to_owned(), "查完回答。".to_owned()]
     );
 
-    // 4. 反向互斥：已播过“嗯，我想一下”后，后续触发慢工具不再叠播工具垫音
+    // 4. 反向互斥：已播过“稍等”后，后续触发慢工具不再叠播工具垫音
     let (_tx4, _latch4, gate4) = mk_gate(true);
     let (h4, mut rx4) = spawn_turn_gated(
         conversation.clone(),
@@ -1948,6 +1948,262 @@ async fn n162_wait_cue_plays_once_after_turn_gate_release_never_when_abandoned_o
         );
     }
     h6.await.unwrap();
+}
+
+#[tokio::test]
+async fn n177_wait_cue_watches_visible_text_with_grace_window_and_ignores_thinking_only_deltas() {
+    use crate::conversation::{
+        THINKING_WAIT_CUE, THINKING_WAIT_CUE_GRACE, ToolLatch, TurnEvent, TurnGate, TurnInput,
+        spawn_turn_gated,
+    };
+
+    assert_eq!(THINKING_WAIT_CUE, "稍等");
+    assert_eq!(
+        ConversationSettings::default().wait_cue_grace,
+        THINKING_WAIT_CUE_GRACE
+    );
+    assert_eq!(THINKING_WAIT_CUE_GRACE, Duration::from_secs(1));
+
+    struct ChunkedScriptLlm {
+        script: Mutex<VecDeque<(Vec<(Duration, &'static str)>, Vec<ToolCall>)>>,
+    }
+    impl Llm for ChunkedScriptLlm {
+        fn chat<'a>(
+            &'a self,
+            _: &'a [ChatMessage],
+            _: &'a [ToolSpec],
+            deltas: tokio::sync::mpsc::UnboundedSender<String>,
+        ) -> BoxFuture<'a, Result<LlmReply, ProviderError>> {
+            let (chunks, tool_calls) = self.script.lock().unwrap().pop_front().unwrap_or_default();
+            Box::pin(async move {
+                let mut full = String::new();
+                for (wait, piece) in chunks {
+                    if !wait.is_zero() {
+                        tokio::time::sleep(wait).await;
+                    }
+                    if !piece.is_empty() {
+                        full.push_str(piece);
+                        let _ = deltas.send(piece.to_owned());
+                    }
+                }
+                Ok(LlmReply {
+                    text: full,
+                    tool_calls,
+                    usage: None,
+                })
+            })
+        }
+    }
+
+    struct DelayedTts {
+        armed: std::sync::atomic::AtomicBool,
+        delays: Mutex<VecDeque<Duration>>,
+    }
+    impl Tts for DelayedTts {
+        fn synthesize<'a>(&'a self, _text: &'a str) -> BoxFuture<'a, Result<Pcm, ProviderError>> {
+            let delay = if self.armed.load(std::sync::atomic::Ordering::Acquire) {
+                self.delays
+                    .lock()
+                    .unwrap()
+                    .pop_front()
+                    .unwrap_or(Duration::ZERO)
+            } else {
+                Duration::ZERO
+            };
+            Box::pin(async move {
+                if !delay.is_zero() {
+                    tokio::time::sleep(delay).await;
+                }
+                Ok(Pcm {
+                    samples: tone(16_000, 300.0, 240, 6000.0),
+                    sample_rate: 16_000,
+                })
+            })
+        }
+    }
+
+    // 阈值 delay = 160ms，宽限 grace = 200ms（合计 360ms）
+    let delay = Duration::from_millis(160);
+    let grace = Duration::from_millis(200);
+
+    let llm = Arc::new(ChunkedScriptLlm {
+        script: Mutex::new(VecDeque::from([
+            // 用例 1：60ms (< 160ms) 开始吐正文，TTS 合成耗 150ms（210ms > 160ms 但 < 360ms 宽限内出声）→ 不播提示语
+            (
+                vec![(Duration::from_millis(60), "第一句已经在合成了。")],
+                Vec::new(),
+            ),
+            // 用例 2：60ms (< 160ms) 开始吐正文，TTS 合成耗 420ms（480ms > 360ms 宽限到期仍未出声）→ 在阈值+宽限处播一次
+            (
+                vec![(Duration::from_millis(60), "合成比较慢的回答。")],
+                Vec::new(),
+            ),
+            // 用例 3：320ms (> 160ms) 才吐出首个正文 → 在 160ms 阈值立即播一次，不等宽限
+            (
+                vec![(Duration::from_millis(320), "慢一点才出字的回答。")],
+                Vec::new(),
+            ),
+            // 用例 4a：阈值前只吐 <think>...</think> 与空白（40ms + 40ms = 80ms < 160ms），正文到 320ms 才开始 → 视为文字未开始，在 160ms 阈值立即播
+            (
+                vec![
+                    (Duration::from_millis(40), "<think>先推理材料与厚度"),
+                    (Duration::from_millis(40), "再核对速度</think>\n\n"),
+                    (Duration::from_millis(240), "建议功率八十。"),
+                ],
+                Vec::new(),
+            ),
+            // 用例 4b：模拟 reasoning/tool_calls 流（无可见正文进入 deltas，320ms 后返回快速工具调用）→ 视为文字未开始，在 160ms 阈值立即播
+            (
+                vec![(Duration::from_millis(320), "")],
+                vec![ToolCall::new("c-fast", "fast_noop", "{}")],
+            ),
+            (
+                vec![(Duration::from_millis(10), "工具后回答。")],
+                Vec::new(),
+            ),
+        ])),
+    });
+    let tts = Arc::new(DelayedTts {
+        armed: std::sync::atomic::AtomicBool::new(false),
+        delays: Mutex::new(VecDeque::from([
+            Duration::from_millis(150), // 用例 1 正式回答合成耗时
+            Duration::from_millis(420), // 用例 2 正式回答合成耗时
+            Duration::ZERO,             // 用例 3
+            Duration::ZERO,             // 用例 4a
+            Duration::ZERO,             // 用例 4b
+        ])),
+    });
+    let asr = Arc::new(FakeAsr {
+        replies: Mutex::new(VecDeque::from([
+            Ok("第一问".into()),
+            Ok("第二问".into()),
+            Ok("第三问".into()),
+            Ok("第四问".into()),
+            Ok("第五问".into()),
+        ])),
+        ..Default::default()
+    });
+    let conversation = Arc::new(Conversation::new(
+        asr,
+        llm,
+        tts.clone(),
+        Arc::new(FakeTools::default()),
+        ConversationSettings {
+            wait_cue_delay: delay,
+            wait_cue_grace: grace,
+            ..ConversationSettings::default()
+        },
+    ));
+    let _ = conversation.prewarm_cache().await;
+    assert!(
+        conversation
+            .cached_speech_if_ready(THINKING_WAIT_CUE)
+            .is_some(),
+        "预热缓存须包含改短后的“稍等”"
+    );
+    tts.armed.store(true, std::sync::atomic::Ordering::Release);
+
+    let ctx = ToolContext {
+        device_id: "d-n177".into(),
+        session_id: "s-n177".into(),
+    };
+    let run_one = || async {
+        let (_tx, rx) = tokio::sync::watch::channel(true);
+        let gate = TurnGate {
+            release: rx,
+            tool_latch: Arc::new(ToolLatch::default()),
+            speculative: false,
+            hold_llm: false,
+            fresh_history: Arc::new(Mutex::new(None)),
+            allow_silent: false,
+            allow_background: false,
+            command_hint: Arc::new(Mutex::new(None)),
+            command_hint_until: None,
+        };
+        let t0 = std::time::Instant::now();
+        let (handle, mut events) = spawn_turn_gated(
+            conversation.clone(),
+            ctx.clone(),
+            TurnInput::Utterance {
+                pcm: vec![800; 960],
+                sample_rate: UP,
+                stream: None,
+            },
+            vec![],
+            None,
+            None,
+            Some(gate),
+        );
+        let mut cues: Vec<(String, Duration)> = Vec::new();
+        let mut speeches: Vec<(String, Duration)> = Vec::new();
+        while let Some(ev) = events.recv().await {
+            match ev {
+                TurnEvent::WaitCue { text, .. } => cues.push((text, t0.elapsed())),
+                TurnEvent::Speech { text, .. } => speeches.push((text, t0.elapsed())),
+                _ => {}
+            }
+        }
+        handle.await.unwrap();
+        (cues, speeches)
+    };
+
+    // 1) 文字在阈值前开始（60ms < 160ms）、声音在宽限内出来（~210ms < 360ms）→ 不播提示语
+    let (cues1, speeches1) = run_one().await;
+    assert!(
+        cues1.is_empty(),
+        "正文已在阈值前开始且声音在宽限内就绪时不应播提示语：{cues1:?}"
+    );
+    assert_eq!(speeches1.len(), 1);
+    assert_eq!(speeches1[0].0, "第一句已经在合成了。");
+    assert!(
+        speeches1[0].1 >= delay,
+        "声音实际在 160ms 阈值之后才就绪，旧逻辑会误播，新逻辑靠宽限抑制：{:?}",
+        speeches1[0].1
+    );
+
+    // 2) 文字在阈值前开始（60ms < 160ms）、宽限到了仍没声音（合成到 ~480ms > 360ms）→ 在阈值 + 宽限时播一次
+    let (cues2, speeches2) = run_one().await;
+    assert_eq!(cues2.len(), 1, "宽限到期仍未出声时播且仅播一次：{cues2:?}");
+    assert_eq!(cues2[0].0, "稍等");
+    assert!(
+        cues2[0].1 >= Duration::from_millis(340),
+        "提示语须等满 delay(160ms)+grace(200ms)=360ms 才播，实际 {:?}",
+        cues2[0].1
+    );
+    assert_eq!(speeches2[0].0, "合成比较慢的回答。");
+
+    // 3) 阈值时文字未开始（320ms > 160ms）→ 按阈值立即播一次（不等宽限）
+    let (cues3, speeches3) = run_one().await;
+    assert_eq!(cues3.len(), 1);
+    assert_eq!(cues3[0].0, "稍等");
+    assert!(
+        cues3[0].1 >= Duration::from_millis(145) && cues3[0].1 < Duration::from_millis(310),
+        "文字未开始时应在 160ms 阈值立即播而不等 360ms，实际 {:?}",
+        cues3[0].1
+    );
+    assert_eq!(speeches3[0].0, "慢一点才出字的回答。");
+
+    // 4a) 阈值前只有 <think>...</think> 与空白、没有可见正文 → 视为文字未开始，按阈值立即播一次
+    let (cues4a, speeches4a) = run_one().await;
+    assert_eq!(cues4a.len(), 1);
+    assert_eq!(cues4a[0].0, "稍等");
+    assert!(
+        cues4a[0].1 >= Duration::from_millis(145) && cues4a[0].1 < Duration::from_millis(310),
+        "只有 <think> 思考内容而无正文时不应进入宽限，应在 160ms 阈值播，实际 {:?}",
+        cues4a[0].1
+    );
+    assert_eq!(speeches4a[0].0, "建议功率八十。");
+
+    // 4b) 阈值前只有 reasoning / 工具调用增量而无正文 → 视为文字未开始，按阈值立即播一次
+    let (cues4b, speeches4b) = run_one().await;
+    assert_eq!(cues4b.len(), 1);
+    assert_eq!(cues4b[0].0, "稍等");
+    assert!(
+        cues4b[0].1 >= Duration::from_millis(145) && cues4b[0].1 < Duration::from_millis(310),
+        "无正文（仅思考字段或工具调用）时应在 160ms 阈值播，实际 {:?}",
+        cues4b[0].1
+    );
+    assert_eq!(speeches4b[0].0, "工具后回答。");
 }
 
 #[test]
