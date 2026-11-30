@@ -2430,10 +2430,10 @@ fn n170_reply_subtitles_emit_once_per_display_sentence_with_at_most_one_catchup_
             let release_rest = self.release_rest.clone();
             Box::pin(async move {
                 if idx == 0 {
-                    // 第 1 轮（常规快流式）：3 个逗号分句组成同一显示句 + 句号后新显示句
+                    // 第 1 轮（常规快流式）：3 个逗号分句（第 2 段满 40 字超长从句）组成同一显示句 + 句号后新显示句
                     let parts = [
                         "第一段满六个字逗号，",
-                        "第二段继续往下说满十八个字再来一个逗号，",
+                        "第二段继续往下把材料厚度与激光功率和雕刻速度及排风对焦要求全部详细说明清楚满四十个字再来逗号，",
                         "最后再认真核对一遍焦距才收尾。",
                         "接着是新的一句话。",
                     ];
@@ -2448,9 +2448,9 @@ fn n170_reply_subtitles_emit_once_per_display_sentence_with_at_most_one_catchup_
                         usage: None,
                     })
                 } else {
-                    // 第 2 轮（慢流式）：首段开播时整句尚未生成完，放行后继续吐第 2、第 3 逗号分句及下一显示句
+                    // 第 2 轮（慢流式）：首段开播时整句尚未生成完，放行后继续吐第 2（满 40 字）、第 3 逗号分句及下一显示句
                     let head = "第一段满六个字逗号，第二段先吐一半";
-                    let tail = "继续往下凑满十八个字再来逗号，最后再认真核对一遍焦距才收尾。第二句照常换新字幕。";
+                    let tail = "继续往下把材料厚度与激光功率和雕刻速度及排风对焦要求全部详细说明清楚满四十个字再来逗号，最后再认真核对一遍焦距才收尾。第二句照常换新字幕。";
                     let _ = deltas.send(head.into());
                     release_rest.notified().await;
                     let _ = deltas.send(tail.into());
@@ -2530,7 +2530,7 @@ fn n170_reply_subtitles_emit_once_per_display_sentence_with_at_most_one_catchup_
         vec![
             "听:第一问",
             "tts:start",
-            "句:第一段满六个字逗号，第二段继续往下说满十八个字再来一个逗号，最后再认真核对一遍焦距才收尾。",
+            "句:第一段满六个字逗号，第二段继续往下把材料厚度与激光功率和雕刻速度及排风对焦要求全部详细说明清楚满四十个字再来逗号，最后再认真核对一遍焦距才收尾。",
             "句:接着是新的一句话。",
             "tts:stop",
         ]
@@ -2539,7 +2539,7 @@ fn n170_reply_subtitles_emit_once_per_display_sentence_with_at_most_one_catchup_
     said1.sort();
     let mut expected_said1 = vec![
         "第一段满六个字逗号，".to_owned(),
-        "第二段继续往下说满十八个字再来一个逗号，".to_owned(),
+        "第二段继续往下把材料厚度与激光功率和雕刻速度及排风对焦要求全部详细说明清楚满四十个字再来逗号，".to_owned(),
         "最后再认真核对一遍焦距才收尾。".to_owned(),
         "接着是新的一句话。".to_owned(),
     ];
@@ -2560,7 +2560,7 @@ fn n170_reply_subtitles_emit_once_per_display_sentence_with_at_most_one_catchup_
         .unwrap();
     assert_eq!(
         trace1.spoken,
-        "第一段满六个字逗号，第二段继续往下说满十八个字再来一个逗号，最后再认真核对一遍焦距才收尾。接着是新的一句话。"
+        "第一段满六个字逗号，第二段继续往下把材料厚度与激光功率和雕刻速度及排风对焦要求全部详细说明清楚满四十个字再来逗号，最后再认真核对一遍焦距才收尾。接着是新的一句话。"
     );
 
     // 第 2 轮：首段开播时整句尚未生成完 -> 先发已知前半句 -> 放行后第 2 分句开播补发 1 次完整整句 -> 第 3 分句不重发 -> 句号后换新句
@@ -2594,7 +2594,7 @@ fn n170_reply_subtitles_emit_once_per_display_sentence_with_at_most_one_catchup_
             "听:第二问",
             "tts:start",
             "句:第一段满六个字逗号，第二段先吐一半",
-            "句:第一段满六个字逗号，第二段先吐一半继续往下凑满十八个字再来逗号，最后再认真核对一遍焦距才收尾。",
+            "句:第一段满六个字逗号，第二段先吐一半继续往下把材料厚度与激光功率和雕刻速度及排风对焦要求全部详细说明清楚满四十个字再来逗号，最后再认真核对一遍焦距才收尾。",
             "句:第二句照常换新字幕。",
             "tts:stop",
         ],
@@ -2604,7 +2604,7 @@ fn n170_reply_subtitles_emit_once_per_display_sentence_with_at_most_one_catchup_
     said2.sort();
     let mut expected_said2 = vec![
         "第一段满六个字逗号，".to_owned(),
-        "第二段先吐一半继续往下凑满十八个字再来逗号，".to_owned(),
+        "第二段先吐一半继续往下把材料厚度与激光功率和雕刻速度及排风对焦要求全部详细说明清楚满四十个字再来逗号，".to_owned(),
         "最后再认真核对一遍焦距才收尾。".to_owned(),
         "第二句照常换新字幕。".to_owned(),
     ];
@@ -2642,7 +2642,7 @@ fn n170_reply_subtitles_emit_once_per_display_sentence_with_at_most_one_catchup_
     assert!(
         spoken_arrays.contains(&serde_json::json!([
             "第一段满六个字逗号，",
-            "第二段继续往下说满十八个字再来一个逗号，",
+            "第二段继续往下把材料厚度与激光功率和雕刻速度及排风对焦要求全部详细说明清楚满四十个字再来逗号，",
             "最后再认真核对一遍焦距才收尾。",
             "接着是新的一句话。",
         ])),

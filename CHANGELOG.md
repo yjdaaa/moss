@@ -4,6 +4,13 @@
 
 ## [Unreleased]
 
+### 语音合成保持首段 6 字快切，后续改为按整句合成以改善语调连贯性（2026-11-30）
+
+- **现象**：`Segmenter` 在首段切出后满 18 个可读字遇到逗号、分号或冒号即拆段单独合成，TTS 模型看不到后半句上下文，每段都按句末降调收尾，连播时出现念稿感与顿挫感。
+- **根因与修复**：按内置语音技术书 n180：保留首段 6 字停顿快切与 2 字句末切分以维持开口速度；将后续非句末从句切分阈值 `DEFAULT_CLAUSE_SPLIT_CHARS` 由 18 提高到 **40**（约 8 秒语音），使常规回答在首段之后按整句（`。！？` 及换行）送合成，仅超长复合句才在逗号/分号/冒号处分段；180 字与 6 秒强制送出兜底、数字千分位/时间保护、换行及逗号后 8 字见句号合并规则、字幕与打断记录均不变。
+- **验证**：`node scripts/verify.mjs --affected --fmt-write` 通过（覆盖 `n180_first_clause_fast_cut_then_whole_sentences_unless_clause_exceeds_forty_chars`、`subsequent_long_compound_sentence_splits_at_clause_pause_without_waiting_for_period`、`ranges_lists_colons_and_laser_units_stay_fluent`、`n170` 字幕切句与会话测试）；实机合成韵律听感未验证（`unverified`）。
+- **关联**：`crates/moss-voice-providers/src/text.rs`（`DEFAULT_CLAUSE_SPLIT_CHARS`、`Segmenter`）。
+
 ### 等待提示延后至 3 秒，改为轻提示音 / 说一句“我想想” / 不提示三档可选（2026-11-30）
 
 - **现象**：1.5 秒等待提示在带前置推理或联网的对话里仍偏早，直接说话提示容易打断思考感，“稍等”也带有时间承诺；原布尔开关无法在轻提示音与语音提示之间按喜好选择。
