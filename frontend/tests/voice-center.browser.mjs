@@ -1491,7 +1491,9 @@ try {
   assert.equal(benchLayout.anyHintNowrap, false, "状态卡提示说明不得单行强制截断");
   assert.equal(benchLayout.foldClosedByDefault, true, "n151 高级分组默认折叠");
   assert.equal(benchLayout.foldStyled, true, "高级折叠栏须应用 .voice-fold 边框与内边距");
+  assert.ok(await page.locator("#voice-ai-bench-issue-input").isVisible(), "主区显示手动问题说明输入框");
   assert.ok(await page.locator("#voice-ai-bench-copy-analyze").isVisible(), "主区显示“分析我标记的真实对话（推荐）”按钮");
+  assert.ok(await page.locator("#voice-ai-bench-copy-audit").isVisible(), "主区显示“检查最近语音（只读）”按钮");
   assert.ok(await page.locator("#voice-ai-bench-copy-replay").isVisible(), "主区显示“回放回归集”按钮");
   if (process.env.VOICE_QA_DIR) {
     await page.evaluate(() => window.scrollTo(0, 0));
@@ -1964,6 +1966,24 @@ try {
   );
   assert.ok(segWrapStyles.length === 5 && segWrapStyles.every((ws) => ws === "nowrap"), "每段模型键值整体 nowrap 不断开");
   assert.equal(await page.locator("#voice-scheme-pub-moss_recommended").count(), 0, "MOSS 推荐不写外部公布速度");
+  assert.match(await page.locator("#voice-scheme-real-moss_recommended").innerText(), /1\.7 秒.*2\.4 秒/, "MOSS 推荐展示小智真机实测参考");
+  await page.evaluate(() => {
+    window.__copiedSchemePrompt = "";
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: {
+        writeText: async (txt) => {
+          window.__copiedSchemePrompt = String(txt);
+        },
+      },
+    });
+  });
+  await page.locator("#voice-scheme-issue-input").fill("声音有点 AI 味，跟旁人说话老插嘴");
+  await page.locator("#voice-scheme-copy-diagnose").click();
+  await page.locator("#voice-scheme-copy-diagnose").filter({ hasText: "已复制，发给 AI 即可" }).waitFor();
+  const copiedSchemePrompt = await page.evaluate(() => window.__copiedSchemePrompt);
+  assert.match(copiedSchemePrompt, /检查最近语音表现与优化点（只读）/);
+  assert.match(copiedSchemePrompt, /声音有点 AI 味，跟旁人说话老插嘴/);
   assert.equal((await page.locator("#voice-scheme-measured-echokit").innerText()).trim(), "这台电脑实测：还没测");
   await page.locator("#voice-scheme-test-echokit").click();
   await page.locator("#voice-scheme-note-echokit").filter({ hasText: "请先点一键使用下载" }).waitFor();
@@ -1990,6 +2010,10 @@ try {
   await page.locator("#voice-scheme-measured-echokit").filter({ hasText: "这台电脑实测：约 0.9 秒（估算）" }).waitFor();
   assert.equal(last("voice_builtin_models_test").args.section, "chain");
   assert.equal(last("voice_builtin_models_test").args.input.local_override.asr_model, "sense_voice");
+  await page.locator("#voice-scheme-copy-diagnose").click();
+  const copiedAfterApply = await page.evaluate(() => window.__copiedSchemePrompt);
+  assert.match(copiedAfterApply, /判停 silero_vad_v6.*识别 sense_voice.*合成 kokoro/, "套用方案后复制的排查提示词反映真实模型 ID");
+  assert.doesNotMatch(copiedAfterApply, /判停 true|识别 true|合成 true/);
   // 9. 窄屏无横向滚动
   await page.setViewportSize({ width: 820, height: 1000 });
   await tab("设备").click();

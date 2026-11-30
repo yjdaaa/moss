@@ -56,6 +56,7 @@ test("n165 方案卡片映射的模型 ID 全部存在于后端本地模型清�
 
   const byId = Object.fromEntries(VOICE_SCHEME_CARDS.map((c) => [c.id, c]));
   assert.equal(byId.moss_recommended.publishedSpeed, null, "MOSS 推荐不写外部公布速度");
+  assert.match(byId.moss_recommended.realWorldNote, /1\.7 秒.*2\.4 秒/, "MOSS 推荐标注小智真机实测参考速度");
   assert.equal(
     byId.echokit.publishedSpeed,
     "用户反馈本机全本地约 0.7 秒开口（个例，非统一测试）",
@@ -217,6 +218,9 @@ test("n165 方案卡片按钮状态（未下载 / 下载中百分比 / 失败重
     assert.match(html, /id="voice-scheme-card-pipecat"/);
     assert.match(html, /id="voice-scheme-card-ten"/);
     assert.doesNotMatch(html, /id="voice-scheme-pub-moss_recommended"/, "MOSS 推荐无外部公布数字行");
+    assert.match(html, /id="voice-scheme-real-moss_recommended"/, "MOSS 推荐展示小智真机实测速度");
+    assert.match(html, /id="voice-scheme-issue-input"/, "方案区底部展示手动问题输入框");
+    assert.match(html, /id="voice-scheme-copy-diagnose"/, "方案区底部展示只读排查提示词复制按钮");
     assert.match(html, /<span class="voice-scheme-seg">大模型：沿用当前<\/span>/, "每段模型说明独立包裹不断行");
     assert.match(html, /id="voice-scheme-apply-ten"[^>]*disabled=""[^>]*>使用中</);
   } finally {

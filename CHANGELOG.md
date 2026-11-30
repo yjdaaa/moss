@@ -4,6 +4,13 @@
 
 ## [Unreleased]
 
+### 一键套用方案与联调面板新增手动问题输入框及只读排查提示词，更新真机实测速度（2026-11-30）
+
+- **现象**：试跑或日常使用语音方案觉得哪里不对时，若未提前逐条标记问题轮次，缺少随手写下症状并一键复制只读 AI 排查提示词的快捷入口；同时推荐方案切换独显 `Qwen3-TTS 1.7B` 后尚未写入小智真机实测速度参考。
+- **根因与修复**：按内置语音技术书 n171：① 在 `MODEL_COMBOS[0]` 与 `VOICE_SCHEME_CARDS[0]`（`#voice-scheme-real-moss_recommended`，保持 `publishedSpeed: null`）补充独显 + 云端大模型真机实测速度（关本地 Jev 说完约 1.7 秒开口，开本地 `OneJev 0.8B` 约 2.4 秒）；② `buildAiBenchPrompt` 新增严格只读、不带设备 MAC 的 `audit_recent` 排查提示词及先脱敏后截断（240 字）的 `issueNote` 支持，并在「本地模型 › 一键套用方案」底部（`#voice-scheme-issue-input` + `#voice-scheme-copy-diagnose`）与「记录与诊断 › AI 联调与测试」（`#voice-ai-bench-issue-input` + `#voice-ai-bench-copy-audit`）同步提供手动问题输入框与一键复制按钮。默认配置与安全门禁不变。
+- **验证**：`node scripts/verify.mjs --finish` 通过（覆盖 `voiceSchemeCards.test.mjs`、`voiceState.test.mjs` 真实契约与跨 240 字边界密钥脱敏单测、`renderBudget.test.mjs` 及全部 Playwright 浏览器交互测试）。
+- **关联**：`frontend/src/voiceState/{aiBench,modelSources,schemeCards}.js`、`frontend/src/components/voice-builtin/{SchemeCardsSection,AiBenchAssistantCard}.jsx`、`frontend/src/styles/09-voice-center.css`、`docs/developer/frontend-behavior.md`。
+
 ### 新增「没听清，再说一遍」快速重说通道，跳过大模型直接复述上轮回答（2026-11-29）
 
 - **现象**：激光机与排风扇环境嘈杂时经常听不清小智回答，说“没听清”或“再说一遍”仍要重新请求大模型，既多等 1～2 秒又可能改变原话。

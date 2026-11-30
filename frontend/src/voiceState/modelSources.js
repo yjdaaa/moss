@@ -71,15 +71,15 @@ export function isRecommendedLocalModel(kind, id) {
  * 认不出的正好也是通用识别听错的那几句，只多救回一两条、普通说话 0 次误执行，n101 起只放进“车间噪声大”）。
  * 2026-11-24 n111：第一套（`noisy`）即新安装默认组合（`BuiltinLocal::new_install`），标题改为“推荐”；
  * 原“推荐”（`balanced`，SenseVoice）改为“要回得更快”。
- * 2026-11-25 n128：第一套合成改为 Qwen3-TTS 1.7B（与新安装默认一致）；“说完约 2.4 秒”是 Kokoro 时的整链实测，
- * 换模型后未重测，不再写秒数。其余几套仍用 Kokoro / Matcha（体积小、更快）。
+ * 2026-11-25 n128：第一套合成改为 Qwen3-TTS 1.7B（与新安装默认一致）。
+ * 2026-11-30：补入小智真机（独显 Vulkan + 云端大模型）10 轮真实对话实测速度——关 Jev 说完约 1.7 秒开口、开本地 OneJev 约 2.4 秒。
  */
 export const MODEL_COMBOS = [
   {
     id: "noisy",
     title: "推荐（新安装默认）",
     fit: "大多数情况，车间里风扇、气泵一直响也听得准",
-    result: "整链实测错字最少（机器噪声下少一半），声音最自然、可调语速；合成模型约 2.3 GB",
+    result: "真机实测说完约 1.7 秒开口（开本地 Jev 约 2.4 秒），机器噪声下错字少一半，声音最自然；合成模型约 2.3 GB",
     vad: "silero_vad_v6",
     kws: "kws_zipformer_zh",
     denoise: null,

@@ -2842,6 +2842,72 @@ test("VC4/VD4/VD6 AI 联调与测试状态清单、真人录音前提提示词�
   assert.ok(!analyzePrompt.includes(fakeSecret));
   assert.ok(!/\/Users\/|\/home\/|[A-Z]:\\Users\\/i.test(analyzePrompt));
 
+  const analyzePromptWithNote = buildAiBenchPrompt(readyStatus, "analyze_issues", {
+    issueNote: "刚换了方案觉得反应偏慢",
+  });
+  assert.match(analyzePromptWithNote, /## 我补充的问题说明\n- 刚换了方案觉得反应偏慢/);
+
+  const auditPromptDefault = buildAiBenchPrompt(
+    {
+      ...readyStatus,
+      extra: fakeSecret,
+      models: {
+        llm: { configured: true, model: "deepseek-v4.1-flash-1017" },
+      },
+      local: {
+        settings: {
+          vad: true,
+          vad_model: "silero_vad_v6",
+          kws: true,
+          kws_model: "kws_zipformer_zh",
+          turn: false,
+          asr: true,
+          asr_model: "qwen3_asr_0_6b",
+          jev_filter_enabled: true,
+          jev_model: "typesafe/jev-1.14",
+          tts: true,
+          tts_model: "qwen3_tts_1_7b",
+        },
+      },
+    },
+    "audit_recent",
+  );
+  assert.match(auditPromptDefault, /检查最近语音表现与优化点（只读）/);
+  assert.match(auditPromptDefault, /全程严格只读/);
+  assert.match(auditPromptDefault, /禁止修改任何代码、配置文件、数据库或模型/);
+  assert.match(auditPromptDefault, /scripts\/laser-bench\/\*/);
+  assert.match(auditPromptDefault, /未填具体症状/);
+  assert.match(auditPromptDefault, /已有 1 台小智在线；/);
+  assert.doesNotMatch(auditPromptDefault, /aa:bb:cc:11:22:33/, "只读排查提示词不应写入设备真实 MAC");
+  assert.doesNotMatch(auditPromptDefault, /判停 true|识别 true|合成 true/);
+  assert.match(
+    auditPromptDefault,
+    /当前语音链路：判停 silero_vad_v6\+kws_zipformer_zh ｜ 识别 qwen3_asr_0_6b ｜ Jev typesafe\/jev-1\.14 ｜ 大模型 deepseek-v4\.1-flash-1017 ｜ 合成 qwen3_tts_1_7b。/,
+  );
+  assert.ok(!auditPromptDefault.includes(fakeToken));
+  assert.ok(!auditPromptDefault.includes(fakeSecret));
+  assert.ok(!/\/Users\/|\/home\/|[A-Z]:\\Users\\/i.test(auditPromptDefault));
+
+  const syntheticKey = `${"sk"}-${"k".repeat(20)}`;
+  const auditPromptWithNote = buildAiBenchPrompt(readyStatus, "audit_recent", {
+    issueNote: `觉得有点 AI 味\u2028老插嘴 wss://host/mcp/?token=tok987654 aa:bb:cc:dd:ee:ff 192.168.1.50 COM6 "C:\\\\Users\\\\demo\\\\secret.txt" ${syntheticKey}`,
+  });
+  assert.match(auditPromptWithNote, /## 我感受到的问题（优先核查）/);
+  assert.match(
+    auditPromptWithNote,
+    /觉得有点 AI 味 老插嘴 wss:\/\/host\/mcp\/\?token=\[REDACTED\] <device-id> <device-ip> <serial-port> "<path>" \[REDACTED\]/,
+  );
+  assert.ok(!auditPromptWithNote.includes("tok987654"));
+  assert.ok(!auditPromptWithNote.includes("aa:bb:cc:dd:ee:ff"));
+  assert.ok(!auditPromptWithNote.includes("192.168.1.50"));
+  assert.ok(!auditPromptWithNote.includes("COM6"));
+  assert.ok(!auditPromptWithNote.includes(syntheticKey));
+  assert.ok(!auditPromptWithNote.includes("demo"));
+
+  const boundaryNote = `${"甲".repeat(232)} ${"sk"}-boundary${"z".repeat(16)}`;
+  const boundaryPrompt = buildAiBenchPrompt(readyStatus, "audit_recent", { issueNote: boundaryNote });
+  assert.ok(!boundaryPrompt.includes("sk-boundary"), "跨 240 字边界的密钥也必须先脱敏再截断，绝不漏出密钥前缀");
+
   const replayPrompt = buildAiBenchPrompt({ ...readyStatus, extra: fakeSecret }, "replay_regression");
   assert.match(replayPrompt, /回放小智语音回归集（只测不改）/);
   assert.match(replayPrompt, /禁止修改任何代码/);
@@ -2988,8 +3054,11 @@ test("VC4/VD4/VD6 AI 联调与测试状态清单、真人录音前提提示词�
     "utf8",
   );
   assert.match(assistantSrc, /分析我标记的真实对话（推荐）/);
+  assert.match(assistantSrc, /检查最近语音（只读）/);
   assert.match(assistantSrc, /回放回归集/);
+  assert.match(assistantSrc, /id="voice-ai-bench-issue-input"/);
   assert.match(assistantSrc, /id="voice-ai-bench-copy-analyze"/);
+  assert.match(assistantSrc, /id="voice-ai-bench-copy-audit"/);
   assert.match(assistantSrc, /id="voice-ai-bench-copy-replay"/);
   assert.match(assistantSrc, /id="voice-ai-bench-advanced-fold"/);
   assert.match(assistantSrc, /一键复制 AI 全自动调试提示词/);

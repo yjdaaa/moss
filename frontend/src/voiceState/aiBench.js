@@ -211,12 +211,47 @@ function sanitizeDeviceIdForPrompt(raw) {
   return s;
 }
 
-function stripSecretsAndPaths(text) {
+export function stripSecretsAndPaths(text) {
   return String(text ?? "")
+    .replace(/(https?|wss?):\/\/[^/\s@]+:[^/\s@]+@/gi, "$1://[REDACTED]@")
+    .replace(
+      /([?&](?:api[_-]?key|apikey|token|access_token|secret|password|sig|key)=)[^&#\s"'<>]+/gi,
+      "$1[REDACTED]",
+    )
     .replace(/\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{6,}/gi, "$1 [REDACTED]")
+    .replace(
+      /\b((?:x-api-key|api[_-]?key|apikey|authorization|access[_-]?token|device[_-]?token|token|secret(?:[_-]?key)?|password|passwd)\\?["']?\s*[:=]\s*\\?["']?)(?:bearer\s+|basic\s+)?[^\s"',;&}\\)]+/gi,
+      "$1[REDACTED]",
+    )
+    .replace(/(--(?:token|api-key|secret|password)\s+)[^\s"']+/gi, "$1[REDACTED]")
     .replace(/\b(?:sk|rk|pk)-[A-Za-z0-9_-]{16,}\b/g, "[REDACTED]")
-    .replace(/(?:\/Users|\/home|\/var\/folders|\/private\/var|\/tmp)\/[^\s"'<>`,;)\]]+/g, "<path>")
-    .replace(/\b[A-Za-z]:\\(?:Users|Documents and Settings|ProgramData|Temp|Windows)[^\s"'<>`,;)\]]*/gi, "<path>");
+    .replace(/\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|AKIA[0-9A-Z]{16})\b/g, "[REDACTED]")
+    .replace(/\b(?:dpapi-user-v1|keychain-user-v1):[A-Za-z0-9+/=_-]+/g, "[REDACTED]")
+    .replace(
+      /(?:\/Users|\/home|\/var\/folders|\/private\/var|\/tmp|\/Volumes|\/root|\/mnt)\/[^\s"'<>`,;)\]]+/g,
+      "<path>",
+    )
+    .replace(/(?<![A-Za-z0-9_.:/])~\/[^\s"'<>`,;)\]]+/g, "<path>")
+    .replace(/(?<![A-Za-z])[A-Za-z]:(?:\\\\|\\|\/)[^\s"'<>`,;)\]]+/g, "<path>");
+}
+
+/** 清洗用户手动输入的问题说明：合并换行与控制字符，先脱敏凭据/路径/设备标识，再截断至 240 字。 */
+export function sanitizeUserIssueNote(raw) {
+  const collapsed = String(raw ?? "")
+    .replace(/[\r\n\t\u2028\u2029]+/g, " ")
+    .replace(/\p{Cc}/gu, "")
+    .replace(/\s{2,}/g, " ")
+    .trim();
+  if (!collapsed) return "";
+  const redacted = stripSecretsAndPaths(collapsed)
+    .replace(/\b(?:[0-9A-Fa-f]{2}[:-]){5}[0-9A-Fa-f]{2}\b/g, "<device-id>")
+    .replace(
+      /\b(?!127\.0\.0\.1\b)(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)(?::\d{1,5})?\b/g,
+      "<device-ip>",
+    )
+    .replace(/\bCOM\d{1,3}\b/gi, "<serial-port>")
+    .replace(/\/dev\/(?:cu|tty)[A-Za-z0-9._-]+/g, "<serial-port>");
+  return Array.from(redacted).slice(0, 240).join("").trim();
 }
 
 /** 4 种对话/过程记录音源标签（供对话记录与排障、过程记录及离线识别测评统一展示）。 */
@@ -371,10 +406,77 @@ export function aiBenchChecklistView(status) {
   };
 }
 
+function sanitizeShortToken(raw) {
+  if (typeof raw !== "string") return "";
+  const s = raw.trim();
+  if (!s || s.length > 64 || s.includes("..")) return "";
+  if (!/^[A-Za-z0-9._:-]+(?:\/[A-Za-z0-9._:-]+)?$/.test(s)) return "";
+  return s;
+}
+
+function summarizeActiveVoiceChainForPrompt(status) {
+  const local =
+    status?.local?.settings && typeof status.local.settings === "object" ? status.local.settings : null;
+  const colabActive = Boolean(status?.local?.colab?.active);
+  const parts = [];
+
+  if (local) {
+    const baseVad = local.vad
+      ? sanitizeShortToken(local.vad_model)
+      : typeof local.vad === "boolean"
+        ? "能量判停"
+        : "";
+    const addons = [
+      local.kws && sanitizeShortToken(local.kws_model),
+      local.denoise && sanitizeShortToken(local.denoise_model),
+      local.turn && sanitizeShortToken(local.turn_model),
+    ].filter(Boolean);
+    if (baseVad) {
+      parts.push(`判停 ${[baseVad, ...addons].join("+")}`);
+    }
+  }
+
+  const asrPart = local?.asr
+    ? sanitizeShortToken(local.asr_model)
+    : status?.models?.asr?.configured
+      ? sanitizeShortToken(status.models.asr.model) || "云端"
+      : "";
+  if (asrPart) parts.push(`识别 ${asrPart}`);
+
+  const hasJevField =
+    typeof local?.jev_filter_enabled === "boolean" || typeof status?.jev?.voice_enabled === "boolean";
+  if (hasJevField) {
+    const jevOn = Boolean(local?.jev_filter_enabled ?? status?.jev?.voice_enabled);
+    const jevModel = sanitizeShortToken(local?.jev_model || status?.jev?.model);
+    parts.push(`Jev ${jevOn ? jevModel || "已开启" : "关闭"}`);
+  }
+
+  const llmPart = colabActive
+    ? "Colab(qwen3-vl-8b)"
+    : status?.models?.llm?.configured
+      ? sanitizeShortToken(status.models.llm.model) || "云端"
+      : "";
+  if (llmPart) parts.push(`大模型 ${llmPart}`);
+
+  const ttsPart = colabActive
+    ? "Colab"
+    : local?.tts
+      ? sanitizeShortToken(local.tts_model)
+      : status?.models?.tts?.configured
+        ? status.models.tts.kind === "edge"
+          ? `edge:${sanitizeShortToken(status.models.tts.voice) || "default"}`
+          : sanitizeShortToken(status.models.tts.model) || "云端"
+        : "";
+  if (ttsPart) parts.push(`合成 ${ttsPart}`);
+
+  return parts.length > 0 ? `当前语音链路：${parts.join(" ｜ ")}。` : "";
+}
+
 /**
  * 根据本机实时状态生成可直接粘贴给 Claude / Codex / agy 的联调提示词。
  * `kind`:
- * - `"analyze_issues"`（n151 主推：分析我标记的真实对话、对症最小修改并用回归集回放验证）
+ * - `"audit_recent"`（只读检查最近真实语音表现、逐段真实速度与可调优项，支持附带用户手填问题说明）
+ * - `"analyze_issues"`（n151 主推：分析我标记的真实对话、对症最小修改并用回归集回放验证，支持附带用户手填问题说明）
  * - `"replay_regression"`（n151：只回放回归集与汇报，不改代码）
  * - `"e2e"`（高级：外放全链路自动联调）
  * - `"text"`（文字直通）
@@ -383,6 +485,7 @@ export function aiBenchChecklistView(status) {
  */
 export function buildAiBenchPrompt(status, kind = "analyze_issues", options = {}) {
   const view = aiBenchChecklistView(status);
+  const issueNote = sanitizeUserIssueNote(options?.issueNote);
   const targetArg = view.onlineDevices.length === 1 ? ` --device ${view.onlineDevices[0]}` : "";
   const compareDigital = Boolean(options?.compareDigital);
   const rawNoise = String(options?.noise || "").trim();
@@ -416,7 +519,43 @@ export function buildAiBenchPrompt(status, kind = "analyze_issues", options = {}
       ? "唤醒词网上已匹配"
       : "唤醒词未录";
 
+  if (kind === "audit_recent") {
+    const chainLine = summarizeActiveVoiceChainForPrompt(status);
+    const readonlyDeviceText =
+      view.onlineDevices.length === 0 ? "暂无在线小智" : `已有 ${view.onlineDevices.length} 台小智在线`;
+    const userIssueSection = issueNote
+      ? ["## 我感受到的问题（优先核查）", `- ${issueNote}`, ""]
+      : [
+          "## 我感受到的问题",
+          "- 未填具体症状，请通盘检查最近真实语音轮次的速度、识别、判停、插嘴与合成表现。",
+          "",
+        ];
+    const prompt = [
+      "# 检查最近语音表现与优化点（只读）",
+      "",
+      "遵守仓库 `AGENTS.md` 与 `docs/developer/safety.md`（含 §4.6 / §4.7 联调与录音隐私边界）。",
+      "",
+      "## 约束",
+      "- **全程严格只读**：只读取运行日志、过程记录、会话统计与脱敏后的配置，**禁止修改任何代码、配置文件、数据库或模型**，禁止操作硬件或运行 `scripts/laser-bench/*`。",
+      "- 汇报中不出现真实密钥、设备令牌、MAC/IP 或本机绝对路径（用 `<device-id>`、`<runtime>` 占位）。",
+      "",
+      ...userIssueSection,
+      "## 本机状态与数据源",
+      `- 本机状态：${readonlyDeviceText}；${regressionStateText}。${chainLine ? ` ${chainLine}` : ""}`,
+      "- 读取 `<runtime>/logs/process-trace/<date>/timeline.jsonl`、`voice-files/*.label.json`、`<runtime>/moss.sqlite`（`voice_chat_logs` 最近轮次）及 `<runtime>/settings.json`（跳过密钥字段）。",
+      "",
+      "## 排查维度与输出要求",
+      "1. **真实速度拆解**：统计最近真实说话轮次（`live_mic`）从说完到小智出声的总耗时中位数与区间，并拆出识别、Jev 粗筛、大模型首句、合成首帧各段耗时，标出最拖慢的一环。",
+      "2. **识别与热词**：核查错字、静音幻觉、脏热词或中英混读异常。",
+      "3. **唤醒、判停与旁人插嘴**：核查误唤醒、话没说完被截断抢答、跟旁人聊天时误插嘴（`ignore_bystanders` / `stay_silent`）或被打断比例。",
+      "4. **合成与听感**：核查不出声、供流卡顿、音色或说话风格（如机械腔 / AI 味）。",
+      "5. **可执行优化建议**：直接给出在语音中心点哪里能立刻改善（区分“改设置即可生效”与“需改代码”，只给结论与依据，不擅自动手改）。",
+    ].join("\n");
+    return stripSecretsAndPaths(prompt);
+  }
+
   if (kind === "analyze_issues") {
+    const issueNoteLines = issueNote ? ["## 我补充的问题说明", `- ${issueNote}`, ""] : [];
     const prompt = [
       "# 分析我标记的真实对话并回放验证",
       "",
@@ -425,6 +564,7 @@ export function buildAiBenchPrompt(status, kind = "analyze_issues", options = {}
       "## 目标",
       "读取我在「对话记录与排障」标记的真实对话问题与回归集，按问题类型诊断根因、做最小对症修改，并用回归集回放验证修复效果。",
       "",
+      ...issueNoteLines,
       "## 前提与范围",
       `- 本机状态：调试注入开关${debugStateText}；${deviceStateText}；${regressionStateText}。`,
       "- 开关由用户操作；缺少标记用例或缺少在线设备时明确说明（无在线小智可先用 `--asr-only` 排查识别层），不让用户手动配合喊唤醒词。",

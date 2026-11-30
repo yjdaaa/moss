@@ -338,8 +338,20 @@
 }
 .voice-scheme-feedback { font-size: 11.5px; line-height: 1.4; }
 .voice-scheme-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding-top: 4px; }
+.voice-scheme-diagnose-bar {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 8px;
+  padding: 8px 10px; border: 1px solid var(--ob-line); border-radius: 10px;
+  background: var(--ob-well); min-width: 0;
+}
+.voice-scheme-issue-input,
+.ai-bench-issue-input {
+  flex: 1 1 220px; min-width: 0; width: 100%;
+}
+.voice-scheme-diagnose-btn { flex-shrink: 0; }
+.ai-bench-issue-row { display: flex; align-items: center; gap: 8px; min-width: 0; }
 @media (max-width: 820px) {
   .voice-scheme-grid { grid-template-columns: minmax(0, 1fr); }
+  .voice-scheme-diagnose-btn { width: 100%; justify-content: center; }
 }
 
 

@@ -1,8 +1,11 @@
 import React, { useEffect, useRef, useState } from "react";
+import { Check, Copy } from "lucide-react";
+import { showAlert } from "../../appDialog.js";
 import { voiceApi } from "../../voiceApi.js";
 import {
   SCHEME_NEED_DOWNLOAD_TEXT,
   VOICE_SCHEME_CARDS,
+  buildAiBenchPrompt,
   comboMissingModels,
   comboModelIds,
   comboPatch,
@@ -28,9 +31,16 @@ export function SchemeCardsSection({ builtin, onApplied }) {
   const [testingId, setTestingId] = useState("");
   const [errors, setErrors] = useState({});
   const [notes, setNotes] = useState({});
+  const [issueNote, setIssueNote] = useState("");
+  const [copiedDiagnose, setCopiedDiagnose] = useState(false);
   const applyingGuardRef = useRef(false);
+  const diagnoseCopyTimerRef = useRef(null);
   const onAppliedRef = useRef(onApplied);
   onAppliedRef.current = onApplied;
+
+  useEffect(() => () => {
+    if (diagnoseCopyTimerRef.current) clearTimeout(diagnoseCopyTimerRef.current);
+  }, []);
 
   const applySchemeNow = async (scheme) => {
     if (applyingGuardRef.current) return;
@@ -195,6 +205,18 @@ export function SchemeCardsSection({ builtin, onApplied }) {
     }
   };
 
+  const handleCopyDiagnose = async () => {
+    const prompt = buildAiBenchPrompt(status, "audit_recent", { issueNote });
+    try {
+      await navigator.clipboard.writeText(prompt);
+      setCopiedDiagnose(true);
+      if (diagnoseCopyTimerRef.current) clearTimeout(diagnoseCopyTimerRef.current);
+      diagnoseCopyTimerRef.current = setTimeout(() => setCopiedDiagnose(false), 2500);
+    } catch {
+      await showAlert("无法写入剪贴板，请检查系统剪贴板权限", { title: "复制失败", tone: "error" });
+    }
+  };
+
   return (
     <div className="voice-scheme-section" id="voice-scheme-cards">
       <div className="voice-scheme-head">
@@ -232,6 +254,11 @@ export function SchemeCardsSection({ builtin, onApplied }) {
               {view.publishedSpeed && (
                 <div className="voice-scheme-pub" id={`voice-scheme-pub-${view.id}`}>
                   人家公布的速度：{view.publishedSpeed}
+                </div>
+              )}
+              {view.realWorldNote && (
+                <div className="voice-scheme-pub" id={`voice-scheme-real-${view.id}`}>
+                  {view.realWorldNote}
                 </div>
               )}
               <div
@@ -274,6 +301,27 @@ export function SchemeCardsSection({ builtin, onApplied }) {
             </div>
           );
         })}
+      </div>
+      <div className="voice-scheme-diagnose-bar" id="voice-scheme-diagnose-bar">
+        <input
+          type="text"
+          className="text-input voice-scheme-issue-input"
+          id="voice-scheme-issue-input"
+          maxLength={240}
+          value={issueNote}
+          onChange={(e) => setIssueNote(e.target.value)}
+          aria-label="试跑或对话遇到的问题说明（可选）"
+          placeholder="试跑或对话觉得哪里不对？写在这（可选，如：有点 AI 味、老插嘴、回得慢）"
+        />
+        <button
+          type="button"
+          className="btn btn-ghost btn-sm voice-scheme-diagnose-btn"
+          id="voice-scheme-copy-diagnose"
+          onClick={() => void handleCopyDiagnose()}
+        >
+          {copiedDiagnose ? <Check size={13} /> : <Copy size={13} />}
+          <span>{copiedDiagnose ? "已复制，发给 AI 即可" : "复制 AI 排查提示词（只读）"}</span>
+        </button>
       </div>
     </div>
   );

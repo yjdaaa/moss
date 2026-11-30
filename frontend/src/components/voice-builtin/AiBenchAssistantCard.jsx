@@ -34,6 +34,7 @@ export function AiBenchAssistantCard({
   const busy = builtin?.busy;
   const act = builtin?.act;
   const [copiedKind, setCopiedKind] = useState("");
+  const [issueNote, setIssueNote] = useState("");
   const [stoppingId, setStoppingId] = useState("");
   const copyTimerRef = useRef(null);
 
@@ -64,7 +65,7 @@ export function AiBenchAssistantCard({
   const groupTone = (showVoice && hasBenchWindow) || dryRunStatus?.enabled ? "warn" : undefined;
 
   const copyPrompt = async (kind = "analyze_issues") => {
-    const prompt = buildAiBenchPrompt(status, kind);
+    const prompt = buildAiBenchPrompt(status, kind, { issueNote });
     try {
       await navigator.clipboard.writeText(prompt);
       setCopiedKind(kind);
@@ -229,8 +230,20 @@ export function AiBenchAssistantCard({
               })}
             </div>
 
-            {/* 2. 主区核心操作：分析我标记的真实对话（推荐） + 回放回归集 */}
+            {/* 2. 主区核心操作：手动问题输入框 + 分析我标记的真实对话（推荐） + 检查最近语音（只读） + 回放回归集 */}
             <div className="ai-bench-prompt-box" id="voice-ai-bench-prompt-actions">
+              <div className="ai-bench-issue-row">
+                <input
+                  type="text"
+                  className="text-input ai-bench-issue-input"
+                  id="voice-ai-bench-issue-input"
+                  maxLength={240}
+                  value={issueNote}
+                  onChange={(e) => setIssueNote(e.target.value)}
+                  aria-label="补充遇到的问题说明（可选）"
+                  placeholder="遇到什么问题？写在这（可选，不标轮次也能直接点“检查最近语音”）"
+                />
+              </div>
               <div className="ai-bench-prompt-main">
                 <div className="ai-bench-prompt-btn-row">
                   <button
@@ -249,6 +262,15 @@ export function AiBenchAssistantCard({
                   <button
                     type="button"
                     className="btn btn-ghost"
+                    id="voice-ai-bench-copy-audit"
+                    onClick={() => void copyPrompt("audit_recent")}
+                  >
+                    {copiedKind === "audit_recent" ? <Check size={14} /> : <Copy size={14} />}
+                    <span>{copiedKind === "audit_recent" ? "已复制只读排查提示词" : "检查最近语音（只读）"}</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-ghost"
                     id="voice-ai-bench-copy-replay"
                     onClick={() => void copyPrompt("replay_regression")}
                   >
@@ -257,7 +279,7 @@ export function AiBenchAssistantCard({
                   </button>
                 </div>
                 <div className="voice-muted ai-bench-prompt-desc">
-                  平时和小智说话发现不对，在下方「对话记录与排障」点“这轮有问题”即自动收入回归集；复制上方提示词发给 AI 分析修复并用数字注入回放验证（自动锁死激光动作，不含密钥或本机路径）。
+                  平时和小智说话发现不对，可在下方「对话记录与排障」点“这轮有问题”收入回归集，或在上方写明症状点“检查最近语音（只读）”；提示词发给 AI 即可排查或回放（自动锁死激光动作，不含密钥或本机路径）。
                 </div>
               </div>
             </div>
