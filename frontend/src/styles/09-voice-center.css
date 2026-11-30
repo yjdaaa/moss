@@ -181,7 +181,14 @@
 .voice-size { white-space: nowrap; }
 .voice-status { min-width: 96px; max-width: 200px; }
 .voice-local-group .voice-tbl { max-height: none; }
-/* n109：判停增强与“更多 / 实验”折叠区并在“拾音判停”里 */
+/* n109 / n181：主判停引擎与附加插件分区展示 */
+.voice-local-group .voice-field-head { flex-wrap: wrap; }
+.voice-head-status { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px; }
+.voice-local-addons-box {
+  display: flex; flex-direction: column; gap: 8px; margin-top: 8px;
+  padding: 10px 12px; border-radius: 10px;
+  border: 1px dashed var(--ob-line); background: rgba(255, 255, 255, 0.015);
+}
 .voice-local-addon { display: flex; flex-direction: column; gap: 6px; margin-top: 6px; padding-left: 12px; border-left: 2px solid var(--ob-line); }
 .voice-role-tag { margin-left: 6px; vertical-align: 1px; }
 .voice-role-note { margin: 0; font-size: 12px; line-height: 1.5; }

@@ -94,12 +94,19 @@ export function localJevRuntimeView(runtime) {
 const LOCAL_BUSY_STATES = new Set(["downloading", "preparing_runtime", "waiting_runtime", "verifying", "installing"]);
 
 /**
- * 叠加功能缺前提时的提示（n130）：命令词抗噪跑在本地判停上，前端降噪只作用于本地判停与本地识别；
- * 前提没满足时勾上也不生效（后端状态写“没用上”），这里提前说清楚。前提满足或不是这类功能时返回空串。
+ * 叠加功能缺前提时的提示（n130 / n181）：命令词抗噪跑在本地判停上，前端降噪只作用于本地判停与本地识别；
+ * 传入 `models` 时若已开启某插件但对应模型尚未下载，也提前写明需下载后生效。前提满足或不是这类功能时返回空串。
  */
-export function localAddonPrereqNote(kind, form) {
-  if (kind === "kws" && !form?.vad) return "当前“拾音判停”没用本地模型，勾上也不生效：先在顶部把它换成本地模型";
-  if (kind === "denoise" && !form?.vad && !form?.asr) return "当前“拾音判停”和“语音识别”都没用本地模型，勾上也不生效：先在顶部把其中一个换成本地模型";
+export function localAddonPrereqNote(kind, form, models = null) {
+  if (kind === "kws" && !form?.vad) return "当前“拾音判停”没用本地模型，勾上也不生效：请先在上方切换一个本地判停引擎";
+  if (kind === "denoise" && !form?.vad && !form?.asr) return "当前“拾音判停”和“语音识别”都没用本地模型，勾上也不生效：请先把其中一个换成本地模型";
+  if (form?.[kind] && Array.isArray(models)) {
+    const selectedId = form?.[`${kind}_model`];
+    const target = models.find((m) => m.kind === kind && m.id === selectedId) || models.find((m) => m.kind === kind);
+    if (target && !target.installed) {
+      return `“${target.label}”尚未下载，当前暂不生效：请先在下方表格点「下载」，安装完成后重新勾选或重启服务生效`;
+    }
+  }
   return "";
 }
 
@@ -175,8 +182,10 @@ export function isFoldedLocalModel(id) {
 }
 
 /**
- * 把 `localModelGroups` 的结果排成页面版面。`moreOpen`：已开着降噪 / 语义判停、正在用收起的判停模型、
- * 或收起区里有模型在下载时默认展开，免得开着的东西被藏起来。
+ * 把 `localModelGroups` 的结果排成页面版面（n109 / n181）：
+ * - `vadAltOpen`：备选主判停引擎折叠框（正使用老版 Silero / TEN-VAD 或正在下载时自动展开）；
+ * - `addonMoreOpen`：更多附加插件折叠框（已开启降噪 / 语义判停或正在下载时自动展开）；
+ * - `moreOpen`：任一折叠框需自动展开时为 true（保留向后兼容）。
  */
 export function localModelLayout(groups, settings) {
   const list = Array.isArray(groups) ? groups : [];
@@ -187,14 +196,25 @@ export function localModelLayout(groups, settings) {
   const vadMore = { ...vad, models: vad.models.filter((model) => isFoldedLocalModel(model.id)) };
   const addons = VAD_ADDON_KINDS.map((kind) => byKind[kind]).filter(Boolean);
   const experiments = VAD_EXPERIMENT_KINDS.map((kind) => byKind[kind]).filter(Boolean);
-  const folded = [...vadMore.models, ...experiments.flatMap((group) => group.models)];
-  const moreOpen = Boolean(
+  const vadAltOpen = Boolean(
+    (value.vad && isFoldedLocalModel(value.vad_model)) ||
+      vadMore.models.some((model) => localModelView(model).canCancel),
+  );
+  const addonMoreOpen = Boolean(
     value.denoise ||
       value.turn ||
-      (value.vad && isFoldedLocalModel(value.vad_model)) ||
-      folded.some((model) => localModelView(model).canCancel),
+      experiments.some((group) => group.models.some((model) => localModelView(model).canCancel)),
   );
-  return { vadMain, vadMore, addons, experiments, others: list.filter((group) => !VAD_FAMILY.has(group.kind)), moreOpen };
+  return {
+    vadMain,
+    vadMore,
+    addons,
+    experiments,
+    others: list.filter((group) => !VAD_FAMILY.has(group.kind)),
+    vadAltOpen,
+    addonMoreOpen,
+    moreOpen: vadAltOpen || addonMoreOpen,
+  };
 }
 
 /** 本地模型设置表单（数字以字符串保存，便于输入）。 */

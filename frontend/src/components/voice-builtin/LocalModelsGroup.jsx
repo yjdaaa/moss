@@ -7,6 +7,7 @@ import { LocalTtsVoicesModal } from "../LocalTtsVoicesModal.jsx";
 import {
   LOCAL_MODEL_KEYS,
   canonicalLocalJevModel,
+  formDirty,
   formatBytes,
   isAudioCppTtsModel,
   isLocalJevModel,
@@ -38,12 +39,16 @@ export function LocalModelsGroup({ builtin }) {
   const { busy } = builtin;
   // 2026-11-07：下载 / 取消 / 删除按模型各自加锁，点一个模型不再让其他模型的按钮变灰，可同时下载多个
   const [pending, setPending] = useState({});
-  // “更多 / 实验”折叠区：用户点开 / 收起后以用户为准；顶部下拉选了收起区里还没下载的模型时自动展开
-  const [moreOverride, setMoreOverride] = useState(() => (consumeLocalMoreReveal() ? true : null));
+  // 备选主判停引擎（#voice-local-vad-alt）与更多附加插件（#voice-local-vad-more）拆为两个独立折叠框；
+  // 顶部下拉选了收起区里还没下载的备选判停时，自动展开备选主判停折叠框。
+  const [vadAltOverride, setVadAltOverride] = useState(() => (consumeLocalMoreReveal() ? true : null));
+  const [addonMoreOverride, setAddonMoreOverride] = useState(null);
+  const [vadNote, setVadNote] = useState(null);
+  const [vadInFlightPrev, setVadInFlightPrev] = useState(null);
   useEffect(() => {
     const reveal = () => {
       consumeLocalMoreReveal();
-      setMoreOverride(true);
+      setVadAltOverride(true);
     };
     globalThis.addEventListener?.(LOCAL_MORE_REVEAL_EVENT, reveal);
     return () => globalThis.removeEventListener?.(LOCAL_MORE_REVEAL_EVENT, reveal);
@@ -124,31 +129,114 @@ export function LocalModelsGroup({ builtin }) {
   };
 
   const layout = localModelLayout(groups, baseline);
-  const moreOpen = moreOverride ?? layout.moreOpen;
+  const vadAltOpen = vadAltOverride ?? layout.vadAltOpen;
+  const addonMoreOpen = addonMoreOverride ?? layout.addonMoreOpen;
+  // 就地保存判停/插件在途期间屏蔽乐观草稿触发的整组“未保存”闪烁，但保留 tts_speed / mirror 等真实未保存草稿提示
+  const groupDirty = vadInFlightPrev ? formDirty(baseline, { ...form, ...vadInFlightPrev }, LOCAL_MODEL_KEYS) : dirty;
   const isAddon = (kind) => kind === "denoise" || kind === "turn" || kind === "kws";
+  const saveVadPatch = async (patch, busyKey, scope, buildNote) => {
+    if (busy) return;
+    const prevValues = Object.fromEntries(Object.keys(patch).map((key) => [key, form[key]]));
+    setVadInFlightPrev(prevValues);
+    setDraft((prev) => ({ ...prev, ...patch }));
+    builtin.setBusy(busyKey);
+    setVadNote(null);
+    try {
+      const next = await voiceApi.localSave(patch);
+      const savedForm = localSettingsForm(next?.local?.settings);
+      const nextModels = Array.isArray(next?.local?.models) ? next.local.models : models;
+      builtin.setStatus(next);
+      setDraft((prev) => {
+        if (!prev) return savedForm;
+        const merged = { ...prev };
+        for (const key of Object.keys(patch)) merged[key] = savedForm[key];
+        return merged;
+      });
+      const built = buildNote(next, savedForm, nextModels);
+      const noteObj = typeof built === "string" ? { tone: "ok", text: built } : built;
+      setVadNote({ tone: noteObj.tone || "ok", scope, text: noteObj.text });
+    } catch (e) {
+      setDraft((prev) => ({ ...prev, ...prevValues }));
+      setVadNote({ tone: "bad", scope, text: `设置失败：${voiceErrorText(e)}` });
+    } finally {
+      setVadInFlightPrev(null);
+      builtin.setBusy("");
+    }
+  };
+  const switchVadModel = (model) =>
+    saveVadPatch(
+      { vad: true, vad_model: model.id },
+      `local-vad-use-${model.id}`,
+      "engine",
+      (next) => `已将主判停切换为“${model.label}” · ${restartEffect(next)}`,
+    );
+  const switchVadToEnergy = () =>
+    saveVadPatch(
+      { vad: false },
+      "local-vad-use-energy",
+      "engine",
+      (next) => `已切换为内置能量判停（免下载） · ${restartEffect(next)}`,
+    );
+  const toggleAddon = (item, checked) => {
+    void saveVadPatch(
+      { [item.kind]: checked },
+      `local-addon-${item.kind}`,
+      "addon",
+      (next, savedForm, nextModels) => {
+        if (!checked) return { tone: "ok", text: `已关闭“${item.title}” · ${restartEffect(next)}` };
+        const selected = nextModels.find((m) => m.kind === item.kind && m.id === savedForm[`${item.kind}_model`]) || item.models[0];
+        if (selected && !selected.installed) {
+          return { tone: "warn", text: `已开启“${item.title}”开关，请点下方「下载」安装模型` };
+        }
+        if (localAddonPrereqNote(item.kind, savedForm, nextModels)) {
+          return { tone: "warn", text: `已开启“${item.title}”开关（满足下方条件后自动生效）` };
+        }
+        return { tone: "ok", text: `已开启“${item.title}”${selected ? `（${selected.label}）` : ""} · ${restartEffect(next)}` };
+      },
+    );
+  };
+  const pickDenoiseModel = (model) =>
+    saveVadPatch(
+      { denoise_model: model.id },
+      `local-denoise-pick-${model.id}`,
+      "addon",
+      (next, savedForm, nextModels) => {
+        if (!savedForm.denoise) {
+          return { tone: "ok", text: `已选中“${model.label}”，勾选上方「启用前端降噪」即可生效` };
+        }
+        if (localAddonPrereqNote("denoise", savedForm, nextModels)) {
+          return { tone: "warn", text: `已切换前端降噪模型为“${model.label}”（满足下方条件后自动生效）` };
+        }
+        return { tone: "ok", text: `已切换前端降噪模型为“${model.label}” · ${restartEffect(next)}` };
+      },
+    );
   const groupStatus = (item) => {
     const activeOn = Boolean(form[item.kind]);
-    const selected = item.models.find((model) => model.id === form[`${item.kind}_model`]);
+    const selected = models.find((model) => model.kind === item.kind && model.id === form[`${item.kind}_model`]);
     if (item.kind === "vision") return "下载后在上方「视觉理解」卡片选用";
     if (isAddon(item.kind)) {
       if (activeOn) return selected?.installed ? `已开启：${selected.label}` : `已开启 ${selected?.label || item.title}（未下载，暂不生效）`;
-      if (item.kind === "denoise") return "未开启（实测对识别无提升）";
-      if (item.kind === "kws") return "未开启（需在顶部启用本地判停）";
-      return "未开启（实测差别不大）";
+      if (item.kind === "denoise") return "未开启（实测对识别无明显提升）";
+      if (item.kind === "kws") return "未开启（需主判停用本地模型）";
+      return "未开启（防长句停顿被抢话）";
     }
-    if (activeOn) return selected?.installed ? `当前选用：${selected.label}` : `顶部已选 ${selected?.label || "本地模型"}（未下载）`;
-    if (item.kind === "vad") return "顶部使用：内置能量判停";
+    if (activeOn) return selected?.installed ? `当前选用：${selected.label}` : `已选 ${selected?.label || "本地模型"}（未下载）`;
+    if (item.kind === "vad") return "当前使用：内置能量判停（免下载）";
     if (item.kind === "tts" && fallbackTtsModel) return `顶部使用：云端（异常兜底：${fallbackTtsModel.label}）`;
     return "顶部使用：云端模型";
   };
-  // 2026-11-24 n111：区分“替换”（判停模型几选一）与“叠加”（降噪 / 语义判停 / 命令词抗噪，可同时开）
-  const ROLE_TAG = { replace: "几选一", addon: "叠加，可同时开" };
+  // n111 / n181：主判停引擎标“多选一”，判停附加插件单独分区并标“可叠加”
+  const ROLE_TAG = { replace: "多选一", addon: "可叠加" };
+  const VAD_NOTE_CLASS = { ok: "voice-hint--ok", warn: "voice-hint--warn", bad: "voice-hint--bad" };
   const ROLE_NOTE = {
-    kws: "跑在本地判停的音频上，专门听“停 / 退下”这类短命令；要先在顶部选本地判停，可与降噪、语义判停同时开。",
-    denoise: "先把音频降噪，再交给本地判停和本地识别；可与任何本地判停、本地识别同时开。GTCRN 与 DPDFNet 二选一（表里点“选用”）。",
-    turn: "判停说“停了”之后，再按语气判断是不是真说完，没说完就多等一会儿；可与任何判停同时开（包括能量判停）。",
+    kws: "跑在本地主判停上，机器轰鸣时也能听清“停 / 退下”这类短命令；要先启用本地主判停，可与降噪、语义判停同时开。",
+    denoise: "先把声音洗一遍底噪，再交给本地判停和本地识别；可与任何本地判停、本地识别同时开。GTCRN 与 DPDFNet 二选一（表里点「选用」）。",
+    turn: "主判停觉得“停嘴了”之后，再按语气判断是不是真说完，没说完就多等半秒防抢话；可与任何主判停同时开（包括能量判停）。",
   };
-  const renderHead = (item, title, showStatus = true, role = null) => (
+  const activeAddonTitles = [...layout.addons, ...layout.experiments]
+    .filter((item) => Boolean(form[item.kind]))
+    .map((item) => item.title);
+  const renderHead = (item, title, showStatus = true, role = null, extraAction = null) => (
     <div className="voice-field-head">
       <b>
         {title}
@@ -158,25 +246,36 @@ export function LocalModelsGroup({ builtin }) {
           </span>
         )}
       </b>
-      {showStatus && item.models.length > 0 && <span className="voice-muted">{groupStatus(item)}</span>}
+      {showStatus && (item.models.length > 0 || item.kind === "vad") && (
+        <span className="voice-muted voice-head-status">
+          {groupStatus(item)}
+          {extraAction}
+        </span>
+      )}
     </div>
   );
   const renderNote = (kind) => ROLE_NOTE[kind] && <p className="voice-muted voice-role-note" id={`voice-local-${kind}-note`}>{ROLE_NOTE[kind]}</p>;
   const renderToggle = (item) => {
-    const prereq = localAddonPrereqNote(item.kind, form);
+    const prereq = localAddonPrereqNote(item.kind, form, models);
     return (
       <>
         <label className="voice-check">
-          <input type="checkbox" id={`voice-local-${item.kind}-toggle`} checked={Boolean(form[item.kind])} onChange={(e) => update(item.kind, e.target.checked)} />
+          <input
+            type="checkbox"
+            id={`voice-local-${item.kind}-toggle`}
+            checked={Boolean(form[item.kind])}
+            disabled={Boolean(busy)}
+            onChange={(e) => toggleAddon(item, e.target.checked)}
+          />
           <span>
             {item.kind === "denoise"
-              ? "启用前端降噪（保存后重启生效）"
+              ? "启用前端降噪"
               : item.kind === "kws"
-                ? "启用命令词抗噪（随本地判停运行，保存后重启生效）"
-                : "启用语义判停（保存后重启生效）"}
+                ? "启用命令词抗噪"
+                : "启用语义判停（防长句停顿被抢话）"}
           </span>
         </label>
-        {/* n130：缺前提时勾上也不生效，提前说清楚 */}
+        {/* n130 / n179：缺前提或未下载模型时勾上也不生效，提前说清楚 */}
         {prereq && (
           <div className="voice-hint voice-hint--warn" id={`voice-local-${item.kind}-prereq`}>
             {prereq}
@@ -203,6 +302,7 @@ export function LocalModelsGroup({ builtin }) {
             {item.models.map((model) => {
               const view = localModelView(model);
               const chosen = activeOn && model.id === selectedId;
+              const canSwitchVad = item.kind === "vad" && Boolean(model.installed) && !chosen;
               const isFallback = item.kind === "tts" && !activeOn && fallbackTtsModel?.id === model.id;
               const canSetFallback =
                 item.kind === "tts" &&
@@ -257,13 +357,18 @@ export function LocalModelsGroup({ builtin }) {
                   </td>
                   <td>
                     <span className="voice-actions">
+                      {canSwitchVad && (
+                        <button type="button" className="btn btn-ghost" disabled={modelLocked(model.id)} onClick={() => switchVadModel(model)} id={`voice-local-use-vad-${model.id}`}>
+                          切换使用
+                        </button>
+                      )}
                       {canSetFallback && (
-                        <button type="button" className="btn btn-ghost" disabled={Boolean(busy)} onClick={() => pickFallbackTts(model)} id={`voice-local-fallback-${model.id}`}>
+                        <button type="button" className="btn btn-ghost" disabled={modelLocked(model.id)} onClick={() => pickFallbackTts(model)} id={`voice-local-fallback-${model.id}`}>
                           设为云端兜底
                         </button>
                       )}
                       {canPickDenoise && (
-                        <button type="button" className="btn btn-ghost" disabled={Boolean(busy)} onClick={() => update("denoise_model", model.id)} id={`voice-local-pick-${model.id}`}>
+                        <button type="button" className="btn btn-ghost" disabled={modelLocked(model.id)} onClick={() => pickDenoiseModel(model)} id={`voice-local-pick-${model.id}`}>
                           选用
                         </button>
                       )}
@@ -350,7 +455,7 @@ export function LocalModelsGroup({ builtin }) {
   return (
     <>
       <SchemeCardsSection builtin={builtin} onApplied={syncDraftAfterSchemeApply} />
-      <VoiceGroup id="local-models" title="本地模型与音色" summary={on.length ? `已开启：${on.join("、")}` : "未开启"} dirty={dirty}>
+      <VoiceGroup id="local-models" title="本地模型与音色" summary={on.length ? `已开启：${on.join("、")}` : "未开启"} dirty={groupDirty}>
       <div id="voice-local-models" className="voice-stack">
         {!local.helper_found && (
           <div className="voice-hint voice-hint--warn">没有找到本地模型程序 moss-voice-local（应与 MOSS 放在同一目录）。可以先下载模型，但打开本地开关后内置服务将无法启动。</div>
@@ -358,42 +463,115 @@ export function LocalModelsGroup({ builtin }) {
         <p className="voice-muted">
           断网可用的本地模型在这里下载和管理，按上方「当前语音链路」的顺序排列；启用哪个模型在上方下拉框切换，选了还没下载的模型会直接跳到这里它那一行。
         </p>
-        {/* 2026-11-23 n109：命令词抗噪 / 降噪 / 语义判停并入“拾音判停”，实测没提升的收进“更多 / 实验” */}
+        {/* n109 / n181：上半区只放多选一的主判停引擎（及备选引擎折叠），下半区用独立框体归拢配合主判停运行的附加插件 */}
         <div className="voice-local-group" id="voice-local-group-vad">
-          {renderHead(layout.vadMain, "1. 拾音判停模型包", true, "replace")}
+          {renderHead(
+            layout.vadMain,
+            "1. 拾音判停（主引擎）",
+            true,
+            "replace",
+            form.vad ? (
+              <>
+                {" · "}
+                <button
+                  type="button"
+                  className="voice-link-btn"
+                  disabled={Boolean(busy)}
+                  onClick={switchVadToEnergy}
+                  id="voice-local-vad-use-energy"
+                >
+                  改用内置能量判停
+                </button>
+              </>
+            ) : null,
+          )}
           <p className="voice-muted voice-role-note" id="voice-local-vad-legend">
-            判停模型几选一：同时只用一个，在顶部“拾音判停”下拉里换，都不选就是能量判停。命令词抗噪、前端降噪、语义判停是叠加在判停上的功能，可以同时开。
+            主判停决定“怎么听出你说完了”，同时只用一个（推荐 Silero VAD v6.2）；下方「判停附加插件」配合主判停一起工作，可以同时开启。
           </p>
-          {renderTable(layout.vadMain)}
-          {layout.addons.map((item) => (
-            <div className="voice-local-addon" key={item.kind} id={`voice-local-group-${item.kind}`}>
-              {renderHead(item, item.title, true, "addon")}
-              {renderNote(item.kind)}
-              {renderToggle(item)}
-              {renderTable(item)}
+          {vadNote?.scope === "engine" && (
+            <div
+              className={`voice-hint ${VAD_NOTE_CLASS[vadNote.tone] || "voice-hint--ok"}`}
+              id="voice-local-vad-action-note"
+              role={vadNote.tone === "bad" ? "alert" : "status"}
+            >
+              {vadNote.text}
             </div>
-          ))}
-          <details className="voice-local-more" id="voice-local-vad-more" open={moreOpen} onToggle={(e) => setMoreOverride(e.currentTarget.open)}>
-            <summary>
-              更多：其他判停模型（替换）与叠加功能（实测无明显提升）
-              <small>旧版判停、TEN-VAD 与上面的判停模型几选一；前端降噪、语义判停叠加在判停上，一般不用开</small>
-            </summary>
-            {layout.vadMore.models.length > 0 && (
-              <div className="voice-local-addon" id="voice-local-group-vad-more">
-                {renderHead(layout.vadMore, "其他判停模型", false, "replace")}
-                <p className="voice-muted voice-role-note">与上面的 Silero v6.2 几选一，同时只用一个；在顶部“拾音判停”下拉里换。</p>
+          )}
+          {layout.vadMain.models.length > 0 && renderTable(layout.vadMain)}
+          {layout.vadMore.models.length > 0 && (
+            <details
+              className="voice-local-more"
+              id="voice-local-vad-alt"
+              open={vadAltOpen}
+              onToggle={(e) => setVadAltOverride(e.currentTarget.open)}
+            >
+              <summary>
+                换用其他判停引擎（与上方主引擎多选一，平时不用换）
+                <small>旧版 Silero VAD、TEN-VAD：切换后会顶替当前主判停，不能同时运行</small>
+              </summary>
+              <div className="voice-local-group" id="voice-local-group-vad-more">
+                {renderHead(layout.vadMore, "备选主判停引擎", false, "replace")}
+                <p className="voice-muted voice-role-note">下载后点行内「切换使用」即可替换上方主判停；平时保持推荐的 Silero VAD v6.2 即可。</p>
                 {renderTable(layout.vadMore)}
               </div>
-            )}
-            {layout.experiments.map((item) => (
-              <div className="voice-local-addon" key={item.kind} id={`voice-local-group-${item.kind}`}>
-                {renderHead(item, item.title, true, "addon")}
-                {renderNote(item.kind)}
-                {renderToggle(item)}
-                {renderTable(item)}
+            </details>
+          )}
+          {(layout.addons.length > 0 || layout.experiments.length > 0) && (
+            <div className="voice-local-addons-box" id="voice-local-vad-addons">
+              <div className="voice-field-head">
+                <b>
+                  判停附加插件
+                  <span className="ob-pill ob-pill--ok voice-tag" style={{ marginLeft: 6, verticalAlign: "1px" }}>
+                    配合主判停一起用 · 可多选
+                  </span>
+                </b>
+                <span className="voice-muted">
+                  {activeAddonTitles.length > 0 ? `已开启：${activeAddonTitles.join("、")}` : "当前全部关闭（按需勾选）"}
+                </span>
               </div>
-            ))}
-          </details>
+              <p className="voice-muted voice-role-note" id="voice-local-addons-legend">
+                挂在上方主判停前后协同工作，不会替换主判停；点开关或「选用」即自动保存生效。
+              </p>
+              {vadNote?.scope === "addon" && (
+                <div
+                  className={`voice-hint ${VAD_NOTE_CLASS[vadNote.tone] || "voice-hint--ok"}`}
+                  id="voice-local-vad-action-note"
+                  role={vadNote.tone === "bad" ? "alert" : "status"}
+                >
+                  {vadNote.text}
+                </div>
+              )}
+              {layout.addons.map((item) => (
+                <div className="voice-local-addon" key={item.kind} id={`voice-local-group-${item.kind}`}>
+                  {renderHead(item, item.title, true, "addon")}
+                  {renderNote(item.kind)}
+                  {renderToggle(item)}
+                  {renderTable(item)}
+                </div>
+              ))}
+              {layout.experiments.length > 0 && (
+                <details
+                  className="voice-local-more"
+                  id="voice-local-vad-more"
+                  open={addonMoreOpen}
+                  onToggle={(e) => setAddonMoreOverride(e.currentTarget.open)}
+                >
+                  <summary>
+                    更多附加插件：前端降噪、语义判停（配合主判停使用，一般不用开）
+                    <small>长句停顿老被抢话可开「语义判停」；安静环境下「前端降噪」实测无明显提升</small>
+                  </summary>
+                  {layout.experiments.map((item) => (
+                    <div className="voice-local-addon" key={item.kind} id={`voice-local-group-${item.kind}`}>
+                      {renderHead(item, item.title, true, "addon")}
+                      {renderNote(item.kind)}
+                      {renderToggle(item)}
+                      {renderTable(item)}
+                    </div>
+                  ))}
+                </details>
+              )}
+            </div>
+          )}
         </div>
         {renderOther("asr", "2. ")}
         {models.filter((model) => model.kind === "jev").length > 0 && (
@@ -607,8 +785,8 @@ export function LocalModelsGroup({ builtin }) {
             {local.models_dir && <small className="voice-muted mono">本地模型存放目录：{local.models_dir}</small>}
           </label>
         </div>
-        {dirty && error && <div className="voice-hint voice-hint--bad">{error}</div>}
-        <SaveBar id="voice-local-save" target="本地模型设置" dirty={dirty} busy={Boolean(busy)} saving={busy === "local-save-本地模型设置"} blocked={error ? "请先改正上面的错误" : ""} result={result} onSave={() => group.save("本地模型设置")} />
+        {groupDirty && error && <div className="voice-hint voice-hint--bad">{error}</div>}
+        <SaveBar id="voice-local-save" target="本地模型设置" dirty={groupDirty} busy={Boolean(busy)} saving={busy === "local-save-本地模型设置"} blocked={error ? "请先改正上面的错误" : ""} result={result} onSave={() => group.save("本地模型设置")} />
         <LocalTtsVoicesModal
           visible={Boolean(ttsVoicesModalModel)}
           modelId={ttsVoicesModalModel?.id || ""}
