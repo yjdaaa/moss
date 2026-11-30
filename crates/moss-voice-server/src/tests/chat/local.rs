@@ -222,8 +222,7 @@ fn real_local_kokoro_fallback_when_primary_cloud_tts_fails() {
         vec![
             "听:测试真实本地兜底",
             "tts:start",
-            "句:云端合成失败，",
-            "句:已切换本地播报。",
+            "句:云端合成失败，已切换本地播报。",
             "tts:stop",
         ]
     );

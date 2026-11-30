@@ -120,15 +120,23 @@ fn a_slow_search_runs_in_the_background_while_the_user_keeps_chatting() {
         texts(&collect_items(&mut device)),
         vec!["听:讲个笑话", "tts:start", "句:好的笑话。", "tts:stop"]
     );
-    // 查好了：小智主动开口播报（不需要用户再说话）
+    // 查好了：小智主动开口播报（不需要用户再说话；n170 屏幕字幕按显示句合并下发一次，音频仍完整播出）
+    let report_items = collect_items(&mut device);
     assert_eq!(
-        texts(&collect_items(&mut device)),
+        texts(&report_items),
         vec![
             "tts:start",
-            "句:刚才查的天气有结果了，",
-            "句:晴，25度。",
+            "句:刚才查的天气有结果了，晴，25度。",
             "tts:stop"
         ]
+    );
+    assert!(
+        report_items
+            .iter()
+            .filter(|item| matches!(item, Item::Frame))
+            .count()
+            >= 8,
+        "两个合成分句的音频帧均完整下发"
     );
     assert_eq!(
         *tools.calls.lock().unwrap(),

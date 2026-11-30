@@ -1918,3 +1918,434 @@ async fn n162_wait_cue_plays_once_after_turn_gate_release_never_when_abandoned_o
     }
     h6.await.unwrap();
 }
+
+#[test]
+fn n170_interim_stt_shows_only_single_line_tail_while_speaking_then_full_sentence_once_on_finish() {
+    struct LongUtteranceStreamingAsr {
+        turn: std::sync::atomic::AtomicUsize,
+    }
+
+    impl StreamingAsr for LongUtteranceStreamingAsr {
+        fn start(&self) -> AsrStream {
+            let turn_idx = self.turn.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Vec<i16>>();
+            let (done_tx, done_rx) = tokio::sync::oneshot::channel();
+            let (interim_tx, interim_rx) = tokio::sync::watch::channel(String::new());
+            let handle = tokio::spawn(async move {
+                let mut step = 0usize;
+                let mut pending = 0usize;
+                while let Some(chunk) = rx.recv().await {
+                    pending += chunk.len();
+                    let threshold = if step == 0 { 5_120 } else { 8_000 };
+                    if pending < threshold {
+                        continue;
+                    }
+                    pending = 0;
+                    step += 1;
+                    let partial = match step {
+                        1 => "帮我把三毫米椴木",
+                        2 => "帮我把三毫米椴木的切割功率调到百分之",
+                        _ => "帮我把三毫米椴木的切割功率调到百分之六十再打开吹气泵",
+                    };
+                    interim_tx.send_replace(partial.into());
+                }
+                let final_text = if turn_idx == 0 {
+                    "帮我把三毫米椴木的切割功率调到百分之六十再打开吹气泵"
+                } else {
+                    "请把排风扇和吹气泵现在都打开"
+                };
+                let _ = done_tx.send(Ok(final_text.into()));
+            });
+            AsrStream::new(tx, done_rx, handle).with_interim(interim_rx)
+        }
+    }
+
+    let unit_width =
+        |s: &str| -> usize { s.chars().map(|c| if c.is_ascii() { 1 } else { 2 }).sum() };
+    let asr = Arc::new(LongUtteranceStreamingAsr {
+        turn: std::sync::atomic::AtomicUsize::new(0),
+    });
+    let conversation = Arc::new(
+        Conversation::new(
+            Arc::new(FakeAsr::default()),
+            Arc::new(FakeLlm::default()),
+            Arc::new(FakeTts::default()),
+            Arc::new(FakeTools::default()),
+            ConversationSettings::default(),
+        )
+        .with_streaming_asr(asr),
+    );
+    let registry = Arc::new(FakeRegistry::default());
+    let server = VoiceServer::start(
+        ServerConfig {
+            bind: IpAddr::V4(Ipv4Addr::LOCALHOST),
+            ws_port: 0,
+            http_port: 0,
+            mode: ServerMode::Chat,
+            conversation: Some(conversation),
+            ..ServerConfig::default()
+        },
+        registry.clone(),
+    )
+    .unwrap();
+
+    // 1. 默认未知屏宽/字号（按约 14 个汉字 = 28 半角单位估算单行尾部）
+    let mut device = chat_device(&server, &registry, 1);
+    send_json(
+        &mut device,
+        r#"{"type":"listen","state":"start","mode":"manual"}"#,
+    );
+    wait_until("进入手动拾音状态", || {
+        server
+            .status()
+            .sessions
+            .iter()
+            .any(|s| s.state == "listening")
+    });
+
+    let full_partials = [
+        "帮我把三毫米椴木",
+        "帮我把三毫米椴木的切割功率调到百分之",
+        "帮我把三毫米椴木的切割功率调到百分之六十再打开吹气泵",
+    ];
+    let mut live_stts = Vec::new();
+    std::thread::sleep(Duration::from_millis(320));
+    send_audio(&mut device, 1, &uplink(&tone(UP, 300.0, 360, 8000.0)));
+    let msg1 = read_json(&mut device);
+    assert_eq!(msg1["type"], "stt");
+    live_stts.push(msg1["text"].as_str().unwrap().to_owned());
+
+    for _ in 0..2 {
+        std::thread::sleep(Duration::from_millis(430));
+        send_audio(&mut device, 1, &uplink(&tone(UP, 300.0, 540, 8000.0)));
+        let msg = read_json(&mut device);
+        assert_eq!(msg["type"], "stt");
+        live_stts.push(msg["text"].as_str().unwrap().to_owned());
+    }
+
+    assert_eq!(live_stts.len(), 3);
+    for (idx, live) in live_stts.iter().enumerate() {
+        assert!(
+            unit_width(live) <= 28,
+            "说话时实时字幕宽度不得超过一行估值 28 单位（14 汉字）: {live} ({})",
+            unit_width(live)
+        );
+        assert!(
+            full_partials[idx].ends_with(live.as_str()),
+            "说话时实时字幕必须是原话尾部: live={live}, full={}",
+            full_partials[idx]
+        );
+    }
+    assert_eq!(live_stts[0], "帮我把三毫米椴木");
+    assert_eq!(live_stts[1], "毫米椴木的切割功率调到百分之");
+    assert_eq!(live_stts[2], "率调到百分之六十再打开吹气泵");
+
+    // 说完（listen stop）：完整整句下发且仅下发一次
+    send_json(&mut device, r#"{"type":"listen","state":"stop"}"#);
+    let after_stop = texts(&collect_items(&mut device));
+    let final_stts: Vec<&str> = after_stop
+        .iter()
+        .filter_map(|s| s.strip_prefix("听:"))
+        .collect();
+    assert_eq!(
+        final_stts,
+        vec!["帮我把三毫米椴木的切割功率调到百分之六十再打开吹气泵"],
+        "说完后应发且只发一次完整整句: {after_stop:?}"
+    );
+
+    // 2. 设备 hello 上报字号（30 px）+ MCP 上报屏宽（240 px）时，按真实屏宽/字号收缩单行估值（(240-16)/30-1=6 汉字=12 单位）
+    let mut small_screen = allowed_device_with(&server, &registry, 1, true);
+    let init = read_mcp(&mut small_screen);
+    reply_mcp(
+        &mut small_screen,
+        &init["id"],
+        serde_json::json!({"protocolVersion": "2024-11-05", "capabilities": {"tools": {}}}),
+    );
+    assert_eq!(
+        read_mcp(&mut small_screen)["method"],
+        "notifications/initialized"
+    );
+    let list = read_mcp(&mut small_screen);
+    reply_mcp(
+        &mut small_screen,
+        &list["id"],
+        serde_json::json!({
+            "tools": [{
+                "name": "self.screen.get_info",
+                "description": "screen info",
+                "inputSchema": {"type": "object", "properties": {}}
+            }]
+        }),
+    );
+    let get_info = read_mcp(&mut small_screen);
+    assert_eq!(get_info["params"]["name"], "self.screen.get_info");
+    reply_mcp(
+        &mut small_screen,
+        &get_info["id"],
+        serde_json::json!({"content": [{"type": "text", "text": "{\"width\":240,\"height\":240}"}]}),
+    );
+    send_json(
+        &mut small_screen,
+        r#"{"type":"hello","version":1,"features":{"mcp":true,"glyph_push":true},"text_font":{"bundle":"noto-v1","charset":"common","size":30,"bpp":4}}"#,
+    );
+    send_json(
+        &mut small_screen,
+        r#"{"type":"listen","state":"start","mode":"manual"}"#,
+    );
+    std::thread::sleep(Duration::from_millis(340));
+    send_audio(&mut small_screen, 1, &uplink(&tone(UP, 300.0, 360, 8000.0)));
+    let small_live = read_json(&mut small_screen);
+    assert_eq!(small_live["type"], "stt");
+    let small_text = small_live["text"].as_str().unwrap();
+    assert!(
+        unit_width(small_text) <= 12 && "帮我把三毫米椴木".ends_with(small_text),
+        "240px/30px 设备应按 6 汉字（12 单位）截取尾部，实际={small_text}"
+    );
+    send_json(&mut small_screen, r#"{"type":"listen","state":"stop"}"#);
+    assert_eq!(
+        texts(&collect_items(&mut small_screen)),
+        vec![
+            "听:请把排风扇和吹气泵现在都打开",
+            "tts:start",
+            "句:好的。",
+            "tts:stop"
+        ]
+    );
+}
+
+#[test]
+fn n170_reply_subtitles_emit_once_per_display_sentence_with_at_most_one_catchup_and_keep_spoken_clauses()
+ {
+    struct ScriptedSubtitleLlm {
+        round: std::sync::atomic::AtomicUsize,
+        release_rest: Arc<tokio::sync::Notify>,
+    }
+
+    impl Llm for ScriptedSubtitleLlm {
+        fn chat<'a>(
+            &'a self,
+            _messages: &'a [ChatMessage],
+            _tools: &'a [ToolSpec],
+            deltas: tokio::sync::mpsc::UnboundedSender<String>,
+        ) -> BoxFuture<'a, Result<LlmReply, ProviderError>> {
+            let idx = self.round.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let release_rest = self.release_rest.clone();
+            Box::pin(async move {
+                if idx == 0 {
+                    // 第 1 轮（常规快流式）：3 个逗号分句组成同一显示句 + 句号后新显示句
+                    let parts = [
+                        "第一段满六个字逗号，",
+                        "第二段继续往下说满十八个字再来一个逗号，",
+                        "最后再认真核对一遍焦距才收尾。",
+                        "接着是新的一句话。",
+                    ];
+                    let mut all = String::new();
+                    for p in parts {
+                        all.push_str(p);
+                        let _ = deltas.send(p.into());
+                    }
+                    Ok(LlmReply {
+                        text: all,
+                        tool_calls: vec![],
+                    })
+                } else {
+                    // 第 2 轮（慢流式）：首段开播时整句尚未生成完，放行后继续吐第 2、第 3 逗号分句及下一显示句
+                    let head = "第一段满六个字逗号，第二段先吐一半";
+                    let tail = "继续往下凑满十八个字再来逗号，最后再认真核对一遍焦距才收尾。第二句照常换新字幕。";
+                    let _ = deltas.send(head.into());
+                    release_rest.notified().await;
+                    let _ = deltas.send(tail.into());
+                    Ok(LlmReply {
+                        text: format!("{head}{tail}"),
+                        tool_calls: vec![],
+                    })
+                }
+            })
+        }
+    }
+
+    let release_rest = Arc::new(tokio::sync::Notify::new());
+    let llm = Arc::new(ScriptedSubtitleLlm {
+        round: std::sync::atomic::AtomicUsize::new(0),
+        release_rest: release_rest.clone(),
+    });
+    let tts = Arc::new(FakeTts::default());
+    let asr = Arc::new(FakeAsr {
+        replies: Mutex::new(VecDeque::from([
+            Ok("第一问".to_owned()),
+            Ok("第二问".to_owned()),
+        ])),
+        heard: Mutex::default(),
+    });
+    let runtime = tempfile::tempdir().unwrap();
+    laser_runtime::settings_store::update(
+        &laser_runtime::settings_store::settings_path(runtime.path()),
+        |map| {
+            map.insert(
+                laser_runtime::process_trace::SETTING_KEY.into(),
+                serde_json::Value::Bool(true),
+            );
+            Ok(())
+        },
+    )
+    .unwrap();
+    let trace = laser_runtime::ProcessTrace::new(runtime.path());
+    let mut conversation = Conversation::new(
+        asr,
+        llm,
+        tts.clone(),
+        Arc::new(FakeTools::default()),
+        ConversationSettings {
+            wait_cue: false,
+            ..ConversationSettings::default()
+        },
+    );
+    conversation.process_trace = Some(trace.clone());
+    let diagnostics = crate::DiagnosticsLog::new();
+    diagnostics.set_process_trace(trace);
+    let registry = Arc::new(FakeRegistry::default());
+    let server = VoiceServer::start(
+        ServerConfig {
+            bind: IpAddr::V4(Ipv4Addr::LOCALHOST),
+            ws_port: 0,
+            http_port: 0,
+            mode: ServerMode::Chat,
+            conversation: Some(Arc::new(conversation)),
+            playback_start_ms: 60,
+            diagnostics,
+            ..ServerConfig::default()
+        },
+        registry.clone(),
+    )
+    .unwrap();
+    server.set_debug_enabled(true);
+
+    let mut device = chat_device(&server, &registry, 1);
+
+    // 第 1 轮：3 个逗号合成分句只在开头下发 1 次整句字幕，句号后才切新字幕；TTS 与 spoken 仍保持 4 个分句
+    speak_manual(&mut device, 1, 600);
+    let items1 = collect_items(&mut device);
+    assert_eq!(
+        texts(&items1),
+        vec![
+            "听:第一问",
+            "tts:start",
+            "句:第一段满六个字逗号，第二段继续往下说满十八个字再来一个逗号，最后再认真核对一遍焦距才收尾。",
+            "句:接着是新的一句话。",
+            "tts:stop",
+        ]
+    );
+    let mut said1 = tts.said.lock().unwrap().clone();
+    said1.sort();
+    let mut expected_said1 = vec![
+        "第一段满六个字逗号，".to_owned(),
+        "第二段继续往下说满十八个字再来一个逗号，".to_owned(),
+        "最后再认真核对一遍焦距才收尾。".to_owned(),
+        "接着是新的一句话。".to_owned(),
+    ];
+    expected_said1.sort();
+    assert_eq!(said1, expected_said1, "合成分句切分集合保持不变");
+    wait_until("第 1 轮对话记录落库", || {
+        server
+            .status()
+            .debug_traces
+            .iter()
+            .any(|t| t.raw_asr == "第一问")
+    });
+    let trace1 = server
+        .status()
+        .debug_traces
+        .into_iter()
+        .find(|t| t.raw_asr == "第一问")
+        .unwrap();
+    assert_eq!(
+        trace1.spoken,
+        "第一段满六个字逗号，第二段继续往下说满十八个字再来一个逗号，最后再认真核对一遍焦距才收尾。接着是新的一句话。"
+    );
+
+    // 第 2 轮：首段开播时整句尚未生成完 -> 先发已知前半句 -> 放行后第 2 分句开播补发 1 次完整整句 -> 第 3 分句不重发 -> 句号后换新句
+    tts.said.lock().unwrap().clear();
+    speak_manual(&mut device, 1, 600);
+    let mut items2 = Vec::new();
+    loop {
+        match device.read().unwrap() {
+            Message::Text(text) => {
+                let v: serde_json::Value = serde_json::from_str(text.as_str()).unwrap();
+                if v["type"] == "tts"
+                    && v["state"] == "sentence_start"
+                    && v["text"] == "第一段满六个字逗号，第二段先吐一半"
+                {
+                    release_rest.notify_one();
+                }
+                let stop = v["type"] == "tts" && v["state"] == "stop";
+                items2.push(Item::Text(v));
+                if stop {
+                    break;
+                }
+            }
+            Message::Binary(_) => items2.push(Item::Frame),
+            _ => {}
+        }
+    }
+    let seen2 = texts(&items2);
+    assert_eq!(
+        seen2,
+        vec![
+            "听:第二问",
+            "tts:start",
+            "句:第一段满六个字逗号，第二段先吐一半",
+            "句:第一段满六个字逗号，第二段先吐一半继续往下凑满十八个字再来逗号，最后再认真核对一遍焦距才收尾。",
+            "句:第二句照常换新字幕。",
+            "tts:stop",
+        ],
+        "首段未生成完时后续第 1 分句补发 1 次完整整句，第 3 分句不再重发，新句号后换字幕"
+    );
+    let mut said2 = tts.said.lock().unwrap().clone();
+    said2.sort();
+    let mut expected_said2 = vec![
+        "第一段满六个字逗号，".to_owned(),
+        "第二段先吐一半继续往下凑满十八个字再来逗号，".to_owned(),
+        "最后再认真核对一遍焦距才收尾。".to_owned(),
+        "第二句照常换新字幕。".to_owned(),
+    ];
+    expected_said2.sort();
+    assert_eq!(said2, expected_said2);
+    wait_until("第 2 轮过程记录落盘", || {
+        server
+            .status()
+            .debug_traces
+            .iter()
+            .any(|t| t.raw_asr == "第二问")
+    });
+    let trace_dir = runtime.path().join(laser_runtime::process_trace::TRACE_DIR);
+    let mut spoken_arrays = Vec::new();
+    wait_until("第 1/2 轮过程记录 turn_end 落盘", || {
+        spoken_arrays.clear();
+        if let Ok(days) = std::fs::read_dir(&trace_dir) {
+            for day in days.flatten() {
+                if let Ok(text) = std::fs::read_to_string(
+                    day.path()
+                        .join(laser_runtime::process_trace::TIMELINE_JSONL),
+                ) {
+                    for line in text.lines() {
+                        if let Ok(val) = serde_json::from_str::<serde_json::Value>(line)
+                            && val["kind"] == "turn_end"
+                        {
+                            spoken_arrays.push(val["spoken"].clone());
+                        }
+                    }
+                }
+            }
+        }
+        spoken_arrays.len() >= 2
+    });
+    assert!(
+        spoken_arrays.contains(&serde_json::json!([
+            "第一段满六个字逗号，",
+            "第二段继续往下说满十八个字再来一个逗号，",
+            "最后再认真核对一遍焦距才收尾。",
+            "接着是新的一句话。",
+        ])),
+        "过程记录里的 spoken 必须按实际播出的合成分句记录: {spoken_arrays:?}"
+    );
+}

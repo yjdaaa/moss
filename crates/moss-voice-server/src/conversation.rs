@@ -1263,6 +1263,7 @@ impl<T> Drop for AbortOnDrop<T> {
 /// 一句已启动后台 TTS 合成的待播句子（用于二级流水线预取，消除句间 TTS 启动间隙）。
 struct PreparedSentence {
     text: String,
+    display_subtitle: Option<crate::audio::DisplaySubtitle>,
     chunks_rx: tokio::sync::mpsc::UnboundedReceiver<Pcm>,
     handle: AbortOnDrop<Result<(), moss_voice_providers::ProviderError>>,
     /// 本轮第几句（完整过程记录里“第 N 句开始合成 / 合成出音频 / 合成失败”，n110）
@@ -1274,10 +1275,13 @@ struct PreparedSentence {
     fallback_trigger_category: Option<TtsFailureCategory>,
 }
 
-/// 下一句预取槽：正常情况下已预启主合成任务；若当前句降级到本地兜底，立即中止已预取的主合成任务并退回 `DeferredText` 改用兜底逐句合成（n147）。
+/// 下一句预取槽：正常情况下已预启主合成任务；若当前句降级到本地兜底，立即中止已预取的主合成任务并退回 `Deferred` 改用兜底逐句合成（n147）。
 enum LookaheadSentence {
     Prepared(PreparedSentence),
-    DeferredText(String),
+    Deferred {
+        text: String,
+        display_subtitle: Option<crate::audio::DisplaySubtitle>,
+    },
 }
 
 /// 设备自带 MCP 工具的一次调用：由对话任务发给会话，会话经 WebSocket 转给设备并把结果文字送回。
@@ -1496,6 +1500,7 @@ pub enum TurnEvent {
     Speech {
         text: String,
         pcm: Pcm,
+        display_subtitle: Option<crate::audio::DisplaySubtitle>,
     },
     /// 同一句话后续到达的音频（流式合成）
     SpeechMore(Pcm),
@@ -2152,6 +2157,7 @@ impl Turn {
                     self.send(TurnEvent::Speech {
                         text: text.to_owned(),
                         pcm,
+                        display_subtitle: None,
                     });
                     self.send(TurnEvent::SentenceEnd);
                     return true;
@@ -2184,6 +2190,7 @@ impl Turn {
                 self.send(TurnEvent::Speech {
                     text: text.to_owned(),
                     pcm,
+                    display_subtitle: None,
                 });
                 self.send(TurnEvent::SentenceEnd);
                 true
@@ -2266,6 +2273,7 @@ impl Turn {
         &self,
         tts: Arc<dyn Tts>,
         text: String,
+        display_subtitle: Option<crate::audio::DisplaySubtitle>,
         fallback_of: Option<u32>,
         using_fallback: bool,
         fallback_trigger_category: Option<TtsFailureCategory>,
@@ -2286,6 +2294,7 @@ impl Turn {
         let handle = tokio::spawn(async move { tts.synthesize_stream(&input, chunks_tx).await });
         PreparedSentence {
             text,
+            display_subtitle,
             chunks_rx,
             handle: AbortOnDrop::new(handle),
             index,
@@ -2295,15 +2304,33 @@ impl Turn {
         }
     }
 
-    fn start_sentence_tts(&self, text: String) -> PreparedSentence {
+    fn start_sentence_tts(
+        &self,
+        text: String,
+        display_subtitle: Option<crate::audio::DisplaySubtitle>,
+    ) -> PreparedSentence {
         if self
             .tts_fallen_back
             .load(std::sync::atomic::Ordering::Acquire)
             && let Some(fallback) = self.conversation.fallback_tts.clone()
         {
-            return self.start_sentence_tts_with(fallback, text, None, true, None);
+            return self.start_sentence_tts_with(
+                fallback,
+                text,
+                display_subtitle,
+                None,
+                true,
+                None,
+            );
         }
-        self.start_sentence_tts_with(self.conversation.tts.clone(), text, None, false, None)
+        self.start_sentence_tts_with(
+            self.conversation.tts.clone(),
+            text,
+            display_subtitle,
+            None,
+            false,
+            None,
+        )
     }
 
     /// 消费一句已启动的 TTS 音频流（首尾 12ms 线性淡入淡出 + 句尾冗余静音裁剪）；
@@ -2311,7 +2338,9 @@ impl Turn {
     async fn drain_prepared_sentence(
         &self,
         mut current: PreparedSentence,
-        mut sentence_rx: Option<&mut tokio::sync::mpsc::Receiver<String>>,
+        mut sentence_rx: Option<
+            &mut tokio::sync::mpsc::Receiver<(String, Option<crate::audio::DisplaySubtitle>)>,
+        >,
         mut lookahead: Option<&mut Option<LookaheadSentence>>,
         sentence_rx_closed: &mut bool,
         allow_fallback: bool,
@@ -2319,6 +2348,7 @@ impl Turn {
         let (index, began) = (current.index, current.began);
         let using_fallback = current.using_fallback;
         let fallback_trigger_category = current.fallback_trigger_category;
+        let display_subtitle = current.display_subtitle.take();
         let sentence = current.text.clone();
         let (clause_keep_ms, clause_trigger_ms) = crate::audio::clause_silence_bounds_ms(&sentence);
         let mut pending_text = Some(current.text);
@@ -2341,10 +2371,10 @@ impl Turn {
                     pcm = current.chunks_rx.recv() => pcm,
                     next = rx.recv() => {
                         match next {
-                            Some(next_sentence) => {
+                            Some((next_sentence, next_subtitle)) => {
                                 if let Some(slot) = lookahead.as_deref_mut() {
                                     *slot = Some(LookaheadSentence::Prepared(
-                                        self.start_sentence_tts(next_sentence),
+                                        self.start_sentence_tts(next_sentence, next_subtitle),
                                     ));
                                 }
                             }
@@ -2387,6 +2417,7 @@ impl Turn {
                         self.send(TurnEvent::Speech {
                             text,
                             pcm: prev_pcm,
+                            display_subtitle: display_subtitle.clone(),
                         });
                     }
                     None => self.send(TurnEvent::SpeechMore(prev_pcm)),
@@ -2460,6 +2491,7 @@ impl Turn {
                         self.send(TurnEvent::Speech {
                             text,
                             pcm: emit_pcm,
+                            display_subtitle: display_subtitle.clone(),
                         });
                     }
                     None => self.send(TurnEvent::SpeechMore(emit_pcm)),
@@ -2492,6 +2524,7 @@ impl Turn {
                         self.send(TurnEvent::Speech {
                             text,
                             pcm: emit_pcm,
+                            display_subtitle: display_subtitle.clone(),
                         });
                     }
                     None => self.send(TurnEvent::SpeechMore(emit_pcm)),
@@ -2546,6 +2579,7 @@ impl Turn {
                         self.send(TurnEvent::Speech {
                             text,
                             pcm: tail_pcm,
+                            display_subtitle: display_subtitle.clone(),
                         });
                     }
                     None => self.send(TurnEvent::SpeechMore(tail_pcm)),
@@ -2580,17 +2614,22 @@ impl Turn {
                     .store(true, std::sync::atomic::Ordering::Release);
                 if let Some(slot) = lookahead
                     && matches!(slot, Some(LookaheadSentence::Prepared(p)) if !p.using_fallback)
-                    && let Some(LookaheadSentence::Prepared(prefetched)) = slot.take()
+                    && let Some(LookaheadSentence::Prepared(mut prefetched)) = slot.take()
                 {
                     let deferred_text = prefetched.text.clone();
+                    let deferred_subtitle = prefetched.display_subtitle.take();
                     drop(prefetched);
-                    *slot = Some(LookaheadSentence::DeferredText(deferred_text));
+                    *slot = Some(LookaheadSentence::Deferred {
+                        text: deferred_text,
+                        display_subtitle: deferred_subtitle,
+                    });
                 }
                 let fb_model = self.fallback_model_name();
                 self.emit_fallback_warning(&error, category, &sentence, fb_model.as_deref());
                 let fb_prepared = self.start_sentence_tts_with(
                     fallback,
                     retry_text,
+                    display_subtitle,
                     Some(index),
                     true,
                     Some(category),
@@ -2627,7 +2666,7 @@ impl Turn {
     }
 
     async fn speak(&self, text: String) -> bool {
-        let prepared = self.start_sentence_tts(text);
+        let prepared = self.start_sentence_tts(text, None);
         let allow_fb = !prepared.using_fallback;
         let mut closed = true;
         self.drain_prepared_sentence(prepared, None, None, &mut closed, allow_fb)
@@ -2849,10 +2888,14 @@ impl Turn {
         };
         let speaking = async move {
             let first_delta = &*speaking_first_delta;
-            let (sentence_tx, mut sentence_rx) = tokio::sync::mpsc::channel::<String>(4);
+            let (sentence_tx, mut sentence_rx) =
+                tokio::sync::mpsc::channel::<(String, Option<crate::audio::DisplaySubtitle>)>(4);
             let feeder = async {
                 let sentence_tx = sentence_tx;
                 let mut segmenter = Segmenter::new();
+                let display_tracker = Arc::new(std::sync::Mutex::new(
+                    moss_voice_providers::text::DisplaySentenceTracker::new(),
+                ));
                 let mut think = ThinkFilter::default();
                 let mut streamed = String::new();
                 let mut announced = false;
@@ -2869,16 +2912,27 @@ impl Turn {
                         continue;
                     }
                     streamed.push_str(&delta);
+                    if let Ok(mut tracker) = display_tracker.lock() {
+                        tracker.push(&delta);
+                    }
                     if !*emotion_sent && let Some(emotion) = emotion_of(&delta) {
                         *emotion_sent = true;
                         self.send(TurnEvent::Emotion(emotion));
                     }
-                    for sentence in segmenter.push(&delta, Instant::now().into_std()) {
+                    for clause in segmenter.push_clauses(&delta, Instant::now().into_std()) {
                         self.timing("first_sentence");
                         if !std::mem::replace(&mut announced, true) {
                             self.send(TurnEvent::SpeechSoon);
                         }
-                        if sentence_tx.send(sentence).await.is_err() {
+                        let subtitle = crate::audio::DisplaySubtitle::new(
+                            display_tracker.clone(),
+                            clause.end_byte,
+                        );
+                        if sentence_tx
+                            .send((clause.text, Some(subtitle)))
+                            .await
+                            .is_err()
+                        {
                             return streamed;
                         }
                     }
@@ -2886,18 +2940,34 @@ impl Turn {
                 let tail = think.finish();
                 if !tail.is_empty() {
                     streamed.push_str(&tail);
-                    for sentence in segmenter.push(&tail, Instant::now().into_std()) {
-                        if sentence_tx.send(sentence).await.is_err() {
+                    if let Ok(mut tracker) = display_tracker.lock() {
+                        tracker.push(&tail);
+                    }
+                    for clause in segmenter.push_clauses(&tail, Instant::now().into_std()) {
+                        let subtitle = crate::audio::DisplaySubtitle::new(
+                            display_tracker.clone(),
+                            clause.end_byte,
+                        );
+                        if sentence_tx
+                            .send((clause.text, Some(subtitle)))
+                            .await
+                            .is_err()
+                        {
                             return streamed;
                         }
                     }
                 }
-                if let Some(rest) = segmenter.finish() {
+                if let Ok(mut tracker) = display_tracker.lock() {
+                    tracker.finish();
+                }
+                if let Some(rest) = segmenter.finish_clause() {
                     self.timing("first_sentence");
                     if !announced {
                         self.send(TurnEvent::SpeechSoon);
                     }
-                    let _ = sentence_tx.send(rest).await;
+                    let subtitle =
+                        crate::audio::DisplaySubtitle::new(display_tracker.clone(), rest.end_byte);
+                    let _ = sentence_tx.send((rest.text, Some(subtitle))).await;
                 }
                 streamed
             };
@@ -2908,28 +2978,32 @@ impl Turn {
                 loop {
                     let next_prepared = if let Some(slot) = lookahead.take() {
                         match slot {
-                            LookaheadSentence::Prepared(prefetched) => {
+                            LookaheadSentence::Prepared(mut prefetched) => {
                                 if self
                                     .tts_fallen_back
                                     .load(std::sync::atomic::Ordering::Acquire)
                                     && !prefetched.using_fallback
                                 {
                                     let text = prefetched.text.clone();
+                                    let subtitle = prefetched.display_subtitle.take();
                                     drop(prefetched);
-                                    Some(self.start_sentence_tts(text))
+                                    Some(self.start_sentence_tts(text, subtitle))
                                 } else {
                                     Some(prefetched)
                                 }
                             }
-                            LookaheadSentence::DeferredText(text) => {
-                                Some(self.start_sentence_tts(text))
-                            }
+                            LookaheadSentence::Deferred {
+                                text,
+                                display_subtitle,
+                            } => Some(self.start_sentence_tts(text, display_subtitle)),
                         }
                     } else if rx_closed {
                         None
                     } else {
                         match sentence_rx.recv().await {
-                            Some(sentence) => Some(self.start_sentence_tts(sentence)),
+                            Some((sentence, subtitle)) => {
+                                Some(self.start_sentence_tts(sentence, subtitle))
+                            }
                             None => {
                                 rx_closed = true;
                                 None

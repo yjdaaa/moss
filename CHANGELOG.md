@@ -4,6 +4,13 @@
 
 ## [Unreleased]
 
+### 修复小智屏幕底栏字幕频繁重置跑马灯导致滑动不流畅（说话单行尾部推进、回答按显示句下发）（2026-11-29）
+
+- **现象**：用户说话超过一行或小智回答含多个逗号分句时，屏幕底部字幕每隔几百毫秒或一两秒就被重置回句首停顿，看不出连续滑动效果。
+- **根因与修复**：按内置语音技术书 n170（细化 n145，不改合成切分、音频与协议）：① 说话期间实时识别 `stt` 按设备屏宽与字号估算单行容量（未知时按约 14 个汉字估值），只截取一行放得下的末尾片段随说话向前推进而不触发跑马灯，说完后再下发一次完整整句；② 回答期间 `sentence_start` 改为按“显示句”（到 `。！？` 或换行为止）下发——首段音频开播时下发该句已生成的全部文字，同一显示句后续逗号分句不再重发字幕（若首段开播时整句尚未生成完，仅允许在该句后续第一个分句开播时最多补发一次），新显示句照常切换；静音待机、音乐、提示语、`[预览]`/`[待电脑批准]` 及按合成分句记录的 `spoken` 均保持不变。
+- **验证**：`node scripts/verify.mjs --affected --fmt-write` 通过（覆盖 `n170_interim_stt_shows_only_single_line_tail_while_speaking_then_full_sentence_once_on_finish`、`n170_reply_subtitles_emit_once_per_display_sentence_with_at_most_one_catchup_and_keep_spoken_clauses` 与 `n170_display_sentence_tracker_groups_comma_clauses_and_caps_catchup_at_once`）；小智固件实机跑马灯滑动观感待连设备核验（`unverified`）。
+- **关联**：`crates/moss-voice-server/src/session/{screen,listen,turn,playback}.rs`、`crates/moss-voice-server/src/{conversation.rs,audio/pump.rs}`、`crates/moss-voice-providers/src/text.rs`。
+
 ### 本地语音合成新增 MeloTTS 中英双语 VITS（单女声，适合念英文单词与型号）（2026-11-29）
 
 - **现象**：现有轻量本地合成在朗读夹杂英文单词或模型型号（如“Monday”“Qwen3”）时发音不够自然，缺少专门的中英双语轻量 VITS 模型。

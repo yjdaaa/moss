@@ -334,8 +334,8 @@ fn second_sentence_tts_prefetches_concurrently_while_first_sentence_is_streaming
         vec![
             "听:检查状态",
             "tts:start",
-            "句:收到，正在检查，",
-            "句:嗯。设备状态一切正常。",
+            "句:收到，正在检查，嗯。",
+            "句:设备状态一切正常。",
             "tts:stop",
         ]
     );
@@ -418,8 +418,7 @@ fn primary_tts_failure_automatically_falls_back_to_local_tts_without_dropping_se
         vec![
             "听:测试降级",
             "tts:start",
-            "句:云端本句合成失败，",
-            "句:第二句恢复正常。",
+            "句:云端本句合成失败，第二句恢复正常。",
             "tts:stop",
         ]
     );

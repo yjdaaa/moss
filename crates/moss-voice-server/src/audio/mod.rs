@@ -7,7 +7,7 @@ pub mod vad;
 pub(crate) mod worker;
 
 pub use codec::{OpusDecoder, OpusEncoder, frame_samples, supported_rate};
-pub use pump::{PlaybackPump, PumpStats, PumpTick};
+pub use pump::{DisplaySubtitle, PlaybackPump, PumpMark, PumpStats, PumpTick};
 pub use resample::Resampler;
 pub use vad::{
     ENERGY_VAD_LABEL, EnergyVad, LocalVad, LocalVadFactory, Vad, VadConfig, VadEvent, VadFactory,

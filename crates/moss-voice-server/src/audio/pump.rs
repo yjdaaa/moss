@@ -12,14 +12,58 @@
 //! 本模块不做网络与计时，便于用确定的输入测试。
 
 use std::collections::VecDeque;
+use std::sync::{Arc, Mutex};
+
+use moss_voice_providers::text::DisplaySentenceTracker;
 
 use super::codec::OpusEncoder;
+
+/// 关联到流式回答某一“显示句”的屏幕字幕句柄（n170）。
+#[derive(Clone, Debug)]
+pub struct DisplaySubtitle {
+    tracker: Arc<Mutex<DisplaySentenceTracker>>,
+    clause_end_byte: usize,
+}
+
+impl DisplaySubtitle {
+    pub fn new(tracker: Arc<Mutex<DisplaySentenceTracker>>, clause_end_byte: usize) -> Self {
+        Self {
+            tracker,
+            clause_end_byte,
+        }
+    }
+
+    /// 在本分句首帧实际播出时决定是否下发屏幕 `sentence_start` 字幕。
+    pub fn take_for_playback(&self) -> Option<String> {
+        self.tracker
+            .lock()
+            .ok()
+            .and_then(|mut tracker| tracker.take_for_clause_end(self.clause_end_byte))
+    }
+}
+
+impl PartialEq for DisplaySubtitle {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.tracker, &other.tracker) && self.clause_end_byte == other.clause_end_byte
+    }
+}
+
+impl Eq for DisplaySubtitle {}
+
+/// 随首帧音频返回的句子标记。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PumpMark {
+    /// 实际送去合成并播出的分句文字（用于 `spoken` 与 `sentence_play` 追踪）。
+    pub text: String,
+    /// 流式回答按显示句合并下发的屏幕字幕槽；`None` 表示直接用 `text` 作为字幕。
+    pub display: Option<DisplaySubtitle>,
+}
 
 /// 一次取帧的结果。
 #[derive(Debug, PartialEq, Eq)]
 pub enum PumpTick {
-    /// 发送这一帧；`marks` 为从这一帧开始播放的句子文字（先发文字再发这一帧）
-    Frame { data: Vec<u8>, marks: Vec<String> },
+    /// 发送这一帧；`marks` 为从这一帧开始播放的句子标记（先发字幕再发这一帧）
+    Frame { data: Vec<u8>, marks: Vec<PumpMark> },
     /// 还在攒启动缓冲，或播放中上游暂时供不上：这一拍不发
     Waiting,
     /// 上游已结束且全部发完
@@ -39,8 +83,8 @@ pub struct PlaybackPump {
     sample_rate: u32,
     start_samples: usize,
     pending: VecDeque<i16>,
-    /// （从本段开始累计的样本位置, 句子文字）
-    marks: VecDeque<(u64, String)>,
+    /// （从本段开始累计的样本位置, 句子标记）
+    marks: VecDeque<(u64, PumpMark)>,
     pushed: u64,
     consumed: u64,
     started: bool,
@@ -104,10 +148,21 @@ impl PlaybackPump {
 
     /// 推入一句话：文字在这句音频的第一帧随帧返回。
     pub fn push_marked(&mut self, pcm: &[i16], mark: String) {
+        self.push_marked_with_display(pcm, mark, None);
+    }
+
+    /// 推入一句话并携带可选的显示句字幕槽（n170）。
+    pub fn push_marked_with_display(
+        &mut self,
+        pcm: &[i16],
+        text: String,
+        display: Option<DisplaySubtitle>,
+    ) {
         if !self.finished {
             self.sentence_ended = false;
             self.last_sentence_closed = false;
-            self.marks.push_back((self.pushed, mark));
+            self.marks
+                .push_back((self.pushed, PumpMark { text, display }));
             self.push(pcm);
         }
     }
@@ -177,7 +232,10 @@ impl PlaybackPump {
 
     /// 已推入、还没随帧发出的句子文字（打断时记下“没说出口的”）。
     pub fn pending_marks(&self) -> Vec<String> {
-        self.marks.iter().map(|(_, mark)| mark.clone()).collect()
+        self.marks
+            .iter()
+            .map(|(_, mark)| mark.text.clone())
+            .collect()
     }
 
     /// 当前正在播的这句音频是否已全部推入（后面已有下一句、句尾已标记或上游已结束）。
@@ -245,7 +303,7 @@ impl PlaybackPump {
         }
         if self.finished {
             if !self.marks.is_empty() {
-                let marks: Vec<String> = self.marks.drain(..).map(|(_, mark)| mark).collect();
+                let marks: Vec<PumpMark> = self.marks.drain(..).map(|(_, mark)| mark).collect();
                 self.stats.frames += 1;
                 self.last_level = 0;
                 return self
@@ -384,7 +442,9 @@ mod tests {
         let mut seen = Vec::new();
         loop {
             match pump.next_frame().unwrap() {
-                PumpTick::Frame { marks, .. } => seen.push(marks),
+                PumpTick::Frame { marks, .. } => {
+                    seen.push(marks.into_iter().map(|m| m.text).collect::<Vec<_>>())
+                }
                 PumpTick::Done => break,
                 PumpTick::Waiting => unreachable!(),
             }

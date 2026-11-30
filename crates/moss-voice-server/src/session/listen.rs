@@ -334,7 +334,9 @@ impl<'a> Session<'a> {
             .unwrap_or_default();
         let min_audio_samples = self.samples(INTERIM_STT_MIN_AUDIO_MS);
         let can_push_screen_stt = self.listen.paused.is_none() && self.listen.hold_check.is_none();
-        let mut push_screen_stt = false;
+        let screen_tail =
+            super::screen::tail_fitting_subtitle_units(&corrected, self.subtitle_units());
+        let mut push_screen_stt: Option<String> = None;
         {
             let Phase::Listening(listening) = &mut self.phase else {
                 return Ok(());
@@ -384,16 +386,18 @@ impl<'a> Session<'a> {
                 && listening
                     .last_interim_stt_at
                     .is_none_or(|at| now.duration_since(at) >= INTERIM_STT_COOLDOWN)
-                && moss_voice_providers::text::speakable(&corrected)
+                && moss_voice_providers::text::speakable(&screen_tail)
                 && !crate::fast::is_noise_filler(&corrected)
                 && crate::fast::normalized(&corrected).chars().count() >= 2
-                && self.screen.last_screen_stt.as_deref() != Some(corrected.as_str())
+                && self.screen.last_screen_stt.as_deref() != Some(screen_tail.as_str())
             {
                 listening.last_interim_stt_at = Some(now);
-                push_screen_stt = true;
+                push_screen_stt = Some(screen_tail);
             }
         }
-        if push_screen_stt && !self.send_stt(socket, corrected).await {
+        if let Some(tail) = push_screen_stt
+            && !self.send_stt(socket, tail).await
+        {
             return Err("发送失败".into());
         }
         Ok(())

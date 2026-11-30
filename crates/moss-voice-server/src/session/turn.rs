@@ -1100,7 +1100,11 @@ impl<'a> Session<'a> {
                     *next = Instant::now();
                 }
             }
-            TurnEvent::Speech { text, pcm } => {
+            TurnEvent::Speech {
+                text,
+                pcm,
+                display_subtitle,
+            } => {
                 let Some(turn) = self.turn.as_mut() else {
                     return Ok(());
                 };
@@ -1141,8 +1145,9 @@ impl<'a> Session<'a> {
                 let mut resampler = Resampler::new(pcm.sample_rate, downlink);
                 let samples = resampler.process(&pcm.samples);
                 self.trace_tts_push(&samples);
-                // n145：整句随首帧下发，超过一行由固件底部单行跑马灯自行滚动（与官方链路一致）
-                self.pump.push_marked(&samples, text);
+                // n145 / n170：合成分句音频照旧随首帧推进，屏幕字幕按“显示句”合并下发交由固件单行跑马灯滑动
+                self.pump
+                    .push_marked_with_display(&samples, text, display_subtitle);
                 if let Some(turn) = self.turn.as_mut() {
                     turn.resampler = Some(resampler);
                 }

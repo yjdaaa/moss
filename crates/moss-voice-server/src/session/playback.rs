@@ -57,14 +57,25 @@ impl<'a> Session<'a> {
                         self.music_failed = false;
                         return Err("设备权限已撤销".into());
                     }
-                    for text in marks {
+                    for mark in marks {
+                        let text = mark.text;
+                        let subtitle = match mark.display {
+                            Some(display) => display.take_for_playback(),
+                            None => Some(text.clone()),
+                        };
                         let index = self.turn.as_ref().map_or(0, |turn| turn.spoken.len()) + 1;
                         self.trace_record(
                             "sentence_play",
-                            serde_json::json!({"index": index, "text": text}),
+                            serde_json::json!({
+                                "index": index,
+                                "text": text,
+                                "subtitle": subtitle,
+                            }),
                         );
-                        self.tts(socket, TtsState::SentenceStart, Some(text.clone()))
-                            .await?;
+                        if let Some(screen_text) = subtitle {
+                            self.tts(socket, TtsState::SentenceStart, Some(screen_text))
+                                .await?;
+                        }
                         self.shared.state.inc_spoken_sentences(self.session_id);
                         if let Some(turn) = self.turn.as_mut()
                             && text != crate::conversation::THINKING_WAIT_CUE

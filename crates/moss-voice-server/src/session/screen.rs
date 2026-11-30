@@ -2,7 +2,54 @@
 
 use super::*;
 
+fn subtitle_char_units(c: char) -> usize {
+    if c.is_ascii() { 1 } else { 2 }
+}
+
+/// 截取字符串尾部，使其显示宽度不超过单行上限 `max_units`（半角记 1，汉字等宽字符记 2），避免说话期实时字幕触发固件跑马灯重置。
+pub(crate) fn tail_fitting_subtitle_units(text: &str, max_units: usize) -> String {
+    let trimmed = text.trim();
+    if trimmed.is_empty() || max_units == 0 {
+        return String::new();
+    }
+    let total: usize = trimmed.chars().map(subtitle_char_units).sum();
+    if total <= max_units {
+        return trimmed.to_owned();
+    }
+    let mut used = 0usize;
+    let mut start = trimmed.len();
+    for (idx, ch) in trimmed.char_indices().rev() {
+        let w = subtitle_char_units(ch);
+        if used + w > max_units && used > 0 {
+            break;
+        }
+        used += w;
+        start = idx;
+        if used >= max_units {
+            break;
+        }
+    }
+    trimmed[start..].trim_start().to_owned()
+}
+
 impl<'a> Session<'a> {
+    /// 按设备屏宽与字号估算底栏单行可容纳的半角宽度单位（未知时按 320 px / 20 px 估约 14 个汉字 = 28 单位）。
+    pub(super) fn subtitle_units(&self) -> usize {
+        let width = self
+            .device_mcp
+            .as_ref()
+            .and_then(|d| d.screen_size)
+            .map_or(320, |(w, _)| w);
+        let size = self
+            .screen
+            .text_font_cap
+            .as_ref()
+            .map_or(20, |cap| cap.size)
+            .clamp(12, 40);
+        let chars = (width.saturating_sub(16) / size).saturating_sub(1);
+        (chars as usize * 2).clamp(12, 64)
+    }
+
     /// n70 这台设备是否按全屏画风包显示（单色屏不算）。
     pub(super) fn pack_active(&self) -> bool {
         self.screen.screen_pack

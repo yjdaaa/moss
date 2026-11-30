@@ -402,9 +402,17 @@ pub fn speakable_char_count(text: &str) -> usize {
     text.chars().filter(|c| c.is_alphanumeric()).count()
 }
 
+/// 切句器送出的可朗读分句及其在原始输入流中的字节结束位置。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EmittedClause {
+    pub text: String,
+    pub end_byte: usize,
+}
+
 /// 流式切句器（含极短碎句防抖合并与长复合句气口切分）。
 pub struct Segmenter {
     buffer: String,
+    drained_bytes: usize,
     sent_any: bool,
     since: Option<Instant>,
     min_first_chars: usize,
@@ -417,6 +425,7 @@ impl Default for Segmenter {
     fn default() -> Self {
         Self {
             buffer: String::new(),
+            drained_bytes: 0,
             sent_any: false,
             since: None,
             min_first_chars: DEFAULT_FIRST_PAUSE_MIN_CHARS,
@@ -449,6 +458,14 @@ impl Segmenter {
 
     /// 送入一段增量，返回可以送合成的句子（已清洗）。
     pub fn push(&mut self, delta: &str, now: Instant) -> Vec<String> {
+        self.push_clauses(delta, now)
+            .into_iter()
+            .map(|clause| clause.text)
+            .collect()
+    }
+
+    /// 送入一段增量，返回可送合成的分句及各自在输入流中的字节结束位置。
+    pub fn push_clauses(&mut self, delta: &str, now: Instant) -> Vec<EmittedClause> {
         if self.buffer.is_empty() && !delta.is_empty() {
             self.since = Some(now);
         }
@@ -470,14 +487,26 @@ impl Segmenter {
 
     /// 上游结束：送出剩余内容。
     pub fn finish(&mut self) -> Option<String> {
-        let rest = std::mem::take(&mut self.buffer);
-        self.since = None;
-        let cleaned = clean_for_speech(&rest);
-        speakable(&cleaned).then_some(cleaned)
+        self.finish_clause().map(|clause| clause.text)
     }
 
-    fn emit(&mut self, cut: usize, now: Instant, out: &mut Vec<String>) {
+    /// 上游结束：送出剩余分句及其在输入流中的字节结束位置。
+    pub fn finish_clause(&mut self) -> Option<EmittedClause> {
+        let rest = std::mem::take(&mut self.buffer);
+        self.drained_bytes += rest.len();
+        let end_byte = self.drained_bytes;
+        self.since = None;
+        let cleaned = clean_for_speech(&rest);
+        speakable(&cleaned).then_some(EmittedClause {
+            text: cleaned,
+            end_byte,
+        })
+    }
+
+    fn emit(&mut self, cut: usize, now: Instant, out: &mut Vec<EmittedClause>) {
         let piece: String = self.buffer.drain(..cut).collect();
+        self.drained_bytes += cut;
+        let end_byte = self.drained_bytes;
         self.since = if self.buffer.is_empty() {
             None
         } else {
@@ -486,7 +515,10 @@ impl Segmenter {
         let cleaned = clean_for_speech(&piece);
         if speakable(&cleaned) {
             self.sent_any = true;
-            out.push(cleaned);
+            out.push(EmittedClause {
+                text: cleaned,
+                end_byte,
+            });
         }
     }
 
@@ -589,6 +621,200 @@ impl Segmenter {
                 true
             })
             .map(|(at, c)| at + c.len_utf8())
+    }
+}
+
+fn is_closing_quote(c: char) -> bool {
+    matches!(c, '”' | '’' | '"' | '）' | ')' | '」' | '』' | '》')
+}
+
+fn is_sentence_punct(c: char) -> bool {
+    matches!(c, '。' | '！' | '？' | '!' | '?')
+}
+
+fn find_display_cut(raw: &str) -> Option<usize> {
+    let mut chars = raw.char_indices().peekable();
+    while let Some((at, c)) = chars.next() {
+        let mut end = at + c.len_utf8();
+        if c == '\n' {
+            return Some(end);
+        }
+        if is_sentence_punct(c) {
+            if speakable_char_count(&raw[..end]) >= DEFAULT_NEXT_END_MIN_CHARS {
+                while let Some(&(_, next)) = chars.peek() {
+                    if is_sentence_punct(next) || is_closing_quote(next) {
+                        end += next.len_utf8();
+                        chars.next();
+                    } else {
+                        break;
+                    }
+                }
+                return Some(end);
+            }
+            continue;
+        }
+        if c == '.'
+            && chars.peek().is_some_and(|(_, next)| next.is_whitespace())
+            && speakable_char_count(&raw[..end]) >= DEFAULT_NEXT_END_MIN_CHARS
+        {
+            return Some(end);
+        }
+    }
+    None
+}
+
+#[derive(Debug, Clone)]
+struct DisplaySentenceEntry {
+    start_byte: usize,
+    end_byte: usize,
+    text: String,
+    complete: bool,
+    emitted_count: u8,
+    last_emitted: String,
+}
+
+/// 按“显示句”（到 `。！？`、英文句末 `. ` 或换行为止）跟踪屏幕字幕（n170）：
+/// - 同一显示句的第一段合成分句开始播放时，下发当时已生成的整句文字；
+/// - 若首段开播时显示句尚未生成完，允许在该句后续第一个分句开播时最多补发一次完整整句；
+/// - 同一显示句的其余分句不再重发字幕，避免固件单行跑马灯中途重置。
+#[derive(Debug, Default)]
+pub struct DisplaySentenceTracker {
+    raw_current: String,
+    cursor: usize,
+    sentences: Vec<DisplaySentenceEntry>,
+}
+
+impl DisplaySentenceTracker {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// 推入一段已滤除 `<think>` 的流式文本。
+    pub fn push(&mut self, delta: &str) {
+        if delta.is_empty() {
+            return;
+        }
+        self.raw_current.push_str(delta);
+        while let Some(cut) = find_display_cut(&self.raw_current) {
+            let piece: String = self.raw_current.drain(..cut).collect();
+            let span_start = self.cursor;
+            self.cursor += cut;
+            let span_end = self.cursor;
+            let cleaned = clean_for_speech(&piece);
+            if speakable(&cleaned) {
+                if let Some(last) = self.sentences.last_mut()
+                    && !last.complete
+                {
+                    last.end_byte = span_end;
+                    last.text = cleaned;
+                    last.complete = true;
+                } else {
+                    self.sentences.push(DisplaySentenceEntry {
+                        start_byte: span_start,
+                        end_byte: span_end,
+                        text: cleaned,
+                        complete: true,
+                        emitted_count: 0,
+                        last_emitted: String::new(),
+                    });
+                }
+            } else if self
+                .sentences
+                .last()
+                .is_some_and(|s| !s.complete && s.emitted_count == 0)
+            {
+                self.sentences.pop();
+            } else if let Some(last) = self.sentences.last_mut()
+                && !last.complete
+            {
+                last.end_byte = span_end;
+                last.complete = true;
+            }
+        }
+        if !self.raw_current.is_empty() {
+            let partial = clean_for_speech(&self.raw_current);
+            let span_end = self.cursor + self.raw_current.len();
+            if speakable(&partial) {
+                if let Some(last) = self.sentences.last_mut()
+                    && !last.complete
+                {
+                    last.end_byte = span_end;
+                    last.text = partial;
+                } else {
+                    self.sentences.push(DisplaySentenceEntry {
+                        start_byte: self.cursor,
+                        end_byte: span_end,
+                        text: partial,
+                        complete: false,
+                        emitted_count: 0,
+                        last_emitted: String::new(),
+                    });
+                }
+            }
+        }
+    }
+
+    /// 流式输出结束，将末尾未闭合的显示句标为完整。
+    pub fn finish(&mut self) {
+        let rest = std::mem::take(&mut self.raw_current);
+        let span_start = self.cursor;
+        self.cursor += rest.len();
+        let span_end = self.cursor;
+        let cleaned = clean_for_speech(&rest);
+        if speakable(&cleaned) {
+            if let Some(last) = self.sentences.last_mut()
+                && !last.complete
+            {
+                last.end_byte = span_end;
+                last.text = cleaned;
+                last.complete = true;
+            } else {
+                self.sentences.push(DisplaySentenceEntry {
+                    start_byte: span_start,
+                    end_byte: span_end,
+                    text: cleaned,
+                    complete: true,
+                    emitted_count: 0,
+                    last_emitted: String::new(),
+                });
+            }
+        } else if let Some(last) = self.sentences.last_mut()
+            && !last.complete
+        {
+            last.end_byte = span_end;
+            last.complete = true;
+        }
+    }
+
+    /// 当字节结束位置为 `clause_end_byte` 的合成分句首帧开始播放时，返回本次是否需要下发 `sentence_start` 字幕。
+    pub fn take_for_clause_end(&mut self, clause_end_byte: usize) -> Option<String> {
+        if self.sentences.is_empty() {
+            return None;
+        }
+        let target = clause_end_byte.saturating_sub(1);
+        let idx = self
+            .sentences
+            .iter()
+            .rposition(|entry| entry.start_byte <= target)
+            .unwrap_or(0);
+        let entry = &mut self.sentences[idx];
+        match entry.emitted_count {
+            0 => {
+                entry.emitted_count = if entry.complete { 2 } else { 1 };
+                entry.last_emitted.clone_from(&entry.text);
+                Some(entry.text.clone())
+            }
+            1 => {
+                entry.emitted_count = 2;
+                if entry.text != entry.last_emitted {
+                    entry.last_emitted.clone_from(&entry.text);
+                    Some(entry.text.clone())
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        }
     }
 }
 
@@ -811,5 +1037,73 @@ mod tests {
         assert_eq!(open.finish(), "");
         assert_eq!(strip_think("<think>想一想</think>\n好的。"), "好的。");
         assert_eq!(strip_think("好的。"), "好的。");
+    }
+
+    #[test]
+    fn n170_display_sentence_tracker_groups_comma_clauses_and_caps_catchup_at_once() {
+        let now = Instant::now();
+        // 1. 快流式：同一显示句含 3 个逗号合成分句，整句提前就绪时只下发 1 次，句号与换行后正常切换
+        let full = "第一段满六个字逗号，第二段继续往下说满十八个字再来一个逗号，最后再认真核对一遍焦距才收尾。接着是新的一句话！\n第三行提醒也要看清";
+        let mut seg = Segmenter::new();
+        let mut tracker = DisplaySentenceTracker::new();
+        tracker.push(full);
+        tracker.finish();
+        let mut clauses = seg.push_clauses(full, now);
+        clauses.extend(seg.finish_clause());
+        assert_eq!(
+            clauses.iter().map(|c| c.text.as_str()).collect::<Vec<_>>(),
+            vec![
+                "第一段满六个字逗号，",
+                "第二段继续往下说满十八个字再来一个逗号，",
+                "最后再认真核对一遍焦距才收尾。",
+                "接着是新的一句话！",
+                "第三行提醒也要看清",
+            ]
+        );
+        let emitted: Vec<Option<String>> = clauses
+            .iter()
+            .map(|c| tracker.take_for_clause_end(c.end_byte))
+            .collect();
+        assert_eq!(
+            emitted,
+            vec![
+                Some("第一段满六个字逗号，第二段继续往下说满十八个字再来一个逗号，最后再认真核对一遍焦距才收尾。".into()),
+                None,
+                None,
+                Some("接着是新的一句话！".into()),
+                Some("第三行提醒也要看清".into()),
+            ]
+        );
+
+        // 2. 慢流式：首段开播时整句尚未生成完，后续第 1 个分句开播时最多补发 1 次，第 3 分句绝不再重发
+        let mut slow_seg = Segmenter::new();
+        let mut slow_tracker = DisplaySentenceTracker::new();
+        let d1 = "第一段满六个字逗号，第二段先吐一半";
+        slow_tracker.push(d1);
+        let c1 = slow_seg.push_clauses(d1, now);
+        assert_eq!(c1.len(), 1);
+        assert_eq!(
+            slow_tracker.take_for_clause_end(c1[0].end_byte),
+            Some("第一段满六个字逗号，第二段先吐一半".into())
+        );
+
+        let d2 = "继续往下凑满十八个字再来逗号，第三段还在半路继续往下讲";
+        slow_tracker.push(d2);
+        let c2 = slow_seg.push_clauses(d2, now);
+        assert_eq!(c2.len(), 1);
+        // 后续第 1 个分句开播：补发 1 次当前已知部分
+        assert_eq!(
+            slow_tracker.take_for_clause_end(c2[0].end_byte),
+            Some("第一段满六个字逗号，第二段先吐一半继续往下凑满十八个字再来逗号，第三段还在半路继续往下讲".into())
+        );
+
+        let d3 = "最后收尾到句号。";
+        slow_tracker.push(d3);
+        slow_tracker.finish();
+        let mut c3 = slow_seg.push_clauses(d3, now);
+        c3.extend(slow_seg.finish_clause());
+        assert_eq!(c3.len(), 1);
+        // 已经补发过 1 次，同一显示句的第 3 分句不再重发
+        assert_eq!(slow_tracker.take_for_clause_end(c3[0].end_byte), None);
     }
 }
