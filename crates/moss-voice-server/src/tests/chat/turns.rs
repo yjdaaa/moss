@@ -75,10 +75,13 @@ fn answer_is_spoken_sentence_by_sentence_with_synced_text_and_history() {
             .count(),
         10
     );
-    assert_eq!(
-        *fakes.tts.said.lock().unwrap(),
-        vec!["你好，我是 MOSS。", "很高兴见到你。"]
-    );
+    // 每句合成经 tokio::spawn 启动且播放第 1 句时会提前预取第 2 句，多线程首次轮询顺序不保证；
+    // 实际播放顺序已由上方的字幕顺序与帧位置断言、下方的对话历史断言覆盖，这里按多重集合核对合成文本。
+    let mut said = fakes.tts.said.lock().unwrap().clone();
+    said.sort();
+    let mut expected_said = vec!["你好，我是 MOSS。".to_owned(), "很高兴见到你。".to_owned()];
+    expected_said.sort();
+    assert_eq!(said, expected_said);
     // 1000 ms 在设备端编成 17 个 60 ms 帧（最后一帧补零），识别收到全部 17 × 960 个样本
     assert_eq!(
         fakes.asr.heard.lock().unwrap()[0],
