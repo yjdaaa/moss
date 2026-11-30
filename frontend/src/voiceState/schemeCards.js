@@ -16,7 +16,8 @@ export const VOICE_SCHEME_CARDS = [
   {
     id: "moss_recommended",
     title: "当前最稳 · MOSS 推荐",
-    modelsLine: "听：Silero v6.2 + 命令词抗噪 ｜ 识别：Qwen3-ASR ｜ 说：Qwen3-TTS 1.7B ｜ 大模型：沿用当前",
+    modelSegments: ["听：Silero v6.2 + 命令词抗噪", "识别：Qwen3-ASR", "说：Qwen3-TTS 1.7B", "大模型：沿用当前"],
+    modelsLine: "听：Silero v6.2 + 命令词抗噪 · 识别：Qwen3-ASR · 说：Qwen3-TTS 1.7B · 大模型：沿用当前",
     publishedSpeed: null,
     realWorldNote: "小智真机实测（独显 + 云端大模型）：说完约 1.7 秒开口，开本地 Jev 约 2.4 秒",
     vad: "silero_vad_v6",
@@ -29,7 +30,8 @@ export const VOICE_SCHEME_CARDS = [
   {
     id: "echokit",
     title: "全本地省钱 · 参考 EchoKit",
-    modelsLine: "听：Silero v6.2 ｜ 识别：SenseVoice ｜ 说：Kokoro ｜ 大模型：沿用当前",
+    modelSegments: ["听：Silero v6.2", "识别：SenseVoice", "说：Kokoro", "大模型：沿用当前"],
+    modelsLine: "听：Silero v6.2 · 识别：SenseVoice · 说：Kokoro · 大模型：沿用当前",
     publishedSpeed: "用户反馈本机全本地约 0.7 秒开口（个例，非统一测试）",
     vad: "silero_vad_v6",
     kws: null,
@@ -41,7 +43,8 @@ export const VOICE_SCHEME_CARDS = [
   {
     id: "pipecat",
     title: "判停优先 · 参考 Pipecat",
-    modelsLine: "听：Silero v6.2 ｜ 判断说完：Smart Turn ｜ 识别：流式 Zipformer ｜ 说：Kokoro ｜ 大模型：沿用当前",
+    modelSegments: ["听：Silero v6.2", "判断说完：Smart Turn", "识别：流式 Zipformer", "说：Kokoro", "大模型：沿用当前"],
+    modelsLine: "听：Silero v6.2 · 判断说完：Smart Turn · 识别：流式 Zipformer · 说：Kokoro · 大模型：沿用当前",
     publishedSpeed: "第三方测：云端组合约 0.41 秒开口（Deepgram+Claude+Cartesia，未公开测试方法）",
     vad: "silero_vad_v6",
     kws: null,
@@ -53,7 +56,8 @@ export const VOICE_SCHEME_CARDS = [
   {
     id: "ten",
     title: "TEN 风格 · 参考声网 TEN",
-    modelsLine: "听：TEN VAD ｜ 判断说完：Smart Turn ｜ 识别：流式 Zipformer ｜ 说：Kokoro ｜ 大模型：沿用当前",
+    modelSegments: ["听：TEN VAD", "判断说完：Smart Turn", "识别：流式 Zipformer", "说：Kokoro", "大模型：沿用当前"],
+    modelsLine: "听：TEN VAD · 判断说完：Smart Turn · 识别：流式 Zipformer · 说：Kokoro · 大模型：沿用当前",
     publishedSpeed: "声网建议：识别 0.4～0.7 秒 + 大模型首字 0.25～1 秒（预算，非实测）",
     vad: "ten_vad",
     kws: null,
@@ -189,9 +193,11 @@ export function schemeCardView(scheme, status, opts = {}) {
   const cachedMs = opts.latencies?.[scheme.id];
   const measured = typeof cachedMs === "number" && Number.isFinite(cachedMs) && cachedMs >= 0;
 
-  const modelSegments = String(scheme.modelsLine || "")
-    .split(/\s*｜\s*/)
-    .filter(Boolean);
+  const modelSegments = Array.isArray(scheme.modelSegments)
+    ? scheme.modelSegments.filter(Boolean)
+    : String(scheme.modelsLine || "")
+        .split(/\s*(?:｜|·)\s*/)
+        .filter(Boolean);
 
   return {
     id: scheme.id,

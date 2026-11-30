@@ -43,6 +43,11 @@ test("n165 方案卡片映射的模型 ID 全部存在于后端本地模型清�
       assert.ok(catalogIds.has(id), `方案 ${card.id} 引用的模型 ${id} 必须存在于 local_models.rs`);
     }
     assert.match(card.modelsLine, /大模型：沿用当前/, `${card.id} 注明大模型沿用当前`);
+    assert.ok(Array.isArray(card.modelSegments) && card.modelSegments.includes("大模型：沿用当前"));
+    assert.doesNotMatch(card.modelsLine, /｜/, `${card.id} 不再含竖线分隔符`);
+    for (const seg of card.modelSegments) {
+      assert.doesNotMatch(seg, /｜/, `${card.id} 标签分段不含竖线分隔符`);
+    }
 
     const patch = comboPatch(card);
     assert.equal("llm" in patch, false, "不改大模型开关");
@@ -221,7 +226,9 @@ test("n165 方案卡片按钮状态（未下载 / 下载中百分比 / 失败重
     assert.match(html, /id="voice-scheme-real-moss_recommended"/, "MOSS 推荐展示小智真机实测速度");
     assert.match(html, /id="voice-scheme-issue-input"/, "方案区底部展示手动问题输入框");
     assert.match(html, /id="voice-scheme-copy-diagnose"/, "方案区底部展示只读排查提示词复制按钮");
+    assert.match(html, /<span class="voice-scheme-seg">听：TEN VAD<\/span>/, "首段也为独立胶囊标签");
     assert.match(html, /<span class="voice-scheme-seg">大模型：沿用当前<\/span>/, "每段模型说明独立包裹不断行");
+    assert.doesNotMatch(html, /voice-scheme-sep|｜/, "卡片不渲染任何竖线分隔符，换行绝不留孤立符号");
     assert.match(html, /id="voice-scheme-apply-ten"[^>]*disabled=""[^>]*>使用中</);
   } finally {
     await server.close();

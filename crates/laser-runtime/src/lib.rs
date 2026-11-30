@@ -1050,6 +1050,7 @@ mod tests {
             simulated: true,
             bench_window: false,
             voice_to_voice_ms: None,
+            audio_expected: Some(false),
         })
         .unwrap();
         db.append_voice_chat_log(&VoiceChatLogRecord {
@@ -1069,6 +1070,7 @@ mod tests {
             simulated: true,
             bench_window: true,
             voice_to_voice_ms: Some(920),
+            audio_expected: Some(true),
         })
         .unwrap();
         db.append_voice_chat_log(&VoiceChatLogRecord {
@@ -1088,18 +1090,125 @@ mod tests {
             simulated: false,
             bench_window: false,
             voice_to_voice_ms: Some(1_180),
+            audio_expected: Some(true),
         })
         .unwrap();
         let rows = db.list_voice_chat_logs(10).unwrap();
         assert_eq!(rows.len(), 3);
         assert!(!rows[0].simulated && !rows[0].bench_window);
         assert_eq!(rows[0].voice_to_voice_ms, Some(1_180));
+        assert_eq!(rows[0].audio_expected, Some(true));
         assert!(rows[1].simulated && rows[1].bench_window);
         assert_eq!(rows[1].voice_to_voice_ms, Some(920));
+        assert_eq!(rows[1].audio_expected, Some(true));
         assert!(rows[2].simulated && !rows[2].bench_window);
         assert_eq!(
             rows[2].voice_to_voice_ms, None,
             "未出声/文字注入记为空而非 0"
+        );
+        assert_eq!(rows[2].audio_expected, Some(false));
+    }
+
+    #[test]
+    fn schema_v24_migrates_legacy_voice_chat_logs_with_null_audio_expected_and_round_trips() {
+        let db = RuntimeDb::open_memory().unwrap();
+        assert_eq!(db.schema_version().unwrap(), SCHEMA_VERSION);
+
+        // 模拟迁移前的 v23 库：表无 audio_expected 列，且存有一条 2026-11-12 之前无 spoken 的旧记录
+        db.connection
+            .execute_batch(
+                "DROP TABLE voice_chat_logs;
+                 CREATE TABLE voice_chat_logs(
+                   id INTEGER PRIMARY KEY AUTOINCREMENT,
+                   at_ms INTEGER NOT NULL,
+                   device_id TEXT NOT NULL,
+                   session_id TEXT NOT NULL,
+                   turn INTEGER NOT NULL,
+                   raw_asr TEXT NOT NULL,
+                   corrected_asr TEXT NOT NULL,
+                   reply TEXT NOT NULL,
+                   spoken TEXT NOT NULL DEFAULT '',
+                   tools_json TEXT NOT NULL DEFAULT '[]',
+                   outcome TEXT NOT NULL,
+                   truncated INTEGER NOT NULL DEFAULT 0 CHECK(truncated IN (0, 1)),
+                   tools_dropped INTEGER NOT NULL DEFAULT 0,
+                   simulated INTEGER NOT NULL DEFAULT 0 CHECK(simulated IN (0, 1)),
+                   bench_window INTEGER NOT NULL DEFAULT 0 CHECK(bench_window IN (0, 1)),
+                   voice_to_voice_ms INTEGER,
+                   created_at REAL NOT NULL,
+                   updated_at REAL NOT NULL
+                 );
+                 INSERT INTO voice_chat_logs(
+                   at_ms, device_id, session_id, turn, raw_asr, corrected_asr, reply, spoken,
+                   tools_json, outcome, truncated, tools_dropped, simulated, bench_window,
+                   voice_to_voice_ms, created_at, updated_at
+                 ) VALUES(
+                   1788000000000, 'dev-old', 'sess-old', 1, '旧问题', '旧问题', '旧回复', '',
+                   '[]', 'done', 0, 0, 0, 0, NULL, 1788000000.0, 1788000000.0
+                 );
+                 DELETE FROM schema_version WHERE version >= 24;",
+            )
+            .unwrap();
+        assert_eq!(db.schema_version().unwrap(), 23);
+
+        // 执行迁移并校验幂等性
+        db.migrate().unwrap();
+        assert_eq!(db.schema_version().unwrap(), 24);
+        db.migrate().unwrap();
+        assert_eq!(db.schema_version().unwrap(), 24);
+
+        // 追加新记录：静音待机 Some(false) 与正常出声轮次 Some(true)
+        db.append_voice_chat_log(&VoiceChatLogRecord {
+            id: 0,
+            at_ms: 1_790_000_010_000,
+            device_id: "dev-silent".into(),
+            session_id: "sess-silent".into(),
+            turn: 2,
+            raw_asr: "待机文字".into(),
+            corrected_asr: "待机文字".into(),
+            reply: "已记录".into(),
+            spoken: String::new(),
+            tools_json: "[]".into(),
+            outcome: "done".into(),
+            truncated: false,
+            tools_dropped: 0,
+            simulated: true,
+            bench_window: false,
+            voice_to_voice_ms: None,
+            audio_expected: Some(false),
+        })
+        .unwrap();
+        db.append_voice_chat_log(&VoiceChatLogRecord {
+            id: 0,
+            at_ms: 1_790_000_020_000,
+            device_id: "dev-live".into(),
+            session_id: "sess-live".into(),
+            turn: 3,
+            raw_asr: "现在几点".into(),
+            corrected_asr: "现在几点".into(),
+            reply: "下午两点。".into(),
+            spoken: String::new(),
+            tools_json: "[]".into(),
+            outcome: "tts_failed".into(),
+            truncated: false,
+            tools_dropped: 0,
+            simulated: false,
+            bench_window: false,
+            voice_to_voice_ms: None,
+            audio_expected: Some(true),
+        })
+        .unwrap();
+
+        let rows = db.list_voice_chat_logs(10).unwrap();
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows[0].device_id, "dev-live");
+        assert_eq!(rows[0].audio_expected, Some(true));
+        assert_eq!(rows[1].device_id, "dev-silent");
+        assert_eq!(rows[1].audio_expected, Some(false));
+        assert_eq!(rows[2].device_id, "dev-old");
+        assert_eq!(
+            rows[2].audio_expected, None,
+            "迁移前的旧记录 audio_expected 列为 NULL，读出必须为 None"
         );
     }
 }

@@ -87,6 +87,8 @@ impl<'a> Session<'a> {
                         .debug_corrected_asr
                         .take()
                         .unwrap_or_else(|| raw_asr.clone());
+                    let audio_expected =
+                        Some(!turn.device_silent && turn.input_source != "text_inject");
                     if let Some((scrubbed, epoch)) =
                         self.shared.state.finish_debug_trace_with_epoch(
                             crate::TurnDebugTrace {
@@ -109,6 +111,7 @@ impl<'a> Session<'a> {
                                 input_source: turn.input_source.into(),
                                 trace_audio_file: turn.trace_audio_file.clone(),
                                 voice_to_voice_ms,
+                                audio_expected,
                             },
                             captured_epoch,
                         )

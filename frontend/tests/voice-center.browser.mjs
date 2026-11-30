@@ -73,6 +73,7 @@ try {
           reply: "已准备 3 毫米椴木预览，确认开始吗？",
           spoken: "已准备 3 毫米椴木预览，",
           outcome: "interrupted",
+          audio_expected: true,
           issue: null,
         },
       ],
@@ -1665,15 +1666,54 @@ try {
   await page.locator("#voice-debug-trace-switch").uncheck();
   assert.equal(state.builtin.debug_enabled, false, "关闭开关暂停记录新对话");
   assert.equal(state.builtin.debug_traces.length, 1, "关闭开关不误删已落盘历史记录");
-  // n158：整轮合成失败 0 帧播出（spoken 为空）时，卡片显式标出「合成失败未出声」与「实际播报：未播出声音」
-  state.builtin.debug_traces[0] = {
-    ...state.builtin.debug_traces[0],
-    spoken: "",
-    outcome: "tts_failed",
-  };
+  // n158 / n173：本应出声（audio_expected === true）但 0 帧播出（spoken 为空）时标出「实际播报：未播出声音」；
+  // 静音待机（audio_expected: false）与缺该字段的旧记录不误标
+  state.builtin.debug_traces = [
+    {
+      ...state.builtin.debug_traces[0],
+      spoken: "",
+      outcome: "tts_failed",
+      audio_expected: true,
+    },
+    {
+      id: 2,
+      at_ms: 1_790_000_090_000,
+      date: "2026-11-29",
+      has_audio: false,
+      device_id: "aa:bb:cc:11:22:33",
+      session_id: "s-silent",
+      turn: 1,
+      at: 1_790_000_090,
+      raw_asr: "待机文字测试",
+      corrected_asr: "待机文字测试",
+      tools: [],
+      reply: "好的，已记录。",
+      spoken: "",
+      outcome: "done",
+      simulated: true,
+      audio_expected: false,
+    },
+    {
+      id: 3,
+      at_ms: 1_788_000_000_000,
+      date: "2026-11-10",
+      has_audio: false,
+      device_id: "aa:bb:cc:11:22:33",
+      session_id: "s-legacy",
+      turn: 1,
+      at: 1_788_000_000,
+      raw_asr: "旧问题",
+      corrected_asr: "旧问题",
+      tools: [],
+      reply: "旧记录未存 spoken",
+      spoken: "",
+      outcome: "done",
+    },
+  ];
   await page.locator("#voice-debug-trace-switch").check();
   await page.locator("#voice-live-debug").getByText("合成失败未出声").waitFor();
   await page.locator("#voice-live-debug [data-unspoken-warning]").getByText("未播出声音").waitFor();
+  assert.equal(await page.locator("#voice-live-debug [data-unspoken-warning]").count(), 1, "仅本应出声轮次标出未播出声音，静音待机与旧记录不误标");
 
   // 8c. n51 + n52（n69 起在“设备”标签）：在线小智硬件快捷控制（320×240 彩屏识别、一键静音记忆 0%、投送雕刻预览、一键切换长按说话抗噪模式）
   await tab("服务").click();
@@ -1965,6 +2005,7 @@ try {
     els.map((el) => getComputedStyle(el).whiteSpace),
   );
   assert.ok(segWrapStyles.length === 5 && segWrapStyles.every((ws) => ws === "nowrap"), "每段模型键值整体 nowrap 不断开");
+  assert.doesNotMatch(await page.locator("#voice-scheme-cards").innerText(), /｜/, "方案卡片不出现竖线分隔符");
   assert.equal(await page.locator("#voice-scheme-pub-moss_recommended").count(), 0, "MOSS 推荐不写外部公布速度");
   assert.match(await page.locator("#voice-scheme-real-moss_recommended").innerText(), /1\.7 秒.*2\.4 秒/, "MOSS 推荐展示小智真机实测参考");
   await page.evaluate(() => {

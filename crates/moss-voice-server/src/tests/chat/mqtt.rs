@@ -890,6 +890,7 @@ fn mqtt_idle_text_inject_skips_device_tts_and_goodbye_so_device_stays_idle() {
     let (_, body) = ota(&server, Some(DEVICE));
     let token = body["mqtt"]["password"].as_str().unwrap().to_owned();
 
+    server.set_debug_enabled(true);
     // 常连登录，但不发 hello（保持待机态，不打开 UDP 语音通道）
     let (mut device, accepted) = MqttDevice::connect(ports.port, CLIENT, DEVICE, &token);
     assert_eq!(accepted, 0);
@@ -974,6 +975,19 @@ fn mqtt_idle_text_inject_skips_device_tts_and_goodbye_so_device_stays_idle() {
     }
     assert_eq!(server.status().sessions.len(), 1, "设备保持常连在线");
     assert_eq!(server.status().sessions[0].state, "idle");
+    let silent_traces = server.status().debug_traces;
+    assert!(
+        silent_traces
+            .iter()
+            .any(|t| t.raw_asr == "随便测试一句" && t.audio_expected == Some(false)),
+        "常连静音待机轮次的 audio_expected 必须记为 Some(false)：{silent_traces:?}"
+    );
+    assert!(
+        silent_traces
+            .iter()
+            .all(|t| t.audio_expected == Some(false)),
+        "常连静音待机全部轮次 audio_expected 均应为 Some(false)：{silent_traces:?}"
+    );
     server.stop();
 }
 

@@ -4,6 +4,13 @@
 
 ## [Unreleased]
 
+### 修复方案卡片换行残留“｜”分隔符，以及静音待机与历史旧记录误标“未播出声音”（2026-11-29）
+
+- **现象**：语音中心「一键套用方案」窄卡片换行时行尾会残留孤立的“｜”分隔符；「对话记录与排障」会把本来就不出声的常连静音待机轮次及 2026-11-12 前未记 `spoken` 的历史记录误标为“实际播报：未播出声音”。
+- **根因与修复**：按内置语音技术书 n173：① 方案卡片去掉“｜”分隔符，每段“名称：值”改为不换行的胶囊小标签（复用现有样式令牌、靠间距分隔，不加 `backdrop-filter`）；② `TurnDebugTrace` 与 `voice_chat_logs`（SQLite schema v24 可空列迁移，旧行为 `NULL`）新增可选 `audio_expected: Option<bool>`（非静音待机且非纯文字直通写 `true`，静音待机或纯文字直通写 `false`），前端 `isVoiceTurnUnspoken` 仅在 `audio_expected === true` 且有回复、`spoken` 为空、非点歌/中途打断时显示“实际播报：未播出声音”，`false` 或缺失一律不显示。
+- **验证**：`node scripts/verify.mjs --affected --fmt-write` 通过（覆盖 `schema_v24_migrates_legacy_voice_chat_logs_with_null_audio_expected_and_round_trips`、`n158_all_tts_sentences_failing_marks_tts_failed_and_skips_history_and_memory`、`mqtt_idle_text_inject_skips_device_tts_and_goodbye_so_device_stays_idle`、`voiceDiagnostics.test.mjs`、`voiceSchemeCards.test.mjs` 与 `renderBudget.test.mjs`）。
+- **关联**：`frontend/src/components/voice-builtin/{SchemeCardsSection,LiveDebugTraces}.jsx`、`frontend/src/voiceState/{schemeCards,diagnostics}.js`、`frontend/src/styles/09-voice-center.css`、`crates/moss-voice-server/src/{state.rs,session/lifecycle.rs}`、`crates/laser-runtime/src/db/{mod,migrate,voice}.rs`、`crates/moss-voice-host/src/builtin/{devices,status}.rs`。
+
 ### 一键套用方案与联调面板新增手动问题输入框及只读排查提示词，更新真机实测速度（2026-11-30）
 
 - **现象**：试跑或日常使用语音方案觉得哪里不对时，若未提前逐条标记问题轮次，缺少随手写下症状并一键复制只读 AI 排查提示词的快捷入口；同时推荐方案切换独显 `Qwen3-TTS 1.7B` 后尚未写入小智真机实测速度参考。

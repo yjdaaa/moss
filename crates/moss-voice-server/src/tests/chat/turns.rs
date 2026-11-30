@@ -286,11 +286,13 @@ fn n158_all_tts_sentences_failing_marks_tts_failed_and_skips_history_and_memory(
     });
     let status1 = server.status();
     assert!(
-        status1
-            .debug_traces
-            .iter()
-            .any(|t| t.raw_asr == "第一问" && t.outcome == "tts_failed" && t.spoken.is_empty()),
-        "debug_traces 应记录 tts_failed 且 spoken 为空：{:?}",
+        status1.debug_traces.iter().any(|t| {
+            t.raw_asr == "第一问"
+                && t.outcome == "tts_failed"
+                && t.spoken.is_empty()
+                && t.audio_expected == Some(true)
+        }),
+        "debug_traces 应记录 tts_failed、spoken 为空且 audio_expected=Some(true)：{:?}",
         status1.debug_traces
     );
 
@@ -312,6 +314,21 @@ fn n158_all_tts_sentences_failing_marks_tts_failed_and_skips_history_and_memory(
     assert_eq!(
         third_items,
         vec!["听:第三问", "tts:start", "句:这次正常出声了。", "tts:stop"]
+    );
+    wait_until("第 3 轮正常出声记录落盘", || {
+        server
+            .status()
+            .debug_traces
+            .iter()
+            .any(|t| t.raw_asr == "第三问" && t.outcome == "done")
+    });
+    assert!(
+        server
+            .status()
+            .debug_traces
+            .iter()
+            .all(|t| t.audio_expected == Some(true)),
+        "非静音待机、非纯文字直通的正常语音轮次 audio_expected 均应为 Some(true)"
     );
     let seen = fakes.llm.seen.lock().unwrap();
     let last_prompt = &seen.last().unwrap().0;

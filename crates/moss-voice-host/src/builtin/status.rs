@@ -454,6 +454,9 @@ impl BuiltinVoice {
                         let voice_to_voice_ms = r
                             .voice_to_voice_ms
                             .or_else(|| mem_trace.and_then(|t| t.voice_to_voice_ms));
+                        let audio_expected = r
+                            .audio_expected
+                            .or_else(|| mem_trace.and_then(|t| t.audio_expected));
 
                         serde_json::json!({
                             "id": r.id,
@@ -470,6 +473,7 @@ impl BuiltinVoice {
                             "spoken": r.spoken,
                             "outcome": r.outcome,
                             "voice_to_voice_ms": voice_to_voice_ms,
+                            "audio_expected": audio_expected,
                             "truncated": r.truncated,
                             "tools_dropped": usize::try_from(r.tools_dropped.max(0)).unwrap_or(0),
                             "simulated": r.simulated,

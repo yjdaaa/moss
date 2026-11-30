@@ -587,6 +587,24 @@ impl RuntimeDb {
                 "INSERT INTO schema_version(version,applied_at) VALUES(23,unixepoch());",
             )?;
         }
+        if current.unwrap_or(0) < 24 {
+            // 2026-11-29（n173）：voice_chat_logs 增加可空 audio_expected 列，记录单轮是否本应向设备出声（1=是、0=否；旧记录为 NULL）。
+            let existing = {
+                let mut statement =
+                    tx.prepare("SELECT name FROM pragma_table_info('voice_chat_logs')")?;
+                statement
+                    .query_map([], |r| r.get::<_, String>(0))?
+                    .collect::<Result<Vec<_>, _>>()?
+            };
+            if !existing.iter().any(|name| name == "audio_expected") {
+                tx.execute_batch(
+                    "ALTER TABLE voice_chat_logs ADD COLUMN audio_expected INTEGER CHECK(audio_expected IS NULL OR audio_expected IN (0, 1));",
+                )?;
+            }
+            tx.execute_batch(
+                "INSERT INTO schema_version(version,applied_at) VALUES(24,unixepoch());",
+            )?;
+        }
         tx.commit()?;
         Ok(())
     }

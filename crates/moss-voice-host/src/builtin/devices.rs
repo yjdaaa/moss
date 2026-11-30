@@ -240,6 +240,7 @@ impl DeviceRegistry for DbRegistry {
             simulated: trace.simulated,
             bench_window: trace.bench_window,
             voice_to_voice_ms: trace.voice_to_voice_ms,
+            audio_expected: trace.audio_expected,
         };
         if let Ok(db) = self.db.lock() {
             // 拿锁后二次核验开关与代次，保证与清空/关闭时的 db.lock() 屏障严格串行

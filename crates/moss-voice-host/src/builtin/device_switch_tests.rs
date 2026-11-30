@@ -888,6 +888,7 @@ fn chat_logs_are_on_by_default_persist_across_restarts_and_clear_on_demand() {
         simulated: false,
         bench_window: false,
         voice_to_voice_ms: Some(1_240),
+        audio_expected: Some(true),
         ..Default::default()
     });
 
@@ -906,6 +907,7 @@ fn chat_logs_are_on_by_default_persist_across_restarts_and_clear_on_demand() {
     assert_eq!(traces[0]["spoken"], "今天天气晴朗，");
     assert_eq!(traces[0]["outcome"], "interrupted");
     assert_eq!(traces[0]["voice_to_voice_ms"], 1_240);
+    assert_eq!(traces[0]["audio_expected"], true);
 
     // 关掉开关：停录且导出诊断包不含历史对话，但本机数据库里的旧记录不被误删
     let toggled = restarted
@@ -1694,6 +1696,7 @@ fn remove_device_clears_records_prefs_approvals_deliveries_rejects_revoked_and_r
             simulated: false,
             bench_window: false,
             voice_to_voice_ms: None,
+            audio_expected: None,
         })
         .unwrap();
     }
@@ -2439,6 +2442,7 @@ fn process_trace_prefixed_wav_pairs_with_trace_audio_label_and_excludes_from_dia
             simulated: false,
             bench_window: false,
             voice_to_voice_ms: None,
+            audio_expected: None,
         })
         .unwrap();
         db.append_voice_chat_log(&laser_runtime::db::VoiceChatLogRecord {
@@ -2458,6 +2462,7 @@ fn process_trace_prefixed_wav_pairs_with_trace_audio_label_and_excludes_from_dia
             simulated: false,
             bench_window: false,
             voice_to_voice_ms: None,
+            audio_expected: Some(true),
         })
         .unwrap();
     }
@@ -2592,6 +2597,7 @@ fn n151_trace_issue_mark_auto_regression_unmark_path_safety_and_diagnostics_stri
             simulated: false,
             bench_window: false,
             voice_to_voice_ms: None,
+            audio_expected: Some(true),
         })
         .unwrap();
     }

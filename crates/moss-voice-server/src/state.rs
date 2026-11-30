@@ -163,6 +163,9 @@ pub struct TurnDebugTrace {
     /// 用户说完（`vad_end` / `speech_end`）到第一帧音频下发给设备（`first_audio_frame`）的毫秒数；未出声或无语音输入轮次为 `None`（兼容旧记录反序列化）。
     #[serde(default)]
     pub voice_to_voice_ms: Option<u64>,
+    /// 本轮是否本应向设备播出声音（非静音待机且非纯文字直通为 `Some(true)`；静音待机或纯文字直通为 `Some(false)`；旧记录缺省为 `None`）。
+    #[serde(default)]
+    pub audio_expected: Option<bool>,
 }
 
 pub fn scrub_debug_text(raw: &str) -> String {
@@ -1278,6 +1281,7 @@ mod tests {
         }))
         .unwrap();
         assert_eq!(legacy_trace.voice_to_voice_ms, None);
+        assert_eq!(legacy_trace.audio_expected, None);
 
         // 5. DiagnosticsLog 最近 20 个有效轮次中位数与 P90（忽略 None 轮次，超过 20 个有效轮次时只看最近 20 个）
         let log = DiagnosticsLog::new();

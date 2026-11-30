@@ -9,6 +9,7 @@ import {
   dismissVoiceHint,
   filterVoiceEvents,
   formatEventTime,
+  isVoiceTurnUnspoken,
   readDismissedVoiceHints,
   restoreVoiceHint,
   visibleVoiceHints,
@@ -338,6 +339,113 @@ test("n159 语音链路测速统一：大白话一位小数文案、服务摘要
     for (const html of [tracesHtml, serviceHtml, modelsHtml]) {
       assert.doesNotMatch(html, /中位|P90|首帧|VAD/, "界面不出现统计或协议术语");
     }
+
+    // n173：「实际播报：未播出声音」仅在 audio_expected === true 且有回复、spoken 为空、非点歌/打断时显示；
+    // 静音待机（audio_expected: false）与 2026-11-12 前缺字段的旧记录（undefined / null）一律不显示。
+    assert.equal(
+      isVoiceTurnUnspoken({ audio_expected: true, reply: "下午两点。", spoken: "", outcome: "tts_failed" }),
+      true,
+      "本应出声却未播出 → 显示",
+    );
+    assert.equal(
+      isVoiceTurnUnspoken({ audio_expected: true, reply: "下午两点。", spoken: "", outcome: "done" }),
+      true,
+      "本应出声但 spoken 为空 → 显示",
+    );
+    assert.equal(
+      isVoiceTurnUnspoken({ audio_expected: true, reply: "下午两点。", spoken: "下午两点。", outcome: "done" }),
+      false,
+      "已播出声音 → 不显示",
+    );
+    assert.equal(
+      isVoiceTurnUnspoken({ audio_expected: true, reply: "[播放本地音乐] 晴天", spoken: "", outcome: "music_started" }),
+      false,
+      "点歌轮次 → 不显示",
+    );
+    assert.equal(
+      isVoiceTurnUnspoken({ audio_expected: true, reply: "刚开口被打断", spoken: "", outcome: "interrupted" }),
+      false,
+      "中途打断 → 不显示",
+    );
+    assert.equal(
+      isVoiceTurnUnspoken({ audio_expected: false, reply: "好的，已记录。", spoken: "", outcome: "done" }),
+      false,
+      "静音待机（audio_expected: false） → 不显示",
+    );
+    assert.equal(
+      isVoiceTurnUnspoken({ audio_expected: false, reply: "合成失败了。", spoken: "", outcome: "tts_failed" }),
+      false,
+      "静音待机即便合成失败也不标未播出声音",
+    );
+    assert.equal(
+      isVoiceTurnUnspoken({ reply: "早期旧记录回复", spoken: "", outcome: "done" }),
+      false,
+      "旧记录缺失 audio_expected → 不显示",
+    );
+    assert.equal(
+      isVoiceTurnUnspoken({ audio_expected: null, reply: "迁移后旧行回复", spoken: "", outcome: "done" }),
+      false,
+      "迁移旧行 audio_expected: null → 不显示",
+    );
+
+    const mixedUnspokenHtml = renderToStaticMarkup(
+      React.createElement(LiveDebugTraces, {
+        builtin: {
+          status: {
+            ...status,
+            debug_traces: [
+              {
+                id: 11,
+                turn: 3,
+                session_id: "s-live",
+                device_id: "dev-1",
+                at: 1_790_000_030,
+                raw_asr: "现在几点",
+                corrected_asr: "现在几点",
+                tools: [],
+                reply: "下午两点。",
+                spoken: "",
+                outcome: "tts_failed",
+                audio_expected: true,
+              },
+              {
+                id: 10,
+                turn: 2,
+                session_id: "s-silent",
+                device_id: "dev-1",
+                at: 1_790_000_020,
+                raw_asr: "待机注入",
+                corrected_asr: "待机注入",
+                tools: [],
+                reply: "好的，已记录。",
+                spoken: "",
+                outcome: "done",
+                simulated: true,
+                audio_expected: false,
+              },
+              {
+                id: 9,
+                turn: 1,
+                session_id: "s-legacy",
+                device_id: "dev-1",
+                at: 1_788_000_000,
+                raw_asr: "早期问题",
+                corrected_asr: "早期问题",
+                tools: [],
+                reply: "早期未记 spoken 的回复",
+                spoken: "",
+                outcome: "done",
+              },
+            ],
+          },
+        },
+      }),
+    );
+    assert.equal(
+      (mixedUnspokenHtml.match(/data-unspoken-warning/g) || []).length,
+      1,
+      "三条无 spoken 记录中只有 audio_expected === true 的第 3 轮渲染未播出声音警告",
+    );
   } finally {
     await server.close();
     globalThis.window = prevWindow;

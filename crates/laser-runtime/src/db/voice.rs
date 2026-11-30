@@ -378,12 +378,13 @@ impl RuntimeDb {
         let v2v_db: Option<i64> = entry
             .voice_to_voice_ms
             .map(|ms| i64::try_from(ms).unwrap_or(i64::MAX));
+        let audio_expected_db: Option<i64> = entry.audio_expected.map(i64::from);
         self.connection.execute(
             "INSERT INTO voice_chat_logs(
                at_ms, device_id, session_id, turn, raw_asr, corrected_asr, reply, spoken,
                tools_json, outcome, truncated, tools_dropped, simulated, bench_window, voice_to_voice_ms,
-               created_at, updated_at
-             ) VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?16)",
+               audio_expected, created_at, updated_at
+             ) VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?17)",
             params![
                 entry.at_ms,
                 entry.device_id,
@@ -400,6 +401,7 @@ impl RuntimeDb {
                 i64::from(entry.simulated),
                 i64::from(entry.bench_window),
                 v2v_db,
+                audio_expected_db,
                 now,
             ],
         )?;
@@ -420,7 +422,8 @@ impl RuntimeDb {
         let bounded = (limit.clamp(1, VOICE_CHAT_LOGS_MAX_ROWS as usize)) as i64;
         let mut stmt = self.connection.prepare(
             "SELECT id, at_ms, device_id, session_id, turn, raw_asr, corrected_asr, reply, spoken,
-                    tools_json, outcome, truncated, tools_dropped, simulated, bench_window, voice_to_voice_ms
+                    tools_json, outcome, truncated, tools_dropped, simulated, bench_window, voice_to_voice_ms,
+                    audio_expected
              FROM voice_chat_logs
              ORDER BY at_ms DESC, id DESC
              LIMIT ?1",
@@ -445,6 +448,7 @@ impl RuntimeDb {
                 voice_to_voice_ms: row
                     .get::<_, Option<i64>>(15)?
                     .and_then(|v| u64::try_from(v).ok()),
+                audio_expected: row.get::<_, Option<i64>>(16)?.map(|v| v != 0),
             })
         })?;
         rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)

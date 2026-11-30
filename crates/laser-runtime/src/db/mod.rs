@@ -43,7 +43,8 @@ pub use voice::DeleteVoiceDeviceOutcome;
 /// v21（2026-11-27 VA）：`voice_chat_logs` 增加 `simulated` 模拟轮次标记，区分真实语音与文字直通联调轮次。
 /// v22（2026-11-27 VC1）：`voice_chat_logs` 增加 `bench_window` 测试时间窗标记，区分“模拟（整体测试）”与文字直通“模拟”。
 /// v23（2026-11-29 n159）：`voice_chat_logs` 增加可空 `voice_to_voice_ms` 列，保存单轮“说完→首帧下发”毫秒数（未出声或旧记录为 NULL）。
-pub const SCHEMA_VERSION: i64 = 23;
+/// v24（2026-11-29 n173）：`voice_chat_logs` 增加可空 `audio_expected` 列，保存单轮是否本应向设备出声（1=是、0=否；旧记录为 NULL）。
+pub const SCHEMA_VERSION: i64 = 24;
 
 const AUDIT_LOG_MAX_ROWS: i64 = 2000;
 pub const VOICE_CHAT_LOGS_MAX_ROWS: i64 = 500;
@@ -70,6 +71,8 @@ pub struct VoiceChatLogRecord {
     pub bench_window: bool,
     #[serde(default)]
     pub voice_to_voice_ms: Option<u64>,
+    #[serde(default)]
+    pub audio_expected: Option<bool>,
 }
 
 /// NV10 语音记忆摘要；仅受用户开启开关后由上层服务读写，不含原始语音。

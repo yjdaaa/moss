@@ -5,6 +5,7 @@ import { VoiceGroup } from "../VoiceLayout.jsx";
 import {
   TRACE_ISSUE_TYPES,
   isAsrHotwordsSupported,
+  isVoiceTurnUnspoken,
   localSettingsForm,
   inferIssueTypeFromNote,
   traceIssueDisplayLabel,
@@ -584,14 +585,7 @@ export function LiveDebugTraces({ builtin }) {
             const correctedChanged = trace.corrected_asr && trace.corrected_asr !== trace.raw_asr;
             const spokenDiffers = Boolean(trace.spoken && trace.reply && trace.spoken !== trace.reply);
             const srcView = voiceInputSourceView(trace);
-            const unspokenReply = Boolean(
-              trace.reply &&
-                !trace.spoken &&
-                !String(trace.reply).startsWith("[播放本地音乐]") &&
-                (trace.outcome === "tts_failed" ||
-                  trace.outcome === "failed" ||
-                  (trace.outcome === "done" && !trace.simulated && srcView.key !== "text_inject")),
-            );
+            const unspokenReply = isVoiceTurnUnspoken(trace);
             const refText = localLabels[key] || trace.reference_text || "";
             const issue = Object.hasOwn(localIssues, key) ? localIssues[key] : trace.issue;
             const audioSrc = audioUrls[key];

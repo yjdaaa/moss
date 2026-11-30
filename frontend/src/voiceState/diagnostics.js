@@ -423,6 +423,29 @@ export function voiceTurnLatencyText(ms) {
   return sec ? `说完到出声 ${sec} 秒` : "";
 }
 
+/**
+ * 判断对话记录卡片是否展示「实际播报：未播出声音」（n173）：
+ * 仅在 `audio_expected === true` 且有回复文字、`spoken` 为空、不是点歌也不是中途打断/断开/进行中时显示；
+ * `audio_expected` 为 `false`（静音待机、纯文字直通）或缺失/`null`（历史旧记录）一律不显示。
+ */
+export function isVoiceTurnUnspoken(trace) {
+  if (trace?.audio_expected !== true) return false;
+  const reply = typeof trace?.reply === "string" ? trace.reply.trim() : "";
+  if (!reply || reply.startsWith("[播放本地音乐]")) return false;
+  const spoken = typeof trace?.spoken === "string" ? trace.spoken.trim() : "";
+  if (spoken) return false;
+  const outcome = String(trace?.outcome || "");
+  if (
+    outcome === "music_started" ||
+    outcome === "interrupted" ||
+    outcome === "disconnected" ||
+    outcome === "running"
+  ) {
+    return false;
+  }
+  return true;
+}
+
 /** 最近有效轮次的一般水平摘要视图（来自 `voice_builtin_status.latency_summary`，仅在服务面板折叠摘要显示）；无有效样本时返回 `null`。 */
 export function voiceLatencySummaryView(statusOrSummary) {
   const summary = statusOrSummary && typeof statusOrSummary === "object" && "latency_summary" in statusOrSummary

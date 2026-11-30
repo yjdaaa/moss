@@ -242,12 +242,9 @@ export function SchemeCardsSection({ builtin, onApplied }) {
             >
               <b className="voice-scheme-title">{view.title}</b>
               <div className="voice-scheme-models">
-                {view.modelSegments.map((seg, idx) => (
+                {view.modelSegments.map((seg) => (
                   <span className="voice-scheme-seg" key={seg}>
                     {seg}
-                    {idx < view.modelSegments.length - 1 ? (
-                      <span className="voice-scheme-sep" aria-hidden="true"> ｜</span>
-                    ) : null}
                   </span>
                 ))}
               </div>
