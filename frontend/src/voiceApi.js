@@ -32,6 +32,8 @@ const BUILTIN_STATUS_COMMANDS = new Set([
   "voice_local_save",
 ]);
 
+let liteStatusInFlight = null;
+
 /**
  * @param {string} command
  * @param {Record<string, *>=} args
@@ -50,7 +52,7 @@ export async function invokeVoice(command, args = {}) {
       BUILTIN_STATUS_COMMANDS.has(command) &&
       res &&
       typeof res === "object" &&
-      Array.isArray(res.devices) &&
+      (Array.isArray(res.devices) || Array.isArray(res.sessions)) &&
       typeof window !== "undefined" &&
       typeof window.dispatchEvent === "function"
     ) {
@@ -123,6 +125,14 @@ export const voiceApi = {
   pluginsSave: (input) => invokeVoice("voice_plugins_save", { input }),
   // 内置语音服务（内置语音技术书 NV1；lite=true 时跳过大体积静态 GIF 并复用环境探测短缓存）
   builtinStatus: (opts) => invokeVoice("voice_builtin_status", opts?.lite ? { lite: true } : undefined),
+  /** 合并多个后台浮层的并发 lite 轮询，同一时刻只发一趟 IPC 并经 VOICE_BUILTIN_STATUS_EVENT 共享。 */
+  builtinStatusLiteShared: () => {
+    if (liteStatusInFlight) return liteStatusInFlight;
+    liteStatusInFlight = invokeVoice("voice_builtin_status", { lite: true }).finally(() => {
+      liteStatusInFlight = null;
+    });
+    return liteStatusInFlight;
+  },
   // n68：导出语音诊断包（后端生成并脱敏，弹出系统保存框；取消时返回 {saved:false}）
   diagnosticsExport: () => invokeVoice("voice_diagnostics_export"),
   // n80：导出 Colab T4 专属联动笔记本（.ipynb）

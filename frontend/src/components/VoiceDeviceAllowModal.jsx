@@ -264,10 +264,14 @@ export function VoiceDeviceAllowModal({
     return () => window.removeEventListener(VOICE_BUILTIN_STATUS_EVENT, onStatus);
   }, [voiceEnabled]);
 
-  // 不在 /voice 页面且内置语音服务处于启用/运行态时，低频轻量同步待允许设备列表
+  // 不在 /voice 页面且内置语音服务处于启用/运行态时，低频轻量同步待允许设备列表；
+  // 小智活跃对话期已有 VoiceActivityDock 按高频共享拉取并广播 VOICE_BUILTIN_STATUS_EVENT，避免双路并发轮询
+  const activeVoiceDockPolling =
+    voiceStatus?.phase === "listening" || voiceStatus?.phase === "thinking" || voiceStatus?.phase === "speaking";
   const shouldPollBackground =
     voiceEnabled &&
     currentPath !== "/voice" &&
+    !activeVoiceDockPolling &&
     (voiceStatus?.mode === "builtin" || voiceStatus?.device_sessions != null);
 
   useEffect(() => {
@@ -275,7 +279,7 @@ export function VoiceDeviceAllowModal({
     let cancelled = false;
     const sync = createPollRunner(async (isCurrent) => {
       try {
-        const next = await voiceApi.builtinStatus({ lite: true });
+        const next = await voiceApi.builtinStatusLiteShared();
         if (!cancelled && isCurrent() && next && !next.error) {
           setBuiltinStatus(next);
         }

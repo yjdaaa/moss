@@ -112,6 +112,11 @@ function App() {
   const [mcpStatus, setMcpStatus] = useState(null);
   const [voiceStatus, setVoiceStatus] = useState(null);
   const [dryRunStatus, setDryRunStatus] = useState(null);
+  const [uiPollHints, setUiPollHints] = useState({
+    activeJobCount: null,
+    pendingApprovalSig: null,
+    aiPreviewSig: null,
+  });
   const [activeJobs, setActiveJobs] = useState([]);
   const [showAuthModal, setShowAuthModal] = useState(false);
   const [showConnectionModal, setShowConnectionModal] = useState(false);
@@ -357,9 +362,21 @@ function App() {
           remaining_seconds: Number(result.laser_dry_run_remaining_seconds) || 0,
           expires_at: result.laser_dry_run_expires_at ?? null,
         };
+        const nextHints = {
+          activeJobCount: typeof result.active_job_count === "number" ? result.active_job_count : null,
+          pendingApprovalSig: typeof result.pending_approval_sig === "string" ? result.pending_approval_sig : null,
+          aiPreviewSig: typeof result.ai_preview_sig === "string" ? result.ai_preview_sig : null,
+        };
         setMcpStatus((prev) => (JSON.stringify(prev) === JSON.stringify(nextMcp) ? prev : nextMcp));
         setVoiceStatus((prev) => (JSON.stringify(prev) === JSON.stringify(nextVoice) ? prev : nextVoice));
         setDryRunStatus((prev) => (JSON.stringify(prev) === JSON.stringify(nextDryRun) ? prev : nextDryRun));
+        setUiPollHints((prev) =>
+          prev.activeJobCount === nextHints.activeJobCount &&
+          prev.pendingApprovalSig === nextHints.pendingApprovalSig &&
+          prev.aiPreviewSig === nextHints.aiPreviewSig
+            ? prev
+            : nextHints,
+        );
         void hydrateMachineProfilesFromSystemInfo(result, { post: postJson });
         if (!autoUpdateCheckedRef.current) {
           autoUpdateCheckedRef.current = true;
@@ -690,6 +707,7 @@ function App() {
         onOpenChange={setApprovalOpen}
         onPendingCountChange={setApprovalCount}
         onPendingTargetsChange={setPendingApprovalTargets}
+        pendingApprovalSig={uiPollHints.pendingApprovalSig}
       />
 
       <AiPreviewCenter
@@ -697,6 +715,7 @@ function App() {
         onWaitingChange={setAiPreviewWaiting}
         reopenNonce={aiPreviewReopen}
         onOpenConnection={openConnectionModal}
+        aiPreviewSig={uiPollHints.aiPreviewSig}
       />
 
       <VoiceDeviceAllowModal
@@ -710,13 +729,14 @@ function App() {
         <VoiceActivityDock
           voiceEnabled={voiceEnabled}
           voiceStatus={voiceStatus}
+          currentPath={currentPath}
           jobs={activeJobs}
           previewWaiting={aiPreviewWaiting}
           onOpenPreview={reopenAiPreview}
           approvalWaiting={approvalOpen ? 0 : approvalCount}
           onOpenApprovals={openApprovals}
         />
-        <JobProgressDock onJobsChange={setActiveJobs} />
+        <JobProgressDock activeJobCount={uiPollHints.activeJobCount} onJobsChange={setActiveJobs} />
       </div>
 
       <ObsidianSelectHost />

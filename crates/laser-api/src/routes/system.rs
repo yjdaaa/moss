@@ -1,6 +1,61 @@
 use super::super::*;
 
 impl ApiService {
+    pub(crate) fn compute_pending_approval_sig<E>(
+        is_desktop: bool,
+        query: Option<Result<Vec<laser_contracts::ApprovalRecord>, E>>,
+    ) -> Option<String> {
+        if !is_desktop {
+            return None;
+        }
+        match query {
+            // 没有挂载审批服务时确定不存在待批准请求，返回空串让桌面端跳过空转轮询；
+            // 有审批服务但查询失败时返回 None（JSON null），让前端保持每轮照常拉取而非静默停摆。
+            None => Some(String::new()),
+            Some(Ok(records)) => Some(
+                records
+                    .iter()
+                    .map(|r| r.approval_id.as_str())
+                    .collect::<Vec<_>>()
+                    .join(","),
+            ),
+            Some(Err(_)) => None,
+        }
+    }
+
+    pub(crate) fn compute_ai_preview_sig<E>(
+        is_desktop: bool,
+        query: Result<Vec<laser_runtime::StoredRecord>, E>,
+    ) -> Option<String> {
+        if !is_desktop {
+            return None;
+        }
+        let records = query.ok()?;
+        Some(
+            records
+                .iter()
+                .filter_map(|rec| {
+                    let origin = rec.payload.get("origin").and_then(|v| v.as_str())?;
+                    if !matches!(origin, "voice" | "mcp_bridge" | "gateway") {
+                        return None;
+                    }
+                    let status = rec
+                        .status
+                        .as_deref()
+                        .or_else(|| rec.payload.get("status").and_then(|v| v.as_str()))
+                        .unwrap_or("");
+                    if !matches!(
+                        status,
+                        "preview_ready" | "preparing" | "running" | "sending"
+                    ) {
+                        return None;
+                    }
+                    Some(format!("{}:{status}", rec.id))
+                })
+                .collect::<Vec<_>>()
+                .join(","),
+        )
+    }
     pub(super) fn route_system(
         &self,
         method: &str,
@@ -307,6 +362,26 @@ impl ApiService {
         } else {
             None
         };
+        let active_job_count = if include_mcp_details {
+            let running_len = self.active_jobs.lock().map(|g| g.len()).unwrap_or(0);
+            let uncertain_len = self.uncertain_jobs.lock().map(|g| g.len()).unwrap_or(0);
+            Some(running_len + uncertain_len)
+        } else {
+            None
+        };
+        let is_desktop = matches!(ctx, laser_contracts::CallerContext::Desktop);
+        let pending_approval_sig = Self::compute_pending_approval_sig(
+            is_desktop,
+            self.approvals
+                .as_ref()
+                .map(|svc| svc.list(Some(laser_contracts::ApprovalStatus::Pending), 50)),
+        );
+        let ai_preview_sig = self.with_effective_store(|store| {
+            Self::compute_ai_preview_sig(
+                is_desktop,
+                store.list_recent(laser_runtime::RecordKind::Workflow, 15),
+            )
+        });
         http_json(
             200,
             success(serde_json::json!({
@@ -323,6 +398,9 @@ impl ApiService {
                 "machine_profiles": machine_profiles,
                 "laser_framing_shape": self.framing_shape().as_str(),
                 "verified_connection_target_key": verified_target_key,
+                "active_job_count": active_job_count,
+                "pending_approval_sig": pending_approval_sig,
+                "ai_preview_sig": ai_preview_sig,
                 "actual_port": actual,
                 "preferred_port": preferred,
                 "is_fallback": actual != preferred,

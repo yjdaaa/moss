@@ -4,6 +4,13 @@
 
 ## [Unreleased]
 
+### 全局后台浮层空闲轮询减负、任务即时唤醒，并移除画板未用的 Mermaid 转图依赖包（2026-11-30）
+
+- **现象**：无加工任务且无待批请求时，全局审批卡、AI 预览窗、任务进度浮层与语音后台浮层仍各自独立高频轮询接口与 Tauri IPC；同时创作画板打包了约 3.4 MB 从未使用的 `@excalidraw/mermaid-to-excalidraw` 流程图与公式分片。
+- **根因与修复**：① `GET /api/system/info` 新增 `active_job_count` 及仅向桌面主窗口返回的 `pending_approval_sig`、`ai_preview_sig`（无审批服务或确认无记录返回 `""`，审批或存储查询出错返回 `null`）；`ApprovalCenter` 与 `AiPreviewCenter` 经 `createSigGatedPoller` 在空闲且签名未变时跳过空转请求、签名变化立即唤醒、签名为 `null` 时照常每轮拉取防漏弹；② `JobProgressDock` 在 `activeJobCount === 0` 且空闲时停转，本机 `postJson` 发起加工/走边框/点射/安全动作后派发 `moss:job-wakeup` 立即唤醒进度浮层；`voiceApi.builtinStatusLiteShared` 合并并发 `lite` 状态 IPC 并由后台语音浮层共享广播；③ `vite.config.mjs` 将 `@excalidraw/mermaid-to-excalidraw` 替换为空桩，画板不再内置 Mermaid 流程图转图（破坏性变更仅限未开放的 Mermaid 转图入口，激光画板现有功能与安全门禁不变）。
+- **验证**：`node scripts/verify.mjs --affected --fmt-write` 通过（覆盖 `system_info_poll_signatures_cover_present_empty_and_error_as_null`、`pollGuard.test.mjs` 条件轮询与 `moss:job-wakeup` 单测，以及 `renderBudget.test.mjs` 空桩守卫）。
+- **关联**：`crates/laser-api/src/routes/system.rs`、`frontend/src/{main.jsx,pollGuard.js,voiceApi.js}`、`frontend/src/api/client.js`、`frontend/src/components/{ApprovalCenter,AiPreviewCenter,JobProgressDock,VoiceActivityDock,VoiceDeviceAllowModal}.jsx`、`frontend/vite.config.mjs`。
+
 ### 修复方案卡片换行残留“｜”分隔符，以及静音待机与历史旧记录误标“未播出声音”（2026-11-29）
 
 - **现象**：语音中心「一键套用方案」窄卡片换行时行尾会残留孤立的“｜”分隔符；「对话记录与排障」会把本来就不出声的常连静音待机轮次及 2026-11-12 前未记 `spoken` 的历史记录误标为“实际播报：未播出声音”。

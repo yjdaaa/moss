@@ -5,6 +5,27 @@ export { readAuthToken, storeAuthToken, clearAuthToken, resolveApiUrl, getApiBas
 /** 查询超时（供轮询显式传入，避免后端挂起拖死界面） */
 export const DEFAULT_READ_TIMEOUT_MS = 15_000;
 
+/** 本机发起任务/走边框/点射/安全动作后唤醒全局任务进度浮层，免等 3s 系统心跳。 */
+export const JOB_WAKEUP_EVENT = "moss:job-wakeup";
+
+const JOB_TRIGGER_PATHS = new Set([
+  "/api/workflow",
+  "/api/device/framing",
+  "/api/device/pointer-fire",
+  "/api/material-lab",
+  "/api/safe-action",
+]);
+
+function shouldWakeJobDock(path, body) {
+  const route = String(path || "").split("?")[0];
+  if (!JOB_TRIGGER_PATHS.has(route)) return false;
+  const action = body?.action;
+  if (route === "/api/workflow" && (action === "recent" || action === "status")) return false;
+  if (route === "/api/safe-action" && action === "status") return false;
+  if (route === "/api/material-lab" && action !== "send") return false;
+  return true;
+}
+
 /**
  * 统一 API fetch 客户端：自动注入 Bearer Token 与桌面会话，拦截 401；
  * 桌面会话失效（403 desktop_session_invalid）时重新取会话并只重试一次。
@@ -112,7 +133,7 @@ export async function getJson(path, options = {}) {
  * @returns {Promise<import("./types.js").JsonResult>}
  */
 export async function postJson(path, body = {}, options = {}) {
-  return requestJson(path, {
+  const res = await requestJson(path, {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
@@ -120,6 +141,14 @@ export async function postJson(path, body = {}, options = {}) {
     },
     body: JSON.stringify(body),
   }, options);
+  if (res.ok && shouldWakeJobDock(path, body) && typeof window !== "undefined" && typeof window.dispatchEvent === "function") {
+    try {
+      window.dispatchEvent(new CustomEvent(JOB_WAKEUP_EVENT));
+    } catch {
+      // 非浏览器测试环境忽略事件派发
+    }
+  }
+  return res;
 }
 
 /**

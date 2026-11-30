@@ -26,12 +26,114 @@ import {
   savedConnectionForm,
   strictHintText,
 } from "../aiPreviewState.js";
-import { createPollRunner } from "../pollGuard.js";
+import { createSigGatedPoller } from "../pollGuard.js";
 import { DEVICE_CONNECTION_EVENT, resolveSoftLimitSendWarning } from "../deviceConnection.js";
 import { OriginBadge, inferOriginKind } from "./OriginBadge.jsx";
 import { SendOverlay } from "./SendOverlay.jsx";
 import { voiceApi } from "../voiceApi.js";
 import { applyJobPoll, markStopRequested, jobSafetyNotice, startJobPolling } from "../approvalJobMonitor.js";
+
+/**
+ * 启动 AI 桌面预览窗轮询控制器（导出供单测验证 sig 为 null / 空闲未变 / 变化立即唤醒三类行为）。
+ */
+export function startAiPreviewCenterPolling({
+  initialSig = null,
+  since,
+  dismissed,
+  watched,
+  getExternalTargets,
+  getHasActiveJob,
+  getPendingLen,
+  onStartWatchedJob,
+  onPendingList,
+  postJsonFn = postJson,
+  getJsonFn = getJson,
+  setIntervalFn = setInterval,
+  clearIntervalFn = clearInterval,
+  doc = typeof document !== "undefined" ? document : null,
+}) {
+  let cancelled = false;
+  const controller = typeof AbortController !== "undefined" ? new AbortController() : null;
+  const pollOpts = { signal: controller?.signal, timeoutMs: DEFAULT_READ_TIMEOUT_MS };
+  const poller = createSigGatedPoller({
+    initialSig,
+    isIdle: () => getPendingLen() === 0 && watched.size === 0 && !getHasActiveJob(),
+    fetchAndApply: async (isCurrent) => {
+      const sharedTargets = getExternalTargets();
+      const [recent, initialApprovals] = await Promise.all([
+        postJsonFn("/api/workflow", { action: "recent" }, pollOpts),
+        Array.isArray(sharedTargets) ? Promise.resolve(null) : getJsonFn("/v1/approvals?status=pending", pollOpts),
+      ]);
+      if (cancelled || !isCurrent() || !(recent.ok && recent.data?.success)) return false;
+      const workflows = Array.isArray(recent.data.result?.workflows) ? recent.data.result.workflows : [];
+      let approvals = initialApprovals;
+      const latestShared = getExternalTargets();
+      if (!approvals && Array.isArray(latestShared)) {
+        const provisional = new Set(latestShared);
+        const candidates = pendingAiPreviews(workflows, {
+          since,
+          dismissed,
+          approvalTargets: provisional,
+        });
+        if (candidates.some((record) => !watched.has(record.workflow_id))) {
+          approvals = await getJsonFn("/v1/approvals?status=pending", pollOpts);
+          if (cancelled || !isCurrent()) return false;
+        }
+      }
+      const approvalTargets = approvals
+        ? new Set(
+            (approvals.ok && approvals.data?.success ? approvals.data.result?.approvals || [] : [])
+              .map((item) => item?.target_record)
+              .filter(Boolean),
+          )
+        : new Set(Array.isArray(getExternalTargets()) ? getExternalTargets() : []);
+      // 进入严格模式审批的任务交给审批卡（含之后的发送进度），本窗口不再跟踪，避免两个进度窗
+      approvalTargets.forEach((id) => watched.delete(id));
+      for (const record of workflows) {
+        if (!watched.has(record?.workflow_id) || getHasActiveJob()) continue;
+        if (aiWorkflowStarted(record)) {
+          const info = extractWorkflowInfo(record);
+          watched.delete(record.workflow_id);
+          onStartWatchedJob({
+            kind: "workflow",
+            id: record.workflow_id,
+            status: info.status || "sending",
+            progress: null,
+            target: record.send_result?.target,
+            ...(Array.isArray(record.send_result?.warnings) && record.send_result.warnings.length > 0
+              ? { warnings: record.send_result.warnings }
+              : {}),
+          });
+        } else if (record.status !== "preview_ready") {
+          watched.delete(record.workflow_id);
+        }
+      }
+      const list = pendingAiPreviews(workflows, { since, dismissed, approvalTargets });
+      list.forEach((record) => watched.set(record.workflow_id, true));
+      onPendingList(list);
+      return true;
+    },
+  });
+  void poller.sync();
+  const timer = setIntervalFn(() => {
+    if (doc?.hidden) return;
+    void poller.tickInterval();
+  }, AI_PREVIEW_POLL_MS);
+  const onVisibility = () => {
+    if (!doc?.hidden) void poller.sync();
+  };
+  doc?.addEventListener?.("visibilitychange", onVisibility);
+  return {
+    poller,
+    stop: () => {
+      cancelled = true;
+      controller?.abort();
+      poller.invalidate();
+      clearIntervalFn(timer);
+      doc?.removeEventListener?.("visibilitychange", onVisibility);
+    },
+  };
+}
 
 /**
  * AI 生成任务的桌面预览窗（2026-11-06 用户决定）：语音小智、小智接入点或网关（打字的 AI 客户端）
@@ -47,6 +149,7 @@ export function AiPreviewCenter({
   onWaitingChange = null,
   reopenNonce = 0,
   onOpenConnection = null,
+  aiPreviewSig = null,
 } = {}) {
   const [pending, setPending] = useState([]);
   const [shown, setShown] = useState(null);
@@ -68,6 +171,11 @@ export function AiPreviewCenter({
   const backdropPressRef = useRef(false);
   const jobRef = useRef(null);
   jobRef.current = job;
+  const sigRef = useRef(aiPreviewSig);
+  sigRef.current = aiPreviewSig;
+  const pendingLenRef = useRef(0);
+  pendingLenRef.current = pending.length;
+  const pollerRef = useRef(null);
   const enabled = hasDesktopSession();
 
   // 顶栏设备连接面板改了目标后实时同步，目标变化时要求重新勾选现场确认
@@ -100,98 +208,50 @@ export function AiPreviewCenter({
     });
   }, [pendingApprovalTargets]);
 
-  // 轮询最近任务：新的 AI 预览弹出；已弹出的任务被 AI 口头确认发送后转为发送进度
+  // 轮询最近任务：空闲且摘要未变时跳过空转请求；后端查询出错返回 null 时照常每轮拉取；新的 AI 预览随 system/info 立即弹出
   useEffect(() => {
     if (!enabled) return undefined;
-    let cancelled = false;
-    const controller = typeof AbortController !== "undefined" ? new AbortController() : null;
-    const pollOpts = { signal: controller?.signal, timeoutMs: DEFAULT_READ_TIMEOUT_MS };
-    const sync = createPollRunner(async (isCurrent) => {
-      const sharedTargets = externalTargetsRef.current;
-      const [recent, initialApprovals] = await Promise.all([
-        postJson("/api/workflow", { action: "recent" }, pollOpts),
-        Array.isArray(sharedTargets) ? Promise.resolve(null) : getJson("/v1/approvals?status=pending", pollOpts),
-      ]);
-      if (cancelled || !isCurrent() || !(recent.ok && recent.data?.success)) return;
-      const workflows = Array.isArray(recent.data.result?.workflows) ? recent.data.result.workflows : [];
-      let approvals = initialApprovals;
-      if (!approvals && Array.isArray(externalTargetsRef.current)) {
-        const provisional = new Set(externalTargetsRef.current);
-        const candidates = pendingAiPreviews(workflows, {
-          since: sinceRef.current,
-          dismissed: dismissedRef.current,
-          approvalTargets: provisional,
+    const handle = startAiPreviewCenterPolling({
+      initialSig: sigRef.current,
+      since: sinceRef.current,
+      dismissed: dismissedRef.current,
+      watched: watchedRef.current,
+      getExternalTargets: () => externalTargetsRef.current,
+      getHasActiveJob: () => Boolean(jobRef.current),
+      getPendingLen: () => pendingLenRef.current,
+      onStartWatchedJob: (nextJob) => setJob(nextJob),
+      onPendingList: (list) => {
+        // 同步工作台 / 画板刚刚填写或切换的最新设备连接目标（若机器目标变化则要求重新勾选现场确认）
+        const latestConn = connectionView(savedConnectionForm());
+        setConnection((prev) => {
+          if (prev.ready === latestConn.ready && prev.label === latestConn.label) return prev;
+          if (prev.ready && prev.label !== latestConn.label) setChecked(false);
+          return latestConn;
         });
-        if (candidates.some((record) => !watchedRef.current.has(record.workflow_id))) {
-          approvals = await getJson("/v1/approvals?status=pending", pollOpts);
-          if (cancelled || !isCurrent()) return;
-        }
-      }
-      const approvalTargets = approvals
-        ? new Set(
-            (approvals.ok && approvals.data?.success ? approvals.data.result?.approvals || [] : [])
-              .map((item) => item?.target_record)
-              .filter(Boolean),
-          )
-        : new Set(Array.isArray(externalTargetsRef.current) ? externalTargetsRef.current : []);
-      // 进入严格模式审批的任务交给审批卡（含之后的发送进度），本窗口不再跟踪，避免两个进度窗
-      approvalTargets.forEach((id) => watchedRef.current.delete(id));
-      for (const record of workflows) {
-        if (!watchedRef.current.has(record?.workflow_id) || jobRef.current) continue;
-        if (aiWorkflowStarted(record)) {
-          const info = extractWorkflowInfo(record);
-          watchedRef.current.delete(record.workflow_id);
-          setJob({
-            kind: "workflow",
-            id: record.workflow_id,
-            status: info.status || "sending",
-            progress: null,
-            target: record.send_result?.target,
-            ...(Array.isArray(record.send_result?.warnings) && record.send_result.warnings.length > 0
-              ? { warnings: record.send_result.warnings }
-              : {}),
-          });
-        } else if (record.status !== "preview_ready") {
-          watchedRef.current.delete(record.workflow_id);
-        }
-      }
-      const list = pendingAiPreviews(workflows, { since: sinceRef.current, dismissed: dismissedRef.current, approvalTargets });
-      list.forEach((record) => watchedRef.current.set(record.workflow_id, true));
-      // 同步工作台 / 画板刚刚填写或切换的最新设备连接目标（若机器目标变化则要求重新勾选现场确认）
-      const latestConn = connectionView(savedConnectionForm());
-      setConnection((prev) => {
-        if (prev.ready === latestConn.ready && prev.label === latestConn.label) return prev;
-        if (prev.ready && prev.label !== latestConn.label) setChecked(false);
-        return latestConn;
-      });
-      setPending((previous) => {
-        if (list.length === 0 && previous.length === 0) return previous;
-        if (list.some((record) => !previous.some((item) => item.workflow_id === record.workflow_id))) setHidden(false);
-        if (
-          list.length === previous.length &&
-          list.every((record, idx) => record.workflow_id === previous[idx]?.workflow_id && record.status === previous[idx]?.status)
-        ) {
-          return previous;
-        }
-        return list;
-      });
+        setPending((previous) => {
+          if (list.length === 0 && previous.length === 0) return previous;
+          if (list.some((record) => !previous.some((item) => item.workflow_id === record.workflow_id))) setHidden(false);
+          if (
+            list.length === previous.length &&
+            list.every((record, idx) => record.workflow_id === previous[idx]?.workflow_id && record.status === previous[idx]?.status)
+          ) {
+            return previous;
+          }
+          return list;
+        });
+      },
     });
-    void sync();
-    const timer = setInterval(() => {
-      if (!document.hidden) void sync();
-    }, AI_PREVIEW_POLL_MS);
-    const onVisibility = () => {
-      if (!document.hidden) void sync();
-    };
-    document.addEventListener("visibilitychange", onVisibility);
+    pollerRef.current = handle.poller;
     return () => {
-      cancelled = true;
-      controller?.abort();
-      sync.invalidate();
-      clearInterval(timer);
-      document.removeEventListener("visibilitychange", onVisibility);
+      pollerRef.current = null;
+      handle.stop();
     };
   }, [enabled]);
+
+  useEffect(() => {
+    if (!enabled) return;
+    void pollerRef.current?.updateSig(aiPreviewSig);
+  }, [enabled, aiPreviewSig]);
 
   // 当前显示最新的一条；切换时重新读取设备目标与严格模式（失败原因显示期间保持当前任务）
   useEffect(() => {

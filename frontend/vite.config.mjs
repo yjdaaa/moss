@@ -15,12 +15,34 @@ export const alerts = {}, buttons = {}, canvasError = {}, clearCanvasDialog = {}
 export default {};
 `;
 
-// 画板固定使用中文（回退英文）；将 Excalidraw 约 60 个未使用的外语包替换为轻量空模块，省去内嵌产物体积。
-function stubUnusedExcalidrawLocales() {
+const EXCALIDRAW_MERMAID_STUB_ID = "\0moss-excalidraw-mermaid-stub";
+const EXCALIDRAW_MERMAID_STUB = `
+export async function parseMermaidToExcalidraw() {
+  throw new Error("MOSS 激光画板未内置 Mermaid 流程图转换");
+}
+export default { parseMermaidToExcalidraw };
+`;
+
+// 画板固定使用中文（回退英文），且激光雕刻画板不使用 Mermaid 流程图/数学公式转换；
+// 将约 60 个未用外语包及 @excalidraw/mermaid-to-excalidraw（连带 mermaid/cytoscape/katex）替换为轻量空模块。
+function stubUnusedExcalidrawModules() {
   return {
-    name: "moss-stub-unused-excalidraw-locales",
+    name: "moss-stub-unused-excalidraw-modules",
+    enforce: "pre",
+    resolveId(source) {
+      if (source === "@excalidraw/mermaid-to-excalidraw") {
+        return EXCALIDRAW_MERMAID_STUB_ID;
+      }
+      return null;
+    },
     load(id) {
+      if (id === EXCALIDRAW_MERMAID_STUB_ID) {
+        return EXCALIDRAW_MERMAID_STUB;
+      }
       const normalized = id.replace(/\\/g, "/");
+      if (normalized.includes("/@excalidraw/mermaid-to-excalidraw/")) {
+        return EXCALIDRAW_MERMAID_STUB;
+      }
       const marker = "/@excalidraw/excalidraw/dist/prod/locales/";
       const idx = normalized.indexOf(marker);
       if (idx === -1) return null;
@@ -33,12 +55,13 @@ function stubUnusedExcalidrawLocales() {
 
 // 2026-11-07（n67）：独立的语音隐私安全窗口页面已取消，只剩主入口。
 export default defineConfig({
-  plugins: [react(), stubUnusedExcalidrawLocales()],
+  plugins: [react(), stubUnusedExcalidrawModules()],
   define: {
     __MOSS_FRONTEND_VERSION__: JSON.stringify(frontendVersion),
   },
   optimizeDeps: {
     entries: ["index.html"],
+    exclude: ["@excalidraw/mermaid-to-excalidraw"],
   },
   server: {
     host: "127.0.0.1",

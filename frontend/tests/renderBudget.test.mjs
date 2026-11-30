@@ -186,3 +186,9 @@ test("animated background stays cheap: ≤30 fps, half resolution, paused withou
   assert.match(src, /cancelAnimationFrame\(animId\)/, "滚动暂停期间应取消 rAF 空转，避免 240Hz 屏每秒空转唤醒主线程");
   assert.doesNotMatch(src, /powerPreference:\s*["']low-power["']/, "WebGL 不得强制绑定 low-power 核显");
 });
+
+test("vite config stubs unused Excalidraw mermaid/katex diagram bundle", () => {
+  const viteCfg = fs.readFileSync(path.join(SRC_DIR, "../vite.config.mjs"), "utf8");
+  assert.match(viteCfg, /@excalidraw\/mermaid-to-excalidraw/, "vite.config.mjs 须替换未使用的 @excalidraw/mermaid-to-excalidraw，避免打包约 3.4MB 的 mermaid/cytoscape/katex 分片");
+  assert.match(viteCfg, /enforce:\s*["']pre["']/, "空桩插件须设 enforce: 'pre' 以拦截 node_modules 内部动态导入");
+});

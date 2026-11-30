@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { ChevronDown, Download, OctagonX, Pause, Play, Square } from "lucide-react";
-import { apiFetch, DEFAULT_READ_TIMEOUT_MS, getJson, postJson } from "../api/client.js";
+import { apiFetch, DEFAULT_READ_TIMEOUT_MS, getJson, JOB_WAKEUP_EVENT, postJson } from "../api/client.js";
 import { showAlert, showConfirm } from "../appDialog.js";
 import { exportFile, savedMessage } from "../saveFile.js";
 import {
@@ -49,7 +49,7 @@ function writeMinimized(value) {
   }
 }
 
-export function JobProgressDock({ onJobsChange = null } = {}) {
+export function JobProgressDock({ activeJobCount = null, onJobsChange = null } = {}) {
   const [views, setViews] = useState([]);
   const [error, setError] = useState("");
   const [minimized, setMinimized] = useState(readMinimized);
@@ -59,6 +59,9 @@ export function JobProgressDock({ onJobsChange = null } = {}) {
   const [downloading, setDownloading] = useState(false);
   const alive = useRef(true);
   const lingerTimer = useRef(null);
+  const activeJobCountRef = useRef(activeJobCount);
+  activeJobCountRef.current = activeJobCount;
+  const wakePollRef = useRef(null);
 
   useEffect(() => {
     alive.current = true;
@@ -77,8 +80,11 @@ export function JobProgressDock({ onJobsChange = null } = {}) {
       });
       if (cancelled || !alive.current || myGen !== pollGen) return;
       const jobs = res?.data?.result?.jobs;
+      let hasJobs = false;
+      let hadError = false;
       if (res?.ok && res?.data?.success && Array.isArray(jobs)) {
         const next = jobsView(res.data.result);
+        hasJobs = next.length > 0;
         setError("");
         setViews((previous) => {
           if (next.length === 0 && previous.length === 0) {
@@ -101,27 +107,46 @@ export function JobProgressDock({ onJobsChange = null } = {}) {
         });
       } else {
         // 读取失败时明确说数据可能过期，不把上一次的百分比当成还在跑
+        hadError = true;
         setError("读取任务进度失败，下面的进度可能已过期");
       }
-      if (!cancelled && !document.hidden) timer = setTimeout(poll, JOB_POLL_MS);
+      const hint = activeJobCountRef.current;
+      const keepPolling = hint === null || hint > 0 || hasJobs || hadError;
+      if (!cancelled && !document.hidden && keepPolling) {
+        timer = setTimeout(poll, JOB_POLL_MS);
+      }
     };
-    const onVisibility = () => {
+    const wake = () => {
       if (!document.hidden && !cancelled) {
         clearTimeout(timer);
         void poll();
       }
     };
+    wakePollRef.current = wake;
     void poll();
-    document.addEventListener("visibilitychange", onVisibility);
+    document.addEventListener("visibilitychange", wake);
+    if (typeof window !== "undefined") {
+      window.addEventListener(JOB_WAKEUP_EVENT, wake);
+    }
     return () => {
       cancelled = true;
       alive.current = false;
+      wakePollRef.current = null;
       activeController?.abort();
       clearTimeout(timer);
       clearTimeout(lingerTimer.current);
-      document.removeEventListener("visibilitychange", onVisibility);
+      document.removeEventListener("visibilitychange", wake);
+      if (typeof window !== "undefined") {
+        window.removeEventListener(JOB_WAKEUP_EVENT, wake);
+      }
     };
   }, []);
+
+  useEffect(() => {
+    if (typeof activeJobCount === "number" && activeJobCount > 0) {
+      wakePollRef.current?.();
+    }
+  }, [activeJobCount]);
 
   useEffect(() => {
     if (typeof onJobsChange === "function") {

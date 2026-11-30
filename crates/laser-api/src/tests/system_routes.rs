@@ -2996,6 +2996,9 @@ fn r78_machine_profiles_crud_cap_legacy_compat_and_access_gate() {
     );
     assert_eq!(info0["result"]["laser_framing_shape"], "box");
     assert_eq!(info0["result"]["can_edit_operator_settings"], true);
+    assert_eq!(info0["result"]["active_job_count"], 0);
+    assert_eq!(info0["result"]["pending_approval_sig"], "");
+    assert_eq!(info0["result"]["ai_preview_sig"], "");
 
     // 2. 门禁：无桌面会话回环、局域网只读、语音、MCP 桥均拒绝写入 machine_profile_patch / laser_framing_shape
     let patch_body = serde_json::json!({
@@ -3061,6 +3064,9 @@ fn r78_machine_profiles_crud_cap_legacy_compat_and_access_gate() {
         serde_json::json!({ "targets": {} }),
         "未鉴权局域网不得暴露含设备 IP/串口号的档案键"
     );
+    assert!(anon_info["result"]["active_job_count"].is_null());
+    assert!(anon_info["result"]["pending_approval_sig"].is_null());
+    assert!(anon_info["result"]["ai_preview_sig"].is_null());
     assert!(!anon_info.to_string().contains("10.0.0.20"));
 
     let authed_req = format!(
@@ -3073,6 +3079,9 @@ fn r78_machine_profiles_crud_cap_legacy_compat_and_access_gate() {
         None,
     ));
     assert_eq!(lan_info["result"]["can_edit_operator_settings"], false);
+    assert_eq!(lan_info["result"]["active_job_count"], 0);
+    assert!(lan_info["result"]["pending_approval_sig"].is_null());
+    assert!(lan_info["result"]["ai_preview_sig"].is_null());
     assert_eq!(lan_info["result"]["laser_framing_shape"], "hull");
     assert_eq!(
         lan_info["result"]["machine_profiles"]["targets"]["network:10.0.0.20:23"]["manual_travel"]
@@ -4230,5 +4239,222 @@ fn r81_machine_profile_migration_does_not_resurrect_cleared_fields_or_targets() 
     assert_eq!(
         targets["serial:/dev/ttyUSB2:115200"]["manual_travel"]["x_travel_mm"],
         180.0
+    );
+}
+
+#[test]
+fn system_info_poll_signatures_cover_present_empty_and_error_as_null() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    // 1. 纯函数映射校验：无审批服务→空串，无待批准→空串，有待批准→逗号签名，查询报错→None(null)，非桌面→None(null)
+    assert_eq!(
+        ApiService::compute_pending_approval_sig::<&str>(false, None),
+        None
+    );
+    assert_eq!(
+        ApiService::compute_pending_approval_sig::<&str>(true, None),
+        Some(String::new()),
+        "没有挂载审批服务时确定无待批准，返回空串"
+    );
+    assert_eq!(
+        ApiService::compute_pending_approval_sig::<&str>(true, Some(Ok(Vec::new()))),
+        Some(String::new())
+    );
+    assert_eq!(
+        ApiService::compute_pending_approval_sig::<&str>(true, Some(Err("sqlite busy"))),
+        None,
+        "审批查询出错必须返回 None（JSON null），不能返回空串导致前端停止轮询"
+    );
+    assert_eq!(
+        ApiService::compute_ai_preview_sig::<&str>(false, Ok(Vec::new())),
+        None
+    );
+    assert_eq!(
+        ApiService::compute_ai_preview_sig::<&str>(true, Err("sqlite busy")),
+        None,
+        "工作流列表查询出错必须返回 None（JSON null）"
+    );
+
+    // 2. ApiService 端到端：无审批服务时返回空串；挂载审批服务后覆盖无待批准、有待批准与 AI 预览、查询出错返回 null
+    let temp = tempfile::tempdir().unwrap();
+    let no_approval_svc = ApiService::new(
+        test_loopback_settings(),
+        laser_contracts::builtin_material_library(),
+    )
+    .with_generated_root(temp.path().to_path_buf());
+    let (_, info_no_svc) = no_approval_svc.dispatch_json(
+        "GET",
+        "/api/system/info",
+        &serde_json::json!({}),
+        laser_contracts::CallerContext::Desktop,
+    );
+    assert_eq!(info_no_svc["result"]["pending_approval_sig"], "");
+    assert_eq!(info_no_svc["result"]["ai_preview_sig"], "");
+
+    struct ToggleFailStore {
+        inner: laser_runtime::MemoryStore,
+        fail_list: AtomicBool,
+    }
+    impl laser_runtime::RuntimeStore for ToggleFailStore {
+        fn get(
+            &self,
+            kind: laser_runtime::RecordKind,
+            id: &str,
+        ) -> Result<Option<laser_runtime::StoredRecord>, laser_runtime::SchemaError> {
+            self.inner.get(kind, id)
+        }
+        fn put(
+            &self,
+            record: &laser_runtime::StoredRecord,
+        ) -> Result<(), laser_runtime::SchemaError> {
+            self.inner.put(record)
+        }
+        fn set_status(
+            &self,
+            kind: laser_runtime::RecordKind,
+            id: &str,
+            status: &str,
+            now: f64,
+        ) -> Result<bool, laser_runtime::SchemaError> {
+            self.inner.set_status(kind, id, status, now)
+        }
+        fn list_recent(
+            &self,
+            kind: laser_runtime::RecordKind,
+            limit: usize,
+        ) -> Result<Vec<laser_runtime::StoredRecord>, laser_runtime::SchemaError> {
+            if self.fail_list.load(Ordering::SeqCst) {
+                return Err(laser_runtime::SchemaError::Busy);
+            }
+            self.inner.list_recent(kind, limit)
+        }
+        fn save_feedback(
+            &self,
+            workflow_id: &str,
+            feedback: &serde_json::Value,
+        ) -> Result<bool, laser_runtime::SchemaError> {
+            self.inner.save_feedback(workflow_id, feedback)
+        }
+        fn adopt_feedback(
+            &self,
+            workflow_id: &str,
+            feedback: &serde_json::Value,
+            preview: &laser_runtime::StoredRecord,
+        ) -> Result<bool, laser_runtime::SchemaError> {
+            self.inner.adopt_feedback(workflow_id, feedback, preview)
+        }
+    }
+
+    let store = std::sync::Arc::new(ToggleFailStore {
+        inner: laser_runtime::MemoryStore::new(),
+        fail_list: AtomicBool::new(false),
+    });
+    let db = std::sync::Arc::new(std::sync::Mutex::new(
+        laser_runtime::RuntimeDb::open_memory().unwrap(),
+    ));
+    let service = ApiService::new(
+        test_loopback_settings(),
+        laser_contracts::builtin_material_library(),
+    )
+    .with_generated_root(temp.path().to_path_buf())
+    .with_store(store.clone())
+    .with_runtime_db(db.clone())
+    .with_approval_service(std::sync::Arc::new(
+        approval::ApprovalService::new(db.clone()).with_ttl_seconds(120),
+    ))
+    .with_strict_mode(true);
+
+    // 2a. 挂载审批服务且初始空闲：两者均为空串
+    let (_, info_empty) = service.dispatch_json(
+        "GET",
+        "/api/system/info",
+        &serde_json::json!({}),
+        laser_contracts::CallerContext::Desktop,
+    );
+    assert_eq!(info_empty["result"]["pending_approval_sig"], "");
+    assert_eq!(info_empty["result"]["ai_preview_sig"], "");
+
+    // 2b. MCP 桥生成预览 + 发起严格模式发送审批：签名同时反映活跃 AI 预览与待批准 ID
+    let (st_prev, prev_res) = service.dispatch_json(
+        "POST",
+        "/api/text-task/generate",
+        &serde_json::json!({
+            "text": "POLL",
+            "material": "椴木",
+            "thickness_mm": 3.0,
+            "font_size_mm": 12
+        }),
+        laser_contracts::CallerContext::McpBridge,
+    );
+    assert_eq!(st_prev, 200, "{prev_res}");
+    let wf_id = prev_res["result"]["workflow_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    let (st_apr, apr_res) = service.dispatch_json(
+        "POST",
+        "/api/workflow",
+        &serde_json::json!({
+            "action": "confirm_send",
+            "workflow_id": wf_id,
+            "confirmed": true,
+            "connection_mode": "network",
+            "network_host": "127.0.0.1",
+            "network_telnet_port": 23
+        }),
+        laser_contracts::CallerContext::McpBridge,
+    );
+    assert_eq!(st_apr, 202, "{apr_res}");
+    let pending_list = service
+        .approvals()
+        .unwrap()
+        .list(Some(laser_contracts::ApprovalStatus::Pending), 10)
+        .unwrap();
+    assert_eq!(pending_list.len(), 1);
+    let apr_id = pending_list[0].approval_id.clone();
+
+    let (_, info_active) = service.dispatch_json(
+        "GET",
+        "/api/system/info",
+        &serde_json::json!({}),
+        laser_contracts::CallerContext::Desktop,
+    );
+    assert_eq!(info_active["result"]["pending_approval_sig"], apr_id);
+    assert_eq!(
+        info_active["result"]["ai_preview_sig"],
+        format!("{wf_id}:preview_ready")
+    );
+
+    // 非桌面上下文不得暴露这两个签名
+    let (_, info_loopback) = service.dispatch_json(
+        "GET",
+        "/api/system/info",
+        &serde_json::json!({}),
+        laser_contracts::CallerContext::Loopback,
+    );
+    assert!(info_loopback["result"]["pending_approval_sig"].is_null());
+    assert!(info_loopback["result"]["ai_preview_sig"].is_null());
+
+    // 2c. 存储查询出错与审批锁/表出错时，两个签名均返回 null 而非空串
+    store.fail_list.store(true, Ordering::SeqCst);
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _guard = db.lock().unwrap();
+        panic!("simulate approval db failure");
+    }));
+    let (st_err, info_err) = service.dispatch_json(
+        "GET",
+        "/api/system/info",
+        &serde_json::json!({}),
+        laser_contracts::CallerContext::Desktop,
+    );
+    assert_eq!(st_err, 200, "{info_err}");
+    assert!(
+        info_err["result"]["pending_approval_sig"].is_null(),
+        "审批查询出错时 pending_approval_sig 必须为 null：{info_err}"
+    );
+    assert!(
+        info_err["result"]["ai_preview_sig"].is_null(),
+        "工作流查询出错时 ai_preview_sig 必须为 null：{info_err}"
     );
 }

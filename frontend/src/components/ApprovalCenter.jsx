@@ -30,7 +30,7 @@ import {
   targetText,
   workflowDetails,
 } from "../approvalState.js";
-import { createPollRunner } from "../pollGuard.js";
+import { createSigGatedPoller } from "../pollGuard.js";
 import { resolveSoftLimitSendWarning } from "../deviceConnection.js";
 import { SendOverlay } from "./SendOverlay.jsx";
 import { voiceApi } from "../voiceApi.js";
@@ -39,11 +39,65 @@ import { applyJobPoll, markStopRequested, jobSafetyNotice, startJobPolling } fro
 const SOURCE_SHORT = { mcp_bridge: "小智", lan: "局域网设备", gateway: "小智" };
 
 /**
+ * 启动全局审批卡轮询控制器（导出供单测验证 sig 为 null / 空闲未变 / 变化立即唤醒三类行为）。
+ */
+export function startApprovalCenterPolling({
+  initialSig = null,
+  isIdle,
+  applyResult,
+  getJsonFn = getJson,
+  setIntervalFn = setInterval,
+  clearIntervalFn = clearInterval,
+  doc = typeof document !== "undefined" ? document : null,
+}) {
+  let cancelled = false;
+  const controller = typeof AbortController !== "undefined" ? new AbortController() : null;
+  const poller = createSigGatedPoller({
+    initialSig,
+    isIdle,
+    fetchAndApply: async (isCurrent) => {
+      const res = await getJsonFn("/v1/approvals?status=pending", {
+        signal: controller?.signal,
+        timeoutMs: DEFAULT_READ_TIMEOUT_MS,
+      });
+      if (cancelled || !isCurrent() || !(res.ok && res.data?.success)) return false;
+      applyResult(res.data.result || {});
+      return true;
+    },
+  });
+  void poller.sync();
+  const timer = setIntervalFn(() => {
+    if (doc?.hidden) return;
+    void poller.tickInterval();
+  }, APPROVAL_POLL_MS);
+  const onVisibility = () => {
+    if (!doc?.hidden) void poller.sync();
+  };
+  doc?.addEventListener?.("visibilitychange", onVisibility);
+  return {
+    poller,
+    stop: () => {
+      cancelled = true;
+      controller?.abort();
+      poller.invalidate();
+      clearIntervalFn(timer);
+      doc?.removeEventListener?.("visibilitychange", onVisibility);
+    },
+  };
+}
+
+/**
  * 全局审批卡（技术书 §9.5.2，实施清单 P1-09）：挂在 App 根组件，任何页面都会弹出。
  * 只在桌面端（有桌面会话）工作；浏览器与 Android 不轮询、不显示。
  * 批准后加工任务进入发送覆盖层（STAGE_MAP 四步不变），全程可“取消后续发送”与“急停 0x18”。
  */
-export function ApprovalCenter({ open, onOpenChange, onPendingCountChange, onPendingTargetsChange = null }) {
+export function ApprovalCenter({
+  open,
+  onOpenChange,
+  onPendingCountChange,
+  onPendingTargetsChange = null,
+  pendingApprovalSig = null,
+}) {
   const [pending, setPending] = useState([]);
   const [offset, setOffset] = useState(0);
   const [ttl, setTtl] = useState(120);
@@ -62,64 +116,60 @@ export function ApprovalCenter({ open, onOpenChange, onPendingCountChange, onPen
   const backdropPressRef = useRef(false);
   const jobRef = useRef(null);
   jobRef.current = job;
+  const sigRef = useRef(pendingApprovalSig);
+  sigRef.current = pendingApprovalSig;
+  const pendingLenRef = useRef(0);
+  pendingLenRef.current = pending.length;
+  const pollerRef = useRef(null);
   const enabled = hasDesktopSession();
 
-  // 每 4 秒同步待审批列表；有新请求时自动弹出（发送覆盖层显示期间不打断）
+  // 同步待审批列表：空闲且后端摘要未变时跳过空转请求；后端查询出错返回 null 时照常每轮拉取；有新请求到达时随 system/info 立即唤醒弹出
   useEffect(() => {
     if (!enabled) return undefined;
-    let cancelled = false;
-    const controller = typeof AbortController !== "undefined" ? new AbortController() : null;
-    const sync = createPollRunner(async (isCurrent) => {
-      const res = await getJson("/v1/approvals?status=pending", {
-        signal: controller?.signal,
-        timeoutMs: DEFAULT_READ_TIMEOUT_MS,
-      });
-      if (cancelled || !isCurrent() || !(res.ok && res.data?.success)) return;
-      const result = res.data.result || {};
-      const rawApprovals = Array.isArray(result.approvals) ? result.approvals : [];
-      if (typeof onPendingTargetsChange === "function") {
-        const targets = rawApprovals.map((item) => item?.target_record).filter(Boolean);
-        const nextSig = targets.join("\n");
-        if (nextSig !== targetsSigRef.current) {
-          targetsSigRef.current = nextSig;
-          onPendingTargetsChange(targets);
+    const handle = startApprovalCenterPolling({
+      initialSig: sigRef.current,
+      isIdle: () => pendingLenRef.current === 0 && !jobRef.current,
+      applyResult: (result) => {
+        const rawApprovals = Array.isArray(result.approvals) ? result.approvals : [];
+        if (typeof onPendingTargetsChange === "function") {
+          const targets = rawApprovals.map((item) => item?.target_record).filter(Boolean);
+          const nextSig = targets.join("\n");
+          if (nextSig !== targetsSigRef.current) {
+            targetsSigRef.current = nextSig;
+            onPendingTargetsChange(targets);
+          }
         }
-      }
-      const list = orderPending(rawApprovals).filter((item) => !dismissedRef.current.has(item.approval_id));
-      const nextOffset = clockOffsetSeconds(result.server_time);
-      setOffset((prev) => (Math.abs(nextOffset - prev) >= 1 ? nextOffset : prev));
-      if (typeof result.ttl_seconds === "number") setTtl(result.ttl_seconds);
-      setPending((previous) => {
-        if (list.length === 0 && previous.length === 0) return previous;
-        if (
-          list.length === previous.length &&
-          list.every((item, idx) => item.approval_id === previous[idx]?.approval_id && item.status === previous[idx]?.status)
-        ) {
-          return previous;
-        }
-        return list;
-      });
-      onPendingCountChange?.(list.length);
-      const fresh = newPendingIds(seenRef.current, list);
-      list.forEach((item) => seenRef.current.add(item.approval_id));
-      if (fresh.length > 0 && !jobRef.current) onOpenChange?.(true);
+        const list = orderPending(rawApprovals).filter((item) => !dismissedRef.current.has(item.approval_id));
+        const nextOffset = clockOffsetSeconds(result.server_time);
+        setOffset((prev) => (Math.abs(nextOffset - prev) >= 1 ? nextOffset : prev));
+        if (typeof result.ttl_seconds === "number") setTtl(result.ttl_seconds);
+        setPending((previous) => {
+          if (list.length === 0 && previous.length === 0) return previous;
+          if (
+            list.length === previous.length &&
+            list.every((item, idx) => item.approval_id === previous[idx]?.approval_id && item.status === previous[idx]?.status)
+          ) {
+            return previous;
+          }
+          return list;
+        });
+        onPendingCountChange?.(list.length);
+        const fresh = newPendingIds(seenRef.current, list);
+        list.forEach((item) => seenRef.current.add(item.approval_id));
+        if (fresh.length > 0 && !jobRef.current) onOpenChange?.(true);
+      },
     });
-    void sync();
-    const timer = setInterval(() => {
-      if (!document.hidden) void sync();
-    }, APPROVAL_POLL_MS);
-    const onVisibility = () => {
-      if (!document.hidden) void sync();
-    };
-    document.addEventListener("visibilitychange", onVisibility);
+    pollerRef.current = handle.poller;
     return () => {
-      cancelled = true;
-      controller?.abort();
-      sync.invalidate();
-      clearInterval(timer);
-      document.removeEventListener("visibilitychange", onVisibility);
+      pollerRef.current = null;
+      handle.stop();
     };
   }, [enabled, onOpenChange, onPendingCountChange, onPendingTargetsChange]);
+
+  useEffect(() => {
+    if (!enabled) return;
+    void pollerRef.current?.updateSig(pendingApprovalSig);
+  }, [enabled, pendingApprovalSig]);
 
   // 选择当前显示的请求：失败原因显示期间保持不变
   useEffect(() => {

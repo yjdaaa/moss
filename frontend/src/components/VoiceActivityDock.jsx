@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { ChevronDown, Mic, ShieldAlert, Sparkles } from "lucide-react";
 import { createPollRunner } from "../pollGuard.js";
-import { voiceApi } from "../voiceApi.js";
+import { VOICE_BUILTIN_STATUS_EVENT, voiceApi } from "../voiceApi.js";
 import {
   VOICE_DOCK_POLL_MS,
   VOICE_DOCK_TOOL_LINGER_MS,
@@ -21,6 +21,7 @@ import {
 export function VoiceActivityDock({
   voiceEnabled = false,
   voiceStatus = null,
+  currentPath = "/",
   jobs = [],
   previewWaiting = 0,
   onOpenPreview = null,
@@ -35,24 +36,44 @@ export function VoiceActivityDock({
   const pollingRef = useRef(polling);
   pollingRef.current = polling;
 
-  // 小智非空闲时读内置语音会话，只取工具注册名；空闲时后端已清空工具名，不再轮询
+  const applyBuiltinSnap = useCallback((status) => {
+    if (!status || typeof status !== "object") return;
+    const label = activeLaserTool(status);
+    setCurrentTool(label);
+    if (label) setRecentTool((prev) => nextRecentTool(prev, label, Date.now()));
+  }, []);
+
+  // 订阅全局内置语音状态事件：在 /voice 页或配网弹窗已拉取状态时直接复用，不重复发起 Tauri IPC
+  useEffect(() => {
+    if (!polling || typeof window === "undefined") return undefined;
+    const onStatus = (event) => {
+      if (pollingRef.current && event?.detail?.status) {
+        applyBuiltinSnap(event.detail.status);
+      }
+    };
+    window.addEventListener(VOICE_BUILTIN_STATUS_EVENT, onStatus);
+    return () => window.removeEventListener(VOICE_BUILTIN_STATUS_EVENT, onStatus);
+  }, [polling, applyBuiltinSnap]);
+
+  // 小智非空闲且不在 /voice 页（/voice 页已有 140ms 主轮询广播）时读内置语音会话，空闲时不再轮询
   useEffect(() => {
     if (!polling) {
       setCurrentTool("");
+      return undefined;
+    }
+    if (currentPath === "/voice") {
       return undefined;
     }
     let cancelled = false;
     const sync = createPollRunner(async (isCurrent) => {
       let status = null;
       try {
-        status = await voiceApi.builtinStatus({ lite: true });
+        status = await voiceApi.builtinStatusLiteShared();
       } catch {
         return;
       }
       if (cancelled || !isCurrent() || !pollingRef.current) return;
-      const label = activeLaserTool(status);
-      setCurrentTool(label);
-      if (label) setRecentTool((prev) => nextRecentTool(prev, label, Date.now()));
+      applyBuiltinSnap(status);
     });
     void sync();
     const timer = setInterval(() => {
@@ -63,7 +84,7 @@ export function VoiceActivityDock({
       sync.invalidate();
       clearInterval(timer);
     };
-  }, [polling]);
+  }, [polling, currentPath, applyBuiltinSnap]);
 
   // “刚才调用”到期后重绘一次即可消失
   useEffect(() => {
