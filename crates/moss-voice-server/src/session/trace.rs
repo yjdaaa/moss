@@ -538,6 +538,10 @@ pub(crate) fn voice_step_text(kind: &str, data: &Value) -> String {
             }
         }
         "say" => format!("播报固定话术：「{}」", clip(text_of(data, "text"), 80)),
+        "fast_repeat" => format!(
+            "快速重说上一轮回答（跳过大模型）：「{}」",
+            clip(text_of(data, "text"), 100)
+        ),
         "text_inject" => format!(
             "文字直通注入{}：「{}」",
             if data["simulated"].as_bool() == Some(true) {

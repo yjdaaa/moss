@@ -60,6 +60,16 @@ impl<'a> Session<'a> {
             && kind == TurnKind::Answer
             && matches!(input, TurnInput::Utterance { .. });
         let fresh_history = std::sync::Arc::new(std::sync::Mutex::new(None));
+        let repeatable_reply: RepeatableSlot = std::sync::Arc::new(std::sync::Mutex::new(
+            if kind == TurnKind::Answer
+                && !device_silent
+                && !self.music.as_ref().is_some_and(|music| music.active())
+            {
+                self.last_repeatable_reply.clone()
+            } else {
+                None
+            },
+        ));
         // 回答轮次都带闸门：抢跑轮次起始关闭；其余起始放行——插话暂停时会话能把它关上，
         // 让被暂停的回答在下一批工具调用前停住
         let gated_answer = kind == TurnKind::Answer && matches!(input, TurnInput::Utterance { .. });
@@ -324,6 +334,7 @@ impl<'a> Session<'a> {
             simulated,
             live_bench_window,
             self.tts_prefetch_disabled.clone(),
+            Some(repeatable_reply.clone()),
         );
         if let Some((ref stop_text, stop_source)) = fast_stop_meta {
             trace_audio_file = self.trace_fast_stop_input(
@@ -384,6 +395,7 @@ impl<'a> Session<'a> {
             fast_stop: is_fast_stop,
             release,
             fresh_history,
+            repeatable_reply,
             hold: None,
             endpoint_wait: None,
             released_at: None,
@@ -1043,6 +1055,7 @@ impl<'a> Session<'a> {
                 }
             }
             TurnEvent::PlayMusic { track_id, title } => {
+                self.last_repeatable_reply = None;
                 if let Some(turn) = self.turn.as_mut() {
                     turn.debug_text_reply
                         .push(format!("[播放本地音乐] {title}"));
@@ -1297,6 +1310,16 @@ impl<'a> Session<'a> {
         let Some(mut turn) = self.turn.take() else {
             return Ok(());
         };
+        if matches!(turn.kind, TurnKind::Answer | TurnKind::Notice) {
+            if played && !turn_failed && !turn.device_silent && !turn.spoken.is_empty() {
+                let reply = self.heard_reply_for(&turn);
+                let scope = turn.person_scope.clone().filter(|_| turn.person_verified);
+                self.last_repeatable_reply = heard::repeat_text(&reply).map(|t| (scope, t));
+            } else {
+                self.last_repeatable_reply = None;
+            }
+        }
+        let is_fast_repeat = turn.route == Some("fast_repeat");
         self.requeue_unspoken_timer(turn.turn_number);
         if tts_all_failed {
             // n158：整轮回复因合成失败而 0 帧播出时，不写入未播出的 Assistant 话术、不触发长期记忆提取；
@@ -1366,8 +1389,9 @@ impl<'a> Session<'a> {
                 };
                 if let Some(personal) = &conversation.personal_context {
                     let commit_scope = turn.person_scope.as_ref().filter(|_| turn.person_verified);
-                    if let (Some(extraction), Some(verified_person)) =
-                        (&conversation.context_extraction, commit_scope)
+                    if !is_fast_repeat
+                        && let (Some(extraction), Some(verified_person)) =
+                            (&conversation.context_extraction, commit_scope)
                     {
                         extraction.turn_completed(
                             &turn_ctx,
@@ -1390,19 +1414,21 @@ impl<'a> Session<'a> {
                         self.stash_uncommitted_photo(&mut turn);
                     }
                 } else {
-                    if let Some(extraction) = &conversation.context_extraction {
-                        extraction.turn_completed(
-                            &turn_ctx,
-                            None,
-                            &messages,
-                            trace::background_llm(conversation, self.device_id, "长期记忆提取"),
+                    if !is_fast_repeat {
+                        if let Some(extraction) = &conversation.context_extraction {
+                            extraction.turn_completed(
+                                &turn_ctx,
+                                None,
+                                &messages,
+                                trace::background_llm(conversation, self.device_id, "长期记忆提取"),
+                            );
+                        }
+                        append_history(
+                            &mut self.memory_history,
+                            messages.clone(),
+                            conversation.settings.history_budget,
                         );
                     }
-                    append_history(
-                        &mut self.memory_history,
-                        messages.clone(),
-                        conversation.settings.history_budget,
-                    );
                     append_history(
                         &mut self.history,
                         messages,
@@ -1421,6 +1447,7 @@ impl<'a> Session<'a> {
                 // 仅清空本轮模拟内存历史，设备保持常连待机。
                 self.history.clear();
                 self.memory_history.clear();
+                self.last_repeatable_reply = None;
                 self.last_verified_person = None;
                 self.event("模拟文字注入结束（用户说了退出词），设备保持常连待机");
                 return Ok(());
@@ -1522,8 +1549,8 @@ impl<'a> Session<'a> {
         messages
     }
 
-    /// 这一轮回答里用户实际听到的部分（按发送时间轴估算，见 [`heard`]），供打断时记入历史。
-    fn heard_text(&self, turn: &ActiveTurn) -> Option<String> {
+    /// 这一轮回答里用户实际听到的部分与尚未说出口的部分（按发送时间轴估算，见 [`heard`]）。
+    fn heard_reply_for(&self, turn: &ActiveTurn) -> heard::HeardReply {
         let unplayed = match &self.phase {
             Phase::Speaking { anchor, sent, .. } => {
                 let until = *anchor + Duration::from_millis(FRAME_MS) * *sent;
@@ -1542,7 +1569,7 @@ impl<'a> Session<'a> {
         } else {
             (0, true, Vec::new())
         };
-        heard::history_text(&heard::heard_reply(
+        heard::heard_reply(
             &turn.spoken,
             &turn.spoken_at,
             turn.frames_sent,
@@ -1550,7 +1577,7 @@ impl<'a> Session<'a> {
             tail,
             complete,
             &pending,
-        ))
+        )
     }
 
     /// 插话识别出来的只是附和（且原回答还剩不少没说）：不打断。
@@ -1656,20 +1683,38 @@ impl<'a> Session<'a> {
         let Some(paused) = self.listen.paused.as_ref() else {
             return;
         };
+        let paused_reply = self.heard_reply_for(paused);
+        let repeatable = if paused.turn_failed
+            || paused.device_silent
+            || self.music.as_ref().is_some_and(|m| m.active())
+        {
+            None
+        } else if matches!(paused.kind, TurnKind::Answer | TurnKind::Notice) || paused.report {
+            let scope = paused
+                .person_scope
+                .clone()
+                .filter(|_| paused.person_verified);
+            heard::repeat_text(&paused_reply).map(|t| (scope, t))
+        } else {
+            None
+        };
         let mut history = self.history.clone();
         if paused.kind == TurnKind::Answer
             && let Some(user) = paused.user.clone()
         {
             history.push(ChatMessage::user(user));
             history.extend(Self::interrupted_tool_messages(paused));
-            if let Some(heard) = self.heard_text(paused) {
+            if let Some(heard) = heard::history_text(&paused_reply) {
                 history.push(ChatMessage::assistant(heard));
             }
         }
-        if let Some(turn) = self.turn.as_ref()
-            && let Ok(mut slot) = turn.fresh_history.lock()
-        {
-            *slot = Some(history);
+        if let Some(turn) = self.turn.as_ref() {
+            if let Ok(mut slot) = turn.fresh_history.lock() {
+                *slot = Some(history);
+            }
+            if let Ok(mut slot) = turn.repeatable_reply.lock() {
+                *slot = repeatable;
+            }
         }
         self.listen.paused_waits_for_model = true;
     }
@@ -1785,14 +1830,28 @@ impl<'a> Session<'a> {
                 self.last_verified_person = None;
             }
         }
+        let mut was_music = false;
         if let Some(music) = self.music.as_mut()
             && music.active()
         {
+            was_music = true;
             music.cancel(&mut self.pump);
         }
         self.music_failed = false;
         let silent = self.current_turn_silent();
         if let Some(mut turn) = self.turn.take() {
+            let reply_snapshot = self.heard_reply_for(&turn);
+            if was_music {
+                self.last_repeatable_reply = None;
+            } else if matches!(turn.kind, TurnKind::Answer | TurnKind::Notice) || turn.report {
+                let scope = turn.person_scope.clone().filter(|_| turn.person_verified);
+                self.last_repeatable_reply = if silent || turn.turn_failed {
+                    None
+                } else {
+                    heard::repeat_text(&reply_snapshot).map(|t| (scope, t))
+                };
+            }
+            let is_fast_repeat = turn.route == Some("fast_repeat");
             self.requeue_unspoken_timer(turn.turn_number);
             if turn.kind == TurnKind::Answer
                 && let Some(user) = turn.user.clone()
@@ -1805,7 +1864,7 @@ impl<'a> Session<'a> {
                 messages.push(ChatMessage::user(user));
                 messages.extend(Self::interrupted_tool_messages(&turn));
                 // 只记用户实际听到的部分，没说出口的另外标出（n100）
-                if let Some(heard) = self.heard_text(&turn) {
+                if let Some(heard) = heard::history_text(&reply_snapshot) {
                     messages.push(ChatMessage::assistant(heard));
                 }
                 if turn.simulated {
@@ -1832,11 +1891,13 @@ impl<'a> Session<'a> {
                         self.stash_uncommitted_photo(&mut turn);
                     }
                 } else {
-                    append_history(
-                        &mut self.memory_history,
-                        messages.clone(),
-                        conversation.settings.history_budget,
-                    );
+                    if !is_fast_repeat {
+                        append_history(
+                            &mut self.memory_history,
+                            messages.clone(),
+                            conversation.settings.history_budget,
+                        );
+                    }
                     append_history(
                         &mut self.history,
                         messages,
@@ -1846,7 +1907,7 @@ impl<'a> Session<'a> {
             } else if turn.report
                 && let Some(conversation) = &self.conversation
                 && conversation.personal_context.is_none()
-                && let Some(heard) = self.heard_text(&turn)
+                && let Some(heard) = heard::history_text(&reply_snapshot)
             {
                 // 主动播报被打断：没有用户原话，只把播出来的部分（与没说出口的）记下，用户接着问时有上下文
                 append_history(

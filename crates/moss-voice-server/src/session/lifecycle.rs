@@ -273,6 +273,7 @@ impl<'a> Session<'a> {
             },
             history: Vec::new(),
             memory_history: Vec::new(),
+            last_repeatable_reply: None,
             turn: None,
             carried_photo: None,
             last_verified_person: None,
@@ -386,6 +387,11 @@ impl<'a> Session<'a> {
 
     /// 暂停中的回答确定被打断并作废后，把更新后的历史（或尚未提交给任何说话人的视觉照片）交给等放行的插话轮。
     pub(super) fn sync_fresh_history_after_abandon_paused(&mut self) {
+        if let Some(turn) = self.turn.as_ref()
+            && let Ok(mut slot) = turn.repeatable_reply.lock()
+        {
+            *slot = self.last_repeatable_reply.clone();
+        }
         let Some(conversation) = &self.conversation else {
             return;
         };
@@ -624,6 +630,7 @@ impl<'a> Session<'a> {
         }
         self.history.clear();
         self.memory_history.clear();
+        self.last_repeatable_reply = None;
         self.last_verified_person = None;
         self.tts_prefetch_disabled.reset();
         self.event(format!("这一轮对话结束（{reason}），设备保持常连在线"));

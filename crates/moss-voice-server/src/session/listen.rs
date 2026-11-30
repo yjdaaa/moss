@@ -406,6 +406,7 @@ impl<'a> Session<'a> {
     fn skip_jev_hold(conversation: &Conversation, text: &str) -> bool {
         crate::fast::normalized(text).chars().count() < 2
             || crate::fast::is_stop(text)
+            || crate::fast::is_repeat(text)
             || conversation.is_exit(text)
             || crate::fast::is_noise_filler(text)
             || (conversation.settings.read_only_shortcuts

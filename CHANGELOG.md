@@ -4,6 +4,13 @@
 
 ## [Unreleased]
 
+### 新增「没听清，再说一遍」快速重说通道，跳过大模型直接复述上轮回答（2026-11-29）
+
+- **现象**：激光机与排风扇环境嘈杂时经常听不清小智回答，说“没听清”或“再说一遍”仍要重新请求大模型，既多等 1～2 秒又可能改变原话。
+- **根因与修复**：按内置语音技术书 n172：① `fast::is_repeat` 复用现有归一化并剥离标点与纯语气词，整句精确匹配“再说一遍 / 再说一次 / 重复一遍 / 你刚刚说啥 / 你刚才说什么 / 刚才说啥 / 你说什么 / 没听清 / 没听清楚 / 没听见”十种说法（不做包含匹配）；② 排在 `Turn::wait_release` 放行后执行（被作废轮次不播），当本会话上一轮有用户实际听到的语音时跳过大模型直接合成重说（按 n170 显示句规则发字幕），若上一轮被打断则无缝拼回已听到部分与没说出口部分且不念 `【被打断…】` 标记；本会话首句、上轮未出声、静音待机或正在放音乐时走原正常大模型流程；③ 会话历史照常记录本轮问答，同时跳过 `memory_history` 与长期记忆提取以防重复塞入同一段长回答。安全门禁与默认值不变。
+- **验证**：`node scripts/verify.mjs --affected --fmt-write` 通过（覆盖 `n172_fast_repeat_replays_completed_or_interrupted_answer_without_llm_or_markers_and_falls_back_when_empty_or_non_exact`、`n172_fast_repeat_waits_for_turn_gate_release_and_never_speaks_when_abandoned`、`n172_repeat_phrases_match_exact_whole_sentences_only` 与 `n172_repeat_text_joins_heard_and_unsaid_without_markers_and_skips_silent_turn`）。
+- **关联**：`crates/moss-voice-server/src/fast.rs`、`crates/moss-voice-server/src/conversation.rs`、`crates/moss-voice-server/src/session/{heard,turn,lifecycle,listen,trace}.rs`、`crates/moss-voice-server/src/session.rs`。
+
 ### 修复小智屏幕底栏字幕频繁重置跑马灯导致滑动不流畅（说话单行尾部推进、回答按显示句下发）（2026-11-29）
 
 - **现象**：用户说话超过一行或小智回答含多个逗号分句时，屏幕底部字幕每隔几百毫秒或一两秒就被重置回句首停顿，看不出连续滑动效果。

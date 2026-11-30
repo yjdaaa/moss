@@ -1662,6 +1662,8 @@ struct Turn {
     tts_fallen_back: std::sync::atomic::AtomicBool,
     /// n147 / n150 本会话的“下一句提前合成”预取闸门（限流暂停，冷却到期或 `end_conversation` 恢复）。
     tts_prefetch_disabled: Arc<TtsPrefetchGate>,
+    /// n172 本会话上一轮可重说的回答（`None` 表示直接调用 `spawn_turn_gated` 的独立任务，回退从 `history` 提取）。
+    repeatable_reply: Option<crate::session::RepeatableSlot>,
 }
 
 /// 命令词类别的中文名（完整过程记录用）。
@@ -2673,6 +2675,90 @@ impl Turn {
             .await
     }
 
+    async fn consume_sentence_stream(
+        &self,
+        mut sentence_rx: tokio::sync::mpsc::Receiver<(
+            String,
+            Option<crate::audio::DisplaySubtitle>,
+        )>,
+    ) -> bool {
+        let mut spoke = false;
+        let mut lookahead: Option<LookaheadSentence> = None;
+        let mut rx_closed = false;
+        loop {
+            let next_prepared = if let Some(slot) = lookahead.take() {
+                match slot {
+                    LookaheadSentence::Prepared(mut prefetched) => {
+                        if self
+                            .tts_fallen_back
+                            .load(std::sync::atomic::Ordering::Acquire)
+                            && !prefetched.using_fallback
+                        {
+                            let text = prefetched.text.clone();
+                            let subtitle = prefetched.display_subtitle.take();
+                            drop(prefetched);
+                            Some(self.start_sentence_tts(text, subtitle))
+                        } else {
+                            Some(prefetched)
+                        }
+                    }
+                    LookaheadSentence::Deferred {
+                        text,
+                        display_subtitle,
+                    } => Some(self.start_sentence_tts(text, display_subtitle)),
+                }
+            } else if rx_closed {
+                None
+            } else {
+                match sentence_rx.recv().await {
+                    Some((sentence, subtitle)) => Some(self.start_sentence_tts(sentence, subtitle)),
+                    None => {
+                        rx_closed = true;
+                        None
+                    }
+                }
+            };
+            let Some(current) = next_prepared else {
+                break;
+            };
+            let allow_fb = !current.using_fallback;
+            spoke |= self
+                .drain_prepared_sentence(
+                    current,
+                    Some(&mut sentence_rx),
+                    Some(&mut lookahead),
+                    &mut rx_closed,
+                    allow_fb,
+                )
+                .await;
+        }
+        spoke
+    }
+
+    /// 按 `Segmenter` 分句合成并按 n170“显示句”合并下发屏幕字幕（供 n172 快速重说复用）。
+    async fn speak_segmented(&self, text: &str) -> bool {
+        let mut tracker = moss_voice_providers::text::DisplaySentenceTracker::new();
+        tracker.push(text);
+        tracker.finish();
+        let display_tracker = Arc::new(std::sync::Mutex::new(tracker));
+        let mut segmenter = Segmenter::new();
+        let mut clauses = segmenter.push_clauses(text, Instant::now().into_std());
+        clauses.extend(segmenter.finish_clause());
+        if clauses.is_empty() {
+            return false;
+        }
+        self.timing("first_sentence");
+        self.send(TurnEvent::SpeechSoon);
+        let (sentence_tx, sentence_rx) = tokio::sync::mpsc::channel(clauses.len().max(1));
+        for clause in clauses {
+            let subtitle =
+                crate::audio::DisplaySubtitle::new(display_tracker.clone(), clause.end_byte);
+            let _ = sentence_tx.try_send((clause.text, Some(subtitle)));
+        }
+        drop(sentence_tx);
+        self.consume_sentence_stream(sentence_rx).await
+    }
+
     /// 识别用户的话：有流式识别时取它的结果，失败则用整段音频再识别一次。
     async fn transcribe(
         &self,
@@ -2888,7 +2974,7 @@ impl Turn {
         };
         let speaking = async move {
             let first_delta = &*speaking_first_delta;
-            let (sentence_tx, mut sentence_rx) =
+            let (sentence_tx, sentence_rx) =
                 tokio::sync::mpsc::channel::<(String, Option<crate::audio::DisplaySubtitle>)>(4);
             let feeder = async {
                 let sentence_tx = sentence_tx;
@@ -2971,61 +3057,7 @@ impl Turn {
                 }
                 streamed
             };
-            let tts_consumer = async {
-                let mut spoke = false;
-                let mut lookahead: Option<LookaheadSentence> = None;
-                let mut rx_closed = false;
-                loop {
-                    let next_prepared = if let Some(slot) = lookahead.take() {
-                        match slot {
-                            LookaheadSentence::Prepared(mut prefetched) => {
-                                if self
-                                    .tts_fallen_back
-                                    .load(std::sync::atomic::Ordering::Acquire)
-                                    && !prefetched.using_fallback
-                                {
-                                    let text = prefetched.text.clone();
-                                    let subtitle = prefetched.display_subtitle.take();
-                                    drop(prefetched);
-                                    Some(self.start_sentence_tts(text, subtitle))
-                                } else {
-                                    Some(prefetched)
-                                }
-                            }
-                            LookaheadSentence::Deferred {
-                                text,
-                                display_subtitle,
-                            } => Some(self.start_sentence_tts(text, display_subtitle)),
-                        }
-                    } else if rx_closed {
-                        None
-                    } else {
-                        match sentence_rx.recv().await {
-                            Some((sentence, subtitle)) => {
-                                Some(self.start_sentence_tts(sentence, subtitle))
-                            }
-                            None => {
-                                rx_closed = true;
-                                None
-                            }
-                        }
-                    };
-                    let Some(current) = next_prepared else {
-                        break;
-                    };
-                    let allow_fb = !current.using_fallback;
-                    spoke |= self
-                        .drain_prepared_sentence(
-                            current,
-                            Some(&mut sentence_rx),
-                            Some(&mut lookahead),
-                            &mut rx_closed,
-                            allow_fb,
-                        )
-                        .await;
-                }
-                spoke
-            };
+            let tts_consumer = self.consume_sentence_stream(sentence_rx);
             tokio::join!(feeder, tts_consumer)
         };
         let mut speaking: PendingSpeech<'s> = Box::pin(speaking);
@@ -3494,6 +3526,65 @@ impl Turn {
             });
             return;
         }
+        let mut pre_resolved_scope: Option<Option<crate::person_context::PersonScope>> = None;
+        if crate::fast::is_repeat(&text) && !self.device_silent {
+            // n172：必须排在 TurnGate 放行（`Turn::wait_release`）之后，被作废的轮次绝不合成或播报
+            self.wait_release().await;
+            if let Some(gate) = self.gate.as_ref().filter(|gate| gate.hold_llm)
+                && let Some(fresh) = gate
+                    .fresh_history
+                    .lock()
+                    .ok()
+                    .and_then(|mut slot| slot.take())
+            {
+                history = fresh;
+            }
+            let candidate = match &self.repeatable_reply {
+                Some(slot) => slot.lock().ok().and_then(|mut guard| guard.take()),
+                None => history
+                    .last()
+                    .filter(|m| m.role == moss_voice_providers::Role::Assistant)
+                    .and_then(|m| m.content.as_deref())
+                    .and_then(crate::session::heard::repeat_text_from_history_entry)
+                    .map(|speech| (None, speech)),
+            };
+            if let Some((prev_scope, repeat_speech)) =
+                candidate.filter(|(_, s)| moss_voice_providers::text::speakable(s))
+            {
+                let scope_ok = if !self.simulated && self.conversation.personal_context.is_some() {
+                    let Ok(cur_scope) = self.resolve_person(identity.take()).await else {
+                        return;
+                    };
+                    let ok = cur_scope == prev_scope;
+                    pre_resolved_scope = Some(cur_scope);
+                    ok
+                } else {
+                    true
+                };
+                if scope_ok {
+                    if !self.simulated {
+                        let _ = identity.take();
+                    }
+                    self.timing("fast_route");
+                    self.send(TurnEvent::Route("fast_repeat"));
+                    self.emit_trace("fast_repeat", serde_json::json!({ "text": &repeat_speech }));
+                    self.speak_segmented(&repeat_speech).await;
+                    let mut done_msgs =
+                        if !self.simulated && self.conversation.personal_context.is_some() {
+                            std::mem::take(&mut history)
+                        } else {
+                            Vec::new()
+                        };
+                    done_msgs.push(ChatMessage::user(text));
+                    done_msgs.push(ChatMessage::assistant(repeat_speech));
+                    self.send(TurnEvent::Done {
+                        messages: done_msgs,
+                        close: false,
+                    });
+                    return;
+                }
+            }
+        }
         let _wait_cue_guard = self.spawn_wait_cue_timer();
         if let Some(gate) = self.gate.as_ref().filter(|gate| gate.hold_llm) {
             // 这一轮是对正在播的回答的插话：会话确认它不是附和之前不请求大模型；
@@ -3511,7 +3602,9 @@ impl Turn {
         // Stop and exit shortcuts above never wait for speaker work. Unknown
         // identity has no personal history or fallback device summary.
         // 模拟轮次没有真人录音，绝不关联声纹身份或读取/污染按人记忆，仅沿用当前会话内存历史支持多轮追问。
-        let scope = if self.simulated {
+        let scope = if let Some(resolved) = pre_resolved_scope {
+            resolved
+        } else if self.simulated {
             let _ = identity.take();
             None
         } else {
@@ -4231,6 +4324,7 @@ pub fn spawn_turn_gated(
         simulated,
         None,
         Arc::new(TtsPrefetchGate::default()),
+        None,
     )
 }
 
@@ -4247,6 +4341,7 @@ pub(crate) fn spawn_turn_traced(
     simulated: bool,
     live_bench_window: Option<Arc<dyn Fn() -> bool + Send + Sync>>,
     tts_prefetch_disabled: Arc<TtsPrefetchGate>,
+    repeatable_reply: Option<crate::session::RepeatableSlot>,
 ) -> (
     tokio::task::JoinHandle<()>,
     tokio::sync::mpsc::UnboundedReceiver<TurnEvent>,
@@ -4287,6 +4382,7 @@ pub(crate) fn spawn_turn_traced(
         speech_gate: Arc::new(Mutex::new(SpeechGateState::default())),
         tts_fallen_back: std::sync::atomic::AtomicBool::new(false),
         tts_prefetch_disabled,
+        repeatable_reply,
     };
     let handle = tokio::spawn(async move {
         match input {

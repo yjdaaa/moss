@@ -2349,3 +2349,441 @@ fn n170_reply_subtitles_emit_once_per_display_sentence_with_at_most_one_catchup_
         "过程记录里的 spoken 必须按实际播出的合成分句记录: {spoken_arrays:?}"
     );
 }
+
+#[test]
+fn n172_fast_repeat_replays_completed_or_interrupted_answer_without_llm_or_markers_and_falls_back_when_empty_or_non_exact()
+ {
+    use crate::memory::{MemoryRecord, VoiceMemoryStore};
+    struct InMemorySummaryStore;
+    impl VoiceMemoryStore for InMemorySummaryStore {
+        fn allowed(&self, _: &str) -> Result<bool, String> {
+            Ok(true)
+        }
+        fn load(&self, _: &str) -> Result<Option<MemoryRecord>, String> {
+            Ok(None)
+        }
+        fn ensure(&self, device_id: &str) -> Result<MemoryRecord, String> {
+            Ok(MemoryRecord {
+                device_id: device_id.into(),
+                summary: String::new(),
+                revision: 0,
+                updated_at: 0.0,
+            })
+        }
+        fn update(
+            &self,
+            device_id: &str,
+            revision: i64,
+            summary: &str,
+        ) -> Result<Option<MemoryRecord>, String> {
+            Ok(Some(MemoryRecord {
+                device_id: device_id.into(),
+                summary: summary.into(),
+                revision: revision + 1,
+                updated_at: 1.0,
+            }))
+        }
+        fn list(&self) -> Result<Vec<MemoryRecord>, String> {
+            Ok(Vec::new())
+        }
+    }
+
+    let memory = crate::memory::MemoryService::new(Arc::new(InMemorySummaryStore));
+    memory.configure(true, || Ok(())).unwrap();
+
+    let llm = Arc::new(FakeLlm {
+        rounds: Mutex::new(VecDeque::from([
+            // 第 1 轮（本会话首句没有可重说内容 -> 走大模型）
+            say(&[
+                "三毫米椴木建议用六十功率，速度一千二百毫米每分钟。",
+                "雕刻前记得先打开吹气泵。",
+            ]),
+            // 第 3 轮（“你说什么颜色”包含但不等于 -> 走大模型，返回一段较长回答供中途打断）
+            say(&[
+                "第一句外壳是深空灰。",
+                "第二句指示灯在待机时是柔和的蓝光，工作时变成琥珀色提醒注意护目镜。",
+            ]),
+            // 第 5 轮（触发主合成失败，0 帧播出）
+            say(&["这句合成失败。"]),
+            // 第 6 轮（上一轮 0 帧没出声 -> “没听见”走正常大模型）
+            say(&["刚才合成出了点问题，现在恢复正常了。"]),
+            // 会话关闭时 MemoryService 摘要请求消费的一轮
+            say(&["用户询问了椴木参数与外壳颜色。"]),
+        ])),
+        ..FakeLlm::default()
+    });
+    let asr = Arc::new(FakeAsr {
+        replies: Mutex::new(VecDeque::from([
+            Ok("没听清".to_owned()),
+            Ok("再说一遍吧！".to_owned()),
+            Ok("你说什么颜色".to_owned()),
+            Ok("你刚才说什么？".to_owned()),
+            Ok("测试无声轮".to_owned()),
+            Ok("没听见".to_owned()),
+        ])),
+        heard: Mutex::default(),
+    });
+    let tts = Arc::new(FakeTts::default());
+    let conversation = Arc::new(
+        Conversation::new(
+            asr,
+            llm.clone(),
+            tts.clone(),
+            Arc::new(FakeTools::default()),
+            ConversationSettings {
+                wait_cue: false,
+                ..ConversationSettings::default()
+            },
+        )
+        .with_memory(memory),
+    );
+    let registry = Arc::new(FakeRegistry::default());
+    let server = VoiceServer::start(
+        ServerConfig {
+            bind: IpAddr::V4(Ipv4Addr::LOCALHOST),
+            ws_port: 0,
+            http_port: 0,
+            mode: ServerMode::Chat,
+            conversation: Some(conversation),
+            playback_start_ms: 60,
+            ..ServerConfig::default()
+        },
+        registry.clone(),
+    )
+    .unwrap();
+
+    let mut device = chat_device(&server, &registry, 1);
+
+    // 1. 本会话第一句说“没听清”：没有可重说内容，正常走大模型
+    speak_manual(&mut device, 1, 600);
+    assert_eq!(
+        texts(&collect_items(&mut device)),
+        vec![
+            "听:没听清",
+            "tts:start",
+            "句:三毫米椴木建议用六十功率，速度一千二百毫米每分钟。",
+            "句:雕刻前记得先打开吹气泵。",
+            "tts:stop",
+        ]
+    );
+    assert_eq!(
+        llm.seen.lock().unwrap().len(),
+        1,
+        "首句无可重说内容应走大模型"
+    );
+
+    // 2. 正常重说：“再说一遍吧！”不调大模型，文字与上一轮实际听到一致，字幕按显示句下发
+    speak_manual(&mut device, 1, 600);
+    assert_eq!(
+        texts(&collect_items(&mut device)),
+        vec![
+            "听:再说一遍吧！",
+            "tts:start",
+            "句:三毫米椴木建议用六十功率，速度一千二百毫米每分钟。",
+            "句:雕刻前记得先打开吹气泵。",
+            "tts:stop",
+        ]
+    );
+    assert_eq!(
+        llm.seen.lock().unwrap().len(),
+        1,
+        "命中快速重说不得调用大模型"
+    );
+    let sid = server.status().sessions[0].session_id.clone();
+    wait_until("第 2 轮详情落定", || {
+        server
+            .turn_detail(&format!("{sid}:2"))
+            .is_some_and(|d| d.status == "done")
+    });
+    assert_eq!(
+        server.turn_detail(&format!("{sid}:2")).unwrap().route,
+        "fast_repeat"
+    );
+
+    // 3. “你说什么颜色”包含“你说什么”但整句不相等 -> 不命中快速重说，正常走大模型；
+    //    且第 3 轮开始后在首句播完、第 2 句未播完时按手动拾音打断
+    speak_manual(&mut device, 1, 600);
+    let mut frames_after_first = 0usize;
+    let mut saw_first_sentence = false;
+    loop {
+        match device.read().unwrap() {
+            Message::Text(t) => {
+                let v: serde_json::Value = serde_json::from_str(t.as_str()).unwrap();
+                if v["type"] == "tts"
+                    && v["state"] == "sentence_start"
+                    && v["text"] == "第一句外壳是深空灰。"
+                {
+                    saw_first_sentence = true;
+                }
+            }
+            Message::Binary(_) if saw_first_sentence => {
+                frames_after_first += 1;
+                if frames_after_first >= 6 {
+                    break;
+                }
+            }
+            _ => {}
+        }
+    }
+    assert_eq!(
+        llm.seen.lock().unwrap().len(),
+        2,
+        "“你说什么颜色”不得误判为快速重说"
+    );
+    {
+        let seen = llm.seen.lock().unwrap();
+        let turn3_msgs = &seen[1].0;
+        assert!(
+            turn3_msgs
+                .iter()
+                .any(|m| m.role == Role::User && m.content.as_deref() == Some("再说一遍吧！"))
+                && turn3_msgs.iter().any(|m| {
+                    m.role == Role::Assistant
+                        && m.content.as_deref()
+                            == Some("三毫米椴木建议用六十功率，速度一千二百毫米每分钟。雕刻前记得先打开吹气泵。")
+                }),
+            "快速重说轮次应记入当前会话对话历史: {turn3_msgs:?}"
+        );
+    }
+
+    // 4. 在第 3 轮播放中途直接按下手动说话打断，并说“你刚才说什么？” -> 重说（已听到的 + 没说出口的），且不含【】与省略号标记
+    send_json(
+        &mut device,
+        r#"{"type":"listen","state":"start","mode":"manual"}"#,
+    );
+    send_audio(&mut device, 1, &uplink(&tone(UP, 300.0, 600, 8000.0)));
+    send_json(&mut device, r#"{"type":"listen","state":"stop"}"#);
+    // 先跳过打断旧轮收尾的 tts:stop，再收集第 4 轮完整输出
+    let mut turn4_items = Vec::new();
+    let mut turn4_started = false;
+    loop {
+        match device.read().unwrap() {
+            Message::Text(t) => {
+                let v: serde_json::Value = serde_json::from_str(t.as_str()).unwrap();
+                if v["type"] == "stt" && v["text"] == "你刚才说什么？" {
+                    turn4_started = true;
+                }
+                if !turn4_started {
+                    continue;
+                }
+                let stop = v["type"] == "tts" && v["state"] == "stop";
+                turn4_items.push(Item::Text(v));
+                if stop {
+                    break;
+                }
+            }
+            Message::Binary(_) if turn4_started => turn4_items.push(Item::Frame),
+            _ => {}
+        }
+    }
+    let turn4_texts = texts(&turn4_items);
+    assert_eq!(
+        llm.seen.lock().unwrap().len(),
+        2,
+        "被打断后快速重说不得调用大模型"
+    );
+    let repeated_joined: String = turn4_texts
+        .iter()
+        .filter_map(|s| s.strip_prefix("句:"))
+        .collect();
+    assert_eq!(
+        repeated_joined,
+        "第一句外壳是深空灰。第二句指示灯在待机时是柔和的蓝光，工作时变成琥珀色提醒注意护目镜。"
+    );
+    assert!(
+        !repeated_joined.contains('【')
+            && !repeated_joined.contains('】')
+            && !repeated_joined.contains("被打断")
+            && !repeated_joined.contains("……"),
+        "重说内容绝不能把【被打断，没说出口的：…】标记念出来: {repeated_joined}"
+    );
+
+    // 5. 上一轮合成失败 0 帧没出声 -> 再说“没听见”时无可重说声音，走正常大模型
+    speak_manual(&mut device, 1, 600);
+    let turn5_texts = texts(&collect_items(&mut device));
+    assert_eq!(
+        turn5_texts,
+        vec![
+            "听:测试无声轮",
+            "tts:start",
+            "句:这句合成失败。",
+            "tts:stop"
+        ]
+    );
+    assert_eq!(llm.seen.lock().unwrap().len(), 3);
+
+    speak_manual(&mut device, 1, 600);
+    assert_eq!(
+        texts(&collect_items(&mut device)),
+        vec![
+            "听:没听见",
+            "tts:start",
+            "句:刚才合成出了点问题，现在恢复正常了。",
+            "tts:stop",
+        ]
+    );
+    assert_eq!(
+        llm.seen.lock().unwrap().len(),
+        4,
+        "上一轮 0 帧未出声时，“没听见”应走正常大模型流程"
+    );
+
+    // 6. 断开连接触发长期记忆摘要：验证第 2 轮与第 4 轮快速重说没有往长期记忆里重复塞两份同样的长回答
+    let _ = device.close(None);
+    wait_until("长期记忆摘要请求发出", || {
+        llm.seen.lock().unwrap().len() >= 5
+    });
+    let seen = llm.seen.lock().unwrap();
+    let summary_prompt = seen[4]
+        .0
+        .iter()
+        .filter_map(|m| m.content.as_deref())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert_eq!(
+        summary_prompt
+            .matches("三毫米椴木建议用六十功率，速度一千二百毫米每分钟。")
+            .count(),
+        1,
+        "长期记忆摘要输入中长回答只出现 1 次，不重复塞入重说副本: {summary_prompt}"
+    );
+    assert!(
+        !summary_prompt.contains("再说一遍吧！"),
+        "快速重说轮次不重复写入 memory_history: {summary_prompt}"
+    );
+}
+
+#[tokio::test]
+async fn n172_fast_repeat_waits_for_turn_gate_release_and_never_speaks_when_abandoned() {
+    use crate::conversation::{TurnEvent, TurnGate, TurnInput, spawn_turn_gated};
+    let llm = Arc::new(FakeLlm::default());
+    let tts = Arc::new(FakeTts::default());
+    let asr = Arc::new(FakeAsr {
+        replies: Mutex::new(VecDeque::from([
+            Ok("再说一遍".to_owned()),
+            Ok("没听清".to_owned()),
+        ])),
+        heard: Mutex::default(),
+    });
+    let conversation = Arc::new(Conversation::new(
+        asr,
+        llm.clone(),
+        tts.clone(),
+        Arc::new(FakeTools::default()),
+        ConversationSettings {
+            wait_cue: false,
+            ..ConversationSettings::default()
+        },
+    ));
+    let ctx = ToolContext {
+        device_id: DEVICE.into(),
+        session_id: "s-n171-gate".into(),
+    };
+    let prev_history = vec![
+        ChatMessage::user("功率多少"),
+        ChatMessage::assistant("建议用百分之六十功率。"),
+    ];
+
+    // 1. 闸门未放行前：不得合成、不得发出 SpeechSoon / Speech / fast_repeat；放行后才播报
+    let (release_tx, release_rx) = tokio::sync::watch::channel(false);
+    let gate = TurnGate {
+        release: release_rx,
+        tool_latch: Arc::new(crate::conversation::ToolLatch::default()),
+        speculative: true,
+        hold_llm: false,
+        fresh_history: Arc::new(Mutex::new(None)),
+        allow_silent: false,
+        allow_background: false,
+        command_hint: Arc::new(Mutex::new(None)),
+        command_hint_until: None,
+    };
+    let (handle, mut rx) = spawn_turn_gated(
+        conversation.clone(),
+        ctx.clone(),
+        TurnInput::Utterance {
+            pcm: vec![0; 960],
+            sample_rate: UP,
+            stream: None,
+        },
+        prev_history.clone(),
+        None,
+        None,
+        Some(gate),
+    );
+
+    // 先收到 RawHeard 与 Heard，之后在未放行期间不应有任何语音或快路径事件
+    let mut pre_release = Vec::new();
+    while let Ok(Some(ev)) = tokio::time::timeout(Duration::from_millis(120), rx.recv()).await {
+        pre_release.push(ev);
+    }
+    assert!(
+        pre_release
+            .iter()
+            .any(|ev| matches!(ev, TurnEvent::Heard(t) if t == "再说一遍"))
+    );
+    assert!(
+        !pre_release.iter().any(|ev| matches!(
+            ev,
+            TurnEvent::SpeechSoon | TurnEvent::Speech { .. } | TurnEvent::Route("fast_repeat")
+        )),
+        "TurnGate 放行前不得发起合成或输出音频事件"
+    );
+    assert!(
+        tts.said.lock().unwrap().is_empty(),
+        "TurnGate 放行前不得调用 TTS"
+    );
+
+    // 放行后立即合成并播出上一轮回答，不调大模型
+    release_tx.send(true).unwrap();
+    let mut post_speeches = Vec::new();
+    let mut route = None;
+    while let Some(ev) = rx.recv().await {
+        match ev {
+            TurnEvent::Route(r) => route = Some(r),
+            TurnEvent::Speech { text, .. } => post_speeches.push(text),
+            _ => {}
+        }
+    }
+    handle.await.unwrap();
+    assert_eq!(route, Some("fast_repeat"));
+    assert_eq!(post_speeches, vec!["建议用百分之六十功率。".to_owned()]);
+    assert!(llm.seen.lock().unwrap().is_empty());
+
+    // 2. 抢跑轮次在放行前被作废（用户继续说话，丢弃 release 发送端并中止任务）：绝不调用 TTS 与 LLM
+    tts.said.lock().unwrap().clear();
+    let (abandon_tx, abandon_rx) = tokio::sync::watch::channel(false);
+    let gate2 = TurnGate {
+        release: abandon_rx,
+        tool_latch: Arc::new(crate::conversation::ToolLatch::default()),
+        speculative: true,
+        hold_llm: false,
+        fresh_history: Arc::new(Mutex::new(None)),
+        allow_silent: false,
+        allow_background: false,
+        command_hint: Arc::new(Mutex::new(None)),
+        command_hint_until: None,
+    };
+    let (handle2, mut rx2) = spawn_turn_gated(
+        conversation,
+        ctx,
+        TurnInput::Utterance {
+            pcm: vec![0; 960],
+            sample_rate: UP,
+            stream: None,
+        },
+        prev_history,
+        None,
+        None,
+        Some(gate2),
+    );
+    let _ = tokio::time::timeout(Duration::from_millis(80), rx2.recv()).await;
+    drop(abandon_tx);
+    tokio::time::sleep(Duration::from_millis(60)).await;
+    handle2.abort();
+    let _ = handle2.await;
+    assert!(
+        tts.said.lock().unwrap().is_empty(),
+        "被作废的轮次不得合成或播报"
+    );
+    assert!(llm.seen.lock().unwrap().is_empty());
+}

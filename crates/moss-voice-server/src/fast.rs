@@ -35,6 +35,56 @@ pub fn is_stop(text: &str) -> bool {
             .any(|end| text.strip_suffix(end).is_some_and(matches_word))
 }
 
+/// “没听清，再说一遍”快速重说整句判定（n172）：
+/// 复用 [`normalized`] 去掉标点与空白、剥离纯句首/句尾语气词后，必须整句完全等于指定说法之一，不做“包含”匹配。
+pub fn is_repeat(text: &str) -> bool {
+    const REPEAT_PHRASES: &[&str] = &[
+        "再说一遍",
+        "再说一次",
+        "重复一遍",
+        "你刚刚说啥",
+        "你刚才说什么",
+        "刚才说啥",
+        "你说什么",
+        "没听清",
+        "没听清楚",
+        "没听见",
+    ];
+    const LEADING_PARTICLES: &[&str] = &["啊", "呀", "哎", "诶", "呃", "额"];
+    const TRAILING_PARTICLES: &[&str] =
+        &["啊", "呀", "吧", "呢", "啦", "哦", "呗", "咯", "嘛", "呐"];
+
+    let clean = normalized(text);
+    if clean.is_empty() {
+        return false;
+    }
+    let mut s = clean.as_str();
+    if REPEAT_PHRASES.contains(&s) {
+        return true;
+    }
+    if let Some(rest) = LEADING_PARTICLES.iter().find_map(|p| s.strip_prefix(p))
+        && !rest.is_empty()
+    {
+        s = rest;
+        if REPEAT_PHRASES.contains(&s) {
+            return true;
+        }
+    }
+    for _ in 0..2 {
+        if let Some(rest) = TRAILING_PARTICLES.iter().find_map(|p| s.strip_suffix(p))
+            && !rest.is_empty()
+        {
+            s = rest;
+            if REPEAT_PHRASES.contains(&s) {
+                return true;
+            }
+        } else {
+            break;
+        }
+    }
+    false
+}
+
 /// 纯思考气音或无语义口头碎片（0ms 本地静默跳过，不打扰用户继续组织语言）。
 /// 注意：绝不拦截“嗯/好/好的/对/确认/开始/停”等可能承担确认、回答或控制语义的短词。
 pub fn is_noise_filler(text: &str) -> bool {
@@ -535,5 +585,46 @@ mod tests {
             endpoint_wait_ms_with_prosody("二十瓦", Some(f32::NAN)),
             endpoint_wait_ms("二十瓦")
         );
+    }
+
+    #[test]
+    fn n172_repeat_phrases_match_exact_whole_sentences_only() {
+        for phrase in [
+            "再说一遍",
+            "再说一次",
+            "重复一遍",
+            "你刚刚说啥",
+            "你刚才说什么",
+            "刚才说啥",
+            "你说什么",
+            "没听清",
+            "没听清楚",
+            "没听见",
+            "再说一遍吧！",
+            "没听清啊？",
+            "你刚才说什么呀？",
+            "刚才说啥呢。",
+            "啊？没听见！",
+            "哎，没听清楚吧",
+        ] {
+            assert!(is_repeat(phrase), "应命中快速重说: {phrase}");
+        }
+        for non_match in [
+            "",
+            "啊啊",
+            "你说什么颜色",
+            "你说什么颜色呢",
+            "你刚才说什么功率",
+            "刚才说啥参数来着",
+            "把功率再说一遍",
+            "没听清你说的功率是多少",
+            "重复一遍雕刻任务",
+            "今天天气怎么样",
+        ] {
+            assert!(
+                !is_repeat(non_match),
+                "包含但不等于的说法不应命中: {non_match}"
+            );
+        }
     }
 }

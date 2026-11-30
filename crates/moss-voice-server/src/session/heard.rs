@@ -94,6 +94,41 @@ pub(super) fn history_text(reply: &HeardReply) -> Option<String> {
     Some(text)
 }
 
+/// 供“没听清 / 再说一遍”重说的完整文字（n172）：
+/// 必须存在用户实际听到的可读文字；若上一轮被打断，先说实际听到的部分，再无缝接上没说出口的部分（不含省略号与 `【被打断…】` 标记）。
+pub(super) fn repeat_text(reply: &HeardReply) -> Option<String> {
+    if !moss_voice_providers::text::speakable(&reply.heard) {
+        return None;
+    }
+    let mut text = reply.heard.clone();
+    text.push_str(reply.unsaid.trim());
+    Some(text)
+}
+
+/// 从已记入历史的助手消息（可能带 `……【被打断，没说出口的：…】`）还原可重说文字；
+/// 若用户上一轮实际什么也没听到（如开头就是 `【被打断…`），返回 `None`。
+pub(crate) fn repeat_text_from_history_entry(content: &str) -> Option<String> {
+    let trimmed = content.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let Some((before, after)) = trimmed.split_once(INTERRUPTED_MARK) else {
+        return moss_voice_providers::text::speakable(trimmed).then(|| trimmed.to_owned());
+    };
+    let heard = before.strip_suffix("……").unwrap_or(before);
+    if !moss_voice_providers::text::speakable(heard) {
+        return None;
+    }
+    let unsaid = after
+        .strip_prefix("，没说出口的：")
+        .and_then(|rest| rest.strip_suffix('】'))
+        .map(|s| s.strip_suffix("……").unwrap_or(s).trim())
+        .unwrap_or("");
+    let mut out = heard.to_owned();
+    out.push_str(unsaid);
+    Some(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -169,5 +204,50 @@ mod tests {
         let text = history_text(&reply).unwrap();
         assert!(text.chars().count() < 100, "{text}");
         assert!(text.ends_with("……】"));
+    }
+
+    #[test]
+    fn n172_repeat_text_joins_heard_and_unsaid_without_markers_and_skips_silent_turn() {
+        let done = heard_reply(
+            &owned(&["好的。", "已经暂停。"]),
+            &[0, 4],
+            12,
+            0,
+            0,
+            true,
+            &[],
+        );
+        assert_eq!(repeat_text(&done).as_deref(), Some("好的。已经暂停。"));
+
+        let cut_mid = heard_reply(&owned(&["一二三四五六七八九十"]), &[0], 12, 2, 8, true, &[]);
+        assert_eq!(
+            repeat_text(&cut_mid).as_deref(),
+            Some("一二三四五六七八九十")
+        );
+        assert_eq!(
+            repeat_text_from_history_entry(&history_text(&cut_mid).unwrap()).as_deref(),
+            Some("一二三四五六七八九十")
+        );
+
+        let cut_between = heard_reply(
+            &owned(&["好的，激光机", "现在空闲。"]),
+            &[0, 10],
+            15,
+            5,
+            5,
+            true,
+            &owned(&["要我对焦吗？"]),
+        );
+        assert_eq!(
+            repeat_text(&cut_between).as_deref(),
+            Some("好的，激光机现在空闲。要我对焦吗？")
+        );
+
+        let silent_pending = heard_reply(&[], &[], 0, 0, 0, true, &owned(&["我来查一下。"]));
+        assert_eq!(repeat_text(&silent_pending), None);
+        assert_eq!(
+            repeat_text_from_history_entry(&history_text(&silent_pending).unwrap()),
+            None
+        );
     }
 }

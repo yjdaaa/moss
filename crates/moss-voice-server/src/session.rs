@@ -49,7 +49,7 @@ use crate::{DeviceStatus, DeviceVisit, ServerMode, Shared, unix_now};
 
 mod connect;
 mod device;
-mod heard;
+pub(crate) mod heard;
 mod input;
 mod job_watch;
 mod lifecycle;
@@ -441,6 +441,8 @@ struct ActiveTurn {
     release: Option<tokio::sync::watch::Sender<bool>>,
     /// 放行时交给对话任务的最新历史（见 [`TurnGate::fresh_history`]）
     fresh_history: std::sync::Arc<std::sync::Mutex<Option<Vec<ChatMessage>>>>,
+    /// n172 本会话上一轮可由“再说一遍”直接复述的完整文字（插话打断暂停轮时在放行前同步刷新）
+    repeatable_reply: RepeatableSlot,
     /// 抢跑中：到这个时刻（且用户没在出声）才认定这句话说完、开始处理对话任务的输出；
     /// 第二项是最晚放行时刻。期间任务照常识别、请求大模型、合成，但不开口、不执行工具。
     hold: Option<(Instant, Instant)>,
@@ -957,6 +959,9 @@ struct ListenAndBargeState {
     last_utterance_bench_window: bool,
 }
 
+pub(crate) type RepeatableSlot =
+    std::sync::Arc<std::sync::Mutex<Option<(Option<crate::person_context::PersonScope>, String)>>>;
+
 struct Session<'a> {
     permission: Arc<std::sync::atomic::AtomicBool>,
     recording_started: Instant,
@@ -998,6 +1003,8 @@ struct Session<'a> {
     history: Vec<ChatMessage>,
     /// 仅包含真实（非模拟）轮次的对话历史：会话结束时只把这份交给长期记忆与用户档案提取（VA2 #3）
     memory_history: Vec<ChatMessage>,
+    /// n172 本会话上一轮用户实际听到（若被打断则拼回未说出口部分）的可重说回答
+    last_repeatable_reply: Option<(Option<crate::person_context::PersonScope>, String)>,
     turn: Option<ActiveTurn>,
     /// 个人模式下尚未提交到任何说话人历史的视觉照片上下文（被 Ignored / 暂停切回 / 思考合并 / 打断且未识别出原话时暂存到下一轮）
     carried_photo: Option<ChatMessage>,
