@@ -32,6 +32,7 @@ function gcodeFilenameFromUrl(url, fallback) {
 // 不点按钮不发任何写请求；浮层不遮挡顶栏急停。
 
 const MINIMIZED_KEY = "moss_job_dock_minimized";
+const JOB_WAKE_GRACE_MS = 3500;
 
 function readMinimized() {
   try {
@@ -62,6 +63,7 @@ export function JobProgressDock({ activeJobCount = null, onJobsChange = null } =
   const activeJobCountRef = useRef(activeJobCount);
   activeJobCountRef.current = activeJobCount;
   const wakePollRef = useRef(null);
+  const wakeUntilRef = useRef(0);
 
   useEffect(() => {
     alive.current = true;
@@ -111,7 +113,8 @@ export function JobProgressDock({ activeJobCount = null, onJobsChange = null } =
         setError("读取任务进度失败，下面的进度可能已过期");
       }
       const hint = activeJobCountRef.current;
-      const keepPolling = hint === null || hint > 0 || hasJobs || hadError;
+      const keepPolling =
+        hint === null || hint > 0 || hasJobs || hadError || Date.now() < wakeUntilRef.current;
       if (!cancelled && !document.hidden && keepPolling) {
         timer = setTimeout(poll, JOB_POLL_MS);
       }
@@ -122,11 +125,15 @@ export function JobProgressDock({ activeJobCount = null, onJobsChange = null } =
         void poll();
       }
     };
+    const onJobWakeup = () => {
+      wakeUntilRef.current = Date.now() + JOB_WAKE_GRACE_MS;
+      wake();
+    };
     wakePollRef.current = wake;
     void poll();
     document.addEventListener("visibilitychange", wake);
     if (typeof window !== "undefined") {
-      window.addEventListener(JOB_WAKEUP_EVENT, wake);
+      window.addEventListener(JOB_WAKEUP_EVENT, onJobWakeup);
     }
     return () => {
       cancelled = true;
@@ -137,7 +144,7 @@ export function JobProgressDock({ activeJobCount = null, onJobsChange = null } =
       clearTimeout(lingerTimer.current);
       document.removeEventListener("visibilitychange", wake);
       if (typeof window !== "undefined") {
-        window.removeEventListener(JOB_WAKEUP_EVENT, wake);
+        window.removeEventListener(JOB_WAKEUP_EVENT, onJobWakeup);
       }
     };
   }, []);

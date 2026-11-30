@@ -502,14 +502,11 @@ test("B1/B2/B4/B5/B6/B7/B8：界面组件 SSR 渲染与状态交互契约全覆�
     assert.doesNotMatch(drawSrc, /<main\s+className="app-shell/);
 
     // 5. 选择框、侧栏待审批徽标、底部抽屉可折叠与加工内容按钮对齐
-    const { ModelPairingGuide } = await server.ssrLoadModule("/src/components/voice-builtin/ModelPairingGuide.jsx");
+    const localModelsSrc = readFileSync(path.join(srcRoot, "components/voice-builtin/LocalModelsGroup.jsx"), "utf8");
     const consoleSrc = readFileSync(path.join(srcRoot, "components/ConsoleDrawer.jsx"), "utf8");
 
-    const guideHtml = renderToStaticMarkup(
-      React.createElement(ModelPairingGuide, { settings: {}, models: [], busy: false, onApply: async () => null }),
-    );
-    assert.match(guideHtml, /class="voice-preset-list"/, "场景推荐模型列表使用独立类名避免与下拉菜单冲突");
-    assert.doesNotMatch(guideHtml, /class="voice-combo-list"/);
+    assert.match(localModelsSrc, /<SchemeCardsSection/, "本地模型顶部统一由 SchemeCardsSection 提供整套方案切换");
+    assert.doesNotMatch(localModelsSrc, /ModelPairingGuide/, "旧版重复的按场景选模型折叠条已收口至一键套用方案");
 
     const sideBadgeHtml = renderToStaticMarkup(
       React.createElement(SideNav, {

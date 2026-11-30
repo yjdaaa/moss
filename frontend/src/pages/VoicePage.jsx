@@ -378,20 +378,38 @@ export function VoicePage({
     }
   }, []);
 
+  const mode = status?.mode || "official";
+  // 当前链路要显示的标签：官方链路没有“模型”标签；记住的标签若当前链路没有，回退到第一个
+  const tabs = voiceTabsFor(mode);
+  const activeTab = tabs.some((item) => item.key === tab) ? tab : tabs[0].key;
+  const device = deviceView(mode);
+
+  const activeTabRef = useRef(activeTab);
+  activeTabRef.current = activeTab;
+
+  useEffect(() => {
+    if (activeTab === "records") {
+      void refreshApprovals();
+    }
+  }, [activeTab, approvalCount, refreshApprovals]);
+
   useEffect(() => {
     mounted.current = true;
     refresh();
-    refreshApprovals();
     const timer = setInterval(() => {
       if (!document.hidden) {
         refresh({ fromPoll: true });
-        refreshApprovals({ fromPoll: true });
+        if (activeTabRef.current === "records") {
+          refreshApprovals({ fromPoll: true });
+        }
       }
     }, VOICE_POLL_MS);
     const onVisibility = () => {
       if (!document.hidden) {
         refresh({ fromPoll: true });
-        refreshApprovals({ fromPoll: true });
+        if (activeTabRef.current === "records") {
+          refreshApprovals({ fromPoll: true });
+        }
       }
     };
     document.addEventListener("visibilitychange", onVisibility);
@@ -423,12 +441,6 @@ export function VoicePage({
     },
     [],
   );
-
-  const mode = status?.mode || "official";
-  // 当前链路要显示的标签：官方链路没有“模型”标签；记住的标签若当前链路没有，回退到第一个
-  const tabs = voiceTabsFor(mode);
-  const activeTab = tabs.some((item) => item.key === tab) ? tab : tabs[0].key;
-  const device = deviceView(mode);
 
   const selectTab = (key) => {
     setTab(key);
@@ -482,7 +494,10 @@ export function VoicePage({
   const builtinStatus = builtin.status && !builtin.status.error ? builtin.status : null;
   const builtinSessions = Array.isArray(builtinStatus?.sessions) ? builtinStatus.sessions.length : 0;
   const unsaved = dirtyTabs(dirty);
-  const pendingApprovals = approvalCount || approvals.filter((item) => item?.status === "pending").length;
+  const pendingApprovals =
+    activeTab === "records"
+      ? approvalCount || approvals.filter((item) => item?.status === "pending").length
+      : approvalCount || 0;
   const serviceView = {
     builtin: builtinStatus?.running ? { text: "内置服务运行中", tone: "ok" } : { text: "内置服务未运行", tone: "off" },
     official: status.bridge?.connected ? { text: "小智桥已连接", tone: "ok" } : { text: "小智桥未连接", tone: "bad" },
@@ -871,8 +886,8 @@ export function VoicePage({
                   ),
                 },
                 // 2026-11-09：激光雕刻机与 MOSS 软件的事件和语音链路无关，两种链路都显示
-                { key: "builtin-events", modes: ["official", "builtin"], node: <BuiltinEvents builtin={builtin} /> },
-                { key: "debug-traces", modes: ["builtin"], node: <LiveDebugTraces builtin={builtin} /> },
+                { key: "builtin-events", modes: ["official", "builtin"], node: <BuiltinEvents builtin={builtin} active={activeTab === "records"} /> },
+                { key: "debug-traces", modes: ["builtin"], node: <LiveDebugTraces builtin={builtin} active={activeTab === "records"} /> },
               ]}
             />
           </VoiceTabPanel>

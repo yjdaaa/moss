@@ -230,7 +230,7 @@ test("ApprovalCenter / AiPreviewCenter 签名门控轮询：sig 为 null 照常�
     assert.equal(previewCalls, 7, "aiPreviewSig 退回 null 后立即唤醒并持续每轮拉取");
     previewHandle.stop();
 
-    // ---------- 3. postJson 任务发起唤醒事件 moss:job-wakeup ----------
+    // ---------- 3. postJson 任务发起唤醒事件 moss:job-wakeup（发起瞬间 + 结束无论成功或报错均派发） ----------
     const prevFetch = globalThis.fetch;
     const prevWin = globalThis.window;
     let wakeEvents = 0;
@@ -242,21 +242,46 @@ test("ApprovalCenter / AiPreviewCenter 签名门控轮询：sig 为 null 照常�
       location: { origin: "http://127.0.0.1:9666" },
       dispatchEvent: (ev) => target.dispatchEvent(ev),
     };
-    globalThis.fetch = async () =>
-      new Response(JSON.stringify({ success: true, result: {} }), {
-        status: 200,
+    let gateResolve = null;
+    let nextStatus = 200;
+    globalThis.fetch = async () => {
+      if (gateResolve) {
+        await new Promise((resolve) => {
+          gateResolve = resolve;
+        });
+      }
+      return new Response(JSON.stringify({ success: nextStatus === 200, result: {} }), {
+        status: nextStatus,
         headers: { "Content-Type": "application/json" },
       });
+    };
     try {
       await postJson("/api/workflow", { action: "recent" });
+      await postJson("/api/workflow", { action: "preview", workflow_id: "wf-1" });
       await postJson("/api/safe-action", { action: "status" });
-      await postJson("/api/material-lab", { action: "preview" });
+      await postJson("/api/material-lab/preview", { material_name: "椴木" });
       assert.equal(wakeEvents, 0, "只读查询与预览不派发任务唤醒事件");
 
+      // 阻塞式走边框：请求尚未返回时就必须先派发一次唤醒，返回后再派发一次
+      gateResolve = () => {};
+      const inflight = postJson("/api/device/framing", { confirmed: true });
+      assert.equal(wakeEvents, 1, "阻塞式短作业在请求发出瞬间立即唤醒进度浮层");
+      gateResolve();
+      gateResolve = null;
+      await inflight;
+      assert.equal(wakeEvents, 2, "请求返回后再补一次唤醒同步终态");
+
+      // 走边框/安全动作中途 502 失败转入待确认停稳（uncertain_jobs）时，结束同样必须唤醒
+      nextStatus = 502;
+      await postJson("/api/safe-action", { action: "home", confirmed: true });
+      assert.equal(wakeEvents, 4, "请求失败返回非 2xx 时同样在开始与结束唤醒以捕获待确认停稳记录");
+      nextStatus = 200;
+
       await postJson("/api/workflow", { action: "confirm_send", workflow_id: "wf-1", confirmed: true });
-      await postJson("/api/device/framing", { confirmed: true });
-      await postJson("/api/material-lab", { action: "send", confirmed: true });
-      assert.equal(wakeEvents, 3, "发起发送/走边框/矩阵雕刻立即派发 moss:job-wakeup");
+      await postJson("/api/material-lab/send", { calibration_id: "cal-1", confirmed: true });
+      await postJson("/v1/approvals/apr-123/approve", { confirmed: true });
+      await postJson("/api/jobs/acknowledge-stop", { job_id: "job-1" });
+      assert.equal(wakeEvents, 12, "完整发送、材料矩阵发送、严格模式批准与确认停稳均派发开始与结束唤醒");
     } finally {
       globalThis.fetch = prevFetch;
       globalThis.window = prevWin;

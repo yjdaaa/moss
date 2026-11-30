@@ -749,12 +749,14 @@ try {
   await page.locator("#voice-mode-card").waitFor();
   assert.equal(await page.getByRole("tab").count(), 4, "官方链路只有 服务 / 设备 / 扩展 / 记录与诊断（n69：唤醒词并入设备）");
   assert.equal(await page.getByRole("tab", { name: /^唤醒词与音量/ }).count(), 0, "“唤醒词与音量”标签已并入“设备”");
+  assert.equal(await page.locator("#voice-panel-records > *").count(), 0, "未访问过的记录与诊断标签首次进入前不挂载重型子树");
   await tab("设备").click();
   assert.match(await page.locator("#voice-wake-volume-mode-hint").innerText(), /页面顶部“语音链路”/, "非内置链路提示到顶部语音链路卡片切换");
   assert.equal(await page.locator("#voice-group-wake-word").count(), 0, "非内置链路只提示切换，不渲染唤醒词入口");
   assert.equal(await page.locator("#voice-group-builtin-devices").count(), 0, "非内置链路不渲染内置设备列表");
   assert.equal(await page.locator("#voice-group-device-usb-provision").count(), 0, "非内置链路不渲染 USB 一键配网");
   await tab("服务").click();
+  assert.ok((await page.locator("#voice-panel-devices > *").count()) > 0, "已访问过的标签切走后保持挂载不丢草稿");
   assert.equal(await page.getByRole("tab", { name: /^模型/ }).count(), 0, "官方链路的模型在小智控制台配置");
   assert.equal(await page.getByRole("tab", { name: /^隐私与家居/ }).count(), 0, "非内置链路不显示隐私与家居标签");
   // 官方链路没有“模型”标签：加工反馈判断（Jev）在“服务”标签配（2026-11-26 入口收口到语音中心，偏好设置不再重复）
@@ -880,6 +882,9 @@ try {
 
   // 5. 内置大模型：先测试、后保存，只提交这一项；同时验证千问折行地址清理、预设模型立即可见与 sk-sp- 套餐地址一键切换
   await tab("模型").click();
+  assert.equal(await page.locator("#voice-group-builtin-model-llm > .voice-group-h").getAttribute("aria-expanded"), "true", "未配置大模型时云端大模型卡默认展开");
+  assert.equal(await page.locator("#voice-group-builtin-model-asr > .voice-group-h").getAttribute("aria-expanded"), "false", "闲置云端识别卡默认收起");
+  assert.equal(await page.locator("#voice-group-builtin-model-tts > .voice-group-h").getAttribute("aria-expanded"), "false", "闲置云端合成卡默认收起");
   await openGroup("builtin-model-llm");
   const llmSave = page.locator("#voice-builtin-model-save-llm");
   await page.locator("#voice-builtin-model-url-llm").fill("https://maas.qianwenaiapi.com/compatible-mo\n  de/v1");
@@ -1063,6 +1068,8 @@ try {
   await page.locator("#voice-builtin-mix-status").filter({ hasText: "OneJev 1.6 0.8B" }).waitFor();
   assert.equal(last("voice_local_save").args.settings.jev_model, "onejev_1_6_0_8b");
   assert.equal(await page.locator("#voice-builtin-mix-select-jev").inputValue(), "local:onejev_1_6_0_8b");
+  assert.equal(await page.locator("#voice-group-builtin-model-jev > .voice-group-h").getAttribute("aria-expanded"), "false", "切到本地 Jev 后自动收起无未保存改动的云端 Jev 卡");
+  await openGroup("builtin-model-jev");
   assert.match(await page.locator("#voice-builtin-jev-voice-state").innerText(), /已开启（用本地模型）/, "Jev 卡片只读显示顶部开关的状态");
   await page.locator("#voice-builtin-mix-select-jev").selectOption("local:onejev_1_6_4b");
   await page.locator("#voice-builtin-mix-status").filter({ hasText: "OneJev 1.6 4B" }).filter({ hasText: "Apple Metal GPU 加速" }).waitFor();
@@ -1168,12 +1175,9 @@ try {
   await page.locator("#voice-local-pick-dpdfnet_baseline").click();
   await page.locator("#voice-local-group-denoise tr").filter({ hasText: "DPDFNet" }).getByText("已选，开启后使用").waitFor();
   if (process.env.VOICE_QA_DIR) await page.locator("#voice-local-group-vad").screenshot({ path: path.join(process.env.VOICE_QA_DIR, "voice-local-vad.png") });
-  // 按场景推荐的整套模型：每种场景一行；缺模型的套系直接列出缺失项与一键下载，隐藏“用这套”按钮
-  await page.locator("#voice-model-pairing-guide > summary").click();
-  assert.ok((await page.locator("#voice-model-pairing-guide .voice-combo-row").count()) >= 4, "列出几种场景组合");
-  await page.locator("#voice-combo-need-quiet").waitFor();
-  assert.equal(await page.locator("#voice-combo-apply-quiet").count(), 0, "缺模型时隐藏用这套按钮");
-  assert.equal(await page.locator("#voice-combo-download-quiet").count(), 1, "缺模型时提供一键下载按钮");
+  // n174：旧版重复的“按场景推荐的整套模型”折叠条已清退，统一由顶部“一键套用方案”卡片组承载
+  assert.equal(await page.locator("#voice-model-pairing-guide").count(), 0, "不再重复显示按场景选模型折叠条");
+  assert.equal(await page.locator("#voice-scheme-cards").count(), 1, "顶部保留唯一的一键套用方案入口");
   await openGroup("experience");
   assert.equal(await page.locator("#voice-screen-card-style").count(), 0, "n69：对话体验里不再有画风下拉（只在设备 › 副屏预览切换）");
   assert.equal(await page.locator("#voice-jev-filter-enabled").count(), 0, "n69：对话体验里不再有 Jev 开关勾选框");
@@ -1714,6 +1718,51 @@ try {
   await page.locator("#voice-live-debug").getByText("合成失败未出声").waitFor();
   await page.locator("#voice-live-debug [data-unspoken-warning]").getByText("未播出声音").waitFor();
   assert.equal(await page.locator("#voice-live-debug [data-unspoken-warning]").count(), 1, "仅本应出声轮次标出未播出声音，静音待机与旧记录不误标");
+  // n174：事件记录与对话记录超过 30 条时默认先渲染 30 条，按需展开 50 条或全部
+  const savedEvents = structuredClone(state.builtin.events);
+  const savedTraces = structuredClone(state.builtin.debug_traces);
+  state.builtin.events = Array.from({ length: 95 }, (_, idx) => ({
+    at: 1_790_001_000 - idx,
+    level: "info",
+    source: "xiaozhi",
+    category: "session",
+    message: `分页测试事件 #${idx + 1}`,
+  }));
+  state.builtin.debug_traces = Array.from({ length: 95 }, (_, idx) => ({
+    id: 1000 + idx,
+    at_ms: (1_790_001_000 - idx) * 1000,
+    date: "2026-11-30",
+    has_audio: false,
+    device_id: "aa:bb:cc:11:22:33",
+    session_id: `s-page-${idx + 1}`,
+    turn: 1,
+    at: 1_790_001_000 - idx,
+    raw_asr: `分页测试对话 #${idx + 1}`,
+    corrected_asr: `分页测试对话 #${idx + 1}`,
+    tools: [],
+    reply: "收到。",
+    spoken: "收到。",
+    outcome: "done",
+    audio_expected: true,
+  }));
+  await page.locator("#voice-debug-trace-switch").uncheck();
+  await page.locator("#voice-debug-trace-switch").check();
+  await page.locator("#voice-events-show-more").waitFor();
+  assert.equal(await eventsCard.locator(".voice-event").count(), 30, "事件超过 30 条时首屏先渲染 30 条");
+  await page.locator("#voice-events-show-more").click();
+  assert.equal(await eventsCard.locator(".voice-event").count(), 80, "点再显示每次多展开 50 条事件");
+  await page.locator("#voice-events-show-more").click();
+  assert.equal(await eventsCard.locator(".voice-event").count(), 95, "继续展开可查看全部事件");
+  assert.equal(await page.locator("#voice-events-more-bar").count(), 0, "全部展开后隐藏加载更多栏");
+  assert.equal(await page.locator("#voice-live-debug > .voice-debug-card").count(), 30, "对话记录超过 30 条时首屏先渲染 30 条");
+  await page.locator("#voice-traces-show-more").click();
+  assert.equal(await page.locator("#voice-live-debug > .voice-debug-card").count(), 80, "对话记录每次多展开 50 条");
+  await page.locator("#voice-traces-show-more").click();
+  assert.equal(await page.locator("#voice-live-debug > .voice-debug-card").count(), 95, "对话记录可展开全部历史");
+  state.builtin.events = savedEvents;
+  state.builtin.debug_traces = savedTraces;
+  await page.locator("#voice-debug-trace-switch").uncheck();
+  await page.locator("#voice-debug-trace-switch").check();
 
   // 8c. n51 + n52（n69 起在“设备”标签）：在线小智硬件快捷控制（320×240 彩屏识别、一键静音记忆 0%、投送雕刻预览、一键切换长按说话抗噪模式）
   await tab("服务").click();

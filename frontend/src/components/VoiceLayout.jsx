@@ -1,11 +1,11 @@
-import React, { createContext, useContext, useEffect, useId, useState } from "react";
+import React, { createContext, useContext, useEffect, useId, useRef, useState } from "react";
 import { ChevronDown, Save } from "lucide-react";
 import { readFoldOpen, writeFoldOpen } from "../foldState.js";
 
 // 语音中心的分组与保存栏（UI-3，技术书 §9.5.1 r15）：
 // 每个分组折叠时只显示一行摘要，展开后填写；每组一个保存按钮，按钮写明保存对象；
 // 没改动时不能点；有改动时分组标题与所在标签显示“未保存”；保存结果显示在按钮旁。
-// 收起只隐藏、不卸载，所以收起分组或切换标签都不会丢失已填写的内容。
+// 未访问过的标签首次进入时挂载，访问后切换标签只隐藏不卸载，保留已填写草稿。
 
 /** 当前分组所在标签（由页面提供）与上报未保存改动的回调。 */
 const VoiceTabContext = createContext("");
@@ -16,10 +16,12 @@ export function VoiceDirtyProvider({ report, children }) {
 }
 
 export function VoiceTabPanel({ tab, active, children }) {
+  const mountedRef = useRef(Boolean(active));
+  if (active) mountedRef.current = true;
   return (
     <VoiceTabContext.Provider value={tab}>
       <div className="voice-tabpanel" role="tabpanel" id={`voice-panel-${tab}`} aria-labelledby={`voice-page-tab-${tab}`} hidden={!active}>
-        {children}
+        {mountedRef.current ? children : null}
       </div>
     </VoiceTabContext.Provider>
   );
@@ -27,9 +29,14 @@ export function VoiceTabPanel({ tab, active, children }) {
 
 /** 页面内跳转事件（n69）：别的标签里的“去设置”按钮用它切标签并展开目标分组；只是导航，不改任何设置。 */
 export const VOICE_GOTO_EVENT = "moss:voice-goto";
+export const VOICE_SET_GROUP_OPEN_EVENT = "moss:voice-set-group-open";
 
 export function gotoVoiceGroup(tab, group, target = "") {
   globalThis.dispatchEvent?.(new CustomEvent(VOICE_GOTO_EVENT, { detail: { tab, group, target } }));
+}
+
+export function setVoiceGroupOpen(id, open) {
+  globalThis.dispatchEvent?.(new CustomEvent(VOICE_SET_GROUP_OPEN_EVENT, { detail: { id, open: Boolean(open) } }));
 }
 
 function revealDetails(element) {
@@ -92,7 +99,20 @@ export function useVoiceDirty(dirty) {
  */
 export function VoiceGroup({ id, title, summary, dirty = false, defaultOpen = false, tone, children, label, lazy = false }) {
   const [open, setOpen] = useState(() => readFoldOpen(`voice-${id}`, defaultOpen));
+  const dirtyRef = useRef(dirty);
+  dirtyRef.current = dirty;
   useVoiceDirty(dirty);
+  useEffect(() => {
+    const onSetOpen = (event) => {
+      if (event?.detail?.id !== id) return;
+      const wantOpen = Boolean(event.detail.open);
+      if (!wantOpen && dirtyRef.current) return;
+      setOpen(wantOpen);
+      writeFoldOpen(`voice-${id}`, wantOpen);
+    };
+    globalThis.addEventListener?.(VOICE_SET_GROUP_OPEN_EVENT, onSetOpen);
+    return () => globalThis.removeEventListener?.(VOICE_SET_GROUP_OPEN_EVENT, onSetOpen);
+  }, [id]);
   const toggle = () => {
     setOpen((current) => {
       writeFoldOpen(`voice-${id}`, !current);

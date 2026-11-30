@@ -4,6 +4,13 @@
 
 ## [Unreleased]
 
+### 语音中心未访问标签懒挂载与长记录分段加载，清退重复场景推荐并收起闲置云端卡片（2026-11-30）
+
+- **现象**：进入语音中心时会一次性挂载全部 6 个标签页、高频轮询审批列表并在后台反复重排最多数百条事件与对话记录；同时「模型」页既保留了旧版「按场景选一套模型」折叠条与「一键套用方案」两套整套推荐入口，又把已切到本地的云端识别/合成卡片展开占屏。
+- **根因与修复**：按内置语音技术书 n174：① `VoiceTabPanel` 改为首次进入对应标签才挂载子树、切走后保持 `hidden` 不丢草稿，`VoicePage` 仅在「记录与诊断」标签激活时拉取审批列表（非该标签下待批数直接用顶栏实时 `approvalCount`，避免回退读冻结旧表），`BuiltinEvents` 与 `LiveDebugTraces` 在非激活标签下跳过后台重绘、超过 30 条时默认先渲染 30 条并按需展开 50 条或全部（第 12 条起启用 `content-visibility: auto`）；② 移除重复的 `ModelPairingGuide.jsx`（统一由顶部 `SchemeCardsSection` 承载整套切换），云端卡片仅在未配置且未接管的 `llm` 下默认展开，切到本地识别/合成/Jev 或一键套用方案时自动收起无未保存改动的云端卡片；③ 补齐 `postJson` 对阻塞式走边框/安全动作/材料矩阵发送/审批执行在请求发出瞬间与结束（含报错转待确认停稳）双时机派发 `moss:job-wakeup`，并在 `JobProgressDock` 增加 3.5 秒唤醒保活窗口。默认配置与安全门禁不变。
+- **验证**：`node scripts/verify.mjs --finish` 通过（覆盖 465 项前端单测、全工作区 Rust 单测及 `voice-center.browser.mjs` / `voice-center-render.smoke.mjs` / `job-dock.browser.mjs` 等全部 Playwright 浏览器交互测试）。
+- **关联**：`frontend/src/components/{VoiceLayout,JobProgressDock}.jsx`、`frontend/src/pages/VoicePage.jsx`、`frontend/src/api/client.js`、`frontend/src/components/voice-builtin/{BuiltinEvents,LiveDebugTraces,BuiltinModelGroup,BuiltinModelGroups,LocalModelsGroup}.jsx`、`frontend/src/styles/{09-voice-center,13-voice-devices}.css`。
+
 ### 全局后台浮层空闲轮询减负、任务即时唤醒，并移除画板未用的 Mermaid 转图依赖包（2026-11-30）
 
 - **现象**：无加工任务且无待批请求时，全局审批卡、AI 预览窗、任务进度浮层与语音后台浮层仍各自独立高频轮询接口与 Tauri IPC；同时创作画板打包了约 3.4 MB 从未使用的 `@excalidraw/mermaid-to-excalidraw` 流程图与公式分片。

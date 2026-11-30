@@ -2,13 +2,11 @@ import React, { useEffect, useState } from "react";
 import { X, Trash2, Download, Volume2 } from "lucide-react";
 import { showAlert, showConfirm } from "../../appDialog.js";
 import { voiceApi } from "../../voiceApi.js";
-import { SaveBar, VoiceGroup } from "../VoiceLayout.jsx";
+import { SaveBar, VoiceGroup, setVoiceGroupOpen } from "../VoiceLayout.jsx";
 import { LocalTtsVoicesModal } from "../LocalTtsVoicesModal.jsx";
 import {
   LOCAL_MODEL_KEYS,
   canonicalLocalJevModel,
-  comboMissing,
-  comboPatch,
   formatBytes,
   isAudioCppTtsModel,
   isLocalJevModel,
@@ -32,7 +30,6 @@ import {
 import { restartEffect, TONE_CLASS, LAYA_HINT_CLASS, focusJevSwitch, LOCAL_MORE_REVEAL_EVENT, consumeLocalMoreReveal } from "./shared.js";
 import { useLocalGroup } from "./useLocalGroup.js";
 import { ColabBridgeSection } from "./ColabBridgeSection.jsx";
-import { ModelPairingGuide } from "./ModelPairingGuide.jsx";
 import { LocalTtsSettings } from "./LocalTtsSettings.jsx";
 import { SchemeCardsSection } from "./SchemeCardsSection.jsx";
 
@@ -105,32 +102,6 @@ export function LocalModelsGroup({ builtin }) {
       const text = `已选用 #${speakerId} ${speakerItem?.name || ""}（${speakerItem?.gender_label || ""}）· ${restartEffect(next)}`;
       setResult({ ok: true, text });
       return text;
-    } finally {
-      builtin.setBusy("");
-    }
-  };
-  const applyCombo = async (combo) => {
-    const missing = comboMissing(combo, models);
-    if (missing.length) {
-      return { ok: false, text: `“${combo.title}”还需要先下载：${missing.join("、")}（在下方对应的模型包里点“下载”）` };
-    }
-    builtin.setBusy(`local-save-combo-${combo.id}`);
-    try {
-      const patch = comboPatch(combo);
-      const next = await voiceApi.localSave(patch);
-      builtin.setStatus(next);
-      // 只换这套组合涉及的字段（换合成模型时后端会把音色换成新模型的默认音色），
-      // 同组里还没保存的其他修改（语速、下载地址等）原样保留
-      const saved = localSettingsForm(next.local?.settings);
-      setDraft((prev) => {
-        if (!prev) return saved;
-        const merged = { ...prev };
-        for (const key of [...Object.keys(patch), "tts_speaker"]) merged[key] = saved[key];
-        return merged;
-      });
-      return { ok: true, text: `已换成“${combo.title}”这套模型 · ${restartEffect(next)}` };
-    } catch (e) {
-      return { ok: false, text: `切换失败：${voiceErrorText(e)}` };
     } finally {
       builtin.setBusy("");
     }
@@ -372,6 +343,8 @@ export function LocalModelsGroup({ builtin }) {
       for (const key of [...Object.keys(patch || {}), "tts_speaker"]) merged[key] = saved[key];
       return merged;
     });
+    setVoiceGroupOpen("builtin-model-asr", false);
+    setVoiceGroupOpen("builtin-model-tts", false);
   };
 
   return (
@@ -385,13 +358,6 @@ export function LocalModelsGroup({ builtin }) {
         <p className="voice-muted">
           断网可用的本地模型在这里下载和管理，按上方「当前语音链路」的顺序排列；启用哪个模型在上方下拉框切换，选了还没下载的模型会直接跳到这里它那一行。
         </p>
-        <ModelPairingGuide
-          settings={baseline}
-          models={models}
-          busy={builtin.busy}
-          onApply={applyCombo}
-          onDownload={(ids) => Promise.all(ids.map((id) => modelAct(id, "下载模型", () => voiceApi.localDownload(id))))}
-        />
         {/* 2026-11-23 n109：命令词抗噪 / 降噪 / 语义判停并入“拾音判停”，实测没提升的收进“更多 / 实验” */}
         <div className="voice-local-group" id="voice-local-group-vad">
           {renderHead(layout.vadMain, "1. 拾音判停模型包", true, "replace")}

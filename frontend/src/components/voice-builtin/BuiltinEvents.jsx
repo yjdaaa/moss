@@ -17,14 +17,20 @@ import {
  * 服务停止 / 重启不清空），带级别、分类、下一步与技术细节；“只看错误和警告”筛选；被覆盖条数明确提示；
  * “导出诊断包”由后端生成脱敏 JSON 并弹出系统保存框。
  */
-export function BuiltinEvents({ builtin }) {
+const EVENTS_INITIAL_LIMIT = 30;
+const EVENTS_PAGE_STEP = 50;
+
+function BuiltinEventsInner({ builtin }) {
   const status = builtin?.status;
   const all = Array.isArray(status?.events) ? status.events : [];
   const [onlyProblems, setOnlyProblems] = useState(false);
   const [sourceFilter, setSourceFilter] = useState("all");
+  const [visibleLimit, setVisibleLimit] = useState(EVENTS_INITIAL_LIMIT);
   const [exporting, setExporting] = useState(false);
   const [notice, setNotice] = useState("");
-  const shown = filterVoiceEvents(all, onlyProblems, sourceFilter).map(voiceEventView);
+  const filtered = filterVoiceEvents(all, onlyProblems, sourceFilter);
+  const shown = filtered.slice(0, visibleLimit).map(voiceEventView);
+  const remaining = Math.max(0, filtered.length - shown.length);
   const sourceCounts = voiceEventSourceCounts(all);
   const problems = all.filter((event) => event?.level === "warn" || event?.level === "error").length;
   const drops = voiceEventDropNotices(status?.events_dropped);
@@ -59,7 +65,10 @@ export function BuiltinEvents({ builtin }) {
                 key={key}
                 className={`voice-chip${sourceFilter === key ? " is-active" : ""}`}
                 aria-pressed={sourceFilter === key}
-                onClick={() => setSourceFilter(key)}
+                onClick={() => {
+                  setSourceFilter(key);
+                  setVisibleLimit(EVENTS_INITIAL_LIMIT);
+                }}
                 id={`voice-events-source-${key}`}
               >
                 {label} {total}{problemCount ? ` · 问题 ${problemCount}` : ""}
@@ -67,7 +76,15 @@ export function BuiltinEvents({ builtin }) {
             ))}
           </div>
           <label className="voice-check">
-            <input type="checkbox" checked={onlyProblems} onChange={(e) => setOnlyProblems(e.target.checked)} id="voice-events-only-problems" />
+            <input
+              type="checkbox"
+              checked={onlyProblems}
+              onChange={(e) => {
+                setOnlyProblems(e.target.checked);
+                setVisibleLimit(EVENTS_INITIAL_LIMIT);
+              }}
+              id="voice-events-only-problems"
+            />
             <span>只看错误和警告</span>
           </label>
           <button type="button" className="btn btn-ghost" disabled={exporting} onClick={exportBundle} id="voice-diagnostics-export">
@@ -111,7 +128,34 @@ export function BuiltinEvents({ builtin }) {
             ))}
           </ul>
         )}
+        {remaining > 0 && (
+          <div className="voice-actions voice-list-more" id="voice-events-more-bar">
+            <button
+              type="button"
+              className="btn btn-ghost btn-sm"
+              id="voice-events-show-more"
+              onClick={() => setVisibleLimit((n) => n + EVENTS_PAGE_STEP)}
+            >
+              再显示 {Math.min(EVENTS_PAGE_STEP, remaining)} 条（还剩 {remaining} 条）
+            </button>
+            {remaining > EVENTS_PAGE_STEP && (
+              <button
+                type="button"
+                className="btn btn-ghost btn-sm"
+                id="voice-events-show-all"
+                onClick={() => setVisibleLimit(Number.MAX_SAFE_INTEGER)}
+              >
+                展开全部 {filtered.length} 条
+              </button>
+            )}
+          </div>
+        )}
       </div>
     </VoiceGroup>
   );
 }
+
+export const BuiltinEvents = React.memo(
+  BuiltinEventsInner,
+  (prev, next) => prev.active === false && next.active === false,
+);

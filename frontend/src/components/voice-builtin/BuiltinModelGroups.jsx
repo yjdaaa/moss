@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { Square, FlaskConical, Volume2, Sparkles, Mic } from "lucide-react";
 import { voiceApi } from "../../voiceApi.js";
-import { focusVoiceGroup } from "../VoiceLayout.jsx";
+import { focusVoiceGroup, setVoiceGroupOpen } from "../VoiceLayout.jsx";
 import {
   MIX_SECTIONS,
   chainTestPipelineView,
@@ -323,6 +323,9 @@ export function BuiltinModelGroups({ builtin }) {
       try {
         const next = await voiceApi.localSave(payload);
         setStatus(next);
+        if (nextValue === "off" || isLocalJevModel(payload.jev_model)) {
+          setVoiceGroupOpen("builtin-model-jev", false);
+        }
         const accelLabel = isLocalOneJevModel(payload.jev_model)
           ? next?.local?.onejev_env?.accelerator_label || "本机硬件加速"
           : next?.local?.laya_env?.accelerator === "mps"
@@ -365,6 +368,13 @@ export function BuiltinModelGroups({ builtin }) {
     try {
       const next = await voiceApi.localSave(payload);
       setStatus(next);
+      if (section === "asr" || section === "tts") {
+        if (!isDefault) {
+          setVoiceGroupOpen(`builtin-model-${section}`, false);
+        } else if (!next?.models?.[section]?.configured) {
+          focusConfigGroup(`builtin-model-${section}`, `voice-group-builtin-model-${section}`);
+        }
+      }
       const nextView = builtinSectionSourceView(section, next);
       setMixNote({
         ok: true,

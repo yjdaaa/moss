@@ -646,6 +646,7 @@ function BuiltinModelGroup({ section, builtin }) {
       title={current.label}
       summary={builtinModelSummary(section, entry, localOn)}
       tone={localOn ? (sourceView.localReady ? "ok" : "warn") : entry?.configured ? "ok" : undefined}
+      defaultOpen={section === "llm" && !localOn && !status?.local?.colab?.active && !entry?.configured}
       dirty={dirty}
     >
       {localOn ? (

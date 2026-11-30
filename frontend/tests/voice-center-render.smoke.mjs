@@ -103,7 +103,12 @@ try {
       await page.getByRole("navigation").getByRole("button", { name: /语音中心/ }).click();
       assert.equal(new URL(page.url()).pathname, "/voice", "侧栏应切换到语音中心");
     }
-    await page.waitForTimeout(1200);
+    await page.locator("#voice-mode-card").waitFor();
+    const lazyBeforeVisit = await page.locator('section[aria-label="本地音乐"]').count();
+    assert.equal(lazyBeforeVisit, 0, "未访问的扩展标签首次进入前不应提前挂载子卡片");
+    assert.equal(await page.locator("#voice-builtin-card").count(), 1, "当前激活的服务标签子卡片应立即显示");
+    await page.getByRole("tab", { name: /^扩展/ }).click();
+    await page.waitForTimeout(800);
     const result = { scenario: scenario.name, page: await page.locator("#voice-mode-card").count(),
       music: await page.locator('section[aria-label="本地音乐"]').count(),
       fallback: await page.locator("#voice-render-error").count(),

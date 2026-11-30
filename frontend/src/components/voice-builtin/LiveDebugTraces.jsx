@@ -43,7 +43,10 @@ function applyIssueType(prev, type, auto) {
   return next;
 }
 
-export function LiveDebugTraces({ builtin }) {
+const TRACES_INITIAL_LIMIT = 30;
+const TRACES_PAGE_STEP = 50;
+
+function LiveDebugTracesInner({ builtin }) {
   const status = builtin?.status;
   // 保存期间先显示目标状态，避免受控复选框在后端返回前弹回；保存结束（成功或失败）后回到后端真实值。
   const [pendingEnabled, setPendingEnabled] = useState(null);
@@ -55,6 +58,7 @@ export function LiveDebugTraces({ builtin }) {
   const hotwordsSupported = isAsrHotwordsSupported(localSettingsForm(status?.local?.settings), status);
   const timingItems = voiceTimingReport(status?.timings);
   const [query, setQuery] = useState("");
+  const [visibleLimit, setVisibleLimit] = useState(TRACES_INITIAL_LIMIT);
   const [selectedWord, setSelectedWord] = useState("");
   const [rightWord, setRightWord] = useState("");
   const [activeTrace, setActiveTrace] = useState(null);
@@ -114,6 +118,12 @@ export function LiveDebugTraces({ builtin }) {
         return hay.includes(trimmedQuery);
       })
     : traces;
+
+  const shownTraces = filteredTraces.slice(0, visibleLimit);
+  const remainingTraces = Math.max(0, filteredTraces.length - shownTraces.length);
+  const timingByTurnKey = new Map(
+    timingItems.map((item) => [`${item.session_id || ""}:${item.turn}`, item.voice_to_voice_ms]),
+  );
 
   const copyTimings = async () => {
     try {
@@ -185,6 +195,7 @@ export function LiveDebugTraces({ builtin }) {
       setSelectedWord("");
       setRightWord("");
       setActiveTrace(null);
+      setVisibleLimit(TRACES_INITIAL_LIMIT);
     } catch (error) {
       await showAlert(voiceErrorText(error), { title: "清空失败", tone: "error" });
     } finally {
@@ -513,7 +524,10 @@ export function LiveDebugTraces({ builtin }) {
               type="search"
               placeholder="搜索原话、回复内容、音源类型、工具名或设备…"
               value={query}
-              onChange={(e) => setQuery(e.target.value)}
+              onChange={(e) => {
+                setQuery(e.target.value);
+                setVisibleLimit(TRACES_INITIAL_LIMIT);
+              }}
               id="voice-chat-log-search"
               style={{ maxWidth: 360 }}
             />
@@ -580,22 +594,23 @@ export function LiveDebugTraces({ builtin }) {
         ) : filteredTraces.length === 0 ? (
           <p className="voice-muted">没有找到包含“{query.trim()}”的对话记录。</p>
         ) : (
-          filteredTraces.map((trace, idx) => {
-            const key = traceKey(trace, idx);
-            const correctedChanged = trace.corrected_asr && trace.corrected_asr !== trace.raw_asr;
-            const spokenDiffers = Boolean(trace.spoken && trace.reply && trace.spoken !== trace.reply);
-            const srcView = voiceInputSourceView(trace);
-            const unspokenReply = isVoiceTurnUnspoken(trace);
-            const refText = localLabels[key] || trace.reference_text || "";
-            const issue = Object.hasOwn(localIssues, key) ? localIssues[key] : trace.issue;
-            const audioSrc = audioUrls[key];
-            const editingIssue = issueDraftKey === key;
-            const v2vMs = typeof trace.voice_to_voice_ms === "number" && Number.isFinite(trace.voice_to_voice_ms)
-              ? trace.voice_to_voice_ms
-              : timingItems.find((t) => t.session_id === trace.session_id && t.turn === trace.turn)?.voice_to_voice_ms ?? null;
-            const v2vText = voiceTurnLatencyText(v2vMs);
-            return (
-              <div className="voice-debug-card" key={key}>
+          <>
+            {shownTraces.map((trace, idx) => {
+              const key = traceKey(trace, idx);
+              const correctedChanged = trace.corrected_asr && trace.corrected_asr !== trace.raw_asr;
+              const spokenDiffers = Boolean(trace.spoken && trace.reply && trace.spoken !== trace.reply);
+              const srcView = voiceInputSourceView(trace);
+              const unspokenReply = isVoiceTurnUnspoken(trace);
+              const refText = localLabels[key] || trace.reference_text || "";
+              const issue = Object.hasOwn(localIssues, key) ? localIssues[key] : trace.issue;
+              const audioSrc = audioUrls[key];
+              const editingIssue = issueDraftKey === key;
+              const v2vMs = typeof trace.voice_to_voice_ms === "number" && Number.isFinite(trace.voice_to_voice_ms)
+                ? trace.voice_to_voice_ms
+                : timingByTurnKey.get(`${trace.session_id || ""}:${trace.turn}`) ?? null;
+              const v2vText = voiceTurnLatencyText(v2vMs);
+              return (
+                <div className="voice-debug-card" key={key}>
                 <div className="voice-debug-head" style={{ flexWrap: "wrap" }}>
                   <b>第 {trace.turn} 轮</b>
                   <span
@@ -880,8 +895,31 @@ export function LiveDebugTraces({ builtin }) {
                   </div>
                 )}
               </div>
-            );
-          })
+              );
+            })}
+            {remainingTraces > 0 && (
+              <div className="voice-actions voice-list-more" id="voice-traces-more-bar">
+                <button
+                  type="button"
+                  className="btn btn-ghost btn-sm"
+                  id="voice-traces-show-more"
+                  onClick={() => setVisibleLimit((n) => n + TRACES_PAGE_STEP)}
+                >
+                  再显示 {Math.min(TRACES_PAGE_STEP, remainingTraces)} 条（还剩 {remainingTraces} 条）
+                </button>
+                {remainingTraces > TRACES_PAGE_STEP && (
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-sm"
+                    id="voice-traces-show-all"
+                    onClick={() => setVisibleLimit(Number.MAX_SAFE_INTEGER)}
+                  >
+                    展开全部 {filteredTraces.length} 条
+                  </button>
+                )}
+              </div>
+            )}
+          </>
         )}
         {timingItems.length > 0 && (
           <div id="voice-turn-timings" className="voice-stack">
@@ -928,3 +966,8 @@ export function LiveDebugTraces({ builtin }) {
     </VoiceGroup>
   );
 }
+
+export const LiveDebugTraces = React.memo(
+  LiveDebugTracesInner,
+  (prev, next) => prev.active === false && next.active === false,
+);

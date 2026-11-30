@@ -12,18 +12,33 @@ const JOB_TRIGGER_PATHS = new Set([
   "/api/workflow",
   "/api/device/framing",
   "/api/device/pointer-fire",
-  "/api/material-lab",
+  "/api/material-lab/send",
   "/api/safe-action",
+  "/api/text-task/send",
+  "/api/jobs/acknowledge-stop",
 ]);
+const APPROVAL_EXECUTE_PATH_RE = /^\/v1\/approvals\/[^/]+\/approve$/;
 
-function shouldWakeJobDock(path, body) {
+export function shouldWakeJobDock(path, body) {
   const route = String(path || "").split("?")[0];
+  if (APPROVAL_EXECUTE_PATH_RE.test(route)) return true;
   if (!JOB_TRIGGER_PATHS.has(route)) return false;
   const action = body?.action;
-  if (route === "/api/workflow" && (action === "recent" || action === "status")) return false;
+  if (route === "/api/workflow" && (action === "recent" || action === "status" || action === "preview")) {
+    return false;
+  }
   if (route === "/api/safe-action" && action === "status") return false;
-  if (route === "/api/material-lab" && action !== "send") return false;
   return true;
+}
+
+function dispatchJobWakeup() {
+  if (typeof window !== "undefined" && typeof window.dispatchEvent === "function") {
+    try {
+      window.dispatchEvent(new CustomEvent(JOB_WAKEUP_EVENT));
+    } catch {
+      // 非浏览器测试环境忽略事件派发
+    }
+  }
 }
 
 /**
@@ -133,22 +148,20 @@ export async function getJson(path, options = {}) {
  * @returns {Promise<import("./types.js").JsonResult>}
  */
 export async function postJson(path, body = {}, options = {}) {
-  const res = await requestJson(path, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      Accept: "application/json",
-    },
-    body: JSON.stringify(body),
-  }, options);
-  if (res.ok && shouldWakeJobDock(path, body) && typeof window !== "undefined" && typeof window.dispatchEvent === "function") {
-    try {
-      window.dispatchEvent(new CustomEvent(JOB_WAKEUP_EVENT));
-    } catch {
-      // 非浏览器测试环境忽略事件派发
-    }
+  const wake = shouldWakeJobDock(path, body);
+  if (wake) dispatchJobWakeup();
+  try {
+    return await requestJson(path, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Accept: "application/json",
+      },
+      body: JSON.stringify(body),
+    }, options);
+  } finally {
+    if (wake) dispatchJobWakeup();
   }
-  return res;
 }
 
 /**

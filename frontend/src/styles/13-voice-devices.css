@@ -67,6 +67,10 @@
   flex-direction: column;
   gap: 6px;
 }
+#voice-live-debug > .voice-debug-card:nth-child(n+12) {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 96px;
+}
 .voice-debug-head {
   display: flex;
   align-items: center;
@@ -80,6 +84,14 @@
 .voice-event {
   padding: 8px 10px; border-radius: 10px; border: 1px solid var(--ob-line);
   background: var(--ob-well); font-size: 12.5px; line-height: 1.5;
+}
+.voice-event:nth-child(n+12) {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 72px;
+}
+.voice-list-more {
+  justify-content: flex-start;
+  gap: 8px;
 }
 .voice-event--warn { border-color: var(--ob-amber); }
 .voice-event--error { border-color: var(--ob-red); }
