@@ -321,7 +321,7 @@ test("NV6: 本地模型状态、设置表单与校验", () => {
   assert.deepEqual(form, {
     asr: true, tts: false, vad: false, denoise: false, kws: false, turn: false,
     vad_model: "silero_vad", denoise_model: "gtcrn_simple", kws_model: "kws_zipformer_zh", turn_model: "smart_turn_v3", asr_model: "sense_voice", tts_model: "kokoro",
-    read_only_shortcuts: true, asr_beam_search: true, job_done_announce: true, ignore_bystanders: true, llm_fast_reply: true, wait_cue: true, custom_hotwords: "",
+    read_only_shortcuts: true, asr_beam_search: true, job_done_announce: true, ignore_bystanders: true, llm_fast_reply: true, wait_cue: true, wait_cue_style: "tone", custom_hotwords: "",
     asr_homophone_fix: true, custom_asr_corrections: "", custom_tts_readings: "", persona_style: "workshop", persona_risk_notes: false, persona_prompt: "", custom_personas: "[]", screen_preview_sync: true, screen_card_style: "moss_hud",
     jev_filter_enabled: false, jev_model: "typesafe/jev-1.14", jev_unfinished_hold: true, jev_fast_route: true, jev_tool_prune: true, jev_memory_filter: true,
     barge_in: false, barge_in_ms: "400",
@@ -334,7 +334,7 @@ test("NV6: 本地模型状态、设置表单与校验", () => {
   assert.deepEqual(localSettingsPayload({ ...form, mirror: " https://m.test/x " }), {
     asr: true, tts: false, vad: false, denoise: false, kws: false, turn: false,
     vad_model: "silero_vad", denoise_model: "gtcrn_simple", kws_model: "kws_zipformer_zh", turn_model: "smart_turn_v3", asr_model: "sense_voice", tts_model: "kokoro",
-    read_only_shortcuts: true, asr_beam_search: true, job_done_announce: true, ignore_bystanders: true, llm_fast_reply: true, wait_cue: true, custom_hotwords: [],
+    read_only_shortcuts: true, asr_beam_search: true, job_done_announce: true, ignore_bystanders: true, llm_fast_reply: true, wait_cue: true, wait_cue_style: "tone", custom_hotwords: [],
     asr_homophone_fix: true, custom_asr_corrections: [], custom_tts_readings: [], persona_style: "workshop", persona_risk_notes: false, persona_prompt: "", custom_personas: [], screen_preview_sync: true, screen_card_style: "moss_hud",
     jev_filter_enabled: false, jev_model: "typesafe/jev-1.14", jev_unfinished_hold: true, jev_fast_route: true, jev_tool_prune: true, jev_memory_filter: true,
     barge_in: false, barge_in_ms: 400,
@@ -1734,28 +1734,48 @@ test("快速回答默认开并随对话体验保存；大模型结果自带分�
   );
 });
 
-test("n162 等待提示语开关默认开启、在对话体验中直白展示并支持热生效保存载荷", async () => {
+test("n162 / n178 等待提示默认轻提示音、下拉三项渲染、兼容旧布尔配置并支持热生效保存载荷", async () => {
   const React = (await import("react")).default;
   const { renderToStaticMarkup } = await import("react-dom/server");
   const { createServer } = await import("vite");
   const {
     EXPERIENCE_KEYS,
+    WAIT_CUE_STYLE_OPTIONS,
     localGroupPatch,
     localSettingsForm,
     localSettingsPayload,
+    normalizeWaitCueStyle,
+    waitCueStylePatch,
   } = await import("../src/voiceState.js");
 
-  assert.equal(localSettingsForm({}).wait_cue, true, "默认开启");
+  assert.deepEqual(WAIT_CUE_STYLE_OPTIONS, [
+    { id: "tone", label: "轻提示音（默认）" },
+    { id: "voice", label: "说一句“我想想”" },
+    { id: "off", label: "不提示" },
+  ]);
+  assert.equal(normalizeWaitCueStyle({}), "tone");
+  assert.equal(normalizeWaitCueStyle({ wait_cue: false }), "off", "旧配置 wait_cue=false 兼容映射为 off");
+  assert.equal(normalizeWaitCueStyle({ wait_cue_style: "voice" }), "voice");
+  assert.equal(localSettingsForm({}).wait_cue_style, "tone", "默认为轻提示音");
+  assert.equal(localSettingsForm({}).wait_cue, true);
+  assert.equal(localSettingsForm({ wait_cue: false }).wait_cue_style, "off");
   assert.equal(localSettingsForm({ wait_cue: false }).wait_cue, false);
+  assert.equal(localSettingsPayload(localSettingsForm({ wait_cue: false })).wait_cue_style, "off");
   assert.equal(localSettingsPayload(localSettingsForm({ wait_cue: false })).wait_cue, false);
-  assert.equal(localSettingsPayload(localSettingsForm({ wait_cue: true })).wait_cue, true);
-  assert.ok(EXPERIENCE_KEYS.includes("wait_cue"), "随对话体验分组保存");
+  assert.equal(localSettingsPayload(localSettingsForm({ wait_cue_style: "voice" })).wait_cue_style, "voice");
+  assert.equal(localSettingsPayload(localSettingsForm({ wait_cue_style: "voice" })).wait_cue, true);
+  assert.ok(EXPERIENCE_KEYS.includes("wait_cue_style"), "随对话体验分组保存");
 
   const saved = localSettingsForm({});
   assert.deepEqual(
-    localGroupPatch(saved, { ...saved, wait_cue: false }, EXPERIENCE_KEYS),
-    { wait_cue: false },
-    "单独切换等待提示语时仅提交 wait_cue 以命中热生效",
+    localGroupPatch(saved, { ...saved, wait_cue_style: "voice" }, EXPERIENCE_KEYS),
+    { wait_cue_style: "voice" },
+    "选择说一句“我想想”时仅提交 wait_cue_style 以命中热生效",
+  );
+  assert.deepEqual(
+    localGroupPatch(saved, { ...saved, wait_cue_style: "off" }, EXPERIENCE_KEYS),
+    { wait_cue_style: "off" },
+    "选择不提示时仅提交 wait_cue_style 以命中热生效",
   );
 
   const prevWindow = globalThis.window;
@@ -1772,29 +1792,42 @@ test("n162 等待提示语开关默认开启、在对话体验中直白展示并
     ]);
     assert.equal(restartEffect({ hot_applied: true, restarted: false }), "已立即生效，无需重启");
 
-    const html = renderToStaticMarkup(
-      React.createElement(ExperienceGroup, {
-        builtin: {
-          busy: false,
-          setBusy() {},
-          setStatus() {},
-          status: {
-            running: true,
-            mode: "chat",
-            models: {
-              llm: { configured: true, kind: "openai", url: "https://openrouter.ai/api/v1", model: "qwen-plus", key_set: true },
-            },
-            local: {
-              settings: {},
-              models: [],
+    const renderWithSettings = (settings) =>
+      renderToStaticMarkup(
+        React.createElement(ExperienceGroup, {
+          builtin: {
+            busy: false,
+            setBusy() {},
+            setStatus() {},
+            status: {
+              running: true,
+              mode: "chat",
+              models: {
+                llm: { configured: true, kind: "openai", url: "https://openrouter.ai/api/v1", model: "qwen-plus", key_set: true },
+              },
+              local: {
+                settings,
+                models: [],
+              },
             },
           },
-        },
-      }),
-    );
-    assert.match(html, /id="voice-wait-cue"/, "渲染等待提示语开关");
-    assert.match(html, /checked=""[^>]*id="voice-wait-cue"|id="voice-wait-cue"[^>]*checked=""/, "默认勾选开启");
-    assert.match(html, /等待时先说一句“稍等”/, "一行大白话文案准确");
+        }),
+      );
+
+    const html = renderWithSettings({});
+    assert.match(html, /<span>等待提示<\/span>/, "渲染等待提示标题");
+    assert.match(html, /<select[^>]*id="voice-wait-cue"/, "渲染等待提示下拉框");
+    assert.match(html, /<option value="tone" selected="">轻提示音（默认）<\/option>/, "默认选中轻提示音");
+    assert.match(html, /<option value="voice">说一句“我想想”<\/option>/, "渲染语音方式选项");
+    assert.match(html, /<option value="off">不提示<\/option>/, "渲染不提示选项");
+    assert.match(html, /说完约 3 秒还没开口时提示一次/, "下方一行小字准确");
+
+    assert.match(renderWithSettings({ wait_cue_style: "voice" }), /<option value="voice" selected="">说一句“我想想”<\/option>/);
+    assert.match(renderWithSettings({ wait_cue: false }), /<option value="off" selected="">不提示<\/option>/, "旧布尔关闭渲染为不提示");
+
+    assert.deepEqual(waitCueStylePatch("voice"), { wait_cue_style: "voice" });
+    assert.deepEqual(waitCueStylePatch("off"), { wait_cue_style: "off" });
+    assert.deepEqual(waitCueStylePatch("tone"), { wait_cue_style: "tone" });
   } finally {
     await server.close();
     globalThis.window = prevWindow;

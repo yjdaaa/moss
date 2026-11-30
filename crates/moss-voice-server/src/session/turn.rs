@@ -1079,7 +1079,7 @@ impl<'a> Session<'a> {
                     turn.turn_failed = true;
                 }
             }
-            TurnEvent::WaitCue { text, pcm } => {
+            TurnEvent::WaitCue { text, pcm, .. } => {
                 if self.current_turn_silent()
                     || self.listen.paused.is_some()
                     || self.music.as_ref().is_some_and(|music| music.active())
@@ -1109,7 +1109,12 @@ impl<'a> Session<'a> {
                 let mut resampler = Resampler::new(pcm.sample_rate, downlink);
                 let samples = resampler.process(&pcm.samples);
                 self.trace_tts_push(&samples);
-                self.pump.push_marked(&samples, text);
+                if let Some(cue_text) = text {
+                    self.pump.push_marked(&samples, cue_text);
+                } else {
+                    // n178 轻提示音：只推音频帧，不下发 sentence_start 字幕、不记入 spoken
+                    self.pump.push(&samples);
+                }
                 self.pump.mark_sentence_end();
                 if let Some(turn) = self.turn.as_mut() {
                     turn.resampler = Some(resampler);
@@ -1134,7 +1139,6 @@ impl<'a> Session<'a> {
                 let wake_after_cue = !first && turn.underrun_started_at.is_some();
                 turn.audio_started = true;
                 turn.reply_audio_started = true;
-                turn.playing_wait_cue = false;
                 let early_start = turn.tts_started_at;
                 if first_reply
                     && self

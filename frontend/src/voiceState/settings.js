@@ -258,7 +258,7 @@ export const EXPERIENCE_KEYS = [
   "job_done_announce",
   "ignore_bystanders",
   "llm_fast_reply",
-  "wait_cue",
+  "wait_cue_style",
   "screen_preview_sync",
   "persona_style",
   "persona_prompt",

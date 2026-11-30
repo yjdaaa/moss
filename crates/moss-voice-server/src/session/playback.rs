@@ -82,6 +82,7 @@ impl<'a> Session<'a> {
                         if let Some(turn) = self.turn.as_mut()
                             && !is_wait_cue
                         {
+                            turn.playing_wait_cue = false;
                             turn.spoken.push(text);
                             turn.spoken_at.push(turn.frames_sent);
                         }

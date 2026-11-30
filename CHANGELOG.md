@@ -4,6 +4,13 @@
 
 ## [Unreleased]
 
+### 等待提示延后至 3 秒，改为轻提示音 / 说一句“我想想” / 不提示三档可选（2026-11-30）
+
+- **现象**：1.5 秒等待提示在带前置推理或联网的对话里仍偏早，直接说话提示容易打断思考感，“稍等”也带有时间承诺；原布尔开关无法在轻提示音与语音提示之间按喜好选择。
+- **根因与修复**：按内置语音技术书 n178（细化 n162 / n177）：① 默认阈值 `THINKING_WAIT_CUE_DELAY` 由 1.5 秒改为 **3 秒**（保留“已出可见正文再宽限 1 秒”、静音待机、音乐播放、与慢工具提示语互斥、`TurnGate` 放行后每轮至多一次等规则）；② `BuiltinLocal` 新增 `wait_cue_style`（`"tone" | "voice" | "off"`，**默认改为 `"tone"`**，旧配置 `wait_cue=false` 兼容迁移为 `"off"` 并保持写回一致）——`tone` 在代码内按设备下行采样率直接生成约 0.30 秒、峰值约 -20 dBFS 的柔和双短音，不下发屏幕字幕、不记入 `spoken` 与历史、不压低 `voice_to_voice_ms`，过程记录记“轻提示音”；`voice` 将提示语改为“我想想”；`off` 不提示，三种方式均支持热切换免重启；③ 语音中心「模型 › 对话体验」`#voice-wait-cue` 改为三档下拉并附小字“说完约 3 秒还没开口时提示一次”。
+- **验证**：`node scripts/verify.mjs --affected --fmt-write` 通过（覆盖 `n178_wait_cue_defaults_to_3s_tone_without_subtitle_supports_voice_off_and_hot_switching`、`n178_wait_cue_style_defaults_to_tone_migrates_legacy_false_and_validates`、`n178_wait_cue_style_hot_switches_all_three_modes_and_migrates_legacy_false`、更新后的 `n162` / `n177` 用例与 `voiceState.test.mjs`）；实机扬声器轻提示音听感待连设备确认（`unverified`）。
+- **关联**：`crates/moss-voice/src/settings.rs`、`crates/moss-voice-server/src/{conversation,lib,session/{turn,playback,trace}}.rs`、`crates/moss-voice-host/src/builtin/{conversation,models}.rs`、`frontend/src/voiceState/{experience,localModels,settings}.js`、`frontend/src/components/voice-builtin/ExperienceGroup.jsx`。
+
 ### 等待提示语改为看正文输出加 1 秒宽限，并将提示语缩短为“稍等”（2026-11-30）
 
 - **现象**：开启本地 Jev + 云端大模型时，放行后 1.5 秒大模型已在输出正文、首句合成只差几十毫秒完成，旧等待提示语仍只看是否已出声而抢先播报约 2 秒的“嗯，我想一下”，反而把真正回答挤到后面，且“嗯”字开头不贴合 MOSS 角色语气。

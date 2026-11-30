@@ -402,6 +402,18 @@ impl BuiltinVoice {
             }
             None => None,
         };
+        let wait_cue_style_patch = match patch.get("wait_cue_style") {
+            Some(value) => {
+                let raw = value
+                    .as_str()
+                    .ok_or_else(|| invalid("等待提示方式须为字符串"))?;
+                Some(
+                    moss_voice::settings::validate_wait_cue_style(raw)
+                        .map_err(|message| invalid(&message))?,
+                )
+            }
+            None => None,
+        };
         let mut model_patches = Vec::new();
         for (key, kind) in [
             ("vad_model", ModelKind::Vad),
@@ -609,7 +621,15 @@ impl BuiltinVoice {
                                 "job_done_announce" => local.job_done_announce = *val,
                                 "ignore_bystanders" => local.ignore_bystanders = *val,
                                 "llm_fast_reply" => local.llm_fast_reply = *val,
-                                "wait_cue" => local.wait_cue = *val,
+                                "wait_cue" => {
+                                    local.wait_cue = *val;
+                                    if !*val {
+                                        local.wait_cue_style = "off".into();
+                                    } else if local.wait_cue_style == "off" {
+                                        local.wait_cue_style =
+                                            moss_voice::settings::DEFAULT_WAIT_CUE_STYLE.into();
+                                    }
+                                }
                                 "jev_filter_enabled" => local.jev_filter_enabled = *val,
                                 "jev_unfinished_hold" => local.jev_unfinished_hold = *val,
                                 "jev_fast_route" => local.jev_fast_route = *val,
@@ -667,6 +687,10 @@ impl BuiltinVoice {
                         }
                         if let Some(card_style) = &screen_card_style_patch {
                             local.screen_card_style = card_style.clone();
+                        }
+                        if let Some(wait_style) = &wait_cue_style_patch {
+                            local.wait_cue_style = wait_style.clone();
+                            local.wait_cue = wait_style != "off";
                         }
                         if persona_touched {
                             // n59: update the running role inside the settings lock, in the same order as
@@ -774,11 +798,29 @@ impl BuiltinVoice {
                 card_style,
             ));
         }
-        if let Some((_, val)) = bool_patches.iter().find(|(k, _)| *k == "wait_cue")
+        let hot_wait_cue_style = if let Some(wait_style) = &wait_cue_style_patch {
+            Some(moss_voice_server::WaitCueStyle::from_setting(wait_style))
+        } else {
+            bool_patches
+                .iter()
+                .find(|(k, _)| *k == "wait_cue")
+                .map(|(_, val)| {
+                    if *val {
+                        moss_voice_server::WaitCueStyle::from_setting(
+                            moss_voice::settings::effective_wait_cue_style(
+                                &self.settings().builtin_local,
+                            ),
+                        )
+                    } else {
+                        moss_voice_server::WaitCueStyle::Off
+                    }
+                })
+        };
+        if let Some(style) = hot_wait_cue_style
             && let Ok(guard) = self.server.lock()
             && let Some(server) = guard.as_ref()
         {
-            server.set_wait_cue_enabled(*val);
+            server.set_wait_cue_style(style);
         }
         let hot_only = patch.as_object().is_some_and(|obj| {
             !obj.is_empty()
@@ -796,6 +838,7 @@ impl BuiltinVoice {
                             | "screen_pack_auto_keep"
                             | "auto_allow_devices"
                             | "wait_cue"
+                            | "wait_cue_style"
                     )
                 })
         });

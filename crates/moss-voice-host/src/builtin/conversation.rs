@@ -1865,7 +1865,10 @@ impl BuiltinVoice {
                 ignore_bystanders: experience.ignore_bystanders,
                 command_keywords: local.kws_active.is_some(),
                 screen_preview_sync: experience.screen_preview_sync,
-                wait_cue: experience.wait_cue,
+                wait_cue: moss_voice::settings::effective_wait_cue_style(experience) != "off",
+                wait_cue_style: moss_voice_server::WaitCueStyle::from_setting(
+                    moss_voice::settings::effective_wait_cue_style(experience),
+                ),
                 model_labels: labels,
                 ..Default::default()
             },

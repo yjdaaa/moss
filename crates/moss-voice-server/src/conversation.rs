@@ -293,12 +293,101 @@ pub const SLOW_GENERATE_FILLER: &str = "好，我生成下预览。";
 pub const SLOW_CHECK_FILLER: &str = "好，我看下机器。";
 /// 小智拍照看图（设备 MCP 的 `self.camera.take_photo`：拍照、上传、视觉模型回答，要几秒）时的过渡垫音（n113）
 pub const SLOW_LOOK_FILLER: &str = "好，我看一眼。";
-/// 确认用户说完放行后，超过 1.5 秒尚未开始出字（或已出字再等 1 秒宽限仍未出声）时的等待提示语（n162 / n177，仅从预合成缓存读取）
-pub const THINKING_WAIT_CUE: &str = "稍等";
-/// 放行后触发等待提示语的默认等待时长（1.5 秒）
-pub const THINKING_WAIT_CUE_DELAY: Duration = Duration::from_millis(1500);
+/// 等待提示方式（n178）：默认双短音柔和提示，也可切换为说一句“我想想”或关闭。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WaitCueStyle {
+    /// 约 0.3 秒双短音柔和提示（约 -20 dBFS），不下发屏幕字幕、不记入 spoken / 历史
+    #[default]
+    Tone,
+    /// 播报预合成缓存短句 [`THINKING_WAIT_CUE`]（“我想想”）
+    Voice,
+    /// 不提示
+    Off,
+}
+
+impl WaitCueStyle {
+    pub fn from_setting(raw: &str) -> Self {
+        match raw.trim() {
+            "voice" => Self::Voice,
+            "off" => Self::Off,
+            _ => Self::Tone,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Tone => "tone",
+            Self::Voice => "voice",
+            Self::Off => "off",
+        }
+    }
+
+    fn to_u8(self) -> u8 {
+        match self {
+            Self::Tone => 0,
+            Self::Voice => 1,
+            Self::Off => 2,
+        }
+    }
+
+    fn from_u8(v: u8) -> Self {
+        match v {
+            1 => Self::Voice,
+            2 => Self::Off,
+            _ => Self::Tone,
+        }
+    }
+}
+
+/// 确认用户说完放行后，超过 3 秒尚未开始出字（或已出字再等 1 秒宽限仍未出声）时的语音提示语（n162 / n177 / n178，仅在 `WaitCueStyle::Voice` 下从预合成缓存读取）
+pub const THINKING_WAIT_CUE: &str = "我想想";
+/// 轻提示音在过程记录中的显示名称（n178）
+pub const THINKING_WAIT_CUE_TONE_LABEL: &str = "轻提示音";
+/// 放行后触发等待提示的默认等待时长（n178，3 秒）
+pub const THINKING_WAIT_CUE_DELAY: Duration = Duration::from_secs(3);
 /// 阈值时刻大模型已开始输出可见正文但尚未出声时的额外宽限时长（n177，1 秒）
 pub const THINKING_WAIT_CUE_GRACE: Duration = Duration::from_secs(1);
+
+/// 按设备下行采样率生成约 0.30 秒柔和双短音（正弦波 + 余弦淡入淡出，峰值约 -20 dBFS = 满幅 10%）。
+pub fn generate_thinking_tone_pcm(sample_rate: u32) -> Pcm {
+    let sr = sample_rate.max(8_000);
+    let total_samples = ((u64::from(sr) * 300) / 1000) as usize;
+    let mut samples = vec![0i16; total_samples];
+    // -20 dBFS = 10^(-20/20) = 0.10 × 32767 ≈ 3277
+    const PEAK: f64 = 3276.7;
+    // 两段柔和短音：0..110 ms（520 Hz）+ 70 ms 间隔 + 180..300 ms（585 Hz）
+    for (start_ms, dur_ms, freq_hz) in [(0u64, 110u64, 520.0f64), (180u64, 120u64, 585.0f64)] {
+        let start = ((u64::from(sr) * start_ms) / 1000) as usize;
+        let len = ((u64::from(sr) * dur_ms) / 1000) as usize;
+        let fade_in = ((u64::from(sr) * 20) / 1000).max(1) as usize;
+        let fade_out = ((u64::from(sr) * 25) / 1000).max(1) as usize;
+        for i in 0..len {
+            let idx = start + i;
+            if idx >= total_samples {
+                break;
+            }
+            let env_in = if i < fade_in {
+                0.5 * (1.0 - (std::f64::consts::PI * (i as f64) / (fade_in as f64)).cos())
+            } else {
+                1.0
+            };
+            let rem = len - 1 - i;
+            let env_out = if rem < fade_out {
+                0.5 * (1.0 - (std::f64::consts::PI * (rem as f64) / (fade_out as f64)).cos())
+            } else {
+                1.0
+            };
+            let phase = 2.0 * std::f64::consts::PI * freq_hz * (i as f64) / f64::from(sr);
+            let val = (phase.sin() * PEAK * env_in * env_out).round();
+            samples[idx] = val.clamp(f64::from(i16::MIN), f64::from(i16::MAX)) as i16;
+        }
+    }
+    Pcm {
+        samples,
+        sample_rate: sr,
+    }
+}
 /// 小智固件的拍照工具在大模型工具清单里的名字（[`DeviceTools`] 加 `device__` 前缀、`.` 换成 `_`）
 const DEVICE_CAMERA_TOOL: &str = "device__self_camera_take_photo";
 
@@ -620,9 +709,11 @@ pub struct ConversationSettings {
     pub asr_corrections: Vec<(String, String)>,
     /// 对话中等待大模型首个输出（含思考内容与工具调用增量）的超时上限（n162，默认 8 秒）
     pub llm_first_token_timeout: Duration,
-    /// 放行后超过 `wait_cue_delay` 仍未开始出字（或已出字再等 `wait_cue_grace` 仍未出声）时是否先播一句“稍等”（n162 / n177，默认开）
+    /// 是否启用等待提示（兼容布尔字段；`false` 优先视为 `WaitCueStyle::Off`）
     pub wait_cue: bool,
-    /// 放行后触发等待提示语的时长（默认 1.5 秒）
+    /// 等待提示方式（n178，默认 `WaitCueStyle::Tone` 轻提示音）
+    pub wait_cue_style: WaitCueStyle,
+    /// 放行后触发等待提示的时长（默认 3 秒）
     pub wait_cue_delay: Duration,
     /// 阈值时刻正文已开始但尚未出声时的宽限时长（默认 1 秒）
     pub wait_cue_grace: Duration,
@@ -781,6 +872,7 @@ impl Default for ConversationSettings {
             asr_corrections: Vec::new(),
             llm_first_token_timeout: moss_voice_providers::openai::LLM_FIRST_TOKEN_TIMEOUT,
             wait_cue: true,
+            wait_cue_style: WaitCueStyle::Tone,
             wait_cue_delay: THINKING_WAIT_CUE_DELAY,
             wait_cue_grace: THINKING_WAIT_CUE_GRACE,
             tts_readings: Vec::new(),
@@ -957,8 +1049,10 @@ pub struct Conversation {
     cache: Mutex<Vec<(String, Pcm)>>,
     /// 缓存代次：热更换合成音色时递增，防止旧声线的在途预合成写回缓存
     cache_epoch: std::sync::atomic::AtomicU64,
-    /// n162 等待提示语热开关（语音中心“对话体验”修改后立即更新，无需重启服务）
-    wait_cue_enabled: std::sync::atomic::AtomicBool,
+    /// n162 / n178 等待提示方式热开关（`tone` / `voice` / `off`，立即生效，无需重启服务）
+    wait_cue_style: std::sync::atomic::AtomicU8,
+    /// 设备下行采样率（供轻提示音按目标采样率直接生成，默认 24 kHz）
+    downlink_sample_rate: std::sync::atomic::AtomicU32,
     /// 测试用可控时钟钩子（默认 `None` 调真实 `local_clock_line()`）
     clock_override: Option<Arc<dyn Fn() -> String + Send + Sync>>,
 }
@@ -979,7 +1073,11 @@ impl Conversation {
         tools: Arc<dyn ToolExecutor>,
         settings: ConversationSettings,
     ) -> Self {
-        let wait_cue = settings.wait_cue;
+        let initial_wait_style = if settings.wait_cue {
+            settings.wait_cue_style
+        } else {
+            WaitCueStyle::Off
+        };
         Self {
             asr,
             streaming_asr: None,
@@ -1000,7 +1098,8 @@ impl Conversation {
             process_trace: None,
             cache: Mutex::new(Vec::new()),
             cache_epoch: std::sync::atomic::AtomicU64::new(0),
-            wait_cue_enabled: std::sync::atomic::AtomicBool::new(wait_cue),
+            wait_cue_style: std::sync::atomic::AtomicU8::new(initial_wait_style.to_u8()),
+            downlink_sample_rate: std::sync::atomic::AtomicU32::new(24_000),
             clock_override: None,
         }
     }
@@ -1094,15 +1193,45 @@ impl Conversation {
         self
     }
 
-    /// 热更新等待提示语开关（立即生效，无需重启服务）。
-    pub fn set_wait_cue_enabled(&self, enabled: bool) {
-        self.wait_cue_enabled
-            .store(enabled, std::sync::atomic::Ordering::Release);
+    /// 热切换等待提示方式（`tone` / `voice` / `off`，立即生效，无需重启服务）。
+    pub fn set_wait_cue_style(&self, style: WaitCueStyle) {
+        self.wait_cue_style
+            .store(style.to_u8(), std::sync::atomic::Ordering::Release);
     }
 
-    /// 当前是否启用等待提示语。
+    /// 当前生效的等待提示方式。
+    pub fn wait_cue_style(&self) -> WaitCueStyle {
+        WaitCueStyle::from_u8(
+            self.wait_cue_style
+                .load(std::sync::atomic::Ordering::Acquire),
+        )
+    }
+
+    /// 热更新等待提示开关（兼容布尔接口：关闭设为 `Off`，开启时若原为 `Off` 则恢复默认 `Tone`）。
+    pub fn set_wait_cue_enabled(&self, enabled: bool) {
+        if enabled {
+            if self.wait_cue_style() == WaitCueStyle::Off {
+                self.set_wait_cue_style(WaitCueStyle::Tone);
+            }
+        } else {
+            self.set_wait_cue_style(WaitCueStyle::Off);
+        }
+    }
+
+    /// 当前是否启用等待提示（非 `Off`）。
     pub fn wait_cue_enabled(&self) -> bool {
-        self.wait_cue_enabled
+        self.wait_cue_style() != WaitCueStyle::Off
+    }
+
+    pub(crate) fn set_downlink_sample_rate(&self, sample_rate: u32) {
+        if sample_rate > 0 {
+            self.downlink_sample_rate
+                .store(sample_rate, std::sync::atomic::Ordering::Release);
+        }
+    }
+
+    pub(crate) fn downlink_sample_rate(&self) -> u32 {
+        self.downlink_sample_rate
             .load(std::sync::atomic::Ordering::Acquire)
     }
 
@@ -1558,9 +1687,10 @@ pub enum TurnEvent {
         track_id: String,
         title: String,
     },
-    /// n162 / n177 放行后超过阈值仍未开始回答时，从预合成缓存送出的单次短提示语（“稍等”）。
+    /// n162 / n177 / n178 放行后超过阈值仍未开始回答时送出的单次等待提示（`Tone` 无屏幕字幕 `text: None`，`Voice` 带 `Some("我想想")`）。
     WaitCue {
-        text: String,
+        style: WaitCueStyle,
+        text: Option<String>,
         pcm: Pcm,
     },
     /// n162 标记本轮因识别、大模型、工具轮数超限等原因整体失败（会话收尾 `outcome` 记为 `"failed"`）。
@@ -2074,7 +2204,7 @@ impl Turn {
     }
 
     fn spawn_wait_cue_timer(&self) -> Option<AbortOnDrop<()>> {
-        if self.device_silent || !self.conversation.wait_cue_enabled() {
+        if self.device_silent || self.conversation.wait_cue_style() == WaitCueStyle::Off {
             return None;
         }
         let delay = self.conversation.settings.wait_cue_delay;
@@ -2093,13 +2223,17 @@ impl Turn {
                 return;
             }
             tokio::time::sleep(delay).await;
-            let still_permitted = || {
-                conversation.wait_cue_enabled()
-                    && !gate
-                        .as_ref()
-                        .is_some_and(|g| !*g.release.borrow() || g.tool_latch.is_abandoned())
+            let active_style = || {
+                if gate
+                    .as_ref()
+                    .is_some_and(|g| !*g.release.borrow() || g.tool_latch.is_abandoned())
+                {
+                    WaitCueStyle::Off
+                } else {
+                    conversation.wait_cue_style()
+                }
             };
-            if !still_permitted() {
+            if active_style() == WaitCueStyle::Off {
                 return;
             }
             let wait_grace = {
@@ -2111,15 +2245,24 @@ impl Turn {
             };
             let waited = if wait_grace {
                 tokio::time::sleep(grace).await;
-                if !still_permitted() {
-                    return;
-                }
                 delay.saturating_add(grace)
             } else {
                 delay
             };
-            let Some(pcm) = conversation.cached_speech_if_ready(THINKING_WAIT_CUE) else {
-                return;
+            let final_style = active_style();
+            let (cue_text, pcm, trace_label) = match final_style {
+                WaitCueStyle::Tone => (
+                    None,
+                    generate_thinking_tone_pcm(conversation.downlink_sample_rate()),
+                    THINKING_WAIT_CUE_TONE_LABEL,
+                ),
+                WaitCueStyle::Voice => {
+                    let Some(pcm) = conversation.cached_speech_if_ready(THINKING_WAIT_CUE) else {
+                        return;
+                    };
+                    (Some(THINKING_WAIT_CUE.to_owned()), pcm, THINKING_WAIT_CUE)
+                }
+                WaitCueStyle::Off => return,
             };
             let should_send = {
                 let mut state = speech_gate.lock().unwrap_or_else(|p| p.into_inner());
@@ -2128,7 +2271,8 @@ impl Turn {
                 } else {
                     state.wait_cue_sent = true;
                     let _ = events.send(TurnEvent::WaitCue {
-                        text: THINKING_WAIT_CUE.to_owned(),
+                        style: final_style,
+                        text: cue_text,
                         pcm,
                     });
                     true
@@ -2136,10 +2280,11 @@ impl Turn {
             };
             if should_send && trace_on {
                 let data = serde_json::json!({
-                    "text": THINKING_WAIT_CUE,
+                    "style": final_style.as_str(),
+                    "text": trace_label,
                     "delay_ms": waited.as_millis() as u64,
                     "grace_extended": wait_grace,
-                    "cached": true,
+                    "cached": final_style == WaitCueStyle::Voice,
                 });
                 if let Some(ref tt) = turn_trace {
                     let _ = tt.emit(&context, "wait_cue", data);

@@ -11,6 +11,32 @@ export const PERSONA_STYLE_OPTIONS = [
   { id: "moss_deadpan", label: "MOSS 冷面幽默", hint: "正事说完偶尔一句冷幽默；出光、急停、故障时不开玩笑" },
 ];
 
+/** n178 等待提示方式（替代原开/关勾选框；默认轻提示音）。 */
+export const WAIT_CUE_STYLE_OPTIONS = [
+  { id: "tone", label: "轻提示音（默认）" },
+  { id: "voice", label: "说一句“我想想”" },
+  { id: "off", label: "不提示" },
+];
+
+/** 读取或保存时规范化等待提示方式；兼容旧配置 `wait_cue: false` → `"off"`。 */
+export function normalizeWaitCueStyle(settingsOrStyle) {
+  if (typeof settingsOrStyle === "string") {
+    const trimmed = settingsOrStyle.trim();
+    if (trimmed === "voice" || trimmed === "off") return trimmed;
+    return "tone";
+  }
+  const value = settingsOrStyle || {};
+  const raw = typeof value.wait_cue_style === "string" ? value.wait_cue_style.trim() : "";
+  if (raw === "voice" || raw === "off" || raw === "tone") return raw;
+  if (value.wait_cue === false) return "off";
+  return "tone";
+}
+
+/** 下拉选择等待提示方式时直接提交的热更新载荷。 */
+export function waitCueStylePatch(rawStyle) {
+  return { wait_cue_style: normalizeWaitCueStyle(rawStyle) };
+}
+
 /** n75 已合并的旧角色编号 → 现在的编号（与后端 `canonical_persona_style` 一致）。 */
 export function canonicalPersonaStyle(id) {
   if (id === "moss_briefing" || id === "moss_risk") return "moss_station";

@@ -86,8 +86,9 @@ pub fn sanitize_turn_id(session_id: &str, turn: u64) -> String {
     format!("{prefix}-t{turn}")
 }
 pub use conversation::{
-    Conversation, ConversationSettings, NoTools, ToolContext, ToolExecutor, ToolOutcome,
-    TtsFailureCategory, TurnEndPredictor, classify_tts_failure,
+    Conversation, ConversationSettings, NoTools, THINKING_WAIT_CUE, THINKING_WAIT_CUE_DELAY,
+    THINKING_WAIT_CUE_GRACE, ToolContext, ToolExecutor, ToolOutcome, TtsFailureCategory,
+    TurnEndPredictor, WaitCueStyle, classify_tts_failure, generate_thinking_tone_pcm,
 };
 pub use debug_api::{
     BenchWindowCloseReason, BenchWindowCloseRecord, BenchWindowView, DEFAULT_BENCH_WINDOW_MINUTES,
@@ -1291,6 +1292,9 @@ impl VoiceServer {
             .build()
             .map_err(|error| format!("创建语音服务运行时失败：{error}"))?;
         let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
+        if let Some(conv) = config.conversation.as_ref() {
+            conv.set_downlink_sample_rate(config.downlink_sample_rate);
+        }
         let shared = Arc::new(Shared {
             config: config.clone(),
             ws_port,
@@ -1880,7 +1884,14 @@ impl VoiceServer {
         }
     }
 
-    /// n162 / n177 热更新“等待时先说一句‘稍等’”开关（立即生效，无需重启服务）。
+    /// n162 / n177 / n178 热更新等待提示方式（`tone` 轻提示音 / `voice` 说一句“我想想” / `off` 不提示；立即生效，无需重启服务）。
+    pub fn set_wait_cue_style(&self, style: WaitCueStyle) {
+        if let Some(conversation) = self.shared.config.conversation.as_ref() {
+            conversation.set_wait_cue_style(style);
+        }
+    }
+
+    /// 兼容布尔入口：`false` 设为 `WaitCueStyle::Off`，`true` 若当前为 `Off` 则恢复默认 `WaitCueStyle::Tone`（立即生效，无需重启服务）。
     pub fn set_wait_cue_enabled(&self, enabled: bool) {
         if let Some(conversation) = self.shared.config.conversation.as_ref() {
             conversation.set_wait_cue_enabled(enabled);

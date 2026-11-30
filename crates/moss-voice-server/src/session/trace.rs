@@ -685,11 +685,23 @@ pub(crate) fn voice_step_text(kind: &str, data: &Value) -> String {
             data["index"].as_u64().unwrap_or(1),
             clip(text_of(data, "text"), 100)
         ),
-        "wait_cue" => format!(
-            "等待超过 {} ms 尚未出声，先播预合成提示语：「{}」",
-            ms_of(data, "delay_ms"),
-            clip(text_of(data, "text"), 60)
-        ),
+        "wait_cue" => {
+            let label = text_of(data, "text");
+            if data["style"].as_str() == Some("tone")
+                || label == crate::conversation::THINKING_WAIT_CUE_TONE_LABEL
+            {
+                format!(
+                    "等待超过 {} ms 尚未出声，先播轻提示音",
+                    ms_of(data, "delay_ms")
+                )
+            } else {
+                format!(
+                    "等待超过 {} ms 尚未出声，先播预合成提示语：「{}」",
+                    ms_of(data, "delay_ms"),
+                    clip(label, 60)
+                )
+            }
+        }
         "interrupt" => format!("打断当前回答：{}", text_of(data, "reason")),
         "turn_end" => {
             let spoken: Vec<&str> = data["spoken"]

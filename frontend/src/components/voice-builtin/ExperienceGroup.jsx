@@ -6,7 +6,9 @@ import {
   EXPERIENCE_KEYS,
   BUILTIN_ASR_CORRECTION_PREVIEW,
   MAX_CUSTOM_PERSONAS,
+  WAIT_CUE_STYLE_OPTIONS,
   newCustomPersonaId,
+  normalizeWaitCueStyle,
   parseCustomPersonas,
   personaOptions,
   canonicalLocalJevModel,
@@ -17,6 +19,7 @@ import {
   isSpecificLocalJevInstalled,
   savedNoteText,
   voiceErrorText,
+  waitCueStylePatch,
 } from "../../voiceState.js";
 import { JEV_GROUP_TITLE, restartEffect } from "./shared.js";
 import { useLocalGroup } from "./useLocalGroup.js";
@@ -104,24 +107,34 @@ export function ExperienceGroup({ builtin }) {
   const fastReplySupported = isLlmFastReplySupported(builtin.status);
   const unfinishedHoldSupported = isJevUnfinishedHoldSupported(form, builtin.status);
   const xAsrInUse = localAsrModel.startsWith("x_asr");
-  const toggleWaitCue = async (checked) => {
-    update("wait_cue", checked);
+  const changeWaitCueStyle = async (rawStyle) => {
+    const patch = waitCueStylePatch(rawStyle);
+    const nextStyle = patch.wait_cue_style;
+    update("wait_cue_style", nextStyle);
+    update("wait_cue", nextStyle !== "off");
     builtin.setBusy("local-save-wait-cue");
     try {
-      const next = await voiceApi.localSave({ wait_cue: checked });
+      const next = await voiceApi.localSave(patch);
       builtin.setStatus(next);
-      group.setResult({ ok: true, text: savedNoteText("等待提示语设置", restartEffect(next)) });
+      group.setResult({ ok: true, text: savedNoteText("等待提示设置", restartEffect(next)) });
     } catch (e) {
+      update("wait_cue_style", baseline.wait_cue_style);
       update("wait_cue", baseline.wait_cue);
       group.setResult({ ok: false, text: `保存失败：${voiceErrorText(e)}` });
     } finally {
       builtin.setBusy("");
     }
   };
+  const waitCueSummary =
+    baseline.wait_cue_style === "off"
+      ? "等待提示关"
+      : baseline.wait_cue_style === "voice"
+        ? "等待提示：我想想"
+        : "等待提示：轻提示音";
   const summary = [
     styleLabel,
     ...(fastReplySupported ? [baseline.llm_fast_reply !== false ? "快速回答开" : "快速回答关"] : []),
-    baseline.wait_cue !== false ? "等待提示开" : "等待提示关",
+    waitCueSummary,
     baseline.barge_in ? "插话开" : "插话关",
     baseline.asr_homophone_fix !== false ? `同音纠偏开${corrCount ? `(+${corrCount})` : ""}` : "同音纠偏关",
   ].join(" · ");
@@ -187,17 +200,24 @@ export function ExperienceGroup({ builtin }) {
             </span>
           </label>
         )}
-        <label className="voice-check voice-wide">
-          <input
-            type="checkbox"
-            checked={form.wait_cue !== false}
+        <label className="voice-wide">
+          <span>等待提示</span>
+          <select
+            className="select-input"
+            value={normalizeWaitCueStyle(form)}
             disabled={Boolean(busy)}
-            onChange={(e) => void toggleWaitCue(e.target.checked)}
+            onChange={(e) => void changeWaitCueStyle(e.target.value)}
             id="voice-wait-cue"
-          />
-          <span title="确认你说完后，若超过 1.5 秒还没开始出字（或已出字再等 1 秒仍没出声），先播一句预合成好的“稍等”；已经播过慢工具提示语、正在放歌或静音待机时不播。">
-            等待时先说一句“稍等”
-          </span>
+          >
+            {WAIT_CUE_STYLE_OPTIONS.map((opt) => (
+              <option key={opt.id} value={opt.id}>
+                {opt.label}
+              </option>
+            ))}
+          </select>
+          <small className="voice-muted" id="voice-wait-cue-hint">
+            说完约 3 秒还没开口时提示一次
+          </small>
         </label>
         <label className="voice-check voice-wide">
           <input type="checkbox" checked={form.job_done_announce} onChange={(e) => update("job_done_announce", e.target.checked)} id="voice-job-announce" />

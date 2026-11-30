@@ -1,6 +1,6 @@
 // 本地模型：下载状态、本地设置表单与载荷、视觉看图来源与 Colab T4 联动。
 
-import { canonicalPersonaStyle, experienceSettingsError, parseAsrCorrectionLine, parseCustomPersonas, parseTtsReadingLine } from "./experience.js";
+import { canonicalPersonaStyle, experienceSettingsError, normalizeWaitCueStyle, parseAsrCorrectionLine, parseCustomPersonas, parseTtsReadingLine } from "./experience.js";
 import { canonicalLocalJevModel } from "./jev.js";
 
 /** 字节数显示为 MB（保留 1 位小数，小于 1 MB 显示 KB）。 */
@@ -200,6 +200,7 @@ export function localModelLayout(groups, settings) {
 /** 本地模型设置表单（数字以字符串保存，便于输入）。 */
 export function localSettingsForm(settings) {
   const value = settings || {};
+  const waitCueStyle = normalizeWaitCueStyle(value);
   return {
     asr: Boolean(value.asr),
     barge_in: Boolean(value.barge_in),
@@ -209,7 +210,8 @@ export function localSettingsForm(settings) {
     job_done_announce: value.job_done_announce !== false,
     ignore_bystanders: value.ignore_bystanders !== false,
     llm_fast_reply: value.llm_fast_reply !== false,
-    wait_cue: value.wait_cue !== false,
+    wait_cue: waitCueStyle !== "off",
+    wait_cue_style: waitCueStyle,
     jev_filter_enabled: Boolean(value.jev_filter_enabled),
     jev_model: value.jev_model || "typesafe/jev-1.14",
     jev_unfinished_hold: value.jev_unfinished_hold !== false,
@@ -390,6 +392,7 @@ export function localSettingsError(form, models = []) {
 }
 
 export function localSettingsPayload(form) {
+  const waitCueStyle = normalizeWaitCueStyle(form);
   return {
     asr: Boolean(form.asr),
     barge_in: Boolean(form.barge_in),
@@ -399,7 +402,8 @@ export function localSettingsPayload(form) {
     job_done_announce: form.job_done_announce !== false,
     ignore_bystanders: form.ignore_bystanders !== false,
     llm_fast_reply: form.llm_fast_reply !== false,
-    wait_cue: form.wait_cue !== false,
+    wait_cue: waitCueStyle !== "off",
+    wait_cue_style: waitCueStyle,
     jev_filter_enabled: Boolean(form.jev_filter_enabled),
     jev_model: String(form.jev_model || "typesafe/jev-1.14").trim() || "typesafe/jev-1.14",
     jev_unfinished_hold: form.jev_unfinished_hold !== false,

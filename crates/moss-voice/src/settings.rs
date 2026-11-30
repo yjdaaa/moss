@@ -446,6 +446,40 @@ pub fn default_screen_card_style() -> String {
     DEFAULT_SCREEN_CARD_STYLE.to_owned()
 }
 
+pub const DEFAULT_WAIT_CUE_STYLE: &str = "tone";
+
+pub fn default_wait_cue_style() -> String {
+    DEFAULT_WAIT_CUE_STYLE.to_owned()
+}
+
+pub fn validate_wait_cue_style(raw: &str) -> Result<String, String> {
+    match raw.trim() {
+        "" | "tone" => Ok("tone".into()),
+        "voice" => Ok("voice".into()),
+        "off" => Ok("off".into()),
+        _ => Err("等待提示方式只能是 tone、voice 或 off".into()),
+    }
+}
+
+pub fn effective_wait_cue_style(local: &BuiltinLocal) -> &'static str {
+    if !local.wait_cue {
+        return "off";
+    }
+    match local.wait_cue_style.trim() {
+        "voice" => "voice",
+        "off" => "off",
+        _ => "tone",
+    }
+}
+
+/// n178 旧设置兼容迁移：旧配置 `wait_cue = false` 折算为 `wait_cue_style = "off"`，
+/// 并保持 `wait_cue` 与 `wait_cue_style != "off"` 一致。
+pub fn migrate_wait_cue(local: &mut BuiltinLocal) {
+    let style = effective_wait_cue_style(local);
+    local.wait_cue = style != "off";
+    local.wait_cue_style = style.to_owned();
+}
+
 pub fn validate_screen_card_style(raw: &str) -> Result<String, String> {
     match raw.trim() {
         "" | "moss_hud" => Ok("moss_hud".into()),
@@ -843,10 +877,12 @@ pub struct BuiltinLocal {
     /// 复述确认、审批与急停由代码把关，不依赖模型推理
     #[serde(default = "default_on")]
     pub llm_fast_reply: bool,
-    /// 等待提示语（默认开，2026-11-29 n162 / 2026-11-30 n177）：确认用户说完放行后，若 1.5 秒内尚未开始出字
-    /// （或已开始出字再等 1 秒宽限仍未出声），先播一句预合成缓存提示语“稍等”；已播工具提示语、正在放歌或静音待机时不播
+    /// 等待提示旧布尔字段（兼容旧设置文件；`false` 等同 `wait_cue_style = "off"`，写回时与 `wait_cue_style` 保持一致）
     #[serde(default = "default_on")]
     pub wait_cue: bool,
+    /// 等待提示方式（n178，默认 `"tone"` 轻提示音；可选 `"tone"` / `"voice"` 说一句“我想想” / `"off"` 不提示）
+    #[serde(default = "default_wait_cue_style")]
+    pub wait_cue_style: String,
     /// 内置语音 Jev 信息筛选与提速总开关（默认关闭；开启后识别文本发往 OpenRouter Decisions 接口）
     #[serde(default)]
     pub jev_filter_enabled: bool,
@@ -930,6 +966,7 @@ impl Default for BuiltinLocal {
             chat_log_enabled: true,
             llm_fast_reply: true,
             wait_cue: true,
+            wait_cue_style: default_wait_cue_style(),
             jev_filter_enabled: false,
             jev_model: default_jev_model(),
             jev_unfinished_hold: true,
@@ -1499,6 +1536,7 @@ pub fn update_voice_with_root<R, E>(
     let mut voice = parse_voice_section_checked(&root).map_err(&map_io_err)?;
     // n75：写回前先迁移旧角色编号，避免把旧值原样写回
     migrate_personas(&mut voice.builtin_local);
+    migrate_wait_cue(&mut voice.builtin_local);
     let (out, update) = mutate(&root, &mut voice)?;
     apply_voice_to_root(
         &mut root,
@@ -1523,6 +1561,7 @@ pub fn update_voice_with_jev_feedback<R>(
     let mut voice = parse_voice_section_checked(&root)?;
     // n75：写回前先迁移旧角色编号，避免把旧值原样写回
     migrate_personas(&mut voice.builtin_local);
+    migrate_wait_cue(&mut voice.builtin_local);
     let (out, jev_feedback) = mutate(&mut voice)?;
     apply_voice_to_root(&mut root, &voice, None, None, None, jev_feedback)?;
     lock.write(&root)?;
@@ -1543,6 +1582,7 @@ pub fn load(settings_file: &Path) -> VoiceSettings {
         Err(_) => VoiceSettings::default(),
     };
     migrate_personas(&mut voice.builtin_local);
+    migrate_wait_cue(&mut voice.builtin_local);
     voice
 }
 
@@ -1706,6 +1746,20 @@ fn apply_voice_to_root(
         .and_then(|v| v.get("builtin_home_revision"))
         .cloned();
     let mut updated = serde_json::to_value(voice).map_err(|error| error.to_string())?;
+    let wait_style = effective_wait_cue_style(&voice.builtin_local);
+    if let Some(local_obj) = updated
+        .get_mut("builtin_local")
+        .and_then(serde_json::Value::as_object_mut)
+    {
+        local_obj.insert(
+            "wait_cue".into(),
+            serde_json::Value::Bool(wait_style != "off"),
+        );
+        local_obj.insert(
+            "wait_cue_style".into(),
+            serde_json::Value::String(wait_style.to_owned()),
+        );
+    }
     // Generic saves must not overwrite independently maintained MCP or Home
     // settings; in particular, a stale voice form cannot undo home revocation.
     if let Some(external) = external {
@@ -3270,5 +3324,45 @@ mod tests {
             "goggle_bot"
         );
         assert!(validate_screen_card_style("neon").is_err());
+    }
+
+    #[test]
+    fn n178_wait_cue_style_defaults_to_tone_migrates_legacy_false_and_validates() {
+        let fresh: BuiltinLocal = serde_json::from_str("{}").unwrap();
+        assert!(fresh.wait_cue);
+        assert_eq!(fresh.wait_cue_style, "tone");
+        assert_eq!(effective_wait_cue_style(&fresh), "tone");
+
+        assert_eq!(validate_wait_cue_style("").unwrap(), "tone");
+        assert_eq!(validate_wait_cue_style(" tone ").unwrap(), "tone");
+        assert_eq!(validate_wait_cue_style("voice").unwrap(), "voice");
+        assert_eq!(validate_wait_cue_style("off").unwrap(), "off");
+        assert!(validate_wait_cue_style("beep").is_err());
+
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("settings.json");
+        std::fs::write(&file, r#"{"voice":{"builtin_local":{"wait_cue":false}}}"#).unwrap();
+        let loaded = load(&file);
+        assert!(!loaded.builtin_local.wait_cue);
+        assert_eq!(loaded.builtin_local.wait_cue_style, "off");
+
+        update_voice(&file, |_| Ok(())).unwrap();
+        let raw_after_noop: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+        assert_eq!(raw_after_noop["voice"]["builtin_local"]["wait_cue"], false);
+        assert_eq!(
+            raw_after_noop["voice"]["builtin_local"]["wait_cue_style"],
+            "off"
+        );
+
+        update_voice(&file, |v| {
+            v.builtin_local.wait_cue_style = "voice".into();
+            v.builtin_local.wait_cue = true;
+            Ok(())
+        })
+        .unwrap();
+        let voice_mode = load(&file);
+        assert!(voice_mode.builtin_local.wait_cue);
+        assert_eq!(voice_mode.builtin_local.wait_cue_style, "voice");
     }
 }

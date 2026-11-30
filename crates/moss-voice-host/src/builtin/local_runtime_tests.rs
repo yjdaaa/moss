@@ -1924,11 +1924,13 @@ fn n162_wait_cue_hot_applies_without_restart_and_colab_reuses_cloud_llm_as_fallb
 
     let initial = builtin.status();
     assert_eq!(initial["local"]["settings"]["wait_cue"], true);
+    assert_eq!(initial["local"]["settings"]["wait_cue_style"], "tone");
 
     let off = builtin
         .local_save(&serde_json::json!({ "wait_cue": false }))
         .unwrap();
     assert_eq!(off["local"]["settings"]["wait_cue"], false);
+    assert_eq!(off["local"]["settings"]["wait_cue_style"], "off");
     assert_eq!(off["hot_applied"], true);
     assert_eq!(off["restarted"], false);
 
@@ -1936,6 +1938,7 @@ fn n162_wait_cue_hot_applies_without_restart_and_colab_reuses_cloud_llm_as_fallb
         .local_save(&serde_json::json!({ "wait_cue": true }))
         .unwrap();
     assert_eq!(on["local"]["settings"]["wait_cue"], true);
+    assert_eq!(on["local"]["settings"]["wait_cue_style"], "tone");
     assert_eq!(on["hot_applied"], true);
     assert_eq!(on["restarted"], false);
 
@@ -2296,4 +2299,36 @@ fn n169_melo_tts_maps_vits_engine_and_saves_single_speaker_in_local_settings() {
         .unwrap();
     assert_eq!(saved["local"]["settings"]["tts"], true);
     assert_eq!(saved["local"]["settings"]["tts_model"], "melo_tts_zh_en");
+}
+
+#[test]
+fn n178_wait_cue_style_hot_switches_all_three_modes_and_migrates_legacy_false() {
+    let temp = tempfile::tempdir().unwrap();
+    std::fs::write(
+        temp.path().join("settings.json"),
+        r#"{"voice":{"builtin_local":{"wait_cue":false}}}"#,
+    )
+    .unwrap();
+    let host =
+        Arc::new(laser_host::HostApplication::init_with_runtime_dir(Some(temp.path())).unwrap());
+    let builtin = init(Some(host)).0.unwrap();
+
+    let migrated = builtin.status();
+    assert_eq!(migrated["local"]["settings"]["wait_cue"], false);
+    assert_eq!(migrated["local"]["settings"]["wait_cue_style"], "off");
+
+    for (next_style, expected_bool) in [("voice", true), ("off", false), ("tone", true)] {
+        let updated = builtin
+            .local_save(&serde_json::json!({ "wait_cue_style": next_style }))
+            .unwrap();
+        assert_eq!(updated["local"]["settings"]["wait_cue_style"], next_style);
+        assert_eq!(updated["local"]["settings"]["wait_cue"], expected_bool);
+        assert_eq!(updated["hot_applied"], true);
+        assert_eq!(updated["restarted"], false);
+    }
+
+    let err = builtin
+        .local_save(&serde_json::json!({ "wait_cue_style": "beep" }))
+        .unwrap_err();
+    assert_eq!(err.status, 400);
 }

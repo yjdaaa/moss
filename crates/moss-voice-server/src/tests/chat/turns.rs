@@ -1514,6 +1514,7 @@ fn n162_session_plays_wait_cue_and_hot_toggles_without_polluting_spoken_or_voice
         Arc::new(FakeTts::default()),
         Arc::new(FakeTools::default()),
         ConversationSettings {
+            wait_cue_style: crate::conversation::WaitCueStyle::Voice,
             wait_cue_delay: Duration::from_millis(100),
             ..ConversationSettings::default()
         },
@@ -1548,7 +1549,7 @@ fn n162_session_plays_wait_cue_and_hot_toggles_without_polluting_spoken_or_voice
         vec![
             "听:想个名字",
             "tts:start",
-            "句:稍等",
+            "句:我想想",
             "句:叫晨光吧。",
             "tts:stop"
         ]
@@ -1591,13 +1592,17 @@ async fn n162_wait_cue_plays_once_after_turn_gate_release_never_when_abandoned_o
  {
     use crate::conversation::{
         SLOW_QUERY_FILLER, THINKING_WAIT_CUE, ToolLatch, TurnEvent, TurnGate, TurnInput,
-        spawn_turn_gated,
+        WaitCueStyle, spawn_turn_gated,
     };
 
     assert!(ConversationSettings::default().wait_cue);
     assert_eq!(
+        ConversationSettings::default().wait_cue_style,
+        WaitCueStyle::Tone
+    );
+    assert_eq!(
         ConversationSettings::default().wait_cue_delay,
-        Duration::from_millis(1500)
+        Duration::from_secs(3)
     );
 
     struct ScriptedSlowLlm {
@@ -1701,6 +1706,7 @@ async fn n162_wait_cue_plays_once_after_turn_gate_release_never_when_abandoned_o
         tts.clone(),
         Arc::new(SlowSearchAndCheckTools),
         ConversationSettings {
+            wait_cue_style: WaitCueStyle::Voice,
             wait_cue_delay: Duration::from_millis(160),
             ..ConversationSettings::default()
         },
@@ -1711,7 +1717,7 @@ async fn n162_wait_cue_plays_once_after_turn_gate_release_never_when_abandoned_o
         conversation
             .cached_speech_if_ready(THINKING_WAIT_CUE)
             .is_some(),
-        "预热后缓存中须已有“稍等”"
+        "预热后缓存中须已有“我想想”"
     );
 
     let ctx = ToolContext {
@@ -1807,7 +1813,11 @@ async fn n162_wait_cue_plays_once_after_turn_gate_release_never_when_abandoned_o
         }
     }
     h2.await.unwrap();
-    assert_eq!(cues2, vec![THINKING_WAIT_CUE.to_owned()], "每轮最多播一次");
+    assert_eq!(
+        cues2,
+        vec![Some(THINKING_WAIT_CUE.to_owned())],
+        "每轮最多播一次"
+    );
     assert_eq!(speeches2, vec!["真正回答。".to_owned()]);
     assert_eq!(
         tts.said.lock().unwrap().len() - synth_before,
@@ -1821,7 +1831,7 @@ async fn n162_wait_cue_plays_once_after_turn_gate_release_never_when_abandoned_o
         "提示语不写入对话历史：{done2:?}"
     );
 
-    // 3. 真实 1.5s 默认阈值下：已播慢工具提示语（“稍等，正在查询。”在 ~1.03s 播出）时，1.5s 不再重复播“稍等”
+    // 3. 真实 3s 默认阈值下：已播慢工具提示语（“稍等，正在查询。”在 ~1.03s 播出，整轮持续 ~3.18s > 3s）时，3s 到期也不再重复播等待提示
     let prod_conv = Arc::new(Conversation::new(
         Arc::new(FakeAsr {
             replies: Mutex::new(VecDeque::from([Ok("查今天天气".into())])),
@@ -1834,7 +1844,7 @@ async fn n162_wait_cue_plays_once_after_turn_gate_release_never_when_abandoned_o
                     vec![ToolCall::new("c-s1", "web_search", "{}")],
                     "",
                 ),
-                (Duration::from_millis(20), Vec::new(), "查完回答。"),
+                (Duration::from_millis(1500), Vec::new(), "查完回答。"),
             ])),
         }),
         Arc::new(FakeTts::default()),
@@ -1897,7 +1907,7 @@ async fn n162_wait_cue_plays_once_after_turn_gate_release_never_when_abandoned_o
         }
     }
     h4.await.unwrap();
-    assert_eq!(cues4, vec![THINKING_WAIT_CUE.to_owned()]);
+    assert_eq!(cues4, vec![Some(THINKING_WAIT_CUE.to_owned())]);
     assert_eq!(
         speeches4,
         vec!["检查完回答。".to_owned()],
@@ -1954,10 +1964,10 @@ async fn n162_wait_cue_plays_once_after_turn_gate_release_never_when_abandoned_o
 async fn n177_wait_cue_watches_visible_text_with_grace_window_and_ignores_thinking_only_deltas() {
     use crate::conversation::{
         THINKING_WAIT_CUE, THINKING_WAIT_CUE_GRACE, ToolLatch, TurnEvent, TurnGate, TurnInput,
-        spawn_turn_gated,
+        WaitCueStyle, spawn_turn_gated,
     };
 
-    assert_eq!(THINKING_WAIT_CUE, "稍等");
+    assert_eq!(THINKING_WAIT_CUE, "我想想");
     assert_eq!(
         ConversationSettings::default().wait_cue_grace,
         THINKING_WAIT_CUE_GRACE
@@ -2089,6 +2099,7 @@ async fn n177_wait_cue_watches_visible_text_with_grace_window_and_ignores_thinki
         tts.clone(),
         Arc::new(FakeTools::default()),
         ConversationSettings {
+            wait_cue_style: WaitCueStyle::Voice,
             wait_cue_delay: delay,
             wait_cue_grace: grace,
             ..ConversationSettings::default()
@@ -2099,7 +2110,7 @@ async fn n177_wait_cue_watches_visible_text_with_grace_window_and_ignores_thinki
         conversation
             .cached_speech_if_ready(THINKING_WAIT_CUE)
             .is_some(),
-        "预热缓存须包含改短后的“稍等”"
+        "预热缓存须包含“我想想”"
     );
     tts.armed.store(true, std::sync::atomic::Ordering::Release);
 
@@ -2134,7 +2145,7 @@ async fn n177_wait_cue_watches_visible_text_with_grace_window_and_ignores_thinki
             None,
             Some(gate),
         );
-        let mut cues: Vec<(String, Duration)> = Vec::new();
+        let mut cues: Vec<(Option<String>, Duration)> = Vec::new();
         let mut speeches: Vec<(String, Duration)> = Vec::new();
         while let Some(ev) = events.recv().await {
             match ev {
@@ -2164,7 +2175,7 @@ async fn n177_wait_cue_watches_visible_text_with_grace_window_and_ignores_thinki
     // 2) 文字在阈值前开始（60ms < 160ms）、宽限到了仍没声音（合成到 ~480ms > 360ms）→ 在阈值 + 宽限时播一次
     let (cues2, speeches2) = run_one().await;
     assert_eq!(cues2.len(), 1, "宽限到期仍未出声时播且仅播一次：{cues2:?}");
-    assert_eq!(cues2[0].0, "稍等");
+    assert_eq!(cues2[0].0.as_deref(), Some("我想想"));
     assert!(
         cues2[0].1 >= Duration::from_millis(340),
         "提示语须等满 delay(160ms)+grace(200ms)=360ms 才播，实际 {:?}",
@@ -2175,7 +2186,7 @@ async fn n177_wait_cue_watches_visible_text_with_grace_window_and_ignores_thinki
     // 3) 阈值时文字未开始（320ms > 160ms）→ 按阈值立即播一次（不等宽限）
     let (cues3, speeches3) = run_one().await;
     assert_eq!(cues3.len(), 1);
-    assert_eq!(cues3[0].0, "稍等");
+    assert_eq!(cues3[0].0.as_deref(), Some("我想想"));
     assert!(
         cues3[0].1 >= Duration::from_millis(145) && cues3[0].1 < Duration::from_millis(310),
         "文字未开始时应在 160ms 阈值立即播而不等 360ms，实际 {:?}",
@@ -2186,7 +2197,7 @@ async fn n177_wait_cue_watches_visible_text_with_grace_window_and_ignores_thinki
     // 4a) 阈值前只有 <think>...</think> 与空白、没有可见正文 → 视为文字未开始，按阈值立即播一次
     let (cues4a, speeches4a) = run_one().await;
     assert_eq!(cues4a.len(), 1);
-    assert_eq!(cues4a[0].0, "稍等");
+    assert_eq!(cues4a[0].0.as_deref(), Some("我想想"));
     assert!(
         cues4a[0].1 >= Duration::from_millis(145) && cues4a[0].1 < Duration::from_millis(310),
         "只有 <think> 思考内容而无正文时不应进入宽限，应在 160ms 阈值播，实际 {:?}",
@@ -2197,7 +2208,7 @@ async fn n177_wait_cue_watches_visible_text_with_grace_window_and_ignores_thinki
     // 4b) 阈值前只有 reasoning / 工具调用增量而无正文 → 视为文字未开始，按阈值立即播一次
     let (cues4b, speeches4b) = run_one().await;
     assert_eq!(cues4b.len(), 1);
-    assert_eq!(cues4b[0].0, "稍等");
+    assert_eq!(cues4b[0].0.as_deref(), Some("我想想"));
     assert!(
         cues4b[0].1 >= Duration::from_millis(145) && cues4b[0].1 < Duration::from_millis(310),
         "无正文（仅思考字段或工具调用）时应在 160ms 阈值播，实际 {:?}",
@@ -3075,4 +3086,264 @@ async fn n172_fast_repeat_waits_for_turn_gate_release_and_never_speaks_when_aban
         "被作废的轮次不得合成或播报"
     );
     assert!(llm.seen.lock().unwrap().is_empty());
+}
+
+#[test]
+fn n178_wait_cue_defaults_to_3s_tone_without_subtitle_supports_voice_off_and_hot_switching() {
+    use crate::conversation::{
+        THINKING_WAIT_CUE, THINKING_WAIT_CUE_DELAY, WaitCueStyle, generate_thinking_tone_pcm,
+    };
+
+    let defaults = ConversationSettings::default();
+    assert_eq!(defaults.wait_cue_delay, Duration::from_secs(3));
+    assert_eq!(THINKING_WAIT_CUE_DELAY, Duration::from_secs(3));
+    assert_eq!(defaults.wait_cue_style, WaitCueStyle::Tone);
+    assert_eq!(THINKING_WAIT_CUE, "我想想");
+
+    // 校验代码直接生成的轻提示音：约 0.30 秒、峰值约 -20 dBFS（明显低于满幅 32767）、起止平滑为零
+    let tone_pcm = generate_thinking_tone_pcm(24_000);
+    assert_eq!(tone_pcm.sample_rate, 24_000);
+    assert_eq!(
+        tone_pcm.samples.len(),
+        7_200,
+        "24 kHz 下 0.30 秒应为 7200 个采样点"
+    );
+    let peak = tone_pcm
+        .samples
+        .iter()
+        .map(|s| s.unsigned_abs())
+        .max()
+        .unwrap_or(0);
+    assert!(
+        (2_500..=3_500).contains(&peak),
+        "轻提示音峰值应约为 -20 dBFS (~3277)，明显低于满幅 32767，实际 {peak}"
+    );
+    assert_eq!(tone_pcm.samples[0], 0, "淡入起点应为 0，避免爆音");
+    assert_eq!(
+        *tone_pcm.samples.last().unwrap(),
+        0,
+        "淡出终点应为 0，避免爆音"
+    );
+
+    let runtime = tempfile::tempdir().unwrap();
+    laser_runtime::settings_store::update(
+        &laser_runtime::settings_store::settings_path(runtime.path()),
+        |map| {
+            map.insert(
+                laser_runtime::process_trace::SETTING_KEY.into(),
+                serde_json::Value::Bool(true),
+            );
+            Ok(())
+        },
+    )
+    .unwrap();
+    let trace = laser_runtime::ProcessTrace::new(runtime.path());
+
+    let llm = FakeLlm {
+        rounds: Mutex::new(VecDeque::from([
+            Round::Reply {
+                deltas: vec!["第一轮回答。"],
+                calls: Vec::new(),
+                delay_ms: 420,
+            },
+            Round::Reply {
+                deltas: vec!["第二轮回答。"],
+                calls: Vec::new(),
+                delay_ms: 420,
+            },
+            Round::Reply {
+                deltas: vec!["第三轮回答。"],
+                calls: Vec::new(),
+                delay_ms: 420,
+            },
+            Round::Reply {
+                deltas: vec!["第四轮回答。"],
+                calls: Vec::new(),
+                delay_ms: 420,
+            },
+        ])),
+        ..Default::default()
+    };
+    let mut raw_conv = Conversation::new(
+        Arc::new(FakeAsr {
+            replies: Mutex::new(VecDeque::from([
+                Ok("第一问".into()),
+                Ok("第二问".into()),
+                Ok("第三问".into()),
+                Ok("第四问".into()),
+            ])),
+            ..Default::default()
+        }),
+        Arc::new(llm),
+        Arc::new(FakeTts::default()),
+        Arc::new(FakeTools::default()),
+        ConversationSettings {
+            // 保留默认的 wait_cue_style = WaitCueStyle::Tone，仅缩短阈值加快测试
+            wait_cue_delay: Duration::from_millis(100),
+            ..ConversationSettings::default()
+        },
+    );
+    raw_conv.process_trace = Some(trace.clone());
+    let conversation = Arc::new(raw_conv);
+    let diagnostics = crate::DiagnosticsLog::new();
+    diagnostics.set_process_trace(trace);
+    let registry = Arc::new(FakeRegistry::default());
+    let server = VoiceServer::start(
+        ServerConfig {
+            bind: IpAddr::V4(Ipv4Addr::LOCALHOST),
+            ws_port: 0,
+            http_port: 0,
+            mode: ServerMode::Chat,
+            conversation: Some(conversation.clone()),
+            idle_timeout: Duration::from_secs(120),
+            diagnostics,
+            ..ServerConfig::default()
+        },
+        registry.clone(),
+    )
+    .unwrap();
+    server.prewarm_speech_cache();
+    wait_until("固定话术预热就绪", || {
+        conversation
+            .cached_speech_if_ready(THINKING_WAIT_CUE)
+            .is_some()
+    });
+    server.set_debug_enabled(true);
+    let mut device = chat_device(&server, &registry, 1);
+
+    // 第 1 轮（默认 tone）：先下发 5 帧（0.30s）轻提示音音频，但不发任何提示音字幕、不进 spoken，过程记录写“轻提示音”
+    speak_manual(&mut device, 1, 600);
+    let items1 = collect_items(&mut device);
+    assert_eq!(
+        texts(&items1),
+        vec!["听:第一问", "tts:start", "句:第一轮回答。", "tts:stop"],
+        "默认 tone 方式不得下发任何提示字幕"
+    );
+    let first_reply_sentence_pos1 = items1
+        .iter()
+        .position(|item| matches!(item, Item::Text(v) if v["state"] == "sentence_start"))
+        .unwrap();
+    let tone_frames_before_reply1 = items1[..first_reply_sentence_pos1]
+        .iter()
+        .filter(|item| matches!(item, Item::Frame))
+        .count();
+    assert_eq!(
+        tone_frames_before_reply1, 5,
+        "0.30s 轻提示音应在正式回答字幕之前先发出 5 个 60ms Opus 音频帧"
+    );
+
+    // 第 2 轮（热切换为 voice）：播“我想想”字幕与预合成语音，不进 spoken
+    server.set_wait_cue_style(WaitCueStyle::Voice);
+    speak_manual(&mut device, 1, 600);
+    let items2 = collect_items(&mut device);
+    assert_eq!(
+        texts(&items2),
+        vec![
+            "听:第二问",
+            "tts:start",
+            "句:我想想",
+            "句:第二轮回答。",
+            "tts:stop"
+        ]
+    );
+
+    // 第 3 轮（热切换为 off）：既无提示音帧也无提示字幕
+    server.set_wait_cue_style(WaitCueStyle::Off);
+    speak_manual(&mut device, 1, 600);
+    let items3 = collect_items(&mut device);
+    assert_eq!(
+        texts(&items3),
+        vec!["听:第三问", "tts:start", "句:第三轮回答。", "tts:stop"]
+    );
+    let first_reply_sentence_pos3 = items3
+        .iter()
+        .position(|item| matches!(item, Item::Text(v) if v["state"] == "sentence_start"))
+        .unwrap();
+    let frames_before_reply3 = items3[..first_reply_sentence_pos3]
+        .iter()
+        .filter(|item| matches!(item, Item::Frame))
+        .count();
+    assert_eq!(
+        frames_before_reply3, 0,
+        "off 方式在正式回答前不得发出任何等待音频帧"
+    );
+
+    // 第 4 轮（再热切回 tone）：立即恢复无字幕轻提示音
+    server.set_wait_cue_style(WaitCueStyle::Tone);
+    speak_manual(&mut device, 1, 600);
+    let items4 = collect_items(&mut device);
+    assert_eq!(
+        texts(&items4),
+        vec!["听:第四问", "tts:start", "句:第四轮回答。", "tts:stop"]
+    );
+    let first_reply_sentence_pos4 = items4
+        .iter()
+        .position(|item| matches!(item, Item::Text(v) if v["state"] == "sentence_start"))
+        .unwrap();
+    let tone_frames_before_reply4 = items4[..first_reply_sentence_pos4]
+        .iter()
+        .filter(|item| matches!(item, Item::Frame))
+        .count();
+    assert_eq!(tone_frames_before_reply4, 5);
+
+    wait_until("四轮对话记录全部落盘", || {
+        let st = server.status();
+        ["第一问", "第二问", "第三问", "第四问"]
+            .iter()
+            .all(|q| st.debug_traces.iter().any(|t| t.raw_asr == *q))
+    });
+    let st = server.status();
+    let trace1 = st
+        .debug_traces
+        .iter()
+        .find(|t| t.raw_asr == "第一问")
+        .unwrap();
+    assert_eq!(trace1.spoken, "第一轮回答。", "轻提示音不得记入 spoken");
+    assert!(
+        trace1.voice_to_voice_ms.is_some_and(|ms| ms >= 350),
+        "说完到出声耗时须以正式回答首帧为准，不被 100ms 轻提示音压低：{:?}",
+        trace1.voice_to_voice_ms
+    );
+    let trace2 = st
+        .debug_traces
+        .iter()
+        .find(|t| t.raw_asr == "第二问")
+        .unwrap();
+    assert_eq!(trace2.spoken, "第二轮回答。", "“我想想”不得记入 spoken");
+
+    let trace_dir = runtime.path().join(laser_runtime::process_trace::TRACE_DIR);
+    let mut wait_cue_events = Vec::new();
+    let mut txt_blob = String::new();
+    wait_until("过程记录 wait_cue 落盘", || {
+        wait_cue_events.clear();
+        txt_blob.clear();
+        if let Ok(days) = std::fs::read_dir(&trace_dir) {
+            for day in days.flatten() {
+                if let Ok(jsonl) = std::fs::read_to_string(
+                    day.path()
+                        .join(laser_runtime::process_trace::TIMELINE_JSONL),
+                ) {
+                    for line in jsonl.lines() {
+                        if let Ok(val) = serde_json::from_str::<serde_json::Value>(line)
+                            && val["kind"] == "wait_cue"
+                        {
+                            wait_cue_events.push(val);
+                        }
+                    }
+                }
+                if let Ok(txt) = std::fs::read_to_string(
+                    day.path().join(laser_runtime::process_trace::TIMELINE_TXT),
+                ) {
+                    txt_blob.push_str(&txt);
+                }
+            }
+        }
+        wait_cue_events.len() >= 3 && txt_blob.contains("先播轻提示音")
+    });
+    assert_eq!(wait_cue_events[0]["style"], "tone");
+    assert_eq!(wait_cue_events[0]["text"], "轻提示音");
+    assert_eq!(wait_cue_events[1]["style"], "voice");
+    assert_eq!(wait_cue_events[1]["text"], "我想想");
+    assert_eq!(wait_cue_events[2]["style"], "tone");
+    assert_eq!(wait_cue_events[2]["text"], "轻提示音");
 }
