@@ -13,6 +13,9 @@ const MAX_CHARS: usize = 180;
 const MAX_WAIT: Duration = Duration::from_secs(6);
 /// 首句在逗号等非句末停顿处切分的默认最小可读字数（约 1.3~1.6 秒音频，足以掩盖下一句预取耗时）。
 pub const DEFAULT_FIRST_PAUSE_MIN_CHARS: usize = 6;
+/// 本地自回归流式合成（Qwen3-TTS `speech.cpp` / `audio.cpp`，首包仅约 30～80ms）的首句逗号切分最小可读字数：
+/// 普通两半句短回答直接整句送合成，避免同一句话被劈成两段独立采样造成后半句音调突变。
+pub const QWEN3_FIRST_PAUSE_MIN_CHARS: usize = 16;
 /// 首句在句末标点（。！？）切分的默认最小可读字数。
 const DEFAULT_FIRST_END_MIN_CHARS: usize = 2;
 /// 后续句子在句末标点切分的默认最小可读字数（合并“嗯。”“对！”等单字感叹）。
@@ -573,6 +576,13 @@ impl Segmenter {
                             }
                             _ => {}
                         }
+                    } else if !self.sent_any
+                        && self.min_first_chars >= QWEN3_FIRST_PAUSE_MIN_CHARS
+                        && is_clause_pause(c)
+                        && inspect_clause_tail(&self.buffer[end..], 8)
+                            == ClauseTailState::NearSentenceEnd
+                    {
+                        continue;
                     }
                     return Some(end);
                 }
@@ -1201,5 +1211,57 @@ mod tests {
             "满 6 秒在最后一个标点强制送出"
         );
         assert_eq!(seg_wait.finish().as_deref(), Some("还在继续想"));
+    }
+
+    #[test]
+    fn qwen3_first_pause_min_chars_keeps_two_clause_reply_intact_and_merges_short_tail() {
+        let run_qwen = |deltas: &[&str]| -> Vec<String> {
+            let mut seg = Segmenter::new()
+                .with_min_chars(QWEN3_FIRST_PAUSE_MIN_CHARS, DEFAULT_NEXT_END_MIN_CHARS);
+            let now = Instant::now();
+            let mut out = Vec::new();
+            for d in deltas {
+                out.extend(seg.push(d, now));
+            }
+            out.extend(seg.finish());
+            out
+        };
+
+        // 1. 实录典型两半句回答（前半句 11 字 < 16 字）：分块与逐字 SSE 均不再从逗号劈成两段独立合成
+        let live_reply = "三毫米椴木刻字把握较大，主要留意别切不透。";
+        assert_eq!(
+            run_qwen(&["三毫米椴木刻字把握较大，", "主要留意别切不透。"]),
+            vec!["三毫米椴木刻字把握较大，主要留意别切不透。"]
+        );
+        let chars: Vec<String> = live_reply.chars().map(|c| c.to_string()).collect();
+        let char_refs: Vec<&str> = chars.iter().map(String::as_str).collect();
+        assert_eq!(
+            run_qwen(&char_refs),
+            vec!["三毫米椴木刻字把握较大，主要留意别切不透。"]
+        );
+
+        // 2. 句末标点阈值保持 2 字不变：完整短句遇到句号立即送出，不会傻等满 16 字
+        assert_eq!(
+            run_qwen(&["收到，空闲。", "随时可以开始。"]),
+            vec!["收到，空闲。", "随时可以开始。"]
+        );
+
+        // 3. 较长多子句回答：首段满 16 字后在自然逗号处起播，剩余部分整句连贯合成
+        let long_opening = "收到，三毫米椴木板推荐功率百分之六十，速度一千五，先在边角试刻一小块。";
+        let long_chars: Vec<String> = long_opening.chars().map(|c| c.to_string()).collect();
+        let long_refs: Vec<&str> = long_chars.iter().map(String::as_str).collect();
+        assert_eq!(
+            run_qwen(&long_refs),
+            vec![
+                "收到，三毫米椴木板推荐功率百分之六十，",
+                "速度一千五，先在边角试刻一小块。",
+            ]
+        );
+
+        // 4. 整段缓冲（如快速重说）里逗号后仅剩 ≤8 字收尾时，直接并入整句不切出孤立短尾
+        assert_eq!(
+            run_qwen(&["三毫米东北椴木板推荐功率百分之六十，别切不透。"]),
+            vec!["三毫米东北椴木板推荐功率百分之六十，别切不透。"]
+        );
     }
 }

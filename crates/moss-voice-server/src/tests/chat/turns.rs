@@ -3347,3 +3347,112 @@ fn n178_wait_cue_defaults_to_3s_tone_without_subtitle_supports_voice_off_and_hot
     assert_eq!(wait_cue_events[2]["style"], "tone");
     assert_eq!(wait_cue_events[2]["text"], "轻提示音");
 }
+
+#[test]
+fn qwen3_style_tts_synthesizes_short_two_clause_reply_as_one_whole_sentence() {
+    struct QwenLikeTts {
+        calls: Mutex<Vec<String>>,
+    }
+
+    impl Tts for QwenLikeTts {
+        fn synthesize<'a>(
+            &'a self,
+            text: &'a str,
+        ) -> moss_voice_providers::BoxFuture<'a, Result<Pcm, ProviderError>> {
+            self.calls.lock().unwrap().push(text.to_owned());
+            Box::pin(async move {
+                Ok(Pcm {
+                    samples: tone(24_000, 440.0, 2400, 6000.0),
+                    sample_rate: 24_000,
+                })
+            })
+        }
+
+        fn first_pause_min_chars(&self) -> usize {
+            moss_voice_providers::text::QWEN3_FIRST_PAUSE_MIN_CHARS
+        }
+    }
+
+    struct StreamTwoClauseLlm;
+    impl moss_voice_providers::Llm for StreamTwoClauseLlm {
+        fn chat<'a>(
+            &'a self,
+            _messages: &'a [moss_voice_providers::ChatMessage],
+            _tools: &'a [moss_voice_providers::ToolSpec],
+            deltas: tokio::sync::mpsc::UnboundedSender<String>,
+        ) -> moss_voice_providers::BoxFuture<
+            'a,
+            Result<moss_voice_providers::LlmReply, ProviderError>,
+        > {
+            Box::pin(async move {
+                let text = "三毫米椴木刻字把握较大，主要留意别切不透。";
+                for ch in text.chars() {
+                    let _ = deltas.send(ch.to_string());
+                }
+                Ok(moss_voice_providers::LlmReply {
+                    text: text.to_owned(),
+                    tool_calls: Vec::new(),
+                    usage: None,
+                })
+            })
+        }
+    }
+
+    let asr = Arc::new(FakeAsr {
+        replies: Mutex::new(VecDeque::from([
+            Ok("椴木刻字要注意啥".to_owned()),
+            Ok("再说一遍".to_owned()),
+        ])),
+        heard: Mutex::default(),
+    });
+    let tts = Arc::new(QwenLikeTts {
+        calls: Mutex::new(Vec::new()),
+    });
+    let settings = ConversationSettings {
+        wait_cue_style: crate::conversation::WaitCueStyle::Off,
+        ..ConversationSettings::default()
+    };
+    let conversation = Arc::new(Conversation::new(
+        asr,
+        Arc::new(StreamTwoClauseLlm),
+        tts.clone(),
+        Arc::new(FakeTools::default()),
+        settings,
+    ));
+    let registry = Arc::new(FakeRegistry::default());
+    let server = VoiceServer::start(
+        ServerConfig {
+            bind: IpAddr::V4(Ipv4Addr::LOCALHOST),
+            ws_port: 0,
+            http_port: 0,
+            mode: ServerMode::Chat,
+            conversation: Some(conversation),
+            ..ServerConfig::default()
+        },
+        registry.clone(),
+    )
+    .unwrap();
+
+    let mut device = chat_device(&server, &registry, 1);
+    speak_manual(&mut device, 1, 200);
+    let r1 = texts(&collect_items(&mut device));
+    assert!(
+        r1.iter().any(|item| item == "听:椴木刻字要注意啥"),
+        "{r1:?}"
+    );
+    assert_eq!(
+        tts.calls.lock().unwrap().as_slice(),
+        &["三毫米椴木刻字把握较大，主要留意别切不透。"],
+        "Qwen3-TTS 16 字首逗门槛下两半句短回答应整句一次送合成，不在逗号处硬切两段"
+    );
+
+    tts.calls.lock().unwrap().clear();
+    speak_manual(&mut device, 1, 200);
+    let r2 = texts(&collect_items(&mut device));
+    assert!(r2.iter().any(|item| item == "听:再说一遍"), "{r2:?}");
+    assert_eq!(
+        tts.calls.lock().unwrap().as_slice(),
+        &["三毫米椴木刻字把握较大，主要留意别切不透。"],
+        "快速重说路径同样沿用当前 TTS 的首逗门槛整句合成"
+    );
+}

@@ -761,6 +761,12 @@ pub trait Tts: Send + Sync {
     fn model_name(&self) -> Option<String> {
         None
     }
+
+    /// 首句在逗号等非句末停顿处切分的最小可读字数（默认 6 字保证云端与整句合成首响；
+    /// 本地自回归流式大模型如 Qwen3-TTS 首帧仅约 30～80ms，放宽至 16 字避免半句硬切造成上下半句音调跳变）。
+    fn first_pause_min_chars(&self) -> usize {
+        text::DEFAULT_FIRST_PAUSE_MIN_CHARS
+    }
 }
 
 /// 服务端返回的错误说明：截断，含地址或疑似密钥时不回显（服务端可能把请求内容带回来）。

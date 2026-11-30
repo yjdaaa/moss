@@ -22,6 +22,46 @@ use tokio::sync::mpsc::UnboundedSender;
 use crate::{BoxFuture, DiagCategory, Pcm, ProviderError, Tts, scrub_diagnostic_text};
 
 pub const SPEECH_CPP_SAMPLE_RATE: u32 = 24_000;
+/// Qwen3-TTS 稳态采样参数（`speech.cpp` 默认 `temperature = 0.9`、`top_p = 1.0` 随机性过高，易引发乱顿、大喘气与跨句音高突变）。
+pub const SPEECH_CPP_TEMPERATURE: f64 = 0.6;
+pub const SPEECH_CPP_TOP_P: f64 = 0.8;
+pub const SPEECH_CPP_TOP_K: u32 = 30;
+pub const SPEECH_CPP_REPETITION_PENALTY: f64 = 1.08;
+pub const SPEECH_CPP_CODE_PREDICTOR_TEMPERATURE: f64 = 0.6;
+pub const SPEECH_CPP_CODE_PREDICTOR_TOP_P: f64 = 0.8;
+pub const SPEECH_CPP_CODE_PREDICTOR_TOP_K: u32 = 30;
+
+/// 按待合成文本显式锁定 `speech.cpp` 的 `language` 标签，避免默认 `auto` 在“你好，我是 MOSS”等中英夹杂句前后卡顿变腔。
+///
+/// - `speech.cpp` 的 `language` 控制当句发音语种（而非限制音色），传 `"zh"` 时 `dylan`（北京话）与 `eric`（四川话）仍保留各自方言；
+/// - 含日文假名判 `"ja"`（排除中译名常用的间隔号 `・` `\u{30FB}`）、含韩文谚文判 `"ko"`、含汉字一律判 `"zh"`、纯拉丁字母判 `"en"`；
+/// - 纯数字等无文字脚本片段按英文声线（`ryan` / `aiden`）选 `"en"`、其余选 `"zh"`。
+pub fn infer_speech_language(text: &str, voice: &str) -> &'static str {
+    let mut has_han = false;
+    let mut has_latin = false;
+    for ch in text.chars() {
+        if matches!(ch, '\u{3041}'..='\u{3096}' | '\u{30A1}'..='\u{30FA}' | '\u{31F0}'..='\u{31FF}')
+        {
+            return "ja";
+        }
+        if matches!(ch, '\u{AC00}'..='\u{D7A3}' | '\u{1100}'..='\u{11FF}' | '\u{3131}'..='\u{318E}')
+        {
+            return "ko";
+        }
+        if matches!(ch, '\u{4E00}'..='\u{9FFF}' | '\u{3400}'..='\u{4DBF}') {
+            has_han = true;
+        } else if ch.is_ascii_alphabetic() {
+            has_latin = true;
+        }
+    }
+    if has_han {
+        "zh"
+    } else if has_latin || matches!(voice, "ryan" | "aiden") {
+        "en"
+    } else {
+        "zh"
+    }
+}
 const READY_TIMEOUT: Duration = Duration::from_secs(90);
 const SYNTHESIZE_IDLE_TIMEOUT: Duration = Duration::from_secs(60);
 const SYNTHESIZE_TOTAL_TIMEOUT: Duration = Duration::from_secs(180);
@@ -954,13 +994,23 @@ impl SpeechCppWorker {
             .next_id
             .fetch_add(1, Ordering::SeqCst)
             .to_string();
-        // speech.cpp v0.10.1 的 Qwen3-TTS 不支持 speed 字段，传入会被 worker 拒绝；
-        // 说话指令只有 1.7B 接受，空串不发送（0.6B 对非空指令报 unsupported）
+        // speech.cpp v0.10.1 的 Qwen3-TTS 不支持 speed 与 code_predictor_repetition_penalty，传入会被 worker 拒绝；
+        // 显式锁定当句语种并收紧主解码器与声码预测器采样参数，消除跨句跳调、乱停顿与喘气尾音；
+        // 说话指令只有 1.7B 接受，空串不发送（0.6B 对非空指令报 unsupported）。
+        let language = infer_speech_language(text, voice);
         let mut req = json!({
             "type": "synthesize",
             "id": id,
             "text": text,
             "voice": voice,
+            "language": language,
+            "temperature": SPEECH_CPP_TEMPERATURE,
+            "top_p": SPEECH_CPP_TOP_P,
+            "top_k": SPEECH_CPP_TOP_K,
+            "repetition_penalty": SPEECH_CPP_REPETITION_PENALTY,
+            "code_predictor_temperature": SPEECH_CPP_CODE_PREDICTOR_TEMPERATURE,
+            "code_predictor_top_p": SPEECH_CPP_CODE_PREDICTOR_TOP_P,
+            "code_predictor_top_k": SPEECH_CPP_CODE_PREDICTOR_TOP_K,
         });
         let instructions = instructions.trim();
         if !instructions.is_empty() {
@@ -1185,6 +1235,10 @@ impl Tts for SpeechCppTts {
             .map_err(|_| model_err("Qwen3-TTS 流式合成任务异常结束"))?
         })
     }
+
+    fn first_pause_min_chars(&self) -> usize {
+        crate::text::QWEN3_FIRST_PAUSE_MIN_CHARS
+    }
 }
 
 #[cfg(test)]
@@ -1264,7 +1318,22 @@ mod tests {
             let req: Value = serde_json::from_str(&line).unwrap();
             assert_eq!(req["type"], "synthesize");
             assert_eq!(req["voice"], "vivian");
-            assert_eq!(req["text"], "你好，工作台已就绪");
+            assert_eq!(req["text"], "你好，我是 MOSS，工作台已就绪");
+            assert_eq!(req["language"], "zh", "中英夹杂句须显式锁死 zh：{req}");
+            assert_eq!(req["temperature"], SPEECH_CPP_TEMPERATURE);
+            assert_eq!(req["top_p"], SPEECH_CPP_TOP_P);
+            assert_eq!(req["top_k"], SPEECH_CPP_TOP_K);
+            assert_eq!(req["repetition_penalty"], SPEECH_CPP_REPETITION_PENALTY);
+            assert_eq!(
+                req["code_predictor_temperature"],
+                SPEECH_CPP_CODE_PREDICTOR_TEMPERATURE
+            );
+            assert_eq!(req["code_predictor_top_p"], SPEECH_CPP_CODE_PREDICTOR_TOP_P);
+            assert_eq!(req["code_predictor_top_k"], SPEECH_CPP_CODE_PREDICTOR_TOP_K);
+            assert!(
+                req.get("code_predictor_repetition_penalty").is_none(),
+                "speech.cpp 不支持 code_predictor_repetition_penalty：{req}"
+            );
             assert!(
                 req.get("speed").is_none(),
                 "Qwen3-TTS 不得传入 speed 字段：{req}"
@@ -1317,8 +1386,12 @@ mod tests {
             voice: "vivian".into(),
             instructions: "  ".into(),
         };
+        assert_eq!(
+            tts.first_pause_min_chars(),
+            crate::text::QWEN3_FIRST_PAUSE_MIN_CHARS
+        );
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-        rt.block_on(tts.synthesize_stream("你好，工作台已就绪", tx))
+        rt.block_on(tts.synthesize_stream("你好，我是 MOSS，工作台已就绪", tx))
             .unwrap();
         let mut received = Vec::new();
         while let Ok(chunk) = rx.try_recv() {
@@ -1376,6 +1449,42 @@ mod tests {
         let pcm = rt.block_on(tts.synthesize("慢一点")).unwrap();
         assert_eq!(pcm.samples, vec![7]);
         server.join().unwrap();
+    }
+
+    #[test]
+    fn infer_speech_language_locks_text_script_without_breaking_cross_lingual_voices() {
+        assert_eq!(
+            infer_speech_language("你好，我是 MOSS，木板放好跟我说一声。", "serena"),
+            "zh"
+        );
+        assert_eq!(
+            infer_speech_language("三毫米椴木刻字把握较大，主要留意别切不透。", "dylan"),
+            "zh",
+            "方言声线传 zh 时 speech.cpp 自动保留北京/四川方言"
+        );
+        assert_eq!(
+            infer_speech_language("外语声线在对话里说中文也要按中文发音", "ryan"),
+            "zh"
+        );
+        assert_eq!(
+            infer_speech_language("卡尔・蔡司镜片不能直接用二氧化碳激光切", "vivian"),
+            "zh",
+            "中译名间隔号不得误判为日文假名"
+        );
+        assert_eq!(
+            infer_speech_language("Hi, I'm MOSS. Put your board down.", "ryan"),
+            "en"
+        );
+        assert_eq!(
+            infer_speech_language("明日の東京は晴れです。", "ono_anna"),
+            "ja"
+        );
+        assert_eq!(
+            infer_speech_language("안녕하세요, 준비되었습니다.", "sohee"),
+            "ko"
+        );
+        assert_eq!(infer_speech_language("120", "vivian"), "zh");
+        assert_eq!(infer_speech_language("120", "aiden"), "en");
     }
 
     #[test]

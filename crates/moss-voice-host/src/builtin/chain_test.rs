@@ -1155,9 +1155,15 @@ impl BuiltinVoice {
             ChatMessage::system(sys_prompt),
             ChatMessage::user(recognized_text.clone()),
         ];
+        let first_pause_min = main_tts
+            .as_ref()
+            .map(|(tts, _)| tts.first_pause_min_chars())
+            .unwrap_or(moss_voice_providers::text::DEFAULT_FIRST_PAUSE_MIN_CHARS);
         let (llm_outcome, first_delta_ms, first_sentence_ms, segmented_sentences) =
             crate::block_on(async {
-                use moss_voice_providers::text::{Segmenter, ThinkFilter};
+                use moss_voice_providers::text::{
+                    DEFAULT_NEXT_END_MIN_CHARS, Segmenter, ThinkFilter,
+                };
                 let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<String>();
                 let t0 = llm_started;
                 let first_slot = Arc::new(Mutex::new(None::<u64>));
@@ -1166,7 +1172,8 @@ impl BuiltinVoice {
                 let first_sentence_clone = first_sentence_slot.clone();
                 let drain = tokio::spawn(async move {
                     let mut think = ThinkFilter::default();
-                    let mut segmenter = Segmenter::new();
+                    let mut segmenter = Segmenter::new()
+                        .with_min_chars(first_pause_min, DEFAULT_NEXT_END_MIN_CHARS);
                     let mut sentences = Vec::new();
                     while let Some(chunk) = rx.recv().await {
                         let clean_delta = think.push(&chunk);

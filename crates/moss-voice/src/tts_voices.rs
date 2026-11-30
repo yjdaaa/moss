@@ -14,13 +14,13 @@ use serde::Serialize;
 
 use crate::local_models::{ModelKind, ModelSpec, spec_of};
 
-/// 试听缓存协议版本：调整默认试听句或底层韵律词表时递增目录号，无感失效旧缓存。
-pub const PREVIEW_CACHE_VERSION: &str = "v3";
+/// 试听缓存协议版本：调整默认试听句、采样参数或口语引导指令时递增目录号，无感失效并清理旧缓存。
+pub const PREVIEW_CACHE_VERSION: &str = "v4";
 
-pub const SAMPLE_ZH: &str = "你好，我是 MOSS 语音助手，激光雕刻工作台已就绪。";
-pub const SAMPLE_EN_US: &str = "Hello, I am MOSS. Your laser engraving studio is ready.";
-pub const SAMPLE_EN_GB: &str = "Good day, I am MOSS, standing by for your next job.";
-pub const SAMPLE_ACCENT: &str = "Hello, MOSS studio is ready. 你好，工作台已就绪。";
+pub const SAMPLE_ZH: &str = "你好，我是 MOSS，木板放好跟我说一声，我先帮你看下位置和参数。";
+pub const SAMPLE_EN_US: &str = "Hi, I'm MOSS. Put your board down whenever you're ready, and we'll check the settings together.";
+pub const SAMPLE_EN_GB: &str = "Hello, I'm MOSS. Pop your board on the bed whenever you're ready, and I'll check the settings for you.";
+pub const SAMPLE_ACCENT: &str = "Hello, I'm MOSS. 你好，木板放好跟我说一声就行。";
 
 const KOKORO_V10_CODES: [&str; 54] = [
     "af_alloy",
@@ -256,23 +256,30 @@ pub fn qwen3_tts_voice_slug(speaker: i32) -> &'static str {
         .unwrap_or("vivian")
 }
 
-/// Qwen3-TTS 1.7B 按“本地合成语速”选用的说话指令（n126）。`speech.cpp` 的 Qwen3-TTS 拒收 `speed`，
-/// 1.7B 只能靠 `instructions` 粗调：实测同一句约 0.54x / 0.74x / 1.0x / 1.13x / 1.19x，加速最多约 1.2 倍。
-/// 不靠指令调速的模型（含 0.6B，它对非空指令报 `unsupported`）一律返回空串，请求里不带该字段。
+/// Qwen3-TTS 1.7B 默认自然日常口语引导指令（1.0x 标准语速同样启用，避免无指令退回生硬朗读腔）。
+pub const QWEN3_TTS_DEFAULT_INSTRUCTIONS: &str =
+    "用自然温和的日常聊天口吻说话，语调松弛平稳、衔接连贯，像熟人当面交流，不要播音朗读腔。";
+
+/// Qwen3-TTS 1.7B 按“本地合成语速”融合自然口语语气与五档语速指令（n126 / n182）。
+/// `speech.cpp` 的 Qwen3-TTS 拒收 `speed`，1.7B 靠 `instructions` 同时引导自然聊天口吻与粗调语速；
+/// 不支持说话指令的模型（含 0.6B，它对非空指令报 `unsupported`）一律返回空串，请求里不带该字段。
 pub fn speech_tts_instructions(spec: &ModelSpec, speed: f32) -> &'static str {
-    if !spec.tts_speed_by_instructions() || !speed.is_finite() {
+    if !spec.tts_speed_by_instructions() {
         return "";
     }
+    if !speed.is_finite() {
+        return QWEN3_TTS_DEFAULT_INSTRUCTIONS;
+    }
     if speed <= 0.65 {
-        "请用很慢的语速，一字一句地说。"
+        "用自然温和的日常聊天口吻，用很慢的语速一字一句平稳地说。"
     } else if speed <= 0.9 {
-        "请用比平时稍慢的语速说话。"
+        "用自然温和的日常聊天口吻，请用比平时稍慢的语速平稳连贯地说话。"
     } else if speed < 1.1 {
-        ""
+        QWEN3_TTS_DEFAULT_INSTRUCTIONS
     } else if speed < 1.35 {
-        "请用比平时稍快的语速说话。"
+        "用自然干练的日常聊天口吻，请用比平时稍快的语速利落连贯地说话。"
     } else {
-        "用非常快的语速，像赶时间一样快速说完。"
+        "用自然干练的日常聊天口吻，用非常快的语速利落连贯地说完。"
     }
 }
 
@@ -507,10 +514,87 @@ fn looks_like_valid_wav(bytes: &[u8]) -> bool {
     bytes.len() > 128 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WAVE"
 }
 
+fn is_link_or_reparse(meta: &fs::Metadata) -> bool {
+    if meta.file_type().is_symlink() {
+        return true;
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        if meta.file_attributes() & 0x400 != 0 {
+            return true;
+        }
+    }
+    false
+}
+
+fn is_plain_dir(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_dir() && !is_link_or_reparse(&m))
+}
+
+fn is_plain_file(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_file() && !is_link_or_reparse(&m))
+}
+
+fn is_preview_version_dir(name: &str) -> bool {
+    name.strip_prefix('v')
+        .is_some_and(|rest| !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit()))
+}
+
+fn verified_existing_preview_version_dir(models_root: &Path, model_id: &str) -> Option<PathBuf> {
+    let spec = spec_of(model_id, ModelKind::Tts)?;
+    let previews_base = models_root.join(".tts-previews");
+    if !is_plain_dir(&previews_base) {
+        return None;
+    }
+    let model_dir = previews_base.join(spec.id);
+    if !is_plain_dir(&model_dir) {
+        return None;
+    }
+    let version_dir = model_dir.join(PREVIEW_CACHE_VERSION);
+    if !is_plain_dir(&version_dir) {
+        return None;
+    }
+    Some(version_dir)
+}
+
+fn ensure_plain_preview_version_dir(models_root: &Path, model_id: &str) -> Result<PathBuf, String> {
+    let spec =
+        spec_of(model_id, ModelKind::Tts).ok_or_else(|| "未知的合成模型或音色编号".to_owned())?;
+    let mut cur = models_root.to_path_buf();
+    for seg in [".tts-previews", spec.id, PREVIEW_CACHE_VERSION] {
+        cur.push(seg);
+        match fs::symlink_metadata(&cur) {
+            Ok(meta) => {
+                if is_link_or_reparse(&meta) || !meta.file_type().is_dir() {
+                    return Err("试听缓存目录包含符号链接或非目录节点，拒绝写入".into());
+                }
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                fs::create_dir(&cur).map_err(|e| format!("创建试听缓存目录失败：{e}"))?;
+                let meta =
+                    fs::symlink_metadata(&cur).map_err(|e| format!("校验试听缓存目录失败：{e}"))?;
+                if is_link_or_reparse(&meta) || !meta.file_type().is_dir() {
+                    return Err("试听缓存目录校验未通过".into());
+                }
+            }
+            Err(err) => return Err(format!("读取试听缓存目录状态失败：{err}")),
+        }
+    }
+    Ok(cur)
+}
+
 pub fn has_cached_preview(models_root: &Path, model_id: &str, speaker: i32) -> bool {
-    let Some(path) = preview_wav_path(models_root, model_id, speaker) else {
+    if tts_speaker_meta(model_id, speaker).is_none() {
+        return false;
+    }
+    let Some(version_dir) = verified_existing_preview_version_dir(models_root, model_id) else {
         return false;
     };
+    let path = version_dir.join(format!("sid_{speaker}.wav"));
+    if !is_plain_file(&path) {
+        return false;
+    }
     let Ok(mut file) = fs::File::open(path) else {
         return false;
     };
@@ -526,7 +610,12 @@ pub fn has_cached_preview(models_root: &Path, model_id: &str, speaker: i32) -> b
 }
 
 pub fn read_cached_preview(models_root: &Path, model_id: &str, speaker: i32) -> Option<Vec<u8>> {
-    let path = preview_wav_path(models_root, model_id, speaker)?;
+    tts_speaker_meta(model_id, speaker)?;
+    let version_dir = verified_existing_preview_version_dir(models_root, model_id)?;
+    let path = version_dir.join(format!("sid_{speaker}.wav"));
+    if !is_plain_file(&path) {
+        return None;
+    }
     let bytes = fs::read(path).ok()?;
     looks_like_valid_wav(&bytes).then_some(bytes)
 }
@@ -540,12 +629,22 @@ pub fn write_cached_preview_atomic(
     if !looks_like_valid_wav(wav_bytes) {
         return Err("试听 WAV 数据无效或过短".into());
     }
-    let dst = preview_wav_path(models_root, model_id, speaker)
-        .ok_or_else(|| "未知的合成模型或音色编号".to_owned())?;
-    let parent = dst
-        .parent()
-        .ok_or_else(|| "试听缓存目录路径无效".to_owned())?;
-    fs::create_dir_all(parent).map_err(|e| format!("创建试听缓存目录失败：{e}"))?;
+    if tts_speaker_meta(model_id, speaker).is_none() {
+        return Err("未知的合成模型或音色编号".into());
+    }
+    if fs::symlink_metadata(models_root).is_err() {
+        fs::create_dir_all(models_root).map_err(|e| format!("创建模型根目录失败：{e}"))?;
+    }
+    if !is_plain_dir(models_root) {
+        return Err("模型根目录无效或包含符号链接".into());
+    }
+    let parent = ensure_plain_preview_version_dir(models_root, model_id)?;
+    let dst = parent.join(format!("sid_{speaker}.wav"));
+    if let Ok(existing) = fs::symlink_metadata(&dst)
+        && (is_link_or_reparse(&existing) || !existing.file_type().is_file())
+    {
+        return Err("目标试听缓存文件为符号链接或非常规文件，拒绝覆盖".into());
+    }
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_nanos())
@@ -559,11 +658,52 @@ pub fn write_cached_preview_atomic(
         let _ = fs::remove_file(&tmp);
         return Err(format!("落盘试听缓存文件失败：{e}"));
     }
+    prune_stale_preview_versions(models_root, model_id);
     Ok(dst)
 }
 
+/// 清理指定模型目录下旧版本（`v<数字>` 且非当前 [`PREVIEW_CACHE_VERSION`]，如 `v1`～`v3`）的试听缓存子目录；
+/// 逐级校验普通非链接目录，不触碰 `prosody-v1` 等非试听派生目录或任何符号链接/重解析点。
+pub fn prune_stale_preview_versions(models_root: &Path, model_id: &str) {
+    let Some(spec) = spec_of(model_id, ModelKind::Tts) else {
+        return;
+    };
+    let previews_base = models_root.join(".tts-previews");
+    if !is_plain_dir(&previews_base) {
+        return;
+    }
+    let root = previews_base.join(spec.id);
+    if !is_plain_dir(&root) {
+        return;
+    }
+    let Ok(entries) = fs::read_dir(root) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(name_str) = name.to_str() else {
+            continue;
+        };
+        if !is_preview_version_dir(name_str) || name_str == PREVIEW_CACHE_VERSION {
+            continue;
+        }
+        let path = entry.path();
+        if is_plain_dir(&path) {
+            let _ = fs::remove_dir_all(path);
+        }
+    }
+}
+
 pub fn remove_model_previews(models_root: &Path, model_id: &str) {
-    if let Some(dir) = model_preview_root(models_root, model_id) {
+    let Some(spec) = spec_of(model_id, ModelKind::Tts) else {
+        return;
+    };
+    let previews_base = models_root.join(".tts-previews");
+    if !is_plain_dir(&previews_base) {
+        return;
+    }
+    let dir = previews_base.join(spec.id);
+    if is_plain_dir(&dir) {
         let _ = fs::remove_dir_all(dir);
     }
 }
@@ -574,8 +714,25 @@ mod tests {
     fn qwen3_tts_1_7b_maps_speed_to_coarse_instructions_and_0_6b_never_gets_any() {
         let big = crate::local_models::spec_of("qwen3_tts_1_7b", ModelKind::Tts).unwrap();
         let small = crate::local_models::spec_of("qwen3_tts_0_6b", ModelKind::Tts).unwrap();
-        assert_eq!(speech_tts_instructions(big, 1.0), "", "默认语速不加指令");
-        assert_eq!(speech_tts_instructions(big, 0.95), "");
+        assert_eq!(
+            speech_tts_instructions(big, 1.0),
+            QWEN3_TTS_DEFAULT_INSTRUCTIONS,
+            "1.7B 默认语速也启用自然日常口语引导"
+        );
+        assert_eq!(
+            speech_tts_instructions(big, 0.95),
+            QWEN3_TTS_DEFAULT_INSTRUCTIONS
+        );
+        assert_eq!(
+            speech_tts_instructions(big, f32::NAN),
+            QWEN3_TTS_DEFAULT_INSTRUCTIONS
+        );
+        for speed in [0.5, 0.8, 1.0, 1.2, 2.0] {
+            assert!(
+                speech_tts_instructions(big, speed).contains("日常聊天口吻"),
+                "五档语速均保持自然聊天口吻引导: {speed}"
+            );
+        }
         assert!(speech_tts_instructions(big, 0.8).contains("稍慢"));
         assert!(speech_tts_instructions(big, 0.5).contains("很慢"));
         assert!(speech_tts_instructions(big, 1.2).contains("稍快"));
@@ -641,8 +798,31 @@ mod tests {
         fake_wav.resize(200, 0u8);
 
         assert!(!has_cached_preview(dir.path(), "kokoro", 45));
+        let model_root = model_preview_root(dir.path(), "kokoro").unwrap();
+        let stale_v1 = model_root.join("v1");
+        let stale_v3 = model_root.join("v3");
+        let non_version_vocab = model_root.join("vocab-v1");
+        let prosody_dir = model_root.join("prosody-v1");
+        fs::create_dir_all(&stale_v1).unwrap();
+        fs::create_dir_all(&stale_v3).unwrap();
+        fs::create_dir_all(&non_version_vocab).unwrap();
+        fs::create_dir_all(&prosody_dir).unwrap();
+        fs::write(stale_v3.join("sid_45.wav"), &fake_wav).unwrap();
+        fs::write(non_version_vocab.join("keep.txt"), b"keep").unwrap();
+        fs::write(prosody_dir.join("lexicon.txt"), b"keep").unwrap();
+        assert!(!has_cached_preview(dir.path(), "kokoro", 45));
+
         write_cached_preview_atomic(dir.path(), "kokoro", 45, &fake_wav).unwrap();
         assert!(has_cached_preview(dir.path(), "kokoro", 45));
+        assert!(
+            !stale_v1.exists() && !stale_v3.exists(),
+            "写入新版本试听缓存时自动清退旧版本目录 v1/v3"
+        );
+        assert!(
+            non_version_vocab.join("keep.txt").is_file()
+                && prosody_dir.join("lexicon.txt").is_file(),
+            "非 v<数字> 派生目录（vocab-v1 / prosody-v1）不得被误删"
+        );
         assert_eq!(
             read_cached_preview(dir.path(), "kokoro", 45).unwrap().len(),
             200
@@ -654,5 +834,31 @@ mod tests {
 
         remove_model_previews(dir.path(), "kokoro");
         assert!(!has_cached_preview(dir.path(), "kokoro", 45));
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            let outside = tempfile::tempdir().unwrap();
+            let outside_v3 = outside.path().join("v3");
+            fs::create_dir_all(&outside_v3).unwrap();
+            let outside_marker = outside_v3.join("must_stay.txt");
+            fs::write(&outside_marker, b"safe").unwrap();
+
+            let link_root = tempfile::tempdir().unwrap();
+            let previews_parent = link_root.path().join(".tts-previews");
+            fs::create_dir_all(&previews_parent).unwrap();
+            symlink(outside.path(), previews_parent.join("kokoro")).unwrap();
+
+            prune_stale_preview_versions(link_root.path(), "kokoro");
+            remove_model_previews(link_root.path(), "kokoro");
+            assert!(
+                write_cached_preview_atomic(link_root.path(), "kokoro", 45, &fake_wav).is_err(),
+                "父级为软链时拒绝写入"
+            );
+            assert!(
+                outside_marker.is_file(),
+                "父级为软链时 prune / remove 绝不越界删除外部目录"
+            );
+        }
     }
 }

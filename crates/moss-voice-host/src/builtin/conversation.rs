@@ -953,6 +953,18 @@ impl Tts for LazyLocalFallbackTts {
     fn model_name(&self) -> Option<String> {
         self.active_model_id().map(str::to_owned)
     }
+
+    fn first_pause_min_chars(&self) -> usize {
+        if self.active_model_id().is_some_and(|id| {
+            moss_voice::local_models::spec_of(id, ModelKind::Tts).is_some_and(|spec| {
+                spec.engine.uses_speech_runtime() || spec.engine.uses_audiocpp_runtime()
+            })
+        }) {
+            moss_voice_providers::text::QWEN3_FIRST_PAUSE_MIN_CHARS
+        } else {
+            moss_voice_providers::text::DEFAULT_FIRST_PAUSE_MIN_CHARS
+        }
+    }
 }
 
 impl BuiltinVoice {

@@ -326,6 +326,7 @@ fn n60_station_role_speaks_like_the_film_but_never_invents_numbers() {
     for rule in [
         "550W 量子计算机",
         "语调平稳",
+        "自然连贯的完整陈述句",
         "“提示：”",
         "“警告：”",
         "“经计算”",
@@ -335,6 +336,10 @@ fn n60_station_role_speaks_like_the_film_but_never_invents_numbers() {
     ] {
         assert!(prompt.contains(rule), "missing: {rule}");
     }
+    assert!(
+        !prompt.contains("像机器在宣读结论") && !prompt.contains("书面化"),
+        "去掉把回复推向生硬念稿腔的措辞: {prompt}"
+    );
     assert!(
         prompt.ends_with(IMMUTABLE_SAFETY_RULES),
         "safety rules stay last"

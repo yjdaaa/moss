@@ -480,6 +480,7 @@ impl BuiltinVoice {
             }
             (dir, root, speech_exe, helper_exe)
         };
+        moss_voice::tts_voices::prune_stale_preview_versions(&root, spec.id);
         let plan: Vec<_> = moss_voice::tts_voices::tts_warmup_plan(spec.id)
             .into_iter()
             .filter(|s| !moss_voice::tts_voices::has_cached_preview(&root, spec.id, s.id))
@@ -565,9 +566,10 @@ impl BuiltinVoice {
                 PreviewRunner::Helper(helper) => {
                     helper.synthesize_blocking(item.sample_text, item.id, 1.0)
                 }
-                PreviewRunner::SpeechCpp(worker) => worker.synthesize_blocking(
+                PreviewRunner::SpeechCpp(worker) => worker.synthesize_blocking_with(
                     item.sample_text,
                     moss_voice::tts_voices::qwen3_tts_voice_slug(item.id),
+                    moss_voice::tts_voices::speech_tts_instructions(spec, 1.0),
                 ),
                 PreviewRunner::AudioCpp(_) => continue,
             };

@@ -2954,13 +2954,29 @@ impl Turn {
         spoke
     }
 
+    fn new_segmenter(&self) -> Segmenter {
+        let first_min = if self
+            .tts_fallen_back
+            .load(std::sync::atomic::Ordering::Acquire)
+            && let Some(fb) = &self.conversation.fallback_tts
+        {
+            fb.first_pause_min_chars()
+        } else {
+            self.conversation.tts.first_pause_min_chars()
+        };
+        Segmenter::new().with_min_chars(
+            first_min,
+            moss_voice_providers::text::DEFAULT_NEXT_END_MIN_CHARS,
+        )
+    }
+
     /// 按 `Segmenter` 分句合成并按 n170“显示句”合并下发屏幕字幕（供 n172 快速重说复用）。
     async fn speak_segmented(&self, text: &str) -> bool {
         let mut tracker = moss_voice_providers::text::DisplaySentenceTracker::new();
         tracker.push(text);
         tracker.finish();
         let display_tracker = Arc::new(std::sync::Mutex::new(tracker));
-        let mut segmenter = Segmenter::new();
+        let mut segmenter = self.new_segmenter();
         let mut clauses = segmenter.push_clauses(text, Instant::now().into_std());
         clauses.extend(segmenter.finish_clause());
         if clauses.is_empty() {
@@ -3218,7 +3234,7 @@ impl Turn {
                 tokio::sync::mpsc::channel::<(String, Option<crate::audio::DisplaySubtitle>)>(4);
             let feeder = async {
                 let sentence_tx = sentence_tx;
-                let mut segmenter = Segmenter::new();
+                let mut segmenter = self.new_segmenter();
                 let display_tracker = Arc::new(std::sync::Mutex::new(
                     moss_voice_providers::text::DisplaySentenceTracker::new(),
                 ));

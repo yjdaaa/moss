@@ -4,6 +4,13 @@
 
 ## [Unreleased]
 
+### Qwen3-TTS 收紧采样并锁死当句语种、1.7B 默认启用自然口语指令与对话整句防跳调（2026-11-30）
+
+- **现象**：Qwen3-TTS 1.7B / 0.6B 在试听与实际对话中偶发节奏乱顿、大喘气和跨句音高突变，中英混读“MOSS”易变腔，1.0x 默认语速与后台试听预烘均未传说话指令，且两半句短回答在首句 6 字逗号处硬切独立合成、叠加上 `moss_station`“像机器宣读结论”提示词显得生硬。
+- **根因与修复**：按内置语音技术书 n182：① `SpeechCppWorker::run_synthesize` 显式传入稳态采样参数（`temperature=0.6`、`top_p=0.8`、`top_k=30`、`repetition_penalty=1.08` 及对应 `code_predictor_*`）并由 `infer_speech_language` 按当句脚本锁定 `zh`/`en`/`ja`/`ko`；② `speech_tts_instructions` 为 1.7B 默认附带自然日常聊天口吻指令并与五档语速合并（0.6B 保持不发），补齐 `warm_single_tts_model` 后台预烘指令传递，试听句改为口语表达并将 `PREVIEW_CACHE_VERSION` 升至 `v4` 自动清理旧版 `v1`～`v3` 缓存；③ `Tts::first_pause_min_chars` 对 Qwen3-TTS（`SpeechCppTts` / `AudioCppTts`）将首句逗号切分门槛放宽至 16 字（句号仍满 2 字即发，云端与其他模型保持 6 字不变），同时去掉 `moss_station` 提示词中“像机器在宣读结论 / 书面化”措辞，安全门禁与默认模型不变。
+- **验证**：`node scripts/verify.mjs --finish` 通过（覆盖 `worker_streams_24khz_pcm_and_omits_speed_field`、`infer_speech_language_locks_text_script_without_breaking_cross_lingual_voices`、`qwen3_tts_1_7b_maps_speed_to_coarse_instructions_and_0_6b_never_gets_any`、`qwen3_first_pause_min_chars_keeps_two_clause_reply_intact_and_merges_short_tail`、`qwen3_style_tts_synthesizes_short_two_clause_reply_as_one_whole_sentence` 与 `n60_station_role_speaks_like_the_film_but_never_invents_numbers`）；真实 Qwen3-TTS 权重合成与小智扬声器听感待实机复听（`unverified`）。
+- **关联**：`crates/moss-voice-providers/src/{lib,speech_cpp,audio_cpp,text}.rs`、`crates/moss-voice/src/tts_voices.rs`、`crates/moss-voice-host/src/builtin/{tts_preview,conversation,chain_test}.rs`、`crates/moss-voice-server/src/{conversation,persona}.rs`。
+
 ### 本地模型拆清「主判停引擎」与「判停附加插件」，支持行内切换与勾选即生效（2026-11-30）
 
 - **现象**：本地模型「1. 拾音判停」把多选一替换主引擎的旧版 Silero / TEN-VAD 与配合主判停叠加运行的前端降噪、语义判停混装在同一个折叠框里，难以分清谁顶替谁、谁配合谁；切换判停或开关插件还要上下翻页找顶部下拉框或底部保存按钮。

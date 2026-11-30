@@ -1063,6 +1063,10 @@ impl Tts for AudioCppTts {
                 .await
         })
     }
+
+    fn first_pause_min_chars(&self) -> usize {
+        crate::text::QWEN3_FIRST_PAUSE_MIN_CHARS
+    }
 }
 
 #[cfg(test)]
