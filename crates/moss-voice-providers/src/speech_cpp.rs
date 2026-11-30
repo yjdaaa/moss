@@ -31,11 +31,13 @@ pub const SPEECH_CPP_CODE_PREDICTOR_TEMPERATURE: f64 = 0.6;
 pub const SPEECH_CPP_CODE_PREDICTOR_TOP_P: f64 = 0.8;
 pub const SPEECH_CPP_CODE_PREDICTOR_TOP_K: u32 = 30;
 
-/// 按待合成文本显式锁定 `speech.cpp` 的 `language` 标签，避免默认 `auto` 在“你好，我是 MOSS”等中英夹杂句前后卡顿变腔。
+/// 按音色母语与待合成文本锁定 `speech.cpp` 的 `language` 标签（n182 / n183）：
 ///
-/// - `speech.cpp` 的 `language` 控制当句发音语种（而非限制音色），传 `"zh"` 时 `dylan`（北京话）与 `eric`（四川话）仍保留各自方言；
-/// - 含日文假名判 `"ja"`（排除中译名常用的间隔号 `・` `\u{30FB}`）、含韩文谚文判 `"ko"`、含汉字一律判 `"zh"`、纯拉丁字母判 `"en"`；
-/// - 纯数字等无文字脚本片段按英文声线（`ryan` / `aiden`）选 `"en"`、其余选 `"zh"`。
+/// - 中文音色（`vivian` / `serena` / `uncle_fu` / `dylan` / `eric`）除遇到日文假名（判 `"ja"`，排除中译名常用的间隔号 `・` `\u{30FB}`）
+///   或韩文谚文（判 `"ko"`）外一律固定传 `"zh"`——单独成段的纯英文 / 纯字母 / 纯数字（如 `"OK."`、`"Qwen3 model."`）也保持 `"zh"`，
+///   避免同一轮逐段合成中途切到 `"en"` 导致前后变腔像换了人（Qwen3-TTS 在 `"zh"` 下能正常念英文词，`dylan` / `eric` 仍保留北京/四川方言）；
+/// - 英文音色（`ryan` / `aiden`）、日文音色（`ono_anna`）、韩文音色（`sohee`）及未知音色名保持按文本脚本推断：
+///   含假名判 `"ja"`、含谚文判 `"ko"`、含汉字一律判 `"zh"`、纯拉丁字母判 `"en"`，纯数字等无文字脚本片段按英文声线选 `"en"`、其余选 `"zh"`。
 pub fn infer_speech_language(text: &str, voice: &str) -> &'static str {
     let mut has_han = false;
     let mut has_latin = false;
@@ -54,7 +56,7 @@ pub fn infer_speech_language(text: &str, voice: &str) -> &'static str {
             has_latin = true;
         }
     }
-    if has_han {
+    if matches!(voice, "vivian" | "serena" | "uncle_fu" | "dylan" | "eric") || has_han {
         "zh"
     } else if has_latin || matches!(voice, "ryan" | "aiden") {
         "en"
@@ -1485,6 +1487,98 @@ mod tests {
         );
         assert_eq!(infer_speech_language("120", "vivian"), "zh");
         assert_eq!(infer_speech_language("120", "aiden"), "en");
+
+        // n183：5 个中文音色遇到单独成段的纯英文 / 字母数字也固定按 zh 读，避免整轮前后变腔；遇到日文假名与韩文谚文仍切 ja / ko
+        for zh_voice in ["vivian", "serena", "uncle_fu", "dylan", "eric"] {
+            assert_eq!(
+                infer_speech_language("OK.", zh_voice),
+                "zh",
+                "{zh_voice} 读纯英文短段应保持 zh"
+            );
+            assert_eq!(
+                infer_speech_language("Qwen3 model.", zh_voice),
+                "zh",
+                "{zh_voice} 读英文词组应保持 zh"
+            );
+            assert_eq!(
+                infer_speech_language("明日の東京は晴れです。", zh_voice),
+                "ja",
+                "{zh_voice} 遇到日文假名仍判 ja"
+            );
+            assert_eq!(
+                infer_speech_language("안녕하세요, 준비되었습니다.", zh_voice),
+                "ko",
+                "{zh_voice} 遇到韩文谚文仍判 ko"
+            );
+        }
+
+        // 英文、日文、韩文与未知音色保持原有脚本推断规则
+        for en_voice in ["ryan", "aiden"] {
+            assert_eq!(infer_speech_language("OK.", en_voice), "en");
+            assert_eq!(infer_speech_language("Qwen3 model.", en_voice), "en");
+            assert_eq!(infer_speech_language("请确认木板位置。", en_voice), "zh");
+        }
+        for other_voice in ["ono_anna", "sohee", "unknown_custom"] {
+            assert_eq!(infer_speech_language("Qwen3 model.", other_voice), "en");
+            assert_eq!(infer_speech_language("请确认木板位置。", other_voice), "zh");
+            assert_eq!(infer_speech_language("120", other_voice), "zh");
+        }
+    }
+
+    #[test]
+    fn n183_chinese_voice_worker_keeps_zh_language_across_english_and_chinese_segments() {
+        let (client_in_r, mut server_out_w) = memory_pipe();
+        let (mut server_in_r, client_out_w) = memory_pipe();
+
+        let server = std::thread::spawn(move || {
+            writeln!(server_out_w, "{}", json!({"type": "ready", "protocol": 4})).unwrap();
+            let mut reader = BufReader::new(&mut server_in_r);
+            for expected_text in ["OK.", "Qwen3 model.", "好的，参数已经记下了。"] {
+                let mut line = String::new();
+                reader.read_line(&mut line).unwrap();
+                let req: Value = serde_json::from_str(&line).unwrap();
+                assert_eq!(req["voice"], "uncle_fu");
+                assert_eq!(req["text"], expected_text);
+                assert_eq!(
+                    req["language"], "zh",
+                    "中文音色跨纯英文与中文分句必须全程保持 language=zh：{req}"
+                );
+                let id = req["id"].as_str().unwrap();
+                writeln!(
+                    server_out_w,
+                    "{}",
+                    json!({"type": "chunk", "id": id, "seq": 0, "pcm": encode_samples(&[42])})
+                )
+                .unwrap();
+                writeln!(
+                    server_out_w,
+                    "{}",
+                    json!({"type": "end", "id": id, "samples": 1, "stop": "complete"})
+                )
+                .unwrap();
+            }
+        });
+
+        let worker = SpeechCppWorker::from_streams(
+            Box::new(client_in_r),
+            Box::new(client_out_w),
+            PathBuf::from("qwen3-1.7b.gguf"),
+        )
+        .unwrap();
+        let tts = SpeechCppTts {
+            worker,
+            voice: "uncle_fu".into(),
+            instructions: String::new(),
+        };
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        for seg in ["OK.", "Qwen3 model.", "好的，参数已经记下了。"] {
+            let pcm = rt.block_on(tts.synthesize(seg)).unwrap();
+            assert_eq!(pcm.samples, vec![42]);
+        }
+        server.join().unwrap();
     }
 
     #[test]

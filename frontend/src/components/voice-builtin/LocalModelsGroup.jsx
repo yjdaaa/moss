@@ -275,7 +275,7 @@ export function LocalModelsGroup({ builtin }) {
                 : "启用语义判停（防长句停顿被抢话）"}
           </span>
         </label>
-        {/* n130 / n179：缺前提或未下载模型时勾上也不生效，提前说清楚 */}
+        {/* n130 / n181：缺前提或未下载模型时勾上也不生效，提前说清楚 */}
         {prereq && (
           <div className="voice-hint voice-hint--warn" id={`voice-local-${item.kind}-prereq`}>
             {prereq}

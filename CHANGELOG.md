@@ -4,6 +4,13 @@
 
 ## [Unreleased]
 
+### Qwen3-TTS 中文音色整轮固定按中文发音，避免遇到纯英文短段中途变腔（2026-11-30）
+
+- **现象**：使用 Qwen3-TTS 中文音色（`vivian`、`serena`、`uncle_fu`、`dylan`、`eric`）时，若回答中某一段只有英文或拉丁字母（如 `"OK."`、`"Qwen3 model."`），`infer_speech_language` 会把该段切成 `"en"`，导致同一轮前后几段音色腔调突变、像换了说话人。
+- **根因与修复**：按内置语音技术书 n183（细化 n182）：`speech_cpp::infer_speech_language` 对 5 个中文音色除遇到日文假名（判 `"ja"`）或韩文谚文（判 `"ko"`）外一律固定返回 `"zh"`（纯英文、纯字母与纯数字短段均保持 `"zh"`，Qwen3-TTS 在 `"zh"` 下可正常读出英文单词）；英文音色（`ryan`、`aiden`）、日文音色（`ono_anna`）、韩文音色（`sohee`）及未知音色保持原脚本推断逻辑，采样参数、说话指令与其他合成引擎不变。
+- **验证**：`node scripts/verify.mjs --affected --fmt-write` 通过（覆盖更新后的 `infer_speech_language_locks_text_script_without_breaking_cross_lingual_voices` 与新增 `n183_chinese_voice_worker_keeps_zh_language_across_english_and_chinese_segments`）；实机听感未验证（`unverified`）。
+- **关联**：`crates/moss-voice-providers/src/speech_cpp.rs`（`infer_speech_language`）。
+
 ### Qwen3-TTS 收紧采样并锁死当句语种、1.7B 默认启用自然口语指令与对话整句防跳调（2026-11-30）
 
 - **现象**：Qwen3-TTS 1.7B / 0.6B 在试听与实际对话中偶发节奏乱顿、大喘气和跨句音高突变，中英混读“MOSS”易变腔，1.0x 默认语速与后台试听预烘均未传说话指令，且两半句短回答在首句 6 字逗号处硬切独立合成、叠加上 `moss_station`“像机器宣读结论”提示词显得生硬。
