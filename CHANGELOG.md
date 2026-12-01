@@ -4,6 +4,13 @@
 
 ## [Unreleased]
 
+### 修复 IndexTTS 流式爆音与采样率变调、跳过自建克隆开机预合成并收紧首块超时与转接脚本默认监听（2026-12-01）
+
+- **现象**：n194 配套 `indextts_server.py` 对上游 `infer_v2.py` 已乘 `32767` 的流式浮点块二次乘 `32767` 导致满幅削顶爆音、未设 `sample_rate` 属性时按 `24000 Hz` 封装 `22050 Hz` 输出导致变调、吞掉模型缺依赖 `ImportError` 且默认监听 `0.0.0.0` 与回落当前目录；同时 `gpt_sovits` 启动预合成约 36 句固定话术会堵住单卡，卡死时等头加首块最坏需等 60 秒。
+- **根因与修复**：按内置语音技术书 n195：① `indextts_server.py` 对峰值 `> 1.5` 的预放大浮点不再乘 `32767`，按版本映射默认采样率（IndexTTS 2.0/2.5 为 `22050 Hz`、1.x 为 `24000 Hz`，显式 `sample_rate` 优先），仅在 `indextts` 入口模块不存在时回退加载器，并将 `--host` 默认改为 `127.0.0.1`、非回环无 `--api-key` 启动打印中文安全警告、未传 `--ref-audio` / `--voices-dir` 直接报错；② `GptSovitsTts` 跳过启动期 `prewarm_cache`（固定话术改为用到时按需现合成）并将发请求到首块音频合计超时收紧为 `15s`（后续空闲 `20s` 与总上限 `90s` 不变）；另行为变化：底层 `wav::decode_wav` 限制合法采样率为 `8–192 kHz`，对所有使用 WAV 解码的语音提供方统一生效。
+- **验证**：`python3 -I scripts/voice-bridge/test_indextts_server.py` 与 `node scripts/verify.mjs --affected --fmt-write` 通过（覆盖浮点双量级与静音单测、版本采样率映射、缺依赖透传、回环与目录门禁、`gpt_sovits_skips_startup_prewarm_and_synthesizes_fixed_phrases_on_demand` 及 `first_audio_timeout_bounds_header_plus_first_chunk_wait`）；真实 N 卡环境待实机联调（`unverified`）。
+- **关联**：`scripts/voice-bridge/{indextts_server,test_indextts_server}.py`、`scripts/tests/indextts-bridge.test.mjs`、`crates/moss-voice-providers/src/{gpt_sovits,lib,wav}.rs`、`crates/moss-voice-server/src/{conversation,lib}.rs`、`crates/moss-voice/src/{models,builtin}.rs`、`frontend/tests/voiceState.test.mjs`。
+
 ### 语音合成支持直连本机或局域网 N 卡上的 GPT-SoVITS 与 IndexTTS 流式声音克隆（2026-12-01）
 
 - **现象**：用户希望在自备 NVIDIA 显卡机器上运行开源 GPT-SoVITS 或 IndexTTS 用于 MOSS 实时语音对话，但原有 OpenAI 兼容合成接口需等整句 WAV 生成完毕才开始播放且与原生 `api_v2.py` 协议不匹配。

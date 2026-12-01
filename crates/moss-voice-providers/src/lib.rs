@@ -747,6 +747,12 @@ pub trait Tts: Send + Sync {
     fn first_pause_min_chars(&self) -> usize {
         text::DEFAULT_FIRST_PAUSE_MIN_CHARS
     }
+
+    /// 是否允许在语音服务启动时批量预合成固定话术与过渡垫音（默认 `true`）。
+    /// 自建单卡克隆服务（`GptSovitsTts`）覆盖为 `false`，避免启动瞬间连续合成三十余句堵死单张显卡。
+    fn supports_startup_prewarm(&self) -> bool {
+        true
+    }
 }
 
 /// 服务端返回的错误说明：截断，含地址或疑似密钥时不回显（服务端可能把请求内容带回来）。

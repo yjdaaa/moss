@@ -23,7 +23,10 @@ pub const DEFAULT_MODEL: &str = "gpt-sovits";
 pub const INDEXTTS_MODEL: &str = "indextts";
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
-const FIRST_CHUNK_TIMEOUT: Duration = Duration::from_secs(30);
+/// 从发出请求到收到第一块有效音频采样的合计超时上限（含等待响应头与等待首包音频流）。
+/// N 卡自建克隆正常首响约 0.3～4 秒；若显卡进程卡死或网络黑洞，原“等响应头 30s + 等首块 30s”最坏会阻塞本轮 60 秒，
+/// 收紧至合计不超过 15 秒以便及时报错或走本地兜底，不影响首块到达后的分块空闲（20s）与整句总上限（90s）。
+pub const FIRST_AUDIO_TIMEOUT: Duration = Duration::from_secs(15);
 const CHUNK_IDLE_TIMEOUT: Duration = Duration::from_secs(20);
 const STREAM_TOTAL_TIMEOUT: Duration = Duration::from_secs(90);
 const MAX_WAV_HEADER_BYTES: usize = 8 * 1024;
@@ -489,6 +492,7 @@ pub struct GptSovitsTts {
     ref_audio_path: String,
     prompt_text: String,
     speed: f32,
+    first_audio_timeout: Duration,
 }
 
 impl GptSovitsTts {
@@ -541,7 +545,14 @@ impl GptSovitsTts {
             ref_audio_path,
             prompt_text,
             speed,
+            first_audio_timeout: FIRST_AUDIO_TIMEOUT,
         })
+    }
+
+    #[cfg(test)]
+    fn with_first_audio_timeout(mut self, timeout: Duration) -> Self {
+        self.first_audio_timeout = timeout;
+        self
     }
 
     async fn speak(&self, text: &str, chunks: &UnboundedSender<Pcm>) -> Result<(), ProviderError> {
@@ -556,7 +567,9 @@ impl GptSovitsTts {
                 "自建克隆合成文本为空",
             ));
         }
-        let deadline = Instant::now() + STREAM_TOTAL_TIMEOUT;
+        let started = Instant::now();
+        let deadline = started + STREAM_TOTAL_TIMEOUT;
+        let first_audio_deadline = started + self.first_audio_timeout.min(STREAM_TOTAL_TIMEOUT);
         let text_lang = infer_text_lang(clean_text);
         let prompt_lang = infer_text_lang(&self.prompt_text);
         let body = json!({
@@ -576,10 +589,11 @@ impl GptSovitsTts {
             req = req.header("Authorization", format!("Bearer {}", self.api_key));
         }
 
+        let send_budget = first_audio_deadline.saturating_duration_since(Instant::now());
         let response = tokio::select! {
             biased;
             _ = chunks.closed() => return Ok(()),
-            res = tokio::time::timeout(FIRST_CHUNK_TIMEOUT, req.send()) => res,
+            res = tokio::time::timeout(send_budget, req.send()) => res,
         }
         .map_err(|_| {
             ProviderError::with_category(DiagCategory::Network, "连接自建克隆服务超时")
@@ -614,7 +628,7 @@ impl GptSovitsTts {
         let mut decoder = StreamingWavDecoder::default();
         let mut total_bytes = 0usize;
         let mut total_samples = 0usize;
-        let mut got_first_chunk = false;
+        let mut got_first_audio = false;
 
         loop {
             let now = Instant::now();
@@ -624,12 +638,19 @@ impl GptSovitsTts {
                     "自建克隆合成总耗时超时",
                 ));
             }
-            let wait_budget = if got_first_chunk {
-                CHUNK_IDLE_TIMEOUT
-            } else {
-                FIRST_CHUNK_TIMEOUT
+            if !got_first_audio && now >= first_audio_deadline {
+                return Err(ProviderError::with_category(
+                    DiagCategory::Network,
+                    "自建克隆服务等待首块音频超时",
+                ));
             }
-            .min(deadline.saturating_duration_since(now));
+            let wait_budget = if got_first_audio {
+                CHUNK_IDLE_TIMEOUT.min(deadline.saturating_duration_since(now))
+            } else {
+                first_audio_deadline
+                    .saturating_duration_since(now)
+                    .min(deadline.saturating_duration_since(now))
+            };
 
             let next_chunk = tokio::select! {
                 biased;
@@ -637,14 +658,18 @@ impl GptSovitsTts {
                 res = tokio::time::timeout(wait_budget, response.chunk()) => res,
             }
             .map_err(|_| {
-                ProviderError::with_category(DiagCategory::Network, "自建克隆服务等待音频流超时")
+                let msg = if got_first_audio {
+                    "自建克隆服务等待音频流超时"
+                } else {
+                    "自建克隆服务等待首块音频超时"
+                };
+                ProviderError::with_category(DiagCategory::Network, msg)
             })?
             .map_err(|err| describe_send_error(LABEL, &err))?;
 
             let Some(bytes) = next_chunk else {
                 break;
             };
-            got_first_chunk = true;
             total_bytes = total_bytes.saturating_add(bytes.len());
             if total_bytes > MAX_AUDIO_BYTES {
                 return Err(ProviderError::with_category(
@@ -655,6 +680,7 @@ impl GptSovitsTts {
             if let Some(pcm) = decoder.push(&bytes)?
                 && !pcm.samples.is_empty()
             {
+                got_first_audio = true;
                 total_samples = total_samples.saturating_add(pcm.samples.len());
                 if chunks.send(pcm).is_err() {
                     return Ok(());
@@ -715,6 +741,10 @@ impl Tts for GptSovitsTts {
     fn first_pause_min_chars(&self) -> usize {
         CLONE_FIRST_PAUSE_MIN_CHARS
     }
+
+    fn supports_startup_prewarm(&self) -> bool {
+        false
+    }
 }
 
 #[cfg(test)]
@@ -727,24 +757,24 @@ mod tests {
     fn url_normalization_and_private_host_guard() {
         assert_eq!(gpt_sovits_tts_url(""), "http://127.0.0.1:9880/tts");
         assert_eq!(
-            gpt_sovits_tts_url("http://192.168.8.50:9880"),
-            "http://192.168.8.50:9880/tts"
+            gpt_sovits_tts_url("http://192.168.0.2:9880"),
+            "http://192.168.0.2:9880/tts"
         );
         assert_eq!(
-            gpt_sovits_tts_url("http://192.168.8.50:9880/tts/"),
-            "http://192.168.8.50:9880/tts"
+            gpt_sovits_tts_url("http://192.168.0.2:9880/tts/"),
+            "http://192.168.0.2:9880/tts"
         );
         assert_eq!(
-            gpt_sovits_tts_url("http://100.88.1.2:9881/v1/audio/speech"),
-            "http://100.88.1.2:9881/tts"
+            gpt_sovits_tts_url("http://100.64.0.2:9881/v1/audio/speech"),
+            "http://100.64.0.2:9881/tts"
         );
 
         assert!(validate_gpt_sovits_url("http://127.0.0.1:9880").is_ok());
         assert!(validate_gpt_sovits_url("http://localhost:9880").is_ok());
-        assert!(validate_gpt_sovits_url("http://192.168.1.20:9880").is_ok());
-        assert!(validate_gpt_sovits_url("http://10.0.0.8:9880").is_ok());
-        assert!(validate_gpt_sovits_url("http://172.20.0.3:9880").is_ok());
-        assert!(validate_gpt_sovits_url("http://100.100.2.3:9881").is_ok());
+        assert!(validate_gpt_sovits_url("http://192.168.0.2:9880").is_ok());
+        assert!(validate_gpt_sovits_url("http://10.0.0.2:9880").is_ok());
+        assert!(validate_gpt_sovits_url("http://172.16.0.2:9880").is_ok());
+        assert!(validate_gpt_sovits_url("http://100.64.0.2:9881").is_ok());
         assert!(validate_gpt_sovits_url("https://tts.example.com:8443").is_ok());
 
         // 公网明文 HTTP 拒绝
@@ -895,6 +925,61 @@ mod tests {
                 .as_deref()
                 .unwrap_or_default()
                 .contains("参考音频原话")
+        );
+    }
+
+    #[tokio::test]
+    async fn first_audio_timeout_bounds_header_plus_first_chunk_wait() {
+        assert_eq!(FIRST_AUDIO_TIMEOUT, Duration::from_secs(15));
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        // 假服务器先延迟 70ms 返回 HTTP 200 头，随后挂起不发任何音频分块
+        let server = tokio::spawn(async move {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let mut req_buf = vec![0u8; 2048];
+            let _ = sock.read(&mut req_buf).await.unwrap();
+            tokio::time::sleep(Duration::from_millis(70)).await;
+            let _ = sock
+                .write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Type: audio/wav\r\nTransfer-Encoding: chunked\r\n\r\n",
+                )
+                .await;
+            tokio::time::sleep(Duration::from_secs(5)).await;
+        });
+
+        let tts = GptSovitsTts::new(
+            &format!("http://{addr}"),
+            "",
+            "indextts",
+            "default",
+            "",
+            1.0,
+        )
+        .unwrap();
+        assert_eq!(tts.first_audio_timeout, Duration::from_secs(15));
+        assert!(!tts.supports_startup_prewarm());
+
+        let fast_timeout_tts = tts.with_first_audio_timeout(Duration::from_millis(160));
+        let started = Instant::now();
+        let err = fast_timeout_tts
+            .synthesize("测试首块超时")
+            .await
+            .unwrap_err();
+        let elapsed = started.elapsed();
+        server.abort();
+
+        assert_eq!(err.category, DiagCategory::Network);
+        assert!(
+            err.message.contains("首块音频超时"),
+            "unexpected error message: {}",
+            err.message
+        );
+        // 若响应头与首块分开各计 160ms 将耗时 >= 230ms；共用同一个 160ms 预算时应在 ~160ms 立即报错
+        assert!(
+            elapsed < Duration::from_millis(220),
+            "响应头 + 首块等待必须共享同一个超时上限，实际耗时: {elapsed:?}"
         );
     }
 }

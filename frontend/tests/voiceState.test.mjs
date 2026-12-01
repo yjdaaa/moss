@@ -4214,12 +4214,12 @@ test("n194: 自建声音克隆（gpt_sovits / indextts）局域网流式地址�
 
   const lanForm = {
     ...switched,
-    url: "http://192.168.8.66:9880",
+    url: "http://192.168.0.2:9880",
     voice: "voices/moss.wav",
     prompt_text: "你好，我是 MOSS。",
   };
   assert.equal(mod.sectionInputError("tts", lanForm), "");
-  assert.equal(mod.finalUrl("tts", lanForm.url, lanForm.kind), "http://192.168.8.66:9880/tts");
+  assert.equal(mod.finalUrl("tts", lanForm.url, lanForm.kind), "http://192.168.0.2:9880/tts");
   const fpA = mod.sectionFingerprint("tts", lanForm);
   const fpB = mod.sectionFingerprint("tts", { ...lanForm, prompt_text: "换一句参考台词" });
   assert.notEqual(fpA, fpB, "修改参考音频原话后须触发重新测试指纹");
@@ -4242,7 +4242,7 @@ test("n194: 自建声音克隆（gpt_sovits / indextts）局域网流式地址�
     /http:\/\/ 或 https:\/\//,
   );
   assert.equal(
-    mod.sectionInputError("tts", { ...lanForm, url: "http://100.88.2.9:9881", model: "indextts", voice: "default", prompt_text: "" }),
+    mod.sectionInputError("tts", { ...lanForm, url: "http://100.64.0.2:9881", model: "indextts", voice: "default", prompt_text: "" }),
     "",
   );
   assert.equal(
@@ -4258,7 +4258,7 @@ test("n194: 自建声音克隆（gpt_sovits / indextts）局域网流式地址�
         key_set: false,
         active_id: "ncard",
         kind: "gpt_sovits",
-        url: "http://192.168.8.66:9880/tts",
+        url: "http://192.168.0.2:9880/tts",
         model: "indextts",
         voice: "default",
         prompt_text: "参考原话",
@@ -4268,7 +4268,7 @@ test("n194: 自建声音克隆（gpt_sovits / indextts）局域网流式地址�
             id: "ncard",
             name: "N卡 IndexTTS",
             kind: "gpt_sovits",
-            url: "http://192.168.8.66:9880/tts",
+            url: "http://192.168.0.2:9880/tts",
             model: "indextts",
             voice: "default",
             prompt_text: "参考原话",
@@ -4281,7 +4281,7 @@ test("n194: 自建声音克隆（gpt_sovits / indextts）局域网流式地址�
     local: { tts: false, models: [] },
   };
   const hydrated = mod.builtinModelForm("tts", savedStatus.models.tts, "ncard");
-  assert.equal(hydrated.url, "http://192.168.8.66:9880");
+  assert.equal(hydrated.url, "http://192.168.0.2:9880");
   assert.equal(hydrated.prompt_text, "参考原话");
   const srcView = mod.builtinSectionSourceView("tts", savedStatus);
   const opt = srcView.options.find((o) => o.value === "cloud:ncard");

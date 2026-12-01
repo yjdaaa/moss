@@ -761,7 +761,7 @@ mod tests {
                     profile_id: "ncard".into(),
                     name: "N卡克隆".into(),
                     kind: crate::models::ProviderKind::GptSovits,
-                    url: "http://192.168.8.60:9880".into(),
+                    url: "http://192.168.0.2:9880".into(),
                     model: "gpt-sovits".into(),
                     voice: "voices/ref.wav".into(),
                     prompt_text: "木板放好跟我说一声".into(),
@@ -777,7 +777,7 @@ mod tests {
         let view = status_view(&plan.models, |_| false);
         assert_eq!(view["tts"]["configured"], true);
         assert_eq!(view["tts"]["kind"], "gpt_sovits");
-        assert_eq!(view["tts"]["url"], "http://192.168.8.60:9880/tts");
+        assert_eq!(view["tts"]["url"], "http://192.168.0.2:9880/tts");
         assert_eq!(view["tts"]["voice"], "voices/ref.wav");
         assert_eq!(view["tts"]["prompt_text"], "木板放好跟我说一声");
         assert_eq!(

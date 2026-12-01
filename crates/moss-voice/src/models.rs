@@ -4378,7 +4378,7 @@ mod tests {
     fn gpt_sovits_resolves_lan_url_prompt_text_and_rejects_public_http() {
         let lan_input = SectionInput {
             kind: ProviderKind::GptSovits,
-            url: "http://192.168.8.50:9880".into(),
+            url: "http://192.168.0.2:9880".into(),
             model: String::new(),
             voice: "voices/moss.wav".into(),
             prompt_text: "你好，我是 MOSS。".into(),
@@ -4387,7 +4387,7 @@ mod tests {
         };
         let resolved = resolve_builtin(Section::Tts, &lan_input).unwrap().unwrap();
         assert_eq!(resolved.kind, ProviderKind::GptSovits);
-        assert_eq!(resolved.url, "http://192.168.8.50:9880/tts");
+        assert_eq!(resolved.url, "http://192.168.0.2:9880/tts");
         assert_eq!(resolved.model, GPT_SOVITS_DEFAULT_MODEL);
         assert_eq!(resolved.voice, "voices/moss.wav");
         assert_eq!(resolved.prompt_text, "你好，我是 MOSS。");
@@ -4410,7 +4410,7 @@ mod tests {
 
         let tailscale_in = SectionInput {
             kind: ProviderKind::GptSovits,
-            url: "http://100.90.1.8:9881".into(),
+            url: "http://100.64.0.2:9881".into(),
             model: "indextts".into(),
             voice: "default".into(),
             ..Default::default()
@@ -4418,7 +4418,7 @@ mod tests {
         let ts_resolved = resolve_builtin(Section::Tts, &tailscale_in)
             .unwrap()
             .unwrap();
-        assert_eq!(ts_resolved.url, "http://100.90.1.8:9881/tts");
+        assert_eq!(ts_resolved.url, "http://100.64.0.2:9881/tts");
         assert_eq!(ts_resolved.model, "indextts");
     }
 }

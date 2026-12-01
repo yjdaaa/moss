@@ -1631,9 +1631,17 @@ impl Conversation {
         }
     }
 
+    /// 当前主合成提供方是否支持启动批量预合成（`gpt_sovits` 单卡克隆返回 `false`，固定话术改为按需现合成）。
+    pub fn supports_startup_prewarm(&self) -> bool {
+        self.tts.supports_startup_prewarm()
+    }
+
     /// 提前合成高频固定话术与慢工具过渡垫音并写入内存缓存，返回成功缓存的条数。
     /// 单条合成失败不会中断其余条目，后续实际触发时仍会按需重试合成。
     pub async fn prewarm_cache(&self) -> usize {
+        if !self.tts.supports_startup_prewarm() {
+            return 0;
+        }
         let mut warmed = 0;
         for phrase in self.fixed_phrases() {
             if self.cached_speech(&phrase).await.is_ok() {

@@ -5,10 +5,15 @@
 - 零额外 Web 框架依赖：仅用 Python 标准库 http.server + IndexTTS 自带的 torch/numpy 即可运行；
 - 自动适配 IndexTTS 2.5 / 2.0 / 1.5：支持 stream_return=True 时按 HTTP chunked 边算边推 16-bit WAV 流，
   客户端打断（断开连接）时立即停止生成器推理以释放 N 卡显存；旧版无流式接口时自动回退整句合成；
-- 参考音频目录限制在 --voices-dir 内，拒绝路径穿越；支持可选 --api-key Bearer 鉴权。
+- 默认仅监听本机回环 127.0.0.1；必须显式指定 --ref-audio 或 --voices-dir（限制在允许目录内，拒绝路径穿越）；
+  跨机器开放监听时建议配置 --api-key Bearer 鉴权。
 
-在 N 卡机器（已安装官方 index-tts 环境）上的启动示例：
-  python indextts_server.py --host 0.0.0.0 --port 9881 --model-dir checkpoints --ref-audio prompt.wav --fp16
+启动示例（已安装官方 index-tts 环境）：
+  # 本机同机运行（默认监听 127.0.0.1:9881）：
+  python indextts_server.py --port 9881 --model-dir checkpoints --ref-audio prompt.wav --fp16
+
+  # 局域网另一台 N 卡主机供 MOSS（填 http://<device-ip>:9881）调用，建议加 --api-key：
+  python indextts_server.py --host 0.0.0.0 --port 9881 --model-dir checkpoints --ref-audio prompt.wav --fp16 --api-key <token>
 """
 
 from __future__ import annotations
@@ -16,19 +21,26 @@ from __future__ import annotations
 import argparse
 import contextlib
 import hmac
+import importlib
 import inspect
+import ipaddress
 import json
+import math
 import os
 import struct
 import sys
 import tempfile
 import threading
 import wave
+from array import array
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Any, Iterator, Tuple
+from typing import Any, Iterator, Sequence, Tuple
 
 MAX_BODY_BYTES = 64 * 1024
+# 上游 index-tts/indextts/infer_v2.py 流式块在 yield 前已执行 clamp(32767 * wav, -32767, 32767)（仍是 float Tensor）；
+# 峰值超过 1.5 说明已处于 int16 幅度域，不得二次乘 32767。
+FLOAT_PRESCALED_THRESHOLD = 1.5
 
 
 def build_streaming_wav_header(sample_rate: int, channels: int = 1, bits_per_sample: int = 16) -> bytes:
@@ -53,22 +65,93 @@ def build_streaming_wav_header(sample_rate: int, channels: int = 1, bits_per_sam
     )
 
 
-def to_pcm16_mono_bytes(audio: Any) -> bytes:
-    """将 torch.Tensor / numpy.ndarray（浮点或整型，单/多声道）统一转为 16-bit 小端单声道 PCM 字节。"""
-    import numpy as np
-
-    if hasattr(audio, "detach"):
-        arr = audio.detach().cpu().numpy()
+def _pcm16_bytes_stdlib(audio: Any) -> bytes:
+    """无 numpy 环境（如 python3 -I 裸标准库单测）的纯标准库量化回退，保持与 numpy 分支完全一致的量级规则。"""
+    is_float = False
+    is_int32 = False
+    if isinstance(audio, array):
+        is_float = audio.typecode in ("f", "d")
+        is_int32 = audio.typecode in ("i", "l") and audio.itemsize == 4
+        data: Any = audio.tolist()
+    elif hasattr(audio, "tolist"):
+        data = audio.tolist()
     else:
-        arr = np.asarray(audio)
+        data = audio
 
-    arr = np.squeeze(arr)
+    # 剥除长度为 1 的外层维度（模拟 np.squeeze）
+    while isinstance(data, (list, tuple)) and len(data) == 1 and isinstance(data[0], (list, tuple)):
+        data = data[0]
+
+    if not isinstance(data, Sequence) or isinstance(data, (bytes, bytearray, str)) or len(data) == 0:
+        return b""
+
+    if isinstance(data[0], (list, tuple)):
+        rows = len(data)
+        cols = len(data[0]) if rows > 0 else 0
+        if rows == 0 or cols == 0:
+            return b""
+        probe = data[0][0]
+        if not is_float and not is_int32:
+            is_float = isinstance(probe, float)
+        if rows <= 8 and rows < cols:
+            mono = [sum(float(data[ch][i]) for ch in range(rows)) / rows for i in range(cols)]
+        else:
+            mono = [sum(float(v) for v in row) / cols for row in data]
+    else:
+        if not is_float and not is_int32:
+            is_float = any(isinstance(v, float) for v in data)
+        mono = [float(v) for v in data]
+
+    cleaned: list[float] = []
+    for val in mono:
+        if math.isnan(val):
+            cleaned.append(0.0)
+        elif math.isinf(val):
+            cleaned.append(32767.0 if val > 0 else -32768.0)
+        else:
+            cleaned.append(val)
+
+    if is_float:
+        peak = max((abs(v) for v in cleaned), default=0.0)
+        factor = 1.0 if peak > FLOAT_PRESCALED_THRESHOLD else 32767.0
+        scaled = [v * factor for v in cleaned]
+    elif is_int32:
+        scaled = [v / 65536.0 for v in cleaned]
+    else:
+        scaled = cleaned
+
+    out = bytearray(len(scaled) * 2)
+    for idx, val in enumerate(scaled):
+        clamped = max(-32768, min(32767, int(round(val))))
+        struct.pack_into("<h", out, idx * 2, clamped)
+    return bytes(out)
+
+
+def to_pcm16_mono_bytes(audio: Any) -> bytes:
+    """将 torch.Tensor / numpy.ndarray（浮点或整型，单/多声道）统一转为 16-bit 小端单声道 PCM 字节。
+
+    浮点输入先按峰值判断幅度域：
+    - `max(abs(x)) > 1.5`：已是 int16 量级（如上游 `indextts/infer_v2.py` 流式 `yield wav.cpu()` 前已乘 32767），
+      不再重复放大，仅做四舍五入与 `[-32768, 32767]` 限幅；
+    - `max(abs(x)) <= 1.5`：归一化 `[-1, 1]` 浮点波形（含全 0 静音段），乘 `32767.0` 后限幅转 int16。
+    """
+    if hasattr(audio, "detach"):
+        audio = audio.detach().cpu().numpy()
+
+    try:
+        import numpy as np
+    except ModuleNotFoundError:
+        return _pcm16_bytes_stdlib(audio)
+
+    arr = np.squeeze(np.asarray(audio))
     if arr.ndim == 0 or arr.size == 0:
         return b""
 
     orig_dtype = arr.dtype
     if np.issubdtype(orig_dtype, np.floating):
-        scaled = arr.astype(np.float32) * 32767.0
+        arr_f32 = np.nan_to_num(arr.astype(np.float32), nan=0.0, posinf=32767.0, neginf=-32768.0)
+        peak = float(np.max(np.abs(arr_f32)))
+        scaled = arr_f32 if peak > FLOAT_PRESCALED_THRESHOLD else arr_f32 * 32767.0
     elif orig_dtype == np.int32:
         scaled = arr.astype(np.float32) / 65536.0
     else:
@@ -81,8 +164,28 @@ def to_pcm16_mono_bytes(audio: Any) -> bytes:
         else:
             scaled = scaled.mean(axis=1)
 
-    pcm16 = np.clip(scaled, -32768.0, 32767.0).astype("<i2")
+    pcm16 = np.clip(np.rint(scaled), -32768.0, 32767.0).astype("<i2")
     return pcm16.tobytes()
+
+
+def default_sample_rate_for_variant(variant: str) -> int:
+    """按已识别的模型版本返回默认采样率（2026-12-01 核实上游 github.com/index-tts/index-tts `main` 分支源码）：
+    - IndexTTS 2.0 / 2.5（`indextts/infer_v2.py` 第 546 行固定 `sampling_rate = 22050`，`infer_v2_5` 同构，
+      且模型实例不设 `sample_rate` 属性、流式 `yield wav.cpu()` 不带采样率）：22050 Hz；
+    - IndexTTS 1.x / 1.5（`indextts/infer.py` 第 308、352、537、568 行固定重采样与输出 `sampling_rate = 24000`）：24000 Hz。
+    """
+    norm = (variant or "").strip().lower()
+    if "infer_v2" in norm or norm == "indextts2" or norm.endswith(".indextts2"):
+        return 22050
+    return 24000
+
+
+def resolve_default_sample_rate(model: Any, variant: str) -> int:
+    """模型实例若显式带正数 `sample_rate` 属性仍优先使用，否则按模型版本映射采样率。"""
+    explicit = getattr(model, "sample_rate", None)
+    if not isinstance(explicit, bool) and isinstance(explicit, (int, float)) and int(explicit) > 0:
+        return int(explicit)
+    return default_sample_rate_for_variant(variant)
 
 
 class IndexTtsEngine:
@@ -99,7 +202,7 @@ class IndexTtsEngine:
             if "spk_audio_prompt" in self.infer_params
             else "audio_prompt"
         )
-        self.default_sr = int(getattr(self.model, "sample_rate", 24000) or 24000)
+        self.default_sr = resolve_default_sample_rate(self.model, self.variant)
 
     @staticmethod
     def _load_model(model_dir: Path, cfg_path: Path, fp16: bool) -> Tuple[Any, str]:
@@ -111,22 +214,28 @@ class IndexTtsEngine:
         last_err: Exception | None = None
         for mod_name, cls_name in loaders:
             try:
-                mod = __import__(mod_name, fromlist=[cls_name])
-                cls = getattr(mod, cls_name)
-                init_params = set(inspect.signature(cls.__init__).parameters.keys())
-                kwargs: dict[str, Any] = {
-                    "cfg_path": str(cfg_path),
-                    "model_dir": str(model_dir),
-                }
-                if "use_fp16" in init_params:
-                    kwargs["use_fp16"] = fp16
-                elif "is_fp16" in init_params:
-                    kwargs["is_fp16"] = fp16
-                instance = cls(**kwargs)
-                return instance, f"{mod_name}.{cls_name}"
-            except ImportError as exc:
-                last_err = exc
-                continue
+                mod = importlib.import_module(mod_name)
+            except ModuleNotFoundError as exc:
+                # 仅当 indextts 顶层包或当前候选入口模块本身不存在时，才继续尝试旧版入口；
+                # 模块内部或模型构建期间缺少第三方依赖（如 librosa / torchaudio / munch）一律原样抛出。
+                if exc.name in ("indextts", mod_name):
+                    last_err = exc
+                    continue
+                raise
+
+            cls = getattr(mod, cls_name)
+            init_params = set(inspect.signature(cls.__init__).parameters.keys())
+            kwargs: dict[str, Any] = {
+                "cfg_path": str(cfg_path),
+                "model_dir": str(model_dir),
+            }
+            if "use_fp16" in init_params:
+                kwargs["use_fp16"] = fp16
+            elif "is_fp16" in init_params:
+                kwargs["is_fp16"] = fp16
+            instance = cls(**kwargs)
+            return instance, f"{mod_name}.{cls_name}"
+
         raise RuntimeError(
             f"未找到 indextts 包，请在已安装官方 index-tts 的 Python 环境中运行（{last_err}）"
         )
@@ -169,13 +278,20 @@ class IndexTtsEngine:
                     if channels == 1 and width == 2:
                         yield sr, frames
                     elif width in (2, 4):
-                        import numpy as np
-
-                        dtype = "<i2" if width == 2 else "<i4"
-                        arr = np.frombuffer(frames, dtype=dtype)
+                        typecode = "h" if width == 2 else "i"
+                        raw_arr = array(typecode)
+                        raw_arr.frombytes(frames)
+                        if sys.byteorder != "little":
+                            raw_arr.byteswap()
                         if channels > 1:
-                            arr = arr.reshape(-1, channels)
-                        yield sr, to_pcm16_mono_bytes(arr)
+                            total = len(raw_arr) - (len(raw_arr) % channels)
+                            shaped: Any = [
+                                raw_arr[offset : offset + channels].tolist()
+                                for offset in range(0, total, channels)
+                            ]
+                            yield sr, to_pcm16_mono_bytes(shaped)
+                        else:
+                            yield sr, to_pcm16_mono_bytes(raw_arr)
                 elif res is not None:
                     sr, audio = self._unpack_chunk(res)
                     pcm = to_pcm16_mono_bytes(audio)
@@ -201,8 +317,6 @@ class MockSineEngine:
     supports_stream = True
 
     def synthesize_chunks(self, text: str, _ref_wav: Path) -> Iterator[Tuple[int, bytes]]:
-        import math
-
         sr = 24000
         total = max(1, min(len(text), 20)) * 1200
         step = 2400
@@ -213,6 +327,56 @@ class MockSineEngine:
                 val = int(math.sin((offset + i) * 440.0 * 2.0 * math.pi / sr) * 6000.0)
                 struct.pack_into("<h", buf, i * 2, val)
             yield sr, bytes(buf)
+
+
+def is_loopback_bind_host(host: str) -> bool:
+    """判断监听地址是否仅为本机回环（localhost / 127.0.0.0/8 / ::1）。"""
+    cleaned = (host or "").strip().strip("[]")
+    if not cleaned:
+        return False
+    if cleaned.lower() == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(cleaned).is_loopback
+    except ValueError:
+        return False
+
+
+def check_lan_exposure_warning(host: str, api_key: str) -> str | None:
+    """绑定非回环地址且未设置 --api-key 时返回醒目中文安全警告；安全配置返回 None。"""
+    if is_loopback_bind_host(host) or bool((api_key or "").strip()):
+        return None
+    display_host = (host or "").strip() or "0.0.0.0"
+    return (
+        f"[indextts-bridge] 【安全警告】当前监听在非回环地址 {display_host} 且未设置 --api-key！\n"
+        "[indextts-bridge] 【安全警告】局域网内任何人都可直接调用这张显卡合成语音，建议加 --api-key <token> 并在 MOSS 填入相同密钥。\n"
+    )
+
+
+def resolve_startup_audio_paths(ref_audio: str, voices_dir: str) -> Tuple[Path | None, Path]:
+    """解析启动时的默认参考音频与允许目录；两者均未指定时拒绝回落当前目录并直接报错。"""
+    ref_clean = (ref_audio or "").strip()
+    voices_clean = (voices_dir or "").strip()
+    if not ref_clean and not voices_clean:
+        raise ValueError(
+            "未指定参考音频：请通过 --ref-audio 指定默认参考干声 WAV，或通过 --voices-dir 指定允许的参考音频目录（不再默认开放当前工作目录）"
+        )
+
+    default_ref: Path | None = None
+    if ref_clean:
+        default_ref = Path(ref_clean).expanduser().resolve()
+        if not default_ref.is_file():
+            raise ValueError(f"指定的 --ref-audio 文件不存在：{default_ref}")
+
+    if voices_clean:
+        voices_root = Path(voices_clean).expanduser().resolve()
+        if not voices_root.is_dir():
+            raise ValueError(f"指定的 --voices-dir 目录不存在：{voices_root}")
+    else:
+        assert default_ref is not None
+        voices_root = default_ref.parent
+
+    return default_ref, voices_root
 
 
 def resolve_ref_audio(raw_ref: str, default_ref: Path | None, voices_root: Path) -> Path:
@@ -368,20 +532,24 @@ def make_handler(engine: Any, default_ref: Path | None, voices_root: Path, api_k
     return TtsHandler
 
 
-def parse_args() -> argparse.Namespace:
+def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="MOSS IndexTTS / IndexTTS2 流式语音合成服务")
-    parser.add_argument("--host", default="0.0.0.0", help="监听地址（局域网访问填 0.0.0.0，仅本机填 127.0.0.1）")
+    parser.add_argument(
+        "--host",
+        default="127.0.0.1",
+        help="监听地址（默认 127.0.0.1 仅本机访问；局域网跨机访问填 0.0.0.0 并建议配合 --api-key）",
+    )
     parser.add_argument("--port", type=int, default=9881, help="监听端口（默认 9881，避开 GPT-SoVITS 默认 9880）")
     parser.add_argument("--repo-dir", default=".", help="index-tts 仓库根目录（含 indextts 包）")
     parser.add_argument("--model-dir", default="checkpoints", help="模型权重目录（默认 checkpoints）")
     parser.add_argument("--cfg-path", default="", help="配置文件路径（默认 <model-dir>/config.yaml）")
-    parser.add_argument("--ref-audio", default="", help="默认参考干声 WAV 路径（MOSS 音色栏填 default 时使用）")
-    parser.add_argument("--voices-dir", default="", help="允许按相对文件名切换的参考音目录（默认取 --ref-audio 所在目录）")
+    parser.add_argument("--ref-audio", default="", help="默认参考干声 WAV 路径（与 --voices-dir 至少填一项；MOSS 填 default 时使用）")
+    parser.add_argument("--voices-dir", default="", help="允许按相对文件名切换的参考音目录（未填时取 --ref-audio 所在目录，不再回落当前目录）")
     parser.add_argument("--fp16", action="store_true", default=True, help="启用 FP16 半精度加速（默认开启）")
     parser.add_argument("--no-fp16", dest="fp16", action="store_false", help="关闭 FP16，使用 FP32")
-    parser.add_argument("--api-key", default=os.environ.get("INDEXTTS_API_KEY", ""), help="可选 Bearer 鉴权密钥")
+    parser.add_argument("--api-key", default=os.environ.get("INDEXTTS_API_KEY", ""), help="可选 Bearer 鉴权密钥（非回环监听强烈建议设置）")
     parser.add_argument("--mock-sine", action="store_true", help="使用免 GPU 正弦波桩测试 MOSS 协议连通性")
-    return parser.parse_args()
+    return parser.parse_args(argv)
 
 
 def main() -> None:
@@ -390,18 +558,14 @@ def main() -> None:
     if str(repo_dir) not in sys.path:
         sys.path.insert(0, str(repo_dir))
 
-    default_ref: Path | None = None
-    if args.ref_audio:
-        default_ref = Path(args.ref_audio).expanduser().resolve()
-        if not default_ref.is_file():
-            sys.exit(f"错误：指定的 --ref-audio 文件不存在：{default_ref}")
+    try:
+        default_ref, voices_root = resolve_startup_audio_paths(args.ref_audio, args.voices_dir)
+    except ValueError as exc:
+        sys.exit(f"错误：{exc}")
 
-    if args.voices_dir:
-        voices_root = Path(args.voices_dir).expanduser().resolve()
-    elif default_ref is not None:
-        voices_root = default_ref.parent
-    else:
-        voices_root = Path.cwd().resolve()
+    lan_warn = check_lan_exposure_warning(args.host, args.api_key)
+    if lan_warn:
+        sys.stderr.write(lan_warn)
 
     if args.mock_sine:
         engine: Any = MockSineEngine()

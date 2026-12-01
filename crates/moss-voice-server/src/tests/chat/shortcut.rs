@@ -894,3 +894,105 @@ fn homophone_corrected_interim_stop_triggers_fast_stop_before_listen_stop() {
         "尾音不得被当成新一轮送给大模型"
     );
 }
+
+#[tokio::test]
+async fn gpt_sovits_skips_startup_prewarm_and_synthesizes_fixed_phrases_on_demand() {
+    use crate::conversation::{STOP_ERR_SPEECH, STOP_OK_SPEECH};
+    use moss_voice_providers::gpt_sovits::GptSovitsTts;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let requests = Arc::new(AtomicUsize::new(0));
+    let req_counter = requests.clone();
+
+    let mock_server = tokio::spawn(async move {
+        while let Ok((mut sock, _)) = listener.accept().await {
+            let idx = req_counter.fetch_add(1, Ordering::SeqCst);
+            let mut buf = vec![0u8; 2048];
+            let _ = sock.read(&mut buf).await;
+            if idx == 0 {
+                let wav = moss_voice_providers::wav::encode_wav(&[1200, -1200, 600, -600], 22_050);
+                let head = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: audio/wav\r\nContent-Length: {}\r\n\r\n",
+                    wav.len()
+                );
+                let _ = sock.write_all(head.as_bytes()).await;
+                let _ = sock.write_all(&wav).await;
+            } else {
+                let body = r#"{"message":"gpu busy"}"#;
+                let resp = format!(
+                    "HTTP/1.1 500 Internal Server Error\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = sock.write_all(resp.as_bytes()).await;
+            }
+        }
+    });
+
+    let gpt_sovits = Arc::new(
+        GptSovitsTts::new(
+            &format!("http://{addr}"),
+            "",
+            "indextts",
+            "default",
+            "",
+            1.0,
+        )
+        .unwrap(),
+    );
+    let conversation = Arc::new(Conversation::new(
+        Arc::new(FakeAsr::default()),
+        Arc::new(FakeLlm::default()),
+        gpt_sovits,
+        Arc::new(NoTools),
+        ConversationSettings::default(),
+    ));
+    assert!(!conversation.supports_startup_prewarm());
+    assert_eq!(conversation.prewarm_cache().await, 0);
+    assert_eq!(
+        requests.load(Ordering::SeqCst),
+        0,
+        "gpt_sovits 在 prewarm_cache 阶段绝不能发送任何预合成请求"
+    );
+
+    // 通过真实 VoiceServer 启动入口调用 prewarm_speech_cache，同样不发任何 HTTP 请求
+    let server = VoiceServer::start(
+        ServerConfig {
+            bind: IpAddr::V4(Ipv4Addr::LOCALHOST),
+            ws_port: 0,
+            http_port: 0,
+            mode: ServerMode::Chat,
+            conversation: Some(conversation.clone()),
+            ..ServerConfig::default()
+        },
+        Arc::new(FakeRegistry::default()),
+    )
+    .unwrap();
+    server.prewarm_speech_cache();
+    tokio::time::sleep(Duration::from_millis(60)).await;
+    assert_eq!(
+        requests.load(Ordering::SeqCst),
+        0,
+        "VoiceServer::prewarm_speech_cache 启动时不得向 gpt_sovits 发送预合成请求"
+    );
+    assert_eq!(conversation.speech_cache_len_for_test(), 0);
+
+    // 实际触发某条固定话术时改为按需现合成并写入缓存，二次触发命中缓存不重发；未缓存条目现合成失败按原有路径处理
+    conversation.prewarm_or_speak_for_test(STOP_OK_SPEECH).await;
+    assert_eq!(requests.load(Ordering::SeqCst), 1);
+    assert_eq!(conversation.speech_cache_len_for_test(), 1);
+    conversation.prewarm_or_speak_for_test(STOP_OK_SPEECH).await;
+    assert_eq!(requests.load(Ordering::SeqCst), 1);
+    conversation
+        .prewarm_or_speak_for_test(STOP_ERR_SPEECH)
+        .await;
+    assert_eq!(requests.load(Ordering::SeqCst), 2);
+    assert_eq!(conversation.speech_cache_len_for_test(), 1);
+
+    drop(server);
+    mock_server.abort();
+}

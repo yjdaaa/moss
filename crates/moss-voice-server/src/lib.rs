@@ -1858,7 +1858,7 @@ impl VoiceServer {
         Ok(pushed)
     }
 
-    /// 后台异步预热高频固定话术与慢工具过渡垫音缓存（不阻塞启动，服务关闭时自动中止）。
+    /// 后台异步预热高频固定话术与慢工具过渡垫音缓存（不阻塞启动，服务关闭时自动中止；`gpt_sovits` 单卡克隆跳过预合成）。
     pub fn prewarm_speech_cache(&self) {
         let (Some(runtime), Some(conversation)) = (
             self.runtime.as_ref(),
@@ -1866,6 +1866,9 @@ impl VoiceServer {
         ) else {
             return;
         };
+        if !conversation.supports_startup_prewarm() {
+            return;
+        }
         let mut stop = self.shutdown.subscribe();
         runtime.spawn(async move {
             tokio::select! {
