@@ -7,12 +7,14 @@
 //! - 固件在待命 / 连接 / 聆听时固定 `SetEmotion("neutral")`，说话时显示服务端 `llm` 消息里的表情名；
 //!   找不到的表情名不改画面（`SetEmotion` 返回 false），所以没刷画风包的设备收到 `hud_listen` 之类的名字也不会花屏；
 //! - `skin.{light,dark}.background_image` 是整屏背景（RGB565 + 28 字节 `lv_image_dsc_t` 头，与官方生成器
-//!   `AssetsBuilder.convertImageToRgb565` 一致），只在表情被预览图挡住时露出来——本模块把它画成雕刻时
-//!   刀路预览卡（屏幕中央半屏）四周的全屏框。
+//!   `AssetsBuilder.convertImageToRgb565` 一致），在表情图未覆盖的区域（及表情被中央预览卡遮挡时）露出：
+//!   顶部与底部各 `m` 行（至少 18% 字幕安全区高度）为与默认画风场景逐像素对齐的静止条带，中央为刀路预览卡四周外框；
+//!   默认画风的 12 个场景 GIF 仅保留垂直居中的中间动画区（高度 = `屏高 - 2×m`），避免 GIF 换帧触发底部字幕区整屏重绘（n188）。
 //!
-//! 每个场景先按半分辨率（`320×240` 屏 → `160×120`）画像素画，再 2 倍最近邻放大成全屏，和副屏预览卡同一套笔触。
-//! 两套画风都打进包里（`hud_*` / `bot_*`），在线切换画风不用重刷；只有固件固定显示的 `neutral`（待命画面）
-//! 跟随刷包时选的画风。
+//! 每个场景背景与装饰先按半分辨率（`320×240` 屏 → `160×120`）画像素画再 2 倍最近邻放大；
+//! 小机器人本体在全分辨率画布上按能完整落入中间动画区（含上下跳动）的最大整数像素块倍数绘制（如 `320×240` 下 5 倍 = 130 px 高），边缘保持清晰不插值。
+//! 两套画风都打进包里（`hud_*` / `bot_*`），在线切换画风不用重刷：默认画风用裁剪 GIF 配静止背景，非默认画风保留整屏 GIF 覆盖异色背景；
+//! 固件固定显示的 `neutral`（待命画面）跟随刷包时选的画风。
 
 use std::collections::BTreeMap;
 use std::sync::OnceLock;
@@ -307,6 +309,59 @@ pub fn logical_size(screen: (u32, u32)) -> (u32, u32) {
     ((screen.0 / 2).clamp(48, 240), (screen.1 / 2).clamp(40, 240))
 }
 
+/// 半分辨率画布下顶部/底部静止条带高度（行数，n188）：至少覆盖 `Layout` 底部 18% 字幕安全区（向上取整）。
+pub const fn static_band_margin_logical(logical_h: u32) -> u32 {
+    let h = if logical_h < 16 { 16 } else { logical_h };
+    (h * 18).div_ceil(100)
+}
+
+/// 全屏分辨率下顶部/底部静止条带高度（行数，`= static_band_margin_logical * 2`）。
+pub fn static_band_margin_px(screen: (u32, u32)) -> u32 {
+    let (_, lh) = logical_size(screen);
+    static_band_margin_logical(lh) * 2
+}
+
+/// 改前（n188 之前）小机器人在全分辨率下的像素高度（`52 * clamp(avail / 26, 1, 4)`）。
+fn legacy_goggle_bot_height_px(logical: (u32, u32)) -> u32 {
+    let lh = logical.1.max(16) as i32;
+    let avail = lh - (lh * 12 / 100) - (lh * 18 / 100);
+    52 * (avail / 26).clamp(1, 4) as u32
+}
+
+/// 裁剪方案下小机器人在全分辨率中间动画区内的最大整数像素块倍数。
+fn cropped_goggle_bot_scale(logical: (u32, u32)) -> u32 {
+    let (lw, lh) = (logical.0.max(16), logical.1.max(16));
+    let (fw, fh) = (lw * 2, lh * 2);
+    let m = static_band_margin_logical(lh) * 2;
+    let full_band_h = fh.saturating_sub(m * 2);
+    (full_band_h.min(fw) / 28).max(1)
+}
+
+/// 该半分辨率画布是否启用中间动画区裁剪方案（n188）：
+/// 若裁剪方案下小机器人高度不到改前（n188 前）的 75%（如 `96×80`、`160×80` 从 52 px 缩为 26 px），
+/// 则两套画风都不裁剪，整屏 GIF 与背景图保持 n188 之前的原版产物。
+pub fn logical_uses_cropped_band(logical: (u32, u32)) -> bool {
+    let cropped_h = 26 * cropped_goggle_bot_scale(logical);
+    let legacy_h = legacy_goggle_bot_height_px(logical);
+    cropped_h * 4 >= legacy_h * 3
+}
+
+/// 该屏幕尺寸是否启用中间动画区裁剪方案（n188）。
+pub fn screen_uses_cropped_band(screen: (u32, u32)) -> bool {
+    logical_uses_cropped_band(logical_size(screen))
+}
+
+/// 全分辨率画布下小机器人实际整数像素块倍数（n188）：
+/// 启用裁剪的尺寸取中间动画区最大整数倍数；回退整屏的矮屏保持 n188 前倍数（如 `96×80`、`160×80` 为 `2× = 52 px`）。
+pub fn goggle_bot_full_scale(screen: (u32, u32)) -> u32 {
+    let logical = logical_size(screen);
+    if logical_uses_cropped_band(logical) {
+        cropped_goggle_bot_scale(logical)
+    } else {
+        legacy_goggle_bot_height_px(logical) / 26
+    }
+}
+
 const RED: Rgb<u8> = Rgb([255, 64, 54]);
 const CYAN: Rgb<u8> = Rgb([0, 224, 255]);
 const MINT: Rgb<u8> = Rgb([72, 250, 210]);
@@ -438,28 +493,33 @@ fn corner_brackets(img: &mut RgbImage, len: i32, c: Rgb<u8>) {
     }
 }
 
-fn border(img: &mut RgbImage, t: i32, c: Rgb<u8>) {
+fn border_in_band(img: &mut RgbImage, margin_y: i32, t: i32, c: Rgb<u8>) {
     let (w, h) = (img.width() as i32, img.height() as i32);
-    fill(img, 0, 0, w, t, c);
-    fill(img, 0, h - t, w, t, c);
-    fill(img, 0, 0, t, h, c);
-    fill(img, w - t, 0, t, h, c);
+    let y0 = margin_y.clamp(0, h / 2);
+    let bh = (h - y0 * 2).max(t * 2);
+    fill(img, 0, y0, w, t, c);
+    fill(img, 0, y0 + bh - t, w, t, c);
+    fill(img, 0, y0, t, bh, c);
+    fill(img, w - t, y0, t, bh, c);
 }
 
-fn hazard_corners(img: &mut RgbImage, size: i32, frame: u8) {
+fn hazard_corners_in_band(img: &mut RgbImage, margin_y: i32, size: i32, frame: u8) {
     let (w, h) = (img.width() as i32, img.height() as i32);
+    let y0 = margin_y.clamp(0, h / 2);
+    let y1 = (h - 1 - y0).max(y0);
+    let max_size = ((y1 - y0 + 1) / 2).max(1).min(size);
     let shift = i32::from(frame % 2) * 2;
-    for y in 0..size {
-        for x in 0..(size - y) {
+    for y in 0..max_size {
+        for x in 0..(max_size - y) {
             let c = if (x + y + shift) / 3 % 2 == 0 {
                 AMBER
             } else {
                 Rgb([30, 22, 10])
             };
-            put_px(img, x, y, c);
-            put_px(img, w - 1 - x, y, c);
-            put_px(img, x, h - 1 - y, c);
-            put_px(img, w - 1 - x, h - 1 - y, c);
+            put_px(img, x, y0 + y, c);
+            put_px(img, w - 1 - x, y0 + y, c);
+            put_px(img, x, y1 - y, c);
+            put_px(img, w - 1 - x, y1 - y, c);
         }
     }
 }
@@ -485,19 +545,35 @@ fn star_at(i: i32, w: i32, h: i32) -> (i32, i32) {
     ((a % w.max(1) as u32) as i32, (b % h.max(1) as u32) as i32)
 }
 
-fn bot_background(img: &mut RgbImage, frame: u8) {
+fn bot_background_with_band(img: &mut RgbImage, frame: u8, margin_y: i32) {
     let (w, h) = (img.width() as i32, img.height() as i32);
     for p in img.pixels_mut() {
         *p = Rgb([11, 15, 25]);
     }
     for i in 0..22 {
         let (x, y) = star_at(i, w, h);
-        let c = if (i + i32::from(frame)) % 4 == 0 {
+        // 上下静止条带固定按第 0 帧星点亮度绘制（与整屏背景逐像素一致），仅中间动画区闪烁
+        let eff_frame = if y < margin_y || y >= h - margin_y {
+            0
+        } else {
+            i32::from(frame)
+        };
+        let c = if (i + eff_frame) % 4 == 0 {
             Rgb([150, 190, 230])
         } else {
             Rgb([36, 48, 72])
         };
         put_px(img, x, y, c);
+    }
+}
+
+fn restore_static_bands(img: &mut RgbImage, static_base: &RgbImage, margin_y: u32) {
+    let (w, h) = img.dimensions();
+    let m = margin_y.min(h / 2);
+    for y in (0..m).chain(h.saturating_sub(m)..h) {
+        for x in 0..w {
+            img.put_pixel(x, y, *static_base.get_pixel(x, y));
+        }
     }
 }
 
@@ -522,17 +598,30 @@ fn sparkle(img: &mut RgbImage, x: i32, y: i32, big: bool, c: Rgb<u8>) {
 
 fn render_hud(img: &mut RgbImage, scene: BotPose, frame: u8) {
     let l = Layout::new(img);
+    let use_crop = logical_uses_cropped_band(img.dimensions());
+    let m_u32 = if use_crop {
+        static_band_margin_logical(img.height())
+    } else {
+        0
+    };
+    let m = m_u32 as i32;
     let f = i32::from(frame % FRAMES);
     let (cx, cy) = (l.cx(), l.cy());
     let r = (l.avail() * 3 / 10).max(8);
-    let accent = match scene {
-        BotPose::ApprovalWave => AMBER,
-        BotPose::CelebrateDone | BotPose::Happy => MINT,
-        BotPose::Sad => Rgb([80, 120, 220]),
-        BotPose::Listening | BotPose::Surprised | BotPose::Talking => CYAN,
-        _ => RED,
+    let accent = if use_crop {
+        // 裁剪模式下四角装饰固定为 MOSS 红（与整屏静态背景一致）
+        RED
+    } else {
+        match scene {
+            BotPose::ApprovalWave => AMBER,
+            BotPose::CelebrateDone | BotPose::Happy => MINT,
+            BotPose::Sad => Rgb([80, 120, 220]),
+            BotPose::Listening | BotPose::Surprised | BotPose::Talking => CYAN,
+            _ => RED,
+        }
     };
     hud_background(img, accent);
+    let static_base = if use_crop { Some(img.clone()) } else { None };
     match scene {
         BotPose::IdleBlink => {
             let k = [170, 230, 255, 210][f as usize];
@@ -600,12 +689,17 @@ fn render_hud(img: &mut RgbImage, scene: BotPose, frame: u8) {
         BotPose::Sad => {
             let blue = Rgb([70, 110, 210]);
             draw_moss_optical_eye(img, cx, cy, r, scale_rgb(blue, 180), blue);
+            let (rain_y0, rain_span) = if use_crop {
+                (m, (l.h - m * 2 - 4).max(1))
+            } else {
+                (l.top, l.avail().max(1))
+            };
             for col in 0..8 {
                 let x = 10 + col * (l.w - 20) / 7;
                 if (x - cx).abs() <= r + 2 {
                     continue;
                 }
-                let y = l.top + (f * 6 + col * 13) % l.avail().max(1);
+                let y = rain_y0 + (f * 6 + col * 13) % rain_span;
                 fill(img, x, y, 1, 4, scale_rgb(blue, 200));
             }
         }
@@ -629,7 +723,12 @@ fn render_hud(img: &mut RgbImage, scene: BotPose, frame: u8) {
             for x in (6..l.w - 6).step_by(2) {
                 put_px(img, x, cy, Rgb([90, 30, 30]));
             }
-            for y in (l.top..l.h - l.bottom).step_by(2) {
+            let (vy0, vy1) = if use_crop {
+                (m, l.h - m)
+            } else {
+                (l.top, l.h - l.bottom)
+            };
+            for y in (vy0..vy1).step_by(2) {
                 put_px(img, cx, y, Rgb([90, 30, 30]));
             }
             draw_moss_optical_eye(img, cx, cy, r, RED, RED);
@@ -638,11 +737,12 @@ fn render_hud(img: &mut RgbImage, scene: BotPose, frame: u8) {
                 let rad = r + 4 + (i * 3 + f * 2) % 8;
                 put_px(img, cx + dx * rad / 16, cy + dy * rad / 16, AMBER);
             }
-            draw_text_5x7(img, 8, l.top + 2, 1, "LASER ON", RED);
+            draw_text_5x7(img, 8, vy0 + 2, 1, "LASER ON", RED);
         }
         BotPose::ApprovalWave => {
-            border(
+            border_in_band(
                 img,
+                m,
                 2,
                 if f % 2 == 0 {
                     AMBER
@@ -651,7 +751,12 @@ fn render_hud(img: &mut RgbImage, scene: BotPose, frame: u8) {
                 },
             );
             draw_moss_optical_eye(img, cx, cy, r, AMBER, AMBER);
-            centered_text(img, cx, cy + r + 4, 1, "WAIT PC AUTH", AMBER);
+            let label_y = if use_crop {
+                (cy + r + 4).min(l.h - m - 8).max(m + 2)
+            } else {
+                cy + r + 4
+            };
+            centered_text(img, cx, label_y, 1, "WAIT PC AUTH", AMBER);
         }
         BotPose::MusicGroove => {
             disc(img, cx, cy, r, Rgb([18, 18, 26]));
@@ -691,35 +796,72 @@ fn render_hud(img: &mut RgbImage, scene: BotPose, frame: u8) {
                     );
                 }
             }
-            centered_text(img, cx, cy + r + 13, 1, "DONE", MINT);
+            let done_y = if use_crop {
+                (cy + r + 10).min(l.h - m - 8).max(m + 2)
+            } else {
+                cy + r + 13
+            };
+            centered_text(img, cx, done_y, 1, "DONE", MINT);
         }
         BotPose::HaltedShield => {
-            hazard_corners(img, 14, frame);
-            border(img, 2, if f % 2 == 0 { RED } else { Rgb([90, 20, 18]) });
+            hazard_corners_in_band(img, m, 14, frame);
+            border_in_band(img, m, 2, if f % 2 == 0 { RED } else { Rgb([90, 20, 18]) });
             draw_moss_optical_eye(img, cx, cy, r, RED, RED);
-            centered_text(img, cx, cy + r + 4, 1, "HALT", RED);
+            let label_y = if use_crop {
+                (cy + r + 4).min(l.h - m - 8).max(m + 2)
+            } else {
+                cy + r + 4
+            };
+            centered_text(img, cx, label_y, 1, "HALT", RED);
         }
+    }
+    if let Some(base) = &static_base {
+        restore_static_bands(img, base, m_u32);
     }
 }
 
-fn render_bot(img: &mut RgbImage, scene: BotPose, frame: u8) {
+#[allow(clippy::too_many_arguments)]
+fn render_bot_decorations(
+    img: &mut RgbImage,
+    scene: BotPose,
+    frame: u8,
+    ox: i32,
+    oy: i32,
+    size: i32,
+    s_full: i32,
+    use_crop: bool,
+) -> Option<RgbImage> {
     let l = Layout::new(img);
+    let m_u32 = if use_crop {
+        static_band_margin_logical(img.height())
+    } else {
+        0
+    };
+    let m = m_u32 as i32;
+    let band_h = (l.h - m * 2).max(16);
     let f = i32::from(frame % FRAMES);
-    bot_background(img, frame);
-    let s = (l.avail() / 26).clamp(1, 4);
-    let size = 26 * s;
-    let ox = (l.w - size) / 2;
-    let oy = l.top + (l.avail() - size) / 2;
-    // 脚下投影
-    let floor = oy + size;
-    for x in (ox + 4 * s)..(ox + 22 * s) {
+    let static_base = if use_crop {
+        let mut base = RgbImage::new(img.width(), img.height());
+        bot_background_with_band(&mut base, 0, m);
+        Some(base)
+    } else {
+        None
+    };
+    bot_background_with_band(img, frame, m);
+    // 脚下投影（半分辨率下 1 单位对应全屏 2 px，4..22 格折算为 2*s_full..11*s_full）
+    let floor = if use_crop {
+        (oy + size).min(l.h - m - 2)
+    } else {
+        oy + size
+    };
+    for x in (ox + 2 * s_full)..(ox + 11 * s_full) {
         put_px(img, x, floor, Rgb([24, 32, 50]));
         put_px(img, x, floor + 1, Rgb([18, 24, 38]));
     }
     let right = ox + size + 3;
     match scene {
         BotPose::Listening => {
-            let (ex, ey) = (ox + 24 * s, oy + 12 * s);
+            let (ex, ey) = (ox + 12 * s_full, oy + 6 * s_full);
             for k in 0..=(f % 4) {
                 let rad = 5 + k * 5;
                 for dy in -rad..=rad {
@@ -732,7 +874,11 @@ fn render_bot(img: &mut RgbImage, scene: BotPose, frame: u8) {
         }
         BotPose::Thinking => {
             let bx = right.min(l.w - 30);
-            let by = oy + 2 * s;
+            let by = if use_crop {
+                (oy + s_full).max(m)
+            } else {
+                oy + s_full
+            };
             disc(img, bx - 4, by + 18, 1, DIM);
             disc(img, bx, by + 13, 2, DIM);
             fill(img, bx + 2, by, 24, 10, Rgb([28, 38, 58]));
@@ -743,17 +889,22 @@ fn render_bot(img: &mut RgbImage, scene: BotPose, frame: u8) {
         BotPose::Talking => {
             let lens = [[10, 6, 8], [6, 10, 4], [8, 4, 10], [4, 8, 6]][f as usize];
             for (i, len) in lens.iter().enumerate() {
-                let y = oy + 8 * s + i as i32 * 5;
+                let y = oy + 4 * s_full + i as i32 * 5;
                 fill(img, right, y, *len, 2, CYAN);
             }
         }
         BotPose::Happy => {
+            let (sparkle_y0, sparkle_span) = if use_crop {
+                (m + 2, (band_h - 4).max(1))
+            } else {
+                (l.top, l.avail())
+            };
             for i in 0..6 {
-                let (x, y) = star_at(i + 40, l.w, l.avail());
+                let (x, y) = star_at(i + 40, l.w, sparkle_span);
                 sparkle(
                     img,
                     x,
-                    l.top + y,
+                    sparkle_y0 + y,
                     (i + f) % 3 == 0,
                     if i % 2 == 0 { AMBER } else { PINK },
                 );
@@ -761,7 +912,11 @@ fn render_bot(img: &mut RgbImage, scene: BotPose, frame: u8) {
         }
         BotPose::Sad => {
             let cx = (ox - 18).max(10);
-            let cy = oy + 6;
+            let cy = if use_crop {
+                (oy + 6).max(m + 5)
+            } else {
+                oy + 6
+            };
             disc(img, cx, cy, 5, Rgb([60, 72, 96]));
             disc(img, cx + 6, cy + 1, 4, Rgb([60, 72, 96]));
             disc(img, cx - 6, cy + 2, 3, Rgb([60, 72, 96]));
@@ -772,12 +927,21 @@ fn render_bot(img: &mut RgbImage, scene: BotPose, frame: u8) {
         }
         BotPose::Surprised => {
             if f % 2 == 0 {
-                draw_text_5x7(img, right, oy + 2 * s, 3, "!", AMBER);
+                let y = if use_crop {
+                    (oy + s_full).max(m + 1)
+                } else {
+                    oy + s_full
+                };
+                draw_text_5x7(img, right, y, 3, "!", AMBER);
             }
         }
         BotPose::GogglesEngrave => {
             let px = right.min(l.w - 26);
-            let py = floor - 8;
+            let py = if use_crop {
+                (floor - 8).max(m)
+            } else {
+                floor - 8
+            };
             fill(img, px, py, 24, 6, Rgb([150, 108, 60]));
             fill(img, px, py, 24, 1, Rgb([190, 140, 84]));
             let burn = 4 + f * 5;
@@ -785,7 +949,12 @@ fn render_bot(img: &mut RgbImage, scene: BotPose, frame: u8) {
             put_px(img, px + 2 + burn, py + 3, AMBER);
         }
         BotPose::ApprovalWave => {
-            border(img, 2, if f % 2 == 0 { AMBER } else { Rgb([90, 68, 20]) });
+            border_in_band(
+                img,
+                m,
+                2,
+                if f % 2 == 0 { AMBER } else { Rgb([90, 68, 20]) },
+            );
         }
         BotPose::MusicGroove => {
             for k in 0..2 {
@@ -795,20 +964,50 @@ fn render_bot(img: &mut RgbImage, scene: BotPose, frame: u8) {
             }
         }
         BotPose::CelebrateDone => {
+            let (conf_y0, conf_span) = if use_crop { (m, band_h) } else { (0, l.h) };
             for i in 0..16 {
-                let (x, y0) = star_at(i + 80, l.w, l.h);
-                let y = (y0 + f * 5).rem_euclid(l.h);
+                let (x, y0) = star_at(i + 80, l.w, conf_span);
+                let y = conf_y0 + (y0 + f * 5).rem_euclid(conf_span);
                 let c = [AMBER, MINT, PINK, CYAN][(i % 4) as usize];
                 fill(img, x, y, 2, 1, c);
             }
         }
         BotPose::HaltedShield => {
-            hazard_corners(img, 14, frame);
-            border(img, 2, if f % 2 == 0 { RED } else { Rgb([90, 20, 18]) });
+            hazard_corners_in_band(img, m, 14, frame);
+            border_in_band(img, m, 2, if f % 2 == 0 { RED } else { Rgb([90, 20, 18]) });
         }
         BotPose::IdleBlink => {}
     }
+    if let Some(base) = &static_base {
+        restore_static_bands(img, base, m_u32);
+    }
+    static_base
+}
+
+fn render_bot(img: &mut RgbImage, scene: BotPose, frame: u8) {
+    let use_crop = logical_uses_cropped_band(img.dimensions());
+    if !use_crop {
+        let l = Layout::new(img);
+        let s = (l.avail() / 26).clamp(1, 4);
+        let size = 26 * s;
+        let ox = (l.w - size) / 2;
+        let oy = l.top + (l.avail() - size) / 2;
+        render_bot_decorations(img, scene, frame, ox, oy, size, s * 2, false);
+        draw_goggle_bot(img, ox, oy, s, scene, frame);
+        return;
+    }
+    let m_u32 = static_band_margin_logical(img.height());
+    let m = m_u32 as i32;
+    let band_h = (img.height() as i32 - m * 2).max(16);
+    let s = (band_h.min(img.width() as i32) / 28).clamp(1, 4);
+    let size = 26 * s;
+    let ox = (img.width() as i32 - size) / 2;
+    let oy = m + (band_h - size) / 2;
+    let static_base = render_bot_decorations(img, scene, frame, ox, oy, size, s * 2, true);
     draw_goggle_bot(img, ox, oy, s, scene, frame);
+    if let Some(base) = &static_base {
+        restore_static_bands(img, base, m_u32);
+    }
 }
 
 /// 画一帧半分辨率场景。
@@ -819,6 +1018,49 @@ pub fn render_scene(style: ScreenCardStyle, scene: BotPose, frame: u8, w: u32, h
         ScreenCardStyle::GoggleBot => render_bot(&mut img, scene, frame),
     }
     img
+}
+
+/// 画一帧全分辨率场景：启用裁剪方案的尺寸下背景、星点与装饰按半分辨率画后 2 倍最近邻放大，
+/// `GoggleBot` 本体直接在全分辨率画布上按中间动画区最大整数像素块倍数绘制；
+/// 矮屏回退尺寸直接对原版半分辨率场景做 2 倍最近邻放大（n188）。
+pub fn render_scene_full(
+    style: ScreenCardStyle,
+    scene: BotPose,
+    frame: u8,
+    logical: (u32, u32),
+) -> RgbImage {
+    let (lw, lh) = (logical.0.max(16), logical.1.max(16));
+    if !logical_uses_cropped_band((lw, lh)) || style == ScreenCardStyle::MossHud {
+        return upscale2(&render_scene(style, scene, frame, lw, lh));
+    }
+    let (fw, fh) = (lw * 2, lh * 2);
+    let m_log = static_band_margin_logical(lh);
+    let m_full = m_log * 2;
+    let full_band_h = fh.saturating_sub(m_full * 2);
+    let s_full = cropped_goggle_bot_scale((lw, lh)) as i32;
+    let size_full = 26 * s_full;
+    let ox_full = (fw as i32 - size_full) / 2;
+    let oy_full = m_full as i32 + (full_band_h as i32 - size_full) / 2;
+
+    let mut half_img = RgbImage::new(lw, lh);
+    let static_half = render_bot_decorations(
+        &mut half_img,
+        scene,
+        frame,
+        ox_full / 2,
+        oy_full / 2,
+        13 * s_full,
+        s_full,
+        true,
+    );
+    let mut full_img = upscale2(&half_img);
+    draw_goggle_bot(&mut full_img, ox_full, oy_full, s_full, scene, frame);
+    if full_band_h < 28
+        && let Some(base) = &static_half
+    {
+        restore_static_bands(&mut full_img, &upscale2(base), m_full);
+    }
+    full_img
 }
 
 /// 2 倍最近邻放大（像素画放大后边缘仍清楚）。
@@ -852,7 +1094,23 @@ fn encode_gif(frames: &[RgbImage]) -> Result<Vec<u8>, String> {
     Ok(out)
 }
 
-/// 一个场景的循环 GIF：`full` 为真时放大到屏幕大小（写进资源包），否则是半分辨率预览（语音中心展示）。
+/// 裁出半分辨率画布垂直居中的中间动画区（去掉顶部与底部各 `static_band_margin_logical(h)` 行，n188）。
+pub fn crop_middle_band(img: &RgbImage) -> RgbImage {
+    let (w, h) = img.dimensions();
+    let m = static_band_margin_logical(h);
+    let band_h = h.saturating_sub(m * 2).max(1);
+    RgbImage::from_fn(w, band_h, |x, y| *img.get_pixel(x, m + y))
+}
+
+/// 裁出全分辨率画布垂直居中的中间动画区（去掉顶部与底部各 `margin_px` 行，n188）。
+pub fn crop_middle_band_full(img: &RgbImage, margin_px: u32) -> RgbImage {
+    let (w, h) = img.dimensions();
+    let m = margin_px.min(h / 2);
+    let band_h = h.saturating_sub(m * 2).max(1);
+    RgbImage::from_fn(w, band_h, |x, y| *img.get_pixel(x, m + y))
+}
+
+/// 一个场景的循环 GIF：`full` 为真时为全分辨率整屏图，否则是半分辨率预览（语音中心展示）。
 pub fn scene_gif(
     style: ScreenCardStyle,
     scene: BotPose,
@@ -861,21 +1119,48 @@ pub fn scene_gif(
 ) -> Result<Vec<u8>, String> {
     let frames: Vec<RgbImage> = (0..FRAMES)
         .map(|f| {
-            let img = render_scene(style, scene, f, logical.0, logical.1);
-            if full { upscale2(&img) } else { img }
+            if full {
+                render_scene_full(style, scene, f, logical)
+            } else {
+                render_scene(style, scene, f, logical.0, logical.1)
+            }
         })
         .collect();
     encode_gif(&frames)
 }
 
+/// 刷入设备画风包的裁剪版全屏宽场景 GIF（n188）：只保留垂直居中的中间动画区（高度 = `屏高 - 2×m`），
+/// 固件居中摆放后上下各露出 `m` 行静态 `background_image`，底部字幕滚动不再被 GIF 换帧重绘打断。
+pub fn cropped_scene_gif(
+    style: ScreenCardStyle,
+    scene: BotPose,
+    logical: (u32, u32),
+) -> Result<Vec<u8>, String> {
+    let m_full = static_band_margin_logical(logical.1) * 2;
+    let frames: Vec<RgbImage> = (0..FRAMES)
+        .map(|f| crop_middle_band_full(&render_scene_full(style, scene, f, logical), m_full))
+        .collect();
+    encode_gif(&frames)
+}
+
 /// 雕刻时刀路预览卡（屏幕中央半屏）四周的全屏框，半分辨率画。
+/// 启用裁剪的尺寸顶部与底部各 `static_band_margin_logical(h)` 行与同画风场景裁掉的静止条带逐像素一致；
+/// 矮屏回退尺寸保持 n188 之前的原版雕刻预览外框（n188）。
 pub fn render_backdrop(style: ScreenCardStyle, w: u32, h: u32) -> RgbImage {
     let mut img = RgbImage::new(w.max(16), h.max(16));
+    let use_crop = logical_uses_cropped_band(img.dimensions());
+    let m_u32 = if use_crop {
+        static_band_margin_logical(img.height())
+    } else {
+        0
+    };
+    let m = m_u32 as i32;
     let (iw, ih) = (img.width() as i32, img.height() as i32);
     let (wx, wy, ww, wh) = (iw / 4, ih / 4, iw / 2, ih / 2);
     match style {
         ScreenCardStyle::MossHud => {
             hud_background(&mut img, RED);
+            let static_base = if use_crop { Some(img.clone()) } else { None };
             for x in wx - 2..wx + ww + 2 {
                 put_px(&mut img, x, wy - 2, Rgb([120, 36, 32]));
                 put_px(&mut img, x, wy + wh + 1, Rgb([120, 36, 32]));
@@ -890,10 +1175,20 @@ pub fn render_backdrop(style: ScreenCardStyle, w: u32, h: u32) -> RgbImage {
                 fill(&mut img, wx - 10, y, 5, (wh / 6 - 3).max(1), c);
                 fill(&mut img, wx + ww + 5, y, 5, (wh / 6 - 3).max(1), c);
             }
-            centered_text(&mut img, iw / 2, wy - 11, 1, "MOSS LASER", RED);
+            if use_crop {
+                if wy - 9 >= m {
+                    centered_text(&mut img, iw / 2, wy - 9, 1, "MOSS LASER", RED);
+                }
+                if let Some(base) = &static_base {
+                    restore_static_bands(&mut img, base, m_u32);
+                }
+            } else {
+                centered_text(&mut img, iw / 2, wy - 11, 1, "MOSS LASER", RED);
+            }
         }
         ScreenCardStyle::GoggleBot => {
-            bot_background(&mut img, 0);
+            bot_background_with_band(&mut img, 0, m);
+            let static_base = if use_crop { Some(img.clone()) } else { None };
             for x in wx - 2..wx + ww + 2 {
                 put_px(&mut img, x, wy - 2, MINT);
                 put_px(&mut img, x, wy + wh + 1, MINT);
@@ -903,15 +1198,26 @@ pub fn render_backdrop(style: ScreenCardStyle, w: u32, h: u32) -> RgbImage {
                 put_px(&mut img, wx + ww + 1, y, MINT);
             }
             let s = ((wx - 6) / 26).clamp(1, 2);
-            draw_goggle_bot(
-                &mut img,
-                (wx - 26 * s) / 2,
-                ih / 2 - 13 * s,
-                s,
-                BotPose::GogglesEngrave,
-                0,
-            );
-            centered_text(&mut img, iw / 2, wy - 11, 1, "MOSS BOT", MINT);
+            if !use_crop || (ih / 2 - 13 * s >= m && ih / 2 + 13 * s <= ih - m) {
+                draw_goggle_bot(
+                    &mut img,
+                    (wx - 26 * s) / 2,
+                    ih / 2 - 13 * s,
+                    s,
+                    BotPose::GogglesEngrave,
+                    0,
+                );
+            }
+            if use_crop {
+                if wy - 9 >= m {
+                    centered_text(&mut img, iw / 2, wy - 9, 1, "MOSS BOT", MINT);
+                }
+                if let Some(base) = &static_base {
+                    restore_static_bands(&mut img, base, m_u32);
+                }
+            } else {
+                centered_text(&mut img, iw / 2, wy - 11, 1, "MOSS BOT", MINT);
+            }
         }
     }
     img
@@ -939,24 +1245,35 @@ pub fn rgb565_image(img: &RgbImage) -> Vec<u8> {
     out
 }
 
-/// 生成写进资源包的全屏画风：两套画风 × 12 个场景的全屏 GIF、标准表情名别名、整屏背景与文字颜色。
-/// `default_style` 决定标准表情名（含固件待命固定的 `neutral`）与背景用哪套画风。
+/// 生成写进资源包的全屏画风：启用裁剪的尺寸默认画风 12 个场景为居中裁剪 GIF（配静态整屏背景上下条带），
+/// 非默认画风 12 个场景保留整屏 GIF（在线免重刷切换画风时完整盖住默认画风背景）；
+/// 裁剪后小机器人不足原版 75% 高度的矮屏（如 `96×80`、`160×80`）两套画风均回退整屏原版产物。
 pub fn build_screen_extras(
     default_style: ScreenCardStyle,
     screen: (u32, u32),
 ) -> Result<ScreenExtras, String> {
     let logical = logical_size(screen);
+    let use_crop = logical_uses_cropped_band(logical);
     let (fw, fh) = (logical.0 * 2, logical.1 * 2);
+    let m = static_band_margin_logical(logical.1) * 2;
+    let cropped_fh = fh.saturating_sub(m * 2).max(2);
     let mut extras = ScreenExtras::default();
     for style in [ScreenCardStyle::MossHud, ScreenCardStyle::GoggleBot] {
+        let cropped = use_crop && style == default_style;
+        let gif_h = if cropped { cropped_fh } else { fh };
         for scene in SCENES {
             let name = emotion_name(style, scene);
             let file = format!("{name}.gif");
+            let data = if cropped {
+                cropped_scene_gif(style, scene, logical)?
+            } else {
+                scene_gif(style, scene, logical, true)?
+            };
             extras.entries.push(AssetEntry {
                 name: file.clone(),
-                data: scene_gif(style, scene, logical, true)?,
+                data,
                 width: fw as u16,
-                height: fh as u16,
+                height: gif_h as u16,
             });
             extras
                 .emoji_collection
