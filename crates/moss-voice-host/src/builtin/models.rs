@@ -123,6 +123,47 @@ fn test_edge(resolved: &moss_voice::models::ResolvedSection) -> moss_voice::Test
     }
 }
 
+/// 测试自建声音克隆流式合成（GPT-SoVITS `api_v2.py` / IndexTTS 兼容服务）：合成短句并返回试听 WAV Data URL，不含密钥。
+fn test_gpt_sovits(resolved: &moss_voice::models::ResolvedSection) -> moss_voice::TestResult {
+    let started = std::time::Instant::now();
+    let outcome: Result<(String, Option<String>), moss_voice_providers::ProviderError> =
+        crate::block_on(async {
+            let tts = GptSovitsTts::new(
+                &resolved.url,
+                &resolved.api_key,
+                &resolved.model,
+                &resolved.voice,
+                &resolved.prompt_text,
+                resolved.speed as f32,
+            )?;
+            let pcm = tts.synthesize("你好，我是 MOSS。").await?;
+            let seconds = pcm.samples.len() as f64 / pcm.sample_rate as f64;
+            let wav = moss_voice_providers::wav::encode_wav(&pcm.samples, pcm.sample_rate);
+            let data_url = moss_voice::models::audio_data_url(&wav, "audio/wav");
+            Ok((
+                format!(
+                    "连接成功，合成了 {seconds:.1} 秒音频（{} Hz 流式）",
+                    pcm.sample_rate
+                ),
+                Some(data_url),
+            ))
+        });
+    let (ok, detail, audio_data_url) = match outcome {
+        Ok((detail, audio_data_url)) => (true, detail, audio_data_url),
+        Err(error) => (false, error.to_string(), None),
+    };
+    moss_voice::TestResult {
+        section: resolved.section,
+        ok,
+        elapsed_ms: started.elapsed().as_millis() as u64,
+        http_status: None,
+        final_url: moss_voice::redact::redact_line(&resolved.url),
+        detail,
+        audio_data_url,
+        thinking_off: None,
+    }
+}
+
 const TTS_KEY_ORIGIN_SECRET_NAME: &str = "voice.tts.key_origin";
 
 fn tts_edge_origin_locked(
@@ -1131,6 +1172,7 @@ impl BuiltinVoice {
         let active_id = settings.builtin_models.active_id(section);
         let section_profiles = settings.builtin_models.profiles(section);
         if section_profiles.is_empty()
+            && input.kind != ProviderKind::GptSovits
             && (input.profile_id.trim().is_empty()
                 || input.profile_id.trim() == moss_voice::settings::DEFAULT_PROFILE_ID)
             && let Some(own) = db
@@ -1190,6 +1232,7 @@ impl BuiltinVoice {
                     let provider = &prof.provider;
                     if provider.kind == ProviderKind::Doubao
                         || provider.kind == ProviderKind::Edge
+                        || provider.kind == ProviderKind::GptSovits
                         || moss_voice::models::is_alibaba_token_plan_url(&provider.url)
                         || moss_voice::models::chat_only_gateway_name(&provider.url).is_some()
                     {
@@ -1348,6 +1391,7 @@ impl BuiltinVoice {
             ProviderKind::Doubao => test_doubao(&resolved),
             ProviderKind::Dashscope => test_dashscope(&resolved),
             ProviderKind::Edge => test_edge(&resolved),
+            ProviderKind::GptSovits => test_gpt_sovits(&resolved),
         };
         serde_json::to_value(result).map_err(|error| internal(error.to_string()))
     }

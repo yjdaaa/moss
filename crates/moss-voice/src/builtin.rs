@@ -121,6 +121,7 @@ pub fn plan_save(
             url: resolved.url.clone(),
             model: resolved.model.clone(),
             voice: resolved.voice.clone(),
+            prompt_text: resolved.prompt_text.clone(),
             speed: resolved.speed as f32,
         };
         if let Some(slot) = models
@@ -249,6 +250,9 @@ pub fn status_view(models: &BuiltinModels, key_set: impl Fn(&str) -> bool) -> Va
                 if section == Section::Tts {
                     obj["voice"] = json!(item.provider.voice);
                     obj["speed"] = json!(item.provider.speed);
+                    if !item.provider.prompt_text.is_empty() {
+                        obj["prompt_text"] = json!(item.provider.prompt_text);
+                    }
                 }
                 obj
             })
@@ -266,6 +270,9 @@ pub fn status_view(models: &BuiltinModels, key_set: impl Fn(&str) -> bool) -> Va
             if section == Section::Tts {
                 entry["voice"] = json!(provider.voice);
                 entry["speed"] = json!(provider.speed);
+                if !provider.prompt_text.is_empty() {
+                    entry["prompt_text"] = json!(provider.prompt_text);
+                }
             }
         }
         view.insert(section.as_str().into(), entry);
@@ -493,6 +500,7 @@ mod tests {
                 url: "https://llm.test/v1".into(),
                 model: "m".into(),
                 voice: String::new(),
+                prompt_text: String::new(),
                 speed: 1.0,
             }),
             ..BuiltinModels::default()
@@ -741,6 +749,40 @@ mod tests {
         assert_eq!(
             deleted.profile_keys,
             vec![(Section::Llm, "deepseek".into(), KeyChange::Clear)]
+        );
+    }
+
+    #[test]
+    fn gpt_sovits_round_trips_prompt_text_in_status_view() {
+        let plan = plan_save(
+            &BuiltinModels::default(),
+            &ModelsInput {
+                tts: Some(SectionInput {
+                    profile_id: "ncard".into(),
+                    name: "N卡克隆".into(),
+                    kind: crate::models::ProviderKind::GptSovits,
+                    url: "http://192.168.8.60:9880".into(),
+                    model: "gpt-sovits".into(),
+                    voice: "voices/ref.wav".into(),
+                    prompt_text: "木板放好跟我说一声".into(),
+                    speed: Some(1.0),
+                    ..SectionInput::default()
+                }),
+                ..ModelsInput::default()
+            },
+            &[],
+        )
+        .unwrap();
+
+        let view = status_view(&plan.models, |_| false);
+        assert_eq!(view["tts"]["configured"], true);
+        assert_eq!(view["tts"]["kind"], "gpt_sovits");
+        assert_eq!(view["tts"]["url"], "http://192.168.8.60:9880/tts");
+        assert_eq!(view["tts"]["voice"], "voices/ref.wav");
+        assert_eq!(view["tts"]["prompt_text"], "木板放好跟我说一声");
+        assert_eq!(
+            view["tts"]["profiles"][0]["prompt_text"],
+            "木板放好跟我说一声"
         );
     }
 }

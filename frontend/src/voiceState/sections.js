@@ -122,6 +122,27 @@ export const EDGE_VOICE_PRESETS = [
   { id: "zh-CN-YunyangNeural", hint: "云扬 · 标准播报男声" },
 ];
 
+/** 自建声音克隆流式合成默认配置（本机或局域网 N 卡上的 GPT-SoVITS api_v2.py / IndexTTS 流式服务）。 */
+export const GPT_SOVITS_DEFAULTS = {
+  tts: {
+    url: "http://127.0.0.1:9880",
+    ttsUrl: "http://127.0.0.1:9880/tts",
+    model: "gpt-sovits",
+    voice: "default",
+  },
+};
+
+export const GPT_SOVITS_MODEL_OPTIONS = {
+  tts: [
+    { id: "gpt-sovits", hint: "GPT-SoVITS api_v2.py · 低延迟流式，需填参考原话" },
+    { id: "indextts", hint: "IndexTTS / IndexTTS2 · 配套 indextts_server.py，参考原话可留空" },
+  ],
+};
+
+export const GPT_SOVITS_VOICE_PRESETS = [
+  { id: "default", hint: "使用 N 卡服务端启动时指定的默认参考音频（IndexTTS 推荐）" },
+];
+
 export function isDoubao(form) {
   return form?.kind === "doubao";
 }
@@ -130,9 +151,63 @@ export function isEdge(form) {
   return form?.kind === "edge";
 }
 
+export function isGptSovits(form) {
+  return form?.kind === "gpt_sovits";
+}
+
 function isLoopbackHost(hostname) {
   const clean = String(hostname || "").replace(/^\[|\]$/g, "").toLowerCase();
   return clean === "127.0.0.1" || clean === "localhost" || clean === "::1";
+}
+
+function isPrivateOrLoopbackHost(hostname) {
+  const clean = String(hostname || "").replace(/^\[|\]$/g, "").toLowerCase();
+  if (isLoopbackHost(clean)) return true;
+  const v4 = clean.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+  if (v4) {
+    const parts = v4.slice(1).map(Number);
+    if (parts.some((n) => n < 0 || n > 255)) return false;
+    const [a, b] = parts;
+    return (
+      a === 127 ||
+      a === 10 ||
+      (a === 172 && b >= 16 && b <= 31) ||
+      (a === 192 && b === 168) ||
+      (a === 169 && b === 254) ||
+      (a === 100 && b >= 64 && b <= 127)
+    );
+  }
+  if (!clean.includes(":")) return false;
+  return /^f[cd][0-9a-f]{2}:/.test(clean) || /^fe[89ab][0-9a-f]:/.test(clean);
+}
+
+export function gptSovitsTtsUrl(url) {
+  const cleaned = cleanSchemeAndWhitespace(url).replace(/\/+$/, "");
+  if (!cleaned) return GPT_SOVITS_DEFAULTS.tts.ttsUrl;
+  if (!/^https?:\/\//i.test(cleaned) || /[<>\s]/.test(cleaned)) return cleaned;
+  let parsed;
+  try {
+    parsed = new URL(cleaned);
+  } catch {
+    return cleaned;
+  }
+  if (parsed.username || parsed.password || parsed.search || parsed.hash || !parsed.hostname) {
+    return cleaned;
+  }
+  let path = trimEndSlash(parsed.pathname || "");
+  for (const suffix of ["/v1/audio/speech", "/audio/speech", "/v1", "/tts"]) {
+    if (path.endsWith(suffix)) {
+      path = trimEndSlash(path.slice(0, -suffix.length));
+      break;
+    }
+  }
+  return `${parsed.origin}${path}/tts`;
+}
+
+export function gptSovitsBaseUrl(url) {
+  const ttsUrl = gptSovitsTtsUrl(url);
+  if (!/^https?:\/\//i.test(ttsUrl)) return ttsUrl;
+  return ttsUrl.endsWith("/tts") ? ttsUrl.slice(0, -4) : ttsUrl;
 }
 
 function isAlibabaHostUrl(url) {
@@ -262,6 +337,10 @@ export function ownKeyReusable(entry, form = null, section = "") {
   const savedKind = entry.kind || "openai";
   const formKind = form.kind || "openai";
   if (savedKind === "edge" || formKind === "edge") return false;
+  if (savedKind === "gpt_sovits" || formKind === "gpt_sovits") {
+    if (savedKind !== "gpt_sovits" || formKind !== "gpt_sovits") return false;
+    return gptSovitsTtsUrl(entry.url) === gptSovitsTtsUrl(form.url);
+  }
   if (savedKind === "doubao" || formKind === "doubao") {
     if (savedKind !== "doubao" || formKind !== "doubao") return false;
     const defUrl = DOUBAO_DEFAULTS[section]?.url || "";
@@ -383,6 +462,9 @@ export function ttsVoiceOptionsFor(form) {
   if (isEdge(form)) {
     return EDGE_VOICE_PRESETS;
   }
+  if (isGptSovits(form)) {
+    return model.toLowerCase() === "indextts" ? GPT_SOVITS_VOICE_PRESETS : [];
+  }
   if (isDashscope(form)) {
     if (!model || /^qwen-audio-3\.1-tts/i.test(model)) return DASHSCOPE_QWEN_VOICE_PRESETS;
     if (/^qwen3-tts/i.test(model)) return DASHSCOPE_QWEN3_TTS_VOICE_PRESETS;
@@ -425,6 +507,24 @@ export function applyDefaultTtsVoice(form, nextModel = form?.model) {
   if (isEdge(next)) {
     if (!isEdgeNeuralVoice(currentVoice)) {
       next.voice = defaultVoice;
+    }
+    return next;
+  }
+  if (isGptSovits(next)) {
+    const isIndexTts = String(nextModel || "").trim().toLowerCase() === "indextts";
+    if (!isIndexTts && currentVoice === "default") {
+      next.voice = "";
+      return next;
+    }
+    if (
+      ALL_OPENAI_PRESET_IDS.has(currentVoice) ||
+      ALL_DOUBAO_PRESET_IDS.has(currentVoice) ||
+      ALL_DASHSCOPE_PRESET_IDS.has(currentVoice) ||
+      isEdgeNeuralVoice(currentVoice) ||
+      /_v3\.1$/i.test(currentVoice) ||
+      isLikelyDashscopeClonedVoice(currentVoice)
+    ) {
+      next.voice = isIndexTts ? "default" : "";
     }
     return next;
   }
@@ -486,6 +586,10 @@ export function applyDefaultTtsVoice(form, nextModel = form?.model) {
 /** 切换接口类型：豆包、千问百炼与微软 Edge 自动填入默认参数；切回 OpenAI 兼容时清理协议专属地址。 */
 export function switchKind(section, form, kind) {
   const next = { ...form };
+  if (isGptSovits(form) && kind !== "gpt_sovits") {
+    next.api_key = "";
+    delete next.prompt_text;
+  }
   if (kind === "doubao" && DOUBAO_DEFAULTS[section]) {
     next.kind = "doubao";
     if (!/^wss:\/\//i.test(String(next.url || "").trim())) next.url = DOUBAO_DEFAULTS[section].url;
@@ -509,10 +613,37 @@ export function switchKind(section, form, kind) {
     next.url = "";
     next.api_key = "";
     next.model = EDGE_DEFAULTS.tts.model;
+    delete next.prompt_text;
+    return next;
+  }
+  if (kind === "gpt_sovits" && section === "tts") {
+    next.kind = "gpt_sovits";
+    if (!isGptSovits(form)) {
+      let keepLanUrl = false;
+      const rawUrl = cleanSchemeAndWhitespace(next.url);
+      if (/^http:\/\//i.test(rawUrl)) {
+        try {
+          keepLanUrl = isPrivateOrLoopbackHost(new URL(rawUrl).hostname);
+        } catch {
+          keepLanUrl = false;
+        }
+      }
+      next.url = keepLanUrl ? gptSovitsBaseUrl(rawUrl) : GPT_SOVITS_DEFAULTS.tts.url;
+      next.api_key = "";
+      next.model = GPT_SOVITS_DEFAULTS.tts.model;
+      next.voice = "";
+      next.prompt_text = "";
+    } else if (!String(next.model || "").trim()) {
+      next.model = GPT_SOVITS_DEFAULTS.tts.model;
+    }
     return next;
   }
   delete next.kind;
+  delete next.prompt_text;
   if (/^wss?:\/\//i.test(String(next.url || "").trim())) next.url = "";
+  if (isGptSovits(form)) {
+    next.url = "";
+  }
   if (isDashscope(form)) {
     const rawUrl = cleanSchemeAndWhitespace(next.url);
     if (!rawUrl || rawUrl === DASHSCOPE_DEFAULTS.tts.url || isAlibabaHostUrl(rawUrl)) {
@@ -521,7 +652,7 @@ export function switchKind(section, form, kind) {
       next.url = cleanUrlInput(rawUrl.replace(/\/api\/v1.*$/i, ""));
     }
   }
-  if (isDoubao(form) || isDashscope(form) || isEdge(form)) next.model = "";
+  if (isDoubao(form) || isDashscope(form) || isEdge(form) || isGptSovits(form)) next.model = "";
   return next;
 }
 
@@ -773,6 +904,7 @@ export function finalUrl(section, url, kind) {
   if (kind === "doubao") return cleaned || DOUBAO_DEFAULTS[section]?.url || "";
   if (kind === "dashscope") return dashscopeTtsUrl(cleaned);
   if (kind === "edge") return cleaned || EDGE_DEFAULTS.tts.url;
+  if (kind === "gpt_sovits") return gptSovitsTtsUrl(cleaned);
   if (!cleaned) return "";
   if (section === "llm") {
     const stripped = trimEndSlash(cleaned.replace(/\/chat\/completions$/, ""));
@@ -821,6 +953,7 @@ export function inferVendorShortName(kind, url) {
   if (kind === "doubao") return "豆包流式";
   if (kind === "dashscope") return "千问百炼";
   if (kind === "edge") return "微软 Edge";
+  if (kind === "gpt_sovits") return "自建克隆";
   const raw = cleanUrlInput(url);
   if (!raw) return "";
   try {
@@ -882,6 +1015,7 @@ export function sectionProfiles(entry) {
       url: entry.url || "",
       model: entry.model || "",
       voice: entry.voice || "",
+      prompt_text: entry.prompt_text || "",
       speed: entry.speed ?? 1,
       key_set: Boolean(entry.key_set),
     },
@@ -912,6 +1046,8 @@ export const CLOUD_VENDOR_PRESETS = Object.freeze({
   tts: [
     { id: "doubao-tts", label: "豆包流式", name: "豆包流式", kind: "doubao", url: DOUBAO_DEFAULTS.tts.url, model: DOUBAO_DEFAULTS.tts.model, voice: "zh_female_vv_uranus_bigtts" },
     { id: "dashscope-tts", label: "千问 / 百炼（支持克隆）", name: "千问百炼", kind: "dashscope", url: DASHSCOPE_DEFAULTS.tts.url, model: DASHSCOPE_DEFAULTS.tts.model, voice: "longanhuan_v3.1" },
+    { id: "gpt-sovits-tts", label: "GPT-SoVITS（N卡流式）", name: "GPT-SoVITS", kind: "gpt_sovits", url: "http://127.0.0.1:9880", model: "gpt-sovits", voice: "" },
+    { id: "indextts-tts", label: "IndexTTS（N卡流式）", name: "IndexTTS", kind: "gpt_sovits", url: "http://127.0.0.1:9881", model: "indextts", voice: "default" },
     { id: "edge-tts", label: "微软 Edge（免密钥）", name: "微软 Edge", kind: "edge", url: "", model: EDGE_DEFAULTS.tts.model, voice: EDGE_DEFAULTS.tts.voice },
     { id: "siliconflow-tts", label: "硅基流动", name: "硅基流动", url: "https://api.siliconflow.cn/v1", model: "FunAudioLLM/CosyVoice2-0.5B", voice: "FunAudioLLM/CosyVoice2-0.5B:anna" },
     { id: "openai-tts", label: "OpenAI", name: "OpenAI", url: "https://api.openai.com/v1", model: "gpt-4o-mini-tts", voice: "alloy" },
@@ -938,7 +1074,7 @@ export const CLOUD_VENDOR_PRESETS = Object.freeze({
  * - `reusable`: 当前分区可一键填入的已配置服务商地址与本机密钥来源（优先大模型 `llm`；仅支持大模型的网关不会提供给语音识别/合成）。
  */
 export function findPeerCloudSource(section, status, formUrl = "", formKind = "openai", editingProfileId = "") {
-  if (formKind === "edge") return { sameOrigin: null, reusable: null };
+  if (formKind === "edge" || formKind === "gpt_sovits") return { sameOrigin: null, reusable: null };
   const models = status?.models || {};
   const collectPeers = () => {
     const out = [];
@@ -959,7 +1095,7 @@ export function findPeerCloudSource(section, status, formUrl = "", formKind = "o
     let sameOrigin = null;
     let reusable = null;
     for (const { sectionItem, peer } of candidates) {
-      if (peer.kind === "doubao" || peer.kind === "edge") continue;
+      if (peer.kind === "doubao" || peer.kind === "edge" || peer.kind === "gpt_sovits") continue;
       if (chatOnlyGatewayName(peer.url)) continue;
       const peerApiBase = dashscopeApiBaseUrl(peer.url);
       const info = {
@@ -982,7 +1118,7 @@ export function findPeerCloudSource(section, status, formUrl = "", formKind = "o
   let sameOrigin = null;
   let reusable = null;
   for (const { sectionItem, peer } of candidates) {
-    if (peer.kind === "doubao" || peer.kind === "edge") continue;
+    if (peer.kind === "doubao" || peer.kind === "edge" || peer.kind === "gpt_sovits") continue;
     if (section !== "llm" && (chatOnlyGatewayName(peer.url) || peer.kind === "dashscope" || isAlibabaHostUrl(peer.url))) {
       continue;
     }
@@ -1012,7 +1148,7 @@ export function findPeerCloudSource(section, status, formUrl = "", formKind = "o
 
 /** 读取模型列表前的地址检查（不要求提前填写模型名与音色）。 */
 export function modelsListError(form, section = "") {
-  if (isDoubao(form) || isDashscope(form) || isEdge(form)) return "";
+  if (isDoubao(form) || isDashscope(form) || isEdge(form) || isGptSovits(form)) return "";
   const url = cleanUrlInput(form?.url);
   if (!url) return "请先填写地址";
   if (!/^https?:\/\//i.test(url)) return "地址必须以 http:// 或 https:// 开头";
@@ -1024,7 +1160,7 @@ export function modelsListError(form, section = "") {
 
 /** 是否满足自动读取模型列表的条件：OpenAI 兼容、地址有效，且已有密钥（含同源已存密钥或本机回环服务）。 */
 export function canAutoFetchModels(form, entry, status = null, section = "") {
-  if (isDoubao(form) || isDashscope(form) || isEdge(form) || modelsListError(form, section)) return false;
+  if (isDoubao(form) || isDashscope(form) || isEdge(form) || isGptSovits(form) || modelsListError(form, section)) return false;
   const cleanedUrl = cleanUrlInput(form?.url);
   if (String(form?.api_key || "").trim() || ownKeyReusable(entry, form, section)) return true;
   if (status && section && findPeerCloudSource(section, status, cleanedUrl, form?.kind || "openai", form?.profile_id || "").sameOrigin) {
@@ -1038,6 +1174,7 @@ export function modelsListKey(form, entry, peerKeySet = false, section = "") {
   if (isDoubao(form)) return `doubao:${pid}:${cleanSchemeAndWhitespace(form?.url)}`;
   if (isDashscope(form)) return `dashscope:${pid}:${dashscopeApiBaseUrl(form?.url)}`;
   if (isEdge(form)) return "edge:tts";
+  if (isGptSovits(form)) return `gpt_sovits:${pid}:${gptSovitsTtsUrl(form?.url)}`;
   return JSON.stringify([
     pid,
     modelsListUrl(form?.url),
@@ -1150,17 +1287,33 @@ export function emptyForm(section) {
 
 export function isSectionBlank(form) {
   const value = form || {};
-  const hasVoiceForPreset = (isDoubao(value) || isDashscope(value) || isEdge(value)) && Boolean(String(value.voice || "").trim());
-  return !String(value.url || "").trim() && !String(value.model || "").trim() && !String(value.api_key || "").trim() && !hasVoiceForPreset;
+  const hasVoiceForPreset =
+    (isDoubao(value) || isDashscope(value) || isEdge(value) || isGptSovits(value)) &&
+    Boolean(String(value.voice || "").trim());
+  return (
+    !String(value.url || "").trim() &&
+    !String(value.model || "").trim() &&
+    !String(value.api_key || "").trim() &&
+    !String(value.prompt_text || "").trim() &&
+    !hasVoiceForPreset
+  );
 }
 
 /** 提交给桌面端的分区内容（自动清理多行粘贴带入的空白，语速转为数字；带 `profile_id` / `name` 时一并附带）。 */
 export function sectionPayload(section, form) {
   const value = form || {};
   const payload = {
-    url: isDashscope(value) ? dashscopeApiBaseUrl(value.url) : cleanUrlInput(value.url),
+    url: isDashscope(value)
+      ? dashscopeApiBaseUrl(value.url)
+      : isGptSovits(value)
+        ? gptSovitsBaseUrl(value.url)
+        : cleanUrlInput(value.url),
     api_key: isEdge(value) ? "" : String(value.api_key || "").trim(),
-    model: isEdge(value) ? String(value.model || "").trim() || EDGE_DEFAULTS.tts.model : String(value.model || "").trim(),
+    model: isEdge(value)
+      ? String(value.model || "").trim() || EDGE_DEFAULTS.tts.model
+      : isGptSovits(value)
+        ? String(value.model || "").trim() || GPT_SOVITS_DEFAULTS.tts.model
+        : String(value.model || "").trim(),
   };
   if (typeof value.profile_id === "string" && value.profile_id.trim()) {
     payload.profile_id = value.profile_id.trim();
@@ -1174,8 +1327,13 @@ export function sectionPayload(section, form) {
   if (isDoubao(value)) payload.kind = "doubao";
   else if (isDashscope(value)) payload.kind = "dashscope";
   else if (isEdge(value)) payload.kind = "edge";
+  else if (isGptSovits(value)) payload.kind = "gpt_sovits";
   if (section === "tts") {
     payload.voice = String(value.voice || "").trim();
+    if (isGptSovits(value)) {
+      const promptText = String(value.prompt_text || "").trim();
+      if (promptText) payload.prompt_text = promptText;
+    }
     const speed = Number(value.speed);
     payload.speed = Number.isFinite(speed) ? speed : 1;
   }
@@ -1189,7 +1347,9 @@ export function sectionPayload(section, form) {
 export function sectionFingerprint(section, form) {
   const payload = sectionPayload(section, form);
   const kind = payload.kind || "openai";
-  return JSON.stringify([section, kind, finalUrl(section, payload.url, payload.kind), payload.api_key, payload.model, payload.voice || "", payload.speed ?? 1]);
+  const base = [section, kind, finalUrl(section, payload.url, payload.kind), payload.api_key, payload.model, payload.voice || "", payload.speed ?? 1];
+  if (kind === "gpt_sovits") base.push(payload.prompt_text || "");
+  return JSON.stringify(base);
 }
 
 /** 前端先做的必填检查；返回错误文字或空串。 */
@@ -1241,6 +1401,27 @@ export function sectionInputError(section, form) {
     if (!(payload.speed >= 0.5 && payload.speed <= 2)) return "微软 Edge 语速须在 0.5 ~ 2.0 之间";
     return "";
   }
+  if (payload.kind === "gpt_sovits") {
+    if (section !== "tts") return "自建克隆流式接口仅用于语音合成";
+    const target = gptSovitsTtsUrl(payload.url);
+    if (!/^https?:\/\//i.test(target)) return "地址必须以 http:// 或 https:// 开头";
+    if (/[<>\s]/.test(target)) return "地址包含空白或占位符";
+    try {
+      const parsed = new URL(target);
+      if (parsed.username || parsed.password) return "地址不能包含账号或密码";
+      if (parsed.search || parsed.hash) return "地址不能包含查询参数（?）或片段（#）";
+      if (parsed.protocol === "http:" && !isPrivateOrLoopbackHost(parsed.hostname)) {
+        return "自建克隆公网地址必须以 https:// 开头（仅本机或局域网 N 卡地址允许 http://）";
+      }
+    } catch {
+      return "地址格式无效";
+    }
+    if (!payload.voice) return "请填写 N 卡端的参考音频路径（IndexTTS 可填 default）";
+    if (payload.voice.length > 512) return "参考音频路径过长";
+    if ((payload.prompt_text || "").length > 500) return "参考音频原话不能超过 500 字";
+    if (!(payload.speed >= 0.5 && payload.speed <= 2)) return "自建克隆语速须在 0.5 ~ 2.0 之间";
+    return "";
+  }
   if (!payload.url) return "请填写地址";
   if (!/^https?:\/\//i.test(payload.url)) return "地址必须以 http:// 或 https:// 开头";
   if (/[<>\s]/.test(payload.url)) return "地址包含空白或占位符";
@@ -1264,7 +1445,7 @@ export function canSaveSection(section, form, test, baseline = null, savedProfil
   if (
     baseline &&
     savedProfile &&
-    (savedProfile.key_set || isEdge(form)) &&
+    (savedProfile.key_set || isEdge(form) || isGptSovits(form)) &&
     String(form?.name || "").trim() !== String(baseline?.name || "").trim() &&
     sectionFingerprint(section, form) === sectionFingerprint(section, baseline)
   ) {
@@ -1290,6 +1471,10 @@ export function builtinModelForm(section, entry, targetProfileId = "") {
       form.kind = "edge";
       form.url = chosen.url && chosen.url !== EDGE_DEFAULTS.tts.url ? chosen.url : "";
       form.model = chosen.model || EDGE_DEFAULTS.tts.model;
+    } else if (chosen.kind === "gpt_sovits") {
+      form.kind = "gpt_sovits";
+      form.url = gptSovitsBaseUrl(chosen.url || "");
+      form.model = chosen.model || GPT_SOVITS_DEFAULTS.tts.model;
     } else {
       form.url = chosen.kind === "dashscope" ? dashscopeApiBaseUrl(chosen.url || "") : chosen.url || "";
       form.model = chosen.model || "";
@@ -1298,6 +1483,9 @@ export function builtinModelForm(section, entry, targetProfileId = "") {
     }
     if (section === "tts") {
       form.voice = chosen.voice || "";
+      if (chosen.kind === "gpt_sovits") {
+        form.prompt_text = chosen.prompt_text || "";
+      }
       form.speed = String(chosen.speed ?? 1);
     }
     return form;
@@ -1307,6 +1495,10 @@ export function builtinModelForm(section, entry, targetProfileId = "") {
     form.kind = "edge";
     form.url = entry.url && entry.url !== EDGE_DEFAULTS.tts.url ? entry.url : "";
     form.model = entry.model || EDGE_DEFAULTS.tts.model;
+  } else if (entry.kind === "gpt_sovits") {
+    form.kind = "gpt_sovits";
+    form.url = gptSovitsBaseUrl(entry.url || "");
+    form.model = entry.model || GPT_SOVITS_DEFAULTS.tts.model;
   } else {
     form.url = entry.kind === "dashscope" ? dashscopeApiBaseUrl(entry.url || "") : entry.url || "";
     form.model = entry.model || "";
@@ -1315,6 +1507,9 @@ export function builtinModelForm(section, entry, targetProfileId = "") {
   }
   if (section === "tts") {
     form.voice = entry.voice || "";
+    if (entry.kind === "gpt_sovits") {
+      form.prompt_text = entry.prompt_text || "";
+    }
     form.speed = String(entry.speed ?? 1);
   }
   return form;
@@ -1344,6 +1539,13 @@ export function builtinModelSummary(section, entry, localOn = false) {
   if (entry.kind === "edge") {
     return ["已配置", "微软 Edge（免费）", entry.voice].filter(Boolean).join(" · ");
   }
-  const kind = entry.kind === "doubao" ? "豆包流式" : entry.kind === "dashscope" ? "千问 / 百炼" : "";
+  const kind =
+    entry.kind === "doubao"
+      ? "豆包流式"
+      : entry.kind === "dashscope"
+        ? "千问 / 百炼"
+        : entry.kind === "gpt_sovits"
+          ? "自建克隆"
+          : "";
   return ["已配置", kind, entry.model].filter(Boolean).join(" · ");
 }

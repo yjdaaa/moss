@@ -340,12 +340,13 @@ export function builtinSectionSourceView(section, status) {
   const defaultOptionLabel = isVad
     ? "内置能量判停（免下载）"
     : cloudConfigured
-      ? `云端（${entry?.kind === "doubao" ? `豆包 · ${cloudModel}` : entry?.kind === "dashscope" ? `千问 · ${cloudModel}` : entry?.kind === "edge" ? `微软 Edge · ${entry.voice || cloudModel}` : cloudModel}）`
+      ? `云端（${entry?.kind === "doubao" ? `豆包 · ${cloudModel}` : entry?.kind === "dashscope" ? `千问 · ${cloudModel}` : entry?.kind === "edge" ? `微软 Edge · ${entry.voice || cloudModel}` : entry?.kind === "gpt_sovits" ? `自建克隆 · ${cloudModel}` : cloudModel}）`
       : "云端（未配置）";
   const cloudProfileOptions = hasProfiles
     ? entry.profiles.map((p) => {
         const isKeylessKind =
           p.kind === "edge" ||
+          p.kind === "gpt_sovits" ||
           /^http:\/\/(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?(?:\/|$)/i.test(String(p.url || "").trim());
         const needsKey = (section === "asr" || section === "tts") && !isKeylessKind && !p.key_set;
         return {

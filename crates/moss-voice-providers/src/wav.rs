@@ -13,7 +13,7 @@ pub fn encode_wav(samples: &[i16], sample_rate: u32) -> Vec<u8> {
     wav.extend_from_slice(&1u16.to_le_bytes());
     wav.extend_from_slice(&1u16.to_le_bytes());
     wav.extend_from_slice(&sample_rate.to_le_bytes());
-    wav.extend_from_slice(&(sample_rate * 2).to_le_bytes());
+    wav.extend_from_slice(&sample_rate.saturating_mul(2).to_le_bytes());
     wav.extend_from_slice(&2u16.to_le_bytes());
     wav.extend_from_slice(&16u16.to_le_bytes());
     wav.extend_from_slice(b"data");
@@ -102,7 +102,7 @@ pub fn decode_wav(bytes: &[u8]) -> Result<Pcm, ProviderError> {
                     )));
                 }
             };
-            if rate == 0 {
+            if !(8_000..=192_000).contains(&rate) {
                 return Err(not_wav());
             }
             return Ok(Pcm {

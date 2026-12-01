@@ -1644,6 +1644,21 @@ impl BuiltinVoice {
                         format!("TTS:edge/{}", cloud.voice),
                     )
                 }
+                (None, None, Some(cloud)) if cloud.kind == ProviderKind::GptSovits => {
+                    let gpt_sovits = GptSovitsTts::new(
+                        &cloud.url,
+                        &key(Section::Tts)?,
+                        &cloud.model,
+                        &cloud.voice,
+                        &cloud.prompt_text,
+                        cloud.speed,
+                    );
+                    (
+                        Arc::new(gpt_sovits.map_err(invalid)?),
+                        true,
+                        format!("TTS:{}", cloud.model),
+                    )
+                }
                 (None, None, Some(cloud)) => {
                     let openai = OpenAiTts::new(
                         &cloud.url,
@@ -2030,6 +2045,7 @@ mod local_fallback_tests {
                 url: "wss://example.invalid/tts".into(),
                 model: "seed-tts-2.0".into(),
                 voice: "zh_female_test".into(),
+                prompt_text: String::new(),
                 speed: 1.35,
             }),
             ..BuiltinModels::default()

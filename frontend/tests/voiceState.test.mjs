@@ -4188,4 +4188,106 @@ test("n191 语音中心首屏减负：链路就绪判定与已存云端卡片默
   }
 });
 
+test("n194: 自建声音克隆（gpt_sovits / indextts）局域网流式地址规范化、参考原话指纹与免密下拉显示", async () => {
+  const mod = await import("../src/voiceState.js");
+  // 从含未保存云端草稿密钥与公网地址切入 gpt_sovits 时清空草稿密钥、重置地址，且 gpt-sovits 不误填 default 音色
+  const fromCloudDraft = {
+    ...mod.emptyForm("tts"),
+    url: "https://api.openai.com/v1",
+    api_key: "sk-test-draft",
+    model: "gpt-4o-mini-tts",
+    voice: "alloy",
+  };
+  const switched = mod.applyDefaultTtsVoice(mod.switchKind("tts", fromCloudDraft, "gpt_sovits"), "gpt-sovits");
+  assert.equal(switched.kind, "gpt_sovits");
+  assert.equal(switched.url, "http://127.0.0.1:9880");
+  assert.equal(switched.api_key, "", "跨协议切入自建克隆必须清空未保存草稿密钥");
+  assert.equal(switched.model, "gpt-sovits");
+  assert.equal(switched.voice, "", "gpt-sovits 引擎保持空音色提示填真实 WAV 路径，不误填 default");
+  assert.equal(mod.sectionInputError("tts", switched), "请填写 N 卡端的参考音频路径（IndexTTS 可填 default）");
+
+  // 切换到 indextts 自动给 default，再切回 gpt-sovits 自动清除 default
+  const asIndexTts = mod.applyDefaultTtsVoice(switched, "indextts");
+  assert.equal(asIndexTts.voice, "default");
+  const backToSovits = mod.applyDefaultTtsVoice(asIndexTts, "gpt-sovits");
+  assert.equal(backToSovits.voice, "");
+
+  const lanForm = {
+    ...switched,
+    url: "http://192.168.8.66:9880",
+    voice: "voices/moss.wav",
+    prompt_text: "你好，我是 MOSS。",
+  };
+  assert.equal(mod.sectionInputError("tts", lanForm), "");
+  assert.equal(mod.finalUrl("tts", lanForm.url, lanForm.kind), "http://192.168.8.66:9880/tts");
+  const fpA = mod.sectionFingerprint("tts", lanForm);
+  const fpB = mod.sectionFingerprint("tts", { ...lanForm, prompt_text: "换一句参考台词" });
+  assert.notEqual(fpA, fpB, "修改参考音频原话后须触发重新测试指纹");
+
+  // 公网明文 HTTP、fc 开头域名、非 ULA IPv6 与裸 "/tts" 一律拦截；Tailscale 与 fd00::1 放行
+  assert.match(
+    mod.sectionInputError("tts", { ...lanForm, url: "http://public.example.com:9880" }),
+    /https:\/\//,
+  );
+  assert.match(
+    mod.sectionInputError("tts", { ...lanForm, url: "http://fcloud.example.com:9880" }),
+    /https:\/\//,
+  );
+  assert.match(
+    mod.sectionInputError("tts", { ...lanForm, url: "http://[fc::1]:9880" }),
+    /https:\/\//,
+  );
+  assert.match(
+    mod.sectionInputError("tts", { ...lanForm, url: "/tts" }),
+    /http:\/\/ 或 https:\/\//,
+  );
+  assert.equal(
+    mod.sectionInputError("tts", { ...lanForm, url: "http://100.88.2.9:9881", model: "indextts", voice: "default", prompt_text: "" }),
+    "",
+  );
+  assert.equal(
+    mod.sectionInputError("tts", { ...lanForm, url: "http://[fd12:3456::1]:9881", model: "indextts", voice: "default", prompt_text: "" }),
+    "",
+  );
+
+  // 状态回填与顶部混搭栏免密识别（局域网 N 卡免密不标“需配密钥”）
+  const savedStatus = {
+    models: {
+      tts: {
+        configured: true,
+        key_set: false,
+        active_id: "ncard",
+        kind: "gpt_sovits",
+        url: "http://192.168.8.66:9880/tts",
+        model: "indextts",
+        voice: "default",
+        prompt_text: "参考原话",
+        speed: 1,
+        profiles: [
+          {
+            id: "ncard",
+            name: "N卡 IndexTTS",
+            kind: "gpt_sovits",
+            url: "http://192.168.8.66:9880/tts",
+            model: "indextts",
+            voice: "default",
+            prompt_text: "参考原话",
+            speed: 1,
+            key_set: false,
+          },
+        ],
+      },
+    },
+    local: { tts: false, models: [] },
+  };
+  const hydrated = mod.builtinModelForm("tts", savedStatus.models.tts, "ncard");
+  assert.equal(hydrated.url, "http://192.168.8.66:9880");
+  assert.equal(hydrated.prompt_text, "参考原话");
+  const srcView = mod.builtinSectionSourceView("tts", savedStatus);
+  const opt = srcView.options.find((o) => o.value === "cloud:ncard");
+  assert.ok(opt);
+  assert.equal(opt.needsKey, false, "局域网自建克隆默认免密，不应提示需配密钥");
+});
+
+
 

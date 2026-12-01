@@ -10,6 +10,7 @@ use moss_voice_providers::audio_cpp::{AudioCppTts, AudioCppVoiceRef, AudioCppWor
 use moss_voice_providers::dashscope::DashscopeTts;
 use moss_voice_providers::doubao::{DoubaoAsr, DoubaoTts};
 use moss_voice_providers::edge::EdgeTts;
+use moss_voice_providers::gpt_sovits::GptSovitsTts;
 use moss_voice_providers::local::{
     AsrEngine, HELPER_FILE, LocalAsr, LocalHelper, LocalStreamingAsr, LocalTts, TtsEngine,
     VadEngine, VadParams,

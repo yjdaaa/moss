@@ -16,6 +16,7 @@ use moss_voice_providers::audio_cpp::{AudioCppTts, AudioCppWorker};
 use moss_voice_providers::dashscope::DashscopeTts;
 use moss_voice_providers::doubao::DoubaoTts;
 use moss_voice_providers::edge::EdgeTts;
+use moss_voice_providers::gpt_sovits::GptSovitsTts;
 use moss_voice_providers::local::{LocalHelper, LocalTts};
 use moss_voice_providers::openai::OpenAiTts;
 use moss_voice_providers::speech_cpp::{SpeechCppTts, SpeechCppWorker};
@@ -143,6 +144,7 @@ impl DesktopTtsBenchControl {
             ProviderKind::Doubao => "doubao",
             ProviderKind::Dashscope => "dashscope",
             ProviderKind::Edge => "edge",
+            ProviderKind::GptSovits => "gpt_sovits",
             ProviderKind::Openai => "openai",
         }
     }
@@ -250,6 +252,20 @@ impl DesktopTtsBenchControl {
                         .with_category(classify_tts_failure(&e).as_str())
                 })?)
             }
+            ProviderKind::GptSovits => Arc::new(
+                GptSovitsTts::new(
+                    &cloud.url,
+                    &key,
+                    &cloud.model,
+                    &cloud.voice,
+                    &cloud.prompt_text,
+                    speed,
+                )
+                .map_err(|e| {
+                    DebugTtsBenchError::new(400, "cloud_tts_invalid", e.to_string())
+                        .with_category(classify_tts_failure(&e).as_str())
+                })?,
+            ),
             ProviderKind::Openai => Arc::new(
                 OpenAiTts::new(&cloud.url, &key, &cloud.model, &cloud.voice, speed).map_err(
                     |e| {
@@ -644,6 +660,8 @@ impl DebugTtsBenchControl for DesktopTtsBenchControl {
                 .ok()
                 .flatten()
                 .is_some_and(|k| !k.trim().is_empty());
+            let ready =
+                key_set || matches!(cloud.kind, ProviderKind::Edge | ProviderKind::GptSovits);
             models.push(DebugTtsModelEntry {
                 id: "cloud".to_owned(),
                 label: format!(
@@ -654,8 +672,8 @@ impl DebugTtsBenchControl for DesktopTtsBenchControl {
                 kind: "cloud".to_owned(),
                 provider: Self::provider_slug(cloud.kind).to_owned(),
                 installed: true,
-                ready: key_set,
-                reason: (!key_set).then(|| "未填写云端合成密钥".to_owned()),
+                ready,
+                reason: (!ready).then(|| "未填写云端合成密钥".to_owned()),
                 voice: cloud.voice.clone(),
                 speed: cloud.speed.clamp(0.5, 2.0),
                 speed_adjustable: true,
@@ -809,6 +827,7 @@ mod tests {
             url: "wss://openspeech.example.invalid/tts".into(),
             model: "seed-tts-2.0".into(),
             voice: "zh_female_test".into(),
+            prompt_text: String::new(),
             speed: 1.3,
         });
         moss_voice::settings::save(&settings_file, &st).unwrap();
@@ -877,6 +896,7 @@ mod tests {
             url: "wss://openspeech.example.invalid/tts".into(),
             model: "seed-tts-2.0".into(),
             voice: "zh_female_test".into(),
+            prompt_text: String::new(),
             speed: 1.0,
         });
         moss_voice::settings::save(&settings_file, &st).unwrap();

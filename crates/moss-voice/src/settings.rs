@@ -70,9 +70,12 @@ pub struct BuiltinProvider {
     pub kind: ProviderKind,
     pub url: String,
     pub model: String,
-    /// 合成音色（只用于语音合成）
+    /// 合成音色（只用于语音合成；自建克隆模式下存参考音频路径）
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub voice: String,
+    /// 自建声音克隆参考音频对应的原话台词（仅 `gpt_sovits` 使用，可留空）
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub prompt_text: String,
     /// 合成语速（只用于语音合成）
     #[serde(default = "default_speed")]
     pub speed: f32,
@@ -2896,6 +2899,7 @@ mod tests {
                     url: "https://llm.test/v1".into(),
                     model: "m".into(),
                     voice: String::new(),
+                    prompt_text: String::new(),
                     speed: 1.0,
                 }),
                 asr: None,
@@ -2904,6 +2908,7 @@ mod tests {
                     url: "wss://tts.test/api/v3/tts/bidirection".into(),
                     model: "seed-tts-2.0".into(),
                     voice: "v".into(),
+                    prompt_text: String::new(),
                     speed: 1.2,
                 }),
                 ..BuiltinModels::default()
@@ -3107,6 +3112,7 @@ mod tests {
             url: url.into(),
             model: "m".into(),
             voice: "v".into(),
+            prompt_text: String::new(),
             speed: 1.0,
         };
         let mut voice = VoiceSettings::default();

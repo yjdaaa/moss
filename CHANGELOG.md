@@ -3,6 +3,14 @@
 代码修复与功能变更记录，格式参考 Keep a Changelog；条目要求见 [`AGENTS.md`](AGENTS.md)“变更记录”。
 
 ## [Unreleased]
+
+### 语音合成支持直连本机或局域网 N 卡上的 GPT-SoVITS 与 IndexTTS 流式声音克隆（2026-12-01）
+
+- **现象**：用户希望在自备 NVIDIA 显卡机器上运行开源 GPT-SoVITS 或 IndexTTS 用于 MOSS 实时语音对话，但原有 OpenAI 兼容合成接口需等整句 WAV 生成完毕才开始播放且与原生 `api_v2.py` 协议不匹配。
+- **根因与修复**：按内置语音技术书 n194：① 新增 `ProviderKind::GptSovits` 与 `GptSovitsTts`（直连 `POST <base>/tts` 开启 `streaming_mode:true`，增量解析流式 WAV 头逐块推送音频、打断即断连，强制 `.no_proxy()` 放行本机/局域网/组网段 `http://` 并拦截公网明文 HTTP），`BuiltinProvider` 新增可选 `prompt_text` 存参考音频原话；② 语音中心合成接口下拉与厂商预设新增「GPT-SoVITS / IndexTTS（自建克隆 · N卡流式）」，并附零额外 Web 框架依赖的 N 卡端启动脚本 `scripts/voice-bridge/indextts_server.py`（自动适配 IndexTTS 2.5/2.0 流式生成、FP16 与目录沙箱）；默认值与安全门禁不变。
+- **验证**：`node scripts/verify.mjs --finish` 通过（覆盖 `gpt_sovits` 流式分块与边界单测、`models` / `builtin` 往返单测、前端 `n194` 状态单测、浏览器测试及 `indextts_server.py --mock-sine` 实跑协议联调）；真实 N 卡权重待用户环境联调（`unverified`）。
+- **关联**：`crates/moss-voice-providers/src/{gpt_sovits,lib}.rs`、`crates/moss-voice/src/{models,settings,builtin}.rs`、`crates/moss-voice-host/src/builtin/{models,conversation,chain_test,tts_bench}.rs`、`frontend/src/voiceState/{sections,modelSources}.js`、`frontend/src/components/voice-builtin/BuiltinModelGroup.jsx`、`scripts/voice-bridge/indextts_server.py`。
+
 ### 修复工作流可续雕与结果未知状态摘要、补齐未连接预览确认提示及收敛激光工具瘦身范围（2026-12-01）
 
 - **现象**：n192 / r86 中 `describe_workflow_status` 把 `can_resume=true` 的已取消任务也说成不可继续、把 `phase="result_unknown"` 报成普通已失败且 `recent` 开头仍说“没有正在加工的任务”，`DESKTOP_PREVIEW_UNCONNECTED_HINT` 漏带“用户确认前不要发送”，`outcome_for_model` 误对第三方 MCP 工具裁删 `workflows` 等字段，状态摘要正文仍混入 `wf-…` 编号且口语 50 字上限未豁免安全警告与危险材料拒绝。

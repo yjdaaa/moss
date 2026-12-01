@@ -399,6 +399,7 @@ mod commit_tests {
             url: "https://openrouter.ai/api/v1".into(),
             model: "openai/gpt-4o-mini".into(),
             voice: String::new(),
+            prompt_text: String::new(),
             speed: 1.0,
         });
         {
@@ -435,6 +436,7 @@ mod commit_tests {
             url: "https://api.deepseek.com/v1".into(),
             model: "deepseek-chat".into(),
             voice: String::new(),
+            prompt_text: String::new(),
             speed: 1.0,
         });
         {

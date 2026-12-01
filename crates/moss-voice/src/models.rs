@@ -80,6 +80,8 @@ pub enum ProviderKind {
     Dashscope,
     /// 微软 Edge 在线朗读免费语音合成（WebSocket 非官方接口，免密钥，随时可能失效）
     Edge,
+    /// 自建声音克隆流式语音合成（本机或局域网 N 卡上的 GPT-SoVITS `api_v2.py` / IndexTTS 兼容服务）
+    GptSovits,
 }
 
 impl ProviderKind {
@@ -87,6 +89,12 @@ impl ProviderKind {
         *self == Self::Openai
     }
 }
+
+/// 自建声音克隆服务默认地址与可选引擎标识（GPT-SoVITS `api_v2.py` / IndexTTS 流式兼容服务）。
+pub const GPT_SOVITS_DEFAULT_URL: &str = "http://127.0.0.1:9880";
+pub const GPT_SOVITS_TTS_URL: &str = "http://127.0.0.1:9880/tts";
+pub const GPT_SOVITS_DEFAULT_MODEL: &str = "gpt-sovits";
+pub const GPT_SOVITS_MODELS: [&str; 2] = [GPT_SOVITS_DEFAULT_MODEL, "indextts"];
 
 /// 微软 Edge 在线朗读免费语音合成默认地址、模型标识与常用中文音色（n167，非官方接口，免密钥）。
 pub const EDGE_TTS_URL: &str =
@@ -428,6 +436,8 @@ pub struct SectionInput {
     #[serde(default)]
     pub voice: String,
     #[serde(default)]
+    pub prompt_text: String,
+    #[serde(default)]
     pub speed: Option<f64>,
 }
 
@@ -451,6 +461,7 @@ impl std::fmt::Debug for SectionInput {
             )
             .field("model", &self.model)
             .field("voice", &self.voice)
+            .field("prompt_text", &self.prompt_text)
             .field("speed", &self.speed)
             .finish()
     }
@@ -486,6 +497,7 @@ pub struct ResolvedSection {
     pub api_key: String,
     pub model: String,
     pub voice: String,
+    pub prompt_text: String,
     pub speed: f64,
 }
 
@@ -498,6 +510,7 @@ impl std::fmt::Debug for ResolvedSection {
             .field("api_key", &if self.api_key.is_empty() { "" } else { "***" })
             .field("model", &self.model)
             .field("voice", &self.voice)
+            .field("prompt_text", &self.prompt_text)
             .field("speed", &self.speed)
             .finish()
     }
@@ -513,6 +526,7 @@ impl ResolvedSection {
         self.api_key.hash(&mut hasher);
         self.model.hash(&mut hasher);
         self.voice.hash(&mut hasher);
+        self.prompt_text.hash(&mut hasher);
         self.speed.to_bits().hash(&mut hasher);
         hasher.finish()
     }
@@ -823,6 +837,15 @@ pub fn saved_provider_matches_input(
     if saved.kind == ProviderKind::Edge || input.kind == ProviderKind::Edge {
         return false;
     }
+    if saved.kind == ProviderKind::GptSovits || input.kind == ProviderKind::GptSovits {
+        if saved.kind != ProviderKind::GptSovits || input.kind != ProviderKind::GptSovits {
+            return false;
+        }
+        let Ok(target) = validate_gpt_sovits_url(&input.url) else {
+            return false;
+        };
+        return gpt_sovits_tts_url(&saved.url) == target;
+    }
     if saved.kind == ProviderKind::Doubao || input.kind == ProviderKind::Doubao {
         if saved.kind != ProviderKind::Doubao || input.kind != ProviderKind::Doubao {
             return false;
@@ -855,7 +878,7 @@ pub fn saved_provider_matches_input(
     let target_url = match input.kind {
         ProviderKind::Dashscope => dashscope_tts_url(&input.url),
         ProviderKind::Openai => models_list_url(&input.url),
-        ProviderKind::Doubao | ProviderKind::Edge => unreachable!(),
+        ProviderKind::Doubao | ProviderKind::Edge | ProviderKind::GptSovits => unreachable!(),
     };
     if target_url.is_empty() {
         return false;
@@ -981,6 +1004,21 @@ pub fn resolve_list_request(
                 api_key: String::new(),
             })
         }
+        ProviderKind::GptSovits => {
+            if section != Section::Tts {
+                return Err(format!(
+                    "{}：自建克隆流式接口仅用于语音合成",
+                    section.label()
+                ));
+            }
+            let url = validate_gpt_sovits_url(&input.url)?;
+            Ok(ResolvedListRequest {
+                section,
+                kind: ProviderKind::GptSovits,
+                url,
+                api_key: input.api_key.trim().to_owned(),
+            })
+        }
     }
 }
 
@@ -989,6 +1027,7 @@ pub fn is_blank(input: &SectionInput) -> bool {
     input.url.trim().is_empty()
         && input.model.trim().is_empty()
         && input.api_key.trim().is_empty()
+        && input.prompt_text.trim().is_empty()
         && (input.kind.is_openai() || input.voice.trim().is_empty())
 }
 
@@ -1021,7 +1060,147 @@ pub fn resolve_builtin(
         ProviderKind::Doubao => resolve_doubao(section, input).map(Some),
         ProviderKind::Dashscope => resolve_dashscope(section, input).map(Some),
         ProviderKind::Edge => resolve_edge(section, input).map(Some),
+        ProviderKind::GptSovits => resolve_gpt_sovits(section, input).map(Some),
     }
+}
+
+fn is_private_or_loopback_host(host: &str) -> bool {
+    let trimmed = host.trim().trim_start_matches('[').trim_end_matches(']');
+    if is_loopback_host(trimmed) {
+        return true;
+    }
+    match trimmed.parse::<std::net::IpAddr>() {
+        Ok(std::net::IpAddr::V4(v4)) => {
+            let octets = v4.octets();
+            v4.is_loopback()
+                || v4.is_private()
+                || v4.is_link_local()
+                || (octets[0] == 100 && (octets[1] & 0b1100_0000) == 64)
+        }
+        Ok(std::net::IpAddr::V6(v6)) => {
+            let first = v6.segments()[0];
+            v6.is_loopback() || (first & 0xfe00) == 0xfc00 || (first & 0xffc0) == 0xfe80
+        }
+        Err(_) => false,
+    }
+}
+
+/// 规范化自建克隆服务地址为完整 `/tts` 端点；空串使用默认 `http://127.0.0.1:9880/tts`。
+pub fn gpt_sovits_tts_url(raw: &str) -> String {
+    let cleaned = clean_scheme_and_whitespace(raw);
+    let trimmed = cleaned.trim_end_matches('/');
+    if trimmed.is_empty() {
+        return GPT_SOVITS_TTS_URL.to_owned();
+    }
+    if trimmed
+        .chars()
+        .any(|c| c.is_whitespace() || c == '<' || c == '>')
+    {
+        return trimmed.to_owned();
+    }
+    let Ok(parsed) = reqwest::Url::parse(trimmed) else {
+        return trimmed.to_owned();
+    };
+    if !parsed.username().is_empty()
+        || parsed.password().is_some()
+        || parsed.query().is_some()
+        || parsed.fragment().is_some()
+        || parsed.host_str().is_none()
+    {
+        return trimmed.to_owned();
+    }
+    let origin = match parsed.port() {
+        Some(port) => format!(
+            "{}://{}:{port}",
+            parsed.scheme(),
+            parsed.host_str().unwrap_or_default()
+        ),
+        None => format!(
+            "{}://{}",
+            parsed.scheme(),
+            parsed.host_str().unwrap_or_default()
+        ),
+    };
+    let mut path = parsed.path().trim_end_matches('/');
+    for suffix in ["/v1/audio/speech", "/audio/speech", "/v1", "/tts"] {
+        if let Some(stripped) = path.strip_suffix(suffix) {
+            path = stripped.trim_end_matches('/');
+            break;
+        }
+    }
+    format!("{origin}{path}/tts")
+}
+
+/// 校验自建克隆服务地址并返回规范化后的 `/tts` 端点（本机与局域网私网允许 `http://`，公网要求 `https://`）。
+pub fn validate_gpt_sovits_url(raw: &str) -> Result<String, String> {
+    let url = gpt_sovits_tts_url(raw);
+    if !(url.starts_with("http://") || url.starts_with("https://")) {
+        return Err("语音合成：地址必须以 http:// 或 https:// 开头".into());
+    }
+    if url
+        .chars()
+        .any(|c| c.is_whitespace() || c == '<' || c == '>' || c.is_control())
+    {
+        return Err("语音合成：地址包含空白或占位符".into());
+    }
+    let parsed = reqwest::Url::parse(&url).map_err(|_| "语音合成：地址格式无效".to_owned())?;
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err("语音合成：地址不能包含账号或密码".into());
+    }
+    if parsed.query().is_some() || parsed.fragment().is_some() {
+        return Err("语音合成：地址不能包含查询参数（?）或片段（#）".into());
+    }
+    let host = parsed
+        .host_str()
+        .ok_or_else(|| "语音合成：地址缺少主机名".to_owned())?;
+    if parsed.scheme() == "http" && !is_private_or_loopback_host(host) {
+        return Err(
+            "语音合成：自建克隆公网地址必须以 https:// 开头（仅本机或局域网 N 卡地址允许 http://）"
+                .into(),
+        );
+    }
+    Ok(url)
+}
+
+fn resolve_gpt_sovits(section: Section, input: &SectionInput) -> Result<ResolvedSection, String> {
+    if section != Section::Tts {
+        return Err(format!(
+            "{}：自建克隆流式接口仅用于语音合成",
+            section.label()
+        ));
+    }
+    let url = validate_gpt_sovits_url(&input.url)?;
+    let model = input.model.trim();
+    let model = if model.is_empty() {
+        GPT_SOVITS_DEFAULT_MODEL.to_owned()
+    } else {
+        model.to_owned()
+    };
+    let voice = input.voice.trim().to_owned();
+    if voice.is_empty() {
+        return Err("语音合成：请填写 N 卡端的参考音频路径（IndexTTS 可填 default）".into());
+    }
+    if voice.len() > 512 || voice.chars().any(char::is_control) {
+        return Err("语音合成：参考音频路径过长或包含非法字符".into());
+    }
+    let prompt_text = input.prompt_text.trim().to_owned();
+    if prompt_text.chars().count() > 500 || prompt_text.chars().any(char::is_control) {
+        return Err("语音合成：参考音频原话不能超过 500 字或包含控制字符".into());
+    }
+    let speed = input.speed.unwrap_or(1.0);
+    if !(0.5..=2.0).contains(&speed) {
+        return Err("语音合成：自建克隆语速须在 0.5 ~ 2.0 之间".into());
+    }
+    Ok(ResolvedSection {
+        section,
+        kind: ProviderKind::GptSovits,
+        url,
+        api_key: input.api_key.trim().to_owned(),
+        model,
+        voice,
+        prompt_text,
+        speed,
+    })
 }
 
 fn validate_edge_tts_url(raw: &str) -> Result<String, String> {
@@ -1082,6 +1261,7 @@ fn resolve_edge(section: Section, input: &SectionInput) -> Result<ResolvedSectio
         api_key: String::new(),
         model,
         voice,
+        prompt_text: String::new(),
         speed,
     })
 }
@@ -1127,6 +1307,7 @@ fn resolve_dashscope(section: Section, input: &SectionInput) -> Result<ResolvedS
         api_key: input.api_key.trim().to_owned(),
         model,
         voice,
+        prompt_text: String::new(),
         speed,
     })
 }
@@ -1182,6 +1363,7 @@ fn resolve_doubao(section: Section, input: &SectionInput) -> Result<ResolvedSect
         api_key: input.api_key.trim().to_owned(),
         model,
         voice,
+        prompt_text: String::new(),
         speed,
     })
 }
@@ -1224,6 +1406,7 @@ fn resolve_openai(
         api_key: input.api_key.trim().to_owned(),
         model,
         voice,
+        prompt_text: String::new(),
         speed,
     }))
 }
@@ -2596,6 +2779,19 @@ pub fn list_models(resolved: &ResolvedListRequest) -> ModelsListResult {
             presets,
             std::collections::BTreeMap::new(),
             "微软 Edge 免费朗读接口无需模型名，已列出常用中文音色".into(),
+        );
+    }
+    if resolved.kind == ProviderKind::GptSovits {
+        let presets: Vec<String> = GPT_SOVITS_MODELS
+            .iter()
+            .map(|item| (*item).to_owned())
+            .collect();
+        return finish(
+            true,
+            None,
+            presets,
+            std::collections::BTreeMap::new(),
+            "已列出支持的自建克隆引擎（GPT-SoVITS api_v2.py 与 IndexTTS 流式服务）".into(),
         );
     }
     let cline_llm = section == Section::Llm && is_cline_api_url(&resolved.url);
@@ -4176,5 +4372,53 @@ mod tests {
             jev_models_list_url(DEFAULT_LOCAL_LAYA_DECISIONS_URL),
             "http://127.0.0.1:18090/v1/models"
         );
+    }
+
+    #[test]
+    fn gpt_sovits_resolves_lan_url_prompt_text_and_rejects_public_http() {
+        let lan_input = SectionInput {
+            kind: ProviderKind::GptSovits,
+            url: "http://192.168.8.50:9880".into(),
+            model: String::new(),
+            voice: "voices/moss.wav".into(),
+            prompt_text: "你好，我是 MOSS。".into(),
+            speed: Some(1.1),
+            ..Default::default()
+        };
+        let resolved = resolve_builtin(Section::Tts, &lan_input).unwrap().unwrap();
+        assert_eq!(resolved.kind, ProviderKind::GptSovits);
+        assert_eq!(resolved.url, "http://192.168.8.50:9880/tts");
+        assert_eq!(resolved.model, GPT_SOVITS_DEFAULT_MODEL);
+        assert_eq!(resolved.voice, "voices/moss.wav");
+        assert_eq!(resolved.prompt_text, "你好，我是 MOSS。");
+
+        let mut changed_prompt = lan_input.clone();
+        changed_prompt.prompt_text = "换一句参考台词".into();
+        let resolved_b = resolve_builtin(Section::Tts, &changed_prompt)
+            .unwrap()
+            .unwrap();
+        assert_ne!(resolved.fingerprint(), resolved_b.fingerprint());
+
+        // 公网明文 HTTP 拒绝，Tailscale 100.64.0.0/10 放行
+        let pub_http = SectionInput {
+            kind: ProviderKind::GptSovits,
+            url: "http://tts.example.com:9880".into(),
+            voice: "default".into(),
+            ..Default::default()
+        };
+        assert!(resolve_builtin(Section::Tts, &pub_http).is_err());
+
+        let tailscale_in = SectionInput {
+            kind: ProviderKind::GptSovits,
+            url: "http://100.90.1.8:9881".into(),
+            model: "indextts".into(),
+            voice: "default".into(),
+            ..Default::default()
+        };
+        let ts_resolved = resolve_builtin(Section::Tts, &tailscale_in)
+            .unwrap()
+            .unwrap();
+        assert_eq!(ts_resolved.url, "http://100.90.1.8:9881/tts");
+        assert_eq!(ts_resolved.model, "indextts");
     }
 }

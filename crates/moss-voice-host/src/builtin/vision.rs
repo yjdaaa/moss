@@ -859,6 +859,7 @@ mod vision_credentials_tests {
             url: "https://llm.example.test/v1".into(),
             model: "main-model".into(),
             voice: String::new(),
+            prompt_text: String::new(),
             speed: 1.0,
         }
     }

@@ -231,6 +231,20 @@ impl BuiltinVoice {
                     Arc::new(tts),
                     format!("微软 Edge {}{}", cloud.voice, fallback_note(&missing_tts)),
                 ))
+            } else if cloud.kind == ProviderKind::GptSovits {
+                let tts = GptSovitsTts::new(
+                    &cloud.url,
+                    &key,
+                    &cloud.model,
+                    &cloud.voice,
+                    &cloud.prompt_text,
+                    cloud.speed,
+                )
+                .map_err(|e| e.to_string())?;
+                Ok((
+                    Arc::new(tts),
+                    format!("自建克隆 {}{}", cloud.model, fallback_note(&missing_tts)),
+                ))
             } else {
                 let tts = OpenAiTts::new(&cloud.url, &key, &cloud.model, &cloud.voice, cloud.speed)
                     .map_err(|e| e.to_string())?;

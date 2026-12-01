@@ -843,6 +843,7 @@ impl BuiltinVoice {
             api_key: api_key.clone(),
             model: llm_model.clone(),
             voice: String::new(),
+            prompt_text: String::new(),
             speed: 1.0,
         };
         let tts_resolved = moss_voice::models::ResolvedSection {
@@ -852,6 +853,7 @@ impl BuiltinVoice {
             api_key: api_key.clone(),
             model: tts_model,
             voice: tts_voice,
+            prompt_text: String::new(),
             speed: tts_speed as f64,
         };
         if target == "llm" {

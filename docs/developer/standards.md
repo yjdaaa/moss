@@ -21,7 +21,7 @@
 | `crates/moss-xiaozhi-proto` | 小智设备协议：消息、音频帧、设备 token、OTA |
 | `crates/moss-xiaozhi-display` | 小智彩屏渲染、护目镜小机器人动图、中文字库与全屏画风/唤醒词 `assets.bin` 纯构造（零网络与异步依赖） |
 | `crates/moss-voice-server` | 内置语音服务：OTA / WebSocket、设备允许、会话、插件（仅桌面） |
-| `crates/moss-voice-providers` | ASR / LLM / TTS 提供方（OpenAI 兼容、本地模型 `moss-voice-local` / `speech.cpp` / `audio.cpp`、豆包流式、千问 / 百炼原生 SSE 流式合成与声音克隆） |
+| `crates/moss-voice-providers` | ASR / LLM / TTS 提供方（OpenAI 兼容、本地模型 `moss-voice-local` / `speech.cpp` / `audio.cpp`、豆包流式、千问 / 百炼原生 SSE 流式合成与声音克隆、微软 Edge 免费朗读、自建 GPT-SoVITS / IndexTTS 流式克隆） |
 | `crates/moss-voice` | 语音中心设置与链路切换（官方 / 内置）、内置服务的模型配置与本地模型管理（仅桌面） |
 | `crates/moss-voice-host` | 内置语音与长期记忆宿主总装配（零 Tauri/UI 依赖，`BuiltinVoice` / `ContextHost` 编排，仅桌面） |
 | `crates/moss-voice-local-proto` | 与本地模型 helper 的帧协议 |
@@ -36,6 +36,7 @@
 | `scripts/voice-helper/` | 带语音 helper 的专用安装包构建、包内容核查、原生依赖许可审计与源码收集（NV18） |
 | `scripts/speaker/` | 声纹标定与 helper 实测（NV16） |
 | `scripts/voice-bench/` | 整条语音链路实测的说话片段生成与结果汇总（配合 `moss-voice-server` 的 `real_local_chain_matrix`）；`endpoint-review.mjs` 从完整过程记录统计判停抢话与白等（n112） |
+| `scripts/voice-bridge/` | N 卡自建开源克隆模型流式兼容服务端脚本（`indextts_server.py`，将 IndexTTS / IndexTTS2 暴露为兼容 `api_v2` `/tts` 的 HTTP chunked WAV 流） |
 | `scripts/laser-bench/` | 激光雕刻机 AI 自主测试（L0 隔离回环模拟机全自动与不变量检查、L1 真机只读白名单核对与脱敏归档，r74） |
 | `scripts/tests/` | 脚本单测，CI 以 `node --test scripts/tests/*.test.mjs` 运行 |
 | `.githooks/` | 受管本地 Git 钩子（`pre-commit`、`commit-msg`），通过 `node scripts/verify.mjs --install-hooks` 启用 |

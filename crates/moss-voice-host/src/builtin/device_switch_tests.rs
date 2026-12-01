@@ -155,6 +155,7 @@ fn builtin_voice_starts_cleanly_when_migrated_music_dir_and_speaker_model_are_mi
             url: "https://llm.example.test/v1".into(),
             model: "gpt-test".into(),
             voice: String::new(),
+            prompt_text: String::new(),
             speed: 1.0,
         }),
         asr: Some(BuiltinProvider {
@@ -162,6 +163,7 @@ fn builtin_voice_starts_cleanly_when_migrated_music_dir_and_speaker_model_are_mi
             url: "https://asr.example.test/v1/audio/transcriptions".into(),
             model: "whisper-1".into(),
             voice: String::new(),
+            prompt_text: String::new(),
             speed: 1.0,
         }),
         tts: Some(BuiltinProvider {
@@ -169,6 +171,7 @@ fn builtin_voice_starts_cleanly_when_migrated_music_dir_and_speaker_model_are_mi
             url: "https://tts.example.test/v1/audio/speech".into(),
             model: "tts-1".into(),
             voice: "alloy".into(),
+            prompt_text: String::new(),
             speed: 1.0,
         }),
         ..BuiltinModels::default()
@@ -375,6 +378,7 @@ fn models_list_uses_stored_section_secret_without_echoing_it() {
         url: format!("http://127.0.0.1:{port}/v1/audio/transcriptions"),
         model: "FunAudioLLM/SenseVoiceSmall".into(),
         voice: String::new(),
+        prompt_text: String::new(),
         speed: 1.0,
     });
     moss_voice::settings::save(&builtin.settings_file(), &settings).unwrap();
@@ -1171,6 +1175,7 @@ fn service_start_and_stop_are_traced_with_every_local_model_kind() {
         url: url.into(),
         model: model.into(),
         voice: "alloy".into(),
+        prompt_text: String::new(),
         speed: 1.0,
     };
     let mut voice_settings = moss_voice::VoiceSettings {

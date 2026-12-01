@@ -7,6 +7,7 @@ import {
   CLOUD_VENDOR_PRESETS,
   DASHSCOPE_MODEL_OPTIONS,
   DOUBAO_MODEL_OPTIONS,
+  GPT_SOVITS_MODEL_OPTIONS,
   SECTIONS,
   VOICE_START_NEW_PROFILE_EVENT,
   alibabaOpenaiTtsMismatch,
@@ -31,6 +32,7 @@ import {
   inferVendorShortName,
   isDashscope,
   isEdge,
+  isGptSovits,
   isSectionBlank,
   llmBenchmarkHintFor,
   modelsListError,
@@ -103,7 +105,8 @@ function BuiltinModelGroup({ section, builtin }) {
   const doubao = isDoubao(form);
   const dashscope = isDashscope(form);
   const edge = isEdge(form);
-  const presetKind = doubao || dashscope || edge;
+  const gptSovits = isGptSovits(form);
+  const presetKind = doubao || dashscope || edge || gptSovits;
   const sourceView = builtinSectionSourceView(section, status);
   const localOn = sourceView.localOn;
   const sectionBusy = Boolean(busy || localBusy);
@@ -129,9 +132,11 @@ function BuiltinModelGroup({ section, builtin }) {
     ? DOUBAO_MODEL_OPTIONS[section] || []
     : dashscope
       ? DASHSCOPE_MODEL_OPTIONS[section] || []
-      : liveItems && liveItems.length > 0
-        ? liveItems
-        : presetOptions;
+      : gptSovits
+        ? GPT_SOVITS_MODEL_OPTIONS[section] || []
+        : liveItems && liveItems.length > 0
+          ? liveItems
+          : presetOptions;
   const modelSections = !presetKind && !usingPresets
     ? remoteModels.key === currentListKey && remoteModels.ok !== null
       ? remoteModels.modelSections
@@ -682,13 +687,18 @@ function BuiltinModelGroup({ section, builtin }) {
       profile_id: targetPid,
       name: isCustom ? "" : preset.name || "",
     };
-    if (preset.kind === "doubao" || preset.kind === "dashscope" || preset.kind === "edge") {
+    if (
+      preset.kind === "doubao" ||
+      preset.kind === "dashscope" ||
+      preset.kind === "edge" ||
+      preset.kind === "gpt_sovits"
+    ) {
       nextForm = switchKind(section, nextForm, preset.kind);
       if (preset.url) nextForm.url = preset.url;
       if (preset.model) nextForm.model = preset.model;
       if (section === "tts") {
         nextForm = applyDefaultTtsVoice(nextForm, nextForm.model);
-        if (preset.voice) nextForm.voice = preset.voice;
+        if (preset.voice !== undefined) nextForm.voice = preset.voice;
       }
     } else {
       nextForm.url = isCustom ? "" : preset.url || "";
@@ -704,7 +714,7 @@ function BuiltinModelGroup({ section, builtin }) {
     setFiltering(false);
     setTest(null);
     setResult(null);
-    if (!isDoubao(nextForm) && !isDashscope(nextForm) && !isEdge(nextForm) && nextForm.url) {
+    if (!isDoubao(nextForm) && !isDashscope(nextForm) && !isEdge(nextForm) && !isGptSovits(nextForm) && nextForm.url) {
       void fetchModels({ auto: true, nextForm });
     }
   };
@@ -943,7 +953,17 @@ function BuiltinModelGroup({ section, builtin }) {
             <select
               className="text-input"
               disabled={cloning}
-              value={doubao ? "doubao" : dashscope ? "dashscope" : edge ? "edge" : "openai"}
+              value={
+                doubao
+                  ? "doubao"
+                  : dashscope
+                    ? "dashscope"
+                    : edge
+                      ? "edge"
+                      : gptSovits
+                        ? "gpt_sovits"
+                        : "openai"
+              }
               onChange={(e) => {
                 setForm((all) => {
                   const switched = switchKind(section, all, e.target.value);
@@ -962,6 +982,7 @@ function BuiltinModelGroup({ section, builtin }) {
               {section === "tts" && (
                 <>
                   <option value="dashscope">千问 / 百炼（流式合成 · 支持声音克隆）</option>
+                  <option value="gpt_sovits">GPT-SoVITS / IndexTTS（自建克隆 · N卡流式）</option>
                   <option value="edge">微软 Edge（免费 · 非官方接口，可能随时失效）</option>
                 </>
               )}
@@ -972,7 +993,15 @@ function BuiltinModelGroup({ section, builtin }) {
           <div className="voice-field voice-wide">
             <div className="voice-field-head">
               <label htmlFor={n("model-url")}>
-                地址（{doubao ? "豆包 WebSocket 地址，一般不用改" : dashscope ? "千问或百炼地址，填根域名或大模型地址会自动转换" : current.hint}）
+                地址（
+                {doubao
+                  ? "豆包 WebSocket 地址，一般不用改"
+                  : dashscope
+                    ? "千问或百炼地址，填根域名或大模型地址会自动转换"
+                    : gptSovits
+                      ? "N 卡服务地址，如 http://<局域网IP>:9880（自动补 /tts）"
+                      : current.hint}
+                ）
               </label>
               {!doubao && peerCloud.reusable && (
                 <button
@@ -999,7 +1028,7 @@ function BuiltinModelGroup({ section, builtin }) {
         )}
         {!edge && (
           <label>
-            <span>{doubao || dashscope ? "API Key" : "密钥"}</span>
+            <span>{doubao || dashscope ? "API Key" : gptSovits ? "密钥（可选）" : "密钥"}</span>
             <input
               className="text-input"
               type="password"
@@ -1010,7 +1039,9 @@ function BuiltinModelGroup({ section, builtin }) {
                   ? "控制台 API Key；旧版控制台填“APP ID:Access Token”"
                   : dashscope && !ownKeySet && !peerKeySet
                     ? "千问 / 百炼按量付费 API Key（sk- 开头）"
-                    : builtinKeyPlaceholder(effectiveEntry, peerCloud.sameOrigin, form, section)
+                    : gptSovits && !ownKeySet
+                      ? "局域网免密留空；服务端设了 --api-key 时填写"
+                      : builtinKeyPlaceholder(effectiveEntry, peerCloud.sameOrigin, form, section)
               }
               onChange={(e) => update("api_key", e.target.value)}
               autoComplete="new-password"
@@ -1031,7 +1062,9 @@ function BuiltinModelGroup({ section, builtin }) {
             }}
           >
             <div className="voice-field-head">
-              <label htmlFor={n("model-name")}>{doubao ? "资源 ID（留空用默认）" : "模型"}</label>
+              <label htmlFor={n("model-name")}>
+                {doubao ? "资源 ID（留空用默认）" : gptSovits ? "克隆引擎" : "模型"}
+              </label>
               {!presetKind && (
                 <button
                   type="button"
@@ -1066,7 +1099,9 @@ function BuiltinModelGroup({ section, builtin }) {
                     ? "下拉选择或手动填写资源 ID"
                     : dashscope
                       ? "下拉选择或手动填写千问 / 百炼语音模型"
-                      : usingPresets
+                      : gptSovits
+                        ? "选 gpt-sovits 或 indextts"
+                        : usingPresets
                         ? `已预置 ${allOptions.length} 个常用模型，点击选择或填密钥读取全量`
                         : allOptions.length > 0
                           ? onlyMatched && matchedOptions.length < allOptions.length
@@ -1120,7 +1155,9 @@ function BuiltinModelGroup({ section, builtin }) {
                           ? `常用资源 ID（${allOptions.length} 个）`
                           : dashscope
                             ? `支持流式合成与声音克隆的模型（${allOptions.length} 个）`
-                            : matchedOptions.length === 0
+                            : gptSovits
+                              ? `自建声音克隆流式引擎（${allOptions.length} 个）`
+                              : matchedOptions.length === 0
                               ? onlyMatched
                                 ? `该服务商返回的 ${allOptions.length} 个模型均为大模型，无${current.label}模型`
                                 : `未发现专用${current.label}模型，已显示全部 ${allOptions.length} 个`
@@ -1226,7 +1263,9 @@ function BuiltinModelGroup({ section, builtin }) {
                           : canCloneVoice
                             ? "音色 ID（系统音色或克隆音色）"
                             : "系统音色"
-                        : "音色（可下拉选常用或手填）"}
+                        : gptSovits
+                          ? "参考音频路径（N 卡端 WAV 路径）"
+                          : "音色（可下拉选常用或手填）"}
                   </label>
                   {canCloneVoice && (
                     <>
@@ -1262,9 +1301,13 @@ function BuiltinModelGroup({ section, builtin }) {
                         ? canCloneVoice
                           ? "点右上角“上传录音克隆音色”生成专属音色 ID"
                           : "填写系统音色名称"
-                        : voiceOptions[0]
-                          ? `如 ${voiceOptions[0].id}`
-                          : "填写或下拉选择音色"
+                        : gptSovits
+                          ? String(form.model || "").toLowerCase() === "indextts"
+                            ? "默认填 default，或填 N 卡上的 WAV 文件名"
+                            : "如 voices/ref.wav（N 卡机器上的参考音频路径）"
+                          : voiceOptions[0]
+                            ? `如 ${voiceOptions[0].id}`
+                            : "填写或下拉选择音色"
                     }
                     onFocus={() => {
                       if (!hideEmptyVoiceToggle) setVoiceMenuOpen(true);
@@ -1342,9 +1385,29 @@ function BuiltinModelGroup({ section, builtin }) {
               </div>
             )}
             <label>
-              <span>{doubao || dashscope || edge ? "语速（0.5 ~ 2.0）" : "语速（0.25 ~ 4.0）"}</span>
+              <span>{doubao || dashscope || edge || gptSovits ? "语速（0.5 ~ 2.0）" : "语速（0.25 ~ 4.0）"}</span>
               <input className="text-input" disabled={cloning} inputMode="decimal" value={form.speed} onChange={(e) => update("speed", e.target.value)} />
             </label>
+            {gptSovits && (
+              <label className="voice-wide">
+                <span>
+                  参考音频原话（{String(form.model || "").toLowerCase() === "indextts" ? "IndexTTS 可留空" : "GPT-SoVITS 建议填写，防吞字"}）
+                </span>
+                <input
+                  className="text-input"
+                  disabled={cloning}
+                  value={form.prompt_text || ""}
+                  placeholder={
+                    String(form.model || "").toLowerCase() === "indextts"
+                      ? "IndexTTS 零样本克隆无需填写参考原话，留空即可"
+                      : "填入参考录音里说的那句话（如：你好，我是 MOSS，木板放好跟我说一声）"
+                  }
+                  onChange={(e) => update("prompt_text", e.target.value)}
+                  autoComplete="off"
+                  id={n("model-prompt-text")}
+                />
+              </label>
+            )}
           </>
         )}
       </div>
@@ -1425,7 +1488,11 @@ function BuiltinModelGroup({ section, builtin }) {
         </div>
       ) : (
         <p className="voice-muted">
-          {edge ? "先测试连接，通过后才能保存（免密钥）。" : "先测试连接，通过后才能保存。密钥留空时测试用已保存的密钥。"}
+          {edge
+            ? "先测试连接，通过后才能保存（免密钥）。"
+            : gptSovits
+              ? "先测试连接试听，通过后即可保存（局域网 N 卡服务免密钥）。"
+              : "先测试连接，通过后才能保存。密钥留空时测试用已保存的密钥。"}
         </p>
       )}
       <SaveBar

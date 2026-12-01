@@ -15,6 +15,7 @@ pub mod audio_cpp;
 pub mod dashscope;
 pub mod doubao;
 pub mod edge;
+pub mod gpt_sovits;
 mod history;
 pub mod local;
 pub mod openai;

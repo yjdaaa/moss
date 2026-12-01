@@ -1918,6 +1918,7 @@ fn n162_wait_cue_hot_applies_without_restart_and_colab_reuses_cloud_llm_as_fallb
             url: "https://api.openai.com/v1".into(),
             model: "gpt-4o-mini".into(),
             voice: String::new(),
+            prompt_text: String::new(),
             speed: 1.0,
         }),
         asr: Some(moss_voice::settings::BuiltinProvider {
@@ -1925,6 +1926,7 @@ fn n162_wait_cue_hot_applies_without_restart_and_colab_reuses_cloud_llm_as_fallb
             url: "https://api.openai.com/v1/audio/transcriptions".into(),
             model: "whisper-1".into(),
             voice: String::new(),
+            prompt_text: String::new(),
             speed: 1.0,
         }),
         tts: Some(moss_voice::settings::BuiltinProvider {
@@ -1932,6 +1934,7 @@ fn n162_wait_cue_hot_applies_without_restart_and_colab_reuses_cloud_llm_as_fallb
             url: "https://api.openai.com/v1/audio/speech".into(),
             model: "tts-1".into(),
             voice: "alloy".into(),
+            prompt_text: String::new(),
             speed: 1.0,
         }),
         ..moss_voice::settings::BuiltinModels::default()
