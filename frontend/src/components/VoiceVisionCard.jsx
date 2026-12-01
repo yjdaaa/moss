@@ -9,7 +9,6 @@ import {
   formatBytes,
   formatCloudProfileLabel,
   generateProfileId,
-  sameCloudOriginKey,
   savedNoteText,
   visionSource,
   visionSourcePatch,
@@ -26,7 +25,6 @@ export default function VoiceVisionCard() {
   const [editingId, setEditingId] = useState("default");
   const [creatingNew, setCreatingNew] = useState(false);
   const [profileName, setProfileName] = useState("");
-  const [savedProfileName, setSavedProfileName] = useState("");
   const [loaded, setLoaded] = useState(false);
   const [hasKey, setHasKey] = useState(false);
   const [ready, setReady] = useState(false);
@@ -41,31 +39,54 @@ export default function VoiceVisionCard() {
   const [loadError, setLoadError] = useState("");
   const [result, setResult] = useState(null);
   const [testResult, setTestResult] = useState(null);
-  const dirty =
-    loaded &&
-    (creatingNew ||
-      formDirty(saved, config) ||
-      profileName.trim() !== savedProfileName.trim() ||
-      keyChange !== "keep");
 
-  const apply = (state) => {
+  const selectedProfile = !creatingNew ? profiles.find((p) => p.id === editingId) || null : null;
+  const baselineConfig = {
+    ...saved,
+    url: creatingNew ? "" : selectedProfile ? selectedProfile.url || "" : saved.url || "",
+    model: creatingNew ? "" : selectedProfile ? selectedProfile.model || "" : saved.model || "",
+  };
+  const baselineProfileName = creatingNew ? "" : selectedProfile?.name || "";
+  const formModified =
+    loaded &&
+    (formDirty(baselineConfig, config) ||
+      profileName.trim() !== baselineProfileName.trim() ||
+      (creatingNew ? Boolean(keyValue.trim()) : keyChange !== "keep"));
+  const hasUnsavedProfileInput =
+    loaded &&
+    (profileName.trim() !== baselineProfileName.trim() ||
+      String(config.url || "").trim() !== String(baselineConfig.url || "").trim() ||
+      String(config.model || "").trim() !== String(baselineConfig.model || "").trim() ||
+      (creatingNew ? Boolean(keyValue.trim()) : keyChange !== "keep"));
+  const dirty = loaded && (creatingNew || formModified);
+
+  const apply = (state, opts = {}) => {
     const nextProfiles = Array.isArray(state.profiles) ? state.profiles : [];
     const activePid = state.active_id || state.active_profile || nextProfiles[0]?.id || "";
     const activeProf = nextProfiles.find((p) => p.id === activePid) || nextProfiles[0] || null;
+    const targetEditPid =
+      opts.preserveEditingId && nextProfiles.some((p) => p.id === opts.preserveEditingId)
+        ? opts.preserveEditingId
+        : activePid || "default";
+    const editProf = nextProfiles.find((p) => p.id === targetEditPid) || activeProf;
     const rawSettings = state.settings || {};
     const { profiles: _ignoredProfiles, ...cleanSettings } = rawSettings;
-    const next = {
+    const nextSaved = {
       ...defaults,
       ...cleanSettings,
       active_profile: activePid || cleanSettings.active_profile || "",
     };
+    const nextConfig = {
+      ...nextSaved,
+      url: editProf ? editProf.url || "" : nextSaved.url || "",
+      model: editProf ? editProf.model || "" : nextSaved.model || "",
+    };
     setProfiles(nextProfiles);
     setCreatingNew(false);
-    setEditingId(activePid || "default");
-    setProfileName(activeProf?.name || "");
-    setSavedProfileName(activeProf?.name || "");
-    setSaved(next);
-    setConfig(next);
+    setEditingId(targetEditPid);
+    setProfileName(editProf?.name || "");
+    setSaved(nextSaved);
+    setConfig(nextConfig);
     setHasKey(activeProf ? Boolean(activeProf.key_set) : Boolean(state.key_configured));
     setReady(!!state.ready);
     setDialog(state.dialog_llm || { configured: false, url: "", model: "" });
@@ -107,8 +128,8 @@ export default function VoiceVisionCard() {
   }, [runtime?.state]);
   const source = visionSource(config, profiles, creatingNew);
   const isCloudSource = source === "cloud" || source.startsWith("cloud:");
-  const selectedProfile = !creatingNew ? profiles.find((p) => p.id === (config.active_profile || editingId)) || null : null;
   const effectiveHasKey = creatingNew ? false : selectedProfile ? Boolean(selectedProfile.key_set) : hasKey;
+  const presetsDisabledAtLimit = !creatingNew && Boolean(selectedProfile) && profiles.length >= 16;
   const localPicked = localModels.find((item) => item.id === config.local_model);
   const update = (field, value) => {
     const nextVal = field === "url" ? cleanUrlInput(value) : value;
@@ -116,16 +137,20 @@ export default function VoiceVisionCard() {
     setResult(null);
   };
 
-  const selectVisionProfile = (prof) => {
+  const confirmDiscard = () =>
+    showConfirm("有未保存的改动，切换后会丢弃，继续吗？", {
+      title: "丢弃未保存的改动？",
+      tone: "warning",
+      confirmText: "继续",
+    });
+
+  const applySelectedVisionProfile = (prof, switchActive = false) => {
     setCreatingNew(false);
     setEditingId(prof.id);
     setProfileName(prof.name || "");
-    setSavedProfileName(prof.name || "");
     setConfig((current) => ({
       ...current,
-      use_dialog_llm: false,
-      local_model: "",
-      active_profile: prof.id,
+      ...(switchActive ? { use_dialog_llm: false, local_model: "", active_profile: prof.id } : {}),
       url: prof.url || "",
       model: prof.model || "",
     }));
@@ -135,7 +160,15 @@ export default function VoiceVisionCard() {
     setTestResult(null);
   };
 
-  const startNewVisionProfile = () => {
+  const selectVisionProfile = async (prof) => {
+    if (!creatingNew && prof.id === editingId && isCloudSource) return;
+    if (hasUnsavedProfileInput && !(await confirmDiscard())) return;
+    applySelectedVisionProfile(prof, false);
+  };
+
+  const startNewVisionProfile = async () => {
+    if (profiles.length >= 16) return;
+    if (hasUnsavedProfileInput && !(await confirmDiscard())) return;
     const nextId = profiles.length === 0 ? "default" : generateProfileId("vis");
     setCreatingNew(profiles.length > 0);
     setEditingId(nextId);
@@ -144,7 +177,6 @@ export default function VoiceVisionCard() {
       ...current,
       use_dialog_llm: false,
       local_model: "",
-      active_profile: nextId,
       url: "",
       model: "",
     }));
@@ -155,36 +187,67 @@ export default function VoiceVisionCard() {
   };
 
   const cancelNewVisionProfile = () => {
-    const fallback = profiles.find((p) => p.id === saved.active_profile) || profiles[0];
+    const fallback = profiles.find((p) => p.id === (config.active_profile || saved.active_profile)) || profiles[0];
     if (fallback) {
-      selectVisionProfile(fallback);
+      applySelectedVisionProfile(fallback, false);
     } else {
       setCreatingNew(false);
     }
   };
 
-  const applyVisionPreset = (preset) => {
+  const applyVisionPreset = async (preset) => {
+    if (presetsDisabledAtLimit) return;
+    if (hasUnsavedProfileInput && !(await confirmDiscard())) return;
+    const isCustom = preset.id === "custom";
     let targetPid = editingId || "default";
-    if (profiles.length > 0 && !creatingNew && !dirty && selectedProfile) {
-      const sameVendor = preset.id !== "custom" && sameCloudOriginKey(preset.url, selectedProfile.url);
-      if (!sameVendor && profiles.length < 16) {
-        targetPid = generateProfileId("vis");
-        setCreatingNew(true);
-        setEditingId(targetPid);
-        setKeyChange("set");
-        setKeyValue("");
-      }
-    } else if (!effectiveHasKey && keyChange === "keep") {
+    if (!creatingNew && selectedProfile) {
+      targetPid = generateProfileId("vis");
+      setCreatingNew(true);
+      setEditingId(targetPid);
       setKeyChange("set");
+      setKeyValue("");
+    } else if (creatingNew || !effectiveHasKey) {
+      setKeyChange("set");
+      setKeyValue("");
     }
-    setProfileName(preset.name || "");
+    setProfileName(isCustom ? "" : preset.name || "");
     setConfig((current) => ({
       ...current,
       use_dialog_llm: false,
       local_model: "",
-      active_profile: targetPid,
-      url: preset.url || "",
+      url: isCustom ? "" : preset.url || "",
       model: preset.model || "",
+    }));
+    setResult(null);
+    setTestResult(null);
+  };
+
+  const handleSourceSelectChange = async (val) => {
+    if (val === "cloud:__new__") {
+      await startNewVisionProfile();
+      return;
+    }
+    if (hasUnsavedProfileInput && !(await confirmDiscard())) return;
+    if (val.startsWith("cloud:")) {
+      const pid = val.slice("cloud:".length);
+      const chosen = profiles.find((p) => p.id === pid);
+      if (chosen) {
+        applySelectedVisionProfile(chosen, true);
+        return;
+      }
+    }
+    const fallbackProf = profiles.find((p) => p.id === saved.active_profile) || profiles[0] || null;
+    setCreatingNew(false);
+    setEditingId(fallbackProf?.id || "default");
+    setProfileName(fallbackProf?.name || "");
+    setKeyChange("keep");
+    setKeyValue("");
+    setConfig((current) => ({
+      ...current,
+      active_profile: saved.active_profile || "",
+      url: fallbackProf?.url || saved.url || "",
+      model: fallbackProf?.model || saved.model || "",
+      ...visionSourcePatch(val, current, localModels, profiles),
     }));
     setResult(null);
     setTestResult(null);
@@ -192,18 +255,30 @@ export default function VoiceVisionCard() {
 
   const save = async () => {
     setBusy(true);
+    const targetPid = editingId || config.active_profile || "default";
+    const sourceSwitchedToCloud =
+      isCloudSource &&
+      Boolean(config.active_profile) &&
+      (config.active_profile !== saved.active_profile || saved.use_dialog_llm || Boolean(saved.local_model));
+    const explicitActive =
+      isCloudSource && (creatingNew || profiles.length === 0)
+        ? targetPid
+        : sourceSwitchedToCloud
+          ? config.active_profile
+          : "";
     try {
       const settingsPayload = { ...config };
-      if (!profiles.length && !creatingNew && !settingsPayload.active_profile) {
-        delete settingsPayload.active_profile;
-      }
+      delete settingsPayload.active_profile;
       const req = {
         settings: settingsPayload,
         key: { action: keyChange, value: keyChange === "set" ? keyValue : "" },
       };
       if (isCloudSource && (profiles.length > 0 || creatingNew || profileName.trim())) {
-        req.profile_id = editingId || config.active_profile || "default";
+        req.profile_id = targetPid;
         req.name = profileName.trim();
+      }
+      if (explicitActive) {
+        req.active_profile = explicitActive;
       }
       await voiceApi.visionSave(req);
     } catch (e) {
@@ -213,11 +288,15 @@ export default function VoiceVisionCard() {
     }
     let effect = "设备下次连接时生效";
     try {
-      apply(await voiceApi.visionStatus());
+      apply(await voiceApi.visionStatus(), {
+        preserveEditingId: isCloudSource ? explicitActive || targetPid : null,
+      });
     } catch (e) {
       // 已经保存成功，只是读回状态失败：按提交的内容记为已保存，不能报“保存失败”
-      setSaved(config);
-      setSavedProfileName(profileName);
+      setSaved((prev) => ({
+        ...config,
+        active_profile: explicitActive || prev.active_profile,
+      }));
       setCreatingNew(false);
       setHasKey(keyChange === "set" || (keyChange === "keep" && effectiveHasKey));
       setKeyChange("keep");
@@ -305,34 +384,7 @@ export default function VoiceVisionCard() {
             className="text-input"
             value={source}
             disabled={busy || testing}
-            onChange={(e) => {
-              const val = e.target.value;
-              if (val === "cloud:__new__") {
-                startNewVisionProfile();
-                return;
-              }
-              if (val.startsWith("cloud:")) {
-                const pid = val.slice("cloud:".length);
-                const chosen = profiles.find((p) => p.id === pid);
-                if (chosen) {
-                  selectVisionProfile(chosen);
-                  return;
-                }
-              }
-              setCreatingNew(false);
-              setEditingId(saved.active_profile || "default");
-              setProfileName(savedProfileName);
-              setKeyChange("keep");
-              setKeyValue("");
-              setConfig((current) => ({
-                ...current,
-                active_profile: saved.active_profile || "",
-                url: saved.url || "",
-                model: saved.model || "",
-                ...visionSourcePatch(val, current, localModels, profiles),
-              }));
-              setResult(null);
-            }}
+            onChange={(e) => void handleSourceSelectChange(e.target.value)}
             id="voice-vision-source"
           >
             <option value="local">本地视觉模型（断网可用，照片不出电脑）</option>
@@ -395,7 +447,7 @@ export default function VoiceVisionCard() {
             {(profiles.length > 0 || creatingNew) && (
               <div className="voice-profile-bar voice-wide" id="voice-vision-profile-bar" role="tablist" aria-label="已保存的云端视觉供应商">
                 {profiles.map((prof) => {
-                  const isSelected = !creatingNew && prof.id === (config.active_profile || editingId);
+                  const isSelected = !creatingNew && prof.id === editingId;
                   const isCurrent = prof.id === (saved.active_profile || profiles[0]?.id) && savedSource.startsWith("cloud");
                   return (
                     <button
@@ -405,7 +457,7 @@ export default function VoiceVisionCard() {
                       key={prof.id}
                       className={`voice-profile-pill${isSelected ? " is-selected" : ""}${isCurrent ? " is-current" : ""}`}
                       disabled={busy || testing}
-                      onClick={() => selectVisionProfile(prof)}
+                      onClick={() => void selectVisionProfile(prof)}
                       id={`voice-vision-profile-item-${prof.id}`}
                     >
                       <span>{formatCloudProfileLabel(prof, "vision")}</span>
@@ -423,7 +475,7 @@ export default function VoiceVisionCard() {
                       type="button"
                       className="voice-profile-pill voice-profile-pill--add"
                       disabled={busy || testing}
-                      onClick={startNewVisionProfile}
+                      onClick={() => void startNewVisionProfile()}
                       id="voice-vision-profile-add"
                     >
                       <Plus size={12} /> 新增供应商
@@ -439,13 +491,15 @@ export default function VoiceVisionCard() {
                   type="button"
                   key={preset.id}
                   className="voice-preset-chip"
-                  disabled={busy || testing}
-                  onClick={() => applyVisionPreset(preset)}
+                  disabled={busy || testing || presetsDisabledAtLimit}
+                  title={presetsDisabledAtLimit ? "最多 16 个，先删一个" : undefined}
+                  onClick={() => void applyVisionPreset(preset)}
                   id={`voice-vision-preset-${preset.id}`}
                 >
                   {preset.label}
                 </button>
               ))}
+              {presetsDisabledAtLimit && <span className="voice-muted">最多 16 个，先删一个</span>}
             </div>
             <label className="voice-wide">
               <span>备注名称（可选，显示在上方看图来源下拉框）</span>

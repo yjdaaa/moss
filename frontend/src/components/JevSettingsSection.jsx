@@ -6,6 +6,7 @@ import { FoldHeader } from "./FoldHeader.jsx";
 import { VoiceGroup } from "./VoiceLayout.jsx";
 import {
   DEFAULT_JEV_DECISIONS_URL,
+  canonicalLocalJevModel,
   formatCloudProfileLabel,
   isOpenRouterHttpsUrl,
   jevCloudProfiles,
@@ -83,7 +84,6 @@ export function JevSettingsSection({ frame = "settings", onBusyChange = null, bu
         )
       : [];
   const activeJevId = builtin?.status?.jev?.active_id || savedProfiles[0]?.id || "";
-  const activeOrProfile = savedProfiles.find((p) => p.id === activeJevId) || null;
 
   const saveJevSettings = async ({ silentSuccess = false } = {}) => {
     setSavingJev(true);
@@ -96,18 +96,10 @@ export function JevSettingsSection({ frame = "settings", onBusyChange = null, bu
     try {
       const res = await postJson("/api/settings", body);
       if (res.ok && res.data?.success) {
-        if (frame === "voice" && builtin && trimmedKey && activeOrProfile) {
+        // n190：后端 /api/settings 已同事务同步当前生效 OpenRouter Jev 供应商密钥，前端只刷新内置状态，不覆写 model/本地 Jev
+        if (frame === "voice" && builtin && trimmedKey) {
           try {
-            const next = await voiceApi.builtinModelsSave({
-              jev: {
-                profile_id: activeOrProfile.id,
-                name: activeOrProfile.name || "",
-                url: activeOrProfile.url || DEFAULT_JEV_DECISIONS_URL,
-                model: activeOrProfile.model || "typesafe/jev-1.14",
-                api_key: trimmedKey,
-                feedback_enabled: jevEnabled,
-              },
-            });
+            const next = await voiceApi.builtinStatus();
             builtin.setStatus?.(next);
           } catch {
             // /api/settings 已落盘，内置状态下次拉取时同步
@@ -143,25 +135,24 @@ export function JevSettingsSection({ frame = "settings", onBusyChange = null, bu
     if (savingJev || testingJev) return;
     setSavingJev(true);
     try {
-      const confirmed = await showConfirm("删除后需要重新输入 Jev API Key 才能使用判断服务。", {
-        title: "删除 Jev API Key",
-        tone: "warning",
-        danger: true,
-        confirmText: "删除",
-      });
+      const confirmed = await showConfirm(
+        "只删除 Jev 密钥，不会清空其他 Jev 设置、也不会删除供应商条目；删除后需重新输入密钥才能使用判断服务。",
+        {
+          title: "只删除 Jev 密钥",
+          tone: "warning",
+          danger: true,
+          confirmText: "删除密钥",
+        },
+      );
       if (!confirmed) return;
       const res = await postJson("/api/settings", { jev_delete_api_key: true });
       if (res.ok && res.data?.success) {
-        if (frame === "voice" && builtin && activeOrProfile) {
+        if (frame === "voice" && builtin) {
           try {
-            const allJevProfiles = jevCloudProfiles(builtin.status);
-            const next =
-              allJevProfiles.length > 1
-                ? await voiceApi.builtinModelsSave({ jev: { delete_profile_id: activeOrProfile.id } })
-                : await voiceApi.builtinModelsSave({}, ["jev"]);
+            const next = await voiceApi.builtinStatus();
             builtin.setStatus?.(next);
           } catch {
-            // /api/settings 已删除主密钥
+            // /api/settings 已删除密钥
           }
         }
         setJevApiKeyInput("");
@@ -214,7 +205,12 @@ export function JevSettingsSection({ frame = "settings", onBusyChange = null, bu
     setSavingJev(true);
     setJevSaveStatus("");
     try {
-      const next = await voiceApi.localSave({ jev_active_profile: profileId });
+      const rawLocalModel = builtin?.status?.local?.settings?.jev_model || builtin?.status?.jev?.model || "";
+      const activeLocal = canonicalLocalJevModel(rawLocalModel);
+      const patch = activeLocal
+        ? { jev_active_profile: profileId, jev_model: activeLocal }
+        : { jev_active_profile: profileId };
+      const next = await voiceApi.localSave(patch);
       builtin.setStatus?.(next);
       const status = await getJson("/api/jev/status");
       if (status.ok && status.data?.success) {

@@ -417,81 +417,119 @@ impl BuiltinVoice {
     pub fn vision_save(&self, input: &Value) -> Result<Value, CenterError> {
         use moss_voice::settings::{BuiltinVision, VisionCloudProfile};
         let invalid = |reason: &str| CenterError::new("vision_invalid", 400, reason);
-        if let Some(del_raw) = input
-            .get("delete_profile_id")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
+        if let Some(del_val) = input.get("delete_profile_id")
+            && !del_val.is_null()
         {
-            let del_id =
-                moss_voice::settings::validate_profile_id(del_raw).map_err(|msg| invalid(&msg))?;
-            let db = self.host.db.lock().map_err(|_| internal("数据库锁失败"))?;
-            let current_settings = self.settings();
-            let mut next = current_settings.builtin_vision.clone();
-            let before_len = next.profiles.len();
-            next.profiles.retain(|p| p.id != del_id);
-            if next.profiles.len() == before_len {
-                return Err(invalid("视觉：未找到要删除的云端供应商配置"));
-            }
-            let mut changes =
-                super::settings::seed_legacy_default_secrets_locked(&db, &current_settings)?;
-            changes.push((
-                moss_voice::settings::vision_profile_secret_name(&del_id),
-                None,
-            ));
-            let prev_active = current_settings.builtin_vision.active_profile.clone();
-            next.sync_profiles();
-            let using_cloud = !next.use_dialog_llm && next.local_model.is_empty();
-            if let Some(active_id) = next.active_profile.as_deref() {
-                let next_secret = super::settings::vision_profile_secret_locked(
-                    &db,
-                    active_id,
-                    prev_active.as_deref(),
-                )?;
-                changes.push(("voice.vision.main".into(), next_secret));
-            } else {
-                changes.push(("voice.vision.main".into(), None));
-                if using_cloud {
-                    next.enabled = false;
+            let del_raw = del_val
+                .as_str()
+                .map(str::trim)
+                .ok_or_else(|| invalid("供应商配置编号须为字符串"))?;
+            if !del_raw.is_empty() {
+                let del_id = moss_voice::settings::validate_profile_id(del_raw)
+                    .map_err(|msg| invalid(&msg))?;
+                let db = self.host.db.lock().map_err(|_| internal("数据库锁失败"))?;
+                let current_settings = self.settings();
+                let mut next = current_settings.builtin_vision.clone();
+                let before_len = next.profiles.len();
+                next.profiles.retain(|p| p.id != del_id);
+                if next.profiles.len() == before_len {
+                    return Err(invalid("视觉：未找到要删除的云端供应商配置"));
                 }
+                let mut changes =
+                    super::settings::seed_legacy_default_secrets_locked(&db, &current_settings)?;
+                changes.push((
+                    moss_voice::settings::vision_profile_secret_name(&del_id),
+                    None,
+                ));
+                let prev_active = current_settings.builtin_vision.active_profile.clone();
+                next.sync_profiles();
+                let using_cloud = !next.use_dialog_llm && next.local_model.is_empty();
+                if let Some(active_id) = next.active_profile.as_deref() {
+                    let next_secret = super::settings::vision_profile_secret_locked(
+                        &db,
+                        active_id,
+                        prev_active.as_deref(),
+                    )?;
+                    changes.push(("voice.vision.main".into(), next_secret));
+                } else {
+                    changes.push(("voice.vision.main".into(), None));
+                    if using_cloud {
+                        next.enabled = false;
+                    }
+                }
+                commit_secrets_then_settings(&db, &changes, || {
+                    moss_voice::settings::update_voice(&self.settings_file(), |settings| {
+                        settings.builtin_vision = next.clone();
+                        Ok(())
+                    })
+                    .map_err(|_| CenterError::new("vision_save_failed", 500, "视觉配置保存失败"))
+                })?;
+                drop(db);
+                self.sync_local_vision(true);
+                return Ok(self.vision_status());
             }
-            commit_secrets_then_settings(&db, &changes, || {
-                moss_voice::settings::update_voice(&self.settings_file(), |settings| {
-                    settings.builtin_vision = next.clone();
-                    Ok(())
-                })
-                .map_err(|_| CenterError::new("vision_save_failed", 500, "视觉配置保存失败"))
-            })?;
-            drop(db);
-            self.sync_local_vision(true);
-            return Ok(self.vision_status());
         }
 
         let current_settings = self.settings();
+        let had_profiles_before = !current_settings.builtin_vision.profiles.is_empty();
+        let prev_active = current_settings.builtin_vision.active_profile.clone();
         let mut next: BuiltinVision =
             serde_json::from_value(input.get("settings").cloned().unwrap_or(Value::Null))
                 .map_err(|_| invalid("视觉配置格式错误"))?;
+        let settings_active_raw = next.active_profile.take();
         // 始终以本机 settings.json 已存 profiles 为基准，忽略前端 settings 对象可能夹带的旧 profiles 快照
         next.profiles = current_settings.builtin_vision.profiles.clone();
-        if let Some(top_active) = input
-            .get("active_profile")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
-            next.active_profile = Some(
-                moss_voice::settings::validate_profile_id(top_active)
-                    .map_err(|msg| invalid(&msg))?,
-            );
-        } else if next.active_profile.is_none() {
-            next.active_profile = current_settings.builtin_vision.active_profile.clone();
-        }
-        let explicit_pid = input
-            .get("profile_id")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty());
-        let explicit_name = input.get("name").and_then(Value::as_str);
+        let top_active_validated = match input.get("active_profile") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(s)) => {
+                let trimmed = s.trim();
+                if trimmed.is_empty() {
+                    None
+                } else {
+                    Some(
+                        moss_voice::settings::validate_profile_id(trimmed)
+                            .map_err(|msg| invalid(&msg))?,
+                    )
+                }
+            }
+            Some(_) => return Err(invalid("供应商配置编号须为字符串")),
+        };
+        let settings_active_validated = match settings_active_raw {
+            None => None,
+            Some(raw) => {
+                let trimmed = raw.trim();
+                if trimmed.is_empty() {
+                    None
+                } else {
+                    Some(
+                        moss_voice::settings::validate_profile_id(trimmed)
+                            .map_err(|msg| invalid(&msg))?,
+                    )
+                }
+            }
+        };
+        let explicit_active = top_active_validated.or(settings_active_validated);
+        next.active_profile = explicit_active.clone().or_else(|| prev_active.clone());
+        let explicit_pid = match input.get("profile_id") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(s)) => {
+                let trimmed = s.trim();
+                if trimmed.is_empty() {
+                    None
+                } else {
+                    Some(
+                        moss_voice::settings::validate_profile_id(trimmed)
+                            .map_err(|msg| invalid(&msg))?,
+                    )
+                }
+            }
+            Some(_) => return Err(invalid("供应商配置编号须为字符串")),
+        };
+        let explicit_name = match input.get("name") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(s)) => Some(s.as_str()),
+            Some(_) => return Err(invalid("供应商备注名称须为字符串")),
+        };
 
         let local = next.enabled && !next.use_dialog_llm && !next.local_model.is_empty();
         if !next.local_model.is_empty()
@@ -505,17 +543,22 @@ impl BuiltinVoice {
         }
         let is_cloud_mode = !next.use_dialog_llm && next.local_model.is_empty();
 
-        // 若前端在来源下拉框切到某条已保存的云端条目且未单独传新 url/model，先从该条目加载 url/model
+        // 若前端在来源下拉框显式切到某条已保存的云端条目且未单独传新 url/model，先从该条目加载 url/model
         if is_cloud_mode
             && explicit_pid.is_none()
-            && let Some(aid) = next.active_profile.as_deref()
-            && let Some(chosen) = next.profiles.iter().find(|p| p.id == aid)
-            && (next.url.trim().is_empty()
-                || next.model.trim().is_empty()
-                || current_settings.builtin_vision.active_profile.as_deref() != Some(aid))
+            && let Some(aid) = explicit_active.as_deref()
         {
-            next.url = chosen.url.clone();
-            next.model = chosen.model.clone();
+            if let Some(chosen) = next.profiles.iter().find(|p| p.id == aid) {
+                if next.url.trim().is_empty()
+                    || next.model.trim().is_empty()
+                    || prev_active.as_deref() != Some(aid)
+                {
+                    next.url = chosen.url.clone();
+                    next.model = chosen.model.clone();
+                }
+            } else if next.url.trim().is_empty() && next.model.trim().is_empty() {
+                return Err(invalid("视觉：未找到指定的云端供应商配置"));
+            }
         }
 
         if next.url.len() > 1024 || next.model.len() > 200 {
@@ -525,6 +568,68 @@ impl BuiltinVoice {
         let db = self.host.db.lock().map_err(|_| internal("数据库锁失败"))?;
         let mut changes =
             super::settings::seed_legacy_default_secrets_locked(&db, &current_settings)?;
+
+        let input_url = next.url.clone();
+        let target_pid = if is_cloud_mode
+            && (!next.url.trim().is_empty()
+                || !next.model.trim().is_empty()
+                || explicit_pid.is_some())
+        {
+            let pid = match explicit_pid.clone() {
+                Some(id) => id,
+                None => explicit_active
+                    .clone()
+                    .or_else(|| prev_active.clone())
+                    .unwrap_or_else(|| moss_voice::settings::DEFAULT_PROFILE_ID.to_owned()),
+            };
+            let name = match explicit_name {
+                Some(n) => {
+                    moss_voice::settings::normalize_profile_name(n).map_err(|msg| invalid(&msg))?
+                }
+                None => next
+                    .profiles
+                    .iter()
+                    .find(|p| p.id == pid)
+                    .map(|p| p.name.clone())
+                    .unwrap_or_default(),
+            };
+            if !next.url.trim().is_empty() || !next.model.trim().is_empty() {
+                if let Some(slot) = next.profiles.iter_mut().find(|p| p.id == pid) {
+                    slot.name = name;
+                    slot.url = next.url.clone();
+                    slot.model = next.model.clone();
+                } else {
+                    if next.profiles.len() >= moss_voice::settings::MAX_CLOUD_PROFILES {
+                        return Err(invalid(&format!(
+                            "视觉：最多只能保存 {} 套云端供应商配置",
+                            moss_voice::settings::MAX_CLOUD_PROFILES
+                        )));
+                    }
+                    next.profiles.push(VisionCloudProfile {
+                        id: pid.clone(),
+                        name,
+                        url: next.url.clone(),
+                        model: next.model.clone(),
+                    });
+                }
+            }
+            next.active_profile = if let Some(ref aid) = explicit_active {
+                if next.profiles.iter().any(|p| p.id == *aid) {
+                    Some(aid.clone())
+                } else {
+                    return Err(invalid("视觉：未找到指定的云端供应商配置"));
+                }
+            } else if !had_profiles_before && !next.profiles.is_empty() {
+                Some(pid.clone())
+            } else {
+                prev_active.clone()
+            };
+            Some(pid)
+        } else {
+            next.active_profile.clone()
+        };
+
+        next.sync_profiles();
 
         // n74：本地视觉只要求模型已下载，不需要地址与密钥
         if local {
@@ -569,80 +674,44 @@ impl BuiltinVoice {
             ));
         }
 
-        let target_pid =
-            if is_cloud_mode
-                && (!next.url.trim().is_empty()
-                    || !next.model.trim().is_empty()
-                    || explicit_pid.is_some())
-            {
-                let pid = match explicit_pid {
-                    Some(raw) => moss_voice::settings::validate_profile_id(raw)
-                        .map_err(|msg| invalid(&msg))?,
-                    None => next
-                        .active_profile
-                        .clone()
-                        .unwrap_or_else(|| moss_voice::settings::DEFAULT_PROFILE_ID.to_owned()),
-                };
-                let name = match explicit_name {
-                    Some(n) => moss_voice::settings::normalize_profile_name(n)
-                        .map_err(|msg| invalid(&msg))?,
-                    None => next
-                        .profiles
-                        .iter()
-                        .find(|p| p.id == pid)
-                        .map(|p| p.name.clone())
-                        .unwrap_or_default(),
-                };
-                if !next.url.trim().is_empty() || !next.model.trim().is_empty() {
-                    if let Some(slot) = next.profiles.iter_mut().find(|p| p.id == pid) {
-                        slot.name = name;
-                        slot.url = next.url.clone();
-                        slot.model = next.model.clone();
-                    } else {
-                        if next.profiles.len() >= moss_voice::settings::MAX_CLOUD_PROFILES {
-                            return Err(invalid(&format!(
-                                "视觉：最多只能保存 {} 套云端供应商配置",
-                                moss_voice::settings::MAX_CLOUD_PROFILES
-                            )));
-                        }
-                        next.profiles.push(VisionCloudProfile {
-                            id: pid.clone(),
-                            name,
-                            url: next.url.clone(),
-                            model: next.model.clone(),
-                        });
-                    }
-                    next.active_profile = Some(pid.clone());
-                }
-                Some(pid)
-            } else {
-                next.active_profile.clone()
-            };
-
-        let prev_active = current_settings.builtin_vision.active_profile.as_deref();
+        let target_url = if target_pid == next.active_profile && explicit_pid.is_none() {
+            next.url.as_str()
+        } else {
+            input_url.as_str()
+        };
         let existing_secret = if let Some(ref pid) = target_pid {
             let saved_url = current_settings
                 .builtin_vision
                 .profiles
                 .iter()
                 .find(|p| p.id == *pid)
-                .map(|p| p.url.as_str());
-            let own = super::settings::vision_profile_secret_locked(&db, pid, prev_active)?;
-            let url_matches = saved_url.is_none_or(|old_u| {
-                moss_voice::models::models_list_url(old_u)
-                    == moss_voice::models::models_list_url(&next.url)
-            });
-            if own.is_some() && url_matches {
+                .map(|p| p.url.as_str())
+                .or_else(|| {
+                    (!current_settings.builtin_vision.url.trim().is_empty()
+                        && pid == moss_voice::settings::DEFAULT_PROFILE_ID)
+                        .then_some(current_settings.builtin_vision.url.as_str())
+                });
+            let own =
+                super::settings::vision_profile_secret_locked(&db, pid, prev_active.as_deref())?;
+            if !is_cloud_mode {
                 own
-            } else if !next.url.trim().is_empty() {
-                let target_list_url = moss_voice::models::models_list_url(&next.url);
-                self.peer_same_origin_openai_secret_locked(
-                    &db,
-                    &current_settings,
-                    &target_list_url,
-                )?
             } else {
-                own
+                let target_list_url = moss_voice::models::models_list_url(target_url);
+                let url_matches = saved_url.is_some_and(|old_u| {
+                    !target_list_url.is_empty()
+                        && moss_voice::models::models_list_url(old_u) == target_list_url
+                });
+                if own.is_some() && url_matches {
+                    own
+                } else if !target_list_url.is_empty() {
+                    self.peer_same_origin_openai_secret_locked(
+                        &db,
+                        &current_settings,
+                        &target_list_url,
+                    )?
+                } else {
+                    None
+                }
             }
         } else {
             db.get_secret("voice.vision.main")
@@ -662,21 +731,27 @@ impl BuiltinVoice {
             "clear" => None,
             _ => return Err(invalid("密钥操作只能保留、更新或清除")),
         };
-        if next.enabled && !next.use_dialog_llm && !local && resolved_secret.is_none() {
+        let active_secret = if next.active_profile == target_pid {
+            resolved_secret.clone()
+        } else if let Some(aid) = next.active_profile.as_deref() {
+            super::settings::vision_profile_secret_locked(&db, aid, prev_active.as_deref())?
+        } else {
+            None
+        };
+        if next.enabled && !next.use_dialog_llm && !local && active_secret.is_none() {
             return Err(invalid("启用视觉前必须保存对应模型密钥"));
         }
         if let Some(ref pid) = target_pid
-            && (action != "keep" || resolved_secret.is_some())
+            && (is_cloud_mode || action != "keep")
         {
             changes.push((
                 moss_voice::settings::vision_profile_secret_name(pid),
-                resolved_secret.clone(),
+                resolved_secret,
             ));
         }
-        if action != "keep" || is_cloud_mode {
-            changes.push(("voice.vision.main".to_owned(), resolved_secret));
+        if is_cloud_mode || action != "keep" {
+            changes.push(("voice.vision.main".to_owned(), active_secret));
         }
-        next.sync_profiles();
         commit_secrets_then_settings(&db, &changes, || {
             moss_voice::settings::update_voice(&self.settings_file(), |settings| {
                 settings.builtin_vision = next.clone();

@@ -4,6 +4,13 @@
 
 ## [Unreleased]
 
+### 修复多供应商并存的密钥隔离、加工反馈解耦、预设新建保护与保存不自动切换问题（2026-12-01）
+
+- **现象**：n189 多供应商在视觉异源“保留密钥”时残留旧密钥、Jev 卡片跨供应商保留未存密钥、`/api/settings` 与官方 Jev 卡片未隔离同步密钥与内置模型、切非 OpenRouter Jev 误删加工反馈密钥、默认 Jev 列表地址误推导为 `/api/alpha/models`、点视觉胶囊即标脏后被预设覆盖、编辑备用供应商会切走当前正在使用的供应商。
+- **根因与修复**：按内置语音技术书 n190：① 后端 `vision_save` 异源无同源密钥时清除条目旧密钥并校验 `settings.active_profile`，`/api/settings` 同事务同步 OpenRouter `voice.jev.profile.<id>`，非 OpenRouter Jev 不再删 `jev_api_key` 且 `/api/feedback` 回退默认 `typesafe/jev-1.13`，还原 Jev 列表地址 `/api/v1/models`，未传 `active_profile` 时保存不自动切换当前使用；② 前端 `syncJevDraft` 跨供应商清空密钥且有未存改动不自动跳项，切换/新增/点预设前弹未保存确认，选中已存项点预设一律新建（满 16 禁用提示且顶部隐藏新增），新建显式带 `active_profile`、改备用停在原胶囊，官方 Jev 卡片只管密钥，未配密钥的识别/合成下拉标“（需配密钥）”。
+- **验证**：`node scripts/verify.mjs --affected --fmt-write` 与 `voice-center.browser.mjs` 通过（覆盖后端 6 项 `n190` 回归单测、`voiceState.test.mjs` 的 `n190` 单测及浏览器多供应商交互回归）。
+- **关联**：`crates/moss-voice/src/{models,builtin}.rs`、`crates/moss-voice-host/src/builtin/{vision,models,laya_jev,device_switch_tests}.rs`、`crates/laser-api/src/{feedback,routes/system,tests/system_routes}.rs`、`frontend/src/voiceState/{jev,sections,modelSources}.js`、`frontend/src/components/voice-builtin/{BuiltinModelGroups,BuiltinModelGroup,BuiltinJevGroup}.jsx`、`frontend/src/components/{VoiceVisionCard,JevSettingsSection}.jsx`。
+
 ### 语音中心全部 5 个云端模块支持多供应商并存、厂商一键预设与顶部下拉直选切换（2026-12-01）
 
 - **现象**：语音识别、Jev 粗筛、大模型、语音合成与视觉理解此前各只能保存单套云端配置，换一家服务商测试会覆盖原有地址与本机密钥，且顶部「当前语音链路」下拉框无法直接展开切换多套云端配置。

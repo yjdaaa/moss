@@ -204,25 +204,34 @@ try {
       }
       const nextSettings = structuredClone(input.settings || {});
       const isCloud = !nextSettings.use_dialog_llm && !nextSettings.local_model;
-      if (isCloud && (input.profile_id || nextSettings.url || nextSettings.model)) {
-        const pid = input.profile_id || nextSettings.active_profile || "default";
+      if (isCloud && (input.profile_id || nextSettings.url || nextSettings.model || input.active_profile)) {
+        const hadProfilesBefore = profiles.length > 0;
+        const prevActive = state.vision.active_id || state.vision.active_profile || profiles[0]?.id || "";
+        const explicitActive = input.active_profile || nextSettings.active_profile || "";
+        const pid = input.profile_id || explicitActive || prevActive || "default";
         const idx = profiles.findIndex((p) => p.id === pid);
-        const prevKey = idx >= 0 ? profiles[idx].key_set : false;
-        const keySet = input.key?.action === "set" ? Boolean(input.key.value) : input.key?.action === "clear" ? false : prevKey;
-        const entry = {
-          id: pid,
-          name: input.name ?? (idx >= 0 ? profiles[idx].name : ""),
-          url: nextSettings.url || "",
-          model: nextSettings.model || "",
-          key_set: keySet,
-        };
-        if (idx >= 0) profiles[idx] = entry;
-        else profiles.push(entry);
+        if (nextSettings.url || nextSettings.model) {
+          const prevKey = idx >= 0 ? profiles[idx].key_set : false;
+          const keySet = input.key?.action === "set" ? Boolean(input.key.value) : input.key?.action === "clear" ? false : prevKey;
+          const entry = {
+            id: pid,
+            name: input.name ?? (idx >= 0 ? profiles[idx].name : ""),
+            url: nextSettings.url || "",
+            model: nextSettings.model || "",
+            key_set: keySet,
+          };
+          if (idx >= 0) profiles[idx] = entry;
+          else profiles.push(entry);
+        }
+        const nextActive = explicitActive ? explicitActive : !hadProfilesBefore ? pid : prevActive || pid;
+        const activeProf = profiles.find((p) => p.id === nextActive) || profiles[0] || null;
         state.vision.profiles = profiles;
-        state.vision.active_id = pid;
-        state.vision.active_profile = pid;
-        state.vision.key_configured = keySet;
-        nextSettings.active_profile = pid;
+        state.vision.active_id = nextActive;
+        state.vision.active_profile = nextActive;
+        state.vision.key_configured = Boolean(activeProf?.key_set);
+        nextSettings.active_profile = nextActive;
+        nextSettings.url = activeProf?.url || "";
+        nextSettings.model = activeProf?.model || "";
       }
       state.vision.settings = nextSettings;
       state.vision.ready = Boolean(nextSettings.enabled);
@@ -529,30 +538,36 @@ try {
             };
             continue;
           }
-          const pid = value.profile_id || state.builtin.jev?.active_id || "default";
+          const hadProfilesBefore = prevProfiles.length > 0;
+          const prevActive = state.builtin.jev?.active_id || prevProfiles[0]?.id || "";
+          const pid = value.profile_id || value.active_profile || prevActive || "default";
           const idx = prevProfiles.findIndex((p) => p.id === pid);
+          const typedKey = Boolean(String(value.api_key || "").trim());
+          const prevKeySet = idx >= 0 ? Boolean(prevProfiles[idx].key_set) : false;
           const prof = {
             id: pid,
             name: value.name ?? (idx >= 0 ? prevProfiles[idx].name : ""),
-            url: value.url || "https://openrouter.ai/api/alpha/decisions",
+            url: value.url || (idx >= 0 ? prevProfiles[idx].url : "https://openrouter.ai/api/alpha/decisions"),
             model: value.model,
-            key_set: true,
+            key_set: typedKey ? true : prevKeySet,
           };
           if (idx >= 0) prevProfiles[idx] = prof;
           else prevProfiles.push(prof);
+          const nextActive = value.active_profile ? value.active_profile : !hadProfilesBefore ? pid : prevActive || pid;
+          const activeProf = prevProfiles.find((p) => p.id === nextActive) || prof;
           state.builtin.jev = {
-            endpoint: prof.url,
-            url: prof.url,
-            active_id: pid,
+            ...state.builtin.jev,
+            endpoint: activeProf.url,
+            url: activeProf.url,
+            active_id: nextActive,
             profiles: prevProfiles,
-            model: value.model,
-            key_set: true,
-            openrouter_llm_key_set: false,
+            model: activeProf.model,
+            key_set: Boolean(activeProf.key_set),
             voice_enabled: Boolean(value.voice_enabled),
             feedback_enabled: Boolean(value.feedback_enabled),
           };
-          state.builtin.local.jev_key_configured = true;
-          state.builtin.local.settings.jev_model = value.model;
+          state.builtin.local.jev_key_configured = Boolean(activeProf.key_set || state.builtin.jev.openrouter_llm_key_set);
+          state.builtin.local.settings.jev_model = activeProf.model;
           state.builtin.local.settings.jev_filter_enabled = Boolean(value.voice_enabled);
         } else {
           const cur = state.builtin.models[section] || {};
@@ -581,7 +596,9 @@ try {
             }
             continue;
           }
-          const pid = value.profile_id || cur.active_id || "default";
+          const hadProfilesBefore = prevProfiles.length > 0;
+          const prevActive = cur.active_id || prevProfiles[0]?.id || "";
+          const pid = value.profile_id || value.active_profile || prevActive || "default";
           const idx = prevProfiles.findIndex((p) => p.id === pid);
           const prof = {
             id: pid,
@@ -595,15 +612,17 @@ try {
           };
           if (idx >= 0) prevProfiles[idx] = prof;
           else prevProfiles.push(prof);
+          const nextActive = value.active_profile ? value.active_profile : !hadProfilesBefore ? pid : prevActive || pid;
+          const activeProf = prevProfiles.find((p) => p.id === nextActive) || prof;
           state.builtin.models[section] = {
             configured: true,
-            active_id: pid,
-            kind: prof.kind,
-            url: prof.url,
-            model: prof.model,
-            voice: prof.voice,
-            speed: prof.speed,
-            key_set: prof.key_set,
+            active_id: nextActive,
+            kind: activeProf.kind,
+            url: activeProf.url,
+            model: activeProf.model,
+            voice: activeProf.voice,
+            speed: activeProf.speed,
+            key_set: activeProf.key_set,
             profiles: prevProfiles,
           };
         }
@@ -864,14 +883,52 @@ try {
         body: JSON.stringify({ success: true, result: { connected: true, network_connected: true, serial_connected: true, summary: "Idle ($32=1)" } }),
       });
     }
+    if (target.hostname === "127.0.0.1" && target.port === "9666" && target.pathname === "/api/jev/status" && route.request().method() === "GET") {
+      return route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          success: true,
+          result: {
+            enabled: Boolean(state.builtin.jev?.feedback_enabled),
+            endpoint: "https://openrouter.ai/api/alpha/decisions",
+            model: "typesafe/jev-1.13",
+            provider: "OpenRouter",
+            configured: Boolean(state.jevHttpKey),
+            masked_key: state.jevHttpKey ? "sk-o...9999" : "",
+          },
+        }),
+      });
+    }
     if (target.hostname === "127.0.0.1" && target.port === "9666" && target.pathname === "/api/settings" && route.request().method() === "POST") {
       const body = route.request().postDataJSON?.() || {};
+      state.httpSettingsCalls = state.httpSettingsCalls || [];
+      state.httpSettingsCalls.push(body);
       if (body.laser_dry_run_enabled === true && !dryRunState.laserConnected) {
         return route.fulfill({
           status: 409,
           contentType: "application/json",
           body: JSON.stringify({ success: false, result: "请先连接激光雕刻机后再开启空跑模式", detail: { error_code: "laser_not_connected" } }),
         });
+      }
+      if (typeof body.jev_enabled === "boolean" && state.builtin.jev) {
+        state.builtin.jev.feedback_enabled = body.jev_enabled;
+      }
+      if (typeof body.jev_api_key === "string" && body.jev_api_key.trim()) {
+        state.jevHttpKey = body.jev_api_key.trim();
+        if (Array.isArray(state.builtin.jev?.profiles)) {
+          const orProf = state.builtin.jev.profiles.find((p) => (p.url || "").startsWith("https://openrouter.ai"));
+          if (orProf) orProf.key_set = true;
+        }
+        if (state.builtin.jev) state.builtin.jev.key_set = true;
+      }
+      if (body.jev_delete_api_key === true) {
+        state.jevHttpKey = "";
+        if (Array.isArray(state.builtin.jev?.profiles)) {
+          const orProf = state.builtin.jev.profiles.find((p) => (p.url || "").startsWith("https://openrouter.ai"));
+          if (orProf) orProf.key_set = false;
+        }
+        if (state.builtin.jev) state.builtin.jev.key_set = false;
       }
       if (typeof body.dry_run_max_feed_mm_min === "number") dryRunState.max_feed_mm_min = body.dry_run_max_feed_mm_min;
       if (typeof body.laser_dry_run_enabled === "boolean") dryRunState.enabled = body.laser_dry_run_enabled;
@@ -896,6 +953,14 @@ try {
     await dialog.waitFor();
     const id = await dialog.getAttribute("aria-labelledby");
     await dialog.getByRole("button", { name: button, exact: true }).click();
+    await page.locator(`[aria-labelledby="${id}"]`).waitFor({ state: "detached" });
+  };
+  const cancelDiscardDialog = async () => {
+    const dialog = page.getByRole("alertdialog");
+    await dialog.waitFor();
+    assert.match(await dialog.innerText(), /有未保存的改动，切换后会丢弃，继续吗？/);
+    const id = await dialog.getAttribute("aria-labelledby");
+    await dialog.locator('[data-dialog-action="cancel"]').click();
     await page.locator(`[aria-labelledby="${id}"]`).waitFor({ state: "detached" });
   };
   const tab = (name) => page.getByRole("tab", { name: new RegExp(`^${name}`) });
@@ -2304,6 +2369,7 @@ try {
   assert.equal(state.builtin.models.llm.profiles.length, 2, "保存后并存两套云端大模型配置");
   const arkProfileId = state.builtin.models.llm.active_id;
   assert.notEqual(arkProfileId, "default");
+  assert.equal(last("voice_builtin_models_save").args.input.llm.active_profile, arkProfileId, "新建供应商保存显式带 active_profile");
   assert.equal(await page.locator("#voice-builtin-mix-select-llm").inputValue(), `cloud:${arkProfileId}`, "顶部第 4 栏下拉框同步选中新保存的火山方舟");
   const llmMixOptions = await page.locator("#voice-builtin-mix-select-llm option").allInnerTexts();
   assert.equal(llmMixOptions.length, 3, `顶部大模型下拉列出 2 条已存供应商 + 新增入口：${llmMixOptions.join(" | ")}`);
@@ -2313,7 +2379,53 @@ try {
   assert.equal(state.builtin.models.llm.model, "fake-model", "激活模型立即切回第 1 家且第 2 家仍保留");
   assert.equal(state.builtin.models.llm.profiles.length, 2);
 
-  // 视觉理解多云端供应商：一键预设保存两家并在看图来源下拉框切换
+  // n190：编辑备用供应商不切走正在使用的 default、保存后停在备用胶囊；有未保存改动时切胶囊/预设/新增弹确认；点同源预设也新建不覆盖
+  await page.locator(`#voice-builtin-profile-item-llm-${arkProfileId}`).click();
+  await page.locator("#voice-builtin-profile-label-llm").fill("火山备用已改名");
+  await page.locator("#voice-builtin-profile-item-llm-default").click();
+  await cancelDiscardDialog();
+  assert.equal(await page.locator("#voice-builtin-profile-label-llm").inputValue(), "火山备用已改名", "取消丢弃确认后保持备用草稿不变");
+  await page.locator("#voice-builtin-mix-select-llm").selectOption("cloud:__new__");
+  await cancelDiscardDialog();
+  assert.equal(await page.locator("#voice-builtin-profile-label-llm").inputValue(), "火山备用已改名", "顶部新增取消后不丢弃草稿");
+  await page.locator("#voice-builtin-preset-llm-ark").click();
+  await cancelDiscardDialog();
+  assert.equal(await page.locator("#voice-builtin-profile-label-llm").inputValue(), "火山备用已改名", "预设取消后不覆盖草稿");
+  await page.locator("#voice-builtin-model-save-llm").click();
+  await page.locator("#voice-group-builtin-model-llm [role=status]").filter({ hasText: "已保存大模型设置" }).waitFor();
+  assert.equal("active_profile" in last("voice_builtin_models_save").args.input.llm, false, "编辑备用供应商保存不带 active_profile");
+  assert.equal(state.builtin.models.llm.active_id, "default", "修改备用名字不切走正在用的 default");
+  assert.equal(await page.locator(`#voice-builtin-profile-item-llm-${arkProfileId}`).getAttribute("aria-selected"), "true", "保存后停在刚编辑的备用供应商胶囊");
+  await page.locator("#voice-builtin-preset-llm-ark").click();
+  await page.locator("#voice-builtin-profile-new-tag-llm").waitFor();
+  await page.locator("#voice-builtin-profile-cancel-new-llm").click();
+
+  // 满 16 个供应商时：预设按钮禁用并提示“最多 16 个，先删一个”，顶部下拉隐藏“+ 新增云端供应商…”
+  const savedTwoLlm = structuredClone(state.builtin.models.llm.profiles);
+  state.builtin.models.llm.profiles = Array.from({ length: 16 }, (_, i) => ({
+    id: i === 0 ? "default" : `llm_p${i + 1}`,
+    name: `厂商${i + 1}`,
+    kind: "openai",
+    url: "https://api.deepseek.com/v1",
+    model: "fake-model",
+    key_set: true,
+  }));
+  await page.locator("#voice-builtin-mix-select-llm").selectOption("cloud:default");
+  await page.locator("#voice-builtin-vendor-presets-llm").filter({ hasText: "最多 16 个，先删一个" }).waitFor();
+  assert.equal(await page.locator("#voice-builtin-preset-llm-ark").isDisabled(), true, "满 16 个时预设按钮禁用");
+  assert.equal(
+    await page.locator("#voice-builtin-preset-llm-ark").getAttribute("title"),
+    "最多 16 个，先删一个",
+  );
+  assert.equal(
+    await page.locator('#voice-builtin-mix-select-llm option[value="cloud:__new__"]').count(),
+    0,
+    "满 16 个时顶部下拉隐藏新增入口",
+  );
+  state.builtin.models.llm.profiles = savedTwoLlm;
+  await page.locator("#voice-builtin-mix-select-llm").selectOption("cloud:default");
+
+  // 视觉理解多云端供应商：一键预设保存两家并在看图来源下拉框切换；点胶囊不标脏、预设一律新建
   await openGroup("vision");
   await page.locator("#voice-vision-source").selectOption("cloud");
   await page.locator("#voice-vision-preset-bailian-vl").click();
@@ -2326,11 +2438,72 @@ try {
   await page.locator("#voice-vision-save").click();
   await page.locator("#voice-group-vision [role=status]").filter({ hasText: "已保存视觉设置" }).waitFor();
   assert.equal(state.vision.profiles.length, 2, "视觉理解并存两家云端供应商");
+  await page.locator("#voice-vision-profile-item-default").click();
+  assert.equal(await page.locator("#voice-vision-save").isDisabled(), true, "点视觉胶囊只切换编辑对象、不算有未保存改动");
+  await page.locator("#voice-vision-preset-bailian-vl").click();
+  await page.locator("#voice-vision-profile-new-tag").waitFor();
+  await page.locator("#voice-vision-cancel-new").click();
   await page.locator("#voice-vision-source").selectOption("cloud:default");
   assert.equal(await page.locator("#voice-vision-model").inputValue(), "qwen3-vl-plus", "下拉框切回百炼视觉自动带出对应模型");
   await page.locator("#voice-vision-save").click();
   await page.locator("#voice-group-vision [role=status]").filter({ hasText: "已保存视觉设置" }).waitFor();
   assert.equal(state.vision.active_id, "default");
+
+  // n190 Jev 安全与官方链路边界：① 复用大模型密钥无独立 key 时仍显示删除此项；② B 填密钥未存 -> 顶部切 C -> 表单不把密钥带给 C；③ 官方 Jev 只管密钥，不切走本地 Jev、不删条目
+  state.builtin.jev = {
+    endpoint: "https://openrouter.ai/api/alpha/decisions",
+    url: "https://openrouter.ai/api/alpha/decisions",
+    active_id: "default",
+    model: "typesafe/jev-1.14",
+    key_set: false,
+    openrouter_llm_key_set: true,
+    local_installed: true,
+    voice_enabled: true,
+    feedback_enabled: false,
+    profiles: [
+      { id: "default", name: "复用主号", url: "https://openrouter.ai/api/alpha/decisions", model: "typesafe/jev-1.14", key_set: false },
+      { id: "jev-b", name: "中转 B", url: "https://jev-b.example.test/v1/decisions", model: "typesafe/jev-1.14", key_set: true },
+      { id: "jev-c", name: "中转 C", url: "https://jev-c.example.test/v1/decisions", model: "typesafe/jev-1.13", key_set: true },
+    ],
+  };
+  state.builtin.local.settings.jev_filter_enabled = true;
+  state.builtin.local.settings.jev_model = "typesafe/jev-1.14";
+  await openGroup("builtin-model-jev");
+  await page.locator("#voice-builtin-mix-select-jev").selectOption("jev_profile:default");
+  assert.equal(await page.locator("#voice-builtin-model-clear-jev").isVisible(), true, "无独立密钥（复用大模型密钥）的 Jev 供应商仍显示删除此项");
+  await page.locator("#voice-builtin-profile-item-jev-jev-b").click();
+  await page.locator("#voice-builtin-apikey-jev").fill("fake-b-unsaved-secret");
+  await page.locator("#voice-builtin-mix-select-jev").selectOption("jev_profile:jev-c");
+  await page.locator("#voice-builtin-mix-status").filter({ hasText: "已切换为 Jev 决策" }).waitFor();
+  assert.equal(await page.locator("#voice-builtin-profile-item-jev-jev-b").getAttribute("aria-selected"), "true", "B 有未保存密钥时顶部切 C 不强切卡片编辑对象");
+  await page.locator("#voice-builtin-profile-item-jev-jev-c").click();
+  await confirmDialog("继续");
+  assert.equal(await page.locator("#voice-builtin-apikey-jev").inputValue(), "", "切换到供应商 C 后密钥框必须为空，绝不残留 B 的密钥");
+
+  // 切到本地 Jev 后进入官方链路 Jev 卡片保存与删除密钥：不调用 builtinModelsSave、不把本地 Jev 切回云端、不删供应商条目
+  state.builtin.local.settings.jev_model = "onejev_1_6_0_8b";
+  state.builtin.jev.model = "onejev_1_6_0_8b";
+  const saveCountBeforeOfficial = calls.filter((c) => c.command === "voice_builtin_models_save").length;
+  await page.locator("#voice-mode-official").click();
+  await confirmDialog("确认切换");
+  await page.locator("#voice-mode-official[aria-checked=true]").waitFor();
+  await tab("服务").click();
+  await openGroup("official-jev");
+  await page.getByLabel("Jev API Key", { exact: true }).fill("fake-official-or-key");
+  await page.getByRole("button", { name: "保存 Jev 设置" }).click();
+  await page.locator("#voice-group-official-jev").filter({ hasText: "已保存" }).waitFor();
+  assert.equal(calls.filter((c) => c.command === "voice_builtin_models_save").length, saveCountBeforeOfficial, "官方 Jev 保存只改密钥，不调 builtinModelsSave 覆写模型");
+  assert.equal(state.builtin.local.settings.jev_model, "onejev_1_6_0_8b", "官方 Jev 保存绝不把内置本地 Jev 切成云端");
+  await page.getByRole("button", { name: "删除 Jev API Key" }).click();
+  const delJevDialog = page.getByRole("alertdialog");
+  await delJevDialog.waitFor();
+  assert.match(await delJevDialog.innerText(), /只删除 Jev 密钥/, "官方 Jev 删除提示写清只删除密钥");
+  await confirmDialog("删除密钥");
+  await page.locator("#voice-group-official-jev").filter({ hasText: "密钥已删除" }).waitFor();
+  assert.equal(state.builtin.jev.profiles.length, 3, "官方 Jev 删除密钥不删供应商条目");
+  await page.locator("#voice-mode-builtin").click();
+  await confirmDialog("确认切换");
+  await page.locator("#voice-mode-builtin[aria-checked=true]").waitFor();
 
   // 9. 窄屏无横向滚动
   await page.setViewportSize({ width: 820, height: 1000 });

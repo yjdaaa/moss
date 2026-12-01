@@ -3972,6 +3972,150 @@ test("n189 五模块云端多供应商：厂商预设、自动命名、顶部下
   );
 });
 
+test("n190 多供应商前端修复：Jev 跨供应商清空未存密钥、新建显式传 active_profile、满 16 隐藏新增与识别/合成需配密钥提示", async () => {
+  const {
+    builtinJevForm,
+    builtinJevSavePayload,
+    builtinSectionSourceView,
+    sectionPayload,
+    syncJevDraft,
+  } = await import("../src/voiceState.js");
+
+  // 1) 【安全】Jev 供应商 B 填了密钥未保存 -> 切换到供应商 C 时清空 api_key，绝不带进 C 的提交载荷；同一供应商刷新仍保留未存密钥
+  const jevStatus = {
+    jev: {
+      active_id: "jev-b",
+      url: "https://jev-b.example.test/v1/decisions",
+      model: "typesafe/jev-1.14",
+      key_set: true,
+      voice_enabled: true,
+      feedback_enabled: false,
+      profiles: [
+        { id: "jev-b", name: "中转 B", url: "https://jev-b.example.test/v1/decisions", model: "typesafe/jev-1.14", key_set: true },
+        { id: "jev-c", name: "中转 C", url: "https://jev-c.example.test/v1/decisions", model: "typesafe/jev-1.13", key_set: true },
+      ],
+    },
+    local: { settings: { jev_filter_enabled: true, jev_model: "typesafe/jev-1.14" }, models: [] },
+  };
+  const baseB = builtinJevForm(jevStatus, "jev-b");
+  const dirtyFormB = { ...baseB, api_key: "fake-unsaved-key-for-b", name: "B 改名未存" };
+  const refreshedSameB = syncJevDraft(baseB, { ...baseB, feedback_enabled: true }, dirtyFormB);
+  assert.equal(refreshedSameB.api_key, "fake-unsaved-key-for-b", "同一供应商后台状态刷新时保留正在输入的密钥");
+  assert.equal(refreshedSameB.name, "B 改名未存");
+
+  const baseC = builtinJevForm({ ...jevStatus, jev: { ...jevStatus.jev, active_id: "jev-c" } }, "jev-c");
+  const switchedToC = syncJevDraft(baseB, baseC, dirtyFormB);
+  assert.equal(switchedToC.profile_id, "jev-c");
+  assert.equal(switchedToC.api_key, "", "切换到不同供应商 C 时必须清空 api_key");
+  assert.equal(switchedToC.name, "中转 C");
+  assert.equal(switchedToC.url, "https://jev-c.example.test/v1/decisions");
+  assert.equal(switchedToC.model, "typesafe/jev-1.13");
+  const payloadC = builtinJevSavePayload(jevStatus, switchedToC, baseC);
+  assert.equal(payloadC.api_key, "", "提交给 C 的保存载荷绝不携带 B 的未保存密钥");
+
+  // 2) 新建供应商保存显式带 active_profile，编辑/改名备用供应商不带 active_profile
+  const llmNewPayload = sectionPayload("llm", {
+    profile_id: "llm_new",
+    active_profile: "llm_new",
+    name: "新建百炼",
+    url: "https://dashscope.aliyuncs.com/compatible-mode/v1",
+    api_key: "fake-key",
+    model: "qwen3.6-flash",
+  });
+  assert.equal(llmNewPayload.active_profile, "llm_new");
+  const llmEditBackupPayload = sectionPayload("llm", {
+    profile_id: "llm_backup",
+    name: "备用百炼改名",
+    url: "https://dashscope.aliyuncs.com/compatible-mode/v1",
+    api_key: "",
+    model: "qwen3.6-flash",
+  });
+  assert.equal("active_profile" in llmEditBackupPayload, false, "编辑备用大模型供应商时不传 active_profile");
+
+  const jevNewPayload = builtinJevSavePayload(
+    jevStatus,
+    { ...baseC, profile_id: "jev_new", is_creating_new: true, api_key: "fake-new" },
+    baseC,
+  );
+  assert.equal(jevNewPayload.active_profile, "jev_new", "新建 Jev 供应商显式携带 active_profile");
+  const jevEditBackupPayload = builtinJevSavePayload(
+    jevStatus,
+    { ...baseC, name: "中转 C 改名" },
+    baseC,
+  );
+  assert.equal("active_profile" in jevEditBackupPayload, false, "编辑备用 Jev 供应商不携带 active_profile");
+
+  // 3) 顶部下拉：没配密钥的识别 / 合成云端供应商显示“（需配密钥）”，免密钥 Edge 与本地回环不显示；满 16 个隐藏新增项
+  const sixteenLlm = Array.from({ length: 16 }, (_, i) => ({
+    id: `p${i + 1}`,
+    name: `厂商${i + 1}`,
+    kind: "openai",
+    url: "https://api.deepseek.com/v1",
+    model: "deepseek-chat",
+    key_set: true,
+  }));
+  const sixteenJev = Array.from({ length: 16 }, (_, i) => ({
+    id: `j${i + 1}`,
+    name: `Jev${i + 1}`,
+    url: "https://openrouter.ai/api/alpha/decisions",
+    model: "typesafe/jev-1.14",
+    key_set: true,
+  }));
+  const status16AndNoKey = {
+    models: {
+      llm: { configured: true, active_id: "p1", kind: "openai", url: "https://api.deepseek.com/v1", model: "deepseek-chat", key_set: true, profiles: sixteenLlm },
+      asr: {
+        configured: true,
+        active_id: "asr-no-key",
+        kind: "openai",
+        url: "https://api.siliconflow.cn/v1",
+        model: "FunAudioLLM/SenseVoiceSmall",
+        key_set: false,
+        profiles: [
+          { id: "asr-no-key", name: "", kind: "openai", url: "https://api.siliconflow.cn/v1", model: "FunAudioLLM/SenseVoiceSmall", key_set: false },
+          { id: "asr-local-http", name: "本机 Whisper", kind: "openai", url: "http://127.0.0.1:8080/v1", model: "whisper-1", key_set: false },
+        ],
+      },
+      tts: {
+        configured: true,
+        active_id: "tts-no-key",
+        kind: "doubao",
+        url: "wss://openspeech.bytedance.com/api/v3/tts/bidirection",
+        model: "seed-tts-2.0",
+        voice: "zh_female_vv_uranus_bigtts",
+        key_set: false,
+        profiles: [
+          { id: "tts-no-key", name: "", kind: "doubao", url: "wss://openspeech.bytedance.com/api/v3/tts/bidirection", model: "seed-tts-2.0", voice: "zh_female_vv_uranus_bigtts", key_set: false },
+          { id: "tts-edge", name: "", kind: "edge", url: "", model: "edge-tts", voice: "zh-CN-XiaoxiaoNeural", key_set: false },
+        ],
+      },
+    },
+    jev: {
+      active_id: "j1",
+      url: "https://openrouter.ai/api/alpha/decisions",
+      model: "typesafe/jev-1.14",
+      key_set: true,
+      voice_enabled: true,
+      feedback_enabled: false,
+      profiles: sixteenJev,
+    },
+    local: { settings: { asr: false, tts: false, jev_filter_enabled: true, jev_model: "typesafe/jev-1.14" }, models: [] },
+  };
+
+  const llm16View = builtinSectionSourceView("llm", status16AndNoKey);
+  assert.equal(llm16View.options.some((o) => o.value === "cloud:__new__"), false, "满 16 个大模型供应商时顶部下拉隐藏新增入口");
+  const jev16View = builtinSectionSourceView("jev", status16AndNoKey);
+  assert.equal(jev16View.options.some((o) => o.value === "jev:__new__"), false, "满 16 个 Jev 供应商时顶部下拉隐藏新增入口");
+
+  const asrView = builtinSectionSourceView("asr", status16AndNoKey);
+  assert.match(asrView.options.find((o) => o.value === "cloud:asr-no-key")?.label || "", /（需配密钥）$/);
+  assert.doesNotMatch(asrView.options.find((o) => o.value === "cloud:asr-local-http")?.label || "", /需配密钥/);
+
+  const ttsView = builtinSectionSourceView("tts", status16AndNoKey);
+  assert.match(ttsView.options.find((o) => o.value === "cloud:tts-no-key")?.label || "", /（需配密钥）$/);
+  assert.doesNotMatch(ttsView.options.find((o) => o.value === "cloud:tts-edge")?.label || "", /需配密钥/);
+});
+
 
 
 

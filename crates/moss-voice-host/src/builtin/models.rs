@@ -541,17 +541,15 @@ impl BuiltinVoice {
                     .find(|p| p.id == *target_pid)
                     .ok_or_else(|| invalid("Jev：未找到指定的云端供应商配置"))?
                     .clone();
-                let mirrored_secret = if moss_voice::models::is_openrouter_https_url(&prof.url) {
-                    super::settings::jev_profile_secret_locked(
+                if moss_voice::models::is_openrouter_https_url(&prof.url) {
+                    let mirrored_secret = super::settings::jev_profile_secret_locked(
                         &db,
                         target_pid,
                         &prof.url,
                         active_now.as_deref(),
-                    )?
-                } else {
-                    None
-                };
-                colab_secret_changes.push(("jev_api_key".to_owned(), mirrored_secret));
+                    )?;
+                    colab_secret_changes.push(("jev_api_key".to_owned(), mirrored_secret));
+                }
                 jev_switched_profile = Some((jev_list, target_pid.clone(), prof.model));
             }
             if let Some(raw_colab) = colab_raw {

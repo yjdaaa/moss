@@ -1075,6 +1075,114 @@ fn jev_test_requires_operator_session_and_status_redacts_masked_key() {
 }
 
 #[test]
+fn n190_settings_jev_api_key_update_and_delete_sync_openrouter_voice_jev_profile_without_touching_relay()
+ {
+    let temp = tempfile::tempdir().unwrap();
+    std::fs::write(
+        temp.path().join("settings.json"),
+        serde_json::json!({
+            "jev_enabled": true,
+            "voice": {
+                "builtin_jev": {
+                    "active_profile": "default",
+                    "profiles": [
+                        {
+                            "id": "default",
+                            "name": "OpenRouter",
+                            "url": "https://openrouter.ai/api/alpha/decisions",
+                            "model": "typesafe/jev-1.14"
+                        },
+                        {
+                            "id": "relay",
+                            "name": "Relay",
+                            "url": "https://jev-relay.example.test/v1/decisions",
+                            "model": "typesafe/jev-1.14"
+                        }
+                    ]
+                }
+            }
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let db = std::sync::Arc::new(std::sync::Mutex::new(
+        laser_runtime::RuntimeDb::open_memory().unwrap(),
+    ));
+    {
+        let guard = db.lock().unwrap();
+        guard
+            .set_secret(JEV_API_KEY_SECRET, "sk-or-old", 1.0)
+            .unwrap();
+        guard
+            .set_secret("voice.jev.profile.default", "sk-or-old", 1.0)
+            .unwrap();
+        guard
+            .set_secret("voice.jev.profile.relay", "sk-relay-keep", 1.0)
+            .unwrap();
+    }
+    let service = cors_test_service()
+        .with_runtime_path(temp.path().to_path_buf())
+        .with_runtime_db(db.clone());
+    let session = service.enable_desktop_session().unwrap();
+
+    let (code, saved) = desktop_request(
+        &service,
+        "POST",
+        "/api/settings",
+        Some(&serde_json::json!({ "jev_api_key": "sk-or-new" })),
+        Some(&session),
+    );
+    assert_eq!(code, 200, "{saved}");
+    {
+        let guard = db.lock().unwrap();
+        assert_eq!(
+            guard.get_secret(JEV_API_KEY_SECRET).unwrap().as_deref(),
+            Some("sk-or-new")
+        );
+        assert_eq!(
+            guard
+                .get_secret("voice.jev.profile.default")
+                .unwrap()
+                .as_deref(),
+            Some("sk-or-new")
+        );
+        assert_eq!(
+            guard
+                .get_secret("voice.jev.profile.relay")
+                .unwrap()
+                .as_deref(),
+            Some("sk-relay-keep")
+        );
+    }
+
+    let (code, deleted) = desktop_request(
+        &service,
+        "POST",
+        "/api/settings",
+        Some(&serde_json::json!({ "jev_delete_api_key": true })),
+        Some(&session),
+    );
+    assert_eq!(code, 200, "{deleted}");
+    {
+        let guard = db.lock().unwrap();
+        assert!(guard.get_secret(JEV_API_KEY_SECRET).unwrap().is_none());
+        assert!(
+            guard
+                .get_secret("voice.jev.profile.default")
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(
+            guard
+                .get_secret("voice.jev.profile.relay")
+                .unwrap()
+                .as_deref(),
+            Some("sk-relay-keep")
+        );
+    }
+}
+
+#[test]
 fn draw_state_persists_across_port_changes_and_enforces_caller_and_validation_boundaries() {
     let temp = tempfile::tempdir().unwrap();
     let runtime_path = temp.path().to_path_buf();

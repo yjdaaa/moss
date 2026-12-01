@@ -1165,6 +1165,9 @@ export function sectionPayload(section, form) {
   if (typeof value.profile_id === "string" && value.profile_id.trim()) {
     payload.profile_id = value.profile_id.trim();
   }
+  if (typeof value.active_profile === "string" && value.active_profile.trim()) {
+    payload.active_profile = value.active_profile.trim();
+  }
   if (typeof value.name === "string" && (value.name.trim() || value.profile_id)) {
     payload.name = value.name.trim();
   }

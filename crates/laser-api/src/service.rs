@@ -58,6 +58,8 @@ impl ApiService {
             dry_run: std::sync::Arc::new(laser_device::DryRunState::default()),
             laser_connected: std::sync::atomic::AtomicBool::new(false),
             laser_connected_target: std::sync::RwLock::new(None),
+            #[cfg(test)]
+            jev_endpoint_override: None,
         }
     }
 

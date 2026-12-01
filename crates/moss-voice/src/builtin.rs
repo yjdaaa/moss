@@ -84,8 +84,12 @@ pub fn plan_save(
             continue;
         }
         let only_switch_active = !section_input.active_profile.trim().is_empty()
+            && section_input.profile_id.trim().is_empty()
+            && section_input.name.trim().is_empty()
+            && section_input.kind == crate::models::ProviderKind::Openai
             && section_input.url.trim().is_empty()
             && section_input.model.trim().is_empty()
+            && section_input.voice.trim().is_empty()
             && section_input.api_key.trim().is_empty();
         if only_switch_active {
             let target_id = validate_profile_id(&section_input.active_profile)?;
@@ -100,14 +104,17 @@ pub fn plan_save(
         let Some(resolved) = models::resolve_builtin(section, section_input)? else {
             continue;
         };
+        let prev_active = models.active_id(section).map(str::to_owned);
+        let had_profiles_before = !models.profiles(section).is_empty();
         let profile_name = normalize_profile_name(&section_input.name)?;
         let target_id = if !section_input.profile_id.trim().is_empty() {
             validate_profile_id(&section_input.profile_id)?
+        } else if !section_input.active_profile.trim().is_empty() {
+            validate_profile_id(&section_input.active_profile)?
         } else {
-            models
-                .active_id(section)
-                .unwrap_or(DEFAULT_PROFILE_ID)
-                .to_owned()
+            prev_active
+                .clone()
+                .unwrap_or_else(|| DEFAULT_PROFILE_ID.to_owned())
         };
         let provider = BuiltinProvider {
             kind: resolved.kind,
@@ -144,10 +151,12 @@ pub fn plan_save(
             if models.profiles(section).iter().any(|p| p.id == explicit) {
                 explicit
             } else {
-                target_id.clone()
+                return Err(format!("{}：未找到指定的供应商配置", section.label()));
             }
-        } else {
+        } else if !had_profiles_before {
             target_id.clone()
+        } else {
+            prev_active.unwrap_or_else(|| target_id.clone())
         };
         models.set_active_id(section, Some(next_active.clone()));
         models.sync_section(section);
@@ -602,6 +611,7 @@ mod tests {
             )]
         );
 
+        // 新增第 2 条但未传 active_profile：保持当前激活项 deepseek 不变
         let second = plan_save(
             &first.models,
             &ModelsInput {
@@ -620,11 +630,64 @@ mod tests {
         )
         .unwrap();
         assert_eq!(second.models.llm_profiles.len(), 2);
-        assert_eq!(second.models.llm_active.as_deref(), Some("bailian"));
-        assert_eq!(second.models.llm.as_ref().unwrap().model, "qwen3.6-flash");
+        assert_eq!(second.models.llm_active.as_deref(), Some("deepseek"));
+        assert_eq!(
+            second.models.llm.as_ref().unwrap().model,
+            "deepseek-v4.1-flash"
+        );
+
+        // 修改备用供应商名字且未传 active_profile：绝不切走正在使用的 deepseek
+        let renamed_backup = plan_save(
+            &second.models,
+            &ModelsInput {
+                llm: Some(SectionInput {
+                    profile_id: "bailian".into(),
+                    name: "百炼备用改名".into(),
+                    ..input(
+                        "https://dashscope.aliyuncs.com/compatible-mode/v1",
+                        "",
+                        "qwen3.6-flash",
+                    )
+                }),
+                ..ModelsInput::default()
+            },
+            &[],
+        )
+        .unwrap();
+        assert_eq!(
+            renamed_backup.models.llm_active.as_deref(),
+            Some("deepseek")
+        );
+        assert_eq!(
+            renamed_backup.models.llm.as_ref().unwrap().model,
+            "deepseek-v4.1-flash"
+        );
+        assert_eq!(renamed_backup.models.llm_profiles[1].name, "百炼备用改名");
+
+        // 显式传 active_profile 时才切换当前使用
+        let activated_bailian = plan_save(
+            &renamed_backup.models,
+            &ModelsInput {
+                llm: Some(SectionInput {
+                    active_profile: "bailian".into(),
+                    ..SectionInput::default()
+                }),
+                ..ModelsInput::default()
+            },
+            &[],
+        )
+        .unwrap();
+        assert_eq!(
+            activated_bailian.models.llm_active.as_deref(),
+            Some("bailian")
+        );
+        assert_eq!(
+            activated_bailian.models.llm.as_ref().unwrap().model,
+            "qwen3.6-flash"
+        );
 
         // status_view 返回全部条目但绝不含真实密钥
-        let view = status_view(&second.models, |secret_name| {
+        let view = status_view(&activated_bailian.models, |secret_name| {
             matches!(
                 secret_name,
                 "voice.llm.profile.deepseek" | "voice.llm.profile.bailian" | "voice.llm.main"
@@ -635,12 +698,13 @@ mod tests {
         assert_eq!(view["llm"]["profiles"][0]["id"], "deepseek");
         assert_eq!(view["llm"]["profiles"][0]["name"], "DeepSeek 快答");
         assert_eq!(view["llm"]["profiles"][0]["key_set"], true);
+        assert_eq!(view["llm"]["profiles"][1]["name"], "百炼备用改名");
         assert!(!view.to_string().contains("sk-ds"));
         assert!(!view.to_string().contains("sk-bl"));
 
         // 仅切换 active_profile 时保留全部已存条目并同步顶层镜像
         let switched = plan_save(
-            &second.models,
+            &activated_bailian.models,
             &ModelsInput {
                 llm: Some(SectionInput {
                     active_profile: "deepseek".into(),

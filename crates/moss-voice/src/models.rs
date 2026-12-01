@@ -2288,7 +2288,7 @@ fn paginated_models_url(base_models_url: &str, after_id: &str) -> Option<String>
     Some(parsed.into())
 }
 
-/// 规范化 Jev 决策服务地址：留空使用 OpenRouter 官方 `.../api/v1/decisions`；
+/// 规范化 Jev 决策服务地址：留空或仅填裸域名使用 `/api/alpha/decisions`（OpenRouter 官方路径）；
 /// 支持填写 `https://.../api/v1` 或 `https://.../v1` 自动补全为 `.../decisions`（非回环禁止明文 HTTP 或内嵌账号密码）。
 pub fn normalize_jev_decisions_url(raw: &str) -> Result<String, String> {
     let cleaned = clean_url_input(raw);
@@ -2324,15 +2324,20 @@ pub fn normalize_jev_decisions_url(raw: &str) -> Result<String, String> {
         }
     }
     if parsed.path() == "/" || parsed.path().is_empty() {
-        return Ok(format!("{trimmed}/api/v1/decisions"));
+        return Ok(format!("{trimmed}/api/alpha/decisions"));
     }
     Ok(format!("{trimmed}/decisions"))
 }
 
-/// 由规范化后的 Jev 决策端点推导 `/models` 查询地址。
+/// 由规范化后的 Jev 决策端点推导 `/models` 查询地址（OpenRouter `/api/alpha/decisions` 对应 `/api/v1/models`）。
 pub fn jev_models_list_url(decisions_url: &str) -> String {
     let trimmed = decisions_url.trim().trim_end_matches('/');
-    if let Some(base) = trimmed.strip_suffix("/decisions") {
+    if trimmed.is_empty() {
+        return DEFAULT_OPENROUTER_MODELS_URL.to_owned();
+    }
+    if let Some(base) = trimmed.strip_suffix("/api/alpha/decisions") {
+        format!("{}/api/v1/models", base.trim_end_matches('/'))
+    } else if let Some(base) = trimmed.strip_suffix("/decisions") {
         format!("{base}/models")
     } else if let Some(base) = trimmed.strip_suffix("/systemone") {
         format!("{base}/models")
@@ -4130,5 +4135,46 @@ mod tests {
         assert_eq!(DASHSCOPE_TTS_MODEL, "qwen-audio-3.1-tts-flash");
         assert_eq!(DOUBAO_ASR_RESOURCE, "volc.bigasr.sauc.duration");
         assert_eq!(DOUBAO_TTS_RESOURCE, "seed-tts-2.0");
+    }
+
+    #[test]
+    fn n190_jev_decisions_and_models_list_urls_match_openrouter_and_custom_relays() {
+        assert_eq!(
+            normalize_jev_decisions_url("").unwrap(),
+            "https://openrouter.ai/api/alpha/decisions"
+        );
+        assert_eq!(
+            normalize_jev_decisions_url("https://openrouter.ai").unwrap(),
+            "https://openrouter.ai/api/alpha/decisions"
+        );
+        assert_eq!(
+            normalize_jev_decisions_url("https://openrouter.ai/").unwrap(),
+            "https://openrouter.ai/api/alpha/decisions"
+        );
+        assert_eq!(
+            normalize_jev_decisions_url("https://relay.example.com/v1").unwrap(),
+            "https://relay.example.com/v1/decisions"
+        );
+
+        assert_eq!(
+            jev_models_list_url(DEFAULT_JEV_DECISIONS_URL),
+            "https://openrouter.ai/api/v1/models"
+        );
+        assert_eq!(
+            jev_models_list_url("https://openrouter.ai/api/alpha/decisions/"),
+            "https://openrouter.ai/api/v1/models"
+        );
+        assert_eq!(
+            jev_models_list_url(""),
+            "https://openrouter.ai/api/v1/models"
+        );
+        assert_eq!(
+            jev_models_list_url("https://relay.example.com/v1/decisions"),
+            "https://relay.example.com/v1/models"
+        );
+        assert_eq!(
+            jev_models_list_url(DEFAULT_LOCAL_LAYA_DECISIONS_URL),
+            "http://127.0.0.1:18090/v1/models"
+        );
     }
 }

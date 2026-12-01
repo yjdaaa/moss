@@ -402,7 +402,7 @@ export function BuiltinModelGroups({ builtin }) {
       if (section === "asr" || section === "tts") {
         if (!isCloudOrEnergy) {
           setVoiceGroupOpen(`builtin-model-${section}`, false);
-        } else if (!next?.models?.[section]?.configured) {
+        } else if (!next?.models?.[section]?.configured || pickedOption?.needsKey) {
           focusConfigGroup(`builtin-model-${section}`, `voice-group-builtin-model-${section}`);
         }
       }

@@ -59,6 +59,7 @@ function BuiltinJevGroup({ builtin }) {
   const [form, setForm] = useState(baseline);
   const prevBaselineRef = useRef(baseline);
   const prevActiveIdRef = useRef(activeId);
+  const startAddProfileRef = useRef(null);
   const opSeqRef = useRef(0);
   const [test, setTest] = useState(null);
   const [result, setResult] = useState(null);
@@ -77,44 +78,11 @@ function BuiltinJevGroup({ builtin }) {
     const prev = prevBaselineRef.current;
     const next = latestBaselineRef.current;
     setForm((current) => syncJevDraft(prev, next, current));
-    if (prev.model !== next.model || prev.url !== next.url) {
+    if (prev.model !== next.model || prev.url !== next.url || prev.profile_id !== next.profile_id) {
       setTest(null);
     }
     prevBaselineRef.current = next;
   }, [baselineSig, creatingNew]);
-
-  useEffect(() => {
-    if (prevActiveIdRef.current !== activeId) {
-      prevActiveIdRef.current = activeId;
-      if (!creatingNew) {
-        setEditingId(activeId);
-      }
-    }
-  }, [activeId, creatingNew]);
-
-  useEffect(() => {
-    const onStartNew = (event) => {
-      if (event?.detail?.section !== "jev") return;
-      const curProfiles = jevCloudProfiles(status);
-      const nextId = curProfiles.length === 0 ? "default" : generateProfileId("jev");
-      setCreatingNew(curProfiles.length > 0);
-      setEditingId(nextId);
-      setForm({
-        profile_id: nextId,
-        name: "",
-        url: DEFAULT_JEV_DECISIONS_URL,
-        api_key: "",
-        model: DEFAULT_JEV_MODEL,
-        voice_enabled: Boolean(status?.jev?.voice_enabled ?? status?.local?.settings?.jev_filter_enabled),
-        feedback_enabled: Boolean(status?.jev?.feedback_enabled),
-      });
-      setMenuOpen(false);
-      setTest(null);
-      setResult(null);
-    };
-    globalThis.addEventListener?.(VOICE_START_NEW_PROFILE_EVENT, onStartNew);
-    return () => globalThis.removeEventListener?.(VOICE_START_NEW_PROFILE_EVENT, onStartNew);
-  }, [status]);
 
   useEffect(() => {
     if (!menuOpen) return undefined;
@@ -155,12 +123,36 @@ function BuiltinJevGroup({ builtin }) {
     currentUrl !== (cleanUrlInput(baseline.url || DEFAULT_JEV_DECISIONS_URL) || DEFAULT_JEV_DECISIONS_URL);
   const nameChanged = String(form.name || "").trim() !== String(baseline.name || "").trim();
   const keyOrModelChanged = Boolean(typedKey) || modelChanged || urlChanged;
-  const dirty =
-    creatingNew ||
+  const formModified =
     keyOrModelChanged ||
     nameChanged ||
     form.voice_enabled !== baseline.voice_enabled ||
     form.feedback_enabled !== baseline.feedback_enabled;
+  const dirty = creatingNew || formModified;
+  const presetsDisabledAtLimit = !creatingNew && Boolean(selectedProfile) && profiles.length >= 16;
+
+  useEffect(() => {
+    if (prevActiveIdRef.current !== activeId) {
+      prevActiveIdRef.current = activeId;
+      if (!dirty && !creatingNew) {
+        setEditingId(activeId);
+        const nextBase = hasProfilesArray ? builtinJevForm(status, activeId) : builtinJevForm(status);
+        prevBaselineRef.current = nextBase;
+        setForm(nextBase);
+        setTest(null);
+      }
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeId]);
+
+  useEffect(() => {
+    const onStartNew = (event) => {
+      if (event?.detail?.section !== "jev") return;
+      void startAddProfileRef.current?.();
+    };
+    globalThis.addEventListener?.(VOICE_START_NEW_PROFILE_EVENT, onStartNew);
+    return () => globalThis.removeEventListener?.(VOICE_START_NEW_PROFILE_EVENT, onStartNew);
+  }, []);
   const disablingBothSwitches = !form.voice_enabled && !form.feedback_enabled;
   const preserveLocalWithoutCloudKey =
     !creatingNew && isCurrentLocal && !modelChanged && !urlChanged && !typedKey && (localInstalled || disablingBothSwitches);
@@ -188,7 +180,16 @@ function BuiltinJevGroup({ builtin }) {
     setResult(null);
   };
 
-  const selectSavedProfile = (prof) => {
+  const confirmDiscard = () =>
+    showConfirm("有未保存的改动，切换后会丢弃，继续吗？", {
+      title: "丢弃未保存的改动？",
+      tone: "warning",
+      confirmText: "继续",
+    });
+
+  const selectSavedProfile = async (prof) => {
+    if (!creatingNew && prof.id === resolvedEditingId) return;
+    if (formModified && !(await confirmDiscard())) return;
     setCreatingNew(false);
     setEditingId(prof.id);
     const nextBase = builtinJevForm(status, prof.id);
@@ -199,7 +200,9 @@ function BuiltinJevGroup({ builtin }) {
     setResult(null);
   };
 
-  const startAddProfile = () => {
+  const startAddProfile = async () => {
+    if (profiles.length >= 16) return;
+    if (formModified && !(await confirmDiscard())) return;
     const nextId = profiles.length === 0 ? "default" : generateProfileId("jev");
     setCreatingNew(profiles.length > 0);
     setEditingId(nextId);
@@ -216,6 +219,7 @@ function BuiltinJevGroup({ builtin }) {
     setTest(null);
     setResult(null);
   };
+  startAddProfileRef.current = startAddProfile;
 
   const cancelNewProfile = () => {
     setCreatingNew(false);
@@ -228,20 +232,20 @@ function BuiltinJevGroup({ builtin }) {
     setResult(null);
   };
 
-  const applyVendorPreset = (preset) => {
+  const applyVendorPreset = async (preset) => {
+    if (presetsDisabledAtLimit) return;
+    if (formModified && !(await confirmDiscard())) return;
     let targetPid = resolvedEditingId || "default";
     const isCustom = preset.id === "custom";
-    if (profiles.length > 0 && !creatingNew && !dirty && selectedProfile) {
-      const sameVendor = !isCustom && sameCloudOriginKey(preset.url, selectedProfile.url || DEFAULT_JEV_DECISIONS_URL);
-      if (!sameVendor && profiles.length < 16) {
-        targetPid = generateProfileId("jev");
-        setCreatingNew(true);
-        setEditingId(targetPid);
-      }
+    if (!creatingNew && selectedProfile) {
+      targetPid = generateProfileId("jev");
+      setCreatingNew(true);
+      setEditingId(targetPid);
     }
     setForm((prev) => ({
       ...prev,
       profile_id: targetPid,
+      api_key: "",
       name: isCustom ? "" : preset.name || "",
       url: isCustom ? "" : preset.url || DEFAULT_JEV_DECISIONS_URL,
       model: preset.model || DEFAULT_JEV_MODEL,
@@ -327,18 +331,29 @@ function BuiltinJevGroup({ builtin }) {
     setLocalBusy("builtin-save-jev");
     setResult(null);
     try {
+      const targetPid = form.profile_id || resolvedEditingId || "default";
+      const shouldActivate = creatingNew || profiles.length === 0;
       const submitForm =
         hasProfilesArray || creatingNew || form.profile_id
-          ? { ...form, profile_id: form.profile_id || resolvedEditingId || "default", is_creating_new: creatingNew }
-          : form;
+          ? {
+              ...form,
+              profile_id: targetPid,
+              is_creating_new: shouldActivate,
+              ...(shouldActivate ? { active_profile: targetPid } : {}),
+            }
+          : {
+              ...form,
+              is_creating_new: shouldActivate,
+              ...(shouldActivate ? { active_profile: "default" } : {}),
+            };
       const next = await voiceApi.builtinModelsSave({
         jev: builtinJevSavePayload(status, submitForm, baseline),
       });
       const nextHasProfiles = Array.isArray(next?.jev?.profiles);
-      const savedPid = next?.jev?.active_id || submitForm.profile_id || "default";
+      const savedPid = submitForm.profile_id || next?.jev?.active_id || "default";
       setCreatingNew(false);
       setEditingId(savedPid);
-      prevActiveIdRef.current = savedPid;
+      prevActiveIdRef.current = next?.jev?.active_id || activeId;
       const nextBaseline = nextHasProfiles ? builtinJevForm(next, savedPid) : builtinJevForm(next);
       prevBaselineRef.current = nextBaseline;
       setStatus(next);
@@ -423,7 +438,7 @@ function BuiltinJevGroup({ builtin }) {
                 key={prof.id}
                 className={`voice-profile-pill${isSelected ? " is-selected" : ""}${isCurrent ? " is-current" : ""}`}
                 disabled={sectionBusy}
-                onClick={() => selectSavedProfile(prof)}
+                onClick={() => void selectSavedProfile(prof)}
                 id={`voice-builtin-profile-item-jev-${prof.id}`}
               >
                 <span>{formatCloudProfileLabel(prof, "jev")}</span>
@@ -441,7 +456,7 @@ function BuiltinJevGroup({ builtin }) {
                 type="button"
                 className="voice-profile-pill voice-profile-pill--add"
                 disabled={sectionBusy}
-                onClick={startAddProfile}
+                onClick={() => void startAddProfile()}
                 id="voice-builtin-profile-add-jev"
               >
                 <Plus size={12} /> 新增供应商
@@ -457,13 +472,15 @@ function BuiltinJevGroup({ builtin }) {
             type="button"
             key={preset.id}
             className="voice-preset-chip"
-            disabled={sectionBusy}
-            onClick={() => applyVendorPreset(preset)}
+            disabled={sectionBusy || presetsDisabledAtLimit}
+            title={presetsDisabledAtLimit ? "最多 16 个，先删一个" : undefined}
+            onClick={() => void applyVendorPreset(preset)}
             id={`voice-builtin-preset-jev-${preset.id}`}
           >
             {preset.label}
           </button>
         ))}
+        {presetsDisabledAtLimit && <span className="voice-muted">最多 16 个，先删一个</span>}
       </div>
       <div className="voice-form-grid">
         {(hasProfilesArray || creatingNew || Boolean(form.name)) && (
@@ -647,7 +664,7 @@ function BuiltinJevGroup({ builtin }) {
                 取消新建
               </button>
             ) : (
-              Boolean(selectedProfile?.key_set || status?.jev?.key_set) && (
+              Boolean(selectedProfile || status?.jev?.key_set) && (
                 <button type="button" className="btn btn-ghost" onClick={clear} disabled={sectionBusy} id="voice-builtin-model-clear-jev">
                   <Trash2 size={13} /> 删除此项
                 </button>

@@ -144,6 +144,8 @@ pub struct ApiService {
     laser_connected: std::sync::atomic::AtomicBool,
     /// 与 `laser_connected` 对应的已连通目标键（工作台切换到不同目标时自动清掉旧连通态）。
     laser_connected_target: std::sync::RwLock<Option<String>>,
+    #[cfg(test)]
+    pub(crate) jev_endpoint_override: Option<String>,
 }
 
 fn unix_seconds() -> u64 {

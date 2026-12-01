@@ -37,7 +37,6 @@ import {
   modelsListKey,
   ownKeyReusable,
   presetModelOptionsFor,
-  sameCloudOriginKey,
   savedNoteText,
   sectionProfiles,
   isDoubao,
@@ -98,6 +97,7 @@ function BuiltinModelGroup({ section, builtin }) {
   const voicesSeq = useRef(0);
   const autoVoicesKeyRef = useRef("");
   const prevActiveIdRef = useRef(activeId);
+  const startAddProfileRef = useRef(null);
   const dirty = formDirty(baseline, form);
   const saveEnabled = canSaveSection(section, form, test, baseline, selectedProfile);
   const doubao = isDoubao(form);
@@ -208,20 +208,11 @@ function BuiltinModelGroup({ section, builtin }) {
   useEffect(() => {
     const onStartNew = (event) => {
       if (event?.detail?.section !== section) return;
-      const currentProfiles = sectionProfiles(status.models?.[section]);
-      const nextId = currentProfiles.length === 0 ? "default" : generateProfileId(section);
-      setCreatingNew(currentProfiles.length > 0);
-      setEditingId(nextId);
-      setForm({ ...emptyForm(section), profile_id: nextId, name: "" });
-      setMenuOpen(false);
-      setVoiceMenuOpen(false);
-      setFiltering(false);
-      setTest(null);
-      setResult(null);
+      void startAddProfileRef.current?.();
     };
     globalThis.addEventListener?.(VOICE_START_NEW_PROFILE_EVENT, onStartNew);
     return () => globalThis.removeEventListener?.(VOICE_START_NEW_PROFILE_EVENT, onStartNew);
-  }, [section, status.models]);
+  }, [section]);
 
   useEffect(() => {
     return () => {
@@ -620,7 +611,18 @@ function BuiltinModelGroup({ section, builtin }) {
     setClonedVoices((prev) => (prev.loading ? { ...prev, loading: false } : prev));
   };
 
-  const selectSavedProfile = (prof) => {
+  const presetsDisabledAtLimit = !creatingNew && Boolean(selectedProfile) && profiles.length >= 16;
+
+  const confirmDiscard = () =>
+    showConfirm("有未保存的改动，切换后会丢弃，继续吗？", {
+      title: "丢弃未保存的改动？",
+      tone: "warning",
+      confirmText: "继续",
+    });
+
+  const selectSavedProfile = async (prof) => {
+    if (!creatingNew && prof.id === resolvedEditingId) return;
+    if (dirty && !(await confirmDiscard())) return;
     cancelInflightFetch();
     stopAudioPreview();
     setCreatingNew(false);
@@ -633,7 +635,9 @@ function BuiltinModelGroup({ section, builtin }) {
     setResult(null);
   };
 
-  const startAddProfile = () => {
+  const startAddProfile = async () => {
+    if (profiles.length >= 16) return;
+    if (dirty && !(await confirmDiscard())) return;
     cancelInflightFetch();
     stopAudioPreview();
     const nextId = profiles.length === 0 ? "default" : generateProfileId(section);
@@ -646,6 +650,7 @@ function BuiltinModelGroup({ section, builtin }) {
     setTest(null);
     setResult(null);
   };
+  startAddProfileRef.current = startAddProfile;
 
   const cancelNewProfile = () => {
     cancelInflightFetch();
@@ -660,27 +665,22 @@ function BuiltinModelGroup({ section, builtin }) {
     setResult(null);
   };
 
-  const applyVendorPreset = (preset) => {
+  const applyVendorPreset = async (preset) => {
+    if (presetsDisabledAtLimit) return;
+    if (dirty && !(await confirmDiscard())) return;
     cancelInflightFetch();
     stopAudioPreview();
     let targetPid = resolvedEditingId || "default";
-    if (profiles.length > 0 && !creatingNew && !dirty && selectedProfile) {
-      const wantKind = preset.kind || "openai";
-      const curKind = selectedProfile.kind || "openai";
-      const sameVendor =
-        preset.id !== "custom" &&
-        wantKind === curKind &&
-        (wantKind !== "openai" || sameCloudOriginKey(preset.url, selectedProfile.url));
-      if (!sameVendor && profiles.length < 16) {
-        targetPid = generateProfileId(section);
-        setCreatingNew(true);
-        setEditingId(targetPid);
-      }
+    if (!creatingNew && selectedProfile) {
+      targetPid = generateProfileId(section);
+      setCreatingNew(true);
+      setEditingId(targetPid);
     }
+    const isCustom = preset.id === "custom";
     let nextForm = {
       ...emptyForm(section),
       profile_id: targetPid,
-      name: preset.name || "",
+      name: isCustom ? "" : preset.name || "",
     };
     if (preset.kind === "doubao" || preset.kind === "dashscope" || preset.kind === "edge") {
       nextForm = switchKind(section, nextForm, preset.kind);
@@ -691,7 +691,7 @@ function BuiltinModelGroup({ section, builtin }) {
         if (preset.voice) nextForm.voice = preset.voice;
       }
     } else {
-      nextForm.url = preset.url || "";
+      nextForm.url = isCustom ? "" : preset.url || "";
       nextForm.model = preset.model || "";
       if (section === "tts") {
         nextForm = applyDefaultTtsVoice(nextForm, nextForm.model);
@@ -740,17 +740,26 @@ function BuiltinModelGroup({ section, builtin }) {
     stopAudioPreview();
     setLocalBusy(`builtin-save-${section}`);
     try {
+      const targetPid = form.profile_id || resolvedEditingId || "default";
+      const shouldActivate = creatingNew || profiles.length === 0;
       const submitForm =
         hasProfilesArray || creatingNew || form.profile_id
-          ? { ...form, profile_id: form.profile_id || resolvedEditingId || "default" }
-          : form;
+          ? {
+              ...form,
+              profile_id: targetPid,
+              ...(shouldActivate ? { active_profile: targetPid } : {}),
+            }
+          : {
+              ...form,
+              ...(shouldActivate ? { active_profile: "default" } : {}),
+            };
       const next = await voiceApi.builtinModelsSave({ [section]: sectionPayload(section, submitForm) });
       const nextEntry = next.models?.[section];
       const nextHasProfiles = Array.isArray(nextEntry?.profiles);
-      const savedPid = nextEntry?.active_id || submitForm.profile_id || "default";
+      const savedPid = submitForm.profile_id || nextEntry?.active_id || "default";
       setCreatingNew(false);
       setEditingId(savedPid);
-      prevActiveIdRef.current = savedPid;
+      prevActiveIdRef.current = nextEntry?.active_id || activeId;
       const nextForm = nextHasProfiles ? builtinModelForm(section, nextEntry, savedPid) : builtinModelForm(section, nextEntry);
       setStatus(next);
       setForm(nextForm);
@@ -867,7 +876,7 @@ function BuiltinModelGroup({ section, builtin }) {
                 key={prof.id}
                 className={`voice-profile-pill${isSelected ? " is-selected" : ""}${isCurrent ? " is-current" : ""}`}
                 disabled={sectionBusy}
-                onClick={() => selectSavedProfile(prof)}
+                onClick={() => void selectSavedProfile(prof)}
                 id={`${n("profile-item")}-${prof.id}`}
               >
                 <span>{formatCloudProfileLabel(prof, section)}</span>
@@ -885,7 +894,7 @@ function BuiltinModelGroup({ section, builtin }) {
                 type="button"
                 className="voice-profile-pill voice-profile-pill--add"
                 disabled={sectionBusy}
-                onClick={startAddProfile}
+                onClick={() => void startAddProfile()}
                 id={n("profile-add")}
               >
                 <Plus size={12} /> 新增供应商
@@ -901,13 +910,15 @@ function BuiltinModelGroup({ section, builtin }) {
             type="button"
             key={preset.id}
             className="voice-preset-chip"
-            disabled={sectionBusy}
-            onClick={() => applyVendorPreset(preset)}
+            disabled={sectionBusy || presetsDisabledAtLimit}
+            title={presetsDisabledAtLimit ? "最多 16 个，先删一个" : undefined}
+            onClick={() => void applyVendorPreset(preset)}
             id={`${n("preset")}-${preset.id}`}
           >
             {preset.label}
           </button>
         ))}
+        {presetsDisabledAtLimit && <span className="voice-muted">最多 16 个，先删一个</span>}
       </div>
       <div className="voice-form-grid">
         {(hasProfilesArray || creatingNew || Boolean(form.name)) && (

@@ -139,10 +139,18 @@ export function builtinJevForm(status, targetProfileId = "") {
   };
 }
 
-/** 同步 Jev 模型卡片草稿：仅保留用户未保存的输入（如手填 api_key 或未保存的开关改动），其余跟随新 baseline。 */
+/** 同步 Jev 模型卡片草稿：仅在同一供应商内保留未保存输入（如手填 api_key），切换到不同供应商时清空密钥并重置表单。 */
 export function syncJevDraft(prevBaseline, nextBaseline, currentForm) {
   const prev = prevBaseline || nextBaseline;
   if (!currentForm) return { ...nextBaseline };
+  const hasProfileId = "profile_id" in nextBaseline || "profile_id" in currentForm;
+  const sameProfile = !hasProfileId || (currentForm.profile_id || "") === (nextBaseline.profile_id || "");
+  if (!sameProfile) {
+    return {
+      ...nextBaseline,
+      api_key: "",
+    };
+  }
   const base = {
     api_key: currentForm.api_key || "",
     model: currentForm.model !== prev.model ? currentForm.model : nextBaseline.model,
@@ -153,15 +161,10 @@ export function syncJevDraft(prevBaseline, nextBaseline, currentForm) {
         ? currentForm.feedback_enabled
         : nextBaseline.feedback_enabled,
   };
-  if ("profile_id" in nextBaseline || "profile_id" in currentForm) {
-    const sameProfile = (currentForm.profile_id || "") === (nextBaseline.profile_id || "");
+  if (hasProfileId) {
     base.profile_id = nextBaseline.profile_id || currentForm.profile_id || "default";
-    base.name =
-      sameProfile && currentForm.name !== prev.name ? currentForm.name : nextBaseline.name || "";
-    base.url =
-      sameProfile && currentForm.url !== prev.url
-        ? currentForm.url
-        : nextBaseline.url || DEFAULT_JEV_DECISIONS_URL;
+    base.name = currentForm.name !== prev.name ? currentForm.name : nextBaseline.name || "";
+    base.url = currentForm.url !== prev.url ? currentForm.url : nextBaseline.url || DEFAULT_JEV_DECISIONS_URL;
   }
   return base;
 }
@@ -244,6 +247,11 @@ export function builtinJevSavePayload(status, form, baseline) {
   };
   if (typeof form?.profile_id === "string" && form.profile_id.trim()) {
     payload.profile_id = form.profile_id.trim();
+  }
+  if (typeof form?.active_profile === "string" && form.active_profile.trim()) {
+    payload.active_profile = form.active_profile.trim();
+  } else if (form?.is_creating_new) {
+    payload.active_profile = payload.profile_id || "default";
   }
   if (typeof form?.name === "string" && (form.name.trim() || form.profile_id)) {
     payload.name = form.name.trim();

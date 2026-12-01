@@ -286,9 +286,10 @@ export function builtinSectionSourceView(section, status) {
           installed: cloudKeyReady,
           label: `开启 · ${item.id}${item.id === DEFAULT_JEV_MODEL ? "（推荐）" : ""}${cloudKeyReady ? "" : "（需配密钥）"}`,
         }));
-    const addNewJevOpt = Array.isArray(status?.jev?.profiles)
-      ? [{ value: "jev:__new__", isNewCloud: true, installed: true, label: "+ 新增云端 Jev…" }]
-      : [];
+    const addNewJevOpt =
+      Array.isArray(status?.jev?.profiles) && jevProfiles.length < 16
+        ? [{ value: "jev:__new__", isNewCloud: true, installed: true, label: "+ 新增云端 Jev…" }]
+        : [];
     const options = [
       { value: "off", label: "关闭（仅本地 0ms 规则）", installed: true },
       ...cloudJevOptions,
@@ -342,16 +343,24 @@ export function builtinSectionSourceView(section, status) {
       ? `云端（${entry?.kind === "doubao" ? `豆包 · ${cloudModel}` : entry?.kind === "dashscope" ? `千问 · ${cloudModel}` : entry?.kind === "edge" ? `微软 Edge · ${entry.voice || cloudModel}` : cloudModel}）`
       : "云端（未配置）";
   const cloudProfileOptions = hasProfiles
-    ? entry.profiles.map((p) => ({
-        value: `cloud:${p.id}`,
-        profileId: p.id,
-        installed: true,
-        label: `云端 · ${formatCloudProfileLabel(p, section)}`,
-      }))
+    ? entry.profiles.map((p) => {
+        const isKeylessKind =
+          p.kind === "edge" ||
+          /^http:\/\/(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?(?:\/|$)/i.test(String(p.url || "").trim());
+        const needsKey = (section === "asr" || section === "tts") && !isKeylessKind && !p.key_set;
+        return {
+          value: `cloud:${p.id}`,
+          profileId: p.id,
+          installed: true,
+          needsKey,
+          label: `云端 · ${formatCloudProfileLabel(p, section)}${needsKey ? "（需配密钥）" : ""}`,
+        };
+      })
     : [{ value: defaultValue, label: defaultOptionLabel, installed: true }];
-  const addNewCloudOption = hasProfiles
-    ? [{ value: "cloud:__new__", isNewCloud: true, installed: true, label: "+ 新增云端供应商…" }]
-    : [];
+  const addNewCloudOption =
+    hasProfiles && entry.profiles.length < 16
+      ? [{ value: "cloud:__new__", isNewCloud: true, installed: true, label: "+ 新增云端供应商…" }]
+      : [];
   const colab = status?.local?.colab;
   const colabActive = Boolean(colab?.active);
   if (section === "llm") {
