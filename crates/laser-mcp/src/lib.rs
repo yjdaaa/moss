@@ -25,7 +25,8 @@ pub use bridge::{
     redact_endpoint, run_bridge,
 };
 pub use dispatch::{
-    DESKTOP_PREVIEW_HINT, dispatch_tool_call, dispatch_tool_call_with, format_mcp_response,
+    DESKTOP_PREVIEW_HINT, DESKTOP_PREVIEW_UNCONNECTED_HINT, dispatch_tool_call,
+    dispatch_tool_call_with, format_mcp_response,
 };
 pub use rpc::{handle_json_rpc, handle_json_rpc_with};
 pub use schema::{tools_list_for, tools_list_json, tools_list_with};
@@ -73,6 +74,12 @@ pub trait HostBackend: Send + Sync {
     /// 工具调用没给任何连接参数时补进去；默认没有（行为不变，仍按 `.env` 兜底）。
     fn default_connection(&self) -> Option<serde_json::Map<String, serde_json::Value>> {
         None
+    }
+
+    /// 当前是否已配置可用的默认或已握手激光机连接；为 `false` 时预览结果会提醒先去电脑工作台连接机器，
+    /// 避免引导用户立刻走边框却撞上缺连接错误。未接入真实 `ApiService` 的测试桩默认视为已配置（`true`）。
+    fn has_configured_connection(&self) -> bool {
+        true
     }
 
     /// MCP 遥测实例（默认复用进程级全局单例；宿主或测试可注入隔离实例避免并行测试串味）。

@@ -6,13 +6,12 @@ import {
   PenTool,
   ArrowUpRight,
 } from "lucide-react";
-import { DEFAULT_READ_TIMEOUT_MS, getJson, postJson, fetchPreviewBlobUrl, fetchPreviewText, resolveApiUrl } from "../api/client.js";
-import { isRemoteMode, readAuthToken } from "../authSession.js";
+import { postJson } from "../api/client.js";
 import { MaterialModal } from "../components/MaterialModal.jsx";
 import { ConsoleDrawer } from "../components/ConsoleDrawer.jsx";
 import { FeedbackPanel } from "../components/FeedbackPanel.jsx";
 import { approvalPendingMessage, isApprovalRequiredResponse } from "../approvalState.js";
-import { extractWorkflowInfo, TERMINAL_STATUSES } from "../state/statusNormalize.js";
+import { TERMINAL_STATUSES } from "../state/statusNormalize.js";
 import {
   DEFAULT_IMAGE_EXTRAS,
   checkDerivedWorkbenchAdoption,
@@ -20,7 +19,6 @@ import {
   imageParamsPayload,
   isWorkbenchPreviewStale,
   manualParamsPayload,
-  materialRecommendationModes,
   readControllerOverride,
   recordControllerOverride,
   resolveTextStyle,
@@ -37,7 +35,7 @@ import {
   textBorderPayload,
   workbenchTextPayload,
 } from "../workbenchParams.js";
-import { framingRequest, framingShapeText, readFramingShape } from "../aiPreviewState.js";
+import { framingRequest, framingShapeText } from "../aiPreviewState.js";
 import { drawConnectionPayload, drawTargetLabel, drawTargetReady } from "../drawConnection.js";
 import { exportFile } from "../saveFile.js";
 import { showAlert, showConfirm } from "../appDialog.js";
@@ -47,25 +45,13 @@ import { applyJobPoll, startJobPolling } from "../approvalJobMonitor.js";
 import { canResumeJob, getResumeStartLine, sendProgressFromResult } from "../estopResumeState.js";
 import { FoldHeader } from "../components/FoldHeader.jsx";
 import { applyImagePreset } from "../qualityPresets.js";
-import { effectiveTextStyle } from "../engraveRoute.js";
 import { useEngraveRoute } from "../useEngraveRoute.js";
 import { useTextOrigin } from "../useTextOrigin.js";
 import {
-  applyMaterialLayer,
-  fillResultNote,
   fillSettingsPayload,
   fillSettingsSignature,
-  localSettingsToStore,
-  machineMotionPayload,
-  materialLayerFromRecommendation,
-  materialLayerPayload,
-  materialLayerSaveRequest,
   rasterScanPayload,
   rasterScanSignature,
-  readFillSettings,
-  readMachineMotionStore,
-  resolveMachineMotionForTarget,
-  writeFillSettings,
   writeMachineMotion,
 } from "../fillOptions.js";
 import { WbCard, WorkbenchCanvas } from "../components/WorkbenchCanvas.jsx";
@@ -76,42 +62,21 @@ import { WorkbenchImageTool } from "../components/workbench/WorkbenchImageTool.j
 import { WorkbenchGcodeTool } from "../components/workbench/WorkbenchGcodeTool.jsx";
 import { WorkbenchMaterialCard } from "../components/workbench/WorkbenchMaterialCard.jsx";
 import { WorkbenchMonitorCard } from "../components/workbench/WorkbenchMonitorCard.jsx";
-import { notifyMaterialsUpdated, pickThicknessForMaterial, subscribeMaterialsUpdated } from "../materialSelectState.js";
+import { loadWorkbenchPreviewUrl, useWorkbenchAssets } from "../components/workbench/useWorkbenchAssets.js";
+import { pickThicknessForMaterial } from "../materialSelectState.js";
 import {
   DEVICE_LOG_EVENT,
-  MACHINE_MOTION_EVENT,
-  WORKSPACE_LIMITS_EVENT,
   probeControllerConnection,
   readBufferedDeviceLogs,
-  readWorkspaceLimitsStore,
   resolveSoftLimitSendWarning,
-  resolveWorkspaceLimitsForTarget,
   syncHardwareMachineFeatures,
   syncHardwareWorkspaceLimits,
 } from "../deviceConnection.js";
-import {
-  FRAMING_SHAPE_EVENT,
-  MACHINE_PROFILE_EVENT,
-  applyMachineCalibrationToFillSettings,
-  canEditMachineProfiles,
-  clearTargetMachineProfile,
-  getRuntimeMachineState,
-  isMachineCalibrationChanged,
-  isMachineProfilesHydrated,
-  readFillSettingsWithMachineCalibration,
-  saveFramingShapeSetting,
-  saveTargetMachineCalibration,
-  stripMachineCalibrationFromFillSettings,
-} from "../machineProfileSync.js";
+import { clearTargetMachineProfile } from "../machineProfileSync.js";
 import { useDeviceConnection } from "../useDeviceConnection.js";
+import { useLaserMachineCalibration } from "../useLaserMachineCalibration.js";
 
-export async function loadWorkbenchPreviewUrl(imageFile, { remote, fetchBlobUrl, resolveUrl }) {
-  if (!imageFile) return "";
-  if (remote) {
-    return await fetchBlobUrl(imageFile);
-  }
-  return resolveUrl(`/preview?path=${encodeURIComponent(imageFile)}`);
-}
+export { loadWorkbenchPreviewUrl };
 
 function readLocal(key, fallback) {
   try {
@@ -181,79 +146,7 @@ export function HomePage({
   );
   // 对刀起点（r48）：后端全局设置，工作台与语音共用；手机连电脑时只改本次
   const { origin: textOrigin, setOrigin: setTextOrigin } = useTextOrigin();
-  // 2026-11-16：矢量填充与走刀设置（对齐 LightBurn），非机器草稿存本机，扫描偏移与手填加速度按连接目标同步后端（r78）
-  const [fillSettings, setFillSettings] = useState(() =>
-    readFillSettingsWithMachineCalibration(readFillSettings, {
-      connection_mode: connectionMode,
-      port: serialPort,
-      baudrate: String(baudrate),
-      network_host: networkHost,
-      network_telnet_port: String(telnetPort),
-    }),
-  );
-  // r40：当前材料条目随材料保存的填充 / 切割设置（选材料、厚度、刻法后载入，可改，“保存到材料库”写回）
-  const [materialLayer, setMaterialLayer] = useState(null);
-  const [materialApplied, setMaterialApplied] = useState([]);
-  const materialLayerKeyRef = useRef("");
   const sendInFlightRef = useRef(false);
-  const workflowAssetSeqRef = useRef(0);
-  const calibrationSaveTimerRef = useRef(null);
-  const pendingCalibrationRef = useRef(null);
-  const flushPendingCalibration = useCallback(() => {
-    if (calibrationSaveTimerRef.current !== null) {
-      clearTimeout(calibrationSaveTimerRef.current);
-      calibrationSaveTimerRef.current = null;
-    }
-    const pending = pendingCalibrationRef.current;
-    pendingCalibrationRef.current = null;
-    if (!pending) return;
-    void saveTargetMachineCalibration(pending.settings, pending.target).then((res) => {
-      if (!res.ok && !res.skipped) {
-        void showAlert(res.error || "保存机器校准参数失败", { title: "机器校准参数未保存", tone: "warning" });
-      }
-    });
-  }, []);
-  const updateFillSettings = (next) => {
-    const prev = fillSettings;
-    setFillSettings(next);
-    const toStore = localSettingsToStore(next, readFillSettings(), materialApplied);
-    writeFillSettings(isMachineProfilesHydrated() ? stripMachineCalibrationFromFillSettings(toStore) : toStore);
-    if (isMachineCalibrationChanged(prev, next) && canEditMachineProfiles()) {
-      pendingCalibrationRef.current = { settings: next, target: currentConnectionTargetRef.current };
-      if (calibrationSaveTimerRef.current !== null) clearTimeout(calibrationSaveTimerRef.current);
-      calibrationSaveTimerRef.current = setTimeout(() => {
-        flushPendingCalibration();
-      }, 350);
-    }
-  };
-  const [materials, setMaterials] = useState([]);
-  const [selectedMaterial, setSelectedMaterial] = useState(
-    () => readLocal("laser-forge-mat", "椴木") || "椴木"
-  );
-  const [selectedThickness, setSelectedThickness] = useState(
-    () => readLocal("laser-forge-thick", "3") || "3"
-  );
-  const currentMaterialObj = materials.find((m) => m.name === selectedMaterial);
-  const availableThicknesses = currentMaterialObj?.thicknesses || [1, 2, 3, 5];
-  const surfaceOnlyMaterial = Boolean(currentMaterialObj && availableThicknesses.length === 0 && currentMaterialObj.surface);
-
-  // 雕刻路线全局开关（2026-11-17 技术书 r45，与创作画板、语音同一个值）：转图片时描边 / 排线按实心，
-  // 仅表面通用材料时外框切割回落为轮廓描边；用户原来选的刻法照样记着，切回即恢复
-  const {
-    route: engraveRoute,
-    setRoute: setEngraveRoute,
-    saving: engraveRouteSaving,
-    readOnly: engraveRouteReadOnly,
-  } = useEngraveRoute();
-  const textStyleEffective = effectiveTextStyle(textStyle, engraveRoute, { surfaceOnly: surfaceOnlyMaterial });
-  const textUsesFill = resolveTextStyle(textStyleEffective).textFill !== "outline";
-  // 外框切割另带切割设置（切缝补偿、桥位、引线、过切，2026-11-16 对齐 LightBurn）
-  const textIsCut = resolveTextStyle(textStyleEffective).laserMode === "cut";
-  // N3：“切下外框”勾选框隐藏（切割刻法或表面通用材质）时，签名与提交同步屏蔽 cutBorder / border_cut
-  const canCutBorder = textBorderCutAllowed({ textIsCut, surfaceOnly: surfaceOnlyMaterial });
-  const effectiveTextBorder = textBorder?.cutBorder && !canCutBorder
-    ? { ...textBorder, cutBorder: false }
-    : textBorder;
   const currentConnectionTarget = {
     connection_mode: connectionMode,
     port: serialPort,
@@ -263,6 +156,98 @@ export function HomePage({
   };
   const currentConnectionTargetRef = useRef(currentConnectionTarget);
   currentConnectionTargetRef.current = currentConnectionTarget;
+  const {
+    fillSettings,
+    updateFillSettings,
+    materialLayer,
+    materialApplied,
+    applyRecommendationLayer,
+    clearRecommendationLayer,
+    saveLayerOptionsToMaterial,
+    maxWidthMm,
+    maxHeightMm,
+    motionPayload,
+    framingShape,
+    handleFramingShapeChange,
+  } = useLaserMachineCalibration(currentConnectionTarget);
+
+  const [selectedMaterial, setSelectedMaterial] = useState(
+    () => readLocal("laser-forge-mat", "椴木") || "椴木"
+  );
+  const [selectedThickness, setSelectedThickness] = useState(
+    () => readLocal("laser-forge-thick", "3") || "3"
+  );
+  const [imageEngravingMode, setImageEngravingMode] = useState("raster");
+  const {
+    route: engraveRoute,
+    setRoute: setEngraveRoute,
+    saving: engraveRouteSaving,
+    readOnly: engraveRouteReadOnly,
+  } = useEngraveRoute();
+
+  // Logs & Telemetry（正序追加：从上往下滚动，最新日志位于最底部；同步接收全局设备连接弹窗与启动握手日志）
+  const [logs, setLogs] = useState(() => readBufferedDeviceLogs());
+  useEffect(() => {
+    const onDeviceLog = (e) => {
+      const entry = e?.detail;
+      if (!entry) return;
+      setLogs((prev) => [...prev.slice(-99), entry]);
+    };
+    window.addEventListener(DEVICE_LOG_EVENT, onDeviceLog);
+    return () => window.removeEventListener(DEVICE_LOG_EVENT, onDeviceLog);
+  }, []);
+  const addLog = useCallback((tag, message, level = "info") => {
+    const time = new Date().toLocaleTimeString();
+    setLogs((prev) => [...prev.slice(-99), { time, tag, message, level }]);
+  }, []);
+
+  const {
+    materials,
+    availableThicknesses,
+    surfaceOnlyMaterial,
+    textStyleEffective,
+    powerPercent,
+    recommendedFeedRate,
+    recommendedPasses,
+    hasRecommendation,
+    bumpRecRefresh,
+    loadMaterials,
+    mcpStatus,
+    previewUrl,
+    gcodeText,
+    setGcodeText,
+    timeEstimate,
+    dimensions,
+    fitNote,
+    fillNote,
+    routeNote,
+    hydrateGeneratedWorkflowAssets,
+    hydrateDerivedWorkflowAssets,
+  } = useWorkbenchAssets({
+    selectedMaterial,
+    setSelectedMaterial,
+    selectedThickness,
+    setSelectedThickness,
+    activeTool,
+    textStyle,
+    engraveRoute,
+    imageEngravingMode,
+    networkHost,
+    setNetworkHost,
+    externalMcpStatus,
+    applyRecommendationLayer,
+    clearRecommendationLayer,
+    addLog,
+  });
+
+  const textUsesFill = resolveTextStyle(textStyleEffective).textFill !== "outline";
+  const textIsCut = resolveTextStyle(textStyleEffective).laserMode === "cut";
+  // N3：“切下外框”勾选框隐藏（切割刻法或表面通用材质）时，签名与提交同步屏蔽 cutBorder / border_cut
+  const canCutBorder = textBorderCutAllowed({ textIsCut, surfaceOnly: surfaceOnlyMaterial });
+  const effectiveTextBorder = textBorder?.cutBorder && !canCutBorder
+    ? { ...textBorder, cutBorder: false }
+    : textBorder;
+
   const [controllerOverride, setControllerOverride] = useState(() => readControllerOverride(currentConnectionTarget));
   useEffect(() => {
     setControllerOverride(readControllerOverride({
@@ -292,73 +277,16 @@ export function HomePage({
       setControllerOverride(readControllerOverride(target));
     }
   }, [activeJobs, connectionMode, serialPort, baudrate, networkHost, telnetPort]);
-  // 握手读到的机器加速度 / 最大速度（按当前连接目标取值）：工时估算与自动过扫描用
-  const [machineMotionStore, setMachineMotionStore] = useState(() => readMachineMotionStore());
-  useEffect(() => {
-    const onMotion = (e) => {
-      if (e?.detail) setMachineMotionStore(e.detail);
-    };
-    window.addEventListener(MACHINE_MOTION_EVENT, onMotion);
-    return () => window.removeEventListener(MACHINE_MOTION_EVENT, onMotion);
-  }, []);
-  const machineMotion = resolveMachineMotionForTarget(machineMotionStore, currentConnectionTarget);
-  // 当前连接目标的有效雕刻行程（手填 → 固件 → 默认 100mm）
-  const [workspaceLimitsStore, setWorkspaceLimitsStore] = useState(() => readWorkspaceLimitsStore());
-  useEffect(() => {
-    const onLimits = (e) => {
-      if (e?.detail) setWorkspaceLimitsStore(e.detail);
-    };
-    window.addEventListener(WORKSPACE_LIMITS_EVENT, onLimits);
-    return () => window.removeEventListener(WORKSPACE_LIMITS_EVENT, onLimits);
-  }, []);
-  const effectiveWorkspaceLimits = resolveWorkspaceLimitsForTarget(workspaceLimitsStore, currentConnectionTarget);
-  const maxWidthMm = effectiveWorkspaceLimits.x_travel_mm;
-  const maxHeightMm = effectiveWorkspaceLimits.y_travel_mm;
-  // 走边框走法：外接矩形 / 沿外轮廓（橡皮筋），后端全局设置（工作台 / 画板 / AI 预览 / 语音共用，r78）
-  const [framingShape, setFramingShape] = useState(() => readFramingShape());
-  useEffect(() => {
-    const onShape = (e) => {
-      const next = e?.detail?.shape;
-      if (next === "hull" || next === "box") setFramingShape(next);
-    };
-    window.addEventListener(FRAMING_SHAPE_EVENT, onShape);
-    return () => window.removeEventListener(FRAMING_SHAPE_EVENT, onShape);
-  }, []);
-  const handleFramingShapeChange = (next) => {
-    const shape = next === "hull" ? "hull" : "box";
-    setFramingShape(shape);
-    if (!canEditMachineProfiles()) return;
-    void saveFramingShapeSetting(shape).then((res) => {
-      if (!res.ok) {
-        setFramingShape(res.shape || "box");
-        void showAlert(res.error || "保存走边框方式失败", { title: "走边框方式未保存", tone: "warning" });
-      }
-    });
-  };
-  useEffect(() => {
-    const onProfile = (e) => {
-      if (calibrationSaveTimerRef.current !== null) return;
-      const profiles = e?.detail || getRuntimeMachineState().profiles;
-      setFillSettings((prev) => applyMachineCalibrationToFillSettings(prev, profiles, currentConnectionTargetRef.current));
-    };
-    window.addEventListener(MACHINE_PROFILE_EVENT, onProfile);
-    return () => window.removeEventListener(MACHINE_PROFILE_EVENT, onProfile);
-  }, []);
-  useEffect(() => () => flushPendingCalibration(), [flushPendingCalibration]);
-  const motionPayload = machineMotionPayload(fillSettings, machineMotion);
 
   const [uploadedImagePath, setUploadedImagePath] = useState("");
   const [uploadedImageName, setUploadedImageName] = useState("");
   const [uploadedImageThumb, setUploadedImageThumb] = useState("");
   const [imageWidthMm, setImageWidthMm] = useState("");
   const [imageHeightMm, setImageHeightMm] = useState("");
-  const [imageEngravingMode, setImageEngravingMode] = useState("raster");
   const [imageMode, setImageMode] = useState("auto");
-  // 2026-11-16（r38）LightBurn 对齐的图片高级项：反相、直通、点宽补偿、网点网格 / 角度、灰度最小功率
   const [imageExtras, setImageExtras] = useState(DEFAULT_IMAGE_EXTRAS);
   const setImageExtra = (key, value) => setImageExtras((prev) => ({ ...prev, [key]: value }));
   const imageFields = imageModeFields(imageMode);
-  // 2026-11-16（技术书 r41）质量预设：只填转换方式与行间距倍数，改了其中一项就显示“自定义”
   const applyImageQualityPreset = (key) => {
     const next = applyImagePreset(key);
     if (!next) return;
@@ -369,16 +297,6 @@ export function HomePage({
   const [uploadedGcodePath, setUploadedGcodePath] = useState("");
   const [uploadedGcodeName, setUploadedGcodeName] = useState("");
 
-  // Material and Parameter state
-  const [powerPercent, setPowerPercent] = useState(50);
-  const [recommendedFeedRate, setRecommendedFeedRate] = useState(1800);
-  const [recommendedPasses, setRecommendedPasses] = useState(1);
-  const [hasRecommendation, setHasRecommendation] = useState(true);
-  const [recRefreshTick, setRecRefreshTick] = useState(0);
-  const selectedMaterialRef = useRef(selectedMaterial);
-  const selectedThicknessRef = useRef(selectedThickness);
-  selectedMaterialRef.current = selectedMaterial;
-  selectedThicknessRef.current = selectedThickness;
   // n73：这次自定义功率 / 速度 / 遍数（只影响这次生成的刀路，不写回材料库）
   const [customParams, setCustomParams] = useState(false);
   const [customPower, setCustomPower] = useState("50");
@@ -391,12 +309,6 @@ export function HomePage({
   const [lastSentSha256, setLastSentSha256] = useState(
     () => readLocal("laser-forge-last-sent-sha256", "") || ""
   );
-  const [previewUrl, setPreviewUrl] = useState("");
-  const [timeEstimate, setTimeEstimate] = useState(null);
-  const [dimensions, setDimensions] = useState(null);
-  const [fitNote, setFitNote] = useState("");
-  const [fillNote, setFillNote] = useState("");
-  const [routeNote, setRouteNote] = useState("");
   const [busy, setBusy] = useState(false);
   const [framingBusy, setFramingBusy] = useState(false);
 
@@ -443,33 +355,6 @@ export function HomePage({
   previewSignatureRef.current = previewSignature;
   previewStaleRef.current = previewStale;
 
-  const mountedRef = useRef(true);
-  const previewBlobUrlRef = useRef("");
-  const applyPreviewUrl = (nextUrl) => {
-    const prev = previewBlobUrlRef.current;
-    if (prev && prev !== nextUrl && prev.startsWith("blob:")) {
-      URL.revokeObjectURL(prev);
-    }
-    if (!mountedRef.current) {
-      if (nextUrl && nextUrl.startsWith("blob:")) {
-        URL.revokeObjectURL(nextUrl);
-      }
-      previewBlobUrlRef.current = "";
-      return;
-    }
-    previewBlobUrlRef.current = nextUrl && nextUrl.startsWith("blob:") ? nextUrl : "";
-    setPreviewUrl(nextUrl || "");
-  };
-  useEffect(() => {
-    mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-      if (previewBlobUrlRef.current && previewBlobUrlRef.current.startsWith("blob:")) {
-        URL.revokeObjectURL(previewBlobUrlRef.current);
-        previewBlobUrlRef.current = "";
-      }
-    };
-  }, []);
   // Overlay & Modals
   const [overlayStatus, setOverlayStatus] = useState("pending");
   const [sendProgress, setSendProgress] = useState(null);
@@ -479,20 +364,7 @@ export function HomePage({
   const [showMaterialModal, setShowMaterialModal] = useState(false);
   const [materialModalData, setMaterialModalData] = useState(null);
 
-  // Logs & Telemetry（正序追加：从上往下滚动，最新日志位于最底部；同步接收全局设备连接弹窗与启动握手日志）
-  const [logs, setLogs] = useState(() => readBufferedDeviceLogs());
-  useEffect(() => {
-    const onDeviceLog = (e) => {
-      const entry = e?.detail;
-      if (!entry) return;
-      setLogs((prev) => [...prev.slice(-99), entry]);
-    };
-    window.addEventListener(DEVICE_LOG_EVENT, onDeviceLog);
-    return () => window.removeEventListener(DEVICE_LOG_EVENT, onDeviceLog);
-  }, []);
-  const [gcodeText, setGcodeText] = useState("");
   const gcodeLineCount = useMemo(() => (gcodeText ? gcodeText.split("\n").length : 0), [gcodeText]);
-  const [mcpStatus, setMcpStatus] = useState(null);
   const effectiveMcpStatus = externalMcpStatus || mcpStatus;
   const lastLoggedPctRef = useRef(-1);
 
@@ -546,33 +418,6 @@ export function HomePage({
     );
   };
 
-  const addLog = (tag, message, level = "info") => {
-    const time = new Date().toLocaleTimeString();
-    setLogs((prev) => [...prev.slice(-99), { time, tag, message, level }]);
-  };
-
-  // 挂载时加载用到的最新函数：每次渲染后同步
-  const startupRef = useRef(null);
-  useEffect(() => {
-    startupRef.current = {
-      loadMaterials,
-      loadRuntimeConfig,
-    };
-  });
-
-  // Initial Load: Materials & Runtime Config（不自动发起串口/网络握手探测，避免切页或刚填新地址时自动重连/重启板子）
-  useEffect(() => {
-    const startup = startupRef.current;
-    startup.loadMaterials();
-    startup.loadRuntimeConfig();
-
-    // 材料实验室修改后经 BroadcastChannel 跨页同步刷新
-    const unsubscribeMaterials = subscribeMaterialsUpdated(() => startupRef.current.loadMaterials());
-    return () => {
-      unsubscribeMaterials();
-    };
-  }, []);
-
   // 切换连接方式、串口、波特率或网络控制器地址时复位旧连接状态，避免界面误显绿灯或跳过新目标握手探测
   const connectionTargetKey =
     connectionMode === "serial"
@@ -584,18 +429,12 @@ export function HomePage({
     if (prevConnectionKeyRef.current !== connectionTargetKey) {
       prevConnectionKeyRef.current = connectionTargetKey;
       probeEpochRef.current += 1;
-      flushPendingCalibration();
-      if (isMachineProfilesHydrated()) {
-        setFillSettings((prev) =>
-          applyMachineCalibrationToFillSettings(prev, getRuntimeMachineState().profiles, currentConnectionTargetRef.current),
-        );
-      }
       setConnectionStatus?.({
         connected: false,
         summary: "连接参数已更改，请重新握手探测",
       });
     }
-  }, [connectionTargetKey, setConnectionStatus, flushPendingCalibration]);
+  }, [connectionTargetKey, setConnectionStatus]);
 
   // Save to local storage only for keys whose value actually changed
   const persistedRef = useRef({});
@@ -623,136 +462,22 @@ export function HomePage({
     textBorder,
   ]);
 
-  const loadMaterials = async () => {
-    const res = await getJson("/api/ui/material-options", { timeoutMs: DEFAULT_READ_TIMEOUT_MS });
-    if (res.ok && res.data?.success) {
-      const list = res.data.result?.materials || [];
-      setMaterials(list);
-      const curMat = selectedMaterialRef.current;
-      const curThick = selectedThicknessRef.current;
-      if (list.length > 0) {
-        const hit = list.find((m) => m.name === curMat) || list[0];
-        if (hit.name !== curMat) {
-          setSelectedMaterial(hit.name);
-        }
-        const nextThick = pickThicknessForMaterial(hit, curThick);
-        if (nextThick && nextThick !== String(curThick)) {
-          setSelectedThickness(nextThick);
-        }
-      }
-      setRecRefreshTick((n) => n + 1);
-    }
-  };
-
-  const loadRuntimeConfig = async () => {
-    const res = await getJson("/api/ui/runtime-config", { timeoutMs: DEFAULT_READ_TIMEOUT_MS });
-    if (res.ok && res.data?.success) {
-      const conn = res.data.result?.connection;
-      if (conn?.network?.default_host && !networkHost) {
-        setNetworkHost(conn.network.default_host);
-      }
-    }
-    if (!externalMcpStatus) {
-      // 读取系统信息中的真实小智 MCP 状态（外层 App 已同步时直接复用，省一次重复请求）
-      const sysRes = await getJson("/api/system/info", { timeoutMs: DEFAULT_READ_TIMEOUT_MS });
-      if (sysRes.ok && sysRes.data?.success && sysRes.data?.result?.mcp) {
-        setMcpStatus(sysRes.data.result.mcp);
-      }
-    }
-  };
-
-  // 联动加载选定材质、厚度与当前加工内容对应的真实推荐工艺参数
-  useEffect(() => {
-    let cancelled = false;
-    const controller = typeof AbortController !== "undefined" ? new AbortController() : null;
-    async function syncMaterialRecommendation() {
-      if (!selectedMaterial || !selectedThickness) {
-        setHasRecommendation(false);
-        return;
-      }
-      const recMode = materialRecommendationModes({
-        activeTool,
-        textStyle: textStyleEffective,
-        imageEngravingMode,
-      });
-      const query = new URLSearchParams({
-        material: selectedMaterial,
-        thickness_mm: String(selectedThickness),
-        laser_mode: recMode.laserMode,
-      });
-      if (recMode.engravingMode) {
-        query.set("engraving_mode", recMode.engravingMode);
-      }
-      const res = await getJson(`/api/ui/material-recommendation?${query.toString()}`, {
-        signal: controller?.signal,
-        timeoutMs: DEFAULT_READ_TIMEOUT_MS,
-      });
-      if (cancelled) return;
-      if (res.ok && res.data?.success && res.data.result) {
-        const rec = res.data.result;
-        if (rec.laser_max_power != null) {
-          setPowerPercent(Math.round(rec.laser_max_power / 10));
-        }
-        if (rec.feed_rate != null) {
-          setRecommendedFeedRate(Math.round(rec.feed_rate));
-        }
-        setRecommendedPasses(Math.max(1, Math.round(rec.passes || 1)));
-        setHasRecommendation(true);
-        // 条目变了（或它存的设置变了）才重新载入，同一条目刷新不打断正在改的值
-        const layer = materialLayerFromRecommendation(rec);
-        setMaterialLayer(layer);
-        if (layer && layer.key !== materialLayerKeyRef.current) {
-          materialLayerKeyRef.current = layer.key;
-          const next = applyMaterialLayer(
-            readFillSettingsWithMachineCalibration(readFillSettings, currentConnectionTargetRef.current),
-            layer,
-          );
-          setFillSettings(next.settings);
-          setMaterialApplied(next.applied);
-        }
-      } else {
-        setHasRecommendation(false);
-        setMaterialLayer(null);
-        if (materialLayerKeyRef.current) {
-          materialLayerKeyRef.current = "";
-          setFillSettings(readFillSettingsWithMachineCalibration(readFillSettings, currentConnectionTargetRef.current));
-          setMaterialApplied([]);
-        }
-      }
-    }
-    syncMaterialRecommendation();
-    return () => {
-      cancelled = true;
-      controller?.abort();
-    };
-  }, [selectedMaterial, selectedThickness, activeTool, textStyleEffective, imageEngravingMode, recRefreshTick]);
-
   // r40：把当前填充 / 切割设置存进材料库条目（只改图层设置，不动功率速度；扫描偏移与加速度不随材料保存）
-  const saveFillToMaterial = async () => {
-    if (!materialLayer) {
-      showAlert("还没读到当前材料与厚度的材料库条目，请先在材料实验室保存参数", { title: "无法保存", tone: "warning" });
-      return;
-    }
-    const payload = materialLayerPayload(fillSettings, { withFill: textUsesFill && !textIsCut, withCut: textIsCut });
-    if (payload.error) {
-      showAlert(payload.error, { title: "设置不对", tone: "warning" });
-      return;
-    }
-    const ok = await showConfirm(
-      `把当前${textIsCut ? "切割" : "填充"}设置存进材料库「${materialLayer.label}」？\n以后选这个材料会自动带出；双向扫描偏移与机器加速度跟机器走，不随材料保存。`,
-      { title: "保存到材料库", confirmText: "保存", cancelText: "取消" },
-    );
-    if (!ok) return;
-    const res = await postJson("/api/material-lab/manage", materialLayerSaveRequest(materialLayer, payload));
-    if (res.ok && res.data?.success) {
-      addLog("MATERIAL", `已把${textIsCut ? "切割" : "填充"}设置存进材料库「${materialLayer.label}」`, "ok");
-      notifyMaterialsUpdated();
-      materialLayerKeyRef.current = "";
-      setRecRefreshTick((tick) => tick + 1);
-    } else {
-      showAlert(res.data?.result || res.error || "保存失败", { title: "保存到材料库失败", tone: "error" });
-    }
-  };
+  const saveFillToMaterial = () =>
+    saveLayerOptionsToMaterial({
+      withFill: textUsesFill && !textIsCut,
+      withCut: textIsCut,
+      errorTitle: "设置不对",
+      onMissing: () =>
+        showAlert("还没读到当前材料与厚度的材料库条目，请先在材料实验室保存参数", {
+          title: "无法保存",
+          tone: "warning",
+        }),
+      onSaved: (msg) => {
+        addLog("MATERIAL", msg, "ok");
+        bumpRecRefresh();
+      },
+    });
 
   const connectionForm = {
     connection_mode: connectionMode,
@@ -935,67 +660,7 @@ export function HomePage({
         setPollSafetyNotice("");
         setCurrentWorkflow(wf);
         setPreviewSignature(signatureSnapshot);
-        const info = extractWorkflowInfo(wf);
-        const artifacts = wf.artifacts || {};
-
-        const assetSeq = ++workflowAssetSeqRef.current;
-        if (artifacts.image_file) {
-          // 远程 App 或局域网配对浏览器下 /preview 需要 Bearer 头，<img> 直链拿不到，需经鉴权取回 blob
-          const nextUrl = await loadWorkbenchPreviewUrl(artifacts.image_file, {
-            remote: isRemoteMode() || Boolean(readAuthToken()),
-            fetchBlobUrl: fetchPreviewBlobUrl,
-            resolveUrl: resolveApiUrl,
-          });
-          if (!mountedRef.current || workflowAssetSeqRef.current !== assetSeq) {
-            if (typeof nextUrl === "string" && nextUrl.startsWith("blob:")) {
-              URL.revokeObjectURL(nextUrl);
-            }
-          } else {
-            applyPreviewUrl(nextUrl);
-          }
-        }
-        if (artifacts.gcode_file) {
-          // 2026-11-05：先核对 HTTP 状态，错误页不得当 G-code 显示；SHA-256 只用后端给出的真实值，
-          // 拿不到时如实说明不可用，绝不伪造摘要或声称门禁已通过（发送时后端仍按物理文件重算）。
-          void fetchPreviewText(artifacts.gcode_file).then((preview) => {
-            if (!mountedRef.current || workflowAssetSeqRef.current !== assetSeq) return;
-            if (!preview.ok) {
-              setGcodeText("");
-              addLog("PREVIEW", `加工预览已生成，但 G-code 刀路读取失败：${preview.error}。请重新生成预览后再发送。`, "error");
-              showAlert(`${preview.error}。工作流 ${info.jobId || wf.workflow_id} 的刀路文件无法读取，请重新生成预览。`, { title: "刀路读取失败", tone: "error" });
-              return;
-            }
-            const t = preview.text;
-            setGcodeText(t);
-            const lineCount = t.split("\n").filter((l) => l.trim().length > 0).length;
-            const sha = wf.confirmation_snapshot?.gcode_sha256 || artifacts.gcode_sha256 || "";
-            if (sha) {
-              addLog("PREVIEW", `刀路解算完成: ${lineCount.toLocaleString()} 行 G-code, 物理 SHA-256: ${String(sha).slice(0, 8)}... 已就绪`, "ok");
-              addLog("HOST", `任务 [${info.jobId || wf.workflow_id}] 预览已就绪，可先走边框对位，确认后点击【开始雕刻】`, "info");
-            } else {
-              addLog("PREVIEW", `刀路解算完成: ${lineCount.toLocaleString()} 行 G-code；后端未返回物理 SHA-256，摘要不可用`, "warn");
-              addLog("HOST", `任务 [${info.jobId || wf.workflow_id}] 未确认刀路门禁，发送时由后端重新计算物理文件 SHA-256 校验`, "warn");
-            }
-          });
-        } else {
-          addLog("PREVIEW", `加工预览已生成，工作流就绪: ${info.jobId || wf.workflow_id}`, "ok");
-        }
-        setTimeEstimate(artifacts.time_estimate || null);
-        setFitNote(typeof artifacts.fit_note === "string" ? artifacts.fit_note : "");
-        setFillNote(fillResultNote(artifacts.fill_options, artifacts.removed_duplicates, artifacts.cut_options));
-        setRouteNote(typeof artifacts.route_note === "string" ? artifacts.route_note : "");
-        if (Array.isArray(artifacts.warnings)) {
-          for (const warn of artifacts.warnings) {
-            if (typeof warn === "string" && warn.trim()) addLog("PREVIEW", warn.trim(), "warn");
-          }
-        }
-        if (artifacts.width_mm && artifacts.height_mm) {
-          // 2026-11-06：文字默认以激光头对准中心为起点、图片以左下角为起点，开刻前提示放哪
-          setDimensions({ width: artifacts.width_mm, height: artifacts.height_mm, originNote: artifacts.origin_note || "" });
-          if (artifacts.origin_note) addLog("HOST", artifacts.origin_note, "warn");
-        } else {
-          setDimensions(null);
-        }
+        await hydrateGeneratedWorkflowAssets(wf);
       } else {
         addLog("PREVIEW", res?.data?.result || "预览生成失败", "error");
         showAlert(res?.data?.result || "预览生成失败", { title: "预览生成失败", tone: "error" });
@@ -1034,45 +699,7 @@ export function HomePage({
     setOverlayStatus("pending");
     setSendProgress(null);
     setPollSafetyNotice("");
-    const assetSeq = ++workflowAssetSeqRef.current;
-    const artifacts = workflow.artifacts || {};
-    const nextUrl = await loadWorkbenchPreviewUrl(artifacts.image_file, {
-      remote: isRemoteMode() || Boolean(readAuthToken()),
-      fetchBlobUrl: fetchPreviewBlobUrl,
-      resolveUrl: resolveApiUrl,
-    });
-    if (!mountedRef.current || workflowAssetSeqRef.current !== assetSeq) {
-      if (typeof nextUrl === "string" && nextUrl.startsWith("blob:")) {
-        URL.revokeObjectURL(nextUrl);
-      }
-      return;
-    }
-    applyPreviewUrl(nextUrl);
-    setGcodeText("");
-    if (artifacts.gcode_file) {
-      const preview = await fetchPreviewText(artifacts.gcode_file);
-      if (!mountedRef.current || workflowAssetSeqRef.current !== assetSeq) return;
-      if (preview.ok) {
-        setGcodeText(preview.text);
-      } else {
-        addLog("PREVIEW", `${label}已生成，但刀路资源加载失败（${preview.error}），请重新打开任务`, "error");
-      }
-    }
-    setTimeEstimate(artifacts.time_estimate || null);
-    setFitNote(typeof artifacts.fit_note === "string" ? artifacts.fit_note : "");
-    setRouteNote(typeof artifacts.route_note === "string" ? artifacts.route_note : "");
-    setDimensions(
-      artifacts.width_mm && artifacts.height_mm
-        ? { width: artifacts.width_mm, height: artifacts.height_mm, originNote: artifacts.origin_note || "" }
-        : null,
-    );
-    addLog("PREVIEW", `${label}已生成：${workflow.workflow_id}，尚未发送`, "ok");
-    if (artifacts.origin_note) addLog("HOST", artifacts.origin_note, "warn");
-    if (Array.isArray(artifacts.warnings)) {
-      for (const warn of artifacts.warnings) {
-        if (typeof warn === "string" && warn.trim()) addLog("PREVIEW", warn.trim(), "warn");
-      }
-    }
+    await hydrateDerivedWorkflowAssets(workflow, label);
   };
 
   // 先走边框（会真实驱动激光头移动，单击不得直接执行，须先经 showConfirm 二次确认）

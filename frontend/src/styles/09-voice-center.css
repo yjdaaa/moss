@@ -230,6 +230,11 @@
 .voice-strict-toggle:disabled { cursor: default; opacity: 0.6; }
 .voice-page, .voice-page > .ob-card { min-width: 0; max-width: 100%; }
 .voice-page > #voice-mode-card { padding-bottom: 4px; }
+.voice-page > #voice-mode-card.voice-mode-card--compact { padding-top: 10px; padding-bottom: 10px; gap: 8px; }
+.voice-mode-compact-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; min-width: 0; }
+.voice-mode-compact-label { display: inline-flex; align-items: center; gap: 6px; font-size: 13.5px; color: var(--ob-ink); white-space: nowrap; }
+.voice-mode-compact-label svg { color: var(--ob-accent); }
+.voice-mode-toggle { margin-left: auto; flex: none; }
 /* 标签栏吸顶（2026-11-07 布局优化）：长设置页往下翻时仍能直接切换标签；提高不透明度并给组内锚点预留额外滚动间距防遮挡 */
 .voice-pagetabs {
   display: flex; flex-wrap: wrap; gap: 8px; padding: 8px 18px;
@@ -270,6 +275,8 @@
 .voice-group-title { flex: none; font-size: 14px; font-weight: 600; color: var(--ob-ink); }
 .voice-group-summary { flex: 1; min-width: 0; margin-left: auto; text-align: right; font-size: 12px; color: var(--ob-ink-3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .voice-group-summary.voice-ok { font-weight: 500; }
+.voice-group-action { flex: none; font-size: 11.5px; color: var(--ob-accent); white-space: nowrap; }
+.voice-group-h:hover .voice-group-action { text-decoration: underline; }
 .voice-dirty { flex: none; font-size: 11px; padding: 1px 8px; }
 .voice-group-body { display: flex; flex-direction: column; gap: 10px; padding: 2px 14px 14px; min-width: 0; }
 .voice-savebar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding-top: 10px; border-top: 1px solid var(--ob-line); }

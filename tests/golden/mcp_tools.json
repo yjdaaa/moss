@@ -93,7 +93,7 @@
     },
     {
       "name": "laser_workflow_tool",
-      "description": "刻文字、基础图形（圆、星形、爱心、边框等）或最近上传的图片，从预览到加工的全过程。preview：按文字、图形或已上传图片（image=latest_upload，须先在电脑或手机上传；可选 image_mode 转换方式与 line_interval_scale 线距倍数）、材料、厚度生成刀路预览并弹到电脑屏幕，不让机器动；功率、速度、遍数默认按材料库推荐；用户明确说了就放进 manual_params，预览里会如实显示。frame：按这份预览的范围带 workflow_id 空走一圈边框（不出光，走完回起点），方便用户挪正材料；机器会动，先问“确认走边框吗”，用户明确同意再带 confirmed=true，走完不算开始加工。confirm_send：用户核对预览后明确说确认，再带 preview 返回的 workflow_id 和 confirmed=true 开始加工。status 查进度与预计剩余时间（用户问“还要多久”时用，不带 workflow_id 看最近的任务）；recent 列最近任务；cancel 取消正在发送的任务；resume 从中断的地方继续刻（同样要用户确认）。",
+      "description": "刻文字、基础图形（圆、星形、爱心、边框等）或最近上传的图片，从预览到加工的全过程。preview：按文字、图形或已上传图片（image=latest_upload，须先在电脑或手机上传；可选 image_mode 转换方式与 line_interval_scale 线距倍数）、材料、厚度生成刀路预览并弹到电脑屏幕，不让机器动（用户没明确说出材料或厚度时先问清，不要猜填）；功率、速度、遍数默认按材料库推荐；用户明确说了就放进 manual_params，预览里会如实显示。frame：按这份预览的范围带 workflow_id 空走一圈边框（不出光，走完回起点），方便用户挪正材料；机器会动，先问“确认走边框吗”，用户明确同意再带 confirmed=true，走完不算开始加工。confirm_send：用户核对预览后明确说确认，再带 preview 返回的 workflow_id 和 confirmed=true 开始加工。status 查进度、任务还在不在与预计剩余时间（不带 workflow_id 看当前和最近一条任务）；recent 列最近任务；cancel 取消正在发送的任务；resume 从中断的地方继续刻（同样要用户确认）。",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -117,11 +117,11 @@
           },
           "material": {
             "type": "string",
-            "description": "preview：材料，如 椴木、亚克力、牛皮纸"
+            "description": "preview：材料，如 椴木、亚克力、牛皮纸；用户没明确说出时先问清，不要猜填"
           },
           "thickness_mm": {
             "type": "number",
-            "description": "preview：材料厚度 mm"
+            "description": "preview：材料厚度 mm；用户没明确说出时先问清，不要猜填"
           },
           "width_mm": {
             "type": "number",
@@ -203,11 +203,11 @@
           },
           "port": {
             "type": "string",
-            "description": "frame / confirm_send / resume：串口号。用户没说就不填，用 MOSS 的默认连接；默认连接没设置时会报错，再问用户"
+            "description": "frame / confirm_send / resume：串口号。用户没主动说就不填，用 MOSS 工作台记住的连接；缺连接报错时请用户先去电脑工作台连接激光机"
           },
           "network_host": {
             "type": "string",
-            "description": "frame / confirm_send / resume：网络连接的机器的 IP。用户没说就不填"
+            "description": "frame / confirm_send / resume：网络连接的机器的 IP。用户没主动说就不填"
           }
         }
       }

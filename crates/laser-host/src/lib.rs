@@ -420,6 +420,10 @@ impl laser_mcp::HostBackend for InProcessBackend {
             .and_then(|record| record["fields"].as_object().cloned())
     }
 
+    fn has_configured_connection(&self) -> bool {
+        self.api.has_configured_connection()
+    }
+
     fn mcp_telemetry(&self) -> &laser_contracts::McpTelemetry {
         self.api.mcp_telemetry().as_ref()
     }
@@ -485,6 +489,10 @@ impl laser_mcp::HostBackend for VoiceBackend {
         self.api
             .verified_connection()
             .and_then(|record| record["fields"].as_object().cloned())
+    }
+
+    fn has_configured_connection(&self) -> bool {
+        self.api.has_configured_connection()
     }
 
     fn mcp_telemetry(&self) -> &laser_contracts::McpTelemetry {

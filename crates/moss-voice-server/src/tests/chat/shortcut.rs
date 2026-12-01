@@ -613,9 +613,9 @@ async fn prewarm_speech_cache_and_slow_tool_filler_respect_safety_boundaries() {
 #[tokio::test]
 async fn known_slow_tools_answer_at_once_while_quick_queries_stay_quiet() {
     use crate::conversation::{
-        SLOW_CHECK_FILLER, SLOW_GENERATE_FILLER, SLOW_LOOK_FILLER, SLOW_QUERY_FILLER,
-        SLOW_TOOL_FILLER_DELAY, TurnEvent, TurnInput, slow_tool_filler, slow_tool_filler_delay,
-        spawn_turn,
+        SLOW_CHECK_FILLER, SLOW_GENERATE_FILLER, SLOW_GENERATE_FILLER_DELAY, SLOW_LOOK_FILLER,
+        SLOW_QUERY_FILLER, SLOW_TOOL_FILLER_DELAY, TurnEvent, TurnInput, slow_tool_filler,
+        slow_tool_filler_delay, spawn_turn,
     };
     use std::sync::atomic::{AtomicBool, Ordering};
     let mk_call = |name: &str, args: &str| ToolCall::new(format!("call-{name}"), name, args);
@@ -630,7 +630,14 @@ async fn known_slow_tools_answer_at_once_while_quick_queries_stay_quiet() {
             "{filler}"
         );
     }
-    for group in [SLOW_GENERATE_FILLER, SLOW_CHECK_FILLER, SLOW_LOOK_FILLER] {
+    for filler in SLOW_GENERATE_FILLER {
+        assert_eq!(
+            slow_tool_filler_delay(filler),
+            SLOW_GENERATE_FILLER_DELAY,
+            "{filler}"
+        );
+    }
+    for group in [SLOW_CHECK_FILLER, SLOW_LOOK_FILLER] {
         for filler in group {
             assert_eq!(slow_tool_filler_delay(filler), Duration::ZERO, "{filler}");
         }
@@ -731,6 +738,78 @@ async fn known_slow_tools_answer_at_once_while_quick_queries_stay_quiet() {
             assert_eq!(spoken, vec!["查到了。"]);
         }
     }
+
+    // 毫秒级返回的参数校验失败（如 preview 缺 thickness_mm）在 80ms 早退窗口内直接拿到错误，绝不抢播“好，预览这就做”
+    struct FastFailPreviewTools;
+    impl ToolExecutor for FastFailPreviewTools {
+        fn tools(&self) -> Vec<ToolSpec> {
+            vec![ToolSpec {
+                name: "laser_workflow_tool".into(),
+                description: "加工流程".into(),
+                parameters: serde_json::json!({"type": "object"}),
+            }]
+        }
+        fn call<'a>(
+            &'a self,
+            _: &'a ToolContext,
+            _: &'a str,
+            _: &'a str,
+        ) -> BoxFuture<'a, ToolOutcome> {
+            Box::pin(async {
+                ToolOutcome::Reply(
+                    r#"{"success":false,"result":"thickness_mm 必须是大于 0 的数字"}"#.into(),
+                )
+            })
+        }
+    }
+    let fast_fail_llm = Arc::new(FakeLlm {
+        rounds: Mutex::new(VecDeque::from([
+            Round::Reply {
+                deltas: vec![],
+                calls: vec![ToolCall::new(
+                    "c-prev",
+                    "laser_workflow_tool",
+                    r#"{"action":"preview","text":"你","material":"椴木"}"#,
+                )],
+                delay_ms: 0,
+            },
+            say(&["材料是什么、多厚？"]),
+        ])),
+        ..FakeLlm::default()
+    });
+    let fast_fail_conv = Arc::new(Conversation::new(
+        Arc::new(FakeAsr {
+            replies: Mutex::new(VecDeque::from([Ok("刻个你字".into())])),
+            ..Default::default()
+        }),
+        fast_fail_llm,
+        Arc::new(FakeTts::default()),
+        Arc::new(FastFailPreviewTools),
+        ConversationSettings::default(),
+    ));
+    let (handle, mut rx) = spawn_turn(
+        fast_fail_conv,
+        ctx,
+        TurnInput::Utterance {
+            pcm: vec![0; 960],
+            sample_rate: UP,
+            stream: None,
+        },
+        vec![],
+        None,
+    );
+    let mut fast_spoken = Vec::new();
+    while let Some(ev) = rx.recv().await {
+        if let TurnEvent::Speech { text, .. } = ev {
+            fast_spoken.push(text);
+        }
+    }
+    handle.await.unwrap();
+    assert_eq!(
+        fast_spoken,
+        vec!["材料是什么、多厚？"],
+        "毫秒级参数校验报错不应抢播预览垫音: {fast_spoken:?}"
+    );
 }
 
 #[test]

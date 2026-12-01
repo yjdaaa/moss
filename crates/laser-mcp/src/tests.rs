@@ -1571,6 +1571,65 @@ fn ai_generation_stops_at_the_desktop_preview_even_when_asked_to_send() {
     let calls = backend.calls();
     assert_eq!(calls.len(), 1);
     assert_eq!(calls[0].1, "/api/text-task/generate");
+
+    // 当前尚未配置任何连接时，预览说明直接提示先在电脑工作台握手探测，避免诱导用户走边框撞缺连接错误
+    struct UnconnectedBackend(FakeBackend);
+    impl HostBackend for UnconnectedBackend {
+        fn request(
+            &self,
+            method: &str,
+            route: &str,
+            body: &serde_json::Value,
+        ) -> Result<(u16, serde_json::Value), String> {
+            self.0.request(method, route, body)
+        }
+        fn has_configured_connection(&self) -> bool {
+            false
+        }
+    }
+    let unconnected = UnconnectedBackend(FakeBackend::new(vec![
+        (
+            200,
+            serde_json::json!({"success": true, "result": {"workflow_id": "wf-nc", "status": "preview_ready"}}),
+        ),
+        (
+            200,
+            serde_json::json!({"success": true, "result": {"workflow_id": "wf-explicit", "status": "preview_ready"}}),
+        ),
+    ]));
+    let preview_nc = dispatch_tool_call_with(
+        "laser_workflow_tool",
+        &serde_json::json!({"action": "preview", "text": "你", "material": "椴木", "thickness_mm": 3}),
+        false,
+        Some(&unconnected),
+    );
+    assert!(
+        preview_nc.result.contains("当前 MOSS 尚未连接激光机"),
+        "{}",
+        preview_nc.result
+    );
+    assert!(
+        preview_nc.result.contains("握手探测"),
+        "{}",
+        preview_nc.result
+    );
+    assert!(
+        preview_nc.result.contains("同意开刻"),
+        "{}",
+        preview_nc.result
+    );
+
+    let preview_explicit = dispatch_tool_call_with(
+        "laser_workflow_tool",
+        &serde_json::json!({"action": "preview", "text": "你", "material": "椴木", "thickness_mm": 3, "network_host": "10.0.0.8"}),
+        false,
+        Some(&unconnected),
+    );
+    assert!(
+        !preview_explicit.result.contains("尚未连接激光机"),
+        "{}",
+        preview_explicit.result
+    );
 }
 
 #[test]

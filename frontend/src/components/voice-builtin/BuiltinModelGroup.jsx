@@ -854,6 +854,8 @@ function BuiltinModelGroup({ section, builtin }) {
       summary={builtinModelSummary(section, entry, localOn)}
       tone={localOn ? (sourceView.localReady ? "ok" : "warn") : entry?.configured ? "ok" : undefined}
       defaultOpen={section === "llm" && !localOn && !status?.local?.colab?.active && !entry?.configured}
+      persistFold={false}
+      actionLabel={profiles.length > 0 || entry?.configured ? "新增 / 修改" : "去配置"}
       dirty={dirty}
     >
       {localOn ? (

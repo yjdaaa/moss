@@ -45,6 +45,7 @@ import {
   deviceView,
   dirtyTabs,
   dismissVoiceHint,
+  isVoiceLinkReady,
   modeConfirmText,
   readDismissedVoiceHints,
   restoreVoiceHint,
@@ -276,6 +277,7 @@ export function VoicePage({
     setGotoTarget(null);
   }, [gotoTarget, status]);
   const [dirty, setDirty] = useState({});
+  const [modePickerOpen, setModePickerOpen] = useState(false);
   const [dismissedHints, setDismissedHints] = useState(() => readDismissedVoiceHints());
   const strictEnabledFlag = Boolean(status?.strict?.enabled);
   useEffect(() => {
@@ -448,7 +450,11 @@ export function VoicePage({
   };
 
   const switchMode = async (target) => {
-    if (target === mode || busy) return;
+    if (busy) return;
+    if (target === mode) {
+      setModePickerOpen(false);
+      return;
+    }
     let changes;
     try {
       changes = (await voiceApi.modeChanges(target))?.changes || [];
@@ -458,7 +464,8 @@ export function VoicePage({
     }
     const { title, message } = modeConfirmText(target, changes);
     if (!(await showConfirm(message, { title, tone: "warning", confirmText: "确认切换" }))) return;
-    await run("切换链路", () => voiceApi.setMode(target));
+    const switched = await run("切换链路", () => voiceApi.setMode(target));
+    if (switched) setModePickerOpen(false);
   };
 
   const changeSetting = (key, value) => setForm((current) => ({ ...current, [key]: value }));
@@ -518,77 +525,120 @@ export function VoicePage({
     </div>
   );
 
+  const linkReady = isVoiceLinkReady(mode, status, builtinStatus);
+  const modeCompact = linkReady && !modePickerOpen;
+  const ActiveModeIcon = mode === "builtin" ? Cpu : Cloud;
+  const statusPills = (
+    <div className="voice-statusline" id="voice-statusline">
+      <Pill tone={serviceView.tone}>{serviceView.text}</Pill>
+      <Pill tone={deviceLine.tone}>{deviceLine.text}</Pill>
+      <button
+        type="button"
+        className={`ob-pill voice-strict-toggle ${TONE_CLASS[status.strict?.enabled ? "ok" : "warn"] || TONE_CLASS.off}`}
+        id="voice-strict-state"
+        onClick={toggleStrict}
+        disabled={!status.strict}
+        title={status.strict?.from_env ? "当前由 .env 开启；点这里可以切换" : "点这里切换（会自动写入运行目录的 .env）"}
+      >
+        严格模式{status.strict?.enabled ? "已开启" : "未开启"} · 点此切换
+      </button>
+    </div>
+  );
+
   return (
     <VoiceDirtyProvider report={reportDirty}>
       <div className="ob-page voice-page">
-        <section className="ob-card" id="voice-mode-card">
-          <div className="ob-card-h">
-            <h2>
-              <Radio size={16} aria-hidden="true" /> 语音链路
-            </h2>
-          </div>
-          <div className="voice-mode-row" role="radiogroup" aria-label="语音链路">
-            {/* 两条链路平分一行（2026-11-17 删除自建后由三列改两列）；卡片写清各自怎么连、有什么特点 */}
-            {[
-              {
-                key: "builtin",
-                Icon: Cpu,
-                desc: "设备直连这台电脑，语音识别、对话、合成都由 MOSS 处理",
-                traits: ["设备 OTA 指向这台电脑", "可用本地模型", "支持副屏画面与唤醒词推送"],
-              },
-              {
-                key: "official",
-                Icon: Cloud,
-                desc: "设备连小智官方服务器对话，MOSS 通过接入点提供激光工具",
-                traits: ["设备不用改 OTA", "官方云端对话", "需要官方接入点地址"],
-              },
-            ].map(({ key, Icon, desc, traits }) => {
-              const on = mode === key;
-              return (
-                <button
-                  key={key}
-                  type="button"
-                  role="radio"
-                  aria-checked={on}
-                  className={`voice-mode-option${on ? " on" : ""}`}
-                  onClick={() => switchMode(key)}
-                  disabled={Boolean(busy)}
-                  id={`voice-mode-${key}`}
-                >
-                  <span className="voice-mode-icon" aria-hidden="true">
-                    <Icon size={20} />
-                  </span>
-                  <span className="voice-mode-body">
-                    <span className="voice-mode-title">
-                      <b>{VOICE_MODE_LABEL[key]}</b>
-                      {on ? <span className="voice-mode-current">当前使用</span> : null}
-                    </span>
-                    <small>{desc}</small>
-                    <span className="voice-mode-traits">
-                      {traits.map((trait) => (
-                        <span key={trait} className="voice-mode-trait">{trait}</span>
-                      ))}
-                    </span>
-                  </span>
-                  <span className="voice-radio" aria-hidden="true" />
-                </button>
-              );
-            })}
-          </div>
-          <div className="voice-statusline" id="voice-statusline">
-            <Pill tone={serviceView.tone}>{serviceView.text}</Pill>
-            <Pill tone={deviceLine.tone}>{deviceLine.text}</Pill>
-            <button
-              type="button"
-              className={`ob-pill voice-strict-toggle ${TONE_CLASS[status.strict?.enabled ? "ok" : "warn"] || TONE_CLASS.off}`}
-              id="voice-strict-state"
-              onClick={toggleStrict}
-              disabled={!status.strict}
-              title={status.strict?.from_env ? "当前由 .env 开启；点这里可以切换" : "点这里切换（会自动写入运行目录的 .env）"}
-            >
-              严格模式{status.strict?.enabled ? "已开启" : "未开启"} · 点此切换
-            </button>
-          </div>
+        <section
+          className={`ob-card${modeCompact ? " voice-mode-card--compact" : ""}`}
+          id="voice-mode-card"
+          data-compact={modeCompact ? "true" : "false"}
+        >
+          {modeCompact ? (
+            <div className="voice-mode-compact-bar">
+              <span className="voice-mode-compact-label">
+                <ActiveModeIcon size={15} aria-hidden="true" />
+                <b>{VOICE_MODE_LABEL[mode]}</b>
+              </span>
+              {statusPills}
+              <button
+                type="button"
+                className="btn btn-ghost voice-inline-btn voice-mode-toggle"
+                id="voice-mode-toggle"
+                aria-expanded="false"
+                onClick={() => setModePickerOpen(true)}
+              >
+                切换链路
+              </button>
+            </div>
+          ) : (
+            <>
+              <div className="ob-card-h">
+                <h2>
+                  <Radio size={16} aria-hidden="true" /> 语音链路
+                </h2>
+                {linkReady && (
+                  <button
+                    type="button"
+                    className="btn btn-ghost voice-inline-btn voice-mode-toggle"
+                    id="voice-mode-toggle"
+                    aria-expanded="true"
+                    onClick={() => setModePickerOpen(false)}
+                  >
+                    收起
+                  </button>
+                )}
+              </div>
+              <div className="voice-mode-row" role="radiogroup" aria-label="语音链路">
+                {/* 两条链路平分一行（2026-11-17 删除自建后由三列改两列）；卡片写清各自怎么连、有什么特点 */}
+                {[
+                  {
+                    key: "builtin",
+                    Icon: Cpu,
+                    desc: "设备直连这台电脑，语音识别、对话、合成都由 MOSS 处理",
+                    traits: ["设备 OTA 指向这台电脑", "可用本地模型", "支持副屏画面与唤醒词推送"],
+                  },
+                  {
+                    key: "official",
+                    Icon: Cloud,
+                    desc: "设备连小智官方服务器对话，MOSS 通过接入点提供激光工具",
+                    traits: ["设备不用改 OTA", "官方云端对话", "需要官方接入点地址"],
+                  },
+                ].map(({ key, Icon, desc, traits }) => {
+                  const on = mode === key;
+                  return (
+                    <button
+                      key={key}
+                      type="button"
+                      role="radio"
+                      aria-checked={on}
+                      className={`voice-mode-option${on ? " on" : ""}`}
+                      onClick={() => switchMode(key)}
+                      disabled={Boolean(busy)}
+                      id={`voice-mode-${key}`}
+                    >
+                      <span className="voice-mode-icon" aria-hidden="true">
+                        <Icon size={20} />
+                      </span>
+                      <span className="voice-mode-body">
+                        <span className="voice-mode-title">
+                          <b>{VOICE_MODE_LABEL[key]}</b>
+                          {on ? <span className="voice-mode-current">当前使用</span> : null}
+                        </span>
+                        <small>{desc}</small>
+                        <span className="voice-mode-traits">
+                          {traits.map((trait) => (
+                            <span key={trait} className="voice-mode-trait">{trait}</span>
+                          ))}
+                        </span>
+                      </span>
+                      <span className="voice-radio" aria-hidden="true" />
+                    </button>
+                  );
+                })}
+              </div>
+              {statusPills}
+            </>
+          )}
           {(() => {
             const checklist = builtinSetupChecklist(mode, builtinStatus);
             if (!checklist?.visible) return null;

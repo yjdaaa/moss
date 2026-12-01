@@ -349,24 +349,60 @@ pub fn completeness(text: &str) -> Completeness {
         return Completeness::Complete;
     }
     let chars = core.chars().count();
+    let question = text.trim_end().ends_with(['？', '?']);
+    let last_clause = || {
+        text.rsplit(['，', ',', '；', ';', '。', '？', '?', '！', '!', '\n', '\r'])
+            .map(normalized)
+            .find(|clause| !clause.is_empty())
+            .unwrap_or_default()
+    };
     if let Some(open) = OPEN_ENDS.iter().find(|end| core.ends_with(**end)) {
+        // “还有”既可作未说完连词（“我要刻圆，还有…”“你要刻哪个字，还有？”），也可作完整动宾/存在谓语
+        //（“那为什么你还能说还有？”“怎么还有。”）：仅在末尾子句内判定，防止前半句疑问词跨子句污染。
+        let complete_haiyou = if *open == "还有" {
+            let tail = last_clause();
+            tail != "还有"
+                && ([
+                    "说还有",
+                    "讲还有",
+                    "报还有",
+                    "显示还有",
+                    "提示还有",
+                    "以为还有",
+                    "觉得还有",
+                    "怎么还有",
+                    "为什么还有",
+                    "为啥还有",
+                    "难道还有",
+                    "是不是还有",
+                    "哪还有",
+                    "哪里还有",
+                    "哪儿还有",
+                    "谁还有",
+                ]
+                .iter()
+                .any(|pat| tail.ends_with(pat))
+                    || (question
+                        && ["为什么", "为啥", "怎么", "难道", "是不是", "哪里", "哪儿"]
+                            .iter()
+                            .any(|q| tail.contains(q))))
+        } else {
+            false
+        };
         // 整句只有一个单字时多半是在回答（“给”“在”），不算没说完；思考气音除外
         let open_chars = open.chars().count();
-        if chars > open_chars || open_chars >= 2 || matches!(*open, "嗯" | "呃") {
+        if !complete_haiyou
+            && (chars > open_chars || open_chars >= 2 || matches!(*open, "嗯" | "呃"))
+        {
             return Completeness::Unfinished;
         }
     }
-    let question = text.trim_end().ends_with(['？', '?']);
     if question || CLOSED_ENDS.iter().any(|end| core.ends_with(end)) {
         return Completeness::Complete;
     }
     if core.ends_with('的') && chars >= 5 && !CLOSED_DE.iter().any(|end| core.ends_with(end)) {
         // 只在末尾子句内判疑问词，避免前半句疑问词污染后半句半截定语（如“刚才谁动过机器，把那个红色的。”）
-        let tail_clause = text
-            .rsplit(['，', ',', '；', ';', '。', '？', '?', '！', '!', '\n', '\r'])
-            .map(normalized)
-            .find(|clause| !clause.is_empty())
-            .unwrap_or_default();
+        let tail_clause = last_clause();
         let unconditional = ["不管", "无论", "不论"]
             .iter()
             .any(|word| tail_clause.contains(word));
@@ -581,6 +617,11 @@ mod tests {
             ("这块板子是什么材料的", Complete),
             ("刚才那个是谁调的", Complete),
             ("这块木板是三毫米的？", Complete),
+            ("那为什么你还能说还有？", Complete),
+            ("怎么还有？", Complete),
+            ("那为什么你还能说还有。", Unknown),
+            ("怎么还有。", Unknown),
+            ("为什么还有", Unknown),
             ("开始", Unknown),
             ("确认", Unknown),
             ("是的", Unknown),
@@ -589,6 +630,10 @@ mod tests {
             ("椴木三毫米。", Unknown),
             ("帮我把功率调到", Unfinished),
             ("我想刻一个圆形然后", Unfinished),
+            ("我要刻一个圆形还有", Unfinished),
+            ("你要刻哪个字，还有？", Unfinished),
+            ("刚才谁动过机器，还有？", Unfinished),
+            ("你要刻哪几个还有？", Unfinished),
             ("激光机现在是。", Unfinished),
             ("雕刻机目前是", Unfinished),
             ("这台机器到底是。", Unfinished),

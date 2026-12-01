@@ -1,0 +1,331 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  DEFAULT_READ_TIMEOUT_MS,
+  fetchPreviewBlobUrl,
+  fetchPreviewText,
+  getJson,
+  resolveApiUrl,
+} from "../../api/client.js";
+import { isRemoteMode, readAuthToken } from "../../authSession.js";
+import { showAlert } from "../../appDialog.js";
+import { effectiveTextStyle } from "../../engraveRoute.js";
+import { fillResultNote } from "../../fillOptions.js";
+import { pickThicknessForMaterial, subscribeMaterialsUpdated } from "../../materialSelectState.js";
+import { extractWorkflowInfo } from "../../state/statusNormalize.js";
+import { materialRecommendationModes } from "../../workbenchParams.js";
+
+export async function loadWorkbenchPreviewUrl(imageFile, { remote, fetchBlobUrl, resolveUrl }) {
+  if (!imageFile) return "";
+  if (remote) {
+    return await fetchBlobUrl(imageFile);
+  }
+  return resolveUrl(`/preview?path=${encodeURIComponent(imageFile)}`);
+}
+
+/**
+ * 雕刻工作台的材料列表/推荐工艺同步，以及预览图 Blob URL 生命周期与 G-code 文本加载。
+ */
+export function useWorkbenchAssets({
+  selectedMaterial,
+  setSelectedMaterial,
+  selectedThickness,
+  setSelectedThickness,
+  activeTool,
+  textStyle,
+  engraveRoute,
+  imageEngravingMode,
+  networkHost,
+  setNetworkHost,
+  externalMcpStatus,
+  applyRecommendationLayer,
+  clearRecommendationLayer,
+  addLog,
+}) {
+  const [materials, setMaterials] = useState([]);
+  const currentMaterialObj = materials.find((m) => m.name === selectedMaterial);
+  const availableThicknesses = currentMaterialObj?.thicknesses || [1, 2, 3, 5];
+  const surfaceOnlyMaterial = Boolean(currentMaterialObj && availableThicknesses.length === 0 && currentMaterialObj.surface);
+  const textStyleEffective = effectiveTextStyle(textStyle, engraveRoute, { surfaceOnly: surfaceOnlyMaterial });
+  const [powerPercent, setPowerPercent] = useState(50);
+  const [recommendedFeedRate, setRecommendedFeedRate] = useState(1800);
+  const [recommendedPasses, setRecommendedPasses] = useState(1);
+  const [hasRecommendation, setHasRecommendation] = useState(true);
+  const [recRefreshTick, setRecRefreshTick] = useState(0);
+  const [mcpStatus, setMcpStatus] = useState(null);
+
+  const selectedMaterialRef = useRef(selectedMaterial);
+  const selectedThicknessRef = useRef(selectedThickness);
+  selectedMaterialRef.current = selectedMaterial;
+  selectedThicknessRef.current = selectedThickness;
+
+  const [previewUrl, setPreviewUrl] = useState("");
+  const [gcodeText, setGcodeText] = useState("");
+  const [timeEstimate, setTimeEstimate] = useState(null);
+  const [dimensions, setDimensions] = useState(null);
+  const [fitNote, setFitNote] = useState("");
+  const [fillNote, setFillNote] = useState("");
+  const [routeNote, setRouteNote] = useState("");
+
+  const mountedRef = useRef(true);
+  const previewBlobUrlRef = useRef("");
+  const workflowAssetSeqRef = useRef(0);
+
+  const applyPreviewUrl = useCallback((nextUrl) => {
+    const prev = previewBlobUrlRef.current;
+    if (prev && prev !== nextUrl && prev.startsWith("blob:")) {
+      URL.revokeObjectURL(prev);
+    }
+    if (!mountedRef.current) {
+      if (nextUrl && nextUrl.startsWith("blob:")) {
+        URL.revokeObjectURL(nextUrl);
+      }
+      previewBlobUrlRef.current = "";
+      return;
+    }
+    previewBlobUrlRef.current = nextUrl && nextUrl.startsWith("blob:") ? nextUrl : "";
+    setPreviewUrl(nextUrl || "");
+  }, []);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      if (previewBlobUrlRef.current && previewBlobUrlRef.current.startsWith("blob:")) {
+        URL.revokeObjectURL(previewBlobUrlRef.current);
+        previewBlobUrlRef.current = "";
+      }
+    };
+  }, []);
+
+  const loadMaterials = useCallback(async () => {
+    const res = await getJson("/api/ui/material-options", { timeoutMs: DEFAULT_READ_TIMEOUT_MS });
+    if (res.ok && res.data?.success) {
+      const list = res.data.result?.materials || [];
+      setMaterials(list);
+      const curMat = selectedMaterialRef.current;
+      const curThick = selectedThicknessRef.current;
+      if (list.length > 0) {
+        const hit = list.find((m) => m.name === curMat) || list[0];
+        if (hit.name !== curMat) {
+          setSelectedMaterial(hit.name);
+        }
+        const nextThick = pickThicknessForMaterial(hit, curThick);
+        if (nextThick && nextThick !== String(curThick)) {
+          setSelectedThickness(nextThick);
+        }
+      }
+      setRecRefreshTick((n) => n + 1);
+    }
+  }, [setSelectedMaterial, setSelectedThickness]);
+
+  const startupRef = useRef(null);
+  useEffect(() => {
+    startupRef.current = {
+      loadMaterials,
+      loadRuntimeConfig: async () => {
+        const res = await getJson("/api/ui/runtime-config", { timeoutMs: DEFAULT_READ_TIMEOUT_MS });
+        if (res.ok && res.data?.success) {
+          const conn = res.data.result?.connection;
+          if (conn?.network?.default_host && !networkHost) {
+            setNetworkHost(conn.network.default_host);
+          }
+        }
+        if (!externalMcpStatus) {
+          const sysRes = await getJson("/api/system/info", { timeoutMs: DEFAULT_READ_TIMEOUT_MS });
+          if (sysRes.ok && sysRes.data?.success && sysRes.data?.result?.mcp) {
+            setMcpStatus(sysRes.data.result.mcp);
+          }
+        }
+      },
+    };
+  });
+
+  useEffect(() => {
+    const startup = startupRef.current;
+    void startup.loadMaterials();
+    void startup.loadRuntimeConfig();
+    const unsubscribeMaterials = subscribeMaterialsUpdated(() => startupRef.current.loadMaterials());
+    return () => {
+      unsubscribeMaterials();
+    };
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    const controller = typeof AbortController !== "undefined" ? new AbortController() : null;
+    async function syncMaterialRecommendation() {
+      if (!selectedMaterial || !selectedThickness) {
+        setHasRecommendation(false);
+        return;
+      }
+      const recMode = materialRecommendationModes({
+        activeTool,
+        textStyle: textStyleEffective,
+        imageEngravingMode,
+      });
+      const query = new URLSearchParams({
+        material: selectedMaterial,
+        thickness_mm: String(selectedThickness),
+        laser_mode: recMode.laserMode,
+      });
+      if (recMode.engravingMode) {
+        query.set("engraving_mode", recMode.engravingMode);
+      }
+      const res = await getJson(`/api/ui/material-recommendation?${query.toString()}`, {
+        signal: controller?.signal,
+        timeoutMs: DEFAULT_READ_TIMEOUT_MS,
+      });
+      if (cancelled) return;
+      if (res.ok && res.data?.success && res.data.result) {
+        const rec = res.data.result;
+        if (rec.laser_max_power != null) setPowerPercent(Math.round(rec.laser_max_power / 10));
+        if (rec.feed_rate != null) setRecommendedFeedRate(Math.round(rec.feed_rate));
+        setRecommendedPasses(Math.max(1, Math.round(rec.passes || 1)));
+        setHasRecommendation(true);
+        applyRecommendationLayer(rec);
+      } else {
+        setHasRecommendation(false);
+        clearRecommendationLayer();
+      }
+    }
+    void syncMaterialRecommendation();
+    return () => {
+      cancelled = true;
+      controller?.abort();
+    };
+  }, [
+    selectedMaterial,
+    selectedThickness,
+    activeTool,
+    textStyleEffective,
+    imageEngravingMode,
+    recRefreshTick,
+    applyRecommendationLayer,
+    clearRecommendationLayer,
+  ]);
+
+  const hydrateGeneratedWorkflowAssets = async (wf) => {
+    const info = extractWorkflowInfo(wf);
+    const artifacts = wf.artifacts || {};
+    const assetSeq = ++workflowAssetSeqRef.current;
+    if (artifacts.image_file) {
+      const nextUrl = await loadWorkbenchPreviewUrl(artifacts.image_file, {
+        remote: isRemoteMode() || Boolean(readAuthToken()),
+        fetchBlobUrl: fetchPreviewBlobUrl,
+        resolveUrl: resolveApiUrl,
+      });
+      if (!mountedRef.current || workflowAssetSeqRef.current !== assetSeq) {
+        if (typeof nextUrl === "string" && nextUrl.startsWith("blob:")) URL.revokeObjectURL(nextUrl);
+      } else {
+        applyPreviewUrl(nextUrl);
+      }
+    }
+    if (artifacts.gcode_file) {
+      void fetchPreviewText(artifacts.gcode_file).then((preview) => {
+        if (!mountedRef.current || workflowAssetSeqRef.current !== assetSeq) return;
+        if (!preview.ok) {
+          setGcodeText("");
+          addLog("PREVIEW", `加工预览已生成，但 G-code 刀路读取失败：${preview.error}。请重新生成预览后再发送。`, "error");
+          void showAlert(`${preview.error}。工作流 ${info.jobId || wf.workflow_id} 的刀路文件无法读取，请重新生成预览。`, {
+            title: "刀路读取失败",
+            tone: "error",
+          });
+          return;
+        }
+        const t = preview.text;
+        setGcodeText(t);
+        const lineCount = t.split("\n").filter((l) => l.trim().length > 0).length;
+        const sha = wf.confirmation_snapshot?.gcode_sha256 || artifacts.gcode_sha256 || "";
+        if (sha) {
+          addLog("PREVIEW", `刀路解算完成: ${lineCount.toLocaleString()} 行 G-code, 物理 SHA-256: ${String(sha).slice(0, 8)}... 已就绪`, "ok");
+          addLog("HOST", `任务 [${info.jobId || wf.workflow_id}] 预览已就绪，可先走边框对位，确认后点击【开始雕刻】`, "info");
+        } else {
+          addLog("PREVIEW", `刀路解算完成: ${lineCount.toLocaleString()} 行 G-code；后端未返回物理 SHA-256，摘要不可用`, "warn");
+          addLog("HOST", `任务 [${info.jobId || wf.workflow_id}] 未确认刀路门禁，发送时由后端重新计算物理文件 SHA-256 校验`, "warn");
+        }
+      });
+    } else {
+      addLog("PREVIEW", `加工预览已生成，工作流就绪: ${info.jobId || wf.workflow_id}`, "ok");
+    }
+    setTimeEstimate(artifacts.time_estimate || null);
+    setFitNote(typeof artifacts.fit_note === "string" ? artifacts.fit_note : "");
+    setFillNote(fillResultNote(artifacts.fill_options, artifacts.removed_duplicates, artifacts.cut_options));
+    setRouteNote(typeof artifacts.route_note === "string" ? artifacts.route_note : "");
+    if (Array.isArray(artifacts.warnings)) {
+      for (const warn of artifacts.warnings) {
+        if (typeof warn === "string" && warn.trim()) addLog("PREVIEW", warn.trim(), "warn");
+      }
+    }
+    if (artifacts.width_mm && artifacts.height_mm) {
+      setDimensions({ width: artifacts.width_mm, height: artifacts.height_mm, originNote: artifacts.origin_note || "" });
+      if (artifacts.origin_note) addLog("HOST", artifacts.origin_note, "warn");
+    } else {
+      setDimensions(null);
+    }
+  };
+
+  const hydrateDerivedWorkflowAssets = async (workflow, label) => {
+    const assetSeq = ++workflowAssetSeqRef.current;
+    const artifacts = workflow.artifacts || {};
+    const nextUrl = await loadWorkbenchPreviewUrl(artifacts.image_file, {
+      remote: isRemoteMode() || Boolean(readAuthToken()),
+      fetchBlobUrl: fetchPreviewBlobUrl,
+      resolveUrl: resolveApiUrl,
+    });
+    if (!mountedRef.current || workflowAssetSeqRef.current !== assetSeq) {
+      if (typeof nextUrl === "string" && nextUrl.startsWith("blob:")) URL.revokeObjectURL(nextUrl);
+      return;
+    }
+    applyPreviewUrl(nextUrl);
+    setGcodeText("");
+    if (artifacts.gcode_file) {
+      const preview = await fetchPreviewText(artifacts.gcode_file);
+      if (!mountedRef.current || workflowAssetSeqRef.current !== assetSeq) return;
+      if (preview.ok) {
+        setGcodeText(preview.text);
+      } else {
+        addLog("PREVIEW", `${label}已生成，但刀路资源加载失败（${preview.error}），请重新打开任务`, "error");
+      }
+    }
+    setTimeEstimate(artifacts.time_estimate || null);
+    setFitNote(typeof artifacts.fit_note === "string" ? artifacts.fit_note : "");
+    setRouteNote(typeof artifacts.route_note === "string" ? artifacts.route_note : "");
+    setDimensions(
+      artifacts.width_mm && artifacts.height_mm
+        ? { width: artifacts.width_mm, height: artifacts.height_mm, originNote: artifacts.origin_note || "" }
+        : null,
+    );
+    addLog("PREVIEW", `${label}已生成：${workflow.workflow_id}，尚未发送`, "ok");
+    if (artifacts.origin_note) addLog("HOST", artifacts.origin_note, "warn");
+    if (Array.isArray(artifacts.warnings)) {
+      for (const warn of artifacts.warnings) {
+        if (typeof warn === "string" && warn.trim()) addLog("PREVIEW", warn.trim(), "warn");
+      }
+    }
+  };
+
+  return {
+    materials,
+    currentMaterialObj,
+    availableThicknesses,
+    surfaceOnlyMaterial,
+    textStyleEffective,
+    powerPercent,
+    recommendedFeedRate,
+    recommendedPasses,
+    hasRecommendation,
+    bumpRecRefresh: () => setRecRefreshTick((n) => n + 1),
+    loadMaterials,
+    mcpStatus,
+    previewUrl,
+    gcodeText,
+    setGcodeText,
+    timeEstimate,
+    dimensions,
+    fitNote,
+    fillNote,
+    routeNote,
+    hydrateGeneratedWorkflowAssets,
+    hydrateDerivedWorkflowAssets,
+  };
+}

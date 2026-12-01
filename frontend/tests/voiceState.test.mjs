@@ -4116,9 +4116,76 @@ test("n190 多供应商前端修复：Jev 跨供应商清空未存密钥、新�
   assert.doesNotMatch(ttsView.options.find((o) => o.value === "cloud:tts-edge")?.label || "", /需配密钥/);
 });
 
+test("n191 语音中心首屏减负：链路就绪判定与已存云端卡片默认收起（忽略历史 localStorage 展开记忆）", async () => {
+  const { isVoiceLinkReady } = await import("../src/voiceState.js");
 
+  // 1) official：接入点与小智桥同时就绪才收起
+  assert.equal(isVoiceLinkReady("official", { bridge: { connected: true }, mcp_endpoint: "wss://api.example.test/mcp/***" }, null), true);
+  assert.equal(isVoiceLinkReady("official", { bridge: { connected: false }, mcp_endpoint: "wss://api.example.test/mcp/***" }, null), false);
+  assert.equal(isVoiceLinkReady("official", { bridge: { connected: true }, mcp_endpoint: "" }, null), false);
 
+  // 2) builtin：运行中且识别 / 大模型 / 合成三项齐备才收起
+  const readyBuiltin = {
+    running: true,
+    models: {
+      llm: { configured: true, url: "https://api.deepseek.com/v1", model: "deepseek-chat", key_set: true },
+      asr: { configured: true, url: "https://api.siliconflow.cn/v1", model: "FunAudioLLM/SenseVoiceSmall", key_set: true },
+      tts: { configured: true, kind: "edge", url: "", model: "edge-tts", voice: "zh-CN-XiaoxiaoNeural", key_set: false },
+    },
+    local: { settings: { asr: false, tts: false }, models: [] },
+  };
+  assert.equal(isVoiceLinkReady("builtin", null, readyBuiltin), true);
+  assert.equal(isVoiceLinkReady("builtin", null, { ...readyBuiltin, running: false }), false, "未启动内置服务时保持展开");
+  assert.equal(
+    isVoiceLinkReady("builtin", null, {
+      ...readyBuiltin,
+      models: { ...readyBuiltin.models, llm: { configured: false, url: "", model: "", key_set: false } },
+    }),
+    false,
+    "缺任一关键模型时保持展开",
+  );
 
-
+  // 3) VoiceGroup persistFold={false} + actionLabel：即使 localStorage 残留 open，收起态仍默认折叠并渲染右侧操作提示
+  const [{ default: React }, { renderToStaticMarkup }, { createServer }] = await Promise.all([
+    import("react"),
+    import("react-dom/server"),
+    import("vite"),
+  ]);
+  const prevWindow = globalThis.window;
+  globalThis.window = {
+    localStorage: {
+      getItem: (k) => (k === "moss_ui_fold_voice-builtin-model-llm" ? "open" : null),
+      setItem() {},
+    },
+  };
+  const server = await createServer({
+    root: new URL("../", import.meta.url).pathname,
+    logLevel: "silent",
+    server: { middlewareMode: true },
+  });
+  try {
+    const { VoiceGroup } = await server.ssrLoadModule("/src/components/VoiceLayout.jsx");
+    const html = renderToStaticMarkup(
+      React.createElement(
+        VoiceGroup,
+        {
+          id: "builtin-model-llm",
+          title: "大模型",
+          summary: "云端 · DeepSeek",
+          defaultOpen: false,
+          persistFold: false,
+          actionLabel: "新增 / 修改",
+        },
+        React.createElement("div", { id: "inner-llm-form" }, "form"),
+      ),
+    );
+    assert.match(html, /aria-expanded="false"/, "persistFold=false 忽略历史 localStorage open 记忆");
+    assert.match(html, /class="voice-group-action"[^>]*>新增 \/ 修改</, "收起态标题右侧展示新增 / 修改入口提示");
+    assert.match(html, /class="voice-group-body" hidden=""/, "收起态隐藏内部表单且保留草稿容器");
+  } finally {
+    await server.close();
+    globalThis.window = prevWindow;
+  }
+});
 
 

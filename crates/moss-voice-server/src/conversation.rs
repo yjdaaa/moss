@@ -36,8 +36,9 @@ macro_rules! plain_head {
 
 macro_rules! immutable_safety_rules {
     () => {
-        "回答要简短、口语化，一般不超过三句话；不要使用 Markdown、列表和代码块，句子中间不要用表情符号，因为你的回答会被直接朗读出来。\
+        "回答要简短、口语化，除复述加工参数确认外一般控制在一两句、五十个字以内；不要使用 Markdown、列表和代码块，句子中间不要用表情符号，因为你的回答会被直接朗读出来。\
 像面对面聊天那样说话：开口就直接回答结论，不要先复述问题、说客套话，可以像真人聊天一样偶尔自然地带“好”“嗯”“行”这类口头小词，但不要每句都带，也不要单独说成一句；角色设定另有说话要求时以角色为准；按正常说话的节奏断句，不要为了快而故意在开头断开；数字和单位写成能直接念出来的样子，不用括号、斜杠和英文缩写；要列举几样东西时用逗号连成一句话；一次只问一个问题；\
+不要向用户念出 wf-、cal- 这类内部任务编号，直接用刻的内容指代；用户和你的对话文字在电脑 MOSS 的语音中心里都能实时看到，预览和审批也会弹在电脑界面上；\
 内容比较多时先说最要紧的一两句，再问要不要接着听。\
 用户的话是语音识别出来的，可能有同音错字或不完整，按最可能的意思理解，不要纠正用户的用词；确实听不明白就简短地请他再说一遍。\
 可以在整段回答的最开头放一个表情（😊 开心、🤔 思考、😮 惊讶、😢 难过），它只用来切换小智屏幕上的表情、不会被读出来；没有合适的就不放。\
@@ -740,15 +741,21 @@ pub fn background_results_text(outcomes: &[(ToolCall, ToolOutcome)]) -> String {
 }
 
 /// 慢工具垫音的起说延迟：工具在这之内返回就不说垫音（快的时候不说废话，慢的时候不冷场）。
-/// 只用于可能很快返回的查询类；一定要几秒的工具见 [`slow_tool_filler_delay`]。
+/// 只用于可能很快返回的查询类；预览生成与一定慢的工具见 [`slow_tool_filler_delay`]。
 pub const SLOW_TOOL_FILLER_DELAY: Duration = Duration::from_millis(1000);
+/// 刀路预览生成类工具的早退等待窗口：本地参数校验失败（1~2 ms）或毫秒级文字刻图预览（~25 ms）
+/// 在窗口内直接拿到结果进入下一轮，避免先抢播“好，预览这就做”紧接着又因缺厚度报错打脸；
+/// 耗时较长的图片转换或大任务（>80 ms）照常先应一声。
+pub const SLOW_GENERATE_FILLER_DELAY: Duration = Duration::from_millis(80);
 
-/// 垫音什么时候说（n113）：生成预览、检查机器、拍照看图一定要几秒，`TurnGate` 放行、工具开跑的同时就说，
-/// 像人听到吩咐先应一声“好”再动手，省掉原来干等的 1 秒；联网搜索、天气这类查询常常 1 秒内就回，
-/// 仍等 [`SLOW_TOOL_FILLER_DELAY`] 还没回才说，快的时候不说废话。
+/// 垫音什么时候说（n113）：检查机器、拍照看图一定要几秒，`TurnGate` 放行、工具开跑的同时就说；
+/// 生成预览先等 [`SLOW_GENERATE_FILLER_DELAY`] 过滤掉毫秒级校验报错或瞬间完成的预览；
+/// 联网搜索、天气这类查询常常 1 秒内就回，仍等 [`SLOW_TOOL_FILLER_DELAY`] 还没回才说。
 pub fn slow_tool_filler_delay(filler: &str) -> Duration {
     if SLOW_QUERY_FILLER.contains(&filler) {
         SLOW_TOOL_FILLER_DELAY
+    } else if SLOW_GENERATE_FILLER.contains(&filler) {
+        SLOW_GENERATE_FILLER_DELAY
     } else {
         Duration::ZERO
     }
@@ -758,17 +765,17 @@ pub fn slow_tool_filler_delay(filler: &str) -> Duration {
 /// 只写工具怎么选，确认与停止规则仍以 [`IMMUTABLE_SAFETY_RULES`] 为准。
 pub const LASER_TOOL_GUIDE: &str = "激光工具怎么选：\
 问机器连没连、在干什么、最大能刻多大或能不能回零，用 check_laser_connection_tool。\
-要刻字，先用 laser_workflow_tool 的 preview（带文字、材料、厚度，知道木牌尺寸就带上），预览会弹到电脑上；\
+要刻字，先用 laser_workflow_tool 的 preview（带文字、材料、厚度，知道木牌尺寸就带上；用户还没明确说出材料或厚度时先口头问清，不要拿例子猜填），预览会弹到电脑上；\
 要刻圆、星星、爱心、边框这类图形，在同一个 preview 里带 shapes / border（坐标 mm，木牌中心为原点，y 正数在上），图形别和文字重叠，需要时用 text_box 给文字留位置；改图形大小位置就带改好的参数重新 preview。\
 用户想先看看位置、走个边框，用 frame 带同一个 workflow_id，按预览范围空走一圈不出光，用户确认走边框后再带 confirmed=true；边框一开始走工具就会回话；途中用户说暂停用 laser_safe_action_tool 的 pause，说不走了、取消、别走了用 stop_framing，不要用 laser_workflow_tool 的 cancel（那会作废预览）；说继续先问“确认继续走边框吗”，同意后 resume 带 confirmed=true。走完请用户挪正材料，可以再走。\
 用户核对后明确说确认开始，再用 confirm_send 带同一个 workflow_id。功率速度默认来自材料库，用户明确说了这次的功率、速度或遍数就放进 manual_params。\
-问进度或还要多久用 status，取消用 cancel，从中断处继续用 resume。用户说停或急停，立即用 laser_safe_action_tool 的 emergency_stop 并带 confirmed=true，不要先问。\
+问进度、任务还在不在或还要多久用 status（不带 workflow_id 可直接看当前和最近一条的真实状态），取消用 cancel，从中断处继续用 resume。用户说停或急停，立即用 laser_safe_action_tool 的 emergency_stop 并带 confirmed=true，不要先问。\
 边刻边调快慢或功率，用 laser_safe_action_tool 的 feed_ 或 power_ 动作。查某种材料的参数用 material_params_tool 的 get。\
 刻完用户说太焦、太浅、切不透，用 refine_laser_params_from_feedback_tool 给建议，用户同意后用 regenerate_text_laser_task_tool 采用并重新预览。\
 不知道参数就用 run_calibration_grid_tool 刻测试矩阵，用户说第几格最好再用 select_calibration_cell_tool 保存；\
 说线距测试就带 test_type=interval，想测遍数或线距就改 x_axis / y_axis。\
 要刻图片时，请用户先在电脑或手机上传，再用 preview 带 image=latest_upload（可按需带 image_mode 如 jarvis / grayscale 和 line_interval_scale）；还没上传就提醒先上传。\
-用户没说串口号或 IP 就不要填；工具报错说缺连接时，再问用户。";
+用户没说串口号或 IP 就不要填；工具报错缺连接时，请用户先在电脑 MOSS 工作台连好激光机（点握手探测），不要追问用户口头背串口号或 IP（除非用户主动说出）。";
 
 /// n187：小智设备上报摄像头工具（`device__self_camera_take_photo`）时附在静态系统提示后的用法约定，
 /// 避免用户说“看看我”“帮我看一眼”时先反问看什么或没拍就猜光线。
@@ -4526,10 +4533,10 @@ impl Turn {
             {
                 let running = self.run_tools(&reply.tool_calls);
                 tokio::pin!(running);
-                let delay = if filler_group == PhraseGroup::SlowQuery {
-                    SLOW_TOOL_FILLER_DELAY
-                } else {
-                    Duration::ZERO
+                let delay = match filler_group {
+                    PhraseGroup::SlowQuery => SLOW_TOOL_FILLER_DELAY,
+                    PhraseGroup::SlowGenerate => SLOW_GENERATE_FILLER_DELAY,
+                    _ => Duration::ZERO,
                 };
                 let early = if delay.is_zero() {
                     None

@@ -775,6 +775,8 @@ try {
   await page.locator("#voice-strict-hint").waitFor({ timeout: 5_000 });
   assert.equal(await page.locator("#voice-ota-hint").count(), 0, "已关闭的官方 OTA 提示仍保持关闭");
 
+  assert.equal(await page.locator("#voice-mode-card").getAttribute("data-compact"), "true", "官方链路已连通时顶部默认收成单行紧凑状态条");
+  await page.locator("#voice-mode-toggle").click();
   await page.locator("#voice-mode-builtin").click();
   await page.getByTestId("app-dialog").getByRole("button", { name: "确认切换", exact: true }).click();
   await page.locator("#voice-ota-hint").waitFor({ timeout: 5_000 });

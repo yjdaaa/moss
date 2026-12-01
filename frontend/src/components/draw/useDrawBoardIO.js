@@ -1,0 +1,326 @@
+import { useCallback, useEffect } from "react";
+import { convertToExcalidrawElements, exportToBlob } from "@excalidraw/excalidraw";
+import { apiFetch } from "../../api/client.js";
+import { showAlert } from "../../appDialog.js";
+import {
+  computeSceneRevision,
+  drawInkExportMode,
+  hasSceneImageElements,
+  parseImportedSceneJson,
+} from "../../drawConnection.js";
+import { DRAW_REFERENCE_EVENT, drawReferenceSkeleton, isDrawReferenceElement, takeDrawReference } from "../../drawReference.js";
+import { extractDxfVectors, ignoredDxfSummary } from "../../dxfImport.js";
+import { getLaserExportDimensions } from "../../laserExportDimensions.js";
+import { prepareRasterExportElements } from "../../rasterInkElements.js";
+import { exportFile, savedMessage } from "../../saveFile.js";
+import {
+  DRAW_VECTOR_EVENT,
+  MIN_VECTOR_IMAGE_MM,
+  SVG_CANVAS_PX_PER_MM,
+  SVG_IMPORT_LIMITS,
+  extractSvgVectors,
+  formatSvgImportStatus,
+  svgDataUrl,
+  takeDrawVector,
+} from "../../svgImport.js";
+
+export function blobToDataUrl(blob) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result);
+    reader.onerror = () => reject(reader.error || new Error("读取 PNG 失败"));
+    reader.readAsDataURL(blob);
+  });
+}
+
+/** 从 `/preview?path=...` 下载地址取出文件名；取不到时用默认名 */
+export function fileNameFromUrl(url, fallback) {
+  try {
+    const parsed = new URL(url, "http://localhost");
+    const path = parsed.searchParams.get("path") || parsed.pathname;
+    const name = path.split(/[\\/]/).pop();
+    return name && name.includes(".") ? name : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+/**
+ * 创作画板的场景 JSON / SVG / DXF / 摄像头参考底图导入，以及 PNG / 场景 JSON / 刀路文件导出。
+ */
+export function useDrawBoardIO({
+  excalidrawAPI,
+  excalidrawApiRef,
+  sceneDirtyRef,
+  drawMode,
+  imageMode,
+  setSceneRev,
+  setHasSceneImages,
+  setStatus,
+}) {
+  const handleImportSceneFile = async (event) => {
+    const file = event.target.files?.[0];
+    event.target.value = "";
+    if (!file || !excalidrawAPI) return;
+    try {
+      const text = await file.text();
+      const parsed = parseImportedSceneJson(text);
+      if (parsed.error) {
+        setStatus(`导入场景失败：${parsed.error}`);
+        void showAlert(parsed.error, { title: "无法导入场景", tone: "warning" });
+        return;
+      }
+      if (parsed.files) {
+        const fileEntries = Object.values(parsed.files).filter((item) => item && typeof item === "object");
+        if (fileEntries.length > 0) excalidrawAPI.addFiles?.(fileEntries);
+      }
+      sceneDirtyRef.current = true;
+      excalidrawAPI.updateScene({
+        elements: parsed.elements,
+        appState: parsed.appState,
+      });
+      setTimeout(() => excalidrawAPI.scrollToContent?.(parsed.elements, { fitToContent: true }), 40);
+      setSceneRev(computeSceneRevision(parsed.elements));
+      setHasSceneImages(hasSceneImageElements(parsed.elements));
+      setStatus(`已导入场景：${file.name}`);
+    } catch (error) {
+      const msg = error?.message || String(error);
+      setStatus(`导入场景失败：${msg}`);
+      void showAlert(msg, { title: "导入失败", tone: "error" });
+    }
+  };
+
+  // 摄像头画面设为参考底图（2026-11-26）：放到最底层、锁定半透明，不参与雕刻
+  useEffect(() => {
+    if (!excalidrawAPI) return undefined;
+    let cancelled = false;
+    const place = async () => {
+      const reference = takeDrawReference();
+      if (!reference || cancelled) return;
+      const size = await new Promise((resolve) => {
+        const img = new Image();
+        img.onload = () => resolve({ w: img.naturalWidth, h: img.naturalHeight });
+        img.onerror = () => resolve({ w: 0, h: 0 });
+        img.src = reference.dataUrl;
+      });
+      if (cancelled) return;
+      const mimeType = /^data:([^;,]+)/.exec(reference.dataUrl)?.[1] || "image/jpeg";
+      const fileId = `moss-ref-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+      excalidrawAPI.addFiles([{ id: fileId, dataURL: reference.dataUrl, mimeType, created: Date.now() }]);
+      const current = excalidrawAPI.getSceneElements();
+      const live = current.filter((el) => !el.isDeleted);
+      const at = live.length > 0
+        ? { x: Math.min(...live.map((el) => el.x)), y: Math.min(...live.map((el) => el.y)) }
+        : { x: 0, y: 0 };
+      const [element] = convertToExcalidrawElements([
+        drawReferenceSkeleton({
+          fileId,
+          naturalWidth: size.w,
+          naturalHeight: size.h,
+          mirror: reference.mirror,
+          flip180: reference.flip180,
+          device: reference.device,
+          at,
+        }),
+      ]);
+      const next = [element, ...current];
+      sceneDirtyRef.current = true;
+      excalidrawAPI.updateScene({ elements: next });
+      setTimeout(() => excalidrawAPI.scrollToContent?.(next.filter((el) => !el.isDeleted), { fitToContent: true }), 40);
+      setSceneRev(computeSceneRevision(next.filter((el) => !el.isDeleted)));
+      setStatus("已放入摄像头参考底图（锁定、半透明、不参与雕刻）：照片没有和激光平台标定，只能看着摆位置，开刻前请用“走边框”核对；不需要时右键解锁后删除");
+    };
+    void place();
+    const onOffer = () => void place();
+    window.addEventListener(DRAW_REFERENCE_EVENT, onOffer);
+    return () => {
+      cancelled = true;
+      window.removeEventListener(DRAW_REFERENCE_EVENT, onOffer);
+    };
+  }, [excalidrawAPI, sceneDirtyRef, setSceneRev, setStatus]);
+
+  const placeImportedVector = useCallback(
+    ({ name, kind = "SVG", data, sizeMm, ignored, report = null, svg, units = null, fromWorkbench = false, api: apiOverride = null }) => {
+      const api = apiOverride || excalidrawApiRef.current;
+      if (!api) return false;
+      const fileId = `moss-svg-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+      api.addFiles([{ id: fileId, dataURL: svgDataUrl(svg), mimeType: "image/svg+xml", created: Date.now() }]);
+      const current = api.getSceneElements();
+      const live = current.filter((el) => !el.isDeleted);
+      let x = 0;
+      let y = 0;
+      if (live.length > 0) {
+        x = Math.max(...live.map((el) => el.x + Math.abs(el.width || 0))) + 40;
+        y = Math.min(...live.map((el) => el.y));
+      }
+      const [element] = convertToExcalidrawElements([
+        {
+          type: "image",
+          x,
+          y,
+          width: Math.max(sizeMm.width, MIN_VECTOR_IMAGE_MM) * SVG_CANVAS_PX_PER_MM,
+          height: Math.max(sizeMm.height, MIN_VECTOR_IMAGE_MM) * SVG_CANVAS_PX_PER_MM,
+          fileId,
+          status: "saved",
+          customData: { moss_vector: { ...data, canvas_mm_per_unit: 1 / SVG_CANVAS_PX_PER_MM }, source_name: name },
+        },
+      ]);
+      const next = [...current, element];
+      sceneDirtyRef.current = true;
+      api.updateScene({ elements: next });
+      setTimeout(() => api.scrollToContent?.([element], { fitToContent: true }), 40);
+      setSceneRev(computeSceneRevision(next.filter((el) => !el.isDeleted)));
+      setHasSceneImages(hasSceneImageElements(next));
+      if (kind === "DXF") {
+        const sizeText = `${sizeMm.width.toFixed(1)} × ${sizeMm.height.toFixed(1)} mm`;
+        const ignoredText = ignoredDxfSummary(ignored);
+        const unitNote = units?.assumed ? "；文件没写单位，按毫米算" : "";
+        setStatus(
+          `已导入 DXF：${name}（原始尺寸 ${sizeText}${unitNote}；宽、高留空时按原尺寸 1:1 输出，超出机器行程自动等比缩小，填了宽 / 高就按填的）${ignoredText ? `；${ignoredText}` : ""}`,
+        );
+      } else {
+        setStatus(formatSvgImportStatus({ name, sizeMm, ignored, report, fromWorkbench }));
+      }
+      return true;
+    },
+    [excalidrawApiRef, sceneDirtyRef, setHasSceneImages, setSceneRev, setStatus],
+  );
+
+  // 工作台直接导入 .svg（r80）：前端本地解析清洗后经内存移交到画板
+  useEffect(() => {
+    if (!excalidrawAPI) return undefined;
+    const consume = () => {
+      const incoming = takeDrawVector();
+      if (!incoming) return;
+      placeImportedVector({ ...incoming, kind: "SVG", api: excalidrawAPI });
+    };
+    consume();
+    window.addEventListener(DRAW_VECTOR_EVENT, consume);
+    return () => window.removeEventListener(DRAW_VECTOR_EVENT, consume);
+  }, [excalidrawAPI, placeImportedVector]);
+
+  const handleImportSvgFile = async (event) => {
+    const file = event.target.files?.[0];
+    event.target.value = "";
+    if (!file || !excalidrawAPI) return;
+    try {
+      const isDxf = /\.dxf$/i.test(file.name);
+      const kind = isDxf ? "DXF" : "SVG";
+      if (file.size > SVG_IMPORT_LIMITS.maxBytes) {
+        throw new Error(`${kind} 文件太大（上限 ${Math.round(SVG_IMPORT_LIMITS.maxBytes / 1024 / 1024)} MB），请先简化`);
+      }
+      const text = await file.text();
+      const parsed = isDxf ? extractDxfVectors(text) : extractSvgVectors(text);
+      placeImportedVector({
+        name: file.name,
+        kind,
+        data: parsed.data,
+        sizeMm: parsed.sizeMm,
+        ignored: parsed.ignored,
+        report: parsed.report || null,
+        svg: parsed.svg,
+        units: parsed.units || null,
+      });
+    } catch (error) {
+      const msg = error?.message || String(error);
+      setStatus(`导入矢量图失败：${msg}`);
+      void showAlert(msg, { title: "无法导入矢量图", tone: "warning" });
+    }
+  };
+
+  const exportScene = async ({ forLaser = false } = {}) => {
+    if (!excalidrawAPI) {
+      throw new Error("画板还没有加载完成");
+    }
+    const elements = excalidrawAPI.getSceneElements();
+    const activeElements = elements.filter((element) => !element.isDeleted);
+    if (activeElements.length === 0) {
+      throw new Error("画板是空的");
+    }
+    const appState = excalidrawAPI.getAppState();
+    const files = excalidrawAPI.getFiles();
+    const laserElements = forLaser ? activeElements.filter((element) => !isDrawReferenceElement(element)) : activeElements;
+    if (forLaser && laserElements.length === 0) {
+      throw new Error("画板里只有摄像头参考底图，没有要刻的图形");
+    }
+    const exportElements = forLaser
+      ? prepareRasterExportElements(laserElements, drawInkExportMode(drawMode, imageMode))
+      : activeElements;
+    const exportAppState = {
+      ...appState,
+      exportBackground: true,
+      exportWithDarkMode: false,
+      viewBackgroundColor: "#ffffff",
+    };
+    const blob = await exportToBlob({
+      elements: exportElements,
+      appState: exportAppState,
+      files,
+      mimeType: "image/png",
+      quality: 1,
+      exportPadding: 16,
+      ...(forLaser ? { getDimensions: getLaserExportDimensions } : {}),
+    });
+    const scene = {
+      type: "excalidraw",
+      version: 2,
+      source: "excalidraw-laser-lab",
+      elements,
+      appState: {
+        gridSize: appState.gridSize,
+        name: appState.name,
+        viewBackgroundColor: appState.viewBackgroundColor,
+      },
+      files,
+    };
+    return { blob, scene, activeElements };
+  };
+
+  const downloadPng = async () => {
+    try {
+      const { blob } = await exportScene();
+      const saved = await exportFile(blob, "excalidraw-laser-lab.png", "PNG ");
+      setStatus(savedMessage("PNG ", saved));
+    } catch (error) {
+      const message = `导出 PNG 失败：${error.message || error}`;
+      setStatus(message);
+      void showAlert(message, { title: "导出失败", tone: "error" });
+    }
+  };
+
+  const downloadScene = async () => {
+    try {
+      const { scene } = await exportScene();
+      const blob = new Blob([JSON.stringify(scene, null, 2)], { type: "application/json" });
+      const saved = await exportFile(blob, "excalidraw-laser-lab.excalidraw.json", "场景 JSON ");
+      setStatus(savedMessage("场景 JSON ", saved));
+    } catch (error) {
+      const message = `导出场景失败：${error.message || error}`;
+      setStatus(message);
+      void showAlert(message, { title: "导出失败", tone: "error" });
+    }
+  };
+
+  const downloadFromUrl = async (url, fallbackName, label) => {
+    try {
+      const response = await apiFetch(url);
+      if (!response.ok) throw new Error(`读取文件失败（HTTP ${response.status}）`);
+      const blob = await response.blob();
+      const saved = await exportFile(blob, fileNameFromUrl(url, fallbackName), label);
+      setStatus(savedMessage(label, saved));
+    } catch (error) {
+      const message = `下载${label}失败：${error.message || error}`;
+      setStatus(message);
+      void showAlert(message, { title: "下载失败", tone: "error" });
+    }
+  };
+
+  return {
+    handleImportSceneFile,
+    handleImportSvgFile,
+    exportScene,
+    downloadPng,
+    downloadScene,
+    downloadFromUrl,
+  };
+}

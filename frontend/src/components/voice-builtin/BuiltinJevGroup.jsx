@@ -416,7 +416,14 @@ function BuiltinJevGroup({ builtin }) {
   };
 
   return (
-    <VoiceGroup id="builtin-model-jev" title={JEV_GROUP_TITLE} summary={builtinJevSummary(status)} dirty={dirty}>
+    <VoiceGroup
+      id="builtin-model-jev"
+      title={JEV_GROUP_TITLE}
+      summary={builtinJevSummary(status)}
+      persistFold={false}
+      actionLabel={profiles.length > 0 || status?.jev?.key_set ? "新增 / 修改" : "去配置"}
+      dirty={dirty}
+    >
       {localOn && (
         <p className="voice-muted">
           顶部已选用本地 Jev（{sourceView.selectedLocalModel?.label || activeLocalId}）；这里的云端配置作为备用保留，可随时在顶部切回。

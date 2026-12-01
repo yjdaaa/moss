@@ -97,8 +97,20 @@ export function useVoiceDirty(dirty) {
  * 可折叠分组。`summary` 为折叠时的一行摘要；`dirty` 时标题旁显示“未保存”。
  * 展开状态按 `id` 记在本机（界面偏好）。
  */
-export function VoiceGroup({ id, title, summary, dirty = false, defaultOpen = false, tone, children, label, lazy = false }) {
-  const [open, setOpen] = useState(() => readFoldOpen(`voice-${id}`, defaultOpen));
+export function VoiceGroup({
+  id,
+  title,
+  summary,
+  dirty = false,
+  defaultOpen = false,
+  persistFold = true,
+  actionLabel = "",
+  tone,
+  children,
+  label,
+  lazy = false,
+}) {
+  const [open, setOpen] = useState(() => (persistFold ? readFoldOpen(`voice-${id}`, defaultOpen) : Boolean(defaultOpen)));
   const dirtyRef = useRef(dirty);
   dirtyRef.current = dirty;
   useVoiceDirty(dirty);
@@ -108,14 +120,14 @@ export function VoiceGroup({ id, title, summary, dirty = false, defaultOpen = fa
       const wantOpen = Boolean(event.detail.open);
       if (!wantOpen && dirtyRef.current) return;
       setOpen(wantOpen);
-      writeFoldOpen(`voice-${id}`, wantOpen);
+      if (persistFold) writeFoldOpen(`voice-${id}`, wantOpen);
     };
     globalThis.addEventListener?.(VOICE_SET_GROUP_OPEN_EVENT, onSetOpen);
     return () => globalThis.removeEventListener?.(VOICE_SET_GROUP_OPEN_EVENT, onSetOpen);
-  }, [id]);
+  }, [id, persistFold]);
   const toggle = () => {
     setOpen((current) => {
-      writeFoldOpen(`voice-${id}`, !current);
+      if (persistFold) writeFoldOpen(`voice-${id}`, !current);
       return !current;
     });
   };
@@ -126,6 +138,7 @@ export function VoiceGroup({ id, title, summary, dirty = false, defaultOpen = fa
         <span className="voice-group-title">{title}</span>
         {dirty && <span className="ob-pill ob-pill--warn voice-dirty">未保存</span>}
         {summary ? <span className={`voice-group-summary${tone ? ` voice-${tone}` : ""}`}>{summary}</span> : null}
+        {!open && actionLabel ? <span className="voice-group-action" aria-hidden="true">{actionLabel}</span> : null}
       </button>
       <div className="voice-group-body" hidden={!open}>
         {/* lazy：收起时不挂载内容（如固件卡会定时查询，收起后不再后台轮询） */}

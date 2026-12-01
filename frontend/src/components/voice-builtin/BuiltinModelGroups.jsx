@@ -469,17 +469,20 @@ export function BuiltinModelGroups({ builtin }) {
             <label className="voice-mix-field" key={key} id={`voice-builtin-mix-${key}`} title={hint || ""}>
               <span className="voice-mix-field-head">
                 <b>{label}</b>
-                {(key === "llm" || key === "jev") && (
+                {key !== "vad" && (
                   <button
                     type="button"
                     className="voice-link-btn"
+                    id={`voice-builtin-mix-config-${key}`}
                     onClick={() =>
-                      key === "llm" && view.source === "colab"
+                      view.source === "colab"
                         ? focusConfigGroup("local-models", "voice-local-colab-bridge")
-                        : focusConfigGroup(`builtin-model-${key}`, `voice-group-builtin-model-${key}`)
+                        : view.localOn
+                          ? focusConfigGroup("local-models", `voice-local-group-${key}`)
+                          : focusConfigGroup(`builtin-model-${key}`, `voice-group-builtin-model-${key}`)
                     }
                   >
-                    去配置
+                    {view.source !== "colab" && view.source !== "off" && !view.localOn && view.cloudConfigured ? "修改" : "去配置"}
                   </button>
                 )}
               </span>

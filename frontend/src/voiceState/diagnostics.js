@@ -67,6 +67,30 @@ export function builtinSetupChecklist(mode, builtinStatus) {
   };
 }
 
+/**
+ * 当前语音链路是否已配好并处于正常运行态（n191）：
+ * - builtin：内置服务运行中，且识别 / 大模型 / 合成三项均已配置就绪；
+ * - official：已填写官方接入点且小智桥已连接。
+ * 已就绪时顶部「语音链路」卡片默认收成单行紧凑状态条，点「切换链路」再展开双列大卡。
+ */
+export function isVoiceLinkReady(mode, status, builtinStatus) {
+  if (mode === "builtin") {
+    if (!builtinStatus || builtinStatus.error || !builtinStatus.running) return false;
+    const hasModelSnapshot = Boolean(builtinStatus.models || builtinStatus.local);
+    if (!hasModelSnapshot) return builtinStatus.mode === "chat";
+    return (
+      isBuiltinModelSectionReady("asr", builtinStatus)
+      && isBuiltinModelSectionReady("llm", builtinStatus)
+      && isBuiltinModelSectionReady("tts", builtinStatus)
+    );
+  }
+  if (mode === "official") {
+    const hasEndpoint = Boolean(status?.mcp_endpoint || status?.settings?.official_mcp_endpoint_set);
+    return Boolean(status?.bridge?.connected && hasEndpoint);
+  }
+  return false;
+}
+
 /** 设备连接与 OTA 提示（§9.4.2 规则 2：无法判断时显示“未知”，不猜）。2026-11-17 起只有官方与内置两条链路。 */
 export function deviceView(mode) {
   if (mode === "builtin") {

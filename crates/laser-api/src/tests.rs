@@ -269,3 +269,89 @@ fn gated_transport_factory(
         }) as Box<dyn laser_device::DeviceTransport>)
     })
 }
+
+#[test]
+fn recent_workflows_speech_includes_cancelled_state_while_empty_keeps_default() {
+    let dir = tempfile::tempdir().unwrap();
+    let gen_dir = dir.path().join("generated");
+    std::fs::create_dir_all(&gen_dir).unwrap();
+    let db = std::sync::Arc::new(std::sync::Mutex::new(
+        laser_runtime::RuntimeDb::open(dir.path().join("t.sqlite")).unwrap(),
+    ));
+    let service = ApiService::new(
+        test_loopback_settings(),
+        laser_contracts::builtin_material_library(),
+    )
+    .with_store(db)
+    .with_runtime_path(dir.path().to_path_buf())
+    .with_generated_root(gen_dir);
+
+    let (code_empty, empty_body) = service.dispatch_json(
+        "POST",
+        "/api/workflow",
+        &serde_json::json!({"action": "recent"}),
+        laser_contracts::CallerContext::Desktop,
+    );
+    assert_eq!(code_empty, 200);
+    assert_eq!(
+        empty_body["result"]["speech"],
+        "已列出最近的激光 workflow；可以用 workflow_id 继续查询、反馈或重生成。"
+    );
+
+    let (code_gen, gen_body) = service.dispatch_json(
+        "POST",
+        "/api/text-task/generate",
+        &serde_json::json!({"text": "你", "material": "椴木", "thickness_mm": 3}),
+        laser_contracts::CallerContext::Desktop,
+    );
+    assert_eq!(code_gen, 200, "{gen_body}");
+    let wf_id = gen_body["result"]["workflow_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    let (code_cancel, cancel_body) = service.dispatch_json(
+        "POST",
+        "/api/workflow",
+        &serde_json::json!({"action": "cancel", "workflow_id": wf_id}),
+        laser_contracts::CallerContext::Desktop,
+    );
+    assert_eq!(code_cancel, 200, "{cancel_body}");
+
+    let (code_recent, recent_body) = service.dispatch_json(
+        "POST",
+        "/api/workflow",
+        &serde_json::json!({"action": "recent"}),
+        laser_contracts::CallerContext::Desktop,
+    );
+    assert_eq!(code_recent, 200);
+    let speech = recent_body["result"]["speech"].as_str().unwrap();
+    assert!(speech.contains("当前没有正在加工的任务"), "{speech}");
+    assert!(speech.contains(&wf_id), "{speech}");
+    assert!(speech.contains("文字「你」"), "{speech}");
+    assert!(
+        speech.contains("cancelled（已取消，不可继续走边框或发送）"),
+        "{speech}"
+    );
+
+    // 连接就绪判定：未握手且非严格模式恒为 false；严格模式下过滤 `<...>` 占位符与越界端口，合法默认目标返回 true
+    assert!(!service.has_configured_connection_with_env(&|k| {
+        (k == "LASER_NETWORK_HOST").then(|| "10.0.0.8".to_owned())
+    }));
+    service.set_strict_mode(true);
+    assert!(!service.has_configured_connection_with_env(&|k| match k {
+        "LASER_DEFAULT_CONNECTION_MODE" => Some("serial".to_owned()),
+        "GRBL_DEFAULT_PORT" => Some("<串口号>".to_owned()),
+        _ => None,
+    }));
+    assert!(!service.has_configured_connection_with_env(&|k| match k {
+        "LASER_NETWORK_HOST" => Some("10.0.0.8".to_owned()),
+        "LASER_NETWORK_TELNET_PORT" => Some("70000".to_owned()),
+        _ => None,
+    }));
+    assert!(service.has_configured_connection_with_env(&|k| match k {
+        "LASER_DEFAULT_CONNECTION_MODE" => Some("serial".to_owned()),
+        "GRBL_DEFAULT_PORT" => Some("COM3".to_owned()),
+        _ => None,
+    }));
+}

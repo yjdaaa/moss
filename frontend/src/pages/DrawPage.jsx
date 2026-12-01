@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
-import { Excalidraw, convertToExcalidrawElements, exportToBlob, newElementWith } from "@excalidraw/excalidraw";
+import { Excalidraw, newElementWith } from "@excalidraw/excalidraw";
 import "@excalidraw/excalidraw/index.css";
 import {
   Download,
@@ -11,7 +11,6 @@ import {
   Upload,
   UploadCloud,
 } from "lucide-react";
-import { prepareRasterExportElements } from "../rasterInkElements.js";
 import {
   DRAW_LAST_PREVIEW_KEY,
   DRAW_SCENE_KEY,
@@ -29,21 +28,7 @@ import {
   shouldPersistLastPreview,
   writeStored,
 } from "../drawScenePersist.js";
-import {
-  summaryAllowsConfirmSend,
-} from "../jobSummaryView.js";
-import {
-  CUSTOM_OPTION_VALUE,
-  applyMaterialLibraryRefresh,
-  applyMaterialSelectChange,
-  findMaterialOption,
-  loadUiMaterialOptions,
-  notifyMaterialsUpdated,
-  restoreMaterialSelectState,
-  returnToLibrary,
-  subscribeMaterialsUpdated,
-} from "../materialSelectState.js";
-import { getLaserExportDimensions } from "../laserExportDimensions.js";
+import { summaryAllowsConfirmSend } from "../jobSummaryView.js";
 import {
   LAST_ACCEPTED_FINGERPRINT_KEY,
   applyConfirmSendResponse,
@@ -57,19 +42,6 @@ import {
 import { apiFetch, getJson, postJson } from "../api/client.js";
 import { approvalPendingMessage, isApprovalRequiredResponse } from "../approvalState.js";
 import { showAlert, showConfirm } from "../appDialog.js";
-import { exportFile, savedMessage } from "../saveFile.js";
-import {
-  DRAW_VECTOR_EVENT,
-  MIN_VECTOR_IMAGE_MM,
-  SVG_CANVAS_PX_PER_MM,
-  SVG_IMPORT_LIMITS,
-  extractSvgVectors,
-  formatSvgImportStatus,
-  svgDataUrl,
-  takeDrawVector,
-} from "../svgImport.js";
-import { extractDxfVectors, ignoredDxfSummary } from "../dxfImport.js";
-import { DRAW_REFERENCE_EVENT, drawReferenceSkeleton, isDrawReferenceElement, takeDrawReference } from "../drawReference.js";
 import { drawEstopContexts, estopTargetArgs } from "../globalEstop.js";
 import { usePageEmergencyStop } from "../usePageEstop.js";
 import { applyJobPoll, startJobPolling } from "../approvalJobMonitor.js";
@@ -80,28 +52,10 @@ import { applyImagePreset } from "../qualityPresets.js";
 import { useEngraveRoute } from "../useEngraveRoute.js";
 import {
   connectionSummaryView,
-  connectionTargetKey,
-  MACHINE_MOTION_EVENT,
-  readWorkspaceLimitsStore,
   resolveSoftLimitSendWarning,
-  resolveWorkspaceLimitsForTarget,
-  WORKSPACE_LIMITS_EVENT,
 } from "../deviceConnection.js";
-import {
-  FRAMING_SHAPE_EVENT,
-  MACHINE_PROFILE_EVENT,
-  applyMachineCalibrationToFillSettings,
-  canEditMachineProfiles,
-  getRuntimeMachineState,
-  isMachineCalibrationChanged,
-  isMachineProfilesHydrated,
-  readFillSettingsWithMachineCalibration,
-  resetManualWorkspaceLimits,
-  saveFramingShapeSetting,
-  saveTargetMachineCalibration,
-  stripMachineCalibrationFromFillSettings,
-} from "../machineProfileSync.js";
 import { useDeviceConnection } from "../useDeviceConnection.js";
+import { useLaserMachineCalibration } from "../useLaserMachineCalibration.js";
 import { FoldHeader } from "../components/FoldHeader.jsx";
 import { OriginBadge } from "../components/OriginBadge.jsx";
 import {
@@ -109,29 +63,21 @@ import {
   drawFramingExtent,
   drawOriginNote,
 } from "../registrationState.js";
-import { framingOutline, readFramingShape } from "../aiPreviewState.js";
+import { framingOutline } from "../aiPreviewState.js";
 import {
-  applyMaterialLayer,
   fillResultNote,
   fillSettingsPayload,
   fillSettingsSignature,
-  localSettingsToStore,
-  machineMotionPayload,
-  materialLayerFromRecommendation,
-  materialLayerPayload,
-  materialLayerSaveRequest,
   rasterScanPayload,
   rasterScanSignature,
-  readFillSettings,
-  readMachineMotionStore,
-  resolveMachineMotionForTarget,
   timeEstimateNote,
-  writeFillSettings,
 } from "../fillOptions.js";
 import { WbCard, WorkbenchCanvas } from "../components/WorkbenchCanvas.jsx";
 import { DrawMaterialCard } from "../components/draw/DrawMaterialCard.jsx";
 import { DrawSendCard } from "../components/draw/DrawSendCard.jsx";
 import { SendConfirmDialog } from "../components/draw/SendConfirmDialog.jsx";
+import { blobToDataUrl, useDrawBoardIO } from "../components/draw/useDrawBoardIO.js";
+import { useDrawMaterials } from "../components/draw/useDrawMaterials.js";
 import { DRAW_DEFAULT_LAYOUT, DRAW_STORAGE_KEY } from "../workbenchLayout.js";
 import {
   buildDrawFramingPayload,
@@ -140,10 +86,8 @@ import {
   computeSceneRevision,
   drawConnectionPayload,
   drawGenerationSignature,
-  drawInkExportMode,
   drawRasterImagePayload,
   drawIsCut,
-  drawRecommendEngravingMode,
   drawRequestMode,
   drawVectorLayerFlags,
   effectiveDrawVectorStyle,
@@ -156,7 +100,6 @@ import {
   hasSceneImageElements,
   isDrawPreviewStale,
   isSerial,
-  parseImportedSceneJson,
   readDrawDefaultForm,
   safeBrowserStorage,
   validateDrawDimensions,
@@ -254,142 +197,32 @@ export function DrawPage({
   const [canUndoClear, setCanUndoClear] = useState(false);
   const [previewSnap, setPreviewSnap] = useState(null);
   const [confirmOpen, setConfirmOpen] = useState(false);
-  const [materialLibrary, setMaterialLibrary] = useState([]);
-  const [materialMode, setMaterialMode] = useState("custom");
-  const [materialSelectValue, setMaterialSelectValue] = useState(CUSTOM_OPTION_VALUE);
-  const [materialRefreshBusy, setMaterialRefreshBusy] = useState(false);
-  const [recPowerPct, setRecPowerPct] = useState(40);
-  const [recFeedMpm, setRecFeedMpm] = useState(1500);
-  const [recPasses, setRecPasses] = useState(1);
-  const [hasRec, setHasRec] = useState(true);
-  const [recRefreshTick, setRecRefreshTick] = useState(0);
   const [customParams, setCustomParams] = useState(false);
-  // 2026-11-16：矢量模式的填充与走刀设置（对齐 LightBurn），扫描偏移与手填加速度按连接目标同步后端（r78）
-  const [fillSettings, setFillSettings] = useState(() =>
-    readFillSettingsWithMachineCalibration(readFillSettings, form),
-  );
-  // r40：当前材料条目随材料保存的填充设置（矢量模式用轮廓条目），可改，“保存到材料库”写回
-  const [materialLayer, setMaterialLayer] = useState(null);
-  const [materialApplied, setMaterialApplied] = useState([]);
-  const materialLayerKeyRef = useRef("");
-  const calibrationSaveTimerRef = useRef(null);
-  const pendingCalibrationRef = useRef(null);
-  const flushPendingCalibration = useCallback(() => {
-    if (calibrationSaveTimerRef.current !== null) {
-      clearTimeout(calibrationSaveTimerRef.current);
-      calibrationSaveTimerRef.current = null;
-    }
-    const pending = pendingCalibrationRef.current;
-    pendingCalibrationRef.current = null;
-    if (!pending) return;
-    void saveTargetMachineCalibration(pending.settings, pending.target).then((res) => {
-      if (!res.ok && !res.skipped) {
-        void showAlert(res.error || "保存机器校准参数失败", { title: "机器校准参数未保存", tone: "warning" });
-      }
-    });
-  }, []);
-  const updateFillSettings = (next) => {
-    const prev = fillSettings;
-    setFillSettings(next);
-    const toStore = localSettingsToStore(next, readFillSettings(), materialApplied);
-    writeFillSettings(isMachineProfilesHydrated() ? stripMachineCalibrationFromFillSettings(toStore) : toStore);
-    if (isMachineCalibrationChanged(prev, next) && canEditMachineProfiles()) {
-      pendingCalibrationRef.current = { settings: next, target: formRef.current };
-      if (calibrationSaveTimerRef.current !== null) clearTimeout(calibrationSaveTimerRef.current);
-      calibrationSaveTimerRef.current = setTimeout(() => {
-        flushPendingCalibration();
-      }, 350);
-    }
-  };
-  // 握手读到的机器加速度 / 最大速度（按当前连接目标取值）：工时估算与自动过扫描用
-  const [machineMotionStore, setMachineMotionStore] = useState(() => readMachineMotionStore());
-  useEffect(() => {
-    const onMotion = (e) => {
-      if (e?.detail) setMachineMotionStore(e.detail);
-    };
-    window.addEventListener(MACHINE_MOTION_EVENT, onMotion);
-    return () => window.removeEventListener(MACHINE_MOTION_EVENT, onMotion);
-  }, []);
-  const machineMotion = resolveMachineMotionForTarget(machineMotionStore, form);
-  // 雕刻机最大雕刻范围（同一连接目标按“手填 → 固件 → 默认 100×100 mm”取值）
-  const [workspaceLimitsStore, setWorkspaceLimitsStore] = useState(() => readWorkspaceLimitsStore());
-  const [canEditProfiles, setCanEditProfiles] = useState(() => canEditMachineProfiles());
-  useEffect(() => {
-    const onLimits = (e) => {
-      if (e?.detail) setWorkspaceLimitsStore(e.detail);
-      setCanEditProfiles(canEditMachineProfiles());
-    };
-    const onProfile = (e) => {
-      setWorkspaceLimitsStore(readWorkspaceLimitsStore());
-      setCanEditProfiles(canEditMachineProfiles());
-      if (calibrationSaveTimerRef.current !== null) return;
-      const profiles = e?.detail || getRuntimeMachineState().profiles;
-      setFillSettings((prev) => applyMachineCalibrationToFillSettings(prev, profiles, formRef.current));
-    };
-    window.addEventListener(WORKSPACE_LIMITS_EVENT, onLimits);
-    window.addEventListener(MACHINE_PROFILE_EVENT, onProfile);
-    return () => {
-      window.removeEventListener(WORKSPACE_LIMITS_EVENT, onLimits);
-      window.removeEventListener(MACHINE_PROFILE_EVENT, onProfile);
-    };
-  }, []);
-  const drawTargetKey = connectionTargetKey(form);
-  const prevDrawTargetKeyRef = useRef(drawTargetKey);
-  useEffect(() => {
-    if (prevDrawTargetKeyRef.current !== drawTargetKey) {
-      prevDrawTargetKeyRef.current = drawTargetKey;
-      flushPendingCalibration();
-      if (isMachineProfilesHydrated()) {
-        setFillSettings((prev) =>
-          applyMachineCalibrationToFillSettings(prev, getRuntimeMachineState().profiles, formRef.current),
-        );
-      }
-    }
-  }, [drawTargetKey, flushPendingCalibration]);
-  useEffect(() => () => flushPendingCalibration(), [flushPendingCalibration]);
-  const effectiveWorkspaceLimits = resolveWorkspaceLimitsForTarget(workspaceLimitsStore, form);
-  const maxWidthMm = effectiveWorkspaceLimits.x_travel_mm;
-  const maxHeightMm = effectiveWorkspaceLimits.y_travel_mm;
-  const handleResetManualLimits = useCallback(async () => {
-    if (!canEditMachineProfiles()) return;
-    const res = await resetManualWorkspaceLimits(form);
-    setWorkspaceLimitsStore(readWorkspaceLimitsStore());
-    if (!res.ok && !res.skipped) {
-      void showAlert(res.error || "恢复固件行程失败", { title: "未恢复行程", tone: "warning" });
-    }
-  }, [form]);
-  const motionPayload = machineMotionPayload(fillSettings, machineMotion);
   const [customPower, setCustomPower] = useState("40");
   const [customFeed, setCustomFeed] = useState("1500");
   const [customPasses, setCustomPasses] = useState("1");
   const [repeatSend, setRepeatSend] = useState(() => createRepeatSendState(safeBrowserStorage()));
-  // 走边框走法：外接矩形 / 沿外轮廓（橡皮筋），后端全局设置（工作台 / 画板 / AI 预览 / 语音共用，r78）
-  const [framingShape, setFramingShape] = useState(() => readFramingShape());
-  useEffect(() => {
-    const onShape = (e) => {
-      const next = e?.detail?.shape;
-      if (next === "hull" || next === "box") setFramingShape(next);
-    };
-    window.addEventListener(FRAMING_SHAPE_EVENT, onShape);
-    return () => window.removeEventListener(FRAMING_SHAPE_EVENT, onShape);
-  }, []);
-  const handleFramingShapeChange = useCallback((next) => {
-    const shape = next === "hull" ? "hull" : "box";
-    setFramingShape(shape);
-    if (!canEditMachineProfiles()) return;
-    void saveFramingShapeSetting(shape).then((res) => {
-      if (!res.ok) {
-        setFramingShape(res.shape || "box");
-        void showAlert(res.error || "保存走边框方式失败", { title: "走边框方式未保存", tone: "warning" });
-      }
-    });
-  }, []);
+  const {
+    fillSettings,
+    updateFillSettings,
+    materialLayer,
+    materialApplied,
+    applyRecommendationLayer,
+    clearRecommendationLayer,
+    saveLayerOptionsToMaterial,
+    effectiveWorkspaceLimits,
+    maxWidthMm,
+    maxHeightMm,
+    canEditProfiles,
+    resetManualLimits: handleResetManualLimits,
+    motionPayload,
+    framingShape,
+    handleFramingShapeChange,
+  } = useLaserMachineCalibration(form);
   // 只刻选中的图形（矢量模式）：选区变化计入预览签名
   const [selectedOnly, setSelectedOnly] = useState(false);
   const [selectionKey, setSelectionKey] = useState("");
   const [hasSceneImages, setHasSceneImages] = useState(() => hasSceneImageElements(initialScene?.elements));
-  const materialLibraryRef = useRef(materialLibrary);
-  const materialModeRef = useRef(materialMode);
   const formRef = useRef(form);
   const persistedRef = useRef({});
   const inFlightJobsRef = useRef(new Map());
@@ -397,8 +230,6 @@ export function DrawPage({
   workflowIdRef.current = workflowId;
   const importInputRef = useRef(null);
   const importSvgInputRef = useRef(null);
-  const materialLoadedOnceRef = useRef(false);
-  const materialRefreshGenerationRef = useRef(0);
   const boardStageRef = useRef(null);
   const excalidrawApiRef = useRef(null);
   // 两点对位的原画板任务：当前任务本身，或（已换成对位结果时）它指回的原任务
@@ -418,6 +249,52 @@ export function DrawPage({
   const formHydratedRef = useRef(false);
   const localSessionAcceptedRef = useRef(false);
   const lastPersistedPreviewRef = useRef(undefined);
+
+  const vectorRasterFallback = drawMode === "vector" && hasSceneImages;
+  const {
+    materialLibrary,
+    materialMode,
+    isSurfaceOnlyLibMat,
+    materialSelectValue,
+    materialRefreshBusy,
+    recPowerPct,
+    recFeedMpm,
+    recPasses,
+    hasRec,
+    bumpRecRefresh,
+    applyHydratedMaterialForm,
+    refreshMaterialLibrary,
+    handleMaterialSelectChange,
+    handleReturnToLibrary,
+  } = useDrawMaterials({
+    form,
+    formRef,
+    setForm,
+    dirtyFormKeysRef,
+    drawMode,
+    hasSceneImages,
+    vectorRasterFallback,
+    applyRecommendationLayer,
+    clearRecommendationLayer,
+  });
+
+  const {
+    handleImportSceneFile,
+    handleImportSvgFile,
+    exportScene,
+    downloadPng,
+    downloadScene,
+    downloadFromUrl,
+  } = useDrawBoardIO({
+    excalidrawAPI,
+    excalidrawApiRef,
+    sceneDirtyRef,
+    drawMode,
+    imageMode: form.image_mode,
+    setSceneRev,
+    setHasSceneImages,
+    setStatus,
+  });
 
   useEffect(() => {
     excalidrawApiRef.current = excalidrawAPI;
@@ -627,25 +504,14 @@ export function DrawPage({
           }
           return next;
         });
-        if (
-          ("material" in plan.formUpdates || "thickness_mm" in plan.formUpdates)
-          && Array.isArray(materialLibraryRef.current)
-          && materialLibraryRef.current.length > 0
-        ) {
+        if ("material" in plan.formUpdates || "thickness_mm" in plan.formUpdates) {
           const mergedMat = !dirtyFormKeysRef.current.has("material") && "material" in plan.formUpdates
             ? plan.formUpdates.material
             : formRef.current.material;
           const mergedThick = !dirtyFormKeysRef.current.has("thickness_mm") && "thickness_mm" in plan.formUpdates
             ? plan.formUpdates.thickness_mm
             : formRef.current.thickness_mm;
-          const restoredMat = restoreMaterialSelectState({
-            materials: materialLibraryRef.current,
-            savedMaterial: mergedMat,
-            savedThickness: mergedThick,
-          });
-          setMaterialLibrary(restoredMat.materials);
-          setMaterialMode(restoredMat.mode);
-          setMaterialSelectValue(restoredMat.selectValue);
+          applyHydratedMaterialForm(mergedMat, mergedThick);
         }
       } else {
         for (const key of CONFIG_KEYS) {
@@ -685,7 +551,7 @@ export function DrawPage({
     return () => {
       cancelled = true;
     };
-  }, [applyPendingRemoteScene]);
+  }, [applyPendingRemoteScene, applyHydratedMaterialForm]);
   useEffect(() => {
     if (!shouldPersistLastPreview({ workflowId, previewSnap, lastPreviewHydrated })) {
       return;
@@ -713,12 +579,6 @@ export function DrawPage({
     return () => observer.disconnect();
   }, [excalidrawAPI]);
 
-  useEffect(() => {
-    materialLibraryRef.current = materialLibrary;
-  }, [materialLibrary]);
-  useEffect(() => {
-    materialModeRef.current = materialMode;
-  }, [materialMode]);
   useEffect(() => {
     formRef.current = form;
   }, [form]);
@@ -752,95 +612,23 @@ export function DrawPage({
     }
   }, [form]);
 
-  const vectorRasterFallback = drawMode === "vector" && hasSceneImages;
-  const matchedLibraryMaterial = materialMode === "library"
-    ? findMaterialOption(materialLibrary, form.material)
-    : null;
-  const isSurfaceOnlyLibMat = Boolean(
-    matchedLibraryMaterial && (matchedLibraryMaterial.thicknesses || []).length === 0 && matchedLibraryMaterial.surface,
-  );
   const effectiveVectorStyle = effectiveDrawVectorStyle(form.vector_style, {
     hasSceneImages,
     surfaceOnly: isSurfaceOnlyLibMat,
   });
 
-  // 联动查询当前材质、厚度与生成策略对应的材料库推荐功率、速度与遍数
-  useEffect(() => {
-    let cancelled = false;
-    const mat = String(form.material || "").trim();
-    const thick = String(form.thickness_mm || "").trim();
-    if (!mat || !thick || !(Number(thick) > 0)) {
-      setHasRec(false);
-      return undefined;
-    }
-    // 插入图片触发光栅回退时按光栅（填充）档查推荐；切割查该厚度的切割参数，其余按刻法查雕刻档
-    const recMode = vectorRasterFallback ? "raster" : drawRecommendEngravingMode(drawMode, effectiveVectorStyle);
-    const query = new URLSearchParams(
-      recMode === "cut"
-        ? { material: mat, thickness_mm: thick, laser_mode: "cut" }
-        : { material: mat, thickness_mm: thick, laser_mode: "engrave", engraving_mode: recMode },
-    );
-    getJson(`/api/ui/material-recommendation?${query.toString()}`).then((res) => {
-      if (cancelled) return;
-      if (!res.ok || !res.data?.success || !res.data.result) {
-        setHasRec(false);
-        setMaterialLayer(null);
-        if (materialLayerKeyRef.current) {
-          materialLayerKeyRef.current = "";
-          setFillSettings(readFillSettingsWithMachineCalibration(readFillSettings, formRef.current));
-          setMaterialApplied([]);
-        }
-        return;
-      }
-      const rec = res.data.result;
-      if (rec.laser_max_power != null) setRecPowerPct(Math.round(rec.laser_max_power / 10));
-      if (rec.feed_rate != null) setRecFeedMpm(Math.round(rec.feed_rate));
-      setRecPasses(Math.max(1, Math.round(rec.passes || 1)));
-      setHasRec(true);
-      const layer = materialLayerFromRecommendation(rec);
-      setMaterialLayer(layer);
-      if (layer && layer.key !== materialLayerKeyRef.current) {
-        materialLayerKeyRef.current = layer.key;
-        const next = applyMaterialLayer(
-          readFillSettingsWithMachineCalibration(readFillSettings, formRef.current),
-          layer,
-        );
-        setFillSettings(next.settings);
-        setMaterialApplied(next.applied);
-      }
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, [form.material, form.thickness_mm, drawMode, effectiveVectorStyle, vectorRasterFallback, recRefreshTick]);
-
   // r40：把当前填充或切割设置存进材料库条目（只改图层设置；扫描偏移与机器加速度不随材料保存）
-  const saveFillToMaterial = async () => {
-    if (!materialLayer) return;
+  const saveFillToMaterial = () => {
     const isCutStyle = drawIsCut(drawMode, effectiveVectorStyle);
-    const kindLabel = isCutStyle ? "切割" : "填充";
-    const payload = materialLayerPayload(
-      fillSettings,
-      isCutStyle ? { withFill: false, withCut: true } : { withFill: true },
-    );
-    if (payload.error) {
-      showAlert(payload.error, { title: `${kindLabel}设置不对`, tone: "warning" });
-      return;
-    }
-    const ok = await showConfirm(
-      `把当前${kindLabel}设置存进材料库「${materialLayer.label}」？\n以后选这个材料会自动带出；双向扫描偏移与机器加速度跟机器走，不随材料保存。`,
-      { title: "保存到材料库", confirmText: "保存", cancelText: "取消" },
-    );
-    if (!ok) return;
-    const res = await postJson("/api/material-lab/manage", materialLayerSaveRequest(materialLayer, payload));
-    if (res.ok && res.data?.success) {
-      setStatus(`已把${kindLabel}设置存进材料库「${materialLayer.label}」`);
-      notifyMaterialsUpdated();
-      materialLayerKeyRef.current = "";
-      setRecRefreshTick((tick) => tick + 1);
-    } else {
-      showAlert(res.data?.result || res.error || "保存失败", { title: "保存到材料库失败", tone: "error" });
-    }
+    return saveLayerOptionsToMaterial({
+      withFill: !isCutStyle,
+      withCut: isCutStyle,
+      errorTitle: `${isCutStyle ? "切割" : "填充"}设置不对`,
+      onSaved: (msg) => {
+        setStatus(msg);
+        bumpRecRefresh();
+      },
+    });
   };
 
   const currentFormSig = drawGenerationSignature({ ...form, vector_style: effectiveVectorStyle }, {
@@ -897,301 +685,8 @@ export function DrawPage({
     setForm((current) => ({ ...current, [key]: value }));
   }
 
-  async function refreshMaterialLibrary() {
-    const generation = ++materialRefreshGenerationRef.current;
-    setMaterialRefreshBusy(true);
-    try {
-      const currentForm = formRef.current;
-      const loaded = await loadUiMaterialOptions(apiFetch);
-      if (generation !== materialRefreshGenerationRef.current) return;
-      const decision = applyMaterialLibraryRefresh({
-        loaded,
-        currentMode: materialModeRef.current,
-        currentMaterial: currentForm.material,
-        currentThickness: currentForm.thickness_mm,
-        previousMaterials: materialLibraryRef.current,
-        hasLoadedOnce: materialLoadedOnceRef.current,
-      });
-      if (!decision.applied) {
-        return;
-      }
-      if (loaded.ok) {
-        materialLoadedOnceRef.current = true;
-      }
-      setMaterialLibrary(decision.materials);
-      setMaterialMode(decision.mode);
-      setMaterialSelectValue(decision.selectValue);
-      const nextForm = {
-        ...currentForm,
-        material: decision.material || currentForm.material,
-        thickness_mm: decision.thickness_mm || currentForm.thickness_mm,
-      };
-      setForm((current) => ({
-        ...current,
-        material: nextForm.material,
-        thickness_mm: nextForm.thickness_mm,
-      }));
-      setRecRefreshTick((n) => n + 1);
-    } finally {
-      if (generation === materialRefreshGenerationRef.current) {
-        setMaterialRefreshBusy(false);
-      }
-    }
-  }
-
-  useEffect(() => {
-    let cancelled = false;
-    (async () => {
-      const generation = ++materialRefreshGenerationRef.current;
-      const loaded = await loadUiMaterialOptions(apiFetch);
-      if (cancelled || generation !== materialRefreshGenerationRef.current) return;
-      // 只在挂载时跑一次：读取加载完成那一刻的表单（加载期间用户改过材料时不被首帧旧值覆盖）
-      const currentForm = formRef.current;
-      const restored = restoreMaterialSelectState({
-        materials: loaded.materials,
-        savedMaterial: currentForm.material,
-        savedThickness: currentForm.thickness_mm,
-      });
-      if (loaded.ok) {
-        materialLoadedOnceRef.current = true;
-      }
-      setMaterialLibrary(restored.materials);
-      setMaterialMode(restored.mode);
-      setMaterialSelectValue(restored.selectValue);
-      setForm((current) => ({
-        ...current,
-        material: restored.material || currentForm.material,
-        thickness_mm: restored.thickness_mm || currentForm.thickness_mm,
-      }));
-    })();
-    return () => {
-      cancelled = true;
-    };
-  }, []);
-
-  useEffect(() => {
-    function onFocus() {
-      refreshMaterialLibrary();
-    }
-    function onVisibility() {
-      if (document.visibilityState === "visible") {
-        refreshMaterialLibrary();
-      }
-    }
-    window.addEventListener("focus", onFocus);
-    document.addEventListener("visibilitychange", onVisibility);
-    const unsubscribeMaterials = subscribeMaterialsUpdated(refreshMaterialLibrary);
-    return () => {
-      window.removeEventListener("focus", onFocus);
-      document.removeEventListener("visibilitychange", onVisibility);
-      unsubscribeMaterials();
-    };
-  }, []);
-
-  function handleMaterialSelectChange(selectValue) {
-    dirtyFormKeysRef.current.add("material");
-    dirtyFormKeysRef.current.add("thickness_mm");
-    const next = applyMaterialSelectChange({
-      materials: materialLibrary,
-      currentThickness: form.thickness_mm,
-      selectValue,
-      customMaterial: form.material,
-    });
-    setMaterialLibrary(next.materials);
-    setMaterialMode(next.mode);
-    setMaterialSelectValue(next.selectValue);
-    setForm((current) => ({
-      ...current,
-      material: next.material,
-      thickness_mm: next.thickness_mm,
-    }));
-  }
-
   function handleThicknessSelectChange(value) {
     updateForm("thickness_mm", value);
-  }
-
-  function handleReturnToLibrary() {
-    dirtyFormKeysRef.current.add("material");
-    dirtyFormKeysRef.current.add("thickness_mm");
-    const next = returnToLibrary({
-      materials: materialLibrary,
-      preferredMaterial: form.material,
-      preferredThickness: form.thickness_mm,
-    });
-    setMaterialLibrary(next.materials);
-    setMaterialMode(next.mode);
-    setMaterialSelectValue(next.selectValue);
-    setForm((current) => ({
-      ...current,
-      material: next.material,
-      thickness_mm: next.thickness_mm,
-    }));
-  }
-
-  async function handleImportSceneFile(event) {
-    const file = event.target.files?.[0];
-    event.target.value = "";
-    if (!file || !excalidrawAPI) return;
-    try {
-      const text = await file.text();
-      const parsed = parseImportedSceneJson(text);
-      if (parsed.error) {
-        setStatus(`导入场景失败：${parsed.error}`);
-        void showAlert(parsed.error, { title: "无法导入场景", tone: "warning" });
-        return;
-      }
-      if (parsed.files) {
-        const fileEntries = Object.values(parsed.files).filter((item) => item && typeof item === "object");
-        if (fileEntries.length > 0) excalidrawAPI.addFiles?.(fileEntries);
-      }
-      sceneDirtyRef.current = true;
-      excalidrawAPI.updateScene({
-        elements: parsed.elements,
-        appState: parsed.appState,
-      });
-      setTimeout(() => excalidrawAPI.scrollToContent?.(parsed.elements, { fitToContent: true }), 40);
-      setSceneRev(computeSceneRevision(parsed.elements));
-      setHasSceneImages(hasSceneImageElements(parsed.elements));
-      setStatus(`已导入场景：${file.name}`);
-    } catch (error) {
-      const msg = error?.message || String(error);
-      setStatus(`导入场景失败：${msg}`);
-      void showAlert(msg, { title: "导入失败", tone: "error" });
-    }
-  }
-
-  // 摄像头画面设为参考底图（2026-11-26）：摄像头页交过来后放到最底层、锁定半透明，不参与雕刻
-  useEffect(() => {
-    if (!excalidrawAPI) return undefined;
-    let cancelled = false;
-    const place = async () => {
-      const reference = takeDrawReference();
-      if (!reference || cancelled) return;
-      const size = await new Promise((resolve) => {
-        const img = new Image();
-        img.onload = () => resolve({ w: img.naturalWidth, h: img.naturalHeight });
-        img.onerror = () => resolve({ w: 0, h: 0 });
-        img.src = reference.dataUrl;
-      });
-      if (cancelled) return;
-      const mimeType = /^data:([^;,]+)/.exec(reference.dataUrl)?.[1] || "image/jpeg";
-      const fileId = `moss-ref-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
-      excalidrawAPI.addFiles([{ id: fileId, dataURL: reference.dataUrl, mimeType, created: Date.now() }]);
-      const current = excalidrawAPI.getSceneElements();
-      const live = current.filter((el) => !el.isDeleted);
-      const at = live.length > 0
-        ? { x: Math.min(...live.map((el) => el.x)), y: Math.min(...live.map((el) => el.y)) }
-        : { x: 0, y: 0 };
-      const [element] = convertToExcalidrawElements([
-        drawReferenceSkeleton({ fileId, naturalWidth: size.w, naturalHeight: size.h, mirror: reference.mirror, flip180: reference.flip180, device: reference.device, at }),
-      ]);
-      const next = [element, ...current];
-      sceneDirtyRef.current = true;
-      excalidrawAPI.updateScene({ elements: next });
-      setTimeout(() => excalidrawAPI.scrollToContent?.(next.filter((el) => !el.isDeleted), { fitToContent: true }), 40);
-      setSceneRev(computeSceneRevision(next.filter((el) => !el.isDeleted)));
-      setStatus("已放入摄像头参考底图（锁定、半透明、不参与雕刻）：照片没有和激光平台标定，只能看着摆位置，开刻前请用“走边框”核对；不需要时右键解锁后删除");
-    };
-    void place();
-    const onOffer = () => void place();
-    window.addEventListener(DRAW_REFERENCE_EVENT, onOffer);
-    return () => {
-      cancelled = true;
-      window.removeEventListener(DRAW_REFERENCE_EVENT, onOffer);
-    };
-  }, [excalidrawAPI]);
-
-  const placeImportedVector = useCallback(
-    ({ name, kind = "SVG", data, sizeMm, ignored, report = null, svg, units = null, fromWorkbench = false, api: apiOverride = null }) => {
-      const api = apiOverride || excalidrawApiRef.current;
-      if (!api) return false;
-      const fileId = `moss-svg-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
-      api.addFiles([{ id: fileId, dataURL: svgDataUrl(svg), mimeType: "image/svg+xml", created: Date.now() }]);
-      const current = api.getSceneElements();
-      const live = current.filter((el) => !el.isDeleted);
-      // 已有图形时放在现有内容右侧，避免压住
-      let x = 0;
-      let y = 0;
-      if (live.length > 0) {
-        x = Math.max(...live.map((el) => el.x + Math.abs(el.width || 0))) + 40;
-        y = Math.min(...live.map((el) => el.y));
-      }
-      const [element] = convertToExcalidrawElements([
-        {
-          type: "image",
-          x,
-          y,
-          width: Math.max(sizeMm.width, MIN_VECTOR_IMAGE_MM) * SVG_CANVAS_PX_PER_MM,
-          height: Math.max(sizeMm.height, MIN_VECTOR_IMAGE_MM) * SVG_CANVAS_PX_PER_MM,
-          fileId,
-          status: "saved",
-          // canvas_mm_per_unit（r70）：宽、高留空时后端按这个比例 1:1 输出
-          customData: { moss_vector: { ...data, canvas_mm_per_unit: 1 / SVG_CANVAS_PX_PER_MM }, source_name: name },
-        },
-      ]);
-      const next = [...current, element];
-      sceneDirtyRef.current = true;
-      api.updateScene({ elements: next });
-      setTimeout(() => api.scrollToContent?.([element], { fitToContent: true }), 40);
-      setSceneRev(computeSceneRevision(next.filter((el) => !el.isDeleted)));
-      setHasSceneImages(hasSceneImageElements(next));
-      if (kind === "DXF") {
-        const sizeText = `${sizeMm.width.toFixed(1)} × ${sizeMm.height.toFixed(1)} mm`;
-        const ignoredText = ignoredDxfSummary(ignored);
-        const unitNote = units?.assumed ? "；文件没写单位，按毫米算" : "";
-        setStatus(
-          `已导入 DXF：${name}（原始尺寸 ${sizeText}${unitNote}；宽、高留空时按原尺寸 1:1 输出，超出机器行程自动等比缩小，填了宽 / 高就按填的）${ignoredText ? `；${ignoredText}` : ""}`,
-        );
-      } else {
-        setStatus(formatSvgImportStatus({ name, sizeMm, ignored, report, fromWorkbench }));
-      }
-      return true;
-    },
-    [],
-  );
-
-  // 工作台直接导入 .svg（r80）：前端本地解析清洗后经内存移交到画板，按矢量放置
-  useEffect(() => {
-    if (!excalidrawAPI) return undefined;
-    const consume = () => {
-      const incoming = takeDrawVector();
-      if (!incoming) return;
-      placeImportedVector({ ...incoming, kind: "SVG", api: excalidrawAPI });
-    };
-    consume();
-    window.addEventListener(DRAW_VECTOR_EVENT, consume);
-    return () => window.removeEventListener(DRAW_VECTOR_EVENT, consume);
-  }, [excalidrawAPI, placeImportedVector]);
-
-  // 导入 SVG / DXF（2026-11-26）：转成一个带矢量轮廓的图片元素放进画板，刀路用同一份轮廓按矢量规划
-  async function handleImportSvgFile(event) {
-    const file = event.target.files?.[0];
-    event.target.value = "";
-    if (!file || !excalidrawAPI) return;
-    try {
-      const isDxf = /\.dxf$/i.test(file.name);
-      const kind = isDxf ? "DXF" : "SVG";
-      if (file.size > SVG_IMPORT_LIMITS.maxBytes) {
-        throw new Error(`${kind} 文件太大（上限 ${Math.round(SVG_IMPORT_LIMITS.maxBytes / 1024 / 1024)} MB），请先简化`);
-      }
-      const text = await file.text();
-      const parsed = isDxf ? extractDxfVectors(text) : extractSvgVectors(text);
-      placeImportedVector({
-        name: file.name,
-        kind,
-        data: parsed.data,
-        sizeMm: parsed.sizeMm,
-        ignored: parsed.ignored,
-        report: parsed.report || null,
-        svg: parsed.svg,
-        units: parsed.units || null,
-      });
-    } catch (error) {
-      const msg = error?.message || String(error);
-      setStatus(`导入矢量图失败：${msg}`);
-      void showAlert(msg, { title: "无法导入矢量图", tone: "warning" });
-    }
   }
 
   function startDrawJobPolling(
@@ -1314,55 +809,6 @@ export function DrawPage({
     inFlightJobsRef.current.set(workflowId, inFlight);
     startDrawJobPollingRef.current?.(workflowId, inFlight);
   }, [workflowId, activeJobs]);
-
-  async function exportScene({ forLaser = false } = {}) {
-    if (!excalidrawAPI) {
-      throw new Error("画板还没有加载完成");
-    }
-    const elements = excalidrawAPI.getSceneElements();
-    const activeElements = elements.filter((element) => !element.isDeleted);
-    if (activeElements.length === 0) {
-      throw new Error("画板是空的");
-    }
-    const appState = excalidrawAPI.getAppState();
-    const files = excalidrawAPI.getFiles();
-    // 摄像头参考底图（2026-11-26）只作摆位参考：给激光用的导出图不含它（后端矢量规划也跳过它）
-    const laserElements = forLaser ? activeElements.filter((element) => !isDrawReferenceElement(element)) : activeElements;
-    if (forLaser && laserElements.length === 0) {
-      throw new Error("画板里只有摄像头参考底图，没有要刻的图形");
-    }
-    const exportElements = forLaser
-      ? prepareRasterExportElements(laserElements, drawInkExportMode(drawMode, form.image_mode))
-      : activeElements;
-    const exportAppState = {
-      ...appState,
-      exportBackground: true,
-      exportWithDarkMode: false,
-      viewBackgroundColor: "#ffffff",
-    };
-    const blob = await exportToBlob({
-      elements: exportElements,
-      appState: exportAppState,
-      files,
-      mimeType: "image/png",
-      quality: 1,
-      exportPadding: 16,
-      ...(forLaser ? { getDimensions: getLaserExportDimensions } : {}),
-    });
-    const scene = {
-      type: "excalidraw",
-      version: 2,
-      source: "excalidraw-laser-lab",
-      elements,
-      appState: {
-        gridSize: appState.gridSize,
-        name: appState.name,
-        viewBackgroundColor: appState.viewBackgroundColor,
-      },
-      files,
-    };
-    return { blob, scene, activeElements };
-  }
 
   async function generatePreview() {
     if (busy) {
@@ -1811,18 +1257,6 @@ export function DrawPage({
     }
   }
 
-  async function downloadPng() {
-    try {
-      const { blob } = await exportScene();
-      const saved = await exportFile(blob, "excalidraw-laser-lab.png", "PNG ");
-      setStatus(savedMessage("PNG ", saved));
-    } catch (error) {
-      const message = `导出 PNG 失败：${error.message || error}`;
-      setStatus(message);
-      void showAlert(message, { title: "导出失败", tone: "error" });
-    }
-  }
-
   // 一键清空画布（2026-11-18 用户要求）：先确认；清空前的画布记在 ref 里，按钮随即变成“撤销清空”，
   // 在画布上画了新东西后撤销失效。（Excalidraw 0.18 经 updateScene 的改动进不了它自己的撤销历史，
   // 实测 Cmd/Ctrl+Z 找不回，所以自己保存。）清空后本机保存的画布随 onChange 一起清掉，
@@ -1857,34 +1291,6 @@ export function DrawPage({
     excalidrawAPI.updateScene({ elements: restored });
     setHasSceneImages(hasSceneImageElements(restored));
     setStatus(`已恢复清空前的 ${cleared.length} 个图形`);
-  }
-
-  async function downloadScene() {
-    try {
-      const { scene } = await exportScene();
-      const blob = new Blob([JSON.stringify(scene, null, 2)], { type: "application/json" });
-      const saved = await exportFile(blob, "excalidraw-laser-lab.excalidraw.json", "场景 JSON ");
-      setStatus(savedMessage("场景 JSON ", saved));
-    } catch (error) {
-      const message = `导出场景失败：${error.message || error}`;
-      setStatus(message);
-      void showAlert(message, { title: "导出失败", tone: "error" });
-    }
-  }
-
-  // 预览结果里的 G-code / 场景下载：经鉴权请求取回文件，再统一保存（桌面端写入“下载”文件夹）
-  async function downloadFromUrl(url, fallbackName, label) {
-    try {
-      const response = await apiFetch(url);
-      if (!response.ok) throw new Error(`读取文件失败（HTTP ${response.status}）`);
-      const blob = await response.blob();
-      const saved = await exportFile(blob, fileNameFromUrl(url, fallbackName), label);
-      setStatus(savedMessage(label, saved));
-    } catch (error) {
-      const message = `下载${label}失败：${error.message || error}`;
-      setStatus(message);
-      void showAlert(message, { title: "下载失败", tone: "error" });
-    }
   }
 
   // 采用加工反馈的调参建议：换成新生成的预览任务，尚未发送（若画布或参数已改，拦截并用原快照沿用签名）
@@ -2257,25 +1663,4 @@ export function DrawPage({
       )}
     </div>
   );
-}
-
-function blobToDataUrl(blob) {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => resolve(reader.result);
-    reader.onerror = () => reject(reader.error || new Error("读取 PNG 失败"));
-    reader.readAsDataURL(blob);
-  });
-}
-
-/** 从 `/preview?path=...` 下载地址取出文件名；取不到时用默认名 */
-function fileNameFromUrl(url, fallback) {
-  try {
-    const parsed = new URL(url, "http://localhost");
-    const path = parsed.searchParams.get("path") || parsed.pathname;
-    const name = path.split(/[\\/]/).pop();
-    return name && name.includes(".") ? name : fallback;
-  } catch (_error) {
-    return fallback;
-  }
 }

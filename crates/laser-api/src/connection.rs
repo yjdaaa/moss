@@ -217,6 +217,24 @@ impl ApiService {
         Some(crate::machine_profiles::connection_target_key(&spec))
     }
 
+    /// 当前是否已有可用的激光机连接目标（工作台握手记住的连接，或严格模式审批下 `.env` 合法默认连接）。
+    /// 与 `require_r3_authority` 共用 `resolve_approval_target` 同源校验（过滤 `<...>` 占位符与越界端口/波特率），
+    /// 绝不枚举系统串口，仅作零副作用只读判定，供 AI 预览提示词决定是否提醒用户先去电脑工作台连机器。
+    pub(crate) fn has_configured_connection_with_env(
+        &self,
+        env: &dyn Fn(&str) -> Option<String>,
+    ) -> bool {
+        if self.verified_connection_target_key().is_some() {
+            return true;
+        }
+        self.strict_mode()
+            && crate::approval::resolve_approval_target(&serde_json::Map::new(), env).is_ok()
+    }
+
+    pub fn has_configured_connection(&self) -> bool {
+        self.has_configured_connection_with_env(&|name| std::env::var(name).ok())
+    }
+
     /// 仅当请求显式点名了具体连接目标（串口号或网络主机）时解析出规范目标键；
     /// 绝不调用系统串口枚举猜测串口，也不回退到已握手目标。
     pub(crate) fn explicit_target_key_for_request(

@@ -362,7 +362,16 @@ export default function VoiceVisionCard() {
                 ? `已开启 · ${formatCloudProfileLabel(activeSavedProf, "vision")}${multiSuffix}`
                 : `已开启 · ${saved.model || "未填模型"}`;
   return (
-    <VoiceGroup id="vision" title="视觉理解" label="语音视觉模型" summary={summary} tone={colabOverride.active || saved.enabled ? "ok" : undefined} dirty={dirty}>
+    <VoiceGroup
+      id="vision"
+      title="视觉理解"
+      label="语音视觉模型"
+      summary={summary}
+      tone={colabOverride.active || saved.enabled ? "ok" : undefined}
+      persistFold={false}
+      actionLabel={profiles.length > 0 || saved.enabled ? "新增 / 修改" : "去配置"}
+      dirty={dirty}
+    >
       <p className="voice-muted">默认关闭。开启后允许小智拍照请模型解释，不会自动开摄像头，结果也不能控制机器；选云端或对话模型时会上传照片，选本地模型仅在本机处理。</p>
       {colabOverride.active && (
         <div className="voice-hint voice-hint--ok voice-inline" role="status" id="voice-vision-colab-override">

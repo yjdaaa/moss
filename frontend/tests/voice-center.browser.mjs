@@ -1087,11 +1087,16 @@ try {
   assert.equal(await tab("服务").locator(".voice-tab-dot").count(), 0);
   assert.ok(!(await page.locator("body").innerText()).includes("fake-ui-token"), "令牌不回显");
 
-  // 3. 链路只有“MOSS 内置服务”与“官方小智”两项（2026-11-17 删除自建服务端链路）
+  // 3. 链路已配通并连通时默认收成薄薄一行状态条，点“切换链路”才展开两项（n191；2026-11-17 删除自建服务端链路）
+  assert.equal(await page.locator("#voice-mode-card").getAttribute("data-compact"), "true", "官方链路已连通时顶部默认收成单行状态条");
+  assert.equal(await page.locator("#voice-mode-card [role=radio]").count(), 0, "收起态不展示两大块链路介绍卡");
+  assert.match(await page.locator("#voice-mode-toggle").innerText(), /切换链路/);
+  await page.locator("#voice-mode-toggle").click();
+  assert.equal(await page.locator("#voice-mode-card").getAttribute("data-compact"), "false", "点切换链路后展开双列链路卡");
   assert.equal(await page.locator("#voice-mode-card [role=radio]").count(), 2, "链路选择只列两项");
   assert.equal(await page.locator("#voice-mode-self_hosted").count(), 0, "没有自建服务端选项");
 
-  // 4. 切到内置：确认框 → 切换
+  // 4. 切到内置：确认框 → 切换（内置尚未启动且未配齐模型，自动保持展开）
   await page.locator("#voice-mode-builtin").click();
   // 等确认框真正弹出来再截图（基线要的是切换前的确认框）
   await page.getByRole("alertdialog").filter({ has: page.getByRole("button", { name: "确认切换", exact: true }) }).waitFor();
@@ -1099,6 +1104,7 @@ try {
   await shot("voice-mode-confirm", { animations: "disabled" });
   await confirmDialog("确认切换");
   await page.locator("#voice-mode-builtin[aria-checked=true]").waitFor();
+  assert.equal(await page.locator("#voice-mode-card").getAttribute("data-compact"), "false", "未启动的内置链路保持展开引导配置");
   assert.equal(last("voice_set_mode").args.mode, "builtin");
   assert.equal(await page.locator("#voice-moss-twin").getAttribute("data-mode"), "builtin", "切换内置链路后状态条同步为内置语音");
   assert.match(await page.locator("#voice-moss-twin-source").innerText(), /内置语音/);
@@ -2486,7 +2492,8 @@ try {
   const saveCountBeforeOfficial = calls.filter((c) => c.command === "voice_builtin_models_save").length;
   await page.locator("#voice-mode-official").click();
   await confirmDialog("确认切换");
-  await page.locator("#voice-mode-official[aria-checked=true]").waitFor();
+  await page.locator("#voice-moss-twin[data-mode=official]").waitFor();
+  assert.equal(await page.locator("#voice-mode-card").getAttribute("data-compact"), "true", "切回已连通的官方链路后顶部自动收成单行状态条");
   await tab("服务").click();
   await openGroup("official-jev");
   await page.getByLabel("Jev API Key", { exact: true }).fill("fake-official-or-key");
@@ -2501,9 +2508,65 @@ try {
   await confirmDialog("删除密钥");
   await page.locator("#voice-group-official-jev").filter({ hasText: "密钥已删除" }).waitFor();
   assert.equal(state.builtin.jev.profiles.length, 3, "官方 Jev 删除密钥不删供应商条目");
+  await page.locator("#voice-mode-toggle").click();
   await page.locator("#voice-mode-builtin").click();
   await confirmDialog("确认切换");
   await page.locator("#voice-mode-builtin[aria-checked=true]").waitFor();
+
+  // n191 首屏减负验收：内置服务已配齐并运行中时，重进页面顶部自动收成单行状态条；已存云端卡片忽略历史展开记忆全部默认收起，点“修改”才展开
+  const prevAsr = structuredClone(state.builtin.models.asr);
+  const prevTts = structuredClone(state.builtin.models.tts);
+  const prevLocalAsr = state.builtin.local.settings.asr;
+  const prevLocalTts = state.builtin.local.settings.tts;
+  state.builtin.running = true;
+  state.builtin.local.settings.asr = false;
+  state.builtin.local.settings.tts = false;
+  state.builtin.models.asr = {
+    configured: true,
+    active_id: "default",
+    kind: "openai",
+    url: "https://api.siliconflow.cn/v1",
+    model: "FunAudioLLM/SenseVoiceSmall",
+    key_set: true,
+    profiles: [{ id: "default", name: "硅基流动", kind: "openai", url: "https://api.siliconflow.cn/v1", model: "FunAudioLLM/SenseVoiceSmall", key_set: true }],
+  };
+  state.builtin.models.tts = {
+    configured: true,
+    active_id: "default",
+    kind: "edge",
+    url: "",
+    model: "edge-tts",
+    voice: "zh-CN-XiaoxiaoNeural",
+    key_set: false,
+    profiles: [{ id: "default", name: "微软 Edge", kind: "edge", url: "", model: "edge-tts", voice: "zh-CN-XiaoxiaoNeural", key_set: false }],
+  };
+  await page.evaluate(() => localStorage.setItem("moss_ui_fold_voice-builtin-model-llm", "open"));
+  await page.reload({ waitUntil: "domcontentloaded" });
+  await page.locator("#voice-mode-card").waitFor();
+  assert.equal(await page.locator("#voice-mode-card").getAttribute("data-compact"), "true", "内置语音已配好运行中时顶部默认收成薄状态条");
+  assert.equal(await page.locator("#voice-mode-card [role=radio]").count(), 0, "收起态隐藏双列链路介绍卡");
+  await page.locator("#voice-mode-toggle").click();
+  assert.equal(await page.locator("#voice-mode-card").getAttribute("data-compact"), "false", "点切换链路展开双列卡片");
+  await page.locator("#voice-mode-toggle").click();
+  assert.equal(await page.locator("#voice-mode-card").getAttribute("data-compact"), "true", "点收起恢复紧凑状态条");
+  await tab("模型").click();
+  for (const gid of ["builtin-model-llm", "builtin-model-asr", "builtin-model-tts", "vision", "builtin-model-jev"]) {
+    assert.equal(
+      await page.locator(`#voice-group-${gid} > .voice-group-h`).getAttribute("aria-expanded"),
+      "false",
+      `已存云端卡 ${gid} 进入模型页默认收成单行摘要`,
+    );
+  }
+  assert.match(await page.locator("#voice-group-builtin-model-llm .voice-group-action").innerText(), /新增 \/ 修改/);
+  assert.equal((await page.locator("#voice-builtin-mix-config-asr").innerText()).trim(), "修改");
+  await page.locator("#voice-builtin-mix-config-asr").click();
+  assert.equal(await page.locator("#voice-group-builtin-model-asr > .voice-group-h").getAttribute("aria-expanded"), "true", "点顶部识别栏“修改”展开对应云端配置卡");
+  state.builtin.running = false;
+  state.builtin.models.asr = prevAsr;
+  state.builtin.models.tts = prevTts;
+  state.builtin.local.settings.asr = prevLocalAsr;
+  state.builtin.local.settings.tts = prevLocalTts;
+  await page.evaluate(() => localStorage.removeItem("moss_ui_fold_voice-builtin-model-llm"));
 
   // 9. 窄屏无横向滚动
   await page.setViewportSize({ width: 820, height: 1000 });

@@ -4,6 +4,20 @@
 
 ## [Unreleased]
 
+### 修复语音查询已取消工作流误报“还在”、预览秒败抢播垫音、未连接诱导走边框与“还有？”判停白等问题（2026-12-01）
+
+- **现象**：桌面端取消预览后问小智“任务还在吗”，`laser_workflow_tool(action="recent")` 被凸包顶点占满截断窗口且摘要不含状态，导致模型误答“还在、可走边框”；只说刻字未给厚度时先抢播“好，预览这就做”又秒回报错要厚度；未连机器时预览诱导走边框碰壁并追要口述串口/IP，日常回答偏长且逐字朗读 `wf-` 编号，反问句“那为什么你还能说还有？”被句尾规则多等 1 秒。
+- **根因与修复**：按内置语音技术书 n192 / 融合技术书 r86：① `outcome_for_model` 对工具 JSON 详情剥离 `frame_hull_mm` / `gcode_sha256` 等内部字段与 `null` 键、收敛 `workflows` 前 3 条并紧凑序列化，`workflow.rs` 在列表非空时返回含在途态与 `cancelled（已取消，不可继续走边框或发送）` 的明确摘要；② `SlowGenerate` 垫音增加 `80ms` 早退窗口过滤毫秒级校验报错并写明禁猜材料厚度，预览经 `has_configured_connection` 感知未配置连接时提醒去电脑工作台握手探测，收紧口语字数、禁念 `wf-` / `cal-` 编号、补齐语音中心对话记录可见说明并修正 `fast::completeness` 对谓语“还有？”的判停；默认配置与安全门禁不变。
+- **验证**：`node scripts/verify.mjs --finish` 通过（覆盖 `outcome_for_model_strips_hull_and_null_noise_so_cancelled_workflow_status_survives`、`recent_workflows_speech_includes_cancelled_state_while_empty_keeps_default`、`ai_generation_stops_at_the_desktop_preview_even_when_asked_to_send`、预览垫音早退单测及 `completeness_only_trusts_clear_endings`）；小智真机听感待复测（`unverified`）。
+- **关联**：`crates/laser-api/src/{workflow,connection,tests}.rs`、`crates/laser-mcp/src/{lib,dispatch,tests}.rs`、`crates/laser-host/src/lib.rs`、`crates/moss-voice-server/src/{tools,conversation,persona,fast}.rs`、`tests/golden/mcp_tools.json`、`docs/integration/xiaozhi-prompts/latest.md`。
+
+### 语音中心首屏链路与已存云端卡按态自动收起，收拢工作台与画板公共逻辑及末尾样式分片（2026-12-01）
+
+- **现象**：语音中心已配好正常运行时，首屏仍被顶部双列链路介绍大卡占满，进入「模型」页后历史展开记忆还会把 5 张已存云端配置表单全部撑开；同时 `HomePage.jsx`、`DrawPage.jsx` 重复维护机器标定与材料联动逻辑，末尾补丁样式 `15-addenda-2026-11.css` 累积逾两千行。
+- **根因与修复**：按内置语音技术书 n191：① 新增 `isVoiceLinkReady` 判定当前链路就绪态，就绪时 `#voice-mode-card` 默认收成单行紧凑状态条（`data-compact="true"`，点 `#voice-mode-toggle`「切换链路」再展开），未启动或缺模型时保持展开；② `VoiceGroup` 新增 `persistFold={false}` 与 `actionLabel`，5 张云端卡片忽略历史 `localStorage` 展开记忆默认收成一行摘要并标 `新增 / 修改`（仅首次未配 `llm` 展开），顶部混搭栏四栏提供 `#voice-builtin-mix-config-*` 快捷入口；③ 抽离共用 `useLaserMachineCalibration.js` 与工作台/画板子 Hook，并将 `15-addenda-2026-11.css` 按职责归位为 `13-voice-devices.css`、`15-workbench-draw-lab.css`、`16-voice-tts-bench.css` 且清理重复与死规则，默认行为与安全门禁不变。
+- **验证**：`node scripts/verify.mjs --finish` 通过（覆盖前端 ESLint、469 项单测含新增 `n191` 用例、生产构建、全量 Playwright 浏览器测试含 `voice-center.browser.mjs` 与 `usability-layout.browser.mjs` 首屏收起交互验收，以及本机桌面快更）。
+- **关联**：`frontend/src/voiceState/diagnostics.js`、`frontend/src/pages/{VoicePage,HomePage,DrawPage}.jsx`、`frontend/src/components/{VoiceLayout,VoiceVisionCard}.jsx`、`frontend/src/components/voice-builtin/{BuiltinModelGroups,BuiltinModelGroup,BuiltinJevGroup}.jsx`、`frontend/src/useLaserMachineCalibration.js`、`frontend/src/components/workbench/useWorkbenchAssets.js`、`frontend/src/components/draw/{useDrawBoardIO,useDrawMaterials}.js`、`frontend/src/styles/{09-voice-center,13-voice-devices,15-workbench-draw-lab,16-voice-tts-bench}.css`。
+
 ### 修复多供应商并存的密钥隔离、加工反馈解耦、预设新建保护与保存不自动切换问题（2026-12-01）
 
 - **现象**：n189 多供应商在视觉异源“保留密钥”时残留旧密钥、Jev 卡片跨供应商保留未存密钥、`/api/settings` 与官方 Jev 卡片未隔离同步密钥与内置模型、切非 OpenRouter Jev 误删加工反馈密钥、默认 Jev 列表地址误推导为 `/api/alpha/models`、点视觉胶囊即标脏后被预设覆盖、编辑备用供应商会切走当前正在使用的供应商。

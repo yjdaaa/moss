@@ -501,7 +501,7 @@ test("模态框在无 document 的 SSR 静态渲染环境下安全回退且 isTo
     assert.match(ALLOW_SUCCESS_DETAIL, /常连模式.*重启设备/s);
     assert.match(ALLOW_SUCCESS_DETAIL, /拍照识图.*下次重启后才可用/s);
 
-    const addendaCss = fs.readFileSync(path.join(SRC_DIR, "styles/15-addenda-2026-11.css"), "utf8");
+    const addendaCss = fs.readFileSync(path.join(SRC_DIR, "styles/13-voice-devices.css"), "utf8");
     const n133Css = addendaCss.slice(addendaCss.indexOf("/* 2026-11-26（n133）"));
     assert.match(n133Css, /\.voice-device-allow-reject\s*\{[^}]*background:\s*transparent;[^}]*color:\s*var\(--ob-red\);/s);
     assert.match(n133Css, /\.voice-device-allow-foot\s*\{[^}]*flex-wrap:\s*wrap;/s);

@@ -123,11 +123,64 @@ fn truncate(text: &str) -> String {
     short
 }
 
-/// 模型看到的工具结果：成败、摘要与（截断后的）详情。
+/// 仅用于前端渲染或后端门禁校验、对大模型组织口语回答毫无帮助的大体积内部字段。
+const MODEL_STRIPPED_DETAIL_KEYS: &[&str] = &[
+    "frame_hull_mm",
+    "gcode_sha256",
+    "confirmation_snapshot",
+    "gcode_file",
+    "image_file",
+    "preview_svg",
+    "svg_preview",
+];
+
+/// 对交给大模型的 JSON `detail` 做无损语义瘦身：
+/// 去掉缩进空白、`null` 空字段与凸包多边形/哈希等纯内部字段，并将超长 `workflows` 列表收敛到最近 3 条，
+/// 防止 `artifacts.frame_hull_mm` 或历史列表把排在后面的 `workflow_id`、`status` 与总数挤出 1500 字截断窗口。
+fn compact_detail_value(value: &mut Value) {
+    match value {
+        Value::Object(map) => {
+            map.retain(|key, v| {
+                !v.is_null() && !MODEL_STRIPPED_DETAIL_KEYS.contains(&key.as_str())
+            });
+            let overflow_total = map
+                .get("workflows")
+                .and_then(Value::as_array)
+                .and_then(|arr| (arr.len() > 3).then_some(arr.len()));
+            if let Some(total) = overflow_total {
+                if let Some(arr) = map.get_mut("workflows").and_then(Value::as_array_mut) {
+                    arr.truncate(3);
+                }
+                map.insert("workflows_total".to_owned(), json!(total));
+            }
+            for child in map.values_mut() {
+                compact_detail_value(child);
+            }
+        }
+        Value::Array(items) => {
+            for item in items {
+                compact_detail_value(item);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn compact_detail_for_model(detail: &str) -> String {
+    match serde_json::from_str::<Value>(detail) {
+        Ok(mut parsed) => {
+            compact_detail_value(&mut parsed);
+            truncate(&parsed.to_string())
+        }
+        Err(_) => truncate(detail),
+    }
+}
+
+/// 模型看到的工具结果：成败、摘要与（瘦身截断后的）详情。
 pub fn outcome_for_model(result: &ToolHostResult) -> String {
     let mut value = json!({"success": result.success, "result": result.result});
     if let Some(detail) = result.detail.as_deref().filter(|detail| !detail.is_empty()) {
-        value["detail"] = Value::String(truncate(detail));
+        value["detail"] = Value::String(compact_detail_for_model(detail));
     }
     value.to_string()
 }
@@ -403,5 +456,71 @@ mod tests {
         host.0.store(false, std::sync::atomic::Ordering::SeqCst);
         let names: Vec<String> = tools.tools().into_iter().map(|spec| spec.name).collect();
         assert_eq!(names, ["a_tool"]);
+    }
+
+    #[test]
+    fn outcome_for_model_strips_hull_and_null_noise_so_cancelled_workflow_status_survives() {
+        let hull: Vec<[f64; 2]> = (0..24)
+            .map(|i| [-4.57 + f64::from(i) * 0.31, 3.42 - f64::from(i) * 0.19])
+            .collect();
+        let make_wf = |idx: usize, status: &str| {
+            json!({
+                "artifacts": {
+                    "actual_params": {"feed_rate": 1800.0, "laser_max_power": 420.0, "passes": 1, "power_scale": 1000.0},
+                    "board_height_mm": null,
+                    "board_width_mm": null,
+                    "border": null,
+                    "border_cut": false,
+                    "border_cut_params": null,
+                    "cut_options": null,
+                    "fill_options": null,
+                    "frame_hull_mm": hull,
+                    "frame_mm": {"min_x": -4.57, "max_x": 4.57, "min_y": -4.59, "max_y": 4.59},
+                    "gcode_file": "text-1796132489.gcode",
+                    "gcode_sha256": "e8a1cb249e9821f30246b5297bd3b26b62d564333fcd1005ee2b4fcccecd8e61",
+                    "image_file": "text-1796132489.png",
+                    "width_mm": 9.14,
+                    "height_mm": 9.18,
+                },
+                "confirmation_snapshot": {"gcode_sha256": "e8a1cb249e9821f30246b5297bd3b26b62d564333fcd1005ee2b4fcccecd8e61"},
+                "input": {"material": "椴木", "text": "你", "thickness_mm": 3},
+                "status": status,
+                "workflow_id": format!("wf-1796132489-{idx}"),
+            })
+        };
+        let workflows: Vec<Value> = (1..=7)
+            .map(|i| make_wf(i, if i == 1 { "cancelled" } else { "completed" }))
+            .collect();
+        let pretty_detail = serde_json::to_string_pretty(&json!({
+            "result": {
+                "speech": "当前没有正在加工的任务；最近 7 条任务（前 3 条）：wf-1796132489-1（文字「你」，椴木 3mm，状态：cancelled（已取消，不可继续走边框或发送））。",
+                "workflows": workflows,
+            },
+            "success": true,
+        }))
+        .unwrap();
+        assert!(
+            pretty_detail.chars().count() > 8000,
+            "美化缩进后远超 1500 字上限: {}",
+            pretty_detail.chars().count()
+        );
+
+        let rendered = outcome_for_model(&ToolHostResult {
+            success: true,
+            result: "当前没有正在加工的任务".into(),
+            detail: Some(pretty_detail),
+        });
+        let outer: Value = serde_json::from_str(&rendered).unwrap();
+        let inner_str = outer["detail"].as_str().unwrap();
+        assert!(!inner_str.contains("frame_hull_mm"), "{inner_str}");
+        assert!(!inner_str.contains("gcode_sha256"), "{inner_str}");
+        assert!(!inner_str.contains("board_width_mm"), "{inner_str}");
+        // 第一条已取消任务的编号与状态完整保留在窗口内
+        assert!(inner_str.contains("wf-1796132489-1"), "{inner_str}");
+        assert!(
+            inner_str.contains("\"status\":\"cancelled\""),
+            "{inner_str}"
+        );
+        assert!(inner_str.contains("\"workflows_total\":7"), "{inner_str}");
     }
 }
