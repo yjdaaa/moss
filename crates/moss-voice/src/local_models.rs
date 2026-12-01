@@ -59,9 +59,6 @@ pub const DEFAULT_QWEN3_5_4B_BASE: &str =
 /// HuggingFace 根地址：MOSS 原声 VITS（`moss_vits`）的文件分属两个仓库，路径写成
 /// `<组织>/<仓库>/resolve/<修订>/<文件>`，装到模型目录时只留文件名（见 [`installed_rel_path`]）；镜像回退照旧换成 hf-mirror
 pub const HUGGINGFACE_ROOT: &str = "https://huggingface.co";
-/// 尾音语义判停 Smart Turn v3.2（BSD-2-Clause；pipecat-ai 官方 ONNX，n87）
-pub const DEFAULT_SMART_TURN_V3_BASE: &str =
-    "https://huggingface.co/pipecat-ai/smart-turn-v3/resolve/main";
 /// 流式 Paraformer 中英双语识别（Apache-2.0；sherpa-onnx 官方 int8 ONNX 仓库固定提交，支持 hf-mirror 自动回退，n168）
 pub const DEFAULT_STREAMING_PARAFORMER_BASE: &str = "https://huggingface.co/csukuangfj/sherpa-onnx-streaming-paraformer-bilingual-zh-en/resolve/8e40c43232a1c5c66c82111efc5820d3accca11b";
 /// 小智官方服务端全量动态补字分片包（`78/xiaozhi-fonts` `noto-v1-full`，SIL OFL 1.1；2026-11-12 n83）
@@ -86,7 +83,7 @@ pub enum Archive {
     },
 }
 
-/// 模型类别：判停、降噪、尾音判停、识别、合成、Jev 决策等各自选用。
+/// 模型类别：判停、命令词检测、识别、合成、Jev 决策等各自选用。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ModelKind {
@@ -99,10 +96,6 @@ pub enum ModelKind {
     Vision,
     /// 小智屏幕全量动态补字分片包（服务端按需抠字下发，n83）
     Font,
-    /// 前端语音降噪（GTCRN，n87）
-    Denoise,
-    /// 尾音语义判停（Smart Turn v3.2，n87）
-    Turn,
     /// 命令词检测（停止 / 退出命令词抗噪，随本地判停运行，n101）
     Kws,
 }
@@ -140,14 +133,8 @@ pub enum Engine {
     LlamaVision,
     /// LVGL CBIN 字形分片包（由 `moss-voice-server` 按需解析下发，不进推理子进程，n83）
     XiaozhiFont,
-    /// GTCRN 轻量神经网络降噪（n87）
-    Gtcrn,
     /// sherpa-onnx 关键词检测 zipformer（命令词，n101）
     Kws,
-    /// DPDFNet 因果神经降噪（sherpa-onnx 1.12.30 起支持；辅助程序按文件名 `dpdfnet*` 选用，n99）
-    DpdfNet,
-    /// Smart Turn v3.2 尾音语义判停（n87）
-    SmartTurn,
 }
 
 impl Engine {
@@ -430,7 +417,7 @@ const MELO_TTS_ZH_EN_FILES: [&str; 7] = [
 
 /// 内置清单。SHA-256 取自官方发布页对各资产给出的摘要（并与实际下载的文件逐一核对一致）。
 /// 前三项是 NV6 的默认模型，其余为可选模型。
-pub const CATALOG: [ModelSpec; 32] = [
+pub const CATALOG: [ModelSpec; 29] = [
     ModelSpec {
         id: "campplus_sv_zh_cn_16k_common",
         kind: ModelKind::Speaker,
@@ -968,51 +955,6 @@ pub const CATALOG: [ModelSpec; 32] = [
         },
         required: &QWEN3_5_4B_FILES,
         extras: &QWEN3_5_4B_EXTRAS,
-        voices: None,
-    },
-    ModelSpec {
-        id: "gtcrn_simple",
-        kind: ModelKind::Denoise,
-        engine: Engine::Gtcrn,
-        label: "GTCRN 前端降噪",
-        note: "可压低风扇、抽风底噪，但整链实测对识别准确率没有提升。",
-        path: "speech-enhancement-models/gtcrn_simple.onnx",
-        sha256: "e77603ac0c23dac3227dd2d7135b3a585cbee2679048aecfa886657d3ae1b534",
-        size: 535_638,
-        archive: Archive::File,
-        required: &[],
-        extras: &[],
-        voices: None,
-    },
-    ModelSpec {
-        id: "dpdfnet_baseline",
-        kind: ModelKind::Denoise,
-        engine: Engine::DpdfNet,
-        label: "DPDFNet 前端降噪",
-        note: "降噪力度比 GTCRN 更强，但整链实测反而增加错字，仅建议真实噪声下对比试用。",
-        path: "speech-enhancement-models/dpdfnet_baseline.onnx",
-        sha256: "debaf0e8893479fca91b8b4c1eae8db195aa8980ccc9012f5809fde2b738151a",
-        size: 8_791_035,
-        archive: Archive::File,
-        required: &[],
-        extras: &[],
-        voices: None,
-    },
-    ModelSpec {
-        id: "smart_turn_v3",
-        kind: ModelKind::Turn,
-        engine: Engine::SmartTurn,
-        label: "Smart Turn v3.2 语义判停",
-        note: "区分句中思考停顿与说完，实测效果差别不大；急停命令仍即时响应。",
-        path: "smart-turn-v3.2-cpu.onnx",
-        sha256: "2bb026316b14a660486a75b1733cd3fbab8c2fd0314dc9af7be49f8cca967e4f",
-        size: 8_679_182,
-        archive: Archive::Directory {
-            dir: "smart-turn-v3",
-            base_url: DEFAULT_SMART_TURN_V3_BASE,
-        },
-        required: &["smart-turn-v3.2-cpu.onnx"],
-        extras: &[],
         voices: None,
     },
     ModelSpec {
@@ -2750,8 +2692,6 @@ mod tests {
                 Engine::CampPlus => ModelKind::Speaker,
                 Engine::LlamaVision => ModelKind::Vision,
                 Engine::XiaozhiFont => ModelKind::Font,
-                Engine::Gtcrn | Engine::DpdfNet => ModelKind::Denoise,
-                Engine::SmartTurn => ModelKind::Turn,
                 Engine::Kws => ModelKind::Kws,
             };
             assert_eq!(spec.kind, kind, "{} 的引擎与类别一致", spec.id);
@@ -3252,14 +3192,6 @@ mod local_vision_catalog_tests {
         let firered = spec_of("firered_asr2_ctc", ModelKind::Asr).unwrap();
         assert_eq!(firered.engine, Engine::FireRedAsr2Ctc);
 
-        let gtcrn = spec_of("gtcrn_simple", ModelKind::Denoise).unwrap();
-        assert_eq!(gtcrn.engine, Engine::Gtcrn);
-        assert_eq!(gtcrn.archive, Archive::File);
-        // 辅助程序按文件名 `dpdfnet*` 选 DPDFNet，文件名不能变
-        let dpdf = spec_of("dpdfnet_baseline", ModelKind::Denoise).unwrap();
-        assert_eq!(dpdf.engine, Engine::DpdfNet);
-        assert!(base_name(dpdf.path).starts_with("dpdfnet"));
-
         // Silero v6.2 固定到发布标签，不跟 master 变动；目录包内是同名模型文件
         let silero6 = spec_of("silero_vad_v6", ModelKind::Vad).unwrap();
         assert_eq!(silero6.engine, Engine::SileroVad);
@@ -3268,10 +3200,6 @@ mod local_vision_catalog_tests {
             Archive::Directory { base_url, .. } if base_url.contains("/silero-vad/v6.2/")
         ));
         assert_eq!(silero6.required, &[silero6.path]);
-
-        let turn = spec_of("smart_turn_v3", ModelKind::Turn).unwrap();
-        assert_eq!(turn.engine, Engine::SmartTurn);
-        assert_eq!(turn.required, &["smart-turn-v3.2-cpu.onnx"]);
 
         let paraformer = spec_of("paraformer_streaming", ModelKind::Asr).unwrap();
         assert_eq!(paraformer.engine, Engine::StreamingParaformer);

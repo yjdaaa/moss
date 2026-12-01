@@ -276,6 +276,13 @@ impl<'a> Session<'a> {
                 pending_finished: std::collections::VecDeque::new(),
                 pending_agent_notices: std::collections::VecDeque::new(),
             },
+            phrase_picker: match shared.config.mode {
+                ServerMode::Echo => Arc::new(crate::conversation::PhrasePicker::new()),
+                ServerMode::Chat => shared.config.conversation.as_ref().map_or_else(
+                    || Arc::new(crate::conversation::PhrasePicker::new()),
+                    |c| c.new_session_phrase_picker(),
+                ),
+            },
             conversation: match shared.config.mode {
                 ServerMode::Echo => None,
                 ServerMode::Chat => shared.config.conversation.clone(),

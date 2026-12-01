@@ -1430,7 +1430,7 @@ fn command_keywords_and_bystander_settings_save_and_persist() {
     assert!(defaults.ignore_bystanders, "旁人说话不接话默认开");
     assert!(
         builtin
-            .local_save(&serde_json::json!({ "kws_model": "gtcrn_simple" }))
+            .local_save(&serde_json::json!({ "kws_model": "silero_vad" }))
             .is_err(),
         "命令词模型只能选命令词类"
     );
@@ -1453,45 +1453,26 @@ fn command_keywords_and_bystander_settings_save_and_persist() {
 }
 
 #[test]
-fn denoise_turn_and_new_models_save_validate_and_persist() {
+fn new_models_save_validate_and_persist() {
     let temp = tempfile::tempdir().unwrap();
     let host =
         Arc::new(laser_host::HostApplication::init_with_runtime_dir(Some(temp.path())).unwrap());
     let builtin = init(Some(host)).0.unwrap();
 
-    let defaults = &builtin.settings().builtin_local;
-    assert!(!defaults.denoise);
-    assert!(!defaults.turn);
-    assert_eq!(defaults.denoise_model, "gtcrn_simple");
-    assert_eq!(defaults.turn_model, "smart_turn_v3");
-
     // 类型不匹配或不存在的模型 id 必须拒绝
     assert!(
         builtin
-            .local_save(&serde_json::json!({ "denoise_model": "smart_turn_v3" }))
-            .is_err()
-    );
-    assert!(
-        builtin
-            .local_save(&serde_json::json!({ "turn_model": "gtcrn_simple" }))
+            .local_save(&serde_json::json!({ "asr_model": "silero_vad" }))
             .is_err()
     );
 
     let saved = builtin
         .local_save(&serde_json::json!({
-            "denoise": true,
-            "turn": true,
-            "denoise_model": "gtcrn_simple",
-            "turn_model": "smart_turn_v3",
             "asr_model": "qwen3_asr_0_6b",
             "tts_model": "qwen3_tts_0_6b",
         }))
         .unwrap();
     let local = &saved["local"]["settings"];
-    assert_eq!(local["denoise"], true);
-    assert_eq!(local["turn"], true);
-    assert_eq!(local["denoise_model"], "gtcrn_simple");
-    assert_eq!(local["turn_model"], "smart_turn_v3");
     assert_eq!(local["asr_model"], "qwen3_asr_0_6b");
     assert_eq!(local["tts_model"], "qwen3_tts_0_6b");
     assert_eq!(local["tts_speaker"], 0, "切到新 TTS 模型应切到默认中文音色");
@@ -1509,7 +1490,7 @@ fn denoise_turn_and_new_models_save_validate_and_persist() {
 }
 
 #[test]
-fn model_delete_blocks_during_chain_test_and_active_turn_or_fallback_workers() {
+fn model_delete_blocks_during_chain_test_and_active_fallback_workers() {
     struct BlockingPipe(std::sync::mpsc::Receiver<u8>);
     impl std::io::Read for BlockingPipe {
         fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
@@ -1545,7 +1526,6 @@ fn model_delete_blocks_during_chain_test_and_active_turn_or_fallback_workers() {
     let builtin = init(Some(host.clone())).0.unwrap();
     let root = builtin.models.root();
     let kokoro_dir = install_stub_model(root, "kokoro");
-    let turn_dir = install_stub_model(root, "smart_turn_v3");
     let zip_dir = install_stub_model(root, "zipvoice_distill");
 
     // 1. chain_test_lock 持有期间禁止删除模型，释放后放行
@@ -1576,19 +1556,7 @@ fn model_delete_blocks_during_chain_test_and_active_turn_or_fallback_workers() {
     .unwrap();
     *builtin.server.lock().unwrap() = Some(server);
 
-    // 2. 运行态持有存活 TurnHelper 时拒绝删除 smart_turn_v3
-    let (turn_tx, turn_rx) = std::sync::mpsc::sync_channel::<u8>(1);
-    let turn_raw =
-        LocalHelper::from_streams(Box::new(BlockingPipe(turn_rx)), Box::new(std::io::sink()));
-    let turn_worker =
-        TurnHelper::from_loaded_helper(turn_raw, Some(&turn_dir.join("smart-turn-v3.2-cpu.onnx")));
-    *builtin.turn_worker.lock().unwrap() = Some(turn_worker.clone());
-    let err = builtin.model_delete("smart_turn_v3").unwrap_err();
-    assert_eq!(err.code, "local_model_in_use");
-    assert_eq!(err.status, 409);
-    assert!(turn_worker.is_alive());
-
-    // 3. 运行态持有延迟加载本地兜底 TTS（zipvoice_distill）时拒绝删除该模型；未加载的候选模型（kokoro）可持 deleting 守卫安全删除
+    // 2. 运行态持有延迟加载本地兜底 TTS（zipvoice_distill）时拒绝删除该模型；未加载的候选模型（kokoro）可持 deleting 守卫安全删除
     let (fb_tx, fb_rx) = std::sync::mpsc::sync_channel::<u8>(1);
     let fb_helper =
         LocalHelper::from_streams(Box::new(BlockingPipe(fb_rx)), Box::new(std::io::sink()));
@@ -1614,15 +1582,11 @@ fn model_delete_blocks_during_chain_test_and_active_turn_or_fallback_workers() {
     builtin.model_delete("kokoro").unwrap();
     assert!(builtin.models.path_if_installed("kokoro").is_none());
 
-    // 4. 停止服务后，turn_worker 与 fallback_tts 均被回收终止，此后可正常删除两模型
+    // 3. 停止服务后，fallback_tts 被回收终止，此后可正常删除该模型
     builtin.stop_locked_inner(false);
-    drop(turn_tx);
     drop(fb_tx);
-    assert!(!turn_worker.is_alive());
     assert!(!fb_helper.is_alive());
-    builtin.model_delete("smart_turn_v3").unwrap();
     builtin.model_delete("zipvoice_distill").unwrap();
-    assert!(builtin.models.path_if_installed("smart_turn_v3").is_none());
     assert!(
         builtin
             .models
@@ -1728,10 +1692,6 @@ fn model_delete_waits_for_lifecycle_lock_before_deleting_running_speech_worker()
     assert!(bundle["local"]["audiocpp_env"].is_object());
     assert!(bundle["local"]["audiocpp_env"].get("binary_path").is_none());
     assert_eq!(bundle["local"]["tts_clone_configured"], false);
-    assert_eq!(bundle["local"]["denoise"], false);
-    assert_eq!(bundle["local"]["denoise_model"], "gtcrn_simple");
-    assert_eq!(bundle["local"]["turn"], false);
-    assert_eq!(bundle["local"]["turn_model"], "smart_turn_v3");
     builtin.stop_locked_inner(false);
 }
 

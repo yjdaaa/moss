@@ -339,6 +339,7 @@ impl<'a> Session<'a> {
             live_bench_window,
             self.tts_prefetch_disabled.clone(),
             Some(repeatable_reply.clone()),
+            Some(self.phrase_picker.clone()),
         );
         if let Some((ref stop_text, stop_source)) = fast_stop_meta {
             trace_audio_file = self.trace_fast_stop_input(
@@ -369,7 +370,6 @@ impl<'a> Session<'a> {
             handle,
             events,
             user: None,
-            smart_turn_prob: None,
             spoken: Vec::new(),
             spoken_at: Vec::new(),
             frames_sent: 0,
@@ -675,7 +675,6 @@ impl<'a> Session<'a> {
                 }
                 Some(
                     TurnEvent::RawHeard { .. }
-                    | TurnEvent::SmartTurnProb(_)
                     | TurnEvent::Timing { .. }
                     | TurnEvent::TimingOverwrite { .. }
                     | TurnEvent::Route(_)
@@ -832,11 +831,6 @@ impl<'a> Session<'a> {
                 }
             }
             TurnEvent::Trace { kind, data } => self.trace_turn_event(kind, data),
-            TurnEvent::SmartTurnProb(prob) => {
-                if let Some(turn) = self.turn.as_mut() {
-                    turn.smart_turn_prob = Some(prob);
-                }
-            }
             TurnEvent::RawHeard {
                 raw,
                 homophone: _,
@@ -925,10 +919,14 @@ impl<'a> Session<'a> {
                 if let Some(turn) = self.turn.as_mut() {
                     turn.user = Some(text.clone());
                     if turn.speculative && turn.hold.is_none() {
-                        // 抢跑：任务在静音 BASE_SILENCE_MS 时就开始了；结合句尾词与尾音语义概率决定还要等多久才开口
-                        let total =
-                            crate::fast::endpoint_wait_ms_with_prosody(&text, turn.smart_turn_prob);
-                        turn.endpoint_wait = Some((crate::fast::endpoint_wait_ms(&text), total));
+                        // 抢跑：任务在静音 BASE_SILENCE_MS 时就开始了；按句尾规则决定还要等多久才开口
+                        let text_wait = crate::fast::endpoint_wait_ms(&text);
+                        let total = if crate::fast::is_stop(&text) {
+                            0
+                        } else {
+                            text_wait
+                        };
+                        turn.endpoint_wait = Some((text_wait, total));
                         let wait = total.saturating_sub(BASE_SILENCE_MS);
                         let now = Instant::now();
                         let until = turn.started + Duration::from_millis(wait);
@@ -936,11 +934,10 @@ impl<'a> Session<'a> {
                             turn.hold = Some((until, until + MAX_HOLD_EXTENSION));
                             held_ms = Some(wait);
                         }
-                        // 两种结论都记下依据（句尾规则、语义判停概率、还要再等多久）
+                        // 两种结论都记下依据（句尾规则、还要再等多久）
                         decision = Some(serde_json::json!({
                             "held": until > now,
-                            "text_wait_ms": crate::fast::endpoint_wait_ms(&text),
-                            "smart_turn_prob": turn.smart_turn_prob,
+                            "text_wait_ms": text_wait,
                             "total_wait_ms": total,
                             "base_silence_ms": BASE_SILENCE_MS,
                             "extra_wait_ms": until.saturating_duration_since(now).as_millis() as u64,

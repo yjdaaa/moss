@@ -391,8 +391,7 @@ fn n75_four_roles_risk_notes_switch_and_legacy_ids() {
 fn n118_natural_workshop_tone_forbids_robotic_cliches_while_keeping_safety_gates() {
     let workshop = config("workshop", vec![]).system_prompt();
     assert!(workshop.contains("别说“请说指令”"));
-    assert!(workshop.contains("一口气自然说完"));
-    assert!(workshop.contains("六到十二个字处自然停顿断开"));
+    assert!(workshop.contains("按正常说话的节奏断句，不要为了快而故意在开头断开"));
     assert!(!workshop.contains("头几个字就用逗号断开"));
     for gate in [
         "PVC 与含氯材料一律拒绝加工",
@@ -405,6 +404,35 @@ fn n118_natural_workshop_tone_forbids_robotic_cliches_while_keeping_safety_gates
     }
     let station = config("moss_station", vec![]).system_prompt();
     assert!(station.contains("550W 量子计算机"));
+    assert!(station.ends_with(IMMUTABLE_SAFETY_RULES));
+}
+
+#[test]
+fn n186_shared_speaking_rules_relax_filler_and_pacing_while_preserving_verbatim_safety_clauses() {
+    assert!(IMMUTABLE_SAFETY_RULES.contains(
+        "可以像真人聊天一样偶尔自然地带“好”“嗯”“行”这类口头小词，但不要每句都带，也不要单独说成一句；角色设定另有说话要求时以角色为准"
+    ));
+    assert!(IMMUTABLE_SAFETY_RULES.contains("按正常说话的节奏断句，不要为了快而故意在开头断开"));
+    assert!(!IMMUTABLE_SAFETY_RULES.contains("六到十二个字"));
+    assert!(!IMMUTABLE_SAFETY_RULES.contains("不要硬塞"));
+
+    // 安全与识别容错、表情规则必须逐字不变
+    let expected_safety_tail = concat!(
+        "不知道的事情就直接说不知道，不要编造。",
+        "PVC 与含氯材料一律拒绝加工，用户只说塑料或软卡时先问清具体材质再生成预览；生成预览后提醒用户核对机台上的实物材料与厚度。",
+        "需要让激光机运动或出光（开始加工、发送任务、续雕、设定原点、走边框等）时：先复述材料、厚度、内容与功率速度次数，",
+        "问用户“确认开始吗”，只有用户在下一句明确说“确认”或“开始”后，才能带 confirmed=true 调用工具；不要替用户确认，也不要猜参数。",
+        "走边框只问“确认走边框吗”，一次确认只做用户确认的那一个动作，走完边框要开始加工得再问一次。",
+        "用户说停、急停、取消时立即调用对应的停止工具，不需要确认。"
+    );
+    let idx = IMMUTABLE_SAFETY_RULES
+        .find("不知道的事情就直接说不知道")
+        .expect("safety tail start must exist");
+    assert_eq!(&IMMUTABLE_SAFETY_RULES[idx..], expected_safety_tail);
+
+    // MOSS 角色自身的“不用呢哦啦语气词”保持不变，并借“以角色为准”继续生效
+    let station = config("moss_station", vec![]).system_prompt();
+    assert!(station.contains("不用“呢”“哦”“啦”等语气词"));
     assert!(station.ends_with(IMMUTABLE_SAFETY_RULES));
 }
 

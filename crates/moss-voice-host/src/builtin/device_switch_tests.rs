@@ -1234,10 +1234,7 @@ fn service_start_and_stop_are_traced_with_every_local_model_kind() {
         .iter()
         .filter_map(|item| item["kind"].as_str())
         .collect();
-    assert_eq!(
-        kinds,
-        vec!["判停", "降噪", "命令词抗噪", "语义判停", "识别", "合成"]
-    );
+    assert_eq!(kinds, vec!["判停", "命令词抗噪", "识别", "合成"]);
     let vad = &start["local_models"][0];
     assert_eq!(vad["model_id"], "silero_vad_v6");
     assert_eq!(vad["installed"], false);
@@ -1254,11 +1251,10 @@ fn service_start_and_stop_are_traced_with_every_local_model_kind() {
         !start.to_string().contains("sk-test"),
         "记录里不出现密钥：{start}"
     );
-    // 降噪、命令词、语义判停没开：写“未开启”，不冒充云端（n110 复审 7）
-    for item in &start["local_models"].as_array().unwrap()[1..4] {
-        assert_eq!(item["status"], "未开启", "{item}");
-    }
-    assert_eq!(start["local_models"][4]["status"], "未开启（用云端）");
+    // 命令词没开：写“未开启”，不冒充云端（n110 复审 7）
+    assert_eq!(start["local_models"][1]["status"], "未开启");
+    assert_eq!(start["local_models"][2]["status"], "未开启（用云端）");
+    assert_eq!(start["local_models"][3]["status"], "未开启（用云端）");
     let stop = lines
         .iter()
         .find(|line| line["kind"] == "service_stop")
@@ -1307,7 +1303,7 @@ fn helper_observer_traces_output_and_exit_with_secrets_scrubbed() {
     observer.stderr_line("本地模型程序", "real decoder error");
     observer.started("本地模型程序", Some(43));
     observer.stderr_line("本地模型程序", advisory);
-    observer.exited("语义判停程序", "意外退出（退出码 3）");
+    observer.exited("声纹程序", "意外退出（退出码 3）");
     trace.flush();
     let day = std::fs::read_dir(trace.dir())
         .unwrap()
@@ -1361,7 +1357,7 @@ fn helper_observer_traces_output_and_exit_with_secrets_scrubbed() {
         2,
         "非说明性报错绝不去重"
     );
-    assert_eq!(lines[7]["step"], "语义判停程序停了：意外退出（退出码 3）");
+    assert_eq!(lines[7]["step"], "声纹程序停了：意外退出（退出码 3）");
 }
 
 #[test]

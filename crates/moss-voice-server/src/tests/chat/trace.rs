@@ -290,11 +290,10 @@ fn wait_for_kind(trace_dir: &std::path::Path, kind: &str) -> Vec<Value> {
     }
 }
 
-/// 判停用能量检测，另外像本地模型那样报出自己的名字、这一路的降噪情况，并在开口时“听到”退出命令词。
+/// 判停用能量检测，另外像本地模型那样报出自己的名字，并在开口时“听到”退出命令词。
 struct NamedVad {
     inner: crate::audio::EnergyVad,
     keyword_sent: bool,
-    denoise: Option<moss_voice_providers::local::DenoiseReport>,
 }
 
 impl crate::audio::Vad for NamedVad {
@@ -314,18 +313,9 @@ impl crate::audio::Vad for NamedVad {
     fn reset(&mut self) {
         self.inner.reset();
         self.keyword_sent = false;
-        self.denoise = Some(moss_voice_providers::local::DenoiseReport {
-            applied: true,
-            model: "gtcrn_simple.onnx".into(),
-            engine: "gtcrn".into(),
-            error: None,
-        });
     }
     fn engine(&self) -> String {
         "测试判停模型".into()
-    }
-    fn take_denoise(&mut self) -> Option<moss_voice_providers::local::DenoiseReport> {
-        self.denoise.take()
     }
 }
 
@@ -340,12 +330,6 @@ impl crate::audio::VadFactory for NamedVadFactory {
         Some(Box::new(NamedVad {
             inner: crate::audio::EnergyVad::new(rate, config.clone()),
             keyword_sent: false,
-            denoise: Some(moss_voice_providers::local::DenoiseReport {
-                applied: true,
-                model: "gtcrn_simple.onnx".into(),
-                engine: "gtcrn".into(),
-                error: None,
-            }),
         }))
     }
 }
@@ -362,10 +346,10 @@ impl crate::audio::VadFactory for BrokenVadFactory {
     }
 }
 
-/// n110：自动拾音时记下判停方式、这一路的降噪情况、谁判定的开口与说完、命令词命中，
+/// n110：自动拾音时记下判停方式、谁判定的开口与说完、命令词命中，
 /// 识别结果里原文 → 同音纠正 → 命令词改判分开写，抢跑轮次记下开口前要不要多等及依据。
 #[test]
-fn process_trace_records_vad_denoise_keyword_and_asr_steps_separately() {
+fn process_trace_records_vad_keyword_and_asr_steps_separately() {
     let runtime = tempfile::tempdir().unwrap();
     set_switch(runtime.path(), true);
     let trace_dir = runtime.path().join(laser_runtime::process_trace::TRACE_DIR);
@@ -396,20 +380,6 @@ fn process_trace_records_vad_denoise_keyword_and_asr_steps_separately() {
     let kinds: Vec<&str> = lines.iter().filter_map(|l| l["kind"].as_str()).collect();
 
     assert_eq!(of("vad_engine")[0]["engine"], "测试判停模型", "{kinds:?}");
-    let denoise = of("denoise");
-    assert_eq!(
-        denoise.len(),
-        1,
-        "首轮自动拾音前 worker.reset() 不重复打开或双记降噪：{kinds:?}"
-    );
-    assert_eq!(denoise[0]["stage"], "判停", "{kinds:?}");
-    assert_eq!(denoise[0]["applied"], true);
-    assert!(
-        denoise[0]["step"]
-            .as_str()
-            .unwrap()
-            .contains("先经 GTCRN 降噪")
-    );
     assert_eq!(of("speech_began")[0]["engine"], "测试判停模型", "{kinds:?}");
     assert_eq!(of("speech_end")[0]["engine"], "测试判停模型", "{kinds:?}");
     let hit = of("kws_hit");
@@ -491,14 +461,6 @@ fn process_trace_records_each_interim_text() {
             let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Vec<i16>>();
             let (done_tx, done_rx) = tokio::sync::oneshot::channel();
             let (interim_tx, interim_rx) = tokio::sync::watch::channel(String::new());
-            // 像本地识别那样，打开流时报告这一路的降噪情况
-            let slot = moss_voice_providers::DenoiseSlot::default();
-            *slot.lock().unwrap() = Some(moss_voice_providers::local::DenoiseReport {
-                applied: true,
-                model: "gtcrn_simple.onnx".into(),
-                engine: "gtcrn".into(),
-                error: None,
-            });
             let handle = tokio::spawn(async move {
                 let mut chunks = 0;
                 while rx.recv().await.is_some() {
@@ -514,9 +476,7 @@ fn process_trace_records_each_interim_text() {
                 }
                 let _ = done_tx.send(Ok("帮我刻字".into()));
             });
-            AsrStream::new(tx, done_rx, handle)
-                .with_interim(interim_rx)
-                .with_denoise(slot)
+            AsrStream::new(tx, done_rx, handle).with_interim(interim_rx)
         }
     }
     let runtime = tempfile::tempdir().unwrap();
@@ -548,7 +508,6 @@ fn process_trace_records_each_interim_text() {
         .filter_map(|l| l["text"].as_str())
         .collect();
     assert_eq!(interims, vec!["帮我", "帮我刻字"], "{lines:#?}");
-    // n110 复审 5③：识别流的降噪情况只记一次，在第一个中间结果时（排在中间文字与用户录音之前）
     let seq = |kind: &str| -> Vec<u64> {
         lines
             .iter()
@@ -556,10 +515,7 @@ fn process_trace_records_each_interim_text() {
             .filter_map(|l| l["seq"].as_u64())
             .collect()
     };
-    let denoise = seq("denoise");
-    assert_eq!(denoise.len(), 1, "{lines:#?}");
-    assert!(denoise[0] < seq("interim")[0]);
-    assert!(denoise[0] < seq("user_audio")[0]);
+    assert!(seq("interim")[0] < seq("user_audio")[0]);
     // 按键说话不跑判停，不应虚报能量判停；随后切自动拾音时写一次判停方式
     assert!(
         lines.iter().all(|l| l["kind"] != "vad_engine"),
@@ -578,23 +534,17 @@ fn process_trace_records_each_interim_text() {
 
 /// 审查回归：① 抢跑等待（`turn.hold`）期间被打断，已发生的大模型请求与回复仍在发生当刻落盘、不随通道丢弃；
 /// ② 轮次中途切换保存目录时，同轮的用户录音、大模型步骤、打断结束与合成 WAV 全留在旧目录；
-/// ③ 连接建立后中途开启过程记录，下一次自动拾音补写本地判停方式；非抢跑轮次记下不用语义判停的原因。
+/// ③ 连接建立后中途开启过程记录，下一次自动拾音补写本地判停方式。
 #[test]
 fn speculative_hold_barge_and_mid_turn_dir_change_preserve_real_time_traces() {
-    struct Predictor;
-    impl crate::conversation::TurnEndPredictor for Predictor {
-        fn predict_turn_end<'a>(&'a self, _: &'a [i16], _: u32) -> BoxFuture<'a, Option<f32>> {
-            // 返回低概率让会话进入最长 1.3s 的开口前等待（`turn.hold`）
-            Box::pin(async { Some(0.05) })
-        }
-    }
     let runtime = tempfile::tempdir().unwrap();
     let next_parent = tempfile::tempdir().unwrap();
     // 先关着过程记录建连并跑一轮拾音，让本地判停线程在未开启记录时完成初始化上报
     set_switch(runtime.path(), false);
     let (conversation, trace) = traced_conversation(
         runtime.path(),
-        &["先不记", "第一句没说完", "按键补一句"],
+        // 第二句以未说完句尾词结尾，使句尾规则进入 1.3s 开口前等待（`turn.hold`）
+        &["先不记", "帮我把", "按键补一句"],
         FakeLlm {
             rounds: Mutex::new(VecDeque::from([
                 say(&["这是抢跑备好的回答。"]),
@@ -604,7 +554,6 @@ fn speculative_hold_barge_and_mid_turn_dir_change_preserve_real_time_traces() {
         },
         ConversationSettings::default(),
     );
-    let conversation = conversation.with_turn_predictor(Arc::new(Predictor));
     let (server, registry) =
         start_traced_server(conversation, trace.clone(), Some(Arc::new(NamedVadFactory)));
     let mut device = chat_device(&server, &registry, 1);
@@ -666,20 +615,15 @@ fn speculative_hold_barge_and_mid_turn_dir_change_preserve_real_time_traces() {
         "切换前已开始的轮次不拆散到新目录"
     );
 
-    // 新目录里发起按键说话轮次：非抢跑轮次如实记下不用语义判停的原因
+    // 新目录里发起按键说话轮次：新轮次写入新目录
     speak_manual(&mut device, 1, 600);
     collect_items(&mut device);
     let new_lines = wait_for_kind(&new_dir, "turn_end");
-    let smart = new_lines
-        .iter()
-        .find(|l| l["kind"] == "smart_turn")
-        .expect("非抢跑轮次也说明为何没跑语义判停");
     assert!(
-        smart["reason"]
-            .as_str()
-            .unwrap_or_default()
-            .contains("不用语义判停"),
-        "{smart}"
+        new_lines
+            .iter()
+            .any(|l| l["kind"] == "asr" && l["corrected"] == "按键补一句"),
+        "{new_lines:#?}"
     );
     drop(server);
 }
@@ -799,37 +743,21 @@ async fn ignored_asr_results_are_traced_with_reason() {
     assert!(traces(&events).is_empty(), "开关关着不发记录");
 }
 
-/// 语义判停的概率与耗时如实记下；大模型请求先于回复，回复带首字与完整耗时、在合成出音频之前；
-/// 流式识别报告的降噪情况在识别结果之前记下。
+/// 大模型请求先于回复，回复带首字与完整耗时、在合成出音频之前。
 #[tokio::test]
-async fn smart_turn_llm_request_reply_and_denoise_are_traced_in_order() {
-    use crate::conversation::{TurnEndPredictor, TurnEvent, TurnGate};
-    struct Predictor;
-    impl TurnEndPredictor for Predictor {
-        fn predict_turn_end<'a>(&'a self, _: &'a [i16], _: u32) -> BoxFuture<'a, Option<f32>> {
-            // 越界的概率：记录里要夹到 0~1 之间（n110 复审 8）
-            Box::pin(async { Some(1.5) })
-        }
-    }
-    struct DenoisedAsr;
-    impl StreamingAsr for DenoisedAsr {
+async fn llm_request_and_reply_are_traced_in_order() {
+    use crate::conversation::{TurnEvent, TurnGate};
+    struct SlowStreamAsr;
+    impl StreamingAsr for SlowStreamAsr {
         fn start(&self) -> AsrStream {
             let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Vec<i16>>();
             let (done_tx, done_rx) = tokio::sync::oneshot::channel();
-            let slot = moss_voice_providers::DenoiseSlot::default();
-            *slot.lock().unwrap() = Some(moss_voice_providers::local::DenoiseReport {
-                applied: false,
-                model: "gtcrn_simple.onnx".into(),
-                engine: "gtcrn".into(),
-                error: Some("降噪器没建起来".into()),
-            });
             let handle = tokio::spawn(async move {
                 while rx.recv().await.is_some() {}
-                // 识别要 200 ms：语义判停的耗时不能把它算进去
-                tokio::time::sleep(Duration::from_millis(200)).await;
+                tokio::time::sleep(Duration::from_millis(50)).await;
                 let _ = done_tx.send(Ok("今天几号".into()));
             });
-            AsrStream::new(tx, done_rx, handle).with_denoise(slot)
+            AsrStream::new(tx, done_rx, handle)
         }
     }
     let runtime = tempfile::tempdir().unwrap();
@@ -847,7 +775,6 @@ async fn smart_turn_llm_request_reply_and_denoise_are_traced_in_order() {
         },
         Default::default(),
     );
-    let conversation = conversation.with_turn_predictor(Arc::new(Predictor));
     let (_release_tx, release) = tokio::sync::watch::channel(true);
     let gate = TurnGate {
         release,
@@ -860,7 +787,7 @@ async fn smart_turn_llm_request_reply_and_denoise_are_traced_in_order() {
         command_hint: Default::default(),
         command_hint_until: None,
     };
-    let stream = DenoisedAsr.start();
+    let stream = SlowStreamAsr.start();
     let events = turn_events(conversation, utterance(Some(stream)), Some(gate)).await;
     let index_of = |wanted: &str| {
         events
@@ -876,74 +803,18 @@ async fn smart_turn_llm_request_reply_and_denoise_are_traced_in_order() {
         .iter()
         .position(|event| matches!(event, TurnEvent::RawHeard { .. }))
         .unwrap();
-    assert!(index_of("denoise") < raw_heard);
-    assert!(index_of("smart_turn") < raw_heard);
+    assert!(raw_heard < index_of("llm_request"));
     assert!(index_of("llm_request") < index_of("llm_round"));
     assert!(index_of("llm_round") < first_speech, "回复完就记，不等合成");
     assert!(index_of("tts_start") < index_of("tts_ready"));
     assert!(index_of("tts_ready") < first_speech);
     let traced = traces(&events);
     let get = |kind: &str| traced.iter().find(|(k, _)| *k == kind).unwrap().1;
-    assert_eq!(
-        get("smart_turn")["probability"].as_f64().unwrap(),
-        1.0,
-        "先夹到 0~1 再记"
-    );
-    assert!(
-        get("smart_turn")["elapsed_ms"].as_u64().unwrap() < 150,
-        "只算推理本身，不含识别：{}",
-        get("smart_turn")
-    );
-    assert_eq!(get("denoise")["stage"], "识别");
-    assert_eq!(get("denoise")["error"], "降噪器没建起来");
     assert_eq!(get("llm_request")["round"], 1);
     assert_eq!(get("llm_round")["round"], 1);
     assert_eq!(get("llm_round")["reply_text"], "今天十二号。");
     assert!(get("llm_round")["first_token_ms"].is_u64());
     assert_eq!(get("tts_start")["index"], 1);
-}
-
-/// n110 复审 5②：流式识别失败、改用整段识别时，不记识别流的降噪情况（最终文字不是这一路给的）。
-#[tokio::test]
-async fn failed_stream_does_not_claim_denoise() {
-    struct FailingAsr;
-    impl StreamingAsr for FailingAsr {
-        fn start(&self) -> AsrStream {
-            let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Vec<i16>>();
-            let (done_tx, done_rx) = tokio::sync::oneshot::channel();
-            let slot = moss_voice_providers::DenoiseSlot::default();
-            *slot.lock().unwrap() = Some(moss_voice_providers::local::DenoiseReport {
-                applied: true,
-                model: "gtcrn_simple.onnx".into(),
-                engine: "gtcrn".into(),
-                error: None,
-            });
-            let handle = tokio::spawn(async move {
-                while rx.recv().await.is_some() {}
-                let _ = done_tx.send(Err(ProviderError::new("连接断了")));
-            });
-            AsrStream::new(tx, done_rx, handle).with_denoise(slot)
-        }
-    }
-    let runtime = tempfile::tempdir().unwrap();
-    set_switch(runtime.path(), true);
-    let (conversation, _trace) = traced_conversation(
-        runtime.path(),
-        &["整段识别"],
-        FakeLlm::default(),
-        Default::default(),
-    );
-    let events = turn_events(conversation, utterance(Some(FailingAsr.start())), None).await;
-    let traced = traces(&events);
-    assert!(
-        !traced.iter().any(|(kind, _)| *kind == "denoise"),
-        "{:?}",
-        traced.iter().map(|(k, _)| k).collect::<Vec<_>>()
-    );
-    assert!(
-        traced.iter().any(|(kind, _)| *kind == "llm_request"),
-        "整段识别后照常对话"
-    );
 }
 
 /// n112 判停复盘：话说一半被判停、还没开口用户就接着说，过程记录写下当时的判停结论、是否合并和用户停顿长短，

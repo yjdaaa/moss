@@ -319,8 +319,8 @@ test("NV6: 本地模型状态、设置表单与校验", () => {
   assert.equal(localModelView(null).text, "未下载");
   const form = localSettingsForm({ asr: true, tts_speaker: 3, tts_speed: 1.2 });
   assert.deepEqual(form, {
-    asr: true, tts: false, vad: false, denoise: false, kws: false, turn: false,
-    vad_model: "silero_vad", denoise_model: "gtcrn_simple", kws_model: "kws_zipformer_zh", turn_model: "smart_turn_v3", asr_model: "sense_voice", tts_model: "kokoro",
+    asr: true, tts: false, vad: false, kws: false,
+    vad_model: "silero_vad", kws_model: "kws_zipformer_zh", asr_model: "sense_voice", tts_model: "kokoro",
     read_only_shortcuts: true, asr_beam_search: true, job_done_announce: true, ignore_bystanders: true, llm_fast_reply: true, wait_cue: true, wait_cue_style: "tone", custom_hotwords: "",
     asr_homophone_fix: true, custom_asr_corrections: "", custom_tts_readings: "", persona_style: "workshop", persona_risk_notes: false, persona_prompt: "", custom_personas: "[]", screen_preview_sync: true, screen_card_style: "moss_hud",
     jev_filter_enabled: false, jev_model: "typesafe/jev-1.14", jev_unfinished_hold: true, jev_fast_route: true, jev_tool_prune: true, jev_memory_filter: true,
@@ -332,8 +332,8 @@ test("NV6: 本地模型状态、设置表单与校验", () => {
   assert.match(localSettingsError({ ...form, tts_speed: "3" }), /0.5/);
   assert.match(localSettingsError({ ...form, mirror: "ftp://x" }), /http/);
   assert.deepEqual(localSettingsPayload({ ...form, mirror: " https://m.test/x " }), {
-    asr: true, tts: false, vad: false, denoise: false, kws: false, turn: false,
-    vad_model: "silero_vad", denoise_model: "gtcrn_simple", kws_model: "kws_zipformer_zh", turn_model: "smart_turn_v3", asr_model: "sense_voice", tts_model: "kokoro",
+    asr: true, tts: false, vad: false, kws: false,
+    vad_model: "silero_vad", kws_model: "kws_zipformer_zh", asr_model: "sense_voice", tts_model: "kokoro",
     read_only_shortcuts: true, asr_beam_search: true, job_done_announce: true, ignore_bystanders: true, llm_fast_reply: true, wait_cue: true, wait_cue_style: "tone", custom_hotwords: [],
     asr_homophone_fix: true, custom_asr_corrections: [], custom_tts_readings: [], persona_style: "workshop", persona_risk_notes: false, persona_prompt: "", custom_personas: [], screen_preview_sync: true, screen_card_style: "moss_hud",
     jev_filter_enabled: false, jev_model: "typesafe/jev-1.14", jev_unfinished_hold: true, jev_fast_route: true, jev_tool_prune: true, jev_memory_filter: true,
@@ -374,9 +374,7 @@ test("本地模型可选：分组、改选合成模型换默认音色、按模�
   const models = [
     { id: "silero_vad", kind: "vad" },
     { id: "ten_vad", kind: "vad" },
-    { id: "gtcrn_simple", kind: "denoise" },
     { id: "kws_zipformer_zh", kind: "kws" },
-    { id: "smart_turn_v3", kind: "turn" },
     { id: "sense_voice", kind: "asr" },
     { id: "x_asr_streaming", kind: "asr", streaming: true },
     { id: "kokoro", kind: "tts", voices: { default: 50, max: 53, hint: "45–48 中文女声" } },
@@ -389,35 +387,26 @@ test("本地模型可选：分组、改选合成模型换默认音色、按模�
   const groups = localModelGroups(models);
   assert.deepEqual(groups.map((group) => [group.kind, group.models.map((model) => model.id)]), [
     ["vad", ["silero_vad", "ten_vad"]],
-    ["denoise", ["gtcrn_simple"]],
     ["kws", ["kws_zipformer_zh"]],
-    ["turn", ["smart_turn_v3"]],
     ["asr", ["sense_voice", "x_asr_streaming"]],
     ["tts", ["kokoro", "kokoro_v11", "matcha_zh_en", "qwen3_tts_0_6b", "zipvoice_distill"]],
     ["vision", ["qwen3_vl_2b"]],
   ]);
-  assert.deepEqual(localModelGroups(null).map((group) => group.models.length), [0, 0, 0, 0, 0, 0, 0], "判停 / 降噪 / 命令词 / 语义判停 / 识别 / 合成 / 视觉理解七组");
-  // n109 / n181：页面版面——备选主判停引擎（vadAltOpen）与更多附加插件（addonMoreOpen）拆为两个独立折叠状态
+  assert.deepEqual(localModelGroups(null).map((group) => group.models.length), [0, 0, 0, 0, 0], "判停 / 命令词 / 识别 / 合成 / 视觉理解五组");
+  // n109 / n185：页面版面——备选主判停引擎折叠（vadAltOpen），附加插件仅保留命令词抗噪直接显示
   const layout = localModelLayout([...groups.slice(0, 1).map((group) => ({ ...group, models: [...group.models, { id: "silero_vad_v6", kind: "vad" }] })), ...groups.slice(1)], {});
   assert.deepEqual(layout.vadMain.models.map((model) => model.id), ["silero_vad_v6"]);
   assert.deepEqual(layout.vadMore.models.map((model) => model.id), ["silero_vad", "ten_vad"]);
   assert.deepEqual(layout.addons.map((group) => group.kind), ["kws"]);
-  assert.deepEqual(layout.experiments.map((group) => group.kind), ["denoise", "turn"]);
+  assert.equal("experiments" in layout, false, "更多附加插件折叠框已删除");
+  assert.equal("addonMoreOpen" in layout, false, "addonMoreOpen 已删除");
   assert.deepEqual(layout.others.map((group) => group.kind), ["asr", "tts", "vision"]);
   assert.equal(layout.vadAltOpen, false, "备选主判停默认收起");
-  assert.equal(layout.addonMoreOpen, false, "更多附加插件默认收起");
   assert.equal(layout.moreOpen, false, "默认收起");
-  const denoiseOnLayout = localModelLayout(groups, { denoise: true });
-  assert.equal(denoiseOnLayout.addonMoreOpen, true, "开着降噪时展开更多附加插件");
-  assert.equal(denoiseOnLayout.vadAltOpen, false, "开着降噪时不连带展开备选主判停");
-  assert.equal(localModelLayout(groups, { turn: true }).addonMoreOpen, true, "开着语义判停时展开更多附加插件");
   const tenVadLayout = localModelLayout(groups, { vad: true, vad_model: "ten_vad" });
   assert.equal(tenVadLayout.vadAltOpen, true, "正在用备选判停模型时展开备选主判停");
-  assert.equal(tenVadLayout.addonMoreOpen, false, "正在用备选判停模型时不连带展开附加插件");
   assert.equal(localModelLayout(groups, { vad: false, vad_model: "ten_vad" }).vadAltOpen, false, "没开本地判停不算在用");
   assert.equal(localModelLayout(groups, { vad: true, vad_model: "silero_vad_v6" }).vadAltOpen, false);
-  const downloading = groups.map((group) => (group.kind === "denoise" ? { ...group, models: group.models.map((model) => ({ ...model, progress: { state: "downloading", done: 1, total: 2 } })) } : group));
-  assert.equal(localModelLayout(downloading, {}).addonMoreOpen, true, "附加插件在下载时展开更多附加插件");
   const downloadingAltVad = groups.map((group) => (group.kind === "vad" ? { ...group, models: group.models.map((model) => (model.id === "ten_vad" ? { ...model, progress: { state: "downloading", done: 1, total: 2 } } : model)) } : group));
   assert.equal(localModelLayout(downloadingAltVad, {}).vadAltOpen, true, "备选判停在下载时展开备选主判停");
   assert.equal(isFoldedLocalModel("ten_vad"), true);
@@ -452,17 +441,9 @@ test("本地模型可选：分组、改选合成模型换默认音色、按模�
   assert.match(localSettingsError({ ...form, tts_speaker: "54" }, models), /0 ~ 53/);
   assert.equal(selectedVoices(form, models).default, 50);
 
-  // denoise / turn 开关默认值与往返、LOCAL_MODEL_KEYS、删除文案、Qwen3-TTS 自带引擎自检放行与耗时阶段
-  assert.equal(form.denoise, false);
-  assert.equal(form.turn, false);
-  const dtPayload = localSettingsPayload({ ...form, denoise: true, turn: true });
-  assert.equal(dtPayload.denoise, true);
-  assert.equal(dtPayload.turn, true);
-  assert.equal(dtPayload.denoise_model, "gtcrn_simple");
-  assert.equal(dtPayload.turn_model, "smart_turn_v3");
-  assert.ok(LOCAL_MODEL_KEYS.includes("denoise"));
-  assert.ok(LOCAL_MODEL_KEYS.includes("turn"));
-  assert.equal(VOICE_TIMING_STAGES.smart_turn, "语义判停");
+  // 删除文案与 Qwen3-TTS 自带引擎自检放行
+  assert.equal(LOCAL_MODEL_KEYS.includes("turn"), false);
+  assert.equal( Object.keys(VOICE_TIMING_STAGES).length, 17);
   assert.match(localModelDeleteText({ id: "qwen3_tts_0_6b", label: "Qwen3-TTS" }, models, {}), /speech/);
 
   const testSteps = pipelineTestPlan({
@@ -2104,20 +2085,16 @@ test("按场景推荐的整套模型：一次保存、缺什么提示什么、�
   }
   const quiet = MODEL_COMBOS.find((combo) => combo.vad === null);
   assert.ok(quiet, "有一套用内置能量判停");
-  // 不用本地判停 / 命令词 / 降噪 / 语义判停时显式关掉，不留旧开关
+  // 不用本地判停 / 命令词时显式关掉，不留旧开关
   assert.deepEqual(comboPatch(quiet), {
     vad: false,
     kws: false,
-    denoise: false,
-    turn: false,
     asr: true,
     asr_model: quiet.asr,
     tts: true,
     tts_model: quiet.tts,
   });
   assert.match(comboSummary(quiet), /^能量判停 \+ /);
-  // 整链实测降噪没有提升识别（n99），推荐的组合都不开降噪；带判停模型的组合缺什么按名称列出（清单里没有的也算缺）
-  assert.ok(MODEL_COMBOS.every((combo) => comboPatch(combo).denoise === false));
   const picked = MODEL_COMBOS.find((combo) => combo.vad);
   assert.equal(comboPatch(picked).vad_model, picked.vad);
   const models = [
@@ -2133,7 +2110,7 @@ test("按场景推荐的整套模型：一次保存、缺什么提示什么、�
     comboPatch(MODEL_COMBOS[0]),
     {
       vad: true, vad_model: "silero_vad_v6", kws: true, kws_model: "kws_zipformer_zh",
-      denoise: false, turn: false, asr: true, asr_model: "qwen3_asr_0_6b", tts: true, tts_model: "qwen3_tts_1_7b",
+      asr: true, asr_model: "qwen3_asr_0_6b", tts: true, tts_model: "qwen3_tts_1_7b",
     },
   );
   // 正在用但还没下载：列出缺的模型，下载中的标出来，不算“已经能用”
@@ -2148,19 +2125,19 @@ test("按场景推荐的整套模型：一次保存、缺什么提示什么、�
       { id: "qwen3_tts_1_7b", label: "qwen3_tts_1_7b", downloading: false },
     ],
   );
-  assert.equal(comboMissing(picked, []).length, [picked.vad, picked.kws, picked.turn, picked.asr, picked.tts].filter(Boolean).length);
+  assert.equal(comboMissing(picked, []).length, [picked.vad, picked.kws, picked.asr, picked.tts].filter(Boolean).length);
   // n101：带命令词抗噪的组合一并打开它；不带的组合显式关掉
   const withKws = MODEL_COMBOS.find((combo) => combo.kws);
   assert.equal(comboPatch(withKws).kws, true);
   assert.equal(comboPatch(withKws).kws_model, "kws_zipformer_zh");
   assert.ok(MODEL_COMBOS.filter((combo) => combo.kws).every((combo) => combo.vad), "命令词抗噪要本地判停");
-  // 保存后的设置与组合一致时算“正在用”；多开了一个降噪就不算
+  // 保存后的设置与组合一致时算“正在用”；多开了一个命令词抗噪就不算
   const saved = { ...comboPatch(quiet) };
   assert.equal(comboActive(quiet, saved), true);
-  assert.equal(comboActive(quiet, { ...saved, denoise: true, denoise_model: "gtcrn_simple" }), false);
+  assert.equal(comboActive(quiet, { ...saved, kws: true, kws_model: "kws_zipformer_zh" }), false);
   // 组合里用到的模型类别都在本地模型分组里
   const kinds = new Set(LOCAL_KINDS.map((item) => item.kind));
-  assert.ok(["vad", "denoise", "turn", "asr", "tts"].every((kind) => kinds.has(kind)));
+  assert.ok(["vad", "kws", "asr", "tts"].every((kind) => kinds.has(kind)));
 });
 
 test("偏好设置里的 Jev 加工反馈判断：只在没有语音中心的环境显示（2026-11-26 入口收口到语音中心）", () => {
@@ -2399,15 +2376,12 @@ test("没有的功能不显示：设备没有的控制项隐藏，叠加功能�
 
   assert.match(localAddonPrereqNote("kws", { vad: false }), /拾音判停/);
   assert.equal(localAddonPrereqNote("kws", { vad: true }), "");
-  assert.match(localAddonPrereqNote("denoise", { vad: false, asr: false }), /拾音判停.*语音识别.*不生效/);
-  assert.equal(localAddonPrereqNote("denoise", { vad: false, asr: true }), "");
-  assert.equal(localAddonPrereqNote("turn", {}), "");
   assert.match(
-    localAddonPrereqNote("turn", { turn: true, turn_model: "smart_turn_v3" }, [{ id: "smart_turn_v3", kind: "turn", label: "Smart Turn", installed: false }]),
-    /Smart Turn.*尚未下载/,
+    localAddonPrereqNote("kws", { vad: true, kws: true, kws_model: "kws_zipformer_zh" }, [{ id: "kws_zipformer_zh", kind: "kws", label: "命令词抗噪", installed: false }]),
+    /命令词抗噪.*尚未下载/,
   );
   assert.equal(
-    localAddonPrereqNote("turn", { turn: true, turn_model: "smart_turn_v3" }, [{ id: "smart_turn_v3", kind: "turn", label: "Smart Turn", installed: true }]),
+    localAddonPrereqNote("kws", { vad: true, kws: true, kws_model: "kws_zipformer_zh" }, [{ id: "kws_zipformer_zh", kind: "kws", label: "命令词抗噪", installed: true }]),
     "",
   );
 });
@@ -2909,7 +2883,6 @@ test("VC4/VD4/VD6 AI 联调与测试状态清单、真人录音前提提示词�
           vad_model: "silero_vad_v6",
           kws: true,
           kws_model: "kws_zipformer_zh",
-          turn: false,
           asr: true,
           asr_model: "qwen3_asr_0_6b",
           jev_filter_enabled: true,
@@ -3772,6 +3745,51 @@ test("n169 本地 MeloTTS 中英合成：出现在本地合成列表、按单音
   assert.equal(sourceView.activeText, "本地（MeloTTS 中英合成（单女声））");
   for (const card of VOICE_SCHEME_CARDS) {
     assert.notEqual(card.tts, "melo_tts_zh_en", "方案卡片保持不变");
+  }
+});
+
+test("n185 本地模型附加插件区只剩命令词抗噪，不再出现前端降噪、语义判停与更多附加插件折叠框", async () => {
+  const [{ default: React }, { renderToStaticMarkup }, { createServer }] = await Promise.all([
+    import("react"),
+    import("react-dom/server"),
+    import("vite"),
+  ]);
+  const prevWindow = globalThis.window;
+  globalThis.window = globalThis.window || { localStorage: { getItem: () => null, setItem() {} } };
+  const server = await createServer({
+    root: new URL("../", import.meta.url).pathname,
+    logLevel: "silent",
+    server: { middlewareMode: true },
+  });
+  try {
+    const { LocalModelsGroup } = await server.ssrLoadModule("/src/components/voice-builtin/LocalModelsGroup.jsx");
+    const html = renderToStaticMarkup(
+      React.createElement(LocalModelsGroup, {
+        builtin: {
+          busy: "",
+          setBusy() {},
+          setStatus() {},
+          status: {
+            running: false,
+            mode: "chat",
+            models: {},
+            local: {
+              settings: { vad: true, vad_model: "silero_vad_v6", kws: false },
+              models: [
+                { id: "silero_vad_v6", kind: "vad", label: "Silero VAD v6.2", size: 2_300_000, installed: true },
+                { id: "kws_zipformer_zh", kind: "kws", label: "命令词抗噪", size: 4_000_000, installed: false },
+              ],
+            },
+          },
+        },
+      }),
+    );
+    assert.match(html, /id="voice-local-vad-addons"/, "渲染判停附加插件区域");
+    assert.match(html, /id="voice-local-kws-toggle"/, "直接显示命令词抗噪开关");
+    assert.doesNotMatch(html, /前端降噪|语义判停|voice-local-vad-more|voice-local-turn-toggle/, "附加插件区只剩命令词抗噪，无前端降噪、语义判停或多余折叠框");
+  } finally {
+    await server.close();
+    globalThis.window = prevWindow;
   }
 });
 

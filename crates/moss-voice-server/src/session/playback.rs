@@ -60,7 +60,7 @@ impl<'a> Session<'a> {
                     for mark in marks {
                         let text = mark.text;
                         let is_wait_cue = mark.display.is_none()
-                            && text == crate::conversation::THINKING_WAIT_CUE;
+                            && crate::conversation::is_thinking_wait_cue(&text);
                         let subtitle = match mark.display {
                             Some(display) => display.take_for_playback(),
                             None => Some(text.clone()),

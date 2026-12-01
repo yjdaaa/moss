@@ -464,7 +464,7 @@ export function buildPrioritizedRecommendations(turns) {
         stage: "拾音/声学环境",
         issue: `外放较服务端数字注入平均多损失 ${(avgLoss * 100).toFixed(1)}pp 字错率（麦克风与房间声学损耗显著）`,
         action:
-          "优先改善摆放距离（30–50 cm）、避免桌面反射与设备端回声，检查 `denoise` 本地降噪与小智固件麦克风增益，而非盲目堆同音规则。",
+          "优先改善摆放距离（30–50 cm）、避免桌面反射与设备端回声，检查小智固件麦克风增益，而非盲目堆同音规则。",
         affected: executed
           .filter((t) => (t.attribution.asr_correction.digital_control?.mic_room_cer_loss || 0) >= 0.1)
           .map((t) => t.id),

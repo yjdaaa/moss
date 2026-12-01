@@ -255,8 +255,6 @@ fn requests_and_replies_are_matched_by_id() {
                 vad: false,
                 asr: false,
                 tts: false,
-                denoiser: false,
-                smart_turn: false,
                 kws: false,
             },
             vec![],
@@ -352,8 +350,6 @@ fn protocol_mismatch_is_reported() {
                 vad: false,
                 asr: false,
                 tts: false,
-                denoiser: false,
-                smart_turn: false,
                 kws: false,
             },
             vec![],
@@ -365,6 +361,37 @@ fn protocol_mismatch_is_reported() {
             .unwrap_err()
             .to_string()
             .contains("版本不匹配")
+    );
+
+    // 兼容检查：未升级的旧辅助程序在 Hello JSON 中仍携带已删除能力字段时，
+    // 客户端能正常解帧并给出清晰的协议版本不匹配提示，而不是报反序列化错。
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+    let (mut server, _) = listener.accept().unwrap();
+    std::thread::spawn(move || {
+        while let Ok(Some((request, _))) = read_frame::<_, Request>(&mut server) {
+            let legacy_resp = serde_json::json!({
+                "id": request.id,
+                "kind": "hello",
+                "protocol": 10,
+                "version": "legacy",
+                "vad": true,
+                "asr": true,
+                "tts": true,
+                "denoiser": true,
+                "kws": false
+            });
+            if write_frame(&mut server, &legacy_resp, &[]).is_err() {
+                break;
+            }
+        }
+    });
+    let legacy_helper =
+        LocalHelper::from_streams(Box::new(client.try_clone().unwrap()), Box::new(client));
+    let err = legacy_helper.hello().unwrap_err().to_string();
+    assert!(
+        err.contains("协议 10，MOSS 需要 12"),
+        "旧版协议 10 握手应报版本不匹配：{err}"
     );
 }
 
@@ -1257,183 +1284,6 @@ fn real_local_tts_dump() {
     }
 }
 
-#[test]
-fn denoiser_and_smart_turn_roundtrip_over_protocol() {
-    let helper = fake(|request, payload| match request.op {
-        Op::LoadDenoiser { model } => {
-            assert_eq!(model, "gtcrn.onnx");
-            Some((
-                Reply::Loaded {
-                    sample_rate: Some(16_000),
-                    speakers: None,
-                },
-                vec![],
-            ))
-        }
-        Op::LoadSmartTurn { model } => {
-            assert!(model.is_empty());
-            Some((
-                Reply::Loaded {
-                    sample_rate: Some(16_000),
-                    speakers: None,
-                },
-                vec![],
-            ))
-        }
-        Op::SmartTurnPredict { sample_rate } => {
-            assert_eq!(sample_rate, 16_000);
-            assert_eq!(bytes_to_pcm(&payload).len(), 320);
-            Some((
-                Reply::SmartTurn {
-                    probability: 0.87,
-                    complete: true,
-                },
-                vec![],
-            ))
-        }
-        _ => Some((Reply::Done, vec![])),
-    });
-    helper.load_denoiser(Some(Path::new("gtcrn.onnx"))).unwrap();
-    helper.load_smart_turn(None).unwrap();
-    let (complete, prob) = helper
-        .predict_smart_turn(16_000, &vec![42; 320], Duration::from_secs(1))
-        .unwrap();
-    assert!(complete);
-    assert!((prob - 0.87).abs() < 1e-6);
-}
-
-#[test]
-fn turn_helper_soft_timeout_keeps_worker_alive_until_consecutive_cap_and_isolates_main_helper() {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
-    let (mut server, _) = listener.accept().unwrap();
-    let server_thread = std::thread::spawn(move || {
-        let mut idx = 0usize;
-        while let Ok(Some((request, _))) = read_frame::<_, Request>(&mut server) {
-            idx += 1;
-            let slow = !matches!(idx, 4 | 8);
-            if slow {
-                std::thread::sleep(Duration::from_millis(60));
-            }
-            let reply = match request.op {
-                Op::SmartTurnPredict { .. } => Reply::SmartTurn {
-                    probability: 0.91,
-                    complete: true,
-                },
-                _ => Reply::Done,
-            };
-            if write_frame(
-                &mut server,
-                &Response {
-                    id: request.id,
-                    reply,
-                },
-                &[],
-            )
-            .is_err()
-            {
-                break;
-            }
-        }
-    });
-
-    let raw_turn =
-        LocalHelper::from_streams(Box::new(client.try_clone().unwrap()), Box::new(client));
-    let turn = TurnHelper::from_loaded_helper(raw_turn, Some(Path::new("smart-turn.onnx")));
-    assert_eq!(turn.model_path(), Some(Path::new("smart-turn.onnx")));
-
-    let main_helper = fake(|request, _| match request.op {
-        Op::Transcribe { .. } => Some((
-            Reply::Text {
-                text: "正常识别".into(),
-            },
-            vec![],
-        )),
-        _ => Some((Reply::Done, vec![])),
-    });
-
-    let pcm = vec![10i16; 320];
-    // 连续 3 次超时后仍保持存活，之后 1 次成功将计数清零
-    for _ in 0..3 {
-        assert!(
-            turn.predict_blocking(16_000, &pcm, Duration::from_millis(12))
-                .is_err()
-        );
-        assert!(turn.is_alive());
-        std::thread::sleep(Duration::from_millis(80));
-    }
-    let (complete, prob) = turn
-        .predict_blocking(16_000, &pcm, Duration::from_secs(1))
-        .unwrap();
-    assert!(complete);
-    assert!((prob - 0.91).abs() < 1e-6);
-    assert!(turn.is_alive());
-
-    // 计数已清零：再连续 3 次超时依然存活
-    for _ in 0..3 {
-        assert!(
-            turn.predict_blocking(16_000, &pcm, Duration::from_millis(12))
-                .is_err()
-        );
-        assert!(turn.is_alive());
-        std::thread::sleep(Duration::from_millis(80));
-    }
-    let _ = turn
-        .predict_blocking(16_000, &pcm, Duration::from_secs(1))
-        .unwrap();
-
-    // 真正连续 4 次超时才自我终止；主 helper 全程不受影响
-    for round in 0..4 {
-        assert!(
-            turn.predict_blocking(16_000, &pcm, Duration::from_millis(12))
-                .is_err()
-        );
-        if round < 3 {
-            assert!(turn.is_alive(), "第 {} 次超时不应提前杀死进程", round + 1);
-            std::thread::sleep(Duration::from_millis(80));
-        }
-    }
-    assert!(!turn.is_alive());
-    assert!(main_helper.is_alive());
-    assert_eq!(
-        main_helper.transcribe_blocking(&pcm, 16_000).unwrap(),
-        "正常识别"
-    );
-    drop(turn);
-    let _ = server_thread.join();
-}
-
-/// 协议 8（n110）：打开判停 / 识别流时辅助程序报告这一路降噪情况，客户端原样交给调用方；
-/// 流式识别把它放进 `AsrStream::denoise_slot`，旧回复（`Done`）读作没有报告。
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn stream_open_reports_denoise_status_from_helper() {
-    let report = DenoiseReport {
-        applied: false,
-        model: "gtcrn_simple.onnx".into(),
-        engine: "gtcrn".into(),
-        error: Some("降噪器没建起来，这一路改用原始音频".into()),
-    };
-    let reply = report.clone();
-    let helper = fake(move |request, _| match request.op {
-        Op::AsrOpen { .. } | Op::VadOpen { stream: 1 } => Some((
-            Reply::Opened {
-                denoise: reply.clone(),
-            },
-            vec![],
-        )),
-        Op::AsrFinish { .. } => Some((Reply::Text { text: "好".into() }, vec![])),
-        _ => Some((Reply::Done, vec![])),
-    });
-    assert_eq!(helper.vad_open_report(1).unwrap(), Some(report.clone()));
-    assert_eq!(helper.vad_open_report(2).unwrap(), None, "旧回复没有报告");
-    let asr = LocalStreamingAsr { helper };
-    let stream = asr.start();
-    let slot = stream.denoise_slot();
-    stream.feed(&[1; 160]);
-    assert_eq!(stream.finish().await.unwrap(), "好");
-    assert_eq!(slot.lock().unwrap().clone(), Some(report));
-}
-
 #[derive(Default)]
 struct RecordingObserver(Mutex<Vec<String>>);
 
@@ -1519,14 +1369,14 @@ fn unexpected_helper_exit_is_reported_to_observer() {
     );
 }
 
-/// n110 复审 9③：语义判停连续超时被 MOSS 结束时只记一次退出（不与读线程看到管道关闭重复）；
+/// n110 复审 9③：请求超时被 MOSS 置为失效并结束时只记一次退出（不与读线程看到管道关闭重复）；
 /// 9②：没人主动结束、最后一个句柄放手时也记一次，并带上它最近一次的出错原因。
 #[test]
 fn helper_exit_is_recorded_exactly_once() {
     let _serial = OBSERVER_TESTS.lock().unwrap_or_else(|p| p.into_inner());
     let observer = Arc::new(RecordingObserver::default());
     set_helper_observer(Some(observer.clone()));
-    // 从不回应判停请求的假语义判停程序（角色名唯一，便于只数它的记录）
+    // 从不回应判停请求的假程序（角色名唯一，便于只数它的记录）
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
     let (mut server, _) = listener.accept().unwrap();
@@ -1536,15 +1386,10 @@ fn helper_exit_is_recorded_exactly_once() {
         Box::new(client),
         "测试判停程序甲",
     );
-    let turn = TurnHelper::from_loaded_helper(raw, None);
-    for _ in 0..TURN_CONSECUTIVE_TIMEOUT_CAP {
-        assert!(
-            turn.predict_blocking(16_000, &[0; 320], Duration::from_millis(5))
-                .is_err()
-        );
-    }
-    assert!(!turn.is_alive());
-    drop(turn);
+    assert!(raw.vad_feed(1, &[0; 320]).is_err());
+    assert!(!raw.is_alive());
+    raw.terminate();
+    drop(raw);
     // 加载失败后被放弃：最后一个句柄放手时记一次，带上失败原因
     let failed = LocalHelper::from_streams_as(
         Box::new(TcpStream::connect(listener.local_addr().unwrap()).unwrap()),
@@ -1575,7 +1420,7 @@ fn helper_exit_is_recorded_exactly_once() {
         .filter(|l| l.starts_with("测试判停程序甲 退出"))
         .collect();
     assert_eq!(exits.len(), 1, "{lines:?}");
-    assert!(exits[0].contains("语义判停连续 4 次超时"), "{exits:?}");
+    assert!(exits[0].contains("处理超时"), "{exits:?}");
     assert!(
         lines
             .iter()
@@ -1584,7 +1429,7 @@ fn helper_exit_is_recorded_exactly_once() {
     );
 }
 
-/// n110 复审 13：打开判停 / 识别流只认 `Opened`（以及不报告降噪的旧 `Done`），别的回复当出错。
+/// n110 复审 13：打开判停 / 识别流只认 `Done`，别的回复当出错。
 #[test]
 fn stream_open_rejects_unexpected_replies() {
     let helper = fake(|request, _| match request.op {
@@ -1597,12 +1442,11 @@ fn stream_open_rejects_unexpected_replies() {
         _ => Some((Reply::Done, vec![])),
     });
     assert_eq!(
-        helper.vad_open_report(1).unwrap_err().message,
+        helper.vad_open(1).unwrap_err().message,
         "本地判停返回了意外的结果"
     );
     assert_eq!(
-        helper.asr_open_report(1).unwrap_err().message,
+        helper.asr_open(1).unwrap_err().message,
         "本地流式识别返回了意外的结果"
     );
-    assert!(helper.vad_open(1).is_err());
 }

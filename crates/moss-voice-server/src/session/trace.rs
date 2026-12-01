@@ -1,9 +1,9 @@
 //! 完整过程记录（n105，默认关）：会话这一层负责带上设备、会话与轮次，按发生先后写进当天时间线
 //! （`logs/process-trace/<日期>/timeline.jsonl` 与可直接阅读的 `timeline.txt`）。
 //!
-//! 一轮对话里依次可能出现：设备开始拾音 → 判停方式与降噪情况 → 检测到用户开口（哪个判停判的）→ 边说边识别的
+//! 一轮对话里依次可能出现：设备开始拾音 → 判停方式 → 检测到用户开口（哪个判停判的）→ 边说边识别的
 //! 中间文字 → 命令词命中 → 检测到用户停止出声 → 用户说完一句话（录音 WAV，上行采样率）→ 识别结果（原文 → 同音纠正
-//! → 命令词改判，分开写）或被忽略的原因 → 语义判停概率与开口前要不要多等 → 大模型第 N 轮请求 → 第 N 轮回复（纯大模型
+//! → 命令词改判，分开写）或被忽略的原因 → 开口前要不要多等 → 大模型第 N 轮请求 → 第 N 轮回复（纯大模型
 //! 耗时）→ 工具执行结果（含快路径直接调用的工具）→ 第 N 句开始合成 / 合成出音频 / 合成失败 → 开始播放第 N 句 →
 //! 本轮结束（播出的句子、完整回复、合成语音 WAV，下行采样率）→ 本轮耗时；中间穿插会话里的诊断事件与打断。
 //!
@@ -197,7 +197,6 @@ const STAGE_ORDER: &[&str] = &[
     "utterance_end",
     "interim_stop",
     "final_asr",
-    "smart_turn",
     "fast_route",
     "jev_filter",
     "first_llm_delta",
@@ -219,7 +218,6 @@ fn stage_label(key: &str) -> &str {
         "utterance_end" => "这句话交给处理",
         "interim_stop" => "边说边识别命中停止",
         "final_asr" => "识别出最终文字",
-        "smart_turn" => "语义判停给出概率",
         "fast_route" => "走快路径",
         "jev_filter" => "Jev 前置筛选完成",
         "first_llm_delta" => "大模型吐出第一个字",
@@ -288,15 +286,6 @@ fn tool_label(data: &Value) -> String {
     }
 }
 
-fn denoise_engine_label(engine: &str) -> &str {
-    match engine {
-        "gtcrn" => "GTCRN",
-        "dpdfnet" => "DPDFNet",
-        "" => "降噪模型",
-        other => other,
-    }
-}
-
 fn ms_of(data: &Value, key: &str) -> u64 {
     data[key].as_u64().unwrap_or(0)
 }
@@ -356,21 +345,6 @@ pub(crate) fn voice_step_text(kind: &str, data: &Value) -> String {
             ms_of(data, "audio_ms"),
             ms_of(data, "deadline_ms")
         ),
-        "denoise" => {
-            let stage = text_of(data, "stage");
-            let engine = denoise_engine_label(text_of(data, "engine"));
-            let model = text_of(data, "model");
-            if data["applied"].as_bool() == Some(true) {
-                format!("这句话的音频先经 {engine} 降噪（{model}）再送{stage}")
-            } else if let Some(error) = data["error"].as_str() {
-                format!(
-                    "{engine} 降噪器没建起来（{}），这句话{stage}用原始音频",
-                    clip(error, 80)
-                )
-            } else {
-                format!("没开降噪，这句话{stage}用原始音频")
-            }
-        }
         "kws_hit" => {
             let when = text_of(data, "when");
             if when.is_empty() {
@@ -413,25 +387,9 @@ pub(crate) fn voice_step_text(kind: &str, data: &Value) -> String {
             "skipped" => "Jev 未在期限内给出判断（超时或跳过），按说完处理".to_owned(),
             _ => "Jev 判断这句话已经说完，按说完处理".to_owned(),
         },
-        "smart_turn" => {
-            if let Some(prob) = data["probability"].as_f64() {
-                format!(
-                    "语义判停：这句话已说完的概率 {prob:.2}（{} ms 算出）",
-                    ms_of(data, "elapsed_ms")
-                )
-            } else {
-                format!(
-                    "语义判停没用上：{}，只按句子本身判断",
-                    text_of(data, "reason")
-                )
-            }
-        }
         "hold_decision" => {
             let text_wait = ms_of(data, "text_wait_ms");
-            let basis = match data["smart_turn_prob"].as_f64() {
-                Some(prob) => format!("句尾规则要等 {text_wait} ms，语义判停说完概率 {prob:.2}"),
-                None => format!("句尾规则要等 {text_wait} ms，没有语义判停结果"),
-            };
+            let basis = format!("句尾规则要等 {text_wait} ms");
             if data["held"].as_bool() == Some(true) {
                 format!(
                     "这句话像是还没说完（{basis}），开口前再等 {} ms，期间接着说会合并",
@@ -977,7 +935,7 @@ impl<'a> Session<'a> {
         }
     }
 
-    /// 判停线程交来的事实（判停方式、跳过的帧、降噪情况）：记进当前流程，并更新会话记住的判停方式。
+    /// 判停线程交来的事实（判停方式、跳过的帧）：记进当前流程，并更新会话记住的判停方式。
     pub(super) fn trace_vad_notes(&mut self, notes: Vec<(&'static str, Value)>) {
         let tracing_now = self.trace_handle().is_some();
         for (kind, data) in notes {
@@ -1367,7 +1325,7 @@ mod tests {
         );
     }
 
-    /// n110：新增步骤（判停方式、开口 / 说完、降噪、命令词、识别三步、被忽略的识别、语义判停、
+    /// n110：新增步骤（判停方式、开口 / 说完、命令词、识别三步、被忽略的识别、
     /// 开口前等待、边说边识别、接着说确认、大模型请求 / 回复、快路径工具、逐句合成）各有一句中文说明。
     #[test]
     fn pipeline_step_texts_are_plain_chinese() {
@@ -1407,29 +1365,6 @@ mod tests {
         );
         assert_eq!(
             text(
-                "denoise",
-                serde_json::json!({"stage": "识别", "applied": true,
-                "model": "gtcrn_simple.onnx", "engine": "gtcrn"})
-            ),
-            "这句话的音频先经 GTCRN 降噪（gtcrn_simple.onnx）再送识别"
-        );
-        assert_eq!(
-            text(
-                "denoise",
-                serde_json::json!({"stage": "判停", "applied": false,
-                "model": "gtcrn_simple.onnx", "engine": "gtcrn", "error": "降噪器没建起来"})
-            ),
-            "GTCRN 降噪器没建起来（降噪器没建起来），这句话判停用原始音频"
-        );
-        assert_eq!(
-            text(
-                "denoise",
-                serde_json::json!({"stage": "判停", "applied": false, "model": "", "engine": ""})
-            ),
-            "没开降噪，这句话判停用原始音频"
-        );
-        assert_eq!(
-            text(
                 "kws_hit",
                 serde_json::json!({"keyword": "退出", "when": "用户说话中"})
             ),
@@ -1460,33 +1395,17 @@ mod tests {
         );
         assert_eq!(
             text(
-                "smart_turn",
-                serde_json::json!({"probability": 0.875, "elapsed_ms": 40})
+                "hold_decision",
+                serde_json::json!({"held": true, "text_wait_ms": 1300, "extra_wait_ms": 900})
             ),
-            "语义判停：这句话已说完的概率 0.88（40 ms 算出）"
-        );
-        assert_eq!(
-            text(
-                "smart_turn",
-                serde_json::json!({"reason": "识别完后再等 250 ms 仍没算完，超出时间预算已放弃"})
-            ),
-            "语义判停没用上：识别完后再等 250 ms 仍没算完，超出时间预算已放弃，只按句子本身判断"
+            "这句话像是还没说完（句尾规则要等 1300 ms），开口前再等 900 ms，期间接着说会合并"
         );
         assert_eq!(
             text(
                 "hold_decision",
-                serde_json::json!({"held": true, "text_wait_ms": 1300,
-                "smart_turn_prob": 0.25, "extra_wait_ms": 900})
+                serde_json::json!({"held": false, "text_wait_ms": 250, "extra_wait_ms": 0})
             ),
-            "这句话像是还没说完（句尾规则要等 1300 ms，语义判停说完概率 0.25），开口前再等 900 ms，期间接着说会合并"
-        );
-        assert_eq!(
-            text(
-                "hold_decision",
-                serde_json::json!({"held": false, "text_wait_ms": 250,
-                "smart_turn_prob": null, "extra_wait_ms": 0})
-            ),
-            "判定这句话已说完（句尾规则要等 250 ms，没有语义判停结果），马上处理"
+            "判定这句话已说完（句尾规则要等 250 ms），马上处理"
         );
         assert_eq!(
             text(

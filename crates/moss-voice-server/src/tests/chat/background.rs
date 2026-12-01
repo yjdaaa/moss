@@ -104,15 +104,16 @@ fn a_slow_search_runs_in_the_background_while_the_user_keeps_chatting() {
     send_json(&mut device, listen);
     send_audio(&mut device, 1, &uplink(&speech));
     // 查询 1 秒没回：先说一句就结束这一轮，不等结果
-    assert_eq!(
-        texts(&collect_items(&mut device)),
-        vec![
-            "听:帮我查一下今天天气",
-            "tts:start",
-            "句:我在后台查着，查好了告诉你。",
-            "tts:stop"
-        ]
+    let items1 = texts(&collect_items(&mut device));
+    assert_eq!(items1.len(), 4, "{items1:?}");
+    assert_eq!(items1[0], "听:帮我查一下今天天气");
+    assert_eq!(items1[1], "tts:start");
+    let bg_spoken = items1[2].strip_prefix("句:").expect("sentence_start");
+    assert!(
+        crate::conversation::BACKGROUND_QUERY_FILLER.contains(&bg_spoken),
+        "转后台提示须属于 BACKGROUND_QUERY_FILLER：{items1:?}"
     );
+    assert_eq!(items1[3], "tts:stop");
     // 后台还在查，用户接着聊别的：照常回答
     send_json(&mut device, listen);
     send_audio(&mut device, 1, &uplink(&speech));
@@ -154,10 +155,15 @@ fn a_slow_search_runs_in_the_background_while_the_user_keeps_chatting() {
                 && text.contains("[web_search] 晴，25度"))),
         "{report:?}"
     );
-    // 第二轮的历史里，转后台的那次调用有配对的工具结果
+    // 第二轮的历史里，转后台的那次调用有配对的工具结果，且写入历史的助手消息与当轮实际播出的那句一致
     let (second, _) = &seen[1];
     assert!(second.iter().any(|message| message.role == Role::Tool
         && message.content.as_deref() == Some("已转到后台查询，结果出来后会主动告诉用户")));
+    assert!(
+        second.iter().any(|message| message.role == Role::Assistant
+            && message.content.as_deref() == Some(bg_spoken)),
+        "写入对话历史的后台提示须与实际播报的那句完全一致：{second:?}"
+    );
 }
 
 /// 审查修正：播报正在请求大模型（还没开口）时用户开口说话——这句话不能丢，播报让路，之后重新播报。
@@ -233,11 +239,11 @@ fn only_user_trusted_third_party_tools_go_to_the_background() {
         speech.extend(silence(UP, 700));
         send_audio(&mut device, 1, &uplink(&speech));
         let items = texts(&collect_items(&mut device));
-        assert_eq!(
-            items.contains(&"句:我在后台查着，查好了告诉你。".into()),
-            background,
-            "{tool}: {items:?}"
-        );
+        let has_bg = items.iter().any(|s| {
+            s.strip_prefix("句:")
+                .is_some_and(|t| crate::conversation::BACKGROUND_QUERY_FILLER.contains(&t))
+        });
+        assert_eq!(has_bg, background, "{tool}: {items:?}");
         if !background {
             // 不可信的工具：这一轮等它返回再回答（期间放的是原来的慢查询垫音之外的正常回答）
             assert!(

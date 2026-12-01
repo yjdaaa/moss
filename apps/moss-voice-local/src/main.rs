@@ -2,14 +2,13 @@
 //! MOSS 本地模型辅助程序 `moss-voice-local`（内置语音技术书 §11.2，NV6；可选模型见 §13.7）。
 //!
 //! 由 MOSS 启动，经标准输入输出按 `moss-voice-local-proto` 的帧协议通信；标准输入关闭即退出。
-//! 判停（Silero / TEN-VAD）、识别（SenseVoice / 流式 Zipformer / Qwen3-ASR / FireRedASR2-CTC）、
-//! 合成（Kokoro / Matcha / ZipVoice）及辅助降噪/尾音判停（GTCRN / SmartTurn）各在自己的线程里
+//! 判停（Silero / TEN-VAD）、命令词检测、识别（SenseVoice / 流式 Zipformer / 流式 Paraformer / Qwen3-ASR / FireRedASR2-CTC）
+//! 与合成（Kokoro / Matcha / ZipVoice / VITS）各在自己的线程里
 //! 加载与运行，一个较慢的合成不会拖住判停。模型对象在各自线程内创建，不跨线程共享。
 //!
 //! 本程序静态链接 sherpa-onnx（Apache-2.0），其中包含 espeak-ng（GPL-3.0），因此以 GPL-3.0-or-later 发布。
 
 mod kokoro_prosody;
-mod smart_turn;
 mod vits_zh;
 
 use moss_voice_local_proto::{
@@ -18,7 +17,6 @@ use moss_voice_local_proto::{
 };
 use sha2::{Digest, Sha256};
 use sherpa_onnx::{SpeakerEmbeddingExtractor, SpeakerEmbeddingExtractorConfig};
-use std::borrow::Cow;
 use std::collections::HashMap;
 use std::io::{self, BufReader, BufWriter};
 use std::path::Path;
@@ -28,20 +26,17 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 
 use moss_voice_local_proto::{
-    AsrEngine, DenoiseReport, Op, PROTOCOL_VERSION, Reply, Request, Response, TtsEngine, VadEngine,
-    VadEventKind, VadParams, bytes_to_pcm, pcm_to_bytes, read_frame, write_frame,
+    AsrEngine, Op, PROTOCOL_VERSION, Reply, Request, Response, TtsEngine, VadEngine, VadEventKind,
+    VadParams, bytes_to_pcm, pcm_to_bytes, read_frame, write_frame,
 };
 use sherpa_onnx::{
     GenerationConfig, KeywordSpotter, KeywordSpotterConfig, OfflineFireRedAsrCtcModelConfig,
     OfflineQwen3ASRModelConfig, OfflineRecognizer, OfflineRecognizerConfig,
-    OfflineSenseVoiceModelConfig, OfflineSpeechDenoiser, OfflineSpeechDenoiserConfig,
-    OfflineSpeechDenoiserDpdfNetModelConfig, OfflineSpeechDenoiserGtcrnModelConfig,
-    OfflineSpeechDenoiserModelConfig, OfflineTts, OfflineTtsConfig, OfflineTtsKokoroModelConfig,
+    OfflineSenseVoiceModelConfig, OfflineTts, OfflineTtsConfig, OfflineTtsKokoroModelConfig,
     OfflineTtsMatchaModelConfig, OfflineTtsModelConfig, OfflineTtsVitsModelConfig,
     OfflineTtsZipvoiceModelConfig, OnlineParaformerModelConfig, OnlineRecognizer,
-    OnlineRecognizerConfig, OnlineSpeechDenoiser, OnlineSpeechDenoiserConfig, OnlineStream,
-    OnlineTransducerModelConfig, SileroVadModelConfig, TenVadModelConfig, VadModelConfig,
-    VoiceActivityDetector, Wave,
+    OnlineRecognizerConfig, OnlineStream, OnlineTransducerModelConfig, SileroVadModelConfig,
+    TenVadModelConfig, VadModelConfig, VoiceActivityDetector, Wave,
 };
 
 type Out = Arc<Mutex<BufWriter<io::Stdout>>>;
@@ -243,124 +238,12 @@ fn rule_fsts(dir: &Path, engine: TtsEngine) -> Option<String> {
 }
 
 #[derive(Default)]
-struct DenoiserSlot {
-    generation: u64,
-    model_path: Option<String>,
-}
-
-#[derive(Default)]
 struct Loaded {
     vad: AtomicBool,
     asr: AtomicBool,
     tts: AtomicBool,
-    denoiser: AtomicBool,
-    smart_turn: AtomicBool,
     kws: AtomicBool,
-    denoiser_slot: Mutex<DenoiserSlot>,
     synth: SynthCancel,
-}
-
-/// 降噪模型按文件名区分：`dpdfnet*.onnx` 走 DPDFNet（sherpa-onnx 1.12.30 起支持，16 kHz 版本），其余按 GTCRN。
-fn is_dpdfnet(model_path: &str) -> bool {
-    Path::new(model_path)
-        .file_name()
-        .and_then(|name| name.to_str())
-        .is_some_and(|name| name.to_ascii_lowercase().starts_with("dpdfnet"))
-}
-
-fn denoiser_model_config(model_path: &str) -> OfflineSpeechDenoiserModelConfig {
-    let (gtcrn, dpdfnet) = if is_dpdfnet(model_path) {
-        (
-            OfflineSpeechDenoiserGtcrnModelConfig::default(),
-            OfflineSpeechDenoiserDpdfNetModelConfig {
-                model: Some(model_path.to_owned()),
-                ..Default::default()
-            },
-        )
-    } else {
-        (
-            OfflineSpeechDenoiserGtcrnModelConfig {
-                model: Some(model_path.to_owned()),
-            },
-            OfflineSpeechDenoiserDpdfNetModelConfig::default(),
-        )
-    };
-    OfflineSpeechDenoiserModelConfig {
-        gtcrn,
-        dpdfnet,
-        num_threads: 1,
-        debug: false,
-        provider: Some("cpu".into()),
-    }
-}
-
-fn create_online_denoiser(model_path: &str) -> Option<OnlineSpeechDenoiser> {
-    OnlineSpeechDenoiser::create(&OnlineSpeechDenoiserConfig {
-        model: denoiser_model_config(model_path),
-    })
-}
-
-fn create_offline_denoiser(model_path: &str) -> Option<OfflineSpeechDenoiser> {
-    OfflineSpeechDenoiser::create(&OfflineSpeechDenoiserConfig {
-        model: denoiser_model_config(model_path),
-    })
-}
-
-/// 一路判停 / 识别流打开时的降噪情况（协议 8，n110）：如实说明这一路音频有没有先经降噪。
-/// sherpa-onnx 建降噪器失败时只返回空、不给原因，这里照实写“没有返回原因”。
-fn denoise_report(model_path: Option<&str>, created: bool) -> DenoiseReport {
-    let Some(path) = model_path else {
-        return DenoiseReport::default();
-    };
-    DenoiseReport {
-        applied: created,
-        model: Path::new(path)
-            .file_name()
-            .map(|name| name.to_string_lossy().into_owned())
-            .unwrap_or_default(),
-        engine: if is_dpdfnet(path) { "dpdfnet" } else { "gtcrn" }.into(),
-        error: (!created)
-            .then(|| "降噪器没建起来（sherpa-onnx 没有返回原因），这一路改用原始音频".to_owned()),
-    }
-}
-
-fn current_denoiser_spec(loaded: &Loaded) -> (u64, Option<String>) {
-    loaded
-        .denoiser_slot
-        .lock()
-        .map(|slot| (slot.generation, slot.model_path.clone()))
-        .unwrap_or((0, None))
-}
-
-fn denoise_online_chunk<'a>(
-    stream_denoiser: &mut Option<(u64, OnlineSpeechDenoiser)>,
-    loaded: &Loaded,
-    samples: &'a [f32],
-) -> Cow<'a, [f32]> {
-    let (generation, model_path) = current_denoiser_spec(loaded);
-    let needs_sync = match (stream_denoiser.as_ref(), model_path.as_ref()) {
-        (Some((g, _)), Some(_)) => *g != generation,
-        (None, Some(_)) | (Some(_), None) => true,
-        (None, None) => false,
-    };
-    if needs_sync {
-        *stream_denoiser = model_path
-            .as_deref()
-            .and_then(create_online_denoiser)
-            .map(|d| (generation, d));
-    }
-    if let Some((_, denoiser)) = stream_denoiser.as_ref() {
-        Cow::Owned(denoiser.run(samples, 16_000).samples)
-    } else {
-        Cow::Borrowed(samples)
-    }
-}
-
-fn flush_online_denoiser(stream_denoiser: &mut Option<(u64, OnlineSpeechDenoiser)>) -> Vec<f32> {
-    match stream_denoiser.take() {
-        Some((_, denoiser)) => denoiser.flush().samples,
-        None => Vec::new(),
-    }
 }
 
 /// 合成请求的取消状态：主线程收到 `Cancel` 时登记，合成线程开工前与合成过程中查看。
@@ -449,7 +332,6 @@ fn inference_threads() -> i32 {
 struct VadStream {
     detector: VoiceActivityDetector,
     in_speech: bool,
-    denoiser: Option<(u64, OnlineSpeechDenoiser)>,
     /// 命令词检测流（协议 7）：与它所属的检测器同一代，模型重新加载后按需重建
     kws: Option<(u64, OnlineStream)>,
 }
@@ -633,22 +515,15 @@ fn vad_worker(jobs: Receiver<Job>, out: Out, loaded: Arc<Loaded>) {
                 .and_then(|config| VoiceActivityDetector::create(config, 30.0))
             {
                 Some(detector) => {
-                    let (generation, model_path) = current_denoiser_spec(&loaded);
-                    let denoiser = model_path
-                        .as_deref()
-                        .and_then(create_online_denoiser)
-                        .map(|d| (generation, d));
-                    let denoise = denoise_report(model_path.as_deref(), denoiser.is_some());
                     streams.insert(
                         stream,
                         VadStream {
                             detector,
                             in_speech: false,
-                            denoiser,
                             kws: None,
                         },
                     );
-                    send(&out, id, Reply::Opened { denoise }, &[]);
+                    send(&out, id, Reply::Done, &[]);
                 }
                 None => error(&out, id, "判停模型未加载"),
             },
@@ -658,7 +533,7 @@ fn vad_worker(jobs: Receiver<Job>, out: Out, loaded: Arc<Loaded>) {
                     continue;
                 };
                 let raw = to_f32(&bytes_to_pcm(&payload));
-                // 命令词检测吃原始音频（实测降噪会让短词更难认）；检测流按需建、模型换代后重建
+                // 命令词检测流按需建、模型换代后重建
                 let keywords = match spotter.as_ref() {
                     Some(current) => {
                         if state
@@ -676,8 +551,7 @@ fn vad_worker(jobs: Receiver<Job>, out: Out, loaded: Arc<Loaded>) {
                     }
                     None => Vec::new(),
                 };
-                let denoised = denoise_online_chunk(&mut state.denoiser, &loaded, &raw);
-                state.detector.accept_waveform(&denoised);
+                state.detector.accept_waveform(&raw);
                 let mut events = Vec::new();
                 // 已完成的语音段：之前没报过开始的先补开始
                 while state.detector.front().is_some() {
@@ -1133,19 +1007,6 @@ impl OfflineAsrBuffer {
         Some(text)
     }
 
-    fn push_tail(&mut self, tail: &[f32]) {
-        if tail.is_empty() {
-            return;
-        }
-        self.samples.extend_from_slice(tail);
-        if self.samples.len() > OFFLINE_STREAM_MAX_SAMPLES {
-            let drop_count = self.samples.len() - OFFLINE_STREAM_MAX_SAMPLES;
-            self.samples.drain(..drop_count);
-        }
-        self.pending_samples = self.pending_samples.saturating_add(tail.len());
-        self.has_clean_decode = false;
-    }
-
     fn finish_with(self, mut decode: impl FnMut(&[f32]) -> String) -> String {
         if self.samples.is_empty() {
             return String::new();
@@ -1157,14 +1018,9 @@ impl OfflineAsrBuffer {
     }
 }
 
-enum ActiveAsrStreamKind {
+enum ActiveAsrStream {
     Online(OnlineStream),
     Offline(OfflineAsrBuffer),
-}
-
-struct ActiveAsrStream {
-    kind: ActiveAsrStreamKind,
-    denoiser: Option<(u64, OnlineSpeechDenoiser)>,
 }
 
 fn insert_asr_stream(streams: &mut HashMap<u64, ActiveAsrStream>, id: u64, entry: ActiveAsrStream) {
@@ -1177,41 +1033,9 @@ fn insert_asr_stream(streams: &mut HashMap<u64, ActiveAsrStream>, id: u64, entry
     streams.insert(id, entry);
 }
 
-fn denoise_offline_pcm<'a>(
-    offline_denoiser: &mut Option<(u64, OfflineSpeechDenoiser)>,
-    loaded: &Loaded,
-    samples: &'a [f32],
-    sample_rate: u32,
-) -> (Cow<'a, [f32]>, i32) {
-    let (generation, model_path) = current_denoiser_spec(loaded);
-    let needs_sync = match (offline_denoiser.as_ref(), model_path.as_ref()) {
-        (Some((g, _)), Some(_)) => *g != generation,
-        (None, Some(_)) | (Some(_), None) => true,
-        (None, None) => false,
-    };
-    if needs_sync {
-        *offline_denoiser = model_path
-            .as_deref()
-            .and_then(create_offline_denoiser)
-            .map(|d| (generation, d));
-    }
-    if let Some((_, denoiser)) = offline_denoiser.as_ref() {
-        let out = denoiser.run(samples, sample_rate as i32);
-        let rate = if out.sample_rate > 0 {
-            out.sample_rate
-        } else {
-            OFFLINE_ASR_SAMPLE_RATE
-        };
-        (Cow::Owned(out.samples), rate)
-    } else {
-        (Cow::Borrowed(samples), sample_rate as i32)
-    }
-}
-
 fn asr_worker(jobs: Receiver<Job>, out: Out, loaded: Arc<Loaded>) {
     let mut recognizer: Option<Recognizer> = None;
     let mut streams: HashMap<u64, ActiveAsrStream> = HashMap::new();
-    let mut offline_denoiser: Option<(u64, OfflineSpeechDenoiser)> = None;
     for (id, op, payload) in jobs {
         match op {
             Op::LoadAsr {
@@ -1240,8 +1064,7 @@ fn asr_worker(jobs: Receiver<Job>, out: Out, loaded: Arc<Loaded>) {
             }
             Op::Transcribe { sample_rate } => {
                 let raw = to_f32(&bytes_to_pcm(&payload));
-                let (samples, rate) =
-                    denoise_offline_pcm(&mut offline_denoiser, &loaded, &raw, sample_rate);
+                let rate = sample_rate as i32;
                 let text = match recognizer.as_ref() {
                     None => {
                         error(&out, id, "识别模型未加载");
@@ -1249,49 +1072,36 @@ fn asr_worker(jobs: Receiver<Job>, out: Out, loaded: Arc<Loaded>) {
                     }
                     Some(Recognizer::Offline {
                         recognizer, engine, ..
-                    }) => decode_offline(recognizer, *engine, rate, &samples),
+                    }) => decode_offline(recognizer, *engine, rate, &raw),
                     Some(Recognizer::Online(recognizer)) => {
                         let stream = recognizer.create_stream();
-                        stream.accept_waveform(rate, &samples);
+                        stream.accept_waveform(rate, &raw);
                         finish_online(recognizer, &stream)
                     }
                 };
                 send(&out, id, Reply::Text { text }, &[]);
             }
             Op::AsrOpen { stream } => {
-                let kind = match recognizer.as_ref() {
+                let entry = match recognizer.as_ref() {
                     Some(Recognizer::Online(recognizer)) => {
-                        ActiveAsrStreamKind::Online(recognizer.create_stream())
+                        ActiveAsrStream::Online(recognizer.create_stream())
                     }
                     Some(Recognizer::Offline { interim_decode, .. }) => {
-                        ActiveAsrStreamKind::Offline(OfflineAsrBuffer::new(*interim_decode))
+                        ActiveAsrStream::Offline(OfflineAsrBuffer::new(*interim_decode))
                     }
                     None => {
                         error(&out, id, "识别模型未加载");
                         continue;
                     }
                 };
-                let (generation, model_path) = current_denoiser_spec(&loaded);
-                let denoiser = model_path
-                    .as_deref()
-                    .and_then(create_online_denoiser)
-                    .map(|d| (generation, d));
-                let denoise = denoise_report(model_path.as_deref(), denoiser.is_some());
-                insert_asr_stream(&mut streams, stream, ActiveAsrStream { kind, denoiser });
-                send(&out, id, Reply::Opened { denoise }, &[]);
+                insert_asr_stream(&mut streams, stream, entry);
+                send(&out, id, Reply::Done, &[]);
             }
             Op::AsrFeed { stream } => match (recognizer.as_ref(), streams.get_mut(&stream)) {
-                (
-                    Some(Recognizer::Online(recognizer)),
-                    Some(ActiveAsrStream {
-                        kind: ActiveAsrStreamKind::Online(online),
-                        denoiser,
-                    }),
-                ) => {
+                (Some(Recognizer::Online(recognizer)), Some(ActiveAsrStream::Online(online))) => {
                     let raw = to_f32(&bytes_to_pcm(&payload));
-                    let denoised = denoise_online_chunk(denoiser, &loaded, &raw);
-                    if !denoised.is_empty() {
-                        online.accept_waveform(OFFLINE_ASR_SAMPLE_RATE, &denoised);
+                    if !raw.is_empty() {
+                        online.accept_waveform(OFFLINE_ASR_SAMPLE_RATE, &raw);
                         decode_ready(recognizer, online);
                     }
                     let text = recognizer
@@ -1304,14 +1114,10 @@ fn asr_worker(jobs: Receiver<Job>, out: Out, loaded: Arc<Loaded>) {
                     Some(Recognizer::Offline {
                         recognizer, engine, ..
                     }),
-                    Some(ActiveAsrStream {
-                        kind: ActiveAsrStreamKind::Offline(buffer),
-                        denoiser,
-                    }),
+                    Some(ActiveAsrStream::Offline(buffer)),
                 ) => {
                     let raw = to_f32(&bytes_to_pcm(&payload));
-                    let denoised = denoise_online_chunk(denoiser, &loaded, &raw);
-                    match buffer.feed_with(&denoised, |samples| {
+                    match buffer.feed_with(&raw, |samples| {
                         decode_offline(recognizer, *engine, OFFLINE_ASR_SAMPLE_RATE, samples)
                     }) {
                         Some(text) => send(&out, id, Reply::Text { text }, &[]),
@@ -1321,17 +1127,7 @@ fn asr_worker(jobs: Receiver<Job>, out: Out, loaded: Arc<Loaded>) {
                 _ => error(&out, id, "识别流不存在"),
             },
             Op::AsrFinish { stream } => match (recognizer.as_ref(), streams.remove(&stream)) {
-                (
-                    Some(Recognizer::Online(recognizer)),
-                    Some(ActiveAsrStream {
-                        kind: ActiveAsrStreamKind::Online(online),
-                        mut denoiser,
-                    }),
-                ) => {
-                    let flushed = flush_online_denoiser(&mut denoiser);
-                    if !flushed.is_empty() {
-                        online.accept_waveform(OFFLINE_ASR_SAMPLE_RATE, &flushed);
-                    }
+                (Some(Recognizer::Online(recognizer)), Some(ActiveAsrStream::Online(online))) => {
                     let text = finish_online(recognizer, &online);
                     send(&out, id, Reply::Text { text }, &[]);
                 }
@@ -1339,13 +1135,8 @@ fn asr_worker(jobs: Receiver<Job>, out: Out, loaded: Arc<Loaded>) {
                     Some(Recognizer::Offline {
                         recognizer, engine, ..
                     }),
-                    Some(ActiveAsrStream {
-                        kind: ActiveAsrStreamKind::Offline(mut buffer),
-                        mut denoiser,
-                    }),
+                    Some(ActiveAsrStream::Offline(buffer)),
                 ) => {
-                    let flushed = flush_online_denoiser(&mut denoiser);
-                    buffer.push_tail(&flushed);
                     let text = buffer.finish_with(|samples| {
                         decode_offline(recognizer, *engine, OFFLINE_ASR_SAMPLE_RATE, samples)
                     });
@@ -1817,130 +1608,6 @@ fn tts_worker(jobs: Receiver<Job>, out: Out, loaded: Arc<Loaded>) {
     }
 }
 
-fn aux_worker(jobs: Receiver<Job>, out: Out, loaded: Arc<Loaded>) {
-    let mut smart_turn: Option<smart_turn::SmartTurnModel> = None;
-    for (id, op, payload) in jobs {
-        match op {
-            Op::LoadDenoiser { model } => {
-                let trimmed = model.trim();
-                if trimmed.is_empty() {
-                    if let Ok(mut slot) = loaded.denoiser_slot.lock() {
-                        slot.generation = slot.generation.wrapping_add(1);
-                        slot.model_path = None;
-                    }
-                    loaded.denoiser.store(false, Ordering::SeqCst);
-                    send(
-                        &out,
-                        id,
-                        Reply::Loaded {
-                            sample_rate: None,
-                            speakers: None,
-                        },
-                        &[],
-                    );
-                    continue;
-                }
-                let candidate = Path::new(trimmed);
-                let resolved = if candidate.is_dir() {
-                    require(&candidate.join("gtcrn_simple.onnx"))
-                } else {
-                    require(candidate)
-                };
-                match resolved.and_then(|clean_path| {
-                    let online = create_online_denoiser(&clean_path)
-                        .ok_or_else(|| "GTCRN 在线降噪模型加载失败".to_owned())?;
-                    if online.sample_rate() != 16_000 {
-                        return Err(format!(
-                            "降噪模型采样率不受支持：{} Hz",
-                            online.sample_rate()
-                        ));
-                    }
-                    let _offline = create_offline_denoiser(&clean_path)
-                        .ok_or_else(|| "GTCRN 离线降噪模型加载失败".to_owned())?;
-                    Ok(clean_path)
-                }) {
-                    Ok(clean_path) => {
-                        if let Ok(mut slot) = loaded.denoiser_slot.lock() {
-                            slot.generation = slot.generation.wrapping_add(1);
-                            slot.model_path = Some(clean_path);
-                        }
-                        loaded.denoiser.store(true, Ordering::SeqCst);
-                        send(
-                            &out,
-                            id,
-                            Reply::Loaded {
-                                sample_rate: Some(16_000),
-                                speakers: None,
-                            },
-                            &[],
-                        );
-                    }
-                    Err(message) => error(&out, id, message),
-                }
-            }
-            Op::LoadSmartTurn { model } => {
-                let trimmed = model.trim();
-                if trimmed.is_empty() {
-                    smart_turn = None;
-                    loaded.smart_turn.store(false, Ordering::SeqCst);
-                    send(
-                        &out,
-                        id,
-                        Reply::Loaded {
-                            sample_rate: None,
-                            speakers: None,
-                        },
-                        &[],
-                    );
-                    continue;
-                }
-                match smart_turn::SmartTurnModel::load(Path::new(trimmed)) {
-                    Ok(model) => {
-                        smart_turn = Some(model);
-                        loaded.smart_turn.store(true, Ordering::SeqCst);
-                        send(
-                            &out,
-                            id,
-                            Reply::Loaded {
-                                sample_rate: Some(16_000),
-                                speakers: None,
-                            },
-                            &[],
-                        );
-                    }
-                    Err(message) => error(&out, id, message),
-                }
-            }
-            Op::SmartTurnPredict { sample_rate } => {
-                let Some(model) = smart_turn.as_ref() else {
-                    error(&out, id, "尾音判停模型未加载");
-                    continue;
-                };
-                if !payload.len().is_multiple_of(2) {
-                    error(&out, id, "尾音判停音频字节长度无效");
-                    continue;
-                }
-                let pcm = bytes_to_pcm(&payload);
-                match model.predict(&pcm, sample_rate) {
-                    Ok((probability, complete)) => {
-                        send(
-                            &out,
-                            id,
-                            Reply::SmartTurn {
-                                probability,
-                                complete,
-                            },
-                            &[],
-                        );
-                    }
-                    Err(message) => error(&out, id, message),
-                }
-            }
-            _ => error(&out, id, "辅助线程收到不支持的请求"),
-        }
-    }
-}
-
 const WORKER_QUEUE_CAPACITY: usize = 64;
 
 fn spawn_worker(
@@ -2114,7 +1781,6 @@ fn main() {
     let vad = spawn_worker("vad", vad_worker, &out, &loaded);
     let asr = spawn_worker("asr", asr_worker, &out, &loaded);
     let tts = spawn_worker("tts", tts_worker, &out, &loaded);
-    let aux = spawn_worker("aux", aux_worker, &out, &loaded);
     let (speaker, speaker_jobs) = std::sync::mpsc::sync_channel::<Job>(2);
     let speaker_out = out.clone();
     thread::Builder::new()
@@ -2150,8 +1816,6 @@ fn main() {
                     vad: loaded.vad.load(Ordering::SeqCst),
                     asr: loaded.asr.load(Ordering::SeqCst),
                     tts: loaded.tts.load(Ordering::SeqCst),
-                    denoiser: loaded.denoiser.load(Ordering::SeqCst),
-                    smart_turn: loaded.smart_turn.load(Ordering::SeqCst),
                     kws: loaded.kws.load(Ordering::SeqCst),
                 };
                 send(&out, id, reply, &[]);
@@ -2169,9 +1833,6 @@ fn main() {
             | Op::AsrFinish { .. }
             | Op::AsrClose { .. } => &asr,
             Op::LoadTts { .. } | Op::Synthesize { .. } | Op::SynthesizeStream { .. } => &tts,
-            Op::LoadDenoiser { .. } | Op::LoadSmartTurn { .. } | Op::SmartTurnPredict { .. } => {
-                &aux
-            }
             Op::LoadSpeaker { .. } | Op::SpeakerEmbed { .. } => {
                 unreachable!("speaker routed independently")
             }
@@ -2187,43 +1848,6 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn denoise_report_says_which_model_or_why_raw_audio_was_used() {
-        assert_eq!(denoise_report(None, false), DenoiseReport::default());
-        let applied = denoise_report(Some("<models>/denoise/gtcrn_simple.onnx"), true);
-        assert!(applied.applied);
-        assert_eq!(applied.model, "gtcrn_simple.onnx");
-        assert_eq!(applied.engine, "gtcrn");
-        assert_eq!(applied.error, None);
-        let failed = denoise_report(Some("<models>/dpdfnet_baseline.onnx"), false);
-        assert!(!failed.applied);
-        assert_eq!(failed.engine, "dpdfnet");
-        assert!(failed.error.as_deref().unwrap().contains("原始音频"));
-    }
-
-    #[test]
-    fn denoiser_engine_follows_model_file_name() {
-        let dpdf = denoiser_model_config("<models>/dpdfnet_baseline.onnx");
-        assert_eq!(
-            dpdf.dpdfnet.model.as_deref(),
-            Some("<models>/dpdfnet_baseline.onnx")
-        );
-        assert!(dpdf.gtcrn.model.is_none());
-        let gtcrn = denoiser_model_config("<models>/gtcrn_simple.onnx");
-        assert_eq!(
-            gtcrn.gtcrn.model.as_deref(),
-            Some("<models>/gtcrn_simple.onnx")
-        );
-        assert!(gtcrn.dpdfnet.model.is_none());
-        // 目录名里出现 dpdfnet 不算，只看文件名
-        assert!(
-            denoiser_model_config("<models>/dpdfnet/gtcrn_simple.onnx")
-                .dpdfnet
-                .model
-                .is_none()
-        );
-    }
 
     #[test]
     fn strip_windows_verbatim_prefix_handles_drive_unc_and_plain_paths() {
@@ -2575,21 +2199,6 @@ mod tests {
         assert_eq!(
             OfflineAsrBuffer::default().finish_with(|_| panic!("empty buffer must not decode")),
             ""
-        );
-
-        // 降噪 flush 尾音注入后不得复用旧的 clean_decode
-        let mut flushed_buf = OfflineAsrBuffer::default();
-        assert_eq!(
-            flushed_buf.feed_with(&vec![0.1; OFFLINE_INTERIM_FIRST_SAMPLES], |_| {
-                "之前".into()
-            }),
-            Some("之前".into())
-        );
-        flushed_buf.push_tail(&[0.2; 128]);
-        let after_tail = flushed_buf.finish_with(|s| format!("len={}", s.len()));
-        assert_eq!(
-            after_tail,
-            format!("len={}", OFFLINE_INTERIM_FIRST_SAMPLES + 128)
         );
 
         // 非流式自回归离线模型（Qwen3-ASR）：feed 期间绝不触发中间重解码，仅在 finish 时整段解码一次

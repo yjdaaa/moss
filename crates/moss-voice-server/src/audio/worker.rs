@@ -30,7 +30,7 @@ pub(crate) struct VadFrame {
     pub notice: Option<String>,
     pub prime: bool,
     /// 判停线程这期间要写进完整过程记录的事实（`kind`、细节）：实际用的判停方式、模型建不起来改用能量判停、
-    /// 因超时跳过的帧、这一路判停流的降噪情况（n110）。随下一帧交给会话，不因帧作废而丢。
+    /// 因超时跳过的帧（n110）。随下一帧交给会话，不因帧作废而丢。
     pub trace: Vec<(&'static str, serde_json::Value)>,
     epoch: u64,
     seq: u64,
@@ -68,11 +68,8 @@ impl VadWorker {
                 let _slot = slot;
                 let mut notes: Vec<(&'static str, serde_json::Value)> = Vec::new();
                 let mut vad = match factory.create_explained(rate, &config) {
-                    Ok(mut vad) => {
+                    Ok(vad) => {
                         notes.push(("vad_engine", serde_json::json!({"engine": vad.engine()})));
-                        if let Some(report) = vad.take_denoise() {
-                            notes.push(("denoise", super::denoise_trace("判停", &report)));
-                        }
                         vad
                     }
                     Err(reason) => {
@@ -120,9 +117,6 @@ impl VadWorker {
                     let events = vad.accept(&work.samples);
                     accepted_any = true;
                     let notice = merge_notice(pending_notice.take(), vad.take_notice());
-                    if let Some(report) = vad.take_denoise() {
-                        notes.push(("denoise", super::denoise_trace("判停", &report)));
-                    }
                     let now = vad.engine();
                     if now != engine {
                         notes.push((

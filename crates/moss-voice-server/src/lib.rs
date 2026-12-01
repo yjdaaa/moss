@@ -86,9 +86,10 @@ pub fn sanitize_turn_id(session_id: &str, turn: u64) -> String {
     format!("{prefix}-t{turn}")
 }
 pub use conversation::{
-    Conversation, ConversationSettings, NoTools, THINKING_WAIT_CUE, THINKING_WAIT_CUE_DELAY,
-    THINKING_WAIT_CUE_GRACE, ToolContext, ToolExecutor, ToolOutcome, TtsFailureCategory,
-    TurnEndPredictor, WaitCueStyle, classify_tts_failure, generate_thinking_tone_pcm,
+    Conversation, ConversationSettings, NoTools, PhraseGroup, PhrasePicker, THINKING_WAIT_CUE,
+    THINKING_WAIT_CUE_DELAY, THINKING_WAIT_CUE_GRACE, ToolContext, ToolExecutor, ToolOutcome,
+    TtsFailureCategory, WaitCueStyle, classify_tts_failure, generate_thinking_tone_pcm,
+    is_thinking_wait_cue,
 };
 pub use debug_api::{
     BenchWindowCloseReason, BenchWindowCloseRecord, BenchWindowView, DEFAULT_BENCH_WINDOW_MINUTES,

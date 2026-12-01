@@ -52,7 +52,7 @@ try {
       ota_url: "http://192.0.2.10:8003/xiaozhi/ota/",
       ota_ip_url: "http://192.0.2.10:8003/xiaozhi/ota/",
       ota_ip_urls: ["http://192.0.2.10:8003/xiaozhi/ota/", "http://192.0.2.20:8003/xiaozhi/ota/"],
-      models: {}, jev: { endpoint: "https://openrouter.ai/api/alpha/decisions", model: "typesafe/jev-1.14", key_set: false, openrouter_llm_key_set: false, voice_enabled: false, feedback_enabled: false }, local: { settings: {}, jev_key_configured: false, onejev_env: { ready: true, installed: true, binary_found: true, accelerator: "metal", accelerator_label: "Apple Metal GPU 加速", summary: "OneJev 原生推理引擎已就绪（Apple Metal GPU 加速 · 免装 Python）" }, audiocpp_env: { ready: true, installed: true, binary_found: true, backend: "metal", accelerator_label: "Apple Metal 硬件加速", summary: "audio.cpp 原生克隆引擎已就绪（Apple Metal 硬件加速 · 免装 Python）" }, tts_clone_ref: { configured: false, file_name: "", sample_rate: 0, duration_secs: 0, transcript: "", mode: "none" }, jev_runtime: { model: "onejev_1_6_4b", state: "failed", accelerator: null, error: "OneJev 模型加载超时", notice: null }, laya_env: { ready: true, python_found: true, laya_serve_found: true, accelerator: "mps", cuda_found: false, mps_found: true, summary: "运行环境检测通过（Python + laya[serve] + Apple Metal MPS 加速已就绪），可直接下载并启用。" }, models: [{ id: "silero_vad", kind: "vad", label: "Silero VAD", installed: true }, { id: "ten_vad", kind: "vad", label: "TEN-VAD", installed: false }, { id: "gtcrn_simple", kind: "denoise", label: "GTCRN 降噪", installed: false }, { id: "dpdfnet_baseline", kind: "denoise", label: "DPDFNet 降噪", installed: true }, { id: "kws_zipformer_zh", kind: "kws", label: "命令词抗噪", installed: false }, { id: "smart_turn_v3", kind: "turn", label: "Smart Turn", installed: false }, { id: "kokoro", kind: "tts", label: "Kokoro v1.0", installed: true, voices: { default: 50, max: 53, hint: "45-48" } }, { id: "qwen3_tts_1_7b_clone", kind: "tts", engine: "audio_cpp_tts", label: "Qwen3-TTS 1.7B 声音克隆（离线复刻）", size: 2695186240, note: "上传 5～20 秒清晰干声即可断网克隆任意人声。", speed_adjustable: false, installed: true }, { id: "onejev_1_6_0_8b", kind: "jev", label: "OneJev 1.6 0.8B（轻量极速，推荐）", size: 1369128576, note: "Qwen3.5-0.8B 全参微调", installed: true }, { id: "onejev_1_6_4b", kind: "jev", label: "OneJev 1.6 4B（均衡主力）", size: 3328881152, note: "Qwen3.5-4B 全参微调", installed: true }, { id: "onejev_1_6_9b", kind: "jev", label: "OneJev 1.6 9B（高阶旗舰）", size: 6599787584, note: "Qwen3.5-9B 全参微调", installed: false }, { id: "laya_multilingual", kind: "jev", label: "Laya 决策模型（322M 多语种）", size: 1291563689, note: "mDeBERTa + RL", installed: true }, { id: "xiaozhi_noto_v1_full", kind: "font", label: "小智屏幕全量补字库（noto-v1-full · 48,662 字）", size: 17411352, note: "官方三层字库第 3 层（简/繁/日/韩/泰/阿 7 分片 × 4 档字号）。", installed: true }], helper_found: true },
+      models: {}, jev: { endpoint: "https://openrouter.ai/api/alpha/decisions", model: "typesafe/jev-1.14", key_set: false, openrouter_llm_key_set: false, voice_enabled: false, feedback_enabled: false }, local: { settings: {}, jev_key_configured: false, onejev_env: { ready: true, installed: true, binary_found: true, accelerator: "metal", accelerator_label: "Apple Metal GPU 加速", summary: "OneJev 原生推理引擎已就绪（Apple Metal GPU 加速 · 免装 Python）" }, audiocpp_env: { ready: true, installed: true, binary_found: true, backend: "metal", accelerator_label: "Apple Metal 硬件加速", summary: "audio.cpp 原生克隆引擎已就绪（Apple Metal 硬件加速 · 免装 Python）" }, tts_clone_ref: { configured: false, file_name: "", sample_rate: 0, duration_secs: 0, transcript: "", mode: "none" }, jev_runtime: { model: "onejev_1_6_4b", state: "failed", accelerator: null, error: "OneJev 模型加载超时", notice: null }, laya_env: { ready: true, python_found: true, laya_serve_found: true, accelerator: "mps", cuda_found: false, mps_found: true, summary: "运行环境检测通过（Python + laya[serve] + Apple Metal MPS 加速已就绪），可直接下载并启用。" }, models: [{ id: "silero_vad", kind: "vad", label: "Silero VAD", installed: true }, { id: "ten_vad", kind: "vad", label: "TEN-VAD", installed: false }, { id: "kws_zipformer_zh", kind: "kws", label: "命令词抗噪", installed: false }, { id: "kokoro", kind: "tts", label: "Kokoro v1.0", installed: true, voices: { default: 50, max: 53, hint: "45-48" } }, { id: "qwen3_tts_1_7b_clone", kind: "tts", engine: "audio_cpp_tts", label: "Qwen3-TTS 1.7B 声音克隆（离线复刻）", size: 2695186240, note: "上传 5～20 秒清晰干声即可断网克隆任意人声。", speed_adjustable: false, installed: true }, { id: "onejev_1_6_0_8b", kind: "jev", label: "OneJev 1.6 0.8B（轻量极速，推荐）", size: 1369128576, note: "Qwen3.5-0.8B 全参微调", installed: true }, { id: "onejev_1_6_4b", kind: "jev", label: "OneJev 1.6 4B（均衡主力）", size: 3328881152, note: "Qwen3.5-4B 全参微调", installed: true }, { id: "onejev_1_6_9b", kind: "jev", label: "OneJev 1.6 9B（高阶旗舰）", size: 6599787584, note: "Qwen3.5-9B 全参微调", installed: false }, { id: "laya_multilingual", kind: "jev", label: "Laya 决策模型（322M 多语种）", size: 1291563689, note: "mDeBERTa + RL", installed: true }, { id: "xiaozhi_noto_v1_full", kind: "font", label: "小智屏幕全量补字库（noto-v1-full · 48,662 字）", size: 17411352, note: "官方三层字库第 3 层（简/繁/日/韩/泰/阿 7 分片 × 4 档字号）。", installed: true }], helper_found: true },
       debug_enabled: true,
       debug_inject: { enabled: false, active: false, host: "127.0.0.1", port: null, ttl_hours: 24, token_file_rel: "debug/voice-debug.token", bench_windows: [] },
       bench_recordings: { recordings_dir_rel: "voice-bench/recordings", corpus_count: 2, total_recordings: 0, speaker_count: 0, complete_speaker_count: 0, speakers: [] },
@@ -1146,20 +1146,22 @@ try {
   assert.equal(await page.locator("#voice-colab-enabled").isVisible(), false, "再次点击收起 Colab 联动");
   // n111：补字库自动下载、下好即生效，不是可选模型——界面不列出
   assert.equal(await page.locator("#voice-local-group-font").count(), 0, "补字库不在本地模型区显示");
-  // n109 / n181：主判停引擎（含备选折叠 #voice-local-vad-alt）与附加插件框（#voice-local-vad-addons + 更多插件 #voice-local-vad-more）彻底拆开，支持就地切换与勾选即存
+  // n109 / n185：主判停引擎（含备选折叠 #voice-local-vad-alt）与附加插件框（#voice-local-vad-addons 仅保留命令词抗噪直接显示）拆开，支持就地切换与勾选即存
   const vadGroup = page.locator("#voice-local-group-vad");
   await vadGroup.locator("#voice-local-vad-addons #voice-local-group-kws #voice-local-kws-toggle").waitFor();
-  for (const kind of ["denoise", "turn", "kws"]) assert.equal(await page.locator(`#voice-local-models > #voice-local-group-${kind}`).count(), 0, `${kind} 不再单独成顶级组`);
+  assert.equal(await page.locator("#voice-local-vad-more").count(), 0, "更多附加插件折叠框已删除");
+  assert.equal(await page.locator("#voice-local-turn-toggle").count(), 0, "语义判停开关已删除");
+  const addonsText = await vadGroup.locator("#voice-local-vad-addons").innerText();
+  assert.match(addonsText, /命令词抗噪/, "附加插件区直接显示命令词抗噪");
+  assert.doesNotMatch(addonsText, /前端降噪|语义判停/, "附加插件区只剩命令词抗噪，无前端降噪与语义判停");
+  assert.equal(await page.locator("#voice-local-models > #voice-local-group-kws").count(), 0, "kws 不再单独成顶级组");
   assert.notEqual(await page.locator("#voice-local-vad-alt").getAttribute("open"), null, "上面在顶部用过备选区的老版 Silero，备选主判停折叠保持展开");
-  assert.equal(await page.locator("#voice-local-vad-more").getAttribute("open"), null, "备选主判停展开不会连带撑开更多附加插件折叠框");
-  assert.equal(await page.locator("#voice-local-pick-dpdfnet_baseline").isVisible(), false, "更多附加插件收起时隐藏降噪与语义判停");
-  // 收起备选主判停后在顶部选未下载的 TEN-VAD：自动展开 #voice-local-vad-alt、聚焦下载按钮，且不撑开 #voice-local-vad-more
+  // 收起备选主判停后在顶部选未下载的 TEN-VAD：自动展开 #voice-local-vad-alt、聚焦下载按钮
   await page.locator("#voice-local-vad-alt > summary").click();
   await page.waitForFunction(() => document.querySelector("#voice-local-vad-alt")?.open === false);
   await page.locator("#voice-builtin-mix-select-vad").selectOption("local:ten_vad");
   await page.waitForFunction(() => document.querySelector("#voice-local-vad-alt")?.open === true);
   await page.waitForFunction(() => document.activeElement?.id === "voice-local-download-ten_vad");
-  assert.equal(await page.locator("#voice-local-vad-more").getAttribute("open"), null, "定位未下载备选主判停不撑开附加插件折叠框");
   // 先填写同组未保存的镜像地址草稿，验证行内判停切换/插件勾选只局部提交，既不误提交也不冲掉草稿
   const mirrorInput = page.getByLabel("模型下载地址（留空用官方地址，支持镜像，下载均校验 SHA-256）");
   await mirrorInput.fill("https://mirror.example.test/models");
@@ -1175,43 +1177,24 @@ try {
   await page.locator("#voice-local-vad-action-note").filter({ hasText: "内置能量判停" }).waitFor();
   assert.deepEqual(last("voice_local_save").args.settings, { vad: false }, "右上角一键切回内置能量判停");
   assert.equal(await page.locator("#voice-builtin-mix-select-vad").inputValue(), "energy");
-  // 展开「更多附加插件」：勾选开关与选用降噪模型均当场保存生效，缺前提或未下载时统一显示黄色告警条而非矛盾绿条
-  await page.locator("#voice-local-vad-more > summary").click();
-  await page.locator("#voice-local-vad-more #voice-local-group-denoise #voice-local-denoise-toggle").waitFor();
-  await page.locator("#voice-local-vad-more #voice-local-group-turn #voice-local-turn-toggle").waitFor();
-  assert.match(await page.locator("#voice-local-vad-legend").innerText(), /同时只用一个.*判停附加插件.*可以同时开启/);
+  // 勾选「命令词抗噪」开关当场保存生效，未下载或缺本地判停前提时统一显示黄色告警条
+  assert.match(await page.locator("#voice-local-vad-legend").innerText(), /同时只用一个.*判停附加插件.*配合主判停一起工作/);
   const roles = await page.locator("#voice-local-group-vad .voice-role-tag").evaluateAll((tags) =>
     tags.map((tag) => [tag.closest("[id^=voice-local-group-]").id, tag.dataset.role]));
   assert.deepEqual(roles, [
     ["voice-local-group-vad", "replace"],
     ["voice-local-group-vad-more", "replace"],
     ["voice-local-group-kws", "addon"],
-    ["voice-local-group-denoise", "addon"],
-    ["voice-local-group-turn", "addon"],
   ]);
   assert.match(await page.locator("#voice-local-kws-note").innerText(), /要先启用本地主判停/);
-  assert.match(await page.locator("#voice-local-denoise-note").innerText(), /可与任何本地判停、本地识别同时开/);
-  assert.match(await page.locator("#voice-local-turn-note").innerText(), /包括能量判停/);
-  assert.equal(await page.locator("#voice-local-pick-gtcrn_simple").count(), 0, "没下载的降噪模型不能选用");
-  await page.locator("#voice-local-pick-dpdfnet_baseline").click();
-  await page.locator("#voice-local-vad-action-note").filter({ hasText: "已选中“DPDFNet 降噪”" }).waitFor();
-  await page.locator("#voice-local-group-denoise tr").filter({ hasText: "DPDFNet" }).getByText("已选，开启后使用").waitFor();
-  assert.deepEqual(last("voice_local_save").args.settings, { denoise_model: "dpdfnet_baseline" }, "选用降噪模型立即局部保存");
-  // 当前主判停为能量判停且识别为云端：开启已安装的 DPDFNet 降噪时缺本地判停/识别前提，提示条须为 warn 样式且不伪称已重启生效
-  await page.locator("#voice-local-denoise-toggle").check();
-  await page.locator("#voice-local-vad-action-note").filter({ hasText: "满足下方条件后自动生效" }).waitFor();
+  await page.locator("#voice-local-kws-toggle").check();
+  await page.locator("#voice-local-vad-action-note").filter({ hasText: "已开启“命令词抗噪”开关" }).waitFor();
   assert.match(await page.locator("#voice-local-vad-action-note").getAttribute("class"), /voice-hint--warn/);
-  assert.deepEqual(last("voice_local_save").args.settings, { denoise: true });
-  await page.locator("#voice-local-denoise-toggle").uncheck();
-  await page.locator("#voice-local-vad-action-note").filter({ hasText: "已关闭“前端降噪”" }).waitFor();
-  await page.locator("#voice-local-turn-toggle").check();
-  await page.locator("#voice-local-vad-action-note").filter({ hasText: "已开启“语义判停”开关" }).waitFor();
-  assert.match(await page.locator("#voice-local-vad-action-note").getAttribute("class"), /voice-hint--warn/);
-  await page.locator("#voice-local-turn-prereq").filter({ hasText: "尚未下载" }).waitFor();
-  assert.deepEqual(last("voice_local_save").args.settings, { turn: true }, "勾选附加插件立即局部保存");
-  await page.locator("#voice-local-turn-toggle").uncheck();
-  await page.locator("#voice-local-vad-action-note").filter({ hasText: "已关闭“语义判停”" }).waitFor();
-  assert.deepEqual(last("voice_local_save").args.settings, { turn: false });
+  await page.locator("#voice-local-kws-prereq").filter({ hasText: "拾音判停" }).waitFor();
+  assert.deepEqual(last("voice_local_save").args.settings, { kws: true }, "勾选附加插件立即局部保存");
+  await page.locator("#voice-local-kws-toggle").uncheck();
+  await page.locator("#voice-local-vad-action-note").filter({ hasText: "已关闭“命令词抗噪”" }).waitFor();
+  assert.deepEqual(last("voice_local_save").args.settings, { kws: false });
   await mirrorInput.fill("");
   assert.equal(await page.locator("#voice-group-local-models .voice-dirty").isVisible(), false, "清空测试镜像草稿后恢复干净态");
   if (process.env.VOICE_QA_DIR) await page.locator("#voice-local-group-vad").screenshot({ path: path.join(process.env.VOICE_QA_DIR, "voice-local-vad.png") });
@@ -2093,7 +2076,8 @@ try {
   const segWrapStyles = await page.locator("#voice-scheme-card-pipecat .voice-scheme-seg").evaluateAll((els) =>
     els.map((el) => getComputedStyle(el).whiteSpace),
   );
-  assert.ok(segWrapStyles.length === 5 && segWrapStyles.every((ws) => ws === "nowrap"), "每段模型键值整体 nowrap 不断开");
+  // n185 删除语义判停后，Pipecat 卡为 4 段（听 / 识别 / 说 / 大模型）
+  assert.ok(segWrapStyles.length === 4 && segWrapStyles.every((ws) => ws === "nowrap"), "每段模型键值整体 nowrap 不断开");
   assert.doesNotMatch(await page.locator("#voice-scheme-cards").innerText(), /｜/, "方案卡片不出现竖线分隔符");
   assert.equal(await page.locator("#voice-scheme-pub-moss_recommended").count(), 0, "MOSS 推荐不写外部公布速度");
   assert.match(await page.locator("#voice-scheme-real-moss_recommended").innerText(), /1\.7 秒.*2\.4 秒/, "MOSS 推荐展示小智真机实测参考");
@@ -2129,8 +2113,6 @@ try {
     vad: true,
     vad_model: "silero_vad_v6",
     kws: false,
-    denoise: false,
-    turn: false,
     asr: true,
     asr_model: "sense_voice",
     tts: true,

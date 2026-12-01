@@ -11,13 +11,12 @@
 //! 协议 3（NV8a）：识别解码选项与热词；流式中间文字；分段合成 `synthesize_stream` / `audio_chunk` / `done`。
 //! 协议 4（NV16）：固定 CampPlus 模型和独立声纹请求；embedding 负载为 f32le，附模型、维度、采样率和代次。
 //! 协议 5（n89）：新增请求取消 `Op::Cancel`，流式合成中途放弃时通知辅助程序停止排队与后续分段。
-//! 协议 6（n93）：新增 `AsrEngine::Qwen3Asr` / `AsrEngine::FireRedAsr2Ctc`、`TtsEngine::ZipVoice`、
-//! `GTCRN` 前端语音降噪（`Op::LoadDenoiser`）及 `SmartTurn v3` 尾音语义判停（`Op::LoadSmartTurn` / `Op::SmartTurnPredict`）。
+//! 协议 6（n93）：新增 `AsrEngine::Qwen3Asr` / `AsrEngine::FireRedAsr2Ctc` 与 `TtsEngine::ZipVoice`。
 //! 协议 7（n101）：流式合成可选 `short_opener`（快机器上短开场白先合成）；判停流可附带关键词检测（`Op::LoadKws`、`Reply::VadEvents::keywords`）。
-//! 协议 8（n110）：打开判停流 / 流式识别流回 [`Reply::Opened`]，如实说明这一路音频有没有先经前端降噪
-//! （[`DenoiseReport`]：用的哪个模型，或降噪器没建起来、改用原始音频的原因），供完整过程记录。
 //! 协议 9（n122）：新增 `TtsEngine::Vits`（单说话人中文 VITS，首个为 MOSS 原声模型 `moss_vits`）。
 //! 协议 10（n168）：新增 `AsrEngine::StreamingParaformer`（阿里 Paraformer 中英双语流式识别）。
+//! 协议 11（n184）：移除前端语音降噪，打开判停流 / 流式识别流统一返回 `Reply::Done`。
+//! 协议 12（n185）：移除尾音语义判停模型指令与回复。
 //! 辅助程序与桌面程序须一起升级，旧协议在握手时拒绝。
 
 use std::io::{self, Read, Write};
@@ -25,7 +24,7 @@ use std::io::{self, Read, Write};
 use serde::{Deserialize, Serialize};
 
 /// 协议版本：辅助程序与 MOSS 不一致时拒绝使用。
-pub const PROTOCOL_VERSION: u32 = 10;
+pub const PROTOCOL_VERSION: u32 = 12;
 
 /// NV16 fixed official CampPlus ONNX, acquired and hashed on 2026-10-11.
 /// ModelScope iic/speech_campplus_sv_zh-cn_16k-common v1.0.0: Apache-2.0.
@@ -250,17 +249,9 @@ pub enum Op {
         #[serde(default)]
         engine: TtsEngine,
     },
-    /// 加载前端语音降噪模型（GTCRN ONNX；空路径表示卸载）
-    LoadDenoiser {
-        model: String,
-    },
-    /// 加载尾音语义判停模型（SmartTurn v3.2 ONNX 目录或文件；空路径表示卸载）
-    LoadSmartTurn {
-        model: String,
-    },
     /// 加载命令词检测模型（协议 7；sherpa-onnx 关键词检测 zipformer 目录，空路径表示卸载）。
     /// 加载后每一路判停流顺带检测 `keywords`（每行“拼音声母韵母 @显示文字”，见 [`command_keywords_text`]），
-    /// 检测到的词随 [`Reply::VadEvents`] 的 `keywords` 返回。只在本地判停流上运行，送入原始音频（不降噪）。
+    /// 检测到的词随 [`Reply::VadEvents`] 的 `keywords` 返回。只在本地判停流上运行。
     LoadKws {
         dir: String,
         #[serde(default)]
@@ -324,10 +315,6 @@ pub enum Op {
     Cancel {
         target: u64,
     },
-    /// 预测尾音语义是否说完（协议 6：负载为 i16le 单声道 PCM）
-    SmartTurnPredict {
-        sample_rate: u32,
-    },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -335,22 +322,6 @@ pub struct Request {
     pub id: u64,
     #[serde(flatten)]
     pub op: Op,
-}
-
-/// 一路判停 / 识别流的前端降噪情况（协议 8，n110）：只描述事实，不含目录（模型只写文件名）。
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct DenoiseReport {
-    /// 这一路音频是否先经降噪再送判停 / 识别
-    pub applied: bool,
-    /// 降噪模型文件名（没配降噪时为空）
-    #[serde(default)]
-    pub model: String,
-    /// 降噪引擎：`gtcrn` / `dpdfnet`（没配降噪时为空）
-    #[serde(default)]
-    pub engine: String,
-    /// 配了降噪、但这一路降噪器没建起来的原因（这一路用原始音频）
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub error: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -370,10 +341,6 @@ pub enum Reply {
         asr: bool,
         tts: bool,
         #[serde(default)]
-        denoiser: bool,
-        #[serde(default)]
-        smart_turn: bool,
-        #[serde(default)]
         kws: bool,
     },
     Loaded {
@@ -392,15 +359,7 @@ pub enum Reply {
         utterance_generation: u64,
         format: String,
     },
-    SmartTurn {
-        probability: f32,
-        complete: bool,
-    },
     Done,
-    /// 判停流 / 流式识别流已打开（协议 8）：这一路音频的前端降噪情况
-    Opened {
-        denoise: DenoiseReport,
-    },
     VadEvents {
         events: Vec<VadEventKind>,
         /// 这段音频里检测到的命令词（显示文字，协议 7）
@@ -748,40 +707,6 @@ mod tests {
         assert_eq!(command_keyword_kind("问一下"), None);
         // “暂停”是可恢复的暂停，不能当停止类命令词走急停（n114）
         assert_eq!(command_keyword_kind("暂停"), None);
-        // 协议 8：打开判停 / 识别流时说明降噪情况；没出错时不带 error 字段
-        let opened = serde_json::to_value(Response {
-            id: 4,
-            reply: Reply::Opened {
-                denoise: DenoiseReport {
-                    applied: true,
-                    model: "gtcrn_simple.onnx".into(),
-                    engine: "gtcrn".into(),
-                    error: None,
-                },
-            },
-        })
-        .unwrap();
-        assert_eq!(
-            opened,
-            serde_json::json!({"id": 4, "kind": "opened", "denoise":
-                {"applied": true, "model": "gtcrn_simple.onnx", "engine": "gtcrn"}})
-        );
-        let failed: Response = serde_json::from_value(serde_json::json!(
-            {"id": 5, "kind": "opened", "denoise": {"applied": false, "model": "gtcrn_simple.onnx",
-                "engine": "gtcrn", "error": "降噪器没建起来"}}
-        ))
-        .unwrap();
-        assert_eq!(
-            failed.reply,
-            Reply::Opened {
-                denoise: DenoiseReport {
-                    applied: false,
-                    model: "gtcrn_simple.onnx".into(),
-                    engine: "gtcrn".into(),
-                    error: Some("降噪器没建起来".into()),
-                }
-            }
-        );
         let value = serde_json::to_value(Request {
             id: 2,
             op: Op::LoadAsr {
@@ -826,8 +751,8 @@ mod tests {
             VadParams::default()
         );
         assert_eq!(VadParams::for_engine(VadEngine::Ten).min_speech_ms, 100);
-        // 协议 6 新增变体往返验证（协议 7、8、9、10 起仍兼容这些请求）
-        assert_eq!(PROTOCOL_VERSION, 10);
+        // 协议新增变体往返验证（协议 12 起移除前端降噪与尾音语义判停，保留旧 Hello 帧解析以报告协议版本不匹配）
+        assert_eq!(PROTOCOL_VERSION, 12);
         let paraformer_asr: Request = serde_json::from_value(serde_json::json!({
             "id": 50,
             "op": "load_asr",
@@ -884,61 +809,17 @@ mod tests {
                 ..
             }
         ));
-        for req in [
-            Request {
-                id: 7,
-                op: Op::LoadDenoiser {
-                    model: "gtcrn.onnx".into(),
-                },
-            },
-            Request {
-                id: 8,
-                op: Op::LoadSmartTurn {
-                    model: "smart-turn".into(),
-                },
-            },
-            Request {
-                id: 9,
-                op: Op::SmartTurnPredict {
-                    sample_rate: 16_000,
-                },
-            },
-        ] {
-            let mut buf = Vec::new();
-            write_frame(&mut buf, &req, &[]).unwrap();
-            let (back, _): (Request, Vec<u8>) = read_frame(&mut buf.as_slice()).unwrap().unwrap();
-            assert_eq!(back, req);
-        }
         let hello: Response = serde_json::from_value(serde_json::json!({
             "id": 1,
             "kind": "hello",
-            "protocol": 6,
-            "version": "0.3.7",
+            "protocol": 10,
+            "version": "0.3.12",
             "vad": true,
             "asr": false,
             "tts": false
         }))
         .unwrap();
-        assert!(matches!(
-            hello.reply,
-            Reply::Hello {
-                denoiser: false,
-                smart_turn: false,
-                ..
-            }
-        ));
-        let st = Response {
-            id: 9,
-            reply: Reply::SmartTurn {
-                probability: 0.25,
-                complete: false,
-            },
-        };
-        let mut st_buf = Vec::new();
-        write_frame(&mut st_buf, &st, &[]).unwrap();
-        let (st_back, _): (Response, Vec<u8>) =
-            read_frame(&mut st_buf.as_slice()).unwrap().unwrap();
-        assert_eq!(st_back, st);
+        assert!(matches!(hello.reply, Reply::Hello { protocol: 10, .. }));
     }
 
     #[test]

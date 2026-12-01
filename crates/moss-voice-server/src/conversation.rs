@@ -37,7 +37,7 @@ macro_rules! plain_head {
 macro_rules! immutable_safety_rules {
     () => {
         "回答要简短、口语化，一般不超过三句话；不要使用 Markdown、列表和代码块，句子中间不要用表情符号，因为你的回答会被直接朗读出来。\
-像面对面聊天那样说话：开口就直接回答结论，不要先复述问题、说客套话，也不要硬塞“好，”“嗯，”拆成两三字的碎顿；回答只有一句短话时一口气自然说完，有两句以上或句子较长时，第一小句在六到十二个字处自然停顿断开，方便先开口播报；数字和单位写成能直接念出来的样子，不用括号、斜杠和英文缩写；要列举几样东西时用逗号连成一句话；一次只问一个问题；\
+像面对面聊天那样说话：开口就直接回答结论，不要先复述问题、说客套话，可以像真人聊天一样偶尔自然地带“好”“嗯”“行”这类口头小词，但不要每句都带，也不要单独说成一句；角色设定另有说话要求时以角色为准；按正常说话的节奏断句，不要为了快而故意在开头断开；数字和单位写成能直接念出来的样子，不用括号、斜杠和英文缩写；要列举几样东西时用逗号连成一句话；一次只问一个问题；\
 内容比较多时先说最要紧的一两句，再问要不要接着听。\
 用户的话是语音识别出来的，可能有同音错字或不完整，按最可能的意思理解，不要纠正用户的用词；确实听不明白就简短地请他再说一遍。\
 可以在整段回答的最开头放一个表情（😊 开心、🤔 思考、😮 惊讶、😢 难过），它只用来切换小智屏幕上的表情、不会被读出来；没有合适的就不放。\
@@ -284,23 +284,34 @@ impl ToolExecutor for NoTools {
 pub const STOP_OK_SPEECH: &str = "已发送停止请求，请确认设备状态。";
 /// 语音急停快通道失败后的固定反馈话术
 pub const STOP_ERR_SPEECH: &str = "停止请求发送失败，请使用设备急停按钮并检查连接。";
-/// 慢速外部信息查询工具（天气/新闻/联网搜索/RAGFlow 知识库）触发时的过渡垫音
-pub const SLOW_QUERY_FILLER: &str = "稍等，正在查询。";
-/// 慢速 AI 生图/刀路预览生成工具触发时的过渡垫音（仅预览生成，不涉及硬件动作）。
-/// 这类工具一定要几秒，拿到调用就先应一声（n113），所以写成口头应答而不是“稍等”。
-pub const SLOW_GENERATE_FILLER: &str = "好，我生成下预览。";
-/// n72 只读检查机器连接（串口 / 网络探测要几秒）时的过渡垫音（n113 起拿到调用就说）
-pub const SLOW_CHECK_FILLER: &str = "好，我看下机器。";
-/// 小智拍照看图（设备 MCP 的 `self.camera.take_photo`：拍照、上传、视觉模型回答，要几秒）时的过渡垫音（n113）
-pub const SLOW_LOOK_FILLER: &str = "好，我看一眼。";
-/// 等待提示方式（n178）：默认双短音柔和提示，也可切换为说一句“我想想”或关闭。
+/// 慢速外部信息查询工具（天气/新闻/联网搜索/RAGFlow 知识库）触发时的过渡垫音组（n186 随机挑一句，同会话连续不重复）
+pub const SLOW_QUERY_FILLER: &[&str] = &[
+    "稍等，正在查询。",
+    "我查一下。",
+    "好，我去查查。",
+    "我看看，查一下。",
+];
+/// 慢速 AI 生图/刀路预览生成工具触发时的过渡垫音组（仅预览生成，不涉及硬件动作）。
+/// 这类工具一定要几秒，拿到调用就先应一声（n113 / n186），所以写成口头应答而不是“稍等”。
+pub const SLOW_GENERATE_FILLER: &[&str] = &[
+    "好，我生成下预览。",
+    "我先做个预览。",
+    "好，预览这就做。",
+    "我来出个预览。",
+];
+/// n72 只读检查机器连接（串口 / 网络探测要几秒）时的过渡垫音组（n113 起拿到调用就说，n186 多说法轮换）
+pub const SLOW_CHECK_FILLER: &[&str] =
+    &["好，我看下机器。", "我查下机器状态。", "我看看机器那边。"];
+/// 小智拍照看图（设备 MCP 的 `self.camera.take_photo`：拍照、上传、视觉模型回答，要几秒）时的过渡垫音组（n113 / n186）
+pub const SLOW_LOOK_FILLER: &[&str] = &["好，我看一眼。", "让我看看。", "我瞧瞧。"];
+/// 等待提示方式（n178）：默认双短音柔和提示，也可切换为说一句（[`THINKING_WAIT_CUE`] 随机挑一句）或关闭。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum WaitCueStyle {
     /// 约 0.3 秒双短音柔和提示（约 -20 dBFS），不下发屏幕字幕、不记入 spoken / 历史
     #[default]
     Tone,
-    /// 播报预合成缓存短句 [`THINKING_WAIT_CUE`]（“我想想”）
+    /// 从预合成缓存随机播一句 [`THINKING_WAIT_CUE`]（同会话连续不重复）
     Voice,
     /// 不提示
     Off,
@@ -340,14 +351,167 @@ impl WaitCueStyle {
     }
 }
 
-/// 确认用户说完放行后，超过 3 秒尚未开始出字（或已出字再等 1 秒宽限仍未出声）时的语音提示语（n162 / n177 / n178，仅在 `WaitCueStyle::Voice` 下从预合成缓存读取）
-pub const THINKING_WAIT_CUE: &str = "我想想";
+/// 确认用户说完放行后，超过 3 秒尚未开始出字（或已出字再等 1 秒宽限仍未出声）时的语音提示语组
+/// （n162 / n177 / n178 / n186，仅在 `WaitCueStyle::Voice` 下从预合成缓存随机挑一句，同会话连续不重复）
+pub const THINKING_WAIT_CUE: &[&str] = &["我想想", "让我想想", "我琢磨一下", "这个我想想"];
+/// 判定文本是否属于 [`THINKING_WAIT_CUE`] 等待提示语组。
+pub fn is_thinking_wait_cue(text: &str) -> bool {
+    THINKING_WAIT_CUE.contains(&text)
+}
 /// 轻提示音在过程记录中的显示名称（n178）
 pub const THINKING_WAIT_CUE_TONE_LABEL: &str = "轻提示音";
 /// 放行后触发等待提示的默认等待时长（n178，3 秒）
 pub const THINKING_WAIT_CUE_DELAY: Duration = Duration::from_secs(3);
 /// 阈值时刻大模型已开始输出可见正文但尚未出声时的额外宽限时长（n177，1 秒）
 pub const THINKING_WAIT_CUE_GRACE: Duration = Duration::from_secs(1);
+
+/// 支持随机轮换、同会话内连续两次不重复的固定话术分组（n186）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PhraseGroup {
+    SlowQuery,
+    SlowGenerate,
+    SlowCheck,
+    SlowLook,
+    BackgroundQuery,
+    ThinkingWaitCue,
+    LlmSlowNoReply,
+}
+
+impl PhraseGroup {
+    pub const ALL: [Self; 7] = [
+        Self::SlowQuery,
+        Self::SlowGenerate,
+        Self::SlowCheck,
+        Self::SlowLook,
+        Self::BackgroundQuery,
+        Self::ThinkingWaitCue,
+        Self::LlmSlowNoReply,
+    ];
+
+    pub const fn phrases(self) -> &'static [&'static str] {
+        match self {
+            Self::SlowQuery => SLOW_QUERY_FILLER,
+            Self::SlowGenerate => SLOW_GENERATE_FILLER,
+            Self::SlowCheck => SLOW_CHECK_FILLER,
+            Self::SlowLook => SLOW_LOOK_FILLER,
+            Self::BackgroundQuery => BACKGROUND_QUERY_FILLER,
+            Self::ThinkingWaitCue => THINKING_WAIT_CUE,
+            Self::LlmSlowNoReply => LLM_SLOW_NO_REPLY,
+        }
+    }
+
+    pub fn contains(self, text: &str) -> bool {
+        self.phrases().contains(&text)
+    }
+
+    const fn slot(self) -> usize {
+        match self {
+            Self::SlowQuery => 0,
+            Self::SlowGenerate => 1,
+            Self::SlowCheck => 2,
+            Self::SlowLook => 3,
+            Self::BackgroundQuery => 4,
+            Self::ThinkingWaitCue => 5,
+            Self::LlmSlowNoReply => 6,
+        }
+    }
+}
+
+/// 会话级固定话术选择器（n186）：每次从对应分组随机挑一句，且同一会话内连续两次挑同一分组绝不重复。
+#[derive(Debug)]
+pub struct PhrasePicker {
+    inner: Mutex<PhrasePickerState>,
+}
+
+#[derive(Debug)]
+struct PhrasePickerState {
+    rng: u64,
+    last_picked: [Option<usize>; PhraseGroup::ALL.len()],
+}
+
+impl Default for PhrasePicker {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl PhrasePicker {
+    pub fn new() -> Self {
+        let mut bytes = [0u8; 8];
+        let seed = if getrandom::fill(&mut bytes).is_ok() {
+            u64::from_le_bytes(bytes)
+        } else {
+            use std::hash::{BuildHasher, Hasher};
+            std::collections::hash_map::RandomState::new()
+                .build_hasher()
+                .finish()
+        };
+        Self::with_seed(seed)
+    }
+
+    /// 用固定种子创建选择器（供单元测试复现确定序列，避免随机抖动）。
+    pub fn with_seed(seed: u64) -> Self {
+        Self {
+            inner: Mutex::new(PhrasePickerState {
+                rng: seed ^ 0x9E37_79B9_7F4A_7C15,
+                last_picked: [None; PhraseGroup::ALL.len()],
+            }),
+        }
+    }
+
+    pub fn pick(&self, group: PhraseGroup) -> &'static str {
+        let phrases = group.phrases();
+        debug_assert!(!phrases.is_empty());
+        let mut guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+        let r = splitmix64(&mut guard.rng) as usize;
+        let n = phrases.len();
+        let slot = group.slot();
+        let idx = match guard.last_picked[slot] {
+            Some(prev) if n > 1 && prev < n => (prev + 1 + (r % (n - 1))) % n,
+            _ => r % n,
+        };
+        guard.last_picked[slot] = Some(idx);
+        phrases[idx]
+    }
+
+    fn pick_ready<T>(
+        &self,
+        group: PhraseGroup,
+        mut ready: impl FnMut(&'static str) -> Option<T>,
+    ) -> Option<(&'static str, T)> {
+        let phrases = group.phrases();
+        let mut available: Vec<(usize, &'static str, T)> = phrases
+            .iter()
+            .copied()
+            .enumerate()
+            .filter_map(|(i, p)| ready(p).map(|val| (i, p, val)))
+            .collect();
+        if available.is_empty() {
+            return None;
+        }
+        let mut guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+        let r = splitmix64(&mut guard.rng) as usize;
+        let slot = group.slot();
+        if available.len() > 1
+            && let Some(prev) = guard.last_picked[slot]
+            && let Some(pos) = available.iter().position(|(i, _, _)| *i == prev)
+        {
+            available.remove(pos);
+        }
+        let pick_pos = r % available.len();
+        let (orig_idx, text, val) = available.swap_remove(pick_pos);
+        guard.last_picked[slot] = Some(orig_idx);
+        Some((text, val))
+    }
+}
+
+fn splitmix64(state: &mut u64) -> u64 {
+    *state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
+    let mut z = *state;
+    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    z ^ (z >> 31)
+}
 
 /// 按设备下行采样率生成约 0.30 秒柔和双短音（正弦波 + 余弦淡入淡出，峰值约 -20 dBFS = 满幅 10%）。
 pub fn generate_thinking_tone_pcm(sample_rate: u32) -> Pcm {
@@ -523,8 +687,12 @@ fn is_exit_phrase(text: &str, exit_words: &[String]) -> bool {
     false
 }
 
-/// 只读慢查询转到后台时说的话（n100）
-pub const BACKGROUND_QUERY_FILLER: &str = "我在后台查着，查好了告诉你。";
+/// 只读慢查询转到后台时说的话术组（n100 / n186 随机挑一句，同会话连续不重复）
+pub const BACKGROUND_QUERY_FILLER: &[&str] = &[
+    "我在后台查着，查好了告诉你。",
+    "这个要查一会儿，查好了叫你。",
+    "我后台查着，有结果跟你说。",
+];
 /// 转到后台的查询写给大模型的工具结果
 const BACKGROUND_TOOL_RESULT: &str = "已转到后台查询，结果出来后会主动告诉用户";
 /// 这一轮被打断时还没拿到结果的工具，补记进历史时写的结果（n114）：工具可能已经执行，大模型不能当它没发生
@@ -569,7 +737,7 @@ pub const SLOW_TOOL_FILLER_DELAY: Duration = Duration::from_millis(1000);
 /// 像人听到吩咐先应一声“好”再动手，省掉原来干等的 1 秒；联网搜索、天气这类查询常常 1 秒内就回，
 /// 仍等 [`SLOW_TOOL_FILLER_DELAY`] 还没回才说，快的时候不说废话。
 pub fn slow_tool_filler_delay(filler: &str) -> Duration {
-    if filler == SLOW_QUERY_FILLER {
+    if SLOW_QUERY_FILLER.contains(&filler) {
         SLOW_TOOL_FILLER_DELAY
     } else {
         Duration::ZERO
@@ -646,10 +814,14 @@ fn is_slow_generate_preview_call(call: &ToolCall) -> bool {
     }
 }
 
-/// 判定本轮工具调用是否需要先行播放缓存过渡垫音：
+/// 判定本轮工具调用是否需要先行播放缓存过渡垫音（返回对应的固定话术分组切片）：
 /// - 仅当整批调用全部属于慢速查询或慢速预览生成时才返回垫音；
 /// - 一旦包含任何控制、R3 审批、音乐或本地毫秒级快工具，一律返回 `None`。
-pub fn slow_tool_filler(calls: &[ToolCall]) -> Option<&'static str> {
+pub fn slow_tool_filler(calls: &[ToolCall]) -> Option<&'static [&'static str]> {
+    slow_tool_filler_group(calls).map(PhraseGroup::phrases)
+}
+
+pub(crate) fn slow_tool_filler_group(calls: &[ToolCall]) -> Option<PhraseGroup> {
     if calls.is_empty() {
         return None;
     }
@@ -668,13 +840,13 @@ pub fn slow_tool_filler(calls: &[ToolCall]) -> Option<&'static str> {
         }
     }
     if has_generate {
-        Some(SLOW_GENERATE_FILLER)
+        Some(PhraseGroup::SlowGenerate)
     } else if has_look {
-        Some(SLOW_LOOK_FILLER)
+        Some(PhraseGroup::SlowLook)
     } else if has_check {
-        Some(SLOW_CHECK_FILLER)
+        Some(PhraseGroup::SlowCheck)
     } else {
-        Some(SLOW_QUERY_FILLER)
+        Some(PhraseGroup::SlowQuery)
     }
 }
 
@@ -722,15 +894,18 @@ pub struct ConversationSettings {
 }
 
 pub(crate) const DEFAULT_ERROR_REPLY: &str = "抱歉，我这边出了点问题，请稍后再试";
-/// 大模型 8 秒完全无输出且无备用大模型时播报的大白话（n162）
-pub const LLM_SLOW_NO_REPLY: &str = "网络有点慢，这次没想出来，你再说一遍吧";
+/// 大模型 8 秒完全无输出且无备用大模型时播报的大白话组（n162 / n186 随机挑一句，同会话连续不重复）
+pub const LLM_SLOW_NO_REPLY: &[&str] = &[
+    "网络有点慢，这次没想出来，你再说一遍吧",
+    "刚才网络卡了一下，你再说一遍好吗",
+    "这次没接上，麻烦你再说一遍",
+];
 /// 断网 / 超时类报错话术：出这类错时云端合成多半也连不上，所以随固定话术在启动时预合成（见 `fixed_phrases`）。
 pub(crate) const LLM_TIMEOUT_REPLY: &str = "连接大模型超时";
 pub(crate) const LLM_OFFLINE_REPLY: &str = "连不上大模型，请检查网络";
 pub(crate) const ASR_TIMEOUT_REPLY: &str = "语音识别超时";
 pub(crate) const ASR_OFFLINE_REPLY: &str = "连不上语音识别，请检查网络";
-const NETWORK_ERROR_REPLIES: [&str; 5] = [
-    LLM_SLOW_NO_REPLY,
+const NETWORK_ERROR_REPLIES: [&str; 4] = [
     LLM_TIMEOUT_REPLY,
     LLM_OFFLINE_REPLY,
     ASR_TIMEOUT_REPLY,
@@ -746,10 +921,20 @@ pub(crate) enum ErrorStage {
 
 /// 把识别、大模型或工具超限错误映射为简短直白的口语播报（闭集静态中文短句，绝不拼入密钥、地址、IP 或服务方英文原文）。
 /// 调用方若自定义了非默认 `settings_reply`，优先保留自定义话术。
+#[cfg(test)]
 pub(crate) fn spoken_error_reply<'a>(
     settings_reply: &'a str,
     stage: ErrorStage,
     error: &ProviderError,
+) -> &'a str {
+    spoken_error_reply_with_picker(settings_reply, stage, error, None)
+}
+
+pub(crate) fn spoken_error_reply_with_picker<'a>(
+    settings_reply: &'a str,
+    stage: ErrorStage,
+    error: &ProviderError,
+    picker: Option<&PhrasePicker>,
 ) -> &'a str {
     use moss_voice_providers::DiagCategory;
     if settings_reply != DEFAULT_ERROR_REPLY {
@@ -791,7 +976,10 @@ pub(crate) fn spoken_error_reply<'a>(
     match stage {
         ErrorStage::Llm => {
             if error.first_token_timeout || has(&["没回应"]) {
-                LLM_SLOW_NO_REPLY
+                match picker {
+                    Some(picker) => picker.pick(PhraseGroup::LlmSlowNoReply),
+                    None => LLM_SLOW_NO_REPLY[0],
+                }
             } else if is_auth {
                 "大模型密钥无效或没权限"
             } else if is_quota {
@@ -878,15 +1066,6 @@ impl Default for ConversationSettings {
             tts_readings: Vec::new(),
         }
     }
-}
-
-/// n88 尾音语义判停提供方（如本地 Smart Turn v3）：评估截止停顿时刻最后不超过 8 秒音频的说完概率（`0.0..=1.0`）。
-pub trait TurnEndPredictor: Send + Sync {
-    fn predict_turn_end<'a>(
-        &'a self,
-        pcm: &'a [i16],
-        sample_rate: u32,
-    ) -> BoxFuture<'a, Option<f32>>;
 }
 
 /// n147 主语音合成失败类别：用于降级事件可见性、`turn_end` / `TurnDetail` 归因以及并发/限流时停用预取。
@@ -1040,8 +1219,6 @@ pub struct Conversation {
     pub jev_filter: Option<Arc<crate::jev::VoiceJevFilter>>,
     /// n59 当前说话角色；挂载后每轮用它的提示词代替 `settings.system_prompt`（可被语音或界面热切换）
     pub persona: Option<Arc<crate::persona::PersonaSwitch>>,
-    /// n88 尾音语义判停预测器；默认为空，开启后用于辅助评估用户停顿时是否意犹未尽。
-    pub turn_predictor: Option<Arc<dyn TurnEndPredictor>>,
     /// n105 完整过程记录（默认关）：开着时每轮把大模型请求 / 回复、工具完整结果经 [`TurnEvent::Trace`]
     /// 交给会话，由会话带上设备、会话与轮次写入 `logs/process-trace/`
     pub process_trace: Option<laser_runtime::ProcessTrace>,
@@ -1055,6 +1232,10 @@ pub struct Conversation {
     downlink_sample_rate: std::sync::atomic::AtomicU32,
     /// 测试用可控时钟钩子（默认 `None` 调真实 `local_clock_line()`）
     clock_override: Option<Arc<dyn Fn() -> String + Send + Sync>>,
+    /// 测试用可控固定话术随机种子（默认 `None` 使用操作系统随机源）
+    phrase_seed: Option<u64>,
+    /// 直接经 `spawn_turn` 发起、未由 `Session` 托管时的会话级话术选择器缓存（按 `session_id` 复用，上限 16）
+    standalone_pickers: Mutex<Vec<(String, Arc<PhrasePicker>)>>,
 }
 
 impl fmt::Debug for Conversation {
@@ -1094,14 +1275,44 @@ impl Conversation {
             context_extraction: None,
             jev_filter: None,
             persona: None,
-            turn_predictor: None,
             process_trace: None,
             cache: Mutex::new(Vec::new()),
             cache_epoch: std::sync::atomic::AtomicU64::new(0),
             wait_cue_style: std::sync::atomic::AtomicU8::new(initial_wait_style.to_u8()),
             downlink_sample_rate: std::sync::atomic::AtomicU32::new(24_000),
             clock_override: None,
+            phrase_seed: None,
+            standalone_pickers: Mutex::new(Vec::new()),
         }
+    }
+
+    /// 注入固定话术随机种子（供测试复现确定序列）。
+    pub fn with_phrase_seed(mut self, seed: u64) -> Self {
+        self.phrase_seed = Some(seed);
+        self
+    }
+
+    pub(crate) fn new_session_phrase_picker(&self) -> Arc<PhrasePicker> {
+        match self.phrase_seed {
+            Some(seed) => Arc::new(PhrasePicker::with_seed(seed)),
+            None => Arc::new(PhrasePicker::new()),
+        }
+    }
+
+    pub(crate) fn standalone_phrase_picker(&self, session_id: &str) -> Arc<PhrasePicker> {
+        let mut guard = self
+            .standalone_pickers
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        if let Some((_, existing)) = guard.iter().find(|(id, _)| id == session_id) {
+            return existing.clone();
+        }
+        let picker = self.new_session_phrase_picker();
+        if guard.len() >= 16 {
+            guard.remove(0);
+        }
+        guard.push((session_id.to_owned(), picker.clone()));
+        picker
     }
 
     #[cfg(test)]
@@ -1115,12 +1326,6 @@ impl Conversation {
             Some(clock) => clock(),
             None => local_clock_line(),
         }
-    }
-
-    /// 挂载 n88 尾音语义判停预测器（Smart Turn v3 等）。
-    pub fn with_turn_predictor(mut self, predictor: Arc<dyn TurnEndPredictor>) -> Self {
-        self.turn_predictor = Some(predictor);
-        self
     }
 
     /// 挂载 n59 说话角色：提示词随语音或界面切换即时更新。
@@ -1327,7 +1532,6 @@ impl Conversation {
             }
         };
         let pcm = Self::postprocess_fixed_pcm(pcm);
-        const MAX_SPEECH_CACHE_ENTRIES: usize = 32;
         if fallback_primary_err.is_none()
             && self.cache_epoch.load(std::sync::atomic::Ordering::Acquire) == epoch_before
             && let Ok(mut cache) = self.cache.lock()
@@ -1348,7 +1552,7 @@ impl Conversation {
     }
     /// 返回需要预合成缓存的高频固定话术清单（去重、过滤空白）。
     pub fn fixed_phrases(&self) -> Vec<String> {
-        let mut phrases = Vec::with_capacity(12);
+        let mut phrases = Vec::with_capacity(36);
         let mut push_unique = |text: &str| {
             let trimmed = text.trim();
             if !trimmed.is_empty() && !phrases.iter().any(|existing| existing == trimmed) {
@@ -1360,7 +1564,10 @@ impl Conversation {
         }
         push_unique(&self.settings.goodbye);
         if self.settings.error_reply == DEFAULT_ERROR_REPLY {
-            // 默认设置下出错改说具体原因（n116），旧的笼统话术不会再念；断网类原因要预合成，断网时才念得出来
+            // 默认设置下出错改说具体原因（n116 / n186），旧的笼统话术不会再念；断网与首字超时多说法要预合成，断网时才念得出来
+            for reply in LLM_SLOW_NO_REPLY {
+                push_unique(reply);
+            }
             for reply in NETWORK_ERROR_REPLIES {
                 push_unique(reply);
             }
@@ -1371,12 +1578,24 @@ impl Conversation {
         push_unique(STOP_ERR_SPEECH);
         push_unique(crate::tools::APPROVAL_SPEECH);
         push_unique(crate::tools::SUBMITTED_APPROVAL_SPEECH);
-        push_unique(SLOW_QUERY_FILLER);
-        push_unique(SLOW_GENERATE_FILLER);
-        push_unique(SLOW_CHECK_FILLER);
-        push_unique(SLOW_LOOK_FILLER);
-        push_unique(BACKGROUND_QUERY_FILLER);
-        push_unique(THINKING_WAIT_CUE);
+        for phrase in SLOW_QUERY_FILLER {
+            push_unique(phrase);
+        }
+        for phrase in SLOW_GENERATE_FILLER {
+            push_unique(phrase);
+        }
+        for phrase in SLOW_CHECK_FILLER {
+            push_unique(phrase);
+        }
+        for phrase in SLOW_LOOK_FILLER {
+            push_unique(phrase);
+        }
+        for phrase in BACKGROUND_QUERY_FILLER {
+            push_unique(phrase);
+        }
+        for phrase in THINKING_WAIT_CUE {
+            push_unique(phrase);
+        }
         phrases
     }
 
@@ -1411,6 +1630,9 @@ impl Conversation {
         self.cache.lock().map(|c| c.len()).unwrap_or(0)
     }
 }
+
+/// 固定话术内存合成缓存容量上限（覆盖全部固定与多说法预合成条目并预留动态缓冲，n186）。
+pub(crate) const MAX_SPEECH_CACHE_ENTRIES: usize = 64;
 
 /// 还在合成、送往会话的这一轮回答（送去朗读的正文，是否已朗读过内容），见 [`Turn::generate_split`]（n115）
 type PendingSpeech<'s> =
@@ -1649,8 +1871,6 @@ pub enum TurnEvent {
     TextReply(String),
     /// 识别结果（会话发 `stt`）
     Heard(String),
-    /// 尾音语义判停模型给出的说完概率（`0.0..=1.0`）
-    SmartTurnProb(f32),
     /// 原始识别结果与最终文本（供默认关闭的仅内存排障流与完整过程记录使用）：`homophone` 为同音纠正后的文字，
     /// `keyword` 为命令词模型改判时听到的命令类别（n110：同音纠正与命令词改判分开记）
     RawHeard {
@@ -1844,6 +2064,8 @@ struct Turn {
     tts_prefetch_disabled: Arc<TtsPrefetchGate>,
     /// n172 本会话上一轮可重说的回答（`None` 表示直接调用 `spawn_turn_gated` 的独立任务，回退从 `history` 提取）。
     repeatable_reply: Option<crate::session::RepeatableSlot>,
+    /// n186 本会话的固定话术随机不连重选择器。
+    phrase_picker: Arc<PhrasePicker>,
 }
 
 /// 命令词类别的中文名（完整过程记录用）。
@@ -2203,6 +2425,10 @@ impl Turn {
             .wait_cue_sent
     }
 
+    fn pick_phrase(&self, group: PhraseGroup) -> &'static str {
+        self.phrase_picker.pick(group)
+    }
+
     fn spawn_wait_cue_timer(&self) -> Option<AbortOnDrop<()>> {
         if self.device_silent || self.conversation.wait_cue_style() == WaitCueStyle::Off {
             return None;
@@ -2212,6 +2438,7 @@ impl Turn {
         let conversation = self.conversation.clone();
         let gate = self.gate.clone();
         let speech_gate = self.speech_gate.clone();
+        let phrase_picker = self.phrase_picker.clone();
         let events = self.events.clone();
         let turn_trace = self.turn_trace.clone();
         let context = self.context.clone();
@@ -2249,6 +2476,12 @@ impl Turn {
             } else {
                 delay
             };
+            {
+                let state = speech_gate.lock().unwrap_or_else(|p| p.into_inner());
+                if state.reply_or_filler_started || state.wait_cue_sent {
+                    return;
+                }
+            }
             let final_style = active_style();
             let (cue_text, pcm, trace_label) = match final_style {
                 WaitCueStyle::Tone => (
@@ -2257,10 +2490,14 @@ impl Turn {
                     THINKING_WAIT_CUE_TONE_LABEL,
                 ),
                 WaitCueStyle::Voice => {
-                    let Some(pcm) = conversation.cached_speech_if_ready(THINKING_WAIT_CUE) else {
+                    let Some((picked, pcm)) = phrase_picker
+                        .pick_ready(PhraseGroup::ThinkingWaitCue, |text| {
+                            conversation.cached_speech_if_ready(text)
+                        })
+                    else {
                         return;
                     };
-                    (Some(THINKING_WAIT_CUE.to_owned()), pcm, THINKING_WAIT_CUE)
+                    (Some(picked.to_owned()), pcm, picked)
                 }
                 WaitCueStyle::Off => return,
             };
@@ -2316,10 +2553,6 @@ impl Turn {
             return;
         }
         let _ = self.events.send(event);
-    }
-
-    fn trace_smart_turn(&self, data: Value) {
-        self.emit_trace("smart_turn", data);
     }
 
     fn fallback_model_name(&self) -> Option<String> {
@@ -3002,16 +3235,7 @@ impl Turn {
         stream: Option<AsrStream>,
     ) -> Result<String, ProviderError> {
         if let Some(stream) = stream {
-            let denoise = stream.denoise_slot();
-            let finished = stream.finish().await;
-            // 只在流式识别成功时记（失败改整段识别时这一路的降噪情况与最终文字无关）；会话在中间结果时已取走的不重复记
-            if finished.is_ok()
-                && self.trace_on()
-                && let Some(report) = denoise.lock().ok().and_then(|mut slot| slot.take())
-            {
-                self.emit_trace("denoise", crate::audio::denoise_trace("识别", &report));
-            }
-            match finished {
+            match stream.finish().await {
                 Ok(text) => return Ok(text),
                 Err(error) => self.send(TurnEvent::Warning(
                     error.prefixed("流式识别失败，改用整段识别："),
@@ -3592,7 +3816,12 @@ impl Turn {
             Ok(reply) if !reply.text.trim().is_empty() => vec![ChatMessage::assistant(reply.text)],
             Ok(_) => Vec::new(),
             Err(error) => {
-                let reply_text = spoken_error_reply(&settings.error_reply, ErrorStage::Llm, &error);
+                let reply_text = spoken_error_reply_with_picker(
+                    &settings.error_reply,
+                    ErrorStage::Llm,
+                    &error,
+                    Some(&self.phrase_picker),
+                );
                 self.send(TurnEvent::Failed(error));
                 self.speak_fixed(reply_text).await;
                 if spoke && !streamed.trim().is_empty() {
@@ -3616,25 +3845,6 @@ impl Turn {
         history: Vec<ChatMessage>,
     ) {
         let settings = &self.conversation.settings;
-        let mut smart_turn_task = if self
-            .gate
-            .as_ref()
-            .is_some_and(|g| g.speculative && !g.hold_llm)
-            && !pcm.is_empty()
-            && sample_rate > 0
-            && let Some(predictor) = self.conversation.turn_predictor.clone()
-        {
-            let max_samples = (sample_rate as usize).saturating_mul(8);
-            let tail = pcm[pcm.len().saturating_sub(max_samples)..].to_vec();
-            // 推理耗时在任务里量（不含识别与命令词等待），随结果一起交回
-            Some(tokio::spawn(async move {
-                let began = Instant::now();
-                let prob = predictor.predict_turn_end(&tail, sample_rate).await;
-                (prob, began.elapsed().as_millis() as u64)
-            }))
-        } else {
-            None
-        };
         let identity = if self.simulated {
             None
         } else {
@@ -3647,10 +3857,12 @@ impl Turn {
         let text = match self.transcribe(&pcm, sample_rate, stream).await {
             Ok(text) => text,
             Err(error) => {
-                if let Some(task) = smart_turn_task.take() {
-                    task.abort();
-                }
-                let reply_text = spoken_error_reply(&settings.error_reply, ErrorStage::Asr, &error);
+                let reply_text = spoken_error_reply_with_picker(
+                    &settings.error_reply,
+                    ErrorStage::Asr,
+                    &error,
+                    Some(&self.phrase_picker),
+                );
                 self.send(TurnEvent::MarkTurnFailed);
                 self.send(TurnEvent::Failed(error));
                 self.speak_fixed(reply_text).await;
@@ -3662,7 +3874,7 @@ impl Turn {
             }
         };
         self.timing("final_asr");
-        self.answer_from_text(text, history, smart_turn_task, identity, loudness)
+        self.answer_from_text(text, history, identity, loudness)
             .await;
     }
 
@@ -3672,7 +3884,6 @@ impl Turn {
         &self,
         raw_text: String,
         mut history: Vec<ChatMessage>,
-        mut smart_turn_task: Option<tokio::task::JoinHandle<(Option<f32>, u64)>>,
         mut identity: Option<crate::person_context::IdentityTask>,
         loudness: Option<crate::audio::UtteranceLoudness>,
     ) {
@@ -3694,9 +3905,6 @@ impl Turn {
             || crate::fast::is_noise_filler(&text)
             || template_artifact
         {
-            if let Some(task) = smart_turn_task.take() {
-                task.abort();
-            }
             if self.trace_on() {
                 // 被丢掉的识别结果也如实记下原文和原因（不进识别结果那一步，不交给大模型）
                 let reason = if template_artifact {
@@ -3732,9 +3940,6 @@ impl Turn {
             && !crate::fast::is_explicitly_addressed_or_command(&text)
             && let Some(level) = loudness.filter(|l| l.is_ultra_faint_far_field())
         {
-            if let Some(task) = smart_turn_task.take() {
-                task.abort();
-            }
             let _ = identity.take();
             if self.trace_on() {
                 self.emit_trace(
@@ -3758,59 +3963,6 @@ impl Turn {
             self.send(TurnEvent::Route("not_for_me"));
             self.send(TurnEvent::NotForMe);
             return;
-        }
-        if is_stop_or_exit {
-            let had_task = smart_turn_task.take().inspect(|t| t.abort()).is_some();
-            if had_task || self.conversation.turn_predictor.is_some() {
-                self.trace_smart_turn(serde_json::json!({
-                    "reason": "是停止 / 退出说法，不等语义判停、立即处理",
-                }));
-            }
-        } else if let Some(mut task) = smart_turn_task.take() {
-            const SMART_TURN_BUDGET: Duration = Duration::from_millis(250);
-            let waiting = Instant::now();
-            match tokio::time::timeout(SMART_TURN_BUDGET, &mut task).await {
-                Ok(Ok((Some(prob), inference_ms))) if prob.is_finite() => {
-                    let prob = prob.clamp(0.0, 1.0);
-                    self.timing("smart_turn");
-                    self.trace_smart_turn(serde_json::json!({
-                        "probability": prob,
-                        "elapsed_ms": inference_ms,
-                        "waited_after_asr_ms": waiting.elapsed().as_millis() as u64,
-                    }));
-                    self.send(TurnEvent::SmartTurnProb(prob));
-                }
-                outcome => {
-                    task.abort();
-                    let (reason, inference_ms) = match outcome {
-                        Err(_) => (
-                            format!(
-                                "识别完后再等 {} ms 仍没算完，超出时间预算已放弃",
-                                SMART_TURN_BUDGET.as_millis()
-                            ),
-                            None,
-                        ),
-                        Ok(Ok((Some(_), ms))) => {
-                            ("模型给出的概率不是有效数字".to_owned(), Some(ms))
-                        }
-                        Ok(Ok((None, ms))) => ("模型没给出结果（出错或超时）".to_owned(), Some(ms)),
-                        Ok(Err(_)) => ("判停任务异常结束".to_owned(), None),
-                    };
-                    self.trace_smart_turn(serde_json::json!({
-                        "reason": reason,
-                        "elapsed_ms": inference_ms,
-                        "waited_after_asr_ms": waiting.elapsed().as_millis() as u64,
-                        "budget_ms": SMART_TURN_BUDGET.as_millis() as u64,
-                    }));
-                }
-            }
-        } else if self.conversation.turn_predictor.is_some() {
-            let reason = if self.gate.as_ref().is_some_and(|g| g.hold_llm) {
-                "插话待判轮次，不跑尾音语义判停"
-            } else {
-                "非静音判停抢跑（按键说话或设备已结束拾音），不用语义判停"
-            };
-            self.trace_smart_turn(serde_json::json!({"reason": reason}));
         }
         if self.trace_on() {
             // 识别原文 → 同音纠正 → 命令词改判，在发生当刻先于后续 Jev / 大模型请求写入（n110）
@@ -4155,8 +4307,12 @@ impl Turn {
                         // 首轮 0 字失败：不把孤立的用户问句写进历史，保留未提交的照片供用户重说时沿用
                         messages.truncate(first_new);
                     }
-                    let reply_text =
-                        spoken_error_reply(&settings.error_reply, ErrorStage::Llm, &error);
+                    let reply_text = spoken_error_reply_with_picker(
+                        &settings.error_reply,
+                        ErrorStage::Llm,
+                        &error,
+                        Some(&self.phrase_picker),
+                    );
                     self.send(TurnEvent::MarkTurnFailed);
                     self.send(TurnEvent::Failed(error));
                     self.speak_fixed(reply_text).await;
@@ -4201,8 +4357,12 @@ impl Turn {
                     format!("工具调用超过 {} 轮，已停止", settings.max_tool_rounds),
                 )
                 .hint("大模型反复调用工具没有收尾：换个说法再试，或换一个更擅长工具调用的模型");
-                let reply_text =
-                    spoken_error_reply(&settings.error_reply, ErrorStage::ToolLimit, &error);
+                let reply_text = spoken_error_reply_with_picker(
+                    &settings.error_reply,
+                    ErrorStage::ToolLimit,
+                    &error,
+                    Some(&self.phrase_picker),
+                );
                 self.send(TurnEvent::MarkTurnFailed);
                 self.send(TurnEvent::Failed(error));
                 self.speak_fixed(reply_text).await;
@@ -4321,6 +4481,7 @@ impl Turn {
                             .collect()
                     }),
                     Err(_) => {
+                        let bg_filler = self.pick_phrase(PhraseGroup::BackgroundQuery);
                         self.mark_reply_or_filler_started();
                         self.send(TurnEvent::Background(running));
                         self.send(TurnEvent::ToolsFinished(
@@ -4330,12 +4491,12 @@ impl Turn {
                                 .map(|call| (call.id.clone(), BACKGROUND_TOOL_RESULT.to_owned()))
                                 .collect(),
                         ));
-                        self.speak_fixed(BACKGROUND_QUERY_FILLER).await;
+                        self.speak_fixed(bg_filler).await;
                         for call in &reply.tool_calls {
                             messages
                                 .push(ChatMessage::tool(call.id.clone(), BACKGROUND_TOOL_RESULT));
                         }
-                        messages.push(ChatMessage::assistant(BACKGROUND_QUERY_FILLER));
+                        messages.push(ChatMessage::assistant(bg_filler));
                         break;
                     }
                 }
@@ -4343,11 +4504,15 @@ impl Turn {
                 && !filler_spoken
                 && !self.wait_cue_sent()
                 && rounds == 1
-                && let Some(filler) = slow_tool_filler(&reply.tool_calls)
+                && let Some(filler_group) = slow_tool_filler_group(&reply.tool_calls)
             {
                 let running = self.run_tools(&reply.tool_calls);
                 tokio::pin!(running);
-                let delay = slow_tool_filler_delay(filler);
+                let delay = if filler_group == PhraseGroup::SlowQuery {
+                    SLOW_TOOL_FILLER_DELAY
+                } else {
+                    Duration::ZERO
+                };
                 let early = if delay.is_zero() {
                     None
                 } else {
@@ -4360,6 +4525,7 @@ impl Turn {
                         if self.wait_cue_sent() {
                             running.await
                         } else {
+                            let filler = self.pick_phrase(filler_group);
                             filler_spoken = true;
                             self.mark_reply_or_filler_started();
                             let (_, outcomes) = tokio::join!(self.speak_fixed(filler), running);
@@ -4549,7 +4715,7 @@ pub struct TurnGate {
     pub release: tokio::sync::watch::Receiver<bool>,
     /// 这一轮“开始执行工具”与“被会话作废重来”只能发生其一（见 [`ToolLatch`]）
     pub tool_latch: Arc<ToolLatch>,
-    /// 这一轮是在静音判停时抢跑开始的（只有这种轮次才需要语义判停辅助决定还要等多久）
+    /// 这一轮是在静音判停时抢跑开始的
     pub speculative: bool,
     /// 为真时连大模型请求也等放行（对正在播的回答的插话：先只做识别）；
     /// 为假时只有大模型发起的工具调用等放行
@@ -4648,6 +4814,7 @@ pub fn spawn_turn_gated(
         None,
         Arc::new(TtsPrefetchGate::default()),
         None,
+        None,
     )
 }
 
@@ -4665,6 +4832,7 @@ pub(crate) fn spawn_turn_traced(
     live_bench_window: Option<Arc<dyn Fn() -> bool + Send + Sync>>,
     tts_prefetch_disabled: Arc<TtsPrefetchGate>,
     repeatable_reply: Option<crate::session::RepeatableSlot>,
+    phrase_picker: Option<Arc<PhrasePicker>>,
 ) -> (
     tokio::task::JoinHandle<()>,
     tokio::sync::mpsc::UnboundedReceiver<TurnEvent>,
@@ -4685,6 +4853,8 @@ pub(crate) fn spawn_turn_traced(
             ..
         }
     );
+    let phrase_picker =
+        phrase_picker.unwrap_or_else(|| conversation.standalone_phrase_picker(&context.session_id));
     let turn = Turn {
         conversation,
         context,
@@ -4706,6 +4876,7 @@ pub(crate) fn spawn_turn_traced(
         tts_fallen_back: std::sync::atomic::AtomicBool::new(false),
         tts_prefetch_disabled,
         repeatable_reply,
+        phrase_picker,
     };
     let handle = tokio::spawn(async move {
         match input {
@@ -4730,9 +4901,7 @@ pub(crate) fn spawn_turn_traced(
                 sample_rate,
                 stream,
             } => turn.answer(pcm, sample_rate, stream, history).await,
-            TurnInput::Text { text, .. } => {
-                turn.answer_from_text(text, history, None, None, None).await
-            }
+            TurnInput::Text { text, .. } => turn.answer_from_text(text, history, None, None).await,
             TurnInput::Report { question, results } => {
                 turn.report(question, results, history).await
             }

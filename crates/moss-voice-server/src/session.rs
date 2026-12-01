@@ -386,8 +386,6 @@ struct ActiveTurn {
     pending_photo: Option<ChatMessage>,
     /// 识别出的用户原话（打断时记入历史）
     user: Option<String>,
-    /// 尾音语义判停预测的说完概率（`0.0..=1.0`）
-    smart_turn_prob: Option<f32>,
     /// 已向设备发出 sentence_start 的句子（不是仅合成或排队的句子）。
     spoken: Vec<String>,
     /// `spoken` 每段从这一轮第几帧开始播（一一对应），打断时据此估算用户实际听到哪个字
@@ -1040,6 +1038,8 @@ struct Session<'a> {
     speaking_timer_turn: Option<u64>,
     /// n147 / n150 本会话的“下一句提前合成”预取闸门（限流暂停，冷却到期或 `end_conversation` 恢复）
     tts_prefetch_disabled: Arc<crate::conversation::TtsPrefetchGate>,
+    /// n186 本会话的固定话术随机不连重选择器
+    phrase_picker: Arc<crate::conversation::PhrasePicker>,
 }
 
 /// n70 完工 / 急停全屏画面停留多久（雕刻时的刀路卡最多再挡 5 秒，固件计时到了才露出底下的完工画面）。

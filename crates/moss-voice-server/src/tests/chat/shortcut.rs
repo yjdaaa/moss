@@ -498,11 +498,15 @@ async fn prewarm_speech_cache_and_slow_tool_filler_respect_safety_boundaries() {
     assert!(phrases.contains(&STOP_OK_SPEECH.to_owned()));
     assert!(phrases.contains(&STOP_ERR_SPEECH.to_owned()));
     assert!(phrases.contains(&crate::tools::APPROVAL_SPEECH.to_owned()));
-    assert!(phrases.contains(&SLOW_QUERY_FILLER.to_owned()));
-    assert!(phrases.contains(&SLOW_GENERATE_FILLER.to_owned()));
+    for phrase in SLOW_QUERY_FILLER {
+        assert!(phrases.iter().any(|p| p == phrase), "{phrase}");
+    }
+    for phrase in SLOW_GENERATE_FILLER {
+        assert!(phrases.iter().any(|p| p == phrase), "{phrase}");
+    }
 
     let warmed = conversation.prewarm_cache().await;
-    // FakeTts 对含“失败”字样的 STOP_ERR_SPEECH 模拟合成报错，验证单条失败不阻断其余 8 条预热
+    // FakeTts 对含“失败”字样的 STOP_ERR_SPEECH 模拟合成报错，验证单条失败不阻断其余全部条目预热
     assert_eq!(warmed, phrases.len() - 1);
     let count_after_prewarm = tts.said.lock().unwrap().len();
     assert_eq!(count_after_prewarm, phrases.len());
@@ -512,7 +516,7 @@ async fn prewarm_speech_cache_and_slow_tool_filler_respect_safety_boundaries() {
         session_id: "s-cache".into(),
     };
 
-    // 触发慢查询：应先收到缓存垫音 "稍等，正在查询。"，再收到模型最终回答；且垫音不写入历史且不重调 TTS
+    // 触发慢查询：应先收到缓存垫音（属于 SLOW_QUERY_FILLER 组），再收到模型最终回答；且垫音不写入历史且不重调 TTS
     let (h1, mut rx1) = spawn_turn(
         conversation.clone(),
         ctx.clone(),
@@ -534,18 +538,17 @@ async fn prewarm_speech_cache_and_slow_tool_filler_respect_safety_boundaries() {
         }
     }
     h1.await.unwrap();
-    assert_eq!(
-        spoken1,
-        vec![
-            SLOW_QUERY_FILLER.to_owned(),
-            "今天天气晴朗，".to_owned(),
-            "25度。".to_owned()
-        ]
-    );
+    assert_eq!(spoken1.len(), 3, "{spoken1:?}");
     assert!(
-        !history1
-            .iter()
-            .any(|m| m.content.as_deref() == Some(SLOW_QUERY_FILLER)),
+        SLOW_QUERY_FILLER.contains(&spoken1[0].as_str()),
+        "首句须来自慢查询垫音组：{spoken1:?}"
+    );
+    assert_eq!(&spoken1[1..], ["今天天气晴朗，", "25度。"]);
+    assert!(
+        !history1.iter().any(|m| m
+            .content
+            .as_deref()
+            .is_some_and(|c| SLOW_QUERY_FILLER.contains(&c))),
         "过渡垫音不得写入对话历史"
     );
     // TTS 只多合成了模型最终回答切出的 2 句，垫音直接命中预热缓存
@@ -620,12 +623,17 @@ async fn known_slow_tools_answer_at_once_while_quick_queries_stay_quiet() {
         slow_tool_filler(&[mk_call("device__self_camera_take_photo", "{}")]),
         Some(SLOW_LOOK_FILLER)
     );
-    assert_eq!(
-        slow_tool_filler_delay(SLOW_QUERY_FILLER),
-        SLOW_TOOL_FILLER_DELAY
-    );
-    for filler in [SLOW_GENERATE_FILLER, SLOW_CHECK_FILLER, SLOW_LOOK_FILLER] {
-        assert_eq!(slow_tool_filler_delay(filler), Duration::ZERO, "{filler}");
+    for filler in SLOW_QUERY_FILLER {
+        assert_eq!(
+            slow_tool_filler_delay(filler),
+            SLOW_TOOL_FILLER_DELAY,
+            "{filler}"
+        );
+    }
+    for group in [SLOW_GENERATE_FILLER, SLOW_CHECK_FILLER, SLOW_LOOK_FILLER] {
+        for filler in group {
+            assert_eq!(slow_tool_filler_delay(filler), Duration::ZERO, "{filler}");
+        }
     }
 
     struct TimedTools {
@@ -686,8 +694,8 @@ async fn known_slow_tools_answer_at_once_while_quick_queries_stay_quiet() {
         device_id: "d-filler".into(),
         session_id: "s-filler".into(),
     };
-    // 两个工具都只要 400 ms：生成预览照样先应一声，查询不说垫音
-    for expect in [vec![SLOW_GENERATE_FILLER, "预览好了。"], vec!["查到了。"]] {
+    // 两个工具都只要 400 ms：生成预览照样先应一声（属于 SLOW_GENERATE_FILLER），查询不说垫音
+    for expect_filler in [true, false] {
         let (handle, mut rx) = spawn_turn(
             conversation.clone(),
             ctx.clone(),
@@ -702,7 +710,7 @@ async fn known_slow_tools_answer_at_once_while_quick_queries_stay_quiet() {
         let mut spoken = Vec::new();
         while let Some(ev) = rx.recv().await {
             if let TurnEvent::Speech { text, .. } = ev {
-                if text == SLOW_GENERATE_FILLER {
+                if SLOW_GENERATE_FILLER.contains(&text.as_str()) {
                     assert!(
                         !done.load(Ordering::SeqCst),
                         "生成预览的垫音要在工具跑完之前说出来"
@@ -712,7 +720,16 @@ async fn known_slow_tools_answer_at_once_while_quick_queries_stay_quiet() {
             }
         }
         handle.await.unwrap();
-        assert_eq!(spoken, expect);
+        if expect_filler {
+            assert_eq!(spoken.len(), 2, "{spoken:?}");
+            assert!(
+                SLOW_GENERATE_FILLER.contains(&spoken[0].as_str()),
+                "{spoken:?}"
+            );
+            assert_eq!(spoken[1], "预览好了。");
+        } else {
+            assert_eq!(spoken, vec!["查到了。"]);
+        }
     }
 }
 

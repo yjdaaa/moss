@@ -29,10 +29,6 @@ pub trait Vad: Send {
     fn engine(&self) -> String {
         ENERGY_VAD_LABEL.to_owned()
     }
-    /// 本地模型辅助程序报告的这一路判停流降噪情况（新开一路判停流后有一次；取走后清空）。
-    fn take_denoise(&mut self) -> Option<moss_voice_providers::local::DenoiseReport> {
-        None
-    }
 }
 
 /// 能量判停在完整过程记录里的称呼。
@@ -71,7 +67,6 @@ pub struct LocalVad {
     in_speech: bool,
     notice: Option<String>,
     label: String,
-    denoise: Option<moss_voice_providers::local::DenoiseReport>,
 }
 
 static NEXT_STREAM: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
@@ -91,9 +86,7 @@ impl LocalVad {
         label: String,
     ) -> Result<Self, String> {
         let stream = NEXT_STREAM.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        let denoise = helper
-            .vad_open_report(stream)
-            .map_err(|error| error.message)?;
+        helper.vad_open(stream).map_err(|error| error.message)?;
         Ok(Self {
             helper,
             stream: Some(stream),
@@ -102,7 +95,6 @@ impl LocalVad {
             in_speech: false,
             notice: None,
             label,
-            denoise,
         })
     }
 
@@ -112,8 +104,6 @@ impl LocalVad {
             self.helper.vad_close(stream);
         }
         self.fallback.reset();
-        // 改用能量判停后这一路不再经降噪：之前那份“已降噪”的报告作废，不能再交出去
-        self.denoise = None;
         self.notice = Some(format!("本地判停出错，本会话改用能量判停：{reason}"));
     }
 }
@@ -176,10 +166,9 @@ impl Vad for LocalVad {
             self.helper.vad_close(stream);
         }
         let stream = NEXT_STREAM.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        match self.helper.vad_open_report(stream) {
-            Ok(denoise) => {
+        match self.helper.vad_open(stream) {
+            Ok(()) => {
                 self.stream = Some(stream);
-                self.denoise = denoise;
             }
             Err(error) => self.fail(error.message),
         }
@@ -195,10 +184,6 @@ impl Vad for LocalVad {
         } else {
             self.label.clone()
         }
-    }
-
-    fn take_denoise(&mut self) -> Option<moss_voice_providers::local::DenoiseReport> {
-        self.denoise.take()
     }
 }
 
@@ -517,15 +502,6 @@ mod tests {
                                 keywords: Vec::new(),
                             }
                         }
-                        // 协议 8：打开判停流时报告这一路已降噪
-                        Op::VadOpen { .. } => Reply::Opened {
-                            denoise: moss_voice_local_proto::DenoiseReport {
-                                applied: true,
-                                model: "gtcrn_simple.onnx".into(),
-                                engine: "gtcrn".into(),
-                                error: None,
-                            },
-                        },
                         _ => Reply::Done,
                     };
                     if write_frame(
@@ -563,8 +539,6 @@ mod tests {
                 "只支持 16 kHz"
             );
             let mut vad = factory.create(RATE, &VadConfig::default()).unwrap();
-            assert!(vad.take_denoise().is_some_and(|report| report.applied));
-            assert!(vad.take_denoise().is_none(), "每一路只交一次");
             assert_eq!(vad.engine(), "本地判停");
             let frame = silence(RATE, 60);
             assert!(vad.accept(&frame).is_empty());
@@ -614,8 +588,6 @@ mod tests {
             assert_eq!(events, vec![VadEvent::SpeechStart, VadEvent::SpeechEnd]);
             let notice = vad.take_notice().unwrap();
             assert!(notice.contains("改用能量判停"), "{notice}");
-            // n110 复审 5①：改用能量判停后，打开时那份“已降噪”的报告作废，不再交出
-            assert!(vad.take_denoise().is_none());
             assert!(
                 vad.engine().starts_with(ENERGY_VAD_LABEL),
                 "{}",

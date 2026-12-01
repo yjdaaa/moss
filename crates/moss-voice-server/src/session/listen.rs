@@ -270,24 +270,11 @@ impl<'a> Session<'a> {
             &cleaned_interim,
             &conversation.settings.asr_corrections,
         );
-        if self.trace_handle().is_some() {
-            // 识别流的降噪情况（辅助程序打开流时报告）在第一个中间结果时记下，按真实先后排在中间文字之前
-            let denoise = match &self.phase {
-                Phase::Listening(listening) => listening
-                    .stream
-                    .as_ref()
-                    .and_then(|(stream, _)| stream.take_denoise()),
-                _ => None,
-            };
-            if let Some(report) = denoise {
-                self.trace_record("denoise", crate::audio::denoise_trace("识别", &report));
-            }
-            if !interim.trim().is_empty() {
-                self.trace_record(
-                    "interim",
-                    serde_json::json!({"text": interim, "corrected": corrected}),
-                );
-            }
+        if self.trace_handle().is_some() && !interim.trim().is_empty() {
+            self.trace_record(
+                "interim",
+                serde_json::json!({"text": interim, "corrected": corrected}),
+            );
         }
         if crate::fast::is_stop(&corrected) {
             self.pending_listen_stop = false;
@@ -759,7 +746,7 @@ impl<'a> Session<'a> {
         frame: Result<crate::audio::worker::VadFrame, String>,
     ) -> Result<(), String> {
         let mut frame = frame?;
-        // 判停线程交来的事实（判停方式、跳过的帧、降噪情况）与出错提示：不论此刻处于哪个阶段都如实记下
+        // 判停线程交来的事实（判停方式、跳过的帧）与出错提示：不论此刻处于哪个阶段都如实记下
         let notes = std::mem::take(&mut frame.trace);
         if !notes.is_empty() {
             self.trace_vad_notes(notes);

@@ -94,12 +94,11 @@ export function localJevRuntimeView(runtime) {
 const LOCAL_BUSY_STATES = new Set(["downloading", "preparing_runtime", "waiting_runtime", "verifying", "installing"]);
 
 /**
- * 叠加功能缺前提时的提示（n130 / n181）：命令词抗噪跑在本地判停上，前端降噪只作用于本地判停与本地识别；
+ * 叠加功能缺前提时的提示（n130 / n181）：命令词抗噪跑在本地判停上；
  * 传入 `models` 时若已开启某插件但对应模型尚未下载，也提前写明需下载后生效。前提满足或不是这类功能时返回空串。
  */
 export function localAddonPrereqNote(kind, form, models = null) {
   if (kind === "kws" && !form?.vad) return "当前“拾音判停”没用本地模型，勾上也不生效：请先在上方切换一个本地判停引擎";
-  if (kind === "denoise" && !form?.vad && !form?.asr) return "当前“拾音判停”和“语音识别”都没用本地模型，勾上也不生效：请先把其中一个换成本地模型";
   if (form?.[kind] && Array.isArray(models)) {
     const selectedId = form?.[`${kind}_model`];
     const target = models.find((m) => m.kind === kind && m.id === selectedId) || models.find((m) => m.kind === kind);
@@ -148,12 +147,10 @@ export function localModelDeleteText(model, models, local) {
   return `删除本地模型“${label}”？${extra}需要时可以重新下载。`;
 }
 
-/** 本地模型的七个类别与默认模型（判停 / 识别 / 合成由顶部下拉框控制；降噪、命令词抗噪与语义判停在本地模型表按需开启）。 */
+/** 本地模型的五个类别与默认模型（判停 / 识别 / 合成由顶部下拉框控制；命令词抗噪在本地模型表按需开启）。 */
 export const LOCAL_KINDS = [
   { kind: "vad", title: "拾音判停", fallback: "silero_vad" },
-  { kind: "denoise", title: "前端降噪", fallback: "gtcrn_simple" },
   { kind: "kws", title: "命令词抗噪", fallback: "kws_zipformer_zh" },
-  { kind: "turn", title: "语义判停", fallback: "smart_turn_v3" },
   { kind: "asr", title: "语音识别", fallback: "sense_voice" },
   { kind: "tts", title: "语音合成", fallback: "kokoro" },
   { kind: "vision", title: "视觉理解", fallback: "qwen3_vl_2b" },
@@ -166,26 +163,23 @@ export function localModelGroups(models) {
 }
 
 /**
- * 本地模型页的版面（2026-11-23 n109 用户决定“合并 + 折叠”）：
- * 命令词抗噪、前端降噪、语义判停都是给本地判停用的增强，不再各自成一张“模型包”表，并入“拾音判停”；
- * 整链实测（n99 / n101）没有提升的模型——老版 Silero、TEN-VAD、两个降噪、语义判停——收进默认收起的“更多 / 实验”。
- * 只改展示，清单、设置与已下载文件都不动。
+ * 本地模型页的版面（2026-11-23 n109 / n185）：
+ * 命令词抗噪是给本地判停用的增强，不再单独成一张顶级“模型包”表，并入“拾音判停”；
+ * 整链实测（n99 / n101）没有提升的备选主判停——老版 Silero、TEN-VAD——收进默认收起的备选折叠框。
  */
 export const VAD_EXTRA_MODELS = ["silero_vad", "ten_vad"];
 const VAD_ADDON_KINDS = ["kws"];
-const VAD_EXPERIMENT_KINDS = ["denoise", "turn"];
-const VAD_FAMILY = new Set(["vad", ...VAD_ADDON_KINDS, ...VAD_EXPERIMENT_KINDS]);
+const VAD_FAMILY = new Set(["vad", ...VAD_ADDON_KINDS]);
 
-/** 这个模型是否放在“更多 / 实验”里（顶部下拉选了它但还没下载时，要先展开再定位）。 */
+/** 这个模型是否放在备选折叠框里（顶部下拉选了它但还没下载时，要先展开再定位）。 */
 export function isFoldedLocalModel(id) {
   return VAD_EXTRA_MODELS.includes(id);
 }
 
 /**
- * 把 `localModelGroups` 的结果排成页面版面（n109 / n181）：
+ * 把 `localModelGroups` 的结果排成页面版面（n109 / n181 / n185）：
  * - `vadAltOpen`：备选主判停引擎折叠框（正使用老版 Silero / TEN-VAD 或正在下载时自动展开）；
- * - `addonMoreOpen`：更多附加插件折叠框（已开启降噪 / 语义判停或正在下载时自动展开）；
- * - `moreOpen`：任一折叠框需自动展开时为 true（保留向后兼容）。
+ * - `moreOpen`：与 `vadAltOpen` 同步（保留向后兼容）。
  */
 export function localModelLayout(groups, settings) {
   const list = Array.isArray(groups) ? groups : [];
@@ -195,25 +189,17 @@ export function localModelLayout(groups, settings) {
   const vadMain = { ...vad, models: vad.models.filter((model) => !isFoldedLocalModel(model.id)) };
   const vadMore = { ...vad, models: vad.models.filter((model) => isFoldedLocalModel(model.id)) };
   const addons = VAD_ADDON_KINDS.map((kind) => byKind[kind]).filter(Boolean);
-  const experiments = VAD_EXPERIMENT_KINDS.map((kind) => byKind[kind]).filter(Boolean);
   const vadAltOpen = Boolean(
     (value.vad && isFoldedLocalModel(value.vad_model)) ||
       vadMore.models.some((model) => localModelView(model).canCancel),
-  );
-  const addonMoreOpen = Boolean(
-    value.denoise ||
-      value.turn ||
-      experiments.some((group) => group.models.some((model) => localModelView(model).canCancel)),
   );
   return {
     vadMain,
     vadMore,
     addons,
-    experiments,
     others: list.filter((group) => !VAD_FAMILY.has(group.kind)),
     vadAltOpen,
-    addonMoreOpen,
-    moreOpen: vadAltOpen || addonMoreOpen,
+    moreOpen: vadAltOpen,
   };
 }
 
@@ -250,13 +236,9 @@ export function localSettingsForm(settings) {
     screen_card_style: value.screen_card_style === "goggle_bot" ? "goggle_bot" : "moss_hud",
     tts: Boolean(value.tts),
     vad: Boolean(value.vad),
-    denoise: Boolean(value.denoise),
     kws: Boolean(value.kws),
     kws_model: value.kws_model || "kws_zipformer_zh",
-    turn: Boolean(value.turn),
     vad_model: value.vad_model || "silero_vad",
-    denoise_model: value.denoise_model || "gtcrn_simple",
-    turn_model: value.turn_model || "smart_turn_v3",
     asr_model: value.asr_model || "sense_voice",
     tts_model: value.tts_model || "kokoro",
     tts_speaker: String(value.tts_speaker ?? 50),
@@ -460,13 +442,9 @@ export function localSettingsPayload(form) {
     screen_card_style: form.screen_card_style === "goggle_bot" ? "goggle_bot" : "moss_hud",
     tts: Boolean(form.tts),
     vad: Boolean(form.vad),
-    denoise: Boolean(form.denoise),
     kws: Boolean(form.kws),
     kws_model: form.kws_model || "kws_zipformer_zh",
-    turn: Boolean(form.turn),
     vad_model: form.vad_model,
-    denoise_model: form.denoise_model || "gtcrn_simple",
-    turn_model: form.turn_model || "smart_turn_v3",
     asr_model: form.asr_model,
     tts_model: form.tts_model,
     tts_speaker: Number(form.tts_speaker),

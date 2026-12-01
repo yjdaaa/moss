@@ -362,24 +362,6 @@ pub fn endpoint_wait_ms(text: &str) -> u64 {
     }
 }
 
-/// 结合 Smart Turn v3 尾音语义判停概率调整停顿等待时长；停止指令永远 0 ms 放行。
-pub fn endpoint_wait_ms_with_prosody(text: &str, smart_turn_prob: Option<f32>) -> u64 {
-    if is_stop(text) {
-        return 0;
-    }
-    let base = endpoint_wait_ms(text);
-    let Some(prob) = smart_turn_prob.filter(|p| p.is_finite()) else {
-        return base;
-    };
-    if prob < 0.5 {
-        base.max(1250)
-    } else if prob >= 0.80 && completeness(text) == Completeness::Unknown {
-        250
-    } else {
-        base
-    }
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReadIntent {
     Status,
@@ -660,30 +642,6 @@ mod tests {
         ] {
             assert!(!is_noise_filler(word), "{word} must not be swallowed");
         }
-    }
-
-    #[test]
-    fn prosody_wait_extends_unfinished_and_never_delays_stops() {
-        for stop in ["急停", "停一下", "快停"] {
-            assert_eq!(endpoint_wait_ms_with_prosody(stop, None), 0);
-            assert_eq!(endpoint_wait_ms_with_prosody(stop, Some(0.05)), 0);
-            assert_eq!(endpoint_wait_ms_with_prosody(stop, Some(0.95)), 0);
-        }
-        assert_eq!(endpoint_wait_ms_with_prosody("好了", Some(0.20)), 1250);
-        assert_eq!(endpoint_wait_ms_with_prosody("二十瓦", Some(0.20)), 1250);
-        assert_eq!(endpoint_wait_ms_with_prosody("帮我把", Some(0.20)), 1300);
-
-        assert_eq!(endpoint_wait_ms_with_prosody("二十瓦", Some(0.90)), 250);
-        assert_eq!(endpoint_wait_ms_with_prosody("帮我把", Some(0.90)), 1300);
-
-        assert_eq!(
-            endpoint_wait_ms_with_prosody("二十瓦", None),
-            endpoint_wait_ms("二十瓦")
-        );
-        assert_eq!(
-            endpoint_wait_ms_with_prosody("二十瓦", Some(f32::NAN)),
-            endpoint_wait_ms("二十瓦")
-        );
     }
 
     #[test]

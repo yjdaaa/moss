@@ -66,9 +66,9 @@ export function isRecommendedLocalModel(kind, id) {
 
 /**
  * 按使用场景推荐的整套本地模型（2026-11-15 整条链路连起来实测，技术书 n99）。大模型一律用云端。
- * `vad: null` 表示内置能量判停（不用本地判停模型）；`kws` / `denoise` / `turn` 为 null 或不写表示不开
- * （实测前端降噪没有提升识别、语义判停没有可见差别，所以推荐的组合都不开；命令词抗噪经小智上行 Opus 后
- * 认不出的正好也是通用识别听错的那几句，只多救回一两条、普通说话 0 次误执行，n101 起只放进“车间噪声大”）。
+ * `vad: null` 表示内置能量判停（不用本地判停模型）；`kws` 为 null 或不写表示不开
+ * （命令词抗噪经小智上行 Opus 后认不出的正好也是通用识别听错的那几句，只多救回一两条、普通说话 0 次误执行，
+ * n101 起只放进“车间噪声大”）。
  * 2026-11-24 n111：第一套（`noisy`）即新安装默认组合（`BuiltinLocal::new_install`），标题改为“推荐”；
  * 原“推荐”（`balanced`，SenseVoice）改为“要回得更快”。
  * 2026-11-25 n128：第一套合成改为 Qwen3-TTS 1.7B（与新安装默认一致）。
@@ -82,8 +82,6 @@ export const MODEL_COMBOS = [
     result: "真机实测说完约 1.7 秒开口（开本地 Jev 约 2.4 秒），机器噪声下错字少一半，声音最自然；合成模型约 2.3 GB",
     vad: "silero_vad_v6",
     kws: "kws_zipformer_zh",
-    denoise: null,
-    turn: null,
     asr: "qwen3_asr_0_6b",
     tts: "qwen3_tts_1_7b",
   },
@@ -93,8 +91,6 @@ export const MODEL_COMBOS = [
     fit: "环境较安静，或电脑较慢",
     result: "说完约 1.4 秒听到回答，持续机器噪声下错字多一些",
     vad: "silero_vad_v6",
-    denoise: null,
-    turn: null,
     asr: "sense_voice",
     tts: "kokoro",
   },
@@ -104,8 +100,6 @@ export const MODEL_COMBOS = [
     fit: "电脑较慢，或想更快听到回答",
     result: "快约 0.5 秒，音色偏平",
     vad: "silero_vad_v6",
-    denoise: null,
-    turn: null,
     asr: "sense_voice",
     tts: "matcha_zh_en",
   },
@@ -115,8 +109,6 @@ export const MODEL_COMBOS = [
     fit: "更在意声音好不好听",
     result: "中文音色更多更自然，回答慢约 0.9 秒",
     vad: "silero_vad_v6",
-    denoise: null,
-    turn: null,
     asr: "sense_voice",
     tts: "kokoro_v11",
   },
@@ -126,8 +118,6 @@ export const MODEL_COMBOS = [
     fit: "没有机器噪声",
     result: "快约 0.2 秒；有敲击声、机器声会误触发",
     vad: null,
-    denoise: null,
-    turn: null,
     asr: "sense_voice",
     tts: "kokoro",
   },
@@ -137,9 +127,6 @@ const COMBO_SHORT_NAMES = {
   silero_vad_v6: "Silero v6.2",
   silero_vad: "Silero",
   ten_vad: "TEN-VAD",
-  dpdfnet_baseline: "DPDFNet 降噪",
-  gtcrn_simple: "GTCRN 降噪",
-  smart_turn_v3: "Smart Turn",
   sense_voice: "SenseVoice",
   paraformer_streaming: "Paraformer 流式",
   qwen3_asr_0_6b: "Qwen3-ASR",
@@ -157,15 +144,15 @@ const COMBO_SHORT_NAMES = {
 /** 一套组合的简写：“Silero v6.2 + SenseVoice + Kokoro v1.0”（不用本地判停模型时写“能量判停”）。 */
 export function comboSummary(combo) {
   const name = (id) => COMBO_SHORT_NAMES[id] || id;
-  return [combo.vad ? name(combo.vad) : "能量判停", combo.kws, combo.denoise, combo.turn, combo.asr, combo.tts]
+  return [combo.vad ? name(combo.vad) : "能量判停", combo.kws, combo.asr, combo.tts]
     .filter(Boolean)
     .map((id, index) => (index === 0 ? id : name(id)))
     .join(" + ");
 }
 
-/** 一套组合要用到的本地模型（按判停、命令词、降噪、语义判停、识别、合成的顺序）。 */
+/** 一套组合要用到的本地模型（按判停、命令词、识别、合成的顺序）。 */
 export function comboModelIds(combo) {
-  return [combo?.vad, combo?.kws, combo?.denoise, combo?.turn, combo?.asr, combo?.tts].filter(Boolean);
+  return [combo?.vad, combo?.kws, combo?.asr, combo?.tts].filter(Boolean);
 }
 
 /** 这套组合里还没下载的模型（`{id, label, downloading}`；清单里没有的也算缺）。 */
@@ -193,10 +180,6 @@ export function comboPatch(combo) {
     ...(combo.vad ? { vad_model: combo.vad } : {}),
     kws: Boolean(combo.kws),
     ...(combo.kws ? { kws_model: combo.kws } : {}),
-    denoise: Boolean(combo.denoise),
-    ...(combo.denoise ? { denoise_model: combo.denoise } : {}),
-    turn: Boolean(combo.turn),
-    ...(combo.turn ? { turn_model: combo.turn } : {}),
     asr: true,
     asr_model: combo.asr,
     tts: true,
@@ -211,8 +194,6 @@ export function comboActive(combo, settings) {
   return (
     same(value.vad, value.vad_model, combo.vad) &&
     same(value.kws, value.kws_model, combo.kws) &&
-    same(value.denoise, value.denoise_model, combo.denoise) &&
-    same(value.turn, value.turn_model, combo.turn) &&
     same(value.asr, value.asr_model, combo.asr) &&
     same(value.tts, value.tts_model, combo.tts)
   );

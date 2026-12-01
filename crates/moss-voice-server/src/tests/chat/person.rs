@@ -781,18 +781,21 @@ async fn speech_cache_deduplicates_and_caps_at_thirty_two_entries_preserving_fix
         .into_iter()
         .filter(|p| !p.contains("失败"))
         .collect();
-    assert!(!fixed.is_empty() && fixed.len() < 32);
+    assert!(!fixed.is_empty() && fixed.len() < crate::conversation::MAX_SPEECH_CACHE_ENTRIES);
     assert_eq!(conversation.prewarm_cache().await, fixed.len());
     let calls_after_prewarm = tts.said.lock().unwrap().len();
 
-    // 重复合成同一句动态话术只调用一次底层 TTS，且超过 32 条后淘汰最早的动态条目并保留固定话术
+    // 重复合成同一句动态话术只调用一次底层 TTS，且超过容量上限后淘汰最早的动态条目并保留固定话术
     for i in 0..40 {
         let phrase = format!("动态播报第{i}条");
         conversation.prewarm_or_speak_for_test(&phrase).await;
         conversation.prewarm_or_speak_for_test(&phrase).await;
     }
     assert_eq!(tts.said.lock().unwrap().len(), calls_after_prewarm + 40);
-    assert_eq!(conversation.speech_cache_len_for_test(), 32);
+    assert_eq!(
+        conversation.speech_cache_len_for_test(),
+        crate::conversation::MAX_SPEECH_CACHE_ENTRIES
+    );
 
     // 预合成成功的固定话术仍在缓存中（不会再次触发底层 TTS）
     let before_fixed_check = tts.said.lock().unwrap().len();

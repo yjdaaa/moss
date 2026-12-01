@@ -12,7 +12,7 @@ use moss_voice_providers::doubao::{DoubaoAsr, DoubaoTts};
 use moss_voice_providers::edge::EdgeTts;
 use moss_voice_providers::local::{
     AsrEngine, HELPER_FILE, LocalAsr, LocalHelper, LocalStreamingAsr, LocalTts, TtsEngine,
-    TurnHelper, VadEngine, VadParams,
+    VadEngine, VadParams,
 };
 use moss_voice_providers::openai::{OpenAiAsr, OpenAiLlm, OpenAiTts};
 use moss_voice_providers::speech_cpp::{SpeechCppTts, SpeechCppWorker};
@@ -20,8 +20,8 @@ use moss_voice_providers::{Asr, StreamingAsr, Tts};
 use moss_voice_server::{
     Conversation, ConversationSettings, DeviceRegistry, DeviceStatus, DeviceVisit, DiagCategory,
     EnergyVad, EventRecord, HostTools, JevFilterOptions, LocalVadFactory, OpenRouterDecisionClient,
-    ServerConfig, ServerMode, ToolContext, ToolHost, ToolHostResult, TurnEndPredictor, Vad,
-    VadConfig, VadEvent, VadFactory, VoiceJevFilter, VoiceServer,
+    ServerConfig, ServerMode, ToolContext, ToolHost, ToolHostResult, Vad, VadConfig, VadEvent,
+    VadFactory, VoiceJevFilter, VoiceServer,
 };
 use serde_json::Value;
 
@@ -140,8 +140,6 @@ pub struct BuiltinVoice {
     laya_root_for_test: Mutex<Option<std::path::PathBuf>>,
     /// 运行中的本地模型辅助程序（随内置服务启停）
     helper: Mutex<Option<LocalHelper>>,
-    /// 运行中的尾音语义判停专用子进程（随内置服务启停，与主 `helper` 隔离）
-    turn_worker: Mutex<Option<TurnHelper>>,
     /// 运行中的 `speech.cpp`（Qwen3-TTS）长驻子进程（随内置服务启停）
     speech_worker: Mutex<Option<SpeechCppWorker>>,
     /// 运行中的 `audio.cpp`（Qwen3-TTS 1.7B Base 声音克隆）长驻子进程（随内置服务启停，n131）

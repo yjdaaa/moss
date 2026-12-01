@@ -428,8 +428,6 @@ function summarizeActiveVoiceChainForPrompt(status) {
         : "";
     const addons = [
       local.kws && sanitizeShortToken(local.kws_model),
-      local.denoise && sanitizeShortToken(local.denoise_model),
-      local.turn && sanitizeShortToken(local.turn_model),
     ].filter(Boolean);
     if (baseVad) {
       parts.push(`判停 ${[baseVad, ...addons].join("+")}`);

@@ -9,16 +9,16 @@
 
 use std::collections::HashMap;
 use std::io::{BufReader, BufWriter, Read, Write};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Sender, SyncSender, TrySendError, channel, sync_channel};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 pub use moss_voice_local_proto::{
-    AsrDecodeOptions, AsrEngine, COMMAND_KEYWORDS, CommandKeyword, DenoiseReport, TtsEngine,
-    VadEngine, VadEventKind, VadParams, command_keyword_kind, command_keywords_text,
+    AsrDecodeOptions, AsrEngine, COMMAND_KEYWORDS, CommandKeyword, TtsEngine, VadEngine,
+    VadEventKind, VadParams, command_keyword_kind, command_keywords_text,
 };
 use moss_voice_local_proto::{
     Op, PROTOCOL_VERSION, Reply, Request, Response, bytes_to_pcm, pcm_to_bytes, read_frame,
@@ -48,7 +48,7 @@ type Pending = Sender<(Reply, Vec<u8>)>;
 /// 本地模型程序的旁路观察者（完整过程记录用，n110）：进程启动、标准错误输出的每一行、意外退出或被 MOSS 结束。
 /// 回调在专门的读线程里调用，不阻塞与辅助程序的收发；实现方应只做不阻塞的记录（记录关着时直接返回）。
 pub trait HelperObserver: Send + Sync {
-    /// 进程已启动并握手成功（`role` 如“本地模型程序”“语义判停程序”）
+    /// 进程已启动并握手成功（`role` 如“本地模型程序”“声纹程序”）
     fn started(&self, role: &str, pid: Option<u32>);
     /// 标准错误输出的一行（原样，不截断；过长的一行按 64 KiB 分段交出）
     fn stderr_line(&self, role: &str, line: &str);
@@ -126,7 +126,7 @@ struct Inner {
     child: Mutex<Option<Child>>,
     job: Mutex<Option<moss_process::JobHandle>>,
     pacing: Mutex<Pacing>,
-    /// 这个进程的用途（完整过程记录里写“本地模型程序”“语义判停程序”等）
+    /// 这个进程的用途（完整过程记录里写“本地模型程序”“声纹程序”等）
     role: &'static str,
     /// 它最近一次回的错误（例如加载模型失败）：最后一个句柄放手、进程随之结束时写进记录说明原因
     last_error: Mutex<Option<String>>,
@@ -293,87 +293,11 @@ impl SpeakerHelper {
     }
 }
 
-const TURN_CONSECUTIVE_TIMEOUT_CAP: usize = 4;
-
-/// 尾音语义判停专用进程，不暴露共享的 ASR/TTS/VAD 句柄。
-/// 单次超时只放弃当次推理（退回静音计时）而不杀死进程；连续达到上限才自行结束，避免判停偶发变慢连累主 helper。
-#[derive(Clone)]
-pub struct TurnHelper {
-    helper: LocalHelper,
-    model: Option<PathBuf>,
-    consecutive_timeouts: Arc<AtomicUsize>,
-}
-
-impl TurnHelper {
-    pub fn spawn(exe: &Path, model_file: Option<&Path>) -> Result<Self, ProviderError> {
-        let helper = LocalHelper::spawn_as(exe, "语义判停程序")?;
-        helper.load_smart_turn(model_file)?;
-        Ok(Self::from_loaded_helper(helper, model_file))
-    }
-
-    pub fn from_loaded_helper(helper: LocalHelper, model_file: Option<&Path>) -> Self {
-        Self {
-            helper,
-            model: model_file.map(Path::to_path_buf),
-            consecutive_timeouts: Arc::new(AtomicUsize::new(0)),
-        }
-    }
-
-    pub fn model_path(&self) -> Option<&Path> {
-        self.model.as_deref()
-    }
-
-    pub fn is_alive(&self) -> bool {
-        self.helper.is_alive()
-    }
-
-    pub fn terminate(&self) {
-        self.helper.terminate();
-    }
-
-    pub fn predict_blocking(
-        &self,
-        sample_rate: u32,
-        pcm: &[i16],
-        timeout: Duration,
-    ) -> Result<(bool, f32), ProviderError> {
-        match self
-            .helper
-            .predict_smart_turn_soft(sample_rate, pcm, timeout)
-        {
-            Ok(result) => {
-                self.consecutive_timeouts.store(0, Ordering::SeqCst);
-                Ok(result)
-            }
-            Err(failure) if failure.timed_out => {
-                let streak = self.consecutive_timeouts.fetch_add(1, Ordering::SeqCst) + 1;
-                if streak >= TURN_CONSECUTIVE_TIMEOUT_CAP {
-                    // 与其他放弃路径共用一处：只在它还活着时记一次“被 MOSS 结束”，读线程随后见到管道关闭不再重复记
-                    self.helper
-                        .inner
-                        .invalidate(&format!("语义判停连续 {streak} 次超时"));
-                    self.helper.terminate();
-                }
-                Err(failure.error)
-            }
-            Err(failure) => {
-                self.consecutive_timeouts.store(0, Ordering::SeqCst);
-                Err(failure.error)
-            }
-        }
-    }
-}
-
 /// 辅助程序加载的合成模型信息。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TtsInfo {
     pub sample_rate: u32,
     pub speakers: u32,
-}
-
-struct CallFailure {
-    error: ProviderError,
-    timed_out: bool,
 }
 
 fn dead() -> ProviderError {
@@ -608,40 +532,20 @@ impl LocalHelper {
         payload: &[u8],
         timeout: Duration,
     ) -> Result<(Reply, Vec<u8>), ProviderError> {
-        self.call_with_policy(op, payload, timeout, true)
-            .map_err(|failure| failure.error)
-    }
-
-    fn call_with_policy(
-        &self,
-        op: Op,
-        payload: &[u8],
-        timeout: Duration,
-        invalidate_on_timeout: bool,
-    ) -> Result<(Reply, Vec<u8>), CallFailure> {
         if !self.is_alive() {
-            return Err(CallFailure {
-                error: dead(),
-                timed_out: false,
-            });
+            return Err(dead());
         }
         let id = self.inner.next_id.fetch_add(1, Ordering::SeqCst);
         let (sender, receiver) = channel();
         self.inner
             .pending
             .lock()
-            .map_err(|_| CallFailure {
-                error: dead(),
-                timed_out: false,
-            })?
+            .map_err(|_| dead())?
             .insert(id, sender);
         let deadline = std::time::Instant::now() + timeout;
         if let Err(error) = self.enqueue(id, op, payload) {
             self.forget(id);
-            return Err(CallFailure {
-                error,
-                timed_out: false,
-            });
+            return Err(error);
         }
         let result =
             receiver.recv_timeout(deadline.saturating_duration_since(std::time::Instant::now()));
@@ -650,26 +554,15 @@ impl LocalHelper {
                 if let Ok(mut last) = self.inner.last_error.lock() {
                     *last = Some(message.clone());
                 }
-                Err(CallFailure {
-                    error: ProviderError::new(message),
-                    timed_out: false,
-                })
+                Err(ProviderError::new(message))
             }
             Ok(reply) => Ok(reply),
             Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
                 self.forget(id);
-                if invalidate_on_timeout {
-                    self.inner.invalidate("处理超时");
-                }
-                Err(CallFailure {
-                    error: ProviderError::new("本地模型处理或管道写入超时"),
-                    timed_out: true,
-                })
+                self.inner.invalidate("处理超时");
+                Err(ProviderError::new("本地模型处理或管道写入超时"))
             }
-            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => Err(CallFailure {
-                error: dead(),
-                timed_out: false,
-            }),
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => Err(dead()),
         }
     }
     fn forget(&self, id: u64) {
@@ -743,56 +636,6 @@ impl LocalHelper {
             sample_rate: sample_rate.unwrap_or(24_000),
             speakers: speakers.unwrap_or(0),
         })
-    }
-
-    pub fn load_denoiser(&self, model_file: Option<&Path>) -> Result<(), ProviderError> {
-        let op = Op::LoadDenoiser {
-            model: model_file
-                .map(|path| path.to_string_lossy().into_owned())
-                .unwrap_or_default(),
-        };
-        Self::expect_loaded(self.call(op, &[], LOAD_TIMEOUT)?.0).map(|_| ())
-    }
-
-    pub fn load_smart_turn(&self, model_file: Option<&Path>) -> Result<(), ProviderError> {
-        let op = Op::LoadSmartTurn {
-            model: model_file
-                .map(|path| path.to_string_lossy().into_owned())
-                .unwrap_or_default(),
-        };
-        Self::expect_loaded(self.call(op, &[], LOAD_TIMEOUT)?.0).map(|_| ())
-    }
-
-    pub fn predict_smart_turn(
-        &self,
-        sample_rate: u32,
-        pcm: &[i16],
-        timeout: Duration,
-    ) -> Result<(bool, f32), ProviderError> {
-        self.predict_smart_turn_soft(sample_rate, pcm, timeout)
-            .map_err(|failure| failure.error)
-    }
-
-    fn predict_smart_turn_soft(
-        &self,
-        sample_rate: u32,
-        pcm: &[i16],
-        timeout: Duration,
-    ) -> Result<(bool, f32), CallFailure> {
-        let op = Op::SmartTurnPredict { sample_rate };
-        match self
-            .call_with_policy(op, &pcm_to_bytes(pcm), timeout, false)?
-            .0
-        {
-            Reply::SmartTurn {
-                probability,
-                complete,
-            } => Ok((complete, probability)),
-            _ => Err(CallFailure {
-                error: ProviderError::new("尾音语义判停返回了意外的结果"),
-                timed_out: false,
-            }),
-        }
     }
 
     fn load_speaker(&self, models_root: &Path) -> Result<(), ProviderError> {
@@ -1011,12 +854,7 @@ impl LocalHelper {
     }
 
     pub fn asr_open(&self, stream: u64) -> Result<(), ProviderError> {
-        self.asr_open_report(stream).map(|_| ())
-    }
-
-    /// 同 [`asr_open`](Self::asr_open)，另返回辅助程序报告的这一路降噪情况（协议 8；旧回复为 `None`）。
-    pub fn asr_open_report(&self, stream: u64) -> Result<Option<DenoiseReport>, ProviderError> {
-        opened_report(
+        expect_done(
             self.call(Op::AsrOpen { stream }, &[], STREAM_TIMEOUT)?.0,
             "本地流式识别",
         )
@@ -1055,12 +893,7 @@ impl LocalHelper {
     }
 
     pub fn vad_open(&self, stream: u64) -> Result<(), ProviderError> {
-        self.vad_open_report(stream).map(|_| ())
-    }
-
-    /// 同 [`vad_open`](Self::vad_open)，另返回辅助程序报告的这一路降噪情况（协议 8；旧回复为 `None`）。
-    pub fn vad_open_report(&self, stream: u64) -> Result<Option<DenoiseReport>, ProviderError> {
-        opened_report(
+        expect_done(
             self.call(Op::VadOpen { stream }, &[], VAD_TIMEOUT)?.0,
             "本地判停",
         )
@@ -1113,11 +946,9 @@ impl LocalHelper {
     }
 }
 
-/// 打开判停 / 识别流的回复：协议 8 为 `Opened`（带降噪情况），`Done` 只出现在不报告降噪的假辅助程序里；其他一律当出错。
-fn opened_report(reply: Reply, what: &str) -> Result<Option<DenoiseReport>, ProviderError> {
+fn expect_done(reply: Reply, what: &str) -> Result<(), ProviderError> {
     match reply {
-        Reply::Opened { denoise } => Ok(Some(denoise)),
-        Reply::Done => Ok(None),
+        Reply::Done => Ok(()),
         _ => Err(ProviderError::new(format!("{what}返回了意外的结果"))),
     }
 }
@@ -1178,8 +1009,6 @@ impl StreamingAsr for LocalStreamingAsr {
         let (interim_tx, interim) = tokio::sync::watch::channel(String::new());
         let (result_tx, result) = tokio::sync::oneshot::channel();
         let helper = self.helper.clone();
-        let denoise = crate::DenoiseSlot::default();
-        let denoise_out = denoise.clone();
         let task = tokio::spawn(async move {
             let stream = helper.next_stream();
             let mut guard = StreamGuard {
@@ -1189,11 +1018,7 @@ impl StreamingAsr for LocalStreamingAsr {
             };
             let outcome = async {
                 let opener = helper.clone();
-                if let Some(report) = blocking(move || opener.asr_open_report(stream)).await?
-                    && let Ok(mut slot) = denoise_out.lock()
-                {
-                    *slot = Some(report);
-                }
+                blocking(move || opener.asr_open(stream)).await?;
                 while let Some(mut pcm) = chunks.recv().await {
                     // 上一段还在解码时到达的音频合并成一次送入
                     while let Ok(more) = chunks.try_recv() {
@@ -1222,9 +1047,7 @@ impl StreamingAsr for LocalStreamingAsr {
             drop(guard);
             let _ = result_tx.send(outcome);
         });
-        AsrStream::new(audio, result, task)
-            .with_interim(interim)
-            .with_denoise(denoise)
+        AsrStream::new(audio, result, task).with_interim(interim)
     }
 }
 

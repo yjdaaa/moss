@@ -22,7 +22,7 @@ const HELPER_FLOW: &str = "语音·本地模型程序";
 /// 完整过程记录里内置语音服务启停这条流程的名字。
 const SERVICE_FLOW: &str = "语音·服务";
 
-/// 把本地模型程序（判停 / 识别 / 合成辅助程序、语义判停程序、声纹程序）的启动、标准错误输出、意外退出写进
+/// 把本地模型程序（判停 / 识别 / 合成辅助程序、声纹程序）的启动、标准错误输出、意外退出写进
 /// 完整过程记录（n110；记录关着时什么都不做）。输出先去掉疑似密钥再写。
 pub(super) struct TraceHelperObserver {
     pub(super) trace: laser_runtime::ProcessTrace,
@@ -359,7 +359,6 @@ pub fn init(host: Option<Arc<laser_host::HostApplication>>) -> BuiltinState {
                 #[cfg(test)]
                 laya_root_for_test: Mutex::new(None),
                 helper: Mutex::new(None),
-                turn_worker: Mutex::new(None),
                 speech_worker: Mutex::new(None),
                 audiocpp_worker: Mutex::new(None),
                 local_clone_io: Mutex::new(()),
@@ -522,7 +521,6 @@ impl BuiltinVoice {
             struct StartLocalCleanupGuard {
                 armed: bool,
                 helper: Option<LocalHelper>,
-                turn_worker: Option<TurnHelper>,
                 speech_worker: Option<SpeechCppWorker>,
                 audiocpp_worker: Option<AudioCppWorker>,
                 fallback_tts: Option<Arc<LazyLocalFallbackTts>>,
@@ -534,9 +532,6 @@ impl BuiltinVoice {
                     }
                     if let Some(fb) = self.fallback_tts.take() {
                         fb.terminate_all();
-                    }
-                    if let Some(worker) = self.turn_worker.take() {
-                        worker.terminate();
                     }
                     if let Some(worker) = self.speech_worker.take() {
                         worker.terminate();
@@ -564,12 +559,10 @@ impl BuiltinVoice {
             let has_local_tts = local.tts.is_some();
             let speech_worker = local.speech_worker.take();
             let audiocpp_worker = local.audiocpp_worker.take();
-            let turn_worker = local.turn_worker.take();
             let fallback_tts_handle = local.fallback_tts_handle.take();
             let mut local_cleanup = StartLocalCleanupGuard {
                 armed: true,
                 helper: helper.clone(),
-                turn_worker: turn_worker.clone(),
                 speech_worker: speech_worker.clone(),
                 audiocpp_worker: audiocpp_worker.clone(),
                 fallback_tts: fallback_tts_handle.clone(),
@@ -582,7 +575,7 @@ impl BuiltinVoice {
                 colab.as_ref(),
                 timers.clone(),
             )?;
-            // n110：对话模式确定后再汇总每类本地模型的实际情况（回声模式下识别/合成/语义判停未挂载，不虚报“已加载”）
+            // n110：对话模式确定后再汇总每类本地模型的实际情况（回声模式下识别/合成未挂载，不虚报“已加载”）
             let local_models = self.local_models_report(
                 &settings.builtin_local,
                 running_spec.as_ref(),
@@ -701,9 +694,6 @@ impl BuiltinVoice {
             if let Ok(mut slot) = self.helper.lock() {
                 *slot = helper;
             }
-            if let Ok(mut slot) = self.turn_worker.lock() {
-                *slot = turn_worker;
-            }
             if let Ok(mut slot) = self.speech_worker.lock() {
                 *slot = speech_worker;
             }
@@ -787,7 +777,7 @@ impl BuiltinVoice {
             laser_host::set_voice_device_sessions(&self.host.api_service, None);
             laser_host::set_voice_pulse(&self.host.api_service, None, 0);
         }
-        // 结束辅助程序、判停子进程、声纹、本地兜底句柄与 Qwen3-TTS 子进程（记下这次真正结束了哪些）
+        // 结束辅助程序、声纹、本地兜底句柄与 Qwen3-TTS 子进程（记下这次真正结束了哪些）
         let mut ended: Vec<&str> = Vec::new();
         if had_speaker_helper {
             ended.push("声纹程序");
@@ -806,12 +796,6 @@ impl BuiltinVoice {
         {
             fb.terminate_all();
             ended.push("本地兜底合成");
-        }
-        if let Ok(mut worker) = self.turn_worker.lock()
-            && let Some(w) = worker.take()
-        {
-            w.terminate();
-            ended.push("语义判停程序");
         }
         if let Ok(mut worker) = self.speech_worker.lock()
             && let Some(w) = worker.take()
@@ -909,7 +893,7 @@ impl BuiltinVoice {
             .cloned()
     }
 
-    /// 各类本地模型（判停、降噪、命令词、语义判停、识别、合成）这次启动的实际情况。
+    /// 各类本地模型（判停、命令词、识别、合成）这次启动的实际情况。
     fn local_models_report(
         &self,
         local: &BuiltinLocal,
@@ -926,12 +910,9 @@ impl BuiltinVoice {
             .map(RunningLocalSpec::loaded_ids)
             .unwrap_or_default();
         let local_vad = loaded.iter().any(|(kind, _)| *kind == ModelKind::Vad);
-        let local_asr = chat_active && loaded.iter().any(|(kind, _)| *kind == ModelKind::Asr);
         [
             (ModelKind::Vad, "判停"),
-            (ModelKind::Denoise, "降噪"),
             (ModelKind::Kws, "命令词抗噪"),
-            (ModelKind::Turn, "语义判停"),
             (ModelKind::Asr, "识别"),
             (ModelKind::Tts, "合成"),
         ]
@@ -939,14 +920,12 @@ impl BuiltinVoice {
         .map(|(kind, name)| {
             let selected = local.selected(kind);
             let installed = selected.map(|spec| self.models.path_if_installed(spec.id).is_some());
-            let chat_only = matches!(kind, ModelKind::Turn | ModelKind::Asr | ModelKind::Tts);
+            let chat_only = matches!(kind, ModelKind::Asr | ModelKind::Tts);
             let loaded_id = if chat_only && !chat_active {
                 None
             } else {
                 match kind {
-                    ModelKind::Denoise => parts.denoise_active.filter(|_| local_vad || local_asr),
                     ModelKind::Kws => parts.kws_active,
-                    ModelKind::Turn => parts.turn_active,
                     // 本地合成可能走辅助程序，也可能走 speech.cpp（Qwen3-TTS）：挂进了对话就算加载成功
                     ModelKind::Tts => has_local_tts
                         .then_some(selected)
@@ -969,9 +948,6 @@ impl BuiltinVoice {
                 (Some(_), _, None) => match kind {
                     _ if chat_only && !chat_active => {
                         "没用上：未配好对话模型，当前为回声测试模式".to_owned()
-                    }
-                    ModelKind::Denoise if !local_vad && !local_asr => {
-                        "没用上：降噪只作用于本地判停与本地识别，两者都没开".to_owned()
                     }
                     ModelKind::Kws if !local_vad => {
                         "没用上：命令词检测跑在本地判停上，本地判停没开".to_owned()

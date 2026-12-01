@@ -24,9 +24,10 @@ test("完整过程记录：占用显示与状态行", () => {
 });
 
 test("完整过程记录：打开前的确认说明写清录音、看图照片、模型内容、激光生成与不保存密钥", () => {
-  for (const phrase of ["录音", "看图的照片", "发给大模型的完整内容", "合成的语音", "激光生成", "加工进度", "时间线", "不保存任何密钥", "不限大小", "30 天", "降噪", "判停"]) {
+  for (const phrase of ["录音", "看图的照片", "发给大模型的完整内容", "合成的语音", "激光生成", "加工进度", "时间线", "不保存任何密钥", "不限大小", "30 天", "命令词抗噪", "判停"]) {
     assert.match(PROCESS_TRACE_CONFIRM, new RegExp(phrase));
   }
+  assert.doesNotMatch(PROCESS_TRACE_CONFIRM, /降噪|语义判停/);
   assert.match(PROCESS_TRACE_CONFIRM, /当前保存位置只保留最近 30 天/);
   assert.match(PROCESS_TRACE_CONFIRM, /旧记录留在原处，需自行清理/);
 });

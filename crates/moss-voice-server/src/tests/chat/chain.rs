@@ -1,7 +1,7 @@
 //! 整条语音链路连在一起实测（不在常规测试中运行）。
 //!
 //! 一段段“设备端说话”（2 秒前导 + 一句话 + 2.5 秒尾巴，可叠加突发噪声）按固件节奏每 60 ms 上行一帧
-//! Opus，经真实会话状态机、本地判停（或内置能量判停）、本地识别、可选 Smart Turn、模拟云端大模型
+//! Opus，经真实会话状态机、本地判停（或内置能量判停）、本地识别、模拟云端大模型
 //! （首字延迟）、本地合成，下行按官方固件播放规则回放。自动模式下与固件一致：收到 `tts start`
 //! 停止上行，`tts stop` 后再发 `listen start` 接着说。每段记录用户真正感受到的：说完到听见回答多久、
 //! 识别出的文字、播放断流、噪声是否抢答、说“退下”是否断开回到待机。
@@ -19,13 +19,11 @@ use std::io::Write as _;
 use serde_json::json;
 
 use moss_voice_providers::local::{
-    AsrEngine, LocalAsr, LocalHelper, LocalStreamingAsr, LocalTts, TtsEngine, TurnHelper,
-    VadEngine, VadParams,
+    AsrEngine, LocalAsr, LocalHelper, LocalStreamingAsr, LocalTts, TtsEngine, VadEngine, VadParams,
 };
 
 use super::playback::replay_like_firmware;
 use super::*;
-use crate::conversation::TurnEndPredictor;
 
 struct Combo {
     name: &'static str,
@@ -33,9 +31,6 @@ struct Combo {
     vad: Option<(&'static str, VadEngine)>,
     asr: (&'static str, AsrEngine),
     tts: (&'static str, TtsEngine, i32),
-    smart_turn: bool,
-    /// 前端降噪模型文件（判停与识别之前；GTCRN / DPDFNet）
-    denoise: Option<&'static str>,
     /// 命令词检测模型目录（协议 7：判停流顺带检测停止 / 退出命令词）
     kws: Option<&'static str>,
 }
@@ -57,26 +52,23 @@ const QWEN3: (&str, AsrEngine) = (
 );
 
 fn combos() -> Vec<Combo> {
-    let base = |name, vad, asr, tts, smart_turn| Combo {
+    let base = |name, vad, asr, tts| Combo {
         name,
         vad,
         asr,
         tts,
-        smart_turn,
-        denoise: None,
         kws: None,
     };
     vec![
-        base("rec", SILERO, SENSE_VOICE, KOKORO, false),
-        base("energy", None, SENSE_VOICE, KOKORO, false),
+        base("rec", SILERO, SENSE_VOICE, KOKORO),
+        base("energy", None, SENSE_VOICE, KOKORO),
         base(
             "ten",
             Some(("ten-vad.onnx", VadEngine::Ten)),
             SENSE_VOICE,
             KOKORO,
-            false,
         ),
-        base("qwen3", SILERO, QWEN3, KOKORO, false),
+        base("qwen3", SILERO, QWEN3, KOKORO),
         base(
             "firered",
             SILERO,
@@ -85,45 +77,28 @@ fn combos() -> Vec<Combo> {
                 AsrEngine::FireRedAsr2Ctc,
             ),
             KOKORO,
-            false,
         ),
         base(
             "kokoro11",
             SILERO,
             SENSE_VOICE,
             ("kokoro-int8-multi-lang-v1_1", TtsEngine::Kokoro, 3),
-            false,
         ),
         base(
             "matcha",
             SILERO,
             SENSE_VOICE,
             ("matcha-icefall-zh-en", TtsEngine::Matcha, 0),
-            false,
         ),
-        base("smartturn", SILERO, SENSE_VOICE, KOKORO, true),
-        Combo {
-            denoise: Some("gtcrn_simple.onnx"),
-            ..base("denoise", SILERO, SENSE_VOICE, KOKORO, false)
-        },
-        base("silero6", SILERO6, SENSE_VOICE, KOKORO, false),
-        Combo {
-            denoise: Some("gtcrn_simple.onnx"),
-            ..base("silero6_gtcrn", SILERO6, SENSE_VOICE, KOKORO, false)
-        },
-        Combo {
-            denoise: Some("dpdfnet_baseline.onnx"),
-            ..base("silero6_dpdf", SILERO6, SENSE_VOICE, KOKORO, false)
-        },
-        base("silero6_turn", SILERO6, SENSE_VOICE, KOKORO, true),
-        base("silero6_qwen3", SILERO6, QWEN3, KOKORO, false),
+        base("silero6", SILERO6, SENSE_VOICE, KOKORO),
+        base("silero6_qwen3", SILERO6, QWEN3, KOKORO),
         Combo {
             kws: Some(KWS),
-            ..base("silero6_kws", SILERO6, SENSE_VOICE, KOKORO, false)
+            ..base("silero6_kws", SILERO6, SENSE_VOICE, KOKORO)
         },
         Combo {
             kws: Some(KWS),
-            ..base("silero6_qwen3_kws", SILERO6, QWEN3, KOKORO, false)
+            ..base("silero6_qwen3_kws", SILERO6, QWEN3, KOKORO)
         },
     ]
 }
@@ -162,31 +137,6 @@ impl Llm for CloudLikeLlm {
                 tool_calls: Vec::new(),
                 usage: None,
             })
-        })
-    }
-}
-
-/// 与桌面端 `LocalTurnEndPredictor` 相同的接法。
-struct SmartTurn(TurnHelper);
-
-impl TurnEndPredictor for SmartTurn {
-    fn predict_turn_end<'a>(
-        &'a self,
-        pcm: &'a [i16],
-        sample_rate: u32,
-    ) -> BoxFuture<'a, Option<f32>> {
-        let helper = self.0.clone();
-        let samples = pcm.to_vec();
-        Box::pin(async move {
-            tokio::task::spawn_blocking(move || {
-                helper
-                    .predict_blocking(sample_rate, &samples, Duration::from_millis(250))
-                    .ok()
-                    .map(|(_, prob)| prob)
-            })
-            .await
-            .ok()
-            .flatten()
         })
     }
 }
@@ -384,9 +334,6 @@ fn run_combo(
             .load_vad(&models.join(file), VadParams::for_engine(engine), engine)
             .unwrap();
     }
-    if let Some(file) = combo.denoise {
-        helper.load_denoiser(Some(&models.join(file))).unwrap();
-    }
     if let Some(dir) = combo.kws {
         helper.load_kws(Some(&models.join(dir))).unwrap();
     }
@@ -426,16 +373,6 @@ fn run_combo(
         conversation = conversation.with_streaming_asr(Arc::new(LocalStreamingAsr {
             helper: helper.clone(),
         }));
-    }
-    let turn_helper = combo.smart_turn.then(|| {
-        TurnHelper::spawn(
-            exe,
-            Some(&models.join("smart-turn-v3/smart-turn-v3.2-cpu.onnx")),
-        )
-        .unwrap()
-    });
-    if let Some(worker) = &turn_helper {
-        conversation = conversation.with_turn_predictor(Arc::new(SmartTurn(worker.clone())));
     }
     let registry = Arc::new(FakeRegistry::default());
     let server = VoiceServer::start(
@@ -536,9 +473,6 @@ fn run_combo(
     }
     drop(device);
     drop(server);
-    if let Some(worker) = turn_helper {
-        worker.terminate();
-    }
     helper.terminate();
 }
 

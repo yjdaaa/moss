@@ -36,10 +36,8 @@ rows = [json.loads(l) for l in open(sys.argv[1], encoding="utf-8")]
 NAMES = {"rec": "Silero v4+SenseVoice+Kokoro1.0", "energy": "能量判停+SenseVoice+Kokoro1.0",
          "ten": "TEN+SenseVoice+Kokoro1.0", "qwen3": "Silero v4+Qwen3-ASR+Kokoro1.0",
          "firered": "Silero v4+FireRed+Kokoro1.0", "kokoro11": "Silero v4+SenseVoice+Kokoro1.1",
-         "matcha": "Silero v4+SenseVoice+Matcha", "smartturn": "Silero v4+Smart Turn+SenseVoice+Kokoro1.0",
-         "denoise": "Silero v4+GTCRN降噪+SenseVoice+Kokoro1.0", "silero6": "Silero v6.2+SenseVoice+Kokoro1.0",
-         "silero6_gtcrn": "Silero v6.2+GTCRN+SenseVoice+Kokoro1.0", "silero6_dpdf": "Silero v6.2+DPDFNet+SenseVoice+Kokoro1.0",
-         "silero6_turn": "Silero v6.2+Smart Turn+SenseVoice+Kokoro1.0", "silero6_qwen3": "Silero v6.2+Qwen3-ASR+Kokoro1.0",
+         "matcha": "Silero v4+SenseVoice+Matcha", "silero6": "Silero v6.2+SenseVoice+Kokoro1.0",
+         "silero6_qwen3": "Silero v6.2+Qwen3-ASR+Kokoro1.0",
          "silero6_kws": "Silero v6.2+命令词+SenseVoice+Kokoro1.0", "silero6_qwen3_kws": "Silero v6.2+命令词+Qwen3-ASR+Kokoro1.0"}
 STOP_SPEECH = ("已发送停止请求", "停止请求发送失败")
 LEVELS = {0: "安静", 999: "突发噪声", 888: "持续机器噪声"}

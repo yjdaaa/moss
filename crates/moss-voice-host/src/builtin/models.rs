@@ -263,9 +263,7 @@ impl BuiltinVoice {
             "asr",
             "tts",
             "vad",
-            "denoise",
             "kws",
-            "turn",
             "read_only_shortcuts",
             "asr_beam_search",
             "barge_in",
@@ -419,9 +417,7 @@ impl BuiltinVoice {
             ("vad_model", ModelKind::Vad),
             ("asr_model", ModelKind::Asr),
             ("tts_model", ModelKind::Tts),
-            ("denoise_model", ModelKind::Denoise),
             ("kws_model", ModelKind::Kws),
-            ("turn_model", ModelKind::Turn),
         ] {
             if let Some(value) = patch.get(key) {
                 let id = value
@@ -612,9 +608,7 @@ impl BuiltinVoice {
                                 "asr" => local.asr = *val,
                                 "tts" => local.tts = *val,
                                 "vad" => local.vad = *val,
-                                "denoise" => local.denoise = *val,
                                 "kws" => local.kws = *val,
-                                "turn" => local.turn = *val,
                                 "read_only_shortcuts" => local.read_only_shortcuts = *val,
                                 "asr_beam_search" => local.asr_beam_search = *val,
                                 "barge_in" => local.barge_in = *val,
@@ -701,9 +695,7 @@ impl BuiltinVoice {
                             match *key {
                                 "vad_model" => local.vad_model = id.clone(),
                                 "asr_model" => local.asr_model = id.clone(),
-                                "denoise_model" => local.denoise_model = id.clone(),
                                 "kws_model" => local.kws_model = id.clone(),
-                                "turn_model" => local.turn_model = id.clone(),
                                 "tts_model" => {
                                     if local.tts_model != *id
                                         && tts_speaker_patch.is_none()
@@ -932,12 +924,10 @@ impl BuiltinVoice {
             .is_some_and(|spec| spec.engine.uses_speech_runtime());
         let is_audiocpp = local_models::spec_of(id, ModelKind::Tts)
             .is_some_and(|spec| spec.engine.uses_audiocpp_runtime());
-        let is_turn_model = local_models::spec_of(id, ModelKind::Turn).is_some();
         let used_by_helper = id != local_models::XIAOZHI_NOTO_V1_FULL_ID
             && local_models::spec_of(id, ModelKind::Vision).is_none()
             && !is_speech_cpp
-            && !is_audiocpp
-            && !is_turn_model;
+            && !is_audiocpp;
         if moss_voice::settings::is_local_jev_model(id) {
             let configured_id = moss_voice::settings::canonical_local_jev_model(
                 &self.settings().builtin_local.jev_model,
@@ -994,25 +984,6 @@ impl BuiltinVoice {
                 ));
             }
             if let Ok(mut worker) = self.audiocpp_worker.lock()
-                && let Some(w) = worker.take()
-            {
-                w.terminate();
-            }
-        } else if is_turn_model {
-            if self.running()
-                && self
-                    .turn_worker
-                    .lock()
-                    .map(|w| w.as_ref().is_some_and(TurnHelper::is_alive))
-                    .unwrap_or(false)
-            {
-                return Err(CenterError::new(
-                    "local_model_in_use",
-                    409,
-                    "内置服务正在使用尾音语义判停模型，请先停止内置服务再删除",
-                ));
-            }
-            if let Ok(mut worker) = self.turn_worker.lock()
                 && let Some(w) = worker.take()
             {
                 w.terminate();

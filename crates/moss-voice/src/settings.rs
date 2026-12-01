@@ -133,13 +133,6 @@ fn default_tts_model() -> String {
 fn default_kws_model() -> String {
     "kws_zipformer_zh".into()
 }
-
-fn default_denoise_model() -> String {
-    "gtcrn_simple".into()
-}
-fn default_turn_model() -> String {
-    "smart_turn_v3".into()
-}
 fn default_on() -> bool {
     true
 }
@@ -916,21 +909,11 @@ pub struct BuiltinLocal {
     pub asr_model: String,
     #[serde(default = "default_tts_model")]
     pub tts_model: String,
-    /// 前端语音降噪开关（GTCRN，默认关闭，开启后在 VAD/识别前实时滤波，n87）
-    #[serde(default)]
-    pub denoise: bool,
-    #[serde(default = "default_denoise_model")]
-    pub denoise_model: String,
     /// 命令词抗噪（n101，默认关）：随本地判停检测停止 / 退出命令词，识别把短命令听错时按命令执行
     #[serde(default)]
     pub kws: bool,
     #[serde(default = "default_kws_model")]
     pub kws_model: String,
-    /// 尾音语义判停开关（Smart Turn v3.2，默认关闭，开启后在声学静音后辅助判断是否说完，n87）
-    #[serde(default)]
-    pub turn: bool,
-    #[serde(default = "default_turn_model")]
-    pub turn_model: String,
     /// 合成音色编号（多音色模型；单音色模型忽略）
     #[serde(default = "default_speaker")]
     pub tts_speaker: i32,
@@ -979,12 +962,8 @@ impl Default for BuiltinLocal {
             vad_model: default_vad_model(),
             asr_model: default_asr_model(),
             tts_model: default_tts_model(),
-            denoise: false,
-            denoise_model: default_denoise_model(),
             kws: false,
             kws_model: default_kws_model(),
-            turn: false,
-            turn_model: default_turn_model(),
             tts_speaker: default_speaker(),
             tts_speed: default_speed(),
             mirror: None,
@@ -1017,7 +996,7 @@ impl BuiltinLocal {
     }
 
     pub fn any(&self) -> bool {
-        self.asr || self.tts || self.vad || self.denoise || self.turn || self.kws
+        self.asr || self.tts || self.vad || self.kws
     }
 
     pub fn is_default(&self) -> bool {
@@ -1030,9 +1009,7 @@ impl BuiltinLocal {
             ModelKind::Vad => (self.vad, self.vad_model.as_str()),
             ModelKind::Asr => (self.asr, self.asr_model.as_str()),
             ModelKind::Tts => (self.tts, self.tts_model.as_str()),
-            ModelKind::Denoise => (self.denoise, self.denoise_model.as_str()),
             ModelKind::Kws => (self.kws, self.kws_model.as_str()),
-            ModelKind::Turn => (self.turn, self.turn_model.as_str()),
             ModelKind::Jev => {
                 let canonical = canonical_local_jev_model(&self.jev_model);
                 (
@@ -2402,10 +2379,6 @@ mod tests {
     fn new_install_picks_the_measured_combo_but_existing_users_keep_theirs() {
         let combo = BuiltinLocal::new_install();
         assert!(combo.vad && combo.asr && combo.tts && combo.kws);
-        assert!(
-            !combo.denoise && !combo.turn,
-            "降噪与语义判停实测无提升，不开"
-        );
         for (kind, id) in [
             (ModelKind::Vad, "silero_vad_v6"),
             (ModelKind::Asr, "qwen3_asr_0_6b"),
@@ -2896,29 +2869,26 @@ mod tests {
     }
 
     #[test]
-    fn denoise_and_turn_settings_default_off_and_select_expected_models() {
-        let old: BuiltinLocal = serde_json::from_str("{}").unwrap();
-        assert!(!old.denoise);
-        assert!(!old.turn);
-        assert_eq!(old.denoise_model, "gtcrn_simple");
-        assert_eq!(old.turn_model, "smart_turn_v3");
-        assert!(old.selected(ModelKind::Denoise).is_none());
-        assert!(old.selected(ModelKind::Turn).is_none());
-
-        let enabled = BuiltinLocal {
-            denoise: true,
-            turn: true,
-            ..Default::default()
-        };
-        assert!(enabled.any());
-        assert_eq!(
-            enabled.selected(ModelKind::Denoise).map(|s| s.id),
-            Some("gtcrn_simple")
-        );
-        assert_eq!(
-            enabled.selected(ModelKind::Turn).map(|s| s.id),
-            Some("smart_turn_v3")
-        );
+    fn legacy_removed_addon_fields_are_ignored_on_load_and_dropped_on_save() {
+        // n184 / n185：旧设置文件携带已移除的前端降噪与语义判停键值时照常读取不报错，再次保存后不再写出这些字段
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("settings.json");
+        std::fs::write(
+            &file,
+            r#"{"voice":{"builtin_local":{"vad":true,"denoise":true,"denoise_model":"gtcrn","turn":true,"turn_model":"smart_turn_v3"}}}"#,
+        )
+        .unwrap();
+        let loaded = load(&file);
+        assert!(loaded.builtin_local.vad);
+        save(&file, &loaded).unwrap();
+        let saved_raw: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+        let local_obj = saved_raw["voice"]["builtin_local"].as_object().unwrap();
+        assert_eq!(local_obj.get("vad"), Some(&serde_json::Value::Bool(true)));
+        assert!(!local_obj.contains_key("denoise"));
+        assert!(!local_obj.contains_key("denoise_model"));
+        assert!(!local_obj.contains_key("turn"));
+        assert!(!local_obj.contains_key("turn_model"));
     }
 
     #[test]

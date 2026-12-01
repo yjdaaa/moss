@@ -4,6 +4,27 @@
 
 ## [Unreleased]
 
+### 放宽共用说话风格规则，7 类固定话术支持多说法随机轮换不连重（2026-12-01）
+
+- **现象**：共用说话规则禁止口头小词且要求在开头六到十二字处刻意断句，叠加慢工具垫音、等待提示语与 8 秒无响应提示每次都念固定同一句，连续对话听起来容易有机械味。
+- **根因与修复**：按内置语音技术书 n186：① `immutable_safety_rules!` 仅调整说话风格两句——允许偶尔自然带“好 / 嗯 / 行”口头小词（不每句带、不单独成句，角色另有要求以角色为准）并改为按正常节奏断句，保留 `moss_station` 自身语气规则及全部硬件/材料安全条文逐字不变；② 将 `SLOW_QUERY_FILLER`、`SLOW_GENERATE_FILLER`、`SLOW_CHECK_FILLER`、`SLOW_LOOK_FILLER`、`BACKGROUND_QUERY_FILLER`、`THINKING_WAIT_CUE`、`LLM_SLOW_NO_REPLY` 7 项扩为各 3～4 句自然口语组（全量进启动预合成缓存，缓存上限由 32 升至 64），由会话级 `PhrasePicker`（支持测试固定种子）随机挑选且同一会话连续两次不重复，急停、审批与错误话术保持固定不变。
+- **验证**：`node scripts/verify.mjs --affected --fmt-write` 通过（覆盖新增 `n186_shared_speaking_rules_relax_filler_and_pacing_while_preserving_verbatim_safety_clauses`、`n186_phrase_groups_prewarm_all_variants_and_never_repeat_consecutively_in_session` 及更新后的 `prewarm_speech_cache_and_slow_tool_filler_respect_safety_boundaries`、`n162` / `n177` / `n178` 等待提示与后台慢查询测试）；实机听感未验证（`unverified`）。
+- **关联**：`crates/moss-voice-server/src/{conversation,lib,session}.rs`（`IMMUTABLE_SAFETY_RULES`、`PhraseGroup`、`PhrasePicker`）、`crates/moss-voice-server/src/audio/pump.rs`、`crates/moss-voice-server/src/session/{lifecycle,turn,playback}.rs`。
+
+### 彻底删除尾音语义判停（Smart Turn），保留句尾词表与思考期合并兜底（2026-12-01）
+
+- **现象**：内置语音整链实测（n99 / n109）表明尾音语义判停（Smart Turn v3.2）对抢话与识别无可见差别，而 MOSS 已具备句尾词表等待与思考期接着说自动合并两道有效兜底，保留语义判停徒增独立子进程、协议与折叠界面开销。
+- **根因与修复**：按内置语音技术书 n185（**破坏性：删除设置项 `turn` / `turn_model`，旧配置自动忽略**）：从 `local_models::CATALOG`（30 → 29 项）、`BuiltinLocal`（旧 `settings.json` 含这两个键时照常读取不报错，再保存后自动去除）、`moss-voice-local-proto`（协议 `11 → 12`，移除 `Op::LoadSmartTurn` / `Op::SmartTurnPredict` / `Reply::SmartTurn`）、`apps/moss-voice-local`（删除 `src/smart_turn.rs`）、`moss-voice-providers`（删除 `TurnHelper`）、`moss-voice-server`、`moss-voice-host` 及测评脚本彻底移除语义判停；前端删除已空的 `#voice-local-vad-more` 折叠框与 `addonMoreOpen`，「判停附加插件」只剩「命令词抗噪」直接显示，方案卡片去掉“判断说完：Smart Turn”并将 Pipecat 卡标题改为“边说边识别 · 参考 Pipecat”（公开速度说明不变）；句尾词表、思考期合并与 Jev“没说完”判断保留不动，不删除用户磁盘已下载文件。
+- **验证**：`node scripts/verify.mjs --affected --fmt-write` 及 `apps/moss-voice-local` 的 `cargo build` / `cargo test` 通过（覆盖 `legacy_removed_addon_fields_are_ignored_on_load_and_dropped_on_save`、`protocol_mismatch_is_reported`、`speculative_hold_barge_and_mid_turn_dir_change_preserve_real_time_traces`、`n185` 附加插件区只剩命令词抗噪单测与 `voiceSchemeCards.test.mjs`）。
+- **关联**：`crates/moss-voice/src/{local_models,settings}.rs`、`crates/moss-voice-local-proto/src/lib.rs`、`apps/moss-voice-local/src/main.rs`、`crates/moss-voice-providers/src/local.rs`、`crates/moss-voice-server/src/{conversation,fast,session}.rs`、`crates/moss-voice-host/src/builtin/{conversation,lifecycle,models,status,chain_test}.rs`、`frontend/src/components/voice-builtin/LocalModelsGroup.jsx`、`frontend/src/voiceState/{localModels,modelSources,schemeCards,settings,aiBench,diagnostics}.js`。
+
+### 彻底删除前端语音降噪（GTCRN / DPDFNet），音频直接送判停与识别（2026-12-01）
+
+- **现象**：内置语音整链实测（n99 / n109）表明 GTCRN 与 DPDFNet 两个前端降噪模型对识别率均无提升、DPDFNet 错字反而增多，保留该分组与代码徒增界面理解成本和运行分支。
+- **根因与修复**：按内置语音技术书 n184（**破坏性：删除设置项 `denoise` / `denoise_model`，旧配置自动忽略**）：从 `local_models::CATALOG`（32 → 30 项）、`BuiltinLocal`（旧 `settings.json` 含这两个键时照常读取不报错，再保存后自动去除）、`moss-voice-local-proto`（协议 `10 → 11`，移除 `Op::LoadDenoiser` / `DenoiseReport` / `Reply::Opened`）、`apps/moss-voice-local`、`moss-voice-providers`、`moss-voice-server`、`moss-voice-host`、前端「判停附加插件」及测评脚本彻底删除前端降噪与过程记录 `"denoise"` 步骤，音频统一直接送判停与识别；不触碰用户本地已下载文件，安全门禁不变。
+- **验证**：`node scripts/verify.mjs --affected --fmt-write` 及 `apps/moss-voice-local` 的 `cargo build` / `cargo test` 通过（覆盖 `legacy_removed_addon_fields_are_ignored_on_load_and_dropped_on_save`、`protocol_mismatch_is_reported`、`new_models_save_validate_and_persist`、本地模型附加插件渲染单测与更新后的过程记录测试）。
+- **关联**：`crates/moss-voice/src/{local_models,settings}.rs`、`crates/moss-voice-local-proto/src/lib.rs`、`apps/moss-voice-local/src/main.rs`、`crates/moss-voice-providers/src/{lib,local}.rs`、`crates/moss-voice-server/src/{audio,conversation,session}.rs`、`crates/moss-voice-host/src/builtin/{conversation,lifecycle,models,status,chain_test}.rs`、`frontend/src/components/voice-builtin/LocalModelsGroup.jsx`、`frontend/src/voiceState/{localModels,modelSources,schemeCards,settings,aiBench}.js`。
+
 ### Qwen3-TTS 中文音色整轮固定按中文发音，避免遇到纯英文短段中途变腔（2026-11-30）
 
 - **现象**：使用 Qwen3-TTS 中文音色（`vivian`、`serena`、`uncle_fu`、`dylan`、`eric`）时，若回答中某一段只有英文或拉丁字母（如 `"OK."`、`"Qwen3 model."`），`infer_speech_language` 会把该段切成 `"en"`，导致同一轮前后几段音色腔调突变、像换了说话人。

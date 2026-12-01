@@ -7,7 +7,6 @@ pub(super) struct RunningLocalSpec {
     vad: Option<(&'static str, std::path::PathBuf)>,
     /// 命令词检测模型目录（随本地判停运行，n101）
     kws: Option<(&'static str, std::path::PathBuf)>,
-    denoise: Option<(&'static str, std::path::PathBuf)>,
     pub(super) asr: Option<(&'static str, std::path::PathBuf, bool, Vec<String>)>,
     pub(super) tts: Option<(
         &'static str,
@@ -22,7 +21,6 @@ impl RunningLocalSpec {
         [
             (ModelKind::Vad, self.vad.as_ref().map(|v| v.0)),
             (ModelKind::Kws, self.kws.as_ref().map(|v| v.0)),
-            (ModelKind::Denoise, self.denoise.as_ref().map(|v| v.0)),
             (ModelKind::Asr, self.asr.as_ref().map(|v| v.0)),
             (ModelKind::Tts, self.tts.as_ref().map(|v| v.0)),
         ]
@@ -43,23 +41,17 @@ pub(super) struct LocalParts {
     pub(super) speech_worker: Option<SpeechCppWorker>,
     /// 选用 `audio.cpp`（Qwen3-TTS 声音克隆）时的长驻子进程句柄（n131）。
     pub(super) audiocpp_worker: Option<AudioCppWorker>,
-    /// 选用尾音语义判停时的专用子进程句柄（与主 `helper` 隔离）。
-    pub(super) turn_worker: Option<TurnHelper>,
     /// 主用云端 TTS 时，若本机已安装本地合成模型，挂作失败时的按需自动降级兜底。
     pub(super) fallback_tts: Option<Arc<dyn Tts>>,
     /// 用于在停止服务与删除模型时隔离并回收本地兜底子进程的句柄。
     pub(super) fallback_tts_handle: Option<Arc<LazyLocalFallbackTts>>,
     pub(super) vad: Option<Arc<dyn VadFactory>>,
-    pub(super) turn_predictor: Option<Arc<dyn TurnEndPredictor>>,
-    pub(super) denoise_active: Option<&'static str>,
-    pub(super) turn_active: Option<&'static str>,
     pub(super) kws_active: Option<&'static str>,
 }
 
 #[derive(Default)]
 pub(super) struct ChainTestLocalGuard {
     _helper: Option<LocalHelper>,
-    turn_worker: Option<TurnHelper>,
     speech_worker: Option<SpeechCppWorker>,
     audiocpp_worker: Option<AudioCppWorker>,
     fallback_tts: Option<Arc<LazyLocalFallbackTts>>,
@@ -69,9 +61,6 @@ impl Drop for ChainTestLocalGuard {
     fn drop(&mut self) {
         if let Some(fb) = self.fallback_tts.take() {
             fb.terminate_all();
-        }
-        if let Some(worker) = self.turn_worker.take() {
-            worker.terminate();
         }
         if let Some(worker) = self.speech_worker.take() {
             worker.terminate();
@@ -119,32 +108,6 @@ pub(super) fn helper_tts_engine(engine: Engine) -> Option<TtsEngine> {
         Engine::ZipVoice => Some(TtsEngine::ZipVoice),
         Engine::Vits => Some(TtsEngine::Vits),
         _ => None,
-    }
-}
-
-struct LocalTurnEndPredictor {
-    helper: TurnHelper,
-}
-
-impl TurnEndPredictor for LocalTurnEndPredictor {
-    fn predict_turn_end<'a>(
-        &'a self,
-        pcm: &'a [i16],
-        sample_rate: u32,
-    ) -> moss_voice_providers::BoxFuture<'a, Option<f32>> {
-        let helper = self.helper.clone();
-        let samples = pcm.to_vec();
-        Box::pin(async move {
-            tokio::task::spawn_blocking(move || {
-                helper
-                    .predict_blocking(sample_rate, &samples, std::time::Duration::from_millis(250))
-                    .ok()
-                    .map(|(_, prob)| prob)
-            })
-            .await
-            .ok()
-            .flatten()
-        })
     }
 }
 
@@ -1075,11 +1038,6 @@ impl BuiltinVoice {
         }))
     }
 
-    fn attach_turn_predictor(parts: &mut LocalParts, spec_id: &'static str, worker: TurnHelper) {
-        parts.turn_active = Some(spec_id);
-        parts.turn_predictor = Some(Arc::new(LocalTurnEndPredictor { helper: worker }));
-    }
-
     /// 按开关启动辅助程序或 `speech.cpp` 并加载选用且已安装的本地模型。没有打开任何本地开关（或模型未安装）时不启动子进程。
     pub(super) fn local_parts(
         &self,
@@ -1103,14 +1061,6 @@ impl BuiltinVoice {
                 }
             }
         }
-        struct TerminateTurnOnErr(Option<TurnHelper>);
-        impl Drop for TerminateTurnOnErr {
-            fn drop(&mut self) {
-                if let Some(worker) = self.0.take() {
-                    worker.terminate();
-                }
-            }
-        }
 
         let pick = |kind| {
             local.selected(kind).and_then(|spec| {
@@ -1125,13 +1075,6 @@ impl BuiltinVoice {
             None
         } else {
             pick(ModelKind::Tts)
-        };
-        let turn = pick(ModelKind::Turn);
-        // GTCRN 前端降噪仅作用于本地判停与本地识别；未启用这两者时不加载也不单独拉起辅助进程
-        let denoise = if vad.is_some() || asr.is_some() {
-            pick(ModelKind::Denoise)
-        } else {
-            None
         };
         // 命令词检测跑在本地判停流上：没开本地判停时不加载
         let kws = if vad.is_some() {
@@ -1217,24 +1160,12 @@ impl BuiltinVoice {
                 Err(error) => primary_tts_failure = Some((spec.label, error)),
             }
         }
-        let mut turn_guard = TerminateTurnOnErr(None);
-        if let Some((spec, path)) = turn {
-            let file = resolve_model_entry_file(&path, spec);
-            let turn_exe =
-                helper_path().ok_or_else(|| start_error("无法确定 MOSS 程序所在目录"))?;
-            let worker = TurnHelper::spawn(&turn_exe, Some(&file))
-                .map_err(|error| start_error(format!("语义判停（{}）：{}", spec.label, error)))?;
-            Self::attach_turn_predictor(&mut parts, spec.id, worker.clone());
-            turn_guard.0 = Some(worker);
-        }
-        let needs_helper =
-            vad.is_some() || asr.is_some() || helper_tts.is_some() || denoise.is_some();
+        let needs_helper = vad.is_some() || asr.is_some() || helper_tts.is_some();
         if !needs_helper {
             self.attach_fallback_tts(&mut parts, local, None, colab_tts_override, fallback_speed);
             self.promote_fallback_if_primary_failed(&mut parts, primary_tts_failure)?;
             parts.speech_worker = speech_guard.0.take();
             parts.audiocpp_worker = audiocpp_guard.0.take();
-            parts.turn_worker = turn_guard.0.take();
             return Ok((parts, None));
         }
         let exe = helper_path().ok_or_else(|| start_error("无法确定 MOSS 程序所在目录"))?;
@@ -1242,18 +1173,9 @@ impl BuiltinVoice {
         let mut running_spec = RunningLocalSpec {
             vad: None,
             kws: None,
-            denoise: None,
             asr: None,
             tts: None,
         };
-        if let Some((spec, path)) = denoise {
-            let file = resolve_model_entry_file(&path, spec);
-            helper
-                .load_denoiser(Some(&file))
-                .map_err(|error| start_error(format!("本地降噪（{}）：{}", spec.label, error)))?;
-            running_spec.denoise = Some((spec.id, file));
-            parts.denoise_active = Some(spec.id);
-        }
         if let Some((spec, model)) = vad {
             let engine = if spec.engine == Engine::TenVad {
                 VadEngine::Ten
@@ -1340,7 +1262,6 @@ impl BuiltinVoice {
         self.promote_fallback_if_primary_failed(&mut parts, primary_tts_failure)?;
         parts.speech_worker = speech_guard.0.take();
         parts.audiocpp_worker = audiocpp_guard.0.take();
-        parts.turn_worker = turn_guard.0.take();
         Ok((parts, Some((helper, running_spec))))
     }
 
@@ -1396,23 +1317,16 @@ impl BuiltinVoice {
         } else {
             pick(ModelKind::Tts)
         };
-        let turn = pick(ModelKind::Turn);
-        let denoise = if vad.is_some() || asr.is_some() {
-            pick(ModelKind::Denoise)
-        } else {
-            None
-        };
         let kws = if vad.is_some() {
             pick(ModelKind::Kws)
         } else {
             None
         };
-        if vad.is_none() && asr.is_none() && tts.is_none() && turn.is_none() && denoise.is_none() {
+        if vad.is_none() && asr.is_none() && tts.is_none() {
             let mut parts = LocalParts::default();
             self.attach_fallback_tts(&mut parts, local, None, colab_tts_override, fallback_speed);
             let guard = ChainTestLocalGuard {
                 _helper: None,
-                turn_worker: None,
                 speech_worker: None,
                 audiocpp_worker: None,
                 fallback_tts: parts.fallback_tts_handle.take(),
@@ -1428,8 +1342,7 @@ impl BuiltinVoice {
             }
             other => (None, None, other),
         };
-        let needs_helper =
-            vad.is_some() || asr.is_some() || helper_tts.is_some() || denoise.is_some();
+        let needs_helper = vad.is_some() || asr.is_some() || helper_tts.is_some();
         let hotwords = self.hotwords(local);
         let reusable_helper = if needs_helper {
             let helper_guard = self.helper.lock().ok();
@@ -1438,13 +1351,6 @@ impl BuiltinVoice {
                 (helper_guard.as_deref(), spec_guard.as_deref())
                 && helper.is_alive()
             {
-                let denoise_matches = match &denoise {
-                    Some((spec, path)) => {
-                        running_spec.denoise.as_ref()
-                            == Some(&(spec.id, resolve_model_entry_file(path, spec)))
-                    }
-                    None => true,
-                };
                 let vad_matches = match &vad {
                     Some((spec, path)) => {
                         running_spec.vad.as_ref()
@@ -1477,8 +1383,7 @@ impl BuiltinVoice {
                         .map(|(_, _, info)| Some(*info)),
                     None => Some(None),
                 };
-                if denoise_matches
-                    && vad_matches
+                if vad_matches
                     && kws_matches
                     && asr_matches
                     && let Some(tts_info) = tts_info
@@ -1497,9 +1402,6 @@ impl BuiltinVoice {
             let mut parts = LocalParts::default();
             let mut guard = ChainTestLocalGuard::default();
             if let Some((helper, tts_info)) = reusable_helper {
-                if let Some((spec, _)) = denoise {
-                    parts.denoise_active = Some(spec.id);
-                }
                 if let Some((spec, _)) = kws {
                     parts.kws_active = Some(spec.id);
                 }
@@ -1622,35 +1524,11 @@ impl BuiltinVoice {
             // 主合成正常时惰性不拉起任何进程，真触发兜底时单独拉起临时进程并在试跑结束后自动回收。
             self.attach_fallback_tts(&mut parts, local, None, colab_tts_override, fallback_speed);
             guard.fallback_tts = parts.fallback_tts_handle.take();
-            if let Some((spec, path)) = turn {
-                let file = resolve_model_entry_file(&path, spec);
-                let reusable_turn = self.turn_worker.lock().ok().and_then(|w| {
-                    w.as_ref()
-                        .filter(|worker| {
-                            worker.is_alive() && worker.model_path() == Some(file.as_path())
-                        })
-                        .cloned()
-                });
-                let worker = match reusable_turn {
-                    Some(w) => w,
-                    None => {
-                        let exe = helper_path()
-                            .ok_or_else(|| start_error("无法确定 MOSS 程序所在目录"))?;
-                        let spawned = TurnHelper::spawn(&exe, Some(&file)).map_err(|error| {
-                            start_error(format!("语义判停（{}）：{}", spec.label, error))
-                        })?;
-                        guard.turn_worker = Some(spawned.clone());
-                        spawned
-                    }
-                };
-                Self::attach_turn_predictor(&mut parts, spec.id, worker);
-            }
             return Ok((parts, guard));
         }
         let (mut parts, spawned) = self.local_parts(local, colab_tts_override, fallback_speed)?;
         let guard = ChainTestLocalGuard {
             _helper: spawned.map(|(h, _)| h),
-            turn_worker: parts.turn_worker.take(),
             speech_worker: parts.speech_worker.take(),
             audiocpp_worker: parts.audiocpp_worker.take(),
             fallback_tts: parts.fallback_tts_handle.take(),
@@ -1824,12 +1702,6 @@ impl BuiltinVoice {
         if let Some(kws_id) = local.kws_active {
             labels.push(format!("Kws:{kws_id}"));
         }
-        if let Some(denoise_id) = local.denoise_active {
-            labels.push(format!("Denoise:{denoise_id}"));
-        }
-        if let Some(turn_id) = local.turn_active {
-            labels.push(format!("Turn:{turn_id}"));
-        }
         let llm = OpenAiLlm::new(llm_url, &llm_key, llm_model)
             .map_err(invalid)?
             .with_fast_reply(experience.llm_fast_reply);
@@ -1964,9 +1836,6 @@ impl BuiltinVoice {
         }
         if let Some(streaming) = streaming_asr {
             conversation = conversation.with_streaming_asr(streaming);
-        }
-        if let Some(predictor) = local.turn_predictor.take() {
-            conversation = conversation.with_turn_predictor(predictor);
         }
         Ok(Some((conversation, streaming_tts)))
     }

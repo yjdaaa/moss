@@ -134,13 +134,9 @@ impl BuiltinVoice {
                         .selected(kind)
                         .is_some_and(|spec| self.models.path_if_installed(spec.id).is_some())
                 };
-                let vad_uses_local = installed(ModelKind::Vad) || installed(ModelKind::Turn);
+                let vad_uses_local = installed(ModelKind::Vad);
                 let asr_uses_local = installed(ModelKind::Asr);
-                let target = if msg.contains("本地判停")
-                    || msg.contains("语义判停")
-                    || msg.contains("本地降噪")
-                    || msg.contains("命令词抗噪")
-                {
+                let target = if msg.contains("本地判停") || msg.contains("命令词抗噪") {
                     "vad"
                 } else if msg.contains("本地识别") {
                     "asr"
@@ -400,23 +396,12 @@ impl BuiltinVoice {
             )
         };
 
-        // ---------------- 第 1 棒：1. 拾音判停 (VAD + 命令词抗噪 / 降噪 / 语义判停) ----------------
+        // ---------------- 第 1 棒：1. 拾音判停 (VAD + 命令词抗噪) ----------------
         let vad_started = std::time::Instant::now();
-        let turn_predictor = local_parts.turn_predictor.take();
-        let mut addon_notes = Vec::new();
-        if local_parts.denoise_active.is_some() {
-            addon_notes.push("降噪");
-        }
-        if local_parts.kws_active.is_some() {
-            addon_notes.push("命令词抗噪");
-        }
-        if local_parts.turn_active.is_some() {
-            addon_notes.push("语义判停");
-        }
-        let addon_suffix = if addon_notes.is_empty() {
-            String::new()
+        let addon_suffix = if local_parts.kws_active.is_some() {
+            "（+ 命令词抗噪）"
         } else {
-            format!("（+ {}）", addon_notes.join("、"))
+            ""
         };
         let (mut vad, vad_label): (Box<dyn Vad>, String) = if experience.vad
             && missing_vad.is_none()
@@ -512,7 +497,7 @@ impl BuiltinVoice {
         if in_speech {
             speech_end_idx = None;
         }
-        let mut vad_ms = vad_started.elapsed().as_millis() as u64;
+        let vad_ms = vad_started.elapsed().as_millis() as u64;
         if let Some(notice) = vad_error_notice {
             let msg = format!("本地判停推理异常：{notice}");
             steps.insert(
@@ -559,14 +544,6 @@ impl BuiltinVoice {
             .saturating_add(TAIL_PAD_SAMPLES_16K)
             .min(test_pcm_16k.len());
         let speech_segment = &test_pcm_16k[seg_from..seg_to];
-        let turn_note = if let Some(predictor) = turn_predictor.as_ref() {
-            let prob = crate::block_on(predictor.predict_turn_end(speech_segment, 16_000));
-            vad_ms = vad_started.elapsed().as_millis() as u64;
-            prob.map(|p| format!(" · 语义判停 {:.0}%", p * 100.0))
-                .unwrap_or_default()
-        } else {
-            String::new()
-        };
         let start_ms_audio = (start_idx * 1000) / 16_000;
         let end_ms_audio = (raw_end_idx * 1000) / 16_000;
         let merge_note = if segment_count > 1 {
@@ -583,7 +560,7 @@ impl BuiltinVoice {
                 "skipped": false,
                 "elapsed_ms": vad_ms,
                 "detail": format!(
-                    "{vad_label}：检出语音 {start_ms_audio}→{end_ms_audio} ms{merge_note}{turn_note}（耗时 {vad_ms} ms）"
+                    "{vad_label}：检出语音 {start_ms_audio}→{end_ms_audio} ms{merge_note}（耗时 {vad_ms} ms）"
                 ),
             }),
         );
@@ -1520,18 +1497,6 @@ fn apply_chain_test_local_override(
     if let Some(id) = map.get("kws_model").and_then(Value::as_str) {
         out.kws_model = check_id(id, ModelKind::Kws, "命令词抗噪")?;
     }
-    if let Some(v) = map.get("denoise").and_then(Value::as_bool) {
-        out.denoise = v;
-    }
-    if let Some(id) = map.get("denoise_model").and_then(Value::as_str) {
-        out.denoise_model = check_id(id, ModelKind::Denoise, "前端降噪")?;
-    }
-    if let Some(v) = map.get("turn").and_then(Value::as_bool) {
-        out.turn = v;
-    }
-    if let Some(id) = map.get("turn_model").and_then(Value::as_str) {
-        out.turn_model = check_id(id, ModelKind::Turn, "语义判停")?;
-    }
     if let Some(v) = map.get("asr").and_then(Value::as_bool) {
         out.asr = v;
     }
@@ -1589,8 +1554,6 @@ mod scheme_override_tests {
                     "vad": true,
                     "vad_model": "ten_vad",
                     "kws": false,
-                    "turn": true,
-                    "turn_model": "smart_turn_v3",
                     "asr": true,
                     "asr_model": "x_asr_streaming",
                     "tts": true,
@@ -1602,8 +1565,6 @@ mod scheme_override_tests {
         assert!(forced_tts);
         assert_eq!(ten.vad_model, "ten_vad");
         assert!(!ten.kws);
-        assert!(ten.turn);
-        assert_eq!(ten.turn_model, "smart_turn_v3");
         assert_eq!(ten.asr_model, "x_asr_streaming");
         assert_eq!(ten.tts_model, "qwen3_tts_1_7b");
         assert_eq!(ten.tts_speaker, 0, "切换合成模型时默认音色同步归位");

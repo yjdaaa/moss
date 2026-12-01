@@ -230,10 +230,13 @@ impl PlaybackPump {
         self.pending.len()
     }
 
-    /// 已推入、还没随帧发出的句子文字（打断时记下“没说出口的”）。
+    /// 已推入、还没随帧发出的句子文字（打断时记下“没说出口的”；不含无显示句的等待提示语）。
     pub fn pending_marks(&self) -> Vec<String> {
         self.marks
             .iter()
+            .filter(|(_, mark)| {
+                !(mark.display.is_none() && crate::conversation::is_thinking_wait_cue(&mark.text))
+            })
             .map(|(_, mark)| mark.text.clone())
             .collect()
     }

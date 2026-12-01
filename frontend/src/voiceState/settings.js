@@ -251,7 +251,7 @@ export function settingsGroupPayload(group, form) {
  * n69（2026-11-07）：`screen_card_style` 只在“设备 › 副屏预览”点选即存，`jev_filter_enabled` 只由“模型”标签顶部第 3 栏切换，
  * 两者都不再属于对话体验组的草稿与保存载荷（避免两处编辑同一个键）。
  */
-export const LOCAL_MODEL_KEYS = ["vad", "vad_model", "denoise", "denoise_model", "kws", "kws_model", "turn", "turn_model", "asr", "asr_model", "tts", "tts_model", "tts_speaker", "tts_speed", "mirror"];
+export const LOCAL_MODEL_KEYS = ["vad", "vad_model", "kws", "kws_model", "asr", "asr_model", "tts", "tts_model", "tts_speaker", "tts_speed", "mirror"];
 export const EXPERIENCE_KEYS = [
   "read_only_shortcuts",
   "asr_beam_search",

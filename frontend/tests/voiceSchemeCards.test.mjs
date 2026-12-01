@@ -53,6 +53,8 @@ test("n165 方案卡片映射的模型 ID 全部存在于后端本地模型清�
     assert.equal("llm" in patch, false, "不改大模型开关");
     assert.equal("jev_filter_enabled" in patch, false, "不改 Jev 开关");
     assert.equal("colab" in patch, false, "不改 Colab 配置");
+    assert.equal("turn" in card, false, `${card.id} 不再含已删除的语义判停字段`);
+    assert.doesNotMatch(card.modelsLine, /判断说完/, `${card.id} 不再展示语义判停`);
 
     const sig = JSON.stringify(patch);
     assert.equal(patchSignatures.has(sig), false, `${card.id} 与其他方案模型组合互不重撞`);
@@ -60,6 +62,8 @@ test("n165 方案卡片映射的模型 ID 全部存在于后端本地模型清�
   }
 
   const byId = Object.fromEntries(VOICE_SCHEME_CARDS.map((c) => [c.id, c]));
+  assert.equal(byId.pipecat.title, "边说边识别 · 参考 Pipecat");
+  assert.equal(byId.ten.title, "TEN 风格 · 参考声网 TEN");
   assert.equal(byId.moss_recommended.publishedSpeed, null, "MOSS 推荐不写外部公布速度");
   assert.match(byId.moss_recommended.realWorldNote, /1\.7 秒.*2\.4 秒/, "MOSS 推荐标注小智真机实测参考速度");
   assert.equal(
@@ -85,8 +89,7 @@ test("n165 方案卡片按钮状态（未下载 / 下载中百分比 / 失败重
     local: {
       settings: {},
       models: [
-        { id: "ten_vad", kind: "vad", label: "TEN-VAD", size: 100, installed: true },
-        { id: "smart_turn_v3", kind: "turn", label: "Smart Turn", size: 100, installed: false },
+        { id: "ten_vad", kind: "vad", label: "TEN-VAD", size: 100, installed: false },
         { id: "x_asr_streaming", kind: "asr", label: "X-ASR 流式识别", size: 100, installed: false },
         { id: "kokoro", kind: "tts", label: "Kokoro", size: 100, installed: true },
       ],
@@ -102,11 +105,10 @@ test("n165 方案卡片按钮状态（未下载 / 下载中百分比 / 失败重
     local: {
       settings: {},
       models: [
-        { id: "ten_vad", kind: "vad", label: "TEN-VAD", size: 100, installed: true },
         {
-          id: "smart_turn_v3",
-          kind: "turn",
-          label: "Smart Turn",
+          id: "ten_vad",
+          kind: "vad",
+          label: "TEN-VAD",
           size: 100,
           installed: false,
           progress: { state: "downloading", done: 50, total: 100 },
@@ -124,7 +126,7 @@ test("n165 方案卡片按钮状态（未下载 / 下载中百分比 / 失败重
     },
   };
   const v2 = schemeCardView(ten, downloadingStatus, {
-    activeBatch: { id: "ten", batchIds: ["smart_turn_v3", "x_asr_streaming"] },
+    activeBatch: { id: "ten", batchIds: ["ten_vad", "x_asr_streaming"] },
   });
   assert.equal(v2.primaryButton.label, "下载中 37%");
   assert.equal(v2.primaryButton.disabled, true);
@@ -135,11 +137,10 @@ test("n165 方案卡片按钮状态（未下载 / 下载中百分比 / 失败重
     local: {
       settings: {},
       models: [
-        { id: "ten_vad", kind: "vad", label: "TEN-VAD", size: 100, installed: true },
         {
-          id: "smart_turn_v3",
-          kind: "turn",
-          label: "Smart Turn",
+          id: "ten_vad",
+          kind: "vad",
+          label: "TEN-VAD",
           size: 100,
           installed: false,
           progress: { state: "failed", message: "网络连接中断，请检查网络后重试" },
@@ -171,7 +172,6 @@ test("n165 方案卡片按钮状态（未下载 / 下载中百分比 / 失败重
       settings: comboPatch(ten),
       models: [
         { id: "ten_vad", kind: "vad", label: "TEN-VAD", size: 100, installed: true },
-        { id: "smart_turn_v3", kind: "turn", label: "Smart Turn", size: 100, installed: true },
         { id: "x_asr_streaming", kind: "asr", label: "X-ASR 流式识别", size: 100, installed: true },
         { id: "kokoro", kind: "tts", label: "Kokoro", size: 100, installed: true },
       ],
@@ -187,7 +187,6 @@ test("n165 方案卡片按钮状态（未下载 / 下载中百分比 / 失败重
   assert.equal(v4.measuredText, "这台电脑实测：约 0.9 秒（估算）");
   assert.deepEqual(v4.modelSegments, [
     "听：TEN VAD",
-    "判断说完：Smart Turn",
     "识别：流式 Zipformer",
     "说：Kokoro",
     "大模型：沿用当前",
