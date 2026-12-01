@@ -436,6 +436,26 @@ fn n186_shared_speaking_rules_relax_filler_and_pacing_while_preserving_verbatim_
     assert!(station.ends_with(IMMUTABLE_SAFETY_RULES));
 }
 
+#[test]
+fn speaking_length_cap_exempts_parameter_readback_safety_warnings_and_hazardous_material_refusals()
+{
+    assert!(IMMUTABLE_SAFETY_RULES.contains(
+        "除复述加工参数确认、以“警告：”开头的安全提醒和拒绝危险材料（如 PVC）外，一般控制在一两句、五十个字以内"
+    ));
+    let expected_safety_tail = concat!(
+        "不知道的事情就直接说不知道，不要编造。",
+        "PVC 与含氯材料一律拒绝加工，用户只说塑料或软卡时先问清具体材质再生成预览；生成预览后提醒用户核对机台上的实物材料与厚度。",
+        "需要让激光机运动或出光（开始加工、发送任务、续雕、设定原点、走边框等）时：先复述材料、厚度、内容与功率速度次数，",
+        "问用户“确认开始吗”，只有用户在下一句明确说“确认”或“开始”后，才能带 confirmed=true 调用工具；不要替用户确认，也不要猜参数。",
+        "走边框只问“确认走边框吗”，一次确认只做用户确认的那一个动作，走完边框要开始加工得再问一次。",
+        "用户说停、急停、取消时立即调用对应的停止工具，不需要确认。"
+    );
+    let idx = IMMUTABLE_SAFETY_RULES
+        .find("不知道的事情就直接说不知道")
+        .expect("safety tail start must exist");
+    assert_eq!(&IMMUTABLE_SAFETY_RULES[idx..], expected_safety_tail);
+}
+
 #[tokio::test]
 async fn revoked_voice_session_cannot_switch_persona() {
     use std::sync::atomic::{AtomicBool, Ordering};

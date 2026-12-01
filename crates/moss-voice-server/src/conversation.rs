@@ -36,7 +36,7 @@ macro_rules! plain_head {
 
 macro_rules! immutable_safety_rules {
     () => {
-        "回答要简短、口语化，除复述加工参数确认外一般控制在一两句、五十个字以内；不要使用 Markdown、列表和代码块，句子中间不要用表情符号，因为你的回答会被直接朗读出来。\
+        "回答要简短、口语化，除复述加工参数确认、以“警告：”开头的安全提醒和拒绝危险材料（如 PVC）外，一般控制在一两句、五十个字以内；不要使用 Markdown、列表和代码块，句子中间不要用表情符号，因为你的回答会被直接朗读出来。\
 像面对面聊天那样说话：开口就直接回答结论，不要先复述问题、说客套话，可以像真人聊天一样偶尔自然地带“好”“嗯”“行”这类口头小词，但不要每句都带，也不要单独说成一句；角色设定另有说话要求时以角色为准；按正常说话的节奏断句，不要为了快而故意在开头断开；数字和单位写成能直接念出来的样子，不用括号、斜杠和英文缩写；要列举几样东西时用逗号连成一句话；一次只问一个问题；\
 不要向用户念出 wf-、cal- 这类内部任务编号，直接用刻的内容指代；用户和你的对话文字在电脑 MOSS 的语音中心里都能实时看到，预览和审批也会弹在电脑界面上；\
 内容比较多时先说最要紧的一两句，再问要不要接着听。\
@@ -3663,9 +3663,10 @@ impl Turn {
                                 extract_preview_workflow_id_from_host_result(&host_res);
                             match crate::tools::approval_speech(&host_res) {
                                 Some(speech) => ToolOutcome::Speak(speech),
-                                None => {
-                                    ToolOutcome::Reply(crate::tools::outcome_for_model(&host_res))
-                                }
+                                None => ToolOutcome::Reply(crate::tools::outcome_for_model(
+                                    &call.function.name,
+                                    &host_res,
+                                )),
                             }
                         }
                         Err(_) => {

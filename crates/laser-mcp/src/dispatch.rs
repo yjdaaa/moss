@@ -156,12 +156,24 @@ fn backend_result(
     }
 }
 
+macro_rules! preview_confirm_tail {
+    () => {
+        "用户在预览窗核对后点「同意开刻」，或未开启严格模式时口头明确说确认，你才调用 laser_workflow_tool(action=confirm_send, confirmed=true)；用户确认前不要发送。"
+    };
+}
+
 /// AI 生成预览后给模型的固定说明（2026-11-06 统一 AI 预览流程）：预览会弹到 MOSS 桌面，
 /// 必须等用户在预览窗点“同意开刻”或（未开严格模式时）口头明确确认，才能 confirm_send。
-pub const DESKTOP_PREVIEW_HINT: &str = "预览已弹到 MOSS 电脑屏幕上。请把尺寸、材料和预计时间告诉用户，让用户在预览窗核对后点「同意开刻」；未开启严格模式时，用户也可以口头明确说确认，你再调用 laser_workflow_tool(action=confirm_send, confirmed=true)。用户想先看位置时，可以在用户确认走边框后用 action=frame 带同一个 workflow_id 空走一圈边框（不出光）。用户确认前不要发送。";
+pub const DESKTOP_PREVIEW_HINT: &str = concat!(
+    "预览已弹到 MOSS 电脑屏幕上。请把尺寸、材料和预计时间告诉用户。用户想先看位置时，可以在用户确认走边框后用 action=frame 带同一个 workflow_id 空走一圈边框（不出光）。",
+    preview_confirm_tail!(),
+);
 
 /// 当前 MOSS 尚未握手或配置激光机连接时的预览说明：提醒先去电脑工作台连好机器，不诱导立刻走边框碰壁。
-pub const DESKTOP_PREVIEW_UNCONNECTED_HINT: &str = "预览已弹到 MOSS 电脑屏幕上。注意：当前 MOSS 尚未连接激光机，请把尺寸、材料和预计时间告诉用户，并提醒先在电脑工作台连接激光机（点「握手探测」），连好后即可在预览窗点「同意开刻」，或再让你走边框、开刻；机器连好前不要主动问用户要不要现在走边框。";
+pub const DESKTOP_PREVIEW_UNCONNECTED_HINT: &str = concat!(
+    "预览已弹到 MOSS 电脑屏幕上。注意：当前 MOSS 尚未连接激光机，请把尺寸、材料和预计时间告诉用户，并提醒先在电脑工作台连接激光机（点「握手探测」）；机器连好前不要主动问用户要不要现在走边框。连好后，",
+    preview_confirm_tail!(),
+);
 
 fn has_explicit_connection_target(arguments: &serde_json::Value) -> bool {
     ["port", "serial_port", "host", "network_host"]

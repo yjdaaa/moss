@@ -3,6 +3,12 @@
 代码修复与功能变更记录，格式参考 Keep a Changelog；条目要求见 [`AGENTS.md`](AGENTS.md)“变更记录”。
 
 ## [Unreleased]
+### 修复工作流可续雕与结果未知状态摘要、补齐未连接预览确认提示及收敛激光工具瘦身范围（2026-12-01）
+
+- **现象**：n192 / r86 中 `describe_workflow_status` 把 `can_resume=true` 的已取消任务也说成不可继续、把 `phase="result_unknown"` 报成普通已失败且 `recent` 开头仍说“没有正在加工的任务”，`DESKTOP_PREVIEW_UNCONNECTED_HINT` 漏带“用户确认前不要发送”，`outcome_for_model` 误对第三方 MCP 工具裁删 `workflows` 等字段，状态摘要正文仍混入 `wf-…` 编号且口语 50 字上限未豁免安全警告与危险材料拒绝。
+- **根因与修复**：按内置语音技术书 n193 / 融合技术书 r87：① `workflow.rs` 按完整记录区分 `can_resume` 真假（真时报 `可以从断点继续（resume）`）与 `failed + result_unknown`（报 `结果未知，停机状态待确认，请到机器旁确认` 且摘要开头不再说无在途任务），并将 `wf-…` 移至末尾 `（workflow_id：…，仅供调用工具，不要念出来）`；② `dispatch.rs` 抽取预览公共确认尾段让连接与未连接提示均带 `confirm_send(confirmed=true)` 与“用户确认前不要发送”，`tools.rs` 经 `is_laser_tool` 仅对激光工具做 JSON 瘦身，`conversation.rs` 对“警告：”提醒与拒绝危险材料豁免口语字数上限（安全门禁与安全条文不变）。
+- **验证**：`node scripts/verify.mjs --affected --fmt-write` 通过（覆盖 `workflow_status_and_recent_speech_handle_resumable_result_unknown_and_trailing_ids`、`ai_generation_stops_at_the_desktop_preview_even_when_asked_to_send`、`outcome_for_model_preserves_third_party_mcp_detail_verbatim_within_char_limit` 与 `speaking_length_cap_exempts_parameter_readback_safety_warnings_and_hazardous_material_refusals`）。
+- **关联**：`crates/laser-api/src/{workflow,tests}.rs`、`crates/laser-mcp/src/{dispatch,tests}.rs`、`crates/moss-voice-server/src/{tools,conversation,persona/tests}.rs`、`docs/developer/api-contracts.md`。
 
 ### 修复语音查询已取消工作流误报“还在”、预览秒败抢播垫音、未连接诱导走边框与“还有？”判停白等问题（2026-12-01）
 

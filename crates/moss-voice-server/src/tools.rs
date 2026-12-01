@@ -166,6 +166,21 @@ fn compact_detail_value(value: &mut Value) {
     }
 }
 
+/// 是否属于 MOSS 激光工具（8 个核心激光工具及 `laser_` 前缀内置工具；排除 `<server>__<tool>` 第三方 MCP 与 `device__`）。
+pub fn is_laser_tool(name: &str) -> bool {
+    !name.contains("__")
+        && (name.starts_with("laser_")
+            || matches!(
+                name,
+                "check_laser_connection_tool"
+                    | "material_params_tool"
+                    | "regenerate_text_laser_task_tool"
+                    | "refine_laser_params_from_feedback_tool"
+                    | "select_calibration_cell_tool"
+                    | "run_calibration_grid_tool"
+            ))
+}
+
 fn compact_detail_for_model(detail: &str) -> String {
     match serde_json::from_str::<Value>(detail) {
         Ok(mut parsed) => {
@@ -176,11 +191,16 @@ fn compact_detail_for_model(detail: &str) -> String {
     }
 }
 
-/// 模型看到的工具结果：成败、摘要与（瘦身截断后的）详情。
-pub fn outcome_for_model(result: &ToolHostResult) -> String {
+/// 模型看到的工具结果：成败、摘要与详情（激光工具做去噪瘦身与截断，第三方 MCP 与其他工具保持原样仅按上限截断）。
+pub fn outcome_for_model(tool_name: &str, result: &ToolHostResult) -> String {
     let mut value = json!({"success": result.success, "result": result.result});
     if let Some(detail) = result.detail.as_deref().filter(|detail| !detail.is_empty()) {
-        value["detail"] = Value::String(compact_detail_for_model(detail));
+        let detail_for_model = if is_laser_tool(tool_name) {
+            compact_detail_for_model(detail)
+        } else {
+            truncate(detail)
+        };
+        value["detail"] = Value::String(detail_for_model);
     }
     value.to_string()
 }
@@ -292,7 +312,7 @@ impl ToolExecutor for HostTools {
             };
             match approval_speech(&result) {
                 Some(speech) => ToolOutcome::Speak(speech),
-                None => ToolOutcome::Reply(outcome_for_model(&result)),
+                None => ToolOutcome::Reply(outcome_for_model(name, &result)),
             }
         })
     }
@@ -505,11 +525,14 @@ mod tests {
             pretty_detail.chars().count()
         );
 
-        let rendered = outcome_for_model(&ToolHostResult {
-            success: true,
-            result: "当前没有正在加工的任务".into(),
-            detail: Some(pretty_detail),
-        });
+        let rendered = outcome_for_model(
+            "laser_workflow_tool",
+            &ToolHostResult {
+                success: true,
+                result: "当前没有正在加工的任务".into(),
+                detail: Some(pretty_detail),
+            },
+        );
         let outer: Value = serde_json::from_str(&rendered).unwrap();
         let inner_str = outer["detail"].as_str().unwrap();
         assert!(!inner_str.contains("frame_hull_mm"), "{inner_str}");
@@ -522,5 +545,73 @@ mod tests {
             "{inner_str}"
         );
         assert!(inner_str.contains("\"workflows_total\":7"), "{inner_str}");
+    }
+
+    #[test]
+    fn outcome_for_model_preserves_third_party_mcp_detail_verbatim_within_char_limit() {
+        for laser_name in [
+            "laser_workflow_tool",
+            "laser_safe_action_tool",
+            "check_laser_connection_tool",
+            "material_params_tool",
+            "regenerate_text_laser_task_tool",
+            "refine_laser_params_from_feedback_tool",
+            "select_calibration_cell_tool",
+            "run_calibration_grid_tool",
+        ] {
+            assert!(is_laser_tool(laser_name), "{laser_name}");
+        }
+        assert!(!is_laser_tool("github__list_workflows"));
+        assert!(!is_laser_tool("laser_ops__list_workflows"));
+        assert!(!is_laser_tool("device__self_camera_take_photo"));
+        assert!(!is_laser_tool("web_search"));
+
+        let mcp_detail = serde_json::to_string_pretty(&json!({
+            "workflows": [
+                {"id": "ci-1", "name": "build"},
+                {"id": "ci-2", "name": "lint"},
+                {"id": "ci-3", "name": "test"},
+                {"id": "ci-4", "name": "package"},
+                {"id": "ci-5", "name": "release"},
+            ],
+            "image_file": "artifact.png",
+            "optional_note": null,
+        }))
+        .unwrap();
+
+        for tool_name in ["github__list_workflows", "laser_ops__list_workflows"] {
+            let rendered = outcome_for_model(
+                tool_name,
+                &ToolHostResult {
+                    success: true,
+                    result: "已列出 5 条工作流".into(),
+                    detail: Some(mcp_detail.clone()),
+                },
+            );
+            let outer: Value = serde_json::from_str(&rendered).unwrap();
+            assert_eq!(
+                outer["detail"].as_str(),
+                Some(mcp_detail.as_str()),
+                "{tool_name} 第三方 MCP 工具结果不应被删字段或截断 workflows 数组"
+            );
+        }
+
+        // 超出原有字符上限时仍正常按 MAX_RESULT_CHARS 截断
+        let huge_mcp = serde_json::to_string_pretty(&json!({
+            "workflows": (0..120).map(|i| json!({"id": format!("ci-{i}"), "log": "x".repeat(20)})).collect::<Vec<_>>(),
+        }))
+        .unwrap();
+        let truncated = outcome_for_model(
+            "github__list_workflows",
+            &ToolHostResult {
+                success: true,
+                result: "完成".into(),
+                detail: Some(huge_mcp),
+            },
+        );
+        let outer_trunc: Value = serde_json::from_str(&truncated).unwrap();
+        let detail_trunc = outer_trunc["detail"].as_str().unwrap();
+        assert!(detail_trunc.ends_with("…（已截断）"), "{detail_trunc}");
+        assert!(!detail_trunc.contains("workflows_total"), "{detail_trunc}");
     }
 }

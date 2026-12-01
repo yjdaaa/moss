@@ -1568,6 +1568,13 @@ fn ai_generation_stops_at_the_desktop_preview_even_when_asked_to_send() {
     );
     assert!(preview.success, "{preview:?}");
     assert!(preview.result.contains("同意开刻"), "{}", preview.result);
+    assert!(
+        preview.result.contains("confirm_send")
+            && preview.result.contains("confirmed=true")
+            && preview.result.contains("用户确认前不要发送"),
+        "{}",
+        preview.result
+    );
     let calls = backend.calls();
     assert_eq!(calls.len(), 1);
     assert_eq!(calls[0].1, "/api/text-task/generate");
@@ -1614,7 +1621,17 @@ fn ai_generation_stops_at_the_desktop_preview_even_when_asked_to_send() {
         preview_nc.result
     );
     assert!(
-        preview_nc.result.contains("同意开刻"),
+        preview_nc
+            .result
+            .contains("机器连好前不要主动问用户要不要现在走边框"),
+        "{}",
+        preview_nc.result
+    );
+    assert!(
+        preview_nc.result.contains("同意开刻")
+            && preview_nc.result.contains("confirm_send")
+            && preview_nc.result.contains("confirmed=true")
+            && preview_nc.result.contains("用户确认前不要发送"),
         "{}",
         preview_nc.result
     );

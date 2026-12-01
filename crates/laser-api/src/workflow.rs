@@ -544,14 +544,97 @@ pub(crate) fn preview_workflow_id_conflict(
     None
 }
 
-fn describe_workflow_status(status: &str) -> &str {
+fn is_workflow_resumable(wf: &serde_json::Value) -> bool {
+    wf.get("status").and_then(|v| v.as_str()) == Some("cancelled")
+        && wf.pointer("/send_result/mode").and_then(|v| v.as_str()) != Some("sd_offline")
+        && wf
+            .pointer("/send_result/can_resume")
+            .and_then(|v| v.as_bool())
+            == Some(true)
+}
+
+fn is_workflow_result_unknown(wf: &serde_json::Value) -> bool {
+    wf.get("status").and_then(|v| v.as_str()) == Some("failed")
+        && wf.pointer("/send_result/phase").and_then(|v| v.as_str()) == Some("result_unknown")
+}
+
+fn describe_workflow_status(wf: &serde_json::Value) -> &str {
+    let status = wf
+        .get("status")
+        .and_then(|v| v.as_str())
+        .unwrap_or("unknown");
     match status {
         "preview_ready" => "preview_ready（待确认预览）",
         "sending" => "sending（正在加工）",
         "completed" => "completed（已完成）",
-        "cancelled" => "cancelled（已取消，不可继续走边框或发送）",
-        "failed" => "failed（已失败）",
+        "cancelled" => {
+            if is_workflow_resumable(wf) {
+                "cancelled（已取消，可以从断点继续（resume））"
+            } else {
+                "cancelled（已取消，不可继续走边框或发送）"
+            }
+        }
+        "failed" => {
+            if is_workflow_result_unknown(wf) {
+                "failed（结果未知，停机状态待确认，请到机器旁确认）"
+            } else {
+                "failed（已失败）"
+            }
+        }
         other => other,
+    }
+}
+
+fn workflow_spoken_subject(wf: &serde_json::Value) -> String {
+    let content = wf
+        .pointer("/input/text")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|t| {
+            let preview: String = t.chars().take(12).collect();
+            if t.chars().count() > 12 {
+                format!("文字「{preview}…」")
+            } else {
+                format!("文字「{preview}」")
+            }
+        })
+        .unwrap_or_else(|| {
+            if wf.get("source_type").and_then(|v| v.as_str()) == Some("image") {
+                "图片任务".to_owned()
+            } else {
+                "图形或刀路任务".to_owned()
+            }
+        });
+    let material = wf
+        .pointer("/input/material")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let thickness = wf.pointer("/input/thickness_mm").and_then(|v| v.as_f64());
+    let mat_part = match (material, thickness) {
+        (Some(m), Some(th)) => format!("，{m} {th}mm"),
+        (Some(m), None) => format!("，{m}"),
+        _ => String::new(),
+    };
+    format!("{content}{mat_part}")
+}
+
+fn trailing_workflow_ids_note(ids: &[&str]) -> String {
+    let mut unique: Vec<&str> = Vec::new();
+    for id in ids {
+        let trimmed = id.trim();
+        if !trimmed.is_empty() && !unique.contains(&trimmed) {
+            unique.push(trimmed);
+        }
+    }
+    if unique.is_empty() {
+        String::new()
+    } else {
+        format!(
+            "（workflow_id：{}，仅供调用工具，不要念出来）",
+            unique.join("、")
+        )
     }
 }
 
@@ -559,75 +642,52 @@ fn summarize_recent_workflows(workflows: &[serde_json::Value]) -> String {
     if workflows.is_empty() {
         return "已列出最近的激光 workflow；可以用 workflow_id 继续查询、反馈或重生成。".to_owned();
     }
-    let active_prefix = match workflows
+    let active = workflows
         .iter()
-        .find(|wf| wf.get("status").and_then(|v| v.as_str()) == Some("sending"))
-    {
-        Some(active) => {
-            let wf_id = active
-                .get("workflow_id")
-                .and_then(|v| v.as_str())
-                .unwrap_or("");
-            format!("当前任务 {wf_id} 正在加工；")
-        }
-        None => "当前没有正在加工的任务；".to_owned(),
+        .find(|wf| wf.get("status").and_then(|v| v.as_str()) == Some("sending"));
+    let active_prefix = if active.is_some() {
+        "当前有任务正在加工；"
+    } else if workflows.iter().any(is_workflow_result_unknown) {
+        "有任务结果未知，停机状态待确认，请到机器旁确认；"
+    } else {
+        "当前没有正在加工的任务；"
     };
     let total = workflows.len();
-    let items: Vec<String> = workflows
+    let top: Vec<&serde_json::Value> = workflows.iter().take(3).collect();
+    let items: Vec<String> = top
         .iter()
-        .take(3)
-        .map(|wf| {
-            let wf_id = wf
-                .get("workflow_id")
-                .and_then(|v| v.as_str())
-                .unwrap_or("未知编号");
-            let status = wf
-                .get("status")
-                .and_then(|v| v.as_str())
-                .unwrap_or("unknown");
-            let content = wf
-                .pointer("/input/text")
-                .and_then(|v| v.as_str())
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(|t| {
-                    let preview: String = t.chars().take(12).collect();
-                    if t.chars().count() > 12 {
-                        format!("文字「{preview}…」")
-                    } else {
-                        format!("文字「{preview}」")
-                    }
-                })
-                .unwrap_or_else(|| {
-                    if wf.get("source_type").and_then(|v| v.as_str()) == Some("image") {
-                        "图片任务".to_owned()
-                    } else {
-                        "图形或刀路任务".to_owned()
-                    }
-                });
-            let material = wf
-                .pointer("/input/material")
-                .and_then(|v| v.as_str())
-                .map(str::trim)
-                .filter(|s| !s.is_empty());
-            let thickness = wf.pointer("/input/thickness_mm").and_then(|v| v.as_f64());
-            let mat_part = match (material, thickness) {
-                (Some(m), Some(th)) => format!("，{m} {th}mm"),
-                (Some(m), None) => format!("，{m}"),
-                _ => String::new(),
-            };
-            format!(
-                "{wf_id}（{content}{mat_part}，状态：{}）",
-                describe_workflow_status(status)
-            )
+        .enumerate()
+        .map(|(idx, wf)| {
+            let subject = workflow_spoken_subject(wf);
+            let status_desc = describe_workflow_status(wf);
+            if top.len() > 1 {
+                format!("第 {} 条 {subject}（状态：{status_desc}）", idx + 1)
+            } else {
+                format!("{subject}（状态：{status_desc}）")
+            }
         })
         .collect();
+    let mut ids: Vec<&str> = Vec::new();
+    if let Some(act) = active
+        && let Some(id) = act.get("workflow_id").and_then(|v| v.as_str())
+    {
+        ids.push(id);
+    }
+    for wf in &top {
+        if let Some(id) = wf.get("workflow_id").and_then(|v| v.as_str()) {
+            ids.push(id);
+        }
+    }
+    let id_note = trailing_workflow_ids_note(&ids);
     let count_note = if total > 3 {
         format!("最近 {total} 条任务（前 3 条）")
     } else {
         format!("最近 {total} 条任务")
     };
-    format!("{active_prefix}{count_note}：{}。", items.join("；"))
+    format!(
+        "{active_prefix}{count_note}：{}。{id_note}",
+        items.join("；")
+    )
 }
 
 pub(crate) fn handle_workflow_store_request(
@@ -692,21 +752,35 @@ pub(crate) fn handle_workflow_store_request(
                     .and_then(|v| v.as_bool())
                     .unwrap_or(false);
                 let pause_note = if paused { "（已暂停）" } else { "" };
+                let id_note = trailing_workflow_ids_note(&[wf_id]);
                 match (sent, total) {
                     (Some(s), Some(t)) => format!(
-                        "当前任务 {wf_id} 正在加工{pause_note}，已下发 {s}/{t} 行，预计剩余时间：{rem}。"
+                        "当前任务正在加工{pause_note}，已下发 {s}/{t} 行，预计剩余时间：{rem}。{id_note}"
                     ),
-                    _ => format!("当前任务 {wf_id} 正在加工{pause_note}，预计剩余时间：{rem}。"),
+                    _ => format!("当前任务正在加工{pause_note}，预计剩余时间：{rem}。{id_note}"),
                 }
             } else if let Some(latest) = workflows.first() {
                 let wf_id = latest
                     .get("workflow_id")
                     .and_then(|v| v.as_str())
                     .unwrap_or("");
-                let st = latest.get("status").and_then(|v| v.as_str()).unwrap_or("");
+                let unk_wf = workflows.iter().find(|wf| is_workflow_result_unknown(wf));
+                let head_prefix = if unk_wf.is_some() {
+                    "有任务结果未知，停机状态待确认，请到机器旁确认；"
+                } else {
+                    "当前没有正在加工的任务；"
+                };
+                let mut ids = vec![wf_id];
+                if let Some(u) = unk_wf
+                    && let Some(uid) = u.get("workflow_id").and_then(|v| v.as_str())
+                {
+                    ids.push(uid);
+                }
+                let id_note = trailing_workflow_ids_note(&ids);
                 format!(
-                    "当前没有正在加工的任务；最近一条任务 {wf_id} 状态为 {}。",
-                    describe_workflow_status(st)
+                    "{head_prefix}最近一条任务（{}）状态为 {}。{id_note}",
+                    workflow_spoken_subject(latest),
+                    describe_workflow_status(latest)
                 )
             } else {
                 "已列出最近的激光 workflow；可以用 workflow_id 继续查询、反馈或重生成。".to_owned()

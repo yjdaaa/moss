@@ -355,3 +355,227 @@ fn recent_workflows_speech_includes_cancelled_state_while_empty_keeps_default() 
         _ => None,
     }));
 }
+
+#[test]
+fn workflow_status_and_recent_speech_handle_resumable_result_unknown_and_trailing_ids() {
+    let dir = tempfile::tempdir().unwrap();
+    let gen_dir = dir.path().join("generated");
+    std::fs::create_dir_all(&gen_dir).unwrap();
+    let db = std::sync::Arc::new(std::sync::Mutex::new(
+        laser_runtime::RuntimeDb::open(dir.path().join("t.sqlite")).unwrap(),
+    ));
+    let service = ApiService::new(
+        test_loopback_settings(),
+        laser_contracts::builtin_material_library(),
+    )
+    .with_store(db.clone())
+    .with_runtime_path(dir.path().to_path_buf())
+    .with_generated_root(gen_dir);
+
+    let assert_id_only_in_trailing_note = |speech: &str, expected_ids: &[&str]| {
+        let (spoken_body, tail_note) = speech
+            .split_once("（workflow_id：")
+            .unwrap_or_else(|| panic!("摘要缺少末尾 workflow_id 附注: {speech}"));
+        assert!(
+            !spoken_body.contains("wf-"),
+            "要念的正文里不应出现 wf- 编号: {speech}"
+        );
+        assert!(
+            tail_note.contains("仅供调用工具，不要念出来"),
+            "末尾附注须写明不要念出来: {speech}"
+        );
+        for id in expected_ids {
+            assert!(tail_note.contains(id), "末尾附注缺少 {id}: {speech}");
+        }
+    };
+
+    // 1. can_resume=false 的已取消任务：维持“已取消，不可继续走边框或发送”
+    laser_runtime::RuntimeStore::put(
+        db.as_ref(),
+        &laser_runtime::StoredRecord {
+            kind: laser_runtime::RecordKind::Workflow,
+            id: "wf-cancel-nores".into(),
+            status: Some("cancelled".into()),
+            payload: serde_json::json!({
+                "workflow_id": "wf-cancel-nores",
+                "status": "cancelled",
+                "input": {"text": "福", "material": "椴木", "thickness_mm": 3},
+                "send_result": {"can_resume": false, "mode": "stream"},
+                "updated_at": 100
+            }),
+        },
+    )
+    .unwrap();
+    for action in ["status", "recent"] {
+        let (code, body) = service.dispatch_json(
+            "POST",
+            "/api/workflow",
+            &serde_json::json!({"action": action}),
+            laser_contracts::CallerContext::Desktop,
+        );
+        assert_eq!(code, 200, "{body}");
+        let speech = body["result"]["speech"].as_str().unwrap();
+        assert!(speech.contains("当前没有正在加工的任务"), "{speech}");
+        assert!(
+            speech.contains("cancelled（已取消，不可继续走边框或发送）"),
+            "{speech}"
+        );
+        assert_id_only_in_trailing_note(speech, &["wf-cancel-nores"]);
+    }
+
+    // 2. can_resume=true（且非 sd_offline）的已取消任务：报“已取消，可以从断点继续（resume）”
+    laser_runtime::RuntimeStore::put(
+        db.as_ref(),
+        &laser_runtime::StoredRecord {
+            kind: laser_runtime::RecordKind::Workflow,
+            id: "wf-cancel-res".into(),
+            status: Some("cancelled".into()),
+            payload: serde_json::json!({
+                "workflow_id": "wf-cancel-res",
+                "status": "cancelled",
+                "input": {"text": "春", "material": "椴木", "thickness_mm": 3},
+                "send_result": {
+                    "can_resume": true,
+                    "mode": "stream",
+                    "resumable_from_line": 12,
+                    "lines_completed": 12,
+                    "total_lines": 40
+                },
+                "updated_at": 200
+            }),
+        },
+    )
+    .unwrap();
+    let (_, status_res) = service.dispatch_json(
+        "POST",
+        "/api/workflow",
+        &serde_json::json!({"action": "status"}),
+        laser_contracts::CallerContext::Desktop,
+    );
+    let status_speech = status_res["result"]["speech"].as_str().unwrap();
+    assert!(
+        status_speech.contains("cancelled（已取消，可以从断点继续（resume））"),
+        "{status_speech}"
+    );
+    assert!(
+        !status_speech.contains("不可继续走边框或发送"),
+        "{status_speech}"
+    );
+    assert_id_only_in_trailing_note(status_speech, &["wf-cancel-res"]);
+
+    let (_, recent_res) = service.dispatch_json(
+        "POST",
+        "/api/workflow",
+        &serde_json::json!({"action": "recent"}),
+        laser_contracts::CallerContext::Desktop,
+    );
+    let recent_speech = recent_res["result"]["speech"].as_str().unwrap();
+    assert!(
+        recent_speech.contains("cancelled（已取消，可以从断点继续（resume））"),
+        "{recent_speech}"
+    );
+    assert_id_only_in_trailing_note(recent_speech, &["wf-cancel-res", "wf-cancel-nores"]);
+
+    // 3. 普通 failed 报“failed（已失败）”；failed + phase=="result_unknown" 报“结果未知，停机状态待确认，请到机器旁确认”，
+    //    且开头不能说“当前没有正在加工的任务”（即便后面又建了新预览也一样）
+    laser_runtime::RuntimeStore::put(
+        db.as_ref(),
+        &laser_runtime::StoredRecord {
+            kind: laser_runtime::RecordKind::Workflow,
+            id: "wf-fail-plain".into(),
+            status: Some("failed".into()),
+            payload: serde_json::json!({
+                "workflow_id": "wf-fail-plain",
+                "status": "failed",
+                "input": {"text": "甲", "material": "椴木", "thickness_mm": 3},
+                "send_result": {"can_resume": false},
+                "updated_at": 300
+            }),
+        },
+    )
+    .unwrap();
+    let (_, plain_fail_body) = service.dispatch_json(
+        "POST",
+        "/api/workflow",
+        &serde_json::json!({"action": "status"}),
+        laser_contracts::CallerContext::Desktop,
+    );
+    let plain_fail_speech = plain_fail_body["result"]["speech"].as_str().unwrap();
+    assert!(
+        plain_fail_speech.contains("当前没有正在加工的任务")
+            && plain_fail_speech.contains("failed（已失败）"),
+        "{plain_fail_speech}"
+    );
+
+    laser_runtime::RuntimeStore::put(
+        db.as_ref(),
+        &laser_runtime::StoredRecord {
+            kind: laser_runtime::RecordKind::Workflow,
+            id: "wf-result-unk".into(),
+            status: Some("failed".into()),
+            payload: serde_json::json!({
+                "workflow_id": "wf-result-unk",
+                "status": "failed",
+                "input": {"text": "乙", "material": "椴木", "thickness_mm": 3},
+                "send_result": {"phase": "result_unknown", "can_resume": false},
+                "updated_at": 400
+            }),
+        },
+    )
+    .unwrap();
+    for action in ["status", "recent"] {
+        let (_, unk_body) = service.dispatch_json(
+            "POST",
+            "/api/workflow",
+            &serde_json::json!({"action": action}),
+            laser_contracts::CallerContext::Desktop,
+        );
+        let unk_speech = unk_body["result"]["speech"].as_str().unwrap();
+        assert!(
+            !unk_speech.contains("当前没有正在加工的任务"),
+            "存在 result_unknown 任务时不能说当前没有正在加工的任务: {unk_speech}"
+        );
+        assert!(
+            unk_speech.starts_with("有任务结果未知，停机状态待确认，请到机器旁确认；"),
+            "{unk_speech}"
+        );
+        assert!(
+            unk_speech.contains("结果未知，停机状态待确认，请到机器旁确认"),
+            "{unk_speech}"
+        );
+        assert_id_only_in_trailing_note(unk_speech, &["wf-result-unk"]);
+    }
+
+    // 再新增一条更新的 preview_ready 任务，recent 开头仍须提示有任务结果未知待确认
+    laser_runtime::RuntimeStore::put(
+        db.as_ref(),
+        &laser_runtime::StoredRecord {
+            kind: laser_runtime::RecordKind::Workflow,
+            id: "wf-after-unk".into(),
+            status: Some("preview_ready".into()),
+            payload: serde_json::json!({
+                "workflow_id": "wf-after-unk",
+                "status": "preview_ready",
+                "input": {"text": "丙", "material": "椴木", "thickness_mm": 3},
+                "updated_at": 500
+            }),
+        },
+    )
+    .unwrap();
+    let (_, recent_after_unk) = service.dispatch_json(
+        "POST",
+        "/api/workflow",
+        &serde_json::json!({"action": "recent"}),
+        laser_contracts::CallerContext::Desktop,
+    );
+    let after_unk_speech = recent_after_unk["result"]["speech"].as_str().unwrap();
+    assert!(
+        !after_unk_speech.contains("当前没有正在加工的任务"),
+        "{after_unk_speech}"
+    );
+    assert!(
+        after_unk_speech.starts_with("有任务结果未知，停机状态待确认，请到机器旁确认；"),
+        "{after_unk_speech}"
+    );
+    assert_id_only_in_trailing_note(after_unk_speech, &["wf-after-unk", "wf-result-unk"]);
+}
