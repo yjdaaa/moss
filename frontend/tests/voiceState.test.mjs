@@ -3793,6 +3793,185 @@ test("n185 本地模型附加插件区只剩命令词抗噪，不再出现前端
   }
 });
 
+test("n189 五模块云端多供应商：厂商预设、自动命名、顶部下拉逐项直选、同源复用与改备注免重测", async () => {
+  const {
+    CLOUD_VENDOR_PRESETS,
+    builtinJevForm,
+    builtinJevSavePayload,
+    builtinJevSummary,
+    builtinModelForm,
+    builtinModelSummary,
+    builtinSectionSourceView,
+    builtinSourceSwitchPatch,
+    canSaveSection,
+    findPeerCloudSource,
+    formatCloudProfileLabel,
+    inferVendorShortName,
+    recommendationState,
+    sectionFingerprint,
+    visionSource,
+    visionSourcePatch,
+  } = await import("../src/voiceState.js");
+
+  for (const key of ["llm", "asr", "tts", "vision", "jev"]) {
+    assert.ok(Array.isArray(CLOUD_VENDOR_PRESETS[key]) && CLOUD_VENDOR_PRESETS[key].length >= 3, `${key} 应有常用预设`);
+  }
+  assert.equal(inferVendorShortName("openai", "https://api.deepseek.com/v1"), "DeepSeek");
+  assert.equal(inferVendorShortName("openai", "https://dashscope.aliyuncs.com/compatible-mode/v1"), "阿里百炼");
+  assert.equal(inferVendorShortName("openai", "https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1"), "百炼套餐");
+  assert.equal(inferVendorShortName("doubao", "wss://openspeech.bytedance.com/api/v3/tts/bidirection"), "豆包流式");
+  assert.equal(inferVendorShortName("edge", ""), "微软 Edge");
+  assert.equal(
+    formatCloudProfileLabel({ id: "p1", name: "", kind: "openai", url: "https://api.deepseek.com/v1", model: "deepseek-v4.1-flash" }, "llm"),
+    "DeepSeek · deepseek-v4.1-flash",
+  );
+  assert.equal(
+    formatCloudProfileLabel({ id: "p2", name: "主力千问", kind: "openai", url: "https://dashscope.aliyuncs.com/compatible-mode/v1", model: "qwen3.6-flash" }, "llm"),
+    "主力千问 · qwen3.6-flash",
+  );
+
+  const multiStatus = {
+    models: {
+      llm: {
+        configured: true,
+        active_id: "bailian",
+        kind: "openai",
+        url: "https://dashscope.aliyuncs.com/compatible-mode/v1",
+        model: "qwen3.6-flash",
+        key_set: true,
+        profiles: [
+          { id: "default", name: "", kind: "openai", url: "https://api.deepseek.com/v1", model: "deepseek-v4.1-flash", key_set: true },
+          { id: "bailian", name: "主力千问", kind: "openai", url: "https://dashscope.aliyuncs.com/compatible-mode/v1", model: "qwen3.6-flash", key_set: true },
+        ],
+      },
+      tts: {
+        configured: true,
+        active_id: "doubao",
+        kind: "doubao",
+        url: "wss://openspeech.bytedance.com/api/v3/tts/bidirection",
+        model: "seed-tts-2.0",
+        voice: "zh_female_vv_uranus_bigtts",
+        speed: 1,
+        key_set: true,
+        profiles: [
+          { id: "doubao", name: "", kind: "doubao", url: "wss://openspeech.bytedance.com/api/v3/tts/bidirection", model: "seed-tts-2.0", voice: "zh_female_vv_uranus_bigtts", speed: 1, key_set: true },
+          { id: "edge-free", name: "", kind: "edge", url: "wss://speech.platform.bing.com/consumer/speech/synthesize/readaloud/edge/v1", model: "edge-tts", voice: "zh-CN-XiaoxiaoNeural", speed: 1, key_set: false },
+        ],
+      },
+    },
+    jev: {
+      active_id: "jev-b",
+      url: "https://jev-relay.example.test/api/alpha/decisions",
+      model: "typesafe/jev-1.13",
+      key_set: true,
+      voice_enabled: true,
+      feedback_enabled: false,
+      profiles: [
+        { id: "default", name: "主号", url: "https://openrouter.ai/api/alpha/decisions", model: "typesafe/jev-1.14", key_set: true },
+        { id: "jev-b", name: "备用中转", url: "https://jev-relay.example.test/api/alpha/decisions", model: "typesafe/jev-1.13", key_set: true },
+      ],
+    },
+    local: {
+      settings: { tts: false, jev_filter_enabled: true, jev_model: "typesafe/jev-1.13" },
+      models: [{ id: "kokoro", kind: "tts", label: "Kokoro v1.0", installed: true }],
+    },
+  };
+
+  const llmView = builtinSectionSourceView("llm", multiStatus);
+  assert.equal(llmView.selectValue, "cloud:bailian");
+  assert.deepEqual(
+    llmView.options.map((o) => [o.value, o.label]),
+    [
+      ["cloud:default", "云端 · DeepSeek · deepseek-v4.1-flash"],
+      ["cloud:bailian", "云端 · 主力千问 · qwen3.6-flash"],
+      ["cloud:__new__", "+ 新增云端供应商…"],
+    ],
+  );
+  assert.equal(recommendationState("llm", llmView.selectValue, multiStatus).chosen, true);
+  assert.deepEqual(builtinSourceSwitchPatch(multiStatus, "llm", "cloud:default"), { llm_active_profile: "default" });
+  assert.match(builtinModelSummary("llm", multiStatus.models.llm, false), /已存 2 套/);
+
+  const ttsView = builtinSectionSourceView("tts", multiStatus);
+  assert.equal(ttsView.selectValue, "cloud:doubao");
+  assert.deepEqual(
+    ttsView.options.map((o) => o.value),
+    ["cloud:doubao", "cloud:edge-free", "local:kokoro", "cloud:__new__"],
+  );
+  assert.deepEqual(builtinSourceSwitchPatch(multiStatus, "tts", "cloud:edge-free"), {
+    tts: false,
+    tts_active_profile: "edge-free",
+  });
+
+  const jevView = builtinSectionSourceView("jev", multiStatus);
+  assert.equal(jevView.selectValue, "jev_profile:jev-b");
+  assert.deepEqual(builtinSourceSwitchPatch(multiStatus, "jev", "jev_profile:default"), {
+    jev_filter_enabled: true,
+    jev_active_profile: "default",
+  });
+  assert.match(builtinJevSummary(multiStatus), /已存 2 套/);
+  const jevFormDefault = builtinJevForm(multiStatus, "default");
+  assert.equal(jevFormDefault.name, "主号");
+  assert.equal(builtinJevSavePayload(multiStatus, { ...jevFormDefault, name: "新主号" }, jevFormDefault).profile_id, "default");
+
+  const peerForDashscopeTts = findPeerCloudSource("tts", multiStatus, "https://dashscope.aliyuncs.com/api/v1", "dashscope", "new-tts");
+  assert.equal(peerForDashscopeTts.sameOrigin?.keySet, true, "即使百炼只是大模型多条目之一也能自动复用同源按量密钥");
+  const llmBase = builtinModelForm("llm", multiStatus.models.llm, "bailian");
+  const renamed = { ...llmBase, name: "百炼快答" };
+  assert.equal(
+    canSaveSection("llm", renamed, null, llmBase, multiStatus.models.llm.profiles[1]),
+    true,
+    "已存密钥且只改备注名时允许直接保存免重测",
+  );
+  assert.equal(
+    canSaveSection("llm", { ...renamed, model: "qwen3.8-max" }, null, llmBase, multiStatus.models.llm.profiles[1]),
+    false,
+    "改了模型名仍须先通过连接测试",
+  );
+  assert.notEqual(sectionFingerprint("llm", llmBase), sectionFingerprint("llm", { ...llmBase, model: "qwen3.8-max" }));
+
+  const visionProfiles = [
+    { id: "default", name: "百炼视觉", url: "https://dashscope.aliyuncs.com/compatible-mode/v1", model: "qwen3-vl-plus", key_set: true },
+    { id: "ark-vl", name: "方舟视觉", url: "https://ark.cn-beijing.volces.com/api/v3", model: "doubao-seed-2-0-mini-260215", key_set: true },
+  ];
+  assert.equal(visionSource({ active_profile: "ark-vl" }, visionProfiles, false), "cloud:ark-vl");
+  assert.equal(visionSource({ active_profile: "ark-vl" }, visionProfiles, true), "cloud:__new__");
+  assert.deepEqual(visionSourcePatch("cloud:default", { active_profile: "ark-vl" }, [], visionProfiles), {
+    use_dialog_llm: false,
+    local_model: "",
+    active_profile: "default",
+    url: "https://dashscope.aliyuncs.com/compatible-mode/v1",
+    model: "qwen3-vl-plus",
+  });
+
+  const { dashscopeClonedVoicesKey, isOpenRouterHttpsUrl, modelsListKey } = await import("../src/voiceState.js");
+  assert.equal(isOpenRouterHttpsUrl("https://openrouter.ai/api/alpha/decisions"), true);
+  assert.equal(isOpenRouterHttpsUrl("https://sub.openrouter.ai/api/alpha/decisions"), false);
+  assert.equal(isOpenRouterHttpsUrl("https://openrouter.ai:8443/api/alpha/decisions"), false);
+  const relayNoKeyView = builtinSectionSourceView("jev", {
+    ...multiStatus,
+    jev: {
+      ...multiStatus.jev,
+      openrouter_llm_key_set: true,
+      profiles: [
+        { id: "default", name: "主号", url: "https://openrouter.ai/api/alpha/decisions", model: "typesafe/jev-1.14", key_set: false },
+        { id: "relay", name: "未配中转", url: "https://jev-relay.example.test/api/alpha/decisions", model: "typesafe/jev-1.14", key_set: false },
+      ],
+    },
+  });
+  assert.equal(relayNoKeyView.options.find((o) => o.value === "jev_profile:default")?.installed, true, "官方 OpenRouter 可复用大模型 OpenRouter 密钥");
+  assert.equal(relayNoKeyView.options.find((o) => o.value === "jev_profile:relay")?.installed, false, "非 OpenRouter 自定义中转绝不误判已配密钥");
+  assert.notEqual(
+    modelsListKey({ profile_id: "a", url: "https://api.deepseek.com/v1", api_key: "" }, { key_set: true, url: "https://api.deepseek.com/v1" }, false, "llm"),
+    modelsListKey({ profile_id: "b", url: "https://api.deepseek.com/v1", api_key: "" }, { key_set: true, url: "https://api.deepseek.com/v1" }, false, "llm"),
+    "同服务商多账号缓存键按 profile_id 隔离",
+  );
+  assert.notEqual(
+    dashscopeClonedVoicesKey({ profile_id: "a", kind: "dashscope", url: "https://maas.qianwenaiapi.com/api/v1", api_key: "", model: "qwen-audio-3.1-tts-flash" }, { kind: "dashscope", key_set: true, url: "https://maas.qianwenaiapi.com/api/v1" }),
+    dashscopeClonedVoicesKey({ profile_id: "b", kind: "dashscope", url: "https://maas.qianwenaiapi.com/api/v1", api_key: "", model: "qwen-audio-3.1-tts-flash" }, { kind: "dashscope", key_set: true, url: "https://maas.qianwenaiapi.com/api/v1" }),
+    "千问克隆音色缓存键按 profile_id 隔离",
+  );
+});
+
 
 
 

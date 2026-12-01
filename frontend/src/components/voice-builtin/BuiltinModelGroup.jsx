@@ -1,12 +1,14 @@
 import React, { useEffect, useRef, useState } from "react";
-import { Square, FlaskConical, Trash2, ChevronDown, RefreshCw, Upload, Volume2 } from "lucide-react";
+import { Square, FlaskConical, Trash2, ChevronDown, RefreshCw, Upload, Volume2, Plus, Check } from "lucide-react";
 import { showConfirm } from "../../appDialog.js";
 import { voiceApi } from "../../voiceApi.js";
 import { SaveBar, VoiceGroup } from "../VoiceLayout.jsx";
 import {
+  CLOUD_VENDOR_PRESETS,
   DASHSCOPE_MODEL_OPTIONS,
   DOUBAO_MODEL_OPTIONS,
   SECTIONS,
+  VOICE_START_NEW_PROFILE_EVENT,
   alibabaOpenaiTtsMismatch,
   applyDefaultTtsVoice,
   builtinKeyPlaceholder,
@@ -18,11 +20,15 @@ import {
   canSaveSection,
   chatOnlyAudioGatewayError,
   dashscopeClonedVoicesKey,
+  emptyForm,
   filterModelOptions,
   finalUrl,
   findPeerCloudSource,
   formDirty,
+  formatCloudProfileLabel,
+  generateProfileId,
   inferDashscopeVoiceTargetModel,
+  inferVendorShortName,
   isDashscope,
   isEdge,
   isSectionBlank,
@@ -31,7 +37,9 @@ import {
   modelsListKey,
   ownKeyReusable,
   presetModelOptionsFor,
+  sameCloudOriginKey,
   savedNoteText,
+  sectionProfiles,
   isDoubao,
   sectionFingerprint,
   sectionInputError,
@@ -52,7 +60,24 @@ function BuiltinModelGroup({ section, builtin }) {
   const { status, setStatus, busy } = builtin;
   const current = SECTIONS.find((item) => item.key === section);
   const entry = status.models?.[section];
-  const baseline = builtinModelForm(section, entry);
+  const hasProfilesArray = Array.isArray(entry?.profiles);
+  const profiles = sectionProfiles(entry);
+  const activeId = entry?.active_id || profiles[0]?.id || "default";
+  const [creatingNew, setCreatingNew] = useState(false);
+  const [editingId, setEditingId] = useState(activeId);
+  const resolvedEditingId =
+    !creatingNew && profiles.length > 0 && !profiles.some((p) => p.id === editingId) ? activeId : editingId;
+  const selectedProfile = !creatingNew ? profiles.find((p) => p.id === resolvedEditingId) || null : null;
+  const effectiveEntry = creatingNew
+    ? { configured: false, key_set: false }
+    : selectedProfile
+      ? { ...selectedProfile, configured: true }
+      : entry;
+  const baseline = creatingNew
+    ? { ...emptyForm(section), profile_id: resolvedEditingId, name: "" }
+    : hasProfilesArray
+      ? builtinModelForm(section, entry, resolvedEditingId)
+      : builtinModelForm(section, entry);
   const [form, setForm] = useState(baseline);
   const [test, setTest] = useState(null);
   const [result, setResult] = useState(null);
@@ -72,8 +97,9 @@ function BuiltinModelGroup({ section, builtin }) {
   const fetchSeq = useRef(0);
   const voicesSeq = useRef(0);
   const autoVoicesKeyRef = useRef("");
+  const prevActiveIdRef = useRef(activeId);
   const dirty = formDirty(baseline, form);
-  const saveEnabled = canSaveSection(section, form, test);
+  const saveEnabled = canSaveSection(section, form, test, baseline, selectedProfile);
   const doubao = isDoubao(form);
   const dashscope = isDashscope(form);
   const edge = isEdge(form);
@@ -83,12 +109,12 @@ function BuiltinModelGroup({ section, builtin }) {
   const sectionBusy = Boolean(busy || localBusy);
   const cloning = localBusy === "builtin-clone-tts";
   const n = (suffix) => `voice-builtin-${suffix}-${section}`;
-  const peerCloud = findPeerCloudSource(section, status, form.url, form.kind || "openai");
+  const peerCloud = findPeerCloudSource(section, status, form.url, form.kind || "openai", resolvedEditingId);
   const peerKeySet = Boolean(peerCloud.sameOrigin?.keySet);
-  const ownKeySet = ownKeyReusable(entry, form, section);
-  const currentListKey = modelsListKey(form, entry, peerKeySet, section);
-  const currentVoicesKey = dashscopeClonedVoicesKey(form, entry, peerKeySet);
-  const currentCacheKey = remoteCacheKey(section, form, entry, peerKeySet);
+  const ownKeySet = ownKeyReusable(effectiveEntry, form, section);
+  const currentListKey = modelsListKey(form, effectiveEntry, peerKeySet, section);
+  const currentVoicesKey = dashscopeClonedVoicesKey(form, effectiveEntry, peerKeySet);
+  const currentCacheKey = remoteCacheKey(section, form, effectiveEntry, peerKeySet);
   const cachedModels = !presetKind ? REMOTE_MODELS_CACHE.get(currentCacheKey) : null;
   const presetOptions = !presetKind ? presetModelOptionsFor(section, form.url) : [];
   const liveItems = !presetKind
@@ -168,6 +194,36 @@ function BuiltinModelGroup({ section, builtin }) {
   }, [menuOpen, voiceMenuOpen]);
 
   useEffect(() => {
+    if (prevActiveIdRef.current !== activeId) {
+      prevActiveIdRef.current = activeId;
+      if (!dirty && !creatingNew) {
+        setEditingId(activeId);
+        setForm(hasProfilesArray ? builtinModelForm(section, entry, activeId) : builtinModelForm(section, entry));
+        setTest(null);
+      }
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeId]);
+
+  useEffect(() => {
+    const onStartNew = (event) => {
+      if (event?.detail?.section !== section) return;
+      const currentProfiles = sectionProfiles(status.models?.[section]);
+      const nextId = currentProfiles.length === 0 ? "default" : generateProfileId(section);
+      setCreatingNew(currentProfiles.length > 0);
+      setEditingId(nextId);
+      setForm({ ...emptyForm(section), profile_id: nextId, name: "" });
+      setMenuOpen(false);
+      setVoiceMenuOpen(false);
+      setFiltering(false);
+      setTest(null);
+      setResult(null);
+    };
+    globalThis.addEventListener?.(VOICE_START_NEW_PROFILE_EVENT, onStartNew);
+    return () => globalThis.removeEventListener?.(VOICE_START_NEW_PROFILE_EVENT, onStartNew);
+  }, [section, status.models]);
+
+  useEffect(() => {
     return () => {
       if (audioRef.current) {
         audioRef.current.pause();
@@ -219,13 +275,13 @@ function BuiltinModelGroup({ section, builtin }) {
       if (!auto) setRemoteModels({ key: "", items: [], modelSections: null, detail: err, ok: false, loading: false });
       return;
     }
-    const nextPeer = findPeerCloudSource(section, status, nextForm.url);
+    const nextPeer = findPeerCloudSource(section, status, nextForm.url, nextForm.kind || "openai", resolvedEditingId);
     const nextPeerKeySet = Boolean(nextPeer.sameOrigin?.keySet);
-    const reqKey = modelsListKey(nextForm, entry, nextPeerKeySet);
-    const cacheKey = remoteCacheKey(section, nextForm, entry, nextPeerKeySet);
+    const reqKey = modelsListKey(nextForm, effectiveEntry, nextPeerKeySet, section);
+    const cacheKey = remoteCacheKey(section, nextForm, effectiveEntry, nextPeerKeySet);
     if (auto) {
       if (section === "llm" && tokenPlanEndpointMismatch(nextForm.url, nextForm.api_key)) return;
-      if (!canAutoFetchModels(nextForm, entry, status, section)) return;
+      if (!canAutoFetchModels(nextForm, effectiveEntry, status, section)) return;
       if (remoteModels.loading && remoteModels.key === reqKey) return;
       if (remoteModels.key === reqKey && remoteModels.ok !== null) return;
       const hit = REMOTE_MODELS_CACHE.get(cacheKey);
@@ -286,7 +342,7 @@ function BuiltinModelGroup({ section, builtin }) {
 
   useEffect(() => {
     // 仅在用户当前编辑表单（dirty）且空闲时防抖自动拉取，避免后台隐藏标签或测试/保存中途并发触发 `/models`
-    if (!dirty || sectionBusy || presetKind || endpointMismatch || !canAutoFetchModels(form, entry, status, section)) return undefined;
+    if (!dirty || sectionBusy || presetKind || endpointMismatch || !canAutoFetchModels(form, effectiveEntry, status, section)) return undefined;
     if (remoteModels.key === currentListKey && (remoteModels.loading || remoteModels.ok !== null)) return undefined;
     // 停手 1 秒再读：地址、密钥还没输完时不发请求，免得先报一次鉴权失败
     const timer = setTimeout(() => {
@@ -330,12 +386,12 @@ function BuiltinModelGroup({ section, builtin }) {
 
   const loadClonedVoices = async (targetForm = form) => {
     if (!isDashscope(targetForm)) return;
-    const targetPeer = findPeerCloudSource("tts", status, targetForm.url, "dashscope");
+    const targetPeer = findPeerCloudSource("tts", status, targetForm.url, "dashscope", resolvedEditingId);
     const targetPeerKeySet = Boolean(targetPeer.sameOrigin?.keySet);
-    const targetOwnKeySet = ownKeyReusable(entry, targetForm, "tts");
+    const targetOwnKeySet = ownKeyReusable(effectiveEntry, targetForm, "tts");
     const hasKey = Boolean(String(targetForm.api_key || "").trim() || targetOwnKeySet || targetPeerKeySet);
     if (!hasKey) return;
-    const reqKey = dashscopeClonedVoicesKey(targetForm, entry, targetPeerKeySet);
+    const reqKey = dashscopeClonedVoicesKey(targetForm, effectiveEntry, targetPeerKeySet);
     if (clonedVoices.loading && clonedVoices.key === reqKey) return;
     const seq = ++voicesSeq.current;
     setClonedVoices((prev) => ({
@@ -477,7 +533,7 @@ function BuiltinModelGroup({ section, builtin }) {
   const handleModelFocus = () => {
     setFiltering(false);
     setActiveIndex(-1);
-    if (presetKind || allOptions.length > 0 || Boolean(form.url.trim()) || canAutoFetchModels(form, entry, status, section)) {
+    if (presetKind || allOptions.length > 0 || Boolean(form.url.trim()) || canAutoFetchModels(form, effectiveEntry, status, section)) {
       setMenuOpen(true);
       if (!endpointMismatch) fetchModels({ auto: true });
     }
@@ -564,6 +620,117 @@ function BuiltinModelGroup({ section, builtin }) {
     setClonedVoices((prev) => (prev.loading ? { ...prev, loading: false } : prev));
   };
 
+  const selectSavedProfile = (prof) => {
+    cancelInflightFetch();
+    stopAudioPreview();
+    setCreatingNew(false);
+    setEditingId(prof.id);
+    setForm(builtinModelForm(section, entry, prof.id));
+    setMenuOpen(false);
+    setVoiceMenuOpen(false);
+    setFiltering(false);
+    setTest(null);
+    setResult(null);
+  };
+
+  const startAddProfile = () => {
+    cancelInflightFetch();
+    stopAudioPreview();
+    const nextId = profiles.length === 0 ? "default" : generateProfileId(section);
+    setCreatingNew(profiles.length > 0);
+    setEditingId(nextId);
+    setForm({ ...emptyForm(section), profile_id: nextId, name: "" });
+    setMenuOpen(false);
+    setVoiceMenuOpen(false);
+    setFiltering(false);
+    setTest(null);
+    setResult(null);
+  };
+
+  const cancelNewProfile = () => {
+    cancelInflightFetch();
+    stopAudioPreview();
+    setCreatingNew(false);
+    setEditingId(activeId);
+    setForm(hasProfilesArray ? builtinModelForm(section, entry, activeId) : builtinModelForm(section, entry));
+    setMenuOpen(false);
+    setVoiceMenuOpen(false);
+    setFiltering(false);
+    setTest(null);
+    setResult(null);
+  };
+
+  const applyVendorPreset = (preset) => {
+    cancelInflightFetch();
+    stopAudioPreview();
+    let targetPid = resolvedEditingId || "default";
+    if (profiles.length > 0 && !creatingNew && !dirty && selectedProfile) {
+      const wantKind = preset.kind || "openai";
+      const curKind = selectedProfile.kind || "openai";
+      const sameVendor =
+        preset.id !== "custom" &&
+        wantKind === curKind &&
+        (wantKind !== "openai" || sameCloudOriginKey(preset.url, selectedProfile.url));
+      if (!sameVendor && profiles.length < 16) {
+        targetPid = generateProfileId(section);
+        setCreatingNew(true);
+        setEditingId(targetPid);
+      }
+    }
+    let nextForm = {
+      ...emptyForm(section),
+      profile_id: targetPid,
+      name: preset.name || "",
+    };
+    if (preset.kind === "doubao" || preset.kind === "dashscope" || preset.kind === "edge") {
+      nextForm = switchKind(section, nextForm, preset.kind);
+      if (preset.url) nextForm.url = preset.url;
+      if (preset.model) nextForm.model = preset.model;
+      if (section === "tts") {
+        nextForm = applyDefaultTtsVoice(nextForm, nextForm.model);
+        if (preset.voice) nextForm.voice = preset.voice;
+      }
+    } else {
+      nextForm.url = preset.url || "";
+      nextForm.model = preset.model || "";
+      if (section === "tts") {
+        nextForm = applyDefaultTtsVoice(nextForm, nextForm.model);
+        if (preset.voice) nextForm.voice = preset.voice;
+      }
+    }
+    setForm(nextForm);
+    setMenuOpen(false);
+    setVoiceMenuOpen(false);
+    setFiltering(false);
+    setTest(null);
+    setResult(null);
+    if (!isDoubao(nextForm) && !isDashscope(nextForm) && !isEdge(nextForm) && nextForm.url) {
+      void fetchModels({ auto: true, nextForm });
+    }
+  };
+
+  const activateCurrentProfile = async () => {
+    if (!selectedProfile) return;
+    setLocalBusy(`builtin-activate-${section}`);
+    setResult(null);
+    try {
+      const patch =
+        section === "llm"
+          ? { llm_active_profile: selectedProfile.id }
+          : { [section]: false, [`${section}_active_profile`]: selectedProfile.id };
+      const next = await voiceApi.localSave(patch);
+      setStatus(next);
+      setResult({
+        ok: true,
+        text: `已切换当前使用「${formatCloudProfileLabel(selectedProfile, section)}」 · ${restartEffect(next)}`,
+      });
+    } catch (error) {
+      setResult({ ok: false, text: `切换失败：${voiceErrorText(error)}` });
+    } finally {
+      setLocalBusy("");
+    }
+  };
+
   const save = async () => {
     const savedFromListKey = currentListKey;
     const savedFromVoicesKey = currentVoicesKey;
@@ -573,21 +740,32 @@ function BuiltinModelGroup({ section, builtin }) {
     stopAudioPreview();
     setLocalBusy(`builtin-save-${section}`);
     try {
-      const next = await voiceApi.builtinModelsSave({ [section]: sectionPayload(section, form) });
+      const submitForm =
+        hasProfilesArray || creatingNew || form.profile_id
+          ? { ...form, profile_id: form.profile_id || resolvedEditingId || "default" }
+          : form;
+      const next = await voiceApi.builtinModelsSave({ [section]: sectionPayload(section, submitForm) });
       const nextEntry = next.models?.[section];
-      const nextForm = builtinModelForm(section, nextEntry);
+      const nextHasProfiles = Array.isArray(nextEntry?.profiles);
+      const savedPid = nextEntry?.active_id || submitForm.profile_id || "default";
+      setCreatingNew(false);
+      setEditingId(savedPid);
+      prevActiveIdRef.current = savedPid;
+      const nextForm = nextHasProfiles ? builtinModelForm(section, nextEntry, savedPid) : builtinModelForm(section, nextEntry);
       setStatus(next);
       setForm(nextForm);
-      const nextPeer = findPeerCloudSource(section, next, nextForm.url, nextForm.kind || "openai");
+      const savedProfileObj = nextHasProfiles ? nextEntry.profiles.find((p) => p.id === savedPid) || null : null;
+      const nextEffective = savedProfileObj ? { ...savedProfileObj, configured: true } : nextEntry;
+      const nextPeer = findPeerCloudSource(section, next, nextForm.url, nextForm.kind || "openai", savedPid);
       const nextPeerKeySet = Boolean(nextPeer.sameOrigin?.keySet);
-      const nextListKey = modelsListKey(nextForm, nextEntry, nextPeerKeySet, section);
-      const nextCacheKey = remoteCacheKey(section, nextForm, nextEntry, nextPeerKeySet);
+      const nextListKey = modelsListKey(nextForm, nextEffective, nextPeerKeySet, section);
+      const nextCacheKey = remoteCacheKey(section, nextForm, nextEffective, nextPeerKeySet);
       fetchSeq.current += 1;
       voicesSeq.current += 1;
       if (!isDashscope(nextForm)) {
         setClonedVoices({ key: "", items: [], error: "", loading: false });
       } else {
-        const nextVoicesKey = dashscopeClonedVoicesKey(nextForm, nextEntry, nextPeerKeySet);
+        const nextVoicesKey = dashscopeClonedVoicesKey(nextForm, nextEffective, nextPeerKeySet);
         setClonedVoices((prev) =>
           prev.key === savedFromVoicesKey
             ? { key: nextVoicesKey, items: prev.items, error: "", loading: false }
@@ -618,21 +796,41 @@ function BuiltinModelGroup({ section, builtin }) {
   };
 
   const clear = async () => {
-    const message = `删除内置服务的“${current.label}”设置与已保存的密钥？删除后内置服务回到回声测试模式。`;
+    const deletingSingleFromMany = Boolean(selectedProfile && profiles.length > 1);
+    const labelName = selectedProfile ? formatCloudProfileLabel(selectedProfile, section) : current.label;
+    const message = deletingSingleFromMany
+      ? `删除已保存的供应商“${labelName}”及其本机密钥？其余 ${profiles.length - 1} 套云端配置会保留。`
+      : `删除内置服务的“${current.label}”设置与已保存的密钥？删除后内置服务回到回声测试模式。`;
     if (!(await showConfirm(message, { title: "删除设置？", tone: "warning", danger: true, confirmText: "删除" }))) return;
     cancelInflightFetch();
     setMenuOpen(false);
     setLocalBusy(`builtin-clear-${section}`);
     try {
-      const next = await voiceApi.builtinModelsSave({}, [section]);
+      const next = deletingSingleFromMany
+        ? await voiceApi.builtinModelsSave({ [section]: { delete_profile_id: selectedProfile.id } })
+        : await voiceApi.builtinModelsSave({}, [section]);
       fetchSeq.current += 1;
       REMOTE_MODELS_CACHE.delete(currentCacheKey);
+      const nextEntry = next.models?.[section];
+      const nextPid = nextEntry?.active_id || "default";
+      setCreatingNew(false);
+      setEditingId(nextPid);
+      prevActiveIdRef.current = nextPid;
       setStatus(next);
-      setForm(builtinModelForm(section, next.models?.[section]));
+      setForm(
+        Array.isArray(nextEntry?.profiles)
+          ? builtinModelForm(section, nextEntry, nextPid)
+          : builtinModelForm(section, nextEntry),
+      );
       setRemoteModels({ key: "", items: [], modelSections: null, suggestedUrl: "", detail: "", ok: null, loading: false });
       setClonedVoices({ key: "", items: [], error: "", loading: false });
       setTest(null);
-      setResult({ ok: true, text: `已删除${current.label}设置与密钥 · ${restartEffect(next)}` });
+      setResult({
+        ok: true,
+        text: deletingSingleFromMany
+          ? `已删除供应商“${labelName}” · ${restartEffect(next)}`
+          : `已删除${current.label}设置与密钥 · ${restartEffect(next)}`,
+      });
     } catch (error) {
       setResult({ ok: false, text: `删除失败：${voiceErrorText(error)}` });
     } finally {
@@ -654,9 +852,78 @@ function BuiltinModelGroup({ section, builtin }) {
           当前已在上方下拉框选用本地{current.label}（{sourceView.selectedLocalModel?.label || "本地模型"}）；这里的云端配置与密钥作为备用保留，随时可在上方下拉切回。
         </p>
       ) : section === "llm" ? (
-        <p className="voice-muted">支持云端大模型 API，也支持本机大模型服务（如 Ollama 填 http://127.0.0.1:11434/v1，密钥留空）。</p>
+        <p className="voice-muted">可保存多套云端或本机大模型供应商（如 Ollama 填 http://127.0.0.1:11434/v1，密钥留空），保存后直接在最上方下拉框点选切换。</p>
       ) : null}
+      {(profiles.length > 0 || creatingNew) && (
+        <div className="voice-profile-bar" id={n("profile-bar")} role="tablist" aria-label={`已保存的${current.label}供应商`}>
+          {profiles.map((prof) => {
+            const isSelected = !creatingNew && prof.id === resolvedEditingId;
+            const isCurrent = prof.id === activeId && !localOn;
+            return (
+              <button
+                type="button"
+                role="tab"
+                aria-selected={isSelected}
+                key={prof.id}
+                className={`voice-profile-pill${isSelected ? " is-selected" : ""}${isCurrent ? " is-current" : ""}`}
+                disabled={sectionBusy}
+                onClick={() => selectSavedProfile(prof)}
+                id={`${n("profile-item")}-${prof.id}`}
+              >
+                <span>{formatCloudProfileLabel(prof, section)}</span>
+                {isCurrent && <small className="voice-profile-badge">使用中</small>}
+              </button>
+            );
+          })}
+          {creatingNew ? (
+            <span className="voice-profile-pill is-selected" id={n("profile-new-tag")}>
+              新建供应商
+            </span>
+          ) : (
+            profiles.length < 16 && (
+              <button
+                type="button"
+                className="voice-profile-pill voice-profile-pill--add"
+                disabled={sectionBusy}
+                onClick={startAddProfile}
+                id={n("profile-add")}
+              >
+                <Plus size={12} /> 新增供应商
+              </button>
+            )
+          )}
+        </div>
+      )}
+      <div className="voice-preset-row" id={n("vendor-presets")}>
+        <span className="voice-preset-label">常用厂商：</span>
+        {(CLOUD_VENDOR_PRESETS[section] || []).map((preset) => (
+          <button
+            type="button"
+            key={preset.id}
+            className="voice-preset-chip"
+            disabled={sectionBusy}
+            onClick={() => applyVendorPreset(preset)}
+            id={`${n("preset")}-${preset.id}`}
+          >
+            {preset.label}
+          </button>
+        ))}
+      </div>
       <div className="voice-form-grid">
+        {(hasProfilesArray || creatingNew || Boolean(form.name)) && (
+          <label className="voice-wide">
+            <span>备注名称（可选，留空按「{inferVendorShortName(form.kind, form.url) || "服务商"} · 模型」显示在顶部下拉框）</span>
+            <input
+              className="text-input"
+              disabled={cloning}
+              value={form.name || ""}
+              placeholder={`如：主力 ${inferVendorShortName(form.kind, form.url) || current.label}`}
+              onChange={(e) => update("name", e.target.value)}
+              autoComplete="off"
+              id={n("profile-label")}
+            />
+          </label>
+        )}
         {section !== "llm" && (
           <label className="voice-wide">
             <span>接口类型</span>
@@ -730,7 +997,7 @@ function BuiltinModelGroup({ section, builtin }) {
                   ? "控制台 API Key；旧版控制台填“APP ID:Access Token”"
                   : dashscope && !ownKeySet && !peerKeySet
                     ? "千问 / 百炼按量付费 API Key（sk- 开头）"
-                    : builtinKeyPlaceholder(entry, peerCloud.sameOrigin, form, section)
+                    : builtinKeyPlaceholder(effectiveEntry, peerCloud.sameOrigin, form, section)
               }
               onChange={(e) => update("api_key", e.target.value)}
               autoComplete="new-password"
@@ -1162,10 +1429,33 @@ function BuiltinModelGroup({ section, builtin }) {
             <button type="button" className="btn btn-ghost" onClick={runTest} disabled={sectionBusy || isSectionBlank(form)} id={n("model-test")}>
               <FlaskConical size={13} /> {localBusy === `builtin-test-${section}` ? "测试中…" : "测试连接"}
             </button>
-            {entry?.configured && (
-              <button type="button" className="btn btn-ghost" onClick={clear} disabled={sectionBusy} id={n("model-clear")}>
-                <Trash2 size={13} /> 删除此项
+            {!creatingNew && selectedProfile && (selectedProfile.id !== activeId || localOn) && !dirty && (
+              <button
+                type="button"
+                className="btn btn-ghost"
+                onClick={activateCurrentProfile}
+                disabled={sectionBusy}
+                id={n("profile-activate")}
+              >
+                <Check size={13} /> 设为当前使用
               </button>
+            )}
+            {creatingNew && profiles.length > 0 ? (
+              <button
+                type="button"
+                className="btn btn-ghost"
+                onClick={cancelNewProfile}
+                disabled={sectionBusy}
+                id={n("profile-cancel-new")}
+              >
+                取消新建
+              </button>
+            ) : (
+              (selectedProfile || entry?.configured) && (
+                <button type="button" className="btn btn-ghost" onClick={clear} disabled={sectionBusy} id={n("model-clear")}>
+                  <Trash2 size={13} /> 删除此项
+                </button>
+              )
             )}
           </>
         }

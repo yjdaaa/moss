@@ -327,6 +327,20 @@ pub fn completeness(text: &str) -> Completeness {
         "在哪里",
         "在哪儿",
     ];
+    // 无问号识别下，“（是）……的”特指/正反疑问句（如“你底层是怎么做的。”“这块是不是三毫米的”）不是没说完的定语
+    const QUESTION_WORDS_IN_DE: &[&str] = &[
+        "是不是",
+        "为什么",
+        "为啥",
+        "怎么",
+        "咋",
+        "什么",
+        "啥",
+        "谁",
+        "多少",
+        "哪里",
+        "哪儿",
+    ];
     let core = normalized(text);
     if core.is_empty() {
         return Completeness::Unknown;
@@ -342,12 +356,30 @@ pub fn completeness(text: &str) -> Completeness {
             return Completeness::Unfinished;
         }
     }
-    if core.ends_with('的') && chars >= 5 && !CLOSED_DE.iter().any(|end| core.ends_with(end)) {
-        return Completeness::Unfinished;
-    }
     let question = text.trim_end().ends_with(['？', '?']);
     if question || CLOSED_ENDS.iter().any(|end| core.ends_with(end)) {
         return Completeness::Complete;
+    }
+    if core.ends_with('的') && chars >= 5 && !CLOSED_DE.iter().any(|end| core.ends_with(end)) {
+        // 只在末尾子句内判疑问词，避免前半句疑问词污染后半句半截定语（如“刚才谁动过机器，把那个红色的。”）
+        let tail_clause = text
+            .rsplit(['，', ',', '；', ';', '。', '？', '?', '！', '!', '\n', '\r'])
+            .map(normalized)
+            .find(|clause| !clause.is_empty())
+            .unwrap_or_default();
+        let unconditional = ["不管", "无论", "不论"]
+            .iter()
+            .any(|word| tail_clause.contains(word));
+        let is_de_question = !unconditional
+            && QUESTION_WORDS_IN_DE.iter().any(|word| {
+                tail_clause
+                    .find(word)
+                    .is_some_and(|pos| !tail_clause[..pos].contains(['把', '将']))
+            });
+        if is_de_question {
+            return Completeness::Complete;
+        }
+        return Completeness::Unfinished;
     }
     Completeness::Unknown
 }
@@ -541,6 +573,14 @@ mod tests {
             ("这是什么意思", Complete),
             ("接下来怎么办", Complete),
             ("这个怎么弄", Complete),
+            ("你底层是怎么做的？", Complete),
+            ("你底层是怎么做的。", Complete),
+            ("你底层是咋做的。", Complete),
+            ("这块木板是不是三毫米的。", Complete),
+            ("你是怎么把功率调高的", Complete),
+            ("这块板子是什么材料的", Complete),
+            ("刚才那个是谁调的", Complete),
+            ("这块木板是三毫米的？", Complete),
             ("开始", Unknown),
             ("确认", Unknown),
             ("是的", Unknown),
@@ -552,7 +592,15 @@ mod tests {
             ("激光机现在是。", Unfinished),
             ("雕刻机目前是", Unfinished),
             ("这台机器到底是。", Unfinished),
+            ("这台机器到底是？", Unfinished),
             ("把那个红色的。", Unfinished),
+            ("把那几个红色的", Unfinished),
+            ("把什么红色的", Unfinished),
+            ("你把什么红色的", Unfinished),
+            ("先把那个什么材料的", Unfinished),
+            ("刚才谁动过机器，把那个红色的。", Unfinished),
+            ("这是什么情况，那个红色的。", Unfinished),
+            ("不管什么材料的。", Unfinished),
             ("功率八十，速度大概", Unfinished),
             ("嗯", Unfinished),
             // 以“在 / 和 / 额 / 比 / 向 / 给”结尾的完整说法不能被当成没说完

@@ -180,8 +180,52 @@ try {
     }),
     voice_vision_status: () => structuredClone(state.vision),
     voice_vision_save: ({ input }) => {
-      state.vision.settings = structuredClone(input.settings);
-      state.vision.ready = Boolean(input.settings.enabled);
+      const profiles = Array.isArray(state.vision.profiles) ? structuredClone(state.vision.profiles) : [];
+      if (input.delete_profile_id) {
+        const remaining = profiles.filter((p) => p.id !== input.delete_profile_id);
+        const nextActive = remaining[0]?.id || "";
+        state.vision.profiles = remaining;
+        state.vision.active_id = nextActive || null;
+        state.vision.active_profile = nextActive || null;
+        if (remaining[0]) {
+          state.vision.settings = {
+            ...state.vision.settings,
+            active_profile: nextActive,
+            url: remaining[0].url,
+            model: remaining[0].model,
+          };
+          state.vision.key_configured = Boolean(remaining[0].key_set);
+        } else {
+          state.vision.settings = { ...state.vision.settings, enabled: false, active_profile: "", url: "", model: "" };
+          state.vision.key_configured = false;
+          state.vision.ready = false;
+        }
+        return structuredClone(state.vision);
+      }
+      const nextSettings = structuredClone(input.settings || {});
+      const isCloud = !nextSettings.use_dialog_llm && !nextSettings.local_model;
+      if (isCloud && (input.profile_id || nextSettings.url || nextSettings.model)) {
+        const pid = input.profile_id || nextSettings.active_profile || "default";
+        const idx = profiles.findIndex((p) => p.id === pid);
+        const prevKey = idx >= 0 ? profiles[idx].key_set : false;
+        const keySet = input.key?.action === "set" ? Boolean(input.key.value) : input.key?.action === "clear" ? false : prevKey;
+        const entry = {
+          id: pid,
+          name: input.name ?? (idx >= 0 ? profiles[idx].name : ""),
+          url: nextSettings.url || "",
+          model: nextSettings.model || "",
+          key_set: keySet,
+        };
+        if (idx >= 0) profiles[idx] = entry;
+        else profiles.push(entry);
+        state.vision.profiles = profiles;
+        state.vision.active_id = pid;
+        state.vision.active_profile = pid;
+        state.vision.key_configured = keySet;
+        nextSettings.active_profile = pid;
+      }
+      state.vision.settings = nextSettings;
+      state.vision.ready = Boolean(nextSettings.enabled);
       return structuredClone(state.vision);
     },
     voice_agent_status: () => ({ configured: state.agent.settings.enabled, strict_mode: state.agent.strict_mode, providers: state.agent.providers, runs: structuredClone(state.agent.runs), settings: structuredClone(state.agent.settings) }),
@@ -452,15 +496,55 @@ try {
           };
     },
     voice_builtin_models_save: ({ input, clear }) => {
-      if (Array.isArray(clear) && clear.includes("jev")) {
-        state.builtin.jev = { ...state.builtin.jev, key_set: false, voice_enabled: false, feedback_enabled: false, model: "typesafe/jev-1.14" };
-        state.builtin.local.jev_key_configured = false;
-        state.builtin.local.settings.jev_filter_enabled = false;
+      for (const sec of Array.isArray(clear) ? clear : []) {
+        if (sec === "jev") {
+          state.builtin.jev = {
+            ...state.builtin.jev,
+            key_set: false,
+            voice_enabled: false,
+            feedback_enabled: false,
+            model: "typesafe/jev-1.14",
+            active_id: null,
+            profiles: [],
+          };
+          state.builtin.local.jev_key_configured = false;
+          state.builtin.local.settings.jev_filter_enabled = false;
+        } else {
+          delete state.builtin.models[sec];
+        }
       }
       for (const [section, value] of Object.entries(input || {})) {
         if (section === "jev") {
+          const prevProfiles = Array.isArray(state.builtin.jev?.profiles) ? structuredClone(state.builtin.jev.profiles) : [];
+          if (value.delete_profile_id) {
+            const rem = prevProfiles.filter((p) => p.id !== value.delete_profile_id);
+            const nextProf = rem[0] || null;
+            state.builtin.jev = {
+              ...state.builtin.jev,
+              active_id: nextProf?.id || null,
+              url: nextProf?.url || "https://openrouter.ai/api/alpha/decisions",
+              model: nextProf?.model || "typesafe/jev-1.14",
+              key_set: Boolean(nextProf?.key_set),
+              profiles: rem,
+            };
+            continue;
+          }
+          const pid = value.profile_id || state.builtin.jev?.active_id || "default";
+          const idx = prevProfiles.findIndex((p) => p.id === pid);
+          const prof = {
+            id: pid,
+            name: value.name ?? (idx >= 0 ? prevProfiles[idx].name : ""),
+            url: value.url || "https://openrouter.ai/api/alpha/decisions",
+            model: value.model,
+            key_set: true,
+          };
+          if (idx >= 0) prevProfiles[idx] = prof;
+          else prevProfiles.push(prof);
           state.builtin.jev = {
-            endpoint: "https://openrouter.ai/api/alpha/decisions",
+            endpoint: prof.url,
+            url: prof.url,
+            active_id: pid,
+            profiles: prevProfiles,
             model: value.model,
             key_set: true,
             openrouter_llm_key_set: false,
@@ -471,7 +555,57 @@ try {
           state.builtin.local.settings.jev_model = value.model;
           state.builtin.local.settings.jev_filter_enabled = Boolean(value.voice_enabled);
         } else {
-          state.builtin.models[section] = { configured: true, url: value.url, model: value.model, key_set: true };
+          const cur = state.builtin.models[section] || {};
+          const prevProfiles = Array.isArray(cur.profiles)
+            ? structuredClone(cur.profiles)
+            : cur.configured
+              ? [{ id: cur.active_id || "default", name: cur.name || "", kind: cur.kind || "openai", url: cur.url, model: cur.model, voice: cur.voice || "", speed: cur.speed ?? 1, key_set: Boolean(cur.key_set) }]
+              : [];
+          if (value.delete_profile_id) {
+            const rem = prevProfiles.filter((p) => p.id !== value.delete_profile_id);
+            const nextProf = rem[0] || null;
+            if (!nextProf) {
+              delete state.builtin.models[section];
+            } else {
+              state.builtin.models[section] = {
+                configured: true,
+                active_id: nextProf.id,
+                kind: nextProf.kind || "openai",
+                url: nextProf.url,
+                model: nextProf.model,
+                voice: nextProf.voice || "",
+                speed: nextProf.speed ?? 1,
+                key_set: Boolean(nextProf.key_set),
+                profiles: rem,
+              };
+            }
+            continue;
+          }
+          const pid = value.profile_id || cur.active_id || "default";
+          const idx = prevProfiles.findIndex((p) => p.id === pid);
+          const prof = {
+            id: pid,
+            name: value.name ?? (idx >= 0 ? prevProfiles[idx].name : ""),
+            kind: value.kind || "openai",
+            url: value.url,
+            model: value.model,
+            voice: value.voice || "",
+            speed: value.speed ?? 1,
+            key_set: value.kind !== "edge",
+          };
+          if (idx >= 0) prevProfiles[idx] = prof;
+          else prevProfiles.push(prof);
+          state.builtin.models[section] = {
+            configured: true,
+            active_id: pid,
+            kind: prof.kind,
+            url: prof.url,
+            model: prof.model,
+            voice: prof.voice,
+            speed: prof.speed,
+            key_set: prof.key_set,
+            profiles: prevProfiles,
+          };
         }
       }
       return { ...structuredClone(state.builtin), restarted: false };
@@ -479,11 +613,39 @@ try {
     voice_local_save: ({ settings }) => {
       if (settings?.colab_cli) return { ...structuredClone(state.builtin), restarted: false, hot_applied: true };
       state.builtin.local.settings = { ...state.builtin.local.settings, ...structuredClone(settings) };
+      for (const sec of ["llm", "asr", "tts"]) {
+        const targetPid = settings?.[`${sec}_active_profile`];
+        const entry = state.builtin.models?.[sec];
+        if (targetPid && Array.isArray(entry?.profiles)) {
+          const chosen = entry.profiles.find((p) => p.id === targetPid);
+          if (chosen) {
+            Object.assign(entry, {
+              active_id: chosen.id,
+              kind: chosen.kind,
+              url: chosen.url,
+              model: chosen.model,
+              voice: chosen.voice || "",
+              speed: chosen.speed ?? 1,
+              key_set: chosen.key_set,
+            });
+          }
+        }
+      }
       if (state.builtin.jev) {
         if (Object.prototype.hasOwnProperty.call(settings, "jev_filter_enabled")) {
           state.builtin.jev.voice_enabled = Boolean(settings.jev_filter_enabled);
         }
-        if (settings.jev_model) state.builtin.jev.model = settings.jev_model;
+        if (settings.jev_active_profile && Array.isArray(state.builtin.jev.profiles)) {
+          const chosen = state.builtin.jev.profiles.find((p) => p.id === settings.jev_active_profile);
+          if (chosen) {
+            state.builtin.jev.active_id = chosen.id;
+            state.builtin.jev.url = chosen.url;
+            state.builtin.jev.model = chosen.model;
+            state.builtin.local.settings.jev_model = chosen.model;
+          }
+        } else if (settings.jev_model) {
+          state.builtin.jev.model = settings.jev_model;
+        }
       }
       if (
         Object.prototype.hasOwnProperty.call(settings, "chat_log_enabled") ||
@@ -2126,6 +2288,50 @@ try {
   const copiedAfterApply = await page.evaluate(() => window.__copiedSchemePrompt);
   assert.match(copiedAfterApply, /判停 silero_vad_v6.*识别 sense_voice.*合成 kokoro/, "套用方案后复制的排查提示词反映真实模型 ID");
   assert.doesNotMatch(copiedAfterApply, /判停 true|识别 true|合成 true/);
+
+  // 8b. n189：云端多供应商保存、厂商预设一键填入与最上方下拉框直接切换（不覆盖原有供应商）
+  await openGroup("builtin-model-llm");
+  assert.equal(state.builtin.models.llm.profiles.length, 1, "原有单条大模型配置保留为第 1 条");
+  await page.locator("#voice-builtin-preset-llm-ark").click();
+  await page.locator("#voice-builtin-profile-new-tag-llm").waitFor();
+  assert.equal(await page.locator("#voice-builtin-model-url-llm").inputValue(), "https://ark.cn-beijing.volces.com/api/v3", "点火山方舟预设自动启动新建供应商并填入地址");
+  assert.equal(await page.locator("#voice-builtin-model-name-llm").inputValue(), "doubao-seed-2-0-mini-260215", "自动填入推荐模型");
+  await page.locator("#voice-builtin-model-key-llm").fill("sk-ark-second-key");
+  await page.locator("#voice-builtin-model-test-llm").click();
+  await page.locator("#voice-builtin-model-result-llm").filter({ hasText: "测试通过" }).waitFor();
+  await page.locator("#voice-builtin-model-save-llm").click();
+  await page.locator("#voice-group-builtin-model-llm [role=status]").filter({ hasText: "已保存大模型设置" }).waitFor();
+  assert.equal(state.builtin.models.llm.profiles.length, 2, "保存后并存两套云端大模型配置");
+  const arkProfileId = state.builtin.models.llm.active_id;
+  assert.notEqual(arkProfileId, "default");
+  assert.equal(await page.locator("#voice-builtin-mix-select-llm").inputValue(), `cloud:${arkProfileId}`, "顶部第 4 栏下拉框同步选中新保存的火山方舟");
+  const llmMixOptions = await page.locator("#voice-builtin-mix-select-llm option").allInnerTexts();
+  assert.equal(llmMixOptions.length, 3, `顶部大模型下拉列出 2 条已存供应商 + 新增入口：${llmMixOptions.join(" | ")}`);
+  await page.locator("#voice-builtin-mix-select-llm").selectOption("cloud:default");
+  await page.locator("#voice-builtin-mix-status").filter({ hasText: "已切换为云端" }).waitFor();
+  assert.deepEqual(last("voice_local_save").args.settings, { llm_active_profile: "default" }, "顶部下拉一键切回第 1 家供应商");
+  assert.equal(state.builtin.models.llm.model, "fake-model", "激活模型立即切回第 1 家且第 2 家仍保留");
+  assert.equal(state.builtin.models.llm.profiles.length, 2);
+
+  // 视觉理解多云端供应商：一键预设保存两家并在看图来源下拉框切换
+  await openGroup("vision");
+  await page.locator("#voice-vision-source").selectOption("cloud");
+  await page.locator("#voice-vision-preset-bailian-vl").click();
+  await page.locator("#voice-vision-key-input").fill("sk-vl-bailian");
+  await page.locator("#voice-vision-save").click();
+  await page.locator("#voice-group-vision [role=status]").filter({ hasText: "已保存视觉设置" }).waitFor();
+  await page.locator("#voice-vision-preset-ark-vl").click();
+  await page.locator("#voice-vision-profile-new-tag").waitFor();
+  await page.locator("#voice-vision-key-input").fill("sk-vl-ark");
+  await page.locator("#voice-vision-save").click();
+  await page.locator("#voice-group-vision [role=status]").filter({ hasText: "已保存视觉设置" }).waitFor();
+  assert.equal(state.vision.profiles.length, 2, "视觉理解并存两家云端供应商");
+  await page.locator("#voice-vision-source").selectOption("cloud:default");
+  assert.equal(await page.locator("#voice-vision-model").inputValue(), "qwen3-vl-plus", "下拉框切回百炼视觉自动带出对应模型");
+  await page.locator("#voice-vision-save").click();
+  await page.locator("#voice-group-vision [role=status]").filter({ hasText: "已保存视觉设置" }).waitFor();
+  assert.equal(state.vision.active_id, "default");
+
   // 9. 窄屏无横向滚动
   await page.setViewportSize({ width: 820, height: 1000 });
   await tab("设备").click();

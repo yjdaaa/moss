@@ -701,7 +701,7 @@ export function VoicePage({
                       {officialBlock}
                       <SettingsGroup group="official" {...groupProps} />
                       {/* 官方链路没有“模型”标签，加工反馈判断（Jev）在这里配（2026-11-26，取代 r32 的偏好设置入口） */}
-                      <JevSettingsSection frame="voice" />
+                      <JevSettingsSection frame="voice" builtin={builtin} />
                     </div>
                   ),
                 },

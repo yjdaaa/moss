@@ -857,15 +857,19 @@ impl BuiltinVoice {
                     })
                 }
             } else {
-                match self.jev_effective_secret()? {
-                    None => Err(
-                        "尚未配置 OpenRouter API Key：请到下方 Jev 卡片填写或在顶部关闭 Jev".into(),
-                    ),
-                    Some(secret) => {
+                match self.jev_effective_endpoint_and_secret()? {
+                    (_, None) => {
+                        Err("尚未配置 Jev API Key：请到下方 Jev 卡片填写或在顶部关闭 Jev".into())
+                    }
+                    (jev_url, _) if jev_url.is_empty() => {
+                        Err("Jev 云端决策接口地址格式无效".into())
+                    }
+                    (jev_url, Some(secret)) => {
                         let reader: moss_voice_server::jev::SecretReader =
                             Arc::new(move || Some(secret.clone()));
-                        let client =
-                            Arc::new(OpenRouterDecisionClient::with_model(reader, &jev_model));
+                        let client = Arc::new(OpenRouterDecisionClient::with_endpoint(
+                            jev_url, reader, &jev_model,
+                        ));
                         Ok(VoiceJevFilter::new(client, jev_options))
                     }
                 }

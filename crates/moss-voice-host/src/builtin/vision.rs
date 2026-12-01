@@ -245,10 +245,23 @@ impl DesktopVisionFactory {
         }
         let (vision_key, llm_key) = {
             let db = self.host.db.lock().ok()?;
-            (
-                db.get_secret("voice.vision.main").ok().flatten(),
-                db.get_secret("voice.llm.main").ok().flatten(),
-            )
+            let active_vis = setting.active_profile.as_deref();
+            let vkey = match active_vis {
+                Some(pid) => super::settings::vision_profile_secret_locked(&db, pid, active_vis)
+                    .ok()
+                    .flatten(),
+                None => db.get_secret("voice.vision.main").ok().flatten(),
+            };
+            let active_llm = settings.builtin_models.active_id(Section::Llm);
+            let lkey = match active_llm {
+                Some(pid) => {
+                    super::settings::profile_secret_locked(&db, Section::Llm, pid, active_llm)
+                        .ok()
+                        .flatten()
+                }
+                None => db.get_secret("voice.llm.main").ok().flatten(),
+            };
+            (vkey, lkey)
         };
         let (url, model, key) = vision_credentials(
             &setting,
@@ -303,29 +316,64 @@ impl BuiltinVoice {
         use moss_voice_server::vision::VisionFactory;
         let settings = self.settings();
         let vision = &settings.builtin_vision;
-        let key_configured = self
-            .host
-            .db
-            .lock()
-            .ok()
-            .and_then(|db| db.get_secret("voice.vision.main").ok().flatten())
-            .is_some_and(|s| !s.trim().is_empty());
+        let active_vis = vision.active_profile.as_deref();
+        let (key_configured, profiles_json, llm_has_key) = {
+            let db = self.host.db.lock().ok();
+            let has_vis_key = |pid: &str| {
+                db.as_ref()
+                    .and_then(|d| {
+                        super::settings::vision_profile_secret_locked(d, pid, active_vis)
+                            .ok()
+                            .flatten()
+                    })
+                    .is_some()
+            };
+            let active_configured = match active_vis {
+                Some(pid) => has_vis_key(pid),
+                None => db
+                    .as_ref()
+                    .and_then(|d| d.get_secret("voice.vision.main").ok().flatten())
+                    .is_some_and(|s| !s.trim().is_empty()),
+            };
+            let list: Vec<Value> = vision
+                .profiles
+                .iter()
+                .map(|p| {
+                    serde_json::json!({
+                        "id": p.id,
+                        "name": p.name,
+                        "url": p.url,
+                        "model": p.model,
+                        "key_set": has_vis_key(&p.id),
+                    })
+                })
+                .collect();
+            let active_llm = settings.builtin_models.active_id(Section::Llm);
+            let lkey = db.as_ref().is_some_and(|d| match active_llm {
+                Some(pid) => {
+                    super::settings::profile_secret_locked(d, Section::Llm, pid, active_llm)
+                        .ok()
+                        .flatten()
+                        .is_some()
+                }
+                None => d
+                    .get_secret("voice.llm.main")
+                    .ok()
+                    .flatten()
+                    .is_some_and(|s| !s.trim().is_empty()),
+            });
+            (active_configured, list, lkey)
+        };
         // 2026-10-16：只回对话模型的地址与模型名，用于卡片显示“照片会发给谁”，不回密钥。
         let dialog_llm = match settings.builtin_models.llm.as_ref() {
-            Some(llm) => {
-                let key = self
-                    .host
-                    .db
-                    .lock()
-                    .ok()
-                    .and_then(|db| db.get_secret("voice.llm.main").ok().flatten())
-                    .is_some_and(|s| !s.trim().is_empty());
-                serde_json::json!({
-                    "configured":llm.kind.is_openai()&&!llm.model.trim().is_empty()
-                        &&moss_voice_providers::vision::endpoint(&llm.url).is_ok()&&key,
-                    "url":llm.url,"model":llm.model,
-                })
-            }
+            Some(llm) => serde_json::json!({
+                "configured": llm.kind.is_openai()
+                    && !llm.model.trim().is_empty()
+                    && moss_voice_providers::vision::endpoint(&llm.url).is_ok()
+                    && llm_has_key,
+                "url": llm.url,
+                "model": llm.model,
+            }),
             None => serde_json::json!({"configured":false,"url":"","model":""}),
         };
         let ready = DesktopVisionFactory {
@@ -352,18 +400,99 @@ impl BuiltinVoice {
                 })
             })
             .collect();
-        serde_json::json!({"settings":vision,"key_configured":key_configured,"ready":ready,"dialog_llm":dialog_llm,"colab_override":colab_override,"local_models":local_models,"local_runtime":self.local_vision.status()})
+        serde_json::json!({
+            "settings": vision,
+            "active_id": vision.active_profile,
+            "active_profile": vision.active_profile,
+            "profiles": profiles_json,
+            "key_configured": key_configured,
+            "ready": ready,
+            "dialog_llm": dialog_llm,
+            "colab_override": colab_override,
+            "local_models": local_models,
+            "local_runtime": self.local_vision.status(),
+        })
     }
 
     pub fn vision_save(&self, input: &Value) -> Result<Value, CenterError> {
-        use moss_voice::settings::BuiltinVision;
+        use moss_voice::settings::{BuiltinVision, VisionCloudProfile};
         let invalid = |reason: &str| CenterError::new("vision_invalid", 400, reason);
-        let next: BuiltinVision =
+        if let Some(del_raw) = input
+            .get("delete_profile_id")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            let del_id =
+                moss_voice::settings::validate_profile_id(del_raw).map_err(|msg| invalid(&msg))?;
+            let db = self.host.db.lock().map_err(|_| internal("数据库锁失败"))?;
+            let current_settings = self.settings();
+            let mut next = current_settings.builtin_vision.clone();
+            let before_len = next.profiles.len();
+            next.profiles.retain(|p| p.id != del_id);
+            if next.profiles.len() == before_len {
+                return Err(invalid("视觉：未找到要删除的云端供应商配置"));
+            }
+            let mut changes =
+                super::settings::seed_legacy_default_secrets_locked(&db, &current_settings)?;
+            changes.push((
+                moss_voice::settings::vision_profile_secret_name(&del_id),
+                None,
+            ));
+            let prev_active = current_settings.builtin_vision.active_profile.clone();
+            next.sync_profiles();
+            let using_cloud = !next.use_dialog_llm && next.local_model.is_empty();
+            if let Some(active_id) = next.active_profile.as_deref() {
+                let next_secret = super::settings::vision_profile_secret_locked(
+                    &db,
+                    active_id,
+                    prev_active.as_deref(),
+                )?;
+                changes.push(("voice.vision.main".into(), next_secret));
+            } else {
+                changes.push(("voice.vision.main".into(), None));
+                if using_cloud {
+                    next.enabled = false;
+                }
+            }
+            commit_secrets_then_settings(&db, &changes, || {
+                moss_voice::settings::update_voice(&self.settings_file(), |settings| {
+                    settings.builtin_vision = next.clone();
+                    Ok(())
+                })
+                .map_err(|_| CenterError::new("vision_save_failed", 500, "视觉配置保存失败"))
+            })?;
+            drop(db);
+            self.sync_local_vision(true);
+            return Ok(self.vision_status());
+        }
+
+        let current_settings = self.settings();
+        let mut next: BuiltinVision =
             serde_json::from_value(input.get("settings").cloned().unwrap_or(Value::Null))
                 .map_err(|_| invalid("视觉配置格式错误"))?;
-        if next.url.len() > 1024 || next.model.len() > 200 {
-            return Err(invalid("模型名称或地址太长"));
+        // 始终以本机 settings.json 已存 profiles 为基准，忽略前端 settings 对象可能夹带的旧 profiles 快照
+        next.profiles = current_settings.builtin_vision.profiles.clone();
+        if let Some(top_active) = input
+            .get("active_profile")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            next.active_profile = Some(
+                moss_voice::settings::validate_profile_id(top_active)
+                    .map_err(|msg| invalid(&msg))?,
+            );
+        } else if next.active_profile.is_none() {
+            next.active_profile = current_settings.builtin_vision.active_profile.clone();
         }
+        let explicit_pid = input
+            .get("profile_id")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let explicit_name = input.get("name").and_then(Value::as_str);
+
         let local = next.enabled && !next.use_dialog_llm && !next.local_model.is_empty();
         if !next.local_model.is_empty()
             && moss_voice::local_models::spec_of(
@@ -374,14 +503,36 @@ impl BuiltinVoice {
         {
             return Err(invalid("未知的本地视觉模型"));
         }
+        let is_cloud_mode = !next.use_dialog_llm && next.local_model.is_empty();
+
+        // 若前端在来源下拉框切到某条已保存的云端条目且未单独传新 url/model，先从该条目加载 url/model
+        if is_cloud_mode
+            && explicit_pid.is_none()
+            && let Some(aid) = next.active_profile.as_deref()
+            && let Some(chosen) = next.profiles.iter().find(|p| p.id == aid)
+            && (next.url.trim().is_empty()
+                || next.model.trim().is_empty()
+                || current_settings.builtin_vision.active_profile.as_deref() != Some(aid))
+        {
+            next.url = chosen.url.clone();
+            next.model = chosen.model.clone();
+        }
+
+        if next.url.len() > 1024 || next.model.len() > 200 {
+            return Err(invalid("模型名称或地址太长"));
+        }
+        let action = input["key"]["action"].as_str().unwrap_or("keep");
+        let db = self.host.db.lock().map_err(|_| internal("数据库锁失败"))?;
+        let mut changes =
+            super::settings::seed_legacy_default_secrets_locked(&db, &current_settings)?;
+
         // n74：本地视觉只要求模型已下载，不需要地址与密钥
         if local {
             if self.models.path_if_installed(&next.local_model).is_none() {
                 return Err(invalid("请先在“本地模型”里下载这个视觉模型"));
             }
         } else if next.enabled && next.use_dialog_llm {
-            let llm_ok = self
-                .settings()
+            let llm_ok = current_settings
                 .builtin_models
                 .llm
                 .as_ref()
@@ -395,13 +546,17 @@ impl BuiltinVoice {
                     "请先在模型设置里填写 OpenAI 兼容的对话模型地址与模型名，再用它看照片",
                 ));
             }
-            let llm_key = self
-                .host
-                .db
-                .lock()
-                .ok()
-                .and_then(|db| db.get_secret("voice.llm.main").ok().flatten())
-                .is_some_and(|s| !s.trim().is_empty());
+            let active_llm = current_settings.builtin_models.active_id(Section::Llm);
+            let llm_key = match active_llm {
+                Some(pid) => {
+                    super::settings::profile_secret_locked(&db, Section::Llm, pid, active_llm)?
+                        .is_some()
+                }
+                None => db
+                    .get_secret("voice.llm.main")
+                    .map_err(db_failure)?
+                    .is_some_and(|s| !s.trim().is_empty()),
+            };
             if !llm_key {
                 return Err(invalid("请先保存对话大模型的密钥"));
             }
@@ -413,36 +568,115 @@ impl BuiltinVoice {
                 "请填写有效的模型名称和 HTTPS 地址（或本地明确的 HTTP 地址）",
             ));
         }
-        let action = input["key"]["action"].as_str().unwrap_or("keep");
-        let db = self.host.db.lock().map_err(|_| internal("数据库锁失败"))?;
-        let existing = db
-            .get_secret("voice.vision.main")
-            .map_err(db_failure)?
-            .is_some_and(|s| !s.is_empty());
-        let new_key = match action {
-            "keep" => None,
+
+        let target_pid =
+            if is_cloud_mode
+                && (!next.url.trim().is_empty()
+                    || !next.model.trim().is_empty()
+                    || explicit_pid.is_some())
+            {
+                let pid = match explicit_pid {
+                    Some(raw) => moss_voice::settings::validate_profile_id(raw)
+                        .map_err(|msg| invalid(&msg))?,
+                    None => next
+                        .active_profile
+                        .clone()
+                        .unwrap_or_else(|| moss_voice::settings::DEFAULT_PROFILE_ID.to_owned()),
+                };
+                let name = match explicit_name {
+                    Some(n) => moss_voice::settings::normalize_profile_name(n)
+                        .map_err(|msg| invalid(&msg))?,
+                    None => next
+                        .profiles
+                        .iter()
+                        .find(|p| p.id == pid)
+                        .map(|p| p.name.clone())
+                        .unwrap_or_default(),
+                };
+                if !next.url.trim().is_empty() || !next.model.trim().is_empty() {
+                    if let Some(slot) = next.profiles.iter_mut().find(|p| p.id == pid) {
+                        slot.name = name;
+                        slot.url = next.url.clone();
+                        slot.model = next.model.clone();
+                    } else {
+                        if next.profiles.len() >= moss_voice::settings::MAX_CLOUD_PROFILES {
+                            return Err(invalid(&format!(
+                                "视觉：最多只能保存 {} 套云端供应商配置",
+                                moss_voice::settings::MAX_CLOUD_PROFILES
+                            )));
+                        }
+                        next.profiles.push(VisionCloudProfile {
+                            id: pid.clone(),
+                            name,
+                            url: next.url.clone(),
+                            model: next.model.clone(),
+                        });
+                    }
+                    next.active_profile = Some(pid.clone());
+                }
+                Some(pid)
+            } else {
+                next.active_profile.clone()
+            };
+
+        let prev_active = current_settings.builtin_vision.active_profile.as_deref();
+        let existing_secret = if let Some(ref pid) = target_pid {
+            let saved_url = current_settings
+                .builtin_vision
+                .profiles
+                .iter()
+                .find(|p| p.id == *pid)
+                .map(|p| p.url.as_str());
+            let own = super::settings::vision_profile_secret_locked(&db, pid, prev_active)?;
+            let url_matches = saved_url.is_none_or(|old_u| {
+                moss_voice::models::models_list_url(old_u)
+                    == moss_voice::models::models_list_url(&next.url)
+            });
+            if own.is_some() && url_matches {
+                own
+            } else if !next.url.trim().is_empty() {
+                let target_list_url = moss_voice::models::models_list_url(&next.url);
+                self.peer_same_origin_openai_secret_locked(
+                    &db,
+                    &current_settings,
+                    &target_list_url,
+                )?
+            } else {
+                own
+            }
+        } else {
+            db.get_secret("voice.vision.main")
+                .map_err(db_failure)?
+                .filter(|s| !s.trim().is_empty())
+        };
+
+        let resolved_secret = match action {
+            "keep" => existing_secret,
             "set" => {
                 let key = input["key"]["value"].as_str().unwrap_or("");
                 if key.trim().is_empty() || key.len() > 8192 {
                     return Err(invalid("视觉模型密钥不能空或超过 8192 字节"));
                 }
-                Some(Some(key.to_owned()))
+                Some(key.to_owned())
             }
-            "clear" => Some(None),
+            "clear" => None,
             _ => return Err(invalid("密钥操作只能保留、更新或清除")),
         };
-        let has_key = match &new_key {
-            None => existing,
-            Some(Some(_)) => true,
-            Some(None) => false,
-        };
-        if next.enabled && !next.use_dialog_llm && !local && !has_key {
+        if next.enabled && !next.use_dialog_llm && !local && resolved_secret.is_none() {
             return Err(invalid("启用视觉前必须保存对应模型密钥"));
         }
-        let changes: Vec<(String, Option<String>)> = new_key
-            .into_iter()
-            .map(|key| ("voice.vision.main".to_owned(), key))
-            .collect();
+        if let Some(ref pid) = target_pid
+            && (action != "keep" || resolved_secret.is_some())
+        {
+            changes.push((
+                moss_voice::settings::vision_profile_secret_name(pid),
+                resolved_secret.clone(),
+            ));
+        }
+        if action != "keep" || is_cloud_mode {
+            changes.push(("voice.vision.main".to_owned(), resolved_secret));
+        }
+        next.sync_profiles();
         commit_secrets_then_settings(&db, &changes, || {
             moss_voice::settings::update_voice(&self.settings_file(), |settings| {
                 settings.builtin_vision = next.clone();
@@ -563,6 +797,7 @@ mod vision_credentials_tests {
             use_dialog_llm: false,
             keep_in_history: false,
             local_model: String::new(),
+            ..BuiltinVision::default()
         };
         assert!(
             vision_credentials(&setting, None, None, Some("llm-key")).is_none(),
@@ -587,6 +822,7 @@ mod vision_credentials_tests {
             use_dialog_llm: true,
             keep_in_history: false,
             local_model: String::new(),
+            ..BuiltinVision::default()
         };
         let openai = provider(ProviderKind::Openai);
         assert_eq!(
@@ -617,6 +853,7 @@ mod vision_credentials_tests {
             use_dialog_llm: true,
             keep_in_history: false,
             local_model: String::new(),
+            ..BuiltinVision::default()
         };
         let doubao = provider(ProviderKind::Doubao);
         assert!(

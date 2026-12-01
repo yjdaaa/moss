@@ -10,7 +10,10 @@
 use serde_json::{Value, json};
 
 use crate::models::{self, ModelsInput, ResolvedSection, Section, SectionInput};
-use crate::settings::{BuiltinModels, BuiltinProvider, builtin_secret_name};
+use crate::settings::{
+    BuiltinModels, BuiltinProvider, CloudProviderProfile, DEFAULT_PROFILE_ID, MAX_CLOUD_PROFILES,
+    builtin_profile_secret_name, builtin_secret_name, normalize_profile_name, validate_profile_id,
+};
 
 /// 一个分区的密钥如何处理。
 #[derive(Clone, PartialEq, Eq)]
@@ -34,19 +37,29 @@ impl std::fmt::Debug for KeyChange {
 #[derive(Debug, Clone, PartialEq)]
 pub struct SavePlan {
     pub models: BuiltinModels,
+    /// 当前激活主槽的密钥动作（保持向后兼容）。
     pub keys: Vec<(Section, KeyChange)>,
+    /// 多供应商条目级密钥动作 `(分区, profile_id, 动作)`。
+    pub profile_keys: Vec<(Section, String, KeyChange)>,
 }
 
-/// 根据页面输入计算新的模型设置与密钥变化。分区缺省或全部留空时不修改；`clear` 中的分区删除设置与密钥。
+/// 根据页面输入计算新的模型设置与密钥变化。分区缺省或全部留空时不修改；`clear` 中的分区删除该分区全部设置与密钥。
 pub fn plan_save(
     current: &BuiltinModels,
     input: &ModelsInput,
     clear: &[Section],
 ) -> Result<SavePlan, String> {
     let mut models = current.clone();
+    models.sync_all();
     let mut keys = Vec::new();
+    let mut profile_keys = Vec::new();
     for section in Section::ALL {
         if clear.contains(&section) {
+            for existing in models.profiles(section) {
+                profile_keys.push((section, existing.id.clone(), KeyChange::Clear));
+            }
+            models.profiles_mut(section).clear();
+            models.set_active_id(section, None);
             models.set(section, None);
             keys.push((section, KeyChange::Clear));
             continue;
@@ -54,29 +67,107 @@ pub fn plan_save(
         let Some(section_input) = input.section(section) else {
             continue;
         };
+        if !section_input.delete_profile_id.trim().is_empty() {
+            let del_id = validate_profile_id(&section_input.delete_profile_id)?;
+            let before_len = models.profiles(section).len();
+            models.profiles_mut(section).retain(|p| p.id != del_id);
+            if models.profiles(section).len() == before_len {
+                return Err(format!("{}：未找到要删除的供应商配置", section.label()));
+            }
+            profile_keys.push((section, del_id, KeyChange::Clear));
+            models.sync_section(section);
+            if models.get(section).is_none() {
+                keys.push((section, KeyChange::Clear));
+            } else {
+                keys.push((section, KeyChange::Keep));
+            }
+            continue;
+        }
+        let only_switch_active = !section_input.active_profile.trim().is_empty()
+            && section_input.url.trim().is_empty()
+            && section_input.model.trim().is_empty()
+            && section_input.api_key.trim().is_empty();
+        if only_switch_active {
+            let target_id = validate_profile_id(&section_input.active_profile)?;
+            if !models.profiles(section).iter().any(|p| p.id == target_id) {
+                return Err(format!("{}：未找到指定的供应商配置", section.label()));
+            }
+            models.set_active_id(section, Some(target_id));
+            models.sync_section(section);
+            keys.push((section, KeyChange::Keep));
+            continue;
+        }
         let Some(resolved) = models::resolve_builtin(section, section_input)? else {
             continue;
         };
-        models.set(
-            section,
-            Some(BuiltinProvider {
-                kind: resolved.kind,
-                url: resolved.url.clone(),
-                model: resolved.model.clone(),
-                voice: resolved.voice.clone(),
-                speed: resolved.speed as f32,
-            }),
-        );
-        keys.push((
-            section,
-            if resolved.api_key.is_empty() {
-                KeyChange::Keep
+        let profile_name = normalize_profile_name(&section_input.name)?;
+        let target_id = if !section_input.profile_id.trim().is_empty() {
+            validate_profile_id(&section_input.profile_id)?
+        } else {
+            models
+                .active_id(section)
+                .unwrap_or(DEFAULT_PROFILE_ID)
+                .to_owned()
+        };
+        let provider = BuiltinProvider {
+            kind: resolved.kind,
+            url: resolved.url.clone(),
+            model: resolved.model.clone(),
+            voice: resolved.voice.clone(),
+            speed: resolved.speed as f32,
+        };
+        if let Some(slot) = models
+            .profiles_mut(section)
+            .iter_mut()
+            .find(|p| p.id == target_id)
+        {
+            if !section_input.name.trim().is_empty() || !section_input.profile_id.trim().is_empty()
+            {
+                slot.name = profile_name;
+            }
+            slot.provider = provider;
+        } else {
+            if models.profiles(section).len() >= MAX_CLOUD_PROFILES {
+                return Err(format!(
+                    "{}：最多只能保存 {MAX_CLOUD_PROFILES} 套云端供应商配置，请先删除不再使用的条目",
+                    section.label()
+                ));
+            }
+            models.profiles_mut(section).push(CloudProviderProfile {
+                id: target_id.clone(),
+                name: profile_name,
+                provider,
+            });
+        }
+        let next_active = if !section_input.active_profile.trim().is_empty() {
+            let explicit = validate_profile_id(&section_input.active_profile)?;
+            if models.profiles(section).iter().any(|p| p.id == explicit) {
+                explicit
             } else {
-                KeyChange::Set(resolved.api_key)
-            },
-        ));
+                target_id.clone()
+            }
+        } else {
+            target_id.clone()
+        };
+        models.set_active_id(section, Some(next_active.clone()));
+        models.sync_section(section);
+        let key_change = if resolved.api_key.is_empty() {
+            KeyChange::Keep
+        } else {
+            KeyChange::Set(resolved.api_key)
+        };
+        profile_keys.push((section, target_id.clone(), key_change.clone()));
+        if next_active == target_id {
+            keys.push((section, key_change));
+        } else {
+            keys.push((section, KeyChange::Keep));
+        }
     }
-    Ok(SavePlan { models, keys })
+    Ok(SavePlan {
+        models,
+        keys,
+        profile_keys,
+    })
 }
 
 /// 测试连接用的分区：输入的密钥留空时用已保存的密钥（`stored`），保证“保存的就是测试通过的”。
@@ -106,14 +197,58 @@ pub fn resolve_for_list(
     Ok(resolved)
 }
 
-/// 页面显示用（不含密钥）：每个分区的地址、模型、音色、语速与密钥是否已设置。
+/// 页面显示用（不含密钥）：每个分区当前激活项、已保存供应商列表及密钥是否已设置。
 pub fn status_view(models: &BuiltinModels, key_set: impl Fn(&str) -> bool) -> Value {
+    let mut normalized = models.clone();
+    normalized.sync_all();
     let mut view = serde_json::Map::new();
     for section in Section::ALL {
-        let provider = models.get(section);
+        let provider = normalized.get(section);
+        let active_id = normalized.active_id(section);
+        let profile_has_key = |profile_id: &str, kind: crate::models::ProviderKind| -> bool {
+            if kind == crate::models::ProviderKind::Edge {
+                return false;
+            }
+            if key_set(&builtin_profile_secret_name(section, profile_id)) {
+                return true;
+            }
+            active_id == Some(profile_id) && key_set(builtin_secret_name(section))
+        };
+        let active_key_set = match (provider, active_id) {
+            (Some(p), Some(aid)) => {
+                if p.kind == crate::models::ProviderKind::Edge {
+                    key_set(&builtin_profile_secret_name(section, aid))
+                        || (aid == DEFAULT_PROFILE_ID && key_set(builtin_secret_name(section)))
+                } else {
+                    profile_has_key(aid, p.kind)
+                }
+            }
+            _ => key_set(builtin_secret_name(section)),
+        };
+        let profiles_json: Vec<Value> = normalized
+            .profiles(section)
+            .iter()
+            .map(|item| {
+                let mut obj = json!({
+                    "id": item.id,
+                    "name": item.name,
+                    "kind": item.provider.kind,
+                    "url": item.provider.url,
+                    "model": item.provider.model,
+                    "key_set": profile_has_key(&item.id, item.provider.kind),
+                });
+                if section == Section::Tts {
+                    obj["voice"] = json!(item.provider.voice);
+                    obj["speed"] = json!(item.provider.speed);
+                }
+                obj
+            })
+            .collect();
         let mut entry = json!({
             "configured": provider.is_some(),
-            "key_set": key_set(builtin_secret_name(section)),
+            "key_set": active_key_set,
+            "active_id": active_id,
+            "profiles": profiles_json,
         });
         if let Some(provider) = provider {
             entry["kind"] = json!(provider.kind);
@@ -126,7 +261,7 @@ pub fn status_view(models: &BuiltinModels, key_set: impl Fn(&str) -> bool) -> Va
         }
         view.insert(section.as_str().into(), entry);
     }
-    view.insert("complete".into(), json!(models.complete()));
+    view.insert("complete".into(), json!(normalized.complete()));
     Value::Object(view)
 }
 
@@ -430,6 +565,118 @@ mod tests {
                 },
             )
             .is_err()
+        );
+    }
+
+    #[test]
+    fn multi_profile_plan_save_upserts_switches_deletes_and_emits_status_view() {
+        let first = plan_save(
+            &BuiltinModels::default(),
+            &ModelsInput {
+                llm: Some(SectionInput {
+                    profile_id: "deepseek".into(),
+                    name: "DeepSeek 快答".into(),
+                    ..input(
+                        "https://api.deepseek.com/v1",
+                        "sk-ds",
+                        "deepseek-v4.1-flash",
+                    )
+                }),
+                ..ModelsInput::default()
+            },
+            &[],
+        )
+        .unwrap();
+        assert_eq!(first.models.llm_profiles.len(), 1);
+        assert_eq!(first.models.llm_active.as_deref(), Some("deepseek"));
+        assert_eq!(
+            first.models.llm.as_ref().unwrap().model,
+            "deepseek-v4.1-flash"
+        );
+        assert_eq!(
+            first.profile_keys,
+            vec![(
+                Section::Llm,
+                "deepseek".into(),
+                KeyChange::Set("sk-ds".into())
+            )]
+        );
+
+        let second = plan_save(
+            &first.models,
+            &ModelsInput {
+                llm: Some(SectionInput {
+                    profile_id: "bailian".into(),
+                    name: "阿里百炼".into(),
+                    ..input(
+                        "https://dashscope.aliyuncs.com/compatible-mode/v1",
+                        "sk-bl",
+                        "qwen3.6-flash",
+                    )
+                }),
+                ..ModelsInput::default()
+            },
+            &[],
+        )
+        .unwrap();
+        assert_eq!(second.models.llm_profiles.len(), 2);
+        assert_eq!(second.models.llm_active.as_deref(), Some("bailian"));
+        assert_eq!(second.models.llm.as_ref().unwrap().model, "qwen3.6-flash");
+
+        // status_view 返回全部条目但绝不含真实密钥
+        let view = status_view(&second.models, |secret_name| {
+            matches!(
+                secret_name,
+                "voice.llm.profile.deepseek" | "voice.llm.profile.bailian" | "voice.llm.main"
+            )
+        });
+        assert_eq!(view["llm"]["active_id"], "bailian");
+        assert_eq!(view["llm"]["profiles"].as_array().unwrap().len(), 2);
+        assert_eq!(view["llm"]["profiles"][0]["id"], "deepseek");
+        assert_eq!(view["llm"]["profiles"][0]["name"], "DeepSeek 快答");
+        assert_eq!(view["llm"]["profiles"][0]["key_set"], true);
+        assert!(!view.to_string().contains("sk-ds"));
+        assert!(!view.to_string().contains("sk-bl"));
+
+        // 仅切换 active_profile 时保留全部已存条目并同步顶层镜像
+        let switched = plan_save(
+            &second.models,
+            &ModelsInput {
+                llm: Some(SectionInput {
+                    active_profile: "deepseek".into(),
+                    ..SectionInput::default()
+                }),
+                ..ModelsInput::default()
+            },
+            &[],
+        )
+        .unwrap();
+        assert_eq!(switched.models.llm_active.as_deref(), Some("deepseek"));
+        assert_eq!(
+            switched.models.llm.as_ref().unwrap().model,
+            "deepseek-v4.1-flash"
+        );
+        assert_eq!(switched.models.llm_profiles.len(), 2);
+
+        // 删除当前激活项后自动回退到剩余第一条并清除被删项密钥
+        let deleted = plan_save(
+            &switched.models,
+            &ModelsInput {
+                llm: Some(SectionInput {
+                    delete_profile_id: "deepseek".into(),
+                    ..SectionInput::default()
+                }),
+                ..ModelsInput::default()
+            },
+            &[],
+        )
+        .unwrap();
+        assert_eq!(deleted.models.llm_profiles.len(), 1);
+        assert_eq!(deleted.models.llm_active.as_deref(), Some("bailian"));
+        assert_eq!(deleted.models.llm.as_ref().unwrap().model, "qwen3.6-flash");
+        assert_eq!(
+            deleted.profile_keys,
+            vec![(Section::Llm, "deepseek".into(), KeyChange::Clear)]
         );
     }
 }

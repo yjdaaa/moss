@@ -78,7 +78,66 @@ pub struct BuiltinProvider {
     pub speed: f32,
 }
 
-/// 内置语音服务的三个模型（NV5）。三个都配置后内置服务以对话模式启动，否则为回声模式。
+/// 每个云端环节最多保存的供应商配置条数。
+pub const MAX_CLOUD_PROFILES: usize = 16;
+/// 旧版单槽配置自动迁移生成的默认条目编号。
+pub const DEFAULT_PROFILE_ID: &str = "default";
+
+/// 校验并规范化供应商配置条目 ID（仅允许 `1..=48` 位 ASCII 字母、数字、`_`、`-`）。
+pub fn validate_profile_id(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.len() > 48 {
+        return Err("供应商配置编号长度须在 1 ~ 48 字节之间".into());
+    }
+    if !trimmed
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+    {
+        return Err("供应商配置编号只能包含字母、数字、下划线或连字符".into());
+    }
+    Ok(trimmed.to_owned())
+}
+
+/// 规范化用户手填的供应商显示备注名（可留空，留空时界面按厂商与模型自动显示；最多 40 个字符，禁控制字符）。
+pub fn normalize_profile_name(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.chars().any(char::is_control) {
+        return Err("供应商名称不能包含控制字符".into());
+    }
+    if trimmed.chars().count() > 40 {
+        return Err("供应商名称最多 40 个字符".into());
+    }
+    Ok(trimmed.to_owned())
+}
+
+pub fn builtin_profile_secret_name(section: Section, profile_id: &str) -> String {
+    format!("voice.{}.profile.{profile_id}", section.as_str())
+}
+
+pub fn tts_profile_key_origin_secret_name(profile_id: &str) -> String {
+    format!("voice.tts.key_origin.{profile_id}")
+}
+
+pub fn vision_profile_secret_name(profile_id: &str) -> String {
+    format!("voice.vision.profile.{profile_id}")
+}
+
+pub fn jev_profile_secret_name(profile_id: &str) -> String {
+    format!("voice.jev.profile.{profile_id}")
+}
+
+/// 内置语音服务某个分区（`llm` / `asr` / `tts`）的一条已保存云端供应商配置。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CloudProviderProfile {
+    pub id: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub name: String,
+    #[serde(flatten)]
+    pub provider: BuiltinProvider,
+}
+
+/// 内置语音服务的三个模型（NV5 / n189 多供应商支持）。
+/// 顶层 `llm` / `asr` / `tts` 始终镜像当前激活条目，供下游运行与测评链路直接读取。
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct BuiltinModels {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -87,11 +146,28 @@ pub struct BuiltinModels {
     pub asr: Option<BuiltinProvider>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tts: Option<BuiltinProvider>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub llm_profiles: Vec<CloudProviderProfile>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub llm_active: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub asr_profiles: Vec<CloudProviderProfile>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asr_active: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tts_profiles: Vec<CloudProviderProfile>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tts_active: Option<String>,
 }
 
 impl BuiltinModels {
     pub fn is_empty(&self) -> bool {
-        self.llm.is_none() && self.asr.is_none() && self.tts.is_none()
+        self.llm.is_none()
+            && self.asr.is_none()
+            && self.tts.is_none()
+            && self.llm_profiles.is_empty()
+            && self.asr_profiles.is_empty()
+            && self.tts_profiles.is_empty()
     }
 
     pub fn get(&self, section: Section) -> Option<&BuiltinProvider> {
@@ -107,6 +183,85 @@ impl BuiltinModels {
             Section::Llm => self.llm = provider,
             Section::Asr => self.asr = provider,
             Section::Tts => self.tts = provider,
+        }
+    }
+
+    pub fn profiles(&self, section: Section) -> &[CloudProviderProfile] {
+        match section {
+            Section::Llm => &self.llm_profiles,
+            Section::Asr => &self.asr_profiles,
+            Section::Tts => &self.tts_profiles,
+        }
+    }
+
+    pub fn profiles_mut(&mut self, section: Section) -> &mut Vec<CloudProviderProfile> {
+        match section {
+            Section::Llm => &mut self.llm_profiles,
+            Section::Asr => &mut self.asr_profiles,
+            Section::Tts => &mut self.tts_profiles,
+        }
+    }
+
+    pub fn active_id(&self, section: Section) -> Option<&str> {
+        match section {
+            Section::Llm => self.llm_active.as_deref(),
+            Section::Asr => self.asr_active.as_deref(),
+            Section::Tts => self.tts_active.as_deref(),
+        }
+    }
+
+    pub fn set_active_id(&mut self, section: Section, id: Option<String>) {
+        match section {
+            Section::Llm => self.llm_active = id,
+            Section::Asr => self.asr_active = id,
+            Section::Tts => self.tts_active = id,
+        }
+    }
+
+    /// 确保给定分区的 `profiles`、`active_id` 与顶层镜像 `llm/asr/tts` 保持一致（含旧单槽迁移）。
+    pub fn sync_section(&mut self, section: Section) {
+        if self.profiles(section).is_empty() {
+            if let Some(legacy) = self.get(section).cloned() {
+                self.profiles_mut(section).push(CloudProviderProfile {
+                    id: DEFAULT_PROFILE_ID.to_owned(),
+                    name: String::new(),
+                    provider: legacy,
+                });
+                self.set_active_id(section, Some(DEFAULT_PROFILE_ID.to_owned()));
+            } else {
+                self.set_active_id(section, None);
+            }
+            return;
+        }
+        let mut seen = std::collections::HashSet::new();
+        self.profiles_mut(section)
+            .retain(|p| validate_profile_id(&p.id).is_ok() && seen.insert(p.id.clone()));
+        self.profiles_mut(section).truncate(MAX_CLOUD_PROFILES);
+        if self.profiles(section).is_empty() {
+            self.set_active_id(section, None);
+            self.set(section, None);
+            return;
+        }
+        let chosen = self
+            .active_id(section)
+            .and_then(|aid| self.profiles(section).iter().find(|p| p.id == aid))
+            .or_else(|| self.profiles(section).first())
+            .cloned();
+        match chosen {
+            Some(active) => {
+                self.set_active_id(section, Some(active.id));
+                self.set(section, Some(active.provider));
+            }
+            None => {
+                self.set_active_id(section, None);
+                self.set(section, None);
+            }
+        }
+    }
+
+    pub fn sync_all(&mut self) {
+        for section in Section::ALL {
+            self.sync_section(section);
         }
     }
 
@@ -1112,6 +1267,16 @@ pub struct BuiltinAgents {
     pub claude_executable: String,
 }
 
+/// 视觉理解的一条已保存云端供应商配置（密钥独立存于 `app_secrets`）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VisionCloudProfile {
+    pub id: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub name: String,
+    pub url: String,
+    pub model: String,
+}
+
 /// NV12 independent opt-in vision configuration. Credentials live in SQLite app_secrets.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -1133,6 +1298,103 @@ pub struct BuiltinVision {
     /// 非空且未选“对话大模型看图”时照片只交给本机推理，不出电脑、不用密钥；空为云端视觉模型。
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub local_model: String,
+    /// n189 已保存的多套云端视觉供应商配置；顶层 `url` / `model` 始终镜像 `active_profile`。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub profiles: Vec<VisionCloudProfile>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_profile: Option<String>,
+}
+
+impl BuiltinVision {
+    pub fn sync_profiles(&mut self) {
+        if self.profiles.is_empty() {
+            if !self.url.trim().is_empty() || !self.model.trim().is_empty() {
+                self.profiles.push(VisionCloudProfile {
+                    id: DEFAULT_PROFILE_ID.to_owned(),
+                    name: String::new(),
+                    url: self.url.clone(),
+                    model: self.model.clone(),
+                });
+                self.active_profile = Some(DEFAULT_PROFILE_ID.to_owned());
+            } else {
+                self.active_profile = None;
+            }
+            return;
+        }
+        let mut seen = std::collections::HashSet::new();
+        self.profiles
+            .retain(|p| validate_profile_id(&p.id).is_ok() && seen.insert(p.id.clone()));
+        self.profiles.truncate(MAX_CLOUD_PROFILES);
+        let chosen = self
+            .active_profile
+            .as_deref()
+            .and_then(|aid| self.profiles.iter().find(|p| p.id == aid))
+            .or_else(|| self.profiles.first())
+            .cloned();
+        match chosen {
+            Some(active) => {
+                self.active_profile = Some(active.id);
+                self.url = active.url;
+                self.model = active.model;
+            }
+            None => {
+                self.active_profile = None;
+                self.url.clear();
+                self.model.clear();
+            }
+        }
+    }
+}
+
+fn default_jev_decisions_url() -> String {
+    crate::models::DEFAULT_JEV_DECISIONS_URL.to_owned()
+}
+
+/// Jev 决策服务的一条已保存云端供应商配置（密钥独立存于 `app_secrets`）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct JevCloudProfile {
+    pub id: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub name: String,
+    #[serde(default = "default_jev_decisions_url")]
+    pub url: String,
+    pub model: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct BuiltinJevCloud {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub profiles: Vec<JevCloudProfile>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_profile: Option<String>,
+}
+
+impl BuiltinJevCloud {
+    pub fn is_empty(&self) -> bool {
+        self.profiles.is_empty() && self.active_profile.is_none()
+    }
+
+    pub fn active(&self) -> Option<&JevCloudProfile> {
+        self.active_profile
+            .as_deref()
+            .and_then(|aid| self.profiles.iter().find(|p| p.id == aid))
+            .or_else(|| self.profiles.first())
+    }
+
+    pub fn sync_profiles(&mut self) {
+        let mut seen = std::collections::HashSet::new();
+        self.profiles
+            .retain(|p| validate_profile_id(&p.id).is_ok() && seen.insert(p.id.clone()));
+        self.profiles.truncate(MAX_CLOUD_PROFILES);
+        let chosen_id = self
+            .active_profile
+            .as_deref()
+            .and_then(|aid| self.profiles.iter().find(|p| p.id == aid))
+            .or_else(|| self.profiles.first())
+            .map(|p| p.id.clone());
+        self.active_profile = chosen_id;
+    }
 }
 
 /// NV19: long-term context. Retrieval and extraction are separately opt-in and off for every
@@ -1336,6 +1598,9 @@ pub struct VoiceSettings {
     /// NV12: vision is disabled for all existing and new installations.
     #[serde(default)]
     pub builtin_vision: BuiltinVision,
+    /// n189 Jev 云端多供应商配置池（密钥独立存 `app_secrets`）
+    #[serde(default, skip_serializing_if = "BuiltinJevCloud::is_empty")]
+    pub builtin_jev: BuiltinJevCloud,
     /// NV11 plugins: independently disabled for all existing installations.
     #[serde(default)]
     pub builtin_plugins: BuiltinPlugins,
@@ -1385,6 +1650,7 @@ impl Default for VoiceSettings {
             builtin_home: BuiltinHomeAssistant::default(),
             builtin_music: BuiltinMusic::default(),
             builtin_vision: BuiltinVision::default(),
+            builtin_jev: BuiltinJevCloud::default(),
             builtin_memory_enabled: false,
             builtin_person_memory_enabled: false,
             builtin_context: BuiltinContext::default(),
@@ -1514,7 +1780,13 @@ pub fn update_voice_with_root<R, E>(
     // n75：写回前先迁移旧角色编号，避免把旧值原样写回
     migrate_personas(&mut voice.builtin_local);
     migrate_wait_cue(&mut voice.builtin_local);
+    voice.builtin_models.sync_all();
+    voice.builtin_vision.sync_profiles();
+    voice.builtin_jev.sync_profiles();
     let (out, update) = mutate(&root, &mut voice)?;
+    voice.builtin_models.sync_all();
+    voice.builtin_vision.sync_profiles();
+    voice.builtin_jev.sync_profiles();
     apply_voice_to_root(
         &mut root,
         &voice,
@@ -1539,7 +1811,13 @@ pub fn update_voice_with_jev_feedback<R>(
     // n75：写回前先迁移旧角色编号，避免把旧值原样写回
     migrate_personas(&mut voice.builtin_local);
     migrate_wait_cue(&mut voice.builtin_local);
+    voice.builtin_models.sync_all();
+    voice.builtin_vision.sync_profiles();
+    voice.builtin_jev.sync_profiles();
     let (out, jev_feedback) = mutate(&mut voice)?;
+    voice.builtin_models.sync_all();
+    voice.builtin_vision.sync_profiles();
+    voice.builtin_jev.sync_profiles();
     apply_voice_to_root(&mut root, &voice, None, None, None, jev_feedback)?;
     lock.write(&root)?;
     Ok(out)
@@ -1560,6 +1838,9 @@ pub fn load(settings_file: &Path) -> VoiceSettings {
     };
     migrate_personas(&mut voice.builtin_local);
     migrate_wait_cue(&mut voice.builtin_local);
+    voice.builtin_models.sync_all();
+    voice.builtin_vision.sync_profiles();
+    voice.builtin_jev.sync_profiles();
     voice
 }
 
@@ -1722,8 +2003,12 @@ fn apply_voice_to_root(
         .get("voice")
         .and_then(|v| v.get("builtin_home_revision"))
         .cloned();
-    let mut updated = serde_json::to_value(voice).map_err(|error| error.to_string())?;
-    let wait_style = effective_wait_cue_style(&voice.builtin_local);
+    let mut normalized = voice.clone();
+    normalized.builtin_models.sync_all();
+    normalized.builtin_vision.sync_profiles();
+    normalized.builtin_jev.sync_profiles();
+    let mut updated = serde_json::to_value(&normalized).map_err(|error| error.to_string())?;
+    let wait_style = effective_wait_cue_style(&normalized.builtin_local);
     if let Some(local_obj) = updated
         .get_mut("builtin_local")
         .and_then(serde_json::Value::as_object_mut)
@@ -2621,12 +2906,14 @@ mod tests {
                     voice: "v".into(),
                     speed: 1.2,
                 }),
+                ..BuiltinModels::default()
             },
             builtin_plugins: BuiltinPlugins::default(),
             builtin_agents: BuiltinAgents::default(),
             builtin_home: BuiltinHomeAssistant::default(),
             builtin_music: BuiltinMusic::default(),
             builtin_vision: BuiltinVision::default(),
+            builtin_jev: BuiltinJevCloud::default(),
             builtin_memory_enabled: false,
             builtin_person_memory_enabled: false,
             builtin_context: BuiltinContext::default(),
@@ -2639,7 +2926,9 @@ mod tests {
             builtin_device_prefs: std::collections::BTreeMap::new(),
         };
         save(&file, &voice).unwrap();
-        assert_eq!(load(&file), voice);
+        let mut expected = voice.clone();
+        expected.builtin_models.sync_all();
+        assert_eq!(load(&file), expected);
         let root: serde_json::Value =
             serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
         assert_eq!(root["web_port"], 9777);

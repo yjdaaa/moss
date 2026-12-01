@@ -171,6 +171,7 @@ fn builtin_voice_starts_cleanly_when_migrated_music_dir_and_speaker_model_are_mi
             voice: "alloy".into(),
             speed: 1.0,
         }),
+        ..BuiltinModels::default()
     };
     voice_settings.builtin_music = BuiltinMusic {
         enabled: true,
@@ -1184,6 +1185,7 @@ fn service_start_and_stop_are_traced_with_every_local_model_kind() {
             "whisper-1",
         )),
         tts: Some(cloud("https://tts.example.test/v1/audio/speech", "tts-1")),
+        ..BuiltinModels::default()
     };
     // 选了本地判停但这台电脑没装：如实写“选了但没安装”
     voice_settings.builtin_local.vad = true;
@@ -2910,4 +2912,333 @@ fn n151_trace_issue_mark_auto_regression_unmark_path_safety_and_diagnostics_stri
     assert_eq!(unmark_remove["removed_regression"], true);
     assert_eq!(unmark_remove["regression"]["total_cases"], 0);
     assert!(!reg_dir.exists());
+}
+
+#[test]
+fn multi_provider_profiles_migrate_legacy_secrets_and_switch_cleanly_across_modules() {
+    let temp = tempfile::tempdir().unwrap();
+    let host =
+        Arc::new(laser_host::HostApplication::init_with_runtime_dir(Some(temp.path())).unwrap());
+    // 模拟老版本单槽配置与密钥：settings.json 仅有顶层 llm / vision / jev_model，密钥仅在旧槽位
+    std::fs::write(
+        temp.path().join("settings.json"),
+        serde_json::json!({
+            "voice": {
+                "mode": "builtin",
+                "builtin_models": {
+                    "llm": {
+                        "kind": "openai",
+                        "url": "https://api.deepseek.com/v1",
+                        "model": "deepseek-v4.1-flash"
+                    }
+                },
+                "builtin_vision": {
+                    "enabled": true,
+                    "url": "https://dashscope.aliyuncs.com/compatible-mode/v1",
+                    "model": "qwen3-vl-plus",
+                    "use_dialog_llm": false,
+                    "keep_in_history": false
+                },
+                "builtin_local": {
+                    "jev_filter_enabled": true,
+                    "jev_model": "typesafe/jev-1.14"
+                }
+            }
+        })
+        .to_string(),
+    )
+    .unwrap();
+    {
+        let db = host.db.lock().unwrap();
+        db.set_secret("voice.llm.main", "sk-legacy-deepseek", 1.0)
+            .unwrap();
+        db.set_secret("voice.vision.main", "sk-legacy-qwen-vl", 1.0)
+            .unwrap();
+        db.set_secret("jev_api_key", "sk-or-legacy-jev", 1.0)
+            .unwrap();
+    }
+    let builtin = init(Some(Arc::clone(&host))).0.unwrap();
+
+    // 1) 初始状态自动将旧配置映射为 default 供应商且识别出 key_set
+    let st0 = builtin.status();
+    assert_eq!(st0["models"]["llm"]["active_id"], "default");
+    assert_eq!(st0["models"]["llm"]["profiles"][0]["id"], "default");
+    assert_eq!(st0["models"]["llm"]["profiles"][0]["key_set"], true);
+    assert_eq!(st0["jev"]["active_id"], "default");
+    assert_eq!(st0["jev"]["profiles"][0]["id"], "default");
+    assert_eq!(st0["jev"]["profiles"][0]["key_set"], true);
+    let vst0 = builtin.vision_status();
+    assert_eq!(vst0["active_id"], "default");
+    assert_eq!(vst0["profiles"][0]["id"], "default");
+    assert_eq!(vst0["profiles"][0]["key_set"], true);
+
+    // 2) 新增第 2 条大模型供应商（bailian）：旧 default 密钥须自动备份至 voice.llm.profile.default，绝不丢失
+    let st1 = builtin
+        .models_save(
+            &moss_voice::models::ModelsInput {
+                llm: Some(SectionInput {
+                    profile_id: "bailian".into(),
+                    name: "阿里百炼".into(),
+                    kind: ProviderKind::Openai,
+                    url: "https://dashscope.aliyuncs.com/compatible-mode/v1".into(),
+                    api_key: "sk-new-bailian".into(),
+                    model: "qwen3.6-flash".into(),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+            &[],
+        )
+        .unwrap();
+    assert_eq!(st1["models"]["llm"]["active_id"], "bailian");
+    assert_eq!(st1["models"]["llm"]["model"], "qwen3.6-flash");
+    assert_eq!(
+        st1["models"]["llm"]["profiles"].as_array().unwrap().len(),
+        2
+    );
+    assert_eq!(st1["models"]["llm"]["profiles"][0]["key_set"], true);
+    assert_eq!(st1["models"]["llm"]["profiles"][1]["key_set"], true);
+    assert_eq!(
+        builtin.secret(Section::Llm).unwrap().as_deref(),
+        Some("sk-new-bailian")
+    );
+
+    // 3) 顶部混搭栏通过 local_save({ llm_active_profile: "default" }) 一键切回第一家，主密钥同步切回
+    let st2 = builtin
+        .local_save(&serde_json::json!({ "llm_active_profile": "default" }))
+        .unwrap();
+    assert_eq!(st2["models"]["llm"]["active_id"], "default");
+    assert_eq!(st2["models"]["llm"]["model"], "deepseek-v4.1-flash");
+    assert_eq!(
+        builtin.secret(Section::Llm).unwrap().as_deref(),
+        Some("sk-legacy-deepseek")
+    );
+
+    // 4) Jev 新增第 2 条供应商并切回 default，密钥互不覆盖
+    let st3 = builtin
+        .jev_save(
+            Some(&serde_json::json!({
+                "profile_id": "jev-backup",
+                "name": "备用中转",
+                "url": "https://openrouter.ai/api/alpha/decisions",
+                "api_key": "sk-or-second-jev",
+                "model": "typesafe/jev-1.13",
+                "voice_enabled": true,
+                "feedback_enabled": false
+            })),
+            false,
+        )
+        .unwrap();
+    assert_eq!(st3["jev"]["active_id"], "jev-backup");
+    assert_eq!(st3["jev"]["profiles"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        host.db
+            .lock()
+            .unwrap()
+            .get_secret("jev_api_key")
+            .unwrap()
+            .as_deref(),
+        Some("sk-or-second-jev")
+    );
+    let st4 = builtin
+        .local_save(&serde_json::json!({
+            "jev_filter_enabled": true,
+            "jev_active_profile": "default"
+        }))
+        .unwrap();
+    assert_eq!(st4["jev"]["active_id"], "default");
+    assert_eq!(st4["jev"]["model"], "typesafe/jev-1.14");
+    assert_eq!(
+        host.db
+            .lock()
+            .unwrap()
+            .get_secret("jev_api_key")
+            .unwrap()
+            .as_deref(),
+        Some("sk-or-legacy-jev")
+    );
+
+    // 5) 视觉理解新增第 2 条供应商、切换回 default、再删除第 2 条
+    let vst1 = builtin
+        .vision_save(&serde_json::json!({
+            "profile_id": "ark-vl",
+            "name": "火山视觉",
+            "settings": {
+                "enabled": true,
+                "use_dialog_llm": false,
+                "local_model": "",
+                "keep_in_history": false,
+                "url": "https://ark.cn-beijing.volces.com/api/v3",
+                "model": "doubao-seed-2-0-mini-260215"
+            },
+            "key": {
+                "action": "set",
+                "value": "sk-ark-vision"
+            }
+        }))
+        .unwrap();
+    assert_eq!(vst1["active_id"], "ark-vl");
+    assert_eq!(vst1["profiles"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        host.db
+            .lock()
+            .unwrap()
+            .get_secret("voice.vision.main")
+            .unwrap()
+            .as_deref(),
+        Some("sk-ark-vision")
+    );
+    let vst2 = builtin
+        .vision_save(&serde_json::json!({
+            "active_profile": "default",
+            "settings": {
+                "enabled": true,
+                "use_dialog_llm": false,
+                "local_model": "",
+                "keep_in_history": false
+            },
+            "key": {
+                "action": "keep",
+                "value": ""
+            }
+        }))
+        .unwrap();
+    assert_eq!(vst2["active_id"], "default");
+    assert_eq!(vst2["settings"]["model"], "qwen3-vl-plus");
+    assert_eq!(
+        host.db
+            .lock()
+            .unwrap()
+            .get_secret("voice.vision.main")
+            .unwrap()
+            .as_deref(),
+        Some("sk-legacy-qwen-vl")
+    );
+    let vst3 = builtin
+        .vision_save(&serde_json::json!({
+            "delete_profile_id": "ark-vl"
+        }))
+        .unwrap();
+    assert_eq!(vst3["profiles"].as_array().unwrap().len(), 1);
+    assert!(
+        host.db
+            .lock()
+            .unwrap()
+            .get_secret("voice.vision.profile.ark-vl")
+            .unwrap()
+            .is_none()
+    );
+
+    // 6) 安全隔离边界：免密钥 default (Ollama) 不得偷读其他激活项的 .main 密钥；非 OpenRouter 自定义 Jev 中转不得写入全局 jev_api_key；删除付费 TTS 后 Edge 激活须清空 voice.tts.main
+    let temp2 = tempfile::tempdir().unwrap();
+    let host2 =
+        Arc::new(laser_host::HostApplication::init_with_runtime_dir(Some(temp2.path())).unwrap());
+    let builtin2 = init(Some(Arc::clone(&host2))).0.unwrap();
+    builtin2
+        .models_save(
+            &moss_voice::models::ModelsInput {
+                llm: Some(SectionInput {
+                    profile_id: "default".into(),
+                    name: "Ollama".into(),
+                    kind: ProviderKind::Openai,
+                    url: "http://127.0.0.1:11434/v1".into(),
+                    api_key: String::new(),
+                    model: "qwen3:8b".into(),
+                    ..Default::default()
+                }),
+                tts: Some(SectionInput {
+                    profile_id: "doubao".into(),
+                    kind: ProviderKind::Doubao,
+                    api_key: "sk-doubao-paid".into(),
+                    voice: "zh_female_vv_uranus_bigtts".into(),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+            &[],
+        )
+        .unwrap();
+    let after_paid = builtin2
+        .models_save(
+            &moss_voice::models::ModelsInput {
+                llm: Some(SectionInput {
+                    profile_id: "ds".into(),
+                    kind: ProviderKind::Openai,
+                    url: "https://api.deepseek.com/v1".into(),
+                    api_key: "sk-ds-paid".into(),
+                    model: "deepseek-chat".into(),
+                    ..Default::default()
+                }),
+                tts: Some(SectionInput {
+                    profile_id: "edge-free".into(),
+                    kind: ProviderKind::Edge,
+                    voice: "zh-CN-XiaoxiaoNeural".into(),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+            &[],
+        )
+        .unwrap();
+    assert_eq!(
+        after_paid["models"]["llm"]["profiles"][0]["key_set"], false,
+        "免密钥的 default 条目不得因其他激活项写入 .main 而误报 key_set"
+    );
+    assert!(
+        builtin2.secret(Section::Tts).unwrap().is_none(),
+        "独立新建的 Edge 激活时不得在 voice.tts.main 残留付费密钥"
+    );
+    builtin2
+        .local_save(&serde_json::json!({ "llm_active_profile": "default" }))
+        .unwrap();
+    assert!(
+        builtin2.secret(Section::Llm).unwrap().is_none(),
+        "切回免密钥 Ollama 时必须清空 voice.llm.main，严禁将 DeepSeek 密钥发往明文回环"
+    );
+    let after_del_doubao = builtin2
+        .models_save(
+            &moss_voice::models::ModelsInput {
+                tts: Some(SectionInput {
+                    delete_profile_id: "doubao".into(),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+            &[],
+        )
+        .unwrap();
+    assert_eq!(after_del_doubao["models"]["tts"]["key_set"], false);
+    assert!(builtin2.secret(Section::Tts).unwrap().is_none());
+
+    builtin2
+        .jev_save(
+            Some(&serde_json::json!({
+                "profile_id": "relay",
+                "name": "自建中转",
+                "url": "https://jev-relay.example.test/api/alpha/decisions",
+                "api_key": "sk-relay-private",
+                "model": "typesafe/jev-1.14",
+                "voice_enabled": true,
+                "feedback_enabled": false
+            })),
+            false,
+        )
+        .unwrap();
+    assert!(
+        host2
+            .db
+            .lock()
+            .unwrap()
+            .get_secret("jev_api_key")
+            .unwrap()
+            .is_none(),
+        "非 OpenRouter 官方地址的中转密钥绝不镜像到全局 jev_api_key"
+    );
+    assert_eq!(
+        builtin2.jev_effective_endpoint_and_secret().unwrap(),
+        (
+            "https://jev-relay.example.test/api/alpha/decisions".to_owned(),
+            Some("sk-relay-private".to_owned())
+        )
+    );
 }

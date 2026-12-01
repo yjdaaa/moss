@@ -4,7 +4,14 @@ import { getJson, postJson } from "../api/client.js";
 import { showAlert, showConfirm } from "../appDialog.js";
 import { FoldHeader } from "./FoldHeader.jsx";
 import { VoiceGroup } from "./VoiceLayout.jsx";
-import { jevSettingsSummary } from "../voiceState.js";
+import {
+  DEFAULT_JEV_DECISIONS_URL,
+  formatCloudProfileLabel,
+  isOpenRouterHttpsUrl,
+  jevCloudProfiles,
+  jevSettingsSummary,
+} from "../voiceState.js";
+import { voiceApi } from "../voiceApi.js";
 
 /** 子内容卸载时回调一次（用来在卡片收起时清掉明文密钥）。 */
 function ClearOnUnmount({ onUnmount, children }) {
@@ -23,7 +30,7 @@ function ClearOnUnmount({ onUnmount, children }) {
  *
  * `onBusyChange` 把保存 / 测试中的状态交给外层（偏好设置用它阻止保存中关闭弹窗）。
  */
-export function JevSettingsSection({ frame = "settings", onBusyChange = null }) {
+export function JevSettingsSection({ frame = "settings", onBusyChange = null, builtin = null }) {
   const [jevEnabled, setJevEnabled] = useState(false);
   const [savedJevEnabled, setSavedJevEnabled] = useState(false);
   const [jevApiKeyInput, setJevApiKeyInput] = useState("");
@@ -69,16 +76,43 @@ export function JevSettingsSection({ frame = "settings", onBusyChange = null }) 
     }
   };
 
+  const savedProfiles =
+    frame === "voice"
+      ? jevCloudProfiles(builtin?.status).filter((p) =>
+          isOpenRouterHttpsUrl(p.url || DEFAULT_JEV_DECISIONS_URL),
+        )
+      : [];
+  const activeJevId = builtin?.status?.jev?.active_id || savedProfiles[0]?.id || "";
+  const activeOrProfile = savedProfiles.find((p) => p.id === activeJevId) || null;
+
   const saveJevSettings = async ({ silentSuccess = false } = {}) => {
     setSavingJev(true);
     setJevSaveStatus("");
+    const trimmedKey = jevApiKeyInput.trim();
     const body = {
       jev_enabled: jevEnabled,
     };
-    if (jevApiKeyInput.trim()) body.jev_api_key = jevApiKeyInput.trim();
+    if (trimmedKey) body.jev_api_key = trimmedKey;
     try {
       const res = await postJson("/api/settings", body);
       if (res.ok && res.data?.success) {
+        if (frame === "voice" && builtin && trimmedKey && activeOrProfile) {
+          try {
+            const next = await voiceApi.builtinModelsSave({
+              jev: {
+                profile_id: activeOrProfile.id,
+                name: activeOrProfile.name || "",
+                url: activeOrProfile.url || DEFAULT_JEV_DECISIONS_URL,
+                model: activeOrProfile.model || "typesafe/jev-1.14",
+                api_key: trimmedKey,
+                feedback_enabled: jevEnabled,
+              },
+            });
+            builtin.setStatus?.(next);
+          } catch {
+            // /api/settings 已落盘，内置状态下次拉取时同步
+          }
+        }
         setSavedJevEnabled(jevEnabled);
         setJevApiKeyInput("");
         setJevKeyVisible(false);
@@ -118,6 +152,18 @@ export function JevSettingsSection({ frame = "settings", onBusyChange = null }) 
       if (!confirmed) return;
       const res = await postJson("/api/settings", { jev_delete_api_key: true });
       if (res.ok && res.data?.success) {
+        if (frame === "voice" && builtin && activeOrProfile) {
+          try {
+            const allJevProfiles = jevCloudProfiles(builtin.status);
+            const next =
+              allJevProfiles.length > 1
+                ? await voiceApi.builtinModelsSave({ jev: { delete_profile_id: activeOrProfile.id } })
+                : await voiceApi.builtinModelsSave({}, ["jev"]);
+            builtin.setStatus?.(next);
+          } catch {
+            // /api/settings 已删除主密钥
+          }
+        }
         setJevApiKeyInput("");
         setJevMaskedKey("");
         setJevKeyVisible(false);
@@ -163,11 +209,54 @@ export function JevSettingsSection({ frame = "settings", onBusyChange = null }) 
   const summary = jevSettingsSummary({ enabled: jevEnabled, maskedKey: jevMaskedKey });
   const prefix = frame === "voice" ? "voice-official-jev" : "settings-jev";
 
+  const handleSwitchSavedJevProfile = async (profileId) => {
+    if (!builtin || busy) return;
+    setSavingJev(true);
+    setJevSaveStatus("");
+    try {
+      const next = await voiceApi.localSave({ jev_active_profile: profileId });
+      builtin.setStatus?.(next);
+      const status = await getJson("/api/jev/status");
+      if (status.ok && status.data?.success) {
+        setJevMaskedKey(status.data.result?.masked_key || "");
+      }
+      setJevKeyVisible(false);
+      setJevRevealedKey("");
+      setJevApiKeyInput("");
+      setJevSaveStatus("已切换当前密钥");
+    } catch (e) {
+      await showAlert(e?.message || "切换失败", { title: "切换 Jev 供应商失败", tone: "error" });
+    } finally {
+      setSavingJev(false);
+    }
+  };
+
   const body = (
     <>
       <div className="settings-box-4">
         Jev 只帮助判断“太焦、太浅、切不透”等加工反馈，不直接控制激光机。
       </div>
+      {savedProfiles.length > 1 && (
+        <div className="voice-profile-bar" id={`${prefix}-profile-bar`} role="tablist" aria-label="已保存的 Jev 供应商">
+          {savedProfiles.map((prof) => {
+            const isCurrent = prof.id === activeJevId;
+            return (
+              <button
+                type="button"
+                role="tab"
+                aria-selected={isCurrent}
+                key={prof.id}
+                className={`voice-profile-pill${isCurrent ? " is-selected is-current" : ""}`}
+                disabled={busy}
+                onClick={() => void handleSwitchSavedJevProfile(prof.id)}
+              >
+                <span>{formatCloudProfileLabel(prof, "jev")}</span>
+                {isCurrent && <small className="voice-profile-badge">使用中</small>}
+              </button>
+            );
+          })}
+        </div>
+      )}
       <label className="settings-label">
         <input type="checkbox" checked={jevEnabled} onChange={(e) => setJevEnabled(e.target.checked)} />
         <span>启用 Jev 判断</span>

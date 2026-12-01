@@ -1,14 +1,32 @@
 import React, { useEffect, useState } from "react";
-import { FlaskConical } from "lucide-react";
+import { FlaskConical, Plus, Trash2 } from "lucide-react";
+import { showConfirm } from "../appDialog.js";
 import { voiceApi } from "../voiceApi.js";
-import { formDirty, formatBytes, savedNoteText, visionSource, visionSourcePatch, visionRuntimeText } from "../voiceState.js";
+import {
+  CLOUD_VENDOR_PRESETS,
+  cleanUrlInput,
+  formDirty,
+  formatBytes,
+  formatCloudProfileLabel,
+  generateProfileId,
+  sameCloudOriginKey,
+  savedNoteText,
+  visionSource,
+  visionSourcePatch,
+  visionRuntimeText,
+} from "../voiceState.js";
 import { SaveBar, VoiceGroup, focusVoiceGroup } from "./VoiceLayout.jsx";
 
-const defaults = { enabled: false, url: "", model: "", use_dialog_llm: false, keep_in_history: false, local_model: "" };
+const defaults = { enabled: false, url: "", model: "", use_dialog_llm: false, keep_in_history: false, local_model: "", active_profile: "" };
 
 export default function VoiceVisionCard() {
   const [saved, setSaved] = useState(defaults);
   const [config, setConfig] = useState(defaults);
+  const [profiles, setProfiles] = useState([]);
+  const [editingId, setEditingId] = useState("default");
+  const [creatingNew, setCreatingNew] = useState(false);
+  const [profileName, setProfileName] = useState("");
+  const [savedProfileName, setSavedProfileName] = useState("");
   const [loaded, setLoaded] = useState(false);
   const [hasKey, setHasKey] = useState(false);
   const [ready, setReady] = useState(false);
@@ -23,13 +41,32 @@ export default function VoiceVisionCard() {
   const [loadError, setLoadError] = useState("");
   const [result, setResult] = useState(null);
   const [testResult, setTestResult] = useState(null);
-  const dirty = loaded && (formDirty(saved, config) || keyChange !== "keep");
+  const dirty =
+    loaded &&
+    (creatingNew ||
+      formDirty(saved, config) ||
+      profileName.trim() !== savedProfileName.trim() ||
+      keyChange !== "keep");
 
   const apply = (state) => {
-    const next = { ...defaults, ...(state.settings || {}) };
+    const nextProfiles = Array.isArray(state.profiles) ? state.profiles : [];
+    const activePid = state.active_id || state.active_profile || nextProfiles[0]?.id || "";
+    const activeProf = nextProfiles.find((p) => p.id === activePid) || nextProfiles[0] || null;
+    const rawSettings = state.settings || {};
+    const { profiles: _ignoredProfiles, ...cleanSettings } = rawSettings;
+    const next = {
+      ...defaults,
+      ...cleanSettings,
+      active_profile: activePid || cleanSettings.active_profile || "",
+    };
+    setProfiles(nextProfiles);
+    setCreatingNew(false);
+    setEditingId(activePid || "default");
+    setProfileName(activeProf?.name || "");
+    setSavedProfileName(activeProf?.name || "");
     setSaved(next);
     setConfig(next);
-    setHasKey(!!state.key_configured);
+    setHasKey(activeProf ? Boolean(activeProf.key_set) : Boolean(state.key_configured));
     setReady(!!state.ready);
     setDialog(state.dialog_llm || { configured: false, url: "", model: "" });
     setColabOverride(state.colab_override || { active: false, url: "", model: "" });
@@ -68,16 +105,107 @@ export default function VoiceVisionCard() {
       clearInterval(timer);
     };
   }, [runtime?.state]);
-  const source = visionSource(config);
+  const source = visionSource(config, profiles, creatingNew);
+  const isCloudSource = source === "cloud" || source.startsWith("cloud:");
+  const selectedProfile = !creatingNew ? profiles.find((p) => p.id === (config.active_profile || editingId)) || null : null;
+  const effectiveHasKey = creatingNew ? false : selectedProfile ? Boolean(selectedProfile.key_set) : hasKey;
   const localPicked = localModels.find((item) => item.id === config.local_model);
   const update = (field, value) => {
-    setConfig((current) => ({ ...current, [field]: value }));
+    const nextVal = field === "url" ? cleanUrlInput(value) : value;
+    setConfig((current) => ({ ...current, [field]: nextVal }));
     setResult(null);
   };
+
+  const selectVisionProfile = (prof) => {
+    setCreatingNew(false);
+    setEditingId(prof.id);
+    setProfileName(prof.name || "");
+    setSavedProfileName(prof.name || "");
+    setConfig((current) => ({
+      ...current,
+      use_dialog_llm: false,
+      local_model: "",
+      active_profile: prof.id,
+      url: prof.url || "",
+      model: prof.model || "",
+    }));
+    setKeyChange("keep");
+    setKeyValue("");
+    setResult(null);
+    setTestResult(null);
+  };
+
+  const startNewVisionProfile = () => {
+    const nextId = profiles.length === 0 ? "default" : generateProfileId("vis");
+    setCreatingNew(profiles.length > 0);
+    setEditingId(nextId);
+    setProfileName("");
+    setConfig((current) => ({
+      ...current,
+      use_dialog_llm: false,
+      local_model: "",
+      active_profile: nextId,
+      url: "",
+      model: "",
+    }));
+    setKeyChange("set");
+    setKeyValue("");
+    setResult(null);
+    setTestResult(null);
+  };
+
+  const cancelNewVisionProfile = () => {
+    const fallback = profiles.find((p) => p.id === saved.active_profile) || profiles[0];
+    if (fallback) {
+      selectVisionProfile(fallback);
+    } else {
+      setCreatingNew(false);
+    }
+  };
+
+  const applyVisionPreset = (preset) => {
+    let targetPid = editingId || "default";
+    if (profiles.length > 0 && !creatingNew && !dirty && selectedProfile) {
+      const sameVendor = preset.id !== "custom" && sameCloudOriginKey(preset.url, selectedProfile.url);
+      if (!sameVendor && profiles.length < 16) {
+        targetPid = generateProfileId("vis");
+        setCreatingNew(true);
+        setEditingId(targetPid);
+        setKeyChange("set");
+        setKeyValue("");
+      }
+    } else if (!effectiveHasKey && keyChange === "keep") {
+      setKeyChange("set");
+    }
+    setProfileName(preset.name || "");
+    setConfig((current) => ({
+      ...current,
+      use_dialog_llm: false,
+      local_model: "",
+      active_profile: targetPid,
+      url: preset.url || "",
+      model: preset.model || "",
+    }));
+    setResult(null);
+    setTestResult(null);
+  };
+
   const save = async () => {
     setBusy(true);
     try {
-      await voiceApi.visionSave({ settings: config, key: { action: keyChange, value: keyChange === "set" ? keyValue : "" } });
+      const settingsPayload = { ...config };
+      if (!profiles.length && !creatingNew && !settingsPayload.active_profile) {
+        delete settingsPayload.active_profile;
+      }
+      const req = {
+        settings: settingsPayload,
+        key: { action: keyChange, value: keyChange === "set" ? keyValue : "" },
+      };
+      if (isCloudSource && (profiles.length > 0 || creatingNew || profileName.trim())) {
+        req.profile_id = editingId || config.active_profile || "default";
+        req.name = profileName.trim();
+      }
+      await voiceApi.visionSave(req);
     } catch (e) {
       setResult({ ok: false, text: `保存失败：${e.message || "保存失败"}` });
       setBusy(false);
@@ -89,7 +217,9 @@ export default function VoiceVisionCard() {
     } catch (e) {
       // 已经保存成功，只是读回状态失败：按提交的内容记为已保存，不能报“保存失败”
       setSaved(config);
-      setHasKey(keyChange === "set" || (keyChange === "keep" && hasKey));
+      setSavedProfileName(profileName);
+      setCreatingNew(false);
+      setHasKey(keyChange === "set" || (keyChange === "keep" && effectiveHasKey));
       setKeyChange("keep");
       setKeyValue("");
       effect += ` · 读取最新状态失败：${e.message || "未知错误"}`;
@@ -97,6 +227,30 @@ export default function VoiceVisionCard() {
     setResult({ ok: true, text: savedNoteText("视觉设置", effect) });
     setBusy(false);
   };
+
+  const deleteCurrentProfile = async () => {
+    if (!selectedProfile) return;
+    const labelName = formatCloudProfileLabel(selectedProfile, "vision");
+    const ok = await showConfirm(
+      profiles.length > 1
+        ? `删除已保存的视觉供应商“${labelName}”及其本机密钥？其余 ${profiles.length - 1} 套云端视觉配置会保留。`
+        : `删除视觉供应商“${labelName}”及其本机密钥？`,
+      { title: "删除视觉供应商", tone: "warning", danger: true, confirmText: "删除" },
+    );
+    if (!ok) return;
+    setBusy(true);
+    setResult(null);
+    try {
+      const nextState = await voiceApi.visionSave({ delete_profile_id: selectedProfile.id });
+      apply(nextState);
+      setResult({ ok: true, text: `已删除视觉供应商“${labelName}”` });
+    } catch (e) {
+      setResult({ ok: false, text: `删除失败：${e.message || "删除失败"}` });
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const test = async () => {
     setTesting(true);
     setTestResult(null);
@@ -109,8 +263,10 @@ export default function VoiceVisionCard() {
       setTesting(false);
     }
   };
-  const savedSource = visionSource(saved);
+  const savedSource = visionSource(saved, profiles, false);
   const savedLocalLabel = localModels.find((item) => item.id === saved.local_model)?.label || saved.local_model;
+  const activeSavedProf = profiles.find((p) => p.id === saved.active_profile) || profiles[0] || null;
+  const multiSuffix = profiles.length > 1 ? `（已存 ${profiles.length} 套）` : "";
   const summary = loadError
     ? "读取失败"
     : !loaded
@@ -123,7 +279,9 @@ export default function VoiceVisionCard() {
             ? `已开启 · 对话模型 ${dialog.model || "未配置"}`
             : savedSource === "local"
               ? `已开启 · 本地 ${savedLocalLabel}`
-              : `已开启 · ${saved.model || "未填模型"}`;
+              : activeSavedProf && (activeSavedProf.name || profiles.length > 1)
+                ? `已开启 · ${formatCloudProfileLabel(activeSavedProf, "vision")}${multiSuffix}`
+                : `已开启 · ${saved.model || "未填模型"}`;
   return (
     <VoiceGroup id="vision" title="视觉理解" label="语音视觉模型" summary={summary} tone={colabOverride.active || saved.enabled ? "ok" : undefined} dirty={dirty}>
       <p className="voice-muted">默认关闭。开启后允许小智拍照请模型解释，不会自动开摄像头，结果也不能控制机器；选云端或对话模型时会上传照片，选本地模型仅在本机处理。</p>
@@ -148,13 +306,48 @@ export default function VoiceVisionCard() {
             value={source}
             disabled={busy || testing}
             onChange={(e) => {
-              setConfig((current) => ({ ...current, ...visionSourcePatch(e.target.value, current, localModels) }));
+              const val = e.target.value;
+              if (val === "cloud:__new__") {
+                startNewVisionProfile();
+                return;
+              }
+              if (val.startsWith("cloud:")) {
+                const pid = val.slice("cloud:".length);
+                const chosen = profiles.find((p) => p.id === pid);
+                if (chosen) {
+                  selectVisionProfile(chosen);
+                  return;
+                }
+              }
+              setCreatingNew(false);
+              setEditingId(saved.active_profile || "default");
+              setProfileName(savedProfileName);
+              setKeyChange("keep");
+              setKeyValue("");
+              setConfig((current) => ({
+                ...current,
+                active_profile: saved.active_profile || "",
+                url: saved.url || "",
+                model: saved.model || "",
+                ...visionSourcePatch(val, current, localModels, profiles),
+              }));
               setResult(null);
             }}
             id="voice-vision-source"
           >
             <option value="local">本地视觉模型（断网可用，照片不出电脑）</option>
-            <option value="cloud">云端视觉模型（填地址与密钥）</option>
+            {profiles.length > 0 ? (
+              <>
+                {profiles.map((prof) => (
+                  <option key={prof.id} value={`cloud:${prof.id}`}>
+                    云端 · {formatCloudProfileLabel(prof, "vision")}
+                  </option>
+                ))}
+                {profiles.length < 16 && <option value="cloud:__new__">+ 新增云端视觉供应商…</option>}
+              </>
+            ) : (
+              <option value="cloud">云端视觉模型（填地址与密钥）</option>
+            )}
             <option value="dialog">当前对话大模型（需支持看图）</option>
           </select>
         </label>
@@ -197,18 +390,87 @@ export default function VoiceVisionCard() {
           <input type="checkbox" checked={config.keep_in_history} disabled={busy || testing || !config.enabled} onChange={(e) => update("keep_in_history", e.target.checked)} id="voice-vision-keep-image" />
           <span>把照片留在对话上下文里（后续追问会重发此图，需对话模型支持看图{source === "local" ? "" : "，会增加费用"}）</span>
         </label>
-        {source === "cloud" && (
+        {isCloudSource && (
           <>
+            {(profiles.length > 0 || creatingNew) && (
+              <div className="voice-profile-bar voice-wide" id="voice-vision-profile-bar" role="tablist" aria-label="已保存的云端视觉供应商">
+                {profiles.map((prof) => {
+                  const isSelected = !creatingNew && prof.id === (config.active_profile || editingId);
+                  const isCurrent = prof.id === (saved.active_profile || profiles[0]?.id) && savedSource.startsWith("cloud");
+                  return (
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={isSelected}
+                      key={prof.id}
+                      className={`voice-profile-pill${isSelected ? " is-selected" : ""}${isCurrent ? " is-current" : ""}`}
+                      disabled={busy || testing}
+                      onClick={() => selectVisionProfile(prof)}
+                      id={`voice-vision-profile-item-${prof.id}`}
+                    >
+                      <span>{formatCloudProfileLabel(prof, "vision")}</span>
+                      {isCurrent && <small className="voice-profile-badge">使用中</small>}
+                    </button>
+                  );
+                })}
+                {creatingNew ? (
+                  <span className="voice-profile-pill is-selected" id="voice-vision-profile-new-tag">
+                    新建供应商
+                  </span>
+                ) : (
+                  profiles.length < 16 && (
+                    <button
+                      type="button"
+                      className="voice-profile-pill voice-profile-pill--add"
+                      disabled={busy || testing}
+                      onClick={startNewVisionProfile}
+                      id="voice-vision-profile-add"
+                    >
+                      <Plus size={12} /> 新增供应商
+                    </button>
+                  )
+                )}
+              </div>
+            )}
+            <div className="voice-preset-row voice-wide" id="voice-vision-vendor-presets">
+              <span className="voice-preset-label">常用厂商：</span>
+              {CLOUD_VENDOR_PRESETS.vision.map((preset) => (
+                <button
+                  type="button"
+                  key={preset.id}
+                  className="voice-preset-chip"
+                  disabled={busy || testing}
+                  onClick={() => applyVisionPreset(preset)}
+                  id={`voice-vision-preset-${preset.id}`}
+                >
+                  {preset.label}
+                </button>
+              ))}
+            </div>
+            <label className="voice-wide">
+              <span>备注名称（可选，显示在上方看图来源下拉框）</span>
+              <input
+                className="text-input"
+                value={profileName}
+                disabled={busy || testing}
+                placeholder="如：百炼视觉"
+                onChange={(e) => {
+                  setProfileName(e.target.value);
+                  setResult(null);
+                }}
+                id="voice-vision-profile-label"
+              />
+            </label>
             <label>
               <span>模型地址（OpenAI 兼容）</span>
-              <input className="text-input mono" value={config.url} disabled={busy || testing} placeholder="https://example.com/v1" onChange={(e) => update("url", e.target.value)} />
+              <input className="text-input mono" value={config.url} disabled={busy || testing} placeholder="https://example.com/v1" onChange={(e) => update("url", e.target.value)} id="voice-vision-url" />
             </label>
             <label>
               <span>视觉模型名称</span>
-              <input className="text-input mono" value={config.model} disabled={busy || testing} placeholder="视觉模型 ID" onChange={(e) => update("model", e.target.value)} />
+              <input className="text-input mono" value={config.model} disabled={busy || testing} placeholder="视觉模型 ID" onChange={(e) => update("model", e.target.value)} id="voice-vision-model" />
             </label>
             <label>
-              <span>密钥（{hasKey ? "已保存" : "未设置"}）</span>
+              <span>密钥（{effectiveHasKey ? "已保存" : "未设置"}）</span>
               <select className="text-input" aria-label="视觉模型密钥操作" value={keyChange} disabled={busy || testing} onChange={(e) => { setKeyChange(e.target.value); setKeyValue(""); setResult(null); }}>
                 <option value="keep">保留原密钥</option>
                 <option value="set">设置新密钥</option>
@@ -217,10 +479,10 @@ export default function VoiceVisionCard() {
             </label>
           </>
         )}
-        {keyChange === "set" && source === "cloud" && (
+        {keyChange === "set" && isCloudSource && (
           <label>
             <span>新密钥</span>
-            <input className="text-input" aria-label="新的视觉模型 API 密钥" type="password" autoComplete="new-password" value={keyValue} disabled={busy || testing} onChange={(e) => setKeyValue(e.target.value)} />
+            <input className="text-input" aria-label="新的视觉模型 API 密钥" type="password" autoComplete="new-password" value={keyValue} disabled={busy || testing} onChange={(e) => setKeyValue(e.target.value)} id="voice-vision-key-input" />
           </label>
         )}
       </div>
@@ -234,9 +496,23 @@ export default function VoiceVisionCard() {
         result={result}
         onSave={save}
         extra={
-          <button type="button" className="btn btn-ghost" disabled={busy || testing || dirty || !ready} onClick={test} title={dirty ? "先保存再测试" : "只发送程序生成的小图，不调用摄像头"}>
-            <FlaskConical size={13} /> {testing ? "测试中…" : "测试模型"}
-          </button>
+          <>
+            <button type="button" className="btn btn-ghost" disabled={busy || testing || dirty || !ready} onClick={test} title={dirty ? "先保存再测试" : "只发送程序生成的小图，不调用摄像头"}>
+              <FlaskConical size={13} /> {testing ? "测试中…" : "测试模型"}
+            </button>
+            {isCloudSource && creatingNew && profiles.length > 0 ? (
+              <button type="button" className="btn btn-ghost" disabled={busy || testing} onClick={cancelNewVisionProfile} id="voice-vision-cancel-new">
+                取消新建
+              </button>
+            ) : (
+              isCloudSource &&
+              selectedProfile && (
+                <button type="button" className="btn btn-ghost" disabled={busy || testing} onClick={deleteCurrentProfile} id="voice-vision-profile-delete">
+                  <Trash2 size={13} /> 删除此项
+                </button>
+              )
+            )}
+          </>
         }
       />
     </VoiceGroup>

@@ -104,12 +104,53 @@ impl BuiltinVoice {
                 .and_then(|db| db.get_secret(name).ok().flatten())
                 .is_some_and(|value| !value.is_empty())
         };
-        let jev_key_configured = key_set("jev_api_key");
+        let jev_legacy_key = key_set("jev_api_key");
+        let (jev_profiles_list, jev_active_id) =
+            super::settings::effective_jev_cloud_profiles(&settings, jev_legacy_key);
+        let jev_profile_has_key = |pid: &str, url: &str| {
+            key_set(&moss_voice::settings::jev_profile_secret_name(pid))
+                || (jev_active_id.as_deref() == Some(pid)
+                    && moss_voice::models::is_openrouter_https_url(url)
+                    && jev_legacy_key)
+        };
+        let active_jev_cloud = jev_active_id
+            .as_deref()
+            .and_then(|aid| jev_profiles_list.iter().find(|p| p.id == aid));
+        let jev_key_configured = active_jev_cloud
+            .map(|p| jev_profile_has_key(&p.id, &p.url))
+            .unwrap_or(jev_legacy_key);
+        let jev_cloud_url = active_jev_cloud
+            .map(|p| p.url.clone())
+            .unwrap_or_else(|| moss_voice::models::DEFAULT_JEV_DECISIONS_URL.to_owned());
+        let jev_profiles_json: Vec<Value> = jev_profiles_list
+            .iter()
+            .map(|p| {
+                serde_json::json!({
+                    "id": p.id,
+                    "name": p.name,
+                    "url": p.url,
+                    "model": p.model,
+                    "key_set": jev_profile_has_key(&p.id, &p.url),
+                })
+            })
+            .collect();
         let colab_key_configured = key_set(moss_voice::colab::COLAB_SECRET_NAME);
         let colab_active = settings.builtin_colab.active(colab_key_configured);
-        let openrouter_llm_key_set = settings.builtin_models.llm.as_ref().is_some_and(|p| {
-            p.kind == ProviderKind::Openai && moss_voice::models::is_openrouter_https_url(&p.url)
-        }) && key_set(builtin_secret_name(Section::Llm));
+        let llm_active_id = settings.builtin_models.active_id(Section::Llm);
+        let openrouter_llm_key_set =
+            settings
+                .builtin_models
+                .profiles(Section::Llm)
+                .iter()
+                .any(|prof| {
+                    prof.provider.kind == ProviderKind::Openai
+                        && moss_voice::models::is_openrouter_https_url(&prof.provider.url)
+                        && (key_set(&moss_voice::settings::builtin_profile_secret_name(
+                            Section::Llm,
+                            &prof.id,
+                        )) || (llm_active_id == Some(prof.id.as_str())
+                            && key_set(builtin_secret_name(Section::Llm))))
+                });
         let models = builtin::status_view(&settings.builtin_models, key_set);
         drop(db);
         let (ws_port, http_port) = view
@@ -255,11 +296,14 @@ impl BuiltinVoice {
             "models": models,
             "jev": {
                 "endpoint": if is_local_jev {
-                    moss_voice::models::DEFAULT_LOCAL_LAYA_DECISIONS_URL
+                    moss_voice::models::DEFAULT_LOCAL_LAYA_DECISIONS_URL.to_owned()
                 } else {
-                    moss_voice::models::DEFAULT_JEV_DECISIONS_URL
+                    jev_cloud_url.clone()
                 },
+                "url": jev_cloud_url,
                 "model": settings.builtin_local.jev_model,
+                "active_id": jev_active_id,
+                "profiles": jev_profiles_json,
                 "key_set": jev_key_configured,
                 "openrouter_llm_key_set": openrouter_llm_key_set,
                 "local_installed": local_jev_installed,
@@ -280,7 +324,7 @@ impl BuiltinVoice {
                     "active": colab_active,
                     "cli": self.colab_cli_status(),
                 },
-                "jev_key_configured": jev_key_configured || openrouter_llm_key_set || active_local_jev_installed,
+                "jev_key_configured": jev_key_configured || (moss_voice::models::is_openrouter_https_url(&jev_cloud_url) && openrouter_llm_key_set) || active_local_jev_installed,
                 "default_mirror": local_models::DEFAULT_BASE,
                 "models_dir": self.models.write_root_for(models_dir_ref).to_string_lossy(),
                 "onejev_env": onejev_env,

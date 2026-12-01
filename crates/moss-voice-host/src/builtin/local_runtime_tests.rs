@@ -1934,6 +1934,7 @@ fn n162_wait_cue_hot_applies_without_restart_and_colab_reuses_cloud_llm_as_fallb
             voice: "alloy".into(),
             speed: 1.0,
         }),
+        ..moss_voice::settings::BuiltinModels::default()
     };
     let exp = BuiltinLocal::default();
     let (conv_cloud_only, _) = builtin

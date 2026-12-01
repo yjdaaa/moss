@@ -1,33 +1,64 @@
 import React, { useEffect, useRef, useState } from "react";
-import { FlaskConical, Trash2, ChevronDown, RefreshCw } from "lucide-react";
+import { FlaskConical, Trash2, ChevronDown, RefreshCw, Plus, Check } from "lucide-react";
 import { showConfirm } from "../../appDialog.js";
 import { voiceApi } from "../../voiceApi.js";
 import { SaveBar, VoiceGroup } from "../VoiceLayout.jsx";
 import {
+  CLOUD_VENDOR_PRESETS,
+  DEFAULT_JEV_DECISIONS_URL,
   DEFAULT_JEV_MODEL,
   JEV_PRESET_MODELS,
+  VOICE_START_NEW_PROFILE_EVENT,
   builtinJevForm,
   builtinJevKeyPlaceholder,
   builtinJevSavePayload,
   builtinJevSummary,
   builtinSectionSourceView,
   canonicalLocalJevModel,
+  cleanUrlInput,
+  formatCloudProfileLabel,
+  generateProfileId,
+  isOpenRouterHttpsUrl,
   isSpecificLocalJevInstalled,
+  jevCloudProfiles,
   jevFingerprint,
   jevModelError,
+  jevUrlError,
+  sameCloudOriginKey,
   syncJevDraft,
   savedNoteText,
   voiceErrorText,
 } from "../../voiceState.js";
 import { restartEffect, JEV_GROUP_TITLE, focusJevSwitch } from "./shared.js";
 
-/** OpenRouter · Jev 决策模型配置卡片（与右上角系统设置共享本机 jev_api_key 与加工反馈开关）。 */
+/** OpenRouter · Jev 决策模型配置卡片（支持多供应商保存与切换；与右上角系统设置共享当前激活 jev_api_key 与加工反馈开关）。 */
 function BuiltinJevGroup({ builtin }) {
   const { status, setStatus, busy } = builtin;
-  const baseline = builtinJevForm(status);
+  const hasProfilesArray = Array.isArray(status?.jev?.profiles);
+  const profiles = jevCloudProfiles(status);
+  const activeId = status?.jev?.active_id || profiles[0]?.id || "default";
+  const [creatingNew, setCreatingNew] = useState(false);
+  const [editingId, setEditingId] = useState(activeId);
+  const resolvedEditingId =
+    !creatingNew && profiles.length > 0 && !profiles.some((p) => p.id === editingId) ? activeId : editingId;
+  const selectedProfile = !creatingNew ? profiles.find((p) => p.id === resolvedEditingId) || null : null;
+  const baseline = creatingNew
+    ? {
+        profile_id: resolvedEditingId,
+        name: "",
+        url: DEFAULT_JEV_DECISIONS_URL,
+        api_key: "",
+        model: DEFAULT_JEV_MODEL,
+        voice_enabled: Boolean(status?.jev?.voice_enabled ?? status?.local?.settings?.jev_filter_enabled),
+        feedback_enabled: Boolean(status?.jev?.feedback_enabled),
+      }
+    : hasProfilesArray
+      ? builtinJevForm(status, resolvedEditingId)
+      : builtinJevForm(status);
   const baselineSig = JSON.stringify(baseline);
   const [form, setForm] = useState(baseline);
   const prevBaselineRef = useRef(baseline);
+  const prevActiveIdRef = useRef(activeId);
   const opSeqRef = useRef(0);
   const [test, setTest] = useState(null);
   const [result, setResult] = useState(null);
@@ -42,14 +73,48 @@ function BuiltinJevGroup({ builtin }) {
     latestBaselineRef.current = baseline;
   });
   useEffect(() => {
+    if (creatingNew) return;
     const prev = prevBaselineRef.current;
     const next = latestBaselineRef.current;
     setForm((current) => syncJevDraft(prev, next, current));
-    if (prev.model !== next.model) {
+    if (prev.model !== next.model || prev.url !== next.url) {
       setTest(null);
     }
     prevBaselineRef.current = next;
-  }, [baselineSig]);
+  }, [baselineSig, creatingNew]);
+
+  useEffect(() => {
+    if (prevActiveIdRef.current !== activeId) {
+      prevActiveIdRef.current = activeId;
+      if (!creatingNew) {
+        setEditingId(activeId);
+      }
+    }
+  }, [activeId, creatingNew]);
+
+  useEffect(() => {
+    const onStartNew = (event) => {
+      if (event?.detail?.section !== "jev") return;
+      const curProfiles = jevCloudProfiles(status);
+      const nextId = curProfiles.length === 0 ? "default" : generateProfileId("jev");
+      setCreatingNew(curProfiles.length > 0);
+      setEditingId(nextId);
+      setForm({
+        profile_id: nextId,
+        name: "",
+        url: DEFAULT_JEV_DECISIONS_URL,
+        api_key: "",
+        model: DEFAULT_JEV_MODEL,
+        voice_enabled: Boolean(status?.jev?.voice_enabled ?? status?.local?.settings?.jev_filter_enabled),
+        feedback_enabled: Boolean(status?.jev?.feedback_enabled),
+      });
+      setMenuOpen(false);
+      setTest(null);
+      setResult(null);
+    };
+    globalThis.addEventListener?.(VOICE_START_NEW_PROFILE_EVENT, onStartNew);
+    return () => globalThis.removeEventListener?.(VOICE_START_NEW_PROFILE_EVENT, onStartNew);
+  }, [status]);
 
   useEffect(() => {
     if (!menuOpen) return undefined;
@@ -69,27 +134,51 @@ function BuiltinJevGroup({ builtin }) {
   const activeLocalId = canonicalLocalJevModel(rawJevModel);
   const isCurrentLocal = Boolean(activeLocalId);
   const localInstalled = activeLocalId ? isSpecificLocalJevInstalled(status, activeLocalId) : false;
+  const hasUrlField = hasProfilesArray || creatingNew || "url" in form;
+  const rawUrlInput = hasUrlField ? String(form.url ?? "").trim() : DEFAULT_JEV_DECISIONS_URL;
+  const currentUrl = cleanUrlInput(rawUrlInput);
+  const isOpenRouterOrigin = isOpenRouterHttpsUrl(currentUrl);
+  const ownProfileKeySet =
+    creatingNew || !selectedProfile
+      ? !creatingNew && !selectedProfile && Boolean(status?.jev?.key_set)
+      : Boolean(selectedProfile.key_set) &&
+        sameCloudOriginKey(currentUrl || DEFAULT_JEV_DECISIONS_URL, selectedProfile.url || DEFAULT_JEV_DECISIONS_URL);
   const keyReady = Boolean(
-    status?.jev?.key_set || status?.jev?.openrouter_llm_key_set || (!isCurrentLocal && status?.local?.jev_key_configured)
+    ownProfileKeySet ||
+      (isOpenRouterOrigin && status?.jev?.openrouter_llm_key_set) ||
+      (!creatingNew && !selectedProfile && !isCurrentLocal && isOpenRouterOrigin && status?.local?.jev_key_configured)
   );
   const typedKey = String(form.api_key || "").trim();
   const modelChanged = String(form.model || "").trim() !== baseline.model;
-  const keyOrModelChanged = Boolean(typedKey) || modelChanged;
-  const dirty = keyOrModelChanged || form.voice_enabled !== baseline.voice_enabled || form.feedback_enabled !== baseline.feedback_enabled;
+  const urlChanged =
+    hasUrlField &&
+    currentUrl !== (cleanUrlInput(baseline.url || DEFAULT_JEV_DECISIONS_URL) || DEFAULT_JEV_DECISIONS_URL);
+  const nameChanged = String(form.name || "").trim() !== String(baseline.name || "").trim();
+  const keyOrModelChanged = Boolean(typedKey) || modelChanged || urlChanged;
+  const dirty =
+    creatingNew ||
+    keyOrModelChanged ||
+    nameChanged ||
+    form.voice_enabled !== baseline.voice_enabled ||
+    form.feedback_enabled !== baseline.feedback_enabled;
   const disablingBothSwitches = !form.voice_enabled && !form.feedback_enabled;
   const preserveLocalWithoutCloudKey =
-    isCurrentLocal && !modelChanged && !typedKey && (localInstalled || disablingBothSwitches);
-  const cloudInputErr = jevModelError(form.model) || (!keyReady && !typedKey ? "请填写 OpenRouter API Key" : "");
+    !creatingNew && isCurrentLocal && !modelChanged && !urlChanged && !typedKey && (localInstalled || disablingBothSwitches);
+  const cloudInputErr =
+    (hasUrlField && !currentUrl ? "请填写 Jev 决策接口地址" : "") ||
+    jevUrlError(rawUrlInput) ||
+    jevModelError(form.model) ||
+    (!keyReady && !typedKey ? "请填写 API Key" : "");
   const inputErr = preserveLocalWithoutCloudKey ? "" : cloudInputErr;
   const currentFp = jevFingerprint(form);
-  const needsTest = preserveLocalWithoutCloudKey ? false : (!keyReady || keyOrModelChanged);
+  const needsTest = preserveLocalWithoutCloudKey ? false : creatingNew || !keyReady || keyOrModelChanged;
   const saveEnabled = !inputErr && (!needsTest || Boolean(test?.ok && test.fingerprint === currentFp));
   const sectionBusy = Boolean(busy || localBusy);
   const mergedOptions = (() => {
     const map = new Map();
     for (const item of JEV_PRESET_MODELS) map.set(item.id, item);
     for (const id of remoteModels.models) {
-      if (!map.has(id)) map.set(id, { id, hint: "OpenRouter 在线模型" });
+      if (!map.has(id)) map.set(id, { id, hint: "在线可选模型" });
     }
     return [...map.values()];
   })();
@@ -99,10 +188,97 @@ function BuiltinJevGroup({ builtin }) {
     setResult(null);
   };
 
+  const selectSavedProfile = (prof) => {
+    setCreatingNew(false);
+    setEditingId(prof.id);
+    const nextBase = builtinJevForm(status, prof.id);
+    prevBaselineRef.current = nextBase;
+    setForm(nextBase);
+    setMenuOpen(false);
+    setTest(null);
+    setResult(null);
+  };
+
+  const startAddProfile = () => {
+    const nextId = profiles.length === 0 ? "default" : generateProfileId("jev");
+    setCreatingNew(profiles.length > 0);
+    setEditingId(nextId);
+    setForm({
+      profile_id: nextId,
+      name: "",
+      url: DEFAULT_JEV_DECISIONS_URL,
+      api_key: "",
+      model: DEFAULT_JEV_MODEL,
+      voice_enabled: Boolean(status?.jev?.voice_enabled ?? status?.local?.settings?.jev_filter_enabled),
+      feedback_enabled: Boolean(status?.jev?.feedback_enabled),
+    });
+    setMenuOpen(false);
+    setTest(null);
+    setResult(null);
+  };
+
+  const cancelNewProfile = () => {
+    setCreatingNew(false);
+    setEditingId(activeId);
+    const nextBase = hasProfilesArray ? builtinJevForm(status, activeId) : builtinJevForm(status);
+    prevBaselineRef.current = nextBase;
+    setForm(nextBase);
+    setMenuOpen(false);
+    setTest(null);
+    setResult(null);
+  };
+
+  const applyVendorPreset = (preset) => {
+    let targetPid = resolvedEditingId || "default";
+    const isCustom = preset.id === "custom";
+    if (profiles.length > 0 && !creatingNew && !dirty && selectedProfile) {
+      const sameVendor = !isCustom && sameCloudOriginKey(preset.url, selectedProfile.url || DEFAULT_JEV_DECISIONS_URL);
+      if (!sameVendor && profiles.length < 16) {
+        targetPid = generateProfileId("jev");
+        setCreatingNew(true);
+        setEditingId(targetPid);
+      }
+    }
+    setForm((prev) => ({
+      ...prev,
+      profile_id: targetPid,
+      name: isCustom ? "" : preset.name || "",
+      url: isCustom ? "" : preset.url || DEFAULT_JEV_DECISIONS_URL,
+      model: preset.model || DEFAULT_JEV_MODEL,
+    }));
+    setMenuOpen(false);
+    setTest(null);
+    setResult(null);
+  };
+
+  const activateCurrentProfile = async () => {
+    if (!selectedProfile) return;
+    setLocalBusy("builtin-activate-jev");
+    setResult(null);
+    try {
+      const next = await voiceApi.localSave({
+        jev_filter_enabled: true,
+        jev_active_profile: selectedProfile.id,
+      });
+      setStatus(next);
+      setResult({
+        ok: true,
+        text: `已切换当前 Jev 为「${formatCloudProfileLabel(selectedProfile, "jev")}」 · ${restartEffect(next)}`,
+      });
+    } catch (error) {
+      setResult({ ok: false, text: `切换失败：${voiceErrorText(error)}` });
+    } finally {
+      setLocalBusy("");
+    }
+  };
+
   const fetchModels = async () => {
     setRemoteModels((prev) => ({ ...prev, loading: true }));
     try {
-      const outcome = await voiceApi.builtinModelsList("jev", { api_key: form.api_key });
+      const req = { api_key: form.api_key };
+      if (form.profile_id && !creatingNew) req.profile_id = form.profile_id;
+      if (form.url) req.url = cleanUrlInput(form.url);
+      const outcome = await voiceApi.builtinModelsList("jev", req);
       setRemoteModels({
         loading: false,
         ok: Boolean(outcome.ok),
@@ -127,7 +303,10 @@ function BuiltinJevGroup({ builtin }) {
     setResult(null);
     const fp = jevFingerprint(form);
     try {
-      const outcome = await voiceApi.builtinModelsTest("jev", { api_key: form.api_key, model: form.model });
+      const req = { api_key: form.api_key, model: form.model };
+      if (form.profile_id && !creatingNew) req.profile_id = form.profile_id;
+      if (form.url) req.url = cleanUrlInput(form.url);
+      const outcome = await voiceApi.builtinModelsTest("jev", req);
       if (opSeqRef.current === seq) {
         setTest({ ...outcome, fingerprint: outcome.ok ? fp : "" });
       }
@@ -148,10 +327,19 @@ function BuiltinJevGroup({ builtin }) {
     setLocalBusy("builtin-save-jev");
     setResult(null);
     try {
+      const submitForm =
+        hasProfilesArray || creatingNew || form.profile_id
+          ? { ...form, profile_id: form.profile_id || resolvedEditingId || "default", is_creating_new: creatingNew }
+          : form;
       const next = await voiceApi.builtinModelsSave({
-        jev: builtinJevSavePayload(status, form, baseline),
+        jev: builtinJevSavePayload(status, submitForm, baseline),
       });
-      const nextBaseline = builtinJevForm(next);
+      const nextHasProfiles = Array.isArray(next?.jev?.profiles);
+      const savedPid = next?.jev?.active_id || submitForm.profile_id || "default";
+      setCreatingNew(false);
+      setEditingId(savedPid);
+      prevActiveIdRef.current = savedPid;
+      const nextBaseline = nextHasProfiles ? builtinJevForm(next, savedPid) : builtinJevForm(next);
       prevBaselineRef.current = nextBaseline;
       setStatus(next);
       setForm(nextBaseline);
@@ -167,23 +355,42 @@ function BuiltinJevGroup({ builtin }) {
   };
 
   const clear = async () => {
-    const ok = await showConfirm("将删除本机保存的 Jev OpenRouter API Key，并同时关闭语音 Jev 筛选与加工反馈判断。", {
-      title: "删除 Jev 密钥与配置",
-      danger: true,
-      confirmText: "删除",
-    });
+    const deletingSingleFromMany = Boolean(selectedProfile && profiles.length > 1);
+    const labelName = selectedProfile ? formatCloudProfileLabel(selectedProfile, "jev") : "Jev";
+    const ok = await showConfirm(
+      deletingSingleFromMany
+        ? `删除已保存的 Jev 供应商“${labelName}”及其本机密钥？其余 ${profiles.length - 1} 套配置会保留。`
+        : "将删除本机保存的 Jev OpenRouter API Key，并同时关闭语音 Jev 筛选与加工反馈判断。",
+      {
+        title: deletingSingleFromMany ? "删除 Jev 供应商" : "删除 Jev 密钥与配置",
+        danger: true,
+        confirmText: "删除",
+      },
+    );
     if (!ok) return;
     const seq = ++opSeqRef.current;
     setLocalBusy("builtin-clear-jev");
     setResult(null);
     try {
-      const next = await voiceApi.builtinModelsSave({}, ["jev"]);
-      const nextBaseline = builtinJevForm(next);
+      const next = deletingSingleFromMany
+        ? await voiceApi.builtinModelsSave({ jev: { delete_profile_id: selectedProfile.id } })
+        : await voiceApi.builtinModelsSave({}, ["jev"]);
+      const nextHasProfiles = Array.isArray(next?.jev?.profiles);
+      const nextPid = next?.jev?.active_id || "default";
+      setCreatingNew(false);
+      setEditingId(nextPid);
+      prevActiveIdRef.current = nextPid;
+      const nextBaseline = nextHasProfiles ? builtinJevForm(next, nextPid) : builtinJevForm(next);
       prevBaselineRef.current = nextBaseline;
       setStatus(next);
       setForm(nextBaseline);
       setTest(null);
-      setResult({ ok: true, text: `已删除 Jev 密钥与配置 · ${restartEffect(next)}` });
+      setResult({
+        ok: true,
+        text: deletingSingleFromMany
+          ? `已删除 Jev 供应商“${labelName}” · ${restartEffect(next)}`
+          : `已删除 Jev 密钥与配置 · ${restartEffect(next)}`,
+      });
     } catch (error) {
       setResult({ ok: false, text: `删除失败：${voiceErrorText(error)}` });
     } finally {
@@ -203,17 +410,103 @@ function BuiltinJevGroup({ builtin }) {
       <p className="voice-muted">
         语音识别后、大模型前的轻量分流（续听半截话、口语快答、按需挂工具与筛选记忆），不授权任何设备动作。
       </p>
+      {(profiles.length > 0 || creatingNew) && (
+        <div className="voice-profile-bar" id="voice-builtin-profile-bar-jev" role="tablist" aria-label="已保存的 Jev 云端供应商">
+          {profiles.map((prof) => {
+            const isSelected = !creatingNew && prof.id === resolvedEditingId;
+            const isCurrent = prof.id === activeId && !localOn && baseline.voice_enabled;
+            return (
+              <button
+                type="button"
+                role="tab"
+                aria-selected={isSelected}
+                key={prof.id}
+                className={`voice-profile-pill${isSelected ? " is-selected" : ""}${isCurrent ? " is-current" : ""}`}
+                disabled={sectionBusy}
+                onClick={() => selectSavedProfile(prof)}
+                id={`voice-builtin-profile-item-jev-${prof.id}`}
+              >
+                <span>{formatCloudProfileLabel(prof, "jev")}</span>
+                {isCurrent && <small className="voice-profile-badge">使用中</small>}
+              </button>
+            );
+          })}
+          {creatingNew ? (
+            <span className="voice-profile-pill is-selected" id="voice-builtin-profile-new-tag-jev">
+              新建供应商
+            </span>
+          ) : (
+            profiles.length < 16 && (
+              <button
+                type="button"
+                className="voice-profile-pill voice-profile-pill--add"
+                disabled={sectionBusy}
+                onClick={startAddProfile}
+                id="voice-builtin-profile-add-jev"
+              >
+                <Plus size={12} /> 新增供应商
+              </button>
+            )
+          )}
+        </div>
+      )}
+      <div className="voice-preset-row" id="voice-builtin-vendor-presets-jev">
+        <span className="voice-preset-label">常用预设：</span>
+        {CLOUD_VENDOR_PRESETS.jev.map((preset) => (
+          <button
+            type="button"
+            key={preset.id}
+            className="voice-preset-chip"
+            disabled={sectionBusy}
+            onClick={() => applyVendorPreset(preset)}
+            id={`voice-builtin-preset-jev-${preset.id}`}
+          >
+            {preset.label}
+          </button>
+        ))}
+      </div>
       <div className="voice-form-grid">
+        {(hasProfilesArray || creatingNew || Boolean(form.name)) && (
+          <>
+            <label>
+              <span>备注名称（可选，显示在顶部下拉框）</span>
+              <input
+                className="text-input"
+                value={form.name || ""}
+                placeholder="如：OpenRouter 主号"
+                onChange={(e) => update("name", e.target.value)}
+                autoComplete="off"
+                id="voice-builtin-profile-label-jev"
+              />
+            </label>
+            <label>
+              <span>决策接口地址（默认 OpenRouter，支持兼容中转）</span>
+              <input
+                className="text-input mono"
+                value={form.url ?? DEFAULT_JEV_DECISIONS_URL}
+                placeholder={DEFAULT_JEV_DECISIONS_URL}
+                onChange={(e) => update("url", e.target.value)}
+                spellCheck="false"
+                autoComplete="off"
+                id="voice-builtin-url-jev"
+              />
+            </label>
+          </>
+        )}
         <div className="voice-field">
           <div className="voice-field-head">
-            <label htmlFor="voice-builtin-apikey-jev">OpenRouter API Key（不回显；留空则沿用已保存）</label>
+            <label htmlFor="voice-builtin-apikey-jev">API Key（不回显；留空则沿用已保存）</label>
           </div>
           <input
             className="text-input mono"
             type="password"
             autoComplete="off"
             value={form.api_key}
-            placeholder={builtinJevKeyPlaceholder(status)}
+            placeholder={builtinJevKeyPlaceholder(
+              status,
+              creatingNew ? { key_set: false } : selectedProfile,
+              currentUrl,
+            )}
             onChange={(e) => update("api_key", e.target.value)}
             id="voice-builtin-apikey-jev"
           />
@@ -332,10 +625,33 @@ function BuiltinJevGroup({ builtin }) {
             >
               <FlaskConical size={13} /> {localBusy === "builtin-test-jev" ? "测试中…" : "测试连接"}
             </button>
-            {Boolean(status?.jev?.key_set) && (
-              <button type="button" className="btn btn-ghost" onClick={clear} disabled={sectionBusy} id="voice-builtin-model-clear-jev">
-                <Trash2 size={13} /> 删除此项
+            {!creatingNew && selectedProfile && (selectedProfile.id !== activeId || localOn || !baseline.voice_enabled) && !dirty && (
+              <button
+                type="button"
+                className="btn btn-ghost"
+                onClick={activateCurrentProfile}
+                disabled={sectionBusy}
+                id="voice-builtin-profile-activate-jev"
+              >
+                <Check size={13} /> 设为当前使用
               </button>
+            )}
+            {creatingNew && profiles.length > 0 ? (
+              <button
+                type="button"
+                className="btn btn-ghost"
+                onClick={cancelNewProfile}
+                disabled={sectionBusy}
+                id="voice-builtin-profile-cancel-new-jev"
+              >
+                取消新建
+              </button>
+            ) : (
+              Boolean(selectedProfile?.key_set || status?.jev?.key_set) && (
+                <button type="button" className="btn btn-ghost" onClick={clear} disabled={sectionBusy} id="voice-builtin-model-clear-jev">
+                  <Trash2 size={13} /> 删除此项
+                </button>
+              )
             )}
           </>
         }

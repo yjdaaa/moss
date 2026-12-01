@@ -404,6 +404,18 @@ fn reject_chat_only_audio_gateway(section: Section, url: &str) -> Result<(), Str
 /// 一个分区的输入。`voice` / `speed` 只用于语音合成。
 #[derive(Clone, Default, Deserialize)]
 pub struct SectionInput {
+    /// 可选供应商配置条目 ID（留空时更新当前激活项或首次创建 `default`）
+    #[serde(default)]
+    pub profile_id: String,
+    /// 可选供应商备注名（留空时前端自动按服务商与模型生成）
+    #[serde(default)]
+    pub name: String,
+    /// 删除指定配置条目 ID（非空时删除该条及对应密钥）
+    #[serde(default)]
+    pub delete_profile_id: String,
+    /// 切换指定配置条目 ID 为当前激活项
+    #[serde(default)]
+    pub active_profile: String,
     /// 接口类型，缺省为 OpenAI 兼容（只有内置服务的识别与合成可选豆包）
     #[serde(default)]
     pub kind: ProviderKind,
@@ -423,6 +435,10 @@ pub struct SectionInput {
 impl std::fmt::Debug for SectionInput {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("SectionInput")
+            .field("profile_id", &self.profile_id)
+            .field("name", &self.name)
+            .field("delete_profile_id", &self.delete_profile_id)
+            .field("active_profile", &self.active_profile)
             .field("kind", &self.kind)
             .field("url", &self.url)
             .field(
@@ -2270,6 +2286,64 @@ fn paginated_models_url(base_models_url: &str, after_id: &str) -> Option<String>
             .append_pair("after_id", after_id);
     }
     Some(parsed.into())
+}
+
+/// 规范化 Jev 决策服务地址：留空使用 OpenRouter 官方 `.../api/v1/decisions`；
+/// 支持填写 `https://.../api/v1` 或 `https://.../v1` 自动补全为 `.../decisions`（非回环禁止明文 HTTP 或内嵌账号密码）。
+pub fn normalize_jev_decisions_url(raw: &str) -> Result<String, String> {
+    let cleaned = clean_url_input(raw);
+    if cleaned.is_empty() {
+        return Ok(DEFAULT_JEV_DECISIONS_URL.to_owned());
+    }
+    validate_http_url(&cleaned)?;
+    let parsed = reqwest::Url::parse(&cleaned).map_err(|_| "Jev 地址格式不正确".to_owned())?;
+    if !parsed.username().is_empty()
+        || parsed.password().is_some()
+        || parsed.query().is_some()
+        || parsed.fragment().is_some()
+    {
+        return Err("Jev 地址不能包含账号密码、查询参数或 # 片段".into());
+    }
+    let host = parsed
+        .host_str()
+        .ok_or_else(|| "Jev 地址缺少主机名".to_owned())?
+        .to_ascii_lowercase();
+    let is_loopback = matches!(host.as_str(), "127.0.0.1" | "localhost" | "[::1]" | "::1");
+    if parsed.scheme() == "http" && !is_loopback {
+        return Err(
+            "云端 Jev 地址必须使用 https://（仅本机 127.0.0.1 / localhost 允许 http://）".into(),
+        );
+    }
+    let trimmed = cleaned.trim_end_matches('/');
+    if trimmed.ends_with("/decisions") || trimmed.ends_with("/systemone") {
+        return Ok(trimmed.to_owned());
+    }
+    for suffix in ["/chat/completions", "/models"] {
+        if let Some(base) = trimmed.strip_suffix(suffix) {
+            return Ok(format!("{}/decisions", base.trim_end_matches('/')));
+        }
+    }
+    if parsed.path() == "/" || parsed.path().is_empty() {
+        return Ok(format!("{trimmed}/api/v1/decisions"));
+    }
+    Ok(format!("{trimmed}/decisions"))
+}
+
+/// 由规范化后的 Jev 决策端点推导 `/models` 查询地址。
+pub fn jev_models_list_url(decisions_url: &str) -> String {
+    let trimmed = decisions_url.trim().trim_end_matches('/');
+    if let Some(base) = trimmed.strip_suffix("/decisions") {
+        format!("{base}/models")
+    } else if let Some(base) = trimmed.strip_suffix("/systemone") {
+        format!("{base}/models")
+    } else {
+        let list = models_list_url(trimmed);
+        if list.is_empty() {
+            DEFAULT_OPENROUTER_MODELS_URL.to_owned()
+        } else {
+            list
+        }
+    }
 }
 
 /// 测试 OpenRouter Decisions（Jev）连接；密钥只在本函数内使用，结果绝不回显密钥。

@@ -697,7 +697,16 @@ fn hinted_groups(text: &str) -> HashSet<ToolGroup> {
             "拍张照",
             "拍个照",
             "拍照",
+            "摄像头",
             "看看前面",
+            "看看我",
+            "看我一眼",
+            "看一眼",
+            "看看这",
+            "看看那",
+            "看看眼前",
+            "看看桌",
+            "看看手",
             "深色主题",
             "浅色主题",
             "暗色主题",
@@ -2532,7 +2541,14 @@ mod tests {
                 }
             }))
         };
-        let fake = FakeDecisionClient::new([low_all(), low_all(), low_all(), low_all()]);
+        let fake = FakeDecisionClient::new([
+            low_all(),
+            low_all(),
+            low_all(),
+            low_all(),
+            low_all(),
+            low_all(),
+        ]);
         let filter = VoiceJevFilter::new(
             fake.clone(),
             JevFilterOptions {
@@ -2640,7 +2656,23 @@ mod tests {
             .collect();
         assert_eq!(kept_chat, vec!["laser_safe_action_tool"]);
 
-        // 5. recent_turns 仅保留最近 1 轮（<= 2 条），过滤掉更早历史干扰
+        // 5. 口语“那你看看我”与“帮我看一眼”即使模型压低 MusicAndDevice 分数，仍保底保留设备端工具
+        for look_utterance in ["那你看看我。", "帮我看一眼。"] {
+            let d_look = filter
+                .evaluate_turn(look_utterance, &laser_history, &tools, &[])
+                .await;
+            let kept_look: Vec<String> = d_look
+                .filter_tools(&tools, look_utterance, &laser_history)
+                .into_iter()
+                .map(|t| t.name)
+                .collect();
+            assert!(
+                kept_look.iter().any(|n| n.starts_with("device__")),
+                "“{look_utterance}”不得误剪掉设备端摄像头/状态工具：{kept_look:?}"
+            );
+        }
+
+        // 6. recent_turns 仅保留最近 1 轮（<= 2 条），过滤掉更早历史干扰
         let payloads = fake.seen_payloads.lock().unwrap();
         let recent = payloads[0]["state"]["recent_turns"].as_array().unwrap();
         assert_eq!(recent.len(), 2);

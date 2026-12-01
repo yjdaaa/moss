@@ -456,23 +456,46 @@ export function localSettingsPayload(form) {
 }
 
 /**
- * 视觉理解的看图来源（n74，2026-11-08）：`local` 本地视觉模型、`dialog` 当前对话大模型、`cloud` 云端视觉模型。
+ * 视觉理解的看图来源（n74，2026-11-08）：`local` 本地视觉模型、`dialog` 当前对话大模型、`cloud` / `cloud:<id>` 云端视觉模型。
  * 存储上仍是 `use_dialog_llm` 与 `local_model` 两个字段：对话大模型优先，其次本地，否则云端。
  */
-export function visionSource(config) {
+export function visionSource(config, profiles = null, creatingNew = false) {
   if (config?.use_dialog_llm) return "dialog";
   if (config?.local_model) return "local";
+  if (Array.isArray(profiles) && profiles.length > 0) {
+    if (creatingNew) return "cloud:__new__";
+    const aid = config?.active_profile || profiles[0]?.id;
+    return aid ? `cloud:${aid}` : "cloud";
+  }
   return "cloud";
 }
 
-/** 切换看图来源时要改的字段；切到本地时优先选已下载的模型。 */
-export function visionSourcePatch(source, config, localModels = []) {
+/** 切换看图来源时要改的字段；切到本地时优先选已下载的模型，切到已保存云端供应商时同步地址与模型名。 */
+export function visionSourcePatch(source, config, localModels = [], profiles = []) {
   if (source === "dialog") return { use_dialog_llm: true, local_model: "" };
   if (source === "local") {
     const list = Array.isArray(localModels) ? localModels : [];
     const keep = list.find((item) => item.id === config?.local_model);
     const pick = keep || list.find((item) => item.installed) || list[0];
     return { use_dialog_llm: false, local_model: pick?.id || "" };
+  }
+  const s = String(source || "");
+  if (s === "cloud:__new__") {
+    return { use_dialog_llm: false, local_model: "", url: "", model: "" };
+  }
+  if (s.startsWith("cloud:")) {
+    const pid = s.slice("cloud:".length).trim();
+    const chosen = (Array.isArray(profiles) ? profiles : []).find((item) => item.id === pid);
+    if (chosen) {
+      return {
+        use_dialog_llm: false,
+        local_model: "",
+        active_profile: chosen.id,
+        url: chosen.url || "",
+        model: chosen.model || "",
+      };
+    }
+    return { use_dialog_llm: false, local_model: "", active_profile: pid };
   }
   return { use_dialog_llm: false, local_model: "" };
 }

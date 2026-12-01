@@ -1,7 +1,8 @@
 // 内置服务模型来源：混搭环节、推荐本地模型、模型搭配与来源切换。
 
 import { localModelView, localSettingsForm, localSettingsPayload, selectLocalModel } from "./localModels.js";
-import { DEFAULT_JEV_MODEL, JEV_PRESET_MODELS, LOCAL_JEV_FALLBACK_MODELS, canonicalLocalJevModel, isSpecificLocalJevInstalled, jevModelError } from "./jev.js";
+import { DEFAULT_JEV_DECISIONS_URL, DEFAULT_JEV_MODEL, JEV_PRESET_MODELS, LOCAL_JEV_FALLBACK_MODELS, canonicalLocalJevModel, isSpecificLocalJevInstalled, jevCloudProfiles, jevModelError } from "./jev.js";
+import { formatCloudProfileLabel, isOpenRouterHttpsUrl } from "./sections.js";
 
 /**
  * 顶部自由混搭栏按真实语音处理链路排序（从收音到播报）：
@@ -43,11 +44,16 @@ export const RECOMMENDED_LOCAL_NOTES = {
  * - 大模型：云端（本机没有可推荐的本地大模型）；
  * - Jev：可选功能，只给中性提示，不提供切换（未实测它对速度的影响）。
  */
-export function recommendationState(section, selectValue) {
+export function recommendationState(section, selectValue, status = null) {
   if (section === "llm") {
+    const isCloud =
+      selectValue === "cloud" ||
+      selectValue === "colab" ||
+      (typeof selectValue === "string" && selectValue.startsWith("cloud:") && selectValue !== "cloud:__new__");
+    const firstPid = status?.models?.llm?.active_id || status?.models?.llm?.profiles?.[0]?.id || "";
     return {
-      value: "cloud",
-      chosen: selectValue === "cloud" || selectValue === "colab",
+      value: firstPid ? `cloud:${firstPid}` : "cloud",
+      chosen: isCloud,
       name: "云端大模型",
       why: "首字快、工具调用稳",
     };
@@ -240,28 +246,57 @@ export function builtinSectionSourceView(section, status) {
           }
         : null);
     const activeLocalInstalled = Boolean(selectedLocalOption?.installed);
+    const activeJevUrl = status?.jev?.url || DEFAULT_JEV_DECISIONS_URL;
     const cloudKeyReady = Boolean(
       status?.jev?.key_set ||
-        status?.jev?.openrouter_llm_key_set ||
+        (isOpenRouterHttpsUrl(activeJevUrl) && status?.jev?.openrouter_llm_key_set) ||
         (!isCurrentLocal && status?.local?.jev_key_configured)
     );
     const currentReady = isCurrentLocal ? activeLocalInstalled : cloudKeyReady;
+    const jevProfiles = jevCloudProfiles(status);
+    const useProfileItems =
+      jevProfiles.length > 1 ||
+      jevProfiles.some((p) => p.name || (p.url && p.url !== DEFAULT_JEV_DECISIONS_URL));
     const presets = JEV_PRESET_MODELS.some((item) => item.id === cloudModel)
       ? JEV_PRESET_MODELS
       : [{ id: cloudModel, hint: "当前选用" }, ...JEV_PRESET_MODELS];
+    const activeJevPid = status?.jev?.active_id || jevProfiles[0]?.id || "";
+    const activeJevProf = jevProfiles.find((p) => p.id === activeJevPid) || jevProfiles[0] || null;
+    const cloudJevOptions = useProfileItems
+      ? jevProfiles.map((p) => {
+          const ready = Boolean(
+            p.key_set ||
+              (isOpenRouterHttpsUrl(p.url || DEFAULT_JEV_DECISIONS_URL) && status?.jev?.openrouter_llm_key_set),
+          );
+          return {
+            value: `jev_profile:${p.id}`,
+            id: p.id,
+            profileId: p.id,
+            modelLabel: p.model || DEFAULT_JEV_MODEL,
+            isLocal: false,
+            installed: ready,
+            label: `云端 · ${formatCloudProfileLabel(p, "jev")}${ready ? "" : "（需配密钥）"}`,
+          };
+        })
+      : presets.map((item) => ({
+          value: `jev:${item.id}`,
+          id: item.id,
+          modelLabel: item.id,
+          isLocal: false,
+          installed: cloudKeyReady,
+          label: `开启 · ${item.id}${item.id === DEFAULT_JEV_MODEL ? "（推荐）" : ""}${cloudKeyReady ? "" : "（需配密钥）"}`,
+        }));
+    const addNewJevOpt = Array.isArray(status?.jev?.profiles)
+      ? [{ value: "jev:__new__", isNewCloud: true, installed: true, label: "+ 新增云端 Jev…" }]
+      : [];
     const options = [
       { value: "off", label: "关闭（仅本地 0ms 规则）", installed: true },
-      ...presets.map((item) => ({
-        value: `jev:${item.id}`,
-        id: item.id,
-        modelLabel: item.id,
-        isLocal: false,
-        installed: cloudKeyReady,
-        label: `开启 · ${item.id}${item.id === DEFAULT_JEV_MODEL ? "（推荐）" : ""}${cloudKeyReady ? "" : "（需配密钥）"}`,
-      })),
+      ...cloudJevOptions,
       ...localOptions,
+      ...addNewJevOpt,
     ];
     const activeLocalLabel = selectedLocalModel?.label || activeLocalId || "本地决策模型";
+    const activeCloudLabel = useProfileItems && activeJevProf ? formatCloudProfileLabel(activeJevProf, "jev") : cloudModel;
     return {
       section: "jev",
       canUseLocal: true,
@@ -276,10 +311,16 @@ export function builtinSectionSourceView(section, status) {
             ? `本地（${activeLocalLabel}）`
             : `本地（${activeLocalLabel} · 未下载）`
           : currentReady
-            ? `开启（${cloudModel}）`
-            : `开启（${cloudModel} · 未配密钥）`
+            ? `开启（${activeCloudLabel}）`
+            : `开启（${activeCloudLabel} · 未配密钥）`
         : "关闭（仅本地 0ms 规则）",
-      selectValue: jevOn ? (isCurrentLocal ? `local:${activeLocalId}` : `jev:${cloudModel}`) : "off",
+      selectValue: jevOn
+        ? isCurrentLocal
+          ? `local:${activeLocalId}`
+          : useProfileItems && activeJevPid
+            ? `jev_profile:${activeJevPid}`
+            : `jev:${cloudModel}`
+        : "off",
       options,
       installedLocalModel,
       selectedLocalModel,
@@ -287,6 +328,11 @@ export function builtinSectionSourceView(section, status) {
   }
   const isVad = section === "vad";
   const entry = !isVad ? status?.models?.[section] : null;
+  const hasProfiles = Array.isArray(entry?.profiles) && entry.profiles.length > 0;
+  const activeProfileId = hasProfiles ? entry.active_id || entry.profiles[0].id : "";
+  const activeProfile = hasProfiles
+    ? entry.profiles.find((p) => p.id === activeProfileId) || entry.profiles[0]
+    : null;
   const cloudConfigured = Boolean(entry?.configured);
   const cloudModel = entry?.model || "";
   const defaultValue = isVad ? "energy" : "cloud";
@@ -295,6 +341,17 @@ export function builtinSectionSourceView(section, status) {
     : cloudConfigured
       ? `云端（${entry?.kind === "doubao" ? `豆包 · ${cloudModel}` : entry?.kind === "dashscope" ? `千问 · ${cloudModel}` : entry?.kind === "edge" ? `微软 Edge · ${entry.voice || cloudModel}` : cloudModel}）`
       : "云端（未配置）";
+  const cloudProfileOptions = hasProfiles
+    ? entry.profiles.map((p) => ({
+        value: `cloud:${p.id}`,
+        profileId: p.id,
+        installed: true,
+        label: `云端 · ${formatCloudProfileLabel(p, section)}`,
+      }))
+    : [{ value: defaultValue, label: defaultOptionLabel, installed: true }];
+  const addNewCloudOption = hasProfiles
+    ? [{ value: "cloud:__new__", isNewCloud: true, installed: true, label: "+ 新增云端供应商…" }]
+    : [];
   const colab = status?.local?.colab;
   const colabActive = Boolean(colab?.active);
   if (section === "llm") {
@@ -322,9 +379,13 @@ export function builtinSectionSourceView(section, status) {
       localReady: false,
       cloudConfigured,
       cloudModel,
-      activeText: cloudConfigured ? `云端（${cloudModel}）` : "未配置",
-      selectValue: "cloud",
-      options: [{ value: "cloud", label: defaultOptionLabel, installed: true }],
+      activeText: hasProfiles && activeProfile
+        ? `云端（${formatCloudProfileLabel(activeProfile, "llm")}）`
+        : cloudConfigured
+          ? `云端（${cloudModel}）`
+          : "未配置",
+      selectValue: hasProfiles ? `cloud:${activeProfileId}` : "cloud",
+      options: [...cloudProfileOptions, ...addNewCloudOption],
       installedLocalModel: null,
       selectedLocalModel: null,
     };
@@ -361,7 +422,9 @@ export function builtinSectionSourceView(section, status) {
     ? selectedLocalModel?.installed
       ? `本地（${selectedLocalModel.label}）`
       : `本地（${selectedLocalModel?.label || "未下载"} · 未安装）`
-    : defaultOptionLabel;
+    : hasProfiles && activeProfile
+      ? `云端（${formatCloudProfileLabel(activeProfile, section)}）`
+      : defaultOptionLabel;
   const localOptions =
     kindModels.length > 0
       ? kindModels.map((item) => ({
@@ -384,7 +447,9 @@ export function builtinSectionSourceView(section, status) {
     ? selectedLocalModel
       ? `local:${selectedLocalModel.id}`
       : "local"
-    : defaultValue;
+    : hasProfiles
+      ? `cloud:${activeProfileId}`
+      : defaultValue;
   return {
     section,
     canUseLocal: true,
@@ -395,7 +460,9 @@ export function builtinSectionSourceView(section, status) {
     cloudModel,
     activeText,
     selectValue,
-    options: [{ value: defaultValue, label: defaultOptionLabel, installed: true }, ...localOptions],
+    options: isVad
+      ? [{ value: defaultValue, label: defaultOptionLabel, installed: true }, ...localOptions]
+      : [...cloudProfileOptions, ...localOptions, ...addNewCloudOption],
     installedLocalModel,
     selectedLocalModel,
   };
@@ -414,6 +481,17 @@ export function builtinSourceSwitchPayload(status, section, targetSource) {
       const localId = canonicalLocalJevModel(target.slice("local:".length));
       if (!localId) return null;
       form = { ...form, jev_filter_enabled: true, jev_model: localId };
+    } else if (target.startsWith("jev_profile:")) {
+      const pid = target.slice("jev_profile:".length).trim();
+      if (!pid) return null;
+      const prof = jevCloudProfiles(status).find((p) => p.id === pid);
+      form = {
+        ...form,
+        jev_filter_enabled: true,
+        jev_model: prof?.model || DEFAULT_JEV_MODEL,
+      };
+      const payload = localSettingsPayload(form);
+      return { ...payload, jev_active_profile: pid };
     } else if (target.startsWith("jev:")) {
       const rawId = target.slice("jev:".length).trim() || DEFAULT_JEV_MODEL;
       const maybeLocal = canonicalLocalJevModel(rawId);
@@ -447,15 +525,27 @@ export function builtinSourceSwitchPayload(status, section, targetSource) {
   } else {
     form = { ...form, [section]: false };
   }
-  return localSettingsPayload(form);
+  const payload = localSettingsPayload(form);
+  if (target.startsWith("cloud:") && target !== "cloud:__new__" && (section === "asr" || section === "tts")) {
+    const pid = target.slice("cloud:".length).trim();
+    if (pid) payload[`${section}_active_profile`] = pid;
+  }
+  return payload;
 }
 
 /**
  * 生成顶部混搭栏单分区切换的最小增量补丁（仅提交本次切换涉及的字段，避免覆盖其他分组在途或刚保存的改动）。
  */
 export function builtinSourceSwitchPatch(status, section, targetSource) {
+  const target = String(targetSource || "");
+  if (section === "llm") {
+    if (target.startsWith("cloud:") && target !== "cloud:__new__") {
+      const pid = target.slice("cloud:".length).trim();
+      return pid ? { llm_active_profile: pid } : null;
+    }
+    return null;
+  }
   if (section === "jev") {
-    const target = String(targetSource || "");
     if (target === "off") {
       return { jev_filter_enabled: false };
     }
@@ -463,6 +553,10 @@ export function builtinSourceSwitchPatch(status, section, targetSource) {
       const localId = canonicalLocalJevModel(target.slice("local:".length));
       if (!localId) return null;
       return { jev_filter_enabled: true, jev_model: localId };
+    }
+    if (target.startsWith("jev_profile:")) {
+      const pid = target.slice("jev_profile:".length).trim();
+      return pid ? { jev_filter_enabled: true, jev_active_profile: pid } : null;
     }
     if (target.startsWith("jev:")) {
       const rawId = target.slice("jev:".length).trim() || DEFAULT_JEV_MODEL;
@@ -474,6 +568,11 @@ export function builtinSourceSwitchPatch(status, section, targetSource) {
       return { jev_filter_enabled: true, jev_model: rawId };
     }
     return null;
+  }
+  if ((section === "asr" || section === "tts") && target.startsWith("cloud:") && target !== "cloud:__new__") {
+    const pid = target.slice("cloud:".length).trim();
+    if (!pid) return null;
+    return { [section]: false, [`${section}_active_profile`]: pid };
   }
   const full = builtinSourceSwitchPayload(status, section, targetSource);
   if (!full) return null;

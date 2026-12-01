@@ -125,36 +125,30 @@ fn test_edge(resolved: &moss_voice::models::ResolvedSection) -> moss_voice::Test
 
 const TTS_KEY_ORIGIN_SECRET_NAME: &str = "voice.tts.key_origin";
 
-impl BuiltinVoice {
-    /// 当合成当前暂存为免密钥的 Edge 时，取回切到 Edge 之前拥有 `voice.tts.main` 密钥的服务商信息，
-    /// 使用户试完 Edge 切回原服务商（豆包 / 千问百炼 / OpenAI）时仍可沿用原密钥，同时阻止跨域名泄露。
-    fn effective_saved_provider_for_key(
-        &self,
-        section: Section,
-        settings: &moss_voice::settings::VoiceSettings,
-    ) -> Result<Option<moss_voice::settings::BuiltinProvider>, CenterError> {
-        let Some(saved) = settings.builtin_models.get(section) else {
-            return Ok(None);
-        };
-        if section == Section::Tts && saved.kind == ProviderKind::Edge {
-            let origin_json = self
-                .host
-                .db
-                .lock()
-                .map_err(|_| internal("数据库锁失败"))?
-                .get_secret(TTS_KEY_ORIGIN_SECRET_NAME)
-                .map_err(db_failure)?;
-            if let Some(raw) = origin_json
-                && let Ok(prev) =
-                    serde_json::from_str::<moss_voice::settings::BuiltinProvider>(&raw)
-                && prev.kind != ProviderKind::Edge
-            {
-                return Ok(Some(prev));
-            }
-        }
-        Ok(Some(saved.clone()))
+fn tts_edge_origin_locked(
+    db: &laser_runtime::db::RuntimeDb,
+    pid: &str,
+) -> Result<Option<moss_voice::settings::BuiltinProvider>, CenterError> {
+    let per_profile = moss_voice::settings::tts_profile_key_origin_secret_name(pid);
+    if let Some(raw) = db.get_secret(&per_profile).map_err(db_failure)?
+        && let Ok(prev) = serde_json::from_str::<moss_voice::settings::BuiltinProvider>(&raw)
+        && prev.kind != ProviderKind::Edge
+    {
+        return Ok(Some(prev));
     }
+    if pid == moss_voice::settings::DEFAULT_PROFILE_ID
+        && let Some(raw) = db
+            .get_secret(TTS_KEY_ORIGIN_SECRET_NAME)
+            .map_err(db_failure)?
+        && let Ok(prev) = serde_json::from_str::<moss_voice::settings::BuiltinProvider>(&raw)
+        && prev.kind != ProviderKind::Edge
+    {
+        return Ok(Some(prev));
+    }
+    Ok(None)
+}
 
+impl BuiltinVoice {
     /// 保存本地模型开关、音色、语速与镜像；运行中则重启服务以生效。
     pub fn local_save(&self, patch: &Value) -> Result<Value, CenterError> {
         let invalid = |message: &str| CenterError::new("voice_settings_invalid", 400, message);
@@ -256,6 +250,7 @@ impl BuiltinVoice {
             }
         }
         let touched_jev = patch.get("jev_model").is_some()
+            || patch.get("jev_active_profile").is_some()
             || patch.get("jev_filter_enabled").is_some()
             || patch.get("jev_feedback_enabled").is_some();
         let mut bool_patches: Vec<(&'static str, bool)> = Vec::new();
@@ -464,6 +459,30 @@ impl BuiltinVoice {
             }
             None => None,
         };
+        let mut active_cloud_patches: Vec<(Section, String)> = Vec::new();
+        for (key, section) in [
+            ("llm_active_profile", Section::Llm),
+            ("asr_active_profile", Section::Asr),
+            ("tts_active_profile", Section::Tts),
+        ] {
+            if let Some(val) = patch.get(key) {
+                let raw = val
+                    .as_str()
+                    .ok_or_else(|| invalid("云端供应商编号须为字符串"))?;
+                let pid =
+                    moss_voice::settings::validate_profile_id(raw).map_err(|msg| invalid(&msg))?;
+                active_cloud_patches.push((section, pid));
+            }
+        }
+        let jev_active_patch: Option<String> = match patch.get("jev_active_profile") {
+            Some(val) => {
+                let raw = val
+                    .as_str()
+                    .ok_or_else(|| invalid("Jev 云端供应商编号须为字符串"))?;
+                Some(moss_voice::settings::validate_profile_id(raw).map_err(|msg| invalid(&msg))?)
+            }
+            None => None,
+        };
         let old_card_style = self.settings().builtin_local.screen_card_style;
         let persona_touched = persona_style_patch.is_some()
             || custom_personas_patch.is_some()
@@ -476,7 +495,65 @@ impl BuiltinVoice {
             let db = self.host.db.lock().map_err(|_| internal("数据库锁失败"))?;
             let current_settings = self.settings();
             let mut colab_patch: Option<moss_voice::colab::BuiltinColab> = None;
-            let mut colab_secret_changes: Vec<(String, Option<String>)> = Vec::new();
+            let mut colab_secret_changes: Vec<(String, Option<String>)> =
+                if !active_cloud_patches.is_empty() || jev_active_patch.is_some() {
+                    super::settings::seed_legacy_default_secrets_locked(&db, &current_settings)?
+                } else {
+                    Vec::new()
+                };
+            for (section, target_pid) in &active_cloud_patches {
+                let prof = current_settings
+                    .builtin_models
+                    .profiles(*section)
+                    .iter()
+                    .find(|p| p.id == *target_pid)
+                    .ok_or_else(|| {
+                        invalid(&format!("{}：未找到指定的云端供应商配置", section.label()))
+                    })?;
+                let active_now = current_settings.builtin_models.active_id(*section);
+                let secret_val = if prof.provider.kind == ProviderKind::Edge {
+                    db.get_secret(&moss_voice::settings::builtin_profile_secret_name(
+                        *section, target_pid,
+                    ))
+                    .map_err(db_failure)?
+                    .filter(|v| !v.trim().is_empty())
+                } else {
+                    super::settings::profile_secret_locked(&db, *section, target_pid, active_now)?
+                };
+                colab_secret_changes.push((builtin_secret_name(*section).to_owned(), secret_val));
+            }
+            let mut jev_switched_profile: Option<(
+                Vec<moss_voice::settings::JevCloudProfile>,
+                String,
+                String,
+            )> = None;
+            if let Some(target_pid) = &jev_active_patch {
+                let legacy_jev_set = db
+                    .get_secret("jev_api_key")
+                    .map_err(db_failure)?
+                    .is_some_and(|v| !v.trim().is_empty());
+                let (jev_list, active_now) = super::settings::effective_jev_cloud_profiles(
+                    &current_settings,
+                    legacy_jev_set,
+                );
+                let prof = jev_list
+                    .iter()
+                    .find(|p| p.id == *target_pid)
+                    .ok_or_else(|| invalid("Jev：未找到指定的云端供应商配置"))?
+                    .clone();
+                let mirrored_secret = if moss_voice::models::is_openrouter_https_url(&prof.url) {
+                    super::settings::jev_profile_secret_locked(
+                        &db,
+                        target_pid,
+                        &prof.url,
+                        active_now.as_deref(),
+                    )?
+                } else {
+                    None
+                };
+                colab_secret_changes.push(("jev_api_key".to_owned(), mirrored_secret));
+                jev_switched_profile = Some((jev_list, target_pid.clone(), prof.model));
+            }
             if let Some(raw_colab) = colab_raw {
                 let obj = raw_colab
                     .as_object()
@@ -602,7 +679,23 @@ impl BuiltinVoice {
                         if let Some(next_colab) = &colab_patch {
                             settings.builtin_colab = next_colab.clone();
                         }
+                        for (section, target_pid) in &active_cloud_patches {
+                            settings
+                                .builtin_models
+                                .set_active_id(*section, Some(target_pid.clone()));
+                            settings.builtin_models.sync_section(*section);
+                        }
+                        if let Some((jev_list, target_pid, _)) = &jev_switched_profile {
+                            if settings.builtin_jev.profiles.is_empty() {
+                                settings.builtin_jev.profiles = jev_list.clone();
+                            }
+                            settings.builtin_jev.active_profile = Some(target_pid.clone());
+                            settings.builtin_jev.sync_profiles();
+                        }
                         let local = &mut settings.builtin_local;
+                        if let Some((_, _, ref switched_jev_model)) = jev_switched_profile {
+                            local.jev_model = switched_jev_model.clone();
+                        }
                         for (key, val) in &bool_patches {
                             match *key {
                                 "asr" => local.asr = *val,
@@ -1023,27 +1116,59 @@ impl BuiltinVoice {
         Ok(self.status())
     }
 
-    /// 测试一个分区的连接：密钥留空时用已保存的密钥。结果不含密钥。
-    /// 读取当前分区密钥；若当前分区尚未保存密钥且填写的地址与另一个已保存分区严格同源（OpenAI 兼容同基础 `/models` 地址，
-    /// 或千问 / 百炼语音合成与大模型共享同一 HTTPS 主机端口），自动沿用同源分区的本机密钥。
-    pub(super) fn secret_or_same_origin(
+    /// 读取当前输入可复用的已保存密钥（持 `RuntimeDb` 锁内部版本）：
+    /// 1) 若指定 `profile_id`（或当前激活项）已保存密钥且地址同源匹配，优先沿用；
+    /// 2) 否则在所有分区（LLM / ASR / TTS / Vision）的全部已存云端条目中查找严格同源（OpenAI 兼容同 `/models` 地址，
+    ///    或千问 / 百炼原生合成与同主机 HTTPS 按量密钥）的本机密钥。
+    pub(super) fn secret_or_same_origin_locked(
         &self,
+        db: &laser_runtime::db::RuntimeDb,
+        settings: &moss_voice::VoiceSettings,
         section: Section,
         input: &SectionInput,
     ) -> Result<Option<String>, CenterError> {
         if input.kind == ProviderKind::Edge {
             return Ok(None);
         }
-        let settings = self.settings();
-        if let Some(own) = self.secret(section)?.filter(|value| !value.is_empty()) {
-            let effective_saved = self.effective_saved_provider_for_key(section, &settings)?;
-            let own_usable = match effective_saved.as_ref() {
-                Some(saved) => {
-                    moss_voice::models::saved_provider_matches_input(section, saved, input)
-                }
-                None => true,
+        let active_id = settings.builtin_models.active_id(section);
+        let section_profiles = settings.builtin_models.profiles(section);
+        if section_profiles.is_empty()
+            && (input.profile_id.trim().is_empty()
+                || input.profile_id.trim() == moss_voice::settings::DEFAULT_PROFILE_ID)
+            && let Some(own) = db
+                .get_secret(builtin_secret_name(section))
+                .map_err(db_failure)?
+                .filter(|v| !v.is_empty())
+            && !(input.kind == ProviderKind::Dashscope
+                && (own.trim().starts_with("sk-sp-")
+                    || moss_voice::models::is_alibaba_token_plan_url(&input.url)
+                    || moss_voice::models::chat_only_gateway_name(&input.url).is_some()))
+        {
+            return Ok(Some(own));
+        }
+        let candidate_pid = if !input.profile_id.trim().is_empty() {
+            Some(input.profile_id.trim())
+        } else {
+            active_id
+        };
+        if let Some(pid) = candidate_pid {
+            let saved_prof = section_profiles
+                .iter()
+                .find(|p| p.id == pid)
+                .map(|p| p.provider.clone());
+            let effective_saved = if saved_prof
+                .as_ref()
+                .is_some_and(|p| p.kind == ProviderKind::Edge)
+                && section == Section::Tts
+            {
+                tts_edge_origin_locked(db, pid)?.or(saved_prof)
+            } else {
+                saved_prof
             };
-            if own_usable
+            if let Some(saved) = effective_saved.as_ref()
+                && moss_voice::models::saved_provider_matches_input(section, saved, input)
+                && let Some(own) =
+                    super::settings::profile_secret_locked(db, section, pid, active_id)?
                 && !(input.kind == ProviderKind::Dashscope
                     && (own.trim().starts_with("sk-sp-")
                         || moss_voice::models::is_alibaba_token_plan_url(&input.url)
@@ -1062,24 +1187,64 @@ impl BuiltinVoice {
                 return Ok(None);
             };
             for other in Section::ALL {
-                if other == section {
-                    continue;
+                let other_active = settings.builtin_models.active_id(other);
+                for prof in settings.builtin_models.profiles(other) {
+                    let provider = &prof.provider;
+                    if provider.kind == ProviderKind::Doubao
+                        || provider.kind == ProviderKind::Edge
+                        || moss_voice::models::is_alibaba_token_plan_url(&provider.url)
+                        || moss_voice::models::chat_only_gateway_name(&provider.url).is_some()
+                    {
+                        continue;
+                    }
+                    if moss_voice::models::same_cloud_origin_key(&target_url, &provider.url)
+                        && let Some(peer_key) = super::settings::profile_secret_locked(
+                            db,
+                            other,
+                            &prof.id,
+                            other_active,
+                        )?
+                        && !peer_key.trim().starts_with("sk-sp-")
+                    {
+                        return Ok(Some(peer_key));
+                    }
                 }
-                let Some(provider) = settings.builtin_models.get(other) else {
-                    continue;
-                };
-                if provider.kind == ProviderKind::Doubao
-                    || provider.kind == ProviderKind::Edge
-                    || moss_voice::models::is_alibaba_token_plan_url(&provider.url)
-                    || moss_voice::models::chat_only_gateway_name(&provider.url).is_some()
-                {
-                    continue;
-                }
-                if moss_voice::models::same_cloud_origin_key(&target_url, &provider.url)
-                    && let Some(peer_key) = self.secret(other)?.filter(|value| !value.is_empty())
-                    && !peer_key.trim().starts_with("sk-sp-")
-                {
-                    return Ok(Some(peer_key));
+            }
+            return Ok(None);
+        }
+        if input.kind == ProviderKind::Doubao {
+            let def_url = if section == Section::Asr {
+                moss_voice::models::DOUBAO_ASR_URL
+            } else {
+                moss_voice::models::DOUBAO_TTS_URL
+            };
+            let target = if input.url.trim().is_empty() {
+                def_url.to_owned()
+            } else {
+                input.url.trim().to_owned()
+            };
+            for other in [Section::Asr, Section::Tts] {
+                let other_active = settings.builtin_models.active_id(other);
+                for prof in settings.builtin_models.profiles(other) {
+                    if prof.provider.kind == ProviderKind::Doubao
+                        && moss_voice::models::saved_provider_matches_input(
+                            other,
+                            &prof.provider,
+                            &SectionInput {
+                                kind: ProviderKind::Doubao,
+                                url: target.clone(),
+                                ..SectionInput::default()
+                            },
+                        )
+                        && let Some(peer_key) = super::settings::profile_secret_locked(
+                            db,
+                            other,
+                            &prof.id,
+                            other_active,
+                        )?
+                    {
+                        return Ok(Some(peer_key));
+                    }
                 }
             }
             return Ok(None);
@@ -1093,30 +1258,62 @@ impl BuiltinVoice {
             return Ok(None);
         }
         let target_list_url = moss_voice::models::models_list_url(&input.url);
+        self.peer_same_origin_openai_secret_locked(db, settings, &target_list_url)
+    }
+
+    /// 跨分区 / 跨条目严格同源查找 OpenAI 兼容密钥（绝不走本分区无 URL 校验的残留回退）。
+    pub(super) fn peer_same_origin_openai_secret_locked(
+        &self,
+        db: &laser_runtime::db::RuntimeDb,
+        settings: &moss_voice::VoiceSettings,
+        target_list_url: &str,
+    ) -> Result<Option<String>, CenterError> {
         if target_list_url.is_empty() {
             return Ok(None);
         }
         for other in Section::ALL {
-            if other == section {
-                continue;
+            let other_active = settings.builtin_models.active_id(other);
+            for prof in settings.builtin_models.profiles(other) {
+                let provider = &prof.provider;
+                if provider.kind == ProviderKind::Openai
+                    && moss_voice::models::models_list_url(&provider.url) == target_list_url
+                    && let Some(peer_key) =
+                        super::settings::profile_secret_locked(db, other, &prof.id, other_active)?
+                {
+                    return Ok(Some(peer_key));
+                }
+                if provider.kind == ProviderKind::Dashscope
+                    && moss_voice::models::same_cloud_origin_key(target_list_url, &provider.url)
+                    && let Some(peer_key) =
+                        super::settings::profile_secret_locked(db, other, &prof.id, other_active)?
+                {
+                    return Ok(Some(peer_key));
+                }
             }
-            let Some(provider) = settings.builtin_models.get(other) else {
-                continue;
-            };
-            if provider.kind == ProviderKind::Openai
-                && moss_voice::models::models_list_url(&provider.url) == target_list_url
-                && let Some(peer_key) = self.secret(other)?.filter(|value| !value.is_empty())
-            {
-                return Ok(Some(peer_key));
-            }
-            if provider.kind == ProviderKind::Dashscope
-                && moss_voice::models::same_cloud_origin_key(&target_list_url, &provider.url)
-                && let Some(peer_key) = self.secret(other)?.filter(|value| !value.is_empty())
+        }
+        let vis_active = settings.builtin_vision.active_profile.as_deref();
+        for vprof in &settings.builtin_vision.profiles {
+            if moss_voice::models::models_list_url(&vprof.url) == target_list_url
+                && let Some(peer_key) =
+                    super::settings::vision_profile_secret_locked(db, &vprof.id, vis_active)?
             {
                 return Ok(Some(peer_key));
             }
         }
         Ok(None)
+    }
+
+    pub(super) fn secret_or_same_origin(
+        &self,
+        section: Section,
+        input: &SectionInput,
+    ) -> Result<Option<String>, CenterError> {
+        if input.kind == ProviderKind::Edge {
+            return Ok(None);
+        }
+        let settings = self.settings();
+        let db = self.host.db.lock().map_err(|_| internal("数据库锁失败"))?;
+        self.secret_or_same_origin_locked(&db, &settings, section, input)
     }
 
     /// 测试一个分区的连接：密钥留空时用已保存的密钥（或同基础地址分区的已存密钥）。结果不含密钥。
@@ -1209,13 +1406,21 @@ impl BuiltinVoice {
                 .map_err(|e| CenterError::new("model_input_invalid", 400, e.to_string()))?;
         let redacted_final_url = moss_voice::redact::redact_line(&final_url);
 
+        let profile_id = input
+            .get("profile_id")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .trim()
+            .to_owned();
         let probe_input = SectionInput {
+            profile_id,
             kind: ProviderKind::Dashscope,
             url: raw_url.clone(),
             api_key: typed_key.clone(),
             model: target_model.clone(),
             voice: "placeholder".into(),
             speed: Some(speed),
+            ..Default::default()
         };
         let api_key = if !typed_key.is_empty() {
             typed_key
@@ -1328,13 +1533,21 @@ impl BuiltinVoice {
                 "detail": detail,
             }));
         }
+        let profile_id = input
+            .get("profile_id")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .trim()
+            .to_owned();
         let probe_input = SectionInput {
+            profile_id,
             kind: ProviderKind::Dashscope,
             url: raw_url.clone(),
             api_key: typed_key.clone(),
             model: model.clone(),
             voice: "placeholder".into(),
             speed: Some(1.0),
+            ..Default::default()
         };
         let api_key = if !typed_key.is_empty() {
             typed_key
@@ -1380,79 +1593,142 @@ impl BuiltinVoice {
         serde_json::to_value(result).map_err(|error| internal(error.to_string()))
     }
 
-    /// 保存模型设置（地址等写 settings.json，密钥写 app_secrets）；运行中则重启服务以生效。
+    /// 保存模型设置（地址等写 settings.json，各供应商密钥独立写 `voice.<section>.profile.<id>` 并同步主槽镜像）；运行中则重启服务以生效。
     pub fn models_save(
         &self,
         input: &ModelsInput,
         clear: &[Section],
     ) -> Result<Value, CenterError> {
-        let settings = self.settings();
-        let plan = builtin::plan_save(&settings.builtin_models, input, clear)
-            .map_err(|message| CenterError::new("model_input_invalid", 400, message))?;
-        let mut changes: Vec<(String, Option<String>)> = Vec::new();
-        for (section, change) in &plan.keys {
-            let name = builtin_secret_name(*section).to_owned();
-            match change {
-                KeyChange::Keep => {
-                    if let Some(raw_input) = input.section(*section) {
-                        let own_existing = self.secret(*section)?.filter(|v| !v.is_empty());
-                        if raw_input.kind == ProviderKind::Edge {
-                            // Edge 不读、不发、不删已保存的合成密钥；记下切换前拥有该密钥的服务商供切回时比对复用
-                            if *section == Section::Tts
-                                && own_existing.is_some()
-                                && let Some(prev) = settings.builtin_models.get(*section)
-                                && prev.kind != ProviderKind::Edge
-                                && let Ok(origin_json) = serde_json::to_string(prev)
-                            {
-                                changes.push((
-                                    TTS_KEY_ORIGIN_SECRET_NAME.to_owned(),
-                                    Some(origin_json),
-                                ));
-                            }
-                            continue;
-                        }
-                        let effective_saved =
-                            self.effective_saved_provider_for_key(*section, &settings)?;
-                        let saved_matches = effective_saved.as_ref().is_none_or(|saved| {
-                            moss_voice::models::saved_provider_matches_input(
-                                *section, saved, raw_input,
-                            )
-                        }) && !own_existing.as_ref().is_some_and(|own| {
-                            raw_input.kind == ProviderKind::Dashscope
-                                && own.trim().starts_with("sk-sp-")
-                        });
-                        if !saved_matches {
-                            match self.secret_or_same_origin(*section, raw_input)? {
-                                Some(peer_key) => changes.push((name, Some(peer_key))),
-                                None => changes.push((name, None)),
-                            }
-                        } else if own_existing.is_none()
-                            && let Some(peer_key) =
-                                self.secret_or_same_origin(*section, raw_input)?
-                        {
-                            changes.push((name, Some(peer_key)));
-                        }
-                        if *section == Section::Tts {
-                            changes.push((TTS_KEY_ORIGIN_SECRET_NAME.to_owned(), None));
-                        }
-                    }
-                }
-                KeyChange::Set(value) => {
-                    changes.push((name, Some(value.clone())));
-                    if *section == Section::Tts {
-                        changes.push((TTS_KEY_ORIGIN_SECRET_NAME.to_owned(), None));
-                    }
-                }
-                KeyChange::Clear => {
-                    changes.push((name, None));
-                    if *section == Section::Tts {
-                        changes.push((TTS_KEY_ORIGIN_SECRET_NAME.to_owned(), None));
+        {
+            let db = self.host.db.lock().map_err(|_| internal("数据库锁失败"))?;
+            let settings = self.settings();
+            let plan = builtin::plan_save(&settings.builtin_models, input, clear)
+                .map_err(|message| CenterError::new("model_input_invalid", 400, message))?;
+            let mut changes = super::settings::seed_legacy_default_secrets_locked(&db, &settings)?;
+            let mut staged_profile_keys: std::collections::HashMap<
+                (Section, String),
+                Option<String>,
+            > = std::collections::HashMap::new();
+            for (k, v) in &changes {
+                for sec in Section::ALL {
+                    let prefix = format!("voice.{}.profile.", sec.as_str());
+                    if let Some(pid) = k.strip_prefix(&prefix) {
+                        staged_profile_keys.insert((sec, pid.to_owned()), v.clone());
                     }
                 }
             }
-        }
-        {
-            let db = self.host.db.lock().map_err(|_| internal("数据库锁失败"))?;
+            for (section, pid, pchange) in &plan.profile_keys {
+                let secret_key = moss_voice::settings::builtin_profile_secret_name(*section, pid);
+                let clear_tts_origin = |changes: &mut Vec<(String, Option<String>)>| {
+                    if *section == Section::Tts {
+                        changes.push((
+                            moss_voice::settings::tts_profile_key_origin_secret_name(pid),
+                            None,
+                        ));
+                        if pid == moss_voice::settings::DEFAULT_PROFILE_ID {
+                            changes.push((TTS_KEY_ORIGIN_SECRET_NAME.to_owned(), None));
+                        }
+                    }
+                };
+                match pchange {
+                    KeyChange::Set(val) => {
+                        changes.push((secret_key, Some(val.clone())));
+                        staged_profile_keys.insert((*section, pid.clone()), Some(val.clone()));
+                        clear_tts_origin(&mut changes);
+                    }
+                    KeyChange::Clear => {
+                        changes.push((secret_key, None));
+                        staged_profile_keys.insert((*section, pid.clone()), None);
+                        clear_tts_origin(&mut changes);
+                    }
+                    KeyChange::Keep => {
+                        if let Some(raw_input) = input.section(*section) {
+                            if raw_input.kind == ProviderKind::Edge {
+                                if *section == Section::Tts
+                                    && let Some(prev_prof) = settings
+                                        .builtin_models
+                                        .profiles(Section::Tts)
+                                        .iter()
+                                        .find(|p| p.id == *pid)
+                                    && prev_prof.provider.kind != ProviderKind::Edge
+                                    && let Ok(origin_json) =
+                                        serde_json::to_string(&prev_prof.provider)
+                                {
+                                    changes.push((
+                                        moss_voice::settings::tts_profile_key_origin_secret_name(
+                                            pid,
+                                        ),
+                                        Some(origin_json.clone()),
+                                    ));
+                                    if pid == moss_voice::settings::DEFAULT_PROFILE_ID {
+                                        changes.push((
+                                            TTS_KEY_ORIGIN_SECRET_NAME.to_owned(),
+                                            Some(origin_json),
+                                        ));
+                                    }
+                                }
+                                continue;
+                            }
+                            let mut probe = raw_input.clone();
+                            probe.profile_id = pid.clone();
+                            let resolved = self
+                                .secret_or_same_origin_locked(&db, &settings, *section, &probe)?;
+                            changes.push((secret_key, resolved.clone()));
+                            staged_profile_keys.insert((*section, pid.clone()), resolved);
+                            clear_tts_origin(&mut changes);
+                        }
+                    }
+                }
+            }
+            // 将各修改分区的新激活项密钥同步镜像到 `voice.<section>.main`
+            for (section, mchange) in &plan.keys {
+                let main_name = builtin_secret_name(*section).to_owned();
+                if matches!(mchange, KeyChange::Clear) || plan.models.get(*section).is_none() {
+                    changes.push((main_name, None));
+                    if *section == Section::Tts {
+                        changes.push((TTS_KEY_ORIGIN_SECRET_NAME.to_owned(), None));
+                    }
+                    continue;
+                }
+                let Some(active_pid) = plan.models.active_id(*section) else {
+                    changes.push((main_name, None));
+                    continue;
+                };
+                let active_provider = plan.models.get(*section);
+                if active_provider.is_some_and(|p| p.kind == ProviderKind::Edge) {
+                    let stashed = match staged_profile_keys.get(&(*section, active_pid.to_owned()))
+                    {
+                        Some(v) => v.clone(),
+                        None => db
+                            .get_secret(&moss_voice::settings::builtin_profile_secret_name(
+                                *section, active_pid,
+                            ))
+                            .map_err(db_failure)?
+                            .filter(|v| !v.trim().is_empty()),
+                    };
+                    changes.push((main_name, stashed));
+                    if *section == Section::Tts
+                        && active_pid != moss_voice::settings::DEFAULT_PROFILE_ID
+                    {
+                        changes.push((TTS_KEY_ORIGIN_SECRET_NAME.to_owned(), None));
+                    }
+                    continue;
+                }
+                let effective_key =
+                    match staged_profile_keys.get(&(*section, active_pid.to_owned())) {
+                        Some(v) => v.clone(),
+                        None => super::settings::profile_secret_locked(
+                            &db,
+                            *section,
+                            active_pid,
+                            settings.builtin_models.active_id(*section),
+                        )?,
+                    };
+                changes.push((main_name, effective_key));
+                if *section == Section::Tts {
+                    changes.push((TTS_KEY_ORIGIN_SECRET_NAME.to_owned(), None));
+                }
+            }
             let next_models = plan.models;
             commit_secrets_then_settings(&db, &changes, || {
                 moss_voice::settings::update_voice(&self.settings_file(), |latest| {

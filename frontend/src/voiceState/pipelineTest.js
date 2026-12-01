@@ -77,7 +77,10 @@ export function pipelineTestPlan(status) {
       if (!view.cloudConfigured) {
         return { key, kind: "static", ok: false, detail: "还没配置 OpenRouter API Key：到下方 Jev 卡片填写，或在上方关闭 Jev" };
       }
-      return { key, kind: "jev", input: { api_key: "", model: view.cloudModel } };
+      const jevPayload = { api_key: "", model: view.cloudModel };
+      if (status?.jev?.active_id) jevPayload.profile_id = status.jev.active_id;
+      if (status?.jev?.url) jevPayload.url = status.jev.url;
+      return { key, kind: "jev", input: jevPayload };
     }
     if (view.source === "local") return localStep(key, cleanLabel, view);
     if (view.source === "colab") {

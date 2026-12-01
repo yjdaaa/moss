@@ -52,32 +52,261 @@ pub(super) fn commit_secrets_then_settings(
     Err(error)
 }
 
-/// 在已持有 `RuntimeDb` 锁的同一临界区内读取当前配置与凭据：
-/// 优先返回独立 `jev_api_key`；未设时仅当**同一代次配置**的大模型为 OpenAI 兼容且严格指向
-/// `https://openrouter.ai:443` 时才允许回退读取 `llm` 密钥，杜绝跨配置代次把其他服务商密钥发往 OpenRouter。
+/// 读取指定分区某条供应商配置的密钥（持 `RuntimeDb` 锁调用）：
+/// 优先读 `voice.<section>.profile.<id>`；若尚未独立落库，仅在 `active_id == Some(profile_id)` 时回退读 `voice.<section>.main`，
+/// 杜绝非激活的免密钥 `default` 条目跨源偷读当前激活供应商写入 `.main` 的密钥。
+pub(super) fn profile_secret_locked(
+    db: &laser_runtime::db::RuntimeDb,
+    section: Section,
+    profile_id: &str,
+    active_id: Option<&str>,
+) -> Result<Option<String>, CenterError> {
+    let profile_key = moss_voice::settings::builtin_profile_secret_name(section, profile_id);
+    if let Some(val) = db
+        .get_secret(&profile_key)
+        .map_err(db_failure)?
+        .filter(|v| !v.trim().is_empty())
+    {
+        return Ok(Some(val));
+    }
+    if active_id == Some(profile_id) {
+        return Ok(db
+            .get_secret(builtin_secret_name(section))
+            .map_err(db_failure)?
+            .filter(|v| !v.trim().is_empty()));
+    }
+    Ok(None)
+}
+
+pub(super) fn vision_profile_secret_locked(
+    db: &laser_runtime::db::RuntimeDb,
+    profile_id: &str,
+    active_id: Option<&str>,
+) -> Result<Option<String>, CenterError> {
+    let profile_key = moss_voice::settings::vision_profile_secret_name(profile_id);
+    if let Some(val) = db
+        .get_secret(&profile_key)
+        .map_err(db_failure)?
+        .filter(|v| !v.trim().is_empty())
+    {
+        return Ok(Some(val));
+    }
+    if active_id == Some(profile_id) {
+        return Ok(db
+            .get_secret("voice.vision.main")
+            .map_err(db_failure)?
+            .filter(|v| !v.trim().is_empty()));
+    }
+    Ok(None)
+}
+
+pub(super) fn jev_profile_secret_locked(
+    db: &laser_runtime::db::RuntimeDb,
+    profile_id: &str,
+    profile_url: &str,
+    active_id: Option<&str>,
+) -> Result<Option<String>, CenterError> {
+    let profile_key = moss_voice::settings::jev_profile_secret_name(profile_id);
+    if let Some(val) = db
+        .get_secret(&profile_key)
+        .map_err(db_failure)?
+        .filter(|v| !v.trim().is_empty())
+    {
+        return Ok(Some(val));
+    }
+    if active_id == Some(profile_id) && moss_voice::models::is_openrouter_https_url(profile_url) {
+        return Ok(db
+            .get_secret("jev_api_key")
+            .map_err(db_failure)?
+            .filter(|v| !v.trim().is_empty()));
+    }
+    Ok(None)
+}
+
+/// 在新增或切换供应商前，将旧单槽尚未迁入 `*.profile.default` 的密钥生成幂等固化变更，
+/// 确保后续切换主槽镜像时原 `default` 条目的密钥绝不丢失或串号。
+pub(super) fn seed_legacy_default_secrets_locked(
+    db: &laser_runtime::db::RuntimeDb,
+    settings: &moss_voice::VoiceSettings,
+) -> Result<Vec<(String, Option<String>)>, CenterError> {
+    let mut seeds = Vec::new();
+    for section in Section::ALL {
+        if let Some(def_prof) = settings
+            .builtin_models
+            .profiles(section)
+            .iter()
+            .find(|p| p.id == moss_voice::settings::DEFAULT_PROFILE_ID)
+        {
+            let edge_has_legacy_origin = section == Section::Tts
+                && def_prof.provider.kind == ProviderKind::Edge
+                && db
+                    .get_secret("voice.tts.key_origin")
+                    .map_err(db_failure)?
+                    .is_some_and(|v| !v.trim().is_empty());
+            if def_prof.provider.kind != ProviderKind::Edge || edge_has_legacy_origin {
+                let target_key =
+                    moss_voice::settings::builtin_profile_secret_name(section, &def_prof.id);
+                let has_own = db
+                    .get_secret(&target_key)
+                    .map_err(db_failure)?
+                    .is_some_and(|v| !v.trim().is_empty());
+                if !has_own
+                    && settings.builtin_models.active_id(section) == Some(def_prof.id.as_str())
+                    && let Some(legacy) = db
+                        .get_secret(builtin_secret_name(section))
+                        .map_err(db_failure)?
+                        .filter(|v| !v.trim().is_empty())
+                {
+                    seeds.push((target_key, Some(legacy)));
+                }
+            }
+        }
+    }
+    if let Some(def_vis) = settings
+        .builtin_vision
+        .profiles
+        .iter()
+        .find(|p| p.id == moss_voice::settings::DEFAULT_PROFILE_ID)
+    {
+        let target_key = moss_voice::settings::vision_profile_secret_name(&def_vis.id);
+        let has_own = db
+            .get_secret(&target_key)
+            .map_err(db_failure)?
+            .is_some_and(|v| !v.trim().is_empty());
+        if !has_own
+            && settings.builtin_vision.active_profile.as_deref() == Some(def_vis.id.as_str())
+            && let Some(legacy) = db
+                .get_secret("voice.vision.main")
+                .map_err(db_failure)?
+                .filter(|v| !v.trim().is_empty())
+        {
+            seeds.push((target_key, Some(legacy)));
+        }
+    }
+    let jev_default_key =
+        moss_voice::settings::jev_profile_secret_name(moss_voice::settings::DEFAULT_PROFILE_ID);
+    let jev_has_own = db
+        .get_secret(&jev_default_key)
+        .map_err(db_failure)?
+        .is_some_and(|v| !v.trim().is_empty());
+    let jev_default_eligible = (settings.builtin_jev.profiles.is_empty()
+        || settings.builtin_jev.active_profile.as_deref()
+            == Some(moss_voice::settings::DEFAULT_PROFILE_ID))
+        && settings
+            .builtin_jev
+            .profiles
+            .iter()
+            .find(|p| p.id == moss_voice::settings::DEFAULT_PROFILE_ID)
+            .is_none_or(|p| moss_voice::models::is_openrouter_https_url(&p.url));
+    if !jev_has_own
+        && jev_default_eligible
+        && let Some(legacy) = db
+            .get_secret("jev_api_key")
+            .map_err(db_failure)?
+            .filter(|v| !v.trim().is_empty())
+    {
+        seeds.push((jev_default_key, Some(legacy)));
+    }
+    Ok(seeds)
+}
+
+/// 组装 Jev 云端配置列表与当前激活项（若尚无显式 `builtin_jev.profiles` 但旧 `jev_api_key` 已配置，自动合成 `default` 项）。
+pub(super) fn effective_jev_cloud_profiles(
+    settings: &moss_voice::VoiceSettings,
+    legacy_jev_key_set: bool,
+) -> (Vec<moss_voice::settings::JevCloudProfile>, Option<String>) {
+    if !settings.builtin_jev.profiles.is_empty() {
+        let mut cloned = settings.builtin_jev.clone();
+        cloned.sync_profiles();
+        return (cloned.profiles, cloned.active_profile);
+    }
+    if legacy_jev_key_set {
+        let raw_model = settings.builtin_local.jev_model.trim();
+        let model = if raw_model.is_empty() || moss_voice::settings::is_local_jev_model(raw_model) {
+            moss_voice::settings::default_jev_model()
+        } else {
+            raw_model.to_owned()
+        };
+        let default_id = moss_voice::settings::DEFAULT_PROFILE_ID.to_owned();
+        return (
+            vec![moss_voice::settings::JevCloudProfile {
+                id: default_id.clone(),
+                name: String::new(),
+                url: moss_voice::models::DEFAULT_JEV_DECISIONS_URL.to_owned(),
+                model,
+            }],
+            Some(default_id),
+        );
+    }
+    (Vec::new(), None)
+}
+
+/// 在已持有 `RuntimeDb` 锁的同一临界区内解析当前激活 Jev 的规范化决策地址与可用凭据：
+/// - 若当前激活的 `JevCloudProfile` 存有独立密钥（或激活的官方 OpenRouter 回退 `jev_api_key`），优先返回；
+/// - 未设时仅当目标 Jev 地址为官方 `https://openrouter.ai:443`（或与某条已存 OpenAI 兼容 LLM 严格同源）时才允许回退读取对应 LLM 密钥，杜绝把其他服务商密钥跨源发往不匹配端点。
+pub(super) fn resolve_jev_endpoint_and_secret_locked(
+    db: &laser_runtime::db::RuntimeDb,
+    settings_file: &std::path::Path,
+) -> Result<(String, Option<String>, bool), CenterError> {
+    let settings = moss_voice::settings::load(settings_file);
+    let legacy_jev_set = db
+        .get_secret("jev_api_key")
+        .map_err(db_failure)?
+        .is_some_and(|v| !v.trim().is_empty());
+    let (jev_profiles, active_jev_id) = effective_jev_cloud_profiles(&settings, legacy_jev_set);
+    let active_jev = active_jev_id
+        .as_deref()
+        .and_then(|aid| jev_profiles.iter().find(|p| p.id == aid));
+    let raw_target_url = active_jev
+        .map(|p| p.url.as_str())
+        .unwrap_or(moss_voice::models::DEFAULT_JEV_DECISIONS_URL);
+    let Ok(target_url) = moss_voice::models::normalize_jev_decisions_url(raw_target_url) else {
+        return Ok((String::new(), None, false));
+    };
+    if let Some(prof) = active_jev
+        && let Some(own) =
+            jev_profile_secret_locked(db, &prof.id, &target_url, active_jev_id.as_deref())?
+    {
+        return Ok((target_url, Some(own), true));
+    }
+    let is_official_or = moss_voice::models::is_openrouter_https_url(&target_url);
+    if is_official_or
+        && active_jev.is_none()
+        && let Some(own) = db
+            .get_secret("jev_api_key")
+            .map_err(db_failure)?
+            .filter(|v| !v.trim().is_empty())
+    {
+        return Ok((target_url, Some(own), true));
+    }
+    let target_models_url = moss_voice::models::jev_models_list_url(&target_url);
+    let llm_active_id = settings.builtin_models.active_id(Section::Llm);
+    for prof in settings.builtin_models.profiles(Section::Llm) {
+        if prof.provider.kind != ProviderKind::Openai {
+            continue;
+        }
+        let origin_ok = if is_official_or {
+            moss_voice::models::is_openrouter_https_url(&prof.provider.url)
+        } else {
+            !target_models_url.is_empty()
+                && moss_voice::models::models_list_url(&prof.provider.url) == target_models_url
+        };
+        if origin_ok
+            && let Some(peer) = profile_secret_locked(db, Section::Llm, &prof.id, llm_active_id)?
+        {
+            return Ok((target_url, Some(peer), false));
+        }
+    }
+    Ok((target_url, None, false))
+}
+
+#[cfg(test)]
 pub(super) fn resolve_openrouter_jev_secret_locked(
     db: &laser_runtime::db::RuntimeDb,
     settings_file: &std::path::Path,
 ) -> Result<(Option<String>, bool), CenterError> {
-    if let Some(own) = db
-        .get_secret("jev_api_key")
-        .map_err(db_failure)?
-        .filter(|v| !v.trim().is_empty())
-    {
-        return Ok((Some(own), true));
-    }
-    let settings = moss_voice::settings::load(settings_file);
-    let openrouter_llm = settings.builtin_models.llm.as_ref().is_some_and(|p| {
-        p.kind == ProviderKind::Openai && moss_voice::models::is_openrouter_https_url(&p.url)
-    });
-    if openrouter_llm {
-        let peer = db
-            .get_secret(builtin_secret_name(Section::Llm))
-            .map_err(db_failure)?
-            .filter(|v| !v.trim().is_empty());
-        return Ok((peer, false));
-    }
-    Ok((None, false))
+    let (_, secret, own) = resolve_jev_endpoint_and_secret_locked(db, settings_file)?;
+    Ok((secret, own))
 }
 
 impl BuiltinVoice {

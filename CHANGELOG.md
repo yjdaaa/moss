@@ -4,12 +4,26 @@
 
 ## [Unreleased]
 
+### 语音中心全部 5 个云端模块支持多供应商并存、厂商一键预设与顶部下拉直选切换（2026-12-01）
+
+- **现象**：语音识别、Jev 粗筛、大模型、语音合成与视觉理解此前各只能保存单套云端配置，换一家服务商测试会覆盖原有地址与本机密钥，且顶部「当前语音链路」下拉框无法直接展开切换多套云端配置。
+- **根因与修复**：按内置语音技术书 n189：① `moss-voice` 与 `moss-voice-host` 为 5 个模块引入最多 16 套供应商条目（`CloudProviderProfile` / `VisionCloudProfile` / `JevCloudProfile`）与按条目隔离的 `app_secrets` 密钥（`voice.*.profile.<id>`），老版本单槽配置与密钥自动无损迁为 `"default"` 并将当前激活项同步回顶层镜像槽位，不改数据库表结构或安全门禁；② 前端新增常用厂商一键预设（`CLOUD_VENDOR_PRESETS`）、卡片供应商胶囊切换条、备注名与单条删除，并在顶部 `#voice-builtin-mix-bar` 与 `#voice-vision-source` 下拉框逐条列出已存云端供应商与新建入口，点选即切。
+- **验证**：`node scripts/verify.mjs --finish` 通过（覆盖 `multi_profile_plan_save_upserts_switches_deletes_and_emits_status_view`、`multi_provider_profiles_migrate_legacy_secrets_and_switch_cleanly_across_modules`、前端 `n189` 单测与 `voice-center.browser.mjs` 多供应商切换验收）。
+- **关联**：`crates/moss-voice/src/{settings,models,builtin}.rs`、`crates/moss-voice-host/src/builtin/{settings,models,status,laya_jev,vision,conversation}.rs`、`frontend/src/voiceState/{sections,jev,localModels,modelSources}.js`、`frontend/src/components/voice-builtin/{BuiltinModelGroups,BuiltinModelGroup,BuiltinJevGroup}.jsx`、`frontend/src/components/{VoiceVisionCard,JevSettingsSection}.jsx`。
+
 ### 全屏画风默认场景改为中间动画区裁剪配静态上下背景，避免字幕滚动被换帧打断（2026-12-01）
 
 - **现象**：刷入 MOSS 全屏画风的小智在播放回答时，底部跑马灯字幕每隔约 0.3 秒随场景 GIF 换帧出现轻微顿挫。
 - **根因与修复**：按内置语音技术书 n188（推断根因为整屏 300 ms 循环 GIF 换帧触发全屏重绘连带刷新上方字幕控件）：① `screen_pack` 新增 `static_band_margin_logical` / `static_band_margin_px`（上下边距 `m` 至少覆盖 18% 字幕安全区，`320×240` 为 44 px）与 `cropped_scene_gif`，对启用裁剪尺寸的刷包默认画风只编码高 `屏高 - 2×m` 的居中中间动画区，聆听/思考/说话核心动画保持不变；② `GoggleBot` 本体改为在全分辨率画布上按能完整落入中间区（含上下跳动）的最大整数像素块倍数绘制（如 `320×240` 取 `5× = 130 px`、`128×160` 取 `3× = 78 px` = 原版 75%），若某屏幕尺寸裁剪后小机器人高度不足改前的 75%（`96×80`、`160×80`）则两套画风均回退原版整屏 GIF 与雕刻预览框；③ 裁剪尺寸下 `render_backdrop` 上下各 `m` 行与场景静止条带逐像素对齐并保留中央半屏预览框，非默认画风保留整屏 GIF 支持免重刷在线切换，`pack_fingerprint` 自动更新触发设备侧提示重刷同步，`320×240` 整包缩小约 22～35 KB。
 - **验证**：`node scripts/verify.mjs --affected --fmt-write` 通过（覆盖新增 `n188_static_row_analysis_across_supported_screen_sizes_and_styles`、`n188_cropped_gif_composited_over_backdrop_matches_full_scene_and_explicit_legacy_diffs`、`n188_backdrop_preserves_central_preview_frame_and_updates_pack_fingerprint`、`n188_goggle_bot_full_res_integer_scale_fits_middle_band_and_stays_crisp_across_all_sizes`、`n188_short_screens_below_75_percent_bot_height_revert_byte_for_byte_to_pre_n188` 及更新后的 `other_screen_sizes_scale_with_the_screen`）；卡顿原因与重刷后字幕流畅度需小智实机确认（`unverified`）。
 - **关联**：`crates/moss-xiaozhi-display/src/screen_pack.rs`（`static_band_margin_logical`、`static_band_margin_px`、`screen_uses_cropped_band`、`goggle_bot_full_scale`、`render_scene_full`、`crop_middle_band_full`、`cropped_scene_gif`、`render_backdrop`、`build_screen_extras`）、`crates/moss-xiaozhi-display/src/screen_pack/tests.rs`。
+
+### 修复“…的？”问句误判未说完，并为带摄像头设备补充直接拍照提示词（2026-12-01）
+
+- **现象**：用户说“你底层是怎么做的？”这类以“的”收尾的问句时，被句尾规则当成没说完的定语多等 1300 ms；说“那你看看我”时大模型不直接调用小智摄像头拍照，而是先反问看什么或担心光线。
+- **根因与修复**：按内置语音技术书 n187：① `fast::completeness` 将问号与闭合句尾判断移到 `ends_with('的')` 之前（仍在 `OPEN_ENDS` 之后），并对无问号但末尾分句含明确疑问词、疑问词前无“把/将”且不含条件词的“…的”问句返回 `Complete`（250 ms），保留“把那个红色的”“你把什么红色的”及跨分句半截定语为 `Unfinished`；② `build_session_system_prompt` 在会话含 `device__self_camera_take_photo` 时附带静态 `CAMERA_TOOL_GUIDE`（保持跨轮前缀缓存一致，无摄像头设备不挂载），并在 `jev.rs` 补齐“看看我 / 看一眼 / 看看这 / 摄像头”等设备工具保底关键词，安全门禁不变。
+- **验证**：`node scripts/verify.mjs --finish` 通过（覆盖 `completeness_only_trusts_clear_endings`、`n187_camera_tool_guide_attaches_only_when_camera_present_and_preserves_static_prefix` 与 `onejev_low_scores_keep_explicit_device_preview_and_control_tools_while_pruning_chat`）；小智真机拍照交互待连设备复测（`unverified`）。
+- **关联**：`crates/moss-voice-server/src/{fast,conversation,jev}.rs`、`crates/moss-voice-server/src/tests/chat/context.rs`。
 
 ### 放宽共用说话风格规则，7 类固定话术支持多说法随机轮换不连重（2026-12-01）
 

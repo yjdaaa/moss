@@ -1788,13 +1788,33 @@ impl BuiltinVoice {
             } else {
                 let db = self.host.db.clone();
                 let settings_file = self.settings_file();
+                let raw_jev_url = self
+                    .settings()
+                    .builtin_jev
+                    .active()
+                    .map(|p| p.url.clone())
+                    .unwrap_or_else(|| moss_voice::models::DEFAULT_JEV_DECISIONS_URL.to_owned());
+                let active_jev_url = moss_voice::models::normalize_jev_decisions_url(&raw_jev_url)
+                    .unwrap_or_else(|_| moss_voice::models::DEFAULT_JEV_DECISIONS_URL.to_owned());
+                let expected_jev_url = active_jev_url.clone();
                 let reader = Arc::new(move || {
                     let guard = db.lock().ok()?;
-                    resolve_openrouter_jev_secret_locked(&guard, &settings_file)
-                        .ok()
-                        .and_then(|(secret, _)| secret)
+                    let (current_url, secret, _) =
+                        super::settings::resolve_jev_endpoint_and_secret_locked(
+                            &guard,
+                            &settings_file,
+                        )
+                        .ok()?;
+                    if !moss_voice::models::same_cloud_origin_key(&current_url, &expected_jev_url) {
+                        return None;
+                    }
+                    secret
                 });
-                let client = Arc::new(OpenRouterDecisionClient::with_model(reader, jev_model));
+                let client = Arc::new(OpenRouterDecisionClient::with_endpoint(
+                    active_jev_url,
+                    reader,
+                    jev_model,
+                ));
                 VoiceJevFilter::new(client, jev_options)
             };
             conversation = conversation.with_jev_filter(Arc::new(filter));

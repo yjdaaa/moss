@@ -1320,3 +1320,88 @@ async fn n175_dynamic_tail_system_message_respects_clock_and_memory_toggles() {
         );
     }
 }
+
+#[tokio::test]
+async fn n187_camera_tool_guide_attaches_only_when_camera_present_and_preserves_static_prefix() {
+    use crate::conversation::{CAMERA_TOOL_GUIDE, DeviceTools, TurnEvent, TurnInput, spawn_turn};
+    use tokio::sync::mpsc::unbounded_channel;
+
+    for has_camera in [false, true] {
+        let llm = Arc::new(FakeLlm::default());
+        let asr = Arc::new(FakeAsr {
+            replies: Mutex::new(VecDeque::from([
+                Ok("那你看看我。".into()),
+                Ok("再看看桌子上有什么。".into()),
+            ])),
+            ..Default::default()
+        });
+        let conversation = Arc::new(Conversation::new(
+            asr,
+            llm.clone(),
+            Arc::new(FakeTts::default()),
+            Arc::new(NoTools),
+            ConversationSettings {
+                system_prompt: "角色设定".into(),
+                include_local_clock: true,
+                ignore_bystanders: false,
+                read_only_shortcuts: false,
+                ..ConversationSettings::default()
+            },
+        ));
+        let (tx, _rx) = unbounded_channel();
+        let device = if has_camera {
+            Some(DeviceTools::new(
+                &[serde_json::json!({
+                    "name": "self.camera.take_photo",
+                    "description": "take a photo",
+                    "inputSchema": {"type": "object", "properties": {"question": {"type": "string"}}, "required": ["question"]}
+                })],
+                tx,
+            ))
+        } else {
+            Some(DeviceTools::new(
+                &[serde_json::json!({
+                    "name": "self.audio_speaker.set_volume",
+                    "description": "set volume",
+                    "inputSchema": {"type": "object"}
+                })],
+                tx,
+            ))
+        };
+
+        let mut history = Vec::new();
+        for _ in 0..2 {
+            let (handle, mut events) = spawn_turn(
+                conversation.clone(),
+                ToolContext {
+                    device_id: "dev-cam".into(),
+                    session_id: "s-cam".into(),
+                },
+                TurnInput::Utterance {
+                    pcm: vec![1200; 960],
+                    sample_rate: UP,
+                    stream: None,
+                },
+                history.clone(),
+                device.clone(),
+            );
+            while let Some(ev) = events.recv().await {
+                if let TurnEvent::Done { messages, .. } = ev {
+                    history.extend(messages);
+                }
+            }
+            handle.await.unwrap();
+        }
+
+        let seen = llm.seen.lock().unwrap();
+        assert_eq!(seen.len(), 2);
+        let sys1 = seen[0].0[0].content.as_deref().unwrap();
+        let sys2 = seen[1].0[0].content.as_deref().unwrap();
+        assert_eq!(sys1, sys2, "同一会话连续两轮静态前缀必须逐字相同");
+        assert_eq!(
+            sys1.contains(CAMERA_TOOL_GUIDE),
+            has_camera,
+            "has_camera={has_camera}: 仅在设备具备摄像头工具时附带拍照用法说明"
+        );
+    }
+}

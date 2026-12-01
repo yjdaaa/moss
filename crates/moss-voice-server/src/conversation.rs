@@ -94,21 +94,31 @@ pub fn local_clock_line() -> String {
 
 pub const ONGOING_DIALOGUE_GUIDE: &str = "对话连贯约束：历史里已经有对话时，除用户主动询问身份或称呼外，请直接切入回答，不要每句话开头重复机械喊出用户称呼。";
 
-/// 同一场会话内逐字不变的第 1 条 `system` 提示词（n175）：
-/// 角色提示词 +（激光工具在场时）`LASER_TOOL_GUIDE` + 条件式对话连贯约束 + 条件式打断标记说明。
+/// 同一场会话内逐字不变的第 1 条 `system` 提示词（n175 / n187）：
+/// 角色提示词 +（激光工具在场时）`LASER_TOOL_GUIDE` +（设备摄像头工具在场时）`CAMERA_TOOL_GUIDE` +
+/// 条件式对话连贯约束 + 条件式打断标记说明。
 /// 每轮变化的当前时间、摘要与记忆检索统一收进历史之后的尾部动态 `system` 消息，吃满云端自动前缀缓存。
-pub fn build_session_system_prompt(base_prompt: &str, has_laser_workflow_tool: bool) -> String {
+pub fn build_session_system_prompt(
+    base_prompt: &str,
+    has_laser_workflow_tool: bool,
+    has_camera_tool: bool,
+) -> String {
     let mut out = String::with_capacity(
         base_prompt.len()
             + LASER_TOOL_GUIDE.len()
+            + CAMERA_TOOL_GUIDE.len()
             + ONGOING_DIALOGUE_GUIDE.len()
             + INTERRUPTED_GUIDE.len()
-            + 4,
+            + 5,
     );
     out.push_str(base_prompt);
     if has_laser_workflow_tool {
         out.push('\n');
         out.push_str(LASER_TOOL_GUIDE);
+    }
+    if has_camera_tool {
+        out.push('\n');
+        out.push_str(CAMERA_TOOL_GUIDE);
     }
     out.push('\n');
     out.push_str(ONGOING_DIALOGUE_GUIDE);
@@ -759,6 +769,12 @@ pub const LASER_TOOL_GUIDE: &str = "激光工具怎么选：\
 说线距测试就带 test_type=interval，想测遍数或线距就改 x_axis / y_axis。\
 要刻图片时，请用户先在电脑或手机上传，再用 preview 带 image=latest_upload（可按需带 image_mode 如 jarvis / grayscale 和 line_interval_scale）；还没上传就提醒先上传。\
 用户没说串口号或 IP 就不要填；工具报错说缺连接时，再问用户。";
+
+/// n187：小智设备上报摄像头工具（`device__self_camera_take_photo`）时附在静态系统提示后的用法约定，
+/// 避免用户说“看看我”“帮我看一眼”时先反问看什么或没拍就猜光线。
+pub const CAMERA_TOOL_GUIDE: &str = "拍照看图：用户让“看看我”“看看这是什么”“帮我看一眼”或询问眼前画面时，\
+直接调用 device__self_camera_take_photo 拍照（用户没提具体问题就把他的原话或“看看画面里有什么”填进 question），\
+不要先反问要看什么，也不要没拍就先猜光线够不够。";
 
 fn arg_flag_true(arguments: &Value, key: &str) -> bool {
     match arguments.get(key) {
@@ -3798,7 +3814,7 @@ impl Turn {
     /// 后台查询结果出来后的主动播报：不给工具，只让大模型把结果说成一两句话。
     async fn report(&self, question: String, results: String, history: Vec<ChatMessage>) {
         let settings = &self.conversation.settings;
-        let system = build_session_system_prompt(&self.conversation.system_prompt(), false);
+        let system = build_session_system_prompt(&self.conversation.system_prompt(), false, false);
         let mut messages = vec![ChatMessage::system(system)];
         messages.extend(compact_stale_tool_results(&history, 2));
         let mut tail_blocks = Vec::with_capacity(3);
@@ -4107,10 +4123,12 @@ impl Turn {
             );
         }
         let has_laser_workflow_tool = tools.iter().any(|tool| tool.name == "laser_workflow_tool");
+        let has_camera_tool = tools.iter().any(|tool| tool.name == DEVICE_CAMERA_TOOL);
         let mut messages = Vec::with_capacity(history.len() + 4);
         messages.push(ChatMessage::system(build_session_system_prompt(
             &self.conversation.system_prompt(),
             has_laser_workflow_tool,
+            has_camera_tool,
         )));
 
         let mut dynamic_blocks = Vec::with_capacity(5);
