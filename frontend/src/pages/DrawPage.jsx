@@ -82,6 +82,7 @@ import { DRAW_DEFAULT_LAYOUT, DRAW_STORAGE_KEY } from "../workbenchLayout.js";
 import {
   buildDrawFramingPayload,
   checkDerivedDrawAdoption,
+  drawFramingOutlineError,
   selectedElementIds,
   computeSceneRevision,
   drawConnectionPayload,
@@ -1161,12 +1162,23 @@ export function DrawPage({
     const registered = Boolean(result?.result?.registration);
     // 走边框会实际移动机器，单击不得直接执行（2026-11-05 用户决定）；一律不出光（r47）
     const outline = framingShape === "hull" ? framingOutline(result?.result?.artifacts) : null;
-    const confirmed = await showConfirm(framingConfirmText(form, width, height, outline?.length || 0, registered), {
-      title: "确认走边框（机器将移动）",
-      tone: "warning",
-      confirmText: "开始走边框",
-      cancelText: "取消",
-    });
+    const outlineErr = outline ? drawFramingOutlineError(width, height, outline, frame) : null;
+    if (outlineErr) {
+      setStatus(outlineErr);
+      return;
+    }
+    const payload = buildDrawFramingPayload(form, width, height, outline, frame);
+    const effectiveWidth = payload.max_x - payload.min_x;
+    const effectiveHeight = payload.max_y - payload.min_y;
+    const confirmed = await showConfirm(
+      framingConfirmText(form, effectiveWidth, effectiveHeight, outline?.length || 0, registered),
+      {
+        title: "确认走边框（机器将移动）",
+        tone: "warning",
+        confirmText: "开始走边框",
+        cancelText: "取消",
+      },
+    );
     if (!confirmed) {
       setStatus("已取消走边框，机器未移动");
       return;
@@ -1179,8 +1191,8 @@ export function DrawPage({
     setStatus("正在走边框（激光关闭，只移动激光头）…顶栏急停可随时停止");
     try {
       // 默认不出光；附带 relative_to_head: true 以当前激光头位置为左下角起点（与正式雕刻同一参照）
-      const res = await postJson("/api/device/framing", buildDrawFramingPayload(form, width, height, outline, frame));
-      setStatus(formatFramingStatus(res, width, height));
+      const res = await postJson("/api/device/framing", payload);
+      setStatus(formatFramingStatus(res, effectiveWidth, effectiveHeight));
     } catch (e) {
       setStatus(`走边框请求失败：${e.message || e}`);
     } finally {

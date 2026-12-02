@@ -158,6 +158,8 @@ struct BenchWindowStoreInner {
     entries: BTreeMap<String, BenchWindowEntry>,
     pending: BTreeMap<String, PendingBenchWindow>,
     last_closed: BTreeMap<String, BenchWindowCloseRecord>,
+    /// 用户在桌面点击“立即结束测试”后的全局阻断标记：在桌面重新开启联调开关前，禁止脚本重开或通过 `*` 挂载任何设备。
+    user_stopped: bool,
 }
 
 /// VC1 按设备维度管理的测试时间窗状态存储（含每台设备最近一次关窗原因记录）。
@@ -256,8 +258,8 @@ impl BenchWindowStore {
 
     /// 关闭指定设备的测试时间窗并清理其离线预开窗。
     ///
-    /// 当 `reason == BenchWindowCloseReason::UserStopped` 且当前无打开窗口（例如两窗切换间隙）时，
-    /// 仍写入 `user_stopped` 关窗记录以阻断脚本自动重开，返回值第二项标记是否记录了用户终止或清除了预开窗。
+    /// 当 `reason == BenchWindowCloseReason::UserStopped` 时，同时置全局 `user_stopped = true` 并清空全部待激活预开窗，
+    /// 使脚本在桌面重新开启调试授权前无法重开任何设备或通过通配 `*` 挂载其他设备。
     pub fn close_with_session(
         &self,
         device_id: &str,
@@ -270,7 +272,9 @@ impl BenchWindowStore {
         };
         let mut cancelled_pending = guard.pending.remove(device_id).is_some();
         if reason == BenchWindowCloseReason::UserStopped {
-            cancelled_pending |= guard.pending.remove("*").is_some();
+            guard.user_stopped = true;
+            cancelled_pending |= !guard.pending.is_empty();
+            guard.pending.clear();
         }
         if let Some(entry) = guard.entries.remove(device_id) {
             guard
@@ -303,19 +307,21 @@ impl BenchWindowStore {
         (None, cancelled_pending)
     }
 
-    /// 该设备最近一次关窗是否为用户在桌面手动点击“立即结束测试”。
+    /// 是否处于用户在桌面点击“立即结束测试”后的全局阻断状态（或该设备最近一次关窗为 `UserStopped`）。
     pub fn is_user_stopped(&self, device_id: &str) -> bool {
         self.inner.lock().ok().is_some_and(|guard| {
-            guard
-                .last_closed
-                .get(device_id)
-                .is_some_and(|rec| rec.reason == BenchWindowCloseReason::UserStopped)
+            guard.user_stopped
+                || guard
+                    .last_closed
+                    .get(device_id)
+                    .is_some_and(|rec| rec.reason == BenchWindowCloseReason::UserStopped)
         })
     }
 
-    /// 用户在桌面重新开启调试授权时清除 `user_stopped` 阻断标记。
+    /// 用户在桌面重新开启调试授权时清除全局与单设备 `user_stopped` 阻断标记。
     pub fn clear_user_stopped(&self) {
         if let Ok(mut guard) = self.inner.lock() {
+            guard.user_stopped = false;
             guard
                 .last_closed
                 .retain(|_, rec| rec.reason != BenchWindowCloseReason::UserStopped);
@@ -348,7 +354,7 @@ impl BenchWindowStore {
         view
     }
 
-    /// 若存在针对该设备（或一次性通配 `*`）且未过期的离线预开窗，且设备未被用户手动停止，
+    /// 若存在针对该设备（或一次性通配 `*`）且未过期的离线预开窗，且当前未处于用户手动结束测试的阻断态，
     /// 则立即消费该预开窗并打开绑定 `(device_id, session_id)` 的正式测试时间窗。
     pub fn activate_pending(&self, device_id: &str, session_id: &str) -> Option<BenchWindowView> {
         let now = (self.now_fn)();
@@ -357,16 +363,17 @@ impl BenchWindowStore {
         guard
             .pending
             .retain(|_, p| now < p.wait_expires_at && now_inst < p.wait_deadline);
-        if guard
-            .last_closed
-            .get(device_id)
-            .is_some_and(|rec| rec.reason == BenchWindowCloseReason::UserStopped)
+        if guard.user_stopped
+            || guard
+                .last_closed
+                .get(device_id)
+                .is_some_and(|rec| rec.reason == BenchWindowCloseReason::UserStopped)
             || guard
                 .last_closed
                 .get("*")
                 .is_some_and(|rec| rec.reason == BenchWindowCloseReason::UserStopped)
         {
-            guard.pending.remove(device_id);
+            guard.pending.clear();
             return None;
         }
         let pending = guard
@@ -395,6 +402,10 @@ impl BenchWindowStore {
     ) -> Option<BenchWindowView> {
         let now = (self.now_fn)();
         let mut guard = self.inner.lock().ok()?;
+        if reason == BenchWindowCloseReason::UserStopped {
+            guard.user_stopped = true;
+            guard.pending.clear();
+        }
         let matches = guard
             .entries
             .get(device_id)
@@ -1974,16 +1985,34 @@ mod tests {
         );
         assert_eq!(store.last_closed_for("dev-1").unwrap().session_id, "sess-7");
 
-        // 任一设备点击“立即结束测试”（UserStopped）后，此前预挂的通配 `*` 必须当场清理，且已停止设备后续即使再挂 `*` 也绝不被激活
+        // 任一设备点击“立即结束测试”（UserStopped）后，进入全局 user_stopped 状态：
+        // 此前预挂的通配 `*` 立即清理，后续无论重开 `*` 还是另一台设备 `dev-2` 均被阻断，直到桌面 clear_user_stopped
         let _ = store.pre_arm("*", 10, Duration::from_secs(60));
         let _ =
             store.close_with_session("dev-1", Some("sess-9"), BenchWindowCloseReason::UserStopped);
         assert!(store.is_user_stopped("dev-1"));
+        assert!(store.is_user_stopped("*"));
+        assert!(store.is_user_stopped("dev-2"));
         assert!(store.activate_pending("dev-2", "sess-10").is_none());
         let _ = store.pre_arm("*", 10, Duration::from_secs(60));
         assert!(store.activate_pending("dev-1", "sess-11").is_none());
+        let _ = store.pre_arm("*", 10, Duration::from_secs(60));
+        assert!(
+            store.activate_pending("dev-2", "sess-12").is_none(),
+            "结束 dev-1 后即使存在通配 * 预置，dev-2 也不能接上"
+        );
         store.clear_user_stopped();
         assert!(!store.is_user_stopped("dev-1"));
+        assert!(!store.is_user_stopped("*"));
+        assert!(!store.is_user_stopped("dev-2"));
+        let _ = store.pre_arm("*", 10, Duration::from_secs(60));
+        assert_eq!(
+            store
+                .activate_pending("dev-2", "sess-13")
+                .unwrap()
+                .device_id,
+            "dev-2"
+        );
 
         // base64 编解码校验：正常填充、非法字符、超长拦截与往返一致
         assert_eq!(decode_base64("AAECAw==", 16).unwrap(), vec![0, 1, 2, 3]);

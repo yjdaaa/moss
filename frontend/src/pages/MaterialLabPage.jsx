@@ -184,6 +184,10 @@ export function MaterialLabPage({
   const matrixStale =
     Boolean(matrixId) &&
     (matrixPreview?.wizard_pattern ? wizardPatternStale : isMatrixStale(matrixSignature, currentMatrixSig));
+  const matrixStaleRef = useRef(matrixStale);
+  matrixStaleRef.current = matrixStale;
+  const matrixIdRef = useRef(matrixId);
+  matrixIdRef.current = matrixId;
   const bootstrapSeqRef = useRef(0);
 
   const applyEditorState = useCallback((allMats, matName, thickKey, mode) => {
@@ -724,6 +728,13 @@ export function MaterialLabPage({
       cancelText: "取消",
     });
     if (!confirmed) return;
+    if (matrixStaleRef.current || matrixIdRef.current !== matrixId) {
+      showAlert("确认期间矩阵参数或目标材料已修改，已拦截发送，请先重新生成矩阵。", {
+        title: "标定矩阵已过期",
+        tone: "warning",
+      });
+      return;
+    }
 
     setMatrixBusy(true);
     setMatrixStatus(`正在握手并向 ${built.targetLabel} 下发标定矩阵...`);

@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { Check, Mic, Play, RotateCcw, Save, SkipForward, Square, Trash2 } from "lucide-react";
 import { showAlert, showConfirm } from "../../appDialog.js";
+import { useVoiceSurfaceVisible } from "../VoiceLayout.jsx";
 import { voiceApi } from "../../voiceApi.js";
 import {
   BENCH_REC_MAX_DURATION_MS,
@@ -98,16 +99,19 @@ export function BenchRecordingsSection({ builtin, active = true }) {
     };
   }, [stopMicHardware, stopPreviewAudio]);
 
+  const surfaceVisible = useVoiceSurfaceVisible();
+  const visible = Boolean(active && surfaceVisible);
+
   useEffect(() => {
-    if (!active) {
-      // 语音中心切标签使用 hidden={!active} 不卸载组件，隐藏时立即释放麦克风并停止试听
+    if (!visible) {
+      // 切走标签、收起“AI 联调与测试”分组或收起其折叠框时立即释放麦克风并停止试听
       micEpochRef.current += 1;
       stopPreviewAudio();
       const sess = stopMicHardware();
       if (sess) sess.aborted = true;
       setOpeningMic(false);
     }
-  }, [active, stopMicHardware, stopPreviewAudio]);
+  }, [visible, stopMicHardware, stopPreviewAudio]);
 
   const refresh = useCallback(async () => {
     setLoading(true);
@@ -183,7 +187,7 @@ export function BenchRecordingsSection({ builtin, active = true }) {
   };
 
   const startRecording = async () => {
-    if (!guide.canStart) return;
+    if (!visible || !guide.canStart) return;
     if (!globalThis.navigator?.mediaDevices?.getUserMedia) {
       setFeedback({
         tone: "bad",

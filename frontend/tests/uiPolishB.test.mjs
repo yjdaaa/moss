@@ -1169,5 +1169,35 @@ test("B1/B2/B4/B5/B6/B7/B8：界面组件 SSR 渲染与状态交互契约全覆�
 
     assert.match(twinPeripheralsHtml, /功率映射：<code>0=0% 500=30% 1000=100%<\/code>/, "固件 speed_map 标签改为直白中文「功率映射」");
     assert.doesNotMatch(labCss, /\.settings-btn-2\.settings-btn-2/, "清理三重重复类名机械提权选择器");
+
+    // 12. 体检审查补充：设置端口按数值比较、分组/折叠框收起停麦与不开播、材料矩阵确认后重查过期
+    const { isPortDraftDirty } = await server.ssrLoadModule("/src/components/SettingsModal.jsx");
+    assert.equal(isPortDraftDirty("9666", 9666), false);
+    assert.equal(isPortDraftDirty("09666", 9666), false, "前导零等价端口与已保存值视为相同");
+    assert.equal(isPortDraftDirty(" 09666 ", 9666), false);
+    assert.equal(isPortDraftDirty("9667", 9666), true);
+    assert.equal(isPortDraftDirty("", 9666), true);
+    assert.equal(isPortDraftDirty("9666.5", 9666), true);
+
+    const benchRecSrc = readFileSync(path.join(srcRoot, "components/voice-builtin/BenchRecordingsSection.jsx"), "utf8");
+    assert.match(benchRecSrc, /const surfaceVisible = useVoiceSurfaceVisible\(\);/);
+    assert.match(benchRecSrc, /const visible = Boolean\(active && surfaceVisible\);/);
+    const aiBenchSrc = readFileSync(path.join(srcRoot, "components/voice-builtin/AiBenchAssistantCard.jsx"), "utf8");
+    assert.match(aiBenchSrc, /onToggle=\{\(e\)\s*=>\s*setAdvancedOpen\(Boolean\(e\.currentTarget\.open\)\)\}/);
+    assert.match(aiBenchSrc, /<BenchRecordingsSection builtin=\{builtin\} active=\{Boolean\(active && advancedOpen\)\} \/>/);
+
+    const tracesSrc = readFileSync(path.join(srcRoot, "components/voice-builtin/LiveDebugTraces.jsx"), "utf8");
+    assert.match(tracesSrc, /if \(!surfaceVisible\)\s*\{\s*pendingAutoPlayKeyRef\.current = "";\s*return;\s*\}/, "收起状态下禁止自动开播录音");
+
+    const labPageSrc = readFileSync(path.join(srcRoot, "pages/MaterialLabPage.jsx"), "utf8");
+    const sendMatrixFn = labPageSrc.slice(
+      labPageSrc.indexOf("const handleSendMatrix = async () =>"),
+      labPageSrc.indexOf("const startMatrixPolling ="),
+    );
+    assert.ok(
+      sendMatrixFn.indexOf("await showConfirm(") > 0
+        && sendMatrixFn.indexOf("if (matrixStaleRef.current || matrixIdRef.current !== matrixId)") > sendMatrixFn.indexOf("await showConfirm("),
+      "标定矩阵发送在确认弹窗返回后必须重查 matrixStaleRef",
+    );
   });
 });

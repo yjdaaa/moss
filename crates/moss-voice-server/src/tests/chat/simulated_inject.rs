@@ -2947,7 +2947,8 @@ fn n150_allow_offline_pre_arm_locks_new_session_from_first_turn_and_respects_use
         "预置时间窗激活后首轮真实音频绝不能执行物理工具"
     );
 
-    // 5. 用户点击立即结束测试 -> 设备断开 -> 即使再次通配预置 "*"，也不得激活该 user_stopped 设备
+    // 5. 用户在桌面点击立即结束测试（针对 dev-1） -> 进入全局 user_stopped 态：
+    //    脚本再请求通配 "*" 返回 403，另一台设备 dev-2 上线也不能接上任何测试窗，直到桌面重新开启调试授权
     assert!(server.close_bench_window(
         DEVICE,
         crate::BenchWindowCloseReason::UserStopped,
@@ -2969,15 +2970,78 @@ fn n150_allow_offline_pre_arm_locks_new_session_from_first_turn_and_respects_use
         }))
         .send()
         .unwrap();
-    assert_eq!(pre_arm_star.status(), 200);
-    let dev2 = chat_device(&server, &registry, 1);
-    wait_until("dev2 上线", || {
-        !server.active_device_sessions().is_empty()
+    assert_eq!(pre_arm_star.status(), 403);
+    assert_eq!(
+        pre_arm_star.json::<Value>().unwrap()["error"],
+        "bench_window_user_stopped"
+    );
+
+    let other_id = "aa:bb:cc:dd:ee:02";
+    registry.set(other_id, DeviceStatus::Allowed);
+    let other_tok = TokenSigner::new(SECRET.to_vec()).issue(CLIENT, other_id, crate::unix_now());
+    let mut dev_other = connect(
+        &server,
+        &[
+            ("device-id", other_id.to_owned()),
+            ("client-id", CLIENT.to_owned()),
+            ("protocol-version", "1".to_owned()),
+            ("authorization", format!("Bearer {other_tok}")),
+        ],
+    );
+    let reply_other = hello_with(&mut dev_other, 1, false);
+    assert_eq!(reply_other["type"], "hello");
+    wait_until("dev_other 上线", || {
+        server
+            .active_device_sessions()
+            .iter()
+            .any(|s| s.device_id == other_id)
     });
     assert!(
         server.bench_windows().is_empty(),
-        "已 user_stopped 的设备绝不得被通配预置窗口绕过激活"
+        "结束 dev-1 后，另一台设备 dev-2 上线绝不能通过通配窗口自动接上"
     );
+    let open_other = client
+        .post(format!("{base}/debug/v1/bench-window"))
+        .header("Authorization", format!("Bearer {token}"))
+        .json(&serde_json::json!({
+            "device_id": other_id,
+            "action": "open",
+            "max_minutes": 10
+        }))
+        .send()
+        .unwrap();
+    assert_eq!(open_other.status(), 403);
+    assert_eq!(
+        open_other.json::<Value>().unwrap()["error"],
+        "bench_window_user_stopped"
+    );
+
+    drop(dev_other);
+    wait_until("dev_other 离线", || {
+        server.active_device_sessions().is_empty()
+    });
+
+    // 桌面重新开启调试授权后，通配 `*` 重新允许预置并可挂载新接入设备
+    server.disable_debug_api();
+    let port2 = server
+        .enable_debug_api(0, token.into(), now, now + 3600, None)
+        .unwrap();
+    let pre_arm_reauth = client
+        .post(format!("http://127.0.0.1:{port2}/debug/v1/bench-window"))
+        .header("Authorization", format!("Bearer {token}"))
+        .json(&serde_json::json!({
+            "device_id": "*",
+            "action": "open",
+            "max_minutes": 10,
+            "allow_offline": true
+        }))
+        .send()
+        .unwrap();
+    assert_eq!(pre_arm_reauth.status(), 200);
+    let dev2 = chat_device(&server, &registry, 1);
+    wait_until("重授权后 dev2 自动激活时间窗", || {
+        server.bench_windows().iter().any(|w| w.device_id == DEVICE)
+    });
 
     drop(dev2);
     server.stop();

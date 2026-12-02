@@ -340,13 +340,13 @@ pub async fn voice_strict_set(
             let flag = if enabled { "true" } else { "false" };
             let env_file = host.runtime_root.path.join(".env");
             let cwd = std::env::current_dir().ok();
-            if let Err(reason) = laser_runtime::config::validate_fusion_strict_toggle(
+            if let Err(err) = laser_runtime::config::validate_fusion_strict_toggle(
                 enabled,
                 std::env::var("MOSS_GATEWAY_ENABLED").ok(),
                 cwd.as_deref(),
                 &env_file,
             ) {
-                return Err(error_value("strict_required_by_gateway", &reason));
+                return Err(error_value(err.code(), err.message()));
             }
             imp::write_env_flag(&env_file, "MOSS_FUSION_STRICT", flag).map_err(|error| {
                 error_value("strict_write_failed", &format!("写入 .env 失败：{error}"))

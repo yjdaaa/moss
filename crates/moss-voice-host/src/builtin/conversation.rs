@@ -370,6 +370,10 @@ impl Drop for OwnedHelperCache {
 #[derive(Default)]
 struct FallbackRuntimeState {
     loaded: Option<(usize, LoadedFallbackTts)>,
+    /// 当前持 `init_lock` 正在初始化加载的候选模型 ID（供删除无关模型时免等 `init_lock`）。
+    initializing: Option<&'static str>,
+    /// 刚从 `loaded` 取出、尚未释放底层 helper 句柄的旧候选模型 ID。
+    reclaiming: Option<&'static str>,
     /// n147 固定兜底模型游标：优先用户选中的本地模型（0）；仅在整句失败顺延并成功后固定为新索引，不再跳回前面坏掉的模型。
     pinned_index: usize,
     deleting: std::collections::HashSet<String>,
@@ -446,6 +450,8 @@ impl LazyLocalFallbackTts {
                     owns_helper: true,
                 },
             )),
+            initializing: None,
+            reclaiming: None,
             pinned_index: 0,
             deleting: Default::default(),
             cancelled: false,
@@ -606,6 +612,28 @@ impl LazyLocalFallbackTts {
             let _init_guard = init_lock
                 .lock()
                 .map_err(|_| moss_voice_providers::ProviderError::new("本地降级合成锁失败"))?;
+            struct ReclaimGuard<'a>(&'a Mutex<FallbackRuntimeState>);
+            impl Drop for ReclaimGuard<'_> {
+                fn drop(&mut self) {
+                    if let Ok(mut g) = self.0.lock() {
+                        g.reclaiming = None;
+                    }
+                }
+            }
+            struct InitCandGuard<'a> {
+                slot: &'a Mutex<FallbackRuntimeState>,
+                active: bool,
+            }
+            impl Drop for InitCandGuard<'_> {
+                fn drop(&mut self) {
+                    if self.active
+                        && let Ok(mut g) = self.slot.lock()
+                    {
+                        g.initializing = None;
+                    }
+                }
+            }
+
             let reused = {
                 let mut guard = state_slot
                     .lock()
@@ -631,25 +659,39 @@ impl LazyLocalFallbackTts {
                         return Ok((*idx, existing.to_arc_tts()));
                     }
                 }
-                guard
-                    .loaded
-                    .take()
+                let taken = guard.loaded.take();
+                guard.reclaiming = taken
+                    .as_ref()
+                    .and_then(|(old_idx, _)| candidates.get(*old_idx).map(|c| c.id));
+                taken
                     .and_then(|(_, existing)| existing.into_reusable_helper())
                     .or_else(|| shared_helper.filter(|h| h.is_alive()).map(|h| (h, false)))
             };
+            // 先声明 _reclaim_guard，使 helper_cache 先析构释放文件句柄后再清空 reclaiming。
+            let _reclaim_guard = ReclaimGuard(&state_slot);
             let mut helper_cache = OwnedHelperCache(reused);
             let mut last_err =
                 moss_voice_providers::ProviderError::new("没有可用的本地降级语音合成模型");
             for (idx, cand) in candidates.iter().enumerate().take(end).skip(start_index) {
+                {
+                    let mut guard = state_slot.lock().map_err(|_| {
+                        moss_voice_providers::ProviderError::new("本地降级合成锁失败")
+                    })?;
+                    if guard.cancelled || guard.deleting.contains(cand.id) {
+                        continue;
+                    }
+                    guard.initializing = Some(cand.id);
+                }
+                let mut cand_init_guard = InitCandGuard {
+                    slot: &state_slot,
+                    active: true,
+                };
                 let blocked = || {
                     state_slot
                         .lock()
                         .map(|g| g.cancelled || g.deleting.contains(cand.id))
                         .unwrap_or(true)
                 };
-                if blocked() {
-                    continue;
-                }
                 let loaded_entry = match &cand.backend {
                     FallbackTtsBackend::SpeechCpp { model_file } => {
                         let Some(exe) = speech_exe.as_deref() else {
@@ -771,6 +813,8 @@ impl LazyLocalFallbackTts {
                 let mut guard = state_slot
                     .lock()
                     .map_err(|_| moss_voice_providers::ProviderError::new("本地降级合成锁失败"))?;
+                cand_init_guard.active = false;
+                guard.initializing = None;
                 if guard.cancelled {
                     return Err(moss_voice_providers::ProviderError::new(
                         "本地降级合成已停止",
@@ -961,29 +1005,27 @@ impl Tts for LazyLocalFallbackTts {
     }
 }
 
-impl BuiltinVoice {
-    pub(super) fn begin_fallback_tts_delete(
-        &self,
+impl LazyLocalFallbackTts {
+    pub(super) fn prepare_delete(
+        self: &Arc<Self>,
         id: &str,
+        service_running: bool,
     ) -> Result<FallbackTtsDeleteGuard, CenterError> {
-        let Some(fb) = self.fallback_tts.lock().ok().and_then(|g| g.clone()) else {
-            return Ok(FallbackTtsDeleteGuard::default());
-        };
-        if fb.candidates.iter().all(|c| c.id != id) {
+        if self.candidates.iter().all(|c| c.id != id) {
             return Ok(FallbackTtsDeleteGuard::default());
         }
-        {
-            let mut state = fb.state.lock().unwrap_or_else(|p| p.into_inner());
+        let should_wait_init = {
+            let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
             let matches_loaded = state
                 .loaded
                 .as_ref()
-                .is_some_and(|(idx, _)| fb.candidates.get(*idx).is_some_and(|c| c.id == id));
+                .is_some_and(|(idx, _)| self.candidates.get(*idx).is_some_and(|c| c.id == id));
             if matches_loaded {
                 let still_alive = state
                     .loaded
                     .as_ref()
                     .is_some_and(|(_, entry)| entry.is_alive());
-                if still_alive && self.running() {
+                if still_alive && service_running {
                     return Err(CenterError::new(
                         "local_model_in_use",
                         409,
@@ -992,14 +1034,31 @@ impl BuiltinVoice {
                 }
                 state.loaded = None;
             }
+            let matches_in_flight = state.initializing == Some(id) || state.reclaiming == Some(id);
             state.deleting.insert(id.to_owned());
+            matches_loaded || matches_in_flight
+        };
+        if should_wait_init {
+            // 锁顺序：先释放 self.state 再获取 self.init_lock（加载线程持 self.init_lock 后仅短暂获取 self.state，绝不逆序同时持有）。
+            // 仅当被删模型正是已加载、刚换出或正在后台加载的候选时才等待 init_lock；无关模型正在初始化时不阻塞删除。
+            let _wait_init = self.init_lock.lock().unwrap_or_else(|p| p.into_inner());
         }
-        // 等待可能正在后台加载该模型的线程响应 deleting 取消并释放文件句柄
-        let _wait_init = fb.init_lock.lock().unwrap_or_else(|p| p.into_inner());
         Ok(FallbackTtsDeleteGuard {
-            state: Some(fb.state.clone()),
+            state: Some(self.state.clone()),
             id: id.to_owned(),
         })
+    }
+}
+
+impl BuiltinVoice {
+    pub(super) fn begin_fallback_tts_delete(
+        &self,
+        id: &str,
+    ) -> Result<FallbackTtsDeleteGuard, CenterError> {
+        let Some(fb) = self.fallback_tts.lock().ok().and_then(|g| g.clone()) else {
+            return Ok(FallbackTtsDeleteGuard::default());
+        };
+        fb.prepare_delete(id, self.running())
     }
 
     fn attach_fallback_tts(
@@ -2399,5 +2458,82 @@ mod local_fallback_tests {
         // Colab 接管主合成时仍保留用户选中的本地主模型作为第 0 候选
         let colab_cands = fallback_candidates_for_settings(&local, true, installed);
         assert_eq!(colab_cands[0].id, "qwen3_tts_1_7b");
+    }
+
+    #[test]
+    fn prepare_delete_only_waits_on_init_lock_for_matching_fallback_tts_model() {
+        use super::LazyLocalFallbackTts;
+        use moss_voice_providers::{BoxFuture, Pcm, ProviderError, Tts};
+        use std::sync::{Arc, mpsc};
+        use std::time::Duration;
+
+        struct NoopTts;
+        impl Tts for NoopTts {
+            fn synthesize<'a>(
+                &'a self,
+                _text: &'a str,
+            ) -> BoxFuture<'a, Result<Pcm, ProviderError>> {
+                Box::pin(async {
+                    Ok(Pcm {
+                        samples: vec![0; 160],
+                        sample_rate: 24_000,
+                    })
+                })
+            }
+        }
+
+        let fb = LazyLocalFallbackTts::for_test_mocks(
+            vec![
+                ("kokoro", Arc::new(NoopTts) as Arc<dyn Tts>),
+                ("matcha_zh_en", Arc::new(NoopTts) as Arc<dyn Tts>),
+            ],
+            1.0,
+        );
+        {
+            let mut state = fb.state.lock().unwrap();
+            state.initializing = Some("kokoro");
+        }
+
+        let (locked_tx, locked_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let holder_fb = fb.clone();
+        let holder = std::thread::spawn(move || {
+            let _guard = holder_fb.init_lock.lock().unwrap();
+            locked_tx.send(()).unwrap();
+            release_rx.recv().unwrap();
+        });
+        locked_rx.recv().unwrap();
+
+        // 1. 删除未在初始化中的候选 matcha_zh_en：立即登记 deleting 并返回，不等 init_lock
+        let unrelated_fb = fb.clone();
+        let (unrel_tx, unrel_rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let guard = unrelated_fb.prepare_delete("matcha_zh_en", false).unwrap();
+            assert!(unrelated_fb.is_deleting("matcha_zh_en"));
+            drop(guard);
+            unrel_tx.send(()).unwrap();
+        });
+        unrel_rx
+            .recv_timeout(Duration::from_millis(200))
+            .expect("删除无关兜底 TTS 模型不应阻塞在 init_lock 上");
+        assert!(!fb.is_deleting("matcha_zh_en"));
+
+        // 2. 删除正在初始化中的候选 kokoro：必须等待 init_lock 释放后再返回
+        let target_fb = fb.clone();
+        let (target_tx, target_rx) = mpsc::channel();
+        let waiter = std::thread::spawn(move || {
+            let _guard = target_fb.prepare_delete("kokoro", false).unwrap();
+            target_tx.send(()).unwrap();
+        });
+        assert!(
+            target_rx.recv_timeout(Duration::from_millis(30)).is_err(),
+            "删除正在初始化的候选模型在 init_lock 释放前必须等待"
+        );
+        release_tx.send(()).unwrap();
+        target_rx
+            .recv_timeout(Duration::from_secs(1))
+            .expect("init_lock 释放后删除等待应立即返回");
+        holder.join().unwrap();
+        waiter.join().unwrap();
     }
 }

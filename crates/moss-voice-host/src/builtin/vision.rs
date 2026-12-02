@@ -97,15 +97,19 @@ impl LocalVision {
             .unwrap_or_else(|poisoned| poisoned.into_inner());
     }
 
-    /// 删除指定视觉模型前调用：仅按目标视觉 `model_id` 取消在途启动或停掉运行进程，并持 `start_lock`
-    /// 等待刚停用或刚取消的 `llama-server` 彻底释放 `.gguf` 文件句柄。
+    /// 删除指定视觉模型前调用：仅当目标 `model_id` 正被选用、正在后台启动或已在运行中时，
+    /// 才取消在途启动 / 停掉进程并持 `start_lock` 等待 `llama-server` 释放 `.gguf` 文件句柄；
+    /// 无关视觉模型正在启动时不阻塞当前删除。
+    ///
+    /// 锁顺序：先获取并释放 `self.state`，需要等待时再单独获取 `self.start_lock`
+    /// （`ensure` 为 `start_lock -> state` 短暂临界区，本函数绝不同时持有两把锁，无死锁环路）。
     pub(super) fn stop_for_model_delete(&self, model_id: &str) {
         if moss_voice::local_models::spec_of(model_id, moss_voice::local_models::ModelKind::Vision)
             .is_none()
         {
             return;
         }
-        {
+        let should_wait_start = {
             let mut state = self.lock();
             let matches_launch = state
                 .launch
@@ -122,7 +126,8 @@ impl LocalVision {
             if matches_launch {
                 state.launch = None;
             }
-            if matches_launch || matches_server || matches_starting {
+            let matched = matches_launch || matches_server || matches_starting;
+            if matched {
                 state.generation += 1;
                 state.server = None;
                 state.failure = None;
@@ -130,11 +135,14 @@ impl LocalVision {
             if matches_starting && let Some((_, cancel)) = state.starting.take() {
                 cancel.store(true, std::sync::atomic::Ordering::SeqCst);
             }
+            matched
+        };
+        if should_wait_start {
+            let _wait = self
+                .start_lock
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
         }
-        let _wait = self
-            .start_lock
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
     }
 
     pub(super) fn launch(&self) -> Option<LocalVisionLaunch> {
@@ -1000,5 +1008,74 @@ mod vision_credentials_tests {
             vision_credentials(&setting, Some(&openai), Some("k"), Some("k")).is_none(),
             "总开关关着就不提供"
         );
+    }
+
+    #[test]
+    fn stop_for_model_delete_only_waits_for_matching_vision_model() {
+        use super::LocalVision;
+        use std::sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering},
+            mpsc,
+        };
+        use std::time::{Duration, Instant};
+
+        let vision = Arc::new(LocalVision::default());
+        let cancel_2b = Arc::new(AtomicBool::new(false));
+        {
+            let mut state = vision.lock();
+            state.starting = Some(("qwen3_vl_2b".into(), cancel_2b.clone()));
+        }
+
+        let (locked_tx, locked_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let holder_vision = vision.clone();
+        let holder = std::thread::spawn(move || {
+            let _guard = holder_vision.start_lock.lock().unwrap();
+            locked_tx.send(()).unwrap();
+            release_rx.recv().unwrap();
+        });
+        locked_rx.recv().unwrap();
+
+        // 1. 删除无关视觉模型 qwen3_vl_4b：在 start_lock 仍被 qwen3_vl_2b 占用时立即返回，不取消 2b
+        let unrelated_vision = vision.clone();
+        let (done_tx, done_rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            unrelated_vision.stop_for_model_delete("qwen3_vl_4b");
+            let _ = done_tx.send(());
+        });
+        done_rx
+            .recv_timeout(Duration::from_millis(200))
+            .expect("删除无关视觉模型不应等待正在启动的另一视觉模型释放 start_lock");
+        assert!(
+            !cancel_2b.load(Ordering::SeqCst),
+            "删除无关视觉模型不得误取消正在启动的模型"
+        );
+
+        // 2. 删除正在启动的 qwen3_vl_2b：置取消标记并等待 start_lock 释放后才返回
+        let target_vision = vision.clone();
+        let (target_done_tx, target_done_rx) = mpsc::channel();
+        let waiter = std::thread::spawn(move || {
+            let started = Instant::now();
+            target_vision.stop_for_model_delete("qwen3_vl_2b");
+            target_done_tx.send(started.elapsed()).unwrap();
+        });
+        let deadline = Instant::now() + Duration::from_secs(1);
+        while !cancel_2b.load(Ordering::SeqCst) {
+            assert!(Instant::now() < deadline, "等待取消标记超时");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(
+            target_done_rx
+                .recv_timeout(Duration::from_millis(30))
+                .is_err(),
+            "目标视觉模型删除在 start_lock 释放前必须保持等待"
+        );
+        release_tx.send(()).unwrap();
+        target_done_rx
+            .recv_timeout(Duration::from_secs(1))
+            .expect("start_lock 释放后目标模型删除应立即完成");
+        holder.join().unwrap();
+        waiter.join().unwrap();
     }
 }

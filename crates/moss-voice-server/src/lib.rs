@@ -997,7 +997,7 @@ impl Shared {
                 EventRecord::info(
                     DiagCategory::Config,
                     format!(
-                        "已登记用户手动结束测试（{reason}）：设备 {device_id} 后续禁止脚本自动重开测试时间窗，重新开启调试开关后恢复"
+                        "已登记用户手动结束测试（{reason}，触发设备 {device_id}）：后续禁止脚本重开任何设备或通过通配 * 挂载测试时间窗，桌面重新开启调试开关后恢复"
                     ),
                 )
                 .source(DiagSource::Moss),

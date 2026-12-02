@@ -4,6 +4,13 @@
 
 ## [Unreleased]
 
+### 修复全仓体检审查问题：限制画板走边框外扩上限、对齐 .env 解析与严格模式报错、收紧测试时间窗与模型删除等待（2026-12-02）
+
+- **现象**：画板橡皮筋走边框按外轮廓无上限放大包络且确认框显示放大前尺寸；`read_dotenv_var` 对重复键取末项且未剥离 UTF-8 BOM，`.env` 语法错误也被报成网关占用；停稳故障单测漏验 `0x18` 实时字节，桌面结束 `dev-1` 测试后通配 `*` 仍能挂上 `dev-2`，删本地视觉或备用合成模型会干等无关模型加载，联调录音台收起分组或折叠框未停麦，标定矩阵确认后未重查过期且设置端口将 `09666` 误判为已改动。
+- **根因与修复**：按融合技术书 r88 / 内置语音技术书 n196：① 前端：`buildDrawFramingPayload` 外扩上限对齐服务端 `2.1 mm`（超限不扩并在 `DrawPage::runFraming` 拦截提示，确认框显示扩后宽 × 高），`BenchRecordingsSection` 接入 `useVoiceSurfaceVisible` 与折叠框 `onToggle` 收起即停麦、`LiveDebugTraces` 收起态禁播，`MaterialLabPage` 确认后重查 `matrixStaleRef`，`SettingsModal` 端口按数值比较；② 后端：`read_dotenv_var` 剥离 BOM 并取首次匹配、`voice_strict_set` 对 `.env` 格式有误返回 `strict_env_invalid`（仍拒绝关严格模式），`BenchWindowStore` 将 `UserStopped` 记为全局阻断直至桌面重开调试开关，`stop_for_model_delete` 与 `prepare_delete` 仅在命中目标模型时等锁（单向锁序无环），并补 `0x18` 断言与文档。
+- **验证**：`node scripts/verify.mjs --affected --fmt-write` 通过（覆盖静态规范与分层检查、受影响 Rust crate Clippy 与单元测试、前端 ESLint 与单元测试）；硬件真机待实测（`unverified`）。
+- **关联**：`frontend/src/{drawConnection.js,pages/DrawPage.jsx,pages/MaterialLabPage.jsx,components/SettingsModal.jsx}`、`frontend/src/components/voice-builtin/{BenchRecordingsSection,AiBenchAssistantCard,LiveDebugTraces}.jsx`、`crates/laser-runtime/src/config.rs`、`apps/desktop/src-tauri/src/voice.rs`、`crates/laser-device/src/connection/job/tests.rs`、`crates/moss-voice-host/src/builtin/{vision,conversation}.rs`、`crates/moss-voice-server/src/{debug_api,lib}.rs`、`docs/developer/{frontend-behavior,api-contracts,safety}.md`。
+
 ### 打磨前端高频交互、隐藏标签页停麦停音、统一弹窗焦点管理与界面文案去噪（2026-12-02）
 
 - **现象**：开启激光空跑后轮询会冲掉正在输入的限速草稿，切走语音标签或收起分组后试听与麦克风仍在后台运行；云端模型连点厂商预设会弹丢弃确认且缺一键测试并保存，切换自建克隆引擎不联动默认端口，排障页纠偏栏固定在顶部且点听录音需二次播放；偏好设置底部「完成设置」会静默丢弃未存草稿，多处卡片残留断号/死序号与工程黑话。

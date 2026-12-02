@@ -19,7 +19,12 @@ import {
   readRegistrationSession,
   writeRegistrationSession,
 } from "../src/registrationState.js";
-import { buildDrawFramingPayload, framingConfirmText } from "../src/drawConnection.js";
+import {
+  HULL_SCAN_OFFSET_SLACK_MM,
+  buildDrawFramingPayload,
+  drawFramingOutlineError,
+  framingConfirmText,
+} from "../src/drawConnection.js";
 import { readPageSource } from "./pageSource.mjs";
 
 const srcRoot = path.join(path.dirname(fileURLToPath(import.meta.url)), "../src");
@@ -88,8 +93,41 @@ test("画板走边框：对位结果按 frame_mm（相对第 2 个标记点，�
     draw_lab: { job_summary: { actual_width_mm: 80, actual_height_mm: 50 } },
   });
   assert.deepEqual(overscanPlain, { frame: { min_x: 0, max_x: 92, min_y: 0, max_y: 50 }, width: 92, height: 50 });
-  const hullExpanded = buildDrawFramingPayload(form, 80, 50, [[6, 0], [86, 0], [86, 50], [6, 50]], null);
-  assert.equal(hullExpanded.max_x, 86);
+
+  // 外轮廓超出基准包络 <= 2.1 mm（对齐服务端 HULL_SCAN_OFFSET_SLACK_MM）时扩包络，且确认文字展示扩后实际宽 × 高
+  assert.equal(HULL_SCAN_OFFSET_SLACK_MM, 2.1);
+  const hullWithinSlack = [[1.8, -0.5], [81.8, -0.5], [81.8, 51.2], [1.8, 51.2]];
+  assert.equal(drawFramingOutlineError(80, 50, hullWithinSlack, null), null);
+  const hullExpanded = buildDrawFramingPayload(form, 80, 50, hullWithinSlack, null);
+  assert.equal(hullExpanded.min_x, 0);
+  assert.equal(hullExpanded.max_x, 81.8);
+  assert.equal(hullExpanded.min_y, -0.5);
+  assert.equal(hullExpanded.max_y, 51.2);
+  const expandedConfirm = framingConfirmText(
+    form,
+    hullExpanded.max_x - hullExpanded.min_x,
+    hullExpanded.max_y - hullExpanded.min_y,
+    hullWithinSlack.length,
+    false,
+  );
+  assert.match(expandedConfirm, /81\.8 × 51\.7 mm/, "确认框必须显示放大后的实际包络尺寸");
+
+  // 外轮廓超出基准包络 > 2.1 mm 时不扩包络，并给出明确拦截提示
+  const hullOverSlack = [[6, 0], [86, 0], [86, 50], [6, 50]];
+  assert.match(drawFramingOutlineError(80, 50, hullOverSlack, null) || "", /超过 2\.1 mm/);
+  const hullUnexpanded = buildDrawFramingPayload(form, 80, 50, hullOverSlack, null);
+  assert.deepEqual(
+    [hullUnexpanded.min_x, hullUnexpanded.min_y, hullUnexpanded.max_x, hullUnexpanded.max_y],
+    [0, 0, 80, 50],
+    "超出 2.1 mm 上限时不得放大包络",
+  );
+  const drawPageSrc = readPageSource("pages/DrawPage.jsx");
+  const runFramingSrc = drawPageSrc.slice(
+    drawPageSrc.indexOf("async function runFraming()"),
+    drawPageSrc.indexOf("usePageEmergencyStop("),
+  );
+  assert.match(runFramingSrc, /drawFramingOutlineError\(width,\s*height,\s*outline,\s*frame\)/);
+  assert.match(runFramingSrc, /framingConfirmText\(form,\s*effectiveWidth,\s*effectiveHeight/);
   assert.equal(drawFramingExtent({}), null);
 });
 

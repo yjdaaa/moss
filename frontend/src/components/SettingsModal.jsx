@@ -24,6 +24,13 @@ const FALLBACK_APP_VERSION =
     ? __MOSS_FRONTEND_VERSION__
     : packageVersion;
 
+/** 端口草稿改动判定：合法十进制整数按数值与已保存端口比较（如 `09666` 与 `9666` 视为相同），空白或非纯数字按改动处理。 */
+export function isPortDraftDirty(portInput, savedPort) {
+  const trimmed = String(portInput ?? "").trim();
+  if (!/^\d+$/.test(trimmed)) return trimmed !== String(savedPort);
+  return Number(trimmed) !== Number(savedPort);
+}
+
 export function SettingsModal(props) {
   // 关闭即卸载内层状态，确保上次点开的明文 API 密钥与未保存草稿不会在下次打开时残留裸露
   if (!props.visible) return null;
@@ -150,8 +157,7 @@ function SettingsModalBody({
   const dialogRef = useRef(null);
   const backdropPressRef = useRef(false);
 
-  const trimmedPortNum = Number(portInput.trim());
-  const portDirty = portInput.trim() !== String(savedPort);
+  const portDirty = isPortDraftDirty(portInput, savedPort);
   const hasUnsavedDraft =
     portDirty || Boolean(mcpEndpointInput.trim()) || phonePinDirty;
 
@@ -300,8 +306,9 @@ function SettingsModalBody({
   };
 
   const handleSavePort = async () => {
-    const p = Number(portInput.trim());
-    if (!p || p < 1024 || p > 65535) {
+    const trimmed = portInput.trim();
+    const p = /^\d+$/.test(trimmed) ? Number(trimmed) : NaN;
+    if (!Number.isInteger(p) || p < 1024 || p > 65535) {
       showAlert("请输入合法的端口号 (1024 ~ 65535)", { title: "端口无效", tone: "warning" });
       return;
     }
@@ -407,7 +414,7 @@ function SettingsModalBody({
                 onChange={(e) => setPortInput(e.target.value)}
                 onKeyDown={(e) => {
                   if (e.isComposing || e.keyCode === 229) return;
-                  if (e.key === "Enter" && !savingPort && trimmedPortNum !== savedPort) {
+                  if (e.key === "Enter" && !savingPort && portDirty) {
                     e.preventDefault();
                     void handleSavePort();
                   }
@@ -419,7 +426,7 @@ function SettingsModalBody({
                 type="button"
                 className="btn btn-hud-primary settings-btn"
                 onClick={handleSavePort}
-                disabled={savingPort || trimmedPortNum === savedPort}
+                disabled={savingPort || !portDirty}
               >
                 <span>{savingPort ? "保存中..." : "保存端口设置"}</span>
               </button>

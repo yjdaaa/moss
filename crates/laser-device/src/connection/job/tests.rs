@@ -1308,18 +1308,30 @@ fn fluidnc_stream_fault_skips_ri_zero_and_normal_finish_checks_alarm_or_eof() {
     let eof_err = worker_eof.send_lines(["M5".into()]).unwrap_err();
     assert!(eof_err.contains("连接断开"), "{eof_err}");
 
-    // 3. 非 SD 流式取消停稳等待期间收到固件 error:20 或 <Alarm|...>：保留故障返回 Err
+    // 3. 非 SD 流式取消停稳等待期间收到固件 error:20 或 <Alarm|...>：保留故障返回 Err，同时确保实时通道已补发 0x18
     let fake_cancel_err =
         FakeGrbl::new(["$32=1", "ok", "error:20", "<Hold:0|MPos:0,0,0|Ln:2>"].map(str::to_owned));
-    let mut dev_cancel = DeviceConnection::new(fake_cancel_err);
+    let mut dev_cancel = DeviceConnection::new(fake_cancel_err.clone());
     dev_cancel.handshake().unwrap();
     let cancel_err = dev_cancel.cancel().unwrap_err();
     assert!(cancel_err.contains("error:20"), "{cancel_err}");
+    assert!(
+        fake_cancel_err.realtime().contains(&0x18),
+        "停稳等待遇到 error:20 时仍须在实时通道写出 0x18：{:?}",
+        fake_cancel_err.realtime()
+    );
+    assert_eq!(fake_cancel_err.realtime(), vec![b'!', b'?', 0x18]);
 
     let fake_cancel_alarm =
         FakeGrbl::new(["$32=1", "ok", "<Alarm|MPos:0,0,0|Ln:2>"].map(str::to_owned));
-    let mut dev_cancel_alarm = DeviceConnection::new(fake_cancel_alarm);
+    let mut dev_cancel_alarm = DeviceConnection::new(fake_cancel_alarm.clone());
     dev_cancel_alarm.handshake().unwrap();
     let cancel_alarm_err = dev_cancel_alarm.cancel().unwrap_err();
     assert!(cancel_alarm_err.contains("报警"), "{cancel_alarm_err}");
+    assert!(
+        fake_cancel_alarm.realtime().contains(&0x18),
+        "停稳等待遇到 <Alarm> 时仍须在实时通道写出 0x18：{:?}",
+        fake_cancel_alarm.realtime()
+    );
+    assert_eq!(fake_cancel_alarm.realtime(), vec![b'!', b'?', 0x18]);
 }

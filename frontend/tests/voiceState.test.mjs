@@ -3328,7 +3328,8 @@ test("VD2/VD5 录制测试语料：状态切换、16k 重采样、时长/电平/
   assert.match(recSrc, /网上能找到就不用你录；唤醒词找不到时请录一次，长期复用/);
   assert.match(recSrc, /句子更新后旧录音会标“请重录”/);
   assert.doesNotMatch(recSrc, /默认不录也可用|无需你开口说话/);
-  assert.match(recSrc, /if\s*\(!active\)/);
+  assert.match(recSrc, /const visible = Boolean\(active && surfaceVisible\);/);
+  assert.match(recSrc, /if\s*\(!visible\)/);
   assert.match(recSrc, /stopPreviewAudio/);
   assert.match(recSrc, /BENCH_RECORDING_STALE_TEXT/);
   assert.match(recSrc, /is-unrecorded is-stale/);

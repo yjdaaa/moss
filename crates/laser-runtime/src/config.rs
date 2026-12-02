@@ -165,18 +165,51 @@ pub fn fusion_strict_from_env() -> Result<bool, String> {
     fusion_strict_from(|name| env::var(name).ok())
 }
 
+/// 桌面端切换 `MOSS_FUSION_STRICT` 前置门禁的拒绝原因。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StrictToggleError {
+    /// 已开启 `MOSS_GATEWAY_ENABLED`，禁止关闭严格模式。
+    GatewayRequiresStrict(String),
+    /// `.env` 文件无法读取、语法错误或配置了非法布尔值，保守拒绝关闭严格模式。
+    DotenvInvalid(String),
+}
+
+impl StrictToggleError {
+    pub fn code(&self) -> &'static str {
+        match self {
+            Self::GatewayRequiresStrict(_) => "strict_required_by_gateway",
+            Self::DotenvInvalid(_) => "strict_env_invalid",
+        }
+    }
+
+    pub fn message(&self) -> &str {
+        match self {
+            Self::GatewayRequiresStrict(msg) | Self::DotenvInvalid(msg) => msg,
+        }
+    }
+}
+
+impl std::fmt::Display for StrictToggleError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.message())
+    }
+}
+
 /// 从单个 `.env` 文件按 `dotenvy` 语法读取指定键（支持引号、`export` 前缀与行内 `#` 注释）。
-/// 同文件重复定义时取最后一条以对齐文本覆盖习惯；文件不存在返回 `Ok(None)`，语法错误返回 `Err`。
+/// 剥离文件开头的 UTF-8 BOM；同文件重复定义时与启动期 `dotenvy`（`Iter::load`）一致取第一次出现；
+/// 文件不存在返回 `Ok(None)`，全文件任意行存在语法错误返回 `Err`。
 pub fn read_dotenv_var(path: &Path, key: &str) -> Result<Option<String>, String> {
     if !path.is_file() {
         return Ok(None);
     }
-    let iter = dotenvy::from_path_iter(path)
-        .map_err(|error| format!("读取 {} 失败：{error}", path.display()))?;
+    let raw = std::fs::read(path)
+        .map_err(|error| format!("读取 .env 文件失败（{}）：{error}", path.display()))?;
+    let bytes = raw.strip_prefix("\u{feff}".as_bytes()).unwrap_or(&raw);
     let mut found = None;
-    for item in iter {
-        let (k, v) = item.map_err(|error| format!("解析 {} 失败：{error}", path.display()))?;
-        if k == key {
+    for item in dotenvy::from_read_iter(bytes) {
+        let (k, v) =
+            item.map_err(|error| format!(".env 文件格式有误（{}）：{error}", path.display()))?;
+        if found.is_none() && k == key {
             found = Some(v);
         }
     }
@@ -187,13 +220,13 @@ pub fn read_dotenv_var(path: &Path, key: &str) -> Result<Option<String>, String>
 /// 开启严格模式（`enabled = true`）始终放行；关闭严格模式（`enabled = false`）时，
 /// 依次校验当前运行期有效配置（`process_gateway` > `start_dir` 祖先首个 `.env` > `runtime_env`）、
 /// 下次启动 `.env` 优先级链以及即将写入的 `runtime_env` 本身，任一处开启了 `MOSS_GATEWAY_ENABLED`
-/// （或写了非法布尔值）均拒绝关闭，防止运行期违背安全契约或下次启动自锁。
+/// （或 `.env` 语法错误 / 写了非法布尔值）均拒绝关闭，防止运行期违背安全契约或下次启动自锁。
 pub fn validate_fusion_strict_toggle(
     enabled: bool,
     process_gateway: Option<String>,
     start_dir: Option<&Path>,
     runtime_env: &Path,
-) -> Result<(), String> {
+) -> Result<(), StrictToggleError> {
     if enabled {
         return Ok(());
     }
@@ -202,7 +235,8 @@ pub fn validate_fusion_strict_toggle(
         for ancestor in dir.ancestors() {
             let candidate = ancestor.join(".env");
             if candidate.is_file() {
-                found = read_dotenv_var(&candidate, "MOSS_GATEWAY_ENABLED")?;
+                found = read_dotenv_var(&candidate, "MOSS_GATEWAY_ENABLED")
+                    .map_err(StrictToggleError::DotenvInvalid)?;
                 break;
             }
         }
@@ -210,7 +244,8 @@ pub fn validate_fusion_strict_toggle(
     } else {
         None
     };
-    let runtime_dotenv_gateway = read_dotenv_var(runtime_env, "MOSS_GATEWAY_ENABLED")?;
+    let runtime_dotenv_gateway = read_dotenv_var(runtime_env, "MOSS_GATEWAY_ENABLED")
+        .map_err(StrictToggleError::DotenvInvalid)?;
 
     let effective_current = process_gateway
         .or_else(|| startup_dotenv_gateway.clone())
@@ -218,11 +253,16 @@ pub fn validate_fusion_strict_toggle(
     let next_startup = startup_dotenv_gateway.or_else(|| runtime_dotenv_gateway.clone());
 
     for candidate in [effective_current, next_startup, runtime_dotenv_gateway] {
-        fusion_strict_from(|name| match name {
-            "MOSS_FUSION_STRICT" => Some("false".into()),
-            "MOSS_GATEWAY_ENABLED" => candidate.clone(),
-            _ => None,
-        })?;
+        let gateway = parse_bool_setting("MOSS_GATEWAY_ENABLED", candidate)
+            .map_err(|error| {
+                StrictToggleError::DotenvInvalid(format!(".env 文件格式有误：{error}"))
+            })?
+            .unwrap_or(false);
+        if gateway {
+            return Err(StrictToggleError::GatewayRequiresStrict(
+                "已开启 MOSS_GATEWAY_ENABLED，必须同时设置 MOSS_FUSION_STRICT=true".into(),
+            ));
+        }
     }
     Ok(())
 }
@@ -411,9 +451,50 @@ mod tests {
         // 运行目录 .env 自身开启网关：即使当前工作目录 .env 写 false，也不得向运行目录写入自相矛盾的 STRICT=false
         std::fs::write(&start_env, "MOSS_GATEWAY_ENABLED=false\n").unwrap();
         std::fs::write(&runtime_env, "MOSS_GATEWAY_ENABLED=true\n").unwrap();
-        assert!(
+        let gw_err =
             validate_fusion_strict_toggle(false, None, Some(start_dir.path()), &runtime_env)
-                .is_err()
+                .unwrap_err();
+        assert_eq!(gw_err.code(), "strict_required_by_gateway");
+    }
+
+    #[test]
+    fn read_dotenv_var_takes_first_match_strips_bom_and_flags_syntax_errors() {
+        let dir = tempfile::tempdir().unwrap();
+        let env_path = dir.path().join(".env");
+
+        // 1. 同文件重复定义：与启动期 dotenvy Iter::load 一致，保留第一次出现的值
+        std::fs::write(
+            &env_path,
+            "MOSS_GATEWAY_ENABLED=true\nMOSS_GATEWAY_ENABLED=false\n",
+        )
+        .unwrap();
+        assert_eq!(
+            read_dotenv_var(&env_path, "MOSS_GATEWAY_ENABLED").unwrap(),
+            Some("true".to_owned())
+        );
+        let dup_err = validate_fusion_strict_toggle(false, None, None, &env_path).unwrap_err();
+        assert_eq!(dup_err.code(), "strict_required_by_gateway");
+
+        // 2. 文件开头带 UTF-8 BOM：首行键名正常识别
+        std::fs::write(&env_path, "\u{feff}MOSS_GATEWAY_ENABLED=true\n").unwrap();
+        assert_eq!(
+            read_dotenv_var(&env_path, "MOSS_GATEWAY_ENABLED").unwrap(),
+            Some("true".to_owned())
+        );
+        let bom_err = validate_fusion_strict_toggle(false, None, None, &env_path).unwrap_err();
+        assert_eq!(bom_err.code(), "strict_required_by_gateway");
+
+        // 3. .env 存在语法错误：拒绝关闭严格模式，且返回明确说明 .env 文件格式有误的错误码与文案
+        std::fs::write(
+            &env_path,
+            "MOSS_GATEWAY_ENABLED=false\nBROKEN=\"unterminated\n",
+        )
+        .unwrap();
+        let syntax_err = validate_fusion_strict_toggle(false, None, None, &env_path).unwrap_err();
+        assert_eq!(syntax_err.code(), "strict_env_invalid");
+        assert!(
+            syntax_err.message().contains(".env 文件格式有误"),
+            "{syntax_err}"
         );
     }
 }

@@ -185,29 +185,61 @@ export function isDrawConnectionOk(form, result) {
 }
 
 /**
- * 构造创作画板走边框请求载荷：统一附带 `relative_to_head: true`，
- * 与画板正式雕刻刀路开头的 `G92 X0 Y0 Z0`（以激光头当前位置为左下角起点）保持同一参照系。
+ * 橡皮筋走边框外轮廓相对预览外接框 `frame_mm` 允许的最大双向扫描偏移余量（mm）。
+ * 与服务端 `crates/laser-api/src/safe_action.rs::HULL_SCAN_OFFSET_SLACK_MM`（2.1 mm = 2.0 mm + 0.1 mm 浮点容差）严格对齐。
  */
-export function buildDrawFramingPayload(form, width, height, outline = null, frame = null) {
-  // 优先采用后端计算的 frame_mm（含两点对位或光栅越界余量）；若附带紧贴外轮廓，同步扩展外接包络防止越界 400
-  const box = frame
+export const HULL_SCAN_OFFSET_SLACK_MM = 2.1;
+
+function resolveDrawBaseFrameBox(width, height, frame = null) {
+  return frame
     ? { min_x: frame.min_x, min_y: frame.min_y, max_x: frame.max_x, max_y: frame.max_y }
     : { min_x: 0, min_y: 0, max_x: Number(width) || 100, max_y: Number(height) || 100 };
+}
+
+/**
+ * 校验走边框外轮廓是否全部落在基准包络外扩 `HULL_SCAN_OFFSET_SLACK_MM`（2.1 mm）以内。
+ * 超出上限或含非法坐标时返回明确拦截提示；正常时返回 `null`。
+ */
+export function drawFramingOutlineError(width, height, outline = null, frame = null) {
   const validOutline = Array.isArray(outline) && outline.length >= 3 ? outline : null;
-  if (validOutline) {
+  if (!validOutline) return null;
+  const base = resolveDrawBaseFrameBox(width, height, frame);
+  const minAllowedX = base.min_x - HULL_SCAN_OFFSET_SLACK_MM;
+  const maxAllowedX = base.max_x + HULL_SCAN_OFFSET_SLACK_MM;
+  const minAllowedY = base.min_y - HULL_SCAN_OFFSET_SLACK_MM;
+  const maxAllowedY = base.max_y + HULL_SCAN_OFFSET_SLACK_MM;
+  for (const pt of validOutline) {
+    if (!Array.isArray(pt) || pt.length < 2) {
+      return "走边框外轮廓坐标格式无效，请重新生成预览后再试";
+    }
+    const px = Number(pt[0]);
+    const py = Number(pt[1]);
+    if (!Number.isFinite(px) || !Number.isFinite(py)) {
+      return "走边框外轮廓包含非法数值，请重新生成预览后再试";
+    }
+    if (px < minAllowedX || px > maxAllowedX || py < minAllowedY || py > maxAllowedY) {
+      return `外轮廓超出预览边框超过 ${HULL_SCAN_OFFSET_SLACK_MM} mm，已阻止走边框，请重新生成预览`;
+    }
+  }
+  return null;
+}
+
+/**
+ * 构造创作画板走边框请求载荷：统一附带 `relative_to_head: true`，
+ * 与画板正式雕刻刀路开头的 `G92 X0 Y0 Z0`（以激光头当前位置为左下角起点）保持同一参照系。
+ * 附带外轮廓时仅在超出基准框不超过 `HULL_SCAN_OFFSET_SLACK_MM`（2.1 mm）的前提下同步扩包络；超出更多时不放大，交由前端阻断或服务端 400 拒绝。
+ */
+export function buildDrawFramingPayload(form, width, height, outline = null, frame = null) {
+  const box = resolveDrawBaseFrameBox(width, height, frame);
+  const validOutline = Array.isArray(outline) && outline.length >= 3 ? outline : null;
+  if (validOutline && !drawFramingOutlineError(width, height, validOutline, frame)) {
     for (const pt of validOutline) {
-      if (Array.isArray(pt) && pt.length >= 2) {
-        const px = Number(pt[0]);
-        const py = Number(pt[1]);
-        if (Number.isFinite(px)) {
-          box.min_x = Math.min(box.min_x, px);
-          box.max_x = Math.max(box.max_x, px);
-        }
-        if (Number.isFinite(py)) {
-          box.min_y = Math.min(box.min_y, py);
-          box.max_y = Math.max(box.max_y, py);
-        }
-      }
+      const px = Number(pt[0]);
+      const py = Number(pt[1]);
+      box.min_x = Math.min(box.min_x, px);
+      box.max_x = Math.max(box.max_x, px);
+      box.min_y = Math.min(box.min_y, py);
+      box.max_y = Math.max(box.max_y, py);
     }
   }
   return {

@@ -36,6 +36,7 @@ export function AiBenchAssistantCard({
   const [copiedKind, setCopiedKind] = useState("");
   const [issueNote, setIssueNote] = useState("");
   const [stoppingId, setStoppingId] = useState("");
+  const [advancedOpen, setAdvancedOpen] = useState(false);
   const copyTimerRef = useRef(null);
 
   useEffect(() => () => {
@@ -285,7 +286,11 @@ export function AiBenchAssistantCard({
             </div>
 
             {/* 3. 默认折叠的“高级”分组：外放全链路提示词、网上真人语音、13 句标准语料录音台、合成横评 */}
-            <details className="voice-fold ai-bench-optional-fold" id="voice-ai-bench-advanced-fold">
+            <details
+              className="voice-fold ai-bench-optional-fold"
+              id="voice-ai-bench-advanced-fold"
+              onToggle={(e) => setAdvancedOpen(Boolean(e.currentTarget.open))}
+            >
               <summary>
                 <span className="ai-bench-optional-fold-title">
                   高级：外放全链路联调、网上真人语音、13 句标准语料录音台与合成横评
@@ -333,7 +338,7 @@ export function AiBenchAssistantCard({
                   </button>
                 </div>
                 <div id="voice-bench-recordings-fold">
-                  <BenchRecordingsSection builtin={builtin} active={active} />
+                  <BenchRecordingsSection builtin={builtin} active={Boolean(active && advancedOpen)} />
                 </div>
               </div>
             </details>

@@ -93,6 +93,7 @@ function LiveDebugTracesInner({ builtin }) {
 
   useEffect(() => {
     if (!surfaceVisible) {
+      pendingAutoPlayKeyRef.current = "";
       audioElsRef.current.forEach((el) => {
         try {
           if (el && !el.paused) el.pause();
@@ -111,6 +112,10 @@ function LiveDebugTracesInner({ builtin }) {
   useEffect(() => {
     const key = pendingAutoPlayKeyRef.current;
     if (!key || !audioUrls[key]) return;
+    if (!surfaceVisible) {
+      pendingAutoPlayKeyRef.current = "";
+      return;
+    }
     const el = audioElsRef.current.get(key);
     if (!el) return;
     pendingAutoPlayKeyRef.current = "";
@@ -120,7 +125,7 @@ function LiveDebugTracesInner({ builtin }) {
     } catch {
       // 浏览器自动播放受限时保留手动控件
     }
-  }, [audioUrls]);
+  }, [audioUrls, surfaceVisible]);
 
   const deviceLabel = (deviceId) => {
     if (!deviceId) return "";
