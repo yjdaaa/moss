@@ -163,6 +163,12 @@ cd apps/desktop/src-tauri
 cargo tauri android build --target aarch64 --apk
 ```
 
+## Interface Overview
+
+![MOSS Interface Overview: CNC Workbench, 3D Digital Twin, Creative Drawpad, and Built-in Xiaozhi Voice Center](./assets/moss-interface-overview.png)
+
+Live desktop views across the CNC Workbench (`/`), Three.js 3D Digital Twin (`/twin`), Excalidraw and SVG/DXF Creative Drawpad (`/draw`), and Built-in Xiaozhi Voice Center (`/voice`).
+
 ## Verification
 
 Use the unified verification runner `scripts/verify.mjs` from the repository root, or invoke individual test suites directly:

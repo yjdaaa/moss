@@ -163,6 +163,12 @@ cd apps/desktop/src-tauri
 cargo tauri android build --target aarch64 --apk
 ```
 
+## 界面总览
+
+![MOSS 界面总览：雕刻工作台、3D 数字孪生舱、创意画板与内置小智语音中心](./assets/moss-interface-overview.png)
+
+桌面端四大核心视图实拍：雕刻工作台（`/`）、Three.js 三维数字孪生舱（`/twin`）、Excalidraw 与 SVG/DXF 创意画板（`/draw`）以及内置小智语音中心（`/voice`）。
+
 ## 自动化验证
 
 在仓库根目录优先通过统一入口 `scripts/verify.mjs` 按改动范围跑检查，也可以单独运行各测试集：
