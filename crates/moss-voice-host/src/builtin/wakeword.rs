@@ -515,14 +515,16 @@ impl BuiltinVoice {
             Some("custom") => "custom",
             _ => "default",
         };
-        // 先记下这次尝试，失败也不会每 20 秒重推、反复重启设备
-        let _ = moss_voice::settings::update_voice(&self.settings_file(), |s| {
-            s.builtin_device_prefs
-                .entry(device_id.clone())
-                .or_default()
-                .screen_pack_auto_at = Some(now);
-            Ok(())
-        });
+        // 先记下这次尝试，失败也不会每 20 秒重推、反复重启设备；若设备刚被移除/撤销则直接放弃
+        if self
+            .update_allowed_device_prefs(&device_id, |entry| {
+                entry.screen_pack_auto_at = Some(now);
+            })
+            .ok()
+            != Some(true)
+        {
+            return None;
+        }
         let record = match self.push_device_assets(&device_id, target, true) {
             Ok(size) => EventRecord::info(
                 DiagCategory::Firmware,
@@ -641,22 +643,15 @@ impl BuiltinVoice {
                 .map_err(|e| CenterError::new("wakeword_device_unsupported", 409, e))?;
         }
         let wake_target = Some(target_name.to_owned());
-        moss_voice::settings::update_voice(&self.settings_file(), |s| {
-            let entry = s
-                .builtin_device_prefs
-                .entry(device_id.to_owned())
-                .or_default();
-            entry.screen_pack_pending = Some(marker.clone());
-            entry.screen_pack_pending_at = Some(
-                std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map(|d| d.as_secs())
-                    .unwrap_or(0),
-            );
-            entry.wake_target = wake_target.clone();
-            Ok(())
-        })
-        .map_err(|msg| CenterError::new("voice_settings_write_failed", 500, msg))?;
+        let pending_at = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        self.update_allowed_device_prefs(device_id, |entry| {
+            entry.screen_pack_pending = Some(marker);
+            entry.screen_pack_pending_at = Some(pending_at);
+            entry.wake_target = wake_target;
+        })?;
         Ok(size)
     }
 

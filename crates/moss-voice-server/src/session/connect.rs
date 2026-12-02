@@ -564,6 +564,8 @@ pub(crate) async fn serve_session(
     shared
         .state
         .event_in_flow(disconnect_event(&device_id, &reason), flow.clone());
+    // 先完成在线会话清理与断线警告事件写入再析构 `session`，确保桌面调用方被唤醒时状态与诊断事件均已就位
+    drop(session);
     let _ = socket.send(Message::Close(None)).await;
 }
 
@@ -578,6 +580,14 @@ fn disconnect_event(device_id: &str, reason: &str) -> EventRecord {
         )
         .hint("检查设备供电和 Wi-Fi 信号；设备会自动重连，频繁出现就把设备挪近路由器")
         .detail(reason),
+        "心跳超时，设备无响应" | "设备无响应（可能已断电或断开 Wi-Fi）" => {
+            EventRecord::warn(
+                DiagCategory::Device,
+                format!("设备 {device_id} 已断开：{reason}（{likely}）"),
+            )
+            .hint("检查设备是否断电或断开 Wi-Fi；通电恢复网络后设备会自动重连")
+            .detail(reason)
+        }
         "发送失败" => EventRecord::warn(
             DiagCategory::Device,
             format!("设备 {device_id} 已断开：向设备发数据失败，连接已经断了（{likely}）"),

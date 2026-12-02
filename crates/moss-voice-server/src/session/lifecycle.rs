@@ -30,6 +30,26 @@ impl<'a> Session<'a> {
             timing.voice_to_voice_ms = voice_to_voice_ms;
             timing.prompt_tokens = turn.prompt_tokens;
             timing.cached_prompt_tokens = turn.cached_prompt_tokens;
+            if turn.tts_fallback_before_first_audio {
+                for label in &mut timing.models {
+                    if label.starts_with("TTS:") {
+                        *label = "TTS:fallback".into();
+                    }
+                }
+            }
+            if turn.llm_fallback_before_first_audio {
+                for label in &mut timing.models {
+                    if label.starts_with("LLM:") {
+                        *label = "LLM:fallback".into();
+                    }
+                }
+            }
+            timing.simulated |= turn.simulated
+                || turn.digital_audio
+                || turn.bench_window
+                || self
+                    .shared
+                    .is_bench_window_active_for_session(self.device_id, self.session_id);
             let turn_no = timing.turn;
             let stages_snapshot = timing.stages.clone();
             self.shared
@@ -267,6 +287,7 @@ impl<'a> Session<'a> {
                 last_loud: None,
                 last_utterance: None,
                 last_utterance_bench_window: false,
+                last_silenced_utterance: None,
             },
             bg: BackgroundQueryState::default(),
             screen: SessionScreenState::default(),
@@ -310,7 +331,45 @@ impl<'a> Session<'a> {
             pending_timers: VecDeque::new(),
             speaking_timer_turn: None,
             tts_prefetch_disabled: Arc::new(crate::conversation::TtsPrefetchGate::default()),
+            last_inbound: Instant::now(),
+            probe_sent_at: None,
+            probe_deadline: None,
+            pending_ws_ack: Vec::new(),
         })
+    }
+
+    pub(super) fn note_inbound(&mut self) {
+        self.last_inbound = Instant::now();
+        self.probe_sent_at = None;
+        self.probe_deadline = None;
+        for (ack, _) in self.pending_ws_ack.drain(..) {
+            let _ = ack.send(Ok(()));
+        }
+    }
+
+    fn sync_link_inbound(&mut self, socket: &crate::link::Link) {
+        if let Some(link_at) = socket.last_link_inbound()
+            && link_at > self.last_inbound
+        {
+            self.last_inbound = link_at;
+        }
+        if self
+            .probe_sent_at
+            .is_some_and(|sent| self.last_inbound >= sent)
+        {
+            self.probe_sent_at = None;
+            self.probe_deadline = None;
+        }
+    }
+
+    fn can_probe_liveness(&self) -> bool {
+        if self.shared.config.liveness_probe_interval >= Duration::from_secs(86_400) {
+            return false;
+        }
+        if !self.mqtt {
+            return true;
+        }
+        self.device_mcp.as_ref().is_some_and(|d| d.initialized)
     }
 
     /// VC2/VC3 记录上行音频帧音量（0..=100）：同时维护最近 3 秒滑动峰值与本轮拾音峰值。
@@ -572,12 +631,18 @@ impl<'a> Session<'a> {
                 }
             }
         } else {
-            // n57: structured extraction replaces the NV10 whole-summary rewrite once it is on.
-            let extracting = conversation
+            // n57 / n203: structured NV19 retrieval or extraction replaces the NV10 whole-summary
+            // rewrite; never run background summary LLM calls into `voice_memory` when NV19
+            // retrieval already suppresses reading it.
+            let nv19_active = conversation
                 .context_extraction
                 .as_ref()
-                .is_some_and(|e| e.extractor.enabled());
-            if let Some(memory) = conversation.memory.as_ref().filter(|_| !extracting)
+                .is_some_and(|e| e.extractor.enabled())
+                || conversation
+                    .context_retrieval
+                    .as_ref()
+                    .is_some_and(|r| r.retriever.enabled());
+            if let Some(memory) = conversation.memory.as_ref().filter(|_| !nv19_active)
                 && !self.memory_history.is_empty()
             {
                 memory.queue_summary(
@@ -650,6 +715,7 @@ impl<'a> Session<'a> {
         self.memory_history.clear();
         self.last_repeatable_reply = None;
         self.last_verified_person = None;
+        self.listen.last_silenced_utterance = None;
         self.tts_prefetch_disabled.reset();
         self.event(format!("这一轮对话结束（{reason}），设备保持常连在线"));
         Ok(())
@@ -828,7 +894,12 @@ impl<'a> Session<'a> {
             && self.permission.load(std::sync::atomic::Ordering::Acquire)
             && !matches!(
                 reason,
-                "设备关闭了连接" | "连接出错" | "发送失败" | "设备授权已撤销"
+                "设备关闭了连接"
+                    | "连接出错"
+                    | "发送失败"
+                    | "设备授权已撤销"
+                    | "心跳超时，设备无响应"
+                    | "设备无响应（可能已断电或断开 Wi-Fi）"
             );
         while let Some(timer) = self.pending_timers.pop_front() {
             if can_alert {
@@ -883,8 +954,40 @@ impl<'a> Session<'a> {
             if *shutdown.borrow() {
                 return "内置语音服务已停止".into();
             }
-            self.prune_stalled_device_mcp();
-            let mcp_pending_deadline = self.device_mcp.as_ref().and_then(DeviceMcp::next_expiry);
+            self.sync_link_inbound(socket);
+            let now = Instant::now();
+            if self
+                .device_mcp
+                .as_ref()
+                .is_some_and(|d| d.has_expired_control(now))
+                || self
+                    .pending_ws_ack
+                    .iter()
+                    .any(|(_, deadline)| now >= *deadline)
+            {
+                return "设备无响应（可能已断电或断开 Wi-Fi）".into();
+            }
+            if self.probe_deadline.is_some_and(|deadline| now >= deadline) {
+                return "心跳超时，设备无响应".into();
+            }
+            if self.prune_stalled_device_mcp() {
+                return "设备无响应（可能已断电或断开 Wi-Fi）".into();
+            }
+            let mcp_pending_deadline = match (
+                self.device_mcp.as_ref().and_then(DeviceMcp::next_expiry),
+                self.pending_ws_ack.iter().map(|(_, dl)| *dl).min(),
+            ) {
+                (Some(a), Some(b)) => Some(a.min(b)),
+                (Some(a), None) => Some(a),
+                (None, b) => b,
+            };
+            let probe_wake = if let Some(deadline) = self.probe_deadline {
+                Some(deadline)
+            } else if self.can_probe_liveness() {
+                Some(self.last_inbound + self.shared.config.liveness_probe_interval)
+            } else {
+                None
+            };
             let deadline = match &self.phase {
                 Phase::Speaking { next, .. } => *next,
                 // 对话任务有自己的超时（识别 / 合成 30 秒，大模型 120 秒），等待期间不算空闲
@@ -967,10 +1070,20 @@ impl<'a> Session<'a> {
                 event = next_turn_event(&mut self.turn) => self.on_turn_event(socket, event).await,
                 interim = next_listening_interim(&mut self.phase) => self.on_interim(socket, interim).await,
                 incoming = socket.recv() => match incoming {
-                    Some(Ok(Message::Binary(data))) => self.on_binary(socket, &data).await,
-                    Some(Ok(Message::Text(text))) => self.on_text(socket, text.as_str()).await,
-                    Some(Ok(Message::Close(_))) | None => return "设备关闭了连接".into(),
-                    Some(Ok(_)) => Ok(()),
+                    Some(Ok(Message::Binary(data))) => {
+                        self.note_inbound();
+                        self.on_binary(socket, &data).await
+                    }
+                    Some(Ok(Message::Text(text))) => {
+                        self.note_inbound();
+                        self.on_text(socket, text.as_str()).await
+                    }
+                    Some(Ok(Message::Close(_))) => return "设备关闭了连接".into(),
+                    None => return socket.close_reason().into(),
+                    Some(Ok(_)) => {
+                        self.note_inbound();
+                        Ok(())
+                    }
                     Some(Err(_)) => return "连接出错".into(),
                 },
                 (paused_at, outcome) = next_listening_hold_check(&mut self.listen.hold_check) => self.on_hold_check_done(socket, paused_at, outcome).await,
@@ -1030,8 +1143,40 @@ impl<'a> Session<'a> {
                         None => std::future::pending().await,
                     }
                 } => {
-                    self.prune_stalled_device_mcp();
+                    let now = Instant::now();
+                    if self
+                        .device_mcp
+                        .as_ref()
+                        .is_some_and(|d| d.has_expired_control(now))
+                        || self
+                            .pending_ws_ack
+                            .iter()
+                            .any(|(_, deadline)| now >= *deadline)
+                        || self.prune_stalled_device_mcp()
+                    {
+                        return "设备无响应（可能已断电或断开 Wi-Fi）".into();
+                    }
                     Ok(())
+                },
+                _ = async {
+                    match probe_wake {
+                        Some(at) => tokio::time::sleep_until(at).await,
+                        None => std::future::pending().await,
+                    }
+                } => {
+                    self.sync_link_inbound(socket);
+                    let now = Instant::now();
+                    if self.probe_deadline.is_some_and(|deadline| now >= deadline) {
+                        return "心跳超时，设备无响应".into();
+                    }
+                    if self.probe_deadline.is_none()
+                        && self.can_probe_liveness()
+                        && now >= self.last_inbound + self.shared.config.liveness_probe_interval
+                    {
+                        self.send_liveness_probe(socket).await
+                    } else {
+                        Ok(())
+                    }
                 },
                 _ = async {
                     match report_deadline {

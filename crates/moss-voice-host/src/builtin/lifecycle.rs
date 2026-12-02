@@ -105,6 +105,13 @@ impl moss_voice_providers::local::HelperObserver for TraceHelperObserver {
 pub fn init(host: Option<Arc<laser_host::HostApplication>>) -> BuiltinState {
     BuiltinState(host.map(|host| {
             let diagnostics = moss_voice_server::DiagnosticsLog::new();
+            let scheme_latencies = SchemeLatencyStore::load(&host.runtime_root.path);
+            {
+                let sink = scheme_latencies.clone();
+                diagnostics.set_timing_observer(Arc::new(move |timing| {
+                    sink.record_real_turn(timing);
+                }));
+            }
             if let Some(trace) = host.api_service.process_trace() {
                 diagnostics.set_process_trace(trace.clone());
                 moss_voice_providers::local::set_helper_observer(Some(Arc::new(
@@ -326,6 +333,7 @@ pub fn init(host: Option<Arc<laser_host::HostApplication>>) -> BuiltinState {
             }
             let initial_local = initial_settings.builtin_local;
             let initial_chat_log = initial_local.chat_log_enabled;
+            let initial_llm_web_search = initial_settings.builtin_plugins.llm_web_search;
             let persona = Arc::new(PersonaSwitch::new(
                 persona_config(&initial_local),
                 Some(Arc::new(DesktopPersonaStore {
@@ -344,10 +352,14 @@ pub fn init(host: Option<Arc<laser_host::HostApplication>>) -> BuiltinState {
                 lifecycle: Mutex::new(()),
                 server: Arc::new(Mutex::new(None)),
                 debug_trace_enabled: Arc::new(std::sync::atomic::AtomicBool::new(initial_chat_log)),
+                llm_web_search_enabled: Arc::new(std::sync::atomic::AtomicBool::new(
+                    initial_llm_web_search,
+                )),
                 chat_log_epoch: Arc::new(std::sync::atomic::AtomicU64::new(0)),
                 debug_inject: Arc::new(Mutex::new(DebugInjectRuntime::default())),
                 last_error: Mutex::new(None),
                 diagnostics,
+                scheme_latencies,
                 music_warning: Mutex::new(None),
                 speaker_warning: Mutex::new(None),
                 tts_warning: Mutex::new(None),

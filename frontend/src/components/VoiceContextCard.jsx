@@ -121,7 +121,9 @@ export default function VoiceContextCard() {
     }
   };
 
-  const memoryEnabled = Boolean(status?.retrieval || status?.extraction);
+  const memoryEnabled = Boolean(status?.retrieval && status?.extraction);
+  const retrievalOnly = Boolean(status?.retrieval && !status?.extraction);
+  const extractionOnly = Boolean(status?.extraction && !status?.retrieval);
   const writableOptions = scopeOptions(status).filter((o) => o.kind === "device" || o.kind === "person");
   const selectedScope = parseKey(scopeKey) || writableOptions[0] || null;
   const multiScope = writableOptions.length > 1;
@@ -179,7 +181,7 @@ export default function VoiceContextCard() {
     <section className="voice-card" aria-label="对话记忆">
       <h3>对话记忆</h3>
       <p>
-        对小智说“记住我常切 3mm 椴木板”“以后回答简短点”即可实时记住，改口时会自动替换旧习惯。内容只保存在本机，自动拦截密码、密钥、网址、审批与 G-code，不能授权任何设备操作。
+        对小智说“记住我常切 3mm 椴木板”“默认用 3mm 椴木”“以后回答简短点”即可实时记住，改口时会自动替换旧习惯。内容只保存在本机，自动拦截密码、密钥、网址、审批与 G-code，不能授权任何设备操作。
       </p>
       {error && <p role="alert">{error}</p>}
       {status && (
@@ -194,6 +196,26 @@ export default function VoiceContextCard() {
             />
             <span>让小智记住我的习惯（默认关闭）</span>
           </label>
+          {!memoryEnabled && (retrievalOnly || extractionOnly || rows.length > 0) && (
+            <p className="voice-muted" id="context-memory-inactive-hint">
+              {retrievalOnly
+                ? "当前仅读取下方已保存内容，尚未开启对话自动记忆；勾选上方开关后，小智会在聊天中自动记住你的习惯。"
+                : extractionOnly
+                  ? "当前已开启后台对话提取，但尚未开启对话时读取；可勾选上方开关补齐读取，或直接关闭后台提取。"
+                  : "上方开关未开启，小智对话时暂不参考下方已保存的内容。"}{" "}
+              {extractionOnly && (
+                <button
+                  type="button"
+                  className="btn btn-ghost voice-inline-btn"
+                  id="context-memory-stop-extraction"
+                  disabled={busy}
+                  onClick={() => void toggleMaster(false)}
+                >
+                  关闭后台提取
+                </button>
+              )}
+            </p>
+          )}
 
           {writableOptions.length === 0 ? (
             <p>暂无已允许的小智设备；在“设备”标签允许设备接入后，对话习惯会自动按设备记录，也可在此手动补充。</p>

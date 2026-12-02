@@ -1176,9 +1176,17 @@ fn resolve_gpt_sovits(section: Section, input: &SectionInput) -> Result<Resolved
     } else {
         model.to_owned()
     };
+    let is_indextts = model.eq_ignore_ascii_case("indextts");
     let voice = input.voice.trim().to_owned();
     if voice.is_empty() {
-        return Err("语音合成：请填写 N 卡端的参考音频路径（IndexTTS 可填 default）".into());
+        return Err(if is_indextts {
+            "语音合成：IndexTTS 需参考音频，启动服务挂上 --ref-audio（可用官方 examples 示例 .wav）时填 default 即可，否则填服务端 .wav 路径".into()
+        } else {
+            "语音合成：GPT-SoVITS 需填服务端参考 .wav 路径（可直接填角色包自带的参考 .wav 及下方原话）".into()
+        });
+    }
+    if !is_indextts && voice.eq_ignore_ascii_case("default") {
+        return Err("语音合成：GPT-SoVITS 不支持填 default，请填写服务端上的真实参考 .wav 路径（可直接用角色包自带音频与原话）".into());
     }
     if voice.len() > 512 || voice.chars().any(char::is_control) {
         return Err("语音合成：参考音频路径过长或包含非法字符".into());
@@ -4420,5 +4428,19 @@ mod tests {
             .unwrap();
         assert_eq!(ts_resolved.url, "http://100.64.0.2:9881/tts");
         assert_eq!(ts_resolved.model, "indextts");
+
+        // GPT-SoVITS 不支持填 default，空路径按引擎分别给出角色包或 --ref-audio 指引
+        let sovits_default_voice = SectionInput {
+            kind: ProviderKind::GptSovits,
+            url: "http://127.0.0.1:9880".into(),
+            model: "gpt-sovits".into(),
+            voice: "default".into(),
+            ..Default::default()
+        };
+        assert!(
+            resolve_builtin(Section::Tts, &sovits_default_voice)
+                .unwrap_err()
+                .contains("不支持填 default")
+        );
     }
 }

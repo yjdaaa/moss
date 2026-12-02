@@ -241,6 +241,23 @@ class BindHostAndAudioPathGuardTests(unittest.TestCase):
             self.assertIsNone(only_dir_ref)
             self.assertEqual(only_dir_root, tmp_path.resolve())
 
+            # 自带 voices/ 干声目录存在时自动挂载（优先 xiaoxiao.wav 作 default），且兼容 `voices/xxx.wav` 前缀映射
+            bundled = tmp_path / "voices"
+            bundled.mkdir()
+            yunxi = bundled / "yunxi.wav"
+            xiaoxiao = bundled / "xiaoxiao.wav"
+            yunxi.write_bytes(bridge.build_streaming_wav_header(24000) + b"\x00\x00" * 100)
+            xiaoxiao.write_bytes(bridge.build_streaming_wav_header(24000) + b"\x00\x00" * 100)
+
+            auto_ref, auto_root = bridge.resolve_startup_audio_paths("", "", bundled_voices_dir=bundled)
+            self.assertEqual(auto_ref, xiaoxiao.resolve())
+            self.assertEqual(auto_root, bundled.resolve())
+            self.assertEqual(bridge.resolve_ref_audio("default", auto_ref, auto_root), xiaoxiao.resolve())
+            self.assertEqual(bridge.resolve_ref_audio("yunxi.wav", auto_ref, auto_root), yunxi.resolve())
+            self.assertEqual(bridge.resolve_ref_audio("voices/yunxi.wav", auto_ref, auto_root), yunxi.resolve())
+            with self.assertRaises(PermissionError):
+                bridge.resolve_ref_audio("../prompt.wav", auto_ref, auto_root)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

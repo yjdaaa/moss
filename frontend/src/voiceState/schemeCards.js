@@ -1,4 +1,4 @@
-// 一键套用方案卡片：方案定义、下载进度聚合、按钮状态与本机实测缓存（内置语音技术书 n165）。
+// 一键套用方案卡片：方案定义、下载进度聚合、按钮状态与真机/试跑耗时记录（内置语音技术书 n165 / n199）。
 
 import { formatVoiceSeconds } from "./diagnostics.js";
 import { localModelView } from "./localModels.js";
@@ -7,19 +7,23 @@ import { CHAIN_FIRST_AUDIO_HINT } from "./pipelineTest.js";
 
 export const SCHEME_LATENCY_STORAGE_KEY = "moss_voice_scheme_latency_v1";
 export const SCHEME_NEED_DOWNLOAD_TEXT = "请先点一键使用下载";
+/** 真机实测滑动窗口：保留最近 10 轮有效对话，取窗口内最慢一轮（最大值）作稳妥基准，随新对话动态更新。 */
+export const SCHEME_REAL_WINDOW = 10;
+/** 已处理轮次去重表容量（严格大于后端 `DiagnosticsLog::MAX_TIMINGS = 50`，防止旧轮次挤出后倒灌重复写盘）。 */
+const MAX_SEEN_TURNS = 128;
 
 /**
  * 语音中心「本地模型」顶部的 4 张一键套用方案卡片。
- * 全部映射自 `crates/moss-voice/src/local_models.rs` 现有模型 ID，不改动用户当前选用的大模型。
+ * 全部映射自 `crates/moss-voice/src/local_models.rs` 现有本地模型 ID，大模型一律沿用上方当前配置；
+ * 不写死任何固定秒数或外部异构参考延迟，耗时完全以本机实际试跑与小智真机对话记录为准。
  */
 export const VOICE_SCHEME_CARDS = [
   {
     id: "moss_recommended",
-    title: "当前最稳 · MOSS 推荐",
+    title: "抗噪最稳 · MOSS 推荐",
     modelSegments: ["听：Silero v6.2 + 命令词抗噪", "识别：Qwen3-ASR", "说：Qwen3-TTS 1.7B", "大模型：沿用当前"],
     modelsLine: "听：Silero v6.2 + 命令词抗噪 · 识别：Qwen3-ASR · 说：Qwen3-TTS 1.7B · 大模型：沿用当前",
-    publishedSpeed: null,
-    realWorldNote: "小智真机实测（独显 + 云端大模型）：说完约 1.7 秒开口，开本地 Jev 约 2.4 秒",
+    sceneNote: "车间风扇气泵响也听得准、声音最自然；合成包约 2.3 GB，适合独显或 Apple 芯片电脑",
     vad: "silero_vad_v6",
     kws: "kws_zipformer_zh",
     asr: "qwen3_asr_0_6b",
@@ -27,10 +31,10 @@ export const VOICE_SCHEME_CARDS = [
   },
   {
     id: "echokit",
-    title: "全本地省钱",
+    title: "轻量省内存 · 老电脑友好",
     modelSegments: ["听：Silero v6.2", "识别：SenseVoice", "说：Kokoro", "大模型：沿用当前"],
     modelsLine: "听：Silero v6.2 · 识别：SenseVoice · 说：Kokoro · 大模型：沿用当前",
-    publishedSpeed: "用户反馈本机全本地约 0.7 秒开口（个例，非统一测试）",
+    sceneNote: "整套约 510 MB，核显或老电脑也能顺畅跑；持续机器大噪音下错字比 Qwen3-ASR 略多",
     vad: "silero_vad_v6",
     kws: null,
     asr: "sense_voice",
@@ -38,10 +42,10 @@ export const VOICE_SCHEME_CARDS = [
   },
   {
     id: "pipecat",
-    title: "边说边识别",
-    modelSegments: ["听：Silero v6.2", "识别：流式 Zipformer", "说：Kokoro", "大模型：沿用当前"],
-    modelsLine: "听：Silero v6.2 · 识别：流式 Zipformer · 说：Kokoro · 大模型：沿用当前",
-    publishedSpeed: "第三方测：云端组合约 0.41 秒开口（Deepgram+Claude+Cartesia，未公开测试方法）",
+    title: "边说边识别 · 快响应",
+    modelSegments: ["听：Silero v6.2", "识别：X-ASR 流式", "说：Kokoro", "大模型：沿用当前"],
+    modelsLine: "听：Silero v6.2 · 识别：X-ASR 流式 · 说：Kokoro · 大模型：沿用当前",
+    sceneNote: "说话同时增量出字、说完收尾快，兼顾车间抗噪；仅支持中英文",
     vad: "silero_vad_v6",
     kws: null,
     asr: "x_asr_streaming",
@@ -49,10 +53,10 @@ export const VOICE_SCHEME_CARDS = [
   },
   {
     id: "ten",
-    title: "轻量判停（TEN）",
-    modelSegments: ["听：TEN VAD", "识别：流式 Zipformer", "说：Kokoro", "大模型：沿用当前"],
-    modelsLine: "听：TEN VAD · 识别：流式 Zipformer · 说：Kokoro · 大模型：沿用当前",
-    publishedSpeed: "声网建议：识别 0.4～0.7 秒 + 大模型首字 0.25～1 秒（预算，非实测）",
+    title: "安静环境 · 超轻判停",
+    modelSegments: ["听：TEN-VAD", "识别：X-ASR 流式", "说：Kokoro", "大模型：沿用当前"],
+    modelsLine: "听：TEN-VAD · 识别：X-ASR 流式 · 说：Kokoro · 大模型：沿用当前",
+    sceneNote: "判停体积极小、安静房间切句灵敏；环境有敲击或风扇声建议选前两套",
     vad: "ten_vad",
     kws: null,
     asr: "x_asr_streaming",
@@ -60,44 +64,372 @@ export const VOICE_SCHEME_CARDS = [
   },
 ];
 
+function isFiniteNonNeg(v) {
+  return typeof v === "number" && Number.isFinite(v) && v >= 0;
+}
+
+function sanitizeSchemeLlmId(raw) {
+  const s = String(raw || "").trim();
+  if (!s || s.length > 120) return "";
+  if (/[\s\u0000-\u001f\u007f]/.test(s)) return "";
+  if (
+    s.includes("://") ||
+    s.includes("..") ||
+    /[?&=#\\@|]/.test(s) ||
+    s.startsWith("/") ||
+    s.startsWith("~") ||
+    /^[A-Za-z]:(?:$|[/\\])/.test(s)
+  ) {
+    return "";
+  }
+  const lower = s.toLowerCase();
+  if (lower === "fallback" || lower.startsWith("sk-") || lower.startsWith("bearer") || lower.includes("api_key")) {
+    return "";
+  }
+  if (/\b(?:\d{1,3}\.){3}\d{1,3}\b/.test(s)) {
+    return "";
+  }
+  return s;
+}
+
+function isComboStructuredKey(key) {
+  if (typeof key !== "string" || !key.includes("|")) return false;
+  const atIdx = key.indexOf("@");
+  const base = atIdx >= 0 ? key.slice(0, atIdx) : key;
+  const llm = atIdx >= 0 ? key.slice(atIdx + 1) : "";
+  if (base.split("|").length !== 4) return false;
+  if (atIdx >= 0 && !sanitizeSchemeLlmId(llm)) return false;
+  return true;
+}
+
+function stripLegacyBareKeys(map) {
+  if (!map || typeof map !== "object") return {};
+  const clean = {};
+  for (const [k, v] of Object.entries(map)) {
+    if (!isComboStructuredKey(k)) continue;
+    const rec = normalizeRecord(v);
+    if (rec) clean[k] = rec;
+  }
+  return clean;
+}
+
+function normalizeSamples(raw) {
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .filter(isFiniteNonNeg)
+    .map((v) => Math.round(v))
+    .slice(-SCHEME_REAL_WINDOW);
+}
+
+function normalizeRecord(entry) {
+  if (isFiniteNonNeg(entry)) {
+    return { realSamplesMs: [], realUpdatedAtMs: null, estimateMs: Math.round(entry), estimateUpdatedAtMs: null, seenTurns: [] };
+  }
+  if (!entry || typeof entry !== "object") return null;
+  const realSamplesMs = normalizeSamples(entry.realSamplesMs ?? entry.real_samples_ms);
+  const rawEst = entry.estimateMs ?? entry.estimate_ms ?? entry.firstAudioMs;
+  const estimateMs = isFiniteNonNeg(rawEst) ? Math.round(rawEst) : null;
+  const rawRealAt = entry.realUpdatedAtMs ?? entry.real_updated_at_ms;
+  const rawEstAt = entry.estimateUpdatedAtMs ?? entry.estimate_updated_at_ms;
+  const seenTurns = Array.isArray(entry.seenTurns) ? entry.seenTurns.map(String).slice(-MAX_SEEN_TURNS) : [];
+  if (realSamplesMs.length === 0 && estimateMs === null) return null;
+  return {
+    realSamplesMs,
+    realUpdatedAtMs: isFiniteNonNeg(rawRealAt) ? Math.round(rawRealAt) : null,
+    estimateMs,
+    estimateUpdatedAtMs: isFiniteNonNeg(rawEstAt) ? Math.round(rawEstAt) : null,
+    seenTurns,
+  };
+}
+
+export function activeSchemeLlmId(status) {
+  if (status?.local?.colab?.active) {
+    const colabModel = sanitizeSchemeLlmId(status?.local?.colab?.llm_model);
+    return colabModel ? `colab/${colabModel}` : "";
+  }
+  return sanitizeSchemeLlmId(status?.models?.llm?.model);
+}
+
+export function schemeBaseComboKey(scheme) {
+  const vad = scheme?.vad || "energy";
+  const kws = scheme?.vad && scheme?.kws ? scheme.kws : "-";
+  return `${vad}|${kws}|${scheme?.asr || ""}|${scheme?.tts || ""}`;
+}
+
+export function schemeComboKey(scheme, status = null) {
+  const base = schemeBaseComboKey(scheme);
+  const llm = activeSchemeLlmId(status);
+  return llm ? `${base}@${llm}` : base;
+}
+
 export function readSchemeLatencies(storage = globalThis.localStorage) {
   try {
     const raw = storage?.getItem?.(SCHEME_LATENCY_STORAGE_KEY);
     if (!raw) return {};
     const parsed = JSON.parse(raw);
     if (!parsed || typeof parsed !== "object") return {};
-    const clean = {};
-    for (const [id, entry] of Object.entries(parsed)) {
-      const ms = typeof entry === "number" ? entry : entry?.firstAudioMs;
-      if (typeof ms === "number" && Number.isFinite(ms) && ms >= 0) {
-        clean[id] = ms;
-      }
-    }
-    return clean;
+    return stripLegacyBareKeys(parsed);
   } catch {
     return {};
   }
 }
 
-export function writeSchemeLatency(schemeId, firstAudioMs, storage = globalThis.localStorage) {
-  const prev = readSchemeLatencies(storage);
-  if (!(typeof firstAudioMs === "number" && Number.isFinite(firstAudioMs) && firstAudioMs >= 0)) {
-    return prev;
-  }
-  const next = { ...prev, [schemeId]: Math.round(firstAudioMs) };
+function persistLatencyMap(map, storage = globalThis.localStorage) {
   try {
-    storage?.setItem?.(SCHEME_LATENCY_STORAGE_KEY, JSON.stringify(next));
+    storage?.setItem?.(SCHEME_LATENCY_STORAGE_KEY, JSON.stringify(map));
   } catch {
     // 浏览器存储不可用时仍保留内存态显示
+  }
+  return map;
+}
+
+export function writeSchemeLatency(schemeKey, firstAudioMs, storage = globalThis.localStorage, prevMap = null) {
+  const rawPrev = prevMap && typeof prevMap === "object" ? prevMap : readSchemeLatencies(storage);
+  if (!isComboStructuredKey(schemeKey) || !isFiniteNonNeg(firstAudioMs)) return rawPrev;
+  const prev = stripLegacyBareKeys(rawPrev);
+  const existing = normalizeRecord(prev[schemeKey]) || {
+    realSamplesMs: [],
+    realUpdatedAtMs: null,
+    estimateMs: null,
+    estimateUpdatedAtMs: null,
+    seenTurns: [],
+  };
+  const nowMs = Date.now();
+  const next = {
+    ...prev,
+    [schemeKey]: {
+      ...existing,
+      estimateMs: Math.round(firstAudioMs),
+      estimateUpdatedAtMs: Math.max(existing.estimateUpdatedAtMs || 0, nowMs),
+    },
+  };
+  return persistLatencyMap(next, storage);
+}
+
+export function writeSchemeRealSample(schemeKey, voiceToVoiceMs, storage = globalThis.localStorage, opts = {}) {
+  const rawPrev = opts.prevMap && typeof opts.prevMap === "object" ? opts.prevMap : readSchemeLatencies(storage);
+  if (!isComboStructuredKey(schemeKey) || !isFiniteNonNeg(voiceToVoiceMs)) return rawPrev;
+  const turnKey = opts.turnKey ? String(opts.turnKey) : "";
+  const rawExisting = normalizeRecord(rawPrev[schemeKey]);
+  if (turnKey && rawExisting?.seenTurns.includes(turnKey)) return rawPrev;
+  const prev = stripLegacyBareKeys(rawPrev);
+  const existing = rawExisting || {
+    realSamplesMs: [],
+    realUpdatedAtMs: null,
+    estimateMs: null,
+    estimateUpdatedAtMs: null,
+    seenTurns: [],
+  };
+  const realSamplesMs = [...existing.realSamplesMs, Math.round(voiceToVoiceMs)].slice(-SCHEME_REAL_WINDOW);
+  const seenTurns = turnKey ? [...existing.seenTurns, turnKey].slice(-MAX_SEEN_TURNS) : existing.seenTurns;
+  const rawAt = isFiniteNonNeg(opts.atMs) ? Math.round(opts.atMs) : Date.now();
+  const next = {
+    ...prev,
+    [schemeKey]: {
+      ...existing,
+      realSamplesMs,
+      realUpdatedAtMs: Math.max(existing.realUpdatedAtMs || 0, rawAt),
+      seenTurns,
+    },
+  };
+  return persistLatencyMap(next, storage);
+}
+
+function parseTimingComboKey(item) {
+  if (!item || item.simulated) return null;
+  const ms = item.voice_to_voice_ms;
+  if (!isFiniteNonNeg(ms)) return null;
+  const models = Array.isArray(item.models) ? item.models : [];
+  let vad = "";
+  let kws = "-";
+  let asr = "";
+  let tts = "";
+  let rawLlm = "";
+  let hasLlmTag = false;
+  for (const raw of models) {
+    const s = String(raw || "");
+    if (s.startsWith("VAD:")) vad = s.slice(4).trim();
+    else if (s.startsWith("Kws:")) kws = s.slice(4).trim() || "-";
+    else if (s.startsWith("ASR:")) asr = s.slice(4).trim();
+    else if (s.startsWith("TTS:")) tts = s.slice(4).trim();
+    else if (s.startsWith("LLM:")) {
+      hasLlmTag = true;
+      rawLlm = s.slice(4).trim();
+    }
+  }
+  if (!vad || !asr || !tts) return null;
+  const llm = sanitizeSchemeLlmId(rawLlm);
+  if (hasLlmTag && !llm) return null;
+  const base = `${vad}|${kws}|${asr}|${tts}`;
+  return {
+    base,
+    fullKey: llm ? `${base}@${llm}` : base,
+    llm,
+    ms: Math.round(ms),
+    atMs: isFiniteNonNeg(item.at_ms) ? Math.round(item.at_ms) : 0,
+    turnKey: `${item.session_id || ""}:${item.turn ?? ""}:${item.at_ms ?? ""}`,
+  };
+}
+
+/**
+ * 将 `status.timings` 中新增的真机有效对话轮次同步进前端本地记录表（无变化时原样返回原引用，避免重渲染）。
+ */
+export function syncSchemeLatenciesFromStatus(prevMap, status, storage = globalThis.localStorage) {
+  const current = prevMap && typeof prevMap === "object" ? prevMap : {};
+  const timings = Array.isArray(status?.timings) ? status.timings : [];
+  if (timings.length === 0) return current;
+  const validBaseSet = new Set(VOICE_SCHEME_CARDS.map((s) => schemeBaseComboKey(s)));
+  // timings 在后端按新 → 旧排列：每组 fullKey 仅取最新前 SCHEME_REAL_WINDOW 条，再按旧 → 新写入
+  const newestPerKey = new Map();
+  for (let i = 0; i < timings.length; i += 1) {
+    const parsed = parseTimingComboKey(timings[i]);
+    if (!parsed || !validBaseSet.has(parsed.base)) continue;
+    let bucket = newestPerKey.get(parsed.fullKey);
+    if (!bucket) {
+      bucket = [];
+      newestPerKey.set(parsed.fullKey, bucket);
+    }
+    if (bucket.length < SCHEME_REAL_WINDOW) {
+      bucket.push(parsed);
+    }
+  }
+  let next = current;
+  for (const [fullKey, newestFirst] of newestPerKey.entries()) {
+    for (let i = newestFirst.length - 1; i >= 0; i -= 1) {
+      const parsed = newestFirst[i];
+      next = writeSchemeRealSample(fullKey, parsed.ms, storage, {
+        prevMap: next,
+        turnKey: parsed.turnKey,
+        atMs: parsed.atMs || Date.now(),
+      });
+    }
   }
   return next;
 }
 
-export function schemeMeasuredText(firstAudioMs) {
-  if (typeof firstAudioMs === "number" && Number.isFinite(firstAudioMs) && firstAudioMs >= 0) {
-    return `这台电脑实测：约 ${formatVoiceSeconds(firstAudioMs)} 秒（估算）`;
+function resolveSchemeLatencyRecord(scheme, status, localMap) {
+  const base = schemeBaseComboKey(scheme);
+  const llm = activeSchemeLlmId(status);
+  const fullKey = llm ? `${base}@${llm}` : base;
+
+  const backendMap = status?.scheme_latencies && typeof status.scheme_latencies === "object"
+    ? status.scheme_latencies
+    : null;
+  let backendRec = backendMap ? normalizeRecord(backendMap[fullKey]) : null;
+  if (!backendRec && backendMap && !llm) {
+    let bestAt = -1;
+    for (const [k, v] of Object.entries(backendMap)) {
+      if (k === base || k.startsWith(`${base}@`)) {
+        const cand = normalizeRecord(v);
+        const at = Math.max(cand?.realUpdatedAtMs || 0, cand?.estimateUpdatedAtMs || 0);
+        if (cand && at > bestAt) {
+          bestAt = at;
+          backendRec = cand;
+        }
+      }
+    }
   }
-  return "这台电脑实测：还没测";
+
+  let localRec = null;
+  if (localMap && typeof localMap === "object") {
+    if (llm) {
+      // 已明确配置大模型时严格按当前大模型隔离读取，不回退无 @llm 的裸键或旧版 scheme.id
+      localRec = normalizeRecord(localMap[fullKey]);
+    } else {
+      localRec = normalizeRecord(localMap[base]);
+      if (!localRec) {
+        let bestAt = -1;
+        for (const [k, v] of Object.entries(localMap)) {
+          if (k.startsWith(`${base}@`)) {
+            const cand = normalizeRecord(v);
+            const at = Math.max(cand?.realUpdatedAtMs || 0, cand?.estimateUpdatedAtMs || 0);
+            if (cand && at > bestAt) {
+              bestAt = at;
+              localRec = cand;
+            }
+          }
+        }
+      }
+    }
+  }
+
+  let realSamplesMs;
+  if (backendRec?.realSamplesMs?.length) {
+    // 后端 timing_observer 先于 status.timings 同步落入内存表，已是严格超集，无需二次叠加
+    realSamplesMs = [...backendRec.realSamplesMs].slice(-SCHEME_REAL_WINDOW);
+  } else {
+    realSamplesMs = localRec?.realSamplesMs?.length ? [...localRec.realSamplesMs] : [];
+    const seenSet = new Set(localRec?.seenTurns || []);
+    const timings = Array.isArray(status?.timings) ? status.timings : [];
+    const unmatchedNewestFirst = [];
+    let matchedCount = 0;
+    for (let i = 0; i < timings.length; i += 1) {
+      const parsed = parseTimingComboKey(timings[i]);
+      if (!parsed || parsed.base !== base) continue;
+      if (llm && parsed.llm !== llm) continue;
+      // status.timings 严格按新 → 旧排列：命中已入库轮次或已集满最近窗口条数即刻停止，避免把第 11～50 条历史旧轮次倒灌进末尾
+      if (seenSet.has(parsed.turnKey)) break;
+      seenSet.add(parsed.turnKey);
+      unmatchedNewestFirst.push(parsed.ms);
+      matchedCount += 1;
+      if (matchedCount >= SCHEME_REAL_WINDOW) break;
+    }
+    for (let i = unmatchedNewestFirst.length - 1; i >= 0; i -= 1) {
+      realSamplesMs.push(unmatchedNewestFirst[i]);
+    }
+    realSamplesMs = realSamplesMs.slice(-SCHEME_REAL_WINDOW);
+  }
+
+  let estimateMs = null;
+  const bEst = backendRec?.estimateMs ?? null;
+  const lEst = localRec?.estimateMs ?? null;
+  if (bEst !== null && lEst !== null) {
+    estimateMs = (localRec?.estimateUpdatedAtMs || 0) > (backendRec?.estimateUpdatedAtMs || 0) ? lEst : bEst;
+  } else {
+    estimateMs = bEst ?? lEst;
+  }
+
+  return { realSamplesMs, estimateMs };
+}
+
+/**
+ * 生成方案卡片耗时文案：
+ * - 有真机对话样本时优先展示真机实测（取最近 N 轮中的最慢值作稳妥基准，自动顶掉试跑估算）；
+ * - 尚无真机样本但点过「测一下」时展示本机试跑估算；
+ * - 均无记录时展示「本机耗时：还没测」。
+ */
+export function schemeMeasuredText(recordOrEstimateMs) {
+  if (isFiniteNonNeg(recordOrEstimateMs)) {
+    return `本机试跑：约 ${formatVoiceSeconds(recordOrEstimateMs)} 秒（估算，不含小智收发音）`;
+  }
+  const rec = normalizeRecord(recordOrEstimateMs);
+  if (rec?.realSamplesMs?.length > 0) {
+    const maxMs = Math.max(...rec.realSamplesMs);
+    const count = rec.realSamplesMs.length;
+    return count === 1
+      ? `真机实测：约 ${formatVoiceSeconds(maxMs)} 秒开口（最近 1 轮）`
+      : `真机实测：约 ${formatVoiceSeconds(maxMs)} 秒开口（最近 ${count} 轮最长）`;
+  }
+  if (rec && isFiniteNonNeg(rec.estimateMs)) {
+    return `本机试跑：约 ${formatVoiceSeconds(rec.estimateMs)} 秒（估算，不含小智收发音）`;
+  }
+  return "本机耗时：还没测";
+}
+
+function buildMeasuredHint(realSamplesMs, estimateMs) {
+  if (realSamplesMs.length > 0) {
+    const minSec = formatVoiceSeconds(Math.min(...realSamplesMs));
+    const base = realSamplesMs.length === 1
+      ? "最近 1 轮小智真机对话从说完到出声的实际用时"
+      : `最近 ${realSamplesMs.length} 轮小智真机对话取最慢一轮作基准（最快约 ${minSec} 秒，随新对话动态更新）`;
+    return isFiniteNonNeg(estimateMs)
+      ? `${base}；本机试跑估算约 ${formatVoiceSeconds(estimateMs)} 秒`
+      : base;
+  }
+  if (isFiniteNonNeg(estimateMs)) {
+    return `${CHAIN_FIRST_AUDIO_HINT}；用这套方案跟小智真机对话后会自动替换为真机实测`;
+  }
+  return "点「测一下」先估算，套用后跟小智真机对话自动记录真实耗时";
 }
 
 export function schemeDownloadProgress(scheme, models = [], batchIds = null) {
@@ -182,8 +514,11 @@ export function schemeCardView(scheme, status, opts = {}) {
         disabled: Boolean(opts.busy || opts.testingId || dl.downloading || isStartingDownload || isApplying),
       };
 
-  const cachedMs = opts.latencies?.[scheme.id];
-  const measured = typeof cachedMs === "number" && Number.isFinite(cachedMs) && cachedMs >= 0;
+  const { realSamplesMs, estimateMs } = resolveSchemeLatencyRecord(scheme, status, opts.latencies);
+  const hasReal = realSamplesMs.length > 0;
+  const hasEstimate = isFiniteNonNeg(estimateMs);
+  const measuredSource = hasReal ? "real" : hasEstimate ? "estimate" : "none";
+  const measuredMs = hasReal ? Math.max(...realSamplesMs) : hasEstimate ? estimateMs : null;
 
   const modelSegments = Array.isArray(scheme.modelSegments)
     ? scheme.modelSegments.filter(Boolean)
@@ -196,15 +531,17 @@ export function schemeCardView(scheme, status, opts = {}) {
     title: scheme.title,
     modelsLine: scheme.modelsLine,
     modelSegments,
-    publishedSpeed: scheme.publishedSpeed,
-    realWorldNote: scheme.realWorldNote || null,
+    sceneNote: scheme.sceneNote || null,
     active,
     missingModels,
     patch: comboPatch(scheme),
-    measured,
-    measuredMs: measured ? cachedMs : null,
-    measuredText: schemeMeasuredText(cachedMs),
-    measuredHint: measured ? CHAIN_FIRST_AUDIO_HINT : "",
+    measured: measuredSource !== "none",
+    measuredSource,
+    measuredMs,
+    realSampleCount: realSamplesMs.length,
+    estimateMs: hasEstimate ? estimateMs : null,
+    measuredText: schemeMeasuredText({ realSamplesMs, estimateMs }),
+    measuredHint: buildMeasuredHint(realSamplesMs, estimateMs),
     primaryButton,
     testButton,
     errorText,

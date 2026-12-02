@@ -2526,6 +2526,8 @@ test("n132 全站语音能力门禁：千问克隆/系统音色、快速回答�
     {},
   );
   assert.equal(screenlessOnline.showPreview, false, "无屏幕固件不显示投送雕刻预览按钮");
+  assert.equal(screenlessOnline.volumeKnown, false, "既无实时状态也无偏好记忆时默认 60% 不锁定应用按钮");
+  assert.equal(screenlessOnline.brightnessKnown, false);
   const oledOffline = builtinDeviceControlsView(
     {
       device_id: "d-oled",
@@ -2536,6 +2538,9 @@ test("n132 全站语音能力门禁：千问克隆/系统音色、快速回答�
     null,
     {},
   );
+  assert.equal(oledOffline.volumeKnown, true);
+  assert.equal(oledOffline.liveVolumeKnown, true);
+  assert.equal(oledOffline.brightnessKnown, false);
   assert.equal(oledOffline.showTheme, true, "离线且支持 MCP 时保留置灰控制项，避免误判省略 screen 字段的 OLED/AMOLED");
   assert.equal(oledOffline.showPreview, true);
   const noMcpOffline = builtinDeviceControlsView(
@@ -4204,15 +4209,42 @@ test("n194: 自建声音克隆（gpt_sovits / indextts）局域网流式地址�
   assert.equal(switched.url, "http://127.0.0.1:9880");
   assert.equal(switched.api_key, "", "跨协议切入自建克隆必须清空未保存草稿密钥");
   assert.equal(switched.model, "gpt-sovits");
-  assert.equal(switched.voice, "", "gpt-sovits 引擎保持空音色提示填真实 WAV 路径，不误填 default");
-  assert.equal(mod.sectionInputError("tts", switched), "请填写服务端参考音频路径（IndexTTS 可填 default）");
+  assert.equal(switched.voice, "voices/xiaoxiao.wav", "gpt-sovits 默认自动填入随仓库预置的晓晓参考干声路径");
+  assert.equal(switched.prompt_text, mod.bundledSovitsPromptFor("voices/xiaoxiao.wav"), "自动联动填入对应的参考音频原话");
+  assert.equal(mod.sectionInputError("tts", switched), "");
+  assert.match(
+    mod.sectionInputError("tts", { ...switched, voice: "" }),
+    /GPT-SoVITS 需填服务端参考 \.wav 路径.*角色包/,
+  );
+  assert.match(
+    mod.sectionInputError("tts", { ...switched, voice: "default" }),
+    /GPT-SoVITS 不支持填 default/,
+  );
 
-  // 切换到 indextts 自动给 default 并联动本机默认端口 9881，再切回 gpt-sovits 自动清除 default 并恢复 9880
-  const asIndexTts = mod.applyDefaultTtsVoice(switched, "indextts");
+  // 切换到 indextts 保留已选预置干声（或从空给 default）并清空内置参考原话、联动端口 9881
+  const asIndexTts = mod.applyDefaultTtsVoice({ ...switched, voice: "" }, "indextts");
   assert.equal(asIndexTts.voice, "default");
+  assert.equal(asIndexTts.prompt_text, "");
   assert.equal(asIndexTts.url, "http://127.0.0.1:9881");
+  assert.equal(mod.ttsVoiceOptionsFor(asIndexTts).length, 5, "IndexTTS 下拉包含 default 与 4 套随附干声");
+  assert.equal(mod.ttsVoiceOptionsFor(switched).length, 4, "GPT-SoVITS 下拉列出 4 套随附配对干声");
+  assert.equal(mod.canSaveSection("tts", asIndexTts, null), true, "IndexTTS 必填项合法时无需强绑联网测试即可直接预存");
+  assert.equal(mod.canSaveSection("tts", { ...switched, voice: "" }, null), false, "GPT-SoVITS 清空参考音频路径后不可保存");
+  assert.equal(
+    mod.canSaveSection("tts", switched, null),
+    true,
+    "GPT-SoVITS 预置参考 .wav 路径就绪时无需服务端开机即可直接预存",
+  );
+  const edgeForm = mod.applyDefaultTtsVoice(mod.switchKind("tts", switched, "edge"), "edge-tts");
+  assert.equal(edgeForm.voice, "zh-CN-XiaoxiaoNeural", "从自建预置路径切到 Edge 时自动换为 Edge 默认音色");
+  assert.equal(mod.canSaveSection("tts", edgeForm, null), true, "免密钥 Edge 选好音色即可直接保存");
+  assert.match(
+    mod.sectionInputError("tts", { ...asIndexTts, voice: "" }),
+    /IndexTTS 需参考音频.*--ref-audio.*default/,
+  );
   const backToSovits = mod.applyDefaultTtsVoice(asIndexTts, "gpt-sovits");
-  assert.equal(backToSovits.voice, "");
+  assert.equal(backToSovits.voice, "voices/xiaoxiao.wav");
+  assert.equal(backToSovits.prompt_text, mod.bundledSovitsPromptFor("voices/xiaoxiao.wav"));
   assert.equal(backToSovits.url, "http://127.0.0.1:9880");
 
   const lanForm = {

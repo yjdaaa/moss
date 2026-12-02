@@ -62,6 +62,7 @@ mod models;
 mod music;
 mod paths;
 mod plugins;
+mod scheme_latency;
 mod settings;
 mod speaker;
 mod status;
@@ -92,6 +93,7 @@ use self::memory::*;
 use self::music::*;
 use self::paths::*;
 use self::plugins::*;
+use self::scheme_latency::SchemeLatencyStore;
 use self::settings::*;
 use self::speaker::*;
 use self::status::*;
@@ -109,6 +111,8 @@ pub struct BuiltinVoice {
     server: Arc<Mutex<Option<VoiceServer>>>,
     /// 仅内存、重启即清的实时对话调试流总开关（与持久配置同步，并与 DbRegistry 共享）
     debug_trace_enabled: Arc<std::sync::atomic::AtomicBool>,
+    /// 大模型服务端原生联网搜索实时开关（随 `voice_plugins_save` 即时更新，无需重启服务断连小智）
+    llm_web_search_enabled: Arc<std::sync::atomic::AtomicBool>,
     /// 对话记录关闭/清空代次：每次关闭或清表递增，防止在途轮次回写数据库
     chat_log_epoch: Arc<std::sync::atomic::AtomicU64>,
     /// VA2 #4 本机 AI 调试注入令牌与端口运行态（随开关热启停、24 小时自动作废）
@@ -124,6 +128,8 @@ pub struct BuiltinVoice {
     /// 诊断记录本（2026-11-07 n68）：服务事件、对话耗时与桌面端后台失败（本地模型、Laya、固件记录等），
     /// 传给每次启动的语音服务，停止、重启、崩溃重启都不清空；导出诊断包时整份写出。
     diagnostics: Arc<moss_voice_server::DiagnosticsLog>,
+    /// 本地模型一键套用方案的真机实测与试跑估算耗时落盘存储（`<runtime_root>/voice-scheme-latencies.json`）
+    scheme_latencies: Arc<SchemeLatencyStore>,
     /// 本地音乐目录换机或拔盘不可用时的降级提示（不阻断内置语音主服务启动）
     music_warning: Mutex<Option<String>>,
     /// 声纹模型或辅助程序未就绪时的降级提示（保持个人上下文隔离，不回退共享设备记忆）

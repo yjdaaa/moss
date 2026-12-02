@@ -246,6 +246,65 @@ fn chunks(text: &str) -> Vec<String> {
     parts
 }
 
+fn is_assistant_recap_sentence(sentence: &str) -> bool {
+    const MARKERS: &[&str] = &[
+        "助手自称",
+        "助手称",
+        "助手表示",
+        "助手多次表示",
+        "助手介绍",
+        "助手指出",
+        "助手回应",
+        "助手建议",
+        "助手确认",
+        "助手解释",
+        "助手不建议",
+        "数据不足无法判断",
+    ];
+    MARKERS.iter().any(|m| sentence.contains(m))
+}
+
+fn clean_legacy_clause(clause: &str) -> Option<String> {
+    let trimmed = clause.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if !is_assistant_recap_sentence(trimmed) {
+        return Some(format!("{trimmed}。"));
+    }
+    // Preserve genuine user-preference lead clauses in "用户常切 3mm 椴木板，助手确认已记下"
+    // while dropping inquiry/chitchat/refusal recaps ("用户询问…，助手建议…").
+    let prefix = trimmed
+        .split("，助手")
+        .next()
+        .and_then(|s| s.split(",助手").next())
+        .map(str::trim)
+        .unwrap_or("");
+    const INQUIRY_PREFIXES: &[&str] = &[
+        "用户询问",
+        "用户曾询问",
+        "用户再次询问",
+        "用户问",
+        "用户关注",
+        "用户提及",
+        "本次用户打招呼",
+        "用户曾打招呼",
+    ];
+    const PREF_CUES: &[&str] = &[
+        "喜欢", "偏好", "常切", "常用", "平时", "一般", "默认", "要求", "希望", "习惯", "尽量",
+        "简短", "简洁", "详细", "少说", "叫我", "称呼",
+    ];
+    if !prefix.is_empty()
+        && prefix.len() < trimmed.len()
+        && !is_assistant_recap_sentence(prefix)
+        && !INQUIRY_PREFIXES.iter().any(|p| prefix.starts_with(p))
+        && PREF_CUES.iter().any(|c| prefix.contains(c))
+    {
+        return Some(format!("{prefix}。"));
+    }
+    None
+}
+
 impl ContextService {
     pub fn new(store: Arc<dyn ContextStore>) -> Arc<Self> {
         Arc::new(Self {
@@ -534,7 +593,10 @@ impl ContextService {
         let Some(record) = Self::store(self.store.get(id))? else {
             return Ok(false);
         };
-        if record.deleted_at.is_some() || record.category != Category::Preference {
+        if record.deleted_at.is_some()
+            || record.category != Category::Preference
+            || record.verification != Verification::Candidate
+        {
             return Ok(false);
         }
         self.verified(access, &record.scope)?;
@@ -666,13 +728,33 @@ impl ContextService {
             report.skipped.push("already_imported");
             return Ok(report);
         }
-        // Filter line by line first, so one sensitive line does not drop its neighbours.
+        // Filter line by line first, so one sensitive line does not drop its neighbours;
+        // when a legacy prose line mixes assistant self-descriptions/refusals, split on `。`
+        // and drop the assistant-recap clauses instead of polluting NV19 candidates.
         let mut kept = Vec::new();
         for line in summary
             .lines()
             .map(str::trim)
             .filter(|line| !line.is_empty())
         {
+            if is_assistant_recap_sentence(line) {
+                for clause in line
+                    .split(['。', '；', ';', '！', '!'])
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    let Some(cleaned) = clean_legacy_clause(clause) else {
+                        report.skipped.push("assistant_boilerplate");
+                        continue;
+                    };
+                    let clipped: String = cleaned.chars().take(MAX_CONTENT_CHARS).collect();
+                    match check_content(&clipped) {
+                        Ok(()) => kept.push(clipped),
+                        Err(error) => report.skipped.push(error.code()),
+                    }
+                }
+                continue;
+            }
             let clipped: String = line.chars().take(MAX_CONTENT_CHARS).collect();
             match check_content(&clipped) {
                 Ok(()) => kept.push(clipped),

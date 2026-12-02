@@ -417,7 +417,7 @@ impl StreamingWavDecoder {
                 && let Ok(val) = serde_json::from_str::<Value>(trimmed)
                 && let Some(msg) = extract_json_error_message(&val)
             {
-                return classify_upstream_error(200, &msg);
+                return classify_upstream_error(200, &msg, DEFAULT_MODEL);
             }
         }
         ProviderError::with_category(
@@ -438,8 +438,9 @@ fn extract_json_error_message(val: &Value) -> Option<String> {
     None
 }
 
-fn classify_upstream_error(status: u16, raw_msg: &str) -> ProviderError {
+fn classify_upstream_error(status: u16, raw_msg: &str, model: &str) -> ProviderError {
     let lower = raw_msg.to_ascii_lowercase();
+    let is_indextts = model.trim().eq_ignore_ascii_case(INDEXTTS_MODEL);
     if status == 401 || status == 403 {
         return ProviderError::with_category(DiagCategory::Auth, "自建克隆服务鉴权失败")
             .hint("请检查语音合成密钥是否与 N 卡服务端设置的 --api-key 一致")
@@ -455,19 +456,24 @@ fn classify_upstream_error(status: u16, raw_msg: &str) -> ProviderError {
             DiagCategory::Config,
             "GPT-SoVITS 需要填写参考音频原话",
         )
-        .hint("请在语音合成设置的“参考音频原话”栏填入参考录音里说的那句话")
+        .hint("请在“参考音频原话”栏填入参考 .wav 里说的那句话（社区角色包一般自带）")
         .detail(raw_msg);
     }
     if lower.contains("ref_audio")
         || lower.contains("no such file")
         || lower.contains("not exist")
         || lower.contains("filenotfound")
+        || raw_msg.contains("参考音频")
     {
         return ProviderError::with_category(
             DiagCategory::Config,
-            "N 卡服务端找不到指定的参考音频文件",
+            "服务端未找到指定的参考音频文件",
         )
-        .hint("请核对“参考音频路径”在 N 卡机器上真实存在（IndexTTS 若启动时已传 --ref-audio 可填 default）")
+        .hint(if is_indextts {
+            "启动 indextts_server.py 时挂上 --ref-audio examples/voice_01.wav 即可用 default，或在“参考音频路径”填 --voices-dir 下的 .wav 文件名"
+        } else {
+            "请核对“参考音频路径”在服务端真实存在（可直接填社区角色包自带的参考 .wav 路径）"
+        })
         .detail(raw_msg);
     }
     let category = if (400..500).contains(&status) {
@@ -505,11 +511,28 @@ impl GptSovitsTts {
         speed: f32,
     ) -> Result<Self, ProviderError> {
         let tts_url = validate_gpt_sovits_url(url)?;
+        let model_clean = model.trim();
+        let model = if model_clean.is_empty() {
+            DEFAULT_MODEL.to_owned()
+        } else {
+            model_clean.to_owned()
+        };
+        let is_indextts = model.eq_ignore_ascii_case(INDEXTTS_MODEL);
         let ref_audio_path = ref_audio_path.trim().to_owned();
         if ref_audio_path.is_empty() {
             return Err(ProviderError::with_category(
                 DiagCategory::Config,
-                "自建克隆合成需要填写参考音频路径（IndexTTS 可填 default）",
+                if is_indextts {
+                    "IndexTTS 需参考音频：启动服务挂上 --ref-audio（可用官方 examples 示例 .wav）时填 default 即可，否则填服务端 .wav 路径"
+                } else {
+                    "GPT-SoVITS 需填服务端参考 .wav 路径（可直接填角色包自带的参考 .wav 及下方原话）"
+                },
+            ));
+        }
+        if !is_indextts && ref_audio_path.eq_ignore_ascii_case("default") {
+            return Err(ProviderError::with_category(
+                DiagCategory::Config,
+                "GPT-SoVITS 不支持填 default，请填写服务端上的真实参考 .wav 路径（可直接用角色包自带音频与原话）",
             ));
         }
         if ref_audio_path.len() > 512 || ref_audio_path.chars().any(char::is_control) {
@@ -531,12 +554,6 @@ impl GptSovitsTts {
                 "自建克隆语速须在 0.5 ~ 2.0 之间",
             ));
         }
-        let model_clean = model.trim();
-        let model = if model_clean.is_empty() {
-            DEFAULT_MODEL.to_owned()
-        } else {
-            model_clean.to_owned()
-        };
         Ok(Self {
             client: client()?,
             tts_url,
@@ -621,7 +638,7 @@ impl GptSovitsTts {
                 .ok()
                 .and_then(|val| extract_json_error_message(&val))
                 .unwrap_or_else(|| raw_text.trim().to_owned());
-            return Err(classify_upstream_error(status.as_u16(), &msg));
+            return Err(classify_upstream_error(status.as_u16(), &msg, &self.model));
         }
 
         let mut response = response;

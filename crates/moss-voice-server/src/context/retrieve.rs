@@ -304,7 +304,7 @@ pub(crate) fn is_global_style_preference(text: &str) -> bool {
         "别总",
         "回答时",
     ];
-    MARKERS.iter().any(|m| text.contains(m))
+    MARKERS.iter().any(|m| text.contains(m)) || super::extract::has_assistant_verbosity_cue(text)
 }
 
 /// Structured retrieval result before formatting into a system message.

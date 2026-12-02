@@ -278,6 +278,36 @@ impl BuiltinVoice {
             .is_some_and(|d| d.is_allowed())
     }
 
+    /// 持 `db` 锁核对设备仍处于 `allowed` 状态的同一临界区内写入 `builtin_device_prefs`，
+    /// 遵循全模块 `db.lock()` -> `settings::update_voice` 锁序，防止锁外等待期间设备被移除/撤销后残留孤儿偏好。
+    pub(super) fn update_allowed_device_prefs<F>(
+        &self,
+        device_id: &str,
+        mutate: F,
+    ) -> Result<bool, CenterError>
+    where
+        F: FnOnce(&mut moss_voice::settings::DeviceHardwarePrefs),
+    {
+        let db = self.host.db.lock().map_err(|_| internal("数据库锁失败"))?;
+        let allowed = db
+            .voice_device(device_id)
+            .map_err(db_failure)?
+            .is_some_and(|d| d.is_allowed());
+        if !allowed {
+            return Ok(false);
+        }
+        moss_voice::settings::update_voice(&self.settings_file(), |s| {
+            let entry = s
+                .builtin_device_prefs
+                .entry(device_id.to_owned())
+                .or_default();
+            mutate(entry);
+            Ok(())
+        })
+        .map_err(|msg| CenterError::new("voice_settings_write_failed", 500, msg))?;
+        Ok(true)
+    }
+
     /// 2026-11-02：桌面端直接向一台已连接设备发请求（`refresh_info` / `reboot`），不经过模型。
     pub fn device_request(
         &self,
@@ -372,20 +402,20 @@ impl BuiltinVoice {
         if label == "push_preview" {
             let (bytes, summary, ruler) = extract_preview_bundle_for_host(&self.host, None)
                 .map_err(|msg| CenterError::new("voice_preview_missing", 404, msg))?;
-            let server = self
-                .server
-                .lock()
-                .map_err(|_| internal("内置语音服务状态锁失败"))?;
-            let server = server.as_ref().ok_or_else(|| {
-                CenterError::new("voice_builtin_stopped", 409, "内置语音服务未运行")
-            })?;
-            server
-                .push_preview_adaptive_with_ruler(
-                    bytes.as_deref(),
-                    &summary,
-                    ruler.as_deref(),
-                    Some(device_id),
-                )
+            let commander = {
+                let server = self
+                    .server
+                    .lock()
+                    .map_err(|_| internal("内置语音服务状态锁失败"))?;
+                let server = server.as_ref().ok_or_else(|| {
+                    CenterError::new("voice_builtin_stopped", 409, "内置语音服务未运行")
+                })?;
+                server.commander().ok_or_else(|| {
+                    CenterError::new("voice_builtin_stopped", 409, "内置语音服务未运行")
+                })?
+            };
+            commander
+                .push_preview_confirmed(device_id, bytes.as_deref(), &summary, ruler.as_deref())
                 .map_err(|error| CenterError::new("voice_device_offline", 409, error))?;
             return Ok(serde_json::json!({ "requested": label, "summary": summary }));
         }
@@ -428,16 +458,22 @@ impl BuiltinVoice {
                 .and_then(|v| v.get("style"))
                 .and_then(Value::as_str)
                 .map(moss_voice_server::ScreenCardStyle::from_setting);
-            let server = self
-                .server
-                .lock()
-                .map_err(|_| internal("内置语音服务状态锁失败"))?;
-            let server = server.as_ref().ok_or_else(|| {
-                CenterError::new("voice_builtin_stopped", 409, "内置语音服务未运行")
-            })?;
-            let effective_style = style_override.unwrap_or_else(|| server.screen_card_style());
-            server
-                .push_scene_card(pose, Some(effective_style), Some(device_id))
+            let (commander, effective_style) = {
+                let server = self
+                    .server
+                    .lock()
+                    .map_err(|_| internal("内置语音服务状态锁失败"))?;
+                let server = server.as_ref().ok_or_else(|| {
+                    CenterError::new("voice_builtin_stopped", 409, "内置语音服务未运行")
+                })?;
+                let style = style_override.unwrap_or_else(|| server.screen_card_style());
+                let cmd = server.commander().ok_or_else(|| {
+                    CenterError::new("voice_builtin_stopped", 409, "内置语音服务未运行")
+                })?;
+                (cmd, style)
+            };
+            commander
+                .push_scene_confirmed(device_id, pose, Some(effective_style))
                 .map_err(|error| CenterError::new("voice_device_offline", 409, error))?;
             return Ok(serde_json::json!({
                 "requested": label,
@@ -445,9 +481,19 @@ impl BuiltinVoice {
                 "style": effective_style.as_str(),
             }));
         }
-        let parsed = match label {
-            "refresh_info" => moss_voice_server::DeviceRequest::RefreshInfo,
-            "reboot" => moss_voice_server::DeviceRequest::Reboot,
+        enum PrefUpdate {
+            None,
+            Volume(u8),
+            Brightness(u8),
+            Theme(String),
+            TalkMode(String),
+        }
+        let (parsed, pref_update) = match label {
+            "refresh_info" => (
+                moss_voice_server::DeviceRequest::RefreshInfo,
+                PrefUpdate::None,
+            ),
+            "reboot" => (moss_voice_server::DeviceRequest::Reboot, PrefUpdate::None),
             "set_volume" => {
                 let vol = value
                     .and_then(|v| v.get("volume").or(Some(v)))
@@ -455,15 +501,10 @@ impl BuiltinVoice {
                     .filter(|v| *v <= 100)
                     .ok_or_else(|| invalid("音量须为 0 ~ 100 的整数"))?
                     as u8;
-                moss_voice::settings::update_voice(&self.settings_file(), |s| {
-                    s.builtin_device_prefs
-                        .entry(device_id.to_owned())
-                        .or_default()
-                        .volume = Some(vol);
-                    Ok(())
-                })
-                .map_err(|msg| CenterError::new("voice_settings_write_failed", 500, msg))?;
-                moss_voice_server::DeviceRequest::SetVolume(vol)
+                (
+                    moss_voice_server::DeviceRequest::SetVolume(vol),
+                    PrefUpdate::Volume(vol),
+                )
             }
             "set_brightness" => {
                 let bri = value
@@ -472,15 +513,10 @@ impl BuiltinVoice {
                     .filter(|v| *v <= 100)
                     .ok_or_else(|| invalid("屏幕亮度须为 0 ~ 100 的整数"))?
                     as u8;
-                moss_voice::settings::update_voice(&self.settings_file(), |s| {
-                    s.builtin_device_prefs
-                        .entry(device_id.to_owned())
-                        .or_default()
-                        .brightness = Some(bri);
-                    Ok(())
-                })
-                .map_err(|msg| CenterError::new("voice_settings_write_failed", 500, msg))?;
-                moss_voice_server::DeviceRequest::SetBrightness(bri)
+                (
+                    moss_voice_server::DeviceRequest::SetBrightness(bri),
+                    PrefUpdate::Brightness(bri),
+                )
             }
             "set_theme" => {
                 let raw_theme = value
@@ -489,15 +525,10 @@ impl BuiltinVoice {
                     .ok_or_else(|| invalid("屏幕主题须为 light 或 dark"))?;
                 let theme = moss_voice::settings::validate_device_theme(raw_theme)
                     .map_err(|msg| invalid(&msg))?;
-                moss_voice::settings::update_voice(&self.settings_file(), |s| {
-                    s.builtin_device_prefs
-                        .entry(device_id.to_owned())
-                        .or_default()
-                        .theme = Some(theme.clone());
-                    Ok(())
-                })
-                .map_err(|msg| CenterError::new("voice_settings_write_failed", 500, msg))?;
-                moss_voice_server::DeviceRequest::SetTheme(theme)
+                (
+                    moss_voice_server::DeviceRequest::SetTheme(theme.clone()),
+                    PrefUpdate::Theme(theme),
+                )
             }
             "set_talk_mode" => {
                 let raw_mode = value
@@ -506,15 +537,10 @@ impl BuiltinVoice {
                     .ok_or_else(|| invalid("按键模式须为 click_to_talk 或 press_to_talk"))?;
                 let mode = moss_voice::settings::validate_talk_mode(raw_mode)
                     .map_err(|msg| invalid(&msg))?;
-                moss_voice::settings::update_voice(&self.settings_file(), |s| {
-                    s.builtin_device_prefs
-                        .entry(device_id.to_owned())
-                        .or_default()
-                        .talk_mode = Some(mode.clone());
-                    Ok(())
-                })
-                .map_err(|msg| CenterError::new("voice_settings_write_failed", 500, msg))?;
-                moss_voice_server::DeviceRequest::SetTalkMode(mode)
+                (
+                    moss_voice_server::DeviceRequest::SetTalkMode(mode.clone()),
+                    PrefUpdate::TalkMode(mode),
+                )
             }
             _ => {
                 return Err(invalid(
@@ -522,16 +548,30 @@ impl BuiltinVoice {
                 ));
             }
         };
-        let server = self
-            .server
-            .lock()
-            .map_err(|_| internal("内置语音服务状态锁失败"))?;
-        let server = server
-            .as_ref()
-            .ok_or_else(|| CenterError::new("voice_builtin_stopped", 409, "内置语音服务未运行"))?;
-        server
-            .device_request(device_id, parsed)
+        let commander = {
+            let server = self
+                .server
+                .lock()
+                .map_err(|_| internal("内置语音服务状态锁失败"))?;
+            let server = server.as_ref().ok_or_else(|| {
+                CenterError::new("voice_builtin_stopped", 409, "内置语音服务未运行")
+            })?;
+            server.commander().ok_or_else(|| {
+                CenterError::new("voice_builtin_stopped", 409, "内置语音服务未运行")
+            })?
+        };
+        commander
+            .request_confirmed(device_id, parsed)
             .map_err(|error| CenterError::new("voice_device_offline", 409, error))?;
+        if !matches!(pref_update, PrefUpdate::None) {
+            self.update_allowed_device_prefs(device_id, |entry| match &pref_update {
+                PrefUpdate::Volume(v) => entry.volume = Some(*v),
+                PrefUpdate::Brightness(b) => entry.brightness = Some(*b),
+                PrefUpdate::Theme(t) => entry.theme = Some(t.clone()),
+                PrefUpdate::TalkMode(m) => entry.talk_mode = Some(m.clone()),
+                PrefUpdate::None => {}
+            })?;
+        }
         Ok(serde_json::json!({ "requested": label }))
     }
 
@@ -648,17 +688,11 @@ impl BuiltinVoice {
         {
             server.clear_device_state(device_id);
         }
-        let settings_file = self.settings_file();
-        if moss_voice::settings::load(&settings_file)
-            .builtin_device_prefs
-            .contains_key(device_id)
-        {
-            moss_voice::settings::update_voice(&settings_file, |s| {
-                s.builtin_device_prefs.remove(device_id);
-                Ok(())
-            })
-            .map_err(|msg| CenterError::new("voice_settings_write_failed", 500, msg))?;
-        }
+        moss_voice::settings::update_voice(&self.settings_file(), |s| {
+            s.builtin_device_prefs.remove(device_id);
+            Ok(())
+        })
+        .map_err(|msg| CenterError::new("voice_settings_write_failed", 500, msg))?;
         Ok(self.status())
     }
 }

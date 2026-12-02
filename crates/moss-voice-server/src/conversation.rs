@@ -1224,6 +1224,8 @@ pub struct Conversation {
     /// 流式识别（NV7）；有时会话边说边识别，`asr` 作为它失败时的退路
     pub streaming_asr: Option<Arc<dyn StreamingAsr>>,
     pub llm: Arc<dyn Llm>,
+    /// 后台记忆整理与提取专用的无联网大模型（未设置时回退 `llm`）。
+    pub background_llm: Option<Arc<dyn Llm>>,
     /// 主大模型首字 8 秒没回应时的备用大模型（如开启 Colab T4 接管时本机已保存的云端大模型）。
     pub fallback_llm: Option<Arc<dyn Llm>>,
     pub tts: Arc<dyn Tts>,
@@ -1286,6 +1288,7 @@ impl Conversation {
             asr,
             streaming_asr: None,
             llm,
+            background_llm: None,
             fallback_llm: None,
             tts,
             fallback_tts: None,
@@ -1367,6 +1370,12 @@ impl Conversation {
 
     pub fn with_memory(mut self, memory: Arc<crate::memory::MemoryService>) -> Self {
         self.memory = Some(memory);
+        self
+    }
+
+    /// 注入会话关闭后台总结/提取专用大模型（隔离服务端原生联网开关，防止后台总结触发搜索扣费或外发摘要）。
+    pub fn with_background_llm(mut self, llm: Arc<dyn Llm>) -> Self {
+        self.background_llm = Some(llm);
         self
     }
 
@@ -1955,6 +1964,8 @@ pub enum TurnEvent {
         model: Option<String>,
         failure_category: Option<TtsFailureCategory>,
     },
+    /// n199 运行期主大模型或主合成切入备用链路（先于兜底音频块送达，用于避免超时降级轮次污染方案真机实测耗时）。
+    RuntimeModelFallback(&'static str),
     /// n175 本次请求大模型返回的输入 token 与前缀缓存命中统计。
     LlmUsage(moss_voice_providers::LlmUsage),
     /// 结束：要追加到历史的消息；`close` 为真时播完后结束会话
@@ -2095,6 +2106,8 @@ struct Turn {
     tts_prefetch_disabled: Arc<TtsPrefetchGate>,
     /// n172 本会话上一轮可重说的回答（`None` 表示直接调用 `spawn_turn_gated` 的独立任务，回退从 `history` 提取）。
     repeatable_reply: Option<crate::session::RepeatableSlot>,
+    /// 本会话最近 20 秒内刚被 `stay_silent` 静默跳过的原话（仅当用户紧接着追问“为啥不回答/怎么不说话”时注入兜底上下文）。
+    recent_silenced: Option<String>,
     /// n186 本会话的固定话术随机不连重选择器。
     phrase_picker: Arc<PhrasePicker>,
 }
@@ -2653,6 +2666,7 @@ impl Turn {
                 Ok(pcm) => {
                     self.timing("first_synthesis_ready");
                     self.trace_tts_ready(index, began);
+                    self.send(TurnEvent::RuntimeModelFallback("tts"));
                     self.send(TurnEvent::TtsFallback {
                         model: self.fallback_model_name(),
                         failure_category: None,
@@ -2678,6 +2692,7 @@ impl Turn {
                 if let Some(primary_err) = primary_err {
                     self.tts_fallen_back
                         .store(true, std::sync::atomic::Ordering::Release);
+                    self.send(TurnEvent::RuntimeModelFallback("tts"));
                     let category = classify_tts_failure(&primary_err);
                     let model = self.fallback_model_name();
                     self.trace_tts_failed(index, text, began, &primary_err, true, Some(category));
@@ -3115,6 +3130,7 @@ impl Turn {
                 // n147：本轮一旦降级，立即锁定剩余句子使用同一兜底，并中止已预取的主合成任务改由兜底接手
                 self.tts_fallen_back
                     .store(true, std::sync::atomic::Ordering::Release);
+                self.send(TurnEvent::RuntimeModelFallback("tts"));
                 if let Some(slot) = lookahead
                     && matches!(slot, Some(LookaheadSentence::Prepared(p)) if !p.using_fallback)
                     && let Some(LookaheadSentence::Prepared(mut prefetched)) = slot.take()
@@ -3448,6 +3464,7 @@ impl Turn {
             let fb_tx = fallback_tx.take().expect("cloned for fallback above");
             self.llm_fallen_back
                 .store(true, std::sync::atomic::Ordering::Release);
+            self.send(TurnEvent::RuntimeModelFallback("llm"));
             let fb_note = fb
                 .model_name()
                 .filter(|m| !m.trim().is_empty())
@@ -4004,12 +4021,8 @@ impl Turn {
                     }),
                 );
             }
-            self.send(TurnEvent::RawHeard {
-                raw: raw_text,
-                homophone,
-                corrected: text,
-                keyword,
-            });
+            // 极低电平（<-50 dBFS）多为停顿期环境底噪触发的离线识别幻觉：完整过程记录已留档，
+            // 不再发 RawHeard 写入桌面聊天记录，避免界面冒出用户根本没说过的幽灵句子。
             self.send(TurnEvent::Route("not_for_me"));
             self.send(TurnEvent::NotForMe);
             return;
@@ -4171,15 +4184,29 @@ impl Turn {
             has_camera_tool,
         )));
 
-        let mut dynamic_blocks = Vec::with_capacity(5);
+        let hold_llm = self.gate.as_ref().is_some_and(|g| g.hold_llm);
+        let urging_followup = !hold_llm && crate::fast::is_urging_or_meta_followup(&text);
+        let allow_silent_this_turn = allow_silent && !urging_followup;
+        let mut dynamic_blocks = Vec::with_capacity(6);
         if settings.include_local_clock {
             dynamic_blocks.push(self.conversation.clock_line());
         }
-        if allow_silent {
+        if allow_silent_this_turn {
             dynamic_blocks.push(STAY_SILENT_GUIDE.to_owned());
             if loudness.is_some_and(crate::audio::UtteranceLoudness::is_weak_far_field) {
                 dynamic_blocks.push(WEAK_FAR_FIELD_GUIDE.to_owned());
             }
+        }
+        let effective_simulated =
+            self.simulated || self.live_bench_window.as_ref().is_some_and(|check| check());
+        if urging_followup
+            && !effective_simulated
+            && self.conversation.personal_context.is_none()
+            && let Some(prev) = &self.recent_silenced
+        {
+            dynamic_blocks.push(format!(
+                "补充上下文：用户上一句刚说过「{prev}」，当时被误判为旁人说话未作回应；用户现在正追问为何不回答，请直接针对上一句简短自然回应，不要忽略。"
+            ));
         }
 
         // n57: once structured memory retrieval is on, the old NV10 per-device summary (imported
@@ -4314,7 +4341,7 @@ impl Turn {
         // 用户换着说法表示聊完了（没命中整句退出词）时由模型调用，说完告别语后结束这一轮对话
         tools.retain(|spec| spec.name != END_CONVERSATION_TOOL && spec.name != STAY_SILENT_TOOL);
         tools.push(end_conversation_tool());
-        if self.gate.as_ref().is_some_and(|gate| gate.allow_silent) {
+        if allow_silent_this_turn {
             tools.push(stay_silent_tool());
         }
         if self.trace_on()
@@ -4442,7 +4469,12 @@ impl Turn {
                 // 还没出声（没说话、没放过渡语）、没执行过工具，会话据此不回应或让暂停的回答接着说。
                 // 混着别的工具（比如急停）时不当真：给它配一个结果，其余工具照常执行；
                 // 已经出过声或执行过工具时，当这一轮正常说完（会话照常发 tts stop、记历史）。
-                if rounds == 1 && !spoke_any && !filler_spoken && reply.tool_calls.len() == 1 {
+                if allow_silent_this_turn
+                    && rounds == 1
+                    && !spoke_any
+                    && !filler_spoken
+                    && reply.tool_calls.len() == 1
+                {
                     self.send(TurnEvent::NotForMe);
                     return;
                 }
@@ -4460,6 +4492,9 @@ impl Turn {
                     .tool_calls
                     .retain(|call| call.function.name != STAY_SILENT_TOOL);
                 if reply.tool_calls.is_empty() {
+                    if rounds == 1 && !spoke_any {
+                        continue;
+                    }
                     break;
                 }
             }
@@ -4658,7 +4693,7 @@ pub const INTERRUPTED_GUIDE: &str = "被打断约定：如果历史里助手话�
 
 /// 自动 / 实时拾音启用旁人静默（`allow_silent`）时追加在当轮动态块里的约束（不污染历史、不破坏前缀缓存），
 /// 避免模型对旁人闲聊或错乱残词强行接话并触发记忆提取。
-const STAY_SILENT_GUIDE: &str = "旁人静默规则：当前处于自动持续拾音，可能收到旁人聊天、电视/视频声或识别错乱的残词。只要这句话明显不是对你说的（例如旁人闲聊/议论、在和别人或电话说话、自言自语，或明显语意不通的误识别残词），请直接调用 stay_silent 保持静默，不要回复“没听清请再说一遍”或“这不在我的职能范围内”，也不要同时输出任何文字。如果确实是在问你、叫你做事或顺着上文回应你，则正常回答。";
+const STAY_SILENT_GUIDE: &str = "旁人静默规则：当前处于自动持续拾音。仅当这句话明显是对身边第三人说的（如喊家人/同事称呼“老婆/妈/师傅/张三”、接打电话“喂…”、交代旁人做事“你先忙你的/快递放门口”）、旁边电视/视频播报声，或完全语意不通的噪声残词时，才调用 stay_silent 保持静默（不要同时输出任何文字）。注意：不管是主人还是旁边的人，只要是在向你提问、找你闲聊或吐槽（哪怕与激光加工无关，如“你知道…吗”“讲个笑话”）、催你回应，或刚唤醒你说的第一句话，都属于对你说话，严禁调用 stay_silent，请直接简短自然回答。";
 
 /// 拾音处于偏弱远场区间时追加在当轮动态块里的声学线索，辅助模型识别远场旁人背景声。
 const WEAK_FAR_FIELD_GUIDE: &str = "声学提示：本句拾音音量明显偏弱，疑似离麦克风较远的旁人或背景声；除非明显在对你说话或发出指令，否则优先调用 stay_silent。";
@@ -4670,7 +4705,7 @@ const STAY_SILENT_TOOL: &str = "stay_silent";
 fn stay_silent_tool() -> ToolSpec {
     ToolSpec {
         name: STAY_SILENT_TOOL.into(),
-        description: "这句话明显不是对你说的时调用，调用后你不出声、不回应：例如用户在跟身边的人聊天/议论、在打电话、在自言自语、旁边电视/视频声，或者明显语意不通的误识别残词。不要客套回复“没听清请再说一遍”或“这不在我的职能范围内”。只要确实是在问你、叫你做事或顺着上文回应你，就不要调用，正常回答。调用时不要同时输出任何文字。"
+        description: "仅当这句话明显是对身边第三人说的（喊家人同事、接打电话、交代旁人）、电视/视频声，或完全无意义的噪声残词时调用，调用后保持安静不插嘴（不要同时输出任何文字）。只要是在问你、找你闲聊吐槽（哪怕和激光加工无关）或催你回应，无论说话人是谁都属于对你说话，严禁调用此工具，必须正常回答。"
             .into(),
         parameters: serde_json::json!({"type": "object", "properties": {}}),
     }
@@ -4881,6 +4916,7 @@ pub fn spawn_turn_gated(
         Arc::new(TtsPrefetchGate::default()),
         None,
         None,
+        None,
     )
 }
 
@@ -4898,6 +4934,7 @@ pub(crate) fn spawn_turn_traced(
     live_bench_window: Option<Arc<dyn Fn() -> bool + Send + Sync>>,
     tts_prefetch_disabled: Arc<TtsPrefetchGate>,
     repeatable_reply: Option<crate::session::RepeatableSlot>,
+    recent_silenced: Option<String>,
     phrase_picker: Option<Arc<PhrasePicker>>,
 ) -> (
     tokio::task::JoinHandle<()>,
@@ -4942,6 +4979,7 @@ pub(crate) fn spawn_turn_traced(
         tts_fallen_back: std::sync::atomic::AtomicBool::new(false),
         tts_prefetch_disabled,
         repeatable_reply,
+        recent_silenced,
         phrase_picker,
     };
     let handle = tokio::spawn(async move {

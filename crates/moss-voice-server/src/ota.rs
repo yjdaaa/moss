@@ -233,7 +233,7 @@ pub(crate) fn host_without_port(host: &str) -> Option<String> {
 }
 
 fn timezone_offset_minutes() -> i32 {
-    chrono::Local::now().offset().local_minus_utc() / 60
+    crate::local_utc_offset_minutes()
 }
 
 async fn ota_post(

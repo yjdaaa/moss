@@ -1192,16 +1192,109 @@ pub fn builtin_secret_name(section: Section) -> &'static str {
     }
 }
 
+fn deserialize_present_bool<'de, D>(deserializer: D) -> Result<Option<bool>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    bool::deserialize(deserializer).map(Some)
+}
+
+fn default_lunar_offset() -> i32 {
+    480
+}
+
+fn default_weather_auth() -> String {
+    "api_key".into()
+}
+
+fn default_search_host() -> String {
+    "https://api.tavily.com".into()
+}
+
+fn default_metaso_host() -> String {
+    "https://metaso.cn".into()
+}
+
+#[derive(Deserialize)]
+struct BuiltinPluginsWire {
+    #[serde(default)]
+    llm_web_search: bool,
+    #[serde(default)]
+    weather_enabled: bool,
+    #[serde(default)]
+    weather_host: String,
+    #[serde(default)]
+    weather_latitude: Option<f64>,
+    #[serde(default)]
+    weather_longitude: Option<f64>,
+    #[serde(default = "default_weather_auth")]
+    weather_auth: String,
+    #[serde(default)]
+    lunar_enabled: bool,
+    #[serde(default, deserialize_with = "deserialize_present_bool")]
+    lunar_timezone_custom: Option<bool>,
+    #[serde(default = "default_lunar_offset")]
+    lunar_utc_offset_minutes: i32,
+    #[serde(default)]
+    news_enabled: bool,
+    #[serde(default)]
+    news_sources: Vec<NewsSource>,
+    #[serde(default)]
+    search_enabled: bool,
+    #[serde(default)]
+    search_provider: SearchProvider,
+    #[serde(default = "default_search_host")]
+    search_host: String,
+    #[serde(default = "default_metaso_host")]
+    metaso_host: String,
+    #[serde(default)]
+    rag_enabled: bool,
+    #[serde(default)]
+    rag_host: String,
+    #[serde(default)]
+    rag_dataset_ids: Vec<String>,
+}
+
+impl From<BuiltinPluginsWire> for BuiltinPlugins {
+    fn from(wire: BuiltinPluginsWire) -> Self {
+        let lunar_timezone_custom = wire
+            .lunar_timezone_custom
+            .unwrap_or(wire.lunar_utc_offset_minutes != 480);
+        Self {
+            llm_web_search: wire.llm_web_search,
+            weather_enabled: wire.weather_enabled,
+            weather_host: wire.weather_host,
+            weather_latitude: wire.weather_latitude,
+            weather_longitude: wire.weather_longitude,
+            weather_auth: wire.weather_auth,
+            lunar_enabled: wire.lunar_enabled,
+            lunar_timezone_custom,
+            lunar_utc_offset_minutes: wire.lunar_utc_offset_minutes,
+            news_enabled: wire.news_enabled,
+            news_sources: wire.news_sources,
+            search_enabled: wire.search_enabled,
+            search_provider: wire.search_provider,
+            search_host: wire.search_host,
+            metaso_host: wire.metaso_host,
+            rag_enabled: wire.rag_enabled,
+            rag_host: wire.rag_host,
+            rag_dataset_ids: wire.rag_dataset_ids,
+        }
+    }
+}
+
 /// NV11 opt-in information tools; API secrets live only in app_secrets.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
+#[serde(from = "BuiltinPluginsWire")]
 pub struct BuiltinPlugins {
+    pub llm_web_search: bool,
     pub weather_enabled: bool,
     pub weather_host: String,
     pub weather_latitude: Option<f64>,
     pub weather_longitude: Option<f64>,
     pub weather_auth: String,
     pub lunar_enabled: bool,
+    pub lunar_timezone_custom: bool,
     pub lunar_utc_offset_minutes: i32,
     pub news_enabled: bool,
     pub news_sources: Vec<NewsSource>,
@@ -1239,12 +1332,14 @@ pub struct NewsSource {
 impl Default for BuiltinPlugins {
     fn default() -> Self {
         Self {
+            llm_web_search: false,
             weather_enabled: false,
             weather_host: String::new(),
             weather_latitude: None,
             weather_longitude: None,
             weather_auth: "api_key".into(),
             lunar_enabled: false,
+            lunar_timezone_custom: false,
             lunar_utc_offset_minutes: 480,
             news_enabled: false,
             news_sources: vec![],
@@ -3101,6 +3196,17 @@ mod tests {
             .is_err()
         );
         assert!(!BuiltinPlugins::default().search_enabled);
+        assert!(!BuiltinPlugins::default().llm_web_search);
+        assert!(!old.llm_web_search);
+        let native_search = BuiltinPlugins {
+            llm_web_search: true,
+            ..BuiltinPlugins::default()
+        };
+        assert!(
+            serde_json::from_value::<BuiltinPlugins>(serde_json::to_value(&native_search).unwrap())
+                .unwrap()
+                .llm_web_search
+        );
     }
 
     #[test]
@@ -3629,5 +3735,52 @@ mod tests {
         let voice_mode = load(&file);
         assert!(voice_mode.builtin_local.wait_cue);
         assert_eq!(voice_mode.builtin_local.wait_cue_style, "voice");
+    }
+
+    #[test]
+    fn lunar_timezone_defaults_to_system_and_migrates_legacy_non_default_offset() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("settings.json");
+
+        // 1. 全新安装默认跟随系统时区（lunar_timezone_custom = false）
+        let fresh = load(&file);
+        assert!(!fresh.builtin_plugins.lunar_timezone_custom);
+
+        // 2. 旧版未手动改过时区的配置（缺 lunar_timezone_custom 且为旧默认 480）读取为跟随系统时区
+        std::fs::write(
+            &file,
+            r#"{"voice":{"builtin_plugins":{"lunar_enabled":true,"lunar_utc_offset_minutes":480}}}"#,
+        )
+        .unwrap();
+        let untouched = load(&file);
+        assert!(untouched.builtin_plugins.lunar_enabled);
+        assert!(!untouched.builtin_plugins.lunar_timezone_custom);
+
+        // 3. 旧版曾手动改过非 480 偏移的配置自动保留为手动指定时区，且经过 update_voice 无关写盘也不被抹回 false
+        std::fs::write(
+            &file,
+            r#"{"voice":{"builtin_plugins":{"lunar_enabled":true,"lunar_utc_offset_minutes":-300}}}"#,
+        )
+        .unwrap();
+        let migrated = load(&file);
+        assert!(migrated.builtin_plugins.lunar_timezone_custom);
+        assert_eq!(migrated.builtin_plugins.lunar_utc_offset_minutes, -300);
+        update_voice(&file, |_| Ok(())).unwrap();
+        let after_update = load(&file);
+        assert!(after_update.builtin_plugins.lunar_timezone_custom);
+        assert_eq!(after_update.builtin_plugins.lunar_utc_offset_minutes, -300);
+
+        // 4. 新版显式手动指定北京 480 时严格按手动固定读取
+        std::fs::write(
+            &file,
+            r#"{"voice":{"builtin_plugins":{"lunar_enabled":true,"lunar_timezone_custom":true,"lunar_utc_offset_minutes":480}}}"#,
+        )
+        .unwrap();
+        let explicit_beijing = load(&file);
+        assert!(explicit_beijing.builtin_plugins.lunar_timezone_custom);
+        assert_eq!(
+            explicit_beijing.builtin_plugins.lunar_utc_offset_minutes,
+            480
+        );
     }
 }

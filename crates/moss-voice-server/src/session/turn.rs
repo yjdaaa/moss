@@ -183,6 +183,7 @@ impl<'a> Session<'a> {
                 voice_to_voice_ms: None,
                 prompt_tokens: None,
                 cached_prompt_tokens: None,
+                simulated: simulated || is_text_inject || self.pending_bench_window,
             })
         } else {
             None
@@ -326,6 +327,16 @@ impl<'a> Session<'a> {
             } else {
                 None
             };
+        let recent_silenced =
+            if kind == TurnKind::Answer && !simulated && conversation.personal_context.is_none() {
+                self.listen
+                    .last_silenced_utterance
+                    .as_ref()
+                    .filter(|(_, at)| at.elapsed() <= Duration::from_secs(20))
+                    .map(|(text, _)| text.clone())
+            } else {
+                None
+            };
         let (handle, events) = crate::conversation::spawn_turn_traced(
             conversation,
             context,
@@ -339,6 +350,7 @@ impl<'a> Session<'a> {
             live_bench_window,
             self.tts_prefetch_disabled.clone(),
             Some(repeatable_reply.clone()),
+            recent_silenced,
             Some(self.phrase_picker.clone()),
         );
         if let Some((ref stop_text, stop_source)) = fast_stop_meta {
@@ -429,6 +441,8 @@ impl<'a> Session<'a> {
             tts_fallback_sentences: 0,
             tts_fallback_model: None,
             tts_fallback_reasons: Vec::new(),
+            tts_fallback_before_first_audio: false,
+            llm_fallback_before_first_audio: false,
             prompt_tokens: None,
             cached_prompt_tokens: None,
             missing_cached_tokens: false,
@@ -686,6 +700,7 @@ impl<'a> Session<'a> {
                     | TurnEvent::MarkTurnFailed
                     | TurnEvent::Warning(_)
                     | TurnEvent::TtsFallback { .. }
+                    | TurnEvent::RuntimeModelFallback(_)
                     | TurnEvent::LlmUsage(_),
                 ) => {
                     if matches!(event, Some(TurnEvent::MarkTurnFailed))
@@ -979,8 +994,7 @@ impl<'a> Session<'a> {
                     turn.done = true;
                 }
                 self.pump.finish();
-                if self.listen.playback_started.is_none()
-                    && self.pump.ready_to_start()
+                if self.pump.ready_to_start()
                     && let Phase::Speaking { next, .. } = &mut self.phase
                 {
                     *next = Instant::now();
@@ -991,6 +1005,25 @@ impl<'a> Session<'a> {
                 let mut silent = false;
                 if let Some(mut turn) = self.turn.take() {
                     silent = turn.device_silent;
+                    let effective_simulated = turn.simulated
+                        || self
+                            .shared
+                            .is_bench_window_active_for_session(self.device_id, self.session_id);
+                    let allow_silenced_cache = !effective_simulated
+                        && self
+                            .conversation
+                            .as_ref()
+                            .is_none_or(|c| c.personal_context.is_none());
+                    if allow_silenced_cache
+                        && let Some(text) = turn
+                            .user
+                            .take()
+                            .or_else(|| turn.debug_corrected_asr.clone())
+                            .map(|s| s.trim().to_owned())
+                            .filter(|s| !s.is_empty())
+                    {
+                        self.listen.last_silenced_utterance = Some((text, Instant::now()));
+                    }
                     self.stash_uncommitted_photo(&mut turn);
                 }
                 self.screen.last_screen_stt = None;
@@ -1061,6 +1094,7 @@ impl<'a> Session<'a> {
             }
             TurnEvent::PlayMusic { track_id, title } => {
                 self.last_repeatable_reply = None;
+                self.listen.last_silenced_utterance = None;
                 if let Some(turn) = self.turn.as_mut() {
                     turn.debug_text_reply
                         .push(format!("[播放本地音乐] {title}"));
@@ -1112,12 +1146,11 @@ impl<'a> Session<'a> {
                     // n178 轻提示音：只推音频帧，不下发 sentence_start 字幕、不记入 spoken
                     self.pump.push(&samples);
                 }
-                self.pump.mark_sentence_end();
+                self.pump.mark_wait_cue_end();
                 if let Some(turn) = self.turn.as_mut() {
                     turn.resampler = Some(resampler);
                 }
-                if self.listen.playback_started.is_none()
-                    && self.pump.ready_to_start()
+                if self.pump.ready_to_start()
                     && let Phase::Speaking { next, .. } = &mut self.phase
                 {
                     *next = Instant::now();
@@ -1173,8 +1206,7 @@ impl<'a> Session<'a> {
                 if let Some(turn) = self.turn.as_mut() {
                     turn.resampler = Some(resampler);
                 }
-                if ((self.listen.playback_started.is_none() && self.pump.ready_to_start())
-                    || wake_after_cue)
+                if (self.pump.ready_to_start() || wake_after_cue)
                     && let Phase::Speaking { next, .. } = &mut self.phase
                 {
                     *next = Instant::now();
@@ -1202,8 +1234,7 @@ impl<'a> Session<'a> {
                 let samples = resampler.process(&pcm.samples);
                 self.pump.push(&samples);
                 self.trace_tts_push(&samples);
-                if self.listen.playback_started.is_none()
-                    && self.pump.ready_to_start()
+                if self.pump.ready_to_start()
                     && let Phase::Speaking { next, .. } = &mut self.phase
                 {
                     *next = Instant::now();
@@ -1220,8 +1251,7 @@ impl<'a> Session<'a> {
             TurnEvent::SentenceEnd => {
                 if self.turn.as_ref().is_some_and(|t| t.audio_started) {
                     self.pump.mark_sentence_end();
-                    if self.listen.playback_started.is_none()
-                        && self.pump.ready_to_start()
+                    if self.pump.ready_to_start()
                         && let Phase::Speaking { next, .. } = &mut self.phase
                     {
                         *next = Instant::now();
@@ -1255,6 +1285,18 @@ impl<'a> Session<'a> {
                         if !turn.tts_fallback_reasons.iter().any(|r| r == &slug) {
                             turn.tts_fallback_reasons.push(slug);
                         }
+                    }
+                }
+            }
+            TurnEvent::RuntimeModelFallback(stage) => {
+                if let Some(turn) = self.turn.as_mut()
+                    && !turn.reply_audio_started
+                    && turn.first_audio_frame_at_ms.is_none()
+                {
+                    match stage {
+                        "tts" => turn.tts_fallback_before_first_audio = true,
+                        "llm" => turn.llm_fallback_before_first_audio = true,
+                        _ => {}
                     }
                 }
             }
@@ -1300,8 +1342,7 @@ impl<'a> Session<'a> {
                 if turn.audio_started {
                     // 播完剩余音频后由 tick 收尾；若此前仍在等待启动缓冲则立即唤醒首帧
                     self.pump.finish();
-                    if self.listen.playback_started.is_none()
-                        && self.pump.ready_to_start()
+                    if self.pump.ready_to_start()
                         && let Phase::Speaking { next, .. } = &mut self.phase
                     {
                         *next = Instant::now();
@@ -1342,6 +1383,9 @@ impl<'a> Session<'a> {
             return Ok(());
         };
         if matches!(turn.kind, TurnKind::Answer | TurnKind::Notice) {
+            if turn.kind == TurnKind::Answer && !turn_failed {
+                self.listen.last_silenced_utterance = None;
+            }
             if played && !turn_failed && !turn.device_silent && !turn.spoken.is_empty() {
                 let reply = self.heard_reply_for(&turn);
                 let scope = turn.person_scope.clone().filter(|_| turn.person_verified);
@@ -1488,6 +1532,7 @@ impl<'a> Session<'a> {
                 self.memory_history.clear();
                 self.last_repeatable_reply = None;
                 self.last_verified_person = None;
+                self.listen.last_silenced_utterance = None;
                 self.event("模拟文字注入结束（用户说了退出词），设备保持常连待机");
                 return Ok(());
             }
@@ -1867,6 +1912,7 @@ impl<'a> Session<'a> {
                 .is_some_and(|hint| !personal.permitted(&ctx, Some(&hint.scope)))
             {
                 self.last_verified_person = None;
+                self.listen.last_silenced_utterance = None;
             }
         }
         let mut was_music = false;
@@ -1896,6 +1942,7 @@ impl<'a> Session<'a> {
                 && let Some(user) = turn.user.clone()
                 && let Some(conversation) = &self.conversation
             {
+                self.listen.last_silenced_utterance = None;
                 let mut messages = Vec::with_capacity(3);
                 if let Some(photo) = &turn.pending_photo {
                     messages.push(photo.clone());

@@ -353,11 +353,24 @@ def check_lan_exposure_warning(host: str, api_key: str) -> str | None:
     )
 
 
-def resolve_startup_audio_paths(ref_audio: str, voices_dir: str) -> Tuple[Path | None, Path]:
-    """解析启动时的默认参考音频与允许目录；两者均未指定时拒绝回落当前目录并直接报错。"""
+def resolve_startup_audio_paths(
+    ref_audio: str,
+    voices_dir: str,
+    bundled_voices_dir: Path | None = None,
+) -> Tuple[Path | None, Path]:
+    """解析启动时的默认参考音频与允许目录：
+    - 显式指定 `--ref-audio` / `--voices-dir` 时严格按参数解析；
+    - 两者均未指定时，若脚本同目录自带 `voices/` 干声包且含 `.wav` 文件则自动挂载（优先 `xiaoxiao.wav` 作 `default`），
+      否则直接报错退出，绝不默认开放任意当前工作目录（`cwd`）。
+    """
     ref_clean = (ref_audio or "").strip()
     voices_clean = (voices_dir or "").strip()
     if not ref_clean and not voices_clean:
+        if bundled_voices_dir is not None and bundled_voices_dir.is_dir():
+            wavs = sorted(p.resolve() for p in bundled_voices_dir.glob("*.wav") if p.is_file())
+            if wavs:
+                preferred = next((p for p in wavs if p.name == "xiaoxiao.wav"), wavs[0])
+                return preferred, bundled_voices_dir.resolve()
         raise ValueError(
             "未指定参考音频：请通过 --ref-audio 指定默认参考干声 WAV，或通过 --voices-dir 指定允许的参考音频目录（不再默认开放当前工作目录）"
         )
@@ -386,7 +399,7 @@ def resolve_ref_audio(raw_ref: str, default_ref: Path | None, voices_root: Path)
             raise FileNotFoundError("服务端启动时未指定有效的 --ref-audio，请在请求中提供参考音频文件名")
         return default_ref
 
-    candidate = Path(clean)
+    candidate = Path(clean.replace("\\", "/"))
     if (
         candidate.is_absolute()
         or bool(candidate.drive)
@@ -395,8 +408,17 @@ def resolve_ref_audio(raw_ref: str, default_ref: Path | None, voices_root: Path)
     ):
         raise PermissionError("出于安全限制，仅允许填写 --voices-dir 目录内的相对音频文件名（或填 default）")
 
-    resolved = (voices_root / candidate).resolve()
     root_resolved = voices_root.resolve()
+    # 兼容 MOSS 预置下拉传 `voices/xiaoxiao.wav`（当 voices_root 本身即为 `voices/` 目录时自动映射到其下同名文件）
+    if (
+        len(candidate.parts) == 2
+        and candidate.parts[0] == "voices"
+        and root_resolved.name == "voices"
+        and not (root_resolved / candidate).is_file()
+    ):
+        candidate = Path(candidate.parts[1])
+
+    resolved = (root_resolved / candidate).resolve()
     if resolved != root_resolved and root_resolved not in resolved.parents:
         raise PermissionError("参考音频路径超出允许目录范围")
     if not resolved.is_file():
@@ -445,6 +467,9 @@ def make_handler(engine: Any, default_ref: Path | None, voices_root: Path, api_k
             if path in ("/health", "/v1/models", "/models"):
                 if not self._check_auth():
                     return
+                available_voices = sorted(
+                    p.name for p in voices_root.glob("*.wav") if p.is_file()
+                )
                 self._send_json(
                     200,
                     {
@@ -452,6 +477,7 @@ def make_handler(engine: Any, default_ref: Path | None, voices_root: Path, api_k
                         "engine": getattr(engine, "variant", "indextts"),
                         "streaming": bool(getattr(engine, "supports_stream", False)),
                         "default_ref": default_ref.name if default_ref else None,
+                        "voices": available_voices,
                         "data": [{"id": "indextts", "object": "model"}],
                     },
                 )
@@ -559,8 +585,13 @@ def main() -> None:
     if str(repo_dir) not in sys.path:
         sys.path.insert(0, str(repo_dir))
 
+    bundled_voices = Path(__file__).resolve().parent / "voices"
     try:
-        default_ref, voices_root = resolve_startup_audio_paths(args.ref_audio, args.voices_dir)
+        default_ref, voices_root = resolve_startup_audio_paths(
+            args.ref_audio,
+            args.voices_dir,
+            bundled_voices_dir=bundled_voices,
+        )
     except ValueError as exc:
         sys.exit(f"错误：{exc}")
 

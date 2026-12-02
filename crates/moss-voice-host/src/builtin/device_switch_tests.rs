@@ -3666,3 +3666,422 @@ fn n190_saving_backup_provider_without_active_profile_keeps_active_across_llm_je
         Some("sk-vis-primary")
     );
 }
+
+#[test]
+fn device_control_does_not_persist_fake_prefs_when_device_unreachable() {
+    let temp = tempfile::tempdir().unwrap();
+    let ws_port = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let http_port = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    moss_voice::settings::save(
+        &temp.path().join("settings.json"),
+        &moss_voice::VoiceSettings {
+            builtin_ws_port: ws_port,
+            builtin_http_port: http_port,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let host = std::sync::Arc::new(
+        laser_host::HostApplication::init_with_runtime_dir(Some(temp.path())).unwrap(),
+    );
+    let builtin = init(Some(host)).0.unwrap();
+    builtin.start().unwrap();
+
+    let err = builtin
+        .device_request(
+            "30:ed:a0:a6:b4:94",
+            "set_volume",
+            Some(&serde_json::json!({"volume": 80})),
+        )
+        .unwrap_err();
+    assert_eq!(err.status, 409);
+    assert_eq!(err.code, "voice_device_offline");
+    let status = builtin.status();
+    assert!(
+        status["device_prefs"]["30:ed:a0:a6:b4:94"].is_null(),
+        "设备不在线或断电无响应时，快捷控制不得提前把未生效参数写进偏好记忆：{}",
+        status["device_prefs"]
+    );
+    let _ = builtin.stop();
+}
+
+#[test]
+fn scheme_latencies_persist_across_restart_slide_max_window_and_ignore_simulated_turns() {
+    let temp = tempfile::tempdir().unwrap();
+    let host = std::sync::Arc::new(
+        laser_host::HostApplication::init_with_runtime_dir(Some(temp.path())).unwrap(),
+    );
+    let builtin = init(Some(host.clone())).0.unwrap();
+
+    let models = vec![
+        "VAD:silero_vad_v6".to_owned(),
+        "LLM:deepseek-chat".to_owned(),
+        "ASR:qwen3_asr_0_6b".to_owned(),
+        "TTS:qwen3_tts_1_7b".to_owned(),
+        "Kws:kws_zipformer_zh".to_owned(),
+    ];
+    let key = "silero_vad_v6|kws_zipformer_zh|qwen3_asr_0_6b|qwen3_tts_1_7b@deepseek-chat";
+
+    builtin
+        .scheme_latencies
+        .record_estimate(key.to_owned(), 910, 1_000);
+
+    // 模拟轮次、未出声轮次及误填密钥/URL/路径的大模型名绝不落盘
+    for bad_llm in [
+        "LLM:sk-secret-key-123456",
+        "LLM:https://192.168.1.2:8000/v1?token=abc",
+        "LLM:/Users/demo/model",
+        "LLM:C:\\models\\secret",
+        "LLM:fallback",
+    ] {
+        builtin
+            .diagnostics
+            .finish_timing(moss_voice_server::TurnTiming {
+                session_id: "s-bad-llm".into(),
+                device_id: "dev-1".into(),
+                at_ms: 1_050,
+                turn: 99,
+                models: vec![
+                    "VAD:silero_vad_v6".into(),
+                    bad_llm.into(),
+                    "ASR:qwen3_asr_0_6b".into(),
+                    "TTS:qwen3_tts_1_7b".into(),
+                ],
+                stages: std::collections::BTreeMap::new(),
+                tools: vec![],
+                outcome: "done".into(),
+                voice_to_voice_ms: Some(1_100),
+                prompt_tokens: None,
+                cached_prompt_tokens: None,
+                simulated: false,
+            });
+    }
+    assert_eq!(
+        builtin.status()["scheme_latencies"]
+            .as_object()
+            .unwrap()
+            .len(),
+        1,
+        "误填密钥/URL/本机路径的大模型字段必须拦截不落盘"
+    );
+
+    // 模拟轮次与未出声轮次绝不计入真机实测
+    builtin
+        .diagnostics
+        .finish_timing(moss_voice_server::TurnTiming {
+            session_id: "s-sim".into(),
+            device_id: "dev-1".into(),
+            at_ms: 1_100,
+            turn: 1,
+            models: models.clone(),
+            stages: std::collections::BTreeMap::new(),
+            tools: vec![],
+            outcome: "done".into(),
+            voice_to_voice_ms: Some(420),
+            prompt_tokens: None,
+            cached_prompt_tokens: None,
+            simulated: true,
+        });
+    builtin
+        .diagnostics
+        .finish_timing(moss_voice_server::TurnTiming {
+            session_id: "s-real".into(),
+            device_id: "dev-1".into(),
+            at_ms: 1_200,
+            turn: 2,
+            models: models.clone(),
+            stages: std::collections::BTreeMap::new(),
+            tools: vec![],
+            outcome: "ignored".into(),
+            voice_to_voice_ms: None,
+            prompt_tokens: None,
+            cached_prompt_tokens: None,
+            simulated: false,
+        });
+
+    assert!(
+        builtin.status()["scheme_latencies"][key]["real_samples_ms"]
+            .as_array()
+            .is_none_or(|a| a.is_empty()),
+        "模拟与静音轮次不得污染真机实测记录"
+    );
+    assert_eq!(
+        builtin.status()["scheme_latencies"][key]["estimate_ms"],
+        910
+    );
+
+    // 第 1 轮真机偶尔卡顿 3200ms，随后再聊 10 轮正常 1400..=1670ms：窗口保持最近 10 轮，旧 3200ms 自动滑出
+    builtin
+        .diagnostics
+        .finish_timing(moss_voice_server::TurnTiming {
+            session_id: "s-real".into(),
+            device_id: "dev-1".into(),
+            at_ms: 2_000,
+            turn: 3,
+            models: models.clone(),
+            stages: std::collections::BTreeMap::new(),
+            tools: vec![],
+            outcome: "done".into(),
+            voice_to_voice_ms: Some(3_200),
+            prompt_tokens: None,
+            cached_prompt_tokens: None,
+            simulated: false,
+        });
+    assert_eq!(
+        builtin.status()["scheme_latencies"][key]["real_samples_ms"],
+        serde_json::json!([3_200])
+    );
+
+    for idx in 0..10u64 {
+        builtin
+            .diagnostics
+            .finish_timing(moss_voice_server::TurnTiming {
+                session_id: "s-real".into(),
+                device_id: "dev-1".into(),
+                at_ms: 3_000 + idx * 100,
+                turn: 4 + idx,
+                models: models.clone(),
+                stages: std::collections::BTreeMap::new(),
+                tools: vec![],
+                outcome: "done".into(),
+                voice_to_voice_ms: Some(1_400 + idx * 30),
+                prompt_tokens: None,
+                cached_prompt_tokens: None,
+                simulated: false,
+            });
+    }
+
+    // 重启 BuiltinVoice 实例：落盘文件完整保留最近 10 轮真机耗时与试跑估算，且不进入诊断包
+    let restarted = init(Some(host)).0.unwrap();
+    let after = restarted.status();
+    let samples: Vec<u64> = after["scheme_latencies"][key]["real_samples_ms"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_u64().unwrap())
+        .collect();
+    assert_eq!(samples.len(), 10, "真机耗时保留最近 10 轮滑动窗口");
+    assert!(
+        !samples.contains(&3_200),
+        "早于最近 10 轮的偶发高值已动态滑出窗口：{samples:?}"
+    );
+    assert_eq!(samples.iter().copied().max(), Some(1_670));
+    assert_eq!(after["scheme_latencies"][key]["estimate_ms"], 910);
+    assert!(
+        restarted
+            .diagnostics_bundle()
+            .get("scheme_latencies")
+            .is_none(),
+        "本地偏好耗时表不混入诊断包契约"
+    );
+}
+
+#[test]
+fn device_control_does_not_resurrect_prefs_when_removed_mid_flight() {
+    use std::io::{Read, Write};
+
+    fn mqtt_encode_str(out: &mut Vec<u8>, s: &str) {
+        let b = s.as_bytes();
+        out.extend_from_slice(&(b.len() as u16).to_be_bytes());
+        out.extend_from_slice(b);
+    }
+    fn mqtt_encode_packet(pkt_type_flags: u8, mut body: Vec<u8>) -> Vec<u8> {
+        let mut head = vec![pkt_type_flags];
+        let mut n = body.len();
+        loop {
+            let mut byte = (n & 0x7F) as u8;
+            n >>= 7;
+            if n > 0 {
+                byte |= 0x80;
+            }
+            head.push(byte);
+            if n == 0 {
+                break;
+            }
+        }
+        head.append(&mut body);
+        head
+    }
+    fn mqtt_read_publish(stream: &mut std::net::TcpStream) -> serde_json::Value {
+        loop {
+            let mut first = [0u8; 1];
+            stream.read_exact(&mut first).unwrap();
+            let (mut len, mut shift) = (0usize, 0);
+            loop {
+                let mut b = [0u8; 1];
+                stream.read_exact(&mut b).unwrap();
+                len |= usize::from(b[0] & 0x7F) << shift;
+                if b[0] & 0x80 == 0 {
+                    break;
+                }
+                shift += 7;
+            }
+            let mut body = vec![0u8; len];
+            stream.read_exact(&mut body).unwrap();
+            if first[0] >> 4 == 3 {
+                let tlen = usize::from(u16::from_be_bytes([body[0], body[1]]));
+                return serde_json::from_slice(&body[2 + tlen..]).unwrap();
+            }
+        }
+    }
+    fn mqtt_publish_json(stream: &mut std::net::TcpStream, payload: &serde_json::Value) {
+        let mut body = Vec::new();
+        mqtt_encode_str(&mut body, "device-server");
+        body.extend_from_slice(&serde_json::to_vec(payload).unwrap());
+        stream.write_all(&mqtt_encode_packet(0x30, body)).unwrap();
+    }
+
+    let temp = tempfile::tempdir().unwrap();
+    let ws_port = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let http_port = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let mqtt_port = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let udp_port = std::net::UdpSocket::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let dev_id = "30:ed:a0:a6:b4:99";
+    let client_id = "cid-race-remove";
+    let mut initial_prefs = std::collections::BTreeMap::new();
+    initial_prefs.insert(
+        dev_id.to_owned(),
+        moss_voice::settings::DeviceHardwarePrefs {
+            volume: Some(25),
+            ..Default::default()
+        },
+    );
+    moss_voice::settings::save(
+        &temp.path().join("settings.json"),
+        &moss_voice::VoiceSettings {
+            builtin_ws_port: ws_port,
+            builtin_http_port: http_port,
+            builtin_mqtt_enabled: true,
+            builtin_mqtt_port: mqtt_port,
+            builtin_udp_port: udp_port,
+            builtin_device_prefs: initial_prefs,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let host = std::sync::Arc::new(
+        laser_host::HostApplication::init_with_runtime_dir(Some(temp.path())).unwrap(),
+    );
+    let builtin = std::sync::Arc::new(init(Some(host)).0.unwrap());
+    builtin.start().unwrap();
+
+    // 先跑一次 OTA 登记并允许设备，再取常连 token
+    let http = reqwest::blocking::Client::new();
+    let ota_url = format!("http://127.0.0.1:{http_port}/xiaozhi/ota/");
+    let _ = http
+        .post(&ota_url)
+        .header("Device-Id", dev_id)
+        .header("Client-Id", client_id)
+        .json(&serde_json::json!({"application": {"version": "2.0.5"}}))
+        .send()
+        .unwrap();
+    builtin.set_device_status(dev_id, "allowed").unwrap();
+    let ota_body: serde_json::Value = http
+        .post(&ota_url)
+        .header("Device-Id", dev_id)
+        .header("Client-Id", client_id)
+        .json(&serde_json::json!({"application": {"version": "2.0.5"}}))
+        .send()
+        .unwrap()
+        .json()
+        .unwrap();
+    let token = ota_body["mqtt"]["password"].as_str().unwrap().to_owned();
+
+    let mut stream = std::net::TcpStream::connect(("127.0.0.1", mqtt_port)).unwrap();
+    stream
+        .set_read_timeout(Some(std::time::Duration::from_secs(5)))
+        .unwrap();
+    let mut conn = Vec::new();
+    mqtt_encode_str(&mut conn, "MQTT");
+    conn.extend_from_slice(&[4, 0xC2, 0, 30]);
+    mqtt_encode_str(&mut conn, client_id);
+    mqtt_encode_str(&mut conn, dev_id);
+    mqtt_encode_str(&mut conn, &token);
+    stream.write_all(&mqtt_encode_packet(0x10, conn)).unwrap();
+    let mut connack = [0u8; 4];
+    stream.read_exact(&mut connack).unwrap();
+    assert_eq!(connack[0], 0x20);
+
+    // 完成 initialize + tools/list + 历史 25% 音量重放握手
+    let init_msg = mqtt_read_publish(&mut stream);
+    mqtt_publish_json(
+        &mut stream,
+        &serde_json::json!({
+            "type": "mcp",
+            "payload": {"jsonrpc": "2.0", "id": init_msg["payload"]["id"], "result": {"protocolVersion": "2024-11-05", "capabilities": {"tools": {}}}}
+        }),
+    );
+    let _inited = mqtt_read_publish(&mut stream);
+    let list_msg = mqtt_read_publish(&mut stream);
+    mqtt_publish_json(
+        &mut stream,
+        &serde_json::json!({
+            "type": "mcp",
+            "payload": {"jsonrpc": "2.0", "id": list_msg["payload"]["id"], "result": {"tools": [
+                {"name": "self.audio_speaker.set_volume", "description": "音量", "inputSchema": {"type": "object", "properties": {"volume": {"type": "integer"}}}}
+            ]}}
+        }),
+    );
+    let _replay_vol = mqtt_read_publish(&mut stream);
+    let _replay_status = mqtt_read_publish(&mut stream);
+
+    // 线程 A 发起阻塞等待确认的调音量（85%）；设备收到请求后，主线程先 remove_device 清空库与偏好，设备随即回包成功
+    let builtin_for_req = builtin.clone();
+    let req_thread = std::thread::spawn(move || {
+        builtin_for_req.device_request(
+            dev_id,
+            "set_volume",
+            Some(&serde_json::json!({"volume": 85})),
+        )
+    });
+
+    let control_call = mqtt_read_publish(&mut stream);
+    assert_eq!(
+        control_call["payload"]["params"]["name"],
+        "self.audio_speaker.set_volume"
+    );
+    let call_id = control_call["payload"]["id"].clone();
+
+    // 在途等待期间移除设备，随后回包触发 request_confirmed 完成
+    builtin.remove_device(dev_id).unwrap();
+    mqtt_publish_json(
+        &mut stream,
+        &serde_json::json!({
+            "type": "mcp",
+            "payload": {"jsonrpc": "2.0", "id": call_id, "result": {"content": [{"type": "text", "text": "true"}]}}
+        }),
+    );
+    let _ = req_thread.join().unwrap();
+
+    let prefs_after = moss_voice::settings::load(&builtin.settings_file()).builtin_device_prefs;
+    assert!(
+        !prefs_after.contains_key(dev_id),
+        "在途控制返回时若设备已被移除，不得在 settings.json 中复活孤儿偏好：{prefs_after:?}"
+    );
+    drop(stream);
+    let _ = builtin.stop();
+}

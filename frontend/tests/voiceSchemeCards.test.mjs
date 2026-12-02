@@ -6,12 +6,15 @@ import { fileURLToPath } from "node:url";
 import {
   SCHEME_LATENCY_STORAGE_KEY,
   SCHEME_NEED_DOWNLOAD_TEXT,
+  SCHEME_REAL_WINDOW,
   VOICE_SCHEME_CARDS,
   comboModelIds,
   comboPatch,
   readSchemeLatencies,
   schemeCardView,
+  schemeComboKey,
   schemeMeasuredText,
+  syncSchemeLatenciesFromStatus,
   writeSchemeLatency,
 } from "../src/voiceState.js";
 
@@ -30,7 +33,7 @@ function extractCatalogIdsFromRust() {
   return ids;
 }
 
-test("n165 方案卡片映射的模型 ID 全部存在于后端本地模型清单，且固定口径文案准确、不改大模型", () => {
+test("n165 / n199 方案卡片映射的模型 ID 全部存在于后端本地模型清单，去掉伪全本地与外部死数字，不改大模型", () => {
   const catalogIds = extractCatalogIdsFromRust();
   assert.ok(catalogIds.size >= 25, "成功读取后端本地模型清单");
   assert.equal(VOICE_SCHEME_CARDS.length, 4, "共 4 张方案卡片");
@@ -48,6 +51,11 @@ test("n165 方案卡片映射的模型 ID 全部存在于后端本地模型清�
     for (const seg of card.modelSegments) {
       assert.doesNotMatch(seg, /｜/, `${card.id} 标签分段不含竖线分隔符`);
     }
+    assert.ok(typeof card.sceneNote === "string" && card.sceneNote.length >= 10, `${card.id} 具备真实场景说明`);
+    assert.equal("publishedSpeed" in card, false, `${card.id} 不再挂张冠李戴的外部参考延迟`);
+    assert.equal("realWorldNote" in card, false, `${card.id} 不再硬编码固定秒数`);
+    assert.doesNotMatch(card.title, /全本地/, `${card.id} 不把沿用云端大模型的方案误标为全本地`);
+    assert.doesNotMatch(card.sceneNote, /\d+\.\d+\s*秒/, `${card.id} 说明不写死固定秒数`);
 
     const patch = comboPatch(card);
     assert.equal("llm" in patch, false, "不改大模型开关");
@@ -62,31 +70,19 @@ test("n165 方案卡片映射的模型 ID 全部存在于后端本地模型清�
   }
 
   const byId = Object.fromEntries(VOICE_SCHEME_CARDS.map((c) => [c.id, c]));
-  assert.equal(byId.echokit.title, "全本地省钱");
-  assert.equal(byId.pipecat.title, "边说边识别");
-  assert.equal(byId.ten.title, "轻量判停（TEN）");
-  assert.equal(byId.moss_recommended.publishedSpeed, null, "MOSS 推荐不写外部公布速度");
-  assert.match(byId.moss_recommended.realWorldNote, /1\.7 秒.*2\.4 秒/, "MOSS 推荐标注小智真机实测参考速度");
-  assert.equal(
-    byId.echokit.publishedSpeed,
-    "用户反馈本机全本地约 0.7 秒开口（个例，非统一测试）",
-  );
-  assert.equal(
-    byId.pipecat.publishedSpeed,
-    "第三方测：云端组合约 0.41 秒开口（Deepgram+Claude+Cartesia，未公开测试方法）",
-  );
-  assert.equal(
-    byId.ten.publishedSpeed,
-    "声网建议：识别 0.4～0.7 秒 + 大模型首字 0.25～1 秒（预算，非实测）",
-  );
+  assert.equal(byId.moss_recommended.title, "抗噪最稳 · MOSS 推荐");
+  assert.equal(byId.echokit.title, "轻量省内存 · 老电脑友好");
+  assert.equal(byId.pipecat.title, "边说边识别 · 快响应");
+  assert.equal(byId.ten.title, "安静环境 · 超轻判停");
 });
 
-test("n165 方案卡片按钮状态（未下载 / 下载中百分比 / 失败重试 / 使用中）与本机实测一位小数缓存", async () => {
+test("n199 三档耗时优先级：真机实测（取最近窗口最长值）自动覆盖试跑估算、动态滑出旧峰值并按大模型隔离", async () => {
   const ten = VOICE_SCHEME_CARDS.find((c) => c.id === "ten");
   assert.ok(ten);
 
-  // 1) 未下载：显示“一键使用”与“这台电脑实测：还没测”
+  // 1) 未下载：显示“一键使用”与“本机耗时：还没测”
   const unreadyStatus = {
+    models: { llm: { model: "deepseek-chat" } },
     local: {
       settings: {},
       models: [
@@ -99,10 +95,12 @@ test("n165 方案卡片按钮状态（未下载 / 下载中百分比 / 失败重
   const v1 = schemeCardView(ten, unreadyStatus);
   assert.equal(v1.primaryButton.label, "一键使用");
   assert.equal(v1.primaryButton.disabled, false);
-  assert.equal(v1.measuredText, "这台电脑实测：还没测");
+  assert.equal(v1.measuredSource, "none");
+  assert.equal(v1.measuredText, "本机耗时：还没测");
 
   // 2) 下载中：聚合进度显示“下载中 37%”并禁用按钮
   const downloadingStatus = {
+    models: { llm: { model: "deepseek-chat" } },
     local: {
       settings: {},
       models: [
@@ -135,6 +133,7 @@ test("n165 方案卡片按钮状态（未下载 / 下载中百分比 / 失败重
 
   // 3) 下载失败：给出大白话原因并显示“重试”
   const failedStatus = {
+    models: { llm: { model: "deepseek-chat" } },
     local: {
       settings: {},
       models: [
@@ -156,19 +155,21 @@ test("n165 方案卡片按钮状态（未下载 / 下载中百分比 / 失败重
   assert.equal(v3.primaryButton.disabled, false);
   assert.equal(v3.errorText, "网络连接中断，请检查网络后重试");
 
-  // 4) 已安装且正被当前设置使用：按钮显示“使用中”并置灰；缓存实测耗时按一位小数展示
+  // 4) 仅有「测一下」试跑结果时：显示“本机试跑：约 0.9 秒（估算，不含小智收发音）”，同时兼容旧版数字缓存
   const store = new Map();
   const fakeStorage = {
     getItem: (k) => (store.has(k) ? store.get(k) : null),
     setItem: (k, val) => store.set(k, String(val)),
   };
-  const mapAfterWrite = writeSchemeLatency("ten", 860, fakeStorage);
-  assert.deepEqual(readSchemeLatencies(fakeStorage), { ten: 860 });
+  const comboKey = schemeComboKey(ten, unreadyStatus);
+  const mapAfterEstimate = writeSchemeLatency(comboKey, 860, fakeStorage);
   assert.ok(store.has(SCHEME_LATENCY_STORAGE_KEY));
-  assert.equal(schemeMeasuredText(860), "这台电脑实测：约 0.9 秒（估算）");
-  assert.equal(schemeMeasuredText(null), "这台电脑实测：还没测");
+  assert.equal(readSchemeLatencies(fakeStorage)[comboKey].estimateMs, 860);
+  assert.equal(schemeMeasuredText(860), "本机试跑：约 0.9 秒（估算，不含小智收发音）");
+  assert.equal(schemeMeasuredText(null), "本机耗时：还没测");
 
   const activeStatus = {
+    models: { llm: { model: "deepseek-chat" } },
     local: {
       settings: comboPatch(ten),
       models: [
@@ -179,21 +180,158 @@ test("n165 方案卡片按钮状态（未下载 / 下载中百分比 / 失败重
     },
   };
   const v4 = schemeCardView(ten, activeStatus, {
-    latencies: mapAfterWrite,
+    latencies: mapAfterEstimate,
     notes: { ten: SCHEME_NEED_DOWNLOAD_TEXT },
   });
   assert.equal(v4.active, true);
   assert.equal(v4.primaryButton.label, "使用中");
   assert.equal(v4.primaryButton.disabled, true);
-  assert.equal(v4.measuredText, "这台电脑实测：约 0.9 秒（估算）");
+  assert.equal(v4.measuredSource, "estimate");
+  assert.equal(v4.measuredText, "本机试跑：约 0.9 秒（估算，不含小智收发音）");
   assert.deepEqual(v4.modelSegments, [
-    "听：TEN VAD",
-    "识别：流式 Zipformer",
+    "听：TEN-VAD",
+    "识别：X-ASR 流式",
     "说：Kokoro",
     "大模型：沿用当前",
   ]);
 
-  // 5) SSR 静态渲染校验
+  // 5) 真机对话轮次到达后：自动替换估算，取最近窗口内的最慢一轮作基准，再点试跑也不冲掉真机实测
+  const statusWithRealTurns = {
+    ...activeStatus,
+    timings: [
+      // timings 在后端按新 → 旧排列；模拟轮次必须忽略
+      {
+        session_id: "s1",
+        turn: 4,
+        at_ms: 4000,
+        simulated: true,
+        voice_to_voice_ms: 4500,
+        models: ["VAD:ten_vad", "LLM:deepseek-chat", "ASR:x_asr_streaming", "TTS:kokoro"],
+      },
+      {
+        session_id: "s1",
+        turn: 3,
+        at_ms: 3000,
+        voice_to_voice_ms: 1420,
+        models: ["VAD:ten_vad", "LLM:deepseek-chat", "ASR:x_asr_streaming", "TTS:kokoro"],
+      },
+      {
+        session_id: "s1",
+        turn: 2,
+        at_ms: 2000,
+        voice_to_voice_ms: 1940,
+        models: ["VAD:ten_vad", "LLM:deepseek-chat", "ASR:x_asr_streaming", "TTS:kokoro"],
+      },
+      {
+        session_id: "s1",
+        turn: 1,
+        at_ms: 1000,
+        voice_to_voice_ms: 1280,
+        models: ["VAD:ten_vad", "LLM:deepseek-chat", "ASR:x_asr_streaming", "TTS:kokoro"],
+      },
+    ],
+  };
+  const syncedMap = syncSchemeLatenciesFromStatus(mapAfterEstimate, statusWithRealTurns, fakeStorage);
+  assert.equal(
+    syncSchemeLatenciesFromStatus(syncedMap, statusWithRealTurns, fakeStorage),
+    syncedMap,
+    "相同轮次重复轮询不产生新对象引用，避免无谓重渲染",
+  );
+  const afterRetest = writeSchemeLatency(comboKey, 720, fakeStorage, syncedMap);
+  const v5 = schemeCardView(ten, activeStatus, { latencies: afterRetest });
+  assert.equal(v5.measuredSource, "real");
+  assert.equal(v5.measuredMs, 1940, "取最近 3 轮真机对话中的最长时间作基准");
+  assert.equal(v5.measuredText, "真机实测：约 1.9 秒开口（最近 3 轮最长）");
+  assert.match(v5.measuredHint, /最快约 1\.3 秒.*本机试跑估算约 0\.7 秒/);
+
+  // 6) 动态滑动窗口：再新增 10 轮 1.3～1.5s 真机对话后，早先的 1.94s 峰值自动滑出窗口，基准动态更新为 1.5s
+  const newerTimings = [];
+  for (let i = SCHEME_REAL_WINDOW; i >= 1; i -= 1) {
+    newerTimings.push({
+      session_id: "s2",
+      turn: i,
+      at_ms: 10_000 + i * 100,
+      voice_to_voice_ms: 1300 + i * 20, // max = 1500
+      models: ["VAD:ten_vad", "LLM:deepseek-chat", "ASR:x_asr_streaming", "TTS:kokoro"],
+    });
+  }
+  const slidMap = syncSchemeLatenciesFromStatus(afterRetest, { ...activeStatus, timings: newerTimings }, fakeStorage);
+  const v6 = schemeCardView(ten, activeStatus, { latencies: slidMap });
+  assert.equal(v6.measuredMs, 1500);
+  assert.equal(v6.measuredText, `真机实测：约 1.5 秒开口（最近 ${SCHEME_REAL_WINDOW} 轮最长）`);
+
+  // 7) 切换到另一家大模型后，旧大模型的耗时与旧版 v1 裸 scheme.id 键均不会串过去冒充新大模型
+  fakeStorage.setItem(
+    SCHEME_LATENCY_STORAGE_KEY,
+    JSON.stringify({ ...slidMap, ten: 650, "ten_vad|-|x_asr_streaming|kokoro": 700 }),
+  );
+  const cleanedFromStorage = readSchemeLatencies(fakeStorage);
+  assert.equal("ten" in cleanedFromStorage, false, "读取时自动剔除无模型结构的旧版 v1 裸键");
+  const otherLlmView = schemeCardView(
+    ten,
+    { ...activeStatus, models: { llm: { model: "qwen3.6-flash" } } },
+    { latencies: { ...cleanedFromStorage, ten: 650 } },
+  );
+  assert.equal(otherLlmView.measuredSource, "none");
+  assert.equal(otherLlmView.measuredText, "本机耗时：还没测");
+
+  // 7b) 满 50 轮 status.timings 连续轮询时：不发生第 1 轮倒灌与重复写盘，且误填密钥/URL 的 model 字段不落缓存
+  const fiftyTurns = [];
+  for (let i = 50; i >= 1; i -= 1) {
+    fiftyTurns.push({
+      session_id: "s50",
+      turn: i,
+      at_ms: 50_000 + i * 100,
+      // 第 1 轮设极端峰值 9900ms，最新 10 轮（41..50）最高 1600ms
+      voice_to_voice_ms: i === 1 ? 9900 : 1400 + (i % 10) * 20,
+      models: ["VAD:ten_vad", "LLM:qwen3.6-flash", "ASR:x_asr_streaming", "TTS:kokoro"],
+    });
+  }
+  const map50 = syncSchemeLatenciesFromStatus({}, { ...activeStatus, timings: fiftyTurns }, fakeStorage);
+  assert.equal(
+    syncSchemeLatenciesFromStatus(map50, { ...activeStatus, timings: fiftyTurns }, fakeStorage),
+    map50,
+    "50 轮满窗下再次轮询引用严格不变，无旧轮次倒灌",
+  );
+  const v50 = schemeCardView(
+    ten,
+    { ...activeStatus, models: { llm: { model: "qwen3.6-flash" } }, timings: fiftyTurns },
+    { latencies: map50 },
+  );
+  assert.ok(v50.measuredMs < 2000, `第 1 轮 9900ms 峰值不得倒灌进最近 10 轮窗口：${v50.measuredMs}`);
+  const badLlmMap = syncSchemeLatenciesFromStatus(
+    {},
+    {
+      ...activeStatus,
+      timings: [
+        {
+          session_id: "s-bad",
+          turn: 1,
+          at_ms: 99_000,
+          voice_to_voice_ms: 1200,
+          models: ["VAD:ten_vad", "LLM:sk-secret-leak", "ASR:x_asr_streaming", "TTS:kokoro"],
+        },
+        {
+          session_id: "s-fb-tts",
+          turn: 2,
+          at_ms: 99_100,
+          voice_to_voice_ms: 16200,
+          models: ["VAD:ten_vad", "LLM:deepseek-chat", "ASR:x_asr_streaming", "TTS:fallback"],
+        },
+        {
+          session_id: "s-fb-llm",
+          turn: 3,
+          at_ms: 99_200,
+          voice_to_voice_ms: 9400,
+          models: ["VAD:ten_vad", "LLM:fallback", "ASR:x_asr_streaming", "TTS:kokoro"],
+        },
+      ],
+    },
+    fakeStorage,
+  );
+  assert.deepEqual(badLlmMap, {}, "含密钥前缀或运行期降级 fallback 的轮次均不写入方案实测缓存");
+
+  // 8) SSR 静态渲染校验
   const React = (await import("react")).default;
   const { renderToStaticMarkup } = await import("react-dom/server");
   const { createServer } = await import("vite");
@@ -222,11 +360,11 @@ test("n165 方案卡片按钮状态（未下载 / 下载中百分比 / 失败重
     assert.match(html, /id="voice-scheme-card-echokit"/);
     assert.match(html, /id="voice-scheme-card-pipecat"/);
     assert.match(html, /id="voice-scheme-card-ten"/);
-    assert.doesNotMatch(html, /id="voice-scheme-pub-moss_recommended"/, "MOSS 推荐无外部公布数字行");
-    assert.match(html, /id="voice-scheme-real-moss_recommended"/, "MOSS 推荐展示小智真机实测速度");
+    assert.match(html, /id="voice-scheme-desc-moss_recommended"/);
+    assert.doesNotMatch(html, /开源参考延迟|全本地省钱/, "不再渲染张冠李戴的开源参考延迟或假全本地标题");
     assert.match(html, /id="voice-scheme-issue-input"/, "方案区底部展示手动问题输入框");
     assert.match(html, /id="voice-scheme-copy-diagnose"/, "方案区底部展示只读排查提示词复制按钮");
-    assert.match(html, /<span class="voice-scheme-seg">听：TEN VAD<\/span>/, "首段也为独立胶囊标签");
+    assert.match(html, /<span class="voice-scheme-seg">听：TEN-VAD<\/span>/, "首段也为独立胶囊标签");
     assert.match(html, /<span class="voice-scheme-seg">大模型：沿用当前<\/span>/, "每段模型说明独立包裹不断行");
     assert.doesNotMatch(html, /voice-scheme-sep|｜/, "卡片不渲染任何竖线分隔符，换行绝不留孤立符号");
     assert.match(html, /id="voice-scheme-apply-ten"[^>]*disabled=""[^>]*>使用中</);

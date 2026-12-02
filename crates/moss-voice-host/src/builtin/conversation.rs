@@ -46,7 +46,9 @@ pub(super) struct LocalParts {
     /// 用于在停止服务与删除模型时隔离并回收本地兜底子进程的句柄。
     pub(super) fallback_tts_handle: Option<Arc<LazyLocalFallbackTts>>,
     pub(super) vad: Option<Arc<dyn VadFactory>>,
+    pub(super) vad_active: Option<&'static str>,
     pub(super) kws_active: Option<&'static str>,
+    pub(super) tts_promoted_fallback: bool,
 }
 
 #[derive(Default)]
@@ -1140,6 +1142,16 @@ impl BuiltinVoice {
         colab_tts_override: bool,
         fallback_speed: f32,
     ) -> Result<(LocalParts, Option<(LocalHelper, RunningLocalSpec)>), CenterError> {
+        self.local_parts_inner(local, colab_tts_override, fallback_speed, false)
+    }
+
+    fn local_parts_inner(
+        &self,
+        local: &BuiltinLocal,
+        colab_tts_override: bool,
+        fallback_speed: f32,
+        for_chain_test: bool,
+    ) -> Result<(LocalParts, Option<(LocalHelper, RunningLocalSpec)>), CenterError> {
         struct TerminateSpeechOnErr(Option<SpeechCppWorker>);
         impl Drop for TerminateSpeechOnErr {
             fn drop(&mut self) {
@@ -1190,7 +1202,7 @@ impl BuiltinVoice {
         let mut speech_guard = TerminateSpeechOnErr(None);
         let mut audiocpp_guard = TerminateAudioCppOnErr(None);
         let mut primary_tts_failure: Option<(&'static str, String)> = None;
-        if let Ok(mut slot) = self.tts_warning.lock() {
+        if !for_chain_test && let Ok(mut slot) = self.tts_warning.lock() {
             *slot = None;
         }
         if let Some((spec, dir)) = speech_tts {
@@ -1255,10 +1267,15 @@ impl BuiltinVoice {
                 Err(error) => primary_tts_failure = Some((spec.label, error)),
             }
         }
+        if for_chain_test && let Some((label, error)) = primary_tts_failure {
+            return Err(start_error(format!("本地合成（{label}）：{error}")));
+        }
         let needs_helper = vad.is_some() || asr.is_some() || helper_tts.is_some();
         if !needs_helper {
             self.attach_fallback_tts(&mut parts, local, None, colab_tts_override, fallback_speed);
-            self.promote_fallback_if_primary_failed(&mut parts, primary_tts_failure)?;
+            if !for_chain_test {
+                self.promote_fallback_if_primary_failed(&mut parts, primary_tts_failure)?;
+            }
             parts.speech_worker = speech_guard.0.take();
             parts.audiocpp_worker = audiocpp_guard.0.take();
             return Ok((parts, None));
@@ -1283,6 +1300,7 @@ impl BuiltinVoice {
                 .load_vad(&model, VadParams::for_engine(engine), engine)
                 .map_err(|error| start_error(format!("本地判停（{}）：{}", spec.label, error)))?;
             running_spec.vad = Some((spec.id, model));
+            parts.vad_active = Some(spec.id);
             parts.vad = Some(Arc::new(LocalVadFactory::new(
                 helper.clone(),
                 format!("本地判停 {}（{}）", spec.label, spec.id),
@@ -1354,7 +1372,9 @@ impl BuiltinVoice {
                 fallback_speed,
             );
         }
-        self.promote_fallback_if_primary_failed(&mut parts, primary_tts_failure)?;
+        if !for_chain_test {
+            self.promote_fallback_if_primary_failed(&mut parts, primary_tts_failure)?;
+        }
         parts.speech_worker = speech_guard.0.take();
         parts.audiocpp_worker = audiocpp_guard.0.take();
         Ok((parts, Some((helper, running_spec))))
@@ -1376,6 +1396,7 @@ impl BuiltinVoice {
             return Err(start_error(format!("本地合成（{label}）：{error}")));
         };
         parts.tts = Some(fallback);
+        parts.tts_promoted_fallback = true;
         let warning = format!(
             "本地合成（{label}）在这台电脑上没能启动（{error}），已临时改用备用本地合成出声，音色会不同"
         );
@@ -1501,6 +1522,7 @@ impl BuiltinVoice {
                     parts.kws_active = Some(spec.id);
                 }
                 if let Some((spec, _)) = vad {
+                    parts.vad_active = Some(spec.id);
                     parts.vad = Some(Arc::new(LocalVadFactory::new(
                         helper.clone(),
                         format!("本地判停 {}（{}）", spec.label, spec.id),
@@ -1621,7 +1643,8 @@ impl BuiltinVoice {
             guard.fallback_tts = parts.fallback_tts_handle.take();
             return Ok((parts, guard));
         }
-        let (mut parts, spawned) = self.local_parts(local, colab_tts_override, fallback_speed)?;
+        let (mut parts, spawned) =
+            self.local_parts_inner(local, colab_tts_override, fallback_speed, true)?;
         let guard = ChainTestLocalGuard {
             _helper: spawned.map(|(h, _)| h),
             speech_worker: parts.speech_worker.take(),
@@ -1666,8 +1689,10 @@ impl BuiltinVoice {
         };
         let hotwords = self.hotwords(experience);
         let mut streaming_asr: Option<Arc<dyn StreamingAsr>> = None;
+        let mut local_asr_active = false;
         let asr: Arc<dyn Asr> = match (local.asr.take(), &models.asr) {
             (Some(local_asr), _) => {
+                local_asr_active = true;
                 streaming_asr = local.streaming_asr.take();
                 Arc::new(local_asr)
             }
@@ -1698,10 +1723,14 @@ impl BuiltinVoice {
                         format!("TTS:colab/{}", c.tts_model),
                     )
                 }
-                (None, Some(local), _) => (
-                    local,
+                (None, Some(local_tts), _) => (
+                    local_tts,
                     true,
-                    format!("TTS:{}", experience.tts_model.as_str()),
+                    if local.tts_promoted_fallback {
+                        "TTS:fallback".to_owned()
+                    } else {
+                        format!("TTS:{}", experience.tts_model.as_str())
+                    },
                 ),
                 (None, None, Some(cloud)) if cloud.kind == ProviderKind::Doubao => {
                     let doubao = DoubaoTts::new(
@@ -1791,10 +1820,11 @@ impl BuiltinVoice {
             None => self.jev_effective_secret()?.is_some(),
         };
         let mut labels = vec![
+            format!("VAD:{}", local.vad_active.unwrap_or("energy")),
             llm_label,
             format!(
                 "ASR:{}",
-                if experience.asr {
+                if local_asr_active {
                     experience.asr_model.as_str()
                 } else {
                     models
@@ -1812,7 +1842,15 @@ impl BuiltinVoice {
         if let Some(kws_id) = local.kws_active {
             labels.push(format!("Kws:{kws_id}"));
         }
+        self.llm_web_search_enabled.store(
+            self.settings().builtin_plugins.llm_web_search,
+            std::sync::atomic::Ordering::Release,
+        );
         let llm = OpenAiLlm::new(llm_url, &llm_key, llm_model)
+            .map_err(invalid)?
+            .with_fast_reply(experience.llm_fast_reply)
+            .with_web_search_gate(self.llm_web_search_enabled.clone());
+        let background_llm = OpenAiLlm::new(llm_url, &llm_key, llm_model)
             .map_err(invalid)?
             .with_fast_reply(experience.llm_fast_reply);
         // n162：开启 Colab T4 接管且本机同时保存了有效云端大模型时，复用该云端大模型作为 8 秒无输出的备用大模型（不新造额外配置项）
@@ -1830,7 +1868,10 @@ impl BuiltinVoice {
         {
             OpenAiLlm::new(&cloud_llm.url, &fb_key, &cloud_llm.model)
                 .ok()
-                .map(|fb| fb.with_fast_reply(experience.llm_fast_reply))
+                .map(|fb| {
+                    fb.with_fast_reply(experience.llm_fast_reply)
+                        .with_web_search_gate(self.llm_web_search_enabled.clone())
+                })
                 .map(|fb| Arc::new(fb) as Arc<dyn moss_voice_providers::Llm>)
         } else {
             None
@@ -1867,6 +1908,7 @@ impl BuiltinVoice {
                 ..Default::default()
             },
         )
+        .with_background_llm(Arc::new(background_llm))
         .with_memory(self.memory.clone())
         .with_speaker_enrollment(self.speaker.clone())
         .with_persona(self.persona.clone());

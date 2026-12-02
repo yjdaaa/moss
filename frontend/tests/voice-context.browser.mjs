@@ -40,14 +40,17 @@ try {
       return window.__confirmAnswer;
     };
     const device = "aa:bb:cc:dd:ee:ff";
-    const state = {
-      retrieval: false,
-      extraction: false,
-      rows: [
-        { id: "ctx-auto", scope: { kind: "device", id: device }, scope_label: "工作台小智", category: "preference", content: "以后回答尽量简短", verification: "candidate", source_kind: "conversation_extraction", revision: 1, updated_at: 1790000100, state: "active" },
-      ],
-      seq: 1,
-    };
+    const initMode = window.localStorage.getItem("__nv19_init_mode") || "retrieval_only";
+    const state = initMode === "extraction_only"
+      ? { retrieval: false, extraction: true, rows: [], seq: 1 }
+      : {
+          retrieval: true,
+          extraction: false,
+          rows: [
+            { id: "ctx-auto", scope: { kind: "device", id: device }, scope_label: "工作台小智", category: "preference", content: "以后回答尽量简短", verification: "candidate", source_kind: "conversation_extraction", revision: 1, updated_at: 1790000100, state: "active" },
+          ],
+          seq: 1,
+        };
     const status = () => ({
       retrieval: state.retrieval,
       extraction: state.extraction,
@@ -116,19 +119,31 @@ try {
   const last = async (action) => [...(await calls())].reverse().find((c) => c.action === action);
   const status = (text) => page.getByRole("status").filter({ hasText: text }).first().waitFor();
 
-  // Zero-config assertions: only 1 master checkbox, no scope/category/candidate clutter, no knowledge form inside memory.
+  // Zero-config assertions: only 1 master checkbox; half-open legacy state (retrieval=true, extraction=false)
+  // must NOT pretend automatic memory is checked, and must guide the user to enable full habit memory.
   assert.equal(await page.locator('input[type="checkbox"]').count(), 1, "整个记忆面板只有一个总开关");
-  assert.equal(await page.locator("#context-memory-switch").isChecked(), false);
+  assert.equal(await page.locator("#context-memory-switch").isChecked(), false, "半开旧配置不得假装已开启自动记忆");
+  assert.ok((await page.locator("#context-memory-inactive-hint").innerText()).includes("尚未开启对话自动记忆"));
   assert.equal(await page.locator("#context-knowledge").count(), 0, "知识库已拆出到扩展标签，不再混在记忆面板");
   assert.equal(await page.getByRole("button", { name: "确认属实" }).count(), 0, "对话自动记录条目无需人工点确认属实");
 
-  // Turning ON asks once and syncs retrieval + extraction + legacy memory together.
+  // Turning ON from half-open state asks once and syncs retrieval + extraction + legacy memory together.
   await page.locator("#context-memory-switch").click();
   await status("已开启自动记忆");
+  assert.equal(await page.locator("#context-memory-switch").isChecked(), true);
+  assert.equal(await page.locator("#context-memory-inactive-hint").count(), 0);
   assert.equal((await last("set_options")).retrieval, true);
   assert.equal((await last("set_options")).extraction, true);
   assert.equal((await last("set_options")).sync_legacy_memory, true);
   assert.equal((await last("set_options")).confirmed, true);
+
+  // Turning OFF while rows exist shows inactive-reference hint; turning back ON clears it.
+  await page.locator("#context-memory-switch").click();
+  await status("已关闭自动记忆");
+  assert.equal(await page.locator("#context-memory-switch").isChecked(), false);
+  assert.ok((await page.locator("#context-memory-inactive-hint").innerText()).includes("暂不参考下方已保存的内容"));
+  await page.locator("#context-memory-switch").click();
+  await status("已开启自动记忆");
 
   // Quick add + G-code safety rejection keeping user draft.
   await page.getByLabel("新记忆内容").fill("发送 G1 X10 Y10 S1000");
@@ -161,6 +176,19 @@ try {
   await page.getByRole("button", { name: "清空全部" }).click();
   await status("已清空全部记忆");
   assert.equal(await page.locator(".voice-context-row").count(), 0);
+
+  // Reverse half-open state (retrieval=false, extraction=true, rows=[]): must expose active background extraction and 1-click stop button.
+  await page.evaluate(() => window.localStorage.setItem("__nv19_init_mode", "extraction_only"));
+  await page.reload();
+  await page.getByRole("heading", { name: "对话记忆" }).waitFor();
+  assert.equal(await page.locator("#context-memory-switch").isChecked(), false);
+  assert.ok((await page.locator("#context-memory-inactive-hint").innerText()).includes("已开启后台对话提取"));
+  await page.locator("#context-memory-stop-extraction").click();
+  await status("已关闭自动记忆");
+  assert.equal((await last("set_options")).retrieval, false);
+  assert.equal((await last("set_options")).extraction, false);
+  assert.equal(await page.evaluate(() => window.__confirms.length), 0, "一键关闭后台提取无需开启确认弹窗");
+  assert.equal(await page.locator("#context-memory-inactive-hint").count(), 0);
 
   // Narrow viewport check.
   await page.setViewportSize({ width: 420, height: 900 });

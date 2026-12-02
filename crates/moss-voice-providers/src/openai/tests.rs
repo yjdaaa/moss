@@ -1098,3 +1098,231 @@ fn stream_accumulator_bounds_tool_call_index_and_scrubs_sse_error_secrets() {
     assert!(!scrubbed.contains(KEY), "{scrubbed}");
     assert!(!scrubbed.contains("test-doubao-secret"), "{scrubbed}");
 }
+
+#[test]
+fn web_search_vendor_and_body_shapes_cover_bailian_openrouter_and_zhipu() {
+    use super::web_search_vendor_label;
+    assert_eq!(
+        web_search_vendor_label(
+            "https://dashscope.aliyuncs.com/compatible-mode/v1",
+            "qwen-plus"
+        ),
+        Some("阿里云百炼 / 千问")
+    );
+    assert_eq!(
+        web_search_vendor_label(
+            "https://maas.qianwenaiapi.com/v1",
+            "deepseek-v4.1-flash-1017"
+        ),
+        Some("阿里云百炼 / 千问")
+    );
+    assert_eq!(
+        web_search_vendor_label("https://openrouter.ai/api/v1", "deepseek/deepseek-chat"),
+        Some("OpenRouter")
+    );
+    assert_eq!(
+        web_search_vendor_label("https://open.bigmodel.cn/api/paas/v4", "glm-4-plus"),
+        Some("智谱 GLM")
+    );
+    assert_eq!(
+        web_search_vendor_label("https://api.deepseek.com/v1", "deepseek-chat"),
+        None
+    );
+    assert_eq!(
+        web_search_vendor_label("http://127.0.0.1:11434/v1", "qwen3:8b"),
+        None
+    );
+
+    // 默认关闭：请求体不携带任何联网参数
+    let bailian_off = OpenAiLlm::new(
+        "https://dashscope.aliyuncs.com/compatible-mode/v1",
+        KEY,
+        "qwen-plus",
+    )
+    .unwrap();
+    assert!(
+        bailian_off
+            .request_body(&[ChatMessage::user("今天北京天气")], &[])
+            .get("enable_search")
+            .is_none()
+    );
+
+    // 百炼开启：附带顶层 enable_search: true
+    let bailian_on = bailian_off.with_web_search(true);
+    assert_eq!(
+        bailian_on.request_body(&[ChatMessage::user("今天北京天气")], &[])["enable_search"],
+        true
+    );
+
+    // OpenRouter 开启：附带 plugins: [{"id": "web"}]；若模型名已自带 :online 后缀则不重复附加
+    let or_on = OpenAiLlm::new(
+        "https://openrouter.ai/api/v1",
+        KEY,
+        "deepseek/deepseek-chat",
+    )
+    .unwrap()
+    .with_web_search(true);
+    assert_eq!(
+        or_on.request_body(&[ChatMessage::user("今日新闻")], &[])["plugins"],
+        json!([{"id": "web"}])
+    );
+    let or_online = OpenAiLlm::new(
+        "https://openrouter.ai/api/v1",
+        KEY,
+        "deepseek/deepseek-chat:online",
+    )
+    .unwrap()
+    .with_web_search(true);
+    assert!(
+        or_online
+            .request_body(&[ChatMessage::user("今日新闻")], &[])
+            .get("plugins")
+            .is_none()
+    );
+
+    // 智谱开启：无函数工具时不挂 tool_choice="auto"；有函数工具时共存；已有同名外部 web_search 工具时不重复注入
+    let zhipu = OpenAiLlm::new("https://open.bigmodel.cn/api/paas/v4", KEY, "glm-4-plus")
+        .unwrap()
+        .with_web_search(true);
+    let body_no_fn = zhipu.request_body(&[ChatMessage::user("新闻")], &[]);
+    assert_eq!(
+        body_no_fn["tools"],
+        json!([{"type": "web_search", "web_search": {"enable": true}}])
+    );
+    assert!(body_no_fn.get("tool_choice").is_none());
+
+    let laser_tool = ToolSpec {
+        name: "laser_safe_action_tool".into(),
+        description: "查机器状态".into(),
+        parameters: json!({"type": "object"}),
+    };
+    let body_with_fn = zhipu.request_body(&[ChatMessage::user("机器状态")], &[laser_tool]);
+    assert_eq!(body_with_fn["tools"].as_array().unwrap().len(), 2);
+    assert_eq!(body_with_fn["tool_choice"], "auto");
+
+    let ext_search_tool = ToolSpec {
+        name: "web_search".into(),
+        description: "外部搜索".into(),
+        parameters: json!({"type": "object"}),
+    };
+    let body_dedup = zhipu.request_body(&[ChatMessage::user("搜一下")], &[ext_search_tool]);
+    assert_eq!(body_dedup["tools"].as_array().unwrap().len(), 1);
+    assert_eq!(body_dedup["tools"][0]["type"], "function");
+}
+
+#[tokio::test]
+async fn web_search_400_fallback_preserves_fast_reply_and_respects_live_gate() {
+    use super::{WebSearchPatch, is_web_search_marked_unsupported};
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+
+    let base = |url: &str| format!("{url}/v1");
+    let model = format!("web-search-fallback-{}", std::process::id());
+    let off = json!({"enable_thinking": false})
+        .as_object()
+        .cloned()
+        .unwrap();
+    let search_patch =
+        WebSearchPatch::BodyFields(json!({"enable_search": true}).as_object().cloned().unwrap());
+
+    // 1) 实时开关关闭时不携带 enable_search，打开后立即生效
+    let gate = Arc::new(AtomicBool::new(false));
+    let gated_llm = OpenAiLlm::new("http://127.0.0.1:9/v1", KEY, &model)
+        .unwrap()
+        .with_web_search_gate(gate.clone())
+        .with_web_search_patch(search_patch.clone());
+    assert!(
+        gated_llm
+            .request_body(&[ChatMessage::user("hi")], &[])
+            .get("enable_search")
+            .is_none()
+    );
+    gate.store(true, Ordering::Release);
+    assert_eq!(
+        gated_llm.request_body(&[ChatMessage::user("hi")], &[])["enable_search"],
+        true
+    );
+
+    // 2) 服务认 enable_thinking 但拒绝 enable_search（返回 400）：第一次去掉 enable_search 重试成功，
+    //    仅把 enable_search 记为不支持，保留 enable_thinking=false（不误伤“快速回答”）
+    let rejecting = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", rejecting.local_addr().unwrap());
+    let (bodies_tx, mut bodies) = mpsc::unbounded_channel::<Value>();
+    tokio::spawn(async move {
+        for attempt in 0..2 {
+            let (mut stream, _) = rejecting.accept().await.unwrap();
+            let mut buffer = Vec::new();
+            let mut chunk = [0u8; 8192];
+            let header_end = loop {
+                let n = stream.read(&mut chunk).await.unwrap();
+                buffer.extend_from_slice(&chunk[..n]);
+                if let Some(at) = buffer.windows(4).position(|w| w == b"\r\n\r\n") {
+                    break at + 4;
+                }
+            };
+            let head = String::from_utf8_lossy(&buffer[..header_end]).to_ascii_lowercase();
+            let length = head
+                .lines()
+                .find_map(|l| {
+                    l.strip_prefix("content-length:")
+                        .map(|v| v.trim().parse::<usize>().unwrap())
+                })
+                .unwrap_or(0);
+            while buffer.len() < header_end + length {
+                let n = stream.read(&mut chunk).await.unwrap();
+                buffer.extend_from_slice(&chunk[..n]);
+            }
+            let body: Value =
+                serde_json::from_slice(&buffer[header_end..header_end + length]).unwrap();
+            let _ = bodies_tx.send(body);
+            let reply = if attempt == 0 {
+                response(
+                    "400 Bad Request",
+                    "application/json",
+                    br#"{"error":{"message":"enable_search is not supported for this model"}}"#,
+                )
+            } else {
+                let mut out = sse_head();
+                out.extend_from_slice(
+                    format!(
+                        "data: {}\n\ndata: [DONE]\n\n",
+                        json!({"choices":[{"delta":{"content":"退回无联网成功"}}]})
+                    )
+                    .as_bytes(),
+                );
+                out
+            };
+            stream.write_all(&reply).await.unwrap();
+            stream.flush().await.unwrap();
+        }
+    });
+
+    let llm = OpenAiLlm::new(&base(&url), KEY, &model)
+        .unwrap()
+        .with_thinking_off(off.clone())
+        .with_web_search_patch(search_patch.clone());
+    let (tx, _rx) = mpsc::unbounded_channel();
+    let reply = llm.chat(&[ChatMessage::user("hi")], &[], tx).await.unwrap();
+    assert_eq!(reply.text, "退回无联网成功");
+
+    let first_body = bodies.recv().await.unwrap();
+    assert_eq!(first_body["enable_thinking"], false);
+    assert_eq!(first_body["enable_search"], true);
+
+    let retry_body = bodies.recv().await.unwrap();
+    assert_eq!(
+        retry_body["enable_thinking"], false,
+        "重试仍须保留快速回答 enable_thinking=false"
+    );
+    assert!(
+        retry_body.get("enable_search").is_none(),
+        "重试应单独去掉 enable_search"
+    );
+    assert!(is_web_search_marked_unsupported(&base(&url), &model));
+
+    let next_body = llm.request_body(&[ChatMessage::user("next")], &[]);
+    assert_eq!(next_body["enable_thinking"], false);
+    assert!(next_body.get("enable_search").is_none());
+}

@@ -1681,3 +1681,599 @@ fn n163_old_firmware_or_failed_synthesis_keeps_the_standby_alert() {
             .any(|e| e.text.contains("待机语音通知合成失败"))
     });
 }
+
+/// 断电/拔线回归：设备不发 FIN / DISCONNECT 直接断电静默（TCP 半开连接）时：
+/// 1) OTA 下发 30 秒 MQTT 心跳；正常通电响应探测包的常连设备持续保持在线，桌面调音量确认成功后才返回 Ok；
+/// 2) 断电后桌面端立即点按调音量（`device_request_confirmed`），超时报错并当场踢掉残留半开会话；
+/// 3) 断电后即使不点任何按钮，会话存活探测超时也会自动下线并记警告事件（不再误记“设备关闭了连接”）。
+#[test]
+fn powered_off_mqtt_device_fails_app_control_and_drops_stale_online_session() {
+    let conversation = Conversation::new(
+        Arc::new(FakeAsr::default()),
+        Arc::new(FakeLlm::default()),
+        Arc::new(FakeTts::default()),
+        Arc::new(NoTools),
+        ConversationSettings::default(),
+    );
+    let registry = Arc::new(FakeRegistry::default());
+    let server = VoiceServer::start(
+        ServerConfig {
+            bind: IpAddr::V4(Ipv4Addr::LOCALHOST),
+            ws_port: 0,
+            http_port: 0,
+            mode: ServerMode::Chat,
+            conversation: Some(Arc::new(conversation)),
+            playback_start_ms: 60,
+            idle_timeout: Duration::from_secs(60),
+            liveness_probe_interval: Duration::from_millis(140),
+            liveness_probe_timeout: Duration::from_millis(140),
+            device_control_timeout: Duration::from_millis(160),
+            mqtt: Some(crate::MqttConfig {
+                port: 0,
+                udp_port: 0,
+            }),
+            ..ServerConfig::default()
+        },
+        registry.clone(),
+    )
+    .unwrap();
+    let ports = server.mqtt_ports().expect("常连模式已开启");
+    registry.set(DEVICE, DeviceStatus::Allowed);
+    let (_, body) = ota(&server, Some(DEVICE));
+    assert_eq!(body["mqtt"]["keepalive"], 30, "OTA 下发 30 秒常连心跳");
+    let token = body["mqtt"]["password"].as_str().unwrap().to_owned();
+
+    let complete_handshake = |dev: &mut MqttDevice| {
+        let init = dev.read_mcp();
+        dev.reply_mcp(
+            &init["id"],
+            serde_json::json!({"protocolVersion": "2024-11-05", "capabilities": {"tools": {}}}),
+        );
+        assert_eq!(dev.read_mcp()["method"], "notifications/initialized");
+        let list = dev.read_mcp();
+        dev.reply_mcp(
+            &list["id"],
+            serde_json::json!({"tools": [
+                {"name": "self.audio_speaker.set_volume", "description": "音量", "inputSchema": {"type": "object", "properties": {"volume": {"type": "integer"}}}}
+            ]}),
+        );
+    };
+
+    // 场景 A：设备正常通电时，响应探测（即使旧固件对 ping 回 -32601）仍保持在线，桌面调音量确认回包即成功
+    let (mut live_device, accepted) = MqttDevice::connect(ports.port, CLIENT, DEVICE, &token);
+    assert_eq!(accepted, 0);
+    complete_handshake(&mut live_device);
+    wait_until("常连设备上线", || {
+        server.active_device_sessions().len() == 1
+    });
+
+    let probe = live_device.read_mcp();
+    assert_eq!(probe["method"], "ping");
+    live_device.publish(&serde_json::json!({
+        "type": "mcp",
+        "payload": {"jsonrpc": "2.0", "id": probe["id"], "error": {"code": -32601, "message": "Method not implemented"}}
+    }));
+    std::thread::sleep(Duration::from_millis(80));
+    assert_eq!(
+        server.active_device_sessions().len(),
+        1,
+        "正常回包（含 -32601）的通电设备持续保持在线"
+    );
+
+    let responder = std::thread::spawn(move || {
+        let call = live_device.read_mcp();
+        assert_eq!(call["params"]["name"], "self.audio_speaker.set_volume");
+        assert_eq!(call["params"]["arguments"]["volume"], 65);
+        live_device.reply_mcp(
+            &call["id"],
+            serde_json::json!({"content": [{"type": "text", "text": "true"}]}),
+        );
+        // 排空紧随其后的状态快照请求，随后保持 TCP 半开静默（模拟拔掉电源）
+        let _status_req = live_device.read_mcp();
+        live_device
+    });
+    server
+        .device_request_confirmed(DEVICE, crate::DeviceRequest::SetVolume(65))
+        .expect("设备通电应答时桌面调音量确认成功");
+    let _unplugged_device = responder.join().unwrap();
+
+    // 场景 B：设备刚被拔电（TCP 半开未关），用户在桌面端拖音量 -> 必须超时报错并立即把死会话踢下线
+    let err = server
+        .device_request_confirmed(DEVICE, crate::DeviceRequest::SetVolume(80))
+        .expect_err("断电无响应的设备不得假报调音量成功");
+    assert!(err.contains("无响应"), "错误信息应点明无响应：{err}");
+    assert!(
+        server.active_device_sessions().is_empty(),
+        "控制确认超时返回的同一时刻，残留在线会话必须已被清理"
+    );
+    assert!(
+        server.status().events.iter().any(|e| {
+            e.level == crate::state::EventLevel::Warn && e.text.contains("设备无响应")
+        }),
+        "异常断电下线应记警告事件"
+    );
+    drop(_unplugged_device);
+
+    // 场景 C：设备重连进入待命后直接拔电，用户点「重启设备」 -> 同样必须超时报错并立即踢掉死连接
+    let (mut dead_reboot_device, accepted2) =
+        MqttDevice::connect(ports.port, CLIENT, DEVICE, &token);
+    assert_eq!(accepted2, 0);
+    complete_handshake(&mut dead_reboot_device);
+    wait_until("常连设备再次上线", || {
+        server.active_device_sessions().len() == 1
+    });
+    let reboot_err = server
+        .device_request_confirmed(DEVICE, crate::DeviceRequest::Reboot)
+        .expect_err("断电无响应的设备不得假报重启成功");
+    assert!(
+        reboot_err.contains("无响应"),
+        "重启报错应点明无响应：{reboot_err}"
+    );
+    assert!(
+        server.active_device_sessions().is_empty(),
+        "重启探测超时后残留会话必须已被清理"
+    );
+    drop(dead_reboot_device);
+
+    // 场景 D：不支持 MCP 的旧固件常连设备（忽略 initialize）在正常待机期间不会被会话层 MCP 探测误踢下线
+    let (mut legacy_non_mcp, accepted3) = MqttDevice::connect(ports.port, CLIENT, DEVICE, &token);
+    assert_eq!(accepted3, 0);
+    let _ignored_init = legacy_non_mcp.read_mcp();
+    wait_until("非 MCP 旧固件设备上线", || {
+        server.active_device_sessions().len() == 1
+    });
+    std::thread::sleep(Duration::from_millis(320));
+    assert_eq!(
+        server.active_device_sessions().len(),
+        1,
+        "未完成 MCP 握手的通电旧固件设备不得被 MCP 存活探测误判掉线"
+    );
+    drop(legacy_non_mcp);
+    wait_until("非 MCP 设备关连下线", || {
+        server.active_device_sessions().is_empty()
+    });
+
+    // 场景 E：已完成 MCP 握手的设备在待命期直接拔电，用户不操作界面 -> 存活探测超时自动下线并记心跳超时警告
+    let (mut passive_dead_device, accepted4) =
+        MqttDevice::connect(ports.port, CLIENT, DEVICE, &token);
+    assert_eq!(accepted4, 0);
+    complete_handshake(&mut passive_dead_device);
+    wait_until("常连设备第三次上线", || {
+        server.active_device_sessions().len() == 1
+    });
+
+    // 保持 TCP 连接打开但完全静默，等待一次探测周期 + 响应超时
+    wait_until("静默断电设备自动探测下线", || {
+        server.active_device_sessions().is_empty()
+    });
+    assert!(
+        server.status().events.iter().any(|e| {
+            e.level == crate::state::EventLevel::Warn && e.text.contains("心跳超时")
+        }),
+        "静默断电超时应记心跳超时警告，不再误记为设备主动关闭连接"
+    );
+    drop(passive_dead_device);
+    server.stop();
+}
+
+/// 同类连坐（WebSocket 短连）：设备对话中途拔电（TCP 半开、不再响应 WebSocket Ping）时，
+/// 不必苦等 120 秒 `idle_timeout`，由 `liveness_probe` 自动检出心跳超时下线并记警告。
+#[test]
+fn powered_off_websocket_device_drops_stale_online_session_via_ws_ping() {
+    let conversation = Conversation::new(
+        Arc::new(FakeAsr::default()),
+        Arc::new(FakeLlm::default()),
+        Arc::new(FakeTts::default()),
+        Arc::new(NoTools),
+        ConversationSettings::default(),
+    );
+    let registry = Arc::new(FakeRegistry::default());
+    let server = VoiceServer::start(
+        ServerConfig {
+            bind: IpAddr::V4(Ipv4Addr::LOCALHOST),
+            ws_port: 0,
+            http_port: 0,
+            mode: ServerMode::Chat,
+            conversation: Some(Arc::new(conversation)),
+            playback_start_ms: 60,
+            idle_timeout: Duration::from_secs(120),
+            liveness_probe_interval: Duration::from_millis(120),
+            liveness_probe_timeout: Duration::from_millis(120),
+            device_control_timeout: Duration::from_millis(150),
+            ..ServerConfig::default()
+        },
+        registry.clone(),
+    )
+    .unwrap();
+    let _dead_ws_device = allowed_device_with(&server, &registry, 1, false);
+    wait_until("WebSocket 设备上线", || {
+        server.active_device_sessions().len() == 1
+    });
+
+    // _dead_ws_device 保持底层连接不关但不再调用 read() 回复 Pong，模拟小智突然断电
+    wait_until("WebSocket 断电设备经 Ping 超时自动下线", || {
+        server.active_device_sessions().is_empty()
+    });
+    assert!(
+        server.status().events.iter().any(|e| {
+            e.level == crate::state::EventLevel::Warn && e.text.contains("心跳超时")
+        }),
+        "WebSocket 静默断电同样应记心跳超时警告"
+    );
+    drop(_dead_ws_device);
+    server.stop();
+}
+
+/// 握手窗口竞态回归：桌面端（`eager_device_mcp: true`）设备刚连上、`initialize` 已回包但 `tools/list` 尚未回包时，
+/// 用户立即调节音量与 AMOLED 亮度：请求须排队到 `tools/list` 完成工具表加载及历史 `device_hardware_prefs` 重放之后才执行，
+/// 既不让旧 `30%` 偏好倒灌覆盖新 `80%`，也不在空工具表下误把 AMOLED `self.disp.setbacklight` 调成 `self.screen.set_brightness`。
+#[test]
+fn tools_list_handshake_window_defers_confirmed_control_until_after_prefs_replay() {
+    let registry = Arc::new(FakeRegistry::default());
+    *registry.hardware_prefs.lock().unwrap() = Some(crate::HardwarePrefs {
+        volume: Some(30),
+        brightness: None,
+        theme: None,
+        talk_mode: None,
+        screen_pack: None,
+    });
+    let server = VoiceServer::start(
+        ServerConfig {
+            bind: IpAddr::V4(Ipv4Addr::LOCALHOST),
+            ws_port: 0,
+            http_port: 0,
+            mode: ServerMode::Echo,
+            eager_device_mcp: true,
+            device_control_timeout: Duration::from_secs(3),
+            mqtt: Some(crate::MqttConfig {
+                port: 0,
+                udp_port: 0,
+            }),
+            ..ServerConfig::default()
+        },
+        registry.clone(),
+    )
+    .unwrap();
+    let ports = server.mqtt_ports().expect("常连模式已开启");
+    registry.set(DEVICE, DeviceStatus::Allowed);
+    let (_, body) = ota(&server, Some(DEVICE));
+    let token = body["mqtt"]["password"].as_str().unwrap().to_owned();
+
+    let (mut dev, accepted) = MqttDevice::connect(ports.port, CLIENT, DEVICE, &token);
+    assert_eq!(accepted, 0);
+    wait_until("常连设备注册进会话表", || {
+        server.active_device_sessions().len() == 1
+    });
+
+    // 仅回复 initialize，故意暂缓回复 tools/list 以制造 `!device.ready && tools_list_in_flight` 窗口
+    let init = dev.read_mcp();
+    assert_eq!(init["method"], "initialize");
+    dev.reply_mcp(
+        &init["id"],
+        serde_json::json!({"protocolVersion": "2024-11-05", "capabilities": {"tools": {}}}),
+    );
+    assert_eq!(dev.read_mcp()["method"], "notifications/initialized");
+    let list_req = dev.read_mcp();
+    assert_eq!(list_req["method"], "tools/list");
+
+    // 在 tools/list 回包前并发下发桌面确认式调音量（80%）与调亮度（50%）
+    let cmd_vol = server.commander().unwrap();
+    let vol_handle = std::thread::spawn(move || {
+        cmd_vol.request_confirmed(DEVICE, crate::DeviceRequest::SetVolume(80))
+    });
+    std::thread::sleep(Duration::from_millis(30));
+    let cmd_bri = server.commander().unwrap();
+    let bri_handle = std::thread::spawn(move || {
+        cmd_bri.request_confirmed(DEVICE, crate::DeviceRequest::SetBrightness(50))
+    });
+    std::thread::sleep(Duration::from_millis(30));
+
+    // 现在回复 tools/list（设备仅支持 AMOLED `self.disp.setbacklight`，不支持 `self.screen.set_brightness`）
+    dev.reply_mcp(
+        &list_req["id"],
+        serde_json::json!({"tools": [
+            {"name": "self.audio_speaker.set_volume", "description": "音量", "inputSchema": {"type": "object", "properties": {"volume": {"type": "integer"}}}},
+            {"name": "self.disp.setbacklight", "description": "AMOLED背光", "inputSchema": {"type": "object", "properties": {"level": {"type": "integer"}}}}
+        ]}),
+    );
+
+    // 顺序必须为：① 先重放历史 30% 音量 -> ② 再执行新下发的 80% 音量与 50% AMOLED 背光（level=127）
+    let mut tool_calls = Vec::new();
+    while tool_calls.len() < 3 {
+        let msg = dev.read_mcp();
+        if msg["method"] == "tools/call" {
+            let name = msg["params"]["name"].as_str().unwrap_or("").to_owned();
+            let args = msg["params"]["arguments"].clone();
+            dev.reply_mcp(
+                &msg["id"],
+                serde_json::json!({"content": [{"type": "text", "text": "true"}]}),
+            );
+            if name == "self.audio_speaker.set_volume"
+                || name == "self.disp.setbacklight"
+                || name == "self.screen.set_brightness"
+            {
+                tool_calls.push((name, args));
+            }
+        }
+    }
+
+    vol_handle.join().unwrap().expect("80% 调音量应确认成功");
+    bri_handle.join().unwrap().expect("AMOLED 调背光应确认成功");
+
+    assert_eq!(
+        tool_calls[0],
+        (
+            "self.audio_speaker.set_volume".into(),
+            serde_json::json!({"volume": 30})
+        ),
+        "历史 30% 偏好必须在桌面新控制请求之前重放：{tool_calls:?}"
+    );
+    assert_eq!(
+        tool_calls[1],
+        (
+            "self.audio_speaker.set_volume".into(),
+            serde_json::json!({"volume": 80})
+        ),
+        "桌面新设置的 80% 音量必须排在旧偏好之后生效不被覆盖：{tool_calls:?}"
+    );
+    assert_eq!(
+        tool_calls[2],
+        (
+            "self.disp.setbacklight".into(),
+            serde_json::json!({"level": 127})
+        ),
+        "等工具表就绪后须准确路由到 AMOLED self.disp.setbacklight：{tool_calls:?}"
+    );
+    drop(dev);
+    server.stop();
+
+    // 子场景 2：非主动探测模式（eager_device_mcp = false, conversation = None）下，
+    // 先发只读 RefreshInfo 完成 initialize（此时 initialized = true, ready = false, pages = 0），
+    // 再发桌面确认调背光 SetBrightness(50)，须自动补拉 tools/list、先重放历史 30% 偏好，再路由 AMOLED 背光。
+    let lazy_server = VoiceServer::start(
+        ServerConfig {
+            bind: IpAddr::V4(Ipv4Addr::LOCALHOST),
+            ws_port: 0,
+            http_port: 0,
+            mode: ServerMode::Echo,
+            conversation: None,
+            eager_device_mcp: false,
+            mqtt: Some(MqttConfig {
+                port: 0,
+                udp_port: 0,
+            }),
+            ..ServerConfig::default()
+        },
+        registry.clone(),
+    )
+    .unwrap();
+    let lazy_ports = lazy_server.mqtt_ports().expect("MQTT 已监听");
+    let (_, lazy_ota) = ota(&lazy_server, Some(DEVICE));
+    let lazy_token = lazy_ota["mqtt"]["password"].as_str().unwrap().to_owned();
+    let (mut lazy_dev, lazy_acc) =
+        MqttDevice::connect(lazy_ports.port, CLIENT, DEVICE, &lazy_token);
+    assert_eq!(lazy_acc, 0);
+    wait_until("非主动模式下常连会话上线", || {
+        lazy_server
+            .active_device_sessions()
+            .iter()
+            .any(|s| s.device_id == DEVICE && !s.device_tools_ready)
+    });
+    lazy_server
+        .device_request(DEVICE, crate::DeviceRequest::RefreshInfo)
+        .unwrap();
+    let lazy_init = lazy_dev.read_mcp();
+    assert_eq!(lazy_init["method"], "initialize");
+    lazy_dev.reply_mcp(
+        &lazy_init["id"],
+        serde_json::json!({"protocolVersion": "2024-11-05", "capabilities": {"tools": {}}}),
+    );
+    assert_eq!(lazy_dev.read_mcp()["method"], "notifications/initialized");
+    let lazy_status = lazy_dev.read_mcp();
+    assert_eq!(lazy_status["params"]["name"], "self.get_device_status");
+    lazy_dev.reply_mcp(&lazy_status["id"], serde_json::json!({}));
+
+    let lazy_cmd = lazy_server.commander().unwrap();
+    let lazy_bri = std::thread::spawn(move || {
+        lazy_cmd.request_confirmed(DEVICE, crate::DeviceRequest::SetBrightness(50))
+    });
+    let lazy_list = lazy_dev.read_mcp();
+    assert_eq!(lazy_list["method"], "tools/list");
+    lazy_dev.reply_mcp(
+        &lazy_list["id"],
+        serde_json::json!({"tools": [
+            {"name": "self.audio_speaker.set_volume", "description": "音量", "inputSchema": {"type": "object"}},
+            {"name": "self.disp.setbacklight", "description": "AMOLED背光", "inputSchema": {"type": "object"}}
+        ]}),
+    );
+    let mut lazy_calls = Vec::new();
+    while lazy_calls.len() < 2 {
+        let msg = lazy_dev.read_mcp();
+        if msg["method"] == "tools/call" {
+            let name = msg["params"]["name"].as_str().unwrap_or("").to_owned();
+            let args = msg["params"]["arguments"].clone();
+            lazy_dev.reply_mcp(
+                &msg["id"],
+                serde_json::json!({"content": [{"type": "text", "text": "true"}]}),
+            );
+            if name == "self.audio_speaker.set_volume"
+                || name == "self.disp.setbacklight"
+                || name == "self.screen.set_brightness"
+            {
+                lazy_calls.push((name, args));
+            }
+        }
+    }
+    lazy_bri
+        .join()
+        .unwrap()
+        .expect("非主动模式补拉工具表后调背光成功");
+    assert_eq!(
+        lazy_calls,
+        vec![
+            (
+                "self.audio_speaker.set_volume".into(),
+                serde_json::json!({"volume": 30})
+            ),
+            (
+                "self.disp.setbacklight".into(),
+                serde_json::json!({"level": 127})
+            ),
+        ],
+        "initialized 但未 ready 时须自动补发 tools/list、先重放偏好再准确路由背光：{lazy_calls:?}"
+    );
+    drop(lazy_dev);
+    lazy_server.stop();
+}
+
+/// 运行期降级耗时隔离回归：首句出声前若主合成报错切 `fallback_tts` 或主大模型报错切 `fallback_llm`，
+/// `TurnTiming.models` 对应标签须改写为 `TTS:fallback` / `LLM:fallback`，避免超时峰值钉死方案卡真机实测；
+/// 而第 1 句正常出声、第 2 句才降级时，首响确系原方案产生，仍保留原标签。
+#[test]
+fn runtime_tts_and_llm_fallbacks_rewrite_timing_labels_to_fallback() {
+    struct ScriptedTts;
+    impl Tts for ScriptedTts {
+        fn supports_startup_prewarm(&self) -> bool {
+            false
+        }
+        fn synthesize<'a>(&'a self, text: &'a str) -> BoxFuture<'a, Result<Pcm, ProviderError>> {
+            let failing = text.contains("第一轮首句失败") || text.contains("第二句中途降级");
+            Box::pin(async move {
+                if failing {
+                    Err(ProviderError::new("主合成触发故障降级"))
+                } else {
+                    Ok(Pcm {
+                        sample_rate: 16_000,
+                        samples: tone(16_000, 440.0, 180, 7000.0),
+                    })
+                }
+            })
+        }
+    }
+    struct ScriptedLlm(Mutex<VecDeque<Result<LlmReply, ProviderError>>>);
+    impl Llm for ScriptedLlm {
+        fn chat<'a>(
+            &'a self,
+            _: &'a [ChatMessage],
+            _: &'a [ToolSpec],
+            deltas: tokio::sync::mpsc::UnboundedSender<String>,
+        ) -> BoxFuture<'a, Result<LlmReply, ProviderError>> {
+            let next = self.0.lock().unwrap().pop_front().unwrap();
+            Box::pin(async move {
+                if let Ok(ref r) = next
+                    && !r.text.is_empty()
+                {
+                    let _ = deltas.send(r.text.clone());
+                }
+                next
+            })
+        }
+    }
+
+    let primary_tts = Arc::new(ScriptedTts);
+    let primary_llm = Arc::new(ScriptedLlm(Mutex::new(VecDeque::from([
+        Ok(LlmReply {
+            text: "第一轮首句失败。".into(),
+            tool_calls: Vec::new(),
+            usage: None,
+        }),
+        Ok(LlmReply {
+            text: "第一句主合成已经正常准备完毕并且立即开始播报。接下来第二句中途降级由备用合成接力完成。".into(),
+            tool_calls: Vec::new(),
+            usage: None,
+        }),
+        Err(ProviderError::new("大模型 8 秒没回应").mark_first_token_timeout()),
+    ]))));
+    let backup_llm = Arc::new(ScriptedLlm(Mutex::new(VecDeque::from([Ok(LlmReply {
+        text: "备用大模型回答。".into(),
+        tool_calls: Vec::new(),
+        usage: None,
+    })]))));
+    let asr = Arc::new(FakeAsr {
+        replies: Mutex::new(VecDeque::from([
+            Ok("你好".into()),
+            Ok("再聊两句".into()),
+            Ok("第三句".into()),
+        ])),
+        heard: Mutex::default(),
+    });
+    let conversation = Conversation::new(
+        asr,
+        primary_llm,
+        primary_tts,
+        Arc::new(NoTools),
+        ConversationSettings {
+            wait_cue: false,
+            model_labels: vec![
+                "VAD:silero_vad_v6".into(),
+                "LLM:colab/qwen3-8b".into(),
+                "ASR:qwen3_asr_0_6b".into(),
+                "TTS:kokoro".into(),
+            ],
+            ..ConversationSettings::default()
+        },
+    )
+    .with_fallback_tts(Arc::new(FakeTts::default()))
+    .with_fallback_llm(backup_llm);
+
+    let registry = Arc::new(FakeRegistry::default());
+    let server = VoiceServer::start(
+        ServerConfig {
+            bind: IpAddr::V4(Ipv4Addr::LOCALHOST),
+            ws_port: 0,
+            http_port: 0,
+            mode: ServerMode::Chat,
+            conversation: Some(Arc::new(conversation)),
+            playback_start_ms: 60,
+            ..ServerConfig::default()
+        },
+        registry.clone(),
+    )
+    .unwrap();
+    let mut device = chat_device(&server, &registry, 1);
+
+    // 第 1 轮：首句 TTS 失败切兜底 -> TTS 标签改写为 TTS:fallback
+    speak_manual(&mut device, 1, 500);
+    let _ = collect_items(&mut device);
+    wait_until("第 1 轮耗时入账", || {
+        server.status().timings.len() == 1
+    });
+    assert!(
+        server.status().timings[0]
+            .models
+            .contains(&"TTS:fallback".to_owned()),
+        "首句运行期合成降级须改写为 TTS:fallback：{:?}",
+        server.status().timings[0].models
+    );
+
+    // 第 2 轮：首句主合成正常出声、次句才降级 -> 首帧由原方案产出，保留 TTS:kokoro
+    speak_manual(&mut device, 1, 500);
+    let _ = collect_items(&mut device);
+    wait_until("第 2 轮耗时入账", || {
+        server.status().timings.len() == 2
+    });
+    assert!(
+        server.status().timings[0]
+            .models
+            .contains(&"TTS:kokoro".to_owned()),
+        "首句已由主合成正常出声时不应误抹掉原方案标签：{:?}",
+        server.status().timings[0].models
+    );
+
+    // 第 3 轮：主大模型首字失败切备用大模型 -> LLM 标签改写为 LLM:fallback
+    speak_manual(&mut device, 1, 500);
+    let _ = collect_items(&mut device);
+    wait_until("第 3 轮耗时入账", || {
+        server.status().timings.len() == 3
+    });
+    assert!(
+        server.status().timings[0]
+            .models
+            .contains(&"LLM:fallback".to_owned()),
+        "主大模型运行期降级须改写为 LLM:fallback：{:?}",
+        server.status().timings[0].models
+    );
+
+    let _ = device.close(None);
+    server.stop();
+}

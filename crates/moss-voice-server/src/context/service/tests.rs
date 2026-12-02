@@ -419,6 +419,30 @@ fn nv19_legacy_import_creates_candidates_once_and_never_resurrects_deleted_rows(
 }
 
 #[test]
+fn legacy_import_strips_assistant_self_intro_and_refusal_boilerplate() {
+    let (_, service) = setup();
+    let owner = owner();
+    let mixed = "用户关注语音唤醒词，助手多次表示无法查询相关配置。助手自称MOSS/550W，作为激光工坊中枢在用户电脑上运行；用户平时默认用三毫米椴木板；用户要求回答简短，助手表示收到。用户希望闲聊时不要说不在职能范围。用户再次询问某人，助手称数据不足无法判断。";
+    let report = service
+        .import_legacy(&owner, "dev-a", mixed, 10, NOW)
+        .unwrap();
+    assert_eq!(report.created.len(), 1);
+    assert_eq!(
+        report.created[0].content,
+        "用户平时默认用三毫米椴木板。\n用户要求回答简短。\n用户希望闲聊时不要说不在职能范围。"
+    );
+    assert!(report.skipped.contains(&"assistant_boilerplate"));
+
+    let pure_boilerplate =
+        "助手自称MOSS/550W，作为激光工坊中枢运行。本次用户打招呼，助手回应在并提示可查机器状态。";
+    let empty_report = service
+        .import_legacy(&owner, "dev-a", pure_boilerplate, 11, NOW)
+        .unwrap();
+    assert!(empty_report.created.is_empty());
+    assert!(empty_report.skipped.contains(&"assistant_boilerplate"));
+}
+
+#[test]
 fn nv19_export_is_private_json_without_tombstones() {
     let (_, service) = setup();
     let owner = owner();

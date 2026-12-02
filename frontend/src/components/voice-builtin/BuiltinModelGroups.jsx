@@ -605,7 +605,7 @@ export function BuiltinModelGroups({ builtin }) {
           按执行顺序从左到右排列，下拉切换立即生效；下方卡片只填密钥、选模型与下载本地模型。
         </span>
       </div>
-      <h3 className="voice-section-h">云端模型（密钥只存本机）</h3>
+      <h3 className="voice-section-h">云端与自建服务（密钥只存本机）</h3>
       <BuiltinModelGroup section="asr" builtin={builtin} />
       <BuiltinModelGroup section="llm" builtin={builtin} />
       <BuiltinModelGroup section="tts" builtin={builtin} />

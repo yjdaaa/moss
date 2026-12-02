@@ -71,6 +71,11 @@ pub fn local_date_from_ms(ms: u64) -> String {
         .unwrap_or_else(|| Local::now().format("%Y-%m-%d").to_string())
 }
 
+/// 当前电脑系统时区相对于 UTC 的分钟偏移（如北京时间返回 `480`，美东标准时返回 `-300`）。
+pub fn local_utc_offset_minutes() -> i32 {
+    chrono::Local::now().offset().local_minus_utc() / 60
+}
+
 /// 将会话编号与轮次规范化为安全文件标识符 `<session>-t<turn>`。
 pub fn sanitize_turn_id(session_id: &str, turn: u64) -> String {
     let safe_session: String = session_id
@@ -288,6 +293,12 @@ pub struct ServerConfig {
     pub eager_device_mcp: bool,
     /// 等设备端 MCP 请求回包的最长时间（默认 60 秒；测试可设短值加速验证超时重试）。
     pub mcp_pending_ttl: Duration,
+    /// 会话无上行报文满多久后主动发一次静默存活探测（默认 20 秒；WebSocket 发 `Ping` 帧，常连 MQTT 发静默 MCP 探测）。
+    pub liveness_probe_interval: Duration,
+    /// 发出存活探测后等待设备任意上行应答的最长时间（默认 5 秒；超时判定断电/掉线并关闭半开连接）。
+    pub liveness_probe_timeout: Duration,
+    /// 桌面端快捷控制（音量/亮度/主题/按键模式/刷新信息等）等待设备实际应答的超时（默认 3 秒；超时报错并立即踢掉死连接）。
+    pub device_control_timeout: Duration,
     /// VA2/VA4 可选只读回调：查询当前是否有活跃的激光加工/走边框任务（不引入对 `laser-api` 的 crate 依赖）。
     pub active_laser_job: Option<Arc<dyn Fn() -> bool + Send + Sync>>,
     /// n146 可选只读回调：查询当前生效唤醒词（传 `Some(device_id)` 查该设备唤醒词，`None` 查全局默认；缺省为“你好小智”）。
@@ -344,6 +355,9 @@ impl Default for ServerConfig {
             debug_epoch: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             eager_device_mcp: false,
             mcp_pending_ttl: session::MCP_PENDING_TTL,
+            liveness_probe_interval: Duration::from_secs(20),
+            liveness_probe_timeout: Duration::from_secs(5),
+            device_control_timeout: Duration::from_secs(3),
             active_laser_job: None,
             wake_word_for_device: None,
             debug_process_trace: None,
@@ -505,6 +519,11 @@ pub enum DeviceRequest {
         alert: moss_xiaozhi_proto::ServerMessage,
         reason: String,
     },
+    /// 桌面端交互操作确认包装：等待设备侧回包确认后回传结果；无响应超时立即判定掉线并关闭半开死连接。
+    Confirmed {
+        inner: Box<DeviceRequest>,
+        ack: tokio::sync::oneshot::Sender<Result<(), String>>,
+    },
 }
 
 pub(crate) struct DeviceRequestHandle {
@@ -600,7 +619,176 @@ pub(crate) fn dispatch_fired_timer_to(
     }
 }
 
+/// 供宿主在释放 `VoiceServer` 外层互斥锁后向在线设备发送带应答确认的交互控制请求。
+#[derive(Clone)]
+pub struct DeviceCommander {
+    runtime: tokio::runtime::Handle,
+    shared: Arc<Shared>,
+}
+
+impl DeviceCommander {
+    fn block_on_result<T: Send + 'static>(
+        &self,
+        fut: impl std::future::Future<Output = Result<T, String>> + Send + 'static,
+    ) -> Result<T, String> {
+        if tokio::runtime::Handle::try_current().is_ok() {
+            let (tx, rx) = std::sync::mpsc::sync_channel(1);
+            self.runtime.spawn(async move {
+                let _ = tx.send(fut.await);
+            });
+            rx.recv()
+                .unwrap_or_else(|_| Err("内置语音服务请求已中止".to_owned()))
+        } else {
+            self.runtime.block_on(fut)
+        }
+    }
+
+    /// 发送桌面端设备控制请求并等待设备侧确认；若设备断电/掉线无响应则超时报错并立即清理半开在线会话。
+    pub fn request_confirmed(&self, device_id: &str, request: DeviceRequest) -> Result<(), String> {
+        let shared = self.shared.clone();
+        let dev = device_id.to_owned();
+        self.block_on_result(
+            async move { shared.device_request_confirmed_async(&dev, request).await },
+        )
+    }
+
+    /// 向指定在线设备推送全屏画风试看场景（或半屏展示卡）并等待设备侧确认。
+    pub fn push_scene_confirmed(
+        &self,
+        device_id: &str,
+        pose: BotPose,
+        style_override: Option<ScreenCardStyle>,
+    ) -> Result<(), String> {
+        let active_style = style_override.unwrap_or_else(|| self.shared.card_style());
+        let summary = match active_style {
+            ScreenCardStyle::MossHud => format!("MOSS太空舱 · {}", pose.moss_hud_label_zh()),
+            ScreenCardStyle::GoggleBot => format!("小MOSS护目镜机器人 · {}", pose.label_zh()),
+        };
+        let active = self.shared.active_session(device_id);
+        let request = if active.as_ref().is_some_and(|s| s.screen_pack) {
+            DeviceRequest::ShowScene {
+                scene: pose,
+                style: active_style,
+            }
+        } else {
+            let screen_size = active
+                .as_ref()
+                .and_then(|s| s.screen_width.zip(s.screen_height));
+            let (cw, ch) = preview_push::optimal_canvas_for_screen(screen_size);
+            let png = preview_push::make_scene_showcase_png(pose, active_style, 1, cw, ch)?;
+            DeviceRequest::PreviewScreen {
+                token: Some(self.shared.preview_store.stage_prebuilt_png(png)?),
+                summary,
+            }
+        };
+        self.request_confirmed(device_id, request)
+    }
+
+    /// 向指定在线设备推送雕刻预览并等待设备侧确认。
+    pub fn push_preview_confirmed(
+        &self,
+        device_id: &str,
+        source_bytes: Option<&[u8]>,
+        summary: &str,
+        ruler_ascii: Option<&str>,
+    ) -> Result<(), String> {
+        let clean_summary: String = summary
+            .replace(['\r', '\n'], " ")
+            .trim()
+            .chars()
+            .take(96)
+            .collect();
+        let token = if let Some(bytes) = source_bytes.filter(|b| !b.is_empty()) {
+            let screen_size = self
+                .shared
+                .active_session(device_id)
+                .and_then(|s| s.screen_width.zip(s.screen_height));
+            let (cw, ch) = preview_push::optimal_canvas_for_screen(screen_size);
+            Some(self.shared.preview_store.stage_thumbnail_for_style(
+                bytes,
+                cw,
+                ch,
+                ruler_ascii,
+                self.shared.card_style(),
+            )?)
+        } else {
+            None
+        };
+        self.request_confirmed(
+            device_id,
+            DeviceRequest::PreviewScreen {
+                token,
+                summary: clean_summary,
+            },
+        )
+    }
+}
+
 impl Shared {
+    fn request_needs_device_mcp(request: &DeviceRequest) -> bool {
+        match request {
+            DeviceRequest::Confirmed { inner, .. } => Self::request_needs_device_mcp(inner),
+            DeviceRequest::PreviewScreen { .. }
+            | DeviceRequest::ShowScene { .. }
+            | DeviceRequest::InjectText { .. }
+            | DeviceRequest::InjectAudio { .. }
+            | DeviceRequest::TimerReminder { .. } => false,
+            _ => true,
+        }
+    }
+
+    pub(crate) fn send_device_request(
+        &self,
+        device_id: &str,
+        request: DeviceRequest,
+    ) -> Result<(), String> {
+        let sender = {
+            let map = self
+                .device_requests
+                .lock()
+                .map_err(|_| "设备会话表锁失败".to_owned())?;
+            let Some(handle) = map.get(device_id) else {
+                return Err(format!("设备 {device_id} 当前不在线"));
+            };
+            if !handle.supports_mcp && Self::request_needs_device_mcp(&request) {
+                return Err(format!("设备 {device_id} 未启用设备端 MCP，无法执行该操作"));
+            }
+            handle.sender.clone()
+        };
+        if sender.send(request).is_err() {
+            let message = format!("设备 {device_id} 的会话刚刚结束，请求未送达");
+            self.state.event(
+                EventRecord::warn(DiagCategory::Device, message.clone())
+                    .hint("设备刚断开：等它重新连上后再试"),
+            );
+            return Err(message);
+        }
+        Ok(())
+    }
+
+    pub(crate) async fn device_request_confirmed_async(
+        &self,
+        device_id: &str,
+        request: DeviceRequest,
+    ) -> Result<(), String> {
+        let (ack_tx, ack_rx) = tokio::sync::oneshot::channel();
+        self.send_device_request(
+            device_id,
+            DeviceRequest::Confirmed {
+                inner: Box::new(request),
+                ack: ack_tx,
+            },
+        )?;
+        let outer_wait = self.config.device_control_timeout + Duration::from_secs(2);
+        match tokio::time::timeout(outer_wait, ack_rx).await {
+            Ok(Ok(Ok(()))) => Ok(()),
+            Ok(Ok(Err(err))) => Err(err),
+            Ok(Err(_)) | Err(_) => Err(format!(
+                "设备 {device_id} 无响应（可能已断电或断开 Wi-Fi），已标记离线"
+            )),
+        }
+    }
+
     pub(crate) fn card_style(&self) -> ScreenCardStyle {
         self.screen_card_style
             .lock()
@@ -1544,38 +1732,28 @@ impl VoiceServer {
         if self.runtime.is_none() {
             return Err("内置语音服务未运行".into());
         }
-        let sender = {
-            let map = self
-                .shared
-                .device_requests
-                .lock()
-                .map_err(|_| "设备会话表锁失败".to_owned())?;
-            let Some(handle) = map.get(device_id) else {
-                return Err(format!("设备 {device_id} 当前不在线"));
-            };
-            if !handle.supports_mcp
-                && !matches!(
-                    request,
-                    DeviceRequest::PreviewScreen { .. }
-                        | DeviceRequest::ShowScene { .. }
-                        | DeviceRequest::InjectText { .. }
-                        | DeviceRequest::InjectAudio { .. }
-                        | DeviceRequest::TimerReminder { .. }
-                )
-            {
-                return Err(format!("设备 {device_id} 未启用设备端 MCP，无法执行该操作"));
-            }
-            handle.sender.clone()
+        self.shared.send_device_request(device_id, request)
+    }
+
+    /// 获取可脱离 `VoiceServer` 外层锁独立等待设备确认的命令句柄。
+    pub fn commander(&self) -> Option<DeviceCommander> {
+        let runtime = self.runtime.as_ref()?;
+        Some(DeviceCommander {
+            runtime: runtime.handle().clone(),
+            shared: self.shared.clone(),
+        })
+    }
+
+    /// 同步发送设备控制请求并等待设备侧应答确认；设备断电/无响应时返回离线错误并立即关闭残留会话。
+    pub fn device_request_confirmed(
+        &self,
+        device_id: &str,
+        request: DeviceRequest,
+    ) -> Result<(), String> {
+        let Some(commander) = self.commander() else {
+            return Err("内置语音服务未运行".into());
         };
-        if sender.send(request).is_err() {
-            let message = format!("设备 {device_id} 的会话刚刚结束，请求未送达");
-            self.shared.state.event(
-                EventRecord::warn(DiagCategory::Device, message.clone())
-                    .hint("设备刚断开：等它重新连上后再试"),
-            );
-            return Err(message);
-        }
-        Ok(())
+        commander.request_confirmed(device_id, request)
     }
 
     /// 每台在线设备的当前活跃会话（避免重启残留的半开旧连接遮蔽新连接状态）。

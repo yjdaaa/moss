@@ -57,6 +57,83 @@ pub(crate) struct RealtimePreference {
     pub slot: Option<&'static str>,
 }
 
+pub(crate) fn has_assistant_verbosity_cue(text: &str) -> bool {
+    const CUES: &[&str] = &[
+        "话有点多",
+        "话太多",
+        "少说两句",
+        "少说点",
+        "说短点",
+        "说短一点",
+    ];
+    const THIRD_PARTY: &[&str] = &["他", "她", "别人", "客户", "同事", "朋友"];
+    const NEGATIONS: &[&str] = &["没", "不算", "并不", "不要", "别"];
+    for clause in text.split(['，', ',', '。', '；', ';', '！', '!', '？', '?']) {
+        for cue in CUES {
+            let Some(cue_pos) = clause.find(cue) else {
+                continue;
+            };
+            let before = &clause[..cue_pos];
+            if NEGATIONS.iter().any(|neg| before.contains(neg)) {
+                continue;
+            }
+            let last_you = before.rfind('你');
+            if let Some(me_pos) = before.rfind('我')
+                && last_you.is_none_or(|you_pos| you_pos < me_pos)
+            {
+                continue;
+            }
+            if THIRD_PARTY
+                .iter()
+                .filter_map(|p| before.rfind(p))
+                .max()
+                .is_some_and(|tp_pos| last_you.is_none_or(|you_pos| you_pos < tp_pos))
+            {
+                continue;
+            }
+            return true;
+        }
+    }
+    false
+}
+
+fn has_material_object(text: &str, verbs: &[&str]) -> bool {
+    const MATERIALS: &[&str] = &[
+        "mm",
+        "毫米",
+        "公分",
+        "厘米",
+        "木板",
+        "椴木",
+        "木牌",
+        "松木",
+        "实木",
+        "胶合板",
+        "竹",
+        "亚克力",
+        "牛皮纸",
+        "卡纸",
+        "纸板",
+        "皮革",
+        "金属",
+        "不锈钢",
+        "氧化铝",
+        "铝",
+        "铜",
+        "石",
+        "玻璃",
+        "板材",
+        "材料",
+        "耗材",
+    ];
+    verbs.iter().any(|verb| {
+        text.find(verb).is_some_and(|idx| {
+            let after = text[idx + verb.len()..].to_ascii_lowercase();
+            MATERIALS.iter().any(|m| after.contains(m))
+        })
+    })
+}
+
 pub(crate) fn classify_preference_slot(text: &str) -> Option<&'static str> {
     if ["以后叫我", "请叫我", "叫我", "称呼我"]
         .iter()
@@ -74,17 +151,30 @@ pub(crate) fn classify_preference_slot(text: &str) -> Option<&'static str> {
         "回答详细",
         "不要太啰嗦",
         "别太啰嗦",
+        "简短点",
+        "简短一点",
         "先说结论",
         "回答时先说",
     ]
     .iter()
     .any(|m| text.contains(m))
+        || has_assistant_verbosity_cue(text)
     {
         return Some("reply_style");
     }
-    if ["我常切", "我常用", "我平时切", "我一般切", "常切材料"]
-        .iter()
-        .any(|m| text.contains(m))
+    if [
+        "我常切",
+        "我平时切",
+        "我一般切",
+        "常切材料",
+        "常用材料",
+        "默认材料",
+        "默认切",
+        "默认板材",
+    ]
+    .iter()
+    .any(|m| text.contains(m))
+        || has_material_object(text, &["我常用", "我平时用", "我一般用", "默认用"])
     {
         return Some("usual_material");
     }
@@ -140,11 +230,13 @@ pub(crate) fn decide_realtime_preference(user_text: &str) -> Option<RealtimePref
         })
     });
 
-    // Recall questions ("你还记得吗？" / "我常切什么？") must never write a memory.
+    // Recall or general questions ("你还记得吗？" / "我常切什么？" / ASR periods without '?') must never write a memory.
     let is_question = raw.ends_with('?')
         || raw.ends_with('？')
         || raw.ends_with('吗')
         || raw.ends_with("吗。")
+        || raw.ends_with('呢')
+        || raw.ends_with("呢。")
         || [
             "你还记得",
             "还记得",
@@ -154,6 +246,17 @@ pub(crate) fn decide_realtime_preference(user_text: &str) -> Option<RealtimePref
             "叫啥",
             "叫什么",
             "什么样",
+            "用什么",
+            "切什么",
+            "用啥",
+            "切啥",
+            "是不是",
+            "怎么",
+            "为什么",
+            "为啥",
+            "能不能",
+            "好不好",
+            "可以吗",
             "多少",
             "哪些",
             "哪个",
@@ -181,6 +284,9 @@ pub(crate) fn decide_realtime_preference(user_text: &str) -> Option<RealtimePref
             "我偏好",
             "我的习惯",
             "我习惯",
+            "默认材料",
+            "默认切",
+            "默认板材",
             "以后叫我",
             "请叫我",
             "以后回答",
@@ -196,7 +302,11 @@ pub(crate) fn decide_realtime_preference(user_text: &str) -> Option<RealtimePref
             "以后改成",
             "不是",
         ];
-        if !HABIT_MARKERS.iter().any(|m| raw.contains(m)) {
+        let matched_default_material = has_material_object(raw, &["默认用"]);
+        if !HABIT_MARKERS.iter().any(|m| raw.contains(m))
+            && !matched_default_material
+            && !has_assistant_verbosity_cue(raw)
+        {
             return None;
         }
         // Bare "不是…" only counts when paired with a correction ("…是…" / "…改成…").

@@ -193,6 +193,35 @@ pub fn is_explicitly_addressed_or_command(text: &str) -> bool {
     KEYWORDS.iter().any(|word| lower.contains(word))
 }
 
+/// 用户是否正在催促助手开口回答、追问为何不回应，或指代刚刚没被回应的上一句话：
+/// 命中时本轮禁止调用 `stay_silent`，且若上一轮刚被判为旁人静默，自动附带上一句原文供大模型补答。
+pub fn is_urging_or_meta_followup(text: &str) -> bool {
+    const PATTERNS: &[&str] = &[
+        "回答",
+        "回话",
+        "不回",
+        "说话",
+        "吭声",
+        "出声",
+        "理我",
+        "不理",
+        "听见",
+        "听到",
+        "人呢",
+        "在不在",
+        "还在吗",
+        "哑巴",
+        "装死",
+        "刚才那句",
+        "上一句",
+        "问你呢",
+        "问你话",
+        "跟你说话",
+        "叫你呢",
+    ];
+    PATTERNS.iter().any(|pat| text.contains(pat))
+}
+
 /// 附和（backchannel）：对方说话时随口应的一声，不是要抢话。只收不承担确认 / 控制语义的说法——
 /// “确认”“开始”“停”“好的开始”之类一律不算，必须照常处理。
 pub fn is_backchannel(text: &str) -> bool {

@@ -1055,3 +1055,131 @@ async fn nv19_extraction_rejects_missing_fabricated_or_assistant_only_quotes() {
         "缺 quote、过短、仅助手说过、多模态照片解释、篡改脑补这 5 条必须全被拦在 unverified_quote"
     );
 }
+
+#[tokio::test]
+async fn realtime_captures_talkative_complaint_and_default_material_into_profile_slots() {
+    use crate::context::retrieve::ContextRetriever;
+    let (_, service, extractor) = setup();
+    extractor.configure(true, || Ok(())).unwrap();
+    let retriever = ContextRetriever::new(service.clone());
+    retriever.set_enabled(true);
+    let llm = FakeLlm::new(r#"{"operations":[]}"#);
+
+    // 无问号疑问句、第一/第三人称自述与否定句、非材料“默认用…”不得误命中实时槽位
+    for non_habit in [
+        "默认用什么材料。",
+        "默认材料怎么改。",
+        "我是不是话有点多。",
+        "你今天怎么话有点多。",
+        "不好意思我今天话有点多。",
+        "我少说两句直接看参数。",
+        "刚才客户话太多了。",
+        "其实你没有话太多。",
+        "这台机器默认用串口连接。",
+        "画板默认用中心起点。",
+    ] {
+        assert_eq!(
+            decide_realtime_preference(non_habit),
+            None,
+            "不得误判为实时习惯: {non_habit}"
+        );
+    }
+    assert_eq!(
+        classify_preference_slot("默认用中文回答"),
+        None,
+        "非材料‘默认用…’不得串入 usual_material 槽位"
+    );
+
+    // 桌面主窗口用户手动确认的记录绝不会被语音 0ms 同槽位规则软删除
+    let owner =
+        AccessContext::desktop_private(vec![TrustedScope::device_grant("dev-a", 1).unwrap()]);
+    let manual = service
+        .create(
+            &owner,
+            MemoryDraft {
+                scope: ScopeKey::new(ScopeKind::Device, "dev-a").unwrap(),
+                category: Category::Preference,
+                content: "以后叫我老杨".into(),
+                verification: Verification::Confirmed,
+                source: Source::new(SourceKind::UserEdit, None).unwrap(),
+                applicability: None,
+                expires_at: None,
+            },
+            now(),
+        )
+        .unwrap();
+    extractor.record_turn(
+        voice(true),
+        machine(),
+        "以后叫我小张",
+        "好的。",
+        llm.clone(),
+    );
+    tokio::time::sleep(Duration::from_millis(40)).await;
+    assert!(
+        service
+            .list(
+                &owner,
+                &ScopeKey::new(ScopeKind::Device, "dev-a").unwrap(),
+                now()
+            )
+            .unwrap()
+            .iter()
+            .any(|r| r.id == manual.id),
+        "语音口头规则不得软删除桌面用户手动确认的记录"
+    );
+
+    extractor.record_turn(
+        voice(true),
+        machine(),
+        "我现在感觉你话有点多了。",
+        "收到，我少说一些。",
+        llm.clone(),
+    );
+    extractor.record_turn(
+        voice(true),
+        machine(),
+        "记住默认材料是 3mm 椴木板",
+        "好的，记下了。",
+        llm.clone(),
+    );
+    for _ in 0..40 {
+        if service.style_preferences(&voice(true), now()).len() == 2 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+
+    // 即使下一句“刻个福字”与“3mm 椴木板 / 话有点多”零字面重合，常驻画像仍每轮自动注入
+    let injected = retriever
+        .prompt_for(voice(true), "刻个福字", machine())
+        .await
+        .expect("常驻画像应在无关键词重合时注入");
+    assert!(injected.contains("我现在感觉你话有点多了"));
+    assert!(injected.contains("默认材料是 3mm 椴木板"));
+
+    // 口头改口同槽位自动覆盖旧记录，不新旧打架
+    extractor.record_turn(
+        voice(true),
+        machine(),
+        "以后回答详细点",
+        "好的。",
+        llm.clone(),
+    );
+    extractor.record_turn(voice(true), machine(), "默认用 5mm 亚克力", "好的。", llm);
+    for _ in 0..40 {
+        let prefs = service.style_preferences(&voice(true), now());
+        if prefs.iter().any(|p| p.content.contains("5mm 亚克力"))
+            && prefs.iter().any(|p| p.content.contains("以后回答详细点"))
+        {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let updated = retriever
+        .prompt_for(voice(true), "刻个福字", machine())
+        .await
+        .unwrap();
+    assert!(updated.contains("以后回答详细点") && !updated.contains("话有点多"));
+    assert!(updated.contains("5mm 亚克力") && !updated.contains("3mm 椴木板"));
+}

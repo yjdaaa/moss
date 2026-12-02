@@ -1126,7 +1126,7 @@ impl ContextHost {
                     return Err(fail(
                         "context_no_device",
                         409,
-                        "请先在“服务”标签允许一台小智设备接入后再添加记忆",
+                        "请先在“设备”标签允许一台小智设备接入后再添加记忆",
                     ));
                 };
                 let draft = MemoryDraft {

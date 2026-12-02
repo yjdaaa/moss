@@ -11,6 +11,8 @@ import {
   comboPatch,
   readSchemeLatencies,
   schemeCardView,
+  schemeComboKey,
+  syncSchemeLatenciesFromStatus,
   voiceErrorText,
   writeSchemeLatency,
 } from "../../voiceState.js";
@@ -41,6 +43,12 @@ export function SchemeCardsSection({ builtin, onApplied }) {
   useEffect(() => () => {
     if (diagnoseCopyTimerRef.current) clearTimeout(diagnoseCopyTimerRef.current);
   }, []);
+
+  // 将真机对话新增的有效轮次耗时同步写入浏览器本地记录（与后端落盘文件双保险）
+  useEffect(() => {
+    if (!Array.isArray(status?.timings) || status.timings.length === 0) return;
+    setLatencies((prev) => syncSchemeLatenciesFromStatus(prev, status));
+  }, [status]);
 
   const applySchemeNow = async (scheme) => {
     if (applyingGuardRef.current) return;
@@ -191,7 +199,9 @@ export function SchemeCardsSection({ builtin, onApplied }) {
     try {
       const res = await voiceApi.builtinModelsTest("chain", { local_override: comboPatch(scheme) });
       if (res?.ok && typeof res.first_audio_ms === "number" && Number.isFinite(res.first_audio_ms)) {
-        setLatencies(writeSchemeLatency(scheme.id, res.first_audio_ms));
+        const key = schemeComboKey(scheme, status);
+        setLatencies((prev) => writeSchemeLatency(key, res.first_audio_ms, globalThis.localStorage, prev));
+        void refresh?.();
       } else {
         setErrors((prev) => ({
           ...prev,
@@ -248,19 +258,15 @@ export function SchemeCardsSection({ builtin, onApplied }) {
                   </span>
                 ))}
               </div>
-              {view.publishedSpeed && (
-                <div className="voice-scheme-pub" id={`voice-scheme-pub-${view.id}`}>
-                  开源参考延迟：{view.publishedSpeed}
-                </div>
-              )}
-              {view.realWorldNote && (
-                <div className="voice-scheme-pub" id={`voice-scheme-real-${view.id}`}>
-                  {view.realWorldNote}
+              {view.sceneNote && (
+                <div className="voice-scheme-pub" id={`voice-scheme-desc-${view.id}`}>
+                  {view.sceneNote}
                 </div>
               )}
               <div
                 className={`voice-scheme-measured${view.measured ? " is-measured" : ""}`}
                 id={`voice-scheme-measured-${view.id}`}
+                data-source={view.measuredSource}
                 title={view.measuredHint || undefined}
               >
                 {view.measuredText}

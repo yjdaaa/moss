@@ -29,7 +29,7 @@ export { AiBenchAssistantCard } from "./voice-builtin/AiBenchAssistantCard.jsx";
 const PRIVATE_TASKS = [
   { key: "memory", title: "记忆", description: "查看和管理小智记住的内容" },
   { key: "home", title: "家居", description: "连接设备；每次控制仍需批准" },
-  { key: "plugins", title: "联网查询插件（可选）", description: "天气、新闻、搜索、外部知识库，默认全关" },
+  { key: "plugins", title: "联网查询插件（可选）", description: "大模型自带联网、本机农历与搜索补充，默认全关" },
   { key: "speaker", title: "声纹识别（实验）", description: "只提示可能是谁在说话，不授权任何动作" },
 ];
 
@@ -95,7 +95,7 @@ export function PrivateSettingsEntry({ status, active = true }) {
             </summary>
             <div className="voice-private-item-body">
               {key === "memory" && opened.has("memory") && <VoiceContextCard status={status} />}
-              {key === "plugins" && opened.has("plugins") && <VoicePluginsCard />}
+              {key === "plugins" && opened.has("plugins") && <VoicePluginsCard active={active && openKeys.has("plugins")} status={status} />}
               {key === "speaker" && opened.has("speaker") && <VoiceSpeakerCard active={active && openKeys.has("speaker")} />}
               {key === "home" && opened.has("home") && (
                 <>

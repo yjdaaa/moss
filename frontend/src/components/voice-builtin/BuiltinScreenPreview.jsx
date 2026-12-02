@@ -102,6 +102,7 @@ export function BuiltinScreenPreview({ builtin }) {
         ? `${builtinDeviceView(onlineColorDevice).title} 已切到「${sceneTitle}」全屏画面`
         : `已将「${sceneTitle}」投到 ${builtinDeviceView(onlineColorDevice).title} 屏幕中央试看（没刷全屏画风，5 秒后回到官方画面）`);
     } catch (error) {
+      void builtin.refresh?.();
       await showAlert(voiceErrorText(error), { title: "投送屏幕预览失败", tone: "error" });
     } finally {
       setAsking("");

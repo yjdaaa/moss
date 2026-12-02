@@ -67,4 +67,20 @@ impl Link {
             link.close_audio(session_id, notify);
         }
     }
+
+    /// 传输层（含 MQTT `PINGREQ`）最近一次收到对端报文的时刻；WebSocket 帧直接经 `recv` 上送会话，返回 `None`。
+    pub(crate) fn last_link_inbound(&self) -> Option<tokio::time::Instant> {
+        match self {
+            Self::Ws(_) => None,
+            Self::Mqtt(link) => Some(link.last_inbound_at()),
+        }
+    }
+
+    /// `recv()` 返回 `None` 时的断开原因（区分设备主动断开与断电心跳超时/读写出错）。
+    pub(crate) fn close_reason(&self) -> &'static str {
+        match self {
+            Self::Ws(_) => "设备关闭了连接",
+            Self::Mqtt(link) => link.close_reason(),
+        }
+    }
 }

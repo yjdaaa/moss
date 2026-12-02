@@ -918,6 +918,12 @@ fn ultra_faint_far_field_drops_bystander_chatter_but_never_swallows_stop_or_addr
         !events.iter().any(|e| matches!(e, TurnEvent::Heard(_))),
         "极低电平静默丢弃不应把旁人文字推上屏幕"
     );
+    assert!(
+        !events
+            .iter()
+            .any(|e| matches!(e, TurnEvent::RawHeard { .. })),
+        "极低电平底噪识别幻觉不应写入桌面聊天记录"
+    );
     assert!(llm_calls.is_empty(), "不应调用大模型: {llm_calls:?}");
 
     // 2. 安全红线：同等极低电平下喊“停”仍必须立刻执行急停快路径
@@ -1201,4 +1207,97 @@ fn tagged_fast_stop_and_kws_stop_with_template_artifact_still_trigger_emergency_
             "KWS 救回的急停必须调用安全停止工具（raw={raw}）"
         );
     }
+}
+
+/// 实机复现回归（2026-12-02 Windows 对话）：
+/// 1) 某句日常问话被误判 `stay_silent` 后，紧接着追问“为啥不回答呀？”或催促“不是你倒是回答呀”时，
+///    本轮不再暴露 `stay_silent`，且自动附上刚刚被静默的原话供大模型补答（不失忆答非所问）；
+/// 2) 即使大模型违规硬调 `stay_silent`，催促轮次也不会静默吞掉。
+#[test]
+fn urging_followup_disables_stay_silent_and_recovers_recent_silenced_utterance() {
+    let (server, registry, llm) = start_addressee(
+        false,
+        &[
+            "你知道今天发生了啥事儿吧？",
+            "为啥不回答呀？",
+            "不是你，到时候回答呀，哥们儿。",
+        ],
+        vec![
+            call("stay_silent"),
+            say(&["今天的事我还不清楚，你说说看。"]),
+            call("stay_silent"),
+            say(&["听着呢，你说。"]),
+        ],
+    );
+    let mut device = chat_device(&server, &registry, 1);
+    let listen = r#"{"type":"listen","state":"start","mode":"auto"}"#;
+    let mut speech = tone(UP, 300.0, 600, 8000.0);
+    speech.extend(silence(UP, 700));
+
+    // 第 1 轮被模型误调 stay_silent 静默跳过
+    send_json(&mut device, listen);
+    send_audio(&mut device, 1, &uplink(&speech));
+    wait_until("第 1 轮已静默收尾并回到自动拾音", || {
+        let status = server.status();
+        status
+            .events
+            .iter()
+            .any(|e| e.text.starts_with("这句不是对小智说的"))
+            && status.sessions.iter().any(|s| s.state == "listening")
+    });
+
+    // 第 2 轮追问“为啥不回答呀？”：不提供 stay_silent，且动态块补入第 1 轮原话
+    send_audio(&mut device, 1, &uplink(&speech));
+    let items = texts(&collect_items(&mut device));
+    assert!(
+        items.contains(&"句:今天的事我还不清楚，你说说看。".into()),
+        "{items:?}"
+    );
+    {
+        let tools = llm.tools.lock().unwrap();
+        assert!(
+            !tools[1].contains(&"stay_silent".into()),
+            "追问为何不回答时不得再给 stay_silent: {:?}",
+            tools[1]
+        );
+        let seen = llm.inner.seen.lock().unwrap();
+        assert!(
+            said_anywhere(&seen[1].0, "你知道今天发生了啥事儿吧？"),
+            "追问为何不回答时应补入刚被静默的原话: {:?}",
+            seen[1].0
+        );
+    }
+
+    // 第 3 轮催促“不是你，到时候回答呀，哥们儿。”：即便假模型仍返回 stay_silent，也会被拦回要求正常回答
+    send_json(&mut device, listen);
+    send_audio(&mut device, 1, &uplink(&speech));
+    let items3 = texts(&collect_items(&mut device));
+    assert!(items3.contains(&"句:听着呢，你说。".into()), "{items3:?}");
+}
+
+/// 边界回归：小智正在播报回答时旁人打电话说“喂你听见没”（`hold_llm == true`），
+/// 不误判为催促小智说话，仍保留 `stay_silent` 让原回答接着播完。
+#[test]
+fn phone_call_with_hear_me_while_speaking_still_keeps_stay_silent() {
+    let (server, registry, llm) = start_addressee(
+        true,
+        &["讲故事", "喂老王你听见没"],
+        vec![say(&["第一句。", "第二句。"]), call("stay_silent")],
+    );
+    let mut device = chat_device(&server, &registry, 1);
+    begin(&mut device, "realtime");
+    first_frame(&mut device);
+    std::thread::sleep(Duration::from_millis(350));
+    let mut aside = tone(UP, 500.0, 480, 8000.0);
+    aside.extend(silence(UP, 500));
+    send_audio(&mut device, 1, &uplink(&aside));
+    let items = texts(&collect_items(&mut device));
+    assert!(
+        items.contains(&"句:第二句。".into()),
+        "播报中途旁人打电话含“听见”时应保留 stay_silent 并接着说完：{items:?}"
+    );
+    assert!(
+        llm.tools.lock().unwrap()[1].contains(&"stay_silent".into()),
+        "hold_llm 插话判定不得剥离 stay_silent"
+    );
 }

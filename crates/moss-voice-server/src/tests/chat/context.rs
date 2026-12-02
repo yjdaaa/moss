@@ -1405,3 +1405,130 @@ async fn n187_camera_tool_guide_attaches_only_when_camera_present_and_preserves_
         );
     }
 }
+
+#[tokio::test]
+async fn half_open_nv19_retrieval_does_not_burn_nv10_summary_llm_on_disconnect() {
+    use crate::context::extract::{ContextExtraction, ContextExtractor};
+    use crate::context::fake_store::FakeStore;
+    use crate::context::retrieve::{ContextAccessProvider, ContextRetrieval, ContextRetriever};
+    use crate::context::service::ContextService;
+    use crate::context::{AccessContext, Applicability, TrustedScope};
+    use crate::memory::{MemoryRecord, MemoryService, VoiceMemoryStore};
+    use crate::person_context::PersonScope;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct CountingSummaryStore(AtomicUsize);
+    impl VoiceMemoryStore for CountingSummaryStore {
+        fn allowed(&self, _: &str) -> Result<bool, String> {
+            Ok(true)
+        }
+        fn load(&self, _: &str) -> Result<Option<MemoryRecord>, String> {
+            Ok(None)
+        }
+        fn ensure(&self, id: &str) -> Result<MemoryRecord, String> {
+            Ok(MemoryRecord {
+                device_id: id.into(),
+                summary: String::new(),
+                revision: 0,
+                updated_at: 0.0,
+            })
+        }
+        fn update(&self, id: &str, rev: i64, s: &str) -> Result<Option<MemoryRecord>, String> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            Ok(Some(MemoryRecord {
+                device_id: id.into(),
+                summary: s.into(),
+                revision: rev + 1,
+                updated_at: 1.0,
+            }))
+        }
+        fn list(&self) -> Result<Vec<MemoryRecord>, String> {
+            Ok(Vec::new())
+        }
+    }
+    struct Access;
+    impl ContextAccessProvider for Access {
+        fn access(
+            &self,
+            ctx: &ToolContext,
+            _: Option<&PersonScope>,
+        ) -> Option<(AccessContext, Option<Applicability>)> {
+            Some((
+                AccessContext::voice(
+                    TrustedScope::device_grant(&ctx.device_id, 1).ok()?,
+                    None,
+                    None,
+                )
+                .ok()?,
+                None,
+            ))
+        }
+    }
+
+    let summary_store = Arc::new(CountingSummaryStore(AtomicUsize::new(0)));
+    let memory = MemoryService::new(summary_store.clone());
+    memory.configure(true, || Ok(())).unwrap();
+
+    let service = ContextService::new(Arc::new(FakeStore::default()));
+    let retriever = ContextRetriever::new(service.clone());
+    retriever.set_enabled(true); // 半开旧状态：retrieval=true
+    let extractor = ContextExtractor::new(service); // extraction=false
+
+    let llm = Arc::new(FakeLlm {
+        rounds: Mutex::new(VecDeque::from([say(&["收到。"])])),
+        ..FakeLlm::default()
+    });
+    let asr = Arc::new(FakeAsr {
+        replies: Mutex::new(VecDeque::from([Ok("三毫米木板推荐什么".into())])),
+        heard: Mutex::default(),
+    });
+    let conversation = Arc::new(
+        Conversation::new(
+            asr,
+            llm.clone(),
+            Arc::new(FakeTts::default()),
+            Arc::new(FakeTools::default()),
+            ConversationSettings {
+                wait_cue: false,
+                ..ConversationSettings::default()
+            },
+        )
+        .with_memory(memory)
+        .with_context_retrieval(ContextRetrieval {
+            retriever,
+            access: Arc::new(Access),
+        })
+        .with_context_extraction(ContextExtraction {
+            extractor,
+            access: Arc::new(Access),
+        }),
+    );
+    let registry = Arc::new(FakeRegistry::default());
+    let server = VoiceServer::start(
+        ServerConfig {
+            bind: IpAddr::V4(Ipv4Addr::LOCALHOST),
+            ws_port: 0,
+            http_port: 0,
+            mode: ServerMode::Chat,
+            conversation: Some(conversation),
+            playback_start_ms: 60,
+            ..ServerConfig::default()
+        },
+        registry.clone(),
+    )
+    .unwrap();
+
+    let mut device = chat_device(&server, &registry, 1);
+    speak_manual(&mut device, 1, 600);
+    let _ = collect_items(&mut device);
+    let _ = device.close(None);
+    drop(device);
+    tokio::time::sleep(Duration::from_millis(80)).await;
+
+    assert_eq!(
+        llm.seen.lock().unwrap().len(),
+        1,
+        "retrieval=true, extraction=false 半开状态断开时不得白跑 NV10 摘要大模型"
+    );
+    assert_eq!(summary_store.0.load(Ordering::SeqCst), 0);
+}

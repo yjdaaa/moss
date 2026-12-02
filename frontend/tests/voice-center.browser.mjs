@@ -1163,7 +1163,8 @@ try {
   await page.locator("#voice-builtin-model-url-llm").fill("https://llm.example.test/v1");
   await page.locator("#voice-builtin-model-key-llm").fill("fake-llm-key");
   await page.locator("#voice-builtin-model-name-llm").fill("fake-model");
-  assert.ok(await llmSave.isDisabled(), "未测试不能保存");
+  assert.equal(await llmSave.count(), 0, "需测云端接口未测试前合并主按钮，不并排摆置灰保存按钮");
+  assert.equal(await page.locator("#voice-builtin-model-test-and-save-llm").isDisabled(), false, "主按钮直接展示可点击的测试并保存");
   await page.locator("#voice-builtin-model-test-llm").click();
   await page.locator("#voice-builtin-model-result-llm").filter({ hasText: "测试通过" }).waitFor();
   await llmSave.click();
@@ -1343,7 +1344,7 @@ try {
     "voice-group-builtin-model-jev", "voice-group-local-models", "voice-group-experience",
   ]);
   const modelHeadings = await page.locator("#voice-builtin-models-panel > .voice-section-h").allInnerTexts();
-  assert.deepEqual(modelHeadings, ["云端模型（密钥只存本机）", "本地模型（断网可用）", "对话体验"], "不再有“内置服务 · 本地模型与体验”这种混在一起的标题");
+  assert.deepEqual(modelHeadings, ["云端与自建服务（密钥只存本机）", "本地模型（断网可用）", "对话体验"], "不再有“内置服务 · 本地模型与体验”这种混在一起的标题");
   assert.equal(await page.locator("#voice-panel-features #voice-group-vision").count(), 0, "视觉理解从扩展移到模型标签");
   // 6. 本地模型与对话体验分开保存：保存体验时不带上本地模型未保存的改动
   await openGroup("local-models");
@@ -2312,8 +2313,9 @@ try {
   // n185 删除语义判停后，Pipecat 卡为 4 段（听 / 识别 / 说 / 大模型）
   assert.ok(segWrapStyles.length === 4 && segWrapStyles.every((ws) => ws === "nowrap"), "每段模型键值整体 nowrap 不断开");
   assert.doesNotMatch(await page.locator("#voice-scheme-cards").innerText(), /｜/, "方案卡片不出现竖线分隔符");
-  assert.equal(await page.locator("#voice-scheme-pub-moss_recommended").count(), 0, "MOSS 推荐不写外部公布速度");
-  assert.match(await page.locator("#voice-scheme-real-moss_recommended").innerText(), /1\.7 秒.*2\.4 秒/, "MOSS 推荐展示小智真机实测参考");
+  assert.doesNotMatch(await page.locator("#voice-scheme-cards").innerText(), /开源参考延迟|全本地省钱/, "不展示误导的外部参考延迟或假全本地标题");
+  assert.match(await page.locator("#voice-scheme-desc-moss_recommended").innerText(), /2\.3 GB/, "MOSS 推荐说明模型体积与适用硬件");
+  assert.match(await page.locator("#voice-scheme-desc-echokit").innerText(), /510 MB/, "轻量方案说明真实体积与核显友好");
   await page.evaluate(() => {
     window.__copiedSchemePrompt = "";
     Object.defineProperty(navigator, "clipboard", {
@@ -2331,7 +2333,7 @@ try {
   const copiedSchemePrompt = await page.evaluate(() => window.__copiedSchemePrompt);
   assert.match(copiedSchemePrompt, /检查最近语音表现与优化点（只读）/);
   assert.match(copiedSchemePrompt, /声音有点 AI 味，跟旁人说话老插嘴/);
-  assert.equal((await page.locator("#voice-scheme-measured-echokit").innerText()).trim(), "这台电脑实测：还没测");
+  assert.equal((await page.locator("#voice-scheme-measured-echokit").innerText()).trim(), "本机耗时：还没测");
   await page.locator("#voice-scheme-test-echokit").click();
   await page.locator("#voice-scheme-note-echokit").filter({ hasText: "请先点一键使用下载" }).waitFor();
   await page.locator("#voice-scheme-apply-echokit").click();
@@ -2352,9 +2354,38 @@ try {
     tts_model: "kokoro",
   });
   await page.locator("#voice-scheme-test-echokit").click();
-  await page.locator("#voice-scheme-measured-echokit").filter({ hasText: "这台电脑实测：约 0.9 秒（估算）" }).waitFor();
+  await page.locator("#voice-scheme-measured-echokit").filter({ hasText: "本机试跑：约 0.9 秒（估算，不含小智收发音）" }).waitFor();
   assert.equal(last("voice_builtin_models_test").args.section, "chain");
   assert.equal(last("voice_builtin_models_test").args.input.local_override.asr_model, "sense_voice");
+  // 真机对话轮次到达后自动顶掉试跑估算，并取最近轮次的最长时间作基准；再点测一下也不冲掉真机实测
+  const activeLlmModel = state.builtin.models.llm.model;
+  state.builtin.timings = [
+    {
+      session_id: "sess-real-1",
+      device_id: "aa:bb:cc:dd:ee:01",
+      at_ms: 1764668002000,
+      turn: 2,
+      models: ["VAD:silero_vad_v6", `LLM:${activeLlmModel}`, "ASR:sense_voice", "TTS:kokoro"],
+      stages: {},
+      tools: [],
+      outcome: "done",
+      voice_to_voice_ms: 2140,
+    },
+    {
+      session_id: "sess-real-1",
+      device_id: "aa:bb:cc:dd:ee:01",
+      at_ms: 1764668001000,
+      turn: 1,
+      models: ["VAD:silero_vad_v6", `LLM:${activeLlmModel}`, "ASR:sense_voice", "TTS:kokoro"],
+      stages: {},
+      tools: [],
+      outcome: "done",
+      voice_to_voice_ms: 1580,
+    },
+  ];
+  await page.locator("#voice-scheme-measured-echokit").filter({ hasText: "真机实测：约 2.1 秒开口（最近 2 轮最长）" }).waitFor();
+  await page.locator("#voice-scheme-test-echokit").click();
+  await page.locator("#voice-scheme-measured-echokit").filter({ hasText: "真机实测：约 2.1 秒开口（最近 2 轮最长）" }).waitFor();
   await page.locator("#voice-scheme-copy-diagnose").click();
   const copiedAfterApply = await page.evaluate(() => window.__copiedSchemePrompt);
   assert.match(copiedAfterApply, /判停 silero_vad_v6.*识别 sense_voice.*合成 kokoro/, "套用方案后复制的排查提示词反映真实模型 ID");

@@ -33,6 +33,7 @@ export function BuiltinDevicesPanel({ builtin }) {
     });
   };
   const [controlDrafts, setControlDrafts] = useState({});
+  const [appliedControls, setAppliedControls] = useState({});
   const [controlNotice, setControlNotice] = useState({});
   const [injectDrafts, setInjectDrafts] = useState({});
   const [injectNotice, setInjectNotice] = useState({});
@@ -98,6 +99,12 @@ export function BuiltinDevicesPanel({ builtin }) {
       delete next[id];
       return next;
     });
+    setAppliedControls((prev) => {
+      if (!(id in prev)) return prev;
+      const next = { ...prev };
+      delete next[id];
+      return next;
+    });
     setControlNotice((prev) => {
       if (!(id in prev)) return prev;
       const next = { ...prev };
@@ -119,6 +126,7 @@ export function BuiltinDevicesPanel({ builtin }) {
       await voiceApi.deviceRequest(device.device_id, "refresh_info");
       setInfoNotice((prev) => ({ ...prev, [device.device_id]: "已请求设备上报信息，回包后自动更新（一般 1~2 秒）" }));
     } catch (error) {
+      void builtin.refresh?.();
       await showAlert(voiceErrorText(error), { title: "刷新信息失败", tone: "error" });
     } finally {
       setDeviceAsking(device.device_id, false);
@@ -136,6 +144,7 @@ export function BuiltinDevicesPanel({ builtin }) {
       await voiceApi.deviceRequest(device.device_id, "reboot");
       await showAlert("已发送重启指令，设备会在几秒后重新连接。", { title: "已发送", tone: "success" });
     } catch (error) {
+      void builtin.refresh?.();
       await showAlert(voiceErrorText(error), { title: "重启设备失败", tone: "error" });
     } finally {
       setDeviceAsking(device.device_id, false);
@@ -146,8 +155,43 @@ export function BuiltinDevicesPanel({ builtin }) {
     setControlNotice((prev) => ({ ...prev, [device.device_id]: "" }));
     try {
       await voiceApi.deviceRequest(device.device_id, request, value);
+      if (request === "set_volume" && typeof value?.volume === "number") {
+        const statusJson = device.status_json || "";
+        setAppliedControls((prev) => ({
+          ...prev,
+          [device.device_id]: { ...(prev[device.device_id] || {}), volume: { value: value.volume, statusJson } },
+        }));
+        setControlDrafts((prev) => {
+          const cur = prev[device.device_id];
+          if (!cur || !("volume" in cur)) return prev;
+          const rest = { ...cur };
+          delete rest.volume;
+          return { ...prev, [device.device_id]: rest };
+        });
+      } else if (request === "set_brightness" && typeof value?.brightness === "number") {
+        const statusJson = device.status_json || "";
+        setAppliedControls((prev) => ({
+          ...prev,
+          [device.device_id]: { ...(prev[device.device_id] || {}), brightness: { value: value.brightness, statusJson } },
+        }));
+        setControlDrafts((prev) => {
+          const cur = prev[device.device_id];
+          if (!cur || !("brightness" in cur)) return prev;
+          const rest = { ...cur };
+          delete rest.brightness;
+          return { ...prev, [device.device_id]: rest };
+        });
+      }
       setControlNotice((prev) => ({ ...prev, [device.device_id]: doneText }));
+      void builtin.refresh?.();
     } catch (error) {
+      setControlDrafts((prev) => {
+        if (!(device.device_id in prev)) return prev;
+        const next = { ...prev };
+        delete next[device.device_id];
+        return next;
+      });
+      void builtin.refresh?.();
       await showAlert(voiceErrorText(error), { title: "设备操作失败", tone: "error" });
     } finally {
       setDeviceAsking(device.device_id, false);
@@ -195,8 +239,20 @@ export function BuiltinDevicesPanel({ builtin }) {
       controls.showPreview ||
       controls.showPressToTalk;
     const draftCtrl = controlDrafts[device.device_id] || {};
-    const volVal = draftCtrl.volume ?? controls.volume;
-    const briVal = draftCtrl.brightness ?? controls.brightness;
+    const appliedCtrl = online ? appliedControls[device.device_id] || {} : {};
+    const curStatusJson = device.status_json || "";
+    const appliedVol =
+      appliedCtrl.volume && !(controls.liveVolumeKnown && curStatusJson !== appliedCtrl.volume.statusJson)
+        ? appliedCtrl.volume.value
+        : null;
+    const appliedBri =
+      appliedCtrl.brightness && !(controls.liveBrightnessKnown && curStatusJson !== appliedCtrl.brightness.statusJson)
+        ? appliedCtrl.brightness.value
+        : null;
+    const knownVol = appliedVol ?? (controls.volumeKnown ? controls.volume : null);
+    const knownBri = appliedBri ?? (controls.brightnessKnown ? controls.brightness : null);
+    const volVal = draftCtrl.volume ?? appliedVol ?? controls.volume;
+    const briVal = draftCtrl.brightness ?? appliedBri ?? controls.brightness;
     const deviceBusy = Boolean(askingMap[device.device_id]);
     return (
       <React.Fragment key={device.device_id}>
@@ -351,7 +407,7 @@ export function BuiltinDevicesPanel({ builtin }) {
                             }
                             onPointerUp={(e) => {
                               const nextVol = Number(e.currentTarget.value);
-                              if (!deviceBusy && online && controls.canVolume && nextVol !== controls.volume) {
+                              if (!deviceBusy && online && controls.canVolume && (knownVol === null || nextVol !== knownVol)) {
                                 void sendDeviceControl(device, "set_volume", { volume: nextVol }, `音量已设为 ${nextVol}%`);
                               }
                             }}
@@ -360,7 +416,7 @@ export function BuiltinDevicesPanel({ builtin }) {
                           <button
                             type="button"
                             className="btn btn-ghost"
-                            disabled={deviceBusy || !online || !controls.canVolume}
+                            disabled={deviceBusy || !online || !controls.canVolume || (knownVol !== null && volVal === knownVol)}
                             onClick={() => sendDeviceControl(device, "set_volume", { volume: volVal }, `音量已设为 ${volVal}%`)}
                           >
                             应用
@@ -404,7 +460,7 @@ export function BuiltinDevicesPanel({ builtin }) {
                             }
                             onPointerUp={(e) => {
                               const nextBri = Number(e.currentTarget.value);
-                              if (!deviceBusy && online && controls.canBrightness && nextBri !== controls.brightness) {
+                              if (!deviceBusy && online && controls.canBrightness && (knownBri === null || nextBri !== knownBri)) {
                                 void sendDeviceControl(device, "set_brightness", { brightness: nextBri }, `屏幕亮度已设为 ${nextBri}%`);
                               }
                             }}
@@ -413,7 +469,7 @@ export function BuiltinDevicesPanel({ builtin }) {
                           <button
                             type="button"
                             className="btn btn-ghost"
-                            disabled={deviceBusy || !online || !controls.canBrightness}
+                            disabled={deviceBusy || !online || !controls.canBrightness || (knownBri !== null && briVal === knownBri)}
                             onClick={() => sendDeviceControl(device, "set_brightness", { brightness: briVal }, `屏幕亮度已设为 ${briVal}%`)}
                           >
                             应用

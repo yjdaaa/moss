@@ -9,13 +9,16 @@ pub(crate) mod codec;
 pub(crate) mod udp;
 
 use std::net::{IpAddr, SocketAddr};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use serde_json::{Value, json};
 use tokio::io::AsyncWriteExt;
 use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::Notify;
 use tokio::sync::mpsc::{Sender, UnboundedReceiver, UnboundedSender, channel, unbounded_channel};
+use tokio::time::Instant;
 
 use crate::state::{DiagCategory, EventRecord};
 use crate::{DeviceStatus, DeviceVisit, Shared, unix_now};
@@ -24,12 +27,32 @@ use udp::{UdpChannel, UdpHub};
 
 /// 设备上行 JSON 的发布主题（OTA 下发给设备，MOSS 不校验主题名）。
 pub const PUBLISH_TOPIC: &str = "device-server";
-/// 设备 MQTT 心跳间隔（秒），与官方默认一致。
-pub const KEEPALIVE_SECS: u16 = 240;
+/// 设备 MQTT 心跳间隔（秒）：缩短至 30 秒（1.5 倍 = 45 秒兜底），配合会话层主动存活探测避免断电长时间假在线。
+pub const KEEPALIVE_SECS: u16 = 30;
 const MAX_EFFECTIVE_KEEPALIVE_SECS: u64 = 600;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const WRITE_TIMEOUT: Duration = Duration::from_secs(15);
 const OUTGOING_QUEUE_CAP: usize = 256;
+
+/// MQTT 底层连接结束原因，用于区分正常断开与断电/掉线超时。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum MqttDisconnect {
+    PeerClosed,
+    HeartbeatTimeout,
+    IoError,
+    SendFailed,
+}
+
+impl MqttDisconnect {
+    pub(crate) fn as_reason(self) -> &'static str {
+        match self {
+            Self::PeerClosed => "设备关闭了连接",
+            Self::HeartbeatTimeout => "心跳超时，设备无响应",
+            Self::IoError => "连接出错",
+            Self::SendFailed => "发送失败",
+        }
+    }
+}
 
 /// 连接层交给会话的一条设备消息。
 pub(crate) enum LinkEvent {
@@ -44,15 +67,45 @@ pub(crate) struct MqttLink {
     audio: Arc<Mutex<Option<Arc<UdpChannel>>>>,
     hub: Arc<UdpHub>,
     topic: String,
+    epoch: Instant,
+    last_inbound_ns: Arc<AtomicU64>,
+    close_reason: Arc<Mutex<Option<MqttDisconnect>>>,
+    writer_failed: Arc<AtomicBool>,
+    closed_notify: Arc<Notify>,
 }
 
 impl MqttLink {
     pub(crate) async fn recv(&mut self) -> Option<axum::extract::ws::Message> {
         use axum::extract::ws::Message;
-        self.incoming.recv().await.map(|event| match event {
+        let notified = self.closed_notify.notified();
+        tokio::pin!(notified);
+        notified.as_mut().enable();
+        if self.writer_failed.load(Ordering::Acquire) {
+            return None;
+        }
+        let event = tokio::select! {
+            biased;
+            event = self.incoming.recv() => event?,
+            _ = &mut notified => return None,
+        };
+        let elapsed_ns = self.epoch.elapsed().as_nanos().min(u64::MAX as u128) as u64;
+        self.last_inbound_ns.store(elapsed_ns, Ordering::Release);
+        Some(match event {
             LinkEvent::Text(text) => Message::Text(text.into()),
             LinkEvent::Audio(opus) => Message::Binary(opus.into()),
         })
+    }
+
+    pub(crate) fn last_inbound_at(&self) -> Instant {
+        self.epoch + Duration::from_nanos(self.last_inbound_ns.load(Ordering::Acquire))
+    }
+
+    pub(crate) fn close_reason(&self) -> &'static str {
+        self.close_reason
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .unwrap_or(MqttDisconnect::PeerClosed)
+            .as_reason()
     }
 
     pub(crate) fn send_text(&self, text: &str) -> bool {
@@ -221,6 +274,14 @@ async fn handle(shared: Arc<Shared>, stream: TcpStream, peer: SocketAddr, hub: A
         return;
     }
 
+    let epoch = Instant::now();
+    let last_inbound_ns = Arc::new(AtomicU64::new(0));
+    let close_reason: Arc<Mutex<Option<MqttDisconnect>>> = Arc::new(Mutex::new(None));
+    let writer_failed = Arc::new(AtomicBool::new(false));
+    let closed_notify = Arc::new(Notify::new());
+    let writer_reason = close_reason.clone();
+    let writer_failed_flag = writer_failed.clone();
+    let writer_notify = closed_notify.clone();
     let (out_tx, mut out_rx) = channel::<Vec<u8>>(OUTGOING_QUEUE_CAP);
     let writer_task = tokio::spawn(async move {
         while let Some(bytes) = out_rx.recv().await {
@@ -229,6 +290,12 @@ async fn handle(shared: Arc<Shared>, stream: TcpStream, peer: SocketAddr, hub: A
                 Ok(Ok(()))
             ) || writer.flush().await.is_err()
             {
+                writer_reason
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .get_or_insert(MqttDisconnect::SendFailed);
+                writer_failed_flag.store(true, Ordering::Release);
+                writer_notify.notify_one();
                 break;
             }
         }
@@ -248,6 +315,9 @@ async fn handle(shared: Arc<Shared>, stream: TcpStream, peer: SocketAddr, hub: A
         device_ip: peer.ip(),
         local_ip,
         keep_alive: connect.keep_alive,
+        epoch,
+        last_inbound_ns: last_inbound_ns.clone(),
+        close_reason: close_reason.clone(),
         reader,
     }));
     let link = MqttLink {
@@ -256,6 +326,11 @@ async fn handle(shared: Arc<Shared>, stream: TcpStream, peer: SocketAddr, hub: A
         audio: audio.clone(),
         hub: hub.clone(),
         topic: format!("devices/p2p/{client_id}"),
+        epoch,
+        last_inbound_ns,
+        close_reason,
+        writer_failed,
+        closed_notify,
     };
     crate::session::serve_session(
         shared.clone(),
@@ -296,6 +371,9 @@ struct ReaderCtx {
     device_ip: IpAddr,
     local_ip: IpAddr,
     keep_alive: u16,
+    epoch: Instant,
+    last_inbound_ns: Arc<AtomicU64>,
+    close_reason: Arc<Mutex<Option<MqttDisconnect>>>,
     reader: tokio::net::tcp::OwnedReadHalf,
 }
 
@@ -308,16 +386,34 @@ async fn read_loop(mut ctx: ReaderCtx) {
         u64::from(ctx.keep_alive).min(MAX_EFFECTIVE_KEEPALIVE_SECS)
     };
     let idle_limit = Duration::from_secs(effective_keepalive * 3 / 2);
+    let set_reason = |reason: MqttDisconnect| {
+        ctx.close_reason
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .get_or_insert(reason);
+    };
     loop {
         let next = match tokio::time::timeout(idle_limit, codec::read_packet(&mut ctx.reader)).await
         {
             Ok(next) => next,
-            Err(_) => break,
+            Err(_) => {
+                set_reason(MqttDisconnect::HeartbeatTimeout);
+                break;
+            }
         };
         let packet = match next {
             Ok(Some(packet)) => packet,
-            _ => break,
+            Ok(None) => {
+                set_reason(MqttDisconnect::PeerClosed);
+                break;
+            }
+            Err(_) => {
+                set_reason(MqttDisconnect::IoError);
+                break;
+            }
         };
+        let elapsed_ns = ctx.epoch.elapsed().as_nanos().min(u64::MAX as u128) as u64;
+        ctx.last_inbound_ns.store(elapsed_ns, Ordering::Release);
         match packet {
             Packet::Publish {
                 qos,
@@ -333,6 +429,7 @@ async fn read_loop(mut ctx: ReaderCtx) {
                 if let Some(frame) = ack
                     && ctx.outgoing.try_send(frame).is_err()
                 {
+                    set_reason(MqttDisconnect::SendFailed);
                     break;
                 }
                 let Ok(text) = String::from_utf8(payload) else {
@@ -361,6 +458,7 @@ async fn read_loop(mut ctx: ReaderCtx) {
             }
             Packet::PubRel(id) => {
                 if ctx.outgoing.try_send(codec::pubcomp(id)).is_err() {
+                    set_reason(MqttDisconnect::SendFailed);
                     break;
                 }
             }
@@ -370,20 +468,26 @@ async fn read_loop(mut ctx: ReaderCtx) {
                     .try_send(codec::suback(packet_id, topics))
                     .is_err()
                 {
+                    set_reason(MqttDisconnect::SendFailed);
                     break;
                 }
             }
             Packet::Unsubscribe(id) => {
                 if ctx.outgoing.try_send(codec::unsuback(id)).is_err() {
+                    set_reason(MqttDisconnect::SendFailed);
                     break;
                 }
             }
             Packet::PingReq => {
                 if ctx.outgoing.try_send(codec::pingresp()).is_err() {
+                    set_reason(MqttDisconnect::SendFailed);
                     break;
                 }
             }
-            Packet::Disconnect | Packet::Connect(_) => break,
+            Packet::Disconnect | Packet::Connect(_) => {
+                set_reason(MqttDisconnect::PeerClosed);
+                break;
+            }
             Packet::Other(_) => {}
         }
     }

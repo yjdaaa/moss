@@ -432,6 +432,85 @@ pub fn fast_reply_params(base_url: &str, model: &str) -> Option<serde_json::Map<
     thinking_off_params(base_url, model)
 }
 
+/// 大模型服务端自带联网搜索（2026-12-02，n203）：仅覆盖单次 `/chat/completions` 请求即可由服务端完成检索的已知平台，
+/// 不猜未知兼容接口，不伪造需要多轮回显的私有伪工具流。
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum WebSearchPatch {
+    /// 顶层请求体附加字段（如阿里云百炼 `"enable_search": true`、OpenRouter `"plugins": [{"id": "web"}]`）
+    BodyFields(serde_json::Map<String, Value>),
+    /// 智谱 GLM `tools` 数组追加 `{"type": "web_search", "web_search": {"enable": true}}`
+    ZhipuTool,
+}
+
+/// 返回该大模型地址对应的服务端原生联网平台名称（用于界面实时展示是否支持免额外密钥联网）；不支持时返回 `None`。
+pub fn web_search_vendor_label(base_url: &str, _model: &str) -> Option<&'static str> {
+    let normalized = llm_base_url(base_url);
+    let host = reqwest::Url::parse(&normalized)
+        .ok()?
+        .host_str()?
+        .to_ascii_lowercase();
+    let on = |suffix: &str| host == suffix || host.ends_with(&format!(".{suffix}"));
+    if is_alibaba_compat_host(&host) {
+        Some("阿里云百炼 / 千问")
+    } else if on("openrouter.ai") {
+        Some("OpenRouter")
+    } else if on("bigmodel.cn") || on("z.ai") {
+        Some("智谱 GLM")
+    } else {
+        None
+    }
+}
+
+pub(crate) fn web_search_patch(base_url: &str, model: &str) -> Option<WebSearchPatch> {
+    let normalized = llm_base_url(base_url);
+    let host = reqwest::Url::parse(&normalized)
+        .ok()?
+        .host_str()?
+        .to_ascii_lowercase();
+    let lower_model = model.trim().to_ascii_lowercase();
+    let on = |suffix: &str| host == suffix || host.ends_with(&format!(".{suffix}"));
+    if is_alibaba_compat_host(&host) {
+        json!({"enable_search": true})
+            .as_object()
+            .cloned()
+            .map(WebSearchPatch::BodyFields)
+    } else if on("openrouter.ai") {
+        if lower_model.ends_with(":online") {
+            None
+        } else {
+            json!({"plugins": [{"id": "web"}]})
+                .as_object()
+                .cloned()
+                .map(WebSearchPatch::BodyFields)
+        }
+    } else if on("bigmodel.cn") || on("z.ai") {
+        Some(WebSearchPatch::ZhipuTool)
+    } else {
+        None
+    }
+}
+
+fn web_search_unsupported() -> &'static std::sync::Mutex<std::collections::HashSet<String>> {
+    static SET: std::sync::OnceLock<std::sync::Mutex<std::collections::HashSet<String>>> =
+        std::sync::OnceLock::new();
+    SET.get_or_init(Default::default)
+}
+
+/// 这个地址与模型在本次运行中已证实拒绝原生联网参数（返回 400 / 422 且去掉后重试成功）。
+pub fn mark_web_search_unsupported(base_url: &str, model: &str) {
+    if let Ok(mut set) = web_search_unsupported().lock() {
+        set.insert(thinking_key(base_url, model));
+    }
+}
+
+/// 查询该地址与模型在本次运行中是否已证实不支持原生联网参数。
+pub fn is_web_search_marked_unsupported(base_url: &str, model: &str) -> bool {
+    web_search_unsupported()
+        .lock()
+        .map(|set| set.contains(&thinking_key(base_url, model)))
+        .unwrap_or(false)
+}
+
 pub fn is_cline_api_url(url: &str) -> bool {
     let normalized = normalize_service_url(url);
     reqwest::Url::parse(&normalized)
@@ -905,6 +984,9 @@ pub struct OpenAiLlm {
     model: String,
     /// 快速回答开启且服务商在表里时要附带的关闭思考参数（见 [`thinking_off_params`]）
     thinking_off: Option<serde_json::Map<String, Value>>,
+    /// 原生联网搜索参数与实时开关（默认关闭；仅用户在桌面主窗口“联网查询插件”开启后生效）
+    web_search: Option<WebSearchPatch>,
+    web_search_gate: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
     /// 可选首字超时上限（后台摘要等非实时对话调用保持 `None`，沿用 30 秒 [`LLM_IDLE_TIMEOUT`]）
     first_token_timeout: Option<Duration>,
 }
@@ -917,6 +999,8 @@ impl OpenAiLlm {
             api_key: api_key.trim().to_owned(),
             model: model.trim().to_owned(),
             thinking_off: None,
+            web_search: None,
+            web_search_gate: None,
             first_token_timeout: None,
         })
     }
@@ -928,6 +1012,27 @@ impl OpenAiLlm {
         } else {
             None
         };
+        self
+    }
+
+    /// 按固定布尔值配置大模型服务端自带联网搜索（默认关，试跑等一次性请求使用）。
+    pub fn with_web_search(mut self, enabled: bool) -> Self {
+        self.web_search = if enabled {
+            web_search_patch(&self.base_url, &self.model)
+        } else {
+            None
+        };
+        self.web_search_gate = None;
+        self
+    }
+
+    /// 绑定实时开关配置大模型服务端自带联网搜索（长驻对话服务使用，保存插件开关后下一轮立即生效、不断开小智连接）。
+    pub fn with_web_search_gate(
+        mut self,
+        gate: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    ) -> Self {
+        self.web_search = web_search_patch(&self.base_url, &self.model);
+        self.web_search_gate = Some(gate);
         self
     }
 
@@ -944,9 +1049,17 @@ impl OpenAiLlm {
         self
     }
 
+    /// 测试用：直接指定联网搜索补丁（本机回环假服务的地址不在服务商表里）。
+    #[cfg(test)]
+    fn with_web_search_patch(mut self, patch: WebSearchPatch) -> Self {
+        self.web_search = Some(patch);
+        self
+    }
+
     pub fn request_body(&self, messages: &[ChatMessage], tools: &[ToolSpec]) -> Value {
         let extra = self.extra_params();
-        self.request_body_with(messages, tools, extra.as_ref())
+        let search = self.active_web_search();
+        self.request_body_with(messages, tools, extra.as_ref(), search.as_ref())
     }
 
     fn extra_params(&self) -> Option<serde_json::Map<String, Value>> {
@@ -961,22 +1074,55 @@ impl OpenAiLlm {
         }
     }
 
+    fn active_web_search(&self) -> Option<WebSearchPatch> {
+        let gate_on = self
+            .web_search_gate
+            .as_ref()
+            .map(|gate| gate.load(std::sync::atomic::Ordering::Acquire))
+            .unwrap_or(true);
+        if !gate_on || is_web_search_marked_unsupported(&self.base_url, &self.model) {
+            None
+        } else {
+            self.web_search.clone()
+        }
+    }
+
     fn request_body_with(
         &self,
         messages: &[ChatMessage],
         tools: &[ToolSpec],
         extra: Option<&serde_json::Map<String, Value>>,
+        search: Option<&WebSearchPatch>,
     ) -> Value {
         let mut body = json!({"model": self.model, "messages": messages, "stream": true});
         if supports_stream_usage(&self.base_url) {
             body["stream_options"] = json!({"include_usage": true});
         }
-        if !tools.is_empty() {
-            body["tools"] = Value::Array(tools.iter().map(ToolSpec::to_openai).collect());
-            body["tool_choice"] = json!("auto");
+        let mut tool_items: Vec<Value> = tools.iter().map(ToolSpec::to_openai).collect();
+        let has_function_tools = !tool_items.is_empty();
+        if matches!(search, Some(WebSearchPatch::ZhipuTool))
+            && !tools.iter().any(|tool| tool.name == "web_search")
+        {
+            tool_items.push(json!({
+                "type": "web_search",
+                "web_search": {"enable": true}
+            }));
+        }
+        if !tool_items.is_empty() {
+            body["tools"] = Value::Array(tool_items);
+            if has_function_tools {
+                body["tool_choice"] = json!("auto");
+            }
         }
         if let (Some(extra), Some(map)) = (extra, body.as_object_mut()) {
             for (key, value) in extra {
+                map.insert(key.clone(), value.clone());
+            }
+        }
+        if let (Some(WebSearchPatch::BodyFields(fields)), Some(map)) =
+            (search, body.as_object_mut())
+        {
+            for (key, value) in fields {
                 map.insert(key.clone(), value.clone());
             }
         }
@@ -1032,26 +1178,57 @@ impl OpenAiLlm {
         let first_deadline = first_token_timeout.map(|limit| (limit, now + limit));
         let endpoint = format!("{}/chat/completions", self.base_url);
         let extra = self.extra_params();
+        let search = self.active_web_search();
         let mut response = self
             .send_once(
                 &endpoint,
-                &self.request_body_with(messages, tools, extra.as_ref()),
+                &self.request_body_with(messages, tools, extra.as_ref(), search.as_ref()),
                 first_deadline,
             )
             .await?;
-        if extra.is_some() && matches!(response.status().as_u16(), 400 | 422) {
-            // 服务不认“关闭思考”参数：去掉后重试一次；重试成功才记为不支持，免得把别的 400 误记
-            let retry = self
-                .send_once(
-                    &endpoint,
-                    &self.request_body_with(messages, tools, None),
-                    first_deadline,
-                )
-                .await?;
-            if retry.status().is_success() {
-                mark_thinking_off_unsupported(&self.base_url, &self.model);
+        if matches!(response.status().as_u16(), 400 | 422) {
+            if search.is_some() {
+                // 先单独去掉原生联网参数重试：若成功，只把联网记为不支持，保留“快速回答”关闭思考参数
+                let retry_no_search = self
+                    .send_once(
+                        &endpoint,
+                        &self.request_body_with(messages, tools, extra.as_ref(), None),
+                        first_deadline,
+                    )
+                    .await?;
+                if retry_no_search.status().is_success() {
+                    mark_web_search_unsupported(&self.base_url, &self.model);
+                    response = retry_no_search;
+                } else if extra.is_some() && matches!(retry_no_search.status().as_u16(), 400 | 422)
+                {
+                    let retry_plain = self
+                        .send_once(
+                            &endpoint,
+                            &self.request_body_with(messages, tools, None, None),
+                            first_deadline,
+                        )
+                        .await?;
+                    if retry_plain.status().is_success() {
+                        mark_thinking_off_unsupported(&self.base_url, &self.model);
+                    }
+                    response = retry_plain;
+                } else {
+                    response = retry_no_search;
+                }
+            } else if extra.is_some() {
+                // 服务不认“关闭思考”参数：去掉后重试一次；重试成功才记为不支持，免得把别的 400 误记
+                let retry = self
+                    .send_once(
+                        &endpoint,
+                        &self.request_body_with(messages, tools, None, None),
+                        first_deadline,
+                    )
+                    .await?;
+                if retry.status().is_success() {
+                    mark_thinking_off_unsupported(&self.base_url, &self.model);
+                }
+                response = retry;
             }
-            response = retry;
         }
         let mut response = check_status(LABEL, response).await?;
         let mut decoder = SseDecoder::default();

@@ -99,8 +99,15 @@ impl BuiltinVoice {
         let out = self.context.manage(input, || self.chat_llm())?;
         if input.get("action").and_then(Value::as_str) == Some("set_options")
             && input.get("sync_legacy_memory").and_then(Value::as_bool) == Some(true)
-            && let Some(enabled) = out.get("retrieval").and_then(Value::as_bool)
         {
+            let enabled = out
+                .get("retrieval")
+                .and_then(Value::as_bool)
+                .unwrap_or(false)
+                && out
+                    .get("extraction")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
             let _ = self.memory_enable(enabled);
             if !enabled
                 && let Ok(db) = self.host.db.lock()

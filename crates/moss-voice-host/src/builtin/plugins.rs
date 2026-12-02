@@ -100,7 +100,46 @@ impl PluginHost for DesktopInfoHost {
 
 impl BuiltinVoice {
     pub fn plugins_status(&self) -> Value {
-        let settings = self.settings().builtin_plugins;
+        let full = self.settings();
+        let settings = full.builtin_plugins.clone();
+        let llm_native_search = match self.active_colab(&full).ok().flatten() {
+            Some((colab, _)) => serde_json::json!({
+                "configured": true,
+                "supported": false,
+                "vendor": Value::Null,
+                "model": format!("Colab · {}", colab.llm_model),
+                "unsupported_observed": false,
+            }),
+            None => match full
+                .builtin_models
+                .llm
+                .as_ref()
+                .filter(|llm| !llm.url.trim().is_empty() && !llm.model.trim().is_empty())
+            {
+                Some(llm) => {
+                    let vendor =
+                        moss_voice_providers::openai::web_search_vendor_label(&llm.url, &llm.model);
+                    let unsupported_observed =
+                        moss_voice_providers::openai::is_web_search_marked_unsupported(
+                            &llm.url, &llm.model,
+                        );
+                    serde_json::json!({
+                        "configured": true,
+                        "supported": vendor.is_some() && !unsupported_observed,
+                        "vendor": vendor,
+                        "model": llm.model,
+                        "unsupported_observed": unsupported_observed,
+                    })
+                }
+                None => serde_json::json!({
+                    "configured": false,
+                    "supported": false,
+                    "vendor": Value::Null,
+                    "model": "",
+                    "unsupported_observed": false,
+                }),
+            },
+        };
         let mut keys = serde_json::Map::new();
         for kind in ["weather", "search", "metaso", "rag"] {
             let name = format!("voice.plugin.{kind}");
@@ -113,7 +152,13 @@ impl BuiltinVoice {
                 .is_some_and(|value| !value.is_empty());
             keys.insert(kind.into(), Value::Bool(found));
         }
-        serde_json::json!({"settings":settings,"keys":keys})
+        let system_utc_offset_minutes = moss_voice_server::local_utc_offset_minutes();
+        serde_json::json!({
+            "settings": settings,
+            "keys": keys,
+            "system_utc_offset_minutes": system_utc_offset_minutes,
+            "llm_native_search": llm_native_search,
+        })
     }
 
     pub fn plugins_save(&self, input: &Value) -> Result<Value, CenterError> {
@@ -261,7 +306,89 @@ impl BuiltinVoice {
             })
             .map_err(|_| CenterError::new("plugin_settings_failed", 500, "插件配置保存失败"))
         })?;
+        self.llm_web_search_enabled
+            .store(config.llm_web_search, std::sync::atomic::Ordering::Release);
         drop(db);
         Ok(self.plugins_status())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use moss_voice::models::ProviderKind;
+    use moss_voice::settings::{BuiltinModels, BuiltinProvider};
+    use std::sync::atomic::Ordering;
+
+    #[test]
+    fn plugins_status_reports_native_llm_search_support_and_hot_toggles_gate_without_leaking_url() {
+        let temp = tempfile::tempdir().unwrap();
+        let settings_path = temp.path().join("settings.json");
+        let secret_url = "https://dashscope.aliyuncs.com/compatible-mode/v1";
+        moss_voice::settings::save(
+            &settings_path,
+            &moss_voice::VoiceSettings {
+                builtin_models: BuiltinModels {
+                    llm: Some(BuiltinProvider {
+                        kind: ProviderKind::Openai,
+                        url: secret_url.into(),
+                        model: "qwen-plus".into(),
+                        voice: String::new(),
+                        prompt_text: String::new(),
+                        speed: 1.0,
+                    }),
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        let host = Arc::new(
+            laser_host::HostApplication::init_with_runtime_dir(Some(temp.path())).unwrap(),
+        );
+        let builtin = init(Some(host)).0.unwrap();
+        assert!(!builtin.llm_web_search_enabled.load(Ordering::Acquire));
+
+        let initial = builtin.plugins_status();
+        assert_eq!(initial["settings"]["llm_web_search"], false);
+        assert_eq!(initial["llm_native_search"]["configured"], true);
+        assert_eq!(initial["llm_native_search"]["supported"], true);
+        assert_eq!(initial["llm_native_search"]["vendor"], "阿里云百炼 / 千问");
+        assert_eq!(initial["llm_native_search"]["model"], "qwen-plus");
+        assert!(
+            !initial.to_string().contains("dashscope.aliyuncs.com"),
+            "plugins_status 不得暴露原始模型地址"
+        );
+
+        let mut next_settings = initial["settings"].clone();
+        next_settings["llm_web_search"] = Value::Bool(true);
+        let saved = builtin
+            .plugins_save(&serde_json::json!({
+                "settings": next_settings,
+                "keys": {},
+            }))
+            .unwrap();
+        assert_eq!(saved["settings"]["llm_web_search"], true);
+        assert!(builtin.llm_web_search_enabled.load(Ordering::Acquire));
+
+        // 切为不支持原生联网的 DeepSeek 官方 API 时，supported 置为 false
+        moss_voice::settings::update_voice(&settings_path, |s| {
+            s.builtin_models.llm_profiles.clear();
+            if let Some(llm) = s.builtin_models.llm.as_mut() {
+                llm.url = "https://api.deepseek.com/v1".into();
+                llm.model = "deepseek-chat".into();
+            }
+            Ok(())
+        })
+        .unwrap();
+        let deepseek_status = builtin.plugins_status();
+        assert_eq!(deepseek_status["llm_native_search"]["configured"], true);
+        assert_eq!(deepseek_status["llm_native_search"]["supported"], false);
+        assert!(deepseek_status["llm_native_search"]["vendor"].is_null());
+        assert_eq!(
+            deepseek_status["llm_native_search"]["model"],
+            "deepseek-chat"
+        );
     }
 }

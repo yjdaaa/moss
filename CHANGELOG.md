@@ -4,6 +4,62 @@
 
 ## [Unreleased]
 
+### 新增大模型服务端原生联网搜索开关，精简联网查询插件冗余配置（2026-12-02）
+
+- **现象**：「隐私与家居 › 联网查询插件」仍沿用早期 5 项下拉菜单，查询天气需手填和风专属域名与小数点经纬度、新闻需手敲 XML RSS 地址、外部 RAGFlow 与内置本地知识库重叠，而阿里云百炼、智谱 GLM、OpenRouter 等大模型自带的免额外密钥联网能力却未接通。
+- **根因与修复**：按内置语音技术书 n204：① `BuiltinPlugins` 新增默认关闭的 `llm_web_search` 并经 `AtomicBool` 热同步至对话 `OpenAiLlm`（保存即在下一轮生效、不断连小智，后台记忆摘要不启用），对百炼/千问附加 `enable_search: true`、OpenRouter 附加 `plugins: [{"id":"web"}]`、智谱附加 `tools` `web_search`，遇 HTTP 400/422 先单独剥离联网参数重试以保留「快速回答」关闭思考参数；② `VoicePluginsCard` 去掉 5 项服务下拉，直接平铺大模型原生联网开关（实时显示当前模型是否支持自带联网）与本机农历，折叠收起 Tavily/秘塔第三方搜索补充，旧版天气/RSS/RAGFlow 仅在已有历史配置或密钥时显示折叠清理入口；所有联网能力保持默认关闭，安全门禁不变。
+- **验证**：`node scripts/verify.mjs --finish` 通过（覆盖静态规范与分层检查、全工作区 Clippy 与单元测试含 `web_search_vendor_and_body_shapes_cover_bailian_openrouter_and_zhipu` / `web_search_400_fallback_preserves_fast_reply_and_respects_live_gate` / `plugins_status_reports_native_llm_search_support_and_hot_toggles_gate_without_leaking_url`、前端 ESLint / 单测 / 构建、Playwright 浏览器测试含 `voice-plugins.browser.mjs` 及本机桌面快更）；真实云端账号联网问答待实机验证（`unverified`）。
+- **关联**：`crates/moss-voice-providers/src/openai.rs`、`crates/moss-voice/src/settings.rs`、`crates/moss-voice-host/src/builtin/{plugins,conversation,chain_test,lifecycle}.rs`、`frontend/src/components/{VoicePluginsCard,VoiceBuiltinCard}.jsx`、`frontend/tests/voice-plugins.browser.mjs`。
+
+### 修复对话记忆旧配置半开假打勾与旧摘要空转死锁，补齐口头默认材料与简短风格实时画像（2026-12-02）
+
+- **现象**：旧版升级留下的 `retrieval=true, extraction=false` 半开配置使「隐私与家居 › 记忆」总开关显示已勾选，实际新记忆表一条未写、旧摘要表虽在后台反复总结却被检索层屏蔽不读，导致多轮对话完全感受不到记忆生效。
+- **根因与修复**：按内置语音技术书 n203：① `VoiceContextCard` 改为 `retrieval && extraction` 同时开启才显示勾选并补 `#context-memory-inactive-hint` 半开/未启用提示，`session/lifecycle.rs` 在 NV19 检索或提取任一开启时停跑旧版 `queue_summary`；② `import_legacy` 自动剥离旧摘要中的助手自述与拒答流水账，`extract.rs` / `retrieve.rs` 将“话有点多 / 少说两句”与“默认材料 / 默认用”纳入 0ms 实时提取及每轮常驻 `【用户档案】`；默认开关与安全门禁不变。
+- **验证**：`node scripts/verify.mjs --finish` 通过（覆盖静态规范与分层检查、全工作区 Clippy 与单元测试含 `half_open_nv19_retrieval_does_not_burn_nv10_summary_llm_on_disconnect` / `realtime_captures_talkative_complaint_and_default_material_into_profile_slots` / `legacy_import_strips_assistant_self_intro_and_refusal_boilerplate`、前端 ESLint / 单测 / 构建、Playwright 浏览器测试含 `voice-context.browser.mjs` 及本机桌面快更）。
+- **关联**：`frontend/src/components/VoiceContextCard.jsx`、`crates/moss-voice-host/src/{builtin/memory,context}.rs`、`crates/moss-voice-server/src/{session/lifecycle,context/service,context/extract,context/retrieve}.rs`。
+
+### 内置 4 套自建克隆预置参考干声 WAV，支持 IndexTTS 免参挂载与 GPT-SoVITS 下拉联动填原话（2026-12-02）
+
+- **现象**：用户配置「GPT-SoVITS / IndexTTS（自建流式）」时需自行准备 3～10 秒无噪参考 `.wav` 并手敲服务端路径与逐字原话，首次上手步骤繁琐。
+- **根因与修复**：按内置语音技术书 n202：① 在 `scripts/voice-bridge/voices/` 随附晓晓、云希、晓伊、云健 4 条 24 kHz 单声道干净参考干声（3.8～4.5 秒），`indextts_server.py` 未传 `--ref-audio` 时自动挂载同级 `voices/`（默认 `xiaoxiao.wav`）并兼容 `voices/*.wav` 前缀（仍禁回落任意 `cwd`）；② 前端 `GPT_SOVITS_BUNDLED_VOICES` 为 `gpt-sovits` 默认预填 `voices/xiaoxiao.wav` 与配对原话，下拉切换任意预置项时自动同步更新「参考音频原话」，切往其他接口时自动重置；安全门禁不变。
+- **验证**：`node scripts/verify.mjs --finish` 通过（覆盖静态规范与分层检查、126 项脚本单测含 `test_indextts_server.py`、全工作区 Clippy 与 Rust 单元测试、前端 ESLint / 单测 / 生产构建、Playwright 浏览器交互测试与本机桌面快更）；N 卡真机端待联调（`unverified`）。
+- **关联**：`scripts/voice-bridge/{indextts_server.py,test_indextts_server.py,README.md,voices/*.wav}`、`frontend/src/voiceState/sections.js`、`frontend/src/components/voice-builtin/BuiltinModelGroup.jsx`。
+
+### 本机农历插件改为默认跟随电脑系统时区，手动指定后以用户设置为准（2026-12-02）
+
+- **现象**：「联网查询插件 › 农历（本机）」原先默认硬编码 `lunar_utc_offset_minutes = 480`（北京时间），当电脑系统设在国外时区且用户未主动改过农历时区时，语音对话里的「现在几点」（跟电脑系统时区走）与「今天农历几号」在跨零点时段会不一致。
+- **根因与修复**：按内置语音技术书 n201：`BuiltinPlugins` 新增 `lunar_timezone_custom`（默认 `false`，兼容识别旧版非 `480` 手动偏移），`voice_plugins_status` 返回电脑当前 `system_utc_offset_minutes`；未手动指定时 `get_lunar` 直接读取 `chrono::Local::now()` 跟随电脑系统时区，「修改时区」切换为「手动指定时区」保存后才按 `lunar_utc_offset_minutes` 计算；默认开关与安全门禁不变。
+- **验证**：`node scripts/verify.mjs --finish` 通过（覆盖静态规范与分层检查、全工作区 Clippy 与单元测试含 `lunar_defaults_to_system_timezone_and_honors_manual_custom_offset` / `lunar_timezone_defaults_to_system_and_migrates_legacy_non_default_offset`、前端 ESLint / 单测 / 构建、Playwright 浏览器交互测试含 `voice-plugins.browser.mjs` 及本机桌面快更）。
+- **关联**：`crates/moss-voice/src/settings.rs`、`crates/moss-voice-host/src/builtin/plugins.rs`、`crates/moss-voice-server/src/plugins/runtime.rs`、`frontend/src/components/VoicePluginsCard.jsx`。
+
+### 补齐自建流式合成未填参考音测试引导，放开免密/自建合成直接保存并合并底栏主按钮（2026-12-02）
+
+- **现象**：选用「GPT-SoVITS / IndexTTS（自建流式）」未填参考音频或原话点测试时缺免录配法指引且后端吞掉 `ProviderError.hint`；同时免密 Edge 与局域网自建合成被商业云端的“先联网测通再解锁保存”卡死（N 卡未开机时无法预存），底栏并排出现灰掉的「保存设置」与蓝色的「测试并保存」。
+- **根因与修复**：按内置语音技术书 n200：① 按引擎区分空路径与 `gpt-sovits` 误填 `default` 的提示并自动聚焦路径框，漏填参考原话补注角色包说明，`format_provider_test_error` 透传 `error.hint`；② `canSaveSection` 对合法的 `edge` 与 `gpt_sovits` 直接开放「保存语音合成设置」（次按钮改为「测试试听」），需鉴权接口未测时经 `SaveBar.primaryOverride` 合并为单一「测试并保存」主按钮，分区标题更新为「云端与自建服务（密钥只存本机）」且免密保存不再提示“密钥存本机”；安全门禁不变。
+- **验证**：`node scripts/verify.mjs --finish` 通过（覆盖静态规范与分层检查、全工作区 Clippy 与单元测试、前端 ESLint / 单测 / 生产构建、Playwright 浏览器交互测试与本机桌面快更）；N 卡真机端待联调（`unverified`）。
+- **关联**：`frontend/src/voiceState/sections.js`、`frontend/src/components/{VoiceLayout.jsx,voice-builtin/BuiltinModelGroup.jsx,voice-builtin/BuiltinModelGroups.jsx}`、`crates/moss-voice/src/models.rs`、`crates/moss-voice-providers/src/gpt_sovits.rs`、`crates/moss-voice-host/src/builtin/models.rs`。
+
+### 一键套用方案支持真机实测耗时自动覆盖试跑估算并纠偏四张卡片定位说明（2026-12-02）
+
+- **现象**：「本地模型 › 一键套用方案」将仍沿用云端大模型的 `SenseVoice + Kokoro` 卡片误标为「全本地省钱」并混贴国外云端 API（`0.41 秒`）、声网预算等无关参考数字，推荐卡写死 `1.7 秒 / 2.4 秒` 固定秒数；同时卡片耗时栏只显示「测一下」的合成试跑估算，无法用小智真机对话的实际开口耗时替代估算。
+- **根因与修复**：按内置语音技术书 n199：① `TurnTiming` 补记 `VAD:<id>` 与 `simulated` 标记，新增 `SchemeLatencyStore`（`<runtime_root>/voice-scheme-latencies.json`）按「本地模型组合 + 当前大模型」持久化最近 10 轮非模拟真机 `voice_to_voice_ms` 与试跑估算，前端有真机记录时优先显示 `真机实测：约 X.X 秒开口（最近 N 轮最长）`（取滑动窗口最慢值作基准，随新对话动态更新，重跑试跑不冲掉真机显示），无真机记录时依次回退 `本机试跑（估算）` 与 `还没测`；② 重写 4 张卡片为真实体积与抗噪定位（「抗噪最稳 · MOSS 推荐」「轻量省内存 · 老电脑友好」「边说边识别 · 快响应」「安静环境 · 超轻判停」），移除全部写死秒数与异构外部参考延迟；安全门禁不变。
+- **验证**：`node scripts/verify.mjs --finish` 通过（覆盖静态规范与分层检查、全工作区 Clippy 与单元测试含 `scheme_latencies_persist_across_restart_slide_max_window_and_ignore_simulated_turns`、前端 ESLint / 单测含 `voiceSchemeCards.test.mjs` / 生产构建、Playwright 浏览器交互测试与本机桌面快更）；小智真机多轮对话待实机复测（`unverified`）。
+- **关联**：`crates/moss-voice-server/src/{state,session/turn,session/lifecycle}.rs`、`crates/moss-voice-host/src/builtin/{scheme_latency,conversation,chain_test,status,lifecycle}.rs`、`frontend/src/voiceState/schemeCards.js`、`frontend/src/components/voice-builtin/SchemeCardsSection.jsx`。
+
+### 修复小智断电后桌面端仍长时间显示「在线 · 待命」且快捷控制假成功的问题（2026-12-02）
+
+- **现象**：小智直接拔电断电后无法发送 TCP `FIN`/`RST` 或 MQTT `DISCONNECT`，Windows 桌面端留下半开连接继续显示「常连在线 / 待命」长达数分钟，且在「已连接设备」里拖动音量、调亮度或点重启仍立即提示成功，直到系统 TCP 重传耗尽才断开并误记为“设备关闭了连接”。
+- **根因与修复**：按内置语音技术书 n198：① 将 MQTT `KEEPALIVE_SECS` 由 `240s` 收紧为 `30s`（OTA 自动下发），同步底层 `PINGREQ`/音频入站时刻与真实断开原因（心跳超时与无响应记 `Warn` 告警），并为 WebSocket 与常连会话增加空闲 `20s` 静默存活探测（`5s` 无回包即判定掉线下线，不亮屏不出声）；② 桌面 `voice_device_request` 改为经无锁 `DeviceCommander` 等待设备 `3s` 内真实回包确认后才写入 `builtin_device_prefs`，超时无响应立即剔除死连接报错，前端同步刷新离线态并回滚滑块草稿；安全门禁不变。
+- **验证**：`node scripts/verify.mjs --finish` 通过（覆盖静态规范与分层检查、全工作区 Clippy 与单元测试含 `powered_off_mqtt_device_fails_app_control_and_drops_stale_online_session` / `powered_off_websocket_device_drops_stale_online_session_via_ws_ping` / `device_control_does_not_persist_fake_prefs_when_device_unreachable`、前端 ESLint / 单测 / 构建、Playwright 浏览器测试与本机桌面快更）；Windows 小智真机拔电待复测（`unverified`）。
+- **关联**：`crates/moss-voice-server/src/{mqtt,link,lib,session}.rs`、`crates/moss-voice-server/src/session/{connect,device,input,lifecycle}.rs`、`crates/moss-voice-host/src/builtin/{devices,wakeword}.rs`、`frontend/src/components/voice-builtin/{BuiltinDevicesPanel,BuiltinScreenPreview}.jsx`。
+
+### 收紧旁人静默防误吞并补追问兜底、修复等待提示音清零防抖缓冲卡顿、纠偏 550W 角色与记忆拒答污染及日志耗时脱敏（2026-12-02）
+
+- **现象**：Windows 实机对话中用户正常音量提问非激光日常话题或催促“倒是回答呀”被大模型频繁误调 `stay_silent` 闭嘴，且静默轮次丢弃上下文导致追问“为啥不回答呀”时失忆答非所问；超过 3 秒播完轻提示音后正式语音跳过启动缓冲引发连续 4 次供流中断；550W 角色与长期记忆把闲聊训成“数据不足”拒答复读机，停顿期 `-52 dBFS` 底噪幻觉写入桌面聊天记录，`timeline.jsonl` 中 `first_token_ms` 与 `prompt_tokens` 等纯数字指标被误抹为 `[REDACTED]`。
+- **根因与修复**：按内置语音技术书 n197：① `STAY_SILENT_GUIDE` 去掉“不在职能范围”误导措辞并限定仅对呼叫第三人/电话/电视/噪声残词静默，`fast::is_urging_or_meta_followup` 对催促追问禁用 `stay_silent` 并注入 20 秒内刚被静默的原话 `last_silenced_utterance` 补答；② `PlaybackPump::mark_wait_cue_end` 在等待提示音排空后不计假欠载并重新挂起 `300 ms` 启动预缓冲；③ 收紧 `moss_station`“数据不足”适用范围并限制 `MemoryService` 只记用户偏好且剔除旧拒答话术，极低底噪丢弃不再写 `voice_chat_logs`（保留远场急停豁免），`scrub_trace_value` 保留纯数值耗时/词元字段，设备音量/亮度未改动时置灰「应用」。
+- **验证**：`node scripts/verify.mjs --finish` 通过（覆盖静态规范与分层检查、全工作区 Clippy 与 Rust 单元测试含 `urging_followup_disables_stay_silent_and_recovers_recent_silenced_utterance` / `wait_cue_drain_neither_counts_underrun_nor_skips_reply_startup_buffer`、前端 ESLint 与 470 项单测、浏览器交互测试、E2E 及本机桌面快更）；Windows 小智真机待复测（`unverified`）。
+- **关联**：`crates/moss-voice-server/src/{conversation,fast,persona,memory,session}.rs`、`crates/moss-voice-server/src/audio/pump.rs`、`crates/moss-voice-server/src/session/{turn,playback,lifecycle,trace}.rs`、`frontend/src/{voiceState/devices.js,components/voice-builtin/BuiltinDevicesPanel.jsx}`。
+
 ### 修复全仓体检审查问题：限制画板走边框外扩上限、对齐 .env 解析与严格模式报错、收紧测试时间窗与模型删除等待（2026-12-02）
 
 - **现象**：画板橡皮筋走边框按外轮廓无上限放大包络且确认框显示放大前尺寸；`read_dotenv_var` 对重复键取末项且未剥离 UTF-8 BOM，`.env` 语法错误也被报成网关占用；停稳故障单测漏验 `0x18` 实时字节，桌面结束 `dev-1` 测试后通配 `*` 仍能挂上 `dev-2`，删本地视觉或备用合成模型会干等无关模型加载，联调录音台收起分组或折叠框未停麦，标定矩阵确认后未重查过期且设置端口将 `09666` 误判为已改动。

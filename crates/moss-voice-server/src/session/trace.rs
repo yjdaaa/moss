@@ -64,7 +64,24 @@ fn is_voice_secret_key(key: &str) -> bool {
     })
 }
 
-/// 去掉凭据并省略图片数据（递归处理字符串与敏感字段名，保留工具 JSON Schema 的字段定义对象）。
+fn is_benign_numeric_telemetry_key(key: &str) -> bool {
+    matches!(
+        key.to_ascii_lowercase().as_str(),
+        "first_token_ms"
+            | "inter_token_ms"
+            | "prompt_tokens"
+            | "cached_tokens"
+            | "cached_prompt_tokens"
+            | "completion_tokens"
+            | "total_tokens"
+            | "reasoning_tokens"
+            | "input_tokens"
+            | "output_tokens"
+            | "max_tokens"
+    )
+}
+
+/// 去掉凭据并省略图片数据（递归处理字符串与敏感字段名，保留工具 JSON Schema 的字段定义对象及纯数值耗时/词元统计）。
 pub(crate) fn scrub_trace_value(value: &mut Value) {
     scrub_trace_value_inner(value, false);
 }
@@ -94,7 +111,9 @@ fn scrub_trace_value_inner(value: &mut Value, in_schema_properties: bool) {
                     Value::Object(m) => !m.is_empty(),
                     _ => false,
                 };
-                if non_empty && is_voice_secret_key(k) {
+                let is_telemetry_num =
+                    matches!(v, Value::Number(_)) && is_benign_numeric_telemetry_key(k);
+                if non_empty && !is_telemetry_num && is_voice_secret_key(k) {
                     *v = Value::String("[REDACTED]".into());
                 } else {
                     scrub_trace_value_inner(v, k == "properties");
@@ -766,18 +785,23 @@ pub(crate) fn background_llm(
     device_id: &str,
     purpose: &'static str,
 ) -> Arc<dyn moss_voice_providers::Llm> {
+    let base = conversation
+        .background_llm
+        .as_ref()
+        .unwrap_or(&conversation.llm)
+        .clone();
     match conversation
         .process_trace
         .clone()
         .filter(laser_runtime::ProcessTrace::enabled)
     {
         Some(trace) => Arc::new(TracingLlm {
-            inner: conversation.llm.clone(),
+            inner: base,
             trace,
             flow: format!("{}·后台", device_flow(device_id)),
             purpose,
         }),
-        None => conversation.llm.clone(),
+        None => base,
     }
 }
 
@@ -1230,6 +1254,10 @@ mod tests {
             ],
             "apiKey": "plain-secret-key-without-prefix",
             "lan_static_pin": 654321,
+            "first_token_ms": 3488,
+            "prompt_tokens": 8211,
+            "cached_tokens": 8064,
+            "cached_prompt_tokens": 8064,
             "tools": [
                 {"name": "set_config", "parameters": {"properties": {"key": {"type": "string"}}}}
             ],
@@ -1238,6 +1266,13 @@ mod tests {
         scrub_trace_value(&mut value);
         assert_eq!(value["apiKey"], "[REDACTED]");
         assert_eq!(value["lan_static_pin"], "[REDACTED]");
+        assert_eq!(
+            value["first_token_ms"], 3488,
+            "首字耗时数字不得被当成 token 密钥抹掉"
+        );
+        assert_eq!(value["prompt_tokens"], 8211);
+        assert_eq!(value["cached_tokens"], 8064);
+        assert_eq!(value["cached_prompt_tokens"], 8064);
         assert_eq!(
             value["tools"][0]["parameters"]["properties"]["key"]["type"], "string",
             "工具 Schema 里的属性名不被当成密钥覆盖"
@@ -1587,5 +1622,89 @@ mod tests {
                 "{file} 的 step 与数据不得泄露密钥：\n{content}"
             );
         }
+    }
+
+    #[test]
+    fn background_llm_prefers_isolated_background_client_over_dialog_llm() {
+        struct TaggedLlm(&'static str);
+        impl moss_voice_providers::Llm for TaggedLlm {
+            fn chat<'a>(
+                &'a self,
+                _messages: &'a [ChatMessage],
+                _tools: &'a [moss_voice_providers::ToolSpec],
+                _deltas: tokio::sync::mpsc::UnboundedSender<String>,
+            ) -> moss_voice_providers::BoxFuture<
+                'a,
+                Result<moss_voice_providers::LlmReply, moss_voice_providers::ProviderError>,
+            > {
+                let tag = self.0;
+                Box::pin(async move {
+                    Ok(moss_voice_providers::LlmReply {
+                        text: tag.into(),
+                        tool_calls: Vec::new(),
+                        usage: None,
+                    })
+                })
+            }
+        }
+        struct DummyAsr;
+        impl moss_voice_providers::Asr for DummyAsr {
+            fn transcribe<'a>(
+                &'a self,
+                _samples: &'a [i16],
+                _sample_rate: u32,
+            ) -> moss_voice_providers::BoxFuture<
+                'a,
+                Result<String, moss_voice_providers::ProviderError>,
+            > {
+                Box::pin(async { Ok(String::new()) })
+            }
+        }
+        struct DummyTts;
+        impl moss_voice_providers::Tts for DummyTts {
+            fn synthesize<'a>(
+                &'a self,
+                _text: &'a str,
+            ) -> moss_voice_providers::BoxFuture<
+                'a,
+                Result<moss_voice_providers::Pcm, moss_voice_providers::ProviderError>,
+            > {
+                Box::pin(async {
+                    Ok(moss_voice_providers::Pcm {
+                        sample_rate: 16_000,
+                        samples: Vec::new(),
+                    })
+                })
+            }
+        }
+        struct NoTools;
+        impl crate::conversation::ToolExecutor for NoTools {
+            fn tools(&self) -> Vec<moss_voice_providers::ToolSpec> {
+                Vec::new()
+            }
+            fn call<'a>(
+                &'a self,
+                _ctx: &'a crate::conversation::ToolContext,
+                _name: &'a str,
+                _arguments: &'a str,
+            ) -> moss_voice_providers::BoxFuture<'a, crate::conversation::ToolOutcome> {
+                Box::pin(async { crate::conversation::ToolOutcome::Reply(String::new()) })
+            }
+        }
+
+        let conv = Conversation::new(
+            Arc::new(DummyAsr),
+            Arc::new(TaggedLlm("dialog-with-search")),
+            Arc::new(DummyTts),
+            Arc::new(NoTools),
+            crate::conversation::ConversationSettings::default(),
+        )
+        .with_background_llm(Arc::new(TaggedLlm("background-no-search")));
+
+        let selected = background_llm(&conv, "aa:bb:cc:dd:ee:ff", "记忆整理");
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let reply = rt.block_on(selected.chat(&[], &[], tx)).unwrap();
+        assert_eq!(reply.text, "background-no-search");
     }
 }

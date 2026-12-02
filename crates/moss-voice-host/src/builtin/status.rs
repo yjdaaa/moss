@@ -353,6 +353,7 @@ impl BuiltinVoice {
             "events_dropped": self.diagnostics.drops(),
             "timings": self.diagnostics.timings(),
             "latency_summary": self.diagnostics.latency_summary(),
+            "scheme_latencies": self.scheme_latencies.snapshot_json(),
             "warnings": self.warnings(&settings),
             "debug_enabled": settings.builtin_local.chat_log_enabled,
             "process_trace_enabled": self

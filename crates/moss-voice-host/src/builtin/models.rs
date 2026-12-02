@@ -2,6 +2,23 @@
 
 use super::*;
 
+fn format_provider_test_error(error: &moss_voice_providers::ProviderError) -> String {
+    let mut text = error.message.clone();
+    if let Some(hint) = &error.hint
+        && !hint.trim().is_empty()
+        && !text.contains(hint.trim())
+    {
+        text.push('；');
+        text.push_str(hint.trim());
+    }
+    if let Some(raw) = &error.detail
+        && !raw.trim().is_empty()
+    {
+        text.push_str(&format!("（原始信息：{}）", raw.trim()));
+    }
+    moss_voice::redact::redact_line(&text)
+}
+
 /// 测试豆包识别或合成（NV7）：识别送 1 秒低音量正弦音，合成一句短话。结果与错误都不含密钥。
 fn test_doubao(resolved: &moss_voice::models::ResolvedSection) -> moss_voice::TestResult {
     let started = std::time::Instant::now();
@@ -41,7 +58,7 @@ fn test_doubao(resolved: &moss_voice::models::ResolvedSection) -> moss_voice::Te
         });
     let (ok, detail, audio_data_url) = match outcome {
         Ok((detail, audio_data_url)) => (true, detail, audio_data_url),
-        Err(error) => (false, error.to_string(), None),
+        Err(error) => (false, format_provider_test_error(&error), None),
     };
     moss_voice::TestResult {
         section: resolved.section,
@@ -78,7 +95,7 @@ fn test_dashscope(resolved: &moss_voice::models::ResolvedSection) -> moss_voice:
         });
     let (ok, detail, audio_data_url) = match outcome {
         Ok((detail, audio_data_url)) => (true, detail, audio_data_url),
-        Err(error) => (false, error.to_string(), None),
+        Err(error) => (false, format_provider_test_error(&error), None),
     };
     moss_voice::TestResult {
         section: resolved.section,
@@ -109,7 +126,7 @@ fn test_edge(resolved: &moss_voice::models::ResolvedSection) -> moss_voice::Test
         });
     let (ok, detail, audio_data_url) = match outcome {
         Ok((detail, audio_data_url)) => (true, detail, audio_data_url),
-        Err(error) => (false, error.to_string(), None),
+        Err(error) => (false, format_provider_test_error(&error), None),
     };
     moss_voice::TestResult {
         section: resolved.section,
@@ -150,7 +167,7 @@ fn test_gpt_sovits(resolved: &moss_voice::models::ResolvedSection) -> moss_voice
         });
     let (ok, detail, audio_data_url) = match outcome {
         Ok((detail, audio_data_url)) => (true, detail, audio_data_url),
-        Err(error) => (false, error.to_string(), None),
+        Err(error) => (false, format_provider_test_error(&error), None),
     };
     moss_voice::TestResult {
         section: resolved.section,

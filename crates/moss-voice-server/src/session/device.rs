@@ -2,6 +2,20 @@
 
 use super::*;
 
+fn request_waits_for_tools_list(req: &crate::DeviceRequest) -> bool {
+    matches!(
+        req,
+        crate::DeviceRequest::Confirmed { .. }
+            | crate::DeviceRequest::CapturePhoto { .. }
+            | crate::DeviceRequest::InstallAssets { .. }
+            | crate::DeviceRequest::SetVolume(_)
+            | crate::DeviceRequest::SetBrightness(_)
+            | crate::DeviceRequest::SetTheme(_)
+            | crate::DeviceRequest::SetTalkMode(_)
+            | crate::DeviceRequest::PreviewScreen { .. }
+    )
+}
+
 impl<'a> Session<'a> {
     async fn send_mcp(
         &mut self,
@@ -88,15 +102,11 @@ impl<'a> Session<'a> {
         match device.pending.remove(&id).map(|(_, pending)| pending) {
             Some(McpPending::Initialize) => {
                 device.initialized = true;
-                let deferred = std::mem::take(&mut device.deferred_requests);
                 let need_tools_list = (self.conversation.is_some()
                     || self.shared.config.eager_device_mcp
-                    || deferred.iter().any(|req| {
-                        matches!(
-                            req,
-                            crate::DeviceRequest::SyncTools
-                                | crate::DeviceRequest::CapturePhoto { .. }
-                        )
+                    || device.deferred_requests.iter().any(|req| {
+                        matches!(req, crate::DeviceRequest::SyncTools)
+                            || request_waits_for_tools_list(req)
                     }))
                     && device.pages == 0;
                 let list = need_tools_list.then(|| {
@@ -106,6 +116,24 @@ impl<'a> Session<'a> {
                         McpPending::ToolsList,
                     )
                 });
+                let deferred = if device.tools_list_in_flight() {
+                    // `tools/list` 仍在途：将确认控制与偏好/能力路由请求留在 `deferred_requests`，
+                    // 等 `McpPending::ToolsList` 完成工具表加载与历史偏好重放后再派发；只读 `RefreshInfo`/`SyncTools` 即刻放行。
+                    let all = std::mem::take(&mut device.deferred_requests);
+                    let (keep, ready_now): (Vec<_>, Vec<_>) =
+                        all.into_iter().partition(request_waits_for_tools_list);
+                    if !keep
+                        .iter()
+                        .any(|r| matches!(r, crate::DeviceRequest::Confirmed { .. }))
+                    {
+                        device.deferred_control_deadline = None;
+                    }
+                    device.deferred_requests = keep;
+                    ready_now
+                } else {
+                    device.deferred_control_deadline = None;
+                    std::mem::take(&mut device.deferred_requests)
+                };
                 self.send_mcp(
                     socket,
                     json!({"jsonrpc": "2.0", "method": "notifications/initialized"}),
@@ -115,7 +143,7 @@ impl<'a> Session<'a> {
                     self.send_mcp(socket, list).await?;
                 }
                 for req in deferred {
-                    self.dispatch_device_request(socket, req).await?;
+                    self.dispatch_any_device_request(socket, req).await?;
                 }
                 Ok(())
             }
@@ -255,10 +283,13 @@ impl<'a> Session<'a> {
                         let ready_deferred = self
                             .device_mcp
                             .as_mut()
-                            .map(|d| std::mem::take(&mut d.deferred_requests))
+                            .map(|d| {
+                                d.deferred_control_deadline = None;
+                                std::mem::take(&mut d.deferred_requests)
+                            })
                             .unwrap_or_default();
                         for req in ready_deferred {
-                            self.dispatch_device_request(socket, req).await?;
+                            self.dispatch_any_device_request(socket, req).await?;
                         }
                         Ok(())
                     }
@@ -300,6 +331,56 @@ impl<'a> Session<'a> {
                         .detail(&msg),
                     );
                 }
+                Ok(())
+            }
+            Some(McpPending::Ping) => Ok(()),
+            Some(McpPending::Control {
+                tool,
+                is_ping,
+                snapshot_status,
+                ack,
+                ..
+            }) => {
+                if is_ping {
+                    let _ = ack.send(Ok(()));
+                    return Ok(());
+                }
+                let is_error = payload.get("error").is_some()
+                    || payload
+                        .pointer("/result/isError")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false);
+                if is_error {
+                    let msg = device_result_text(&payload);
+                    self.event(
+                        EventRecord::warn(
+                            DiagCategory::Device,
+                            format!("桌面端请求 {tool} 未成功：设备回复了错误"),
+                        )
+                        .hint("设备固件可能不支持这个操作，或设备正忙：稍后再试，必要时升级固件")
+                        .detail(&msg),
+                    );
+                    let _ = ack.send(Err(format!("设备返回错误：{msg}")));
+                } else {
+                    if snapshot_status {
+                        let text = device_result_text(&payload);
+                        self.shared.schedule_device_snapshot(
+                            self.device_id,
+                            crate::SNAPSHOT_STATUS,
+                            text,
+                        );
+                    }
+                    let _ = ack.send(Ok(()));
+                }
+                Ok(())
+            }
+            Some(McpPending::Reboot { ack, .. }) => {
+                self.dispatch_device_request(socket, crate::DeviceRequest::Reboot)
+                    .await?;
+                let now = Instant::now();
+                self.probe_sent_at = Some(now);
+                self.probe_deadline = Some(now + self.shared.config.device_control_timeout);
+                let _ = ack.send(Ok(()));
                 Ok(())
             }
             Some(McpPending::ScreenInfo) => {
@@ -401,10 +482,20 @@ impl<'a> Session<'a> {
     /// 清理超过 `pending_ttl` 仍未应答的设备端 MCP 请求。
     /// `Initialize` / `ToolsList` 超时只重置在途状态并释放滞留抓拍请求，不把 `device_tools_ready` 标为完成，
     /// 以便后续 `SyncTools` 重试而不会把暂时无响应误报为“固件不支持”。
-    pub(super) fn prune_stalled_device_mcp(&mut self) {
+    /// 若超时时有桌面端 `Confirmed` 控制请求正在等握手，返回 `true` 通知会话层立即按设备无响应断开（先关会话再释放 `ack`）。
+    pub(super) fn prune_stalled_device_mcp(&mut self) -> bool {
         let stalled_deferred = if let Some(device) = self.device_mcp.as_mut()
             && device.prune_pending(Instant::now())
         {
+            if device.deferred_control_deadline.is_some()
+                || device
+                    .deferred_requests
+                    .iter()
+                    .any(|r| matches!(r, crate::DeviceRequest::Confirmed { .. }))
+            {
+                return true;
+            }
+            device.deferred_control_deadline = None;
             Some(std::mem::take(&mut device.deferred_requests))
         } else {
             None
@@ -420,6 +511,7 @@ impl<'a> Session<'a> {
                 }
             }
         }
+        false
     }
 
     /// 桌面端请求（2026-11-02）：刷新设备信息 / 重启设备。设备自带 MCP 未就绪时只记事件。
@@ -428,7 +520,9 @@ impl<'a> Session<'a> {
         socket: &mut crate::link::Link,
         request: crate::DeviceRequest,
     ) -> Result<(), String> {
-        self.prune_stalled_device_mcp();
+        if self.prune_stalled_device_mcp() {
+            return Err("设备无响应（可能已断电或断开 Wi-Fi）".into());
+        }
         if let crate::DeviceRequest::InjectText {
             text,
             simulated,
@@ -459,6 +553,66 @@ impl<'a> Session<'a> {
                 )
                 .await;
         }
+        if let crate::DeviceRequest::Confirmed { inner, ack } = request {
+            if !self.permission.load(std::sync::atomic::Ordering::Acquire) {
+                let _ = ack.send(Err("设备授权已撤销".into()));
+                return Err("设备授权已撤销".into());
+            }
+            if matches!(
+                *inner,
+                crate::DeviceRequest::PreviewScreen { .. } | crate::DeviceRequest::ShowScene { .. }
+            ) && self.device_mcp.is_none()
+            {
+                return self
+                    .dispatch_confirmed_device_request(socket, *inner, ack)
+                    .await;
+            }
+            let (should_send_init, tools_list_payload) = match self.device_mcp.as_mut() {
+                Some(device) if !device.ready => {
+                    if device.deferred_requests.len() < 16 {
+                        let dl = Instant::now() + self.shared.config.device_control_timeout;
+                        device.deferred_control_deadline = Some(
+                            device
+                                .deferred_control_deadline
+                                .map_or(dl, |prev| prev.min(dl)),
+                        );
+                        device
+                            .deferred_requests
+                            .push(crate::DeviceRequest::Confirmed { inner, ack });
+                    } else {
+                        let _ = ack.send(Err("设备待处理请求过多，请稍后再试".into()));
+                    }
+                    let init = !device.init_sent;
+                    let list = (!init && device.initialized && !device.tools_list_in_flight())
+                        .then(|| {
+                            device.pages = 0;
+                            device.tools.clear();
+                            device.request(
+                                "tools/list",
+                                json!({"withUserTools": true}),
+                                McpPending::ToolsList,
+                            )
+                        });
+                    (init, list)
+                }
+                Some(_) => {
+                    return self
+                        .dispatch_confirmed_device_request(socket, *inner, ack)
+                        .await;
+                }
+                None => {
+                    let _ = ack.send(Err("该设备未启用设备端 MCP，不支持从电脑控制".into()));
+                    return Ok(());
+                }
+            };
+            if should_send_init {
+                return self.send_mcp_initialize(socket).await;
+            }
+            if let Some(list) = tools_list_payload {
+                return self.send_mcp(socket, list).await;
+            }
+            return Ok(());
+        }
         if let crate::DeviceRequest::ShowScene { scene, style } = request {
             return self.show_scene_request(socket, scene, style).await;
         }
@@ -480,8 +634,11 @@ impl<'a> Session<'a> {
         {
             return self.dispatch_device_request(socket, request).await;
         }
-        let should_send_init = match self.device_mcp.as_mut() {
-            Some(device) if !device.initialized => {
+        let (should_send_init, tools_list_payload) = match self.device_mcp.as_mut() {
+            Some(device)
+                if !device.initialized
+                    || (!device.ready && request_waits_for_tools_list(&request)) =>
+            {
                 if matches!(request, crate::DeviceRequest::SyncTools)
                     && device
                         .deferred_requests
@@ -498,7 +655,18 @@ impl<'a> Session<'a> {
                         "设备待处理请求过多，请稍后再试".into(),
                     );
                 }
-                !device.init_sent
+                let init = !device.init_sent;
+                let list =
+                    (!init && device.initialized && !device.tools_list_in_flight()).then(|| {
+                        device.pages = 0;
+                        device.tools.clear();
+                        device.request(
+                            "tools/list",
+                            json!({"withUserTools": true}),
+                            McpPending::ToolsList,
+                        )
+                    });
+                (init, list)
             }
             Some(_) => {
                 return self.dispatch_device_request(socket, request).await;
@@ -524,6 +692,9 @@ impl<'a> Session<'a> {
         if should_send_init {
             return self.send_mcp_initialize(socket).await;
         }
+        if let Some(list) = tools_list_payload {
+            return self.send_mcp(socket, list).await;
+        }
         Ok(())
     }
 
@@ -542,6 +713,313 @@ impl<'a> Session<'a> {
             McpPending::Snapshot(crate::SNAPSHOT_INFO),
         );
         self.send_mcp(socket, payload).await
+    }
+
+    pub(super) async fn send_liveness_probe(
+        &mut self,
+        socket: &mut crate::link::Link,
+    ) -> Result<(), String> {
+        let sent_at = Instant::now();
+        if !self.mqtt {
+            socket
+                .send(Message::Ping(Vec::new().into()))
+                .await
+                .map_err(|_| "发送失败".to_owned())?;
+        } else if let Some(device) = self.device_mcp.as_mut() {
+            let payload = if device.initialized && device.has_tool("self.get_device_status") {
+                device.request(
+                    "tools/call",
+                    json!({ "name": "self.get_device_status", "arguments": {} }),
+                    McpPending::Ping,
+                )
+            } else {
+                device.request("ping", json!({}), McpPending::Ping)
+            };
+            self.send_mcp(socket, payload).await?;
+        } else {
+            return Ok(());
+        }
+        self.probe_sent_at = Some(sent_at);
+        self.probe_deadline = Some(sent_at + self.shared.config.liveness_probe_timeout);
+        Ok(())
+    }
+
+    async fn send_confirmed_device_call(
+        &mut self,
+        socket: &mut crate::link::Link,
+        tool: &'static str,
+        arguments: Value,
+        snapshot_status: bool,
+        is_ping: bool,
+        ack: oneshot::Sender<Result<(), String>>,
+    ) -> Result<(), String> {
+        let deadline = Instant::now() + self.shared.config.device_control_timeout;
+        let Some(device) = self.device_mcp.as_mut() else {
+            let _ = ack.send(Err("该设备未启用设备端 MCP，不支持从电脑控制".into()));
+            return Ok(());
+        };
+        let payload = if is_ping {
+            if device.has_tool("self.get_device_status") {
+                device.request(
+                    "tools/call",
+                    json!({ "name": "self.get_device_status", "arguments": {} }),
+                    McpPending::Control {
+                        tool,
+                        is_ping: true,
+                        snapshot_status: false,
+                        ack,
+                        deadline,
+                    },
+                )
+            } else {
+                device.request(
+                    "ping",
+                    json!({}),
+                    McpPending::Control {
+                        tool,
+                        is_ping: true,
+                        snapshot_status: false,
+                        ack,
+                        deadline,
+                    },
+                )
+            }
+        } else {
+            device.request(
+                "tools/call",
+                json!({ "name": tool, "arguments": arguments }),
+                McpPending::Control {
+                    tool,
+                    is_ping: false,
+                    snapshot_status,
+                    ack,
+                    deadline,
+                },
+            )
+        };
+        self.send_mcp(socket, payload).await
+    }
+
+    async fn confirm_non_mcp_delivery(
+        &mut self,
+        socket: &mut crate::link::Link,
+        label: &'static str,
+        ack: oneshot::Sender<Result<(), String>>,
+    ) -> Result<(), String> {
+        if self.device_mcp.as_ref().is_some_and(|d| d.initialized) {
+            return self
+                .send_confirmed_device_call(socket, label, json!({}), false, true, ack)
+                .await;
+        }
+        if !self.mqtt {
+            socket
+                .send(Message::Ping(Vec::new().into()))
+                .await
+                .map_err(|_| "发送失败".to_owned())?;
+            let deadline = Instant::now() + self.shared.config.device_control_timeout;
+            self.pending_ws_ack.push((ack, deadline));
+            return Ok(());
+        }
+        let _ = ack.send(Ok(()));
+        Ok(())
+    }
+
+    async fn request_status_snapshot(
+        &mut self,
+        socket: &mut crate::link::Link,
+    ) -> Result<(), String> {
+        let Some(device) = self.device_mcp.as_mut() else {
+            return Ok(());
+        };
+        let refresh = device.request(
+            "tools/call",
+            json!({ "name": "self.get_device_status", "arguments": {} }),
+            McpPending::Snapshot(crate::SNAPSHOT_STATUS),
+        );
+        self.send_mcp(socket, refresh).await
+    }
+
+    async fn dispatch_confirmed_device_request(
+        &mut self,
+        socket: &mut crate::link::Link,
+        inner: crate::DeviceRequest,
+        ack: oneshot::Sender<Result<(), String>>,
+    ) -> Result<(), String> {
+        match inner {
+            crate::DeviceRequest::RefreshInfo => {
+                self.event("桌面端请求：self.get_device_status");
+                self.send_confirmed_device_call(
+                    socket,
+                    "self.get_device_status",
+                    json!({}),
+                    true,
+                    false,
+                    ack,
+                )
+                .await?;
+                self.request_system_info(socket).await
+            }
+            crate::DeviceRequest::Reboot => {
+                let deadline = Instant::now() + self.shared.config.device_control_timeout;
+                let Some(device) = self.device_mcp.as_mut() else {
+                    let _ = ack.send(Err("该设备未启用设备端 MCP，不支持从电脑控制".into()));
+                    return Ok(());
+                };
+                // `self.reboot` 执行时固件直接复位不回包：先发一次零副作用探测确认设备当前确实通电在线，
+                // 收到回包后再在 `on_device_mcp` 中立即下发 `self.reboot` 并完成确认。
+                let payload = if device.has_tool("self.get_device_status") {
+                    device.request(
+                        "tools/call",
+                        json!({ "name": "self.get_device_status", "arguments": {} }),
+                        McpPending::Reboot { ack, deadline },
+                    )
+                } else {
+                    device.request("ping", json!({}), McpPending::Reboot { ack, deadline })
+                };
+                self.send_mcp(socket, payload).await
+            }
+            crate::DeviceRequest::SetVolume(volume) => {
+                let v = volume.min(100);
+                self.event(format!("桌面端调节设备音量：{v}%"));
+                self.send_confirmed_device_call(
+                    socket,
+                    "self.audio_speaker.set_volume",
+                    json!({ "volume": v }),
+                    false,
+                    false,
+                    ack,
+                )
+                .await?;
+                self.request_status_snapshot(socket).await
+            }
+            crate::DeviceRequest::SetBrightness(brightness) => {
+                let b = brightness.min(100);
+                self.event(format!("桌面端调节屏幕亮度：{b}%"));
+                let use_amoled = self.device_mcp.as_ref().is_some_and(|d| {
+                    !d.has_tool("self.screen.set_brightness")
+                        && d.has_tool("self.disp.setbacklight")
+                });
+                if use_amoled {
+                    let level = ((b as u16) * 255) / 100;
+                    self.send_confirmed_device_call(
+                        socket,
+                        "self.disp.setbacklight",
+                        json!({ "level": level }),
+                        false,
+                        false,
+                        ack,
+                    )
+                    .await?;
+                } else {
+                    self.send_confirmed_device_call(
+                        socket,
+                        "self.screen.set_brightness",
+                        json!({ "brightness": b }),
+                        false,
+                        false,
+                        ack,
+                    )
+                    .await?;
+                }
+                self.request_status_snapshot(socket).await
+            }
+            crate::DeviceRequest::SetTheme(theme) => {
+                self.event(format!("桌面端切换屏幕主题：{theme}"));
+                self.send_confirmed_device_call(
+                    socket,
+                    "self.screen.set_theme",
+                    json!({ "theme": theme }),
+                    false,
+                    false,
+                    ack,
+                )
+                .await?;
+                self.request_status_snapshot(socket).await
+            }
+            crate::DeviceRequest::SetTalkMode(mode) => {
+                self.event(format!("桌面端切换按键对话模式：{mode}"));
+                self.send_confirmed_device_call(
+                    socket,
+                    "self.set_press_to_talk",
+                    json!({ "mode": mode }),
+                    false,
+                    false,
+                    ack,
+                )
+                .await?;
+                if self
+                    .device_mcp
+                    .as_ref()
+                    .is_some_and(|d| d.has_tool("self.get_device_status"))
+                {
+                    self.request_status_snapshot(socket).await?;
+                }
+                Ok(())
+            }
+            crate::DeviceRequest::ShowScene { scene, style } => {
+                self.show_scene_request(socket, scene, style).await?;
+                self.confirm_non_mcp_delivery(socket, "show_scene", ack)
+                    .await
+            }
+            crate::DeviceRequest::PreviewScreen { token, summary } => {
+                let clean_card: String = summary
+                    .replace(['\r', '\n'], " ")
+                    .trim()
+                    .chars()
+                    .take(96)
+                    .collect();
+                let can_color_image = token.is_some()
+                    && self.device_mcp.as_ref().is_some_and(|d| {
+                        d.has_tool("self.screen.preview_image") && d.screen_monochrome != Some(true)
+                    });
+                if let (true, Some(tok)) = (can_color_image, token) {
+                    let host = self.preview_http_host();
+                    let url = format!(
+                        "http://{host}:{}/mcp/preview/{tok}.png",
+                        self.shared.http_port
+                    );
+                    let now = Instant::now();
+                    self.screen.preview_hold = Some(PreviewHold {
+                        url: url.clone(),
+                        until: now + self.shared.config.preview_hold_duration,
+                        next_refresh: now + self.shared.config.preview_hold_interval,
+                    });
+                    self.event("向小智彩屏推送激光预览缩略图");
+                    self.send_confirmed_device_call(
+                        socket,
+                        "self.screen.preview_image",
+                        json!({ "url": url }),
+                        false,
+                        false,
+                        ack,
+                    )
+                    .await?;
+                    if !clean_card.is_empty() {
+                        if self.busy() {
+                            self.screen.pending_oled_preview = Some(clean_card);
+                        } else if !self.send_stt(socket, format!("[预览] {clean_card}")).await {
+                            return Err("发送失败".into());
+                        }
+                    }
+                    return Ok(());
+                }
+                self.dispatch_device_request(
+                    socket,
+                    crate::DeviceRequest::PreviewScreen {
+                        token: None,
+                        summary,
+                    },
+                )
+                .await?;
+                self.confirm_non_mcp_delivery(socket, "preview_screen", ack)
+                    .await
+            }
+            other => {
+                self.dispatch_device_request(socket, other).await?;
+                let _ = ack.send(Ok(()));
+                Ok(())
+            }
+        }
     }
 
     pub(super) async fn send_quiet_device_call(
@@ -805,12 +1283,30 @@ impl<'a> Session<'a> {
         Ok(())
     }
 
+    pub(super) async fn dispatch_any_device_request(
+        &mut self,
+        socket: &mut crate::link::Link,
+        request: crate::DeviceRequest,
+    ) -> Result<(), String> {
+        match request {
+            crate::DeviceRequest::Confirmed { inner, ack } => {
+                self.dispatch_confirmed_device_request(socket, *inner, ack)
+                    .await
+            }
+            other => self.dispatch_device_request(socket, other).await,
+        }
+    }
+
     async fn dispatch_device_request(
         &mut self,
         socket: &mut crate::link::Link,
         request: crate::DeviceRequest,
     ) -> Result<(), String> {
         match request {
+            crate::DeviceRequest::Confirmed { ack, .. } => {
+                let _ = ack.send(Err("不允许嵌套确认请求".into()));
+                Ok(())
+            }
             crate::DeviceRequest::InjectText {
                 text,
                 simulated,

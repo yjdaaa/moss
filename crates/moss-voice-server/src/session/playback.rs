@@ -51,6 +51,7 @@ impl<'a> Session<'a> {
                     // including any catch-up burst.
                     if !self.permission.load(std::sync::atomic::Ordering::Acquire) {
                         self.last_verified_person = None;
+                        self.listen.last_silenced_utterance = None;
                         if let Some(music) = self.music.as_mut() {
                             music.cancel(&mut self.pump);
                         }
@@ -126,7 +127,8 @@ impl<'a> Session<'a> {
                 }
                 PumpTick::Waiting => {
                     // 还在攒启动缓冲或上游暂时供不上：不发帧，稍后重检（SpeechMore/Done 也会唤醒）
-                    if self.listen.playback_started.is_some()
+                    if self.pump.is_started()
+                        && !self.pump.is_waiting_after_cue()
                         && let Some(turn) = self.turn.as_mut()
                         && turn.underrun_started_at.is_none()
                     {

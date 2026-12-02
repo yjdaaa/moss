@@ -95,6 +95,9 @@ pub struct PlaybackPump {
     last_sentence_closed: bool,
     fade_in_on_resume: bool,
     starved: bool,
+    /// 等待提示音（如“叮”或“我想想”）已推完收尾、正等正式回答首段到达：
+    /// 提示音排空后的思考静默期不记为供流中断，且排空后重新挂起启动预缓冲（攒够 `start_samples` 再起播）。
+    waiting_after_cue: bool,
     stats: PumpStats,
     last_level: u8,
 }
@@ -115,6 +118,7 @@ impl PlaybackPump {
             last_sentence_closed: false,
             fade_in_on_resume: false,
             starved: false,
+            waiting_after_cue: false,
             stats: PumpStats::default(),
             last_level: 0,
         }
@@ -132,6 +136,7 @@ impl PlaybackPump {
         self.last_sentence_closed = false;
         self.fade_in_on_resume = false;
         self.starved = false;
+        self.waiting_after_cue = false;
         self.stats = PumpStats::default();
         self.last_level = 0;
     }
@@ -139,6 +144,13 @@ impl PlaybackPump {
     pub fn push(&mut self, pcm: &[i16]) {
         if !self.finished {
             if !pcm.is_empty() {
+                if self.waiting_after_cue {
+                    if self.pending.is_empty() {
+                        self.started = false;
+                        self.starved = false;
+                    }
+                    self.waiting_after_cue = false;
+                }
                 self.sentence_ended = false;
             }
             self.pending.extend(pcm.iter().copied());
@@ -159,6 +171,13 @@ impl PlaybackPump {
         display: Option<DisplaySubtitle>,
     ) {
         if !self.finished {
+            if self.waiting_after_cue {
+                if self.pending.is_empty() {
+                    self.started = false;
+                    self.starved = false;
+                }
+                self.waiting_after_cue = false;
+            }
             self.sentence_ended = false;
             self.last_sentence_closed = false;
             self.marks
@@ -183,8 +202,27 @@ impl PlaybackPump {
         }
     }
 
+    /// 标记单次等待提示音已推完：提示音冲刷播完后的思考等待期不计入供流中断，并在排空后重新挂起启动预缓冲。
+    pub fn mark_wait_cue_end(&mut self) {
+        if !self.finished {
+            self.sentence_ended = true;
+            self.last_sentence_closed = true;
+            self.waiting_after_cue = true;
+            self.clamp_marks();
+        }
+    }
+
+    pub fn is_waiting_after_cue(&self) -> bool {
+        self.waiting_after_cue
+    }
+
+    pub fn is_started(&self) -> bool {
+        self.started
+    }
+
     /// 上游不会再有数据。
     pub fn finish(&mut self) {
+        self.waiting_after_cue = false;
         self.clamp_marks();
         self.finished = true;
     }
@@ -198,6 +236,7 @@ impl PlaybackPump {
         self.sentence_ended = false;
         self.fade_in_on_resume = false;
         self.starved = false;
+        self.waiting_after_cue = false;
         self.encoder.reset();
         self.last_level = 0;
     }
@@ -316,6 +355,14 @@ impl PlaybackPump {
             }
             self.last_level = 0;
             return Ok(PumpTick::Done);
+        }
+        if self.waiting_after_cue {
+            // 等待提示音已自然播完，正在等正式回复首段：重新挂起启动预缓冲，不记为供流中断
+            self.started = false;
+            self.starved = false;
+            self.last_level = 0;
+            self.fade_in_on_resume = true;
+            return Ok(PumpTick::Waiting);
         }
         // 播放中上游暂时供不上（句间已排空，或句中流式分块尚差半帧）：这一拍不发，恢复供流时做微淡入平滑衔接
         if !self.starved {
@@ -487,5 +534,34 @@ mod tests {
         pump.push(&tone(RATE, 440.0, 120, 8000.0));
         pump.finish();
         assert_eq!(drain(&mut pump).len(), 2, "下一段播放正常");
+    }
+
+    #[test]
+    fn wait_cue_drain_neither_counts_underrun_nor_skips_reply_startup_buffer() {
+        let mut pump = pump(300);
+        pump.begin();
+        // 3 秒等待提示音（120 ms = 2 帧）播完并标记等待提示音收尾
+        pump.push(&tone(RATE, 880.0, 120, 4000.0));
+        pump.mark_wait_cue_end();
+        assert!(pump.ready_to_start());
+        assert!(matches!(pump.next_frame().unwrap(), PumpTick::Frame { .. }));
+        assert!(matches!(pump.next_frame().unwrap(), PumpTick::Frame { .. }));
+        // 提示音排空后的思考等待期：返回 Waiting，但不记为供流中断，且重新挂起启动预缓冲
+        assert_eq!(pump.next_frame().unwrap(), PumpTick::Waiting);
+        assert_eq!(pump.stats().underruns, 0, "等待提示音排空不应计为供流中断");
+
+        // 正式回答首段流式分块仅 80 ms（< 300 ms 启动预缓冲）：不能零余量裸发首帧
+        pump.push_marked(&tone(RATE, 440.0, 80, 8000.0), "第一句".into());
+        assert!(!pump.ready_to_start(), "未满 300ms 启动缓冲前不应提前起播");
+        assert_eq!(pump.next_frame().unwrap(), PumpTick::Waiting);
+        assert_eq!(pump.stats().underruns, 0);
+
+        // 后续分块补齐至 >= 300 ms 后立即满足起播条件，全程零欠载播完
+        pump.push(&tone(RATE, 440.0, 240, 8000.0));
+        assert!(pump.ready_to_start());
+        pump.finish();
+        let remaining = drain(&mut pump);
+        assert!(remaining.len() >= 5);
+        assert_eq!(pump.stats().underruns, 0);
     }
 }

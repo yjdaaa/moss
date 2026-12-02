@@ -139,8 +139,32 @@ export const GPT_SOVITS_MODEL_OPTIONS = {
   ],
 };
 
+export const GPT_SOVITS_BUNDLED_VOICES = [
+  {
+    id: "voices/xiaoxiao.wav",
+    hint: "晓晓 · 温暖自然女声（随仓库附带）",
+    promptText: "你好，我是小智，木板放好之后随时跟我说一声。",
+  },
+  {
+    id: "voices/yunxi.wav",
+    hint: "云希 · 阳光青年男声（随仓库附带）",
+    promptText: "设备已经准备就绪，告诉我你想刻什么图案吧。",
+  },
+  {
+    id: "voices/xiaoyi.wav",
+    hint: "晓伊 · 活泼清脆女声（随仓库附带）",
+    promptText: "收到你的指令了，我先帮你生成一份预览看看效果。",
+  },
+  {
+    id: "voices/yunjian.wav",
+    hint: "云健 · 沉稳磁性男声（随仓库附带）",
+    promptText: "参数已经核对完毕，确认无误后我们就可以开始加工。",
+  },
+];
+
 export const GPT_SOVITS_VOICE_PRESETS = [
-  { id: "default", hint: "使用服务端启动时指定的默认参考音频（IndexTTS 推荐）" },
+  { id: "default", hint: "服务端默认参考音频（IndexTTS 自动挂载晓晓女声）" },
+  ...GPT_SOVITS_BUNDLED_VOICES,
 ];
 
 export function isDoubao(form) {
@@ -463,7 +487,7 @@ export function ttsVoiceOptionsFor(form) {
     return EDGE_VOICE_PRESETS;
   }
   if (isGptSovits(form)) {
-    return model.toLowerCase() === "indextts" ? GPT_SOVITS_VOICE_PRESETS : [];
+    return model.toLowerCase() === "indextts" ? GPT_SOVITS_VOICE_PRESETS : GPT_SOVITS_BUNDLED_VOICES;
   }
   if (isDashscope(form)) {
     if (!model || /^qwen-audio-3\.1-tts/i.test(model)) return DASHSCOPE_QWEN_VOICE_PRESETS;
@@ -489,6 +513,12 @@ const ALL_DASHSCOPE_PRESET_IDS = new Set(
   [...DASHSCOPE_QWEN_VOICE_PRESETS, ...DASHSCOPE_QWEN3_TTS_VOICE_PRESETS].map((v) => v.id),
 );
 const ALL_EDGE_PRESET_IDS = new Set(EDGE_VOICE_PRESETS.map((v) => v.id));
+const BUNDLED_SOVITS_PROMPT_MAP = new Map(GPT_SOVITS_BUNDLED_VOICES.map((v) => [v.id, v.promptText]));
+const ALL_BUNDLED_SOVITS_PROMPTS = new Set(GPT_SOVITS_BUNDLED_VOICES.map((v) => v.promptText));
+
+export function bundledSovitsPromptFor(voiceId) {
+  return BUNDLED_SOVITS_PROMPT_MAP.get(String(voiceId || "").trim()) || "";
+}
 
 function isEdgeNeuralVoice(voiceId) {
   return ALL_EDGE_PRESET_IDS.has(voiceId) || /^[a-z]{2}-[a-z]{2}-[\w-]+Neural$/i.test(String(voiceId || "").trim());
@@ -510,11 +540,18 @@ export function applyDefaultTtsVoice(form, nextModel = form?.model) {
   const defaultVoice = options[0]?.id || "";
   const currentVoice = String(next.voice || "").trim();
   if (!currentVoice) {
-    if (isGptSovits(next) && String(nextModel || "").trim().toLowerCase() !== "indextts") {
-      next.voice = "";
-      return next;
-    }
     next.voice = defaultVoice;
+    if (isGptSovits(next)) {
+      const isIndexTts = String(nextModel || "").trim().toLowerCase() === "indextts";
+      if (!isIndexTts) {
+        const curPrompt = String(next.prompt_text || "").trim();
+        if (!curPrompt || ALL_BUNDLED_SOVITS_PROMPTS.has(curPrompt)) {
+          next.prompt_text = bundledSovitsPromptFor(defaultVoice);
+        }
+      } else if (ALL_BUNDLED_SOVITS_PROMPTS.has(String(next.prompt_text || "").trim())) {
+        next.prompt_text = "";
+      }
+    }
     return next;
   }
   if (isEdge(next)) {
@@ -525,8 +562,12 @@ export function applyDefaultTtsVoice(form, nextModel = form?.model) {
   }
   if (isGptSovits(next)) {
     const isIndexTts = String(nextModel || "").trim().toLowerCase() === "indextts";
+    const curPrompt = String(next.prompt_text || "").trim();
     if (!isIndexTts && currentVoice === "default") {
-      next.voice = "";
+      next.voice = defaultVoice;
+      if (!curPrompt || ALL_BUNDLED_SOVITS_PROMPTS.has(curPrompt)) {
+        next.prompt_text = bundledSovitsPromptFor(defaultVoice);
+      }
       return next;
     }
     if (
@@ -537,10 +578,22 @@ export function applyDefaultTtsVoice(form, nextModel = form?.model) {
       /_v3\.1$/i.test(currentVoice) ||
       isLikelyDashscopeClonedVoice(currentVoice)
     ) {
-      next.voice = isIndexTts ? "default" : "";
+      next.voice = defaultVoice;
+      if (!isIndexTts && (!curPrompt || ALL_BUNDLED_SOVITS_PROMPTS.has(curPrompt))) {
+        next.prompt_text = bundledSovitsPromptFor(defaultVoice);
+      }
+      return next;
+    }
+    if (isIndexTts) {
+      if (ALL_BUNDLED_SOVITS_PROMPTS.has(curPrompt)) {
+        next.prompt_text = "";
+      }
+    } else if (BUNDLED_SOVITS_PROMPT_MAP.has(currentVoice) && (!curPrompt || ALL_BUNDLED_SOVITS_PROMPTS.has(curPrompt))) {
+      next.prompt_text = bundledSovitsPromptFor(currentVoice);
     }
     return next;
   }
+  const isBundledSovitsOrDefault = currentVoice === "default" || BUNDLED_SOVITS_PROMPT_MAP.has(currentVoice);
   if (isDashscope(next)) {
     const effectiveModel = String(nextModel || "").trim() || DASHSCOPE_DEFAULTS.tts.model;
     const boundModel = inferDashscopeVoiceTargetModel(currentVoice);
@@ -552,6 +605,7 @@ export function applyDefaultTtsVoice(form, nextModel = form?.model) {
       ALL_OPENAI_PRESET_IDS.has(currentVoice) ||
       ALL_DOUBAO_PRESET_IDS.has(currentVoice) ||
       isEdgeNeuralVoice(currentVoice) ||
+      isBundledSovitsOrDefault ||
       currentVoice.includes(":") ||
       presetMismatch ||
       cloneModelMismatch
@@ -566,6 +620,7 @@ export function applyDefaultTtsVoice(form, nextModel = form?.model) {
       ALL_OPENAI_PRESET_IDS.has(currentVoice) ||
       ALL_DASHSCOPE_PRESET_IDS.has(currentVoice) ||
       isEdgeNeuralVoice(currentVoice) ||
+      isBundledSovitsOrDefault ||
       /_v3\.1$/i.test(currentVoice) ||
       isLikelyDashscopeClonedVoice(currentVoice) ||
       currentVoice.includes(":") ||
@@ -579,6 +634,7 @@ export function applyDefaultTtsVoice(form, nextModel = form?.model) {
     ALL_DOUBAO_PRESET_IDS.has(currentVoice) ||
     ALL_DASHSCOPE_PRESET_IDS.has(currentVoice) ||
     isEdgeNeuralVoice(currentVoice) ||
+    isBundledSovitsOrDefault ||
     /_v3\.1$/i.test(currentVoice) ||
     isLikelyDashscopeClonedVoice(currentVoice)
   ) {
@@ -601,6 +657,7 @@ export function switchKind(section, form, kind) {
   const next = { ...form };
   if (isGptSovits(form) && kind !== "gpt_sovits") {
     next.api_key = "";
+    next.voice = "";
     delete next.prompt_text;
   }
   if (kind === "doubao" && DOUBAO_DEFAULTS[section]) {
@@ -1059,7 +1116,16 @@ export const CLOUD_VENDOR_PRESETS = Object.freeze({
   tts: [
     { id: "doubao-tts", label: "豆包流式", name: "豆包流式", kind: "doubao", url: DOUBAO_DEFAULTS.tts.url, model: DOUBAO_DEFAULTS.tts.model, voice: "zh_female_vv_uranus_bigtts" },
     { id: "dashscope-tts", label: "千问 / 百炼（支持克隆）", name: "千问百炼", kind: "dashscope", url: DASHSCOPE_DEFAULTS.tts.url, model: DASHSCOPE_DEFAULTS.tts.model, voice: "longanhuan_v3.1" },
-    { id: "gpt-sovits-tts", label: "GPT-SoVITS（自建流式）", name: "GPT-SoVITS", kind: "gpt_sovits", url: "http://127.0.0.1:9880", model: "gpt-sovits", voice: "" },
+    {
+      id: "gpt-sovits-tts",
+      label: "GPT-SoVITS（自建流式）",
+      name: "GPT-SoVITS",
+      kind: "gpt_sovits",
+      url: "http://127.0.0.1:9880",
+      model: "gpt-sovits",
+      voice: GPT_SOVITS_BUNDLED_VOICES[0].id,
+      prompt_text: GPT_SOVITS_BUNDLED_VOICES[0].promptText,
+    },
     { id: "indextts-tts", label: "IndexTTS（自建流式）", name: "IndexTTS", kind: "gpt_sovits", url: "http://127.0.0.1:9881", model: "indextts", voice: "default" },
     { id: "edge-tts", label: "微软 Edge（免密钥）", name: "微软 Edge", kind: "edge", url: "", model: EDGE_DEFAULTS.tts.model, voice: EDGE_DEFAULTS.tts.voice },
     { id: "siliconflow-tts", label: "硅基流动", name: "硅基流动", url: "https://api.siliconflow.cn/v1", model: "FunAudioLLM/CosyVoice2-0.5B", voice: "FunAudioLLM/CosyVoice2-0.5B:anna" },
@@ -1429,7 +1495,15 @@ export function sectionInputError(section, form) {
     } catch {
       return "地址格式无效";
     }
-    if (!payload.voice) return "请填写服务端参考音频路径（IndexTTS 可填 default）";
+    const isIndexTts = String(payload.model || "").trim().toLowerCase() === "indextts";
+    if (!payload.voice) {
+      return isIndexTts
+        ? "IndexTTS 需参考音频：启动服务挂上 --ref-audio（可用官方 examples 示例 .wav）时填 default 即可，否则填服务端 .wav 路径"
+        : "GPT-SoVITS 需填服务端参考 .wav 路径（可直接填角色包自带的参考 .wav 及下方原话）";
+    }
+    if (!isIndexTts && payload.voice.toLowerCase() === "default") {
+      return "GPT-SoVITS 不支持填 default，请填写服务端上的真实参考 .wav 路径（可直接用角色包自带音频与原话）";
+    }
     if (payload.voice.length > 512) return "参考音频路径过长";
     if ((payload.prompt_text || "").length > 500) return "参考音频原话不能超过 500 字";
     if (!(payload.speed >= 0.5 && payload.speed <= 2)) return "自建克隆语速须在 0.5 ~ 2.0 之间";
@@ -1449,16 +1523,18 @@ export function sectionInputError(section, form) {
 }
 
 /**
- * 模型分区的“保存”是否可点：该分区最近一次测试成功，且测试后没有改动（先测试后保存）；
- * 已保存密钥（或免密钥 Edge）且仅修改备注名 `name` 时允许直接保存。
+ * 模型分区的“保存”是否可点：
+ * - 免密微软 Edge 与自建流式克隆（IndexTTS / GPT-SoVITS）只要必填项合法即可直接保存（支持服务端未开机时预先落盘）；
+ * - 其余需鉴权的云端接口要求最近一次测试成功且测试后无改动（或已存密钥且仅改备注名 `name`）。
  */
 export function canSaveSection(section, form, test, baseline = null, savedProfile = null) {
   if (isSectionBlank(form) || sectionInputError(section, form)) return false;
+  if (section === "tts" && (isEdge(form) || isGptSovits(form))) return true;
   if (test && test.ok && test.fingerprint === sectionFingerprint(section, form)) return true;
   if (
     baseline &&
     savedProfile &&
-    (savedProfile.key_set || isEdge(form) || isGptSovits(form)) &&
+    savedProfile.key_set &&
     String(form?.name || "").trim() !== String(baseline?.name || "").trim() &&
     sectionFingerprint(section, form) === sectionFingerprint(section, baseline)
   ) {

@@ -219,6 +219,9 @@ pub struct TurnTiming {
     /// n175 本轮大模型返回的前缀缓存命中 token 数（服务商未返回命中字段时为 `None`）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cached_prompt_tokens: Option<u64>,
+    /// 是否来自文字直通、数字音频注入或整体测试时间窗（用于区分真机麦克风实测与模拟轮次）。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub simulated: bool,
 }
 
 /// 最近有效对话轮次的“说完 → 首帧下发”速度汇总（最多统计最近 [`LATENCY_SUMMARY_WINDOW`] = 20 个有效出声轮次）。
@@ -534,6 +537,8 @@ pub struct DiagnosticsLog {
     /// n105 完整过程记录（默认关）：开着时每条事件与每轮耗时另写一份到 `logs/process-trace/`，
     /// 退出 MOSS 后仍可查（内存里的这份照旧随进程结束）
     trace: std::sync::OnceLock<laser_runtime::ProcessTrace>,
+    /// 宿主挂载的轮次完成观察回调（用于将真机方案开口耗时持久化落盘，不含任何文本或音频）。
+    timing_observer: std::sync::OnceLock<Arc<dyn Fn(&TurnTiming) + Send + Sync>>,
 }
 
 impl Default for DiagnosticsLog {
@@ -549,6 +554,7 @@ impl Default for DiagnosticsLog {
                 ..LogInner::default()
             }),
             trace: std::sync::OnceLock::new(),
+            timing_observer: std::sync::OnceLock::new(),
         }
     }
 }
@@ -561,6 +567,11 @@ impl DiagnosticsLog {
     /// 宿主启动时接上完整过程记录器（只接一次）。
     pub fn set_process_trace(&self, trace: laser_runtime::ProcessTrace) {
         let _ = self.trace.set(trace);
+    }
+
+    /// 宿主启动时接上轮次耗时观察回调（只接一次）。
+    pub fn set_timing_observer(&self, observer: Arc<dyn Fn(&TurnTiming) + Send + Sync>) {
+        let _ = self.timing_observer.set(observer);
     }
 
     fn trace_on(&self) -> Option<&laser_runtime::ProcessTrace> {
@@ -660,6 +671,9 @@ impl DiagnosticsLog {
             let step = crate::session::timing_step_text(&value);
             let flow = crate::session::turn_flow(&timing.device_id, timing.turn);
             trace.record("voice", &flow, "timing", &step, value);
+        }
+        if let Some(observer) = self.timing_observer.get() {
+            observer(&timing);
         }
         let mut inner = self.lock();
         if let Some(ms) = timing.voice_to_voice_ms {
@@ -1192,6 +1206,7 @@ mod tests {
                 voice_to_voice_ms: None,
                 prompt_tokens: None,
                 cached_prompt_tokens: None,
+                simulated: false,
             });
         }
         assert_eq!(state.timings().len(), MAX_TIMINGS);
@@ -1332,6 +1347,7 @@ mod tests {
                 voice_to_voice_ms: v2v,
                 prompt_tokens: None,
                 cached_prompt_tokens: None,
+                simulated: false,
             });
         };
         for _ in 0..5 {

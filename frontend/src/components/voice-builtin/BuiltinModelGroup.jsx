@@ -113,6 +113,7 @@ function BuiltinModelGroup({ section, builtin }) {
   const dashscope = isDashscope(form);
   const edge = isEdge(form);
   const gptSovits = isGptSovits(form);
+  const directSaveKind = section === "tts" && (edge || gptSovits);
   const presetKind = doubao || dashscope || edge || gptSovits;
   const sourceView = builtinSectionSourceView(section, status);
   const localOn = sourceView.localOn;
@@ -614,19 +615,41 @@ function BuiltinModelGroup({ section, builtin }) {
     const inputError = sectionInputError(section, form);
     if (inputError) {
       setTest({ ok: false, detail: inputError, fingerprint: "" });
+      if (section === "tts" && isGptSovits(form)) {
+        const cleanVoice = String(form.voice || "").trim();
+        const isIdx = String(form.model || "").trim().toLowerCase() === "indextts";
+        if (!cleanVoice || (!isIdx && cleanVoice.toLowerCase() === "default")) {
+          document.getElementById(n("model-voice"))?.focus?.();
+        }
+      }
       return false;
     }
     const seq = ++testSeq.current;
     const fingerprint = sectionFingerprint(section, form);
+    const missingSovitsPrompt =
+      section === "tts" &&
+      isGptSovits(form) &&
+      String(form.model || "").trim().toLowerCase() !== "indextts" &&
+      !String(form.prompt_text || "").trim();
     setLocalBusy(`builtin-test-${section}`);
     try {
       const outcome = await voiceApi.builtinModelsTest(section, sectionPayload(section, form));
       if (testSeq.current !== seq) return false;
-      setTest({ ...outcome, fingerprint });
+      let detail = String(outcome?.detail || "");
+      if (missingSovitsPrompt && !detail.includes("参考音频原话") && !detail.includes("参考原话")) {
+        detail = outcome?.ok
+          ? `${detail}（未填参考原话；若对话有吞字跳调，建议补上参考 .wav 对应的原话）`
+          : `${detail}（另：尚未填“参考音频原话”，多数 GPT-SoVITS 版本必填参考 .wav 对应的原话，可直接填角色包自带文字）`;
+      }
+      setTest({ ...outcome, detail, fingerprint });
       return Boolean(outcome?.ok) && sectionFingerprint(section, formRef.current) === fingerprint;
     } catch (error) {
       if (testSeq.current !== seq) return false;
-      setTest({ ok: false, detail: voiceErrorText(error), fingerprint: "" });
+      let detail = voiceErrorText(error);
+      if (missingSovitsPrompt && !detail.includes("参考音频原话") && !detail.includes("参考原话")) {
+        detail = `${detail}（另：尚未填“参考音频原话”，多数 GPT-SoVITS 版本必填参考 .wav 对应的原话，可直接填角色包自带文字）`;
+      }
+      setTest({ ok: false, detail, fingerprint: "" });
       return false;
     } finally {
       if (testSeq.current === seq) setLocalBusy("");
@@ -729,6 +752,7 @@ function BuiltinModelGroup({ section, builtin }) {
       if (section === "tts") {
         nextForm = applyDefaultTtsVoice(nextForm, nextForm.model);
         if (preset.voice !== undefined) nextForm.voice = preset.voice;
+        if (preset.prompt_text !== undefined) nextForm.prompt_text = preset.prompt_text;
       }
     } else {
       nextForm.url = isCustom ? "" : preset.url || "";
@@ -838,7 +862,14 @@ function BuiltinModelGroup({ section, builtin }) {
           : { key: "", items: [], modelSections: null, suggestedUrl: "", detail: "", ok: null, loading: false };
       });
       setTest(null);
-      setResult({ ok: true, text: savedNoteText(`${current.label}设置`, `密钥存本机、不显示 · ${restartEffect(next)}`) });
+      const hasSavedKey = Boolean(savedProfileObj ? savedProfileObj.key_set : nextEntry?.key_set);
+      setResult({
+        ok: true,
+        text: savedNoteText(
+          `${current.label}设置`,
+          hasSavedKey ? `密钥存本机、不显示 · ${restartEffect(next)}` : restartEffect(next),
+        ),
+      });
     } catch (error) {
       setResult({ ok: false, text: `保存失败：${voiceErrorText(error)}` });
     } finally {
@@ -1306,7 +1337,7 @@ function BuiltinModelGroup({ section, builtin }) {
                             ? "音色 ID（系统音色或克隆音色）"
                             : "系统音色"
                         : gptSovits
-                          ? "参考音频路径（服务端 WAV 路径）"
+                          ? "参考音频路径（可下拉选仓库预置音色或手填）"
                           : "音色（可下拉选常用或手填）"}
                   </label>
                   {canCloneVoice && (
@@ -1345,8 +1376,8 @@ function BuiltinModelGroup({ section, builtin }) {
                           : "填写系统音色名称"
                         : gptSovits
                           ? String(form.model || "").toLowerCase() === "indextts"
-                            ? "默认填 default，或填服务端上的 WAV 文件名"
-                            : "如 voices/ref.wav（服务端上的参考音频路径）"
+                            ? "默认 default（服务端挂 --ref-audio examples/voice_01.wav 即可）"
+                            : "服务端参考 .wav 路径（可直接填角色包自带音频，如 voices/ref.wav）"
                           : voiceOptions[0]
                             ? `如 ${voiceOptions[0].id}`
                             : "填写或下拉选择音色"
@@ -1418,11 +1449,15 @@ function BuiltinModelGroup({ section, builtin }) {
                             key={opt.id}
                             className={`voice-combo-option mono${opt.id === form.voice ? " is-selected" : ""}`}
                             onClick={() => {
-                              setForm((all) => ({
-                                ...all,
-                                voice: opt.id,
-                                ...(opt.targetModel ? { model: opt.targetModel } : {}),
-                              }));
+                              setForm((all) => {
+                                const isIdx = isGptSovits(all) && String(all.model || "").trim().toLowerCase() === "indextts";
+                                return {
+                                  ...all,
+                                  voice: opt.id,
+                                  ...(opt.targetModel ? { model: opt.targetModel } : {}),
+                                  ...(opt.promptText && !isIdx ? { prompt_text: opt.promptText } : {}),
+                                };
+                              });
                               setResult(null);
                               setVoiceMenuOpen(false);
                             }}
@@ -1452,8 +1487,8 @@ function BuiltinModelGroup({ section, builtin }) {
                   value={form.prompt_text || ""}
                   placeholder={
                     String(form.model || "").toLowerCase() === "indextts"
-                      ? "IndexTTS 零样本克隆无需填写参考原话，留空即可"
-                      : "填入参考录音里说的那句话（如：你好，我是 MOSS，木板放好跟我说一声）"
+                      ? "IndexTTS 无需填写参考原话，留空即可"
+                      : "填参考 .wav 里说的那句话（角色包一般自带；多数版本不填会报错或吞字）"
                   }
                   onChange={(e) => update("prompt_text", e.target.value)}
                   autoComplete="off"
@@ -1539,10 +1574,14 @@ function BuiltinModelGroup({ section, builtin }) {
             </button>
           )}
         </div>
-      ) : !dirty && !edge ? (
-        <p className="voice-muted">
-          {gptSovits ? "局域网自建服务默认免填密钥。" : "密钥留空时测试默认使用已保存的密钥。"}
+      ) : gptSovits ? (
+        <p className="voice-muted" id={n("clone-guide")}>
+          {String(form.model || "").toLowerCase() === "indextts"
+            ? "仓库 scripts/voice-bridge/voices/ 已内置晓晓、云希等 4 套参考干声，运行同目录 indextts_server.py 即自动挂载，下拉即选。"
+            : "将仓库 scripts/voice-bridge/voices/ 拷到服务端根目录，即可在上方下拉一键切换晓晓、云希等 4 套预置音色（自动带入原话）。"}
         </p>
+      ) : !dirty && !edge ? (
+        <p className="voice-muted">密钥留空时测试默认使用已保存的密钥。</p>
       ) : null}
       <SaveBar
         id={n("model-save")}
@@ -1550,24 +1589,26 @@ function BuiltinModelGroup({ section, builtin }) {
         dirty={dirty}
         busy={sectionBusy}
         saving={localBusy === `builtin-save-${section}`}
-        blocked={saveEnabled ? "" : "先测试连接，通过后才能保存"}
+        blocked={saveEnabled ? "" : directSaveKind ? sectionInputError(section, form) : "先测试连接，通过后才能保存"}
+        primaryOverride={
+          !directSaveKind && dirty && !saveEnabled && !isSectionBlank(form) ? (
+            <button
+              type="button"
+              className="btn btn-primary"
+              onClick={runTestAndSave}
+              disabled={sectionBusy}
+              id={n("model-test-and-save")}
+            >
+              <FlaskConical size={13} /> {localBusy === `builtin-test-${section}` ? "测试中…" : localBusy === `builtin-save-${section}` ? "保存中…" : "测试并保存"}
+            </button>
+          ) : null
+        }
         result={result}
         onSave={save}
         extra={
           <>
-            {dirty && !saveEnabled && !isSectionBlank(form) && (
-              <button
-                type="button"
-                className="btn btn-primary"
-                onClick={runTestAndSave}
-                disabled={sectionBusy}
-                id={n("model-test-and-save")}
-              >
-                <FlaskConical size={13} /> {localBusy === `builtin-test-${section}` ? "测试中…" : localBusy === `builtin-save-${section}` ? "保存中…" : "测试并保存"}
-              </button>
-            )}
             <button type="button" className="btn btn-ghost" onClick={runTest} disabled={sectionBusy || isSectionBlank(form)} id={n("model-test")}>
-              <FlaskConical size={13} /> {localBusy === `builtin-test-${section}` ? "测试中…" : "测试连接"}
+              <FlaskConical size={13} /> {localBusy === `builtin-test-${section}` ? "测试中…" : section === "tts" ? "测试试听" : "测试连接"}
             </button>
             {!creatingNew && selectedProfile && (selectedProfile.id !== activeId || localOn) && !dirty && (
               <button

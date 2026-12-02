@@ -1116,7 +1116,9 @@ impl BuiltinVoice {
             }
         };
         let llm_client = match OpenAiLlm::new(&llm_url, &llm_key, &llm_model) {
-            Ok(c) => c.with_fast_reply(experience.llm_fast_reply),
+            Ok(c) => c
+                .with_fast_reply(experience.llm_fast_reply)
+                .with_web_search(settings.builtin_plugins.llm_web_search),
             Err(e) => {
                 let msg = e.to_string();
                 steps.insert(
@@ -1471,6 +1473,32 @@ impl BuiltinVoice {
                     "tts_first_chunk_ms": tts_first_chunk_ms,
                 }),
             );
+        }
+        if experience.asr
+            && missing_asr.is_none()
+            && !colab_takes_tts
+            && experience.tts
+            && missing_tts.is_none()
+            && !local_parts.tts_promoted_fallback
+        {
+            let vad_id = local_parts.vad_active.unwrap_or("energy");
+            let llm_id = match colab.as_ref() {
+                Some((c, _)) => format!("colab/{}", c.llm_model),
+                None => llm_model.clone(),
+            };
+            if let Some(combo_key) = SchemeLatencyStore::combo_key(
+                vad_id,
+                local_parts.kws_active,
+                experience.asr_model.as_str(),
+                experience.tts_model.as_str(),
+                &llm_id,
+            ) {
+                self.scheme_latencies.record_estimate(
+                    combo_key,
+                    first_audio_ms,
+                    (now() * 1000.0) as u64,
+                );
+            }
         }
         Ok(response)
     }

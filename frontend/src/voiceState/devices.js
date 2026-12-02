@@ -157,16 +157,20 @@ export function builtinDeviceControlsView(device, session, devicePrefs = {}) {
   const canPreviewImage = hasToolList
     ? tools.includes("self.screen.preview_image") && screenMonochrome !== true
     : false;
+  const hasPct = (val) => val !== undefined && val !== null && val !== "" && Number.isFinite(Number(val));
   const clampPct = (val, fallback) => {
-    const num = Number(val);
-    if (!Number.isFinite(num)) return fallback;
-    return Math.max(0, Math.min(100, Math.round(num)));
+    if (!hasPct(val)) return fallback;
+    return Math.max(0, Math.min(100, Math.round(Number(val))));
   };
   const liveVol = statusObj?.audio_speaker?.volume;
   const liveBri = statusObj?.screen?.brightness;
   const liveTheme = statusObj?.screen?.theme;
-  const volume = liveVol !== undefined ? clampPct(liveVol, 60) : clampPct(pref.volume, 60);
-  const brightness = liveBri !== undefined ? clampPct(liveBri, 80) : clampPct(pref.brightness, 80);
+  const liveVolumeKnown = hasPct(liveVol);
+  const liveBrightnessKnown = hasPct(liveBri);
+  const volumeKnown = liveVolumeKnown || hasPct(pref.volume);
+  const brightnessKnown = liveBrightnessKnown || hasPct(pref.brightness);
+  const volume = liveVolumeKnown ? clampPct(liveVol, 60) : clampPct(pref.volume, 60);
+  const brightness = liveBrightnessKnown ? clampPct(liveBri, 80) : clampPct(pref.brightness, 80);
   const theme = liveTheme === "light" || liveTheme === "dark"
     ? liveTheme
     : pref.theme === "light" || pref.theme === "dark"
@@ -206,6 +210,10 @@ export function builtinDeviceControlsView(device, session, devicePrefs = {}) {
     screenResolution,
     volume,
     brightness,
+    volumeKnown,
+    brightnessKnown,
+    liveVolumeKnown,
+    liveBrightnessKnown,
     theme,
     talkMode,
     savedPref: {

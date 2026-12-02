@@ -493,6 +493,9 @@ struct ActiveTurn {
     tts_fallback_sentences: u32,
     tts_fallback_model: Option<String>,
     tts_fallback_reasons: Vec<String>,
+    /// n199 首帧出声前是否发生过运行期合成或大模型降级（用于避免将超时降级耗时误计入原方案真机实测）
+    tts_fallback_before_first_audio: bool,
+    llm_fallback_before_first_audio: bool,
     /// n175 本轮大模型返回的输入 token 与前缀缓存命中累计（多轮工具调用时若有任一轮缺命中数则 `cached_prompt_tokens` 记 `None`）
     prompt_tokens: Option<u64>,
     cached_prompt_tokens: Option<u64>,
@@ -523,6 +526,7 @@ struct DeviceMcp {
     screen_monochrome: Option<bool>,
     screen_size: Option<(u32, u32)>,
     deferred_requests: Vec<crate::DeviceRequest>,
+    deferred_control_deadline: Option<Instant>,
     calls_tx: UnboundedSender<DeviceCall>,
     calls_rx: UnboundedReceiver<DeviceCall>,
 }
@@ -535,6 +539,21 @@ enum McpPending {
     Snapshot(&'static str),
     /// 上位机调参/预览推送：回包只检查是否报错记事件，不覆盖设备状态快照
     Quiet(&'static str),
+    /// 会话空闲静默存活探测：收到任何 JSON-RPC 回包（含 `-32601`）即确认设备仍通电在线
+    Ping,
+    /// 桌面端交互操作应答确认：超时未收到回包说明设备已断电或掉线，立即结束半开会话并通知调用方
+    Control {
+        tool: &'static str,
+        is_ping: bool,
+        snapshot_status: bool,
+        ack: oneshot::Sender<Result<(), String>>,
+        deadline: Instant,
+    },
+    /// 桌面端点击「重启设备」前先发零副作用存活探测：收到任意 JSON-RPC 回包确认设备通电后再下发 `self.reboot`
+    Reboot {
+        ack: oneshot::Sender<Result<(), String>>,
+        deadline: Instant,
+    },
     /// 连接握手后查询 `self.screen.get_info` 以识别单色 OLED (`monochrome: true`) vs 彩屏 LCD
     ScreenInfo,
     /// 桌面端「摄像头」标签页抓拍请求：检查设备侧拍照/上传是否报错并即时写入预览错误态
@@ -589,9 +608,16 @@ impl DeviceMcp {
             screen_monochrome: None,
             screen_size: None,
             deferred_requests: Vec::new(),
+            deferred_control_deadline: None,
             calls_tx,
             calls_rx,
         }
+    }
+
+    pub(super) fn tools_list_in_flight(&self) -> bool {
+        self.pending
+            .values()
+            .any(|(_, p)| matches!(p, McpPending::ToolsList))
     }
 
     fn request(&mut self, method: &str, params: Value, pending: McpPending) -> Value {
@@ -607,8 +633,23 @@ impl DeviceMcp {
     ) -> Value {
         let _ = self.prune_pending(now);
         while self.pending.len() >= MAX_MCP_PENDING {
-            // id 单调递增：最小的就是最早发出的
-            let Some(oldest) = self.pending.keys().min().copied() else {
+            // id 单调递增：优先淘汰最早的非握手/非桌面控制确认项，避免静默丢弃握手或 `Control` / `Reboot` 回执
+            let oldest = self
+                .pending
+                .iter()
+                .filter(|(_, (_, p))| {
+                    !matches!(
+                        p,
+                        McpPending::Initialize
+                            | McpPending::ToolsList
+                            | McpPending::Control { .. }
+                            | McpPending::Reboot { .. }
+                    )
+                })
+                .map(|(id, _)| *id)
+                .min()
+                .or_else(|| self.pending.keys().min().copied());
+            let Some(oldest) = oldest else {
                 break;
             };
             if let Some((_, evicted)) = self.pending.remove(&oldest) {
@@ -648,12 +689,19 @@ impl DeviceMcp {
 
     /// 移除超过 [`MCP_PENDING_TTL`] 仍未回包的请求，以及等待方已放弃（对话任务结束）的工具调用；
     /// 若在途 `Initialize` 或 `ToolsList` 超时被移除则返回 `true`，供会话层收口加载态并释放延迟请求。
+    /// 注：`McpPending::Control` / `Reboot` 由 `has_expired_control` 单独检查以立即断开死连接，不在本函数内提前丢弃。
     fn prune_pending(&mut self, now: Instant) -> bool {
         let ttl = self.pending_ttl;
         let expired_ids: Vec<u64> = self
             .pending
             .iter()
             .filter_map(|(id, (at, pending))| {
+                if matches!(
+                    pending,
+                    McpPending::Control { .. } | McpPending::Reboot { .. }
+                ) {
+                    return None;
+                }
                 let keep = now.saturating_duration_since(*at) < ttl
                     && !matches!(pending, McpPending::Call(reply) if reply.is_closed());
                 (!keep).then_some(*id)
@@ -670,9 +718,35 @@ impl DeviceMcp {
         stalled
     }
 
+    fn has_expired_control(&self, now: Instant) -> bool {
+        self.deferred_control_deadline
+            .is_some_and(|deadline| now >= deadline)
+            || self.pending.values().any(|(_, pending)| {
+                matches!(
+                    pending,
+                    McpPending::Control { deadline, .. } | McpPending::Reboot { deadline, .. }
+                        if now >= *deadline
+                )
+            })
+    }
+
     fn next_expiry(&self) -> Option<Instant> {
         let ttl = self.pending_ttl;
-        self.pending.values().map(|(at, _)| *at + ttl).min()
+        let pending_min = self
+            .pending
+            .values()
+            .map(|(at, pending)| match pending {
+                McpPending::Control { deadline, .. } | McpPending::Reboot { deadline, .. } => {
+                    *deadline
+                }
+                _ => *at + ttl,
+            })
+            .min();
+        match (self.deferred_control_deadline, pending_min) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (Some(a), None) => Some(a),
+            (None, b) => b,
+        }
     }
 
     fn model_tools(&self) -> Vec<Value> {
@@ -959,6 +1033,9 @@ struct ListenAndBargeState {
     last_utterance: Option<Vec<i16>>,
     /// `last_utterance` 捕获时是否处于测试时间窗（`take_over` 合并续话时继承）
     last_utterance_bench_window: bool,
+    /// 最近一次被 `stay_silent` 判定为“不是对小智说的”而未回应的原话与时刻：
+    /// 若用户在 20 秒内紧接着追问“为啥不回答 / 怎么不说话”，将该原话作为临时兜底上下文补给大模型，避免失忆答非所问。
+    last_silenced_utterance: Option<(String, Instant)>,
 }
 
 pub(crate) type RepeatableSlot =
@@ -1040,6 +1117,13 @@ struct Session<'a> {
     tts_prefetch_disabled: Arc<crate::conversation::TtsPrefetchGate>,
     /// n186 本会话的固定话术随机不连重选择器
     phrase_picker: Arc<crate::conversation::PhrasePicker>,
+    /// 最近一次收到设备任意上行报文（含音频、JSON、WS Pong、MQTT 心跳）的时刻
+    last_inbound: Instant,
+    /// 已发出的会话存活探测时刻与响应截止时刻（超时未收到任何上行报文即断开半开死连接）
+    probe_sent_at: Option<Instant>,
+    probe_deadline: Option<Instant>,
+    /// 纯 WebSocket（未启用设备端 MCP）桌面控制请求的 Ping 回执队列与超时截止时刻
+    pending_ws_ack: Vec<(oneshot::Sender<Result<(), String>>, Instant)>,
 }
 
 /// n70 完工 / 急停全屏画面停留多久（雕刻时的刀路卡最多再挡 5 秒，固件计时到了才露出底下的完工画面）。
