@@ -520,6 +520,51 @@ export function bundledSovitsPromptFor(voiceId) {
   return BUNDLED_SOVITS_PROMPT_MAP.get(String(voiceId || "").trim()) || "";
 }
 
+/**
+ * 更新语音合成音色或参考音频路径（手填或下拉点选）：
+ * - 对自建流式克隆（`gpt_sovits`）：切换或手改参考 `.wav` 路径时，若当前 `prompt_text` 仍是旧预置音色绑定的内置台词，
+ *   则自动同步为新预置台词（选新预置时）或清空（手填自有路径 / 选 `default` / 切 `indextts` 时），保留用户自填原话。
+ */
+export function applyTtsVoiceChange(form, nextVoice, pickedOption = null) {
+  const prev = form || {};
+  const next = {
+    ...prev,
+    voice: nextVoice,
+    ...(pickedOption?.targetModel ? { model: pickedOption.targetModel } : {}),
+  };
+  if (!isGptSovits(next)) {
+    return next;
+  }
+  const isIdx = String(next.model || "").trim().toLowerCase() === "indextts";
+  const prevVoice = String(prev.voice || "").trim();
+  const cleanNextVoice = String(nextVoice || "").trim();
+  const curPrompt = String(prev.prompt_text || "").trim();
+  const prevBundledPrompt = bundledSovitsPromptFor(prevVoice);
+  const wasBoundToBundledPreset =
+    Boolean(curPrompt) &&
+    ((prevBundledPrompt && curPrompt === prevBundledPrompt) || ALL_BUNDLED_SOVITS_PROMPTS.has(curPrompt));
+
+  if (isIdx) {
+    if (wasBoundToBundledPreset) {
+      next.prompt_text = "";
+    }
+    return next;
+  }
+
+  const nextBundledPrompt = pickedOption?.promptText || bundledSovitsPromptFor(cleanNextVoice);
+  if (nextBundledPrompt) {
+    if (pickedOption?.promptText || !curPrompt || wasBoundToBundledPreset) {
+      next.prompt_text = nextBundledPrompt;
+    }
+    return next;
+  }
+
+  if (wasBoundToBundledPreset) {
+    next.prompt_text = "";
+  }
+  return next;
+}
+
 function isEdgeNeuralVoice(voiceId) {
   return ALL_EDGE_PRESET_IDS.has(voiceId) || /^[a-z]{2}-[a-z]{2}-[\w-]+Neural$/i.test(String(voiceId || "").trim());
 }
@@ -1411,7 +1456,10 @@ export function sectionPayload(section, form) {
     payload.voice = String(value.voice || "").trim();
     if (isGptSovits(value)) {
       const promptText = String(value.prompt_text || "").trim();
-      if (promptText) payload.prompt_text = promptText;
+      const isIdx = String(payload.model || "").trim().toLowerCase() === "indextts";
+      if (promptText && !(isIdx && ALL_BUNDLED_SOVITS_PROMPTS.has(promptText))) {
+        payload.prompt_text = promptText;
+      }
     }
     const speed = Number(value.speed);
     payload.speed = Number.isFinite(speed) ? speed : 1;

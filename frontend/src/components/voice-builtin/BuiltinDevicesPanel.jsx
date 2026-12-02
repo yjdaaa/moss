@@ -11,6 +11,7 @@ import {
   builtinDeviceInfoView,
   builtinDeviceView,
   debugInjectStateView,
+  formatPreviewDeliveryNotice,
   partitionBuiltinDevices,
   removeDeviceConfirmText,
   voiceErrorText,
@@ -154,7 +155,7 @@ export function BuiltinDevicesPanel({ builtin }) {
     setDeviceAsking(device.device_id, true);
     setControlNotice((prev) => ({ ...prev, [device.device_id]: "" }));
     try {
-      await voiceApi.deviceRequest(device.device_id, request, value);
+      const res = await voiceApi.deviceRequest(device.device_id, request, value);
       if (request === "set_volume" && typeof value?.volume === "number") {
         const statusJson = device.status_json || "";
         setAppliedControls((prev) => ({
@@ -182,7 +183,8 @@ export function BuiltinDevicesPanel({ builtin }) {
           return { ...prev, [device.device_id]: rest };
         });
       }
-      setControlNotice((prev) => ({ ...prev, [device.device_id]: doneText }));
+      const noticeText = typeof doneText === "function" ? doneText(res) : doneText;
+      setControlNotice((prev) => ({ ...prev, [device.device_id]: noticeText }));
       void builtin.refresh?.();
     } catch (error) {
       setControlDrafts((prev) => {
@@ -526,9 +528,7 @@ export function BuiltinDevicesPanel({ builtin }) {
                                   device,
                                   "push_preview",
                                   undefined,
-                                  controls.screenMonochrome === true
-                                    ? "已将雕刻预览参数卡推送到小智 OLED 屏幕滚动显示"
-                                    : "已将最新雕刻预览推送到小智屏幕",
+                                  (res) => formatPreviewDeliveryNotice(res?.delivery, controls),
                                 )
                               }
                             >

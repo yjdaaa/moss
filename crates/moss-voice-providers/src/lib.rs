@@ -722,6 +722,11 @@ pub trait Llm: Send + Sync {
     fn model_name(&self) -> Option<String> {
         None
     }
+
+    /// 当前请求是否会附带服务端原生联网搜索（开启时有上游检索与计费副作用，抢跑轮次须先等 `TurnGate` 放行；默认 `false`）。
+    fn uses_native_web_search(&self) -> bool {
+        false
+    }
 }
 
 /// 语音合成：一句话 → PCM（采样率由提供方决定，调用方重采样）。

@@ -83,4 +83,12 @@ impl Link {
             Self::Mqtt(link) => link.close_reason(),
         }
     }
+
+    /// 常连模式（MQTT）向写队列追加一次 TCP `flush` 屏障，供无设备端 MCP 的操作等待实际写完套接字。
+    pub(crate) fn enqueue_mqtt_flush(&self) -> Option<tokio::sync::oneshot::Receiver<()>> {
+        match self {
+            Self::Ws(_) => None,
+            Self::Mqtt(link) => link.enqueue_flush(),
+        }
+    }
 }

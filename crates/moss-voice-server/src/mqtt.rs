@@ -60,10 +60,15 @@ pub(crate) enum LinkEvent {
     Audio(Vec<u8>),
 }
 
+enum OutgoingItem {
+    Packet(Vec<u8>),
+    Flush(tokio::sync::oneshot::Sender<()>),
+}
+
 /// 会话看到的常连模式设备连接。
 pub(crate) struct MqttLink {
     incoming: UnboundedReceiver<LinkEvent>,
-    outgoing: Sender<Vec<u8>>,
+    outgoing: Sender<OutgoingItem>,
     audio: Arc<Mutex<Option<Arc<UdpChannel>>>>,
     hub: Arc<UdpHub>,
     topic: String,
@@ -109,9 +114,27 @@ impl MqttLink {
     }
 
     pub(crate) fn send_text(&self, text: &str) -> bool {
+        if self.writer_failed.load(Ordering::Acquire) {
+            return false;
+        }
         self.outgoing
-            .try_send(codec::publish(&self.topic, text.as_bytes()))
+            .try_send(OutgoingItem::Packet(codec::publish(
+                &self.topic,
+                text.as_bytes(),
+            )))
             .is_ok()
+    }
+
+    /// 将刷写屏障排在当前已入队报文之后：底层 `writer_task` 把此前报文全部 `write_all` + `flush` 到 TCP 后通知调用方。
+    pub(crate) fn enqueue_flush(&self) -> Option<tokio::sync::oneshot::Receiver<()>> {
+        if self.writer_failed.load(Ordering::Acquire) {
+            return None;
+        }
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        self.outgoing
+            .try_send(OutgoingItem::Flush(tx))
+            .ok()
+            .map(|()| rx)
     }
 
     pub(crate) async fn send_audio(&self, opus: &[u8]) {
@@ -282,14 +305,26 @@ async fn handle(shared: Arc<Shared>, stream: TcpStream, peer: SocketAddr, hub: A
     let writer_reason = close_reason.clone();
     let writer_failed_flag = writer_failed.clone();
     let writer_notify = closed_notify.clone();
-    let (out_tx, mut out_rx) = channel::<Vec<u8>>(OUTGOING_QUEUE_CAP);
+    let (out_tx, mut out_rx) = channel::<OutgoingItem>(OUTGOING_QUEUE_CAP);
     let writer_task = tokio::spawn(async move {
-        while let Some(bytes) = out_rx.recv().await {
-            if !matches!(
-                tokio::time::timeout(WRITE_TIMEOUT, writer.write_all(&bytes)).await,
-                Ok(Ok(()))
-            ) || writer.flush().await.is_err()
-            {
+        while let Some(item) = out_rx.recv().await {
+            let ok = match item {
+                OutgoingItem::Packet(bytes) => {
+                    matches!(
+                        tokio::time::timeout(WRITE_TIMEOUT, writer.write_all(&bytes)).await,
+                        Ok(Ok(()))
+                    ) && writer.flush().await.is_ok()
+                }
+                OutgoingItem::Flush(ack) => {
+                    if writer.flush().await.is_ok() {
+                        let _ = ack.send(());
+                        true
+                    } else {
+                        false
+                    }
+                }
+            };
+            if !ok {
                 writer_reason
                     .lock()
                     .unwrap_or_else(|p| p.into_inner())
@@ -364,7 +399,7 @@ struct ReaderCtx {
     hub: Arc<UdpHub>,
     audio: Arc<Mutex<Option<Arc<UdpChannel>>>>,
     incoming: UnboundedSender<LinkEvent>,
-    outgoing: Sender<Vec<u8>>,
+    outgoing: Sender<OutgoingItem>,
     device_id: String,
     session_id: String,
     topic: String,
@@ -427,7 +462,7 @@ async fn read_loop(mut ctx: ReaderCtx) {
                     _ => None,
                 };
                 if let Some(frame) = ack
-                    && ctx.outgoing.try_send(frame).is_err()
+                    && ctx.outgoing.try_send(OutgoingItem::Packet(frame)).is_err()
                 {
                     set_reason(MqttDisconnect::SendFailed);
                     break;
@@ -457,7 +492,11 @@ async fn read_loop(mut ctx: ReaderCtx) {
                 }
             }
             Packet::PubRel(id) => {
-                if ctx.outgoing.try_send(codec::pubcomp(id)).is_err() {
+                if ctx
+                    .outgoing
+                    .try_send(OutgoingItem::Packet(codec::pubcomp(id)))
+                    .is_err()
+                {
                     set_reason(MqttDisconnect::SendFailed);
                     break;
                 }
@@ -465,7 +504,7 @@ async fn read_loop(mut ctx: ReaderCtx) {
             Packet::Subscribe { packet_id, topics } => {
                 if ctx
                     .outgoing
-                    .try_send(codec::suback(packet_id, topics))
+                    .try_send(OutgoingItem::Packet(codec::suback(packet_id, topics)))
                     .is_err()
                 {
                     set_reason(MqttDisconnect::SendFailed);
@@ -473,13 +512,21 @@ async fn read_loop(mut ctx: ReaderCtx) {
                 }
             }
             Packet::Unsubscribe(id) => {
-                if ctx.outgoing.try_send(codec::unsuback(id)).is_err() {
+                if ctx
+                    .outgoing
+                    .try_send(OutgoingItem::Packet(codec::unsuback(id)))
+                    .is_err()
+                {
                     set_reason(MqttDisconnect::SendFailed);
                     break;
                 }
             }
             Packet::PingReq => {
-                if ctx.outgoing.try_send(codec::pingresp()).is_err() {
+                if ctx
+                    .outgoing
+                    .try_send(OutgoingItem::Packet(codec::pingresp()))
+                    .is_err()
+                {
                     set_reason(MqttDisconnect::SendFailed);
                     break;
                 }
@@ -546,9 +593,10 @@ fn on_hello(ctx: &ReaderCtx, text: &str) {
             "nonce": channel.nonce_hex(),
         },
     });
-    let _ = ctx
-        .outgoing
-        .try_send(codec::publish(&ctx.topic, reply.to_string().as_bytes()));
+    let _ = ctx.outgoing.try_send(OutgoingItem::Packet(codec::publish(
+        &ctx.topic,
+        reply.to_string().as_bytes(),
+    )));
     // 握手快照：桌面端「设备信息」据此显示连接方式与设备端 AEC
     let snapshot = json!({
         "protocol_version": hello["version"],

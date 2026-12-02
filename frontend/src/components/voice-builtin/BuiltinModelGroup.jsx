@@ -12,6 +12,7 @@ import {
   VOICE_START_NEW_PROFILE_EVENT,
   alibabaOpenaiTtsMismatch,
   applyDefaultTtsVoice,
+  applyTtsVoiceChange,
   builtinKeyPlaceholder,
   builtinModelForm,
   builtinModelSummary,
@@ -556,7 +557,12 @@ function BuiltinModelGroup({ section, builtin }) {
 
   const handleModelChange = (event) => {
     const value = event.target.value;
-    update("model", value);
+    if (section === "tts" && isGptSovits(form) && /^(?:indextts|gpt-sovits)$/i.test(value.trim())) {
+      setForm((all) => applyDefaultTtsVoice(all, value));
+      setResult(null);
+    } else {
+      update("model", value);
+    }
     setFiltering(true);
     setActiveIndex(-1);
     if (allOptions.length > 0) setMenuOpen(true);
@@ -1399,7 +1405,11 @@ function BuiltinModelGroup({ section, builtin }) {
                         setVoiceMenuOpen(false);
                       }
                     }}
-                    onChange={(e) => update("voice", e.target.value)}
+                    onChange={(e) => {
+                      const nextVoice = e.target.value;
+                      setForm((all) => applyTtsVoiceChange(all, nextVoice));
+                      setResult(null);
+                    }}
                     spellCheck="false"
                     autoComplete="off"
                     id={n("model-voice")}
@@ -1449,15 +1459,7 @@ function BuiltinModelGroup({ section, builtin }) {
                             key={opt.id}
                             className={`voice-combo-option mono${opt.id === form.voice ? " is-selected" : ""}`}
                             onClick={() => {
-                              setForm((all) => {
-                                const isIdx = isGptSovits(all) && String(all.model || "").trim().toLowerCase() === "indextts";
-                                return {
-                                  ...all,
-                                  voice: opt.id,
-                                  ...(opt.targetModel ? { model: opt.targetModel } : {}),
-                                  ...(opt.promptText && !isIdx ? { prompt_text: opt.promptText } : {}),
-                                };
-                              });
+                              setForm((all) => applyTtsVoiceChange(all, opt.id, opt));
                               setResult(null);
                               setVoiceMenuOpen(false);
                             }}

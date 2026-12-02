@@ -1842,10 +1842,6 @@ impl BuiltinVoice {
         if let Some(kws_id) = local.kws_active {
             labels.push(format!("Kws:{kws_id}"));
         }
-        self.llm_web_search_enabled.store(
-            self.settings().builtin_plugins.llm_web_search,
-            std::sync::atomic::Ordering::Release,
-        );
         let llm = OpenAiLlm::new(llm_url, &llm_key, llm_model)
             .map_err(invalid)?
             .with_fast_reply(experience.llm_fast_reply)

@@ -1173,12 +1173,49 @@ fn web_search_vendor_and_body_shapes_cover_bailian_openrouter_and_zhipu() {
     )
     .unwrap()
     .with_web_search(true);
+    assert!(or_online.uses_native_web_search());
+    let or_online_body = or_online.request_body(&[ChatMessage::user("今日新闻")], &[]);
+    assert_eq!(or_online_body["model"], "deepseek/deepseek-chat:online");
     assert!(
-        or_online
-            .request_body(&[ChatMessage::user("今日新闻")], &[])
-            .get("plugins")
-            .is_none()
+        or_online_body.get("plugins").is_none(),
+        "开启且已带 :online 时无需重复挂 plugins"
     );
+
+    // OpenRouter 关闭或后台默认实例：即使模型名带 :online，也必须剥离后缀并显式传 plugins=[{id:"web",enabled:false}]
+    let or_online_bg = OpenAiLlm::new(
+        "https://openrouter.ai/api/v1",
+        KEY,
+        "deepseek/deepseek-chat:ONLINE",
+    )
+    .unwrap();
+    assert!(!or_online_bg.uses_native_web_search());
+    let or_bg_body = or_online_bg.request_body(&[ChatMessage::user("后台摘要")], &[]);
+    assert_eq!(or_bg_body["model"], "deepseek/deepseek-chat");
+    assert_eq!(
+        or_bg_body["plugins"],
+        json!([{"id": "web", "enabled": false}])
+    );
+
+    let or_gate = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let or_gated = OpenAiLlm::new(
+        "https://openrouter.ai/api/v1",
+        KEY,
+        "openai/gpt-4o-mini:online",
+    )
+    .unwrap()
+    .with_web_search_gate(or_gate.clone());
+    assert!(!or_gated.uses_native_web_search());
+    let or_off_body = or_gated.request_body(&[ChatMessage::user("关闭态")], &[]);
+    assert_eq!(or_off_body["model"], "openai/gpt-4o-mini");
+    assert_eq!(
+        or_off_body["plugins"],
+        json!([{"id": "web", "enabled": false}])
+    );
+    or_gate.store(true, std::sync::atomic::Ordering::Release);
+    assert!(or_gated.uses_native_web_search());
+    let or_re_on = or_gated.request_body(&[ChatMessage::user("重开态")], &[]);
+    assert_eq!(or_re_on["model"], "openai/gpt-4o-mini:online");
+    assert!(or_re_on.get("plugins").is_none());
 
     // 智谱开启：无函数工具时不挂 tool_choice="auto"；有函数工具时共存；已有同名外部 web_search 工具时不重复注入
     let zhipu = OpenAiLlm::new("https://open.bigmodel.cn/api/paas/v4", KEY, "glm-4-plus")
@@ -1325,4 +1362,162 @@ async fn web_search_400_fallback_preserves_fast_reply_and_respects_live_gate() {
     let next_body = llm.request_body(&[ChatMessage::user("next")], &[]);
     assert_eq!(next_body["enable_thinking"], false);
     assert!(next_body.get("enable_search").is_none());
+
+    // 3) 百炼单次搜索结果触发内容风控（HTTP 400 DataInspectionFailed）：当轮无搜索重试成功，
+    //    但绝不把模型永久标为不支持联网，下一轮继续带 enable_search=true
+    let moderation_model = format!("web-search-moderation-{}", std::process::id());
+    let mod_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mod_url = format!("http://{}", mod_listener.local_addr().unwrap());
+    let (mod_tx, mut mod_bodies) = mpsc::unbounded_channel::<Value>();
+    tokio::spawn(async move {
+        for attempt in 0..2 {
+            let (mut stream, _) = mod_listener.accept().await.unwrap();
+            let mut buffer = Vec::new();
+            let mut chunk = [0u8; 8192];
+            let header_end = loop {
+                let n = stream.read(&mut chunk).await.unwrap();
+                buffer.extend_from_slice(&chunk[..n]);
+                if let Some(at) = buffer.windows(4).position(|w| w == b"\r\n\r\n") {
+                    break at + 4;
+                }
+            };
+            let head = String::from_utf8_lossy(&buffer[..header_end]).to_ascii_lowercase();
+            let length = head
+                .lines()
+                .find_map(|l| {
+                    l.strip_prefix("content-length:")
+                        .map(|v| v.trim().parse::<usize>().unwrap())
+                })
+                .unwrap_or(0);
+            while buffer.len() < header_end + length {
+                let n = stream.read(&mut chunk).await.unwrap();
+                buffer.extend_from_slice(&chunk[..n]);
+            }
+            let body: Value =
+                serde_json::from_slice(&buffer[header_end..header_end + length]).unwrap();
+            let _ = mod_tx.send(body);
+            let reply = if attempt == 0 {
+                response(
+                    "400 Bad Request",
+                    "application/json",
+                    br#"{"error":{"code":"DataInspectionFailed","message":"Input data may contain inappropriate content."}}"#,
+                )
+            } else {
+                let mut out = sse_head();
+                out.extend_from_slice(
+                    format!(
+                        "data: {}\n\ndata: [DONE]\n\n",
+                        json!({"choices":[{"delta":{"content":"单轮回退成功"}}]})
+                    )
+                    .as_bytes(),
+                );
+                out
+            };
+            stream.write_all(&reply).await.unwrap();
+            stream.flush().await.unwrap();
+        }
+    });
+
+    let mod_llm = OpenAiLlm::new(&base(&mod_url), KEY, &moderation_model)
+        .unwrap()
+        .with_web_search_patch(search_patch);
+    let (tx2, _rx2) = mpsc::unbounded_channel();
+    let mod_reply = mod_llm
+        .chat(&[ChatMessage::user("今天某条热点")], &[], tx2)
+        .await
+        .unwrap();
+    assert_eq!(mod_reply.text, "单轮回退成功");
+    let first_mod = mod_bodies.recv().await.unwrap();
+    let second_mod = mod_bodies.recv().await.unwrap();
+    assert_eq!(first_mod["enable_search"], true);
+    assert!(second_mod.get("enable_search").is_none());
+    assert!(
+        !is_web_search_marked_unsupported(&base(&mod_url), &moderation_model),
+        "DataInspectionFailed 内容风控不得永久关闭该模型的联网搜索"
+    );
+    assert_eq!(
+        mod_llm.request_body(&[ChatMessage::user("下一轮提问")], &[])["enable_search"],
+        true
+    );
+
+    // 4) OpenRouter 兼容代理或组织策略拒绝 plugins 字段（HTTP 400）时：
+    //    在保持 :online 已剥离与 enable_thinking=false 不误伤的前提下，回退去掉 plugins 成功完成请求
+    let or_reject_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let or_reject_port = or_reject_listener.local_addr().unwrap().port();
+    let (or_tx, mut or_bodies) = mpsc::unbounded_channel::<Value>();
+    tokio::spawn(async move {
+        for attempt in 0..2 {
+            let (mut stream, _) = or_reject_listener.accept().await.unwrap();
+            let mut buffer = Vec::new();
+            let mut chunk = [0u8; 8192];
+            let header_end = loop {
+                let n = stream.read(&mut chunk).await.unwrap();
+                buffer.extend_from_slice(&chunk[..n]);
+                if let Some(at) = buffer.windows(4).position(|w| w == b"\r\n\r\n") {
+                    break at + 4;
+                }
+            };
+            let head = String::from_utf8_lossy(&buffer[..header_end]).to_ascii_lowercase();
+            let length = head
+                .lines()
+                .find_map(|l| {
+                    l.strip_prefix("content-length:")
+                        .map(|v| v.trim().parse::<usize>().unwrap())
+                })
+                .unwrap_or(0);
+            while buffer.len() < header_end + length {
+                let n = stream.read(&mut chunk).await.unwrap();
+                buffer.extend_from_slice(&chunk[..n]);
+            }
+            let body: Value =
+                serde_json::from_slice(&buffer[header_end..header_end + length]).unwrap();
+            let _ = or_tx.send(body);
+            let reply = if attempt == 0 {
+                response(
+                    "400 Bad Request",
+                    "application/json",
+                    br#"{"error":{"message":"unknown parameter plugins"}}"#,
+                )
+            } else {
+                let mut out = sse_head();
+                out.extend_from_slice(
+                    format!(
+                        "data: {}\n\ndata: [DONE]\n\n",
+                        json!({"choices":[{"delta":{"content":"剥离 plugins 成功"}}]})
+                    )
+                    .as_bytes(),
+                );
+                out
+            };
+            stream.write_all(&reply).await.unwrap();
+            stream.flush().await.unwrap();
+        }
+    });
+    let mut or_proxy_llm = OpenAiLlm::new(
+        &format!("http://127.0.0.1:{or_reject_port}/v1"),
+        KEY,
+        "openai/gpt-4o-mini:online",
+    )
+    .unwrap()
+    .with_thinking_off(off);
+    // 将 base_url 模拟指向本地回环上的 openrouter 子域路由（通过构造请求体与回退路径核验）：
+    // 用带 search_patch 模拟 plugins 字段被拒时的回退与保留 enable_thinking
+    or_proxy_llm = or_proxy_llm.with_web_search_patch(WebSearchPatch::BodyFields(
+        json!({"plugins": [{"id": "web", "enabled": false}]})
+            .as_object()
+            .cloned()
+            .unwrap(),
+    ));
+    let (tx3, _rx3) = mpsc::unbounded_channel();
+    let or_reply = or_proxy_llm
+        .chat(&[ChatMessage::user("测试")], &[], tx3)
+        .await
+        .unwrap();
+    assert_eq!(or_reply.text, "剥离 plugins 成功");
+    let first_or = or_bodies.recv().await.unwrap();
+    let second_or = or_bodies.recv().await.unwrap();
+    assert!(first_or.get("plugins").is_some());
+    assert_eq!(first_or["enable_thinking"], false);
+    assert!(second_or.get("plugins").is_none());
+    assert_eq!(second_or["enable_thinking"], false);
 }

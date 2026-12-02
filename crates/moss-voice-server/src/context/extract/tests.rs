@@ -1077,6 +1077,12 @@ async fn realtime_captures_talkative_complaint_and_default_material_into_profile
         "其实你没有话太多。",
         "这台机器默认用串口连接。",
         "画板默认用中心起点。",
+        "同事的默认材料是 5 mm 亚克力。",
+        "我同事的默认材料是 5 mm 亚克力。",
+        "客户的默认板材是 6mm 松木。",
+        "他默认切 4mm 椴木。",
+        "这软件的默认材料是 3mm 椴木。",
+        "老张的常用材料是 5mm 亚克力。",
     ] {
         assert_eq!(
             decide_realtime_preference(non_habit),
@@ -1084,6 +1090,11 @@ async fn realtime_captures_talkative_complaint_and_default_material_into_profile
             "不得误判为实时习惯: {non_habit}"
         );
     }
+    assert_eq!(
+        classify_preference_slot("同事的默认材料是 5 mm 亚克力"),
+        None,
+        "第三人称默认材料即使出现在记住前缀后也不得抢占 usual_material 槽位"
+    );
     assert_eq!(
         classify_preference_slot("默认用中文回答"),
         None,
@@ -1182,4 +1193,44 @@ async fn realtime_captures_talkative_complaint_and_default_material_into_profile
         .unwrap();
     assert!(updated.contains("以后回答详细点") && !updated.contains("话有点多"));
     assert!(updated.contains("5mm 亚克力") && !updated.contains("3mm 椴木板"));
+
+    // 说“同事的默认材料是 8mm 松木”绝不覆盖自己的 5mm 亚克力记忆（含后台 LLM 提取兜底）
+    extractor.record_turn(
+        voice(true),
+        machine(),
+        "同事的默认材料是 8mm 松木",
+        "了解。",
+        FakeLlm::new(r#"{"operations":[]}"#),
+    );
+    let _ = extractor.flush_session(
+        voice(true),
+        machine(),
+        &[ChatMessage::user("同事的默认材料是 8mm 松木")],
+        FakeLlm::new(
+            r#"{"operations":[{"op":"add","category":"preference","content":"默认材料是 8mm 松木","quote":"同事的默认材料是 8mm 松木"}]}"#,
+        ),
+    );
+    tokio::time::sleep(Duration::from_millis(60)).await;
+    let after_colleague = retriever
+        .prompt_for(voice(true), "刻个福字", machine())
+        .await
+        .unwrap();
+    assert!(
+        after_colleague.contains("5mm 亚克力") && !after_colleague.contains("8mm 松木"),
+        "第三人称默认材料不得经实时规则或后台浓缩覆盖当前用户偏好：{after_colleague}"
+    );
+
+    // 自然祈使与组合前缀（“以后把默认材料设为…”“请默认用…”“工坊的默认材料是…”）正常写入并覆盖
+    assert_eq!(
+        decide_realtime_preference("以后把默认材料设为 4mm 椴木").and_then(|p| p.slot),
+        Some("usual_material")
+    );
+    assert_eq!(
+        decide_realtime_preference("请默认用 2mm 牛皮纸").and_then(|p| p.slot),
+        Some("usual_material")
+    );
+    assert_eq!(
+        decide_realtime_preference("工坊的默认材料是 3mm 胶合板").and_then(|p| p.slot),
+        Some("usual_material")
+    );
 }

@@ -28,7 +28,7 @@ pub const CANDIDATE_TTL_SECONDS: f64 = 90.0 * 24.0 * 3600.0;
 const MIN_QUOTE_CHARS: usize = 4;
 const PROMPT: &str = "从已结束的对话中提取值得长期记住的稳定信息，最多 8 条，作为待用户确认的候选。\
 只输出 JSON：{\"operations\":[{\"op\":\"add\",\"category\":\"preference|task_context|troubleshooting_experience\",\"content\":\"一句中文\",\"quote\":\"本次对话中用户原话里的连续原句\",\"same_as\":编号（可选）,\"replaces\":编号（可选）}]}。\
-preference 是用户的偏好或习惯；task_context 是项目决策或待办；troubleshooting_experience 是设备故障现象与排查结论。\
+preference 是说话人本人的偏好或习惯（描述同事、客户、朋友等他人或软件系统预设的内容不得提取为 preference）；task_context 是项目决策或待办；troubleshooting_experience 是设备故障现象与排查结论。\
 每条 add 都必须带 \"quote\"，原封不动摘自“用户：”说过的话（至少 4 个字）；助手单方面说过或推测的内容不得提取。\
 如果提供了“已有记忆”：意思已被其中第 n 条表达的信息不要重复提取，或在该条写 \"same_as\":n；\
 只有新信息与第 n 条不可能同时成立、且对话明确表示旧情况已改变时，照常 add 并写 \"replaces\":n；仅是补充或新的事件不算替代。\
@@ -97,41 +97,196 @@ pub(crate) fn has_assistant_verbosity_cue(text: &str) -> bool {
     false
 }
 
+const CONCRETE_MATERIALS: &[&str] = &[
+    "mm",
+    "毫米",
+    "公分",
+    "厘米",
+    "木板",
+    "椴木",
+    "木牌",
+    "松木",
+    "实木",
+    "胶合板",
+    "竹",
+    "亚克力",
+    "牛皮纸",
+    "卡纸",
+    "纸板",
+    "皮革",
+    "金属",
+    "不锈钢",
+    "氧化铝",
+    "铝",
+    "铜",
+    "石",
+    "玻璃",
+];
+
 fn has_material_object(text: &str, verbs: &[&str]) -> bool {
-    const MATERIALS: &[&str] = &[
-        "mm",
-        "毫米",
-        "公分",
-        "厘米",
-        "木板",
-        "椴木",
-        "木牌",
-        "松木",
-        "实木",
-        "胶合板",
-        "竹",
-        "亚克力",
-        "牛皮纸",
-        "卡纸",
-        "纸板",
-        "皮革",
-        "金属",
-        "不锈钢",
-        "氧化铝",
-        "铝",
-        "铜",
-        "石",
-        "玻璃",
-        "板材",
-        "材料",
-        "耗材",
-    ];
     verbs.iter().any(|verb| {
         text.find(verb).is_some_and(|idx| {
             let after = text[idx + verb.len()..].to_ascii_lowercase();
-            MATERIALS.iter().any(|m| after.contains(m))
+            CONCRETE_MATERIALS.iter().any(|m| after.contains(m))
+                || ["板材", "材料", "耗材"].iter().any(|m| after.contains(m))
         })
     })
+}
+
+const THIRD_PARTY_OR_SYSTEM: &[&str] = &[
+    "同事", "客户", "朋友", "老板", "师傅", "徒弟", "学徒", "同行", "店长", "别人", "他人", "旁人",
+    "隔壁", "老王", "老张", "老李", "小张", "小李", "小王", "他", "她", "他们", "她们", "软件",
+    "系统", "官方", "出厂", "厂家", "教程", "模板", "预设", "网上",
+];
+
+/// 仅当用户在陈述“自己的默认/常用材料”或直接要求设置默认材料时返回 `true`；
+/// 排除“同事的默认材料是…”“这软件默认切…”等第三人称/系统描述，避免覆盖当前用户的材料记忆。
+fn has_self_default_material_cue(text: &str) -> bool {
+    const CUES: &[&str] = &[
+        "默认材料",
+        "默认切",
+        "默认板材",
+        "默认用",
+        "常切材料",
+        "常用材料",
+    ];
+    const DISALLOWED_BEFORE: &[&str] = &[
+        "不要",
+        "别",
+        "如果",
+        "假如",
+        "要是",
+        "听说",
+        "好像",
+        "似乎",
+        "不知道",
+        "不清楚",
+    ];
+    const COMPOSABLE_PREFIX_TOKENS: &[&str] = &[
+        "你好小智",
+        "小智",
+        "MOSS",
+        "moss",
+        "那么",
+        "另外",
+        "还有",
+        "顺便",
+        "对了",
+        "不过",
+        "但是",
+        "其实",
+        "但",
+        "那",
+        "麻烦",
+        "帮忙",
+        "帮我",
+        "给我",
+        "替我",
+        "请你",
+        "请",
+        "接下来",
+        "以后",
+        "之后",
+        "往后",
+        "平时",
+        "一般",
+        "通常",
+        "现在",
+        "目前",
+        "我自己",
+        "我们",
+        "咱们",
+        "自己",
+        "工坊",
+        "工作室",
+        "店里",
+        "这边",
+        "这里",
+        "我",
+        "你",
+        "的",
+        "把",
+        "将",
+        "就",
+        "都",
+        "全",
+        "还是",
+        "先",
+    ];
+    for clause in text.split(['，', ',', '。', '；', ';', '！', '!', '？', '?']) {
+        let clause = clause.trim();
+        if clause.is_empty() {
+            continue;
+        }
+        for cue in CUES {
+            let Some(cue_pos) = clause.find(cue) else {
+                continue;
+            };
+            let mut before = clause[..cue_pos].trim();
+            let after = clause[cue_pos + cue.len()..].to_ascii_lowercase();
+            if !CONCRETE_MATERIALS.iter().any(|m| after.contains(m)) {
+                continue;
+            }
+            if THIRD_PARTY_OR_SYSTEM.iter().any(|tp| before.contains(tp))
+                || DISALLOWED_BEFORE.iter().any(|bad| before.contains(bad))
+            {
+                continue;
+            }
+            while let Some(rest) = COMPOSABLE_PREFIX_TOKENS
+                .iter()
+                .find_map(|tok| before.strip_prefix(tok))
+            {
+                before = rest.trim();
+            }
+            if !before.is_empty() {
+                continue;
+            }
+            return true;
+        }
+    }
+    false
+}
+
+fn quote_attributes_preference_to_third_party(quote: Option<&str>, content: &str) -> bool {
+    let Some(q) = quote.map(str::trim).filter(|q| !q.is_empty()) else {
+        return false;
+    };
+    if !THIRD_PARTY_OR_SYSTEM.iter().any(|tp| q.contains(tp)) {
+        return false;
+    }
+    let content_lower = content.to_ascii_lowercase();
+    let is_material_pref =
+        CONCRETE_MATERIALS.iter().any(|m| content_lower.contains(m)) || content.contains("默认");
+    !q.split(['，', ',', '。', '；', ';', '！', '!', '？', '?'])
+        .map(str::trim)
+        .filter(|clause| {
+            !clause.is_empty() && !THIRD_PARTY_OR_SYSTEM.iter().any(|tp| clause.contains(tp))
+        })
+        .any(|clause| {
+            if is_material_pref {
+                has_self_default_material_cue(clause)
+                    || (["我", "咱们", "工坊", "店里"]
+                        .iter()
+                        .any(|s| clause.contains(s))
+                        && CONCRETE_MATERIALS
+                            .iter()
+                            .any(|m| clause.to_ascii_lowercase().contains(m)))
+            } else {
+                [
+                    "我",
+                    "咱们",
+                    "叫我",
+                    "称呼我",
+                    "回答",
+                    "说话",
+                    "回复",
+                    "少说",
+                    "简短",
+                ]
+                .iter()
+                .any(|s| clause.contains(s))
+            }
+        })
 }
 
 pub(crate) fn classify_preference_slot(text: &str) -> Option<&'static str> {
@@ -162,19 +317,11 @@ pub(crate) fn classify_preference_slot(text: &str) -> Option<&'static str> {
     {
         return Some("reply_style");
     }
-    if [
-        "我常切",
-        "我平时切",
-        "我一般切",
-        "常切材料",
-        "常用材料",
-        "默认材料",
-        "默认切",
-        "默认板材",
-    ]
-    .iter()
-    .any(|m| text.contains(m))
-        || has_material_object(text, &["我常用", "我平时用", "我一般用", "默认用"])
+    if ["我常切", "我平时切", "我一般切"]
+        .iter()
+        .any(|m| text.contains(m))
+        || has_material_object(text, &["我常用", "我平时用", "我一般用"])
+        || has_self_default_material_cue(text)
     {
         return Some("usual_material");
     }
@@ -284,9 +431,6 @@ pub(crate) fn decide_realtime_preference(user_text: &str) -> Option<RealtimePref
             "我偏好",
             "我的习惯",
             "我习惯",
-            "默认材料",
-            "默认切",
-            "默认板材",
             "以后叫我",
             "请叫我",
             "以后回答",
@@ -302,7 +446,7 @@ pub(crate) fn decide_realtime_preference(user_text: &str) -> Option<RealtimePref
             "以后改成",
             "不是",
         ];
-        let matched_default_material = has_material_object(raw, &["默认用"]);
+        let matched_default_material = has_self_default_material_cue(raw);
         if !HABIT_MARKERS.iter().any(|m| raw.contains(m))
             && !matched_default_material
             && !has_assistant_verbosity_cue(raw)
@@ -516,6 +660,13 @@ fn parse_operations(
                 if !content.is_empty() && !quote_matches_user(quote, user_quotes) =>
             {
                 skipped.push(skip(op, "unverified_quote"));
+            }
+            (Some(Category::Preference), Some(content))
+                if !content.is_empty()
+                    && (THIRD_PARTY_OR_SYSTEM.iter().any(|tp| content.contains(tp))
+                        || quote_attributes_preference_to_third_party(quote, content)) =>
+            {
+                skipped.push(skip(op, "third_party_subject"));
             }
             (Some(_), Some(content)) if !content.is_empty() && pick("same_as").is_some() => {
                 again.extend(pick("same_as"));

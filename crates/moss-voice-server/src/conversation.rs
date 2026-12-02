@@ -2154,6 +2154,17 @@ impl Turn {
         }
     }
 
+    async fn wait_release_for_web_search(&self) {
+        self.wait_release().await;
+        if self
+            .gate
+            .as_ref()
+            .is_some_and(|gate| gate.tool_latch.is_abandoned())
+        {
+            std::future::pending::<()>().await;
+        }
+    }
+
     async fn fixed_tool(&self, name: &str, arguments: Value) -> crate::tools::ToolHostResult {
         let began = Instant::now();
         let arguments = arguments.to_string();
@@ -3346,6 +3357,17 @@ impl Turn {
             .llm_fallen_back
             .load(std::sync::atomic::Ordering::Acquire)
             && fallback_llm.is_some();
+        let initial_uses_web_search = if already_fallen_back {
+            fallback_llm
+                .as_ref()
+                .is_some_and(|fb| fb.uses_native_web_search())
+        } else {
+            primary_llm.uses_native_web_search()
+        };
+        if initial_uses_web_search {
+            // 原生联网搜索会在服务端发起外网检索并计费，属外部副作用：抢跑轮次必须等 TurnGate 放行再请求大模型
+            self.wait_release_for_web_search().await;
+        }
         let first_timeout = self.conversation.settings.llm_first_token_timeout;
         let round = self
             .llm_rounds
@@ -3477,6 +3499,9 @@ impl Turn {
                 .llm_rounds
                 .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
                 + 1;
+            if fb.uses_native_web_search() {
+                self.wait_release_for_web_search().await;
+            }
             if trace_on {
                 self.emit_trace(
                     "llm_request",

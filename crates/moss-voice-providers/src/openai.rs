@@ -438,8 +438,36 @@ pub fn fast_reply_params(base_url: &str, model: &str) -> Option<serde_json::Map<
 pub(crate) enum WebSearchPatch {
     /// 顶层请求体附加字段（如阿里云百炼 `"enable_search": true`、OpenRouter `"plugins": [{"id": "web"}]`）
     BodyFields(serde_json::Map<String, Value>),
+    /// OpenRouter 模型名已自带 `:online` 后缀（开启时原样保留模型名，关闭时剥离后缀并显式禁用 `web` 插件）
+    OpenRouterOnlineSuffix,
     /// 智谱 GLM `tools` 数组追加 `{"type": "web_search", "web_search": {"enable": true}}`
     ZhipuTool,
+}
+
+fn is_openrouter_base_url(base_url: &str) -> bool {
+    let normalized = llm_base_url(base_url);
+    reqwest::Url::parse(&normalized)
+        .ok()
+        .and_then(|url| {
+            url.host_str().map(|h| {
+                let host = h.to_ascii_lowercase();
+                host == "openrouter.ai" || host.ends_with(".openrouter.ai")
+            })
+        })
+        .unwrap_or(false)
+}
+
+fn strip_openrouter_online_suffix(model: &str) -> Option<&str> {
+    let trimmed = model.trim();
+    const SUFFIX: &str = ":online";
+    if trimmed.len() > SUFFIX.len()
+        && trimmed[trimmed.len() - SUFFIX.len()..].eq_ignore_ascii_case(SUFFIX)
+    {
+        let base = trimmed[..trimmed.len() - SUFFIX.len()].trim();
+        (!base.is_empty()).then_some(base)
+    } else {
+        None
+    }
 }
 
 /// 返回该大模型地址对应的服务端原生联网平台名称（用于界面实时展示是否支持免额外密钥联网）；不支持时返回 `None`。
@@ -467,7 +495,6 @@ pub(crate) fn web_search_patch(base_url: &str, model: &str) -> Option<WebSearchP
         .ok()?
         .host_str()?
         .to_ascii_lowercase();
-    let lower_model = model.trim().to_ascii_lowercase();
     let on = |suffix: &str| host == suffix || host.ends_with(&format!(".{suffix}"));
     if is_alibaba_compat_host(&host) {
         json!({"enable_search": true})
@@ -475,8 +502,8 @@ pub(crate) fn web_search_patch(base_url: &str, model: &str) -> Option<WebSearchP
             .cloned()
             .map(WebSearchPatch::BodyFields)
     } else if on("openrouter.ai") {
-        if lower_model.ends_with(":online") {
-            None
+        if strip_openrouter_online_suffix(model).is_some() {
+            Some(WebSearchPatch::OpenRouterOnlineSuffix)
         } else {
             json!({"plugins": [{"id": "web"}]})
                 .as_object()
@@ -488,6 +515,134 @@ pub(crate) fn web_search_patch(base_url: &str, model: &str) -> Option<WebSearchP
     } else {
         None
     }
+}
+
+/// 判断 400 / 422 响应体是否明确因“不支持/不认识联网搜索参数”而拒绝请求。
+/// 单次搜索结果触发内容风控（如百炼 `DataInspectionFailed`、智谱 `1301`）或上下文超长等单轮错误返回 `false`，
+/// 避免去掉搜索重试成功后把正常支持联网的模型误标为永久不支持。
+pub(crate) fn error_explicitly_rejects_web_search(bytes: &[u8]) -> bool {
+    let raw = String::from_utf8_lossy(bytes);
+    if raw.trim().is_empty() {
+        return false;
+    }
+    let parsed = serde_json::from_slice::<Value>(bytes).ok();
+    let code = parsed
+        .as_ref()
+        .and_then(|v| {
+            v.pointer("/error/code")
+                .or_else(|| v.get("code"))
+                .and_then(|c| {
+                    c.as_str()
+                        .map(str::to_owned)
+                        .or_else(|| c.as_i64().map(|n| n.to_string()))
+                })
+        })
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    let param = parsed
+        .as_ref()
+        .and_then(|v| {
+            v.pointer("/error/param")
+                .or_else(|| v.get("param"))
+                .and_then(Value::as_str)
+        })
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    let msg = parsed
+        .as_ref()
+        .and_then(|v| {
+            v.pointer("/error/message")
+                .or_else(|| v.pointer("/data/error/message"))
+                .or_else(|| v.get("message"))
+                .or_else(|| v.get("detail"))
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+        })
+        .unwrap_or_else(|| raw.into_owned());
+    let lower = msg.to_ascii_lowercase();
+
+    const MODERATION_OR_QUERY_CODES: &[&str] = &[
+        "datainspectionfailed",
+        "content_filter",
+        "contentfilter",
+        "1301",
+        "context_length_exceeded",
+        "rate_limit_exceeded",
+        "insufficient_quota",
+    ];
+    if MODERATION_OR_QUERY_CODES.iter().any(|c| code.contains(c))
+        || [
+            "datainspectionfailed",
+            "inappropriate content",
+            "content_filter",
+            "content management policy",
+            "maximum context length",
+            "敏感",
+            "安全审核",
+            "违规",
+        ]
+        .iter()
+        .any(|kw| lower.contains(kw))
+    {
+        return false;
+    }
+
+    const SEARCH_PARAM_NAMES: &[&str] = &["enable_search", "web_search", "plugins"];
+    if SEARCH_PARAM_NAMES
+        .iter()
+        .any(|p| param == *p || param.starts_with(&format!("{p}.")))
+    {
+        return true;
+    }
+
+    let mentions_search_field = [
+        "enable_search",
+        "web_search",
+        "plugins",
+        ":online",
+        "online search",
+        "联网搜索",
+        "搜索功能",
+    ]
+    .iter()
+    .any(|kw| lower.contains(kw));
+    if !mentions_search_field {
+        return false;
+    }
+
+    let param_error_code = [
+        "invalidparameter",
+        "invalid_request_error",
+        "unsupported",
+        "unknown_parameter",
+        "unrecognized",
+        "1210",
+        "1214",
+    ]
+    .iter()
+    .any(|c| code.contains(c));
+    param_error_code
+        || [
+            "not support",
+            "unsupported",
+            "does not support",
+            "unknown",
+            "unrecognized",
+            "unexpected",
+            "extra inputs",
+            "extra_forbidden",
+            "not allowed",
+            "not permitted",
+            "invalid",
+            "disallow",
+            "不支持",
+            "不认识",
+            "未知",
+            "无效",
+            "未开通",
+        ]
+        .iter()
+        .any(|kw| lower.contains(kw))
 }
 
 fn web_search_unsupported() -> &'static std::sync::Mutex<std::collections::HashSet<String>> {
@@ -1059,7 +1214,14 @@ impl OpenAiLlm {
     pub fn request_body(&self, messages: &[ChatMessage], tools: &[ToolSpec]) -> Value {
         let extra = self.extra_params();
         let search = self.active_web_search();
-        self.request_body_with(messages, tools, extra.as_ref(), search.as_ref())
+        let disable_or_plugin = self.should_send_openrouter_disable_plugin(search.as_ref());
+        self.request_body_with(
+            messages,
+            tools,
+            extra.as_ref(),
+            search.as_ref(),
+            disable_or_plugin,
+        )
     }
 
     fn extra_params(&self) -> Option<serde_json::Map<String, Value>> {
@@ -1087,14 +1249,27 @@ impl OpenAiLlm {
         }
     }
 
+    fn should_send_openrouter_disable_plugin(&self, search: Option<&WebSearchPatch>) -> bool {
+        search.is_none()
+            && is_openrouter_base_url(&self.base_url)
+            && !is_web_search_marked_unsupported(&self.base_url, &self.model)
+    }
+
     fn request_body_with(
         &self,
         messages: &[ChatMessage],
         tools: &[ToolSpec],
         extra: Option<&serde_json::Map<String, Value>>,
         search: Option<&WebSearchPatch>,
+        disable_or_plugin: bool,
     ) -> Value {
-        let mut body = json!({"model": self.model, "messages": messages, "stream": true});
+        let openrouter = is_openrouter_base_url(&self.base_url);
+        let model = if search.is_none() && openrouter {
+            strip_openrouter_online_suffix(&self.model).unwrap_or(self.model.as_str())
+        } else {
+            self.model.as_str()
+        };
+        let mut body = json!({"model": model, "messages": messages, "stream": true});
         if supports_stream_usage(&self.base_url) {
             body["stream_options"] = json!({"include_usage": true});
         }
@@ -1119,12 +1294,16 @@ impl OpenAiLlm {
                 map.insert(key.clone(), value.clone());
             }
         }
-        if let (Some(WebSearchPatch::BodyFields(fields)), Some(map)) =
-            (search, body.as_object_mut())
-        {
-            for (key, value) in fields {
-                map.insert(key.clone(), value.clone());
+        match (search, body.as_object_mut()) {
+            (Some(WebSearchPatch::BodyFields(fields)), Some(map)) => {
+                for (key, value) in fields {
+                    map.insert(key.clone(), value.clone());
+                }
             }
+            (None, Some(map)) if disable_or_plugin => {
+                map.insert("plugins".into(), json!([{"id": "web", "enabled": false}]));
+            }
+            _ => {}
         }
         body
     }
@@ -1179,32 +1358,46 @@ impl OpenAiLlm {
         let endpoint = format!("{}/chat/completions", self.base_url);
         let extra = self.extra_params();
         let search = self.active_web_search();
+        let disable_or_plugin = self.should_send_openrouter_disable_plugin(search.as_ref());
         let mut response = self
             .send_once(
                 &endpoint,
-                &self.request_body_with(messages, tools, extra.as_ref(), search.as_ref()),
+                &self.request_body_with(
+                    messages,
+                    tools,
+                    extra.as_ref(),
+                    search.as_ref(),
+                    disable_or_plugin,
+                ),
                 first_deadline,
             )
             .await?;
         if matches!(response.status().as_u16(), 400 | 422) {
-            if search.is_some() {
-                // 先单独去掉原生联网参数重试：若成功，只把联网记为不支持，保留“快速回答”关闭思考参数
+            if search.is_some() || disable_or_plugin {
+                let first_err_body = read_body(LABEL, response, MAX_ERROR_BYTES)
+                    .await
+                    .unwrap_or_default();
+                let rejected_search_param = error_explicitly_rejects_web_search(&first_err_body);
+                // 先单独去掉原生联网/插件参数重试：仅当服务商明确拒绝联网参数且重试成功时，才把联网记为不支持；
+                // 单次搜索结果命中内容风控（如百炼 DataInspectionFailed）退回无搜索答复，不误关后续轮次的联网能力。
                 let retry_no_search = self
                     .send_once(
                         &endpoint,
-                        &self.request_body_with(messages, tools, extra.as_ref(), None),
+                        &self.request_body_with(messages, tools, extra.as_ref(), None, false),
                         first_deadline,
                     )
                     .await?;
                 if retry_no_search.status().is_success() {
-                    mark_web_search_unsupported(&self.base_url, &self.model);
+                    if rejected_search_param {
+                        mark_web_search_unsupported(&self.base_url, &self.model);
+                    }
                     response = retry_no_search;
                 } else if extra.is_some() && matches!(retry_no_search.status().as_u16(), 400 | 422)
                 {
                     let retry_plain = self
                         .send_once(
                             &endpoint,
-                            &self.request_body_with(messages, tools, None, None),
+                            &self.request_body_with(messages, tools, None, None, false),
                             first_deadline,
                         )
                         .await?;
@@ -1220,7 +1413,7 @@ impl OpenAiLlm {
                 let retry = self
                     .send_once(
                         &endpoint,
-                        &self.request_body_with(messages, tools, None, None),
+                        &self.request_body_with(messages, tools, None, None, false),
                         first_deadline,
                     )
                     .await?;
@@ -1337,6 +1530,10 @@ impl Llm for OpenAiLlm {
 
     fn model_name(&self) -> Option<String> {
         (!self.model.trim().is_empty()).then(|| self.model.clone())
+    }
+
+    fn uses_native_web_search(&self) -> bool {
+        self.active_web_search().is_some()
     }
 }
 

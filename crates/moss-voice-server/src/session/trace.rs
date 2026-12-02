@@ -869,6 +869,14 @@ impl moss_voice_providers::Llm for TracingLlm {
             reply
         })
     }
+
+    fn model_name(&self) -> Option<String> {
+        self.inner.model_name()
+    }
+
+    fn uses_native_web_search(&self) -> bool {
+        self.inner.uses_native_web_search()
+    }
 }
 
 impl<'a> Session<'a> {

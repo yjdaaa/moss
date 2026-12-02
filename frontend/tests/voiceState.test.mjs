@@ -4324,5 +4324,102 @@ test("n194: 自建声音克隆（gpt_sovits / indextts）局域网流式地址�
   assert.equal(opt.needsKey, false, "局域网自建克隆默认免密，不应提示需配密钥");
 });
 
+test("推屏与副屏试看回执按固件能力区分设备已确认、已发送与对话中暂存", async () => {
+  const { formatPreviewDeliveryNotice, formatSceneDeliveryNotice } = await import("../src/voiceState.js");
+
+  assert.match(
+    formatPreviewDeliveryNotice("confirmed", { mcpSupported: true, screenMonochrome: false }),
+    /设备已确认/,
+  );
+  assert.match(
+    formatPreviewDeliveryNotice("sent", { mcpSupported: false, screenMonochrome: true }),
+    /已发送，固件无回执/,
+  );
+  assert.match(
+    formatPreviewDeliveryNotice("queued", { mcpSupported: true, screenMonochrome: true }),
+    /正在对话.*已暂存/,
+  );
+
+  assert.match(
+    formatSceneDeliveryNotice("confirmed", {
+      deviceTitle: "工坊小智",
+      sceneTitle: "戴护目镜雕刻",
+      onlinePackReady: true,
+      mcpSupported: true,
+    }),
+    /设备已确认/,
+  );
+  assert.match(
+    formatSceneDeliveryNotice("sent", {
+      deviceTitle: "工坊小智",
+      sceneTitle: "戴护目镜雕刻",
+      onlinePackReady: false,
+      mcpSupported: false,
+    }),
+    /已发送，固件无回执/,
+  );
+  assert.match(
+    formatSceneDeliveryNotice("queued", {
+      deviceTitle: "工坊小智",
+      sceneTitle: "戴护目镜雕刻",
+      onlinePackReady: false,
+      mcpSupported: true,
+    }),
+    /正在对话.*已暂存/,
+  );
+});
+
+test("GPT-SoVITS 手改参考音频路径或切 default 自动清理旧预置原话，保留用户手填原话", async () => {
+  const {
+    CLOUD_VENDOR_PRESETS,
+    GPT_SOVITS_BUNDLED_VOICES,
+    applyTtsVoiceChange,
+    sectionPayload,
+  } = await import("../src/voiceState.js");
+
+  const preset = CLOUD_VENDOR_PRESETS.tts.find((p) => p.id === "gpt-sovits-tts");
+  let form = {
+    kind: "gpt_sovits",
+    url: preset.url,
+    api_key: "",
+    model: preset.model,
+    voice: preset.voice,
+    prompt_text: preset.prompt_text,
+    speed: "1",
+  };
+  assert.equal(sectionPayload("tts", form).prompt_text, GPT_SOVITS_BUNDLED_VOICES[0].promptText);
+
+  // 手填自己的 WAV 路径（含逐字编辑）：立即清掉晓晓预置台词，提交载荷不再夹带旧原话
+  form = applyTtsVoiceChange(form, "m");
+  form = applyTtsVoiceChange(form, "my_role/ref.wav");
+  assert.equal(form.prompt_text, "");
+  assert.equal(sectionPayload("tts", form).prompt_text, undefined);
+
+  // 下拉切到云希预置 -> 自动带入云希台词；再点选无台词的 default -> 自动清掉云希台词
+  const yunxi = GPT_SOVITS_BUNDLED_VOICES.find((v) => v.id === "voices/yunxi.wav");
+  form = applyTtsVoiceChange(form, yunxi.id, yunxi);
+  assert.equal(form.prompt_text, yunxi.promptText);
+  form = applyTtsVoiceChange(form, "default", { id: "default" });
+  assert.equal(form.prompt_text, "");
+
+  // 用户自己手填了专属原话后，再修改参考音频路径 -> 保留用户自填内容
+  form = { ...form, voice: "role_a/v1.wav", prompt_text: "这是我自己录制的角色台词。" };
+  form = applyTtsVoiceChange(form, "role_a/v2.wav");
+  assert.equal(form.prompt_text, "这是我自己录制的角色台词。");
+  assert.equal(sectionPayload("tts", form).prompt_text, "这是我自己录制的角色台词。");
+
+  // 即使直接将模型手改为 indextts 且表单残留内置预置台词，sectionPayload 也绝不向 indextts 发送 GPT-SoVITS 内置台词
+  const staleIdxForm = {
+    kind: "gpt_sovits",
+    url: "http://127.0.0.1:9881",
+    api_key: "",
+    model: "indextts",
+    voice: "voices/xiaoxiao.wav",
+    prompt_text: GPT_SOVITS_BUNDLED_VOICES[0].promptText,
+    speed: "1",
+  };
+  assert.equal(sectionPayload("tts", staleIdxForm).prompt_text, undefined);
+});
+
 
 

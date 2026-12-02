@@ -1301,3 +1301,164 @@ fn phone_call_with_hear_me_while_speaking_still_keeps_stay_silent() {
         "hold_llm 插话判定不得剥离 stay_silent"
     );
 }
+
+#[test]
+fn native_web_search_llm_waits_for_turn_gate_release_and_never_fires_when_abandoned() {
+    use crate::conversation::{ToolLatch, TurnEvent, TurnGate, TurnInput, spawn_turn_gated};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct WebSearchCountingLlm {
+        calls: AtomicUsize,
+    }
+    impl Llm for WebSearchCountingLlm {
+        fn chat<'a>(
+            &'a self,
+            _messages: &'a [ChatMessage],
+            _tools: &'a [ToolSpec],
+            deltas: tokio::sync::mpsc::UnboundedSender<String>,
+        ) -> moss_voice_providers::BoxFuture<'a, Result<LlmReply, ProviderError>> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            let _ = deltas.send("联网结果已返回。".into());
+            Box::pin(async {
+                Ok(LlmReply {
+                    text: "联网结果已返回。".into(),
+                    tool_calls: Vec::new(),
+                    usage: None,
+                })
+            })
+        }
+
+        fn uses_native_web_search(&self) -> bool {
+            true
+        }
+    }
+
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .unwrap();
+
+    // 1) 抢跑轮次未放行且用户接着说导致作废：0 次上游请求（不产生搜索扣费）
+    let llm_abandoned = Arc::new(WebSearchCountingLlm {
+        calls: AtomicUsize::new(0),
+    });
+    let conv_abandoned = Arc::new(Conversation::new(
+        Arc::new(FakeAsr {
+            replies: Mutex::new(VecDeque::from([Ok("帮我搜一下今天的".into())])),
+            heard: Mutex::default(),
+        }),
+        llm_abandoned.clone(),
+        Arc::new(FakeTts::default()),
+        Arc::new(FakeTools::default()),
+        ConversationSettings::default(),
+    ));
+    rt.block_on(async {
+        let (release_tx, gate_rx) = tokio::sync::watch::channel(false);
+        let latch = Arc::new(ToolLatch::default());
+        let (handle, mut rx) = spawn_turn_gated(
+            conv_abandoned,
+            ToolContext {
+                device_id: "ws-gate-1".into(),
+                session_id: "s1".into(),
+            },
+            TurnInput::Utterance {
+                pcm: tone(UP, 300.0, 240, 6000.0),
+                sample_rate: UP,
+                stream: None,
+            },
+            Vec::new(),
+            None,
+            None,
+            Some(TurnGate {
+                release: gate_rx,
+                tool_latch: latch.clone(),
+                speculative: true,
+                hold_llm: false,
+                fresh_history: Arc::default(),
+                allow_silent: false,
+                allow_background: false,
+                command_hint: Arc::default(),
+                command_hint_until: None,
+            }),
+        );
+        // 等识别完成（Heard），确认此时尚未发联网大模型请求
+        while let Some(ev) = rx.recv().await {
+            if matches!(ev, TurnEvent::Heard(_)) {
+                break;
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(60)).await;
+        assert_eq!(
+            llm_abandoned.calls.load(Ordering::SeqCst),
+            0,
+            "TurnGate 未放行前严禁发出带原生联网搜索的大模型请求"
+        );
+        assert!(latch.try_abandon());
+        drop(release_tx);
+        handle.abort();
+        let _ = handle.await;
+    });
+    assert_eq!(llm_abandoned.calls.load(Ordering::SeqCst), 0);
+
+    // 2) TurnGate 放行后立即发出请求并正常合成回答
+    let llm_released = Arc::new(WebSearchCountingLlm {
+        calls: AtomicUsize::new(0),
+    });
+    let conv_released = Arc::new(Conversation::new(
+        Arc::new(FakeAsr {
+            replies: Mutex::new(VecDeque::from([Ok("今天北京天气怎么样".into())])),
+            heard: Mutex::default(),
+        }),
+        llm_released.clone(),
+        Arc::new(FakeTts::default()),
+        Arc::new(FakeTools::default()),
+        ConversationSettings::default(),
+    ));
+    rt.block_on(async {
+        let (release_tx, gate_rx) = tokio::sync::watch::channel(false);
+        let (handle, mut rx) = spawn_turn_gated(
+            conv_released,
+            ToolContext {
+                device_id: "ws-gate-2".into(),
+                session_id: "s2".into(),
+            },
+            TurnInput::Utterance {
+                pcm: tone(UP, 300.0, 240, 6000.0),
+                sample_rate: UP,
+                stream: None,
+            },
+            Vec::new(),
+            None,
+            None,
+            Some(TurnGate {
+                release: gate_rx,
+                tool_latch: Arc::new(ToolLatch::default()),
+                speculative: true,
+                hold_llm: false,
+                fresh_history: Arc::default(),
+                allow_silent: false,
+                allow_background: false,
+                command_hint: Arc::default(),
+                command_hint_until: None,
+            }),
+        );
+        while let Some(ev) = rx.recv().await {
+            if matches!(ev, TurnEvent::Heard(_)) {
+                break;
+            }
+        }
+        assert_eq!(llm_released.calls.load(Ordering::SeqCst), 0);
+        release_tx.send(true).unwrap();
+        let mut saw_done = false;
+        while let Some(ev) = rx.recv().await {
+            if matches!(ev, TurnEvent::Done { .. }) {
+                saw_done = true;
+                break;
+            }
+        }
+        let _ = handle.await;
+        assert!(saw_done);
+    });
+    assert_eq!(llm_released.calls.load(Ordering::SeqCst), 1);
+}

@@ -4,6 +4,13 @@
 
 ## [Unreleased]
 
+### 修复大模型原生联网抢跑与关停漏洞、设备控制超时后迟发与推屏假确认及记忆音色表单缺陷（2026-12-02）
+
+- **现象**：静音抢跑轮提前发出上游联网搜索请求计费，启动期重复写开关与 OpenRouter `:online` 使关停失效，百炼内容审核 400 误封模型联网；设备控制分段算超时后仍可能延迟下发，推屏在普通入站帧或入队时假报确认；他人“默认材料”覆写本人记忆、纯拒答旧摘要无法清空、手改参考音频路径残留预置原话。
+- **根因与修复**：按内置语音技术书 n205：① 主/备模型开启原生联网时先等 `TurnGate` 放行，删启动重复写开关，关停及后台请求剥离 `:online` 并传 `plugins:[{id:"web",enabled:false}]`，仅在明确拒绝联网参数时记不支持；② 设备控制自入队统一计时并在延迟/重启派发前复核未取消与授权，区分「未下发」与「结果未知」，WebSocket 核对 8 字节 `Pong`、非 MCP 常连等底层刷出并返回 `delivery`（确认/已发送/暂存）；③ 默认材料限定本人/祈使主语，旧摘要经 `[[EMPTY]]` 哨兵清空，手改音色路径或切 `default` 自动清旧预置原话；安全门禁不变。
+- **验证**：`node scripts/verify.mjs --finish` 通过（覆盖静态规范与分层检查、全工作区 Clippy 与单元测试、前端 ESLint / 单测 / 构建、Playwright 浏览器测试及本机桌面快更）；真实云端账号与小智真机待复测（`unverified`）。
+- **关联**：`crates/moss-voice-providers/src/{lib,openai}.rs`、`crates/moss-voice-server/src/{lib,conversation,memory,mqtt,link,session,session/connect,session/device,session/lifecycle,context/extract}.rs`、`crates/moss-voice-host/src/builtin/{conversation,devices,plugins}.rs`、`frontend/src/voiceState/{devices,sections}.js`、`frontend/src/components/voice-builtin/{BuiltinDevicesPanel,BuiltinModelGroup,BuiltinScreenPreview}.jsx`。
+
 ### 新增大模型服务端原生联网搜索开关，精简联网查询插件冗余配置（2026-12-02）
 
 - **现象**：「隐私与家居 › 联网查询插件」仍沿用早期 5 项下拉菜单，查询天气需手填和风专属域名与小数点经纬度、新闻需手敲 XML RSS 地址、外部 RAGFlow 与内置本地知识库重叠，而阿里云百炼、智谱 GLM、OpenRouter 等大模型自带的免额外密钥联网能力却未接通。

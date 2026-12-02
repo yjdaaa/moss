@@ -372,6 +372,64 @@ mod tests {
         assert_eq!(saved["settings"]["llm_web_search"], true);
         assert!(builtin.llm_web_search_enabled.load(Ordering::Acquire));
 
+        // 模拟并发场景：磁盘旧快照曾为 true，用户在启动编排期间保存关闭为 false 后，构建 conversation 不得把开关反写回 true
+        next_settings["llm_web_search"] = Value::Bool(false);
+        let saved_off = builtin
+            .plugins_save(&serde_json::json!({
+                "settings": next_settings,
+                "keys": {},
+            }))
+            .unwrap();
+        assert_eq!(saved_off["settings"]["llm_web_search"], false);
+        assert!(!builtin.llm_web_search_enabled.load(Ordering::Acquire));
+        let stale_models = BuiltinModels {
+            llm: Some(BuiltinProvider {
+                kind: ProviderKind::Openai,
+                url: secret_url.into(),
+                model: "qwen-plus".into(),
+                voice: String::new(),
+                prompt_text: String::new(),
+                speed: 1.0,
+            }),
+            asr: Some(BuiltinProvider {
+                kind: ProviderKind::Openai,
+                url: "http://127.0.0.1:9/v1".into(),
+                model: "whisper-1".into(),
+                voice: String::new(),
+                prompt_text: String::new(),
+                speed: 1.0,
+            }),
+            tts: Some(BuiltinProvider {
+                kind: ProviderKind::Edge,
+                url: String::new(),
+                model: "edge-tts".into(),
+                voice: "zh-CN-XiaoxiaoNeural".into(),
+                prompt_text: String::new(),
+                speed: 1.0,
+            }),
+            ..Default::default()
+        };
+        moss_voice::settings::update_voice(&settings_path, |s| {
+            s.builtin_plugins.llm_web_search = true;
+            Ok(())
+        })
+        .unwrap();
+        let mut local = super::conversation::LocalParts::default();
+        let timers = Arc::new(moss_voice_server::TimerStore::new());
+        let _ = builtin
+            .conversation(
+                &stale_models,
+                &mut local,
+                &moss_voice::settings::BuiltinLocal::default(),
+                None,
+                timers,
+            )
+            .unwrap();
+        assert!(
+            !builtin.llm_web_search_enabled.load(Ordering::Acquire),
+            "启动路径不得从磁盘覆盖运行期刚关闭的 llm_web_search_enabled"
+        );
+
         // 切为不支持原生联网的 DeepSeek 官方 API 时，supported 置为 false
         moss_voice::settings::update_voice(&settings_path, |s| {
             s.builtin_models.llm_profiles.clear();

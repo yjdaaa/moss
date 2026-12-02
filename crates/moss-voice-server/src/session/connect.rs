@@ -564,7 +564,8 @@ pub(crate) async fn serve_session(
     shared
         .state
         .event_in_flow(disconnect_event(&device_id, &reason), flow.clone());
-    // 先完成在线会话清理与断线警告事件写入再析构 `session`，确保桌面调用方被唤醒时状态与诊断事件均已就位
+    // 先完成在线会话清理与断线警告事件写入，再按「未下发」与「结果未知」逐条回传所有挂起的桌面确认请求
+    session.fail_pending_confirmed_on_close(&mut requests_rx, &reason);
     drop(session);
     let _ = socket.send(Message::Close(None)).await;
 }

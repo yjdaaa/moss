@@ -501,3 +501,45 @@ export function screenPackDeviceView(device) {
         : "一键刷入全屏画风";
   return { state, text, tone, canQuickPack, quickLabel };
 }
+
+function resolveScreenDeliveryMode(delivery, mcpSupported = false) {
+  if (delivery === "queued" || delivery === "confirmed" || delivery === "sent") {
+    return delivery;
+  }
+  return mcpSupported ? "confirmed" : "sent";
+}
+
+/** 按后端返回的投递级别与设备固件能力生成雕刻预览投送提示（区分「设备已确认」「已发送」与「对话中暂存」）。 */
+export function formatPreviewDeliveryNotice(delivery, controls) {
+  const mode = resolveScreenDeliveryMode(delivery, Boolean(controls?.mcpSupported));
+  if (mode === "queued") {
+    return "小智当前正在对话，预览文字卡已暂存，待本轮播完后自动发送";
+  }
+  if (mode === "confirmed") {
+    return controls?.screenMonochrome === true
+      ? "已将雕刻预览参数卡推送到小智 OLED 屏幕（设备已确认）"
+      : "已将最新雕刻预览推送到小智屏幕（设备已确认）";
+  }
+  return controls?.screenMonochrome === true
+    ? "已向小智 OLED 屏幕发送雕刻预览参数卡（已发送，固件无回执）"
+    : "已向小智屏幕发送雕刻预览（已发送，固件无回执）";
+}
+
+/** 按后端返回的投递级别与设备固件能力生成副屏画风试看提示。 */
+export function formatSceneDeliveryNotice(
+  delivery,
+  { deviceTitle = "小智", sceneTitle = "", onlinePackReady = false, mcpSupported = false } = {},
+) {
+  const mode = resolveScreenDeliveryMode(delivery, mcpSupported);
+  if (mode === "queued") {
+    return `${deviceTitle} 当前正在对话，试看文字卡已暂存，待本轮播完后自动发送`;
+  }
+  if (mode === "confirmed") {
+    return onlinePackReady
+      ? `${deviceTitle} 已切到「${sceneTitle}」全屏画面（设备已确认）`
+      : `已将「${sceneTitle}」投到 ${deviceTitle} 屏幕中央试看（设备已确认，5 秒后回到官方画面）`;
+  }
+  return onlinePackReady
+    ? `已向 ${deviceTitle} 发送「${sceneTitle}」全屏画面指令（已发送，固件无回执）`
+    : `已向 ${deviceTitle} 发送「${sceneTitle}」试看画面（已发送，固件无回执）`;
+}

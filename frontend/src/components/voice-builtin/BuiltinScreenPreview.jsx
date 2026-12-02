@@ -6,7 +6,9 @@ import { VoiceGroup, gotoVoiceGroup } from "../VoiceLayout.jsx";
 import {
   GOGGLE_BOT_POSES,
   SCREEN_CARD_STYLE_OPTIONS,
+  builtinDeviceControlsView,
   builtinDeviceView,
+  formatSceneDeliveryNotice,
   hasColorScreenPreviewTarget,
   voiceErrorText,
 } from "../../voiceState.js";
@@ -71,11 +73,19 @@ export function BuiltinScreenPreview({ builtin }) {
       setOptimisticStyle("");
       if (onlineColorDevice && lastPushedPose) {
         try {
-          await voiceApi.deviceRequest(onlineColorDevice.device_id, "push_bot_pose", {
+          const onlineSession = sessions.find((s) => s.device_id === onlineColorDevice.device_id) || null;
+          const onlineControls = builtinDeviceControlsView(onlineColorDevice, onlineSession, status.device_prefs);
+          const res = await voiceApi.deviceRequest(onlineColorDevice.device_id, "push_bot_pose", {
             pose: lastPushedPose,
             style: nextStyle,
           });
-          setBotNotice(`已切换为「${opt?.shortLabel || nextStyle}」画风，并同步刷新在线小智屏幕${onlinePackReady ? (autoKeep ? "；画风包会自动按新画风重刷（小智重启一次），之后开机待命画面也换成新画风" : "；开机待命画面要重刷画风包才换：到“唤醒词”点“一键重刷全屏画风”") : ""}`);
+          const syncLabel =
+            res?.delivery === "queued"
+              ? "小智正在对话，刷新指令已暂存待播完发送"
+              : (res?.delivery ?? (onlineControls.mcpSupported ? "confirmed" : "sent")) === "confirmed"
+                ? "并同步刷新在线小智屏幕（设备已确认）"
+                : "并已向在线小智发送画面指令（已发送）";
+          setBotNotice(`已切换为「${opt?.shortLabel || nextStyle}」画风，${syncLabel}${onlinePackReady ? (autoKeep ? "；画风包会自动按新画风重刷（小智重启一次），之后开机待命画面也换成新画风" : "；开机待命画面要重刷画风包才换：到“唤醒词”点“一键重刷全屏画风”") : ""}`);
           return;
         } catch {
           // 若设备刚好断开，不影响画风保存提示
@@ -93,14 +103,21 @@ export function BuiltinScreenPreview({ builtin }) {
     setAsking(onlineColorDevice.device_id);
     setBotNotice("");
     try {
-      await voiceApi.deviceRequest(onlineColorDevice.device_id, "push_bot_pose", {
+      const onlineSession = sessions.find((s) => s.device_id === onlineColorDevice.device_id) || null;
+      const onlineControls = builtinDeviceControlsView(onlineColorDevice, onlineSession, status.device_prefs);
+      const res = await voiceApi.deviceRequest(onlineColorDevice.device_id, "push_bot_pose", {
         pose: pose.id,
         style: currentCardStyle,
       });
       setLastPushedPose(pose.id);
-      setBotNotice(onlinePackReady
-        ? `${builtinDeviceView(onlineColorDevice).title} 已切到「${sceneTitle}」全屏画面`
-        : `已将「${sceneTitle}」投到 ${builtinDeviceView(onlineColorDevice).title} 屏幕中央试看（没刷全屏画风，5 秒后回到官方画面）`);
+      setBotNotice(
+        formatSceneDeliveryNotice(res?.delivery, {
+          deviceTitle: builtinDeviceView(onlineColorDevice).title,
+          sceneTitle,
+          onlinePackReady,
+          mcpSupported: onlineControls.mcpSupported,
+        }),
+      );
     } catch (error) {
       void builtin.refresh?.();
       await showAlert(voiceErrorText(error), { title: "投送屏幕预览失败", tone: "error" });

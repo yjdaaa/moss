@@ -2038,7 +2038,7 @@ fn tools_list_handshake_window_defers_confirmed_control_until_after_prefs_replay
             mode: ServerMode::Echo,
             conversation: None,
             eager_device_mcp: false,
-            mqtt: Some(MqttConfig {
+            mqtt: Some(crate::MqttConfig {
                 port: 0,
                 udp_port: 0,
             }),
@@ -2276,4 +2276,475 @@ fn runtime_tts_and_llm_fallbacks_rewrite_timing_labels_to_fallback() {
 
     let _ = device.close(None);
     server.stop();
+}
+
+/// 超时与取消复核回归（#3）：
+/// 1) 统一从入队起算 `deadline`：`tools/list` 耗时已用掉大半预算时，出队后的 `Reboot` 探测沿用剩余预算，不再翻倍续算；
+///    且重启前探测超时返回明确标注「请求未下发」，绝不在超时后再向恢复响应的设备补发 `self.reboot`；
+/// 2) 已实际写入连接的 `SetVolume` 超时未回包时，错误文案明确标注「指令已发出但执行结果未知」；
+/// 3) 等待方取消（丢弃 `ack_rx`）后即使 `tools/list` 或重启探测回包到达，也绝不执行队列中的控制或重启指令。
+#[test]
+fn confirmed_control_tracks_enqueue_deadline_never_dispatches_after_timeout_or_cancel_and_distinguishes_unsent_from_unknown()
+ {
+    let registry = Arc::new(FakeRegistry::default());
+    registry.set(DEVICE, DeviceStatus::Allowed);
+    let server = VoiceServer::start(
+        ServerConfig {
+            bind: IpAddr::V4(Ipv4Addr::LOCALHOST),
+            ws_port: 0,
+            http_port: 0,
+            mode: ServerMode::Echo,
+            eager_device_mcp: true,
+            device_control_timeout: Duration::from_millis(200),
+            mqtt: Some(crate::MqttConfig {
+                port: 0,
+                udp_port: 0,
+            }),
+            ..ServerConfig::default()
+        },
+        registry.clone(),
+    )
+    .unwrap();
+    let ports = server.mqtt_ports().expect("MQTT 已监听");
+    let (_, body) = ota(&server, Some(DEVICE));
+    let token = body["mqtt"]["password"].as_str().unwrap().to_owned();
+
+    // 场景 1：入队后 tools/list 耗去 130ms，剩余预算仅 ~70ms；重启前探测不回包时总耗时不翻倍，且报「请求未下发」
+    let (mut dev1, acc1) = MqttDevice::connect(ports.port, CLIENT, DEVICE, &token);
+    assert_eq!(acc1, 0);
+    let init1 = dev1.read_mcp();
+    dev1.reply_mcp(
+        &init1["id"],
+        serde_json::json!({"protocolVersion": "2024-11-05", "capabilities": {"tools": {}}}),
+    );
+    assert_eq!(dev1.read_mcp()["method"], "notifications/initialized");
+    let list1 = dev1.read_mcp();
+    assert_eq!(list1["method"], "tools/list");
+
+    let began = std::time::Instant::now();
+    let cmd = server.commander().unwrap();
+    let reboot_join =
+        std::thread::spawn(move || cmd.request_confirmed(DEVICE, crate::DeviceRequest::Reboot));
+    std::thread::sleep(Duration::from_millis(130));
+    dev1.reply_mcp(&list1["id"], serde_json::json!({"tools": []}));
+    let probe = dev1.read_mcp();
+    assert_eq!(probe["method"], "ping");
+    // 故意不回复 probe：须在原始入队 200ms 附近结束（绝不续算到 130+200=330ms 之后），且明确报「请求未下发」
+    let reboot_err = reboot_join
+        .join()
+        .unwrap()
+        .expect_err("重启前探测超时必须失败");
+    let elapsed = began.elapsed();
+    assert!(
+        elapsed < Duration::from_millis(310),
+        "出队后的重启探测不得重新续算整段超时预算：elapsed={elapsed:?}"
+    );
+    assert!(
+        reboot_err.contains("请求未下发"),
+        "未真发 self.reboot 时应报请求未下发：{reboot_err}"
+    );
+    assert!(server.active_device_sessions().is_empty());
+    drop(dev1);
+
+    // 场景 2：调用方在延迟排队或重启探测期间已放弃（ack_rx 已丢弃） -> 即使设备随后回包也绝不发送 self.reboot
+    let (mut dev2, acc2) = MqttDevice::connect(ports.port, CLIENT, DEVICE, &token);
+    assert_eq!(acc2, 0);
+    let init2 = dev2.read_mcp();
+    dev2.reply_mcp(
+        &init2["id"],
+        serde_json::json!({"protocolVersion": "2024-11-05", "capabilities": {"tools": {}}}),
+    );
+    assert_eq!(dev2.read_mcp()["method"], "notifications/initialized");
+    let list2 = dev2.read_mcp();
+    dev2.reply_mcp(
+        &list2["id"],
+        serde_json::json!({"tools": [
+            {"name": "self.audio_speaker.set_volume", "description": "音量", "inputSchema": {"type": "object"}}
+        ]}),
+    );
+    wait_until("设备 2 工具表就绪", || {
+        server
+            .active_device_sessions()
+            .iter()
+            .any(|s| s.device_id == DEVICE && s.device_tools_ready)
+    });
+
+    let dispatched_flag = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let (ack_tx, ack_rx) = tokio::sync::oneshot::channel();
+    server
+        .shared
+        .send_device_request(
+            DEVICE,
+            crate::DeviceRequest::Confirmed {
+                inner: Box::new(crate::DeviceRequest::Reboot),
+                deadline: tokio::time::Instant::now() + Duration::from_secs(5),
+                dispatched: dispatched_flag.clone(),
+                ack: ack_tx,
+            },
+        )
+        .unwrap();
+    let probe2 = dev2.read_mcp();
+    assert_eq!(probe2["method"], "ping");
+    // 模拟桌面调用方超时放弃（丢弃接收端），随后设备才迟到回复探测包
+    drop(ack_rx);
+    dev2.reply_mcp(&probe2["id"], serde_json::json!({}));
+
+    // 紧接着发一条正常的 SetVolume(55) 确认连接上没有夹带任何迟到的 self.reboot！
+    let verify_next = std::thread::spawn(move || {
+        let next_msg = dev2.read_mcp();
+        assert_eq!(
+            next_msg["params"]["name"], "self.audio_speaker.set_volume",
+            "调用方放弃后绝不能在探测回包到达时补发 self.reboot：{next_msg}"
+        );
+        dev2.reply_mcp(
+            &next_msg["id"],
+            serde_json::json!({"content": [{"type": "text", "text": "true"}]}),
+        );
+        dev2
+    });
+    let delivery = server
+        .device_request_confirmed(DEVICE, crate::DeviceRequest::SetVolume(55))
+        .expect("正常调音量成功");
+    assert_eq!(delivery, crate::DeviceDelivery::Confirmed);
+    assert!(
+        !dispatched_flag.load(std::sync::atomic::Ordering::Acquire),
+        "被取消的 Reboot 不得标记为已下发"
+    );
+    let mut dev2 = verify_next.join().unwrap();
+    let _ = dev2.read_mcp().get("id"); // 若有快照请求一并读走
+
+    // 场景 3：SetVolume 指令已实际写入连接，设备断电不回包 -> 错误文案明确区分「指令已发出但执行结果未知」
+    let vol_err = server
+        .device_request_confirmed(DEVICE, crate::DeviceRequest::SetVolume(70))
+        .expect_err("不回包须报超时");
+    assert!(
+        vol_err.contains("结果未知"),
+        "已写入链路的调参超时应报结果未知：{vol_err}"
+    );
+    assert!(server.active_device_sessions().is_empty());
+    drop(dev2);
+    server.stop();
+}
+
+/// 推屏回执真值回归（#6）：
+/// 1) 无设备端 MCP 的 WebSocket 会话：收到上行音频帧或错误 nonce 的 Pong 均不得确认成功，仅匹配的 `Pong(nonce)` 返回 `Sent`；
+/// 2) 忙碌对话中的单色 OLED / 无 `preview_image` 设备：预览仅暂存本地队列，返回 `Queued`；
+/// 3) 无设备端 MCP 的旧固件 MQTT 会话：不因等待 MCP 握手被踢下线，底层刷写完成后返回 `Sent`（而非 `Confirmed`）。
+#[test]
+fn screen_preview_delivery_requires_matching_ws_pong_distinguishes_sent_vs_confirmed_and_reports_queued_when_busy()
+ {
+    // 1) WebSocket（mcp = false）：普通音频帧不得伪造推屏回执
+    let (ws_server, ws_reg) = start();
+    let mut ws_dev = allowed_device_with(&ws_server, &ws_reg, 1, false);
+    let ws_cmd = ws_server.commander().unwrap();
+    let (done_tx, done_rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let res = ws_cmd.push_preview_confirmed(DEVICE, None, "3mm 椴木 60x40mm", None);
+        let _ = done_tx.send(res);
+    });
+    std::thread::sleep(Duration::from_millis(50));
+    // 先发一帧上行二进制音频帧与一个不匹配 payload 的 Pong（此时未调 ws_dev.read()，tungstenite 尚未自动回真 Pong）
+    ws_dev
+        .send(tungstenite::Message::Binary(vec![0u8; 16].into()))
+        .unwrap();
+    ws_dev
+        .send(tungstenite::Message::Pong(
+            vec![0xDE, 0xAD, 0xBE, 0xEF].into(),
+        ))
+        .unwrap();
+    ws_dev.flush().unwrap();
+    assert!(
+        done_rx.recv_timeout(Duration::from_millis(80)).is_err(),
+        "普通音频帧或不匹配的 Pong 绝不能提前确认推屏成功"
+    );
+    // 读取服务端发来的 Alert 与 Ping，让 tungstenite 回发携带原 nonce 的 Pong
+    for _ in 0..2 {
+        let _ = ws_dev.read().unwrap();
+    }
+    ws_dev.flush().unwrap();
+    let ws_delivery = done_rx
+        .recv_timeout(Duration::from_secs(2))
+        .expect("收到匹配 Pong 后应立即完成")
+        .expect("WebSocket 推屏投递成功");
+    assert_eq!(ws_delivery, crate::DeviceDelivery::Sent);
+    let _ = ws_dev.close(None);
+    ws_server.stop();
+
+    // 2) 忙碌对话中的设备（Phase::Thinking）推屏暂存本地队列，返回 Queued；无 MCP 的常连 MQTT 设备返回 Sent 且保持在线
+    struct HoldLlm(Arc<tokio::sync::Notify>);
+    impl Llm for HoldLlm {
+        fn chat<'a>(
+            &'a self,
+            _: &'a [ChatMessage],
+            _: &'a [ToolSpec],
+            deltas: tokio::sync::mpsc::UnboundedSender<String>,
+        ) -> BoxFuture<'a, Result<LlmReply, ProviderError>> {
+            Box::pin(async move {
+                self.0.notified().await;
+                let _ = deltas.send("好。".into());
+                Ok(LlmReply {
+                    text: "好。".into(),
+                    tool_calls: Vec::new(),
+                    usage: None,
+                })
+            })
+        }
+    }
+    let release_llm = Arc::new(tokio::sync::Notify::new());
+    let conv = Conversation::new(
+        Arc::new(FakeAsr::default()),
+        Arc::new(HoldLlm(release_llm.clone())),
+        Arc::new(FakeTts::default()),
+        Arc::new(NoTools),
+        ConversationSettings {
+            wait_cue: false,
+            ..ConversationSettings::default()
+        },
+    );
+    let reg = Arc::new(FakeRegistry::default());
+    reg.set(DEVICE, DeviceStatus::Allowed);
+    let server = VoiceServer::start(
+        ServerConfig {
+            bind: IpAddr::V4(Ipv4Addr::LOCALHOST),
+            ws_port: 0,
+            http_port: 0,
+            mode: ServerMode::Chat,
+            conversation: Some(Arc::new(conv)),
+            device_control_timeout: Duration::from_secs(2),
+            mqtt: Some(crate::MqttConfig {
+                port: 0,
+                udp_port: 0,
+            }),
+            ..ServerConfig::default()
+        },
+        reg.clone(),
+    )
+    .unwrap();
+    let ports = server.mqtt_ports().unwrap();
+    let (_, ota_body) = ota(&server, Some(DEVICE));
+    let token = ota_body["mqtt"]["password"].as_str().unwrap().to_owned();
+
+    // 2a) 无设备端 MCP 的旧固件 MQTT 设备（忽略 initialize）：超过 400ms 宽限自动降级直接发送并返回 Sent，不踢下线
+    let (mut legacy_mqtt, acc) = MqttDevice::connect(ports.port, CLIENT, DEVICE, &token);
+    assert_eq!(acc, 0);
+    let _ignored_init = legacy_mqtt.read_mcp();
+    let mqtt_cmd = server.commander().unwrap();
+    let legacy_delivery = mqtt_cmd
+        .push_preview_confirmed(DEVICE, None, "亚克力 5mm", None)
+        .expect("无 MCP 的常连设备推屏不应超时失败");
+    assert_eq!(legacy_delivery, crate::DeviceDelivery::Sent);
+    let alert = legacy_mqtt.read_json();
+    assert_eq!(alert["type"], "alert");
+    assert_eq!(server.active_device_sessions().len(), 1);
+    drop(legacy_mqtt);
+    wait_until("旧常连断开", || {
+        server.active_device_sessions().is_empty()
+    });
+
+    // 2b) 已启用 MCP 的单色 OLED 设备处于思考中（busy）：返回 Queued；空闲且支持 preview_image 的彩屏设备返回 Confirmed
+    let (mut mcp_dev, acc2) = MqttDevice::connect(ports.port, CLIENT, DEVICE, &token);
+    assert_eq!(acc2, 0);
+    let init = mcp_dev.read_mcp();
+    mcp_dev.reply_mcp(
+        &init["id"],
+        serde_json::json!({"protocolVersion": "2024-11-05", "capabilities": {"tools": {}}}),
+    );
+    assert_eq!(mcp_dev.read_mcp()["method"], "notifications/initialized");
+    let list = mcp_dev.read_mcp();
+    mcp_dev.reply_mcp(
+        &list["id"],
+        serde_json::json!({"tools": [
+            {"name": "self.screen.get_info", "description": "屏幕信息", "inputSchema": {"type": "object"}},
+            {"name": "self.screen.preview_image", "description": "预览图", "inputSchema": {"type": "object"}}
+        ]}),
+    );
+    let screen_info = mcp_dev.read_mcp();
+    assert_eq!(screen_info["params"]["name"], "self.screen.get_info");
+    mcp_dev.reply_mcp(
+        &screen_info["id"],
+        serde_json::json!({"content": [{"type": "text", "text": "{\"width\":320,\"height\":240,\"monochrome\":false}"}]}),
+    );
+    wait_until("彩屏规格已同步", || {
+        server
+            .active_device_sessions()
+            .iter()
+            .any(|s| s.screen_width == Some(320))
+    });
+
+    // 空闲彩屏推送 1x1 PNG 预览图 -> 走 self.screen.preview_image 回包 -> Confirmed
+    let png_1x1 = {
+        let mut buf = Vec::new();
+        let img = image::RgbaImage::from_pixel(2, 2, image::Rgba([255, 0, 0, 255]));
+        img.write_to(&mut std::io::Cursor::new(&mut buf), image::ImageFormat::Png)
+            .unwrap();
+        buf
+    };
+    let color_responder = std::thread::spawn(move || {
+        let call = mcp_dev.read_mcp();
+        assert_eq!(call["params"]["name"], "self.screen.preview_image");
+        mcp_dev.reply_mcp(
+            &call["id"],
+            serde_json::json!({"content": [{"type": "text", "text": "true"}]}),
+        );
+        let _stt = mcp_dev.read_json();
+        mcp_dev
+    });
+    let color_delivery = server
+        .commander()
+        .unwrap()
+        .push_preview_confirmed(DEVICE, Some(&png_1x1), "彩屏缩略图", None)
+        .expect("彩屏 MCP 推图确认成功");
+    assert_eq!(color_delivery, crate::DeviceDelivery::Confirmed);
+    let mut mcp_dev = color_responder.join().unwrap();
+
+    // 注入一句文字让会话进入 Thinking（busy），再推送纯文字预览卡（无图片字节） -> 仅暂存本地队列，返回 Queued
+    let (inj_tx, inj_rx) = tokio::sync::oneshot::channel();
+    server
+        .device_request(
+            DEVICE,
+            crate::DeviceRequest::InjectText {
+                text: "帮我想想".into(),
+                simulated: true,
+                reply: inj_tx,
+            },
+        )
+        .unwrap();
+    inj_rx.blocking_recv().unwrap().unwrap();
+    let busy_responder = std::thread::spawn(move || {
+        let ping = mcp_dev.read_mcp();
+        assert_eq!(ping["method"], "ping");
+        mcp_dev.reply_mcp(&ping["id"], serde_json::json!({}));
+        mcp_dev
+    });
+    let queued_delivery = server
+        .commander()
+        .unwrap()
+        .push_preview_confirmed(DEVICE, None, "忙碌暂存预览", None)
+        .expect("忙碌中暂存应成功返回 Queued");
+    assert_eq!(queued_delivery, crate::DeviceDelivery::Queued);
+    let mut mcp_dev = busy_responder.join().unwrap();
+    release_llm.notify_one();
+    wait_until("本轮播完回到 idle", || {
+        server
+            .active_device_sessions()
+            .iter()
+            .any(|s| s.state == "idle")
+    });
+
+    // 4) 竞态回归：入队时会话仍处于 Thinking（busy），但在确认 ping 回包到达前本轮已结束回到 Idle ->
+    //    不得再塞回无人消费的 pending_oled_preview，必须当场补发上屏并返回 Confirmed
+    let (inj_tx2, inj_rx2) = tokio::sync::oneshot::channel();
+    server
+        .device_request(
+            DEVICE,
+            crate::DeviceRequest::InjectText {
+                text: "再想一下".into(),
+                simulated: true,
+                reply: inj_tx2,
+            },
+        )
+        .unwrap();
+    inj_rx2.blocking_recv().unwrap().unwrap();
+    let release_for_race = release_llm.clone();
+    let srv_for_race = server.shared.clone();
+    let race_responder = std::thread::spawn(move || {
+        let ping = mcp_dev.read_mcp();
+        assert_eq!(ping["method"], "ping");
+        // 在回复 ping 前先放行本轮对话直到回到 idle
+        release_for_race.notify_one();
+        let deadline = std::time::Instant::now() + Duration::from_secs(3);
+        while !srv_for_race
+            .state
+            .sessions()
+            .iter()
+            .any(|s| s.device_id == DEVICE && s.state == "idle")
+        {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "等待会话回到 idle 超时：{:?}",
+                srv_for_race.state.sessions()
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        mcp_dev.reply_mcp(&ping["id"], serde_json::json!({}));
+        loop {
+            let msg = mcp_dev.read_json();
+            if msg["type"] == "alert" && msg["message"] == "在途结束即刻补发" {
+                break;
+            }
+        }
+        mcp_dev
+    });
+    let race_delivery = server
+        .commander()
+        .unwrap()
+        .push_preview_confirmed(DEVICE, None, "在途结束即刻补发", None)
+        .expect("确认期间本轮结束应即刻补发并返回 Confirmed");
+    assert_eq!(race_delivery, crate::DeviceDelivery::Confirmed);
+    let _mcp_dev = race_responder.join().unwrap();
+    server.stop();
+
+    // 5) 懒握手回声模式（conversation.is_none() && !eager_device_mcp）：
+    //    首次调用 push_preview_confirmed 必须先触发 MCP initialize + tools/list 发现彩屏能力，返回 Confirmed（不得跳过握手退化为 Sent）
+    let lazy_server = VoiceServer::start(
+        ServerConfig {
+            bind: IpAddr::V4(Ipv4Addr::LOCALHOST),
+            ws_port: 0,
+            http_port: 0,
+            mode: ServerMode::Echo,
+            conversation: None,
+            eager_device_mcp: false,
+            mqtt: Some(crate::MqttConfig {
+                port: 0,
+                udp_port: 0,
+            }),
+            ..ServerConfig::default()
+        },
+        reg.clone(),
+    )
+    .unwrap();
+    let lazy_ports = lazy_server.mqtt_ports().expect("MQTT 已监听");
+    let (_, lazy_ota) = ota(&lazy_server, Some(DEVICE));
+    let lazy_token = lazy_ota["mqtt"]["password"].as_str().unwrap().to_owned();
+    let (mut lazy_dev, lazy_acc) =
+        MqttDevice::connect(lazy_ports.port, CLIENT, DEVICE, &lazy_token);
+    assert_eq!(lazy_acc, 0);
+    wait_until("懒握手常连会话上线", || {
+        lazy_server
+            .active_device_sessions()
+            .iter()
+            .any(|s| s.device_id == DEVICE && !s.device_tools_ready)
+    });
+    let lazy_responder = std::thread::spawn(move || {
+        let init = lazy_dev.read_mcp();
+        assert_eq!(init["method"], "initialize");
+        lazy_dev.reply_mcp(&init["id"], serde_json::json!({"capabilities": {}}));
+        assert_eq!(lazy_dev.read_mcp()["method"], "notifications/initialized");
+        let list = lazy_dev.read_mcp();
+        assert_eq!(list["method"], "tools/list");
+        lazy_dev.reply_mcp(
+            &list["id"],
+            serde_json::json!({
+                "tools": [
+                    {"name": "self.screen.preview_image", "description": "预览", "inputSchema": {"type": "object"}}
+                ]
+            }),
+        );
+        let call = lazy_dev.read_mcp();
+        assert_eq!(call["params"]["name"], "self.screen.preview_image");
+        lazy_dev.reply_mcp(
+            &call["id"],
+            serde_json::json!({"content": [{"type": "text", "text": "true"}]}),
+        );
+        let _stt = lazy_dev.read_json();
+        lazy_dev
+    });
+    let lazy_delivery = lazy_server
+        .commander()
+        .unwrap()
+        .push_preview_confirmed(DEVICE, Some(&png_1x1), "懒握手彩屏推图", None)
+        .expect("懒握手彩屏设备应先完成 MCP 握手并返回 Confirmed");
+    assert_eq!(lazy_delivery, crate::DeviceDelivery::Confirmed);
+    let _lazy_dev = lazy_responder.join().unwrap();
+    lazy_server.stop();
 }

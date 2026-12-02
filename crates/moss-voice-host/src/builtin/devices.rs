@@ -414,10 +414,14 @@ impl BuiltinVoice {
                     CenterError::new("voice_builtin_stopped", 409, "内置语音服务未运行")
                 })?
             };
-            commander
+            let delivery = commander
                 .push_preview_confirmed(device_id, bytes.as_deref(), &summary, ruler.as_deref())
                 .map_err(|error| CenterError::new("voice_device_offline", 409, error))?;
-            return Ok(serde_json::json!({ "requested": label, "summary": summary }));
+            return Ok(serde_json::json!({
+                "requested": label,
+                "summary": summary,
+                "delivery": delivery,
+            }));
         }
         if label == "inject_text" {
             let text = value
@@ -472,13 +476,14 @@ impl BuiltinVoice {
                 })?;
                 (cmd, style)
             };
-            commander
+            let delivery = commander
                 .push_scene_confirmed(device_id, pose, Some(effective_style))
                 .map_err(|error| CenterError::new("voice_device_offline", 409, error))?;
             return Ok(serde_json::json!({
                 "requested": label,
                 "pose": pose.slug(),
                 "style": effective_style.as_str(),
+                "delivery": delivery,
             }));
         }
         enum PrefUpdate {
@@ -560,7 +565,7 @@ impl BuiltinVoice {
                 CenterError::new("voice_builtin_stopped", 409, "内置语音服务未运行")
             })?
         };
-        commander
+        let delivery = commander
             .request_confirmed(device_id, parsed)
             .map_err(|error| CenterError::new("voice_device_offline", 409, error))?;
         if !matches!(pref_update, PrefUpdate::None) {
@@ -572,7 +577,7 @@ impl BuiltinVoice {
                 PrefUpdate::None => {}
             })?;
         }
-        Ok(serde_json::json!({ "requested": label }))
+        Ok(serde_json::json!({ "requested": label, "delivery": delivery }))
     }
 
     pub fn set_device_status(&self, device_id: &str, status: &str) -> Result<Value, CenterError> {

@@ -334,7 +334,10 @@ impl<'a> Session<'a> {
             last_inbound: Instant::now(),
             probe_sent_at: None,
             probe_deadline: None,
+            ws_ping_seq: 0,
             pending_ws_ack: Vec::new(),
+            pending_mqtt_flush: Vec::new(),
+            pending_close_acks: Vec::new(),
         })
     }
 
@@ -342,9 +345,60 @@ impl<'a> Session<'a> {
         self.last_inbound = Instant::now();
         self.probe_sent_at = None;
         self.probe_deadline = None;
-        for (ack, _) in self.pending_ws_ack.drain(..) {
-            let _ = ack.send(Ok(()));
+    }
+
+    pub(super) async fn on_ws_pong(
+        &mut self,
+        socket: &mut crate::link::Link,
+        payload: &[u8],
+    ) -> Result<(), String> {
+        let Ok(bytes) = <[u8; 8]>::try_from(payload) else {
+            return Ok(());
+        };
+        let got = u64::from_be_bytes(bytes);
+        let mut matched = Vec::new();
+        let mut rest = Vec::with_capacity(self.pending_ws_ack.len());
+        for item in self.pending_ws_ack.drain(..) {
+            if item.ack.is_closed() {
+                continue;
+            }
+            if item.nonce == got {
+                matched.push(item);
+            } else {
+                rest.push(item);
+            }
         }
+        self.pending_ws_ack = rest;
+        if matched.is_empty() {
+            return Ok(());
+        }
+        if !self.permission.load(std::sync::atomic::Ordering::Acquire) {
+            for item in matched {
+                self.pending_close_acks.push((item.content_sent, item.ack));
+            }
+            return Err("设备授权已撤销".into());
+        }
+        let mut iter = matched.into_iter();
+        while let Some(item) = iter.next() {
+            if let Err(err) = self
+                .complete_deferred_oled_or_ack(
+                    socket,
+                    item.deferred_oled_card,
+                    item.delivery,
+                    crate::DeviceDelivery::Sent,
+                    item.deadline,
+                    item.ack,
+                )
+                .await
+            {
+                for remaining in iter {
+                    self.pending_close_acks
+                        .push((remaining.content_sent, remaining.ack));
+                }
+                return Err(err);
+            }
+        }
+        Ok(())
     }
 
     fn sync_link_inbound(&mut self, socket: &crate::link::Link) {
@@ -955,15 +1009,27 @@ impl<'a> Session<'a> {
                 return "内置语音服务已停止".into();
             }
             self.sync_link_inbound(socket);
+            if let Some(dev) = self.device_mcp.as_mut() {
+                dev.drop_cancelled_deferred();
+            }
+            self.pending_ws_ack.retain(|item| !item.ack.is_closed());
+            self.pending_mqtt_flush.retain(|item| !item.ack.is_closed());
             let now = Instant::now();
+            if let Err(reason) = self
+                .flush_non_mcp_deferred_previews_if_due(socket, now)
+                .await
+            {
+                return reason;
+            }
             if self
                 .device_mcp
                 .as_ref()
                 .is_some_and(|d| d.has_expired_control(now))
+                || self.pending_ws_ack.iter().any(|item| now >= item.deadline)
                 || self
-                    .pending_ws_ack
+                    .pending_mqtt_flush
                     .iter()
-                    .any(|(_, deadline)| now >= *deadline)
+                    .any(|item| now >= item.deadline)
             {
                 return "设备无响应（可能已断电或断开 Wi-Fi）".into();
             }
@@ -973,14 +1039,19 @@ impl<'a> Session<'a> {
             if self.prune_stalled_device_mcp() {
                 return "设备无响应（可能已断电或断开 Wi-Fi）".into();
             }
-            let mcp_pending_deadline = match (
+            let non_mcp_preview_wake = self.next_non_mcp_preview_fallback_wake();
+            let mcp_pending_deadline = [
                 self.device_mcp.as_ref().and_then(DeviceMcp::next_expiry),
-                self.pending_ws_ack.iter().map(|(_, dl)| *dl).min(),
-            ) {
-                (Some(a), Some(b)) => Some(a.min(b)),
-                (Some(a), None) => Some(a),
-                (None, b) => b,
-            };
+                self.pending_ws_ack.iter().map(|item| item.deadline).min(),
+                self.pending_mqtt_flush
+                    .iter()
+                    .map(|item| item.deadline)
+                    .min(),
+                non_mcp_preview_wake,
+            ]
+            .into_iter()
+            .flatten()
+            .min();
             let probe_wake = if let Some(deadline) = self.probe_deadline {
                 Some(deadline)
             } else if self.can_probe_liveness() {
@@ -1078,6 +1149,10 @@ impl<'a> Session<'a> {
                         self.note_inbound();
                         self.on_text(socket, text.as_str()).await
                     }
+                    Some(Ok(Message::Pong(data))) => {
+                        self.note_inbound();
+                        self.on_ws_pong(socket, &data).await
+                    }
                     Some(Ok(Message::Close(_))) => return "设备关闭了连接".into(),
                     None => return socket.close_reason().into(),
                     Some(Ok(_)) => {
@@ -1137,6 +1212,35 @@ impl<'a> Session<'a> {
                     }
                 }
                 _ = tokio::time::sleep_until(job_deadline) => self.poll_jobs(socket).await,
+                (flush_res, item) = next_mqtt_flush(&mut self.pending_mqtt_flush) => {
+                    match flush_res {
+                        Ok(()) => {
+                            if !item.ack.is_closed() {
+                                if !self.permission.load(std::sync::atomic::Ordering::Acquire) {
+                                    self.pending_close_acks.push((item.content_sent, item.ack));
+                                    return "设备授权已撤销".into();
+                                }
+                                self.complete_deferred_oled_or_ack(
+                                    socket,
+                                    item.deferred_oled_card,
+                                    item.delivery,
+                                    crate::DeviceDelivery::Sent,
+                                    item.deadline,
+                                    item.ack,
+                                )
+                                .await
+                            } else {
+                                Ok(())
+                            }
+                        }
+                        Err(_) => {
+                            if !item.ack.is_closed() {
+                                self.pending_close_acks.push((item.content_sent, item.ack));
+                            }
+                            Err("发送失败".into())
+                        }
+                    }
+                },
                 _ = async {
                     match mcp_pending_deadline {
                         Some(at) => tokio::time::sleep_until(at).await,
@@ -1144,6 +1248,12 @@ impl<'a> Session<'a> {
                     }
                 } => {
                     let now = Instant::now();
+                    if let Err(reason) = self
+                        .flush_non_mcp_deferred_previews_if_due(socket, now)
+                        .await
+                    {
+                        return reason;
+                    }
                     if self
                         .device_mcp
                         .as_ref()
@@ -1151,7 +1261,11 @@ impl<'a> Session<'a> {
                         || self
                             .pending_ws_ack
                             .iter()
-                            .any(|(_, deadline)| now >= *deadline)
+                            .any(|item| now >= item.deadline)
+                        || self
+                            .pending_mqtt_flush
+                            .iter()
+                            .any(|item| now >= item.deadline)
                         || self.prune_stalled_device_mcp()
                     {
                         return "设备无响应（可能已断电或断开 Wi-Fi）".into();
@@ -1212,4 +1326,22 @@ impl<'a> Session<'a> {
             }
         }
     }
+}
+
+async fn next_mqtt_flush(
+    flushes: &mut Vec<PendingMqttFlush>,
+) -> (Result<(), oneshot::error::RecvError>, PendingMqttFlush) {
+    if flushes.is_empty() {
+        return std::future::pending().await;
+    }
+    std::future::poll_fn(|cx| {
+        for idx in 0..flushes.len() {
+            if let std::task::Poll::Ready(res) = std::pin::Pin::new(&mut flushes[idx].rx).poll(cx) {
+                let item = flushes.swap_remove(idx);
+                return std::task::Poll::Ready((res, item));
+            }
+        }
+        std::task::Poll::Pending
+    })
+    .await
 }

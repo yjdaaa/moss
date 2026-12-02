@@ -519,11 +519,25 @@ pub enum DeviceRequest {
         alert: moss_xiaozhi_proto::ServerMessage,
         reason: String,
     },
-    /// 桌面端交互操作确认包装：等待设备侧回包确认后回传结果；无响应超时立即判定掉线并关闭半开死连接。
+    /// 桌面端交互操作确认包装：从入队起按统一 `deadline` 计时，下发前复核取消与授权，并区分「未下发」与「结果未知」。
     Confirmed {
         inner: Box<DeviceRequest>,
-        ack: tokio::sync::oneshot::Sender<Result<(), String>>,
+        deadline: tokio::time::Instant,
+        dispatched: Arc<std::sync::atomic::AtomicBool>,
+        ack: tokio::sync::oneshot::Sender<Result<DeviceDelivery, String>>,
     },
+}
+
+/// 桌面端确认式设备操作的投递回执级别。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DeviceDelivery {
+    /// 已收到设备端 MCP 的 JSON-RPC 成功回执（如调参、状态刷新、彩屏 `self.screen.preview_image`、重启存活探测）。
+    Confirmed,
+    /// 协议消息已写入连接（WebSocket 经匹配 `Pong` 核验对端接收、MQTT 经底层写协程 flush），但固件对此类消息无业务回执。
+    Sent,
+    /// 设备当前正处于思考或播报中，预览文字卡仅暂存在本机会话内存，待本轮语音播完后自动补发。
+    Queued,
 }
 
 pub(crate) struct DeviceRequestHandle {
@@ -644,7 +658,11 @@ impl DeviceCommander {
     }
 
     /// 发送桌面端设备控制请求并等待设备侧确认；若设备断电/掉线无响应则超时报错并立即清理半开在线会话。
-    pub fn request_confirmed(&self, device_id: &str, request: DeviceRequest) -> Result<(), String> {
+    pub fn request_confirmed(
+        &self,
+        device_id: &str,
+        request: DeviceRequest,
+    ) -> Result<DeviceDelivery, String> {
         let shared = self.shared.clone();
         let dev = device_id.to_owned();
         self.block_on_result(
@@ -658,7 +676,7 @@ impl DeviceCommander {
         device_id: &str,
         pose: BotPose,
         style_override: Option<ScreenCardStyle>,
-    ) -> Result<(), String> {
+    ) -> Result<DeviceDelivery, String> {
         let active_style = style_override.unwrap_or_else(|| self.shared.card_style());
         let summary = match active_style {
             ScreenCardStyle::MossHud => format!("MOSS太空舱 · {}", pose.moss_hud_label_zh()),
@@ -691,7 +709,7 @@ impl DeviceCommander {
         source_bytes: Option<&[u8]>,
         summary: &str,
         ruler_ascii: Option<&str>,
-    ) -> Result<(), String> {
+    ) -> Result<DeviceDelivery, String> {
         let clean_summary: String = summary
             .replace(['\r', '\n'], " ")
             .trim()
@@ -750,13 +768,16 @@ impl Shared {
             let Some(handle) = map.get(device_id) else {
                 return Err(format!("设备 {device_id} 当前不在线"));
             };
+            if !handle.permission.load(std::sync::atomic::Ordering::Acquire) {
+                return Err(format!("设备 {device_id} 授权已撤销，请求未下发"));
+            }
             if !handle.supports_mcp && Self::request_needs_device_mcp(&request) {
                 return Err(format!("设备 {device_id} 未启用设备端 MCP，无法执行该操作"));
             }
             handle.sender.clone()
         };
         if sender.send(request).is_err() {
-            let message = format!("设备 {device_id} 的会话刚刚结束，请求未送达");
+            let message = format!("设备 {device_id} 的会话刚刚结束，请求未下发");
             self.state.event(
                 EventRecord::warn(DiagCategory::Device, message.clone())
                     .hint("设备刚断开：等它重新连上后再试"),
@@ -770,22 +791,39 @@ impl Shared {
         &self,
         device_id: &str,
         request: DeviceRequest,
-    ) -> Result<(), String> {
+    ) -> Result<DeviceDelivery, String> {
+        let deadline = tokio::time::Instant::now() + self.config.device_control_timeout;
+        let dispatched = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let (ack_tx, ack_rx) = tokio::sync::oneshot::channel();
         self.send_device_request(
             device_id,
             DeviceRequest::Confirmed {
                 inner: Box::new(request),
+                deadline,
+                dispatched: dispatched.clone(),
                 ack: ack_tx,
             },
         )?;
         let outer_wait = self.config.device_control_timeout + Duration::from_secs(2);
         match tokio::time::timeout(outer_wait, ack_rx).await {
-            Ok(Ok(Ok(()))) => Ok(()),
+            Ok(Ok(Ok(delivery))) => Ok(delivery),
             Ok(Ok(Err(err))) => Err(err),
-            Ok(Err(_)) | Err(_) => Err(format!(
-                "设备 {device_id} 无响应（可能已断电或断开 Wi-Fi），已标记离线"
-            )),
+            Ok(Err(_)) | Err(_) => {
+                let sent = dispatched.load(std::sync::atomic::Ordering::Acquire);
+                let still_online = self.active_session(device_id).is_some();
+                let tail = if still_online {
+                    "当前会话尚未断开"
+                } else {
+                    "连接已断开"
+                };
+                if sent {
+                    Err(format!(
+                        "设备 {device_id} 无响应超时，指令已发出但执行结果未知（{tail}）"
+                    ))
+                } else {
+                    Err(format!("设备 {device_id} 无响应超时，请求未下发（{tail}）"))
+                }
+            }
         }
     }
 
@@ -1749,7 +1787,7 @@ impl VoiceServer {
         &self,
         device_id: &str,
         request: DeviceRequest,
-    ) -> Result<(), String> {
+    ) -> Result<DeviceDelivery, String> {
         let Some(commander) = self.commander() else {
             return Err("内置语音服务未运行".into());
         };

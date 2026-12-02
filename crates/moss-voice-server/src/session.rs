@@ -519,6 +519,7 @@ struct DeviceMcp {
     /// 已请求的 tools/list 页数
     pages: usize,
     init_sent: bool,
+    first_init_sent_at: Option<Instant>,
     initialized: bool,
     ready: bool,
     vision_url_sent: bool,
@@ -526,7 +527,6 @@ struct DeviceMcp {
     screen_monochrome: Option<bool>,
     screen_size: Option<(u32, u32)>,
     deferred_requests: Vec<crate::DeviceRequest>,
-    deferred_control_deadline: Option<Instant>,
     calls_tx: UnboundedSender<DeviceCall>,
     calls_rx: UnboundedReceiver<DeviceCall>,
 }
@@ -545,13 +545,17 @@ enum McpPending {
     Control {
         tool: &'static str,
         is_ping: bool,
+        content_sent: bool,
+        delivery_on_ok: crate::DeviceDelivery,
+        deferred_oled_card: Option<String>,
         snapshot_status: bool,
-        ack: oneshot::Sender<Result<(), String>>,
+        ack: oneshot::Sender<Result<crate::DeviceDelivery, String>>,
         deadline: Instant,
     },
     /// 桌面端点击「重启设备」前先发零副作用存活探测：收到任意 JSON-RPC 回包确认设备通电后再下发 `self.reboot`
     Reboot {
-        ack: oneshot::Sender<Result<(), String>>,
+        dispatched: Arc<std::sync::atomic::AtomicBool>,
+        ack: oneshot::Sender<Result<crate::DeviceDelivery, String>>,
         deadline: Instant,
     },
     /// 连接握手后查询 `self.screen.get_info` 以识别单色 OLED (`monochrome: true`) vs 彩屏 LCD
@@ -601,6 +605,7 @@ impl DeviceMcp {
             tools: Vec::new(),
             pages: 0,
             init_sent: false,
+            first_init_sent_at: None,
             initialized: false,
             ready: false,
             vision_url_sent: false,
@@ -608,10 +613,34 @@ impl DeviceMcp {
             screen_monochrome: None,
             screen_size: None,
             deferred_requests: Vec::new(),
-            deferred_control_deadline: None,
             calls_tx,
             calls_rx,
         }
+    }
+
+    pub(super) fn first_init_sent_at(&self) -> Option<Instant> {
+        self.first_init_sent_at
+    }
+
+    pub(super) fn drop_cancelled_deferred(&mut self) {
+        self.deferred_requests.retain(|req| {
+            !matches!(
+                req,
+                crate::DeviceRequest::Confirmed { ack, .. } if ack.is_closed()
+            )
+        });
+    }
+
+    pub(super) fn earliest_deferred_deadline(&self) -> Option<Instant> {
+        self.deferred_requests
+            .iter()
+            .filter_map(|req| match req {
+                crate::DeviceRequest::Confirmed { deadline, ack, .. } if !ack.is_closed() => {
+                    Some(*deadline)
+                }
+                _ => None,
+            })
+            .min()
     }
 
     pub(super) fn tools_list_in_flight(&self) -> bool {
@@ -672,6 +701,46 @@ impl DeviceMcp {
         json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params})
     }
 
+    /// 先分配 id 并准备挂起槽位（清理过期/超限项），待底层发送成功后再由 `commit_pending` 正式登记。
+    pub(super) fn prepare_request(&mut self, method: &str, params: Value) -> (u64, Instant, Value) {
+        let now = Instant::now();
+        let _ = self.prune_pending(now);
+        while self.pending.len() >= MAX_MCP_PENDING {
+            let oldest = self
+                .pending
+                .iter()
+                .filter(|(_, (_, p))| {
+                    !matches!(
+                        p,
+                        McpPending::Initialize
+                            | McpPending::ToolsList
+                            | McpPending::Control { .. }
+                            | McpPending::Reboot { .. }
+                    )
+                })
+                .map(|(id, _)| *id)
+                .min()
+                .or_else(|| self.pending.keys().min().copied());
+            let Some(oldest) = oldest else {
+                break;
+            };
+            if let Some((_, evicted)) = self.pending.remove(&oldest) {
+                let _ = self.on_pending_evicted(&evicted);
+            }
+        }
+        let id = self.next_id;
+        self.next_id += 1;
+        (
+            id,
+            now,
+            json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}),
+        )
+    }
+
+    pub(super) fn commit_pending(&mut self, id: u64, now: Instant, pending: McpPending) {
+        self.pending.insert(id, (now, pending));
+    }
+
     fn on_pending_evicted(&mut self, evicted: &McpPending) -> bool {
         match evicted {
             McpPending::Initialize if !self.initialized => {
@@ -719,7 +788,7 @@ impl DeviceMcp {
     }
 
     fn has_expired_control(&self, now: Instant) -> bool {
-        self.deferred_control_deadline
+        self.earliest_deferred_deadline()
             .is_some_and(|deadline| now >= deadline)
             || self.pending.values().any(|(_, pending)| {
                 matches!(
@@ -742,7 +811,7 @@ impl DeviceMcp {
                 _ => *at + ttl,
             })
             .min();
-        match (self.deferred_control_deadline, pending_min) {
+        match (self.earliest_deferred_deadline(), pending_min) {
             (Some(a), Some(b)) => Some(a.min(b)),
             (Some(a), None) => Some(a),
             (None, b) => b,
@@ -1122,8 +1191,31 @@ struct Session<'a> {
     /// 已发出的会话存活探测时刻与响应截止时刻（超时未收到任何上行报文即断开半开死连接）
     probe_sent_at: Option<Instant>,
     probe_deadline: Option<Instant>,
-    /// 纯 WebSocket（未启用设备端 MCP）桌面控制请求的 Ping 回执队列与超时截止时刻
-    pending_ws_ack: Vec<(oneshot::Sender<Result<(), String>>, Instant)>,
+    /// 纯 WebSocket 桌面推屏/控制的 Ping 单调序号与待匹配 `Pong(nonce)` 回执队列
+    ws_ping_seq: u64,
+    pending_ws_ack: Vec<PendingWsAck>,
+    /// 无设备端 MCP 的 MQTT 桌面推屏等待底层 `writer_task` 刷写 TCP 套接字的队列
+    pending_mqtt_flush: Vec<PendingMqttFlush>,
+    /// 会话因发送失败或授权撤销即将退出时暂存的 `(content_sent, ack)`，待 `serve_session` 先关会话再统一应答
+    pending_close_acks: Vec<(bool, oneshot::Sender<Result<crate::DeviceDelivery, String>>)>,
+}
+
+pub(super) struct PendingWsAck {
+    pub nonce: u64,
+    pub content_sent: bool,
+    pub delivery: crate::DeviceDelivery,
+    pub deferred_oled_card: Option<String>,
+    pub ack: oneshot::Sender<Result<crate::DeviceDelivery, String>>,
+    pub deadline: Instant,
+}
+
+pub(super) struct PendingMqttFlush {
+    pub rx: oneshot::Receiver<()>,
+    pub content_sent: bool,
+    pub delivery: crate::DeviceDelivery,
+    pub deferred_oled_card: Option<String>,
+    pub ack: oneshot::Sender<Result<crate::DeviceDelivery, String>>,
+    pub deadline: Instant,
 }
 
 /// n70 完工 / 急停全屏画面停留多久（雕刻时的刀路卡最多再挡 5 秒，固件计时到了才露出底下的完工画面）。
