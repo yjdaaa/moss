@@ -1071,3 +1071,30 @@ async fn n175_stream_options_allowlist_and_usage_parsing_covers_openai_deepseek_
         s.as_bytes().to_vec()
     }
 }
+
+#[test]
+fn stream_accumulator_bounds_tool_call_index_and_scrubs_sse_error_secrets() {
+    let mut acc = StreamAccumulator::default();
+    let huge_idx = serde_json::json!({
+        "choices": [{
+            "delta": {
+                "tool_calls": [{
+                    "index": 4_294_967_295_u64,
+                    "id": "call_1",
+                    "function": { "name": "test_fn", "arguments": "{}" }
+                }]
+            }
+        }]
+    });
+    let err = acc.apply(&huge_idx).unwrap_err().to_string();
+    assert!(err.contains("下标越界"), "{err}");
+
+    let leaked_err = serde_json::json!({
+        "error": {
+            "message": format!("upstream auth failed for api_key={KEY} and x-api-access-key: test-doubao-secret")
+        }
+    });
+    let scrubbed = acc.apply(&leaked_err).unwrap_err().to_string();
+    assert!(!scrubbed.contains(KEY), "{scrubbed}");
+    assert!(!scrubbed.contains("test-doubao-secret"), "{scrubbed}");
+}

@@ -430,7 +430,7 @@ export function LocalModelsGroup({ builtin }) {
         <div className="voice-local-group" id="voice-local-group-vad">
           {renderHead(
             layout.vadMain,
-            "1. 拾音判停（主引擎）",
+            "拾音判停（主引擎）",
             true,
             "replace",
             form.vad ? (
@@ -515,11 +515,11 @@ export function LocalModelsGroup({ builtin }) {
             </div>
           )}
         </div>
-        {renderOther("asr", "2. ")}
+        {renderOther("asr")}
         {models.filter((model) => model.kind === "jev").length > 0 && (
           <div className="voice-local-group" id="voice-local-group-jev">
             <div className="voice-field-head">
-              <b>3. Jev 前置粗筛模型包（OneJev / Laya）</b>
+              <b>Jev 前置粗筛模型包（OneJev / Laya）</b>
               <span className="voice-muted">
                 {form.jev_filter_enabled && isLocalJevModel(form.jev_model)
                   ? `当前选用：${models.find((m) => m.id === canonicalLocalJevModel(form.jev_model))?.label || form.jev_model}`
@@ -700,7 +700,7 @@ export function LocalModelsGroup({ builtin }) {
         )}
         {/* 第 4 栏大模型没有断网可用的本地模型，这里只有 Colab T4 联动（它同时接管大模型、看图与合成） */}
         <ColabBridgeSection builtin={builtin} />
-        {renderOther("tts", "5. ")}
+        {renderOther("tts")}
         {renderOther("vision")}
         {models.filter((model) => model.kind === "speaker").map((model) => {
           const view = localModelView(model);

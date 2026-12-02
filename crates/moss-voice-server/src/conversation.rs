@@ -2339,8 +2339,26 @@ impl Turn {
         }
         if stop {
             let _ = identity.take();
-        } else if !self.simulated && self.resolve_person(identity.take()).await.is_err() {
-            return true;
+        } else {
+            // 仅整句停止快路径免等抢跑闸门；只读快答会打开串口/Telnet 握手并播报，须排在 TurnGate 放行与工具闩之后
+            self.wait_release().await;
+            if let Some(gate) = self.gate.as_ref().filter(|gate| gate.hold_llm)
+                && let Some(fresh) = gate
+                    .fresh_history
+                    .lock()
+                    .ok()
+                    .and_then(|mut slot| slot.take())
+            {
+                *personal_prefix = fresh;
+            }
+            if let Some(gate) = &self.gate
+                && !gate.tool_latch.enter_tools()
+            {
+                std::future::pending::<()>().await;
+            }
+            if !self.simulated && self.resolve_person(identity.take()).await.is_err() {
+                return true;
+            }
         }
         self.timing("fast_route");
         if stop {
@@ -4020,6 +4038,12 @@ impl Turn {
             return;
         }
         if self.conversation.is_exit(&text) {
+            self.wait_release().await;
+            if let Some(gate) = &self.gate
+                && !gate.tool_latch.enter_tools()
+            {
+                std::future::pending::<()>().await;
+            }
             self.send(TurnEvent::Route("fast_exit"));
             self.send(TurnEvent::Closing);
             self.speak_fixed(&settings.goodbye).await;
@@ -4227,6 +4251,13 @@ impl Turn {
             if settings.read_only_shortcuts
                 && let Some(intent) = decision.fast_read
             {
+                // Jev 大模型快答同样会触发硬件状态探测与播报，须排在 TurnGate 放行与 ToolLatch 之后
+                self.wait_release().await;
+                if let Some(gate) = &self.gate
+                    && !gate.tool_latch.enter_tools()
+                {
+                    std::future::pending::<()>().await;
+                }
                 self.send(TurnEvent::Route("fast_read"));
                 self.timing("fast_route");
                 let reply = self.read_reply(intent).await;
@@ -4487,6 +4518,7 @@ impl Turn {
             let mut direct = Vec::new();
             let mut music = None;
             let background = self.gate.as_ref().is_some_and(|gate| gate.allow_background)
+                && !self.live_bench_window.as_ref().is_some_and(|check| check())
                 && reply.tool_calls.iter().all(|call| {
                     is_slow_query_call(call)
                         || (call.function.name.contains("__")
@@ -4955,7 +4987,11 @@ fn is_simulated_preview_tool(tool_name: &str, arguments: &str) -> bool {
     match tool_name {
         "laser_workflow_tool" => serde_json::from_str::<serde_json::Value>(arguments)
             .ok()
-            .and_then(|v| v.get("action").and_then(|a| a.as_str()).map(str::to_owned))
+            .and_then(|v| {
+                v.get("action")
+                    .and_then(|a| a.as_str())
+                    .map(|a| a.trim().to_ascii_lowercase())
+            })
             .is_some_and(|a| matches!(a.as_str(), "preview" | "plan" | "create")),
         "regenerate_text_laser_task_tool" => true,
         _ => false,

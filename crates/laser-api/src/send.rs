@@ -347,9 +347,10 @@ fn execute_streaming_job(
             }
         }
         let mut remaining = lines[params.start_from_line..].to_vec();
-        apply_modal_spindle_to_remaining(
+        apply_resume_modals_to_remaining(
             &mut remaining,
             plan.modal_spindle_s,
+            plan.modal_arc_mode,
             plan.resume_in_cut_motion,
         );
         worker.send_lines(remaining)

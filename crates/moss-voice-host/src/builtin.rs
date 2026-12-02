@@ -333,7 +333,8 @@ impl BuiltinVoice {
         self.laya_setup.cancel_and_wait();
         self.stop_all_tts_preview_warmups();
         self.stop();
-        // 等待已被 starting_cancel 中断的后台启动线程完成子进程回收，杜绝退出时残留孤儿 llama-server
+        // 等待已被取消中断的本地视觉与 Jev（OneJev / Laya）后台启动线程完成子进程回收，杜绝退出时残留孤儿 llama-server
+        self.local_vision.stop_and_wait();
         self.stop_laya_and_wait();
     }
 }

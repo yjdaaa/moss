@@ -186,11 +186,8 @@ impl BuiltinVoice {
                 model_id: None,
             };
         };
-        if let Ok(slot) = self.debug_tts_bench.lock()
-            && let Some(ctrl) = slot.as_ref()
-        {
-            ctrl.drop_model(spec.id);
-        }
+        // 先置 deleting / cancelled 并唤醒所有等待者，使横评与预烘子进程启动立即感知取消并释放 worker 锁，
+        // 最后再回收 debug_tts_bench 缓存，杜绝在冷启动等待期内反序抢锁卡住 lifecycle。
         let (lock, cv) = &self.tts_preview_warmer;
         let helpers = {
             let Ok(mut st) = lock.lock() else {
@@ -221,6 +218,11 @@ impl BuiltinVoice {
         };
         for helper in helpers {
             helper.terminate();
+        }
+        if let Ok(slot) = self.debug_tts_bench.lock()
+            && let Some(ctrl) = slot.as_ref()
+        {
+            ctrl.drop_model(spec.id);
         }
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(11);
         if let Ok(mut st) = lock.lock() {
@@ -522,9 +524,20 @@ impl BuiltinVoice {
         };
         let runner_guard = if let Some(speech_exe) = speech_exe {
             let model_file = super::conversation::resolve_model_entry_file(&dir, spec);
-            let Ok(worker) =
-                SpeechCppWorker::spawn_as(&speech_exe, &model_file, "音色试听缓存程序")
-            else {
+            let is_cancelled = || {
+                weak.upgrade().is_none_or(|b| {
+                    b.tts_preview_warmer
+                        .0
+                        .lock()
+                        .is_ok_and(|st| st.is_blocked(spec.id))
+                })
+            };
+            let Ok(worker) = SpeechCppWorker::spawn_as_cancellable(
+                &speech_exe,
+                &model_file,
+                "音色试听缓存程序",
+                &is_cancelled,
+            ) else {
                 return;
             };
             let Some(guard) = register_runner(PreviewRunner::SpeechCpp(worker)) else {

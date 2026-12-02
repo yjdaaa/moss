@@ -126,10 +126,8 @@ export default function VoiceWakeWordCard() {
 
       <div className="wakeword-step">
         <div className="wakeword-step-head">
-          <span className="wakeword-step-no" aria-hidden="true">1</span>
           <div>
             <h3>选择唤醒词</h3>
-            <p>选一个预设，或自己填写显示文字和拼音。</p>
           </div>
           {saved && <span className="wakeword-current">已保存：<b>{saved.text}</b></span>}
         </div>
@@ -150,7 +148,6 @@ export default function VoiceWakeWordCard() {
                 <span>显示文字</span>
                 <input className="text-input" id="voice-wakeword-text" maxLength={16} value={draft.text}
                   onChange={(event) => { const text = event.target.value; setDraft((old) => applyWakeText(old, text, toPinyin)); }} />
-                <small>设备屏幕上显示的文字</small>
               </label>
               <label className="wakeword-field">
                 <span>拼音</span>
@@ -185,7 +182,6 @@ export default function VoiceWakeWordCard() {
 
       <div className="wakeword-step">
         <div className="wakeword-step-head">
-          <span className="wakeword-step-no" aria-hidden="true">2</span>
           <div>
             <h3>推送到设备（逐台确认）</h3>
             <p>需要 ESP32-S3、16 MB 闪存、小智固件 2.0.2 以上；推送期间不要断电。</p>

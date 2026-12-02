@@ -85,6 +85,7 @@ fn wait_before_retry(deadline: Instant, permit: &AtomicBool) -> bool {
 
 /// The approval is consumed and audited *before* the one possible request.
 /// Any uncertainty stays terminal, never triggering another send.
+#[cfg(test)]
 pub(crate) fn dispatch_approved(
     approval: &ApprovalService,
     approval_id: &str,
@@ -95,7 +96,31 @@ pub(crate) fn dispatch_approved(
     permit: &Arc<AtomicBool>,
     transport: &mut impl HomeControlTransport,
 ) -> Result<HomeDispatchResult, ApprovalError> {
-    if !plan.requires_dedicated_approval {
+    dispatch_approved_with_active(
+        approval,
+        approval_id,
+        device_id,
+        fingerprint,
+        catalog,
+        plan,
+        permit,
+        permit,
+        transport,
+    )
+}
+
+pub(crate) fn dispatch_approved_with_active(
+    approval: &ApprovalService,
+    approval_id: &str,
+    device_id: &str,
+    fingerprint: &str,
+    catalog: &HomeCatalog,
+    plan: &HomeControlPlan,
+    permit: &Arc<AtomicBool>,
+    active: &Arc<AtomicBool>,
+    transport: &mut impl HomeControlTransport,
+) -> Result<HomeDispatchResult, ApprovalError> {
+    if !plan.requires_dedicated_approval || !active.load(Ordering::Acquire) {
         return Err(ApprovalError::Mismatch);
     }
     catalog
@@ -112,6 +137,9 @@ pub(crate) fn dispatch_approved(
     .cloned()
     .ok_or(ApprovalError::Mismatch)?;
     if record.request.as_ref() != Some(&expected) || record.target_record != plan.entity_id {
+        return Err(ApprovalError::Mismatch);
+    }
+    if !active.load(Ordering::Acquire) {
         return Err(ApprovalError::Mismatch);
     }
     let consumed = approval.consume_home_control(
@@ -134,7 +162,10 @@ pub(crate) fn dispatch_approved(
         );
         return Err(ApprovalError::Mismatch);
     }
-    if !permit.load(Ordering::Acquire) || catalog.revalidate_plan(plan, permit).is_err() {
+    if !permit.load(Ordering::Acquire)
+        || !active.load(Ordering::Acquire)
+        || catalog.revalidate_plan(plan, permit).is_err()
+    {
         approval.record_outcome(
             approval_id,
             ApprovalOutcome {
@@ -151,6 +182,7 @@ pub(crate) fn dispatch_approved(
         .submit_once(&plan.service_path, &plan.body)
         .is_err()
         || !permit.load(Ordering::Acquire)
+        || !active.load(Ordering::Acquire)
     {
         HomeDispatchResult::ResultUnknown
     } else {
@@ -182,7 +214,10 @@ pub(crate) fn dispatch_approved(
         let deadline = Instant::now() + Duration::from_secs(3);
         if let Some(expected) = expected {
             for attempt in 0..3 {
-                if Instant::now() >= deadline || !permit.load(Ordering::Acquire) {
+                if Instant::now() >= deadline
+                    || !permit.load(Ordering::Acquire)
+                    || !active.load(Ordering::Acquire)
+                {
                     result = HomeDispatchResult::ResultUnknown;
                     break;
                 }
@@ -195,7 +230,10 @@ pub(crate) fn dispatch_approved(
                 let observed = transport.read_target_snapshot(&plan.entity_id, budget);
                 // Revocation can happen while HTTPS observation is pending.
                 // An old read success must not turn revoked work into Completed.
-                if !permit.load(Ordering::Acquire) || Instant::now() >= deadline {
+                if !permit.load(Ordering::Acquire)
+                    || !active.load(Ordering::Acquire)
+                    || Instant::now() >= deadline
+                {
                     result = HomeDispatchResult::ResultUnknown;
                     break;
                 }
@@ -205,7 +243,10 @@ pub(crate) fn dispatch_approved(
                         break;
                     }
                     Ok(_) => {
-                        if attempt < 2 && !wait_before_retry(deadline, permit) {
+                        if attempt < 2
+                            && (!active.load(Ordering::Acquire)
+                                || !wait_before_retry(deadline, permit))
+                        {
                             result = HomeDispatchResult::ResultUnknown;
                             break;
                         }

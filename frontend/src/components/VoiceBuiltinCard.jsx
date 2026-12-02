@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
-import { Lock, ChevronDown } from "lucide-react";
+import { ChevronDown } from "lucide-react";
 import VoiceContextCard from "./VoiceContextCard.jsx";
 import VoicePluginsCard from "./VoicePluginsCard.jsx";
 import VoiceSpeakerCard from "./VoiceSpeakerCard.jsx";
@@ -79,10 +79,6 @@ export function PrivateSettingsEntry({ status, active = true }) {
   }, [focusApprovals, opened]);
   return (
     <section className="voice-private-entry" aria-label="隐私与家居">
-      <div className="voice-private-entry-heading">
-        <Lock size={17} aria-hidden="true" />
-        <div><h3>你想让小智做什么？</h3><p>点开哪一项就设置哪一项，不用一次看完所有选项。</p></div>
-      </div>
       <div className="voice-private-tasks">
         {PRIVATE_TASKS.map(({ key, title, description }) => (
           <details key={key} className="voice-private-item" id={`voice-private-${key}-item`}

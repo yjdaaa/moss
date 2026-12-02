@@ -149,7 +149,7 @@ pub fn check_simulated_tool(
         }
         "agent_run_list" | "agent_run_detail" => Ok(()),
         "play_music" => Err("整体测试期间不播放音乐以免干扰后续测试".into()),
-        "get_weather" | "get_news" | "web_search" | "search_rag"
+        "get_weather" | "get_news" | "get_lunar" | "web_search" | "search_rag"
         | "end_conversation" | "stay_silent" => Ok(()),
         "voice_persona_tool" => Err("模拟轮次不允许修改说话角色设置".into()),
         "voice_timer_tool" => match action.as_deref() {

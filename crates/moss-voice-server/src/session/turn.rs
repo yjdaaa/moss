@@ -1367,7 +1367,11 @@ impl<'a> Session<'a> {
                 }
                 messages.push(ChatMessage::user(user));
                 messages.extend(tool_msgs);
-                if turn.simulated {
+                let effective_simulated = turn.simulated
+                    || self
+                        .shared
+                        .is_bench_window_active_for_session(self.device_id, self.session_id);
+                if effective_simulated {
                     append_history(
                         &mut self.history,
                         messages,
@@ -1406,7 +1410,11 @@ impl<'a> Session<'a> {
             && let Some(conversation) = &self.conversation
         {
             let messages = std::mem::take(&mut turn.pending_messages);
-            if turn.simulated {
+            let effective_simulated = turn.simulated
+                || self
+                    .shared
+                    .is_bench_window_active_for_session(self.device_id, self.session_id);
+            if effective_simulated {
                 // VA2 #3 模拟轮次仅保留在当前会话内存中支持多轮追问，绝不触发长期记忆、人物资料或用户档案提取。
                 append_history(
                     &mut self.history,
@@ -1898,7 +1906,11 @@ impl<'a> Session<'a> {
                 if let Some(heard) = heard::history_text(&reply_snapshot) {
                     messages.push(ChatMessage::assistant(heard));
                 }
-                if turn.simulated {
+                let effective_simulated = turn.simulated
+                    || self
+                        .shared
+                        .is_bench_window_active_for_session(self.device_id, self.session_id);
+                if effective_simulated {
                     // VA2 #3 被打断的模拟轮次同样不提交给按人记忆或长期记忆
                     append_history(
                         &mut self.history,

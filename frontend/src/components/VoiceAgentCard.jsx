@@ -218,7 +218,7 @@ export default function VoiceAgentCard({ active = true }) {
         </div>
       )}
       <div className="voice-hint voice-hint--warn">
-        仅在开启顶部「严格模式」后才可运行（防止代理触碰激光机）。CLI 仍可能读取目录外文件，请选专用工作目录，切勿指向 MOSS 数据或密钥目录。
+        CLI 仍可能读取工作目录外的文件，请指定专用工作目录，切勿指向 MOSS 数据或密钥目录。
       </div>
       {loadError && <div className="voice-hint voice-hint--bad" role="alert">{loadError}</div>}
       {loaded && saved.enabled && !info.strict_mode && (

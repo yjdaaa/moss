@@ -632,30 +632,61 @@ impl Tts for OpenAiTts {
 
 // ---------------------------------------------------------------- 大模型
 
+const MAX_SSE_LINE_BYTES: usize = 2 * 1024 * 1024;
+const MAX_SSE_EVENT_DATA_LINES: usize = 4096;
+const MAX_STREAM_TEXT_BYTES: usize = 512 * 1024;
+const MAX_TOOL_CALLS_PER_TURN: usize = 64;
+const MAX_TOOL_ARG_BYTES: usize = 256 * 1024;
+
 /// 服务器推送事件（SSE）解码：按行切分，收集 `data:` 字段，空行结束一个事件。
 #[derive(Default)]
 pub struct SseDecoder {
     pending: Vec<u8>,
     data: Vec<String>,
+    discard_current_line: bool,
 }
 
 impl SseDecoder {
     /// 送入一段字节，返回完整事件的 data（多行 data 以换行连接）。半个 UTF-8 字符留到下一段。
     pub fn push(&mut self, bytes: &[u8]) -> Vec<String> {
-        self.pending.extend_from_slice(bytes);
         let mut events = Vec::new();
-        while let Some(newline) = self.pending.iter().position(|byte| *byte == b'\n') {
-            let line: Vec<u8> = self.pending.drain(..=newline).collect();
-            let line = String::from_utf8_lossy(&line);
-            let line = line.trim_end_matches(['\n', '\r']);
-            if line.is_empty() {
-                if !self.data.is_empty() {
-                    events.push(self.data.join("\n"));
-                    self.data.clear();
+        let mut slice = bytes;
+        while !slice.is_empty() {
+            if self.discard_current_line {
+                if let Some(nl) = slice.iter().position(|b| *b == b'\n') {
+                    self.discard_current_line = false;
+                    slice = &slice[nl + 1..];
+                } else {
+                    break;
                 }
-            } else if let Some(value) = line.strip_prefix("data:") {
-                self.data
-                    .push(value.strip_prefix(' ').unwrap_or(value).to_owned());
+                continue;
+            }
+            if let Some(nl) = slice.iter().position(|b| *b == b'\n') {
+                self.pending.extend_from_slice(&slice[..=nl]);
+                slice = &slice[nl + 1..];
+                let line_bytes = std::mem::take(&mut self.pending);
+                let line = String::from_utf8_lossy(&line_bytes);
+                let line = line.trim_end_matches(['\n', '\r']);
+                if line.is_empty() {
+                    if !self.data.is_empty() {
+                        events.push(self.data.join("\n"));
+                        self.data.clear();
+                    }
+                } else if let Some(value) = line.strip_prefix("data:")
+                    && self.data.len() < MAX_SSE_EVENT_DATA_LINES
+                {
+                    self.data
+                        .push(value.strip_prefix(' ').unwrap_or(value).to_owned());
+                }
+            } else {
+                let remain = MAX_SSE_LINE_BYTES.saturating_sub(self.pending.len());
+                if slice.len() <= remain {
+                    self.pending.extend_from_slice(slice);
+                } else {
+                    self.pending.clear();
+                    self.discard_current_line = true;
+                }
+                break;
             }
         }
         events
@@ -779,7 +810,8 @@ impl StreamAccumulator {
                 .get("message")
                 .and_then(Value::as_str)
                 .unwrap_or("未知错误");
-            let short: String = message.chars().take(120).collect();
+            let scrubbed = crate::scrub_diagnostic_text(message);
+            let short: String = scrubbed.chars().take(120).collect();
             return Err(ProviderError::new(format!("大模型返回错误：{short}")));
         }
         if let Some(usage) = payload.get("usage").and_then(parse_usage) {
@@ -793,23 +825,34 @@ impl StreamAccumulator {
         let Some(delta) = delta else { return Ok(None) };
         if let Some(calls) = delta.get("tool_calls").and_then(Value::as_array) {
             for (position, call) in calls.iter().enumerate() {
-                let index = call
-                    .get("index")
-                    .and_then(Value::as_u64)
-                    .map(|index| index as usize)
-                    .unwrap_or(position);
+                let index = match call.get("index").and_then(Value::as_u64) {
+                    Some(raw) => usize::try_from(raw).unwrap_or(usize::MAX),
+                    None => position,
+                };
+                if index >= MAX_TOOL_CALLS_PER_TURN {
+                    return Err(ProviderError::new(format!(
+                        "大模型单轮返回的工具调用下标越界（index={index}，上限 {MAX_TOOL_CALLS_PER_TURN}）"
+                    )));
+                }
                 while self.calls.len() <= index {
                     self.calls.push(PartialCall::default());
                 }
                 let slot = &mut self.calls[index];
-                if let Some(id) = call.get("id").and_then(Value::as_str) {
+                if let Some(id) = call.get("id").and_then(Value::as_str)
+                    && slot.id.len() + id.len() <= 256
+                {
                     slot.id = id.to_owned();
                 }
                 if let Some(function) = call.get("function") {
-                    if let Some(name) = function.get("name").and_then(Value::as_str) {
+                    if let Some(name) = function.get("name").and_then(Value::as_str)
+                        && slot.name.len() + name.len() <= 256
+                    {
                         slot.name.push_str(name);
                     }
                     if let Some(arguments) = function.get("arguments").and_then(Value::as_str) {
+                        if slot.arguments.len() + arguments.len() > MAX_TOOL_ARG_BYTES {
+                            return Err(ProviderError::new("大模型返回的工具参数体积超出安全上限"));
+                        }
                         slot.arguments.push_str(arguments);
                     }
                 }
@@ -817,6 +860,9 @@ impl StreamAccumulator {
         }
         match delta.get("content").and_then(Value::as_str) {
             Some(text) if !text.is_empty() => {
+                if self.text.len() + text.len() > MAX_STREAM_TEXT_BYTES {
+                    return Err(ProviderError::new("大模型单轮返回的正文长度超出安全上限"));
+                }
                 self.text.push_str(text);
                 Ok(Some(text.to_owned()))
             }

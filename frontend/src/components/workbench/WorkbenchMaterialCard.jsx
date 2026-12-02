@@ -12,6 +12,7 @@ import { WbCard } from "../WorkbenchCanvas.jsx";
 export function WorkbenchMaterialCard({
   activeTool,
   textStyle,
+  imageEngravingMode = "raster",
   materials,
   selectedMaterial,
   setSelectedMaterial,
@@ -53,7 +54,7 @@ export function WorkbenchMaterialCard({
               <button
                 className="btn btn-ghost wb-btn-3"
                 onClick={async () => {
-                  const recMode = materialRecommendationModes({ activeTool, textStyle });
+                  const recMode = materialRecommendationModes({ activeTool, textStyle, imageEngravingMode });
                   let existingThicknesses;
                   let fullThickList = availableThicknesses;
                   try {

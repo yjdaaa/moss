@@ -527,10 +527,20 @@ impl ApiService {
                 .uncertain_jobs
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
-            let launching = self
+            let mut launching = self
                 .launching_workflows
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let active_ids: Vec<String> = launching.active.keys().cloned().collect();
+            for workflow_id in active_ids {
+                let next = launching
+                    .cancel_epochs
+                    .get(&workflow_id)
+                    .copied()
+                    .unwrap_or(0)
+                    .wrapping_add(1);
+                launching.cancel_epochs.insert(workflow_id, next);
+            }
             for token in launching.active.values() {
                 token.cancel();
             }

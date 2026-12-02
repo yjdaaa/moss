@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { FlaskConical, Plus, Trash2 } from "lucide-react";
 import { showConfirm } from "../appDialog.js";
 import { voiceApi } from "../voiceApi.js";
@@ -39,6 +39,7 @@ export default function VoiceVisionCard() {
   const [loadError, setLoadError] = useState("");
   const [result, setResult] = useState(null);
   const [testResult, setTestResult] = useState(null);
+  const lastPresetSnapshotRef = useRef("");
 
   const selectedProfile = !creatingNew ? profiles.find((p) => p.id === editingId) || null : null;
   const baselineConfig = {
@@ -82,6 +83,7 @@ export default function VoiceVisionCard() {
       model: editProf ? editProf.model || "" : nextSaved.model || "",
     };
     setProfiles(nextProfiles);
+    lastPresetSnapshotRef.current = "";
     setCreatingNew(false);
     setEditingId(targetEditPid);
     setProfileName(editProf?.name || "");
@@ -163,12 +165,14 @@ export default function VoiceVisionCard() {
   const selectVisionProfile = async (prof) => {
     if (!creatingNew && prof.id === editingId && isCloudSource) return;
     if (hasUnsavedProfileInput && !(await confirmDiscard())) return;
+    lastPresetSnapshotRef.current = "";
     applySelectedVisionProfile(prof, false);
   };
 
   const startNewVisionProfile = async () => {
     if (profiles.length >= 16) return;
     if (hasUnsavedProfileInput && !(await confirmDiscard())) return;
+    lastPresetSnapshotRef.current = "";
     const nextId = profiles.length === 0 ? "default" : generateProfileId("vis");
     setCreatingNew(profiles.length > 0);
     setEditingId(nextId);
@@ -187,6 +191,7 @@ export default function VoiceVisionCard() {
   };
 
   const cancelNewVisionProfile = () => {
+    lastPresetSnapshotRef.current = "";
     const fallback = profiles.find((p) => p.id === (config.active_profile || saved.active_profile)) || profiles[0];
     if (fallback) {
       applySelectedVisionProfile(fallback, false);
@@ -197,26 +202,48 @@ export default function VoiceVisionCard() {
 
   const applyVisionPreset = async (preset) => {
     if (presetsDisabledAtLimit) return;
-    if (hasUnsavedProfileInput && !(await confirmDiscard())) return;
+    const currentPresetSnap = JSON.stringify({
+      name: profileName,
+      url: config.url,
+      model: config.model,
+      keyChange,
+      keyValue,
+    });
+    const untouchedPreset =
+      Boolean(lastPresetSnapshotRef.current) && currentPresetSnap === lastPresetSnapshotRef.current;
+    if (hasUnsavedProfileInput && !untouchedPreset && !(await confirmDiscard())) return;
     const isCustom = preset.id === "custom";
     let targetPid = editingId || "default";
+    let nextKeyChange = keyChange;
     if (!creatingNew && selectedProfile) {
       targetPid = generateProfileId("vis");
       setCreatingNew(true);
       setEditingId(targetPid);
+      nextKeyChange = "set";
       setKeyChange("set");
       setKeyValue("");
     } else if (creatingNew || !effectiveHasKey) {
+      nextKeyChange = "set";
       setKeyChange("set");
       setKeyValue("");
     }
-    setProfileName(isCustom ? "" : preset.name || "");
+    const nextName = isCustom ? "" : preset.name || "";
+    const nextUrl = isCustom ? "" : preset.url || "";
+    const nextModel = preset.model || "";
+    lastPresetSnapshotRef.current = JSON.stringify({
+      name: nextName,
+      url: nextUrl,
+      model: nextModel,
+      keyChange: nextKeyChange,
+      keyValue: "",
+    });
+    setProfileName(nextName);
     setConfig((current) => ({
       ...current,
       use_dialog_llm: false,
       local_model: "",
-      url: isCustom ? "" : preset.url || "",
-      model: preset.model || "",
+      url: nextUrl,
+      model: nextModel,
     }));
     setResult(null);
     setTestResult(null);

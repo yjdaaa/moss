@@ -10,7 +10,7 @@ mod voice_home;
 
 use crate::voice_home::{AllowedEntity, HomeAction, HomeCatalog, HomeControlPlan, HomePolicy};
 use crate::voice_home::{
-    approved::{HomeControlTransport, dispatch_approved},
+    approved::{HomeControlTransport, dispatch_approved_with_active},
     https_transport::HttpsHomeTransport,
 };
 use laser_api::ApiService;
@@ -44,6 +44,7 @@ struct Pending {
     session: String,
     permit: Arc<AtomicBool>,
     active: Arc<AtomicBool>,
+    approving: Arc<AtomicBool>,
     fingerprint: String,
     plan: HomeControlPlan,
 }
@@ -344,6 +345,9 @@ impl HomeControlCoordinator {
         let service = ApprovalService::new(host.db.clone());
         let mut pending = self.pending.lock().map_err(|_| "home_unavailable")?;
         pending.retain(|id, item| {
+            if item.approving.load(Ordering::Acquire) {
+                return true;
+            }
             let keep = item.permit.load(Ordering::Acquire)
                 && item.active.load(Ordering::Acquire)
                 && service
@@ -387,6 +391,7 @@ impl HomeControlCoordinator {
                 session: session.into(),
                 permit,
                 active: Arc::new(AtomicBool::new(true)),
+                approving: Arc::new(AtomicBool::new(false)),
                 fingerprint,
                 plan,
             },
@@ -397,31 +402,36 @@ impl HomeControlCoordinator {
         let Some(host) = self.host() else {
             return false;
         };
-        let record_pending = ApprovalService::new(host.db.clone())
-            .get(id)
-            .is_ok_and(|r| r.status == ApprovalStatus::Pending && r.expires_at > now());
-        if !record_pending {
-            let _ = self.invalidate_request(id);
-            return false;
-        }
-        let Ok(profile) = self.profile() else {
-            return false;
-        };
         let item = {
-            let Ok(mut pending) = self.pending.lock() else {
+            let Ok(pending) = self.pending.lock() else {
                 return false;
             };
             let Some(item) = pending.get(id).cloned() else {
                 return false;
             };
-            if !item.permit.load(Ordering::Acquire) || !item.active.load(Ordering::Acquire) {
-                if let Some(removed) = pending.remove(id) {
-                    removed.active.store(false, Ordering::Release);
-                }
+            if item.approving.load(Ordering::Acquire) {
                 return false;
             }
             item
         };
+        let record_pending = ApprovalService::new(host.db.clone())
+            .get(id)
+            .is_ok_and(|r| r.status == ApprovalStatus::Pending && r.expires_at > now());
+        if !record_pending {
+            if !item.approving.load(Ordering::Acquire) {
+                let _ = self.invalidate_request(id);
+            }
+            return false;
+        }
+        let Ok(profile) = self.profile() else {
+            return false;
+        };
+        if !item.permit.load(Ordering::Acquire) || !item.active.load(Ordering::Acquire) {
+            if !item.approving.load(Ordering::Acquire) {
+                let _ = self.invalidate_request(id);
+            }
+            return false;
+        }
         item.fingerprint == Self::fingerprint(&profile)
             && host
                 .api_service
@@ -433,24 +443,57 @@ impl HomeControlCoordinator {
         }
         let host = self.host().ok_or("home_disabled")?;
         let service = ApprovalService::new(host.db.clone());
+        let item = {
+            let pending = self.pending.lock().map_err(|_| "home_unavailable")?;
+            let Some(item) = pending.get(id).cloned() else {
+                let _ = self.profile()?;
+                return Err("home_approval_unavailable");
+            };
+            if item
+                .approving
+                .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+                .is_err()
+            {
+                return Err("home_conflict");
+            }
+            item
+        };
+        struct ApprovingGuard<'a> {
+            coord: &'a HomeControlCoordinator,
+            id: &'a str,
+            approving: Arc<AtomicBool>,
+            remove_on_drop: bool,
+        }
+        impl Drop for ApprovingGuard<'_> {
+            fn drop(&mut self) {
+                if self.remove_on_drop {
+                    if let Ok(mut pending) = self.coord.pending.lock() {
+                        pending.remove(self.id);
+                    }
+                } else {
+                    self.approving.store(false, Ordering::Release);
+                }
+            }
+        }
+        let mut guard = ApprovingGuard {
+            coord: self,
+            id,
+            approving: item.approving.clone(),
+            remove_on_drop: false,
+        };
         if !service
             .get(id)
             .is_ok_and(|r| r.status == ApprovalStatus::Pending && r.expires_at > now())
         {
-            self.invalidate_request(id)?;
+            guard.remove_on_drop = true;
+            item.active.store(false, Ordering::Release);
             let _ = self.profile()?;
             return Err("home_approval_unavailable");
         }
-        let item = self
-            .pending
-            .lock()
-            .map_err(|_| "home_unavailable")?
-            .get(id)
-            .cloned()
-            .ok_or("home_approval_unavailable")?;
         let profile = self.profile()?;
         if !item.permit.load(Ordering::Acquire) || !item.active.load(Ordering::Acquire) {
-            self.invalidate_request(id)?;
+            guard.remove_on_drop = true;
+            item.active.store(false, Ordering::Release);
             return Err("home_conflict");
         }
         if Self::fingerprint(&profile) != item.fingerprint
@@ -548,17 +591,20 @@ impl HomeControlCoordinator {
                 .get(id)
                 .is_ok_and(|r| r.status == ApprovalStatus::Pending && r.expires_at > now())
             {
-                let _ = self.invalidate_request(id);
+                guard.remove_on_drop = true;
+                item.active.store(false, Ordering::Release);
             }
             return Err("home_approval_failed");
         }
-        let result = dispatch_approved(
+        guard.remove_on_drop = true;
+        let result = dispatch_approved_with_active(
             &service,
             id,
             &item.device,
             &item.fingerprint,
             &catalog,
             &item.plan,
+            &item.permit,
             &item.active,
             &mut Guarded {
                 network: network.as_mut(),
@@ -566,11 +612,11 @@ impl HomeControlCoordinator {
                 send_fence: &self.send_fence,
             },
         );
-        self.pending
-            .lock()
-            .map_err(|_| "home_unavailable")?
-            .remove(id);
-        result.map_err(|_| "home_approval_failed")?;
+        if result.is_err() {
+            let _ = service.cancel_home_control(id, &current);
+            return Err("home_approval_failed");
+        }
+        drop(guard);
         let record = service.get(id).map_err(|_| "home_unavailable")?;
         Ok(json!({"approval_id":id,"status":record.status.as_str(),"outcome":record.outcome}))
     }
@@ -618,6 +664,7 @@ mod tests {
                 session: "fake-session".into(),
                 permit: voice,
                 active,
+                approving: Arc::new(AtomicBool::new(false)),
                 fingerprint: "fake".into(),
                 plan,
             },

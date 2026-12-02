@@ -29,6 +29,7 @@ pub struct LocalVisionServer {
     port: u16,
     accelerator: DetectedAccelerator,
     child: Child,
+    reaped: bool,
     _job: Option<JobHandle>,
     log: LlamaLog,
 }
@@ -124,11 +125,18 @@ impl LocalVisionServer {
         cmd.stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::piped());
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt;
+            cmd.process_group(0);
+        }
         configure_no_window(&mut cmd);
         let mut child = cmd
             .spawn()
             .map_err(|e| format!("启动本地视觉推理进程失败：{e}"))?;
         let job = JobHandle::for_child(&child);
+        #[cfg(unix)]
+        let pgid = i32::try_from(child.id()).unwrap_or(0);
         let log = LlamaLog::default();
         if let Some(stderr) = child.stderr.take() {
             log.drain(stderr);
@@ -144,6 +152,12 @@ impl LocalVisionServer {
         let deadline = Instant::now() + base_timeout * factor;
         loop {
             if cancelled() {
+                #[cfg(unix)]
+                if pgid > 1 {
+                    unsafe {
+                        let _ = libc::kill(-pgid, libc::SIGKILL);
+                    }
+                }
                 let _ = child.kill();
                 let _ = child.wait();
                 return Err("本地视觉模型启动已取消".into());
@@ -163,6 +177,12 @@ impl LocalVisionServer {
                 break;
             }
             if Instant::now() >= deadline {
+                #[cfg(unix)]
+                if pgid > 1 {
+                    unsafe {
+                        let _ = libc::kill(-pgid, libc::SIGKILL);
+                    }
+                }
                 let _ = child.kill();
                 let _ = child.wait();
                 return Err(with_log_hint(
@@ -177,6 +197,7 @@ impl LocalVisionServer {
             port,
             accelerator,
             child,
+            reaped: false,
             _job: job,
             log,
         })
@@ -197,12 +218,18 @@ impl LocalVisionServer {
 
     /// 推理进程是否还活着；意外退出时返回最近的错误输出。
     pub fn check_alive(&mut self) -> Result<(), String> {
+        if self.reaped {
+            return Err(with_log_hint("本地视觉推理进程已退出".into(), &self.log));
+        }
         match self.child.try_wait() {
             Ok(None) => Ok(()),
-            Ok(Some(status)) => Err(with_log_hint(
-                format!("本地视觉推理进程已退出（状态码 {:?}）", status.code()),
-                &self.log,
-            )),
+            Ok(Some(status)) => {
+                self.reaped = true;
+                Err(with_log_hint(
+                    format!("本地视觉推理进程已退出（状态码 {:?}）", status.code()),
+                    &self.log,
+                ))
+            }
             Err(error) => Err(format!("无法确认本地视觉推理进程状态：{error}")),
         }
     }
@@ -210,8 +237,21 @@ impl LocalVisionServer {
 
 impl Drop for LocalVisionServer {
     fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        if !self.reaped {
+            #[cfg(unix)]
+            if let Ok(pgid) = i32::try_from(self.child.id())
+                && pgid > 1
+            {
+                // SAFETY: `self.reaped == false` guarantees `child` has not been waitpid-reaped yet,
+                // so the kernel cannot have recycled `pgid` to an unrelated process group.
+                unsafe {
+                    let _ = libc::kill(-pgid, libc::SIGKILL);
+                }
+            }
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+            self.reaped = true;
+        }
     }
 }
 

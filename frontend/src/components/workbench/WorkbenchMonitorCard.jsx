@@ -119,7 +119,7 @@ export function WorkbenchMonitorCard({
   };
   return (
     <WbCard id="monitor" className="hud-card ob-card ob-monitor" label="加工监视舱">
-      <FoldHeader id="wb-monitor" title="加工监视舱" n={4} />
+      <FoldHeader id="wb-monitor" title="加工监视舱" />
         <WorkbenchHeadJogPanel
           connectionForm={connectionForm}
           connectionStatus={connectionStatus}
@@ -205,7 +205,11 @@ export function WorkbenchMonitorCard({
             <div className="toolpath-item">
               <span className="toolpath-label"><Clock size={11} aria-hidden="true" /> 预估耗时</span>
               <span className="toolpath-value wb-text-5">
-                {timeEstimate ? `${timeEstimate.estimated_seconds}s（${timeEstimate.estimated_minutes} 分钟）` : "—"}
+                {timeEstimate
+                  ? Number(timeEstimate.estimated_seconds) < 60
+                    ? `约 ${Math.max(1, Math.round(Number(timeEstimate.estimated_seconds)))} 秒`
+                    : `约 ${timeEstimate.estimated_minutes} 分钟（${Math.round(Number(timeEstimate.estimated_seconds))}s）`
+                  : "—"}
               </span>
             </div>
           </div>

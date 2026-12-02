@@ -223,10 +223,19 @@ pub(crate) fn gzip(data: &[u8]) -> Result<Vec<u8>, ProviderError> {
         .map_err(|_| ProviderError::new("音频压缩失败"))
 }
 
+const MAX_GUNZIP_BYTES: u64 = 16 * 1024 * 1024;
+
 pub(crate) fn gunzip(data: &[u8]) -> std::io::Result<Vec<u8>> {
-    let mut decoder = flate2::read::GzDecoder::new(data);
+    let decoder = flate2::read::GzDecoder::new(data);
+    let mut limited = decoder.take(MAX_GUNZIP_BYTES + 1);
     let mut buffer = Vec::new();
-    decoder.read_to_end(&mut buffer)?;
+    limited.read_to_end(&mut buffer)?;
+    if buffer.len() as u64 > MAX_GUNZIP_BYTES {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "解压后体积超出安全上限",
+        ));
+    }
     Ok(buffer)
 }
 

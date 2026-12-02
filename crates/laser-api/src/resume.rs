@@ -1,6 +1,7 @@
 pub(crate) struct ResumePlan {
     pub(crate) preamble: Vec<String>,
     pub(crate) modal_spindle_s: Option<f64>,
+    pub(crate) modal_arc_mode: Option<&'static str>,
     pub(crate) resume_in_cut_motion: bool,
     pub(crate) requires_physical_origin: bool,
 }
@@ -16,9 +17,32 @@ pub(crate) fn parse_mpos_value(val: Option<&serde_json::Value>) -> Option<(f64, 
     (x.is_finite() && y.is_finite() && z.is_finite()).then_some((x, y, z))
 }
 
+fn strip_gcode_comments(line: &str) -> String {
+    let mut out = String::with_capacity(line.len());
+    let mut paren_depth: usize = 0;
+    for ch in line.chars() {
+        if ch == ';' && paren_depth == 0 {
+            break;
+        }
+        if ch == '(' {
+            paren_depth = paren_depth.saturating_add(1);
+            continue;
+        }
+        if ch == ')' {
+            paren_depth = paren_depth.saturating_sub(1);
+            continue;
+        }
+        if paren_depth == 0 {
+            out.push(ch);
+        }
+    }
+    out
+}
+
 fn parse_gcode_words(line: &str) -> Vec<(char, f64)> {
-    let trimmed = line.trim();
-    if trimmed.is_empty() || trimmed.starts_with('$') || trimmed.starts_with(';') {
+    let cleaned = strip_gcode_comments(line);
+    let trimmed = cleaned.trim();
+    if trimmed.is_empty() || trimmed.starts_with('$') {
         return Vec::new();
     }
     let bytes = trimmed.as_bytes();
@@ -276,6 +300,7 @@ pub(crate) fn build_resume_plan(
     }
 
     let modal_spindle_s = (spindle_mode != "M5" && last_s > 0.0).then_some(last_s);
+    let modal_arc_mode = matches!(motion_mode, "G2" | "G3").then_some(motion_mode);
     let requires_physical_origin = has_g92_x
         || has_g92_y
         || (!known_work_x && phys_x.abs() > 1e-4)
@@ -283,21 +308,56 @@ pub(crate) fn build_resume_plan(
     ResumePlan {
         preamble,
         modal_spindle_s,
+        modal_arc_mode,
         resume_in_cut_motion: motion_mode != "G0",
         requires_physical_origin,
     }
 }
 
-/// 当断点前处于 M3/M4 且有非零模态 `S`，而续雕起始切割行依赖模态 `S`（未显式写 `S`）时，
-/// 在首条切割运动行补上模态 `S`，既不增加行数也不在静止期出光。
+fn append_before_semicolon_comment(line: &mut String, suffix: &str) {
+    let mut paren_depth: usize = 0;
+    let mut semi_byte = None;
+    for (idx, ch) in line.char_indices() {
+        if ch == '(' {
+            paren_depth = paren_depth.saturating_add(1);
+        } else if ch == ')' {
+            paren_depth = paren_depth.saturating_sub(1);
+        } else if ch == ';' && paren_depth == 0 {
+            semi_byte = Some(idx);
+            break;
+        }
+    }
+    if let Some(semi_idx) = semi_byte {
+        let before = line[..semi_idx].trim_end();
+        let comment = &line[semi_idx..];
+        *line = format!("{before}{suffix} {comment}");
+    } else {
+        line.push_str(suffix);
+    }
+}
+
+/// 当断点前处于 M3/M4 且有非零模态 `S`（或处于 `G2`/`G3` 模态圆弧）时，
+/// 在续雕起始运动行补回模态圆弧字与模态 `S`（插入在行尾 `;` 注释之前），既不增加行数也不在静止期出光。
+#[cfg(test)]
 pub(crate) fn apply_modal_spindle_to_remaining(
     remaining: &mut [String],
     modal_s: Option<f64>,
+    in_cut_motion: bool,
+) {
+    apply_resume_modals_to_remaining(remaining, modal_s, None, in_cut_motion);
+}
+
+pub(crate) fn apply_resume_modals_to_remaining(
+    remaining: &mut [String],
+    modal_s: Option<f64>,
+    mut modal_arc: Option<&str>,
     mut in_cut_motion: bool,
 ) {
-    let Some(s_val) = modal_s else {
+    if modal_s.is_none() && modal_arc.is_none() {
         return;
-    };
+    }
+    let mut need_s = modal_s;
+    let mut in_arc_motion = modal_arc.is_some();
     for line in remaining.iter_mut() {
         let words = parse_gcode_words(line);
         if words.is_empty() {
@@ -306,29 +366,89 @@ pub(crate) fn apply_modal_spindle_to_remaining(
         let mut has_s = false;
         let mut has_m5 = false;
         let mut has_xy = false;
+        let mut has_arc_offset = false;
+        let mut explicit_motion = false;
+        let mut non_modal_or_offset = false;
         for &(letter, val) in &words {
             match letter {
                 'S' => has_s = true,
-                'M' if val.round() as i32 == 5 => has_m5 = true,
-                'G' => match val.round() as i32 {
-                    0 if (val - 0.0).abs() < 1e-4 => in_cut_motion = false,
-                    1..=3 if (val - val.round()).abs() < 1e-4 => in_cut_motion = true,
-                    _ => {}
-                },
+                'M' if (val - 5.0).abs() < 1e-4 => has_m5 = true,
+                'G' => {
+                    if (val - 92.0).abs() < 1e-4
+                        || (val - 92.1).abs() < 1e-4
+                        || (val - 92.2).abs() < 1e-4
+                        || (val - 92.3).abs() < 1e-4
+                        || (val - 28.1).abs() < 1e-4
+                        || (val - 30.1).abs() < 1e-4
+                    {
+                        non_modal_or_offset = true;
+                    } else {
+                        let code = val.round() as i32;
+                        if (val - f64::from(code)).abs() < 1e-4 {
+                            match code {
+                                0 => {
+                                    in_cut_motion = false;
+                                    in_arc_motion = false;
+                                    explicit_motion = true;
+                                    modal_arc = None;
+                                }
+                                1 => {
+                                    in_cut_motion = true;
+                                    in_arc_motion = false;
+                                    explicit_motion = true;
+                                    modal_arc = None;
+                                }
+                                2 | 3 => {
+                                    in_cut_motion = true;
+                                    in_arc_motion = true;
+                                    explicit_motion = true;
+                                    modal_arc = None;
+                                }
+                                4 | 10 | 28 | 30 | 53 => non_modal_or_offset = true,
+                                _ => {}
+                            }
+                        }
+                    }
+                }
                 'X' | 'Y' => has_xy = true,
+                'I' | 'J' | 'R' => has_arc_offset = true,
                 _ => {}
             }
         }
-        if has_m5 || has_s {
-            break;
+        if non_modal_or_offset {
+            if has_m5 || has_s {
+                need_s = None;
+            }
+            if need_s.is_none() && modal_arc.is_none() {
+                break;
+            }
+            continue;
         }
-        if in_cut_motion && has_xy {
+        if let Some(arc) = modal_arc
+            && !explicit_motion
+            && (has_xy || has_arc_offset)
+        {
+            let trimmed_start = line.trim_start();
+            let leading_ws = &line[..line.len() - trimmed_start.len()];
+            *line = format!("{leading_ws}{arc} {trimmed_start}");
+            modal_arc = None;
+            in_arc_motion = true;
+        }
+        if has_m5 || has_s {
+            need_s = None;
+        } else if let Some(s_val) = need_s
+            && in_cut_motion
+            && (has_xy || (in_arc_motion && has_arc_offset))
+        {
             let formatted_s = if (s_val - s_val.round()).abs() < 1e-6 {
                 format!("{}", s_val.round() as i64)
             } else {
                 format!("{s_val:.3}")
             };
-            line.push_str(&format!(" S{formatted_s}"));
+            append_before_semicolon_comment(line, &format!(" S{formatted_s}"));
+            need_s = None;
+        }
+        if need_s.is_none() && modal_arc.is_none() {
             break;
         }
     }

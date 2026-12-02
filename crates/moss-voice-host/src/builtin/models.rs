@@ -1030,13 +1030,9 @@ impl BuiltinVoice {
             .lifecycle
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        // n74：删正在用的本地视觉模型前先停掉它的推理进程（Windows 上运行中的文件删不掉）
-        if self
-            .local_vision
-            .launch()
-            .is_some_and(|launch| launch.model == id)
-        {
-            self.local_vision.configure(None);
+        // n74：删正在用或正在后台加载的本地视觉模型前先停掉并等待推理进程回收（Windows 上运行中的文件删不掉）
+        if local_models::spec_of(id, ModelKind::Vision).is_some() {
+            self.local_vision.stop_for_model_delete(id);
         }
         if id == "campplus_sv_zh_cn_16k_common"
             && self
@@ -1175,6 +1171,8 @@ impl BuiltinVoice {
             && input.kind != ProviderKind::GptSovits
             && (input.profile_id.trim().is_empty()
                 || input.profile_id.trim() == moss_voice::settings::DEFAULT_PROFILE_ID)
+            && let Some(legacy_saved) = settings.builtin_models.get(section)
+            && moss_voice::models::saved_provider_matches_input(section, legacy_saved, input)
             && let Some(own) = db
                 .get_secret(builtin_secret_name(section))
                 .map_err(db_failure)?

@@ -331,14 +331,19 @@ fn try_mask_auth_scheme(chars: &[char], lower: &[char], index: usize) -> Option<
 }
 
 fn try_mask_kv_or_label(chars: &[char], lower: &[char], index: usize) -> Option<(usize, String)> {
-    const STRONG_MARKERS: [&str; 12] = [
+    const STRONG_MARKERS: [&str; 17] = [
+        "x-api-access-key",
         "client_secret",
         "private_key",
         "access_token",
         "authorization",
+        "access_key",
+        "access-key",
         "api_key",
         "api-key",
         "apikey",
+        "app_key",
+        "app-key",
         "password",
         "passwd",
         "secret",

@@ -258,12 +258,16 @@ impl EdgeTts {
                     break;
                 }
                 WsMessage::Ping(payload) => {
-                    let _ = ws.send(WsMessage::Pong(payload)).await;
+                    let _ = tokio::time::timeout(
+                        Duration::from_secs(3),
+                        ws.send(WsMessage::Pong(payload)),
+                    )
+                    .await;
                 }
                 WsMessage::Pong(_) | WsMessage::Frame(_) => {}
             }
         }
-        let _ = ws.close(None).await;
+        let _ = tokio::time::timeout(Duration::from_secs(2), ws.close(None)).await;
 
         if audio_bytes.is_empty() {
             let reason = if saw_turn_end {

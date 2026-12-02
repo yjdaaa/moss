@@ -15,21 +15,26 @@ const hintStyle = { fontSize: "12px", color: "var(--ink-dim)", marginBottom: "10
  * - 电脑上：开关“允许手机连接”、显示本机地址、生成配对码；
  * - 手机 App 上：填写电脑地址连接 / 断开回到本机模式。
  */
-export function PhoneLinkSection({ canEdit = true }) {
+export function PhoneLinkSection({ canEdit = true, onDraftChange = null }) {
   const inApp = typeof window !== "undefined" && Boolean(window.__TAURI__?.core?.invoke);
   if (isRemoteMode()) return <RemoteConnectedPanel />;
   if (inApp && isAndroidDevice()) return <ConnectToComputerPanel />;
   if (!canEdit) return null;
-  return <ComputerHostPanel />;
+  return <ComputerHostPanel onDraftChange={onDraftChange} />;
 }
 
 /** 电脑端：本面板依赖仅本机可用的 `/api/system/lan-info`，拿不到（局域网浏览器访问）时不显示。 */
-function ComputerHostPanel() {
+function ComputerHostPanel({ onDraftChange = null }) {
   const [info, setInfo] = useState(null);
   const [busy, setBusy] = useState(false);
   const [code, setCode] = useState(null);
   const [staticPinInput, setStaticPinInput] = useState("");
   const [pinStatus, setPinStatus] = useState("");
+
+  useEffect(() => {
+    onDraftChange?.(Boolean(staticPinInput.trim()));
+    return () => onDraftChange?.(false);
+  }, [staticPinInput, onDraftChange]);
 
   const load = async () => {
     const res = await getJson("/api/system/lan-info");
@@ -192,6 +197,13 @@ function ComputerHostPanel() {
                 maxLength={6}
                 value={staticPinInput}
                 onChange={(e) => setStaticPinInput(e.target.value.replace(/\D/g, ""))}
+                onKeyDown={(e) => {
+                  if (e.isComposing || e.keyCode === 229) return;
+                  if (e.key === "Enter" && !busy && staticPinInput.length === 6) {
+                    e.preventDefault();
+                    void saveStaticPin();
+                  }
+                }}
                 className="text-input phone-link-field"
                 style={{ maxWidth: "210px" }}
                 placeholder={info.static_pin_set ? "输入新 6 位数字可修改" : "例如 888888"}

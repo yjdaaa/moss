@@ -33,7 +33,7 @@ export function builtinSetupChecklist(mode, builtinStatus) {
   const steps = [
     {
       key: "service",
-      num: "①",
+      num: "1",
       label: "启动内置服务",
       done: serviceDone,
       tab: "service",
@@ -42,7 +42,7 @@ export function builtinSetupChecklist(mode, builtinStatus) {
     },
     {
       key: "models",
-      num: "②",
+      num: "2",
       label: "配好识别/对话/合成模型",
       done: modelsDone,
       tab: "models",
@@ -51,7 +51,7 @@ export function builtinSetupChecklist(mode, builtinStatus) {
     },
     {
       key: "device",
-      num: "③",
+      num: "3",
       label: "USB 配网并允许设备",
       done: hasAllowedDevice,
       tab: "devices",

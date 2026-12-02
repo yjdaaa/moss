@@ -80,6 +80,7 @@ struct CachedBenchWorker {
 pub(super) struct DesktopTtsBenchControl {
     builtin: Weak<BuiltinVoice>,
     worker: Mutex<Option<CachedBenchWorker>>,
+    stopping: std::sync::atomic::AtomicBool,
 }
 
 impl DesktopTtsBenchControl {
@@ -87,6 +88,7 @@ impl DesktopTtsBenchControl {
         Self {
             builtin,
             worker: Mutex::new(None),
+            stopping: std::sync::atomic::AtomicBool::new(false),
         }
     }
 
@@ -99,6 +101,8 @@ impl DesktopTtsBenchControl {
     }
 
     pub(super) fn stop_cached_worker(&self) -> bool {
+        self.stopping
+            .store(true, std::sync::atomic::Ordering::SeqCst);
         self.worker
             .lock()
             .ok()
@@ -335,7 +339,10 @@ impl DesktopTtsBenchControl {
                     &voice_dir,
                     backend,
                     "离线合成横评程序",
-                    &|| preview_guard.is_cancelled(),
+                    &|| {
+                        preview_guard.is_cancelled()
+                            || self.stopping.load(std::sync::atomic::Ordering::SeqCst)
+                    },
                 )
                 .map_err(|e| {
                     DebugTtsBenchError::new(500, "local_tts_load_failed", format!("加载失败：{e}"))
@@ -354,7 +361,10 @@ impl DesktopTtsBenchControl {
                     &exe,
                     &model_file,
                     "离线合成横评程序",
-                    &|| preview_guard.is_cancelled(),
+                    &|| {
+                        preview_guard.is_cancelled()
+                            || self.stopping.load(std::sync::atomic::Ordering::SeqCst)
+                    },
                 )
                 .map_err(|e| {
                     DebugTtsBenchError::new(500, "local_tts_load_failed", format!("加载失败：{e}"))

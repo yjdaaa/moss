@@ -16,6 +16,7 @@ import {
   wizardMaterialKey,
   wizardStepsForThickness,
   patternSaveTarget,
+  wizardPatternMatchesSelection,
   resolveOpenWizardStep,
   resolveWizardExpanded,
   toggleWizardStep,
@@ -85,7 +86,12 @@ export function CalibrationWizard({
   const [note, setNote] = useState("");
 
   const label = `${material || "未选材料"} · ${thickness === "surface" ? "表面通用" : `${thickness || "-"}mm`}`;
-  const pattern = patternPreview?.wizard_pattern && patternPreview.test_type === active ? patternPreview : null;
+  const pattern =
+    patternPreview?.wizard_pattern &&
+    patternPreview.test_type === active &&
+    wizardPatternMatchesSelection(patternPreview, material, thickness)
+      ? patternPreview
+      : null;
 
   useEffect(() => {
     if (active !== "time") return undefined;

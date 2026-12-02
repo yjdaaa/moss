@@ -474,6 +474,7 @@ impl<T: DeviceTransport> DeviceConnection<T> {
     }
 
     /// 可取消版 [`Self::disable_auto_report`]；未取消时返回 `true`，命中取消时跳过或中止并返回 `false`。
+    /// 用于未进入流式发送前的尽力清理；流式正常收尾请用 [`Self::disable_auto_report_checked`]。
     pub fn disable_auto_report_cancellable(&mut self, cancel: Option<&CancellationToken>) -> bool {
         if cancel.is_some_and(CancellationToken::is_cancelled) {
             return false;
@@ -510,6 +511,72 @@ impl<T: DeviceTransport> DeviceConnection<T> {
             }
         }
         !cancel.is_some_and(CancellationToken::is_cancelled)
+    }
+
+    /// 流式正常收尾专用：发送 `$RI=0` 并严格校验终止 `ok`。
+    /// 收尾窗口内出现 `ALARM:`、固件 `error:`、复位横幅、阻断引脚、连接断开或 800ms 未应答均返回 `Err`，
+    /// 绝不吞掉收尾期故障伪报 `completed`；命中 `cancel` 时返回 `Ok(false)` 交外层走实时急停。
+    pub fn disable_auto_report_checked(
+        &mut self,
+        cancel: Option<&CancellationToken>,
+    ) -> Result<bool, String> {
+        if cancel.is_some_and(CancellationToken::is_cancelled) {
+            return Ok(false);
+        }
+        if self.auto_report_ms == 0 {
+            return Ok(true);
+        }
+        self.auto_report_ms = 0;
+        self.transport.write_line("$RI=0")?;
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_millis(800) {
+            if cancel.is_some_and(CancellationToken::is_cancelled) {
+                return Ok(false);
+            }
+            match self.transport.read_line() {
+                Ok(Some(line)) if line.eq_ignore_ascii_case("ok") => {
+                    self.last_response_at = Instant::now();
+                    return Ok(true);
+                }
+                Ok(Some(line)) => {
+                    if let Some(report) = self.classify_line(&line, "关闭自动上报")? {
+                        let blocking = report.blocking_pins();
+                        if !blocking.is_empty() {
+                            self.state = DeviceState::Alarm;
+                            return Err(format!(
+                                "关闭自动上报期间检测到阻断引脚触发：{}（{}）",
+                                blocking.join("、"),
+                                report.raw
+                            ));
+                        }
+                        if matches!(
+                            report.activity,
+                            MachineActivity::Alarm
+                                | MachineActivity::Sleep
+                                | MachineActivity::Check
+                                | MachineActivity::Unknown
+                        ) {
+                            self.state = DeviceState::Alarm;
+                            return Err(format!(
+                                "关闭自动上报期间控制器进入异常状态：{}，需要人工核验",
+                                report.raw
+                            ));
+                        }
+                    }
+                }
+                Ok(None) => {
+                    self.state = DeviceState::Disconnected;
+                    return Err("关闭自动上报期间设备连接断开，完成状态未知".into());
+                }
+                Err(_) => continue,
+            }
+        }
+        if cancel.is_some_and(CancellationToken::is_cancelled) {
+            return Ok(false);
+        }
+        self.sequential_channel_dirty = true;
+        self.state = DeviceState::Lost;
+        Err("关闭自动上报（$RI=0）超时未收到 ok，执行结果未知".into())
     }
 
     /// 主动状态轮询的间隔：已开启自动上报时放宽到两倍上报周期作为兜底，否则用调用方给定值。
@@ -1398,36 +1465,33 @@ impl<T: DeviceTransport> DeviceConnection<T> {
                 }
                 match self.transport.read_line() {
                     Ok(Some(line)) => {
-                        let parsed = if monitoring_sd
-                            || line.starts_with("ALARM:")
-                            || is_reset_banner(&line)
-                        {
-                            match self.classify_line(&line, "等待取消停稳") {
-                                Ok(report) => report,
-                                Err(error) => break Err(error),
-                            }
-                        } else {
-                            self.last_response_at = Instant::now();
-                            parse_status_report(&line)
+                        let parsed = match self.classify_line(&line, "等待取消停稳") {
+                            Ok(report) => report,
+                            Err(error) => break Err(error),
                         };
                         if let Some(report) = parsed {
                             if !monitoring_sd && let Some(mpos) = report.mpos {
                                 self.last_mpos = Some(mpos);
                             }
                             let alarm = report.activity == MachineActivity::Alarm;
+                            let blocking = report.blocking_pins();
                             let at_rest = report.state == "Hold:0"
                                 || (report.activity == MachineActivity::Idle
                                     && !report.has_sd_job());
                             pre_reset_report = Some(report);
-                            if monitoring_sd && alarm {
+                            if alarm || !blocking.is_empty() {
                                 self.state = DeviceState::Alarm;
-                                break Err(format!("控制器在等待 SD 取消停稳时报告报警：{line}"));
+                                break Err(if monitoring_sd {
+                                    format!("控制器在等待 SD 取消停稳时报告报警：{line}")
+                                } else {
+                                    format!("控制器在等待取消停稳时报告报警或阻断：{line}")
+                                });
                             }
                             if at_rest {
                                 break Ok(());
                             }
                         }
-                        if !monitoring_sd && (line.contains("Hold:0") || line.contains("Alarm")) {
+                        if !monitoring_sd && line.contains("Hold:0") {
                             break Ok(());
                         }
                     }

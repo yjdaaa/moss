@@ -4204,13 +4204,15 @@ test("n194: 自建声音克隆（gpt_sovits / indextts）局域网流式地址�
   assert.equal(switched.api_key, "", "跨协议切入自建克隆必须清空未保存草稿密钥");
   assert.equal(switched.model, "gpt-sovits");
   assert.equal(switched.voice, "", "gpt-sovits 引擎保持空音色提示填真实 WAV 路径，不误填 default");
-  assert.equal(mod.sectionInputError("tts", switched), "请填写 N 卡端的参考音频路径（IndexTTS 可填 default）");
+  assert.equal(mod.sectionInputError("tts", switched), "请填写服务端参考音频路径（IndexTTS 可填 default）");
 
-  // 切换到 indextts 自动给 default，再切回 gpt-sovits 自动清除 default
+  // 切换到 indextts 自动给 default 并联动本机默认端口 9881，再切回 gpt-sovits 自动清除 default 并恢复 9880
   const asIndexTts = mod.applyDefaultTtsVoice(switched, "indextts");
   assert.equal(asIndexTts.voice, "default");
+  assert.equal(asIndexTts.url, "http://127.0.0.1:9881");
   const backToSovits = mod.applyDefaultTtsVoice(asIndexTts, "gpt-sovits");
   assert.equal(backToSovits.voice, "");
+  assert.equal(backToSovits.url, "http://127.0.0.1:9880");
 
   const lanForm = {
     ...switched,

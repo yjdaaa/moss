@@ -874,9 +874,17 @@ impl SetupHost for SystemHost {
             const CREATE_NO_WINDOW: u32 = 0x0800_0000;
             command.creation_flags(CREATE_NO_WINDOW);
         }
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt;
+            command.process_group(0);
+        }
         let mut child = command
             .spawn()
             .map_err(|error| format!("无法运行 {}：{error}", program.display()))?;
+        let _job = moss_process::JobHandle::for_child(&child);
+        #[cfg(unix)]
+        let pgid = i32::try_from(child.id()).unwrap_or(0);
         let (tx, rx) = mpsc::channel::<(bool, String)>();
         let mut readers = Vec::new();
         for (is_stdout, stream) in [
@@ -932,11 +940,23 @@ impl SetupHost for SystemHost {
                 handle(item, &mut stdout, &mut tail);
             }
             if cancel.load(Ordering::SeqCst) {
+                #[cfg(unix)]
+                if pgid > 1 {
+                    unsafe {
+                        let _ = libc::kill(-pgid, libc::SIGKILL);
+                    }
+                }
                 let _ = child.kill();
                 let _ = child.wait();
                 return Err("已取消".into());
             }
             if deadline.is_some_and(|at| Instant::now() >= at) {
+                #[cfg(unix)]
+                if pgid > 1 {
+                    unsafe {
+                        let _ = libc::kill(-pgid, libc::SIGKILL);
+                    }
+                }
                 let _ = child.kill();
                 let _ = child.wait();
                 return Err("命令超时".into());

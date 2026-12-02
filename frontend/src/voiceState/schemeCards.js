@@ -27,7 +27,7 @@ export const VOICE_SCHEME_CARDS = [
   },
   {
     id: "echokit",
-    title: "全本地省钱 · 参考 EchoKit",
+    title: "全本地省钱",
     modelSegments: ["听：Silero v6.2", "识别：SenseVoice", "说：Kokoro", "大模型：沿用当前"],
     modelsLine: "听：Silero v6.2 · 识别：SenseVoice · 说：Kokoro · 大模型：沿用当前",
     publishedSpeed: "用户反馈本机全本地约 0.7 秒开口（个例，非统一测试）",
@@ -38,7 +38,7 @@ export const VOICE_SCHEME_CARDS = [
   },
   {
     id: "pipecat",
-    title: "边说边识别 · 参考 Pipecat",
+    title: "边说边识别",
     modelSegments: ["听：Silero v6.2", "识别：流式 Zipformer", "说：Kokoro", "大模型：沿用当前"],
     modelsLine: "听：Silero v6.2 · 识别：流式 Zipformer · 说：Kokoro · 大模型：沿用当前",
     publishedSpeed: "第三方测：云端组合约 0.41 秒开口（Deepgram+Claude+Cartesia，未公开测试方法）",
@@ -49,7 +49,7 @@ export const VOICE_SCHEME_CARDS = [
   },
   {
     id: "ten",
-    title: "TEN 风格 · 参考声网 TEN",
+    title: "轻量判停（TEN）",
     modelSegments: ["听：TEN VAD", "识别：流式 Zipformer", "说：Kokoro", "大模型：沿用当前"],
     modelsLine: "听：TEN VAD · 识别：流式 Zipformer · 说：Kokoro · 大模型：沿用当前",
     publishedSpeed: "声网建议：识别 0.4～0.7 秒 + 大模型首字 0.25～1 秒（预算，非实测）",

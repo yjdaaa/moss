@@ -15,7 +15,7 @@ use std::time::Duration;
 use serde_json::{Value, json};
 use tokio::io::AsyncWriteExt;
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
+use tokio::sync::mpsc::{Sender, UnboundedReceiver, UnboundedSender, channel, unbounded_channel};
 
 use crate::state::{DiagCategory, EventRecord};
 use crate::{DeviceStatus, DeviceVisit, Shared, unix_now};
@@ -26,7 +26,10 @@ use udp::{UdpChannel, UdpHub};
 pub const PUBLISH_TOPIC: &str = "device-server";
 /// 设备 MQTT 心跳间隔（秒），与官方默认一致。
 pub const KEEPALIVE_SECS: u16 = 240;
+const MAX_EFFECTIVE_KEEPALIVE_SECS: u64 = 600;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+const WRITE_TIMEOUT: Duration = Duration::from_secs(15);
+const OUTGOING_QUEUE_CAP: usize = 256;
 
 /// 连接层交给会话的一条设备消息。
 pub(crate) enum LinkEvent {
@@ -37,7 +40,7 @@ pub(crate) enum LinkEvent {
 /// 会话看到的常连模式设备连接。
 pub(crate) struct MqttLink {
     incoming: UnboundedReceiver<LinkEvent>,
-    outgoing: UnboundedSender<Vec<u8>>,
+    outgoing: Sender<Vec<u8>>,
     audio: Arc<Mutex<Option<Arc<UdpChannel>>>>,
     hub: Arc<UdpHub>,
     topic: String,
@@ -54,7 +57,7 @@ impl MqttLink {
 
     pub(crate) fn send_text(&self, text: &str) -> bool {
         self.outgoing
-            .send(codec::publish(&self.topic, text.as_bytes()))
+            .try_send(codec::publish(&self.topic, text.as_bytes()))
             .is_ok()
     }
 
@@ -207,22 +210,29 @@ async fn handle(shared: Arc<Shared>, stream: TcpStream, peer: SocketAddr, hub: A
             text_font,
         ),
         _ => {
-            let _ = writer.write_all(&codec::connack(5)).await;
+            let _ = tokio::time::timeout(WRITE_TIMEOUT, writer.write_all(&codec::connack(5))).await;
             return;
         }
     };
-    if writer.write_all(&codec::connack(0)).await.is_err() {
+    if !matches!(
+        tokio::time::timeout(WRITE_TIMEOUT, writer.write_all(&codec::connack(0))).await,
+        Ok(Ok(()))
+    ) {
         return;
     }
 
-    let (out_tx, mut out_rx) = unbounded_channel::<Vec<u8>>();
+    let (out_tx, mut out_rx) = channel::<Vec<u8>>(OUTGOING_QUEUE_CAP);
     let writer_task = tokio::spawn(async move {
         while let Some(bytes) = out_rx.recv().await {
-            if writer.write_all(&bytes).await.is_err() {
+            if !matches!(
+                tokio::time::timeout(WRITE_TIMEOUT, writer.write_all(&bytes)).await,
+                Ok(Ok(()))
+            ) || writer.flush().await.is_err()
+            {
                 break;
             }
         }
-        let _ = writer.shutdown().await;
+        let _ = tokio::time::timeout(Duration::from_secs(2), writer.shutdown()).await;
     });
     let (in_tx, in_rx) = unbounded_channel::<LinkEvent>();
     let audio: Arc<Mutex<Option<Arc<UdpChannel>>>> = Arc::new(Mutex::new(None));
@@ -279,7 +289,7 @@ struct ReaderCtx {
     hub: Arc<UdpHub>,
     audio: Arc<Mutex<Option<Arc<UdpChannel>>>>,
     incoming: UnboundedSender<LinkEvent>,
-    outgoing: UnboundedSender<Vec<u8>>,
+    outgoing: Sender<Vec<u8>>,
     device_id: String,
     session_id: String,
     topic: String,
@@ -291,17 +301,18 @@ struct ReaderCtx {
 
 /// 设备 → MOSS：应答 QoS、心跳与订阅；hello 时开 UDP 通道并回地址与密钥；其余 JSON 交给会话。
 async fn read_loop(mut ctx: ReaderCtx) {
-    // 规范要求 1.5 倍心跳内没有任何报文即可断开
-    let idle = (ctx.keep_alive > 0).then(|| Duration::from_secs(u64::from(ctx.keep_alive) * 3 / 2));
+    // 规范要求 1.5 倍心跳内没有任何报文即可断开；keep_alive=0 或超大值统一收敛至上限，防半开死连占死并发槽位
+    let effective_keepalive = if ctx.keep_alive == 0 {
+        u64::from(KEEPALIVE_SECS)
+    } else {
+        u64::from(ctx.keep_alive).min(MAX_EFFECTIVE_KEEPALIVE_SECS)
+    };
+    let idle_limit = Duration::from_secs(effective_keepalive * 3 / 2);
     loop {
-        let next = match idle {
-            Some(limit) => {
-                match tokio::time::timeout(limit, codec::read_packet(&mut ctx.reader)).await {
-                    Ok(next) => next,
-                    Err(_) => break,
-                }
-            }
-            None => codec::read_packet(&mut ctx.reader).await,
+        let next = match tokio::time::timeout(idle_limit, codec::read_packet(&mut ctx.reader)).await
+        {
+            Ok(next) => next,
+            Err(_) => break,
         };
         let packet = match next {
             Ok(Some(packet)) => packet,
@@ -314,14 +325,15 @@ async fn read_loop(mut ctx: ReaderCtx) {
                 payload,
                 ..
             } => {
-                match (qos, packet_id) {
-                    (1, Some(id)) => {
-                        let _ = ctx.outgoing.send(codec::puback(id));
-                    }
-                    (2, Some(id)) => {
-                        let _ = ctx.outgoing.send(codec::pubrec(id));
-                    }
-                    _ => {}
+                let ack = match (qos, packet_id) {
+                    (1, Some(id)) => Some(codec::puback(id)),
+                    (2, Some(id)) => Some(codec::pubrec(id)),
+                    _ => None,
+                };
+                if let Some(frame) = ack
+                    && ctx.outgoing.try_send(frame).is_err()
+                {
+                    break;
                 }
                 let Ok(text) = String::from_utf8(payload) else {
                     continue;
@@ -348,16 +360,28 @@ async fn read_loop(mut ctx: ReaderCtx) {
                 }
             }
             Packet::PubRel(id) => {
-                let _ = ctx.outgoing.send(codec::pubcomp(id));
+                if ctx.outgoing.try_send(codec::pubcomp(id)).is_err() {
+                    break;
+                }
             }
             Packet::Subscribe { packet_id, topics } => {
-                let _ = ctx.outgoing.send(codec::suback(packet_id, topics));
+                if ctx
+                    .outgoing
+                    .try_send(codec::suback(packet_id, topics))
+                    .is_err()
+                {
+                    break;
+                }
             }
             Packet::Unsubscribe(id) => {
-                let _ = ctx.outgoing.send(codec::unsuback(id));
+                if ctx.outgoing.try_send(codec::unsuback(id)).is_err() {
+                    break;
+                }
             }
             Packet::PingReq => {
-                let _ = ctx.outgoing.send(codec::pingresp());
+                if ctx.outgoing.try_send(codec::pingresp()).is_err() {
+                    break;
+                }
             }
             Packet::Disconnect | Packet::Connect(_) => break,
             Packet::Other(_) => {}
@@ -420,7 +444,7 @@ fn on_hello(ctx: &ReaderCtx, text: &str) {
     });
     let _ = ctx
         .outgoing
-        .send(codec::publish(&ctx.topic, reply.to_string().as_bytes()));
+        .try_send(codec::publish(&ctx.topic, reply.to_string().as_bytes()));
     // 握手快照：桌面端「设备信息」据此显示连接方式与设备端 AEC
     let snapshot = json!({
         "protocol_version": hello["version"],

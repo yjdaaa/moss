@@ -351,9 +351,11 @@ export function HomePage({
   const currentWorkflowRef = useRef(currentWorkflow);
   const previewSignatureRef = useRef(previewSignature);
   const previewStaleRef = useRef(previewStale);
+  const connectionStatusRef = useRef(connectionStatus);
   currentWorkflowRef.current = currentWorkflow;
   previewSignatureRef.current = previewSignature;
   previewStaleRef.current = previewStale;
+  connectionStatusRef.current = connectionStatus;
 
   // Overlay & Modals
   const [overlayStatus, setOverlayStatus] = useState("pending");
@@ -737,6 +739,11 @@ export function HomePage({
       },
     );
     if (!confirmed) return;
+    if (previewStaleRef.current || currentWorkflowRef.current?.workflow_id !== currentWorkflow?.workflow_id) {
+      addLog("FRAMING", "确认期间参数或预览已变更，已拦截走边框", "warn");
+      showAlert("确认期间左侧参数或预览已变化，请先重新生成轨迹后再走边框。", { title: "预览已变更 · 拦截走边框", tone: "warning" });
+      return;
+    }
 
     setFramingBusy(true);
     addLog("FRAMING", `正在向 ${targetName} 请求走边框（${w} × ${h} mm，不出光）...`, "info");
@@ -846,6 +853,11 @@ export function HomePage({
       addLog("DISPATCH", "已取消本次开刻确认，机器未启动", "info");
       return;
     }
+    if (previewStaleRef.current || currentWorkflowRef.current?.workflow_id !== currentWorkflow.workflow_id) {
+      addLog("GATE", "确认期间参数或预览已变更，已拦截旧刀路发送", "warn");
+      showAlert("确认期间左侧内容或工艺参数已修改，已拦截旧刀路发送！请先重新生成轨迹。", { title: "预览已过期 · 已拦截旧刀路", tone: "warning" });
+      return;
+    }
 
     if (sendInFlightRef.current) return;
     sendInFlightRef.current = true;
@@ -853,8 +865,8 @@ export function HomePage({
     // 确认后立刻锁入 preparing，消除自动握手期间按钮仍可重复点击导致的双发窗口
     setOverlayStatus("preparing");
     try {
-      // 优化 2: 点击确认开刻后自动兜底校验握手
-      let isConnected = connectionStatus?.connected;
+      // 优化 2: 点击确认开刻后自动兜底校验握手（读取最新 connectionStatusRef 防止确认框悬停期间掉线）
+      let isConnected = connectionStatusRef.current?.connected;
       if (!isConnected) {
         addLog("GATE", "检测到硬件尚未握手，正在自动执行快速握手校验...", "info");
         isConnected = await verifyConnectionBeforeSend();
@@ -979,13 +991,18 @@ export function HomePage({
       addLog("DISPATCH", "已取消断点续雕确认，机器未启动", "info");
       return;
     }
+    if (previewStaleRef.current || currentWorkflowRef.current?.workflow_id !== currentWorkflow.workflow_id) {
+      addLog("GATE", "确认期间参数已改动，已拦截旧刀路续雕", "warn");
+      showAlert("确认期间左侧参数已修改，已拦截旧刀路断点续雕！", { title: "参数已变更 · 拦截续雕", tone: "warning" });
+      return;
+    }
 
     if (sendInFlightRef.current) return;
     sendInFlightRef.current = true;
     const prevOverlayStatus = overlayStatus;
     setOverlayStatus("preparing");
     try {
-      let isConnected = connectionStatus?.connected;
+      let isConnected = connectionStatusRef.current?.connected;
       if (!isConnected) {
         addLog("GATE", "正在自动执行快速握手校验...", "info");
         isConnected = await verifyConnectionBeforeSend();
@@ -1251,6 +1268,7 @@ export function HomePage({
         <WorkbenchMaterialCard
           activeTool={activeTool}
           textStyle={textStyleEffective}
+          imageEngravingMode={imageEngravingMode}
           materials={materials}
           selectedMaterial={selectedMaterial}
           setSelectedMaterial={setSelectedMaterial}

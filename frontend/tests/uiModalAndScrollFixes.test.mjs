@@ -103,7 +103,7 @@ test("模态框统一 Portal 逃逸层叠上下文、顶层栈 Esc 关闭及拖�
   assert.match(
     settingsSrc,
     /settings-btn-6"[^>]*disabled=\{modalBusy\}/,
-    "SettingsModal 忙状态须禁用底部完成设置按钮",
+    "SettingsModal 忙状态须禁用底部关闭按钮",
   );
 
   const selectSrc = fs.readFileSync(path.join(SRC_DIR, "components/ObsidianSelectHost.jsx"), "utf8");

@@ -67,6 +67,7 @@ function BuiltinJevGroup({ builtin }) {
   const [menuOpen, setMenuOpen] = useState(false);
   const [remoteModels, setRemoteModels] = useState({ loading: false, ok: false, models: [], detail: "" });
   const comboRef = useRef(null);
+  const lastPresetSnapshotRef = useRef("");
 
   // 已保存的设置内容（签名）变了才同步草稿；运行时读最新的 baseline
   const latestBaselineRef = useRef(baseline);
@@ -190,6 +191,7 @@ function BuiltinJevGroup({ builtin }) {
   const selectSavedProfile = async (prof) => {
     if (!creatingNew && prof.id === resolvedEditingId) return;
     if (formModified && !(await confirmDiscard())) return;
+    lastPresetSnapshotRef.current = "";
     setCreatingNew(false);
     setEditingId(prof.id);
     const nextBase = builtinJevForm(status, prof.id);
@@ -203,6 +205,7 @@ function BuiltinJevGroup({ builtin }) {
   const startAddProfile = async () => {
     if (profiles.length >= 16) return;
     if (formModified && !(await confirmDiscard())) return;
+    lastPresetSnapshotRef.current = "";
     const nextId = profiles.length === 0 ? "default" : generateProfileId("jev");
     setCreatingNew(profiles.length > 0);
     setEditingId(nextId);
@@ -222,6 +225,7 @@ function BuiltinJevGroup({ builtin }) {
   startAddProfileRef.current = startAddProfile;
 
   const cancelNewProfile = () => {
+    lastPresetSnapshotRef.current = "";
     setCreatingNew(false);
     setEditingId(activeId);
     const nextBase = hasProfilesArray ? builtinJevForm(status, activeId) : builtinJevForm(status);
@@ -234,7 +238,9 @@ function BuiltinJevGroup({ builtin }) {
 
   const applyVendorPreset = async (preset) => {
     if (presetsDisabledAtLimit) return;
-    if (formModified && !(await confirmDiscard())) return;
+    const untouchedPreset =
+      Boolean(lastPresetSnapshotRef.current) && JSON.stringify(form) === lastPresetSnapshotRef.current;
+    if (formModified && !untouchedPreset && !(await confirmDiscard())) return;
     let targetPid = resolvedEditingId || "default";
     const isCustom = preset.id === "custom";
     if (!creatingNew && selectedProfile) {
@@ -242,14 +248,16 @@ function BuiltinJevGroup({ builtin }) {
       setCreatingNew(true);
       setEditingId(targetPid);
     }
-    setForm((prev) => ({
-      ...prev,
+    const nextForm = {
+      ...form,
       profile_id: targetPid,
       api_key: "",
       name: isCustom ? "" : preset.name || "",
       url: isCustom ? "" : preset.url || DEFAULT_JEV_DECISIONS_URL,
       model: preset.model || DEFAULT_JEV_MODEL,
-    }));
+    };
+    lastPresetSnapshotRef.current = JSON.stringify(nextForm);
+    setForm(nextForm);
     setMenuOpen(false);
     setTest(null);
     setResult(null);
@@ -277,12 +285,14 @@ function BuiltinJevGroup({ builtin }) {
   };
 
   const fetchModels = async () => {
+    const seq = ++opSeqRef.current;
     setRemoteModels((prev) => ({ ...prev, loading: true }));
     try {
       const req = { api_key: form.api_key };
       if (form.profile_id && !creatingNew) req.profile_id = form.profile_id;
       if (form.url) req.url = cleanUrlInput(form.url);
       const outcome = await voiceApi.builtinModelsList("jev", req);
+      if (opSeqRef.current !== seq) return;
       setRemoteModels({
         loading: false,
         ok: Boolean(outcome.ok),
@@ -291,6 +301,7 @@ function BuiltinJevGroup({ builtin }) {
       });
       setMenuOpen(true);
     } catch (error) {
+      if (opSeqRef.current !== seq) return;
       setRemoteModels({ loading: false, ok: false, models: [], detail: voiceErrorText(error) });
       setMenuOpen(true);
     }
@@ -535,12 +546,21 @@ function BuiltinJevGroup({ builtin }) {
             id="voice-builtin-apikey-jev"
           />
         </div>
-        <div className="voice-field" ref={comboRef}>
+        <div
+          className="voice-field"
+          ref={comboRef}
+          onBlur={(e) => {
+            if (e.relatedTarget && !e.currentTarget.contains(e.relatedTarget)) {
+              setMenuOpen(false);
+            }
+          }}
+        >
           <div className="voice-field-head">
             <label htmlFor="voice-builtin-model-jev">Jev 模型名称</label>
             <button
               type="button"
               className="voice-link-btn"
+              onMouseDown={(e) => e.preventDefault()}
               onClick={fetchModels}
               disabled={sectionBusy || remoteModels.loading}
               id="voice-builtin-fetch-models-jev"
@@ -556,6 +576,17 @@ function BuiltinJevGroup({ builtin }) {
               placeholder="如 typesafe/jev-1.14"
               onChange={(e) => update("model", e.target.value)}
               onFocus={() => setMenuOpen(true)}
+              onKeyDown={(e) => {
+                if (e.key === "Tab" && menuOpen) {
+                  setMenuOpen(false);
+                  return;
+                }
+                if (e.key === "Escape" && menuOpen) {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  setMenuOpen(false);
+                }
+              }}
               id="voice-builtin-model-jev"
             />
             <button
@@ -576,20 +607,20 @@ function BuiltinJevGroup({ builtin }) {
               </div>
               <div className="voice-combo-list">
                 {mergedOptions.map((opt) => (
-                  <div
+                  <button
+                    type="button"
                     key={opt.id}
                     role="option"
                     aria-selected={opt.id === form.model}
                     className={`voice-combo-option mono${opt.id === form.model ? " is-selected" : ""}`}
-                    onMouseDown={(e) => {
-                      e.preventDefault();
+                    onClick={() => {
                       update("model", opt.id);
                       setMenuOpen(false);
                     }}
                   >
                     <span className="voice-combo-id">{opt.id}</span>
                     {opt.hint && <span className="voice-combo-hint">{opt.hint}</span>}
-                  </div>
+                  </button>
                 ))}
               </div>
             </div>

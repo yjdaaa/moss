@@ -138,6 +138,15 @@ mod imp {
         )
     }
 
+    fn line_defines_key(line: &str, prefix: &str) -> bool {
+        let trimmed = line.trim_start();
+        let body = trimmed
+            .strip_prefix("export ")
+            .map(str::trim_start)
+            .unwrap_or(trimmed);
+        body.starts_with(prefix)
+    }
+
     /// 运行目录 `.env` 只改一个布尔项，保留其他行；先写临时文件再改名，避免半截文件。
     pub fn write_env_flag(
         path: &std::path::Path,
@@ -149,7 +158,7 @@ mod imp {
         let mut lines: Vec<String> = existing.lines().map(str::to_string).collect();
         let mut replaced = false;
         for line in lines.iter_mut() {
-            if line.trim_start().starts_with(&prefix) {
+            if line_defines_key(line, &prefix) {
                 *line = format!("{key}={value}");
                 replaced = true;
             }
@@ -190,9 +199,7 @@ mod imp {
                 || candidate == runtime_env;
             if !same
                 && let Ok(existing) = std::fs::read_to_string(&candidate)
-                && existing
-                    .lines()
-                    .any(|line| line.trim_start().starts_with(&prefix))
+                && existing.lines().any(|line| line_defines_key(line, &prefix))
             {
                 let _ = write_env_flag(&candidate, key, value);
             }
@@ -329,33 +336,47 @@ pub async fn voice_strict_set(
         let host = state.1.clone().ok_or_else(|| {
             error_value("voice_unavailable", "严格模式开关不可用：本机后端未启动")
         })?;
-        let flag = if enabled { "true" } else { "false" };
-        let env_file = host.runtime_root.path.join(".env");
-        imp::write_env_flag(&env_file, "MOSS_FUSION_STRICT", flag).map_err(|error| {
-            error_value("strict_write_failed", &format!("写入 .env 失败：{error}"))
-        })?;
-        if let Ok(cwd) = std::env::current_dir() {
-            imp::sync_existing_startup_env_flag(&cwd, &env_file, "MOSS_FUSION_STRICT", flag);
-        }
-        host.set_strict_from_env(enabled);
-        host.api_service.set_strict_mode(enabled);
-        let (stopped_cleanly, expected_bridges, spawned_bridges) =
-            host.restart_mcp_bridge_checked();
-        let bridge_ok = stopped_cleanly && spawned_bridges == expected_bridges;
-        let active = host.api_service.strict_mode();
-        let mut payload = serde_json::json!({
-            "enabled": enabled,
-            "applied": active == enabled && bridge_ok,
-            "needs_restart": active != enabled || !bridge_ok,
-            "bridge_restarted": bridge_ok,
-            "env_file": env_file.display().to_string(),
-        });
-        if !bridge_ok {
-            payload["bridge_error"] = serde_json::Value::String(
-                "小智 MCP 桥未能立即完成重连，建议重启 MOSS 确保工具列表与严格模式完全同步".into(),
-            );
-        }
-        Ok(payload)
+        tauri::async_runtime::spawn_blocking(move || {
+            let flag = if enabled { "true" } else { "false" };
+            let env_file = host.runtime_root.path.join(".env");
+            let cwd = std::env::current_dir().ok();
+            if let Err(reason) = laser_runtime::config::validate_fusion_strict_toggle(
+                enabled,
+                std::env::var("MOSS_GATEWAY_ENABLED").ok(),
+                cwd.as_deref(),
+                &env_file,
+            ) {
+                return Err(error_value("strict_required_by_gateway", &reason));
+            }
+            imp::write_env_flag(&env_file, "MOSS_FUSION_STRICT", flag).map_err(|error| {
+                error_value("strict_write_failed", &format!("写入 .env 失败：{error}"))
+            })?;
+            if let Some(ref cwd) = cwd {
+                imp::sync_existing_startup_env_flag(cwd, &env_file, "MOSS_FUSION_STRICT", flag);
+            }
+            host.set_strict_from_env(enabled);
+            host.api_service.set_strict_mode(enabled);
+            let (stopped_cleanly, expected_bridges, spawned_bridges) =
+                host.restart_mcp_bridge_checked();
+            let bridge_ok = stopped_cleanly && spawned_bridges == expected_bridges;
+            let active = host.api_service.strict_mode();
+            let mut payload = serde_json::json!({
+                "enabled": enabled,
+                "applied": active == enabled && bridge_ok,
+                "needs_restart": active != enabled || !bridge_ok,
+                "bridge_restarted": bridge_ok,
+                "env_file": env_file.display().to_string(),
+            });
+            if !bridge_ok {
+                payload["bridge_error"] = serde_json::Value::String(
+                    "小智 MCP 桥未能立即完成重连，建议重启 MOSS 确保工具列表与严格模式完全同步"
+                        .into(),
+                );
+            }
+            Ok(payload)
+        })
+        .await
+        .map_err(|_| error_value("voice_internal", "严格模式切换任务异常结束"))?
     }
     #[cfg(mobile)]
     {

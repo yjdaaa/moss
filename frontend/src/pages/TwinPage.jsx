@@ -1130,7 +1130,7 @@ export function TwinPage({ onNavigate, connectionStatus, setConnectionStatus, on
         <div className="twin-right-col">
           {/* 卡片 1：刀路源与任务同步 */}
           <section className="hud-card ob-card twin-side-card">
-            <FoldHeader id="twin-source" title="刀路源与任务同步" n={1} />
+            <FoldHeader id="twin-source" title="刀路源与任务同步" />
             <div className="twin-card-body">
               <div className="twin-source-current">
                 <span className="twin-field-label">当前挂载刀路</span>
@@ -1462,7 +1462,7 @@ export function TwinPage({ onNavigate, connectionStatus, setConnectionStatus, on
 
           {/* 卡片 2：控制器实时遥测映射 */}
           <section className="hud-card ob-card twin-side-card">
-            <FoldHeader id="twin-telemetry" title="控制器实时遥测" n={2} />
+            <FoldHeader id="twin-telemetry" title="控制器实时遥测" />
             <div className="twin-card-body">
               <div className="conn-summary-card twin-conn-summary" id="twin-conn-summary">
                 <div className="conn-summary-info">
@@ -1581,7 +1581,7 @@ export function TwinPage({ onNavigate, connectionStatus, setConnectionStatus, on
                       {peripherals.airAssistLabel && peripherals.speedMap ? " · " : ""}
                       {peripherals.speedMap ? (
                         <span>
-                          speed_map：<code>{peripherals.speedMap}</code>
+                          功率映射：<code>{peripherals.speedMap}</code>
                         </span>
                       ) : null}
                     </span>
@@ -1605,7 +1605,7 @@ export function TwinPage({ onNavigate, connectionStatus, setConnectionStatus, on
 
           {/* 卡片 3：工作区行程与安全制动 */}
           <section className="hud-card ob-card twin-side-card">
-            <FoldHeader id="twin-envelope" title="工作区行程与安全" n={3} />
+            <FoldHeader id="twin-envelope" title="工作区行程与安全" />
             <div className="twin-card-body">
               <div className="twin-row-actions">
                 <button

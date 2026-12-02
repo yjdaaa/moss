@@ -82,6 +82,15 @@ test("画板走边框：对位结果按 frame_mm（相对第 2 个标记点，�
     drawFramingExtent(registeredRecord({ artifacts: { frame_mm: { min_x: 1, max_x: 1, min_y: 0, max_y: 2 } } })),
     null,
   );
+  // 普通画板任务带光栅越界余量（artifacts.frame_mm）时必须优先按 frame_mm 走边框，且缺宽高时返回 null 不兜底 100mm
+  const overscanPlain = drawFramingExtent({
+    artifacts: { frame_mm: { min_x: 0, max_x: 92, min_y: 0, max_y: 50 } },
+    draw_lab: { job_summary: { actual_width_mm: 80, actual_height_mm: 50 } },
+  });
+  assert.deepEqual(overscanPlain, { frame: { min_x: 0, max_x: 92, min_y: 0, max_y: 50 }, width: 92, height: 50 });
+  const hullExpanded = buildDrawFramingPayload(form, 80, 50, [[6, 0], [86, 0], [86, 50], [6, 50]], null);
+  assert.equal(hullExpanded.max_x, 86);
+  assert.equal(drawFramingExtent({}), null);
 });
 
 test("对刀起点文字：对位结果用后端 origin_note，普通画板任务是作品左下角", () => {

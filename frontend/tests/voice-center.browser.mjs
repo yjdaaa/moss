@@ -1290,7 +1290,7 @@ try {
   // 本地模型按顶部链路顺序排列：1 判停 → 2 识别 → 3 Jev → 4 大模型（Colab）→ 5 合成 → 视觉
   const localOrder = await page.locator("#voice-local-models > [id^=voice-local-group-], #voice-local-models > #voice-local-colab-bridge").evaluateAll((els) => els.map((el) => el.id));
   assert.deepEqual(localOrder, ["voice-local-group-vad", "voice-local-group-asr", "voice-local-group-jev", "voice-local-colab-bridge", "voice-local-group-tts", "voice-local-group-vision"]);
-  assert.match(await page.locator("#voice-local-group-tts .voice-field-head b").first().innerText(), /^5\. 语音合成模型包/);
+  assert.match(await page.locator("#voice-local-group-tts .voice-field-head b").first().innerText(), /^语音合成模型包/);
   assert.match(await page.locator("#voice-local-onejev-env-hint").innerText(), /Apple Metal GPU 加速/);
   assert.match(await page.locator("#voice-local-jev-runtime").innerText(), /本地 Jev 启动失败：OneJev 模型加载超时/);
   // n69：已下载的本地 Jev 行不再有自己的“选用”按钮（它和顶部第 3 栏写的是同一个开关），改为跳到顶部下拉

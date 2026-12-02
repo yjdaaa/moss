@@ -650,6 +650,8 @@ export function DrawPage({
     sceneRev,
     formSig: currentFormSig,
   });
+  const previewStaleRef = useRef(previewStale);
+  previewStaleRef.current = previewStale;
 
   const web = result?.result?.web || {};
   const lab = result?.result?.draw_lab || {};
@@ -1082,6 +1084,10 @@ export function DrawPage({
       setStatus("已取消断点续雕确认，机器未启动");
       return;
     }
+    if (previewStaleRef.current || workflowIdRef.current !== workflowId) {
+      setStatus("确认期间画布或参数已变更，已拦截断点续雕，请先重新生成预览");
+      return;
+    }
 
     setBusy(true);
     setStatus(`正在从第 ${startLine} 行发起断点续雕...`);
@@ -1163,6 +1169,10 @@ export function DrawPage({
     });
     if (!confirmed) {
       setStatus("已取消走边框，机器未移动");
+      return;
+    }
+    if (previewStaleRef.current || workflowIdRef.current !== workflowId) {
+      setStatus("确认期间画布或参数已变更，已拦截走边框，请先重新生成预览");
       return;
     }
     setBusy(true);

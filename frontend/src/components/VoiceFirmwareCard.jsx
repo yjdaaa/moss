@@ -94,7 +94,6 @@ export default function VoiceFirmwareCard({ active = true }) {
   };
   return (
     <section className="voice-card voice-speaker-card firmware-card" id="voice-firmware-card">
-      <h2>固件升级（OTA）</h2>
       <p>导入自己编译的 ESP32 应用固件（编译输出里的应用 .bin，不是整片烧录包），选一台已允许的设备确认推送。设备下次开机检查更新时会自动下载并刷写；只有设备之后上报了新版本才算升级完成。一次只推一台，先确认没问题再推下一台。</p>
       {error && <p role="alert">{error}</p>}
       {message && <p role="status">{message}</p>}

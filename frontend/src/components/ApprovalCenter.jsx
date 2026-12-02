@@ -171,15 +171,19 @@ export function ApprovalCenter({
     void pollerRef.current?.updateSig(pendingApprovalSig);
   }, [enabled, pendingApprovalSig]);
 
-  // 选择当前显示的请求：失败原因显示期间保持不变
+  // 选择当前显示的请求：批准/拒绝在途期间（busy）或失败原因显示期间锁定当前卡片，防止 240ms 轮询提前冲掉 shown
   useEffect(() => {
-    if (failure) return;
+    if (busy) return;
+    if (failure) {
+      if (!shown) setFailure(null);
+      else return;
+    }
     if (shown && pending.some((item) => item.approval_id === shown.approval_id)) return;
     const next = pending[0] || null;
     setShown(next);
     setChecked(false);
     if (!next && open) onOpenChange?.(false);
-  }, [pending, shown, failure, open, onOpenChange]);
+  }, [pending, shown, failure, busy, open, onOpenChange]);
 
   // 加工内容详情与刀路预览：换一张审批才重新加载（同一审批的类型与目标不会变）
   const shownApprovalId = shown?.approval_id;

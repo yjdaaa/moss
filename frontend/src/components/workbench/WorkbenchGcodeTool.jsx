@@ -1,4 +1,4 @@
-import React from "react";
+import React, { useRef } from "react";
 import { Upload, X } from "lucide-react";
 import { postJson } from "../../api/client.js";
 import { showAlert } from "../../appDialog.js";
@@ -11,6 +11,7 @@ export function WorkbenchGcodeTool({
   uploadedGcodeName,
   setUploadedGcodeName,
 }) {
+  const uploadSeqRef = useRef(0);
   return (
     <div className="tool-body wb-spacer">
       <div className="wb-spacer-2">
@@ -36,14 +37,17 @@ export function WorkbenchGcodeTool({
                   });
                   return;
                 }
+                const seq = ++uploadSeqRef.current;
                 addLog("FILE", `正在读取刀路文件: ${file.name}...`, "info");
                 const reader = new FileReader();
                 reader.onload = async () => {
+                  if (seq !== uploadSeqRef.current) return;
                   try {
                     const res = await postJson("/api/upload", {
                       filename: file.name,
                       content_base64: reader.result,
                     });
+                    if (seq !== uploadSeqRef.current) return;
                     if (res.ok && res.data?.success) {
                       setUploadedGcodePath(res.data.result?.file_path || file.name);
                       setUploadedGcodeName(file.name);
@@ -54,11 +58,13 @@ export function WorkbenchGcodeTool({
                       showAlert(err, { title: "G-code 载入失败", tone: "error" });
                     }
                   } catch (err) {
+                    if (seq !== uploadSeqRef.current) return;
                     addLog("FILE", `网络或系统异常: ${err.message}`, "error");
                     showAlert(err.message, { title: "载入异常", tone: "error" });
                   }
                 };
                 reader.onerror = () => {
+                  if (seq !== uploadSeqRef.current) return;
                   addLog("FILE", "本地刀路读取失败", "error");
                 };
                 reader.readAsDataURL(file);
@@ -72,6 +78,7 @@ export function WorkbenchGcodeTool({
               id="wb-gcode-clear-btn"
               className="btn btn-ghost wb-file-clear-btn"
               onClick={() => {
+                uploadSeqRef.current += 1;
                 setUploadedGcodePath("");
                 setUploadedGcodeName("");
               }}

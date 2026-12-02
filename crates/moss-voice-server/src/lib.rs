@@ -822,6 +822,13 @@ impl Shared {
                     message: "device_id 为 * 仅支持 allow_offline 预开窗".into(),
                 });
             }
+            if self.bench_windows.is_user_stopped("*") {
+                return Err(InjectTurnError {
+                    code: "bench_window_user_stopped".into(),
+                    http_status: 403,
+                    message: "用户已在桌面点击“立即结束测试”，禁止脚本重新打开测试时间窗；如需再次测试，请关闭再重新开启“允许本机 AI 调试注入”开关".into(),
+                });
+            }
             let pending = self
                 .bench_windows
                 .pre_arm("*", max_minutes, Duration::from_secs(60));

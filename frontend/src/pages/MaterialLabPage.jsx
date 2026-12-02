@@ -16,7 +16,13 @@ import { showAlert, showChoice, showConfirm } from "../appDialog.js";
 import { exportFile, savedMessage } from "../saveFile.js";
 import { FoldHeader } from "../components/FoldHeader.jsx";
 import { CalibrationWizard } from "../components/CalibrationWizard.jsx";
-import { markWizardStep, readWizardState, wizardMaterialKey, writeWizardState } from "../calibrationWizard.js";
+import {
+  markWizardStep,
+  readWizardState,
+  wizardMaterialKey,
+  wizardPatternMatchesSelection,
+  writeWizardState,
+} from "../calibrationWizard.js";
 import { estopTargetArgs, visibleEstopContext } from "../globalEstop.js";
 import { usePageEmergencyStop } from "../usePageEstop.js";
 import { notifyMaterialsUpdated, subscribeMaterialsUpdated } from "../materialSelectState.js";
@@ -171,8 +177,14 @@ export function MaterialLabPage({
     passesMax: matrixPassesMax,
     labels: matrixLabels,
   });
-  // 向导测试图案不受矩阵输入框影响（它绑定生成时的材料与厚度，记录里自带）
-  const matrixStale = Boolean(matrixId) && !matrixPreview?.wizard_pattern && isMatrixStale(matrixSignature, currentMatrixSig);
+  // 向导测试图案不受矩阵功率/速度输入框影响，但仍须与当前选中的材料和厚度严格一致（防止换料后误发旧高功率切割刀路）
+  const wizardPatternStale =
+    Boolean(matrixPreview?.wizard_pattern) &&
+    !wizardPatternMatchesSelection(matrixPreview, selectedMaterial, selectedThickness);
+  const matrixStale =
+    Boolean(matrixId) &&
+    (matrixPreview?.wizard_pattern ? wizardPatternStale : isMatrixStale(matrixSignature, currentMatrixSig));
+  const bootstrapSeqRef = useRef(0);
 
   const applyEditorState = useCallback((allMats, matName, thickKey, mode) => {
     const resolved = resolveCellEditorValues(allMats, matName, thickKey, mode);
@@ -190,7 +202,18 @@ export function MaterialLabPage({
   }, []);
 
   const loadBootstrap = useCallback(async (preferred = {}) => {
+    if (preferred.material !== undefined) {
+      selectedMaterialRef.current = preferred.material;
+    }
+    if (preferred.thickness !== undefined) {
+      selectedThicknessRef.current = preferred.thickness;
+    }
+    if (preferred.mode !== undefined) {
+      activeModeRef.current = preferred.mode;
+    }
+    const seq = ++bootstrapSeqRef.current;
     const res = await getJson("/v1/material-lab/bootstrap", { timeoutMs: DEFAULT_READ_TIMEOUT_MS });
+    if (seq !== bootstrapSeqRef.current) return;
     if (res.ok && res.data?.success) {
       const result = res.data.result || {};
       setSourcePath(result.source_path || "");
@@ -685,8 +708,10 @@ export function MaterialLabPage({
     const safetyWarning = resolveSoftLimitSendWarning(labConnectionForm, undefined, connectionStatus);
     const prompt = buildMatrixConfirmPrompt({
       preview: matrixPreview,
-      material: selectedMaterial,
-      thickness: selectedThickness,
+      material: matrixPreview?.wizard_pattern ? matrixPreview.material || selectedMaterial : selectedMaterial,
+      thickness: matrixPreview?.wizard_pattern
+        ? String(matrixPreview.thickness_mm ?? selectedThickness)
+        : selectedThickness,
       mode: matrixPreview?.wizard_pattern ? (matrixPreview.laser_mode === "cut" ? "cut" : "raster") : matrixMode,
       targetLabel: built.targetLabel,
       safetyWarning,

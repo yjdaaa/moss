@@ -100,6 +100,11 @@ pub(super) struct ProcessGroupGuard {
     pgid: libc::pid_t,
     reaped: bool,
 }
+impl ProcessGroupGuard {
+    pub(super) fn pgid(&self) -> libc::pid_t {
+        self.pgid
+    }
+}
 impl Drop for ProcessGroupGuard {
     fn drop(&mut self) {
         if !self.reaped && self.pgid > 1 {
@@ -119,22 +124,50 @@ pub(super) fn confine_running_group(pid: u32) -> ProcessGroupGuard {
     }
 }
 
-fn reap_group(guard: &mut ProcessGroupGuard, child: &mut Child) -> Result<(), ProcessFailure> {
+/// Check whether the group leader `pgid` has exited without reaping its zombie (`WNOWAIT`),
+/// keeping the kernel PID/PGID pinned until `kill(-pgid, SIGKILL)` finishes.
+pub(super) fn wait_exited_without_reaping(pgid: libc::pid_t, nohang: bool) -> io::Result<bool> {
+    if pgid <= 1 {
+        return Err(io::Error::from_raw_os_error(libc::EINVAL));
+    }
+    let mut flags = libc::WEXITED | libc::WNOWAIT;
+    if nohang {
+        flags |= libc::WNOHANG;
+    }
+    loop {
+        // SAFETY: siginfo_t is a plain C struct zero-initialized prior to waitid.
+        let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+        let rc = unsafe { libc::waitid(libc::P_PID, pgid as libc::id_t, &mut info, flags) };
+        if rc == 0 {
+            return Ok(unsafe { info.si_pid() } == pgid);
+        }
+        let err = io::Error::last_os_error();
+        if err.raw_os_error() == Some(libc::EINTR) {
+            continue;
+        }
+        return Err(err);
+    }
+}
+
+fn reap_group(
+    guard: &mut ProcessGroupGuard,
+    child: &mut Child,
+) -> Result<Option<std::process::ExitStatus>, ProcessFailure> {
     if guard.pgid <= 1 {
         return Err(ProcessFailure::ReapUnconfirmed);
     }
-    // SAFETY: kill(-pgid, SIGKILL) terminates every member of the dedicated process group.
+    // SAFETY: leader has not been waitpid-reaped yet, so kill(-pgid, SIGKILL) cannot hit a recycled PID.
     unsafe {
         let _ = libc::kill(-guard.pgid, libc::SIGKILL);
     }
-    let _ = child.wait();
+    let exit_status = child.wait().ok();
     let started = Instant::now();
     loop {
         // SAFETY: signal 0 probes whether any member remains in process group `pgid`.
         let probe = unsafe { libc::kill(-guard.pgid, 0) };
         if probe == -1 && io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH) {
             guard.reaped = true;
-            return Ok(());
+            return Ok(exit_status);
         }
         if started.elapsed() > REAP_DEADLINE {
             return Err(ProcessFailure::ReapUnconfirmed);
@@ -343,30 +376,32 @@ pub(super) fn run_fixture_process_with_progress(
 
     let started = Instant::now();
     let deadline = timeout.min(Duration::from_secs(MAX_RUN_SECONDS));
-    let finish = loop {
+    let early_finish = loop {
         if cancel.load(Ordering::Acquire) || !alive() {
-            break Finish::Cancelled;
+            break Some(Finish::Cancelled);
         }
         if started.elapsed() >= deadline {
-            break Finish::TimedOut;
+            break Some(Finish::TimedOut);
         }
-        match child.try_wait() {
-            Ok(Some(status)) => {
-                break match status.code() {
-                    Some(0) => Finish::Completed,
-                    Some(code) => Finish::ExitFailure(code.cast_unsigned()),
-                    None => Finish::ExitFailure(128),
-                };
-            }
-            Ok(None) => thread::sleep(POLL_INTERVAL),
+        match wait_exited_without_reaping(group.pgid, true) {
+            Ok(true) => break None,
+            Ok(false) => thread::sleep(POLL_INTERVAL),
             Err(_) => {
-                reap_group(&mut group, &mut child)?;
+                let _ = reap_group(&mut group, &mut child)?;
                 return Err(ProcessFailure::WaitFailed);
             }
         }
     };
 
-    reap_group(&mut group, &mut child)?;
+    let exit_status = reap_group(&mut group, &mut child)?;
+    let finish = match early_finish {
+        Some(f) => f,
+        None => match exit_status.and_then(|s| s.code()) {
+            Some(0) => Finish::Completed,
+            Some(code) => Finish::ExitFailure(code.cast_unsigned()),
+            None => Finish::ExitFailure(128),
+        },
+    };
     let wrote = writer.join().map_err(|_| ProcessFailure::PipeFailed)?;
     let read_out = stdout.join().map_err(|_| ProcessFailure::ReadFailed)?;
     let read_err = stderr.join().map_err(|_| ProcessFailure::ReadFailed)?;

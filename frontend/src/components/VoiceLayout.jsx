@@ -7,9 +7,25 @@ import { readFoldOpen, writeFoldOpen } from "../foldState.js";
 // 没改动时不能点；有改动时分组标题与所在标签显示“未保存”；保存结果显示在按钮旁。
 // 未访问过的标签首次进入时挂载，访问后切换标签只隐藏不卸载，保留已填写草稿。
 
-/** 当前分组所在标签（由页面提供）与上报未保存改动的回调。 */
+/** 当前分组所在标签（由页面提供）、表面可见性与上报未保存改动的回调。 */
 const VoiceTabContext = createContext("");
+const VoiceSurfaceVisibleContext = createContext(true);
 const VoiceDirtyContext = createContext(() => {});
+
+export function useVoiceSurfaceVisible() {
+  return useContext(VoiceSurfaceVisibleContext);
+}
+
+function pauseDescendantAudio(container) {
+  if (!container || typeof container.querySelectorAll !== "function") return;
+  container.querySelectorAll("audio").forEach((el) => {
+    try {
+      if (!el.paused) el.pause();
+    } catch {
+      // 忽略释放异常
+    }
+  });
+}
 
 export function VoiceDirtyProvider({ report, children }) {
   return <VoiceDirtyContext.Provider value={report}>{children}</VoiceDirtyContext.Provider>;
@@ -17,12 +33,27 @@ export function VoiceDirtyProvider({ report, children }) {
 
 export function VoiceTabPanel({ tab, active, children }) {
   const mountedRef = useRef(Boolean(active));
+  const panelRef = useRef(null);
+  const parentVisible = useContext(VoiceSurfaceVisibleContext);
+  const visible = Boolean(parentVisible && active);
   if (active) mountedRef.current = true;
+  useEffect(() => {
+    if (!visible) pauseDescendantAudio(panelRef.current);
+  }, [visible]);
   return (
     <VoiceTabContext.Provider value={tab}>
-      <div className="voice-tabpanel" role="tabpanel" id={`voice-panel-${tab}`} aria-labelledby={`voice-page-tab-${tab}`} hidden={!active}>
-        {mountedRef.current ? children : null}
-      </div>
+      <VoiceSurfaceVisibleContext.Provider value={visible}>
+        <div
+          ref={panelRef}
+          className="voice-tabpanel"
+          role="tabpanel"
+          id={`voice-panel-${tab}`}
+          aria-labelledby={`voice-page-tab-${tab}`}
+          hidden={!active}
+        >
+          {mountedRef.current ? children : null}
+        </div>
+      </VoiceSurfaceVisibleContext.Provider>
     </VoiceTabContext.Provider>
   );
 }
@@ -111,9 +142,15 @@ export function VoiceGroup({
   lazy = false,
 }) {
   const [open, setOpen] = useState(() => (persistFold ? readFoldOpen(`voice-${id}`, defaultOpen) : Boolean(defaultOpen)));
+  const bodyRef = useRef(null);
+  const parentVisible = useContext(VoiceSurfaceVisibleContext);
+  const visible = Boolean(parentVisible && open);
   const dirtyRef = useRef(dirty);
   dirtyRef.current = dirty;
   useVoiceDirty(dirty);
+  useEffect(() => {
+    if (!visible) pauseDescendantAudio(bodyRef.current);
+  }, [visible]);
   useEffect(() => {
     const onSetOpen = (event) => {
       if (event?.detail?.id !== id) return;
@@ -140,9 +177,11 @@ export function VoiceGroup({
         {summary ? <span className={`voice-group-summary${tone ? ` voice-${tone}` : ""}`}>{summary}</span> : null}
         {!open && actionLabel ? <span className="voice-group-action" aria-hidden="true">{actionLabel}</span> : null}
       </button>
-      <div className="voice-group-body" hidden={!open}>
-        {/* lazy：收起时不挂载内容（如固件卡会定时查询，收起后不再后台轮询） */}
-        {(!lazy || open) && children}
+      <div ref={bodyRef} className="voice-group-body" hidden={!open}>
+        <VoiceSurfaceVisibleContext.Provider value={visible}>
+          {/* lazy：收起时不挂载内容（如固件卡会定时查询，收起后不再后台轮询） */}
+          {(!lazy || open) && children}
+        </VoiceSurfaceVisibleContext.Provider>
       </div>
     </section>
   );

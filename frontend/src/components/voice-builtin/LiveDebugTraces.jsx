@@ -1,7 +1,7 @@
-import React, { useState } from "react";
-import { showAlert, showConfirm } from "../../appDialog.js";
+import React, { useEffect, useRef, useState } from "react";
+import { showAlert, showChoice, showConfirm } from "../../appDialog.js";
 import { voiceApi } from "../../voiceApi.js";
-import { VoiceGroup } from "../VoiceLayout.jsx";
+import { VoiceGroup, useVoiceSurfaceVisible } from "../VoiceLayout.jsx";
 import {
   TRACE_ISSUE_TYPES,
   isAsrHotwordsSupported,
@@ -63,6 +63,7 @@ function LiveDebugTracesInner({ builtin }) {
   const [selectedWord, setSelectedWord] = useState("");
   const [rightWord, setRightWord] = useState("");
   const [activeTrace, setActiveTrace] = useState(null);
+  const [activeSelectionKey, setActiveSelectionKey] = useState("");
   const [audioUrls, setAudioUrls] = useState({});
   const [localLabels, setLocalLabels] = useState({});
   const [localIssues, setLocalIssues] = useState({});
@@ -82,6 +83,44 @@ function LiveDebugTracesInner({ builtin }) {
   });
   const [feedback, setFeedback] = useState("");
   const [saving, setSaving] = useState(false);
+  const rightWordInputRef = useRef(null);
+  const selectionFocusNonceRef = useRef(0);
+  const [selectionFocusNonce, setSelectionFocusNonce] = useState(0);
+  const audioElsRef = useRef(new Map());
+  const pendingAutoPlayKeyRef = useRef("");
+
+  const surfaceVisible = useVoiceSurfaceVisible();
+
+  useEffect(() => {
+    if (!surfaceVisible) {
+      audioElsRef.current.forEach((el) => {
+        try {
+          if (el && !el.paused) el.pause();
+        } catch {
+          // 忽略释放异常
+        }
+      });
+    }
+  }, [surfaceVisible]);
+
+  useEffect(() => {
+    if (!selectionFocusNonce) return;
+    rightWordInputRef.current?.focus?.({ preventScroll: true });
+  }, [selectionFocusNonce]);
+
+  useEffect(() => {
+    const key = pendingAutoPlayKeyRef.current;
+    if (!key || !audioUrls[key]) return;
+    const el = audioElsRef.current.get(key);
+    if (!el) return;
+    pendingAutoPlayKeyRef.current = "";
+    try {
+      const p = el.play?.();
+      if (p && typeof p.catch === "function") p.catch(() => {});
+    } catch {
+      // 浏览器自动播放受限时保留手动控件
+    }
+  }, [audioUrls]);
 
   const deviceLabel = (deviceId) => {
     if (!deviceId) return "";
@@ -152,6 +191,7 @@ function LiveDebugTracesInner({ builtin }) {
         setSelectedWord("");
         setRightWord("");
         setActiveTrace(null);
+        setActiveSelectionKey("");
       }
     } catch (error) {
       await showAlert(voiceErrorText(error), { title: "切换对话记录开关失败", tone: "error" });
@@ -196,6 +236,7 @@ function LiveDebugTracesInner({ builtin }) {
       setSelectedWord("");
       setRightWord("");
       setActiveTrace(null);
+      setActiveSelectionKey("");
       setVisibleLimit(TRACES_INITIAL_LIMIT);
     } catch (error) {
       await showAlert(voiceErrorText(error), { title: "清空失败", tone: "error" });
@@ -204,12 +245,26 @@ function LiveDebugTracesInner({ builtin }) {
     }
   };
 
-  const captureSelection = (trace) => {
+  const openSelectionForTrace = (trace, word, keyOverride = "") => {
+    setSelectedWord(word);
+    setActiveTrace(trace || null);
+    setActiveSelectionKey(keyOverride || (trace ? traceKey(trace) : ""));
+    setFeedback("");
+    selectionFocusNonceRef.current += 1;
+    setSelectionFocusNonce(selectionFocusNonceRef.current);
+  };
+
+  const cancelSelection = () => {
+    setSelectedWord("");
+    setRightWord("");
+    setActiveTrace(null);
+    setActiveSelectionKey("");
+  };
+
+  const captureSelection = (trace, keyOverride = "") => {
     const raw = String(globalThis.getSelection?.()?.toString?.() || "").trim();
     if (raw && [...raw].length <= 24 && !raw.includes("\n")) {
-      setSelectedWord(raw);
-      setActiveTrace(trace || null);
-      setFeedback("");
+      openSelectionForTrace(trace, raw, keyOverride);
     }
   };
 
@@ -243,9 +298,23 @@ function LiveDebugTracesInner({ builtin }) {
     }
   };
 
-  const playTraceAudio = async (trace) => {
+  const toggleTraceAudio = async (trace, keyOverride = "") => {
     if (!trace?.date) return;
-    const key = traceKey(trace);
+    const key = keyOverride || traceKey(trace);
+    if (audioUrls[key]) {
+      const el = audioElsRef.current.get(key);
+      try {
+        if (el && !el.paused) el.pause();
+      } catch {
+        // 忽略释放异常
+      }
+      setAudioUrls((prev) => {
+        const next = { ...prev };
+        delete next[key];
+        return next;
+      });
+      return;
+    }
     setSaving(true);
     try {
       const res = await voiceApi.asrCorpusManage({
@@ -258,6 +327,7 @@ function LiveDebugTracesInner({ builtin }) {
         trace_audio_file: trace.trace_audio_file || "",
       });
       if (res?.audio_data_url) {
+        pendingAutoPlayKeyRef.current = key;
         setAudioUrls((prev) => ({ ...prev, [key]: res.audio_data_url }));
       }
     } catch (error) {
@@ -294,6 +364,7 @@ function LiveDebugTracesInner({ builtin }) {
       setSelectedWord("");
       setRightWord("");
       setActiveTrace(null);
+      setActiveSelectionKey("");
     } catch (error) {
       await showAlert(voiceErrorText(error), { title: "添加同音纠偏失败", tone: "error" });
     } finally {
@@ -315,7 +386,9 @@ function LiveDebugTracesInner({ builtin }) {
       if (next && builtin?.setStatus) builtin.setStatus(next);
       setFeedback(`已加入自定义热词：${word}（列表在“模型 › 对话体验”里管理）`);
       setSelectedWord("");
+      setRightWord("");
       setActiveTrace(null);
+      setActiveSelectionKey("");
     } catch (error) {
       await showAlert(voiceErrorText(error), { title: "添加热词失败", tone: "error" });
     } finally {
@@ -430,8 +503,8 @@ function LiveDebugTracesInner({ builtin }) {
 
   const unmarkTraceIssue = async (trace, key, currentIssue) => {
     if (!trace?.date) return;
-    const removeReg = await showConfirm(
-      "取消该轮问题标记后，是否同时从回归集移出这条用例？\n点“保留在回归集”将仅取消本轮标记，回归集继续保留（可独立管理）。",
+    const choice = await showChoice(
+      "取消该轮问题标记后，是否同时从回归集移出这条用例？\n点“保留在回归集”将仅取消本轮标记，回归集继续保留（可独立管理）；按 Esc 或关闭按钮则放弃本次操作。",
       {
         title: "取消问题标记",
         confirmText: "同时移出回归集",
@@ -439,6 +512,8 @@ function LiveDebugTracesInner({ builtin }) {
         tone: "warning",
       },
     );
+    if (choice === "dismiss") return;
+    const removeReg = choice === "confirm";
     setSaving(true);
     setFeedback("");
     try {
@@ -543,61 +618,122 @@ function LiveDebugTracesInner({ builtin }) {
           <p className="voice-muted">当前已暂停记录新的语音对话；下方仍可查看之前已保存的历史记录。</p>
         )}
         {feedback && <div className="voice-ok">{feedback}</div>}
-        {selectedWord && (
-          <div className="voice-debug-selection-bar" id="voice-debug-selection-bar">
-            <span>已选中识别词：<b className="mono">{selectedWord}</b></span>
-            <input
-              className="text-input"
-              type="text"
-              maxLength={24}
-              placeholder="输入正确词（如 椴木）"
-              value={rightWord}
-              onChange={(e) => setRightWord(e.target.value)}
-              id="voice-debug-right-word"
-            />
-            <button
-              type="button"
-              className="btn btn-primary"
-              disabled={saving || !rightWord.trim()}
-              onClick={addCorrection}
-              id="voice-debug-add-correction"
-            >
-              加入同音纠偏
-            </button>
-            {hotwordsSupported && (
+        {(() => {
+          const wrongTrimmed = selectedWord.trim();
+          const rightTrimmed = rightWord.trim();
+          const wrongChars = [...wrongTrimmed].length;
+          const rightChars = [...rightTrimmed].length;
+          const canSubmitCorrection =
+            !saving &&
+            wrongChars > 0 &&
+            rightChars > 0 &&
+            wrongChars <= 24 &&
+            rightChars <= 24 &&
+            wrongTrimmed !== rightTrimmed &&
+            !wrongTrimmed.includes("=") &&
+            !rightTrimmed.includes("=");
+          const canSubmitHotword = !saving && wrongChars > 0 && wrongChars <= 32;
+          const selectionOpen = Boolean(activeTrace || activeSelectionKey || selectedWord);
+          const inlineSelectionMatched = Boolean(
+            selectionOpen &&
+              activeSelectionKey &&
+              shownTraces.some((t, i) => traceKey(t, i) === activeSelectionKey),
+          );
+          const renderSelectionBar = () => (
+            <div className="voice-debug-selection-bar" id="voice-debug-selection-bar">
+              <span>待纠偏：</span>
+              <input
+                className="text-input mono"
+                type="text"
+                maxLength={120}
+                aria-label="待纠偏的原词或原句"
+                value={selectedWord}
+                onChange={(e) => setSelectedWord(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.isComposing || e.keyCode === 229) return;
+                  if (e.key === "Escape") {
+                    e.preventDefault();
+                    cancelSelection();
+                  }
+                }}
+              />
+              <span>→</span>
+              <input
+                ref={rightWordInputRef}
+                className="text-input"
+                type="text"
+                maxLength={24}
+                placeholder="输入正确词（最多 24 字）"
+                value={rightWord}
+                onChange={(e) => setRightWord(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.isComposing || e.keyCode === 229) return;
+                  if (e.key === "Enter" && canSubmitCorrection) {
+                    e.preventDefault();
+                    void addCorrection();
+                  } else if (e.key === "Escape") {
+                    e.preventDefault();
+                    cancelSelection();
+                  }
+                }}
+                id="voice-debug-right-word"
+              />
+              <button
+                type="button"
+                className="btn btn-primary"
+                disabled={!canSubmitCorrection}
+                onClick={addCorrection}
+                id="voice-debug-add-correction"
+              >
+                加入同音纠偏
+              </button>
+              {hotwordsSupported && (
+                <button
+                  type="button"
+                  className="btn btn-ghost"
+                  disabled={!canSubmitHotword}
+                  onClick={() => addHotword(selectedWord)}
+                  id="voice-debug-add-hotword"
+                >
+                  直接加为热词
+                </button>
+              )}
               <button
                 type="button"
                 className="btn btn-ghost"
-                disabled={saving}
-                onClick={() => addHotword(selectedWord)}
-                id="voice-debug-add-hotword"
+                onClick={cancelSelection}
               >
-                直接加为热词
+                取消
               </button>
-            )}
-            <button
-              type="button"
-              className="btn btn-ghost"
-              onClick={() => {
-                setSelectedWord("");
-                setActiveTrace(null);
-              }}
-            >
-              取消
-            </button>
-            <span className="voice-muted voice-debug-note">
-              这里顺手加一条纠偏并同步记为本轮识别测评真值；{hotwordsSupported ? "纠偏表和热词的完整列表" : "同音纠偏表"}在“模型 › 对话体验”里管理。
-            </span>
-          </div>
-        )}
-        {traces.length === 0 ? (
-          <p className="voice-muted">暂无语音对话记录——唤醒小智说一句话后，你说的话、音源类型、工具调用与 MOSS 的回复会自动保存在这里（鼠标划选听错的词可一键加入纠偏表并记为测评真值）。</p>
-        ) : filteredTraces.length === 0 ? (
-          <p className="voice-muted">没有找到包含“{query.trim()}”的对话记录。</p>
-        ) : (
-          <>
-            {shownTraces.map((trace, idx) => {
+              <span className="voice-muted voice-debug-note">
+                {wrongChars > 24
+                  ? `同音纠偏单侧最多 24 字（当前 ${wrongChars} 字），请把左侧删留为听错的词段后再保存。`
+                  : `顺手加一条纠偏并同步记为本轮识别测评真值；${hotwordsSupported ? "纠偏表和热词的完整列表" : "同音纠偏表"}在“模型 › 对话体验”里管理。`}
+              </span>
+            </div>
+          );
+          if (traces.length === 0) {
+            return (
+              <>
+                {selectionOpen ? renderSelectionBar() : null}
+                <p className="voice-muted">暂无语音对话记录——唤醒小智说一句话后，你说的话、音源类型、工具调用与 MOSS 的回复会自动保存在这里（鼠标划选听错的词可一键加入纠偏表并记为测评真值）。</p>
+              </>
+            );
+          }
+          if (filteredTraces.length === 0) {
+            return (
+              <>
+                {selectionOpen ? renderSelectionBar() : null}
+                <p className="voice-muted">没有找到包含“{query.trim()}”的对话记录。</p>
+              </>
+            );
+          }
+          return (
+            <>
+              {selectionOpen && !inlineSelectionMatched ? renderSelectionBar() : null}
+              {shownTraces.map((trace, idx) => {
               const key = traceKey(trace, idx);
+              const showInlineSelection = Boolean(selectionOpen && key === activeSelectionKey);
               const correctedChanged = trace.corrected_asr && trace.corrected_asr !== trace.raw_asr;
               const spokenDiffers = Boolean(trace.spoken && trace.reply && trace.spoken !== trace.reply);
               const srcView = voiceInputSourceView(trace);
@@ -692,9 +828,9 @@ function LiveDebugTracesInner({ builtin }) {
                         type="button"
                         className="btn btn-ghost voice-inline-btn"
                         disabled={saving}
-                        onClick={() => void playTraceAudio(trace)}
+                        onClick={() => void toggleTraceAudio(trace, key)}
                       >
-                        {audioSrc ? "重新加载录音" : "▶ 听录音"}
+                        {audioSrc ? "收起录音" : "▶ 听录音"}
                       </button>
                       <button
                         type="button"
@@ -835,9 +971,28 @@ function LiveDebugTracesInner({ builtin }) {
                   </div>
                 )}
                 {audioSrc && (
-                  <audio controls src={audioSrc} className="ai-bench-audio-player" />
+                  <audio
+                    controls
+                    src={audioSrc}
+                    className="ai-bench-audio-player"
+                    ref={(el) => {
+                      if (el) audioElsRef.current.set(key, el);
+                      else audioElsRef.current.delete(key);
+                    }}
+                    onPlay={() => {
+                      audioElsRef.current.forEach((other, otherKey) => {
+                        if (otherKey !== key && other && !other.paused) {
+                          try {
+                            other.pause();
+                          } catch {
+                            // 忽略释放异常
+                          }
+                        }
+                      });
+                    }}
+                  />
                 )}
-                <div className="voice-debug-line" onMouseUp={() => captureSelection(trace)}>
+                <div className="voice-debug-line" onMouseUp={() => captureSelection(trace, key)}>
                   <span className="voice-muted">听到原话（划选错词可纠偏）：</span>
                   <span className="voice-debug-asr">{trace.raw_asr || "—"}</span>
                   {trace.raw_asr && (
@@ -845,11 +1000,7 @@ function LiveDebugTracesInner({ builtin }) {
                       <button
                         type="button"
                         className="btn btn-ghost voice-inline-btn"
-                        onClick={() => {
-                          setSelectedWord(trace.raw_asr.slice(0, 24));
-                          setActiveTrace(trace);
-                          setFeedback("");
-                        }}
+                        onClick={() => openSelectionForTrace(trace, trace.raw_asr, key)}
                       >
                         纠偏此句
                       </button>
@@ -868,6 +1019,7 @@ function LiveDebugTracesInner({ builtin }) {
                     </>
                   )}
                 </div>
+                {showInlineSelection ? renderSelectionBar() : null}
                 {correctedChanged && (
                   <div className="voice-debug-line">
                     <span className="voice-ok">纠偏后：</span>
@@ -937,7 +1089,8 @@ function LiveDebugTracesInner({ builtin }) {
               </div>
             )}
           </>
-        )}
+          );
+        })()}
         {timingItems.length > 0 && (
           <div id="voice-turn-timings" className="voice-stack">
             <span className="voice-muted">最近对话各阶段耗时（最近 {timingItems.length} 轮，最多保留 50 轮，服务重启不清空；从本轮开始拾音算起）：</span>

@@ -182,11 +182,9 @@ async fn exit_application(
     app: tauri::AppHandle,
     window: tauri::WebviewWindow,
 ) -> Result<(), String> {
-    use tauri::Manager;
     require_trusted_app_window(&window, "退出程序")?;
-    app.state::<ShutdownState>().request();
     let handle = app.clone();
-    // 停止子进程可能要几秒，放到阻塞线程，避免卡住窗口
+    // 急停（shutdown_desktop_services 首步）与停止子进程均放入阻塞线程，避免串口重连或数据库锁卡住异步运行时
     let _ = tauri::async_runtime::spawn_blocking(move || shutdown_and_exit(&handle)).await;
     Ok(())
 }
@@ -466,7 +464,6 @@ pub fn run() {
                         }
                     }
                     "quit" => {
-                        app.state::<ShutdownState>().request();
                         let handle = app.clone();
                         std::thread::spawn(move || shutdown_and_exit(&handle));
                     }

@@ -2,7 +2,7 @@ import React, { useEffect, useRef, useState } from "react";
 import { Square, FlaskConical, Trash2, ChevronDown, RefreshCw, Upload, Volume2, Plus, Check } from "lucide-react";
 import { showConfirm } from "../../appDialog.js";
 import { voiceApi } from "../../voiceApi.js";
-import { SaveBar, VoiceGroup } from "../VoiceLayout.jsx";
+import { SaveBar, VoiceGroup, useVoiceSurfaceVisible } from "../VoiceLayout.jsx";
 import {
   CLOUD_VENDOR_PRESETS,
   DASHSCOPE_MODEL_OPTIONS,
@@ -80,6 +80,11 @@ function BuiltinModelGroup({ section, builtin }) {
       ? builtinModelForm(section, entry, resolvedEditingId)
       : builtinModelForm(section, entry);
   const [form, setForm] = useState(baseline);
+  const formRef = useRef(form);
+  formRef.current = form;
+  const saveRef = useRef(null);
+  const lastPresetSnapshotRef = useRef("");
+  const surfaceVisible = useVoiceSurfaceVisible();
   const [test, setTest] = useState(null);
   const [result, setResult] = useState(null);
   const [localBusy, setLocalBusy] = useState("");
@@ -97,9 +102,11 @@ function BuiltinModelGroup({ section, builtin }) {
   const audioRef = useRef(null);
   const fetchSeq = useRef(0);
   const voicesSeq = useRef(0);
+  const testSeq = useRef(0);
   const autoVoicesKeyRef = useRef("");
   const prevActiveIdRef = useRef(activeId);
   const startAddProfileRef = useRef(null);
+  const sectionBusyRef = useRef(false);
   const dirty = formDirty(baseline, form);
   const saveEnabled = canSaveSection(section, form, test, baseline, selectedProfile);
   const doubao = isDoubao(form);
@@ -110,6 +117,7 @@ function BuiltinModelGroup({ section, builtin }) {
   const sourceView = builtinSectionSourceView(section, status);
   const localOn = sourceView.localOn;
   const sectionBusy = Boolean(busy || localBusy);
+  sectionBusyRef.current = sectionBusy;
   const cloning = localBusy === "builtin-clone-tts";
   const n = (suffix) => `voice-builtin-${suffix}-${section}`;
   const peerCloud = findPeerCloudSource(section, status, form.url, form.kind || "openai", resolvedEditingId);
@@ -212,12 +220,22 @@ function BuiltinModelGroup({ section, builtin }) {
 
   useEffect(() => {
     const onStartNew = (event) => {
-      if (event?.detail?.section !== section) return;
+      if (event?.detail?.section !== section || sectionBusyRef.current) return;
       void startAddProfileRef.current?.();
     };
     globalThis.addEventListener?.(VOICE_START_NEW_PROFILE_EVENT, onStartNew);
     return () => globalThis.removeEventListener?.(VOICE_START_NEW_PROFILE_EVENT, onStartNew);
   }, [section]);
+
+  useEffect(() => {
+    if (!surfaceVisible) {
+      if (audioRef.current) {
+        audioRef.current.pause();
+        audioRef.current = null;
+      }
+      setPlayingAudio(false);
+    }
+  }, [surfaceVisible]);
 
   useEffect(() => {
     return () => {
@@ -551,6 +569,7 @@ function BuiltinModelGroup({ section, builtin }) {
     }
     if (event.key === "Escape" && menuOpen) {
       event.preventDefault();
+      event.stopPropagation();
       setMenuOpen(false);
       setFiltering(false);
       return;
@@ -595,23 +614,29 @@ function BuiltinModelGroup({ section, builtin }) {
     const inputError = sectionInputError(section, form);
     if (inputError) {
       setTest({ ok: false, detail: inputError, fingerprint: "" });
-      return;
+      return false;
     }
+    const seq = ++testSeq.current;
     const fingerprint = sectionFingerprint(section, form);
     setLocalBusy(`builtin-test-${section}`);
     try {
       const outcome = await voiceApi.builtinModelsTest(section, sectionPayload(section, form));
+      if (testSeq.current !== seq) return false;
       setTest({ ...outcome, fingerprint });
+      return Boolean(outcome?.ok) && sectionFingerprint(section, formRef.current) === fingerprint;
     } catch (error) {
+      if (testSeq.current !== seq) return false;
       setTest({ ok: false, detail: voiceErrorText(error), fingerprint: "" });
+      return false;
     } finally {
-      setLocalBusy("");
+      if (testSeq.current === seq) setLocalBusy("");
     }
   };
 
   const cancelInflightFetch = () => {
     fetchSeq.current += 1;
     voicesSeq.current += 1;
+    testSeq.current += 1;
     setRemoteModels((prev) => (prev.loading ? { ...prev, loading: false } : prev));
     setClonedVoices((prev) => (prev.loading ? { ...prev, loading: false } : prev));
   };
@@ -630,6 +655,7 @@ function BuiltinModelGroup({ section, builtin }) {
     if (dirty && !(await confirmDiscard())) return;
     cancelInflightFetch();
     stopAudioPreview();
+    lastPresetSnapshotRef.current = "";
     setCreatingNew(false);
     setEditingId(prof.id);
     setForm(builtinModelForm(section, entry, prof.id));
@@ -645,6 +671,7 @@ function BuiltinModelGroup({ section, builtin }) {
     if (dirty && !(await confirmDiscard())) return;
     cancelInflightFetch();
     stopAudioPreview();
+    lastPresetSnapshotRef.current = "";
     const nextId = profiles.length === 0 ? "default" : generateProfileId(section);
     setCreatingNew(profiles.length > 0);
     setEditingId(nextId);
@@ -660,6 +687,7 @@ function BuiltinModelGroup({ section, builtin }) {
   const cancelNewProfile = () => {
     cancelInflightFetch();
     stopAudioPreview();
+    lastPresetSnapshotRef.current = "";
     setCreatingNew(false);
     setEditingId(activeId);
     setForm(hasProfilesArray ? builtinModelForm(section, entry, activeId) : builtinModelForm(section, entry));
@@ -672,7 +700,9 @@ function BuiltinModelGroup({ section, builtin }) {
 
   const applyVendorPreset = async (preset) => {
     if (presetsDisabledAtLimit) return;
-    if (dirty && !(await confirmDiscard())) return;
+    const untouchedPreset =
+      Boolean(lastPresetSnapshotRef.current) && JSON.stringify(form) === lastPresetSnapshotRef.current;
+    if (dirty && !untouchedPreset && !(await confirmDiscard())) return;
     cancelInflightFetch();
     stopAudioPreview();
     let targetPid = resolvedEditingId || "default";
@@ -708,6 +738,7 @@ function BuiltinModelGroup({ section, builtin }) {
         if (preset.voice) nextForm.voice = preset.voice;
       }
     }
+    lastPresetSnapshotRef.current = JSON.stringify(nextForm);
     setForm(nextForm);
     setMenuOpen(false);
     setVoiceMenuOpen(false);
@@ -767,6 +798,7 @@ function BuiltinModelGroup({ section, builtin }) {
       const nextEntry = next.models?.[section];
       const nextHasProfiles = Array.isArray(nextEntry?.profiles);
       const savedPid = submitForm.profile_id || nextEntry?.active_id || "default";
+      lastPresetSnapshotRef.current = "";
       setCreatingNew(false);
       setEditingId(savedPid);
       prevActiveIdRef.current = nextEntry?.active_id || activeId;
@@ -811,6 +843,16 @@ function BuiltinModelGroup({ section, builtin }) {
       setResult({ ok: false, text: `保存失败：${voiceErrorText(error)}` });
     } finally {
       setLocalBusy("");
+    }
+  };
+
+  saveRef.current = save;
+
+  const runTestAndSave = async () => {
+    const snapshot = JSON.stringify(form);
+    const ok = await runTest();
+    if (ok && JSON.stringify(formRef.current) === snapshot) {
+      await saveRef.current?.();
     }
   };
 
@@ -982,7 +1024,7 @@ function BuiltinModelGroup({ section, builtin }) {
               {section === "tts" && (
                 <>
                   <option value="dashscope">千问 / 百炼（流式合成 · 支持声音克隆）</option>
-                  <option value="gpt_sovits">GPT-SoVITS / IndexTTS（自建克隆 · N卡流式）</option>
+                  <option value="gpt_sovits">GPT-SoVITS / IndexTTS（自建流式克隆）</option>
                   <option value="edge">微软 Edge（免费 · 非官方接口，可能随时失效）</option>
                 </>
               )}
@@ -999,7 +1041,7 @@ function BuiltinModelGroup({ section, builtin }) {
                   : dashscope
                     ? "千问或百炼地址，填根域名或大模型地址会自动转换"
                     : gptSovits
-                      ? "N 卡服务地址，如 http://<局域网IP>:9880（自动补 /tts）"
+                      ? "自建服务地址，如 http://<局域网IP>:9880（自动补 /tts）"
                       : current.hint}
                 ）
               </label>
@@ -1264,7 +1306,7 @@ function BuiltinModelGroup({ section, builtin }) {
                             ? "音色 ID（系统音色或克隆音色）"
                             : "系统音色"
                         : gptSovits
-                          ? "参考音频路径（N 卡端 WAV 路径）"
+                          ? "参考音频路径（服务端 WAV 路径）"
                           : "音色（可下拉选常用或手填）"}
                   </label>
                   {canCloneVoice && (
@@ -1303,8 +1345,8 @@ function BuiltinModelGroup({ section, builtin }) {
                           : "填写系统音色名称"
                         : gptSovits
                           ? String(form.model || "").toLowerCase() === "indextts"
-                            ? "默认填 default，或填 N 卡上的 WAV 文件名"
-                            : "如 voices/ref.wav（N 卡机器上的参考音频路径）"
+                            ? "默认填 default，或填服务端上的 WAV 文件名"
+                            : "如 voices/ref.wav（服务端上的参考音频路径）"
                           : voiceOptions[0]
                             ? `如 ${voiceOptions[0].id}`
                             : "填写或下拉选择音色"
@@ -1313,6 +1355,17 @@ function BuiltinModelGroup({ section, builtin }) {
                       if (!hideEmptyVoiceToggle) setVoiceMenuOpen(true);
                       if (canCloneVoice && clonedVoices.key !== currentVoicesKey) {
                         loadClonedVoices(form);
+                      }
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === "Tab" && voiceMenuOpen) {
+                        setVoiceMenuOpen(false);
+                        return;
+                      }
+                      if (e.key === "Escape" && voiceMenuOpen) {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        setVoiceMenuOpen(false);
                       }
                     }}
                     onChange={(e) => update("voice", e.target.value)}
@@ -1486,15 +1539,11 @@ function BuiltinModelGroup({ section, builtin }) {
             </button>
           )}
         </div>
-      ) : (
+      ) : !dirty && !edge ? (
         <p className="voice-muted">
-          {edge
-            ? "先测试连接，通过后才能保存（免密钥）。"
-            : gptSovits
-              ? "先测试连接试听，通过后即可保存（局域网 N 卡服务免密钥）。"
-              : "先测试连接，通过后才能保存。密钥留空时测试用已保存的密钥。"}
+          {gptSovits ? "局域网自建服务默认免填密钥。" : "密钥留空时测试默认使用已保存的密钥。"}
         </p>
-      )}
+      ) : null}
       <SaveBar
         id={n("model-save")}
         target={`${current.label}设置`}
@@ -1506,6 +1555,17 @@ function BuiltinModelGroup({ section, builtin }) {
         onSave={save}
         extra={
           <>
+            {dirty && !saveEnabled && !isSectionBlank(form) && (
+              <button
+                type="button"
+                className="btn btn-primary"
+                onClick={runTestAndSave}
+                disabled={sectionBusy}
+                id={n("model-test-and-save")}
+              >
+                <FlaskConical size={13} /> {localBusy === `builtin-test-${section}` ? "测试中…" : localBusy === `builtin-save-${section}` ? "保存中…" : "测试并保存"}
+              </button>
+            )}
             <button type="button" className="btn btn-ghost" onClick={runTest} disabled={sectionBusy || isSectionBlank(form)} id={n("model-test")}>
               <FlaskConical size={13} /> {localBusy === `builtin-test-${section}` ? "测试中…" : "测试连接"}
             </button>

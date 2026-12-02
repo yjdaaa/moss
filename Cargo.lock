@@ -3240,6 +3240,7 @@ dependencies = [
  "flate2",
  "laser-contracts",
  "laser-runtime",
+ "libc",
  "moss-mcp-client",
  "moss-process",
  "reqwest",

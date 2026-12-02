@@ -252,7 +252,7 @@ function ColabBridgeSection({ builtin }) {
     >
       <summary>
         <span className="voice-model-name">
-          <b>Colab T4 专属联动（多模态大脑 + 550W 克隆声）</b>
+          <b>Colab T4 专属联动（多模态大脑 + 自定义克隆声）</b>
           <span
             className={`ob-pill ${active ? "ob-pill--ok" : form.enabled || runnerBusy ? "ob-pill--warn" : "ob-pill--off"}`}
             id="voice-colab-state-pill"
@@ -265,7 +265,7 @@ function ColabBridgeSection({ builtin }) {
       <div className="voice-local-group">
         <div className="voice-field-head voice-colab-lead-row">
           <p className="voice-muted">
-            借助免费 Google Colab T4 临时接管「大模型 + 摄像头看图 + 550W 克隆声」，不改动现有配置，关闭即恢复。
+            借助免费 Google Colab T4 临时接管「大模型 + 摄像头看图 + 自定义克隆声」，不改动现有配置，关闭即恢复。
           </p>
           <button
             type="button"
@@ -415,7 +415,7 @@ function ColabBridgeSection({ builtin }) {
         )}
         <div className="voice-colab-ref-row" id="voice-colab-ref-audio-row">
           <span className="voice-colab-ref-note">
-            <b>550W 原声克隆样本（本机保存）：</b>
+            <b>原声克隆样本（本机保存）：</b>
             {refAudioConfigured
               ? `已选「${refAudioName}」（启动云端 T4 时自动上传）`
               : "未选（默认内置低沉男声，建议 3~8 秒干净 .wav）"}
@@ -436,7 +436,7 @@ function ColabBridgeSection({ builtin }) {
               onClick={() => refAudioInputRef.current?.click()}
               id="voice-colab-ref-audio-pick"
             >
-              <Volume2 size={13} /> {refAudioConfigured ? "更换 550W 参考音频（.wav）" : "选择 550W 参考音频（.wav）"}
+              <Volume2 size={13} /> {refAudioConfigured ? "更换参考音频（.wav）" : "选择参考音频（.wav）"}
             </button>
             {refAudioConfigured && (
               <button

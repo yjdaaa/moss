@@ -140,7 +140,7 @@ export const GPT_SOVITS_MODEL_OPTIONS = {
 };
 
 export const GPT_SOVITS_VOICE_PRESETS = [
-  { id: "default", hint: "使用 N 卡服务端启动时指定的默认参考音频（IndexTTS 推荐）" },
+  { id: "default", hint: "使用服务端启动时指定的默认参考音频（IndexTTS 推荐）" },
 ];
 
 export function isDoubao(form) {
@@ -497,10 +497,23 @@ function isEdgeNeuralVoice(voiceId) {
 /** 选定合成模型或切换接口类型时，若音色为空或与新模型/接口不兼容，自动填入新模型默认音色。 */
 export function applyDefaultTtsVoice(form, nextModel = form?.model) {
   const next = { ...form, model: nextModel };
+  if (isGptSovits(next)) {
+    const isIndexTts = String(nextModel || "").trim().toLowerCase() === "indextts";
+    const trimmedUrl = String(next.url || "").trim().replace(/\/+$/, "");
+    if (isIndexTts && /^http:\/\/(?:127\.0\.0\.1|localhost):9880(\/tts)?$/i.test(trimmedUrl)) {
+      next.url = trimmedUrl.replace(/:9880\b/, ":9881");
+    } else if (!isIndexTts && /^http:\/\/(?:127\.0\.0\.1|localhost):9881(\/tts)?$/i.test(trimmedUrl)) {
+      next.url = trimmedUrl.replace(/:9881\b/, ":9880");
+    }
+  }
   const options = ttsVoiceOptionsFor(next);
   const defaultVoice = options[0]?.id || "";
   const currentVoice = String(next.voice || "").trim();
   if (!currentVoice) {
+    if (isGptSovits(next) && String(nextModel || "").trim().toLowerCase() !== "indextts") {
+      next.voice = "";
+      return next;
+    }
     next.voice = defaultVoice;
     return next;
   }
@@ -1046,8 +1059,8 @@ export const CLOUD_VENDOR_PRESETS = Object.freeze({
   tts: [
     { id: "doubao-tts", label: "豆包流式", name: "豆包流式", kind: "doubao", url: DOUBAO_DEFAULTS.tts.url, model: DOUBAO_DEFAULTS.tts.model, voice: "zh_female_vv_uranus_bigtts" },
     { id: "dashscope-tts", label: "千问 / 百炼（支持克隆）", name: "千问百炼", kind: "dashscope", url: DASHSCOPE_DEFAULTS.tts.url, model: DASHSCOPE_DEFAULTS.tts.model, voice: "longanhuan_v3.1" },
-    { id: "gpt-sovits-tts", label: "GPT-SoVITS（N卡流式）", name: "GPT-SoVITS", kind: "gpt_sovits", url: "http://127.0.0.1:9880", model: "gpt-sovits", voice: "" },
-    { id: "indextts-tts", label: "IndexTTS（N卡流式）", name: "IndexTTS", kind: "gpt_sovits", url: "http://127.0.0.1:9881", model: "indextts", voice: "default" },
+    { id: "gpt-sovits-tts", label: "GPT-SoVITS（自建流式）", name: "GPT-SoVITS", kind: "gpt_sovits", url: "http://127.0.0.1:9880", model: "gpt-sovits", voice: "" },
+    { id: "indextts-tts", label: "IndexTTS（自建流式）", name: "IndexTTS", kind: "gpt_sovits", url: "http://127.0.0.1:9881", model: "indextts", voice: "default" },
     { id: "edge-tts", label: "微软 Edge（免密钥）", name: "微软 Edge", kind: "edge", url: "", model: EDGE_DEFAULTS.tts.model, voice: EDGE_DEFAULTS.tts.voice },
     { id: "siliconflow-tts", label: "硅基流动", name: "硅基流动", url: "https://api.siliconflow.cn/v1", model: "FunAudioLLM/CosyVoice2-0.5B", voice: "FunAudioLLM/CosyVoice2-0.5B:anna" },
     { id: "openai-tts", label: "OpenAI", name: "OpenAI", url: "https://api.openai.com/v1", model: "gpt-4o-mini-tts", voice: "alloy" },
@@ -1411,12 +1424,12 @@ export function sectionInputError(section, form) {
       if (parsed.username || parsed.password) return "地址不能包含账号或密码";
       if (parsed.search || parsed.hash) return "地址不能包含查询参数（?）或片段（#）";
       if (parsed.protocol === "http:" && !isPrivateOrLoopbackHost(parsed.hostname)) {
-        return "自建克隆公网地址必须以 https:// 开头（仅本机或局域网 N 卡地址允许 http://）";
+        return "自建克隆公网地址必须以 https:// 开头（仅本机或局域网地址允许 http://）";
       }
     } catch {
       return "地址格式无效";
     }
-    if (!payload.voice) return "请填写 N 卡端的参考音频路径（IndexTTS 可填 default）";
+    if (!payload.voice) return "请填写服务端参考音频路径（IndexTTS 可填 default）";
     if (payload.voice.length > 512) return "参考音频路径过长";
     if ((payload.prompt_text || "").length > 500) return "参考音频原话不能超过 500 字";
     if (!(payload.speed >= 0.5 && payload.speed <= 2)) return "自建克隆语速须在 0.5 ~ 2.0 之间";

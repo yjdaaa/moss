@@ -960,9 +960,14 @@ fn run_probe_with_timeout(
 
     let started = std::time::Instant::now();
     let exited = loop {
-        match child.try_wait() {
-            Ok(Some(_)) => break true,
-            Ok(None) => {
+        #[cfg(unix)]
+        let poll_done = unix_process::wait_exited_without_reaping(confined.pgid(), true);
+        #[cfg(not(unix))]
+        let poll_done = child.try_wait().map(|opt| opt.is_some());
+
+        match poll_done {
+            Ok(true) => break true,
+            Ok(false) => {
                 let remaining = timeout.saturating_sub(started.elapsed());
                 if remaining.is_zero() {
                     break false;
@@ -985,6 +990,8 @@ fn run_probe_with_timeout(
     }
     #[cfg(any(windows, unix))]
     drop(confined);
+    #[cfg(unix)]
+    let _ = child.wait();
     collect_probe_outputs(&out_rx, &err_rx, started, timeout)
 }
 /// 从 CLI 的 JSON 行输出里取最终回答（Claude Code stream-json 的 `result`，Codex --json 最后一条

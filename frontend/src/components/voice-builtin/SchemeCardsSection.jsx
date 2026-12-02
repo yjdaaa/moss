@@ -250,7 +250,7 @@ export function SchemeCardsSection({ builtin, onApplied }) {
               </div>
               {view.publishedSpeed && (
                 <div className="voice-scheme-pub" id={`voice-scheme-pub-${view.id}`}>
-                  人家公布的速度：{view.publishedSpeed}
+                  开源参考延迟：{view.publishedSpeed}
                 </div>
               )}
               {view.realWorldNote && (

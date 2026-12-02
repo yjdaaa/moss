@@ -4,6 +4,7 @@ import { Volume2, Play, Square, Check, X, Download, Sparkles } from "lucide-reac
 import { voiceApi } from "../voiceApi.js";
 import { voiceErrorText } from "../voiceState.js";
 import { isTopmostModalBackdrop } from "./AppDialog.jsx";
+import { useModalFocusTrap } from "./useModalFocusTrap.js";
 
 export function LocalTtsVoicesModal({ visible, ...props }) {
   return visible ? <LocalTtsVoicesModalDialog {...props} /> : null;
@@ -31,11 +32,14 @@ function LocalTtsVoicesModalDialog({
   const [applyingSpeaker, setApplyingSpeaker] = useState(null);
 
   const backdropRef = useRef(null);
+  const dialogRef = useRef(null);
   const backdropPressRef = useRef(false);
   const mountedRef = useRef(true);
   const audioRef = useRef(null);
   const audioCacheRef = useRef(new Map());
   const pollInFlightRef = useRef(false);
+
+  useModalFocusTrap({ backdropRef, dialogRef });
 
   const stopAudio = useCallback(() => {
     if (audioRef.current) {
@@ -267,6 +271,7 @@ function LocalTtsVoicesModalDialog({
       }}
     >
       <div
+        ref={dialogRef}
         className="mat-modal tts-voices-modal"
         role="dialog"
         aria-modal="true"

@@ -44,12 +44,14 @@ function SettingsModalBody({
     typeof hideTopPillsProp === "boolean" ? hideTopPillsProp : readHideTopPills()
   );
   const [portInput, setPortInput] = useState("9666");
+  const [savedPort, setSavedPort] = useState(9666);
   const [systemInfo, setSystemInfo] = useState(null);
   const [saveStatus, setSaveStatus] = useState("");
   const [savingPort, setSavingPort] = useState(false);
   const [mcpEndpointInput, setMcpEndpointInput] = useState("");
   const [savingMcpEndpoint, setSavingMcpEndpoint] = useState(false);
   const [mcpSaveStatus, setMcpSaveStatus] = useState("");
+  const [phonePinDirty, setPhonePinDirty] = useState(false);
   const [jevBusy, setJevBusy] = useState(false);
   const [autoCheckUpdate, setAutoCheckUpdate] = useState(true);
   const [checkPrerelease, setCheckPrerelease] = useState(false);
@@ -91,8 +93,10 @@ function SettingsModalBody({
       if (!alive) return;
       if (res.ok && res.data?.success) {
         const info = res.data.result || {};
+        const nextPort = Number(info.preferred_port || 9666);
         setSystemInfo(info);
-        setPortInput(String(info.preferred_port || 9666));
+        setSavedPort(nextPort);
+        setPortInput(String(nextPort));
         setAutoCheckUpdate(Boolean(info.auto_check_update ?? true));
         setCheckPrerelease(Boolean(info.check_prerelease));
       }
@@ -146,6 +150,29 @@ function SettingsModalBody({
   const dialogRef = useRef(null);
   const backdropPressRef = useRef(false);
 
+  const trimmedPortNum = Number(portInput.trim());
+  const portDirty = portInput.trim() !== String(savedPort);
+  const hasUnsavedDraft =
+    portDirty || Boolean(mcpEndpointInput.trim()) || phonePinDirty;
+
+  const handleRequestClose = async () => {
+    if (modalBusy) return;
+    if (hasUnsavedDraft) {
+      const ok = await showConfirm("有尚未点击保存的端口、配对码或网关地址草稿，关闭后将丢弃，确定关闭吗？", {
+        title: "丢弃未保存的设置？",
+        tone: "warning",
+        confirmText: "丢弃并关闭",
+      });
+      if (!ok) return;
+    }
+    onClose?.();
+  };
+  const requestCloseRef = useRef(handleRequestClose);
+  requestCloseRef.current = handleRequestClose;
+  const onRequestClose = () => {
+    void handleRequestClose();
+  };
+
   useModalFocusTrap({ backdropRef, dialogRef });
 
   useEffect(() => {
@@ -155,12 +182,12 @@ function SettingsModalBody({
         if (!isTopmostModalBackdrop(backdropRef.current)) return;
         e.preventDefault();
         if (modalBusy) return;
-        onClose?.();
+        void requestCloseRef.current?.();
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [modalBusy, onClose]);
+  }, [modalBusy]);
 
   const handleActionChange = (action) => {
     setCloseAction(action);
@@ -284,6 +311,9 @@ function SettingsModalBody({
       const res = await postJson("/api/settings", { web_port: p });
       setSavingPort(false);
       if (res.ok && res.data?.success) {
+        setSystemInfo((prev) => (prev ? { ...prev, preferred_port: p } : prev));
+        setSavedPort(p);
+        setPortInput(String(p));
         setSaveStatus("✓ 端口已保存，下次启动时生效");
         setTimeout(() => setSaveStatus(""), 4000);
       } else {
@@ -332,7 +362,7 @@ function SettingsModalBody({
       }}
       onClick={(e) => {
         if (backdropPressRef.current && e.target === e.currentTarget && !modalBusy) {
-          onClose?.();
+          void handleRequestClose();
         }
         backdropPressRef.current = false;
       }}
@@ -349,14 +379,14 @@ function SettingsModalBody({
             <Settings size={18} className="settings-icon" />
             <span>系统偏好设置</span>
           </h3>
-          <button type="button" className="mat-modal-close" onClick={onClose} title="关闭" aria-label="关闭" disabled={modalBusy}>
+          <button type="button" className="mat-modal-close" onClick={onRequestClose} title="关闭" aria-label="关闭" disabled={modalBusy}>
             <X size={16} />
           </button>
         </div>
 
         <div className="mat-modal-body">
           {/* 手机连接（电脑端：允许连接 / 配对码；手机端：连接电脑） */}
-          <PhoneLinkSection canEdit={canEditOperatorSettings} />
+          <PhoneLinkSection canEdit={canEditOperatorSettings} onDraftChange={setPhonePinDirty} />
 
           {/* 连接电脑或只读浏览器身份下系统级设置不可修改（后端同样 403 拒绝），直接隐藏 */}
           {canEditOperatorSettings && (<>
@@ -375,6 +405,13 @@ function SettingsModalBody({
                 max={65535}
                 value={portInput}
                 onChange={(e) => setPortInput(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.isComposing || e.keyCode === 229) return;
+                  if (e.key === "Enter" && !savingPort && trimmedPortNum !== savedPort) {
+                    e.preventDefault();
+                    void handleSavePort();
+                  }
+                }}
                 className="text-input settings-field"
                 placeholder="9666"
               />
@@ -382,7 +419,7 @@ function SettingsModalBody({
                 type="button"
                 className="btn btn-hud-primary settings-btn"
                 onClick={handleSavePort}
-                disabled={savingPort}
+                disabled={savingPort || trimmedPortNum === savedPort}
               >
                 <span>{savingPort ? "保存中..." : "保存端口设置"}</span>
               </button>
@@ -419,6 +456,13 @@ function SettingsModalBody({
                   type="text"
                   value={mcpEndpointInput}
                   onChange={(e) => setMcpEndpointInput(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.isComposing || e.keyCode === 229) return;
+                    if (e.key === "Enter" && !savingMcpEndpoint) {
+                      e.preventDefault();
+                      void handleSaveMcpEndpoint();
+                    }
+                  }}
                   className="text-input settings-field-2"
                   placeholder="wss://example.com/mcp/?token=..."
                   spellCheck="false"
@@ -664,8 +708,8 @@ function SettingsModalBody({
         </div>
 
         <div className="mat-modal-foot">
-          <button type="button" className="btn btn-hud-primary settings-btn-6" onClick={onClose} disabled={modalBusy}>
-            完成设置
+          <button type="button" className="btn btn-ghost settings-btn-6" onClick={onRequestClose} disabled={modalBusy}>
+            关闭
           </button>
         </div>
       </div>

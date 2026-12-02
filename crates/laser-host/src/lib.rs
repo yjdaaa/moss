@@ -148,7 +148,8 @@ impl ShutdownCoordinator {
             Self::invoke_handles(&handles);
         }
 
-        // 步骤 2: 任务安全清零落库与 WAL 整理收尾
+        // 步骤 2: 任务安全清零落库与 WAL 整理收尾（与发送线程终态写回共享状态转移锁，防止并发覆写 result_unknown）
+        let _transition = laser_api::record_transition_guard();
         if let Ok(db_guard) = self.db.lock()
             && let Some(db_arc) = db_guard.as_ref()
             && let Ok(db) = db_arc.lock()

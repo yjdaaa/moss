@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { Play, Square, Upload, Trash2, Check } from "lucide-react";
 import { voiceApi } from "../../voiceApi.js";
+import { useVoiceSurfaceVisible } from "../VoiceLayout.jsx";
 import {
   QWEN3_TTS_1_7B_SPEED_OPTIONS,
   isAudioCppTtsModel,
@@ -87,6 +88,11 @@ export function LocalTtsSettings({ form, update, models, voices, local = null, o
     stopAudio();
     setTrial({ state: "idle", text: "" });
   }, [stopAudio]);
+
+  const surfaceVisible = useVoiceSurfaceVisible();
+  useEffect(() => {
+    if (!surfaceVisible) cancelPendingTrial();
+  }, [surfaceVisible, cancelPendingTrial]);
 
   // 切换合成模型时清空克隆操作提示；改音色或语速时仅重置上一次试听状态
   useEffect(() => {

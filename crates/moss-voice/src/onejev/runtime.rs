@@ -256,17 +256,24 @@ pub fn probe_llama_accelerator_with_cancel(
         cmd.arg("--list-devices")
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
+            .stderr(Stdio::null());
         configure_no_window(&mut cmd);
         if let Ok(mut child) = cmd.spawn() {
+            let (out_tx, out_rx) = std::sync::mpsc::sync_channel::<String>(1);
+            if let Some(stdout) = child.stdout.take() {
+                std::thread::spawn(move || {
+                    let mut out = String::new();
+                    let _ = stdout.take(256 * 1024).read_to_string(&mut out);
+                    let _ = out_tx.send(out);
+                });
+            }
             let deadline = Instant::now() + Duration::from_secs(4);
             loop {
                 match child.try_wait() {
                     Ok(Some(status)) => {
-                        let mut out = String::new();
-                        if let Some(mut stdout) = child.stdout.take() {
-                            let _ = stdout.read_to_string(&mut out);
-                        }
+                        let out = out_rx
+                            .recv_timeout(Duration::from_millis(500))
+                            .unwrap_or_default();
                         if status.success()
                             && let Some(detected) =
                                 parse_list_devices_output_for_arch(&out, allow_metal)

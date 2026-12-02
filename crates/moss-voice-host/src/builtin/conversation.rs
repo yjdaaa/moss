@@ -373,6 +373,7 @@ struct FallbackRuntimeState {
     /// n147 固定兜底模型游标：优先用户选中的本地模型（0）；仅在整句失败顺延并成功后固定为新索引，不再跳回前面坏掉的模型。
     pinned_index: usize,
     deleting: std::collections::HashSet<String>,
+    cancelled: bool,
 }
 
 #[derive(Default)]
@@ -402,12 +403,14 @@ pub(super) struct LazyLocalFallbackTts {
     candidates: Vec<LocalFallbackCandidate>,
     speed: f32,
     shared_helper: Option<LocalHelper>,
+    init_lock: Arc<Mutex<()>>,
     state: Arc<Mutex<FallbackRuntimeState>>,
 }
 
 impl LazyLocalFallbackTts {
     pub(super) fn terminate_all(&self) {
         if let Ok(mut guard) = self.state.lock() {
+            guard.cancelled = true;
             guard.loaded = None;
         }
     }
@@ -445,6 +448,7 @@ impl LazyLocalFallbackTts {
             )),
             pinned_index: 0,
             deleting: Default::default(),
+            cancelled: false,
         };
         Arc::new(Self {
             helper_exe: None,
@@ -473,6 +477,7 @@ impl LazyLocalFallbackTts {
             ],
             speed: 1.0,
             shared_helper: None,
+            init_lock: Arc::new(Mutex::new(())),
             state: Arc::new(Mutex::new(state)),
         })
     }
@@ -504,6 +509,7 @@ impl LazyLocalFallbackTts {
             candidates,
             speed: speed.clamp(0.5, 2.0),
             shared_helper: None,
+            init_lock: Arc::new(Mutex::new(())),
             state: Arc::new(Mutex::new(FallbackRuntimeState::default())),
         })
     }
@@ -593,46 +599,68 @@ impl LazyLocalFallbackTts {
         let candidates = self.candidates.clone();
         let speed = self.speed.clamp(0.5, 2.0);
         let shared_helper = self.shared_helper.clone();
+        let init_lock = self.init_lock.clone();
         let state_slot = self.state.clone();
 
         tokio::task::spawn_blocking(move || {
-            let mut guard = state_slot
+            let _init_guard = init_lock
                 .lock()
                 .map_err(|_| moss_voice_providers::ProviderError::new("本地降级合成锁失败"))?;
-            if let Some((idx, existing)) = guard.loaded.as_ref()
-                && *idx >= start_index
-                && *idx < end
-                && existing.is_alive()
-                && !guard.deleting.contains(candidates[*idx].id)
-            {
-                let audiocpp_unready = matches!(
-                    candidates[*idx].backend,
-                    FallbackTtsBackend::AudioCpp { .. }
-                ) && (audiocpp_resolve_ref)().is_err();
-                if audiocpp_unready {
-                    guard.loaded = None;
-                } else {
-                    return Ok((*idx, existing.to_arc_tts()));
+            let reused = {
+                let mut guard = state_slot
+                    .lock()
+                    .map_err(|_| moss_voice_providers::ProviderError::new("本地降级合成锁失败"))?;
+                if guard.cancelled {
+                    return Err(moss_voice_providers::ProviderError::new(
+                        "本地降级合成已停止",
+                    ));
                 }
-            }
-            let reused = guard
-                .loaded
-                .take()
-                .and_then(|(_, existing)| existing.into_reusable_helper())
-                .or_else(|| shared_helper.filter(|h| h.is_alive()).map(|h| (h, false)));
+                if let Some((idx, existing)) = guard.loaded.as_ref()
+                    && *idx >= start_index
+                    && *idx < end
+                    && existing.is_alive()
+                    && !guard.deleting.contains(candidates[*idx].id)
+                {
+                    let audiocpp_unready = matches!(
+                        candidates[*idx].backend,
+                        FallbackTtsBackend::AudioCpp { .. }
+                    ) && (audiocpp_resolve_ref)().is_err();
+                    if audiocpp_unready {
+                        guard.loaded = None;
+                    } else {
+                        return Ok((*idx, existing.to_arc_tts()));
+                    }
+                }
+                guard
+                    .loaded
+                    .take()
+                    .and_then(|(_, existing)| existing.into_reusable_helper())
+                    .or_else(|| shared_helper.filter(|h| h.is_alive()).map(|h| (h, false)))
+            };
             let mut helper_cache = OwnedHelperCache(reused);
             let mut last_err =
                 moss_voice_providers::ProviderError::new("没有可用的本地降级语音合成模型");
             for (idx, cand) in candidates.iter().enumerate().take(end).skip(start_index) {
-                if guard.deleting.contains(cand.id) {
+                let blocked = || {
+                    state_slot
+                        .lock()
+                        .map(|g| g.cancelled || g.deleting.contains(cand.id))
+                        .unwrap_or(true)
+                };
+                if blocked() {
                     continue;
                 }
-                match &cand.backend {
+                let loaded_entry = match &cand.backend {
                     FallbackTtsBackend::SpeechCpp { model_file } => {
                         let Some(exe) = speech_exe.as_deref() else {
                             continue;
                         };
-                        match SpeechCppWorker::spawn(exe, model_file) {
+                        match SpeechCppWorker::spawn_as_cancellable(
+                            exe,
+                            model_file,
+                            "本地兜底 Qwen3-TTS",
+                            &blocked,
+                        ) {
                             Ok(worker) => {
                                 let voice = moss_voice::tts_voices::qwen3_tts_voice_slug(
                                     cand.preferred_speaker,
@@ -647,17 +675,15 @@ impl LazyLocalFallbackTts {
                                         })
                                         .unwrap_or_default()
                                         .to_owned();
-                                let entry = LoadedFallbackTts::SpeechCpp {
+                                LoadedFallbackTts::SpeechCpp {
                                     worker,
                                     voice,
                                     instructions,
-                                };
-                                let tts = entry.to_arc_tts();
-                                guard.loaded = Some((idx, entry));
-                                return Ok((idx, tts));
+                                }
                             }
                             Err(err) => {
                                 last_err = err;
+                                continue;
                             }
                         }
                     }
@@ -668,23 +694,21 @@ impl LazyLocalFallbackTts {
                         if (audiocpp_resolve_ref)().is_err() {
                             continue;
                         }
-                        match AudioCppWorker::spawn(
+                        match AudioCppWorker::spawn_as_cancellable(
                             exe,
                             model_file,
                             &audiocpp_voice_dir,
                             audiocpp_backend,
+                            "本地兜底克隆合成",
+                            &blocked,
                         ) {
-                            Ok(worker) => {
-                                let entry = LoadedFallbackTts::AudioCpp {
-                                    worker,
-                                    resolve_ref: audiocpp_resolve_ref.clone(),
-                                };
-                                let tts = entry.to_arc_tts();
-                                guard.loaded = Some((idx, entry));
-                                return Ok((idx, tts));
-                            }
+                            Ok(worker) => LoadedFallbackTts::AudioCpp {
+                                worker,
+                                resolve_ref: audiocpp_resolve_ref.clone(),
+                            },
                             Err(err) => {
                                 last_err = err;
+                                continue;
                             }
                         }
                     }
@@ -721,17 +745,14 @@ impl LazyLocalFallbackTts {
                                 } else {
                                     0
                                 };
-                                let entry = LoadedFallbackTts::Helper {
+                                LoadedFallbackTts::Helper {
                                     tts: LocalTts {
                                         helper,
                                         speaker,
                                         speed,
                                     },
                                     owns_helper,
-                                };
-                                let tts = entry.to_arc_tts();
-                                guard.loaded = Some((idx, entry));
-                                return Ok((idx, tts));
+                                }
                             }
                             Err(err) => {
                                 if helper.is_alive() {
@@ -740,17 +761,27 @@ impl LazyLocalFallbackTts {
                                     helper.terminate();
                                 }
                                 last_err = err;
+                                continue;
                             }
                         }
                     }
                     #[cfg(test)]
-                    FallbackTtsBackend::Mock(mock_tts) => {
-                        let entry = LoadedFallbackTts::Mock(mock_tts.clone());
-                        let tts = entry.to_arc_tts();
-                        guard.loaded = Some((idx, entry));
-                        return Ok((idx, tts));
-                    }
+                    FallbackTtsBackend::Mock(mock_tts) => LoadedFallbackTts::Mock(mock_tts.clone()),
+                };
+                let mut guard = state_slot
+                    .lock()
+                    .map_err(|_| moss_voice_providers::ProviderError::new("本地降级合成锁失败"))?;
+                if guard.cancelled {
+                    return Err(moss_voice_providers::ProviderError::new(
+                        "本地降级合成已停止",
+                    ));
                 }
+                if guard.deleting.contains(cand.id) {
+                    continue;
+                }
+                let tts = loaded_entry.to_arc_tts();
+                guard.loaded = Some((idx, loaded_entry));
+                return Ok((idx, tts));
             }
             Err(last_err)
         })
@@ -941,26 +972,30 @@ impl BuiltinVoice {
         if fb.candidates.iter().all(|c| c.id != id) {
             return Ok(FallbackTtsDeleteGuard::default());
         }
-        let mut state = fb.state.lock().unwrap_or_else(|p| p.into_inner());
-        let matches_loaded = state
-            .loaded
-            .as_ref()
-            .is_some_and(|(idx, _)| fb.candidates.get(*idx).is_some_and(|c| c.id == id));
-        if matches_loaded {
-            let still_alive = state
+        {
+            let mut state = fb.state.lock().unwrap_or_else(|p| p.into_inner());
+            let matches_loaded = state
                 .loaded
                 .as_ref()
-                .is_some_and(|(_, entry)| entry.is_alive());
-            if still_alive && self.running() {
-                return Err(CenterError::new(
-                    "local_model_in_use",
-                    409,
-                    "内置服务正在使用本地兜底合成模型，请先停止内置服务再删除",
-                ));
+                .is_some_and(|(idx, _)| fb.candidates.get(*idx).is_some_and(|c| c.id == id));
+            if matches_loaded {
+                let still_alive = state
+                    .loaded
+                    .as_ref()
+                    .is_some_and(|(_, entry)| entry.is_alive());
+                if still_alive && self.running() {
+                    return Err(CenterError::new(
+                        "local_model_in_use",
+                        409,
+                        "内置服务正在使用本地兜底合成模型，请先停止内置服务再删除",
+                    ));
+                }
+                state.loaded = None;
             }
-            state.loaded = None;
+            state.deleting.insert(id.to_owned());
         }
-        state.deleting.insert(id.to_owned());
+        // 等待可能正在后台加载该模型的线程响应 deleting 取消并释放文件句柄
+        let _wait_init = fb.init_lock.lock().unwrap_or_else(|p| p.into_inner());
         Ok(FallbackTtsDeleteGuard {
             state: Some(fb.state.clone()),
             id: id.to_owned(),
@@ -1034,6 +1069,7 @@ impl BuiltinVoice {
                 local.tts_speed.clamp(0.5, 2.0)
             },
             shared_helper,
+            init_lock: Arc::new(Mutex::new(())),
             state: Arc::new(Mutex::new(FallbackRuntimeState::default())),
         }))
     }

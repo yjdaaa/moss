@@ -65,6 +65,8 @@ const runtimeState = {
   verifiedTargetKey: "",
   migrationAttempted: false,
   pendingSaves: 0,
+  profileSaveSeq: 0,
+  framingSaveSeq: 0,
 };
 
 function posNumber(value, max) {
@@ -734,6 +736,7 @@ export async function hydrateMachineProfilesFromSystemInfo(
 async function submitMachineProfilePatch(patch, { post = postJson } = {}) {
   const prev = runtimeState.profiles;
   const wasHydrated = runtimeState.hydrated;
+  const saveSeq = ++runtimeState.profileSaveSeq;
   runtimeState.hydrated = true;
   runtimeState.profiles = applyOptimisticPatchToStore(prev, patch);
   broadcastAllMachineEvents(true, false);
@@ -741,21 +744,27 @@ async function submitMachineProfilePatch(patch, { post = postJson } = {}) {
   try {
     const res = await post("/api/settings", { machine_profile_patch: patch });
     if (res?.ok && res?.data?.success) {
-      applyAuthoritativeValues(
-        res.data.result?.machine_profiles ?? runtimeState.profiles,
-        res.data.result?.laser_framing_shape ?? runtimeState.framingShape,
-      );
+      if (saveSeq === runtimeState.profileSaveSeq) {
+        applyAuthoritativeValues(
+          res.data.result?.machine_profiles ?? runtimeState.profiles,
+          res.data.result?.laser_framing_shape ?? runtimeState.framingShape,
+        );
+      }
       return { ok: true, profiles: runtimeState.profiles };
     }
-    runtimeState.hydrated = wasHydrated;
-    runtimeState.profiles = prev;
-    broadcastAllMachineEvents(true, false);
+    if (saveSeq === runtimeState.profileSaveSeq) {
+      runtimeState.hydrated = wasHydrated;
+      runtimeState.profiles = prev;
+      broadcastAllMachineEvents(true, false);
+    }
     const reason = (typeof res?.data?.result === "string" && res.data.result) || res?.error || "后端无响应";
     return { ok: false, status: res?.status, error: reason };
   } catch (error) {
-    runtimeState.hydrated = wasHydrated;
-    runtimeState.profiles = prev;
-    broadcastAllMachineEvents(true, false);
+    if (saveSeq === runtimeState.profileSaveSeq) {
+      runtimeState.hydrated = wasHydrated;
+      runtimeState.profiles = prev;
+      broadcastAllMachineEvents(true, false);
+    }
     return { ok: false, error: error?.message || String(error) };
   } finally {
     runtimeState.pendingSaves -= 1;
@@ -815,26 +824,33 @@ export async function saveTargetMachineCalibration(fillSettings, target = undefi
 export async function saveFramingShapeSetting(shape, { post = postJson } = {}) {
   const next = shape === "hull" ? "hull" : "box";
   const prev = runtimeState.framingShape;
+  const saveSeq = ++runtimeState.framingSaveSeq;
   runtimeState.framingShape = next;
   broadcastAllMachineEvents(false, true);
   runtimeState.pendingSaves += 1;
   try {
     const res = await post("/api/settings", { laser_framing_shape: next });
     if (res?.ok && res?.data?.success) {
-      applyAuthoritativeValues(
-        res.data.result?.machine_profiles ?? runtimeState.profiles,
-        res.data.result?.laser_framing_shape ?? next,
-      );
+      if (saveSeq === runtimeState.framingSaveSeq) {
+        applyAuthoritativeValues(
+          res.data.result?.machine_profiles ?? runtimeState.profiles,
+          res.data.result?.laser_framing_shape ?? next,
+        );
+      }
       return { ok: true, shape: runtimeState.framingShape };
     }
-    runtimeState.framingShape = prev;
-    broadcastAllMachineEvents(false, true);
+    if (saveSeq === runtimeState.framingSaveSeq) {
+      runtimeState.framingShape = prev;
+      broadcastAllMachineEvents(false, true);
+    }
     const reason = (typeof res?.data?.result === "string" && res.data.result) || res?.error || "后端无响应";
-    return { ok: false, status: res?.status, shape: prev, error: reason };
+    return { ok: false, status: res?.status, shape: runtimeState.framingShape, error: reason };
   } catch (error) {
-    runtimeState.framingShape = prev;
-    broadcastAllMachineEvents(false, true);
-    return { ok: false, shape: prev, error: error?.message || String(error) };
+    if (saveSeq === runtimeState.framingSaveSeq) {
+      runtimeState.framingShape = prev;
+      broadcastAllMachineEvents(false, true);
+    }
+    return { ok: false, shape: runtimeState.framingShape, error: error?.message || String(error) };
   } finally {
     runtimeState.pendingSaves -= 1;
   }

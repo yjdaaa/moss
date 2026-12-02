@@ -79,6 +79,18 @@ function LaserBenchPanel({
   const [busy, setBusy] = useState(false);
   const [copied, setCopied] = useState(false);
   const copyTimerRef = useRef(null);
+  const feedInputRef = useRef(null);
+  const lastSyncedFeedRef = useRef(Number(initialDryRun?.max_feed_mm_min) || DRY_RUN_DEFAULT_MAX_FEED);
+
+  const syncFeedFromServer = (nextMaxFeed) => {
+    const normalized = Number(nextMaxFeed) || DRY_RUN_DEFAULT_MAX_FEED;
+    if (normalized === lastSyncedFeedRef.current) return;
+    lastSyncedFeedRef.current = normalized;
+    if (typeof document !== "undefined" && feedInputRef.current && document.activeElement === feedInputRef.current) {
+      return;
+    }
+    setFeedInput(String(normalized));
+  };
 
   useEffect(() => () => {
     if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
@@ -89,7 +101,7 @@ function LaserBenchPanel({
   useEffect(() => {
     if (!initialDryRun) return;
     setDryRun(initialDryRun);
-    setFeedInput(String(initialDryRun.max_feed_mm_min || DRY_RUN_DEFAULT_MAX_FEED));
+    syncFeedFromServer(initialDryRun.max_feed_mm_min);
   }, [initialDryRun]);
 
   useEffect(() => {
@@ -104,7 +116,7 @@ function LaserBenchPanel({
       const next = extractDryRun(result);
       if (next) {
         setDryRun(next);
-        setFeedInput(String(next.max_feed_mm_min));
+        syncFeedFromServer(next.max_feed_mm_min);
       }
     };
     void refresh();
@@ -128,8 +140,10 @@ function LaserBenchPanel({
   const applyDryRunResponse = (result) => {
     const next = extractDryRun(result);
     if (!next) return;
+    const normalizedFeed = Number(next.max_feed_mm_min) || DRY_RUN_DEFAULT_MAX_FEED;
+    lastSyncedFeedRef.current = normalizedFeed;
     setDryRun(next);
-    setFeedInput(String(next.max_feed_mm_min));
+    setFeedInput(String(normalizedFeed));
     onDryRunChange?.(next);
     broadcastDryRun(next);
   };
@@ -247,6 +261,7 @@ function LaserBenchPanel({
       <label className={embedded ? "ai-bench-laser-feed" : undefined} style={embedded ? undefined : { display: "inline-flex", alignItems: "center", gap: "6px", fontSize: "12px" }}>
         <span>空跑限速</span>
         <input
+          ref={feedInputRef}
           type="number"
           id={feedId}
           className="text-input"

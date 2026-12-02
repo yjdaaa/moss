@@ -165,6 +165,68 @@ pub fn fusion_strict_from_env() -> Result<bool, String> {
     fusion_strict_from(|name| env::var(name).ok())
 }
 
+/// 从单个 `.env` 文件按 `dotenvy` 语法读取指定键（支持引号、`export` 前缀与行内 `#` 注释）。
+/// 同文件重复定义时取最后一条以对齐文本覆盖习惯；文件不存在返回 `Ok(None)`，语法错误返回 `Err`。
+pub fn read_dotenv_var(path: &Path, key: &str) -> Result<Option<String>, String> {
+    if !path.is_file() {
+        return Ok(None);
+    }
+    let iter = dotenvy::from_path_iter(path)
+        .map_err(|error| format!("读取 {} 失败：{error}", path.display()))?;
+    let mut found = None;
+    for item in iter {
+        let (k, v) = item.map_err(|error| format!("解析 {} 失败：{error}", path.display()))?;
+        if k == key {
+            found = Some(v);
+        }
+    }
+    Ok(found)
+}
+
+/// 桌面端动态切换 `MOSS_FUSION_STRICT` 前的门禁校验：
+/// 开启严格模式（`enabled = true`）始终放行；关闭严格模式（`enabled = false`）时，
+/// 依次校验当前运行期有效配置（`process_gateway` > `start_dir` 祖先首个 `.env` > `runtime_env`）、
+/// 下次启动 `.env` 优先级链以及即将写入的 `runtime_env` 本身，任一处开启了 `MOSS_GATEWAY_ENABLED`
+/// （或写了非法布尔值）均拒绝关闭，防止运行期违背安全契约或下次启动自锁。
+pub fn validate_fusion_strict_toggle(
+    enabled: bool,
+    process_gateway: Option<String>,
+    start_dir: Option<&Path>,
+    runtime_env: &Path,
+) -> Result<(), String> {
+    if enabled {
+        return Ok(());
+    }
+    let startup_dotenv_gateway = if let Some(dir) = start_dir {
+        let mut found = None;
+        for ancestor in dir.ancestors() {
+            let candidate = ancestor.join(".env");
+            if candidate.is_file() {
+                found = read_dotenv_var(&candidate, "MOSS_GATEWAY_ENABLED")?;
+                break;
+            }
+        }
+        found
+    } else {
+        None
+    };
+    let runtime_dotenv_gateway = read_dotenv_var(runtime_env, "MOSS_GATEWAY_ENABLED")?;
+
+    let effective_current = process_gateway
+        .or_else(|| startup_dotenv_gateway.clone())
+        .or_else(|| runtime_dotenv_gateway.clone());
+    let next_startup = startup_dotenv_gateway.or_else(|| runtime_dotenv_gateway.clone());
+
+    for candidate in [effective_current, next_startup, runtime_dotenv_gateway] {
+        fusion_strict_from(|name| match name {
+            "MOSS_FUSION_STRICT" => Some("false".into()),
+            "MOSS_GATEWAY_ENABLED" => candidate.clone(),
+            _ => None,
+        })?;
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -296,5 +358,62 @@ mod tests {
         assert!(parse_allowed_origins("http://a.example/").is_err());
         assert!(parse_allowed_origins("http://a.example/path").is_err());
         assert!(parse_allowed_origins("http://").is_err());
+    }
+
+    #[test]
+    fn validate_fusion_strict_toggle_respects_dotenv_precedence_and_comments() {
+        let start_dir = tempfile::tempdir().unwrap();
+        let runtime_dir = tempfile::tempdir().unwrap();
+        let start_env = start_dir.path().join(".env");
+        let runtime_env = runtime_dir.path().join(".env");
+
+        // 行内注释与 export 前缀：开启严格模式始终成功，网关显式关闭时允许关闭严格模式
+        std::fs::write(
+            &start_env,
+            "export MOSS_GATEWAY_ENABLED=false # inline comment\n",
+        )
+        .unwrap();
+        std::fs::write(
+            &runtime_env,
+            "MOSS_GATEWAY_ENABLED=\"false\" # runtime off\n",
+        )
+        .unwrap();
+        assert!(
+            validate_fusion_strict_toggle(true, None, Some(start_dir.path()), &runtime_env).is_ok()
+        );
+        assert!(
+            validate_fusion_strict_toggle(false, None, Some(start_dir.path()), &runtime_env)
+                .is_ok()
+        );
+
+        // 进程环境开启网关，而运行目录 .env 残留 false：必须拒绝关闭严格模式（防优先级倒置绕过）
+        assert!(
+            validate_fusion_strict_toggle(
+                false,
+                Some("true".into()),
+                Some(start_dir.path()),
+                &runtime_env,
+            )
+            .is_err()
+        );
+
+        // 工作目录 .env 开启网关，而运行目录 .env 为 false：必须拒绝关闭严格模式（防下次启动自锁）
+        std::fs::write(
+            &start_env,
+            "export MOSS_GATEWAY_ENABLED=true # dev gateway\n",
+        )
+        .unwrap();
+        assert!(
+            validate_fusion_strict_toggle(false, None, Some(start_dir.path()), &runtime_env)
+                .is_err()
+        );
+
+        // 运行目录 .env 自身开启网关：即使当前工作目录 .env 写 false，也不得向运行目录写入自相矛盾的 STRICT=false
+        std::fs::write(&start_env, "MOSS_GATEWAY_ENABLED=false\n").unwrap();
+        std::fs::write(&runtime_env, "MOSS_GATEWAY_ENABLED=true\n").unwrap();
+        assert!(
+            validate_fusion_strict_toggle(false, None, Some(start_dir.path()), &runtime_env)
+                .is_err()
+        );
     }
 }

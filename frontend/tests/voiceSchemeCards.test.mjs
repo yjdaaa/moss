@@ -62,8 +62,9 @@ test("n165 方案卡片映射的模型 ID 全部存在于后端本地模型清�
   }
 
   const byId = Object.fromEntries(VOICE_SCHEME_CARDS.map((c) => [c.id, c]));
-  assert.equal(byId.pipecat.title, "边说边识别 · 参考 Pipecat");
-  assert.equal(byId.ten.title, "TEN 风格 · 参考声网 TEN");
+  assert.equal(byId.echokit.title, "全本地省钱");
+  assert.equal(byId.pipecat.title, "边说边识别");
+  assert.equal(byId.ten.title, "轻量判停（TEN）");
   assert.equal(byId.moss_recommended.publishedSpeed, null, "MOSS 推荐不写外部公布速度");
   assert.match(byId.moss_recommended.realWorldNote, /1\.7 秒.*2\.4 秒/, "MOSS 推荐标注小智真机实测参考速度");
   assert.equal(

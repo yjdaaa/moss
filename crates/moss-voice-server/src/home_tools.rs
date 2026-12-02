@@ -248,6 +248,13 @@ impl ToolExecutor for HomeTools {
     fn has_active_laser_job<'a>(&'a self, ctx: &'a ToolContext) -> BoxFuture<'a, Option<bool>> {
         self.original.has_active_laser_job(ctx)
     }
+    fn workflow_preview<'a>(
+        &'a self,
+        ctx: &'a ToolContext,
+        workflow_id: &'a str,
+    ) -> BoxFuture<'a, Option<Vec<u8>>> {
+        self.original.workflow_preview(ctx, workflow_id)
+    }
 }
 
 #[cfg(test)]

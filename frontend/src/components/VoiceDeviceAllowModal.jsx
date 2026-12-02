@@ -15,6 +15,7 @@ import {
 } from "lucide-react";
 import { showAlert, showConfirm } from "../appDialog.js";
 import { isTopmostModalBackdrop } from "./AppDialog.jsx";
+import { useModalFocusTrap } from "./useModalFocusTrap.js";
 import { formatTime } from "./voice-builtin/shared.js";
 import { createPollRunner } from "../pollGuard.js";
 import { VOICE_BUILTIN_STATUS_EVENT, voiceApi } from "../voiceApi.js";
@@ -398,21 +399,13 @@ function VoiceDeviceAllowModalDialog({
   const alreadyAutoAllow = builtinStatus?.local?.settings?.auto_allow_devices === true;
 
   // 打开弹窗时捕获原焦点并把初始焦点放到备注名输入框（不落在允许按钮上防回车误触），关闭卸载时还原原焦点
+  useModalFocusTrap({ backdropRef, dialogRef, initialFocusRef: nameInputRef });
+
   useEffect(() => {
     mountedRef.current = true;
-    const previousFocus = typeof document !== "undefined" ? document.activeElement : null;
-    const focusTimer = typeof window !== "undefined"
-      ? window.setTimeout(() => {
-          nameInputRef.current?.focus();
-        }, 0)
-      : null;
     return () => {
       mountedRef.current = false;
-      if (focusTimer !== null) window.clearTimeout(focusTimer);
       if (copyTimerRef.current !== null) clearTimeout(copyTimerRef.current);
-      if (previousFocus && typeof previousFocus.focus === "function" && document.contains(previousFocus)) {
-        previousFocus.focus();
-      }
     };
   }, []);
 
@@ -451,27 +444,6 @@ function VoiceDeviceAllowModalDialog({
         e.preventDefault();
         if (busy) return;
         dismissCurrent();
-        return;
-      }
-      if (e.key === "Tab" && dialogRef.current && isTopmostModalBackdrop(backdropRef.current)) {
-        const focusables = Array.from(
-          dialogRef.current.querySelectorAll(
-            'button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
-          ),
-        );
-        if (focusables.length === 0) return;
-        const first = focusables[0];
-        const last = focusables[focusables.length - 1];
-        if (!dialogRef.current.contains(document.activeElement)) {
-          e.preventDefault();
-          (e.shiftKey ? last : first).focus();
-        } else if (e.shiftKey && document.activeElement === first) {
-          e.preventDefault();
-          last.focus();
-        } else if (!e.shiftKey && document.activeElement === last) {
-          e.preventDefault();
-          first.focus();
-        }
       }
     };
     window.addEventListener("keydown", onKey);

@@ -560,6 +560,14 @@ impl ToolExecutor for PersonaTools {
     fn has_active_laser_job<'a>(&'a self, context: &'a ToolContext) -> BoxFuture<'a, Option<bool>> {
         self.original.has_active_laser_job(context)
     }
+
+    fn workflow_preview<'a>(
+        &'a self,
+        context: &'a ToolContext,
+        workflow_id: &'a str,
+    ) -> BoxFuture<'a, Option<Vec<u8>>> {
+        self.original.workflow_preview(context, workflow_id)
+    }
 }
 
 #[cfg(test)]

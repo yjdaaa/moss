@@ -303,6 +303,23 @@ export function timeCalibrationSummary(status) {
     .join("；");
 }
 
+/** 向导测试图案是否仍与左侧当前选中的材料及具体厚度匹配（防换薄纸/亚克力后误发厚木切透标定刀路）。 */
+export function wizardPatternMatchesSelection(pattern, material, thickness) {
+  if (!pattern?.wizard_pattern) return false;
+  const mat = String(material || "").trim();
+  const patMat = String(pattern.material || "").trim();
+  if (!mat || !patMat || mat !== patMat) return false;
+  if (thickness === "surface" || thickness === null || thickness === undefined || String(thickness).trim() === "") {
+    return false;
+  }
+  const reqThick = Number(thickness);
+  const patThick = Number(pattern.thickness_mm);
+  if (!Number.isFinite(reqThick) || !Number.isFinite(patThick) || reqThick <= 0 || patThick <= 0) {
+    return false;
+  }
+  return Math.abs(reqThick - patThick) < 1e-6;
+}
+
 /**
  * 向导结果写回哪个材料库条目：测试图案记录里 `surface_entry` / `matched_thickness_mm` 标明参数取自哪一条
  * （所选厚度没有光栅参数时回退到“表面通用”或最近厚度），写回同一条；旧记录没有这两项时按请求厚度。

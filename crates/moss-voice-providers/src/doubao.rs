@@ -343,9 +343,9 @@ async fn send_binary<S>(write: &mut S, bytes: Vec<u8>, label: &str) -> Result<()
 where
     S: futures_util::Sink<WsMessage, Error = tungstenite::Error> + Unpin,
 {
-    write
-        .send(WsMessage::Binary(bytes.into()))
+    tokio::time::timeout(CONNECT_TIMEOUT, write.send(WsMessage::Binary(bytes.into())))
         .await
+        .map_err(|_| ProviderError::new(format!("{label}发送数据超时")))?
         .map_err(|error| network_drop(label, &error))
 }
 
@@ -436,7 +436,9 @@ async fn recognize(
                     }
                 }
                 if response.is_last {
-                    let _ = write.send(WsMessage::Close(None)).await;
+                    let _ =
+                        tokio::time::timeout(Duration::from_secs(2), write.send(WsMessage::Close(None)))
+                            .await;
                     return Ok(text.trim().to_owned());
                 }
             }
@@ -554,11 +556,7 @@ impl DoubaoTts {
     /// 新建连接并完成连接握手。
     async fn open(&self) -> Result<Ws, ProviderError> {
         let mut ws = connect(&self.config, "豆包合成").await?;
-        ws.send(WsMessage::Binary(
-            bidirection::marshal(&Message::start_connection()).into(),
-        ))
-        .await
-        .map_err(|error| network_drop("豆包合成", &error))?;
+        send_message(&mut ws, &Message::start_connection()).await?;
         loop {
             let message = next_message(&mut ws).await?;
             match (message.msg_type, message.event) {
@@ -753,9 +751,13 @@ fn service_error(message: &Message) -> ProviderError {
 }
 
 async fn send_message(ws: &mut Ws, message: &Message) -> Result<(), ProviderError> {
-    ws.send(WsMessage::Binary(bidirection::marshal(message).into()))
-        .await
-        .map_err(|error| network_drop("豆包合成", &error))
+    tokio::time::timeout(
+        CONNECT_TIMEOUT,
+        ws.send(WsMessage::Binary(bidirection::marshal(message).into())),
+    )
+    .await
+    .map_err(|_| ProviderError::new("豆包合成发送数据超时"))?
+    .map_err(|error| network_drop("豆包合成", &error))
 }
 
 async fn next_message(ws: &mut Ws) -> Result<Message, ProviderError> {

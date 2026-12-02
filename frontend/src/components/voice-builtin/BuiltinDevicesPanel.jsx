@@ -22,11 +22,21 @@ export function BuiltinDevicesPanel({ builtin }) {
   const { status, busy, act } = builtin;
   const [editing, setEditing] = useState({ id: "", name: "" });
   const [expanded, setExpanded] = useState("");
-  const [asking, setAsking] = useState("");
+  const [askingMap, setAskingMap] = useState({});
+  const setDeviceAsking = (deviceId, on) => {
+    setAskingMap((prev) => {
+      if (on) return { ...prev, [deviceId]: true };
+      if (!prev[deviceId]) return prev;
+      const next = { ...prev };
+      delete next[deviceId];
+      return next;
+    });
+  };
   const [controlDrafts, setControlDrafts] = useState({});
   const [controlNotice, setControlNotice] = useState({});
   const [injectDrafts, setInjectDrafts] = useState({});
   const [injectNotice, setInjectNotice] = useState({});
+  const [infoNotice, setInfoNotice] = useState({});
   if (!status) return <p className="voice-muted">正在读取内置服务状态…</p>;
   if (status.error) return <div className="voice-hint voice-hint--bad">{status.error}</div>;
 
@@ -103,14 +113,15 @@ export function BuiltinDevicesPanel({ builtin }) {
   };
   /** 2026-11-02：设备信息面板的「刷新信息」——让设备回一次 `self.get_device_status`。 */
   const refreshDeviceInfo = async (device) => {
-    setAsking(device.device_id);
+    setDeviceAsking(device.device_id, true);
+    setInfoNotice((prev) => ({ ...prev, [device.device_id]: "" }));
     try {
       await voiceApi.deviceRequest(device.device_id, "refresh_info");
-      await showAlert("已请求设备上报信息，回包后这里的内容会更新（一般 1~2 秒）。", { title: "已发送", tone: "success" });
+      setInfoNotice((prev) => ({ ...prev, [device.device_id]: "已请求设备上报信息，回包后自动更新（一般 1~2 秒）" }));
     } catch (error) {
       await showAlert(voiceErrorText(error), { title: "刷新信息失败", tone: "error" });
     } finally {
-      setAsking("");
+      setDeviceAsking(device.device_id, false);
     }
   };
   /** 会打断当前对话，所以单独确认；重启后设备重新走 OTA，固件版本随之刷新。 */
@@ -120,18 +131,18 @@ export function BuiltinDevicesPanel({ builtin }) {
       `重启设备“${view.title}”？正在进行的对话会中断，屏幕会黑一下；重启后它会重新上报固件版本。`,
       { title: "重启设备？", tone: "warning", danger: true, confirmText: "重启" },
     ))) return;
-    setAsking(device.device_id);
+    setDeviceAsking(device.device_id, true);
     try {
       await voiceApi.deviceRequest(device.device_id, "reboot");
       await showAlert("已发送重启指令，设备会在几秒后重新连接。", { title: "已发送", tone: "success" });
     } catch (error) {
       await showAlert(voiceErrorText(error), { title: "重启设备失败", tone: "error" });
     } finally {
-      setAsking("");
+      setDeviceAsking(device.device_id, false);
     }
   };
   const sendDeviceControl = async (device, request, value, doneText) => {
-    setAsking(device.device_id);
+    setDeviceAsking(device.device_id, true);
     setControlNotice((prev) => ({ ...prev, [device.device_id]: "" }));
     try {
       await voiceApi.deviceRequest(device.device_id, request, value);
@@ -139,13 +150,13 @@ export function BuiltinDevicesPanel({ builtin }) {
     } catch (error) {
       await showAlert(voiceErrorText(error), { title: "设备操作失败", tone: "error" });
     } finally {
-      setAsking("");
+      setDeviceAsking(device.device_id, false);
     }
   };
   const sendDebugInjectText = async (device) => {
     const text = String(injectDrafts[device.device_id] || "").trim();
     if (!text) return;
-    setAsking(device.device_id);
+    setDeviceAsking(device.device_id, true);
     setInjectNotice((prev) => ({ ...prev, [device.device_id]: "" }));
     try {
       const ack = await voiceApi.deviceRequest(device.device_id, "inject_text", { text });
@@ -155,18 +166,18 @@ export function BuiltinDevicesPanel({ builtin }) {
     } catch (error) {
       await showAlert(voiceErrorText(error), { title: "发送测试文字失败", tone: "error" });
     } finally {
-      setAsking("");
+      setDeviceAsking(device.device_id, false);
     }
   };
   const closeBenchWindow = async (device) => {
-    setAsking(device.device_id);
+    setDeviceAsking(device.device_id, true);
     try {
       await voiceApi.deviceRequest(device.device_id, "close_bench_window");
       await builtin.refresh?.();
     } catch (error) {
       await showAlert(voiceErrorText(error), { title: "结束整体测试失败", tone: "error" });
     } finally {
-      setAsking("");
+      setDeviceAsking(device.device_id, false);
     }
   };
 
@@ -186,13 +197,30 @@ export function BuiltinDevicesPanel({ builtin }) {
     const draftCtrl = controlDrafts[device.device_id] || {};
     const volVal = draftCtrl.volume ?? controls.volume;
     const briVal = draftCtrl.brightness ?? controls.brightness;
+    const deviceBusy = Boolean(askingMap[device.device_id]);
     return (
       <React.Fragment key={device.device_id}>
         <tr>
           <td>
             {editing.id === device.device_id ? (
               <span className="voice-actions">
-                <input className="text-input" value={editing.name} maxLength={32} onChange={(e) => setEditing({ id: device.device_id, name: e.target.value })} aria-label="设备名称" />
+                <input
+                  className="text-input"
+                  value={editing.name}
+                  maxLength={32}
+                  onChange={(e) => setEditing({ id: device.device_id, name: e.target.value })}
+                  onKeyDown={(e) => {
+                    if (e.isComposing || e.keyCode === 229) return;
+                    if (e.key === "Enter") {
+                      e.preventDefault();
+                      void saveName();
+                    } else if (e.key === "Escape") {
+                      e.preventDefault();
+                      setEditing({ id: "", name: "" });
+                    }
+                  }}
+                  aria-label="设备名称"
+                />
                 <button type="button" className="btn btn-ghost" onClick={saveName} title="保存设备名称">
                   <Check size={13} />
                 </button>
@@ -237,7 +265,7 @@ export function BuiltinDevicesPanel({ builtin }) {
                   type="button"
                   className="btn btn-primary"
                   id={`voice-device-bench-stop-${device.device_id}`}
-                  disabled={Boolean(asking) || Boolean(busy)}
+                  disabled={deviceBusy || Boolean(busy)}
                   onClick={() => void closeBenchWindow(device)}
                 >
                   立即结束测试
@@ -314,19 +342,25 @@ export function BuiltinDevicesPanel({ builtin }) {
                             max="100"
                             step="5"
                             value={volVal}
-                            disabled={Boolean(asking) || !online || !controls.canVolume}
+                            disabled={deviceBusy || !online || !controls.canVolume}
                             onChange={(e) =>
                               setControlDrafts((prev) => ({
                                 ...prev,
                                 [device.device_id]: { ...(prev[device.device_id] || {}), volume: Number(e.target.value) },
                               }))
                             }
+                            onPointerUp={(e) => {
+                              const nextVol = Number(e.currentTarget.value);
+                              if (!deviceBusy && online && controls.canVolume && nextVol !== controls.volume) {
+                                void sendDeviceControl(device, "set_volume", { volume: nextVol }, `音量已设为 ${nextVol}%`);
+                              }
+                            }}
                             aria-label="设备音量"
                           />
                           <button
                             type="button"
                             className="btn btn-ghost"
-                            disabled={Boolean(asking) || !online || !controls.canVolume}
+                            disabled={deviceBusy || !online || !controls.canVolume}
                             onClick={() => sendDeviceControl(device, "set_volume", { volume: volVal }, `音量已设为 ${volVal}%`)}
                           >
                             应用
@@ -334,7 +368,7 @@ export function BuiltinDevicesPanel({ builtin }) {
                           <button
                             type="button"
                             className="btn btn-ghost"
-                            disabled={Boolean(asking) || !online || !controls.canVolume}
+                            disabled={deviceBusy || !online || !controls.canVolume}
                             onClick={() => {
                               setControlDrafts((prev) => ({
                                 ...prev,
@@ -361,19 +395,25 @@ export function BuiltinDevicesPanel({ builtin }) {
                             max="100"
                             step="5"
                             value={briVal}
-                            disabled={Boolean(asking) || !online || !controls.canBrightness}
+                            disabled={deviceBusy || !online || !controls.canBrightness}
                             onChange={(e) =>
                               setControlDrafts((prev) => ({
                                 ...prev,
                                 [device.device_id]: { ...(prev[device.device_id] || {}), brightness: Number(e.target.value) },
                               }))
                             }
+                            onPointerUp={(e) => {
+                              const nextBri = Number(e.currentTarget.value);
+                              if (!deviceBusy && online && controls.canBrightness && nextBri !== controls.brightness) {
+                                void sendDeviceControl(device, "set_brightness", { brightness: nextBri }, `屏幕亮度已设为 ${nextBri}%`);
+                              }
+                            }}
                             aria-label="设备屏幕亮度"
                           />
                           <button
                             type="button"
                             className="btn btn-ghost"
-                            disabled={Boolean(asking) || !online || !controls.canBrightness}
+                            disabled={deviceBusy || !online || !controls.canBrightness}
                             onClick={() => sendDeviceControl(device, "set_brightness", { brightness: briVal }, `屏幕亮度已设为 ${briVal}%`)}
                           >
                             应用
@@ -398,7 +438,7 @@ export function BuiltinDevicesPanel({ builtin }) {
                               <button
                                 type="button"
                                 className={`btn btn-ghost${controls.theme === "dark" ? " is-active" : ""}`}
-                                disabled={Boolean(asking) || !online || !controls.canTheme}
+                                disabled={deviceBusy || !online || !controls.canTheme}
                                 onClick={() => sendDeviceControl(device, "set_theme", { theme: "dark" }, "已切换为深色主题")}
                               >
                                 深色屏
@@ -406,7 +446,7 @@ export function BuiltinDevicesPanel({ builtin }) {
                               <button
                                 type="button"
                                 className={`btn btn-ghost${controls.theme === "light" ? " is-active" : ""}`}
-                                disabled={Boolean(asking) || !online || !controls.canTheme}
+                                disabled={deviceBusy || !online || !controls.canTheme}
                                 onClick={() => sendDeviceControl(device, "set_theme", { theme: "light" }, "已切换为浅色主题")}
                               >
                                 浅色屏
@@ -417,7 +457,7 @@ export function BuiltinDevicesPanel({ builtin }) {
                             <button
                               type="button"
                               className="btn btn-primary"
-                              disabled={Boolean(asking) || !online}
+                              disabled={deviceBusy || !online}
                               title={
                                 controls.screenMonochrome === true
                                   ? "已识别为单色 OLED 官方固件：将把最新雕刻预览的材料、尺寸、功率与速度作为滚动文字预览卡投送到 OLED 屏"
@@ -454,14 +494,14 @@ export function BuiltinDevicesPanel({ builtin }) {
                           <button
                             type="button"
                             className={`btn btn-ghost${controls.talkMode === "click_to_talk" ? " is-active" : ""}`}
-                            disabled={Boolean(asking) || !online || !controls.canPressToTalk}
+                            disabled={deviceBusy || !online || !controls.canPressToTalk}
                             title="安静环境推荐：短按 BOOT 键或说唤醒词即可连续对话"
                             onClick={() =>
                               sendDeviceControl(
                                 device,
                                 "set_talk_mode",
                                 { mode: "click_to_talk" },
-                                "已切换为「单击唤醒」模式（已同步写入设备 NVS 与上位机记忆）",
+                                "已切换为「单击唤醒」模式（已同步写入设备闪存与上位机记忆）",
                               )
                             }
                           >
@@ -470,7 +510,7 @@ export function BuiltinDevicesPanel({ builtin }) {
                           <button
                             type="button"
                             className={`btn btn-ghost${controls.talkMode === "press_to_talk" ? " is-active" : ""}`}
-                            disabled={Boolean(asking) || !online || !controls.canPressToTalk}
+                            disabled={deviceBusy || !online || !controls.canPressToTalk}
                             title="激光雕刻排风/气泵轰鸣时推荐：按住 BOOT 键说话、松手立即判停，彻底隔绝环境噪音误触发"
                             onClick={() =>
                               sendDeviceControl(
@@ -506,7 +546,7 @@ export function BuiltinDevicesPanel({ builtin }) {
                       maxLength={500}
                       placeholder="输入要注入小智的话（例如：激光机现在什么状态）"
                       value={injectDrafts[device.device_id] || ""}
-                      disabled={Boolean(asking)}
+                      disabled={deviceBusy}
                       onChange={(e) =>
                         setInjectDrafts((prev) => ({ ...prev, [device.device_id]: e.target.value }))
                       }
@@ -521,7 +561,7 @@ export function BuiltinDevicesPanel({ builtin }) {
                       type="button"
                       className="btn btn-primary"
                       id={`voice-device-inject-send-${device.device_id}`}
-                      disabled={Boolean(asking) || !String(injectDrafts[device.device_id] || "").trim()}
+                      disabled={deviceBusy || !String(injectDrafts[device.device_id] || "").trim()}
                       onClick={() => void sendDebugInjectText(device)}
                     >
                       发送测试文字
@@ -549,7 +589,7 @@ export function BuiltinDevicesPanel({ builtin }) {
                 <button
                   type="button"
                   className="btn btn-ghost"
-                  disabled={Boolean(asking) || !online}
+                  disabled={deviceBusy || !online}
                   onClick={() => refreshDeviceInfo(device)}
                   title="让设备重新上报实时状态（音量、屏幕、电池、网络）"
                 >
@@ -558,12 +598,15 @@ export function BuiltinDevicesPanel({ builtin }) {
                 <button
                   type="button"
                   className="btn btn-ghost"
-                  disabled={Boolean(asking) || !online}
+                  disabled={deviceBusy || !online}
                   onClick={() => rebootDevice(device)}
                   title="重启设备，让它重新上报固件版本"
                 >
                   重启设备
                 </button>
+                {infoNotice[device.device_id] && (
+                  <span className="voice-ok">{infoNotice[device.device_id]}</span>
+                )}
               </span>
             </td>
           </tr>

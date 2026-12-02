@@ -1,4 +1,4 @@
-import React from "react";
+import React, { useRef } from "react";
 import { Upload, X } from "lucide-react";
 import { postJson } from "../../api/client.js";
 import { showAlert } from "../../appDialog.js";
@@ -44,6 +44,7 @@ export function WorkbenchImageTool({
   const limitW = Number(maxWidthMm) > 0 ? Number(maxWidthMm) : 1000;
   const limitH = Number(maxHeightMm) > 0 ? Number(maxHeightMm) : 1000;
   const isOutline = imageEngravingMode === "outline";
+  const uploadSeqRef = useRef(0);
   return (
     <div className="tool-body wb-spacer">
       <div className="wb-spacer-2">
@@ -78,15 +79,18 @@ export function WorkbenchImageTool({
                   });
                   return;
                 }
+                const seq = ++uploadSeqRef.current;
                 addLog("FILE", `正在读取素材: ${file.name}...`, "info");
                 const reader = new FileReader();
                 reader.onload = async () => {
+                  if (seq !== uploadSeqRef.current) return;
                   const dataUrl = typeof reader.result === "string" ? reader.result : "";
                   try {
                     const res = await postJson("/api/upload", {
                       filename: file.name,
                       content_base64: dataUrl,
                     });
+                    if (seq !== uploadSeqRef.current) return;
                     if (res.ok && res.data?.success) {
                       setUploadedImagePath(res.data.result?.file_path || file.name);
                       setUploadedImageName(file.name);
@@ -98,11 +102,13 @@ export function WorkbenchImageTool({
                       showAlert(err, { title: "图片上传失败", tone: "error" });
                     }
                   } catch (err) {
+                    if (seq !== uploadSeqRef.current) return;
                     addLog("FILE", `网络或系统异常: ${err.message}`, "error");
                     showAlert(err.message, { title: "上传异常", tone: "error" });
                   }
                 };
                 reader.onerror = () => {
+                  if (seq !== uploadSeqRef.current) return;
                   addLog("FILE", "本地文件读取失败", "error");
                 };
                 reader.readAsDataURL(file);
@@ -116,6 +122,7 @@ export function WorkbenchImageTool({
               id="wb-image-clear-btn"
               className="btn btn-ghost wb-file-clear-btn"
               onClick={() => {
+                uploadSeqRef.current += 1;
                 setUploadedImagePath("");
                 setUploadedImageName("");
                 setUploadedImageThumb("");

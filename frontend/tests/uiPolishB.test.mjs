@@ -1124,5 +1124,50 @@ test("B1/B2/B4/B5/B6/B7/B8：界面组件 SSR 渲染与状态交互契约全覆�
 
     const eyeCss = readFileSync(path.join(srcRoot, "styles/12-job-dock-moss-eye.css"), "utf8");
     assert.match(eyeCss, /\.moss-twin-state-pill\s*\{[\s\S]*?white-space:\s*nowrap/, "语音状态条胶囊禁止窄窗竖向折字");
+
+    // 11. 2026-12-02 前端交互打磨回归：可见性上下文、一键测试并保存、排障文案、功率映射与机械编号选择器清理
+    const { VoiceTabPanel, VoiceGroup, useVoiceSurfaceVisible } = await server.ssrLoadModule("/src/components/VoiceLayout.jsx");
+    function SurfaceProbe() {
+      const vis = useVoiceSurfaceVisible();
+      return React.createElement("span", { "data-vis": String(vis) });
+    }
+    const openGroupHtml = renderToStaticMarkup(
+      React.createElement(
+        VoiceTabPanel,
+        { tab: "models", active: true },
+        React.createElement(VoiceGroup, { id: "probe-open", title: "展开分组", defaultOpen: true, persistFold: false }, React.createElement(SurfaceProbe)),
+      ),
+    );
+    assert.match(openGroupHtml, /data-vis="true"/, "可见标签内展开的 VoiceGroup 向子树暴露 visible=true");
+    const closedGroupHtml = renderToStaticMarkup(
+      React.createElement(
+        VoiceTabPanel,
+        { tab: "models", active: true },
+        React.createElement(VoiceGroup, { id: "probe-closed", title: "测试分组", defaultOpen: false, persistFold: false }, React.createElement(SurfaceProbe)),
+      ),
+    );
+    assert.match(closedGroupHtml, /data-vis="false"/, "折叠的 VoiceGroup 向子树暴露 visible=false");
+
+    const { BuiltinModelGroup } = await server.ssrLoadModule("/src/components/voice-builtin/BuiltinModelGroup.jsx");
+    const unconfiguredLlmHtml = renderToStaticMarkup(
+      React.createElement(BuiltinModelGroup, {
+        section: "llm",
+        builtin: {
+          status: {
+            running: true,
+            models: { llm: { configured: false, url: "https://api.deepseek.com/v1", model: "deepseek-chat", key_set: false } },
+            local: { settings: {} },
+          },
+          busy: "",
+          setStatus: () => {},
+        },
+      }),
+    );
+    assert.doesNotMatch(unconfiguredLlmHtml, /<p class="voice-muted">先测试连接，通过后才能保存/, "未修改时不重复堆叠阻塞提示语");
+    const builtinGroupSrc = readFileSync(path.join(srcRoot, "components/voice-builtin/BuiltinModelGroup.jsx"), "utf8");
+    assert.match(builtinGroupSrc, /id=\{n\("model-test-and-save"\)\}/, "未测试草稿提供一键「测试并保存」按钮");
+
+    assert.match(twinPeripheralsHtml, /功率映射：<code>0=0% 500=30% 1000=100%<\/code>/, "固件 speed_map 标签改为直白中文「功率映射」");
+    assert.doesNotMatch(labCss, /\.settings-btn-2\.settings-btn-2/, "清理三重重复类名机械提权选择器");
   });
 });

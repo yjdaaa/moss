@@ -64,6 +64,7 @@ enum Command {
 struct Entry {
     active: Arc<AtomicBool>,
     stop: watch::Sender<bool>,
+    done: watch::Receiver<bool>,
     sender: mpsc::Sender<Command>,
     view: Arc<Mutex<ConnectionView>>,
 }
@@ -134,9 +135,15 @@ impl Manager {
         {
             return Err(ClientError::DuplicateName);
         }
-        let previous = entries
-            .remove(&config.name)
-            .and_then(|entry| entry.view.lock().ok().map(|view| view.clone()));
+        let (previous, previous_done) = match entries.remove(&config.name) {
+            Some(entry) => {
+                let view = entry.view.lock().ok().map(|v| v.clone());
+                let done = entry.done.clone();
+                drop(entry);
+                (view, Some(done))
+            }
+            None => (None, None),
+        };
         let mut view = previous.unwrap_or_else(|| ConnectionView {
             name: config.name.clone(),
             state: String::new(),
@@ -158,12 +165,14 @@ impl Manager {
         let view = Arc::new(Mutex::new(view));
         let active = Arc::new(AtomicBool::new(config.enabled));
         let (stop, rx_stop) = watch::channel(false);
+        let (tx_done, rx_done) = watch::channel(!config.enabled);
         let (sender, receiver) = mpsc::channel(16);
         entries.insert(
             config.name.clone(),
             Entry {
                 active: active.clone(),
                 stop,
+                done: rx_done,
                 sender,
                 view: view.clone(),
             },
@@ -174,6 +183,8 @@ impl Manager {
                 secrets,
                 active,
                 rx_stop,
+                tx_done,
+                previous_done,
                 receiver,
                 view,
                 self.heartbeat,
@@ -339,15 +350,35 @@ fn publish(
     }
 }
 
+struct WorkerDoneGuard(watch::Sender<bool>);
+impl Drop for WorkerDoneGuard {
+    fn drop(&mut self) {
+        let _ = self.0.send_replace(true);
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 async fn worker(
     config: ServerConfig,
     secrets: BTreeMap<String, String>,
     active: Arc<AtomicBool>,
     mut stop: watch::Receiver<bool>,
+    done: watch::Sender<bool>,
+    previous_done: Option<watch::Receiver<bool>>,
     mut commands: mpsc::Receiver<Command>,
     view: Arc<Mutex<ConnectionView>>,
     heartbeat: Duration,
 ) {
+    let _done_guard = WorkerDoneGuard(done);
+    if let Some(mut prev) = previous_done
+        && !*prev.borrow()
+    {
+        tokio::select! {
+            biased;
+            _ = stop.changed() => return,
+            _ = tokio::time::timeout(Duration::from_secs(6), prev.wait_for(|finished| *finished)) => {}
+        }
+    }
     let mut backoff = ReconnectBackoff::default();
     let mut stats: BTreeMap<String, CallStats> = view
         .lock()

@@ -20,6 +20,7 @@ import { defaultSerialPortHint } from "../platform.js";
 import { describeMachinePeripherals } from "../twinState.js";
 import { useDeviceConnection } from "../useDeviceConnection.js";
 import { isTopmostModalBackdrop } from "./AppDialog.jsx";
+import { useModalFocusTrap } from "./useModalFocusTrap.js";
 
 /**
  * 全局统一“设备连接”面板（2026-11-23 r58）：
@@ -89,27 +90,17 @@ function DeviceConnectionModalBody({
   const mountedRef = useRef(true);
   const modalBusy = discovering || probing;
 
+  useModalFocusTrap({
+    backdropRef,
+    dialogRef,
+    initialFocusRef: connectionMode === "network" ? hostInputRef : modeSelectRef,
+  });
+
   useEffect(() => {
     mountedRef.current = true;
-    const previousFocus = typeof document !== "undefined" ? document.activeElement : null;
-    const focusTimer = typeof window !== "undefined"
-      ? window.setTimeout(() => {
-          if (connectionMode === "network" && hostInputRef.current) {
-            hostInputRef.current.focus();
-          } else {
-            modeSelectRef.current?.focus();
-          }
-        }, 0)
-      : null;
     return () => {
       mountedRef.current = false;
-      if (focusTimer !== null) window.clearTimeout(focusTimer);
-      if (previousFocus && typeof previousFocus.focus === "function" && document.contains(previousFocus)) {
-        previousFocus.focus();
-      }
     };
-    // 仅在打开与卸载时捕获/还原焦点，切换连接方式不抢焦点
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   useEffect(() => {
@@ -120,27 +111,6 @@ function DeviceConnectionModalBody({
         e.preventDefault();
         if (modalBusy) return;
         onClose?.();
-        return;
-      }
-      if (e.key === "Tab" && dialogRef.current && isTopmostModalBackdrop(backdropRef.current)) {
-        const focusables = Array.from(
-          dialogRef.current.querySelectorAll(
-            'button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
-          ),
-        );
-        if (focusables.length === 0) return;
-        const first = focusables[0];
-        const last = focusables[focusables.length - 1];
-        if (!dialogRef.current.contains(document.activeElement)) {
-          e.preventDefault();
-          (e.shiftKey ? last : first).focus();
-        } else if (e.shiftKey && document.activeElement === first) {
-          e.preventDefault();
-          last.focus();
-        } else if (!e.shiftKey && document.activeElement === last) {
-          e.preventDefault();
-          first.focus();
-        }
       }
     };
     window.addEventListener("keydown", onKey);
@@ -457,6 +427,13 @@ function DeviceConnectionModalBody({
                       setNetworkHost(e.target.value);
                       setNotice(null);
                     }}
+                    onKeyDown={(e) => {
+                      if (e.isComposing || e.keyCode === 229) return;
+                      if (e.key === "Enter" && !modalBusy) {
+                        e.preventDefault();
+                        void handleProbe();
+                      }
+                    }}
                     className="text-input mono"
                     spellCheck="false"
                     autoComplete="off"
@@ -479,6 +456,13 @@ function DeviceConnectionModalBody({
                         setTelnetPort(Math.round(num));
                       }
                       setNotice(null);
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.isComposing || e.keyCode === 229) return;
+                      if (e.key === "Enter" && !modalBusy) {
+                        e.preventDefault();
+                        void handleProbe();
+                      }
                     }}
                     onBlur={() => {
                       const num = Number(telnetPortText);
@@ -571,7 +555,7 @@ function DeviceConnectionModalBody({
                 {modalPeripherals.airAssistLabel && modalPeripherals.speedMap ? " · " : ""}
                 {modalPeripherals.speedMap ? (
                   <span>
-                    speed_map：<code>{modalPeripherals.speedMap}</code>
+                    功率映射：<code>{modalPeripherals.speedMap}</code>
                   </span>
                 ) : null}
               </div>

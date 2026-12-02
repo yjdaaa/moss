@@ -268,7 +268,10 @@ impl BenchWindowStore {
         let Ok(mut guard) = self.inner.lock() else {
             return (None, false);
         };
-        let cancelled_pending = guard.pending.remove(device_id).is_some();
+        let mut cancelled_pending = guard.pending.remove(device_id).is_some();
+        if reason == BenchWindowCloseReason::UserStopped {
+            cancelled_pending |= guard.pending.remove("*").is_some();
+        }
         if let Some(entry) = guard.entries.remove(device_id) {
             guard
                 .last_closed
@@ -358,6 +361,10 @@ impl BenchWindowStore {
             .last_closed
             .get(device_id)
             .is_some_and(|rec| rec.reason == BenchWindowCloseReason::UserStopped)
+            || guard
+                .last_closed
+                .get("*")
+                .is_some_and(|rec| rec.reason == BenchWindowCloseReason::UserStopped)
         {
             guard.pending.remove(device_id);
             return None;
@@ -1966,6 +1973,17 @@ mod tests {
             BenchWindowCloseReason::TokenExpired
         );
         assert_eq!(store.last_closed_for("dev-1").unwrap().session_id, "sess-7");
+
+        // 任一设备点击“立即结束测试”（UserStopped）后，此前预挂的通配 `*` 必须当场清理，且已停止设备后续即使再挂 `*` 也绝不被激活
+        let _ = store.pre_arm("*", 10, Duration::from_secs(60));
+        let _ =
+            store.close_with_session("dev-1", Some("sess-9"), BenchWindowCloseReason::UserStopped);
+        assert!(store.is_user_stopped("dev-1"));
+        assert!(store.activate_pending("dev-2", "sess-10").is_none());
+        let _ = store.pre_arm("*", 10, Duration::from_secs(60));
+        assert!(store.activate_pending("dev-1", "sess-11").is_none());
+        store.clear_user_stopped();
+        assert!(!store.is_user_stopped("dev-1"));
 
         // base64 编解码校验：正常填充、非法字符、超长拦截与往返一致
         assert_eq!(decode_base64("AAECAw==", 16).unwrap(), vec![0, 1, 2, 3]);

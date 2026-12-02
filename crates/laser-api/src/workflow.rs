@@ -149,7 +149,7 @@ pub(crate) fn freeze_confirmation_snapshot(
 /// （全工作区并行测试负载下复现）。只在任务启动与结束时各持有一次，开销可以忽略。
 static RECORD_TRANSITION_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-pub(crate) fn record_transition_guard() -> std::sync::MutexGuard<'static, ()> {
+pub fn record_transition_guard() -> std::sync::MutexGuard<'static, ()> {
     RECORD_TRANSITION_LOCK
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())

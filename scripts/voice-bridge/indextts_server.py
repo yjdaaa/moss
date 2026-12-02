@@ -407,6 +407,7 @@ def resolve_ref_audio(raw_ref: str, default_ref: Path | None, voices_root: Path)
 def make_handler(engine: Any, default_ref: Path | None, voices_root: Path, api_key: str):
     class TtsHandler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
+        timeout = 30
 
         def log_message(self, fmt: str, *args: Any) -> None:
             sys.stderr.write(f"[indextts-bridge] {self.address_string()} - {fmt % args}\n")

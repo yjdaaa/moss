@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { Square, FlaskConical, Volume2, Sparkles, Mic } from "lucide-react";
 import { voiceApi } from "../../voiceApi.js";
-import { focusVoiceGroup, setVoiceGroupOpen } from "../VoiceLayout.jsx";
+import { focusVoiceGroup, setVoiceGroupOpen, useVoiceSurfaceVisible } from "../VoiceLayout.jsx";
 import {
   MIX_SECTIONS,
   chainTestPipelineView,
@@ -76,6 +76,15 @@ export function BuiltinModelGroups({ builtin }) {
     if (mountedRef.current) setRecordingChain(false);
     return active;
   }, []);
+
+  const surfaceVisible = useVoiceSurfaceVisible();
+
+  useEffect(() => {
+    if (!surfaceVisible) {
+      stopChainAudio();
+      stopMicSession(true);
+    }
+  }, [surfaceVisible, stopChainAudio, stopMicSession]);
 
   useEffect(() => {
     mountedRef.current = true;

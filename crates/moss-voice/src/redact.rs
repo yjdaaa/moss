@@ -4,11 +4,16 @@
 //! `secret` / `password` 后紧跟（可带引号的）`:` 或 `=` 的写法，以及 `Bearer` / `Basic` 前缀；
 //! 只替换值，保留字段名，便于排查。`tokens_used` 这类以关键词开头但不是该字段的名字不受影响。
 
-const MARKERS: [&str; 8] = [
+const MARKERS: [&str; 13] = [
+    "x-api-access-key",
     "access_token",
+    "access_key",
+    "access-key",
     "api_key",
     "api-key",
     "apikey",
+    "app_key",
+    "app-key",
     "authorization",
     "password",
     "secret",
@@ -160,35 +165,75 @@ fn match_marker(chars: &[char], lower: &[char], index: usize) -> Option<(usize, 
     None
 }
 
-/// 地址中的 `key` / `token` 等查询参数替换为 `***`（用于页面显示与日志）。
+/// 地址中的 `user:pass@`、`key` / `token` 等查询或 `#fragment` 参数替换为 `***`（用于页面显示与日志）。
 pub fn redact_url(url: &str) -> String {
-    let Some((base, query)) = url.split_once('?') else {
-        return url.to_owned();
-    };
-    let parts: Vec<String> = query
-        .split('&')
-        .map(|pair| match pair.split_once('=') {
-            Some((name, _)) => {
-                let lower = name.to_ascii_lowercase();
-                if [
-                    "key",
-                    "token",
-                    "access_token",
-                    "api_key",
-                    "secret",
-                    "password",
-                ]
-                .contains(&lower.as_str())
-                {
-                    format!("{name}=***")
-                } else {
-                    pair.to_owned()
+    let redact_params = |segment: &str| -> String {
+        segment
+            .split('&')
+            .map(|pair| match pair.split_once('=') {
+                Some((name, _)) => {
+                    let lower = name.to_ascii_lowercase();
+                    if [
+                        "key",
+                        "token",
+                        "access_token",
+                        "access-token",
+                        "access_key",
+                        "access-key",
+                        "api_key",
+                        "api-key",
+                        "apikey",
+                        "app_key",
+                        "app-key",
+                        "secret",
+                        "password",
+                    ]
+                    .contains(&lower.as_str())
+                    {
+                        format!("{name}=***")
+                    } else {
+                        pair.to_owned()
+                    }
                 }
-            }
-            None => pair.to_owned(),
-        })
-        .collect();
-    format!("{base}?{}", parts.join("&"))
+                None => pair.to_owned(),
+            })
+            .collect::<Vec<_>>()
+            .join("&")
+    };
+    let (without_frag, frag) = match url.split_once('#') {
+        Some((head, tail)) => (head, Some(redact_params(tail))),
+        None => (url, None),
+    };
+    let (raw_base, query) = match without_frag.split_once('?') {
+        Some((b, q)) => (b, Some(redact_params(q))),
+        None => (without_frag, None),
+    };
+    let base = if let Some((scheme, rest)) = raw_base.split_once("://") {
+        let authority_end = rest.find('/').unwrap_or(rest.len());
+        let authority = &rest[..authority_end];
+        let path = &rest[authority_end..];
+        if let Some((userinfo, host)) = authority.rsplit_once('@') {
+            let masked_user = match userinfo.split_once(':') {
+                Some((user, _)) => format!("{user}:***"),
+                None => "***".to_owned(),
+            };
+            format!("{scheme}://{masked_user}@{host}{path}")
+        } else {
+            raw_base.to_owned()
+        }
+    } else {
+        raw_base.to_owned()
+    };
+    let mut out = base;
+    if let Some(q) = query {
+        out.push('?');
+        out.push_str(&q);
+    }
+    if let Some(f) = frag {
+        out.push('#');
+        out.push_str(&f);
+    }
+    out
 }
 
 #[cfg(test)]

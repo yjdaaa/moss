@@ -203,6 +203,15 @@ test("标定向导面板：列出六步、当前步骤展开、只读时不给�
     assert.match(kerf, /量得的方块边长/);
     assert.match(kerf, /\(20 − 实测\) ÷ 2/);
 
+    // 切换左侧材料或厚度后，旧材料的切透标定刀路不得继续显示发送与测量入口
+    const mismatchedKerf = render({
+      wizard: state,
+      material: "牛皮纸",
+      thickness: "0.2",
+      patternPreview: { wizard_pattern: true, test_type: "kerf", square_mm: 20, material: "椴木", thickness_mm: 3, cells: [] },
+    });
+    assert.doesNotMatch(mismatchedKerf, /发送测试/);
+
     const readOnly = render({ readOnly: true });
     assert.match(readOnly, /只能查看/);
     assert.doesNotMatch(readOnly, /跳过这一步/);

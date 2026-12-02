@@ -15,8 +15,11 @@ pub(super) fn orphan_llama_pids(ps_output: &str, model_roots: &[String]) -> Vec<
             let pid: u32 = pid.parse().ok()?;
             let ppid: u32 = ppid.parse().ok()?;
             let command = command.trim_start();
+            let is_moss_weight = command.contains("OneJev1.6-")
+                || command.contains("Qwen3VL-")
+                || command.contains("Qwen3.5-");
             let ours = command.contains("llama-server")
-                && command.contains("OneJev1.6-")
+                && is_moss_weight
                 && model_roots
                     .iter()
                     .any(|root| !root.is_empty() && command.contains(root.as_str()));

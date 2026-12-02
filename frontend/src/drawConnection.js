@@ -189,10 +189,27 @@ export function isDrawConnectionOk(form, result) {
  * 与画板正式雕刻刀路开头的 `G92 X0 Y0 Z0`（以激光头当前位置为左下角起点）保持同一参照系。
  */
 export function buildDrawFramingPayload(form, width, height, outline = null, frame = null) {
-  // 2026-11-16 两点对位结果：范围相对第 2 个标记点，取变换后的 frame_mm（可为负）
+  // 优先采用后端计算的 frame_mm（含两点对位或光栅越界余量）；若附带紧贴外轮廓，同步扩展外接包络防止越界 400
   const box = frame
     ? { min_x: frame.min_x, min_y: frame.min_y, max_x: frame.max_x, max_y: frame.max_y }
     : { min_x: 0, min_y: 0, max_x: Number(width) || 100, max_y: Number(height) || 100 };
+  const validOutline = Array.isArray(outline) && outline.length >= 3 ? outline : null;
+  if (validOutline) {
+    for (const pt of validOutline) {
+      if (Array.isArray(pt) && pt.length >= 2) {
+        const px = Number(pt[0]);
+        const py = Number(pt[1]);
+        if (Number.isFinite(px)) {
+          box.min_x = Math.min(box.min_x, px);
+          box.max_x = Math.max(box.max_x, px);
+        }
+        if (Number.isFinite(py)) {
+          box.min_y = Math.min(box.min_y, py);
+          box.max_y = Math.max(box.max_y, py);
+        }
+      }
+    }
+  }
   return {
     ...drawConnectionPayload(form),
     relative_to_head: true,
@@ -200,7 +217,7 @@ export function buildDrawFramingPayload(form, width, height, outline = null, fra
     feed_rate: 2000,
     power: 0,
     // 2026-11-16 橡皮筋走边框：沿出光点外轮廓走（来自预览 frame_hull_mm）
-    ...(Array.isArray(outline) && outline.length >= 3 ? { outline } : {}),
+    ...(validOutline ? { outline: validOutline } : {}),
   };
 }
 

@@ -1415,6 +1415,33 @@ fn resume_reconstructs_g92_offset_modals_and_rejects_sd_offline() {
     assert_eq!(remaining[0], "G1 X15.000 Y5.000 S450");
     assert_eq!(remaining[1], "G1 X-15.000 Y5.000 S300");
 
+    // 含行内注释 `;` / `(...)` 与省略 G2 的多段模态圆弧：忽略注释里的伪词，S 功率插在 `;` 之前并补回 G2
+    let arc_prefix = vec![
+        "G21 (unit mm; X999 S999)".to_owned(),
+        "G90".to_owned(),
+        "M4 S0".to_owned(),
+        "G2 X10.000 Y10.000 I5.000 J0.000 F900 S450 ; pass1 G91 X500 S1000".to_owned(),
+    ];
+    let arc_plan = build_resume_plan(&arc_prefix, Some((0.0, 0.0, 0.0)), Some((10.0, 10.0, 0.0)));
+    assert_eq!(arc_plan.modal_spindle_s, Some(450.0));
+    assert_eq!(arc_plan.modal_arc_mode, Some("G2"));
+    assert!(
+        arc_plan.preamble.contains(&"G0 X10.000 Y10.000".to_owned()),
+        "注释中的伪坐标词不得污染预定位: {:?}",
+        arc_plan.preamble
+    );
+    let mut arc_remaining = vec!["X20.000 Y0.000 I5.000 J-10.000 ; arc cont".to_owned()];
+    crate::resume::apply_resume_modals_to_remaining(
+        &mut arc_remaining,
+        arc_plan.modal_spindle_s,
+        arc_plan.modal_arc_mode,
+        arc_plan.resume_in_cut_motion,
+    );
+    assert_eq!(
+        arc_remaining[0],
+        "G2 X20.000 Y0.000 I5.000 J-10.000 S450 ; arc cont"
+    );
+
     // 纯 G91 增量刀路（无 G90/G92）：急停减速滑行后必须按物理位移差 G91 G0 纠偏再恢复 G91 模态
     let g91_prefix = vec![
         "G21".to_owned(),
@@ -3256,4 +3283,45 @@ fn live_override_requires_matching_running_job_and_never_opens_new_transport() {
     assert_eq!(cancelled_res["success"], false, "{cancelled_res}");
     assert_eq!(cancelled_res["detail"], "no_active_job", "{cancelled_res}");
     assert_eq!(job_device.realtime(), vec![0x9A, 0x92]);
+}
+
+#[test]
+fn resume_modals_skip_non_modal_offsets_and_restore_full_circle_arc_power() {
+    // 1. G2 模态断点后续首行含 G92 X0 Y0 或 G53 X0 Y0：不得拼出冲突的 `G2 G92` 或向 G53 注入功率，顺延到真正运动行
+    let mut with_g92_and_g53 = vec![
+        "G92 X0 Y0".to_owned(),
+        "G53 X0 Y0".to_owned(),
+        "X10.000 Y10.000 I5.000 J0.000 ; arc".to_owned(),
+    ];
+    crate::resume::apply_resume_modals_to_remaining(
+        &mut with_g92_and_g53,
+        Some(850.0),
+        Some("G2"),
+        true,
+    );
+    assert_eq!(with_g92_and_g53[0], "G92 X0 Y0");
+    assert_eq!(with_g92_and_g53[1], "G53 X0 Y0");
+    assert_eq!(
+        with_g92_and_g53[2],
+        "G2 X10.000 Y10.000 I5.000 J0.000 S850 ; arc"
+    );
+
+    // 2. 省略终点 X/Y 的 360° 整圆圆弧（模态 `I5 J0` 与显式 `G3 I5 J0`）：必须同时补回模态圆弧与切割功率 S
+    let mut modal_full_circle = vec!["I5.000 J0.000".to_owned()];
+    crate::resume::apply_resume_modals_to_remaining(
+        &mut modal_full_circle,
+        Some(700.0),
+        Some("G2"),
+        true,
+    );
+    assert_eq!(modal_full_circle[0], "G2 I5.000 J0.000 S700");
+
+    let mut explicit_full_circle = vec!["G3 I5.000 J0.000".to_owned()];
+    crate::resume::apply_resume_modals_to_remaining(
+        &mut explicit_full_circle,
+        Some(700.0),
+        None,
+        false,
+    );
+    assert_eq!(explicit_full_circle[0], "G3 I5.000 J0.000 S700");
 }

@@ -253,8 +253,12 @@ export function AiPreviewCenter({
     void pollerRef.current?.updateSig(aiPreviewSig);
   }, [enabled, aiPreviewSig]);
 
-  // 当前显示最新的一条；切换时重新读取设备目标与严格模式（失败原因显示期间保持当前任务）
+  const shownIdRef = useRef("");
+  shownIdRef.current = shown?.workflow_id || "";
+
+  // 当前显示最新的一条；走边框/开刻在途（busy）或失败原因显示期间锁定当前任务，防止新预览插队导致回执串台
   useEffect(() => {
+    if (busy) return;
     if (failure && pending.some((item) => item.workflow_id === shown?.workflow_id)) return;
     const next = pending[0] || null;
     if (next?.workflow_id === shown?.workflow_id) {
@@ -263,6 +267,7 @@ export function AiPreviewCenter({
     }
     setShown(next);
     setChecked(false);
+    setFailure("");
     setFramingStatus("");
     if (next) {
       setConnection(connectionView(savedConnectionForm()));
@@ -271,7 +276,7 @@ export function AiPreviewCenter({
         .then((status) => setStrict(typeof status?.strict?.enabled === "boolean" ? status.strict.enabled : null))
         .catch(() => setStrict(null));
     }
-  }, [pending, shown?.workflow_id, failure]);
+  }, [pending, shown?.workflow_id, failure, busy]);
 
   // 刀路预览图：只在预览图路径变化时重新加载（同一任务的记录刷新不重复下载）
   const shownPreviewPath = shown ? workflowDetails(shown).previewPath : null;
@@ -368,13 +373,14 @@ export function AiPreviewCenter({
     if (liveConn.label !== connection.label || liveConn.ready !== connection.ready) {
       setConnection(liveConn);
     }
+    const targetWorkflowId = shown?.workflow_id || "";
     const request = shown ? framingRequest(shown, liveConn.payload, { shape: readFramingShape() }) : null;
     if (!request || busy) return;
     const ok = await showConfirm(
       `目标设备：${liveConn.label}\n激光头会从当前位置出发，${framingShapeText(request)}绕一圈再回到原处，不出光。请确认机器周围没有障碍。`,
       { title: "先走边框", confirmText: "开始走边框", cancelText: "取消" },
     );
-    if (!ok) return;
+    if (!ok || shownIdRef.current !== targetWorkflowId) return;
     setBusy(true);
     setFailure("");
     setFramingStatus("正在走边框（不出光）…顶栏急停可随时停止");

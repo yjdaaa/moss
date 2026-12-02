@@ -218,20 +218,29 @@ export function drawOriginNote(record) {
 }
 
 /**
- * 画板走边框范围：普通画板任务以激光头为左下角、宽高取作业摘要；对位结果相对第 2 个标记点，
- * 范围取变换后的 `frame_mm`（可为负）。拿不到时返回 null。
+ * 画板走边框范围：优先采用后端计算的 `artifacts.frame_mm`（已含两点对位变换、光栅越界余量与双向扫描偏移）；
+ * 仅在无 `frame_mm` 且非对位结果时回退读取作业摘要宽高；缺失或非法时返回 null（绝不静默兜底 100mm）。
  */
 export function drawFramingExtent(record) {
-  if (record?.registration) {
-    const frame = record?.artifacts?.frame_mm;
-    const keys = ["min_x", "max_x", "min_y", "max_y"];
-    if (!frame || !keys.every((key) => finite(frame[key]) !== null)) return null;
+  const frame = record?.artifacts?.frame_mm;
+  const keys = ["min_x", "max_x", "min_y", "max_y"];
+  if (frame && keys.every((key) => finite(frame[key]) !== null)) {
     const box = Object.fromEntries(keys.map((key) => [key, Math.round(Number(frame[key]) * 1000) / 1000]));
     if (box.max_x <= box.min_x || box.max_y <= box.min_y) return null;
-    return { frame: box, width: box.max_x - box.min_x, height: box.max_y - box.min_y };
+    return {
+      frame: box,
+      width: Math.round((box.max_x - box.min_x) * 1000) / 1000,
+      height: Math.round((box.max_y - box.min_y) * 1000) / 1000,
+    };
+  }
+  if (record?.registration) {
+    return null;
   }
   const summary = record?.draw_lab?.job_summary;
-  return { frame: null, width: Number(summary?.actual_width_mm) || 100, height: Number(summary?.actual_height_mm) || 100 };
+  const width = finite(summary?.actual_width_mm);
+  const height = finite(summary?.actual_height_mm);
+  if (width === null || height === null || width <= 0 || height <= 0) return null;
+  return { frame: null, width, height };
 }
 
 /**

@@ -842,7 +842,6 @@ export function XiaozhiUsbProvisionCard({ serviceStatus, onSetStatus }) {
 
       <div className="xiaozhi-usb-serial-bar">
         <div className="wakeword-step-head">
-          <span className="wakeword-step-no" aria-hidden="true">1</span>
           <div>
             <h3>选择串口并读取板子</h3>
             <p>
@@ -911,7 +910,7 @@ export function XiaozhiUsbProvisionCard({ serviceStatus, onSetStatus }) {
         </div>
 
         {inspectStage && (
-          <div className="voice-hint xz-banner" id="xiaozhi-usb-progress" role="status">
+          <div className="voice-hint xz-banner" id="xiaozhi-usb-inspect-progress" role="status">
             <RefreshCw size={14} className="voice-spin" aria-hidden="true" />{" "}
             <span>{inspectStage}</span>
           </div>
@@ -974,7 +973,6 @@ export function XiaozhiUsbProvisionCard({ serviceStatus, onSetStatus }) {
       <div className="xiaozhi-usb-config-step">
         <div className="xiaozhi-usb-step2-head">
           <div className="wakeword-step-head">
-            <span className="wakeword-step-no" aria-hidden="true">2</span>
             <div>
               <h3>填写 Wi-Fi 与连接地址</h3>
               <p>支持调整已存 Wi-Fi 优先级或添加新网络，底部二次确认后写入并重启小智。</p>

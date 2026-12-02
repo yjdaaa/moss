@@ -55,6 +55,7 @@ use send::*;
 use server::*;
 use settings::*;
 pub use update::*;
+pub use workflow::record_transition_guard;
 use workflow::*;
 
 #[cfg(not(any(target_os = "android", target_os = "ios")))]

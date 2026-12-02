@@ -187,12 +187,17 @@ impl<T: DeviceTransport> JobWorker<T> {
         match self.stream_lines_inner(lines, rx_buffer_size, &mut acked_count) {
             Ok(true) => Ok(acked_count),
             Err(error) => {
-                // 报警、复位或断线优先于同时到达的取消，收尾不能把真实故障改成“已取消”。
-                let _ = self.finalize_auto_report_or_cancel(auto_report);
+                // 故障优先于同时到达的取消（保留原 Err）；若同时已请求取消则照旧执行实时停稳复位，
+                // 未取消时绝不向顺序信道写 `$RI=0` 阻塞 800ms+（交上层立即写兜底 0x18）。
+                self.device.auto_report_ms = 0;
+                let _ = self.cancel_if_requested();
+                if matches!(self.device.state, DeviceState::Ready | DeviceState::Hold) {
+                    self.device.state = DeviceState::Lost;
+                }
                 Err(error)
             }
             Ok(false) => {
-                self.finalize_auto_report_or_cancel(auto_report)?;
+                self.finalize_auto_report_checked(auto_report)?;
                 Ok(acked_count)
             }
         }
@@ -207,7 +212,7 @@ impl<T: DeviceTransport> JobWorker<T> {
         Ok(false)
     }
 
-    /// 收尾检查：若已取消则走实时急停，不再写 `$RI=0`；否则按需关闭自动上报并在期间遇取消时急停。
+    /// 启动前收尾检查：若已取消则走实时急停，不再写 `$RI=0`；否则尽力关闭自动上报并在期间遇取消时急停。
     fn finalize_auto_report_or_cancel(
         &mut self,
         disable_auto_report: bool,
@@ -219,6 +224,22 @@ impl<T: DeviceTransport> JobWorker<T> {
             && !self
                 .device
                 .disable_auto_report_cancellable(Some(&self.cancel))
+        {
+            self.device.cancel()?;
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
+    /// 正常跑完收尾：校验 `$RI=0` 终止 `ok`，不吞掉收尾窗口内的报警/断线/超时；期间遇取消则走实时急停。
+    fn finalize_auto_report_checked(&mut self, disable_auto_report: bool) -> Result<bool, String> {
+        if self.cancel_if_requested()? {
+            return Ok(true);
+        }
+        if disable_auto_report
+            && !self
+                .device
+                .disable_auto_report_checked(Some(&self.cancel))?
         {
             self.device.cancel()?;
             return Ok(true);

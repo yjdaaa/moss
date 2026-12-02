@@ -43,7 +43,7 @@ pub(super) struct LocalVisionLaunch {
 struct LocalVisionState {
     launch: Option<LocalVisionLaunch>,
     server: Option<moss_voice::local_vision::LocalVisionServer>,
-    starting: Option<Arc<std::sync::atomic::AtomicBool>>,
+    starting: Option<(String, Arc<std::sync::atomic::AtomicBool>)>,
     failure: Option<String>,
     generation: u64,
 }
@@ -71,12 +71,70 @@ impl LocalVision {
             return;
         }
         state.generation += 1;
-        if let Some(cancel) = state.starting.take() {
+        if let Some((_, cancel)) = state.starting.take() {
             cancel.store(true, std::sync::atomic::Ordering::SeqCst);
         }
         state.server = None;
         state.failure = None;
         state.launch = launch;
+    }
+
+    /// 停掉当前或正在启动的视觉推理子进程，并持 `start_lock` 等待在途 `LocalVisionServer::start` 完成回收。
+    pub(super) fn stop_and_wait(&self) {
+        {
+            let mut state = self.lock();
+            state.generation += 1;
+            if let Some((_, cancel)) = state.starting.take() {
+                cancel.store(true, std::sync::atomic::Ordering::SeqCst);
+            }
+            state.server = None;
+            state.failure = None;
+            state.launch = None;
+        }
+        let _wait = self
+            .start_lock
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+    }
+
+    /// 删除指定视觉模型前调用：仅按目标视觉 `model_id` 取消在途启动或停掉运行进程，并持 `start_lock`
+    /// 等待刚停用或刚取消的 `llama-server` 彻底释放 `.gguf` 文件句柄。
+    pub(super) fn stop_for_model_delete(&self, model_id: &str) {
+        if moss_voice::local_models::spec_of(model_id, moss_voice::local_models::ModelKind::Vision)
+            .is_none()
+        {
+            return;
+        }
+        {
+            let mut state = self.lock();
+            let matches_launch = state
+                .launch
+                .as_ref()
+                .is_some_and(|launch| launch.model == model_id);
+            let matches_server = state
+                .server
+                .as_ref()
+                .is_some_and(|server| server.model_id() == model_id);
+            let matches_starting = state
+                .starting
+                .as_ref()
+                .is_some_and(|(starting_model, _)| starting_model == model_id);
+            if matches_launch {
+                state.launch = None;
+            }
+            if matches_launch || matches_server || matches_starting {
+                state.generation += 1;
+                state.server = None;
+                state.failure = None;
+            }
+            if matches_starting && let Some((_, cancel)) = state.starting.take() {
+                cancel.store(true, std::sync::atomic::Ordering::SeqCst);
+            }
+        }
+        let _wait = self
+            .start_lock
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
     }
 
     pub(super) fn launch(&self) -> Option<LocalVisionLaunch> {
@@ -120,7 +178,7 @@ impl LocalVision {
                 .launch
                 .clone()
                 .ok_or_else(|| "没有选用已下载的本地视觉模型".to_owned())?;
-            state.starting = Some(cancel.clone());
+            state.starting = Some((launch.model.clone(), cancel.clone()));
             state.failure = None;
             (launch, state.generation)
         };

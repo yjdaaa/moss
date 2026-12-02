@@ -351,6 +351,16 @@ fn models_list_uses_stored_section_secret_without_echoing_it() {
         .set_secret("voice.asr.main", "sk-stored-asr-secret", 1.0)
         .unwrap();
     let builtin = init(Some(host)).0.unwrap();
+    let mut initial_settings = builtin.settings();
+    initial_settings.builtin_models.asr = Some(moss_voice::settings::BuiltinProvider {
+        kind: ProviderKind::Openai,
+        url: format!("http://127.0.0.1:{port}/v1/audio/transcriptions"),
+        model: "FunAudioLLM/SenseVoiceSmall".into(),
+        voice: String::new(),
+        prompt_text: String::new(),
+        speed: 1.0,
+    });
+    moss_voice::settings::save(&builtin.settings_file(), &initial_settings).unwrap();
 
     let input = SectionInput {
         url: format!("http://127.0.0.1:{port}/v1/audio/transcriptions"),

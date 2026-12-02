@@ -4,6 +4,20 @@
 
 ## [Unreleased]
 
+### 打磨前端高频交互、隐藏标签页停麦停音、统一弹窗焦点管理与界面文案去噪（2026-12-02）
+
+- **现象**：开启激光空跑后轮询会冲掉正在输入的限速草稿，切走语音标签或收起分组后试听与麦克风仍在后台运行；云端模型连点厂商预设会弹丢弃确认且缺一键测试并保存，切换自建克隆引擎不联动默认端口，排障页纠偏栏固定在顶部且点听录音需二次播放；偏好设置底部「完成设置」会静默丢弃未存草稿，多处卡片残留断号/死序号与工程黑话。
+- **根因与修复**：① 状态与弹窗：`LaserBenchSection` 仅在服务端限速变化且未聚焦时同步输入，`VoiceLayout` 新增可见性上下文在隐藏/折叠时停麦并暂停试听，排障录音播放互斥；统一 `LocalTtsVoicesModal`、`DeviceConnectionModal` 与 `VoiceDeviceAllowModal` 接入 `useModalFocusTrap`，`SettingsModal` 底部改为「关闭」并拦截未存端口/配对码/端点草稿；② 交互与去噪：云端模型支持一键「测试并保存」、连点未改预设免弹窗、`gpt-sovits` 与 `indextts` 互切联动 `9880/9881` 默认端口，排障纠偏栏就地展开并支持点录音即播，设备连接支持回车探测、小智音量/亮度松手即下发且按设备加锁，清理本地模型断号、可拖拽卡片死序号与生硬黑话（不降低帧率、不缩减资源缓存）。
+- **验证**：`node scripts/verify.mjs --finish` 通过（覆盖静态规范与分层检查、125 项脚本单测、全工作区 Clippy 与 Rust 单元测试、前端 ESLint、470 项前端单测、生产构建、Playwright 浏览器交互测试、FakeGrbl E2E 及本机桌面快更）；避开另一并行会话未提交的 5 个重叠文件（`AiPreviewCenter` / `ApprovalCenter` / `HomePage` / `DrawPage` / `MaterialLabPage`），真机外设待实测（`unverified`）。
+- **关联**：`frontend/src/components/{LaserBenchSection,VoiceLayout,SettingsModal,PhoneLinkSection,DeviceConnectionModal,LocalTtsVoicesModal,VoiceDeviceAllowModal,useModalFocusTrap}.jsx`、`frontend/src/components/voice-builtin/{BuiltinModelGroup,BuiltinModelGroups,BuiltinJevGroup,LiveDebugTraces,BuiltinDevicesPanel,LocalModelsGroup,SchemeCardsSection,ColabBridgeSection}.jsx`、`frontend/src/voiceState/{sections,diagnostics,schemeCards}.js`、`frontend/src/pages/TwinPage.jsx`。
+
+### 全仓安全与并发体检修复：收紧激光收尾急停与断点续雕、语音门禁与家居审批竞态、流式扩容上限及前端弹窗/走边框防呆（2026-12-02）
+
+- **现象**：FluidNC 流式报错仍写 `$RI=0` 推迟兜底急停且流式取消漏判 `error:N`、续雕未剥行内注释且丢圆弧模态、网关开启时热关严格模式致重启自锁；家居审批与桌面审批/预览弹窗被轮询冲掉状态、语音快答与通配测试窗绕过门禁、彩屏预览漏转发、OpenAI 流式 `tool_calls.index` 无上限扩容且本地模型删除/停机锁序倒置、画板走边框漏算越界余量且标定向导换料未拦旧刀路。
+- **根因与修复**：① 激光与桌面：故障路径跳过 `$RI=0`、收尾与取消统一经 `classify_line` 捕获报警/断线、`resume` 剥注释并补回圆弧模态、停机协调器持 `record_transition_guard` 并推进 `cancel_epochs`、`voice_strict_set` 校验 `MOSS_GATEWAY_ENABLED` 并移入阻塞线程；② 语音与模型：家居在途审批加 `approving` 保护并双验 `permit/active`、快答/退出补 `wait_release` 与 `ToolLatch`、通配 `*` 遵守 `UserStopped`、四层 `ToolExecutor` 补齐 `workflow_preview`、限制流式下标/体积与 `gunzip` 上限、调整 TTS/视觉子进程取消锁序与进程组回收、补齐旧密钥同源校验与日志脱敏；③ 前端：审批与预览弹窗在 `busy` 期锁定 `shown`、画板走边框优先读 `frame_mm` 并随外轮廓扩包络、标定向导核对材料厚度并为机器档案与表单异步请求补齐世代守卫。
+- **验证**：`node scripts/verify.mjs --finish` 通过（覆盖静态规范与分层检查、脚本单测、全工作区 Clippy 与 Rust 单元测试、前端 ESLint / 单测 / 生产构建、浏览器交互测试、FakeGrbl E2E 及本机桌面快更）；硬件真机待实测（`unverified`）。
+- **关联**：`crates/laser-device/src/{connection,connection/job}.rs`、`crates/laser-api/src/{resume,jobs,workflow}.rs`、`crates/laser-host/src/lib.rs`、`apps/desktop/src-tauri/src/{lib,voice}.rs`、`crates/moss-home/src/{lib,voice_home/approved}.rs`、`crates/moss-voice-server/src/{conversation,lib,debug_api,mqtt}.rs`、`crates/moss-voice-providers/src/{openai,doubao,edge}.rs`、`crates/moss-voice-host/src/builtin/{tts_preview,vision,models,conversation}.rs`、`frontend/src/components/{ApprovalCenter,AiPreviewCenter,CalibrationWizard}.jsx`、`frontend/src/{registrationState,drawConnection}.js`。
+
 ### 修复 IndexTTS 流式爆音与采样率变调、跳过自建克隆开机预合成并收紧首块超时与转接脚本默认监听（2026-12-01）
 
 - **现象**：n194 配套 `indextts_server.py` 对上游 `infer_v2.py` 已乘 `32767` 的流式浮点块二次乘 `32767` 导致满幅削顶爆音、未设 `sample_rate` 属性时按 `24000 Hz` 封装 `22050 Hz` 输出导致变调、吞掉模型缺依赖 `ImportError` 且默认监听 `0.0.0.0` 与回落当前目录；同时 `gpt_sovits` 启动预合成约 36 句固定话术会堵住单卡，卡死时等头加首块最坏需等 60 秒。

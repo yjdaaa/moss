@@ -1257,3 +1257,69 @@ fn awaiting_completion_alarm_and_send_line_error_are_not_swallowed_by_cancel() {
     );
     assert!(rt2.lock().unwrap().contains(&0x18));
 }
+
+#[test]
+fn fluidnc_stream_fault_skips_ri_zero_and_normal_finish_checks_alarm_or_eof() {
+    // 1. 流式发送中固件报 error:20：绝不向顺序信道写 $RI=0 拖延上层 0x18 急停
+    let fake = FakeGrbl::new(["$32=1", "ok", "ok", "error:20"].map(str::to_owned));
+    let mut dev = DeviceConnection::new(fake.clone());
+    dev.handshake().unwrap();
+    dev.features = Some(MachineFeatures::default());
+    let mut worker = JobWorker::new(dev, CancellationToken::default());
+    let err = worker.send_lines(["G1 X10".into()]).unwrap_err();
+    assert!(err.contains("error:20"), "{err}");
+    assert_eq!(fake.lines(), ["$$", "$RI=200", "G1 X10"]);
+
+    // 2. 正常跑完后 $RI=0 收尾窗口内出现 ALARM:1 或连接断开：必须返回 Err，绝不伪报 completed
+    let fake_alarm =
+        FakeGrbl::new(["$32=1", "ok", "ok", "ok", "ok", "<Idle>", "ALARM:1"].map(str::to_owned));
+    let mut dev_alarm = DeviceConnection::new(fake_alarm);
+    dev_alarm.handshake().unwrap();
+    dev_alarm.features = Some(MachineFeatures::default());
+    let mut worker_alarm = JobWorker::new(dev_alarm, CancellationToken::default());
+    let alarm_err = worker_alarm.send_lines(["M5".into()]).unwrap_err();
+    assert!(alarm_err.contains("ALARM:1"), "{alarm_err}");
+
+    let fake_status_alarm = FakeGrbl::new(
+        [
+            "$32=1",
+            "ok",
+            "ok",
+            "ok",
+            "ok",
+            "<Idle>",
+            "<Alarm|MPos:0,0,0>",
+            "ok",
+        ]
+        .map(str::to_owned),
+    );
+    let mut dev_status_alarm = DeviceConnection::new(fake_status_alarm);
+    dev_status_alarm.handshake().unwrap();
+    dev_status_alarm.features = Some(MachineFeatures::default());
+    let mut worker_status_alarm = JobWorker::new(dev_status_alarm, CancellationToken::default());
+    let status_alarm_err = worker_status_alarm.send_lines(["M5".into()]).unwrap_err();
+    assert!(status_alarm_err.contains("异常状态"), "{status_alarm_err}");
+
+    let fake_eof = FakeGrbl::new(["$32=1", "ok", "ok", "ok", "ok", "<Idle>"].map(str::to_owned));
+    let mut dev_eof = DeviceConnection::new(fake_eof);
+    dev_eof.handshake().unwrap();
+    dev_eof.features = Some(MachineFeatures::default());
+    let mut worker_eof = JobWorker::new(dev_eof, CancellationToken::default());
+    let eof_err = worker_eof.send_lines(["M5".into()]).unwrap_err();
+    assert!(eof_err.contains("连接断开"), "{eof_err}");
+
+    // 3. 非 SD 流式取消停稳等待期间收到固件 error:20 或 <Alarm|...>：保留故障返回 Err
+    let fake_cancel_err =
+        FakeGrbl::new(["$32=1", "ok", "error:20", "<Hold:0|MPos:0,0,0|Ln:2>"].map(str::to_owned));
+    let mut dev_cancel = DeviceConnection::new(fake_cancel_err);
+    dev_cancel.handshake().unwrap();
+    let cancel_err = dev_cancel.cancel().unwrap_err();
+    assert!(cancel_err.contains("error:20"), "{cancel_err}");
+
+    let fake_cancel_alarm =
+        FakeGrbl::new(["$32=1", "ok", "<Alarm|MPos:0,0,0|Ln:2>"].map(str::to_owned));
+    let mut dev_cancel_alarm = DeviceConnection::new(fake_cancel_alarm);
+    dev_cancel_alarm.handshake().unwrap();
+    let cancel_alarm_err = dev_cancel_alarm.cancel().unwrap_err();
+    assert!(cancel_alarm_err.contains("报警"), "{cancel_alarm_err}");
+}

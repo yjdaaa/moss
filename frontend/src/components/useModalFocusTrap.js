@@ -33,9 +33,9 @@ export function resolveModalTabWrap({ dialogEl, activeElement, shiftKey = false 
  * 2. 按 Tab / Shift+Tab 时若当前弹窗位于最顶层，将焦点锁定在弹窗内部循环；
  * 3. 关闭卸载时将焦点还原给打开前的触发控件。
  */
-export function useModalFocusTrap({ backdropRef, dialogRef, initialFocusRef = null }) {
+export function useModalFocusTrap({ backdropRef, dialogRef, initialFocusRef = null, enabled = true }) {
   useEffect(() => {
-    if (typeof document === "undefined" || typeof window === "undefined") return undefined;
+    if (!enabled || typeof document === "undefined" || typeof window === "undefined") return undefined;
     const previousFocus = document.activeElement;
     const focusTimer = window.setTimeout(() => {
       const preferred = initialFocusRef?.current;
@@ -59,12 +59,12 @@ export function useModalFocusTrap({ backdropRef, dialogRef, initialFocusRef = nu
         previousFocus.focus();
       }
     };
-    // 仅在弹窗挂载与卸载时捕获/还原焦点
+    // 仅在弹窗打开与关闭/卸载时捕获/还原焦点
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [enabled]);
 
   useEffect(() => {
-    if (typeof window === "undefined") return undefined;
+    if (!enabled || typeof window === "undefined") return undefined;
     const onKey = (e) => {
       if (e.defaultPrevented || e.isComposing || e.keyCode === 229) return;
       if (e.key !== "Tab" || !dialogRef?.current || !isTopmostModalBackdrop(backdropRef?.current)) return;
@@ -80,5 +80,5 @@ export function useModalFocusTrap({ backdropRef, dialogRef, initialFocusRef = nu
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [backdropRef, dialogRef]);
+  }, [enabled, backdropRef, dialogRef]);
 }
