@@ -1254,6 +1254,9 @@ async fn realtime_captures_talkative_complaint_and_default_material_into_profile
         "我记得同事在隔壁做木工，默认切 3 mm 椴木",
         "我以为同事在做木牌，默认切 3 mm 椴木",
         "因为同事在隔壁做木工，默认切 3 mm 椴木",
+        "我同事开了家店，店里的默认材料是 5 mm 亚克力",
+        "我朋友开了个工坊，工坊的默认材料是 5 mm 亚克力",
+        "我老婆和同事默认切 5 mm 亚克力",
         "我用的软件默认切 3 mm 椴木",
     ] {
         assert!(
@@ -1261,20 +1264,31 @@ async fn realtime_captures_talkative_complaint_and_default_material_into_profile
             "跨逗号或修饰语承接第三人称主语时实时规则必须拒绝：{third_party_sentence}"
         );
     }
+    assert_eq!(
+        decide_realtime_preference("我和同事默认用 3 mm 椴木").and_then(|p| p.slot),
+        Some("usual_material"),
+        "本人主语带伴随短语「我和同事…」仍属本人默认材料偏好"
+    );
     let cross_comma = parse_operations(
         r#"{"operations":[
             {"op":"add","category":"preference","content":"默认切 3 mm 椴木","quote":"默认切 3 mm 椴木"},
-            {"op":"add","category":"preference","content":"用户喜欢听吉他","quote":"我平时喜欢听吉他"},
-            {"op":"add","category":"preference","content":"希望被称为陈师傅","quote":"以后叫我陈师傅"},
-            {"op":"add","category":"preference","content":"回答不要像官方模板","quote":"回答别像官方模板"},
-            {"op":"add","category":"preference","content":"习惯使用官方模板","quote":"以后按官方模板排版"},
-            {"op":"add","category":"preference","content":"常给老客户刻木牌","quote":"平时常给老客户刻木牌"}
+            {"op":"add","category":"preference","content":"默认材料是 5 mm 亚克力","quote":"店里的默认材料是 5 mm 亚克力"},
+            {"op":"add","category":"preference","content":"默认切 5 mm 亚克力","quote":"我同事切 5 mm 亚克力，我切 3 mm 椴木"},
+            {"op":"add","category":"preference","content":"默认切 5 mm 椴木","quote":"同事切 5 mm 椴木，我切 3 mm 椴木"},
+            {"op":"add","category":"preference","content":"默认切五毫米椴木","quote":"同事切五毫米椴木，我切三毫米椴木"},
+            {"op":"add","category":"preference","content":"默认切胡桃木","quote":"我同事默认切胡桃木，我切 4 mm 胶合板"},
+            {"op":"add","category":"preference","content":"默认切铝板","quote":"我同事默认切铝板，我默认切氧化铝"},
+            {"op":"add","category":"preference","content":"默认切 3 mm 椴木","quote":"我同事切 5 mm 亚克力，我切 3 mm 椴木"}
         ]}"#,
         &[],
         &[
             "其实我那位同事在隔壁做木工，默认切 3 mm 椴木".to_owned(),
-            "我平时喜欢听吉他，以后叫我陈师傅，回答别像官方模板".to_owned(),
-            "以后按官方模板排版，平时常给老客户刻木牌".to_owned(),
+            "我同事开了家店，店里的默认材料是 5 mm 亚克力".to_owned(),
+            "我同事切 5 mm 亚克力，我切 3 mm 椴木".to_owned(),
+            "同事切 5 mm 椴木，我切 3 mm 椴木".to_owned(),
+            "同事切五毫米椴木，我切三毫米椴木".to_owned(),
+            "我同事默认切胡桃木，我切 4 mm 胶合板".to_owned(),
+            "我同事默认切铝板，我默认切氧化铝".to_owned(),
         ],
     )
     .unwrap();
@@ -1285,15 +1299,54 @@ async fn realtime_captures_talkative_complaint_and_default_material_into_profile
         .collect();
     assert_eq!(
         cross_added,
+        vec!["默认切 3 mm 椴木"],
+        "仅本人分句的 3mm 椴木被保留，同事店里或混合引用中的同事材料（含中文数字/胡桃木/铝板子串）全部拦截：{cross_comma:?}"
+    );
+    assert_eq!(cross_comma.skipped.len(), 7);
+    assert!(
+        cross_comma
+            .skipped
+            .iter()
+            .all(|s| s.reason == "third_party_subject")
+    );
+
+    let legit_prefs = parse_operations(
+        r#"{"operations":[
+            {"op":"add","category":"preference","content":"用户喜欢听吉他","quote":"我平时喜欢听吉他"},
+            {"op":"add","category":"preference","content":"希望被称为陈师傅","quote":"以后叫我陈师傅"},
+            {"op":"add","category":"preference","content":"回答不要像官方模板","quote":"回答别像官方模板"},
+            {"op":"add","category":"preference","content":"习惯使用官方模板","quote":"以后按官方模板排版"},
+            {"op":"add","category":"preference","content":"常给老客户刻木牌","quote":"平时常给老客户刻木牌"},
+            {"op":"add","category":"preference","content":"偏爱和朋友一起做木工","quote":"我偏爱和朋友一起做木工"},
+            {"op":"add","category":"preference","content":"偏爱和我的好朋友一起做木工","quote":"我偏爱和我的好朋友一起做木工"},
+            {"op":"add","category":"preference","content":"平时喜欢喝咖啡","quote":"我同事平时喜欢喝咖啡，我平时喜欢喝绿茶"}
+        ]}"#,
+        &[],
+        &[
+            "我平时喜欢听吉他，以后叫我陈师傅，回答别像官方模板".to_owned(),
+            "以后按官方模板排版，平时常给老客户刻木牌，我偏爱和朋友一起做木工，我偏爱和我的好朋友一起做木工".to_owned(),
+            "我同事平时喜欢喝咖啡，我平时喜欢喝绿茶".to_owned(),
+        ],
+    )
+    .unwrap();
+    let legit_added: Vec<&str> = legit_prefs
+        .adds
+        .iter()
+        .map(|p| p.content.as_str())
+        .collect();
+    assert_eq!(
+        legit_added,
         vec![
             "用户喜欢听吉他",
             "希望被称为陈师傅",
             "回答不要像官方模板",
             "习惯使用官方模板",
             "常给老客户刻木牌",
+            "偏爱和朋友一起做木工",
+            "偏爱和我的好朋友一起做木工",
         ],
-        "合法的「吉他 / 陈师傅 / 官方模板 / 给客户」偏好正常保留，而跨逗号继承同事主语的材料被拦截：{cross_comma:?}"
+        "合法的「吉他 / 陈师傅 / 官方模板 / 给客户 / 和朋友一起做木工」偏好全部保留，混合非材料引用中的同事咖啡偏好被拦截：{legit_prefs:?}"
     );
-    assert_eq!(cross_comma.skipped.len(), 1);
-    assert_eq!(cross_comma.skipped[0].reason, "third_party_subject");
+    assert_eq!(legit_prefs.skipped.len(), 1);
+    assert_eq!(legit_prefs.skipped[0].reason, "third_party_subject");
 }

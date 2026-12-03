@@ -606,6 +606,7 @@ export function applyDefaultTtsVoice(form, nextModel = form?.model) {
     return next;
   }
   if (isGptSovits(next)) {
+    const prevModel = String(form?.model || "").trim().toLowerCase();
     const isIndexTts = String(nextModel || "").trim().toLowerCase() === "indextts";
     const curPrompt = String(next.prompt_text || "").trim();
     if (!isIndexTts && currentVoice === "default") {
@@ -630,7 +631,14 @@ export function applyDefaultTtsVoice(form, nextModel = form?.model) {
       return next;
     }
     if (isIndexTts) {
-      if (BUNDLED_SOVITS_PROMPT_MAP.has(currentVoice)) {
+      const prevUrl = String(form?.url || "").trim().replace(/\/+$/, "");
+      const prevWasIndexTtsPort = /:9881(?:\/tts)?$/i.test(prevUrl);
+      const switchedFromSovits =
+        prevModel !== "indextts" &&
+        ((prevModel === "" && !prevWasIndexTtsPort) ||
+          prevModel === "gpt-sovits" ||
+          ALL_BUNDLED_SOVITS_PROMPTS.has(curPrompt));
+      if (switchedFromSovits && BUNDLED_SOVITS_PROMPT_MAP.has(currentVoice)) {
         next.voice = defaultVoice;
       }
       if (ALL_BUNDLED_SOVITS_PROMPTS.has(curPrompt)) {

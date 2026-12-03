@@ -4,6 +4,13 @@
 
 ## [Unreleased]
 
+### 收口设备套接字拥塞截止截断、推屏补发二次确认、跨句店名与同行偏好归属及摘要和重选音色回归（2026-12-03）
+
+- **现象**：MQTT 写协程在等套接字可写前即认领发送并最多等 15 秒越过截止时间，OLED 暂存接受迟到探活，WebSocket 忙碌转空闲补发文字卡前仅凭旧 `Pong` 提前报已发送；“同事开了家店，店里默认…”及双人含 `mm` 引用会误记同事材料，“和朋友一起做木工”被误拒，“请只回答中文。”遇 `[[EMPTY]]` 会被清空，重选当前 `indextts` 会把 `voices/yunxi.wav` 换回 `default`。
+- **根因与修复**：按内置语音技术书 n207：① MQTT 先按截止时刻等套接字可写再认领并写出，暂存与补发均复核截止时刻与实时授权，补发卡片后再走一轮 `Pong`/探活确认才返 `sent`；② 去掉裸「店里/工坊」对第三人称主语的误重置，混合引用按具体材料名与厚度数字全匹配核验，伴随介词「和/跟/与/同」放行本人偏好；③ 套话清空判据收紧为仅限加工职责拒答并豁免「请/中文/结论」等用户规则，仅在跨引擎切入 `indextts` 时重置预置音色路径；安全门禁不变。
+- **验证**：`node scripts/verify.mjs --finish` 通过（覆盖静态规范与分层检查、全工作区 Clippy 与单元测试含拥塞套接字截止拦截、WebSocket 忙碌转空闲二次 `Pong` 确认、跨句店名/同行偏好与中文规则摘要保护回归、前端 ESLint / 472 项单测 / 构建、Playwright 浏览器测试及本机桌面快更）；真实云端账号与小智真机待复测（`unverified`）。
+- **关联**：`crates/moss-voice-server/src/{lib,mqtt,link,memory,session/device,session/lifecycle,context/extract}.rs`、`frontend/src/{voiceState/sections.js,components/voice-builtin/BuiltinModelGroup.jsx}`。
+
 ### 收口联网热切换抢跑与关停回退、底层设备指令迟发、彩屏误降级及记忆摘要与合成音色缺陷（2026-12-03）
 
 - **现象**：热开启原生联网仍可能在放行前抢跑，OpenRouter 遇 400 回退会丢失显式关停参数、中文模型名切后缀崩溃、慢错误体阻塞备用模型；MQTT 写队列与字模准备后仍可能迟发超时指令，探活回包假报画面已确认，静默轮遗漏暂存预览，WebSocket 彩屏超 400ms 误降级；跨逗号省略主语误记同事材料、“吉他”误判第三人称、`[[EMPTY]]`/`无` 可误删有效摘要，切到 IndexTTS 仍带 `voices/xiaoxiao.wav`。

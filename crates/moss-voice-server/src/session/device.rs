@@ -420,7 +420,9 @@ impl<'a> Session<'a> {
                             text,
                         );
                     }
-                    if let Some((hold_url, busy_card)) = on_ok_preview {
+                    if let Some((hold_url, busy_card)) = on_ok_preview
+                        && guard.can_write_now()
+                    {
                         let now = Instant::now();
                         self.screen.preview_hold = Some(PreviewHold {
                             url: hold_url,
@@ -430,9 +432,31 @@ impl<'a> Session<'a> {
                         if let Some(card) = busy_card {
                             if self.busy() {
                                 self.screen.pending_oled_preview = Some(card);
-                            } else if !self.send_stt(socket, format!("[预览] {card}")).await {
-                                self.pending_close_acks.push((true, ack));
-                                return Err("发送失败".into());
+                            } else {
+                                match self
+                                    .send_stt_guarded(
+                                        socket,
+                                        format!("[预览] {card}"),
+                                        &guard,
+                                        true,
+                                    )
+                                    .await
+                                {
+                                    Ok(true) => {}
+                                    Ok(false) => {
+                                        if !self
+                                            .permission
+                                            .load(std::sync::atomic::Ordering::Acquire)
+                                        {
+                                            self.pending_close_acks.push((true, ack));
+                                            return Err("设备授权已撤销".into());
+                                        }
+                                    }
+                                    Err(err) => {
+                                        self.pending_close_acks.push((true, ack));
+                                        return Err(err);
+                                    }
+                                }
                             }
                         }
                     }
@@ -802,18 +826,39 @@ impl<'a> Session<'a> {
         guard: &crate::ConfirmedWriteGuard,
         ack: oneshot::Sender<Result<crate::DeviceDelivery, String>>,
     ) -> Result<(), String> {
+        if ack.is_closed() {
+            let _ = guard.state.cancel_and_was_dispatched();
+            return Ok(());
+        }
+        if !self.permission.load(std::sync::atomic::Ordering::Acquire) {
+            let was_sent = guard.state.cancel_and_was_dispatched();
+            self.pending_close_acks.push((was_sent, ack));
+            return Err("设备授权已撤销".into());
+        }
         let Some(card) = deferred_oled_card else {
             let _ = ack.send(Ok(fallback_delivery));
             return Ok(());
         };
         if self.busy() {
+            if !guard.try_begin_write(false) {
+                if !self.permission.load(std::sync::atomic::Ordering::Acquire) {
+                    self.pending_close_acks.push((false, ack));
+                    return Err("设备授权已撤销".into());
+                }
+                let _ = ack.send(Err(format!(
+                    "设备 {} 控制等待超时，请求未下发（当前会话尚未断开）",
+                    self.device_id
+                )));
+                return Ok(());
+            }
             self.screen.preview_hold = None;
             self.screen.pending_oled_preview = Some(card);
             self.event("已暂存小智 OLED 雕刻预览文字卡（本轮语音播完后自动上屏）");
             let _ = ack.send(Ok(crate::DeviceDelivery::Queued));
             return Ok(());
         }
-        // 确认在途期间本轮语音已播完回到空闲/聆听态：不再写入无人消费的暂存槽，经门禁当场补发文字卡（无设备回执，记为 Sent）
+        // 确认在途期间本轮语音已播完回到空闲/聆听态：不再写入无人消费的暂存槽，经门禁当场补发文字卡，
+        // 并对补发出的这一帧重新走对端 Pong / MCP 探活 / MQTT flush 确认（此前的探活回包仅确认了补发前的连接）
         let sent = match self.send_preview_card_guarded(socket, card, guard).await {
             Ok(sent) => sent,
             Err(err) => {
@@ -823,8 +868,8 @@ impl<'a> Session<'a> {
             }
         };
         if !sent {
+            let was_sent = guard.state.cancel_and_was_dispatched();
             if !self.permission.load(std::sync::atomic::Ordering::Acquire) {
-                let was_sent = guard.state.cancel_and_was_dispatched();
                 self.pending_close_acks.push((was_sent, ack));
                 return Err("设备授权已撤销".into());
             }
@@ -834,25 +879,16 @@ impl<'a> Session<'a> {
             )));
             return Ok(());
         }
-        if self.mqtt {
-            let Some(rx) = socket.enqueue_mqtt_flush() else {
-                let was_sent = guard.state.cancel_and_was_dispatched();
-                self.pending_close_acks.push((was_sent, ack));
-                return Err("发送失败".into());
-            };
-            self.pending_mqtt_flush.push(PendingMqttFlush {
-                rx,
-                content_sent: true,
-                guard: guard.clone(),
-                delivery: crate::DeviceDelivery::Sent,
-                deferred_oled_card: None,
-                ack,
-                deadline: guard.deadline,
-            });
-            return Ok(());
-        }
-        let _ = ack.send(Ok(crate::DeviceDelivery::Sent));
-        Ok(())
+        self.confirm_non_mcp_delivery(
+            socket,
+            "preview_screen",
+            true,
+            crate::DeviceDelivery::Sent,
+            None,
+            guard.clone(),
+            ack,
+        )
+        .await
     }
 
     pub(super) fn next_non_mcp_preview_fallback_wake(&self) -> Option<Instant> {
@@ -1241,6 +1277,17 @@ impl<'a> Session<'a> {
 
     /// n161：设备支持 user-only 的 `self.get_system_info` 时请求一次，回包写成设备信息快照（含最低剩余内存）。
     async fn request_system_info(&mut self, socket: &mut crate::link::Link) -> Result<(), String> {
+        self.request_system_info_guarded(socket, None).await
+    }
+
+    async fn request_system_info_guarded(
+        &mut self,
+        socket: &mut crate::link::Link,
+        guard: Option<&crate::ConfirmedWriteGuard>,
+    ) -> Result<(), String> {
+        if guard.is_some_and(|g| !g.can_write_now()) {
+            return Ok(());
+        }
         let Some(device) = self
             .device_mcp
             .as_mut()
@@ -1248,12 +1295,17 @@ impl<'a> Session<'a> {
         else {
             return Ok(());
         };
-        let payload = device.request(
+        let (id, now, payload) = device.prepare_request(
             "tools/call",
             json!({ "name": "self.get_system_info", "arguments": {} }),
-            McpPending::Snapshot(crate::SNAPSHOT_INFO),
         );
-        self.send_mcp(socket, payload).await
+        let sent = self
+            .send_mcp_guarded(socket, payload, guard.map(|g| (g.clone(), false)))
+            .await?;
+        if sent && let Some(dev) = self.device_mcp.as_mut() {
+            dev.commit_pending(id, now, McpPending::Snapshot(crate::SNAPSHOT_INFO));
+        }
+        Ok(())
     }
 
     pub(super) async fn send_liveness_probe(
@@ -1397,13 +1449,35 @@ impl<'a> Session<'a> {
         }
         let deadline = guard.deadline;
         if !self.mqtt {
+            if !guard.can_write_now() {
+                let already_sent = content_sent && guard.state.cancel_and_was_dispatched();
+                if !self.permission.load(std::sync::atomic::Ordering::Acquire) {
+                    self.pending_close_acks.push((already_sent, ack));
+                    return Err("设备授权已撤销".into());
+                }
+                if already_sent {
+                    if !ack.is_closed() {
+                        self.pending_close_acks.push((true, ack));
+                        return Err("设备无响应（可能已断电或断开 Wi-Fi）".into());
+                    }
+                    return Ok(());
+                }
+                let _ = ack.send(Err(format!(
+                    "设备 {} 控制等待超时，请求未下发（当前会话尚未断开）",
+                    self.device_id
+                )));
+                return Ok(());
+            }
             self.ws_ping_seq = self.ws_ping_seq.wrapping_add(1);
             let nonce = self.ws_ping_seq;
-            if socket
-                .send(Message::Ping(nonce.to_be_bytes().to_vec().into()))
-                .await
-                .is_err()
-            {
+            if !matches!(
+                tokio::time::timeout_at(
+                    deadline,
+                    socket.send(Message::Ping(nonce.to_be_bytes().to_vec().into())),
+                )
+                .await,
+                Ok(Ok(()))
+            ) {
                 let sent = content_sent && guard.state.cancel_and_was_dispatched();
                 self.pending_close_acks.push((sent, ack));
                 return Err("发送失败".into());
@@ -1439,16 +1513,25 @@ impl<'a> Session<'a> {
     async fn request_status_snapshot(
         &mut self,
         socket: &mut crate::link::Link,
+        guard: &crate::ConfirmedWriteGuard,
     ) -> Result<(), String> {
+        if !guard.can_write_now() {
+            return Ok(());
+        }
         let Some(device) = self.device_mcp.as_mut() else {
             return Ok(());
         };
-        let refresh = device.request(
+        let (id, now, refresh) = device.prepare_request(
             "tools/call",
             json!({ "name": "self.get_device_status", "arguments": {} }),
-            McpPending::Snapshot(crate::SNAPSHOT_STATUS),
         );
-        self.send_mcp(socket, refresh).await
+        let sent = self
+            .send_mcp_guarded(socket, refresh, Some((guard.clone(), false)))
+            .await?;
+        if sent && let Some(dev) = self.device_mcp.as_mut() {
+            dev.commit_pending(id, now, McpPending::Snapshot(crate::SNAPSHOT_STATUS));
+        }
+        Ok(())
     }
 
     async fn dispatch_confirmed_device_request(
@@ -1497,13 +1580,14 @@ impl<'a> Session<'a> {
                             delivery_on_ok: crate::DeviceDelivery::Confirmed,
                             deferred_oled_card: None,
                             on_ok_preview: None,
-                            guard,
+                            guard: guard.clone(),
                             ack,
                         },
                     )
                     .await?
                 {
-                    self.request_system_info(socket).await?;
+                    self.request_system_info_guarded(socket, Some(&guard))
+                        .await?;
                 }
                 Ok(())
             }
@@ -1576,13 +1660,13 @@ impl<'a> Session<'a> {
                             delivery_on_ok: crate::DeviceDelivery::Confirmed,
                             deferred_oled_card: None,
                             on_ok_preview: None,
-                            guard,
+                            guard: guard.clone(),
                             ack,
                         },
                     )
                     .await?
                 {
-                    self.request_status_snapshot(socket).await?;
+                    self.request_status_snapshot(socket, &guard).await?;
                 }
                 Ok(())
             }
@@ -1606,7 +1690,7 @@ impl<'a> Session<'a> {
                             delivery_on_ok: crate::DeviceDelivery::Confirmed,
                             deferred_oled_card: None,
                             on_ok_preview: None,
-                            guard,
+                            guard: guard.clone(),
                             ack,
                         },
                     )
@@ -1623,14 +1707,14 @@ impl<'a> Session<'a> {
                             delivery_on_ok: crate::DeviceDelivery::Confirmed,
                             deferred_oled_card: None,
                             on_ok_preview: None,
-                            guard,
+                            guard: guard.clone(),
                             ack,
                         },
                     )
                     .await?
                 };
                 if sent {
-                    self.request_status_snapshot(socket).await?;
+                    self.request_status_snapshot(socket, &guard).await?;
                 }
                 Ok(())
             }
@@ -1648,13 +1732,13 @@ impl<'a> Session<'a> {
                             delivery_on_ok: crate::DeviceDelivery::Confirmed,
                             deferred_oled_card: None,
                             on_ok_preview: None,
-                            guard,
+                            guard: guard.clone(),
                             ack,
                         },
                     )
                     .await?
                 {
-                    self.request_status_snapshot(socket).await?;
+                    self.request_status_snapshot(socket, &guard).await?;
                 }
                 Ok(())
             }
@@ -1672,7 +1756,7 @@ impl<'a> Session<'a> {
                             delivery_on_ok: crate::DeviceDelivery::Confirmed,
                             deferred_oled_card: None,
                             on_ok_preview: None,
-                            guard,
+                            guard: guard.clone(),
                             ack,
                         },
                     )
@@ -1683,7 +1767,7 @@ impl<'a> Session<'a> {
                         .as_ref()
                         .is_some_and(|d| d.has_tool("self.get_device_status"))
                 {
-                    self.request_status_snapshot(socket).await?;
+                    self.request_status_snapshot(socket, &guard).await?;
                 }
                 Ok(())
             }

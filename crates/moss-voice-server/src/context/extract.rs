@@ -134,8 +134,18 @@ fn has_material_object(text: &str, verbs: &[&str]) -> bool {
 }
 
 const THIRD_PARTY_PERSONS: &[&str] = &[
-    "同事", "客户", "朋友", "老板", "师傅", "徒弟", "学徒", "同行", "店长", "别人", "他人", "旁人",
-    "隔壁", "老王", "老张", "老李", "小张", "小李", "小王", "他们", "她们", "他", "她",
+    "同事", "客户", "朋友", "老板", "师傅", "徒弟", "学徒", "同行", "店长", "老婆", "老公", "家人",
+    "家属", "邻居", "同学", "室友", "别人", "他人", "旁人", "隔壁", "老王", "老张", "老李", "小张",
+    "小李", "小王", "他们", "她们", "他", "她",
+];
+
+const BENEFICIARY_PREPS: &[&str] = &[
+    "给", "帮", "替", "为", "教", "带", "陪", "向", "和", "跟", "与", "同",
+];
+
+const NOUN_MODIFIERS: &[&str] = &[
+    "我们", "咱们", "自己", "我", "好", "老", "新", "熟", "大", "小", "男", "女", "外地", "本地",
+    "店里", "工坊", "几个", "一位", "那位", "这位", "这些", "那些", "的",
 ];
 
 const SYSTEM_SOURCES: &[&str] = &[
@@ -199,14 +209,11 @@ fn clause_has_third_party_subject(clause: &str) -> bool {
         "看",
         "查",
     ];
-    const BENEFICIARY_PREPS: &[&str] = &["给", "帮", "替", "为", "教", "带", "陪", "向"];
     const NON_PREP_COMPOUNDS: &[&str] = &[
         "以为", "认为", "因为", "作为", "成为", "身为", "定为", "视为", "一向", "方向", "倾向",
-        "偏向", "连带", "顺带", "自带", "附带", "交替", "代替",
-    ];
-    const NOUN_MODIFIERS: &[&str] = &[
-        "老", "新", "熟", "大", "小", "男", "女", "外地", "本地", "店里", "工坊", "几个", "一位",
-        "那位", "这位", "这些", "那些", "的",
+        "偏向", "连带", "顺带", "自带", "附带", "交替", "代替", "不同", "相同", "共同", "如同",
+        "合同", "赞同", "认同", "参与", "给予", "赠与", "温和", "柔和", "调和", "附和", "饱和",
+        "脚跟", "鞋跟", "紧跟",
     ];
 
     let is_beneficiary_prefix = |prefix: &str| -> bool {
@@ -214,6 +221,13 @@ fn clause_has_third_party_subject(clause: &str) -> bool {
             prefix.rmatch_indices(prep).any(|(pos, _)| {
                 let upto = &prefix[..pos + prep.len()];
                 if NON_PREP_COMPOUNDS.iter().any(|bad| upto.ends_with(bad)) {
+                    return false;
+                }
+                let before_prep = prefix[..pos].trim();
+                if THIRD_PARTY_PERSONS
+                    .iter()
+                    .any(|tp| before_prep.ends_with(tp))
+                {
                     return false;
                 }
                 let mut rest = prefix[pos + prep.len()..].trim();
@@ -272,9 +286,18 @@ fn clause_has_explicit_self_subject(clause: &str) -> bool {
         "我现在",
         "咱们",
         "我们工坊",
-        "工坊",
-        "工作室",
-        "店里",
+        "咱们工坊",
+        "我的工坊",
+        "我工坊",
+        "我们工作室",
+        "咱们工作室",
+        "我的工作室",
+        "我们店",
+        "咱们店",
+        "我的店",
+        "我店里",
+        "我这边",
+        "我这里",
         "帮我",
         "给我",
         "替我",
@@ -400,11 +423,38 @@ fn has_self_default_material_cue(text: &str) -> bool {
                 {
                     continue;
                 }
-                while let Some(rest) = COMPOSABLE_PREFIX_TOKENS
-                    .iter()
-                    .find_map(|tok| before.strip_prefix(tok))
-                {
-                    before = rest.trim();
+                loop {
+                    if let Some(rest) = COMPOSABLE_PREFIX_TOKENS
+                        .iter()
+                        .find_map(|tok| before.strip_prefix(tok))
+                    {
+                        before = rest.trim();
+                        continue;
+                    }
+                    if let Some(after_prep) = BENEFICIARY_PREPS
+                        .iter()
+                        .find_map(|prep| before.strip_prefix(prep))
+                    {
+                        let mut rest = after_prep.trim();
+                        while let Some(next) =
+                            NOUN_MODIFIERS.iter().find_map(|m| rest.strip_prefix(m))
+                        {
+                            rest = next.trim();
+                        }
+                        if let Some(after_person) = THIRD_PARTY_PERSONS
+                            .iter()
+                            .find_map(|tp| rest.strip_prefix(tp))
+                        {
+                            before = after_person.trim();
+                            for together in ["一起", "一块"] {
+                                if let Some(after_t) = before.strip_prefix(together) {
+                                    before = after_t.trim();
+                                }
+                            }
+                            continue;
+                        }
+                    }
+                    break;
                 }
                 if !before.is_empty() {
                     continue;
@@ -477,12 +527,19 @@ fn utterance_supports_self_preference(utterance: &str, norm_quote: &str, content
         }
     }
 
-    let content_lower = content.to_ascii_lowercase();
-    let content_materials: Vec<&str> = CONCRETE_MATERIALS
+    let norm_content = normalize_attribution_text(content);
+    let specific_materials: Vec<&str> = CONCRETE_MATERIALS[4..]
         .iter()
         .copied()
-        .filter(|m| content_lower.contains(m))
+        .filter(|m| {
+            norm_content.contains(m)
+                && !["不再", "不切", "不用", "不是"]
+                    .iter()
+                    .any(|neg| norm_content.contains(&format!("{neg}{m}")))
+        })
         .collect();
+    let content_numbers = extract_ascii_numbers(&norm_content);
+    let core_chars = preference_core_sig(content);
 
     for (match_start, _) in full_sig.match_indices(norm_quote) {
         let match_end = match_start + norm_quote.len();
@@ -499,18 +556,200 @@ fn utterance_supports_self_preference(utterance: &str, norm_quote: &str, content
             continue;
         }
         let mixed_with_third_party = overlapping.iter().any(|s| s.third_party);
-        if mixed_with_third_party && !content_materials.is_empty() {
-            let material_in_self = self_clauses.iter().any(|s| {
-                let lower = s.raw.to_ascii_lowercase();
-                content_materials.iter().any(|m| lower.contains(m))
+        if mixed_with_third_party {
+            let overlap_norm: Vec<String> = overlapping
+                .iter()
+                .map(|s| normalize_attribution_text(s.raw))
+                .collect();
+            let self_norm: Vec<String> = self_clauses
+                .iter()
+                .map(|s| normalize_attribution_text(s.raw))
+                .collect();
+            let tp_sigs: Vec<String> = overlapping
+                .iter()
+                .filter(|s| s.third_party)
+                .map(|s| significant_quote(&normalize_attribution_text(s.raw)))
+                .collect();
+            let self_sigs: Vec<String> = self_norm.iter().map(|s| significant_quote(s)).collect();
+
+            let all_materials_in_self = specific_materials.iter().all(|m| {
+                !overlap_norm.iter().any(|c| c.contains(m))
+                    || self_norm.iter().any(|c| c.contains(m))
             });
-            if !material_in_self {
+            let overlap_nums: Vec<Vec<String>> = overlap_norm
+                .iter()
+                .map(|c| extract_ascii_numbers(c))
+                .collect();
+            let self_nums: Vec<Vec<String>> =
+                self_norm.iter().map(|c| extract_ascii_numbers(c)).collect();
+            let all_numbers_in_self = content_numbers.iter().all(|num| {
+                !overlap_nums.iter().any(|ns| ns.contains(num))
+                    || self_nums.iter().any(|ns| ns.contains(num))
+            });
+            let core_belongs_to_self = match core_chars.len() {
+                0 => false,
+                1 => {
+                    let tok: String = core_chars.iter().collect();
+                    self_sigs.iter().any(|s| s.contains(&tok))
+                }
+                _ => {
+                    let mut any_in_self = false;
+                    let mut exclusive_to_tp = false;
+                    for win in core_chars.windows(2) {
+                        let gram: String = win.iter().collect();
+                        let in_tp = tp_sigs.iter().any(|s| s.contains(&gram));
+                        let in_self = self_sigs.iter().any(|s| s.contains(&gram));
+                        if in_tp && !in_self {
+                            exclusive_to_tp = true;
+                            break;
+                        }
+                        if in_self {
+                            any_in_self = true;
+                        }
+                    }
+                    !exclusive_to_tp && any_in_self
+                }
+            };
+            if !all_materials_in_self || !all_numbers_in_self || !core_belongs_to_self {
                 continue;
             }
         }
         return true;
     }
     false
+}
+
+fn normalize_attribution_text(s: &str) -> String {
+    let mut out = s
+        .to_ascii_lowercase()
+        .replace("毫米", "mm")
+        .replace("厘米", "cm")
+        .replace("公分", "cm");
+    const CN_NUM_BEFORE_UNIT: &[(&str, &str)] = &[
+        ("十点五", "10.5"),
+        ("一点五", "1.5"),
+        ("二点五", "2.5"),
+        ("两点五", "2.5"),
+        ("三点五", "3.5"),
+        ("四点五", "4.5"),
+        ("五点五", "5.5"),
+        ("六点五", "6.5"),
+        ("八点五", "8.5"),
+        ("十二", "12"),
+        ("十五", "15"),
+        ("十八", "18"),
+        ("二十", "20"),
+        ("十", "10"),
+        ("零", "0"),
+        ("一", "1"),
+        ("二", "2"),
+        ("两", "2"),
+        ("三", "3"),
+        ("四", "4"),
+        ("五", "5"),
+        ("六", "6"),
+        ("七", "7"),
+        ("八", "8"),
+        ("九", "9"),
+    ];
+    for unit in ["mm", "cm", "w", "瓦", "度", "%", "层", "秒", "倍"] {
+        for (cn, arab) in CN_NUM_BEFORE_UNIT {
+            let pat = format!("{cn}{unit}");
+            if out.contains(&pat) {
+                out = out.replace(&pat, &format!("{arab}{unit}"));
+            }
+        }
+    }
+    out
+}
+
+fn preference_core_sig(content: &str) -> Vec<char> {
+    let kept_clauses: Vec<&str> = content
+        .split(['，', ',', '；', ';', '。'])
+        .map(str::trim)
+        .filter(|c| {
+            !c.is_empty()
+                && !["不再", "不切", "不用", "不是"]
+                    .iter()
+                    .any(|neg| c.contains(neg))
+        })
+        .collect();
+    let mut core = normalize_attribution_text(&kept_clauses.join(" "));
+    for frame in [
+        "默认材料是",
+        "默认材料",
+        "默认板材是",
+        "默认板材",
+        "默认切",
+        "默认用",
+        "常切材料是",
+        "常切材料",
+        "常用材料是",
+        "常用材料",
+        "平时喜欢",
+        "平时习惯",
+        "平时偏爱",
+        "平时用",
+        "平时切",
+        "最喜欢",
+        "更喜欢",
+        "用户",
+        "本人",
+        "自己",
+        "平时",
+        "一般",
+        "通常",
+        "目前",
+        "现在",
+        "以后",
+        "每次",
+        "总是",
+        "默认",
+        "常切",
+        "常用",
+        "习惯用",
+        "习惯",
+        "喜欢",
+        "偏爱",
+        "偏好",
+        "希望",
+        "要求",
+        "尽量",
+        "回答时",
+        "回答",
+        "回复",
+        "说话",
+        "是",
+        "的",
+        "用",
+        "切",
+    ] {
+        core = core.replace(frame, " ");
+    }
+    significant_quote(&core).chars().collect()
+}
+
+fn extract_ascii_numbers(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    for ch in text.chars() {
+        if ch.is_ascii_digit() || (ch == '.' && !cur.is_empty() && !cur.contains('.')) {
+            cur.push(ch);
+        } else if !cur.is_empty() {
+            let trimmed = cur.trim_end_matches('.').to_owned();
+            if !trimmed.is_empty() && !out.contains(&trimmed) {
+                out.push(trimmed);
+            }
+            cur.clear();
+        }
+    }
+    if !cur.is_empty() {
+        let trimmed = cur.trim_end_matches('.').to_owned();
+        if !trimmed.is_empty() && !out.contains(&trimmed) {
+            out.push(trimmed);
+        }
+    }
+    out
 }
 
 fn preference_attributed_to_third_party(

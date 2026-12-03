@@ -134,9 +134,7 @@ impl MqttLink {
         match guard {
             Some((g, marks_dispatched)) => {
                 if !g.can_write_now() {
-                    if !g.state.cancel_and_was_dispatched() {
-                        g.skipped_unsent.store(true, Ordering::Release);
-                    }
+                    g.mark_skipped_unsent();
                     return Some(false);
                 }
                 self.outgoing
@@ -629,14 +627,29 @@ fn on_hello(ctx: &ReaderCtx, text: &str) {
     });
 }
 
-async fn write_outgoing_item<W: tokio::io::AsyncWrite + Unpin>(
+trait GuardedWriter: tokio::io::AsyncWrite + Unpin {
+    async fn wait_writable(&mut self) -> std::io::Result<()>;
+}
+
+impl GuardedWriter for tokio::net::tcp::OwnedWriteHalf {
+    async fn wait_writable(&mut self) -> std::io::Result<()> {
+        tokio::net::tcp::OwnedWriteHalf::writable(self).await
+    }
+}
+
+async fn write_outgoing_item<W: GuardedWriter>(writer: &mut W, item: OutgoingItem) -> bool {
+    write_outgoing_item_with_timeout(writer, item, WRITE_TIMEOUT).await
+}
+
+async fn write_outgoing_item_with_timeout<W: GuardedWriter>(
     writer: &mut W,
     item: OutgoingItem,
+    write_timeout: Duration,
 ) -> bool {
     match item {
         OutgoingItem::Packet(bytes) => {
             matches!(
-                tokio::time::timeout(WRITE_TIMEOUT, writer.write_all(&bytes)).await,
+                tokio::time::timeout(write_timeout, writer.write_all(&bytes)).await,
                 Ok(Ok(()))
             ) && writer.flush().await.is_ok()
         }
@@ -645,14 +658,35 @@ async fn write_outgoing_item<W: tokio::io::AsyncWrite + Unpin>(
             guard,
             marks_dispatched,
         } => {
-            if !guard.try_begin_write(marks_dispatched) {
-                true
-            } else {
-                matches!(
-                    tokio::time::timeout(WRITE_TIMEOUT, writer.write_all(&bytes)).await,
-                    Ok(Ok(()))
-                ) && writer.flush().await.is_ok()
+            if !guard.can_write_now() {
+                guard.mark_skipped_unsent();
+                return true;
             }
+            let wait_cap = guard.deadline.min(Instant::now() + write_timeout);
+            match tokio::time::timeout_at(wait_cap, writer.wait_writable()).await {
+                Ok(Ok(())) => {}
+                Ok(Err(_)) => {
+                    guard.mark_skipped_unsent();
+                    return false;
+                }
+                Err(_) => {
+                    let request_expired = !guard.can_write_now();
+                    guard.mark_skipped_unsent();
+                    return request_expired;
+                }
+            }
+            if !guard.try_begin_write(marks_dispatched) {
+                return true;
+            }
+            let write_cap = guard.deadline.min(Instant::now() + write_timeout);
+            matches!(
+                tokio::time::timeout_at(write_cap, async {
+                    writer.write_all(&bytes).await?;
+                    writer.flush().await
+                })
+                .await,
+                Ok(Ok(()))
+            )
         }
         OutgoingItem::Flush(ack) => {
             if writer.flush().await.is_ok() {
@@ -668,7 +702,46 @@ async fn write_outgoing_item<W: tokio::io::AsyncWrite + Unpin>(
 #[cfg(test)]
 mod writer_guard_tests {
     use super::*;
+    use std::pin::Pin;
+    use std::task::{Context, Poll};
     use tokio::io::AsyncReadExt;
+
+    impl GuardedWriter for tokio::io::DuplexStream {
+        async fn wait_writable(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    struct DelayedWritableWriter {
+        writable_after: Duration,
+        buf: Vec<u8>,
+    }
+
+    impl tokio::io::AsyncWrite for DelayedWritableWriter {
+        fn poll_write(
+            mut self: Pin<&mut Self>,
+            _cx: &mut Context<'_>,
+            data: &[u8],
+        ) -> Poll<std::io::Result<usize>> {
+            self.buf.extend_from_slice(data);
+            Poll::Ready(Ok(data.len()))
+        }
+
+        fn poll_flush(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+            Poll::Ready(Ok(()))
+        }
+
+        fn poll_shutdown(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+            Poll::Ready(Ok(()))
+        }
+    }
+
+    impl GuardedWriter for DelayedWritableWriter {
+        async fn wait_writable(&mut self) -> std::io::Result<()> {
+            tokio::time::sleep(self.writable_after).await;
+            Ok(())
+        }
+    }
 
     #[tokio::test]
     async fn guarded_packet_skips_write_after_cancel_timeout_or_revoke_and_preserves_link() {
@@ -744,5 +817,68 @@ mod writer_guard_tests {
             state_ok.cancel_and_was_dispatched(),
             "已进入 DISPATCHED 后晚到的取消必须如实观测到已下发"
         );
+
+        // 4) 套接字发送缓冲拥塞尚未可写时，不得提前认领 DISPATCHED；等可写期间截止时刻到期则 0 字节写出并标 skipped_unsent
+        let mut congested = DelayedWritableWriter {
+            writable_after: Duration::from_millis(80),
+            buf: Vec::new(),
+        };
+        let state_congested = crate::ConfirmedWriteState::new();
+        let skipped_congested = Arc::new(AtomicBool::new(false));
+        assert!(
+            write_outgoing_item(
+                &mut congested,
+                OutgoingItem::GuardedPacket {
+                    bytes: b"late-stalled-command".to_vec(),
+                    guard: crate::ConfirmedWriteGuard {
+                        deadline: Instant::now() + Duration::from_millis(25),
+                        state: state_congested.clone(),
+                        permission: Arc::new(AtomicBool::new(true)),
+                        skipped_unsent: skipped_congested.clone(),
+                    },
+                    marks_dispatched: true,
+                },
+            )
+            .await
+        );
+        assert!(
+            congested.buf.is_empty(),
+            "套接字等可写期间过了截止时间，绝不能在截止时间后把指令写出"
+        );
+        assert!(!state_congested.was_dispatched());
+        assert!(skipped_congested.load(Ordering::Acquire));
+
+        // 5) 当请求截止时间长于底层套接字单帧写超时（如 device_control_timeout=20s > WRITE_TIMEOUT=15s）且套接字卡死时：
+        //    不得误标 DISPATCHED，且须返回 false 触发底层连接断开清理
+        let mut wedged = DelayedWritableWriter {
+            writable_after: Duration::from_millis(200),
+            buf: Vec::new(),
+        };
+        let state_wedged = crate::ConfirmedWriteState::new();
+        let skipped_wedged = Arc::new(AtomicBool::new(false));
+        assert!(
+            !write_outgoing_item_with_timeout(
+                &mut wedged,
+                OutgoingItem::GuardedPacket {
+                    bytes: b"wedged-socket-command".to_vec(),
+                    guard: crate::ConfirmedWriteGuard {
+                        deadline: Instant::now() + Duration::from_secs(5),
+                        state: state_wedged.clone(),
+                        permission: Arc::new(AtomicBool::new(true)),
+                        skipped_unsent: skipped_wedged.clone(),
+                    },
+                    marks_dispatched: true,
+                },
+                Duration::from_millis(25),
+            )
+            .await,
+            "底层套接字可写等待超 WRITE_TIMEOUT 时应返回 false 断开死连接"
+        );
+        assert!(wedged.buf.is_empty());
+        assert!(
+            !state_wedged.was_dispatched(),
+            "0 字节写出时即使请求自身尚未过 deadline 也绝不得伪标 DISPATCHED"
+        );
+        assert!(skipped_wedged.load(Ordering::Acquire));
     }
 }

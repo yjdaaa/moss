@@ -4411,6 +4411,17 @@ test("GPT-SoVITS 手改参考音频路径、切 default 或切换到 IndexTTS �
   assert.equal(sectionPayload("tts", switchedIdx).voice, "default");
   assert.equal(sectionPayload("tts", switchedIdx).prompt_text, undefined);
 
+  // 已处于 IndexTTS 时选了 voices/yunxi.wav，再重选同一个 indextts 模型：必须保留 voices/yunxi.wav，绝不能重置回 default
+  const yunxiPreset = GPT_SOVITS_BUNDLED_VOICES.find((v) => v.id === "voices/yunxi.wav");
+  const idxWithYunxi = applyTtsVoiceChange(switchedIdx, yunxiPreset.id, yunxiPreset);
+  assert.equal(idxWithYunxi.voice, "voices/yunxi.wav");
+  assert.equal(idxWithYunxi.prompt_text, "");
+  const reselectedIdx = applyDefaultTtsVoice(idxWithYunxi, "indextts");
+  assert.equal(reselectedIdx.voice, "voices/yunxi.wav");
+  assert.equal(sectionPayload("tts", reselectedIdx).voice, "voices/yunxi.wav");
+  // 即使历史配置或组合框清空时 model 暂时为空串，只要已在 :9881 IndexTTS 端口下选了 voices/yunxi.wav，重选 indextts 仍保留
+  assert.equal(applyDefaultTtsVoice({ ...idxWithYunxi, model: "" }, "indextts").voice, "voices/yunxi.wav");
+
   // 再从 IndexTTS 切回 GPT-SoVITS：恢复首个内置预置干声与对应原话
   const switchedBack = applyDefaultTtsVoice(switchedIdx, "gpt-sovits");
   assert.equal(switchedBack.url, "http://127.0.0.1:9880");

@@ -2667,9 +2667,14 @@ fn screen_preview_delivery_requires_matching_ws_pong_distinguishes_sent_vs_confi
             std::thread::sleep(Duration::from_millis(5));
         }
         mcp_dev.reply_mcp(&ping["id"], serde_json::json!({}));
+        let mut saw_alert = false;
         loop {
             let msg = mcp_dev.read_json();
             if msg["type"] == "alert" && msg["message"] == "在途结束即刻补发" {
+                saw_alert = true;
+            } else if msg["type"] == "mcp" && msg["payload"]["method"] == "ping" {
+                assert!(saw_alert, "必须先发出补发的预览卡，再发送确认探活包");
+                mcp_dev.reply_mcp(&msg["payload"]["id"], serde_json::json!({}));
                 break;
             }
         }
@@ -2970,5 +2975,73 @@ fn ws_mcp_color_preview_waits_past_400ms_show_scene_reports_sent_and_silent_turn
     };
     assert_eq!(flushed["text"], "[预览] 无音频轮补发预览卡");
     let _ = oled_dev.close(None);
+
+    // 4) 无 MCP 的 WebSocket 会话在等待首轮 Ping 回包期间结束对话回到 idle：
+    //    收到首轮 Pong 后才补发文字卡，必须等待紧跟文字卡之后的第二轮 Pong 才返回 Sent（绝不提前报已发送）
+    let mut ws_nomcp = allowed_device_with(&silent_server, &reg, 1, false);
+    speak_manual(&mut ws_nomcp, 1, 260);
+    wait_until("ws_nomcp 进入 thinking", || {
+        silent_server
+            .active_device_sessions()
+            .iter()
+            .any(|s| s.device_id == DEVICE && s.state == "thinking")
+    });
+    let (ws_race_tx, ws_race_rx) = std::sync::mpsc::channel();
+    let silent_cmd = silent_server.commander().unwrap();
+    std::thread::spawn(move || {
+        let _ = ws_race_tx.send(silent_cmd.push_preview_confirmed(
+            DEVICE,
+            None,
+            "WS忙碌转空闲二次Pong确认",
+            None,
+        ));
+    });
+    // 先读出探活 Ping(nonce_1)（手动处理控制帧以便精确分步回 Pong）
+    let first_ping_payload = loop {
+        match ws_nomcp.read().unwrap() {
+            tungstenite::Message::Ping(data) if data.len() == 8 => break data,
+            _ => {}
+        }
+    };
+    // 放行空回复让会话先回到 idle，再只回发第一轮 Pong(nonce_1)，但暂不读取后续帧（使 tungstenite 不自动回第二轮 Pong）
+    release_silent.notify_one();
+    wait_until("ws_nomcp 回到 idle", || {
+        silent_server
+            .active_device_sessions()
+            .iter()
+            .any(|s| s.device_id == DEVICE && s.state == "idle")
+    });
+    ws_nomcp
+        .send(tungstenite::Message::Pong(first_ping_payload.clone()))
+        .unwrap();
+    ws_nomcp.flush().unwrap();
+    assert!(
+        ws_race_rx.recv_timeout(Duration::from_millis(80)).is_err(),
+        "首轮 Pong 只确认了补发前的探活，在文字卡之后的第二轮 Pong 到达前绝不能提前返回 Sent"
+    );
+    // 现在读取补发的 Alert 文字卡与第二轮 Ping(nonce_2)，回发 Pong(nonce_2) 后才应返回 Sent
+    let mut saw_card = false;
+    let second_ping_payload = loop {
+        match ws_nomcp.read().unwrap() {
+            tungstenite::Message::Text(txt) if txt.contains("WS忙碌转空闲二次Pong确认") => {
+                saw_card = true;
+            }
+            tungstenite::Message::Ping(data) if data.len() == 8 && data != first_ping_payload => {
+                break data;
+            }
+            _ => {}
+        }
+    };
+    assert!(saw_card, "第二轮 Ping 前必须已发出预览文字卡");
+    ws_nomcp
+        .send(tungstenite::Message::Pong(second_ping_payload))
+        .unwrap();
+    ws_nomcp.flush().unwrap();
+    let ws_race_res = ws_race_rx
+        .recv_timeout(Duration::from_secs(2))
+        .expect("收到第二轮 Pong 后立即完成")
+        .expect("WebSocket 补发确认成功");
+    assert_eq!(ws_race_res, crate::DeviceDelivery::Sent);
+    let _ = ws_nomcp.close(None);
     silent_server.stop();
 }

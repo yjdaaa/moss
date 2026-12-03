@@ -332,32 +332,45 @@ fn is_bare_empty_placeholder(text: &str) -> bool {
 /// 仅当既有摘要每个分句均属于助手拒答套话、身份职责自述或“暂无偏好”空占位，且不含任何用户真实偏好时返回 `true`；
 /// 防止模型误回 `[[EMPTY]]` 时把用户手填或已积累的有效偏好清空。
 fn is_pure_boilerplate_summary(summary: &str) -> bool {
-    const BOILERPLATE_CUES: &[&str] = &[
+    const DIRECT_BOILERPLATE_CUES: &[&str] = &[
         "数据不足",
         "信息不足",
         "无法评价",
         "无法判断",
         "无法回答",
+        "无法查询",
         "不予置评",
-        "仅处理",
-        "只处理",
-        "仅负责",
-        "只负责",
-        "仅回答",
-        "只回答",
+        "不予回应",
+        "不予回答",
+        "一律回绝",
+        "回绝闲聊",
+        "拒绝闲聊",
+        "拒绝回答",
         "超出职责",
         "职责范围",
+        "不在职能",
+        "不在职责",
+        "非加工问题",
+        "非激光问题",
         "身份设定",
         "作为助手",
         "作为AI",
         "作为人工智能",
+        "作为激光工坊中枢",
+        "激光工坊中枢",
         "我是小智",
         "我是MOSS",
         "我是激光",
         "助手表示",
+        "助手多次表示",
         "助手说明",
         "助手拒绝",
         "助手仅",
+        "助手自称",
+        "助手称",
+        "助手回应",
+        "助手介绍",
+        "助手指出",
         "暂无长期偏好",
         "暂无用户偏好",
         "暂无有效偏好",
@@ -365,15 +378,52 @@ fn is_pure_boilerplate_summary(summary: &str) -> bool {
         "未提及长期偏好",
         "未发现有效偏好",
     ];
-    const USER_FACT_GUARDS: &[&str] = &[
+    const PURE_QUERY_LEADS: &[&str] = &[
+        "用户询问",
+        "用户曾询问",
+        "用户再次询问",
+        "用户多次询问",
+        "用户问",
+        "用户关注",
+        "本次用户打招呼",
+        "用户曾打招呼",
+        "用户打招呼",
+    ];
+    const SCOPED_ROLE_PREFIXES: &[&str] =
+        &["仅处理", "只处理", "仅负责", "只负责", "仅回答", "只回答"];
+    const SCOPED_ROLE_TARGETS: &[&str] = &["加工", "激光", "雕刻", "数控", "事务", "职责", "范围"];
+    const USER_RULE_OR_FACT_GUARDS: &[&str] = &[
+        "请",
+        "不要",
+        "别",
+        "禁止",
+        "以后",
+        "每次",
+        "希望",
+        "要求",
+        "记得",
+        "记住",
+        "咱们",
         "常切",
         "常用",
         "默认",
         "喜欢",
         "习惯",
+        "偏爱",
         "偏好：",
         "称呼",
         "叫我",
+        "中文",
+        "英文",
+        "普通话",
+        "粤语",
+        "简短",
+        "简洁",
+        "详细",
+        "结论",
+        "要点",
+        "直接说",
+        "先问",
         "椴木",
         "亚克力",
         "胶合板",
@@ -387,20 +437,52 @@ fn is_pure_boilerplate_summary(summary: &str) -> bool {
     if trimmed.is_empty() {
         return false;
     }
-    let mut has_clause = false;
-    for clause in trimmed.split(['，', ',', '。', '；', ';', '\n', '！', '!', '？', '?']) {
-        let clause = clause.trim();
-        if clause.is_empty() {
+    let mut has_sentence = false;
+    for sentence in trimmed.split(['。', '；', ';', '\n', '！', '!', '？', '?']) {
+        let sentence = sentence.trim();
+        if sentence.is_empty() {
             continue;
         }
-        has_clause = true;
-        if USER_FACT_GUARDS.iter().any(|g| clause.contains(g))
-            || !BOILERPLATE_CUES.iter().any(|cue| clause.contains(cue))
-        {
-            return false;
+        let mut saw_clause = false;
+        let mut sentence_has_boilerplate = false;
+        for clause in sentence.split(['，', ',']) {
+            let clause = clause.trim();
+            if clause.is_empty() {
+                continue;
+            }
+            saw_clause = true;
+            let is_self_intro = ["我是小智", "我是MOSS", "我是激光"]
+                .iter()
+                .any(|s| clause.contains(s));
+            if USER_RULE_OR_FACT_GUARDS.iter().any(|g| clause.contains(g))
+                || (!is_self_intro && clause.contains('我'))
+            {
+                return false;
+            }
+            let matches_direct = DIRECT_BOILERPLATE_CUES
+                .iter()
+                .any(|cue| clause.contains(cue));
+            let matches_scoped_role = SCOPED_ROLE_PREFIXES.iter().any(|p| clause.contains(p))
+                && SCOPED_ROLE_TARGETS.iter().any(|t| clause.contains(t));
+            if matches_direct || matches_scoped_role {
+                sentence_has_boilerplate = true;
+            } else {
+                let is_pure_query_lead =
+                    PURE_QUERY_LEADS.iter().any(|lead| clause.starts_with(lead))
+                        && !clause.chars().any(|c| c.is_ascii_digit());
+                if !is_pure_query_lead {
+                    return false;
+                }
+            }
+        }
+        if saw_clause {
+            if !sentence_has_boilerplate {
+                return false;
+            }
+            has_sentence = true;
         }
     }
-    has_clause
+    has_sentence
 }
 
 #[cfg(test)]
@@ -589,45 +671,73 @@ mod tests {
         let store = Arc::new(FakeStore::new());
         let service = MemoryService::new(store.clone());
         service.configure(true, || Ok(())).unwrap();
-        // 先写入一条纯拒答话术污染的旧摘要
-        service
-            .edit("device-a", 0, "仅处理加工事务，数据不足无法评价")
-            .unwrap()
-            .unwrap();
-        assert!(service.prompt_for("device-a").await.is_some());
-
+        // 先写入多类纯拒答/身份自称污染的旧摘要（含「闲聊一律回绝」「助手自称」「用户询问天气，助手表示无法回答」），验证均可被 `[[EMPTY]]` 清空
         let dialog = [
             ChatMessage::user("今天聊个闲篇"),
             ChatMessage::assistant("好"),
         ];
-        assert!(service.queue_summary("device-a", &dialog, Arc::new(FixedReplyLlm("[[EMPTY]]"))));
-        for _ in 0..40 {
-            if store.load("device-a").unwrap().unwrap().summary.is_empty() {
-                break;
+        let mut rev = 0;
+        for polluted_summary in [
+            "仅处理加工事务，数据不足无法评价",
+            "你只负责激光加工相关事务，闲聊一律回绝。",
+            "助手自称MOSS/550W，作为激光工坊中枢运行。本次用户打招呼，助手回应在并提示可查机器状态。",
+            "用户询问天气，助手表示无法回答。",
+        ] {
+            let seeded = service
+                .edit("device-a", rev, polluted_summary)
+                .unwrap()
+                .unwrap();
+            assert!(service.prompt_for("device-a").await.is_some());
+            assert!(service.queue_summary(
+                "device-a",
+                &dialog,
+                Arc::new(FixedReplyLlm("[[EMPTY]]"))
+            ));
+            for _ in 0..40 {
+                if store.load("device-a").unwrap().unwrap().summary.is_empty() {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
             }
-            tokio::time::sleep(Duration::from_millis(10)).await;
+            let cleared_row = store.load("device-a").unwrap().unwrap();
+            assert_eq!(
+                cleared_row.summary, "",
+                "纯套话摘要 {polluted_summary:?} 应允许被 [[EMPTY]] 清空"
+            );
+            assert_eq!(cleared_row.revision, seeded.revision + 1);
+            rev = cleared_row.revision;
         }
-        let cleared_row = store.load("device-a").unwrap().unwrap();
-        assert_eq!(cleared_row.summary, "");
-        assert_eq!(cleared_row.revision, 2);
         assert!(
             service.prompt_for("device-a").await.is_none(),
             "显式清空哨兵写回后旧拒答摘要不得再注入后续对话"
         );
 
-        // 有效偏好或用户手填摘要存在时，无论模型返回空白串、`[[EMPTY]]` 还是「无」，都绝不能误删或覆盖既有摘要
-        service
-            .edit("device-a", 2, "工坊周三下午盘点库存，常切 3mm 椴木板")
-            .unwrap()
-            .unwrap();
-        for bad_reply in ["   ", "[[EMPTY]]", "无", "（无）"] {
-            assert!(service.queue_summary("device-a", &dialog, Arc::new(FixedReplyLlm(bad_reply))));
-            tokio::time::sleep(Duration::from_millis(40)).await;
-            assert_eq!(
-                store.load("device-a").unwrap().unwrap().summary,
-                "工坊周三下午盘点库存，常切 3mm 椴木板",
-                "模型返回 {bad_reply:?} 时必须保留用户手填或有效摘要"
-            );
+        // 有效偏好或用户手填摘要（含「请只回答中文。」等带「只回答」字样的合法规则）存在时，
+        // 无论模型返回空白串、`[[EMPTY]]` 还是「无」，都绝不能误删或覆盖既有摘要
+        for valid_summary in [
+            "工坊周三下午盘点库存，常切 3mm 椴木板",
+            "请只回答中文。",
+            "只回答结论。",
+            "不要废话",
+        ] {
+            let updated = service
+                .edit("device-a", rev, valid_summary)
+                .unwrap()
+                .unwrap();
+            rev = updated.revision;
+            for bad_reply in ["   ", "[[EMPTY]]", "无", "（无）"] {
+                assert!(service.queue_summary(
+                    "device-a",
+                    &dialog,
+                    Arc::new(FixedReplyLlm(bad_reply))
+                ));
+                tokio::time::sleep(Duration::from_millis(40)).await;
+                assert_eq!(
+                    store.load("device-a").unwrap().unwrap().summary,
+                    valid_summary,
+                    "模型返回 {bad_reply:?} 时必须保留用户手填或有效摘要 {valid_summary:?}"
+                );
+            }
         }
     }
 }

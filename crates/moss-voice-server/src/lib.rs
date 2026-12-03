@@ -621,14 +621,18 @@ impl ConfirmedWriteGuard {
         self.state.was_dispatched()
     }
 
+    pub(crate) fn mark_skipped_unsent(&self) {
+        if !self.state.cancel_and_was_dispatched() {
+            self.skipped_unsent
+                .store(true, std::sync::atomic::Ordering::Release);
+        }
+    }
+
     pub(crate) fn try_begin_write(&self, marks_dispatched: bool) -> bool {
         if !self.permission.load(std::sync::atomic::Ordering::Acquire)
             || tokio::time::Instant::now() >= self.deadline
         {
-            if !self.state.cancel_and_was_dispatched() {
-                self.skipped_unsent
-                    .store(true, std::sync::atomic::Ordering::Release);
-            }
+            self.mark_skipped_unsent();
             return false;
         }
         if !self.state.try_claim_write(marks_dispatched) {

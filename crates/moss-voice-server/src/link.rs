@@ -54,10 +54,20 @@ impl Link {
     ) -> Result<bool, axum::Error> {
         match self {
             Self::Ws(socket) => {
-                if let Some((ref g, marks_dispatched)) = guard
-                    && !g.try_begin_write(marks_dispatched)
-                {
-                    return Ok(false);
+                if let Some((ref g, marks_dispatched)) = guard {
+                    if !g.try_begin_write(marks_dispatched) {
+                        return Ok(false);
+                    }
+                    match tokio::time::timeout_at(
+                        g.deadline,
+                        socket.send(Message::Text(text.to_owned().into())),
+                    )
+                    .await
+                    {
+                        Ok(res) => res?,
+                        Err(_) => return Err(closed()),
+                    }
+                    return Ok(true);
                 }
                 socket.send(Message::Text(text.to_owned().into())).await?;
                 Ok(true)

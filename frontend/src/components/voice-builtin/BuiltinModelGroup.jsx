@@ -108,6 +108,22 @@ function BuiltinModelGroup({ section, builtin }) {
   const prevActiveIdRef = useRef(activeId);
   const startAddProfileRef = useRef(null);
   const sectionBusyRef = useRef(false);
+  const lastGptSovitsEngineRef = useRef("");
+  const lastEngineProfileRef = useRef("");
+  const engineProfileKey = `${creatingNew ? "new" : "edit"}:${resolvedEditingId}`;
+  if (lastEngineProfileRef.current !== engineProfileKey || !isGptSovits(form)) {
+    lastEngineProfileRef.current = engineProfileKey;
+    lastGptSovitsEngineRef.current = "";
+  }
+  if (isGptSovits(form)) {
+    const trimmedModel = String(form.model || "").trim().toLowerCase();
+    if (trimmedModel === "indextts" || trimmedModel === "gpt-sovits") {
+      lastGptSovitsEngineRef.current = trimmedModel;
+    } else if (!filtering && !lastGptSovitsEngineRef.current) {
+      const cleanUrl = String(form.url || "").trim().replace(/\/+$/, "");
+      lastGptSovitsEngineRef.current = /:9881(?:\/tts)?$/i.test(cleanUrl) ? "indextts" : "gpt-sovits";
+    }
+  }
   const dirty = formDirty(baseline, form);
   const saveEnabled = canSaveSection(section, form, test, baseline, selectedProfile);
   const doubao = isDoubao(form);
@@ -536,7 +552,10 @@ function BuiltinModelGroup({ section, builtin }) {
 
   const pickModel = (modelId) => {
     if (section === "tts") {
-      setForm((all) => applyDefaultTtsVoice(all, modelId));
+      const prevEngine = lastGptSovitsEngineRef.current;
+      setForm((all) =>
+        applyDefaultTtsVoice(isGptSovits(all) && prevEngine ? { ...all, model: prevEngine } : all, modelId),
+      );
       setResult(null);
     } else {
       update("model", modelId);
@@ -558,7 +577,10 @@ function BuiltinModelGroup({ section, builtin }) {
   const handleModelChange = (event) => {
     const value = event.target.value;
     if (section === "tts" && isGptSovits(form) && /^(?:indextts|gpt-sovits)$/i.test(value.trim())) {
-      setForm((all) => applyDefaultTtsVoice(all, value));
+      const prevEngine = lastGptSovitsEngineRef.current;
+      setForm((all) =>
+        applyDefaultTtsVoice(isGptSovits(all) && prevEngine ? { ...all, model: prevEngine } : all, value),
+      );
       setResult(null);
     } else {
       update("model", value);

@@ -638,11 +638,7 @@ impl<'a> Session<'a> {
         }
         let glyph_push = self.prepare_glyphs_async(&text).await;
         if !guard.can_write_now() {
-            if !guard.state.cancel_and_was_dispatched() {
-                guard
-                    .skipped_unsent
-                    .store(true, std::sync::atomic::Ordering::Release);
-            }
+            guard.mark_skipped_unsent();
             return Ok(false);
         }
         let sent = send_json_guarded(
@@ -671,20 +667,24 @@ impl<'a> Session<'a> {
         if !self.permission.load(std::sync::atomic::Ordering::Acquire) {
             return Ok(());
         }
+        let guard = crate::ConfirmedWriteGuard {
+            deadline: Instant::now() + self.shared.config.device_control_timeout,
+            state: crate::ConfirmedWriteState::new(),
+            permission: self.permission.clone(),
+            skipped_unsent: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        };
         if self.mqtt && !socket.audio_open() {
             let alert = ServerMessage::Alert {
                 status: "雕刻预览".into(),
                 message: card,
                 emotion: "cool".into(),
             };
-            if !send_json(socket, &alert).await {
-                return Err("发送失败".into());
-            }
+            let _ = send_json_guarded(socket, &alert, Some((guard, true))).await?;
             return Ok(());
         }
-        if !self.send_stt(socket, format!("[预览] {card}")).await {
-            return Err("发送失败".into());
-        }
+        let _ = self
+            .send_stt_guarded(socket, format!("[预览] {card}"), &guard, true)
+            .await?;
         Ok(())
     }
 
