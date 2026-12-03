@@ -1520,4 +1520,115 @@ async fn web_search_400_fallback_preserves_fast_reply_and_respects_live_gate() {
     assert_eq!(first_or["enable_thinking"], false);
     assert!(second_or.get("plugins").is_none());
     assert_eq!(second_or["enable_thinking"], false);
+
+    // 5) 多字节中文模型名不越界切入 UTF-8 字符内部，且 OpenRouter 关闭态遇到 extra 400 回退时仍保留显式关闭 plugins
+    let zh_off = OpenAiLlm::new("https://openrouter.ai/api/v1", KEY, "vendor/中文模型")
+        .unwrap()
+        .with_thinking_off(
+            json!({"enable_thinking": false})
+                .as_object()
+                .cloned()
+                .unwrap(),
+        );
+    let zh_body = zh_off.request_body(&[ChatMessage::user("你好")], &[]);
+    assert_eq!(zh_body["model"], "vendor/中文模型");
+    assert_eq!(zh_body["plugins"], json!([{"id": "web", "enabled": false}]));
+    let zh_online_off = OpenAiLlm::new(
+        "https://openrouter.ai/api/v1",
+        KEY,
+        "vendor/中文模型:ONLINE",
+    )
+    .unwrap();
+    assert_eq!(
+        zh_online_off.request_body(&[ChatMessage::user("你好")], &[])["model"],
+        "vendor/中文模型"
+    );
+    // 验证 request_body_with(None, None)（即 400 去掉 extra 重试体）仍保留 plugins:[{id:"web",enabled:false}]
+    let retry_off_body = zh_off.request_body_with(&[ChatMessage::user("你好")], &[], None, None);
+    assert_eq!(
+        retry_off_body["plugins"],
+        json!([{"id": "web", "enabled": false}]),
+        "OpenRouter 关闭态 400 回退不得剥掉显式关闭搜索参数"
+    );
+    assert!(retry_off_body.get("enable_thinking").is_none());
+
+    // 6) chat_dialog_gated(allow_web_search = false) 在门禁热切换为 true 时仍硬封锁本轮搜索参数
+    let race_gate = Arc::new(AtomicBool::new(false));
+    let (race_url, race_recorded) = serve_once(vec![
+        sse_head(),
+        format!(
+            "data: {}\n\n",
+            json!({"choices":[{"delta":{"content": "未带搜索"}}]})
+        )
+        .into_bytes(),
+        b"data: [DONE]\n\n".to_vec(),
+    ])
+    .await;
+    let race_llm = OpenAiLlm::new(&base(&race_url), KEY, "race-search-model")
+        .unwrap()
+        .with_web_search_gate(race_gate.clone())
+        .with_web_search_patch(WebSearchPatch::BodyFields(
+            json!({"enable_search": true}).as_object().cloned().unwrap(),
+        ));
+    // 模拟会话侧刚判关（allow_web_search = false），在发请求前热打开开关
+    race_gate.store(true, Ordering::Release);
+    let (race_tx, _race_rx) = mpsc::unbounded_channel();
+    let race_reply = race_llm
+        .chat_dialog_gated(
+            &[ChatMessage::user("抢跑测试")],
+            &[],
+            race_tx,
+            Duration::from_secs(5),
+            false,
+        )
+        .await
+        .unwrap();
+    assert_eq!(race_reply.text, "未带搜索");
+    let race_sent: Value = serde_json::from_slice(&race_recorded.await.unwrap().body).unwrap();
+    assert!(
+        race_sent.get("enable_search").is_none(),
+        "未等 TurnGate 的抢跑轮即使中途热开联网也不得附带 enable_search"
+    );
+
+    // 7) 上游返回 400 头后迟迟不发完错误正文：受 first_token_timeout 约束按时触发首字超时供备用模型接手
+    let hung_err_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let hung_err_url = format!("http://{}", hung_err_listener.local_addr().unwrap());
+    tokio::spawn(async move {
+        let (mut stream, _) = hung_err_listener.accept().await.unwrap();
+        let mut buf = [0u8; 2048];
+        let _ = stream.read(&mut buf).await;
+        stream
+            .write_all(
+                b"HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\n\r\n",
+            )
+            .await
+            .unwrap();
+        stream.flush().await.unwrap();
+        tokio::time::sleep(Duration::from_secs(2)).await;
+    });
+    let hung_err_llm = OpenAiLlm::new(&base(&hung_err_url), KEY, "hung-400-model")
+        .unwrap()
+        .with_web_search_patch(WebSearchPatch::BodyFields(
+            json!({"enable_search": true}).as_object().cloned().unwrap(),
+        ));
+    let (hung_tx, _hung_rx) = mpsc::unbounded_channel();
+    let started = std::time::Instant::now();
+    let hung_err = hung_err_llm
+        .chat_dialog(
+            &[ChatMessage::user("你好")],
+            &[],
+            hung_tx,
+            Duration::from_millis(120),
+        )
+        .await
+        .unwrap_err();
+    assert!(
+        hung_err.first_token_timeout,
+        "400 错误正文卡死须按首字超时返回以触发备用模型：{hung_err:?}"
+    );
+    assert!(
+        started.elapsed() < Duration::from_millis(800),
+        "耗时过长：{:?}",
+        started.elapsed()
+    );
 }

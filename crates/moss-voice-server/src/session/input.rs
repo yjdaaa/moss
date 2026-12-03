@@ -658,8 +658,11 @@ impl<'a> Session<'a> {
                     cap.as_ref().map(|f| f.bpp),
                 );
                 self.screen.text_font_cap = cap;
-                if !features.mcp
-                    && self.device_mcp.as_ref().is_some_and(|d| !d.initialized)
+                if features.mcp {
+                    if let Some(dev) = self.device_mcp.as_mut() {
+                        dev.mcp_declared_by_hello = true;
+                    }
+                } else if self.device_mcp.as_ref().is_some_and(|d| !d.initialized)
                     && let Some(mut dev) = self.device_mcp.take()
                 {
                     self.shared.state.disable_device_mcp(self.session_id);

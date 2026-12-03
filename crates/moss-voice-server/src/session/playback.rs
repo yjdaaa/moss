@@ -253,11 +253,7 @@ impl<'a> Session<'a> {
                 )
                 .await?;
             }
-            if let Some(card) = self.screen.pending_oled_preview.take()
-                && !self.send_stt(socket, format!("[预览] {card}")).await
-            {
-                return Err("发送失败".into());
-            }
+            self.flush_pending_oled_preview(socket).await?;
         }
         Ok(())
     }

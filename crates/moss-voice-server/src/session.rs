@@ -70,8 +70,8 @@ pub(crate) use trace::{
 mod turn;
 
 pub use connect::router;
-use connect::send_json;
 pub(crate) use connect::{SessionStart, random_id, serve_session};
+use connect::{send_json, send_json_guarded};
 
 const HELLO_TIMEOUT: Duration = Duration::from_secs(10);
 const FRAME_MS: u64 = 60;
@@ -520,6 +520,7 @@ struct DeviceMcp {
     pages: usize,
     init_sent: bool,
     first_init_sent_at: Option<Instant>,
+    mcp_declared_by_hello: bool,
     initialized: bool,
     ready: bool,
     vision_url_sent: bool,
@@ -546,15 +547,17 @@ enum McpPending {
         tool: &'static str,
         is_ping: bool,
         content_sent: bool,
+        guard: crate::ConfirmedWriteGuard,
         delivery_on_ok: crate::DeviceDelivery,
         deferred_oled_card: Option<String>,
+        on_ok_preview: Option<(String, Option<String>)>,
         snapshot_status: bool,
         ack: oneshot::Sender<Result<crate::DeviceDelivery, String>>,
         deadline: Instant,
     },
     /// 桌面端点击「重启设备」前先发零副作用存活探测：收到任意 JSON-RPC 回包确认设备通电后再下发 `self.reboot`
     Reboot {
-        dispatched: Arc<std::sync::atomic::AtomicBool>,
+        guard: crate::ConfirmedWriteGuard,
         ack: oneshot::Sender<Result<crate::DeviceDelivery, String>>,
         deadline: Instant,
     },
@@ -606,6 +609,7 @@ impl DeviceMcp {
             pages: 0,
             init_sent: false,
             first_init_sent_at: None,
+            mcp_declared_by_hello: false,
             initialized: false,
             ready: false,
             vision_url_sent: false,
@@ -622,12 +626,23 @@ impl DeviceMcp {
         self.first_init_sent_at
     }
 
+    /// 仅当常连 MQTT 会话既未在 `hello` 中明确上报支持 MCP、也未回过 `initialize` 时，固件 MCP 能力才未知。
+    /// WebSocket 会话（连接阶段已解析 `hello.features.mcp == true`）绝不提前降级为无 MCP 推屏。
+    pub(super) fn mcp_support_unconfirmed(&self, is_mqtt: bool) -> bool {
+        is_mqtt && !self.initialized && !self.mcp_declared_by_hello
+    }
+
     pub(super) fn drop_cancelled_deferred(&mut self) {
-        self.deferred_requests.retain(|req| {
-            !matches!(
-                req,
-                crate::DeviceRequest::Confirmed { ack, .. } if ack.is_closed()
-            )
+        self.deferred_requests.retain(|req| match req {
+            crate::DeviceRequest::Confirmed { state, ack, .. } => {
+                if ack.is_closed() {
+                    let _ = state.cancel_and_was_dispatched();
+                    false
+                } else {
+                    !state.is_cancelled()
+                }
+            }
+            _ => true,
         });
     }
 
@@ -1203,6 +1218,7 @@ struct Session<'a> {
 pub(super) struct PendingWsAck {
     pub nonce: u64,
     pub content_sent: bool,
+    pub guard: crate::ConfirmedWriteGuard,
     pub delivery: crate::DeviceDelivery,
     pub deferred_oled_card: Option<String>,
     pub ack: oneshot::Sender<Result<crate::DeviceDelivery, String>>,
@@ -1212,6 +1228,7 @@ pub(super) struct PendingWsAck {
 pub(super) struct PendingMqttFlush {
     pub rx: oneshot::Receiver<()>,
     pub content_sent: bool,
+    pub guard: crate::ConfirmedWriteGuard,
     pub delivery: crate::DeviceDelivery,
     pub deferred_oled_card: Option<String>,
     pub ack: oneshot::Sender<Result<crate::DeviceDelivery, String>>,

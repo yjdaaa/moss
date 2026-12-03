@@ -1233,4 +1233,67 @@ async fn realtime_captures_talkative_complaint_and_default_material_into_profile
         decide_realtime_preference("工坊的默认材料是 3mm 胶合板").and_then(|p| p.slot),
         Some("usual_material")
     );
+    assert_eq!(
+        decide_realtime_preference("其他板材先不管，默认切 3mm 胶合板").and_then(|p| p.slot),
+        Some("usual_material"),
+        "「其他」中的「他」不得被当成第三人称主语误杀"
+    );
+    assert_eq!(
+        decide_realtime_preference("我同事用亚克力，但我的默认材料是 4mm 椴木")
+            .and_then(|p| p.slot),
+        Some("usual_material"),
+        "逗号后显式切回第一人称主语时正常识别"
+    );
+
+    // 跨逗号省略主语的第三人称陈述（含「其实我同事…」「我那位同事…」「我记得同事…」）：
+    // 实时规则与后台省略主语引用（quote="默认切 3 mm 椴木"）均不得记到当前用户名下
+    for third_party_sentence in [
+        "我同事在隔壁做木工，默认切 3 mm 椴木",
+        "其实我同事在隔壁做木工，默认切 3 mm 椴木",
+        "我那位同事在隔壁做木工，默认切 3 mm 椴木",
+        "我记得同事在隔壁做木工，默认切 3 mm 椴木",
+        "我以为同事在做木牌，默认切 3 mm 椴木",
+        "因为同事在隔壁做木工，默认切 3 mm 椴木",
+        "我用的软件默认切 3 mm 椴木",
+    ] {
+        assert!(
+            decide_realtime_preference(third_party_sentence).is_none(),
+            "跨逗号或修饰语承接第三人称主语时实时规则必须拒绝：{third_party_sentence}"
+        );
+    }
+    let cross_comma = parse_operations(
+        r#"{"operations":[
+            {"op":"add","category":"preference","content":"默认切 3 mm 椴木","quote":"默认切 3 mm 椴木"},
+            {"op":"add","category":"preference","content":"用户喜欢听吉他","quote":"我平时喜欢听吉他"},
+            {"op":"add","category":"preference","content":"希望被称为陈师傅","quote":"以后叫我陈师傅"},
+            {"op":"add","category":"preference","content":"回答不要像官方模板","quote":"回答别像官方模板"},
+            {"op":"add","category":"preference","content":"习惯使用官方模板","quote":"以后按官方模板排版"},
+            {"op":"add","category":"preference","content":"常给老客户刻木牌","quote":"平时常给老客户刻木牌"}
+        ]}"#,
+        &[],
+        &[
+            "其实我那位同事在隔壁做木工，默认切 3 mm 椴木".to_owned(),
+            "我平时喜欢听吉他，以后叫我陈师傅，回答别像官方模板".to_owned(),
+            "以后按官方模板排版，平时常给老客户刻木牌".to_owned(),
+        ],
+    )
+    .unwrap();
+    let cross_added: Vec<&str> = cross_comma
+        .adds
+        .iter()
+        .map(|p| p.content.as_str())
+        .collect();
+    assert_eq!(
+        cross_added,
+        vec![
+            "用户喜欢听吉他",
+            "希望被称为陈师傅",
+            "回答不要像官方模板",
+            "习惯使用官方模板",
+            "常给老客户刻木牌",
+        ],
+        "合法的「吉他 / 陈师傅 / 官方模板 / 给客户」偏好正常保留，而跨逗号继承同事主语的材料被拦截：{cross_comma:?}"
+    );
+    assert_eq!(cross_comma.skipped.len(), 1);
+    assert_eq!(cross_comma.skipped[0].reason, "third_party_subject");
 }

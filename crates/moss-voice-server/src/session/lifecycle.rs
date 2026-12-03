@@ -374,7 +374,8 @@ impl<'a> Session<'a> {
         }
         if !self.permission.load(std::sync::atomic::Ordering::Acquire) {
             for item in matched {
-                self.pending_close_acks.push((item.content_sent, item.ack));
+                let sent = item.content_sent && item.guard.was_dispatched();
+                self.pending_close_acks.push((sent, item.ack));
             }
             return Err("设备授权已撤销".into());
         }
@@ -385,15 +386,14 @@ impl<'a> Session<'a> {
                     socket,
                     item.deferred_oled_card,
                     item.delivery,
-                    crate::DeviceDelivery::Sent,
-                    item.deadline,
+                    &item.guard,
                     item.ack,
                 )
                 .await
             {
                 for remaining in iter {
-                    self.pending_close_acks
-                        .push((remaining.content_sent, remaining.ack));
+                    let sent = remaining.content_sent && remaining.guard.was_dispatched();
+                    self.pending_close_acks.push((sent, remaining.ack));
                 }
                 return Err(err);
             }
@@ -608,6 +608,9 @@ impl<'a> Session<'a> {
             return true;
         }
         let glyph_push = self.prepare_glyphs_async(&text).await;
+        if !self.permission.load(std::sync::atomic::Ordering::Acquire) {
+            return false;
+        }
         let sent = send_json(
             socket,
             &ServerMessage::Stt {
@@ -621,6 +624,68 @@ impl<'a> Session<'a> {
             self.screen.last_screen_stt = Some(text);
         }
         sent
+    }
+
+    pub(super) async fn send_stt_guarded(
+        &mut self,
+        socket: &mut crate::link::Link,
+        text: String,
+        guard: &crate::ConfirmedWriteGuard,
+        marks_dispatched: bool,
+    ) -> Result<bool, String> {
+        if self.current_turn_silent() {
+            return Ok(true);
+        }
+        let glyph_push = self.prepare_glyphs_async(&text).await;
+        if !guard.can_write_now() {
+            if !guard.state.cancel_and_was_dispatched() {
+                guard
+                    .skipped_unsent
+                    .store(true, std::sync::atomic::Ordering::Release);
+            }
+            return Ok(false);
+        }
+        let sent = send_json_guarded(
+            socket,
+            &ServerMessage::Stt {
+                session_id: self.session_id.into(),
+                text: text.clone(),
+                glyph_push,
+            },
+            Some((guard.clone(), marks_dispatched)),
+        )
+        .await?;
+        if sent {
+            self.screen.last_screen_stt = Some(text);
+        }
+        Ok(sent)
+    }
+
+    pub(super) async fn flush_pending_oled_preview(
+        &mut self,
+        socket: &mut crate::link::Link,
+    ) -> Result<(), String> {
+        let Some(card) = self.screen.pending_oled_preview.take() else {
+            return Ok(());
+        };
+        if !self.permission.load(std::sync::atomic::Ordering::Acquire) {
+            return Ok(());
+        }
+        if self.mqtt && !socket.audio_open() {
+            let alert = ServerMessage::Alert {
+                status: "雕刻预览".into(),
+                message: card,
+                emotion: "cool".into(),
+            };
+            if !send_json(socket, &alert).await {
+                return Err("发送失败".into());
+            }
+            return Ok(());
+        }
+        if !self.send_stt(socket, format!("[预览] {card}")).await {
+            return Err("发送失败".into());
+        }
+        Ok(())
     }
 
     pub(super) async fn tts(
@@ -1009,11 +1074,9 @@ impl<'a> Session<'a> {
                 return "内置语音服务已停止".into();
             }
             self.sync_link_inbound(socket);
-            if let Some(dev) = self.device_mcp.as_mut() {
-                dev.drop_cancelled_deferred();
+            if self.drain_skipped_unsent_confirmed() {
+                return "设备授权已撤销".into();
             }
-            self.pending_ws_ack.retain(|item| !item.ack.is_closed());
-            self.pending_mqtt_flush.retain(|item| !item.ack.is_closed());
             let now = Instant::now();
             if let Err(reason) = self
                 .flush_non_mcp_deferred_previews_if_due(socket, now)
@@ -1217,25 +1280,36 @@ impl<'a> Session<'a> {
                         Ok(()) => {
                             if !item.ack.is_closed() {
                                 if !self.permission.load(std::sync::atomic::Ordering::Acquire) {
-                                    self.pending_close_acks.push((item.content_sent, item.ack));
+                                    let sent = item.content_sent && item.guard.was_dispatched();
+                                    self.pending_close_acks.push((sent, item.ack));
                                     return "设备授权已撤销".into();
                                 }
-                                self.complete_deferred_oled_or_ack(
-                                    socket,
-                                    item.deferred_oled_card,
-                                    item.delivery,
-                                    crate::DeviceDelivery::Sent,
-                                    item.deadline,
-                                    item.ack,
-                                )
-                                .await
+                                if !item.guard.was_dispatched()
+                                    && item.guard.skipped_unsent.load(std::sync::atomic::Ordering::Acquire)
+                                {
+                                    let _ = item.ack.send(Err(format!(
+                                        "设备 {} 控制等待超时，请求未下发（当前会话尚未断开）",
+                                        self.device_id
+                                    )));
+                                    Ok(())
+                                } else {
+                                    self.complete_deferred_oled_or_ack(
+                                        socket,
+                                        item.deferred_oled_card,
+                                        item.delivery,
+                                        &item.guard,
+                                        item.ack,
+                                    )
+                                    .await
+                                }
                             } else {
                                 Ok(())
                             }
                         }
                         Err(_) => {
                             if !item.ack.is_closed() {
-                                self.pending_close_acks.push((item.content_sent, item.ack));
+                                let sent = item.content_sent && item.guard.was_dispatched();
+                                self.pending_close_acks.push((sent, item.ack));
                             }
                             Err("发送失败".into())
                         }
@@ -1248,6 +1322,9 @@ impl<'a> Session<'a> {
                     }
                 } => {
                     let now = Instant::now();
+                    if self.drain_skipped_unsent_confirmed() {
+                        return "设备授权已撤销".into();
+                    }
                     if let Err(reason) = self
                         .flush_non_mcp_deferred_previews_if_due(socket, now)
                         .await

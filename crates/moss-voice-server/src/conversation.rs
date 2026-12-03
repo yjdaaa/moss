@@ -3357,17 +3357,24 @@ impl Turn {
             .llm_fallen_back
             .load(std::sync::atomic::Ordering::Acquire)
             && fallback_llm.is_some();
-        let initial_uses_web_search = if already_fallen_back {
+        let gate_already_released = self
+            .gate
+            .as_ref()
+            .is_none_or(|g| *g.release.borrow() && !g.tool_latch.is_abandoned());
+        let initial_wants_web_search = if already_fallen_back {
             fallback_llm
                 .as_ref()
                 .is_some_and(|fb| fb.uses_native_web_search())
         } else {
             primary_llm.uses_native_web_search()
         };
-        if initial_uses_web_search {
+        if initial_wants_web_search && !gate_already_released {
             // 原生联网搜索会在服务端发起外网检索并计费，属外部副作用：抢跑轮次必须等 TurnGate 放行再请求大模型
             self.wait_release_for_web_search().await;
         }
+        // 仅当本轮已通过 TurnGate（或原本无需 TurnGate）时才允许模型请求携带原生联网参数；
+        // 若抢跑轮在上面判为关闭、跳过等待后用户在微秒间隙热打开联网开关，本轮强制封住不带搜索参数。
+        let allow_initial_web_search = initial_wants_web_search || gate_already_released;
         let first_timeout = self.conversation.settings.llm_first_token_timeout;
         let round = self
             .llm_rounds
@@ -3396,7 +3403,13 @@ impl Turn {
         let generation = async move {
             if already_fallen_back && let Some(fb) = fallback_llm {
                 let reply = fb
-                    .chat_dialog(messages, tools, delta_tx, first_timeout)
+                    .chat_dialog_gated(
+                        messages,
+                        tools,
+                        delta_tx,
+                        first_timeout,
+                        allow_initial_web_search,
+                    )
                     .await;
                 self.timing_overwrite("llm_done");
                 if let Ok(ref r) = reply
@@ -3427,7 +3440,13 @@ impl Turn {
 
             let mut fallback_tx = fallback_llm.as_ref().map(|_| delta_tx.clone());
             let reply = primary_llm
-                .chat_dialog(messages, tools, delta_tx, first_timeout)
+                .chat_dialog_gated(
+                    messages,
+                    tools,
+                    delta_tx,
+                    first_timeout,
+                    allow_initial_web_search,
+                )
                 .await;
             let can_retry_fallback = match &reply {
                 Err(err) => {
@@ -3499,9 +3518,15 @@ impl Turn {
                 .llm_rounds
                 .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
                 + 1;
-            if fb.uses_native_web_search() {
+            let fb_gate_released = self
+                .gate
+                .as_ref()
+                .is_none_or(|g| *g.release.borrow() && !g.tool_latch.is_abandoned());
+            let fb_wants_search = fb.uses_native_web_search();
+            if fb_wants_search && !fb_gate_released {
                 self.wait_release_for_web_search().await;
             }
+            let allow_fb_search = fb_wants_search || fb_gate_released;
             if trace_on {
                 self.emit_trace(
                     "llm_request",
@@ -3516,7 +3541,9 @@ impl Turn {
                 );
             }
             let fb_began = Instant::now();
-            let fb_reply = fb.chat_dialog(messages, tools, fb_tx, first_timeout).await;
+            let fb_reply = fb
+                .chat_dialog_gated(messages, tools, fb_tx, first_timeout, allow_fb_search)
+                .await;
             self.timing_overwrite("llm_done");
             if let Ok(ref r) = fb_reply
                 && let Some(usage) = r.usage

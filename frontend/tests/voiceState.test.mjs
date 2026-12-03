@@ -4367,12 +4367,26 @@ test("推屏与副屏试看回执按固件能力区分设备已确认、已发�
     }),
     /正在对话.*已暂存/,
   );
+  assert.match(
+    formatPreviewDeliveryNotice(undefined, { mcpSupported: true, screenMonochrome: true }),
+    /已发送，固件无回执/,
+  );
+  assert.match(
+    formatSceneDeliveryNotice(undefined, {
+      deviceTitle: "工坊小智",
+      sceneTitle: "戴护目镜雕刻",
+      onlinePackReady: true,
+      mcpSupported: true,
+    }),
+    /已发送，固件无回执/,
+  );
 });
 
-test("GPT-SoVITS 手改参考音频路径或切 default 自动清理旧预置原话，保留用户手填原话", async () => {
+test("GPT-SoVITS 手改参考音频路径、切 default 或切换到 IndexTTS 自动清理旧预置路径与原话", async () => {
   const {
     CLOUD_VENDOR_PRESETS,
     GPT_SOVITS_BUNDLED_VOICES,
+    applyDefaultTtsVoice,
     applyTtsVoiceChange,
     sectionPayload,
   } = await import("../src/voiceState.js");
@@ -4389,11 +4403,26 @@ test("GPT-SoVITS 手改参考音频路径或切 default 自动清理旧预置原
   };
   assert.equal(sectionPayload("tts", form).prompt_text, GPT_SOVITS_BUNDLED_VOICES[0].promptText);
 
-  // 手填自己的 WAV 路径（含逐字编辑）：立即清掉晓晓预置台词，提交载荷不再夹带旧原话
+  // 从 GPT-SoVITS 切换到 IndexTTS：预置音色路径 voices/xiaoxiao.wav 自动切回 default，预置原话清空，端口切至 9881
+  const switchedIdx = applyDefaultTtsVoice(form, "indextts");
+  assert.equal(switchedIdx.url, "http://127.0.0.1:9881");
+  assert.equal(switchedIdx.voice, "default");
+  assert.equal(switchedIdx.prompt_text, "");
+  assert.equal(sectionPayload("tts", switchedIdx).voice, "default");
+  assert.equal(sectionPayload("tts", switchedIdx).prompt_text, undefined);
+
+  // 再从 IndexTTS 切回 GPT-SoVITS：恢复首个内置预置干声与对应原话
+  const switchedBack = applyDefaultTtsVoice(switchedIdx, "gpt-sovits");
+  assert.equal(switchedBack.url, "http://127.0.0.1:9880");
+  assert.equal(switchedBack.voice, GPT_SOVITS_BUNDLED_VOICES[0].id);
+  assert.equal(switchedBack.prompt_text, GPT_SOVITS_BUNDLED_VOICES[0].promptText);
+
+  // 手填自己的 WAV 路径（含逐字编辑）：立即清掉晓晓预置台词，且切到 IndexTTS 时保留用户自定义 WAV 路径
   form = applyTtsVoiceChange(form, "m");
   form = applyTtsVoiceChange(form, "my_role/ref.wav");
   assert.equal(form.prompt_text, "");
   assert.equal(sectionPayload("tts", form).prompt_text, undefined);
+  assert.equal(applyDefaultTtsVoice(form, "indextts").voice, "my_role/ref.wav");
 
   // 下拉切到云希预置 -> 自动带入云希台词；再点选无台词的 default -> 自动清掉云希台词
   const yunxi = GPT_SOVITS_BUNDLED_VOICES.find((v) => v.id === "voices/yunxi.wav");

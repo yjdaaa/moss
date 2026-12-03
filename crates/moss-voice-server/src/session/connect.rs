@@ -73,6 +73,17 @@ pub(super) async fn send_json(socket: &mut crate::link::Link, message: &ServerMe
         .is_ok()
 }
 
+pub(super) async fn send_json_guarded(
+    socket: &mut crate::link::Link,
+    message: &ServerMessage,
+    guard: Option<(crate::ConfirmedWriteGuard, bool)>,
+) -> Result<bool, String> {
+    socket
+        .send_text_guarded(&message.to_text(), guard)
+        .await
+        .map_err(|_| "发送失败".to_owned())
+}
+
 async fn send_json_ws(socket: &mut WebSocket, message: &ServerMessage) -> bool {
     socket
         .send(Message::Text(message.to_text().into()))
@@ -391,7 +402,9 @@ pub(crate) async fn serve_session(
             let init_font_bpp = text_font_cap.as_ref().map(|f| f.bpp);
             session.screen.text_font_cap = text_font_cap;
             if device_mcp {
-                session.device_mcp = Some(DeviceMcp::with_ttl(shared.config.mcp_pending_ttl));
+                let mut dev_mcp = DeviceMcp::with_ttl(shared.config.mcp_pending_ttl);
+                dev_mcp.mcp_declared_by_hello = !mqtt;
+                session.device_mcp = Some(dev_mcp);
                 session.vision_host = vision_host;
                 if session.conversation.is_some() {
                     session.vision_token = vision_token;
@@ -503,7 +516,7 @@ pub(crate) async fn serve_session(
         return;
     }
     let permission = lease.allowed.clone();
-    let reason = tokio::select! {
+    let mut reason = tokio::select! {
         biased;
         _ = async {
             while permission.load(std::sync::atomic::Ordering::Acquire) {
@@ -512,6 +525,9 @@ pub(crate) async fn serve_session(
         } => "设备授权已撤销".to_owned(),
         reason = session.run(&mut socket, &mut requests_rx) => reason,
     };
+    if !permission.load(std::sync::atomic::Ordering::Acquire) {
+        reason = "设备授权已撤销".to_owned();
+    }
     // NV10: background summary uses only committed, bounded history and never delays disconnect.
     if permission.load(std::sync::atomic::Ordering::Acquire) {
         session.conversation_closed();

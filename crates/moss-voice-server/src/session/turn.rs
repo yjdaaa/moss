@@ -1034,6 +1034,7 @@ impl<'a> Session<'a> {
                 } else {
                     self.start_listening(false);
                 }
+                self.flush_pending_oled_preview(socket).await?;
             }
             TurnEvent::Ignored => {
                 self.finish_timing("ignored");
@@ -1051,6 +1052,7 @@ impl<'a> Session<'a> {
                     // 自动模式下设备仍在拾音（还没收到 tts start）
                     self.start_listening(false);
                 }
+                self.flush_pending_oled_preview(socket).await?;
             }
             TurnEvent::Emotion(emotion) if self.pack_active() => {
                 // n70 刷了画风包：大模型的表情换成当前画风的对应全屏场景
@@ -1350,10 +1352,15 @@ impl<'a> Session<'a> {
                 } else {
                     // 提前发了 `tts start` 却没出声（合成都失败了）：补发 `tts stop`，设备回到聆听（n115）
                     let early_start = turn.tts_started_at.is_some();
+                    let should_flush_preview = !turn.close;
                     if early_start {
                         self.tts(socket, TtsState::Stop, None).await?;
                     }
-                    return self.end_turn(early_start).await;
+                    self.end_turn(early_start).await?;
+                    if should_flush_preview && self.pending_goodbye.is_none() {
+                        self.flush_pending_oled_preview(socket).await?;
+                    }
+                    return Ok(());
                 }
             }
         }

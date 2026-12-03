@@ -630,6 +630,9 @@ export function applyDefaultTtsVoice(form, nextModel = form?.model) {
       return next;
     }
     if (isIndexTts) {
+      if (BUNDLED_SOVITS_PROMPT_MAP.has(currentVoice)) {
+        next.voice = defaultVoice;
+      }
       if (ALL_BUNDLED_SOVITS_PROMPTS.has(curPrompt)) {
         next.prompt_text = "";
       }

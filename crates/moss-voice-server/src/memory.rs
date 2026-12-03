@@ -284,16 +284,18 @@ impl MemoryService {
                 return;
             };
             let text = result.text.trim();
-            let explicit_clear = matches!(text, "[[EMPTY]]" | "<EMPTY>" | "无" | "（无）" | "(无)");
             if !result.tool_calls.is_empty() {
                 return;
             }
-            let saved = if explicit_clear {
-                if current.summary.trim().is_empty() {
+            let saved = if text == "[[EMPTY]]" {
+                if !is_pure_boilerplate_summary(&current.summary) {
                     return;
                 }
                 String::new()
-            } else if text.is_empty() || text.chars().count() > MAX_SUMMARY || private_content(text)
+            } else if text.is_empty()
+                || is_bare_empty_placeholder(text)
+                || text.chars().count() > MAX_SUMMARY
+                || private_content(text)
             {
                 return;
             } else {
@@ -318,6 +320,87 @@ impl MemoryService {
         });
         true
     }
+}
+
+fn is_bare_empty_placeholder(text: &str) -> bool {
+    matches!(
+        text,
+        "<EMPTY>" | "无" | "（无）" | "(无)" | "暂无" | "没有" | "无偏好" | "暂无偏好"
+    )
+}
+
+/// 仅当既有摘要每个分句均属于助手拒答套话、身份职责自述或“暂无偏好”空占位，且不含任何用户真实偏好时返回 `true`；
+/// 防止模型误回 `[[EMPTY]]` 时把用户手填或已积累的有效偏好清空。
+fn is_pure_boilerplate_summary(summary: &str) -> bool {
+    const BOILERPLATE_CUES: &[&str] = &[
+        "数据不足",
+        "信息不足",
+        "无法评价",
+        "无法判断",
+        "无法回答",
+        "不予置评",
+        "仅处理",
+        "只处理",
+        "仅负责",
+        "只负责",
+        "仅回答",
+        "只回答",
+        "超出职责",
+        "职责范围",
+        "身份设定",
+        "作为助手",
+        "作为AI",
+        "作为人工智能",
+        "我是小智",
+        "我是MOSS",
+        "我是激光",
+        "助手表示",
+        "助手说明",
+        "助手拒绝",
+        "助手仅",
+        "暂无长期偏好",
+        "暂无用户偏好",
+        "暂无有效偏好",
+        "没有长期偏好",
+        "未提及长期偏好",
+        "未发现有效偏好",
+    ];
+    const USER_FACT_GUARDS: &[&str] = &[
+        "常切",
+        "常用",
+        "默认",
+        "喜欢",
+        "习惯",
+        "偏好：",
+        "称呼",
+        "叫我",
+        "椴木",
+        "亚克力",
+        "胶合板",
+        "松木",
+        "竹",
+        "皮革",
+        "牛皮纸",
+        "不锈钢",
+    ];
+    let trimmed = summary.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let mut has_clause = false;
+    for clause in trimmed.split(['，', ',', '。', '；', ';', '\n', '！', '!', '？', '?']) {
+        let clause = clause.trim();
+        if clause.is_empty() {
+            continue;
+        }
+        has_clause = true;
+        if USER_FACT_GUARDS.iter().any(|g| clause.contains(g))
+            || !BOILERPLATE_CUES.iter().any(|cue| clause.contains(cue))
+        {
+            return false;
+        }
+    }
+    has_clause
 }
 
 #[cfg(test)]
@@ -532,17 +615,19 @@ mod tests {
             "显式清空哨兵写回后旧拒答摘要不得再注入后续对话"
         );
 
-        // 有效偏好存在时，若模型因流式异常返回纯空串 ""，不得误清空已保存记忆
+        // 有效偏好或用户手填摘要存在时，无论模型返回空白串、`[[EMPTY]]` 还是「无」，都绝不能误删或覆盖既有摘要
         service
-            .edit("device-a", 2, "常切 3mm 椴木板")
+            .edit("device-a", 2, "工坊周三下午盘点库存，常切 3mm 椴木板")
             .unwrap()
             .unwrap();
-        assert!(service.queue_summary("device-a", &dialog, Arc::new(FixedReplyLlm("   "))));
-        tokio::time::sleep(Duration::from_millis(50)).await;
-        assert_eq!(
-            store.load("device-a").unwrap().unwrap().summary,
-            "常切 3mm 椴木板",
-            "模型异常返回空白串时必须保留原有有效摘要"
-        );
+        for bad_reply in ["   ", "[[EMPTY]]", "无", "（无）"] {
+            assert!(service.queue_summary("device-a", &dialog, Arc::new(FixedReplyLlm(bad_reply))));
+            tokio::time::sleep(Duration::from_millis(40)).await;
+            assert_eq!(
+                store.load("device-a").unwrap().unwrap().summary,
+                "工坊周三下午盘点库存，常切 3mm 椴木板",
+                "模型返回 {bad_reply:?} 时必须保留用户手填或有效摘要"
+            );
+        }
     }
 }

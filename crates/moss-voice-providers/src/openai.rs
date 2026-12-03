@@ -349,6 +349,87 @@ pub(crate) async fn read_body(
     Ok(body)
 }
 
+const ERROR_BODY_IDLE_TIMEOUT: Duration = Duration::from_secs(5);
+
+async fn read_body_until(
+    label: &str,
+    mut response: reqwest::Response,
+    limit: usize,
+    first_deadline: Option<(Duration, Instant)>,
+    total_deadline: Instant,
+) -> Result<Vec<u8>, ProviderError> {
+    let mut body = Vec::new();
+    loop {
+        let now = Instant::now();
+        let total_rem = total_deadline.saturating_duration_since(now);
+        if total_rem.is_zero() {
+            return Err(ProviderError::new("大模型生成超时（超过 120 秒）"));
+        }
+        let (wait, hit_first_limit) = if let Some((first_limit, first_dl)) = first_deadline {
+            let first_rem = first_dl.saturating_duration_since(now);
+            if first_rem.is_zero() {
+                return Err(llm_first_token_timeout_error(first_limit));
+            }
+            let capped = total_rem.min(ERROR_BODY_IDLE_TIMEOUT);
+            if first_rem <= capped {
+                (first_rem, Some(first_limit))
+            } else {
+                (capped, None)
+            }
+        } else {
+            (total_rem.min(ERROR_BODY_IDLE_TIMEOUT), None)
+        };
+        let next = tokio::time::timeout(wait, response.chunk())
+            .await
+            .map_err(|_| match hit_first_limit {
+                Some(first_limit) => llm_first_token_timeout_error(first_limit),
+                None if total_rem <= ERROR_BODY_IDLE_TIMEOUT => {
+                    ProviderError::new("大模型生成超时（超过 120 秒）")
+                }
+                None => ProviderError::new("大模型错误响应读取超时"),
+            })?
+            .map_err(|error| describe_send_error(label, &error))?;
+        let Some(chunk) = next else {
+            break;
+        };
+        body.extend_from_slice(&chunk);
+        if body.len() > limit {
+            return Err(ProviderError::new(format!("{label}返回的数据过大")));
+        }
+    }
+    Ok(body)
+}
+
+async fn check_status_until(
+    label: &str,
+    response: reqwest::Response,
+    first_deadline: Option<(Duration, Instant)>,
+    total_deadline: Instant,
+) -> Result<reqwest::Response, ProviderError> {
+    let status = response.status();
+    if status.is_success() {
+        return Ok(response);
+    }
+    let body = match read_body_until(
+        label,
+        response,
+        MAX_ERROR_BYTES,
+        first_deadline,
+        total_deadline,
+    )
+    .await
+    {
+        Ok(bytes) => bytes,
+        Err(err) if err.first_token_timeout || Instant::now() >= total_deadline => return Err(err),
+        Err(_) => Vec::new(),
+    };
+    Err(classify_http_status(
+        label,
+        status.as_u16(),
+        error_upstream(&body),
+    ))
+}
+
 pub(crate) async fn check_status(
     label: &str,
     response: reqwest::Response,
@@ -459,11 +540,12 @@ fn is_openrouter_base_url(base_url: &str) -> bool {
 
 fn strip_openrouter_online_suffix(model: &str) -> Option<&str> {
     let trimmed = model.trim();
-    const SUFFIX: &str = ":online";
-    if trimmed.len() > SUFFIX.len()
-        && trimmed[trimmed.len() - SUFFIX.len()..].eq_ignore_ascii_case(SUFFIX)
+    const SUFFIX: &[u8] = b":online";
+    let bytes = trimmed.as_bytes();
+    if bytes.len() > SUFFIX.len()
+        && bytes[bytes.len() - SUFFIX.len()..].eq_ignore_ascii_case(SUFFIX)
     {
-        let base = trimmed[..trimmed.len() - SUFFIX.len()].trim();
+        let base = trimmed.get(..bytes.len() - SUFFIX.len())?.trim();
         (!base.is_empty()).then_some(base)
     } else {
         None
@@ -1214,14 +1296,7 @@ impl OpenAiLlm {
     pub fn request_body(&self, messages: &[ChatMessage], tools: &[ToolSpec]) -> Value {
         let extra = self.extra_params();
         let search = self.active_web_search();
-        let disable_or_plugin = self.should_send_openrouter_disable_plugin(search.as_ref());
-        self.request_body_with(
-            messages,
-            tools,
-            extra.as_ref(),
-            search.as_ref(),
-            disable_or_plugin,
-        )
+        self.request_body_with(messages, tools, extra.as_ref(), search.as_ref())
     }
 
     fn extra_params(&self) -> Option<serde_json::Map<String, Value>> {
@@ -1249,19 +1324,12 @@ impl OpenAiLlm {
         }
     }
 
-    fn should_send_openrouter_disable_plugin(&self, search: Option<&WebSearchPatch>) -> bool {
-        search.is_none()
-            && is_openrouter_base_url(&self.base_url)
-            && !is_web_search_marked_unsupported(&self.base_url, &self.model)
-    }
-
     fn request_body_with(
         &self,
         messages: &[ChatMessage],
         tools: &[ToolSpec],
         extra: Option<&serde_json::Map<String, Value>>,
         search: Option<&WebSearchPatch>,
-        disable_or_plugin: bool,
     ) -> Value {
         let openrouter = is_openrouter_base_url(&self.base_url);
         let model = if search.is_none() && openrouter {
@@ -1300,7 +1368,9 @@ impl OpenAiLlm {
                     map.insert(key.clone(), value.clone());
                 }
             }
-            (None, Some(map)) if disable_or_plugin => {
+            // OpenRouter 关停状态、后台摘要及搜索 400 回退时始终显式携带 enabled:false，
+            // 绝不在回退重试中剥掉它以免恢复账号默认/预置联网搜索。
+            (None, Some(map)) if openrouter => {
                 map.insert("plugins".into(), json!([{"id": "web", "enabled": false}]));
             }
             _ => {}
@@ -1350,6 +1420,7 @@ impl OpenAiLlm {
         tools: &[ToolSpec],
         deltas: UnboundedSender<String>,
         first_token_timeout: Option<Duration>,
+        allow_web_search: bool,
     ) -> Result<LlmReply, ProviderError> {
         const LABEL: &str = "大模型";
         let now = Instant::now();
@@ -1357,33 +1428,39 @@ impl OpenAiLlm {
         let first_deadline = first_token_timeout.map(|limit| (limit, now + limit));
         let endpoint = format!("{}/chat/completions", self.base_url);
         let extra = self.extra_params();
-        let search = self.active_web_search();
-        let disable_or_plugin = self.should_send_openrouter_disable_plugin(search.as_ref());
+        let search = allow_web_search.then(|| self.active_web_search()).flatten();
         let mut response = self
             .send_once(
                 &endpoint,
-                &self.request_body_with(
-                    messages,
-                    tools,
-                    extra.as_ref(),
-                    search.as_ref(),
-                    disable_or_plugin,
-                ),
+                &self.request_body_with(messages, tools, extra.as_ref(), search.as_ref()),
                 first_deadline,
             )
             .await?;
         if matches!(response.status().as_u16(), 400 | 422) {
-            if search.is_some() || disable_or_plugin {
-                let first_err_body = read_body(LABEL, response, MAX_ERROR_BYTES)
-                    .await
-                    .unwrap_or_default();
+            if search.is_some() {
+                let first_err_body = match read_body_until(
+                    LABEL,
+                    response,
+                    MAX_ERROR_BYTES,
+                    first_deadline,
+                    deadline,
+                )
+                .await
+                {
+                    Ok(bytes) => bytes,
+                    Err(err) if err.first_token_timeout || Instant::now() >= deadline => {
+                        return Err(err);
+                    }
+                    Err(_) => Vec::new(),
+                };
                 let rejected_search_param = error_explicitly_rejects_web_search(&first_err_body);
-                // 先单独去掉原生联网/插件参数重试：仅当服务商明确拒绝联网参数且重试成功时，才把联网记为不支持；
+                // 先单独去掉原生联网参数重试（OpenRouter 转为显式 enabled:false）：
+                // 仅当服务商明确拒绝联网参数且重试成功时，才把联网记为不支持；
                 // 单次搜索结果命中内容风控（如百炼 DataInspectionFailed）退回无搜索答复，不误关后续轮次的联网能力。
                 let retry_no_search = self
                     .send_once(
                         &endpoint,
-                        &self.request_body_with(messages, tools, extra.as_ref(), None, false),
+                        &self.request_body_with(messages, tools, extra.as_ref(), None),
                         first_deadline,
                     )
                     .await?;
@@ -1397,7 +1474,7 @@ impl OpenAiLlm {
                     let retry_plain = self
                         .send_once(
                             &endpoint,
-                            &self.request_body_with(messages, tools, None, None, false),
+                            &self.request_body_with(messages, tools, None, None),
                             first_deadline,
                         )
                         .await?;
@@ -1409,11 +1486,11 @@ impl OpenAiLlm {
                     response = retry_no_search;
                 }
             } else if extra.is_some() {
-                // 服务不认“关闭思考”参数：去掉后重试一次；重试成功才记为不支持，免得把别的 400 误记
+                // 服务不认“关闭思考”参数：去掉 extra 重试一次（OpenRouter 仍保持显式关闭搜索参数不剥离）
                 let retry = self
                     .send_once(
                         &endpoint,
-                        &self.request_body_with(messages, tools, None, None, false),
+                        &self.request_body_with(messages, tools, None, None),
                         first_deadline,
                     )
                     .await?;
@@ -1423,7 +1500,7 @@ impl OpenAiLlm {
                 response = retry;
             }
         }
-        let mut response = check_status(LABEL, response).await?;
+        let mut response = check_status_until(LABEL, response, first_deadline, deadline).await?;
         let mut decoder = SseDecoder::default();
         let mut accumulator = StreamAccumulator::default();
         let mut got_first_output = false;
@@ -1511,7 +1588,7 @@ impl Llm for OpenAiLlm {
         tools: &'a [ToolSpec],
         deltas: UnboundedSender<String>,
     ) -> BoxFuture<'a, Result<LlmReply, ProviderError>> {
-        Box::pin(self.run(messages, tools, deltas, self.first_token_timeout))
+        Box::pin(self.run(messages, tools, deltas, self.first_token_timeout, true))
     }
 
     fn chat_dialog<'a>(
@@ -1521,11 +1598,22 @@ impl Llm for OpenAiLlm {
         deltas: UnboundedSender<String>,
         first_token_timeout: Duration,
     ) -> BoxFuture<'a, Result<LlmReply, ProviderError>> {
+        self.chat_dialog_gated(messages, tools, deltas, first_token_timeout, true)
+    }
+
+    fn chat_dialog_gated<'a>(
+        &'a self,
+        messages: &'a [ChatMessage],
+        tools: &'a [ToolSpec],
+        deltas: UnboundedSender<String>,
+        first_token_timeout: Duration,
+        allow_web_search: bool,
+    ) -> BoxFuture<'a, Result<LlmReply, ProviderError>> {
         let effective = match self.first_token_timeout {
             Some(configured) => configured.min(first_token_timeout),
             None => first_token_timeout,
         };
-        Box::pin(self.run(messages, tools, deltas, Some(effective)))
+        Box::pin(self.run(messages, tools, deltas, Some(effective), allow_web_search))
     }
 
     fn model_name(&self) -> Option<String> {

@@ -718,6 +718,19 @@ pub trait Llm: Send + Sync {
         })
     }
 
+    /// 对话中调用大模型并显式传入本轮是否已满足原生联网搜索的闸门放行条件（`allow_web_search`）。
+    /// 未等 `TurnGate` 放行的抢跑轮次传入 `false`，防止会话判关与模型发请求之间热开联网开关造成抢跑计费。
+    fn chat_dialog_gated<'a>(
+        &'a self,
+        messages: &'a [ChatMessage],
+        tools: &'a [ToolSpec],
+        deltas: tokio::sync::mpsc::UnboundedSender<String>,
+        first_token_timeout: std::time::Duration,
+        _allow_web_search: bool,
+    ) -> BoxFuture<'a, Result<LlmReply, ProviderError>> {
+        self.chat_dialog(messages, tools, deltas, first_token_timeout)
+    }
+
     /// 当前大模型标识（供兜底切换事件记录，不含地址与密钥；默认 `None`）。
     fn model_name(&self) -> Option<String> {
         None

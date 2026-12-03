@@ -1461,4 +1461,107 @@ fn native_web_search_llm_waits_for_turn_gate_release_and_never_fires_when_abando
         assert!(saw_done);
     });
     assert_eq!(llm_released.calls.load(Ordering::SeqCst), 1);
+
+    // 3) 热切换竞态：会话在 generate_split 开头读到 uses_native_web_search() == false 跳过等待，
+    //    紧接着在发请求前开关热翻为 true -> chat_dialog_gated 传入 allow_web_search == false 封住搜索
+    struct HotFlipSearchLlm {
+        flipped: std::sync::atomic::AtomicBool,
+        observed_allow: Mutex<Vec<bool>>,
+    }
+    impl Llm for HotFlipSearchLlm {
+        fn chat<'a>(
+            &'a self,
+            _messages: &'a [ChatMessage],
+            _tools: &'a [ToolSpec],
+            deltas: tokio::sync::mpsc::UnboundedSender<String>,
+        ) -> moss_voice_providers::BoxFuture<'a, Result<LlmReply, ProviderError>> {
+            let _ = deltas.send("答复。".into());
+            Box::pin(async {
+                Ok(LlmReply {
+                    text: "答复。".into(),
+                    tool_calls: Vec::new(),
+                    usage: None,
+                })
+            })
+        }
+
+        fn chat_dialog_gated<'a>(
+            &'a self,
+            _messages: &'a [ChatMessage],
+            _tools: &'a [ToolSpec],
+            deltas: tokio::sync::mpsc::UnboundedSender<String>,
+            _first_token_timeout: std::time::Duration,
+            allow_web_search: bool,
+        ) -> moss_voice_providers::BoxFuture<'a, Result<LlmReply, ProviderError>> {
+            self.observed_allow.lock().unwrap().push(allow_web_search);
+            let _ = deltas.send("答复。".into());
+            Box::pin(async {
+                Ok(LlmReply {
+                    text: "答复。".into(),
+                    tool_calls: Vec::new(),
+                    usage: None,
+                })
+            })
+        }
+
+        fn uses_native_web_search(&self) -> bool {
+            // 第一次查询返回 false，模拟紧接着用户热开启使后续查询变 true
+            self.flipped.swap(true, Ordering::SeqCst)
+        }
+    }
+    let flip_llm = Arc::new(HotFlipSearchLlm {
+        flipped: std::sync::atomic::AtomicBool::new(false),
+        observed_allow: Mutex::new(Vec::new()),
+    });
+    let conv_flip = Arc::new(Conversation::new(
+        Arc::new(FakeAsr {
+            replies: Mutex::new(VecDeque::from([Ok("你好呀".into())])),
+            heard: Mutex::default(),
+        }),
+        flip_llm.clone(),
+        Arc::new(FakeTts::default()),
+        Arc::new(FakeTools::default()),
+        ConversationSettings::default(),
+    ));
+    rt.block_on(async {
+        let (_release_tx, gate_rx) = tokio::sync::watch::channel(false);
+        let (handle, mut rx) = spawn_turn_gated(
+            conv_flip,
+            ToolContext {
+                device_id: "ws-gate-3".into(),
+                session_id: "s3".into(),
+            },
+            TurnInput::Utterance {
+                pcm: tone(UP, 300.0, 240, 6000.0),
+                sample_rate: UP,
+                stream: None,
+            },
+            Vec::new(),
+            None,
+            None,
+            Some(TurnGate {
+                release: gate_rx,
+                tool_latch: Arc::new(ToolLatch::default()),
+                speculative: true,
+                hold_llm: false,
+                fresh_history: Arc::default(),
+                allow_silent: false,
+                allow_background: false,
+                command_hint: Arc::default(),
+                command_hint_until: None,
+            }),
+        );
+        while let Some(ev) = rx.recv().await {
+            if matches!(ev, TurnEvent::SpeechSoon | TurnEvent::Speech { .. }) {
+                break;
+            }
+        }
+        handle.abort();
+        let _ = handle.await;
+    });
+    assert_eq!(
+        *flip_llm.observed_allow.lock().unwrap(),
+        vec![false],
+        "抢跑未放行轮次跳过等待后即使中途热开启，传入模型的 allow_web_search 也必须锁定为 false"
+    );
 }

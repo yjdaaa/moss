@@ -870,6 +870,40 @@ impl moss_voice_providers::Llm for TracingLlm {
         })
     }
 
+    fn chat_dialog<'a>(
+        &'a self,
+        messages: &'a [ChatMessage],
+        tools: &'a [moss_voice_providers::ToolSpec],
+        deltas: tokio::sync::mpsc::UnboundedSender<String>,
+        first_token_timeout: std::time::Duration,
+    ) -> moss_voice_providers::BoxFuture<
+        'a,
+        Result<moss_voice_providers::LlmReply, moss_voice_providers::ProviderError>,
+    > {
+        self.inner
+            .chat_dialog(messages, tools, deltas, first_token_timeout)
+    }
+
+    fn chat_dialog_gated<'a>(
+        &'a self,
+        messages: &'a [ChatMessage],
+        tools: &'a [moss_voice_providers::ToolSpec],
+        deltas: tokio::sync::mpsc::UnboundedSender<String>,
+        first_token_timeout: std::time::Duration,
+        allow_web_search: bool,
+    ) -> moss_voice_providers::BoxFuture<
+        'a,
+        Result<moss_voice_providers::LlmReply, moss_voice_providers::ProviderError>,
+    > {
+        self.inner.chat_dialog_gated(
+            messages,
+            tools,
+            deltas,
+            first_token_timeout,
+            allow_web_search,
+        )
+    }
+
     fn model_name(&self) -> Option<String> {
         self.inner.model_name()
     }

@@ -4,6 +4,13 @@
 
 ## [Unreleased]
 
+### 收口联网热切换抢跑与关停回退、底层设备指令迟发、彩屏误降级及记忆摘要与合成音色缺陷（2026-12-03）
+
+- **现象**：热开启原生联网仍可能在放行前抢跑，OpenRouter 遇 400 回退会丢失显式关停参数、中文模型名切后缀崩溃、慢错误体阻塞备用模型；MQTT 写队列与字模准备后仍可能迟发超时指令，探活回包假报画面已确认，静默轮遗漏暂存预览，WebSocket 彩屏超 400ms 误降级；跨逗号省略主语误记同事材料、“吉他”误判第三人称、`[[EMPTY]]`/`无` 可误删有效摘要，切到 IndexTTS 仍带 `voices/xiaoxiao.wav`。
+- **根因与修复**：按内置语音技术书 n206：① 未等 `TurnGate` 的抢跑轮经 `chat_dialog_gated(..., false)` 锁死联网，OpenRouter 按字节安全去 `:online` 且 400/422 重试保留 `enabled:false`，错误体读取纳入首字与总超时；② 新增 `ConfirmedWriteGuard` 在 MQTT 写出与字模准备后复核超时/取消/授权，`ShowScene` 与文字推屏改返 `sent`，静默/空回复轮排空暂存卡片，WebSocket 彩屏取消 400ms 降级；③ 记忆按句子追踪跨逗号第三人称主语并排除「吉他/陈师傅」误判，仅纯拒答套话旧摘要允许 `[[EMPTY]]` 清空，`gpt-sovits` 切 `indextts` 自动将内置预置路径重置为 `default`；安全门禁不变。
+- **验证**：`node scripts/verify.mjs --finish` 通过（覆盖静态规范与分层检查、全工作区 Clippy 与单测含联网热切/错误超时、MQTT 写出守卫与 WebSocket 650ms 彩屏握手、跨逗号主语与摘要保护回归、前端 ESLint / 单测 / 构建、Playwright 浏览器测试及本机桌面快更）；真实云端账号与小智真机待复测（`unverified`）。
+- **关联**：`crates/moss-voice-providers/src/{lib,openai}.rs`、`crates/moss-voice-server/src/{lib,conversation,memory,mqtt,link,session,session/connect,session/input,session/device,session/lifecycle,session/playback,session/turn,context/extract}.rs`、`frontend/src/voiceState/{devices,sections}.js`。
+
 ### 修复大模型原生联网抢跑与关停漏洞、设备控制超时后迟发与推屏假确认及记忆音色表单缺陷（2026-12-02）
 
 - **现象**：静音抢跑轮提前发出上游联网搜索请求计费，启动期重复写开关与 OpenRouter `:online` 使关停失效，百炼内容审核 400 误封模型联网；设备控制分段算超时后仍可能延迟下发，推屏在普通入站帧或入队时假报确认；他人“默认材料”覆写本人记忆、纯拒答旧摘要无法清空、手改参考音频路径残留预置原话。

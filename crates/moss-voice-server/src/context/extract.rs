@@ -133,14 +133,172 @@ fn has_material_object(text: &str, verbs: &[&str]) -> bool {
     })
 }
 
-const THIRD_PARTY_OR_SYSTEM: &[&str] = &[
+const THIRD_PARTY_PERSONS: &[&str] = &[
     "同事", "客户", "朋友", "老板", "师傅", "徒弟", "学徒", "同行", "店长", "别人", "他人", "旁人",
-    "隔壁", "老王", "老张", "老李", "小张", "小李", "小王", "他", "她", "他们", "她们", "软件",
-    "系统", "官方", "出厂", "厂家", "教程", "模板", "预设", "网上",
+    "隔壁", "老王", "老张", "老李", "小张", "小李", "小王", "他们", "她们", "他", "她",
 ];
 
+const SYSTEM_SOURCES: &[&str] = &[
+    "软件", "系统", "官方", "出厂", "厂家", "教程", "模板", "预设", "网上",
+];
+
+fn mask_benign_ta_compounds(text: &str) -> String {
+    let mut cleaned = text.to_owned();
+    for compound in [
+        "吉他", "其他", "其它", "排他", "维他", "利他", "无他", "他山",
+    ] {
+        cleaned = cleaned.replace(compound, "  ");
+    }
+    cleaned
+}
+
+/// 判断单个分句是否以第三人称或软件/系统预设作为主语（排除「吉他/其他」等词汇假阳性、
+/// 「叫我陈师傅/偏好称呼：陈师傅」等自称谓语、「按官方模板排版」等工具/风格状语，以及「常给老客户切…」等介词受事）。
+fn clause_has_third_party_subject(clause: &str) -> bool {
+    let cleaned = mask_benign_ta_compounds(clause.trim());
+    if cleaned.is_empty() {
+        return false;
+    }
+    const SELF_TITLE_OR_STYLE_HEADS: &[&str] = &[
+        "叫我",
+        "称呼",
+        "称为",
+        "被称为",
+        "称作",
+        "叫作",
+        "我是",
+        "用户是",
+        "本人是",
+        "回答",
+        "回复",
+        "说话",
+        "语气",
+        "措辞",
+        "不要用",
+        "别用",
+        "少用",
+    ];
+    const SYSTEM_OBJECT_CUES: &[&str] = &[
+        "不要",
+        "别",
+        "不用",
+        "少用",
+        "不喜欢",
+        "讨厌",
+        "像",
+        "太",
+        "用",
+        "使用",
+        "采用",
+        "套用",
+        "按",
+        "按照",
+        "照",
+        "参考",
+        "参照",
+        "看",
+        "查",
+    ];
+    const BENEFICIARY_PREPS: &[&str] = &["给", "帮", "替", "为", "教", "带", "陪", "向"];
+    const NON_PREP_COMPOUNDS: &[&str] = &[
+        "以为", "认为", "因为", "作为", "成为", "身为", "定为", "视为", "一向", "方向", "倾向",
+        "偏向", "连带", "顺带", "自带", "附带", "交替", "代替",
+    ];
+    const NOUN_MODIFIERS: &[&str] = &[
+        "老", "新", "熟", "大", "小", "男", "女", "外地", "本地", "店里", "工坊", "几个", "一位",
+        "那位", "这位", "这些", "那些", "的",
+    ];
+
+    let is_beneficiary_prefix = |prefix: &str| -> bool {
+        BENEFICIARY_PREPS.iter().any(|prep| {
+            prefix.rmatch_indices(prep).any(|(pos, _)| {
+                let upto = &prefix[..pos + prep.len()];
+                if NON_PREP_COMPOUNDS.iter().any(|bad| upto.ends_with(bad)) {
+                    return false;
+                }
+                let mut rest = prefix[pos + prep.len()..].trim();
+                while let Some(next) = NOUN_MODIFIERS.iter().find_map(|m| rest.strip_prefix(m)) {
+                    rest = next.trim();
+                }
+                rest.is_empty()
+            })
+        })
+    };
+
+    let check_token = |tok: &str, is_system: bool| -> bool {
+        for (pos, _) in cleaned.match_indices(tok) {
+            let prefix = cleaned[..pos].trim();
+            if SELF_TITLE_OR_STYLE_HEADS.iter().any(|h| prefix.contains(h)) {
+                continue;
+            }
+            if is_system {
+                if !prefix.ends_with('的')
+                    && SYSTEM_OBJECT_CUES.iter().any(|cue| prefix.contains(cue))
+                {
+                    continue;
+                }
+                return true;
+            }
+            if is_beneficiary_prefix(prefix) {
+                continue;
+            }
+            return true;
+        }
+        false
+    };
+
+    THIRD_PARTY_PERSONS.iter().any(|tp| check_token(tp, false))
+        || SYSTEM_SOURCES.iter().any(|sys| check_token(sys, true))
+}
+
+/// 判断分句是否显式切回第一人称主语或对助手的直接设置祈使（用于在逗号顺承句中重置前文第三人称主语）。
+fn clause_has_explicit_self_subject(clause: &str) -> bool {
+    let trimmed = clause.trim();
+    if trimmed.is_empty() || clause_has_third_party_subject(trimmed) {
+        return false;
+    }
+    if [
+        "我自己",
+        "我的",
+        "我平时",
+        "我一般",
+        "我通常",
+        "我默认",
+        "我常",
+        "我习惯",
+        "我喜欢",
+        "我都",
+        "我就",
+        "我现在",
+        "咱们",
+        "我们工坊",
+        "工坊",
+        "工作室",
+        "店里",
+        "帮我",
+        "给我",
+        "替我",
+        "请你",
+        "请帮",
+        "请把",
+        "麻烦把",
+        "记住",
+    ]
+    .iter()
+    .any(|cue| trimmed.contains(cue))
+    {
+        return true;
+    }
+    let stripped = ["不过", "但是", "其实", "然而", "但", "而", "那"]
+        .iter()
+        .fold(trimmed, |acc, conj| {
+            acc.strip_prefix(conj).unwrap_or(acc).trim()
+        });
+    stripped.starts_with('我') || stripped.starts_with("用户")
+}
+
 /// 仅当用户在陈述“自己的默认/常用材料”或直接要求设置默认材料时返回 `true`；
-/// 排除“同事的默认材料是…”“这软件默认切…”等第三人称/系统描述，避免覆盖当前用户的材料记忆。
+/// 排除“同事的默认材料是…”“我同事在隔壁做木工，默认切 3 mm 椴木”等跨逗号省略主语的第三人称描述。
 fn has_self_default_material_cue(text: &str) -> bool {
     const CUES: &[&str] = &[
         "默认材料",
@@ -213,80 +371,165 @@ fn has_self_default_material_cue(text: &str) -> bool {
         "还是",
         "先",
     ];
-    for clause in text.split(['，', ',', '。', '；', ';', '！', '!', '？', '?']) {
-        let clause = clause.trim();
-        if clause.is_empty() {
-            continue;
-        }
-        for cue in CUES {
-            let Some(cue_pos) = clause.find(cue) else {
-                continue;
-            };
-            let mut before = clause[..cue_pos].trim();
-            let after = clause[cue_pos + cue.len()..].to_ascii_lowercase();
-            if !CONCRETE_MATERIALS.iter().any(|m| after.contains(m)) {
+    for sentence in text.split(['。', '；', ';', '！', '!', '？', '?', '\n']) {
+        let mut active_third_party = false;
+        for clause in sentence.split(['，', ',']) {
+            let clause = clause.trim();
+            if clause.is_empty() {
                 continue;
             }
-            if THIRD_PARTY_OR_SYSTEM.iter().any(|tp| before.contains(tp))
-                || DISALLOWED_BEFORE.iter().any(|bad| before.contains(bad))
-            {
+            if clause_has_third_party_subject(clause) {
+                active_third_party = true;
+            } else if clause_has_explicit_self_subject(clause) {
+                active_third_party = false;
+            }
+            if active_third_party {
                 continue;
             }
-            while let Some(rest) = COMPOSABLE_PREFIX_TOKENS
-                .iter()
-                .find_map(|tok| before.strip_prefix(tok))
-            {
-                before = rest.trim();
+            for cue in CUES {
+                let Some(cue_pos) = clause.find(cue) else {
+                    continue;
+                };
+                let mut before = clause[..cue_pos].trim();
+                let after = clause[cue_pos + cue.len()..].to_ascii_lowercase();
+                if !CONCRETE_MATERIALS.iter().any(|m| after.contains(m)) {
+                    continue;
+                }
+                if clause_has_third_party_subject(before)
+                    || DISALLOWED_BEFORE.iter().any(|bad| before.contains(bad))
+                {
+                    continue;
+                }
+                while let Some(rest) = COMPOSABLE_PREFIX_TOKENS
+                    .iter()
+                    .find_map(|tok| before.strip_prefix(tok))
+                {
+                    before = rest.trim();
+                }
+                if !before.is_empty() {
+                    continue;
+                }
+                return true;
             }
-            if !before.is_empty() {
-                continue;
-            }
-            return true;
         }
     }
     false
 }
 
-fn quote_attributes_preference_to_third_party(quote: Option<&str>, content: &str) -> bool {
-    let Some(q) = quote.map(str::trim).filter(|q| !q.is_empty()) else {
-        return false;
-    };
-    if !THIRD_PARTY_OR_SYSTEM.iter().any(|tp| q.contains(tp)) {
-        return false;
-    }
-    let content_lower = content.to_ascii_lowercase();
-    let is_material_pref =
-        CONCRETE_MATERIALS.iter().any(|m| content_lower.contains(m)) || content.contains("默认");
-    !q.split(['，', ',', '。', '；', ';', '！', '!', '？', '?'])
-        .map(str::trim)
-        .filter(|clause| {
-            !clause.is_empty() && !THIRD_PARTY_OR_SYSTEM.iter().any(|tp| clause.contains(tp))
-        })
-        .any(|clause| {
-            if is_material_pref {
-                has_self_default_material_cue(clause)
-                    || (["我", "咱们", "工坊", "店里"]
-                        .iter()
-                        .any(|s| clause.contains(s))
-                        && CONCRETE_MATERIALS
-                            .iter()
-                            .any(|m| clause.to_ascii_lowercase().contains(m)))
-            } else {
-                [
-                    "我",
-                    "咱们",
-                    "叫我",
-                    "称呼我",
-                    "回答",
-                    "说话",
-                    "回复",
-                    "少说",
-                    "简短",
-                ]
-                .iter()
-                .any(|s| clause.contains(s))
+fn content_governed_by_third_party(content: &str) -> bool {
+    let mut saw_clause = false;
+    for sentence in content.split(['。', '；', ';', '！', '!', '？', '?', '\n']) {
+        let mut active_third_party = false;
+        for clause in sentence.split(['，', ',']) {
+            let clause = clause.trim();
+            if clause.is_empty() {
+                continue;
             }
-        })
+            saw_clause = true;
+            if clause_has_third_party_subject(clause) {
+                active_third_party = true;
+            } else if clause_has_explicit_self_subject(clause) {
+                active_third_party = false;
+            }
+            if !active_third_party {
+                return false;
+            }
+        }
+    }
+    saw_clause
+}
+
+fn utterance_supports_self_preference(utterance: &str, norm_quote: &str, content: &str) -> bool {
+    struct ClauseSpan<'a> {
+        start: usize,
+        end: usize,
+        raw: &'a str,
+        third_party: bool,
+    }
+
+    let mut full_sig = String::new();
+    let mut spans = Vec::new();
+    for sentence in utterance.split(['。', '；', ';', '！', '!', '？', '?', '\n']) {
+        let mut active_third_party = false;
+        for clause in sentence.split(['，', ',']) {
+            let clause = clause.trim();
+            if clause.is_empty() {
+                continue;
+            }
+            if clause_has_third_party_subject(clause) {
+                active_third_party = true;
+            } else if clause_has_explicit_self_subject(clause) {
+                active_third_party = false;
+            }
+            let sig = significant_quote(clause);
+            if sig.is_empty() {
+                continue;
+            }
+            let start = full_sig.len();
+            full_sig.push_str(&sig);
+            let end = full_sig.len();
+            spans.push(ClauseSpan {
+                start,
+                end,
+                raw: clause,
+                third_party: active_third_party,
+            });
+        }
+    }
+
+    let content_lower = content.to_ascii_lowercase();
+    let content_materials: Vec<&str> = CONCRETE_MATERIALS
+        .iter()
+        .copied()
+        .filter(|m| content_lower.contains(m))
+        .collect();
+
+    for (match_start, _) in full_sig.match_indices(norm_quote) {
+        let match_end = match_start + norm_quote.len();
+        let overlapping: Vec<&ClauseSpan<'_>> = spans
+            .iter()
+            .filter(|s| s.end > match_start && s.start < match_end)
+            .collect();
+        let self_clauses: Vec<&ClauseSpan<'_>> = overlapping
+            .iter()
+            .copied()
+            .filter(|s| !s.third_party)
+            .collect();
+        if self_clauses.is_empty() {
+            continue;
+        }
+        let mixed_with_third_party = overlapping.iter().any(|s| s.third_party);
+        if mixed_with_third_party && !content_materials.is_empty() {
+            let material_in_self = self_clauses.iter().any(|s| {
+                let lower = s.raw.to_ascii_lowercase();
+                content_materials.iter().any(|m| lower.contains(m))
+            });
+            if !material_in_self {
+                continue;
+            }
+        }
+        return true;
+    }
+    false
+}
+
+fn preference_attributed_to_third_party(
+    content: &str,
+    quote: Option<&str>,
+    user_utterances: &[String],
+) -> bool {
+    if content_governed_by_third_party(content) {
+        return true;
+    }
+    let Some(norm_quote) = quote.map(significant_quote) else {
+        return true;
+    };
+    if norm_quote.chars().count() < MIN_QUOTE_CHARS {
+        return true;
+    }
+    !user_utterances
+        .iter()
+        .any(|u| utterance_supports_self_preference(u, &norm_quote, content))
 }
 
 pub(crate) fn classify_preference_slot(text: &str) -> Option<&'static str> {
@@ -530,7 +773,8 @@ fn significant_quote(text: &str) -> String {
     super::retrieve::significant(text).into_iter().collect()
 }
 
-/// Extract normalized user-only non-sensitive utterances from session history.
+/// Extract raw user-only non-sensitive utterances from session history (keeping clause punctuation
+/// so quote verification can resolve cross-comma subject inheritance in context).
 /// Assistant messages, tool calls/results, and private/sensitive lines are excluded so
 /// ungrounded model claims or assistant-only suggestions can never pass quote verification.
 fn user_quote_corpus(history: &[ChatMessage]) -> Vec<String> {
@@ -544,8 +788,8 @@ fn user_quote_corpus(history: &[ChatMessage]) -> Vec<String> {
         })
         .filter_map(|m| m.content.as_deref().map(str::trim))
         .filter(|content| !content.is_empty() && !crate::memory::private_content(content))
-        .map(significant_quote)
-        .filter(|normalized| !normalized.is_empty())
+        .filter(|content| !significant_quote(content).is_empty())
+        .map(str::to_owned)
         .collect()
 }
 
@@ -558,7 +802,7 @@ fn quote_matches_user(quote: Option<&str>, user_quotes: &[String]) -> bool {
     }
     user_quotes
         .iter()
-        .any(|utterance| utterance.contains(&norm))
+        .any(|utterance| significant_quote(utterance).contains(&norm))
 }
 
 /// An existing record shown to the extractor under a short number (its id never leaves the host).
@@ -663,8 +907,7 @@ fn parse_operations(
             }
             (Some(Category::Preference), Some(content))
                 if !content.is_empty()
-                    && (THIRD_PARTY_OR_SYSTEM.iter().any(|tp| content.contains(tp))
-                        || quote_attributes_preference_to_third_party(quote, content)) =>
+                    && preference_attributed_to_third_party(content, quote, user_quotes) =>
             {
                 skipped.push(skip(op, "third_party_subject"));
             }

@@ -519,13 +519,127 @@ pub enum DeviceRequest {
         alert: moss_xiaozhi_proto::ServerMessage,
         reason: String,
     },
-    /// 桌面端交互操作确认包装：从入队起按统一 `deadline` 计时，下发前复核取消与授权，并区分「未下发」与「结果未知」。
+    /// 桌面端交互操作确认包装：从入队起按统一 `deadline` 计时，下发前与底层写出前复核取消与授权，并区分「未下发」与「结果未知」。
     Confirmed {
         inner: Box<DeviceRequest>,
         deadline: tokio::time::Instant,
-        dispatched: Arc<std::sync::atomic::AtomicBool>,
+        state: Arc<ConfirmedWriteState>,
         ack: tokio::sync::oneshot::Sender<Result<DeviceDelivery, String>>,
     },
+}
+
+const WRITE_STATE_OPEN: u8 = 0;
+const WRITE_STATE_DISPATCHED: u8 = 1;
+const WRITE_STATE_CANCELLED: u8 = 2;
+
+/// 确认式设备请求的原子状态机：通过单一 `AtomicU8` 的 CAS 将 `OPEN -> DISPATCHED` 与 `OPEN -> CANCELLED` 互斥化，
+/// 消除「调用方超时判未下发」与「写协程随后写套接字」之间的竞态窗口。
+#[derive(Debug, Default)]
+pub struct ConfirmedWriteState(std::sync::atomic::AtomicU8);
+
+impl ConfirmedWriteState {
+    pub(crate) fn new() -> Arc<Self> {
+        Arc::new(Self(std::sync::atomic::AtomicU8::new(WRITE_STATE_OPEN)))
+    }
+
+    pub(crate) fn is_cancelled(&self) -> bool {
+        self.0.load(std::sync::atomic::Ordering::Acquire) == WRITE_STATE_CANCELLED
+    }
+
+    pub(crate) fn was_dispatched(&self) -> bool {
+        self.0.load(std::sync::atomic::Ordering::Acquire) == WRITE_STATE_DISPATCHED
+    }
+
+    /// 原子取消请求并返回此前是否已有业务载荷下发到连接。
+    pub(crate) fn cancel_and_was_dispatched(&self) -> bool {
+        loop {
+            match self.0.load(std::sync::atomic::Ordering::Acquire) {
+                WRITE_STATE_DISPATCHED => return true,
+                WRITE_STATE_CANCELLED => return false,
+                cur => {
+                    if self
+                        .0
+                        .compare_exchange_weak(
+                            cur,
+                            WRITE_STATE_CANCELLED,
+                            std::sync::atomic::Ordering::AcqRel,
+                            std::sync::atomic::Ordering::Acquire,
+                        )
+                        .is_ok()
+                    {
+                        return false;
+                    }
+                }
+            }
+        }
+    }
+
+    fn try_claim_write(&self, marks_dispatched: bool) -> bool {
+        if !marks_dispatched {
+            return !self.is_cancelled();
+        }
+        loop {
+            match self.0.load(std::sync::atomic::Ordering::Acquire) {
+                WRITE_STATE_CANCELLED => return false,
+                WRITE_STATE_DISPATCHED => return true,
+                cur => {
+                    if self
+                        .0
+                        .compare_exchange_weak(
+                            cur,
+                            WRITE_STATE_DISPATCHED,
+                            std::sync::atomic::Ordering::AcqRel,
+                            std::sync::atomic::Ordering::Acquire,
+                        )
+                        .is_ok()
+                    {
+                        return true;
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// 贯穿会话与底层 MQTT 写协程的确认式写入门禁：在实际写套接字前原子核对未取消、未撤权且未超截止时间。
+#[derive(Clone)]
+pub(crate) struct ConfirmedWriteGuard {
+    pub deadline: tokio::time::Instant,
+    pub state: Arc<ConfirmedWriteState>,
+    pub permission: Arc<std::sync::atomic::AtomicBool>,
+    pub skipped_unsent: Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl ConfirmedWriteGuard {
+    pub(crate) fn can_write_now(&self) -> bool {
+        !self.state.is_cancelled()
+            && self.permission.load(std::sync::atomic::Ordering::Acquire)
+            && tokio::time::Instant::now() < self.deadline
+    }
+
+    pub(crate) fn was_dispatched(&self) -> bool {
+        self.state.was_dispatched()
+    }
+
+    pub(crate) fn try_begin_write(&self, marks_dispatched: bool) -> bool {
+        if !self.permission.load(std::sync::atomic::Ordering::Acquire)
+            || tokio::time::Instant::now() >= self.deadline
+        {
+            if !self.state.cancel_and_was_dispatched() {
+                self.skipped_unsent
+                    .store(true, std::sync::atomic::Ordering::Release);
+            }
+            return false;
+        }
+        if !self.state.try_claim_write(marks_dispatched) {
+            if !self.state.was_dispatched() {
+                self.skipped_unsent
+                    .store(true, std::sync::atomic::Ordering::Release);
+            }
+            return false;
+        }
+        true
+    }
 }
 
 /// 桌面端确认式设备操作的投递回执级别。
@@ -792,24 +906,42 @@ impl Shared {
         device_id: &str,
         request: DeviceRequest,
     ) -> Result<DeviceDelivery, String> {
+        struct CancelOnDrop {
+            state: Arc<ConfirmedWriteState>,
+            armed: bool,
+        }
+        impl Drop for CancelOnDrop {
+            fn drop(&mut self) {
+                if self.armed {
+                    let _ = self.state.cancel_and_was_dispatched();
+                }
+            }
+        }
         let deadline = tokio::time::Instant::now() + self.config.device_control_timeout;
-        let dispatched = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let state = ConfirmedWriteState::new();
+        let mut cancel_guard = CancelOnDrop {
+            state: state.clone(),
+            armed: true,
+        };
         let (ack_tx, ack_rx) = tokio::sync::oneshot::channel();
         self.send_device_request(
             device_id,
             DeviceRequest::Confirmed {
                 inner: Box::new(request),
                 deadline,
-                dispatched: dispatched.clone(),
+                state: state.clone(),
                 ack: ack_tx,
             },
         )?;
         let outer_wait = self.config.device_control_timeout + Duration::from_secs(2);
         match tokio::time::timeout(outer_wait, ack_rx).await {
-            Ok(Ok(Ok(delivery))) => Ok(delivery),
-            Ok(Ok(Err(err))) => Err(err),
+            Ok(Ok(res)) => {
+                cancel_guard.armed = false;
+                res
+            }
             Ok(Err(_)) | Err(_) => {
-                let sent = dispatched.load(std::sync::atomic::Ordering::Acquire);
+                let sent = state.cancel_and_was_dispatched();
+                cancel_guard.armed = false;
                 let still_online = self.active_session(device_id).is_some();
                 let tail = if still_online {
                     "当前会话尚未断开"

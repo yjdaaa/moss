@@ -47,6 +47,28 @@ impl Link {
         }
     }
 
+    pub(crate) async fn send_text_guarded(
+        &mut self,
+        text: &str,
+        guard: Option<(crate::ConfirmedWriteGuard, bool)>,
+    ) -> Result<bool, axum::Error> {
+        match self {
+            Self::Ws(socket) => {
+                if let Some((ref g, marks_dispatched)) = guard
+                    && !g.try_begin_write(marks_dispatched)
+                {
+                    return Ok(false);
+                }
+                socket.send(Message::Text(text.to_owned().into())).await?;
+                Ok(true)
+            }
+            Self::Mqtt(link) => match link.send_text_guarded(text, guard) {
+                Some(enqueued) => Ok(enqueued),
+                None => Err(closed()),
+            },
+        }
+    }
+
     /// 常连模式（MQTT）。
     pub(crate) fn is_mqtt(&self) -> bool {
         matches!(self, Self::Mqtt(_))

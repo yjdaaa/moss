@@ -502,16 +502,18 @@ export function screenPackDeviceView(device) {
   return { state, text, tone, canQuickPack, quickLabel };
 }
 
-function resolveScreenDeliveryMode(delivery, mcpSupported = false) {
+function resolveScreenDeliveryMode(delivery, canConfirmByMcp = false) {
   if (delivery === "queued" || delivery === "confirmed" || delivery === "sent") {
     return delivery;
   }
-  return mcpSupported ? "confirmed" : "sent";
+  return canConfirmByMcp ? "confirmed" : "sent";
 }
 
 /** 按后端返回的投递级别与设备固件能力生成雕刻预览投送提示（区分「设备已确认」「已发送」与「对话中暂存」）。 */
 export function formatPreviewDeliveryNotice(delivery, controls) {
-  const mode = resolveScreenDeliveryMode(delivery, Boolean(controls?.mcpSupported));
+  const canConfirmImage =
+    Boolean(controls?.mcpSupported) && controls?.screenMonochrome !== true;
+  const mode = resolveScreenDeliveryMode(delivery, canConfirmImage);
   if (mode === "queued") {
     return "小智当前正在对话，预览文字卡已暂存，待本轮播完后自动发送";
   }
@@ -530,7 +532,7 @@ export function formatSceneDeliveryNotice(
   delivery,
   { deviceTitle = "小智", sceneTitle = "", onlinePackReady = false, mcpSupported = false } = {},
 ) {
-  const mode = resolveScreenDeliveryMode(delivery, mcpSupported);
+  const mode = resolveScreenDeliveryMode(delivery, !onlinePackReady && mcpSupported);
   if (mode === "queued") {
     return `${deviceTitle} 当前正在对话，试看文字卡已暂存，待本轮播完后自动发送`;
   }

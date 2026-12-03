@@ -2369,7 +2369,7 @@ fn confirmed_control_tracks_enqueue_deadline_never_dispatches_after_timeout_or_c
             .any(|s| s.device_id == DEVICE && s.device_tools_ready)
     });
 
-    let dispatched_flag = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let write_state = crate::ConfirmedWriteState::new();
     let (ack_tx, ack_rx) = tokio::sync::oneshot::channel();
     server
         .shared
@@ -2378,7 +2378,7 @@ fn confirmed_control_tracks_enqueue_deadline_never_dispatches_after_timeout_or_c
             crate::DeviceRequest::Confirmed {
                 inner: Box::new(crate::DeviceRequest::Reboot),
                 deadline: tokio::time::Instant::now() + Duration::from_secs(5),
-                dispatched: dispatched_flag.clone(),
+                state: write_state.clone(),
                 ack: ack_tx,
             },
         )
@@ -2407,7 +2407,7 @@ fn confirmed_control_tracks_enqueue_deadline_never_dispatches_after_timeout_or_c
         .expect("正常调音量成功");
     assert_eq!(delivery, crate::DeviceDelivery::Confirmed);
     assert!(
-        !dispatched_flag.load(std::sync::atomic::Ordering::Acquire),
+        !write_state.was_dispatched(),
         "被取消的 Reboot 不得标记为已下发"
     );
     let mut dev2 = verify_next.join().unwrap();
@@ -2679,8 +2679,8 @@ fn screen_preview_delivery_requires_matching_ws_pong_distinguishes_sent_vs_confi
         .commander()
         .unwrap()
         .push_preview_confirmed(DEVICE, None, "在途结束即刻补发", None)
-        .expect("确认期间本轮结束应即刻补发并返回 Confirmed");
-    assert_eq!(race_delivery, crate::DeviceDelivery::Confirmed);
+        .expect("确认期间本轮结束应即刻补发并返回 Sent");
+    assert_eq!(race_delivery, crate::DeviceDelivery::Sent);
     let _mcp_dev = race_responder.join().unwrap();
     server.stop();
 
@@ -2747,4 +2747,228 @@ fn screen_preview_delivery_requires_matching_ws_pong_distinguishes_sent_vs_confi
     assert_eq!(lazy_delivery, crate::DeviceDelivery::Confirmed);
     let _lazy_dev = lazy_responder.join().unwrap();
     lazy_server.stop();
+}
+
+/// 第 2 轮回归（原#6 补漏 + 新#5）：
+/// 1) 已声明 `features.mcp = true` 的 WebSocket 彩屏设备：即使 `initialize` 耗时 650ms（> 400ms），
+///    仍等待完整握手并走 `self.screen.preview_image` 返回 `Confirmed`，绝不提前降级为文字卡；
+/// 2) 启用 MCP 的设备执行 `ShowScene`（发送 `ServerMessage::Llm` 后仅靠 `ping` 探活）：返回 `Sent` 而非 `Confirmed`；
+/// 3) 忙碌中暂存 `pending_oled_preview` 后，若本轮无任何语音合成输出（空回复 / 静默结束），对话结束当刻仍自动排空补发预览卡。
+#[test]
+fn ws_mcp_color_preview_waits_past_400ms_show_scene_reports_sent_and_silent_turn_flushes_oled_card()
+{
+    struct HoldSilentLlm(Arc<tokio::sync::Notify>);
+    impl Llm for HoldSilentLlm {
+        fn chat<'a>(
+            &'a self,
+            _: &'a [ChatMessage],
+            _: &'a [ToolSpec],
+            _: tokio::sync::mpsc::UnboundedSender<String>,
+        ) -> BoxFuture<'a, Result<LlmReply, ProviderError>> {
+            Box::pin(async move {
+                self.0.notified().await;
+                Ok(LlmReply {
+                    text: String::new(),
+                    tool_calls: Vec::new(),
+                    usage: None,
+                })
+            })
+        }
+    }
+
+    // 1) WebSocket（mcp = true）慢握手彩屏（650ms > 400ms）不降级 + ShowScene 返回 Sent
+    let (ws_server, ws_reg) = start();
+    *ws_reg.hardware_prefs.lock().unwrap() = Some(HardwarePrefs {
+        screen_pack: Some(crate::screen_pack::pack_marker(
+            crate::ScreenCardStyle::MossHud,
+        )),
+        ..HardwarePrefs::default()
+    });
+    let mut ws_dev = allowed_device_with(&ws_server, &ws_reg, 1, true);
+    let png_2x2 = {
+        let mut buf = Vec::new();
+        let img = image::RgbaImage::from_pixel(2, 2, image::Rgba([0, 200, 120, 255]));
+        img.write_to(&mut std::io::Cursor::new(&mut buf), image::ImageFormat::Png)
+            .unwrap();
+        buf
+    };
+    let ws_responder = std::thread::spawn(move || {
+        let init = read_mcp(&mut ws_dev);
+        assert_eq!(init["method"], "initialize");
+        // 模拟彩屏设备初始化耗时 650ms（超过旧逻辑的 400ms 宽限，但在 3s 控制超时内）
+        std::thread::sleep(Duration::from_millis(650));
+        reply_mcp(
+            &mut ws_dev,
+            &init["id"],
+            serde_json::json!({"protocolVersion": "2024-11-05", "capabilities": {"tools": {}}}),
+        );
+        assert_eq!(read_mcp(&mut ws_dev)["method"], "notifications/initialized");
+        let list = read_mcp(&mut ws_dev);
+        assert_eq!(list["method"], "tools/list");
+        reply_mcp(
+            &mut ws_dev,
+            &list["id"],
+            serde_json::json!({
+                "tools": [
+                    {"name": "self.screen.get_info", "description": "屏幕信息", "inputSchema": {"type": "object"}},
+                    {"name": "self.screen.preview_image", "description": "预览图", "inputSchema": {"type": "object"}}
+                ]
+            }),
+        );
+        // 可能先收到 get_info，也可能紧接着收到 preview_image：按顺序应答直到拿到 preview_image
+        loop {
+            let msg = read_json(&mut ws_dev);
+            assert_ne!(
+                msg["type"], "alert",
+                "已声明 MCP 的 WebSocket 彩屏在 650ms 内完成握手，绝不能提前降级为文字 alert：{msg}"
+            );
+            if msg["type"] != "mcp" {
+                continue;
+            }
+            let payload = &msg["payload"];
+            if payload["params"]["name"] == "self.screen.get_info" {
+                reply_mcp(
+                    &mut ws_dev,
+                    &payload["id"],
+                    serde_json::json!({"content": [{"type": "text", "text": "{\"width\":240,\"height\":240,\"monochrome\":false}"}]}),
+                );
+            } else if payload["params"]["name"] == "self.screen.preview_image" {
+                reply_mcp(
+                    &mut ws_dev,
+                    &payload["id"],
+                    serde_json::json!({"content": [{"type": "text", "text": "true"}]}),
+                );
+                break;
+            }
+        }
+        ws_dev
+    });
+    let ws_color_delivery = ws_server
+        .commander()
+        .unwrap()
+        .push_preview_confirmed(DEVICE, Some(&png_2x2), "慢握手彩屏图片预览", None)
+        .expect("650ms 内完成握手的 WebSocket 彩屏应走图片预览并返回 Confirmed");
+    assert_eq!(ws_color_delivery, crate::DeviceDelivery::Confirmed);
+    let mut ws_dev = ws_responder.join().unwrap();
+
+    // 2) 同台 MCP 设备（已启用画风包）调用 push_scene_confirmed（走 ShowScene，发送 llm 场景名 + ping 探活）：返回 Sent 而非 Confirmed
+    let scene_responder = std::thread::spawn(move || {
+        let mut saw_llm = false;
+        loop {
+            let msg = read_json(&mut ws_dev);
+            if msg["type"] == "llm" && msg["emotion"] == "bot_listen" {
+                saw_llm = true;
+            } else if msg["type"] == "mcp" && msg["payload"]["method"] == "ping" {
+                reply_mcp(&mut ws_dev, &msg["payload"]["id"], serde_json::json!({}));
+                break;
+            }
+        }
+        assert!(saw_llm, "应先下发 llm 场景消息");
+        ws_dev
+    });
+    let scene_delivery = ws_server
+        .commander()
+        .unwrap()
+        .push_scene_confirmed(
+            DEVICE,
+            crate::BotPose::Listening,
+            Some(crate::ScreenCardStyle::GoggleBot),
+        )
+        .expect("ShowScene 投递成功");
+    assert_eq!(
+        scene_delivery,
+        crate::DeviceDelivery::Sent,
+        "无画风包工具时 ping 仅确认存活，ShowScene 应返回 Sent 而非 Confirmed"
+    );
+    let mut ws_dev = scene_responder.join().unwrap();
+    let _ = ws_dev.close(None);
+    ws_server.stop();
+
+    // 3) 忙碌中暂存 OLED 文字卡，随后本轮因空回复（无音频播出）直接结束 -> 必须当场排空补发 `[预览]` 卡片
+    let release_silent = Arc::new(tokio::sync::Notify::new());
+    let silent_conv = Conversation::new(
+        Arc::new(FakeAsr::default()),
+        Arc::new(HoldSilentLlm(release_silent.clone())),
+        Arc::new(FakeTts::default()),
+        Arc::new(NoTools),
+        ConversationSettings {
+            wait_cue: false,
+            ..ConversationSettings::default()
+        },
+    );
+    let reg = Arc::new(FakeRegistry::default());
+    reg.set(DEVICE, DeviceStatus::Allowed);
+    let silent_server = VoiceServer::start(
+        ServerConfig {
+            bind: IpAddr::V4(Ipv4Addr::LOCALHOST),
+            ws_port: 0,
+            http_port: 0,
+            mode: ServerMode::Chat,
+            conversation: Some(Arc::new(silent_conv)),
+            device_control_timeout: Duration::from_secs(2),
+            ..ServerConfig::default()
+        },
+        reg.clone(),
+    )
+    .unwrap();
+    let mut oled_dev = allowed_device_with(&silent_server, &reg, 1, true);
+    let init = read_mcp(&mut oled_dev);
+    reply_mcp(
+        &mut oled_dev,
+        &init["id"],
+        serde_json::json!({"capabilities": {}}),
+    );
+    assert_eq!(
+        read_mcp(&mut oled_dev)["method"],
+        "notifications/initialized"
+    );
+    let list = read_mcp(&mut oled_dev);
+    reply_mcp(&mut oled_dev, &list["id"], serde_json::json!({"tools": []}));
+    wait_until("OLED 设备工具表就绪", || {
+        silent_server
+            .active_device_sessions()
+            .iter()
+            .any(|s| s.device_id == DEVICE && s.device_tools_ready)
+    });
+
+    speak_manual(&mut oled_dev, 1, 260);
+    wait_until("进入 thinking", || {
+        silent_server
+            .active_device_sessions()
+            .iter()
+            .any(|s| s.device_id == DEVICE && s.state == "thinking")
+    });
+    let queue_responder = std::thread::spawn(move || {
+        loop {
+            let msg = read_json(&mut oled_dev);
+            if msg["type"] == "mcp" && msg["payload"]["method"] == "ping" {
+                reply_mcp(&mut oled_dev, &msg["payload"]["id"], serde_json::json!({}));
+                break;
+            }
+        }
+        oled_dev
+    });
+    let queued = silent_server
+        .commander()
+        .unwrap()
+        .push_preview_confirmed(DEVICE, None, "无音频轮补发预览卡", None)
+        .expect("思考中推屏返回 Queued");
+    assert_eq!(queued, crate::DeviceDelivery::Queued);
+    let mut oled_dev = queue_responder.join().unwrap();
+
+    // 放行空回复轮次（0 帧音频，不经过 stop_speaking），验证预览卡立即补发上屏
+    release_silent.notify_one();
+    let flushed = loop {
+        let v = read_json(&mut oled_dev);
+        if v["type"] == "stt"
+            && v["text"]
+                .as_str()
+                .is_some_and(|t| t.contains("无音频轮补发预览卡"))
+        {
+            break v;
+        }
+    };
+    assert_eq!(flushed["text"], "[预览] 无音频轮补发预览卡");
+    let _ = oled_dev.close(None);
+    silent_server.stop();
 }

@@ -62,6 +62,11 @@ pub(crate) enum LinkEvent {
 
 enum OutgoingItem {
     Packet(Vec<u8>),
+    GuardedPacket {
+        bytes: Vec<u8>,
+        guard: crate::ConfirmedWriteGuard,
+        marks_dispatched: bool,
+    },
     Flush(tokio::sync::oneshot::Sender<()>),
 }
 
@@ -114,15 +119,41 @@ impl MqttLink {
     }
 
     pub(crate) fn send_text(&self, text: &str) -> bool {
+        self.send_text_guarded(text, None) == Some(true)
+    }
+
+    pub(crate) fn send_text_guarded(
+        &self,
+        text: &str,
+        guard: Option<(crate::ConfirmedWriteGuard, bool)>,
+    ) -> Option<bool> {
         if self.writer_failed.load(Ordering::Acquire) {
-            return false;
+            return None;
         }
-        self.outgoing
-            .try_send(OutgoingItem::Packet(codec::publish(
-                &self.topic,
-                text.as_bytes(),
-            )))
-            .is_ok()
+        let bytes = codec::publish(&self.topic, text.as_bytes());
+        match guard {
+            Some((g, marks_dispatched)) => {
+                if !g.can_write_now() {
+                    if !g.state.cancel_and_was_dispatched() {
+                        g.skipped_unsent.store(true, Ordering::Release);
+                    }
+                    return Some(false);
+                }
+                self.outgoing
+                    .try_send(OutgoingItem::GuardedPacket {
+                        bytes,
+                        guard: g,
+                        marks_dispatched,
+                    })
+                    .ok()
+                    .map(|()| true)
+            }
+            None => self
+                .outgoing
+                .try_send(OutgoingItem::Packet(bytes))
+                .ok()
+                .map(|()| true),
+        }
     }
 
     /// 将刷写屏障排在当前已入队报文之后：底层 `writer_task` 把此前报文全部 `write_all` + `flush` 到 TCP 后通知调用方。
@@ -308,23 +339,7 @@ async fn handle(shared: Arc<Shared>, stream: TcpStream, peer: SocketAddr, hub: A
     let (out_tx, mut out_rx) = channel::<OutgoingItem>(OUTGOING_QUEUE_CAP);
     let writer_task = tokio::spawn(async move {
         while let Some(item) = out_rx.recv().await {
-            let ok = match item {
-                OutgoingItem::Packet(bytes) => {
-                    matches!(
-                        tokio::time::timeout(WRITE_TIMEOUT, writer.write_all(&bytes)).await,
-                        Ok(Ok(()))
-                    ) && writer.flush().await.is_ok()
-                }
-                OutgoingItem::Flush(ack) => {
-                    if writer.flush().await.is_ok() {
-                        let _ = ack.send(());
-                        true
-                    } else {
-                        false
-                    }
-                }
-            };
-            if !ok {
+            if !write_outgoing_item(&mut writer, item).await {
                 writer_reason
                     .lock()
                     .unwrap_or_else(|p| p.into_inner())
@@ -612,4 +627,122 @@ fn on_hello(ctx: &ReaderCtx, text: &str) {
     tokio::task::spawn_blocking(move || {
         registry.device_snapshot(&device, crate::SNAPSHOT_HELLO, &snapshot);
     });
+}
+
+async fn write_outgoing_item<W: tokio::io::AsyncWrite + Unpin>(
+    writer: &mut W,
+    item: OutgoingItem,
+) -> bool {
+    match item {
+        OutgoingItem::Packet(bytes) => {
+            matches!(
+                tokio::time::timeout(WRITE_TIMEOUT, writer.write_all(&bytes)).await,
+                Ok(Ok(()))
+            ) && writer.flush().await.is_ok()
+        }
+        OutgoingItem::GuardedPacket {
+            bytes,
+            guard,
+            marks_dispatched,
+        } => {
+            if !guard.try_begin_write(marks_dispatched) {
+                true
+            } else {
+                matches!(
+                    tokio::time::timeout(WRITE_TIMEOUT, writer.write_all(&bytes)).await,
+                    Ok(Ok(()))
+                ) && writer.flush().await.is_ok()
+            }
+        }
+        OutgoingItem::Flush(ack) => {
+            if writer.flush().await.is_ok() {
+                let _ = ack.send(());
+                true
+            } else {
+                false
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod writer_guard_tests {
+    use super::*;
+    use tokio::io::AsyncReadExt;
+
+    #[tokio::test]
+    async fn guarded_packet_skips_write_after_cancel_timeout_or_revoke_and_preserves_link() {
+        let (mut writer, mut reader) = tokio::io::duplex(1024);
+        let (out_tx, mut out_rx) = channel::<OutgoingItem>(8);
+
+        // 1) 入队时仍有效，但真正写出前调用方已超时取消 -> 绝不写出任何字节、不标记 dispatched
+        let state_cancelled = crate::ConfirmedWriteState::new();
+        let skipped_cancelled = Arc::new(AtomicBool::new(false));
+        out_tx
+            .try_send(OutgoingItem::GuardedPacket {
+                bytes: b"reboot-after-cancel".to_vec(),
+                guard: crate::ConfirmedWriteGuard {
+                    deadline: Instant::now() + Duration::from_secs(5),
+                    state: state_cancelled.clone(),
+                    permission: Arc::new(AtomicBool::new(true)),
+                    skipped_unsent: skipped_cancelled.clone(),
+                },
+                marks_dispatched: true,
+            })
+            .unwrap();
+        assert!(!state_cancelled.cancel_and_was_dispatched());
+
+        // 2) 入队后在队列里过了截止时刻 -> 绝不写出
+        let state_expired = crate::ConfirmedWriteState::new();
+        let skipped_expired = Arc::new(AtomicBool::new(false));
+        out_tx
+            .try_send(OutgoingItem::GuardedPacket {
+                bytes: b"volume-after-deadline".to_vec(),
+                guard: crate::ConfirmedWriteGuard {
+                    deadline: Instant::now() - Duration::from_millis(1),
+                    state: state_expired.clone(),
+                    permission: Arc::new(AtomicBool::new(true)),
+                    skipped_unsent: skipped_expired.clone(),
+                },
+                marks_dispatched: true,
+            })
+            .unwrap();
+
+        // 3) 正常未过期且有效的指令 -> 正常写出并原子置位 DISPATCHED
+        let state_ok = crate::ConfirmedWriteState::new();
+        out_tx
+            .try_send(OutgoingItem::GuardedPacket {
+                bytes: b"valid-command".to_vec(),
+                guard: crate::ConfirmedWriteGuard {
+                    deadline: Instant::now() + Duration::from_secs(5),
+                    state: state_ok.clone(),
+                    permission: Arc::new(AtomicBool::new(true)),
+                    skipped_unsent: Arc::new(AtomicBool::new(false)),
+                },
+                marks_dispatched: true,
+            })
+            .unwrap();
+        drop(out_tx);
+
+        while let Some(item) = out_rx.recv().await {
+            assert!(write_outgoing_item(&mut writer, item).await);
+        }
+        drop(writer);
+
+        let mut wire = Vec::new();
+        reader.read_to_end(&mut wire).await.unwrap();
+        assert_eq!(
+            wire, b"valid-command",
+            "过期或取消的包不得有任何字节写入底层套接字"
+        );
+        assert!(!state_cancelled.was_dispatched());
+        assert!(skipped_cancelled.load(Ordering::Acquire));
+        assert!(!state_expired.was_dispatched());
+        assert!(skipped_expired.load(Ordering::Acquire));
+        assert!(state_ok.was_dispatched());
+        assert!(
+            state_ok.cancel_and_was_dispatched(),
+            "已进入 DISPATCHED 后晚到的取消必须如实观测到已下发"
+        );
+    }
 }
