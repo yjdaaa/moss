@@ -347,7 +347,6 @@ fn is_pure_boilerplate_summary(summary: &str) -> bool {
         "拒绝闲聊",
         "拒绝回答",
         "超出职责",
-        "职责范围",
         "不在职能",
         "不在职责",
         "非加工问题",
@@ -371,12 +370,6 @@ fn is_pure_boilerplate_summary(summary: &str) -> bool {
         "助手回应",
         "助手介绍",
         "助手指出",
-        "暂无长期偏好",
-        "暂无用户偏好",
-        "暂无有效偏好",
-        "没有长期偏好",
-        "未提及长期偏好",
-        "未发现有效偏好",
     ];
     const PURE_QUERY_LEADS: &[&str] = &[
         "用户询问",
@@ -392,6 +385,14 @@ fn is_pure_boilerplate_summary(summary: &str) -> bool {
     const SCOPED_ROLE_PREFIXES: &[&str] =
         &["仅处理", "只处理", "仅负责", "只负责", "仅回答", "只回答"];
     const SCOPED_ROLE_TARGETS: &[&str] = &["加工", "激光", "雕刻", "数控", "事务", "职责", "范围"];
+    const NO_USER_FACTS: &[&str] = &[
+        "暂无长期偏好",
+        "暂无用户偏好",
+        "暂无有效偏好",
+        "没有长期偏好",
+        "未提及长期偏好",
+        "未发现有效偏好",
+    ];
     const USER_RULE_OR_FACT_GUARDS: &[&str] = &[
         "请",
         "不要",
@@ -451,28 +452,37 @@ fn is_pure_boilerplate_summary(summary: &str) -> bool {
                 continue;
             }
             saw_clause = true;
+            let is_pure_query_lead = PURE_QUERY_LEADS.iter().any(|lead| clause.starts_with(lead))
+                && !clause.chars().any(|c| c.is_ascii_digit());
             let is_self_intro = ["我是小智", "我是MOSS", "我是激光"]
                 .iter()
-                .any(|s| clause.contains(s));
+                .any(|s| clause.starts_with(s));
             if USER_RULE_OR_FACT_GUARDS.iter().any(|g| clause.contains(g))
                 || (!is_self_intro && clause.contains('我'))
             {
                 return false;
             }
-            let matches_direct = DIRECT_BOILERPLATE_CUES
-                .iter()
-                .any(|cue| clause.contains(cue));
-            let matches_scoped_role = SCOPED_ROLE_PREFIXES.iter().any(|p| clause.contains(p))
+            // A user asking an unrelated question may accompany an assistant refusal.
+            // Other statements about the user must never justify clearing the summary.
+            if is_pure_query_lead {
+                continue;
+            }
+            if (clause.contains("用户") || clause.contains("本人"))
+                && !NO_USER_FACTS.contains(&clause)
+            {
+                return false;
+            }
+            let matches_direct = NO_USER_FACTS.contains(&clause)
+                || DIRECT_BOILERPLATE_CUES
+                    .iter()
+                    .any(|cue| clause.contains(cue));
+            let role = clause.strip_prefix('你').unwrap_or(clause);
+            let matches_scoped_role = SCOPED_ROLE_PREFIXES.iter().any(|p| role.starts_with(p))
                 && SCOPED_ROLE_TARGETS.iter().any(|t| clause.contains(t));
-            if matches_direct || matches_scoped_role {
+            if matches_direct {
                 sentence_has_boilerplate = true;
-            } else {
-                let is_pure_query_lead =
-                    PURE_QUERY_LEADS.iter().any(|lead| clause.starts_with(lead))
-                        && !clause.chars().any(|c| c.is_ascii_digit());
-                if !is_pure_query_lead {
-                    return false;
-                }
+            } else if !matches_scoped_role {
+                return false;
             }
         }
         if saw_clause {
@@ -719,6 +729,9 @@ mod tests {
             "请只回答中文。",
             "只回答结论。",
             "不要废话",
+            "用户仅负责激光雕刻。",
+            "用户的职责范围是激光加工。",
+            "仅负责激光雕刻。",
         ] {
             let updated = service
                 .edit("device-a", rev, valid_summary)

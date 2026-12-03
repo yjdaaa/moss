@@ -571,20 +571,33 @@ fn utterance_supports_self_preference(utterance: &str, norm_quote: &str, content
                 .map(|s| significant_quote(&normalize_attribution_text(s.raw)))
                 .collect();
             let self_sigs: Vec<String> = self_norm.iter().map(|s| significant_quote(s)).collect();
+            let exact_core: String = core_chars.iter().collect();
+            if core_chars.len() >= 2
+                && tp_sigs.iter().any(|s| s.contains(&exact_core))
+                && !self_sigs.iter().any(|s| s.contains(&exact_core))
+            {
+                continue;
+            }
 
-            let all_materials_in_self = specific_materials.iter().all(|m| {
-                !overlap_norm.iter().any(|c| c.contains(m))
-                    || self_norm.iter().any(|c| c.contains(m))
-            });
-            let overlap_nums: Vec<Vec<String>> = overlap_norm
+            let quoted_materials = specific_materials
                 .iter()
-                .map(|c| extract_ascii_numbers(c))
-                .collect();
-            let self_nums: Vec<Vec<String>> =
-                self_norm.iter().map(|c| extract_ascii_numbers(c)).collect();
-            let all_numbers_in_self = content_numbers.iter().all(|num| {
-                !overlap_nums.iter().any(|ns| ns.contains(num))
-                    || self_nums.iter().any(|ns| ns.contains(num))
+                .copied()
+                .filter(|m| overlap_norm.iter().any(|c| c.contains(m)))
+                .collect::<Vec<_>>();
+            let quoted_numbers = content_numbers
+                .iter()
+                .filter(|num| {
+                    overlap_norm
+                        .iter()
+                        .any(|c| extract_ascii_numbers(c).contains(num))
+                })
+                .collect::<Vec<_>>();
+            // A material and its thickness must be supported together by the speaker.
+            // Separate matches could combine two of their facts into someone else's.
+            let details_belong_to_self = self_norm.iter().any(|clause| {
+                let numbers = extract_ascii_numbers(clause);
+                quoted_materials.iter().all(|m| clause.contains(m))
+                    && quoted_numbers.iter().all(|num| numbers.contains(num))
             });
             let core_belongs_to_self = match core_chars.len() {
                 0 => false,
@@ -610,7 +623,7 @@ fn utterance_supports_self_preference(utterance: &str, norm_quote: &str, content
                     !exclusive_to_tp && any_in_self
                 }
             };
-            if !all_materials_in_self || !all_numbers_in_self || !core_belongs_to_self {
+            if !details_belong_to_self || !core_belongs_to_self {
                 continue;
             }
         }
@@ -674,7 +687,11 @@ fn preference_core_sig(content: &str) -> Vec<char> {
                     .any(|neg| c.contains(neg))
         })
         .collect();
-    let mut core = normalize_attribution_text(&kept_clauses.join(" "));
+    let mut core = if kept_clauses.is_empty() {
+        normalize_attribution_text(content)
+    } else {
+        normalize_attribution_text(&kept_clauses.join(" "))
+    };
     for frame in [
         "默认材料是",
         "默认材料",

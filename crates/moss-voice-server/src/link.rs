@@ -7,7 +7,7 @@ use axum::extract::ws::{Message, WebSocket};
 use crate::mqtt::MqttLink;
 
 pub(crate) enum Link {
-    Ws(WebSocket),
+    Ws(Option<WebSocket>),
     Mqtt(MqttLink),
 }
 
@@ -21,14 +21,16 @@ fn closed() -> axum::Error {
 impl Link {
     pub(crate) async fn recv(&mut self) -> Option<Result<Message, axum::Error>> {
         match self {
-            Self::Ws(socket) => socket.recv().await,
+            Self::Ws(Some(socket)) => socket.recv().await,
+            Self::Ws(None) => None,
             Self::Mqtt(link) => link.recv().await.map(Ok),
         }
     }
 
     pub(crate) async fn send(&mut self, message: Message) -> Result<(), axum::Error> {
         match self {
-            Self::Ws(socket) => socket.send(message).await,
+            Self::Ws(Some(socket)) => socket.send(message).await,
+            Self::Ws(None) => Err(closed()),
             Self::Mqtt(link) => match message {
                 Message::Text(text) => {
                     if link.send_text(text.as_str()) {
@@ -58,18 +60,26 @@ impl Link {
                     if !g.try_begin_write(marks_dispatched) {
                         return Ok(false);
                     }
+                    // A cancelled send can leave a frame buffered in the WebSocket. Keep
+                    // ownership here so teardown cannot flush it after a failed send.
+                    let mut sending = socket.take().ok_or_else(closed)?;
                     match tokio::time::timeout_at(
                         g.deadline,
-                        socket.send(Message::Text(text.to_owned().into())),
+                        sending.send(Message::Text(text.to_owned().into())),
                     )
                     .await
                     {
                         Ok(res) => res?,
                         Err(_) => return Err(closed()),
                     }
+                    *socket = Some(sending);
                     return Ok(true);
                 }
-                socket.send(Message::Text(text.to_owned().into())).await?;
+                socket
+                    .as_mut()
+                    .ok_or_else(closed)?
+                    .send(Message::Text(text.to_owned().into()))
+                    .await?;
                 Ok(true)
             }
             Self::Mqtt(link) => match link.send_text_guarded(text, guard) {
@@ -87,7 +97,7 @@ impl Link {
     /// 语音通道是否开着：WebSocket 连着就算开着；常连模式只在设备唤醒（发了 hello）后才开。
     pub(crate) fn audio_open(&self) -> bool {
         match self {
-            Self::Ws(_) => true,
+            Self::Ws(socket) => socket.is_some(),
             Self::Mqtt(link) => link.audio_open(),
         }
     }

@@ -322,7 +322,7 @@ async fn run(shared: Arc<Shared>, mut socket: WebSocket, identity: Identity) {
     });
     serve_session(
         shared,
-        crate::link::Link::Ws(socket),
+        crate::link::Link::Ws(Some(socket)),
         SessionStart {
             device_id,
             client_id,

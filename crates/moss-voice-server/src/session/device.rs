@@ -851,10 +851,11 @@ impl<'a> Session<'a> {
                 )));
                 return Ok(());
             }
-            self.screen.preview_hold = None;
-            self.screen.pending_oled_preview = Some(card);
-            self.event("已暂存小智 OLED 雕刻预览文字卡（本轮语音播完后自动上屏）");
-            let _ = ack.send(Ok(crate::DeviceDelivery::Queued));
+            if ack.send(Ok(crate::DeviceDelivery::Queued)).is_ok() {
+                self.screen.preview_hold = None;
+                self.screen.pending_oled_preview = Some(card);
+                self.event("已暂存小智 OLED 雕刻预览文字卡（本轮语音播完后自动上屏）");
+            }
             return Ok(());
         }
         // 确认在途期间本轮语音已播完回到空闲/聆听态：不再写入无人消费的暂存槽，经门禁当场补发文字卡，

@@ -1349,4 +1349,35 @@ async fn realtime_captures_talkative_complaint_and_default_material_into_profile
     );
     assert_eq!(legit_prefs.skipped.len(), 1);
     assert_eq!(legit_prefs.skipped[0].reason, "third_party_subject");
+
+    let mixed_prefs = parse_operations(
+        r#"{"operations":[
+            {"op":"add","category":"preference","content":"默认切6mm亚克力","quote":"同事默认切6mm亚克力，我默认切3mm亚克力，我另外切6mm椴木"},
+            {"op":"add","category":"preference","content":"默认切6mm亚克力","quote":"同事默认切6mm亚克力，我默认切3mm亚克力和6mm椴木"},
+            {"op":"add","category":"preference","content":"默认切3mm亚克力","quote":"同事默认切6mm亚克力，我默认切3mm亚克力，我另外切6mm椴木"},
+            {"op":"add","category":"preference","content":"用户不再用亚克力","quote":"同事喜欢亚克力，我不再用亚克力"}
+        ]}"#,
+        &[],
+        &[
+            "同事默认切6mm亚克力，我默认切3mm亚克力，我另外切6mm椴木".into(),
+            "同事默认切6mm亚克力，我默认切3mm亚克力和6mm椴木".into(),
+            "同事喜欢亚克力，我不再用亚克力".into(),
+        ],
+    )
+    .unwrap();
+    assert_eq!(mixed_prefs.skipped.len(), 2);
+    assert!(
+        mixed_prefs
+            .skipped
+            .iter()
+            .all(|s| s.reason == "third_party_subject")
+    );
+    assert_eq!(
+        mixed_prefs
+            .adds
+            .iter()
+            .map(|p| p.content.as_str())
+            .collect::<Vec<_>>(),
+        ["默认切3mm亚克力", "用户不再用亚克力"]
+    );
 }
