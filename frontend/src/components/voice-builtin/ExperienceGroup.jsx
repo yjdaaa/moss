@@ -235,17 +235,6 @@ export function ExperienceGroup({ builtin }) {
           </span>
         </label>
         <label className="voice-check voice-wide">
-          <input
-            type="checkbox"
-            checked={form.screen_preview_sync !== false}
-            onChange={(e) => update("screen_preview_sync", e.target.checked)}
-            id="voice-screen-preview-sync"
-          />
-          <span title="彩屏显示这次的刀路与实时进度，等电脑批准、完工、急停、听歌也有对应画面；单色 OLED 显示滚动参数卡；只生成预览时不推。画风在“设备 › 副屏预览”里选。">
-            开始雕刻后同步到小智屏幕
-          </span>
-        </label>
-        <label className="voice-check voice-wide">
           <input type="checkbox" checked={form.barge_in} onChange={(e) => update("barge_in", e.target.checked)} id="voice-barge-in" />
           <span title="须先在设备固件开启设备端回声消除并使用 realtime 模式；未消除的回声可能误打断。MOSS 不修改固件。">
             播报时可直接插话（需设备开启回声消除）

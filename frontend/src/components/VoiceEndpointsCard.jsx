@@ -5,7 +5,7 @@ import { showConfirm } from "../appDialog.js";
 import { voiceApi } from "../voiceApi.js";
 import { TOOL_RISK_LABELS, endpointLabel, endpointView, extraEndpointError, groupedTools, identityView, toolStatText, toolSwitchPayload } from "../voiceState.js";
 
-// 接入点与工具（内置语音技术书 NV8）：附加官方接入点、各接入点连接状态与身份（仅官方链路渲染，放在“设备”标签）；
+// 接入点与工具（内置语音技术书 NV8）：附加官方接入点、各接入点连接状态与身份（仅官方链路渲染；n213 起放在“服务”标签，紧挨主接入点“官方接入点”组，一处看状态、增删）；
 // 内置工具开关与调用统计（所有链路共用，n69 起放在“扩展”标签，紧挨第三方 MCP 工具，方便对照两者区别）。
 // 地址一律由后端脱敏后返回；新增时填写的完整地址只在本页内存中，提交后清空。
 
@@ -42,7 +42,7 @@ export function VoiceEndpointsCard({ mode, overview, busy, run }) {
 
   const connected = endpoints.filter((endpoint) => endpoint.connected).length;
   return (
-    <VoiceGroup id="endpoints" title="接入点状态" dirty={Boolean(extra.trim())} summary={endpoints.length ? `${connected} / ${endpoints.length} 已连接` : "未配置"} tone={endpoints.length && connected === endpoints.length ? "ok" : undefined}>
+    <VoiceGroup id="endpoints" title="接入点状态与附加接入点" dirty={Boolean(extra.trim())} summary={endpoints.length ? `${connected} / ${endpoints.length} 已连接` : "未配置"} tone={endpoints.length && connected === endpoints.length ? "ok" : undefined}>
       <div id="voice-endpoints-card" className="voice-stack">
       <p className="voice-muted">
         MOSS 作为工具提供方连接这些小智接入点，断线后自动重连。
@@ -60,7 +60,7 @@ export function VoiceEndpointsCard({ mode, overview, busy, run }) {
           <tbody>
             {endpoints.length === 0 ? (
               <tr>
-                <td colSpan={4} className="voice-muted">未配置接入点：在“服务”标签的“官方接入点”中填写</td>
+                <td colSpan={4} className="voice-muted">未配置接入点：在上面“官方接入点”中填写</td>
               </tr>
             ) : (
               endpoints.map((endpoint) => {

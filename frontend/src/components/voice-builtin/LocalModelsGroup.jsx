@@ -28,7 +28,7 @@ import {
   selectedVoices,
   voiceErrorText,
 } from "../../voiceState.js";
-import { restartEffect, TONE_CLASS, LAYA_HINT_CLASS, focusJevSwitch, LOCAL_MORE_REVEAL_EVENT, consumeLocalMoreReveal } from "./shared.js";
+import { restartEffect, TONE_CLASS, LAYA_HINT_CLASS, focusJevSwitch, focusMixSelect, LOCAL_MORE_REVEAL_EVENT, consumeLocalMoreReveal } from "./shared.js";
 import { useLocalGroup } from "./useLocalGroup.js";
 import { ColabBridgeSection } from "./ColabBridgeSection.jsx";
 import { LocalTtsSettings } from "./LocalTtsSettings.jsx";
@@ -87,26 +87,39 @@ export function LocalModelsGroup({ builtin }) {
   const jevRuntime = localJevRuntimeView(local.jev_runtime);
   const layaSetupLocked = modelLocked("laya-setup");
   const [ttsVoicesModalModel, setTtsVoicesModalModel] = useState(null);
-  const applyVoiceFromModal = async (targetModelId, speakerId, speakerItem) => {
+  // n213：弹窗里的「选用」与音色下拉都是即时保存，只写所选模型与音色，不改顶部“语音合成”用谁；
+  // 要让对话用本机合成，仍在顶部链路栏选用。
+  const saveVoice = async (targetModelId, speakerId, speakerItem = null) => {
     builtin.setBusy("local-save-本地合成音色");
     try {
-      const next = await voiceApi.localSave({
-        tts: true,
-        tts_model: targetModelId,
-        tts_speaker: Number(speakerId),
-      });
+      const next = await voiceApi.localSave({ tts_model: targetModelId, tts_speaker: Number(speakerId) });
       builtin.setStatus(next);
-      setDraft((prev) => ({
-        ...prev,
-        tts: true,
-        tts_model: targetModelId,
-        tts_speaker: String(speakerId),
-      }));
-      const text = `已选用 #${speakerId} ${speakerItem?.name || ""}（${speakerItem?.gender_label || ""}）· ${restartEffect(next)}`;
+      const saved = localSettingsForm(next?.local?.settings);
+      setDraft((prev) => ({ ...prev, tts_model: saved.tts_model, tts_speaker: saved.tts_speaker }));
+      const name = speakerItem ? ` ${speakerItem.name || ""}${speakerItem.gender_label ? `（${speakerItem.gender_label}）` : ""}` : "";
+      const usingLocal = Boolean(next?.local?.settings?.tts) && !next?.local?.settings?.managed_indextts;
+      const text = `已选用音色 #${speakerId}${name} · ${usingLocal ? restartEffect(next) : "顶部语音合成现在没用本机模型，要用请到上方选用"}`;
       setResult({ ok: true, text });
       return text;
     } finally {
       builtin.setBusy("");
+    }
+  };
+  const applyVoiceFromModal = (targetModelId, speakerId, speakerItem) => saveVoice(targetModelId, speakerId, speakerItem);
+  const pickSpeaker = async (value) => {
+    const speaker = Number(value);
+    if (!Number.isInteger(speaker) || speaker < 0 || (voices && speaker > voices.max)) {
+      setResult({ ok: false, text: `音色编号要填 0 ~ ${voices?.max ?? 0} 的整数` });
+      setDraft((prev) => ({ ...prev, tts_speaker: String(baseline.tts_speaker ?? "") }));
+      return;
+    }
+    if (speaker === Number(baseline.tts_speaker) && form.tts_model === baseline.tts_model) return;
+    setDraft((prev) => ({ ...prev, tts_speaker: String(speaker) }));
+    try {
+      await saveVoice(form.tts_model, speaker);
+    } catch (e) {
+      setDraft((prev) => ({ ...prev, tts_speaker: String(baseline.tts_speaker ?? "") }));
+      setResult({ ok: false, text: `选用音色失败：${voiceErrorText(e)}` });
     }
   };
   const pickFallbackTts = async (model) => {
@@ -160,20 +173,6 @@ export function LocalModelsGroup({ builtin }) {
       builtin.setBusy("");
     }
   };
-  const switchVadModel = (model) =>
-    saveVadPatch(
-      { vad: true, vad_model: model.id },
-      `local-vad-use-${model.id}`,
-      "engine",
-      (next) => `已将主判停切换为“${model.label}” · ${restartEffect(next)}`,
-    );
-  const switchVadToEnergy = () =>
-    saveVadPatch(
-      { vad: false },
-      "local-vad-use-energy",
-      "engine",
-      (next) => `已切换为内置能量判停（免下载） · ${restartEffect(next)}`,
-    );
   const toggleAddon = (item, checked) => {
     void saveVadPatch(
       { [item.kind]: checked },
@@ -202,6 +201,7 @@ export function LocalModelsGroup({ builtin }) {
     }
     if (activeOn) return selected?.installed ? `当前选用：${selected.label}` : `已选 ${selected?.label || "本地模型"}（未下载）`;
     if (item.kind === "vad") return "当前使用：内置能量判停（免下载）";
+    if (item.kind === "tts" && local.settings?.managed_indextts) return "顶部使用：本机声音克隆（IndexTTS）";
     if (item.kind === "tts" && fallbackTtsModel) return `顶部使用：云端（异常兜底：${fallbackTtsModel.label}）`;
     return "顶部使用：云端模型";
   };
@@ -332,13 +332,19 @@ export function LocalModelsGroup({ builtin }) {
                   <td>
                     <span className="voice-actions">
                       {canSwitchVad && (
-                        <button type="button" className="btn btn-ghost" disabled={modelLocked(model.id)} onClick={() => switchVadModel(model)} id={`voice-local-use-vad-${model.id}`}>
-                          切换使用
+                        <button
+                          type="button"
+                          className="voice-link-btn"
+                          onClick={() => focusMixSelect("vad")}
+                          title="拾音判停用哪个，只在本页顶部「当前语音链路」第 1 栏下拉里选"
+                          id={`voice-local-use-vad-${model.id}`}
+                        >
+                          去顶部选用
                         </button>
                       )}
                       {canSetFallback && (
-                        <button type="button" className="btn btn-ghost" disabled={modelLocked(model.id)} onClick={() => pickFallbackTts(model)} id={`voice-local-fallback-${model.id}`}>
-                          设为云端兜底
+                        <button type="button" className="btn btn-ghost" disabled={modelLocked(model.id)} onClick={() => pickFallbackTts(model)} id={`voice-local-fallback-${model.id}`} title="只在顶部语音合成用云端、云端出错时才用这个本地模型顶替；要直接改用本地合成，请在顶部链路栏第 5 栏选用">
+                          设为云端出错时备用
                         </button>
                       )}
                       {repairRuntime(model, view)}
@@ -399,7 +405,8 @@ export function LocalModelsGroup({ builtin }) {
             models={models}
             voices={voices}
             local={local}
-            onStatus={(next) => next && builtin.setStatus(next)}
+            onPickSpeaker={pickSpeaker}
+            speakerSaving={Boolean(busy)}
             onBrowse={() => {
               const target = models.find((m) => m.kind === "tts" && m.id === form.tts_model) || models.find((m) => m.kind === "tts");
               if (target) setTtsVoicesModalModel(target);
@@ -424,7 +431,11 @@ export function LocalModelsGroup({ builtin }) {
 
   return (
     <>
-      <SchemeCardsSection builtin={builtin} onApplied={syncDraftAfterSchemeApply} />
+      <SchemeCardsSection
+        builtin={builtin}
+        onApplied={syncDraftAfterSchemeApply}
+        downloadModel={(id) => modelAct(id, "下载模型", () => voiceApi.localDownload(id))}
+      />
       <VoiceGroup id="local-models" title="本地模型与音色" summary={on.length ? `已开启：${on.join("、")}` : "未开启"} dirty={groupDirty}>
       <div id="voice-local-models" className="voice-stack">
         {!local.helper_found && (
@@ -446,11 +457,11 @@ export function LocalModelsGroup({ builtin }) {
                 <button
                   type="button"
                   className="voice-link-btn"
-                  disabled={Boolean(busy)}
-                  onClick={switchVadToEnergy}
+                  onClick={() => focusMixSelect("vad")}
                   id="voice-local-vad-use-energy"
+                  title="想改用内置能量判停（免下载），到顶部链路栏第 1 栏下拉里选"
                 >
-                  改用内置能量判停
+                  去顶部改判停
                 </button>
               </>
             ) : null,
@@ -481,7 +492,7 @@ export function LocalModelsGroup({ builtin }) {
               </summary>
               <div className="voice-local-group" id="voice-local-group-vad-more">
                 {renderHead(layout.vadMore, "备选主判停引擎", false, "replace")}
-                <p className="voice-muted voice-role-note">下载后点行内「切换使用」即可替换上方主判停；平时保持推荐的 Silero VAD v6.2 即可。</p>
+                <p className="voice-muted voice-role-note">下载后到顶部链路栏第 1 栏下拉里选用；平时保持推荐的 Silero VAD v6.2 即可。</p>
                 {renderTable(layout.vadMore)}
               </div>
             </details>

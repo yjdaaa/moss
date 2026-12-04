@@ -1,8 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
-import { Play, Square, Upload, Trash2, Check } from "lucide-react";
+import { Play, Square } from "lucide-react";
 import { voiceApi } from "../../voiceApi.js";
-import { confirmRemoveCloneReference, confirmReplaceCloneReference, uploadLocalCloneReference } from "./cloneReference.js";
-import { useVoiceSurfaceVisible } from "../VoiceLayout.jsx";
+import { focusVoiceGroup, useVoiceSurfaceVisible } from "../VoiceLayout.jsx";
 import {
   QWEN3_TTS_1_7B_SPEED_OPTIONS,
   isAudioCppTtsModel,
@@ -16,26 +15,23 @@ import {
 /**
  * 5. 语音合成模型包下方的本地合成音色、离线克隆参考录音与语速（2026-11-25）。
  * - 多音色模型按名称下拉选择（读不到时退回编号框）；单音色模型隐藏音色栏（n129）；
- * - 离线声音克隆模型（`qwen3_tts_1_7b_clone`，n131）就近提供参考 WAV 上传、参考原话编辑与试听，不显示预设语言包弹窗；
+ * - 离线声音克隆模型（`qwen3_tts_1_7b_clone`，n131）只读显示参考录音并跳到「本机声音克隆」更换（n213：参考录音与原话只在那里编辑），不显示预设语言包弹窗；
+ * - 音色下拉改了立即保存（`onPickSpeaker`，与「试听选音色」弹窗里的选用一致，n213）；语速仍随组底“保存”；
  * - 不支持调语速的模型不显示语速框（n126）。
  */
-export function LocalTtsSettings({ form, update, models, voices, local = null, onStatus = null, onBrowse }) {
+export function LocalTtsSettings({ form, update, models, voices, local = null, onBrowse, onPickSpeaker = null, speakerSaving = false }) {
   const model = models.find((item) => item.kind === "tts" && item.id === form.tts_model) || null;
   const isCloneModel = isAudioCppTtsModel(model);
   const speedFixed = localTtsSpeedFixed(model);
   const cloneRef = local?.tts_clone_ref || null;
   const cloneConfigured = Boolean(cloneRef?.configured);
-  const savedCloneTranscript = String(cloneRef?.transcript || "");
+  const cloneTranscript = String(cloneRef?.transcript || "");
 
   const [catalog, setCatalog] = useState({ modelId: "", speakers: null });
   const [trial, setTrial] = useState({ state: "idle", text: "" });
-  const [cloneTranscript, setCloneTranscript] = useState(savedCloneTranscript);
-  const [cloneBusy, setCloneBusy] = useState("");
-  const [cloneNotice, setCloneNotice] = useState(null);
 
   const audioRef = useRef(null);
   const trialSeqRef = useRef(0);
-  const cloneFileRef = useRef(null);
 
   const stopAudio = useCallback(() => {
     if (audioRef.current) {
@@ -49,11 +45,6 @@ export function LocalTtsSettings({ form, update, models, voices, local = null, o
     }
   }, []);
   useEffect(() => () => stopAudio(), [stopAudio]);
-
-  // 后端参考录音代次或原话变化时同步输入框（含同名文件重传）
-  useEffect(() => {
-    setCloneTranscript(savedCloneTranscript);
-  }, [cloneConfigured, cloneRef?.generation, savedCloneTranscript]);
 
   // 换模型时读一次该模型的音色表（名称、性别、语种）；读不到就保留编号输入框
   const modelId = voices ? form.tts_model : "";
@@ -84,77 +75,20 @@ export function LocalTtsSettings({ form, update, models, voices, local = null, o
     if (!surfaceVisible) cancelPendingTrial();
   }, [surfaceVisible, cancelPendingTrial]);
 
-  // 切换合成模型时清空克隆操作提示；改音色或语速时仅重置上一次试听状态
-  useEffect(() => {
-    setCloneNotice(null);
-  }, [form.tts_model]);
-
+  // 改合成模型、音色或语速时重置上一次试听状态
   useEffect(() => {
     cancelPendingTrial();
   }, [form.tts_model, form.tts_speaker, form.tts_speed, cancelPendingTrial]);
 
   const speakers = catalog.modelId === modelId ? catalog.speakers : null;
   const groups = speakers ? localTtsSpeakerGroups(speakers, form.tts_speaker) : null;
-  const transcriptDirty = cloneConfigured && cloneTranscript.trim() !== savedCloneTranscript.trim();
-
-  const handleCloneUpload = async (event) => {
-    const file = event.target.files?.[0];
-    event.target.value = "";
-    if (!file || cloneBusy) return;
-    if (cloneConfigured && !(await confirmReplaceCloneReference(cloneRef.file_name, file.name))) return;
-    cancelPendingTrial();
-    setCloneBusy("uploading");
-    setCloneNotice(null);
-    try {
-      // 首次上传沿用已填原话，更换录音时交给本机语音识别。
-      const initialTranscript = !cloneConfigured ? cloneTranscript.trim() : "";
-      const res = await uploadLocalCloneReference(file, initialTranscript);
-      if (res?.status) onStatus?.(res.status);
-      setCloneTranscript(String(res?.tts_clone_ref?.transcript || ""));
-      setCloneNotice({ tone: "ok", text: res?.detail || "已保存参考录音" });
-    } catch (err) {
-      setCloneNotice({ tone: "bad", text: `上传失败：${voiceErrorText(err)}` });
-    } finally {
-      setCloneBusy("");
+  // 音色下拉改了立即保存（父组件写入后端并同步草稿），与「试听选音色」里的选用一致
+  const pickSpeaker = (value) => {
+    if (!onPickSpeaker) {
+      update("tts_speaker", value);
+      return;
     }
-  };
-
-  const handleSaveCloneTranscript = async () => {
-    if (!cloneConfigured || !transcriptDirty || cloneBusy) return;
-    cancelPendingTrial();
-    setCloneBusy("saving");
-    setCloneNotice(null);
-    try {
-      const res = await voiceApi.localTtsCloneManage({
-        action: "update_transcript",
-        transcript: cloneTranscript,
-      });
-      if (res?.status) onStatus?.(res.status);
-      setCloneTranscript(String(res?.tts_clone_ref?.transcript || ""));
-      setCloneNotice({ tone: "ok", text: res?.detail || "已更新参考原话" });
-    } catch (err) {
-      setCloneNotice({ tone: "bad", text: `保存失败：${voiceErrorText(err)}` });
-    } finally {
-      setCloneBusy("");
-    }
-  };
-
-  const handleClearClone = async () => {
-    if (!cloneConfigured || cloneBusy) return;
-    if (!(await confirmRemoveCloneReference(cloneRef.file_name))) return;
-    cancelPendingTrial();
-    setCloneBusy("clearing");
-    setCloneNotice(null);
-    try {
-      const res = await voiceApi.localTtsCloneManage({ action: "clear" });
-      if (res?.status) onStatus?.(res.status);
-      setCloneTranscript("");
-      setCloneNotice({ tone: "ok", text: res?.detail || "已移除参考录音" });
-    } catch (err) {
-      setCloneNotice({ tone: "bad", text: `移除失败：${voiceErrorText(err)}` });
-    } finally {
-      setCloneBusy("");
-    }
+    onPickSpeaker(value);
   };
 
   const tryVoice = async () => {
@@ -205,7 +139,7 @@ export function LocalTtsSettings({ form, update, models, voices, local = null, o
     : !model.installed
       ? "所选合成模型还没下载"
       : isCloneModel && !cloneConfigured
-        ? "先在上方上传一段 3 ~ 30 秒参考 WAV 录音"
+        ? "先在「本机声音克隆」上传一段 3 ~ 30 秒参考 WAV 录音"
         : localModelSettingsError({ ...form, mirror: "" }, models)
           ? "先改正音色或语速"
           : "";
@@ -224,88 +158,23 @@ export function LocalTtsSettings({ form, update, models, voices, local = null, o
   return (
     <div className="voice-form-grid" id="voice-local-tts-settings">
       {isCloneModel && (
-        <>
-          <div className="voice-wide" id="voice-local-clone-box">
-            <div className="voice-label-with-link">
-              <span>参考录音（3 ~ 30 秒清晰干声 WAV，须使用自有或获授权音频）</span>
-              <span className="voice-actions">
-                <input
-                  ref={cloneFileRef}
-                  type="file"
-                  accept=".wav,audio/wav,audio/x-wav"
-                  hidden
-                  onChange={handleCloneUpload}
-                  id="voice-local-clone-file"
-                />
-                <button
-                  type="button"
-                  className="btn btn-ghost voice-inline-btn"
-                  disabled={Boolean(cloneBusy)}
-                  onClick={() => cloneFileRef.current?.click()}
-                  id="voice-local-clone-upload-btn"
-                >
-                  <Upload size={13} />
-                  {cloneBusy === "uploading" ? "处理中…" : cloneConfigured ? "更换参考 WAV" : "上传参考 WAV"}
-                </button>
-                {cloneConfigured && (
-                  <button
-                    type="button"
-                    className="btn btn-ghost voice-inline-btn"
-                    disabled={Boolean(cloneBusy)}
-                    onClick={handleClearClone}
-                    id="voice-local-clone-clear-btn"
-                  >
-                    <Trash2 size={13} /> 移除
-                  </button>
-                )}
-              </span>
-            </div>
+        <div className="voice-wide" id="voice-local-clone-box">
+          <div className="voice-label-with-link">
             <small className="voice-muted" id="voice-local-clone-summary">
               {cloneConfigured
-                ? `当前参考录音：${cloneRef.file_name || "reference.wav"}（${Number(cloneRef.duration_secs || 0).toFixed(1)} 秒 · ${Math.round((Number(cloneRef.sample_rate) || 0) / 100) / 10} kHz · ${cloneRef.mode === "x_vector_only" ? "声纹模式" : "台词对齐模式"}）`
-                : "尚未上传：支持 16/24/32 位标准 WAV（≥ 16 kHz，≤ 7 MB），音频只留在本机电脑"}
+                ? `参考录音：${cloneRef.file_name || "reference.wav"}（在「本机声音克隆」里更换）`
+                : "参考录音：还没上传，请到「本机声音克隆」上传"}
             </small>
+            <button
+              type="button"
+              className="voice-link-btn"
+              onClick={() => focusVoiceGroup("managed-clone", "voice-group-managed-clone")}
+              id="voice-local-clone-goto"
+            >
+              去本机声音克隆
+            </button>
           </div>
-          <label className="voice-wide">
-            <span className="voice-label-with-link">
-              <span>参考录音原话（填准原话克隆最像；留空只提取声纹）</span>
-              {transcriptDirty && (
-                <button
-                  type="button"
-                  className="voice-link-btn"
-                  disabled={Boolean(cloneBusy)}
-                  onClick={handleSaveCloneTranscript}
-                  id="voice-local-clone-save-transcript"
-                >
-                  <Check size={12} /> {cloneBusy === "saving" ? "保存中…" : "保存原话"}
-                </button>
-              )}
-            </span>
-            <input
-              className="text-input"
-              value={cloneTranscript}
-              disabled={Boolean(cloneBusy)}
-              placeholder="上传 WAV 时若本机已安装本地语音识别会自动填入，也可手动输入或校对录音里说的那句话"
-              onChange={(e) => setCloneTranscript(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === "Enter" && !e.nativeEvent.isComposing && transcriptDirty) {
-                  e.preventDefault();
-                  handleSaveCloneTranscript();
-                }
-              }}
-              id="voice-local-clone-transcript"
-            />
-            {cloneNotice && (
-              <small
-                className={cloneNotice.tone === "bad" ? "voice-local-tts-trial-bad" : "voice-muted"}
-                id="voice-local-clone-notice"
-                role="status"
-              >
-                {cloneNotice.text}
-              </small>
-            )}
-          </label>
-        </>
+        </div>
       )}
       {voices && (
         <label>
@@ -316,7 +185,7 @@ export function LocalTtsSettings({ form, update, models, voices, local = null, o
             </button>
           </span>
           {groups ? (
-            <select className="text-input" value={String(form.tts_speaker)} onChange={(e) => update("tts_speaker", e.target.value)} id="voice-local-speaker">
+            <select className="text-input" value={String(form.tts_speaker)} disabled={speakerSaving} onChange={(e) => pickSpeaker(e.target.value)} id="voice-local-speaker">
               {groups.map((group) => (
                 <optgroup key={group.label} label={group.label}>
                   {group.options.map((option) => (
@@ -329,8 +198,22 @@ export function LocalTtsSettings({ form, update, models, voices, local = null, o
             </select>
           ) : (
             <>
-              <input className="text-input mono" inputMode="numeric" value={form.tts_speaker} onChange={(e) => update("tts_speaker", e.target.value)} id="voice-local-speaker" />
-              <small className="voice-muted">音色编号 0 ~ {voices.max}（默认 {voices.default}）</small>
+              <input
+                className="text-input mono"
+                inputMode="numeric"
+                value={form.tts_speaker}
+                disabled={speakerSaving}
+                onChange={(e) => update("tts_speaker", e.target.value)}
+                onBlur={(e) => pickSpeaker(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" && !e.nativeEvent.isComposing) {
+                    e.preventDefault();
+                    pickSpeaker(e.currentTarget.value);
+                  }
+                }}
+                id="voice-local-speaker"
+              />
+              <small className="voice-muted">音色编号 0 ~ {voices.max}（默认 {voices.default}），填好回车或点别处即保存</small>
             </>
           )}
         </label>
@@ -360,7 +243,7 @@ export function LocalTtsSettings({ form, update, models, voices, local = null, o
         <button
           type="button"
           className="btn btn-ghost voice-inline-btn"
-          disabled={Boolean(trialBlocked) || trial.state === "loading" || Boolean(cloneBusy)}
+          disabled={Boolean(trialBlocked) || trial.state === "loading"}
           title={trialBlocked || (isCloneModel ? "用当前参考录音和原话合成一句试听" : speedFixed ? "用当前（未保存的）音色合成一句试听" : "用当前（未保存的）音色和语速合成一句试听")}
           onClick={tryVoice}
           id="voice-local-tts-try"
@@ -377,10 +260,8 @@ export function LocalTtsSettings({ form, update, models, voices, local = null, o
           {trial.text ||
             trialBlocked ||
             (isCloneModel
-              ? transcriptDirty
-                ? "试听会直接用上方新改的原话；确认满意点“保存原话”即可让对话立即生效"
-                : "参考录音上传后已自动保存；切换合成模型后记得点下方“保存”"
-              : "试听不用先保存；要让对话和连贯试跑用上，改完点下方“保存”")}
+              ? "参考录音和原话上传、修改后已自动保存"
+              : "音色选好即保存；语速改完要点下方“保存”，试听不用先保存")}
         </small>
       </div>
     </div>

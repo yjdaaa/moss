@@ -6,7 +6,7 @@ import { comboActive, comboMissingModels, comboModelIds, comboPatch } from "./mo
 import { CHAIN_FIRST_AUDIO_HINT } from "./pipelineTest.js";
 
 export const SCHEME_LATENCY_STORAGE_KEY = "moss_voice_scheme_latency_v1";
-export const SCHEME_NEED_DOWNLOAD_TEXT = "请先点一键使用下载";
+export const SCHEME_NEED_DOWNLOAD_TEXT = "请先点「一键下载并使用」下载";
 /** 真机实测滑动窗口：保留最近 10 轮有效对话，取窗口内最慢一轮（最大值）作稳妥基准，随新对话动态更新。 */
 export const SCHEME_REAL_WINDOW = 10;
 /** 已处理轮次去重表容量（严格大于后端 `DiagnosticsLog::MAX_TIMINGS = 50`，防止旧轮次挤出后倒灌重复写盘）。 */
@@ -504,7 +504,9 @@ export function schemeCardView(scheme, status, opts = {}) {
   } else if (errorText) {
     primaryButton = { state: "retry", label: "重试", disabled: Boolean(opts.busy || isTesting), percent: null };
   } else {
-    primaryButton = { state: "ready", label: "一键使用", disabled: Boolean(opts.busy || isTesting), percent: null };
+    // n213：缺模型时直接写明缺几个，点了就是下载（与本地模型表里的下载是同一个动作）
+    const label = missingModels.length > 0 ? `缺 ${missingModels.length} 个模型 · 一键下载并使用` : "一键使用";
+    primaryButton = { state: "ready", label, disabled: Boolean(opts.busy || isTesting), percent: null };
   }
 
   const testButton = isTesting

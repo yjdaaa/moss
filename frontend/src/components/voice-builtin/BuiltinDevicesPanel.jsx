@@ -17,12 +17,15 @@ import {
   voiceErrorText,
 } from "../../voiceState.js";
 import { formatTime, TONE_CLASS } from "./shared.js";
+import { DevicePushPanel } from "./DevicePushPanel.jsx";
 
-/** 设备：允许 / 撤销 / 移除 / 改名；展开后是在线快捷控制（音量、亮度、深浅屏、投送预览、按键拾音）与设备信息。n69 起放在“设备”标签。 */
+/** 设备：允许 / 撤销 / 移除 / 改名 / 推送（唤醒词、全屏画风、固件）；展开后是在线快捷控制（音量、亮度、深浅屏、投送预览、按键拾音）与设备信息。n69 起放在“设备”标签。 */
 export function BuiltinDevicesPanel({ builtin }) {
   const { status, busy, act } = builtin;
   const [editing, setEditing] = useState({ id: "", name: "" });
   const [expanded, setExpanded] = useState("");
+  // n213 ④：唤醒词、全屏画风与固件的推送都在这台设备自己的操作里（每次推送仍逐台确认）
+  const [pushOpen, setPushOpen] = useState("");
   const [askingMap, setAskingMap] = useState({});
   const setDeviceAsking = (deviceId, on) => {
     setAskingMap((prev) => {
@@ -93,6 +96,7 @@ export function BuiltinDevicesPanel({ builtin }) {
     }
     const id = device.device_id;
     if (expanded === id) setExpanded("");
+    if (pushOpen === id) setPushOpen("");
     if (editing.id === id) setEditing({ id: "", name: "" });
     setControlDrafts((prev) => {
       if (!(id in prev)) return prev;
@@ -362,9 +366,29 @@ export function BuiltinDevicesPanel({ builtin }) {
               >
                 {expanded === device.device_id ? "收起" : "控制与信息"}
               </button>
+              {device.status === "allowed" && (
+                <button
+                  type="button"
+                  className="btn btn-ghost"
+                  id={`voice-device-push-toggle-${device.device_id}`}
+                  aria-expanded={pushOpen === device.device_id}
+                  disabled={Boolean(busy)}
+                  onClick={() => setPushOpen(pushOpen === device.device_id ? "" : device.device_id)}
+                  title="给这台设备推送唤醒词、全屏画风或固件（每次推送都会单独确认）"
+                >
+                  {pushOpen === device.device_id ? "收起推送" : "推送…"}
+                </button>
+              )}
             </span>
           </td>
         </tr>
+        {pushOpen === device.device_id && device.status === "allowed" && (
+          <tr>
+            <td colSpan={5}>
+              <DevicePushPanel device={device} />
+            </td>
+          </tr>
+        )}
         {expanded === device.device_id && (
           <tr>
             <td colSpan={5}>

@@ -3,14 +3,15 @@ import { voiceApi } from "../voiceApi.js";
 import { showConfirm } from "../appDialog.js";
 import { firmwareDeliveryView } from "../voiceState.js";
 
-// NV17 固件 OTA（2026-10-15 用户决定：逐台确认推送）。导入自己编译的 ESP32 应用固件，
-// 选一台已允许的设备确认推送；设备下次检查更新时自动下载刷写，上报新版本后才算升级完成。
-export default function VoiceFirmwareCard({ active = true }) {
+// NV17 固件 OTA（2026-10-15 用户决定：逐台确认推送）。导入自己编译的 ESP32 应用固件；
+// 设备下次检查更新时自动下载刷写，上报新版本后才算升级完成。
+// n213 ④（2026-12-04）：推送入口收拢到“已连接设备”每台的「推送…」里（仍逐台确认，见 voice-builtin/DevicePushPanel.jsx），
+// 本卡只管导入、删除固件和推送记录，不再另列一份设备清单。
+export default function VoiceFirmwareCard({ active = true, mode = "builtin" }) {
   const [data, setData] = useState(null);
   const [error, setError] = useState("");
   const [message, setMessage] = useState("");
   const [busy, setBusy] = useState(false);
-  const [choice, setChoice] = useState({});
   const mountedRef = useRef(true);
   const pollSeqRef = useRef(0);
   const inFlightRef = useRef(false);
@@ -75,19 +76,7 @@ export default function VoiceFirmwareCard({ active = true }) {
     } catch (e) { setError(e.message); } finally { setBusy(false); }
   };
   const artifacts = Array.isArray(data?.artifacts) ? data.artifacts : [];
-  const devices = Array.isArray(data?.devices) ? data.devices : [];
   const records = Array.isArray(data?.records) ? data.records : [];
-  const offer = async (device) => {
-    const artifact = artifacts.find((item) => item.sha256 === (choice[device.device_id] || artifacts[0]?.sha256));
-    if (!artifact) return;
-    const ok = await showConfirm(
-      `把固件 ${artifact.version}${artifact.project ? `（${artifact.project}）` : ""} 推送给设备 ${device.name || device.device_id}（型号 ${device.model || "未知"}，当前 ${device.firmware_version || "未知"}）？\n` +
-      `SHA-256：${artifact.sha256}\n设备下次开机检查更新时会自动下载并刷写，期间不要断电。固件与板子型号不符可能导致设备无法启动，需要串口重刷。推送 ${data?.offer_hours ?? 24} 小时内有效。`,
-      { title: "推送固件？", tone: "warning", danger: true, defaultFocus: "cancel", confirmText: "确认推送这一台" },
-    );
-    if (!ok) return;
-    await run(() => voiceApi.firmwareManage({ action: "offer", device_id: device.device_id, sha256: artifact.sha256, confirmed: true }), "已推送：请重启这台设备，它开机检查更新时会自动升级");
-  };
   const remove = async (artifact) => {
     const name = `${artifact.version}${artifact.project ? `（${artifact.project}）` : ""}`;
     if (!(await showConfirm(
@@ -98,7 +87,12 @@ export default function VoiceFirmwareCard({ active = true }) {
   };
   return (
     <section className="voice-card voice-speaker-card firmware-card" id="voice-firmware-card">
-      <p>导入自己编译的 ESP32 应用固件（编译输出里的应用 .bin，不是整片烧录包），选一台已允许的设备确认推送。设备下次开机检查更新时会自动下载并刷写；只有设备之后上报了新版本才算升级完成。一次只推一台，先确认没问题再推下一台。</p>
+      <p>导入自己编译的 ESP32 应用固件（编译输出里的应用 .bin，不是整片烧录包）。设备下次开机检查更新时会自动下载并刷写；只有设备之后上报了新版本才算升级完成。一次只推一台，先确认没问题再推下一台。</p>
+      <p className="voice-muted" id="voice-firmware-push-hint">
+        {mode === "builtin"
+          ? "推送在上面“已连接设备”每台的「推送…」里：导入后选一台设备、点「推送固件」，会单独确认这一台。"
+          : "要推送固件，先在页面顶部切到“MOSS 内置服务”链路，再到“已连接设备”每台的「推送…」里操作。"}
+      </p>
       {error && <p role="alert">{error}</p>}
       {message && <p role="status">{message}</p>}
       <div className="wakeword-actions">
@@ -113,23 +107,6 @@ export default function VoiceFirmwareCard({ active = true }) {
             <li key={item.sha256}>
               <b>{item.version}</b>{item.project ? ` · ${item.project}` : ""} · {(item.size / 1024).toFixed(0)} KB · SHA-256 <code>{item.sha256.slice(0, 16)}…</code>
               <button className="btn btn-ghost" type="button" disabled={busy} onClick={() => remove(item)}>删除</button>
-            </li>
-          ))}
-        </ul>
-      )}
-
-      <h3>推送到设备（逐台确认）</h3>
-      {devices.length === 0 ? <p>没有已允许的设备。</p> : (
-        <ul aria-label="可推送的设备">
-          {devices.map((device) => (
-            <li key={device.device_id}>
-              {device.name || device.device_id} · 型号 {device.model || "未知"} · 当前 {device.firmware_version || "未知"}
-              <select className="select-input text-input" aria-label={`${device.device_id} 要推送的固件`} disabled={busy || artifacts.length === 0}
-                value={choice[device.device_id] || artifacts[0]?.sha256 || ""}
-                onChange={(event) => setChoice((old) => ({ ...old, [device.device_id]: event.target.value }))}>
-                {artifacts.map((item) => <option key={item.sha256} value={item.sha256}>{item.version}{item.project ? ` · ${item.project}` : ""}</option>)}
-              </select>
-              <button className="btn btn-ghost" type="button" disabled={busy || artifacts.length === 0} onClick={() => offer(device)}>推送</button>
             </li>
           ))}
         </ul>

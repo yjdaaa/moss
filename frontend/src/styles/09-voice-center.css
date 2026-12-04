@@ -149,15 +149,20 @@
 .voice-mix-grid--tested { align-items: start; }
 .voice-mix-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .voice-mix-head b { color: var(--ob-ink); font-size: 13px; font-weight: 600; }
-.voice-mix-head .btn-ghost {
+.voice-mix-head .btn-ghost,
+.voice-mix-more-tests .btn-ghost {
   background: rgba(255, 255, 255, 0.04) !important;
   border-color: rgba(255, 255, 255, 0.14) !important;
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05) !important;
 }
-.voice-mix-head .btn-ghost:hover:not(:disabled) {
+.voice-mix-head .btn-ghost:hover:not(:disabled),
+.voice-mix-more-tests .btn-ghost:hover:not(:disabled) {
   background: rgba(139, 123, 255, 0.14) !important;
   border-color: rgba(139, 123, 255, 0.45) !important;
 }
+.voice-mix-more-tests { margin: 4px 0 2px; font-size: 12px; }
+.voice-mix-more-tests > summary { cursor: pointer; color: var(--ob-muted, #9aa0b4); width: fit-content; }
+.voice-mix-more-tests .voice-mix-actions { margin-top: 6px; }
 .voice-mix-test { font-size: 11.5px; line-height: 1.45; overflow-wrap: anywhere; }
 .voice-mix-recommend { font-size: 11.5px; line-height: 1.45; justify-self: start; text-align: left; white-space: normal; }
 .voice-mix-test--ok { color: #34d399; }

@@ -80,7 +80,7 @@ test("n199 三档耗时优先级：真机实测（取最近窗口最长值）自
   const ten = VOICE_SCHEME_CARDS.find((c) => c.id === "ten");
   assert.ok(ten);
 
-  // 1) 未下载：显示“一键使用”与“本机耗时：还没测”
+  // 1) 未下载：显示“缺 N 个模型 · 一键下载并使用”与“本机耗时：还没测”
   const unreadyStatus = {
     models: { llm: { model: "deepseek-chat" } },
     local: {
@@ -93,7 +93,7 @@ test("n199 三档耗时优先级：真机实测（取最近窗口最长值）自
     },
   };
   const v1 = schemeCardView(ten, unreadyStatus);
-  assert.equal(v1.primaryButton.label, "一键使用");
+  assert.equal(v1.primaryButton.label, "缺 2 个模型 · 一键下载并使用", "缺模型时按钮直接写明缺几个，点了就是下载（n213）");
   assert.equal(v1.primaryButton.disabled, false);
   assert.equal(v1.measuredSource, "none");
   assert.equal(v1.measuredText, "本机耗时：还没测");
@@ -362,8 +362,7 @@ test("n199 三档耗时优先级：真机实测（取最近窗口最长值）自
     assert.match(html, /id="voice-scheme-card-ten"/);
     assert.match(html, /id="voice-scheme-desc-moss_recommended"/);
     assert.doesNotMatch(html, /开源参考延迟|全本地省钱/, "不再渲染张冠李戴的开源参考延迟或假全本地标题");
-    assert.match(html, /id="voice-scheme-issue-input"/, "方案区底部展示手动问题输入框");
-    assert.match(html, /id="voice-scheme-copy-diagnose"/, "方案区底部展示只读排查提示词复制按钮");
+    assert.doesNotMatch(html, /voice-scheme-issue-input|voice-scheme-copy-diagnose|voice-scheme-diagnose-bar/, "n213：排查提示词只在「记录与诊断」，方案卡片不再重复一份");
     assert.match(html, /<span class="voice-scheme-seg">听：TEN-VAD<\/span>/, "首段也为独立胶囊标签");
     assert.match(html, /<span class="voice-scheme-seg">大模型：沿用当前<\/span>/, "每段模型说明独立包裹不断行");
     assert.doesNotMatch(html, /voice-scheme-sep|｜/, "卡片不渲染任何竖线分隔符，换行绝不留孤立符号");

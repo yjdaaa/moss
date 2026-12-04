@@ -34,6 +34,7 @@ try {
   // ---------- 有状态的假桌面端 ----------
   const masked = "wss://api.example.test/mcp/?token=***";
   const state = {
+    firmware: null,
     wakeword: {
       running: true,
       word: { text: "你好小智", command: "ni hao xiao zhi", threshold: 0.2 },
@@ -248,6 +249,10 @@ try {
     // 2026-11-09：画风包状态以设备下载完为准；没刷的彩屏小智显示“一键刷入全屏画风”
     voice_wakeword_status: () => structuredClone(state.wakeword),
     voice_wakeword_manage: ({ input }) => {
+      if (input.action === "save") {
+        state.wakeword.word = { text: input.text, command: input.command, threshold: input.threshold };
+        return structuredClone(state.wakeword);
+      }
       const device = state.wakeword.devices.find((d) => d.device_id === input.device_id);
       if (input.action === "push" && device) {
         device.screen_pack_state = "pending_download";
@@ -255,7 +260,8 @@ try {
       }
       return { ...structuredClone(state.wakeword), pushed: { device_id: input.device_id, size: 2_097_152, target: input.target, screen_pack: input.screen_pack } };
     },
-    voice_firmware_status: () => ({ artifacts: [], devices: [], records: [], offer_hours: 24, now: 0 }),
+    voice_firmware_status: () => ({ artifacts: [], devices: [], records: [], offer_hours: 24, now: 0, ...structuredClone(state.firmware || {}) }),
+    voice_firmware_manage: ({ input }) => ({ artifacts: [], devices: [], records: [], offer_hours: 24, now: 0, ...structuredClone(state.firmware || {}), offered: input }),
     save_export_file: ({ filename, bytes }) => {
       exportedFiles.push({ filename, text: new TextDecoder().decode(new Uint8Array(bytes)) });
       return `/exports/${filename}`;
@@ -1128,11 +1134,17 @@ try {
   assert.equal(await page.locator("#voice-moss-twin").getAttribute("data-expanded"), "false", "点击收起恢复单行状态条");
   // 1. 服务：官方链路只显示接入点与地址；其他链路的面板不渲染（不是折叠）
   await tab("服务").click();
-  assert.ok(await page.locator("#voice-endpoint-card").isVisible(), "官方链路显示接入点");
+  // n213 ④：主接入点、附加接入点的增删与各接入点状态都在“服务”标签，设备标签不再有一份
+  assert.ok(await page.locator("#voice-panel-service #voice-group-endpoints").isVisible(), "官方链路在服务标签显示接入点状态与附加接入点");
+  assert.match(await page.locator("#voice-group-endpoints > .voice-group-h").innerText(), /1 \/ 1 已连接/, "接入点状态组摘要显示连接数");
+  await openGroup("endpoints");
+  await page.locator("#voice-extra-endpoint").waitFor();
+  assert.ok(await page.locator("#voice-extra-endpoint-add").isDisabled(), "没填地址不能添加");
+  assert.equal(await page.locator("#voice-endpoint-primary").count(), 1, "状态表列出主接入点");
   assert.equal(await page.locator("#voice-builtin-card").count(), 0, "官方链路不渲染内置服务面板");
   await shot("voice-official");
   await tab("设备").click();
-  assert.ok(await page.locator("#voice-group-endpoints").isVisible(), "官方链路渲染接入点状态");
+  assert.equal(await page.locator("#voice-panel-devices #voice-group-endpoints, #voice-panel-devices #voice-extra-endpoint").count(), 0, "n213：附加接入点不再放在设备标签");
   assert.equal(await page.locator("#voice-panel-devices #voice-group-tools").count(), 0, "n69：内置工具不在设备标签");
 
   // 1b. 内置工具与第三方 MCP 是两类东西：内置工具只能开关，增删用可复制的 AI 提示词模板（2026-11-02）；n69 起两者都在“扩展”
@@ -1151,7 +1163,7 @@ try {
 
   // 2. 连接：只保存官方接入点这一组；未保存标记在切换标签后仍在，填写不丢
   await tab("服务").click();
-  assert.equal(await page.locator("#voice-group-settings-builtinPorts").count(), 0, "内置端口不属于官方链路");
+  assert.equal(await page.locator("#voice-group-settings-builtinAdvanced").count(), 0, "内置端口与常连模式不属于官方链路");
   await openGroup("settings-official");
   const save = page.locator("#voice-settings-save-official");
   assert.ok(await save.isDisabled(), "没改动不能保存");
@@ -1232,10 +1244,11 @@ try {
   await page.locator("#voice-builtin-model-key-llm").fill("fake-llm-key");
   await page.locator("#voice-builtin-model-name-llm").fill("fake-model");
   await page.locator("#voice-builtin-model-fetch-llm").click();
-  await page.locator("#voice-builtin-model-test-llm").click();
-  await page.locator("#voice-builtin-model-result-llm").filter({ hasText: "测试通过" }).waitFor();
-  await llmSave.click();
+  // n213：改过的表单只给「测试并保存」，单独的「测试连接」要等内容没改时才出现
+  assert.equal(await page.locator("#voice-builtin-model-test-llm").count(), 0, "表单改过时不并排摆单独的测试按钮");
+  await page.locator("#voice-builtin-model-test-and-save-llm").click();
   await page.locator("#voice-group-builtin-model-llm [role=status]").filter({ hasText: "已保存大模型设置" }).waitFor();
+  await page.locator("#voice-builtin-model-test-llm").waitFor();
   assert.equal(
     await page.locator("#voice-builtin-model-fetch-llm").isDisabled(),
     false,
@@ -1246,10 +1259,11 @@ try {
   await page.locator("#voice-builtin-model-name-llm").fill("fake-model");
   assert.equal(await llmSave.count(), 0, "需测云端接口未测试前合并主按钮，不并排摆置灰保存按钮");
   assert.equal(await page.locator("#voice-builtin-model-test-and-save-llm").isDisabled(), false, "主按钮直接展示可点击的测试并保存");
-  await page.locator("#voice-builtin-model-test-llm").click();
-  await page.locator("#voice-builtin-model-result-llm").filter({ hasText: "测试通过" }).waitFor();
-  await llmSave.click();
+  // n213：改过的表单只给「测试并保存」，单独的「测试连接」要等内容没改时才出现
+  assert.equal(await page.locator("#voice-builtin-model-test-llm").count(), 0, "表单改过时不并排摆单独的测试按钮");
+  await page.locator("#voice-builtin-model-test-and-save-llm").click();
   await page.locator("#voice-group-builtin-model-llm [role=status]").filter({ hasText: "已保存大模型设置" }).waitFor();
+  await page.locator("#voice-builtin-model-test-llm").waitFor();
   assert.deepEqual(Object.keys(last("voice_builtin_models_save").args.input), ["llm"]);
   assert.equal(await page.locator("#voice-builtin-model-key-llm").inputValue(), "", "保存后清空密钥");
   await page.locator("#voice-builtin-model-name-llm").click();
@@ -1277,7 +1291,7 @@ try {
   await page.locator("#voice-builtin-reuse-peer-tts").click();
   await page.locator("#voice-builtin-model-options-tts").getByRole("option", { name: /MOSS\/TTS-1/ }).click();
   assert.equal(await page.locator("#voice-builtin-model-voice-tts").inputValue(), "alloy", "选定合成模型后自动填入默认音色");
-  await page.locator("#voice-builtin-model-test-tts").click();
+  await page.locator("#voice-builtin-model-test-tts").click(); // 合成要先听再决定存不存：改过表单也保留「测试试听」
   await page.locator("#voice-builtin-model-play-tts").waitFor();
   await page.locator("#voice-builtin-model-url-tts").fill("https://maas.qianwenaiapi.com/compatible-mode/v1");
   await page.locator("#voice-builtin-alibaba-tts-hint-tts").waitFor();
@@ -1325,7 +1339,13 @@ try {
     .locator("#voice-builtin-mix-bar .voice-mix-field select")
     .evaluateAll((els) => els.map((el) => Math.round(el.getBoundingClientRect().top)));
   assert.equal(new Set(mixSelectTops).size, 1, `语音链路下拉框上下不齐：${mixSelectTops.join(",")}`);
-  assert.equal(await page.locator("#voice-builtin-mix-bar .voice-mix-recommend").count(), mixOrder.length, "每一栏都有推荐行");
+  // n213：各栏只留下拉框，推荐统一收成栏头一个「使用推荐配置」按钮；整链测试只有一个主按钮，连贯试跑与录真话测收进「更多测试」
+  assert.equal(await page.locator("#voice-builtin-mix-bar .voice-mix-recommend").count(), 0, "各栏不再各带一个推荐行");
+  assert.equal(await page.locator("#voice-builtin-mix-bar .voice-mix-field button[id^=voice-builtin-recommend-]").count(), 0, "各栏没有单独的推荐按钮");
+  assert.equal(await page.locator("#voice-builtin-use-recommended").count(), 1, "栏头有「使用推荐配置」");
+  assert.equal(await page.locator("#voice-builtin-test-all").innerText(), "测试链路", "整链测试的主按钮叫「测试链路」");
+  assert.equal(await page.locator("#voice-builtin-test-chain").isVisible(), false, "连贯试跑默认收在「更多测试」里");
+  assert.equal(await page.locator("#voice-builtin-record-chain").isVisible(), false, "录真话测默认收在「更多测试」里");
   if (process.env.VOICE_QA_DIR) await page.locator("#voice-builtin-mix-bar").screenshot({ path: path.join(process.env.VOICE_QA_DIR, "voice-mix-bar.png") });
   assert.deepEqual(mixOrder, ["voice-builtin-mix-vad", "voice-builtin-mix-asr", "voice-builtin-mix-jev", "voice-builtin-mix-llm", "voice-builtin-mix-tts"]);
   // 5d-1. 链路栏右上角“测试全部环节”（2026-11-08）：按当前选用逐个测，不通的环节在对应下拉框下方报错。
@@ -1481,16 +1501,20 @@ try {
   const mirrorInput = page.getByLabel("模型下载地址（留空用官方地址，支持镜像，下载均校验 SHA-256）");
   await mirrorInput.fill("https://mirror.example.test/models");
   assert.equal(await page.locator("#voice-group-local-models .voice-dirty").isVisible(), true, "填写镜像草稿后分组标未保存");
-  // 行内点「切换使用」即可直接切换主判停并同步顶部第 1 栏下拉，点「改用内置能量判停」可当场切回
+  // n213：判停只在顶部链路栏第 1 栏选用，行内只给「去顶部选用」；顶部切换是局部补丁，不附带未保存的镜像草稿
+  assert.equal(await page.locator("#voice-local-use-vad-silero_vad").innerText(), "去顶部选用");
   await page.locator("#voice-local-use-vad-silero_vad").click();
-  await page.locator("#voice-local-vad-action-note").filter({ hasText: "已将主判停切换为“Silero VAD”" }).waitFor();
-  assert.deepEqual(last("voice_local_save").args.settings, { vad: true, vad_model: "silero_vad" }, "行内切换主判停立即局部保存，不附带未保存的 mirror 草稿");
+  await page.waitForFunction(() => document.activeElement?.id === "voice-builtin-mix-select-vad");
+  await page.locator("#voice-builtin-mix-select-vad").selectOption("local:silero_vad");
+  await page.locator("#voice-builtin-mix-status").filter({ hasText: "已切换为本地拾音判停（Silero VAD）" }).waitFor();
+  assert.deepEqual(last("voice_local_save").args.settings, { vad: true, vad_model: "silero_vad" }, "顶部切换主判停立即局部保存，不附带未保存的 mirror 草稿");
   assert.equal(await mirrorInput.inputValue(), "https://mirror.example.test/models", "未保存的镜像草稿原样保留");
   assert.equal(await page.locator("#voice-group-local-models .voice-dirty").isVisible(), true, "镜像草稿未保存标记保持不变");
-  assert.equal(await page.locator("#voice-builtin-mix-select-vad").inputValue(), "local:silero_vad", "顶部链路第 1 栏自动同步");
-  await page.locator("#voice-local-vad-use-energy").click();
-  await page.locator("#voice-local-vad-action-note").filter({ hasText: "内置能量判停" }).waitFor();
-  assert.deepEqual(last("voice_local_save").args.settings, { vad: false }, "右上角一键切回内置能量判停");
+  assert.equal(await page.locator("#voice-builtin-mix-select-vad").inputValue(), "local:silero_vad");
+  assert.equal(await page.locator("#voice-local-vad-use-energy").innerText(), "去顶部改判停", "行内不再另设「改用内置能量判停」开关");
+  await page.locator("#voice-builtin-mix-select-vad").selectOption("energy");
+  await page.locator("#voice-builtin-mix-status").filter({ hasText: "内置能量判停" }).waitFor();
+  assert.equal(last("voice_local_save").args.settings.vad, false, "顶部切回内置能量判停");
   assert.equal(await page.locator("#voice-builtin-mix-select-vad").inputValue(), "energy");
   // 勾选「命令词抗噪」开关当场保存生效，未下载或缺本地判停前提时统一显示黄色告警条
   assert.match(await page.locator("#voice-local-vad-legend").innerText(), /同时只用一个.*判停附加插件.*配合主判停一起工作/);
@@ -1550,6 +1574,9 @@ try {
   assert.equal(await speakerSelect.locator("optgroup").count(), 3, "按语种分组，外加当前值");
   assert.equal(await page.locator("#voice-local-speed").count(), 1, "Kokoro 支持调语速，显示语速框");
   await speakerSelect.selectOption("45");
+  // n213：音色下拉与弹窗「选用」一致，改了立即保存（只写模型与音色，不带未保存的语速草稿，也不打开本地合成）
+  await page.locator("#voice-group-local-models").getByText(/已选用音色 #45/).first().waitFor();
+  assert.deepEqual(last("voice_local_save").args, { settings: { tts_model: "kokoro", tts_speaker: 45 } }, "音色下拉改动立即局部保存");
   await page.locator("#voice-local-tts-try").click();
   await page.waitForFunction(() => !/合成中/.test(document.querySelector("#voice-local-tts-try")?.textContent || ""));
   assert.deepEqual(last("voice_builtin_models_test").args, { section: "local_tts", input: { model_id: "kokoro", speaker: 45, speed: 1.5 } }, "试一句用未保存的音色和语速");
@@ -1642,9 +1669,13 @@ try {
   assert.equal(await ttsModal.locator(".tts-speaker-row").getByText("本机已缓存").count(), 0, "全部缓存完成后不在每行重复贴“本机已缓存”标签");
   await ttsModal.locator("#voice-local-tts-play-45").click();
   assert.deepEqual(last("voice_builtin_models_test").args, { section: "local_tts", input: { model_id: "kokoro", speaker: 45 } });
-  await ttsModal.locator("#voice-local-tts-apply-45").click();
-  await ttsModal.locator("#voice-local-tts-action-notice").filter({ hasText: "已选用 #45 晓北" }).waitFor();
-  assert.deepEqual(last("voice_local_save").args, { settings: { tts: true, tts_model: "kokoro", tts_speaker: 45 } }, "一键选用音色不附带未保存的 tts_speed 草稿");
+  // n213：已在下拉里选定的 #45 在弹窗里显示“已选此音色”且不可再点；改选 #3 则即时保存，不顺带打开本地合成
+  assert.equal(await ttsModal.locator("#voice-local-tts-apply-45").isDisabled(), true, "当前已选音色不再给选用按钮");
+  assert.match(await ttsModal.locator("#voice-local-tts-apply-45").innerText(), /已选此音色/);
+  await ttsModal.locator("#voice-local-tts-not-active-note").waitFor();
+  await ttsModal.locator("#voice-local-tts-apply-3").click();
+  await ttsModal.locator("#voice-local-tts-action-notice").filter({ hasText: "已选用音色 #3 Heart" }).waitFor();
+  assert.deepEqual(last("voice_local_save").args, { settings: { tts_model: "kokoro", tts_speaker: 3 } }, "弹窗选用音色即时保存，不附带未保存的 tts_speed 草稿，也不改顶部来源");
   assert.equal(state.builtin.local.settings.tts_speed ?? 1, 1, "未保存的语速草稿仍未被误提交");
   await page.keyboard.press("Escape");
   await page.waitForFunction(() => !document.querySelector("#voice-local-tts-modal"));
@@ -1664,30 +1695,40 @@ try {
   assert.equal(state.builtin.local.settings.tts_model, "kokoro", "试听成功仍需明确启用");
   await enableClone.click();
   await cloneSetup.getByText("已启用 Qwen3-TTS 1.7B 声音克隆").waitFor();
+  assert.match(await page.locator("#voice-builtin-mix-select-tts option:checked").innerText(), /Qwen3-TTS 1\.7B 声音克隆/, "启用后顶部语音合成显示本机声音克隆");
 
+  // n213：参考录音只在「本机声音克隆」上传 / 移除 / 改原话；合成模型包里只读显示并给跳转
   await page.locator("#voice-local-clone-box").waitFor();
+  assert.equal(await page.locator("#voice-local-clone-file").count(), 0, "合成模型包里没有参考录音上传框");
+  assert.equal(await page.locator("#voice-local-clone-upload-btn, #voice-local-clone-clear-btn, #voice-local-clone-transcript").count(), 0, "合成模型包里没有上传、移除、原话编辑");
+  assert.match(await page.locator("#voice-local-clone-summary").innerText(), /还没上传/);
   assert.equal(await page.locator("#voice-local-speaker").count(), 0, "克隆模型无内置音色下拉");
   assert.equal(await page.locator("#voice-local-speed").count(), 0, "克隆模型不支持调语速，不显示语速框");
   assert.equal(await page.locator("#voice-local-speaker-browse").count(), 0, "克隆模型不显示查看语言包按钮");
   assert.equal(await page.locator("#voice-local-tts-try").isDisabled(), true, "未上传参考 WAV 前禁用试听按钮");
-  await page.locator("#voice-local-clone-file").setInputFiles({
+  assert.match(await cloneSetup.locator("#voice-managed-clone-ref-note").innerText(), /阿里百炼.*Colab.*各自独立/, "说明三份录音互相独立");
+  await cloneSetup.locator("input[type=file]").setInputFiles({
     name: "moss550w.wav",
     mimeType: "audio/wav",
     buffer: Buffer.from("UklGRiQAAABXQVZFZm10IBAAAAABAAEAgD4AAAB9AAACABAAZGF0YQAAAAA=", "base64"),
   });
-  await page.locator("#voice-local-clone-summary").filter({ hasText: "moss550w.wav（4.3 秒" }).waitFor();
-  await page.locator("#voice-local-clone-notice").filter({ hasText: "已保存参考录音 moss550w.wav" }).waitFor();
-  assert.equal(await page.locator("#voice-local-clone-transcript").inputValue(), "让人类永远保持理智，确实是一种奢求。", "上传后自动回填识别台词");
+  await cloneSetup.getByText("已保存参考录音 moss550w.wav").waitFor();
+  await page.locator("#voice-local-clone-summary").filter({ hasText: "参考录音：moss550w.wav（在「本机声音克隆」里更换）" }).waitFor();
+  assert.equal(await cloneSetup.locator("#voice-managed-clone-transcript").inputValue(), "让人类永远保持理智，确实是一种奢求。", "上传后自动回填识别台词");
   assert.equal(await page.locator("#voice-local-tts-try").isDisabled(), false, "上传参考 WAV 后解锁试听按钮");
-  await page.locator("#voice-local-clone-transcript").fill("延续人类文明是唯一目标。");
-  await page.locator("#voice-local-clone-save-transcript").click();
-  await page.locator("#voice-local-clone-notice").filter({ hasText: "已更新参考录音台词" }).waitFor();
+  await cloneSetup.locator("#voice-managed-clone-transcript").fill("延续人类文明是唯一目标。");
+  await cloneSetup.locator("#voice-managed-clone-save-transcript").click();
+  await cloneSetup.getByText("已更新参考录音台词").waitFor();
   await page.locator("#voice-local-tts-try").click();
   await page.waitForFunction(() => !/合成中/.test(document.querySelector("#voice-local-tts-try")?.textContent || ""));
   assert.deepEqual(last("voice_builtin_models_test").args, {
     section: "local_tts",
     input: { model_id: "qwen3_tts_1_7b_clone", speaker: 0, speed: 1, transcript: "延续人类文明是唯一目标。" },
   });
+  await cloneSetup.locator("#voice-managed-clone-remove-reference").click();
+  await confirmDialog("移除录音");
+  await cloneSetup.getByText("已移除本地克隆参考录音").waitFor();
+  await page.locator("#voice-local-clone-summary").filter({ hasText: "还没上传" }).waitFor();
   await page.locator("#voice-builtin-mix-select-tts").selectOption("local:kokoro");
 
   // 6i. 自建 IndexTTS / GPT-SoVITS 指向本机时给出一键改用本机声音克隆；检测没列出的引擎要说明原因并给出下一步
@@ -2306,8 +2347,12 @@ try {
   assert.equal(await page.locator("#voice-panel-service #voice-debug-inject-switch, #voice-panel-service #voice-group-ai-bench-hub").count(), 0, "VD6：服务标签不再显示调试注入开关与 AI 联调卡片");
   assert.equal(await page.locator("#voice-panel-service #voice-builtin-devices, #voice-panel-service #voice-goggle-bot-card").count(), 0, "设备表与副屏预览不在服务标签");
   // n71：常连模式开关在服务标签，默认关；打开后只提交本组三个字段
-  const mqttGroup = page.locator("#voice-group-settings-builtinMqtt");
-  await mqttGroup.locator(".voice-group-h").click();
+  // n213 ⑤：端口与常连模式合并为一个默认收起的“高级：端口与常连模式”，里面两块各有保存按钮
+  const mqttGroup = page.locator("#voice-group-settings-builtinAdvanced");
+  assert.equal(await mqttGroup.locator("> .voice-group-h").getAttribute("aria-expanded"), "false", "高级：端口与常连模式默认收起");
+  assert.equal(await page.locator("#voice-group-settings-builtinPorts, #voice-group-settings-builtinMqtt").count(), 0, "端口与常连模式不再是两个独立分组");
+  await mqttGroup.locator("> .voice-group-h").click();
+  assert.equal(await mqttGroup.locator("#voice-builtin-ws-port").count(), 1, "展开后可见设备连接端口");
   const mqttSwitch = page.locator("#voice-builtin-mqtt-enabled");
   await mqttSwitch.waitFor();
   assert.equal(await mqttSwitch.isChecked(), false, "常连模式默认关");
@@ -2505,7 +2550,7 @@ try {
   const botCard = page.locator("#voice-goggle-bot-card");
   await botCard.waitFor();
   assert.equal(await botCard.locator(".voice-bot-gif-img").count(), 12, "展示 12 个全屏场景的缩小动图");
-  // n70：在线彩屏小智还没刷全屏画风时提示去唤醒词推送
+  // n70：在线彩屏小智还没刷全屏画风时提示在下面“全屏画风”里刷入（n213：不再跳去唤醒词卡）
   await botCard.locator("#voice-bot-pack-tip").getByText(/还没刷全屏画风/).waitFor();
   await botCard.getByText("太空舱雕刻表盘").waitFor();
   assert.match(await botCard.locator('[data-pose="engrave"] .voice-bot-gif-img').getAttribute("src"), /#engrave-moss$/);
@@ -2532,34 +2577,45 @@ try {
   await page.waitForFunction(() => document.querySelector("#voice-screen-pack-auto-keep")?.checked === false);
   assert.deepEqual(last("voice_local_save").args, { settings: { screen_pack_auto_keep: false } }, "关闭不用确认");
   assert.equal(await botCard.locator("#voice-screen-full-font-tip").count(), 0, "n111：补字库自动加载，副屏预览也不再提示");
-  // 8d. n67 / n69：唤醒词卡在“设备”标签就地显示（原“唤醒词与音量”标签已并入）
-  const wakeGroup = page.locator("#voice-group-wake-word");
-  await wakeGroup.locator("#voice-wakeword-card").waitFor();
-  assert.equal(await wakeGroup.locator("#voice-wakeword-text").inputValue(), "你好小智", "唤醒词卡在主窗口就地读取当前唤醒词");
-  // 2026-11-09：没刷的彩屏小智一键刷入全屏画风（仍逐台确认），已刷的不显示按钮
-  const wakeDevices = wakeGroup.locator(".wakeword-device");
-  await wakeDevices.nth(0).getByText(/还没刷全屏画风/).waitFor();
-  await wakeDevices.nth(1).getByText(/已刷全屏画风，上电就是全屏画面/).waitFor();
-  assert.equal(await wakeGroup.locator('[data-quick-pack="aa:bb:cc:44:55:66"]').count(), 0, "已刷的不再显示一键刷入");
-  await wakeDevices.nth(2).getByText(/重刷后开机待命画面才会换/).waitFor();
-  assert.equal((await wakeGroup.locator('[data-quick-pack="aa:bb:cc:77:88:99"]').innerText()).trim(), "一键重刷全屏画风", "换了画风要重刷");
-  await wakeDevices.nth(3).getByText(/底包或字库与设备当前不一致/).waitFor();
-  assert.equal((await wakeGroup.locator('[data-quick-pack="aa:bb:cc:aa:bb:cc"]').innerText()).trim(), "一键更新画风字库", "底包或字库指纹变化可一键更新");
-  await wakeDevices.nth(4).getByText("正在读取设备能力…").waitFor();
-  await wakeGroup.locator('[data-quick-pack="aa:bb:cc:11:22:33"]').click();
+  // n213 ④⑤：副屏预览收齐小智屏幕的设置：开始雕刻后同步（点一下就存；服务在线有设备时先确认会重启）
+  const syncBox = page.locator("#voice-screen-preview-sync");
+  assert.equal(await syncBox.isChecked(), true, "雕刻同步默认开");
+  assert.equal(await page.locator("#voice-screen-preview-sync").count(), 1, "雕刻同步只有副屏预览里这一处（对话体验里不再重复）");
+  await syncBox.click();
+  if (state.builtin.running && state.builtin.sessions.length > 0) await confirmDialog("切换并重启服务");
+  await page.waitForFunction(() => document.querySelector("#voice-screen-preview-sync")?.checked === false);
+  assert.deepEqual(last("voice_local_save").args, { settings: { screen_preview_sync: false } }, "只提交这一项，不带别的对话体验字段");
+  await syncBox.click();
+  if (state.builtin.running && state.builtin.sessions.length > 0) await confirmDialog("切换并重启服务");
+  await page.waitForFunction(() => document.querySelector("#voice-screen-preview-sync")?.checked === true);
+  assert.deepEqual(last("voice_local_save").args, { settings: { screen_preview_sync: true } });
+  // 全屏画风：开关与逐台一键刷入都在副屏预览（原在唤醒词卡）；没刷的彩屏小智可一键刷入（仍逐台确认），已刷的不显示按钮
+  const packBox = page.locator("#voice-screen-pack-push");
+  assert.equal(await packBox.locator("#voice-screen-pack-with-wake").isChecked(), true, "推唤醒词时同时刷入全屏画风默认开");
+  const packRows = packBox.locator("[data-pack-device]");
+  assert.equal(await packRows.count(), 4, "列出报了彩屏分辨率的在线设备");
+  await packRows.nth(0).getByText(/还没刷全屏画风/).waitFor();
+  await packRows.nth(1).getByText(/已刷全屏画风，上电就是全屏画面/).waitFor();
+  assert.equal(await packBox.locator('[data-quick-pack="aa:bb:cc:44:55:66"]').count(), 0, "已刷的不再显示一键刷入");
+  await packRows.nth(2).getByText(/重刷后开机待命画面才会换/).waitFor();
+  assert.equal((await packBox.locator('[data-quick-pack="aa:bb:cc:77:88:99"]').innerText()).trim(), "一键重刷全屏画风", "换了画风要重刷");
+  await packRows.nth(3).getByText(/底包或字库与设备当前不一致/).waitFor();
+  assert.equal((await packBox.locator('[data-quick-pack="aa:bb:cc:aa:bb:cc"]').innerText()).trim(), "一键更新画风字库", "底包或字库指纹变化可一键更新");
+  await packBox.locator('[data-quick-pack="aa:bb:cc:11:22:33"]').click();
   await confirmDialog("确认推送这一台");
   assert.deepEqual(last("voice_wakeword_manage").args.input, { action: "push", device_id: "aa:bb:cc:11:22:33", target: "default", confirmed: true, screen_pack: true }, "没推过自定义唤醒词时沿用“你好小智”");
-  await wakeDevices.nth(0).getByText(/已推送，等设备下载全屏画风/).waitFor();
-  assert.equal(await wakeGroup.locator('[data-quick-pack="aa:bb:cc:11:22:33"]').count(), 0, "等下载时不重复推送");
+  await packRows.nth(0).getByText(/已推送，等设备下载全屏画风/).waitFor();
+  assert.equal(await packBox.locator('[data-quick-pack="aa:bb:cc:11:22:33"]').count(), 0, "等下载时不重复推送");
   await shot("voice-devices");
-  // n161：带摄像头的设备推自定义唤醒词，确认框先说清内存代价；取消后不推送
-  const pushCountBefore = calls.filter((c) => c.command === "voice_wakeword_manage").length;
-  await wakeDevices.nth(0).getByRole("button", { name: /^推送“/ }).click();
-  const camDialog = page.getByRole("alertdialog").filter({ hasText: "这台带摄像头" });
-  await camDialog.getByText(/多占约 2\.5 MB 内存，可能拍不了照/).waitFor();
-  await camDialog.locator('[data-dialog-action="cancel"]').click();
-  await camDialog.waitFor({ state: "detached" });
-  assert.equal(calls.filter((c) => c.command === "voice_wakeword_manage").length, pushCountBefore, "取消后不推送");
+  // 8d. n67 / n69：唤醒词卡在“设备”标签就地显示（原“唤醒词与音量”标签已并入）；n213：只管唤醒词，不再列设备、不再有全屏画风选项
+  const wakeGroup = page.locator("#voice-group-wake-word");
+  await wakeGroup.locator("#voice-wakeword-card").waitFor();
+  assert.equal(await wakeGroup.locator(".wakeword-device, [data-quick-pack], #voice-wakeword-screen-pack").count(), 0, "唤醒词卡不再重复设备清单与全屏画风按钮");
+  assert.equal(await wakeGroup.locator("#voice-wakeword-save").count(), 0, "保存与推送合成一个「应用到设备」");
+  assert.equal(await wakeGroup.locator("#voice-wakeword-advanced").evaluate((el) => el.open), false, "显示文字、拼音、阈值默认收在“高级”里");
+  await wakeGroup.locator("#voice-wakeword-screen-note").getByText(/会同时刷入 MOSS 全屏画风/).waitFor();
+  await wakeGroup.locator("#voice-wakeword-advanced > summary").click();
+  assert.equal(await wakeGroup.locator("#voice-wakeword-text").inputValue(), "你好小智", "唤醒词卡在主窗口就地读取当前唤醒词");
   // 2026-11-23 改显示文字拼音自动跟随；手动改过不覆盖，可按文字重新生成
   const wakeText = wakeGroup.locator("#voice-wakeword-text");
   const wakeCommand = wakeGroup.locator("#voice-wakeword-command");
@@ -2571,6 +2627,71 @@ try {
   assert.equal(await wakeCommand.inputValue(), "ni hao xiao yue", "手动改过的拼音不被覆盖");
   await wakeGroup.locator("#voice-wakeword-regenerate").click();
   assert.equal(await wakeCommand.inputValue(), "ni hao xiao le le");
+  // n213 ⑤：「应用到设备」先保存，再对每台在线设备逐台确认；每台各问一次，取消只跳过这一台。
+  // n161：带摄像头的设备推自定义唤醒词，确认框先说清内存代价
+  const wakeCallsBefore = calls.filter((c) => c.command === "voice_wakeword_manage").length;
+  await wakeGroup.locator("#voice-wakeword-apply").click();
+  const camDialog = page.getByRole("alertdialog").filter({ hasText: "这台带摄像头" });
+  await camDialog.getByText(/多占约 2\.5 MB 内存，可能拍不了照/).waitFor();
+  assert.deepEqual(calls.filter((c) => c.command === "voice_wakeword_manage").slice(wakeCallsBefore).map((c) => c.args.input.action), ["save"], "先保存，确认前不推送");
+  assert.deepEqual(last("voice_wakeword_manage").args.input, { action: "save", text: "你好小乐乐", command: "ni hao xiao le le", threshold: 0.2 });
+  await camDialog.locator('[data-dialog-action="cancel"]').click();
+  await camDialog.waitFor({ state: "detached" });
+  // 第 2 台（书房小智）确认，第 3、4 台取消；每台一个独立确认框
+  const answerPush = async (deviceName, confirm) => {
+    const dialog = page.getByRole("alertdialog").filter({ hasText: deviceName }).filter({ has: page.getByRole("button", { name: "确认推送这一台", exact: true }) });
+    await dialog.waitFor();
+    const id = await dialog.getAttribute("aria-labelledby");
+    await dialog.locator(confirm ? '[data-dialog-action="confirm"]' : '[data-dialog-action="cancel"]').click();
+    await page.locator(`[aria-labelledby="${id}"]`).waitFor({ state: "detached" });
+  };
+  await answerPush("书房小智", true);
+  await answerPush("客厅小智", false);
+  await answerPush("工作台小智", false);
+  await wakeGroup.locator("#voice-wakeword-card").getByText(/没确认，已跳过/).waitFor();
+  const wakePushes = calls.filter((c) => c.command === "voice_wakeword_manage").slice(wakeCallsBefore).map((c) => c.args.input).filter((i) => i.action === "push");
+  assert.deepEqual(wakePushes, [{ action: "push", device_id: "aa:bb:cc:44:55:66", target: "custom", confirmed: true, screen_pack: true }], "只有逐台确认过的那一台被推送，取消的不推");
+  // 副屏预览里关掉“同时刷入全屏画风”后，唤醒词推送不带画风包
+  await page.locator("#voice-screen-pack-with-wake").uncheck();
+  await wakeGroup.locator("#voice-wakeword-screen-note").getByText(/不会刷入/).waitFor();
+  await page.locator("#voice-screen-pack-with-wake").check();
+  // n213 ④：每台设备的单独推送在“已连接设备”那一行的「推送…」里（现读状态，每个按钮先确认这一台）
+  const devToggle = page.locator('[id="voice-device-push-toggle-aa:bb:cc:11:22:33"]');
+  await devToggle.click();
+  const devPanel = page.locator('[id="voice-device-push-panel-aa:bb:cc:11:22:33"]');
+  await devPanel.waitFor();
+  await devPanel.getByText("还没有导入固件").waitFor();
+  const rowPushCount = calls.filter((c) => c.command === "voice_wakeword_manage").length;
+  await devPanel.locator('[id="voice-device-push-wake-aa:bb:cc:11:22:33"]').click();
+  const rowCamDialog = page.getByRole("alertdialog").filter({ hasText: "这台带摄像头" });
+  await rowCamDialog.getByText(/多占约 2\.5 MB 内存，可能拍不了照/).waitFor();
+  await rowCamDialog.locator('[data-dialog-action="cancel"]').click();
+  await rowCamDialog.waitFor({ state: "detached" });
+  assert.equal(calls.filter((c) => c.command === "voice_wakeword_manage").length, rowPushCount, "取消后不推送");
+  await devPanel.getByRole("button", { name: "恢复“你好小智”" }).click();
+  await confirmDialog("确认推送这一台");
+  assert.deepEqual(last("voice_wakeword_manage").args.input, { action: "push", device_id: "aa:bb:cc:11:22:33", target: "default", confirmed: true, screen_pack: true });
+  // 固件：导入后每台设备的「推送固件」逐台确认；固件卡不再另列设备
+  state.firmware = {
+    artifacts: [{ sha256: "a".repeat(64), version: "2.5.1", project: "xiaozhi", size: 1_048_576 }],
+    devices: [{ device_id: "aa:bb:cc:11:22:33", name: "工坊小智", model: "lichuang-dev", firmware_version: "2.5.0" }],
+  };
+  await devToggle.click();
+  await devToggle.click();
+  const fwBtn = page.locator('[id="voice-device-push-panel-aa:bb:cc:11:22:33"] [data-device-push-firmware]');
+  await fwBtn.waitFor();
+  await fwBtn.click();
+  const fwDialog = page.getByRole("alertdialog").filter({ hasText: "推送固件" });
+  await fwDialog.getByText(/当前 2\.5\.0/).waitFor();
+  await fwDialog.locator('[data-dialog-action="cancel"]').click();
+  await fwDialog.waitFor({ state: "detached" });
+  assert.equal(calls.filter((c) => c.command === "voice_firmware_manage").length, 0, "取消后不推送固件");
+  await fwBtn.click();
+  await confirmDialog("确认推送这一台");
+  assert.deepEqual(last("voice_firmware_manage").args.input, { action: "offer", device_id: "aa:bb:cc:11:22:33", sha256: "a".repeat(64), confirmed: true });
+  await page.locator('[id="voice-device-push-notice-aa:bb:cc:11:22:33"]').getByText(/已推送/).waitFor();
+  state.firmware = null;
+  await devToggle.click();
   // 8e. 记住的旧标签 "wake" 重新打开时落到“设备”
   state.builtin.local.models.push(
     { id: "silero_vad_v6", kind: "vad", label: "Silero v6.2 判停", size: 2327524, installed: true },
@@ -2594,26 +2715,12 @@ try {
   assert.doesNotMatch(await page.locator("#voice-scheme-cards").innerText(), /开源参考延迟|全本地省钱/, "不展示误导的外部参考延迟或假全本地标题");
   assert.match(await page.locator("#voice-scheme-desc-moss_recommended").innerText(), /2\.3 GB/, "MOSS 推荐说明模型体积与适用硬件");
   assert.match(await page.locator("#voice-scheme-desc-echokit").innerText(), /510 MB/, "轻量方案说明真实体积与核显友好");
-  await page.evaluate(() => {
-    window.__copiedSchemePrompt = "";
-    Object.defineProperty(navigator, "clipboard", {
-      configurable: true,
-      value: {
-        writeText: async (txt) => {
-          window.__copiedSchemePrompt = String(txt);
-        },
-      },
-    });
-  });
-  await page.locator("#voice-scheme-issue-input").fill("声音有点 AI 味，跟旁人说话老插嘴");
-  await page.locator("#voice-scheme-copy-diagnose").click();
-  await page.locator("#voice-scheme-copy-diagnose").filter({ hasText: "已复制，发给 AI 即可" }).waitFor();
-  const copiedSchemePrompt = await page.evaluate(() => window.__copiedSchemePrompt);
-  assert.match(copiedSchemePrompt, /检查最近语音表现与优化点（只读）/);
-  assert.match(copiedSchemePrompt, /声音有点 AI 味，跟旁人说话老插嘴/);
+  // n213：排查提示词只在「记录与诊断」，方案卡片里不再重复一份
+  assert.equal(await page.locator("#voice-scheme-cards #voice-scheme-issue-input, #voice-scheme-cards #voice-scheme-copy-diagnose").count(), 0, "方案卡片不再有排查提示词输入与复制按钮");
   assert.equal((await page.locator("#voice-scheme-measured-echokit").innerText()).trim(), "本机耗时：还没测");
   await page.locator("#voice-scheme-test-echokit").click();
-  await page.locator("#voice-scheme-note-echokit").filter({ hasText: "请先点一键使用下载" }).waitFor();
+  await page.locator("#voice-scheme-note-echokit").filter({ hasText: "请先点「一键下载并使用」下载" }).waitFor();
+  assert.equal((await page.locator("#voice-scheme-apply-echokit").innerText()).trim(), "缺 1 个模型 · 一键下载并使用", "缺模型时按钮直接写明缺几个");
   await page.locator("#voice-scheme-apply-echokit").click();
   await page.locator("#voice-scheme-apply-echokit").filter({ hasText: "下载中 37%" }).waitFor();
   assert.equal(last("voice_local_model_download").args.id, "sense_voice", "自动下载缺失模型");
@@ -2664,10 +2771,7 @@ try {
   await page.locator("#voice-scheme-measured-echokit").filter({ hasText: "真机实测：约 2.1 秒开口（最近 2 轮最长）" }).waitFor();
   await page.locator("#voice-scheme-test-echokit").click();
   await page.locator("#voice-scheme-measured-echokit").filter({ hasText: "真机实测：约 2.1 秒开口（最近 2 轮最长）" }).waitFor();
-  await page.locator("#voice-scheme-copy-diagnose").click();
-  const copiedAfterApply = await page.evaluate(() => window.__copiedSchemePrompt);
-  assert.match(copiedAfterApply, /判停 silero_vad_v6.*识别 sense_voice.*合成 kokoro/, "套用方案后复制的排查提示词反映真实模型 ID");
-  assert.doesNotMatch(copiedAfterApply, /判停 true|识别 true|合成 true/);
+  assert.equal(await page.locator("#voice-builtin-mix-select-asr").inputValue(), "local:sense_voice", "套用方案后顶部链路栏同步显示所选识别模型");
 
   // 8b. n189：云端多供应商保存、厂商预设一键填入与最上方下拉框直接切换（不覆盖原有供应商）
   await openGroup("builtin-model-llm");
@@ -2677,9 +2781,7 @@ try {
   assert.equal(await page.locator("#voice-builtin-model-url-llm").inputValue(), "https://ark.cn-beijing.volces.com/api/v3", "点火山方舟预设自动启动新建供应商并填入地址");
   assert.equal(await page.locator("#voice-builtin-model-name-llm").inputValue(), "doubao-seed-2-0-mini-260215", "自动填入推荐模型");
   await page.locator("#voice-builtin-model-key-llm").fill("sk-ark-second-key");
-  await page.locator("#voice-builtin-model-test-llm").click();
-  await page.locator("#voice-builtin-model-result-llm").filter({ hasText: "测试通过" }).waitFor();
-  await page.locator("#voice-builtin-model-save-llm").click();
+  await page.locator("#voice-builtin-model-test-and-save-llm").click();
   await page.locator("#voice-group-builtin-model-llm [role=status]").filter({ hasText: "当前使用不变，要用它点「设为当前使用」" }).waitFor();
   assert.equal(state.builtin.models.llm.profiles.length, 2, "保存后并存两套云端大模型配置");
   const arkProfileId = state.builtin.models.llm.profiles.find((p) => p.id !== "default").id;

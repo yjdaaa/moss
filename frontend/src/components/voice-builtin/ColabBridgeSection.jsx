@@ -432,6 +432,9 @@ function ColabBridgeSection({ builtin }) {
             {refAudioConfigured
               ? `已选「${refAudioName}」（启动云端 T4 时自动上传）`
               : "未选（默认内置低沉男声，建议 3~8 秒干净 .wav）"}
+            <small className="voice-muted" id="voice-colab-ref-audio-note" style={{ display: "block" }}>
+              只给 Colab 云端用，与「本机声音克隆」的参考录音、云端阿里百炼的克隆音色是各自独立的。
+            </small>
           </span>
           <div className="voice-colab-cli-actions">
             <input

@@ -340,7 +340,7 @@ function LocalTtsVoicesModalDialog({
                         }}
                         id="voice-local-tts-modal-download"
                       >
-                        <Download size={13} /> 下载此模型
+                        <Download size={13} /> 缺此模型 · 一键下载
                       </button>
                     )}
                   </div>
@@ -375,6 +375,12 @@ function LocalTtsVoicesModalDialog({
                   })}
                 </div>
               </div>
+
+              {installed && onApplyVoice && !currentTtsOn && (
+                <p className="voice-muted" id="voice-local-tts-not-active-note">
+                  顶部「语音合成」现在没用本机模型：这里选的音色会先存下，改用本机合成后生效（在上方链路栏第 5 栏选用）。
+                </p>
+              )}
 
               {actionNotice && (
                 <div className={`voice-hint ${actionNotice.ok ? "voice-hint--ok" : "voice-hint--bad"}`} id="voice-local-tts-action-notice">
@@ -506,16 +512,16 @@ function LocalTtsVoicesModalDialog({
                             <button
                               type="button"
                               className={`btn ${isActiveInMix ? "btn-ghost" : "btn-hud-primary"} voice-inline-btn`}
-                              disabled={!installed || modalBusy || isActiveInMix}
+                              disabled={!installed || modalBusy || isCurrent}
                               onClick={() => handleApply(sp)}
-                              title={installed ? "将本地语音合成切换为此模型与音色" : "请先下载该合成模型"}
+                              title={installed ? "把这个音色存为本机合成的音色（顶部用哪个合成，在上方链路栏选）" : "请先下载该合成模型"}
                               id={`voice-local-tts-apply-${sp.id}`}
                             >
                               {isApplyingThis ? (
                                 "保存中…"
-                              ) : isActiveInMix ? (
+                              ) : isCurrent ? (
                                 <>
-                                  <Check size={13} /> 使用中
+                                  <Check size={13} /> {isActiveInMix ? "使用中" : "已选此音色"}
                                 </>
                               ) : (
                                 "选用此音色"

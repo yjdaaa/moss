@@ -1484,6 +1484,11 @@ function BuiltinModelGroup({ section, builtin }) {
                     </button>
                   )}
                 </div>
+                {dashscope && canCloneVoice && (
+                  <small className="voice-muted" id={n("voice-clone-note")}>
+                    这里克隆的是阿里百炼账号下的云端音色，与「本机声音克隆」的参考录音、Colab 参考音频各自独立。
+                  </small>
+                )}
                 {voiceMenuOpen && (voiceOptions.length > 0 || (dashscope && (clonedVoices.loading || Boolean(clonedVoices.error)))) && (
                   <div className="voice-combo-menu" role="listbox" aria-label="语音合成常用音色" id={n("voice-options")}>
                     <div className="voice-combo-meta">
@@ -1694,9 +1699,13 @@ function BuiltinModelGroup({ section, builtin }) {
         onSave={save}
         extra={
           <>
-            <button type="button" className="btn btn-ghost" onClick={runTest} disabled={sectionBusy || isSectionBlank(form)} id={n("model-test")}>
-              <FlaskConical size={13} /> {localBusy === `builtin-test-${section}` ? "测试中…" : section === "tts" ? "测试试听" : "测试连接"}
-            </button>
+            {/* n213：表单改过时「测试并保存」/「保存」就是主动作，单独的测试只在内容没改（或无需先测即可保存）时给；
+                合成要先听一下再决定存不存，「测试试听」始终保留（保存会清掉试听） */}
+            {(!dirty || directSaveKind || section === "tts") && (
+              <button type="button" className="btn btn-ghost" onClick={runTest} disabled={sectionBusy || isSectionBlank(form)} id={n("model-test")}>
+                <FlaskConical size={13} /> {localBusy === `builtin-test-${section}` ? "测试中…" : section === "tts" ? "测试试听" : "测试连接"}
+              </button>
+            )}
             {!creatingNew && selectedProfile && (selectedProfile.id !== activeId || otherSourceOn) && !dirty && (
               <button
                 type="button"

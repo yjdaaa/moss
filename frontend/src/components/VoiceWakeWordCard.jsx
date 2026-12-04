@@ -1,18 +1,24 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { voiceApi } from "../voiceApi.js";
 import { showConfirm } from "../appDialog.js";
-import { WAKE_WORD_PRESETS, applyWakeText, normalizeWakeCommand, screenPackDeviceView, wakeWordDraftError } from "../voiceState.js";
+import { WAKE_WORD_PRESETS, applyWakeText, normalizeWakeCommand, wakeWordDraftError } from "../voiceState.js";
+import { pushWakeWordToDevice, useWakeWithScreen } from "./voice-builtin/devicePush.js";
+import { gotoVoiceGroup } from "./VoiceLayout.jsx";
 
 // n61 设备唤醒词（2026-11-06 用户决定：唤醒词改为 MOSS，并能在设置里修改）。
 // 唤醒词由小智设备自己识别；MOSS 生成资源包，逐台确认后让设备重启、自己下载写入资源分区。
+// n213 ④⑤（2026-12-04）：选词、保存、推送合成一步“应用到设备”（先保存，再逐台各确认一次）；显示文字 / 拼音 / 阈值收进“高级”；
+// 每台设备的单独推送与全屏画风在“已连接设备”每台的操作里，“同时刷入全屏画风”在“副屏预览”里设置，本卡只管唤醒词。
 export default function VoiceWakeWordCard() {
   const [data, setData] = useState(null);
   const [draft, setDraft] = useState(null);
   const [error, setError] = useState("");
   const [message, setMessage] = useState("");
   const [busy, setBusy] = useState(false);
-  // n70 推送时默认一并刷入 MOSS 全屏画风（只对报了彩屏分辨率的设备生效）
-  const [withScreen, setWithScreen] = useState(true);
+  // n70 推送时默认一并刷入 MOSS 全屏画风（只对报了彩屏分辨率的设备生效）；开关在“副屏预览”里（n213）
+  const [withScreen] = useWakeWithScreen();
+  const [advOpen, setAdvOpen] = useState(false);
+  const advAutoRef = useRef(false);
   // 2026-11-23 显示文字 → 拼音（按词组判断多音字），词库按需加载
   const [toPinyin, setToPinyin] = useState(null);
   const mountedRef = useRef(true);
@@ -39,6 +45,13 @@ export default function VoiceWakeWordCard() {
     import("../wakePinyin.js").then((mod) => { if (live) setToPinyin(() => mod.wakeTextToPinyin); }).catch(() => {});
     return () => { live = false; };
   }, []);
+  // 已保存的是预设与官方“你好小智”之外的自定义词时，默认就展开“高级”，免得看不到正在应用的是什么
+  useEffect(() => {
+    if (!draft || advAutoRef.current) return;
+    advAutoRef.current = true;
+    const command = normalizeWakeCommand(draft.command);
+    if (command !== "ni hao xiao zhi" && !WAKE_WORD_PRESETS.some((preset) => preset.command === command)) setAdvOpen(true);
+  }, [draft]);
   useEffect(() => {
     mountedRef.current = true;
     void refresh(true, false);
@@ -72,9 +85,83 @@ export default function VoiceWakeWordCard() {
   const saved = data?.word;
   const dirty = Boolean(draft && saved) && (draft.text !== saved.text || normalizeWakeCommand(draft.command) !== saved.command || Number(draft.threshold) !== saved.threshold);
   const draftError = draft ? wakeWordDraftError(draft) : "";
-  const save = async () => {
-    const next = await run(() => voiceApi.wakewordManage({ action: "save", text: draft.text, command: draft.command, threshold: Number(draft.threshold) }), "已保存唤醒词；还需要推送到设备才会生效");
-    if (next) setDraft({ ...next.word });
+  /**
+   * 把设备一台一台排队推送：每台各弹一次自己的确认框（取消只跳过这一台），确认后才发送；
+   * 接口出错就停在这一台，已推送的不受影响。全屏画风按“副屏预览”里的开关决定是否同时刷入。
+   */
+  const pushToDevices = async (target, word, devicesNow) => {
+    const queue = devicesNow.filter((device) => device.supported);
+    const pushed = [];
+    let skipped = 0;
+    let failure = "";
+    for (const device of queue) {
+      try {
+        const result = await pushWakeWordToDevice({ device, target, withScreen, word, base: data?.base });
+        if (result) pushed.push(result);
+        else skipped += 1;
+      } catch (e) {
+        failure = `${device.name || device.device_id} 推送失败：${e?.message || e}`;
+        break;
+      }
+    }
+    return { queued: queue.length, pushed, skipped, failure };
+  };
+  const summarize = (lead, { queued, pushed, skipped, failure }) => {
+    if (failure) setError(failure);
+    if (queued === 0) return lead;
+    const parts = [];
+    if (pushed.length) parts.push(`已发送给 ${pushed.map((item) => item.name).join("、")}：设备正在重启并下载资源包${pushed.some((item) => item.screen) ? "（含全屏画风）" : ""}，期间不要断电`);
+    if (skipped) parts.push(`${skipped} 台没确认，已跳过`);
+    return [lead, ...parts].filter(Boolean).join("；");
+  };
+  /** 「应用到设备」：先保存（有改动时），再对每台在线设备逐台确认推送。 */
+  const apply = async () => {
+    setBusy(true); setError(""); setMessage("");
+    try {
+      let savedWord = null;
+      if (dirty) {
+        const savedNext = await voiceApi.wakewordManage({ action: "save", text: draft.text, command: draft.command, threshold: Number(draft.threshold) });
+        if (!mountedRef.current) return;
+        if (savedNext) { setData(savedNext); setDraft({ ...savedNext.word }); savedWord = savedNext.word; }
+      }
+      const fresh = await voiceApi.wakewordStatus();
+      if (!mountedRef.current) return;
+      pollSeqRef.current += 1;
+      inFlightRef.current = false;
+      setData(fresh);
+      const word = savedWord || fresh.word;
+      const lead = dirty ? `已保存唤醒词“${word.text}”` : "";
+      const outcome = await pushToDevices("custom", word, Array.isArray(fresh.devices) ? fresh.devices : []);
+      if (!mountedRef.current) return;
+      const text = outcome.queued === 0
+        ? `${lead || `唤醒词“${word.text}”已保存`}；现在没有在线可推送的设备，设备上线后在“已连接设备”里推送`
+        : summarize(lead, outcome);
+      setMessage(text);
+      await refresh(false);
+    } catch (e) {
+      if (mountedRef.current) setError(e?.message || String(e));
+    } finally {
+      if (mountedRef.current) setBusy(false);
+    }
+  };
+  /** 「恢复“你好小智”」：对每台在线设备逐台确认后推官方唤醒词，不改已保存的唤醒词。 */
+  const restoreDefault = async () => {
+    setBusy(true); setError(""); setMessage("");
+    try {
+      const fresh = await voiceApi.wakewordStatus();
+      if (!mountedRef.current) return;
+      pollSeqRef.current += 1;
+      inFlightRef.current = false;
+      setData(fresh);
+      const outcome = await pushToDevices("default", fresh.word, Array.isArray(fresh.devices) ? fresh.devices : []);
+      if (!mountedRef.current) return;
+      setMessage(outcome.queued === 0 ? "现在没有在线可推送的设备" : summarize("", outcome));
+      await refresh(false);
+    } catch (e) {
+      if (mountedRef.current) setError(e?.message || String(e));
+    } finally {
+      if (mountedRef.current) setBusy(false);
+    }
   };
   const importBase = async () => {
     setBusy(true); setError(""); setMessage("");
@@ -85,41 +172,27 @@ export default function VoiceWakeWordCard() {
     } catch (e) { setError(e.message); } finally { setBusy(false); }
   };
   const clearBase = async () => {
-    if (!(await showConfirm("移除基础资源包？之后推送时将改用 MOSS 内置 6,845 常用中文字库（勾选全屏画风时含全屏场景，不勾时回到官方默认表情），已刷设备的资源指纹会自动标记为待更新。", { title: "移除基础资源包", danger: true, confirmText: "移除" }))) return;
+    if (!(await showConfirm("移除基础资源包？之后推送时将改用 MOSS 内置 6,845 常用中文字库（同时刷入全屏画风时含全屏场景，否则回到官方默认表情），已刷设备的资源指纹会自动标记为待更新。", { title: "移除基础资源包", danger: true, confirmText: "移除" }))) return;
     await run(() => voiceApi.wakewordManage({ action: "clear_base", confirmed: true }), "已移除基础资源包");
   };
-  const push = async (device, target, forceScreen = false) => {
-    const name = device.name || device.device_id;
-    const screen = (forceScreen || withScreen) && Array.isArray(device.screen_pack_size);
-    const what = (target === "custom" ? `唤醒词“${saved.text}”（拼音 ${saved.command}）` : "官方唤醒词“你好小智”") + (screen ? "和 MOSS 全屏画风" : "");
-    const ok = await showConfirm(
-      `把${what}推送给设备 ${name}？\n` +
-      (screen ? `全屏画风按这台的屏幕 ${device.screen_pack_size[0]}×${device.screen_pack_size[1]} 和当前画风生成：对话、雕刻、审批、听歌画面铺满整屏一直显示；顶部“聆听中”等状态字由固件显示，改不了。\n` : (device.screen_pack ? "这次不带全屏画风：装好后屏幕回到官方表情。\n" : "")) +
-      (target === "custom" && device.camera ? "这台带摄像头：自定义唤醒词比“你好小智”多占约 2.5 MB 内存，可能拍不了照；拍不了时回来点「恢复“你好小智”」。\n" : "") +
-      "设备会立即重启，开机后自己下载资源包并写入闪存的资源分区，屏幕会显示下载进度，期间不要断电。" +
-      (data?.base ? "会保留基础资源包里的字体、表情和背景。" : "未导入基础资源包：会自动附带 MOSS 内置 6,845 常用中文字库。") +
-      "\n只支持 ESP32-S3、16 MB 闪存、小智固件 2.0.2 以上（v2 分区表）的设备；不满足时设备会拒收，原有内容不变。" +
-      "下载中途断电会让资源分区失效（字体和唤醒词暂时缺失），设备连上后重新推送一次即可恢复。下载地址 30 分钟内有效。",
-      { title: "推送唤醒词？", tone: "warning", danger: true, confirmText: "确认推送这一台" },
-    );
-    if (!ok) return;
-    await run(() => voiceApi.wakewordManage({ action: "push", device_id: device.device_id, target, confirmed: true, screen_pack: screen }),
-      (next) => `已发送：${name} 正在重启并下载资源包（${((next?.pushed?.size || 0) / 1048576).toFixed(1)} MB${screen ? "，含全屏画风" : ""}）。下载完这里会显示“已刷全屏画风”，之后上电就是全屏画面；装好后对它说“${target === "custom" ? saved.text : "你好小智"}”试试。`);
-  };
-  // 2026-11-09 一键刷入全屏画风：沿用这台上次推送的唤醒词（没推过按“你好小智”），仍逐台确认
-  const quickPack = (device) => {
-    const target = device.wake_target === "custom" && saved && !dirty ? "custom" : "default";
-    return push(device, target, true);
-  };
   const devices = Array.isArray(data?.devices) ? data.devices : [];
+  const pushable = devices.filter((device) => device.supported);
+  const hasColorScreen = devices.some((device) => Array.isArray(device.screen_pack_size));
   const base = data?.base;
   const presetActive = (preset) => draft && normalizeWakeCommand(draft.command) === preset.command;
   const suggested = draft && toPinyin ? toPinyin(draft.text) : "";
   const canRegenerate = Boolean(suggested) && suggested !== normalizeWakeCommand(draft?.command);
+  const unsupportedNotes = devices
+    .filter((device) => !device.supported)
+    .map((device) => `${device.name || device.device_id}：${device.tools_loading ? "正在读取设备能力…" : "固件不支持在线更新资源包（需要小智固件 2.0.2 以上、v2 分区表）"}`);
+  let applyHint = "";
+  if (!data?.running) applyHint = "内置语音服务未运行：只能保存，推送要等服务运行、设备在线。";
+  else if (pushable.length === 0) applyHint = dirty ? "没有在线可推送的设备：会只保存，设备上线后在“已连接设备”里推送。" : "没有在线可推送的设备。";
+  else applyHint = `${dirty ? "会先保存，再" : "已保存，会"}逐台确认推送到 ${pushable.length} 台在线设备：${pushable.map((device) => device.name || device.device_id).join("、")}。`;
   return (
     <section className="voice-card wakeword-card" id="voice-wakeword-card">
       <p className="wakeword-intro">
-        唤醒词由小智设备自己识别。先选好唤醒词并保存，再逐台推送：设备会重启，开机后自己下载新的唤醒模型写入闪存。随时可以恢复“你好小智”。
+        唤醒词由小智设备自己识别。选好唤醒词后点「应用到设备」：先保存，再逐台确认推送，设备会重启，开机后自己下载新的唤醒模型写入闪存。随时可以恢复“你好小智”。
       </p>
       {error && <p className="wakeword-banner wakeword-banner--bad" role="alert">{error}</p>}
       {message && <p className="wakeword-banner" role="status">{message}</p>}
@@ -143,86 +216,56 @@ export default function VoiceWakeWordCard() {
         </div>
         {draft && (
           <>
-            <div className="wakeword-fields">
-              <label className="wakeword-field">
-                <span>显示文字</span>
-                <input className="text-input" id="voice-wakeword-text" maxLength={16} value={draft.text}
-                  onChange={(event) => { const text = event.target.value; setDraft((old) => applyWakeText(old, text, toPinyin)); }} />
-              </label>
-              <label className="wakeword-field">
-                <span>拼音</span>
-                <input className="text-input mono" id="voice-wakeword-command" value={draft.command} placeholder="ni hao mo si"
-                  onChange={(event) => setDraft((old) => ({ ...old, command: event.target.value }))} />
-                <small>
-                  按显示文字自动生成，读错了直接改；音节用空格隔开，不带声调
-                  {canRegenerate && (
-                    <button className="wakeword-regenerate" type="button" id="voice-wakeword-regenerate" disabled={busy}
-                      onClick={() => setDraft((old) => ({ ...old, command: suggested }))}>
-                      按文字重新生成（<span className="mono">{suggested}</span>）
-                    </button>
-                  )}
-                </small>
-              </label>
-            </div>
-            <label className="wakeword-field wakeword-threshold">
-              <span>灵敏度阈值 <b className="mono">{Number(draft.threshold).toFixed(2)}</b></span>
-              <input type="range" id="voice-wakeword-threshold" min="0.05" max="0.95" step="0.01" value={draft.threshold}
-                onChange={(event) => setDraft((old) => ({ ...old, threshold: Number(event.target.value) }))} />
-              <span className="wakeword-threshold-ends" aria-hidden="true"><small>更容易唤醒</small><small>默认 0.20</small><small>更少误唤醒</small></span>
-            </label>
-            <p className="wakeword-tip">MOSS 按中文读作“莫斯”（mo si）。唤醒词 3～6 个音节最好，“你好 MOSS”比单独“MOSS”更不容易误唤醒；误唤醒多就把阈值调高一点。</p>
-            {draftError && <p className="wakeword-banner wakeword-banner--bad" role="alert">{draftError}</p>}
-            <div className="wakeword-actions">
-              <button className="btn btn-hud-primary" type="button" id="voice-wakeword-save" disabled={busy || !dirty || Boolean(draftError)} onClick={save}>保存唤醒词</button>
-              {dirty ? <span className="voice-muted">有未保存的修改，保存后才能推送</span> : saved && <span className="voice-muted">已保存，可以推送到设备</span>}
-            </div>
-          </>
-        )}
-      </div>
-
-      <div className="wakeword-step">
-        <div className="wakeword-step-head">
-          <div>
-            <h3>推送到设备（逐台确认）</h3>
-            <p>需要 ESP32-S3、16 MB 闪存、小智固件 2.0.2 以上；推送期间不要断电。</p>
-          </div>
-        </div>
-        <label className="wakeword-screen-pack" id="voice-wakeword-screen-pack">
-          <input type="checkbox" checked={withScreen} disabled={busy} onChange={(event) => setWithScreen(event.target.checked)} />
-          <span>
-            同时刷入 MOSS 全屏画风
-            <small>彩屏小智的对话、雕刻、审批、听歌画面铺满整屏、一直显示，按“副屏预览”里当前选的画风；单色屏或没报分辨率的设备自动只推唤醒词。不勾就是官方表情。</small>
-          </span>
-        </label>
-        {!data?.running ? <p className="wakeword-empty">内置语音服务未运行。</p> : devices.length === 0 ? <p className="wakeword-empty">没有在线的已允许设备。</p> : (
-          <ul className="wakeword-devices" aria-label="可推送唤醒词的设备">
-            {devices.map((device) => (
-              <li key={device.device_id} className="wakeword-device">
-                <span className="wakeword-device-name">
-                  <strong>{device.name || device.device_id}</strong>
+            <details className="wakeword-advanced" id="voice-wakeword-advanced" open={advOpen} onToggle={(event) => setAdvOpen(event.currentTarget.open)}>
+              <summary>高级：自定义文字、拼音与灵敏度</summary>
+              <div className="wakeword-fields">
+                <label className="wakeword-field">
+                  <span>显示文字</span>
+                  <input className="text-input" id="voice-wakeword-text" maxLength={16} value={draft.text}
+                    onChange={(event) => { const text = event.target.value; setDraft((old) => applyWakeText(old, text, toPinyin)); }} />
+                </label>
+                <label className="wakeword-field">
+                  <span>拼音</span>
+                  <input className="text-input mono" id="voice-wakeword-command" value={draft.command} placeholder="ni hao mo si"
+                    onChange={(event) => setDraft((old) => ({ ...old, command: event.target.value }))} />
                   <small>
-                    {device.supported
-                      ? "支持在线更新唤醒词"
-                      : device.tools_loading
-                        ? "正在读取设备能力…"
-                        : "固件不支持在线更新资源包（需要小智固件 2.0.2 以上、v2 分区表）"}
-                    {device.supported && ` · ${screenPackDeviceView(device).text}`}
-                  </small>
-                </span>
-                {device.supported && (
-                  <span className="wakeword-device-actions">
-                    {screenPackDeviceView(device).canQuickPack && (
-                      <button className="btn btn-hud-primary" type="button" disabled={busy} data-quick-pack={device.device_id} onClick={() => quickPack(device)}>
-                        {screenPackDeviceView(device).quickLabel}
+                    按显示文字自动生成，读错了直接改；音节用空格隔开，不带声调
+                    {canRegenerate && (
+                      <button className="wakeword-regenerate" type="button" id="voice-wakeword-regenerate" disabled={busy}
+                        onClick={() => setDraft((old) => ({ ...old, command: suggested }))}>
+                        按文字重新生成（<span className="mono">{suggested}</span>）
                       </button>
                     )}
-                    <button className="btn btn-hud-primary" type="button" disabled={busy || dirty || !saved} onClick={() => push(device, "custom")}>推送“{saved?.text}”</button>
-                    <button className="btn btn-ghost" type="button" disabled={busy} onClick={() => push(device, "default")}>恢复“你好小智”</button>
-                  </span>
-                )}
-              </li>
-            ))}
-          </ul>
+                  </small>
+                </label>
+              </div>
+              <label className="wakeword-field wakeword-threshold">
+                <span>灵敏度阈值 <b className="mono">{Number(draft.threshold).toFixed(2)}</b></span>
+                <input type="range" id="voice-wakeword-threshold" min="0.05" max="0.95" step="0.01" value={draft.threshold}
+                  onChange={(event) => setDraft((old) => ({ ...old, threshold: Number(event.target.value) }))} />
+                <span className="wakeword-threshold-ends" aria-hidden="true"><small>更容易唤醒</small><small>默认 0.20</small><small>更少误唤醒</small></span>
+              </label>
+              <p className="wakeword-tip">MOSS 按中文读作“莫斯”（mo si）。唤醒词 3～6 个音节最好，“你好 MOSS”比单独“MOSS”更不容易误唤醒；误唤醒多就把阈值调高一点。</p>
+            </details>
+            {draftError && <p className="wakeword-banner wakeword-banner--bad" role="alert">{draftError}</p>}
+            <div className="wakeword-actions">
+              <button className="btn btn-hud-primary" type="button" id="voice-wakeword-apply"
+                disabled={busy || Boolean(draftError) || (!dirty && pushable.length === 0)} onClick={apply}>应用到设备</button>
+              <button className="btn btn-ghost" type="button" id="voice-wakeword-restore"
+                disabled={busy || pushable.length === 0} onClick={restoreDefault}>恢复“你好小智”</button>
+              <span className="voice-muted" id="voice-wakeword-apply-hint">{applyHint}</span>
+            </div>
+            {unsupportedNotes.length > 0 && (
+              <p className="voice-muted" id="voice-wakeword-unsupported">不能推送：{unsupportedNotes.join("；")}</p>
+            )}
+            {hasColorScreen && (
+              <p className="voice-muted" id="voice-wakeword-screen-note">
+                彩屏小智{withScreen ? "会同时刷入" : "不会刷入"} MOSS 全屏画风，在“副屏预览”里设置。
+                <button type="button" className="voice-link-btn" onClick={() => gotoVoiceGroup("devices", "screen-preview", "voice-screen-pack-with-wake")}>去设置</button>
+              </p>
+            )}
+            <p className="voice-muted">只推某一台、或只刷全屏画风 / 固件：到上面“已连接设备”那一行点「推送…」。需要 ESP32-S3、16 MB 闪存、小智固件 2.0.2 以上；推送期间不要断电。</p>
+          </>
         )}
       </div>
 
@@ -231,7 +274,7 @@ export default function VoiceWakeWordCard() {
         {base ? (
           <p>已导入：{base.files} 个文件，{(base.size / 1048576).toFixed(1)} MB{base.text_font ? ` · 字体 ${base.text_font}` : ""}{base.emoji_count ? ` · ${base.emoji_count} 个表情` : ""}{base.wake_word ? ` · 原唤醒词 ${base.wake_word}` : ""}。推送时保留这些，只换唤醒词；换包或移除后 MOSS 会按内容指纹自动识别待同步设备。</p>
         ) : (
-          <p>未导入时，推送会自动附带 MOSS 内置 6,845 常用中文字库（勾选全屏画风时含全屏场景，不勾时用官方默认表情）。想换自定义字体、表情或背景，可先用小智官方网页生成器（xiaozhi-assets-generator）导出 assets.bin 再导入，导入后会自动按内容指纹提示更新。</p>
+          <p>未导入时，推送会自动附带 MOSS 内置 6,845 常用中文字库（同时刷入全屏画风时含全屏场景，否则用官方默认表情）。想换自定义字体、表情或背景，可先用小智官方网页生成器（xiaozhi-assets-generator）导出 assets.bin 再导入，导入后会自动按内容指纹提示更新。</p>
         )}
         <div className="wakeword-actions">
           <button className="btn btn-ghost" type="button" disabled={busy} onClick={importBase}>导入资源包…</button>

@@ -116,7 +116,7 @@ export function BuiltinServicePanel({ builtin }) {
             )}
           </div>
           <span className="voice-muted">
-            在设备配网页面填入上方 <code>moss.local</code> 地址后，换网无需重改；若局域网广播解析不稳定，可改用本机局域网 IP 地址。端口 {status.ws_port} / {status.http_port}，在下面“内置服务端口”组修改。
+            在设备配网页面填入上方 <code>moss.local</code> 地址后，换网无需重改；若局域网广播解析不稳定，可改用本机局域网 IP 地址。端口 {status.ws_port} / {status.http_port}，在下面“高级：端口与常连模式”里修改。
           </span>
         </div>
       </div>

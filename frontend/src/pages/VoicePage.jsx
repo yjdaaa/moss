@@ -142,7 +142,7 @@ const FIELD = {
 };
 
 /** 链路设置的一个分组：只提交本组字段，按钮写明保存对象。 */
-function SettingsGroup({ group, status, form, baseline, onChange, onSaved, busy, setBusy, children }) {
+function SettingsGroup({ group, status, form, baseline, onChange, onSaved, busy, setBusy, children, bare = false }) {
   const spec = SETTINGS_GROUPS[group];
   const settings = status.settings || {};
   const [result, setResult] = useState(null);
@@ -215,11 +215,56 @@ function SettingsGroup({ group, status, form, baseline, onChange, onSaved, busy,
     );
   };
 
-  return (
-    <VoiceGroup id={`settings-${group}`} title={spec.title} summary={summary} dirty={dirty}>
+  const body = (
+    <>
       {children}
       <div className="voice-form-grid">{spec.keys.map(renderField)}</div>
       <SaveBar id={`voice-settings-save-${group}`} target={spec.title} dirty={dirty} busy={Boolean(busy)} saving={busy === label} result={result} onSave={save} />
+    </>
+  );
+  // bare：嵌在别的分组里（如“高级：端口与常连模式”），不再自带折叠分组，只留小标题；各自仍有自己的保存按钮
+  if (bare) {
+    return (
+      <div className="voice-block" id={`voice-settings-${group}`}>
+        <div className="voice-block-h">
+          <h3>{spec.title}</h3>
+          <span className="voice-muted">{summary}</span>
+          {dirty && <span className="ob-pill ob-pill--warn voice-dirty">未保存</span>}
+        </div>
+        {body}
+      </div>
+    );
+  }
+  return (
+    <VoiceGroup id={`settings-${group}`} title={spec.title} summary={summary} dirty={dirty}>
+      {body}
+    </VoiceGroup>
+  );
+}
+
+/** 服务标签里默认收起的一组（n213 ⑤）：内置服务端口与常连模式合并，平时用不到；两块各自保存。 */
+function BuiltinAdvancedSettings(props) {
+  const { status, form, baseline } = props;
+  const settings = status.settings || {};
+  const dirty = settingsGroupDirty("builtinPorts", form, baseline) || settingsGroupDirty("builtinMqtt", form, baseline);
+  return (
+    <VoiceGroup
+      id="settings-builtinAdvanced"
+      title="高级：端口与常连模式"
+      summary={`设备连接 ${settings.builtin_ws_port || 8000} · OTA ${settings.builtin_http_port || 8003} · 常连${settings.builtin_mqtt_enabled ? "已开启" : "未开启"}`}
+      dirty={dirty}
+    >
+      <div className="voice-stack">
+        <SettingsGroup group="builtinPorts" bare {...props} />
+        <SettingsGroup group="builtinMqtt" bare {...props}>
+          <p className="voice-muted" id="voice-builtin-mqtt-note">
+            实验功能，默认关。打开后小智开机自动连上 MOSS，语音中心直接显示在线；麦克风声音只在唤醒后才发。
+            保存后重启内置服务，再把小智重启一次它才会换连接方式；关掉开关、小智重启一次就回到原来的方式。
+            第一次用时电脑防火墙要放行这两个端口。
+            小智固件 2.5.0 以上时，待机中到点的计时提醒和加工结果会直接说出来（旧固件只在屏幕上提示）。
+          </p>
+        </SettingsGroup>
+      </div>
     </VoiceGroup>
   );
 }
@@ -513,18 +558,6 @@ export function VoicePage({
 
   const groupProps = { status, form, baseline, onChange: changeSetting, onSaved: settingsSaved, busy, setBusy };
 
-  const officialBlock = (
-    <div className="voice-block" id="voice-endpoint-card">
-      <div className="voice-block-h">
-        <h3>小智接入点</h3>
-        <Pill tone={status.bridge?.connected ? "ok" : "bad"}>{status.bridge?.connected ? "MOSS 桥已连接" : "MOSS 桥未连接"}</Pill>
-      </div>
-      <div className="voice-kv">
-        <span className="mono voice-break">{status.mcp_endpoint || "未设置接入点（在下面“官方接入点”组填写）"}</span>
-      </div>
-    </div>
-  );
-
   const linkReady = isVoiceLinkReady(mode, status, builtinStatus);
   const modeCompact = linkReady && !modePickerOpen;
   const ActiveModeIcon = mode === "builtin" ? Cpu : Cloud;
@@ -748,8 +781,9 @@ export function VoicePage({
                   modes: ["official"],
                   node: (
                     <div className="voice-stack">
-                      {officialBlock}
                       <SettingsGroup group="official" {...groupProps} />
+                      {/* n213 ④：附加接入点的增删与各接入点状态并到主接入点旁边（原在“设备”标签），只此一处 */}
+                      <VoiceEndpointsCard mode={mode} overview={status.mcp} busy={busy} run={run} />
                       {/* 官方链路没有“模型”标签，加工反馈判断（Jev）在这里配（2026-11-26，取代 r32 的偏好设置入口） */}
                       <JevSettingsSection frame="voice" builtin={builtin} />
                     </div>
@@ -761,15 +795,7 @@ export function VoicePage({
                   node: (
                     <div className="voice-stack">
                       <BuiltinServicePanel builtin={builtin} />
-                      <SettingsGroup group="builtinPorts" {...groupProps} />
-                      <SettingsGroup group="builtinMqtt" {...groupProps}>
-                        <p className="voice-muted" id="voice-builtin-mqtt-note">
-                          实验功能，默认关。打开后小智开机自动连上 MOSS，语音中心直接显示在线；麦克风声音只在唤醒后才发。
-                          保存后重启内置服务，再把小智重启一次它才会换连接方式；关掉开关、小智重启一次就回到原来的方式。
-                          第一次用时电脑防火墙要放行这两个端口。
-                          小智固件 2.5.0 以上时，待机中到点的计时提醒和加工结果会直接说出来（旧固件只在屏幕上提示）。
-                        </p>
-                      </SettingsGroup>
+                      <BuiltinAdvancedSettings {...groupProps} />
                     </div>
                   ),
                 },
@@ -810,12 +836,11 @@ export function VoicePage({
             <div className="voice-stack" id="voice-devices-panel">
               {/* n69：设备列表与快捷控制（音量只在这里调）、唤醒词、副屏预览、固件都在“设备”标签 */}
               {mode === "builtin" && <BuiltinDevicesPanel builtin={builtin} />}
-              <VoiceEndpointsCard mode={mode} overview={status.mcp} busy={busy} run={run} />
               <VoiceWakeWordSection mode={mode} active={activeTab === "devices"} />
               {mode === "builtin" && <BuiltinScreenPreview builtin={builtin} />}
               {/* n67（2026-11-07）：独立安全窗口取消，固件升级直接在这里；每台推送前仍逐台确认 */}
-              <VoiceGroup id="device-firmware" title="固件升级" summary="导入自己编译的固件，逐台确认推送" lazy>
-                <VoiceFirmwareCard active={activeTab === "devices"} />
+              <VoiceGroup id="device-firmware" title="固件升级" summary="导入自己编译的固件；推送在“已连接设备”每台的操作里逐台确认" lazy>
+                <VoiceFirmwareCard active={activeTab === "devices"} mode={mode} />
               </VoiceGroup>
               {mode === "builtin" && (
                 <VoiceGroup

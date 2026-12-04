@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
-import { Square, FlaskConical, Volume2, Sparkles, Mic } from "lucide-react";
+import { Square, FlaskConical, Volume2, Sparkles, Mic, Check } from "lucide-react";
 import { voiceApi } from "../../voiceApi.js";
 import { focusVoiceGroup, setVoiceGroupOpen, useVoiceSurfaceVisible } from "../VoiceLayout.jsx";
 import {
@@ -31,6 +31,7 @@ export function BuiltinModelGroups({ builtin }) {
   const [pipeline, setPipeline] = useState(null);
   const [recordingChain, setRecordingChain] = useState(false);
   const [openingMic, setOpeningMic] = useState(false);
+  const [moreTestOpen, setMoreTestOpen] = useState(false);
   const [playingSlot, setPlayingSlot] = useState(""); // "" | "input" | "reply"
   const chainAudioRef = useRef(null);
   const recSessionRef = useRef(null);
@@ -445,22 +446,109 @@ export function BuiltinModelGroups({ builtin }) {
     }
   };
 
+  // n213：各栏不再各带一个“推荐”按钮，统一在栏头「使用推荐配置」一键套用。
+  // 已下载 / 可直接用的推荐项合并成一次保存；推荐的本地模型还没下载的，定位到模型表那一行去下载，不在这里另开下载入口。
+  const recommendedPlan = () => {
+    const patch = {};
+    const applied = [];
+    const missing = [];
+    for (const { key, label, view } of views) {
+      const rec = recommendationState(key, view.selectValue, status);
+      if (!rec || rec.neutral || rec.chosen || !rec.value) continue;
+      const cleanLabel = label.replace(/^\d+\.\s*/, "");
+      const opt = view.options.find((item) => item.value === rec.value);
+      if (String(rec.value).startsWith("local:") && opt && !opt.installed) {
+        missing.push({ key, label: cleanLabel, opt, rec });
+        continue;
+      }
+      const part = builtinSourceSwitchPatch(status, key, rec.value);
+      if (!part) continue;
+      Object.assign(patch, part);
+      applied.push(`${cleanLabel}：${rec.name}`);
+    }
+    return { patch, applied, missing };
+  };
+  const recommendedState = recommendedPlan();
+  const hasRecommendation = recommendedState.applied.length > 0 || recommendedState.missing.length > 0;
+  const recommendedTitle = [
+    ...recommendedState.applied,
+    ...recommendedState.missing.map((item) => `${item.label}：${item.rec.name}（需先下载）`),
+  ].join("；");
+  const applyRecommended = async () => {
+    const { patch, applied, missing } = recommendedPlan();
+    stopChainAudio();
+    stopMicSession(true);
+    setPipeline(null);
+    const missingText = missing.length
+      ? `${missing.map((item) => `${item.label}的 ${item.opt.modelLabel || item.rec.name}`).join("、")}还没下载，已定位到模型表，下载后再点一次「使用推荐配置」。`
+      : "";
+    const locateMissing = () => {
+      if (missing.length) focusLocalModel(missing[0].opt.id, `voice-local-group-${missing[0].key}`);
+    };
+    if (applied.length === 0) {
+      setMixNote({ ok: false, text: missingText || "当前已是推荐配置" });
+      locateMissing();
+      return;
+    }
+    setMixBusy("recommend");
+    builtin.setBusy("mix-switch-recommend");
+    setMixNote(null);
+    try {
+      const next = await voiceApi.localSave(patch);
+      setStatus(next);
+      setMixNote({
+        ok: !missing.length,
+        text: `已改为推荐配置（${applied.join("、")}） · ${restartEffect(next)}${missingText ? `；${missingText}` : ""}`,
+      });
+    } catch (error) {
+      setMixNote({ ok: false, text: `切换失败：${voiceErrorText(error)}` });
+    } finally {
+      setMixBusy("");
+      builtin.setBusy("");
+    }
+    locateMissing();
+  };
+
   return (
     <>
       <div className="voice-mix-bar" id="voice-builtin-mix-bar">
         <div className="voice-mix-head">
           <b>当前语音链路</b>
           <div className="voice-mix-actions">
+            {hasRecommendation ? (
+              <button
+                type="button"
+                className="btn btn-ghost"
+                id="voice-builtin-use-recommended"
+                onClick={() => void applyRecommended()}
+                disabled={Boolean(busy || mixBusy || pipeline?.running || recordingChain || openingMic)}
+                title={`一键改为推荐搭配：${recommendedTitle}`}
+              >
+                <Check size={13} /> 使用推荐配置
+              </button>
+            ) : (
+              <span className="voice-muted" id="voice-builtin-recommended-ok">已是推荐配置</span>
+            )}
             <button
               type="button"
-              className="btn btn-ghost"
+              className="btn btn-primary"
               id="voice-builtin-test-all"
               onClick={runPipelineTest}
               disabled={Boolean(busy || mixBusy || pipeline?.running || recordingChain || openingMic)}
               title="并发探测每个环节：云端模型独立请求一次，本地模型检查是否已下载就绪"
             >
-              <FlaskConical size={13} /> {pipeline?.running && pipeline?.mode !== "chain" ? "测试中…" : "测试全部环节"}
+              <FlaskConical size={13} /> {pipeline?.running && pipeline?.mode !== "chain" ? "测试中…" : "测试链路"}
             </button>
+          </div>
+        </div>
+        <details
+          className="voice-mix-more-tests"
+          id="voice-builtin-more-tests"
+          open={moreTestOpen || recordingChain || openingMic || Boolean(pipeline?.running && pipeline?.mode === "chain")}
+          onToggle={(e) => setMoreTestOpen(e.currentTarget.open)}
+        >
+          <summary>更多测试</summary>
+          <div className="voice-mix-actions">
             <button
               type="button"
               className="btn btn-ghost"
@@ -483,7 +571,7 @@ export function BuiltinModelGroups({ builtin }) {
               {recordingChain ? "说完点此送测…" : openingMic ? "请求麦克风…" : "录真话测"}
             </button>
           </div>
-        </div>
+        </details>
         <div className={`voice-mix-grid${pipeline ? " voice-mix-grid--tested" : ""}`}>
           {views.map(({ key, label, hint, view }) => (
             <label className="voice-mix-field" key={key} id={`voice-builtin-mix-${key}`} title={hint || ""}>
@@ -522,36 +610,6 @@ export function BuiltinModelGroups({ builtin }) {
                   </option>
                 ))}
               </select>
-              {(() => {
-                const rec = recommendationState(key, view.selectValue, status);
-                if (!rec) return null;
-                if (rec.neutral) {
-                  return (
-                    <span className="voice-muted voice-mix-recommend" id={`voice-builtin-recommend-${key}`}>
-                      {rec.name}（{rec.why}）
-                    </span>
-                  );
-                }
-                return rec.chosen ? (
-                  <span className="voice-muted voice-mix-recommend" id={`voice-builtin-recommend-${key}`}>
-                    ✓ 已是推荐
-                  </span>
-                ) : (
-                  <button
-                    type="button"
-                    className="voice-link-btn voice-mix-recommend"
-                    id={`voice-builtin-recommend-${key}`}
-                    disabled={Boolean(busy || mixBusy || pipeline?.running || recordingChain || openingMic)}
-                    onClick={(e) => {
-                      e.preventDefault();
-                      handleSelectSource(key, label, rec.value);
-                    }}
-                    title={`切换为推荐的 ${rec.name}（${rec.why}）`}
-                  >
-                    推荐：{rec.name}（{rec.why}）
-                  </button>
-                );
-              })()}
               {pipeline?.results?.[key] && (
                 <span
                   className={`voice-mix-test voice-mix-test--${pipeline.results[key].running ? "running" : pipeline.results[key].skipped ? "skip" : pipeline.results[key].ok ? "ok" : "fail"}`}

@@ -1,0 +1,64 @@
+// 设备推送共用逻辑（n213 ④）：确认框正文、画风包目标、本机偏好。逐台确认的流程由 voice-center.browser.mjs 覆盖。
+import assert from "node:assert/strict";
+import test from "node:test";
+import {
+  firmwareOfferText,
+  quickPackTarget,
+  readWakeWithScreen,
+  wakePushPlan,
+  writeWakeWithScreen,
+} from "../src/components/voice-builtin/devicePush.js";
+
+const word = { text: "你好 MOSS", command: "ni hao mo si" };
+const colorDevice = { device_id: "aa:bb", name: "工坊小智", screen_pack_size: [320, 240], camera: true };
+
+test("同时刷入全屏画风只对报了彩屏分辨率的设备生效", () => {
+  const withPack = wakePushPlan({ device: colorDevice, target: "custom", withScreen: true, word });
+  assert.equal(withPack.screen, true);
+  assert.match(withPack.message, /唤醒词“你好 MOSS”（拼音 ni hao mo si）和 MOSS 全屏画风/);
+  assert.match(withPack.message, /320×240/);
+  const noPack = wakePushPlan({ device: colorDevice, target: "custom", withScreen: false, word });
+  assert.equal(noPack.screen, false);
+  const mono = wakePushPlan({ device: { device_id: "cc:dd" }, target: "custom", withScreen: true, word });
+  assert.equal(mono.screen, false, "没报分辨率的设备只推唤醒词");
+  const forced = wakePushPlan({ device: colorDevice, target: "default", withScreen: false, forceScreen: true, word });
+  assert.equal(forced.screen, true, "一键刷入全屏画风不受“同时刷入”开关影响");
+  assert.match(forced.message, /官方唤醒词“你好小智”和 MOSS 全屏画风/);
+});
+
+test("确认框写清这一台、摄像头内存代价与基础资源包", () => {
+  const plan = wakePushPlan({ device: colorDevice, target: "custom", withScreen: true, word, base: null });
+  assert.match(plan.message, /推送给设备 工坊小智/);
+  assert.match(plan.message, /这台带摄像头/);
+  assert.match(plan.message, /自动附带 MOSS 内置 6,845 常用中文字库/);
+  const restore = wakePushPlan({ device: colorDevice, target: "default", withScreen: true, word, base: { files: 3 } });
+  assert.doesNotMatch(restore.message, /这台带摄像头/, "恢复官方唤醒词没有额外内存代价");
+  assert.match(restore.message, /保留基础资源包/);
+});
+
+test("一键刷入画风沿用上次推送的唤醒词，没推过自定义的按“你好小智”", () => {
+  assert.equal(quickPackTarget({ wake_target: "custom" }, word), "custom");
+  assert.equal(quickPackTarget({ wake_target: "default" }, word), "default");
+  assert.equal(quickPackTarget({ wake_target: null }, word), "default");
+  assert.equal(quickPackTarget({ wake_target: "custom" }, null), "default");
+});
+
+test("固件确认框写明版本、设备当前版本、SHA-256 与有效期", () => {
+  const text = firmwareOfferText({ version: "2.5.1", project: "xiaozhi", sha256: "a".repeat(64) }, { device_id: "aa:bb", name: "工坊小智", model: "lichuang-dev", firmware_version: "2.5.0" }, 24);
+  assert.match(text, /固件 2\.5\.1（xiaozhi）/);
+  assert.match(text, /设备 工坊小智（型号 lichuang-dev，当前 2\.5\.0）/);
+  assert.match(text, new RegExp("a{64}"));
+  assert.match(text, /24 小时内有效/);
+});
+
+test("同时刷入全屏画风的本机偏好默认开，可关，读写失败按默认", () => {
+  const store = new Map();
+  const storage = { getItem: (k) => (store.has(k) ? store.get(k) : null), setItem: (k, v) => store.set(k, v) };
+  assert.equal(readWakeWithScreen(storage), true);
+  writeWakeWithScreen(false, storage);
+  assert.equal(readWakeWithScreen(storage), false);
+  writeWakeWithScreen(true, storage);
+  assert.equal(readWakeWithScreen(storage), true);
+  assert.equal(readWakeWithScreen({ getItem() { throw new Error("blocked"); } }), true);
+  assert.doesNotThrow(() => writeWakeWithScreen(false, { setItem() { throw new Error("blocked"); } }));
+});

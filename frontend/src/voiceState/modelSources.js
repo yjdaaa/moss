@@ -430,7 +430,7 @@ export function builtinSectionSourceView(section, status) {
   const managedIndex = section === "tts" && Boolean(status?.local?.settings?.managed_indextts);
   const localReady = managedIndex ? Boolean(status?.local?.managed_indextts_ready) : Boolean(localOn && selectedLocalModel?.installed && !selectedLocalModel?.runtime_missing);
   const source = managedIndex ? "managed_index" : localOn ? "local" : defaultValue;
-  const activeText = managedIndex ? (localReady ? "本地（IndexTTS 2.5）" : "本地（IndexTTS 2.5 · 需重新准备）") : localOn
+  const activeText = managedIndex ? (localReady ? "本机声音克隆（IndexTTS 2.5）" : "本机声音克隆（IndexTTS 2.5 · 需重新准备）") : localOn
     ? selectedLocalModel?.installed
       ? `本地（${selectedLocalModel.label}${selectedLocalModel.runtime_missing ? " · 缺少推理组件" : ""}）`
       : `本地（${selectedLocalModel?.label || "未下载"} · 未安装）`

@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from "react";
 import { voiceApi } from "../../voiceApi.js";
 import { voiceErrorText } from "../../voiceState.js";
-import { confirmReplaceCloneReference, uploadLocalCloneReference } from "./cloneReference.js";
+import { confirmRemoveCloneReference, confirmReplaceCloneReference, uploadLocalCloneReference } from "./cloneReference.js";
 import { VoiceGroup, useVoiceSurfaceVisible } from "../VoiceLayout.jsx";
 
 const ENGINES = { index_tts: "IndexTTS 2.5", qwen: "Qwen3-TTS 1.7B 声音克隆" };
@@ -50,6 +50,10 @@ function ManagedCloneSetup({ builtin }) {
   const [stage, setStage] = useState("");
   const [preview, setPreview] = useState(null);
   const [note, setNote] = useState(null);
+  const cloneRef = status.local?.tts_clone_ref || null;
+  const refConfigured = Boolean(cloneRef?.configured);
+  const savedTranscript = String(cloneRef?.transcript || "");
+  const [transcript, setTranscript] = useState(savedTranscript);
   const latest = useRef({});
   latest.current = { engine, hardware, working };
   const indexFix = hardware?.index_fix || null;
@@ -144,13 +148,18 @@ function ManagedCloneSetup({ builtin }) {
       const next = await voiceApi.managedClone({ action: "enable", receipt: preview.receipt });
       setStatus(next);
       setPreview(null);
-      setNote({ text: `已启用 ${ENGINES[engine]}` });
+      setNote({ text: `已启用 ${ENGINES[engine]}，顶部「语音合成」已改为本机声音克隆` });
     } catch (error) {
       setNote({ error: true, text: voiceErrorText(error) });
     } finally {
       setWorking("");
     }
   };
+
+  // 后端参考录音代次或原话变化时同步输入框（含同名文件重传）
+  useEffect(() => {
+    setTranscript(savedTranscript);
+  }, [refConfigured, cloneRef?.generation, savedTranscript]);
 
   const upload = async (event) => {
     const file = event.target.files?.[0];
@@ -171,6 +180,29 @@ function ManagedCloneSetup({ builtin }) {
       setWorking("");
     }
   };
+
+  // 参考录音的移除与原话修改只在这里（n213：一个设置一个可编辑位置），本机合成模型包那边只读显示
+  const transcriptDirty = refConfigured && transcript.trim() !== savedTranscript.trim();
+  const manageReference = async (input, fallbackNote, failText) => {
+    setPreview(null);
+    setWorking("reference");
+    setNote(null);
+    try {
+      const result = await voiceApi.localTtsCloneManage(input);
+      if (result?.status) setStatus(result.status);
+      setTranscript(String(result?.tts_clone_ref?.transcript || ""));
+      setNote({ text: result?.detail || fallbackNote });
+    } catch (error) {
+      setNote({ error: true, text: `${failText}：${voiceErrorText(error)}` });
+    } finally {
+      setWorking("");
+    }
+  };
+  const removeReference = async () => {
+    if (!(await confirmRemoveCloneReference(cloneRef.file_name))) return;
+    await manageReference({ action: "clear" }, "已移除参考录音", "移除失败");
+  };
+  const saveTranscript = () => manageReference({ action: "update_transcript", transcript }, "已更新参考原话", "保存失败");
 
   const selected = hardware?.candidates.find((item) => item.engine === engine);
   const colabActive = Boolean(status.local?.colab?.active);
@@ -217,8 +249,8 @@ function ManagedCloneSetup({ builtin }) {
           <label className="voice-field">
             <span>参考录音（3 ~ 30 秒，使用自有或获授权的 WAV）</span>
             <input type="file" accept=".wav,audio/wav,audio/x-wav" disabled={Boolean(working || busy)} onChange={(event) => void upload(event)} />
-            <small className="voice-muted">{status.local?.tts_clone_ref?.configured
-              ? `当前录音：${status.local.tts_clone_ref.file_name}`
+            <small className="voice-muted">{refConfigured
+              ? `当前录音：${cloneRef.file_name}`
               : "留空使用内置的晓晓参考音。"}</small>
           </label>
           <p className="voice-muted">
@@ -227,6 +259,35 @@ function ManagedCloneSetup({ builtin }) {
           </p>
         </>
       )}
+      {refConfigured && (
+        <div className="voice-field" id="voice-managed-clone-reference">
+          <label>
+            <span>参考原话（填准原话克隆最像；留空只提取声纹）</span>
+            <input
+              className="text-input"
+              value={transcript}
+              disabled={Boolean(working || busy)}
+              onChange={(event) => setTranscript(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key === "Enter" && !event.nativeEvent.isComposing && transcriptDirty) {
+                  event.preventDefault();
+                  void saveTranscript();
+                }
+              }}
+              id="voice-managed-clone-transcript"
+            />
+          </label>
+          <div className="voice-card-toolbar">
+            {transcriptDirty && (
+              <button type="button" disabled={Boolean(working || busy)} onClick={() => void saveTranscript()} id="voice-managed-clone-save-transcript">保存原话</button>
+            )}
+            <button type="button" disabled={Boolean(working || busy)} onClick={() => void removeReference()} id="voice-managed-clone-remove-reference">移除参考录音</button>
+          </div>
+        </div>
+      )}
+      <p className="voice-muted" id="voice-managed-clone-ref-note">
+        这份录音只用于本机声音克隆；云端「阿里百炼」克隆的音色和 Colab 的参考音频是各自独立的另一份。
+      </p>
       {colabActive && <p className="voice-muted">关闭 Colab 联动后即可启用本机声音克隆。</p>}
       <div className="voice-card-toolbar">
         {selected && <button type="button" disabled={Boolean(working || busy)} onClick={() => void prepare()}>准备并试听</button>}
@@ -253,7 +314,12 @@ function ManagedCloneSetup({ builtin }) {
 }
 
 export function ManagedCloneGroup({ builtin }) {
-  const active = builtin.status.local?.settings?.managed_indextts ? ENGINES.index_tts : "";
+  const settings = builtin.status.local?.settings;
+  const active = settings?.managed_indextts
+    ? ENGINES.index_tts
+    : settings?.tts && settings?.tts_model === "qwen3_tts_1_7b_clone"
+      ? ENGINES.qwen
+      : "";
   return (
     <VoiceGroup id="managed-clone" title="本机声音克隆" summary={active}>
       <ManagedCloneSetup builtin={builtin} />

@@ -95,9 +95,7 @@ function BuiltinEventsInner({ builtin }) {
           汇总小智（设备与对话）、激光雕刻机（握手、加工、报警、急停）和 MOSS 软件本身的事件，每条前面标明来源。只存在本机内存，服务停止或重启不清空，退出 MOSS 后清空。诊断包会去掉密钥、令牌、带账号密码的地址和 IP，不含录音与对话记忆。
         </p>
         {notice && <div className="voice-ok" id="voice-diagnostics-export-result">{notice}</div>}
-        {status?.last_error && (
-          <div className="voice-hint voice-hint--bad" id="voice-events-last-error">最近一次启动失败：{status.last_error}</div>
-        )}
+        {/* 最近一次启动失败只在“服务 › 内置语音服务”里显示一处（n213 ④） */}
         {warnings.map((warning) => (
           <div className="voice-hint voice-hint--warn" key={warning}>{warning}</div>
         ))}

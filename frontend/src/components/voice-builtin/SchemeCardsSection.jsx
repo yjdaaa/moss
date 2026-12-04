@@ -1,11 +1,8 @@
 import React, { useEffect, useRef, useState } from "react";
-import { Check, Copy } from "lucide-react";
-import { showAlert } from "../../appDialog.js";
 import { voiceApi } from "../../voiceApi.js";
 import {
   SCHEME_NEED_DOWNLOAD_TEXT,
   VOICE_SCHEME_CARDS,
-  buildAiBenchPrompt,
   comboMissingModels,
   comboModelIds,
   comboPatch,
@@ -21,8 +18,10 @@ import { restartEffect } from "./shared.js";
 /**
  * 本地模型区域顶部的「一键套用方案」卡片组（内置语音技术书 n165）：
  * 只用 MOSS 现有本地模型 ID，大模型沿用当前配置；缺模型自动下载并套用，单卡试跑结果缓存在浏览器本地。
+ * n213：下载走本地模型表同一个下载动作（`downloadModel`，各行的下载按钮也因此同步锁定）；
+ * 「测一下」只量这套方案的耗时、不切换当前链路（整条链路的测试在顶部链路栏）；排查提示词只在「记录与诊断」。
  */
-export function SchemeCardsSection({ builtin, onApplied }) {
+export function SchemeCardsSection({ builtin, onApplied, downloadModel }) {
   const { status, busy, refresh, setStatus, setBusy } = builtin;
   const models = Array.isArray(status?.local?.models) ? status.local.models : [];
 
@@ -33,16 +32,9 @@ export function SchemeCardsSection({ builtin, onApplied }) {
   const [testingId, setTestingId] = useState("");
   const [errors, setErrors] = useState({});
   const [notes, setNotes] = useState({});
-  const [issueNote, setIssueNote] = useState("");
-  const [copiedDiagnose, setCopiedDiagnose] = useState(false);
   const applyingGuardRef = useRef(false);
-  const diagnoseCopyTimerRef = useRef(null);
   const onAppliedRef = useRef(onApplied);
   onAppliedRef.current = onApplied;
-
-  useEffect(() => () => {
-    if (diagnoseCopyTimerRef.current) clearTimeout(diagnoseCopyTimerRef.current);
-  }, []);
 
   // 将真机对话新增的有效轮次耗时同步写入浏览器本地记录（与后端落盘文件双保险）
   useEffect(() => {
@@ -150,13 +142,13 @@ export function SchemeCardsSection({ builtin, onApplied }) {
     try {
       let latestStatus = status;
       if (toStart.length > 0) {
-        const results = await Promise.all(toStart.map((m) => voiceApi.localDownload(m.id)));
-        for (const res of results) {
-          if (res) latestStatus = res;
+        // 与模型表的「下载」同一个动作；失败时它已弹窗说明（返回 null），这里直接收手，不套用方案
+        const results = await Promise.all(toStart.map((m) => downloadModel(m.id)));
+        if (results.some((res) => !res)) {
+          setActiveBatch(null);
+          return;
         }
-        if (latestStatus && latestStatus !== status) {
-          setStatus(latestStatus);
-        }
+        for (const res of results) latestStatus = res;
       }
       const latestModels = Array.isArray(latestStatus?.local?.models) ? latestStatus.local.models : models;
       if (latestModels.length > 0 && comboMissingModels(scheme, latestModels).length === 0) {
@@ -212,18 +204,6 @@ export function SchemeCardsSection({ builtin, onApplied }) {
       setErrors((prev) => ({ ...prev, [scheme.id]: voiceErrorText(err) }));
     } finally {
       setTestingId("");
-    }
-  };
-
-  const handleCopyDiagnose = async () => {
-    const prompt = buildAiBenchPrompt(status, "audit_recent", { issueNote });
-    try {
-      await navigator.clipboard.writeText(prompt);
-      setCopiedDiagnose(true);
-      if (diagnoseCopyTimerRef.current) clearTimeout(diagnoseCopyTimerRef.current);
-      diagnoseCopyTimerRef.current = setTimeout(() => setCopiedDiagnose(false), 2500);
-    } catch {
-      await showAlert("无法写入剪贴板，请检查系统剪贴板权限", { title: "复制失败", tone: "error" });
     }
   };
 
@@ -304,27 +284,6 @@ export function SchemeCardsSection({ builtin, onApplied }) {
             </div>
           );
         })}
-      </div>
-      <div className="voice-scheme-diagnose-bar" id="voice-scheme-diagnose-bar">
-        <input
-          type="text"
-          className="text-input voice-scheme-issue-input"
-          id="voice-scheme-issue-input"
-          maxLength={240}
-          value={issueNote}
-          onChange={(e) => setIssueNote(e.target.value)}
-          aria-label="试跑或对话遇到的问题说明（可选）"
-          placeholder="试跑或对话觉得哪里不对？写在这（可选，如：有点 AI 味、老插嘴、回得慢）"
-        />
-        <button
-          type="button"
-          className="btn btn-ghost btn-sm voice-scheme-diagnose-btn"
-          id="voice-scheme-copy-diagnose"
-          onClick={() => void handleCopyDiagnose()}
-        >
-          {copiedDiagnose ? <Check size={13} /> : <Copy size={13} />}
-          <span>{copiedDiagnose ? "已复制，发给 AI 即可" : "复制 AI 排查提示词（只读）"}</span>
-        </button>
       </div>
     </div>
   );
