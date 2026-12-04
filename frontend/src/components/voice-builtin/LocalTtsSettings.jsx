@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { Play, Square, Upload, Trash2, Check } from "lucide-react";
 import { voiceApi } from "../../voiceApi.js";
+import { uploadLocalCloneReference } from "./cloneReference.js";
 import { useVoiceSurfaceVisible } from "../VoiceLayout.jsx";
 import {
   QWEN3_TTS_1_7B_SPEED_OPTIONS,
@@ -11,17 +12,6 @@ import {
   normalizeQwen3Tts17bSpeed,
   voiceErrorText,
 } from "../../voiceState.js";
-
-const MAX_CLONE_WAV_BYTES = 7 * 1024 * 1024;
-
-function readFileAsDataUrl(file) {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => resolve(String(reader.result || ""));
-    reader.onerror = () => reject(new Error("读取本地录音文件失败"));
-    reader.readAsDataURL(file);
-  });
-}
 
 /**
  * 5. 语音合成模型包下方的本地合成音色、离线克隆参考录音与语速（2026-11-25）。
@@ -111,23 +101,13 @@ export function LocalTtsSettings({ form, update, models, voices, local = null, o
     const file = event.target.files?.[0];
     event.target.value = "";
     if (!file || cloneBusy) return;
-    if (file.size > MAX_CLONE_WAV_BYTES) {
-      setCloneNotice({ tone: "bad", text: "参考录音超过 7 MB，请截取 5 ~ 20 秒片段后再上传" });
-      return;
-    }
     cancelPendingTrial();
     setCloneBusy("uploading");
     setCloneNotice(null);
     try {
-      const dataUrl = await readFileAsDataUrl(file);
-      // 首次上传若用户已先填了原话则沿用；更换录音时传空以自动识别新录音原话
-      const initialTranscript = !cloneConfigured && cloneTranscript.trim() ? cloneTranscript.trim() : "";
-      const res = await voiceApi.localTtsCloneManage({
-        action: "upload",
-        file_name: file.name || "reference.wav",
-        audio_base64: dataUrl,
-        transcript: initialTranscript,
-      });
+      // 首次上传沿用已填原话，更换录音时交给本机语音识别。
+      const initialTranscript = !cloneConfigured ? cloneTranscript.trim() : "";
+      const res = await uploadLocalCloneReference(file, initialTranscript);
       if (res?.status) onStatus?.(res.status);
       setCloneTranscript(String(res?.tts_clone_ref?.transcript || ""));
       setCloneNotice({ tone: "ok", text: res?.detail || "已保存参考录音" });

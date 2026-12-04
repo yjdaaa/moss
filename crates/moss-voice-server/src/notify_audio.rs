@@ -198,7 +198,8 @@ impl NotifyStore {
             .lock()
             .map_err(|_| "通知音频表锁失败".to_owned())?;
         let now = Instant::now();
-        map.retain(|_, s| s.expires > now && s.device_id != device_id);
+        // 同一台设备新通知顶掉还没取的旧音频；已取过的留到过期，旧通知据此确认设备已收下（n211）
+        map.retain(|_, s| s.expires > now && (s.device_id != device_id || s.fetched));
         map.insert(
             token.clone(),
             Staged {
@@ -401,5 +402,13 @@ mod tests {
         assert_eq!((device.as_str(), bytes.as_slice()), ("d1", &[2u8][..]));
         assert!(store.was_fetched(&second));
         assert!(store.fetch("not-a-token").is_none());
+        // 已取过的通知不被下一条顶掉：旧通知仍能确认设备收下了，不会误判没收到再补发
+        let third = store.stage("d1", vec![3]).unwrap();
+        assert!(store.was_fetched(&second));
+        assert!(!store.was_fetched(&third));
+        let fourth = store.stage("d1", vec![4]).unwrap();
+        assert!(store.fetch(&third).is_none(), "未取的仍被顶掉");
+        assert!(store.was_fetched(&second));
+        assert!(store.fetch(&fourth).is_some());
     }
 }

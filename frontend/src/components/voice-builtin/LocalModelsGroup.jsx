@@ -256,6 +256,12 @@ export function LocalModelsGroup({ builtin }) {
       </>
     );
   };
+  const repairRuntime = (model, view) => model.runtime_missing && !view.canCancel && (
+    <button type="button" className="btn btn-ghost" disabled={modelLocked(model.id)}
+      onClick={() => modelAct(model.id, "准备推理组件", () => voiceApi.localDownload(`${model.id}:runtime`))}>
+      准备推理组件
+    </button>
+  );
   const renderTable = (item) => {
     const selectedId = form[`${item.kind}_model`];
     const activeOn = Boolean(form[item.kind]);
@@ -335,6 +341,7 @@ export function LocalModelsGroup({ builtin }) {
                           设为云端兜底
                         </button>
                       )}
+                      {repairRuntime(model, view)}
                       {view.canDownload && (
                         <button type="button" className="btn btn-ghost" disabled={modelLocked(model.id)} onClick={() => modelAct(model.id, "下载模型", () => voiceApi.localDownload(model.id))} id={`voice-local-download-${model.id}`}>
                           <Download size={13} /> 下载
@@ -661,6 +668,7 @@ export function LocalModelsGroup({ builtin }) {
                                   去顶部选用
                                 </button>
                               )}
+                              {repairRuntime(model, view)}
                               {view.canDownload && (
                                 <button
                                   type="button"

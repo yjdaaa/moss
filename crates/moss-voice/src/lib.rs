@@ -21,6 +21,8 @@ pub mod job;
 pub mod laya_env;
 pub mod local_models;
 pub mod local_vision;
+pub mod managed_clone;
+mod managed_python;
 pub mod models;
 pub mod onejev;
 pub mod redact;

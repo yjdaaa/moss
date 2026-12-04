@@ -893,6 +893,7 @@ fn ultra_faint_far_field_drops_bystander_chatter_but_never_swallows_stop_or_addr
                     allow_background: false,
                     command_hint: Arc::default(),
                     command_hint_until: None,
+                    far_field_reference_peak: None,
                 }),
             );
             let mut out = Vec::new();
@@ -947,8 +948,21 @@ fn ultra_faint_far_field_drops_bystander_chatter_but_never_swallows_stop_or_addr
     assert_eq!(llm_calls.len(), 1, "远场非整句停止指令必须豁免");
     let (_, llm_calls, _) = run_case("赶紧关光", ultra_faint.clone(), true);
     assert_eq!(llm_calls.len(), 1, "远场关光指令必须豁免");
-    let (_, llm_calls, _) = run_case("说到底，就是想挣钱。", ultra_faint, false);
+    let (_, llm_calls, _) = run_case("说到底，就是想挣钱。", ultra_faint.clone(), false);
     assert_eq!(llm_calls.len(), 1, "关闭旁人静默/按键说话不应丢弃");
+    // 远处旁人一句“再说一遍”不重播上一句回答（n211）；按键说话照常走重说
+    let (events, _, _) = run_case("再说一遍", ultra_faint.clone(), true);
+    assert!(
+        events.iter().any(|e| matches!(e, TurnEvent::NotForMe)),
+        "极低电平的“再说一遍”按旁人处理: {events:?}"
+    );
+    assert!(
+        !events
+            .iter()
+            .any(|e| matches!(e, TurnEvent::Route("fast_repeat")))
+    );
+    let (events, _, _) = run_case("再说一遍", ultra_faint, false);
+    assert!(!events.iter().any(|e| matches!(e, TurnEvent::NotForMe)));
 
     // 4. 偏弱远场（peak ≈ 0.067，短突发有声）不硬丢，但在当轮动态系统块附上旁人规则与声学提示
     let mut weak = silence(UP, 300);
@@ -1182,6 +1196,7 @@ fn tagged_fast_stop_and_kws_stop_with_template_artifact_still_trigger_emergency_
                     allow_background: false,
                     command_hint: Arc::new(Mutex::new(Some(CommandKeyword::Stop))),
                     command_hint_until: None,
+                    far_field_reference_peak: None,
                 }),
             );
             let mut out = Vec::new();
@@ -1380,6 +1395,7 @@ fn native_web_search_llm_waits_for_turn_gate_release_and_never_fires_when_abando
                 allow_background: false,
                 command_hint: Arc::default(),
                 command_hint_until: None,
+                far_field_reference_peak: None,
             }),
         );
         // 等识别完成（Heard），确认此时尚未发联网大模型请求
@@ -1441,6 +1457,7 @@ fn native_web_search_llm_waits_for_turn_gate_release_and_never_fires_when_abando
                 allow_background: false,
                 command_hint: Arc::default(),
                 command_hint_until: None,
+                far_field_reference_peak: None,
             }),
         );
         while let Some(ev) = rx.recv().await {
@@ -1549,6 +1566,7 @@ fn native_web_search_llm_waits_for_turn_gate_release_and_never_fires_when_abando
                 allow_background: false,
                 command_hint: Arc::default(),
                 command_hint_until: None,
+                far_field_reference_peak: None,
             }),
         );
         while let Some(ev) = rx.recv().await {
@@ -1563,5 +1581,37 @@ fn native_web_search_llm_waits_for_turn_gate_release_and_never_fires_when_abando
         *flip_llm.observed_allow.lock().unwrap(),
         vec![false],
         "抢跑未放行轮次跳过等待后即使中途热开启，传入模型的 allow_web_search 也必须锁定为 false"
+    );
+}
+
+/// n211：自动拾音下极低电平的话按远处旁人声丢弃时，事件写明“音量过低已忽略”，方便用户知道该靠近设备
+#[test]
+fn ultra_faint_speech_reports_low_volume_in_events() {
+    let (server, registry, _llm) = start_addressee(
+        false,
+        &["讲故事", "说到底就是想挣钱"],
+        vec![say(&["好的。"])],
+    );
+    let mut device = chat_device(&server, &registry, 1);
+    let listen = r#"{"type":"listen","state":"start","mode":"auto"}"#;
+    let mut speech = tone(UP, 300.0, 600, 8000.0);
+    speech.extend(silence(UP, 700));
+    send_json(&mut device, listen);
+    send_audio(&mut device, 1, &uplink(&speech));
+    collect_items(&mut device);
+    send_json(&mut device, listen);
+    // 刚好越过能量判停起始阈值（RMS 500），峰值 ≈ 0.024、60 ms 帧 RMS ≈ 0.017：仍属极低电平远场
+    let mut faint = tone(UP, 300.0, 600, 780.0);
+    faint.extend(silence(UP, 700));
+    send_audio(&mut device, 1, &uplink(&faint));
+    wait_until(
+        "极低电平的话按旁人声丢弃并写明音量过低",
+        || {
+            server
+                .status()
+                .events
+                .iter()
+                .any(|event| event.text.starts_with("音量过低已忽略"))
+        },
     );
 }

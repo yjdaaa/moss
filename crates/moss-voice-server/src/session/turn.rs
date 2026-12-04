@@ -73,6 +73,14 @@ impl<'a> Session<'a> {
         // 回答轮次都带闸门：抢跑轮次起始关闭；其余起始放行——插话暂停时会话能把它关上，
         // 让被暂停的回答在下一批工具调用前停住
         let gated_answer = kind == TurnKind::Answer && matches!(input, TurnInput::Utterance { .. });
+        let utterance_peak = match &input {
+            TurnInput::Utterance {
+                pcm, sample_rate, ..
+            } if !simulated && !digital_audio => {
+                crate::audio::utterance_loudness(pcm, *sample_rate).map(|level| level.peak)
+            }
+            _ => None,
+        };
         let tool_latch = std::sync::Arc::new(crate::conversation::ToolLatch::default());
         let command_hint =
             std::sync::Arc::new(std::sync::Mutex::new(self.listen.utterance_keyword.take()));
@@ -92,6 +100,7 @@ impl<'a> Session<'a> {
                     allow_background: !simulated && conversation.personal_context.is_none(),
                     command_hint: command_hint.clone(),
                     command_hint_until: self.listen.kws_tail_until.map(Instant::into_std),
+                    far_field_reference_peak: self.listen.far_field_reference_peak(),
                 }),
             )
         } else {
@@ -431,6 +440,8 @@ impl<'a> Session<'a> {
             peak_uplink_level,
             injected_text,
             route: None,
+            utterance_peak,
+            quiet_dropped: false,
             detail_tools: Vec::new(),
             underrun_started_at: None,
             playback_frames: 0,
@@ -692,6 +703,7 @@ impl<'a> Session<'a> {
                     | TurnEvent::Timing { .. }
                     | TurnEvent::TimingOverwrite { .. }
                     | TurnEvent::Route(_)
+                    | TurnEvent::QuietDropped
                     | TurnEvent::StopSkipped(_)
                     | TurnEvent::PersonResolved { .. }
                     | TurnEvent::Trace { .. }
@@ -806,6 +818,11 @@ impl<'a> Session<'a> {
             TurnEvent::Route(route) => {
                 if let Some(turn) = self.turn.as_mut() {
                     turn.route = Some(route);
+                }
+            }
+            TurnEvent::QuietDropped => {
+                if let Some(turn) = self.turn.as_mut() {
+                    turn.quiet_dropped = true;
                 }
             }
             TurnEvent::StopSkipped(reason) => {
@@ -1003,8 +1020,10 @@ impl<'a> Session<'a> {
             TurnEvent::NotForMe => {
                 self.finish_timing("not_for_me");
                 let mut silent = false;
+                let mut quiet_dropped = false;
                 if let Some(mut turn) = self.turn.take() {
                     silent = turn.device_silent;
+                    quiet_dropped = turn.quiet_dropped;
                     let effective_simulated = turn.simulated
                         || self
                             .shared
@@ -1027,7 +1046,11 @@ impl<'a> Session<'a> {
                     self.stash_uncommitted_photo(&mut turn);
                 }
                 self.screen.last_screen_stt = None;
-                self.event("这句不是对小智说的，没有接话，继续拾音");
+                self.event(if quiet_dropped {
+                    "音量过低已忽略（像远处旁人的声音）；是你在说话的话，靠近设备一点再说"
+                } else {
+                    "这句不是对小智说的，没有接话，继续拾音"
+                });
                 if silent || self.listen.listen_manual {
                     self.phase = Phase::Idle;
                     self.set_state("idle");
@@ -1775,7 +1798,9 @@ impl<'a> Session<'a> {
             return;
         };
         let paused_reply = self.heard_reply_for(paused);
+        // 回答还没生成完就被打断时，听到的只是前半段：不走快速重说，交给大模型带着“没说出口”的标记续上。
         let repeatable = if paused.turn_failed
+            || !paused.done
             || paused.device_silent
             || self.music.as_ref().is_some_and(|m| m.active())
         {
@@ -1937,7 +1962,7 @@ impl<'a> Session<'a> {
                 self.last_repeatable_reply = None;
             } else if matches!(turn.kind, TurnKind::Answer | TurnKind::Notice) || turn.report {
                 let scope = turn.person_scope.clone().filter(|_| turn.person_verified);
-                self.last_repeatable_reply = if silent || turn.turn_failed {
+                self.last_repeatable_reply = if silent || turn.turn_failed || !turn.done {
                     None
                 } else {
                     heard::repeat_text(&reply_snapshot).map(|t| (scope, t))

@@ -2,7 +2,7 @@ import React, { useEffect, useRef, useState } from "react";
 import { Square, FlaskConical, Trash2, ChevronDown, RefreshCw, Upload, Volume2, Plus, Check } from "lucide-react";
 import { showConfirm } from "../../appDialog.js";
 import { voiceApi } from "../../voiceApi.js";
-import { SaveBar, VoiceGroup, useVoiceSurfaceVisible } from "../VoiceLayout.jsx";
+import { SaveBar, VoiceGroup, focusVoiceGroup, useVoiceSurfaceVisible } from "../VoiceLayout.jsx";
 import {
   CLOUD_VENDOR_PRESETS,
   DASHSCOPE_MODEL_OPTIONS,
@@ -134,6 +134,8 @@ function BuiltinModelGroup({ section, builtin }) {
   const presetKind = doubao || dashscope || edge || gptSovits;
   const sourceView = builtinSectionSourceView(section, status);
   const localOn = sourceView.localOn;
+  // 本地模型或本机声音克隆正在接管时，云端供应商只是备用，可以「设为当前使用」切回
+  const otherSourceOn = localOn || sourceView.source === "managed_index";
   const sectionBusy = Boolean(busy || localBusy);
   sectionBusyRef.current = sectionBusy;
   const cloning = localBusy === "builtin-clone-tts";
@@ -834,7 +836,8 @@ function BuiltinModelGroup({ section, builtin }) {
     setLocalBusy(`builtin-save-${section}`);
     try {
       const targetPid = form.profile_id || resolvedEditingId || "default";
-      const shouldActivate = creatingNew || profiles.length === 0;
+      // 保存只存不切换（2026-12-04 用户决定，n211）：仅首个供应商由后端自动设为当前，切换一律走「设为当前使用」或顶部下拉
+      const shouldActivate = profiles.length === 0;
       const submitForm =
         hasProfilesArray || creatingNew || form.profile_id
           ? {
@@ -891,11 +894,15 @@ function BuiltinModelGroup({ section, builtin }) {
       });
       setTest(null);
       const hasSavedKey = Boolean(savedProfileObj ? savedProfileObj.key_set : nextEntry?.key_set);
+      const nextSource = builtinSectionSourceView(section, next);
+      const keptAsBackup =
+        nextHasProfiles && (savedPid !== (nextEntry?.active_id || "default") || nextSource.source !== "cloud");
+      const effect = hasSavedKey ? `密钥存本机、不显示 · ${restartEffect(next)}` : restartEffect(next);
       setResult({
         ok: true,
         text: savedNoteText(
           `${current.label}设置`,
-          hasSavedKey ? `密钥存本机、不显示 · ${restartEffect(next)}` : restartEffect(next),
+          keptAsBackup ? `当前使用不变，要用它点「设为当前使用」 · ${effect}` : effect,
         ),
       });
     } catch (error) {
@@ -1597,6 +1604,16 @@ function BuiltinModelGroup({ section, builtin }) {
               {playingAudio ? "停止试听" : "试听语音"}
             </button>
           )}
+          {section === "tts" && !test.ok && String(test.detail || "").includes("本机声音克隆") && (
+            <button
+              type="button"
+              className="btn btn-ghost voice-inline-btn"
+              onClick={() => focusVoiceGroup("managed-clone", "voice-group-managed-clone")}
+              id={n("goto-managed-clone")}
+            >
+              去本机声音克隆
+            </button>
+          )}
         </div>
       ) : gptSovits ? (
         <p className="voice-muted" id={n("clone-guide")}>
@@ -1634,7 +1651,7 @@ function BuiltinModelGroup({ section, builtin }) {
             <button type="button" className="btn btn-ghost" onClick={runTest} disabled={sectionBusy || isSectionBlank(form)} id={n("model-test")}>
               <FlaskConical size={13} /> {localBusy === `builtin-test-${section}` ? "测试中…" : section === "tts" ? "测试试听" : "测试连接"}
             </button>
-            {!creatingNew && selectedProfile && (selectedProfile.id !== activeId || localOn) && !dirty && (
+            {!creatingNew && selectedProfile && (selectedProfile.id !== activeId || otherSourceOn) && !dirty && (
               <button
                 type="button"
                 className="btn btn-ghost"

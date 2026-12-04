@@ -1761,6 +1761,7 @@ async fn n162_wait_cue_plays_once_after_turn_gate_release_never_when_abandoned_o
                 allow_background: false,
                 command_hint: Arc::new(Mutex::new(None)),
                 command_hint_until: None,
+                far_field_reference_peak: None,
             },
         )
     };
@@ -2161,6 +2162,7 @@ async fn n177_wait_cue_watches_visible_text_with_grace_window_and_ignores_thinki
             allow_background: false,
             command_hint: Arc::new(Mutex::new(None)),
             command_hint_until: None,
+            far_field_reference_peak: None,
         };
         let t0 = std::time::Instant::now();
         let (handle, mut events) = spawn_turn_gated(
@@ -3054,6 +3056,7 @@ async fn n172_fast_repeat_waits_for_turn_gate_release_and_never_speaks_when_aban
         allow_background: false,
         command_hint: Arc::new(Mutex::new(None)),
         command_hint_until: None,
+        far_field_reference_peak: None,
     };
     let (handle, mut rx) = spawn_turn_gated(
         conversation.clone(),
@@ -3120,6 +3123,7 @@ async fn n172_fast_repeat_waits_for_turn_gate_release_and_never_speaks_when_aban
         allow_background: false,
         command_hint: Arc::new(Mutex::new(None)),
         command_hint_until: None,
+        far_field_reference_peak: None,
     };
     let (handle2, mut rx2) = spawn_turn_gated(
         conversation,

@@ -1054,6 +1054,13 @@ fn extra_file_installed(dir: &Path, extra: &ExtraFile) -> bool {
 }
 
 /// 模型是否已完整安装。
+pub(crate) fn runtime_missing(root: &Path, spec: &ModelSpec) -> bool {
+    (spec.engine.uses_speech_runtime() && crate::speech_cpp::resolve_speech_binary(root).is_none())
+        || (spec.engine.uses_audiocpp_runtime()
+            && crate::audio_cpp::resolve_audiocpp_binary(root).is_none())
+        || (spec.engine.uses_llama_runtime() && crate::onejev::resolve_llama_server(root).is_none())
+}
+
 pub fn installed(root: &Path, spec: &ModelSpec) -> bool {
     let path = install_path(root, spec);
     match spec.archive {
@@ -1128,6 +1135,7 @@ pub struct ModelStatus {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub speed_adjustable: Option<bool>,
     pub installed: bool,
+    pub runtime_missing: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub progress: Option<Progress>,
 }
@@ -1268,25 +1276,29 @@ impl ModelManager {
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         CATALOG
             .iter()
-            .map(|spec| ModelStatus {
-                id: spec.id,
-                kind: spec.kind,
-                engine: spec.engine,
-                label: spec.label,
-                note: spec.note,
-                size: spec.download_size(),
-                streaming: matches!(
-                    spec.engine,
-                    Engine::StreamingTransducer
-                        | Engine::StreamingParaformer
-                        | Engine::SenseVoice
-                        | Engine::Qwen3Asr
-                        | Engine::FireRedAsr2Ctc
-                ),
-                voices: spec.voices,
-                speed_adjustable: spec.tts_speed_adjustable(),
-                installed: self.installed_root_for_spec(spec).is_some(),
-                progress: tasks.get(spec.id).map(|task| task.progress.clone()),
+            .map(|spec| {
+                let root = self.installed_root_for_spec(spec);
+                ModelStatus {
+                    id: spec.id,
+                    kind: spec.kind,
+                    engine: spec.engine,
+                    label: spec.label,
+                    note: spec.note,
+                    size: spec.download_size(),
+                    streaming: matches!(
+                        spec.engine,
+                        Engine::StreamingTransducer
+                            | Engine::StreamingParaformer
+                            | Engine::SenseVoice
+                            | Engine::Qwen3Asr
+                            | Engine::FireRedAsr2Ctc
+                    ),
+                    voices: spec.voices,
+                    speed_adjustable: spec.tts_speed_adjustable(),
+                    installed: root.is_some(),
+                    runtime_missing: root.is_some_and(|root| runtime_missing(root, spec)),
+                    progress: tasks.get(spec.id).map(|task| task.progress.clone()),
+                }
             })
             .collect()
     }
@@ -1385,12 +1397,45 @@ impl ModelManager {
 
     /// 开始下载（后台线程）。`base` 为发布地址或镜像。
     pub fn download(&self, id: &str, base: &str) -> Result<(), String> {
+        self.download_tracked(id, base).map(|_| ())
+    }
+
+    pub fn download_tracked(&self, id: &str, base: &str) -> Result<u64, String> {
         let spec = *spec(id).ok_or_else(|| format!("未知模型：{id}"))?;
-        self.download_spec(spec, base)
+        self.start_download(spec, base, self.write_root_for(id).to_path_buf(), false)
+    }
+
+    pub fn repair_runtime(&self, id: &str, base: &str) -> Result<(), String> {
+        let spec = *spec(id).ok_or_else(|| format!("未知模型：{id}"))?;
+        if !(spec.engine.uses_llama_runtime()
+            || spec.engine.uses_speech_runtime()
+            || spec.engine.uses_audiocpp_runtime())
+        {
+            return Err("这个模型没有独立的推理组件".into());
+        }
+        let root = self.installed_root_for_spec(&spec).ok_or("请先下载模型")?;
+        self.start_download(spec, base, root.to_path_buf(), true)
+            .map(|_| ())
     }
 
     /// 与 [`download`](Self::download) 相同，但使用给定的清单项（测试用）。
     pub fn download_spec(&self, spec: ModelSpec, base: &str) -> Result<(), String> {
+        self.start_download(
+            spec,
+            base,
+            self.write_root_for(spec.id).to_path_buf(),
+            false,
+        )
+        .map(|_| ())
+    }
+
+    fn start_download(
+        &self,
+        spec: ModelSpec,
+        base: &str,
+        root: PathBuf,
+        runtime_only: bool,
+    ) -> Result<u64, String> {
         let trimmed_base = base.trim().trim_end_matches('/');
         if !(trimmed_base.starts_with("https://") || trimmed_base.starts_with("http://"))
             || trimmed_base.contains(char::is_whitespace)
@@ -1411,16 +1456,19 @@ impl ModelManager {
             tasks.insert(
                 spec.id,
                 Task {
-                    progress: Progress::Downloading {
-                        done: 0,
-                        total: spec.download_size(),
+                    progress: if runtime_only {
+                        Progress::WaitingRuntime
+                    } else {
+                        Progress::Downloading {
+                            done: 0,
+                            total: spec.download_size(),
+                        }
                     },
                     cancel: cancel.clone(),
                     generation,
                 },
             );
         }
-        let root = self.write_root_for(spec.id).to_path_buf();
         let tasks = self.tasks.clone();
         let install_lock = self.install_lock.clone();
         let on_installed = self.on_installed.clone();
@@ -1436,15 +1484,25 @@ impl ModelManager {
                         task.progress = progress;
                     }
                 };
-                let result = run_download(
-                    &root,
-                    &spec,
-                    &candidate_bases,
-                    generation,
-                    &cancel,
-                    &install_lock,
-                    &report,
-                );
+                let result = if runtime_only {
+                    prepare_model_runtime(
+                        &root,
+                        spec.engine,
+                        candidate_bases.first().map(String::as_str),
+                        &cancel,
+                        &report,
+                    )
+                } else {
+                    run_download(
+                        &root,
+                        &spec,
+                        &candidate_bases,
+                        generation,
+                        &cancel,
+                        &install_lock,
+                        &report,
+                    )
+                };
                 let mut notify_installed = false;
                 if let Ok(mut tasks) = tasks.lock()
                     && let Some(task) = tasks.get(spec.id)
@@ -1471,13 +1529,31 @@ impl ModelManager {
                     hook(spec.id);
                 }
             })
-            .map_err(|error| format!("创建下载线程失败：{error}"))?;
-        Ok(())
+            .map_err(|error| {
+                if let Ok(mut tasks) = self.tasks.lock()
+                    && tasks
+                        .get(spec.id)
+                        .is_some_and(|task| task.generation == generation)
+                {
+                    tasks.remove(spec.id);
+                }
+                format!("创建下载线程失败：{error}")
+            })?;
+        Ok(generation)
     }
 
     pub fn cancel(&self, id: &str) {
+        self.cancel_owned(id, None);
+    }
+
+    pub fn cancel_generation(&self, id: &str, generation: u64) {
+        self.cancel_owned(id, Some(generation));
+    }
+
+    fn cancel_owned(&self, id: &str, generation: Option<u64>) {
         if let Ok(mut tasks) = self.tasks.lock()
             && let Some(task) = tasks.get_mut(id)
+            && generation.is_none_or(|id| id == task.generation)
             && Self::busy(&task.progress)
         {
             task.cancel.store(true, Ordering::SeqCst);
@@ -1662,6 +1738,29 @@ fn is_loopback_test_base(base: &str) -> bool {
         || base.starts_with("http://[::1]")
 }
 
+fn prepare_model_runtime(
+    root: &Path,
+    engine: Engine,
+    mirror: Option<&str>,
+    cancel: &AtomicBool,
+    report: &dyn Fn(Progress),
+) -> Result<(), String> {
+    let progress = |progress| match progress {
+        crate::onejev::RuntimeProgress::Waiting => report(Progress::WaitingRuntime),
+        crate::onejev::RuntimeProgress::Downloading { done, total } => {
+            report(Progress::PreparingRuntime { done, total })
+        }
+    };
+    if engine.uses_llama_runtime() {
+        crate::onejev::ensure_llama_runtime(root, mirror, cancel, &progress)?;
+    } else if engine.uses_speech_runtime() {
+        crate::speech_cpp::ensure_speech_runtime(root, mirror, cancel, &progress)?;
+    } else if engine.uses_audiocpp_runtime() {
+        crate::audio_cpp::ensure_audiocpp_runtime(root, mirror, cancel, &progress)?;
+    }
+    Ok(())
+}
+
 fn run_download(
     root: &Path,
     spec: &ModelSpec,
@@ -1698,38 +1797,15 @@ fn run_download(
         .collect();
     let total = spec.download_size();
     let result = (|| {
-        let report_runtime = |progress: crate::onejev::RuntimeProgress| match progress {
-            crate::onejev::RuntimeProgress::Waiting => report(Progress::WaitingRuntime),
-            crate::onejev::RuntimeProgress::Downloading { done, total } => {
-                report(Progress::PreparingRuntime { done, total })
-            }
-        };
         if !bases.iter().any(|b| is_loopback_test_base(b)) {
-            if spec.engine.uses_llama_runtime() {
-                crate::onejev::ensure_llama_runtime(
-                    root,
-                    bases.first().map(String::as_str),
-                    cancel,
-                    &report_runtime,
-                )?;
-                report(Progress::Downloading { done: 0, total });
-            } else if spec.engine.uses_speech_runtime() {
-                crate::speech_cpp::ensure_speech_runtime(
-                    root,
-                    bases.first().map(String::as_str),
-                    cancel,
-                    &report_runtime,
-                )?;
-                report(Progress::Downloading { done: 0, total });
-            } else if spec.engine.uses_audiocpp_runtime() {
-                crate::audio_cpp::ensure_audiocpp_runtime(
-                    root,
-                    bases.first().map(String::as_str),
-                    cancel,
-                    &report_runtime,
-                )?;
-                report(Progress::Downloading { done: 0, total });
-            }
+            prepare_model_runtime(
+                root,
+                spec.engine,
+                bases.first().map(String::as_str),
+                cancel,
+                report,
+            )?;
+            report(Progress::Downloading { done: 0, total });
         }
         let mut offset = 0;
         for (item, part) in items.iter().zip(&parts) {
@@ -1843,7 +1919,8 @@ pub(crate) fn fetch_verified_file(
     let initial_https = url.starts_with("https://");
     let client = reqwest::blocking::Client::builder()
         .connect_timeout(Duration::from_secs(15))
-        .timeout(None::<Duration>)
+        // 阻塞客户端按每次读取计时，避免断流时无法取消，也不限制完整文件的下载时长。
+        .timeout(Duration::from_secs(20))
         // GitHub / HuggingFace 发布资产会跳转到 CDN 存储地址；禁止降级协议与内网 SSRF，完整性由 SHA-256 保证
         .redirect(safe_model_redirect_policy(initial_loopback, initial_https))
         .build()

@@ -1019,6 +1019,17 @@ pub fn clear_clone_reference(clone_root: &Path) -> Result<bool, String> {
     Ok(removed_any)
 }
 
+/// 调用方持参考音色写锁，只撤销本次创建的代次。
+pub fn rollback_clone_reference(clone_root: &Path, generation: u64) -> Result<(), String> {
+    if read_clone_meta(clone_root).is_some_and(|meta| meta.generation == generation) {
+        remove_file_if_present(&clone_meta_path(clone_root))?;
+        remove_file_if_present(
+            &clone_voices_dir(clone_root).join(format!("ref_{generation}.wav")),
+        )?;
+    }
+    Ok(())
+}
+
 /// 面向前端与诊断包的脱敏状态视图（不含任何本地路径）。
 pub fn clone_reference_status_json(clone_root: &Path) -> Value {
     match read_clone_meta(clone_root) {

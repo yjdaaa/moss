@@ -12,6 +12,7 @@
   },
   "permissions": [
     "allow-voice-speaker-manage",
+    "allow-voice-managed-clone",
     "allow-voice-plugins-status",
     "allow-voice-plugins-save",
     "allow-voice-home-status",

@@ -188,6 +188,24 @@ impl BuiltinVoice {
                     .map_err(|e| e.to_string())?;
                 return Ok((Arc::new(tts), format!("Colab {}", c.tts_model)));
             }
+            if experience.managed_indextts {
+                return match self.managed_index_tts(
+                    experience.tts_speed,
+                    &std::sync::atomic::AtomicBool::new(false),
+                ) {
+                    Ok(tts) => Ok((tts, "本地 IndexTTS 2.5".into())),
+                    Err(error) => local_parts
+                        .fallback_tts
+                        .clone()
+                        .map(|tts| {
+                            (
+                                tts,
+                                format!("本地备用合成（IndexTTS 启动失败：{}）", error.message),
+                            )
+                        })
+                        .ok_or(error.message),
+                };
+            }
             if experience.tts && missing_tts.is_none() {
                 let spec = local_models::spec_of(&experience.tts_model, ModelKind::Tts);
                 let label = spec
@@ -1552,6 +1570,7 @@ fn apply_chain_test_local_override(
     let mut force_local_tts = false;
     if let Some(v) = map.get("tts").and_then(Value::as_bool) {
         out.tts = v;
+        out.managed_indextts = false;
         force_local_tts = v;
     }
     if let Some(id) = map.get("tts_model").and_then(Value::as_str) {

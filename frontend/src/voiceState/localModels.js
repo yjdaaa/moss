@@ -25,6 +25,7 @@ export function localModelView(model) {
   if (progress?.state === "waiting_runtime") return { text: "等待推理引擎", tone: "info", percent: 0, canDownload: false, canCancel: true, canDelete: false };
   if (progress?.state === "verifying") return { text: "校验中", tone: "info", percent: 100, canDownload: false, canCancel: true, canDelete: false };
   if (progress?.state === "installing") return { text: "安装中", tone: "info", percent: 100, canDownload: false, canCancel: true, canDelete: false };
+  if (model?.runtime_missing) return { text: "缺少推理组件", detail: progress?.state === "failed" ? progress.message : "", tone: "bad", percent: null, canDownload: false, canCancel: false, canDelete: true };
   if (model?.installed) return { text: "已安装", tone: "ok", percent: null, canDownload: false, canCancel: false, canDelete: true };
   if (progress?.state === "failed") {
     return { text: "下载失败", detail: progress.message || "未知原因", tone: "bad", percent: null, canDownload: true, canCancel: false, canDelete: false };

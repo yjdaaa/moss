@@ -54,6 +54,10 @@ const describeLlmNativeSearch = (info) => {
     const modelNote = info.model ? ` · ${info.model}` : "";
     return `当前大模型（${info.vendor}${modelNote}）自带联网，开启后可直接问各地天气、今日新闻与实时信息，免填额外密钥。`;
   }
+  if (info?.fallback_search?.vendor) {
+    const fb = info.fallback_search;
+    return `当前由 ${info.model} 回答，不带原生联网；它 8 秒没回应时会切到备用云端大模型（${fb.vendor}${fb.model ? ` · ${fb.model}` : ""}），只有那一轮会联网查。要稳定查实时信息，请展开下方「第三方联网搜索补充」。`;
+  }
   if (info?.unsupported_observed) {
     return `当前大模型（${info.model || "当前模型"}）实测不支持服务端原生联网（已自动跳过）；如需查实时信息，请展开下方「第三方联网搜索补充」。`;
   }

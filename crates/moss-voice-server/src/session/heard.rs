@@ -97,12 +97,24 @@ pub(super) fn history_text(reply: &HeardReply) -> Option<String> {
 /// 供“没听清 / 再说一遍”重说的完整文字（n172）：
 /// 必须存在用户实际听到的可读文字；若上一轮被打断，先说实际听到的部分，再无缝接上没说出口的部分（不含省略号与 `【被打断…】` 标记）。
 pub(super) fn repeat_text(reply: &HeardReply) -> Option<String> {
-    if !moss_voice_providers::text::speakable(&reply.heard) {
+    let heard = without_leading_filler(&reply.heard);
+    if !moss_voice_providers::text::speakable(heard) {
         return None;
     }
-    let mut text = reply.heard.clone();
+    let mut text = heard.to_owned();
     text.push_str(reply.unsaid.trim());
     Some(text)
+}
+
+/// 重说时去掉开头那句工具垫话（“我查一下。”“好，我看一眼。”等，n211）：用户要再听的是答案，不是过渡语。
+/// 只剩垫话时视为用户没听到答案，不走快路径重说。
+fn without_leading_filler(text: &str) -> &str {
+    let trimmed = text.trim_start();
+    crate::conversation::PhraseGroup::ALL
+        .iter()
+        .flat_map(|group| group.phrases().iter())
+        .find_map(|phrase| trimmed.strip_prefix(phrase))
+        .map_or(trimmed, str::trim_start)
 }
 
 /// 从已记入历史的助手消息（可能带 `……【被打断，没说出口的：…】`）还原可重说文字；
@@ -113,9 +125,10 @@ pub(crate) fn repeat_text_from_history_entry(content: &str) -> Option<String> {
         return None;
     }
     let Some((before, after)) = trimmed.split_once(INTERRUPTED_MARK) else {
-        return moss_voice_providers::text::speakable(trimmed).then(|| trimmed.to_owned());
+        let answer = without_leading_filler(trimmed);
+        return moss_voice_providers::text::speakable(answer).then(|| answer.to_owned());
     };
-    let heard = before.strip_suffix("……").unwrap_or(before);
+    let heard = without_leading_filler(before.strip_suffix("……").unwrap_or(before));
     if !moss_voice_providers::text::speakable(heard) {
         return None;
     }
@@ -248,6 +261,23 @@ mod tests {
         assert_eq!(
             repeat_text_from_history_entry(&history_text(&silent_pending).unwrap()),
             None
+        );
+        let with_filler = HeardReply {
+            heard: "我查一下。明天晴，25 度。".into(),
+            ..HeardReply::default()
+        };
+        assert_eq!(
+            repeat_text(&with_filler).as_deref(),
+            Some("明天晴，25 度。")
+        );
+        let filler_only = HeardReply {
+            heard: "我查一下。".into(),
+            ..HeardReply::default()
+        };
+        assert_eq!(repeat_text(&filler_only), None, "只听到垫话不重说");
+        assert_eq!(
+            repeat_text_from_history_entry("好，我看一眼。桌上有一块木板。").as_deref(),
+            Some("桌上有一块木板。")
         );
     }
 }

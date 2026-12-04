@@ -477,6 +477,10 @@ struct ActiveTurn {
     injected_text: Option<String>,
     /// VA3 本轮路径（`fast_stop` / `fast_read` / `fast_exit` / `llm` / `ignored` / `not_for_me`）
     route: Option<&'static str>,
+    /// 这一轮真实录音的峰值（模拟与数字音频为空），回应完成后计入设备的参考电平（n211）
+    utterance_peak: Option<f32>,
+    /// 这一轮因拾音音量极低被按远处旁人声丢弃（[`TurnEvent::QuietDropped`]）
+    quiet_dropped: bool,
     /// VA3 本轮全部工具调用明细（含耗时与模拟门禁拒绝信息，不受 chat_log_enabled 开关影响）
     detail_tools: Vec<crate::TurnToolDetail>,
     /// VA3 当前播放欠载窗口起始时刻
@@ -1120,6 +1124,30 @@ struct ListenAndBargeState {
     /// 最近一次被 `stay_silent` 判定为“不是对小智说的”而未回应的原话与时刻：
     /// 若用户在 20 秒内紧接着追问“为啥不回答 / 怎么不说话”，将该原话作为临时兜底上下文补给大模型，避免失忆答非所问。
     last_silenced_utterance: Option<(String, Instant)>,
+    /// 最近几句被回应（`done`）的真实录音峰值，最多 [`ADDRESSED_PEAK_SAMPLES`] 条（n211）
+    addressed_peaks: std::collections::VecDeque<f32>,
+}
+
+/// 极低电平档参考的最近被回应语句数；不足 3 句不下调阈值
+const ADDRESSED_PEAK_SAMPLES: usize = 5;
+
+impl ListenAndBargeState {
+    /// 这台设备最近被回应的话的峰值中位数：样本不足 3 句时为 `None`（沿用固定阈值）。
+    fn far_field_reference_peak(&self) -> Option<f32> {
+        if self.addressed_peaks.len() < 3 {
+            return None;
+        }
+        let mut peaks: Vec<f32> = self.addressed_peaks.iter().copied().collect();
+        peaks.sort_by(f32::total_cmp);
+        Some(peaks[peaks.len() / 2])
+    }
+
+    fn remember_addressed_peak(&mut self, peak: f32) {
+        if self.addressed_peaks.len() == ADDRESSED_PEAK_SAMPLES {
+            self.addressed_peaks.pop_front();
+        }
+        self.addressed_peaks.push_back(peak);
+    }
 }
 
 pub(crate) type RepeatableSlot =

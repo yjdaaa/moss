@@ -216,14 +216,15 @@ export function builtinSectionSourceView(section, status) {
     const catalogJevItems = allLocal.filter((m) => m && m.kind === "jev");
     const localSpecs = catalogJevItems.length > 0 ? catalogJevItems : LOCAL_JEV_FALLBACK_MODELS;
     const localOptions = localSpecs.map((item) => {
-      const installed = catalogJevItems.length > 0 ? Boolean(item.installed) : isSpecificLocalJevInstalled(status, item.id);
+      const installed = catalogJevItems.length > 0 ? Boolean(item.installed && !item.runtime_missing) : isSpecificLocalJevInstalled(status, item.id);
       return {
         value: `local:${item.id}`,
         id: item.id,
         modelLabel: item.label,
         isLocal: true,
         installed,
-        label: `本地 · ${item.label}${installed ? "" : "（未下载）"}`,
+        runtimeMissing: Boolean(item.runtime_missing),
+        label: `本地 · ${item.label}${installed ? "" : item.runtime_missing ? "（缺少推理组件）" : "（未下载）"}`,
       };
     });
     const selectedLocalOption = isCurrentLocal
@@ -426,11 +427,12 @@ export function builtinSectionSourceView(section, status) {
       selectedLocalModel,
     };
   }
-  const localReady = Boolean(localOn && selectedLocalModel?.installed);
-  const source = localOn ? "local" : defaultValue;
-  const activeText = localOn
+  const managedIndex = section === "tts" && Boolean(status?.local?.settings?.managed_indextts);
+  const localReady = managedIndex ? Boolean(status?.local?.managed_indextts_ready) : Boolean(localOn && selectedLocalModel?.installed && !selectedLocalModel?.runtime_missing);
+  const source = managedIndex ? "managed_index" : localOn ? "local" : defaultValue;
+  const activeText = managedIndex ? (localReady ? "本地（IndexTTS 2.5）" : "本地（IndexTTS 2.5 · 需重新准备）") : localOn
     ? selectedLocalModel?.installed
-      ? `本地（${selectedLocalModel.label}）`
+      ? `本地（${selectedLocalModel.label}${selectedLocalModel.runtime_missing ? " · 缺少推理组件" : ""}）`
       : `本地（${selectedLocalModel?.label || "未下载"} · 未安装）`
     : hasProfiles && activeProfile
       ? `云端（${formatCloudProfileLabel(activeProfile, section)}）`
@@ -441,8 +443,9 @@ export function builtinSectionSourceView(section, status) {
           value: `local:${item.id}`,
           id: item.id,
           modelLabel: item.label,
-          installed: Boolean(item.installed),
-          label: `本地 · ${item.label}${isRecommendedLocalModel(section, item.id) ? " · 推荐" : ""}${item.installed ? "" : "（未下载）"}`,
+          installed: Boolean(item.installed && !item.runtime_missing),
+          runtimeMissing: Boolean(item.runtime_missing),
+          label: `本地 · ${item.label}${item.runtime_missing ? "（缺少推理组件）" : ""}${isRecommendedLocalModel(section, item.id) ? " · 推荐" : ""}${item.installed ? "" : "（未下载）"}`,
         }))
       : [
           {
@@ -453,7 +456,7 @@ export function builtinSectionSourceView(section, status) {
             label: "本地模型（未下载）",
           },
         ];
-  const selectValue = localOn
+  const selectValue = managedIndex ? "managed_index" : localOn
     ? selectedLocalModel
       ? `local:${selectedLocalModel.id}`
       : "local"
@@ -472,7 +475,8 @@ export function builtinSectionSourceView(section, status) {
     selectValue,
     options: isVad
       ? [{ value: defaultValue, label: defaultOptionLabel, installed: true }, ...localOptions]
-      : [...cloudProfileOptions, ...localOptions, ...addNewCloudOption],
+      : [...(managedIndex ? [{ value: "managed_index", installed: localReady, label: activeText }] : []),
+          ...cloudProfileOptions, ...localOptions, ...addNewCloudOption],
     installedLocalModel,
     selectedLocalModel,
   };

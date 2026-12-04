@@ -708,8 +708,25 @@ export function applyDefaultTtsVoice(form, nextModel = form?.model) {
   return next;
 }
 
-/** 切换接口类型：豆包、千问百炼与微软 Edge 自动填入默认参数；切回 OpenAI 兼容时清理协议专属地址。 */
+function urlOrigin(raw) {
+  try {
+    return new URL(cleanSchemeAndWhitespace(raw)).origin;
+  } catch {
+    return "";
+  }
+}
+
+/**
+ * 切换接口类型：豆包、千问百炼与微软 Edge 自动填入默认参数；切回 OpenAI 兼容时清理协议专属地址。
+ * 切换后地址换了来源（协议 + 主机 + 端口）时清空手填未保存的密钥，与视觉、Jev 换供应商的规则一致，避免把一家的密钥发给另一家。
+ */
 export function switchKind(section, form, kind) {
+  const next = switchKindFields(section, form, kind);
+  if (next.api_key && urlOrigin(next.url) !== urlOrigin(form.url)) next.api_key = "";
+  return next;
+}
+
+function switchKindFields(section, form, kind) {
   const next = { ...form };
   if (isGptSovits(form) && kind !== "gpt_sovits") {
     next.api_key = "";

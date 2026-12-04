@@ -1381,3 +1381,23 @@ async fn realtime_captures_talkative_complaint_and_default_material_into_profile
         ["默认切3mm亚克力", "用户不再用亚克力"]
     );
 }
+
+#[test]
+fn attribution_reads_compound_chinese_numbers_before_units() {
+    for (raw, expected) in [
+        ("二十五毫米松木", "25mm松木"),
+        ("三十毫米", "30mm"),
+        ("十五mm", "15mm"),
+        ("十点五毫米", "10.5mm"),
+        ("七点五瓦", "7.5瓦"),
+        ("一百二十瓦", "120瓦"),
+        ("一百零五度", "105度"),
+        ("两层", "2层"),
+        ("统一三毫米", "统一3mm"),
+        ("一三毫米", "一3mm"),
+        ("点五毫米", "点5mm"),
+        ("一二三", "一二三"),
+    ] {
+        assert_eq!(normalize_attribution_text(raw), expected, "{raw}");
+    }
+}

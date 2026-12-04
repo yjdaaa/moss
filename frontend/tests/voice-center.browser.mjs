@@ -362,6 +362,21 @@ try {
       state.builtin.link_mode = mode;
       return voiceStatus();
     },
+    voice_managed_clone: ({ input }) => {
+      if (input.action === "detect") return { candidates: [{ engine: "qwen", backend: "metal", reason: "可尝试 Metal 加速" }] };
+      if (input.action === "prepare") {
+        assert.equal(input.engine, "qwen");
+        state.cloneAttempts = (state.cloneAttempts || 0) + 1;
+        if (state.cloneAttempts === 1) throw new Error("测试用合成失败");
+        return { ok: true, receipt: "clone-preview-receipt", audio_data_url: "data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAgD4AAAB9AAACABAAZGF0YQAAAAA=" };
+      }
+      if (input.action === "enable") {
+        assert.equal(input.receipt, "clone-preview-receipt");
+        Object.assign(state.builtin.local.settings, { tts: true, tts_model: "qwen3_tts_1_7b_clone", tts_speaker: 0 });
+        return { ...structuredClone(state.builtin), restarted: false };
+      }
+      return { running: false };
+    },
     voice_builtin_models_test: ({ section, input }) => {
       if (section === "local_tts_clone") {
         if (input?.action === "upload") {
@@ -1337,10 +1352,10 @@ try {
   delete state.builtin.local.models.find((item) => item.id === "onejev_1_6_9b").progress;
   state.builtin.local.laya_env = savedLayaEnv;
   state.builtin.local.laya_setup = { state: "idle" };
-  // 5e. n69：模型标签顺序——混搭栏 → 识别 → 大模型 → 合成 → 视觉理解 → Jev（高级）→ 本地模型 → 对话体验
+  // 5e. n69：模型标签顺序——混搭栏 → 本机声音克隆（n209）→ 识别 → 大模型 → 合成 → 视觉理解 → Jev（高级）→ 本地模型 → 对话体验
   const modelOrder = await page.locator("#voice-builtin-models-panel > .voice-group").evaluateAll((els) => els.map((el) => el.id));
   assert.deepEqual(modelOrder, [
-    "voice-group-builtin-model-asr", "voice-group-builtin-model-llm", "voice-group-builtin-model-tts", "voice-group-vision",
+    "voice-group-managed-clone", "voice-group-builtin-model-asr", "voice-group-builtin-model-llm", "voice-group-builtin-model-tts", "voice-group-vision",
     "voice-group-builtin-model-jev", "voice-group-local-models", "voice-group-experience",
   ]);
   const modelHeadings = await page.locator("#voice-builtin-models-panel > .voice-section-h").allInnerTexts();
@@ -1571,6 +1586,19 @@ try {
   // 6h. n131：切到本地离线声音克隆模型——不显示预设语言包按钮、音色下拉与语速框，支持上传 WAV 自动填台词、改原话与当场试听
   assert.equal(await page.locator("#voice-local-tts-open-qwen3_tts_1_7b_clone").count(), 0, "离线克隆行不显示预设语言包弹窗按钮");
   await page.locator("#voice-builtin-mix-select-tts").selectOption("local:qwen3_tts_1_7b_clone");
+  const cloneSetup = page.locator("#voice-group-managed-clone");
+  const prepareClone = cloneSetup.getByRole("button", { name: "准备并试听" });
+  const enableClone = cloneSetup.getByRole("button", { name: "启用这个引擎" });
+  await prepareClone.click();
+  await cloneSetup.getByText("测试用合成失败").waitFor();
+  assert.equal(await enableClone.count(), 0, "试听失败时不允许启用");
+  assert.equal(state.builtin.local.settings.tts_model, "kokoro", "试听失败后保留现有来源");
+  await prepareClone.click();
+  await cloneSetup.getByLabel("本机合成试听").waitFor();
+  assert.equal(state.builtin.local.settings.tts_model, "kokoro", "试听成功仍需明确启用");
+  await enableClone.click();
+  await cloneSetup.getByText("已启用 Qwen3-TTS 1.7B 声音克隆").waitFor();
+
   await page.locator("#voice-local-clone-box").waitFor();
   assert.equal(await page.locator("#voice-local-speaker").count(), 0, "克隆模型无内置音色下拉");
   assert.equal(await page.locator("#voice-local-speed").count(), 0, "克隆模型不支持调语速，不显示语速框");
@@ -2402,12 +2430,16 @@ try {
   await page.locator("#voice-builtin-model-test-llm").click();
   await page.locator("#voice-builtin-model-result-llm").filter({ hasText: "测试通过" }).waitFor();
   await page.locator("#voice-builtin-model-save-llm").click();
-  await page.locator("#voice-group-builtin-model-llm [role=status]").filter({ hasText: "已保存大模型设置" }).waitFor();
+  await page.locator("#voice-group-builtin-model-llm [role=status]").filter({ hasText: "当前使用不变，要用它点「设为当前使用」" }).waitFor();
   assert.equal(state.builtin.models.llm.profiles.length, 2, "保存后并存两套云端大模型配置");
-  const arkProfileId = state.builtin.models.llm.active_id;
-  assert.notEqual(arkProfileId, "default");
-  assert.equal(last("voice_builtin_models_save").args.input.llm.active_profile, arkProfileId, "新建供应商保存显式带 active_profile");
-  assert.equal(await page.locator("#voice-builtin-mix-select-llm").inputValue(), `cloud:${arkProfileId}`, "顶部第 4 栏下拉框同步选中新保存的火山方舟");
+  const arkProfileId = state.builtin.models.llm.profiles.find((p) => p.id !== "default").id;
+  assert.equal("active_profile" in last("voice_builtin_models_save").args.input.llm, false, "n211：新建供应商保存也不带 active_profile");
+  assert.equal(state.builtin.models.llm.active_id, "default", "保存只存不切换，当前仍用第 1 家");
+  assert.equal(await page.locator("#voice-builtin-mix-select-llm").inputValue(), "cloud:default", "顶部下拉仍停在原供应商");
+  await page.locator("#voice-builtin-profile-activate-llm").click();
+  await page.locator("#voice-group-builtin-model-llm [role=status]").filter({ hasText: "已切换当前使用" }).waitFor();
+  assert.deepEqual(last("voice_local_save").args.settings, { llm_active_profile: arkProfileId }, "点「设为当前使用」才切到新保存的火山方舟");
+  assert.equal(await page.locator("#voice-builtin-mix-select-llm").inputValue(), `cloud:${arkProfileId}`, "顶部第 4 栏下拉框同步选中火山方舟");
   const llmMixOptions = await page.locator("#voice-builtin-mix-select-llm option").allInnerTexts();
   assert.equal(llmMixOptions.length, 3, `顶部大模型下拉列出 2 条已存供应商 + 新增入口：${llmMixOptions.join(" | ")}`);
   await page.locator("#voice-builtin-mix-select-llm").selectOption("cloud:default");

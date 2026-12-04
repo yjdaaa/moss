@@ -34,7 +34,15 @@ import {
 
 const SCRIPT_DIR = dirname(fileURLToPath(import.meta.url));
 const NOISE_MIX_SCRIPT = join(SCRIPT_DIR, "asr_noise_mix.py");
-const LOCAL_PROTO_VERSION = 10;
+// 与 moss-voice-local 握手的协议版本，直接读 Rust 源码，免得辅助程序升级后这里漏改。
+export const LOCAL_PROTO_VERSION = Number(
+  readFileSync(new URL("../../crates/moss-voice-local-proto/src/lib.rs", import.meta.url), "utf8").match(
+    /pub const PROTOCOL_VERSION:\s*u32\s*=\s*(\d+);/,
+  )?.[1],
+);
+if (!Number.isInteger(LOCAL_PROTO_VERSION) || LOCAL_PROTO_VERSION < 1) {
+  throw new Error("moss-voice-local-proto 缺少 PROTOCOL_VERSION");
+}
 
 export const NO_LABELED_CORPUS_MESSAGE =
   "未找到已标注的识别语料：请先在 MOSS 语音中心「记录与诊断 › 对话记录与排障」开启“同时保存完整过程记录与原始录音”，对着小智说几句话并点“✓ 识别正确”或“纠偏此句”完成真值标注后再运行测评。";

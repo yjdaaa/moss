@@ -1032,6 +1032,7 @@ mod tests {
                 allow_background: false,
                 command_hint: Arc::new(Mutex::new(None)),
                 command_hint_until: None,
+                far_field_reference_peak: None,
             };
             let (_handle, mut events) = spawn_turn_gated(
                 conv,
@@ -1090,6 +1091,7 @@ mod tests {
                 allow_background: false,
                 command_hint: Arc::new(Mutex::new(None)),
                 command_hint_until: None,
+                far_field_reference_peak: None,
             };
             let (_handle2, mut events2) = spawn_turn_gated(
                 conv2,

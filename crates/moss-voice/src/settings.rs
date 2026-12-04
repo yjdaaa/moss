@@ -821,7 +821,7 @@ fn parse_reading_pair(raw: &str) -> Result<Option<(String, String)>, String> {
         return Err("读音纠正单侧最多 32 个字符".into());
     }
     // 安全相关的话必须按原文念出来
-    if text.contains("急停") || reading.contains("急停") {
+    if text.contains("急停") || reading.contains("急停") || "急停".contains(text) {
         return Err("读音纠正不能改写“急停”".into());
     }
     Ok(Some((text.to_owned(), reading.to_owned())))
@@ -1057,6 +1057,8 @@ pub struct BuiltinLocal {
     /// 语音合成用本地模型（代替云端合成）
     #[serde(default)]
     pub tts: bool,
+    #[serde(default)]
+    pub managed_indextts: bool,
     /// 自动拾音的判停用本地模型（否则用能量判停）
     #[serde(default)]
     pub vad: bool,
@@ -1116,6 +1118,7 @@ impl Default for BuiltinLocal {
             jev_memory_filter: true,
             asr: false,
             tts: false,
+            managed_indextts: false,
             vad: false,
             vad_model: default_vad_model(),
             asr_model: default_asr_model(),
@@ -1774,14 +1777,22 @@ impl VoiceSettings {
     ) -> bool {
         let colab_on = self.builtin_colab.active(colab_key_set);
         let local = |kind| {
-            self.builtin_local
-                .selected(kind)
-                .is_some_and(|spec| crate::local_models::installed(models_root, spec))
+            self.builtin_local.selected(kind).is_some_and(|spec| {
+                crate::local_models::installed(models_root, spec)
+                    && !crate::local_models::runtime_missing(models_root, spec)
+            })
         };
         match section {
             Section::Llm => colab_on || self.builtin_models.llm.is_some(),
             Section::Asr => local(ModelKind::Asr) || self.builtin_models.asr.is_some(),
-            Section::Tts => colab_on || local(ModelKind::Tts) || self.builtin_models.tts.is_some(),
+            Section::Tts => {
+                colab_on
+                    || if self.builtin_local.managed_indextts {
+                        crate::managed_clone::is_prepared(models_root)
+                    } else {
+                        local(ModelKind::Tts) || self.builtin_models.tts.is_some()
+                    }
+            }
         }
     }
 
@@ -1806,14 +1817,22 @@ impl VoiceSettings {
     ) -> bool {
         let colab_on = self.builtin_colab.active(colab_key_set);
         let local = |kind| {
-            self.builtin_local
-                .selected(kind)
-                .is_some_and(|spec| models.path_if_installed(spec.id).is_some())
+            self.builtin_local.selected(kind).is_some_and(|spec| {
+                models.path_if_installed(spec.id).is_some()
+                    && !crate::local_models::runtime_missing(models.root_for(spec.id), spec)
+            })
         };
         match section {
             Section::Llm => colab_on || self.builtin_models.llm.is_some(),
             Section::Asr => local(ModelKind::Asr) || self.builtin_models.asr.is_some(),
-            Section::Tts => colab_on || local(ModelKind::Tts) || self.builtin_models.tts.is_some(),
+            Section::Tts => {
+                colab_on
+                    || if self.builtin_local.managed_indextts {
+                        crate::managed_clone::is_prepared(models.root())
+                    } else {
+                        local(ModelKind::Tts) || self.builtin_models.tts.is_some()
+                    }
+            }
         }
     }
 

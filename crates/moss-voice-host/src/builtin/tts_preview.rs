@@ -703,6 +703,15 @@ impl BuiltinVoice {
     /// 非 1.0 的语速当场合成、不读也不写缓存（缓存只存 1.0x 的试听）；不支持调语速的模型（Qwen3-TTS 0.6B）
     /// 固定按 1.0x，Qwen3-TTS 1.7B 把语速换成说话指令（n126）。
     pub fn local_tts_preview(&self, input: &Value) -> Result<Value, CenterError> {
+        self.local_tts_preview_at(input, &self.local_clone_root(), &|| false)
+    }
+
+    pub(super) fn local_tts_preview_at(
+        &self,
+        input: &Value,
+        clone_root: &std::path::Path,
+        cancelled: &(dyn Fn() -> bool + Sync),
+    ) -> Result<Value, CenterError> {
         let started = std::time::Instant::now();
         let model_id = input
             .get("model_id")
@@ -787,11 +796,9 @@ impl BuiltinVoice {
                     }
                 }
             }
-            let (binding, temp_wav) = moss_voice::audio_cpp::prepare_clone_preview_binding(
-                &self.local_clone_root(),
-                draft_transcript,
-            )
-            .map_err(|msg| CenterError::new("model_input_invalid", 400, msg))?;
+            let (binding, temp_wav) =
+                moss_voice::audio_cpp::prepare_clone_preview_binding(clone_root, draft_transcript)
+                    .map_err(|msg| CenterError::new("model_input_invalid", 400, msg))?;
             let _temp_wav_guard = TempPreviewWavGuard(temp_wav);
             let model_file = super::conversation::resolve_model_entry_file(&dir, spec);
             let reusable_worker = self.audiocpp_worker.lock().ok().and_then(|guard| {
@@ -823,7 +830,7 @@ impl BuiltinVoice {
                         &binding.voice_dir,
                         backend,
                         "克隆音色试听程序",
-                        &|| preview_guard.is_cancelled(),
+                        &|| preview_guard.is_cancelled() || cancelled(),
                     )
                     .map_err(|e| {
                         CenterError::new(
@@ -840,8 +847,15 @@ impl BuiltinVoice {
                 voice_name: binding.voice_name,
                 transcript: binding.transcript,
             };
-            crate::block_on(worker.synthesize_with_ref(meta.sample_text, &voice_ref))
-                .map_err(|e| CenterError::new("local_tts_synth_failed", 500, e.to_string()))?
+            crate::block_on(async {
+                let cancelled = || preview_guard.is_cancelled() || cancelled();
+                tokio::select! {
+                    pcm = worker.synthesize_with_ref(meta.sample_text, &voice_ref) => pcm
+                        .map_err(|e| CenterError::new("local_tts_synth_failed", 500, e.to_string())),
+                    () = super::managed_clone::wait_cancelled(&cancelled) =>
+                        Err(CenterError::new("local_tts_cancelled", 409, "已取消试听")),
+                }
+            })?
         } else if spec.engine.uses_speech_runtime() {
             let model_file = super::conversation::resolve_model_entry_file(&dir, spec);
             let voice = moss_voice::tts_voices::qwen3_tts_voice_slug(speaker);
@@ -933,6 +947,13 @@ impl BuiltinVoice {
                     .map_err(|e| CenterError::new("local_tts_synth_failed", 500, e.to_string()))?
             }
         };
+        if is_audiocpp && (pcm.sample_rate == 0 || !pcm.samples.iter().any(|&sample| sample != 0)) {
+            return Err(CenterError::new(
+                "local_tts_synth_failed",
+                500,
+                "声音克隆模型没有生成可播放的音频",
+            ));
+        }
         let wav = moss_voice_providers::wav::encode_wav(&pcm.samples, pcm.sample_rate);
         if !is_audiocpp
             && !custom_speed

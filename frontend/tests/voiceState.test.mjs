@@ -459,10 +459,13 @@ test("本地模型可选：分组、改选合成模型换默认音色、按模�
 });
 
 test("NV7: 豆包流式的表单、校验与指纹", () => {
-  // 切到豆包：填入默认地址与资源 ID，保留密钥与音色；再切回清掉豆包地址
+  // 切到豆包：填入默认地址与资源 ID，保留音色；地址换了来源，手填未保存的密钥清空，不发给另一家；再切回清掉豆包地址
   const tts = { url: "https://h/v1", api_key: "k", model: "tts-1", voice: "v", speed: "1.2" };
   const doubao = switchKind("tts", tts, "doubao");
-  assert.deepEqual(doubao, { ...tts, kind: "doubao", url: DOUBAO_DEFAULTS.tts.url, model: DOUBAO_DEFAULTS.tts.model });
+  assert.deepEqual(doubao, { ...tts, api_key: "", kind: "doubao", url: DOUBAO_DEFAULTS.tts.url, model: DOUBAO_DEFAULTS.tts.model });
+  // 同一来源（已是豆包 wss 地址）切换时保留密钥
+  const sameOrigin = { ...tts, url: DOUBAO_DEFAULTS.tts.url };
+  assert.equal(switchKind("tts", sameOrigin, "doubao").api_key, "k");
   const back = switchKind("tts", doubao, "openai");
   assert.equal(back.kind, undefined);
   assert.equal(back.url, "");
@@ -4019,7 +4022,7 @@ test("n190 多供应商前端修复：Jev 跨供应商清空未存密钥、新�
   const payloadC = builtinJevSavePayload(jevStatus, switchedToC, baseC);
   assert.equal(payloadC.api_key, "", "提交给 C 的保存载荷绝不携带 B 的未保存密钥");
 
-  // 2) 新建供应商保存显式带 active_profile，编辑/改名备用供应商不带 active_profile
+  // 2) 显式给 active_profile 时原样提交（只有首个供应商会这样），编辑/改名备用供应商不带 active_profile
   const llmNewPayload = sectionPayload("llm", {
     profile_id: "llm_new",
     active_profile: "llm_new",

@@ -186,7 +186,7 @@ impl BuiltinVoice {
         }
     }
 
-    /// 开始自动准备 Laya 运行环境；本机没有可用 Python 时返回 412 并说明原因。
+    /// 开始自动准备 Laya 运行环境，缺少可用 Python 时自动准备私有解释器。
     pub(super) fn start_laya_setup(&self) -> Result<(), CenterError> {
         if self.laya_setup.running() {
             return Ok(());
@@ -198,26 +198,10 @@ impl BuiltinVoice {
                     "已通过 MOSS_LAYA_PYTHON 指定外部 Python，MOSS 不会改动该环境；请在其中自行执行 pip install \"laya[serve]\"",
                 )
             })?;
-        self.laya_setup
-            .find_python()
-            .map_err(|message| CenterError::new("laya_env_missing", 412, message))?;
-        let mirror = self
-            .settings()
-            .builtin_local
-            .mirror
-            .unwrap_or_default()
-            .to_ascii_lowercase();
-        let prefer_mirror = [
-            "mirror",
-            "ghfast",
-            "tuna",
-            "aliyun",
-            "ustc",
-            "huaweicloud",
-            "tencent",
-        ]
-        .iter()
-        .any(|hint| mirror.contains(hint));
+        let prefer_mirror = moss_voice::managed_clone::DownloadMirrors::from_setting(
+            self.settings().builtin_local.mirror.as_deref(),
+        )
+        .prefer_domestic();
         self.laya_setup
             .start(moss_voice::laya_env::SetupRequest {
                 root,

@@ -2,6 +2,8 @@
 
 将用户自备 N 卡机器上的官方 [index-tts/index-tts](https://github.com/index-tts/index-tts)（IndexTTS 2.5 / 2.0 / 1.x）包装为兼容 GPT-SoVITS `api_v2` `POST /tts`（及 `/v1/audio/speech`）的流式 WAV 服务，供 MOSS 语音中心的「GPT-SoVITS / IndexTTS（自建克隆 · N卡流式）」接口直连。
 
+同一台电脑上使用时，可在 MOSS「模型 → 本机声音克隆」准备受管 IndexTTS。MOSS 自动选取满足条件的 GPU、准备私有 Python，在回环动态端口启动并试听，通过后由用户启用。以下步骤用于单独部署和自建服务直连。
+
 ## 内置预置参考干声（`scripts/voice-bridge/voices/`）
 
 本目录随附 4 条 24 kHz 单声道干净中文参考干声（时长约 3.8～4.5 秒，符合 GPT-SoVITS 3～10 秒要求与 IndexTTS 零样本参考要求），在 MOSS 语音中心「参考音频路径」下拉框可直接点选并自动带入配对原话：

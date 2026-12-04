@@ -150,6 +150,7 @@ export const voiceApi = {
   builtinModelsList: (section, input) => invokeVoice("voice_builtin_models_list", { section, input }),
   builtinModelsSave: (input, clear = []) => invokeVoice("voice_builtin_models_save", { input, clear }),
   // 本地模型（NV6）：下载进度在 builtinStatus().local.models 中
+  managedClone: (input) => invokeVoice("voice_managed_clone", { input }),
   localSave: (settings) => invokeVoice("voice_local_save", { settings }),
   localDownload: (id) => invokeVoice("voice_local_model_download", { id }),
   localCancel: (id) => invokeVoice("voice_local_model_cancel", { id }),

@@ -166,12 +166,23 @@ pub fn apply_tts_readings(text: &str, rules: &[(String, String)]) -> String {
     if rules.is_empty() || text.is_empty() {
         return text.to_owned();
     }
+    // 安全话术“急停”必须照原文念：与它有重叠的规则在这一处一律不生效（含升级前已保存的规则）。
+    let protected: Vec<std::ops::Range<usize>> = text
+        .match_indices("急停")
+        .map(|(at, word)| at..at + word.len())
+        .collect();
     let mut spoken = String::with_capacity(text.len());
     let mut rest = text;
     while let Some(ch) = rest.chars().next() {
+        let at = text.len() - rest.len();
         let hit = rules
             .iter()
             .filter(|(original, _)| !original.is_empty() && rest.starts_with(original.as_str()))
+            .filter(|(original, _)| {
+                !protected
+                    .iter()
+                    .any(|range| at < range.end && at + original.len() > range.start)
+            })
             .max_by_key(|(original, _)| original.len());
         match hit {
             Some((original, reading)) => {
@@ -1876,6 +1887,8 @@ pub enum TurnEvent {
         scope: Option<crate::person_context::PersonScope>,
         verified: bool,
     },
+    /// 拾音音量极低、按远处旁人背景声丢弃（紧接着送 [`TurnEvent::NotForMe`]）：会话把事件写成“音量过低已忽略”（n211）
+    QuietDropped,
     /// 退出词已经确认，合成再见之前就关闭插话检测。
     Closing,
     /// VA3 本轮所走路径：`fast_stop` / `fast_read` / `fast_exit` / `llm` / `ignored` / `not_for_me`
@@ -2079,7 +2092,7 @@ struct Turn {
     context: ToolContext,
     events: UnboundedSender<TurnEvent>,
     device: Option<DeviceTools>,
-    _session_person_hint: Option<crate::person_context::PersonScope>,
+    session_person_hint: Option<crate::person_context::PersonScope>,
     /// 抢跑闸门；没有闸门（`None`）时不等待。
     gate: Option<TurnGate>,
     /// 会话注入的轮次直写记录器（存在时在事件发生当刻直接落盘，不经 `events` 通道门禁积压或随打断丢弃）
@@ -2321,19 +2334,29 @@ impl Turn {
         &self,
         identity: Option<crate::person_context::IdentityTask>,
     ) -> Result<Option<crate::person_context::PersonScope>, ()> {
+        self.resolve_person_noting_short(identity)
+            .await
+            .map(|(scope, _)| scope)
+    }
+
+    /// 同 [`Self::resolve_person`]，另返回“这句太短、没做声纹比对”（只供“再说一遍”快路径参考，n211）。
+    async fn resolve_person_noting_short(
+        &self,
+        identity: Option<crate::person_context::IdentityTask>,
+    ) -> Result<(Option<crate::person_context::PersonScope>, bool), ()> {
         let Some(personal) = &self.conversation.personal_context else {
-            return Ok(None);
+            return Ok((None, false));
         };
-        let (scope, verified) = match identity {
+        let (scope, verified, too_short) = match identity {
             Some(task) => match task.finish_outcome().await {
                 crate::person_context::IdentityOutcome::Resolved(Some(scope)) => {
-                    (Some(scope), true)
+                    (Some(scope), true, false)
                 }
+                crate::person_context::IdentityOutcome::SkippedShortDuration => (None, false, true),
                 crate::person_context::IdentityOutcome::Resolved(None)
-                | crate::person_context::IdentityOutcome::SkippedShortDuration
-                | crate::person_context::IdentityOutcome::Denied => (None, false),
+                | crate::person_context::IdentityOutcome::Denied => (None, false, false),
             },
-            None => (None, false),
+            None => (None, false, false),
         };
         if !personal.permitted(&self.context, scope.as_ref()) {
             return Err(());
@@ -2342,7 +2365,7 @@ impl Turn {
             scope: scope.clone(),
             verified,
         });
-        Ok(scope)
+        Ok((scope, too_short))
     }
 
     async fn fast_answer(
@@ -2489,6 +2512,17 @@ impl Turn {
     fn mark_reply_or_filler_started(&self) {
         let mut guard = self.speech_gate.lock().unwrap_or_else(|p| p.into_inner());
         guard.reply_or_filler_started = true;
+    }
+
+    /// 在同一把锁里判断并占位：等待提示还没发时记下“垫话已开始”并返回 `true`，
+    /// 否则返回 `false`。避免先查后设之间计时器把等待提示插进来，两者叠播（n211）
+    fn claim_filler_unless_wait_cue(&self) -> bool {
+        let mut guard = self.speech_gate.lock().unwrap_or_else(|p| p.into_inner());
+        if guard.wait_cue_sent {
+            return false;
+        }
+        guard.reply_or_filler_started = true;
+        true
     }
 
     fn wait_cue_sent(&self) -> bool {
@@ -4054,10 +4088,15 @@ impl Turn {
         if allow_silent
             && !is_stop_or_exit
             && !is_read_shortcut
-            && !crate::fast::is_repeat(&text)
             && keyword.is_none()
             && !crate::fast::is_explicitly_addressed_or_command(&text)
-            && let Some(level) = loudness.filter(|l| l.is_ultra_faint_far_field())
+            && let Some(level) = loudness.filter(|l| {
+                l.is_ultra_faint_far_field_for(
+                    self.gate
+                        .as_ref()
+                        .and_then(|gate| gate.far_field_reference_peak),
+                )
+            })
         {
             let _ = identity.take();
             if self.trace_on() {
@@ -4076,6 +4115,7 @@ impl Turn {
             // 极低电平（<-50 dBFS）多为停顿期环境底噪触发的离线识别幻觉：完整过程记录已留档，
             // 不再发 RawHeard 写入桌面聊天记录，避免界面冒出用户根本没说过的幽灵句子。
             self.send(TurnEvent::Route("not_for_me"));
+            self.send(TurnEvent::QuietDropped);
             self.send(TurnEvent::NotForMe);
             return;
         }
@@ -4144,10 +4184,18 @@ impl Turn {
                 candidate.filter(|(_, s)| moss_voice_providers::text::speakable(s))
             {
                 let scope_ok = if !self.simulated && self.conversation.personal_context.is_some() {
-                    let Ok(cur_scope) = self.resolve_person(identity.take()).await else {
+                    let Ok((cur_scope, too_short)) =
+                        self.resolve_person_noting_short(identity.take()).await
+                    else {
                         return;
                     };
-                    let ok = cur_scope == prev_scope;
+                    // “再说一遍”常短到做不了声纹比对：会话 30 秒内刚核实过、且正是上一句回答的对象时照常重说；
+                    // 这只重播刚播过的那句，不进大模型、不授权任何动作，后续轮次的身份仍按本轮实际结果（n211）
+                    let ok = cur_scope == prev_scope
+                        || (too_short
+                            && cur_scope.is_none()
+                            && prev_scope.is_some()
+                            && self.session_person_hint == prev_scope);
                     pre_resolved_scope = Some(cur_scope);
                     ok
                 } else {
@@ -4257,7 +4305,7 @@ impl Turn {
             && let Some(prev) = &self.recent_silenced
         {
             dynamic_blocks.push(format!(
-                "补充上下文：用户上一句刚说过「{prev}」，当时被误判为旁人说话未作回应；用户现在正追问为何不回答，请直接针对上一句简短自然回应，不要忽略。"
+                "补充上下文：用户上一句可能说过「{prev}」，当时按旁人说话没有回应。用户现在像是在追问为何不回答：若这句与当前这句话相关，请针对它简短自然回应；若无关（可能确是旁人所说），忽略它，只回应当前这句话。"
             ));
         }
 
@@ -4675,14 +4723,13 @@ impl Turn {
                     Some(outcomes) => outcomes,
                     None => {
                         // 一定要几秒的工具：闸门已放行，边应一声边跑工具（n113）；若等待提示语刚播过则不再叠播
-                        if self.wait_cue_sent() {
-                            running.await
-                        } else {
+                        if self.claim_filler_unless_wait_cue() {
                             let filler = self.pick_phrase(filler_group);
                             filler_spoken = true;
-                            self.mark_reply_or_filler_started();
                             let (_, outcomes) = tokio::join!(self.speak_fixed(filler), running);
                             outcomes
+                        } else {
+                            running.await
                         }
                     }
                 }
@@ -4885,6 +4932,8 @@ pub struct TurnGate {
     pub command_hint: Arc<Mutex<Option<moss_voice_providers::local::CommandKeyword>>>,
     /// 这句话的尾音什么时候送完（之后命令词结果不会再来）；没有尾音窗口时为空（n115）
     pub command_hint_until: Option<std::time::Instant>,
+    /// 这台设备最近几句被回应的话的峰值中位数（不足 3 句为空）：极低电平远场档据此按比例下调（n211）
+    pub far_field_reference_peak: Option<f32>,
 }
 
 /// 一轮对话的工具执行闩：任务开始执行工具与会话把这一轮作废重来（思考中用户接着说）互斥，
@@ -5015,7 +5064,7 @@ pub(crate) fn spawn_turn_traced(
         context,
         events,
         device,
-        _session_person_hint: session_person_hint,
+        session_person_hint,
         gate,
         turn_trace,
         started: Instant::now(),

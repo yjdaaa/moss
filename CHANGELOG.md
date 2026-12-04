@@ -4,6 +4,27 @@
 
 ## [Unreleased]
 
+### 保存或测试云端供应商不再自动切成当前使用，并收口语音审查遗留问题（2026-12-04）
+
+- **现象**：在云端语音合成（及识别、大模型）卡片新建供应商后点保存或「测试并保存」，会直接切成当前使用，保存云端合成还会关掉本机声音克隆。本机自建大模型冷启动常超过 8 秒首字上限。远处旁人一句“再说一遍”会重播回答，IndexTTS 下载不走镜像，另有若干并发与重说小问题。
+- **根因与修复**：前端保存只在首个供应商时带 `active_profile`，`models_save` 不再改 `managed_indextts`（行为变更，取代 n190 新建即切换）。本机 / 私网大模型首字 30 秒。远场极低电平档去掉重说豁免、按设备近期音量下调，丢弃时报“音量过低已忽略”。`DownloadMirrors` 让权重试 hf-mirror、GitHub 支持加速前缀；机器档案并发保存、短句声纹重说、垫话叠播、通知音频顶替一并修复。
+- **验证**：新增 `saving_cloud_tts_keeps_managed_clone_as_current_source`、`local_llm_addresses_get_a_longer_first_token_window`、`ultra_faint_speech_reports_low_volume_in_events`、`download_mirrors_follow_the_local_model_mirror_setting`、`short_repeat_request_reuses_recently_verified_person_for_fast_repeat` 等测试，更新语音中心浏览器测试。镜像下载与远场阈值未在真机验证。
+- **关联**：`BuiltinModelGroup.jsx::save`、`BuiltinVoice::models_save`、`llm_first_token_timeout_for`、`is_ultra_faint_far_field_for`、`DownloadMirrors`、`submitMachineProfilePatch`、`heard::repeat_text`、`NotifyStore::stage`。
+
+### 修复近几日提交的审查问题：激光收尾误判、急停读音、待机通知插话与密钥串用（2026-12-04）
+
+- **现象**：Wi-Fi 连 FluidNC 时关闭自动上报的应答晚到约 1 秒，已走完的任务会记成失败。读音纠正填“急=快”能把“急停”念错。待机通知可能盖过用户正在说的话。没生成完就被打断的回答，“再说一遍”只重说半截。另有几处问题：“二十五毫米”被读成 15，长问句里带“回答”会被当成催促，切换供应商类型时没保存的密钥会带到另一家，识别测评脚本的协议版本过期。
+- **根因与修复**：`$RI=0` 的等待改为与开启时相同的 2 秒，超时仍判结果未知。播报时整体保护“急停”，校验拒绝单独的“急”“停”。待机通知在语音通道打开时沿用计时提醒的占用与授权判断，并按设备号送到当前会话。回答没生成完时不走快速重说。中文数字整体换算。催促只认 14 字以内的短句，补充上下文改为“无关就忽略”。地址换了来源就清空未保存的密钥。中文音色只在假名不少于汉字时读日语。测评脚本改为读取 Rust 源码里的协议版本。
+- **验证**：新增 `late_auto_report_disable_ack_within_window_still_completes`、`tts_readings_never_split_the_emergency_stop_word`、`attribution_reads_compound_chinese_numbers_before_units`、`urging_only_matches_short_prompts_not_real_questions` 等测试。待机通知插话与半截重说没有专门的回归测试，实机未验。
+- **关联**：`DeviceConnection::disable_auto_report_checked`、`apply_tts_readings`、`deliver_standby_notify`、`offer_provisional_history`、`normalize_attribution_text`、`is_urging_or_meta_followup`、`switchKind`、`infer_speech_language`。
+
+### 本机声音克隆按电脑推荐引擎，试听通过后启用（2026-12-03）
+
+- **现象**：自建语音合成地址没有服务监听时无法合成。新电脑也可能只有模型权重，缺少 Python 或本机推理组件。
+- **根因与修复**：本机克隆检测 CUDA、Vulkan、Metal、内存与磁盘，推荐 IndexTTS 2.5 或 Qwen3-TTS。按需准备运行环境和权重，实际生成试听音频后方可启用。Laya 可准备私有 Python，原生模型可单独修复推理组件。IndexTTS 启动前按 `memory_fit` 判断内存，权重下载显示字节进度；本机自建克隆地址连不上时提示一键准备并可跳转。
+- **验证**：硬件推荐测试覆盖不同 NVIDIA 架构、Vulkan、Metal、CPU、内存和磁盘不足，桥接与主窗口权限有回归检查；`weight_download_list_carries_expected_sizes` 锁定权重清单带字节数。Windows 实机未验。
+- **关联**：`moss_voice::managed_clone`、`BuiltinVoice::managed_clone_action`、`ManagedCloneGroup`、`ModelManager::repair_runtime`。
+
 ### 截断超时的 WebSocket 写入并保护用户记忆归属（2026-12-03）
 
 - **现象**：WebSocket 写入超时后，优雅关闭仍可能带出缓冲中的旧指令。混合引用会拼错材料与厚度、漏掉否定偏好，旧摘要清理可能删掉用户的工作职责。

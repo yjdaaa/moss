@@ -1,0 +1,985 @@
+//! 本机声音克隆的硬件建议与受管 IndexTTS。外部自建服务从不经由本模块启动。
+
+use std::{
+    fs,
+    io::{Read, Seek, SeekFrom},
+    path::{Path, PathBuf},
+    process::{Child, Command, Stdio},
+    sync::atomic::{AtomicBool, Ordering},
+    time::{Duration, Instant},
+};
+
+use serde::{Deserialize, Serialize};
+
+use crate::{
+    audio_cpp,
+    laya_env::{SetupHost, SystemHost, parse_driver_cuda, run_python_command},
+    managed_python::{self, fetch_from_any},
+    onejev,
+};
+
+pub use crate::managed_python::DownloadMirrors;
+
+const GIB: u64 = 1 << 30;
+const INDEX_MIN_RAM: u64 = 12 * GIB;
+const INDEX_INSTALL_SPACE: u64 = 24 * GIB;
+const NATIVE_MIN_RAM: u64 = 5 * GIB;
+const NATIVE_INSTALL_SPACE: u64 = 7 * GIB;
+const INDEX_COMMIT: &str = "d9e41aac89fd00b3d71497fddb287b7f24613712";
+const INDEX_REVISION: &str = "c39ce5ba981572cb187443877ff559dfb246ce63";
+const INDEX_SOURCE_HASH: &str = "38ad78b770c1f09dd2028347713f2137d818aca2658ac4be6fccc000af3ba4f3";
+const INDEX_SOURCE_SIZE: u64 = 35_764_973;
+struct ModelRepo {
+    repo: &'static str,
+    revision: &'static str,
+    folder: &'static str,
+    files: &'static [(&'static str, u64)],
+}
+
+const INDEX_WEIGHTS: &[ModelRepo] = &[
+    ModelRepo {
+        repo: "IndexTeam/IndexTTS-2.5",
+        revision: INDEX_REVISION,
+        folder: "checkpoints",
+        files: &[
+            ("LICENSE", 10553),
+            ("config.yaml", 2860),
+            ("codec.pth", 607290935),
+            ("gpt.pth", 3259599833),
+            ("s2mel.pth", 414908601),
+            ("feat1.pt", 57170),
+            ("feat2.pt", 374866),
+            ("wav2vec2bert_stats.pt", 9343),
+            ("multilingual_zh_ja_yue_char_del.tiktoken", 907395),
+        ],
+    },
+    ModelRepo {
+        repo: "facebook/w2v-bert-2.0",
+        revision: "da985ba0987f70aaeb84a80f2851cfac8c697a7b",
+        folder: "checkpoints/hf_cache/w2v-bert-2.0",
+        files: &[
+            ("config.json", 1874),
+            ("model.safetensors", 2322063736),
+            ("preprocessor_config.json", 275),
+        ],
+    },
+    ModelRepo {
+        repo: "nvidia/bigvgan_v2_22khz_80band_256x",
+        revision: "633ff708ed5b74903e86ff1298cf4a98e921c513",
+        folder: "checkpoints/hf_cache/bigvgan",
+        files: &[("config.json", 1405), ("bigvgan_generator.pt", 449228171)],
+    },
+    ModelRepo {
+        repo: "funasr/campplus",
+        revision: "e4b6ede7ce16997aff4ae69fbca1f0175e2afede",
+        folder: "checkpoints/hf_cache",
+        files: &[("campplus_cn_common.bin", 28036335)],
+    },
+];
+
+// Hub SDK 以相同 local_dir 续传已保存的分片。只重试传输中断。
+const DOWNLOAD_WEIGHTS: &str = r#"
+import json
+from pathlib import Path
+import sys
+import time
+from huggingface_hub import hf_hub_download
+from huggingface_hub.errors import LocalEntryNotFoundError
+from requests.exceptions import ChunkedEncodingError, ConnectionError, Timeout
+repo, revision, folder, files = sys.argv[1:]
+transient = (ChunkedEncodingError, ConnectionError, Timeout)
+for name, size in json.loads(files):
+    for attempt in range(4):
+        target = Path(folder) / name
+        force = target.is_file() and target.stat().st_size != size
+        try:
+            result = hf_hub_download(repo, name, revision=revision, local_dir=folder, force_download=force)
+        except LocalEntryNotFoundError as error:
+            if attempt == 3 or not isinstance(error.__cause__, transient):
+                raise
+        except transient:
+            if attempt == 3:
+                raise
+        else:
+            if Path(result).stat().st_size == size:
+                break
+            if attempt == 3:
+                raise OSError(f'{name} size mismatch')
+        time.sleep(2 ** attempt)
+"#;
+
+/// [`DOWNLOAD_WEIGHTS`] 按 `[文件名, 字节数]` 逐项校验大小，两边格式必须一致。
+fn weight_file_list(model: &ModelRepo) -> Result<String, String> {
+    serde_json::to_string(model.files).map_err(|e| e.to_string())
+}
+
+fn weights_present(source: &Path, model: &ModelRepo) -> bool {
+    let folder = source.join(model.folder);
+    model.files.iter().all(|(name, size)| {
+        folder
+            .join(name)
+            .metadata()
+            .is_ok_and(|meta| meta.is_file() && meta.len() == *size)
+    })
+}
+
+/// 已下载的权重字节数：完整的目标文件，加上 Hub SDK 在各目录 `.cache/huggingface/download` 里的未完成分片。
+fn weights_downloaded(source: &Path) -> u64 {
+    INDEX_WEIGHTS
+        .iter()
+        .map(|model| {
+            let folder = source.join(model.folder);
+            let complete: u64 = model
+                .files
+                .iter()
+                .filter(|(name, size)| {
+                    folder
+                        .join(name)
+                        .metadata()
+                        .is_ok_and(|meta| meta.is_file() && meta.len() == *size)
+                })
+                .map(|(_, size)| size)
+                .sum();
+            complete + partial_bytes(&folder.join(".cache").join("huggingface").join("download"))
+        })
+        .sum()
+}
+
+fn partial_bytes(dir: &Path) -> u64 {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return 0;
+    };
+    entries
+        .flatten()
+        .map(|entry| {
+            let path = entry.path();
+            match entry.file_type() {
+                Ok(kind) if kind.is_dir() => partial_bytes(&path),
+                Ok(kind)
+                    if kind.is_file()
+                        && path.extension().is_some_and(|ext| ext == "incomplete") =>
+                {
+                    entry.metadata().map(|meta| meta.len()).unwrap_or(0)
+                }
+                _ => 0,
+            }
+        })
+        .sum()
+}
+
+fn weights_total() -> u64 {
+    INDEX_WEIGHTS
+        .iter()
+        .flat_map(|model| model.files.iter())
+        .map(|(_, size)| size)
+        .sum()
+}
+
+fn weights_progress_text(done: u64, total: u64) -> String {
+    let done = done.min(total);
+    format!(
+        "下载模型权重（{} / {}，{}%）",
+        moss_process::sysmem::gib_text(done),
+        moss_process::sysmem::gib_text(total),
+        done * 100 / total.max(1)
+    )
+}
+
+/// 安装工具输出的最后一行，截短后作为阶段说明。
+fn stage_with_line(stage: &str, line: &str) -> Option<String> {
+    let line = line.trim();
+    if line.is_empty() {
+        return None;
+    }
+    let short: String = line.chars().take(72).collect();
+    Some(format!("{stage}：{}", crate::redact::redact_line(&short)))
+}
+
+/// IndexTTS 加载时的内存估算：权重本体加约 2 GB 的 Python、PyTorch 与 CUDA 上下文。
+fn index_memory_need() -> u64 {
+    weights_total() + 2 * GIB
+}
+
+const INDEX_LOAD_TIMEOUT: Duration = Duration::from_secs(600);
+
+/// 按本机内存决定加载等待时间。装不下时直接说明原因，由宿主改用备用合成。
+fn index_load_budget(
+    fit: moss_process::sysmem::MemoryFit,
+) -> Result<(Duration, Option<String>), String> {
+    use moss_process::sysmem::{MemoryFit, gib_text};
+    match fit {
+        MemoryFit::TooSmall {
+            total_bytes,
+            need_bytes,
+        } => Err(format!(
+            "这台电脑内存 {} 装不下 IndexTTS 2.5（约需 {}），请在「本机声音克隆」改用 Qwen3-TTS",
+            gib_text(total_bytes),
+            gib_text(need_bytes)
+        )),
+        MemoryFit::Tight {
+            available_bytes,
+            need_bytes,
+        } => Ok((
+            INDEX_LOAD_TIMEOUT * fit.timeout_factor(),
+            Some(format!(
+                "本机可用内存偏少（{} / 约需 {}），加载可能较慢，已放宽等待时间",
+                gib_text(available_bytes),
+                gib_text(need_bytes)
+            )),
+        )),
+        MemoryFit::Fits => Ok((INDEX_LOAD_TIMEOUT, None)),
+    }
+}
+
+const BRIDGE: &[u8] = include_bytes!("../../../scripts/voice-bridge/indextts_server.py");
+pub const SAMPLE_WAV: &[u8] = include_bytes!("../../../scripts/voice-bridge/voices/xiaoxiao.wav");
+pub const SAMPLE_TRANSCRIPT: &str = "你好，我是小智，木板放好之后随时跟我说一声。";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Engine {
+    IndexTts,
+    Qwen,
+}
+
+#[derive(Debug, PartialEq, Eq, Serialize)]
+pub struct Candidate {
+    pub engine: Engine,
+    pub backend: String,
+    pub reason: &'static str,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Recommendation {
+    pub candidates: Vec<Candidate>,
+    pub ram_gib: Option<u64>,
+    pub index_free_disk_gib: Option<u64>,
+    pub qwen_free_disk_gib: Option<u64>,
+    pub index_note: &'static str,
+    pub qwen_note: &'static str,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct NvidiaGpu {
+    uuid: String,
+    compute: (u16, u16),
+    total_mib: u64,
+    free_mib: u64,
+}
+
+fn parse_compute(raw: &str) -> Option<(u16, u16)> {
+    let (major, minor) = raw.split_once('.')?;
+    Some((major.parse().ok()?, minor.parse().ok()?))
+}
+
+fn parse_gpus(stdout: &str) -> Vec<NvidiaGpu> {
+    stdout
+        .lines()
+        .filter_map(|line| {
+            let [uuid, compute, total, free] = line
+                .split(',')
+                .map(str::trim)
+                .collect::<Vec<_>>()
+                .try_into()
+                .ok()?;
+            let uuid: &str = uuid;
+            if !uuid.starts_with("GPU-")
+                || !uuid.bytes().all(|b| {
+                    b.is_ascii_hexdigit() || b == b'-' || b == b'G' || b == b'P' || b == b'U'
+                })
+            {
+                return None;
+            }
+            Some(NvidiaGpu {
+                uuid: uuid.to_owned(),
+                compute: parse_compute(compute)?,
+                total_mib: total.parse().ok()?,
+                free_mib: free.parse().ok()?,
+            })
+        })
+        .collect()
+}
+
+fn index_gpu(gpus: &[NvidiaGpu], driver: Option<(u32, u32)>) -> Option<&NvidiaGpu> {
+    if driver? < (12, 8) {
+        return None;
+    }
+    // CUDA 12.8 版 PyTorch 与 v2.5 BF16 的交集。8 GB 显卡可能报告略少于 8192 MiB。
+    gpus.iter()
+        .filter(|gpu| {
+            (8..=12).contains(&gpu.compute.0) && gpu.total_mib >= 7600 && gpu.free_mib >= 5400
+        })
+        .max_by_key(|gpu| gpu.free_mib)
+}
+
+fn probe_nvidia(cancel: &AtomicBool) -> (Vec<NvidiaGpu>, Option<(u32, u32)>) {
+    let host = SystemHost;
+    let Some(smi) = host.nvidia_smi() else {
+        return (Vec::new(), None);
+    };
+    let run = |args: &[String]| {
+        host.run(
+            &smi,
+            args,
+            cancel,
+            Some(Duration::from_secs(4)),
+            &mut |_| {},
+        )
+        .ok()
+    };
+    let driver = run(&[]).as_deref().and_then(parse_driver_cuda);
+    if driver.is_none() {
+        return (Vec::new(), None);
+    }
+    let gpus = run(&[
+        "--query-gpu=uuid,compute_cap,memory.total,memory.free".into(),
+        "--format=csv,noheader,nounits".into(),
+    ])
+    .map(|out| parse_gpus(&out))
+    .unwrap_or_default();
+    (gpus, driver)
+}
+
+struct Environment<'a> {
+    index_platform: bool,
+    index_eligible: bool,
+    native_backend: Option<&'a str>,
+    ram: Option<u64>,
+    index_disk: Option<u64>,
+    qwen_disk: Option<u64>,
+    native_runtime_installed: bool,
+    index_installed: bool,
+    native_installed: bool,
+}
+
+fn recommend(env: Environment<'_>) -> Recommendation {
+    let Environment {
+        index_platform,
+        index_eligible,
+        native_backend,
+        ram,
+        index_disk,
+        qwen_disk,
+        native_runtime_installed,
+        index_installed,
+        native_installed,
+    } = env;
+    let mut candidates = Vec::new();
+    let index_note = if !index_platform {
+        "受管 IndexTTS 需要 64 位 Windows 或 Linux 和 NVIDIA CUDA"
+    } else if !index_eligible {
+        "IndexTTS 需要 CUDA 12.8、支持 BF16 的 NVIDIA 显卡和约 8 GB 显存，目前未检测到符合条件且有空闲显存的显卡"
+    } else if ram.is_some_and(|bytes| bytes < INDEX_MIN_RAM) {
+        "IndexTTS 建议至少 12 GB 物理内存"
+    } else if !index_installed && index_disk.is_some_and(|bytes| bytes < INDEX_INSTALL_SPACE) {
+        "首次准备 IndexTTS 建议预留 24 GB 磁盘空间"
+    } else {
+        let reason = "已检测到满足 IndexTTS 建议条件的 NVIDIA 显卡";
+        candidates.push(Candidate {
+            engine: Engine::IndexTts,
+            backend: "cuda".into(),
+            reason,
+        });
+        reason
+    };
+    let qwen_note = if let Some(backend) = native_backend {
+        if ram.is_some_and(|bytes| bytes < NATIVE_MIN_RAM) {
+            "Qwen3-TTS 克隆需要至少 5 GB 物理内存"
+        } else if !native_installed && qwen_disk.is_some_and(|bytes| bytes < NATIVE_INSTALL_SPACE) {
+            "首次准备 Qwen3-TTS 克隆建议预留 7 GB 磁盘空间"
+        } else if !native_runtime_installed && qwen_disk.is_some_and(|bytes| bytes < GIB / 2) {
+            "准备 Qwen3-TTS 推理组件需要约 500 MB 磁盘空间"
+        } else {
+            let reason = match backend {
+                "metal" => "可尝试 Metal 加速",
+                "vulkan" => "已检测到 Vulkan，准备时会检查显卡和可用显存",
+                "cuda" => "已检测到 CUDA 推理组件，准备时会检查显卡和可用显存",
+                _ => "可使用 CPU，合成可能较慢",
+            };
+            candidates.push(Candidate {
+                engine: Engine::Qwen,
+                backend: backend.into(),
+                reason,
+            });
+            reason
+        }
+    } else {
+        "当前系统和架构没有可自动下载的 Qwen3-TTS 克隆组件"
+    };
+    Recommendation {
+        candidates,
+        ram_gib: ram.map(|n| n / GIB),
+        index_free_disk_gib: index_disk.map(|n| n / GIB),
+        qwen_free_disk_gib: qwen_disk.map(|n| n / GIB),
+        index_note,
+        qwen_note,
+    }
+}
+
+pub fn detect(
+    models_root: &Path,
+    native_root: &Path,
+    native_installed: bool,
+    index_running: bool,
+    cancel: &AtomicBool,
+) -> Recommendation {
+    let (gpus, driver) = probe_nvidia(cancel);
+    let native = audio_cpp::detect_audiocpp_env(native_root);
+    let native_backend = native["backend"]
+        .as_str()
+        .filter(|_| native["ready"] == true);
+    let disk = |root: &Path| {
+        root.ancestors()
+            .find(|p| p.is_dir())
+            .and_then(|path| fs4::available_space(path).ok())
+    };
+    recommend(Environment {
+        index_platform: cfg!(all(
+            any(windows, target_os = "linux"),
+            target_arch = "x86_64"
+        )),
+        index_eligible: index_running || index_gpu(&gpus, driver).is_some(),
+        native_backend,
+        ram: moss_process::sysmem::system_memory().map(|m| m.total_bytes),
+        index_disk: disk(models_root),
+        qwen_disk: disk(native_root),
+        index_installed: is_prepared(models_root),
+        native_installed,
+        native_runtime_installed: native["installed"] == true,
+    })
+}
+
+fn index_root(models_root: &Path) -> PathBuf {
+    models_root.join(".runtime").join("indextts-2.5-d9e41aa")
+}
+
+fn source(root: &Path) -> PathBuf {
+    root.join(format!("index-tts-{INDEX_COMMIT}"))
+}
+
+fn venv_python(source: &Path) -> PathBuf {
+    source.join(if cfg!(windows) {
+        ".venv/Scripts/python.exe"
+    } else {
+        ".venv/bin/python"
+    })
+}
+
+pub fn is_prepared(models_root: &Path) -> bool {
+    let root = index_root(models_root);
+    let source = source(&root);
+    root.join("prepared").is_file()
+        && venv_python(&source).is_file()
+        && INDEX_WEIGHTS
+            .iter()
+            .all(|model| weights_present(&source, model))
+}
+
+pub fn prepare_index(
+    models_root: &Path,
+    mirrors: &DownloadMirrors,
+    cancel: &AtomicBool,
+    report: &(dyn Fn(&str) + Sync),
+) -> Result<(), String> {
+    let root = index_root(models_root);
+    fs::create_dir_all(&root).map_err(|e| format!("创建 IndexTTS 目录失败：{e}"))?;
+    let lock = fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(root.join("prepare.lock"))
+        .map_err(|e| format!("打开 IndexTTS 准备锁失败：{e}"))?;
+    use fs4::fs_std::FileExt;
+    if !lock
+        .try_lock_exclusive()
+        .map_err(|e| format!("锁定 IndexTTS 目录失败：{e}"))?
+    {
+        return Err("另一个 MOSS 实例正在准备 IndexTTS".into());
+    }
+    if is_prepared(models_root) {
+        return Ok(());
+    }
+    let source_dir = source(&root);
+    if !source_dir.join("uv.lock").is_file() {
+        report("下载 IndexTTS 官方程序");
+        let stage = root.join("source.download");
+        fs::create_dir_all(&stage).map_err(|e| format!("创建 IndexTTS 下载目录失败：{e}"))?;
+        let archive = stage.join("source.tar.gz");
+        // github.com 的归档地址会跳到 codeload，内容相同；加速前缀只认 github.com 地址
+        let mut urls = mirrors.github_urls(&format!(
+            "https://github.com/index-tts/index-tts/archive/{INDEX_COMMIT}.tar.gz"
+        ));
+        urls.pop();
+        urls.push(format!(
+            "https://codeload.github.com/index-tts/index-tts/tar.gz/{INDEX_COMMIT}"
+        ));
+        fetch_from_any(
+            &urls,
+            INDEX_SOURCE_HASH,
+            INDEX_SOURCE_SIZE,
+            &archive,
+            cancel,
+            &|done| {
+                report(&format!(
+                    "下载 IndexTTS 官方程序（{} MB）",
+                    done / 1_000_000
+                ))
+            },
+        )?;
+        onejev::extract_tar_gz(&archive, &stage, cancel)?;
+        fs::rename(source(&stage), &source_dir)
+            .map_err(|e| format!("安装 IndexTTS 程序失败：{e}"))?;
+        let _ = fs::remove_dir_all(stage);
+    }
+    const DEPS_STAGE: &str = "准备 IndexTTS 专用 Python 和 CUDA 依赖";
+    report(DEPS_STAGE);
+    let mut deps_line = |line: &str| {
+        if let Some(text) = stage_with_line(DEPS_STAGE, line) {
+            report(&text);
+        }
+    };
+    let python = managed_python::python(&root, "3.11", mirrors, cancel, &mut deps_line)?;
+    let mut sync = managed_python::uv(&root, mirrors, cancel)?;
+    sync.current_dir(&source_dir)
+        .env("UV_PROJECT_ENVIRONMENT", ".venv")
+        .args(["sync", "--frozen", "--no-dev", "--python"])
+        .arg(python);
+    run_python_command(
+        sync,
+        cancel,
+        Some(Duration::from_secs(3600)),
+        &mut deps_line,
+    )
+    .map_err(|e| format!("准备 IndexTTS 的 Python 依赖失败：{e}"))?;
+    let total = weights_total();
+    let finished = AtomicBool::new(false);
+    // 下载脚本不逐字节汇报，另起线程按磁盘上的已下载字节数刷新进度。
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            while !finished.load(Ordering::Acquire) && !cancel.load(Ordering::Acquire) {
+                report(&weights_progress_text(
+                    weights_downloaded(&source_dir),
+                    total,
+                ));
+                for _ in 0..10 {
+                    if finished.load(Ordering::Acquire) {
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+            }
+        });
+        let result = download_weights(&root, &source_dir, mirrors, cancel);
+        finished.store(true, Ordering::Release);
+        result
+    })?;
+    fs::write(root.join("prepared"), INDEX_REVISION)
+        .map_err(|e| format!("保存 IndexTTS 准备状态失败：{e}"))?;
+    Ok(())
+}
+
+fn download_weights(
+    root: &Path,
+    source_dir: &Path,
+    mirrors: &DownloadMirrors,
+    cancel: &AtomicBool,
+) -> Result<(), String> {
+    for model in INDEX_WEIGHTS {
+        if weights_present(source_dir, model) {
+            continue;
+        }
+        let files = weight_file_list(model)?;
+        let mut last_error = String::new();
+        // 官方与 hf-mirror 都试；同一目录里的未完成分片换端点后接着续传
+        for endpoint in mirrors.hf_endpoints() {
+            let mut download = index_command(root);
+            download.env("HF_ENDPOINT", endpoint).args([
+                "-c",
+                DOWNLOAD_WEIGHTS,
+                model.repo,
+                model.revision,
+                model.folder,
+                &files,
+            ]);
+            match run_python_command(
+                download,
+                cancel,
+                Some(Duration::from_secs(3600)),
+                &mut |_| {},
+            ) {
+                Ok(_) => {
+                    last_error.clear();
+                    break;
+                }
+                Err(error) if cancel.load(Ordering::Acquire) => return Err(error),
+                Err(error) => last_error = format!("{endpoint}：{error}"),
+            }
+        }
+        if !last_error.is_empty() {
+            return Err(format!("下载 {} 失败：{last_error}", model.repo));
+        }
+        if !weights_present(source_dir, model) {
+            return Err(format!("{} 权重文件不完整，请重试", model.repo));
+        }
+    }
+    Ok(())
+}
+
+fn index_command(root: &Path) -> Command {
+    let source = source(root);
+    let mut command = Command::new(venv_python(&source));
+    command
+        .current_dir(source)
+        .env("HF_HUB_DISABLE_IMPLICIT_TOKEN", "1")
+        .env("HF_HOME", root.join("hf"))
+        .env("TORCH_HOME", root.join("torch"))
+        .env("PYTHONIOENCODING", "utf-8")
+        .env("PYTHONUTF8", "1")
+        .env_remove("PYTHONHOME")
+        .env_remove("PYTHONPATH");
+    command
+}
+
+pub struct IndexWorker {
+    child: Child,
+    _job: Option<moss_process::JobHandle>,
+    _files: WorkerFiles,
+    port: u16,
+    token: String,
+}
+
+struct WorkerFiles(PathBuf);
+
+impl Drop for WorkerFiles {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+impl IndexWorker {
+    pub fn start(
+        models_root: &Path,
+        voices_dir: &Path,
+        cancel: &AtomicBool,
+        shutdown: &AtomicBool,
+    ) -> Result<Self, String> {
+        if !is_prepared(models_root) {
+            return Err("IndexTTS 尚未准备，请先准备和试听".into());
+        }
+        let (load_timeout, memory_note) =
+            index_load_budget(moss_process::sysmem::memory_fit(index_memory_need()))?;
+        if let Some(note) = &memory_note {
+            eprintln!("[moss-desktop] IndexTTS：{note}");
+        }
+        let with_note = |message: String| match &memory_note {
+            Some(note) => format!("{message}（{note}）"),
+            None => message,
+        };
+        let (gpus, driver) = probe_nvidia(cancel);
+        let gpu = index_gpu(&gpus, driver)
+            .ok_or("当前没有符合 IndexTTS 要求且有空闲显存的 NVIDIA 显卡")?;
+        let root = index_root(models_root);
+        let mut bytes = [0u8; 32];
+        getrandom::fill(&mut bytes).map_err(|e| format!("生成 IndexTTS 鉴权密钥失败：{e}"))?;
+        let token = bytes.iter().map(|b| format!("{b:02x}")).collect::<String>();
+        let mut bytes = [0u8; 16];
+        getrandom::fill(&mut bytes).map_err(|e| format!("生成 IndexTTS 实例编号失败：{e}"))?;
+        let name = bytes.iter().map(|b| format!("{b:02x}")).collect::<String>();
+        let files = WorkerFiles(root.join(format!("worker-{name}")));
+        fs::create_dir(&files.0).map_err(|e| format!("创建 IndexTTS 实例目录失败：{e}"))?;
+        let script = files.0.join("indextts_server.py");
+        fs::write(&script, BRIDGE).map_err(|e| format!("写入 IndexTTS 本机桥接程序失败：{e}"))?;
+        let ready = files.0.join("ready");
+        let sample = files.0.join("xiaoxiao.wav");
+        fs::write(&sample, SAMPLE_WAV).map_err(|e| format!("写入示例参考音频失败：{e}"))?;
+        fs::create_dir_all(voices_dir).map_err(|e| format!("创建参考音目录失败：{e}"))?;
+        let log = files.0.join("stderr.log");
+        let stderr = fs::File::create(&log).map_err(|e| format!("打开 IndexTTS 日志失败：{e}"))?;
+        let mut command = index_command(&root);
+        command
+            .arg(&script)
+            .args(["--host", "127.0.0.1", "--port", "0", "--ready-file"])
+            .arg(&ready)
+            .arg("--ref-audio")
+            .arg(sample)
+            .arg("--voices-dir")
+            .arg(voices_dir)
+            .args(["--require-cuda", "--watch-parent"])
+            .env("CUDA_VISIBLE_DEVICES", &gpu.uuid)
+            .env("HF_HUB_OFFLINE", "1")
+            .env("INDEXTTS_API_KEY", &token)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::from(stderr));
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            command.creation_flags(0x0800_0000);
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt;
+            command.process_group(0);
+        }
+        let child = command
+            .spawn()
+            .map_err(|e| format!("无法启动 IndexTTS：{e}"))?;
+        let job = moss_process::JobHandle::for_child(&child);
+        let mut worker = Self {
+            child,
+            _job: job,
+            _files: files,
+            port: 0,
+            token,
+        };
+        let deadline = Instant::now() + load_timeout;
+        loop {
+            if cancel.load(Ordering::Acquire) || shutdown.load(Ordering::Acquire) {
+                return Err("已取消".into());
+            }
+            if !worker.is_alive() {
+                return Err(with_note(format!("IndexTTS 加载失败：{}", log_tail(&log))));
+            }
+            if let Ok(value) = fs::read_to_string(&ready)
+                && let Ok(port) = value.trim().parse::<u16>()
+                && port != 0
+            {
+                worker.port = port;
+                return Ok(worker);
+            }
+            if Instant::now() >= deadline {
+                return Err(with_note(format!(
+                    "等待 IndexTTS 加载模型超时：{}",
+                    log_tail(&log)
+                )));
+            }
+            std::thread::sleep(Duration::from_millis(200));
+        }
+    }
+
+    pub fn is_alive(&mut self) -> bool {
+        matches!(self.child.try_wait(), Ok(None))
+    }
+
+    pub fn endpoint(&self) -> String {
+        format!("http://127.0.0.1:{}", self.port)
+    }
+
+    pub fn token(&self) -> &str {
+        &self.token
+    }
+}
+
+impl Drop for IndexWorker {
+    fn drop(&mut self) {
+        #[cfg(unix)]
+        if self.is_alive()
+            && let Ok(pgid) = i32::try_from(self.child.id())
+        {
+            // 子进程由本实例单独创建了进程组。
+            unsafe { libc::kill(-pgid, libc::SIGKILL) };
+        }
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        // Windows 先结束进程再释放文件。
+    }
+}
+
+fn log_tail(path: &Path) -> String {
+    let mut tail = Vec::new();
+    if let Ok(mut file) = fs::File::open(path)
+        && let Ok(meta) = file.metadata()
+        && file
+            .seek(SeekFrom::Start(meta.len().saturating_sub(4096)))
+            .is_ok()
+    {
+        let _ = file.take(4096).read_to_end(&mut tail);
+    }
+    String::from_utf8_lossy(&tail)
+        .lines()
+        .rev()
+        .find(|line| !line.trim().is_empty())
+        .map(crate::redact::redact_line)
+        .unwrap_or_else(|| "进程未输出错误详情".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn env() -> Environment<'static> {
+        Environment {
+            index_platform: true,
+            index_eligible: true,
+            native_backend: Some("vulkan"),
+            ram: Some(16 * GIB),
+            index_disk: Some(100 * GIB),
+            qwen_disk: Some(100 * GIB),
+            native_runtime_installed: false,
+            index_installed: false,
+            native_installed: false,
+        }
+    }
+
+    #[test]
+    fn recommends_cuda_for_multiple_compatible_nvidia_generations() {
+        let devices = parse_gpus(
+            "GPU-aaaa, 6.1, 16384, 16000\nGPU-bbbb, 8.9, 8188, 5959\nGPU-cccc, 8.6, 12288, 8500\nGPU-dddd, 12.0, 16000, 2200\nGPU-eeee, N/A, 8192, 8192\n",
+        );
+        assert_eq!(index_gpu(&devices, Some((12, 8))).unwrap().uuid, "GPU-cccc");
+        assert_eq!(
+            index_gpu(&devices[..2], Some((12, 9))).unwrap().uuid,
+            "GPU-bbbb"
+        );
+        assert!(index_gpu(&devices, Some((12, 7))).is_none());
+        assert!(index_gpu(&devices[3..], Some((13, 0))).is_none());
+        assert!(index_gpu(&devices, None).is_none());
+        assert_eq!(recommend(env()).candidates[0].engine, Engine::IndexTts);
+    }
+
+    #[test]
+    fn recommends_vulkan_metal_and_cpu_when_cuda_cannot_run() {
+        for backend in ["vulkan", "metal", "cpu"] {
+            let rec = recommend(Environment {
+                index_platform: backend != "metal",
+                index_eligible: false,
+                native_backend: Some(backend),
+                ..env()
+            });
+            assert_eq!(rec.candidates.len(), 1);
+            assert_eq!(rec.candidates[0].engine, Engine::Qwen);
+            assert_eq!(rec.candidates[0].backend, backend);
+        }
+    }
+
+    #[test]
+    fn rejects_known_limits_with_an_installed_model_exception_for_disk() {
+        for limited in [
+            Environment {
+                ram: Some(4 * GIB),
+                ..env()
+            },
+            Environment {
+                index_disk: Some(2 * GIB),
+                qwen_disk: Some(2 * GIB),
+                ..env()
+            },
+            Environment {
+                index_platform: false,
+                native_backend: None,
+                ..env()
+            },
+        ] {
+            assert!(recommend(limited).candidates.is_empty());
+        }
+        assert_eq!(
+            recommend(Environment {
+                index_disk: Some(10 * GIB),
+                qwen_disk: Some(10 * GIB),
+                ..env()
+            })
+            .candidates[0]
+                .engine,
+            Engine::Qwen
+        );
+        assert_eq!(
+            recommend(Environment {
+                index_disk: Some(2 * GIB),
+                qwen_disk: Some(2 * GIB),
+                index_installed: true,
+                native_installed: true,
+                ..env()
+            })
+            .candidates
+            .len(),
+            2
+        );
+        assert_eq!(
+            recommend(Environment {
+                ram: None,
+                index_disk: None,
+                qwen_disk: None,
+                ..env()
+            })
+            .candidates
+            .len(),
+            2
+        );
+    }
+
+    #[test]
+    fn weight_download_list_carries_expected_sizes() {
+        let list: Vec<(String, u64)> =
+            serde_json::from_str(&weight_file_list(&INDEX_WEIGHTS[3]).unwrap()).unwrap();
+        assert_eq!(list, [("campplus_cn_common.bin".to_owned(), 28_036_335)]);
+        assert!(DOWNLOAD_WEIGHTS.contains("for name, size in json.loads(files)"));
+    }
+
+    #[test]
+    fn weight_progress_counts_complete_files_and_partial_downloads() {
+        let temp = tempfile::tempdir().unwrap();
+        let source = temp.path();
+        let campplus = source.join("checkpoints/hf_cache");
+        fs::create_dir_all(campplus.join(".cache/huggingface/download")).unwrap();
+        fs::File::create(campplus.join("campplus_cn_common.bin"))
+            .unwrap()
+            .set_len(28_036_335)
+            .unwrap();
+        // 大小不对的目标文件会被重新下载，不计入。
+        let bigvgan = source.join("checkpoints/hf_cache/bigvgan");
+        fs::create_dir_all(bigvgan.join(".cache/huggingface/download/sub")).unwrap();
+        fs::write(bigvgan.join("config.json"), b"partial").unwrap();
+        fs::File::create(bigvgan.join(".cache/huggingface/download/sub/x.etag.incomplete"))
+            .unwrap()
+            .set_len(1000)
+            .unwrap();
+        fs::write(bigvgan.join(".cache/huggingface/download/x.lock"), b"").unwrap();
+        assert_eq!(weights_downloaded(source), 28_036_335 + 1000);
+        let total = weights_total();
+        assert!(weights_progress_text(total * 2, total).contains("100%"));
+        assert!(weights_progress_text(0, total).contains("0%"));
+    }
+
+    #[test]
+    fn index_load_budget_follows_local_model_memory_rules() {
+        use moss_process::sysmem::MemoryFit;
+        let need = index_memory_need();
+        assert!(need > 8 * GIB && need < 12 * GIB);
+        let error = index_load_budget(MemoryFit::TooSmall {
+            total_bytes: 8 * GIB,
+            need_bytes: need,
+        })
+        .unwrap_err();
+        assert!(error.contains("Qwen3-TTS"));
+        let (wait, note) = index_load_budget(MemoryFit::Tight {
+            available_bytes: 4 * GIB,
+            need_bytes: need,
+        })
+        .unwrap();
+        assert_eq!(wait, INDEX_LOAD_TIMEOUT * 2);
+        assert!(note.unwrap().contains("放宽"));
+        assert_eq!(
+            index_load_budget(MemoryFit::Fits).unwrap(),
+            (INDEX_LOAD_TIMEOUT, None)
+        );
+    }
+
+    #[test]
+    fn install_output_becomes_a_short_stage_line() {
+        assert_eq!(stage_with_line("准备依赖", "   "), None);
+        let text = stage_with_line(
+            "准备依赖",
+            &format!("Downloading torch {}", "x".repeat(200)),
+        )
+        .unwrap();
+        assert!(text.starts_with("准备依赖：Downloading torch"));
+        assert!(text.chars().count() <= "准备依赖：".chars().count() + 72);
+    }
+
+    #[test]
+    fn bundled_sample_passes_the_existing_clone_validation() {
+        let wav = crate::models::audio_data_url(SAMPLE_WAV, "audio/wav");
+        audio_cpp::parse_clone_wav_upload(&wav, "xiaoxiao.wav").unwrap();
+        audio_cpp::sanitize_clone_transcript(SAMPLE_TRANSCRIPT).unwrap();
+    }
+}

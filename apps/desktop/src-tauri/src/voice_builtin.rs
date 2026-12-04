@@ -387,6 +387,29 @@ pub async fn voice_builtin_models_test(
     result
 }
 
+/// 识别本机克隆引擎、准备并试听，凭试听结果启用。
+#[tauri::command]
+pub async fn voice_managed_clone(
+    app: tauri::AppHandle,
+    window: tauri::WebviewWindow,
+    input: Value,
+) -> CmdResult {
+    #[cfg(desktop)]
+    require_private_settings_window(&window)?;
+    #[cfg(desktop)]
+    let result = imp::run(app, move |builtin| {
+        let action =
+            serde_json::from_value::<moss_voice_host::CloneAction>(input).map_err(|_| {
+                moss_voice::CenterError::new("model_input_invalid", 400, "本机克隆操作格式不正确")
+            })?;
+        builtin.managed_clone_action(action)
+    })
+    .await;
+    #[cfg(mobile)]
+    let result = desktop_only((app, window, input));
+    result
+}
+
 /// 读取内置服务一个模型分区（`llm` / `asr` / `tts` / `jev`）支持的模型列表；密钥留空时用已保存的密钥。
 #[tauri::command]
 pub async fn voice_builtin_models_list(
@@ -1091,7 +1114,7 @@ pub async fn voice_bench_recordings_manage(
 
 /// 前端调用的内置语音命令（build.rs 登记与 capability 授权的测试会核对这张表）。
 #[cfg(test)]
-pub const COMMANDS: [&str; 47] = [
+pub const COMMANDS: [&str; 48] = [
     "voice_firmware_status",
     "voice_firmware_import",
     "voice_firmware_manage",
@@ -1129,6 +1152,7 @@ pub const COMMANDS: [&str; 47] = [
     "voice_device_remove",
     "voice_device_request",
     "voice_builtin_models_test",
+    "voice_managed_clone",
     "voice_builtin_models_list",
     "voice_builtin_models_save",
     "voice_local_save",

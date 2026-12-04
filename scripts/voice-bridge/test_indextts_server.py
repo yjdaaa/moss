@@ -159,6 +159,21 @@ class SampleRateAndLoaderTests(unittest.TestCase):
             self.assertEqual(sr, 22050)
             self.assertEqual(unpack_i16(pcm), [-12000, 0, 12000])
 
+    def test_v25_passes_required_language_and_receives_pcm(self) -> None:
+        class FakeIndexTTS25:
+            def infer(self, spk_audio_prompt, text, output_path, lang, stream_return=False):
+                self.call = (spk_audio_prompt, text, output_path, lang, stream_return)
+                yield 22050, FakeTensor(array("f", [-12000.0, 0.0, 12000.0]))
+
+        model = FakeIndexTTS25()
+        with mock.patch.object(bridge.IndexTtsEngine, "_load_model", return_value=(model, "indextts.infer_v2_5.IndexTTS2")):
+            engine = bridge.IndexTtsEngine(Path("checkpoints"), Path("config.yaml"))
+        chunks = list(engine.synthesize_chunks("MOSS 你好", Path("voice.wav")))
+        self.assertEqual(model.call, ("voice.wav", "MOSS 你好", None, "zhen", True))
+        self.assertEqual(unpack_i16(chunks[0][1]), [-12000, 0, 12000])
+        self.assertEqual(bridge.resolve_v25_language("Hola", "ES"), "es")
+        self.assertEqual(bridge.resolve_v25_language("こんにちは", "auto"), "ja")
+
     def test_load_model_does_not_swallow_missing_dependency_import_error(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             pkg_dir = Path(tmp) / "indextts"

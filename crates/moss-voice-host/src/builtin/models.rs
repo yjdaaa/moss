@@ -749,13 +749,18 @@ impl BuiltinVoice {
                             settings.builtin_jev.sync_profiles();
                         }
                         let local = &mut settings.builtin_local;
+                        let was_clone_tts =
+                            local.tts && local.tts_model == local_models::QWEN3_TTS_1_7B_CLONE_ID;
                         if let Some((_, _, ref switched_jev_model)) = jev_switched_profile {
                             local.jev_model = switched_jev_model.clone();
                         }
                         for (key, val) in &bool_patches {
                             match *key {
                                 "asr" => local.asr = *val,
-                                "tts" => local.tts = *val,
+                                "tts" => {
+                                    local.tts = *val;
+                                    local.managed_indextts = false;
+                                }
                                 "vad" => local.vad = *val,
                                 "kws" => local.kws = *val,
                                 "read_only_shortcuts" => local.read_only_shortcuts = *val,
@@ -858,6 +863,14 @@ impl BuiltinVoice {
                                 }
                                 _ => {}
                             }
+                        }
+                        if local.tts
+                            && local.tts_model == local_models::QWEN3_TTS_1_7B_CLONE_ID
+                            && !was_clone_tts
+                        {
+                            return Err(
+                                "请在「本机声音克隆」准备并试听后启用 Qwen3-TTS 克隆".into()
+                            );
                         }
                         if let Some(speaker) = tts_speaker_patch {
                             local.tts_speaker = speaker;
@@ -995,6 +1008,13 @@ impl BuiltinVoice {
     }
 
     pub fn model_download(&self, raw_id: &str) -> Result<Value, CenterError> {
+        if let Some(id) = raw_id.strip_suffix(":runtime") {
+            let mirror = self.settings().builtin_local.mirror;
+            self.models
+                .repair_runtime(id, mirror.as_deref().unwrap_or(local_models::DEFAULT_BASE))
+                .map_err(|message| CenterError::new("local_model_download_failed", 409, message))?;
+            return Ok(self.status());
+        }
         let (id, force) = match raw_id.strip_suffix(":force") {
             Some(base) => (base, true),
             None => (raw_id, false),
@@ -1004,8 +1024,7 @@ impl BuiltinVoice {
             let env_info = Self::detect_laya_env();
             let ready = env_info.get("ready").and_then(Value::as_bool) == Some(true);
             if !ready && !force {
-                // 2026-11-07：运行环境没准备好时，先确认本机有 Python，再在后台自动创建虚拟环境，与权重下载同时进行；
-                // 没有 Python 时返回 412 说明原因（前端仍可选择只下载权重）
+                // 与权重同时准备运行环境。缺少系统 Python 时由后台安装私有解释器。
                 self.start_laya_setup()?;
             }
             checked_env = Some(env_info);
@@ -1789,6 +1808,7 @@ impl BuiltinVoice {
             let next_models = plan.models;
             commit_secrets_then_settings(&db, &changes, || {
                 moss_voice::settings::update_voice(&self.settings_file(), |latest| {
+                    // 保存云端配置不改当前来源（n211）：本机声音克隆只由「设为当前使用」或顶部下拉切走
                     latest.builtin_models = next_models.clone();
                     Ok(())
                 })

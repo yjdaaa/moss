@@ -33,30 +33,33 @@ pub const SPEECH_CPP_CODE_PREDICTOR_TOP_K: u32 = 30;
 
 /// 按音色母语与待合成文本锁定 `speech.cpp` 的 `language` 标签（n182 / n183）：
 ///
-/// - 中文音色（`vivian` / `serena` / `uncle_fu` / `dylan` / `eric`）除遇到日文假名（判 `"ja"`，排除中译名常用的间隔号 `・` `\u{30FB}`）
-///   或韩文谚文（判 `"ko"`）外一律固定传 `"zh"`——单独成段的纯英文 / 纯字母 / 纯数字（如 `"OK."`、`"Qwen3 model."`）也保持 `"zh"`，
+/// - 中文音色（`vivian` / `serena` / `uncle_fu` / `dylan` / `eric`）除日文句子（假名不少于汉字时判 `"ja"`，排除中译名常用的间隔号
+///   `・` `\u{30FB}`；中文里夹着颜文字的 `ノ` 或日文品牌名时仍按中文读）或韩文谚文（判 `"ko"`）外一律固定传 `"zh"`——单独成段的纯英文 / 纯字母 / 纯数字（如 `"OK."`、`"Qwen3 model."`）也保持 `"zh"`，
 ///   避免同一轮逐段合成中途切到 `"en"` 导致前后变腔像换了人（Qwen3-TTS 在 `"zh"` 下能正常念英文词，`dylan` / `eric` 仍保留北京/四川方言）；
 /// - 英文音色（`ryan` / `aiden`）、日文音色（`ono_anna`）、韩文音色（`sohee`）及未知音色名保持按文本脚本推断：
 ///   含假名判 `"ja"`、含谚文判 `"ko"`、含汉字一律判 `"zh"`、纯拉丁字母判 `"en"`，纯数字等无文字脚本片段按英文声线选 `"en"`、其余选 `"zh"`。
 pub fn infer_speech_language(text: &str, voice: &str) -> &'static str {
-    let mut has_han = false;
+    let chinese_voice = matches!(voice, "vivian" | "serena" | "uncle_fu" | "dylan" | "eric");
+    let mut kana = 0usize;
+    let mut han = 0usize;
     let mut has_latin = false;
     for ch in text.chars() {
         if matches!(ch, '\u{3041}'..='\u{3096}' | '\u{30A1}'..='\u{30FA}' | '\u{31F0}'..='\u{31FF}')
         {
-            return "ja";
-        }
-        if matches!(ch, '\u{AC00}'..='\u{D7A3}' | '\u{1100}'..='\u{11FF}' | '\u{3131}'..='\u{318E}')
+            kana += 1;
+        } else if matches!(ch, '\u{AC00}'..='\u{D7A3}' | '\u{1100}'..='\u{11FF}' | '\u{3131}'..='\u{318E}')
         {
             return "ko";
-        }
-        if matches!(ch, '\u{4E00}'..='\u{9FFF}' | '\u{3400}'..='\u{4DBF}') {
-            has_han = true;
+        } else if matches!(ch, '\u{4E00}'..='\u{9FFF}' | '\u{3400}'..='\u{4DBF}') {
+            han += 1;
         } else if ch.is_ascii_alphabetic() {
             has_latin = true;
         }
     }
-    if matches!(voice, "vivian" | "serena" | "uncle_fu" | "dylan" | "eric") || has_han {
+    if kana > 0 && (!chinese_voice || kana >= han) {
+        return "ja";
+    }
+    if chinese_voice || han > 0 {
         "zh"
     } else if has_latin || matches!(voice, "ryan" | "aiden") {
         "en"
@@ -1486,6 +1489,16 @@ mod tests {
             "ko"
         );
         assert_eq!(infer_speech_language("120", "vivian"), "zh");
+        // 中文里夹颜文字或日文品牌名：中文音色仍按中文读，日文音色照常判日语
+        assert_eq!(
+            infer_speech_language("好的，已经准备好了(^_^)ノ", "vivian"),
+            "zh"
+        );
+        assert_eq!(
+            infer_speech_language("这款ソニー相机的镜头不能直接切", "serena"),
+            "zh"
+        );
+        assert_eq!(infer_speech_language("这款ソニー相机", "ono_anna"), "ja");
         assert_eq!(infer_speech_language("120", "aiden"), "en");
 
         // n183：5 个中文音色遇到单独成段的纯英文 / 字母数字也固定按 zh 读，避免整轮前后变腔；遇到日文假名与韩文谚文仍切 ja / ko

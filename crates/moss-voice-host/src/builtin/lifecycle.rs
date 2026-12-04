@@ -365,6 +365,10 @@ pub fn init(host: Option<Arc<laser_host::HostApplication>>) -> BuiltinState {
                 tts_warning: Mutex::new(None),
                 windows_old_notice,
                 models,
+                clone_setup: Mutex::default(),
+                clone_idle: std::sync::Condvar::new(),
+                clone_shutting_down: std::sync::atomic::AtomicBool::new(false),
+                managed_index: Mutex::default(),
                 laya_setup: moss_voice::laya_env::LayaSetup::new(Arc::new(
                     moss_voice::laya_env::SystemHost,
                 )),
@@ -507,7 +511,7 @@ pub fn autostart(state: &BuiltinState) {
 }
 
 impl BuiltinVoice {
-    fn start_locked(&self) -> Result<(), CenterError> {
+    pub(super) fn start_locked(&self) -> Result<(), CenterError> {
         let result = self.start_locked_inner();
         if let Err(error) = &result {
             self.diagnostics.push_from(
@@ -759,7 +763,7 @@ impl BuiltinVoice {
     }
 
     /// 同 [`Self::stop_locked_inner`]；`restarting` 为设置变更触发的重启（停了马上再起，完整过程记录如实写明）。
-    fn stop_locked_for(&self, keep_local_jev: bool, restarting: bool) {
+    pub(super) fn stop_locked_for(&self, keep_local_jev: bool, restarting: bool) {
         self.personal.directory_changed();
         let _ = self.speaker.cancel();
         let had_speaker_helper = self
@@ -930,6 +934,14 @@ impl BuiltinVoice {
         ]
         .into_iter()
         .map(|(kind, name)| {
+            if kind == ModelKind::Tts && local.managed_indextts && !colab_tts {
+                let installed = moss_voice::managed_clone::is_prepared(self.models.root());
+                let loaded = chat_active && !parts.tts_promoted_fallback;
+                let outcome = if parts.tts_promoted_fallback { "已切换备用本地合成" }
+                    else if loaded { "已加载" }
+                    else { "未加载，当前为回声测试模式" };
+                return json!({"kind": name, "model_id": "indextts_2_5", "model": "IndexTTS 2.5", "installed": installed, "loaded": loaded, "status": outcome});
+            }
             let selected = local.selected(kind);
             let installed = selected.map(|spec| self.models.path_if_installed(spec.id).is_some());
             let chat_only = matches!(kind, ModelKind::Asr | ModelKind::Tts);

@@ -804,3 +804,54 @@ async fn speech_cache_deduplicates_and_caps_at_thirty_two_entries_preserving_fix
     }
     assert_eq!(tts.said.lock().unwrap().len(), before_fixed_check);
 }
+
+/// n211：开声纹按人记忆时，短到做不了声纹比对的“再说一遍”沿用会话刚核实的身份走快路径重说，不再进大模型
+#[test]
+fn short_repeat_request_reuses_recently_verified_person_for_fast_repeat() {
+    let resolver = Resolver::new(&[Some("a")]);
+    let personal = PersonContext::new(resolver.clone(), Store::seeded());
+    let llm = Arc::new(FakeLlm {
+        rounds: Mutex::new(VecDeque::from([say(&["三点十分。"])])),
+        ..FakeLlm::default()
+    });
+    let asr = Arc::new(FakeAsr {
+        replies: Mutex::new(VecDeque::from([
+            Ok("现在几点".into()),
+            Ok("再说一遍".into()),
+        ])),
+        heard: Mutex::default(),
+    });
+    let conversation = Conversation::new(
+        asr,
+        llm.clone(),
+        Arc::new(FakeTts::default()),
+        Arc::new(FakeTools::default()),
+        ConversationSettings::default(),
+    )
+    .with_personal_context(personal);
+    let registry = Arc::new(FakeRegistry::default());
+    let server = VoiceServer::start(
+        ServerConfig {
+            bind: IpAddr::V4(Ipv4Addr::LOCALHOST),
+            ws_port: 0,
+            http_port: 0,
+            mode: ServerMode::Chat,
+            conversation: Some(Arc::new(conversation)),
+            ..Default::default()
+        },
+        registry.clone(),
+    )
+    .unwrap();
+    let mut device = chat_device(&server, &registry, 1);
+    speak_manual(&mut device, 1, 2100);
+    let first = texts(&collect_items(&mut device));
+    assert!(first.contains(&"句:三点十分。".into()), "{first:?}");
+    speak_manual(&mut device, 1, 600);
+    let second = texts(&collect_items(&mut device));
+    assert!(
+        second.contains(&"句:三点十分。".into()),
+        "短句重说上一句：{second:?}"
+    );
+    assert_eq!(llm.seen.lock().unwrap().len(), 1, "重说不进大模型");
+    assert_eq!(resolver.calls.load(Ordering::SeqCst), 1, "短句不做声纹比对");
+}

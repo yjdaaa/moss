@@ -97,6 +97,7 @@ fn real_llm_addressee_eval() {
                     allow_background: false,
                     command_hint: Arc::default(),
                     command_hint_until: None,
+                    far_field_reference_peak: None,
                 }),
             );
             let mut silent = None;

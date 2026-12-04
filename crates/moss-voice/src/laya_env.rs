@@ -2,7 +2,7 @@
 //! Python 虚拟环境并安装 `laya[serve]`，有 NVIDIA 显卡时装 CUDA 版 PyTorch；本机没有 Python 或 CUDA
 //! 条件时说明原因）。
 //!
-//! - 不下载 Python 解释器本身：用本机已安装的 Python 3.10+ 执行 `python -m venv <laya>/.venv`；
+//! - 优先使用本机 Python 3.10+，缺失时按需下载私有 Python 3.12，再执行 `python -m venv <laya>/.venv`；
 //! - 显卡：Windows / Linux 运行 `nvidia-smi` 读驱动支持的 CUDA 版本，选对应的 PyTorch CUDA 轮子
 //!   （CUDA 运行库随轮子安装，用户不必另装 CUDA Toolkit，只需 NVIDIA 驱动）；没有驱动或驱动过旧按 CPU 安装并说明；
 //!   macOS 直接装 PyPI 版 PyTorch（Apple Silicon 自带 Metal / MPS 加速）；
@@ -285,6 +285,14 @@ pub trait SetupHost: Send + Sync {
     fn platform(&self) -> Platform;
     fn python_candidates(&self) -> Vec<PythonCandidate>;
     fn nvidia_smi(&self) -> Option<PathBuf>;
+    fn prepare_python(
+        &self,
+        _root: &Path,
+        _cancel: &AtomicBool,
+        _line: LineSink<'_>,
+    ) -> Result<PythonFound, String> {
+        Err(python_missing_message(self.platform()))
+    }
     /// 运行命令直到退出，返回 stdout；非零退出、超时或取消返回 `Err`（取消时为 `"已取消"`）。
     fn run(
         &self,
@@ -395,8 +403,14 @@ impl LayaSetup {
         if matches!(inner.status, SetupStatus::Running { .. }) {
             return Ok(());
         }
+        if inner
+            .worker
+            .as_ref()
+            .is_some_and(|worker| !worker.is_finished())
+        {
+            return Err("上一次准备正在结束，请稍后重试".into());
+        }
         if let Some(old) = inner.worker.take() {
-            // 上一次已结束（状态不是 Running），回收线程
             let _ = old.join();
         }
         let cancel = Arc::new(AtomicBool::new(false));
@@ -539,7 +553,16 @@ fn run_setup(
 ) -> Result<(String, String), String> {
     let platform = host.platform();
     progress("查找本机 Python 3.10+", 1, None);
-    let python = find_python(host, cancel)?;
+    let python = match find_python(host, cancel) {
+        Ok(python) => python,
+        Err(error) if cancel.load(Ordering::Acquire) => return Err(error),
+        Err(_) => {
+            progress("准备 Laya 专用 Python 3.12", 1, None);
+            host.prepare_python(&request.root.join("python-runtime"), cancel, &mut |line| {
+                remember(log, line)
+            })?
+        }
+    };
 
     progress("检测 NVIDIA 显卡驱动", 2, None);
     let driver_cuda = if platform == Platform::MacOs {
@@ -828,6 +851,35 @@ impl SetupHost for SystemHost {
         out
     }
 
+    fn prepare_python(
+        &self,
+        root: &Path,
+        cancel: &AtomicBool,
+        line: LineSink<'_>,
+    ) -> Result<PythonFound, String> {
+        if !crate::managed_python::supported() {
+            return Err(python_missing_message(self.platform()));
+        }
+        if !root.exists() {
+            fs::create_dir_all(root).map_err(|e| format!("创建 Laya Python 目录失败：{e}"))?;
+            fs::write(root.join(MANAGED_MARKER), "laya-python")
+                .map_err(|e| format!("标记 Laya Python 目录失败：{e}"))?;
+        } else if !is_managed(root) {
+            return Err("Laya Python 目录已有其他文件，请更换 Laya 模型目录".into());
+        }
+        let executable = crate::managed_python::python(
+            root,
+            "3.12",
+            &crate::managed_python::DownloadMirrors::default(),
+            cancel,
+            line,
+        )?;
+        Ok(PythonFound {
+            version: (3, 12),
+            executable,
+        })
+    }
+
     fn nvidia_smi(&self) -> Option<PathBuf> {
         let name = if cfg!(windows) {
             "nvidia-smi.exe"
@@ -856,78 +908,88 @@ impl SetupHost for SystemHost {
         line: LineSink<'_>,
     ) -> Result<String, String> {
         let mut command = Command::new(program);
-        command
-            .args(args)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .env("PIP_DISABLE_PIP_VERSION_CHECK", "1")
-            .env("PIP_NO_INPUT", "1")
-            .env("PYTHONIOENCODING", "utf-8")
-            .env("PYTHONUTF8", "1")
-            .env_remove("PYTHONHOME")
-            .env_remove("PYTHONPATH")
-            .env_remove("PIP_REQUIRE_VIRTUALENV");
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-            command.creation_flags(CREATE_NO_WINDOW);
-        }
-        #[cfg(unix)]
-        {
-            use std::os::unix::process::CommandExt;
-            command.process_group(0);
-        }
-        let mut child = command
-            .spawn()
-            .map_err(|error| format!("无法运行 {}：{error}", program.display()))?;
-        let _job = moss_process::JobHandle::for_child(&child);
-        #[cfg(unix)]
-        let pgid = i32::try_from(child.id()).unwrap_or(0);
-        let (tx, rx) = mpsc::channel::<(bool, String)>();
-        let mut readers = Vec::new();
-        for (is_stdout, stream) in [
-            (
-                true,
-                child
-                    .stdout
-                    .take()
-                    .map(|s| Box::new(s) as Box<dyn Read + Send>),
-            ),
-            (
-                false,
-                child
-                    .stderr
-                    .take()
-                    .map(|s| Box::new(s) as Box<dyn Read + Send>),
-            ),
-        ] {
-            let Some(stream) = stream else { continue };
-            let tx = tx.clone();
-            readers.push(std::thread::spawn(move || {
-                let mut reader = BufReader::new(stream);
-                let mut buf = Vec::new();
-                while reader
-                    .read_until(b'\n', &mut buf)
-                    .map(|n| n > 0)
-                    .unwrap_or(false)
-                {
-                    let _ = tx.send((
-                        is_stdout,
-                        String::from_utf8_lossy(&buf).trim_end().to_owned(),
-                    ));
-                    buf.clear();
-                }
-            }));
-        }
-        drop(tx);
-        let deadline = timeout.map(|limit| Instant::now() + limit);
-        let mut stdout = String::new();
-        let mut tail: VecDeque<String> = VecDeque::new();
-        let mut handle = |(is_stdout, text): (bool, String),
-                          stdout: &mut String,
-                          tail: &mut VecDeque<String>| {
+        command.args(args);
+        run_python_command(command, cancel, timeout, line)
+    }
+}
+
+pub(crate) fn run_python_command(
+    mut command: Command,
+    cancel: &AtomicBool,
+    timeout: Option<Duration>,
+    line: LineSink<'_>,
+) -> Result<String, String> {
+    let program = command.get_program().to_string_lossy().into_owned();
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .env("PIP_DISABLE_PIP_VERSION_CHECK", "1")
+        .env("PIP_NO_INPUT", "1")
+        .env("PYTHONIOENCODING", "utf-8")
+        .env("PYTHONUTF8", "1")
+        .env_remove("PYTHONHOME")
+        .env_remove("PYTHONPATH")
+        .env_remove("PIP_REQUIRE_VIRTUALENV");
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        command.process_group(0);
+    }
+    let mut child = command
+        .spawn()
+        .map_err(|error| format!("无法运行 {program}：{error}"))?;
+    let _job = moss_process::JobHandle::for_child(&child);
+    #[cfg(unix)]
+    let pgid = i32::try_from(child.id()).unwrap_or(0);
+    let (tx, rx) = mpsc::channel::<(bool, String)>();
+    let mut readers = Vec::new();
+    for (is_stdout, stream) in [
+        (
+            true,
+            child
+                .stdout
+                .take()
+                .map(|s| Box::new(s) as Box<dyn Read + Send>),
+        ),
+        (
+            false,
+            child
+                .stderr
+                .take()
+                .map(|s| Box::new(s) as Box<dyn Read + Send>),
+        ),
+    ] {
+        let Some(stream) = stream else { continue };
+        let tx = tx.clone();
+        readers.push(std::thread::spawn(move || {
+            let mut reader = BufReader::new(stream);
+            let mut buf = Vec::new();
+            while reader
+                .read_until(b'\n', &mut buf)
+                .map(|n| n > 0)
+                .unwrap_or(false)
+            {
+                let _ = tx.send((
+                    is_stdout,
+                    String::from_utf8_lossy(&buf).trim_end().to_owned(),
+                ));
+                buf.clear();
+            }
+        }));
+    }
+    drop(tx);
+    let deadline = timeout.map(|limit| Instant::now() + limit);
+    let mut stdout = String::new();
+    let mut tail: VecDeque<String> = VecDeque::new();
+    let mut handle =
+        |(is_stdout, text): (bool, String), stdout: &mut String, tail: &mut VecDeque<String>| {
             if is_stdout {
                 stdout.push_str(&text);
                 stdout.push('\n');
@@ -935,57 +997,56 @@ impl SetupHost for SystemHost {
             remember(tail, &text);
             line(&text);
         };
-        let status = loop {
-            while let Ok(item) = rx.try_recv() {
-                handle(item, &mut stdout, &mut tail);
-            }
-            if cancel.load(Ordering::SeqCst) {
-                #[cfg(unix)]
-                if pgid > 1 {
-                    unsafe {
-                        let _ = libc::kill(-pgid, libc::SIGKILL);
-                    }
-                }
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err("已取消".into());
-            }
-            if deadline.is_some_and(|at| Instant::now() >= at) {
-                #[cfg(unix)]
-                if pgid > 1 {
-                    unsafe {
-                        let _ = libc::kill(-pgid, libc::SIGKILL);
-                    }
-                }
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err("命令超时".into());
-            }
-            match child.try_wait() {
-                Ok(Some(status)) => break status,
-                Ok(None) => {
-                    if let Ok(item) = rx.recv_timeout(Duration::from_millis(200)) {
-                        handle(item, &mut stdout, &mut tail);
-                    }
-                }
-                Err(error) => return Err(format!("等待进程失败：{error}")),
-            }
-        };
-        for reader in readers {
-            let _ = reader.join();
-        }
+    let status = loop {
         while let Ok(item) = rx.try_recv() {
             handle(item, &mut stdout, &mut tail);
         }
-        if status.success() {
-            Ok(stdout)
-        } else {
-            let last = tail
-                .back()
-                .cloned()
-                .unwrap_or_else(|| format!("退出码 {:?}", status.code()));
-            Err(last)
+        if cancel.load(Ordering::SeqCst) {
+            #[cfg(unix)]
+            if pgid > 1 {
+                unsafe {
+                    let _ = libc::kill(-pgid, libc::SIGKILL);
+                }
+            }
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err("已取消".into());
         }
+        if deadline.is_some_and(|at| Instant::now() >= at) {
+            #[cfg(unix)]
+            if pgid > 1 {
+                unsafe {
+                    let _ = libc::kill(-pgid, libc::SIGKILL);
+                }
+            }
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err("命令超时".into());
+        }
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) => {
+                if let Ok(item) = rx.recv_timeout(Duration::from_millis(200)) {
+                    handle(item, &mut stdout, &mut tail);
+                }
+            }
+            Err(error) => return Err(format!("等待进程失败：{error}")),
+        }
+    };
+    for reader in readers {
+        let _ = reader.join();
+    }
+    while let Ok(item) = rx.try_recv() {
+        handle(item, &mut stdout, &mut tail);
+    }
+    if status.success() {
+        Ok(stdout)
+    } else {
+        let last = tail
+            .back()
+            .cloned()
+            .unwrap_or_else(|| format!("退出码 {:?}", status.code()));
+        Err(last)
     }
 }
 
@@ -998,6 +1059,11 @@ pub fn remove_managed_env(root: &Path) -> Result<bool, String> {
         fs::remove_dir_all(&venv).map_err(|error| {
             format!("删除 Laya 运行环境失败（文件可能正被占用，关闭后重试）：{error}")
         })?;
+        removed = true;
+    }
+    let python = root.join("python-runtime");
+    if is_managed(&python) {
+        fs::remove_dir_all(&python).map_err(|e| format!("删除 Laya 私有 Python 失败：{e}"))?;
         removed = true;
     }
     let tmp = root.join("tmp");

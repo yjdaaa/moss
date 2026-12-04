@@ -19,6 +19,40 @@ pub(crate) const AUDIO_TIMEOUT: Duration = Duration::from_secs(30);
 /// 对话中等待大模型首个输出（含 `<think>`、`reasoning_content` / `reasoning` 思考内容、正文或工具调用增量）的上限；
 /// 一旦出现首个增量，后续流式间隔仍按 [`LLM_IDLE_TIMEOUT`]
 pub const LLM_FIRST_TOKEN_TIMEOUT: Duration = Duration::from_secs(8);
+/// 本机、局域网或组网（CGNAT）地址上的自建大模型首字上限：冷启动加载权重常超过 8 秒（n162 细化，2026-12-04）
+pub const LOCAL_LLM_FIRST_TOKEN_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// 按大模型地址选首字上限：本机 / 私网 / 链路本地 / CGNAT / `.local` 用 [`LOCAL_LLM_FIRST_TOKEN_TIMEOUT`]，其余公网云端用 [`LLM_FIRST_TOKEN_TIMEOUT`]。
+pub fn llm_first_token_timeout_for(url: &str) -> Duration {
+    let cleaned = clean_scheme_and_whitespace(url);
+    let Ok(parsed) = reqwest::Url::parse(&cleaned) else {
+        return LLM_FIRST_TOKEN_TIMEOUT;
+    };
+    let host = parsed.host_str().unwrap_or_default();
+    let host = host.trim_start_matches('[').trim_end_matches(']');
+    let local = match host.parse::<std::net::IpAddr>() {
+        Ok(std::net::IpAddr::V4(ip)) => {
+            let [a, b, ..] = ip.octets();
+            ip.is_loopback()
+                || ip.is_private()
+                || ip.is_link_local()
+                || (a == 100 && (64..128).contains(&b))
+        }
+        Ok(std::net::IpAddr::V6(ip)) => {
+            let first = ip.segments()[0];
+            ip.is_loopback() || (first & 0xfe00) == 0xfc00 || (first & 0xffc0) == 0xfe80
+        }
+        Err(_) => {
+            let name = host.trim_end_matches('.').to_ascii_lowercase();
+            name == "localhost" || name.ends_with(".localhost") || name.ends_with(".local")
+        }
+    };
+    if local {
+        LOCAL_LLM_FIRST_TOKEN_TIMEOUT
+    } else {
+        LLM_FIRST_TOKEN_TIMEOUT
+    }
+}
 /// 大模型：常规请求等响应头、以及流中两段数据之间的最长间隔
 const LLM_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
 /// 大模型一次回复的总时长上限

@@ -10,6 +10,25 @@ use crate::notify_audio::{
     ogg_opus, subtitles_for,
 };
 
+type DeviceRequests =
+    std::sync::Arc<std::sync::Mutex<std::collections::HashMap<String, crate::DeviceRequestHandle>>>;
+
+/// 按设备号把结果交给它当前的会话：合成或等取音频期间设备断线重连换了会话，提醒照样送到新会话。
+fn send_to_current_session(requests: &DeviceRequests, device: &str, request: crate::DeviceRequest) {
+    let sender = requests
+        .lock()
+        .ok()
+        .and_then(|map| map.get(device).map(|handle| handle.sender.clone()));
+    match sender {
+        Some(sender) => {
+            if sender.send(request).is_err() {
+                eprintln!("[moss-voice] 设备 {device} 的会话已关闭，待机通知未送达");
+            }
+        }
+        None => eprintln!("[moss-voice] 设备 {device} 已离线，待机通知未送达"),
+    }
+}
+
 impl<'a> Session<'a> {
     /// 这台设备当前会话的即时请求通道（后台任务用它把结果交回会话）。
     fn own_request_sender(&self) -> Option<UnboundedSender<crate::DeviceRequest>> {
@@ -36,9 +55,10 @@ impl<'a> Session<'a> {
         let Some(conversation) = self.conversation.clone() else {
             return false;
         };
-        let Some(sender) = self.own_request_sender() else {
+        if self.own_request_sender().is_none() {
             return false;
-        };
+        }
+        let requests = self.shared.device_requests.clone();
         let registry = self.shared.registry.clone();
         let store = self.shared.notify_store.clone();
         let device = self.device_id.to_owned();
@@ -49,6 +69,7 @@ impl<'a> Session<'a> {
                 alert: alert.clone(),
                 reason,
             };
+            let send = |request| send_to_current_session(&requests, &device, request);
             let lookup = device.clone();
             let version =
                 tokio::task::spawn_blocking(move || registry.device_firmware_version(&lookup))
@@ -56,7 +77,7 @@ impl<'a> Session<'a> {
                     .ok()
                     .flatten();
             if !version.as_deref().is_some_and(firmware_supports_notify) {
-                let _ = sender.send(fallback(format!(
+                send(fallback(format!(
                     "固件 {} 不支持待机语音通知，需要 {NOTIFY_MIN_FIRMWARE} 以上",
                     version
                         .as_deref()
@@ -71,11 +92,11 @@ impl<'a> Session<'a> {
                 {
                     Ok(Ok(pcm)) => pcm,
                     Ok(Err(error)) => {
-                        let _ = sender.send(fallback(format!("待机语音通知合成失败：{error}")));
+                        send(fallback(format!("待机语音通知合成失败：{error}")));
                         return;
                     }
                     Err(_) => {
-                        let _ = sender.send(fallback(format!(
+                        send(fallback(format!(
                             "待机语音通知合成超过 {} 秒",
                             NOTIFY_SYNTH_TIMEOUT.as_secs()
                         )));
@@ -98,7 +119,7 @@ impl<'a> Session<'a> {
                 },
                 Err(error) => fallback(format!("待机语音通知打包失败：{error}")),
             };
-            let _ = sender.send(request);
+            send(request);
         });
         true
     }
@@ -112,8 +133,17 @@ impl<'a> Session<'a> {
         duration_ms: u64,
         alert: ServerMessage,
     ) -> Result<(), String> {
+        if !self.permission.load(std::sync::atomic::Ordering::Acquire) {
+            self.event("设备授权已撤销：待机语音通知不再下发");
+            return Ok(());
+        }
         if socket.audio_open() {
-            if self.busy() || self.conversation.is_none() {
+            // 与计时提醒同一套占用判断：用户正在说、手动聆听或放音乐时不插播，改发屏幕提示。
+            if self.busy()
+                || self.conversation.is_none()
+                || self.timer_listening_occupied()
+                || self.music.as_ref().is_some_and(|m| m.active())
+            {
                 return self
                     .deliver_standby_alert(socket, alert, "设备正在对话".into())
                     .await;
@@ -148,18 +178,24 @@ impl<'a> Session<'a> {
             .source(crate::DiagSource::Xiaozhi),
             device_flow(self.device_id),
         );
-        if let Some(sender) = self.own_request_sender() {
+        {
             let store = self.shared.notify_store.clone();
+            let requests = self.shared.device_requests.clone();
+            let device = self.device_id.to_owned();
             tokio::spawn(async move {
                 tokio::time::sleep(NOTIFY_FETCH_GRACE).await;
                 if !store.was_fetched(&token) {
-                    let _ = sender.send(crate::DeviceRequest::StandbyAlert {
-                        alert,
-                        reason: format!(
-                            "设备 {} 秒内没来取通知音频（固件可能不支持或设备正忙）",
-                            NOTIFY_FETCH_GRACE.as_secs()
-                        ),
-                    });
+                    send_to_current_session(
+                        &requests,
+                        &device,
+                        crate::DeviceRequest::StandbyAlert {
+                            alert,
+                            reason: format!(
+                                "设备 {} 秒内没来取通知音频（固件可能不支持或设备正忙）",
+                                NOTIFY_FETCH_GRACE.as_secs()
+                            ),
+                        },
+                    );
                 }
             });
         }
@@ -173,6 +209,10 @@ impl<'a> Session<'a> {
         alert: ServerMessage,
         reason: String,
     ) -> Result<(), String> {
+        if !self.permission.load(std::sync::atomic::Ordering::Acquire) {
+            self.event("设备授权已撤销：待机屏幕提示不再下发");
+            return Ok(());
+        }
         if !send_json(socket, &alert).await {
             return Err("发送失败".into());
         }

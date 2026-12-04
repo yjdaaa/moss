@@ -263,3 +263,28 @@ fn n164_apply_tts_readings_prefers_longer_originals() {
     );
     assert_eq!(apply_tts_readings("原样", &[]), "原样");
 }
+
+/// 读音纠正不能拆改“急停”：与它重叠的规则在那一处不生效，别处照常替换。
+#[test]
+fn tts_readings_never_split_the_emergency_stop_word() {
+    use crate::conversation::apply_tts_readings;
+    let rules: Vec<(String, String)> = [
+        ("急", "快"),
+        ("停", "行"),
+        ("紧急", "要紧"),
+        ("停车", "泊车"),
+    ]
+    .iter()
+    .map(|(a, b)| ((*a).to_owned(), (*b).to_owned()))
+    .collect();
+    assert_eq!(
+        apply_tts_readings("已急停，紧急停车", &rules),
+        "已急停，紧急停车"
+    );
+    assert_eq!(
+        apply_tts_readings("紧急情况先停车", &rules),
+        "要紧情况先泊车"
+    );
+    assert!(moss_voice::settings::normalize_tts_readings(&["急=快".into()]).is_err());
+    assert!(moss_voice::settings::normalize_tts_readings(&["停=行".into()]).is_err());
+}

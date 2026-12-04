@@ -19,6 +19,7 @@ import {
 } from "../../voiceState.js";
 import { JEV_GROUP_TITLE, restartEffect, focusLocalModel } from "./shared.js";
 import { BuiltinModelGroup } from "./BuiltinModelGroup.jsx";
+import { ManagedCloneGroup } from "./ManagedCloneGroup.jsx";
 import { BuiltinJevGroup } from "./BuiltinJevGroup.jsx";
 
 /** 内置服务顶部五栏自由搭配下拉选择栏 + 下方云端模型与 Jev 配置卡片。 */
@@ -139,7 +140,9 @@ export function BuiltinModelGroups({ builtin }) {
             let result = null;
             let failure = null;
             try {
-              result = await voiceApi.builtinModelsTest(step.kind === "jev" ? "jev" : step.section, step.input);
+              result = await (step.kind === "managed_index"
+                ? voiceApi.managedClone({ action: "preview_active" })
+                : voiceApi.builtinModelsTest(step.kind === "jev" ? "jev" : step.section, step.input));
             } catch (error) {
               failure = error;
             }
@@ -341,7 +344,9 @@ export function BuiltinModelGroups({ builtin }) {
           focusLocalModel(pickedOption.id, "voice-local-group-jev");
           setMixNote({
             ok: false,
-            text: `本地决策模型“${pickedOption.modelLabel || pickedOption.id}”尚未下载：已跳到下方“本地模型（断网可用）”里它那一行，点“下载”完成后即可在此直接下拉切换。`,
+            text: pickedOption.runtimeMissing
+              ? "该模型缺少推理组件。请在已定位的模型行点击「准备推理组件」。"
+              : `本地决策模型“${pickedOption.modelLabel || pickedOption.id}”尚未下载。请在已定位的模型行点击「下载」。`,
           });
         } else {
           focusConfigGroup("builtin-model-jev", "voice-group-builtin-model-jev");
@@ -389,6 +394,10 @@ export function BuiltinModelGroups({ builtin }) {
       }
       return;
     }
+    if (section === "tts" && nextValue === "local:qwen3_tts_1_7b_clone") {
+      focusConfigGroup("managed-clone", "voice-group-managed-clone");
+      return;
+    }
     const isCloudOrEnergy =
       nextValue === "cloud" || nextValue === "energy" || String(nextValue || "").startsWith("cloud:");
     const cleanLabel = label.replace(/^\d+\.\s*/, "");
@@ -396,7 +405,9 @@ export function BuiltinModelGroups({ builtin }) {
       focusLocalModel(pickedOption.id, `voice-local-group-${section}`);
       setMixNote({
         ok: false,
-        text: `本地${cleanLabel}模型“${pickedOption.modelLabel || pickedOption.label}”尚未下载：已跳到下方“本地模型（断网可用）”里它那一行，点“下载”完成后即可在此下拉选用。`,
+        text: pickedOption.runtimeMissing
+          ? "该模型缺少推理组件。请在已定位的模型行点击「准备推理组件」。"
+          : `本地${cleanLabel}模型“${pickedOption.modelLabel || pickedOption.label}”尚未下载。请在已定位的模型行点击「下载」。`,
       });
       return;
     }
@@ -486,7 +497,9 @@ export function BuiltinModelGroups({ builtin }) {
                     onClick={() =>
                       view.source === "colab"
                         ? focusConfigGroup("local-models", "voice-local-colab-bridge")
-                        : view.localOn
+                        : view.source === "managed_index"
+                          ? focusConfigGroup("managed-clone", "voice-group-managed-clone")
+                          : view.localOn
                           ? focusConfigGroup("local-models", `voice-local-group-${key}`)
                           : focusConfigGroup(`builtin-model-${key}`, `voice-group-builtin-model-${key}`)
                     }
@@ -605,6 +618,7 @@ export function BuiltinModelGroups({ builtin }) {
           按执行顺序从左到右排列，下拉切换立即生效；下方卡片只填密钥、选模型与下载本地模型。
         </span>
       </div>
+      <ManagedCloneGroup builtin={builtin} />
       <h3 className="voice-section-h">云端与自建服务（密钥只存本机）</h3>
       <BuiltinModelGroup section="asr" builtin={builtin} />
       <BuiltinModelGroup section="llm" builtin={builtin} />

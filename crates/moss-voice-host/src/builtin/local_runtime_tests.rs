@@ -1490,6 +1490,50 @@ fn new_models_save_validate_and_persist() {
 }
 
 #[test]
+fn saving_cloud_tts_keeps_managed_clone_as_current_source() {
+    let temp = tempfile::tempdir().unwrap();
+    let host =
+        Arc::new(laser_host::HostApplication::init_with_runtime_dir(Some(temp.path())).unwrap());
+    let builtin = init(Some(host)).0.unwrap();
+    moss_voice::settings::update_voice(&builtin.settings_file(), |s| {
+        s.builtin_local.managed_indextts = true;
+        Ok(())
+    })
+    .unwrap();
+
+    // 保存（含「测试并保存」）云端合成供应商只存不切换：本机声音克隆仍是当前来源
+    let saved = builtin
+        .models_save(
+            &ModelsInput {
+                tts: Some(SectionInput {
+                    kind: ProviderKind::Edge,
+                    voice: "zh-CN-XiaoxiaoNeural".into(),
+                    speed: Some(1.0),
+                    ..SectionInput::default()
+                }),
+                ..ModelsInput::default()
+            },
+            &[],
+        )
+        .unwrap();
+    assert_eq!(saved["local"]["settings"]["managed_indextts"], true);
+    assert!(builtin.settings().builtin_local.managed_indextts);
+    builtin
+        .models_save(&ModelsInput::default(), &[Section::Tts])
+        .unwrap();
+    assert!(
+        builtin.settings().builtin_local.managed_indextts,
+        "删除云端合成配置也不改当前来源"
+    );
+
+    // 「设为当前使用」才切走本机声音克隆
+    builtin
+        .local_save(&serde_json::json!({ "tts": false }))
+        .unwrap();
+    assert!(!builtin.settings().builtin_local.managed_indextts);
+}
+
+#[test]
 fn model_delete_blocks_during_chain_test_and_active_fallback_workers() {
     struct BlockingPipe(std::sync::mpsc::Receiver<u8>);
     impl std::io::Read for BlockingPipe {

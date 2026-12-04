@@ -359,6 +359,7 @@ pub fn run() {
             voice_builtin::voice_device_remove,
             voice_builtin::voice_device_request,
             voice_builtin::voice_builtin_models_test,
+            voice_builtin::voice_managed_clone,
             voice_builtin::voice_builtin_models_list,
             voice_builtin::voice_builtin_models_save,
             voice_builtin::voice_local_save,
@@ -613,6 +614,7 @@ mod tests {
     #[test]
     fn sensitive_voice_settings_are_trusted_main_window_only() {
         const SENSITIVE: &[&str] = &[
+            "allow-voice-managed-clone",
             "allow-voice-speaker-manage",
             "allow-voice-plugins-status",
             "allow-voice-plugins-save",
@@ -669,6 +671,7 @@ mod tests {
             (
                 include_str!("voice_builtin.rs"),
                 &[
+                    "voice_managed_clone",
                     "voice_speaker_manage",
                     "voice_plugins_status",
                     "voice_plugins_save",

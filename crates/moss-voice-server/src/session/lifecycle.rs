@@ -5,6 +5,15 @@ use super::*;
 impl<'a> Session<'a> {
     pub(super) fn finish_timing(&mut self, outcome: &str) {
         self.trace_turn_end(outcome);
+        if outcome == "done"
+            && let Some(peak) = self
+                .turn
+                .as_mut()
+                .filter(|turn| turn.kind == TurnKind::Answer)
+                .and_then(|turn| turn.utterance_peak.take())
+        {
+            self.listen.remember_addressed_peak(peak);
+        }
         if let Some(turn) = self.turn.as_mut()
             && let Some(mut timing) = turn.timing.take()
         {
@@ -288,6 +297,7 @@ impl<'a> Session<'a> {
                 last_utterance: None,
                 last_utterance_bench_window: false,
                 last_silenced_utterance: None,
+                addressed_peaks: std::collections::VecDeque::new(),
             },
             bg: BackgroundQueryState::default(),
             screen: SessionScreenState::default(),

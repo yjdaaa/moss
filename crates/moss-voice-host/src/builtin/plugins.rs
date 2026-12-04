@@ -103,13 +103,37 @@ impl BuiltinVoice {
         let full = self.settings();
         let settings = full.builtin_plugins.clone();
         let llm_native_search = match self.active_colab(&full).ok().flatten() {
-            Some((colab, _)) => serde_json::json!({
-                "configured": true,
-                "supported": false,
-                "vendor": Value::Null,
-                "model": format!("Colab · {}", colab.llm_model),
-                "unsupported_observed": false,
-            }),
+            Some((colab, _)) => {
+                // Colab 不带原生联网；8 秒无输出切到的备用云端大模型若自带联网，那一轮会联网（n211）
+                let fallback = full
+                    .builtin_models
+                    .llm
+                    .as_ref()
+                    .filter(|llm| !llm.url.trim().is_empty() && !llm.model.trim().is_empty())
+                    .filter(|_| {
+                        self.secret(Section::Llm)
+                            .ok()
+                            .flatten()
+                            .is_some_and(|key| !key.trim().is_empty())
+                    })
+                    .and_then(|llm| {
+                        let vendor = moss_voice_providers::openai::web_search_vendor_label(
+                            &llm.url, &llm.model,
+                        )?;
+                        (!moss_voice_providers::openai::is_web_search_marked_unsupported(
+                            &llm.url, &llm.model,
+                        ))
+                        .then(|| serde_json::json!({ "vendor": vendor, "model": llm.model }))
+                    });
+                serde_json::json!({
+                    "configured": true,
+                    "supported": false,
+                    "vendor": Value::Null,
+                    "model": format!("Colab · {}", colab.llm_model),
+                    "unsupported_observed": false,
+                    "fallback_search": fallback,
+                })
+            }
             None => match full
                 .builtin_models
                 .llm
@@ -448,5 +472,44 @@ mod tests {
             deepseek_status["llm_native_search"]["model"],
             "deepseek-chat"
         );
+
+        // Colab 接管时如实说明：Colab 不联网，备用云端大模型自带联网才写 fallback_search（n211）
+        moss_voice::settings::update_voice(&settings_path, |s| {
+            s.builtin_models.llm_profiles.clear();
+            if let Some(llm) = s.builtin_models.llm.as_mut() {
+                llm.url = secret_url.into();
+                llm.model = "qwen-plus".into();
+            }
+            s.builtin_colab.enabled = true;
+            s.builtin_colab.url = "https://colab-tunnel.example.com/v1".into();
+            Ok(())
+        })
+        .unwrap();
+        {
+            let db = builtin.host.db.lock().unwrap();
+            db.set_secret(moss_voice::colab::COLAB_SECRET_NAME, "colab-key", 1.0)
+                .unwrap();
+        }
+        let colab_no_key = builtin.plugins_status();
+        assert_eq!(colab_no_key["llm_native_search"]["supported"], false);
+        assert!(
+            colab_no_key["llm_native_search"]["fallback_search"].is_null(),
+            "备用云端没有密钥时不会接手"
+        );
+        {
+            let db = builtin.host.db.lock().unwrap();
+            db.set_secret("voice.llm.main", "sk-cloud", 1.0).unwrap();
+        }
+        let colab = builtin.plugins_status();
+        assert_eq!(colab["llm_native_search"]["supported"], false);
+        assert_eq!(
+            colab["llm_native_search"]["fallback_search"]["vendor"],
+            "阿里云百炼 / 千问"
+        );
+        assert_eq!(
+            colab["llm_native_search"]["fallback_search"]["model"],
+            "qwen-plus"
+        );
+        assert!(!colab.to_string().contains("dashscope.aliyuncs.com"));
     }
 }

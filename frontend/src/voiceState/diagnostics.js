@@ -6,7 +6,7 @@ function isBuiltinModelSectionReady(section, builtinStatus) {
   const view = builtinSectionSourceView(section, builtinStatus);
   if (view.source === "colab") return true;
   if (section === "llm") return Boolean(view.cloudConfigured);
-  return view.localOn ? Boolean(view.localReady) : Boolean(view.cloudConfigured);
+  return view.localOn || view.source === "managed_index" ? Boolean(view.localReady) : Boolean(view.cloudConfigured);
 }
 
 /**

@@ -9,6 +9,7 @@ import { promisify } from "node:util";
 
 import {
   LOCAL_ASR_CATALOG,
+  LOCAL_PROTO_VERSION,
   NO_LABELED_CORPUS_MESSAGE,
   classifyCommand,
   computeCer,
@@ -447,4 +448,10 @@ test("Windows 适配与 Qwen3-ASR 离线策略：helper 路径探测、无 pytho
     else process.env.MOSS_VOICE_LOCAL_EXE = prevEnv;
     rmSync(tmp, { recursive: true, force: true });
   }
+});
+
+test("握手协议版本跟随 moss-voice-local-proto", () => {
+  const src = readFileSync(new URL("../../crates/moss-voice-local-proto/src/lib.rs", import.meta.url), "utf8");
+  const expected = Number(src.match(/pub const PROTOCOL_VERSION:\s*u32\s*=\s*(\d+);/)[1]);
+  assert.equal(LOCAL_PROTO_VERSION, expected);
 });

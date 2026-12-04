@@ -57,7 +57,9 @@ mod firmware;
 mod home;
 mod laya_jev;
 mod lifecycle;
+mod managed_clone;
 mod memory;
+pub use managed_clone::CloneAction;
 mod models;
 mod music;
 mod paths;
@@ -140,6 +142,10 @@ pub struct BuiltinVoice {
     windows_old_notice: Option<WindowsOldMossNotice>,
     /// 本地模型下载与安装（默认运行目录 `models/`，可通过 `MOSS_LAYA_ROOT` 指定外置 `<path>/models`）
     models: ModelManager,
+    clone_setup: Mutex<managed_clone::CloneSetup>,
+    clone_idle: std::sync::Condvar,
+    clone_shutting_down: std::sync::atomic::AtomicBool,
+    managed_index: Mutex<std::sync::Weak<managed_clone::ManagedIndexTts>>,
     /// Laya 的 Python 运行环境自动准备（2026-11-07：点下载 Laya 时在软件目录创建虚拟环境并安装 laya[serve]）
     laya_setup: moss_voice::laya_env::LayaSetup,
     /// 测试用 Laya 根目录（测试中不碰真实用户目录下的虚拟环境）
@@ -335,10 +341,14 @@ fn normalize_agent_save(
 impl BuiltinVoice {
     /// MOSS 退出时停止内置语音服务、Colab CLI 后台进程及本地 Jev（OneJev / Laya）子进程（在急停之后调用）。
     pub fn shutdown(&self) {
+        self.clone_shutting_down
+            .store(true, std::sync::atomic::Ordering::Release);
+        self.cancel_clone_setup();
         self.cancel_colab_cli_runner(None);
         self.laya_setup.cancel_and_wait();
         self.stop_all_tts_preview_warmups();
         self.stop();
+        self.wait_clone_setup_shutdown();
         // 等待已被取消中断的本地视觉与 Jev（OneJev / Laya）后台启动线程完成子进程回收，杜绝退出时残留孤儿 llama-server
         self.local_vision.stop_and_wait();
         self.stop_laya_and_wait();

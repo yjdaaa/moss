@@ -507,6 +507,12 @@
           "markdownDescription": "Enables the voice_local_save command without any pre-configured scope."
         },
         {
+          "description": "Enables the voice_managed_clone command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-voice-managed-clone",
+          "markdownDescription": "Enables the voice_managed_clone command without any pre-configured scope."
+        },
+        {
           "description": "Enables the voice_mcp_delete command without any pre-configured scope.",
           "type": "string",
           "const": "allow-voice-mcp-delete",
@@ -967,6 +973,12 @@
           "type": "string",
           "const": "deny-voice-local-save",
           "markdownDescription": "Denies the voice_local_save command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the voice_managed_clone command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-voice-managed-clone",
+          "markdownDescription": "Denies the voice_managed_clone command without any pre-configured scope."
         },
         {
           "description": "Denies the voice_mcp_delete command without any pre-configured scope.",

@@ -193,9 +193,16 @@ pub fn is_explicitly_addressed_or_command(text: &str) -> bool {
     KEYWORDS.iter().any(|word| lower.contains(word))
 }
 
+/// 催促语最多这么多字（去标点）。
+const URGING_MAX_CHARS: usize = 14;
+
 /// 用户是否正在催促助手开口回答、追问为何不回应，或指代刚刚没被回应的上一句话：
 /// 命中时本轮禁止调用 `stay_silent`，且若上一轮刚被判为旁人静默，自动附带上一句原文供大模型补答。
+/// 只认短句（去标点后不超过 [`URGING_MAX_CHARS`] 字）：“帮我回答一下 3mm 椴木用多少功率”这类带实质问题的长句不算催促。
 pub fn is_urging_or_meta_followup(text: &str) -> bool {
+    if normalized(text).chars().count() > URGING_MAX_CHARS {
+        return false;
+    }
     const PATTERNS: &[&str] = &[
         "回答",
         "回话",
@@ -606,6 +613,24 @@ pub fn body(result: &crate::tools::ToolHostResult) -> Value {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn urging_only_matches_short_prompts_not_real_questions() {
+        for text in [
+            "为啥不回答呀？",
+            "你怎么不说话",
+            "不是你，到时候回答呀，哥们儿。",
+            "你听到我说话了吗",
+        ] {
+            assert!(super::is_urging_or_meta_followup(text), "{text}");
+        }
+        for text in [
+            "帮我回答一下 3mm 椴木用多少功率",
+            "你能听到外面风扇的声音大概多少分贝吗",
+        ] {
+            assert!(!super::is_urging_or_meta_followup(text), "{text}");
+        }
+    }
+
     use super::*;
     #[test]
     fn backchannels_never_include_confirm_or_control_words() {

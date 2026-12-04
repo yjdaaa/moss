@@ -1723,6 +1723,25 @@ impl BuiltinVoice {
                         format!("TTS:colab/{}", c.tts_model),
                     )
                 }
+                (None, _, _) if experience.managed_indextts => {
+                    match self.managed_index_tts(
+                        experience.tts_speed,
+                        &std::sync::atomic::AtomicBool::new(false),
+                    ) {
+                        Ok(tts) => (tts, true, "TTS:IndexTTS 2.5".to_owned()),
+                        Err(error) => {
+                            self.promote_fallback_if_primary_failed(
+                                local,
+                                Some(("IndexTTS 2.5", error.message)),
+                            )?;
+                            let fallback = local
+                                .tts
+                                .take()
+                                .ok_or_else(|| internal("备用语音合成未加载"))?;
+                            (fallback, true, "TTS:fallback".to_owned())
+                        }
+                    }
+                }
                 (None, Some(local_tts), _) => (
                     local_tts,
                     true,
@@ -1901,6 +1920,9 @@ impl BuiltinVoice {
                     moss_voice::settings::effective_wait_cue_style(experience),
                 ),
                 model_labels: labels,
+                llm_first_token_timeout: moss_voice_providers::openai::llm_first_token_timeout_for(
+                    llm_url,
+                ),
                 ..Default::default()
             },
         )

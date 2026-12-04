@@ -27,6 +27,7 @@ import ipaddress
 import json
 import math
 import os
+import re
 import struct
 import sys
 import tempfile
@@ -188,12 +189,23 @@ def resolve_default_sample_rate(model: Any, variant: str) -> int:
     return default_sample_rate_for_variant(variant)
 
 
+def resolve_v25_language(text: str, requested: str) -> str:
+    requested = requested.strip().lower()
+    if requested in ("zh", "zhen", "en", "ja", "es"):
+        return requested
+    if re.search(r"[\u3040-\u30ff]", text):
+        return "ja"
+    if re.search(r"[\u3400-\u9fff]", text):
+        return "zhen" if re.search(r"[A-Za-z]", text) else "zh"
+    return "en"
+
+
 class IndexTtsEngine:
     """封装 IndexTTS 1.x / 2.x / 2.5 推理差异，线程安全串行占用单张 GPU。"""
 
-    def __init__(self, model_dir: Path, cfg_path: Path, fp16: bool = True) -> None:
+    def __init__(self, model_dir: Path, cfg_path: Path, fp16: bool = True, require_cuda: bool = False) -> None:
         self.lock = threading.Lock()
-        self.model, self.variant = self._load_model(model_dir, cfg_path, fp16)
+        self.model, self.variant = self._load_model(model_dir, cfg_path, fp16, require_cuda)
         sig = inspect.signature(self.model.infer)
         self.infer_params = set(sig.parameters.keys())
         self.supports_stream = "stream_return" in self.infer_params
@@ -205,7 +217,7 @@ class IndexTtsEngine:
         self.default_sr = resolve_default_sample_rate(self.model, self.variant)
 
     @staticmethod
-    def _load_model(model_dir: Path, cfg_path: Path, fp16: bool) -> Tuple[Any, str]:
+    def _load_model(model_dir: Path, cfg_path: Path, fp16: bool, require_cuda: bool = False) -> Tuple[Any, str]:
         loaders = [
             ("indextts.infer_v2_5", "IndexTTS2"),
             ("indextts.infer_v2", "IndexTTS2"),
@@ -229,7 +241,15 @@ class IndexTtsEngine:
                 "cfg_path": str(cfg_path),
                 "model_dir": str(model_dir),
             }
-            if "use_fp16" in init_params:
+            if require_cuda:
+                import torch
+                if not torch.cuda.is_available() or not torch.cuda.is_bf16_supported(including_emulation=False):
+                    raise RuntimeError("所选显卡无法使用 PyTorch CUDA BF16")
+                kwargs["device"] = "cuda:0"
+            if "use_bf16" in init_params:
+                import torch
+                kwargs["use_bf16"] = fp16 and torch.cuda.is_available() and torch.cuda.is_bf16_supported(including_emulation=False)
+            elif "use_fp16" in init_params:
                 kwargs["use_fp16"] = fp16
             elif "is_fp16" in init_params:
                 kwargs["is_fp16"] = fp16
@@ -240,13 +260,15 @@ class IndexTtsEngine:
             f"未找到 indextts 包，请在已安装官方 index-tts 的 Python 环境中运行（{last_err}）"
         )
 
-    def synthesize_chunks(self, text: str, ref_wav: Path) -> Iterator[Tuple[int, bytes]]:
+    def synthesize_chunks(self, text: str, ref_wav: Path, language: str = "") -> Iterator[Tuple[int, bytes]]:
         """生成器：逐块返回 (sample_rate, pcm16_le_bytes)。外层迭代中止时立即释放 GPU 锁。"""
         with self.lock:
             kwargs: dict[str, Any] = {
                 self.prompt_kw: str(ref_wav),
                 "text": text,
             }
+            if "lang" in self.infer_params:
+                kwargs["lang"] = resolve_v25_language(text, language)
             if self.supports_stream:
                 kwargs["stream_return"] = True
                 if "output_path" in self.infer_params:
@@ -316,7 +338,7 @@ class MockSineEngine:
     variant = "mock-sine"
     supports_stream = True
 
-    def synthesize_chunks(self, text: str, _ref_wav: Path) -> Iterator[Tuple[int, bytes]]:
+    def synthesize_chunks(self, text: str, _ref_wav: Path, _language: str = "") -> Iterator[Tuple[int, bytes]]:
         sr = 24000
         total = max(1, min(len(text), 20)) * 1200
         step = 2400
@@ -526,7 +548,7 @@ def make_handler(engine: Any, default_ref: Path | None, voices_root: Path, api_k
                 self._send_json(400, {"message": f"ref_audio rejected: {exc}"})
                 return
 
-            with contextlib.closing(iter(engine.synthesize_chunks(text, ref_wav))) as gen:
+            with contextlib.closing(iter(engine.synthesize_chunks(text, ref_wav, str(payload.get("text_lang") or "")))) as gen:
                 try:
                     first = next(gen, None)
                 except Exception as exc:
@@ -575,12 +597,29 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--fp16", action="store_true", default=True, help="启用 FP16 半精度加速（默认开启）")
     parser.add_argument("--no-fp16", dest="fp16", action="store_false", help="关闭 FP16，使用 FP32")
     parser.add_argument("--api-key", default=os.environ.get("INDEXTTS_API_KEY", ""), help="可选 Bearer 鉴权密钥（非回环监听强烈建议设置）")
+    parser.add_argument("--ready-file", default="", help="模型加载完成后写入实际监听端口")
+    parser.add_argument("--require-cuda", action="store_true", help="要求 CUDA BF16，禁止回退 CPU")
+    parser.add_argument("--watch-parent", action="store_true", help="宿主关闭标准输入时结束受管进程")
     parser.add_argument("--mock-sine", action="store_true", help="使用免 GPU 正弦波桩测试 MOSS 协议连通性")
-    return parser.parse_args(argv)
+    args = parser.parse_args(argv)
+    if args.ready_file and (args.host != "127.0.0.1" or not args.api_key.strip()):
+        parser.error("--ready-file 需要回环监听和鉴权")
+    if args.watch_parent and not args.ready_file:
+        parser.error("--watch-parent 仅用于受管回环实例")
+    if args.require_cuda and args.mock_sine:
+        parser.error("--require-cuda 需要实际模型")
+    return args
+
+
+def watch_parent() -> None:
+    sys.stdin.buffer.read(1)
+    os._exit(0)
 
 
 def main() -> None:
     args = parse_args()
+    if args.watch_parent:
+        threading.Thread(target=watch_parent, daemon=True).start()
     repo_dir = Path(args.repo_dir).resolve()
     if str(repo_dir) not in sys.path:
         sys.path.insert(0, str(repo_dir))
@@ -613,13 +652,20 @@ def main() -> None:
         if not cfg_path.is_file():
             sys.exit(f"错误：未找到模型配置文件 {cfg_path}（请通过 --model-dir 指定 checkpoints 目录）")
         sys.stderr.write(f"[indextts-bridge] 正在加载模型 {model_dir} (fp16={args.fp16})...\n")
-        engine = IndexTtsEngine(model_dir=model_dir, cfg_path=cfg_path, fp16=args.fp16)
+        engine = IndexTtsEngine(model_dir=model_dir, cfg_path=cfg_path, fp16=args.fp16, require_cuda=args.require_cuda)
 
     handler = make_handler(engine, default_ref, voices_root, args.api_key.strip())
     server = ThreadingHTTPServer((args.host, args.port), handler)
+    port = server.server_address[1]
+    if args.ready_file:
+        # 先写临时文件再改名，宿主轮询时不会读到写了一半的端口。
+        ready = Path(args.ready_file)
+        staging = ready.with_name(ready.name + ".tmp")
+        staging.write_text(str(port), encoding="ascii")
+        os.replace(staging, ready)
     sys.stderr.write(
         f"[indextts-bridge] 已就绪 ({engine.variant}, streaming={engine.supports_stream}) "
-        f"-> http://{args.host}:{args.port}/tts\n"
+        f"-> http://{args.host}:{port}/tts\n"
     )
     try:
         server.serve_forever()

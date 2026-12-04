@@ -20,6 +20,9 @@ export function pipelineTestPlan(status) {
   const helperFound = status?.local?.helper_found !== false;
   const localStep = (key, label, view) => {
     const model = view.selectedLocalModel;
+    if (model?.runtime_missing) {
+      return { key, kind: "static", ok: false, detail: `本地 ${model.label} 缺少推理组件，请在「本地模型与音色」准备` };
+    }
     if (!model?.installed) {
       return { key, kind: "static", ok: false, detail: `本地${label}模型“${model?.label || "未选择"}”还没下载：到下方“本地模型”下载，或在上方改回${key === "vad" ? "内置能量判停" : "云端"}` };
     }
@@ -69,6 +72,7 @@ export function pipelineTestPlan(status) {
       if (view.source === "off") return { key, kind: "static", ok: true, skipped: true, detail: "已关闭，跳过" };
       if (view.source === "local") {
         const model = view.selectedLocalModel;
+        if (model?.runtime_missing) return localStep(key, cleanLabel, view);
         if (!model?.installed) {
           return { key, kind: "static", ok: false, detail: `本地决策模型“${model?.label || "未选择"}”还没下载：到下方“本地模型”下载，或在上方关闭 Jev` };
         }
@@ -82,6 +86,7 @@ export function pipelineTestPlan(status) {
       if (status?.jev?.url) jevPayload.url = status.jev.url;
       return { key, kind: "jev", input: jevPayload };
     }
+    if (view.source === "managed_index") return { key, kind: "managed_index" };
     if (view.source === "local") return localStep(key, cleanLabel, view);
     if (view.source === "colab") {
       return { key, kind: "section", section: "colab", input: { target: key } };

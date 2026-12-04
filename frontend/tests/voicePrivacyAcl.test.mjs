@@ -23,7 +23,7 @@ const fnBody = (source, command) => {
 
 // 敏感语音设置的全部权限：n26（2026-10-18）四项就地展开 + n67（2026-11-07）唤醒词与固件放进语音中心
 const SENSITIVE_COMMANDS = [
-  "voice_speaker_manage", "voice_plugins_status", "voice_plugins_save",
+  "voice_managed_clone", "voice_speaker_manage", "voice_plugins_status", "voice_plugins_save",
   "voice_home_status", "voice_home_save", "voice_home_backup_export", "voice_home_backup_audit",
   "voice_home_backup_restore", "voice_home_token_save", "voice_home_voice_consent", "voice_home_discover",
   "voice_home_approvals", "voice_home_approval_cancel", "voice_home_control_consent", "voice_home_approval_approve",

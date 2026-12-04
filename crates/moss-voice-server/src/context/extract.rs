@@ -633,47 +633,86 @@ fn utterance_supports_self_preference(utterance: &str, norm_quote: &str, content
 }
 
 fn normalize_attribution_text(s: &str) -> String {
-    let mut out = s
+    let out = s
         .to_ascii_lowercase()
         .replace("毫米", "mm")
         .replace("厘米", "cm")
         .replace("公分", "cm");
-    const CN_NUM_BEFORE_UNIT: &[(&str, &str)] = &[
-        ("十点五", "10.5"),
-        ("一点五", "1.5"),
-        ("二点五", "2.5"),
-        ("两点五", "2.5"),
-        ("三点五", "3.5"),
-        ("四点五", "4.5"),
-        ("五点五", "5.5"),
-        ("六点五", "6.5"),
-        ("八点五", "8.5"),
-        ("十二", "12"),
-        ("十五", "15"),
-        ("十八", "18"),
-        ("二十", "20"),
-        ("十", "10"),
-        ("零", "0"),
-        ("一", "1"),
-        ("二", "2"),
-        ("两", "2"),
-        ("三", "3"),
-        ("四", "4"),
-        ("五", "5"),
-        ("六", "6"),
-        ("七", "7"),
-        ("八", "8"),
-        ("九", "9"),
-    ];
-    for unit in ["mm", "cm", "w", "瓦", "度", "%", "层", "秒", "倍"] {
-        for (cn, arab) in CN_NUM_BEFORE_UNIT {
-            let pat = format!("{cn}{unit}");
-            if out.contains(&pat) {
-                out = out.replace(&pat, &format!("{arab}{unit}"));
+    const UNITS: &[&str] = &["mm", "cm", "w", "瓦", "度", "%", "层", "秒", "倍"];
+    let is_numeral = |c: char| "零一二两三四五六七八九十百点".contains(c);
+    let mut result = String::with_capacity(out.len());
+    let mut rest = out.as_str();
+    while let Some(ch) = rest.chars().next() {
+        let run_len: usize = rest
+            .chars()
+            .take_while(|c| is_numeral(*c))
+            .map(char::len_utf8)
+            .sum();
+        if run_len > 0 && UNITS.iter().any(|unit| rest[run_len..].starts_with(unit)) {
+            let run = &rest[..run_len];
+            // 从左往右缩短，取紧挨单位、能完整读成数字的最长一段（“统一三mm”只换“三”）
+            let start = run
+                .char_indices()
+                .map(|(at, _)| at)
+                .find(|&at| chinese_number(&run[at..]).is_some());
+            if let Some(at) = start {
+                result.push_str(&run[..at]);
+                result.push_str(&chinese_number(&run[at..]).unwrap_or_default());
+                rest = &rest[run_len..];
+                continue;
             }
         }
+        result.push(ch);
+        rest = &rest[ch.len_utf8()..];
     }
-    out
+    result
+}
+
+/// 把“二十五”“三十”“一百零五”“十点五”这类中文数字读成阿拉伯数字；不成数（如“一三”“点五”）返回 `None`。
+fn chinese_number(text: &str) -> Option<String> {
+    let digit = |c: char| {
+        "零一二三四五六七八九"
+            .chars()
+            .position(|d| d == c)
+            .map(|i| i as u64)
+            .or((c == '两').then_some(2))
+    };
+    let (int_part, frac_part) = match text.split_once('点') {
+        Some((int_part, frac_part)) => (int_part, Some(frac_part)),
+        None => (text, None),
+    };
+    if int_part.is_empty() {
+        return None;
+    }
+    let (mut total, mut current, mut prev_digit) = (0u64, None::<u64>, None::<char>);
+    for c in int_part.chars() {
+        if let Some(d) = digit(c) {
+            if prev_digit.is_some_and(|p| p != '零') {
+                return None;
+            }
+            current = Some(d);
+            prev_digit = Some(c);
+        } else if c == '十' || c == '百' {
+            let scale = if c == '十' { 10 } else { 100 };
+            total += current.unwrap_or(1) * scale;
+            current = None;
+            prev_digit = None;
+        } else {
+            return None;
+        }
+    }
+    total += current.unwrap_or(0);
+    let mut number = total.to_string();
+    if let Some(frac) = frac_part {
+        if frac.is_empty() {
+            return None;
+        }
+        number.push('.');
+        for c in frac.chars() {
+            number.push(char::from_digit(digit(c)? as u32, 10)?);
+        }
+    }
+    Some(number)
 }
 
 fn preference_core_sig(content: &str) -> Vec<char> {

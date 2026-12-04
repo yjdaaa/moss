@@ -630,6 +630,40 @@ fn late_auto_report_ack_is_resynchronised_before_streaming() {
 }
 
 #[test]
+fn late_auto_report_disable_ack_within_window_still_completes() {
+    // Wi-Fi 上 $RI=0 的 ok 晚到约 1.2 秒：刀路已走完且 Idle，仍按完成收尾
+    let (fake, device) = slow_fluidnc(&[
+        "$32=1",
+        "ok", // 握手
+        "ok", // $RI=200
+        "ok", // M5
+        "ok", // 完成栅栏 G4 P0
+        "<Idle>",
+        "\u{0}wait:1200",
+        "ok", // $RI=0（迟到）
+    ]);
+    let mut worker = JobWorker::new(device, CancellationToken::default());
+    assert_eq!(worker.send_lines(["M5".into()]).unwrap(), 1);
+    assert_eq!(fake.lines(), ["$$", "$RI=200", "M5", "G4 P0", "$RI=0"]);
+}
+
+#[test]
+fn missing_auto_report_disable_ack_still_reports_unknown_result() {
+    // 超过等待窗口仍无应答：保持严格语义，结果未知、信道作废
+    let (_fake, device) = slow_fluidnc(&[
+        "$32=1", "ok", // 握手
+        "ok", // $RI=200
+        "ok", // M5
+        "ok", // 完成栅栏 G4 P0
+        "<Idle>",
+    ]);
+    let mut worker = JobWorker::new(device, CancellationToken::default());
+    let err = worker.send_lines(["M5".into()]).unwrap_err();
+    assert!(err.contains("执行结果未知"), "{err}");
+    assert_eq!(worker.device.state(), DeviceState::Lost);
+}
+
+#[test]
 fn unconfirmed_auto_report_ack_aborts_before_streaming() {
     // 超时后只收到一个 ok：无法判断它属于 $RI 还是 G4 P0，必须拒绝开始发送
     let (fake, device) = slow_fluidnc(&["$32=1", "ok", "\u{0}wait:2300", "ok"]);

@@ -374,3 +374,57 @@ test("r78 读写、失败回滚、按目标切换校准，且硬件握手不覆�
     assert.ok(events.some((e) => e.type === "moss:framing-shape" && e.detail.shape === "hull"));
   });
 });
+
+test("n211 并发保存：后发先败、先发再败时界面回到后端确认值，晚到的成功只叠加仍在途的改动", async () => {
+  const target = { connection_mode: "network", network_host: "10.0.0.1", network_telnet_port: "23" };
+  const key = "network:10.0.0.1:23";
+  const storage = memoryStorage();
+  const base = { targets: { [key]: { manual_travel: { x_travel_mm: 280, y_travel_mm: 190 }, updated_at: 10 } } };
+  const deferred = () => {
+    let resolve;
+    const promise = new Promise((r) => {
+      resolve = r;
+    });
+    return { promise, resolve };
+  };
+  const travelX = () => resolveWorkspaceLimitsForTarget(readWorkspaceLimitsStore(), target).x_travel_mm;
+  const travelY = () => resolveWorkspaceLimitsForTarget(readWorkspaceLimitsStore(), target).y_travel_mm;
+
+  await withFakeGlobals(storage, async () => {
+    await hydrateMachineProfilesFromSystemInfo(
+      { can_edit_operator_settings: true, machine_profiles: base, laser_framing_shape: "box" },
+      { storage, post: async () => ({ ok: true, data: { success: true, result: {} } }) },
+    );
+    // 1. A 改 x、B 改 y 同时在途；B 先失败、A 后失败：两处都回到 280 / 190
+    const a = deferred();
+    const b = deferred();
+    const saveA = saveManualWorkspaceLimits({ x_travel_mm: 300 }, target, { post: () => a.promise });
+    const saveB = saveManualWorkspaceLimits({ y_travel_mm: 200 }, target, { post: () => b.promise });
+    assert.equal(travelX(), 300);
+    assert.equal(travelY(), 200);
+    b.resolve({ ok: false, status: 500, data: { result: "失败" } });
+    assert.equal((await saveB).ok, false);
+    assert.equal(travelX(), 300, "A 仍在途，乐观值保留");
+    assert.equal(travelY(), 190, "B 失败立即回退");
+    a.resolve({ ok: false, status: 500, data: { result: "失败" } });
+    assert.equal((await saveA).ok, false);
+    assert.equal(travelX(), 280, "先发的 A 失败也回退，不留在界面上");
+    assert.equal(getRuntimeMachineState().hydrated, true);
+
+    // 2. A 成功但响应晚于 B：B 的后端确认值为准，A 的旧响应不把 y 改回去
+    const c = deferred();
+    const d = deferred();
+    const saveC = saveManualWorkspaceLimits({ x_travel_mm: 310 }, target, { post: () => c.promise });
+    const saveD = saveManualWorkspaceLimits({ y_travel_mm: 210 }, target, { post: () => d.promise });
+    const confirmed = (x, y) => ({
+      ok: true,
+      data: { success: true, result: { machine_profiles: { targets: { [key]: { manual_travel: { x_travel_mm: x, y_travel_mm: y }, updated_at: 20 } } } } },
+    });
+    d.resolve(confirmed(310, 210));
+    await saveD;
+    c.resolve(confirmed(310, 190));
+    await saveC;
+    assert.equal(travelX(), 310);
+    assert.equal(travelY(), 210, "晚到的旧响应不覆盖更新的确认值");
+  });
+});

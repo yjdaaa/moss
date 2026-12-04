@@ -67,7 +67,31 @@ const runtimeState = {
   pendingSaves: 0,
   profileSaveSeq: 0,
   framingSaveSeq: 0,
+  // 并发保存（n211）：界面显示 = 最近一次后端确认值 + 仍在途的补丁；任何一次完成都按此重算，
+  // 先失败的那次不会因为不是“最新一次”而把自己的乐观改动留在界面上
+  authoritative: false,
+  confirmedProfiles: { targets: {} },
+  confirmedSeq: 0,
+  inflightProfilePatches: new Map(),
 };
+
+function replayInflightProfiles(base) {
+  let next = base;
+  for (const patch of runtimeState.inflightProfilePatches.values()) {
+    next = applyOptimisticPatchToStore(next, patch);
+  }
+  return next;
+}
+
+function settleProfilesAfterSave() {
+  const next = replayInflightProfiles(runtimeState.confirmedProfiles);
+  const changed = JSON.stringify(runtimeState.profiles) !== JSON.stringify(next);
+  const hydrated = runtimeState.authoritative || runtimeState.inflightProfilePatches.size > 0;
+  const hydratedChanged = hydrated !== runtimeState.hydrated;
+  runtimeState.profiles = next;
+  runtimeState.hydrated = hydrated;
+  if (changed || hydratedChanged) broadcastAllMachineEvents(true, false);
+}
 
 function posNumber(value, max) {
   if (value === null || value === undefined || value === "") return undefined;
@@ -664,10 +688,17 @@ export function resetRuntimeMachineState() {
   runtimeState.verifiedTargetKey = "";
   runtimeState.migrationAttempted = false;
   runtimeState.pendingSaves = 0;
+  runtimeState.authoritative = false;
+  runtimeState.confirmedProfiles = { targets: {} };
+  runtimeState.confirmedSeq = 0;
+  runtimeState.inflightProfilePatches = new Map();
 }
 
 function applyAuthoritativeValues(nextProfilesRaw, nextShapeRaw) {
-  const nextProfiles = normalizeBackendProfilesStore(nextProfilesRaw);
+  const confirmed = normalizeBackendProfilesStore(nextProfilesRaw);
+  runtimeState.authoritative = true;
+  runtimeState.confirmedProfiles = confirmed;
+  const nextProfiles = replayInflightProfiles(confirmed);
   const nextShape = nextShapeRaw === "hull" ? "hull" : "box";
   const wasHydrated = runtimeState.hydrated;
   const profilesChanged = !wasHydrated || JSON.stringify(runtimeState.profiles) !== JSON.stringify(nextProfiles);
@@ -734,37 +765,34 @@ export async function hydrateMachineProfilesFromSystemInfo(
 }
 
 async function submitMachineProfilePatch(patch, { post = postJson } = {}) {
-  const prev = runtimeState.profiles;
-  const wasHydrated = runtimeState.hydrated;
   const saveSeq = ++runtimeState.profileSaveSeq;
+  runtimeState.inflightProfilePatches.set(saveSeq, patch);
   runtimeState.hydrated = true;
-  runtimeState.profiles = applyOptimisticPatchToStore(prev, patch);
+  runtimeState.profiles = applyOptimisticPatchToStore(runtimeState.profiles, patch);
   broadcastAllMachineEvents(true, false);
   runtimeState.pendingSaves += 1;
   try {
     const res = await post("/api/settings", { machine_profile_patch: patch });
+    runtimeState.inflightProfilePatches.delete(saveSeq);
     if (res?.ok && res?.data?.success) {
-      if (saveSeq === runtimeState.profileSaveSeq) {
+      // 晚到的旧响应不覆盖更新的确认值，只把自己移出在途列表
+      if (saveSeq > runtimeState.confirmedSeq) {
+        runtimeState.confirmedSeq = saveSeq;
         applyAuthoritativeValues(
-          res.data.result?.machine_profiles ?? runtimeState.profiles,
+          res.data.result?.machine_profiles ?? applyOptimisticPatchToStore(runtimeState.confirmedProfiles, patch),
           res.data.result?.laser_framing_shape ?? runtimeState.framingShape,
         );
+      } else {
+        settleProfilesAfterSave();
       }
       return { ok: true, profiles: runtimeState.profiles };
     }
-    if (saveSeq === runtimeState.profileSaveSeq) {
-      runtimeState.hydrated = wasHydrated;
-      runtimeState.profiles = prev;
-      broadcastAllMachineEvents(true, false);
-    }
+    settleProfilesAfterSave();
     const reason = (typeof res?.data?.result === "string" && res.data.result) || res?.error || "后端无响应";
     return { ok: false, status: res?.status, error: reason };
   } catch (error) {
-    if (saveSeq === runtimeState.profileSaveSeq) {
-      runtimeState.hydrated = wasHydrated;
-      runtimeState.profiles = prev;
-      broadcastAllMachineEvents(true, false);
-    }
+    runtimeState.inflightProfilePatches.delete(saveSeq);
+    settleProfilesAfterSave();
     return { ok: false, error: error?.message || String(error) };
   } finally {
     runtimeState.pendingSaves -= 1;

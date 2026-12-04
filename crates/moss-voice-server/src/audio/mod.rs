@@ -44,6 +44,8 @@ pub struct UtteranceLoudness {
 /// 极低电平远场上限：高于真机实测远处旁人背景声（peak 0.024–0.036），并与近场轻声（peak ≥ 0.097）保持两倍以上安全余量。
 pub const ULTRA_FAINT_FAR_FIELD_PEAK: f32 = 0.045;
 pub const ULTRA_FAINT_FAR_FIELD_FRAME_RMS: f32 = 0.018;
+/// 正常近场说话的峰值参考：最近被回应的话峰值不低于它时，极低电平档保持固定值。
+pub const NEAR_FIELD_REFERENCE_PEAK: f32 = 0.2;
 /// 偏弱远场提示上限：覆盖中低音量远场残词（peak 0.045–0.080），不误标正常近场轻声（peak ≥ 0.097）。
 pub const WEAK_FAR_FIELD_PEAK: f32 = 0.085;
 pub const WEAK_FAR_FIELD_FRAME_RMS: f32 = 0.030;
@@ -51,8 +53,19 @@ pub const WEAK_FAR_FIELD_FRAME_RMS: f32 = 0.030;
 impl UtteranceLoudness {
     /// 极低电平远场：峰值与最大 60 ms 帧 RMS 同时低于极低阈值，用于自动拾音下在急停/指令豁免后直接静默丢弃。
     pub fn is_ultra_faint_far_field(self) -> bool {
-        self.peak < ULTRA_FAINT_FAR_FIELD_PEAK
-            && self.max_frame_rms < ULTRA_FAINT_FAR_FIELD_FRAME_RMS
+        self.is_ultra_faint_far_field_for(None)
+    }
+
+    /// 按这台设备最近几句被回应的话的峰值（`reference_peak`）下调极低电平档：麦克风增益低、
+    /// 用户本人说话也偏小声时，阈值随之按比例变低（最多降到 1/4），绝不高于固定档，所以只会少丢、不会多丢（n211）。
+    pub fn is_ultra_faint_far_field_for(self, reference_peak: Option<f32>) -> bool {
+        let scale = reference_peak
+            .filter(|peak| peak.is_finite() && *peak > 0.0)
+            .map_or(1.0, |peak| {
+                (peak / NEAR_FIELD_REFERENCE_PEAK).clamp(0.25, 1.0)
+            });
+        self.peak < ULTRA_FAINT_FAR_FIELD_PEAK * scale
+            && self.max_frame_rms < ULTRA_FAINT_FAR_FIELD_FRAME_RMS * scale
     }
 
     /// 偏弱远场：未达到直接丢弃档，但在系统提示词中附带声学低音量线索辅助大模型判断 `stay_silent`。
@@ -441,5 +454,27 @@ mod boundary_tests {
         assert!(!q.is_ultra_faint_far_field(), "{q:?}");
         assert!(!q.is_weak_far_field(), "{q:?}");
         assert!(pcm_peak_frame_level(&quiet_near, rate) > 0);
+    }
+
+    #[test]
+    fn ultra_faint_threshold_only_drops_lower_for_quiet_microphones() {
+        let level = UtteranceLoudness {
+            peak: 0.030,
+            max_frame_rms: 0.011,
+        };
+        assert!(level.is_ultra_faint_far_field_for(None));
+        assert!(
+            level.is_ultra_faint_far_field_for(Some(0.5)),
+            "正常近场参考不抬高阈值"
+        );
+        // 用户本人说话峰值只有 0.1：阈值减半到 0.0225，这句交给大模型判断而不是直接丢
+        assert!(!level.is_ultra_faint_far_field_for(Some(0.1)));
+        // 下调有下限：参考再小也只降到 1/4
+        let floor = UtteranceLoudness {
+            peak: 0.010,
+            max_frame_rms: 0.004,
+        };
+        assert!(floor.is_ultra_faint_far_field_for(Some(0.001)));
+        assert!(level.is_ultra_faint_far_field_for(Some(f32::NAN)));
     }
 }

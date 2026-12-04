@@ -786,6 +786,7 @@ async fn llm_request_and_reply_are_traced_in_order() {
         allow_background: false,
         command_hint: Default::default(),
         command_hint_until: None,
+        far_field_reference_peak: None,
     };
     let stream = SlowStreamAsr.start();
     let events = turn_events(conversation, utterance(Some(stream)), Some(gate)).await;

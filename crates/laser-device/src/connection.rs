@@ -514,7 +514,8 @@ impl<T: DeviceTransport> DeviceConnection<T> {
     }
 
     /// 流式正常收尾专用：发送 `$RI=0` 并严格校验终止 `ok`。
-    /// 收尾窗口内出现 `ALARM:`、固件 `error:`、复位横幅、阻断引脚、连接断开或 800ms 未应答均返回 `Err`，
+    /// 收尾窗口内出现 `ALARM:`、固件 `error:`、复位横幅、阻断引脚、连接断开或 [`AUTO_REPORT_ACK_TIMEOUT`]
+    /// 未应答均返回 `Err`（与开启时同一等待窗口，Wi-Fi 上 1 秒左右的迟到应答不误判失败），
     /// 绝不吞掉收尾期故障伪报 `completed`；命中 `cancel` 时返回 `Ok(false)` 交外层走实时急停。
     pub fn disable_auto_report_checked(
         &mut self,
@@ -529,7 +530,7 @@ impl<T: DeviceTransport> DeviceConnection<T> {
         self.auto_report_ms = 0;
         self.transport.write_line("$RI=0")?;
         let start = Instant::now();
-        while start.elapsed() < Duration::from_millis(800) {
+        while start.elapsed() < AUTO_REPORT_ACK_TIMEOUT {
             if cancel.is_some_and(CancellationToken::is_cancelled) {
                 return Ok(false);
             }

@@ -1632,3 +1632,40 @@ async fn web_search_400_fallback_preserves_fast_reply_and_respects_live_gate() {
         started.elapsed()
     );
 }
+
+#[test]
+fn local_llm_addresses_get_a_longer_first_token_window() {
+    use super::{
+        LLM_FIRST_TOKEN_TIMEOUT, LOCAL_LLM_FIRST_TOKEN_TIMEOUT, llm_first_token_timeout_for,
+    };
+    for url in [
+        "http://127.0.0.1:11434/v1",
+        "http://localhost:8080/v1",
+        "http://192.168.1.20:8000/v1",
+        "http://10.0.0.5/v1",
+        "http://172.20.0.2:9000/v1",
+        "http://100.101.102.103:11434/v1",
+        "http://[::1]:11434/v1",
+        "http://[fd12::3]:8000/v1",
+        "http://gpu-box.local:8000/v1",
+    ] {
+        assert_eq!(
+            llm_first_token_timeout_for(url),
+            LOCAL_LLM_FIRST_TOKEN_TIMEOUT,
+            "{url}"
+        );
+    }
+    for url in [
+        "https://api.openai.com/v1",
+        "https://ark.cn-beijing.volces.com/api/v3",
+        "http://172.32.0.1/v1",
+        "http://100.128.0.1/v1",
+        "not a url",
+    ] {
+        assert_eq!(
+            llm_first_token_timeout_for(url),
+            LLM_FIRST_TOKEN_TIMEOUT,
+            "{url}"
+        );
+    }
+}
