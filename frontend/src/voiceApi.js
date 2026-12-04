@@ -125,6 +125,8 @@ export const voiceApi = {
   homeControlConsent: (input) => invokeVoice("voice_home_control_consent", { input }),
   homeApprovalApprove: (input) => invokeVoice("voice_home_approval_approve", { input }),
   homeDiscover: () => invokeVoice("voice_home_discover"),
+  // 同一命令的另一档只读：设备清单（实体 ID、名称、分类，不含状态），只在用户点击时调用
+  homeListEntities: () => invokeVoice("voice_home_discover", { input: { scope: "entities" } }),
   agentStatus: () => invokeVoice("voice_agent_status"),
   agentStop: (runId) => invokeVoice("voice_agent_stop", { runId }),
   agentSave: (input) => invokeVoice("voice_agent_save", { input }),

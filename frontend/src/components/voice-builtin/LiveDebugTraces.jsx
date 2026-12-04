@@ -102,6 +102,8 @@ function LiveDebugTracesInner({ builtin }) {
   const [localLabels, setLocalLabels] = useState({});
   const [localIssues, setLocalIssues] = useState({});
   const [issueDraftKey, setIssueDraftKey] = useState("");
+  // “高级：标记问题”折叠项是否展开；收起时每条记录上不显示标记按钮，也不开标记表单
+  const [issueTools, setIssueTools] = useState(false);
   // 问题类型不预选（n152）：此前默认“识别错了”，用户只写备注不改类型时会被错记成识别问题；
   // n153 起不选类型也能只写一句原话，按原话自动归类，都不像就记“其他”并在标签上显示原话摘要
   const [issueForm, setIssueForm] = useState({
@@ -927,6 +929,23 @@ function LiveDebugTracesInner({ builtin }) {
             )}
           </div>
         )}
+        {items.length > 0 && (
+          <details
+            className="voice-private-more"
+            id="voice-trace-advanced"
+            open={issueTools}
+            onToggle={(event) => {
+              const isOpen = Boolean(event.currentTarget.open);
+              setIssueTools(isOpen);
+              if (!isOpen) setIssueDraftKey("");
+            }}
+          >
+            <summary>高级：标记问题</summary>
+            <p className="voice-muted">
+              展开后，有录音的每一轮会多出“这轮有问题”按钮：写下哪里不对，保存后自动加入回归集，供以后复测。平时用不到，收起即可。
+            </p>
+          </details>
+        )}
         {!enabled && (
           <p className="voice-muted">当前已暂停记录新的语音对话；下方仍可查看之前已保存的历史记录。</p>
         )}
@@ -1169,29 +1188,33 @@ function LiveDebugTracesInner({ builtin }) {
                       >
                         {audioSrc ? "收起录音" : "▶ 听录音"}
                       </button>
-                      <button
-                        type="button"
-                        className="btn btn-ghost voice-inline-btn"
-                        data-action="mark-issue"
-                        disabled={saving}
-                        onClick={() =>
-                          editingIssue
-                            ? setIssueDraftKey("")
-                            : openIssueEditor(trace, key, issue, refText)
-                        }
-                      >
-                        {issue ? "编辑问题" : "这轮有问题"}
-                      </button>
-                      {issue && (
-                        <button
-                          type="button"
-                          className="btn btn-ghost voice-inline-btn"
-                          data-action="unmark-issue"
-                          disabled={saving}
-                          onClick={() => void unmarkTraceIssue(trace, key, issue)}
-                        >
-                          取消标记
-                        </button>
+                      {issueTools && (
+                        <>
+                          <button
+                            type="button"
+                            className="btn btn-ghost voice-inline-btn"
+                            data-action="mark-issue"
+                            disabled={saving}
+                            onClick={() =>
+                              editingIssue
+                                ? setIssueDraftKey("")
+                                : openIssueEditor(trace, key, issue, refText)
+                            }
+                          >
+                            {issue ? "编辑问题" : "这轮有问题"}
+                          </button>
+                          {issue && (
+                            <button
+                              type="button"
+                              className="btn btn-ghost voice-inline-btn"
+                              data-action="unmark-issue"
+                              disabled={saving}
+                              onClick={() => void unmarkTraceIssue(trace, key, issue)}
+                            >
+                              取消标记
+                            </button>
+                          )}
+                        </>
                       )}
                     </>
                   )}
@@ -1206,7 +1229,7 @@ function LiveDebugTracesInner({ builtin }) {
                     删除
                   </button>
                 </div>
-                {editingIssue && (
+                {editingIssue && issueTools && (
                   <div className="voice-issue-editor" data-issue-editor={key}>
                     <div className="voice-issue-types" role="radiogroup" aria-label="问题类型">
                       {TRACE_ISSUE_TYPES.map((t) => (

@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import { voiceApi } from "../voiceApi.js";
 import { showConfirm } from "../appDialog.js";
 import { useVoiceDirty } from "./VoiceLayout.jsx";
@@ -31,9 +31,78 @@ const asForm = (settings) => ({
   }) : [],
 });
 
+const DOMAIN_LABEL = {
+  light: "灯",
+  switch: "开关",
+  climate: "空调 / 温控",
+  lock: "门锁",
+  alarm_control_panel: "报警器",
+  cover: "窗帘 / 卷帘",
+  media_player: "播放器",
+};
+const RISKY_DOMAINS = new Set(["lock", "alarm_control_panel"]);
+const MAX_ENTITIES = 128;
+const PICKER_PAGE = 100;
+const settingsOf = (form, baseUrl) => ({
+  enabled: false,
+  base_url: baseUrl,
+  entities: form.entities.map((entity) => ({
+    entity_id: String(entity.entity_id || "").trim(),
+    alias: String(entity.alias || "").trim(),
+    enabled: !!entity.enabled,
+    policy: "ask",
+    media: entity.media || [],
+  })),
+});
+
+// 勾选清单：数据来自用户点“连接并读取设备”那一次只读读取；勾选只改本页草稿，点“保存所选设备”才落盘。
+function EntityPicker({ choices, selectedIds, disabled, full, onToggle }) {
+  const [query, setQuery] = useState("");
+  const [domain, setDomain] = useState("");
+  const domains = useMemo(() => [...new Set(choices.map((item) => item.domain))], [choices]);
+  const needle = query.trim().toLowerCase();
+  const matched = useMemo(() => choices.filter((item) => (!domain || item.domain === domain)
+    && (!needle || item.entity_id.toLowerCase().includes(needle) || item.name.toLowerCase().includes(needle))), [choices, domain, needle]);
+  const shown = matched.slice(0, PICKER_PAGE);
+  if (choices.length === 0) {
+    return <p className="voice-muted" id="voice-home-picker-empty">Home Assistant 里没有读到可交给小智的设备（灯、开关、空调、门锁、窗帘、播放器等）。</p>;
+  }
+  return <div id="voice-home-picker">
+    <div className="voice-form-actions">
+      <input className="text-input" type="search" value={query} placeholder="搜索设备名称" aria-label="搜索设备"
+        onChange={(event) => setQuery(event.target.value)} />
+      <select className="select-input text-input" value={domain} aria-label="按类型筛选" onChange={(event) => setDomain(event.target.value)}>
+        <option value="">全部类型</option>
+        {domains.map((item) => <option key={item} value={item}>{DOMAIN_LABEL[item] || item}</option>)}
+      </select>
+    </div>
+    <ul className="voice-home-picker-list" style={{ listStyle: "none", margin: "8px 0", padding: 0, maxHeight: 280, overflowY: "auto" }}>
+      {shown.map((item) => {
+        const checked = selectedIds.has(item.entity_id);
+        return <li key={item.entity_id}>
+          <label className="voice-check">
+            <input type="checkbox" checked={checked} disabled={disabled || (!checked && full)}
+              onChange={() => onToggle(item, !checked)} />
+            <span>{item.name || item.entity_id}
+              <small className="voice-muted"> · {DOMAIN_LABEL[item.domain] || item.domain} · {item.entity_id}{RISKY_DOMAINS.has(item.domain) ? " · 高风险，每次都要你批准" : ""}</small>
+            </span>
+          </label>
+        </li>;
+      })}
+    </ul>
+    <p className="voice-muted" role="status">
+      共读到 {choices.length} 台{matched.length !== choices.length ? `，符合筛选 ${matched.length} 台` : ""}
+      {matched.length > shown.length ? `；只显示前 ${shown.length} 台，请用搜索缩小范围` : ""}
+      {full ? `；最多选 ${MAX_ENTITIES} 台` : ""}
+    </p>
+  </div>;
+}
+
 export default function VoiceHomeCard({ active = true }) {
   const [form, setForm] = useState(EMPTY);
-  const [baselineSnap, setBaselineSnap] = useState("");
+  const [baselineForm, setBaselineForm] = useState(null);
+  const [choices, setChoices] = useState(null);
+  const [manualId, setManualId] = useState("");
   const [loaded, setLoaded] = useState(false);
   const [revision, setRevision] = useState(null);
   const [credentialRevision, setCredentialRevision] = useState(null);
@@ -59,6 +128,7 @@ export default function VoiceHomeCard({ active = true }) {
       media: e.media || [],
     })),
   });
+  const baselineSnap = useMemo(() => (baselineForm ? snapForm(baselineForm) : ""), [baselineForm]);
   const isDirty = loaded && ((Boolean(baselineSnap) && snapForm(form) !== baselineSnap) || Boolean(token.trim()));
   useVoiceDirty(isDirty);
 
@@ -72,7 +142,7 @@ export default function VoiceHomeCard({ active = true }) {
       }
       const initial = asForm(data.settings);
       setForm(initial);
-      setBaselineSnap(snapForm(initial));
+      setBaselineForm(initial);
       setRevision(data.revision);
       setCredentialRevision(data.credential_revision);
       setCredentialConfigured(!!data.key_configured);
@@ -80,6 +150,7 @@ export default function VoiceHomeCard({ active = true }) {
       setVoiceReadEnabled(!!data.voice_read_enabled);
       setVoiceControlEnabled(!!data.voice_control_enabled);
       setDiscovery(null);
+      setChoices(null);
       setSyncEnabled(false);
       setLoaded(true);
     }).catch((e) => {
@@ -96,7 +167,7 @@ export default function VoiceHomeCard({ active = true }) {
       if (!Number.isSafeInteger(data.revision) || !data.settings) throw new Error(data.reason || "配置不可读取");
       const next = asForm(data.settings);
       setForm(next);
-      setBaselineSnap(snapForm(next));
+      setBaselineForm(next);
       setRevision(data.revision);
       setCredentialRevision(data.credential_revision);
       setCredentialConfigured(!!data.key_configured);
@@ -104,6 +175,7 @@ export default function VoiceHomeCard({ active = true }) {
       setVoiceReadEnabled(!!data.voice_read_enabled);
       setVoiceControlEnabled(!!data.voice_control_enabled);
       setDiscovery(null);
+      setChoices(null);
       setSyncEnabled(false);
       setLoaded(true);
       setMessage("已重新加载最新白名单；请检查内容后再保存。");
@@ -138,7 +210,7 @@ export default function VoiceHomeCard({ active = true }) {
   };
   const restorePortable = async () => {
     if (!(await showConfirm("恢复会清除本机 Home Assistant 令牌、全部语音家居授权和待审批动作；白名单实体需重新勾选，恢复后必须重新输入令牌。确定继续？", { title: "恢复家居配置？", tone: "warning", danger: true, defaultFocus: "cancel", confirmText: "恢复并撤销令牌" }))) return;
-    setBusy(true);setError("");setMessage("");setSyncEnabled(false);setDiscovery(null);
+    setBusy(true);setError("");setMessage("");setSyncEnabled(false);setDiscovery(null);setChoices(null);
     try {
       if (!Number.isSafeInteger(revision) || !Number.isSafeInteger(credentialRevision))
         throw new Error("请重新加载白名单与令牌版本");
@@ -157,7 +229,7 @@ export default function VoiceHomeCard({ active = true }) {
       setToken("");
       const restored = asForm(status.settings);
       setForm(restored);
-      setBaselineSnap(snapForm(restored));
+      setBaselineForm(restored);
       setMessage("白名单配置已恢复为全部停用；旧令牌和全部家居授权已撤销。请重新输入令牌并逐项核对设备。");
     } catch (e) {
       setCredentialConfigured(false);
@@ -169,29 +241,91 @@ export default function VoiceHomeCard({ active = true }) {
     if (!(await showConfirm("将删除本机保存的 Home Assistant 令牌，已发出的家居审批失效，语音查询与控制权限一并关闭。不能恢复，需要重新填写令牌才能再用。", { title: "撤销令牌？", tone: "warning", danger: true, defaultFocus: "cancel", confirmText: "撤销令牌" }))) return;
     await saveToken("clear");
   };
+  // 写入或撤销令牌；成功返回新的凭据版本，失败抛错。令牌变化会撤销旧授权，所以同时清掉本页的授权显示。
+  const writeToken = async (action, expectedRevision) => {
+    if (!Number.isSafeInteger(expectedRevision)) throw new Error("请重新加载凭据状态");
+    const input = { action, expected_revision: expectedRevision };
+    if (action === "set") input.value = token.trim();
+    const result = await voiceApi.homeTokenSave(input);
+    if (!Number.isSafeInteger(result.credential_revision)) throw new Error("凭据保存回执无效");
+    setRecoveryOnly(false);
+    setCredentialRevision(result.credential_revision);
+    setCredentialConfigured(!!result.key_configured);
+    setVoiceReadEnabled(false);
+    setVoiceControlEnabled(false);
+    setChoices(null);
+    setDiscovery(null);
+    setToken("");
+    return result.credential_revision;
+  };
   const saveToken = async (action) => {
     setBusy(true);
     setSyncEnabled(false);
     setError("");
     setMessage("");
     try {
-      if (!Number.isSafeInteger(credentialRevision)) throw new Error("请重新加载凭据状态");
-      const input = { action, expected_revision: credentialRevision };
-      if (action === "set") input.value = token;
-      const result = await voiceApi.homeTokenSave(input);
-      if (!Number.isSafeInteger(result.credential_revision)) throw new Error("凭据保存回执无效");
-      setRecoveryOnly(false);
-      setCredentialRevision(result.credential_revision);
-      setCredentialConfigured(!!result.key_configured);
-      setVoiceReadEnabled(false);
-      setVoiceControlEnabled(false);
-      setToken("");
+      await writeToken(action, credentialRevision);
       setMessage(action === "clear" ? "Home Assistant 令牌已撤销，旧审批失效；真实控制保持禁用。" : "令牌已保存到独立凭据表；不会回显或写入普通配置。真实控制保持禁用。");
     } catch (e) {
       setToken("");
       setError(e?.code === "home_conflict" ? "凭据版本发生变化，请重新加载。" : e?.message || "令牌操作失败");
     } finally { setBusy(false); }
   };
+
+  // 单一“连接”流程：令牌 → 地址 → 只读读取设备列表。只在用户点击时运行，令牌只经后端使用，页面拿不到。
+  // 令牌或地址变了才会保存（保存会撤销旧授权，与原来分开保存时一致）；白名单只用上次已保存的内容，不夹带未保存的勾选。
+  const connect = async () => {
+    const url = form.base_url.trim();
+    if (!url) { setError("请先填写 Home Assistant 的 HTTPS 地址。"); return; }
+    if (!credentialConfigured && token.trim().length < 20) { setError("请先填写长期访问令牌（在 Home Assistant 个人资料页底部创建）。"); return; }
+    if (token.trim() && token.trim().length < 20) { setError("令牌太短，请重新复制完整的长期访问令牌。"); return; }
+    setBusy(true);
+    setSyncEnabled(false);
+    setError("");
+    setMessage("");
+    setChoices(null);
+    setDiscovery(null);
+    let nextPolicy = revision;
+    let nextCredential = credentialRevision;
+    try {
+      if (!Number.isSafeInteger(nextPolicy)) throw new Error("缺少有效配置版本，请重新加载");
+      if (token.trim()) nextCredential = await writeToken("set", nextCredential);
+      if (url !== (baselineForm?.base_url || "")) {
+        const saved = await voiceApi.homeSave({ settings: settingsOf(baselineForm || EMPTY, url), expected_revision: nextPolicy });
+        if (!Number.isSafeInteger(saved.revision)) throw new Error("保存回执缺少有效版本");
+        nextPolicy = saved.revision;
+        setRevision(saved.revision);
+        const savedForm = asForm(saved.settings);
+        setBaselineForm(savedForm);
+        setVoiceReadEnabled(false);
+        setVoiceControlEnabled(false);
+      }
+      const listed = await voiceApi.homeListEntities();
+      if (!Array.isArray(listed?.entities)) throw new Error("设备列表格式无效");
+      if (listed.policy_revision !== nextPolicy || listed.credential_revision !== nextCredential) {
+        throw new Error("读取期间配置已发生改变，请重新点击连接");
+      }
+      setChoices(listed.entities);
+      setMessage(`已连接，读到 ${listed.entities.length} 台设备。勾选要交给小智的设备后，点“保存所选设备”。`);
+    } catch (e) {
+      setError(e?.code === "home_conflict" ? "配置已在其他窗口更新，请点“重新加载”后再连接。" : e?.message || "连接 Home Assistant 失败");
+    } finally { setBusy(false); }
+  };
+
+  const toggleChoice = (item, checked) => setForm((current) => {
+    const exists = current.entities.some((entity) => entity.entity_id === item.entity_id);
+    if (!checked) {
+      return { ...current, entities: current.entities.filter((entity) => entity.entity_id !== item.entity_id) };
+    }
+    if (exists || current.entities.length >= MAX_ENTITIES) return current;
+    const taken = new Set(current.entities.map((entity) => entity.alias.trim().toLowerCase()));
+    let alias = item.name || item.entity_id.split(".")[1].replace(/_/g, " ");
+    if (taken.has(alias.toLowerCase())) alias = `${alias}（${item.entity_id}）`;
+    return {
+      ...current,
+      entities: [...current.entities, { entity_id: item.entity_id, alias, enabled: true, policy: "ask", media: [] }],
+    };
+  });
 
   const revokeReadAccess = async () => {
     if (!(await showConfirm("撤销后，小智不能再查询白名单里的设备状态。可以随时重新允许，不影响已保存的令牌和白名单。", { title: "撤销查询权限？", tone: "warning", danger: true, defaultFocus: "cancel", confirmText: "撤销查询权限" }))) return;
@@ -291,14 +425,14 @@ export default function VoiceHomeCard({ active = true }) {
     entities: current.entities.map((entity, i) => i === index ? { ...entity, ...patch } : entity),
   }));
 
-  const add = () => setForm((current) => current.entities.length >= 128
-    ? current
-    : {
-      ...current,
-      entities: [...current.entities, {
-        entity_id: "", alias: "", enabled: false, policy: "ask", media: [],
-      }],
-    });
+  // 高级：读取不到时手动补一个设备 ID，走与勾选相同的路径；是否合规仍由后端保存时校验
+  const addManual = () => {
+    const id = manualId.trim();
+    if (!/^[a-z_]+\.[A-Za-z0-9_-]+$/.test(id)) { setError("设备 ID 形如 light.desk（小写类型、点、名称）。"); return; }
+    setError("");
+    toggleChoice({ entity_id: id, name: "" }, true);
+    setManualId("");
+  };
 
   const remove = (index) => setForm((current) => ({
     ...current, entities: current.entities.filter((_, i) => i !== index),
@@ -309,24 +443,14 @@ export default function VoiceHomeCard({ active = true }) {
     setError("");
     setMessage("");
     try {
-      const settings = {
-        enabled: false,
-        base_url: form.base_url.trim(),
-        entities: form.entities.map((entity) => ({
-          entity_id: entity.entity_id.trim(),
-          alias: entity.alias.trim(),
-          enabled: entity.enabled,
-          policy: "ask",
-          media: entity.media || [],
-        })),
-      };
+      const settings = settingsOf(form, form.base_url.trim());
       if (!Number.isSafeInteger(revision)) throw new Error("缺少有效配置版本，请重新加载");
       const result = await voiceApi.homeSave({ settings, expected_revision: revision });
       if (!Number.isSafeInteger(result.revision)) throw new Error("保存回执缺少有效版本");
       setRevision(result.revision);
       const savedForm = asForm(result.settings);
       setForm(savedForm);
-      setBaselineSnap(snapForm(savedForm));
+      setBaselineForm(savedForm);
       setDiscovery(null);
       setSyncEnabled(false);
       setMessage("白名单已保存。白名单或令牌变化会撤销旧授权；继续使用前请重新确认。");
@@ -337,83 +461,93 @@ export default function VoiceHomeCard({ active = true }) {
     }
   };
 
+  const selectedIds = new Set(form.entities.map((entity) => entity.entity_id));
+  const connected = credentialConfigured && Boolean(baselineForm?.base_url);
   return (
     <section className="voice-card" aria-label="Home Assistant 离线白名单">
       <h3>连接 Home Assistant</h3>
-      <p>先设置 HTTPS 地址与令牌，再选择能交给小智的设备。语音控制需要你明确开启，每次动作仍须在本机批准。</p>
+      <p>填好令牌和地址，点“连接并读取设备”，再勾选要交给小智的设备。语音控制需要你明确开启，每次动作仍须在本机批准。</p>
       {recoveryOnly && <p role="alert">检测到旧 HA 令牌密文无法由当前系统账户解密。设备查询和控制均已禁用。请先使用下方安全配置备份恢复（会撤销旧密文与授权），或重新设置长期访问令牌；不能继续使用旧审批。</p>}
-      <details className="voice-private-more" open={!credentialConfigured}>
-        <summary>访问令牌：{credentialConfigured ? "已设置（更换或撤销）" : "未设置（需要填写）"}</summary>
-        <p>令牌只保存在本机，不会回显。更改令牌会撤销现有授权。</p>
-        <label><span>长期访问令牌（不会自动连接家居）</span>
+      <div className="voice-form-group">
+        <p role="status" id="voice-home-connection-state">{connected ? "已设置令牌和地址" : credentialConfigured ? "令牌已设置，还没填地址" : "还没连接"}</p>
+        <label><span>长期访问令牌{credentialConfigured ? "（已设置；留空表示不更换）" : ""}</span>
           <input className="text-input" type="password" value={token} disabled={!loaded || busy} autoComplete="new-password"
-            onChange={(event) => setToken(event.target.value)} placeholder="输入新令牌以替换" />
+            onChange={(event) => setToken(event.target.value)} placeholder={credentialConfigured ? "不更换就留空" : "粘贴长期访问令牌"} />
+        </label>
+        <label>
+          <span>Home Assistant HTTPS 地址</span>
+          <input className="text-input" value={form.base_url} disabled={!loaded || busy} autoComplete="off"
+            placeholder="https://ha.example.test:8123/"
+            onChange={(event) => setForm((current) => ({
+              ...current, base_url: event.target.value,
+            }))} />
         </label>
         <div className="voice-form-actions">
-          <button type="button" className="btn btn-primary" disabled={!loaded || busy || token.length < 20} onClick={() => saveToken("set")}>保存 / 更换令牌</button>
+          <button type="button" className="btn btn-primary" id="voice-home-connect" disabled={!loaded || busy}
+            onClick={connect}>{busy ? "正在连接…" : "连接并读取设备"}</button>
           {credentialConfigured && <button type="button" className="btn btn-ghost" disabled={!loaded || busy} onClick={revokeToken}>撤销令牌</button>}
         </div>
-      </details>
-
-      <label className="voice-form-group">
-        <span>Home Assistant HTTPS 地址（保存后可手动只读同步）</span>
-        <input className="text-input" value={form.base_url} disabled={!loaded || busy} autoComplete="off"
-          placeholder="https://ha.example.test:8123/"
-          onChange={(event) => setForm((current) => ({
-            ...current, base_url: event.target.value,
-          }))} />
-      </label>
-      <div className="voice-form-actions"><button type="button" className="btn btn-primary" disabled={!loaded || busy}
-        onClick={save}>{busy ? "正在保存…" : "保存地址与设备设置"}</button></div>
+        <p className="voice-muted">令牌只保存在本机，不会回显。点连接才会读取一次设备列表（只读，不控制任何设备）；更换令牌或地址会撤销现有授权。</p>
+      </div>
       {message && <p role="status">{message}</p>}
       {error && <p role="alert">{error}</p>}
-      <details className="voice-private-more" open={voiceControlEnabled}>
-        <summary>选择设备并开启控制</summary>
+      <details className="voice-private-more" open={Boolean(choices) || form.entities.length > 0 || voiceControlEnabled}>
+        <summary>选择设备并开启控制{form.entities.length ? `（已选 ${form.entities.length} 台）` : ""}</summary>
         <p>只允许所选设备；每次操作仍须在本机批准。请先用无害设备试用。</p>
-      {form.entities.map((entity, index) => (
-        <div className="voice-form-group" key={index}>
-          <label>
-            <span>实体 ID</span>
-            <input className="text-input" value={entity.entity_id} disabled={!loaded || busy}
-              placeholder="例如 light.desk"
-              onChange={(event) => update(index, { entity_id: event.target.value })} />
-          </label>
-          <label>
-            <span>语音别名</span>
-            <input className="text-input" value={entity.alias} disabled={!loaded || busy}
-              placeholder="例如 书桌灯"
-              onChange={(event) => update(index, { alias: event.target.value })} />
-          </label>
-          <label className="voice-check">
-            <input type="checkbox" checked={entity.enabled} disabled={!loaded || busy}
-              onChange={(event) => update(index, { enabled: event.target.checked })} />
-            <span>加入语音实体白名单（动作仍需逐次审批）</span>
-          </label>
-          {entity.entity_id.startsWith("media_player.") && <label>
-            <span>本地音乐白名单，每行 library_ID|music 或 library_ID|playlist</span>
-            <textarea
-              className="text-input"
-              value={entity.media_text ?? (entity.media || []).map((m) => `${m.id}|${m.media_type}`).join("\n")}
-              disabled={!loaded || busy}
-              onChange={(event) => {
-                const raw = event.target.value;
-                update(index, { media_text: raw, media: parseMediaLines(raw) });
-              }}
-            />
-          </label>}
-          <button type="button" className="btn btn-ghost" disabled={!loaded || busy}
-            onClick={() => remove(index)}>移除该项</button>
+        {choices
+          ? <EntityPicker choices={choices} selectedIds={selectedIds} disabled={!loaded || busy}
+            full={form.entities.length >= MAX_ENTITIES} onToggle={toggleChoice} />
+          : <p className="voice-muted" id="voice-home-picker-hint">连接成功后，这里会列出 Home Assistant 里的设备供你勾选。</p>}
+        {form.entities.length > 0 && <h4>已选设备</h4>}
+        {form.entities.map((entity, index) => (
+          <div className="voice-form-group" key={entity.entity_id}>
+            <p><strong>{entity.entity_id}</strong></p>
+            <label>
+              <span>语音别名（对小智说这个名字）</span>
+              <input className="text-input" value={entity.alias} disabled={!loaded || busy}
+                placeholder="例如 书桌灯"
+                onChange={(event) => update(index, { alias: event.target.value })} />
+            </label>
+            <label className="voice-check">
+              <input type="checkbox" checked={entity.enabled} disabled={!loaded || busy}
+                onChange={(event) => update(index, { enabled: event.target.checked })} />
+              <span>允许小智使用这台设备（动作仍需逐次审批）</span>
+            </label>
+            {entity.entity_id.startsWith("media_player.") && <label>
+              <span>本地音乐白名单，每行 library_ID|music 或 library_ID|playlist</span>
+              <textarea
+                className="text-input"
+                value={entity.media_text ?? (entity.media || []).map((m) => `${m.id}|${m.media_type}`).join("\n")}
+                disabled={!loaded || busy}
+                onChange={(event) => {
+                  const raw = event.target.value;
+                  update(index, { media_text: raw, media: parseMediaLines(raw) });
+                }}
+              />
+            </label>}
+            <button type="button" className="btn btn-ghost" disabled={!loaded || busy}
+              onClick={() => remove(index)}>移除该项</button>
+          </div>
+        ))}
+        <div className="voice-form-actions">
+          <button type="button" className="btn btn-primary" id="voice-home-save-entities" disabled={!loaded || busy}
+            onClick={save}>{busy ? "正在保存…" : "保存所选设备"}</button>
+          <button type="button" className="btn btn-ghost" disabled={busy} onClick={reload}>重新加载设备设置</button>
         </div>
-      ))}
-      <div className="voice-form-actions">
-        <button type="button" className="btn btn-ghost" disabled={!loaded || busy || form.entities.length >= 128}
-          onClick={add}>添加白名单实体</button>
-        <button type="button" className="btn btn-ghost" disabled={busy} onClick={reload}>重新加载设备设置</button>
-      </div>
-      <p>更改设备或令牌会撤销旧审批；结果未知时不会自动重发。尚未用真实 Home Assistant 验收。</p>
-      <button type="button" className="btn btn-primary" disabled={!loaded || busy} onClick={() => controlConsent(!voiceControlEnabled)} id="voice-home-control-consent">
-        {voiceControlEnabled ? "关闭家居语音控制" : "开启家居语音控制"}
-      </button>
+        <details className="voice-private-more" id="voice-home-manual">
+          <summary>高级：手动输入设备 ID</summary>
+          <p className="voice-muted">读取不到想要的设备时，可以手动补一个，形如 light.desk。</p>
+          <div className="voice-form-actions">
+            <input className="text-input" value={manualId} disabled={!loaded || busy} placeholder="例如 light.desk"
+              aria-label="设备 ID" onChange={(event) => setManualId(event.target.value)} />
+            <button type="button" className="btn btn-ghost" disabled={!loaded || busy || !manualId.trim() || form.entities.length >= MAX_ENTITIES}
+              onClick={addManual}>添加到已选设备</button>
+          </div>
+        </details>
+        <p>更改设备或令牌会撤销旧审批；结果未知时不会自动重发。尚未用真实 Home Assistant 验收。</p>
+        <button type="button" className="btn btn-primary" disabled={!loaded || busy} onClick={() => controlConsent(!voiceControlEnabled)} id="voice-home-control-consent">
+          {voiceControlEnabled ? "关闭家居语音控制" : "开启家居语音控制"}
+        </button>
       </details>
       <details className="voice-private-more" open={recoveryOnly}>
         <summary>其他管理（备份、只读同步）</summary>

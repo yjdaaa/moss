@@ -1,0 +1,133 @@
+// Actual React VoiceHomeCard with a fake native bridge. No Home Assistant, token or device is touched.
+import assert from 'node:assert/strict';
+import { createServer } from 'vite';
+import { chromium } from 'playwright';
+import os from 'node:os';
+import path from 'node:path';
+import { randomUUID } from 'node:crypto';
+
+const server = await createServer({
+  cacheDir: path.join(os.tmpdir(), 'moss-home-render-' + randomUUID()),
+  optimizeDeps: { entries: [], include: ['react', 'react-dom/client'] },
+  server: { host: '127.0.0.1', port: 0 },
+  logLevel: 'error',
+  plugins: [{
+    name: 'home-fixture',
+    configureServer(vite) {
+      vite.middlewares.use(async (req, res, next) => {
+        if (req.url !== '/__home_fixture.html') { next(); return; }
+        res.setHeader('Content-Type', 'text/html');
+        res.end(await vite.transformIndexHtml('/__home_fixture.html', '<html><meta charset="utf-8"><div id="root"></div><script type="module">import React from "react";import {createRoot} from "react-dom/client";import Card from "/src/components/VoiceHomeCard.jsx";import "/src/styles.css";createRoot(document.getElementById("root")).render(React.createElement(Card));</script></html>'));
+      });
+    },
+  }],
+});
+await server.listen();
+const browser = await chromium.launch({ headless: true, channel: process.env.PLAYWRIGHT_CHANNEL || (process.platform === 'win32' ? 'msedge' : undefined) });
+const TOKEN = 'fake-long-lived-token-for-ui-test-0001';
+try {
+  const page = await browser.newPage({ viewport: { width: 1100, height: 900 } });
+  const errors = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  page.on('dialog', (dialog) => dialog.accept());
+  await page.addInitScript(() => {
+    window.__calls = [];
+    let policy = 1, credential = 1, configured = false;
+    let settings = { enabled: false, base_url: '', entities: [] };
+    const status = () => ({ revision: policy, credential_revision: credential, settings, key_configured: configured, voice_read_enabled: false, voice_control_enabled: false, recovery_only: false });
+    window.__failList = false;
+    window.__TAURI__ = { core: { invoke: async (command, args = {}) => {
+      const input = args.input;
+      window.__calls.push({ command, input: input === undefined ? undefined : JSON.parse(JSON.stringify(input)) });
+      if (command === 'voice_home_status') return status();
+      if (command === 'voice_home_token_save') { credential += 1; configured = input.action === 'set'; return { credential_revision: credential, key_configured: configured }; }
+      if (command === 'voice_home_save') { policy += 1; settings = input.settings; return { revision: policy, settings }; }
+      if (command === 'voice_home_discover') {
+        if (input?.scope !== 'entities') throw Error('whitelist discover not expected here');
+        if (window.__failList) throw { message: 'Home Assistant 拒绝访问，请检查令牌', code: 'home_unauthorized' };
+        return { policy_revision: policy, credential_revision: credential, entities: [
+          { entity_id: 'light.desk', name: '书桌灯', domain: 'light' },
+          { entity_id: 'light.hall', name: '玄关灯', domain: 'light' },
+          { entity_id: 'lock.front', name: '前门锁', domain: 'lock' },
+          { entity_id: 'switch.fan', name: '', domain: 'switch' },
+        ] };
+      }
+      throw Error('Unexpected command ' + command);
+    } } };
+  });
+  await page.goto(server.resolvedUrls.local[0] + '__home_fixture.html');
+  await page.getByRole('heading', { name: '连接 Home Assistant', exact: true }).waitFor();
+  await page.locator('#voice-home-connect').waitFor();
+  await page.waitForFunction(() => window.__calls.some((c) => c.command === 'voice_home_status'));
+
+  // 读设备列表只在点击时发生：加载、输入期间都不会调用
+  assert.equal(await page.evaluate(() => window.__calls.filter((c) => c.command === 'voice_home_discover').length), 0, '页面加载不读设备列表');
+  await page.locator('#voice-home-picker-hint').waitFor({ state: 'attached' });
+
+  // 没填地址 / 令牌时不发任何请求，并说清缺什么
+  await page.locator('#voice-home-connect').click();
+  await page.getByRole('alert').filter({ hasText: '请先填写 Home Assistant 的 HTTPS 地址' }).waitFor();
+  await page.getByPlaceholder('https://ha.example.test:8123/').fill('https://ha.example.test:8123/');
+  await page.locator('#voice-home-connect').click();
+  await page.getByRole('alert').filter({ hasText: '请先填写长期访问令牌' }).waitFor();
+  assert.equal(await page.evaluate(() => window.__calls.filter((c) => c.command !== 'voice_home_status').length), 0, '校验不过不调用后端');
+
+  // 读取失败：错误显示出来，不显示列表
+  await page.evaluate(() => { window.__failList = true; });
+  await page.getByPlaceholder('粘贴长期访问令牌').fill(TOKEN);
+  await page.locator('#voice-home-connect').click();
+  await page.getByRole('alert').filter({ hasText: 'Home Assistant 拒绝访问' }).waitFor();
+  assert.equal(await page.locator('#voice-home-picker').count(), 0);
+  // 单一连接流程的顺序：先写令牌，再写地址，最后才读列表
+  assert.deepEqual(await page.evaluate(() => window.__calls.filter((c) => c.command !== 'voice_home_status').map((c) => c.command)),
+    ['voice_home_token_save', 'voice_home_save', 'voice_home_discover']);
+  assert.deepEqual(await page.evaluate(() => window.__calls.find((c) => c.command === 'voice_home_save').input.settings.entities), [], '连接时只存地址，不夹带未保存的勾选');
+  await page.evaluate(() => { window.__failList = false; window.__calls.length = 0; });
+
+  // 令牌已在上一步保存（凭据版本变了），这次只读列表；再点一次连接，令牌框已清空，不会重复保存令牌
+  await page.locator('#voice-home-connect').click();
+  await page.locator('#voice-home-picker').waitFor();
+  const second = await page.evaluate(() => window.__calls.map((c) => c.command));
+  assert.deepEqual(second, ['voice_home_discover'], '令牌与地址都没变时只读一次列表');
+
+  // 勾选
+  assert.equal(await page.locator('#voice-home-picker li').count(), 4);
+  await page.getByLabel('搜索设备').fill('灯');
+  assert.equal(await page.locator('#voice-home-picker li').count(), 2, '搜索按名称过滤');
+  await page.getByLabel('搜索设备').fill('');
+  await page.getByLabel('按类型筛选').selectOption('lock');
+  assert.equal(await page.locator('#voice-home-picker li').count(), 1);
+  assert.match(await page.locator('#voice-home-picker li').innerText(), /高风险，每次都要你批准/, '门锁标出高风险');
+  await page.getByLabel('按类型筛选').selectOption('');
+  await page.getByRole('checkbox', { name: /书桌灯/ }).check();
+  await page.getByRole('checkbox', { name: /switch\.fan/ }).check();
+  assert.equal(await page.getByLabel('语音别名（对小智说这个名字）').first().inputValue(), '书桌灯');
+  assert.equal(await page.getByLabel('语音别名（对小智说这个名字）').nth(1).inputValue(), 'fan', '没有显示名时用实体名兜底');
+  // 勾选只改草稿，没点保存前不落盘
+  assert.equal(await page.evaluate(() => window.__calls.filter((c) => c.command === 'voice_home_save').length), 0);
+  // 手动输入收在“高级”里，作为兜底
+  assert.equal(await page.locator('#voice-home-manual').evaluate((el) => el.open), false, '手动输入默认折叠');
+  await page.locator('#voice-home-manual > summary').click();
+  await page.getByLabel('设备 ID').fill('not an id');
+  await page.getByRole('button', { name: '添加到已选设备' }).click();
+  await page.getByRole('alert').filter({ hasText: '设备 ID 形如' }).waitFor();
+  await page.getByLabel('设备 ID').fill('cover.curtain');
+  await page.getByRole('button', { name: '添加到已选设备' }).click();
+  await page.getByText('cover.curtain', { exact: true }).waitFor();
+  await page.getByRole('button', { name: '保存所选设备' }).click();
+  await page.waitForFunction(() => window.__calls.some((c) => c.command === 'voice_home_save'));
+  const saved = await page.evaluate(() => window.__calls.find((c) => c.command === 'voice_home_save').input);
+  assert.equal(saved.settings.base_url, 'https://ha.example.test:8123/');
+  assert.deepEqual(saved.settings.entities.map((e) => [e.entity_id, e.alias, e.enabled, e.policy]), [
+    ['light.desk', '书桌灯', true, 'ask'], ['switch.fan', 'fan', true, 'ask'], ['cover.curtain', 'curtain', true, 'ask'],
+  ]);
+  assert.equal(saved.settings.enabled, false, '保存白名单不会启用真实控制');
+  // 令牌只经后端：页面文字、输入框值里都没有令牌
+  assert.equal((await page.content()).includes(TOKEN), false, '页面里不出现令牌');
+  const discoverCalls = await page.evaluate(() => window.__calls.filter((c) => c.command === 'voice_home_discover'));
+  assert.ok(discoverCalls.every((c) => JSON.stringify(c.input) === '{"scope":"entities"}'), '读取设备列表只带 scope，不带令牌或地址');
+  assert.equal(await page.locator('#voice-home-control-consent').innerText(), '开启家居语音控制', '开启控制仍是单独一步');
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true, '桌面宽度无横向溢出');
+  assert.equal(errors.length, 0, errors.join('\n'));
+  console.log('Home card: click-only entity list, single connect flow, checkbox picker with search/domain filter, manual fallback, token never in page PASS');
+} finally { await browser.close(); await server.close(); }

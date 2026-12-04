@@ -2,12 +2,25 @@ import React, { useEffect, useState, useRef } from "react";
 import { voiceApi } from "../voiceApi.js";
 import { showConfirm } from "../appDialog.js";
 import { speakerCalibrationView } from "../voiceState.js";
+import { VOICE_MEMORY_CHANGED_EVENT, gotoMemoryCard } from "../voiceContextState.js";
+
+const MEMORY_POLL_MS = 8000;
 
 export default function VoiceSpeakerCard({ active = true }) {
   const [data,setData]=useState(null),[error,setError]=useState(""),[pollError,setPollError]=useState(""),[busy,setBusy]=useState(false);
   const [name,setName]=useState(""),[session,setSession]=useState("");
   const [drafts,setDrafts]=useState({});
+  // 「让小智记住我的习惯」是否已开：null = 读不到，不据此拦人
+  const [memoryOn,setMemoryOn]=useState(null);
   const epoch=useRef(0),mutating=useRef(false);
+  useEffect(()=>{
+    if(!active)return undefined;
+    let live=true;
+    const load=async()=>{if(document.hidden)return;try{const next=await voiceApi.contextManage({action:"status"});if(live)setMemoryOn(Boolean(next?.retrieval&&next?.extraction));}catch{if(live)setMemoryOn(null);}};
+    void load();const timer=setInterval(load,MEMORY_POLL_MS);
+    window.addEventListener(VOICE_MEMORY_CHANGED_EVENT,load);
+    return()=>{live=false;clearInterval(timer);window.removeEventListener(VOICE_MEMORY_CHANGED_EVENT,load);};
+  },[active]);
   useEffect(()=>{
     if(!active)return undefined;
     let live=true,pending=false;
@@ -28,6 +41,12 @@ export default function VoiceSpeakerCard({ active = true }) {
     setSession(reconnected ? JSON.stringify([reconnected.device_id, reconnected.session_id]) : "");
   }, [data?.sessions, session]);
   const calibration=speakerCalibrationView(data);
+  const memoryOff=memoryOn===false;
+  // 记忆总开关关着且“按人记忆”也没开：不给一个开了也基本没用的开关，改成跳转；已经开着的仍要能关
+  const needMemory=memoryOff&&!data?.personal_memory_enabled;
+  // 少于 2 人没法标定：整块标定先收起，只留一句提示
+  const enrolledCount=Array.isArray(data?.speakers)?data.speakers.length:0;
+  const needSecondPerson=enrolledCount<2&&calibration.state==="none";
   const selectedSession=()=>data?.sessions?.find(row=>JSON.stringify([row.device_id,row.session_id])===session);
   const activeTarget=selectedSession();
   const beginTest=async(row)=>{
@@ -46,13 +65,16 @@ export default function VoiceSpeakerCard({ active = true }) {
   };
   return <section className="voice-card voice-speaker-card">
     <h2>声纹登记</h2>
-    <label className="voice-check"><input type="checkbox" checked={!!data?.personal_memory_enabled} disabled={busy||!data?.recognition_enabled} onChange={async e=>{
-      const enabled=e.target.checked;
-      if(enabled&&!await showConfirm("开启后只按当前句识别到的人读取或总结个人记忆；未知身份不回退到共享设备摘要。总结会使用当前大模型，云模型会收到筛选后的对话文字。声纹不能代替任何设备审批。",{title:"开启按人记忆？",confirmText:"开启"}))return;
-      await act({action:"personal_mode",enabled,confirmed:true});
-    }}/><span>按人使用对话记忆（完成下方简易标定后可开启）</span></label>
-    <p>声纹仅用于区分个人记忆，不能授权加工或家居动作；完成下方标定并开启前不会生效。</p>
-    <p>请先在“模型 → 本地模型”下载 CampPlus 声纹模型并启动内置语音服务。每人说三段不同句子，避开多人同时说话与明显噪声；删除声纹会一并删除其个人摘要。</p>
+    <p>声纹只用来区分是谁在说话，让每个人的记忆各记各的；不能授权加工或家居动作，开启前不会生效。</p>
+    <p className="voice-muted" id="voice-speaker-prereq">开启“按人记忆”前需要：① 在「记忆」里打开“让小智记住我的习惯”；② 登记 2 人以上并完成标定；③ 已在“模型 → 本地模型”下载 CampPlus 声纹模型。每人说三段不同句子，避开多人同时说话与噪声；删除声纹会一并删除其个人摘要。</p>
+    {needMemory
+      ?<p className="voice-hint voice-hint--warn" role="status" id="voice-speaker-memory-needed">“让小智记住我的习惯”还没打开，按人记忆暂时没法用。 <button type="button" className="btn btn-ghost voice-inline-btn" id="voice-speaker-goto-memory" onClick={gotoMemoryCard}>去「记忆」打开</button></p>
+      :<label className="voice-check"><input type="checkbox" checked={!!data?.personal_memory_enabled} disabled={busy||!data?.recognition_enabled} onChange={async e=>{
+        const enabled=e.target.checked;
+        if(enabled&&!await showConfirm("开启后只按当前句识别到的人读取或总结个人记忆；未知身份不回退到共享设备摘要。总结会使用当前大模型，云模型会收到筛选后的对话文字。声纹不能代替任何设备审批。",{title:"开启按人记忆？",confirmText:"开启"}))return;
+        await act({action:"personal_mode",enabled,confirmed:true});
+      }}/><span>按人使用对话记忆{data?.recognition_enabled?"":"（先登记 2 人并标定后才能开）"}</span></label>}
+    {memoryOff&&data?.personal_memory_enabled&&<p className="voice-hint voice-hint--warn" role="status" id="voice-speaker-memory-off-note">“让小智记住我的习惯”现在是关的：个人偏好和习惯不会按人记。 <button type="button" className="btn btn-ghost voice-inline-btn" onClick={gotoMemoryCard}>去「记忆」打开</button></p>}
     {data?.warning&&<p className="voice-hint voice-hint--warn" role="status">{data.warning}</p>}
     {error&&<p role="alert">{error}</p>}
     {pollError&&<p role="alert">状态刷新失败：{pollError}</p>}
@@ -65,7 +87,9 @@ export default function VoiceSpeakerCard({ active = true }) {
     <button type="button" className="btn btn-ghost" disabled={busy||!activeTarget||!name.trim()||data?.enrollment?.active} onClick={begin}>开始三段登记</button>
     <p role="status">{data?.enrollment?.message||"正在加载"} · {data?.enrollment?.collected||0}/3{data?.enrollment?.processing?" · 计算中":""}</p>
     {data?.enrollment?.active&&<button type="button" className="btn btn-ghost" disabled={busy} onClick={()=>act({action:"cancel"})}>取消并丢弃片段</button>}
-    <div className="voice-form-group" id="voice-speaker-calibration">
+    {needSecondPerson
+      ?<p className="voice-muted" id="voice-speaker-calibration-note">登记两个人以上后才需要标定。</p>
+      :<div className="voice-form-group" id="voice-speaker-calibration">
       <h3>简易标定（开启身份识别前必须完成）</h3>
       <p role="status">{calibration.status}</p>
       <p>步骤：至少登记 2 人 → 选上方设备，为每人点“录测试音”各说三段新句子 → 点“计算阈值并自检”。增删或重新登记后需重新标定。</p>
@@ -75,10 +99,11 @@ export default function VoiceSpeakerCard({ active = true }) {
         if(await showConfirm("清除标定后身份识别与按人记忆立即停用，需要重新标定。",{title:"清除标定",danger:true,confirmText:"清除"}))await act({action:"reset_calibration",confirmed:true});
       }}>清除标定</button>}
     </div>
+    }
     {data?.speakers?.map(row=><div className="voice-form-group" key={row.id}>
       <h3>{row.name} · {row.dimension}维</h3>
-      <p className="voice-muted">标定测试音 {calibration.counts[row.id]||0}/3</p>
-      <button type="button" className="btn btn-ghost" disabled={busy||!activeTarget||data?.enrollment?.active} onClick={()=>beginTest(row)}>录测试音</button>
+      {!needSecondPerson&&<><p className="voice-muted">标定测试音 {calibration.counts[row.id]||0}/3</p>
+      <button type="button" className="btn btn-ghost" disabled={busy||!activeTarget||data?.enrollment?.active} onClick={()=>beginTest(row)}>录测试音</button></>}
       <label className="voice-person-summary">个人摘要 <textarea className="text-input" rows={3} maxLength={1500} value={drafts[row.id]?.text??row.memory_summary??""} disabled={busy} onChange={e=>setDrafts(old=>({...old,[row.id]:{text:e.target.value,revision:old[row.id]?.revision??row.memory_revision}}))}/></label>
       {drafts[row.id]&&drafts[row.id].revision!==row.memory_revision&&<p role="status">个人摘要已被其他操作更新。你的草稿仍保留；请核对后重新编辑。</p>}
       {drafts[row.id]&&<button className="btn btn-ghost" type="button" disabled={busy} onClick={()=>setDrafts(old=>{const next={...old};delete next[row.id];return next;})}>丢弃草稿并加载最新摘要</button>}

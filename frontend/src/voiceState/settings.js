@@ -267,14 +267,16 @@ export const EXPERIENCE_KEYS = [
   "asr_homophone_fix",
   "custom_asr_corrections",
   "custom_tts_readings",
-  "jev_unfinished_hold",
-  "jev_fast_route",
-  "jev_tool_prune",
-  "jev_memory_filter",
   "barge_in",
   "barge_in_ms",
   "custom_hotwords",
 ];
+
+/**
+ * Jev 细项（n213 ④：并进“模型”标签的 Jev 组，勾选即生效，不再随对话体验保存）。
+ * “快捷查询”`read_only_shortcuts` 仍在对话体验，口语快答只在它开着时有用。
+ */
+export const JEV_DETAIL_KEYS = ["jev_unfinished_hold", "jev_fast_route", "jev_tool_prune", "jev_memory_filter"];
 
 /** 只取草稿中本组字段，其余用已保存的值，避免保存一组时顺带提交另一组未保存的改动。 */
 export function mergeGroup(baseline, draft, keys) {

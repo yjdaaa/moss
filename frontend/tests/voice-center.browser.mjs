@@ -186,6 +186,8 @@ try {
       warning: "本地音乐目录当前不可用（换电脑或移动盘拔出时请重新选择音乐文件夹），本次启动已跳过本地音乐",
     }),
     voice_vision_status: () => structuredClone(state.vision),
+    // 看图测试按已保存的设置发起（不接收草稿）：模拟一次通过
+    voice_vision_test: () => ({ ok: true, elapsed_ms: 120, preview: "一张程序生成的测试小图" }),
     voice_vision_save: ({ input }) => {
       const profiles = Array.isArray(state.vision.profiles) ? structuredClone(state.vision.profiles) : [];
       if (input.delete_profile_id) {
@@ -1055,6 +1057,11 @@ try {
     const header = page.locator(`#voice-group-${id} > .voice-group-h`);
     if ((await header.getAttribute("aria-expanded")) !== "true") await header.click();
   };
+  // n213 ⑤：次要字段收在“高级”折叠里（云端供应商 / 本地模型 / 对话体验 / Jev 共用 AdvancedFold）；测试里需要时先展开
+  const openFold = async (id) => {
+    const fold = page.locator(`#${id}`);
+    if (!(await fold.evaluate((el) => el.open))) await fold.locator("> summary").click();
+  };
   const shot = async (name, options = {}) => {
     if (writeBaseline) await page.screenshot({ path: path.join(baselineDir, `${name}.png`), ...options });
   };
@@ -1156,6 +1163,10 @@ try {
   assert.equal(await page.locator("#voice-tools-full-switch").count(), 0, "不再显示完整工具（高级）开关");
   assert.equal(await page.locator("#voice-tools-group-advanced").count(), 0, "不再显示高级重复工具分组");
   assert.equal(await page.locator("#voice-tool-prompts").count(), 0, "不再显示面向开发者的施工提示词折叠块");
+  // n213：第三方 MCP 与本机代理默认收在“开发者”下，展开后才看得到
+  assert.equal(await page.locator("#voice-group-developer > .voice-group-h").getAttribute("aria-expanded"), "false", "开发者默认折叠");
+  assert.equal(await page.locator("#voice-group-mcp").isVisible(), false, "开发者折叠时看不到第三方 MCP");
+  await openGroup("developer");
   assert.match(await page.locator("#voice-group-mcp > .voice-group-h").innerText(), /第三方 MCP 工具/, "外部工具仍叫第三方 MCP 工具，和内置工具区分开");
   await openGroup("mcp");
   assert.ok(await page.locator("#voice-mcp-card").getByText(/MOSS 内置工具/).isVisible(), "MCP 卡说明与内置工具的区别");
@@ -1244,9 +1255,9 @@ try {
   await page.locator("#voice-builtin-model-key-llm").fill("fake-llm-key");
   await page.locator("#voice-builtin-model-name-llm").fill("fake-model");
   await page.locator("#voice-builtin-model-fetch-llm").click();
-  // n213：改过的表单只给「测试并保存」，单独的「测试连接」要等内容没改时才出现
+  // n213：改过的表单只给「测试并使用」，单独的「测试连接」要等内容没改时才出现
   assert.equal(await page.locator("#voice-builtin-model-test-llm").count(), 0, "表单改过时不并排摆单独的测试按钮");
-  await page.locator("#voice-builtin-model-test-and-save-llm").click();
+  await page.locator("#voice-builtin-model-test-and-use-llm").click();
   await page.locator("#voice-group-builtin-model-llm [role=status]").filter({ hasText: "已保存大模型设置" }).waitFor();
   await page.locator("#voice-builtin-model-test-llm").waitFor();
   assert.equal(
@@ -1258,10 +1269,11 @@ try {
   await page.locator("#voice-builtin-model-key-llm").fill("fake-llm-key");
   await page.locator("#voice-builtin-model-name-llm").fill("fake-model");
   assert.equal(await llmSave.count(), 0, "需测云端接口未测试前合并主按钮，不并排摆置灰保存按钮");
-  assert.equal(await page.locator("#voice-builtin-model-test-and-save-llm").isDisabled(), false, "主按钮直接展示可点击的测试并保存");
-  // n213：改过的表单只给「测试并保存」，单独的「测试连接」要等内容没改时才出现
+  assert.equal(await page.locator("#voice-builtin-model-test-and-use-llm").isDisabled(), false, "主按钮直接展示可点击的测试并使用");
+  assert.equal(await page.locator("#voice-builtin-model-test-and-use-llm").innerText(), "测试并使用", "主按钮就叫「测试并使用」");
+  // n213：改过的表单只给「测试并使用」，单独的「测试连接」要等内容没改时才出现
   assert.equal(await page.locator("#voice-builtin-model-test-llm").count(), 0, "表单改过时不并排摆单独的测试按钮");
-  await page.locator("#voice-builtin-model-test-and-save-llm").click();
+  await page.locator("#voice-builtin-model-test-and-use-llm").click();
   await page.locator("#voice-group-builtin-model-llm [role=status]").filter({ hasText: "已保存大模型设置" }).waitFor();
   await page.locator("#voice-builtin-model-test-llm").waitFor();
   assert.deepEqual(Object.keys(last("voice_builtin_models_save").args.input), ["llm"]);
@@ -1299,6 +1311,8 @@ try {
   assert.equal(await page.locator("#voice-builtin-model-kind-tts").inputValue(), "dashscope", "一键切换为千问 / 百炼原生流式接口");
   assert.equal(await page.locator("#voice-builtin-model-name-tts").inputValue(), "qwen-audio-3.1-tts-flash");
   assert.equal(await page.locator("#voice-builtin-model-voice-tts").inputValue(), "longanhuan_v3.1");
+  // 切到千问后与预设默认一致，“高级”随之收起；接口地址说明与克隆上传都在里面
+  await openFold("voice-builtin-advanced-tts");
   assert.match(await page.locator("#voice-group-builtin-model-tts .voice-final").innerText(), /SpeechSynthesizer/);
   await page.locator("#voice-builtin-model-key-tts").fill("sk-test-dashscope");
   await page.locator("#voice-builtin-voice-clone-input-tts").setInputFiles({
@@ -1375,10 +1389,15 @@ try {
   assert.match(await page.locator("#voice-group-builtin-model-jev > .voice-group-h").innerText(), /Jev 前置粗筛 · OpenRouter 云端（高级）/);
   await page.locator("#voice-builtin-apikey-jev").fill("sk-or-test-jev");
   await page.locator("#voice-builtin-jev-feedback-enabled").check();
-  await page.locator("#voice-builtin-model-test-jev").click();
-  await page.locator("#voice-builtin-model-result-jev").filter({ hasText: "测试通过" }).waitFor();
-  await page.locator("#voice-builtin-model-save-jev").click();
+  // n213 ⑤：改了密钥时 Jev 也只有一个主按钮「测试并保存」，没改密钥 / 模型时才单独给「测试连接」
+  assert.equal(await page.locator("#voice-builtin-model-test-jev").count(), 0, "改了密钥时不并排摆单独的测试按钮");
+  assert.equal(await page.locator("#voice-builtin-model-test-and-save-jev").innerText(), "测试并保存", "Jev 主按钮叫「测试并保存」");
+  assert.equal(await page.locator("#voice-builtin-model-save-jev").count(), 0, "测试前不并排摆置灰的保存按钮");
+  await page.locator("#voice-builtin-model-test-and-save-jev").click();
   await page.locator("#voice-group-builtin-model-jev [role=status]").filter({ hasText: "已保存Jev 决策模型" }).waitFor();
+  assert.equal(last("voice_builtin_models_test").args.section, "jev", "测试并保存先真实测试");
+  assert.equal(last("voice_builtin_models_save").args.input.jev.feedback_enabled, true, "测试通过后保存带上加工反馈判断");
+  assert.equal(await page.locator("#voice-builtin-jev-advanced").evaluate((el) => el.open), false, "默认官方地址与内置预设模型时，Jev 的“高级”默认收起");
   await page.locator("#voice-builtin-mix-select-jev").selectOption("jev:typesafe/jev-1.13");
   await page.locator("#voice-builtin-mix-status").filter({ hasText: "已切换为 Jev 决策（typesafe/jev-1.13）" }).waitFor();
   assert.equal(last("voice_local_save").args.settings.jev_filter_enabled, true);
@@ -1397,8 +1416,10 @@ try {
   assert.match(await page.locator("#voice-local-jev-runtime").innerText(), /本地 Jev 启动失败：OneJev 模型加载超时/);
   // n69：已下载的本地 Jev 行不再有自己的“选用”按钮（它和顶部第 3 栏写的是同一个开关），改为跳到顶部下拉
   assert.equal(await page.locator("#voice-local-use-onejev_1_6_0_8b").count(), 0, "本地 Jev 行不再重复一个“选用”开关");
-  await page.locator("#voice-local-pick-onejev_1_6_0_8b").click();
-  await page.waitForFunction(() => document.activeElement?.id === "voice-builtin-mix-select-jev");
+  // n213 ④：Jev 模型包表只管下载，选用只在顶部第 3 栏；表里只留一个去 Jev 设置的跳转
+  assert.equal(await page.locator("#voice-local-pick-onejev_1_6_0_8b").count(), 0, "Jev 模型包表不再有“去顶部选用”按钮");
+  await page.locator("#voice-local-jev-goto").click();
+  await page.locator("#voice-builtin-jev-source").waitFor();
   await page.locator("#voice-builtin-mix-select-jev").selectOption("local:onejev_1_6_0_8b");
   await page.locator("#voice-builtin-mix-status").filter({ hasText: "OneJev 1.6 0.8B" }).waitFor();
   assert.equal(last("voice_local_save").args.settings.jev_model, "onejev_1_6_0_8b");
@@ -1449,6 +1470,10 @@ try {
   assert.equal(await page.locator("#voice-panel-features #voice-group-vision").count(), 0, "视觉理解从扩展移到模型标签");
   // 6. 本地模型与对话体验分开保存：保存体验时不带上本地模型未保存的改动
   await openGroup("local-models");
+  // n213 ⑤：默认只显示“推荐方案已装好 / 一键安装推荐方案”和每类的一行摘要，逐个模型的明细表在“高级”里
+  assert.equal(await page.locator("#voice-local-recommended-status").isVisible(), true, "本地模型首屏有推荐方案状态");
+  assert.equal(await page.locator("#voice-local-summary li").count() >= 4, true, "首屏有每类的一行摘要");
+  await openFold("voice-local-advanced");
   // Colab T4 专属联动默认收起，标题栏保留状态胶囊；点击展开 / 收起，接管中点顶部“去配置”会自动展开
   assert.equal(await page.locator("#voice-local-colab-bridge").evaluate((el) => el.open), false, "Colab T4 专属联动默认收起");
   assert.match(await page.locator("#voice-colab-state-pill").innerText(), /未开启/);
@@ -1543,22 +1568,33 @@ try {
   await openGroup("experience");
   assert.equal(await page.locator("#voice-screen-card-style").count(), 0, "n69：对话体验里不再有画风下拉（只在设备 › 副屏预览切换）");
   assert.equal(await page.locator("#voice-jev-filter-enabled").count(), 0, "n69：对话体验里不再有 Jev 开关勾选框");
-  // n73：常用项直接显示，识别准确度与高级项默认收起；只读的画风 / Jev 状态行已删除
+  // n73：画风 / Jev 状态行已删除；n213 ⑤：首屏只留说话角色和插话，其余收进“更多设置”
   assert.equal(await page.locator("#voice-screen-card-style-state").count(), 0, "n73：画风只在设备 › 副屏预览显示");
   assert.equal(await page.locator("#voice-jev-filter-state").count(), 0, "n73：Jev 状态只在顶部链路栏显示");
+  assert.equal(await page.locator("#voice-experience-more").evaluate((el) => el.open), false, "对话体验的“更多设置”默认收起");
+  assert.equal(await page.locator("#voice-persona-style").isVisible(), true, "首屏有说话角色");
+  assert.equal(await page.locator("#voice-barge-in").isVisible(), true, "首屏有插话");
+  for (const hidden of ["#voice-persona-prompt", "#voice-wait-cue", "#voice-job-announce", "#voice-ignore-bystanders", "#voice-persona-risk-notes", "#voice-custom-persona-add", "#voice-read-shortcuts"]) {
+    assert.equal(await page.locator(hidden).isVisible(), false, `${hidden} 收在“更多设置”里，首屏不出现`);
+  }
   assert.equal(await page.locator("#voice-experience-accuracy").getAttribute("open"), null, "识别准确度默认收起");
-  assert.equal(await page.locator("#voice-experience-advanced").getAttribute("open"), null, "高级默认收起");
   assert.equal(await page.locator("#voice-llm-fast-reply").count(), 0, "当前已保存的非兼容测试域名不显示快速回答开关");
   state.builtin.models.llm.url = "https://openrouter.ai/api/v1";
+  await openFold("voice-local-advanced");
   await page.locator("#voice-local-colab-bridge > summary").click();
   await page.locator("#voice-colab-cli-refresh").click();
   await page.locator("#voice-local-colab-bridge > summary").click();
+  await openFold("voice-experience-more");
   await page.locator("#voice-llm-fast-reply").waitFor();
   assert.equal(await page.locator("#voice-llm-fast-reply").isChecked(), true, "切到支持关闭思考的服务商后显示快速回答且默认开");
   assert.equal(await page.locator("#voice-barge-in-ms").count(), 0, "插话关闭时不显示插话时长");
-  await page.locator("#voice-experience-advanced > summary").click();
-  await page.locator("#voice-jev-off-note").waitFor();
+  // n213 ④：Jev 细项并进“模型”标签的 Jev 组；对话体验里只有一行状态和跳转
   assert.equal(await page.locator("#voice-jev-suboptions").count(), 0, "Jev 未开启时不显示细项");
+  assert.match(await page.locator("#voice-experience-jev-line").innerText(), /Jev 粗筛：未开启/);
+  assert.equal(await page.locator("#voice-jev-unfinished, #voice-jev-fast-route, #voice-jev-tool-prune, #voice-jev-memory-filter").count(), 0, "对话体验里不再有 Jev 细项勾选");
+  await openGroup("builtin-model-jev");
+  await openFold("voice-builtin-jev-details");
+  await page.locator("#voice-jev-off-note").waitFor();
   await page.locator("#voice-experience-accuracy > summary").click();
   await page.locator("#voice-hotwords").waitFor();
   assert.equal(await page.locator("#voice-asr-beam").count(), 0, "没用本地 X-ASR 时不显示 X-ASR 热词识别");
@@ -1593,7 +1629,17 @@ try {
   // 6b. 顶部切换开启 Jev 后再修改并保存语音体验其他字段，绝不把 Jev 开关覆盖回旧值 false
   await page.locator("#voice-builtin-mix-select-jev").selectOption("jev:typesafe/jev-1.14");
   await page.locator("#voice-builtin-mix-status").filter({ hasText: "已切换为 Jev 决策（typesafe/jev-1.14）" }).waitFor();
-  await page.locator("#voice-jev-suboptions").filter({ hasText: "Jev 已开启" }).waitFor();
+  assert.match(await page.locator("#voice-experience-jev-line").innerText(), /Jev 粗筛：已开启（云端模型）/);
+  // n213 ④ + B3：Jev 细项在 Jev 组里勾选即生效，只提交这一项，不带对话体验里未保存的改动
+  await openGroup("builtin-model-jev");
+  await openFold("voice-builtin-jev-details");
+  await page.locator("#voice-jev-suboptions").waitFor();
+  await page.locator("#voice-jev-tool-prune").uncheck();
+  await page.locator("#voice-jev-detail-result").filter({ hasText: "已保存Jev 细项" }).waitFor();
+  assert.deepEqual(last("voice_local_save").args.settings, { jev_tool_prune: false }, "Jev 细项勾选即存，只提交这一项");
+  await page.locator("#voice-jev-tool-prune").check();
+  await page.locator("#voice-jev-detail-result").filter({ hasText: "已保存Jev 细项" }).waitFor();
+  assert.deepEqual(last("voice_local_save").args.settings, { jev_tool_prune: true });
   await page.locator("#voice-barge-in-ms").fill("460");
   await page.locator("#voice-experience-save").click();
   await page.locator("#voice-group-experience [role=status]").filter({ hasText: "已保存对话体验设置" }).waitFor();
@@ -1648,8 +1694,12 @@ try {
   await page.locator("#voice-vision-local-model").selectOption("qwen3_vl_4b");
   assert.equal(await page.locator("#voice-vision-local-missing").count(), 0);
   await page.locator("#voice-vision-enabled").check();
+  // n213 ⑤：改过内容、已开启时主按钮是「保存并测试」（看图测试只认已保存的设置，所以先存再测；测试没过也已存下）
+  assert.equal(await page.locator("#voice-vision-save").innerText(), "保存并测试", "视觉的主按钮合并保存与测试");
   await page.locator("#voice-vision-save").click();
   await page.locator("#voice-group-vision [role=status]").filter({ hasText: "已保存视觉设置" }).waitFor();
+  await page.locator("#voice-group-vision").getByText(/测试通过（120 ms）/).waitFor();
+  assert.equal(calls.filter((call) => call.command === "voice_vision_test").length >= 1, true, "保存后随即发起看图测试");
   const visionSaved = last("voice_vision_save").args.input;
   assert.equal(visionSaved.settings.local_model, "qwen3_vl_4b");
   assert.equal(visionSaved.settings.use_dialog_llm, false);
@@ -1825,6 +1875,7 @@ try {
 
   // 7. Agent（Claude Code / Codex）：默认关闭；开启要有工作目录与 CLI；严格模式没开时说清楚；运行中可以停止
   await tab("扩展").click();
+  await openGroup("developer");
   await openGroup("agent");
   const agentGroup = page.locator("#voice-group-agent");
   assert.ok(/未开启|读取中/.test(await agentGroup.locator(".voice-group-summary").innerText()), "默认未开启");
@@ -2099,6 +2150,9 @@ try {
   await page.locator("#voice-live-debug").getByText(/已添加同音纠偏/).waitFor();
   assert.ok(state.builtin.local.settings.custom_asr_corrections.includes("帮我切段木书签=帮我切东北椴木书签"));
   // 8b-2. n151：对话记录标记“这轮有问题”自动进回归集、状态卡联动更新、取消标记默认保留回归集
+  // n213：标记表单收在“高级：标记问题”里，默认不出现在每条记录上
+  assert.equal(await page.locator('#voice-live-debug button[data-action="mark-issue"]').count(), 0, "默认不显示“这轮有问题”按钮");
+  await page.locator("#voice-live-debug #voice-trace-advanced > summary").click();
   await page.locator('#voice-live-debug button[data-action="mark-issue"]').first().click();
   // n152：问题类型不预选，未选类型时不能保存（此前默认“识别错了”，只写备注会被错记）
   assert.equal(await page.locator('#voice-live-debug .voice-issue-types button[aria-pressed="true"]').count(), 0, "问题类型不预选");
@@ -2778,19 +2832,31 @@ try {
   assert.equal(state.builtin.models.llm.profiles.length, 1, "原有单条大模型配置保留为第 1 条");
   await page.locator("#voice-builtin-preset-llm-ark").click();
   await page.locator("#voice-builtin-profile-new-tag-llm").waitFor();
+  // n213 ⑤：选了厂商预设只要填密钥，地址 / 模型 / 备注名收在“高级”里（与预设一致时默认收起）
+  assert.equal(await page.locator("#voice-builtin-advanced-llm").evaluate((el) => el.open), false, "选了预设且没改默认，“高级”默认收起");
+  assert.equal(await page.locator("#voice-builtin-model-key-llm").isVisible(), true, "密钥在首屏");
+  assert.equal(await page.locator("#voice-builtin-model-url-llm").isVisible(), false, "地址收在“高级”里");
+  assert.equal(await page.locator("#voice-builtin-model-name-llm").isVisible(), false, "模型收在“高级”里");
+  await openFold("voice-builtin-advanced-llm");
   assert.equal(await page.locator("#voice-builtin-model-url-llm").inputValue(), "https://ark.cn-beijing.volces.com/api/v3", "点火山方舟预设自动启动新建供应商并填入地址");
   assert.equal(await page.locator("#voice-builtin-model-name-llm").inputValue(), "doubao-seed-2-0-mini-260215", "自动填入推荐模型");
   await page.locator("#voice-builtin-model-key-llm").fill("sk-ark-second-key");
-  await page.locator("#voice-builtin-model-test-and-save-llm").click();
-  await page.locator("#voice-group-builtin-model-llm [role=status]").filter({ hasText: "当前使用不变，要用它点「设为当前使用」" }).waitFor();
+  // n213 ⑤：「测试并使用」= 测试 → 保存 → 设为当前使用（这个显式按钮是用户的选择；普通保存仍只存不切换，n211）
+  await page.locator("#voice-builtin-model-test-and-use-llm").click();
+  await page.locator("#voice-group-builtin-model-llm [role=status]").filter({ hasText: "已设为当前使用" }).waitFor();
   assert.equal(state.builtin.models.llm.profiles.length, 2, "保存后并存两套云端大模型配置");
   const arkProfileId = state.builtin.models.llm.profiles.find((p) => p.id !== "default").id;
-  assert.equal("active_profile" in last("voice_builtin_models_save").args.input.llm, false, "n211：新建供应商保存也不带 active_profile");
-  assert.equal(state.builtin.models.llm.active_id, "default", "保存只存不切换，当前仍用第 1 家");
-  assert.equal(await page.locator("#voice-builtin-mix-select-llm").inputValue(), "cloud:default", "顶部下拉仍停在原供应商");
+  assert.equal("active_profile" in last("voice_builtin_models_save").args.input.llm, false, "n211：保存请求本身仍不带 active_profile，切换走单独的设为当前使用");
+  assert.deepEqual(last("voice_local_save").args.settings, { llm_active_profile: arkProfileId }, "「测试并使用」保存后把它设为当前使用");
+  assert.equal(state.builtin.models.llm.active_id, arkProfileId, "测试并使用后当前用火山方舟");
+  assert.equal(await page.locator("#voice-builtin-mix-select-llm").inputValue(), `cloud:${arkProfileId}`, "顶部下拉同步选中火山方舟");
+  // 切回第 1 家后，单独的「设为当前使用」仍可把备用供应商切回来
+  await page.locator("#voice-builtin-mix-select-llm").selectOption("cloud:default");
+  await page.locator("#voice-builtin-mix-status").filter({ hasText: "已切换为云端" }).waitFor();
+  await page.locator(`#voice-builtin-profile-item-llm-${arkProfileId}`).click();
   await page.locator("#voice-builtin-profile-activate-llm").click();
   await page.locator("#voice-group-builtin-model-llm [role=status]").filter({ hasText: "已切换当前使用" }).waitFor();
-  assert.deepEqual(last("voice_local_save").args.settings, { llm_active_profile: arkProfileId }, "点「设为当前使用」才切到新保存的火山方舟");
+  assert.deepEqual(last("voice_local_save").args.settings, { llm_active_profile: arkProfileId }, "点「设为当前使用」切到火山方舟");
   assert.equal(await page.locator("#voice-builtin-mix-select-llm").inputValue(), `cloud:${arkProfileId}`, "顶部第 4 栏下拉框同步选中火山方舟");
   const llmMixOptions = await page.locator("#voice-builtin-mix-select-llm option").allInnerTexts();
   assert.equal(llmMixOptions.length, 3, `顶部大模型下拉列出 2 条已存供应商 + 新增入口：${llmMixOptions.join(" | ")}`);
@@ -2802,6 +2868,7 @@ try {
 
   // n190：编辑备用供应商不切走正在使用的 default、保存后停在备用胶囊；有未保存改动时切胶囊/预设/新增弹确认；点同源预设也新建不覆盖
   await page.locator(`#voice-builtin-profile-item-llm-${arkProfileId}`).click();
+  await openFold("voice-builtin-advanced-llm");
   await page.locator("#voice-builtin-profile-label-llm").fill("火山备用已改名");
   await page.locator("#voice-builtin-profile-item-llm-default").click();
   await cancelDiscardDialog();
@@ -2812,6 +2879,7 @@ try {
   await page.locator("#voice-builtin-preset-llm-ark").click();
   await cancelDiscardDialog();
   assert.equal(await page.locator("#voice-builtin-profile-label-llm").inputValue(), "火山备用已改名", "预设取消后不覆盖草稿");
+  assert.equal(await page.locator("#voice-builtin-model-save-llm").innerText(), "只保存", "只改备注名时可以「只保存」");
   await page.locator("#voice-builtin-model-save-llm").click();
   await page.locator("#voice-group-builtin-model-llm [role=status]").filter({ hasText: "已保存大模型设置" }).waitFor();
   assert.equal("active_profile" in last("voice_builtin_models_save").args.input.llm, false, "编辑备用供应商保存不带 active_profile");

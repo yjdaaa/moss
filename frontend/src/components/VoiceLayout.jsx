@@ -189,16 +189,16 @@ export function VoiceGroup({
 
 /**
  * 保存栏：主按钮“保存{target}”；`blocked` 为不能保存的原因（显示在按钮旁）；
- * `result` = {ok, text, action?: {label, onClick}} 为最近一次保存结果。
+ * `result` = {ok, text, action?: {label, onClick}} 为最近一次保存结果；`saveLabel` 改写主按钮文字（如“保存并测试”）。
  */
-export function SaveBar({ id, target, dirty, busy = false, saving = false, blocked = "", primaryOverride = null, result, onSave, extra }) {
+export function SaveBar({ id, target, dirty, busy = false, saving = false, blocked = "", primaryOverride = null, saveLabel = "", result, onSave, extra }) {
   const disabled = busy || saving || !dirty || Boolean(blocked);
   const reason = blocked || (!dirty ? "没有需要保存的修改" : "");
   return (
     <div className="voice-savebar" data-dirty={dirty ? "true" : "false"}>
       {primaryOverride || (
         <button type="button" className="btn btn-primary" onClick={onSave} disabled={disabled} id={id} title={reason || `保存${target}`}>
-          <Save size={13} /> {saving ? "保存中…" : `保存${target}`}
+          <Save size={13} /> {saving ? "保存中…" : saveLabel || `保存${target}`}
         </button>
       )}
       {extra}

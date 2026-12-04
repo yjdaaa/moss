@@ -420,3 +420,13 @@
 
 
 
+
+/* n213 ⑤：“高级”折叠（云端供应商 / Jev / 视觉 / 本地模型 / 对话体验共用） */
+.voice-advanced-fold { margin: 8px 0 4px; font-size: 12.5px; }
+.voice-advanced-fold > summary { cursor: pointer; color: var(--ob-muted, #9aa0b4); width: fit-content; user-select: none; }
+.voice-advanced-fold > summary .voice-muted { margin-left: 8px; font-size: 11.5px; }
+.voice-advanced-fold-body { margin-top: 8px; display: grid; gap: 10px; }
+.voice-local-recommended { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
+.voice-local-summary { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; }
+.voice-local-summary li { display: flex; flex-wrap: wrap; gap: 4px 10px; font-size: 12.5px; }
+.voice-local-summary li b { min-width: 6em; font-weight: 600; }

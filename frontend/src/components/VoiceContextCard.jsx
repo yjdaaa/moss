@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useState } from "react";
 import { voiceApi } from "../voiceApi.js";
 import { showConfirm } from "../appDialog.js";
-import { SOURCE_LABEL, scopeLabel, scopeOptions } from "../voiceContextState.js";
+import { SOURCE_LABEL, VOICE_MEMORY_CHANGED_EVENT, scopeLabel, scopeOptions } from "../voiceContextState.js";
 import { useVoiceDirty } from "./VoiceLayout.jsx";
 import { useUndoableDelete } from "./useUndoableDelete.js";
 
@@ -153,6 +153,8 @@ export default function VoiceContextCard() {
         }),
       next ? "已开启自动记忆" : "已关闭自动记忆",
     );
+    // 声纹卡的“按人记忆”要看这个总开关，通知它立刻重读
+    globalThis.dispatchEvent?.(new Event(VOICE_MEMORY_CHANGED_EVENT));
   };
 
   const handleAdd = async () => {

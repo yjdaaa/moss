@@ -797,13 +797,17 @@ pub async fn voice_home_voice_consent(
     result
 }
 #[tauri::command]
-pub async fn voice_home_discover(app: tauri::AppHandle, window: tauri::WebviewWindow) -> CmdResult {
+pub async fn voice_home_discover(
+    app: tauri::AppHandle,
+    window: tauri::WebviewWindow,
+    input: Option<Value>,
+) -> CmdResult {
     #[cfg(desktop)]
     require_private_settings_window(&window)?;
     #[cfg(desktop)]
-    let result = imp::run(app, |voice| voice.home_discover()).await;
+    let result = imp::run(app, move |voice| voice.home_discover(input.as_ref())).await;
     #[cfg(mobile)]
-    let result = desktop_only(app);
+    let result = desktop_only((app, input));
     result
 }
 #[tauri::command]

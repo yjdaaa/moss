@@ -31,6 +31,12 @@ try{
   });
   await page.goto(server.resolvedUrls.local[0]+'__nv16_fixture.html');
   await page.getByRole('heading',{name:'声纹登记',exact:true}).waitFor();
+  // n213：只登记 1 人时，标定整块收起，只留一句提示；每人的“录测试音”也不出现
+  await page.locator('#voice-speaker-calibration-note').waitFor();
+  assert.equal((await page.locator('#voice-speaker-calibration-note').innerText()).trim(),'登记两个人以上后才需要标定。');
+  assert.equal(await page.locator('#voice-speaker-calibration').count(),0,'不足 2 人不显示标定区');
+  assert.equal(await page.getByRole('button',{name:'录测试音'}).count(),0,'不足 2 人不显示录测试音');
+  assert.match(await page.locator('#voice-speaker-prereq').innerText(),/让小智记住我的习惯/,'前提写在开关旁边');
   const button=page.getByRole('button',{name:'开始三段登记'});
   assert(await button.isDisabled());
   await page.getByLabel('姓名').fill('合成用户');
@@ -74,6 +80,7 @@ try{
   await calib.addInitScript(()=>{
     window.__calls=[];const clips={a:0,b:0};let calibration={state:'none'};
     window.__TAURI__={core:{invoke:async(command,{input})=>{
+      if(command==='voice_context_manage')return {retrieval:true,extraction:true};
       if(command!=='voice_speaker_manage')throw Error('Unexpected command');
       window.__calls.push(input);
       if(input.action==='begin_test')clips[input.id]=3;
@@ -102,7 +109,40 @@ try{
     {action:'begin_test',id:'a',device_id:'synthetic-a',session_id:'same',confirmed:true},
     {action:'begin_test',id:'b',device_id:'synthetic-a',session_id:'same',confirmed:true}]);
   assert(!(await calib.getByRole('checkbox').isDisabled()),'标定通过后可以开启按人记忆');
+  assert.equal(await calib.locator('#voice-speaker-memory-needed').count(),0,'记忆总开关已开时不显示跳转提示');
+  assert.equal(await calib.locator('#voice-speaker-calibration-note').count(),0,'两人以上显示标定区而不是提示');
   await calib.close();
+
+  // 记忆总开关没开：不给一个没用的开关，改成跳转到「记忆」；已开着的“按人记忆”仍能看到并关闭
+  const noMem=await browser.newPage({viewport:{width:1100,height:900}});
+  noMem.on('pageerror',e=>errors.push(e.message));noMem.on('dialog',dialog=>dialog.accept());
+  await noMem.addInitScript(()=>{
+    window.__memory=false;window.__personal=false;
+    window.__setMemory=(on)=>{window.__memory=on;window.dispatchEvent(new Event('moss:voice-memory-changed'));};
+    window.__TAURI__={core:{invoke:async(command,{input})=>{
+      if(command==='voice_context_manage')return {retrieval:window.__memory,extraction:window.__memory};
+      if(command!=='voice_speaker_manage')throw Error('Unexpected command');
+      return {sessions:[],speakers:[{id:'a',revision:1,name:'甲',dimension:192,memory_summary:'',memory_revision:0},{id:'b',revision:1,name:'乙',dimension:192,memory_summary:'',memory_revision:0}],
+        recognition_enabled:true,personal_memory_enabled:window.__personal,calibration:{state:'valid',report:{threshold:0.62,margin:0.05,people:2,genuine_trials:6,genuine_accepted:6,impostor_trials:6,false_accepts:0,max_impostor_score:0.31}},test_clips:{a:3,b:3},enrollment:{active:false,collected:0,processing:false,message:'未登记'}};
+    }}};
+  });
+  await noMem.goto(server.resolvedUrls.local[0]+'__nv16_fixture.html');
+  await noMem.locator('#voice-speaker-memory-needed').waitFor();
+  assert.equal(await noMem.getByRole('checkbox').count(),0,'记忆总开关没开时不显示按人记忆开关');
+  // 模拟「记忆」折叠项与总开关（真实页面里它们在同一个“隐私与家居”页）
+  await noMem.evaluate(()=>{const d=document.createElement('details');d.id='voice-private-memory-item';d.innerHTML='<summary>记忆</summary><input id="context-memory-switch" type="checkbox"/>';document.body.appendChild(d);});
+  await noMem.locator('#voice-speaker-goto-memory').click();
+  await noMem.waitForFunction(()=>document.getElementById('voice-private-memory-item').open===true);
+  await noMem.waitForFunction(()=>document.activeElement?.id==='context-memory-switch');
+  // 用户去把总开关打开后，声纹卡立刻恢复开关
+  await noMem.evaluate(()=>window.__setMemory(true));
+  await noMem.locator('#voice-speaker-memory-needed').waitFor({state:'detached'});
+  await noMem.locator('.voice-speaker-card').getByRole('checkbox').first().waitFor();
+  // 总开关又被关掉，而按人记忆已经开着：开关保留（能关），并给一句提醒
+  await noMem.evaluate(()=>{window.__personal=true;window.__setMemory(false);});
+  await noMem.locator('#voice-speaker-memory-off-note').waitFor();
+  assert.equal(await noMem.locator('.voice-speaker-card').getByRole('checkbox').count(),1,'按人记忆已开着时仍能看到开关');
+  await noMem.close();
   assert.equal(errors.length,0,errors.join('\n'));
   console.log('NV16 actual React: confirmation, device/session binding, cancel, disabled identity, summary CAS conflict preserves draft/error across polls, reload/save, easy calibration gate PASS');
 }finally{await browser.close();await server.close();}

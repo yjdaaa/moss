@@ -287,7 +287,7 @@ export default function VoiceVisionCard() {
       if (!(await showConfirm(
         `保存后将删除「${name}」已保存的 API 密钥，不能恢复；看图功能在重新填写密钥前不可用。`,
         { title: "清除密钥？", tone: "warning", danger: true, defaultFocus: "cancel", confirmText: "清除密钥并保存" },
-      ))) return;
+      ))) return false;
     }
     setBusy(true);
     const targetPid = editingId || config.active_profile || "default";
@@ -319,7 +319,7 @@ export default function VoiceVisionCard() {
     } catch (e) {
       setResult({ ok: false, text: `保存失败：${e.message || "保存失败"}` });
       setBusy(false);
-      return;
+      return false;
     }
     let effect = "设备下次连接时生效";
     try {
@@ -340,6 +340,15 @@ export default function VoiceVisionCard() {
     }
     setResult({ ok: true, text: savedNoteText("视觉设置", effect) });
     setBusy(false);
+    return true;
+  };
+
+  // n213 ⑤：一个主按钮完成“存好再试一次”。看图测试由桌面端按已保存的设置发起（不接收未保存的草稿），
+  // 所以顺序是先保存、再测试；测试没过时设置已经存下，结果里写明，不假装没存。
+  const saveAndTest = async () => {
+    const wantTest = config.enabled;
+    const ok = await save();
+    if (ok && wantTest) await test();
   };
 
   const deleteCurrentProfile = async () => {
@@ -591,13 +600,17 @@ export default function VoiceVisionCard() {
         dirty={dirty}
         busy={busy || testing}
         saving={busy}
+        saveLabel={testing ? "测试中…" : config.enabled ? "保存并测试" : ""}
         result={result}
-        onSave={save}
+        onSave={() => void saveAndTest()}
         extra={
           <>
-            <button type="button" className="btn btn-ghost" disabled={busy || testing || dirty || !ready} onClick={test} title={dirty ? "先保存再测试" : "只发送程序生成的小图，不调用摄像头"}>
-              <FlaskConical size={13} /> {testing ? "测试中…" : "测试模型"}
-            </button>
+            {/* 改过内容时主按钮已含测试；没改动时才单独给「测试模型」 */}
+            {!dirty && (
+              <button type="button" className="btn btn-ghost" disabled={busy || testing || !ready} onClick={test} title="只发送程序生成的小图，不调用摄像头">
+                <FlaskConical size={13} /> {testing ? "测试中…" : "测试模型"}
+              </button>
+            )}
             {isCloudSource && creatingNew && profiles.length > 0 ? (
               <button type="button" className="btn btn-ghost" disabled={busy || testing} onClick={cancelNewVisionProfile} id="voice-vision-cancel-new">
                 取消新建

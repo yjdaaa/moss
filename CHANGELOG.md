@@ -4,6 +4,13 @@
 
 ## [Unreleased]
 
+### 语音中心简化：云端供应商选好厂商只填密钥，Jev 合并到一处，家居从 Home Assistant 读取设备勾选（2026-12-04）
+
+- **现象**：云端供应商每次要过 7～10 个字段，Jev 设置散在多处，本地模型、对话体验一屏堆满专业选项；家居白名单要手填实体 ID；第三方 MCP、本机代理与问题标记表单对普通用户默认展开；声纹“按人记忆”的前提和标定时机不清楚。
+- **根因与修复**：按 n213 ⑤：选好厂商预设后只显示密钥（合成另显示音色），主按钮「测试并使用」在测试通过且表单未变时才保存并设为当前，另有不切换的「只保存」，其余字段进“高级”并在有改动或出错时自动展开；Jev 统一「测试并保存」并把细项收进 Jev 组，视觉改为「保存并测试」；本地模型默认只显示推荐方案与一键安装，对话体验首屏只留说话角色与插话。家居新增只读读取设备清单（`voice_home_discover` 可选 `{scope:"entities"}`，只回实体 ID、名称与分类，桌面主窗口点击才读，令牌不出后端），勾选后保存，手填改为高级兜底，家居动作仍逐次审批。声纹卡写明按人记忆的前提并在登记不足两人时隐藏标定；MCP 与本机代理收进默认收起的“开发者”，问题标记进“高级：标记问题”。
+- **验证**：新增 `voiceProviderPreset.test.mjs`、`voice-home.browser.mjs`，扩展 `voice-speaker.browser.mjs`、`voice-center.browser.mjs`，`moss-home` 与 `moss-voice-host` 新增读取清单测试；`verify.mjs --finish` 通过。未连接真实 Home Assistant 与云端账号验证。
+- **关联**：`BuiltinModelGroup.jsx::runTestAndUse`、`AdvancedFold.jsx`、`providerPreset.js`、`BuiltinJevGroup.jsx`、`LocalModelsGroup.jsx`、`ExperienceGroup.jsx`、`home_readonly::list_entities_guarded`、`VoiceHomeCard.jsx`、`VoiceSpeakerCard.jsx`、`LiveDebugTraces.jsx`、`VoicePage.jsx`。
+
 ### 语音中心去掉重复入口：来源只在顶部链路栏选，设备推送收进每台设备的操作，端口收进高级（2026-12-04）
 
 - **现象**：语音合成来源、本地音色、克隆参考录音、模型下载、测试按钮、排查提示词、副屏设置、固件与唤醒词推送等在语音中心多处重复出现，有的立即生效、有的要点保存，用户分不清改哪一处才算数；端口与常连模式默认展开，唤醒词要先保存再逐台推送。

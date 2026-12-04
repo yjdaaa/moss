@@ -477,8 +477,13 @@ impl BuiltinVoice {
 
     /// Explicit trusted main-window read-only discovery; never sends a
     /// Home Assistant service POST and never exposes the bearer token.
-    pub fn home_discover(&self) -> Result<Value, CenterError> {
+    ///
+    /// `input` 为空：只读白名单设备状态（原行为）；`{"scope":"entities"}`：只读一次
+    /// `/api/states`，回“可选设备清单”（实体 ID、显示名、分类，不含状态与属性），
+    /// 供界面勾选加入白名单。两者都不改任何设置，也不授权任何东西。
+    pub fn home_discover(&self, input: Option<&Value>) -> Result<Value, CenterError> {
         use moss_home::home_readonly::{self, DiscoveryError};
+        let list_entities = discover_scope(input)?;
         let (settings, policy_revision) =
             moss_voice::settings::read_home_offline(&self.settings_file())
                 .map_err(|_| CenterError::new("home_unavailable", 409, "无法安全读取家居白名单"))?;
@@ -500,20 +505,60 @@ impl BuiltinVoice {
                 .ok_or_else(|| CenterError::new("home_unauthorized", 401, "访问令牌不存在"))?;
             (token, revision)
         };
-        let output=home_readonly::discover_guarded(&settings,&token,policy_revision,credential_revision,||{
-                let current_policy=moss_voice::settings::read_home_offline(&self.settings_file()).ok();
-                let current_credential=self.host.db.lock().ok()
-                    .and_then(|db|db.home_token_status().ok());
-                matches!(current_policy,Some((ref latest,rev)) if *latest==settings && rev==policy_revision)
-                    && matches!(current_credential,Some((true,rev)) if rev==credential_revision)
-            })
-                .map_err(|error|match error {
-                    DiscoveryError::Unauthorized=>CenterError::new("home_unauthorized",401,"Home Assistant 拒绝访问，请检查令牌"),
-                    DiscoveryError::Unavailable=>CenterError::new("home_unavailable",503,"Home Assistant 无法连接或连接超时"),
-                    DiscoveryError::MissingCredential=>CenterError::new("home_unauthorized",401,"Home Assistant 令牌格式无效"),
-                    DiscoveryError::InvalidSettings=>CenterError::new("home_invalid",400,"地址、白名单或配置版本无效"),
-                    DiscoveryError::InvalidResponse=>CenterError::new("home_bad_response",502,"Home Assistant 返回无效或过大的响应"),
-                })?;
+        let still_current = || {
+            let current_policy =
+                moss_voice::settings::read_home_offline(&self.settings_file()).ok();
+            let current_credential = self
+                .host
+                .db
+                .lock()
+                .ok()
+                .and_then(|db| db.home_token_status().ok());
+            matches!(current_policy, Some((ref latest, rev)) if *latest == settings && rev == policy_revision)
+                && matches!(current_credential, Some((true, rev)) if rev == credential_revision)
+        };
+        let map_error = |error: DiscoveryError| match error {
+            DiscoveryError::Unauthorized => CenterError::new(
+                "home_unauthorized",
+                401,
+                "Home Assistant 拒绝访问，请检查令牌",
+            ),
+            DiscoveryError::Unavailable => {
+                CenterError::new("home_unavailable", 503, "Home Assistant 无法连接或连接超时")
+            }
+            DiscoveryError::MissingCredential => {
+                CenterError::new("home_unauthorized", 401, "Home Assistant 令牌格式无效")
+            }
+            DiscoveryError::InvalidSettings => {
+                CenterError::new("home_invalid", 400, "地址、白名单或配置版本无效")
+            }
+            DiscoveryError::InvalidResponse => CenterError::new(
+                "home_bad_response",
+                502,
+                "Home Assistant 返回无效或过大的响应",
+            ),
+        };
+        let output = if list_entities {
+            let list = home_readonly::list_entities_guarded(
+                &settings.base_url,
+                &token,
+                policy_revision,
+                credential_revision,
+                still_current,
+            )
+            .map_err(map_error)?;
+            serde_json::to_value(list)
+        } else {
+            let found = home_readonly::discover_guarded(
+                &settings,
+                &token,
+                policy_revision,
+                credential_revision,
+                still_current,
+            )
+            .map_err(map_error)?;
+            serde_json::to_value(found)
+        };
         let (_, latest_policy) = moss_voice::settings::read_home_offline(&self.settings_file())
             .map_err(|_| CenterError::new("home_conflict", 409, "家居配置读取失败，请重新加载"))?;
         let latest_token = self
@@ -533,7 +578,7 @@ impl BuiltinVoice {
                 "查询期间配置已更改，结果已丢弃",
             ));
         }
-        serde_json::to_value(output).map_err(|_| internal("Home Assistant 查询结果序列化失败"))
+        output.map_err(|_| internal("Home Assistant 查询结果序列化失败"))
     }
 
     /// NV15 private HomeControl inbox. Only sanitized previews; never return
@@ -708,5 +753,44 @@ impl BuiltinVoice {
             "status":result.status.as_str(),
             "can_control":false,
         }))
+    }
+}
+
+/// `voice_home_discover` 的输入：为空是原来的白名单状态读取，`{"scope":"entities"}` 是设备清单读取，
+/// 其他任何形状（多余键、别的取值）都拒绝，避免这条只读入口被扩成别的用途。
+fn discover_scope(input: Option<&Value>) -> Result<bool, CenterError> {
+    match input {
+        None | Some(Value::Null) => Ok(false),
+        Some(value)
+            if value.as_object().is_some_and(|map| {
+                map.len() == 1 && map.get("scope").and_then(Value::as_str) == Some("entities")
+            }) =>
+        {
+            Ok(true)
+        }
+        Some(_) => Err(CenterError::new("home_invalid", 400, "家居查询参数无效")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn discover_input_only_allows_empty_or_exact_entities_scope() {
+        assert!(!discover_scope(None).unwrap());
+        assert!(!discover_scope(Some(&Value::Null)).unwrap());
+        assert!(discover_scope(Some(&serde_json::json!({"scope":"entities"}))).unwrap());
+        for bad in [
+            serde_json::json!({}),
+            serde_json::json!({"scope":"all"}),
+            serde_json::json!({"scope":"entities","url":"https://example.test/"}),
+            serde_json::json!({"scope":"entities","token":"x"}),
+            serde_json::json!("entities"),
+            serde_json::json!(true),
+        ] {
+            let error = discover_scope(Some(&bad)).unwrap_err();
+            assert_eq!(error.code, "home_invalid", "{bad}");
+        }
     }
 }

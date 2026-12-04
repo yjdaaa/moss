@@ -3,6 +3,7 @@ import { FlaskConical, Trash2, ChevronDown, RefreshCw, Plus, Check } from "lucid
 import { showConfirm } from "../../appDialog.js";
 import { voiceApi } from "../../voiceApi.js";
 import { SaveBar, VoiceGroup } from "../VoiceLayout.jsx";
+import { AdvancedFold } from "./AdvancedFold.jsx";
 import {
   CLOUD_VENDOR_PRESETS,
   DEFAULT_JEV_DECISIONS_URL,
@@ -18,18 +19,20 @@ import {
   cleanUrlInput,
   formatCloudProfileLabel,
   generateProfileId,
+  isJevUnfinishedHoldSupported,
   isOpenRouterHttpsUrl,
   isSpecificLocalJevInstalled,
   jevCloudProfiles,
   jevFingerprint,
   jevModelError,
   jevUrlError,
+  localSettingsForm,
   sameCloudOriginKey,
   syncJevDraft,
   savedNoteText,
   voiceErrorText,
 } from "../../voiceState.js";
-import { restartEffect, JEV_GROUP_TITLE, focusJevSwitch } from "./shared.js";
+import { restartEffect, JEV_GROUP_TITLE, focusJevSwitch, focusLocalModel } from "./shared.js";
 
 /** OpenRouter · Jev 决策模型配置卡片（支持多供应商保存与切换；与右上角系统设置共享当前激活 jev_api_key 与加工反馈开关）。 */
 function BuiltinJevGroup({ builtin }) {
@@ -66,7 +69,12 @@ function BuiltinJevGroup({ builtin }) {
   const [localBusy, setLocalBusy] = useState("");
   const [menuOpen, setMenuOpen] = useState(false);
   const [remoteModels, setRemoteModels] = useState({ loading: false, ok: false, models: [], detail: "" });
+  const [detailResult, setDetailResult] = useState(null);
+  // 勾选即生效：请求在途时先按点选的值显示，成功后以保存回来的状态为准，失败就退回去
+  const [detailPending, setDetailPending] = useState({});
   const comboRef = useRef(null);
+  const formRef = useRef(form);
+  formRef.current = form;
   const lastPresetSnapshotRef = useRef("");
 
   // 已保存的设置内容（签名）变了才同步草稿；运行时读最新的 baseline
@@ -311,7 +319,7 @@ function BuiltinJevGroup({ builtin }) {
     const err = cloudInputErr;
     if (err) {
       setTest({ ok: false, detail: err, fingerprint: "" });
-      return;
+      return false;
     }
     const seq = ++opSeqRef.current;
     setLocalBusy("builtin-test-jev");
@@ -322,13 +330,14 @@ function BuiltinJevGroup({ builtin }) {
       if (form.profile_id && !creatingNew) req.profile_id = form.profile_id;
       if (form.url) req.url = cleanUrlInput(form.url);
       const outcome = await voiceApi.builtinModelsTest("jev", req);
-      if (opSeqRef.current === seq) {
-        setTest({ ...outcome, fingerprint: outcome.ok ? fp : "" });
-      }
+      if (opSeqRef.current !== seq) return false;
+      setTest({ ...outcome, fingerprint: outcome.ok ? fp : "" });
+      return Boolean(outcome.ok) && jevFingerprint(formRef.current) === fp;
     } catch (error) {
       if (opSeqRef.current === seq) {
         setTest({ ok: false, detail: voiceErrorText(error), fingerprint: "" });
       }
+      return false;
     } finally {
       if (opSeqRef.current === seq) {
         setLocalBusy("");
@@ -336,8 +345,9 @@ function BuiltinJevGroup({ builtin }) {
     }
   };
 
-  const save = async () => {
-    if (!saveEnabled) return;
+  // `tested`：刚由「测试并保存」测通，不再按渲染时的旧测试状态拦
+  const save = async ({ tested = false } = {}) => {
+    if (!saveEnabled && !tested) return;
     const seq = ++opSeqRef.current;
     setLocalBusy("builtin-save-jev");
     setResult(null);
@@ -377,6 +387,38 @@ function BuiltinJevGroup({ builtin }) {
       if (opSeqRef.current === seq) {
         setLocalBusy("");
       }
+    }
+  };
+
+  // n213 ⑤：「测试并保存」= 先测试、通过才保存；测试没过不保存
+  const runTestAndSave = async () => {
+    const snapshot = jevFingerprint(form);
+    const ok = await runTest();
+    if (ok && jevFingerprint(formRef.current) === snapshot) {
+      await save({ tested: true });
+    }
+  };
+
+  // Jev 细项：勾选即生效（n213 ④ B3），只提交这一项，不经上面的保存按钮
+  const detailSettings = { ...localSettingsForm(status?.local?.settings), ...detailPending };
+  const unfinishedHoldSupported = isJevUnfinishedHoldSupported(detailSettings, status);
+  const applyDetail = async (key, value) => {
+    builtin.setBusy(`local-save-jev-${key}`);
+    setDetailResult(null);
+    setDetailPending((prev) => ({ ...prev, [key]: value }));
+    try {
+      const next = await voiceApi.localSave({ [key]: value });
+      setStatus(next);
+      setDetailResult({ ok: true, text: savedNoteText("Jev 细项", restartEffect(next)) });
+    } catch (error) {
+      setDetailResult({ ok: false, text: `保存失败：${voiceErrorText(error)}` });
+    } finally {
+      setDetailPending((prev) => {
+        const rest = { ...prev };
+        delete rest[key];
+        return rest;
+      });
+      builtin.setBusy("");
     }
   };
 
@@ -426,6 +468,14 @@ function BuiltinJevGroup({ builtin }) {
     }
   };
 
+  // 默认（官方 OpenRouter 地址 + 内置预设模型 + 没写备注名）以外，或测试出错时，“高级”自动展开
+  const jevPresetNames = CLOUD_VENDOR_PRESETS.jev.map((item) => item.name).filter(Boolean);
+  const jevAdvancedAutoOpen =
+    (hasUrlField && currentUrl !== DEFAULT_JEV_DECISIONS_URL) ||
+    !JEV_PRESET_MODELS.some((item) => item.id === String(form.model || "").trim()) ||
+    (Boolean(String(form.name || "").trim()) && !jevPresetNames.includes(String(form.name || "").trim())) ||
+    Boolean(test && !test.ok);
+
   return (
     <VoiceGroup
       id="builtin-model-jev"
@@ -443,6 +493,29 @@ function BuiltinJevGroup({ builtin }) {
       <p className="voice-muted">
         语音识别后、大模型前的轻量分流（续听半截话、口语快答、按需挂工具与筛选记忆），不授权任何设备动作。
       </p>
+      <div className="voice-inline" id="voice-builtin-jev-voice-state">
+        <span>
+          语音对话粗筛：<b>{baseline.voice_enabled ? (localOn ? "已开启（用本地模型）" : "已开启（用云端模型）") : "未开启"}</b>
+          <span className="voice-muted">（开关在顶部第 3 栏）</span>
+        </span>
+        <button type="button" className="voice-link-btn" onClick={focusJevSwitch} id="voice-builtin-jev-goto-switch">
+          去顶部切换
+        </button>
+      </div>
+      <div className="voice-inline" id="voice-builtin-jev-source">
+        <span>
+          来源：
+          {isCurrentLocal
+            ? `本地模型 ${sourceView.selectedLocalModel?.label || activeLocalId}（${localInstalled ? "已下载" : "还没下载"}）`
+            : `云端 ${sourceView.cloudModel}（${sourceView.cloudConfigured ? "密钥已配置" : "还没填密钥"}）`}
+          <span className="voice-muted">（本地模型包的下载在“本地模型”里）</span>
+        </span>
+        {isCurrentLocal && !localInstalled && (
+          <button type="button" className="voice-link-btn" onClick={() => focusLocalModel(activeLocalId)} id="voice-builtin-jev-goto-download">
+            缺本地模型 · 去下载
+          </button>
+        )}
+      </div>
       {(profiles.length > 0 || creatingNew) && (
         <div className="voice-profile-bar" id="voice-builtin-profile-bar-jev" role="tablist" aria-label="已保存的 Jev 云端供应商">
           {profiles.map((prof) => {
@@ -501,6 +574,41 @@ function BuiltinJevGroup({ builtin }) {
         {presetsDisabledAtLimit && <span className="voice-muted">最多 16 个，先删一个</span>}
       </div>
       <div className="voice-form-grid">
+        <div className="voice-field">
+          <div className="voice-field-head">
+            <label htmlFor="voice-builtin-apikey-jev">API Key（不回显；留空则沿用已保存）</label>
+          </div>
+          <input
+            className="text-input mono"
+            type="password"
+            autoComplete="off"
+            value={form.api_key}
+            placeholder={builtinJevKeyPlaceholder(
+              status,
+              creatingNew ? { key_set: false } : selectedProfile,
+              currentUrl,
+            )}
+            onChange={(e) => update("api_key", e.target.value)}
+            id="voice-builtin-apikey-jev"
+          />
+        </div>
+        <label className="voice-check voice-wide">
+          <input
+            type="checkbox"
+            checked={form.feedback_enabled}
+            onChange={(e) => update("feedback_enabled", e.target.checked)}
+            id="voice-builtin-jev-feedback-enabled"
+          />
+          <span>加工反馈判断（用同把密钥与 typesafe/jev-1.13 判断“太焦、太浅、切不透”并给调参建议）</span>
+        </label>
+      </div>
+      {/* n213 ⑤：选好预设只要填密钥；备注名、接口地址、模型名放进“高级”，改过默认或测试出错时自动展开 */}
+      <AdvancedFold
+        id="voice-builtin-jev-advanced"
+        hint="备注名、接口地址、模型名称"
+        autoOpen={jevAdvancedAutoOpen}
+      >
+        <div className="voice-form-grid">
         {(hasProfilesArray || creatingNew || Boolean(form.name)) && (
           <>
             <label>
@@ -528,24 +636,6 @@ function BuiltinJevGroup({ builtin }) {
             </label>
           </>
         )}
-        <div className="voice-field">
-          <div className="voice-field-head">
-            <label htmlFor="voice-builtin-apikey-jev">API Key（不回显；留空则沿用已保存）</label>
-          </div>
-          <input
-            className="text-input mono"
-            type="password"
-            autoComplete="off"
-            value={form.api_key}
-            placeholder={builtinJevKeyPlaceholder(
-              status,
-              creatingNew ? { key_set: false } : selectedProfile,
-              currentUrl,
-            )}
-            onChange={(e) => update("api_key", e.target.value)}
-            id="voice-builtin-apikey-jev"
-          />
-        </div>
         <div
           className="voice-field"
           ref={comboRef}
@@ -626,26 +716,8 @@ function BuiltinJevGroup({ builtin }) {
             </div>
           )}
         </div>
-        {/* n69：语音里用不用 Jev（jev_filter_enabled）只在顶部第 3 栏切换，这里只显示状态；细项在“对话体验” */}
-        <div className="voice-wide voice-inline" id="voice-builtin-jev-voice-state">
-          <span>
-            语音对话粗筛：<b>{baseline.voice_enabled ? (localOn ? "已开启（用本地模型）" : "已开启（用云端模型）") : "未开启"}</b>
-            <span className="voice-muted">（顶部第 3 栏切换，细项在下方“对话体验”）</span>
-          </span>
-          <button type="button" className="voice-link-btn" onClick={focusJevSwitch} id="voice-builtin-jev-goto-switch">
-            去顶部切换
-          </button>
         </div>
-        <label className="voice-check voice-wide">
-          <input
-            type="checkbox"
-            checked={form.feedback_enabled}
-            onChange={(e) => update("feedback_enabled", e.target.checked)}
-            id="voice-builtin-jev-feedback-enabled"
-          />
-          <span>加工反馈判断（用同把密钥与 typesafe/jev-1.13 判断“太焦、太浅、切不透”并给调参建议）</span>
-        </label>
-      </div>
+      </AdvancedFold>
       {inputErr && dirty && <div className="voice-hint voice-hint--bad">{inputErr}</div>}
       {test ? (
         <div className={`voice-hint voice-hint--${test.ok ? "ok" : "bad"}`} id="voice-builtin-model-result-jev">
@@ -657,7 +729,7 @@ function BuiltinJevGroup({ builtin }) {
         </div>
       ) : (
         <p className="voice-muted">
-          {needsTest ? "首次配置或修改密钥/模型后请先测试连接，通过后才能保存。" : "本机已配置密钥；只改勾选开关可直接保存，也可随时测试连接。"}
+          {needsTest ? "改了密钥或模型时，点「测试并保存」会先测试，通过后才保存。" : "本机已配置密钥；只改加工反馈开关可直接保存，也可随时测试连接。"}
         </p>
       )}
       <SaveBar
@@ -667,19 +739,35 @@ function BuiltinJevGroup({ builtin }) {
         busy={sectionBusy}
         saving={localBusy === "builtin-save-jev"}
         blocked={saveEnabled ? "" : inputErr || "先测试连接，通过后才能保存"}
-        result={result}
-        onSave={save}
-        extra={
-          <>
+        primaryOverride={
+          dirty && needsTest ? (
             <button
               type="button"
-              className="btn btn-ghost"
-              onClick={runTest}
-              disabled={sectionBusy || Boolean(inputErr)}
-              id="voice-builtin-model-test-jev"
+              className="btn btn-primary"
+              onClick={() => void runTestAndSave()}
+              disabled={sectionBusy}
+              id="voice-builtin-model-test-and-save-jev"
             >
-              <FlaskConical size={13} /> {localBusy === "builtin-test-jev" ? "测试中…" : "测试连接"}
+              <FlaskConical size={13} /> {localBusy === "builtin-test-jev" ? "测试中…" : localBusy === "builtin-save-jev" ? "保存中…" : "测试并保存"}
             </button>
+          ) : null
+        }
+        result={result}
+        onSave={() => void save()}
+        extra={
+          <>
+            {/* 改了密钥 / 模型时主按钮已含测试，单独的测试只在不需要先测时给 */}
+            {!(dirty && needsTest) && (
+              <button
+                type="button"
+                className="btn btn-ghost"
+                onClick={() => void runTest()}
+                disabled={sectionBusy || Boolean(inputErr)}
+                id="voice-builtin-model-test-jev"
+              >
+                <FlaskConical size={13} /> {localBusy === "builtin-test-jev" ? "测试中…" : "测试连接"}
+              </button>
+            )}
             {!creatingNew && selectedProfile && (selectedProfile.id !== activeId || localOn || !baseline.voice_enabled) && !dirty && (
               <button
                 type="button"
@@ -711,6 +799,63 @@ function BuiltinJevGroup({ builtin }) {
           </>
         }
       />
+      {/* n213 ④：Jev 的所有设置合在这一组；细项原在“对话体验”，现在勾选即生效（不经上面的保存按钮） */}
+      <AdvancedFold id="voice-builtin-jev-details" label="Jev 细项" hint="勾选后立即生效，不用点保存">
+        {baseline.voice_enabled ? (
+          <div className="voice-stack" id="voice-jev-suboptions">
+            {unfinishedHoldSupported && (
+              <label className="voice-check voice-wide">
+                <input
+                  type="checkbox"
+                  checked={detailSettings.jev_unfinished_hold}
+                  disabled={sectionBusy}
+                  onChange={(e) => void applyDetail("jev_unfinished_hold", e.target.checked)}
+                  id="voice-jev-unfinished"
+                />
+                <span title="停顿想词时单次最多多等 1.2 秒，并提前缓存本句路由。">半截话不抢话</span>
+              </label>
+            )}
+            <label className="voice-check voice-wide">
+              <input
+                type="checkbox"
+                checked={detailSettings.read_only_shortcuts && detailSettings.jev_fast_route}
+                disabled={sectionBusy || !detailSettings.read_only_shortcuts}
+                onChange={(e) => void applyDetail("jev_fast_route", e.target.checked)}
+                id="voice-jev-fast-route"
+              />
+              <span>口语问状态也直接回答{detailSettings.read_only_shortcuts ? "" : "（需先在“对话体验”里开启快捷查询）"}</span>
+            </label>
+            <label className="voice-check voice-wide">
+              <input
+                type="checkbox"
+                checked={detailSettings.jev_tool_prune}
+                disabled={sectionBusy}
+                onChange={(e) => void applyDetail("jev_tool_prune", e.target.checked)}
+                id="voice-jev-tool-prune"
+              />
+              <span title="内置与扩展工具收拢为 6 个工具组按需挂载；日常闲聊不带工具进大模型，缩短首字延迟。">只给大模型带用得上的工具</span>
+            </label>
+            <label className="voice-check voice-wide">
+              <input
+                type="checkbox"
+                checked={detailSettings.jev_memory_filter}
+                disabled={sectionBusy}
+                onChange={(e) => void applyDetail("jev_memory_filter", e.target.checked)}
+                id="voice-jev-memory-filter"
+              />
+              <span>剔除字面相近但无关的长期记忆</span>
+            </label>
+            {detailResult && (
+              <span className={detailResult.ok ? "voice-ok" : "voice-bad"} role={detailResult.ok ? "status" : "alert"} id="voice-jev-detail-result">
+                {detailResult.ok ? "✓ " : ""}
+                {detailResult.text}
+              </span>
+            )}
+          </div>
+        ) : (
+          <p className="voice-muted" id="voice-jev-off-note">在本页顶部链路栏第 3 栏开启 Jev 后，这里会出现它的细项。</p>
+        )}
+      </AdvancedFold>
     </VoiceGroup>
   );
 }

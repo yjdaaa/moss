@@ -875,14 +875,18 @@ export function VoicePage({
                 busy={busy}
                 run={run}
               />
-              <h3 className="voice-section-h">第三方扩展与本机代理（内置服务链路调用）</h3>
-              {mode !== "builtin" && (
-                <div className="voice-hint voice-hint--warn">
-                  {`当前为“${VOICE_MODE_LABEL[mode]}”链路：第三方 MCP 工具与本机 Agent 仅在“MOSS 内置服务”链路下对语音开放；此处可预先配置，切换至内置服务后生效。`}
+              <VoiceGroup id="developer" title="开发者" summary="第三方 MCP 工具、Claude Code / Codex" label="开发者">
+                <div className="voice-stack">
+                  <p className="voice-muted">第三方扩展与本机代理（内置服务链路调用）：给会写配置、懂命令行的人用，接入第三方 MCP 工具，或让小智调用本机 Claude Code / Codex。默认折叠，不碰也不影响日常使用。</p>
+                  {mode !== "builtin" && (
+                    <div className="voice-hint voice-hint--warn">
+                      {`当前为“${VOICE_MODE_LABEL[mode]}”链路：第三方 MCP 工具与本机 Agent 仅在“MOSS 内置服务”链路下对语音开放；此处可预先配置，切换至内置服务后生效。`}
+                    </div>
+                  )}
+                  <VoiceMcpCard defaultOpen={false} active={activeTab === "features"} />
+                  <VoiceAgentCard active={activeTab === "features"} />
                 </div>
-              )}
-              <VoiceMcpCard defaultOpen={false} active={activeTab === "features"} />
-              <VoiceAgentCard active={activeTab === "features"} />
+              </VoiceGroup>
             </div>
           </VoiceTabPanel>
 

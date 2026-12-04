@@ -1165,7 +1165,52 @@ test("B1/B2/B4/B5/B6/B7/B8：界面组件 SSR 渲染与状态交互契约全覆�
     );
     assert.doesNotMatch(unconfiguredLlmHtml, /<p class="voice-muted">先测试连接，通过后才能保存/, "未修改时不重复堆叠阻塞提示语");
     const builtinGroupSrc = readFileSync(path.join(srcRoot, "components/voice-builtin/BuiltinModelGroup.jsx"), "utf8");
-    assert.match(builtinGroupSrc, /id=\{n\("model-test-and-save"\)\}/, "未测试草稿提供一键「测试并保存」按钮");
+    assert.match(builtinGroupSrc, /id=\{n\("model-test-and-use"\)\}/, "改过的草稿提供一键「测试并使用」主按钮（n213 ⑤）");
+    assert.doesNotMatch(builtinGroupSrc, /model-test-and-save/, "旧的「测试并保存」按钮已被「测试并使用」+「只保存」取代");
+    assert.match(unconfiguredLlmHtml, /id="voice-builtin-advanced-llm"[^>]*\sopen=""/, "没选预设（自定义）时“高级”自动展开");
+    const savedPresetLlmHtml = renderToStaticMarkup(
+      React.createElement(BuiltinModelGroup, {
+        section: "llm",
+        builtin: {
+          status: {
+            running: true,
+            models: {
+              llm: {
+                configured: true,
+                active_id: "ds",
+                profiles: [{ id: "ds", name: "DeepSeek", url: "https://api.deepseek.com/v1", model: "deepseek-chat", key_set: true }],
+              },
+            },
+            local: { settings: {} },
+          },
+          busy: "",
+          setStatus: () => {},
+        },
+      }),
+    );
+    assert.match(savedPresetLlmHtml, /id="voice-builtin-advanced-llm"/, "已存的预设供应商也有“高级”折叠");
+    assert.doesNotMatch(savedPresetLlmHtml, /id="voice-builtin-advanced-llm"[^>]*\sopen=""/, "与预设默认一致的已存供应商，“高级”默认收起");
+    const savedCustomLlmHtml = renderToStaticMarkup(
+      React.createElement(BuiltinModelGroup, {
+        section: "llm",
+        builtin: {
+          status: {
+            running: true,
+            models: {
+              llm: {
+                configured: true,
+                active_id: "ds",
+                profiles: [{ id: "ds", name: "DeepSeek", url: "https://api.deepseek.com/v1", model: "deepseek-reasoner", key_set: true }],
+              },
+            },
+            local: { settings: {} },
+          },
+          busy: "",
+          setStatus: () => {},
+        },
+      }),
+    );
+    assert.match(savedCustomLlmHtml, /id="voice-builtin-advanced-llm"[^>]*\sopen=""/, "模型改成非预设默认时“高级”自动展开");
 
     assert.match(twinPeripheralsHtml, /功率映射：<code>0=0% 500=30% 1000=100%<\/code>/, "固件 speed_map 标签改为直白中文「功率映射」");
     assert.doesNotMatch(labCss, /\.settings-btn-2\.settings-btn-2/, "清理三重重复类名机械提权选择器");

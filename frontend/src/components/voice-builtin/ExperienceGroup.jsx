@@ -1,6 +1,7 @@
 import React from "react";
 import { voiceApi } from "../../voiceApi.js";
-import { SaveBar, VoiceGroup } from "../VoiceLayout.jsx";
+import { SaveBar, VoiceGroup, focusVoiceGroup } from "../VoiceLayout.jsx";
+import { AdvancedFold } from "./AdvancedFold.jsx";
 import {
   DEFAULT_JEV_MODEL,
   EXPERIENCE_KEYS,
@@ -14,9 +15,7 @@ import {
   canonicalLocalJevModel,
   experienceSettingsError,
   isAsrHotwordsSupported,
-  isJevUnfinishedHoldSupported,
   isLlmFastReplySupported,
-  isSpecificLocalJevInstalled,
   savedNoteText,
   voiceErrorText,
   waitCueStylePatch,
@@ -82,8 +81,9 @@ function CustomPersonaEditor({ value, onChange, onRemove }) {
 }
 
 /**
- * 对话体验：说话角色、快捷查询、热词与纠偏、Jev 细项、插话。
- * n69：小智彩屏画风只在“设备 › 副屏预览”切换、Jev 开关只在顶部第 3 栏切换，这里各显示一行状态和跳转按钮。
+ * 对话体验：首屏只有说话角色和插话，其余收进“更多设置”（n213 ⑤）。
+ * n69：小智彩屏画风只在“设备 › 副屏预览”切换、Jev 开关只在顶部第 3 栏切换；
+ * n213 ④：Jev 细项并进“模型”标签的 Jev 组，这里只留一行状态和跳转。
  */
 export function ExperienceGroup({ builtin }) {
   const group = useLocalGroup(builtin, EXPERIENCE_KEYS, experienceSettingsError);
@@ -92,12 +92,6 @@ export function ExperienceGroup({ builtin }) {
   const selectedJevModel = form.jev_model || baseline.jev_model || DEFAULT_JEV_MODEL;
   const activeLocalJevId = canonicalLocalJevModel(selectedJevModel);
   const isLocalJev = Boolean(activeLocalJevId);
-  const localJevInstalled = activeLocalJevId
-    ? isSpecificLocalJevInstalled(builtin.status, activeLocalJevId)
-    : false;
-  const jevKeyConfigured = isLocalJev
-    ? localJevInstalled
-    : Boolean(builtin.status?.jev?.key_set || builtin.status?.jev?.openrouter_llm_key_set || builtin.status?.local?.jev_key_configured);
   const jevOn = Boolean(baseline.jev_filter_enabled);
   const styleLabel = personaOptions(baseline.custom_personas).find((opt) => opt.id === (baseline.persona_style || "workshop"))?.label?.replace(/（.*）$/, "") || "简明工坊助手";
   const corrCount = String(baseline.custom_asr_corrections || "").split(/\r?\n/).filter((w) => w.trim()).length;
@@ -105,7 +99,6 @@ export function ExperienceGroup({ builtin }) {
   const localAsrModel = baseline.asr ? String(baseline.asr_model || "") : "";
   const hotwordsSupported = isAsrHotwordsSupported(form, builtin.status);
   const fastReplySupported = isLlmFastReplySupported(builtin.status);
-  const unfinishedHoldSupported = isJevUnfinishedHoldSupported(form, builtin.status);
   const xAsrInUse = localAsrModel.startsWith("x_asr");
   const changeWaitCueStyle = async (rawStyle) => {
     const patch = waitCueStylePatch(rawStyle);
@@ -162,79 +155,6 @@ export function ExperienceGroup({ builtin }) {
           </small>
         </label>
         <label className="voice-check voice-wide">
-          <input
-            type="checkbox"
-            checked={form.persona_risk_notes === true}
-            onChange={(e) => update("persona_risk_notes", e.target.checked)}
-            id="voice-persona-risk-notes"
-          />
-          <span title="所有角色都能用：建议时只说把握较大 / 一般 / 不大，不报百分比，点出最主要的风险；没把握建议先在边角料上试。">
-            给加工建议时附上把握高低和主要风险
-          </span>
-        </label>
-        <CustomPersonaEditor
-          value={form.custom_personas}
-          onChange={(next) => update("custom_personas", next)}
-          onRemove={(id) => {
-            // Deleting the selected role falls back to the default one, as the backend does.
-            if ((form.persona_style || "workshop") === id) update("persona_style", "workshop");
-          }}
-        />
-        <label className="voice-wide">
-          <span>工坊背景说明（可选，最多 300 字）</span>
-          <input
-            className="text-input"
-            type="text"
-            maxLength={300}
-            placeholder="例如：工坊主力机是翼宿 5W 蓝光雕刻机，平时主要做木质书签与亚克力铭牌"
-            value={form.persona_prompt || ""}
-            onChange={(e) => update("persona_prompt", e.target.value)}
-            id="voice-persona-prompt"
-          />
-        </label>
-        {fastReplySupported && (
-          <label className="voice-check voice-wide">
-            <input type="checkbox" checked={form.llm_fast_reply !== false} onChange={(e) => update("llm_fast_reply", e.target.checked)} id="voice-llm-fast-reply" />
-            <span title="对阿里云百炼、硅基流动、火山方舟、智谱、OpenRouter、OpenAI GPT-5 等请求关闭大模型思考，每轮少等几秒；服务不支持时自动按原样调用。复述确认、电脑审批与急停由程序把关，不受影响。">
-              快速回答（让大模型不先思考，回答更快；默认开）
-            </span>
-          </label>
-        )}
-        <label className="voice-wide">
-          <span>等待提示</span>
-          <select
-            className="select-input"
-            value={normalizeWaitCueStyle(form)}
-            disabled={Boolean(busy)}
-            onChange={(e) => void changeWaitCueStyle(e.target.value)}
-            id="voice-wait-cue"
-          >
-            {WAIT_CUE_STYLE_OPTIONS.map((opt) => (
-              <option key={opt.id} value={opt.id}>
-                {opt.label}
-              </option>
-            ))}
-          </select>
-          <small className="voice-muted" id="voice-wait-cue-hint">
-            说完约 3 秒还没开口时提示一次
-          </small>
-        </label>
-        <label className="voice-check voice-wide">
-          <input type="checkbox" checked={form.job_done_announce} onChange={(e) => update("job_done_announce", e.target.checked)} id="voice-job-announce" />
-          <span title="只在设备在线且当前不在说话时播报；播报中被打断按插话机制处理。">加工结束后主动播报结果</span>
-        </label>
-        <label className="voice-check voice-wide">
-          <input
-            type="checkbox"
-            checked={form.ignore_bystanders !== false}
-            onChange={(e) => update("ignore_bystanders", e.target.checked)}
-            id="voice-ignore-bystanders"
-          />
-          <span title="自动 / 实时拾音时，大模型判断一句话明显不是对小智说的（跟旁人说话、打电话、电视声）就不回应；小智说着话被这种话打断时接着说完。按键说话不受影响。偶尔把对小智说的话当成旁人的，可以关掉。">
-            旁人说话不接话（默认开）
-          </span>
-        </label>
-        <label className="voice-check voice-wide">
           <input type="checkbox" checked={form.barge_in} onChange={(e) => update("barge_in", e.target.checked)} id="voice-barge-in" />
           <span title="须先在设备固件开启设备端回声消除并使用 realtime 模式；未消除的回声可能误打断。MOSS 不修改固件。">
             播报时可直接插话（需设备开启回声消除）
@@ -248,98 +168,154 @@ export function ExperienceGroup({ builtin }) {
         )}
       </div>
 
-      <details className="voice-more" id="voice-experience-accuracy">
-        <summary>识别准确度：热词与同音纠偏</summary>
+      {/* n213 ⑤：首屏只留说话角色和插话，其余次要项收进“更多设置”；校验出错时自动展开 */}
+      <AdvancedFold
+        id="voice-experience-more"
+        label="更多设置"
+        hint="背景说明、自建角色、快速回答、等待提示、播报、旁人说话、识别纠偏"
+        autoOpen={Boolean(dirty && error)}
+      >
         <div className="voice-form-grid">
           <label className="voice-check voice-wide">
             <input
               type="checkbox"
-              checked={form.asr_homophone_fix !== false}
-              onChange={(e) => update("asr_homophone_fix", e.target.checked)}
-              id="voice-asr-homophone-fix"
+              checked={form.persona_risk_notes === true}
+              onChange={(e) => update("persona_risk_notes", e.target.checked)}
+              id="voice-persona-risk-notes"
             />
-            <span title={`云端和本地识别出的文字都会先过一遍内置纠偏表：${BUILTIN_ASR_CORRECTION_PREVIEW}`}>激光行业同音错词自动纠偏</span>
+            <span title="所有角色都能用：建议时只说把握较大 / 一般 / 不大，不报百分比，点出最主要的风险；没把握建议先在边角料上试。">
+              给加工建议时附上把握高低和主要风险
+            </span>
           </label>
+          <CustomPersonaEditor
+            value={form.custom_personas}
+            onChange={(next) => update("custom_personas", next)}
+            onRemove={(id) => {
+              // Deleting the selected role falls back to the default one, as the backend does.
+              if ((form.persona_style || "workshop") === id) update("persona_style", "workshop");
+            }}
+          />
           <label className="voice-wide">
-            <span title="不管识别模型是否支持热词都立即生效；急停等安全词受保护，不会被改写。">自己的同音纠偏（每行一条“错词=正词”，最多 64 条）</span>
-            <textarea
+            <span>工坊背景说明（可选，最多 300 字）</span>
+            <input
               className="text-input"
-              rows={3}
-              placeholder={"例如：\n红松木=樟子松\n大鱼一宿=大鱼翼宿"}
-              value={form.custom_asr_corrections || ""}
-              onChange={(e) => update("custom_asr_corrections", e.target.value)}
-              id="voice-asr-corrections"
+              type="text"
+              maxLength={300}
+              placeholder="例如：工坊主力机是翼宿 5W 蓝光雕刻机，平时主要做木质书签与亚克力铭牌"
+              value={form.persona_prompt || ""}
+              onChange={(e) => update("persona_prompt", e.target.value)}
+              id="voice-persona-prompt"
             />
           </label>
-          <label className="voice-wide">
-            <span title="只改小智念出来的读法，屏幕字幕和对话记录仍显示原文；“急停”不能改。">念错的词改读法（每行一条“原文=读法”，最多 64 条）</span>
-            <textarea
-              className="text-input"
-              rows={3}
-              placeholder={"例如：\nG-code=G 代码\nMOSS=摩斯"}
-              value={form.custom_tts_readings || ""}
-              onChange={(e) => update("custom_tts_readings", e.target.value)}
-              id="voice-tts-readings"
-            />
-          </label>
-          {xAsrInUse && (
+          {fastReplySupported && (
             <label className="voice-check voice-wide">
-              <input type="checkbox" checked={form.asr_beam_search} onChange={(e) => update("asr_beam_search", e.target.checked)} id="voice-asr-beam" />
-              <span>X-ASR 热词识别（识别较慢时可关闭）</span>
+              <input type="checkbox" checked={form.llm_fast_reply !== false} onChange={(e) => update("llm_fast_reply", e.target.checked)} id="voice-llm-fast-reply" />
+              <span title="对阿里云百炼、硅基流动、火山方舟、智谱、OpenRouter、OpenAI GPT-5 等请求关闭大模型思考，每轮少等几秒；服务不支持时自动按原样调用。复述确认、电脑审批与急停由程序把关，不受影响。">
+                快速回答（让大模型不先思考，回答更快；默认开）
+              </span>
             </label>
           )}
-          {hotwordsSupported && (
-            <label className="voice-wide">
-              <span title="自动合并材料名称和行业词。X-ASR 暂不支持英文热词。">自定义热词（每行一条，最多 64 条）</span>
-              <textarea className="text-input" rows={3} value={form.custom_hotwords} onChange={(e) => update("custom_hotwords", e.target.value)} id="voice-hotwords" />
-            </label>
-          )}
-        </div>
-      </details>
-
-      <details className="voice-more" id="voice-experience-advanced">
-        <summary>高级：快捷查询与 Jev 细项</summary>
-        <div className="voice-form-grid">
-          <label className="voice-check voice-wide">
-            <input type="checkbox" checked={form.read_only_shortcuts} onChange={(e) => update("read_only_shortcuts", e.target.checked)} id="voice-read-shortcuts" />
-            <span title="问状态、连接、进度、剩余时间与材料时直接回答，不经大模型。开启 Jev 后口语化的问法也能走这条快路。">快捷查询（状态、进度等直接回答，不经大模型）</span>
+          <label className="voice-wide">
+            <span>等待提示</span>
+            <select
+              className="select-input"
+              value={normalizeWaitCueStyle(form)}
+              disabled={Boolean(busy)}
+              onChange={(e) => void changeWaitCueStyle(e.target.value)}
+              id="voice-wait-cue"
+            >
+              {WAIT_CUE_STYLE_OPTIONS.map((opt) => (
+                <option key={opt.id} value={opt.id}>
+                  {opt.label}
+                </option>
+              ))}
+            </select>
+            <small className="voice-muted" id="voice-wait-cue-hint">
+              说完约 3 秒还没开口时提示一次
+            </small>
           </label>
-          {jevOn ? (
-            <div className="voice-wide voice-stack" id="voice-jev-suboptions">
-              <div className={`voice-hint ${jevKeyConfigured ? "" : "voice-hint--bad"}`}>
-                {isLocalJev
-                  ? jevKeyConfigured
-                    ? `Jev 已开启：本地决策模型 ${activeLocalJevId}（识别文字不出本机）；异常时自动回退常规链路。`
-                    : `本地决策模型（${activeLocalJevId}）尚未下载：请到“本地模型（断网可用）”下载，未就绪时自动回退常规链路。`
-                  : jevKeyConfigured
-                    ? `Jev 已开启：${selectedJevModel}；超时或限流时自动回退常规链路。`
-                    : `尚未配置 OpenRouter API Key：请到本标签上方“${JEV_GROUP_TITLE}”保存密钥；未配置时自动回退常规链路。`}
-              </div>
-              {unfinishedHoldSupported && (
-                <label className="voice-check voice-wide">
-                  <input type="checkbox" checked={form.jev_unfinished_hold} onChange={(e) => update("jev_unfinished_hold", e.target.checked)} id="voice-jev-unfinished" />
-                  <span title="停顿想词时单次最多多等 1.2 秒，并提前缓存本句路由。">半截话不抢话</span>
-                </label>
-              )}
+          <label className="voice-check voice-wide">
+            <input type="checkbox" checked={form.job_done_announce} onChange={(e) => update("job_done_announce", e.target.checked)} id="voice-job-announce" />
+            <span title="只在设备在线且当前不在说话时播报；播报中被打断按插话机制处理。">加工结束后主动播报结果</span>
+          </label>
+          <label className="voice-check voice-wide">
+            <input
+              type="checkbox"
+              checked={form.ignore_bystanders !== false}
+              onChange={(e) => update("ignore_bystanders", e.target.checked)}
+              id="voice-ignore-bystanders"
+            />
+            <span title="自动 / 实时拾音时，大模型判断一句话明显不是对小智说的（跟旁人说话、打电话、电视声）就不回应；小智说着话被这种话打断时接着说完。按键说话不受影响。偶尔把对小智说的话当成旁人的，可以关掉。">
+              旁人说话不接话（默认开）
+            </span>
+          </label>
+        <label className="voice-check voice-wide">
+          <input type="checkbox" checked={form.read_only_shortcuts} onChange={(e) => update("read_only_shortcuts", e.target.checked)} id="voice-read-shortcuts" />
+          <span title="问状态、连接、进度、剩余时间与材料时直接回答，不经大模型。开启 Jev 后口语化的问法也能走这条快路。">快捷查询（状态、进度等直接回答，不经大模型）</span>
+        </label>
+          <div className="voice-wide voice-inline" id="voice-experience-jev-line">
+            <span>
+              Jev 粗筛：<b>{jevOn ? (isLocalJev ? "已开启（本地模型）" : "已开启（云端模型）") : "未开启"}</b>
+              <span className="voice-muted">（开关在顶部第 3 栏，细项和密钥在“{JEV_GROUP_TITLE}”）</span>
+            </span>
+            <button type="button" className="voice-link-btn" onClick={() => focusVoiceGroup("builtin-model-jev", "voice-group-builtin-model-jev")} id="voice-experience-jev-goto">
+              去 Jev 设置
+            </button>
+          </div>
+          </div>
+        <details className="voice-more" id="voice-experience-accuracy">
+          <summary>识别准确度：热词与同音纠偏</summary>
+          <div className="voice-form-grid">
+            <label className="voice-check voice-wide">
+              <input
+                type="checkbox"
+                checked={form.asr_homophone_fix !== false}
+                onChange={(e) => update("asr_homophone_fix", e.target.checked)}
+                id="voice-asr-homophone-fix"
+              />
+              <span title={`云端和本地识别出的文字都会先过一遍内置纠偏表：${BUILTIN_ASR_CORRECTION_PREVIEW}`}>激光行业同音错词自动纠偏</span>
+            </label>
+            <label className="voice-wide">
+              <span title="不管识别模型是否支持热词都立即生效；急停等安全词受保护，不会被改写。">自己的同音纠偏（每行一条“错词=正词”，最多 64 条）</span>
+              <textarea
+                className="text-input"
+                rows={3}
+                placeholder={"例如：\n红松木=樟子松\n大鱼一宿=大鱼翼宿"}
+                value={form.custom_asr_corrections || ""}
+                onChange={(e) => update("custom_asr_corrections", e.target.value)}
+                id="voice-asr-corrections"
+              />
+            </label>
+            <label className="voice-wide">
+              <span title="只改小智念出来的读法，屏幕字幕和对话记录仍显示原文；“急停”不能改。">念错的词改读法（每行一条“原文=读法”，最多 64 条）</span>
+              <textarea
+                className="text-input"
+                rows={3}
+                placeholder={"例如：\nG-code=G 代码\nMOSS=摩斯"}
+                value={form.custom_tts_readings || ""}
+                onChange={(e) => update("custom_tts_readings", e.target.value)}
+                id="voice-tts-readings"
+              />
+            </label>
+            {xAsrInUse && (
               <label className="voice-check voice-wide">
-                <input type="checkbox" checked={form.read_only_shortcuts && form.jev_fast_route} disabled={!form.read_only_shortcuts} onChange={(e) => update("jev_fast_route", e.target.checked)} id="voice-jev-fast-route" />
-                <span>口语问状态也直接回答{form.read_only_shortcuts ? "" : "（需先开启快捷查询）"}</span>
+                <input type="checkbox" checked={form.asr_beam_search} onChange={(e) => update("asr_beam_search", e.target.checked)} id="voice-asr-beam" />
+                <span>X-ASR 热词识别（识别较慢时可关闭）</span>
               </label>
-              <label className="voice-check voice-wide">
-                <input type="checkbox" checked={form.jev_tool_prune} onChange={(e) => update("jev_tool_prune", e.target.checked)} id="voice-jev-tool-prune" />
-                <span title="内置与扩展工具收拢为 6 个工具组按需挂载；日常闲聊不带工具进大模型，缩短首字延迟。">只给大模型带用得上的工具</span>
+            )}
+            {hotwordsSupported && (
+              <label className="voice-wide">
+                <span title="自动合并材料名称和行业词。X-ASR 暂不支持英文热词。">自定义热词（每行一条，最多 64 条）</span>
+                <textarea className="text-input" rows={3} value={form.custom_hotwords} onChange={(e) => update("custom_hotwords", e.target.value)} id="voice-hotwords" />
               </label>
-              <label className="voice-check voice-wide">
-                <input type="checkbox" checked={form.jev_memory_filter} onChange={(e) => update("jev_memory_filter", e.target.checked)} id="voice-jev-memory-filter" />
-                <span>剔除字面相近但无关的长期记忆</span>
-              </label>
-            </div>
-          ) : (
-            <p className="voice-muted voice-wide" id="voice-jev-off-note">在本页顶部链路栏第 3 栏开启 Jev 后，这里会出现它的细项。</p>
-          )}
-        </div>
-      </details>
+            )}
+          </div>
+        </details>
+
+      </AdvancedFold>
       {dirty && error && <div className="voice-hint voice-hint--bad">{error}</div>}
+      {/* B3：等待提示选了就生效，其余改动要点保存 */}
+      <p className="voice-muted" id="voice-experience-save-hint">等待提示选了就生效；其余改动点「保存对话体验设置」后生效。</p>
       <SaveBar id="voice-experience-save" target="对话体验设置" dirty={dirty} busy={Boolean(busy)} saving={busy === "local-save-对话体验设置"} blocked={error ? "请先改正上面的错误" : ""} result={result} onSave={() => group.save("对话体验设置")} />
     </VoiceGroup>
   );

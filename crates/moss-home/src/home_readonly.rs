@@ -11,6 +11,18 @@ use std::{
 };
 
 const MAX_RESPONSE: usize = 1024 * 1024;
+/// 设备清单只读 `/api/states`，整个家的实体带属性可能超过 1 MiB，单独放宽到 8 MiB。
+const MAX_STATES_LIST: usize = 8 * 1024 * 1024;
+/// 设备清单只回给界面这几类与白名单校验一致的设备域。
+const LISTABLE_DOMAINS: [&str; 7] = [
+    "light",
+    "switch",
+    "climate",
+    "lock",
+    "alarm_control_panel",
+    "cover",
+    "media_player",
+];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DiscoveryError {
@@ -33,6 +45,21 @@ pub struct DiscoveredEntity {
 #[derive(Debug, Clone, Serialize, PartialEq)]
 pub struct Discovery {
     pub entities: Vec<DiscoveredEntity>,
+    pub policy_revision: u64,
+    pub credential_revision: u64,
+}
+
+/// 从 Home Assistant 读到的一台可选设备：只含实体 ID、显示名与分类，不含状态和属性。
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct EntityChoice {
+    pub entity_id: String,
+    pub name: String,
+    pub domain: String,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct EntityList {
+    pub entities: Vec<EntityChoice>,
     pub policy_revision: u64,
     pub credential_revision: u64,
 }
@@ -100,7 +127,12 @@ pub fn pinned_client(base: &Url) -> Result<Client, DiscoveryError> {
     builder.build().map_err(|_| DiscoveryError::Unavailable)
 }
 
-fn read_get(client: &Client, target: Url, token: &str) -> Result<Vec<u8>, DiscoveryError> {
+fn read_get(
+    client: &Client,
+    target: Url,
+    token: &str,
+    max_response: usize,
+) -> Result<Vec<u8>, DiscoveryError> {
     let response = client
         .get(target)
         .header(header::ACCEPT, "application/json")
@@ -123,16 +155,16 @@ fn read_get(client: &Client, target: Url, token: &str) -> Result<Vec<u8>, Discov
             })
         || response
             .content_length()
-            .is_some_and(|len| len > MAX_RESPONSE as u64)
+            .is_some_and(|len| len > max_response as u64)
     {
         return Err(DiscoveryError::InvalidResponse);
     }
     let mut body = Vec::new();
     response
-        .take((MAX_RESPONSE + 1) as u64)
+        .take((max_response + 1) as u64)
         .read_to_end(&mut body)
         .map_err(|_| DiscoveryError::InvalidResponse)?;
-    if body.is_empty() || body.len() > MAX_RESPONSE {
+    if body.is_empty() || body.len() > max_response {
         return Err(DiscoveryError::InvalidResponse);
     }
     Ok(body)
@@ -311,6 +343,105 @@ fn guarded_pair<F: Fn() -> bool, G: FnMut(usize) -> Result<Vec<u8>, DiscoveryErr
     Ok((states, services))
 }
 
+/// 只把 `/api/states` 里允许加入白名单的设备分类整理成“实体 ID + 显示名”清单。
+/// 不合规的实体直接跳过，不回传状态与属性（可能含位置、PIN 等私人内容）。
+fn parse_entity_choices(
+    states: &[u8],
+    policy_revision: u64,
+    credential_revision: u64,
+) -> Result<EntityList, DiscoveryError> {
+    if policy_revision == 0 || credential_revision == 0 {
+        return Err(DiscoveryError::InvalidSettings);
+    }
+    let states: Value =
+        serde_json::from_slice(states).map_err(|_| DiscoveryError::InvalidResponse)?;
+    let states = states
+        .as_array()
+        .filter(|v| v.len() <= 20_000)
+        .ok_or(DiscoveryError::InvalidResponse)?;
+    let mut entities = Vec::new();
+    let mut seen = HashSet::new();
+    for state in states {
+        let Some(id) = state.get("entity_id").and_then(Value::as_str) else {
+            continue;
+        };
+        let Some((domain, object)) = id.split_once('.') else {
+            continue;
+        };
+        if !LISTABLE_DOMAINS.contains(&domain)
+            || id.len() > 128
+            || object.is_empty()
+            || !object
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+            || !seen.insert(id.to_owned())
+        {
+            continue;
+        }
+        let name = state
+            .pointer("/attributes/friendly_name")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|n| {
+                !n.is_empty() && n.chars().count() <= 64 && !n.chars().any(char::is_control)
+            })
+            .unwrap_or_default();
+        entities.push(EntityChoice {
+            entity_id: id.to_owned(),
+            name: name.to_owned(),
+            domain: domain.to_owned(),
+        });
+        if entities.len() >= 2000 {
+            break;
+        }
+    }
+    entities.sort_by(|a, b| {
+        (a.domain.as_str(), a.name.as_str(), a.entity_id.as_str()).cmp(&(
+            b.domain.as_str(),
+            b.name.as_str(),
+            b.entity_id.as_str(),
+        ))
+    });
+    Ok(EntityList {
+        entities,
+        policy_revision,
+        credential_revision,
+    })
+}
+
+/// 用户在桌面主窗口点击“读取设备列表”时调用：只发一次 GET `/api/states`，不发服务 POST，
+/// 不改白名单；令牌来自本机凭据表，不进入返回值。每次请求前后都复核授权版本，撤销即丢弃结果。
+pub fn list_entities_guarded<F: Fn() -> bool>(
+    base_url: &str,
+    token: &str,
+    policy_revision: u64,
+    credential_revision: u64,
+    valid: F,
+) -> Result<EntityList, DiscoveryError> {
+    if token.len() < 20
+        || token
+            .bytes()
+            .any(|b| b.is_ascii_whitespace() || b.is_ascii_control())
+    {
+        return Err(DiscoveryError::MissingCredential);
+    }
+    let states = endpoint(base_url, "/api/states")?;
+    if !valid() {
+        return Err(DiscoveryError::InvalidSettings);
+    }
+    let origin = Url::parse(base_url).map_err(|_| DiscoveryError::InvalidSettings)?;
+    let client = pinned_client(&origin)?;
+    let body = read_get(&client, states, token, MAX_STATES_LIST)?;
+    if !valid() {
+        return Err(DiscoveryError::InvalidSettings);
+    }
+    let output = parse_entity_choices(&body, policy_revision, credential_revision)?;
+    if !valid() {
+        return Err(DiscoveryError::InvalidSettings);
+    }
+    Ok(output)
+}
+
 /// Only call on an explicit desktop command with the token obtained from the
 /// dedicated local secret store. This is read-only; never sends a POST.
 pub fn discover(
@@ -351,9 +482,9 @@ pub fn discover_guarded<F: Fn() -> bool>(
     let client = pinned_client(&origin)?;
     let (states, services) = guarded_pair(&valid, |which| {
         if which == 0 {
-            read_get(&client, states.clone(), token)
+            read_get(&client, states.clone(), token, MAX_RESPONSE)
         } else {
-            read_get(&client, services.clone(), token)
+            read_get(&client, services.clone(), token, MAX_RESPONSE)
         }
     })?;
     let output = parse_snapshots(
@@ -536,5 +667,48 @@ mod tests {
         assert!(parse_snapshots(b"[]", b"[]", &cfg, 0, 2).is_err());
         assert!(parse_snapshots(b"[]", b"[]", &cfg, 1, 0).is_err());
         assert!(discover(&cfg, "too-short", 1, 2).is_err());
+    }
+    #[test]
+    fn entity_list_keeps_only_listable_domains_names_and_no_state_or_attributes() {
+        let states = serde_json::json!([
+            {"entity_id":"light.desk","state":"on","attributes":{"friendly_name":"书桌灯","brightness":9,"pin":"1234"}},
+            {"entity_id":"sensor.temp","state":"20","attributes":{"friendly_name":"温度"}},
+            {"entity_id":"lock.door","state":"locked","attributes":{}},
+            {"entity_id":"light.desk","state":"on","attributes":{"friendly_name":"重复"}},
+            {"entity_id":"light.bad id","state":"on","attributes":{}},
+            {"entity_id":"switch.fan","state":"off","attributes":{"friendly_name":"风\n扇"}},
+            {"state":"on"}
+        ])
+        .to_string();
+        let list = parse_entity_choices(states.as_bytes(), 1, 2).unwrap();
+        let ids: Vec<_> = list.entities.iter().map(|e| e.entity_id.as_str()).collect();
+        assert_eq!(ids, vec!["light.desk", "lock.door", "switch.fan"]);
+        assert_eq!(list.entities[0].name, "书桌灯");
+        assert_eq!(list.entities[1].name, "", "没有显示名时留空，不拿状态顶替");
+        assert_eq!(list.entities[2].name, "", "含控制字符的显示名丢弃");
+        let json = serde_json::to_string(&list).unwrap();
+        assert!(!json.contains("1234") && !json.contains("brightness") && !json.contains("\"on\""));
+    }
+    #[test]
+    fn entity_list_fails_closed_on_bad_input_and_missing_credentials() {
+        assert!(parse_entity_choices(b"{}", 1, 2).is_err());
+        assert!(parse_entity_choices(b"[]", 0, 2).is_err());
+        assert!(parse_entity_choices(b"[]", 1, 0).is_err());
+        assert_eq!(
+            list_entities_guarded("https://ha.example.test/", "short", 1, 2, || true).unwrap_err(),
+            DiscoveryError::MissingCredential
+        );
+        assert_eq!(
+            list_entities_guarded("http://ha.example.test/", &"t".repeat(30), 1, 2, || true)
+                .unwrap_err(),
+            DiscoveryError::InvalidSettings,
+            "只接受不含路径与账号的 HTTPS 地址"
+        );
+        assert_eq!(
+            list_entities_guarded("https://ha.example.test/", &"t".repeat(30), 1, 2, || false)
+                .unwrap_err(),
+            DiscoveryError::InvalidSettings,
+            "授权已撤销时连 DNS 与请求都不发"
+        );
     }
 }

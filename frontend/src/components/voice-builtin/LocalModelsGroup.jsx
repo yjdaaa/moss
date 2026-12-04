@@ -2,8 +2,9 @@ import React, { useEffect, useState } from "react";
 import { X, Trash2, Download, Volume2 } from "lucide-react";
 import { showAlert, showConfirm } from "../../appDialog.js";
 import { voiceApi } from "../../voiceApi.js";
-import { SaveBar, VoiceGroup, setVoiceGroupOpen } from "../VoiceLayout.jsx";
+import { SaveBar, VoiceGroup, focusVoiceGroup, setVoiceGroupOpen } from "../VoiceLayout.jsx";
 import { LocalTtsVoicesModal } from "../LocalTtsVoicesModal.jsx";
+import { AdvancedFold } from "./AdvancedFold.jsx";
 import {
   LOCAL_MODEL_KEYS,
   canonicalLocalJevModel,
@@ -19,6 +20,8 @@ import {
   localModelSettingsError,
   localModelView,
   layaSetupView,
+  RECOMMENDED_LOCAL_MODELS,
+  recommendedInstallView,
   localJevRuntimeView,
   localModelDeleteText,
   localGroupPatch,
@@ -28,7 +31,7 @@ import {
   selectedVoices,
   voiceErrorText,
 } from "../../voiceState.js";
-import { restartEffect, TONE_CLASS, LAYA_HINT_CLASS, focusJevSwitch, focusMixSelect, LOCAL_MORE_REVEAL_EVENT, consumeLocalMoreReveal } from "./shared.js";
+import { restartEffect, TONE_CLASS, LAYA_HINT_CLASS, focusMixSelect, LOCAL_MORE_REVEAL_EVENT, consumeLocalMoreReveal } from "./shared.js";
 import { useLocalGroup } from "./useLocalGroup.js";
 import { ColabBridgeSection } from "./ColabBridgeSection.jsx";
 import { LocalTtsSettings } from "./LocalTtsSettings.jsx";
@@ -429,21 +432,96 @@ export function LocalModelsGroup({ builtin }) {
     setVoiceGroupOpen("builtin-model-tts", false);
   };
 
+  const recView = recommendedInstallView(models);
+  const installRecommended = async () => {
+    await Promise.all(recView.toStart.map((m) => modelAct(m.id, "下载模型", () => voiceApi.localDownload(m.id))));
+  };
+  const summaryAsr = layout.others.find((item) => item.kind === "asr");
+  const summaryTts = layout.others.find((item) => item.kind === "tts");
+  const summaryVision = layout.others.find((item) => item.kind === "vision");
+  const jevPack = models.filter((model) => model.kind === "jev");
+  const jevSummary =
+    form.jev_filter_enabled && isLocalJevModel(form.jev_model)
+      ? `当前选用：${jevPack.find((m) => m.id === canonicalLocalJevModel(form.jev_model))?.label || form.jev_model}`
+      : form.jev_filter_enabled
+        ? `顶部使用：云端 Jev（${form.jev_model}）`
+        : "顶部未启用";
+  const summaryRows = [
+    { key: "vad", label: "拾音判停", text: groupStatus(layout.vadMain) },
+    summaryAsr && { key: "asr", label: "语音识别", text: groupStatus(summaryAsr) },
+    jevPack.length > 0 && { key: "jev", label: "Jev 粗筛", text: jevSummary },
+    summaryTts && { key: "tts", label: "语音合成", text: groupStatus(summaryTts) },
+    summaryVision && { key: "vision", label: "视觉理解", text: groupStatus(summaryVision) },
+  ].filter(Boolean);
+  // 明细表默认收在“高级”里；有下载失败、Jev 运行出错、未保存草稿，或用了推荐之外的模型 / 下载镜像时自动展开
+  const nonDefaultChoice =
+    (baseline.vad && baseline.vad_model !== RECOMMENDED_LOCAL_MODELS.vad) ||
+    (baseline.asr && baseline.asr_model !== RECOMMENDED_LOCAL_MODELS.asr) ||
+    (baseline.tts && baseline.tts_model !== RECOMMENDED_LOCAL_MODELS.tts) ||
+    Boolean(baseline.mirror) ||
+    colabActive;
+  const advancedAutoOpen =
+    Boolean(nonDefaultChoice) ||
+    groupDirty ||
+    Boolean(vadNote && vadNote.tone === "bad") ||
+    jevRuntime?.tone === "bad" ||
+    models.some((model) => model.progress?.state === "failed");
+
   return (
-    <>
-      <SchemeCardsSection
-        builtin={builtin}
-        onApplied={syncDraftAfterSchemeApply}
-        downloadModel={(id) => modelAct(id, "下载模型", () => voiceApi.localDownload(id))}
-      />
-      <VoiceGroup id="local-models" title="本地模型与音色" summary={on.length ? `已开启：${on.join("、")}` : "未开启"} dirty={groupDirty}>
-      <div id="voice-local-models" className="voice-stack">
+    <VoiceGroup id="local-models" title="本地模型与音色" summary={on.length ? `已开启：${on.join("、")}` : "未开启"} dirty={groupDirty}>
+      <div className="voice-stack" id="voice-local-default">
         {!local.helper_found && (
           <div className="voice-hint voice-hint--warn">没有找到本地模型程序 moss-voice-local（应与 MOSS 放在同一目录）。可以先下载模型，但打开本地开关后内置服务将无法启动。</div>
         )}
         <p className="voice-muted">
           断网可用的本地模型在这里下载和管理，按上方「当前语音链路」的顺序排列；启用哪个模型在上方下拉框切换，选了还没下载的模型会直接跳到这里它那一行。
         </p>
+        <div className="voice-local-recommended" id="voice-local-recommended">
+          <span className={recView.installed ? "voice-ok" : ""} id="voice-local-recommended-status" role="status">
+            {recView.installed ? "✓ " : ""}
+            {recView.text}
+          </span>
+          {recView.ready && !recView.installed && (
+            <button
+              type="button"
+              className="btn btn-primary"
+              disabled={Boolean(busy) || recView.downloading || recView.toStart.length === 0}
+              onClick={() => void installRecommended()}
+              id="voice-local-install-recommended"
+            >
+              <Download size={13} /> {recView.buttonLabel}
+            </button>
+          )}
+          <span className="voice-muted">
+            {recView.installed ? "要用它，在上方点「使用推荐配置」。" : "只下载，装好后在上方点「使用推荐配置」启用。"}
+          </span>
+          {recView.failedText && (
+            <span className="voice-bad" role="alert" id="voice-local-recommended-error">
+              {recView.failedText}
+            </span>
+          )}
+        </div>
+        <ul className="voice-local-summary" id="voice-local-summary">
+          {summaryRows.map((row) => (
+            <li key={row.key} id={`voice-local-summary-${row.key}`}>
+              <b>{row.label}</b>
+              <span className="voice-muted">{row.text}</span>
+            </li>
+          ))}
+        </ul>
+      </div>
+      <AdvancedFold
+        id="voice-local-advanced"
+        label="高级：模型明细、一键方案、下载地址"
+        hint="逐个下载 / 删除模型、备选判停、附加插件、Jev 包、Colab、声纹"
+        autoOpen={advancedAutoOpen}
+      >
+        <SchemeCardsSection
+          builtin={builtin}
+          onApplied={syncDraftAfterSchemeApply}
+          downloadModel={(id) => modelAct(id, "下载模型", () => voiceApi.localDownload(id))}
+        />
+        <div id="voice-local-models" className="voice-stack">
         {/* n109 / n181：上半区只放多选一的主判停引擎（及备选引擎折叠），下半区用独立框体归拢配合主判停运行的附加插件 */}
         <div className="voice-local-group" id="voice-local-group-vad">
           {renderHead(
@@ -544,6 +622,16 @@ export function LocalModelsGroup({ builtin }) {
                   : form.jev_filter_enabled
                     ? `顶部使用：云端 Jev（${form.jev_model}）`
                     : "顶部未启用（下载后在顶部第 3 栏选用）"}
+                {" · "}
+                <button
+                  type="button"
+                  className="voice-link-btn"
+                  onClick={() => focusVoiceGroup("builtin-model-jev", "voice-group-builtin-model-jev")}
+                  id="voice-local-jev-goto"
+                  title="Jev 的开关、云端密钥、细项都在“模型”标签的 Jev 组里；这里只管模型包下载"
+                >
+                  去 Jev 设置
+                </button>
               </span>
             </div>
             {local.onejev_env?.summary && (
@@ -667,18 +755,6 @@ export function LocalModelsGroup({ builtin }) {
                           </td>
                           <td>
                             <span className="voice-actions">
-                              {/* n69：和其他本地模型一样只在顶部下拉里选用，这里不再另设“选用”按钮写同一个开关 */}
-                              {Boolean(model.installed) && !chosen && (
-                                <button
-                                  type="button"
-                                  className="voice-link-btn"
-                                  onClick={focusJevSwitch}
-                                  title="Jev 用哪个模型只在本页顶部第 3 栏“Jev 前置粗筛”下拉里切换"
-                                  id={`voice-local-pick-${model.id}`}
-                                >
-                                  去顶部选用
-                                </button>
-                              )}
                               {repairRuntime(model, view)}
                               {view.canDownload && (
                                 <button
@@ -747,8 +823,14 @@ export function LocalModelsGroup({ builtin }) {
           </label>
         </div>
         {groupDirty && error && <div className="voice-hint voice-hint--bad">{error}</div>}
+        {/* B3：同一组里有点选即存的（附加插件、音色、备用模型）和要点保存的（语速、下载地址），在保存栏旁说清 */}
+        <p className="voice-muted" id="voice-local-save-hint">
+          判停附加插件、音色、备用模型点选即生效；语速和下载地址要点「保存本地模型设置」。
+        </p>
         <SaveBar id="voice-local-save" target="本地模型设置" dirty={groupDirty} busy={Boolean(busy)} saving={busy === "local-save-本地模型设置"} blocked={error ? "请先改正上面的错误" : ""} result={result} onSave={() => group.save("本地模型设置")} />
-        <LocalTtsVoicesModal
+        </div>
+      </AdvancedFold>
+      <LocalTtsVoicesModal
           visible={Boolean(ttsVoicesModalModel)}
           modelId={ttsVoicesModalModel?.id || ""}
           modelLabel={ttsVoicesModalModel?.label || ""}
@@ -759,8 +841,6 @@ export function LocalModelsGroup({ builtin }) {
           onDownloadModel={(targetId) => modelAct(targetId, "下载模型", () => voiceApi.localDownload(targetId))}
           onClose={() => setTtsVoicesModalModel(null)}
         />
-      </div>
     </VoiceGroup>
-    </>
   );
 }

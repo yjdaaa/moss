@@ -1563,7 +1563,7 @@ export function sectionInputError(section, form) {
     if (payload.api_key.startsWith("sk-sp-") || chatOnlyGatewayName(payload.url)) {
       return "Token Plan 套餐端点与 sk-sp- 密钥仅支持大模型对话；语音合成与声音克隆请填按量付费地址与 sk- 密钥";
     }
-    if (!payload.voice) return "请选择系统音色，或点“上传录音克隆音色”生成专属音色";
+    if (!payload.voice) return "请选择系统音色，或在“高级”里点“上传录音克隆音色”生成专属音色";
     const effectiveModel = payload.model || DASHSCOPE_DEFAULTS.tts.model;
     const boundModel = inferDashscopeVoiceTargetModel(payload.voice);
     if (boundModel && boundModel.toLowerCase() !== effectiveModel.toLowerCase()) {
