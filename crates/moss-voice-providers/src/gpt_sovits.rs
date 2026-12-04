@@ -120,17 +120,25 @@ pub fn gpt_sovits_tts_url(input: &str) -> String {
 
 /// 校验自建克隆服务地址并返回规范化后的 `/tts` URL。
 /// 连不上服务时的下一步。地址在本机时，多半是这台电脑没启动服务，引导到一键准备的本机声音克隆。
-fn unreachable_hint(tts_url: &str) -> &'static str {
+fn unreachable_hint(tts_url: &str, model: &str) -> &'static str {
     let local = reqwest::Url::parse(tts_url).ok().is_some_and(|url| {
         let host = url.host_str().unwrap_or_default();
         let host = host.trim_start_matches('[').trim_end_matches(']');
         host.eq_ignore_ascii_case("localhost")
             || host.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback())
     });
-    if local {
-        "这台电脑上没有运行克隆服务。可在语音中心「本机声音克隆」一键准备并试听，由 MOSS 自动启动；手动部署时先启动 indextts_server.py 或 GPT-SoVITS"
-    } else {
-        "请确认 N 卡机器已启动 GPT-SoVITS（python api_v2.py -a 0.0.0.0 -p 9880）或 indextts_server.py"
+    let indextts = model.trim().eq_ignore_ascii_case(INDEXTTS_MODEL);
+    match (local, indextts) {
+        (true, true) => {
+            "这台电脑上没有运行 IndexTTS 服务。可在语音中心「本机声音克隆」一键准备并试听，由 MOSS 自动下载并启动；手动部署时先启动 indextts_server.py"
+        }
+        (true, false) => {
+            "这台电脑上没有运行 GPT-SoVITS 服务。先在 GPT-SoVITS 目录运行 python api_v2.py -a 127.0.0.1 -p 9880 再测试；不想手动部署可改用语音中心「本机声音克隆」"
+        }
+        (false, true) => "请确认 N 卡电脑已启动 indextts_server.py（端口 9881）且防火墙放行",
+        (false, false) => {
+            "请确认 N 卡电脑已启动 GPT-SoVITS（python api_v2.py -a 0.0.0.0 -p 9880）且防火墙放行"
+        }
     }
 }
 
@@ -631,7 +639,9 @@ impl GptSovitsTts {
             ProviderError::with_category(DiagCategory::Network, "连接自建克隆服务超时")
                 .hint("请检查 N 卡机器 IP 与端口是否可达，以及防火墙是否放行")
         })?
-        .map_err(|err| describe_send_error(LABEL, &err).hint(unreachable_hint(&self.tts_url)))?;
+        .map_err(|err| {
+            describe_send_error(LABEL, &err).hint(unreachable_hint(&self.tts_url, &self.model))
+        })?;
 
         let status = response.status();
         if !status.is_success() {
@@ -919,16 +929,40 @@ mod tests {
     }
 
     #[test]
-    fn unreachable_local_address_points_to_managed_clone() {
+    fn unreachable_hint_is_specific_to_engine_and_location() {
         for url in [
             "http://127.0.0.1:9881/tts",
             "http://localhost:9880/tts",
             "http://[::1]:9881/tts",
         ] {
-            assert!(unreachable_hint(url).contains("本机声音克隆"), "{url}");
+            let index = unreachable_hint(url, "indextts");
+            assert!(
+                index.contains("本机声音克隆") && index.contains("IndexTTS"),
+                "{url}"
+            );
+            assert!(!index.contains("GPT-SoVITS"), "{url}");
+            assert!(unreachable_hint(url, " IndexTTS ").contains("indextts_server.py"));
+            let sovits = unreachable_hint(url, "gpt-sovits");
+            assert!(
+                sovits.contains("本机声音克隆") && sovits.contains("api_v2.py -a 127.0.0.1"),
+                "{url}"
+            );
+            assert!(!sovits.contains("indextts_server.py"), "{url}");
+            assert_eq!(unreachable_hint(url, ""), sovits);
         }
         for url in ["http://192.168.0.2:9880/tts", "http://100.64.0.2:9881/tts"] {
-            assert!(unreachable_hint(url).contains("N 卡机器"), "{url}");
+            let index = unreachable_hint(url, "indextts");
+            assert!(
+                index.contains("N 卡电脑") && index.contains("9881"),
+                "{url}"
+            );
+            assert!(!index.contains("本机声音克隆"), "{url}");
+            let sovits = unreachable_hint(url, "gpt-sovits");
+            assert!(
+                sovits.contains("-a 0.0.0.0 -p 9880") && sovits.contains("防火墙"),
+                "{url}"
+            );
+            assert!(!sovits.contains("本机声音克隆"), "{url}");
         }
     }
 

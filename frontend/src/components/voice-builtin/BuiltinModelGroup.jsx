@@ -3,6 +3,7 @@ import { Square, FlaskConical, Trash2, ChevronDown, RefreshCw, Upload, Volume2, 
 import { showConfirm } from "../../appDialog.js";
 import { voiceApi } from "../../voiceApi.js";
 import { SaveBar, VoiceGroup, focusVoiceGroup, useVoiceSurfaceVisible } from "../VoiceLayout.jsx";
+import { requestManagedCloneEngine } from "./ManagedCloneGroup.jsx";
 import {
   CLOUD_VENDOR_PRESETS,
   DASHSCOPE_MODEL_OPTIONS,
@@ -34,6 +35,8 @@ import {
   isDashscope,
   isEdge,
   isGptSovits,
+  isLoopbackServiceUrl,
+  serviceUrlPort,
   isSectionBlank,
   llmBenchmarkHintFor,
   modelsListError,
@@ -130,6 +133,9 @@ function BuiltinModelGroup({ section, builtin }) {
   const dashscope = isDashscope(form);
   const edge = isEdge(form);
   const gptSovits = isGptSovits(form);
+  const indexTts = gptSovits && String(form.model || "").toLowerCase() === "indextts";
+  const loopbackHint = section === "tts" && gptSovits && isLoopbackServiceUrl(form.url);
+  const [commandCopied, setCommandCopied] = useState(false);
   const directSaveKind = section === "tts" && (edge || gptSovits);
   const presetKind = doubao || dashscope || edge || gptSovits;
   const sourceView = builtinSectionSourceView(section, status);
@@ -749,6 +755,21 @@ function BuiltinModelGroup({ section, builtin }) {
     setFiltering(false);
     setTest(null);
     setResult(null);
+  };
+
+  const gptSovitsStartCommand = `python api_v2.py -a 127.0.0.1 -p ${serviceUrlPort(form.url) || "9880"}`;
+  const copyStartCommand = async () => {
+    try {
+      await navigator.clipboard.writeText(gptSovitsStartCommand);
+      setCommandCopied(true);
+      setTimeout(() => setCommandCopied(false), 1500);
+    } catch {
+      // 剪贴板不可用时用户仍可手动选中命令复制。
+    }
+  };
+  const gotoManagedClone = (engine) => {
+    if (engine) requestManagedCloneEngine(engine);
+    focusVoiceGroup("managed-clone", "voice-group-managed-clone");
   };
 
   const applyVendorPreset = async (preset) => {
@@ -1586,6 +1607,31 @@ function BuiltinModelGroup({ section, builtin }) {
           读取模型列表未通过：{inlineListError}（也可直接手动输入模型名后点“测试连接”）
         </div>
       )}
+      {loopbackHint && (
+        <div className="voice-hint voice-hint--warn" id={n("loopback-hint")}>
+          <span>
+            {indexTts
+              ? "这台电脑就能跑 IndexTTS，不用手动起服务：点「改用本机声音克隆」，MOSS 会自动下载、启动并试听。"
+              : "要先在这台电脑启动 GPT-SoVITS（MOSS 不会自动安装）：在 GPT-SoVITS 目录运行下面的命令，再点测试。"}
+          </span>
+          {!indexTts && (
+            <>
+              <code id={n("loopback-command")}>{gptSovitsStartCommand}</code>
+              <button type="button" className="btn btn-ghost voice-inline-btn" onClick={copyStartCommand} id={n("copy-start-command")}>
+                {commandCopied ? "已复制" : "复制命令"}
+              </button>
+            </>
+          )}
+          <button
+            type="button"
+            className="btn btn-ghost voice-inline-btn"
+            onClick={() => gotoManagedClone(indexTts ? "index_tts" : "")}
+            id={n("use-managed-clone")}
+          >
+            {indexTts ? "改用本机声音克隆" : "改用本机声音克隆（免安装）"}
+          </button>
+        </div>
+      )}
       {test ? (
         <div className={`voice-hint voice-hint--${test.ok ? "ok" : "bad"}`} id={n("model-result")}>
           <span>
@@ -1608,14 +1654,14 @@ function BuiltinModelGroup({ section, builtin }) {
             <button
               type="button"
               className="btn btn-ghost voice-inline-btn"
-              onClick={() => focusVoiceGroup("managed-clone", "voice-group-managed-clone")}
+              onClick={() => gotoManagedClone(indexTts ? "index_tts" : "")}
               id={n("goto-managed-clone")}
             >
               去本机声音克隆
             </button>
           )}
         </div>
-      ) : gptSovits ? (
+      ) : indexTts && loopbackHint ? null : gptSovits ? (
         <p className="voice-muted" id={n("clone-guide")}>
           {String(form.model || "").toLowerCase() === "indextts"
             ? "仓库 scripts/voice-bridge/voices/ 已内置晓晓、云希等 4 套参考干声，运行同目录 indextts_server.py 即自动挂载，下拉即选。"

@@ -255,8 +255,11 @@ pub struct Recommendation {
     pub ram_gib: Option<u64>,
     pub index_free_disk_gib: Option<u64>,
     pub qwen_free_disk_gib: Option<u64>,
-    pub index_note: &'static str,
-    pub qwen_note: &'static str,
+    pub index_note: String,
+    pub qwen_note: String,
+    /// IndexTTS 不可选时的原因分类，供前端给出对应的处理入口；可选时为 `None`。
+    /// 取值：`platform` / `install_driver` / `update_driver` / `unsupported_gpu` / `free_vram` / `memory` / `disk`。
+    pub index_fix: Option<&'static str>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -312,6 +315,88 @@ fn index_gpu(gpus: &[NvidiaGpu], driver: Option<(u32, u32)>) -> Option<&NvidiaGp
         .max_by_key(|gpu| gpu.free_mib)
 }
 
+/// IndexTTS 对本机 NVIDIA 显卡的判定，能说清具体差在哪一项。
+#[derive(Debug, PartialEq, Eq)]
+enum GpuVerdict {
+    Eligible,
+    /// 没有 nvidia-smi、驱动读不出 CUDA 版本，或读不到任何显卡。
+    NoDriver,
+    OldDriver((u32, u32)),
+    /// 显卡都不满足显存或 BF16 要求；记录显存最大的一块。
+    Unsupported {
+        total_mib: u64,
+        compute: (u16, u16),
+    },
+    /// 有符合要求的显卡，但空闲显存不够；记录空闲最多的一块。
+    LowFreeVram {
+        free_mib: u64,
+    },
+}
+
+impl GpuVerdict {
+    fn fix(&self) -> Option<&'static str> {
+        match self {
+            Self::Eligible => None,
+            Self::NoDriver => Some("install_driver"),
+            Self::OldDriver(_) => Some("update_driver"),
+            Self::Unsupported { .. } => Some("unsupported_gpu"),
+            Self::LowFreeVram { .. } => Some("free_vram"),
+        }
+    }
+
+    fn note(&self) -> String {
+        match self {
+            Self::Eligible => String::new(),
+            Self::NoDriver => "没有检测到 NVIDIA 显卡驱动。IndexTTS 需要 RTX 30 系及以上的 NVIDIA 显卡，请先安装 NVIDIA 官方显卡驱动".into(),
+            Self::OldDriver((major, minor)) => format!(
+                "显卡驱动支持的 CUDA 为 {major}.{minor}，IndexTTS 需要 12.8 以上，请更新 NVIDIA 显卡驱动"
+            ),
+            Self::Unsupported { total_mib, compute } => {
+                let gb = (*total_mib as f64 / 1024.0).round();
+                let problem = match compute.0 {
+                    8..=12 => format!("这块显卡显存只有 {gb} GB"),
+                    0..8 => format!("这块显卡不支持 BF16（显存 {gb} GB）"),
+                    _ => format!("这块显卡的架构还不在 IndexTTS 已验证范围内（显存 {gb} GB）"),
+                };
+                format!("{problem}，IndexTTS 需要 RTX 30 系及以上、约 8 GB 显存的 NVIDIA 显卡")
+            }
+            Self::LowFreeVram { free_mib } => format!(
+                "显卡空闲显存只有 {:.1} GB，IndexTTS 需要约 5.3 GB，可能被游戏或其他 AI 程序占用",
+                *free_mib as f64 / 1024.0
+            ),
+        }
+    }
+}
+
+/// 已在运行的 IndexTTS 进程自己占着显存，不再按空闲显存判断。
+fn index_verdict(gpus: &[NvidiaGpu], driver: Option<(u32, u32)>, running: bool) -> GpuVerdict {
+    if running {
+        return GpuVerdict::Eligible;
+    }
+    let Some(driver) = driver else {
+        return GpuVerdict::NoDriver;
+    };
+    if driver < (12, 8) {
+        return GpuVerdict::OldDriver(driver);
+    }
+    if index_gpu(gpus, Some(driver)).is_some() {
+        return GpuVerdict::Eligible;
+    }
+    let capable = |gpu: &&NvidiaGpu| (8..=12).contains(&gpu.compute.0) && gpu.total_mib >= 7600;
+    if let Some(gpu) = gpus.iter().filter(capable).max_by_key(|gpu| gpu.free_mib) {
+        return GpuVerdict::LowFreeVram {
+            free_mib: gpu.free_mib,
+        };
+    }
+    match gpus.iter().max_by_key(|gpu| gpu.total_mib) {
+        Some(gpu) => GpuVerdict::Unsupported {
+            total_mib: gpu.total_mib,
+            compute: gpu.compute,
+        },
+        None => GpuVerdict::NoDriver,
+    }
+}
+
 fn probe_nvidia(cancel: &AtomicBool) -> (Vec<NvidiaGpu>, Option<(u32, u32)>) {
     let host = SystemHost;
     let Some(smi) = host.nvidia_smi() else {
@@ -342,7 +427,7 @@ fn probe_nvidia(cancel: &AtomicBool) -> (Vec<NvidiaGpu>, Option<(u32, u32)>) {
 
 struct Environment<'a> {
     index_platform: bool,
-    index_eligible: bool,
+    index_gpu: GpuVerdict,
     native_backend: Option<&'a str>,
     ram: Option<u64>,
     index_disk: Option<u64>,
@@ -355,7 +440,7 @@ struct Environment<'a> {
 fn recommend(env: Environment<'_>) -> Recommendation {
     let Environment {
         index_platform,
-        index_eligible,
+        index_gpu,
         native_backend,
         ram,
         index_disk,
@@ -365,14 +450,31 @@ fn recommend(env: Environment<'_>) -> Recommendation {
         native_installed,
     } = env;
     let mut candidates = Vec::new();
-    let index_note = if !index_platform {
-        "受管 IndexTTS 需要 64 位 Windows 或 Linux 和 NVIDIA CUDA"
-    } else if !index_eligible {
-        "IndexTTS 需要 CUDA 12.8、支持 BF16 的 NVIDIA 显卡和约 8 GB 显存，目前未检测到符合条件且有空闲显存的显卡"
-    } else if ram.is_some_and(|bytes| bytes < INDEX_MIN_RAM) {
-        "IndexTTS 建议至少 12 GB 物理内存"
-    } else if !index_installed && index_disk.is_some_and(|bytes| bytes < INDEX_INSTALL_SPACE) {
-        "首次准备 IndexTTS 建议预留 24 GB 磁盘空间"
+    let (index_note, index_fix) = if !index_platform {
+        (
+            "受管 IndexTTS 需要 64 位 Windows 或 Linux 和 NVIDIA CUDA".to_owned(),
+            Some("platform"),
+        )
+    } else if index_gpu != GpuVerdict::Eligible {
+        (index_gpu.note(), index_gpu.fix())
+    } else if let Some(bytes) = ram.filter(|bytes| *bytes < INDEX_MIN_RAM) {
+        (
+            format!(
+                "本机内存 {}，IndexTTS 建议至少 12 GB 物理内存",
+                moss_process::sysmem::gib_text(bytes)
+            ),
+            Some("memory"),
+        )
+    } else if let Some(bytes) =
+        index_disk.filter(|bytes| !index_installed && *bytes < INDEX_INSTALL_SPACE)
+    {
+        (
+            format!(
+                "磁盘剩余 {}，首次准备 IndexTTS 建议预留 24 GB 磁盘空间",
+                moss_process::sysmem::gib_text(bytes)
+            ),
+            Some("disk"),
+        )
     } else {
         let reason = "已检测到满足 IndexTTS 建议条件的 NVIDIA 显卡";
         candidates.push(Candidate {
@@ -380,15 +482,15 @@ fn recommend(env: Environment<'_>) -> Recommendation {
             backend: "cuda".into(),
             reason,
         });
-        reason
+        (reason.to_owned(), None)
     };
     let qwen_note = if let Some(backend) = native_backend {
         if ram.is_some_and(|bytes| bytes < NATIVE_MIN_RAM) {
-            "Qwen3-TTS 克隆需要至少 5 GB 物理内存"
+            "Qwen3-TTS 克隆需要至少 5 GB 物理内存".to_owned()
         } else if !native_installed && qwen_disk.is_some_and(|bytes| bytes < NATIVE_INSTALL_SPACE) {
-            "首次准备 Qwen3-TTS 克隆建议预留 7 GB 磁盘空间"
+            "首次准备 Qwen3-TTS 克隆建议预留 7 GB 磁盘空间".to_owned()
         } else if !native_runtime_installed && qwen_disk.is_some_and(|bytes| bytes < GIB / 2) {
-            "准备 Qwen3-TTS 推理组件需要约 500 MB 磁盘空间"
+            "准备 Qwen3-TTS 推理组件需要约 500 MB 磁盘空间".to_owned()
         } else {
             let reason = match backend {
                 "metal" => "可尝试 Metal 加速",
@@ -401,10 +503,10 @@ fn recommend(env: Environment<'_>) -> Recommendation {
                 backend: backend.into(),
                 reason,
             });
-            reason
+            reason.to_owned()
         }
     } else {
-        "当前系统和架构没有可自动下载的 Qwen3-TTS 克隆组件"
+        "当前系统和架构没有可自动下载的 Qwen3-TTS 克隆组件".to_owned()
     };
     Recommendation {
         candidates,
@@ -413,6 +515,7 @@ fn recommend(env: Environment<'_>) -> Recommendation {
         qwen_free_disk_gib: qwen_disk.map(|n| n / GIB),
         index_note,
         qwen_note,
+        index_fix,
     }
 }
 
@@ -438,7 +541,7 @@ pub fn detect(
             any(windows, target_os = "linux"),
             target_arch = "x86_64"
         )),
-        index_eligible: index_running || index_gpu(&gpus, driver).is_some(),
+        index_gpu: index_verdict(&gpus, driver, index_running),
         native_backend,
         ram: moss_process::sysmem::system_memory().map(|m| m.total_bytes),
         index_disk: disk(models_root),
@@ -676,8 +779,8 @@ impl IndexWorker {
             None => message,
         };
         let (gpus, driver) = probe_nvidia(cancel);
-        let gpu = index_gpu(&gpus, driver)
-            .ok_or("当前没有符合 IndexTTS 要求且有空闲显存的 NVIDIA 显卡")?;
+        let gpu =
+            index_gpu(&gpus, driver).ok_or_else(|| index_verdict(&gpus, driver, false).note())?;
         let root = index_root(models_root);
         let mut bytes = [0u8; 32];
         getrandom::fill(&mut bytes).map_err(|e| format!("生成 IndexTTS 鉴权密钥失败：{e}"))?;
@@ -810,7 +913,7 @@ mod tests {
     fn env() -> Environment<'static> {
         Environment {
             index_platform: true,
-            index_eligible: true,
+            index_gpu: GpuVerdict::Eligible,
             native_backend: Some("vulkan"),
             ram: Some(16 * GIB),
             index_disk: Some(100 * GIB),
@@ -837,12 +940,116 @@ mod tests {
         assert_eq!(recommend(env()).candidates[0].engine, Engine::IndexTts);
     }
 
+    fn gpu(compute: (u16, u16), total_mib: u64, free_mib: u64) -> NvidiaGpu {
+        NvidiaGpu {
+            uuid: "GPU-aaaa".into(),
+            compute,
+            total_mib,
+            free_mib,
+        }
+    }
+
+    #[test]
+    fn index_verdict_names_the_exact_missing_requirement() {
+        // (a) 没有驱动或读不到显卡
+        let verdict = index_verdict(&[], None, false);
+        assert_eq!(verdict, GpuVerdict::NoDriver);
+        assert_eq!(verdict.fix(), Some("install_driver"));
+        assert!(verdict.note().contains("驱动"));
+        assert_eq!(
+            index_verdict(&[], Some((12, 8)), false),
+            GpuVerdict::NoDriver
+        );
+        // (b) 驱动过旧
+        let ok = [gpu((8, 9), 12288, 11000)];
+        let verdict = index_verdict(&ok, Some((12, 4)), false);
+        assert_eq!(verdict, GpuVerdict::OldDriver((12, 4)));
+        assert_eq!(verdict.fix(), Some("update_driver"));
+        assert!(verdict.note().contains("12.4") && verdict.note().contains("12.8"));
+        // (c) 显卡不支持：显存不够，或计算能力低于 8.0（无 BF16）
+        let small = [gpu((8, 6), 6144, 6000)];
+        let verdict = index_verdict(&small, Some((12, 8)), false);
+        assert_eq!(verdict.fix(), Some("unsupported_gpu"));
+        assert!(verdict.note().contains("6 GB"));
+        let old = [gpu((6, 1), 8192, 8000)];
+        let verdict = index_verdict(&old, Some((12, 8)), false);
+        assert_eq!(verdict.fix(), Some("unsupported_gpu"));
+        assert!(verdict.note().contains("BF16"));
+        // (d) 显卡合格但空闲显存不够
+        let busy = [gpu((8, 9), 12288, 3174)];
+        let verdict = index_verdict(&busy, Some((12, 8)), false);
+        assert_eq!(verdict, GpuVerdict::LowFreeVram { free_mib: 3174 });
+        assert_eq!(verdict.fix(), Some("free_vram"));
+        assert!(verdict.note().contains("3.1 GB") && verdict.note().contains("5.3 GB"));
+        // (e) 合格
+        let verdict = index_verdict(&ok, Some((12, 8)), false);
+        assert_eq!(verdict, GpuVerdict::Eligible);
+        assert_eq!(verdict.fix(), None);
+        // 多块显卡：空闲显存够的那块决定结果，不合格的显卡不影响
+        let mixed = [gpu((6, 1), 16384, 16000), gpu((8, 6), 12288, 8500)];
+        assert_eq!(
+            index_verdict(&mixed, Some((12, 8)), false),
+            GpuVerdict::Eligible
+        );
+    }
+
+    #[test]
+    fn running_worker_bypasses_the_gpu_verdict() {
+        assert_eq!(index_verdict(&[], None, true), GpuVerdict::Eligible);
+        let busy = [gpu((8, 9), 12288, 100)];
+        assert_eq!(
+            index_verdict(&busy, Some((12, 8)), true),
+            GpuVerdict::Eligible
+        );
+    }
+
+    #[test]
+    fn recommendation_carries_a_fix_code_and_specific_note_for_each_blocker() {
+        let blocked = |env: Environment<'static>| {
+            let rec = recommend(env);
+            assert!(rec.candidates.iter().all(|c| c.engine != Engine::IndexTts));
+            rec
+        };
+        let rec = blocked(Environment {
+            index_platform: false,
+            ..env()
+        });
+        assert_eq!(rec.index_fix, Some("platform"));
+        let rec = blocked(Environment {
+            index_gpu: GpuVerdict::OldDriver((12, 4)),
+            ..env()
+        });
+        assert_eq!(rec.index_fix, Some("update_driver"));
+        assert!(rec.index_note.contains("12.4"));
+        let rec = blocked(Environment {
+            ram: Some(8 * GIB),
+            ..env()
+        });
+        assert_eq!(rec.index_fix, Some("memory"));
+        assert!(rec.index_note.contains("8.0 GB"));
+        let rec = blocked(Environment {
+            index_disk: Some(10 * GIB),
+            ..env()
+        });
+        assert_eq!(rec.index_fix, Some("disk"));
+        let rec = recommend(env());
+        assert_eq!(rec.index_fix, None);
+        let json = serde_json::to_value(&rec).unwrap();
+        assert!(json["index_fix"].is_null());
+        let json = serde_json::to_value(recommend(Environment {
+            index_gpu: GpuVerdict::LowFreeVram { free_mib: 3174 },
+            ..env()
+        }))
+        .unwrap();
+        assert_eq!(json["index_fix"], "free_vram");
+    }
+
     #[test]
     fn recommends_vulkan_metal_and_cpu_when_cuda_cannot_run() {
         for backend in ["vulkan", "metal", "cpu"] {
             let rec = recommend(Environment {
                 index_platform: backend != "metal",
-                index_eligible: false,
+                index_gpu: GpuVerdict::NoDriver,
                 native_backend: Some(backend),
                 ..env()
             });

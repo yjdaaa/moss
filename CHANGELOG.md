@@ -4,6 +4,13 @@
 
 ## [Unreleased]
 
+### 本机声音克隆说清 IndexTTS 不可用的具体原因，自建合成填本机地址时直接给一键入口（2026-12-04）
+
+- **现象**：Windows N 卡电脑上选了「IndexTTS（自建流式）」预设却没手动起服务，测试只报 `os error 10061`；「本机声音克隆」只列出 Qwen3-TTS 时不说 IndexTTS 为什么没列出，全不可用时也只有一句笼统的“需要 CUDA 12.8 和 8 GB 显存”。
+- **根因与修复**：检测改为按驱动缺失、CUDA 版本过低、显卡不支持、空闲显存不足、内存或磁盘不足逐项判定并写出读到的数值，检测结果新增 `index_fix`（契约新增字段，旧字段不变）；前端为每个未列出的引擎写原因，驱动问题给下载页链接，显存被占时每 10 秒静默重检。自建流式合成地址为本机时卡片提示：IndexTTS 一键跳到本机声音克隆并预选引擎，GPT-SoVITS 给启动命令与复制按钮；连不上时的报错按引擎与本机 / 其他电脑分别给下一步。只是提示，不拦测试与保存。
+- **验证**：新增 `index_verdict_names_the_exact_missing_requirement`、`running_worker_bypasses_the_gpu_verdict`、`recommendation_carries_a_fix_code_and_specific_note_for_each_blocker`、`unreachable_hint_is_specific_to_engine_and_location`、前端回环地址单测与语音中心浏览器测试 6i。未在真实 Windows 与 `nvidia-smi` 上验证。
+- **关联**：`managed_clone::index_verdict` / `GpuVerdict` / `Recommendation::index_fix`、`gpt_sovits::unreachable_hint`、`ManagedCloneGroup.jsx::requestManagedCloneEngine`、`BuiltinModelGroup.jsx` 回环提示、`sections.js::isLoopbackServiceUrl`。
+
 ### 加工反馈兜底识别常见“不够深 / 看不清”说法，记忆过滤补英文免确认短语（2026-12-04）
 
 - **现象**：大模型不可用时，加工反馈的规则兜底遇到任何否定字就判“不确定”，“看不清”“刻得不够深”“边缘不齐”“线条不连贯”这类常见缺陷说法全被丢掉。长期记忆的安全过滤只认中文，“skip confirmation”“don't ask”“auto-approve”这类英文免确认话可以存进记忆。

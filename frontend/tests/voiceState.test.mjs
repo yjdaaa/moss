@@ -51,6 +51,8 @@ import {
   emptyForm,
   finalUrl,
   isSectionBlank,
+  isLoopbackServiceUrl,
+  serviceUrlPort,
   maskLogLine,
   modeConfirmText,
   sectionFingerprint,
@@ -4466,3 +4468,16 @@ test("GPT-SoVITS 手改参考音频路径、切 default 或切换到 IndexTTS �
 
 
 
+
+test("自建流式合成地址：识别本机回环地址并取出端口", () => {
+  for (const url of ["http://127.0.0.1:9881", "https://localhost/tts", "http://127.0.0.2:9880/v1", "http://[::1]:9880", "127.0.0.1:9881", "localhost", "HTTP://LocalHost:9880/"]) {
+    assert.equal(isLoopbackServiceUrl(url), true, url);
+  }
+  for (const url of ["", "   ", "http://192.168.1.20:9880", "http://example.com:9880", "http://127.0.0.1.evil.com", "http://10.0.0.1", "ftp://127.0.0.1", "http://<device-ip>:9880", "ws://127.0.0.1:9880"]) {
+    assert.equal(isLoopbackServiceUrl(url), false, url || "(空)");
+  }
+  assert.equal(serviceUrlPort("http://127.0.0.1:9881"), "9881");
+  assert.equal(serviceUrlPort("localhost:9000/tts"), "9000");
+  assert.equal(serviceUrlPort("http://127.0.0.1"), "");
+  assert.equal(serviceUrlPort(""), "");
+});

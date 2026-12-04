@@ -363,7 +363,10 @@ try {
       return voiceStatus();
     },
     voice_managed_clone: ({ input }) => {
-      if (input.action === "detect") return { candidates: [{ engine: "qwen", backend: "metal", reason: "可尝试 Metal 加速" }] };
+      if (input.action === "detect") {
+        state.cloneDetectCalls = (state.cloneDetectCalls || 0) + 1;
+        return state.cloneDetect || { candidates: [{ engine: "qwen", backend: "metal", reason: "可尝试 Metal 加速" }] };
+      }
       if (input.action === "prepare") {
         assert.equal(input.engine, "qwen");
         state.cloneAttempts = (state.cloneAttempts || 0) + 1;
@@ -1623,6 +1626,95 @@ try {
     input: { model_id: "qwen3_tts_1_7b_clone", speaker: 0, speed: 1, transcript: "延续人类文明是唯一目标。" },
   });
   await page.locator("#voice-builtin-mix-select-tts").selectOption("local:kokoro");
+
+  // 6i. 自建 IndexTTS / GPT-SoVITS 指向本机时给出一键改用本机声音克隆；检测没列出的引擎要说明原因并给出下一步
+  const qwenOnly = { engine: "qwen", backend: "cuda", reason: "显存足够，可尝试 CUDA 加速" };
+  const indexCandidate = { engine: "index_tts", backend: "cuda", reason: "显存足够，可尝试 CUDA 加速" };
+  await page.evaluate(() => {
+    window.__copiedStartCommand = "";
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText: async (txt) => { window.__copiedStartCommand = String(txt); } },
+    });
+    window.__MOSS_MANAGED_CLONE_RESCAN_MS = 200;
+  });
+  await openGroup("builtin-model-tts");
+  await page.locator("#voice-builtin-preset-tts-indextts-tts").click();
+  await confirmDialog("继续"); // 上面的千问草稿还没保存，切换预设要先确认丢弃
+  assert.equal(await page.locator("#voice-builtin-model-url-tts").inputValue(), "http://127.0.0.1:9881", "IndexTTS 预设仍默认本机 9881");
+  const loopbackHint = page.locator("#voice-builtin-loopback-hint-tts");
+  await loopbackHint.waitFor();
+  assert.match(await loopbackHint.innerText(), /这台电脑就能跑 IndexTTS，不用手动起服务/);
+  assert.equal(await page.locator("#voice-builtin-model-save-tts").isDisabled(), false, "提示不阻止保存");
+  assert.equal(await page.locator("#voice-builtin-model-test-tts").isDisabled(), false, "提示不阻止测试");
+  // 检测列出 IndexTTS 时，点按钮展开本机声音克隆并预选 IndexTTS
+  state.cloneDetect = { candidates: [qwenOnly, indexCandidate], index_fix: null, index_note: "", qwen_note: "" };
+  if ((await page.locator("#voice-group-managed-clone > .voice-group-h").getAttribute("aria-expanded")) === "true") {
+    await page.locator("#voice-group-managed-clone > .voice-group-h").click();
+  }
+  assert.equal(await page.locator("#voice-group-managed-clone > .voice-group-h").getAttribute("aria-expanded"), "false");
+  await page.locator("#voice-builtin-use-managed-clone-tts").click();
+  assert.equal(await page.locator("#voice-group-managed-clone > .voice-group-h").getAttribute("aria-expanded"), "true", "点按钮后展开本机声音克隆");
+  await cloneSetup.getByLabel("本机引擎").waitFor();
+  await page.waitForFunction(() => document.querySelector("#voice-group-managed-clone select")?.value === "index_tts");
+  assert.equal(await cloneSetup.getByText(/未列出/).count(), 0, "两个引擎都在候选里时不提示未列出");
+  // 已展开状态下再次请求，选择也随之切换（事件路径）
+  await cloneSetup.getByLabel("本机引擎").selectOption("qwen");
+  await page.locator("#voice-builtin-use-managed-clone-tts").click();
+  await page.waitForFunction(() => document.querySelector("#voice-group-managed-clone select")?.value === "index_tts");
+  // 只剩 Qwen 且显卡空闲显存不足：说明原因、自动重检，条件好转后 IndexTTS 自己出现，已选引擎不被打断
+  state.cloneDetect = {
+    candidates: [qwenOnly],
+    index_fix: "free_vram",
+    index_note: "显卡空闲显存只有 3.1 GB，IndexTTS 需要约 5.3 GB，可能被游戏或其他 AI 程序占用",
+    qwen_note: "",
+  };
+  await cloneSetup.getByRole("button", { name: "重新检测" }).click();
+  await cloneSetup.getByText("IndexTTS 未列出：显卡空闲显存只有 3.1 GB").waitFor();
+  await cloneSetup.getByText("关掉占用显卡的程序后会自动重新检测").waitFor();
+  const detectsBeforeRescan = state.cloneDetectCalls;
+  await page.waitForFunction(() => document.querySelector("#voice-group-managed-clone select")?.value === "qwen");
+  state.cloneDetect = { candidates: [qwenOnly, indexCandidate], index_fix: null, index_note: "", qwen_note: "" };
+  await cloneSetup.getByRole("option", { name: /IndexTTS 2\.5/ }).waitFor({ state: "attached" });
+  assert.ok(state.cloneDetectCalls > detectsBeforeRescan, "显存好转后由定时重检发现");
+  assert.equal(await cloneSetup.getByText("关掉占用显卡的程序后会自动重新检测").count(), 0, "IndexTTS 可用后提示消失");
+  assert.equal(await cloneSetup.getByLabel("本机引擎").inputValue(), "qwen", "静默重检不改变用户已选引擎");
+  // 缺驱动：给出 NVIDIA 驱动下载入口
+  state.cloneDetect = {
+    candidates: [qwenOnly],
+    index_fix: "update_driver",
+    index_note: "NVIDIA 驱动版本偏旧，IndexTTS 需要 CUDA 12 以上",
+    qwen_note: "",
+  };
+  await cloneSetup.getByRole("button", { name: "重新检测" }).click();
+  const driverLink = cloneSetup.getByRole("link", { name: "打开 NVIDIA 驱动下载页" });
+  await driverLink.waitFor();
+  assert.equal(await driverLink.getAttribute("href"), "https://www.nvidia.cn/drivers/lookup/");
+  assert.equal(await driverLink.getAttribute("target"), "_blank");
+  await cloneSetup.getByText("IndexTTS 未列出：NVIDIA 驱动版本偏旧").waitFor();
+  await cloneSetup.getByText("装好后点「重新检测」").waitFor();
+  // 苹果电脑上 IndexTTS 不可用只是噪音：Qwen 可用时不提；没有任何候选时两个引擎都说明
+  state.cloneDetect = { candidates: [qwenOnly], index_fix: "platform", index_note: "IndexTTS 只支持 Windows", qwen_note: "" };
+  await cloneSetup.getByRole("button", { name: "重新检测" }).click();
+  await cloneSetup.getByLabel("本机引擎").waitFor();
+  assert.equal(await cloneSetup.getByText(/IndexTTS 未列出/).count(), 0, "平台不支持且 Qwen 可用时不提 IndexTTS");
+  state.cloneDetect = { candidates: [], index_fix: "platform", index_note: "IndexTTS 只支持 Windows", qwen_note: "空闲内存不足" };
+  await cloneSetup.getByRole("button", { name: "重新检测" }).click();
+  await cloneSetup.getByText("IndexTTS 未列出：IndexTTS 只支持 Windows").waitFor();
+  await cloneSetup.getByText("Qwen3-TTS 未列出：空闲内存不足").waitFor();
+  state.cloneDetect = null;
+  // GPT-SoVITS 预设：给出启动命令（端口取自地址）、可复制，同样能改用本机声音克隆（不指定引擎）
+  await page.locator("#voice-builtin-preset-tts-gpt-sovits-tts").click();
+  assert.equal(await page.locator("#voice-builtin-model-url-tts").inputValue(), "http://127.0.0.1:9880", "GPT-SoVITS 预设仍默认本机 9880");
+  await loopbackHint.getByText(/要先在这台电脑启动 GPT-SoVITS/).waitFor();
+  assert.equal(await page.locator("#voice-builtin-loopback-command-tts").innerText(), "python api_v2.py -a 127.0.0.1 -p 9880");
+  await page.locator("#voice-builtin-copy-start-command-tts").click();
+  await page.locator("#voice-builtin-copy-start-command-tts").filter({ hasText: "已复制" }).waitFor();
+  assert.equal(await page.evaluate(() => window.__copiedStartCommand), "python api_v2.py -a 127.0.0.1 -p 9880");
+  assert.match(await page.locator("#voice-builtin-use-managed-clone-tts").innerText(), /改用本机声音克隆（免安装）/);
+  await page.locator("#voice-builtin-model-url-tts").fill("http://192.168.1.50:9880");
+  await page.waitForFunction(() => !document.querySelector("#voice-builtin-loopback-hint-tts"));
+  assert.equal(await page.locator("#voice-builtin-clone-guide-tts").count(), 1, "指向局域网其他机器时保留原有说明");
 
   await page.locator("#voice-group-experience").scrollIntoViewIfNeeded();
   await shot("voice-builtin");

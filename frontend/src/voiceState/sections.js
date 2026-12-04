@@ -228,6 +228,32 @@ export function gptSovitsTtsUrl(url) {
   return `${parsed.origin}${path}/tts`;
 }
 
+/** 宽松解析服务地址：缺协议头按 http 看待，端口与路径都容忍；不是 http(s) 返回 null。 */
+function parseServiceUrl(url) {
+  const cleaned = cleanSchemeAndWhitespace(url);
+  if (!cleaned || /[<>\s]/.test(cleaned)) return null;
+  const withScheme = /^[a-z][a-z0-9+.-]*:\/\//i.test(cleaned) ? cleaned : `http://${cleaned}`;
+  try {
+    const parsed = new URL(withScheme);
+    return /^https?:$/.test(parsed.protocol) ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+/** 地址是否指向本机（localhost / 127.x.x.x / [::1]）。 */
+export function isLoopbackServiceUrl(url) {
+  const parsed = parseServiceUrl(url);
+  if (!parsed) return false;
+  const host = parsed.hostname.replace(/^\[|\]$/g, "").toLowerCase();
+  return host === "localhost" || host === "::1" || /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(host);
+}
+
+/** 地址里写明的端口（字符串）；没写返回空串。 */
+export function serviceUrlPort(url) {
+  return parseServiceUrl(url)?.port || "";
+}
+
 export function gptSovitsBaseUrl(url) {
   const ttsUrl = gptSovitsTtsUrl(url);
   if (!/^https?:\/\//i.test(ttsUrl)) return ttsUrl;

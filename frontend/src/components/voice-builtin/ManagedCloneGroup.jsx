@@ -1,11 +1,44 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { voiceApi } from "../../voiceApi.js";
 import { voiceErrorText } from "../../voiceState.js";
 import { uploadLocalCloneReference } from "./cloneReference.js";
 import { VoiceGroup, useVoiceSurfaceVisible } from "../VoiceLayout.jsx";
 
 const ENGINES = { index_tts: "IndexTTS 2.5", qwen: "Qwen3-TTS 1.7B 声音克隆" };
+const ENGINE_SHORT = { index_tts: "IndexTTS", qwen: "Qwen3-TTS" };
 const BACKENDS = { cuda: "CUDA", vulkan: "Vulkan", metal: "Metal", cpu: "CPU" };
+const ENGINE_EVENT = "moss-managed-clone-engine";
+const NVIDIA_DRIVER_URL = "https://www.nvidia.cn/drivers/lookup/";
+// 显存被占用时每隔这么久悄悄重新检测一次（测试可在页面里改 window.__MOSS_MANAGED_CLONE_RESCAN_MS）。
+const RESCAN_MS = 10_000;
+
+// 其他卡片“跳到本机声音克隆”前先说想用哪个引擎；本组是懒挂载的，所以既存模块变量也发事件。
+// 请求只在不久之内有效：分组展开前显示的可能还是旧检测结果，展开后会重新检测再兑现。
+const REQUEST_TTL_MS = 30_000;
+let pendingEngine = "";
+let pendingAt = 0;
+
+export function requestManagedCloneEngine(engine) {
+  pendingEngine = String(engine || "");
+  pendingAt = Date.now();
+  if (pendingEngine && typeof window !== "undefined") window.dispatchEvent(new CustomEvent(ENGINE_EVENT));
+}
+
+function rescanDelay() {
+  const override = typeof window !== "undefined" ? Number(window.__MOSS_MANAGED_CLONE_RESCAN_MS) : 0;
+  return override > 0 ? override : RESCAN_MS;
+}
+
+/** 检测结果里该选哪个引擎：优先满足一次待办的引擎请求（不在候选里就保持现状，原因见“未列出”），其次保持当前选择，最后取第一个候选。 */
+function pickEngine(previous, candidates) {
+  if (pendingEngine && Date.now() - pendingAt > REQUEST_TTL_MS) pendingEngine = "";
+  if (pendingEngine && candidates.some((item) => item.engine === pendingEngine)) {
+    const wanted = pendingEngine;
+    pendingEngine = "";
+    return wanted;
+  }
+  return candidates.some((item) => item.engine === previous) ? previous : candidates[0]?.engine || "";
+}
 
 function ManagedCloneSetup({ builtin }) {
   const { status, setStatus, busy } = builtin;
@@ -17,6 +50,9 @@ function ManagedCloneSetup({ builtin }) {
   const [stage, setStage] = useState("");
   const [preview, setPreview] = useState(null);
   const [note, setNote] = useState(null);
+  const latest = useRef({});
+  latest.current = { engine, hardware, working };
+  const indexFix = hardware?.index_fix || null;
 
   useEffect(() => {
     if (!visible) return undefined;
@@ -24,9 +60,7 @@ function ManagedCloneSetup({ builtin }) {
     voiceApi.managedClone({ action: "detect" }).then((result) => {
       if (disposed) return;
       setHardware(result);
-      setEngine((previous) => result.candidates.some((item) => item.engine === previous)
-        ? previous
-        : result.candidates[0]?.engine || "");
+      setEngine(pickEngine(latest.current.engine, result.candidates));
     }, (error) => {
       if (!disposed) {
         setHardware({ candidates: [] });
@@ -35,6 +69,37 @@ function ManagedCloneSetup({ builtin }) {
     });
     return () => { disposed = true; };
   }, [visible, scan]);
+
+  // 已经在页面上时，其他卡片发来“想用哪个引擎”的请求。
+  useEffect(() => {
+    const onRequest = () => {
+      const { engine: current, hardware: loaded, working: busyNow } = latest.current;
+      if (!loaded || busyNow) return;
+      const next = pickEngine(current, loaded.candidates);
+      if (next === current) return;
+      setEngine(next);
+      setPreview(null);
+      setNote(null);
+    };
+    window.addEventListener(ENGINE_EVENT, onRequest);
+    return () => window.removeEventListener(ENGINE_EVENT, onRequest);
+  }, []);
+
+  // 显卡空闲显存不够时，用户关掉占用程序后自动重新检测；静默进行，不动试听与提示。
+  useEffect(() => {
+    if (!visible || indexFix !== "free_vram" || working || busy) return undefined;
+    let disposed = false;
+    const timer = setInterval(() => {
+      voiceApi.managedClone({ action: "detect" }).then((result) => {
+        if (disposed) return;
+        setHardware(result);
+        setEngine(pickEngine(latest.current.engine, result.candidates));
+      }, () => {
+        // 静默重检失败就保持原样，等下一轮。
+      });
+    }, rescanDelay());
+    return () => { disposed = true; clearInterval(timer); };
+  }, [visible, indexFix, working, busy]);
 
   useEffect(() => {
     if (working !== "prepare" && working !== "cancel") return undefined;
@@ -107,11 +172,29 @@ function ManagedCloneSetup({ builtin }) {
 
   const selected = hardware?.candidates.find((item) => item.engine === engine);
   const colabActive = Boolean(status.local?.colab?.active);
+  const listed = (name) => Boolean(hardware?.candidates.some((item) => item.engine === name));
+  const noCandidates = Boolean(hardware) && hardware.candidates.length === 0;
+  // 没被列出的引擎都说明原因；macOS 上 IndexTTS 不支持只是噪音，Qwen 可用时不提。
+  const unlisted = !hardware || (noCandidates && note?.error) ? [] : [
+    { engine: "index_tts", note: hardware.index_note, skip: indexFix === "platform" && listed("qwen") },
+    { engine: "qwen", note: hardware.qwen_note, skip: false },
+  ].filter((item) => !listed(item.engine) && item.note && !item.skip);
   return (
     <div className="voice-form">
       {!hardware && <p className="voice-muted" role="status">正在检测本机硬件和可用空间…</p>}
-      {hardware && hardware.candidates.length === 0 && !note?.error && (
-        <p className="voice-hint voice-hint--warn">{hardware.qwen_note}。{hardware.index_note}。</p>
+      {unlisted.map((item) => (
+        <p className={noCandidates ? "voice-hint voice-hint--warn" : "voice-muted"} key={item.engine}>
+          {ENGINE_SHORT[item.engine]} 未列出：{item.note}
+        </p>
+      ))}
+      {!listed("index_tts") && (indexFix === "install_driver" || indexFix === "update_driver") && (
+        <p className="voice-muted">
+          <a href={NVIDIA_DRIVER_URL} target="_blank" rel="noreferrer">打开 NVIDIA 驱动下载页</a>
+          {" "}装好后点「重新检测」
+        </p>
+      )}
+      {!listed("index_tts") && indexFix === "free_vram" && (
+        <p className="voice-muted">关掉占用显卡的程序后会自动重新检测</p>
       )}
       {hardware?.candidates.length > 0 && (
         <>
