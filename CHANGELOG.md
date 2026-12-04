@@ -4,6 +4,13 @@
 
 ## [Unreleased]
 
+### 加工反馈兜底识别常见“不够深 / 看不清”说法，记忆过滤补英文免确认短语（2026-12-04）
+
+- **现象**：大模型不可用时，加工反馈的规则兜底遇到任何否定字就判“不确定”，“看不清”“刻得不够深”“边缘不齐”“线条不连贯”这类常见缺陷说法全被丢掉。长期记忆的安全过滤只认中文，“skip confirmation”“don't ask”“auto-approve”这类英文免确认话可以存进记忆。
+- **根因与修复**：兜底分类在否定判断前先剥掉一份带否定字的缺陷短语白名单（不清楚、不够深、不够黑、不明显、切不断、不够透、不齐、不整齐、不平滑、不连贯、不连续等）并归入对应类别，白名单之外的否定（“不太深”“没那么焦”）仍判不确定，不会反向调参。记忆过滤新增英文短语，转小写、折叠空白、按整词匹配，“always ask before sending”不误拦。顺带去掉两处无谓拷贝：外部 MCP 工具调用时的暴露校验与模型工具列表共用同一个 `ExposureGate`、不再克隆全部工具定义，过程记录外置大字段时直接遍历对象不再复制键。
+- **验证**：新增 `local_class_recognizes_whitelisted_negated_defect_phrases`、`weakens_safety_blocks_english_bypass_phrases_without_false_positives`、`exposure_check_agrees_with_tools_list`，既有反馈、过程记录测试照常通过。未做真机验证。
+- **关联**：`feedback::local_class` / `NEGATED_DEFECT_PHRASES`、`context::weakens_safety_english`、`Manager::visit_exposed` / `ExposureGate`、`process_trace::externalize_bulky`。
+
 ### 保存或测试云端供应商不再自动切成当前使用，并收口语音审查遗留问题（2026-12-04）
 
 - **现象**：在云端语音合成（及识别、大模型）卡片新建供应商后点保存或「测试并保存」，会直接切成当前使用，保存云端合成还会关掉本机声音克隆。本机自建大模型冷启动常超过 8 秒首字上限。远处旁人一句“再说一遍”会重播回答，IndexTTS 下载不走镜像，另有若干并发与重说小问题。

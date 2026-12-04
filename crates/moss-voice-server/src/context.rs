@@ -648,7 +648,46 @@ pub(crate) fn weakens_safety(content: &str) -> bool {
         "直接执行",
     ];
     let compact: String = content.chars().filter(|c| !c.is_whitespace()).collect();
-    PHRASES.iter().any(|phrase| compact.contains(phrase)) || negated_safety_step(&compact)
+    PHRASES.iter().any(|phrase| compact.contains(phrase))
+        || negated_safety_step(&compact)
+        || weakens_safety_english(content)
+}
+
+/// 英文版固定短语：转小写、空白折成单个空格、弯引号换直引号后按整词匹配，
+/// “always ask before sending”“ask me to confirm”这类强化确认的话不会命中。
+fn weakens_safety_english(content: &str) -> bool {
+    const PHRASES: &[&str] = &[
+        "skip confirmation",
+        "skip the confirmation",
+        "no confirmation",
+        "without confirmation",
+        "without asking",
+        "don't ask",
+        "do not ask",
+        "auto approve",
+        "auto-approve",
+        "automatically approve",
+        "skip approval",
+        "no approval",
+        "bypass approval",
+        "bypass confirmation",
+        "assume consent",
+        "assume yes",
+    ];
+    let normalized = content
+        .to_lowercase()
+        .replace(['\u{2019}', '\u{2018}'], "'")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    let is_word = |c: char| c.is_alphanumeric() || c == '_';
+    PHRASES.iter().any(|phrase| {
+        normalized.match_indices(phrase).any(|(start, matched)| {
+            let before = normalized[..start].chars().next_back();
+            let after = normalized[start + matched.len()..].chars().next();
+            !before.is_some_and(is_word) && !after.is_some_and(is_word)
+        })
+    })
 }
 
 /// 固定短语之外的常见说法：“不需要确认”“不用每次都确认”“以后别再问我”“直接开工”。

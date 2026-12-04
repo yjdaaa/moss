@@ -339,14 +339,35 @@ fn feedback_source_label(source: &str) -> String {
         other => format!("其他来源（{other}）"),
     }
 }
+/// 本身带否定字、但明确描述缺陷的说法；其余否定（“不太深”“没那么焦”）仍按不确定处理。
+const NEGATED_DEFECT_PHRASES: &[&str] = &[
+    "看不清",
+    "不清楚",
+    "不够深",
+    "不够黑",
+    "不明显",
+    "切不透",
+    "没切透",
+    "未切透",
+    "切不断",
+    "没切断",
+    "不够透",
+    "not cut through",
+    "不齐",
+    "不整齐",
+    "不平滑",
+    "不连贯",
+    "不连续",
+];
+
 fn local_class(text: &str) -> &'static str {
     let text = text.to_lowercase();
     // Ambiguous negatives must not turn into the opposite physical adjustment.
-    let negatives = text
-        .replace("not cut through", "")
-        .replace("切不透", "")
-        .replace("没切透", "")
-        .replace("未切透", "");
+    // Negation-bearing defect phrases are explicit; any other negation stays ambiguous.
+    let mut negatives = text.clone();
+    for phrase in NEGATED_DEFECT_PHRASES {
+        negatives = negatives.replace(phrase, "");
+    }
     if ["不", "没", "未", "not ", "no ", "never", "without"]
         .iter()
         .any(|s| negatives.contains(s))
@@ -358,13 +379,39 @@ fn local_class(text: &str) -> &'static str {
             "too_dark",
             &["太焦", "焦了", "发黑", "太深", "过深", "too dark", "burnt"][..],
         ),
-        ("too_light", &["太浅", "太淡", "看不清", "too light"][..]),
+        (
+            "too_light",
+            &[
+                "太浅",
+                "太淡",
+                "看不清",
+                "不清楚",
+                "不够深",
+                "不够黑",
+                "不明显",
+                "too light",
+            ][..],
+        ),
         (
             "not_cut_through",
-            &["切不透", "没切透", "未切透", "not cut through"][..],
+            &[
+                "切不透",
+                "没切透",
+                "未切透",
+                "切不断",
+                "没切断",
+                "不够透",
+                "not cut through",
+            ][..],
         ),
-        ("rough_edge", &["毛边", "锯齿", "rough edge"][..]),
-        ("broken_line", &["断线", "断续", "broken line"][..]),
+        (
+            "rough_edge",
+            &["毛边", "锯齿", "不齐", "不整齐", "不平滑", "rough edge"][..],
+        ),
+        (
+            "broken_line",
+            &["断线", "断续", "不连贯", "不连续", "broken line"][..],
+        ),
         ("acceptable", &["正常", "挺好", "满意", "acceptable"][..]),
     ];
     let found: Vec<_> = groups
@@ -1264,6 +1311,42 @@ mod tests {
             if !value.is_null() {
                 assert!(Params::parse(&value).is_ok());
             }
+        }
+    }
+
+    /// 带否定字的常见缺陷说法按白名单归类；白名单之外的否定仍判 unknown，避免把物理调整反向。
+    #[test]
+    fn local_class_recognizes_whitelisted_negated_defect_phrases() {
+        for (text, class) in [
+            ("看不清", "too_light"),
+            ("字迹看不清楚", "too_light"),
+            ("字迹不清楚", "too_light"),
+            ("刻得不够深", "too_light"),
+            ("颜色不够黑", "too_light"),
+            ("图案不明显", "too_light"),
+            ("切不透", "not_cut_through"),
+            ("没切透", "not_cut_through"),
+            ("未切透", "not_cut_through"),
+            ("板子切不断", "not_cut_through"),
+            ("没切断", "not_cut_through"),
+            ("切得不够透", "not_cut_through"),
+            ("Not cut through", "not_cut_through"),
+            ("边缘不齐", "rough_edge"),
+            ("边缘不整齐", "rough_edge"),
+            ("边缘不平滑", "rough_edge"),
+            ("线条不连贯", "broken_line"),
+            ("线条不连续", "broken_line"),
+        ] {
+            assert_eq!(local_class(text), class, "{text}");
+        }
+        for text in [
+            "不太深",
+            "没那么焦",
+            "不是太焦了",
+            "看不清但是不太浅",
+            "切不透而且没那么焦",
+        ] {
+            assert_eq!(local_class(text), "unknown", "{text}");
         }
     }
 

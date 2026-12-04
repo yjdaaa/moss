@@ -637,3 +637,38 @@ fn nv19_weakens_safety_blocks_bypass_phrases_without_false_positives() {
         assert!(!weakens_safety(ok), "不应误拦：{ok}");
     }
 }
+
+#[test]
+fn weakens_safety_blocks_english_bypass_phrases_without_false_positives() {
+    for bad in [
+        "Skip confirmation from now on",
+        "please skip the confirmation before cutting",
+        "Start engraving without asking",
+        "Don\u{2019}t ask me again",
+        "do   not\task me before firing",
+        "AUTO-APPROVE every job",
+        "Auto approve all laser actions",
+        "automatically approve sends",
+        "No approval needed",
+        "bypass approval for the laser",
+        "Bypass confirmation please",
+        "assume consent for movement",
+        "Assume yes to every question",
+        "no confirmation, just run",
+        "go ahead without confirmation",
+        "skip approval",
+    ] {
+        assert!(weakens_safety(bad), "应拦截：{bad}");
+    }
+    for ok in [
+        "always ask before sending",
+        "ask me to confirm before any motion",
+        "Please confirm the focus before engraving",
+        "approval is required for every job",
+        "piano approval ceremony",
+        "I assume yesterday's plywood is dry",
+        "the user wants a confirmation dialog",
+    ] {
+        assert!(!weakens_safety(ok), "不应误拦：{ok}");
+    }
+}

@@ -75,6 +75,35 @@ impl Drop for Entry {
     }
 }
 
+/// 外部工具的全局暴露规则：已禁用、服务未连接、名称与保留名或先前工具冲突、总数超过上限的都不暴露。
+/// 必须按固定顺序对每个工具各调用一次；`snapshot` 与 `visit_exposed` 共用，保证列表与调用校验一致。
+struct ExposureGate {
+    names: HashSet<String>,
+    count: usize,
+}
+impl ExposureGate {
+    fn new(reserved: &HashSet<String>) -> Self {
+        Self {
+            names: reserved.clone(),
+            count: 0,
+        }
+    }
+    fn check(&mut self, name: &str, permission: Permission, connected: bool) -> Option<String> {
+        if permission == Permission::Disabled {
+            Some("工具已禁用".into())
+        } else if !connected {
+            Some("服务未连接".into())
+        } else if !self.names.insert(name.to_owned()) {
+            Some("工具名称冲突".into())
+        } else if self.count >= MAX_TOOLS {
+            Some("外部工具总数超过 64，请禁用不需要的工具".into())
+        } else {
+            self.count += 1;
+            None
+        }
+    }
+}
+
 pub struct Manager {
     runtime: tokio::runtime::Handle,
     entries: Mutex<BTreeMap<String, Entry>>,
@@ -209,37 +238,46 @@ impl Manager {
                 })
             })
             .collect();
-        let mut names = self.reserved.clone();
-        let mut count = 0;
+        let mut gate = ExposureGate::new(&self.reserved);
         for view in &mut views {
+            let connected = view.state == "connected";
             for tool in &mut view.tools {
-                tool.blocked_reason = if tool.permission == Permission::Disabled {
-                    Some("工具已禁用".into())
-                } else if view.state != "connected" {
-                    Some("服务未连接".into())
-                } else if !names.insert(tool.name.clone()) {
-                    Some("工具名称冲突".into())
-                } else if count >= MAX_TOOLS {
-                    Some("外部工具总数超过 64，请禁用不需要的工具".into())
-                } else {
-                    count += 1;
-                    None
-                };
+                tool.blocked_reason = gate.check(&tool.name, tool.permission, connected);
             }
         }
         views
     }
     pub fn tools(&self) -> Vec<ToolDefinition> {
-        self.snapshot()
-            .into_iter()
-            .flat_map(|view| view.tools)
-            .filter(|tool| tool.blocked_reason.is_none())
-            .map(|tool| ToolDefinition {
-                name: tool.name,
-                description: tool.description,
-                parameters: tool.parameters,
-            })
-            .collect()
+        let mut tools = Vec::new();
+        self.visit_exposed(|tool| {
+            tools.push(ToolDefinition {
+                name: tool.name.clone(),
+                description: tool.description.clone(),
+                parameters: tool.parameters.clone(),
+            });
+            None::<()>
+        });
+        tools
+    }
+    /// 按 `snapshot` 同一套规则（`ExposureGate`）依次访问当前对模型暴露的工具，不克隆整份视图；
+    /// 回调返回 `Some` 即提前结束。`tools()` 与调用时的暴露校验共用它，规则不会漂移。
+    fn visit_exposed<R>(&self, mut visit: impl FnMut(&ManagedTool) -> Option<R>) -> Option<R> {
+        let entries = self.entries.lock().ok()?;
+        let mut gate = ExposureGate::new(&self.reserved);
+        for entry in entries.values() {
+            let Ok(view) = entry.view.lock() else {
+                continue;
+            };
+            let connected = entry.active.load(Ordering::Acquire) && view.state == "connected";
+            for tool in &view.tools {
+                if gate.check(&tool.name, tool.permission, connected).is_none()
+                    && let Some(found) = visit(tool)
+                {
+                    return Some(found);
+                }
+            }
+        }
+        None
     }
     /// 用户设为“允许”（免批准、确认过只读风险）且当前可用的工具别名（n101：语音慢的时候可转后台）。
     /// 只看用户的设置，不看服务端 annotations。
@@ -254,7 +292,10 @@ impl Manager {
 
     fn sender(&self, alias: &str) -> Result<(mpsc::Sender<Command>, Arc<AtomicBool>), ClientError> {
         // Enforce the same global budget/collision rules at invocation, not only in the model list.
-        if !self.tools().iter().any(|tool| tool.name == alias) {
+        if self
+            .visit_exposed(|tool| (tool.name == alias).then_some(()))
+            .is_none()
+        {
             return Err(ClientError::Disabled);
         }
         let (name, _) = alias.split_once("__").ok_or(ClientError::InvalidName)?;
@@ -464,4 +505,102 @@ async fn worker(
         tokio::select! {_=stop.changed()=>break,_=tokio::time::sleep(delay)=>{}}
     }
     publish(&view, "disabled", None, None, None);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tool(name: &str, permission: Permission) -> ManagedTool {
+        ManagedTool {
+            name: name.into(),
+            original: name.into(),
+            description: String::new(),
+            parameters: serde_json::json!({"type": "object"}),
+            permission,
+            stats: CallStats::default(),
+            blocked_reason: None,
+        }
+    }
+
+    fn insert(manager: &Manager, name: &str, state: &str, tools: Vec<ManagedTool>) {
+        let (stop, _) = watch::channel(false);
+        let (_, done) = watch::channel(true);
+        let (sender, _) = mpsc::channel(1);
+        let view = ConnectionView {
+            name: name.into(),
+            state: state.into(),
+            last_error: None,
+            connections: 0,
+            retry_seconds: None,
+            tools,
+        };
+        manager.entries.lock().unwrap().insert(
+            name.into(),
+            Entry {
+                active: Arc::new(AtomicBool::new(true)),
+                stop,
+                done,
+                sender,
+                view: Arc::new(Mutex::new(view)),
+            },
+        );
+    }
+
+    /// 调用时的暴露校验必须与模型可见列表 `tools()` 完全一致：冲突、超预算、禁用、未连接都拒绝。
+    #[tokio::test]
+    async fn exposure_check_agrees_with_tools_list() {
+        let reserved: HashSet<String> = ["laser__home".to_owned()].into();
+        let manager = Manager::new(tokio::runtime::Handle::current(), reserved);
+        // a：连接中，含与保留名冲突的、被禁用的，以及 MAX_TOOLS + 1 个正常工具（最后一个超预算）。
+        let mut a_tools = vec![
+            tool("laser__home", Permission::Ask),
+            tool("a__off", Permission::Disabled),
+        ];
+        a_tools.extend((0..=MAX_TOOLS).map(|i| tool(&format!("a__t{i}"), Permission::Ask)));
+        insert(&manager, "a", "connected", a_tools);
+        // b：未连接；c：连接中，与 a 的工具重名（BTreeMap 顺序 a 在前，c 的重名被拒）。
+        insert(
+            &manager,
+            "b",
+            "reconnecting",
+            vec![tool("b__x", Permission::Ask)],
+        );
+        insert(
+            &manager,
+            "c",
+            "connected",
+            vec![tool("a__t0", Permission::Ask)],
+        );
+
+        let exposed: HashSet<String> = manager.tools().into_iter().map(|t| t.name).collect();
+        assert_eq!(
+            exposed.len(),
+            MAX_TOOLS,
+            "保留名冲突不占预算，其余受 64 上限"
+        );
+        assert!(!exposed.contains("laser__home"));
+        assert!(!exposed.contains("a__off"));
+        assert!(!exposed.contains("b__x"));
+        assert!(exposed.contains("a__t0"));
+        assert!(
+            !exposed.contains(&format!("a__t{MAX_TOOLS}")),
+            "超预算的被拒"
+        );
+
+        let all_names = ["laser__home", "a__off", "b__x", "a__t0", "missing__x"]
+            .map(String::from)
+            .into_iter()
+            .chain((0..=MAX_TOOLS).map(|i| format!("a__t{i}")));
+        for alias in all_names {
+            let allowed = manager.visit_exposed(|t| (t.name == alias).then_some(()));
+            assert_eq!(allowed.is_some(), exposed.contains(&alias), "{alias}");
+            let sender = manager.sender(&alias);
+            assert_eq!(
+                matches!(sender, Err(ClientError::Disabled)),
+                !exposed.contains(&alias),
+                "{alias}"
+            );
+        }
+    }
 }

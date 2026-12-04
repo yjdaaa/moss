@@ -78,12 +78,8 @@ pub(crate) fn externalize_bulky(
 ) {
     match value {
         serde_json::Value::Object(map) => {
-            let keys: Vec<String> = map.keys().cloned().collect();
-            for key in keys {
+            for (key, child) in map.iter_mut() {
                 let bulky = BULKY_KEYS.contains(&key.as_str());
-                let Some(child) = map.get_mut(&key) else {
-                    continue;
-                };
                 if bulky && !child.is_null() {
                     *child = save_bulky(trace, &format!("{stem}-{key}"), child);
                 } else {
