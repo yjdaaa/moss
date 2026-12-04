@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
+import { showConfirm } from "../appDialog.js";
 import { voiceApi } from "../voiceApi.js";
 import { useVoiceDirty } from "./VoiceLayout.jsx";
 
@@ -30,6 +31,7 @@ const INITIAL = {
   rag_enabled: false, rag_host: "", rag_dataset_ids: [],
 };
 const KEY_KINDS = ["weather", "search", "metaso", "rag"];
+const KEY_LABEL = { metaso: "秘塔", search: "Tavily", weather: "天气", rag: "RAGFlow" };
 const emptyKeys = () => Object.fromEntries(KEY_KINDS.map((kind) => [kind, { action: "keep", value: "" }]));
 const parseLines = (text) => text.split(/\r?\n/).map((line) => line.trim()).filter(Boolean).map((line) => {
   const index = line.indexOf("|");
@@ -210,6 +212,15 @@ export default function VoicePluginsCard({ active = true, status = null }) {
   const set = (name, value) => setConfig((old) => ({ ...old, [name]: value }));
   const keyUpdate = (kind, patch) => setKeyChanges((old) => ({ ...old, [kind]: { ...old[kind], ...patch } }));
   const save = async () => {
+    // 选了“清除密钥”且本机确有已保存的密钥，保存时才真正删，先确认
+    const clearing = Object.keys(keyChanges).filter((kind) => keyChanges[kind].action === "clear" && keyStatus[kind]);
+    if (clearing.length > 0) {
+      const names = clearing.map((kind) => `${KEY_LABEL[kind] || kind} API 密钥`).join("、");
+      if (!(await showConfirm(
+        `保存后将删除本机已保存的${names}，不能恢复；对应的联网查询会失效，要用时需重新填写。`,
+        { title: "清除密钥？", tone: "warning", danger: true, defaultFocus: "cancel", confirmText: clearing.length > 1 ? `清除 ${clearing.length} 个密钥并保存` : "清除密钥并保存" },
+      ))) return;
+    }
     setError(""); setMessage(""); setSaving(true);
     try {
       const nextSources = parseLines(sources);

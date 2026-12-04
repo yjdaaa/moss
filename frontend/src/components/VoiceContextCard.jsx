@@ -3,6 +3,7 @@ import { voiceApi } from "../voiceApi.js";
 import { showConfirm } from "../appDialog.js";
 import { SOURCE_LABEL, scopeLabel, scopeOptions } from "../voiceContextState.js";
 import { useVoiceDirty } from "./VoiceLayout.jsx";
+import { useUndoableDelete } from "./useUndoableDelete.js";
 
 // 无感合一版语音记忆面板（技术书 n50）：
 // 唯一总开关「让小智记住我的习惯」+ 随手补充输入框 + 单列可改可删列表。
@@ -26,6 +27,11 @@ function formatShortTime(seconds) {
     minute: "2-digit",
   });
 }
+
+const snippet = (text, max = 20) => {
+  const flat = String(text || "").replace(/\s+/g, " ").trim();
+  return flat.length > max ? `${flat.slice(0, max)}…` : flat;
+};
 
 function MemoryItemRow({ row, multiScope, busy, onEdit, onDelete }) {
   const [draft, setDraft] = useState(null);
@@ -165,13 +171,20 @@ export default function VoiceContextCard() {
   const handleEdit = (row, text) =>
     act(() => call("edit", { id: row.id, revision: row.revision, content: text }), "已保存修改");
 
-  const handleDelete = async (row) => {
-    if (!(await ask("删除这条记忆？", { danger: true, confirmText: "删除" }))) return;
-    await act(() => call("delete", { id: row.id, revision: row.revision }), "已删除");
-  };
+  // 单条删除不弹窗：先隐藏并提示“已删除 · 撤销”，5 秒后才真正调用删除接口。
+  const undoable = useUndoableDelete({ onError: (e) => setResult({ ok: false, text: e?.message || "删除失败" }) });
+  const handleDelete = (row) =>
+    undoable.schedule(row, (item) =>
+      act(() => call("delete", { id: item.id, revision: item.revision }), "已删除"),
+    );
+  const visibleRows = rows.filter((row) => !undoable.isPending(row.id));
 
   const handleClearAll = async () => {
-    if (!(await ask("清空当前全部已记住的内容？清空后不可恢复。", { danger: true, confirmText: "全部清空" }))) return;
+    // clear_all 清的是全部范围，不是当前筛选结果；筛选中时数量取状态里各范围的合计
+    const scopeTotal = (status?.scopes || []).reduce((sum, s) => sum + (Number(s.total) || 0), 0);
+    const count = Math.max(scopeTotal, visibleRows.length);
+    const message = `将删除本机全部 ${count} 条记忆${appliedQuery ? "（包含当前筛选之外的）" : ""}，不能恢复。`;
+    if (!(await ask(message, { danger: true, defaultFocus: "cancel", confirmText: `清空 ${count} 条记忆` }))) return;
     await act(() => call("clear_all", { confirmed: true }), "已清空全部记忆", { reloadQuery: "" });
     setQuery("");
     setAppliedQuery("");
@@ -271,8 +284,8 @@ export default function VoiceContextCard() {
 
           <div className="voice-form-group" id="context-memories">
             <div className="voice-memory-list-head">
-              <h4>已记住的内容（{rows.length}）</h4>
-              {(rows.length > 3 || Boolean(appliedQuery)) && (
+              <h4>已记住的内容（{visibleRows.length}）</h4>
+              {(visibleRows.length > 3 || Boolean(appliedQuery)) && (
                 <span className="voice-form-actions">
                   <input
                     className="text-input"
@@ -309,17 +322,25 @@ export default function VoiceContextCard() {
                   )}
                 </span>
               )}
-              {rows.length > 0 && (
+              {visibleRows.length > 0 && (
                 <button type="button" className="btn btn-ghost voice-inline-btn" disabled={busy} onClick={handleClearAll}>
                   清空全部
                 </button>
               )}
             </div>
 
-            {rows.length === 0 ? (
-              <p>{appliedQuery ? "没有匹配的记忆条目。" : "暂未记录任何习惯。"}</p>
+            {undoable.pending.map(({ id, item }) => (
+              <p key={`undo-${id}`} role="status" className="voice-muted" data-undo-for={id}>
+                已删除“{snippet(item.content)}” · {" "}
+                <button type="button" className="btn btn-ghost voice-inline-btn" onClick={() => undoable.undo(id)}>
+                  撤销
+                </button>
+              </p>
+            ))}
+            {visibleRows.length === 0 ? (
+              undoable.pending.length > 0 ? null : <p>{appliedQuery ? "没有匹配的记忆条目。" : "暂未记录任何习惯。"}</p>
             ) : (
-              rows.map((row) => (
+              visibleRows.map((row) => (
                 <MemoryItemRow
                   key={row.id}
                   row={row}

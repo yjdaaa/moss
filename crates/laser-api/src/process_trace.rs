@@ -1386,6 +1386,19 @@ mod tests {
         });
         let trace_dir = tmp.path().join(laser_runtime::process_trace::TRACE_DIR);
 
+        // 2026-12-04（n213）起默认开启：用户显式关闭后才不写
+        laser_runtime::settings_store::update(
+            &laser_runtime::settings_store::settings_path(tmp.path()),
+            |map| {
+                map.insert(
+                    laser_runtime::process_trace::SETTING_KEY.into(),
+                    serde_json::json!(false),
+                );
+                Ok(())
+            },
+        )
+        .unwrap();
+        service.process_trace().unwrap().invalidate();
         service.trace_generation(
             "/api/text-task/generate",
             "voice",

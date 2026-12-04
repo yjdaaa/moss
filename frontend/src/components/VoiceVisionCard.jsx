@@ -281,6 +281,14 @@ export default function VoiceVisionCard() {
   };
 
   const save = async () => {
+    // 选了“清除密钥”且已有密钥：保存时才真正删，先确认
+    if (keyChange === "clear" && effectiveHasKey) {
+      const name = profileName.trim() || selectedProfile?.name || "当前视觉模型";
+      if (!(await showConfirm(
+        `保存后将删除「${name}」已保存的 API 密钥，不能恢复；看图功能在重新填写密钥前不可用。`,
+        { title: "清除密钥？", tone: "warning", danger: true, defaultFocus: "cancel", confirmText: "清除密钥并保存" },
+      ))) return;
+    }
     setBusy(true);
     const targetPid = editingId || config.active_profile || "default";
     const sourceSwitchedToCloud =

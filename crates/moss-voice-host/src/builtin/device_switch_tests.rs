@@ -1021,6 +1021,346 @@ fn chat_logs_are_on_by_default_persist_across_restarts_and_clear_on_demand() {
     assert_eq!(cleared["debug_traces"].as_array().unwrap().len(), 0);
 }
 
+fn seed_chat_logs(builtin: &BuiltinVoice, rows: &[(i64, &str)]) {
+    let db = builtin.host.db.lock().unwrap();
+    for (at_ms, raw) in rows {
+        db.append_voice_chat_log(&laser_runtime::VoiceChatLogRecord {
+            at_ms: *at_ms,
+            device_id: "dev-chat".into(),
+            session_id: "s-chat".into(),
+            turn: 1,
+            raw_asr: (*raw).into(),
+            corrected_asr: (*raw).into(),
+            reply: "好的".into(),
+            spoken: "好的".into(),
+            tools_json: "[]".into(),
+            outcome: "done".into(),
+            ..Default::default()
+        })
+        .unwrap();
+    }
+}
+
+#[test]
+fn chat_log_list_pages_and_searches_in_backend_and_status_only_keeps_a_recent_slice() {
+    let temp = tempfile::tempdir().unwrap();
+    let host =
+        Arc::new(laser_host::HostApplication::init_with_runtime_dir(Some(temp.path())).unwrap());
+    let builtin = init(Some(host)).0.unwrap();
+    let now = 1_790_000_000_000i64;
+    // 超过旧的 500 条上限，且远多于状态里的最近 30 条
+    let texts: Vec<String> = (0..520).map(|i| format!("第{i}句话")).collect();
+    let rows: Vec<(i64, &str)> = texts
+        .iter()
+        .enumerate()
+        .map(|(i, t)| (now + i as i64 * 1000, t.as_str()))
+        .collect();
+    seed_chat_logs(&builtin, &rows);
+
+    let status = builtin.status();
+    assert_eq!(
+        status["debug_traces"].as_array().unwrap().len(),
+        30,
+        "状态只带最近一小段给实时视图，历史走 chat_log_list"
+    );
+    assert_eq!(status["debug_traces"][0]["raw_asr"], "第519句话");
+    assert_eq!(status["chat_log_retention_days"], 0, "默认永久保存");
+
+    // 游标翻页走完全部 520 条
+    let mut seen = 0usize;
+    let mut cursor = serde_json::Value::Null;
+    let mut pages = 0;
+    loop {
+        let page = builtin
+            .asr_corpus_manage(
+                &serde_json::json!({"action": "chat_log_list", "limit": 200, "before": cursor}),
+            )
+            .unwrap();
+        let items = page["items"].as_array().unwrap();
+        seen += items.len();
+        pages += 1;
+        if page["has_more"] != true {
+            assert!(page["next_cursor"].is_null());
+            break;
+        }
+        cursor = page["next_cursor"].clone();
+        assert!(cursor["id"].as_i64().is_some());
+    }
+    assert_eq!((seen, pages), (520, 3));
+
+    // 搜索在后端做，命中的记录再多也分页
+    let hit = builtin
+        .asr_corpus_manage(
+            &serde_json::json!({"action": "chat_log_list", "query": "第300句", "limit": 10}),
+        )
+        .unwrap();
+    let items = hit["items"].as_array().unwrap();
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0]["raw_asr"], "第300句话");
+    assert_eq!(hit["has_more"], false);
+    // 设备名对应出的设备号也能命中
+    let by_device = builtin
+        .asr_corpus_manage(&serde_json::json!({"action": "chat_log_list", "query": "不存在", "device_ids": ["dev-chat"], "limit": 5}))
+        .unwrap();
+    assert_eq!(by_device["items"].as_array().unwrap().len(), 5);
+    assert_eq!(by_device["has_more"], true);
+    // 导出用精简模式：只给文字内容，不带录音与标注字段
+    let plain = builtin
+        .asr_corpus_manage(
+            &serde_json::json!({"action": "chat_log_list", "limit": 3, "plain": true}),
+        )
+        .unwrap();
+    let first = &plain["items"][0];
+    assert_eq!(first["raw_asr"], "第519句话");
+    assert!(first["tools"].is_array());
+    assert!(first.get("has_audio").is_none() && first.get("trace_audio_file").is_none());
+    // 参数不对
+    assert!(
+        builtin
+            .asr_corpus_manage(
+                &serde_json::json!({"action": "chat_log_list", "before": {"at_ms": 1}})
+            )
+            .is_err()
+    );
+}
+
+#[test]
+fn chat_log_retention_needs_confirmation_before_deleting_then_prunes_and_survives_restart() {
+    let temp = tempfile::tempdir().unwrap();
+    let host =
+        Arc::new(laser_host::HostApplication::init_with_runtime_dir(Some(temp.path())).unwrap());
+    let builtin = init(Some(host.clone())).0.unwrap();
+    let day = 86_400_000i64;
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as i64;
+    seed_chat_logs(
+        &builtin,
+        &[
+            (now_ms - 400 * day, "一年多前"),
+            (now_ms - 100 * day, "三个多月前"),
+            (now_ms - 10 * day, "十天前"),
+            (now_ms - 1000, "刚才"),
+        ],
+    );
+    // 过程记录里放一个很旧的日期目录，验证录音天数也计入预估并同步到期
+    let trace = host.api_service.process_trace().unwrap().clone();
+    // 固定一个远早于任何保留档位的日期目录
+    let old_day = "2020-01-01";
+    let old_files = trace.dir().join(old_day).join("voice-files");
+    std::fs::create_dir_all(&old_files).unwrap();
+    std::fs::write(old_files.join("a.wav"), vec![0u8; 4096]).unwrap();
+
+    let stats = builtin
+        .asr_corpus_manage(&serde_json::json!({"action": "chat_log_stats", "retention_days": 90}))
+        .unwrap();
+    assert_eq!(stats["count"], 4);
+    assert!(stats["approx_bytes"].as_i64().unwrap() > 0);
+    assert_eq!(stats["oldest_at_ms"], now_ms - 400 * day);
+    assert_eq!(stats["retention_days"], 0);
+    assert_eq!(
+        stats["would_delete"]["count"], 2,
+        "400 天前和 100 天前早于 90 天线"
+    );
+    assert_eq!(stats["would_delete"]["trace_days"], 1);
+    assert!(stats["would_delete"]["trace_bytes"].as_u64().unwrap() >= 4096);
+    assert_eq!(stats["trace"]["enabled"], true, "过程记录默认开启");
+    let forever = builtin
+        .asr_corpus_manage(&serde_json::json!({"action": "chat_log_stats", "retention_days": 0}))
+        .unwrap();
+    assert_eq!(forever["would_delete"]["count"], 0, "永久不删任何东西");
+    assert!(
+        builtin
+            .asr_corpus_manage(
+                &serde_json::json!({"action": "chat_log_stats", "retention_days": 7})
+            )
+            .is_err(),
+        "只接受 永久 / 365 / 90 / 30"
+    );
+
+    // 没确认：拒绝，什么都不删、设置不变
+    let refused = builtin
+        .local_save(&serde_json::json!({"chat_log_retention_days": 90}))
+        .unwrap_err();
+    assert_eq!(refused.code, "history_delete_unconfirmed");
+    assert!(
+        refused.message.contains("2 条对话记录"),
+        "{}",
+        refused.message
+    );
+    assert_eq!(builtin.status()["chat_log_retention_days"], 0);
+    assert_eq!(
+        host.db
+            .lock()
+            .unwrap()
+            .voice_chat_log_stats(None)
+            .unwrap()
+            .count,
+        4
+    );
+    assert!(old_files.join("a.wav").exists());
+
+    // 确认后：保存、立即清理文字与录音
+    let saved = builtin
+        .local_save(&serde_json::json!({"chat_log_retention_days": 90, "chat_log_retention_confirmed": true}))
+        .unwrap();
+    assert_eq!(saved["hot_applied"], true);
+    assert_eq!(saved["restarted"], false);
+    assert_eq!(saved["chat_log_retention_days"], 90);
+    let left: Vec<String> = host
+        .db
+        .lock()
+        .unwrap()
+        .list_voice_chat_logs(10)
+        .unwrap()
+        .into_iter()
+        .map(|r| r.raw_asr)
+        .collect();
+    assert_eq!(left, ["刚才", "十天前"]);
+    assert!(!old_files.join("a.wav").exists(), "录音随同一保留时长到期");
+    assert_eq!(trace.retention_days(), 90);
+
+    // 放宽（改回永久）不删东西，不需要确认；非法档位拒绝
+    assert!(
+        builtin
+            .local_save(&serde_json::json!({"chat_log_retention_days": 14}))
+            .is_err()
+    );
+    let forever = builtin
+        .local_save(&serde_json::json!({"chat_log_retention_days": 0}))
+        .unwrap();
+    assert_eq!(forever["chat_log_retention_days"], 0);
+
+    // 重启后保留时长仍在
+    builtin
+        .local_save(&serde_json::json!({"chat_log_retention_days": 30, "chat_log_retention_confirmed": true}))
+        .unwrap();
+    let restarted = init(Some(host)).0.unwrap();
+    assert_eq!(restarted.status()["chat_log_retention_days"], 30);
+}
+
+#[test]
+fn recording_a_turn_prunes_expired_rows_only_when_a_retention_is_chosen() {
+    use moss_voice_server::DeviceRegistry;
+    let temp = tempfile::tempdir().unwrap();
+    let host =
+        Arc::new(laser_host::HostApplication::init_with_runtime_dir(Some(temp.path())).unwrap());
+    let builtin = init(Some(host.clone())).0.unwrap();
+    let registry = DbRegistry {
+        db: host.db.clone(),
+        host: host.clone(),
+        settings_file: builtin.settings_file(),
+        chat_log_enabled: builtin.debug_trace_enabled.clone(),
+        chat_log_epoch: builtin.chat_log_epoch.clone(),
+    };
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64;
+    let turn = |at_ms: u64, text: &str| moss_voice_server::TurnDebugTrace {
+        at_ms,
+        device_id: "dev-chat".into(),
+        session_id: "s".into(),
+        turn: 1,
+        raw_asr: text.into(),
+        corrected_asr: text.into(),
+        reply: "好".into(),
+        outcome: "done".into(),
+        ..Default::default()
+    };
+    let old = now_ms - 400 * 86_400_000;
+    // 永久（默认）：很旧的记录照常保存，追加新记录不会顺带删它
+    registry.record_chat_turn(&turn(old, "很旧的一句"));
+    registry.record_chat_turn(&turn(now_ms, "刚才一句"));
+    assert_eq!(
+        host.db
+            .lock()
+            .unwrap()
+            .voice_chat_log_stats(None)
+            .unwrap()
+            .count,
+        2
+    );
+
+    // 选了 90 天：下一次追加后检查到期（同一进程最多每小时一次，这里是第一次）
+    builtin
+        .local_save(&serde_json::json!({"chat_log_retention_days": 90, "chat_log_retention_confirmed": true}))
+        .unwrap();
+    assert_eq!(
+        host.db
+            .lock()
+            .unwrap()
+            .voice_chat_log_stats(None)
+            .unwrap()
+            .count,
+        1
+    );
+    // 本进程第一次追加后的检查：过期的旧记录当场被清掉，新记录保留
+    registry.record_chat_turn(&turn(old, "又补进来的旧记录"));
+    registry.record_chat_turn(&turn(now_ms + 1, "新的一句"));
+    let rows = host.db.lock().unwrap().list_voice_chat_logs(10).unwrap();
+    assert_eq!(
+        rows.iter().map(|r| r.raw_asr.as_str()).collect::<Vec<_>>(),
+        ["新的一句", "刚才一句"]
+    );
+    // 一小时内不重复检查：这条旧记录先留着，等下一轮
+    registry.record_chat_turn(&turn(old, "一小时内补进来的旧记录"));
+    assert_eq!(
+        host.db
+            .lock()
+            .unwrap()
+            .voice_chat_log_stats(None)
+            .unwrap()
+            .count,
+        3
+    );
+}
+
+#[test]
+fn chat_log_single_delete_and_clear_process_trace_are_separate_from_clear_all() {
+    let temp = tempfile::tempdir().unwrap();
+    let host =
+        Arc::new(laser_host::HostApplication::init_with_runtime_dir(Some(temp.path())).unwrap());
+    let builtin = init(Some(host.clone())).0.unwrap();
+    seed_chat_logs(
+        &builtin,
+        &[(1_790_000_000_000, "第一句"), (1_790_000_001_000, "第二句")],
+    );
+    let first_id = builtin
+        .asr_corpus_manage(&serde_json::json!({"action": "chat_log_list", "limit": 10}))
+        .unwrap()["items"][1]["id"]
+        .as_i64()
+        .unwrap();
+    let trace = host.api_service.process_trace().unwrap().clone();
+    trace.record("voice", "语音", "asr", "识别结果", serde_json::json!({}));
+    trace.flush();
+    assert_eq!(trace.usage().days, 1);
+
+    let deleted = builtin
+        .asr_corpus_manage(&serde_json::json!({"action": "chat_log_delete", "id": first_id}))
+        .unwrap();
+    assert_eq!(deleted["deleted"], true);
+    let again = builtin
+        .asr_corpus_manage(&serde_json::json!({"action": "chat_log_delete", "id": first_id}))
+        .unwrap();
+    assert_eq!(again["deleted"], false);
+    assert_eq!(
+        builtin.status()["debug_traces"].as_array().unwrap().len(),
+        1
+    );
+
+    // 清空全部对话记录不碰过程记录（两者共享同一条时间线，按域拆不开）
+    builtin
+        .local_save(&serde_json::json!({"clear_debug_traces": true}))
+        .unwrap();
+    assert_eq!(trace.usage().days, 1, "清空对话记录不删过程记录与录音");
+    builtin
+        .asr_corpus_manage(&serde_json::json!({"action": "chat_log_clear_process_trace"}))
+        .unwrap();
+    assert_eq!(trace.usage().days, 0);
+}
+
 #[test]
 fn screen_pack_counts_as_installed_only_after_the_device_downloads_it() {
     let temp = tempfile::tempdir().unwrap();
@@ -1288,6 +1628,18 @@ fn service_start_and_stop_are_traced_with_every_local_model_kind() {
 fn helper_observer_traces_output_and_exit_with_secrets_scrubbed() {
     use moss_voice_providers::local::HelperObserver;
     let temp = tempfile::tempdir().unwrap();
+    // 2026-12-04（n213）起默认开启：用户显式关闭才不写
+    laser_runtime::settings_store::update(
+        &laser_runtime::settings_store::settings_path(temp.path()),
+        |map| {
+            map.insert(
+                laser_runtime::process_trace::SETTING_KEY.into(),
+                serde_json::json!(false),
+            );
+            Ok(())
+        },
+    )
+    .unwrap();
     let trace = laser_runtime::ProcessTrace::new(temp.path());
     let observer = TraceHelperObserver::new(trace.clone());
     observer.stderr_line("本地模型程序", "关着时不写");

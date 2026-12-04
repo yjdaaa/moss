@@ -1021,7 +1021,7 @@ pub struct BuiltinLocal {
     /// 而不回应（说话中被插话时让暂停的回答接着说）；关掉则每句都回应
     #[serde(default = "default_on")]
     pub ignore_bystanders: bool,
-    /// n81 保存语音对话记录（说了什么、调了什么工具、回了什么，落盘到本机 `voice_chat_logs` 最多 500 条；2026-11-12 用户决定默认开）
+    /// n81 保存语音对话记录（说了什么、调了什么工具、回了什么，落盘到本机 `voice_chat_logs`；2026-11-12 用户决定默认开，2026-12-04 n213 起不按条数删，只按 `settings.json` 顶层 `history_retention_days` 的保留时长到期）
     #[serde(default = "default_on")]
     pub chat_log_enabled: bool,
     /// 快速回答（默认开，2026-11-08 n73）：对认识的服务商请求关闭大模型思考，语音每轮少等数秒；

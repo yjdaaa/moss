@@ -1360,7 +1360,7 @@ fn draw_state_recovers_corrupt_files_and_discards_connection_fields() {
     assert_eq!(backups, [r#"{"scene":42}"#, "{broken"]);
 }
 
-/// n105 完整过程记录：默认关；只有桌面（或无桌面会话时的本机回环）能开关、查看与清空，语音 / 局域网一律拒绝。
+/// n105 完整过程记录：默认开（n213）；只有桌面（或无桌面会话时的本机回环）能开关、查看与清空，语音 / 局域网一律拒绝。
 #[test]
 fn process_trace_switch_status_and_clear_are_desktop_only() {
     let temp = tempfile::tempdir().unwrap();
@@ -1368,7 +1368,10 @@ fn process_trace_switch_status_and_clear_are_desktop_only() {
     let info = parse_json_response(
         &service.handle_http(b"GET /api/system/info HTTP/1.1\r\nHost: localhost\r\n\r\n"),
     );
-    assert_eq!(info["result"]["process_trace_enabled"], false, "默认关闭");
+    assert_eq!(
+        info["result"]["process_trace_enabled"], true,
+        "未设置时默认开启（n213）"
+    );
     assert!(
         info["result"].get("process_trace_dir").is_none(),
         "公开的系统信息不带本机目录"
@@ -1380,12 +1383,16 @@ fn process_trace_switch_status_and_clear_are_desktop_only() {
         &serde_json::json!({"action": "status"}),
     );
     assert_eq!(status["success"], true, "{status}");
-    assert_eq!(status["result"]["enabled"], false);
+    assert_eq!(status["result"]["enabled"], true);
     assert_eq!(status["result"]["custom_dir"], serde_json::Value::Null);
     assert_eq!(status["result"]["available"], true);
     assert_eq!(status["result"]["error"], serde_json::Value::Null);
     assert_eq!(status["result"]["bytes"], 0);
-    assert_eq!(status["result"]["retention_days"], 30);
+    assert_eq!(
+        status["result"]["retention_days"], 0,
+        "未设置保留时长按永久保存"
+    );
+    assert!(status["result"]["low_disk"].is_boolean(), "{status}");
     assert!(
         status["result"].get("max_bytes").is_none(),
         "n110 起不按大小限制"
@@ -1404,6 +1411,19 @@ fn process_trace_switch_status_and_clear_are_desktop_only() {
     );
     assert_eq!(bad["success"], false, "{bad}");
 
+    let off = post_json(
+        &service,
+        "/api/settings",
+        &serde_json::json!({"process_trace_enabled": false}),
+    );
+    assert_eq!(off["success"], true, "{off}");
+    assert_eq!(
+        parse_json_response(
+            &service.handle_http(b"GET /api/system/info HTTP/1.1\r\nHost: localhost\r\n\r\n")
+        )["result"]["process_trace_enabled"],
+        false,
+        "用户显式关闭的保持关闭"
+    );
     let saved = post_json(
         &service,
         "/api/settings",
@@ -1499,6 +1519,14 @@ fn process_trace_directory_is_reported_but_http_cannot_change_it() {
     assert_eq!(status["result"]["dir"], serde_json::json!(chosen));
     assert_eq!(status["result"]["custom_dir"], serde_json::json!(chosen));
     assert_eq!(status["result"]["available"], true);
+    // 2026-12-04（n213）起默认开启：先显式关闭，再验证被拒绝的请求不会顺带打开它
+    let off = post_json(
+        &service,
+        "/api/settings",
+        &serde_json::json!({"process_trace_enabled": false}),
+    );
+    assert_eq!(off["success"], true, "{off}");
+    assert!(!trace.enabled());
     for value in [serde_json::json!(temp.path()), serde_json::Value::Null] {
         let rejected = post_json(
             &service,

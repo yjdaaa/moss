@@ -19,7 +19,7 @@ const server = await createServer({
       vite.middlewares.use(async (req, res, next) => {
         if (req.url !== "/__nv19_fixture.html") return next();
         res.setHeader("Content-Type", "text/html");
-        res.end(await vite.transformIndexHtml("/__nv19_fixture.html", '<html><meta charset="utf-8"><div id="root"></div><script type="module">import React from "react";import {createRoot} from "react-dom/client";import Card from "/src/components/VoiceContextCard.jsx";import "/src/styles.css";createRoot(document.getElementById("root")).render(React.createElement(Card));</script></html>'));
+        res.end(await vite.transformIndexHtml("/__nv19_fixture.html", '<html><meta charset="utf-8"><div id="root"></div><script type="module">import React from "react";import {createRoot} from "react-dom/client";import Card from "/src/components/VoiceContextCard.jsx";import "/src/styles.css";const root=createRoot(document.getElementById("root"));window.__root=root;root.render(React.createElement(Card));</script></html>'));
       });
     },
   }],
@@ -163,16 +163,41 @@ try {
   await status("已保存修改");
   assert.ok((await page.locator(".voice-context-row").first().innerText()).includes("5mm 椴木板"));
 
-  await page.evaluate(() => { window.__confirmAnswer = false; });
+  // 单条删除不弹窗：立即隐藏并提示“已删除 · 撤销”，撤销不调接口，5 秒后才真正删除。
+  const deleteCalls = () => page.evaluate(() => window.__calls.filter((c) => c.action === "delete").length);
+  const confirmCount = () => page.evaluate(() => window.__confirms.length);
+  const confirmsBefore = await confirmCount();
   await page.locator(".voice-context-row").first().getByRole("button", { name: "删除" }).click();
-  await page.waitForTimeout(150);
-  assert.equal(await page.locator(".voice-context-row").count(), 2, "取消删除时不移除条目");
+  await page.locator("[data-undo-for]").waitFor();
+  assert.equal(await page.locator(".voice-context-row").count(), 1, "点删除后条目立即从列表隐藏");
+  assert.match(await page.locator("[data-undo-for]").innerText(), /已删除“我常切 5mm 椴木板” · 撤销/, "提示里带被删内容");
+  assert.equal(await deleteCalls(), 0, "撤销窗口内不调用删除接口");
+  assert.equal(await confirmCount(), confirmsBefore, "单条删除不弹确认框");
+  await page.locator("[data-undo-for]").getByRole("button", { name: "撤销" }).click();
+  assert.equal(await page.locator(".voice-context-row").count(), 2, "撤销后条目恢复显示");
+  assert.equal(await page.locator("[data-undo-for]").count(), 0);
+  await page.waitForTimeout(5500);
+  assert.equal(await deleteCalls(), 0, "撤销后到期也不调用删除接口");
 
-  await page.evaluate(() => { window.__confirmAnswer = true; });
   await page.locator(".voice-context-row").first().getByRole("button", { name: "删除" }).click();
+  await page.locator("[data-undo-for]").waitFor();
+  await page.waitForTimeout(1000);
+  assert.equal(await deleteCalls(), 0, "未到 5 秒不删除");
+  await page.waitForFunction(() => window.__calls.some((c) => c.action === "delete"), null, { timeout: 8000 });
   await status("已删除");
   assert.equal(await page.locator(".voice-context-row").count(), 1);
+  assert.equal(await page.locator("[data-undo-for]").count(), 0, "真正删除后撤销提示消失");
+  assert.equal(await deleteCalls(), 1);
 
+  // 清空全部：弹窗写明条数，取消不清空。
+  await page.evaluate(() => { window.__confirmAnswer = false; });
+  await page.getByRole("button", { name: "清空全部" }).click();
+  await page.waitForFunction((n) => window.__confirms.length > n, confirmsBefore);
+  await page.waitForTimeout(150); // 模拟确认框 30ms 后才按 __confirmAnswer 作答
+  assert.match(await page.evaluate(() => window.__confirms.at(-1)), /全部 1 条记忆.*不能恢复/, "清空确认写明条数与不可恢复");
+  assert.equal(await page.locator(".voice-context-row").count(), 1, "取消清空时保留条目");
+  assert.equal((await calls()).some((c) => c.action === "clear_all"), false);
+  await page.evaluate(() => { window.__confirmAnswer = true; });
   await page.getByRole("button", { name: "清空全部" }).click();
   await status("已清空全部记忆");
   assert.equal(await page.locator(".voice-context-row").count(), 0);
@@ -194,6 +219,16 @@ try {
   await page.setViewportSize({ width: 420, height: 900 });
   const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
   assert.ok(overflow <= 1, `窄屏横向溢出 ${overflow}px`);
+  // 卸载时立刻提交待删项：用户已看到“已删除”，不能悄悄丢掉。
+  await page.evaluate(() => window.localStorage.setItem("__nv19_init_mode", "retrieval_only"));
+  await page.reload();
+  await page.getByRole("heading", { name: "对话记忆" }).waitFor();
+  await page.locator(".voice-context-row").first().getByRole("button", { name: "删除" }).click();
+  await page.locator("[data-undo-for]").waitFor();
+  assert.equal(await deleteCalls(), 0);
+  await page.evaluate(() => window.__root.unmount());
+  await page.waitForFunction(() => window.__calls.some((c) => c.action === "delete"), null, { timeout: 2000 });
+
   assert.deepEqual(errors, []);
   console.log("NV19 unified zero-config memory card: single switch, quick add, G-code block, edit, delete, clear all, narrow PASS");
 } finally {

@@ -4,6 +4,20 @@
 
 ## [Unreleased]
 
+### 语音中心删除、清空、覆盖类操作按风险分级确认，单条记忆删除改为可撤销（2026-12-04）
+
+- **现象**：撤销家居令牌、停止内置服务、移除或覆盖本机克隆参考录音、清除 Colab 参考音、释放 Colab 会话、选“清除密钥”保存等操作一点就执行，没有二次确认；已有的清空记忆、删本地模型、删固件确认框不说数量、是否正在使用或影响范围。
+- **根因与修复**：按 n213 分级：单条记忆删除先隐藏并显示“已删除 · 撤销”，5 秒后才调用删除接口（新增 `useUndoableDelete`）；其余补齐危险确认，写明删什么、多少条、能否恢复，按钮用具体动词，默认焦点落在取消（`showDialog` 新增向后兼容的 `defaultFocus: "cancel"`）。试听、测试与硬件类确认不变。
+- **验证**：`appDialog.test.mjs` 新增默认焦点用例，`voice-context.browser.mjs` 覆盖隐藏、撤销不调接口、到时删除与卸载时提交，`voice-plugins.browser.mjs` 覆盖清除密钥取消不保存；前端单测与语音类浏览器测试通过。未在真实桌面程序中手动点验。
+- **关联**：`useUndoableDelete.js`、`appDialog.js` / `AppDialog.jsx`、`VoiceContextCard.jsx`、`VoiceHomeCard.jsx`、`BuiltinServicePanel.jsx`、`cloneReference.js`、`ColabBridgeSection.jsx`、`VoicePluginsCard.jsx`、`VoiceVisionCard.jsx`、`localModels.js::localModelDeleteText`。
+
+### 语音对话记录默认永久保存并可选保留时长，过程记录与录音默认开启（2026-12-04）
+
+- **现象**：对话记录库里只保留最近 500 条，而界面和状态只读最近 200 条，两个数字对不上，超出的旧对话悄悄被删；记录也无法按时间保留、导出，搜索只能在已加载的几十条里找，过程记录与录音默认关闭、事后想核对时往往没留下。
+- **根因与修复**：取消条数上限，文字永久保存，新增“保留时长”（永久 / 1 年 / 90 天 / 30 天，缺省与读不懂都按永久），按本机日历日在启动和追加后至多每小时到期删除，过程记录与录音共用同一条线；改短前写明条数与大小并可先导出，后端无确认返回 409。新增后端搜索与游标翻页、统计行、JSON / Markdown 导出、单条删除 5 秒内可撤销、清空确认写明条数。过程记录改为默认开启（行为变更，显式关过的保持关），剩余磁盘低于 5 GB 只暂停存录音、不按大小自动删。无数据库迁移，无新增 Tauri 命令。
+- **验证**：laser-runtime、laser-api、laser-host、moss-voice-host、moss-voice-server、moss-voice 全部测试与 clippy 通过；新增 `voice_chat_logs_are_not_capped_by_count_and_pages_walk_the_whole_history`、`chat_log_retention_needs_confirmation_before_deleting_then_prunes_and_survives_restart`、`low_disk_pauses_audio_but_keeps_text_timeline_and_never_deletes`、`startup_prunes_voice_chat_logs_only_by_chosen_retention_never_by_count`，前端单测、eslint 与语音中心浏览器测试通过。未在真实桌面程序与低磁盘机器上验证。
+- **关联**：`laser_runtime::retention`、`RuntimeDb::search_voice_chat_logs` / `voice_chat_log_stats` / `prune_voice_chat_logs_if_due`、`ProcessTrace`、`builtin/chat_log.rs`、`LiveDebugTraces.jsx`、`voiceState/chatLogHistory.js`。
+
 ### 本机声音克隆说清 IndexTTS 不可用的具体原因，自建合成填本机地址时直接给一键入口（2026-12-04）
 
 - **现象**：Windows N 卡电脑上选了「IndexTTS（自建流式）」预设却没手动起服务，测试只报 `os error 10061`；「本机声音克隆」只列出 Qwen3-TTS 时不说 IndexTTS 为什么没列出，全不可用时也只有一句笼统的“需要 CUDA 12.8 和 8 GB 显存”。

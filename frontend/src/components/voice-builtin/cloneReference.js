@@ -1,4 +1,5 @@
 import { voiceApi } from "../../voiceApi.js";
+import { showConfirm } from "../../appDialog.js";
 
 const MAX_CLONE_WAV_BYTES = 7 * 1024 * 1024;
 
@@ -19,4 +20,20 @@ export async function uploadLocalCloneReference(file, transcript = "") {
     audio_base64: await readFileAsDataUrl(file),
     transcript,
   });
+}
+
+/** 已配置参考录音时，上传新 WAV 前确认替换；返回 true 表示可以继续。 */
+export function confirmReplaceCloneReference(currentName, newName) {
+  return showConfirm(
+    `替换当前参考录音「${currentName || "reference.wav"}」？旧录音会被删除、不能恢复，换成「${newName || "新录音"}」。`,
+    { title: "替换参考录音？", tone: "warning", danger: true, defaultFocus: "cancel", confirmText: "替换录音" },
+  );
+}
+
+/** 移除本机克隆参考录音前确认。 */
+export function confirmRemoveCloneReference(currentName) {
+  return showConfirm(
+    `将删除本机克隆参考录音「${currentName || "reference.wav"}」和它的参考原话，不能恢复。移除后要重新上传录音才能用本机声音克隆。`,
+    { title: "移除参考录音？", tone: "warning", danger: true, defaultFocus: "cancel", confirmText: "移除录音" },
+  );
 }

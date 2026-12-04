@@ -122,6 +122,7 @@ impl ApiService {
         }
         let usage = trace.usage();
         let directory = trace.directory_status();
+        let disk = trace.disk_status();
         http_json(
             200,
             success(serde_json::json!({
@@ -132,7 +133,10 @@ impl ApiService {
                 "error": directory.error,
                 "bytes": usage.bytes,
                 "days": usage.days,
-                "retention_days": laser_runtime::process_trace::RETENTION_DAYS,
+                // 0 表示永久保存（2026-12-04 起缺省永久，由语音中心“保留时长”统一设置）
+                "retention_days": trace.retention_days(),
+                "low_disk": disk.low,
+                "free_bytes": disk.free_bytes,
             })),
         )
     }
@@ -330,11 +334,10 @@ impl ApiService {
             .get("check_prerelease")
             .and_then(|v| v.as_bool())
             .unwrap_or(false);
-        // n105 / r55：完整过程记录默认关闭；目录与占用只经 /api/process-trace（仅桌面）给出
-        let process_trace_enabled = saved_settings
-            .get(laser_runtime::process_trace::SETTING_KEY)
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false);
+        // n105 / r55：完整过程记录；2026-12-04（n213）起未设置时默认开启，显式 false 才关闭。
+        // 目录与占用只经 /api/process-trace（仅桌面）给出
+        let process_trace_enabled =
+            laser_runtime::process_trace::enabled_from_settings(&saved_settings);
 
         let mcp_endpoint = configured_mcp_endpoint(self.runtime_path.as_deref());
         let telemetry = self.mcp_telemetry.snapshot();

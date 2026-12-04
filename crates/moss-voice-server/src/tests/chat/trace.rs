@@ -221,6 +221,8 @@ fn process_trace_records_full_turn_with_audio_when_enabled() {
 fn process_trace_writes_nothing_when_switch_is_off() {
     let runtime = tempfile::tempdir().unwrap();
     let trace_dir = runtime.path().join(laser_runtime::process_trace::TRACE_DIR);
+    // 2026-12-04（n213）起默认开启：用户显式关闭才不写
+    set_switch(runtime.path(), false);
     let (server, registry) = start_traced(runtime.path());
     let mut device = chat_device(&server, &registry, 1);
     speak_manual(&mut device, 1, 600);
@@ -733,6 +735,7 @@ async fn ignored_asr_results_are_traced_with_reason() {
     ));
 
     let off = tempfile::tempdir().unwrap();
+    set_switch(off.path(), false);
     let (conversation, _trace) = traced_conversation(
         off.path(),
         &["你好"],

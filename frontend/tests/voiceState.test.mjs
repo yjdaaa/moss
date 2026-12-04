@@ -300,6 +300,11 @@ test("2026-11-07: OneJev 推理引擎准备进度、Laya 运行环境自动准�
   assert.match(localModelDeleteText(models[2], models, { laya_env: { managed: true } }), /Python 运行环境/);
   assert.doesNotMatch(localModelDeleteText(models[2], models, { laya_env: { managed: false } }), /Python 运行环境/);
   assert.equal(localModelDeleteText({ id: "kokoro", kind: "tts", label: "Kokoro" }, models, {}), "删除本地模型“Kokoro”？需要时可以重新下载。");
+  // 正被已保存设置选用时先说明；没在用（开关关着或选了别的模型）不提
+  const kokoro = { id: "kokoro", kind: "tts", label: "Kokoro" };
+  assert.match(localModelDeleteText(kokoro, models, {}, { tts: true, tts_model: "kokoro" }), /正在用于语音合成.*需要时可以重新下载/);
+  assert.doesNotMatch(localModelDeleteText(kokoro, models, {}, { tts: false, tts_model: "kokoro" }), /正在用于/);
+  assert.doesNotMatch(localModelDeleteText(kokoro, models, {}, { tts: true, tts_model: "other" }), /正在用于/);
   assert.match(
     localModelDeleteText({ id: "xiaozhi_noto_v1_full", kind: "font", label: "小智全量补字库" }, models, {}),
     /生僻字.*6,845/,

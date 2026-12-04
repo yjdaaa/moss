@@ -16,6 +16,8 @@ try {
   const page=await browser.newPage({viewport:{width:1100,height:900}});const errors=[];page.on('pageerror',e=>errors.push(e.message));
   await page.addInitScript(()=>{
     window.__calls=[];window.__statusCount=0;window.__failSave=true;
+    window.__confirms=[];window.__confirmAnswer=true;
+    window.confirm=async(message)=>{window.__confirms.push(String(message));return window.__confirmAnswer;};
     // Older settings intentionally lack Metaso & llm_web_search fields; status contains bools,
     // never existing credential text.
     let settings=JSON.parse(sessionStorage.getItem('__mock_settings')||'null')||{search_host:'https://api.tavily.com',search_enabled:false};
@@ -108,7 +110,17 @@ try {
   });
   await page.waitForFunction(()=>document.body.innerText.includes('实测不支持服务端原生联网（已自动跳过）'));
 
-  await page.getByLabel('秘塔 API 密钥 密钥操作').selectOption('clear');await save.click();
+  assert.equal(await page.evaluate(()=>window.__confirms.length),0,'设置、保留密钥的保存不弹确认');
+  await page.getByLabel('秘塔 API 密钥 密钥操作').selectOption('clear');
+  const callsBeforeClear=await page.evaluate(()=>window.__calls.length);
+  await page.evaluate(()=>{window.__confirmAnswer=false;});
+  await save.click();
+  await page.waitForFunction(()=>window.__confirms.length===1);
+  assert.match(await page.evaluate(()=>window.__confirms[0]),/秘塔 API 密钥.*不能恢复/,'清除密钥确认写明删哪个密钥且不可恢复');
+  assert.equal(await page.evaluate(()=>window.__calls.length),callsBeforeClear,'取消确认时不保存、不清除密钥');
+  assert.equal(await page.getByLabel('秘塔 API 密钥 密钥操作').inputValue(),'clear','取消后保留所选的清除操作');
+  await page.evaluate(()=>{window.__confirmAnswer=true;});
+  await save.click();
   await page.waitForFunction(()=>window.__calls.at(-1)?.keys.metaso.action==='clear');
   await page.getByRole('status').filter({hasText:'插件设置已保存'}).waitFor();
   payload=await page.evaluate(()=>window.__calls.at(-1));assert.equal(payload.settings.search_enabled,false);assert.equal(payload.keys.search.action,'keep');

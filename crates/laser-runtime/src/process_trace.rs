@@ -1,8 +1,9 @@
 //! 完整过程记录（2026-11-22 用户决定，技术书 n105 / 融合技术书 r55）：语音对话与激光生成的中间过程写进
 //! 运行目录 `logs/process-trace/`，方便事后核对“当时到底说了什么、模型怎么回的、生成了什么”。
 //!
-//! - **默认关闭**：只有 `settings.json` 顶层 `process_trace_enabled` 为 `true` 时才写；关着时
-//!   [`ProcessTrace::record`] / [`ProcessTrace::save_file`] 什么都不做，行为与从前一致。开关每 2 秒最多读一次
+//! - **默认开启**（2026-12-04 n213 用户决定，取代 n105 的默认关闭）：`settings.json` 顶层
+//!   `process_trace_enabled` 未设置时按开启处理，用户显式存过 `false` 的保持关闭；关着时
+//!   [`ProcessTrace::record`] / [`ProcessTrace::save_file`] 什么都不做。开关与保留时长每 2 秒最多读一次
 //!   设置文件，改了不用重启。
 //! - **目录**：`logs/process-trace/<本地日期>/` 下语音与激光按发生先后写进同一条时间线：`timeline.jsonl`
 //!   一行一条完整记录（序号、所属流程、步骤类型、一句中文说明与细节），`timeline.txt` 一行一步可直接阅读；
@@ -12,14 +13,17 @@
 //! - **顺序**（2026-11-23 n110）：取时刻与入队在同一把锁里完成，写线程按入队先后编 `seq` 落盘，所以文件里的
 //!   先后、`seq` 与 `at` 三者一致，就是调用方真实发生的先后。
 //! - **不限大小**（2026-11-23 n110 用户决定“不要限制多少硬盘占用”）：不按总量删、不丢记录、不截附件；
-//!   写入队列不设上限（入队从不阻塞，急停与音频线程不会被慢盘卡住）。只按目录名日期保留最近
-//!   [`RETENTION_DAYS`] 天，清理不看开关，关掉后旧记录照样到期删除。附件真没写成（磁盘满、权限等）时
+//!   写入队列不设上限（入队从不阻塞，急停与音频线程不会被慢盘卡住）。只按目录名日期到期：保留时长取
+//!   `settings.json` 的 `history_retention_days`（[`crate::retention`]，与语音对话记录共用；缺省永久，
+//!   即不做按日期清理），清理不看开关，关掉后旧记录照样到期删除。附件真没写成（磁盘满、权限等）时
 //!   在时间线里写一步说明，不留指向不存在文件的路径而不提。
+//! - **低磁盘保护**（n213）：记录目录所在磁盘剩余空间低于 [`MIN_FREE_BYTES`]（5 GB）时暂停保存录音类附件，
+//!   文字时间线照常写，状态里给出 [`DiskStatus::low`]；只暂停写入，绝不因为占用大小或磁盘紧张删除已有记录。
 //! - 调用方负责在写入前去掉密钥与令牌；本模块不读取、不记录任何凭据，也不发往网络。
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Sender, SyncSender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -45,20 +49,26 @@ pub fn format_timestamp(at: TraceTimestamp) -> String {
     at.format("%Y-%m-%dT%H:%M:%S%.3f%:z").to_string()
 }
 
-/// `settings.json` 顶层开关键（默认关）。
+/// `settings.json` 顶层开关键（默认开，显式 `false` 才关）。
 pub const SETTING_KEY: &str = "process_trace_enabled";
 /// 仅由桌面原生文件夹选择框修改的最终保存目录。
 pub const DIRECTORY_KEY: &str = "process_trace_dir";
 /// 记录目录（相对运行目录）。
 pub const TRACE_DIR: &str = "logs/process-trace";
-/// 按日期保留的天数（含今天；2026-11-23 n110 由 7 天改为 30 天，不再按大小删）。
-pub const RETENTION_DAYS: i64 = 30;
+/// 记录目录所在磁盘剩余空间低于它时暂停保存录音（n213）。
+pub const MIN_FREE_BYTES: u64 = 5 * 1024 * 1024 * 1024;
 /// 一行一条完整记录（机器读）。
 pub const TIMELINE_JSONL: &str = "timeline.jsonl";
 /// 一行一步的中文时间线（人直接看）。
 pub const TIMELINE_TXT: &str = "timeline.txt";
 
 const SETTING_CACHE: Duration = Duration::from_secs(2);
+/// 剩余空间读数的缓存时长：音频线程每段录音都会问一次，不必每次都去问系统。
+const DISK_CACHE: Duration = Duration::from_secs(30);
+/// 低磁盘保护只暂停这些录音类扩展名；时间线与很小的预览图、G-code 附件照常保存。
+const AUDIO_EXTENSIONS: [&str; 9] = [
+    "wav", "mp3", "opus", "ogg", "pcm", "flac", "m4a", "aac", "amr",
+];
 /// 内存里排队待写的附件字节数高水位（n110 审查修复）：硬盘不限，但盘太慢时附件不能无限堆在内存里；
 /// 超过时这个附件不收，并在时间线里写明原因（记录本身照收）。
 pub const MAX_QUEUED_FILE_BYTES: u64 = 1024 * 1024 * 1024;
@@ -69,6 +79,14 @@ const SWEEP_INTERVAL: Duration = Duration::from_secs(10 * 60);
 pub struct TraceUsage {
     pub bytes: u64,
     pub days: u64,
+}
+
+/// 记录目录所在磁盘的剩余空间与是否触发低磁盘保护（n213）。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize)]
+pub struct DiskStatus {
+    /// 读不到（目录与上级都不存在、平台不支持）时为 `None`，此时不暂停录音。
+    pub free_bytes: Option<u64>,
+    pub low: bool,
 }
 
 /// 设置页使用的当前目录与可用状态；不向公开系统信息暴露本机路径。
@@ -101,6 +119,8 @@ enum WriteOp {
     Sweep {
         directory: Arc<TraceDirectory>,
         today: NaiveDate,
+        /// 保留天数，`0` 为永久（不清理）。
+        days: i64,
         ack: Option<SyncSender<()>>,
     },
     Clear {
@@ -124,6 +144,14 @@ struct Inner {
     directory_change: Mutex<()>,
     /// 开关的最近读数（原子量：读开关永不排队等锁，n110 审查修复）。
     enabled_flag: AtomicBool,
+    /// 保留天数的最近读数（`0` 永久），随开关一起从设置文件刷新；写线程按它做到期清理。
+    retention_days: Arc<AtomicI64>,
+    /// 低磁盘阈值（字节）；生产恒为 [`MIN_FREE_BYTES`]，测试里可调。
+    min_free_bytes: AtomicU64,
+    /// 最近一次剩余空间读数与时刻。
+    disk_checked: Mutex<Option<(Instant, Option<u64>)>>,
+    /// 本轮低磁盘暂停是否已在时间线里写过说明（恢复后复位，避免每段录音都刷一条）。
+    low_disk_noted: AtomicBool,
     /// 是否已经读过一次设置文件。
     loaded: AtomicBool,
     /// 上次读 `settings.json` 的时刻；谁拿到锁谁去刷新，其余线程直接用上次读数。
@@ -162,6 +190,7 @@ impl ProcessTrace {
         let runtime_dir = runtime_dir.into();
         let settings =
             crate::settings_store::read(&crate::settings_store::settings_path(&runtime_dir));
+        let retention_days = crate::retention::days_from_settings(&settings);
         let custom = match settings.get(DIRECTORY_KEY) {
             None | Some(Value::Null) => None,
             Some(Value::String(raw)) if raw.trim().is_empty() => None,
@@ -180,7 +209,11 @@ impl ProcessTrace {
                 runtime_dir,
                 directory: Arc::new(Mutex::new(directory)),
                 directory_change: Mutex::new(()),
-                enabled_flag: AtomicBool::new(false),
+                enabled_flag: AtomicBool::new(true),
+                retention_days: Arc::new(AtomicI64::new(retention_days)),
+                min_free_bytes: AtomicU64::new(MIN_FREE_BYTES),
+                disk_checked: Mutex::new(None),
+                low_disk_noted: AtomicBool::new(false),
                 loaded: AtomicBool::new(false),
                 checked: Mutex::new(None),
                 writer: Mutex::new(None),
@@ -294,20 +327,31 @@ impl ProcessTrace {
         {
             return self.inner.enabled_flag.load(Ordering::Acquire);
         }
-        let value = read_setting(&self.inner.runtime_dir);
+        let (value, retention) = read_settings(&self.inner.runtime_dir);
         self.inner.enabled_flag.store(value, Ordering::Release);
+        self.inner
+            .retention_days
+            .store(retention, Ordering::Release);
         self.inner.loaded.store(true, Ordering::Release);
         *checked = Some(Instant::now());
         value
     }
 
-    /// 设置页刚保存过开关时调用：立即重读一次，之后 [`Self::enabled`] 拿到的就是新值。
+    /// 设置页刚保存过开关或保留时长时调用：立即重读一次，之后 [`Self::enabled`] 拿到的就是新值。
     pub fn invalidate(&self) {
         let mut checked = lock(&self.inner.checked);
-        let value = read_setting(&self.inner.runtime_dir);
+        let (value, retention) = read_settings(&self.inner.runtime_dir);
         self.inner.enabled_flag.store(value, Ordering::Release);
+        self.inner
+            .retention_days
+            .store(retention, Ordering::Release);
         self.inner.loaded.store(true, Ordering::Release);
         *checked = Some(Instant::now());
+    }
+
+    /// 当前生效的保留天数（`0` 永久）；设置页刚改过保留时长后先 [`Self::invalidate`] 再读。
+    pub fn retention_days(&self) -> i64 {
+        self.inner.retention_days.load(Ordering::Acquire)
     }
 
     /// 取出（必要时启动）写线程通道；调用方已持有 `writer` 锁。
@@ -320,9 +364,10 @@ impl ProcessTrace {
         let run_id = self.inner.run_id;
         let dropped = self.inner.dropped.clone();
         let queued = self.inner.queued_file_bytes.clone();
+        let retention = self.inner.retention_days.clone();
         std::thread::Builder::new()
             .name("moss-process-trace".into())
-            .spawn(move || writer_loop(rx, directory, run_id, dropped, queued))
+            .spawn(move || writer_loop(rx, directory, run_id, dropped, queued, retention))
             .ok()?;
         *slot = Some(tx.clone());
         Some(tx)
@@ -413,9 +458,13 @@ impl ProcessTrace {
     }
 
     /// 保存一个附件（录音、合成语音、预览图等），返回相对 `logs/process-trace/` 的路径。
-    /// 不限大小；只有开关关着或写线程起不来时返回 `None`。真正落盘失败时写线程会在时间线里补一步说明。
+    /// 不限大小；开关关着、写线程起不来，或磁盘剩余不足 [`MIN_FREE_BYTES`] 时（只限录音类附件）返回 `None`。
+    /// 真正落盘失败时写线程会在时间线里补一步说明。
     pub fn save_file(&self, domain: &str, stem: &str, ext: &str, bytes: &[u8]) -> Option<String> {
         if !self.enabled() {
+            return None;
+        }
+        if is_audio_ext(ext) && self.audio_paused_for_low_disk(domain) {
             return None;
         }
         let size = bytes.len() as u64;
@@ -517,6 +566,72 @@ impl ProcessTrace {
         usage
     }
 
+    /// 早于 `days` 天保留线（含今天算第 1 天）的日期占用：改短保留时长前告诉用户将删掉多少录音与记录。
+    /// `days <= 0`（永久）恒为空。口径与到期清理一致，只数会被删的整天。
+    pub fn usage_older_than(&self, days: i64) -> TraceUsage {
+        self.flush();
+        let mut usage = TraceUsage::default();
+        let Some(oldest_kept) = crate::retention::oldest_kept_date(days, Local::now().date_naive())
+        else {
+            return usage;
+        };
+        for (date, path) in self.directory().days() {
+            if date >= oldest_kept {
+                continue;
+            }
+            let (has_records, bytes) = day_record_size(&path);
+            if has_records {
+                usage.days += 1;
+                usage.bytes += bytes;
+            }
+        }
+        usage
+    }
+
+    /// 记录目录所在磁盘的剩余空间；30 秒内复用上次读数。
+    pub fn disk_status(&self) -> DiskStatus {
+        let free = {
+            let mut cached = lock(&self.inner.disk_checked);
+            match *cached {
+                Some((at, free)) if at.elapsed() < DISK_CACHE => free,
+                _ => {
+                    let free = free_space(&self.directory().path);
+                    *cached = Some((Instant::now(), free));
+                    free
+                }
+            }
+        };
+        let low = free.is_some_and(|free| free < self.inner.min_free_bytes.load(Ordering::Acquire));
+        DiskStatus {
+            free_bytes: free,
+            low,
+        }
+    }
+
+    /// 磁盘不足时暂停录音：第一次触发在时间线里写一步说明（之后不重复刷），恢复后复位。
+    fn audio_paused_for_low_disk(&self, domain: &str) -> bool {
+        if !self.disk_status().low {
+            self.inner.low_disk_noted.store(false, Ordering::Release);
+            return false;
+        }
+        if !self.inner.low_disk_noted.swap(true, Ordering::AcqRel) {
+            self.record(
+                domain,
+                "诊断·过程记录",
+                "attachment_failed",
+                "磁盘剩余不足 5 GB，已暂停保存录音（文字时间线照常保存，不会删除已有记录）",
+                serde_json::json!({"reason": "low_disk", "min_free_bytes": MIN_FREE_BYTES}),
+            );
+        }
+        true
+    }
+
+    #[cfg(test)]
+    fn set_min_free_bytes_for_test(&self, bytes: u64) {
+        self.inner.min_free_bytes.store(bytes, Ordering::Release);
+        *lock(&self.inner.disk_checked) = None;
+    }
+
     /// 删除全部记录（设置页“清空过程记录”）。
     pub fn clear(&self) -> std::io::Result<()> {
         // 删目录交给写线程做（与写入排在同一队列里，不会和首写交错）；持锁只为取通道，不在锁里碰磁盘
@@ -544,7 +659,7 @@ impl ProcessTrace {
         res
     }
 
-    /// 到期清理（不看开关）：删掉早于保留期的日期目录。
+    /// 到期清理（不看开关）：按当前保留时长删掉早于保留期的日期目录；永久保存时什么也不删。
     pub fn sweep(&self) {
         self.sweep_at(Local::now().date_naive());
     }
@@ -555,9 +670,10 @@ impl ProcessTrace {
             let slot = lock(&self.inner.writer);
             slot.clone()
         };
+        let days = self.retention_days();
         let Some(tx) = tx else {
             // 还没写过：没有并发写入，锁外直接清理
-            sweep_on_disk(&directory, today);
+            sweep_on_disk(&directory, today, days);
             return;
         };
         let (ack_tx, ack_rx) = mpsc::sync_channel(1);
@@ -565,6 +681,7 @@ impl ProcessTrace {
             .send(WriteOp::Sweep {
                 directory: directory.clone(),
                 today,
+                days,
                 ack: Some(ack_tx),
             })
             .is_ok()
@@ -572,7 +689,7 @@ impl ProcessTrace {
             let _ = ack_rx.recv();
             return;
         }
-        sweep_on_disk(&directory, today);
+        sweep_on_disk(&directory, today, days);
     }
 }
 
@@ -663,6 +780,7 @@ fn writer_loop(
     run_id: i64,
     dropped: Arc<AtomicU64>,
     queued: Arc<AtomicU64>,
+    retention: Arc<AtomicI64>,
 ) {
     let mut writer = TimelineWriter {
         run_id,
@@ -682,7 +800,7 @@ fn writer_loop(
                 || last_sweep_date != Some(today)
                 || last_sweep_dir.as_ref() != Some(&directory.path)
             {
-                sweep_on_disk(&directory, today);
+                sweep_on_disk(&directory, today, retention.load(Ordering::Acquire));
                 last_sweep = Some(Instant::now());
                 last_sweep_date = Some(today);
                 last_sweep_dir = Some(directory.path.clone());
@@ -730,9 +848,10 @@ fn writer_loop(
             WriteOp::Sweep {
                 directory,
                 today,
+                days,
                 ack,
             } => {
-                sweep_on_disk(&directory, today);
+                sweep_on_disk(&directory, today, days);
                 last_sweep = Some(Instant::now());
                 last_sweep_date = Some(today);
                 last_sweep_dir = Some(directory.path.clone());
@@ -770,9 +889,11 @@ fn clear_dir(directory: &TraceDirectory) -> std::io::Result<()> {
     Ok(())
 }
 
-/// 只清理当前目录里早于保留期的记录；不删除未知文件或链接。
-fn sweep_on_disk(directory: &TraceDirectory, today: NaiveDate) {
-    let oldest_kept = today - chrono::Days::new((RETENTION_DAYS - 1).max(0) as u64);
+/// 只清理当前目录里早于保留期的记录；不删除未知文件或链接。`days <= 0`（永久）不清理。
+fn sweep_on_disk(directory: &TraceDirectory, today: NaiveDate, days: i64) {
+    let Some(oldest_kept) = crate::retention::oldest_kept_date(days, today) else {
+        return;
+    };
     for (date, path) in directory.days() {
         if date < oldest_kept {
             let _ = directory.clear_day(&path);
@@ -780,11 +901,38 @@ fn sweep_on_disk(directory: &TraceDirectory, today: NaiveDate) {
     }
 }
 
-fn read_setting(runtime_dir: &Path) -> bool {
-    crate::settings_store::read(&crate::settings_store::settings_path(runtime_dir))
+/// 开关取值：未设置（或类型不对）按开启处理，只有显式 `false` 才关（n213）。
+pub fn enabled_from_settings(settings: &crate::settings_store::SettingsMap) -> bool {
+    settings
         .get(SETTING_KEY)
         .and_then(Value::as_bool)
-        .unwrap_or(false)
+        .unwrap_or(true)
+}
+
+fn read_settings(runtime_dir: &Path) -> (bool, i64) {
+    let settings = crate::settings_store::read(&crate::settings_store::settings_path(runtime_dir));
+    (
+        enabled_from_settings(&settings),
+        crate::retention::days_from_settings(&settings),
+    )
+}
+
+fn is_audio_ext(ext: &str) -> bool {
+    AUDIO_EXTENSIONS
+        .iter()
+        .any(|known| ext.eq_ignore_ascii_case(known))
+}
+
+/// 目录所在磁盘的可用空间；目录还没建时顺着上级找第一个存在的。
+fn free_space(path: &Path) -> Option<u64> {
+    let mut probe = Some(path);
+    while let Some(candidate) = probe {
+        if candidate.exists() {
+            return fs4::available_space(candidate).ok();
+        }
+        probe = candidate.parent();
+    }
+    None
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -823,6 +971,14 @@ mod tests {
         .unwrap();
     }
 
+    fn set_retention(dir: &Path, days: i64) {
+        crate::settings_store::update(&crate::settings_store::settings_path(dir), |map| {
+            map.insert(crate::retention::KEY.into(), Value::from(days));
+            Ok(())
+        })
+        .unwrap();
+    }
+
     fn day_files(trace: &ProcessTrace) -> Vec<PathBuf> {
         day_dirs(&trace.dir()).into_iter().map(|(_, p)| p).collect()
     }
@@ -830,8 +986,9 @@ mod tests {
     #[test]
     fn writes_nothing_when_switch_is_off() {
         let tmp = tempfile::tempdir().unwrap();
+        enable(tmp.path(), false);
         let trace = ProcessTrace::new(tmp.path());
-        assert!(!trace.enabled(), "默认关闭");
+        assert!(!trace.enabled(), "用户显式关闭的保持关闭");
         trace.record(
             "voice",
             "语音",
@@ -906,20 +1063,37 @@ mod tests {
     fn switch_changes_take_effect_after_invalidate() {
         let tmp = tempfile::tempdir().unwrap();
         let trace = ProcessTrace::new(tmp.path());
+        assert!(trace.enabled(), "未设置时默认开启（n213）");
+        enable(tmp.path(), false);
+        trace.invalidate();
         assert!(!trace.enabled());
         enable(tmp.path(), true);
         trace.invalidate();
         assert!(trace.enabled());
-        enable(tmp.path(), false);
-        trace.invalidate();
-        assert!(!trace.enabled());
+    }
+
+    #[test]
+    fn unset_switch_records_by_default_and_explicit_false_stays_off() {
+        let tmp = tempfile::tempdir().unwrap();
+        let trace = ProcessTrace::new(tmp.path());
+        trace.record("voice", "语音", "asr", "识别结果", serde_json::json!({}));
+        trace.flush();
+        assert_eq!(day_files(&trace).len(), 1, "没设置过开关也照常记录");
+
+        let off = tempfile::tempdir().unwrap();
+        enable(off.path(), false);
+        let trace = ProcessTrace::new(off.path());
+        trace.record("voice", "语音", "asr", "识别结果", serde_json::json!({}));
+        trace.flush();
+        assert!(!trace.dir().exists(), "显式关闭后不写任何东西");
     }
 
     #[test]
     fn sweep_only_drops_days_older_than_retention_and_never_by_size() {
-        assert_eq!(RETENTION_DAYS, 30);
         let tmp = tempfile::tempdir().unwrap();
+        set_retention(tmp.path(), 30);
         let trace = ProcessTrace::new(tmp.path());
+        assert_eq!(trace.retention_days(), 30);
         let today = NaiveDate::from_ymd_opt(2026, 11, 22).unwrap();
         for (day, size) in [
             ("2026-10-23", 10usize),
@@ -941,6 +1115,99 @@ mod tests {
         // 含今天共 30 天：10-24 ~ 11-22 保留，10-23 到期；大的目录不因大小被删
         assert_eq!(kept, ["2026-10-24", "2026-11-16", "2026-11-22"]);
         assert!(trace.dir().join("not-a-date").exists(), "不认识的目录不动");
+    }
+
+    #[test]
+    fn forever_retention_never_sweeps_and_retention_change_applies_after_invalidate() {
+        let tmp = tempfile::tempdir().unwrap();
+        let trace = ProcessTrace::new(tmp.path());
+        assert_eq!(trace.retention_days(), 0, "未设置按永久保存");
+        let today = Local::now().date_naive();
+        let day = |ago: u64| {
+            (today - chrono::Days::new(ago))
+                .format("%Y-%m-%d")
+                .to_string()
+        };
+        for ago in [400u64, 100, 0] {
+            let dir = trace.dir().join(day(ago)).join("voice-files");
+            fs::create_dir_all(&dir).unwrap();
+            fs::write(dir.join("a.wav"), b"RIFF").unwrap();
+        }
+        trace.sweep_at(today);
+        assert_eq!(day_dirs(&trace.dir()).len(), 3, "永久保存不删任何一天");
+        assert_eq!(trace.usage_older_than(0), TraceUsage::default());
+
+        set_retention(tmp.path(), 90);
+        trace.invalidate();
+        assert_eq!(trace.retention_days(), 90);
+        let would_delete = trace.usage_older_than(90);
+        assert_eq!(would_delete.days, 2, "400 天前和 100 天前都早于 90 天线");
+        assert_eq!(
+            trace.usage_older_than(365).days,
+            1,
+            "只有 400 天前早于 1 年线"
+        );
+        trace.sweep_at(today);
+        let mut kept: Vec<String> = day_dirs(&trace.dir())
+            .into_iter()
+            .map(|(d, _)| d.to_string())
+            .collect();
+        kept.sort();
+        assert_eq!(kept, [day(0)], "改成 90 天后到期的两天被删，今天保留");
+    }
+
+    #[test]
+    fn low_disk_pauses_audio_but_keeps_text_timeline_and_never_deletes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let trace = ProcessTrace::new(tmp.path());
+        let first = trace.save_file("voice", "turn-1", "wav", b"RIFF-1");
+        assert!(first.is_some(), "空间充足时照常保存录音");
+
+        trace.set_min_free_bytes_for_test(u64::MAX);
+        assert!(trace.disk_status().low);
+        assert_eq!(
+            trace.save_file("voice", "turn-2", "wav", b"RIFF-2"),
+            None,
+            "磁盘不足暂停保存录音"
+        );
+        assert!(
+            trace.save_file("laser", "preview", "png", b"PNG").is_some(),
+            "只暂停录音，小附件照常保存"
+        );
+        trace.record(
+            "voice",
+            "语音·a1·第2轮",
+            "asr",
+            "识别结果",
+            serde_json::json!({"raw": "你好"}),
+        );
+        trace.flush();
+        let day = &day_files(&trace)[0];
+        let timeline = fs::read_to_string(day.join(TIMELINE_JSONL)).unwrap();
+        assert!(
+            timeline.contains("磁盘剩余不足 5 GB，已暂停保存录音"),
+            "{timeline}"
+        );
+        assert_eq!(
+            timeline.matches("low_disk").count(),
+            1,
+            "同一段低磁盘期间只在时间线里说明一次"
+        );
+        assert!(timeline.contains("识别结果"), "文字时间线照常写");
+        assert_eq!(
+            fs::read(trace.dir().join(first.unwrap())).unwrap(),
+            b"RIFF-1",
+            "已有录音一个字节都不删"
+        );
+
+        trace.set_min_free_bytes_for_test(0);
+        assert!(!trace.disk_status().low);
+        assert!(
+            trace
+                .save_file("voice", "turn-3", "wav", b"RIFF-3")
+                .is_some(),
+            "空间恢复后继续保存"
+        );
     }
 
     #[test]
@@ -1219,6 +1486,7 @@ mod tests {
         let runtime = tempfile::tempdir().unwrap();
         let next_parent = tempfile::tempdir().unwrap();
         enable(runtime.path(), true);
+        set_retention(runtime.path(), 30);
         let trace = ProcessTrace::new(runtime.path());
         let old_dir = trace.dir();
 

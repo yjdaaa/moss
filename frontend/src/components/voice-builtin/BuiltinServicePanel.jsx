@@ -1,6 +1,6 @@
 import React from "react";
 import { Play, Square, Copy, Usb } from "lucide-react";
-import { showAlert } from "../../appDialog.js";
+import { showAlert, showConfirm } from "../../appDialog.js";
 import { voiceApi } from "../../voiceApi.js";
 import { VoiceGroup, gotoVoiceGroup } from "../VoiceLayout.jsx";
 import { builtinModeView, voiceLatencySummaryView } from "../../voiceState.js";
@@ -24,6 +24,18 @@ export function BuiltinServicePanel({ builtin }) {
     } catch {
       await showAlert("无法访问剪贴板，请手动选中地址复制", { title: "复制失败", tone: "error" });
     }
+  };
+  const stopService = async () => {
+    const online = sessions.length;
+    const effect = online > 0 ? `当前 ${online} 台在线设备会被断开，对话立即中断` : "当前没有设备在线";
+    const ok = await showConfirm(`${effect}；设备要等服务重新启动后才会自动重连。停止不会删除任何设置。`, {
+      title: "停止内置语音服务？",
+      tone: "warning",
+      danger: true,
+      defaultFocus: "cancel",
+      confirmText: online > 0 ? `停止并断开 ${online} 台` : "停止服务",
+    });
+    if (ok) await act("停止内置服务", () => voiceApi.builtinStop());
   };
   return (
     <VoiceGroup
@@ -53,7 +65,7 @@ export function BuiltinServicePanel({ builtin }) {
           </span>
           <span className="voice-actions voice-push">
             {running ? (
-              <button type="button" className="btn btn-danger" disabled={Boolean(busy)} onClick={() => act("停止内置服务", () => voiceApi.builtinStop())} id="voice-builtin-stop">
+              <button type="button" className="btn btn-danger" disabled={Boolean(busy)} onClick={stopService} id="voice-builtin-stop">
                 <Square size={13} /> 停止
               </button>
             ) : (

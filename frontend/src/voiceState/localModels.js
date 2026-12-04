@@ -121,29 +121,42 @@ export function isSpeechTtsModel(model) {
   return model?.engine === "speech_cpp_tts" || /^qwen3_tts_/.test(String(model?.id || ""));
 }
 
-/** 删除本地模型前的确认文字：说明会一并删除的附带文件（2026-11-07）。 */
-export function localModelDeleteText(model, models, local) {
+const IN_USE_KIND_LABEL = { vad: "拾音判停", kws: "命令词抗噪", asr: "语音识别", tts: "语音合成" };
+
+/** 这个本地模型是否正被已保存的设置选用（判停 / 命令词 / 识别 / 合成开着且选的就是它）；返回类别名，没在用返回空串。 */
+export function localModelInUseLabel(model, savedForm) {
+  const kind = model?.kind;
+  if (!savedForm || !IN_USE_KIND_LABEL[kind]) return "";
+  return savedForm[kind] && savedForm[`${kind}_model`] === model.id ? IN_USE_KIND_LABEL[kind] : "";
+}
+
+/**
+ * 删除本地模型前的确认文字：说明正在使用与会一并删除的附带文件（2026-11-07）。
+ * `savedForm` 为已保存的本地设置（localSettingsForm 的结果），传入后会提示“正在使用”。
+ */
+export function localModelDeleteText(model, models, local, savedForm = null) {
   const label = model?.label || model?.id || "";
-  let extra = "";
+  const inUse = localModelInUseLabel(model, savedForm);
+  let extra = inUse ? `它正在用于${inUse}，删除后这项功能无法使用，直到重新下载或换用别的模型。` : "";
   if (model?.id === "laya_multilingual" && local?.laya_env?.managed) {
-    extra = "会同时删除 MOSS 自动创建的 Laya Python 运行环境（含 PyTorch，可能有几 GB），下次使用时重新准备。";
+    extra += "会同时删除 MOSS 自动创建的 Laya Python 运行环境（含 PyTorch，可能有几 GB），下次使用时重新准备。";
   } else if (isAudioCppTtsModel(model)) {
     const otherAudioCpp = (Array.isArray(models) ? models : []).some(
       (item) => isAudioCppTtsModel(item) && item.id !== model.id && (item.installed || LOCAL_BUSY_STATES.has(item.progress?.state)),
     );
-    if (!otherAudioCpp) extra = "会同时删除 MOSS 自动下载的声音克隆推理引擎 audio.cpp（已上传的参考录音会保留）。";
+    if (!otherAudioCpp) extra += "会同时删除 MOSS 自动下载的声音克隆推理引擎 audio.cpp（已上传的参考录音会保留）。";
   } else if (isSpeechTtsModel(model)) {
     const otherSpeech = (Array.isArray(models) ? models : []).some(
       (item) => isSpeechTtsModel(item) && item.id !== model.id && (item.installed || LOCAL_BUSY_STATES.has(item.progress?.state)),
     );
-    if (!otherSpeech) extra = "会同时删除 MOSS 自动下载的语音推理引擎 speech。";
+    if (!otherSpeech) extra += "会同时删除 MOSS 自动下载的语音推理引擎 speech。";
   } else if (model?.kind === "jev" && model?.id !== "laya_multilingual") {
     const otherOneJev = (Array.isArray(models) ? models : []).some(
       (item) => item.kind === "jev" && item.id !== "laya_multilingual" && item.id !== model.id && (item.installed || LOCAL_BUSY_STATES.has(item.progress?.state)),
     );
-    if (!otherOneJev) extra = "这是最后一档 OneJev，会同时删除 MOSS 下载的推理引擎 llama-server。";
+    if (!otherOneJev) extra += "这是最后一档 OneJev，会同时删除 MOSS 下载的推理引擎 llama-server。";
   } else if (model?.kind === "font") {
-    extra = "删除后已装日常字库的小智遇到生僻字、繁体字或日韩泰阿文字将不再动态补字（基础界面仍由内置 6,845 字常用字库兜底）。";
+    extra += "删除后已装日常字库的小智遇到生僻字、繁体字或日韩泰阿文字将不再动态补字（基础界面仍由内置 6,845 字常用字库兜底）。";
   }
   return `删除本地模型“${label}”？${extra}需要时可以重新下载。`;
 }

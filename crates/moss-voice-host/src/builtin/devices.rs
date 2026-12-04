@@ -182,7 +182,7 @@ impl DeviceRegistry for DbRegistry {
         });
     }
 
-    /// n81：将已脱敏的语音对话轮次持久化写入本机 SQLite `voice_chat_logs`（上限 500 条）。
+    /// n81：将已脱敏的语音对话轮次持久化写入本机 SQLite `voice_chat_logs`（不按条数删，只按保留时长到期，n213）。
     fn record_chat_turn(&self, trace: &moss_voice_server::TurnDebugTrace) {
         let epoch = self
             .chat_log_epoch
@@ -254,7 +254,16 @@ impl DeviceRegistry for DbRegistry {
             {
                 return;
             }
-            let _ = db.append_voice_chat_log(&record);
+            if db.append_voice_chat_log(&record).is_ok() {
+                // 保留时长到期清理：缺省永久；有期限时同一进程最多每小时检查一次
+                let days = laser_runtime::retention::days_from_settings(
+                    &laser_runtime::settings_store::read(&self.settings_file),
+                );
+                let _ = db.prune_voice_chat_logs_if_due(
+                    (now() * 1000.0) as i64,
+                    laser_runtime::retention::cutoff_ms_now(days),
+                );
+            }
         }
     }
 }

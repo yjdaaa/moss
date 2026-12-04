@@ -9,7 +9,7 @@ import { tauriInvoke } from "../saveFile.js";
 import { PROCESS_TRACE_CONFIRM, processTraceSummary } from "../processTrace.js";
 
 /**
- * 偏好设置 → “完整过程记录”（2026-11-22 用户决定，技术书 n105 / 融合技术书 r55）。默认关闭；关着时 MOSS
+ * 偏好设置 → “完整过程记录”（2026-11-22 用户决定，技术书 n105 / 融合技术书 r55）。2026-12-04（n213）起默认开启；关着时 MOSS
  * 行为与从前一致。只在具备操作者设置权限的本机环境显示（手机连电脑、局域网只读或未带桌面会话的旁路浏览器不显示）。
  */
 export function ProcessTraceSection({ canEdit = true, hasVoice = true } = {}) {
@@ -112,7 +112,7 @@ function ProcessTracePanel({ hasVoice = true }) {
   if (forbidden) return null;
 
   const traceSummary = !status ? "读取中…" : status.enabled
-    ? status.available === false ? "记录已暂停 · 保存位置不可用" : `已开启 · 保留 ${status.retention_days} 天`
+    ? status.available === false ? "记录已暂停 · 保存位置不可用" : status.retention_days > 0 ? `已开启 · 保留 ${status.retention_days} 天` : "已开启 · 永久保留"
     : "已关闭";
 
   return (
@@ -120,8 +120,8 @@ function ProcessTracePanel({ hasVoice = true }) {
       <FoldHeader variant="section" id="settings-process-trace" icon={History} title="完整过程记录" summary={traceSummary} defaultOpen={false} />
       <div className="settings-box-4">
         {hasVoice
-          ? "按先后记录语音对话、模型调用与激光操作，方便事后排障；默认关闭，不保存密钥，明细见开启前确认提示。"
-          : "按先后记录激光生成、连接与加工操作，方便事后排障；默认关闭，不保存密钥，明细见开启前确认提示。"}
+          ? "按先后记录语音对话、模型调用与激光操作，方便事后排障；默认开启，不保存密钥，明细见开启前确认提示。"
+          : "按先后记录激光生成、连接与加工操作，方便事后排障；默认开启，不保存密钥，明细见开启前确认提示。"}
       </div>
       <label className="settings-label">
         <input

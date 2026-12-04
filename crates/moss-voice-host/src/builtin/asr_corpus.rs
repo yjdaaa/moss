@@ -1,7 +1,7 @@
 //! 「对话记录与排障」过程记录录音试听、真值标注、问题标记与回归集宿主管理入口（仅经 `voice_asr_corpus_manage` 供受信任主窗口调用）。
 //!
 //! 隐私与安全边界：
-//! - 仅提供 `set_process_trace`、`trace_audio`、`trace_label`、`trace_mark_issue`、`trace_unmark_issue`、`regression_list`、`regression_delete` 过程记录与回归集操作；
+//! - 仅提供 `set_process_trace`、`trace_audio`、`trace_label`、`trace_mark_issue`、`trace_unmark_issue`、`regression_list`、`regression_delete` 过程记录与回归集操作，以及 n213 的对话记录管理（`chat_log_list`、`chat_log_stats`、`chat_log_delete`、`chat_log_clear_process_trace`，实现见 `chat_log.rs`）；
 //! - 录音读取、`.label.json` 写入与 `<runtime>/voice-bench/regression/<case-id>/` 读写前逐级校验祖先非符号链接/重解析点，Unix 权限 `0700`/`0600`，绝不暴露本机绝对路径；
 //! - 录音、真值标注、问题标记与回归集绝不进入 `diagnostics_bundle()`、`ProcessTrace` 附件或声纹识别链路。
 
@@ -1124,6 +1124,11 @@ impl BuiltinVoice {
                     "cases": cases,
                 }))
             }
+            // n213：对话记录的搜索翻页、统计、删单条与清空过程记录（同属“对话记录与排障”面板）
+            "chat_log_list"
+            | "chat_log_stats"
+            | "chat_log_delete"
+            | "chat_log_clear_process_trace" => self.chat_log_action(action, input),
             _ => Err(invalid("不支持的过程记录标注操作")),
         }
     }

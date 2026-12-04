@@ -7,6 +7,7 @@ mod home_secret;
 pub mod knowledge_store;
 pub mod paths;
 pub mod process_trace;
+pub mod retention;
 pub mod root;
 pub mod settings_store;
 pub mod store;
@@ -16,14 +17,14 @@ pub use config::LaserSettings;
 pub use context_store::{ContextExtractionRunRow, ContextMemoryPatch, ContextMemoryRow};
 pub use db::{
     DeleteVoiceDeviceOutcome, MaterialConflictPolicy, RuntimeDb, SCHEMA_VERSION, SchemaError,
-    VOICE_CHAT_LOGS_MAX_ROWS, VOICE_DEVICE_ALLOWED, VOICE_DEVICE_PENDING, VOICE_DEVICE_REVOKED,
-    VoiceChatLogRecord, VoiceDeviceRecord, VoiceMemoryRecord,
+    VOICE_CHAT_LOGS_PAGE_MAX, VOICE_DEVICE_ALLOWED, VOICE_DEVICE_PENDING, VOICE_DEVICE_REVOKED,
+    VoiceChatLogQuery, VoiceChatLogRecord, VoiceChatLogStats, VoiceDeviceRecord, VoiceMemoryRecord,
 };
 pub use firmware_store::{FirmwareArtifactRow, FirmwareOfferRow};
 pub use knowledge_store::{
     KnowledgeChunkHitRow, KnowledgeChunkRow, KnowledgeDirRow, KnowledgeFileRow, KnowledgeRootRow,
 };
-pub use process_trace::{ProcessTrace, TraceUsage};
+pub use process_trace::{DiskStatus, ProcessTrace, TraceUsage};
 pub use root::{RuntimeRoot, RuntimeRootError};
 pub use store::{
     MemoryStore, RecordKind, RuntimeStore, SplitSqliteStore, SqliteStore, StoredRecord,
@@ -1210,5 +1211,192 @@ mod tests {
             rows[2].audio_expected, None,
             "迁移前的旧记录 audio_expected 列为 NULL，读出必须为 None"
         );
+    }
+    fn chat_log(at_ms: i64, device: &str, raw: &str, reply: &str) -> VoiceChatLogRecord {
+        VoiceChatLogRecord {
+            at_ms,
+            device_id: device.into(),
+            session_id: "sess".into(),
+            turn: 1,
+            raw_asr: raw.into(),
+            corrected_asr: raw.into(),
+            reply: reply.into(),
+            spoken: reply.into(),
+            tools_json: "[]".into(),
+            outcome: "done".into(),
+            ..VoiceChatLogRecord::default()
+        }
+    }
+
+    #[test]
+    fn voice_chat_logs_are_not_capped_by_count_and_pages_walk_the_whole_history() {
+        let db = RuntimeDb::open_memory().unwrap();
+        // 超过旧的 500 条上限（以及状态页旧的 200 条读取上限）：全部保留，不被追加顺带删除
+        for i in 0..650i64 {
+            db.append_voice_chat_log(&chat_log(
+                1_790_000_000_000 + i * 1000,
+                "dev-a",
+                &format!("第{i}句"),
+                "好的",
+            ))
+            .unwrap();
+        }
+        let stats = db.voice_chat_log_stats(None).unwrap();
+        assert_eq!(stats.count, 650, "追加不再按条数删旧记录");
+        assert_eq!(stats.oldest_at_ms, Some(1_790_000_000_000));
+        assert_eq!(stats.newest_at_ms, Some(1_790_000_000_000 + 649 * 1000));
+        assert!(stats.approx_bytes > 650 * 100, "占用估算包含文本与行开销");
+        // 启动时的定额清理也不再碰对话记录
+        db.prune_historical_records(1.0e12).unwrap();
+        assert_eq!(db.voice_chat_log_stats(None).unwrap().count, 650);
+
+        // 游标翻页：每页 200 条，按 (at_ms, id) 倒序走完，不重不漏
+        let mut seen = Vec::new();
+        let mut before = None;
+        loop {
+            let page = db
+                .search_voice_chat_logs(&VoiceChatLogQuery {
+                    limit: 200,
+                    before,
+                    ..VoiceChatLogQuery::default()
+                })
+                .unwrap();
+            if page.is_empty() {
+                break;
+            }
+            let last = page.last().unwrap();
+            before = Some((last.at_ms, last.id));
+            seen.extend(page.iter().map(|r| r.id));
+        }
+        assert_eq!(seen.len(), 650);
+        let mut sorted = seen.clone();
+        sorted.sort_unstable_by(|a, b| b.cmp(a));
+        assert_eq!(seen, sorted, "最新的在前");
+        assert_eq!(
+            db.list_voice_chat_logs(10_000).unwrap().len(),
+            VOICE_CHAT_LOGS_PAGE_MAX,
+            "一页大小有上限，但不限保存总量"
+        );
+    }
+
+    #[test]
+    fn voice_chat_log_search_matches_text_tools_device_and_treats_wildcards_literally() {
+        let db = RuntimeDb::open_memory().unwrap();
+        let mut with_tool = chat_log(1_790_000_001_000, "dev-a", "帮我刻字", "好的");
+        with_tool.tools_json =
+            r#"[{"name":"laser_workflow_tool","arguments":"{}","result":"ok"}]"#.into();
+        db.append_voice_chat_log(&with_tool).unwrap();
+        db.append_voice_chat_log(&chat_log(
+            1_790_000_002_000,
+            "dev-b",
+            "今天天气",
+            "晴 100% 的天",
+        ))
+        .unwrap();
+        db.append_voice_chat_log(&chat_log(1_790_000_003_000, "dev-b", "Hello World", "hi"))
+            .unwrap();
+        let find = |text: &str, device_ids: &[&str]| {
+            db.search_voice_chat_logs(&VoiceChatLogQuery {
+                text: text.into(),
+                device_ids: device_ids.iter().map(|s| (*s).to_owned()).collect(),
+                limit: 50,
+                ..VoiceChatLogQuery::default()
+            })
+            .unwrap()
+            .into_iter()
+            .map(|r| r.raw_asr)
+            .collect::<Vec<_>>()
+        };
+        assert_eq!(find("刻字", &[]), ["帮我刻字"]);
+        assert_eq!(find("laser_workflow", &[]), ["帮我刻字"], "工具名也能搜");
+        assert_eq!(find("hello world", &[]), ["Hello World"], "英文不分大小写");
+        assert_eq!(find("100%", &[]), ["今天天气"], "% 按字面匹配");
+        assert!(find("%", &[]).len() == 1, "单个 % 只匹配含百分号的记录");
+        assert_eq!(
+            find("_", &[]),
+            ["帮我刻字"],
+            "_ 不当通配符：只有工具名里带下划线的那条"
+        );
+        assert_eq!(find("", &["dev-a"]), ["帮我刻字"], "按设备号精确匹配");
+        assert_eq!(
+            find("不存在的词", &["dev-a"]),
+            ["帮我刻字"],
+            "设备号与搜索词是“或”"
+        );
+        assert!(find("不存在的词", &[]).is_empty());
+        assert_eq!(find("", &[]).len(), 3);
+    }
+
+    #[test]
+    fn voice_chat_log_retention_prunes_by_age_throttles_and_counts_before_deleting() {
+        let db = RuntimeDb::open_memory().unwrap();
+        let day = 86_400_000i64;
+        let now = 1_800_000_000_000i64;
+        for (age_days, text) in [
+            (400, "很久以前"),
+            (100, "上个季度"),
+            (20, "本月"),
+            (0, "刚才"),
+        ] {
+            db.append_voice_chat_log(&chat_log(now - age_days * day, "dev-a", text, "好的"))
+                .unwrap();
+        }
+        // 永久：什么也不删
+        assert_eq!(db.prune_voice_chat_logs_if_due(now, None).unwrap(), 0);
+        assert_eq!(db.voice_chat_log_stats(None).unwrap().count, 4);
+
+        // 改短前的预估：与真正删除用同一条线
+        let cutoff_90 = now - 90 * day;
+        let preview = db.voice_chat_log_stats(Some(cutoff_90)).unwrap();
+        assert_eq!(preview.count, 2);
+        assert_eq!(preview.oldest_at_ms, Some(now - 400 * day));
+        assert_eq!(
+            db.voice_chat_log_stats(None).unwrap().count,
+            4,
+            "预估不删任何东西"
+        );
+
+        assert_eq!(
+            db.prune_voice_chat_logs_if_due(now, Some(cutoff_90))
+                .unwrap(),
+            2
+        );
+        let left: Vec<String> = db
+            .list_voice_chat_logs(10)
+            .unwrap()
+            .into_iter()
+            .map(|r| r.raw_asr)
+            .collect();
+        assert_eq!(left, ["刚才", "本月"]);
+
+        // 一小时内不重复检查：新追加的过期记录要等下一轮
+        db.append_voice_chat_log(&chat_log(
+            now - 200 * day,
+            "dev-a",
+            "补进来的旧记录",
+            "好的",
+        ))
+        .unwrap();
+        assert_eq!(
+            db.prune_voice_chat_logs_if_due(now + 60_000, Some(cutoff_90))
+                .unwrap(),
+            0
+        );
+        assert_eq!(db.voice_chat_log_stats(None).unwrap().count, 3);
+        assert_eq!(
+            db.prune_voice_chat_logs_if_due(now + 3_600_001, Some(cutoff_90))
+                .unwrap(),
+            1,
+            "满一小时后再检查"
+        );
+
+        // 删单条
+        let id = db.list_voice_chat_logs(1).unwrap()[0].id;
+        assert!(db.delete_voice_chat_log(id).unwrap());
+        assert!(
+            !db.delete_voice_chat_log(id).unwrap(),
+            "已删除的再删返回 false"
+        );
+        assert_eq!(db.voice_chat_log_stats(None).unwrap().count, 1);
     }
 }

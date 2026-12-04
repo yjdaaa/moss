@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { Play, Square, Upload, Trash2, Check } from "lucide-react";
 import { voiceApi } from "../../voiceApi.js";
-import { uploadLocalCloneReference } from "./cloneReference.js";
+import { confirmRemoveCloneReference, confirmReplaceCloneReference, uploadLocalCloneReference } from "./cloneReference.js";
 import { useVoiceSurfaceVisible } from "../VoiceLayout.jsx";
 import {
   QWEN3_TTS_1_7B_SPEED_OPTIONS,
@@ -101,6 +101,7 @@ export function LocalTtsSettings({ form, update, models, voices, local = null, o
     const file = event.target.files?.[0];
     event.target.value = "";
     if (!file || cloneBusy) return;
+    if (cloneConfigured && !(await confirmReplaceCloneReference(cloneRef.file_name, file.name))) return;
     cancelPendingTrial();
     setCloneBusy("uploading");
     setCloneNotice(null);
@@ -140,6 +141,7 @@ export function LocalTtsSettings({ form, update, models, voices, local = null, o
 
   const handleClearClone = async () => {
     if (!cloneConfigured || cloneBusy) return;
+    if (!(await confirmRemoveCloneReference(cloneRef.file_name))) return;
     cancelPendingTrial();
     setCloneBusy("clearing");
     setCloneNotice(null);

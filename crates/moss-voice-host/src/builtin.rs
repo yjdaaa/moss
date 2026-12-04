@@ -48,6 +48,7 @@ use moss_voice_server::persona::{
 mod asr_corpus;
 mod bench_recordings;
 mod chain_test;
+mod chat_log;
 mod colab;
 mod colab_runner;
 mod conversation;

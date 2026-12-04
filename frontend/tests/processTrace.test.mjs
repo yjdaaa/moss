@@ -23,12 +23,20 @@ test("完整过程记录：占用显示与状态行", () => {
   );
 });
 
+test("完整过程记录：保留时长 0 表示永久，低磁盘时提示已暂停保存录音", () => {
+  assert.equal(processTraceSummary({ retention_days: 0, bytes: 0, days: 0 }), "目前没有记录。不按天数删除，不限大小。");
+  assert.equal(
+    processTraceSummary({ retention_days: 90, bytes: 2048, days: 3, low_disk: true }),
+    "已记录 3 天，共 2.0 KB。只保留最近 90 天，不限大小。磁盘剩余不足 5 GB，已暂停保存录音。",
+  );
+});
+
 test("完整过程记录：打开前的确认说明写清录音、看图照片、模型内容、激光生成与不保存密钥", () => {
-  for (const phrase of ["录音", "看图的照片", "发给大模型的完整内容", "合成的语音", "激光生成", "加工进度", "时间线", "不保存任何密钥", "不限大小", "30 天", "命令词抗噪", "判停"]) {
+  for (const phrase of ["录音", "看图的照片", "发给大模型的完整内容", "合成的语音", "激光生成", "加工进度", "时间线", "不保存任何密钥", "不限大小", "5 GB", "命令词抗噪", "判停"]) {
     assert.match(PROCESS_TRACE_CONFIRM, new RegExp(phrase));
   }
   assert.doesNotMatch(PROCESS_TRACE_CONFIRM, /降噪|语义判停/);
-  assert.match(PROCESS_TRACE_CONFIRM, /当前保存位置只保留最近 30 天/);
+  assert.match(PROCESS_TRACE_CONFIRM, /保留多久在语音中心“对话记录与排障”里选（默认永久）/);
   assert.match(PROCESS_TRACE_CONFIRM, /旧记录留在原处，需自行清理/);
 });
 

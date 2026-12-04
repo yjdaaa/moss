@@ -83,13 +83,17 @@ export default function VoiceFirmwareCard({ active = true }) {
     const ok = await showConfirm(
       `把固件 ${artifact.version}${artifact.project ? `（${artifact.project}）` : ""} 推送给设备 ${device.name || device.device_id}（型号 ${device.model || "未知"}，当前 ${device.firmware_version || "未知"}）？\n` +
       `SHA-256：${artifact.sha256}\n设备下次开机检查更新时会自动下载并刷写，期间不要断电。固件与板子型号不符可能导致设备无法启动，需要串口重刷。推送 ${data?.offer_hours ?? 24} 小时内有效。`,
-      { title: "推送固件？", tone: "warning", danger: true, confirmText: "确认推送这一台" },
+      { title: "推送固件？", tone: "warning", danger: true, defaultFocus: "cancel", confirmText: "确认推送这一台" },
     );
     if (!ok) return;
     await run(() => voiceApi.firmwareManage({ action: "offer", device_id: device.device_id, sha256: artifact.sha256, confirmed: true }), "已推送：请重启这台设备，它开机检查更新时会自动升级");
   };
   const remove = async (artifact) => {
-    if (!(await showConfirm(`删除固件 ${artifact.version}？`, { title: "删除固件", danger: true, confirmText: "删除" }))) return;
+    const name = `${artifact.version}${artifact.project ? `（${artifact.project}）` : ""}`;
+    if (!(await showConfirm(
+      `将从 MOSS 删掉固件 ${name} 的文件，已经刷过它的设备不受影响；还有未完成的推送时删不掉，需先取消推送。删除后不能恢复，需要时重新导入。`,
+      { title: "删除固件？", tone: "warning", danger: true, defaultFocus: "cancel", confirmText: `删除固件 ${artifact.version}` },
+    ))) return;
     await run(() => voiceApi.firmwareManage({ action: "delete", sha256: artifact.sha256, confirmed: true }), "已删除固件");
   };
   return (

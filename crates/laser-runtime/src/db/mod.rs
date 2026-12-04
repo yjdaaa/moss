@@ -38,7 +38,7 @@ pub use voice::DeleteVoiceDeviceOutcome;
 /// 资料段落级索引（`context_knowledge_chunks` + 无正文 FTS5 `context_knowledge_chunks_fts`）。
 /// v18：删除 7 张日常无读写废弃表（`ai_state`、`gui_calibration`、`auth_pairings` 及 4 张未用 `*_history`），
 /// 补齐 `workflows`、`approvals`、`material_aliases` 高频查询索引。
-/// v19（2026-11-12 n81）：新增有界语音对话记录表 `voice_chat_logs`（说了什么、工具调用、回了什么，上限 500 条）。
+/// v19（2026-11-12 n81）：新增语音对话记录表 `voice_chat_logs`（说了什么、工具调用、回了什么；2026-12-04 n213 起不再按条数上限，只按保留时长到期删除）。
 /// v20（2026-11-18）：`voice_devices` 增加 `status_revision` 递增修订号，用于 USB 配网并发撤销 CAS 校验。
 /// v21（2026-11-27 VA）：`voice_chat_logs` 增加 `simulated` 模拟轮次标记，区分真实语音与文字直通联调轮次。
 /// v22（2026-11-27 VC1）：`voice_chat_logs` 增加 `bench_window` 测试时间窗标记，区分“模拟（整体测试）”与文字直通“模拟”。
@@ -47,7 +47,33 @@ pub use voice::DeleteVoiceDeviceOutcome;
 pub const SCHEMA_VERSION: i64 = 24;
 
 const AUDIT_LOG_MAX_ROWS: i64 = 2000;
-pub const VOICE_CHAT_LOGS_MAX_ROWS: i64 = 500;
+/// 单次分页查询对话记录的条数上限（只限一页大小，不限保存总量）。
+pub const VOICE_CHAT_LOGS_PAGE_MAX: usize = 200;
+/// 对话记录到期清理的最小间隔：每次追加后最多每小时检查一次。
+const VOICE_CHAT_LOGS_PRUNE_INTERVAL_MS: i64 = 60 * 60 * 1000;
+
+/// 对话记录的分页与搜索条件（后端做搜索与翻页，记录再多也不整表读出）。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct VoiceChatLogQuery {
+    /// 搜索词：在原话、纠偏后原话、回复、已播句子、设备号与工具调用 JSON 里做不分大小写的包含匹配；空表示不过滤。
+    pub text: String,
+    /// 额外按设备号精确匹配（界面把设备名对应到设备号后传入），与搜索词是“或”关系。
+    pub device_ids: Vec<String>,
+    /// 上一页最后一条的 `(at_ms, id)`；只返回排在它之后（更早）的记录。
+    pub before: Option<(i64, i64)>,
+    /// 本页条数，夹在 `1..=VOICE_CHAT_LOGS_PAGE_MAX`。
+    pub limit: usize,
+}
+
+/// 对话记录的数量与占用估算（只算文字库行，不含过程记录录音）。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VoiceChatLogStats {
+    pub count: i64,
+    /// 各文本列字节数之和加每行固定开销的估算，非文件实际占用。
+    pub approx_bytes: i64,
+    pub oldest_at_ms: Option<i64>,
+    pub newest_at_ms: Option<i64>,
+}
 
 /// n81 本机持久化的语音对话记录（单轮识别原话、纠偏文本、工具调用 JSON、完整回复与实际已播句子）。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -188,6 +214,8 @@ impl From<serde_json::Error> for SchemaError {
 pub struct RuntimeDb {
     pub(crate) connection: Connection,
     path: Option<std::path::PathBuf>,
+    /// 上次检查对话记录到期的时刻（毫秒；0 表示本进程还没检查过）。
+    chat_log_pruned_at_ms: std::sync::atomic::AtomicI64,
 }
 
 impl RuntimeDb {
@@ -203,6 +231,7 @@ impl RuntimeDb {
         let db = Self {
             connection,
             path: Some(db_path),
+            chat_log_pruned_at_ms: Default::default(),
         };
         db.migrate()?;
         db.migrate_legacy_home_token(chrono::Utc::now().timestamp_millis() as f64 / 1000.0)?;
@@ -215,6 +244,7 @@ impl RuntimeDb {
         let db = Self {
             connection,
             path: None,
+            chat_log_pruned_at_ms: Default::default(),
         };
         db.migrate()?;
         Ok(db)
@@ -235,6 +265,7 @@ impl RuntimeDb {
         Ok(Some(Self {
             connection,
             path: Some(db_path.clone()),
+            chat_log_pruned_at_ms: Default::default(),
         }))
     }
 

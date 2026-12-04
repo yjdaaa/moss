@@ -241,6 +241,29 @@ impl BuiltinVoice {
                 return Ok(status);
             }
         }
+        // n213 保留时长：永久 / 365 / 90 / 30 天，对话记录与过程记录共用；改短会删数据，须带 `chat_log_retention_confirmed`
+        if let Some(raw) = patch.get("chat_log_retention_days") {
+            let days = raw.as_i64().ok_or_else(|| invalid("保留时长取值不正确"))?;
+            let confirmed = patch
+                .get("chat_log_retention_confirmed")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            self.apply_chat_log_retention(days, confirmed)?;
+            let only_retention = patch.as_object().is_some_and(|obj| {
+                obj.keys().all(|k| {
+                    matches!(
+                        k.as_str(),
+                        "chat_log_retention_days" | "chat_log_retention_confirmed"
+                    )
+                })
+            });
+            if only_retention {
+                let mut status = self.status();
+                status["restarted"] = Value::Bool(false);
+                status["hot_applied"] = Value::Bool(true);
+                return Ok(status);
+            }
+        }
         let debug_enable_patch = match patch
             .get("chat_log_enabled")
             .or_else(|| patch.get("debug_trace_enabled"))
@@ -296,7 +319,11 @@ impl BuiltinVoice {
                 obj.keys().all(|k| {
                     matches!(
                         k.as_str(),
-                        "debug_trace_enabled" | "chat_log_enabled" | "clear_debug_traces"
+                        "debug_trace_enabled"
+                            | "chat_log_enabled"
+                            | "clear_debug_traces"
+                            | "chat_log_retention_days"
+                            | "chat_log_retention_confirmed"
                     )
                 })
             });
@@ -985,6 +1012,8 @@ impl BuiltinVoice {
                             | "debug_trace_enabled"
                             | "chat_log_enabled"
                             | "clear_debug_traces"
+                            | "chat_log_retention_days"
+                            | "chat_log_retention_confirmed"
                             | "persona_style"
                             | "persona_prompt"
                             | "custom_personas"

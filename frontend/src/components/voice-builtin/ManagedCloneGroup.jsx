@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from "react";
 import { voiceApi } from "../../voiceApi.js";
 import { voiceErrorText } from "../../voiceState.js";
-import { uploadLocalCloneReference } from "./cloneReference.js";
+import { confirmReplaceCloneReference, uploadLocalCloneReference } from "./cloneReference.js";
 import { VoiceGroup, useVoiceSurfaceVisible } from "../VoiceLayout.jsx";
 
 const ENGINES = { index_tts: "IndexTTS 2.5", qwen: "Qwen3-TTS 1.7B 声音克隆" };
@@ -156,6 +156,8 @@ function ManagedCloneSetup({ builtin }) {
     const file = event.target.files?.[0];
     event.target.value = "";
     if (!file) return;
+    const current = status.local?.tts_clone_ref;
+    if (current?.configured && !(await confirmReplaceCloneReference(current.file_name, file.name))) return;
     setPreview(null);
     setWorking("upload");
     setNote(null);

@@ -48,6 +48,7 @@ export function AppDialogHost() {
   const [promptText, setPromptText] = useState("");
   const promptTextRef = useRef("");
   const confirmRef = useRef(null);
+  const cancelRef = useRef(null);
   const inputRef = useRef(null);
 
   useEffect(() => subscribe(setDialog), []);
@@ -61,6 +62,8 @@ export function AppDialogHost() {
       if (dialog.kind === "prompt") {
         inputRef.current?.focus();
         inputRef.current?.select?.();
+      } else if (dialog.defaultFocus === "cancel" && cancelRef.current) {
+        cancelRef.current.focus();
       } else {
         confirmRef.current?.focus();
       }
@@ -167,6 +170,7 @@ export function AppDialogHost() {
         <div className="mat-modal-foot app-dialog-foot">
           {isConfirm && (
             <button
+              ref={cancelRef}
               type="button"
               className="btn btn-ghost"
               data-dialog-action="cancel"

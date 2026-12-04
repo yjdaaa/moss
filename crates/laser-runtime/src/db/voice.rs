@@ -3,11 +3,57 @@
 use rusqlite::{OptionalExtension, params};
 
 use super::{
-    RuntimeDb, SchemaError, VOICE_CHAT_LOGS_MAX_ROWS, VOICE_DEVICE_ALLOWED, VOICE_DEVICE_PENDING,
-    VOICE_DEVICE_REVOKED, VOICE_SNAPSHOT_HELLO, VOICE_SNAPSHOT_INFO, VOICE_SNAPSHOT_LISTEN,
-    VOICE_SNAPSHOT_STATUS, VoiceChatLogRecord, VoiceDeviceRecord, VoiceFirmwareDeliveryRecord,
+    RuntimeDb, SchemaError, VOICE_CHAT_LOGS_PAGE_MAX, VOICE_CHAT_LOGS_PRUNE_INTERVAL_MS,
+    VOICE_DEVICE_ALLOWED, VOICE_DEVICE_PENDING, VOICE_DEVICE_REVOKED, VOICE_SNAPSHOT_HELLO,
+    VOICE_SNAPSHOT_INFO, VOICE_SNAPSHOT_LISTEN, VOICE_SNAPSHOT_STATUS, VoiceChatLogQuery,
+    VoiceChatLogRecord, VoiceChatLogStats, VoiceDeviceRecord, VoiceFirmwareDeliveryRecord,
     VoiceMemoryRecord, VoiceSpeakerRecord, VoiceSpeakerTemplate,
 };
+
+const VOICE_CHAT_LOG_COLUMNS: &str = "id, at_ms, device_id, session_id, turn, raw_asr, corrected_asr, reply, spoken,
+                    tools_json, outcome, truncated, tools_dropped, simulated, bench_window, voice_to_voice_ms,
+                    audio_expected";
+
+fn voice_chat_log_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<VoiceChatLogRecord> {
+    Ok(VoiceChatLogRecord {
+        id: row.get(0)?,
+        at_ms: row.get(1)?,
+        device_id: row.get(2)?,
+        session_id: row.get(3)?,
+        turn: row.get(4)?,
+        raw_asr: row.get(5)?,
+        corrected_asr: row.get(6)?,
+        reply: row.get(7)?,
+        spoken: row.get(8)?,
+        tools_json: row.get(9)?,
+        outcome: row.get(10)?,
+        truncated: row.get::<_, i64>(11)? != 0,
+        tools_dropped: row.get(12)?,
+        simulated: row.get::<_, i64>(13)? != 0,
+        bench_window: row.get::<_, i64>(14)? != 0,
+        voice_to_voice_ms: row
+            .get::<_, Option<i64>>(15)?
+            .and_then(|v| u64::try_from(v).ok()),
+        audio_expected: row.get::<_, Option<i64>>(16)?.map(|v| v != 0),
+    })
+}
+
+/// 每行固定开销估算（行头、索引项、整型列），用于“占用”显示。
+const VOICE_CHAT_LOG_ROW_OVERHEAD_BYTES: i64 = 160;
+
+/// LIKE 通配符转义（`\` 作转义符），搜索词里的 `%`、`_` 按字面匹配。
+fn like_pattern(text: &str) -> String {
+    let mut out = String::with_capacity(text.len() + 2);
+    out.push('%');
+    for ch in text.chars() {
+        if matches!(ch, '%' | '_' | '\\') {
+            out.push('\\');
+        }
+        out.push(ch);
+    }
+    out.push('%');
+    out
+}
 
 const VOICE_SNAPSHOT_MAX_BYTES: usize = 8 * 1024;
 
@@ -372,7 +418,7 @@ impl RuntimeDb {
         self.voice_memory(device_id)
     }
 
-    /// n81 追加一条已脱敏的语音对话记录，并定额保留最近 `VOICE_CHAT_LOGS_MAX_ROWS` 条。
+    /// n81 追加一条已脱敏的语音对话记录。不按条数删旧记录（n213）；到期清理见 [`Self::prune_voice_chat_logs_if_due`]。
     pub fn append_voice_chat_log(&self, entry: &VoiceChatLogRecord) -> Result<i64, SchemaError> {
         let now = (entry.at_ms as f64) / 1000.0;
         let v2v_db: Option<i64> = entry
@@ -405,53 +451,145 @@ impl RuntimeDb {
                 now,
             ],
         )?;
-        let id = self.connection.last_insert_rowid();
-        let _ = self.connection.execute(
-            "DELETE FROM voice_chat_logs
-             WHERE id NOT IN (SELECT id FROM voice_chat_logs ORDER BY at_ms DESC, id DESC LIMIT ?1)",
-            params![VOICE_CHAT_LOGS_MAX_ROWS],
-        );
-        Ok(id)
+        Ok(self.connection.last_insert_rowid())
     }
 
-    /// n81 按时间倒序读取最近的语音对话记录（只给受信任主窗口显示）。
+    /// n81 按时间倒序读取最近的语音对话记录（只给受信任主窗口显示）；一次最多 [`VOICE_CHAT_LOGS_PAGE_MAX`] 条。
     pub fn list_voice_chat_logs(
         &self,
         limit: usize,
     ) -> Result<Vec<VoiceChatLogRecord>, SchemaError> {
-        let bounded = (limit.clamp(1, VOICE_CHAT_LOGS_MAX_ROWS as usize)) as i64;
-        let mut stmt = self.connection.prepare(
-            "SELECT id, at_ms, device_id, session_id, turn, raw_asr, corrected_asr, reply, spoken,
-                    tools_json, outcome, truncated, tools_dropped, simulated, bench_window, voice_to_voice_ms,
-                    audio_expected
-             FROM voice_chat_logs
-             ORDER BY at_ms DESC, id DESC
-             LIMIT ?1",
-        )?;
-        let rows = stmt.query_map(params![bounded], |row| {
-            Ok(VoiceChatLogRecord {
-                id: row.get(0)?,
-                at_ms: row.get(1)?,
-                device_id: row.get(2)?,
-                session_id: row.get(3)?,
-                turn: row.get(4)?,
-                raw_asr: row.get(5)?,
-                corrected_asr: row.get(6)?,
-                reply: row.get(7)?,
-                spoken: row.get(8)?,
-                tools_json: row.get(9)?,
-                outcome: row.get(10)?,
-                truncated: row.get::<_, i64>(11)? != 0,
-                tools_dropped: row.get(12)?,
-                simulated: row.get::<_, i64>(13)? != 0,
-                bench_window: row.get::<_, i64>(14)? != 0,
-                voice_to_voice_ms: row
-                    .get::<_, Option<i64>>(15)?
-                    .and_then(|v| u64::try_from(v).ok()),
-                audio_expected: row.get::<_, Option<i64>>(16)?.map(|v| v != 0),
-            })
-        })?;
+        self.search_voice_chat_logs(&VoiceChatLogQuery {
+            limit: limit.clamp(1, VOICE_CHAT_LOGS_PAGE_MAX),
+            ..VoiceChatLogQuery::default()
+        })
+    }
+
+    /// n213 后端搜索与翻页（`limit` 最多 [`VOICE_CHAT_LOGS_PAGE_MAX`] + 1，多的 1 条供判断是否还有下一页）：按 `(at_ms, id)` 倒序，`before` 给上一页最后一条即为下一页；
+    /// 搜索词做不分大小写的包含匹配（SQLite 的 `LIKE` 对 ASCII 不分大小写，中文按字面）。
+    pub fn search_voice_chat_logs(
+        &self,
+        query: &VoiceChatLogQuery,
+    ) -> Result<Vec<VoiceChatLogRecord>, SchemaError> {
+        use rusqlite::types::Value as Sql;
+        // 比一页多留 1 条余量：调用方多取一条来判断“还有没有下一页”
+        let limit = query.limit.clamp(1, VOICE_CHAT_LOGS_PAGE_MAX + 1) as i64;
+        let mut clauses: Vec<String> = Vec::new();
+        let mut args: Vec<Sql> = Vec::new();
+        if let Some((at_ms, id)) = query.before {
+            clauses.push("(at_ms < ? OR (at_ms = ? AND id < ?))".into());
+            args.extend([Sql::Integer(at_ms), Sql::Integer(at_ms), Sql::Integer(id)]);
+        }
+        let text = query.text.trim();
+        let device_ids: Vec<&String> = query.device_ids.iter().take(64).collect();
+        if !text.is_empty() || !device_ids.is_empty() {
+            let mut any: Vec<String> = Vec::new();
+            if !text.is_empty() {
+                let pattern = like_pattern(text);
+                for column in [
+                    "raw_asr",
+                    "corrected_asr",
+                    "reply",
+                    "spoken",
+                    "device_id",
+                    "tools_json",
+                ] {
+                    any.push(format!("{column} LIKE ? ESCAPE '\\'"));
+                    args.push(Sql::Text(pattern.clone()));
+                }
+            }
+            if !device_ids.is_empty() {
+                any.push(format!(
+                    "device_id IN ({})",
+                    vec!["?"; device_ids.len()].join(",")
+                ));
+                args.extend(device_ids.into_iter().map(|id| Sql::Text(id.clone())));
+            }
+            clauses.push(format!("({})", any.join(" OR ")));
+        }
+        let where_sql = if clauses.is_empty() {
+            String::new()
+        } else {
+            format!("WHERE {}", clauses.join(" AND "))
+        };
+        args.push(Sql::Integer(limit));
+        let sql = format!(
+            "SELECT {VOICE_CHAT_LOG_COLUMNS} FROM voice_chat_logs {where_sql}
+             ORDER BY at_ms DESC, id DESC LIMIT ?"
+        );
+        let mut stmt = self.connection.prepare(&sql)?;
+        let rows = stmt.query_map(rusqlite::params_from_iter(args), voice_chat_log_from_row)?;
         rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
+    }
+
+    /// n213 对话记录条数、占用估算与最早 / 最新时间；`before_ms` 给出时只统计 `at_ms` 小于它的记录
+    /// （改短保留时长前，用来告诉用户将删除多少条）。
+    pub fn voice_chat_log_stats(
+        &self,
+        before_ms: Option<i64>,
+    ) -> Result<VoiceChatLogStats, SchemaError> {
+        let (count, bytes, oldest, newest) = self.connection.query_row(
+            "SELECT COUNT(*),
+                    COALESCE(SUM(LENGTH(CAST(raw_asr AS BLOB)) + LENGTH(CAST(corrected_asr AS BLOB))
+                        + LENGTH(CAST(reply AS BLOB)) + LENGTH(CAST(spoken AS BLOB))
+                        + LENGTH(CAST(tools_json AS BLOB)) + LENGTH(CAST(outcome AS BLOB))
+                        + LENGTH(CAST(device_id AS BLOB)) + LENGTH(CAST(session_id AS BLOB))), 0),
+                    MIN(at_ms), MAX(at_ms)
+             FROM voice_chat_logs WHERE (?1 IS NULL OR at_ms < ?1)",
+            params![before_ms],
+            |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, i64>(1)?,
+                    row.get::<_, Option<i64>>(2)?,
+                    row.get::<_, Option<i64>>(3)?,
+                ))
+            },
+        )?;
+        Ok(VoiceChatLogStats {
+            count,
+            approx_bytes: bytes
+                .saturating_add(count.saturating_mul(VOICE_CHAT_LOG_ROW_OVERHEAD_BYTES)),
+            oldest_at_ms: oldest,
+            newest_at_ms: newest,
+        })
+    }
+
+    /// n213 删除一条对话记录；返回是否真的删了。
+    pub fn delete_voice_chat_log(&self, id: i64) -> Result<bool, SchemaError> {
+        let count = self
+            .connection
+            .execute("DELETE FROM voice_chat_logs WHERE id = ?1", params![id])?;
+        Ok(count > 0)
+    }
+
+    /// n213 删除 `at_ms` 早于 `cutoff_ms` 的对话记录（保留时长到期清理）。
+    pub fn prune_voice_chat_logs_before(&self, cutoff_ms: i64) -> Result<usize, SchemaError> {
+        self.connection
+            .execute(
+                "DELETE FROM voice_chat_logs WHERE at_ms < ?1",
+                params![cutoff_ms],
+            )
+            .map_err(Into::into)
+    }
+
+    /// n213 追加记录后顺带检查到期：同一进程内最多每小时清理一次；永久（`cutoff_ms` 为 `None`）什么也不做。
+    /// 返回删掉的条数，没到检查时间返回 0。
+    pub fn prune_voice_chat_logs_if_due(
+        &self,
+        now_ms: i64,
+        cutoff_ms: Option<i64>,
+    ) -> Result<usize, SchemaError> {
+        use std::sync::atomic::Ordering;
+        let Some(cutoff_ms) = cutoff_ms else {
+            return Ok(0);
+        };
+        let last = self.chat_log_pruned_at_ms.load(Ordering::Acquire);
+        if last != 0 && now_ms.saturating_sub(last) < VOICE_CHAT_LOGS_PRUNE_INTERVAL_MS {
+            return Ok(0);
+        }
+        self.chat_log_pruned_at_ms.store(now_ms, Ordering::Release);
+        self.prune_voice_chat_logs_before(cutoff_ms)
     }
 
     /// n81 清空全部语音对话记录。

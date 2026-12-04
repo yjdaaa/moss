@@ -112,3 +112,21 @@ test("原生降级会等待异步 confirm，并在出错时按取消处理", asy
     globalThis.window = saved;
   }
 });
+
+test("defaultFocus 只认 cancel，默认仍落在确认按钮", () => {
+  resetDialogs();
+  const unsubscribe = subscribe(() => {});
+  try {
+    void showConfirm("删除？", { danger: true, defaultFocus: "cancel" });
+    assert.equal(getCurrentDialog().defaultFocus, "cancel");
+    resetDialogs();
+    void showConfirm("删除？", { danger: true });
+    assert.equal(getCurrentDialog().defaultFocus, "confirm");
+    resetDialogs();
+    void showConfirm("删除？", { defaultFocus: "bogus" });
+    assert.equal(getCurrentDialog().defaultFocus, "confirm");
+  } finally {
+    resetDialogs();
+    unsubscribe();
+  }
+});

@@ -80,7 +80,7 @@ export function LocalModelsGroup({ builtin }) {
     ...(colabActive ? ["Colab T4 联动"] : []),
   ];
   const remove = async (model) => {
-    if (!(await showConfirm(localModelDeleteText(model, models, local), { title: "删除模型？", tone: "warning", danger: true, confirmText: "删除" }))) return;
+    if (!(await showConfirm(localModelDeleteText(model, models, local, baseline), { title: "删除模型？", tone: "warning", danger: true, defaultFocus: "cancel", confirmText: "删除模型" }))) return;
     await modelAct(model.id, "删除模型", () => voiceApi.localDelete(model.id));
   };
   const layaSetup = layaSetupView(local.laya_setup, local.laya_env);

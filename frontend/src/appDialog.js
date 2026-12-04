@@ -67,6 +67,7 @@ export function isHostMounted() {
  *  - title, message, tone
  *  - confirmText, cancelText
  *  - danger: 确认按钮是否使用危险样式
+ *  - defaultFocus: "cancel" 时默认焦点在取消按钮（仅 confirm / choice / prompt 有取消按钮）
  */
 export function showDialog(options = {}) {
   const kind =
@@ -96,6 +97,8 @@ export function showDialog(options = {}) {
       confirmText: options.confirmText || "确定",
       cancelText: options.cancelText || "取消",
       danger: Boolean(options.danger),
+      // "cancel"：打开后焦点落在取消按钮（危险确认用，防止回车误确认）；默认落在确认按钮
+      defaultFocus: options.defaultFocus === "cancel" ? "cancel" : "confirm",
       origin: options.origin || null,
       resolve,
     });

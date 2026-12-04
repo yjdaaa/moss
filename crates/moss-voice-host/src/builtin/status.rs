@@ -58,6 +58,8 @@ pub(super) fn scrub_bundle(value: &mut Value) {
     }
 }
 
+const STATUS_RECENT_CHAT_TRACES: usize = 30;
+
 impl BuiltinVoice {
     pub(super) fn invalidate_status_probe_cache(&self) {
         if let Ok(mut slot) = self.status_probe_cache.lock() {
@@ -362,6 +364,13 @@ impl BuiltinVoice {
                 .api_service
                 .process_trace()
                 .is_some_and(laser_runtime::ProcessTrace::enabled),
+            // 保留时长（天，0 永久）与低磁盘暂停录音提示（n213）；条数、占用、最早日期走 `chat_log_stats`
+            "chat_log_retention_days": self.chat_log_retention_days(),
+            "process_trace_low_disk": self
+                .host
+                .api_service
+                .process_trace()
+                .is_some_and(|trace| trace.disk_status().low),
             "debug_traces": self.persisted_chat_traces(view.as_ref()),
             "debug_inject": self.debug_inject_status(),
             "bench_recordings": bench_recordings_summary,
@@ -385,8 +394,36 @@ impl BuiltinVoice {
         root
     }
 
-    /// n81 读取持久化的语音对话记录（上限 200 条供界面查阅与搜索；数据库暂不可读时回退内存缓存）。
+    /// 对话记录与过程记录共用的保留时长（天，`0` 永久），读 `settings.json` 的 `history_retention_days`。
+    pub(super) fn chat_log_retention_days(&self) -> i64 {
+        laser_runtime::retention::days_from_settings(&laser_runtime::settings_store::read(
+            &self.settings_file(),
+        ))
+    }
+
+    /// n81 状态里带的“最近几轮”：给实时视图与诊断用（n213 起历史翻页、搜索走 `chat_log_list`，不再把 200 条塞进状态）。
+    /// 数据库暂不可读时回退内存缓存。
     fn persisted_chat_traces(&self, view: Option<&moss_voice_server::ServerStatusView>) -> Value {
+        let rows = self
+            .host
+            .db
+            .lock()
+            .ok()
+            .and_then(|db| db.list_voice_chat_logs(STATUS_RECENT_CHAT_TRACES).ok());
+        if let Some(rows) = rows {
+            return Value::Array(self.chat_log_rows_json(rows, view));
+        }
+        view.map(|v| serde_json::to_value(&v.debug_traces).unwrap_or_default())
+            .unwrap_or_else(|| Value::Array(Vec::new()))
+    }
+
+    /// 把数据库里的对话记录补全成界面用的 JSON：内存里的实时字段、该轮录音与真值 / 问题标注。
+    /// 状态里的“最近几轮”与 `chat_log_list` 的分页共用，保证两处字段一致。
+    pub(super) fn chat_log_rows_json(
+        &self,
+        rows: Vec<laser_runtime::VoiceChatLogRecord>,
+        view: Option<&moss_voice_server::ServerStatusView>,
+    ) -> Vec<Value> {
         let trace_root = self
             .host
             .api_service
@@ -399,156 +436,148 @@ impl BuiltinVoice {
                     .join(laser_runtime::process_trace::TRACE_DIR)
             });
         let runtime_root = &self.host.runtime_root.path;
-        if let Ok(db) = self.host.db.lock()
-            && let Ok(rows) = db.list_voice_chat_logs(200)
-        {
-            let recent_timings = self.diagnostics.timings();
-            let mut trace_index_by_date: std::collections::HashMap<
-                String,
-                Vec<super::asr_corpus::TraceVoiceEntry>,
-            > = std::collections::HashMap::new();
-            let items: Vec<Value> =
-                rows.into_iter()
-                    .map(|r| {
-                        let tools: Vec<moss_voice_server::DebugToolTrace> =
-                            serde_json::from_str(&r.tools_json).unwrap_or_default();
-                        let at_ms = u64::try_from(r.at_ms.max(0)).unwrap_or(0);
-                        let turn_no = u64::try_from(r.turn.max(0)).unwrap_or(0);
-                        let date_str = moss_voice_server::local_date_from_ms(at_ms);
-                        let dev_short = moss_voice_server::device_short(&r.device_id);
-                        let bare_stem = format!("{dev_short}-t{turn_no}-user");
-                        let mem_trace = view.and_then(|v| {
-                            v.debug_traces
-                                .iter()
-                                .find(|t| t.session_id == r.session_id && t.turn == turn_no)
-                        });
-                        let mem_input_source = mem_trace
-                            .map(|t| t.input_source.as_str())
-                            .filter(|s| !s.is_empty());
-                        let mem_trace_audio_file = mem_trace
-                            .and_then(|t| t.trace_audio_file.as_deref())
-                            .filter(|s| !s.is_empty());
-                        let default_src = moss_voice_server::classify_turn_input_source(
-                            r.simulated && !r.bench_window,
-                            false,
-                            r.bench_window,
-                        )
-                        .0;
-                        let input_source = mem_input_source.unwrap_or(default_src);
+        let recent_timings = self.diagnostics.timings();
+        let mut trace_index_by_date: std::collections::HashMap<
+            String,
+            Vec<super::asr_corpus::TraceVoiceEntry>,
+        > = std::collections::HashMap::new();
+        let items: Vec<Value> = rows
+            .into_iter()
+            .map(|r| {
+                let tools: Vec<moss_voice_server::DebugToolTrace> =
+                    serde_json::from_str(&r.tools_json).unwrap_or_default();
+                let at_ms = u64::try_from(r.at_ms.max(0)).unwrap_or(0);
+                let turn_no = u64::try_from(r.turn.max(0)).unwrap_or(0);
+                let date_str = moss_voice_server::local_date_from_ms(at_ms);
+                let dev_short = moss_voice_server::device_short(&r.device_id);
+                let bare_stem = format!("{dev_short}-t{turn_no}-user");
+                let mem_trace = view.and_then(|v| {
+                    v.debug_traces
+                        .iter()
+                        .find(|t| t.session_id == r.session_id && t.turn == turn_no)
+                });
+                let mem_input_source = mem_trace
+                    .map(|t| t.input_source.as_str())
+                    .filter(|s| !s.is_empty());
+                let mem_trace_audio_file = mem_trace
+                    .and_then(|t| t.trace_audio_file.as_deref())
+                    .filter(|s| !s.is_empty());
+                let default_src = moss_voice_server::classify_turn_input_source(
+                    r.simulated && !r.bench_window,
+                    false,
+                    r.bench_window,
+                )
+                .0;
+                let input_source = mem_input_source.unwrap_or(default_src);
 
-                        let day_entries = trace_index_by_date
-                            .entry(date_str.clone())
-                            .or_insert_with(|| {
-                                super::asr_corpus::index_trace_voice_wavs(
-                                    &trace_root,
-                                    runtime_root,
-                                    &date_str,
-                                )
-                                .unwrap_or_default()
-                            });
-                        let matched_trace = super::asr_corpus::match_trace_voice_wav(
-                            day_entries,
-                            &dev_short,
-                            turn_no,
-                            at_ms,
-                            mem_trace_audio_file,
-                        );
-                        let trace_audio_file = matched_trace.map(|e| e.rel_path.clone());
-                        let has_audio = matched_trace.is_some();
-
-                        let trace_label_stem = matched_trace
-                            .map(|e| e.stem.as_str())
-                            .unwrap_or(bare_stem.as_str());
-                        let trace_label_path = trace_root
-                            .join(&date_str)
-                            .join("voice-files")
-                            .join(format!("{trace_label_stem}.label.json"));
-                        let mut label_val = super::asr_corpus::read_label_json_safe(
-                            &trace_root,
-                            runtime_root,
-                            &trace_label_path,
-                        );
-                        if label_val.is_none()
-                            && matched_trace.is_some()
-                            && trace_label_stem != bare_stem
-                        {
-                            let fallback_trace_label = trace_root
-                                .join(&date_str)
-                                .join("voice-files")
-                                .join(format!("{bare_stem}.label.json"));
-                            label_val = super::asr_corpus::read_label_json_safe(
+                let day_entries =
+                    trace_index_by_date
+                        .entry(date_str.clone())
+                        .or_insert_with(|| {
+                            super::asr_corpus::index_trace_voice_wavs(
                                 &trace_root,
                                 runtime_root,
-                                &fallback_trace_label,
-                            );
-                        }
-                        let reference_text = label_val
-                            .as_ref()
-                            .and_then(|v| v.get("reference_text"))
-                            .and_then(Value::as_str)
-                            .map(str::to_owned);
-                        let label_source = label_val
-                            .as_ref()
-                            .and_then(|v| v.get("label_source"))
-                            .and_then(Value::as_str)
-                            .map(str::to_owned);
-                        let issue = label_val
-                            .as_ref()
-                            .and_then(|v| v.get("issue"))
-                            .filter(|v| v.is_object())
-                            .cloned();
+                                &date_str,
+                            )
+                            .unwrap_or_default()
+                        });
+                let matched_trace = super::asr_corpus::match_trace_voice_wav(
+                    day_entries,
+                    &dev_short,
+                    turn_no,
+                    at_ms,
+                    mem_trace_audio_file,
+                );
+                let trace_audio_file = matched_trace.map(|e| e.rel_path.clone());
+                let has_audio = matched_trace.is_some();
 
-                        let voice_to_voice_ms = r
-                            .voice_to_voice_ms
-                            .or_else(|| mem_trace.and_then(|t| t.voice_to_voice_ms));
-                        let audio_expected = r
-                            .audio_expected
-                            .or_else(|| mem_trace.and_then(|t| t.audio_expected));
-                        let mem_timing = recent_timings
-                            .iter()
-                            .find(|t| t.session_id == r.session_id && t.turn == turn_no);
-                        let prompt_tokens = mem_trace
-                            .and_then(|t| t.prompt_tokens)
-                            .or_else(|| mem_timing.and_then(|t| t.prompt_tokens));
-                        let cached_prompt_tokens = mem_trace
-                            .and_then(|t| t.cached_prompt_tokens)
-                            .or_else(|| mem_timing.and_then(|t| t.cached_prompt_tokens));
+                let trace_label_stem = matched_trace
+                    .map(|e| e.stem.as_str())
+                    .unwrap_or(bare_stem.as_str());
+                let trace_label_path = trace_root
+                    .join(&date_str)
+                    .join("voice-files")
+                    .join(format!("{trace_label_stem}.label.json"));
+                let mut label_val = super::asr_corpus::read_label_json_safe(
+                    &trace_root,
+                    runtime_root,
+                    &trace_label_path,
+                );
+                if label_val.is_none() && matched_trace.is_some() && trace_label_stem != bare_stem {
+                    let fallback_trace_label = trace_root
+                        .join(&date_str)
+                        .join("voice-files")
+                        .join(format!("{bare_stem}.label.json"));
+                    label_val = super::asr_corpus::read_label_json_safe(
+                        &trace_root,
+                        runtime_root,
+                        &fallback_trace_label,
+                    );
+                }
+                let reference_text = label_val
+                    .as_ref()
+                    .and_then(|v| v.get("reference_text"))
+                    .and_then(Value::as_str)
+                    .map(str::to_owned);
+                let label_source = label_val
+                    .as_ref()
+                    .and_then(|v| v.get("label_source"))
+                    .and_then(Value::as_str)
+                    .map(str::to_owned);
+                let issue = label_val
+                    .as_ref()
+                    .and_then(|v| v.get("issue"))
+                    .filter(|v| v.is_object())
+                    .cloned();
 
-                        serde_json::json!({
-                            "id": r.id,
-                            "at_ms": at_ms,
-                            "at": at_ms / 1000,
-                            "date": date_str,
-                            "device_id": r.device_id,
-                            "session_id": r.session_id,
-                            "turn": turn_no,
-                            "raw_asr": r.raw_asr,
-                            "corrected_asr": r.corrected_asr,
-                            "tools": tools,
-                            "reply": r.reply,
-                            "spoken": r.spoken,
-                            "outcome": r.outcome,
-                            "voice_to_voice_ms": voice_to_voice_ms,
-                            "audio_expected": audio_expected,
-                            "prompt_tokens": prompt_tokens,
-                            "cached_prompt_tokens": cached_prompt_tokens,
-                            "truncated": r.truncated,
-                            "tools_dropped": usize::try_from(r.tools_dropped.max(0)).unwrap_or(0),
-                            "simulated": r.simulated,
-                            "bench_window": r.bench_window,
-                            "input_source": input_source,
-                            "has_audio": has_audio,
-                            "trace_audio_file": trace_audio_file,
-                            "reference_text": reference_text,
-                            "label_source": label_source,
-                            "issue": issue,
-                        })
-                    })
-                    .collect();
-            return Value::Array(items);
-        }
-        view.map(|v| serde_json::to_value(&v.debug_traces).unwrap_or_default())
-            .unwrap_or_else(|| Value::Array(Vec::new()))
+                let voice_to_voice_ms = r
+                    .voice_to_voice_ms
+                    .or_else(|| mem_trace.and_then(|t| t.voice_to_voice_ms));
+                let audio_expected = r
+                    .audio_expected
+                    .or_else(|| mem_trace.and_then(|t| t.audio_expected));
+                let mem_timing = recent_timings
+                    .iter()
+                    .find(|t| t.session_id == r.session_id && t.turn == turn_no);
+                let prompt_tokens = mem_trace
+                    .and_then(|t| t.prompt_tokens)
+                    .or_else(|| mem_timing.and_then(|t| t.prompt_tokens));
+                let cached_prompt_tokens = mem_trace
+                    .and_then(|t| t.cached_prompt_tokens)
+                    .or_else(|| mem_timing.and_then(|t| t.cached_prompt_tokens));
+
+                serde_json::json!({
+                    "id": r.id,
+                    "at_ms": at_ms,
+                    "at": at_ms / 1000,
+                    "date": date_str,
+                    "device_id": r.device_id,
+                    "session_id": r.session_id,
+                    "turn": turn_no,
+                    "raw_asr": r.raw_asr,
+                    "corrected_asr": r.corrected_asr,
+                    "tools": tools,
+                    "reply": r.reply,
+                    "spoken": r.spoken,
+                    "outcome": r.outcome,
+                    "voice_to_voice_ms": voice_to_voice_ms,
+                    "audio_expected": audio_expected,
+                    "prompt_tokens": prompt_tokens,
+                    "cached_prompt_tokens": cached_prompt_tokens,
+                    "truncated": r.truncated,
+                    "tools_dropped": usize::try_from(r.tools_dropped.max(0)).unwrap_or(0),
+                    "simulated": r.simulated,
+                    "bench_window": r.bench_window,
+                    "input_source": input_source,
+                    "has_audio": has_audio,
+                    "trace_audio_file": trace_audio_file,
+                    "reference_text": reference_text,
+                    "label_source": label_source,
+                    "issue": issue,
+                })
+            })
+            .collect();
+        items
     }
 
     /// 启动（或重启）失败都写进诊断记录，界面上的报错弹窗关掉后仍能查到原因。

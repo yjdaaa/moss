@@ -1,7 +1,28 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
+import { Download } from "lucide-react";
 import { showAlert, showChoice, showConfirm } from "../../appDialog.js";
+import { exportFile } from "../../saveFile.js";
 import { voiceApi } from "../../voiceApi.js";
 import { VoiceGroup, useVoiceSurfaceVisible } from "../VoiceLayout.jsx";
+import { useUndoableDelete } from "../useUndoableDelete.js";
+import {
+  CHAT_LOG_RETENTION_OPTIONS,
+  appendChatLogPage,
+  buildChatLogJson,
+  buildChatLogMarkdown,
+  chatLogExportFilename,
+  chatLogStatsDetail,
+  chatLogStatsText,
+  clearAllMessage,
+  clearProcessTraceMessage,
+  mergeChatLogHead,
+  normalizeRetentionDays,
+  retentionConfirmText,
+  retentionDeleteMessage,
+  retentionLabel,
+  retentionWouldDelete,
+  traceListSignature,
+} from "../../voiceState/chatLogHistory.js";
 import {
   TRACE_ISSUE_TYPES,
   isAsrHotwordsSupported,
@@ -21,7 +42,10 @@ import {
 } from "../../voiceState.js";
 import { formatTime } from "./shared.js";
 
-/** 默认开启并落盘保存（本机 SQLite 最多保留 500 条）的语音对话记录与排障面板，联动完整过程记录区分 4 种音源并支持试听与顺手打标测评真值。 */
+/**
+ * 默认开启并落盘保存的语音对话记录与排障面板（2026-12-04 n213：文字默认永久保存在本机 SQLite，不按条数删，
+ * 只按“保留时长”到期；搜索与翻页由后端完成，状态里只带最近一小段给实时视图），联动完整过程记录区分 4 种音源并支持试听与顺手打标测评真值。
+ */
 /**
  * 切换问题类型（n152 / n153）：先撤回上一个类型自动填的期望，再按新类型补默认值——
  * 没出声要求应答、不该回要求不应答、反应太慢填时延上限 3000 ms；用户手填过的值不覆盖。
@@ -46,6 +70,7 @@ function applyIssueType(prev, type, auto) {
 
 const TRACES_INITIAL_LIMIT = 30;
 const TRACES_PAGE_STEP = 50;
+const SEARCH_DEBOUNCE_MS = 250;
 
 function LiveDebugTracesInner({ builtin }) {
   const status = builtin?.status;
@@ -54,12 +79,21 @@ function LiveDebugTracesInner({ builtin }) {
   const [pendingTraceEnabled, setPendingTraceEnabled] = useState(null);
   const enabled = pendingEnabled ?? Boolean(status?.debug_enabled ?? status?.local?.settings?.chat_log_enabled ?? true);
   const processTraceEnabled = pendingTraceEnabled ?? Boolean(status?.process_trace_enabled);
-  const traces = Array.isArray(status?.debug_traces) ? status.debug_traces : [];
+  // 状态里只带最近一小段（实时视图）；历史翻页与搜索走后端 chat_log_list
+  const statusTraces = Array.isArray(status?.debug_traces) ? status.debug_traces : [];
   const devices = Array.isArray(status?.devices) ? status.devices : [];
   const hotwordsSupported = isAsrHotwordsSupported(localSettingsForm(status?.local?.settings), status);
   const timingItems = voiceTimingReport(status?.timings);
   const [query, setQuery] = useState("");
-  const [visibleLimit, setVisibleLimit] = useState(TRACES_INITIAL_LIMIT);
+  const [appliedQuery, setAppliedQuery] = useState("");
+  // 首屏先用状态里的最近切片，不闪空；随后由后端第一页接管
+  const [items, setItems] = useState(statusTraces);
+  const [hasMore, setHasMore] = useState(false);
+  const [cursor, setCursor] = useState(null);
+  const [listState, setListState] = useState({ loading: true, error: "" });
+  const [stats, setStats] = useState(null);
+  const [pendingRetention, setPendingRetention] = useState(null);
+  const [exporting, setExporting] = useState(false);
   const [selectedWord, setSelectedWord] = useState("");
   const [rightWord, setRightWord] = useState("");
   const [activeTrace, setActiveTrace] = useState(null);
@@ -137,35 +171,119 @@ function LiveDebugTracesInner({ builtin }) {
   const traceKey = (trace, idx = 0) =>
     trace?.id ? `log-${trace.id}` : `${trace?.session_id || "s"}-${trace?.turn || idx}`;
 
-  const trimmedQuery = query.trim().toLowerCase();
-  const filteredTraces = trimmedQuery
-    ? traces.filter((t) => {
-        const srcView = voiceInputSourceView(t);
-        const issue = Object.hasOwn(localIssues, traceKey(t)) ? localIssues[traceKey(t)] : t.issue;
-        const hay = [
-          t.raw_asr,
-          t.corrected_asr,
-          t.reference_text,
-          t.reply,
-          t.spoken,
-          t.device_id,
-          deviceLabel(t.device_id),
-          srcView.text,
-          srcView.key,
-          issue ? `有问题 ${issue.type} ${traceIssueTypeLabel(issue.type)} ${issue.note || ""} ${issue.expected_tool || ""}` : "",
-          t.bench_window ? "模拟（整体测试） 整体测试 bench_window" : "",
-          t.simulated ? "模拟 simulated" : "",
-          ...(Array.isArray(t.tools) ? t.tools.map((x) => `${x.name} ${x.arguments} ${x.result} ${x.block_reason || ""}`) : []),
-        ]
-          .filter(Boolean)
-          .join(" ")
-          .toLowerCase();
-        return hay.includes(trimmedQuery);
-      })
-    : traces;
+  const devicesRef = useRef(devices);
+  devicesRef.current = devices;
+  const listSeq = useRef(0);
 
-  const shownTraces = filteredTraces.slice(0, visibleLimit);
-  const remainingTraces = Math.max(0, filteredTraces.length - shownTraces.length);
+  // 搜索词同时按设备名匹配：把名字对得上的设备号一并交给后端
+  const deviceIdsFor = (q) => {
+    const needle = q.trim().toLowerCase();
+    if (!needle) return [];
+    return devicesRef.current
+      .filter((d) => `${d.name || ""} ${d.device_id || ""}`.toLowerCase().includes(needle))
+      .map((d) => d.device_id)
+      .filter(Boolean);
+  };
+
+  const loadStats = useCallback(async () => {
+    try {
+      setStats(await voiceApi.chatLogStats());
+    } catch {
+      // 统计读不到不影响列表
+    }
+  }, []);
+
+  const loadFirstPage = useCallback(async (q) => {
+    const seq = ++listSeq.current;
+    setListState({ loading: true, error: "" });
+    try {
+      const page = await voiceApi.chatLogList({
+        query: q,
+        device_ids: deviceIdsFor(q),
+        limit: TRACES_INITIAL_LIMIT,
+      });
+      if (seq !== listSeq.current) return;
+      setItems(Array.isArray(page?.items) ? page.items : []);
+      setHasMore(Boolean(page?.has_more));
+      setCursor(page?.next_cursor ?? null);
+      setListState({ loading: false, error: "" });
+    } catch (error) {
+      if (seq !== listSeq.current) return;
+      setListState({ loading: false, error: voiceErrorText(error) });
+    }
+  }, []);
+
+  const loadMorePage = async () => {
+    if (!hasMore || !cursor || listState.loading) return;
+    const seq = ++listSeq.current;
+    setListState({ loading: true, error: "" });
+    try {
+      const page = await voiceApi.chatLogList({
+        query: appliedQuery,
+        device_ids: deviceIdsFor(appliedQuery),
+        before: cursor,
+        limit: TRACES_PAGE_STEP,
+      });
+      if (seq !== listSeq.current) return;
+      setItems((prev) => appendChatLogPage(prev, page?.items));
+      setHasMore(Boolean(page?.has_more));
+      setCursor(page?.next_cursor ?? null);
+      setListState({ loading: false, error: "" });
+    } catch (error) {
+      if (seq !== listSeq.current) return;
+      setListState({ loading: false, error: voiceErrorText(error) });
+    }
+  };
+
+  // 有新对话或某轮标注变化时只重读头部并并入已翻出的列表；搜索结果是一次快照，不随实时对话跳动
+  const refreshHead = useCallback(async () => {
+    try {
+      const page = await voiceApi.chatLogList({ limit: TRACES_INITIAL_LIMIT });
+      const head = Array.isArray(page?.items) ? page.items : [];
+      setItems((prev) => {
+        if (!prev.length) {
+          setHasMore(Boolean(page?.has_more));
+          setCursor(page?.next_cursor ?? null);
+        }
+        return mergeChatLogHead(prev, head);
+      });
+    } catch {
+      // 读不到就保持现状
+    }
+  }, []);
+
+  useEffect(() => {
+    const timer = setTimeout(() => setAppliedQuery(query.trim()), SEARCH_DEBOUNCE_MS);
+    return () => clearTimeout(timer);
+  }, [query]);
+
+  useEffect(() => {
+    void loadFirstPage(appliedQuery);
+  }, [appliedQuery, loadFirstPage]);
+
+  const liveSignature = traceListSignature(statusTraces);
+  const seenSignatureRef = useRef(liveSignature);
+  useEffect(() => {
+    if (!surfaceVisible || liveSignature === seenSignatureRef.current) return;
+    seenSignatureRef.current = liveSignature;
+    if (!appliedQuery) void refreshHead();
+    void loadStats();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [liveSignature, surfaceVisible]);
+
+  useEffect(() => {
+    void loadStats();
+  }, [loadStats]);
+
+  const undoable = useUndoableDelete({
+    idOf: (trace) => trace.id,
+    onError: (error) => {
+      void showAlert(voiceErrorText(error), { title: "删除对话记录失败", tone: "error" });
+    },
+  });
+  const shownTraces = items.filter((trace) => !undoable.isPending(trace.id));
+  const retentionDays = normalizeRetentionDays(pendingRetention ?? status?.chat_log_retention_days ?? stats?.retention_days);
+  const lowDisk = Boolean(status?.process_trace_low_disk || stats?.trace?.low_disk);
   const timingByTurnKey = new Map(
     timingItems.map((item) => [`${item.session_id || ""}:${item.turn}`, item]),
   );
@@ -179,8 +297,9 @@ function LiveDebugTracesInner({ builtin }) {
     }
   };
 
+  const totalCount = stats?.count ?? items.length;
   const summaryParts = [
-    enabled ? `记录已开 (${traces.length} 条)` : `已暂停记录 (${traces.length} 条历史)`,
+    enabled ? `记录已开 (${totalCount} 条)` : `已暂停记录 (${totalCount} 条历史)`,
     processTraceEnabled ? "完整过程记录与录音已开" : "",
     timingItems.length ? `耗时 ${timingItems.length} 轮` : "",
   ].filter(Boolean);
@@ -213,6 +332,7 @@ function LiveDebugTracesInner({ builtin }) {
     try {
       await voiceApi.asrCorpusManage({ action: "set_process_trace", enabled: checked });
       await builtin?.refresh?.();
+      void loadStats();
       setFeedback(
         checked
           ? "已开启完整过程记录与原始录音（按音源打标存入 logs/process-trace/，供离线识别测评与排障复用）"
@@ -227,11 +347,13 @@ function LiveDebugTracesInner({ builtin }) {
   };
 
   const clearDebug = async () => {
-    const ok = await showConfirm("确定清空本机保存的全部语音对话记录吗？清空后无法恢复。", {
+    const count = stats?.count ?? items.length;
+    const ok = await showConfirm(clearAllMessage(count), {
       title: "清空对话记录",
-      confirmText: "清空",
+      confirmText: `清空 ${count} 条记录`,
       tone: "warning",
       danger: true,
+      defaultFocus: "cancel",
     });
     if (!ok) return;
     setSaving(true);
@@ -242,13 +364,142 @@ function LiveDebugTracesInner({ builtin }) {
       setRightWord("");
       setActiveTrace(null);
       setActiveSelectionKey("");
-      setVisibleLimit(TRACES_INITIAL_LIMIT);
+      setItems([]);
+      setHasMore(false);
+      setCursor(null);
+      void loadStats();
     } catch (error) {
       await showAlert(voiceErrorText(error), { title: "清空失败", tone: "error" });
     } finally {
       setSaving(false);
     }
   };
+
+  const clearProcessTrace = async () => {
+    const ok = await showConfirm(clearProcessTraceMessage(stats?.trace), {
+      title: "清空过程记录与录音",
+      confirmText: "清空过程记录与录音",
+      tone: "warning",
+      danger: true,
+      defaultFocus: "cancel",
+    });
+    if (!ok) return;
+    setSaving(true);
+    try {
+      await voiceApi.chatLogClearProcessTrace();
+      await builtin?.refresh?.();
+      await loadStats();
+      await loadFirstPage(appliedQuery);
+      setFeedback("已清空过程记录与录音（对话文字记录保留）");
+    } catch (error) {
+      await showAlert(voiceErrorText(error), { title: "清空过程记录失败", tone: "error" });
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  // 导出当前搜索结果（没搜索就是全部）。分页取文字内容拼成文件，不一次性读整库。
+  const exportHistory = async (format, { all = false } = {}) => {
+    const q = all ? "" : appliedQuery;
+    setExporting(true);
+    setFeedback("");
+    try {
+      const records = [];
+      let before = null;
+      for (;;) {
+        const page = await voiceApi.chatLogList({
+          query: q,
+          device_ids: deviceIdsFor(q),
+          before,
+          limit: 200,
+          plain: true,
+        });
+        records.push(...(Array.isArray(page?.items) ? page.items : []));
+        if (!page?.has_more || !page?.next_cursor) break;
+        before = page.next_cursor;
+      }
+      if (!records.length) {
+        await showAlert("没有可导出的对话记录。", { title: "导出对话记录", tone: "info" });
+        return false;
+      }
+      const now = new Date();
+      const markdown = format === "markdown";
+      const content = markdown
+        ? buildChatLogMarkdown(records, { query: q, exportedAt: now, deviceLabel })
+        : buildChatLogJson(records, { query: q, exportedAt: now });
+      const blob = new Blob([content], { type: markdown ? "text/markdown;charset=utf-8" : "application/json;charset=utf-8" });
+      const saved = await exportFile(blob, chatLogExportFilename(markdown ? "md" : "json", now), "对话记录");
+      if (saved?.cancelled) return false;
+      setFeedback(`已导出 ${records.length} 条对话记录${q ? "（当前搜索结果）" : ""}`);
+      return true;
+    } catch (error) {
+      await showAlert(voiceErrorText(error), { title: "导出对话记录失败", tone: "error" });
+      return false;
+    } finally {
+      setExporting(false);
+    }
+  };
+
+  // 改短保留时长会删旧记录：先写明条数与大小，可先导出；确认后才保存并立即清理
+  const confirmRetentionDelete = async (wouldDelete, days) => {
+    const choice = await showChoice(retentionDeleteMessage(wouldDelete, days), {
+      title: "缩短保留时长",
+      confirmText: retentionConfirmText(wouldDelete),
+      cancelText: "先导出",
+      tone: "warning",
+      danger: true,
+      defaultFocus: "cancel",
+    });
+    if (choice === "confirm") return true;
+    if (choice !== "cancel") return false;
+    if (!(await exportHistory("json", { all: true }))) return false;
+    return showConfirm(`已导出。现在按“${retentionLabel(days)}”删除旧记录并保存吗？`, {
+      title: "缩短保留时长",
+      confirmText: retentionConfirmText(wouldDelete),
+      tone: "warning",
+      danger: true,
+      defaultFocus: "cancel",
+    });
+  };
+
+  const changeRetention = async (nextRaw) => {
+    const next = normalizeRetentionDays(nextRaw);
+    if (next === normalizeRetentionDays(status?.chat_log_retention_days ?? stats?.retention_days)) return;
+    setSaving(true);
+    setPendingRetention(next);
+    setFeedback("");
+    try {
+      const preview = await voiceApi.chatLogStats(next);
+      const wouldDelete = preview?.would_delete;
+      const deleting = retentionWouldDelete(wouldDelete);
+      if (deleting && !(await confirmRetentionDelete(wouldDelete, next))) return;
+      const saved = await voiceApi.localSave({
+        chat_log_retention_days: next,
+        chat_log_retention_confirmed: deleting,
+      });
+      if (saved && builtin?.setStatus) builtin.setStatus(saved);
+      await loadStats();
+      await loadFirstPage(appliedQuery);
+      setFeedback(
+        next === 0
+          ? "已改为永久保存，不会自动删除记录"
+          : `已改为只保留最近 ${retentionLabel(next)}${deleting ? "，旧记录已删除" : ""}`,
+      );
+    } catch (error) {
+      await showAlert(voiceErrorText(error), { title: "保存保留时长失败", tone: "error" });
+    } finally {
+      setPendingRetention(null);
+      setSaving(false);
+    }
+  };
+
+  // 单条删除不弹窗：先隐藏并提示“已删除 · 撤销”，5 秒后才真正调用删除接口
+  const deleteTrace = (trace) =>
+    undoable.schedule(trace, async (item) => {
+      await voiceApi.chatLogDelete(item.id);
+      setItems((prev) => prev.filter((row) => row.id !== item.id));
+      void loadStats();
+    });
 
   const openSelectionForTrace = (trace, word, keyOverride = "") => {
     setSelectedWord(word);
@@ -564,7 +815,7 @@ function LiveDebugTracesInner({ builtin }) {
               onChange={(e) => toggleDebug(e.target.checked)}
               id="voice-debug-trace-switch"
             />
-            <span>保存语音对话记录（本机最多保留最近 500 条，重启不丢失）</span>
+            <span>保存语音对话记录（保存在本机，重启不丢失）</span>
           </label>
           <label className="voice-check">
             <input
@@ -576,7 +827,55 @@ function LiveDebugTracesInner({ builtin }) {
             />
             <span>同时保存完整过程记录与原始录音（按音源打标，供离线识别测评复用）</span>
           </label>
-          {traces.length > 0 && (
+          <label className="voice-check">
+            <span>保留时长</span>
+            <select
+              className="text-input"
+              id="voice-chat-log-retention"
+              value={retentionDays}
+              disabled={saving}
+              onChange={(e) => void changeRetention(e.target.value)}
+              aria-label="对话记录与录音保留时长"
+            >
+              {CHAT_LOG_RETENTION_OPTIONS.map((option) => (
+                <option key={option.days} value={option.days}>
+                  {option.label}
+                </option>
+              ))}
+            </select>
+          </label>
+        </div>
+        {stats && (
+          <p className="voice-muted" id="voice-chat-log-stats" title={chatLogStatsDetail(stats)}>
+            {chatLogStatsText(stats)}
+            {stats.count > 0 && <span className="voice-muted">（{chatLogStatsDetail(stats)}）</span>}
+          </p>
+        )}
+        {lowDisk && (
+          <p className="voice-warn" id="voice-trace-low-disk" role="status">
+            磁盘剩余不足 5 GB，已暂停保存录音（文字记录照常保存，不会自动删除已有记录）
+          </p>
+        )}
+        <div className="voice-actions" style={{ flexWrap: "wrap", gap: "8px 14px" }}>
+          <button
+            type="button"
+            className="btn btn-ghost"
+            disabled={exporting || saving || (stats?.count ?? items.length) === 0}
+            onClick={() => void exportHistory("json")}
+            id="voice-chat-log-export-json"
+          >
+            <Download size={13} /> 导出 JSON{appliedQuery ? "（当前搜索）" : ""}
+          </button>
+          <button
+            type="button"
+            className="btn btn-ghost"
+            disabled={exporting || saving || (stats?.count ?? items.length) === 0}
+            onClick={() => void exportHistory("markdown")}
+            id="voice-chat-log-export-md"
+          >
+            <Download size={13} /> 导出 Markdown{appliedQuery ? "（当前搜索）" : ""}
+          </button>
+          {(stats?.count ?? items.length) > 0 && (
             <button
               type="button"
               className="btn btn-ghost"
@@ -585,6 +884,17 @@ function LiveDebugTracesInner({ builtin }) {
               id="voice-debug-trace-clear"
             >
               清空对话记录
+            </button>
+          )}
+          {(stats?.trace?.bytes ?? 0) > 0 && (
+            <button
+              type="button"
+              className="btn btn-ghost"
+              disabled={saving}
+              onClick={clearProcessTrace}
+              id="voice-trace-clear"
+            >
+              清空过程记录与录音
             </button>
           )}
           {timingItems.length > 0 && (
@@ -598,23 +908,21 @@ function LiveDebugTracesInner({ builtin }) {
             </button>
           )}
         </div>
-        {traces.length > 0 && (
+        {(items.length > 0 || appliedQuery || query) && (
           <div className="voice-actions">
             <input
               className="text-input"
               type="search"
-              placeholder="搜索原话、回复内容、音源类型、工具名或设备…"
+              placeholder="搜索原话、回复内容、工具名或设备…"
               value={query}
-              onChange={(e) => {
-                setQuery(e.target.value);
-                setVisibleLimit(TRACES_INITIAL_LIMIT);
-              }}
+              onChange={(e) => setQuery(e.target.value)}
               id="voice-chat-log-search"
               style={{ maxWidth: 360 }}
             />
-            {trimmedQuery && (
+            {appliedQuery && !listState.loading && (
               <span className="voice-muted">
-                匹配 {filteredTraces.length} / {traces.length} 条
+                找到 {items.length}
+                {hasMore ? "+" : ""} 条
               </span>
             )}
           </div>
@@ -717,7 +1025,23 @@ function LiveDebugTracesInner({ builtin }) {
               </span>
             </div>
           );
-          if (traces.length === 0) {
+          if (listState.error && items.length === 0) {
+            return (
+              <>
+                {selectionOpen ? renderSelectionBar() : null}
+                <p className="voice-err" id="voice-chat-log-error">
+                  读取对话记录失败：{listState.error}{" "}
+                  <button type="button" className="btn btn-ghost voice-inline-btn" onClick={() => void loadFirstPage(appliedQuery)}>
+                    重试
+                  </button>
+                </p>
+              </>
+            );
+          }
+          if (listState.loading && items.length === 0) {
+            return <p className="voice-muted">正在读取对话记录…</p>;
+          }
+          if (shownTraces.length === 0 && !appliedQuery && undoable.pending.length === 0) {
             return (
               <>
                 {selectionOpen ? renderSelectionBar() : null}
@@ -725,17 +1049,25 @@ function LiveDebugTracesInner({ builtin }) {
               </>
             );
           }
-          if (filteredTraces.length === 0) {
+          if (shownTraces.length === 0 && appliedQuery && undoable.pending.length === 0) {
             return (
               <>
                 {selectionOpen ? renderSelectionBar() : null}
-                <p className="voice-muted">没有找到包含“{query.trim()}”的对话记录。</p>
+                <p className="voice-muted">没有找到包含“{appliedQuery}”的对话记录。</p>
               </>
             );
           }
           return (
             <>
               {selectionOpen && !inlineSelectionMatched ? renderSelectionBar() : null}
+              {undoable.pending.map(({ id, item }) => (
+                <p key={`undo-${id}`} role="status" className="voice-muted" data-undo-for={id}>
+                  已删除第 {item.turn} 轮“{String(item.raw_asr || "").slice(0, 16)}” ·{" "}
+                  <button type="button" className="btn btn-ghost voice-inline-btn" onClick={() => undoable.undo(id)}>
+                    撤销
+                  </button>
+                </p>
+              ))}
               {shownTraces.map((trace, idx) => {
               const key = traceKey(trace, idx);
               const showInlineSelection = Boolean(selectionOpen && key === activeSelectionKey);
@@ -863,6 +1195,16 @@ function LiveDebugTracesInner({ builtin }) {
                       )}
                     </>
                   )}
+                  <button
+                    type="button"
+                    className="btn btn-ghost voice-inline-btn"
+                    data-action="delete-trace"
+                    title="先隐藏，5 秒内可撤销；录音与过程记录不受影响"
+                    disabled={saving}
+                    onClick={() => deleteTrace(trace)}
+                  >
+                    删除
+                  </button>
                 </div>
                 {editingIssue && (
                   <div className="voice-issue-editor" data-issue-editor={key}>
@@ -1071,26 +1413,22 @@ function LiveDebugTracesInner({ builtin }) {
               </div>
               );
             })}
-            {remainingTraces > 0 && (
+            {(hasMore || listState.error) && (
               <div className="voice-actions voice-list-more" id="voice-traces-more-bar">
                 <button
                   type="button"
                   className="btn btn-ghost btn-sm"
                   id="voice-traces-show-more"
-                  onClick={() => setVisibleLimit((n) => n + TRACES_PAGE_STEP)}
+                  disabled={listState.loading}
+                  onClick={() => void loadMorePage()}
                 >
-                  再显示 {Math.min(TRACES_PAGE_STEP, remainingTraces)} 条（还剩 {remainingTraces} 条）
+                  {listState.loading
+                    ? "正在读取…"
+                    : !appliedQuery && stats?.count > items.length
+                      ? `再显示 ${Math.min(TRACES_PAGE_STEP, stats.count - items.length)} 条（还剩 ${stats.count - items.length} 条）`
+                      : `再显示 ${TRACES_PAGE_STEP} 条`}
                 </button>
-                {remainingTraces > TRACES_PAGE_STEP && (
-                  <button
-                    type="button"
-                    className="btn btn-ghost btn-sm"
-                    id="voice-traces-show-all"
-                    onClick={() => setVisibleLimit(Number.MAX_SAFE_INTEGER)}
-                  >
-                    展开全部 {filteredTraces.length} 条
-                  </button>
-                )}
+                {listState.error && <span className="voice-err">读取失败：{listState.error}</span>}
               </div>
             )}
           </>

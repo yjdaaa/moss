@@ -21,6 +21,10 @@ import { restartEffect } from "./shared.js";
  * - 已登录 `colab` CLI 时，打开开关会自动调用 `colab` CLI 在后台分配云端 T4 GPU、拉起 Qwen3-VL-8B + Qwen3-TTS-0.6B + 隧道并自动回填地址与密钥；
  * - 开启且就绪后，运行时只临时接管「大模型 + 摄像头看图 + 550W 克隆语音合成」三项，关闭即刻恢复原三项配置。
  */
+// 危险操作确认：说清后果，默认焦点在取消
+const confirmDanger = (message, title, confirmText) =>
+  showConfirm(message, { title, tone: "warning", danger: true, defaultFocus: "cancel", confirmText });
+
 function ColabBridgeSection({ builtin }) {
   const { busy } = builtin;
   const colab = builtin.status?.local?.colab || {};
@@ -333,7 +337,10 @@ function ColabBridgeSection({ builtin }) {
                   type="button"
                   className="btn btn-ghost"
                   disabled={Boolean(busy || cliBusy || runnerBusy)}
-                  onClick={() => runCliAction("start_session", {}, "已在后台启动 Colab T4 极速并发部署，请稍候…")}
+                  onClick={async () => {
+                    if (active && !(await confirmDanger("重新拉起会中断当前云端 T4 会话并重新部署，期间对话里用到 Colab 的识别、大模型、合成会暂时不可用。", "重新拉起云端 T4？", "中断并重新拉起"))) return;
+                    await runCliAction("start_session", {}, "已在后台启动 Colab T4 极速并发部署，请稍候…");
+                  }}
                   id="voice-colab-cli-start"
                 >
                   <Play size={13} /> {runnerBusy ? "云端 T4 启动中…" : active ? "重新拉起云端 T4" : "一键拉起云端 T4"}
@@ -343,7 +350,10 @@ function ColabBridgeSection({ builtin }) {
                     type="button"
                     className="btn btn-ghost"
                     disabled={Boolean(busy || cliBusy)}
-                    onClick={() => runCliAction("stop_session", {}, "已释放云端 Colab T4 会话")}
+                    onClick={async () => {
+                      if (!(await confirmDanger("将结束云端 T4 会话，Colab 联动期间的识别、大模型、合成会立即不可用，要再用需重新拉起。", "释放云端 T4？", "释放 T4"))) return;
+                      await runCliAction("stop_session", {}, "已释放云端 Colab T4 会话");
+                    }}
                     id="voice-colab-cli-stop"
                   >
                     <Square size={13} /> 释放云端 T4
@@ -353,7 +363,10 @@ function ColabBridgeSection({ builtin }) {
                   type="button"
                   className="btn btn-ghost"
                   disabled={Boolean(busy || cliBusy || runnerBusy)}
-                  onClick={() => runCliAction("logout", {}, "已退出 Colab CLI 登录")}
+                  onClick={async () => {
+                    if (!(await confirmDanger("将删除本机保存的 Colab 登录凭据，并中止正在进行的拉起；之后要重新做 Google 授权，才能拉起或释放云端 T4。", "退出 Colab 登录？", "退出登录"))) return;
+                    await runCliAction("logout", {}, "已退出 Colab CLI 登录");
+                  }}
                   id="voice-colab-cli-logout"
                 >
                   退出登录
@@ -443,7 +456,10 @@ function ColabBridgeSection({ builtin }) {
                 type="button"
                 className="btn btn-ghost"
                 disabled={Boolean(busy || cliBusy)}
-                onClick={() => runCliAction("clear_ref_audio", {}, "已清除自定义参考音频，恢复内置低沉男声基准")}
+                onClick={async () => {
+                  if (!(await confirmDanger(`将删除本机保存的参考音频「${refAudioName || "参考音频"}」，之后改用内置低沉男声，不能恢复，需要时重新选择。`, "恢复默认参考音频？", "删除并恢复默认"))) return;
+                  await runCliAction("clear_ref_audio", {}, "已清除自定义参考音频，恢复内置低沉男声基准");
+                }}
                 id="voice-colab-ref-audio-clear"
               >
                 <Trash2 size={13} /> 恢复默认

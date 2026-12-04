@@ -5,7 +5,7 @@ use std::path::Path;
 use rusqlite::params;
 use serde_json::Value;
 
-use super::{AUDIT_LOG_MAX_ROWS, RuntimeDb, SchemaError, VOICE_CHAT_LOGS_MAX_ROWS};
+use super::{AUDIT_LOG_MAX_ROWS, RuntimeDb, SchemaError};
 
 const APPROVALS_TERMINAL_MAX_ROWS: i64 = 500;
 const WORKFLOWS_INACTIVE_MAX_ROWS: i64 = 1000;
@@ -103,6 +103,7 @@ impl RuntimeDb {
     }
 
     /// 启动时定额清理超额陈旧历史记录，不触碰任何进行中任务、待处理审批、正常记忆或防重导入标记。
+    /// 语音对话记录不在这里按条数清理（n213 起只按用户选的保留时长到期删除，见 `prune_voice_chat_logs_before`）。
     pub fn prune_historical_records(&self, now: f64) -> Result<usize, SchemaError> {
         if !now.is_finite() {
             return Ok(0);
@@ -169,11 +170,6 @@ impl RuntimeDb {
                    ORDER BY updated_at DESC, delivery_id DESC LIMIT ?1
                )",
             params![FIRMWARE_DELIVERY_FINISHED_MAX_ROWS],
-        )?;
-        removed += tx.execute(
-            "DELETE FROM voice_chat_logs
-             WHERE id NOT IN (SELECT id FROM voice_chat_logs ORDER BY at_ms DESC, id DESC LIMIT ?1)",
-            params![VOICE_CHAT_LOGS_MAX_ROWS],
         )?;
         tx.commit()?;
         Ok(removed)

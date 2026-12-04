@@ -1029,6 +1029,7 @@ impl HostApplication {
             .map(|d| d.as_secs_f64())
             .unwrap_or(0.0);
         let _ = db.prune_historical_records(now_secs);
+        prune_voice_chat_logs_by_retention(&db, &runtime_root.path);
         let _ = db.prune_orphan_generated_files(
             &[
                 runtime_root.generated_assets.as_path(),
@@ -1236,6 +1237,14 @@ impl HostApplication {
     }
 }
 
+/// 启动时按用户选的保留时长清理到期的语音对话记录（n213）：不按条数删；缺省永久，什么也不删。
+fn prune_voice_chat_logs_by_retention(db: &RuntimeDb, runtime_dir: &std::path::Path) {
+    let days = laser_runtime::retention::days_from_settings(&read_runtime_settings(runtime_dir));
+    if let Some(cutoff_ms) = laser_runtime::retention::cutoff_ms_now(days) {
+        let _ = db.prune_voice_chat_logs_before(cutoff_ms);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1249,6 +1258,65 @@ mod tests {
         WORKFLOW_TOOL_STATS
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    #[test]
+    fn startup_prunes_voice_chat_logs_only_by_chosen_retention_never_by_count() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = RuntimeDb::open_memory().unwrap();
+        let day_ms = 86_400_000i64;
+        let now_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as i64;
+        for (age_days, text) in [(400, "很久以前"), (100, "上个季度"), (1, "昨天")] {
+            db.append_voice_chat_log(&laser_runtime::VoiceChatLogRecord {
+                at_ms: now_ms - age_days * day_ms,
+                session_id: "s".into(),
+                turn: 1,
+                raw_asr: text.into(),
+                corrected_asr: text.into(),
+                tools_json: "[]".into(),
+                outcome: "done".into(),
+                ..laser_runtime::VoiceChatLogRecord::default()
+            })
+            .unwrap();
+        }
+        let count = |db: &RuntimeDb| db.voice_chat_log_stats(None).unwrap().count;
+
+        // 没有设置文件：永久，什么也不删
+        prune_voice_chat_logs_by_retention(&db, dir.path());
+        assert_eq!(count(&db), 3);
+
+        // 设置里是读不懂的取值：同样按永久，宁可多留不误删
+        laser_runtime::settings_store::update(
+            &laser_runtime::settings_store::settings_path(dir.path()),
+            |root| {
+                root.insert("history_retention_days".into(), 7.into());
+                Ok(())
+            },
+        )
+        .unwrap();
+        prune_voice_chat_logs_by_retention(&db, dir.path());
+        assert_eq!(count(&db), 3);
+
+        // 选了 90 天：早于保留线的 400 天与 100 天两条被删，昨天的保留
+        laser_runtime::settings_store::update(
+            &laser_runtime::settings_store::settings_path(dir.path()),
+            |root| {
+                root.insert("history_retention_days".into(), 90.into());
+                Ok(())
+            },
+        )
+        .unwrap();
+        prune_voice_chat_logs_by_retention(&db, dir.path());
+        let left: Vec<String> = db
+            .list_voice_chat_logs(10)
+            .unwrap()
+            .into_iter()
+            .map(|r| r.raw_asr)
+            .collect();
+        assert_eq!(left, ["昨天"]);
     }
 
     #[test]

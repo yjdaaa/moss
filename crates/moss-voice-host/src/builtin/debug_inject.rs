@@ -49,10 +49,8 @@ pub(super) struct DesktopProcessTraceControl {
 impl ProcessTraceControl for DesktopProcessTraceControl {
     fn set_enabled(&self, enabled: bool) -> Result<ProcessTraceToggleResult, String> {
         let previous = laser_runtime::settings_store::update(&self.settings_file, |root| {
-            let prev = root
-                .get(laser_runtime::process_trace::SETTING_KEY)
-                .and_then(Value::as_bool)
-                .unwrap_or(false);
+            // 未设置按开启处理（n213）
+            let prev = laser_runtime::process_trace::enabled_from_settings(root);
             root.insert(
                 laser_runtime::process_trace::SETTING_KEY.into(),
                 Value::Bool(enabled),

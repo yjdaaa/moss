@@ -137,7 +137,7 @@ export default function VoiceHomeCard({ active = true }) {
     finally { setBusy(false); }
   };
   const restorePortable = async () => {
-    if (!(await showConfirm("恢复会清除本机 Home Assistant 令牌、全部语音家居授权和待审批动作；白名单实体需重新勾选，恢复后必须重新输入令牌。确定继续？", { title: "恢复家居配置？", tone: "warning", danger: true, confirmText: "恢复" }))) return;
+    if (!(await showConfirm("恢复会清除本机 Home Assistant 令牌、全部语音家居授权和待审批动作；白名单实体需重新勾选，恢复后必须重新输入令牌。确定继续？", { title: "恢复家居配置？", tone: "warning", danger: true, defaultFocus: "cancel", confirmText: "恢复并撤销令牌" }))) return;
     setBusy(true);setError("");setMessage("");setSyncEnabled(false);setDiscovery(null);
     try {
       if (!Number.isSafeInteger(revision) || !Number.isSafeInteger(credentialRevision))
@@ -165,6 +165,10 @@ export default function VoiceHomeCard({ active = true }) {
       setError(e?.message || "恢复失败；凭据可能已经撤销，请重新加载");
     } finally { setBusy(false); }
   };
+  const revokeToken = async () => {
+    if (!(await showConfirm("将删除本机保存的 Home Assistant 令牌，已发出的家居审批失效，语音查询与控制权限一并关闭。不能恢复，需要重新填写令牌才能再用。", { title: "撤销令牌？", tone: "warning", danger: true, defaultFocus: "cancel", confirmText: "撤销令牌" }))) return;
+    await saveToken("clear");
+  };
   const saveToken = async (action) => {
     setBusy(true);
     setSyncEnabled(false);
@@ -189,6 +193,10 @@ export default function VoiceHomeCard({ active = true }) {
     } finally { setBusy(false); }
   };
 
+  const revokeReadAccess = async () => {
+    if (!(await showConfirm("撤销后，小智不能再查询白名单里的设备状态。可以随时重新允许，不影响已保存的令牌和白名单。", { title: "撤销查询权限？", tone: "warning", danger: true, defaultFocus: "cancel", confirmText: "撤销查询权限" }))) return;
+    await consent(false);
+  };
   const consent = async (enabled) => {
     setBusy(true);
     setError("");
@@ -343,7 +351,7 @@ export default function VoiceHomeCard({ active = true }) {
         </label>
         <div className="voice-form-actions">
           <button type="button" className="btn btn-primary" disabled={!loaded || busy || token.length < 20} onClick={() => saveToken("set")}>保存 / 更换令牌</button>
-          {credentialConfigured && <button type="button" className="btn btn-ghost" disabled={!loaded || busy} onClick={() => saveToken("clear")}>撤销令牌</button>}
+          {credentialConfigured && <button type="button" className="btn btn-ghost" disabled={!loaded || busy} onClick={revokeToken}>撤销令牌</button>}
         </div>
       </details>
 
@@ -434,7 +442,7 @@ export default function VoiceHomeCard({ active = true }) {
             <button type="button" className="btn btn-ghost" disabled={!loaded || busy || !credentialConfigured || !form.base_url.trim()}
               onClick={discover} id="voice-home-read-sync">重新同步设备状态</button>
             <button type="button" className="btn btn-ghost" disabled={!loaded || busy}
-              onClick={() => consent(false)} id="voice-home-read-revoke">撤销查询权限</button>
+              onClick={revokeReadAccess} id="voice-home-read-revoke">撤销查询权限</button>
           </div>
         ) : (
           <button type="button" className="btn btn-ghost" disabled={!loaded || busy || !credentialConfigured || !form.base_url.trim()}

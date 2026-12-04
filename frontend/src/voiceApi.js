@@ -90,6 +90,16 @@ export const voiceApi = {
   usbProvision: (input) => invokeVoice("voice_usb_provision", { input }),
   // VB1/VB2 识别（ASR）录音语料采集、试听、标注与删除（仅受信任主窗口，voice-private-main.json）
   asrCorpusManage: (input) => invokeVoice("voice_asr_corpus_manage", { input }),
+  // n213 对话记录（同属敏感命令 voice_asr_corpus_manage，仅主窗口）：后端搜索与翻页、统计、删单条、清空过程记录
+  /** `{query, device_ids, before: {at_ms, id}, limit, plain}` → `{items, has_more, next_cursor}`；`plain` 只要文字内容（导出用）。 */
+  chatLogList: (params = {}) => invokeVoice("voice_asr_corpus_manage", { input: { action: "chat_log_list", ...params } }),
+  /** 条数、占用、最早时间与过程记录占用；给 `retentionDays` 时附上改成这一档将删除的数量（`would_delete`）。 */
+  chatLogStats: (retentionDays) =>
+    invokeVoice("voice_asr_corpus_manage", {
+      input: { action: "chat_log_stats", ...(retentionDays === undefined ? {} : { retention_days: retentionDays }) },
+    }),
+  chatLogDelete: (id) => invokeVoice("voice_asr_corpus_manage", { input: { action: "chat_log_delete", id } }),
+  chatLogClearProcessTrace: () => invokeVoice("voice_asr_corpus_manage", { input: { action: "chat_log_clear_process_trace" } }),
   // VD2 整体测试真人录音语料保存、试听、列出与删除（仅受信任主窗口，voice-private-main.json）
   benchRecordingsManage: (input) => invokeVoice("voice_bench_recordings_manage", { input }),
   mcpStatus: () => invokeVoice("voice_mcp_status"),

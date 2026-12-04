@@ -1,4 +1,4 @@
-/** 完整过程记录（n105 / r55，默认关）设置页的纯逻辑与文案。 */
+/** 完整过程记录（n105 / r55；2026-12-04 n213 起默认开）设置页的纯逻辑与文案。 */
 
 /** 字节数 → “12.3 MB”这类短文本。 */
 export function formatTraceBytes(bytes) {
@@ -14,6 +14,12 @@ export function formatTraceBytes(bytes) {
   return `${size >= 100 ? size.toFixed(0) : size.toFixed(1)} ${units[unit]}`;
 }
 
+/** 保留规则文案：`retention_days` 为 0 表示永久（保留时长在语音中心“对话记录与排障”里统一选）。 */
+export function processTraceKeepText(status) {
+  const days = Number(status?.retention_days) || 0;
+  return days > 0 ? `只保留最近 ${days} 天，不限大小` : "不按天数删除，不限大小";
+}
+
 /** 状态行：开关、占用、天数与保留规则（2026-11-23 n110 起不限大小，只按天数到期删除）。 */
 export function processTraceSummary(status) {
   if (!status) return "读取中…";
@@ -23,9 +29,10 @@ export function processTraceSummary(status) {
       ? `${location}当前不可用，记录已暂停。目录恢复后继续记录，中断期间的内容不会补回。`
       : `${location}当前不可用，请接回硬盘或重新选择保存位置。`;
   }
-  const keep = `只保留最近 ${status.retention_days} 天，不限大小`;
-  if (!status.bytes) return `目前没有记录。${keep}。`;
-  return `已记录 ${status.days} 天，共 ${formatTraceBytes(status.bytes)}。${keep}。`;
+  const keep = processTraceKeepText(status);
+  const lowDisk = status.low_disk ? "磁盘剩余不足 5 GB，已暂停保存录音。" : "";
+  if (!status.bytes) return `目前没有记录。${keep}。${lowDisk}`;
+  return `已记录 ${status.days} 天，共 ${formatTraceBytes(status.bytes)}。${keep}。${lowDisk}`;
 }
 
 export const PROCESS_TRACE_CONFIRM =
@@ -35,4 +42,4 @@ export const PROCESS_TRACE_CONFIRM =
   "· 工具调用的参数与完整结果、MOSS 合成的语音、每一步耗时与诊断事件\n" +
   "· 激光生成的参数、发起方、G-code 与预览图，以及连接、确认发送、急停、审批、加工进度与结果等每一步操作\n\n" +
   "所有步骤按真实先后写成一条时间线，每一步都写明在干什么；本地判停、命令词抗噪这些模型每一步怎么判断的也会记下。" +
-  "不保存任何密钥或令牌，也不会主动上传。记录不限大小（长时间使用会占较多硬盘），当前保存位置只保留最近 30 天，到期自动删除，也可以随时清空。更换位置后，旧记录留在原处，需自行清理。";
+  "不保存任何密钥或令牌，也不会主动上传。记录不限大小（长时间使用会占较多硬盘；磁盘剩余不足 5 GB 时会暂停保存录音），保留多久在语音中心“对话记录与排障”里选（默认永久），到期自动删除，也可以随时清空。更换位置后，旧记录留在原处，需自行清理。";
