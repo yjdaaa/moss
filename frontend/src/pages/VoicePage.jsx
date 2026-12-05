@@ -29,7 +29,7 @@ import { VoiceEndpointsCard, VoiceToolsCard } from "../components/VoiceEndpoints
 import { JevSettingsSection } from "../components/JevSettingsSection.jsx";
 import VoiceWakeWordSection from "../components/VoiceWakeWordSection.jsx";
 import { SaveBar, VOICE_GOTO_EVENT, VoiceDirtyProvider, VoiceGroup, VoiceTabPanel, focusVoiceGroup, gotoVoiceGroup } from "../components/VoiceLayout.jsx";
-import { HOME_APPROVALS, LASER_BENCH, VOICE_FOCUS_EVENT, clearVoiceFocus, peekVoiceFocus } from "../voiceFocus.js";
+import { HOME_APPROVALS, LASER_BENCH, VOICE_FOCUS_EVENT, clearVoiceFocus, peekVoiceFocus, takeVoiceGoto } from "../voiceFocus.js";
 import { MossVoiceTwin } from "../components/MossVoiceTwin.jsx";
 import {
   SETTINGS_GROUPS,
@@ -281,12 +281,20 @@ export function VoicePage({
   const [busy, setBusy] = useState("");
   const [form, setForm] = useState(null);
   const [baseline, setBaseline] = useState(null);
-  const [tab, setTab] = useState(() => (peekVoiceFocus() === HOME_APPROVALS ? "privacy" : peekVoiceFocus() === LASER_BENCH ? "records" : readTab()));
+  // 全局提示“去语音中心”：页面还没打开时由 voiceFocus.requestVoiceGoto 先存目标，这里挂载时读出并清掉（融合技术书 r89）
+  const [pendingGoto] = useState(() => takeVoiceGoto());
+  const [tab, setTab] = useState(
+    () =>
+      normalizeVoiceTab(pendingGoto?.tab) ||
+      (peekVoiceFocus() === HOME_APPROVALS ? "privacy" : peekVoiceFocus() === LASER_BENCH ? "records" : readTab()),
+  );
   // n69 页面内“去设置”跳转：先切标签，等标签面板显示后再展开并滚动到目标分组
   const [gotoTarget, setGotoTarget] = useState(() =>
-    peekVoiceFocus() === LASER_BENCH
-      ? { group: "ai-bench-hub", target: "voice-laser-bench-box" }
-      : null,
+    pendingGoto && normalizeVoiceTab(pendingGoto.tab)
+      ? { group: pendingGoto.group, target: pendingGoto.target }
+      : peekVoiceFocus() === LASER_BENCH
+        ? { group: "ai-bench-hub", target: "voice-laser-bench-box" }
+        : null,
   );
   // 全局审批卡“去家居审批”与顶栏空跑标记跳到“记录与诊断 › AI 联调与测试”
   useEffect(() => {
@@ -307,6 +315,7 @@ export function VoicePage({
   }, []);
   useEffect(() => {
     const onGoto = (event) => {
+      takeVoiceGoto(); // 页面已打开，事件已送达，清掉可能存着的待处理目标
       const key = normalizeVoiceTab(event.detail?.tab);
       if (!key) return;
       setTab(key);

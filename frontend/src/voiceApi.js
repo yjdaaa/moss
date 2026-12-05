@@ -2,6 +2,7 @@
  * 语音中心的 Tauri 命令封装（技术书 §9.4.6）。命令只存在于 MOSS 桌面端；
  * 错误统一抛出带 `code` 的 Error，页面用 voiceErrorText 显示。
  */
+import { markVoiceLifecycle, markVoiceUserStop, signalAlertEvent } from "./alertSignals.js";
 import { hasDesktopSession, isRemoteMode } from "./authSession.js";
 import { voiceCenterAvailable } from "./voiceState.js";
 
@@ -32,7 +33,17 @@ const BUILTIN_STATUS_COMMANDS = new Set([
   "voice_local_save",
 ]);
 
+// 会让内置语音服务启动或重启的命令：之后一小段时间服务暂时不在运行不算意外（全局提示用，融合技术书 r89）
+const LIFECYCLE_COMMANDS = new Set([
+  "voice_builtin_start",
+  "voice_set_mode",
+  "voice_save_settings",
+  "voice_local_save",
+  "voice_builtin_models_save",
+]);
+
 let liteStatusInFlight = null;
+let cloneCancelRequested = false;
 
 /**
  * @param {string} command
@@ -46,8 +57,11 @@ export async function invokeVoice(command, args = {}) {
     error.code = "voice_desktop_only";
     throw error;
   }
+  if (LIFECYCLE_COMMANDS.has(command)) markVoiceLifecycle();
   try {
     const res = await invoke(command, args);
+    // 用户主动停止成功后，服务不在运行是预期内的，不提示“意外停止”
+    if (command === "voice_builtin_stop") markVoiceUserStop();
     if (
       BUILTIN_STATUS_COMMANDS.has(command) &&
       res &&
@@ -81,11 +95,22 @@ export const voiceApi = {
   contextPickFolder: () => invokeVoice("voice_context_pick_folder"),
   firmwareStatus: () => invokeVoice("voice_firmware_status"),
   firmwareImport: () => invokeVoice("voice_firmware_import"),
-  firmwareManage: (input) => invokeVoice("voice_firmware_manage", { input }),
+  firmwareManage: async (input) => {
+    const result = await invokeVoice("voice_firmware_manage", { input });
+    if (input?.action === "offer") signalAlertEvent({ type: "watch", what: "firmware" });
+    return result;
+  },
   // n61 设备唤醒词（仅打包私密窗口）
   wakewordStatus: () => invokeVoice("voice_wakeword_status"),
   wakewordImportBase: () => invokeVoice("voice_wakeword_import_base"),
-  wakewordManage: (input) => invokeVoice("voice_wakeword_manage", { input }),
+  wakewordManage: async (input) => {
+    const result = await invokeVoice("voice_wakeword_manage", { input });
+    if (input?.action === "push") {
+      signalAlertEvent({ type: "push", kind: "wake", deviceId: String(input.device_id || "") });
+      signalAlertEvent({ type: "watch", what: "wake" });
+    }
+    return result;
+  },
   // USB 串口一键给小智配网写地址（仅打包私密窗口）
   usbProvision: (input) => invokeVoice("voice_usb_provision", { input }),
   // VB1/VB2 识别（ASR）录音语料采集、试听、标注与删除（仅受信任主窗口，voice-private-main.json）
@@ -162,9 +187,28 @@ export const voiceApi = {
   builtinModelsList: (section, input) => invokeVoice("voice_builtin_models_list", { section, input }),
   builtinModelsSave: (input, clear = []) => invokeVoice("voice_builtin_models_save", { input, clear }),
   // 本地模型（NV6）：下载进度在 builtinStatus().local.models 中
-  managedClone: (input) => invokeVoice("voice_managed_clone", { input }),
+  // 准备并试听要跑很久（下载、安装、生成试听音频）：最终结果告诉全局提示，用户离开语音中心也能知道；用户自己取消不算失败
+  managedClone: async (input) => {
+    const action = input?.action;
+    if (action === "cancel") cloneCancelRequested = true;
+    if (action === "prepare") cloneCancelRequested = false;
+    try {
+      const result = await invokeVoice("voice_managed_clone", { input });
+      if (action === "prepare") signalAlertEvent({ type: "clone", outcome: "done" });
+      return result;
+    } catch (error) {
+      if (action === "prepare" && !cloneCancelRequested && !/已取消|已有本机克隆引擎正在准备/.test(String(error?.message || ""))) {
+        signalAlertEvent({ type: "clone", outcome: "failed" });
+      }
+      throw error;
+    }
+  },
   localSave: (settings) => invokeVoice("voice_local_save", { settings }),
-  localDownload: (id) => invokeVoice("voice_local_model_download", { id }),
+  localDownload: async (id) => {
+    const result = await invokeVoice("voice_local_model_download", { id });
+    signalAlertEvent({ type: "watch", what: "models" });
+    return result;
+  },
   localCancel: (id) => invokeVoice("voice_local_model_cancel", { id }),
   localDelete: (id) => invokeVoice("voice_local_model_delete", { id }),
   // 本地合成模型支持的语言包、全部音色列表及本机缓存试听
@@ -186,7 +230,11 @@ export const voiceApi = {
   ttsVoiceClone: (input) => invokeVoice("voice_builtin_models_test", { section: "tts_clone", input }),
   ttsClonedVoices: (input) => invokeVoice("voice_builtin_models_list", { section: "tts_voices", input }),
   // 2026-11-07：自动准备 Laya 的 Python 运行环境（action: start / cancel），进度在 builtinStatus().local.laya_setup
-  localLayaSetup: (action) => invokeVoice("voice_local_laya_setup", { action }),
+  localLayaSetup: async (action) => {
+    const result = await invokeVoice("voice_local_laya_setup", { action });
+    if (action === "start") signalAlertEvent({ type: "watch", what: "models" });
+    return result;
+  },
   // 严格模式开关：写运行目录 .env，开与关都立即生效（n27）
   strictSet: (enabled, confirmed) => invokeVoice("voice_strict_set", { enabled, confirmed }),
 };

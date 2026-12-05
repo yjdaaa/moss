@@ -52,7 +52,7 @@
 - `laser-tools`、`laser-device`、`laser-core` 不依赖 `serde_json`、不用 `Value` 动态访问；`crates/laser-contracts/tests/type_boundary.rs` 会拒绝。
 - 环境变量集中在 `laser_runtime::LaserSettings` 与 `laser_tools::resolve_connection_spec` 读取。
 - 数据库迁移加在 `RuntimeDb::migrate`，事务内执行、可重跑，使用实际下一可用版本号。
-- 新增 Tauri 命令：在 `apps/desktop/src-tauri/build.rs` 的 `AppManifest::commands` 登记，并加入对应 capability（通用命令在 `default.json`，主窗口专属特权命令在 `voice-*.json` 并固定精确后端来源）；敏感语音命令同步 `frontend/tests/voicePrivacyAcl.test.mjs`。漏登记会在运行时被 ACL 拒绝，曾导致启动失败和黑屏。
+- 新增 Tauri 命令：在 `apps/desktop/src-tauri/build.rs` 的 `AppManifest::commands` 登记，并加入对应 capability（通用命令在 `default.json`，主窗口专属特权命令在 `voice-*.json` 并固定精确后端来源；系统通知命令 `desktop_notify` 在 `desktop-notify.json`，只授权这一条，不授权插件自带命令）；敏感语音命令同步 `frontend/tests/voicePrivacyAcl.test.mjs`。漏登记会在运行时被 ACL 拒绝，曾导致启动失败和黑屏。
 - 会创建窗口的 Tauri 命令必须写成 `async fn`：Windows 上在同步命令里建窗口会让主线程死锁（新窗口白屏、程序无响应），`moss-desktop` 的 `window_creating_commands_are_async` 会检查。
 - 前端确认一律 `await showConfirm(...)`（`appDialog.js`），新页面入口挂 `<AppDialogHost />`；直接调用 `confirm`/`alert`、`window.confirm`/`alert` 会被 `frontend/eslint.config.js` 拦截（桌面端原生确认框返回 Promise，直接判布尔值会跳过确认）。
 - 前端渲染预算（2026-11-29 加门禁，融合技术书 r84 / r85）：`backdrop-filter` 只给吸顶顶栏、弹窗、下拉菜单、固定浮层这类窄条或静态覆盖层（规则总数上限 19），随页面滚动的大卡片（`.hud-card`、`.bottom-drawer`、画板侧卡等）、全高侧栏（`.ob-side`）以及按钮、标签、表头格、列表项等成批元素均不得挂 `backdrop-filter`；卡片聚光等高频写入的 CSS 自定义属性必须声明 `@property { inherits: false; }` 并在滚动期暂停重绘；无限循环动画只动 `transform` / `opacity`（发光呼吸用伪元素静态 `box-shadow` + `opacity`）；全屏装饰层不用实时 SVG 滤镜与混合模式；`window` / `document` 上的滚轮与触摸监听必须 `passive: true`；Windows 桌面主窗口在 `tauri.conf.json` 保持 `--force-high-performance-gpu` 并显式保留 wry 默认禁用的三项特性。由 `frontend/tests/renderBudget.test.mjs` 检查，确需超预算时调高上限并写明原因。

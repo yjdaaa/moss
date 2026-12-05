@@ -4,6 +4,13 @@
 
 ## [Unreleased]
 
+### 新增全局醒目提示与系统通知：待批准、雕刻异常或完成、语音服务停止、长时间准备结束等不再错过（2026-12-05）
+
+- **现象**：有请求等待批准、雕刻中途急停或刻完、语音服务意外停止、本机克隆或模型下载跑完等情况，只在对应页面或悬浮小窗里显示一个数字，切到别的页面或窗口在后台时用户往往不知道。
+- **根因与修复**：按 r89 新增右上角提示栏（红 = 安全、黄 = 需处理、绿 = 完成；需处理的一直留到处理完或手动关闭，完成类约 8 秒淡出，按事件去重），覆盖待批准、雕刻异常停止、雕刻完成、语音服务意外停止或启动失败、长时间准备结束、新设备接入、磁盘不足暂停录音、推送结果 8 类。窗口不在前台时经新命令 `desktop_notify` 发系统通知（新依赖 `tauri-plugin-notification`；只授权主窗口这一个命令，页面只传类别与数量，正文由后端固定生成，不含对话、密钥或审批细节），点通知只回到窗口并导航。设置新增「桌面通知」开关（默认开）。提示与通知只展示和跳转，不执行任何批准、启停或设备操作。
+- **验证**：新增 `alertsState.test.mjs`（40 个，覆盖 8 类、用户主动停止不提示、去重与粘滞）、`alerts.browser.mjs`（导航、淡出、Esc 关闭、不抢焦点、无写操作、开关持久化）与 `moss-desktop` 通知命令和授权测试。未在真实 macOS / Windows 上点验系统通知弹出与点击回到窗口。
+- **关联**：`alertsState.js`、`alertSignals.js`、`alertNotifier.js`、`useAlerts.js`、`AlertStack.jsx`、`main.jsx`、`SettingsModal.jsx`、`apps/desktop/src-tauri/src/notify.rs`、`capabilities/desktop-notify.json`。
+
 ### 本机声音克隆新增一键准备的受管 GPT-SoVITS（v2ProPlus 默认、v5 可选），Windows / macOS / Linux 通用（2026-12-05）
 
 - **现象**：自建卡片里的 GPT-SoVITS 要用户自己安装并在命令行运行 `api_v2.py`，同一台电脑想用只能手动部署，普通用户基本用不起来。

@@ -72,6 +72,8 @@ export function jobView(job, { canAcknowledgeStop = true } = {}) {
     jobId,
     workflowId,
     unknown,
+    // 后端明确报告“状态未知”（连接异常、结果未知）；与“总行数未知所以没有百分比”不同，全局提示只认这个
+    stateUnknown: job?.state === "unknown",
     percent,
     percentText: percent === null ? "进度未知" : `${percent}%`,
     linesText: total > 0 ? `已发 ${sent} / ${total} 行` : "已发行数未知",

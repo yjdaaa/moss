@@ -1,0 +1,16 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "desktop-notify-main",
+  "description": "System notifications in the main window (display only, r89). Only the app's own desktop_notify command is granted; the notification plugin's own frontend commands are not exposed. The command additionally pins the exact running backend origin.",
+  "windows": [
+    "main"
+  ],
+  "remote": {
+    "urls": [
+      "http://127.0.0.1:*"
+    ]
+  },
+  "permissions": [
+    "allow-desktop-notify"
+  ]
+}

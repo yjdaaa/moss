@@ -36,7 +36,10 @@ import { clearRemoteOrigin } from "./remoteHost.js";
 import { HomePage } from "./pages/HomePage.jsx";
 import { VoiceErrorBoundary } from "./components/VoiceErrorBoundary.jsx";
 import { isVoiceCenterAvailable } from "./voiceApi.js";
-import { LASER_BENCH, requestVoiceFocus } from "./voiceFocus.js";
+import { LASER_BENCH, requestVoiceFocus, requestVoiceGoto } from "./voiceFocus.js";
+import { AlertStack } from "./components/AlertStack.jsx";
+import { visibleAlerts } from "./alertsState.js";
+import { useAlerts } from "./useAlerts.js";
 import {
   readHideTopPills,
   readSideCollapsed,
@@ -494,6 +497,40 @@ function App() {
     }
   };
 
+  // 全局醒目提示（融合技术书 r89）：只展示与导航，按钮 / 系统通知只把用户带到现有界面，不替用户做任何决定
+  const openApprovalsRef = useRef(openApprovals);
+  openApprovalsRef.current = openApprovals;
+  const navigateToRef = useRef(navigateTo);
+  navigateToRef.current = navigateTo;
+  const goToAlertTarget = useCallback((target) => {
+    if (!target) return;
+    if (target.kind === "approvals") {
+      openApprovalsRef.current();
+    } else if (target.kind === "path" && typeof target.path === "string") {
+      navigateToRef.current(target.path);
+    } else if (target.kind === "voice") {
+      requestVoiceGoto({ tab: target.tab, group: target.group, target: target.target });
+      navigateToRef.current("/voice");
+    }
+  }, []);
+  const { stack: alertStack, dismiss: dismissAlertItem } = useAlerts({
+    voiceEnabled,
+    approvalSig: uiPollHints.pendingApprovalSig,
+    jobViews: activeJobs,
+    systemVoice: voiceStatus,
+    onNavigate: goToAlertTarget,
+  });
+  // 审批卡已经打开时，“有请求等待批准”的提示就是多余的，先收起；关掉审批卡后若仍有待批准会重新显示
+  const { shown: shownAlerts, more: moreAlerts } = visibleAlerts(alertStack, {
+    hideKeys: approvalOpen ? ["approvals"] : [],
+  });
+  const handleAlertAction = useCallback(
+    (item) => {
+      goToAlertTarget(item?.target);
+    },
+    [goToAlertTarget],
+  );
+
   return (
     <div className={`laser-app-root ob-shell boot-box${sideCollapsed ? " ob-shell--side-collapsed" : ""}`}>
       <CyberBackground />
@@ -573,6 +610,7 @@ function App() {
           }
         />
 
+        <AlertStack shown={shownAlerts} more={moreAlerts} onAction={handleAlertAction} onDismiss={dismissAlertItem} />
 
         {drawMounted ? (
           <div

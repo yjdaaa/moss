@@ -1,0 +1,836 @@
+// 全局醒目提示与系统通知的纯逻辑（融合技术书 r89，2026-12-05）。
+//
+// 只做展示和导航：这里没有任何网络请求、设备写入或“批准 / 开始 / 停止”的动作。
+// 检测函数按“上一次的记忆 + 这一次的快照 → 事件”设计，重复喂同一份快照不会重复弹；
+// 提示栈的归约函数负责去重、粘性、淡出与“同一件事不弹两次”。
+//
+// 颜色分级：红 = 安全（safety），黄 = 需要处理（action），绿 = 完成（done）。
+// 需要处理的提示粘住，直到条件消失或用户点关闭；完成类几秒后淡出。
+// 通知文字只写类别和数量，不含对话原文、密钥、文件名、审批细节（桌面端正文由 Rust 的 notify.rs 按类别拼，下面的文字是浏览器回退，两边由测试对齐）。
+
+export const SEVERITY = Object.freeze({ SAFETY: "safety", ACTION: "action", DONE: "done" });
+
+/** 完成类提示的停留时间。 */
+export const DONE_FADE_MS = 8000;
+/** 屏幕上同时最多展开的条数，其余折叠成一行“另有 N 条”。 */
+export const MAX_VISIBLE_ALERTS = 4;
+/** 记住已经弹过的完成类提示键，防止同一件事再弹。 */
+export const SEEN_LIMIT = 200;
+/** 内置语音服务连续不在运行多久才算“意外停止”。 */
+export const UNEXPECTED_STOP_GRACE_MS = 12_000;
+/** 用户启动 / 重启 / 保存语音设置后，多久内服务暂时不在运行不提示（重启要加载模型）。 */
+export const RESTART_GRACE_MS = 45_000;
+/** 已从运行列表消失的任务，最多查几次它的最终状态。 */
+export const LOOKUP_MAX_ATTEMPTS = 8;
+/** 设备推送等了多久还没结果就不再等（唤醒词 / 画风包链接 30 分钟失效，固件 24 小时）。 */
+export const PUSH_WATCH_MAX_MS = 40 * 60 * 1000;
+
+const DESKTOP_NOTIFY_KEY = "moss_desktop_notify";
+export const ALERT_PREFS_EVENT = "moss:alert-prefs";
+
+/** 导航目标：只是“去哪个界面”，不带数据。 */
+export const TARGETS = Object.freeze({
+  approvals: Object.freeze({ kind: "approvals" }),
+  workbench: Object.freeze({ kind: "path", path: "/" }),
+  voiceService: Object.freeze({ kind: "voice", tab: "service", group: "builtin-service" }),
+  voiceClone: Object.freeze({ kind: "voice", tab: "models", group: "managed-clone" }),
+  voiceModels: Object.freeze({ kind: "voice", tab: "models", group: "local-models" }),
+  voiceDevices: Object.freeze({ kind: "voice", tab: "devices", group: "builtin-devices" }),
+  voiceRecords: Object.freeze({ kind: "voice", tab: "records", group: "live-debug-traces", target: "voice-live-debug" }),
+});
+
+/**
+ * 系统通知的类别与正文（浏览器回退用；桌面端同一份文字在 `apps/desktop/src-tauri/src/notify.rs`）。
+ * 只写类别和数量。
+ */
+export const NOTIFY_TEXT = Object.freeze({
+  "approvals": (count) => `有 ${count} 个请求等待批准`,
+  "job-abnormal": () => "雕刻异常停止，请到设备旁检查",
+  "job-done": () => "雕刻已完成",
+  "voice-stopped": () => "内置语音服务已停止",
+  "voice-start-failed": () => "内置语音服务启动失败",
+  "prep-done": () => "后台准备已完成",
+  "prep-failed": () => "后台准备失败",
+  "device-access": (count) => `有 ${count} 台新设备请求接入`,
+  "low-disk": () => "磁盘空间不足，已暂停保存录音",
+  "push-done": () => "设备推送已完成",
+  "push-failed": () => "设备推送没有确认结果",
+});
+
+export function notifyBody(category, count = 1) {
+  const make = NOTIFY_TEXT[category];
+  if (typeof make !== "function") return "";
+  const n = Math.min(99, Math.max(1, Math.floor(Number(count)) || 1));
+  return make(n);
+}
+
+// ---------------------------------------------------------------------------
+// 偏好：「桌面通知」总开关，默认开启。
+// 只存在本机浏览器存储里：它只决定“前端要不要请求系统通知”，后端不读它，
+// 与“窗口关闭行为”“隐藏顶栏胶囊”等界面偏好同一类（foldState.js），所以不进后端 settings.json。
+// ---------------------------------------------------------------------------
+
+export function readDesktopNotify(storage = globalThis.localStorage) {
+  try {
+    const value = storage?.getItem(DESKTOP_NOTIFY_KEY);
+    return !(value === "0" || value === "false");
+  } catch {
+    return true;
+  }
+}
+
+export function writeDesktopNotify(on, storage = globalThis.localStorage) {
+  try {
+    storage?.setItem(DESKTOP_NOTIFY_KEY, on ? "1" : "0");
+  } catch {
+    // 存储不可用时只影响下次打开的默认值（默认开启）
+  }
+  globalThis.dispatchEvent?.(new CustomEvent(ALERT_PREFS_EVENT));
+}
+
+/** 窗口此刻是否在用户眼前：可见且有焦点才算。拿不到文档信息时按“在前台”处理，宁可少发。 */
+export function windowInFront(doc = globalThis.document) {
+  if (!doc) return true;
+  const visible = doc.visibilityState ? doc.visibilityState === "visible" : !doc.hidden;
+  const focused = typeof doc.hasFocus === "function" ? doc.hasFocus() : true;
+  return Boolean(visible && focused);
+}
+
+// ---------------------------------------------------------------------------
+// 记忆与事件
+// ---------------------------------------------------------------------------
+
+/** 检测记忆：纯 JSON，可克隆、可序列化。 */
+export function emptyMemory() {
+  return {
+    seq: 0,
+    approvals: { notified: 0 },
+    jobs: { seen: {}, lookups: {}, abnormal: {} },
+    voice: {
+      wasRunning: false,
+      userStopSeq: 0,
+      userStopped: false,
+      stoppedSince: null,
+      alerted: false,
+      failedMessage: "",
+      needStatus: false,
+    },
+    models: { busy: {}, laya: "" },
+    devices: { pending: [] },
+    lowDisk: false,
+    push: { firmware: {}, wake: {} },
+  };
+}
+
+function cloneMemory(memory) {
+  return JSON.parse(JSON.stringify(memory));
+}
+
+function makeAlert({ key, category, severity, title, detail = "", count = null, actionLabel, target, now }) {
+  return {
+    key,
+    category,
+    severity,
+    title,
+    detail,
+    count,
+    sticky: severity !== SEVERITY.DONE,
+    actionLabel,
+    target,
+    raisedAt: now,
+  };
+}
+
+function nextSeq(memory) {
+  memory.seq += 1;
+  return memory.seq;
+}
+
+function raise(alert, { notify = null, reopen = false } = {}) {
+  return { type: "raise", alert, notify, reopen };
+}
+
+function resolve(key) {
+  return { type: "resolve", key };
+}
+
+// ---------------------------------------------------------------------------
+// a. 有请求等待批准（雕刻发送、家居动作、严格模式本机 Agent）
+// 数据：`/api/system/info` 的 `pending_approval_sig`（待批准编号逗号串），数量 = 编号个数。
+// ---------------------------------------------------------------------------
+
+/** `pending_approval_sig` → 数量；null / 非字符串表示未知（后端查询出错或非桌面主窗口），返回 null。 */
+export function approvalCountFromSig(sig) {
+  if (typeof sig !== "string") return null;
+  const ids = sig.split(",").map((item) => item.trim()).filter(Boolean);
+  return ids.length;
+}
+
+export function detectApprovals(memory, count, now) {
+  if (!Number.isFinite(count) || count < 0) return [];
+  const state = memory.approvals;
+  if (count === 0) {
+    state.notified = 0;
+    return [resolve("approvals")];
+  }
+  const rose = count > state.notified;
+  state.notified = count;
+  const alert = makeAlert({
+    key: "approvals",
+    category: "approvals",
+    severity: SEVERITY.ACTION,
+    title: `有 ${count} 个请求等待批准`,
+    detail: "批准前请核对内容；这里不会代你批准。",
+    count,
+    actionLabel: "去批准",
+    target: TARGETS.approvals,
+    now,
+  });
+  // 有新请求到来才再次弹出并通知；数量没涨只更新数字
+  return [raise(alert, { reopen: rose, notify: rose ? { category: "approvals", count, target: TARGETS.approvals } : null })];
+}
+
+// ---------------------------------------------------------------------------
+// b / c. 雕刻异常停止 / 雕刻完成
+// 数据：`/api/jobs/stop-targets` 的运行中任务（经 `jobsView`）；任务从列表消失后查一次它的 workflow 状态。
+// 后端真实终态只有 `completed` / `failed` / `cancelled`；运行中任务另有 `state: "unknown"`（连接异常，结果未知）。
+// ---------------------------------------------------------------------------
+
+/** workflow（或标定矩阵）状态载荷 → 最终结果。仍在发送返回 running，读不到返回 missing。 */
+export function classifyWorkflowOutcome(result) {
+  const raw = result && typeof result === "object" ? result.status : "";
+  const status = typeof raw === "string" ? raw.trim().toLowerCase() : "";
+  if (status === "completed") return { outcome: "completed" };
+  if (status === "failed") return { outcome: "stopped", kind: "failed" };
+  if (status === "cancelled" || status === "canceled") return { outcome: "stopped", kind: "cancelled" };
+  if (["sending", "running", "pending", "queued", "preparing"].includes(status)) return { outcome: "running" };
+  return { outcome: "missing" };
+}
+
+function abnormalAlert(key, kind, now) {
+  const unknown = kind === "unknown";
+  return makeAlert({
+    key: `job-abnormal:${key}`,
+    category: "job-abnormal",
+    severity: SEVERITY.SAFETY,
+    title: unknown ? "雕刻任务状态未知" : kind === "cancelled" ? "雕刻被急停或取消" : "雕刻异常停止",
+    detail: unknown
+      ? "连接可能中断，机器可能仍在运行。请到设备旁确认，必要时按实体急停。"
+      : "报警、断线、急停都会这样。请到设备旁检查，确认安全后再继续。",
+    actionLabel: "去查看",
+    target: TARGETS.workbench,
+    now,
+  });
+}
+
+/** 任务浮层的视图（`jobsView`）→ 检测输入；只认后端明确报告的“状态未知”，没有百分比不算异常。 */
+export function alertJobsFromViews(views) {
+  return (Array.isArray(views) ? views : []).map((view) => ({
+    jobId: view?.jobId || "",
+    workflowId: view?.workflowId || "",
+    framing: Boolean(view?.framing),
+    unknown: view?.stateUnknown === true,
+  }));
+}
+
+export function detectJobs(memory, { jobs = null, outcomes = [] } = {}, now) {
+  const events = [];
+  const state = memory.jobs;
+
+  for (const item of Array.isArray(outcomes) ? outcomes : []) {
+    const lookup = state.lookups[item?.workflowId];
+    if (!lookup) continue;
+    const key = item.workflowId;
+    if (item.outcome === "completed") {
+      delete state.lookups[key];
+      if (state.abnormal[key]) {
+        delete state.abnormal[key];
+        events.push(resolve(`job-abnormal:${key}`));
+      }
+      events.push(
+        raise(
+          makeAlert({
+            key: `job-done:${key}`,
+            category: "job-done",
+            severity: SEVERITY.DONE,
+            title: "雕刻已完成",
+            actionLabel: "去查看",
+            target: TARGETS.workbench,
+            now,
+          }),
+          { notify: { category: "job-done", count: 1, target: TARGETS.workbench } },
+        ),
+      );
+    } else if (item.outcome === "stopped") {
+      delete state.lookups[key];
+      const first = !state.abnormal[key];
+      state.abnormal[key] = true;
+      events.push(
+        raise(abnormalAlert(key, item.kind === "cancelled" ? "cancelled" : "failed", now), {
+          notify: first ? { category: "job-abnormal", count: 1, target: TARGETS.workbench } : null,
+        }),
+      );
+    } else {
+      lookup.attempts += 1;
+      if (lookup.attempts >= LOOKUP_MAX_ATTEMPTS) delete state.lookups[key];
+    }
+  }
+
+  if (!Array.isArray(jobs)) return events;
+  const present = new Set();
+  for (const job of jobs) {
+    const key = job?.workflowId || job?.jobId;
+    if (!key) continue;
+    present.add(key);
+    state.seen[key] = { workflowId: job.workflowId || "", framing: Boolean(job.framing) };
+    delete state.lookups[key];
+    if (job.unknown && !state.abnormal[key]) {
+      state.abnormal[key] = true;
+      events.push(
+        raise(abnormalAlert(key, "unknown", now), {
+          notify: { category: "job-abnormal", count: 1, target: TARGETS.workbench },
+        }),
+      );
+    }
+  }
+  for (const [key, info] of Object.entries(state.seen)) {
+    if (present.has(key)) continue;
+    delete state.seen[key];
+    if (info.workflowId && !info.framing) {
+      state.lookups[key] = { workflowId: info.workflowId, attempts: 0 };
+    } else if (state.abnormal[key]) {
+      // 走边框 / 点射这类没有 workflow 记录的任务：不再在列表里，状态未知的提示随之解除
+      delete state.abnormal[key];
+      events.push(resolve(`job-abnormal:${key}`));
+    }
+  }
+  return events;
+}
+
+/** 还需要查最终状态的 workflow 编号。 */
+export function pendingJobLookups(memory) {
+  return Object.values(memory.jobs.lookups).map((item) => item.workflowId);
+}
+
+// ---------------------------------------------------------------------------
+// d. 内置语音服务意外停止或启动失败
+// 数据：`/api/system/info` 的 `voice`（builtin 模式下 `device_sessions` 为数字 = 服务在运行，null = 没运行），
+// 内置语音状态里的 `last_error`（自动启动失败时后端记下）。
+// 用户自己点了停止（alertSignals.markVoiceUserStop）不提示；刚启动 / 重启 / 保存设置后留出重启时间。
+// ---------------------------------------------------------------------------
+
+/** 系统信息里的 `voice` → `{ mode, running }`；还没读到返回 null。 */
+export function voiceRunFromSystemInfo(voice) {
+  if (!voice || typeof voice !== "object") return null;
+  const mode = voice.mode === "builtin" ? "builtin" : "official";
+  return { mode, running: mode === "builtin" ? voice.device_sessions != null : null };
+}
+
+export function detectVoiceService(memory, input, now) {
+  const state = memory.voice;
+  const { mode, running, lastError, userStopSeq = 0, lifecycleAt = 0 } = input || {};
+  const events = [];
+  if (mode !== "builtin" || running === null || running === undefined) {
+    // 不是内置链路（或还不知道）：不关心服务是否在运行
+    const hadAlert = state.alerted;
+    state.wasRunning = false;
+    state.stoppedSince = null;
+    state.alerted = false;
+    state.needStatus = false;
+    state.userStopped = false;
+    state.userStopSeq = userStopSeq;
+    if (hadAlert) events.push(resolve("voice-service"));
+    return events;
+  }
+  if (running) {
+    state.wasRunning = true;
+    state.userStopped = false;
+    state.stoppedSince = null;
+    // 不在这里更新 userStopSeq：用户点停止与系统信息里“服务不在运行了”到达的先后不定
+    state.failedMessage = "";
+    state.needStatus = false;
+    if (state.alerted) {
+      state.alerted = false;
+      events.push(resolve("voice-service"));
+    }
+    return events;
+  }
+  if (userStopSeq !== state.userStopSeq) {
+    state.userStopSeq = userStopSeq;
+    state.userStopped = true;
+  }
+  if (state.userStopped) {
+    state.stoppedSince = null;
+    state.needStatus = false;
+    return events;
+  }
+  if (state.stoppedSince === null) state.stoppedSince = now;
+  const alertAt = Math.max(state.stoppedSince + UNEXPECTED_STOP_GRACE_MS, (lifecycleAt || 0) + RESTART_GRACE_MS);
+  if (now < alertAt) return events;
+  if (state.wasRunning) {
+    if (!state.alerted) {
+      state.alerted = true;
+      events.push(
+        raise(
+          makeAlert({
+            key: "voice-service",
+            category: "voice-service",
+            severity: SEVERITY.ACTION,
+            title: "内置语音服务已停止",
+            detail: "不是你点的停止。小智暂时不能对话，请到语音中心查看原因并重新启动。",
+            actionLabel: "去语音中心",
+            target: TARGETS.voiceService,
+            now,
+          }),
+          { notify: { category: "voice-stopped", count: 1, target: TARGETS.voiceService } },
+        ),
+      );
+    }
+    return events;
+  }
+  // 这次运行里从没跑起来：自动启动失败时后端记了 last_error，没有就是还在启动，继续等
+  if (lastError === undefined) {
+    state.needStatus = true;
+    return events;
+  }
+  state.needStatus = false;
+  const message = typeof lastError === "string" ? lastError.trim() : "";
+  if (message && message !== state.failedMessage) {
+    state.failedMessage = message;
+    state.alerted = true;
+    events.push(
+      raise(
+        makeAlert({
+          key: "voice-service",
+          category: "voice-service",
+          severity: SEVERITY.ACTION,
+          title: "内置语音服务启动失败",
+          detail: "请到语音中心查看原因。",
+          actionLabel: "去语音中心",
+          target: TARGETS.voiceService,
+          now,
+        }),
+        { notify: { category: "voice-start-failed", count: 1, target: TARGETS.voiceService } },
+      ),
+    );
+  }
+  return events;
+}
+
+// ---------------------------------------------------------------------------
+// e. 长时间准备完成或失败：本机声音克隆（IndexTTS / GPT-SoVITS / Qwen）、本地模型下载、Laya 运行环境
+// 数据：克隆“准备并试听”的最终结果由 voiceApi 包装层发信号（用户取消不发）；
+// 模型下载与 Laya 环境读内置语音状态 `local.models[].progress` / `local.laya_setup.state`。
+// ---------------------------------------------------------------------------
+
+const MODEL_BUSY_STATES = new Set(["downloading", "preparing_runtime", "waiting_runtime", "verifying", "installing"]);
+
+/** 内置语音状态里是否还有进行中的下载 / 环境准备（决定要不要继续盯）。 */
+export function hasBusyPreparation(status) {
+  const local = status && typeof status === "object" ? status.local : null;
+  if (!local) return false;
+  const models = Array.isArray(local.models) ? local.models : [];
+  return models.some((model) => MODEL_BUSY_STATES.has(model?.progress?.state)) || local.laya_setup?.state === "running";
+}
+
+function prepAlert(memory, { ok, title, detail, target, now }) {
+  const key = `prep:${nextSeq(memory)}`;
+  return raise(
+    makeAlert({
+      key,
+      category: ok ? "prep-done" : "prep-failed",
+      severity: ok ? SEVERITY.DONE : SEVERITY.ACTION,
+      title,
+      detail,
+      actionLabel: "去语音中心",
+      target,
+      now,
+    }),
+    { notify: { category: ok ? "prep-done" : "prep-failed", count: 1, target } },
+  );
+}
+
+export function detectPreparations(memory, { cloneEvents = [], status = null } = {}, now) {
+  const events = [];
+  for (const item of Array.isArray(cloneEvents) ? cloneEvents : []) {
+    if (item?.outcome === "done") {
+      events.push(
+        prepAlert(memory, {
+          ok: true,
+          title: "本机声音克隆已准备好",
+          detail: "请到语音中心试听，满意再启用。",
+          target: TARGETS.voiceClone,
+          now,
+        }),
+      );
+    } else if (item?.outcome === "failed") {
+      events.push(
+        prepAlert(memory, {
+          ok: false,
+          title: "本机声音克隆准备失败",
+          detail: "原因在语音中心里。",
+          target: TARGETS.voiceClone,
+          now,
+        }),
+      );
+    }
+  }
+  const local = status && typeof status === "object" ? status.local : null;
+  if (!local) return events;
+
+  const done = [];
+  let failed = 0;
+  const models = Array.isArray(local.models) ? local.models : [];
+  for (const model of models) {
+    const id = typeof model?.id === "string" ? model.id : "";
+    if (!id) continue;
+    const progress = model.progress?.state || "";
+    if (MODEL_BUSY_STATES.has(progress)) {
+      memory.models.busy[id] = true;
+    } else if (memory.models.busy[id]) {
+      delete memory.models.busy[id];
+      if (progress === "failed") failed += 1;
+      else if (progress !== "cancelled" && model.installed) done.push(typeof model.label === "string" ? model.label : "");
+    }
+  }
+  if (done.length > 0) {
+    const names = done.filter(Boolean).slice(0, 3).join("、");
+    events.push(
+      prepAlert(memory, {
+        ok: true,
+        title: done.length > 1 ? `${done.length} 个本地模型已下载完成` : "本地模型已下载完成",
+        detail: names,
+        target: TARGETS.voiceModels,
+        now,
+      }),
+    );
+  }
+  if (failed > 0) {
+    events.push(
+      prepAlert(memory, {
+        ok: false,
+        title: failed > 1 ? `${failed} 个本地模型下载失败` : "本地模型下载失败",
+        detail: "原因在语音中心里。",
+        target: TARGETS.voiceModels,
+        now,
+      }),
+    );
+  }
+
+  const laya = typeof local.laya_setup?.state === "string" ? local.laya_setup.state : "";
+  if (laya === "running") {
+    memory.models.laya = "running";
+  } else if (memory.models.laya === "running") {
+    memory.models.laya = "";
+    if (laya === "done") {
+      events.push(prepAlert(memory, { ok: true, title: "Laya 运行环境已准备好", detail: "", target: TARGETS.voiceModels, now }));
+    } else if (laya === "failed") {
+      events.push(
+        prepAlert(memory, { ok: false, title: "Laya 运行环境准备失败", detail: "原因在语音中心里。", target: TARGETS.voiceModels, now }),
+      );
+    }
+  }
+  return events;
+}
+
+// ---------------------------------------------------------------------------
+// f. 新设备请求接入：弹窗（VoiceDeviceAllowModal）已在应用里提示，这里只发系统通知，不再弹一条提示。
+// ---------------------------------------------------------------------------
+
+/** 内置语音状态里等待允许的设备编号。 */
+export function pendingDeviceIds(status) {
+  const devices = status && typeof status === "object" && Array.isArray(status.devices) ? status.devices : null;
+  if (!devices) return null;
+  return devices
+    .filter((device) => device?.device_id && (device.status || "pending") === "pending")
+    .map((device) => String(device.device_id));
+}
+
+export function detectDeviceAccess(memory, ids) {
+  if (!Array.isArray(ids)) return [];
+  const known = new Set(memory.devices.pending);
+  const fresh = ids.filter((id) => !known.has(id));
+  memory.devices.pending = [...ids];
+  if (fresh.length === 0) return [];
+  return [{ type: "notify", notify: { category: "device-access", count: fresh.length, target: TARGETS.voiceDevices } }];
+}
+
+// ---------------------------------------------------------------------------
+// g. 磁盘不足已暂停保存录音（状态里的 `process_trace_low_disk`）：每次出现提示一次，空间恢复后解除。
+// ---------------------------------------------------------------------------
+
+export function detectLowDisk(memory, low, now) {
+  if (typeof low !== "boolean") return [];
+  if (low && !memory.lowDisk) {
+    memory.lowDisk = true;
+    return [
+      raise(
+        makeAlert({
+          key: "low-disk",
+          category: "low-disk",
+          severity: SEVERITY.ACTION,
+          title: "磁盘空间不足，已暂停保存录音",
+          detail: "文字记录还在保存。清理空间后会自动恢复。",
+          actionLabel: "去清理",
+          target: TARGETS.voiceRecords,
+          now,
+        }),
+        { notify: { category: "low-disk", count: 1, target: TARGETS.voiceRecords } },
+      ),
+    ];
+  }
+  if (!low && memory.lowDisk) {
+    memory.lowDisk = false;
+    return [resolve("low-disk")];
+  }
+  return [];
+}
+
+// ---------------------------------------------------------------------------
+// h. 固件 / 唤醒词推送的最终结果
+// 固件：`voice_firmware_status().records[]`——设备上报了新版本才算完成；到期前已开始下载却始终没上报，算“没有确认结果”。
+// 唤醒词 / 画风包：`voice_wakeword_status().devices[].screen_pack_state`——离开 `pending_download` 且不是 `download_expired` 算完成。
+// 只对“这次会话里亲眼看到还在等”的推送出结果，不翻旧账。
+// ---------------------------------------------------------------------------
+
+export function firmwarePushState(row, nowSec) {
+  if (row?.device_report_status === "reported") return "reported";
+  if (!(Number(row?.expires_at) > Number(nowSec))) {
+    const started = row?.download_status === "downloading" || row?.download_status === "unknown";
+    return started ? "lapsed" : "ignored";
+  }
+  return "open";
+}
+
+/** 记下“刚给某台设备推了唤醒词 / 画风包”，之后看到它离开等待下载就出结果。 */
+export function markWakePushOpen(memory, deviceId, now) {
+  if (typeof deviceId !== "string" || !deviceId) return;
+  memory.push.wake[deviceId] = { since: now };
+}
+
+/** 是否还有在等结果的推送（决定要不要继续查）。 */
+export function hasOpenPushes(memory) {
+  return Object.keys(memory.push.firmware).length > 0 || Object.keys(memory.push.wake).length > 0;
+}
+
+export function detectPushes(memory, { firmware = null, wake = null, nowSec = 0 } = {}, now) {
+  let done = 0;
+  let failed = 0;
+  if (Array.isArray(firmware)) {
+    const seen = new Set();
+    for (const row of firmware) {
+      const id = typeof row?.delivery_id === "string" ? row.delivery_id : "";
+      if (!id) continue;
+      seen.add(id);
+      const current = firmwarePushState(row, nowSec);
+      const waiting = Boolean(memory.push.firmware[id]);
+      if (current === "open") {
+        memory.push.firmware[id] = { since: memory.push.firmware[id]?.since ?? now };
+      } else {
+        delete memory.push.firmware[id];
+        if (waiting && current === "reported") done += 1;
+        else if (waiting && current === "lapsed") failed += 1;
+      }
+    }
+    for (const id of Object.keys(memory.push.firmware)) if (!seen.has(id)) delete memory.push.firmware[id];
+  }
+  if (Array.isArray(wake)) {
+    const byId = new Map(wake.filter((device) => device?.device_id).map((device) => [String(device.device_id), device]));
+    for (const [id, entry] of Object.entries(memory.push.wake)) {
+      const device = byId.get(id);
+      if (!device) {
+        if (now - (entry?.since ?? now) > PUSH_WATCH_MAX_MS) delete memory.push.wake[id];
+        continue;
+      }
+      if (device.screen_pack_state === "pending_download") continue;
+      delete memory.push.wake[id];
+      if (device.screen_pack_state === "download_expired") failed += 1;
+      else done += 1;
+    }
+  }
+  const events = [];
+  if (done > 0) {
+    events.push(
+      raise(
+        makeAlert({
+          key: `push-done:${nextSeq(memory)}`,
+          category: "push-done",
+          severity: SEVERITY.DONE,
+          title: done > 1 ? `${done} 台设备推送已完成` : "设备推送已完成",
+          actionLabel: "去设备页",
+          target: TARGETS.voiceDevices,
+          now,
+        }),
+        { notify: { category: "push-done", count: done, target: TARGETS.voiceDevices } },
+      ),
+    );
+  }
+  if (failed > 0) {
+    events.push(
+      raise(
+        makeAlert({
+          key: `push-failed:${nextSeq(memory)}`,
+          category: "push-failed",
+          severity: SEVERITY.ACTION,
+          title: failed > 1 ? `${failed} 台设备推送没有确认结果` : "设备推送没有确认结果",
+          detail: "请核对设备当前的版本或画风。",
+          actionLabel: "去设备页",
+          target: TARGETS.voiceDevices,
+          now,
+        }),
+        { notify: { category: "push-failed", count: failed, target: TARGETS.voiceDevices } },
+      ),
+    );
+  }
+  return events;
+}
+
+// ---------------------------------------------------------------------------
+// 总入口：快照 → 事件。快照里缺的部分表示“这次没更新”，对应类别不动。
+// ---------------------------------------------------------------------------
+
+/**
+ * @param {object} memory 上一次的记忆（不会被修改）
+ * @param {object} snapshot `{ approvals, jobs, outcomes, voiceRun, voiceSignals, builtin, cloneEvents, firmware, wake, nowSec, wakePushed }`
+ * @param {number} now 毫秒时间戳
+ * @returns {{ memory: object, events: object[] }}
+ */
+export function detectAlerts(memory, snapshot, now) {
+  const next = cloneMemory(memory);
+  const snap = snapshot && typeof snapshot === "object" ? snapshot : {};
+  const events = [];
+  if (snap.approvals !== undefined) events.push(...detectApprovals(next, snap.approvals, now));
+  if (snap.jobs !== undefined || snap.outcomes !== undefined) {
+    events.push(...detectJobs(next, { jobs: snap.jobs, outcomes: snap.outcomes }, now));
+  }
+  const builtin = snap.builtin && typeof snap.builtin === "object" ? snap.builtin : null;
+  if (snap.voiceRun) {
+    const signals = snap.voiceSignals || {};
+    const lastError = builtin ? (typeof builtin.last_error === "string" ? builtin.last_error : "") : undefined;
+    events.push(
+      ...detectVoiceService(
+        next,
+        { ...snap.voiceRun, lastError, userStopSeq: signals.userStopSeq, lifecycleAt: signals.lifecycleAt },
+        now,
+      ),
+    );
+  }
+  if (snap.cloneEvents || builtin) {
+    events.push(...detectPreparations(next, { cloneEvents: snap.cloneEvents, status: builtin }, now));
+  }
+  if (builtin) {
+    events.push(...detectDeviceAccess(next, pendingDeviceIds(builtin)));
+    if (typeof builtin.process_trace_low_disk === "boolean") events.push(...detectLowDisk(next, builtin.process_trace_low_disk, now));
+  }
+  if (Array.isArray(snap.wakePushed)) for (const id of snap.wakePushed) markWakePushOpen(next, id, now);
+  if (snap.firmware !== undefined || snap.wake !== undefined) {
+    events.push(...detectPushes(next, { firmware: snap.firmware, wake: snap.wake, nowSec: snap.nowSec }, now));
+  }
+  return { memory: next, events };
+}
+
+// ---------------------------------------------------------------------------
+// 提示栈：去重、粘性、淡出
+// ---------------------------------------------------------------------------
+
+export function emptyStack() {
+  return { items: [], suppressed: {}, seen: [] };
+}
+
+const SEVERITY_ORDER = { [SEVERITY.SAFETY]: 0, [SEVERITY.ACTION]: 1, [SEVERITY.DONE]: 2 };
+
+function sortItems(items) {
+  return [...items].sort(
+    (a, b) => SEVERITY_ORDER[a.severity] - SEVERITY_ORDER[b.severity] || b.raisedAt - a.raisedAt,
+  );
+}
+
+/**
+ * 应用一批事件。规则：
+ * - 同键已在屏幕上：只更新文字和数量，不重新弹；
+ * - 需处理的提示被用户关掉后，同一件事不再弹，直到条件解除（resolve）后再次出现，或事件带 `reopen`（出现了新的一次）；
+ * - 完成类提示每个键只弹一次，淡出后也不会再弹。
+ */
+export function applyEvents(stack, events, now) {
+  let items = stack.items;
+  const suppressed = { ...stack.suppressed };
+  let seen = stack.seen;
+  for (const event of Array.isArray(events) ? events : []) {
+    if (event.type === "resolve") {
+      items = items.filter((item) => item.key !== event.key);
+      delete suppressed[event.key];
+    } else if (event.type === "raise") {
+      const alert = event.alert;
+      const existing = items.find((item) => item.key === alert.key);
+      if (existing) {
+        items = items.map((item) => (item.key === alert.key ? { ...alert, raisedAt: item.raisedAt, expiresAt: item.expiresAt } : item));
+        continue;
+      }
+      if (alert.sticky) {
+        if (suppressed[alert.key] && !event.reopen) continue;
+        delete suppressed[alert.key];
+        items = [...items, { ...alert }];
+      } else {
+        if (seen.includes(alert.key)) continue;
+        seen = [...seen, alert.key].slice(-SEEN_LIMIT);
+        items = [...items, { ...alert, expiresAt: now + DONE_FADE_MS }];
+      }
+    }
+  }
+  return { items: sortItems(items), suppressed, seen };
+}
+
+/** 用户点了关闭：需处理的提示记入“已关闭”，条件没解除前不再弹。 */
+export function dismissAlert(stack, key) {
+  const target = stack.items.find((item) => item.key === key);
+  if (!target) return stack;
+  return {
+    items: stack.items.filter((item) => item.key !== key),
+    suppressed: target.sticky ? { ...stack.suppressed, [key]: true } : stack.suppressed,
+    seen: stack.seen,
+  };
+}
+
+/** 完成类提示到点淡出。 */
+export function expireAlerts(stack, now) {
+  const items = stack.items.filter((item) => !(item.expiresAt && item.expiresAt <= now));
+  return items.length === stack.items.length ? stack : { ...stack, items };
+}
+
+/** 下一个要淡出的时刻（没有则 null），供定时器使用。 */
+export function nextExpiry(stack) {
+  let next = null;
+  for (const item of stack.items) if (item.expiresAt && (next === null || item.expiresAt < next)) next = item.expiresAt;
+  return next;
+}
+
+/** 屏幕上展示的条目：隐藏被其他界面已占着的提示（如审批卡已打开时的“有请求等待批准”），超出上限的折叠。 */
+export function visibleAlerts(stack, { hideKeys = [], max = MAX_VISIBLE_ALERTS } = {}) {
+  const hidden = new Set(hideKeys);
+  const items = stack.items.filter((item) => !hidden.has(item.key));
+  return { shown: items.slice(0, max), more: Math.max(0, items.length - max) };
+}
+
+// ---------------------------------------------------------------------------
+// 系统通知计划
+// ---------------------------------------------------------------------------
+
+/**
+ * 从事件里挑出要发的系统通知：总开关开着、窗口不在前台才发；同一批里同类别合并成一条。
+ * 返回 `{ category, count, target }`，正文由发送方按类别生成（只含类别和数量）。
+ */
+export function planNotifications(events, { enabled = true, focused = false } = {}) {
+  if (!enabled || focused) return [];
+  const byCategory = new Map();
+  for (const event of Array.isArray(events) ? events : []) {
+    const notify = event?.notify;
+    if (!notify?.category) continue;
+    const previous = byCategory.get(notify.category);
+    byCategory.set(notify.category, {
+      category: notify.category,
+      count: Math.max(previous?.count ?? 0, Number(notify.count) || 1),
+      target: notify.target,
+    });
+  }
+  return [...byCategory.values()];
+}

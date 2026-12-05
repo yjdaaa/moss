@@ -22,6 +22,8 @@ fn main() {
         // 应用内更新（2026-11-07）：命令内只认受信任主窗口
         "app_update_status",
         "app_update_install",
+        // 系统通知（融合技术书 r89，2026-12-05）：只显示、不执行；命令内只认受信任主窗口
+        "desktop_notify",
         // 语音中心（技术书 §9.4.6，仅桌面端可用；移动端命令直接返回错误）
         "voice_status",
         "voice_save_settings",

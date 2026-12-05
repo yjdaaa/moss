@@ -89,6 +89,7 @@
 | `moss_draw_layout_v2` | 画板 | 创作画板三张卡片（`board` / `draw-material` / `draw-send`，原 `draw-device` 已并入画布底部常驻连接条）自由画布位置、宽高与锁定状态 |
 | `moss_close_action` | 全局 | 桌面端关闭行为（`ask` / `tray` / `exit`；存储不可用时按 `ask`，2026-11-05） |
 | `moss_hide_top_pills` | 全局 | 顶栏右上角状态胶囊（硬件 / 小智 / 审批）是否隐藏（`1` 隐藏，`0` 或未设置时默认显示） |
+| `moss_desktop_notify` | 全局 | 「桌面通知」总开关（`0` / `false` 关闭，未设置或存储不可用时默认开启；`alertsState.js::readDesktopNotify` / `writeDesktopNotify`，写入后派发 `moss:alert-prefs`）。只存浏览器本机存储：它只决定前端要不要请求系统通知，后端不读，与 `moss_close_action`、`moss_hide_top_pills` 同属界面偏好，所以不进后端 `settings.json`（2026-12-05 r89） |
 | `moss_side_collapsed`、`moss_top_compact` | 全局 | 左侧导航收起为图标栏（`#side-collapse-toggle`，`SideNav` 在展开与收起态均对 `approvalCount > 0` 的「语音中心」项显示 `.ob-nav-badge` 待审批计数；`≤ 900px` 窄屏收为单行横向可滚导航条并隐藏收起按钮）、宽屏（`> 900px`）顶栏精简为右上角悬浮胶囊（`#top-compact-toggle`，急停保持完整；`≤ 900px` 窄屏隐藏切换按钮并自动退回常规顶栏防遮挡急停）；`1` 收起，未设置或存储不可用时默认展开（`foldState.js`，2026-11-09 融合 r30） |
 | `moss_yisu_workspace_limits_v1`、`moss_yisu_material_config_v1`、`moss_yisu_hud_collapsed_v1`、`moss_yisu_stage_height_v1` | 数字孪生 | `moss_yisu_workspace_limits_v1` 在 r78 迁移后仅本地缓存各连接目标的固件握手 `hardware` / `identity` / `safety`（手填行程 `manual` 统一存后端 `laser_machine_profiles`，运行期动态合并）；其余三项为纯 3D 视口材料板尺寸与起点（材料内偏移控件已删除，读写恒置 0 并清理遗留偏移键）、浮层收起状态与视口高度 |
 | `moss_wb_layout_v3` | 主页 | 雕刻工作台五张卡片自由画布位置、宽高与锁定状态 |
@@ -205,3 +206,26 @@
 - 2026-11-07 3D 视口改版（`TwinStage3D.jsx`）：渲染改为透明画布叠 CSS 影棚渐变背景、ACES 色调映射、室内反射环境（`RoomEnvironment`）与主光软阴影，机台落在只接收阴影的地面上；打印件 / 电机 / 板材改用圆角盒体，实体件只留极淡棱线；配色改为石墨灰打印件、银色导轨与滑块、黑色阳极氧化叠片散热激光头，只在手拧螺帽与线夹点缀 MOSS 紫。默认视角改为「整机」斜 45°，视角切换平滑过渡；「护罩」按钮只切换亚克力顶盖、前遮光板、上侧框与铰链卡扣，默认隐藏（背板、风扇、主板盖始终显示）。「刀路」「俯视」视角下龙门与激光头渐变为半透明且不投影（用户决定），透过它们看到落点与烧灼痕迹，其他视角恢复实体；为此龙门组改用独立材质副本，不影响机架共用材质。板材上表面为材料底纹画布（木材带年轮纹理），已完成的出光段按功率增量画成烧灼痕迹（木材 / 皮革 / 纸深褐、亚克力雾白、金属浅灰），进度倒退、换刀路或改偏置时从头重画；待雕刻青色线只画未完成部分，G0 空移为紫色虚线；出光时为细亮的蓝紫光束 + 落点辉光，不出光时只在板面显示定位环；尾迹只取激光头身后约 12mm。已雕刻顶点数改为前缀和查询，大文件不再每帧遍历全部线段。浮层改为左上读数卡（出光状态、X / Y / Z、F）、右侧竖排视角栏（整机 / 刀路 / 俯视 / 前视 / 侧视，护罩 / 跟随 / 空移 / 提亮，复位 / 收起）与底部图例 + 机台规格。坐标映射、刀路偏移与缩放逻辑未改。
 - 2026-11-08 渲染开销（`TwinStage3D.jsx`、`TwinPage.jsx`）：全应用复用一个 three.js 渲染器（`src/twin/stageVisuals.js::acquireTwinRenderer`），离开页面只释放场景（几何体 / 材质 / 贴图、灯光阴影贴图、`RoomEnvironment`）并把烧灼画布等 2D 画布尺寸清零，不再 `forceContextLoss`——macOS WebKit 上每新建、丢弃一次渲染器图形进程留下约 100 MB，复用后反复进出不再增长（取代 2026-11-05 的丢弃上下文做法）。改为按需渲染：推演进度、设备位置、拖动 / 滚轮视角、窗口尺寸变化时排一帧，只有视角过渡与护罩淡入淡出连续出帧；出光闪烁与风扇转动随位置更新推进，推演暂停或播完后画面静止不重画。高分屏渲染倍数上限 2 → 1.5；离线推演刷新限约 30 fps（进度仍按真实经过时间累计，总时长不变）；「出光中」指示点的脉冲改为伪元素 `transform` / `opacity` 动画（原 `box-shadow` 动画每帧重绘，暂停时也占约 13%～25% CPU）。浏览器测试 `tests/twin-render.browser.mjs`。
 - 2026-11-14 用户决定（2026-11-29 r83 / r85 收紧渲染开销）：还原为原版流动等离子流体背景并固定空间锚点（`CyberBackground.jsx`、`styles/01-base.css`）：保留 WebGL 域扭曲 `fbm` 等离子流体画布（`.plasma-bg__fluid`，50% 分辨率 / 低帧自动降 33% / 限帧约 30 fps、片元内完成 1.15 倍饱和度增强、不强制 `low-power` 以便双显卡桌面端跟随 `tauri.conf.json` 的 `--force-high-performance-gpu` 走独显）、2D 闪烁星点（`.plasma-bg__stars`）、静态暗角（`.plasma-bg__vignette`）与 `64×64` 静态透明噪点平铺层（`.cyber-noise-overlay`），移除 `pointermove` 鼠标跟随视差偏移让等离子和星点在原地缓慢流动；滚动期间取消 `requestAnimationFrame` 空转并挂 `html[data-scrolling="true"]` 暂停卡片聚光遮罩重绘，停滚 `150ms` 后扣除暂停时长续播不跳帧；全程不调用 `gl.clear`，失焦/后台自动暂停、偏好减弱动画时保持静帧。
+
+## 11. 全局醒目提示与系统通知（2026-12-05，融合技术书 r89）
+
+只做展示与导航，不执行任何动作：提示卡和系统通知上的按钮只把用户带到现有界面（审批卡、工作台、语音中心某个分组），批准、开始、停止、急停、推送都仍在原处由用户自己操作。页面不会因为点提示发出任何写请求（`tests/alerts.browser.mjs` 断言）。
+
+- **结构**：纯逻辑 `alertsState.js`（检测函数 `(记忆, 快照, 时间) → 事件`、提示栈归约、通知计划、「桌面通知」偏好；单元测试 `tests/alertsState.test.mjs`）；数据汇集 hook `useAlerts.js`；展示 `components/AlertStack.jsx`（挂在 `main.jsx` 顶栏之后，样式 `styles/17-alerts.css`）；系统通知发送方 `alertNotifier.js`（Tauri / 浏览器 `Notification` / 无操作三选一）；前端才知道的信号（用户点了停止、后台准备由谁发起）`alertSignals.js`，由 `voiceApi.js` 在调用前后记下。
+- **展示**：右上角叠放，红 = 安全（`role="alert"`）、黄 = 需要处理、绿 = 完成（`role="status"`）。黄红提示不自动消失，直到条件解除或用户点关闭（或在卡内按 Esc）；绿色约 8 秒后淡出。同一件事用稳定键去重：已显示只更新文字，用户关掉的需处理提示在条件解除前不再弹，出现新的一次才重新弹出（如新增的待批准请求）；完成类每个键只弹一次。同时最多展开 4 条，其余折叠为“另有 N 条提示”。出现时不抢焦点；卡片按钮在 Tab 顺序里紧跟顶栏。审批卡已打开时，“有请求等待批准”暂时收起。
+- **系统通知**：只在 MOSS 窗口不在前台时发（页面先按 `document.visibilityState` 与 `hasFocus()` 判断，Rust 端 `desktop_notify` 再按窗口焦点、可见、未最小化核对一次）。正文只写类别和数量，由 Rust 的封闭类别表生成固定中文（`notify.rs`；浏览器回退文字在 `alertsState.js::NOTIFY_TEXT`，两边有单测对齐），不含对话原文、密钥、文件名或审批细节。点通知把主窗口带到前台，Rust 向页面发 `moss:notification-click`（只带类别），页面按记下的目标导航。Android、不支持的浏览器静默回退为只有应用内提示。设置里「偏好设置 → 桌面通知」（`#settings-desktop-notify`，默认开启，远程模式不显示）可关，键 `moss_desktop_notify`。
+- **八类提示的数据来源**：
+
+| 类别 | 数据与条件 | 展示 |
+| --- | --- | --- |
+| a 有请求等待批准（雕刻发送、家居动作、严格模式本机 Agent） | `/api/system/info` 的 `pending_approval_sig` 编号个数；数量增加才重新弹出并通知，降到 0 解除 | 黄，粘住，「去批准」打开审批卡 |
+| b 雕刻异常停止 | 运行中任务从 `/api/jobs/stop-targets` 消失后，用 `POST /api/workflow {action:"status"}`（标定矩阵用 `/api/material-lab/status`）查最终状态，`failed` / `cancelled` 才提示；运行中任务的 `state:"unknown"`（后端明确报告结果未知）单独提示。不猜：查不到最终状态就什么都不弹。注意 `cancelled` 也提示，因为急停与取消在后端都落为 `cancelled`，无法区分 | 红，粘住，「去查看」回工作台 |
+| c 雕刻完成 | 同上，`completed` | 绿，淡出，只弹一次 |
+| d 内置语音服务停止或启动失败 | 内置模式下系统信息 `voice.device_sessions` 由有变无，连续 12 秒才算意外停止；用户点了停止（`voiceApi` 在 `voice_builtin_stop` 成功后记信号）不提示，用户启动、重启或保存会使其重启的设置后 45 秒内不提示；从未跑起来且内置语音状态 `last_error` 非空算启动失败 | 黄，粘住，「去语音中心」 |
+| e 长时间准备完成或失败 | 本机声音克隆「准备并试听」的最终结果由 `voiceApi` 包装层发信号（用户取消、已有任务在准备不算失败）；本地模型下载与 Laya 运行环境读内置语音状态 `local.models[].progress` / `local.laya_setup.state` 的“进行中 → 结束”边沿，取消不提示 | 完成绿、失败黄，「去语音中心」 |
+| f 新设备请求接入 | 内置语音状态 `devices[]` 里新增的待允许设备编号 | 只发系统通知，不另弹应用内提示（`VoiceDeviceAllowModal` 已提示） |
+| g 磁盘不足已暂停保存录音 | 内置语音状态 `process_trace_low_disk` 由 false 变 true，恢复后解除 | 黄，每次出现一次，「去清理」到「记录」标签的实时调试记录分组 |
+| h 固件 / 唤醒词推送最终结果 | 固件读 `voice_firmware_status` 记录（设备上报新版本为完成；下载过但到期仍未上报为“没有确认结果”）；唤醒词 / 画风包读 `voice_wakeword_status` 的 `screen_pack_state`（离开 `pending_download` 且不是 `download_expired` 为完成）。只对这次会话里亲眼看到还在等的推送出结果，不翻旧账 | 完成绿、没有确认黄，「去设备页」 |
+
+- **请求成本**：优先复用已有轮询——待批准数、任务进度、语音是否在运行分别来自 App 已有的系统信息轮询（每 3 秒，窗口隐藏时暂停）、任务浮层和 `VOICE_BUILTIN_STATUS_EVENT` 广播，没有新增高频请求。只有两种情况 `useAlerts` 自己补请求：有事要盯（已消失任务的最终状态每 1.5 秒、模型下载 / 环境准备每 3 秒、唤醒词推送每 10 秒、固件推送每 30 秒，各自有上限，盯完即停；语音关心 `last_error` 时才读一次内置语音状态），以及窗口被遮住或最小化（`document.hidden`）时已有轮询都暂停，系统通知恰好为这种时候准备，所以按慢节奏补一轮（空闲 20 秒、有事 8 秒）。窗口可见且没有事要盯时不发任何请求。
+- **不弹的**：保存、测试、每轮对话、建议类、已有就地说明的警告、设备屏幕显示（以后再做）。

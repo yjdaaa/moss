@@ -31,3 +31,30 @@ export function clearVoiceFocus(target, storage = globalThis.sessionStorage) {
     // 忽略
   }
 }
+
+// 全局提示的“去语音中心某个分组”（融合技术书 r89）：同样只是导航提示。
+// 语音中心页是懒加载的：已打开就用事件立即响应，还没打开则先把目标存进 sessionStorage，页面挂载时读取并清掉。
+const GOTO_KEY = "moss_voice_goto";
+const GOTO_EVENT = "moss:voice-goto";
+
+export function requestVoiceGoto({ tab, group = "", target = "" }, storage = globalThis.sessionStorage) {
+  try {
+    storage?.setItem(GOTO_KEY, JSON.stringify({ tab, group, target }));
+  } catch {
+    // 存储不可用时只靠事件（页面已经打开时仍然有效）
+  }
+  globalThis.dispatchEvent?.(new CustomEvent(GOTO_EVENT, { detail: { tab, group, target } }));
+}
+
+/** 读出并清掉待处理的跳转目标；没有或读不懂返回 null。 */
+export function takeVoiceGoto(storage = globalThis.sessionStorage) {
+  try {
+    const raw = storage?.getItem(GOTO_KEY);
+    if (!raw) return null;
+    storage.removeItem(GOTO_KEY);
+    const value = JSON.parse(raw);
+    return value && typeof value.tab === "string" ? { tab: value.tab, group: String(value.group || ""), target: String(value.target || "") } : null;
+  } catch {
+    return null;
+  }
+}

@@ -7,6 +7,7 @@ use tauri::{Emitter, Manager};
 
 mod app_update;
 mod export;
+mod notify;
 mod process_trace;
 mod voice;
 mod voice_builtin;
@@ -309,6 +310,7 @@ pub fn run() {
             exit_application,
             app_update::app_update_status,
             app_update::app_update_install,
+            notify::desktop_notify,
             voice::voice_status,
             voice::voice_strict_set,
             voice::voice_save_settings,
@@ -426,9 +428,13 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         // 应用内更新：插件的前端命令不授权给任何页面，只由 app_update 模块在 Rust 侧调用
         .plugin(tauri_plugin_updater::Builder::new().build())
+        // 系统通知（融合技术书 r89）：同样不把插件的前端命令授权给页面，只经 notify::desktop_notify
+        .plugin(tauri_plugin_notification::init())
         .setup(move |app| {
             use tauri::menu::{Menu, MenuItem};
             use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+
+            notify::install_click_handler(app);
 
             // 构建系统托盘右键菜单
             let show_i = MenuItem::with_id(app, "show", "显示主窗口", true, None::<&str>)?;
@@ -553,6 +559,7 @@ mod tests {
             include_str!("../capabilities/voice-music.json"),
             include_str!("../capabilities/voice-mcp.json"),
             include_str!("../capabilities/voice-private-main.json"),
+            include_str!("../capabilities/desktop-notify.json"),
         ]
         .join("\n");
         for command in [
@@ -573,6 +580,7 @@ mod tests {
         ]
         .into_iter()
         .chain(crate::app_update::COMMANDS)
+        .chain(crate::notify::COMMANDS)
         .chain(crate::voice::COMMANDS)
         .chain(crate::voice_builtin::COMMANDS)
         .chain(crate::voice_context::COMMANDS)
@@ -759,6 +767,30 @@ mod tests {
         assert_main_window_loopback_capability(&private);
         for permission in private["permissions"].as_array().unwrap() {
             assert!(!general.contains(permission.as_str().unwrap()));
+        }
+    }
+
+    /// 系统通知（r89）只授权自家的 `desktop_notify`，且只给主窗口；
+    /// 插件自带的前端命令（`notification:*`）不授权给任何页面，通用 capability 也不得含这条命令。
+    #[test]
+    fn desktop_notification_capability_is_display_only_and_main_window_only() {
+        let capability: serde_json::Value =
+            serde_json::from_str(include_str!("../capabilities/desktop-notify.json")).unwrap();
+        assert_main_window_loopback_capability(&capability);
+        assert_eq!(
+            capability["permissions"],
+            serde_json::json!(["allow-desktop-notify"])
+        );
+        for source in [
+            include_str!("../capabilities/default.json"),
+            include_str!("../capabilities/voice-private-main.json"),
+            include_str!("../capabilities/voice-agent.json"),
+            include_str!("../capabilities/voice-mcp.json"),
+            include_str!("../capabilities/voice-music.json"),
+            include_str!("../capabilities/voice-vision.json"),
+        ] {
+            assert!(!source.contains("allow-desktop-notify"));
+            assert!(!source.contains("notification:"));
         }
     }
 

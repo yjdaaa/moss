@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef } from "react";
 import { createPortal } from "react-dom";
-import { Settings, X, ShieldAlert, Monitor, Network, Link2, CheckCircle2, AlertCircle, EyeOff, RefreshCw } from "lucide-react";
+import { Settings, X, ShieldAlert, Monitor, Network, Link2, CheckCircle2, AlertCircle, EyeOff, RefreshCw, Bell } from "lucide-react";
 import { getJson, postJson } from "../api/client.js";
 import { showAlert, showConfirm } from "../appDialog.js";
 import { isTopmostModalBackdrop } from "./AppDialog.jsx";
@@ -15,6 +15,7 @@ import { shouldShowExportSettings } from "../exportSettings.js";
 import { preferencesShowJev } from "../voiceState.js";
 import { JevSettingsSection } from "./JevSettingsSection.jsx";
 import { readHideTopPills, writeHideTopPills } from "../foldState.js";
+import { readDesktopNotify, writeDesktopNotify } from "../alertsState.js";
 import { trayActionCopy } from "../platform.js";
 import { appUpdateActionLabel, appUpdateAvailable, appUpdateBusy, appUpdateInstall, appUpdateProgressView, appUpdateScopeProgress, appUpdateStatus } from "../appUpdate.js";
 import { version as packageVersion } from "../../package.json";
@@ -47,6 +48,8 @@ function SettingsModalBody({
   onUpdateReport = null,
 }) {
   const [closeAction, setCloseAction] = useState("ask");
+  // 「桌面通知」开关（融合技术书 r89）：只管窗口不在前台时是否发系统通知，应用内提示不受影响
+  const [desktopNotify, setDesktopNotify] = useState(() => readDesktopNotify());
   const [hideTopPills, setHideTopPills] = useState(() =>
     typeof hideTopPillsProp === "boolean" ? hideTopPillsProp : readHideTopPills()
   );
@@ -356,6 +359,7 @@ function SettingsModalBody({
         ? trayActionCopy().title
         : "每次询问";
   const topPillsSummary = hideTopPills ? "已隐藏状态胶囊" : "显示状态胶囊";
+  const desktopNotifySummary = desktopNotify ? "已开启" : "已关闭";
 
   const content = (
     <div
@@ -700,6 +704,29 @@ function SettingsModalBody({
               </label>
               <div className="settings-box-4" style={{ marginTop: "6px", marginBottom: 0 }}>
                 {hasDesktopSession() ? "不影响常驻急停按钮与新审批弹窗。" : "不影响常驻急停按钮。"}
+              </div>
+            </div>
+          )}
+
+          {/* 桌面通知：窗口不在前台时的系统通知开关，默认开启 */}
+          {!isRemoteMode() && (
+            <div className="ob-fold settings-spacer" id="settings-desktop-notify-section">
+              <FoldHeader variant="section" id="settings-desktop-notify-fold" icon={Bell} title="桌面通知" summary={desktopNotifySummary} defaultOpen={false} />
+              <label className="settings-label">
+                <input
+                  type="checkbox"
+                  id="settings-desktop-notify"
+                  checked={desktopNotify}
+                  onChange={(e) => {
+                    const next = e.target.checked;
+                    setDesktopNotify(next);
+                    writeDesktopNotify(next);
+                  }}
+                />
+                <span>MOSS 窗口不在前台时，用系统通知提醒我</span>
+              </label>
+              <div className="settings-box-4" style={{ marginTop: "6px", marginBottom: 0 }}>
+                只在有请求等待批准、雕刻异常停止或完成、语音服务停止等情况下通知，内容只有类别和数量。通知只用来提醒你回来看，不会替你批准或启停任何东西。
               </div>
             </div>
           )}

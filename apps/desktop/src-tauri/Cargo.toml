@@ -33,6 +33,8 @@ reqwest = { workspace = true, features = ["blocking", "json", "rustls"] }
 tauri = { workspace = true, features = ["tray-icon"] }
 # 导出目录选择与“另存为”框（技术书 §9.7）；Android 本期不做
 tauri-plugin-dialog = "2"
+# 系统通知（融合技术书 r89）：只由 notify.rs 的 `desktop_notify` 在 Rust 侧调用，插件自带的前端命令不授权给任何页面
+tauri-plugin-notification = "2"
 # 语音中心与内置语音宿主编排（零 UI 逻辑下沉到 crates/moss-voice-host）；Android 不编译（A-69）
 moss-voice = { path = "../../../crates/moss-voice" }
 moss-voice-server = { path = "../../../crates/moss-voice-server" }

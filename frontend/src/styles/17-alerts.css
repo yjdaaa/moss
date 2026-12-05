@@ -1,0 +1,87 @@
+/* 全局醒目提示（融合技术书 r89）：右上角叠放，红 = 安全、黄 = 需要处理、绿 = 完成。
+   不用 backdrop-filter（渲染预算），出现动画只动 transform / opacity，减少动效时不播放。
+   z-index 低于审批卡、AI 预览和对话框（110~150），高于右下角浮层（60）；空容器不拦截点击。 */
+.alert-stack {
+  position: fixed;
+  top: calc(var(--ob-top-h, 52px) + 12px);
+  right: 16px;
+  z-index: 70;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: min(360px, calc(100vw - 32px));
+  pointer-events: none;
+}
+.alert-stack > * { pointer-events: auto; }
+.alert-card {
+  display: grid;
+  grid-template-columns: auto 1fr auto;
+  align-items: start;
+  gap: 10px;
+  padding: 10px 10px 10px 12px;
+  border-radius: 12px;
+  border: 1px solid var(--ob-line-3);
+  border-left-width: 4px;
+  background: rgba(14, 14, 22, 0.97);
+  box-shadow: 0 18px 40px -18px rgba(0, 0, 0, 0.8);
+  color: var(--ob-ink);
+  font-size: 13px;
+  animation: alert-in 0.18s var(--ob-ease) both;
+}
+@keyframes alert-in {
+  from { opacity: 0; transform: translateY(-6px); }
+  to { opacity: 1; transform: none; }
+}
+.alert-card[data-severity="safety"] { border-color: var(--ob-red); background: #230b13; }
+.alert-card[data-severity="action"] { border-color: var(--ob-amber); background: #231c08; }
+.alert-card[data-severity="done"] { border-color: var(--ob-green); background: #082017; }
+.alert-card[data-severity="safety"] .alert-icon { color: var(--ob-red-2); }
+.alert-card[data-severity="action"] .alert-icon { color: var(--ob-amber); }
+.alert-card[data-severity="done"] .alert-icon { color: var(--ob-green-2); }
+.alert-icon { margin-top: 1px; flex: none; }
+.alert-body { min-width: 0; }
+.alert-title { font-weight: 600; line-height: 1.35; overflow-wrap: anywhere; }
+.alert-detail { margin-top: 2px; color: var(--ob-ink-2); font-size: 12px; line-height: 1.4; overflow-wrap: anywhere; }
+.alert-actions { display: flex; align-items: center; gap: 6px; }
+.alert-action {
+  padding: 4px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--ob-line-3);
+  background: var(--ob-raise-2);
+  color: var(--ob-ink);
+  font: inherit;
+  font-size: 12px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.alert-action:hover { background: var(--ob-line-2); }
+.alert-close {
+  display: inline-grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--ob-ink-2);
+  cursor: pointer;
+}
+.alert-close:hover { background: var(--ob-raise-2); color: var(--ob-ink); }
+.alert-action:focus-visible,
+.alert-close:focus-visible { outline: 2px solid var(--ob-accent-2); outline-offset: 2px; }
+.alert-more {
+  align-self: flex-end;
+  padding: 4px 10px;
+  border-radius: 8px;
+  background: rgba(14, 14, 22, 0.97);
+  border: 1px solid var(--ob-line-2);
+  color: var(--ob-ink-2);
+  font-size: 12px;
+}
+@media (max-width: 720px) {
+  .alert-stack { right: 8px; width: calc(100vw - 16px); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .alert-card { animation: none; }
+}

@@ -1,0 +1,716 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {
+  DONE_FADE_MS,
+  LOOKUP_MAX_ATTEMPTS,
+  MAX_VISIBLE_ALERTS,
+  PUSH_WATCH_MAX_MS,
+  RESTART_GRACE_MS,
+  SEVERITY,
+  TARGETS,
+  UNEXPECTED_STOP_GRACE_MS,
+  alertJobsFromViews,
+  applyEvents,
+  approvalCountFromSig,
+  classifyWorkflowOutcome,
+  detectAlerts,
+  detectLowDisk,
+  dismissAlert,
+  emptyMemory,
+  emptyStack,
+  expireAlerts,
+  firmwarePushState,
+  hasBusyPreparation,
+  hasOpenPushes,
+  nextExpiry,
+  notifyBody,
+  pendingDeviceIds,
+  pendingJobLookups,
+  planNotifications,
+  readDesktopNotify,
+  visibleAlerts,
+  voiceRunFromSystemInfo,
+  windowInFront,
+  writeDesktopNotify,
+} from "../src/alertsState.js";
+import { jobView } from "../src/jobProgressState.js";
+
+const T0 = 1_000_000;
+
+/** 把一串快照依次喂给检测器并累计到提示栈，返回最终状态，方便按“时间线”写用例。 */
+function runner() {
+  let memory = emptyMemory();
+  let stack = emptyStack();
+  const notifications = [];
+  return {
+    feed(snapshot, now) {
+      const result = detectAlerts(memory, snapshot, now);
+      memory = result.memory;
+      stack = applyEvents(stack, result.events, now);
+      notifications.push(...planNotifications(result.events, { enabled: true, focused: false }));
+      return result.events;
+    },
+    get stack() {
+      return stack;
+    },
+    get memory() {
+      return memory;
+    },
+    dismiss(key) {
+      stack = dismissAlert(stack, key);
+    },
+    expire(now) {
+      stack = expireAlerts(stack, now);
+    },
+    notifications,
+    keys: () => stack.items.map((item) => item.key),
+  };
+}
+
+function memoryStorage(initial = {}) {
+  const data = { ...initial };
+  return {
+    getItem: (key) => (key in data ? data[key] : null),
+    setItem: (key, value) => {
+      data[key] = String(value);
+    },
+    data,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// a. 请求等待批准
+// ---------------------------------------------------------------------------
+
+test("approvalCountFromSig counts ids and treats non-strings as unknown", () => {
+  assert.equal(approvalCountFromSig("a1,a2, a3"), 3);
+  assert.equal(approvalCountFromSig(""), 0);
+  assert.equal(approvalCountFromSig(null), null);
+  assert.equal(approvalCountFromSig(undefined), null);
+});
+
+test("approvals: yellow sticky alert with 去批准, notifies once per new request, clears at zero", () => {
+  const r = runner();
+  r.feed({ approvals: 1 }, T0);
+  const [item] = r.stack.items;
+  assert.equal(item.key, "approvals");
+  assert.equal(item.severity, SEVERITY.ACTION);
+  assert.equal(item.sticky, true);
+  assert.equal(item.actionLabel, "去批准");
+  assert.deepEqual(item.target, TARGETS.approvals);
+  assert.deepEqual(r.notifications.map((n) => [n.category, n.count]), [["approvals", 1]]);
+
+  // 同一数量再喂：不重复通知，不重复弹
+  r.feed({ approvals: 1 }, T0 + 3000);
+  assert.equal(r.stack.items.length, 1);
+  assert.equal(r.notifications.length, 1);
+
+  // 来了第二个请求：数量涨了才再通知，条目仍是一条
+  r.feed({ approvals: 2 }, T0 + 6000);
+  assert.equal(r.stack.items.length, 1);
+  assert.equal(r.stack.items[0].count, 2);
+  assert.match(r.stack.items[0].title, /2 个请求/);
+  assert.deepEqual(r.notifications.map((n) => n.count), [1, 2]);
+
+  // 数量下降（批准了一个）不通知，条件解除后移除
+  r.feed({ approvals: 1 }, T0 + 9000);
+  assert.equal(r.notifications.length, 2);
+  r.feed({ approvals: 0 }, T0 + 12_000);
+  assert.deepEqual(r.keys(), []);
+});
+
+test("approvals: dismissed alert stays dismissed until resolved, but a new request re-pops it", () => {
+  const r = runner();
+  r.feed({ approvals: 1 }, T0);
+  r.dismiss("approvals");
+  assert.deepEqual(r.keys(), []);
+  // 同一批请求继续存在：不再弹
+  r.feed({ approvals: 1 }, T0 + 3000);
+  assert.deepEqual(r.keys(), []);
+  // 又来了一个新请求：重新弹出
+  r.feed({ approvals: 2 }, T0 + 6000);
+  assert.deepEqual(r.keys(), ["approvals"]);
+  // 条件解除后再出现也要弹
+  r.dismiss("approvals");
+  r.feed({ approvals: 0 }, T0 + 9000);
+  r.feed({ approvals: 1 }, T0 + 12_000);
+  assert.deepEqual(r.keys(), ["approvals"]);
+});
+
+test("approvals: unknown count (query failed) changes nothing", () => {
+  const r = runner();
+  r.feed({ approvals: 1 }, T0);
+  r.feed({ approvals: approvalCountFromSig(null) ?? undefined }, T0 + 3000);
+  assert.deepEqual(r.keys(), ["approvals"]);
+  const direct = detectAlerts(emptyMemory(), { approvals: Number.NaN }, T0);
+  assert.deepEqual(direct.events, []);
+});
+
+// ---------------------------------------------------------------------------
+// b / c. 雕刻异常停止与完成
+// ---------------------------------------------------------------------------
+
+test("classifyWorkflowOutcome maps only real backend terminal states", () => {
+  assert.deepEqual(classifyWorkflowOutcome({ status: "completed" }), { outcome: "completed" });
+  assert.deepEqual(classifyWorkflowOutcome({ status: "failed" }), { outcome: "stopped", kind: "failed" });
+  assert.deepEqual(classifyWorkflowOutcome({ status: "cancelled" }), { outcome: "stopped", kind: "cancelled" });
+  assert.deepEqual(classifyWorkflowOutcome({ status: "sending" }), { outcome: "running" });
+  assert.deepEqual(classifyWorkflowOutcome({ status: "weird" }), { outcome: "missing" });
+  assert.deepEqual(classifyWorkflowOutcome(null), { outcome: "missing" });
+});
+
+const runningJob = { jobId: "job-1", workflowId: "wf-1", framing: false, unknown: false };
+
+test("jobs: a job leaving the list is looked up, then completed raises a green fading alert once", () => {
+  const r = runner();
+  r.feed({ jobs: [runningJob] }, T0);
+  assert.deepEqual(r.keys(), []);
+  assert.deepEqual(pendingJobLookups(r.memory), []);
+
+  r.feed({ jobs: [] }, T0 + 3000);
+  assert.deepEqual(pendingJobLookups(r.memory), ["wf-1"]);
+
+  r.feed({ outcomes: [{ workflowId: "wf-1", outcome: "completed" }] }, T0 + 4000);
+  const [item] = r.stack.items;
+  assert.equal(item.key, "job-done:wf-1");
+  assert.equal(item.severity, SEVERITY.DONE);
+  assert.equal(item.sticky, false);
+  assert.equal(item.expiresAt, T0 + 4000 + DONE_FADE_MS);
+  assert.deepEqual(pendingJobLookups(r.memory), []);
+  assert.deepEqual(r.notifications.map((n) => n.category), ["job-done"]);
+
+  // 淡出后同一任务不会再弹
+  r.expire(T0 + 4000 + DONE_FADE_MS);
+  assert.deepEqual(r.keys(), []);
+  r.feed({ outcomes: [{ workflowId: "wf-1", outcome: "completed" }] }, T0 + 20_000);
+  assert.deepEqual(r.keys(), []);
+  assert.equal(r.notifications.length, 1);
+});
+
+test("jobs: failed and cancelled are red sticky alerts; the user can dismiss them and they do not come back", () => {
+  for (const kind of ["failed", "cancelled"]) {
+    const r = runner();
+    r.feed({ jobs: [runningJob] }, T0);
+    r.feed({ jobs: [] }, T0 + 1000);
+    r.feed({ outcomes: [{ workflowId: "wf-1", outcome: "stopped", kind }] }, T0 + 2000);
+    const [item] = r.stack.items;
+    assert.equal(item.key, "job-abnormal:wf-1");
+    assert.equal(item.severity, SEVERITY.SAFETY, kind);
+    assert.equal(item.sticky, true);
+    assert.equal(item.actionLabel, "去查看");
+    assert.deepEqual(r.notifications.map((n) => n.category), ["job-abnormal"]);
+
+    r.dismiss(item.key);
+    r.feed({ jobs: [] }, T0 + 5000);
+    assert.deepEqual(r.keys(), []);
+    assert.equal(r.notifications.length, 1);
+  }
+});
+
+test("jobs: stateUnknown raises a red alert once and resolves when the job disappears without a workflow", () => {
+  const r = runner();
+  const unknown = { jobId: "job-2", workflowId: "", framing: true, unknown: true };
+  r.feed({ jobs: [unknown] }, T0);
+  assert.deepEqual(r.keys(), ["job-abnormal:job-2"]);
+  r.feed({ jobs: [unknown] }, T0 + 3000);
+  assert.equal(r.notifications.length, 1);
+  // 走边框没有 workflow：从列表消失后不查最终状态，提示随之解除
+  r.feed({ jobs: [] }, T0 + 6000);
+  assert.deepEqual(r.keys(), []);
+  assert.deepEqual(pendingJobLookups(r.memory), []);
+});
+
+test("jobs: framing jobs and unresolved lookups never raise alerts", () => {
+  const r = runner();
+  r.feed({ jobs: [{ jobId: "f-1", workflowId: "", framing: true, unknown: false }] }, T0);
+  r.feed({ jobs: [] }, T0 + 1000);
+  assert.deepEqual(r.keys(), []);
+  assert.deepEqual(pendingJobLookups(r.memory), []);
+
+  // 查不到最终状态就不猜：到次数上限后放弃，什么也不弹
+  r.feed({ jobs: [runningJob] }, T0 + 2000);
+  r.feed({ jobs: [] }, T0 + 3000);
+  for (let i = 0; i < LOOKUP_MAX_ATTEMPTS; i += 1) {
+    r.feed({ outcomes: [{ workflowId: "wf-1", outcome: "missing" }] }, T0 + 4000 + i);
+  }
+  assert.deepEqual(pendingJobLookups(r.memory), []);
+  assert.deepEqual(r.keys(), []);
+  assert.equal(r.notifications.length, 0);
+});
+
+test("jobs: a still-running lookup keeps being retried and a later completion still alerts", () => {
+  const r = runner();
+  r.feed({ jobs: [runningJob] }, T0);
+  r.feed({ jobs: [] }, T0 + 1000);
+  r.feed({ outcomes: [{ workflowId: "wf-1", outcome: "running" }] }, T0 + 2000);
+  assert.deepEqual(pendingJobLookups(r.memory), ["wf-1"]);
+  r.feed({ outcomes: [{ workflowId: "wf-1", outcome: "completed" }] }, T0 + 3000);
+  assert.deepEqual(r.keys(), ["job-done:wf-1"]);
+});
+
+test("jobs: a job coming back to the list cancels the pending lookup", () => {
+  const r = runner();
+  r.feed({ jobs: [runningJob] }, T0);
+  r.feed({ jobs: [] }, T0 + 1000);
+  r.feed({ jobs: [runningJob] }, T0 + 2000);
+  assert.deepEqual(pendingJobLookups(r.memory), []);
+});
+
+test("alertJobsFromViews only trusts the backend's explicit unknown state, not missing totals", () => {
+  const unknownView = jobView({ job_id: "j", workflow_id: "w", state: "unknown", lines_sent: 1, total_lines: 10 });
+  const noTotalView = jobView({ job_id: "k", workflow_id: "x", state: "running", lines_sent: 1 });
+  const [a, b] = alertJobsFromViews([unknownView, noTotalView]);
+  assert.equal(a.unknown, true);
+  assert.equal(b.unknown, false);
+  assert.deepEqual(alertJobsFromViews(null), []);
+});
+
+// ---------------------------------------------------------------------------
+// d. 内置语音服务
+// ---------------------------------------------------------------------------
+
+test("voiceRunFromSystemInfo reads builtin running state from device_sessions", () => {
+  assert.equal(voiceRunFromSystemInfo(null), null);
+  assert.deepEqual(voiceRunFromSystemInfo({ mode: "builtin", device_sessions: 0 }), { mode: "builtin", running: true });
+  assert.deepEqual(voiceRunFromSystemInfo({ mode: "builtin", device_sessions: null }), { mode: "builtin", running: false });
+  assert.deepEqual(voiceRunFromSystemInfo({ mode: "official" }), { mode: "official", running: null });
+});
+
+const RUN = { mode: "builtin", running: true };
+const STOPPED = { mode: "builtin", running: false };
+
+function voiceSnap(run, extra = {}) {
+  return { voiceRun: run, voiceSignals: { userStopSeq: 0, lifecycleAt: 0, ...(extra.signals || {}) }, ...(extra.rest || {}) };
+}
+
+test("voice: unexpected stop alerts only after the grace period, then resolves when the service is back", () => {
+  const r = runner();
+  r.feed(voiceSnap(RUN), T0);
+  r.feed(voiceSnap(STOPPED), T0 + 3000);
+  assert.deepEqual(r.keys(), []);
+  r.feed(voiceSnap(STOPPED), T0 + 3000 + UNEXPECTED_STOP_GRACE_MS);
+  const [item] = r.stack.items;
+  assert.equal(item.key, "voice-service");
+  assert.equal(item.severity, SEVERITY.ACTION);
+  assert.equal(item.actionLabel, "去语音中心");
+  assert.deepEqual(item.target, TARGETS.voiceService);
+  assert.deepEqual(r.notifications.map((n) => n.category), ["voice-stopped"]);
+
+  // 持续停着不重复通知
+  r.feed(voiceSnap(STOPPED), T0 + 60_000);
+  assert.equal(r.notifications.length, 1);
+
+  r.feed(voiceSnap(RUN), T0 + 70_000);
+  assert.deepEqual(r.keys(), []);
+});
+
+test("voice: a user-initiated stop never alerts", () => {
+  const r = runner();
+  r.feed(voiceSnap(RUN), T0);
+  // 用户点了停止（信号序号 +1），随后系统信息才显示服务不在运行
+  r.feed(voiceSnap(STOPPED, { signals: { userStopSeq: 1, lifecycleAt: T0 + 1000 } }), T0 + 3000);
+  r.feed(voiceSnap(STOPPED, { signals: { userStopSeq: 1, lifecycleAt: T0 + 1000 } }), T0 + 10 * 60_000);
+  assert.deepEqual(r.keys(), []);
+  assert.equal(r.notifications.length, 0);
+});
+
+test("voice: stop signal arriving before the stopped snapshot still counts as user stop", () => {
+  const r = runner();
+  r.feed(voiceSnap(RUN), T0);
+  // 先还看到“在运行”（旧快照），信号已经 +1；之后才看到停止
+  r.feed(voiceSnap(RUN, { signals: { userStopSeq: 1 } }), T0 + 1000);
+  r.feed(voiceSnap(STOPPED, { signals: { userStopSeq: 1 } }), T0 + 4000);
+  r.feed(voiceSnap(STOPPED, { signals: { userStopSeq: 1 } }), T0 + 5 * 60_000);
+  assert.deepEqual(r.keys(), []);
+});
+
+test("voice: after the user restarts, a slow restart inside the restart grace does not alert", () => {
+  const r = runner();
+  r.feed(voiceSnap(RUN), T0);
+  const lifecycleAt = T0 + 1000;
+  r.feed(voiceSnap(STOPPED, { signals: { lifecycleAt } }), T0 + 2000);
+  r.feed(voiceSnap(STOPPED, { signals: { lifecycleAt } }), lifecycleAt + RESTART_GRACE_MS - 1000);
+  assert.deepEqual(r.keys(), []);
+  // 宽限过去仍没起来才算意外
+  r.feed(voiceSnap(STOPPED, { signals: { lifecycleAt } }), lifecycleAt + RESTART_GRACE_MS + 1);
+  assert.deepEqual(r.keys(), ["voice-service"]);
+});
+
+test("voice: a second unexpected stop after a user stop and restart alerts again", () => {
+  const r = runner();
+  r.feed(voiceSnap(RUN), T0);
+  r.feed(voiceSnap(STOPPED, { signals: { userStopSeq: 1, lifecycleAt: T0 } }), T0 + 2000);
+  r.feed(voiceSnap(RUN, { signals: { userStopSeq: 1, lifecycleAt: T0 } }), T0 + 100_000);
+  r.feed(voiceSnap(STOPPED, { signals: { userStopSeq: 1, lifecycleAt: T0 } }), T0 + 200_000);
+  r.feed(voiceSnap(STOPPED, { signals: { userStopSeq: 1, lifecycleAt: T0 } }), T0 + 200_000 + UNEXPECTED_STOP_GRACE_MS);
+  assert.deepEqual(r.keys(), ["voice-service"]);
+});
+
+test("voice: never ran this session and last_error recorded means start failed", () => {
+  const r = runner();
+  // 还不知道有没有错误：需要去读一次内置语音状态
+  r.feed(voiceSnap(STOPPED), T0);
+  r.feed(voiceSnap(STOPPED), T0 + UNEXPECTED_STOP_GRACE_MS + 1);
+  assert.equal(r.memory.voice.needStatus, true);
+  assert.deepEqual(r.keys(), []);
+
+  // 读到了状态，没有错误：继续等，不弹
+  r.feed({ ...voiceSnap(STOPPED), builtin: { last_error: "" } }, T0 + UNEXPECTED_STOP_GRACE_MS + 2000);
+  assert.deepEqual(r.keys(), []);
+  assert.equal(r.memory.voice.needStatus, false);
+
+  // 有错误：启动失败，只弹一次
+  const withError = { ...voiceSnap(STOPPED), builtin: { last_error: "端口被占用" } };
+  r.feed(withError, T0 + 40_000);
+  const [item] = r.stack.items;
+  assert.equal(item.key, "voice-service");
+  assert.equal(item.title, "内置语音服务启动失败");
+  assert.deepEqual(r.notifications.map((n) => n.category), ["voice-start-failed"]);
+  r.feed(withError, T0 + 50_000);
+  assert.equal(r.notifications.length, 1);
+});
+
+test("voice: non-builtin modes are ignored and clear an old alert", () => {
+  const r = runner();
+  r.feed(voiceSnap(RUN), T0);
+  r.feed(voiceSnap(STOPPED), T0 + 1000);
+  r.feed(voiceSnap(STOPPED), T0 + 1000 + UNEXPECTED_STOP_GRACE_MS);
+  assert.deepEqual(r.keys(), ["voice-service"]);
+  r.feed(voiceSnap({ mode: "official", running: null }), T0 + 100_000);
+  assert.deepEqual(r.keys(), []);
+});
+
+// ---------------------------------------------------------------------------
+// e. 长时间准备
+// ---------------------------------------------------------------------------
+
+test("preparations: clone done is green, clone failed is yellow, both go to the managed-clone group", () => {
+  const r = runner();
+  r.feed({ cloneEvents: [{ outcome: "done" }] }, T0);
+  r.feed({ cloneEvents: [{ outcome: "failed" }] }, T0 + 1000);
+  const [failed, done] = r.stack.items; // 黄色排在绿色前面
+  assert.equal(failed.severity, SEVERITY.ACTION);
+  assert.equal(failed.sticky, true);
+  assert.equal(done.severity, SEVERITY.DONE);
+  assert.equal(done.sticky, false);
+  assert.deepEqual(done.target, TARGETS.voiceClone);
+  assert.deepEqual(r.notifications.map((n) => n.category), ["prep-done", "prep-failed"]);
+  // 取消不会走到这里（voiceApi 不发信号）；没有 outcome 的事件被忽略
+  const none = detectAlerts(emptyMemory(), { cloneEvents: [{ outcome: "cancelled" }] }, T0);
+  assert.deepEqual(none.events, []);
+});
+
+function modelStatus(models, laya) {
+  return { local: { models, laya_setup: laya ? { state: laya } : undefined } };
+}
+
+test("preparations: model download alerts only on the busy to finished edge, never for cancel or pre-existing models", () => {
+  const r = runner();
+  // 一开始就装好的模型不提示
+  r.feed({ builtin: modelStatus([{ id: "m1", label: "模型一", installed: true, progress: { state: "idle" } }]) }, T0);
+  assert.deepEqual(r.keys(), []);
+
+  r.feed({ builtin: modelStatus([{ id: "m2", label: "模型二", installed: false, progress: { state: "downloading" } }]) }, T0 + 1000);
+  assert.equal(hasBusyPreparation(modelStatus([{ id: "m2", progress: { state: "downloading" } }])), true);
+  assert.deepEqual(r.keys(), []);
+
+  r.feed({ builtin: modelStatus([{ id: "m2", label: "模型二", installed: true, progress: { state: "idle" } }]) }, T0 + 2000);
+  const [done] = r.stack.items;
+  assert.equal(done.severity, SEVERITY.DONE);
+  assert.equal(done.title, "本地模型已下载完成");
+  assert.deepEqual(done.target, TARGETS.voiceModels);
+
+  // 同一状态再喂：不重复
+  r.feed({ builtin: modelStatus([{ id: "m2", label: "模型二", installed: true, progress: { state: "idle" } }]) }, T0 + 3000);
+  assert.equal(r.notifications.length, 1);
+
+  // 取消不提示
+  const c = runner();
+  c.feed({ builtin: modelStatus([{ id: "m3", installed: false, progress: { state: "downloading" } }]) }, T0);
+  c.feed({ builtin: modelStatus([{ id: "m3", installed: false, progress: { state: "cancelled" } }]) }, T0 + 1000);
+  assert.deepEqual(c.keys(), []);
+  assert.equal(c.notifications.length, 0);
+
+  // 失败：黄色粘住
+  const f = runner();
+  f.feed({ builtin: modelStatus([{ id: "m4", installed: false, progress: { state: "verifying" } }]) }, T0);
+  f.feed({ builtin: modelStatus([{ id: "m4", installed: false, progress: { state: "failed" } }]) }, T0 + 1000);
+  assert.equal(f.stack.items[0].severity, SEVERITY.ACTION);
+  assert.deepEqual(f.notifications.map((n) => n.category), ["prep-failed"]);
+});
+
+test("preparations: Laya runtime setup alerts when running ends in done or failed", () => {
+  const done = runner();
+  done.feed({ builtin: modelStatus([], "running") }, T0);
+  assert.equal(hasBusyPreparation(modelStatus([], "running")), true);
+  done.feed({ builtin: modelStatus([], "done") }, T0 + 1000);
+  assert.equal(done.stack.items[0].severity, SEVERITY.DONE);
+  done.feed({ builtin: modelStatus([], "done") }, T0 + 2000);
+  assert.equal(done.notifications.length, 1);
+
+  const failed = runner();
+  failed.feed({ builtin: modelStatus([], "running") }, T0);
+  failed.feed({ builtin: modelStatus([], "failed") }, T0 + 1000);
+  assert.equal(failed.stack.items[0].severity, SEVERITY.ACTION);
+
+  // 本来就是 done（不是这次会话里看到它在跑）不提示
+  const old = runner();
+  old.feed({ builtin: modelStatus([], "done") }, T0);
+  assert.deepEqual(old.keys(), []);
+});
+
+// ---------------------------------------------------------------------------
+// f. 新设备请求接入：只发系统通知，不弹应用内提示
+// ---------------------------------------------------------------------------
+
+test("device access: notification only, once per new pending device, no in-app alert", () => {
+  const status = (ids) => ({ devices: ids.map((id) => ({ device_id: id, status: "pending" })) });
+  assert.deepEqual(pendingDeviceIds({ devices: [{ device_id: "a" }, { device_id: "b", status: "allowed" }] }), ["a"]);
+  assert.equal(pendingDeviceIds({}), null);
+
+  const r = runner();
+  r.feed({ builtin: status(["d1"]) }, T0);
+  assert.deepEqual(r.keys(), []);
+  assert.deepEqual(r.notifications.map((n) => [n.category, n.count]), [["device-access", 1]]);
+
+  r.feed({ builtin: status(["d1"]) }, T0 + 3000);
+  assert.equal(r.notifications.length, 1);
+
+  r.feed({ builtin: status(["d1", "d2", "d3"]) }, T0 + 6000);
+  assert.deepEqual(r.notifications.map((n) => n.count), [1, 2]);
+
+  // 允许或拒绝后又来一台新的，还会再通知
+  r.feed({ builtin: status([]) }, T0 + 9000);
+  r.feed({ builtin: status(["d1"]) }, T0 + 12_000);
+  assert.equal(r.notifications.length, 3);
+});
+
+// ---------------------------------------------------------------------------
+// g. 磁盘不足
+// ---------------------------------------------------------------------------
+
+test("low disk: yellow alert once per occurrence with 去清理, resolves and re-alerts on a new occurrence", () => {
+  const r = runner();
+  r.feed({ builtin: { process_trace_low_disk: false } }, T0);
+  assert.deepEqual(r.keys(), []);
+  r.feed({ builtin: { process_trace_low_disk: true } }, T0 + 1000);
+  const [item] = r.stack.items;
+  assert.equal(item.key, "low-disk");
+  assert.equal(item.actionLabel, "去清理");
+  assert.deepEqual(item.target, TARGETS.voiceRecords);
+  assert.equal(item.target.target, "voice-live-debug");
+
+  r.feed({ builtin: { process_trace_low_disk: true } }, T0 + 4000);
+  assert.equal(r.notifications.length, 1);
+
+  r.feed({ builtin: { process_trace_low_disk: false } }, T0 + 7000);
+  assert.deepEqual(r.keys(), []);
+  r.feed({ builtin: { process_trace_low_disk: true } }, T0 + 10_000);
+  assert.deepEqual(r.keys(), ["low-disk"]);
+  assert.equal(r.notifications.length, 2);
+
+  // 字段缺失（旧后端）不当成“空间恢复”也不当成“不足”
+  assert.deepEqual(detectLowDisk(emptyMemory(), undefined, T0), []);
+});
+
+// ---------------------------------------------------------------------------
+// h. 固件 / 唤醒词推送
+// ---------------------------------------------------------------------------
+
+const NOW_SEC = 10_000;
+
+test("firmwarePushState separates reported, still-open, lapsed and ignored offers", () => {
+  assert.equal(firmwarePushState({ device_report_status: "reported", expires_at: 0 }, NOW_SEC), "reported");
+  assert.equal(firmwarePushState({ expires_at: NOW_SEC + 60 }, NOW_SEC), "open");
+  assert.equal(firmwarePushState({ expires_at: NOW_SEC - 1, download_status: "downloading" }, NOW_SEC), "lapsed");
+  assert.equal(firmwarePushState({ expires_at: NOW_SEC - 1, download_status: "never" }, NOW_SEC), "ignored");
+});
+
+test("firmware push: reports a result only for offers seen waiting this session", () => {
+  const r = runner();
+  // 旧账：一开始就已经上报 / 已过期的记录不提示
+  r.feed({ firmware: [{ delivery_id: "old", device_report_status: "reported", expires_at: 0 }], nowSec: NOW_SEC }, T0);
+  assert.deepEqual(r.keys(), []);
+  assert.equal(hasOpenPushes(r.memory), false);
+
+  r.feed({ firmware: [{ delivery_id: "f1", expires_at: NOW_SEC + 600 }], nowSec: NOW_SEC }, T0 + 1000);
+  assert.equal(hasOpenPushes(r.memory), true);
+  assert.deepEqual(r.keys(), []);
+
+  r.feed({ firmware: [{ delivery_id: "f1", device_report_status: "reported", expires_at: NOW_SEC + 600 }], nowSec: NOW_SEC + 5 }, T0 + 2000);
+  assert.equal(r.stack.items[0].severity, SEVERITY.DONE);
+  assert.deepEqual(r.notifications.map((n) => n.category), ["push-done"]);
+  assert.equal(hasOpenPushes(r.memory), false);
+
+  r.feed({ firmware: [{ delivery_id: "f1", device_report_status: "reported", expires_at: NOW_SEC + 600 }], nowSec: NOW_SEC + 10 }, T0 + 3000);
+  assert.equal(r.notifications.length, 1);
+});
+
+test("firmware push: an offer that was downloading but never reported becomes a yellow alert; never-started is ignored", () => {
+  const lapsed = runner();
+  lapsed.feed({ firmware: [{ delivery_id: "f2", expires_at: NOW_SEC + 10, download_status: "downloading" }], nowSec: NOW_SEC }, T0);
+  lapsed.feed({ firmware: [{ delivery_id: "f2", expires_at: NOW_SEC + 10, download_status: "downloading" }], nowSec: NOW_SEC + 20 }, T0 + 1000);
+  assert.equal(lapsed.stack.items[0].severity, SEVERITY.ACTION);
+  assert.deepEqual(lapsed.notifications.map((n) => n.category), ["push-failed"]);
+
+  const ignored = runner();
+  ignored.feed({ firmware: [{ delivery_id: "f3", expires_at: NOW_SEC + 10 }], nowSec: NOW_SEC }, T0);
+  ignored.feed({ firmware: [{ delivery_id: "f3", expires_at: NOW_SEC + 10, download_status: "never" }], nowSec: NOW_SEC + 20 }, T0 + 1000);
+  assert.deepEqual(ignored.keys(), []);
+  assert.equal(ignored.notifications.length, 0);
+});
+
+test("wake-word push: results come from screen_pack_state only for devices pushed this session", () => {
+  const r = runner();
+  // 没推过的设备，状态变化不提示
+  r.feed({ wake: [{ device_id: "d9", screen_pack_state: "ready" }] }, T0);
+  assert.deepEqual(r.keys(), []);
+
+  r.feed({ wakePushed: ["d1", "d2"] }, T0 + 1000);
+  assert.equal(hasOpenPushes(r.memory), true);
+  r.feed({ wake: [{ device_id: "d1", screen_pack_state: "pending_download" }, { device_id: "d2", screen_pack_state: "pending_download" }] }, T0 + 2000);
+  assert.deepEqual(r.keys(), []);
+
+  r.feed({ wake: [{ device_id: "d1", screen_pack_state: "ready" }, { device_id: "d2", screen_pack_state: "download_expired" }] }, T0 + 3000);
+  assert.deepEqual(r.notifications.map((n) => n.category).sort(), ["push-done", "push-failed"]);
+  assert.equal(hasOpenPushes(r.memory), false);
+
+  r.feed({ wake: [{ device_id: "d1", screen_pack_state: "ready" }] }, T0 + 4000);
+  assert.equal(r.notifications.length, 2);
+});
+
+test("wake-word push: a pushed device that never shows up is dropped after the watch window", () => {
+  const r = runner();
+  r.feed({ wakePushed: ["ghost"] }, T0);
+  r.feed({ wake: [] }, T0 + 1000);
+  assert.equal(hasOpenPushes(r.memory), true);
+  r.feed({ wake: [] }, T0 + PUSH_WATCH_MAX_MS + 1000);
+  assert.equal(hasOpenPushes(r.memory), false);
+  assert.deepEqual(r.keys(), []);
+});
+
+// ---------------------------------------------------------------------------
+// 提示栈
+// ---------------------------------------------------------------------------
+
+test("stack: severity ordering, red first, then yellow, then green", () => {
+  const r = runner();
+  r.feed({ approvals: 1 }, T0);
+  r.feed({ cloneEvents: [{ outcome: "done" }] }, T0 + 1);
+  r.feed({ jobs: [{ jobId: "j", workflowId: "", framing: true, unknown: true }] }, T0 + 2);
+  assert.deepEqual(r.stack.items.map((item) => item.severity), [SEVERITY.SAFETY, SEVERITY.ACTION, SEVERITY.DONE]);
+});
+
+test("stack: done alerts fade at their expiry and nextExpiry points at the earliest one", () => {
+  const r = runner();
+  r.feed({ cloneEvents: [{ outcome: "done" }] }, T0);
+  r.feed({ cloneEvents: [{ outcome: "done" }] }, T0 + 2000);
+  assert.equal(nextExpiry(r.stack), T0 + DONE_FADE_MS);
+  r.expire(T0 + DONE_FADE_MS);
+  assert.equal(r.stack.items.length, 1);
+  r.expire(T0 + 2000 + DONE_FADE_MS);
+  assert.equal(r.stack.items.length, 0);
+  assert.equal(nextExpiry(r.stack), null);
+});
+
+test("stack: sticky alerts never fade by themselves", () => {
+  const r = runner();
+  r.feed({ approvals: 1 }, T0);
+  r.expire(T0 + 24 * 3600 * 1000);
+  assert.deepEqual(r.keys(), ["approvals"]);
+  assert.equal(nextExpiry(r.stack), null);
+});
+
+test("visibleAlerts hides keys owned by another open UI and folds the overflow", () => {
+  let stack = emptyStack();
+  const events = [];
+  for (let i = 0; i < MAX_VISIBLE_ALERTS + 2; i += 1) {
+    events.push({
+      type: "raise",
+      alert: { key: `k${i}`, category: "x", severity: SEVERITY.ACTION, sticky: true, title: `t${i}`, raisedAt: T0 + i },
+      notify: null,
+      reopen: false,
+    });
+  }
+  stack = applyEvents(stack, events, T0);
+  const view = visibleAlerts(stack);
+  assert.equal(view.shown.length, MAX_VISIBLE_ALERTS);
+  assert.equal(view.more, 2);
+
+  const hidden = visibleAlerts(stack, { hideKeys: ["k0", "k1"] });
+  assert.equal(hidden.more, 0);
+  assert.equal(hidden.shown.length, MAX_VISIBLE_ALERTS);
+});
+
+test("detectAlerts does not mutate the memory it is given", () => {
+  const memory = emptyMemory();
+  const frozen = JSON.stringify(memory);
+  detectAlerts(memory, { approvals: 3, jobs: [runningJob] }, T0);
+  assert.equal(JSON.stringify(memory), frozen);
+});
+
+// ---------------------------------------------------------------------------
+// 系统通知计划与偏好
+// ---------------------------------------------------------------------------
+
+test("planNotifications: nothing when the toggle is off or the window is in front", () => {
+  const { events } = detectAlerts(emptyMemory(), { approvals: 2 }, T0);
+  assert.equal(planNotifications(events, { enabled: false, focused: false }).length, 0);
+  assert.equal(planNotifications(events, { enabled: true, focused: true }).length, 0);
+  assert.deepEqual(
+    planNotifications(events, { enabled: true, focused: false }).map((n) => [n.category, n.count]),
+    [["approvals", 2]],
+  );
+});
+
+test("planNotifications: merges the same category in one batch and carries only category, count and target", () => {
+  const events = [
+    { type: "raise", notify: { category: "device-access", count: 1, target: TARGETS.voiceDevices } },
+    { type: "raise", notify: { category: "device-access", count: 3, target: TARGETS.voiceDevices } },
+    { type: "resolve", key: "x" },
+  ];
+  const plan = planNotifications(events);
+  assert.equal(plan.length, 1);
+  assert.deepEqual(Object.keys(plan[0]).sort(), ["category", "count", "target"]);
+  assert.equal(plan[0].count, 3);
+});
+
+test("notification text carries only the category and a count, never content", () => {
+  assert.equal(notifyBody("approvals", 3), "有 3 个请求等待批准");
+  assert.equal(notifyBody("device-access", 0), "有 1 台新设备请求接入");
+  assert.equal(notifyBody("approvals", 5000), "有 99 个请求等待批准");
+  assert.equal(notifyBody("not-a-category"), "");
+  // 每一类通知文字都是短而固定的
+  for (const category of ["job-abnormal", "job-done", "voice-stopped", "voice-start-failed", "prep-done", "prep-failed", "low-disk", "push-done", "push-failed"]) {
+    const body = notifyBody(category);
+    assert.ok(body.length > 0 && body.length <= 24, `${category}: ${body}`);
+  }
+});
+
+test("desktop notification preference defaults on and persists", () => {
+  assert.equal(readDesktopNotify(memoryStorage()), true);
+  const storage = memoryStorage();
+  writeDesktopNotify(false, storage);
+  assert.equal(storage.data.moss_desktop_notify, "0");
+  assert.equal(readDesktopNotify(storage), false);
+  writeDesktopNotify(true, storage);
+  assert.equal(readDesktopNotify(storage), true);
+  // 存储读不出来时按默认开启
+  const broken = {
+    getItem() {
+      throw new Error("denied");
+    },
+    setItem() {
+      throw new Error("denied");
+    },
+  };
+  assert.equal(readDesktopNotify(broken), true);
+  assert.doesNotThrow(() => writeDesktopNotify(false, broken));
+});
+
+test("windowInFront needs both visibility and focus, and defaults to in front when unknown", () => {
+  assert.equal(windowInFront({ visibilityState: "visible", hasFocus: () => true }), true);
+  assert.equal(windowInFront({ visibilityState: "hidden", hasFocus: () => true }), false);
+  assert.equal(windowInFront({ visibilityState: "visible", hasFocus: () => false }), false);
+  assert.equal(windowInFront(null), true);
+});
