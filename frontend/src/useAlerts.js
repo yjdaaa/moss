@@ -277,23 +277,6 @@ export function useAlerts({ voiceEnabled = false, approvalSig = null, jobViews =
     return () => clearInterval(timer);
   }, [process]);
 
-  // 启动时读一次固件推送记录（只读数据库），把上次留下的“还在等”的推送接着盯
-  useEffect(() => {
-    if (!voiceEnabled) return undefined;
-    let cancelled = false;
-    voiceApi
-      .firmwareStatus()
-      .then((firmware) => {
-        if (!cancelled && firmware && Array.isArray(firmware.records)) {
-          process({ firmware: firmware.records, nowSec: Number(firmware.now) || Date.now() / 1000 });
-        }
-      })
-      .catch(() => {});
-    return () => {
-      cancelled = true;
-    };
-  }, [voiceEnabled, process]);
-
   // ---- 点系统通知后的导航 ----
   useEffect(
     () =>
