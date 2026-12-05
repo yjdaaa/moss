@@ -1,0 +1,1534 @@
+//! 受管 GPT-SoVITS（内置语音技术书 n214）：固定上游提交的源码、MOSS 自带依赖锁的私有 Python、
+//! 逐文件核对的权重，以及只暴露合成接口的本机桥接进程。
+//!
+//! 与受管 IndexTTS 的区别：
+//! - 源码不下整包压缩包（GitHub 归档接口会中途断流且不能续传），按 `source-manifest.json` 逐文件从
+//!   `raw.githubusercontent.com` 固定提交下载，每个文件核对大小与 SHA-256；
+//! - 上游没有锁文件，依赖由 `assets/gpt_sovits/pyproject.toml` + `uv.lock` 固定，按显卡判定选 `cpu` / `cu128`；
+//! - 权重、G2PW、NLTK、OpenJTalk 词典与语种检测模型都在准备阶段下载并校验，首次运行不再联网；
+//! - 不运行上游 `api_v2.py`，由 `scripts/voice-bridge/gpt_sovits_server.py` 提供唯一的 `POST /tts`。
+
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    process::{Child, Command, Stdio},
+    sync::{
+        Mutex, OnceLock,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+    },
+    time::{Duration, Instant},
+};
+
+use serde::{Deserialize, Serialize};
+
+use crate::{
+    laya_env::run_python_command,
+    local_models::safe_relative,
+    managed_clone::{
+        NvidiaGpu, WorkerFiles, log_tail, probe_nvidia, stage_with_line, weights_progress_text,
+    },
+    managed_python::{self, DownloadMirrors},
+    onejev,
+    resumable_download::{downloaded_bytes, fetch_resumable},
+};
+
+const GIB: u64 = 1 << 30;
+pub const COMMIT: &str = "6d51ffceafbf240145619af4c92408a6e54b7924";
+const SOURCE_MANIFEST: &str = include_str!("../assets/gpt_sovits/source-manifest.json");
+const PYPROJECT: &str = include_str!("../assets/gpt_sovits/pyproject.toml");
+const UV_LOCK: &str = include_str!("../assets/gpt_sovits/uv.lock");
+const BRIDGE: &[u8] = include_bytes!("../../../scripts/voice-bridge/gpt_sovits_server.py");
+/// 桥接程序与源码清单、依赖锁任一变化都要求重新准备。
+const BRIDGE_REVISION: u32 = 1;
+
+const HF_PRETRAINED_REPO: &str = "lj1995/GPT-SoVITS";
+const HF_PRETRAINED_REVISION: &str = "8f8857563c040d542de108a2c18b0425abd6c9c5";
+const HF_ASSETS_REPO: &str = "XXXXRT/GPT-SoVITS-Pretrained";
+const HF_ASSETS_REVISION: &str = "0c47645e02a7bc3688d7b263b0042c81e3cd82cd";
+const MODELSCOPE_ASSETS: &str =
+    "https://www.modelscope.cn/models/XXXXRT/GPT-SoVITS-Pretrained/resolve/master";
+
+/// 国内网络下换用的 PyPI / PyTorch 镜像前缀（路径结构与官方一致；轮子的 SHA-256 仍由 `uv.lock` 固定）。
+const PYPI_FILES: &str = "https://files.pythonhosted.org/packages/";
+const PYPI_FILES_MIRROR: &str = "https://pypi.tuna.tsinghua.edu.cn/packages/";
+const PYPI_SIMPLE: &str = "https://pypi.org/simple";
+const PYPI_SIMPLE_MIRROR: &str = "https://pypi.tuna.tsinghua.edu.cn/simple";
+const TORCH_FILES: &str = "https://download-r2.pytorch.org/whl/";
+const TORCH_FILES_MIRROR: &str = "https://mirrors.nju.edu.cn/pytorch/whl/";
+
+// 磁盘与内存估算（2026-12-05 在 Apple 芯片 macOS 上用 CPU 版实测：安装目录合计 3.7 GB，其中 Python 环境 1.5 GB；
+// 就绪后常驻内存 4.8 GiB、合成后 5.1 GiB）。CUDA 版环境没有实测，按锁文件里 PyTorch 与 NVIDIA 运行库轮子的大小估算。
+const SOURCE_BYTES: u64 = 20_000_000;
+/// 环境目录占用加安装过程中轮子缓存与压缩包的临时占用。
+const ENV_BYTES_CPU: u64 = 2 * GIB;
+const ENV_BYTES_CUDA: u64 = 10 * GIB;
+/// 安装后占用的盘上空间之外再留的工作余量。
+const DISK_HEADROOM: u64 = GIB;
+/// 就绪后 v2ProPlus 的常驻内存实测约 5.1 GiB，v5 多一个声码器与更大的声学模型，按 +1 GiB 估算；各留约 1 GiB 余量。
+const RAM_NEED_V2: u64 = 6 * GIB;
+const RAM_NEED_V5: u64 = 7 * GIB;
+const LOAD_TIMEOUT: Duration = Duration::from_secs(900);
+/// CUDA 空闲显存下限估算（MiB）：fp16 权重加激活与 CUDA 上下文，v5 的声学模型更大。
+const GPU_NEED_MIB_V2: u64 = 2800;
+const GPU_NEED_MIB_V5: u64 = 3800;
+/// 上游以 4 GB（含 0.4 余量）为 GPU 可用下限。
+const GPU_MIN_TOTAL_MIB: u64 = 3600;
+
+/// 内置参考示例在桥接程序里的文件名（没有保存过用户参考录音时使用）。
+pub const SAMPLE_VOICE: &str = "moss_sample.wav";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum GptSovitsVariant {
+    /// v2ProPlus：默认，权重约 2 GB，参考录音可不带原话，CPU 可用。
+    #[serde(rename = "gpt_sovits")]
+    V2ProPlus,
+    /// v5：音色更像、48 kHz，参考录音必须 3～10 秒并带原话，权重只在 Hugging Face。
+    #[serde(rename = "gpt_sovits_v5")]
+    V5,
+}
+
+impl GptSovitsVariant {
+    pub const ALL: [Self; 2] = [Self::V2ProPlus, Self::V5];
+
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::V2ProPlus => "gpt_sovits",
+            Self::V5 => "gpt_sovits_v5",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::V2ProPlus => "GPT-SoVITS v2ProPlus",
+            Self::V5 => "GPT-SoVITS v5",
+        }
+    }
+
+    fn bridge_version(self) -> &'static str {
+        match self {
+            Self::V2ProPlus => "v2ProPlus",
+            Self::V5 => "v5turbo",
+        }
+    }
+
+    /// v5 的声学模型要求参考录音必须有原话。
+    pub fn needs_prompt_text(self) -> bool {
+        matches!(self, Self::V5)
+    }
+
+    fn gpu_need_mib(self) -> u64 {
+        match self {
+            Self::V2ProPlus => GPU_NEED_MIB_V2,
+            Self::V5 => GPU_NEED_MIB_V5,
+        }
+    }
+
+    /// 内存下限估算（字节）：就绪后的常驻内存加余量。
+    pub fn ram_need(self) -> u64 {
+        match self {
+            Self::V2ProPlus => RAM_NEED_V2,
+            Self::V5 => RAM_NEED_V5,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Backend {
+    Cpu,
+    Cuda,
+}
+
+impl Backend {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Cpu => "cpu",
+            Self::Cuda => "cuda",
+        }
+    }
+
+    fn uv_extra(self) -> &'static str {
+        match self {
+            Self::Cpu => "cpu",
+            Self::Cuda => "cu128",
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 校验表
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Host {
+    /// `lj1995/GPT-SoVITS` 的 `pretrained_models/<rel>`，ModelScope 的 `XXXXRT/GPT-SoVITS-Pretrained` 有同名同哈希文件。
+    Pretrained,
+    /// 只在 Hugging Face（v5 权重在 ModelScope 上没有）。
+    PretrainedHfOnly,
+    /// `XXXXRT/GPT-SoVITS-Pretrained` 仓库根目录的压缩包。
+    AssetArchive,
+    /// `XXXXRT/GPT-SoVITS-Pretrained` 的 `pretrained_models/<rel>`。
+    AssetPretrained,
+}
+
+struct Weight {
+    /// 相对 `pretrained_models/`（Pretrained 系列）或仓库根（压缩包）的路径。
+    rel: &'static str,
+    size: u64,
+    sha256: &'static str,
+    host: Host,
+}
+
+const fn weight(rel: &'static str, size: u64, sha256: &'static str, host: Host) -> Weight {
+    Weight {
+        rel,
+        size,
+        sha256,
+        host,
+    }
+}
+
+const SHARED_WEIGHTS: &[Weight] = &[
+    weight(
+        "chinese-hubert-base/config.json",
+        1_449,
+        "c3e5060a1277e0f078cc6be9da4528a605dba6ece93018981fe2c820e5c7b103",
+        Host::Pretrained,
+    ),
+    weight(
+        "chinese-hubert-base/preprocessor_config.json",
+        212,
+        "dcd684124d06722947939d41ea6ae58dbf10968c60a11a29f23ddc602c64a29b",
+        Host::Pretrained,
+    ),
+    weight(
+        "chinese-hubert-base/pytorch_model.bin",
+        188_811_417,
+        "24164f129c66499d1346e2aa55f183250c223161ec2770c0da3d3b08cf432d3c",
+        Host::Pretrained,
+    ),
+    weight(
+        "chinese-roberta-wwm-ext-large/config.json",
+        963,
+        "3d57de2fd7e80d0e5c8ff194f0bbb6baa10df7e43fc262a0cc71298a78b0a3e5",
+        Host::Pretrained,
+    ),
+    weight(
+        "chinese-roberta-wwm-ext-large/pytorch_model.bin",
+        651_225_145,
+        "e53a693acc59ace251d143d068096ae0d7b79e4b1b503fa84c9dcf576448c1d8",
+        Host::Pretrained,
+    ),
+    weight(
+        "chinese-roberta-wwm-ext-large/tokenizer.json",
+        268_962,
+        "173796956820ea27bd14f76bf28162607ff4254807e2948253eb5b46f5bb643b",
+        Host::Pretrained,
+    ),
+    weight(
+        "s1v3.ckpt",
+        155_284_856,
+        "87133414860ea14ff6620c483a3db5ed07b44be42e2c3fcdad65523a729a745a",
+        Host::Pretrained,
+    ),
+    weight(
+        "fast_langdetect/lid.176.bin",
+        131_266_198,
+        "7e69ec5451bc261cc7844e49e4792a85d7f09c06789ec800fc4a44aec362764e",
+        Host::AssetPretrained,
+    ),
+    weight(
+        "G2PWModel.zip",
+        588_856_634,
+        "46292be0374a49308069233cd5c147ae4c41806558e4781a2467a31a4d8099da",
+        Host::AssetArchive,
+    ),
+    weight(
+        "nltk_data.zip",
+        9_924_448,
+        "eb3ec26ace3f9ccbb08a6d333e26f0941c47e230ece0717dc992bdb7e99808dd",
+        Host::AssetArchive,
+    ),
+    weight(
+        "open_jtalk_dic_utf_8-1.11.tar.gz",
+        23_646_843,
+        "fe6ba0e43542cef98339abdffd903e062008ea170b04e7e2a35da805902f382a",
+        Host::AssetArchive,
+    ),
+];
+
+const V2_WEIGHTS: &[Weight] = &[
+    weight(
+        "v2Pro/s2Gv2ProPlus.pth",
+        200_125_741,
+        "d42a22bbbf65fb2bbdd45ad6a66841156977db45c7aabe0a6992ff378d9c7d3b",
+        Host::Pretrained,
+    ),
+    weight(
+        "sv/pretrained_eres2netv2w24s4ep4.ckpt",
+        107_528_697,
+        "4f5a0bf73c61eb41b174e1bb54e7ee3c83233892be8e0af1f187024e8e581a35",
+        Host::Pretrained,
+    ),
+];
+
+const V5_WEIGHTS: &[Weight] = &[
+    weight(
+        "gsv-v5-pretrained/s2Gv5turbo.pth",
+        766_406_144,
+        "287b32a06b7d486f5303ec520468b0728fb01aac8b0f5d86fd5455c9a1d3e022",
+        Host::PretrainedHfOnly,
+    ),
+    weight(
+        "gsv-v5-pretrained/vocoder.pth",
+        57_761_163,
+        "b7543c83222aa2105bb4efb56845086bc5f2eeba61243d723ffa062052b3221f",
+        Host::PretrainedHfOnly,
+    ),
+];
+
+fn weights_of(variant: GptSovitsVariant) -> impl Iterator<Item = &'static Weight> {
+    let own = match variant {
+        GptSovitsVariant::V2ProPlus => V2_WEIGHTS,
+        GptSovitsVariant::V5 => V5_WEIGHTS,
+    };
+    SHARED_WEIGHTS.iter().chain(own.iter())
+}
+
+fn is_archive(weight: &Weight) -> bool {
+    weight.host == Host::AssetArchive
+}
+
+/// 该变体需要下载的总字节数（权重 + 压缩包 + 源码文件）。
+pub fn download_bytes(variant: GptSovitsVariant) -> u64 {
+    weights_of(variant).map(|w| w.size).sum::<u64>() + manifest().total_bytes()
+}
+
+/// 该变体在盘上的估算占用：下载的权重与解压后的资源、源码与 Python 环境。
+pub fn install_bytes(variant: GptSovitsVariant, backend: Backend) -> u64 {
+    let env = match backend {
+        Backend::Cpu => ENV_BYTES_CPU,
+        Backend::Cuda => ENV_BYTES_CUDA,
+    };
+    let files: u64 = weights_of(variant).map(|w| w.size).sum();
+    // 压缩包解压后保留一份解压结果、删除压缩包，最大约为压缩包大小的 1.1 倍
+    files + files / 10 + SOURCE_BYTES + env + DISK_HEADROOM
+}
+
+fn weight_urls(weight: &Weight, mirrors: &DownloadMirrors) -> Vec<String> {
+    let mut hf = Vec::new();
+    for endpoint in mirrors.hf_endpoints() {
+        hf.push(match weight.host {
+            Host::Pretrained | Host::PretrainedHfOnly => format!(
+                "{endpoint}/{HF_PRETRAINED_REPO}/resolve/{HF_PRETRAINED_REVISION}/{}",
+                weight.rel
+            ),
+            Host::AssetArchive => format!(
+                "{endpoint}/{HF_ASSETS_REPO}/resolve/{HF_ASSETS_REVISION}/{}",
+                weight.rel
+            ),
+            Host::AssetPretrained => format!(
+                "{endpoint}/{HF_ASSETS_REPO}/resolve/{HF_ASSETS_REVISION}/pretrained_models/{}",
+                weight.rel
+            ),
+        });
+    }
+    let modelscope = match weight.host {
+        Host::Pretrained | Host::AssetPretrained => Some(format!(
+            "{MODELSCOPE_ASSETS}/pretrained_models/{}",
+            weight.rel
+        )),
+        Host::AssetArchive => Some(format!("{MODELSCOPE_ASSETS}/{}", weight.rel)),
+        Host::PretrainedHfOnly => None,
+    };
+    let mut urls = Vec::new();
+    match modelscope {
+        // 国内网络：ModelScope 在前（同名同哈希），再 hf-mirror 与官方
+        Some(url) if mirrors.prefer_domestic() => {
+            urls.push(url);
+            urls.extend(hf);
+        }
+        Some(url) => {
+            urls.extend(hf);
+            urls.push(url);
+        }
+        None => urls.extend(hf),
+    }
+    urls
+}
+
+// ---------------------------------------------------------------------------
+// 源码清单
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Deserialize)]
+struct SourceFile {
+    path: String,
+    size: u64,
+    sha256: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct SourceManifest {
+    files: Vec<SourceFile>,
+}
+
+impl SourceManifest {
+    fn total_bytes(&self) -> u64 {
+        self.files.iter().map(|f| f.size).sum()
+    }
+}
+
+fn manifest() -> &'static SourceManifest {
+    static MANIFEST: OnceLock<SourceManifest> = OnceLock::new();
+    MANIFEST.get_or_init(|| {
+        serde_json::from_str(SOURCE_MANIFEST).expect("source-manifest.json 是仓库自带的固定文件")
+    })
+}
+
+fn source_url(path: &str) -> String {
+    format!("https://raw.githubusercontent.com/RVC-Boss/GPT-SoVITS/{COMMIT}/{path}")
+}
+
+// ---------------------------------------------------------------------------
+// 目录
+// ---------------------------------------------------------------------------
+
+fn root(models_root: &Path) -> PathBuf {
+    models_root.join(".runtime").join("gpt-sovits-6d51ffc")
+}
+
+fn source_dir(root: &Path) -> PathBuf {
+    root.join("source")
+}
+
+fn env_dir(root: &Path) -> PathBuf {
+    root.join("env")
+}
+
+fn pretrained_dir(root: &Path) -> PathBuf {
+    source_dir(root)
+        .join("GPT_SoVITS")
+        .join("pretrained_models")
+}
+
+fn venv_python(root: &Path) -> PathBuf {
+    env_dir(root).join(if cfg!(windows) {
+        ".venv/Scripts/python.exe"
+    } else {
+        ".venv/bin/python"
+    })
+}
+
+fn weight_dest(root: &Path, weight: &Weight) -> PathBuf {
+    if is_archive(weight) {
+        root.join("downloads").join(weight.rel)
+    } else {
+        pretrained_dir(root).join(weight.rel)
+    }
+}
+
+/// 压缩包解压后的标志文件与大小：存在即说明已解压完整，压缩包可以删除。
+struct Extracted {
+    sentinel: &'static str,
+    size: u64,
+}
+
+fn extracted_of(archive: &str) -> Option<Extracted> {
+    match archive {
+        "G2PWModel.zip" => Some(Extracted {
+            sentinel: "source/GPT_SoVITS/text/G2PWModel/g2pW.onnx",
+            size: 635_212_732,
+        }),
+        "nltk_data.zip" => Some(Extracted {
+            sentinel: "nltk_data/taggers/averaged_perceptron_tagger_eng/averaged_perceptron_tagger_eng.weights.json",
+            size: 5_677_744,
+        }),
+        "open_jtalk_dic_utf_8-1.11.tar.gz" => Some(Extracted {
+            sentinel: "jtalk/open_jtalk_dic_utf_8-1.11/sys.dic",
+            size: 103_073_776,
+        }),
+        _ => None,
+    }
+}
+
+fn file_has_size(path: &Path, size: u64) -> bool {
+    path.metadata()
+        .is_ok_and(|m| m.is_file() && m.len() == size)
+}
+
+fn weight_ready(root: &Path, weight: &Weight) -> bool {
+    if is_archive(weight)
+        && let Some(done) = extracted_of(weight.rel)
+    {
+        return file_has_size(&root.join(done.sentinel), done.size);
+    }
+    file_has_size(&weight_dest(root, weight), weight.size)
+}
+
+fn weights_ready(root: &Path, variant: GptSovitsVariant) -> bool {
+    weights_of(variant).all(|w| weight_ready(root, w))
+}
+
+fn source_ready(root: &Path) -> bool {
+    let marker = source_dir(root).join(".moss-source");
+    fs::read_to_string(marker).is_ok_and(|text| text.trim() == COMMIT)
+        && manifest()
+            .files
+            .iter()
+            .all(|f| file_has_size(&source_dir(root).join(&f.path), f.size))
+}
+
+#[derive(Debug, Serialize, Deserialize, PartialEq, Eq)]
+struct EnvMarker {
+    backend: Backend,
+    lock: String,
+}
+
+fn lock_digest() -> String {
+    use sha2::{Digest, Sha256};
+    let mut hasher = Sha256::new();
+    hasher.update(PYPROJECT.as_bytes());
+    hasher.update(UV_LOCK.as_bytes());
+    hasher.update(BRIDGE_REVISION.to_le_bytes());
+    crate::local_models::hex(&hasher.finalize())
+}
+
+fn env_marker(root: &Path) -> Option<EnvMarker> {
+    serde_json::from_str(&fs::read_to_string(env_dir(root).join("backend.json")).ok()?).ok()
+}
+
+fn env_ready(root: &Path, backend: Backend) -> bool {
+    venv_python(root).is_file()
+        && env_marker(root).is_some_and(|m| m.backend == backend && m.lock == lock_digest())
+}
+
+fn prepared_marker(root: &Path, variant: GptSovitsVariant) -> PathBuf {
+    root.join(format!("prepared-{}", variant.id()))
+}
+
+/// 该变体准备时选定的后端；没有准备好返回 `None`。
+pub fn prepared_backend(models_root: &Path, variant: GptSovitsVariant) -> Option<Backend> {
+    let root = root(models_root);
+    let backend = fs::read_to_string(prepared_marker(&root, variant))
+        .ok()
+        .and_then(|text| serde_json::from_str::<Backend>(&format!("\"{}\"", text.trim())).ok())?;
+    (source_ready(&root) && env_ready(&root, backend) && weights_ready(&root, variant))
+        .then_some(backend)
+}
+
+pub fn is_prepared(models_root: &Path, variant: GptSovitsVariant) -> bool {
+    prepared_backend(models_root, variant).is_some()
+}
+
+// ---------------------------------------------------------------------------
+// 显卡判定
+// ---------------------------------------------------------------------------
+
+/// 本机显卡能否用 CUDA 跑受管 GPT-SoVITS（torch 2.7.1 + CUDA 12.8 轮子）。
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum CudaVerdict {
+    Eligible {
+        uuid: String,
+        /// Ampere（计算能力 8.0）及以上用半精度；更老的显卡（含 GTX 16 系的半精度缺陷）用单精度。
+        half: bool,
+    },
+    /// 这类电脑没有 CUDA 方案（Apple 芯片 macOS），固定用 CPU。
+    NotApplicable,
+    NoDriver,
+    OldDriver((u32, u32)),
+    Unsupported {
+        total_mib: u64,
+        compute: (u16, u16),
+    },
+    LowFreeVram {
+        free_mib: u64,
+        need_mib: u64,
+    },
+}
+
+impl CudaVerdict {
+    /// 为什么没用 CUDA；可用时为 `None`。取值与受管 IndexTTS 的显卡原因一致。
+    pub(crate) fn fix(&self) -> Option<&'static str> {
+        match self {
+            Self::Eligible { .. } | Self::NotApplicable => None,
+            Self::NoDriver => Some("install_driver"),
+            Self::OldDriver(_) => Some("update_driver"),
+            Self::Unsupported { .. } => Some("unsupported_gpu"),
+            Self::LowFreeVram { .. } => Some("free_vram"),
+        }
+    }
+
+    pub(crate) fn note(&self) -> String {
+        match self {
+            Self::Eligible { .. } => "已检测到可用的 NVIDIA 显卡，使用 CUDA 加速".into(),
+            Self::NotApplicable => "这台电脑没有 GPU 加速方案，使用 CPU 合成（速度较慢）".into(),
+            Self::NoDriver => "没有检测到 NVIDIA 显卡驱动，使用 CPU 合成（速度较慢）".into(),
+            Self::OldDriver((major, minor)) => format!(
+                "显卡驱动支持的 CUDA 为 {major}.{minor}，GPU 加速需要 12.8 以上，先使用 CPU 合成；更新 NVIDIA 驱动后可重新准备"
+            ),
+            Self::Unsupported { total_mib, compute } => format!(
+                "最大的显卡显存约 {:.0} GB、计算能力 {}.{}，达不到 GPU 加速的条件（需要 Pascal 及以上、约 4 GB 显存），使用 CPU 合成",
+                *total_mib as f64 / 1024.0,
+                compute.0,
+                compute.1
+            ),
+            Self::LowFreeVram { free_mib, need_mib } => format!(
+                "显卡空闲显存只有 {:.1} GB（估计需要约 {:.1} GB），可能被其他程序占用，先使用 CPU 合成",
+                *free_mib as f64 / 1024.0,
+                *need_mib as f64 / 1024.0
+            ),
+        }
+    }
+}
+
+/// `running`：同一进程里受管实例已占着显存，不再按空闲显存判断。
+pub(crate) fn cuda_verdict(
+    gpus: &[NvidiaGpu],
+    driver: Option<(u32, u32)>,
+    variant: GptSovitsVariant,
+    running: bool,
+) -> CudaVerdict {
+    let Some(driver) = driver else {
+        return CudaVerdict::NoDriver;
+    };
+    if driver < (12, 8) {
+        return CudaVerdict::OldDriver(driver);
+    }
+    let need_mib = variant.gpu_need_mib();
+    let capable = |gpu: &&NvidiaGpu| gpu.compute.0 >= 6 && gpu.total_mib >= GPU_MIN_TOTAL_MIB;
+    let best = gpus
+        .iter()
+        .filter(capable)
+        .filter(|gpu| running || gpu.free_mib >= need_mib)
+        .max_by_key(|gpu| gpu.free_mib);
+    if let Some(gpu) = best {
+        return CudaVerdict::Eligible {
+            uuid: gpu.uuid.clone(),
+            half: gpu.compute.0 >= 8,
+        };
+    }
+    if let Some(gpu) = gpus.iter().filter(capable).max_by_key(|gpu| gpu.free_mib) {
+        return CudaVerdict::LowFreeVram {
+            free_mib: gpu.free_mib,
+            need_mib,
+        };
+    }
+    match gpus.iter().max_by_key(|gpu| gpu.total_mib) {
+        Some(gpu) => CudaVerdict::Unsupported {
+            total_mib: gpu.total_mib,
+            compute: gpu.compute,
+        },
+        None => CudaVerdict::NoDriver,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 准备
+// ---------------------------------------------------------------------------
+
+/// 受管 GPT-SoVITS 当前系统是否可用：64 位 Windows / Linux，或 Apple 芯片 macOS。
+pub fn platform_supported() -> bool {
+    cfg!(any(
+        all(windows, target_arch = "x86_64"),
+        all(target_os = "linux", target_arch = "x86_64"),
+        all(target_os = "macos", target_arch = "aarch64")
+    ))
+}
+
+fn validated_target(base: &Path, rel: &str) -> Result<PathBuf, String> {
+    let path = Path::new(rel);
+    if !safe_relative(path) {
+        return Err(format!("源码清单含不安全路径：{rel}"));
+    }
+    Ok(base.join(path))
+}
+
+fn install_source(
+    root: &Path,
+    mirrors: &DownloadMirrors,
+    cancel: &AtomicBool,
+    report: &(dyn Fn(&str) + Sync),
+) -> Result<(), String> {
+    let source = source_dir(root);
+    if source_ready(root) {
+        return Ok(());
+    }
+    let files = &manifest().files;
+    let total = files.len();
+    let next = AtomicUsize::new(0);
+    let done = AtomicUsize::new(0);
+    let failure: Mutex<Option<String>> = Mutex::new(None);
+    report(&format!("下载 GPT-SoVITS 程序文件（0/{total}）"));
+    std::thread::scope(|scope| {
+        for _ in 0..8 {
+            scope.spawn(|| {
+                loop {
+                    if failure.lock().map(|f| f.is_some()).unwrap_or(true)
+                        || cancel.load(Ordering::Acquire)
+                    {
+                        return;
+                    }
+                    let index = next.fetch_add(1, Ordering::AcqRel);
+                    let Some(file) = files.get(index) else {
+                        return;
+                    };
+                    let result = validated_target(&source, &file.path).and_then(|dest| {
+                        fetch_resumable(
+                            &mirrors.github_urls(&source_url(&file.path)),
+                            &file.sha256,
+                            file.size,
+                            &dest,
+                            cancel,
+                            &|_| {},
+                        )
+                    });
+                    match result {
+                        Ok(()) => {
+                            let count = done.fetch_add(1, Ordering::AcqRel) + 1;
+                            report(&format!("下载 GPT-SoVITS 程序文件（{count}/{total}）"));
+                        }
+                        Err(error) => {
+                            if let Ok(mut slot) = failure.lock()
+                                && slot.is_none()
+                            {
+                                *slot = Some(format!("下载 {} 失败：{error}", file.path));
+                            }
+                            return;
+                        }
+                    }
+                }
+            });
+        }
+    });
+    if cancel.load(Ordering::Acquire) {
+        return Err("已取消".into());
+    }
+    if let Some(error) = failure.into_inner().ok().flatten() {
+        return Err(error);
+    }
+    fs::write(source.join(".moss-source"), COMMIT)
+        .map_err(|e| format!("保存 GPT-SoVITS 程序状态失败：{e}"))?;
+    Ok(())
+}
+
+/// 国内镜像：只替换下载前缀，轮子的 SHA-256 仍由锁文件校验。
+fn mirrored_lock(text: &str) -> String {
+    text.replace(PYPI_FILES, PYPI_FILES_MIRROR)
+        .replace(PYPI_SIMPLE, PYPI_SIMPLE_MIRROR)
+        .replace(TORCH_FILES, TORCH_FILES_MIRROR)
+}
+
+fn sync_env(
+    root: &Path,
+    backend: Backend,
+    mirrors: &DownloadMirrors,
+    cancel: &AtomicBool,
+    report: &(dyn Fn(&str) + Sync),
+) -> Result<(), String> {
+    if env_ready(root, backend) {
+        return Ok(());
+    }
+    let env = env_dir(root);
+    fs::create_dir_all(&env).map_err(|e| format!("创建 GPT-SoVITS 环境目录失败：{e}"))?;
+    let _ = fs::remove_file(env.join("backend.json"));
+    fs::write(env.join("pyproject.toml"), PYPROJECT)
+        .map_err(|e| format!("写入依赖声明失败：{e}"))?;
+    const STAGE: &str = "准备 GPT-SoVITS 专用 Python 和依赖";
+    report(STAGE);
+    let mut line = |text: &str| {
+        if let Some(stage) = stage_with_line(STAGE, text) {
+            report(&stage);
+        }
+    };
+    let python = managed_python::python(root, "3.11", mirrors, cancel, &mut line)?;
+    let domestic = mirrors.prefer_domestic();
+    let run_sync = |lock: &str, build_index: Option<&str>, line: &mut dyn FnMut(&str)| {
+        fs::write(env.join("uv.lock"), lock).map_err(|e| format!("写入依赖锁失败：{e}"))?;
+        let mut sync = managed_python::uv(root, mirrors, cancel)?;
+        sync.current_dir(&env)
+            .env("UV_PROJECT_ENVIRONMENT", ".venv")
+            .args([
+                "sync",
+                "--frozen",
+                "--no-dev",
+                "--extra",
+                backend.uv_extra(),
+                "--python",
+            ])
+            .arg(&python);
+        if let Some(index) = build_index {
+            // 纯 Python 源码包（jieba、distance）的构建依赖 setuptools 从这个索引取
+            sync.env("UV_DEFAULT_INDEX", index);
+        }
+        run_python_command(sync, cancel, Some(Duration::from_secs(7200)), line)
+            .map_err(|e| format!("准备 GPT-SoVITS 的 Python 依赖失败：{e}"))
+    };
+    let result = if domestic {
+        // 配了国内镜像：先走镜像，镜像缺文件或不通时再用官方锁
+        match run_sync(&mirrored_lock(UV_LOCK), Some(PYPI_SIMPLE_MIRROR), &mut line) {
+            Ok(_) => Ok(()),
+            Err(error) if cancel.load(Ordering::Acquire) => Err(error),
+            Err(_) => run_sync(UV_LOCK, None, &mut line).map(|_| ()),
+        }
+    } else {
+        run_sync(UV_LOCK, None, &mut line).map(|_| ())
+    };
+    result?;
+    // 轮子缓存在锁定到环境后不再需要（CUDA 版数 GB），清掉省磁盘
+    let _ = fs::remove_dir_all(root.join("cache"));
+    let marker = EnvMarker {
+        backend,
+        lock: lock_digest(),
+    };
+    fs::write(
+        env.join("backend.json"),
+        serde_json::to_vec(&marker).map_err(|e| e.to_string())?,
+    )
+    .map_err(|e| format!("保存 GPT-SoVITS 环境状态失败：{e}"))
+}
+
+fn extract_archive(root: &Path, weight: &Weight, cancel: &AtomicBool) -> Result<(), String> {
+    let Some(done) = extracted_of(weight.rel) else {
+        return Ok(());
+    };
+    if file_has_size(&root.join(done.sentinel), done.size) {
+        return Ok(());
+    }
+    let archive = weight_dest(root, weight);
+    let stage = root.join("extract.tmp");
+    let _ = fs::remove_dir_all(&stage);
+    fs::create_dir_all(&stage).map_err(|e| format!("创建解压目录失败：{e}"))?;
+    // 压缩包的 SHA-256 已在下载时核对，解压前不再重复读取
+    let (top, target) = match weight.rel {
+        "G2PWModel.zip" => {
+            onejev::extract_zip_with_symlinks(&archive, &stage, cancel, false)?;
+            (
+                stage.join("G2PWModel"),
+                source_dir(root)
+                    .join("GPT_SoVITS")
+                    .join("text")
+                    .join("G2PWModel"),
+            )
+        }
+        "nltk_data.zip" => {
+            onejev::extract_zip_with_symlinks(&archive, &stage, cancel, false)?;
+            (stage.join("nltk_data"), root.join("nltk_data"))
+        }
+        _ => {
+            onejev::extract_tar_gz(&archive, &stage, cancel)?;
+            (
+                stage.join("open_jtalk_dic_utf_8-1.11"),
+                root.join("jtalk").join("open_jtalk_dic_utf_8-1.11"),
+            )
+        }
+    };
+    if let Some(parent) = target.parent() {
+        fs::create_dir_all(parent).map_err(|e| format!("创建目录失败：{e}"))?;
+    }
+    let _ = fs::remove_dir_all(&target);
+    fs::rename(&top, &target).map_err(|e| format!("安装 {} 失败：{e}", weight.rel))?;
+    let _ = fs::remove_dir_all(&stage);
+    if !file_has_size(&root.join(done.sentinel), done.size) {
+        return Err(format!("{} 解压后缺少关键文件，请重试", weight.rel));
+    }
+    let _ = fs::remove_file(&archive);
+    Ok(())
+}
+
+fn download_weights(
+    root: &Path,
+    variant: GptSovitsVariant,
+    mirrors: &DownloadMirrors,
+    cancel: &AtomicBool,
+    report: &(dyn Fn(&str) + Sync),
+) -> Result<(), String> {
+    let total: u64 = weights_of(variant).map(|w| w.size).sum();
+    let counted = |w: &Weight| {
+        if weight_ready(root, w) {
+            w.size
+        } else {
+            downloaded_bytes(&weight_dest(root, w), w.size)
+        }
+    };
+    let finished = AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        // 下载按文件顺序进行，另起线程按磁盘上的已下载字节数刷新总进度
+        scope.spawn(|| {
+            while !finished.load(Ordering::Acquire) && !cancel.load(Ordering::Acquire) {
+                let done: u64 = weights_of(variant).map(counted).sum();
+                report(&weights_progress_text(done, total));
+                for _ in 0..10 {
+                    if finished.load(Ordering::Acquire) {
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+            }
+        });
+        let result = (|| {
+            for weight in weights_of(variant) {
+                if weight_ready(root, weight) {
+                    continue;
+                }
+                fetch_resumable(
+                    &weight_urls(weight, mirrors),
+                    weight.sha256,
+                    weight.size,
+                    &weight_dest(root, weight),
+                    cancel,
+                    &|_| {},
+                )
+                .map_err(|e| format!("下载 {} 失败：{e}", weight.rel))?;
+                extract_archive(root, weight, cancel)?;
+            }
+            Ok(())
+        })();
+        finished.store(true, Ordering::Release);
+        result
+    })
+}
+
+/// 把依赖锁、权重、源码准备到可启动状态（不启动）。已准备好的部分跳过，中断后可续。
+pub fn prepare(
+    models_root: &Path,
+    variant: GptSovitsVariant,
+    backend: Backend,
+    mirrors: &DownloadMirrors,
+    cancel: &AtomicBool,
+    report: &(dyn Fn(&str) + Sync),
+) -> Result<(), String> {
+    if !platform_supported() {
+        return Err("受管 GPT-SoVITS 需要 64 位 Windows / Linux 或 Apple 芯片 macOS".into());
+    }
+    let root = root(models_root);
+    fs::create_dir_all(&root).map_err(|e| format!("创建 GPT-SoVITS 目录失败：{e}"))?;
+    let lock = fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(root.join("prepare.lock"))
+        .map_err(|e| format!("打开 GPT-SoVITS 准备锁失败：{e}"))?;
+    use fs4::fs_std::FileExt;
+    if !lock
+        .try_lock_exclusive()
+        .map_err(|e| format!("锁定 GPT-SoVITS 目录失败：{e}"))?
+    {
+        return Err("另一个 MOSS 实例正在准备 GPT-SoVITS".into());
+    }
+    if prepared_backend(models_root, variant) == Some(backend) {
+        return Ok(());
+    }
+    let _ = fs::remove_file(prepared_marker(&root, variant));
+    install_source(&root, mirrors, cancel, report)?;
+    sync_env(&root, backend, mirrors, cancel, report)?;
+    download_weights(&root, variant, mirrors, cancel, report)?;
+    // 环境换了后端（如 cpu 换 cu128）时，另一个变体的标记同样指向旧后端，下次检查时按新环境重新判定
+    fs::write(prepared_marker(&root, variant), backend.as_str())
+        .map_err(|e| format!("保存 GPT-SoVITS 准备状态失败：{e}"))?;
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// 运行
+// ---------------------------------------------------------------------------
+
+pub struct GptSovitsWorker {
+    child: Child,
+    _job: Option<moss_process::JobHandle>,
+    _files: WorkerFiles,
+    port: u16,
+    token: String,
+    variant: GptSovitsVariant,
+    device: Backend,
+}
+
+struct Attempt {
+    device: Backend,
+    gpu_uuid: Option<String>,
+    half: bool,
+}
+
+impl GptSovitsWorker {
+    /// 启动受管实例并等到预热合成成功。有 CUDA 时先试 CUDA，加载失败再退到 CPU，不因加速失败而不可用。
+    pub fn start(
+        models_root: &Path,
+        variant: GptSovitsVariant,
+        voices_dir: &Path,
+        sample_wav: &[u8],
+        sample_text: &str,
+        cancel: &AtomicBool,
+        shutdown: &AtomicBool,
+    ) -> Result<Self, String> {
+        let Some(prepared) = prepared_backend(models_root, variant) else {
+            return Err(format!("{} 尚未准备，请先准备和试听", variant.label()));
+        };
+        use moss_process::sysmem::{MemoryFit, gib_text};
+        let load_timeout = match moss_process::sysmem::memory_fit(variant.ram_need()) {
+            MemoryFit::TooSmall {
+                total_bytes,
+                need_bytes,
+            } => {
+                return Err(format!(
+                    "这台电脑内存 {} 装不下 {}（约需 {}），请在「本机声音克隆」改用 Qwen3-TTS",
+                    gib_text(total_bytes),
+                    variant.label(),
+                    gib_text(need_bytes)
+                ));
+            }
+            fit @ MemoryFit::Tight { .. } => LOAD_TIMEOUT * fit.timeout_factor(),
+            MemoryFit::Fits => LOAD_TIMEOUT,
+        };
+        let mut attempts = Vec::new();
+        if prepared == Backend::Cuda {
+            let (gpus, driver) = probe_nvidia(cancel);
+            if let CudaVerdict::Eligible { uuid, half } =
+                cuda_verdict(&gpus, driver, variant, false)
+            {
+                attempts.push(Attempt {
+                    device: Backend::Cuda,
+                    gpu_uuid: Some(uuid),
+                    half,
+                });
+            }
+        }
+        attempts.push(Attempt {
+            device: Backend::Cpu,
+            gpu_uuid: None,
+            half: false,
+        });
+        let mut last = String::new();
+        for attempt in attempts {
+            match Self::spawn(
+                models_root,
+                variant,
+                voices_dir,
+                sample_wav,
+                sample_text,
+                &attempt,
+                load_timeout,
+                cancel,
+                shutdown,
+            ) {
+                Ok(worker) => return Ok(worker),
+                Err(error)
+                    if cancel.load(Ordering::Acquire) || shutdown.load(Ordering::Acquire) =>
+                {
+                    return Err(error);
+                }
+                Err(error) => {
+                    eprintln!(
+                        "[moss-desktop] {} 在 {} 上启动失败：{error}",
+                        variant.label(),
+                        attempt.device.as_str()
+                    );
+                    last = error;
+                }
+            }
+        }
+        Err(last)
+    }
+
+    fn spawn(
+        models_root: &Path,
+        variant: GptSovitsVariant,
+        voices_dir: &Path,
+        sample_wav: &[u8],
+        sample_text: &str,
+        attempt: &Attempt,
+        load_timeout: Duration,
+        cancel: &AtomicBool,
+        shutdown: &AtomicBool,
+    ) -> Result<Self, String> {
+        let root = root(models_root);
+        let mut bytes = [0u8; 32];
+        getrandom::fill(&mut bytes).map_err(|e| format!("生成鉴权密钥失败：{e}"))?;
+        let token = bytes.iter().map(|b| format!("{b:02x}")).collect::<String>();
+        let mut bytes = [0u8; 16];
+        getrandom::fill(&mut bytes).map_err(|e| format!("生成实例编号失败：{e}"))?;
+        let name = bytes.iter().map(|b| format!("{b:02x}")).collect::<String>();
+        let files = WorkerFiles::new(root.join(format!("worker-{name}")));
+        fs::create_dir(files.path()).map_err(|e| format!("创建实例目录失败：{e}"))?;
+        let script = files.path().join("gpt_sovits_server.py");
+        fs::write(&script, BRIDGE).map_err(|e| format!("写入本机桥接程序失败：{e}"))?;
+        let sample = files.path().join(SAMPLE_VOICE);
+        fs::write(&sample, sample_wav).map_err(|e| format!("写入示例参考音频失败：{e}"))?;
+        let ready = files.path().join("ready");
+        let work = files.path().join("work");
+        fs::create_dir_all(voices_dir).map_err(|e| format!("创建参考音目录失败：{e}"))?;
+        let log = files.path().join("stderr.log");
+        let stderr = fs::File::create(&log).map_err(|e| format!("打开日志失败：{e}"))?;
+        let source = source_dir(&root);
+        let mut command = Command::new(venv_python(&root));
+        command
+            .current_dir(&source)
+            .arg("-I")
+            .arg(&script)
+            .args(["--host", "127.0.0.1", "--port", "0", "--source-dir"])
+            .arg(&source)
+            .arg("--voices-dir")
+            .arg(voices_dir)
+            .arg("--work-dir")
+            .arg(&work)
+            .arg("--sample-ref")
+            .arg(&sample)
+            .args(["--sample-text", sample_text])
+            .args(["--version", variant.bridge_version()])
+            .args(["--device", attempt.device.as_str()])
+            .arg("--ready-file")
+            .arg(&ready)
+            .arg("--watch-parent")
+            .env("GPT_SOVITS_API_KEY", &token)
+            .env("HF_HUB_OFFLINE", "1")
+            .env("TRANSFORMERS_OFFLINE", "1")
+            .env("HF_HOME", root.join("hf"))
+            .env("TORCH_HOME", root.join("torch"))
+            .env("NLTK_DATA", root.join("nltk_data"))
+            .env(
+                "OPEN_JTALK_DICT_DIR",
+                root.join("jtalk").join("open_jtalk_dic_utf_8-1.11"),
+            )
+            .env("PYTHONIOENCODING", "utf-8")
+            .env("PYTHONUTF8", "1")
+            .env_remove("PYTHONHOME")
+            .env_remove("PYTHONPATH")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::from(stderr));
+        if attempt.half {
+            command.arg("--half");
+        }
+        if let Some(uuid) = &attempt.gpu_uuid {
+            command.env("CUDA_VISIBLE_DEVICES", uuid);
+        } else {
+            command.env("CUDA_VISIBLE_DEVICES", "");
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            command.creation_flags(0x0800_0000);
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt;
+            command.process_group(0);
+        }
+        let child = command
+            .spawn()
+            .map_err(|e| format!("无法启动 {}：{e}", variant.label()))?;
+        let job = moss_process::JobHandle::for_child(&child);
+        let mut worker = Self {
+            child,
+            _job: job,
+            _files: files,
+            port: 0,
+            token,
+            variant,
+            device: attempt.device,
+        };
+        let deadline = Instant::now() + load_timeout;
+        loop {
+            if cancel.load(Ordering::Acquire) || shutdown.load(Ordering::Acquire) {
+                return Err("已取消".into());
+            }
+            if !worker.is_alive() {
+                return Err(format!("{} 加载失败：{}", variant.label(), log_tail(&log)));
+            }
+            if let Ok(value) = fs::read_to_string(&ready)
+                && let Ok(port) = value.trim().parse::<u16>()
+                && port != 0
+            {
+                worker.port = port;
+                return Ok(worker);
+            }
+            if Instant::now() >= deadline {
+                return Err(format!(
+                    "等待 {} 加载模型超时：{}",
+                    variant.label(),
+                    log_tail(&log)
+                ));
+            }
+            std::thread::sleep(Duration::from_millis(200));
+        }
+    }
+
+    pub fn is_alive(&mut self) -> bool {
+        matches!(self.child.try_wait(), Ok(None))
+    }
+
+    pub fn endpoint(&self) -> String {
+        format!("http://127.0.0.1:{}", self.port)
+    }
+
+    pub fn token(&self) -> &str {
+        &self.token
+    }
+
+    pub fn variant(&self) -> GptSovitsVariant {
+        self.variant
+    }
+
+    /// 桥接进程号，供实测内存占用。
+    pub fn pid(&self) -> u32 {
+        self.child.id()
+    }
+
+    /// 实际使用的设备：CUDA 加载失败退到 CPU 时为 CPU。
+    pub fn device(&self) -> Backend {
+        self.device
+    }
+}
+
+impl Drop for GptSovitsWorker {
+    fn drop(&mut self) {
+        #[cfg(unix)]
+        if self.is_alive()
+            && let Ok(pgid) = i32::try_from(self.child.id())
+        {
+            // 子进程由本实例单独创建了进程组。
+            unsafe { libc::kill(-pgid, libc::SIGKILL) };
+        }
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+/// 首块音频的等待上限：CPU 或冷启动比 GPU 慢得多，自建服务默认的 15 秒不够。
+pub fn first_audio_timeout(device: Backend) -> Duration {
+    match device {
+        Backend::Cpu => Duration::from_secs(60),
+        Backend::Cuda => Duration::from_secs(30),
+    }
+}
+
+/// 参考录音与模型版本是否匹配；不匹配时返回告诉用户怎么办的中文说明。
+pub fn check_reference(
+    variant: GptSovitsVariant,
+    duration_secs: f64,
+    transcript: &str,
+) -> Result<(), String> {
+    if variant.needs_prompt_text() {
+        if duration_secs > 10.0 {
+            return Err(format!(
+                "GPT-SoVITS v5 要求参考录音 3～10 秒，当前约 {duration_secs:.1} 秒。请在「本机声音克隆」重新录一段 5～8 秒的清晰录音，并填写录音里说的原话"
+            ));
+        }
+        if transcript.trim().is_empty() {
+            return Err(
+                "GPT-SoVITS v5 需要参考录音的原话。请在「本机声音克隆」填写参考录音里说的那句话"
+                    .into(),
+            );
+        }
+    }
+    Ok(())
+}
+
+/// v2ProPlus 的参考录音超过 10 秒时桥接程序只取开头 9 秒，原话对不上，所以不带原话。
+pub fn prompt_text_for(variant: GptSovitsVariant, duration_secs: f64, transcript: &str) -> String {
+    if variant == GptSovitsVariant::V2ProPlus && duration_secs > 10.0 {
+        String::new()
+    } else {
+        transcript.trim().to_owned()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn gpu(compute: (u16, u16), total_mib: u64, free_mib: u64) -> NvidiaGpu {
+        NvidiaGpu {
+            uuid: "GPU-aaaa".into(),
+            compute,
+            total_mib,
+            free_mib,
+        }
+    }
+
+    #[test]
+    fn source_manifest_is_complete_and_safe() {
+        let manifest = manifest();
+        assert!(SOURCE_MANIFEST.contains(&format!("\"commit\": \"{COMMIT}\"")));
+        assert!(manifest.files.len() > 100);
+        for file in &manifest.files {
+            assert!(
+                safe_relative(Path::new(&file.path)),
+                "不安全路径 {}",
+                file.path
+            );
+            assert_eq!(file.sha256.len(), 64, "{}", file.path);
+            assert!(file.sha256.bytes().all(|b| b.is_ascii_hexdigit()));
+        }
+        // 桥接程序用到的关键文件必须在清单里；上游自带的 HTTP 服务与训练脚本不在
+        let has = |path: &str| manifest.files.iter().any(|f| f.path == path);
+        for needed in [
+            "GPT_SoVITS/TTS_infer_pack/TTS.py",
+            "GPT_SoVITS/text/chinese2.py",
+            "GPT_SoVITS/text/g2pw/onnx_api.py",
+            "tools/audio_sr.py",
+            "tools/AP_BWE_main/models/model.py",
+            "tools/i18n/i18n.py",
+            "GPT_SoVITS/sv.py",
+            "LICENSE",
+        ] {
+            assert!(has(needed), "清单缺少 {needed}");
+        }
+        for banned in ["api_v2.py", "api.py", "webui.py", "GPT_SoVITS/s2_train.py"] {
+            assert!(!has(banned), "清单不应包含 {banned}");
+        }
+        assert!(manifest.total_bytes() < 25_000_000);
+    }
+
+    #[test]
+    fn weight_tables_are_consistent() {
+        for variant in GptSovitsVariant::ALL {
+            let mut seen = std::collections::HashSet::new();
+            for weight in weights_of(variant) {
+                assert!(seen.insert(weight.rel), "重复项 {}", weight.rel);
+                assert_eq!(weight.sha256.len(), 64, "{}", weight.rel);
+                assert!(weight.size > 0);
+                assert!(safe_relative(Path::new(weight.rel)));
+            }
+        }
+        let v2 = download_bytes(GptSovitsVariant::V2ProPlus);
+        let v5 = download_bytes(GptSovitsVariant::V5);
+        assert!(v2 > 1_900_000_000 && v2 < 2_300_000_000, "{v2}");
+        assert!(v5 > v2 && v5 < 3_000_000_000, "{v5}");
+        assert!(
+            install_bytes(GptSovitsVariant::V2ProPlus, Backend::Cuda)
+                > install_bytes(GptSovitsVariant::V2ProPlus, Backend::Cpu)
+        );
+        // v5 权重只在 Hugging Face
+        assert!(V5_WEIGHTS.iter().all(|w| w.host == Host::PretrainedHfOnly));
+    }
+
+    #[test]
+    fn download_sources_follow_the_mirror_setting() {
+        let shared = &SHARED_WEIGHTS[7];
+        assert_eq!(shared.rel, "fast_langdetect/lid.176.bin");
+        let plain = weight_urls(shared, &DownloadMirrors::from_setting(None));
+        assert!(
+            plain[0]
+                .starts_with("https://huggingface.co/XXXXRT/GPT-SoVITS-Pretrained/resolve/0c47")
+        );
+        assert!(plain[1].starts_with("https://hf-mirror.com/"));
+        assert!(
+            plain
+                .last()
+                .unwrap()
+                .starts_with("https://www.modelscope.cn/")
+        );
+        let domestic = weight_urls(
+            shared,
+            &DownloadMirrors::from_setting(Some("https://hf-mirror.com")),
+        );
+        assert!(domestic[0].starts_with("https://www.modelscope.cn/models/XXXXRT/"));
+        assert!(domestic[0].ends_with("/pretrained_models/fast_langdetect/lid.176.bin"));
+        assert!(domestic[1].starts_with("https://hf-mirror.com/"));
+        // v5 权重没有 ModelScope 来源
+        let v5 = weight_urls(
+            &V5_WEIGHTS[0],
+            &DownloadMirrors::from_setting(Some("https://hf-mirror.com")),
+        );
+        assert_eq!(v5.len(), 2);
+        assert!(v5[0].starts_with("https://hf-mirror.com/lj1995/GPT-SoVITS/resolve/8f88"));
+        let archive = weight_urls(
+            &SHARED_WEIGHTS[8],
+            &DownloadMirrors::from_setting(Some("mirror")),
+        );
+        assert_eq!(
+            archive[0],
+            "https://www.modelscope.cn/models/XXXXRT/GPT-SoVITS-Pretrained/resolve/master/G2PWModel.zip"
+        );
+    }
+
+    #[test]
+    fn source_files_use_the_github_accelerator_prefix() {
+        let mirrors = DownloadMirrors::from_setting(Some("https://ghfast.top/https://github.com"));
+        let urls = mirrors.github_urls(&source_url("GPT_SoVITS/utils.py"));
+        assert_eq!(urls.len(), 2);
+        assert!(urls[0].starts_with(
+            "https://ghfast.top/https://raw.githubusercontent.com/RVC-Boss/GPT-SoVITS/6d51ffce"
+        ));
+        assert!(
+            urls[1].starts_with("https://raw.githubusercontent.com/RVC-Boss/GPT-SoVITS/6d51ffce")
+        );
+    }
+
+    #[test]
+    fn domestic_lock_only_swaps_download_prefixes() {
+        assert!(UV_LOCK.contains(PYPI_FILES) && UV_LOCK.contains(TORCH_FILES));
+        let mirrored = mirrored_lock(UV_LOCK);
+        assert!(!mirrored.contains(PYPI_FILES));
+        assert!(!mirrored.contains(TORCH_FILES));
+        assert!(mirrored.contains(PYPI_FILES_MIRROR) && mirrored.contains(TORCH_FILES_MIRROR));
+        // 哈希与大小不动
+        let count = |text: &str| text.matches("hash = \"sha256:").count();
+        assert_eq!(count(&mirrored), count(UV_LOCK));
+        assert_eq!(mirrored.lines().count(), UV_LOCK.lines().count());
+    }
+
+    #[test]
+    fn lock_covers_all_supported_platforms_with_wheels() {
+        // 依赖声明与锁文件配套：两个后端、三个平台都能装到预编译轮子
+        assert!(PYPROJECT.contains("cu128") && PYPROJECT.contains("cpu"));
+        for needle in ["win_amd64", "manylinux", "macosx_11_0_arm64"] {
+            assert!(UV_LOCK.contains(needle), "锁文件缺少 {needle} 轮子");
+        }
+        assert!(UV_LOCK.contains("2.7.1+cu128") && UV_LOCK.contains("2.7.1+cpu"));
+        assert!(UV_LOCK.contains("pyopenjtalk-plus"));
+        // 不能把上游 WebUI / 训练依赖带进来
+        for banned in [
+            "name = \"gradio\"",
+            "name = \"funasr\"",
+            "name = \"modelscope\"",
+        ] {
+            assert!(!UV_LOCK.contains(banned), "不应包含 {banned}");
+        }
+    }
+
+    #[test]
+    fn variant_ids_match_the_frontend_contract() {
+        assert_eq!(
+            serde_json::to_string(&GptSovitsVariant::V2ProPlus).unwrap(),
+            "\"gpt_sovits\""
+        );
+        assert_eq!(
+            serde_json::to_string(&GptSovitsVariant::V5).unwrap(),
+            "\"gpt_sovits_v5\""
+        );
+        assert_eq!(GptSovitsVariant::V2ProPlus.id(), "gpt_sovits");
+        assert_eq!(GptSovitsVariant::V5.bridge_version(), "v5turbo");
+        assert_eq!(serde_json::to_string(&Backend::Cuda).unwrap(), "\"cuda\"");
+    }
+
+    #[test]
+    fn cuda_verdict_picks_gpus_by_generation_and_memory() {
+        let v2 = GptSovitsVariant::V2ProPlus;
+        let ampere = [gpu((8, 6), 8192, 7000)];
+        assert_eq!(
+            cuda_verdict(&ampere, Some((12, 8)), v2, false),
+            CudaVerdict::Eligible {
+                uuid: "GPU-aaaa".into(),
+                half: true
+            }
+        );
+        // GTX 16 系 / 20 系计算能力 7.5：用 CUDA 但不开半精度
+        let turing = [gpu((7, 5), 6144, 5500)];
+        assert!(matches!(
+            cuda_verdict(&turing, Some((12, 9)), v2, false),
+            CudaVerdict::Eligible { half: false, .. }
+        ));
+        // Pascal 可用单精度
+        assert!(matches!(
+            cuda_verdict(&[gpu((6, 1), 8192, 7000)], Some((12, 8)), v2, false),
+            CudaVerdict::Eligible { half: false, .. }
+        ));
+        let verdict = cuda_verdict(&[], None, v2, false);
+        assert_eq!(verdict.fix(), Some("install_driver"));
+        let verdict = cuda_verdict(&ampere, Some((12, 4)), v2, false);
+        assert_eq!(verdict, CudaVerdict::OldDriver((12, 4)));
+        assert!(verdict.note().contains("12.4") && verdict.note().contains("12.8"));
+        let small = [gpu((8, 6), 2048, 2000)];
+        let verdict = cuda_verdict(&small, Some((12, 8)), v2, false);
+        assert_eq!(verdict.fix(), Some("unsupported_gpu"));
+        assert!(verdict.note().contains("2 GB"));
+        assert_eq!(
+            cuda_verdict(&[gpu((5, 2), 8192, 8000)], Some((12, 8)), v2, false).fix(),
+            Some("unsupported_gpu")
+        );
+        // 空闲显存不足：v2 需要约 2.7 GB，v5 约 3.7 GB
+        let busy = [gpu((8, 9), 12288, 3000)];
+        assert!(matches!(
+            cuda_verdict(&busy, Some((12, 8)), v2, false),
+            CudaVerdict::Eligible { .. }
+        ));
+        let verdict = cuda_verdict(&busy, Some((12, 8)), GptSovitsVariant::V5, false);
+        assert_eq!(verdict.fix(), Some("free_vram"));
+        assert!(verdict.note().contains("2.9 GB"));
+        // 已有受管实例在跑：不再按空闲显存判断
+        assert!(matches!(
+            cuda_verdict(&busy, Some((12, 8)), GptSovitsVariant::V5, true),
+            CudaVerdict::Eligible { .. }
+        ));
+        // 多块显卡：合格那块决定结果
+        let mixed = [gpu((5, 2), 16384, 16000), gpu((8, 6), 8192, 7000)];
+        assert!(matches!(
+            cuda_verdict(&mixed, Some((12, 8)), v2, false),
+            CudaVerdict::Eligible { half: true, .. }
+        ));
+    }
+
+    #[test]
+    fn reference_rules_per_variant() {
+        let v2 = GptSovitsVariant::V2ProPlus;
+        let v5 = GptSovitsVariant::V5;
+        assert!(check_reference(v2, 25.0, "").is_ok());
+        assert!(check_reference(v5, 6.0, "你好").is_ok());
+        let long = check_reference(v5, 12.3, "你好").unwrap_err();
+        assert!(long.contains("12.3") && long.contains("3～10 秒") && long.contains("重新录"));
+        let silent = check_reference(v5, 6.0, "  ").unwrap_err();
+        assert!(silent.contains("原话"));
+        assert_eq!(prompt_text_for(v2, 12.0, "原话"), "");
+        assert_eq!(prompt_text_for(v2, 8.0, " 原话 "), "原话");
+        assert_eq!(prompt_text_for(v5, 8.0, "原话"), "原话");
+    }
+
+    #[test]
+    fn first_audio_budget_is_longer_than_the_self_hosted_default() {
+        assert!(first_audio_timeout(Backend::Cpu) >= Duration::from_secs(60));
+        assert!(first_audio_timeout(Backend::Cuda) > Duration::from_secs(15));
+    }
+
+    #[test]
+    fn readiness_requires_source_env_and_weights() {
+        let temp = tempfile::tempdir().unwrap();
+        assert!(!is_prepared(temp.path(), GptSovitsVariant::V2ProPlus));
+        assert_eq!(prepared_backend(temp.path(), GptSovitsVariant::V5), None);
+        let root = root(temp.path());
+        fs::create_dir_all(&root).unwrap();
+        fs::write(prepared_marker(&root, GptSovitsVariant::V2ProPlus), "cpu").unwrap();
+        // 只有标记、没有源码 / 环境 / 权重，不算准备好
+        assert!(!is_prepared(temp.path(), GptSovitsVariant::V2ProPlus));
+        let weight = &SHARED_WEIGHTS[6];
+        let dest = weight_dest(&root, weight);
+        fs::create_dir_all(dest.parent().unwrap()).unwrap();
+        fs::write(&dest, b"short").unwrap();
+        assert!(!weight_ready(&root, weight));
+        fs::File::create(&dest)
+            .unwrap()
+            .set_len(weight.size)
+            .unwrap();
+        assert!(weight_ready(&root, weight));
+        // 压缩包以解压后的标志文件为准
+        let g2pw = &SHARED_WEIGHTS[8];
+        assert!(!weight_ready(&root, g2pw));
+        let sentinel = root.join(extracted_of(g2pw.rel).unwrap().sentinel);
+        fs::create_dir_all(sentinel.parent().unwrap()).unwrap();
+        fs::File::create(&sentinel)
+            .unwrap()
+            .set_len(635_212_732)
+            .unwrap();
+        assert!(weight_ready(&root, g2pw));
+    }
+
+    #[test]
+    fn bridge_script_exposes_only_the_synthesis_endpoint() {
+        let script = std::str::from_utf8(BRIDGE).unwrap();
+        assert!(script.contains("GPT_SOVITS_API_KEY"));
+        assert!(script.contains("HF_HUB_OFFLINE"));
+        for forbidden in [
+            "/control",
+            "set_gpt_weights",
+            "set_sovits_weights",
+            "set_refer_audio",
+        ] {
+            // 说明文字里可以提到被去掉的接口，路由判断里不能出现
+            assert!(
+                !script.contains(&format!("== \"{forbidden}\"")),
+                "桥接程序不应处理 {forbidden}"
+            );
+        }
+        assert!(script.contains("!= \"/tts\""));
+    }
+}

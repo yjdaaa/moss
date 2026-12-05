@@ -1,0 +1,821 @@
+{
+ "repo": "RVC-Boss/GPT-SoVITS",
+ "commit": "6d51ffceafbf240145619af4c92408a6e54b7924",
+ "files": [
+  {
+   "path": "GPT_SoVITS/AR/__init__.py",
+   "size": 0,
+   "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  {
+   "path": "GPT_SoVITS/AR/models/__init__.py",
+   "size": 0,
+   "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  {
+   "path": "GPT_SoVITS/AR/models/embedding_cudagraph.py",
+   "size": 164,
+   "sha256": "e84eddeca620a3449a4825a4416b46db11dc474db9798ba6456759c4bf622e10"
+  },
+  {
+   "path": "GPT_SoVITS/AR/models/structs_cudagraph.py",
+   "size": 82,
+   "sha256": "a44ecc04c212ea79aee0608c1b62573e340c80fb3fed50b08ebcb49eb5a8377a"
+  },
+  {
+   "path": "GPT_SoVITS/AR/models/t2s_lightning_module.py",
+   "size": 4874,
+   "sha256": "6a4d3173181000a6012bbdf055ca8a29ea6e48ce5a09605a579b509a548f8588"
+  },
+  {
+   "path": "GPT_SoVITS/AR/models/t2s_model.py",
+   "size": 35138,
+   "sha256": "e0f0e9fb97e2c0d8f4f80ec4d4c5427607242923770bfa81e776e18121f7b7a9"
+  },
+  {
+   "path": "GPT_SoVITS/AR/models/t2s_model_cudagraph.py",
+   "size": 290,
+   "sha256": "f81210b99d56ced40ba6a836158f25f8b452528e844f6af4ec75f500afe334d0"
+  },
+  {
+   "path": "GPT_SoVITS/AR/models/utils.py",
+   "size": 10566,
+   "sha256": "65c2892719fcd91800be472483be554396ff886fce8ee4c418df346ae70a566f"
+  },
+  {
+   "path": "GPT_SoVITS/AR/modules/__init__.py",
+   "size": 0,
+   "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  {
+   "path": "GPT_SoVITS/AR/modules/activation.py",
+   "size": 19742,
+   "sha256": "251a65e9bf09820b030844be281afef3c56056bea27e8b20ec1144d7e4b31dd8"
+  },
+  {
+   "path": "GPT_SoVITS/AR/modules/embedding.py",
+   "size": 2640,
+   "sha256": "cf4c8b3e1d838c130549af7b8e8eddeadf0da1fe2060e87c5db29d489b9bf70a"
+  },
+  {
+   "path": "GPT_SoVITS/AR/modules/lr_schedulers.py",
+   "size": 2618,
+   "sha256": "5dfad3ef8bef60552b4619b510c84811eca6a9f9952d3e83ab027e29ee15526f"
+  },
+  {
+   "path": "GPT_SoVITS/AR/modules/optim.py",
+   "size": 25611,
+   "sha256": "fb89351de254beeb09718823665b2e6a23ccfa3c766fcb881dffdb0aa043817a"
+  },
+  {
+   "path": "GPT_SoVITS/AR/modules/patched_mha_with_cache.py",
+   "size": 19167,
+   "sha256": "537c028d9fa72506066da0f157239ae3a6d7ba942afe8634d0fc787233afac56"
+  },
+  {
+   "path": "GPT_SoVITS/AR/modules/scaling.py",
+   "size": 12566,
+   "sha256": "7be6b209c636ef55f9fc1f054302c2490b32b3459d35146c13727c180a2f18a7"
+  },
+  {
+   "path": "GPT_SoVITS/AR/modules/transformer.py",
+   "size": 12395,
+   "sha256": "60acf1608642ef890981da732246efa4f34226d3e75d1a9d4bd27b9ac36a6d21"
+  },
+  {
+   "path": "GPT_SoVITS/AR/text_processing/__init__.py",
+   "size": 0,
+   "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  {
+   "path": "GPT_SoVITS/AR/text_processing/phonemizer.py",
+   "size": 2581,
+   "sha256": "e6faa7e1b4cb4131cc217182bb0678aaaf0c3a846ffcbee97f89aba77f87ae0e"
+  },
+  {
+   "path": "GPT_SoVITS/AR/text_processing/symbols.py",
+   "size": 740,
+   "sha256": "d9d920c30d4effd2561ce50f705ffd4094e663e1b3c1e85027154df6bc44f25b"
+  },
+  {
+   "path": "GPT_SoVITS/AR/utils/__init__.py",
+   "size": 1133,
+   "sha256": "e1c7513851c84fb8f4664530dacd38e4c2bf8150d9023b2919da6d9d7ac1bf3c"
+  },
+  {
+   "path": "GPT_SoVITS/AR/utils/initialize.py",
+   "size": 1321,
+   "sha256": "f70885f0d3b9f67f20bb271361f925e8edce5f72079e24a48ea91865f15800e8"
+  },
+  {
+   "path": "GPT_SoVITS/AR/utils/io.py",
+   "size": 893,
+   "sha256": "3d529b1788e38dc4f7af3d007f6a91264182c372d88ae42cec86749ed6071b92"
+  },
+  {
+   "path": "GPT_SoVITS/Accel/MLX/AR/backends/mlx_static.py",
+   "size": 4038,
+   "sha256": "b6927fa0b93f7eb55dcffff37f17f29520ad5527773c3d547f46e18633271ecf"
+  },
+  {
+   "path": "GPT_SoVITS/Accel/MLX/AR/backends/mlx_varlen.py",
+   "size": 2722,
+   "sha256": "e570f9cfdc92fa0bb76bdc1d83d83cb1cbde2f42f12279147e9d0836bc1c9e3d"
+  },
+  {
+   "path": "GPT_SoVITS/Accel/MLX/AR/runner_mlx.py",
+   "size": 13138,
+   "sha256": "453ee2a4ffe9f6938c0e6091d626b33f867fcab765124bd1307f5a616b706730"
+  },
+  {
+   "path": "GPT_SoVITS/Accel/MLX/AR/sample_funcs_mlx.py",
+   "size": 4146,
+   "sha256": "5f49a2ac02439ffad149cc761c5e31d6796e554be626d5e99efa88570a37a808"
+  },
+  {
+   "path": "GPT_SoVITS/Accel/MLX/AR/structs_mlx.py",
+   "size": 5623,
+   "sha256": "e69e68ef14414470188d0c84a04498f685191962bea5f6a11ef1cb532dd39e0c"
+  },
+  {
+   "path": "GPT_SoVITS/Accel/MLX/AR/t2s_engine_mlx.py",
+   "size": 13887,
+   "sha256": "59e87ecbb86a0112c102810b5f30d3cf23a64fed4959af653a63e31d1d624636"
+  },
+  {
+   "path": "GPT_SoVITS/Accel/MLX/AR/t2s_model_abc_mlx.py",
+   "size": 14374,
+   "sha256": "102a6fc64196e67cce9da5a3e95d616ca64eded0eb061922dcca919ed544ed9a"
+  },
+  {
+   "path": "GPT_SoVITS/Accel/MLX/G2PW/model.py",
+   "size": 8651,
+   "sha256": "dd938fb8c7df8b7976f74ac9473716d4b94a5918aeee14e0ea8dafd185645a2a"
+  },
+  {
+   "path": "GPT_SoVITS/Accel/MLX/__init__.py",
+   "size": 539,
+   "sha256": "97d5c0d4e09813ee40932ffd72165d5527a7c3994c767a87b35d323c95fbe0ba"
+  },
+  {
+   "path": "GPT_SoVITS/Accel/PyTorch/AR/backends/flash_attn_varlen_cuda_graph.py",
+   "size": 3560,
+   "sha256": "36cbe131c42f0fa1d6a1f5ca42f38a48790d0d9b2acee9bd381d6a26d62e249a"
+  },
+  {
+   "path": "GPT_SoVITS/Accel/PyTorch/AR/backends/torch_static_cuda_graph.py",
+   "size": 3810,
+   "sha256": "5e47e9e044ec9463d803482ee47c62c4e6274e2d44735c1a1884cadfde9e0082"
+  },
+  {
+   "path": "GPT_SoVITS/Accel/PyTorch/AR/backends/torch_varlen.py",
+   "size": 4874,
+   "sha256": "935321ec527aa0b2fceedf335a467739598ae24fafb02a091c75fa8026385500"
+  },
+  {
+   "path": "GPT_SoVITS/Accel/PyTorch/AR/export.py",
+   "size": 15903,
+   "sha256": "380281c922fff4737f13f96b34599b3f7979a008224f9d2cc5d3aae1a3f80665"
+  },
+  {
+   "path": "GPT_SoVITS/Accel/PyTorch/AR/quantization.py",
+   "size": 5148,
+   "sha256": "f4cbd0aead58b5a620a2fccdb3730defdac5e061d7040dd7cfd0342ce1a93e97"
+  },
+  {
+   "path": "GPT_SoVITS/Accel/PyTorch/AR/runner.py",
+   "size": 17734,
+   "sha256": "58b6998f15f284b7e5ba1c24dc9f4285417fb239972824e0a8d8b680194b561f"
+  },
+  {
+   "path": "GPT_SoVITS/Accel/PyTorch/AR/sample_funcs.py",
+   "size": 4263,
+   "sha256": "7fe4487d4bd1d05c855edaf5226b740ac3c2ecec1156bd4ee4c7092d461efe51"
+  },
+  {
+   "path": "GPT_SoVITS/Accel/PyTorch/AR/structs.py",
+   "size": 6690,
+   "sha256": "ba6d974c839afcacb7016438c29569637bb3d3d3c0cca2f01d1f8c758783adf9"
+  },
+  {
+   "path": "GPT_SoVITS/Accel/PyTorch/AR/t2s_engine.py",
+   "size": 14344,
+   "sha256": "ddf746da1dc88fa0e39f71fa42b14a4a2cb8cb97f725916ef92ec55f02b33f25"
+  },
+  {
+   "path": "GPT_SoVITS/Accel/PyTorch/AR/t2s_model_abc.py",
+   "size": 20814,
+   "sha256": "ae772f5e801f5481e7cc9a3fbe512b47d170ecf695913eeff2a6b3cea7d7baa8"
+  },
+  {
+   "path": "GPT_SoVITS/Accel/PyTorch/G2PW/model.py",
+   "size": 8172,
+   "sha256": "906c194bb8954bf6e64fb9aba8f66137163c5b13339655f2f30f9b96cbd4e18c"
+  },
+  {
+   "path": "GPT_SoVITS/Accel/PyTorch/__init__.py",
+   "size": 2417,
+   "sha256": "2870d5422c49f61f2fbf112791774870bd26ccd3873d64052bb893efd3ef4f2d"
+  },
+  {
+   "path": "GPT_SoVITS/Accel/PyTorch/nn.py",
+   "size": 1857,
+   "sha256": "e0d9b9779afc1a40701c6d1cd6db9143d6d58626f8d872d7d061e5340f34cd39"
+  },
+  {
+   "path": "GPT_SoVITS/Accel/__init__.py",
+   "size": 920,
+   "sha256": "921bb0c34155502be5b7d7dd0b310adf3bec861b4ebc36d7cbbd83989a9fe65e"
+  },
+  {
+   "path": "GPT_SoVITS/Accel/adapter.py",
+   "size": 9958,
+   "sha256": "5f1475f1ac3727ebec9deba8708f89e4f4b8c9b77be0a8faf09d5e43e4106a55"
+  },
+  {
+   "path": "GPT_SoVITS/Accel/logger.py",
+   "size": 9464,
+   "sha256": "0431ff5cc591af6f9fd0e1abcc79c1c2d0813c441ba979943f596be29d361a74"
+  },
+  {
+   "path": "GPT_SoVITS/Accel/runtime.py",
+   "size": 548,
+   "sha256": "b0663361f6b25903352e002eb43f590737d7cda1d48d31fc36032ec0db93148a"
+  },
+  {
+   "path": "GPT_SoVITS/BigVGAN/LICENSE",
+   "size": 1076,
+   "sha256": "5c7f573db5f807a9adc2a755c4901e203ea067f73c7a20fa6b703da7e77d7b35"
+  },
+  {
+   "path": "GPT_SoVITS/BigVGAN/activations.py",
+   "size": 4513,
+   "sha256": "12cfc80f62a0f905fafa9f6192de18dd13e7913fb0805af8c8c357f2f8e220f6"
+  },
+  {
+   "path": "GPT_SoVITS/BigVGAN/alias_free_activation/torch/__init__.py",
+   "size": 200,
+   "sha256": "2e3138e1052e377ba2e51ea59c7d5d255a519559001757af21dbec4cb9c22471"
+  },
+  {
+   "path": "GPT_SoVITS/BigVGAN/alias_free_activation/torch/act.py",
+   "size": 825,
+   "sha256": "0b92766f905251989a160f265f672cf76bce1726f7e1d6df63fa7fc403970219"
+  },
+  {
+   "path": "GPT_SoVITS/BigVGAN/alias_free_activation/torch/filter.py",
+   "size": 3395,
+   "sha256": "4957ea20f81607f4424bff13d0705837056059b4b7702d32a2536249129d59d3"
+  },
+  {
+   "path": "GPT_SoVITS/BigVGAN/alias_free_activation/torch/resample.py",
+   "size": 1715,
+   "sha256": "548232e2e5f61e2aa847d8c7fcfeaa7a397cfac9762433db789a9f94facae791"
+  },
+  {
+   "path": "GPT_SoVITS/BigVGAN/bigvgan.py",
+   "size": 14539,
+   "sha256": "9766e5b6276f1da684d0521374b6b739d32020f6bbc54afff17de0f463d923b7"
+  },
+  {
+   "path": "GPT_SoVITS/BigVGAN/env.py",
+   "size": 268,
+   "sha256": "acaaad70e9432f6b8391b5ba7b699cd3a51466fb3ecf2a8b207e473f56ed083b"
+  },
+  {
+   "path": "GPT_SoVITS/BigVGAN/incl_licenses/LICENSE_1",
+   "size": 1067,
+   "sha256": "5eec017ce442989e01a46cd9cd6aeb13cd0aa3b3943f681577bda00475afaa23"
+  },
+  {
+   "path": "GPT_SoVITS/BigVGAN/incl_licenses/LICENSE_2",
+   "size": 1068,
+   "sha256": "7441474b0fe03def0efc41a6340b4818359453c7cb32423c647839f8799e68df"
+  },
+  {
+   "path": "GPT_SoVITS/BigVGAN/incl_licenses/LICENSE_3",
+   "size": 11355,
+   "sha256": "7339fa418c9ad3e8e12e74ad0fd26a9cc4be8703f9c110728a992b193be85cb2"
+  },
+  {
+   "path": "GPT_SoVITS/BigVGAN/incl_licenses/LICENSE_4",
+   "size": 1530,
+   "sha256": "9a2fbb788a9d584a2a0766e4bb790c8368911143472d257952581455313cf2c6"
+  },
+  {
+   "path": "GPT_SoVITS/BigVGAN/incl_licenses/LICENSE_5",
+   "size": 1058,
+   "sha256": "b6234401b9831a86505fbeecad803a0b2fe17b06997f614d5325c6d0e1a6fa7f"
+  },
+  {
+   "path": "GPT_SoVITS/BigVGAN/incl_licenses/LICENSE_6",
+   "size": 1073,
+   "sha256": "3fb4aef5b76dc0ccb1f57499d75c2fe039df5c9793778ede172f5ac7a4045681"
+  },
+  {
+   "path": "GPT_SoVITS/BigVGAN/incl_licenses/LICENSE_7",
+   "size": 1069,
+   "sha256": "8f36ba0c214d4f487ffd7ee0b8528da9b67b459bef2d115de9cd001316589f46"
+  },
+  {
+   "path": "GPT_SoVITS/BigVGAN/incl_licenses/LICENSE_8",
+   "size": 1063,
+   "sha256": "ff474afe15f36bab44711fc45c1a77314a4b9d8c96fa2d333f3fefe719fd76f9"
+  },
+  {
+   "path": "GPT_SoVITS/BigVGAN/utils0.py",
+   "size": 376,
+   "sha256": "cf0abf9f2958399b84f94875890ae78adc3b252494cfef76b1c0e31d9a037363"
+  },
+  {
+   "path": "GPT_SoVITS/TTS_infer_pack/TTS.py",
+   "size": 92976,
+   "sha256": "1357148744371720a35619efd2a9303baed42901ec141dcaf04242632fe5c526"
+  },
+  {
+   "path": "GPT_SoVITS/TTS_infer_pack/TextPreprocessor.py",
+   "size": 9235,
+   "sha256": "3628df1ea494ad8d78fe5d4c1266175cb6bb1650c971dbd953fcd3ba87d80548"
+  },
+  {
+   "path": "GPT_SoVITS/TTS_infer_pack/__init__.py",
+   "size": 44,
+   "sha256": "1721246a053cc246bc9983827772e33bd8fdd617af2c75acc859c46ec0891f4c"
+  },
+  {
+   "path": "GPT_SoVITS/TTS_infer_pack/streaming.py",
+   "size": 15990,
+   "sha256": "6d72c049e9ab32b6eee26f3fd28a8b876b07f48b4f0b50aaff9d75d8f93d628e"
+  },
+  {
+   "path": "GPT_SoVITS/TTS_infer_pack/text_segmentation_method.py",
+   "size": 4899,
+   "sha256": "e848adbcde7ba00d7c3b689a186f8303d0e4a2064658912e7f853bc59ebfc11f"
+  },
+  {
+   "path": "GPT_SoVITS/eres2net/ERes2NetV2.py",
+   "size": 9345,
+   "sha256": "7f8ec3e010b5738d23c5601a6cbcb05950780de7ddc22d931371a54948293349"
+  },
+  {
+   "path": "GPT_SoVITS/eres2net/fusion.py",
+   "size": 948,
+   "sha256": "e92db5cc722247f98580f2ed221bbd5b108290cda7ff694ae66d1557dbde792f"
+  },
+  {
+   "path": "GPT_SoVITS/eres2net/kaldi.py",
+   "size": 24287,
+   "sha256": "204de985efd2c797fd6d29f249f93f9a2b0704366383cbc596ca1daae453522b"
+  },
+  {
+   "path": "GPT_SoVITS/eres2net/pooling_layers.py",
+   "size": 3646,
+   "sha256": "f7fb8d8bb4a9080a0b7ffc060a06d622b7eb7e945c145fe801ee051df837e70c"
+  },
+  {
+   "path": "GPT_SoVITS/f5_tts/model/__init__.py",
+   "size": 54,
+   "sha256": "9428de46a868b04cc3e4d743c8014401994bc829de15beaa423bbf39e6dccccd"
+  },
+  {
+   "path": "GPT_SoVITS/f5_tts/model/backbones/dit.py",
+   "size": 10848,
+   "sha256": "9f17d56be706e01e771390a5f1e14f9d6bfe8e2bcab02d795c5c583ee4ddb55f"
+  },
+  {
+   "path": "GPT_SoVITS/f5_tts/model/modules.py",
+   "size": 12007,
+   "sha256": "16caf2cd4c9150254f43d38647571bb610d46d6e01ffe3175384d1c0ffcd040d"
+  },
+  {
+   "path": "GPT_SoVITS/feature_extractor/__init__.py",
+   "size": 105,
+   "sha256": "5fbffa5194fe677cdbf6e5e14fcb1bf89bf0ec320f34fa4a00db123951de1d08"
+  },
+  {
+   "path": "GPT_SoVITS/feature_extractor/cnhubert.py",
+   "size": 3602,
+   "sha256": "27cde583e901ebca992cddd1d7e555678fc64c58af71079d91925b23fe35b755"
+  },
+  {
+   "path": "GPT_SoVITS/feature_extractor/whisper_enc.py",
+   "size": 688,
+   "sha256": "bde344cfa97d29a5c221a738153277a914813aa2ca5ea7909b83189beb5f2b0a"
+  },
+  {
+   "path": "GPT_SoVITS/module/__init__.py",
+   "size": 0,
+   "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  {
+   "path": "GPT_SoVITS/module/attentions.py",
+   "size": 23085,
+   "sha256": "62f29564c1e99f69d5421ecefe80c998271123a2cee85241a67174c91fc49b9d"
+  },
+  {
+   "path": "GPT_SoVITS/module/cache_dit.py",
+   "size": 17585,
+   "sha256": "e0c0b0f11dab59154ba8ab13c60ca23e21862ed7c4081b9b796548b6cb5dc500"
+  },
+  {
+   "path": "GPT_SoVITS/module/commons.py",
+   "size": 5824,
+   "sha256": "f1255895385b1655e4afa5d01cf51d5e09e6c31ebb9d4d6726594a9b5af4883c"
+  },
+  {
+   "path": "GPT_SoVITS/module/core_vq.py",
+   "size": 15116,
+   "sha256": "aeb413a37f661a50b84c28a98f2f7dfbbdf622dd672ee403fcaadb63456cc8fb"
+  },
+  {
+   "path": "GPT_SoVITS/module/ddp_utils.py",
+   "size": 9033,
+   "sha256": "a7b5e9eb8ab34dedc80199f6aeff7df70b15042206313b15561e5fcc5c6897c2"
+  },
+  {
+   "path": "GPT_SoVITS/module/distrib.py",
+   "size": 4046,
+   "sha256": "f75201e277bc7e9c376cb1ed88b68e1a954300069953dca308796ab11de375f2"
+  },
+  {
+   "path": "GPT_SoVITS/module/mel_processing.py",
+   "size": 4642,
+   "sha256": "4f5349e7adc21bea933ac652908f29dc2b7a87336761c5d480f32da25acfbe3b"
+  },
+  {
+   "path": "GPT_SoVITS/module/models.py",
+   "size": 58260,
+   "sha256": "5af82f11ac1d96021c2b04ceaf34f7d2eeb1efaf32253caa984fc37e56b584e9"
+  },
+  {
+   "path": "GPT_SoVITS/module/models_v5.py",
+   "size": 3785,
+   "sha256": "0f53b51191473cf080798fc3df405e6c5a3f146c6c0d5298c3f951b013f03087"
+  },
+  {
+   "path": "GPT_SoVITS/module/modules.py",
+   "size": 28816,
+   "sha256": "1d501146e0e736d7a4aad552f5311cb37d1f1cf3ed6f95138225aa4a08e75933"
+  },
+  {
+   "path": "GPT_SoVITS/module/mrte_model.py",
+   "size": 5825,
+   "sha256": "3b7b6ae4eb4139e1e0138c24516a25f9576641623345be5f0ac90c7034ed0a38"
+  },
+  {
+   "path": "GPT_SoVITS/module/quantize.py",
+   "size": 4456,
+   "sha256": "ed9308ff173caf6f32d32054a387576c9e664ea2af62d1585cc200622d9e63f2"
+  },
+  {
+   "path": "GPT_SoVITS/module/transforms.py",
+   "size": 7208,
+   "sha256": "cb84be9d8eefa678b85dba0a2c588da21de7516b31a3a993be96c20228491929"
+  },
+  {
+   "path": "GPT_SoVITS/process_ckpt.py",
+   "size": 4525,
+   "sha256": "2326b6fe944e190620d9460420e2125b74f68022d8bef6cc784ae17b2079ee29"
+  },
+  {
+   "path": "GPT_SoVITS/sv.py",
+   "size": 1201,
+   "sha256": "5e05784161685ae5d97be5280584cb74eaff08e4e5d5ae3150ef4ad602157e60"
+  },
+  {
+   "path": "GPT_SoVITS/text/LangSegmenter/__init__.py",
+   "size": 41,
+   "sha256": "325aeb7453d371e8e30bebf51937e2897d7df593ff08833ee45f08012b2ea421"
+  },
+  {
+   "path": "GPT_SoVITS/text/LangSegmenter/langsegmenter.py",
+   "size": 8809,
+   "sha256": "ff9bf21502c6fa8e6ea7d97abf1621981cd9c456795190d4c6f576c25a62b54f"
+  },
+  {
+   "path": "GPT_SoVITS/text/__init__.py",
+   "size": 917,
+   "sha256": "8d72e92e3f5f868e64242c686e52863f69bd1fc1d4c3fa38d994cc82f174bf6b"
+  },
+  {
+   "path": "GPT_SoVITS/text/cantonese.py",
+   "size": 5870,
+   "sha256": "777b593d86b2d89a7a0bdc5f01dbbd9d67132d8270097161dba3288ae31c20e7"
+  },
+  {
+   "path": "GPT_SoVITS/text/chinese.py",
+   "size": 6014,
+   "sha256": "9ceae1540e10a32ec8d874b10d0b07912b208c81db492938604c4540771703da"
+  },
+  {
+   "path": "GPT_SoVITS/text/chinese2.py",
+   "size": 10492,
+   "sha256": "a33a7fced1496c034522e46be2702c49f71f93cf4bc8e2bd216fab5d3fc08ae5"
+  },
+  {
+   "path": "GPT_SoVITS/text/cleaner.py",
+   "size": 3348,
+   "sha256": "c37c7768a635d7a4ac191cd2cb2dcbeb0544c5e3de60348117fac75fa24cb713"
+  },
+  {
+   "path": "GPT_SoVITS/text/cmudict-fast.rep",
+   "size": 3613898,
+   "sha256": "53bfef0f27d7dd74d1ba74563d1e076d3e0672ce3596cb2d6c0d52ac9ad01f6d"
+  },
+  {
+   "path": "GPT_SoVITS/text/cmudict.rep",
+   "size": 3731285,
+   "sha256": "0e601d017d6e6f958443d41cd8922b4cd7598b3ba2056253a33f3e5a35f38494"
+  },
+  {
+   "path": "GPT_SoVITS/text/en_normalization/expend.py",
+   "size": 10879,
+   "sha256": "a42d670da8d10665283c53cd95d18c5b5b840b1912075d12d41a213587fffe27"
+  },
+  {
+   "path": "GPT_SoVITS/text/engdict-hot.rep",
+   "size": 75,
+   "sha256": "1c80418fe6fe5d537302ae67afd3612478997b35f2cf37cff52f959ed4334a71"
+  },
+  {
+   "path": "GPT_SoVITS/text/engdict_cache.pickle",
+   "size": 5965909,
+   "sha256": "9bff9393f4b192d873a11335efc8f124771087b6dc847d34fd240c2846889d2b"
+  },
+  {
+   "path": "GPT_SoVITS/text/english.py",
+   "size": 9803,
+   "sha256": "77837d1dfe2a21664d7cc3162e21f623e09cae93f1c96f0fa91ae97718fc0afb"
+  },
+  {
+   "path": "GPT_SoVITS/text/g2pw/__init__.py",
+   "size": 29,
+   "sha256": "9d9634039425e42c0d78e6321fce93d7da62f46cf6a2d52e3201e2d21c6ed631"
+  },
+  {
+   "path": "GPT_SoVITS/text/g2pw/dataset.py",
+   "size": 8399,
+   "sha256": "a25b92cd77d3776bba04ba4cfdd67869562758e50e91c75ef15dee151a6f43a4"
+  },
+  {
+   "path": "GPT_SoVITS/text/g2pw/g2pw.py",
+   "size": 5781,
+   "sha256": "5267a8fad2a6b0509f74960a22d90d95b4f255477ecd467d51dc0620598d3d20"
+  },
+  {
+   "path": "GPT_SoVITS/text/g2pw/onnx_api.py",
+   "size": 13788,
+   "sha256": "f18917fb2bfa60fe901f88ee58c6f73242d36ddfb0bdd734780afd02e1481485"
+  },
+  {
+   "path": "GPT_SoVITS/text/g2pw/polyphonic-fix.rep",
+   "size": 1660967,
+   "sha256": "bbfac0e43e5b1db56566e5eb8b147f7e9b57175e07ffe6303195ee6563682f6b"
+  },
+  {
+   "path": "GPT_SoVITS/text/g2pw/polyphonic.md5",
+   "size": 64,
+   "sha256": "b12c91b6e586d5fba537702aee26997f17a70396cc1114304661262afd31bd85"
+  },
+  {
+   "path": "GPT_SoVITS/text/g2pw/polyphonic.pickle",
+   "size": 1322401,
+   "sha256": "e00b04584ccc1453b0b23a272d5392e6e5a380a1c8beb3ab00765e0fea3fa1fa"
+  },
+  {
+   "path": "GPT_SoVITS/text/g2pw/polyphonic.rep",
+   "size": 1391,
+   "sha256": "a8f13e2004702cbbf01e2e3fe8436d9d620a0fe4d57176a844704619ffd5df5e"
+  },
+  {
+   "path": "GPT_SoVITS/text/g2pw/utils.py",
+   "size": 4828,
+   "sha256": "68ce30b84d53385822b798e5032cc5a2f5f57a320586afc1669a9009e82f4d37"
+  },
+  {
+   "path": "GPT_SoVITS/text/japanese.py",
+   "size": 9787,
+   "sha256": "2b898d16ac912797d19d78c936f700ef31fa34b298f3e222f8d33a17faa610e2"
+  },
+  {
+   "path": "GPT_SoVITS/text/korean.py",
+   "size": 10845,
+   "sha256": "762ecd468d6cb56c82524deabc059cf9dd2185e1fac0f6d5e602b2c8691f03fb"
+  },
+  {
+   "path": "GPT_SoVITS/text/namedict_cache.pickle",
+   "size": 760663,
+   "sha256": "559552094c4a6e995213e3fa586330e078ef8cb3a7a95a3109e945111cd2bfc1"
+  },
+  {
+   "path": "GPT_SoVITS/text/opencpop-strict.txt",
+   "size": 4084,
+   "sha256": "d66bbb1380a8ebf17d7ace5bf4b459f3728a469eea2aaeae2aeb3969b88223ff"
+  },
+  {
+   "path": "GPT_SoVITS/text/symbols.py",
+   "size": 4508,
+   "sha256": "c0e4576761cb0a254899208f4990d6e2fbbbc59ccd8bc06e7677229cb3721e44"
+  },
+  {
+   "path": "GPT_SoVITS/text/symbols2.py",
+   "size": 9796,
+   "sha256": "160f85789ae647bdfd1e5b15daa83f81d6d903dea22dcb131a8cd96894e19626"
+  },
+  {
+   "path": "GPT_SoVITS/text/tone_sandhi.py",
+   "size": 23791,
+   "sha256": "b651a9cf7a94b66401101876616a85479bb2fb266aa41f85423b9371bbe4137d"
+  },
+  {
+   "path": "GPT_SoVITS/text/zh_normalization/__init__.py",
+   "size": 664,
+   "sha256": "61e674c9950d1d2a2241a39ecb87bc4172c9b0ed03082ec1dc06ec8dbcaf11e5"
+  },
+  {
+   "path": "GPT_SoVITS/text/zh_normalization/char_convert.py",
+   "size": 66099,
+   "sha256": "df066ce8e2a3385c7f3b4749f02049f2fdbabbfcc76e6784462a99f0347795e7"
+  },
+  {
+   "path": "GPT_SoVITS/text/zh_normalization/chronology.py",
+   "size": 3428,
+   "sha256": "bd873579e79976aaa465708791da13b79fd7beeafa6981743f438ec18f7d680a"
+  },
+  {
+   "path": "GPT_SoVITS/text/zh_normalization/constants.py",
+   "size": 2329,
+   "sha256": "33dd3cbe8443454ab51f12f513d4ce4ba43770981cd0605e240f6d942a9b675b"
+  },
+  {
+   "path": "GPT_SoVITS/text/zh_normalization/num.py",
+   "size": 9814,
+   "sha256": "403d613bacc9a8d922db65dd89a6ecb9a283ff4f07b5b38f645005c24387a7e2"
+  },
+  {
+   "path": "GPT_SoVITS/text/zh_normalization/phonecode.py",
+   "size": 1953,
+   "sha256": "d8279ca6ddf1af8f26119a75b4dfbb28c7da0adba5c51f807f4503c59d9816a5"
+  },
+  {
+   "path": "GPT_SoVITS/text/zh_normalization/quantifier.py",
+   "size": 1805,
+   "sha256": "de2d3367906a9df18edcf30698ae286d441c13c090f89d1f492ffdbe0edf93d0"
+  },
+  {
+   "path": "GPT_SoVITS/text/zh_normalization/text_normlization.py",
+   "size": 7663,
+   "sha256": "2010a90d73d0e03cc4f99c22a774a4e127fc3a1fe5c0fdc38b03fb3b5754cbb3"
+  },
+  {
+   "path": "GPT_SoVITS/utils.py",
+   "size": 10973,
+   "sha256": "46ba575b44fadc92177a8aac38c7d32d0bc394b96364e369009ccb96ba31f1a0"
+  },
+  {
+   "path": "LICENSE",
+   "size": 1065,
+   "sha256": "8a064eada186601fc602e45feef61c6abb62246d5ae9c3764dd1fc92d946c3c6"
+  },
+  {
+   "path": "config.py",
+   "size": 8477,
+   "sha256": "6c8e9417bd3555ccb6ced9418f6664b9ffabca25064519f52c4345569a1d9937"
+  },
+  {
+   "path": "tools/AP_BWE_main/24kto48k/config.json",
+   "size": 542,
+   "sha256": "e6135b54f9746adf5ef9630c1393ad90dcc04d83685121d56918663da7e8c201"
+  },
+  {
+   "path": "tools/AP_BWE_main/24kto48k/readme.txt",
+   "size": 566,
+   "sha256": "7092f0acaf4463fbea1c4093d42a376a37298e8a2b561b81df8f2a0756ee51a4"
+  },
+  {
+   "path": "tools/AP_BWE_main/LICENSE",
+   "size": 1066,
+   "sha256": "ebb9bf8bb881d60baf37b56772ad9e83813286ecc8b0853914de9d15fe3fec66"
+  },
+  {
+   "path": "tools/AP_BWE_main/datasets1/__init__.py",
+   "size": 1,
+   "sha256": "01ba4719c80b6fe911b091a7c05124b64eeece964e09c058ef8f9805daca546b"
+  },
+  {
+   "path": "tools/AP_BWE_main/datasets1/dataset.py",
+   "size": 3870,
+   "sha256": "9f99f7c55775aeee515a2eafeac48faecb5aac84262feefafe3e50201ca2a3a1"
+  },
+  {
+   "path": "tools/AP_BWE_main/models/__init__.py",
+   "size": 1,
+   "sha256": "01ba4719c80b6fe911b091a7c05124b64eeece964e09c058ef8f9805daca546b"
+  },
+  {
+   "path": "tools/AP_BWE_main/models/model.py",
+   "size": 16467,
+   "sha256": "77c77b83060b0efe9ce56b6e5e4062ed6981f282ebbc8f3d6598b7216aa7fa31"
+  },
+  {
+   "path": "tools/__init__.py",
+   "size": 0,
+   "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  {
+   "path": "tools/acceleration.py",
+   "size": 3108,
+   "sha256": "2f6f9df162ab2fdddfb5c067fcc3fa9c147dd975b3aa7bd9827aafaed9b71973"
+  },
+  {
+   "path": "tools/assets.py",
+   "size": 2511,
+   "sha256": "929c86ea71d87c11d564a5296c2a12fc9032cde1fb7f752db38178b807ee3108"
+  },
+  {
+   "path": "tools/audio_sr.py",
+   "size": 2284,
+   "sha256": "c45860814826f2b2a23e3d1fefb54e0c894a6446d135abd438fd328c9e33275a"
+  },
+  {
+   "path": "tools/i18n/i18n.py",
+   "size": 1188,
+   "sha256": "d586d7544abc567f9ee14ab68e501745eeca7eac35fe2f1433a6b6c12d3b3059"
+  },
+  {
+   "path": "tools/i18n/locale/en_US.json",
+   "size": 20453,
+   "sha256": "aa4258e6176555b0cb5bb83fd71aa48853c75b89c3f60745618863fcf915dfb5"
+  },
+  {
+   "path": "tools/i18n/locale/es_ES.json",
+   "size": 22939,
+   "sha256": "2655c12777c568d4bfdcfa5c4f2323d2e542cb8b06216875cbad3f72f5d1c5fd"
+  },
+  {
+   "path": "tools/i18n/locale/fr_FR.json",
+   "size": 23506,
+   "sha256": "f1f628a1bd35ecd9c77cfee2543c990b571db81dbde6de36029fef6420880590"
+  },
+  {
+   "path": "tools/i18n/locale/it_IT.json",
+   "size": 23037,
+   "sha256": "9e9311e307e12624e076ca7b19298e9edbbc0b950c74b9fe4bfc76e1e41d9d9c"
+  },
+  {
+   "path": "tools/i18n/locale/ja_JP.json",
+   "size": 24528,
+   "sha256": "25d91fb7c98933a281b8fafefef7e9c9d9e2f207d587fd905ddb360c251501ca"
+  },
+  {
+   "path": "tools/i18n/locale/ko_KR.json",
+   "size": 22234,
+   "sha256": "eaabeffb8985e431d97dc17d2f3bd4ad27b675eb8e4ff17d9c6fa6e794a99212"
+  },
+  {
+   "path": "tools/i18n/locale/pt_BR.json",
+   "size": 22881,
+   "sha256": "9cdea09a441bee20915d22a525d676d31b348d26a0f89330d23a6d9ef6f76827"
+  },
+  {
+   "path": "tools/i18n/locale/ru_RU.json",
+   "size": 31190,
+   "sha256": "58c7bc6294863920a26b5b0b221b84c4b218e076722279266384a0c2211e0a11"
+  },
+  {
+   "path": "tools/i18n/locale/tr_TR.json",
+   "size": 21874,
+   "sha256": "5553bfae8246500631a6745da6dace12bd1d6d161e2cda9df065b64edb8fc8cc"
+  },
+  {
+   "path": "tools/i18n/locale/zh_CN.json",
+   "size": 18459,
+   "sha256": "9ca5f9b557f48f3927406dd0ddd2e9b0c81f658ab716a6149ae2e6669a6808b6"
+  },
+  {
+   "path": "tools/i18n/locale/zh_HK.json",
+   "size": 18598,
+   "sha256": "7213472afefb8a6cd0eb813be7422a7267f8feccb97de4ce4c593635acaf78f9"
+  },
+  {
+   "path": "tools/i18n/locale/zh_SG.json",
+   "size": 18665,
+   "sha256": "8666325d0cd7a63364be3ff875482fb4309b1f572e1aa3656a9a9c089ff71782"
+  },
+  {
+   "path": "tools/i18n/locale/zh_TW.json",
+   "size": 18596,
+   "sha256": "9fe84124b39cf72061cea4c4d5025c93607ffe32d25aac137b448cf3082e42f1"
+  },
+  {
+   "path": "tools/my_utils.py",
+   "size": 9051,
+   "sha256": "7b181ffa49aa540d457863dee57cd44984147dba54c6b13befa71159f5012e8e"
+  },
+  {
+   "path": "tools/portable_runtime.py",
+   "size": 3552,
+   "sha256": "1f739c853946fdfbdc7b973ff4a76acceb6f6ad3f63e17ca80377d61a7377f9a"
+  }
+ ]
+}

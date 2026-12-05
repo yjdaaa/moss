@@ -1,12 +1,28 @@
 import React, { useEffect, useRef, useState } from "react";
 import { voiceApi } from "../../voiceApi.js";
-import { voiceErrorText } from "../../voiceState.js";
+import { gptSovitsV5ReferenceHint, managedCloneActive, managedCloneVariant, managedCloneVariantText, voiceErrorText } from "../../voiceState.js";
 import { confirmRemoveCloneReference, confirmReplaceCloneReference, uploadLocalCloneReference } from "./cloneReference.js";
 import { VoiceGroup, useVoiceSurfaceVisible } from "../VoiceLayout.jsx";
 
-const ENGINES = { index_tts: "IndexTTS 2.5", qwen: "Qwen3-TTS 1.7B 声音克隆" };
-const ENGINE_SHORT = { index_tts: "IndexTTS", qwen: "Qwen3-TTS" };
+const ENGINES = {
+  index_tts: "IndexTTS 2.5",
+  qwen: "Qwen3-TTS 1.7B 声音克隆",
+  gpt_sovits: "GPT-SoVITS v2ProPlus",
+  gpt_sovits_v5: "GPT-SoVITS v5",
+};
+// 下拉里的写法；提示和“已启用”用上面的短名
+const ENGINE_OPTION = {
+  gpt_sovits: "GPT-SoVITS v2ProPlus（默认）",
+  gpt_sovits_v5: "GPT-SoVITS v5（音色更像，需原话）",
+};
+const ENGINE_SHORT = { index_tts: "IndexTTS", qwen: "Qwen3-TTS", gpt_sovits: "GPT-SoVITS v2ProPlus", gpt_sovits_v5: "GPT-SoVITS v5" };
+const GPT_ENGINES = ["gpt_sovits", "gpt_sovits_v5"];
+const isGptEngine = (engine) => GPT_ENGINES.includes(engine);
 const BACKENDS = { cuda: "CUDA", vulkan: "Vulkan", metal: "Metal", cpu: "CPU" };
+const GPT_BACKENDS = { cuda: "显卡加速", cpu: "CPU" };
+const DRIVER_FIXES = ["install_driver", "update_driver"];
+// 检测结果里 GPT-SoVITS 各字段的名字：v2ProPlus 没有后缀，v5 带 _v5
+const gptKey = (engine, field) => (engine === "gpt_sovits_v5" ? `gpt_sovits_v5_${field}` : `gpt_sovits_${field}`);
 const ENGINE_EVENT = "moss-managed-clone-engine";
 const NVIDIA_DRIVER_URL = "https://www.nvidia.cn/drivers/lookup/";
 // 显存被占用时每隔这么久悄悄重新检测一次（测试可在页面里改 window.__MOSS_MANAGED_CLONE_RESCAN_MS）。
@@ -57,6 +73,9 @@ function ManagedCloneSetup({ builtin }) {
   const latest = useRef({});
   latest.current = { engine, hardware, working };
   const indexFix = hardware?.index_fix || null;
+  const gpuFixOf = (engine) => hardware?.[gptKey(engine, "gpu_fix")] || null;
+  // 显卡被别的程序占着：IndexTTS 因此没列出，或 GPT-SoVITS 因此只能用 CPU；关掉占用程序后自动重检
+  const vramBusy = indexFix === "free_vram" || GPT_ENGINES.some((name) => gpuFixOf(name) === "free_vram");
 
   useEffect(() => {
     if (!visible) return undefined;
@@ -91,7 +110,7 @@ function ManagedCloneSetup({ builtin }) {
 
   // 显卡空闲显存不够时，用户关掉占用程序后自动重新检测；静默进行，不动试听与提示。
   useEffect(() => {
-    if (!visible || indexFix !== "free_vram" || working || busy) return undefined;
+    if (!visible || !vramBusy || working || busy) return undefined;
     let disposed = false;
     const timer = setInterval(() => {
       voiceApi.managedClone({ action: "detect" }).then((result) => {
@@ -103,7 +122,7 @@ function ManagedCloneSetup({ builtin }) {
       });
     }, rescanDelay());
     return () => { disposed = true; clearInterval(timer); };
-  }, [visible, indexFix, working, busy]);
+  }, [visible, vramBusy, working, busy]);
 
   useEffect(() => {
     if (working !== "prepare" && working !== "cancel") return undefined;
@@ -209,10 +228,19 @@ function ManagedCloneSetup({ builtin }) {
   const listed = (name) => Boolean(hardware?.candidates.some((item) => item.engine === name));
   const noCandidates = Boolean(hardware) && hardware.candidates.length === 0;
   // 没被列出的引擎都说明原因；macOS 上 IndexTTS 不支持只是噪音，Qwen 可用时不提。
+  const gptFix = (engine) => hardware?.[gptKey(engine, "fix")] || null;
   const unlisted = !hardware || (noCandidates && note?.error) ? [] : [
-    { engine: "index_tts", note: hardware.index_note, skip: indexFix === "platform" && listed("qwen") },
+    { engine: "index_tts", note: hardware.index_note, skip: indexFix === "platform" && (listed("qwen") || listed("gpt_sovits")) },
     { engine: "qwen", note: hardware.qwen_note, skip: false },
+    { engine: "gpt_sovits", note: hardware.gpt_sovits_note, skip: false },
+    // 内存或磁盘不够时两个版本是同一个原因，只说一次
+    { engine: "gpt_sovits_v5", note: hardware.gpt_sovits_v5_note, skip: !listed("gpt_sovits") && gptFix("gpt_sovits_v5") === gptFix("gpt_sovits") },
   ].filter((item) => !listed(item.engine) && item.note && !item.skip);
+  const selectedGpuFix = isGptEngine(engine) && selected ? gpuFixOf(engine) : null;
+  const selectedVariant = isGptEngine(engine) && selected ? managedCloneVariant(hardware, engine, selected.backend) : null;
+  const referenceHint = (selectedVariant?.needs_prompt_text || engine === "gpt_sovits_v5") ? gptSovitsV5ReferenceHint(cloneRef) : "";
+  const needDriver = (!listed("index_tts") && DRIVER_FIXES.includes(indexFix)) || DRIVER_FIXES.includes(selectedGpuFix);
+  const showFreeVram = (!listed("index_tts") && indexFix === "free_vram") || selectedGpuFix === "free_vram";
   return (
     <div className="voice-form">
       {!hardware && <p className="voice-muted" role="status">正在检测本机硬件和可用空间…</p>}
@@ -221,13 +249,13 @@ function ManagedCloneSetup({ builtin }) {
           {ENGINE_SHORT[item.engine]} 未列出：{item.note}
         </p>
       ))}
-      {!listed("index_tts") && (indexFix === "install_driver" || indexFix === "update_driver") && (
+      {needDriver && (
         <p className="voice-muted">
           <a href={NVIDIA_DRIVER_URL} target="_blank" rel="noreferrer">打开 NVIDIA 驱动下载页</a>
           {" "}装好后点「重新检测」
         </p>
       )}
-      {!listed("index_tts") && indexFix === "free_vram" && (
+      {showFreeVram && (
         <p className="voice-muted">关掉占用显卡的程序后会自动重新检测</p>
       )}
       {hardware?.candidates.length > 0 && (
@@ -241,7 +269,7 @@ function ManagedCloneSetup({ builtin }) {
             }}>
               {hardware.candidates.map((item, index) => (
                 <option value={item.engine} key={item.engine}>
-                  {ENGINES[item.engine]} · {BACKENDS[item.backend] || item.backend}{index === 0 ? "（推荐）" : ""}
+                  {ENGINE_OPTION[item.engine] || ENGINES[item.engine]} · {(isGptEngine(item.engine) ? GPT_BACKENDS : BACKENDS)[item.backend] || item.backend}{index === 0 ? "（推荐）" : ""}
                 </option>
               ))}
             </select>
@@ -253,10 +281,29 @@ function ManagedCloneSetup({ builtin }) {
               ? `当前录音：${cloneRef.file_name}`
               : "留空使用内置的晓晓参考音。"}</small>
           </label>
-          <p className="voice-muted">
-            {selected?.reason}。{engine === "index_tts" ? "首次准备会下载约 10 GB 的程序、依赖和权重。" : "首次准备会下载约 2.7 GB 的模型和推理组件。"}
-            {engine === "index_tts" && <> <a href="https://huggingface.co/IndexTeam/IndexTTS-2.5/blob/c39ce5ba981572cb187443877ff559dfb246ce63/LICENSE" target="_blank" rel="noreferrer">模型许可</a></>}
-          </p>
+          {isGptEngine(engine) ? (
+            <>
+              <p className="voice-muted" id="voice-managed-clone-variant">
+                {[selected?.reason, managedCloneVariantText(selectedVariant)].filter(Boolean).join("。")}
+              </p>
+              {selectedGpuFix && hardware?.[gptKey(engine, "note")] && (
+                <p className="voice-muted" id="voice-managed-clone-gpu-note">未用显卡加速：{hardware[gptKey(engine, "note")]}</p>
+              )}
+              {referenceHint && (
+                <p className="voice-hint voice-hint--warn" id="voice-managed-clone-reference-hint">
+                  {referenceHint}。录音在上面更换，原话在下面「参考原话」里填写。
+                  {!String(cloneRef?.transcript || "").trim() && (
+                    <> <button type="button" className="voice-link-btn" onClick={() => document.getElementById("voice-managed-clone-transcript")?.focus()}>去填写原话</button></>
+                  )}
+                </p>
+              )}
+            </>
+          ) : (
+            <p className="voice-muted">
+              {selected?.reason}。{engine === "index_tts" ? "首次准备会下载约 10 GB 的程序、依赖和权重。" : "首次准备会下载约 2.7 GB 的模型和推理组件。"}
+              {engine === "index_tts" && <> <a href="https://huggingface.co/IndexTeam/IndexTTS-2.5/blob/c39ce5ba981572cb187443877ff559dfb246ce63/LICENSE" target="_blank" rel="noreferrer">模型许可</a></>}
+            </p>
+          )}
         </>
       )}
       {refConfigured && (
@@ -303,6 +350,7 @@ function ManagedCloneSetup({ builtin }) {
       {preview?.audio_data_url && (
         <div className="voice-card-toolbar">
           <audio controls src={preview.audio_data_url} aria-label="本机合成试听" />
+          {preview.device && <span className="voice-muted">这次用{preview.device === "cuda" ? "显卡" : "CPU"}合成</span>}
           <button type="button" disabled={Boolean(working || busy || colabActive)} onClick={() => void enable()}>
             {working === "enable" ? "正在启用…" : "启用这个引擎"}
           </button>
@@ -315,8 +363,9 @@ function ManagedCloneSetup({ builtin }) {
 
 export function ManagedCloneGroup({ builtin }) {
   const settings = builtin.status.local?.settings;
-  const active = settings?.managed_indextts
-    ? ENGINES.index_tts
+  const managed = managedCloneActive(builtin.status);
+  const active = managed
+    ? managed.name
     : settings?.tts && settings?.tts_model === "qwen3_tts_1_7b_clone"
       ? ENGINES.qwen
       : "";

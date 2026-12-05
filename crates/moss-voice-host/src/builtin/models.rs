@@ -787,6 +787,7 @@ impl BuiltinVoice {
                                 "tts" => {
                                     local.tts = *val;
                                     local.managed_indextts = false;
+                                    local.managed_gpt_sovits = None;
                                 }
                                 "vad" => local.vad = *val,
                                 "kws" => local.kws = *val,

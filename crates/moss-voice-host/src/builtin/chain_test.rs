@@ -188,19 +188,21 @@ impl BuiltinVoice {
                     .map_err(|e| e.to_string())?;
                 return Ok((Arc::new(tts), format!("Colab {}", c.tts_model)));
             }
-            if experience.managed_indextts {
-                return match self.managed_index_tts(
-                    experience.tts_speed,
-                    &std::sync::atomic::AtomicBool::new(false),
-                ) {
-                    Ok(tts) => Ok((tts, "本地 IndexTTS 2.5".into())),
+            if let Some(managed) =
+                self.managed_clone_tts(experience, &std::sync::atomic::AtomicBool::new(false))
+            {
+                let engine = experience
+                    .managed_gpt_sovits
+                    .map_or("IndexTTS", |variant| variant.label());
+                return match managed {
+                    Ok((tts, label)) => Ok((tts, format!("本地 {label}"))),
                     Err(error) => local_parts
                         .fallback_tts
                         .clone()
                         .map(|tts| {
                             (
                                 tts,
-                                format!("本地备用合成（IndexTTS 启动失败：{}）", error.message),
+                                format!("本地备用合成（{engine} 启动失败：{}）", error.message),
                             )
                         })
                         .ok_or(error.message),

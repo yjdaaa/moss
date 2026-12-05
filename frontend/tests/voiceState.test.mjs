@@ -53,6 +53,11 @@ import {
   isSectionBlank,
   isLoopbackServiceUrl,
   serviceUrlPort,
+  managedCloneActive,
+  managedCloneVariant,
+  managedCloneVariantText,
+  gptSovitsV5ReferenceHint,
+  builtinSectionSourceView,
   maskLogLine,
   modeConfirmText,
   sectionFingerprint,
@@ -4485,4 +4490,64 @@ test("自建流式合成地址：识别本机回环地址并取出端口", () =>
   assert.equal(serviceUrlPort("localhost:9000/tts"), "9000");
   assert.equal(serviceUrlPort("http://127.0.0.1"), "");
   assert.equal(serviceUrlPort(""), "");
+});
+
+test("本机声音克隆：读取当前受管引擎，新旧后端都能认", () => {
+  assert.equal(managedCloneActive(null), null);
+  assert.equal(managedCloneActive({ local: { settings: {} } }), null);
+  assert.deepEqual(managedCloneActive({ local: { settings: { managed_indextts: true }, managed_indextts_ready: true } }), { engine: "indextts", name: "IndexTTS 2.5", ready: true }, "老后端只有设置标记");
+  const gpt = (engine, ready) => ({
+    local: { settings: { managed_gpt_sovits: engine }, managed_clone_engine: engine, managed_gpt_sovits_ready: { gpt_sovits: ready, gpt_sovits_v5: false } },
+  });
+  assert.deepEqual(managedCloneActive(gpt("gpt_sovits", true)), { engine: "gpt_sovits", name: "GPT-SoVITS v2ProPlus", ready: true });
+  assert.deepEqual(managedCloneActive(gpt("gpt_sovits_v5", true)), { engine: "gpt_sovits_v5", name: "GPT-SoVITS v5", ready: false }, "v5 就绪看自己的标记");
+  assert.equal(managedCloneActive({ local: { settings: { managed_gpt_sovits: "gpt_sovits" } } }).engine, "gpt_sovits", "缺 managed_clone_engine 时按设置推断");
+  assert.equal(managedCloneActive({ local: { settings: {}, managed_clone_engine: null } }), null);
+});
+
+test("本机声音克隆：顶部语音合成显示当前受管引擎并按就绪状态提示", () => {
+  const status = (local) => ({ local: { settings: { tts: true }, models: [], ...local } });
+  const ready = builtinSectionSourceView("tts", status({ settings: { tts: true, managed_gpt_sovits: "gpt_sovits" }, managed_clone_engine: "gpt_sovits", managed_gpt_sovits_ready: { gpt_sovits: true, gpt_sovits_v5: false } }));
+  assert.equal(ready.source, "managed_index");
+  assert.equal(ready.activeText, "本机声音克隆（GPT-SoVITS v2ProPlus）");
+  assert.equal(ready.localReady, true);
+  const stale = builtinSectionSourceView("tts", status({ settings: { tts: true, managed_gpt_sovits: "gpt_sovits_v5" }, managed_clone_engine: "gpt_sovits_v5", managed_gpt_sovits_ready: { gpt_sovits: true, gpt_sovits_v5: false } }));
+  assert.equal(stale.activeText, "本机声音克隆（GPT-SoVITS v5 · 需重新准备）");
+  assert.equal(stale.localReady, false);
+  const index = builtinSectionSourceView("tts", status({ settings: { tts: true, managed_indextts: true }, managed_indextts_ready: true }));
+  assert.equal(index.activeText, "本机声音克隆（IndexTTS 2.5）");
+  assert.equal(builtinSectionSourceView("asr", status({ settings: { managed_gpt_sovits: "gpt_sovits" }, managed_clone_engine: "gpt_sovits" })).source !== "managed_index", true, "只影响语音合成");
+});
+
+test("本机声音克隆：GPT-SoVITS 版本信息与下载说明", () => {
+  const hardware = {
+    gpt_sovits_variants: [
+      { engine: "gpt_sovits", backend: "cuda", download_mb: 3481, install_gb: 7.46, prepared: false, needs_prompt_text: false },
+      { engine: "gpt_sovits", backend: "cpu", download_mb: 900, install_gb: 5, prepared: false, needs_prompt_text: false },
+      { engine: "gpt_sovits_v5", backend: "cpu", download_mb: 5120, install_gb: 9, prepared: true, needs_prompt_text: true },
+    ],
+  };
+  assert.equal(managedCloneVariant(hardware, "gpt_sovits", "cpu").download_mb, 900);
+  assert.equal(managedCloneVariant(hardware, "gpt_sovits", "cuda").download_mb, 3481);
+  assert.equal(managedCloneVariant(hardware, "gpt_sovits", "vulkan").download_mb, 3481, "后端对不上退回同引擎第一项");
+  assert.equal(managedCloneVariant(hardware, "qwen", "cpu"), null);
+  assert.equal(managedCloneVariant({}, "gpt_sovits", "cpu"), null);
+  assert.equal(managedCloneVariantText(managedCloneVariant(hardware, "gpt_sovits", "cuda")), "首次需下载约 3.4 GB，占用磁盘约 7.5 GB");
+  assert.equal(managedCloneVariantText(managedCloneVariant(hardware, "gpt_sovits", "cpu")), "首次需下载约 900 MB，占用磁盘约 5 GB");
+  assert.equal(managedCloneVariantText(managedCloneVariant(hardware, "gpt_sovits_v5", "cpu")), "已下载，直接试听");
+  assert.equal(managedCloneVariantText({ engine: "gpt_sovits", prepared: false }), "首次需要下载程序、依赖和模型");
+  assert.equal(managedCloneVariantText(null), "");
+});
+
+test("本机声音克隆：v5 参考录音须 3～10 秒并带原话", () => {
+  const hint = "v5 需要 3～10 秒录音并填写原话";
+  assert.equal(gptSovitsV5ReferenceHint(null), "", "没保存录音时用内置示例");
+  assert.equal(gptSovitsV5ReferenceHint({ configured: false }), "");
+  assert.equal(gptSovitsV5ReferenceHint({ configured: true, duration_secs: 5, transcript: "你好" }), "");
+  assert.equal(gptSovitsV5ReferenceHint({ configured: true, duration_secs: 3, transcript: "你好" }), "");
+  assert.equal(gptSovitsV5ReferenceHint({ configured: true, duration_secs: 10, transcript: "你好" }), "");
+  assert.equal(gptSovitsV5ReferenceHint({ configured: true, duration_secs: 5, transcript: "  " }), hint, "没原话");
+  assert.equal(gptSovitsV5ReferenceHint({ configured: true, duration_secs: 2.9, transcript: "你好" }), hint, "太短");
+  assert.equal(gptSovitsV5ReferenceHint({ configured: true, duration_secs: 10.1, transcript: "你好" }), hint, "太长");
+  assert.equal(gptSovitsV5ReferenceHint({ configured: true, transcript: "你好" }), hint, "读不到时长按不合格处理");
 });

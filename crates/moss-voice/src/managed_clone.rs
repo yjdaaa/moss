@@ -14,6 +14,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     audio_cpp,
     laya_env::{SetupHost, SystemHost, parse_driver_cuda, run_python_command},
+    managed_gpt_sovits::{self, Backend, CudaVerdict, GptSovitsVariant},
     managed_python::{self, fetch_from_any},
     onejev,
 };
@@ -175,7 +176,7 @@ fn weights_total() -> u64 {
         .sum()
 }
 
-fn weights_progress_text(done: u64, total: u64) -> String {
+pub(crate) fn weights_progress_text(done: u64, total: u64) -> String {
     let done = done.min(total);
     format!(
         "下载模型权重（{} / {}，{}%）",
@@ -186,7 +187,7 @@ fn weights_progress_text(done: u64, total: u64) -> String {
 }
 
 /// 安装工具输出的最后一行，截短后作为阶段说明。
-fn stage_with_line(stage: &str, line: &str) -> Option<String> {
+pub(crate) fn stage_with_line(stage: &str, line: &str) -> Option<String> {
     let line = line.trim();
     if line.is_empty() {
         return None;
@@ -240,6 +241,28 @@ pub const SAMPLE_TRANSCRIPT: &str = "你好，我是小智，木板放好之后�
 pub enum Engine {
     IndexTts,
     Qwen,
+    /// 受管 GPT-SoVITS v2ProPlus（默认版本，CPU 也能用）。
+    GptSovits,
+    /// 受管 GPT-SoVITS v5（音色更像，参考录音必须 3～10 秒并带原话）。
+    GptSovitsV5,
+}
+
+impl Engine {
+    /// 受管 GPT-SoVITS 的模型版本；其他引擎为 `None`。
+    pub fn gpt_sovits_variant(self) -> Option<GptSovitsVariant> {
+        match self {
+            Self::GptSovits => Some(GptSovitsVariant::V2ProPlus),
+            Self::GptSovitsV5 => Some(GptSovitsVariant::V5),
+            Self::IndexTts | Self::Qwen => None,
+        }
+    }
+
+    pub fn from_variant(variant: GptSovitsVariant) -> Self {
+        match variant {
+            GptSovitsVariant::V2ProPlus => Self::GptSovits,
+            GptSovitsVariant::V5 => Self::GptSovitsV5,
+        }
+    }
 }
 
 #[derive(Debug, PartialEq, Eq, Serialize)]
@@ -260,14 +283,42 @@ pub struct Recommendation {
     /// IndexTTS 不可选时的原因分类，供前端给出对应的处理入口；可选时为 `None`。
     /// 取值：`platform` / `install_driver` / `update_driver` / `unsupported_gpu` / `free_vram` / `memory` / `disk`。
     pub index_fix: Option<&'static str>,
+    /// 受管 GPT-SoVITS v2ProPlus 的说明：可用时写明用 GPU 还是 CPU，不可用时写明缺什么。
+    pub gpt_sovits_note: String,
+    /// v2ProPlus 完全不可选的原因：`platform` / `memory` / `disk`；可选（含 CPU）时为 `None`。
+    pub gpt_sovits_fix: Option<&'static str>,
+    /// 没用 GPU 加速的原因：`install_driver` / `update_driver` / `unsupported_gpu` / `free_vram`；
+    /// 用了 GPU 或本机没有 GPU 方案（macOS）时为 `None`。
+    pub gpt_sovits_gpu_fix: Option<&'static str>,
+    pub gpt_sovits_v5_note: String,
+    pub gpt_sovits_v5_fix: Option<&'static str>,
+    pub gpt_sovits_v5_gpu_fix: Option<&'static str>,
+    /// 两个 GPT-SoVITS 版本的下载量、磁盘占用与准备状态（体积为估算）。
+    pub gpt_sovits_variants: Vec<GptSovitsInfo>,
+}
+
+/// 受管 GPT-SoVITS 单个版本的概况，供前端在准备前展示体积与状态。
+#[derive(Debug, PartialEq, Serialize)]
+pub struct GptSovitsInfo {
+    pub engine: Engine,
+    pub label: &'static str,
+    /// 本机会用的后端（`cuda` / `cpu`）；不可选时为 `None`。
+    pub backend: Option<&'static str>,
+    /// 需要下载的数据量（MB，权重与源码文件大小之和，准确值）。
+    pub download_mb: u64,
+    /// 准备完成后在磁盘上的占用（GB，估算）。
+    pub install_gb: u64,
+    pub prepared: bool,
+    /// 参考录音必须带原话（v5）。
+    pub needs_prompt_text: bool,
 }
 
 #[derive(Debug, PartialEq, Eq)]
-struct NvidiaGpu {
-    uuid: String,
-    compute: (u16, u16),
-    total_mib: u64,
-    free_mib: u64,
+pub(crate) struct NvidiaGpu {
+    pub(crate) uuid: String,
+    pub(crate) compute: (u16, u16),
+    pub(crate) total_mib: u64,
+    pub(crate) free_mib: u64,
 }
 
 fn parse_compute(raw: &str) -> Option<(u16, u16)> {
@@ -397,7 +448,7 @@ fn index_verdict(gpus: &[NvidiaGpu], driver: Option<(u32, u32)>, running: bool) 
     }
 }
 
-fn probe_nvidia(cancel: &AtomicBool) -> (Vec<NvidiaGpu>, Option<(u32, u32)>) {
+pub(crate) fn probe_nvidia(cancel: &AtomicBool) -> (Vec<NvidiaGpu>, Option<(u32, u32)>) {
     let host = SystemHost;
     let Some(smi) = host.nvidia_smi() else {
         return (Vec::new(), None);
@@ -426,6 +477,10 @@ fn probe_nvidia(cancel: &AtomicBool) -> (Vec<NvidiaGpu>, Option<(u32, u32)>) {
 }
 
 struct Environment<'a> {
+    gpt_platform: bool,
+    /// 按 [`GptSovitsVariant::ALL`] 的顺序。
+    gpt_cuda: [CudaVerdict; 2],
+    gpt_prepared: [Option<Backend>; 2],
     index_platform: bool,
     index_gpu: GpuVerdict,
     native_backend: Option<&'a str>,
@@ -439,6 +494,9 @@ struct Environment<'a> {
 
 fn recommend(env: Environment<'_>) -> Recommendation {
     let Environment {
+        gpt_platform,
+        gpt_cuda,
+        gpt_prepared,
         index_platform,
         index_gpu,
         native_backend,
@@ -508,6 +566,29 @@ fn recommend(env: Environment<'_>) -> Recommendation {
     } else {
         "当前系统和架构没有可自动下载的 Qwen3-TTS 克隆组件".to_owned()
     };
+    let gpt = GptSovitsVariant::ALL
+        .into_iter()
+        .zip(gpt_cuda)
+        .zip(gpt_prepared)
+        .map(|((variant, cuda), prepared)| {
+            gpt_sovits_option(variant, gpt_platform, &cuda, prepared, ram, index_disk)
+        })
+        .collect::<Vec<_>>();
+    let mut infos = Vec::new();
+    let mut notes = Vec::new();
+    for option in gpt {
+        if let Some(candidate) = option.candidate {
+            candidates.push(candidate);
+        }
+        infos.push(option.info);
+        notes.push((option.note, option.fix, option.gpu_fix));
+    }
+    let [
+        (gpt_sovits_note, gpt_sovits_fix, gpt_sovits_gpu_fix),
+        (gpt_sovits_v5_note, gpt_sovits_v5_fix, gpt_sovits_v5_gpu_fix),
+    ]: [_; 2] = notes
+        .try_into()
+        .unwrap_or_else(|_| unreachable!("固定两个版本"));
     Recommendation {
         candidates,
         ram_gib: ram.map(|n| n / GIB),
@@ -516,6 +597,116 @@ fn recommend(env: Environment<'_>) -> Recommendation {
         index_note,
         qwen_note,
         index_fix,
+        gpt_sovits_note,
+        gpt_sovits_fix,
+        gpt_sovits_gpu_fix,
+        gpt_sovits_v5_note,
+        gpt_sovits_v5_fix,
+        gpt_sovits_v5_gpu_fix,
+        gpt_sovits_variants: infos,
+    }
+}
+
+struct GptOption {
+    candidate: Option<Candidate>,
+    note: String,
+    fix: Option<&'static str>,
+    gpu_fix: Option<&'static str>,
+    info: GptSovitsInfo,
+}
+
+/// 受管 GPT-SoVITS 单个版本的可选性：平台、内存、磁盘三道门槛，通过后按显卡判定选 CUDA 或 CPU。
+/// 内存与磁盘门槛是估算值（见 `managed_gpt_sovits`），已准备好的版本不再查磁盘。
+fn gpt_sovits_option(
+    variant: GptSovitsVariant,
+    platform: bool,
+    cuda: &CudaVerdict,
+    prepared: Option<Backend>,
+    ram: Option<u64>,
+    disk: Option<u64>,
+) -> GptOption {
+    let engine = Engine::from_variant(variant);
+    let planned = prepared.unwrap_or(if matches!(cuda, CudaVerdict::Eligible { .. }) {
+        Backend::Cuda
+    } else {
+        Backend::Cpu
+    });
+    let info = |backend: Option<Backend>| GptSovitsInfo {
+        engine,
+        label: variant.label(),
+        backend: backend.map(Backend::as_str),
+        download_mb: managed_gpt_sovits::download_bytes(variant) / 1_000_000,
+        install_gb: managed_gpt_sovits::install_bytes(variant, planned).div_ceil(GIB),
+        prepared: prepared.is_some(),
+        needs_prompt_text: variant.needs_prompt_text(),
+    };
+    let blocked = |note: String, fix: &'static str| GptOption {
+        candidate: None,
+        note,
+        fix: Some(fix),
+        gpu_fix: None,
+        info: info(None),
+    };
+    if !platform {
+        return blocked(
+            format!(
+                "{} 需要 64 位 Windows / Linux 或 Apple 芯片 macOS",
+                variant.label()
+            ),
+            "platform",
+        );
+    }
+    let need_ram = variant.ram_need();
+    if let Some(bytes) = ram.filter(|bytes| *bytes < need_ram) {
+        return blocked(
+            format!(
+                "本机内存 {}，{} 估计需要至少 {} 物理内存",
+                moss_process::sysmem::gib_text(bytes),
+                variant.label(),
+                moss_process::sysmem::gib_text(need_ram)
+            ),
+            "memory",
+        );
+    }
+    let need_disk = managed_gpt_sovits::install_bytes(variant, planned);
+    if prepared.is_none()
+        && let Some(bytes) = disk.filter(|bytes| *bytes < need_disk)
+    {
+        return blocked(
+            format!(
+                "磁盘剩余 {}，首次准备 {} 估计需要预留 {} 磁盘空间",
+                moss_process::sysmem::gib_text(bytes),
+                variant.label(),
+                moss_process::sysmem::gib_text(need_disk)
+            ),
+            "disk",
+        );
+    }
+    let reason = match planned {
+        Backend::Cuda => "已检测到可用的 NVIDIA 显卡，使用 CUDA 加速",
+        Backend::Cpu => "使用 CPU 合成，速度较慢",
+    };
+    let gpu_fix = if planned == Backend::Cpu {
+        cuda.fix()
+    } else {
+        None
+    };
+    GptOption {
+        candidate: Some(Candidate {
+            engine,
+            backend: planned.as_str().into(),
+            reason,
+        }),
+        note: match planned {
+            Backend::Cuda => cuda.note(),
+            Backend::Cpu => match (prepared, cuda) {
+                (Some(_), CudaVerdict::Eligible { .. }) => "使用 CPU 合成，速度较慢".to_owned(),
+                _ => cuda.note(),
+            },
+        },
+        fix: None,
+        gpu_fix,
+        info: info(Some(planned)),
     }
 }
 
@@ -524,6 +715,7 @@ pub fn detect(
     native_root: &Path,
     native_installed: bool,
     index_running: bool,
+    gpt_running: bool,
     cancel: &AtomicBool,
 ) -> Recommendation {
     let (gpus, driver) = probe_nvidia(cancel);
@@ -536,7 +728,18 @@ pub fn detect(
             .find(|p| p.is_dir())
             .and_then(|path| fs4::available_space(path).ok())
     };
+    let gpt_cuda = GptSovitsVariant::ALL.map(|variant| {
+        if cfg!(target_os = "macos") {
+            CudaVerdict::NotApplicable
+        } else {
+            managed_gpt_sovits::cuda_verdict(&gpus, driver, variant, gpt_running)
+        }
+    });
     recommend(Environment {
+        gpt_platform: managed_gpt_sovits::platform_supported(),
+        gpt_cuda,
+        gpt_prepared: GptSovitsVariant::ALL
+            .map(|variant| managed_gpt_sovits::prepared_backend(models_root, variant)),
         index_platform: cfg!(all(
             any(windows, target_os = "linux"),
             target_arch = "x86_64"
@@ -751,7 +954,18 @@ pub struct IndexWorker {
     token: String,
 }
 
-struct WorkerFiles(PathBuf);
+/// 受管实例的临时目录，实例结束时删除。
+pub(crate) struct WorkerFiles(PathBuf);
+
+impl WorkerFiles {
+    pub(crate) fn new(path: PathBuf) -> Self {
+        Self(path)
+    }
+
+    pub(crate) fn path(&self) -> &Path {
+        &self.0
+    }
+}
 
 impl Drop for WorkerFiles {
     fn drop(&mut self) {
@@ -888,7 +1102,7 @@ impl Drop for IndexWorker {
     }
 }
 
-fn log_tail(path: &Path) -> String {
+pub(crate) fn log_tail(path: &Path) -> String {
     let mut tail = Vec::new();
     if let Ok(mut file) = fs::File::open(path)
         && let Ok(meta) = file.metadata()
@@ -912,6 +1126,9 @@ mod tests {
 
     fn env() -> Environment<'static> {
         Environment {
+            gpt_platform: false,
+            gpt_cuda: [CudaVerdict::NoDriver, CudaVerdict::NoDriver],
+            gpt_prepared: [None, None],
             index_platform: true,
             index_gpu: GpuVerdict::Eligible,
             native_backend: Some("vulkan"),
@@ -1168,6 +1385,166 @@ mod tests {
         assert_eq!(
             index_load_budget(MemoryFit::Fits).unwrap(),
             (INDEX_LOAD_TIMEOUT, None)
+        );
+    }
+
+    fn gpt_env() -> Environment<'static> {
+        Environment {
+            gpt_platform: true,
+            gpt_cuda: [CudaVerdict::NotApplicable, CudaVerdict::NotApplicable],
+            ..env()
+        }
+    }
+
+    fn gpt_candidates(rec: &Recommendation) -> Vec<(Engine, &str)> {
+        rec.candidates
+            .iter()
+            .filter(|c| c.engine.gpt_sovits_variant().is_some())
+            .map(|c| (c.engine, c.backend.as_str()))
+            .collect()
+    }
+
+    #[test]
+    fn gpt_sovits_is_offered_on_cpu_without_nvidia_and_on_cuda_with_a_good_gpu() {
+        let rec = recommend(gpt_env());
+        assert_eq!(
+            gpt_candidates(&rec),
+            vec![(Engine::GptSovits, "cpu"), (Engine::GptSovitsV5, "cpu")]
+        );
+        assert_eq!(rec.gpt_sovits_fix, None);
+        assert_eq!(
+            rec.gpt_sovits_gpu_fix, None,
+            "macOS 没有 GPU 方案，不提示装驱动"
+        );
+        assert!(rec.gpt_sovits_note.contains("CPU"));
+        // 没有驱动：仍可用 CPU，同时给出装驱动的入口
+        let rec = recommend(Environment {
+            gpt_cuda: [CudaVerdict::NoDriver, CudaVerdict::NoDriver],
+            ..gpt_env()
+        });
+        assert_eq!(gpt_candidates(&rec)[0], (Engine::GptSovits, "cpu"));
+        assert_eq!(rec.gpt_sovits_gpu_fix, Some("install_driver"));
+        assert!(rec.gpt_sovits_note.contains("驱动"));
+        // 合格的 NVIDIA 显卡：用 CUDA
+        let eligible = || CudaVerdict::Eligible {
+            uuid: "GPU-aaaa".into(),
+            half: true,
+        };
+        let rec = recommend(Environment {
+            gpt_cuda: [eligible(), eligible()],
+            ..gpt_env()
+        });
+        assert_eq!(
+            gpt_candidates(&rec),
+            vec![(Engine::GptSovits, "cuda"), (Engine::GptSovitsV5, "cuda")]
+        );
+        assert_eq!(rec.gpt_sovits_gpu_fix, None);
+        // v5 更吃显存：空闲显存只够 v2 时，v5 退到 CPU 并说明原因
+        let rec = recommend(Environment {
+            gpt_cuda: [
+                eligible(),
+                CudaVerdict::LowFreeVram {
+                    free_mib: 3000,
+                    need_mib: 3800,
+                },
+            ],
+            ..gpt_env()
+        });
+        assert_eq!(
+            gpt_candidates(&rec),
+            vec![(Engine::GptSovits, "cuda"), (Engine::GptSovitsV5, "cpu")]
+        );
+        assert_eq!(rec.gpt_sovits_v5_gpu_fix, Some("free_vram"));
+        assert!(rec.gpt_sovits_v5_note.contains("2.9 GB"));
+    }
+
+    #[test]
+    fn gpt_sovits_blockers_are_classified_and_stated_as_estimates() {
+        let rec = recommend(Environment {
+            gpt_platform: false,
+            ..gpt_env()
+        });
+        assert!(gpt_candidates(&rec).is_empty());
+        assert_eq!(rec.gpt_sovits_fix, Some("platform"));
+        assert_eq!(rec.gpt_sovits_v5_fix, Some("platform"));
+        let rec = recommend(Environment {
+            ram: Some(4 * GIB),
+            ..gpt_env()
+        });
+        assert!(gpt_candidates(&rec).is_empty());
+        assert_eq!(rec.gpt_sovits_fix, Some("memory"));
+        assert!(rec.gpt_sovits_note.contains("估计"));
+        let rec = recommend(Environment {
+            index_disk: Some(3 * GIB),
+            ..gpt_env()
+        });
+        assert!(gpt_candidates(&rec).is_empty());
+        assert_eq!(rec.gpt_sovits_fix, Some("disk"));
+        assert!(rec.gpt_sovits_note.contains("估计"));
+        // 已准备好的版本不再被磁盘门槛挡住，并沿用准备时的后端
+        let rec = recommend(Environment {
+            index_disk: Some(GIB),
+            gpt_prepared: [Some(Backend::Cuda), None],
+            ..gpt_env()
+        });
+        assert_eq!(gpt_candidates(&rec), vec![(Engine::GptSovits, "cuda")]);
+        assert_eq!(rec.gpt_sovits_v5_fix, Some("disk"));
+        // 已按 CUDA 准备好、显卡此刻被占满时仍保持 CUDA，由启动时再退到 CPU，不重装环境
+        let rec = recommend(Environment {
+            gpt_cuda: [
+                CudaVerdict::LowFreeVram {
+                    free_mib: 500,
+                    need_mib: 2800,
+                },
+                CudaVerdict::NoDriver,
+            ],
+            gpt_prepared: [Some(Backend::Cuda), None],
+            ..gpt_env()
+        });
+        assert_eq!(gpt_candidates(&rec)[0], (Engine::GptSovits, "cuda"));
+    }
+
+    #[test]
+    fn gpt_sovits_recommendation_json_matches_the_frontend_contract() {
+        let json = serde_json::to_value(recommend(gpt_env())).unwrap();
+        for key in [
+            "gpt_sovits_note",
+            "gpt_sovits_fix",
+            "gpt_sovits_gpu_fix",
+            "gpt_sovits_v5_note",
+            "gpt_sovits_v5_fix",
+            "gpt_sovits_v5_gpu_fix",
+            "gpt_sovits_variants",
+        ] {
+            assert!(json.get(key).is_some(), "缺少 {key}");
+        }
+        let candidates = json["candidates"].as_array().unwrap();
+        assert!(candidates.iter().any(|c| c["engine"] == "gpt_sovits"));
+        assert!(candidates.iter().any(|c| c["engine"] == "gpt_sovits_v5"));
+        let variants = json["gpt_sovits_variants"].as_array().unwrap();
+        assert_eq!(variants.len(), 2);
+        assert_eq!(variants[0]["engine"], "gpt_sovits");
+        assert_eq!(variants[0]["needs_prompt_text"], false);
+        assert_eq!(variants[1]["engine"], "gpt_sovits_v5");
+        assert_eq!(variants[1]["needs_prompt_text"], true);
+        assert_eq!(variants[0]["backend"], "cpu");
+        assert_eq!(variants[0]["prepared"], false);
+        assert!(variants[0]["download_mb"].as_u64().unwrap() > 1900);
+        assert!(
+            variants[1]["download_mb"].as_u64().unwrap()
+                > variants[0]["download_mb"].as_u64().unwrap()
+        );
+        assert_eq!(
+            serde_json::from_str::<Engine>("\"gpt_sovits_v5\"").unwrap(),
+            Engine::GptSovitsV5
+        );
+        assert_eq!(
+            serde_json::from_str::<Engine>("\"gpt_sovits\"").unwrap(),
+            Engine::GptSovits
+        );
+        assert_eq!(
+            Engine::from_variant(GptSovitsVariant::V5).gpt_sovits_variant(),
+            Some(GptSovitsVariant::V5)
         );
     }
 

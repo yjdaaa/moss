@@ -416,23 +416,36 @@ try {
       state.builtin.link_mode = mode;
       return voiceStatus();
     },
-    voice_managed_clone: ({ input }) => {
+    voice_managed_clone: async ({ input }) => {
       if (input.action === "detect") {
         state.cloneDetectCalls = (state.cloneDetectCalls || 0) + 1;
         return state.cloneDetect || { candidates: [{ engine: "qwen", backend: "metal", reason: "可尝试 Metal 加速" }] };
       }
       if (input.action === "prepare") {
-        assert.equal(input.engine, "qwen");
+        assert.ok(["qwen", "gpt_sovits", "gpt_sovits_v5"].includes(input.engine), `未预期的引擎 ${input.engine}`);
+        state.clonePrepared = input.engine;
+        if (input.engine !== "qwen") {
+          state.cloneProgress = "下载模型权重（0.4 GB / 2.0 GB，20%）";
+          await new Promise((resolve) => setTimeout(resolve, 1500));
+          state.cloneProgress = "";
+          return { ok: true, receipt: "gpt-preview-receipt", device: "cpu", audio_data_url: "data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAgD4AAAB9AAACABAAZGF0YQAAAAA=" };
+        }
         state.cloneAttempts = (state.cloneAttempts || 0) + 1;
         if (state.cloneAttempts === 1) throw new Error("测试用合成失败");
         return { ok: true, receipt: "clone-preview-receipt", audio_data_url: "data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAgD4AAAB9AAACABAAZGF0YQAAAAA=" };
       }
       if (input.action === "enable") {
+        if (input.receipt === "gpt-preview-receipt") {
+          const local = state.builtin.local;
+          Object.assign(local.settings, { tts: true, tts_model: state.clonePrepared, managed_gpt_sovits: state.clonePrepared });
+          Object.assign(local, { managed_clone_engine: state.clonePrepared, managed_gpt_sovits_ready: { gpt_sovits: state.clonePrepared === "gpt_sovits", gpt_sovits_v5: state.clonePrepared === "gpt_sovits_v5" } });
+          return { ...structuredClone(state.builtin), restarted: false };
+        }
         assert.equal(input.receipt, "clone-preview-receipt");
         Object.assign(state.builtin.local.settings, { tts: true, tts_model: "qwen3_tts_1_7b_clone", tts_speaker: 0 });
         return { ...structuredClone(state.builtin), restarted: false };
       }
-      return { running: false };
+      return state.cloneProgress ? { running: true, stage: state.cloneProgress } : { running: false };
     },
     voice_builtin_models_test: ({ section, input }) => {
       if (section === "local_tts_clone") {
@@ -1860,12 +1873,77 @@ try {
   // GPT-SoVITS 预设：给出启动命令（端口取自地址）、可复制，同样能改用本机声音克隆（不指定引擎）
   await page.locator("#voice-builtin-preset-tts-gpt-sovits-tts").click();
   assert.equal(await page.locator("#voice-builtin-model-url-tts").inputValue(), "http://127.0.0.1:9880", "GPT-SoVITS 预设仍默认本机 9880");
-  await loopbackHint.getByText(/要先在这台电脑启动 GPT-SoVITS/).waitFor();
+  await loopbackHint.getByText("这台电脑可以一键准备 GPT-SoVITS，不用手动安装").waitFor();
   assert.equal(await page.locator("#voice-builtin-loopback-command-tts").innerText(), "python api_v2.py -a 127.0.0.1 -p 9880");
   await page.locator("#voice-builtin-copy-start-command-tts").click();
   await page.locator("#voice-builtin-copy-start-command-tts").filter({ hasText: "已复制" }).waitFor();
   assert.equal(await page.evaluate(() => window.__copiedStartCommand), "python api_v2.py -a 127.0.0.1 -p 9880");
-  assert.match(await page.locator("#voice-builtin-use-managed-clone-tts").innerText(), /改用本机声音克隆（免安装）/);
+  await loopbackHint.getByText("已自己装好 GPT-SoVITS？在它的目录运行：").waitFor();
+  assert.equal((await page.locator("#voice-builtin-use-managed-clone-tts").innerText()).trim(), "改用本机 GPT-SoVITS");
+  // 一键改用：展开本机声音克隆并预选 GPT-SoVITS v2ProPlus（有 NVIDIA 驱动偏旧，只能用 CPU；v5 需要原话）
+  const gptV2 = { engine: "gpt_sovits", backend: "cpu", reason: "没有可用显卡，用 CPU 合成" };
+  const gptV5 = { engine: "gpt_sovits_v5", backend: "cpu", reason: "没有可用显卡，用 CPU 合成" };
+  state.cloneDetect = {
+    candidates: [qwenOnly, gptV2, gptV5],
+    index_fix: "platform", index_note: "IndexTTS 只支持 Windows", qwen_note: "",
+    gpt_sovits_note: "NVIDIA 驱动偏旧（支持 CUDA 11.8），这次用 CPU", gpt_sovits_fix: null, gpt_sovits_gpu_fix: "update_driver",
+    gpt_sovits_v5_note: "NVIDIA 驱动偏旧（支持 CUDA 11.8），这次用 CPU", gpt_sovits_v5_fix: null, gpt_sovits_v5_gpu_fix: "update_driver",
+    gpt_sovits_variants: [
+      { engine: "gpt_sovits", label: "GPT-SoVITS v2ProPlus", backend: "cpu", download_mb: 3481, install_gb: 7.5, prepared: false, needs_prompt_text: false },
+      { engine: "gpt_sovits_v5", label: "GPT-SoVITS v5", backend: "cpu", download_mb: 5120, install_gb: 9, prepared: true, needs_prompt_text: true },
+    ],
+  };
+  await page.locator("#voice-group-managed-clone > .voice-group-h").click();
+  assert.equal(await page.locator("#voice-group-managed-clone > .voice-group-h").getAttribute("aria-expanded"), "false");
+  await page.locator("#voice-builtin-use-managed-clone-tts").click();
+  assert.equal(await page.locator("#voice-group-managed-clone > .voice-group-h").getAttribute("aria-expanded"), "true");
+  await page.waitForFunction(() => document.querySelector("#voice-group-managed-clone select")?.value === "gpt_sovits");
+  const engineOptions = await cloneSetup.locator("select option").allInnerTexts();
+  assert.ok(engineOptions.some((text) => text.includes("GPT-SoVITS v2ProPlus（默认） · CPU")), "下拉里有 v2ProPlus 默认项");
+  assert.ok(engineOptions.some((text) => text.includes("GPT-SoVITS v5（音色更像，需原话） · CPU")), "下拉里有 v5 项");
+  assert.match(await cloneSetup.locator("#voice-managed-clone-variant").innerText(), /首次需下载约 3\.4 GB，占用磁盘约 7\.5 GB/);
+  await cloneSetup.getByText("未用显卡加速：NVIDIA 驱动偏旧（支持 CUDA 11.8），这次用 CPU").waitFor();
+  const gptDriverLink = cloneSetup.getByRole("link", { name: "打开 NVIDIA 驱动下载页" });
+  assert.equal(await gptDriverLink.getAttribute("href"), "https://www.nvidia.cn/drivers/lookup/");
+  assert.equal(await cloneSetup.getByText(/GPT-SoVITS .* 未列出/).count(), 0, "两个版本都列出时不提示未列出");
+  assert.equal(await cloneSetup.getByText(/IndexTTS 未列出/).count(), 0, "平台不支持且有其他引擎时不提 IndexTTS");
+  // v5：已下载，直接试听；没保存过录音时用内置示例，不提示原话
+  await cloneSetup.getByLabel("本机引擎").selectOption("gpt_sovits_v5");
+  await cloneSetup.getByText("已下载，直接试听").waitFor();
+  assert.equal(await cloneSetup.locator("#voice-managed-clone-reference-hint").count(), 0, "用内置示例时不提示原话");
+  // v5 要 3～10 秒录音并带原话：上传后原话被清空时提示，并能直接跳到原话输入框；填好后提示消失
+  await cloneSetup.locator("input[type=file]").setInputFiles({
+    name: "moss550w.wav",
+    mimeType: "audio/wav",
+    buffer: Buffer.from("UklGRiQAAABXQVZFZm10IBAAAAABAAEAgD4AAAB9AAACABAAZGF0YQAAAAA=", "base64"),
+  });
+  await cloneSetup.getByText("已保存参考录音 moss550w.wav").waitFor();
+  assert.equal(await cloneSetup.locator("#voice-managed-clone-reference-hint").count(), 0, "录音 4.3 秒且有原话时 v5 不提示");
+  await cloneSetup.locator("#voice-managed-clone-transcript").fill("");
+  await cloneSetup.locator("#voice-managed-clone-save-transcript").click();
+  await cloneSetup.getByText("v5 需要 3～10 秒录音并填写原话").waitFor();
+  await cloneSetup.getByRole("button", { name: "去填写原话" }).click();
+  assert.equal(await page.evaluate(() => document.activeElement?.id), "voice-managed-clone-transcript", "点「去填写原话」聚焦到原话输入框");
+  await cloneSetup.getByLabel("本机引擎").selectOption("gpt_sovits");
+  assert.equal(await cloneSetup.locator("#voice-managed-clone-reference-hint").count(), 0, "v2ProPlus 不要求原话");
+  await cloneSetup.getByLabel("本机引擎").selectOption("gpt_sovits_v5");
+  await cloneSetup.locator("#voice-managed-clone-transcript").fill("延续人类文明是唯一目标。");
+  await cloneSetup.locator("#voice-managed-clone-save-transcript").click();
+  await page.waitForFunction(() => !document.querySelector("#voice-managed-clone-reference-hint"));
+  await cloneSetup.locator("#voice-managed-clone-remove-reference").click();
+  await confirmDialog("移除录音");
+  await cloneSetup.getByText("已移除本地克隆参考录音").waitFor();
+  // 回到 v2ProPlus 走完整流程：准备（进度）→ 试听 → 启用 → 顶部显示
+  await cloneSetup.getByLabel("本机引擎").selectOption("gpt_sovits");
+  await cloneSetup.getByRole("button", { name: "准备并试听" }).click();
+  await cloneSetup.getByText("下载模型权重（0.4 GB / 2.0 GB，20%）").waitFor();
+  await cloneSetup.getByLabel("本机合成试听").waitFor();
+  await cloneSetup.getByText("这次用CPU合成").waitFor();
+  assert.equal(state.builtin.local.settings.managed_gpt_sovits, undefined, "试听成功仍需明确启用");
+  await cloneSetup.getByRole("button", { name: "启用这个引擎" }).click();
+  await cloneSetup.getByText("已启用 GPT-SoVITS v2ProPlus").waitFor();
+  assert.match(await page.locator("#voice-builtin-mix-select-tts option:checked").innerText(), /本机声音克隆（GPT-SoVITS v2ProPlus）/, "启用后顶部语音合成显示 GPT-SoVITS");
+  state.cloneDetect = null;
   await page.locator("#voice-builtin-model-url-tts").fill("http://192.168.1.50:9880");
   await page.waitForFunction(() => !document.querySelector("#voice-builtin-loopback-hint-tts"));
   assert.equal(await page.locator("#voice-builtin-clone-guide-tts").count(), 1, "指向局域网其他机器时保留原有说明");

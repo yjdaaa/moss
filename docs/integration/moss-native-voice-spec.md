@@ -703,6 +703,16 @@
 
 准备 IndexTTS 时，阶段说明带上安装工具的最新一行输出；权重按磁盘上已下载的字节数（含 Hub 未完成分片）显示「已下载 / 总量、百分比」。每次启动 IndexTTS 前按权重总量加约 2 GB 估算内存，沿用本地模型的 `memory_fit` 规则：物理内存装不下时直接说明并改用备用合成，可用内存吃紧时加载等待从 10 分钟放宽到 20 分钟。「自建服务」地址指向本机（`127.0.0.1`、`localhost`、`::1`）却连不上时，提示到「本机声音克隆」一键准备，测试结果旁提供跳转按钮；局域网地址仍提示检查 N 卡机器上的服务。
 
+**受管 GPT-SoVITS（n214，2026-12-05）**。「本机声音克隆」新增两个引擎，引擎标识 `gpt_sovits`（v2ProPlus，默认，权重约 2 GB）与 `gpt_sovits_v5`（v5，音色更像、48 kHz，权重约 0.8 GB 只在 Hugging Face / hf-mirror）。准备流程与 IndexTTS 一致（准备、试听、启用三步，试听成功才签发一次性凭据），但安装方式不同：
+
+- **源码**：固定上游提交 `6d51ffce…`，不下 11 GB 整合包，也不下 GitHub 整包压缩包（归档接口会中途断流且不能续传）。随程序打包的 `source-manifest.json`（163 个推理用文件，共 18.4 MB，每个文件记录大小与 SHA-256）逐个从 `raw.githubusercontent.com` 固定提交下载，配了 GitHub 加速前缀时先走前缀再兜底原地址，8 路并行，断流用 `Range` 续传（`resumable_download.rs`，`.part` 保留，完成并核对后才改名）。训练、WebUI、上游 `api*.py` 与 17 MB 的日文用户词典不收。
+- **Python 环境**：MOSS 自带 `pyproject.toml` 与通用 `uv.lock`（155 个包，一份锁覆盖 Windows / Linux / macOS 与两个后端），私有 Python 3.11，`uv sync --frozen --no-dev --extra cpu|cu128`。`cu128` 只在有合格 NVIDIA 显卡时用（驱动 CUDA ≥ 12.8、Pascal 及以上、显存 ≥ 约 4 GB 且空闲显存够，Ampere 及以上开半精度），其余（含 macOS）用 `cpu`。上游依赖里只有源码包的 `jieba_fast` 由桥接程序用接口相同的 `jieba` 代替，`pyopenjtalk` 换成同接口的预编译分支 `pyopenjtalk-plus`；Windows 没有 `python_mecab_ko` 预编译轮子，Windows 不提供韩语。已按 CUDA 准备好的环境在显卡被占满时仍按 CUDA 准备，启动时 CUDA 加载失败再退到 CPU，不重装环境。
+- **权重与资源**：两个版本共用的文件（HuBERT、RoBERTa、`s1v3.ckpt`、说话人特征、G2PW、NLTK、OpenJTalk 词典、语种检测模型）只下载一次，每个版本自己的声学模型单独下载；配了国内镜像时 ModelScope 在前（v5 权重在 ModelScope 上没有），其余 hf-mirror 与官方都试。压缩包先核对 SHA-256 再解压，解压后按标志文件大小标记完成。准备阶段把运行时要联网取的东西全部预置，实例以离线环境变量启动，首次运行不再下载。
+- **桥接程序**：随程序打包的 `scripts/voice-bridge/gpt_sovits_server.py` 代替上游 `api_v2.py`，只有 `POST /tts`，绑定 `127.0.0.1` 动态端口并用一次性运行密钥，参考录音只能取自参考音色目录，启动时先合成一句话预热，成功才报就绪（安全边界见 [`safety.md`](../developer/safety.md) §4.9）。启动内存按 v2ProPlus 约 6 GiB、v5 约 7 GiB 估算，沿用 `memory_fit` 规则。
+- **参考录音规则**：v2ProPlus 超过 10 秒时桥接程序截取开头 9 秒并不带原话，其余原样使用；v5 要求 3～10 秒并带原话，用户保存的参考录音不合格时「准备并试听」在下载前就给出怎么改的中文说明，内置示例（4.36 秒）两个版本都满足。受管实例的首块音频等待上限 CPU 60 秒、CUDA 30 秒（自建服务仍是 15 秒）。
+- **2026-12-05 在 Apple 芯片 macOS 上用 CPU 实测 v2ProPlus**（国内镜像：ModelScope 权重、清华 PyPI、南大 PyTorch 镜像，源码与 uv 已预置）：下载约 2.08 GB（权重 2.06 GB、源码 18 MB），安装目录占用 3.7 GB（其中 Python 环境 1.5 GB），准备耗时 226 秒；准备后第一次启动到就绪 103 秒（含预热合成；磁盘缓存热了以后再启动 6.3 秒），就绪后常驻内存 4.8 GiB、合成后 5.1 GiB；第一次启动后的首次合成首块 9.7 秒，一句 5.4 秒的话总耗时 10.6 秒（实时率约 2.0），热了以后一句 5～6 秒的话首块约 0.7 秒、总耗时约 1.5 秒（实时率约 0.3）。把代理指到不通的地址再启动，中、英、日、韩四种语言都能合成，说明运行时没有残留联网。磁盘与内存门槛是按这些数字加余量的估算，界面上写明“估计”；CUDA 版体积未实测。未实测：v5（权重只在 Hugging Face，本机网络约 20 KB/s 下不现实）、Windows、Linux 与 CUDA。
+- **国内镜像下的依赖**：配了国内镜像时，准备阶段把 `uv.lock` 里的 `files.pythonhosted.org`、`download-r2.pytorch.org` 下载前缀换成清华 PyPI 与南大 PyTorch 镜像的同路径前缀（轮子的 SHA-256 仍由锁文件校验），失败再回到官方锁；这是实现取舍（原因是官方源在国内网络下约 20 KB/s），尚未经用户确认。
+
 Laya 优先复用已有 Python，缺少时准备私有 Python 3.12。已有 llama.cpp、speech.cpp、audio.cpp 模型权重但缺推理程序时，可单独点「准备推理组件」。依赖 `moss-voice-local` 的模型随对应辅助程序安装。
 
 ### 13.8 NV7 流式云厂商：豆包（2026-10-08，代码完成；待真实豆包账号与设备验收）

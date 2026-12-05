@@ -8,7 +8,7 @@ use std::{
     time::Duration,
 };
 
-use crate::{laya_env::run_python_command, local_models::fetch_verified_file, onejev};
+use crate::{laya_env::run_python_command, onejev, resumable_download::fetch_resumable};
 
 const UV_BASE: &str = "https://github.com/astral-sh/uv/releases/download/0.9.21/";
 const PYTHON_BUILDS: &str =
@@ -60,10 +60,12 @@ impl DownloadMirrors {
     }
 
     /// GitHub 下载的候选地址：有加速前缀时先走加速，再兜底原地址。
+    /// 加速前缀同样适用于 `raw.githubusercontent.com` 的单文件地址。
     pub(crate) fn github_urls(&self, url: &str) -> Vec<String> {
         let mut urls = Vec::new();
         if let Some(prefix) = &self.github_prefix
-            && url.starts_with("https://github.com/")
+            && (url.starts_with("https://github.com/")
+                || url.starts_with("https://raw.githubusercontent.com/"))
         {
             urls.push(format!("{prefix}{url}"));
         }
@@ -92,22 +94,12 @@ pub(crate) fn fetch_from_any(
     urls: &[String],
     expected_sha256: &str,
     expected_size: u64,
-    part: &Path,
+    dest: &Path,
     cancel: &AtomicBool,
     progress: &dyn Fn(u64),
 ) -> Result<(), String> {
-    let mut last = String::from("没有可用的下载地址");
-    for url in urls {
-        match fetch_verified_file(url, expected_sha256, expected_size, part, cancel, progress) {
-            Ok(()) => return Ok(()),
-            Err(error) if cancel.load(std::sync::atomic::Ordering::Acquire) => return Err(error),
-            Err(error) => {
-                let _ = fs::remove_file(part);
-                last = error;
-            }
-        }
-    }
-    Err(last)
+    // 断点续传：中途断流后保留 `.part`，下次从断点接着下，完成并校验通过才落到 `dest`。
+    fetch_resumable(urls, expected_sha256, expected_size, dest, cancel, progress)
 }
 
 fn uv_asset() -> Option<(&'static str, u64, &'static str)> {

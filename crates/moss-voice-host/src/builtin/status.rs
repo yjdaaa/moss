@@ -334,6 +334,12 @@ impl BuiltinVoice {
                 "audiocpp_env": audiocpp_env,
                 "tts_clone_ref": moss_voice::audio_cpp::clone_reference_status_json(&self.local_clone_root()),
                 "managed_indextts_ready": moss_voice::managed_clone::is_prepared(self.models.root()),
+                // 受管 GPT-SoVITS 各版本是否已准备好；`managed_clone_engine` 是当前选用的受管引擎（indextts / gpt_sovits / gpt_sovits_v5 / null）
+                "managed_gpt_sovits_ready": moss_voice::managed_gpt_sovits::GptSovitsVariant::ALL
+                    .into_iter()
+                    .map(|variant| (variant.id().to_owned(), Value::Bool(moss_voice::managed_gpt_sovits::is_prepared(self.models.root(), variant))))
+                    .collect::<serde_json::Map<_, _>>(),
+                "managed_clone_engine": settings.builtin_local.managed_clone_engine(),
                 "jev_runtime": self.local_jev_runtime_status(&settings, jev_feedback_enabled),
                 "laya_env": laya_env,
                 "laya_setup": self.laya_setup.status(),
@@ -661,8 +667,14 @@ impl BuiltinVoice {
                 "laya_env": status["local"]["laya_env"],
                 "laya_setup": status["local"]["laya_setup"],
                 "asr_model": settings.builtin_local.asr_model,
-                "tts_model": if settings.builtin_local.managed_indextts { "indextts_2_5" } else { settings.builtin_local.tts_model.as_str() },
+                "tts_model": match settings.builtin_local.managed_clone_engine() {
+                    Some("indextts") => "indextts_2_5",
+                    Some(engine) => engine,
+                    None => settings.builtin_local.tts_model.as_str(),
+                },
                 "managed_indextts_ready": status["local"]["managed_indextts_ready"],
+                "managed_gpt_sovits_ready": status["local"]["managed_gpt_sovits_ready"],
+                "managed_clone_engine": status["local"]["managed_clone_engine"],
                 "vad_model": settings.builtin_local.vad_model,
                 "kws": settings.builtin_local.kws,
                 "kws_model": settings.builtin_local.kws_model,

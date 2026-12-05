@@ -133,7 +133,7 @@ fn unreachable_hint(tts_url: &str, model: &str) -> &'static str {
             "这台电脑上没有运行 IndexTTS 服务。可在语音中心「本机声音克隆」一键准备并试听，由 MOSS 自动下载并启动；手动部署时先启动 indextts_server.py"
         }
         (true, false) => {
-            "这台电脑上没有运行 GPT-SoVITS 服务。先在 GPT-SoVITS 目录运行 python api_v2.py -a 127.0.0.1 -p 9880 再测试；不想手动部署可改用语音中心「本机声音克隆」"
+            "这台电脑上没有运行 GPT-SoVITS 服务。可在语音中心「本机声音克隆」一键准备 GPT-SoVITS，由 MOSS 自动下载并启动；已自己安装的，先在它的目录运行 python api_v2.py -a 127.0.0.1 -p 9880 再测试"
         }
         (false, true) => "请确认 N 卡电脑已启动 indextts_server.py（端口 9881）且防火墙放行",
         (false, false) => {
@@ -522,6 +522,7 @@ pub struct GptSovitsTts {
     prompt_text: String,
     speed: f32,
     first_audio_timeout: Duration,
+    managed: bool,
 }
 
 impl GptSovitsTts {
@@ -586,12 +587,19 @@ impl GptSovitsTts {
             prompt_text,
             speed,
             first_audio_timeout: FIRST_AUDIO_TIMEOUT,
+            managed: false,
         })
     }
 
-    #[cfg(test)]
-    fn with_first_audio_timeout(mut self, timeout: Duration) -> Self {
+    /// 调整等待首块音频的上限。自建服务沿用默认的 15 秒；MOSS 自己启动的本机实例在 CPU 上首句要更久，由调用方放宽。
+    pub fn with_first_audio_timeout(mut self, timeout: Duration) -> Self {
         self.first_audio_timeout = timeout;
+        self
+    }
+
+    /// 标记为 MOSS 自己启动的本机受管实例：连不上时提示重新试听启动，而不是让用户手动部署。
+    pub fn managed(mut self) -> Self {
+        self.managed = true;
         self
     }
 
@@ -640,7 +648,11 @@ impl GptSovitsTts {
                 .hint("请检查 N 卡机器 IP 与端口是否可达，以及防火墙是否放行")
         })?
         .map_err(|err| {
-            describe_send_error(LABEL, &err).hint(unreachable_hint(&self.tts_url, &self.model))
+            describe_send_error(LABEL, &err).hint(if self.managed {
+                "本机 GPT-SoVITS 进程已退出，可在语音中心「本机声音克隆」重新试听以重新启动"
+            } else {
+                unreachable_hint(&self.tts_url, &self.model)
+            })
         })?;
 
         let status = response.status();
@@ -944,7 +956,9 @@ mod tests {
             assert!(unreachable_hint(url, " IndexTTS ").contains("indextts_server.py"));
             let sovits = unreachable_hint(url, "gpt-sovits");
             assert!(
-                sovits.contains("本机声音克隆") && sovits.contains("api_v2.py -a 127.0.0.1"),
+                sovits.contains("本机声音克隆")
+                    && sovits.contains("一键准备 GPT-SoVITS")
+                    && sovits.contains("api_v2.py -a 127.0.0.1"),
                 "{url}"
             );
             assert!(!sovits.contains("indextts_server.py"), "{url}");
@@ -1057,5 +1071,25 @@ mod tests {
             elapsed < Duration::from_millis(220),
             "响应头 + 首块等待必须共享同一个超时上限，实际耗时: {elapsed:?}"
         );
+    }
+
+    #[test]
+    fn managed_instance_can_widen_the_first_audio_budget_without_touching_the_default() {
+        let plain = GptSovitsTts::new(
+            "http://127.0.0.1:9880",
+            "k",
+            "gpt-sovits",
+            "ref_1.wav",
+            "",
+            1.0,
+        )
+        .unwrap();
+        assert_eq!(plain.first_audio_timeout, FIRST_AUDIO_TIMEOUT);
+        assert!(!plain.managed);
+        let managed = plain
+            .with_first_audio_timeout(Duration::from_secs(60))
+            .managed();
+        assert_eq!(managed.first_audio_timeout, Duration::from_secs(60));
+        assert!(managed.managed);
     }
 }

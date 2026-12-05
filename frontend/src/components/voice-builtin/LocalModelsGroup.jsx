@@ -20,6 +20,7 @@ import {
   localModelSettingsError,
   localModelView,
   layaSetupView,
+  managedCloneActive,
   RECOMMENDED_LOCAL_MODELS,
   recommendedInstallView,
   localJevRuntimeView,
@@ -100,7 +101,7 @@ export function LocalModelsGroup({ builtin }) {
       const saved = localSettingsForm(next?.local?.settings);
       setDraft((prev) => ({ ...prev, tts_model: saved.tts_model, tts_speaker: saved.tts_speaker }));
       const name = speakerItem ? ` ${speakerItem.name || ""}${speakerItem.gender_label ? `（${speakerItem.gender_label}）` : ""}` : "";
-      const usingLocal = Boolean(next?.local?.settings?.tts) && !next?.local?.settings?.managed_indextts;
+      const usingLocal = Boolean(next?.local?.settings?.tts) && !managedCloneActive(next);
       const text = `已选用音色 #${speakerId}${name} · ${usingLocal ? restartEffect(next) : "顶部语音合成现在没用本机模型，要用请到上方选用"}`;
       setResult({ ok: true, text });
       return text;
@@ -204,7 +205,8 @@ export function LocalModelsGroup({ builtin }) {
     }
     if (activeOn) return selected?.installed ? `当前选用：${selected.label}` : `已选 ${selected?.label || "本地模型"}（未下载）`;
     if (item.kind === "vad") return "当前使用：内置能量判停（免下载）";
-    if (item.kind === "tts" && local.settings?.managed_indextts) return "顶部使用：本机声音克隆（IndexTTS）";
+    const managedClone = item.kind === "tts" ? managedCloneActive({ local }) : null;
+    if (managedClone) return `顶部使用：本机声音克隆（${managedClone.name}）`;
     if (item.kind === "tts" && fallbackTtsModel) return `顶部使用：云端（异常兜底：${fallbackTtsModel.label}）`;
     return "顶部使用：云端模型";
   };

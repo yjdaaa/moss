@@ -1534,6 +1534,53 @@ fn saving_cloud_tts_keeps_managed_clone_as_current_source() {
 }
 
 #[test]
+fn managed_gpt_sovits_survives_cloud_tts_saves_and_is_replaced_by_set_current() {
+    let temp = tempfile::tempdir().unwrap();
+    let host =
+        Arc::new(laser_host::HostApplication::init_with_runtime_dir(Some(temp.path())).unwrap());
+    let builtin = init(Some(host)).0.unwrap();
+    moss_voice::settings::update_voice(&builtin.settings_file(), |s| {
+        s.builtin_local.managed_gpt_sovits =
+            Some(moss_voice::managed_gpt_sovits::GptSovitsVariant::V5);
+        Ok(())
+    })
+    .unwrap();
+    let saved = builtin
+        .models_save(
+            &ModelsInput {
+                tts: Some(SectionInput {
+                    kind: ProviderKind::Edge,
+                    voice: "zh-CN-XiaoxiaoNeural".into(),
+                    speed: Some(1.0),
+                    ..SectionInput::default()
+                }),
+                ..ModelsInput::default()
+            },
+            &[],
+        )
+        .unwrap();
+    assert_eq!(
+        saved["local"]["settings"]["managed_gpt_sovits"],
+        "gpt_sovits_v5"
+    );
+    assert_eq!(saved["local"]["managed_clone_engine"], "gpt_sovits_v5");
+    assert_eq!(
+        saved["local"]["managed_gpt_sovits_ready"]["gpt_sovits_v5"],
+        false
+    );
+    assert_eq!(
+        saved["local"]["managed_gpt_sovits_ready"]["gpt_sovits"],
+        false
+    );
+    // 没有准备好时合成分区不算就绪，不会误报可对话
+    assert_eq!(saved["local"]["ready"]["tts"], false);
+    builtin
+        .local_save(&serde_json::json!({ "tts": false }))
+        .unwrap();
+    assert_eq!(builtin.settings().builtin_local.managed_gpt_sovits, None);
+}
+
+#[test]
 fn model_delete_blocks_during_chain_test_and_active_fallback_workers() {
     struct BlockingPipe(std::sync::mpsc::Receiver<u8>);
     impl std::io::Read for BlockingPipe {

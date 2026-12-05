@@ -147,6 +147,7 @@ pub struct BuiltinVoice {
     clone_idle: std::sync::Condvar,
     clone_shutting_down: std::sync::atomic::AtomicBool,
     managed_index: Mutex<std::sync::Weak<managed_clone::ManagedIndexTts>>,
+    managed_gpt: Mutex<std::sync::Weak<managed_clone::ManagedGptSovits>>,
     /// Laya 的 Python 运行环境自动准备（2026-11-07：点下载 Laya 时在软件目录创建虚拟环境并安装 laya[serve]）
     laya_setup: moss_voice::laya_env::LayaSetup,
     /// 测试用 Laya 根目录（测试中不碰真实用户目录下的虚拟环境）

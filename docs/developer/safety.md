@@ -134,6 +134,17 @@
 - **固件 `$22=0` 回零拦截（LB1）**：`laser_tools::execute_laser_safe_action_with_gate_cancel_and_dispatch` 与 `laser_device::DeviceConnection::home_cancellable` 在握手确认 `homing_enabled == Some(false)` 时直接返回 `homing_disabled` 拒绝，不发 `$H` 也不触发急停兜底；未报告（`None`）时保持原有行为。
 - **过程记录标签隔离（LB4）**：`X-Moss-Bench: readonly|dryrun` 仅用于向 `ProcessTrace` 写入来源标记（`source` 与 `timeline.txt` 标签），**绝不授予任何权限**；空跑开启期间全部激光记录（含手动操作）统一附加 `dry_run: true` 与「空跑模式」。提示词由纯函数 `buildLaserBenchPrompt` 生成，不含令牌、绝对路径或设备地址。
 
+### 4.9 受管本机声音克隆引擎（IndexTTS / GPT-SoVITS，n209 / n214，2026-12-05）
+
+「本机声音克隆」由 MOSS 在本机启动语音合成子进程（`moss_voice::managed_clone::IndexWorker`、`moss_voice::managed_gpt_sovits::GptSovitsWorker`），子进程会加载数 GB 模型并监听端口，所以暴露面按下面固定：
+
+- **只暴露合成**：GPT-SoVITS 不运行上游 `api_v2.py`，由随程序打包的 `scripts/voice-bridge/gpt_sovits_server.py` 提供唯一的 `POST /tts`；没有上游的 `/control`（退出 / 重启）、`/set_gpt_weights`、`/set_sovits_weights`、`/set_refer_audio`，也没有 GET 合成。请求体按白名单取字段（文本、语种、切分方式、语速、原话），不接受权重路径、辅助参考录音与任意文件路径；模型权重路径只来自启动参数。`scripts/voice-bridge/test_gpt_sovits_server.py` 与 `moss_voice::managed_gpt_sovits` 的单测守这一条，不得为“方便调试”恢复被去掉的路由。
+- **回环加一次性令牌**：只允许监听 `127.0.0.1`（桥接程序拒绝其他 `--host`），端口由系统分配（`--port 0`），就绪后经 `--ready-file` 回报；每个实例的令牌由宿主用 `getrandom` 生成 32 字节，只经环境变量 `GPT_SOVITS_API_KEY` / `INDEXTTS_API_KEY` 传给子进程，请求必须带 `Authorization: Bearer`（常量时间比较），带 `Origin` 头的浏览器跨源请求一律 403。端口与令牌只在宿主内存里，不进入设置、状态接口、日志或诊断包；运行诊断只显示是否可用。
+- **参考录音只取自参考音色目录**：请求里的 `ref_audio_path` 只能是 `<clone_root>/voices/` 下的纯文件名（`ref_<编号>.wav`）或内置示例 `moss_sample.wav`，含路径分隔符、`..`、绝对路径、符号链接指向目录外的一律拒绝。时长按版本核对：v2ProPlus 超过 10 秒时桥接程序截取开头 9 秒并清空原话；v5 要求 3～10 秒并带原话，不满足时宿主在准备与试听前就给出怎么改的中文说明。
+- **准备阶段联网，运行阶段不联网**：源码按固定提交逐文件下载、依赖按 `uv.lock` 安装、权重与词典（G2PW、NLTK、OpenJTalk、语种检测模型）都在「准备并试听」里下载，每个文件核对大小与 SHA-256（压缩包先核对再解压，解压后核对标志文件大小）；子进程强制 `HF_HUB_OFFLINE=1`、`TRANSFORMERS_OFFLINE=1`，首次运行不再下载任何东西。国内镜像只替换下载前缀，SHA-256 仍由内置清单与 `uv.lock` 固定。
+- **进程生命周期**：子进程用独立进程组（Windows 为 JobObject），`--watch-parent` 在宿主退出或关闭标准输入时自行退出；加载前按内存估算与 `memory_fit` 判断，装不下直接说明并走备用合成；有 CUDA 时先试 CUDA，加载失败再退到 CPU，不因加速失败而不可用。
+- **启用门禁不变**：只有「准备并试听」成功生成音频后，宿主才签发一次性内存凭据；「启用」重新校验当前来源、参考音色代次与已安装文件，设置在试听期间变化则拒绝；启动失败时按原设置回滚。该能力不是 LLM 触发的动作，合成只在已经决定要说出口的文本上执行，不增加新的执行路径。
+
 ## 5. 测试要求
 
 测试隔离、`FakeGrbl` 字节级校验、SHA-256 重算、`0x18` 优先级和结果状态见 [`AGENTS.md`](../../AGENTS.md)。

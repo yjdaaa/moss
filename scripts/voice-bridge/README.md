@@ -48,3 +48,17 @@ MOSS 语音中心「语音合成」填 `http://<device-ip>:9881`，密钥填 `<t
 ```bash
 python3 -I scripts/voice-bridge/test_indextts_server.py
 ```
+
+## 受管 GPT-SoVITS 桥接程序（`gpt_sovits_server.py`，不用于手动部署）
+
+`gpt_sovits_server.py` 随 `moss-voice` 一起打包，由 MOSS 在「模型 → 本机声音克隆」选择 GPT-SoVITS 时写到私有目录并用私有 Python 启动，**不是**用来手动部署到别的机器上的（那种用法继续用上游 `api_v2.py`，在 MOSS 里走「自建服务」）。它只提供 `POST /tts`，监听 `127.0.0.1` 动态端口，请求必须带一次性运行密钥，参考录音只能按文件名取自 MOSS 的参考音色目录；没有上游的 `/control`、`/set_gpt_weights`、`/set_sovits_weights`、`/set_refer_audio`。安全边界见 [`safety.md`](../../docs/developer/safety.md) §4.9。
+
+升级固定的上游提交时，依次运行：
+
+```bash
+node scripts/voice-bridge/gen-gpt-sovits-source-manifest.mjs --cache <dir> [--commit <sha>] [--tree <tree.json>]   # 重新生成 crates/moss-voice/assets/gpt_sovits/source-manifest.json
+node scripts/voice-bridge/gen-gpt-sovits-uv-lock.mjs [--index <pypi-mirror>]                                       # 重新生成 pyproject.toml 对应的 uv.lock，并把镜像地址改回官方地址
+python3 -I scripts/voice-bridge/test_gpt_sovits_server.py                                                           # 桥接程序单测
+```
+
+清单只收推理用得到的文件（不含训练、WebUI、上游 `api*.py` 与 17 MB 的日文用户词典），每个文件记录大小与 SHA-256；依赖锁只含推理用的包，两个后端（`cpu` / `cu128`）与三个平台共用一份 `uv.lock`。

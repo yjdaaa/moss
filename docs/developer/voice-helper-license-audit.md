@@ -85,3 +85,20 @@ Android APK 内 `lib/arm64-v8a/libmoss_desktop_lib.so` 与本次已编译 Rust s
 ## 2026-11-18 发布门禁
 
 ORT 回执只有标明 `release_ready=true`、`review_status=approved` 并填写审核人、清除未结限制时才可能通过。门禁另核对固定依赖集合、源码与许可文件字节，并按验过的实际 SHA-256 拒绝重复源码归档，包含改名后的副本。不同依赖可以共用同一份许可文本。候选收集仍标为待审核。通用准备任务与 macOS 使用 macOS 许可门禁，Windows 在 helper 编译取得固定归档后核对该归档和静态库。
+
+## 受管 GPT-SoVITS 的第三方内容（n214，2026-12-05，初记，未经法律审核）
+
+范围：「本机声音克隆」的受管 GPT-SoVITS。MOSS 安装包里只带自己的文件（桥接程序 `gpt_sovits_server.py`、源码清单 `source-manifest.json`、`pyproject.toml`、`uv.lock`）；上游源码、Python 依赖、权重与词典都在用户点「准备并试听」时从上游地址下载到用户磁盘，**不随 MOSS 安装包再分发**，下载后逐个核对大小与 SHA-256。下表按上游公开声明初记，未逐项核对许可证原文，对外分发前仍需逐项审查。
+
+| 内容 | 来源（固定版本） | 许可证（上游声明，待核对原文） |
+| --- | --- | --- |
+| GPT-SoVITS 源码（163 个推理用文件） | `RVC-Boss/GPT-SoVITS` 提交 `6d51ffceafbf240145619af4c92408a6e54b7924`，清单含上游 `LICENSE` | MIT |
+| 预训练权重（`s1v3.ckpt`、`s2Gv2ProPlus.pth`、v5 的 `s2Gv5turbo.pth` 与 `vocoder.pth`） | Hugging Face `lj1995/GPT-SoVITS`；ModelScope / HF 的 `XXXXRT/GPT-SoVITS-Pretrained` 有同名同哈希副本 | 上游仓库按 MIT 发布 |
+| 中文 HuBERT、中文 RoBERTa、说话人特征 ERes2NetV2 | 同上（上游整合的第三方基座模型） | 待逐项核对（预期为 MIT / Apache-2.0） |
+| G2PW 中文多音字模型 | 同上（`G2PWModel.zip`） | 待逐项核对 |
+| fastText `lid.176.bin` 语种检测 | 同上 | 待逐项核对（预期 CC BY-SA 3.0） |
+| OpenJTalk 词典 `open_jtalk_dic_utf_8-1.11` | 同上 | 待逐项核对（预期 BSD 类） |
+| NLTK 数据 | 同上（`nltk_data.zip`） | 待逐项核对 |
+| Python 依赖（约 155 个包，含 PyTorch 2.7.1） | `uv.lock` 固定，PyPI / PyTorch 官方源；国内下载换镜像前缀，哈希不变 | 待逐项核对；注意 `pyopenjtalk-plus`（预编译轮子的分支，代替只有源码包的 `pyopenjtalk`）与 `jieba`、`distance`（纯 Python 源码包，准备时本机构建） |
+
+已知取舍：`jieba_fast` 只有源码包（需要 C 编译器），桥接程序用接口相同的 `jieba` 代替；上游日文用户词典（17 MB CSV）不收；Windows 没有 `python_mecab_ko` 预编译轮子，Windows 不提供韩语。

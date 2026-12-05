@@ -4,6 +4,13 @@
 
 ## [Unreleased]
 
+### 本机声音克隆新增一键准备的受管 GPT-SoVITS（v2ProPlus 默认、v5 可选），Windows / macOS / Linux 通用（2026-12-05）
+
+- **现象**：自建卡片里的 GPT-SoVITS 要用户自己安装并在命令行运行 `api_v2.py`，同一台电脑想用只能手动部署，普通用户基本用不起来。
+- **根因与修复**：按 n214 新增受管 GPT-SoVITS：固定上游提交，源码按清单逐个文件可续传下载并核对 SHA-256（GitHub 大包在国内常被截断且不支持续传），MOSS 自带 `uv.lock` 与私有 Python，权重按大小与哈希核对（国内优先 ModelScope），准备阶段预置全部资源、运行时不联网。不运行上游 `api_v2.py`，改由 MOSS 桥接程序只提供带运行密钥的 `POST /tts`，只监听 127.0.0.1 动态端口；有合适 NVIDIA 显卡走 CUDA，否则 CPU。新增设置 `builtin_local.managed_gpt_sovits`（与 `managed_indextts` 互斥，试听成功后凭据启用），检测结果新增 GPT-SoVITS 版本信息与原因字段；自建卡片本机地址给「改用本机 GPT-SoVITS」一键跳转。受管实例首块音频等待 CPU 60 秒、CUDA 30 秒，自建服务仍 15 秒。
+- **验证**：新增源码清单、权重表、镜像顺序、显卡判定、推荐门槛、参考录音规则、可续传下载、设置迁移、启用门禁等 Rust 测试与桥接程序 Python 单测，前端单测与语音中心浏览器测试覆盖准备、试听、启用与跳转；在 Apple 芯片 macOS 上 CPU 实测 v2ProPlus 准备与合成（下载约 2.08 GB、占用 3.7 GB、热合成 RTF 约 0.3）。v5、Windows、Linux 与 CUDA 未实测。
+- **关联**：`managed_gpt_sovits.rs`、`resumable_download.rs`、`assets/gpt_sovits/`、`scripts/voice-bridge/gpt_sovits_server.py`、`managed_clone.rs`（宿主与运行时）、`gpt_sovits.rs::managed`、`ManagedCloneGroup.jsx`、`modelSources.js::managedCloneActive`。
+
 ### 语音中心简化：云端供应商选好厂商只填密钥，Jev 合并到一处，家居从 Home Assistant 读取设备勾选（2026-12-04）
 
 - **现象**：云端供应商每次要过 7～10 个字段，Jev 设置散在多处，本地模型、对话体验一屏堆满专业选项；家居白名单要手填实体 ID；第三方 MCP、本机代理与问题标记表单对普通用户默认展开；声纹“按人记忆”的前提和标定时机不清楚。

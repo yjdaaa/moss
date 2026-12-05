@@ -36,7 +36,7 @@
 | `scripts/voice-helper/` | 带语音 helper 的专用安装包构建、包内容核查、原生依赖许可审计与源码收集（NV18） |
 | `scripts/speaker/` | 声纹标定与 helper 实测（NV16） |
 | `scripts/voice-bench/` | 整条语音链路实测的说话片段生成与结果汇总（配合 `moss-voice-server` 的 `real_local_chain_matrix`）；`endpoint-review.mjs` 从完整过程记录统计判停抢话与白等（n112） |
-| `scripts/voice-bridge/` | N 卡自建开源克隆模型流式兼容服务端脚本与单测（`indextts_server.py`、`test_indextts_server.py`，默认监听 `127.0.0.1`，未传 `--ref-audio` / `--voices-dir` 时仅自动挂载脚本同级 `voices/` 目录、禁回落任意 `cwd`，将 IndexTTS / IndexTTS2 暴露为兼容 `api_v2` `/tts` 的 HTTP chunked WAV 流） |
+| `scripts/voice-bridge/` | N 卡自建开源克隆模型流式兼容服务端脚本与单测（`indextts_server.py`、`test_indextts_server.py`，默认监听 `127.0.0.1`，未传 `--ref-audio` / `--voices-dir` 时仅自动挂载脚本同级 `voices/` 目录、禁回落任意 `cwd`，将 IndexTTS / IndexTTS2 暴露为兼容 `api_v2` `/tts` 的 HTTP chunked WAV 流）；受管 GPT-SoVITS 另有桥接程序 `gpt_sovits_server.py`（只暴露 `POST /tts`、回环 + 一次性令牌，随 `moss-voice` 打包，单测 `test_gpt_sovits_server.py`）与源码清单 / 依赖锁生成脚本（`gen-gpt-sovits-source-manifest.mjs`、`gen-gpt-sovits-uv-lock.mjs`） |
 | `scripts/laser-bench/` | 激光雕刻机 AI 自主测试（L0 隔离回环模拟机全自动与不变量检查、L1 真机只读白名单核对与脱敏归档，r74） |
 | `scripts/tests/` | 脚本单测，CI 以 `node --test scripts/tests/*.test.mjs` 运行 |
 | `.githooks/` | 受管本地 Git 钩子（`pre-commit`、`commit-msg`），通过 `node scripts/verify.mjs --install-hooks` 启用 |

@@ -369,6 +369,7 @@ pub fn init(host: Option<Arc<laser_host::HostApplication>>) -> BuiltinState {
                 clone_idle: std::sync::Condvar::new(),
                 clone_shutting_down: std::sync::atomic::AtomicBool::new(false),
                 managed_index: Mutex::default(),
+                managed_gpt: Mutex::default(),
                 laya_setup: moss_voice::laya_env::LayaSetup::new(Arc::new(
                     moss_voice::laya_env::SystemHost,
                 )),
@@ -934,13 +935,17 @@ impl BuiltinVoice {
         ]
         .into_iter()
         .map(|(kind, name)| {
-            if kind == ModelKind::Tts && local.managed_indextts && !colab_tts {
-                let installed = moss_voice::managed_clone::is_prepared(self.models.root());
+            if kind == ModelKind::Tts && local.managed_clone_active() && !colab_tts {
+                let installed = local.managed_clone_prepared(self.models.root());
                 let loaded = chat_active && !parts.tts_promoted_fallback;
                 let outcome = if parts.tts_promoted_fallback { "已切换备用本地合成" }
                     else if loaded { "已加载" }
                     else { "未加载，当前为回声测试模式" };
-                return json!({"kind": name, "model_id": "indextts_2_5", "model": "IndexTTS 2.5", "installed": installed, "loaded": loaded, "status": outcome});
+                let (model_id, model) = match local.managed_gpt_sovits {
+                    Some(variant) => (variant.id(), variant.label()),
+                    None => ("indextts_2_5", "IndexTTS 2.5"),
+                };
+                return json!({"kind": name, "model_id": model_id, "model": model, "installed": installed, "loaded": loaded, "status": outcome});
             }
             let selected = local.selected(kind);
             let installed = selected.map(|spec| self.models.path_if_installed(spec.id).is_some());

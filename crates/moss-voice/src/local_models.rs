@@ -1638,7 +1638,7 @@ fn remove_installed(root: &Path, spec: &ModelSpec) -> Result<(), String> {
     Ok(())
 }
 
-fn hex(bytes: &[u8]) -> String {
+pub(crate) fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
@@ -1732,7 +1732,7 @@ fn resolve_download_bases(spec: &ModelSpec, trimmed_base: &str) -> Vec<String> {
     }
 }
 
-fn is_loopback_test_base(base: &str) -> bool {
+pub(crate) fn is_loopback_test_base(base: &str) -> bool {
     base.starts_with("http://127.0.0.1")
         || base.starts_with("http://localhost")
         || base.starts_with("http://[::1]")
@@ -1882,7 +1882,7 @@ fn is_private_or_loopback_host(host: &str) -> bool {
     false
 }
 
-fn safe_model_redirect_policy(
+pub(crate) fn safe_model_redirect_policy(
     initial_loopback: bool,
     initial_https: bool,
 ) -> reqwest::redirect::Policy {

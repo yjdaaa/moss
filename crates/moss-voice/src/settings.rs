@@ -1059,6 +1059,9 @@ pub struct BuiltinLocal {
     pub tts: bool,
     #[serde(default)]
     pub managed_indextts: bool,
+    /// 受管 GPT-SoVITS（n214）：选中的模型版本；与 `managed_indextts` 互斥，旧设置缺省为未启用。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub managed_gpt_sovits: Option<crate::managed_gpt_sovits::GptSovitsVariant>,
     /// 自动拾音的判停用本地模型（否则用能量判停）
     #[serde(default)]
     pub vad: bool,
@@ -1119,6 +1122,7 @@ impl Default for BuiltinLocal {
             asr: false,
             tts: false,
             managed_indextts: false,
+            managed_gpt_sovits: None,
             vad: false,
             vad_model: default_vad_model(),
             asr_model: default_asr_model(),
@@ -1133,6 +1137,27 @@ impl Default for BuiltinLocal {
 }
 
 impl BuiltinLocal {
+    /// 当前是否选了受管克隆引擎（IndexTTS 或 GPT-SoVITS）作为语音合成。
+    pub fn managed_clone_active(&self) -> bool {
+        self.managed_indextts || self.managed_gpt_sovits.is_some()
+    }
+
+    /// 选中的受管克隆引擎是否已准备好（未选中时为 `false`）。
+    pub fn managed_clone_prepared(&self, models_root: &Path) -> bool {
+        match self.managed_gpt_sovits {
+            Some(variant) => crate::managed_gpt_sovits::is_prepared(models_root, variant),
+            None => self.managed_indextts && crate::managed_clone::is_prepared(models_root),
+        }
+    }
+
+    /// 选中的受管克隆引擎标识（`indextts` / `gpt_sovits` / `gpt_sovits_v5`），供状态展示。
+    pub fn managed_clone_engine(&self) -> Option<&'static str> {
+        match self.managed_gpt_sovits {
+            Some(variant) => Some(variant.id()),
+            None => self.managed_indextts.then_some("indextts"),
+        }
+    }
+
     /// 新安装（`settings.json` 里还没有 `voice` 分区）时本地模型的默认组合（2026-11-24 n111 用户决定）：
     /// 判停 Silero v6.2 + 识别 Qwen3-ASR + 合成 Qwen3-TTS 1.7B（音色 0 Vivian，2026-11-25 n128 用户决定，
     /// 此前为 Kokoro v1.0）+ 命令词抗噪，判停与识别即整链实测（n99 / n101）里
@@ -1787,8 +1812,8 @@ impl VoiceSettings {
             Section::Asr => local(ModelKind::Asr) || self.builtin_models.asr.is_some(),
             Section::Tts => {
                 colab_on
-                    || if self.builtin_local.managed_indextts {
-                        crate::managed_clone::is_prepared(models_root)
+                    || if self.builtin_local.managed_clone_active() {
+                        self.builtin_local.managed_clone_prepared(models_root)
                     } else {
                         local(ModelKind::Tts) || self.builtin_models.tts.is_some()
                     }
@@ -1827,8 +1852,8 @@ impl VoiceSettings {
             Section::Asr => local(ModelKind::Asr) || self.builtin_models.asr.is_some(),
             Section::Tts => {
                 colab_on
-                    || if self.builtin_local.managed_indextts {
-                        crate::managed_clone::is_prepared(models.root())
+                    || if self.builtin_local.managed_clone_active() {
+                        self.builtin_local.managed_clone_prepared(models.root())
                     } else {
                         local(ModelKind::Tts) || self.builtin_models.tts.is_some()
                     }
@@ -3286,6 +3311,49 @@ mod tests {
         assert!(!voice.builtin_section_ready(Section::Tts, &models));
         voice.builtin_models.tts = Some(cloud("https://tts.test/v1/audio/speech"));
         assert!(voice.builtin_chat_ready(&models), "合成走云端");
+    }
+
+    #[test]
+    fn managed_gpt_sovits_selection_is_backward_compatible_and_exclusive_of_readiness() {
+        use crate::managed_gpt_sovits::GptSovitsVariant;
+        // 旧设置没有这个字段：读出来是未启用，再保存也不写出
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("settings.json");
+        std::fs::write(
+            &file,
+            r#"{"voice":{"builtin_local":{"tts":false,"managed_indextts":true}}}"#,
+        )
+        .unwrap();
+        let loaded = load(&file);
+        assert_eq!(loaded.builtin_local.managed_gpt_sovits, None);
+        assert_eq!(
+            loaded.builtin_local.managed_clone_engine(),
+            Some("indextts")
+        );
+        save(&file, &loaded).unwrap();
+        let raw = std::fs::read_to_string(&file).unwrap();
+        assert!(!raw.contains("managed_gpt_sovits"), "{raw}");
+        // 两个版本按固定标识读写
+        for (id, variant) in [
+            ("gpt_sovits", GptSovitsVariant::V2ProPlus),
+            ("gpt_sovits_v5", GptSovitsVariant::V5),
+        ] {
+            std::fs::write(
+                &file,
+                format!(r#"{{"voice":{{"builtin_local":{{"managed_gpt_sovits":"{id}"}}}}}}"#),
+            )
+            .unwrap();
+            let loaded = load(&file);
+            assert_eq!(loaded.builtin_local.managed_gpt_sovits, Some(variant));
+            assert_eq!(loaded.builtin_local.managed_clone_engine(), Some(id));
+            assert!(loaded.builtin_local.managed_clone_active());
+            // 没有准备好的环境时，合成分区不算可用
+            let models = dir.path().join("models");
+            assert!(!loaded.builtin_section_ready(Section::Tts, &models));
+            assert!(!loaded.builtin_local.managed_clone_prepared(&models));
+            save(&file, &loaded).unwrap();
+            assert!(std::fs::read_to_string(&file).unwrap().contains(id));
+        }
     }
 
     #[test]

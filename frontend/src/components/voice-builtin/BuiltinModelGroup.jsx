@@ -780,6 +780,8 @@ function BuiltinModelGroup({ section, builtin }) {
       // 剪贴板不可用时用户仍可手动选中命令复制。
     }
   };
+  // 自建卡片选的是哪个引擎，就让本机声音克隆预选哪个（其他自建服务不指定）
+  const managedEngine = indexTts ? "index_tts" : gptSovits ? "gpt_sovits" : "";
   const gotoManagedClone = (engine) => {
     if (engine) requestManagedCloneEngine(engine);
     focusVoiceGroup("managed-clone", "voice-group-managed-clone");
@@ -1681,24 +1683,25 @@ function BuiltinModelGroup({ section, builtin }) {
           <span>
             {indexTts
               ? "这台电脑就能跑 IndexTTS，不用手动起服务：点「改用本机声音克隆」，MOSS 会自动下载、启动并试听。"
-              : "要先在这台电脑启动 GPT-SoVITS（MOSS 不会自动安装）：在 GPT-SoVITS 目录运行下面的命令，再点测试。"}
+              : "这台电脑可以一键准备 GPT-SoVITS，不用手动安装：点「改用本机 GPT-SoVITS」，MOSS 会自动下载、启动并试听。"}
           </span>
+          <button
+            type="button"
+            className="btn btn-ghost voice-inline-btn"
+            onClick={() => gotoManagedClone(managedEngine)}
+            id={n("use-managed-clone")}
+          >
+            {indexTts ? "改用本机声音克隆" : "改用本机 GPT-SoVITS"}
+          </button>
           {!indexTts && (
-            <>
+            <span className="voice-muted">
+              已自己装好 GPT-SoVITS？在它的目录运行：
               <code id={n("loopback-command")}>{gptSovitsStartCommand}</code>
               <button type="button" className="btn btn-ghost voice-inline-btn" onClick={copyStartCommand} id={n("copy-start-command")}>
                 {commandCopied ? "已复制" : "复制命令"}
               </button>
-            </>
+            </span>
           )}
-          <button
-            type="button"
-            className="btn btn-ghost voice-inline-btn"
-            onClick={() => gotoManagedClone(indexTts ? "index_tts" : "")}
-            id={n("use-managed-clone")}
-          >
-            {indexTts ? "改用本机声音克隆" : "改用本机声音克隆（免安装）"}
-          </button>
         </div>
       )}
       {test ? (
@@ -1723,7 +1726,7 @@ function BuiltinModelGroup({ section, builtin }) {
             <button
               type="button"
               className="btn btn-ghost voice-inline-btn"
-              onClick={() => gotoManagedClone(indexTts ? "index_tts" : "")}
+              onClick={() => gotoManagedClone(managedEngine)}
               id={n("goto-managed-clone")}
             >
               去本机声音克隆

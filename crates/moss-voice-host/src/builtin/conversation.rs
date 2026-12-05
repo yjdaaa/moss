@@ -1723,16 +1723,21 @@ impl BuiltinVoice {
                         format!("TTS:colab/{}", c.tts_model),
                     )
                 }
-                (None, _, _) if experience.managed_indextts => {
-                    match self.managed_index_tts(
-                        experience.tts_speed,
-                        &std::sync::atomic::AtomicBool::new(false),
-                    ) {
-                        Ok(tts) => (tts, true, "TTS:IndexTTS 2.5".to_owned()),
+                (None, _, _) if experience.managed_clone_active() => {
+                    let managed = self
+                        .managed_clone_tts(experience, &std::sync::atomic::AtomicBool::new(false))
+                        .ok_or_else(|| internal("未选中受管克隆引擎"))?;
+                    let label = if let Some(variant) = experience.managed_gpt_sovits {
+                        variant.label()
+                    } else {
+                        "IndexTTS 2.5"
+                    };
+                    match managed {
+                        Ok((tts, label)) => (tts, true, format!("TTS:{label}")),
                         Err(error) => {
                             self.promote_fallback_if_primary_failed(
                                 local,
-                                Some(("IndexTTS 2.5", error.message)),
+                                Some((label, error.message)),
                             )?;
                             let fallback = local
                                 .tts

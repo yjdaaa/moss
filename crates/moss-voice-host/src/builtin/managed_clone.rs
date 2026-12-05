@@ -6,7 +6,9 @@ use std::{
     time::{Duration, Instant},
 };
 
-use moss_voice::{audio_cpp, managed_clone as runtime, settings::VoiceSettings};
+use moss_voice::{
+    audio_cpp, managed_clone as runtime, managed_gpt_sovits as gpt, settings::VoiceSettings,
+};
 use moss_voice_providers::{BoxFuture, Pcm, ProviderError};
 use serde::Deserialize;
 use serde_json::json;
@@ -51,6 +53,7 @@ fn tts_selection(settings: &VoiceSettings) -> Value {
     json!([
         local.tts,
         local.managed_indextts,
+        local.managed_gpt_sovits,
         local.tts_model,
         local.tts_speed,
         local.tts_speaker,
@@ -116,6 +119,84 @@ impl Tts for ManagedIndexTts {
     }
 }
 
+/// 本次合成用的参考录音文件名与参考原话：用户保存过参考录音就用它，没有保存时用内置示例。
+/// 录音长度与原话不符合当前版本的要求时直接给出怎么改的中文说明，不让合成请求到了桥接程序才报错。
+fn gpt_reference(
+    variant: gpt::GptSovitsVariant,
+    clone_root: &Path,
+) -> Result<(String, String), ProviderError> {
+    match audio_cpp::read_clone_meta(clone_root) {
+        Some(meta) => {
+            gpt::check_reference(variant, meta.duration_secs, &meta.transcript)
+                .map_err(ProviderError::new)?;
+            Ok((
+                format!("ref_{}.wav", meta.generation),
+                gpt::prompt_text_for(variant, meta.duration_secs, &meta.transcript),
+            ))
+        }
+        None => Ok((
+            gpt::SAMPLE_VOICE.to_owned(),
+            runtime::SAMPLE_TRANSCRIPT.to_owned(),
+        )),
+    }
+}
+
+pub(super) struct ManagedGptSovits {
+    worker: Mutex<gpt::GptSovitsWorker>,
+    clone_root: PathBuf,
+    speed: f32,
+    variant: gpt::GptSovitsVariant,
+}
+
+impl ManagedGptSovits {
+    fn provider(&self) -> Result<GptSovitsTts, ProviderError> {
+        let (voice, prompt_text) = gpt_reference(self.variant, &self.clone_root)?;
+        let worker = self
+            .worker
+            .lock()
+            .map_err(|_| ProviderError::new("GPT-SoVITS 状态锁失败"))?;
+        Ok(GptSovitsTts::new(
+            &worker.endpoint(),
+            worker.token(),
+            "gpt-sovits",
+            &voice,
+            &prompt_text,
+            self.speed,
+        )?
+        .with_first_audio_timeout(gpt::first_audio_timeout(worker.device()))
+        .managed())
+    }
+
+    fn device(&self) -> &'static str {
+        self.worker
+            .lock()
+            .map(|worker| worker.device().as_str())
+            .unwrap_or("cpu")
+    }
+}
+
+impl Tts for ManagedGptSovits {
+    fn synthesize<'a>(&'a self, text: &'a str) -> BoxFuture<'a, Result<Pcm, ProviderError>> {
+        Box::pin(async move { self.provider()?.synthesize(text).await })
+    }
+
+    fn synthesize_stream<'a>(
+        &'a self,
+        text: &'a str,
+        chunks: tokio::sync::mpsc::UnboundedSender<Pcm>,
+    ) -> BoxFuture<'a, Result<(), ProviderError>> {
+        Box::pin(async move { self.provider()?.synthesize_stream(text, chunks).await })
+    }
+
+    fn supports_startup_prewarm(&self) -> bool {
+        false
+    }
+
+    fn model_name(&self) -> Option<String> {
+        Some(self.variant.label().into())
+    }
+}
+
 impl BuiltinVoice {
     pub(super) fn managed_index_tts(
         &self,
@@ -152,10 +233,80 @@ impl BuiltinVoice {
         Ok(tts)
     }
 
+    pub(super) fn managed_gpt_sovits_tts(
+        &self,
+        variant: gpt::GptSovitsVariant,
+        speed: f32,
+        cancel: &AtomicBool,
+    ) -> Result<Arc<ManagedGptSovits>, CenterError> {
+        let mut slot = self
+            .managed_gpt
+            .lock()
+            .map_err(|_| internal("GPT-SoVITS 状态锁失败"))?;
+        if cancel.load(Ordering::Acquire) || self.clone_shutting_down.load(Ordering::Acquire) {
+            return Err(setup_failed(format!("已取消加载 {}", variant.label())));
+        }
+        if let Some(tts) = slot.upgrade()
+            && tts.speed == speed
+            && tts.variant == variant
+            && tts.worker.lock().is_ok_and(|mut w| w.is_alive())
+        {
+            return Ok(tts);
+        }
+        let clone_root = self.local_clone_root();
+        // 保存过参考录音时，先按当前版本的要求核对；不合格就不启动，省掉几十秒的模型加载
+        if let Some(meta) = audio_cpp::read_clone_meta(&clone_root) {
+            gpt::check_reference(variant, meta.duration_secs, &meta.transcript)
+                .map_err(setup_failed)?;
+        }
+        let worker = gpt::GptSovitsWorker::start(
+            self.models.root(),
+            variant,
+            &audio_cpp::clone_voices_dir(&clone_root),
+            runtime::SAMPLE_WAV,
+            runtime::SAMPLE_TRANSCRIPT,
+            cancel,
+            &self.clone_shutting_down,
+        )
+        .map_err(setup_failed)?;
+        let tts = Arc::new(ManagedGptSovits {
+            worker: Mutex::new(worker),
+            clone_root,
+            speed,
+            variant,
+        });
+        *slot = Arc::downgrade(&tts);
+        Ok(tts)
+    }
+
+    /// 当前设置选中的受管克隆合成；没有选中受管引擎时为 `None`。
+    pub(super) fn managed_clone_tts(
+        &self,
+        local: &moss_voice::settings::BuiltinLocal,
+        cancel: &AtomicBool,
+    ) -> Option<Result<(Arc<dyn Tts>, String), CenterError>> {
+        if let Some(variant) = local.managed_gpt_sovits {
+            return Some(
+                self.managed_gpt_sovits_tts(variant, local.tts_speed, cancel)
+                    .map(|tts| (tts as Arc<dyn Tts>, variant.label().to_owned())),
+            );
+        }
+        local.managed_indextts.then(|| {
+            self.managed_index_tts(local.tts_speed, cancel)
+                .map(|tts| (tts as Arc<dyn Tts>, "IndexTTS 2.5".to_owned()))
+        })
+    }
+
     fn clone_recommendation(&self, cancel: &AtomicBool) -> runtime::Recommendation {
         // 模型可来自升级前的目录，沿用现有下载器的运行时查找顺序。
         let index_running = self
             .managed_index
+            .try_lock()
+            .ok()
+            .and_then(|slot| slot.upgrade())
+            .is_some_and(|tts| tts.worker.lock().is_ok_and(|mut worker| worker.is_alive()));
+        let gpt_running = self
+            .managed_gpt
             .try_lock()
             .ok()
             .and_then(|slot| slot.upgrade())
@@ -165,6 +316,7 @@ impl BuiltinVoice {
             self.models.root_for(QWEN),
             self.models.path_if_installed(QWEN).is_some(),
             index_running,
+            gpt_running,
             cancel,
         )
     }
@@ -185,12 +337,12 @@ impl BuiltinVoice {
             .map_err(|err| internal(err.to_string()))?),
             CloneAction::PreviewActive => {
                 let settings = self.settings();
-                if !settings.builtin_local.managed_indextts
+                if !settings.builtin_local.managed_clone_active()
                     || self.active_colab(&settings)?.is_some()
                 {
-                    return Err(setup_failed("当前未启用本机 IndexTTS"));
+                    return Err(setup_failed("当前未启用本机受管克隆引擎"));
                 }
-                self.preview_index(settings.builtin_local.tts_speed, &AtomicBool::new(false))
+                self.preview_managed_clone(&settings.builtin_local, &AtomicBool::new(false))
             }
             CloneAction::Progress => {
                 let state = lock()?;
@@ -290,6 +442,8 @@ impl BuiltinVoice {
             return Err(setup_failed(match engine {
                 runtime::Engine::IndexTts => recommendation.index_note,
                 runtime::Engine::Qwen => recommendation.qwen_note,
+                runtime::Engine::GptSovits => recommendation.gpt_sovits_note,
+                runtime::Engine::GptSovitsV5 => recommendation.gpt_sovits_v5_note,
             }));
         }
         let report = |stage: &str| {
@@ -305,6 +459,39 @@ impl BuiltinVoice {
                     .map_err(setup_failed)?;
                 report("启动 IndexTTS 并生成试听音频");
                 self.preview_index(current.builtin_local.tts_speed, cancel)?
+            }
+            runtime::Engine::GptSovits | runtime::Engine::GptSovitsV5 => {
+                let variant = engine
+                    .gpt_sovits_variant()
+                    .ok_or_else(|| internal("缺少 GPT-SoVITS 版本"))?;
+                // 参考录音不合格时在下载前就说明怎么改，不让用户等完几 GB 下载才发现
+                if let Some(meta) = audio_cpp::read_clone_meta(&clone_root) {
+                    gpt::check_reference(variant, meta.duration_secs, &meta.transcript)
+                        .map_err(setup_failed)?;
+                }
+                let backend = recommendation
+                    .candidates
+                    .iter()
+                    .find(|c| c.engine == engine)
+                    .and_then(|c| match c.backend.as_str() {
+                        "cuda" => Some(gpt::Backend::Cuda),
+                        "cpu" => Some(gpt::Backend::Cpu),
+                        _ => None,
+                    })
+                    .ok_or_else(|| internal("缺少 GPT-SoVITS 运行后端"))?;
+                let mirrors =
+                    runtime::DownloadMirrors::from_setting(current.builtin_local.mirror.as_deref());
+                gpt::prepare(
+                    self.models.root(),
+                    variant,
+                    backend,
+                    &mirrors,
+                    cancel,
+                    &report,
+                )
+                .map_err(setup_failed)?;
+                report(&format!("启动 {} 并生成试听音频", variant.label()));
+                self.preview_gpt_sovits(variant, current.builtin_local.tts_speed, cancel)?
             }
             runtime::Engine::Qwen => {
                 self.prepare_qwen(cancel, &report)?;
@@ -337,8 +524,41 @@ impl BuiltinVoice {
     }
 
     fn preview_index(&self, speed: f32, cancel: &AtomicBool) -> Result<Value, CenterError> {
-        let started = Instant::now();
         let tts = self.managed_index_tts(speed, cancel)?;
+        self.preview_tts(tts, "IndexTTS", None, cancel)
+    }
+
+    fn preview_gpt_sovits(
+        &self,
+        variant: gpt::GptSovitsVariant,
+        speed: f32,
+        cancel: &AtomicBool,
+    ) -> Result<Value, CenterError> {
+        let tts = self.managed_gpt_sovits_tts(variant, speed, cancel)?;
+        let device = tts.device();
+        self.preview_tts(tts, variant.label(), Some(device), cancel)
+    }
+
+    /// 试听当前选中的受管克隆引擎。
+    fn preview_managed_clone(
+        &self,
+        local: &moss_voice::settings::BuiltinLocal,
+        cancel: &AtomicBool,
+    ) -> Result<Value, CenterError> {
+        match local.managed_gpt_sovits {
+            Some(variant) => self.preview_gpt_sovits(variant, local.tts_speed, cancel),
+            None => self.preview_index(local.tts_speed, cancel),
+        }
+    }
+
+    fn preview_tts(
+        &self,
+        tts: Arc<dyn Tts>,
+        label: &str,
+        device: Option<&str>,
+        cancel: &AtomicBool,
+    ) -> Result<Value, CenterError> {
+        let started = Instant::now();
         let pcm = crate::block_on(async {
             let cancelled = || {
                 cancel.load(Ordering::Acquire) || self.clone_shutting_down.load(Ordering::Acquire)
@@ -349,11 +569,11 @@ impl BuiltinVoice {
             }
         })?;
         if pcm.sample_rate == 0 || !pcm.samples.iter().any(|&s| s != 0) {
-            return Err(setup_failed("IndexTTS 没有生成可播放的音频"));
+            return Err(setup_failed(format!("{label} 没有生成可播放的音频")));
         }
         let wav = moss_voice_providers::wav::encode_wav(&pcm.samples, pcm.sample_rate);
         Ok(
-            json!({"ok": true, "detail": "IndexTTS 已在本机生成试听音频", "elapsed_ms": started.elapsed().as_millis() as u64, "audio_data_url": moss_voice::models::audio_data_url(&wav, "audio/wav")}),
+            json!({"ok": true, "detail": format!("{label} 已在本机生成试听音频"), "device": device, "elapsed_ms": started.elapsed().as_millis() as u64, "audio_data_url": moss_voice::models::audio_data_url(&wav, "audio/wav")}),
         )
     }
 
@@ -459,6 +679,13 @@ impl BuiltinVoice {
                 runtime::Engine::IndexTts if !runtime::is_prepared(self.models.root()) => {
                     return Err(setup_failed("IndexTTS 运行环境已移除，请重新准备"));
                 }
+                engine
+                    if engine
+                        .gpt_sovits_variant()
+                        .is_some_and(|variant| !gpt::is_prepared(self.models.root(), variant)) =>
+                {
+                    return Err(setup_failed("GPT-SoVITS 运行环境或模型已移除，请重新准备"));
+                }
                 _ => {}
             }
             let written = moss_voice::settings::update_voice(&file, |latest| {
@@ -474,6 +701,7 @@ impl BuiltinVoice {
                 let local = &mut latest.builtin_local;
                 let previous = local.clone();
                 local.managed_indextts = tested.engine == runtime::Engine::IndexTts;
+                local.managed_gpt_sovits = tested.engine.gpt_sovits_variant();
                 local.tts = tested.engine == runtime::Engine::Qwen;
                 if local.tts {
                     local.tts_model = QWEN.into();
@@ -523,6 +751,7 @@ impl BuiltinVoice {
                         }
                         let local = &mut latest.builtin_local;
                         local.managed_indextts = previous.managed_indextts;
+                        local.managed_gpt_sovits = previous.managed_gpt_sovits;
                         local.tts = previous.tts;
                         local.tts_model = previous.tts_model;
                         local.tts_speaker = previous.tts_speaker;
@@ -592,5 +821,82 @@ mod tests {
         assert!(error.message.contains("试听"));
         assert_eq!(tts_selection(&builtin.settings()), before);
         assert!(audio_cpp::read_clone_meta(&builtin.local_clone_root()).is_none());
+    }
+
+    #[test]
+    fn gpt_sovits_actions_use_the_contract_ids_and_reject_unprepared_enable() {
+        let action: CloneAction =
+            serde_json::from_str(r#"{"action":"prepare","engine":"gpt_sovits_v5"}"#).unwrap();
+        assert!(matches!(
+            action,
+            CloneAction::Prepare {
+                engine: runtime::Engine::GptSovitsV5
+            }
+        ));
+        let temp = tempfile::tempdir().unwrap();
+        let host = Arc::new(
+            laser_host::HostApplication::init_with_runtime_dir(Some(temp.path())).unwrap(),
+        );
+        let builtin = init(Some(host)).0.unwrap();
+        // 没有当前受管引擎时不能试听
+        let error = builtin
+            .managed_clone_action(CloneAction::PreviewActive)
+            .unwrap_err();
+        assert!(error.message.contains("未启用"));
+        // 引擎环境已移除时，带着旧凭据启用也要失败，且不改设置、不留示例参考音
+        let before = tts_selection(&builtin.settings());
+        let tested = TestedClone {
+            receipt: "r".into(),
+            engine: runtime::Engine::GptSovits,
+            generation: None,
+            tts_selection: before.clone(),
+        };
+        let error = builtin.enable_tested_clone(&tested).unwrap_err();
+        assert!(error.message.contains("已移除"), "{}", error.message);
+        assert_eq!(tts_selection(&builtin.settings()), before);
+        assert_eq!(builtin.settings().builtin_local.managed_gpt_sovits, None);
+        // 选用的版本进入试听选择指纹：版本变了，旧试听凭据不能再用来启用
+        let mut changed = builtin.settings();
+        changed.builtin_local.managed_gpt_sovits = Some(gpt::GptSovitsVariant::V2ProPlus);
+        assert_ne!(tts_selection(&changed), before);
+    }
+
+    #[test]
+    fn managed_gpt_sovits_reference_follows_the_variant_rules() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        // 没有保存过参考录音：用内置示例（4 秒多，两个版本都满足要求）
+        for variant in gpt::GptSovitsVariant::ALL {
+            let (voice, prompt) = gpt_reference(variant, root).unwrap();
+            assert_eq!(voice, gpt::SAMPLE_VOICE);
+            assert_eq!(prompt, runtime::SAMPLE_TRANSCRIPT);
+        }
+        let store = |seconds: usize, transcript: &str| {
+            let samples: Vec<i16> = (0..24_000 * seconds)
+                .map(|i| ((i as f32 * 0.05).sin() * 8000.0) as i16)
+                .collect();
+            let wav = moss_voice_providers::wav::encode_wav(&samples, 24_000);
+            let b64 = moss_voice::models::audio_data_url(&wav, "audio/wav");
+            let wav = audio_cpp::parse_clone_wav_upload(&b64, "mine.wav").unwrap();
+            audio_cpp::store_clone_reference(root, &wav, transcript).unwrap()
+        };
+        // 8 秒带原话：两个版本都按原样使用
+        let meta = store(8, "你好，今天天气不错。");
+        for variant in gpt::GptSovitsVariant::ALL {
+            let (voice, prompt) = gpt_reference(variant, root).unwrap();
+            assert_eq!(voice, format!("ref_{}.wav", meta.generation));
+            assert_eq!(prompt, "你好，今天天气不错。");
+        }
+        // 12 秒：v2ProPlus 由桥接程序截取并不带原话；v5 要求重录，说明里写明当前时长
+        store(12, "你好，今天天气不错。");
+        let (_, prompt) = gpt_reference(gpt::GptSovitsVariant::V2ProPlus, root).unwrap();
+        assert_eq!(prompt, "");
+        let error = gpt_reference(gpt::GptSovitsVariant::V5, root).unwrap_err();
+        assert!(error.message.contains("12.0") && error.message.contains("重新录"));
+        // 没写原话：v2ProPlus 可以，v5 提示补原话
+        store(6, "");
+        assert!(gpt_reference(gpt::GptSovitsVariant::V2ProPlus, root).is_ok());
+        let error = gpt_reference(gpt::GptSovitsVariant::V5, root).unwrap_err();
+        assert!(error.message.contains("原话"));
     }
 }

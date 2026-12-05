@@ -193,6 +193,65 @@ export function comboPatch(combo) {
   };
 }
 
+/** 本机声音克隆（受管引擎）显示名；键是状态里的 `managed_clone_engine`（IndexTTS 在状态里叫 indextts，准备时叫 index_tts）。 */
+export const MANAGED_CLONE_NAMES = {
+  indextts: "IndexTTS 2.5",
+  gpt_sovits: "GPT-SoVITS v2ProPlus",
+  gpt_sovits_v5: "GPT-SoVITS v5",
+};
+
+/** 当前选用的受管引擎：优先读后端的 `managed_clone_engine`，老后端只有设置里的标记。没选用时返回 null。 */
+export function managedCloneActive(status) {
+  const local = status?.local;
+  const settings = local?.settings;
+  let engine = String(local?.managed_clone_engine || "");
+  if (!MANAGED_CLONE_NAMES[engine]) {
+    const gpt = String(settings?.managed_gpt_sovits || "");
+    engine = gpt === "gpt_sovits" || gpt === "gpt_sovits_v5" ? gpt : settings?.managed_indextts ? "indextts" : "";
+  }
+  if (!engine) return null;
+  const ready = engine === "indextts"
+    ? Boolean(local?.managed_indextts_ready)
+    : Boolean(local?.managed_gpt_sovits_ready?.[engine]);
+  return { engine, name: MANAGED_CLONE_NAMES[engine], ready };
+}
+
+/** 检测结果里某个 GPT-SoVITS 引擎（含后端）对应的版本信息；后端对不上时退回同引擎的第一项。 */
+export function managedCloneVariant(hardware, engine, backend) {
+  const list = Array.isArray(hardware?.gpt_sovits_variants) ? hardware.gpt_sovits_variants : [];
+  return list.find((item) => item.engine === engine && (item.backend ?? null) === (backend ?? null))
+    || list.find((item) => item.engine === engine)
+    || null;
+}
+
+function sizeText(megabytes, gigabytes) {
+  const mb = Number(megabytes);
+  const gb = Number(gigabytes);
+  const download = mb >= 1024 ? `${(mb / 1024).toFixed(1)} GB` : `${Math.round(mb)} MB`;
+  const disk = `${Math.round(gb * 10) / 10} GB`;
+  return { download, disk, ok: mb > 0 && gb > 0 };
+}
+
+/** GPT-SoVITS 某个版本的下载与磁盘说明：已下载就直接试听，否则写首次要下载多少、占多少磁盘。 */
+export function managedCloneVariantText(variant) {
+  if (!variant) return "";
+  if (variant.prepared) return "已下载，直接试听";
+  const size = sizeText(variant.download_mb, variant.install_gb);
+  return size.ok ? `首次需下载约 ${size.download}，占用磁盘约 ${size.disk}` : "首次需要下载程序、依赖和模型";
+}
+
+/**
+ * 参考录音对 GPT-SoVITS v5 够不够用：要 3～10 秒并带原话。
+ * 没保存过录音时用内置示例，没问题；返回需要用户处理的一句话，没问题返回空串。
+ */
+export function gptSovitsV5ReferenceHint(cloneRef) {
+  if (!cloneRef?.configured) return "";
+  const seconds = Number(cloneRef.duration_secs);
+  const lengthOk = Number.isFinite(seconds) && seconds >= 3 && seconds <= 10;
+  const hasText = String(cloneRef.transcript || "").trim() !== "";
+  return lengthOk && hasText ? "" : "v5 需要 3～10 秒录音并填写原话";
+}
+
 /** 当前设置是否正是这套组合。 */
 export function comboActive(combo, settings) {
   const value = settings || {};
@@ -427,10 +486,11 @@ export function builtinSectionSourceView(section, status) {
       selectedLocalModel,
     };
   }
-  const managedIndex = section === "tts" && Boolean(status?.local?.settings?.managed_indextts);
-  const localReady = managedIndex ? Boolean(status?.local?.managed_indextts_ready) : Boolean(localOn && selectedLocalModel?.installed && !selectedLocalModel?.runtime_missing);
+  const managedClone = section === "tts" ? managedCloneActive(status) : null;
+  const managedIndex = Boolean(managedClone);
+  const localReady = managedIndex ? managedClone.ready : Boolean(localOn && selectedLocalModel?.installed && !selectedLocalModel?.runtime_missing);
   const source = managedIndex ? "managed_index" : localOn ? "local" : defaultValue;
-  const activeText = managedIndex ? (localReady ? "本机声音克隆（IndexTTS 2.5）" : "本机声音克隆（IndexTTS 2.5 · 需重新准备）") : localOn
+  const activeText = managedIndex ? (localReady ? `本机声音克隆（${managedClone.name}）` : `本机声音克隆（${managedClone.name} · 需重新准备）`) : localOn
     ? selectedLocalModel?.installed
       ? `本地（${selectedLocalModel.label}${selectedLocalModel.runtime_missing ? " · 缺少推理组件" : ""}）`
       : `本地（${selectedLocalModel?.label || "未下载"} · 未安装）`
