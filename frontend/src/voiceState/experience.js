@@ -174,6 +174,18 @@ export function parseTtsReadingLine(rawLine) {
   return { text, reading, formatted: `${text}=${reading}` };
 }
 
+/**
+ * “识别准确度”折叠里的字段（热词、同音纠偏、读音纠正）自己的校验错误；没错返回空串。
+ * 用来在这些字段出错时自动展开那个折叠，免得修正处藏在收起的区域里。
+ */
+export function experienceAccuracyError(form) {
+  return experienceSettingsError({
+    custom_hotwords: form?.custom_hotwords,
+    custom_asr_corrections: form?.custom_asr_corrections,
+    custom_tts_readings: form?.custom_tts_readings,
+  });
+}
+
 /** 前端先做的检查，按保存分组拆开；返回错误文字或空串。语音体验分组（插话、热词）： */
 export function experienceSettingsError(form) {
   const bargeMs = Number(form.barge_in_ms ?? 400);

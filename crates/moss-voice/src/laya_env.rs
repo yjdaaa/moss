@@ -89,10 +89,13 @@ pub fn parse_python_probe(output: &str) -> Option<((u32, u32), PathBuf)> {
 
 /// 从 `nvidia-smi` 输出读驱动支持的最高 CUDA 版本（“CUDA Version: 12.4”）。
 pub fn parse_driver_cuda(output: &str) -> Option<(u32, u32)> {
-    let rest = &output[output.find("CUDA Version")?..];
-    let rest = rest
-        .trim_start_matches("CUDA Version")
-        .trim_start_matches([':', ' ']);
+    // 新驱动（如 621.x）表头改写为 `CUDA UMD Version: 13.5`，旧驱动是 `CUDA Version: 12.6`；两种都认，
+    // 否则会误判为没装驱动、静默退回 CPU。
+    let (start, label) = ["CUDA Version", "CUDA UMD Version"]
+        .into_iter()
+        .filter_map(|label| output.find(label).map(|at| (at, label)))
+        .min_by_key(|(at, _)| *at)?;
+    let rest = output[start + label.len()..].trim_start_matches([':', ' ']);
     let token: String = rest
         .chars()
         .take_while(|ch| ch.is_ascii_digit() || *ch == '.')
@@ -1108,6 +1111,9 @@ mod tests {
         assert_eq!(parse_driver_cuda(smi), Some((12, 6)));
         assert_eq!(parse_driver_cuda("CUDA Version: 11.4"), Some((11, 4)));
         assert_eq!(parse_driver_cuda("no gpu"), None);
+        let umd = "| NVIDIA-SMI 621.14    Driver Version: 621.14    CUDA UMD Version: 13.5     |";
+        assert_eq!(parse_driver_cuda(umd), Some((13, 5)));
+        assert_eq!(parse_driver_cuda("CUDA UMD Version: 12.8"), Some((12, 8)));
     }
 
     #[test]

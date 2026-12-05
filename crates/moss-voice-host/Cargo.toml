@@ -19,6 +19,7 @@ moss-agent = { path = "../moss-agent" }
 moss-home = { path = "../moss-home" }
 moss-usb-provision = { path = "../moss-usb-provision" }
 serde.workspace = true
+chrono = { workspace = true, features = ["clock"] }
 serde_json.workspace = true
 base64.workspace = true
 reqwest = { workspace = true, features = ["blocking", "rustls"] }

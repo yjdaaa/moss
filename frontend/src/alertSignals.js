@@ -36,7 +36,8 @@ export function readVoiceSignals() {
  * 后台准备相关事件：
  * - `{ type: "watch", what: "models" | "clone" | "firmware" | "wake" }`：开始了一件会在后台跑一阵的事，唤醒监视；
  * - `{ type: "clone", outcome: "done" | "failed" }`：本机声音克隆“准备并试听”有了最终结果（用户取消不发）；
- * - `{ type: "push", kind: "wake", deviceId }`：给某台设备推了唤醒词 / 画风资源包（不带设备名与内容）。
+ * - `{ type: "push", kind: "wake", deviceId }`：给某台设备推了唤醒词 / 画风资源包（不带设备名与内容）；
+ * - `{ type: "push", kind: "firmware-cancel", deliveryId }`：用户取消了一条固件推送（后端取消会把到期时间设为当下，不能当成“没有确认结果”）。
  */
 export function signalAlertEvent(event) {
   emit(event);

@@ -77,6 +77,8 @@ fn main() {
         "voice_usb_provision",
         // VB1/VB2 识别（ASR）录音语料采集与标注（仅受信任主窗口，voice-private-main.json）
         "voice_asr_corpus_manage",
+        // 导出对话记录（2026-12-05）：后端弹“另存为”框并流式写文件，仅受信任主窗口（voice-private-main.json）
+        "voice_chat_log_export",
         // VD2 整体测试真人录音语料管理（仅受信任主窗口，voice-private-main.json）
         "voice_bench_recordings_manage",
         // 内置语音服务的模型配置（NV5）

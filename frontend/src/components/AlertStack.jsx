@@ -4,7 +4,7 @@ import { SEVERITY } from "../alertsState.js";
 
 // 全局醒目提示栈（融合技术书 r89）：右上角叠放，红 = 安全、黄 = 需要处理、绿 = 完成。
 // 只展示与导航：按钮只把用户带到现有界面，由用户自己在那里处理；这里没有批准、启停或任何设备命令。
-// 无障碍：红色用 role="alert"，黄绿用 role="status"；不抢焦点（出现时不 focus 任何东西）；
+// 无障碍：容器始终存在并带 aria-live；红色用 role="alert"，黄绿用 role="status"；不抢焦点（出现时不 focus 任何东西）；
 // 卡片里的按钮在 Tab 顺序里（本组件紧跟顶栏），焦点在卡片内按 Esc 关闭当前一条。
 
 const ICONS = {
@@ -14,9 +14,10 @@ const ICONS = {
 };
 
 export function AlertStack({ shown = [], more = 0, onAction = null, onDismiss = null }) {
-  if (shown.length === 0 && more === 0) return null;
+  // 空时也渲染容器：屏幕阅读器只会播报“已存在的 live 区域里新增的内容”，容器随第一条提示一起出现会被漏读。
+  // 空容器没有内容、不占位、不拦截点击（样式 pointer-events: none）。
   return (
-    <div className="alert-stack" id="alert-stack" aria-label="提示">
+    <div className="alert-stack" id="alert-stack" aria-label="提示" aria-live="polite" aria-relevant="additions text">
       {shown.map((item) => {
         const Icon = ICONS[item.severity] || AlertTriangle;
         return (

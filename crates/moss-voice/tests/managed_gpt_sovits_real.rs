@@ -80,15 +80,23 @@ fn prepare_start_and_synthesize_on_this_machine() {
         download_bytes(variant) as f64 / 1e9
     );
     let last = std::sync::Mutex::new(String::new());
-    prepare(&models, variant, backend, &mirrors, &cancel, &|stage| {
-        let mut last = last.lock().unwrap();
-        // 进度文字每秒刷新很多次，只在阶段变化时打印
-        let head: String = stage.chars().take(14).collect();
-        if *last != head {
-            println!("[{:>6.0}s] {stage}", started.elapsed().as_secs_f64());
-            *last = head;
-        }
-    })
+    prepare(
+        &models,
+        variant,
+        backend,
+        false,
+        &mirrors,
+        &cancel,
+        &|stage| {
+            let mut last = last.lock().unwrap();
+            // 进度文字每秒刷新很多次，只在阶段变化时打印
+            let head: String = stage.chars().take(14).collect();
+            if *last != head {
+                println!("[{:>6.0}s] {stage}", started.elapsed().as_secs_f64());
+                *last = head;
+            }
+        },
+    )
     .expect("准备失败");
     println!("准备完成，用时 {:.0} 秒", started.elapsed().as_secs_f64());
     let runtime = models.join(".runtime");

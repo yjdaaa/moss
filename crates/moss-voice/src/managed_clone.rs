@@ -197,8 +197,35 @@ pub(crate) fn stage_with_line(stage: &str, line: &str) -> Option<String> {
 }
 
 /// IndexTTS 加载时的内存估算：权重本体加约 2 GB 的 Python、PyTorch 与 CUDA 上下文。
-fn index_memory_need() -> u64 {
+/// IndexTTS 2.5 加载需要的内存估算。
+pub fn index_memory_need() -> u64 {
     weights_total() + 2 * GIB
+}
+
+/// 本机当前可用内存；读不到为 `None`。
+pub fn available_memory_bytes() -> Option<u64> {
+    moss_process::sysmem::system_memory().and_then(|m| m.available_bytes)
+}
+
+/// 已经有另一个受管模型进程在跑时，再起一个（试听 v5 时对话还占着 v2ProPlus 或 IndexTTS）
+/// 要多占 5～6 GiB，而 `memory_fit` 只比较物理内存总量，挡不住这种情况：
+/// 这里要求新进程需要的内存装得进当前可用内存，装不下就说明怎么办，而不是把电脑拖进换页。
+/// 读不到可用内存时按未知处理、不拦截（与 `memory_fit` 一致）。
+pub fn second_worker_check(
+    other_alive: bool,
+    label: &str,
+    need_bytes: u64,
+    available_bytes: Option<u64>,
+) -> Result<(), String> {
+    use moss_process::sysmem::gib_text;
+    match available_bytes {
+        Some(available) if other_alive && available < need_bytes => Err(format!(
+            "已有另一个本机声音克隆在运行，再启动 {label} 约需 {} 内存，现在只剩 {} 可用。请先停止正在使用的声音克隆（在「语音合成」里改用别的来源）再试听",
+            gib_text(need_bytes),
+            gib_text(available)
+        )),
+        _ => Ok(()),
+    }
 }
 
 const INDEX_LOAD_TIMEOUT: Duration = Duration::from_secs(600);
@@ -281,13 +308,14 @@ pub struct Recommendation {
     pub index_note: String,
     pub qwen_note: String,
     /// IndexTTS 不可选时的原因分类，供前端给出对应的处理入口；可选时为 `None`。
-    /// 取值：`platform` / `install_driver` / `update_driver` / `unsupported_gpu` / `free_vram` / `memory` / `disk`。
+    /// 取值：`platform` / `no_nvidia` / `gpu_unreadable` / `update_driver` / `unsupported_gpu` / `free_vram` / `memory` / `disk`。
+    /// 只有 `update_driver`（驱动已装但 CUDA 版本太低）才引导去下载驱动。
     pub index_fix: Option<&'static str>,
     /// 受管 GPT-SoVITS v2ProPlus 的说明：可用时写明用 GPU 还是 CPU，不可用时写明缺什么。
     pub gpt_sovits_note: String,
     /// v2ProPlus 完全不可选的原因：`platform` / `memory` / `disk`；可选（含 CPU）时为 `None`。
     pub gpt_sovits_fix: Option<&'static str>,
-    /// 没用 GPU 加速的原因：`install_driver` / `update_driver` / `unsupported_gpu` / `free_vram`；
+    /// 没用 GPU 加速的原因：`no_nvidia` / `gpu_unreadable` / `update_driver` / `unsupported_gpu` / `free_vram`；
     /// 用了 GPU 或本机没有 GPU 方案（macOS）时为 `None`。
     pub gpt_sovits_gpu_fix: Option<&'static str>,
     pub gpt_sovits_v5_note: String,
@@ -309,6 +337,9 @@ pub struct GptSovitsInfo {
     /// 准备完成后在磁盘上的占用（GB，估算）。
     pub install_gb: u64,
     pub prepared: bool,
+    /// 两个版本共用一个 Python 环境，已按 CPU 准备好、但现在显卡达标时为 `true`：
+    /// 前端据此给「改用显卡重新准备」（`prepare` 传 `switch_backend: "cuda"`，由宿主按当前判定再校验）。
+    pub cuda_switch_available: bool,
     /// 参考录音必须带原话（v5）。
     pub needs_prompt_text: bool,
 }
@@ -370,8 +401,10 @@ fn index_gpu(gpus: &[NvidiaGpu], driver: Option<(u32, u32)>) -> Option<&NvidiaGp
 #[derive(Debug, PartialEq, Eq)]
 enum GpuVerdict {
     Eligible,
-    /// 没有 nvidia-smi、驱动读不出 CUDA 版本，或读不到任何显卡。
-    NoDriver,
+    /// 没有 `nvidia-smi` 或驱动读不出 CUDA 版本：多半是没有 NVIDIA 显卡的电脑，不引导去下载驱动。
+    NoNvidia,
+    /// 驱动版本读到了，但没读到显卡列表（无输出或型号信息是 `[N/A]`）。
+    NoGpuList,
     OldDriver((u32, u32)),
     /// 显卡都不满足显存或 BF16 要求；记录显存最大的一块。
     Unsupported {
@@ -388,7 +421,8 @@ impl GpuVerdict {
     fn fix(&self) -> Option<&'static str> {
         match self {
             Self::Eligible => None,
-            Self::NoDriver => Some("install_driver"),
+            Self::NoNvidia => Some("no_nvidia"),
+            Self::NoGpuList => Some("gpu_unreadable"),
             Self::OldDriver(_) => Some("update_driver"),
             Self::Unsupported { .. } => Some("unsupported_gpu"),
             Self::LowFreeVram { .. } => Some("free_vram"),
@@ -398,7 +432,8 @@ impl GpuVerdict {
     fn note(&self) -> String {
         match self {
             Self::Eligible => String::new(),
-            Self::NoDriver => "没有检测到 NVIDIA 显卡驱动。IndexTTS 需要 RTX 30 系及以上的 NVIDIA 显卡，请先安装 NVIDIA 官方显卡驱动".into(),
+            Self::NoNvidia => "没有检测到 NVIDIA 显卡或驱动（找不到 nvidia-smi）。IndexTTS 需要 RTX 30 系及以上的 NVIDIA 显卡；如果电脑有这样的显卡，请先安装 NVIDIA 官方显卡驱动".into(),
+            Self::NoGpuList => "NVIDIA 驱动已安装，但没能读到显卡信息（nvidia-smi 没有返回显卡列表）。可以点「重新检测」，仍不行时更新 NVIDIA 驱动".into(),
             Self::OldDriver((major, minor)) => format!(
                 "显卡驱动支持的 CUDA 为 {major}.{minor}，IndexTTS 需要 12.8 以上，请更新 NVIDIA 显卡驱动"
             ),
@@ -425,10 +460,13 @@ fn index_verdict(gpus: &[NvidiaGpu], driver: Option<(u32, u32)>, running: bool) 
         return GpuVerdict::Eligible;
     }
     let Some(driver) = driver else {
-        return GpuVerdict::NoDriver;
+        return GpuVerdict::NoNvidia;
     };
     if driver < (12, 8) {
         return GpuVerdict::OldDriver(driver);
+    }
+    if gpus.is_empty() {
+        return GpuVerdict::NoGpuList;
     }
     if index_gpu(gpus, Some(driver)).is_some() {
         return GpuVerdict::Eligible;
@@ -444,7 +482,7 @@ fn index_verdict(gpus: &[NvidiaGpu], driver: Option<(u32, u32)>, running: bool) 
             total_mib: gpu.total_mib,
             compute: gpu.compute,
         },
-        None => GpuVerdict::NoDriver,
+        None => GpuVerdict::NoGpuList,
     }
 }
 
@@ -566,12 +604,23 @@ fn recommend(env: Environment<'_>) -> Recommendation {
     } else {
         "当前系统和架构没有可自动下载的 Qwen3-TTS 克隆组件".to_owned()
     };
+    // 两个版本共用一个 Python 环境（torch 只有一个后端）：任何一个版本已准备好，另一个就沿用同一后端，
+    // 不能各按各的显卡判定，否则准备第二个会把环境换成另一种 torch，第一个的标记随之失效
+    let env_backend = gpt_prepared.iter().flatten().next().copied();
     let gpt = GptSovitsVariant::ALL
         .into_iter()
         .zip(gpt_cuda)
         .zip(gpt_prepared)
         .map(|((variant, cuda), prepared)| {
-            gpt_sovits_option(variant, gpt_platform, &cuda, prepared, ram, index_disk)
+            gpt_sovits_option(
+                variant,
+                gpt_platform,
+                &cuda,
+                prepared,
+                env_backend,
+                ram,
+                index_disk,
+            )
         })
         .collect::<Vec<_>>();
     let mut infos = Vec::new();
@@ -617,20 +666,27 @@ struct GptOption {
 
 /// 受管 GPT-SoVITS 单个版本的可选性：平台、内存、磁盘三道门槛，通过后按显卡判定选 CUDA 或 CPU。
 /// 内存与磁盘门槛是估算值（见 `managed_gpt_sovits`），已准备好的版本不再查磁盘。
+/// `env_backend`：共用环境已按这个后端准备好（任一版本已准备好时有值），本版本沿用它。
 fn gpt_sovits_option(
     variant: GptSovitsVariant,
     platform: bool,
     cuda: &CudaVerdict,
     prepared: Option<Backend>,
+    env_backend: Option<Backend>,
     ram: Option<u64>,
     disk: Option<u64>,
 ) -> GptOption {
     let engine = Engine::from_variant(variant);
-    let planned = prepared.unwrap_or(if matches!(cuda, CudaVerdict::Eligible { .. }) {
+    let eligible = matches!(cuda, CudaVerdict::Eligible { .. });
+    let planned = prepared.or(env_backend).unwrap_or(if eligible {
         Backend::Cuda
     } else {
         Backend::Cpu
     });
+    // 改用显卡要重新下载 CUDA 版 torch（数 GB），磁盘不够时不给这个入口
+    let cuda_switch_available = env_backend == Some(Backend::Cpu)
+        && eligible
+        && disk.is_none_or(|bytes| bytes >= managed_gpt_sovits::cuda_switch_bytes());
     let info = |backend: Option<Backend>| GptSovitsInfo {
         engine,
         label: variant.label(),
@@ -638,6 +694,7 @@ fn gpt_sovits_option(
         download_mb: managed_gpt_sovits::download_bytes(variant) / 1_000_000,
         install_gb: managed_gpt_sovits::install_bytes(variant, planned).div_ceil(GIB),
         prepared: prepared.is_some(),
+        cuda_switch_available: backend.is_some() && cuda_switch_available,
         needs_prompt_text: variant.needs_prompt_text(),
     };
     let blocked = |note: String, fix: &'static str| GptOption {
@@ -683,7 +740,8 @@ fn gpt_sovits_option(
         );
     }
     let reason = match planned {
-        Backend::Cuda => "已检测到可用的 NVIDIA 显卡，使用 CUDA 加速",
+        Backend::Cuda if eligible => "已检测到可用的 NVIDIA 显卡，使用 CUDA 加速",
+        Backend::Cuda => "沿用已准备好的显卡加速环境，显卡暂时不可用时自动退到 CPU",
         Backend::Cpu => "使用 CPU 合成，速度较慢",
     };
     let gpu_fix = if planned == Backend::Cpu {
@@ -1127,7 +1185,7 @@ mod tests {
     fn env() -> Environment<'static> {
         Environment {
             gpt_platform: false,
-            gpt_cuda: [CudaVerdict::NoDriver, CudaVerdict::NoDriver],
+            gpt_cuda: [CudaVerdict::NoNvidia, CudaVerdict::NoNvidia],
             gpt_prepared: [None, None],
             index_platform: true,
             index_gpu: GpuVerdict::Eligible,
@@ -1168,15 +1226,16 @@ mod tests {
 
     #[test]
     fn index_verdict_names_the_exact_missing_requirement() {
-        // (a) 没有驱动或读不到显卡
+        // (a) 没有 nvidia-smi：多半没有 NVIDIA 显卡，不引导去下载驱动
         let verdict = index_verdict(&[], None, false);
-        assert_eq!(verdict, GpuVerdict::NoDriver);
-        assert_eq!(verdict.fix(), Some("install_driver"));
-        assert!(verdict.note().contains("驱动"));
-        assert_eq!(
-            index_verdict(&[], Some((12, 8)), false),
-            GpuVerdict::NoDriver
-        );
+        assert_eq!(verdict, GpuVerdict::NoNvidia);
+        assert_eq!(verdict.fix(), Some("no_nvidia"));
+        assert!(verdict.note().contains("没有检测到"));
+        // (a2) 驱动版本读到了、显卡列表读不到：不能说“没有驱动”
+        let verdict = index_verdict(&[], Some((12, 8)), false);
+        assert_eq!(verdict, GpuVerdict::NoGpuList);
+        assert_eq!(verdict.fix(), Some("gpu_unreadable"));
+        assert!(verdict.note().contains("显卡信息") && !verdict.note().contains("没有检测到"));
         // (b) 驱动过旧
         let ok = [gpu((8, 9), 12288, 11000)];
         let verdict = index_verdict(&ok, Some((12, 4)), false);
@@ -1266,7 +1325,7 @@ mod tests {
         for backend in ["vulkan", "metal", "cpu"] {
             let rec = recommend(Environment {
                 index_platform: backend != "metal",
-                index_gpu: GpuVerdict::NoDriver,
+                index_gpu: GpuVerdict::NoNvidia,
                 native_backend: Some(backend),
                 ..env()
             });
@@ -1417,14 +1476,23 @@ mod tests {
             "macOS 没有 GPU 方案，不提示装驱动"
         );
         assert!(rec.gpt_sovits_note.contains("CPU"));
-        // 没有驱动：仍可用 CPU，同时给出装驱动的入口
+        // 没有 NVIDIA 显卡的电脑：仍可用 CPU，不引导去下载驱动
         let rec = recommend(Environment {
-            gpt_cuda: [CudaVerdict::NoDriver, CudaVerdict::NoDriver],
+            gpt_cuda: [CudaVerdict::NoNvidia, CudaVerdict::NoNvidia],
             ..gpt_env()
         });
         assert_eq!(gpt_candidates(&rec)[0], (Engine::GptSovits, "cpu"));
-        assert_eq!(rec.gpt_sovits_gpu_fix, Some("install_driver"));
-        assert!(rec.gpt_sovits_note.contains("驱动"));
+        assert_eq!(rec.gpt_sovits_gpu_fix, Some("no_nvidia"));
+        assert_ne!(rec.gpt_sovits_gpu_fix, Some("install_driver"));
+        assert!(rec.gpt_sovits_note.contains("没有检测到"));
+        // 驱动在、显卡列表读不到：单独的原因，措辞不说“没有驱动”
+        let rec = recommend(Environment {
+            gpt_cuda: [CudaVerdict::NoGpuList, CudaVerdict::NoGpuList],
+            ..gpt_env()
+        });
+        assert_eq!(rec.gpt_sovits_gpu_fix, Some("gpu_unreadable"));
+        assert_eq!(rec.gpt_sovits_v5_gpu_fix, Some("gpu_unreadable"));
+        assert!(!rec.gpt_sovits_note.contains("没有检测到"));
         // 合格的 NVIDIA 显卡：用 CUDA
         let eligible = || CudaVerdict::Eligible {
             uuid: "GPU-aaaa".into(),
@@ -1496,12 +1564,146 @@ mod tests {
                     free_mib: 500,
                     need_mib: 2800,
                 },
-                CudaVerdict::NoDriver,
+                CudaVerdict::NoNvidia,
             ],
             gpt_prepared: [Some(Backend::Cuda), None],
             ..gpt_env()
         });
         assert_eq!(gpt_candidates(&rec)[0], (Engine::GptSovits, "cuda"));
+    }
+
+    #[test]
+    fn second_variant_follows_the_prepared_environment_backend() {
+        let eligible = || CudaVerdict::Eligible {
+            uuid: "GPU-aaaa".into(),
+            half: true,
+        };
+        let backend_of = |rec: &Recommendation, engine: Engine| {
+            rec.candidates
+                .iter()
+                .find(|c| c.engine == engine)
+                .map(|c| c.backend.clone())
+        };
+        // v2ProPlus 已按 CPU 准备好（当时显卡不达标），现在 v5 的显卡判定合格：
+        // v5 仍按 CPU 准备，不能把共用环境换成 CUDA 版 torch 而让 v2ProPlus 失效
+        let rec = recommend(Environment {
+            gpt_cuda: [eligible(), eligible()],
+            gpt_prepared: [Some(Backend::Cpu), None],
+            ..gpt_env()
+        });
+        assert_eq!(
+            backend_of(&rec, Engine::GptSovitsV5).as_deref(),
+            Some("cpu")
+        );
+        assert_eq!(rec.gpt_sovits_v5_gpu_fix, None);
+        // 反过来：v5 已按 CUDA 准备好，v2ProPlus 沿用 CUDA，即使它此刻的判定是 CPU
+        let rec = recommend(Environment {
+            gpt_cuda: [CudaVerdict::NoNvidia, eligible()],
+            gpt_prepared: [None, Some(Backend::Cuda)],
+            ..gpt_env()
+        });
+        assert_eq!(backend_of(&rec, Engine::GptSovits).as_deref(), Some("cuda"));
+        assert_eq!(rec.gpt_sovits_gpu_fix, None);
+        assert_eq!(rec.gpt_sovits_variants[0].backend, Some("cuda"));
+        // 都没准备好时各按自己的判定
+        let rec = recommend(Environment {
+            gpt_cuda: [
+                eligible(),
+                CudaVerdict::LowFreeVram {
+                    free_mib: 3000,
+                    need_mib: 3800,
+                },
+            ],
+            ..gpt_env()
+        });
+        assert_eq!(backend_of(&rec, Engine::GptSovits).as_deref(), Some("cuda"));
+        assert_eq!(
+            backend_of(&rec, Engine::GptSovitsV5).as_deref(),
+            Some("cpu")
+        );
+    }
+
+    #[test]
+    fn cpu_environment_offers_a_cuda_switch_only_when_the_gpu_now_qualifies() {
+        let eligible = || CudaVerdict::Eligible {
+            uuid: "GPU-aaaa".into(),
+            half: true,
+        };
+        let switch = |rec: &Recommendation| {
+            rec.gpt_sovits_variants
+                .iter()
+                .map(|v| v.cuda_switch_available)
+                .collect::<Vec<_>>()
+        };
+        // 按 CPU 准备过，现在显卡达标：两个版本都能「改用显卡重新准备」，准备状态与后端不变
+        let rec = recommend(Environment {
+            gpt_cuda: [eligible(), eligible()],
+            gpt_prepared: [Some(Backend::Cpu), None],
+            ..gpt_env()
+        });
+        assert_eq!(switch(&rec), [true, true]);
+        assert!(rec.gpt_sovits_variants[0].prepared);
+        assert_eq!(rec.gpt_sovits_variants[0].backend, Some("cpu"));
+        // 显卡仍不达标（含驱动太旧、计算能力太低）：不给入口
+        for verdict in [
+            CudaVerdict::OldDriver((12, 4)),
+            CudaVerdict::Unsupported {
+                total_mib: 8192,
+                compute: (6, 1),
+            },
+            CudaVerdict::NoNvidia,
+        ] {
+            let rec = recommend(Environment {
+                gpt_cuda: [verdict, CudaVerdict::NoNvidia],
+                gpt_prepared: [Some(Backend::Cpu), None],
+                ..gpt_env()
+            });
+            assert_eq!(switch(&rec), [false, false]);
+        }
+        // 已经是 CUDA 环境，或什么都没准备：没有“改用”可言
+        let rec = recommend(Environment {
+            gpt_cuda: [eligible(), eligible()],
+            gpt_prepared: [Some(Backend::Cuda), None],
+            ..gpt_env()
+        });
+        assert_eq!(switch(&rec), [false, false]);
+        let rec = recommend(Environment {
+            gpt_cuda: [eligible(), eligible()],
+            ..gpt_env()
+        });
+        assert_eq!(switch(&rec), [false, false]);
+        // 磁盘放不下 CUDA 版 torch 时不给入口
+        let rec = recommend(Environment {
+            gpt_cuda: [eligible(), eligible()],
+            gpt_prepared: [Some(Backend::Cpu), None],
+            index_disk: Some(GIB),
+            ..gpt_env()
+        });
+        assert_eq!(switch(&rec), [false, false]);
+        let json = serde_json::to_value(recommend(gpt_env())).unwrap();
+        assert_eq!(
+            json["gpt_sovits_variants"][0]["cuda_switch_available"],
+            false
+        );
+    }
+
+    #[test]
+    fn second_managed_worker_needs_free_memory_not_just_enough_total() {
+        let need = 7 * GIB;
+        // 没有别的受管进程在跑：不拦（总内存是否够由 memory_fit 判断）
+        assert!(second_worker_check(false, "GPT-SoVITS v5", need, Some(GIB)).is_ok());
+        // 另一个在跑、可用内存装得下：放行
+        assert!(second_worker_check(true, "GPT-SoVITS v5", need, Some(9 * GIB)).is_ok());
+        // 另一个在跑、可用内存不够：拒绝，写明需要与剩余，并告诉用户先停掉正在用的
+        let error = second_worker_check(true, "GPT-SoVITS v5", need, Some(3 * GIB)).unwrap_err();
+        assert!(error.contains("GPT-SoVITS v5"), "{error}");
+        assert!(
+            error.contains("7.0 GB") && error.contains("3.0 GB"),
+            "{error}"
+        );
+        assert!(error.contains("先停止正在使用的声音克隆"), "{error}");
+        // 读不到可用内存：按未知处理，不拦
+        assert!(second_worker_check(true, "IndexTTS 2.5", need, None).is_ok());
     }
 
     #[test]

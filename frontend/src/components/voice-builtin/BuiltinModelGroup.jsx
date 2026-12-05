@@ -44,6 +44,7 @@ import {
   modelsListKey,
   ownKeyReusable,
   presetModelOptionsFor,
+  providerAdvancedAutoOpen,
   providerCardView,
   savedNoteText,
   sectionProfiles,
@@ -226,10 +227,11 @@ function BuiltinModelGroup({ section, builtin }) {
 
   // n213 ⑤：选了常用厂商预设后首屏只留密钥；有偏离预设的项、出错或没选预设（自定义）时“高级”自动展开
   const view = providerCardView(section, form, chosenPresetId);
-  const advancedAutoOpen =
-    view.advancedForced ||
-    Boolean(test && !test.ok) ||
-    Boolean(gatewayAudioErr || endpointMismatch || alibabaTtsHint || v1Suggestion || inlineListError);
+  const advancedAutoOpen = providerAdvancedAutoOpen(view, {
+    testFailed: Boolean(test && !test.ok),
+    hints: Boolean(gatewayAudioErr || endpointMismatch || alibabaTtsHint || v1Suggestion || inlineListError),
+    inputError: dirty && !isSectionBlank(form) ? sectionInputError(section, form) : "",
+  });
 
   useEffect(() => {
     if (!menuOpen && !voiceMenuOpen) return undefined;

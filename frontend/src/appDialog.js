@@ -106,6 +106,32 @@ export function showDialog(options = {}) {
   });
 }
 
+/**
+ * 回车键怎么处理（2026-12-05 修复：危险确认框里点了文字、或弹出后焦点还没挪到取消键时按回车，会直接确认删除）。
+ *
+ * `action` 是事件目标所在按钮的 `data-dialog-action`（`confirm` / `cancel` / `dismiss`，不在按钮上为空）。
+ * - 焦点就在某个按钮上：按那个按钮的意思办；
+ * - 焦点不在任何按钮上：`defaultFocus === "cancel"`（危险确认）时回车什么也不确认，只把焦点拉回取消键（`"focus-cancel"`）；
+ *   普通确认框仍按“确认”；输入框弹窗在输入框里回车就是提交。
+ */
+export function enterKeyOutcome(dialog, action) {
+  if (action === "confirm" || action === "cancel" || action === "dismiss") return action;
+  if (dialog?.kind !== "prompt" && dialog?.defaultFocus === "cancel") return "focus-cancel";
+  return "confirm";
+}
+
+/**
+ * Tab 键在弹窗内循环（弹窗是模态的，焦点不该跑到背后的页面）。`count` 是弹窗内可聚焦元素个数，
+ * `activeIndex` 是当前焦点在其中的下标（不在弹窗内为 -1）；返回需要手动挪到的下标，不需要接管时返回 `null`（交给浏览器）。
+ */
+export function trapTabTarget(count, activeIndex, shift) {
+  if (!(count > 0)) return null;
+  if (activeIndex < 0) return shift ? count - 1 : 0;
+  if (shift && activeIndex === 0) return count - 1;
+  if (!shift && activeIndex === count - 1) return 0;
+  return null;
+}
+
 export function showAlert(message, options = {}) {
   return showDialog({ ...options, kind: "alert", message }).then(() => undefined);
 }

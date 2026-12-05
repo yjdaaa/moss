@@ -37,6 +37,7 @@
     "allow-voice-wakeword-manage",
     "allow-voice-usb-provision",
     "allow-voice-asr-corpus-manage",
+    "allow-voice-chat-log-export",
     "allow-voice-bench-recordings-manage"
   ]
 }

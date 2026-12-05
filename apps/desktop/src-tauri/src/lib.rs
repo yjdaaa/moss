@@ -339,6 +339,7 @@ pub fn run() {
             voice_builtin::voice_wakeword_manage,
             voice_builtin::voice_usb_provision,
             voice_builtin::voice_asr_corpus_manage,
+            voice_builtin::voice_chat_log_export,
             voice_builtin::voice_bench_recordings_manage,
             voice_builtin::voice_home_discover,
             voice_builtin::voice_agent_status,
@@ -648,6 +649,7 @@ mod tests {
             "allow-voice-wakeword-manage",
             "allow-voice-usb-provision",
             "allow-voice-asr-corpus-manage",
+            "allow-voice-chat-log-export",
             "allow-voice-bench-recordings-manage",
         ];
         let default: serde_json::Value =
@@ -691,6 +693,7 @@ mod tests {
                     "voice_wakeword_manage",
                     "voice_usb_provision",
                     "voice_asr_corpus_manage",
+                    "voice_chat_log_export",
                     "voice_bench_recordings_manage",
                     "voice_home_status",
                     "voice_home_save",

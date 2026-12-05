@@ -73,6 +73,9 @@ const GPU_NEED_MIB_V2: u64 = 2800;
 const GPU_NEED_MIB_V5: u64 = 3800;
 /// 上游以 4 GB（含 0.4 余量）为 GPU 可用下限。
 const GPU_MIN_TOTAL_MIB: u64 = 3600;
+/// 锁定的 torch 2.7.1+cu128 官方轮子只带 sm_75 及以上的计算内核（Pascal / Volta 已被移除），
+/// 更老的显卡装上 CUDA 版也跑不起来。见 `assets/gpt_sovits/uv.lock`。
+const GPU_MIN_COMPUTE: (u16, u16) = (7, 5);
 
 /// 内置参考示例在桥接程序里的文件名（没有保存过用户参考录音时使用）。
 pub const SAMPLE_VOICE: &str = "moss_sample.wav";
@@ -315,6 +318,11 @@ pub fn install_bytes(variant: GptSovitsVariant, backend: Backend) -> u64 {
     files + files / 10 + SOURCE_BYTES + env + DISK_HEADROOM
 }
 
+/// 把共用环境从 CPU 换成 CUDA 版 torch 需要的磁盘空间（估算）。
+pub fn cuda_switch_bytes() -> u64 {
+    ENV_BYTES_CUDA + DISK_HEADROOM
+}
+
 fn weight_urls(weight: &Weight, mirrors: &DownloadMirrors) -> Vec<String> {
     let mut hf = Vec::new();
     for endpoint in mirrors.hf_endpoints() {
@@ -521,6 +529,28 @@ pub fn is_prepared(models_root: &Path, variant: GptSovitsVariant) -> bool {
     prepared_backend(models_root, variant).is_some()
 }
 
+/// 两个版本共用一个 Python 环境（torch 只有一个后端）：任一版本已准备好时返回环境的后端，都没有时为 `None`。
+pub fn shared_backend(models_root: &Path) -> Option<Backend> {
+    GptSovitsVariant::ALL
+        .into_iter()
+        .find_map(|variant| prepared_backend(models_root, variant))
+}
+
+/// 准备到 `backend` 是否要重装共用环境（宿主据此先停掉在跑的实例：Windows 上运行中的进程锁着 DLL）。
+pub fn env_needs_sync(models_root: &Path, backend: Backend) -> bool {
+    !env_ready(&root(models_root), backend)
+}
+
+/// 环境换了后端后，让其他已准备好的版本跟着指向新后端（权重与后端无关，仍然有效）。
+fn rebind_markers(root: &Path, backend: Backend) {
+    for variant in GptSovitsVariant::ALL {
+        let marker = prepared_marker(root, variant);
+        if marker.is_file() && weights_ready(root, variant) {
+            let _ = fs::write(marker, backend.as_str());
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------
 // 显卡判定
 // ---------------------------------------------------------------------------
@@ -535,7 +565,11 @@ pub(crate) enum CudaVerdict {
     },
     /// 这类电脑没有 CUDA 方案（Apple 芯片 macOS），固定用 CPU。
     NotApplicable,
-    NoDriver,
+    /// 没有 `nvidia-smi` 或读不出驱动版本：多半是没有 NVIDIA 显卡的电脑，也可能是装了显卡但没装驱动，
+    /// 两者分不开，所以不引导去下载驱动。
+    NoNvidia,
+    /// 驱动版本读到了，但没读到可用的显卡列表（`nvidia-smi` 无输出，或型号信息是 `[N/A]`）。
+    NoGpuList,
     OldDriver((u32, u32)),
     Unsupported {
         total_mib: u64,
@@ -552,7 +586,8 @@ impl CudaVerdict {
     pub(crate) fn fix(&self) -> Option<&'static str> {
         match self {
             Self::Eligible { .. } | Self::NotApplicable => None,
-            Self::NoDriver => Some("install_driver"),
+            Self::NoNvidia => Some("no_nvidia"),
+            Self::NoGpuList => Some("gpu_unreadable"),
             Self::OldDriver(_) => Some("update_driver"),
             Self::Unsupported { .. } => Some("unsupported_gpu"),
             Self::LowFreeVram { .. } => Some("free_vram"),
@@ -563,12 +598,17 @@ impl CudaVerdict {
         match self {
             Self::Eligible { .. } => "已检测到可用的 NVIDIA 显卡，使用 CUDA 加速".into(),
             Self::NotApplicable => "这台电脑没有 GPU 加速方案，使用 CPU 合成（速度较慢）".into(),
-            Self::NoDriver => "没有检测到 NVIDIA 显卡驱动，使用 CPU 合成（速度较慢）".into(),
+            Self::NoNvidia => "没有检测到 NVIDIA 显卡或驱动（找不到 nvidia-smi），使用 CPU 合成（速度较慢）；如果电脑有 NVIDIA 显卡，装好官方驱动后可重新检测".into(),
+            Self::NoGpuList => "NVIDIA 驱动已安装，但没能读到显卡信息（nvidia-smi 没有返回显卡列表），先使用 CPU 合成；可以点「重新检测」，仍不行时更新 NVIDIA 驱动".into(),
             Self::OldDriver((major, minor)) => format!(
-                "显卡驱动支持的 CUDA 为 {major}.{minor}，GPU 加速需要 12.8 以上，先使用 CPU 合成；更新 NVIDIA 驱动后可重新准备"
+                "显卡驱动支持的 CUDA 为 {major}.{minor}，GPU 加速需要 12.8 以上，先使用 CPU 合成；更新 NVIDIA 驱动后可改用显卡重新准备"
+            ),
+            Self::Unsupported { compute, .. } if *compute < GPU_MIN_COMPUTE => format!(
+                "显卡计算能力只有 {}.{}，太旧了：GPU 加速用的 PyTorch 2.7（CUDA 12.8）只支持计算能力 {}.{} 及以上的显卡（GTX 16 / RTX 20 系及更新），使用 CPU 合成",
+                compute.0, compute.1, GPU_MIN_COMPUTE.0, GPU_MIN_COMPUTE.1
             ),
             Self::Unsupported { total_mib, compute } => format!(
-                "最大的显卡显存约 {:.0} GB、计算能力 {}.{}，达不到 GPU 加速的条件（需要 Pascal 及以上、约 4 GB 显存），使用 CPU 合成",
+                "最大的显卡显存约 {:.0} GB、计算能力 {}.{}，显存达不到 GPU 加速的条件（需要约 4 GB 显存），使用 CPU 合成",
                 *total_mib as f64 / 1024.0,
                 compute.0,
                 compute.1
@@ -590,13 +630,17 @@ pub(crate) fn cuda_verdict(
     running: bool,
 ) -> CudaVerdict {
     let Some(driver) = driver else {
-        return CudaVerdict::NoDriver;
+        return CudaVerdict::NoNvidia;
     };
     if driver < (12, 8) {
         return CudaVerdict::OldDriver(driver);
     }
+    if gpus.is_empty() {
+        return CudaVerdict::NoGpuList;
+    }
     let need_mib = variant.gpu_need_mib();
-    let capable = |gpu: &&NvidiaGpu| gpu.compute.0 >= 6 && gpu.total_mib >= GPU_MIN_TOTAL_MIB;
+    let capable =
+        |gpu: &&NvidiaGpu| gpu.compute >= GPU_MIN_COMPUTE && gpu.total_mib >= GPU_MIN_TOTAL_MIB;
     let best = gpus
         .iter()
         .filter(capable)
@@ -614,12 +658,13 @@ pub(crate) fn cuda_verdict(
             need_mib,
         };
     }
-    match gpus.iter().max_by_key(|gpu| gpu.total_mib) {
+    // 没有合格的显卡：优先说计算能力最高的那块为什么不行（显存够但太旧，还是够新但显存小）
+    match gpus.iter().max_by_key(|gpu| (gpu.compute, gpu.total_mib)) {
         Some(gpu) => CudaVerdict::Unsupported {
             total_mib: gpu.total_mib,
             compute: gpu.compute,
         },
-        None => CudaVerdict::NoDriver,
+        None => CudaVerdict::NoGpuList,
     }
 }
 
@@ -889,11 +934,34 @@ fn download_weights(
     })
 }
 
+/// 共用环境已按另一个后端准备好、又没有明确要求换后端时拒绝：悄悄换会让另一个版本的标记失效。
+fn check_shared_backend(
+    models_root: &Path,
+    backend: Backend,
+    switch_backend: bool,
+) -> Result<(), String> {
+    match shared_backend(models_root) {
+        Some(existing) if existing != backend && !switch_backend => Err(format!(
+            "两个 GPT-SoVITS 版本共用一个环境，现在已按{}准备好；要换后端请在「本机声音克隆」点「改用显卡重新准备」",
+            match existing {
+                Backend::Cuda => "显卡加速",
+                Backend::Cpu => "CPU",
+            }
+        )),
+        _ => Ok(()),
+    }
+}
+
 /// 把依赖锁、权重、源码准备到可启动状态（不启动）。已准备好的部分跳过，中断后可续。
+///
+/// 两个版本共用一个 Python 环境：已有版本按某个后端准备好后，另一个版本必须用同一后端；
+/// `switch_backend` 为 `true` 时才允许换成另一个后端（宿主已按当前显卡判定核对，并已停掉在跑的实例），
+/// 换完后其他已准备好的版本的标记同步指向新后端。
 pub fn prepare(
     models_root: &Path,
     variant: GptSovitsVariant,
     backend: Backend,
+    switch_backend: bool,
     mirrors: &DownloadMirrors,
     cancel: &AtomicBool,
     report: &(dyn Fn(&str) + Sync),
@@ -916,6 +984,7 @@ pub fn prepare(
     {
         return Err("另一个 MOSS 实例正在准备 GPT-SoVITS".into());
     }
+    check_shared_backend(models_root, backend, switch_backend)?;
     if prepared_backend(models_root, variant) == Some(backend) {
         return Ok(());
     }
@@ -923,15 +992,21 @@ pub fn prepare(
     install_source(&root, mirrors, cancel, report)?;
     sync_env(&root, backend, mirrors, cancel, report)?;
     download_weights(&root, variant, mirrors, cancel, report)?;
-    // 环境换了后端（如 cpu 换 cu128）时，另一个变体的标记同样指向旧后端，下次检查时按新环境重新判定
     fs::write(prepared_marker(&root, variant), backend.as_str())
         .map_err(|e| format!("保存 GPT-SoVITS 准备状态失败：{e}"))?;
+    // 环境换了后端（如 cpu 换 cu128）时，另一个版本的标记也要同步，否则它会因后端对不上而显示“尚未准备”
+    rebind_markers(&root, backend);
     Ok(())
 }
 
 // ---------------------------------------------------------------------------
 // 运行
 // ---------------------------------------------------------------------------
+
+/// 是否用标准输入监视宿主（`--watch-parent`：宿主关闭管道即退出）。
+/// Windows 不用：实测管道 stdin 加 `--watch-parent` 会让桥接卡在加载阶段（364 MB、20 分钟无进展），去掉后 30 秒内就绪；
+/// 这是对照实验的结论，机制未确证。Windows 上宿主退出由 Job 对象（KILL_ON_JOB_CLOSE）兜底结束进程，标准输入接空设备。
+const WATCH_PARENT_VIA_STDIN: bool = !cfg!(windows);
 
 pub struct GptSovitsWorker {
     child: Child,
@@ -941,6 +1016,20 @@ pub struct GptSovitsWorker {
     token: String,
     variant: GptSovitsVariant,
     device: Backend,
+}
+
+/// 受管私有 Python 的启动命令。`-I` 隔离用户环境与当前目录，但它隐含 `-E`，会让 `PYTHONUTF8` /
+/// `PYTHONIOENCODING` 失效；中文 Windows 上桥接程序的日志会按 cp936 写出，`log_tail` 就是乱码。
+/// 所以编码用命令行参数 `-X utf8` 指定，环境变量只作兜底。
+fn python_command(root: &Path) -> Command {
+    let mut command = Command::new(venv_python(root));
+    command
+        .args(["-I", "-X", "utf8"])
+        .env("PYTHONIOENCODING", "utf-8")
+        .env("PYTHONUTF8", "1")
+        .env_remove("PYTHONHOME")
+        .env_remove("PYTHONPATH");
+    command
 }
 
 struct Attempt {
@@ -1059,10 +1148,9 @@ impl GptSovitsWorker {
         let log = files.path().join("stderr.log");
         let stderr = fs::File::create(&log).map_err(|e| format!("打开日志失败：{e}"))?;
         let source = source_dir(&root);
-        let mut command = Command::new(venv_python(&root));
+        let mut command = python_command(&root);
         command
             .current_dir(&source)
-            .arg("-I")
             .arg(&script)
             .args(["--host", "127.0.0.1", "--port", "0", "--source-dir"])
             .arg(&source)
@@ -1077,7 +1165,6 @@ impl GptSovitsWorker {
             .args(["--device", attempt.device.as_str()])
             .arg("--ready-file")
             .arg(&ready)
-            .arg("--watch-parent")
             .env("GPT_SOVITS_API_KEY", &token)
             .env("HF_HUB_OFFLINE", "1")
             .env("TRANSFORMERS_OFFLINE", "1")
@@ -1088,13 +1175,13 @@ impl GptSovitsWorker {
                 "OPEN_JTALK_DICT_DIR",
                 root.join("jtalk").join("open_jtalk_dic_utf_8-1.11"),
             )
-            .env("PYTHONIOENCODING", "utf-8")
-            .env("PYTHONUTF8", "1")
-            .env_remove("PYTHONHOME")
-            .env_remove("PYTHONPATH")
-            .stdin(Stdio::piped())
             .stdout(Stdio::null())
             .stderr(Stdio::from(stderr));
+        if WATCH_PARENT_VIA_STDIN {
+            command.arg("--watch-parent").stdin(Stdio::piped());
+        } else {
+            command.stdin(Stdio::null());
+        }
         if attempt.half {
             command.arg("--half");
         }
@@ -1177,10 +1264,9 @@ impl GptSovitsWorker {
     pub fn device(&self) -> Backend {
         self.device
     }
-}
 
-impl Drop for GptSovitsWorker {
-    fn drop(&mut self) {
+    /// 结束子进程并等它退出（Windows 上运行中的进程锁着环境里的 DLL，换后端重装前必须先停）。
+    pub fn stop(&mut self) {
         #[cfg(unix)]
         if self.is_alive()
             && let Ok(pgid) = i32::try_from(self.child.id())
@@ -1190,6 +1276,12 @@ impl Drop for GptSovitsWorker {
         }
         let _ = self.child.kill();
         let _ = self.child.wait();
+    }
+}
+
+impl Drop for GptSovitsWorker {
+    fn drop(&mut self) {
+        self.stop();
     }
 }
 
@@ -1419,13 +1511,29 @@ mod tests {
             cuda_verdict(&turing, Some((12, 9)), v2, false),
             CudaVerdict::Eligible { half: false, .. }
         ));
-        // Pascal 可用单精度
-        assert!(matches!(
-            cuda_verdict(&[gpu((6, 1), 8192, 7000)], Some((12, 8)), v2, false),
-            CudaVerdict::Eligible { half: false, .. }
-        ));
+        // 锁定的 torch cu128 轮子只带 sm_75 及以上的内核：Pascal（6.1）、Volta（7.0）不走 CUDA，
+        // 说明里写清计算能力和下限，不能装完 10 GB 才发现跑不起来
+        for old in [(6, 1), (7, 0), (7, 2)] {
+            let verdict = cuda_verdict(&[gpu(old, 8192, 7000)], Some((12, 8)), v2, false);
+            assert_eq!(verdict.fix(), Some("unsupported_gpu"), "{old:?}");
+            let note = verdict.note();
+            assert!(
+                note.contains(&format!("{}.{}", old.0, old.1))
+                    && note.contains("7.5")
+                    && note.contains("CPU"),
+                "{note}"
+            );
+        }
+        // 没有 nvidia-smi：多半是没有 NVIDIA 显卡的电脑，不引导去下载驱动
         let verdict = cuda_verdict(&[], None, v2, false);
-        assert_eq!(verdict.fix(), Some("install_driver"));
+        assert_eq!(verdict, CudaVerdict::NoNvidia);
+        assert_eq!(verdict.fix(), Some("no_nvidia"));
+        assert_ne!(verdict.fix(), Some("install_driver"));
+        // 驱动读到了但显卡列表读不到：单独说明，不说“没有驱动”
+        let verdict = cuda_verdict(&[], Some((12, 8)), v2, false);
+        assert_eq!(verdict, CudaVerdict::NoGpuList);
+        assert_eq!(verdict.fix(), Some("gpu_unreadable"));
+        assert!(verdict.note().contains("显卡信息") && !verdict.note().contains("没有检测到"));
         let verdict = cuda_verdict(&ampere, Some((12, 4)), v2, false);
         assert_eq!(verdict, CudaVerdict::OldDriver((12, 4)));
         assert!(verdict.note().contains("12.4") && verdict.note().contains("12.8"));
@@ -1433,10 +1541,6 @@ mod tests {
         let verdict = cuda_verdict(&small, Some((12, 8)), v2, false);
         assert_eq!(verdict.fix(), Some("unsupported_gpu"));
         assert!(verdict.note().contains("2 GB"));
-        assert_eq!(
-            cuda_verdict(&[gpu((5, 2), 8192, 8000)], Some((12, 8)), v2, false).fix(),
-            Some("unsupported_gpu")
-        );
         // 空闲显存不足：v2 需要约 2.7 GB，v5 约 3.7 GB
         let busy = [gpu((8, 9), 12288, 3000)];
         assert!(matches!(
@@ -1451,8 +1555,8 @@ mod tests {
             cuda_verdict(&busy, Some((12, 8)), GptSovitsVariant::V5, true),
             CudaVerdict::Eligible { .. }
         ));
-        // 多块显卡：合格那块决定结果
-        let mixed = [gpu((5, 2), 16384, 16000), gpu((8, 6), 8192, 7000)];
+        // 多块显卡：合格那块决定结果（老卡显存再大也不算）
+        let mixed = [gpu((6, 1), 16384, 16000), gpu((8, 6), 8192, 7000)];
         assert!(matches!(
             cuda_verdict(&mixed, Some((12, 8)), v2, false),
             CudaVerdict::Eligible { half: true, .. }
@@ -1510,6 +1614,153 @@ mod tests {
             .set_len(635_212_732)
             .unwrap();
         assert!(weight_ready(&root, g2pw));
+    }
+
+    /// 用稀疏文件假装已准备好：源码、权重（含压缩包的标志文件）、私有 Python 与环境标记。
+    fn fake_install(models_root: &Path, variants: &[GptSovitsVariant], backend: Backend) {
+        let root = root(models_root);
+        let sparse = |path: &Path, size: u64| {
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::File::create(path).unwrap().set_len(size).unwrap();
+        };
+        for file in &manifest().files {
+            sparse(&source_dir(&root).join(&file.path), file.size);
+        }
+        fs::write(source_dir(&root).join(".moss-source"), COMMIT).unwrap();
+        for &variant in variants {
+            for weight in weights_of(variant) {
+                match extracted_of(weight.rel) {
+                    Some(done) if is_archive(weight) => {
+                        sparse(&root.join(done.sentinel), done.size)
+                    }
+                    _ => sparse(&weight_dest(&root, weight), weight.size),
+                }
+            }
+            fs::write(prepared_marker(&root, variant), backend.as_str()).unwrap();
+        }
+        sparse(&venv_python(&root), 1);
+        write_env_marker(&root, backend);
+    }
+
+    fn write_env_marker(root: &Path, backend: Backend) {
+        let marker = EnvMarker {
+            backend,
+            lock: lock_digest(),
+        };
+        fs::create_dir_all(env_dir(root)).unwrap();
+        fs::write(
+            env_dir(root).join("backend.json"),
+            serde_json::to_vec(&marker).unwrap(),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn second_variant_must_follow_the_shared_environment_backend() {
+        let temp = tempfile::tempdir().unwrap();
+        let (v2, v5) = (GptSovitsVariant::V2ProPlus, GptSovitsVariant::V5);
+        assert_eq!(shared_backend(temp.path()), None);
+        // 还没有任何版本准备好：想用哪个后端都行
+        assert!(check_shared_backend(temp.path(), Backend::Cuda, false).is_ok());
+        fake_install(temp.path(), &[v2], Backend::Cpu);
+        assert_eq!(shared_backend(temp.path()), Some(Backend::Cpu));
+        assert_eq!(prepared_backend(temp.path(), v5), None);
+        // 沿用环境的后端可以；悄悄换成 CUDA 会让 v2ProPlus 失效，必须拒绝，说清怎么换
+        assert!(check_shared_backend(temp.path(), Backend::Cpu, false).is_ok());
+        let error = check_shared_backend(temp.path(), Backend::Cuda, false).unwrap_err();
+        assert!(
+            error.contains("共用一个环境")
+                && error.contains("CPU")
+                && error.contains("改用显卡重新准备")
+        );
+        // 明确要求换后端才放行
+        assert!(check_shared_backend(temp.path(), Backend::Cuda, true).is_ok());
+        assert!(env_needs_sync(temp.path(), Backend::Cuda));
+        assert!(!env_needs_sync(temp.path(), Backend::Cpu));
+    }
+
+    #[test]
+    fn switching_the_shared_backend_keeps_both_variants_prepared() {
+        let temp = tempfile::tempdir().unwrap();
+        let (v2, v5) = (GptSovitsVariant::V2ProPlus, GptSovitsVariant::V5);
+        fake_install(temp.path(), &[v2, v5], Backend::Cpu);
+        assert_eq!(prepared_backend(temp.path(), v2), Some(Backend::Cpu));
+        assert_eq!(prepared_backend(temp.path(), v5), Some(Backend::Cpu));
+        // 环境换成 CUDA 后，不重写标记的话两个版本都会读成“尚未准备”
+        let root = root(temp.path());
+        write_env_marker(&root, Backend::Cuda);
+        assert_eq!(prepared_backend(temp.path(), v2), None);
+        assert_eq!(prepared_backend(temp.path(), v5), None);
+        rebind_markers(&root, Backend::Cuda);
+        assert_eq!(prepared_backend(temp.path(), v2), Some(Backend::Cuda));
+        assert_eq!(prepared_backend(temp.path(), v5), Some(Backend::Cuda));
+        // 权重不全的版本不会被错误地标成已准备
+        let weight = weights_of(v5).find(|w| !is_archive(w)).unwrap();
+        fs::remove_file(weight_dest(&root, weight)).unwrap();
+        rebind_markers(&root, Backend::Cpu);
+        assert_eq!(
+            fs::read_to_string(prepared_marker(&root, v5)).unwrap(),
+            "cuda"
+        );
+    }
+
+    #[test]
+    fn windows_bridge_does_not_watch_the_parent_through_stdin() {
+        // Windows 管道 stdin + --watch-parent 实测卡死，改由 Job 对象兜底；其他平台仍靠关闭标准输入结束桥接
+        assert_eq!(WATCH_PARENT_VIA_STDIN, !cfg!(windows));
+        let source = include_str!("managed_gpt_sovits.rs");
+        let spawn = &source[source.find("if WATCH_PARENT_VIA_STDIN {").unwrap()..];
+        assert!(spawn.starts_with(
+            "if WATCH_PARENT_VIA_STDIN {\n            command.arg(\"--watch-parent\").stdin(Stdio::piped());\n        } else {\n            command.stdin(Stdio::null());"
+        ));
+        assert_eq!(source.matches(".arg(\"--watch-parent\")").count(), 1);
+    }
+
+    #[test]
+    fn worker_python_ignores_user_env_but_keeps_utf8_via_command_line() {
+        let command = python_command(Path::new("root"));
+        let args: Vec<_> = command
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        // `-I` 隐含 `-E`，PYTHONUTF8 / PYTHONIOENCODING 会被忽略；`-X utf8` 才让中文日志按 UTF-8 写出
+        assert_eq!(args, ["-I", "-X", "utf8"]);
+        let envs: Vec<_> = command
+            .get_envs()
+            .map(|(k, v)| {
+                (
+                    k.to_string_lossy().into_owned(),
+                    v.map(|v| v.to_string_lossy().into_owned()),
+                )
+            })
+            .collect();
+        assert!(envs.contains(&("PYTHONUTF8".into(), Some("1".into()))));
+        assert!(envs.contains(&("PYTHONHOME".into(), None)));
+        assert!(envs.contains(&("PYTHONPATH".into(), None)));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn stop_terminates_the_worker_process_and_waits_for_it() {
+        use std::os::unix::process::CommandExt;
+        let temp = tempfile::tempdir().unwrap();
+        let child = Command::new("sleep")
+            .arg("30")
+            .process_group(0)
+            .spawn()
+            .unwrap();
+        let mut worker = GptSovitsWorker {
+            child,
+            _job: None,
+            _files: WorkerFiles::new(temp.path().join("worker")),
+            port: 1,
+            token: String::new(),
+            variant: GptSovitsVariant::V5,
+            device: Backend::Cpu,
+        };
+        assert!(worker.is_alive());
+        worker.stop();
+        assert!(!worker.is_alive());
     }
 
     #[test]

@@ -4,11 +4,15 @@ import { voiceApi } from "../../voiceApi.js";
 import { screenPackDeviceView, voiceErrorText } from "../../voiceState.js";
 import {
   FIRMWARE_OFFERED_TEXT,
+  WAKE_DRAFT_PENDING_HINT,
   offerFirmwareToDevice,
   pushWakeWordToDevice,
   quickPackTarget,
+  useWakeDraftPending,
   useWakeWithScreen,
 } from "./devicePush.js";
+
+const DEVICE_PUSH_POLL_MS = 5000;
 
 /**
  * “已连接设备”里一台设备的推送面板（n213 ④）：推送唤醒词、恢复“你好小智”、一键刷入全屏画风、推送固件。
@@ -22,7 +26,10 @@ export function DevicePushPanel({ device }) {
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState("");
   const [withScreen] = useWakeWithScreen();
+  const draftPending = useWakeDraftPending();
   const mountedRef = useRef(true);
+  const busyRef = useRef(false);
+  const inFlightRef = useRef(false);
 
   const load = useCallback(async () => {
     const [wakeResult, fwResult] = await Promise.allSettled([voiceApi.wakewordStatus(), voiceApi.firmwareStatus()]);
@@ -32,15 +39,26 @@ export function DevicePushPanel({ device }) {
     const failed = [wakeResult, fwResult].find((item) => item.status === "rejected");
     setLoadError(failed ? voiceErrorText(failed.reason) : "");
   }, []);
+  // 面板打开期间每 5 秒重读一次：设备上线、读完能力（tools_loading 结束）后状态自己更新；卸载即停。
+  // 推送进行中（含确认框）不轮询，免得中途刷新界面。
   useEffect(() => {
     mountedRef.current = true;
     void load();
+    const timer = setInterval(() => {
+      if (document.hidden || busyRef.current || inFlightRef.current) return;
+      inFlightRef.current = true;
+      void load().finally(() => {
+        inFlightRef.current = false;
+      });
+    }, DEVICE_PUSH_POLL_MS);
     return () => {
       mountedRef.current = false;
+      clearInterval(timer);
     };
   }, [load]);
 
   const guard = async (work) => {
+    busyRef.current = true;
     setBusy(true);
     setNotice("");
     try {
@@ -50,6 +68,7 @@ export function DevicePushPanel({ device }) {
     } catch (error) {
       await showAlert(voiceErrorText(error), { title: "推送失败", tone: "error" });
     } finally {
+      busyRef.current = false;
       if (mountedRef.current) setBusy(false);
     }
   };
@@ -104,7 +123,8 @@ export function DevicePushPanel({ device }) {
                 type="button"
                 className="btn btn-ghost"
                 id={`voice-device-push-wake-${deviceId}`}
-                disabled={busy || !word}
+                disabled={busy || !word || draftPending}
+                title={draftPending ? WAKE_DRAFT_PENDING_HINT : undefined}
                 onClick={() => void pushWake("custom")}
               >
                 推送“{word?.text}”
@@ -122,6 +142,9 @@ export function DevicePushPanel({ device }) {
                 >
                   {packView.quickLabel}
                 </button>
+              )}
+              {draftPending && (
+                <small className="voice-muted" id={`voice-device-push-draft-hint-${deviceId}`}>{WAKE_DRAFT_PENDING_HINT}</small>
               )}
             </span>
           ) : null}

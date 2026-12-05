@@ -5,6 +5,7 @@
 //! 所以目标文件名存在即表示已校验。
 
 use std::{
+    cell::Cell,
     fs,
     io::{Read, Write},
     path::{Path, PathBuf},
@@ -18,6 +19,9 @@ use crate::local_models::{hex, is_loopback_test_base, safe_model_redirect_policy
 
 /// 同一地址最多尝试的次数（含从断点续传）。
 const ATTEMPTS_PER_URL: usize = 4;
+
+/// 空内容的 SHA-256。
+const EMPTY_SHA256: &str = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
 
 fn part_path(dest: &Path) -> PathBuf {
     let mut name = dest.file_name().map(|n| n.to_owned()).unwrap_or_default();
@@ -68,6 +72,7 @@ enum Attempt {
     Skip(String),
 }
 
+/// `resumed`：这一轮下载是否接在已有的 `.part` 之后（含上一次运行留下的、本轮内 206 续传的），哈希不符时据此决定要不要从头再来。
 fn attempt(
     client: &reqwest::blocking::Client,
     url: &str,
@@ -75,13 +80,19 @@ fn attempt(
     size: u64,
     cancel: &AtomicBool,
     progress: &dyn Fn(u64),
+    resumed: &Cell<bool>,
 ) -> Result<Attempt, String> {
-    let mut have = part.metadata().map(|m| m.len()).unwrap_or(0);
+    let have_file = part.metadata().ok();
+    let mut have = have_file.as_ref().map(|m| m.len()).unwrap_or(0);
     if have > size {
         let _ = fs::remove_file(part);
         have = 0;
     }
-    if have == size {
+    if have > 0 {
+        resumed.set(true);
+    }
+    // 只有 `.part` 真的存在且长度够才算下完；缺文件时不能当作已完成（空文件另在 `fetch_resumable` 开头处理）
+    if have == size && have_file.is_some() {
         return Ok(Attempt::Done);
     }
     let mut request = client.get(url);
@@ -185,8 +196,22 @@ pub(crate) fn fetch_resumable(
         fs::create_dir_all(parent).map_err(|e| format!("创建下载目录失败：{e}"))?;
     }
     let part = part_path(dest);
+    if expected_size == 0 {
+        // 空文件没有内容可下载：不联网，核对空内容的哈希后直接建出空文件
+        if expected_sha256 != EMPTY_SHA256 {
+            return Err("清单里的空文件校验值不是空内容的 SHA-256".into());
+        }
+        fs::write(&part, b"").map_err(|e| format!("写入失败：{e}"))?;
+        fs::rename(&part, dest).map_err(|e| format!("保存下载文件失败：{e}"))?;
+        progress(0);
+        return Ok(());
+    }
     let mut last = String::from("没有可用的下载地址");
-    for url in urls {
+    'urls: for (index, url) in urls.iter().enumerate() {
+        if index > 0 {
+            // 上一个地址留下的 `.part` 可能是短的、错的或来自另一份内容，换地址不接着用
+            let _ = fs::remove_file(&part);
+        }
         let client = reqwest::blocking::Client::builder()
             // ModelScope 对没有 User-Agent 的请求直接返回 403
             .user_agent(concat!("moss/", env!("CARGO_PKG_VERSION")))
@@ -199,36 +224,52 @@ pub(crate) fn fetch_resumable(
             ))
             .build()
             .map_err(|_| "无法创建网络客户端".to_owned())?;
-        let mut finished = false;
-        for round in 0..ATTEMPTS_PER_URL {
-            if cancel.load(Ordering::Acquire) {
-                return Err("已取消".into());
+        // 哈希不符时，如果这一轮接在已有 `.part` 之后，就删掉从头重下一次；从头下的仍不符才换地址
+        for pass in 0..2 {
+            let resumed = Cell::new(false);
+            let mut finished = false;
+            for round in 0..ATTEMPTS_PER_URL {
+                if cancel.load(Ordering::Acquire) {
+                    return Err("已取消".into());
+                }
+                match attempt(
+                    &client,
+                    url,
+                    &part,
+                    expected_size,
+                    cancel,
+                    progress,
+                    &resumed,
+                )? {
+                    Attempt::Done => {
+                        finished = true;
+                        break;
+                    }
+                    Attempt::Retry(reason) => {
+                        last = reason;
+                        std::thread::sleep(Duration::from_millis(500 * (round as u64 + 1)));
+                    }
+                    Attempt::Skip(reason) => {
+                        last = reason;
+                        break;
+                    }
+                }
             }
-            match attempt(&client, url, &part, expected_size, cancel, progress)? {
-                Attempt::Done => {
-                    finished = true;
-                    break;
-                }
-                Attempt::Retry(reason) => {
-                    last = reason;
-                    std::thread::sleep(Duration::from_millis(500 * (round as u64 + 1)));
-                }
-                Attempt::Skip(reason) => {
-                    last = reason;
-                    break;
-                }
+            if !finished {
+                continue 'urls;
             }
+            let (digest, total) = hash_file(&part, cancel)?;
+            if total == expected_size && digest == expected_sha256 {
+                fs::rename(&part, dest).map_err(|e| format!("保存下载文件失败：{e}"))?;
+                return Ok(());
+            }
+            let _ = fs::remove_file(&part);
+            last = "SHA-256 校验不一致，文件已删除（可能被篡改或下载出错）".into();
+            if pass == 0 && resumed.get() {
+                continue;
+            }
+            continue 'urls;
         }
-        if !finished {
-            continue;
-        }
-        let (digest, total) = hash_file(&part, cancel)?;
-        if total == expected_size && digest == expected_sha256 {
-            fs::rename(&part, dest).map_err(|e| format!("保存下载文件失败：{e}"))?;
-            return Ok(());
-        }
-        let _ = fs::remove_file(&part);
-        last = "SHA-256 校验不一致，文件已删除（可能被篡改或下载出错）".into();
     }
     Err(last)
 }
@@ -376,6 +417,106 @@ mod tests {
         .unwrap_err();
         assert!(error.contains("SHA-256"));
         assert!(!only_bad.exists() && !part_path(&only_bad).exists());
+    }
+
+    /// 只回 404 的本机服务。
+    fn serve_not_found() -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!(
+            "http://127.0.0.1:{}/f.bin",
+            listener.local_addr().unwrap().port()
+        );
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { break };
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                loop {
+                    let mut line = String::new();
+                    if reader.read_line(&mut line).unwrap_or(0) == 0 || line == "\r\n" {
+                        break;
+                    }
+                }
+                let _ = stream.write_all(
+                    b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                );
+            }
+        });
+        url
+    }
+
+    #[test]
+    fn empty_files_are_created_without_any_network_call() {
+        // 源码清单里有 6 个空文件（如 `GPT_SoVITS/AR/__init__.py`）；不可达地址不能让整次安装失败
+        let temp = tempfile::tempdir().unwrap();
+        let dest = temp.path().join("AR").join("__init__.py");
+        let unreachable = "http://127.0.0.1:9/never".to_owned();
+        fetch_resumable(
+            &[unreachable.clone(), unreachable.clone()],
+            &digest(b""),
+            0,
+            &dest,
+            &AtomicBool::new(false),
+            &|_| {},
+        )
+        .unwrap();
+        assert_eq!(fs::metadata(&dest).unwrap().len(), 0);
+        assert!(!part_path(&dest).exists());
+        // 清单里的空文件校验值不是空内容的哈希时拒绝，而不是建出文件
+        let other = temp.path().join("bad.py");
+        let error = fetch_resumable(
+            &[unreachable],
+            &digest(b"x"),
+            0,
+            &other,
+            &AtomicBool::new(false),
+            &|_| {},
+        )
+        .unwrap_err();
+        assert!(error.contains("SHA-256"));
+        assert!(!other.exists());
+    }
+
+    #[test]
+    fn hash_mismatch_after_resuming_retries_the_same_url_from_zero() {
+        let body: Vec<u8> = (0..60_000u32).map(|i| (i % 239) as u8).collect();
+        let (url, ranges) = serve(body.clone(), true, None);
+        let temp = tempfile::tempdir().unwrap();
+        let dest = temp.path().join("f.bin");
+        // 上次运行留下的坏 `.part`：接着它下载会得到错误内容
+        fs::write(part_path(&dest), vec![0xEEu8; 1_000]).unwrap();
+        fetch_resumable(
+            &[url],
+            &digest(&body),
+            body.len() as u64,
+            &dest,
+            &AtomicBool::new(false),
+            &|_| {},
+        )
+        .unwrap();
+        assert_eq!(fs::read(&dest).unwrap(), body);
+        assert_eq!(*ranges.lock().unwrap(), ["Some(1000)", "None"]);
+    }
+
+    #[test]
+    fn a_leftover_part_is_not_resumed_by_a_different_url() {
+        let body: Vec<u8> = (0..30_000u32).map(|i| (i % 233) as u8).collect();
+        let missing = serve_not_found();
+        let (good, ranges) = serve(body.clone(), true, None);
+        let temp = tempfile::tempdir().unwrap();
+        let dest = temp.path().join("f.bin");
+        fs::write(part_path(&dest), vec![0xEEu8; 500]).unwrap();
+        fetch_resumable(
+            &[missing, good],
+            &digest(&body),
+            body.len() as u64,
+            &dest,
+            &AtomicBool::new(false),
+            &|_| {},
+        )
+        .unwrap();
+        assert_eq!(fs::read(&dest).unwrap(), body);
+        // 第二个地址从头下载，没有带 Range
+        assert_eq!(*ranges.lock().unwrap(), ["None"]);
     }
 
     #[test]

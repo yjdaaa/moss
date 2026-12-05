@@ -66,7 +66,17 @@ export function AiBenchAssistantCard({
   const groupTone = (showVoice && hasBenchWindow) || dryRunStatus?.enabled ? "warn" : undefined;
 
   const copyPrompt = async (kind = "analyze_issues") => {
-    const prompt = buildAiBenchPrompt(status, kind, { issueNote });
+    const options = { issueNote };
+    if (kind === "asr") {
+      // 状态里只有最近 30 条对话，已标注真值的总数要向后端取（只在复制识别测评提示词时才遍历标注文件）
+      try {
+        const stats = await voiceApi.chatLogStats(undefined, { labels: true });
+        if (Number.isFinite(Number(stats?.labels?.labeled))) options.labeledCount = Number(stats.labels.labeled);
+      } catch {
+        // 取不到就只按最近一小段数，提示词里会注明
+      }
+    }
+    const prompt = buildAiBenchPrompt(status, kind, options);
     try {
       await navigator.clipboard.writeText(prompt);
       setCopiedKind(kind);

@@ -293,6 +293,8 @@ export function aiBenchChecklistView(status) {
     .filter((w) => w.device_id);
 
   const corpusEnabled = status?.process_trace_enabled === true;
+  // 注意：`debug_traces` 只是最近 30 条的实时切片，下面三个数都只代表“最近”，不是全部历史；
+  // 要全部历史的已标注数请用 `voiceApi.chatLogStats(undefined, { labels: true })` 的 `labels.labeled`。
   const traces = Array.isArray(status?.debug_traces) ? status.debug_traces : [];
   const labeledCount = traces.filter((t) => Boolean(t?.has_audio && t?.reference_text)).length;
   const markedIssueCount = traces.filter((t) => Boolean(t?.issue && typeof t.issue === "object")).length;
@@ -478,7 +480,7 @@ function summarizeActiveVoiceChainForPrompt(status) {
  * - `"replay_regression"`（n151：只回放回归集与汇报，不改代码）
  * - `"e2e"`（高级：外放全链路自动联调）
  * - `"text"`（文字直通）
- * - `"asr"`（离线识别测评）
+ * - `"asr"`（离线识别测评；`options.labeledCount` 给全部历史里已标注真值的轮数，不给就只按状态里最近一小段数并注明）
  * 严禁包含任何令牌原文、API 密钥、设备 token 或本机绝对路径。
  */
 export function buildAiBenchPrompt(status, kind = "analyze_issues", options = {}) {
@@ -637,10 +639,21 @@ export function buildAiBenchPrompt(status, kind = "analyze_issues", options = {}
   }
 
   if (kind === "asr") {
+    // 总数要看全部历史：状态里的 `debug_traces` 只有最近 30 条，只能当“最近”的数；
+    // 调用方（卡片）复制前向后端取到全部历史的数量时经 `options.labeledCount` 传入。
+    const totalLabeled =
+      typeof options?.labeledCount === "number" && Number.isFinite(options.labeledCount)
+        ? Math.max(0, Math.floor(options.labeledCount))
+        : null;
+    const noneHint = "可先跑整体测试或在「记录与诊断 › 对话记录与排障」确认真值。";
     const corpusLine =
-      view.labeledCount > 0
-        ? `当前已有 ${view.labeledCount} 条已标注真值的过程记录/识别语料。`
-        : "当前尚未检测到已标真值的录音，可先跑整体测试或在「记录与诊断 › 对话记录与排障」确认真值。";
+      totalLabeled !== null
+        ? totalLabeled > 0
+          ? `当前已有 ${totalLabeled} 条已标注真值的过程记录/识别语料。`
+          : `当前尚未检测到已标真值的录音，${noneHint}`
+        : view.labeledCount > 0
+          ? `最近对话里已有 ${view.labeledCount} 条已标注真值（只数了最近一小段）。`
+          : `最近对话里尚未检测到已标真值的录音（更早的未统计），${noneHint}`;
     const prompt = [
       "# 离线识别（ASR）测评与候选审核",
       "",

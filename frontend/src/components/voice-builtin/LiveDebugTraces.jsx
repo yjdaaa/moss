@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { Download } from "lucide-react";
 import { showAlert, showChoice, showConfirm } from "../../appDialog.js";
-import { exportFile } from "../../saveFile.js";
+import { exportFile, tauriInvoke } from "../../saveFile.js";
 import { voiceApi } from "../../voiceApi.js";
 import { VoiceGroup, useVoiceSurfaceVisible } from "../VoiceLayout.jsx";
 import { useUndoableDelete } from "../useUndoableDelete.js";
@@ -15,12 +15,15 @@ import {
   chatLogStatsText,
   clearAllMessage,
   clearProcessTraceMessage,
-  mergeChatLogHead,
   normalizeRetentionDays,
+  planChatLogHeadRefresh,
+  retentionAfterExportMessage,
+  retentionCanExportFirst,
   retentionConfirmText,
   retentionDeleteMessage,
   retentionLabel,
   retentionWouldDelete,
+  statsRefreshDelay,
   traceListSignature,
 } from "../../voiceState/chatLogHistory.js";
 import {
@@ -175,7 +178,11 @@ function LiveDebugTracesInner({ builtin }) {
 
   const devicesRef = useRef(devices);
   devicesRef.current = devices;
+  // 列表代号：搜索、重读第一页、清空、翻页、头部整体替换都会让它前进，在途响应据此丢弃过期结果
   const listSeq = useRef(0);
+  const appliedQueryRef = useRef("");
+  const itemsRef = useRef(items);
+  itemsRef.current = items;
 
   // 搜索词同时按设备名匹配：把名字对得上的设备号一并交给后端
   const deviceIdsFor = (q) => {
@@ -187,13 +194,40 @@ function LiveDebugTracesInner({ builtin }) {
       .filter(Boolean);
   };
 
+  // 统计要扫全表并遍历过程记录目录，不是每来一轮对话都值得做：实时来新对话时最多每 30 秒读一次（`loadStatsThrottled`），
+  // 用户自己点了开关、删除、清空、改保留时长这类操作后立即读（`loadStats`）
+  const lastStatsAtRef = useRef(0);
+  const statsTimerRef = useRef(null);
   const loadStats = useCallback(async () => {
+    lastStatsAtRef.current = Date.now();
+    if (statsTimerRef.current) {
+      clearTimeout(statsTimerRef.current);
+      statsTimerRef.current = null;
+    }
     try {
       setStats(await voiceApi.chatLogStats());
     } catch {
       // 统计读不到不影响列表
     }
   }, []);
+  const loadStatsThrottled = useCallback(() => {
+    const wait = statsRefreshDelay(lastStatsAtRef.current, Date.now());
+    if (wait <= 0) {
+      void loadStats();
+      return;
+    }
+    if (statsTimerRef.current) return; // 已排好一次，到点会读最新的
+    statsTimerRef.current = setTimeout(() => {
+      statsTimerRef.current = null;
+      void loadStats();
+    }, wait);
+  }, [loadStats]);
+  useEffect(
+    () => () => {
+      if (statsTimerRef.current) clearTimeout(statsTimerRef.current);
+    },
+    [],
+  );
 
   const loadFirstPage = useCallback(async (q) => {
     const seq = ++listSeq.current;
@@ -239,16 +273,23 @@ function LiveDebugTracesInner({ builtin }) {
 
   // 有新对话或某轮标注变化时只重读头部并并入已翻出的列表；搜索结果是一次快照，不随实时对话跳动
   const refreshHead = useCallback(async () => {
+    const seq = listSeq.current;
     try {
       const page = await voiceApi.chatLogList({ limit: TRACES_INITIAL_LIMIT });
-      const head = Array.isArray(page?.items) ? page.items : [];
-      setItems((prev) => {
-        if (!prev.length) {
-          setHasMore(Boolean(page?.has_more));
-          setCursor(page?.next_cursor ?? null);
-        }
-        return mergeChatLogHead(prev, head);
-      });
+      // 响应回来时列表已被别的操作接管（搜索、清空、清理、翻页、重读第一页），或正在看搜索结果：丢弃，
+      // 免得把没过滤的行混进搜索结果，或把刚清掉 / 删掉的行又加回来
+      if (seq !== listSeq.current || appliedQueryRef.current) return;
+      const plan = planChatLogHeadRefresh(itemsRef.current, page);
+      if (plan.replace) {
+        // 头部与已翻出的列表接不上（或头部就是全部）：整个换成新的第一页并重置游标；在途的翻页接的是旧游标，一并作废
+        listSeq.current += 1;
+        setItems(plan.items);
+        setHasMore(plan.hasMore);
+        setCursor(plan.cursor);
+        setListState({ loading: false, error: "" });
+      } else {
+        setItems(plan.items);
+      }
     } catch {
       // 读不到就保持现状
     }
@@ -260,6 +301,7 @@ function LiveDebugTracesInner({ builtin }) {
   }, [query]);
 
   useEffect(() => {
+    appliedQueryRef.current = appliedQuery;
     void loadFirstPage(appliedQuery);
   }, [appliedQuery, loadFirstPage]);
 
@@ -269,7 +311,7 @@ function LiveDebugTracesInner({ builtin }) {
     if (!surfaceVisible || liveSignature === seenSignatureRef.current) return;
     seenSignatureRef.current = liveSignature;
     if (!appliedQuery) void refreshHead();
-    void loadStats();
+    loadStatsThrottled();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [liveSignature, surfaceVisible]);
 
@@ -366,9 +408,12 @@ function LiveDebugTracesInner({ builtin }) {
       setRightWord("");
       setActiveTrace(null);
       setActiveSelectionKey("");
+      // 作废在途的头部重读 / 翻页，免得它们回来把刚清掉的行又加回来
+      listSeq.current += 1;
       setItems([]);
       setHasMore(false);
       setCursor(null);
+      setListState({ loading: false, error: "" });
       void loadStats();
     } catch (error) {
       await showAlert(voiceErrorText(error), { title: "清空失败", tone: "error" });
@@ -400,12 +445,26 @@ function LiveDebugTracesInner({ builtin }) {
     }
   };
 
-  // 导出当前搜索结果（没搜索就是全部）。分页取文字内容拼成文件，不一次性读整库。
+  // 导出当前搜索结果（没搜索就是全部）。
+  // 桌面端交给后端：后端弹系统“另存为”框、分页读库并边读边写文件，页面传不进路径，记录再多也不会在窗口里拼出整份内容；
+  // 浏览器模式没有后端写文件的通道，仍分页取文字内容在页面里拼成文件下载。
   const exportHistory = async (format, { all = false } = {}) => {
     const q = all ? "" : appliedQuery;
     setExporting(true);
     setFeedback("");
     try {
+      if (tauriInvoke()) {
+        const result = await voiceApi.chatLogExport({ format, query: q, device_ids: deviceIdsFor(q) });
+        if (!result?.count) {
+          await showAlert("没有可导出的对话记录。", { title: "导出对话记录", tone: "info" });
+          return false;
+        }
+        if (!result.saved) return false; // 在“另存为”框里取消了
+        setFeedback(
+          `已导出 ${result.count} 条对话记录${q ? "（当前搜索结果）" : ""}${result.file_name ? `，文件名 ${result.file_name}` : ""}`,
+        );
+        return true;
+      }
       const records = [];
       let before = null;
       for (;;) {
@@ -444,6 +503,17 @@ function LiveDebugTracesInner({ builtin }) {
 
   // 改短保留时长会删旧记录：先写明条数与大小，可先导出；确认后才保存并立即清理
   const confirmRetentionDelete = async (wouldDelete, days) => {
+    if (!retentionCanExportFirst(wouldDelete)) {
+      // 只有录音与过程记录要删：导出里没有它们，不给“先导出”，免得误以为已经留底
+      return showConfirm(retentionDeleteMessage(wouldDelete, days), {
+        title: "缩短保留时长",
+        confirmText: retentionConfirmText(wouldDelete),
+        cancelText: "取消",
+        tone: "warning",
+        danger: true,
+        defaultFocus: "cancel",
+      });
+    }
     const choice = await showChoice(retentionDeleteMessage(wouldDelete, days), {
       title: "缩短保留时长",
       confirmText: retentionConfirmText(wouldDelete),
@@ -455,7 +525,7 @@ function LiveDebugTracesInner({ builtin }) {
     if (choice === "confirm") return true;
     if (choice !== "cancel") return false;
     if (!(await exportHistory("json", { all: true }))) return false;
-    return showConfirm(`已导出。现在按“${retentionLabel(days)}”删除旧记录并保存吗？`, {
+    return showConfirm(retentionAfterExportMessage(wouldDelete, days), {
       title: "缩短保留时长",
       confirmText: retentionConfirmText(wouldDelete),
       tone: "warning",
@@ -935,9 +1005,8 @@ function LiveDebugTracesInner({ builtin }) {
             id="voice-trace-advanced"
             open={issueTools}
             onToggle={(event) => {
-              const isOpen = Boolean(event.currentTarget.open);
-              setIssueTools(isOpen);
-              if (!isOpen) setIssueDraftKey("");
+              // 收起只是藏起来：正在写的问题草稿（issueDraftKey 与 issueForm）保留，再展开还在
+              setIssueTools(Boolean(event.currentTarget.open));
             }}
           >
             <summary>高级：标记问题</summary>

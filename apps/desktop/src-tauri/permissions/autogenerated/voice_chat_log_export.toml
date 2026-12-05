@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-voice-chat-log-export"
+description = "Enables the voice_chat_log_export command without any pre-configured scope."
+commands.allow = ["voice_chat_log_export"]
+
+[[permission]]
+identifier = "deny-voice-chat-log-export"
+description = "Denies the voice_chat_log_export command without any pre-configured scope."
+commands.deny = ["voice_chat_log_export"]

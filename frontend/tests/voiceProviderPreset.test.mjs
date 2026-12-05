@@ -125,3 +125,19 @@ test("n213 ④ Jev 细项不再随对话体验保存（并入 Jev 组、勾选�
   const patch = localGroupPatch(saved, { ...saved, jev_tool_prune: false, barge_in: true }, EXPERIENCE_KEYS);
   assert.deepEqual(patch, { barge_in: true }, "对话体验保存不带 Jev 细项");
 });
+
+test("高级折叠：表单自己的输入校验出错时也自动展开，空白表单不弹开", async () => {
+  const { providerAdvancedAutoOpen, sectionInputError, isSectionBlank } = await import("../src/voiceState.js");
+  const view = { advancedForced: false };
+  assert.equal(providerAdvancedAutoOpen(view), false);
+  assert.equal(providerAdvancedAutoOpen(view, { testFailed: true }), true);
+  assert.equal(providerAdvancedAutoOpen(view, { hints: true }), true);
+  assert.equal(providerAdvancedAutoOpen({ advancedForced: true }), true);
+  assert.equal(providerAdvancedAutoOpen(view, { inputError: "请选择系统音色" }), true);
+  // 千问 / 百炼语音合成没有系统音色：补救在“高级”里，错误必须带出高级
+  const form = { ...emptyForm("tts"), kind: "dashscope", api_key: "sk-abc", voice: "" };
+  const inputError = sectionInputError("tts", form);
+  assert.match(inputError, /请选择系统音色/);
+  assert.equal(isSectionBlank(form), false);
+  assert.equal(providerAdvancedAutoOpen(view, { inputError }), true);
+});

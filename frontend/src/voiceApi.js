@@ -96,6 +96,10 @@ export const voiceApi = {
   firmwareStatus: () => invokeVoice("voice_firmware_status"),
   firmwareImport: () => invokeVoice("voice_firmware_import"),
   firmwareManage: async (input) => {
+    // 用户自己取消推送：后端会把到期时间设为当下，先告诉提示逻辑别把随后的“到期”当成没有确认结果
+    if (input?.action === "cancel" && typeof input?.delivery_id === "string" && input.delivery_id) {
+      signalAlertEvent({ type: "push", kind: "firmware-cancel", deliveryId: input.delivery_id });
+    }
     const result = await invokeVoice("voice_firmware_manage", { input });
     if (input?.action === "offer") signalAlertEvent({ type: "watch", what: "firmware" });
     return result;
@@ -118,11 +122,23 @@ export const voiceApi = {
   // n213 对话记录（同属敏感命令 voice_asr_corpus_manage，仅主窗口）：后端搜索与翻页、统计、删单条、清空过程记录
   /** `{query, device_ids, before: {at_ms, id}, limit, plain}` → `{items, has_more, next_cursor}`；`plain` 只要文字内容（导出用）。 */
   chatLogList: (params = {}) => invokeVoice("voice_asr_corpus_manage", { input: { action: "chat_log_list", ...params } }),
-  /** 条数、占用、最早时间与过程记录占用；给 `retentionDays` 时附上改成这一档将删除的数量（`would_delete`）。 */
-  chatLogStats: (retentionDays) =>
+  /**
+   * 条数、占用、最早时间与过程记录占用；给 `retentionDays` 时附上改成这一档将删除的数量（`would_delete`）；
+   * `{labels: true}` 另附全部历史的已标注真值 / 已标记问题轮数（`labels: {labeled, issues}`，要遍历标注文件，只在需要时才要）。
+   */
+  chatLogStats: (retentionDays, { labels = false } = {}) =>
     invokeVoice("voice_asr_corpus_manage", {
-      input: { action: "chat_log_stats", ...(retentionDays === undefined ? {} : { retention_days: retentionDays }) },
+      input: {
+        action: "chat_log_stats",
+        ...(retentionDays === undefined || retentionDays === null ? {} : { retention_days: retentionDays }),
+        ...(labels ? { labels: true } : {}),
+      },
     }),
+  /**
+   * 桌面端导出对话记录：`{format: "json" | "markdown", query, device_ids}`。后端弹系统“另存为”框、分页读库并流式写文件，
+   * 页面传不进路径也不经 IPC 搬内容；→ `{saved, count, file_name?, bytes?, cancelled?}`（没有可导出的记录时 `{saved: false, count: 0}`）。
+   */
+  chatLogExport: (input) => invokeVoice("voice_chat_log_export", { input }),
   chatLogDelete: (id) => invokeVoice("voice_asr_corpus_manage", { input: { action: "chat_log_delete", id } }),
   chatLogClearProcessTrace: () => invokeVoice("voice_asr_corpus_manage", { input: { action: "chat_log_clear_process_trace" } }),
   // VD2 整体测试真人录音语料保存、试听、列出与删除（仅受信任主窗口，voice-private-main.json）

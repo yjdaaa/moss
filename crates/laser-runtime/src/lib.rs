@@ -1280,6 +1280,100 @@ mod tests {
     }
 
     #[test]
+    fn voice_chat_log_count_follows_the_same_conditions_as_search_and_ignores_limit() {
+        let db = RuntimeDb::open_memory().unwrap();
+        for i in 0..7i64 {
+            let device = if i % 2 == 0 { "dev-a" } else { "dev-b" };
+            db.append_voice_chat_log(&chat_log(
+                1_790_000_000_000 + i * 1000,
+                device,
+                &format!("第{i}句"),
+                "好的",
+            ))
+            .unwrap();
+        }
+        let count = |query: VoiceChatLogQuery| db.count_voice_chat_logs(&query).unwrap();
+        assert_eq!(count(VoiceChatLogQuery::default()), 7);
+        assert_eq!(
+            count(VoiceChatLogQuery {
+                limit: 2,
+                ..VoiceChatLogQuery::default()
+            }),
+            7,
+            "条数不受 limit 影响"
+        );
+        assert_eq!(
+            count(VoiceChatLogQuery {
+                device_ids: vec!["dev-a".into()],
+                ..VoiceChatLogQuery::default()
+            }),
+            4
+        );
+        assert_eq!(
+            count(VoiceChatLogQuery {
+                text: "第3句".into(),
+                ..VoiceChatLogQuery::default()
+            }),
+            1
+        );
+        let newest = db.list_voice_chat_logs(1).unwrap().remove(0);
+        // 游标之前（不含游标那条）：与翻页同口径
+        assert_eq!(
+            count(VoiceChatLogQuery {
+                before: Some((newest.at_ms, newest.id)),
+                ..VoiceChatLogQuery::default()
+            }),
+            6
+        );
+        assert_eq!(
+            count(VoiceChatLogQuery {
+                before: Some((newest.at_ms, newest.id + 1)),
+                ..VoiceChatLogQuery::default()
+            }),
+            7,
+            "游标 id 加 1 就把最新一条也算进来"
+        );
+        // 快照上界：编号不超过 max_id，之后追加的记录不进来
+        let snapshot = VoiceChatLogQuery {
+            max_id: Some(newest.id),
+            ..VoiceChatLogQuery::default()
+        };
+        db.append_voice_chat_log(&chat_log(
+            1_790_000_000_500,
+            "dev-a",
+            "导出时才追加",
+            "好的",
+        ))
+        .unwrap();
+        assert_eq!(count(snapshot.clone()), 7, "上界之后追加的记录不计入");
+        assert_eq!(count(VoiceChatLogQuery::default()), 8);
+        assert_eq!(
+            db.search_voice_chat_logs(&VoiceChatLogQuery {
+                limit: 50,
+                ..snapshot
+            })
+            .unwrap()
+            .len(),
+            7
+        );
+    }
+
+    #[test]
+    fn voice_chat_log_stats_bytes_count_utf8_bytes_not_characters() {
+        let db = RuntimeDb::open_memory().unwrap();
+        let mut row = chat_log(1_790_000_000_000, "d", "你好", "好");
+        row.tools_json = "[]".into();
+        row.session_id = "s".into();
+        row.outcome = "ok".into();
+        row.corrected_asr = String::new();
+        row.spoken = String::new();
+        db.append_voice_chat_log(&row).unwrap();
+        let stats = db.voice_chat_log_stats(None).unwrap();
+        // 字节数：你好 6 + 好 3 + [] 2 + ok 2 + d 1 + s 1 = 15，再加每行固定开销
+        assert_eq!(stats.approx_bytes, 15 + 160);
+    }
+
+    #[test]
     fn voice_chat_log_search_matches_text_tools_device_and_treats_wildcards_literally() {
         let db = RuntimeDb::open_memory().unwrap();
         let mut with_tool = chat_log(1_790_000_001_000, "dev-a", "帮我刻字", "好的");

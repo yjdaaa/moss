@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from "react";
 import { voiceApi } from "../voiceApi.js";
 import { showConfirm } from "../appDialog.js";
+import { homeBaseUrlError, pickHomeAlias } from "../homeSettingsRules.js";
 import { useVoiceDirty } from "./VoiceLayout.jsx";
 
 // NV15 stores inert settings and a separate local token, never connecting to
@@ -276,7 +277,9 @@ export default function VoiceHomeCard({ active = true }) {
   // 令牌或地址变了才会保存（保存会撤销旧授权，与原来分开保存时一致）；白名单只用上次已保存的内容，不夹带未保存的勾选。
   const connect = async () => {
     const url = form.base_url.trim();
-    if (!url) { setError("请先填写 Home Assistant 的 HTTPS 地址。"); return; }
+    // 先在本地校验地址，再动令牌：写令牌会撤销旧授权，地址写错不能让用户白白丢授权
+    const urlError = homeBaseUrlError(url);
+    if (urlError) { setError(urlError); return; }
     if (!credentialConfigured && token.trim().length < 20) { setError("请先填写长期访问令牌（在 Home Assistant 个人资料页底部创建）。"); return; }
     if (token.trim() && token.trim().length < 20) { setError("令牌太短，请重新复制完整的长期访问令牌。"); return; }
     setBusy(true);
@@ -319,8 +322,7 @@ export default function VoiceHomeCard({ active = true }) {
     }
     if (exists || current.entities.length >= MAX_ENTITIES) return current;
     const taken = new Set(current.entities.map((entity) => entity.alias.trim().toLowerCase()));
-    let alias = item.name || item.entity_id.split(".")[1].replace(/_/g, " ");
-    if (taken.has(alias.toLowerCase())) alias = `${alias}（${item.entity_id}）`;
+    const alias = pickHomeAlias(item, taken);
     return {
       ...current,
       entities: [...current.entities, { entity_id: item.entity_id, alias, enabled: true, policy: "ask", media: [] }],

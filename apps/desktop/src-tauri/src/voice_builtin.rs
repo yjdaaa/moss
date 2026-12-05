@@ -1100,6 +1100,69 @@ pub async fn voice_asr_corpus_manage(
     result
 }
 
+/// 导出语音对话记录（2026-12-05）：只给经 `require_private_settings_window` 确认的 MOSS 主窗口。
+/// 页面只传 `{format: "json" | "markdown", query?, device_ids?}`：保存位置由后端弹系统“另存为”框让用户选，
+/// 内容由后端分页读库、边读边写文件（不经 IPC、不在页面进程里拼整份内容，记录再多也不会卡死窗口），
+/// 页面传不进路径、扩展名只允许对应格式的文字类扩展名。没有符合条件的记录时不弹框，返回 `{saved:false, count:0}`；
+/// 用户取消返回 `{saved:false, cancelled:true, count}`；成功返回 `{saved:true, file_name, count, bytes}`（不回传完整路径）。
+#[tauri::command]
+pub async fn voice_chat_log_export(
+    app: tauri::AppHandle,
+    window: tauri::WebviewWindow,
+    input: Value,
+) -> CmdResult {
+    #[cfg(desktop)]
+    require_private_settings_window(&window)?;
+    #[cfg(desktop)]
+    let result = chat_log_export(app, input).await;
+    #[cfg(mobile)]
+    let result = desktop_only((app, window, input));
+    result
+}
+
+#[cfg(desktop)]
+async fn chat_log_export(app: tauri::AppHandle, input: Value) -> CmdResult {
+    let probe = input.clone();
+    let plan = imp::run(app.clone(), move |voice| voice.chat_log_export_plan(&probe)).await?;
+    let count = plan["count"].as_i64().unwrap_or(0);
+    if count <= 0 {
+        return Ok(serde_json::json!({"saved": false, "count": 0}));
+    }
+    let default_name = plan["file_name"]
+        .as_str()
+        .unwrap_or("moss-chat-log.json")
+        .to_owned();
+    let markdown = plan["extension"].as_str() == Some("md");
+    let picker = app.clone();
+    let picked = tauri::async_runtime::spawn_blocking(move || {
+        use tauri_plugin_dialog::DialogExt;
+        let extensions: &[&str] = if markdown {
+            &["md", "markdown"]
+        } else {
+            &["json"]
+        };
+        picker
+            .dialog()
+            .file()
+            .set_title("导出对话记录")
+            .set_file_name(&default_name)
+            .add_filter(if markdown { "Markdown" } else { "JSON" }, extensions)
+            .blocking_save_file()
+            .and_then(|path| path.into_path().ok())
+    })
+    .await
+    .map_err(
+        |_| serde_json::json!({"code": "chat_log_export_failed", "message": "打开保存对话框失败"}),
+    )?;
+    let Some(path) = picked else {
+        return Ok(serde_json::json!({"saved": false, "cancelled": true, "count": count}));
+    };
+    imp::run(app, move |voice| {
+        voice.chat_log_export_to_file(&input, &path)
+    })
+    .await
+}
+
 /// VD2 整体测试真人录音语料的保存、读取、列出与删除（仅受信任主窗口调用，不进诊断包与声纹）。
 #[tauri::command]
 pub async fn voice_bench_recordings_manage(
@@ -1118,7 +1181,7 @@ pub async fn voice_bench_recordings_manage(
 
 /// 前端调用的内置语音命令（build.rs 登记与 capability 授权的测试会核对这张表）。
 #[cfg(test)]
-pub const COMMANDS: [&str; 48] = [
+pub const COMMANDS: [&str; 49] = [
     "voice_firmware_status",
     "voice_firmware_import",
     "voice_firmware_manage",
@@ -1166,5 +1229,6 @@ pub const COMMANDS: [&str; 48] = [
     "voice_local_laya_setup",
     "voice_usb_provision",
     "voice_asr_corpus_manage",
+    "voice_chat_log_export",
     "voice_bench_recordings_manage",
 ];

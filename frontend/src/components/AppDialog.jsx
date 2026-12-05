@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { AlertTriangle, CheckCircle2, Info, ShieldAlert, X } from "lucide-react";
-import { resolveDialog, subscribe } from "../appDialog.js";
+import { enterKeyOutcome, resolveDialog, subscribe, trapTabTarget } from "../appDialog.js";
 import { OriginBadge } from "./OriginBadge.jsx";
 
 const TONE_META = {
@@ -50,6 +50,7 @@ export function AppDialogHost() {
   const confirmRef = useRef(null);
   const cancelRef = useRef(null);
   const inputRef = useRef(null);
+  const dialogRef = useRef(null);
 
   useEffect(() => subscribe(setDialog), []);
 
@@ -79,12 +80,27 @@ export function AppDialogHost() {
         const action = e.target?.closest?.("[data-dialog-action]")?.getAttribute("data-dialog-action");
         e.preventDefault();
         e.stopPropagation();
-        if (action === "dismiss") {
+        // 危险确认框里焦点不在按钮上（点了文字、弹出后 30 ms 内焦点没挪过来）时回车不确认，只把焦点拉回取消键
+        const outcome = enterKeyOutcome(dialog, action);
+        if (outcome === "dismiss") {
           resolveDialog(dialog.id, null);
-        } else if (action === "cancel") {
+        } else if (outcome === "cancel") {
           resolveDialog(dialog.id, dialog.kind === "prompt" ? null : false);
+        } else if (outcome === "focus-cancel") {
+          cancelRef.current?.focus();
         } else {
           resolveDialog(dialog.id, dialog.kind === "prompt" ? promptTextRef.current : true);
+        }
+      } else if (e.key === "Tab") {
+        // 模态弹窗：焦点在弹窗内循环，不跑到背后的页面
+        const root = dialogRef.current;
+        const items = root
+          ? Array.from(root.querySelectorAll("button:not([disabled]), input:not([disabled])"))
+          : [];
+        const target = trapTabTarget(items.length, items.indexOf(document.activeElement), e.shiftKey);
+        if (target !== null) {
+          e.preventDefault();
+          items[target]?.focus();
         }
       }
     };
@@ -110,6 +126,8 @@ export function AppDialogHost() {
   const content = (
     <div className="mat-modal-backdrop app-dialog-backdrop app-dialog-ext-box">
       <div
+        ref={dialogRef}
+        tabIndex={-1}
         className={`mat-modal app-dialog app-dialog--${dialog.tone}`}
         role={isConfirm ? "alertdialog" : "dialog"}
         aria-modal="true"

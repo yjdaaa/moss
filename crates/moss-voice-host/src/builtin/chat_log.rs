@@ -1,8 +1,12 @@
 //! 对话记录管理（2026-12-04 n213）：后端搜索与翻页、数量与占用、删单条、改保留时长前的预估、清空过程记录。
 //!
-//! 只经 `voice_asr_corpus_manage`（仅主窗口、`require_private_settings_window`）进入，不新增 Tauri 命令；
-//! 不返回本机绝对路径。文字记录存数据库 `voice_chat_logs`，永久保存，只按用户选的保留时长到期删除；
-//! 过程记录与录音在同一保留时长下按日期到期（见 `laser_runtime::retention`）。
+//! 列表、统计、删除等经 `voice_asr_corpus_manage`（仅主窗口、`require_private_settings_window`）进入；
+//! 导出经桌面命令 `voice_chat_log_export`（同样仅主窗口）：路径由用户在系统“另存为”框里选，页面传不进路径，
+//! 内容在 [`export`] 里分页读库、边读边写，不返回本机绝对路径。文字记录存数据库 `voice_chat_logs`，永久保存，
+//! 只按用户选的保留时长到期删除；过程记录与录音在同一保留时长下按日期到期（见 `laser_runtime::retention`）。
+
+use std::io::Write;
+use std::path::{Path, PathBuf};
 
 use laser_runtime::{VoiceChatLogQuery, retention};
 use moss_voice::CenterError;
@@ -10,11 +14,33 @@ use serde_json::{Value, json};
 
 use super::*;
 
+mod export;
+
 const DEFAULT_PAGE: usize = 30;
 const MAX_QUERY_CHARS: usize = 200;
 
 fn invalid(message: &str) -> CenterError {
     CenterError::new("chat_log_invalid", 400, message)
+}
+
+/// 列表与导出共用的搜索条件：搜索词（含长度上限）与按设备名对出的设备号。
+fn parse_filter(input: &Value) -> Result<(String, Vec<String>), CenterError> {
+    let text = input.get("query").and_then(Value::as_str).unwrap_or("");
+    if text.chars().count() > MAX_QUERY_CHARS {
+        return Err(invalid("搜索词太长"));
+    }
+    let device_ids: Vec<String> = input
+        .get("device_ids")
+        .and_then(Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default();
+    Ok((text.to_owned(), device_ids))
 }
 
 /// 导出用的精简字段（已脱敏文字与工具调用），不含录音、标注与本机路径。
@@ -82,21 +108,7 @@ impl BuiltinVoice {
 
     /// 搜索 + 游标翻页。`before` 是上一页最后一条的 `{at_ms, id}`；`has_more` 为真时还有更早的记录。
     fn chat_log_list(&self, input: &Value) -> Result<Value, CenterError> {
-        let text = input.get("query").and_then(Value::as_str).unwrap_or("");
-        if text.chars().count() > MAX_QUERY_CHARS {
-            return Err(invalid("搜索词太长"));
-        }
-        let device_ids: Vec<String> = input
-            .get("device_ids")
-            .and_then(Value::as_array)
-            .map(|items| {
-                items
-                    .iter()
-                    .filter_map(Value::as_str)
-                    .map(str::to_owned)
-                    .collect()
-            })
-            .unwrap_or_default();
+        let (text, device_ids) = parse_filter(input)?;
         let before = match input.get("before") {
             None | Some(Value::Null) => None,
             Some(cursor) => Some((
@@ -120,9 +132,10 @@ impl BuiltinVoice {
         let mut rows = {
             let db = self.host.db.lock().map_err(|_| internal("数据库锁失败"))?;
             db.search_voice_chat_logs(&VoiceChatLogQuery {
-                text: text.to_owned(),
+                text,
                 device_ids,
                 before,
+                max_id: None,
                 limit: limit + 1,
             })
             .map_err(db_failure)?
@@ -143,6 +156,146 @@ impl BuiltinVoice {
             self.chat_log_rows_json(rows, view.as_ref())
         };
         Ok(json!({"items": items, "has_more": has_more, "next_cursor": next_cursor}))
+    }
+
+    /// 固定导出快照：以导出开始时的最大编号为上界，返回带这个上界的查询与符合条件的总条数。
+    /// 之后追加的新记录不会混进来，文件头写的条数与随后分页写入的条数一致。
+    fn export_snapshot(
+        &self,
+        text: String,
+        device_ids: Vec<String>,
+    ) -> Result<(VoiceChatLogQuery, i64), CenterError> {
+        let db = self.host.db.lock().map_err(|_| internal("数据库锁失败"))?;
+        let newest = db
+            .list_voice_chat_logs(1)
+            .map_err(db_failure)?
+            .into_iter()
+            .next();
+        let mut query = VoiceChatLogQuery {
+            text,
+            device_ids,
+            before: None,
+            max_id: newest.as_ref().map(|row| row.id),
+            limit: laser_runtime::VOICE_CHAT_LOGS_PAGE_MAX,
+        };
+        if newest.is_none() {
+            query.max_id = Some(0);
+            return Ok((query, 0));
+        }
+        let count = db.count_voice_chat_logs(&query).map_err(db_failure)?;
+        Ok((query, count))
+    }
+
+    /// 导出前的预检：符合条件的条数、默认文件名与扩展名。桌面命令据此决定要不要弹“另存为”框
+    /// （一条都没有就不弹，也不创建文件）。`input`：`format`（`json` / `markdown`）、`query`、`device_ids`。
+    pub fn chat_log_export_plan(&self, input: &Value) -> Result<Value, CenterError> {
+        let format = export::Format::parse(input)?;
+        let (text, device_ids) = parse_filter(input)?;
+        let (_, count) = self.export_snapshot(text, device_ids)?;
+        Ok(json!({
+            "count": count,
+            "file_name": export::default_file_name(format, &chrono::Local::now()),
+            "extension": format.extension(),
+        }))
+    }
+
+    /// 把符合条件的对话记录分页读出、流式写进 `path`（用户在系统“另存为”框里选的位置，扩展名必须是
+    /// 对应格式的文字类扩展名）。先写同目录的临时文件，写完才改名到目标，失败时不留半截文件也不动原文件。
+    /// 内容与前端 `buildChatLogJson` / `buildChatLogMarkdown` 一致（见 [`export`] 的黄金样本测试）。
+    /// 返回 `{saved, file_name, count, bytes}`，不回传完整路径。
+    pub fn chat_log_export_to_file(
+        &self,
+        input: &Value,
+        path: &Path,
+    ) -> Result<Value, CenterError> {
+        let format = export::Format::parse(input)?;
+        let target = export::normalize_export_path(path, format)?;
+        let (text, device_ids) = parse_filter(input)?;
+        let (mut query, count) = self.export_snapshot(text.clone(), device_ids)?;
+        if count == 0 {
+            return Ok(json!({"saved": false, "count": 0}));
+        }
+        let labels: std::collections::HashMap<String, String> = {
+            let db = self.host.db.lock().map_err(|_| internal("数据库锁失败"))?;
+            db.voice_devices()
+                .map_err(db_failure)?
+                .into_iter()
+                .filter(|device| !device.name.trim().is_empty())
+                .map(|device| {
+                    let label = format!("{} ({})", device.name.trim(), device.device_id);
+                    (device.device_id, label)
+                })
+                .collect()
+        };
+        let label = |id: &str| labels.get(id).cloned().unwrap_or_else(|| id.to_owned());
+        let name = target
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or("export")
+            .to_owned();
+        let part = target.with_file_name(format!("{name}.moss-part"));
+        let write_failed = |error: std::io::Error| {
+            CenterError::new(
+                "chat_log_export_failed",
+                500,
+                format!(
+                    "导出没能写入所选位置：可能没有写入权限或磁盘已满，换个文件夹再试（{}）",
+                    error.kind()
+                ),
+            )
+        };
+        let result = (|| -> Result<u64, CenterError> {
+            let file = std::fs::File::create(&part).map_err(write_failed)?;
+            let mut writer = export::ExportWriter::start(
+                std::io::BufWriter::new(file),
+                format,
+                chrono::Local,
+                &text,
+                count as usize,
+                chrono::Utc::now().timestamp_millis(),
+                &label,
+            )
+            .map_err(write_failed)?;
+            let mut written = 0usize;
+            loop {
+                let rows = {
+                    let db = self.host.db.lock().map_err(|_| internal("数据库锁失败"))?;
+                    db.search_voice_chat_logs(&query).map_err(db_failure)?
+                };
+                for row in &rows {
+                    writer.write_row(row).map_err(write_failed)?;
+                }
+                written += rows.len();
+                match rows.last() {
+                    Some(last) if rows.len() >= query.limit => {
+                        query.before = Some((last.at_ms, last.id));
+                    }
+                    _ => break,
+                }
+            }
+            if written != count as usize {
+                return Err(export::failed("导出期间有记录被删除，请重新导出一次"));
+            }
+            let mut out = writer.finish(written).map_err(write_failed)?;
+            out.flush().map_err(write_failed)?;
+            let file = out
+                .into_inner()
+                .map_err(|error| write_failed(error.into_error()))?;
+            file.sync_all().map_err(write_failed)?;
+            let bytes = file.metadata().map_err(write_failed)?.len();
+            drop(file);
+            std::fs::rename(&part, &target).map_err(write_failed)?;
+            Ok(bytes)
+        })();
+        match result {
+            Ok(bytes) => {
+                Ok(json!({"saved": true, "file_name": name, "count": count, "bytes": bytes}))
+            }
+            Err(error) => {
+                let _ = std::fs::remove_file(&part);
+                Err(error)
+            }
+        }
     }
 
     /// 共 N 条、占用、最早日期，加过程记录占用与低磁盘提示；带 `retention_days` 时附上改成这一档会删掉什么。
@@ -171,6 +324,9 @@ impl BuiltinVoice {
             Some(days) => Some(self.history_would_delete(days)?),
             None => None,
         };
+        // 要遍历全部标注文件，只在调用方明确要（如复制 AI 评测提示词）时才数
+        let labels = (input.get("labels").and_then(Value::as_bool) == Some(true))
+            .then(|| self.chat_log_label_counts());
         Ok(json!({
             "count": stats.count,
             "approx_bytes": stats.approx_bytes,
@@ -185,7 +341,26 @@ impl BuiltinVoice {
                 "free_bytes": disk.free_bytes,
             },
             "would_delete": would_delete,
+            "labels": labels,
         }))
+    }
+
+    /// 全部历史里已标注真值（有录音且填了正确文字）与已标记问题的轮数：只列目录、读很小的标注文件，
+    /// 不碰录音本体；界面里的最近 30 条切片数不出这个总数。
+    fn chat_log_label_counts(&self) -> Value {
+        let trace_root = self
+            .host
+            .api_service
+            .process_trace()
+            .map(|trace| trace.directory_status().dir)
+            .unwrap_or_else(|| {
+                self.host
+                    .runtime_root
+                    .path
+                    .join(laser_runtime::process_trace::TRACE_DIR)
+            });
+        let (labeled, issues) = count_trace_labels(&trace_root, &self.host.runtime_root.path);
+        json!({"labeled": labeled, "issues": issues})
     }
 
     /// 按 `days` 这一档保留时长，将被删掉的对话记录条数 / 占用与过程记录天数 / 占用（`0` 永久恒为 0）。
@@ -254,4 +429,66 @@ impl BuiltinVoice {
         self.invalidate_status_probe_cache();
         Ok(())
     }
+}
+
+/// 遍历 `<记录根>/<日期>/voice-files/*.label.json`（跳过软链与重解析点）：数“同目录有对应录音且填了正确文字”的标注，
+/// 以及带问题标记的标注。读不了的目录与文件当作没有。
+fn count_trace_labels(trace_root: &Path, runtime_root: &Path) -> (u64, u64) {
+    use super::bench_recordings::is_link_or_reparse;
+    let plain_dir = |path: &Path| {
+        std::fs::symlink_metadata(path)
+            .is_ok_and(|meta| meta.is_dir() && !is_link_or_reparse(&meta))
+    };
+    let (mut labeled, mut issues) = (0u64, 0u64);
+    let Ok(days) = std::fs::read_dir(trace_root) else {
+        return (0, 0);
+    };
+    for day in days.flatten() {
+        let day_path = day.path();
+        let is_date = day.file_name().to_str().is_some_and(|name| {
+            name.len() == 10 && name.bytes().all(|b| b.is_ascii_digit() || b == b'-')
+        });
+        let files_dir: PathBuf = day_path.join("voice-files");
+        if !is_date || !plain_dir(&day_path) || !plain_dir(&files_dir) {
+            continue;
+        }
+        let Ok(entries) = std::fs::read_dir(&files_dir) else {
+            continue;
+        };
+        let names: Vec<String> = entries
+            .flatten()
+            .filter_map(|entry| entry.file_name().into_string().ok())
+            .collect();
+        let wav_stems: Vec<&str> = names
+            .iter()
+            .filter_map(|name| name.strip_suffix(".wav"))
+            .collect();
+        for name in &names {
+            let Some(label_stem) = name.strip_suffix(".label.json") else {
+                continue;
+            };
+            let Some(label) = super::asr_corpus::read_label_json_safe(
+                trace_root,
+                runtime_root,
+                &files_dir.join(name),
+            ) else {
+                continue;
+            };
+            if label.get("issue").is_some_and(Value::is_object) {
+                issues += 1;
+            }
+            let has_text = label
+                .get("reference_text")
+                .and_then(Value::as_str)
+                .is_some_and(|text| !text.trim().is_empty());
+            let suffix = format!("-{label_stem}");
+            let has_audio = wav_stems
+                .iter()
+                .any(|stem| *stem == label_stem || stem.ends_with(&suffix));
+            if has_text && has_audio {
+                labeled += 1;
+            }
+        }
+    }
+    (labeled, issues)
 }

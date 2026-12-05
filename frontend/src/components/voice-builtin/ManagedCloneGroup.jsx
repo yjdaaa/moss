@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from "react";
 import { voiceApi } from "../../voiceApi.js";
+import { showConfirm } from "../../appDialog.js";
 import { gptSovitsV5ReferenceHint, managedCloneActive, managedCloneVariant, managedCloneVariantText, voiceErrorText } from "../../voiceState.js";
 import { confirmRemoveCloneReference, confirmReplaceCloneReference, uploadLocalCloneReference } from "./cloneReference.js";
 import { VoiceGroup, useVoiceSurfaceVisible } from "../VoiceLayout.jsx";
@@ -20,7 +21,9 @@ const GPT_ENGINES = ["gpt_sovits", "gpt_sovits_v5"];
 const isGptEngine = (engine) => GPT_ENGINES.includes(engine);
 const BACKENDS = { cuda: "CUDA", vulkan: "Vulkan", metal: "Metal", cpu: "CPU" };
 const GPT_BACKENDS = { cuda: "显卡加速", cpu: "CPU" };
-const DRIVER_FIXES = ["install_driver", "update_driver"];
+// 只有“驱动已装但太旧”才引导去下载驱动；没有 nvidia-smi（多半是没有 NVIDIA 显卡的电脑，no_nvidia）
+// 和读不到显卡列表（gpu_unreadable）都不给驱动链接，只显示说明
+const DRIVER_FIXES = ["update_driver"];
 // 检测结果里 GPT-SoVITS 各字段的名字：v2ProPlus 没有后缀，v5 带 _v5
 const gptKey = (engine, field) => (engine === "gpt_sovits_v5" ? `gpt_sovits_v5_${field}` : `gpt_sovits_${field}`);
 const ENGINE_EVENT = "moss-managed-clone-engine";
@@ -138,18 +141,30 @@ function ManagedCloneSetup({ builtin }) {
     return () => { disposed = true; clearInterval(timer); };
   }, [working]);
 
-  const prepare = async () => {
+  // extra 只用于改用显卡：{ switch_backend: "cuda" }，后端会按当前检测结果再校验
+  const prepare = async (extra = {}) => {
     setWorking("prepare");
     setPreview(null);
     setNote(null);
     setStage("检查本机运行条件");
     try {
-      setPreview(await voiceApi.managedClone({ action: "prepare", engine }));
+      setPreview(await voiceApi.managedClone({ action: "prepare", engine, ...extra }));
+      if (extra.switch_backend) {
+        // 环境已换成显卡版：静默重新检测，让后端标签与「改用显卡」入口随之更新
+        voiceApi.managedClone({ action: "detect" }).then((result) => setHardware(result), () => {});
+      }
     } catch (error) {
       setNote({ error: true, text: voiceErrorText(error) });
     } finally {
       setWorking("");
     }
+  };
+  const switchToCuda = async () => {
+    const confirmed = await showConfirm(
+      "将重新下载约 10 GB 的显卡版运行环境，网络慢时要很久。准备期间会先停掉正在使用的本机声音克隆（对话里的克隆音色暂时不能用），两个 GPT-SoVITS 版本都会改用显卡，之后需要重新试听并启用。",
+      { title: "改用显卡重新准备？", tone: "warning", danger: true, defaultFocus: "cancel", confirmText: "改用显卡重新准备" },
+    );
+    if (confirmed) await prepare({ switch_backend: "cuda" });
   };
   const cancel = async () => {
     setWorking("cancel");
@@ -239,6 +254,11 @@ function ManagedCloneSetup({ builtin }) {
   const selectedGpuFix = isGptEngine(engine) && selected ? gpuFixOf(engine) : null;
   const selectedVariant = isGptEngine(engine) && selected ? managedCloneVariant(hardware, engine, selected.backend) : null;
   const referenceHint = (selectedVariant?.needs_prompt_text || engine === "gpt_sovits_v5") ? gptSovitsV5ReferenceHint(cloneRef) : "";
+  const cudaSwitch = Boolean(selectedVariant?.cuda_switch_available);
+  const hasCandidates = Boolean(hardware?.candidates.length > 0);
+  // 检测失败（candidates 为空）时参考录音仍要能管理：已经配置过录音，或本机克隆模型正被选用
+  const cloneSelected = Boolean(managedCloneActive(status)) || Boolean(status.local?.settings?.tts && status.local?.settings?.tts_model === "qwen3_tts_1_7b_clone");
+  const showReference = hasCandidates || refConfigured || cloneSelected;
   const needDriver = (!listed("index_tts") && DRIVER_FIXES.includes(indexFix)) || DRIVER_FIXES.includes(selectedGpuFix);
   const showFreeVram = (!listed("index_tts") && indexFix === "free_vram") || selectedGpuFix === "free_vram";
   return (
@@ -258,54 +278,60 @@ function ManagedCloneSetup({ builtin }) {
       {showFreeVram && (
         <p className="voice-muted">关掉占用显卡的程序后会自动重新检测</p>
       )}
-      {hardware?.candidates.length > 0 && (
+      {hasCandidates && (
+        <label className="voice-field">
+          <span>本机引擎</span>
+          <select value={engine} disabled={Boolean(working)} onChange={(event) => {
+            setEngine(event.target.value);
+            setPreview(null);
+            setNote(null);
+          }}>
+            {hardware.candidates.map((item, index) => (
+              <option value={item.engine} key={item.engine}>
+                {ENGINE_OPTION[item.engine] || ENGINES[item.engine]} · {(isGptEngine(item.engine) ? GPT_BACKENDS : BACKENDS)[item.backend] || item.backend}{index === 0 ? "（推荐）" : ""}
+              </option>
+            ))}
+          </select>
+        </label>
+      )}
+      {showReference && (
+        <label className="voice-field" id="voice-managed-clone-upload">
+          <span>参考录音（3 ~ 30 秒，使用自有或获授权的 WAV）</span>
+          <input type="file" accept=".wav,audio/wav,audio/x-wav" disabled={Boolean(working || busy)} onChange={(event) => void upload(event)} />
+          <small className="voice-muted">{refConfigured
+            ? `当前录音：${cloneRef.file_name}`
+            : "留空使用内置的晓晓参考音。"}</small>
+        </label>
+      )}
+      {hasCandidates && (isGptEngine(engine) ? (
         <>
-          <label className="voice-field">
-            <span>本机引擎</span>
-            <select value={engine} disabled={Boolean(working)} onChange={(event) => {
-              setEngine(event.target.value);
-              setPreview(null);
-              setNote(null);
-            }}>
-              {hardware.candidates.map((item, index) => (
-                <option value={item.engine} key={item.engine}>
-                  {ENGINE_OPTION[item.engine] || ENGINES[item.engine]} · {(isGptEngine(item.engine) ? GPT_BACKENDS : BACKENDS)[item.backend] || item.backend}{index === 0 ? "（推荐）" : ""}
-                </option>
-              ))}
-            </select>
-          </label>
-          <label className="voice-field">
-            <span>参考录音（3 ~ 30 秒，使用自有或获授权的 WAV）</span>
-            <input type="file" accept=".wav,audio/wav,audio/x-wav" disabled={Boolean(working || busy)} onChange={(event) => void upload(event)} />
-            <small className="voice-muted">{refConfigured
-              ? `当前录音：${cloneRef.file_name}`
-              : "留空使用内置的晓晓参考音。"}</small>
-          </label>
-          {isGptEngine(engine) ? (
-            <>
-              <p className="voice-muted" id="voice-managed-clone-variant">
-                {[selected?.reason, managedCloneVariantText(selectedVariant)].filter(Boolean).join("。")}
-              </p>
-              {selectedGpuFix && hardware?.[gptKey(engine, "note")] && (
-                <p className="voice-muted" id="voice-managed-clone-gpu-note">未用显卡加速：{hardware[gptKey(engine, "note")]}</p>
+          <p className="voice-muted" id="voice-managed-clone-variant">
+            {[selected?.reason, managedCloneVariantText(selectedVariant)].filter(Boolean).join("。")}
+          </p>
+          {selectedGpuFix && hardware?.[gptKey(engine, "note")] && (
+            <p className="voice-muted" id="voice-managed-clone-gpu-note">未用显卡加速：{hardware[gptKey(engine, "note")]}</p>
+          )}
+          {cudaSwitch && (
+            <p className="voice-muted" id="voice-managed-clone-cuda-switch">
+              现在是 CPU 版运行环境，这台电脑的显卡现在可用，改用显卡合成会快很多。{" "}
+              <button type="button" className="voice-link-btn" id="voice-managed-clone-switch-cuda" disabled={Boolean(working || busy)} onClick={() => void switchToCuda()}>改用显卡重新准备</button>
+            </p>
+          )}
+          {referenceHint && (
+            <p className="voice-hint voice-hint--warn" id="voice-managed-clone-reference-hint">
+              {referenceHint}。录音在上面更换，原话在下面「参考原话」里填写。
+              {!String(cloneRef?.transcript || "").trim() && (
+                <> <button type="button" className="voice-link-btn" onClick={() => document.getElementById("voice-managed-clone-transcript")?.focus()}>去填写原话</button></>
               )}
-              {referenceHint && (
-                <p className="voice-hint voice-hint--warn" id="voice-managed-clone-reference-hint">
-                  {referenceHint}。录音在上面更换，原话在下面「参考原话」里填写。
-                  {!String(cloneRef?.transcript || "").trim() && (
-                    <> <button type="button" className="voice-link-btn" onClick={() => document.getElementById("voice-managed-clone-transcript")?.focus()}>去填写原话</button></>
-                  )}
-                </p>
-              )}
-            </>
-          ) : (
-            <p className="voice-muted">
-              {selected?.reason}。{engine === "index_tts" ? "首次准备会下载约 10 GB 的程序、依赖和权重。" : "首次准备会下载约 2.7 GB 的模型和推理组件。"}
-              {engine === "index_tts" && <> <a href="https://huggingface.co/IndexTeam/IndexTTS-2.5/blob/c39ce5ba981572cb187443877ff559dfb246ce63/LICENSE" target="_blank" rel="noreferrer">模型许可</a></>}
             </p>
           )}
         </>
-      )}
+      ) : (
+        <p className="voice-muted">
+          {selected?.reason}。{engine === "index_tts" ? "首次准备会下载约 10 GB 的程序、依赖和权重。" : "首次准备会下载约 2.7 GB 的模型和推理组件。"}
+          {engine === "index_tts" && <> <a href="https://huggingface.co/IndexTeam/IndexTTS-2.5/blob/c39ce5ba981572cb187443877ff559dfb246ce63/LICENSE" target="_blank" rel="noreferrer">模型许可</a></>}
+        </p>
+      ))}
       {refConfigured && (
         <div className="voice-field" id="voice-managed-clone-reference">
           <label>

@@ -14,10 +14,14 @@ import {
   formatLocalDate,
   mergeChatLogHead,
   normalizeRetentionDays,
+  planChatLogHeadRefresh,
+  retentionAfterExportMessage,
+  retentionCanExportFirst,
   retentionConfirmText,
   retentionDeleteMessage,
   retentionLabel,
   retentionWouldDelete,
+  statsRefreshDelay,
   traceListSignature,
 } from "../src/voiceState/chatLogHistory.js";
 
@@ -145,4 +149,91 @@ test("导出 Markdown：一轮一节，纠偏、工具、回复与屏幕已播�
 test("导出文件名带时间戳与扩展名", () => {
   assert.equal(chatLogExportFilename("json", new Date(2026, 11, 4, 10, 15, 32)), "moss-chat-log-20261204-101532.json");
   assert.equal(chatLogExportFilename("md", new Date(2026, 0, 2, 3, 4, 5)), "moss-chat-log-20260102-030405.md");
+});
+
+const row = (id, at_ms = id * 1000) => ({ id, at_ms, raw_asr: `第${id}句` });
+const ids = (list) => list.map((r) => r.id);
+
+test("标签页隐藏期间来了很多轮：头部与已有列表接不上就整个换成新的第一页并重置游标", () => {
+  // 已有 1..3；隐藏期间新增 4..60，重读到的头部只有最新 30 条（31..60），后面还有更多
+  const items = [row(3), row(2), row(1)];
+  const head = Array.from({ length: 30 }, (_, i) => row(60 - i));
+  const plan = planChatLogHeadRefresh(items, { items: head, has_more: true, next_cursor: { at_ms: 31000, id: 31 } });
+  assert.equal(plan.replace, true, "只合并会让 4..30 永远翻不到");
+  assert.deepEqual(ids(plan.items), ids(head));
+  assert.equal(plan.hasMore, true);
+  assert.deepEqual(plan.cursor, { at_ms: 31000, id: 31 }, "游标跟着新的第一页走");
+});
+
+test("头部与已有列表有重叠：合并，已翻出的页与游标保持不动", () => {
+  const items = [row(40), row(39), row(10), row(9)]; // 其中 10、9 是用户翻出来的更早的页
+  const head = [row(42), row(41), row(40), row(39)];
+  const plan = planChatLogHeadRefresh(items, { items: head, has_more: true, next_cursor: { at_ms: 39000, id: 39 } });
+  assert.equal(plan.replace, false);
+  assert.deepEqual(ids(plan.items), [42, 41, 40, 39, 10, 9]);
+});
+
+test("头部最老的一行恰好是已有最新的一行也算接上", () => {
+  const plan = planChatLogHeadRefresh([row(5), row(4)], { items: [row(6), row(5)], has_more: true, next_cursor: { at_ms: 5000, id: 5 } });
+  assert.equal(plan.replace, false);
+  assert.deepEqual(ids(plan.items), [6, 5, 4]);
+});
+
+test("同一时间戳的记录按编号比较新旧", () => {
+  const items = [row(5, 9000)];
+  // 头部最老的一行与已有最新同时间戳但编号更大 = 更新，说明中间可能漏了行
+  const gap = planChatLogHeadRefresh(items, { items: [row(8, 9000), row(7, 9000)], has_more: true, next_cursor: { at_ms: 9000, id: 7 } });
+  assert.equal(gap.replace, true);
+  const overlap = planChatLogHeadRefresh(items, { items: [row(8, 9000), row(5, 9000)], has_more: true, next_cursor: { at_ms: 9000, id: 5 } });
+  assert.equal(overlap.replace, false);
+});
+
+test("头部已是全部（没有更多）或原列表为空：以头部为准，顺带去掉已被清理或删除的旧行", () => {
+  const pruned = planChatLogHeadRefresh([row(3), row(2), row(1)], { items: [row(3)], has_more: false, next_cursor: null });
+  assert.equal(pruned.replace, true);
+  assert.deepEqual(ids(pruned.items), [3]);
+  assert.equal(pruned.hasMore, false);
+  assert.equal(pruned.cursor, null);
+  const cleared = planChatLogHeadRefresh([row(3), row(2)], { items: [], has_more: false, next_cursor: null });
+  assert.equal(cleared.replace, true);
+  assert.deepEqual(cleared.items, []);
+  const first = planChatLogHeadRefresh([], { items: [row(2), row(1)], has_more: true, next_cursor: { at_ms: 1000, id: 1 } });
+  assert.equal(first.replace, true);
+  assert.deepEqual(first.cursor, { at_ms: 1000, id: 1 });
+  assert.equal(planChatLogHeadRefresh(undefined, undefined).replace, true, "读不到就当空页");
+});
+
+test("统计刷新节流：距上次不足 30 秒要等剩余时间，首次与超时立即刷新", () => {
+  assert.equal(statsRefreshDelay(0, 100_000), 0, "没刷新过立即刷");
+  assert.equal(statsRefreshDelay(null, 100_000), 0);
+  assert.equal(statsRefreshDelay(100_000, 105_000), 25_000);
+  assert.equal(statsRefreshDelay(100_000, 130_000), 0);
+  assert.equal(statsRefreshDelay(100_000, 500_000), 0);
+  assert.equal(statsRefreshDelay(100_000, 100_000, 10_000), 10_000, "间隔可调");
+  assert.equal(statsRefreshDelay(100_000, 90_000), 30_000, "时钟回拨不会算出超过一个间隔的等待");
+});
+
+test("只有录音与过程记录要删时不提供“先导出”，文案也不暗示导出能留底", () => {
+  const recordingsOnly = { count: 0, approx_bytes: 0, trace_days: 3, trace_bytes: 5 * 1024 * 1024 };
+  assert.equal(retentionCanExportFirst(recordingsOnly), false);
+  const message = retentionDeleteMessage(recordingsOnly, 30);
+  assert.match(message, /3 天的过程记录与录音/);
+  assert.match(message, /没有对话文字可导出/);
+  assert.doesNotMatch(message, /建议先导出/);
+  assert.equal(retentionConfirmText(recordingsOnly), "删除旧录音并保存");
+  assert.equal(retentionCanExportFirst(undefined), false);
+});
+
+test("文字与录音一起要删时，先导出只含文字这件事写明白，导出后再确认时再提醒一遍", () => {
+  const both = { count: 12, approx_bytes: 4096, trace_days: 2, trace_bytes: 2 * 1024 * 1024 };
+  assert.equal(retentionCanExportFirst(both), true);
+  const message = retentionDeleteMessage(both, 90);
+  assert.match(message, /建议先导出/);
+  assert.match(message, /导出只含对话文字，录音与过程记录不在导出文件里/);
+  const after = retentionAfterExportMessage(both, 90);
+  assert.match(after, /已导出对话文字/);
+  assert.match(after, /这 2 天的录音删除后不能恢复/);
+  const textOnly = { count: 5, approx_bytes: 100, trace_days: 0, trace_bytes: 0 };
+  assert.doesNotMatch(retentionDeleteMessage(textOnly, 30), /录音与过程记录不在导出/);
+  assert.doesNotMatch(retentionAfterExportMessage(textOnly, 30), /录音/);
 });

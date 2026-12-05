@@ -342,10 +342,8 @@ fn feedback_source_label(source: &str) -> String {
 /// 本身带否定字、但明确描述缺陷的说法；其余否定（“不太深”“没那么焦”）仍按不确定处理。
 const NEGATED_DEFECT_PHRASES: &[&str] = &[
     "看不清",
-    "不清楚",
     "不够深",
     "不够黑",
-    "不明显",
     "切不透",
     "没切透",
     "未切透",
@@ -360,12 +358,44 @@ const NEGATED_DEFECT_PHRASES: &[&str] = &[
     "不连续",
 ];
 
+/// “不清楚”“不明显”单独出现歧义很大（“我不清楚怎么调”“烧焦不明显”），
+/// 只有紧跟在成品质量名词后面才算“刻得太浅”。缺陷名词（烧焦、烟熏痕迹）不在此列。
+const QUALITY_NOUNS: &[&str] = &[
+    "字迹", "字体", "文字", "文本", "字", "线条", "图案", "图形", "图像", "图片", "花纹", "纹路",
+    "纹理", "笔画", "轮廓", "刻痕", "内容", "效果",
+];
+const QUALITY_ADVERBS: &[&str] = &["", "很", "太", "还", "还是", "比较", "有点", "都", "也"];
+const QUALITY_UNCLEAR: &[&str] = &["不清楚", "不明显"];
+
+/// 位置 / 对位问题不是边缘质量，也没有对应的参数调整，一律不归类。
+const ALIGNMENT_PHRASES: &[&str] = &["对不齐", "不对齐", "偏移", "错位"];
+
+fn quality_unclear_phrases() -> Vec<String> {
+    let mut phrases = Vec::new();
+    for noun in QUALITY_NOUNS {
+        for adverb in QUALITY_ADVERBS {
+            for unclear in QUALITY_UNCLEAR {
+                phrases.push(format!("{noun}{adverb}{unclear}"));
+            }
+        }
+    }
+    phrases
+}
+
 fn local_class(text: &str) -> &'static str {
     let text = text.to_lowercase();
+    if ALIGNMENT_PHRASES.iter().any(|p| text.contains(p)) {
+        return "unknown";
+    }
     // Ambiguous negatives must not turn into the opposite physical adjustment.
     // Negation-bearing defect phrases are explicit; any other negation stays ambiguous.
+    let unclear = quality_unclear_phrases();
     let mut negatives = text.clone();
-    for phrase in NEGATED_DEFECT_PHRASES {
+    for phrase in NEGATED_DEFECT_PHRASES
+        .iter()
+        .copied()
+        .chain(unclear.iter().map(String::as_str))
+    {
         negatives = negatives.replace(phrase, "");
     }
     if ["不", "没", "未", "not ", "no ", "never", "without"]
@@ -374,24 +404,16 @@ fn local_class(text: &str) -> &'static str {
     {
         return "unknown";
     }
+    let too_light_words: Vec<&str> = ["太浅", "太淡", "看不清", "不够深", "不够黑", "too light"]
+        .into_iter()
+        .chain(unclear.iter().map(String::as_str))
+        .collect();
     let groups = [
         (
             "too_dark",
             &["太焦", "焦了", "发黑", "太深", "过深", "too dark", "burnt"][..],
         ),
-        (
-            "too_light",
-            &[
-                "太浅",
-                "太淡",
-                "看不清",
-                "不清楚",
-                "不够深",
-                "不够黑",
-                "不明显",
-                "too light",
-            ][..],
-        ),
+        ("too_light", &too_light_words[..]),
         (
             "not_cut_through",
             &[
@@ -1324,6 +1346,8 @@ mod tests {
             ("刻得不够深", "too_light"),
             ("颜色不够黑", "too_light"),
             ("图案不明显", "too_light"),
+            ("线条还是不明显", "too_light"),
+            ("文字不清楚", "too_light"),
             ("切不透", "not_cut_through"),
             ("没切透", "not_cut_through"),
             ("未切透", "not_cut_through"),
@@ -1347,6 +1371,29 @@ mod tests {
             "切不透而且没那么焦",
         ] {
             assert_eq!(local_class(text), "unknown", "{text}");
+        }
+    }
+
+    /// 裸“不清楚”“不明显”、缺陷名词加“不明显”、位置对不齐，都不能映射成会改参数的类别。
+    #[test]
+    fn local_class_ignores_ambiguous_unclear_and_alignment_phrases() {
+        for text in [
+            "我不清楚怎么调",
+            "说不清楚哪里有问题",
+            "烧焦不明显",
+            "烟熏痕迹不明显",
+            "焦痕不明显",
+            "位置对不齐",
+            "图案不对齐",
+            "整体有偏移",
+            "边缘不齐但位置偏移",
+            "和底板错位了",
+        ] {
+            assert_eq!(local_class(text), "unknown", "{text}");
+            assert!(
+                recommendation(local_class(text), params()).is_null(),
+                "{text}"
+            );
         }
     }
 

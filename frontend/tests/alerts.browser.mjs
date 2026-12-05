@@ -94,7 +94,11 @@ try {
   await page.goto(local, { waitUntil: "domcontentloaded" });
   await page.locator(".ob-main").waitFor({ timeout: 20_000 });
   await page.waitForTimeout(800);
-  assert.equal(await page.locator("#alert-stack").count(), 0, "没有事情时不显示提示栈，也不占位");
+  // 空的 live 区域要一直在（屏幕阅读器才会播报第一条），但没有卡片、不占位、不拦截点击
+  assert.equal(await page.locator("#alert-stack").count(), 1, "提示栈容器始终存在");
+  assert.equal(await page.locator("#alert-stack").getAttribute("aria-live"), "polite", "容器是 live 区域");
+  assert.equal(await page.locator("#alert-stack .alert-card").count(), 0, "没有事情时没有任何提示卡");
+  assert.equal(await page.locator("#alert-stack").evaluate((el) => el.getBoundingClientRect().height), 0, "空容器不占位");
 
   const focusInsideStack = () => page.evaluate(() => Boolean(document.activeElement?.closest("#alert-stack")));
   const approvalAlert = page.locator("#alert-stack .alert-card[data-category='approvals']");

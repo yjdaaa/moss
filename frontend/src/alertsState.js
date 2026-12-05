@@ -104,8 +104,10 @@ export function windowInFront(doc = globalThis.document) {
 export function emptyMemory() {
   return {
     seq: 0,
-    approvals: { notified: 0 },
-    jobs: { seen: {}, lookups: {}, abnormal: {} },
+    approvals: { notified: 0, ids: [] },
+    // abnormal[key]：红色提示当前的口径（"unknown" | "cancelled" | "failed"）；
+    // listUnknown[key]：这条红色提示是任务列表里的 state:"unknown" 引起的（任务还在列表里，没有“消失”过）
+    jobs: { seen: {}, lookups: {}, abnormal: {}, listUnknown: {} },
     voice: {
       wasRunning: false,
       userStopSeq: 0,
@@ -114,11 +116,14 @@ export function emptyMemory() {
       alerted: false,
       failedMessage: "",
       needStatus: false,
+      // 这一段“没在运行”里已经读到过内置语音状态（last_error）；读过就不再反复请求，直到运行 / 停止切换或有生命周期信号
+      statusRead: false,
+      statusLifecycleAt: 0,
     },
     models: { busy: {}, laya: "" },
     devices: { pending: [] },
     lowDisk: false,
-    push: { firmware: {}, wake: {} },
+    push: { firmware: {}, wake: {}, cancelled: {} },
   };
 }
 
@@ -156,7 +161,7 @@ function resolve(key) {
 
 // ---------------------------------------------------------------------------
 // a. 有请求等待批准（雕刻发送、家居动作、严格模式本机 Agent）
-// 数据：`/api/system/info` 的 `pending_approval_sig`（待批准编号逗号串），数量 = 编号个数。
+// 数据：`/api/system/info` 的 `pending_approval_sig`（待批准编号逗号串）；按编号判断有没有新请求，数量 = 编号个数。
 // ---------------------------------------------------------------------------
 
 /** `pending_approval_sig` → 数量；null / 非字符串表示未知（后端查询出错或非桌面主窗口），返回 null。 */
@@ -166,14 +171,36 @@ export function approvalCountFromSig(sig) {
   return ids.length;
 }
 
-export function detectApprovals(memory, count, now) {
+/** `pending_approval_sig` → 去重后的待批准编号；null / 非字符串表示未知，返回 null。 */
+export function approvalIdsFromSig(sig) {
+  if (typeof sig !== "string") return null;
+  return [...new Set(sig.split(",").map((item) => item.trim()).filter(Boolean))];
+}
+
+/**
+ * @param {object} memory
+ * @param {number | string[] | null} input 待批准编号数组（按编号判断是否有新的一个）；只有数量时退回按数量判断
+ */
+export function detectApprovals(memory, input, now) {
+  const ids = Array.isArray(input) ? [...new Set(input.filter((id) => typeof id === "string" && id))] : null;
+  const count = ids ? ids.length : input;
   if (!Number.isFinite(count) || count < 0) return [];
   const state = memory.approvals;
   if (count === 0) {
     state.notified = 0;
+    state.ids = [];
     return [resolve("approvals")];
   }
-  const rose = count > state.notified;
+  let rose;
+  if (ids) {
+    // 一轮里走了一个又来了一个，数量不变但编号变了：照样是新请求
+    const known = new Set(state.ids || []);
+    rose = ids.some((id) => !known.has(id));
+    state.ids = ids;
+  } else {
+    rose = count > state.notified;
+    state.ids = [];
+  }
   state.notified = count;
   const alert = makeAlert({
     key: "approvals",
@@ -186,7 +213,7 @@ export function detectApprovals(memory, count, now) {
     target: TARGETS.approvals,
     now,
   });
-  // 有新请求到来才再次弹出并通知；数量没涨只更新数字
+  // 有新请求到来才再次弹出并通知；没有新的只更新数字
   return [raise(alert, { reopen: rose, notify: rose ? { category: "approvals", count, target: TARGETS.approvals } : null })];
 }
 
@@ -236,15 +263,31 @@ export function alertJobsFromViews(views) {
 export function detectJobs(memory, { jobs = null, outcomes = [] } = {}, now) {
   const events = [];
   const state = memory.jobs;
+  if (!state.listUnknown) state.listUnknown = {};
 
   for (const item of Array.isArray(outcomes) ? outcomes : []) {
     const lookup = state.lookups[item?.workflowId];
     if (!lookup) continue;
     const key = item.workflowId;
+    if (lookup.forUnknown) {
+      // 列表里的“状态未知”：后端把每次取消 / 失败都先记成“无法证明已停”。查到明确的 cancelled / failed 就改口径
+      // （同一张卡原地改字，不再发第二条系统通知）；其余结果都不能证明什么，保持“状态未知”，不猜
+      if (item.outcome === "stopped" && state.abnormal[key]) {
+        delete state.lookups[key];
+        const kind = item.kind === "cancelled" ? "cancelled" : "failed";
+        state.abnormal[key] = kind;
+        events.push(raise(abnormalAlert(key, kind, now)));
+      } else {
+        lookup.attempts += 1;
+        if (lookup.attempts >= LOOKUP_MAX_ATTEMPTS) delete state.lookups[key];
+      }
+      continue;
+    }
     if (item.outcome === "completed") {
       delete state.lookups[key];
       if (state.abnormal[key]) {
         delete state.abnormal[key];
+        delete state.listUnknown[key];
         events.push(resolve(`job-abnormal:${key}`));
       }
       events.push(
@@ -264,9 +307,10 @@ export function detectJobs(memory, { jobs = null, outcomes = [] } = {}, now) {
     } else if (item.outcome === "stopped") {
       delete state.lookups[key];
       const first = !state.abnormal[key];
-      state.abnormal[key] = true;
+      const kind = item.kind === "cancelled" ? "cancelled" : "failed";
+      state.abnormal[key] = kind;
       events.push(
-        raise(abnormalAlert(key, item.kind === "cancelled" ? "cancelled" : "failed", now), {
+        raise(abnormalAlert(key, kind, now), {
           notify: first ? { category: "job-abnormal", count: 1, target: TARGETS.workbench } : null,
         }),
       );
@@ -282,21 +326,40 @@ export function detectJobs(memory, { jobs = null, outcomes = [] } = {}, now) {
     const key = job?.workflowId || job?.jobId;
     if (!key) continue;
     present.add(key);
-    state.seen[key] = { workflowId: job.workflowId || "", framing: Boolean(job.framing) };
-    delete state.lookups[key];
-    if (job.unknown && !state.abnormal[key]) {
-      state.abnormal[key] = true;
-      events.push(
-        raise(abnormalAlert(key, "unknown", now), {
-          notify: { category: "job-abnormal", count: 1, target: TARGETS.workbench },
-        }),
-      );
+    const previous = state.seen[key];
+    // 取消 / 失败的任务会以同一个编号转进“状态未知”列表且不带 workflow_id：保留之前见过的 workflowId
+    state.seen[key] = { workflowId: job.workflowId || previous?.workflowId || "", framing: Boolean(job.framing) };
+    const pending = state.lookups[key];
+    if (pending && !(job.unknown && pending.forUnknown)) delete state.lookups[key];
+    if (job.unknown) {
+      if (!state.abnormal[key]) {
+        state.abnormal[key] = "unknown";
+        state.listUnknown[key] = true;
+        // 只读查一次它的 workflow 状态，用来判断这次是取消、失败还是真的不知道；走边框没有 workflow 记录，不查
+        if (!job.framing) state.lookups[key] = { workflowId: key, attempts: 0, forUnknown: true };
+        events.push(
+          raise(abnormalAlert(key, "unknown", now), {
+            notify: { category: "job-abnormal", count: 1, target: TARGETS.workbench },
+          }),
+        );
+      }
+    } else if (state.abnormal[key]) {
+      // 任务又在运行了（继续沿用同一个 workflow_id）：旧的红色提示作废，之后再停要重新提示
+      delete state.abnormal[key];
+      delete state.listUnknown[key];
+      events.push(resolve(`job-abnormal:${key}`));
     }
   }
   for (const [key, info] of Object.entries(state.seen)) {
     if (present.has(key)) continue;
     delete state.seen[key];
-    if (info.workflowId && !info.framing) {
+    if (state.listUnknown[key]) {
+      // 状态未知的任务被用户确认后从列表清掉：提示随之解除，不再追查
+      delete state.listUnknown[key];
+      delete state.lookups[key];
+      delete state.abnormal[key];
+      events.push(resolve(`job-abnormal:${key}`));
+    } else if (info.workflowId && !info.framing) {
       state.lookups[key] = { workflowId: info.workflowId, attempts: 0 };
     } else if (state.abnormal[key]) {
       // 走边框 / 点射这类没有 workflow 记录的任务：不再在列表里，状态未知的提示随之解除
@@ -337,6 +400,7 @@ export function detectVoiceService(memory, input, now) {
     state.stoppedSince = null;
     state.alerted = false;
     state.needStatus = false;
+    state.statusRead = false;
     state.userStopped = false;
     state.userStopSeq = userStopSeq;
     if (hadAlert) events.push(resolve("voice-service"));
@@ -349,6 +413,7 @@ export function detectVoiceService(memory, input, now) {
     // 不在这里更新 userStopSeq：用户点停止与系统信息里“服务不在运行了”到达的先后不定
     state.failedMessage = "";
     state.needStatus = false;
+    state.statusRead = false;
     if (state.alerted) {
       state.alerted = false;
       events.push(resolve("voice-service"));
@@ -389,10 +454,14 @@ export function detectVoiceService(memory, input, now) {
     return events;
   }
   // 这次运行里从没跑起来：自动启动失败时后端记了 last_error，没有就是还在启动，继续等
+  if (state.statusRead && state.statusLifecycleAt !== (lifecycleAt || 0)) state.statusRead = false;
   if (lastError === undefined) {
-    state.needStatus = true;
+    // 这一段停止里读过一次就不再反复请求；运行 / 停止切换或生命周期信号（启动、重启、保存设置）后才再读
+    state.needStatus = !state.statusRead;
     return events;
   }
+  state.statusRead = true;
+  state.statusLifecycleAt = lifecycleAt || 0;
   state.needStatus = false;
   const message = typeof lastError === "string" ? lastError.trim() : "";
   if (message && message !== state.failedMessage) {
@@ -608,6 +677,14 @@ export function markWakePushOpen(memory, deviceId, now) {
   memory.push.wake[deviceId] = { since: now };
 }
 
+/** 用户自己取消了固件推送：不再盯这条，也不把随后的“到期”当成没有确认结果（取消会把到期时间设为当下）。 */
+export function markFirmwareCancelled(memory, deliveryId) {
+  if (typeof deliveryId !== "string" || !deliveryId) return;
+  delete memory.push.firmware[deliveryId];
+  if (!memory.push.cancelled) memory.push.cancelled = {};
+  memory.push.cancelled[deliveryId] = true;
+}
+
 /** 是否还有在等结果的推送（决定要不要继续查）。 */
 export function hasOpenPushes(memory) {
   return Object.keys(memory.push.firmware).length > 0 || Object.keys(memory.push.wake).length > 0;
@@ -618,10 +695,12 @@ export function detectPushes(memory, { firmware = null, wake = null, nowSec = 0 
   let failed = 0;
   if (Array.isArray(firmware)) {
     const seen = new Set();
+    const cancelled = memory.push.cancelled || {};
     for (const row of firmware) {
       const id = typeof row?.delivery_id === "string" ? row.delivery_id : "";
       if (!id) continue;
       seen.add(id);
+      if (cancelled[id]) continue;
       const current = firmwarePushState(row, nowSec);
       const waiting = Boolean(memory.push.firmware[id]);
       if (current === "open") {
@@ -633,6 +712,8 @@ export function detectPushes(memory, { firmware = null, wake = null, nowSec = 0 
       }
     }
     for (const id of Object.keys(memory.push.firmware)) if (!seen.has(id)) delete memory.push.firmware[id];
+    // 列表里已经没有的取消记录不必再留
+    for (const id of Object.keys(cancelled)) if (!seen.has(id)) delete cancelled[id];
   }
   if (Array.isArray(wake)) {
     const byId = new Map(wake.filter((device) => device?.device_id).map((device) => [String(device.device_id), device]));
@@ -691,7 +772,7 @@ export function detectPushes(memory, { firmware = null, wake = null, nowSec = 0 
 
 /**
  * @param {object} memory 上一次的记忆（不会被修改）
- * @param {object} snapshot `{ approvals, jobs, outcomes, voiceRun, voiceSignals, builtin, cloneEvents, firmware, wake, nowSec, wakePushed }`
+ * @param {object} snapshot `{ approvalIds | approvals, jobs, outcomes, voiceRun, voiceSignals, builtin, cloneEvents, firmware, wake, nowSec, wakePushed, firmwareCancelled }`
  * @param {number} now 毫秒时间戳
  * @returns {{ memory: object, events: object[] }}
  */
@@ -699,7 +780,8 @@ export function detectAlerts(memory, snapshot, now) {
   const next = cloneMemory(memory);
   const snap = snapshot && typeof snapshot === "object" ? snapshot : {};
   const events = [];
-  if (snap.approvals !== undefined) events.push(...detectApprovals(next, snap.approvals, now));
+  const approvalInput = snap.approvalIds !== undefined ? snap.approvalIds : snap.approvals;
+  if (approvalInput !== undefined) events.push(...detectApprovals(next, approvalInput, now));
   if (snap.jobs !== undefined || snap.outcomes !== undefined) {
     events.push(...detectJobs(next, { jobs: snap.jobs, outcomes: snap.outcomes }, now));
   }
@@ -723,6 +805,7 @@ export function detectAlerts(memory, snapshot, now) {
     if (typeof builtin.process_trace_low_disk === "boolean") events.push(...detectLowDisk(next, builtin.process_trace_low_disk, now));
   }
   if (Array.isArray(snap.wakePushed)) for (const id of snap.wakePushed) markWakePushOpen(next, id, now);
+  if (Array.isArray(snap.firmwareCancelled)) for (const id of snap.firmwareCancelled) markFirmwareCancelled(next, id);
   if (snap.firmware !== undefined || snap.wake !== undefined) {
     events.push(...detectPushes(next, { firmware: snap.firmware, wake: snap.wake, nowSec: snap.nowSec }, now));
   }
@@ -751,7 +834,7 @@ function sortItems(items) {
  * - 需处理的提示被用户关掉后，同一件事不再弹，直到条件解除（resolve）后再次出现，或事件带 `reopen`（出现了新的一次）；
  * - 完成类提示每个键只弹一次，淡出后也不会再弹。
  */
-export function applyEvents(stack, events, now) {
+export function applyEvents(stack, events, now, { visible = true } = {}) {
   let items = stack.items;
   const suppressed = { ...stack.suppressed };
   let seen = stack.seen;
@@ -763,7 +846,7 @@ export function applyEvents(stack, events, now) {
       const alert = event.alert;
       const existing = items.find((item) => item.key === alert.key);
       if (existing) {
-        items = items.map((item) => (item.key === alert.key ? { ...alert, raisedAt: item.raisedAt, expiresAt: item.expiresAt } : item));
+        items = items.map((item) => (item.key === alert.key ? { ...alert, raisedAt: item.raisedAt, expiresAt: item.expiresAt, ...(item.fadeMs ? { fadeMs: item.fadeMs } : {}) } : item));
         continue;
       }
       if (alert.sticky) {
@@ -773,7 +856,8 @@ export function applyEvents(stack, events, now) {
       } else {
         if (seen.includes(alert.key)) continue;
         seen = [...seen, alert.key].slice(-SEEN_LIMIT);
-        items = [...items, { ...alert, expiresAt: now + DONE_FADE_MS }];
+        // 窗口不可见时先不计时：用户回来后才开始走完整的停留时间（armFadeTimers）
+        items = [...items, { ...alert, fadeMs: DONE_FADE_MS, expiresAt: visible ? now + DONE_FADE_MS : null }];
       }
     }
   }
@@ -795,6 +879,36 @@ export function dismissAlert(stack, key) {
 export function expireAlerts(stack, now) {
   const items = stack.items.filter((item) => !(item.expiresAt && item.expiresAt <= now));
   return items.length === stack.items.length ? stack : { ...stack, items };
+}
+
+/** 窗口被遮住 / 最小化：把还在计时的完成类提示暂停，记下剩余时间。 */
+export function pauseFadeTimers(stack, now) {
+  if (!stack.items.some((item) => item.expiresAt)) return stack;
+  return {
+    ...stack,
+    items: stack.items.map((item) =>
+      item.expiresAt ? { ...item, fadeMs: Math.max(0, item.expiresAt - now), expiresAt: null } : item,
+    ),
+  };
+}
+
+/** 窗口回到可见：给没在计时的完成类提示重新计时（时长为暂停时剩下的，从未计过时是完整停留时间）。 */
+export function armFadeTimers(stack, now) {
+  if (!stack.items.some((item) => !item.sticky && !item.expiresAt)) return stack;
+  return {
+    ...stack,
+    items: stack.items.map((item) =>
+      !item.sticky && !item.expiresAt ? { ...item, expiresAt: now + (Number(item.fadeMs) > 0 ? item.fadeMs : DONE_FADE_MS) } : item,
+    ),
+  };
+}
+
+/**
+ * 窗口不可见时是否还要为系统通知按慢节奏补一轮请求：
+ * 需要「桌面通知」开着且发送方真能发（Android、没有 Notification 的浏览器是 noop），否则只会白白请求。
+ */
+export function shouldPollWhileHidden({ hidden, notifyEnabled, notifierKind }) {
+  return Boolean(hidden && notifyEnabled && notifierKind && notifierKind !== "noop");
 }
 
 /** 下一个要淡出的时刻（没有则 null），供定时器使用。 */

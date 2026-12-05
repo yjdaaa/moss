@@ -32,6 +32,7 @@ const SENSITIVE_COMMANDS = [
   "voice_wakeword_status", "voice_wakeword_import_base", "voice_wakeword_manage",
   "voice_usb_provision",
   "voice_asr_corpus_manage",
+  "voice_chat_log_export",
   "voice_bench_recordings_manage",
 ];
 

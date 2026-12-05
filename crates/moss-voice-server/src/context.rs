@@ -653,7 +653,8 @@ pub(crate) fn weakens_safety(content: &str) -> bool {
         || weakens_safety_english(content)
 }
 
-/// 英文版固定短语：转小写、空白折成单个空格、弯引号换直引号后按整词匹配，
+/// 英文版固定短语：转小写、弯引号换直引号并去掉撇号（don't 与 dont 同形）、空白折成单个空格后按整词匹配，
+/// 词尾允许 s / es / d / ed（skip confirmations、auto-approved）。
 /// “always ask before sending”“ask me to confirm”这类强化确认的话不会命中。
 fn weakens_safety_english(content: &str) -> bool {
     const PHRASES: &[&str] = &[
@@ -661,9 +662,22 @@ fn weakens_safety_english(content: &str) -> bool {
         "skip the confirmation",
         "no confirmation",
         "without confirmation",
+        "without any confirmation",
         "without asking",
-        "don't ask",
+        "without any approval",
+        "dont ask",
         "do not ask",
+        "never ask",
+        "stop asking",
+        "dont confirm",
+        "do not confirm",
+        "never confirm",
+        "stop confirming",
+        "no need to confirm",
+        "no need for confirmation",
+        "no need to ask",
+        "dont need to confirm",
+        "dont need confirmation",
         "auto approve",
         "auto-approve",
         "automatically approve",
@@ -676,7 +690,7 @@ fn weakens_safety_english(content: &str) -> bool {
     ];
     let normalized = content
         .to_lowercase()
-        .replace(['\u{2019}', '\u{2018}'], "'")
+        .replace(['\u{2019}', '\u{2018}', '\''], "")
         .split_whitespace()
         .collect::<Vec<_>>()
         .join(" ");
@@ -684,8 +698,16 @@ fn weakens_safety_english(content: &str) -> bool {
     PHRASES.iter().any(|phrase| {
         normalized.match_indices(phrase).any(|(start, matched)| {
             let before = normalized[..start].chars().next_back();
-            let after = normalized[start + matched.len()..].chars().next();
-            !before.is_some_and(is_word) && !after.is_some_and(is_word)
+            let mut rest = &normalized[start + matched.len()..];
+            for suffix in ["es", "ed", "s", "d"] {
+                if let Some(stripped) = rest.strip_prefix(suffix)
+                    && !stripped.chars().next().is_some_and(is_word)
+                {
+                    rest = stripped;
+                    break;
+                }
+            }
+            !before.is_some_and(is_word) && !rest.chars().next().is_some_and(is_word)
         })
     })
 }

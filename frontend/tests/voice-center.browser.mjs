@@ -29,6 +29,8 @@ try {
   const errors = [];
   const calls = [];
   const exportedFiles = [];
+  // 对话记录导出（桌面端走后端命令 voice_chat_log_export，后端弹“另存为”框并流式写文件；内容一致性由后端黄金样本测试保证）
+  const chatLogExportRequests = [];
   page.on("pageerror", (error) => errors.push(error.message));
 
   // ---------- 有状态的假桌面端 ----------
@@ -268,6 +270,17 @@ try {
       exportedFiles.push({ filename, text: new TextDecoder().decode(new Uint8Array(bytes)) });
       return `/exports/${filename}`;
     },
+    voice_chat_log_export: ({ input }) => {
+      chatLogExportRequests.push(structuredClone(input));
+      const needle = String(input?.query || "").trim().toLowerCase();
+      const deviceIds = input?.device_ids || [];
+      const rows = state.builtin.debug_traces.filter(
+        (t) => !(needle || deviceIds.length) || deviceIds.includes(t.device_id) || [t.raw_asr, t.corrected_asr, t.reply, t.spoken, t.device_id].join(" ").toLowerCase().includes(needle),
+      );
+      if (rows.length === 0) return { saved: false, count: 0 };
+      if (state.mockExportCancel) return { saved: false, cancelled: true, count: rows.length };
+      return { saved: true, count: rows.length, file_name: input.format === "markdown" ? "moss-chat-log-20261205-090000.md" : "moss-chat-log-20261205-090000.json", bytes: 1024 };
+    },
     voice_asr_corpus_manage: ({ input }) => {
       if (input?.action === "set_process_trace") {
         state.builtin.process_trace_enabled = Boolean(input.enabled);
@@ -419,6 +432,7 @@ try {
     voice_managed_clone: async ({ input }) => {
       if (input.action === "detect") {
         state.cloneDetectCalls = (state.cloneDetectCalls || 0) + 1;
+        if (state.cloneDetectError) throw new Error(state.cloneDetectError);
         return state.cloneDetect || { candidates: [{ engine: "qwen", backend: "metal", reason: "可尝试 Metal 加速" }] };
       }
       if (input.action === "prepare") {
@@ -1943,6 +1957,57 @@ try {
   await cloneSetup.getByRole("button", { name: "启用这个引擎" }).click();
   await cloneSetup.getByText("已启用 GPT-SoVITS v2ProPlus").waitFor();
   assert.match(await page.locator("#voice-builtin-mix-select-tts option:checked").innerText(), /本机声音克隆（GPT-SoVITS v2ProPlus）/, "启用后顶部语音合成显示 GPT-SoVITS");
+  // 没有 NVIDIA 显卡的电脑：只写说明，不给 NVIDIA 驱动下载页；驱动在但读不到显卡列表同样不给链接
+  const gpuFixNote = (code, text) => ({
+    ...state.cloneDetect,
+    gpt_sovits_note: text, gpt_sovits_gpu_fix: code, gpt_sovits_v5_note: text, gpt_sovits_v5_gpu_fix: code,
+  });
+  state.cloneDetect = gpuFixNote("no_nvidia", "没有检测到 NVIDIA 显卡或驱动（找不到 nvidia-smi），使用 CPU 合成");
+  await cloneSetup.getByRole("button", { name: "重新检测" }).click();
+  await cloneSetup.getByText("未用显卡加速：没有检测到 NVIDIA 显卡或驱动").waitFor();
+  assert.equal(await cloneSetup.getByRole("link", { name: "打开 NVIDIA 驱动下载页" }).count(), 0, "没有 NVIDIA 显卡时不引导去下载驱动");
+  state.cloneDetect = gpuFixNote("gpu_unreadable", "NVIDIA 驱动已安装，但没能读到显卡信息，先使用 CPU 合成");
+  await cloneSetup.getByRole("button", { name: "重新检测" }).click();
+  await cloneSetup.getByText("未用显卡加速：NVIDIA 驱动已安装，但没能读到显卡信息").waitFor();
+  assert.equal(await cloneSetup.getByRole("link", { name: "打开 NVIDIA 驱动下载页" }).count(), 0, "读不到显卡列表时不引导去下载驱动");
+  // 已按 CPU 准备、显卡现在达标：「改用显卡重新准备」先确认（默认焦点在取消），确认后带 switch_backend 重新准备
+  state.cloneDetect = {
+    ...state.cloneDetect,
+    gpt_sovits_note: "使用 CPU 合成，速度较慢", gpt_sovits_gpu_fix: null, gpt_sovits_v5_note: "使用 CPU 合成，速度较慢", gpt_sovits_v5_gpu_fix: null,
+    gpt_sovits_variants: state.cloneDetect.gpt_sovits_variants.map((item) => ({ ...item, prepared: true, cuda_switch_available: true })),
+  };
+  await cloneSetup.getByRole("button", { name: "重新检测" }).click();
+  const switchButton = cloneSetup.locator("#voice-managed-clone-switch-cuda");
+  await switchButton.waitFor();
+  const cloneCalls = () => calls.filter((call) => call.command === "voice_managed_clone").map((call) => call.args.input);
+  const preparesBefore = cloneCalls().filter((input) => input.action === "prepare").length;
+  await switchButton.click();
+  const switchDialog = page.getByRole("alertdialog").filter({ has: page.getByRole("button", { name: "改用显卡重新准备", exact: true }) });
+  await switchDialog.waitFor();
+  assert.match(await switchDialog.innerText(), /约 10 GB[\s\S]*停掉正在使用的本机声音克隆/);
+  await page.waitForFunction(() => document.activeElement?.getAttribute("data-dialog-action") === "cancel", null, { timeout: 3000 }).catch(() => {
+    throw new Error("改用显卡的确认弹窗默认焦点应在取消");
+  });
+  await switchDialog.locator('[data-dialog-action="cancel"]').click();
+  await switchDialog.waitFor({ state: "detached" });
+  assert.equal(cloneCalls().filter((input) => input.action === "prepare").length, preparesBefore, "取消确认不开始准备");
+  await switchButton.click();
+  await confirmDialog("改用显卡重新准备");
+  await cloneSetup.getByLabel("本机合成试听").waitFor();
+  const switched = cloneCalls().filter((input) => input.action === "prepare").at(-1);
+  assert.deepEqual(switched, { action: "prepare", engine: "gpt_sovits", switch_backend: "cuda" });
+  assert.equal(cloneCalls().filter((input) => input.action === "prepare").length, preparesBefore + 1);
+  // 普通「准备并试听」不带 switch_backend
+  await cloneSetup.getByRole("button", { name: "准备并试听" }).click();
+  await cloneSetup.getByLabel("本机合成试听").waitFor();
+  assert.deepEqual(cloneCalls().filter((input) => input.action === "prepare").at(-1), { action: "prepare", engine: "gpt_sovits" });
+  // 硬件检测失败时，已经启用本机克隆（或配置过参考录音）的用户仍能管理参考录音
+  state.cloneDetectError = "检测失败：nvidia-smi 超时";
+  await cloneSetup.getByRole("button", { name: "重新检测" }).click();
+  await cloneSetup.getByText("检测失败：nvidia-smi 超时").waitFor();
+  assert.equal(await cloneSetup.getByLabel("本机引擎").count(), 0, "检测失败时没有引擎下拉");
+  assert.equal(await cloneSetup.locator("#voice-managed-clone-upload input[type=file]").count(), 1, "检测失败时仍显示参考录音上传");
+  state.cloneDetectError = null;
   state.cloneDetect = null;
   await page.locator("#voice-builtin-model-url-tts").fill("http://192.168.1.50:9880");
   await page.waitForFunction(() => !document.querySelector("#voice-builtin-loopback-hint-tts"));
@@ -2280,6 +2345,20 @@ try {
   await page.locator('#voice-live-debug button[data-action="save-issue"]').click();
   await page.locator("#voice-live-debug").getByText(/问题：其他 · 材料库名字显示乱码 · 已入回归集/).waitFor();
   assert.equal(markCalls().at(-1).args.input.issue_type, "other");
+  // 收起“高级：标记问题”只是藏起来：正在写的草稿保留，再展开还在（此前收起会悄悄丢掉）
+  await page.locator('#voice-live-debug button[data-action="unmark-issue"]').first().click();
+  await page.locator(".app-dialog").getByRole("button", { name: "保留在回归集" }).click();
+  await page.locator("#voice-live-debug").getByText(/回归集用例已保留/).waitFor();
+  await page.locator('#voice-live-debug button[data-action="mark-issue"]').first().click();
+  await editor.locator('input[aria-label="期望说明"]').fill("草稿：收起再展开不能丢");
+  await page.locator("#voice-live-debug #voice-trace-advanced > summary").click();
+  await editor.waitFor({ state: "detached" });
+  assert.equal(await page.locator('#voice-live-debug button[data-action="mark-issue"]').count(), 0, "收起后不显示标记按钮");
+  await page.locator("#voice-live-debug #voice-trace-advanced > summary").click();
+  await editor.waitFor();
+  assert.equal(await editor.locator('input[aria-label="期望说明"]').inputValue(), "草稿：收起再展开不能丢", "草稿内容还在");
+  await editor.getByRole("button", { name: /^取消$/ }).click();
+  await editor.waitFor({ state: "detached" });
   // 8b-3. n213：对话记录永久保存、保留时长、统计行、单条删除可撤销、缩短保留前确认并可先导出、导出 JSON / Markdown、清空二次确认
   const chatLogOldRow = (id, at_ms, text) => ({ id, at_ms, date: "2026-11-10", has_audio: false, device_id: "aa:bb:cc:11:22:33", session_id: `s-old-${id}`, turn: 1, at: Math.floor(at_ms / 1000), raw_asr: text, corrected_asr: text, tools: [], reply: "旧回复。", spoken: "旧回复。", outcome: "done" });
   state.builtin.debug_traces.push(chatLogOldRow(11, 1_789_000_000_000, "很久以前的一句"), chatLogOldRow(12, 1_788_000_000_000, "更早的一句"));
@@ -2310,12 +2389,13 @@ try {
   const appDialog = page.locator(".app-dialog");
   await appDialog.getByText(/只保留 30 天，将立即删除 1 条对话记录（约 2\.0 KB）和\s?1 天的过程记录与录音（约 2\.0 MB），删除后不能恢复/).waitFor();
   await page.waitForFunction(() => document.activeElement?.textContent?.trim() === "先导出", null, { timeout: 3000 });
+  await appDialog.getByText(/导出只含对话文字，录音与过程记录不在导出文件里/).waitFor();
   await appDialog.getByRole("button", { name: "先导出" }).click();
-  await appDialog.locator('[data-dialog-action="cancel"]').click();
-  assert.equal(exportedFiles.length, 1);
-  assert.match(exportedFiles[0].filename, /^moss-chat-log-\d{8}-\d{6}\.json$/);
-  assert.equal(JSON.parse(exportedFiles[0].text).count, 2, "先导出的是全部记录");
-  await appDialog.getByText(/已导出。现在按“30 天”删除旧记录并保存吗/).waitFor();
+  // 桌面端导出交给后端：页面只传格式与搜索条件，不传路径与内容，也不再弹“导出完成”框
+  await appDialog.getByText(/已导出对话文字。现在按“30 天”删除旧记录并保存吗/).waitFor();
+  assert.deepEqual(chatLogExportRequests.at(-1), { format: "json", query: "", device_ids: [] }, "先导出的是全部记录");
+  assert.equal(exportedFiles.length, 0, "不再经 save_export_file 把整份内容搬过 IPC");
+  await appDialog.getByText(/这 1 天的录音删除后不能恢复/).waitFor();
   await page.waitForFunction(() => document.activeElement?.textContent?.trim() === "取消", null, { timeout: 3000 });
   await appDialog.locator('[data-dialog-action="cancel"]').click();
   assert.equal(calls.some((c) => c.command === "voice_local_save" && "chat_log_retention_days" in (c.args?.settings || {})), false, "取消不保存");
@@ -2331,21 +2411,41 @@ try {
   await retention.selectOption("0");
   await page.locator("#voice-live-debug").getByText(/已改为永久保存/).waitFor();
   assert.deepEqual(last("voice_local_save").args.settings, { chat_log_retention_days: 0, chat_log_retention_confirmed: false });
+  // 只有录音与过程记录要删（没有对话文字）：导出里没有它们，不给“先导出”，文案也不暗示导出能留底
+  state.mockWouldDelete = { 90: { retention_days: 90, count: 0, approx_bytes: 0, trace_days: 2, trace_bytes: 4 * 1024 * 1024 } };
+  await retention.selectOption("90");
+  await appDialog.getByText(/将立即删除 2 天的过程记录与录音（约 4\.0 MB）/).waitFor();
+  await appDialog.getByText(/没有对话文字可导出/).waitFor();
+  assert.equal(await appDialog.getByRole("button", { name: "先导出" }).count(), 0, "只删录音时不提供先导出");
+  assert.equal(await appDialog.getByRole("button", { name: "删除旧录音并保存" }).count(), 1);
+  // 回车：点一下说明文字（焦点掉出按钮）再按回车，不能确认删除
+  await appDialog.locator(".app-dialog-message").click();
+  await page.keyboard.press("Enter");
+  await page.waitForFunction(() => document.activeElement?.textContent?.trim() === "取消", null, { timeout: 3000 });
+  assert.equal(await appDialog.count(), 1, "危险确认框里点了文字再按回车，弹窗还在");
+  assert.equal(calls.some((c) => c.command === "voice_local_save" && c.args?.settings?.chat_log_retention_days === 90), false, "没有被回车确认");
+  await appDialog.locator('[data-dialog-action="cancel"]').click();
+  await page.waitForFunction(() => document.querySelector("#voice-chat-log-retention")?.value === "0");
   state.mockWouldDelete = {};
   // 导出 Markdown 与按搜索导出 JSON
-  exportedFiles.length = 0;
+  chatLogExportRequests.length = 0;
   await page.locator("#voice-chat-log-export-md").click();
-  await appDialog.locator('[data-dialog-action="cancel"]').click();
-  assert.match(exportedFiles[0].filename, /\.md$/);
-  assert.match(exportedFiles[0].text, /^# MOSS 语音对话记录/);
-  assert.match(exportedFiles[0].text, /## .* · 第 1 轮 · 立创实战派小智 \(aa:bb:cc:11:22:33\)/);
+  await page.locator("#voice-live-debug").getByText(/已导出 1 条对话记录，文件名 moss-chat-log-20261205-090000\.md/).waitFor();
+  assert.deepEqual(chatLogExportRequests[0], { format: "markdown", query: "", device_ids: [] });
   await page.locator("#voice-chat-log-search").fill("椴木");
   await page.locator("#voice-live-debug").getByText(/找到 1 条/).waitFor();
   await page.locator("#voice-chat-log-export-json").click();
-  await appDialog.locator('[data-dialog-action="cancel"]').click();
-  const searched = JSON.parse(exportedFiles[1].text);
-  assert.equal(searched.count, 1);
-  assert.equal(searched.filter, "椴木", "导出的是当前搜索结果");
+  await page.locator("#voice-live-debug").getByText(/已导出 1 条对话记录（当前搜索结果），文件名 moss-chat-log-20261205-090000\.json/).waitFor();
+  assert.equal(chatLogExportRequests[1].format, "json");
+  assert.equal(chatLogExportRequests[1].query, "椴木", "导出的是当前搜索结果");
+  assert.equal(exportedFiles.length, 0);
+  // 在“另存为”框里取消：不提示已导出
+  state.mockExportCancel = true;
+  await page.locator("#voice-chat-log-export-json").click();
+  await page.waitForFunction(() => !document.querySelector("#voice-chat-log-export-json")?.disabled);
+  assert.equal(chatLogExportRequests.length, 3);
+  assert.equal(await page.locator("#voice-live-debug").getByText(/已导出 1 条对话记录（当前搜索结果），文件名/).count(), 0, "取消后不再显示已导出");
+  state.mockExportCancel = false;
   await page.locator("#voice-chat-log-search").fill("");
   await page.locator("#voice-live-debug .voice-debug-card").first().waitFor();
   // 清空：二次确认写明条数与“不删过程记录与录音”，默认焦点在取消
@@ -2794,7 +2894,17 @@ try {
   await devPanel.waitFor();
   await devPanel.getByText("还没有导入固件").waitFor();
   const rowPushCount = calls.filter((c) => c.command === "voice_wakeword_manage").length;
-  await devPanel.locator('[id="voice-device-push-wake-aa:bb:cc:11:22:33"]').click();
+  // 唤醒词卡有没保存的修改时，设备行的“推送自定义唤醒词”禁用并提示先保存（否则推的是上次保存的旧词）；改回去后恢复
+  const rowWakeBtn = devPanel.locator('[id="voice-device-push-wake-aa:bb:cc:11:22:33"]');
+  assert.equal(await rowWakeBtn.isDisabled(), false, "唤醒词卡没有未保存修改时可推送");
+  await wakeText.fill("你好小乐乐乐");
+  await devPanel.locator('[id="voice-device-push-draft-hint-aa:bb:cc:11:22:33"]').getByText(/先保存唤醒词再推送/).waitFor();
+  assert.equal(await rowWakeBtn.isDisabled(), true, "有未保存的唤醒词修改时禁用设备行推送");
+  await wakeText.fill("你好小乐乐");
+  await wakeCommand.fill("ni hao xiao le le");
+  await devPanel.locator('[id="voice-device-push-draft-hint-aa:bb:cc:11:22:33"]').waitFor({ state: "detached" });
+  assert.equal(await rowWakeBtn.isDisabled(), false, "改回已保存的内容后恢复");
+  await rowWakeBtn.click();
   const rowCamDialog = page.getByRole("alertdialog").filter({ hasText: "这台带摄像头" });
   await rowCamDialog.getByText(/多占约 2\.5 MB 内存，可能拍不了照/).waitFor();
   await rowCamDialog.locator('[data-dialog-action="cancel"]').click();

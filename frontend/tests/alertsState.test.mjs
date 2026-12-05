@@ -12,6 +12,8 @@ import {
   alertJobsFromViews,
   applyEvents,
   approvalCountFromSig,
+  approvalIdsFromSig,
+  armFadeTimers,
   classifyWorkflowOutcome,
   detectAlerts,
   detectLowDisk,
@@ -23,11 +25,13 @@ import {
   hasBusyPreparation,
   hasOpenPushes,
   nextExpiry,
+  pauseFadeTimers,
   notifyBody,
   pendingDeviceIds,
   pendingJobLookups,
   planNotifications,
   readDesktopNotify,
+  shouldPollWhileHidden,
   visibleAlerts,
   voiceRunFromSystemInfo,
   windowInFront,
@@ -713,4 +717,274 @@ test("windowInFront needs both visibility and focus, and defaults to in front wh
   assert.equal(windowInFront({ visibilityState: "hidden", hasFocus: () => true }), false);
   assert.equal(windowInFront({ visibilityState: "visible", hasFocus: () => false }), false);
   assert.equal(windowInFront(null), true);
+});
+
+// ---------------------------------------------------------------------------
+// 复审修复（2026-12-05）
+// ---------------------------------------------------------------------------
+
+// 后端 finish_active_send_job 把每次取消 / 失败都以同一个编号转进“状态未知”列表，且不带 workflow_id
+const uncertainJob = { jobId: "wf-1", workflowId: "", framing: false, unknown: true };
+
+test("jobs: an ordinary cancel moves the job to the unknown list; a read-only status lookup picks the cancelled wording without a second notification", () => {
+  for (const [kind, title] of [
+    ["cancelled", "雕刻被急停或取消"],
+    ["failed", "雕刻异常停止"],
+  ]) {
+    const r = runner();
+    r.feed({ jobs: [runningJob] }, T0);
+    r.feed({ jobs: [uncertainJob] }, T0 + 1000);
+    // 马上就弹红卡（先用“状态未知”口径），并排上一次只读状态查询；workflowId 没有被清空
+    assert.equal(r.stack.items[0].key, "job-abnormal:wf-1");
+    assert.equal(r.stack.items[0].title, "雕刻任务状态未知");
+    assert.deepEqual(pendingJobLookups(r.memory), ["wf-1"]);
+    assert.equal(r.memory.jobs.seen["wf-1"].workflowId, "wf-1");
+    assert.equal(r.notifications.length, 1);
+
+    r.feed({ outcomes: [{ workflowId: "wf-1", outcome: "stopped", kind }] }, T0 + 2000);
+    assert.equal(r.stack.items.length, 1, kind);
+    assert.equal(r.stack.items[0].title, title, kind);
+    assert.equal(r.stack.items[0].severity, SEVERITY.SAFETY);
+    assert.match(r.stack.items[0].detail, /到设备旁/);
+    assert.deepEqual(pendingJobLookups(r.memory), []);
+    assert.equal(r.notifications.length, 1, "同一次停止只发一条系统通知");
+
+    // 任务还留在未知列表里：不会再弹、不会再查、不会再通知
+    r.feed({ jobs: [uncertainJob] }, T0 + 4000);
+    assert.equal(r.stack.items[0].title, title);
+    assert.deepEqual(pendingJobLookups(r.memory), []);
+    assert.equal(r.notifications.length, 1);
+  }
+});
+
+test("jobs: an unknown job stays 状态未知 unless the lookup says cancelled or failed (running, completed, missing prove nothing)", () => {
+  for (const outcome of ["running", "completed", "missing"]) {
+    const r = runner();
+    r.feed({ jobs: [uncertainJob] }, T0);
+    r.feed({ outcomes: [{ workflowId: "wf-1", outcome }] }, T0 + 1000);
+    assert.equal(r.stack.items.length, 1, outcome);
+    assert.equal(r.stack.items[0].title, "雕刻任务状态未知", outcome);
+    assert.deepEqual(r.keys(), ["job-abnormal:wf-1"], outcome);
+    assert.equal(r.notifications.length, 1, outcome);
+  }
+  // 一直查不到：到次数上限后放弃，红卡保持“状态未知”
+  const r = runner();
+  r.feed({ jobs: [uncertainJob] }, T0);
+  for (let i = 0; i < LOOKUP_MAX_ATTEMPTS; i += 1) {
+    r.feed({ outcomes: [{ workflowId: "wf-1", outcome: "missing" }] }, T0 + 1000 + i);
+  }
+  assert.deepEqual(pendingJobLookups(r.memory), []);
+  assert.equal(r.stack.items[0].title, "雕刻任务状态未知");
+  r.feed({ jobs: [uncertainJob] }, T0 + 20_000);
+  assert.deepEqual(pendingJobLookups(r.memory), [], "不会因为任务还在未知列表里又重新开始查");
+});
+
+test("jobs: a dismissed unknown card is not reopened when the lookup later reports the cancelled wording", () => {
+  const r = runner();
+  r.feed({ jobs: [uncertainJob] }, T0);
+  r.dismiss("job-abnormal:wf-1");
+  r.feed({ outcomes: [{ workflowId: "wf-1", outcome: "stopped", kind: "cancelled" }] }, T0 + 1000);
+  assert.deepEqual(r.keys(), []);
+  assert.equal(r.notifications.length, 1);
+});
+
+test("jobs: an unknown framing job has no workflow record and is never looked up", () => {
+  const r = runner();
+  r.feed({ jobs: [{ jobId: "framing-1", workflowId: "", framing: true, unknown: true }] }, T0);
+  assert.deepEqual(pendingJobLookups(r.memory), []);
+  assert.equal(r.stack.items[0].title, "雕刻任务状态未知");
+});
+
+test("jobs: once the user confirms the stop and the unknown entry leaves the list, the card is resolved without chasing the workflow", () => {
+  const r = runner();
+  r.feed({ jobs: [runningJob] }, T0);
+  r.feed({ jobs: [uncertainJob] }, T0 + 1000);
+  r.feed({ jobs: [] }, T0 + 5000);
+  assert.deepEqual(r.keys(), []);
+  assert.deepEqual(pendingJobLookups(r.memory), []);
+  assert.equal(r.notifications.length, 1);
+});
+
+test("jobs: after a resume (same id back to running) the stale red card is cleared and the next stop alerts again", () => {
+  for (const upgrade of [false, true]) {
+    const r = runner();
+    r.feed({ jobs: [runningJob] }, T0);
+    r.feed({ jobs: [uncertainJob] }, T0 + 1000);
+    if (upgrade) r.feed({ outcomes: [{ workflowId: "wf-1", outcome: "stopped", kind: "cancelled" }] }, T0 + 1500);
+    assert.deepEqual(r.keys(), ["job-abnormal:wf-1"]);
+
+    // 继续沿用同一个 workflow_id：列表从未知直接回到运行中
+    r.feed({ jobs: [runningJob] }, T0 + 3000);
+    assert.deepEqual(r.keys(), [], `upgrade=${upgrade}`);
+    assert.deepEqual(pendingJobLookups(r.memory), []);
+
+    // 第二次停止要重新提示和通知
+    r.feed({ jobs: [uncertainJob] }, T0 + 6000);
+    assert.deepEqual(r.keys(), ["job-abnormal:wf-1"], `upgrade=${upgrade}`);
+    assert.equal(r.notifications.length, 2, `upgrade=${upgrade}`);
+  }
+});
+
+test("jobs: a dismissed stop does not suppress the stop after a resume", () => {
+  const r = runner();
+  r.feed({ jobs: [uncertainJob] }, T0);
+  r.dismiss("job-abnormal:wf-1");
+  r.feed({ jobs: [runningJob] }, T0 + 1000);
+  r.feed({ jobs: [uncertainJob] }, T0 + 2000);
+  assert.deepEqual(r.keys(), ["job-abnormal:wf-1"]);
+  assert.equal(r.notifications.length, 2);
+});
+
+test("approvalIdsFromSig dedupes ids and treats non-strings as unknown", () => {
+  assert.deepEqual(approvalIdsFromSig("a1, a2,a1,,"), ["a1", "a2"]);
+  assert.deepEqual(approvalIdsFromSig(""), []);
+  assert.equal(approvalIdsFromSig(null), null);
+});
+
+test("approvals by id: one request leaving while another arrives within a poll still reopens and notifies", () => {
+  const r = runner();
+  r.feed({ approvalIds: ["a1"] }, T0);
+  assert.equal(r.notifications.length, 1);
+  r.dismiss("approvals");
+  r.feed({ approvalIds: ["a1"] }, T0 + 3000);
+  assert.deepEqual(r.keys(), []);
+  assert.equal(r.notifications.length, 1);
+
+  // 数量没变（1 → 1），但编号换了
+  r.feed({ approvalIds: ["a2"] }, T0 + 6000);
+  assert.deepEqual(r.keys(), ["approvals"]);
+  assert.equal(r.stack.items[0].count, 1);
+  assert.equal(r.notifications.length, 2);
+});
+
+test("approvals by id: shrinking or repeating the same ids never notifies; unknown (null) changes nothing", () => {
+  const r = runner();
+  r.feed({ approvalIds: ["a1", "a2"] }, T0);
+  r.feed({ approvalIds: ["a1", "a2"] }, T0 + 3000);
+  r.feed({ approvalIds: ["a2"] }, T0 + 6000);
+  assert.equal(r.notifications.length, 1);
+  assert.equal(r.stack.items[0].count, 1);
+  r.feed({ approvalIds: null }, T0 + 9000);
+  assert.deepEqual(r.keys(), ["approvals"]);
+  r.feed({ approvalIds: [] }, T0 + 12_000);
+  assert.deepEqual(r.keys(), []);
+  // 解除后同一个编号再出现，算新的一次
+  r.feed({ approvalIds: ["a2"] }, T0 + 15_000);
+  assert.deepEqual(r.keys(), ["approvals"]);
+  assert.equal(r.notifications.length, 2);
+});
+
+test("voice: once last_error was read in this stop, needStatus stays false until a running/stopped transition or a lifecycle signal", () => {
+  const r = runner();
+  const late = T0 + UNEXPECTED_STOP_GRACE_MS + 1;
+  r.feed(voiceSnap(STOPPED), T0);
+  r.feed(voiceSnap(STOPPED), late);
+  assert.equal(r.memory.voice.needStatus, true);
+  r.feed({ ...voiceSnap(STOPPED), builtin: { last_error: "" } }, late + 1000);
+  assert.equal(r.memory.voice.needStatus, false);
+
+  // 之后每轮系统信息都不带内置状态：不能再翻回 true（否则每 3 秒请求一次）
+  for (let i = 1; i <= 5; i += 1) {
+    r.feed(voiceSnap(STOPPED), late + 1000 + i * 3000);
+    assert.equal(r.memory.voice.needStatus, false, `poll ${i}`);
+  }
+});
+
+test("voice: a lifecycle signal (start / restart / save settings) allows one more status read", () => {
+  const r = runner();
+  const late = T0 + UNEXPECTED_STOP_GRACE_MS + 1;
+  r.feed(voiceSnap(STOPPED), T0);
+  r.feed({ ...voiceSnap(STOPPED), builtin: { last_error: "" } }, late);
+  assert.equal(r.memory.voice.needStatus, false);
+  r.feed(voiceSnap(STOPPED), late + 3000);
+  assert.equal(r.memory.voice.needStatus, false);
+
+  const lifecycleAt = late + 5000;
+  const after = lifecycleAt + RESTART_GRACE_MS + 1;
+  r.feed(voiceSnap(STOPPED, { signals: { lifecycleAt } }), after);
+  assert.equal(r.memory.voice.needStatus, true);
+  r.feed({ ...voiceSnap(STOPPED, { signals: { lifecycleAt } }), builtin: { last_error: "" } }, after + 1000);
+  r.feed(voiceSnap(STOPPED, { signals: { lifecycleAt } }), after + 4000);
+  assert.equal(r.memory.voice.needStatus, false);
+});
+
+test("voice: a stop that was never running re-reads status after running then stopping again", () => {
+  const r = runner();
+  const late = T0 + UNEXPECTED_STOP_GRACE_MS + 1;
+  r.feed(voiceSnap(STOPPED), T0);
+  r.feed({ ...voiceSnap(STOPPED), builtin: { last_error: "" } }, late);
+  assert.equal(r.memory.voice.statusRead, true);
+  r.feed(voiceSnap(RUN), late + 1000);
+  assert.equal(r.memory.voice.statusRead, false);
+});
+
+test("firmware push: a user cancel stops watching that delivery and the resulting expiry is not a failure", () => {
+  const r = runner();
+  const row = { delivery_id: "f9", expires_at: NOW_SEC + 600, download_status: "downloading" };
+  r.feed({ firmware: [row], nowSec: NOW_SEC }, T0);
+  assert.equal(hasOpenPushes(r.memory), true);
+
+  r.feed({ firmwareCancelled: ["f9"] }, T0 + 500);
+  assert.equal(hasOpenPushes(r.memory), false);
+
+  // 后端取消把 expires_at 设为当下，下载状态还停在 downloading
+  r.feed({ firmware: [{ ...row, expires_at: NOW_SEC + 5 }], nowSec: NOW_SEC + 5 }, T0 + 1000);
+  assert.deepEqual(r.keys(), []);
+  assert.equal(r.notifications.length, 0);
+  assert.equal(hasOpenPushes(r.memory), false);
+
+  // 其他没取消的推送照旧会提示
+  r.feed({ firmware: [{ delivery_id: "f10", expires_at: NOW_SEC + 10, download_status: "downloading" }], nowSec: NOW_SEC }, T0 + 2000);
+  r.feed({ firmware: [{ delivery_id: "f10", expires_at: NOW_SEC + 10, download_status: "downloading" }], nowSec: NOW_SEC + 30 }, T0 + 3000);
+  assert.deepEqual(r.notifications.map((n) => n.category), ["push-failed"]);
+});
+
+test("firmware push: a cancel signal that arrives before the row was ever seen still suppresses the false failure", () => {
+  const r = runner();
+  r.feed({ firmwareCancelled: ["f11"] }, T0);
+  r.feed({ firmware: [{ delivery_id: "f11", expires_at: NOW_SEC - 1, download_status: "downloading" }], nowSec: NOW_SEC }, T0 + 1000);
+  assert.deepEqual(r.keys(), []);
+});
+
+test("stack: a done alert that arrives while the window is hidden gets its full fade time only after the user returns", () => {
+  let stack = emptyStack();
+  const { events } = detectAlerts(emptyMemory(), { cloneEvents: [{ outcome: "done" }] }, T0);
+  stack = applyEvents(stack, events, T0, { visible: false });
+  assert.equal(stack.items.length, 1);
+  assert.equal(nextExpiry(stack), null);
+  // 隐藏很久也不会淡出
+  assert.equal(expireAlerts(stack, T0 + 10 * 60_000).items.length, 1);
+
+  const back = T0 + 10 * 60_000;
+  stack = armFadeTimers(stack, back);
+  assert.equal(nextExpiry(stack), back + DONE_FADE_MS);
+  assert.equal(expireAlerts(stack, back + DONE_FADE_MS - 1).items.length, 1);
+  assert.equal(expireAlerts(stack, back + DONE_FADE_MS).items.length, 0);
+});
+
+test("stack: hiding the window pauses a running fade timer and keeps the remaining time; sticky alerts are untouched", () => {
+  let stack = emptyStack();
+  const { events: doneEvents } = detectAlerts(emptyMemory(), { cloneEvents: [{ outcome: "done" }] }, T0);
+  const { events: stickyEvents } = detectAlerts(emptyMemory(), { approvals: 1 }, T0);
+  stack = applyEvents(stack, [...doneEvents, ...stickyEvents], T0);
+  assert.equal(nextExpiry(stack), T0 + DONE_FADE_MS);
+
+  stack = pauseFadeTimers(stack, T0 + 3000);
+  assert.equal(nextExpiry(stack), null);
+  assert.equal(expireAlerts(stack, T0 + 60_000).items.length, 2);
+  stack = armFadeTimers(stack, T0 + 60_000);
+  assert.equal(nextExpiry(stack), T0 + 60_000 + (DONE_FADE_MS - 3000));
+  const sticky = stack.items.find((item) => item.sticky);
+  assert.equal(sticky.expiresAt, undefined);
+  // 没有可暂停 / 可重新计时的就原样返回
+  assert.equal(pauseFadeTimers(emptyStack(), T0).items.length, 0);
+});
+
+test("shouldPollWhileHidden needs a hidden window, the desktop-notify toggle on, and a notifier that is not noop", () => {
+  assert.equal(shouldPollWhileHidden({ hidden: true, notifyEnabled: true, notifierKind: "tauri" }), true);
+  assert.equal(shouldPollWhileHidden({ hidden: true, notifyEnabled: true, notifierKind: "web" }), true);
+  assert.equal(shouldPollWhileHidden({ hidden: true, notifyEnabled: false, notifierKind: "tauri" }), false);
+  assert.equal(shouldPollWhileHidden({ hidden: true, notifyEnabled: true, notifierKind: "noop" }), false);
+  assert.equal(shouldPollWhileHidden({ hidden: true, notifyEnabled: true }), false);
+  assert.equal(shouldPollWhileHidden({ hidden: false, notifyEnabled: true, notifierKind: "tauri" }), false);
 });

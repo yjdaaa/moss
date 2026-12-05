@@ -66,7 +66,16 @@ export function retentionWouldDelete(wouldDelete) {
   return Boolean(wouldDelete) && ((Number(wouldDelete.count) || 0) > 0 || (Number(wouldDelete.trace_days) || 0) > 0);
 }
 
-/** 改短保留时长的确认文案：写明条数、录音天数与大小、不能恢复，并提示先导出。 */
+/** 改短保留时长前“先导出”有没有东西可导：导出只含对话文字，只有录音与过程记录要删时不提供，免得误以为已留底。 */
+export function retentionCanExportFirst(wouldDelete) {
+  return (Number(wouldDelete?.count) || 0) > 0;
+}
+
+/**
+ * 改短保留时长的确认文案：写明条数、录音天数与大小、不能恢复。
+ * 有对话文字要删时提示先导出（并说明导出里没有录音）；只有录音与过程记录要删时不提导出，
+ * 因为导出文件里没有它们（2026-12-05：此前这时“先导出”会导出无关的文字，或提示没有可导出的记录）。
+ */
 export function retentionDeleteMessage(wouldDelete, days) {
   const count = Number(wouldDelete?.count) || 0;
   const bytes = Number(wouldDelete?.approx_bytes) || 0;
@@ -75,7 +84,20 @@ export function retentionDeleteMessage(wouldDelete, days) {
   const parts = [];
   if (count > 0) parts.push(`${count} 条对话记录（约 ${formatTraceBytes(bytes)}）`);
   if (traceDays > 0) parts.push(`${traceDays} 天的过程记录与录音（约 ${formatTraceBytes(traceBytes)}）`);
-  return `改成只保留 ${retentionLabel(days)}，将立即删除 ${parts.join("和")}，删除后不能恢复。\n建议先导出留底。`;
+  const head = `改成只保留 ${retentionLabel(days)}，将立即删除 ${parts.join("和")}，删除后不能恢复。`;
+  if (count > 0) {
+    return traceDays > 0
+      ? `${head}\n建议先导出留底：导出只含对话文字，录音与过程记录不在导出文件里。`
+      : `${head}\n建议先导出留底。`;
+  }
+  return `${head}\n这些只有录音与过程记录，没有对话文字可导出；要留底请先自行拷贝过程记录文件夹。`;
+}
+
+/** “先导出”完成后再确认一次的文案；同时要删录音时再提醒一遍导出里没有它们。 */
+export function retentionAfterExportMessage(wouldDelete, days) {
+  const traceDays = Number(wouldDelete?.trace_days) || 0;
+  const head = `已导出对话文字。现在按“${retentionLabel(days)}”删除旧记录并保存吗？`;
+  return traceDays > 0 ? `${head}\n导出里没有录音与过程记录，这 ${traceDays} 天的录音删除后不能恢复。` : head;
 }
 
 /** 改短保留时长的确认按钮文字（具体动词 + 数量）。 */
@@ -126,6 +148,35 @@ export function mergeChatLogHead(items, head) {
   const known = new Set(items.map((row) => row.id));
   const added = incoming.filter((row) => !known.has(row.id));
   return [...added, ...kept].sort(rowOrder);
+}
+
+/**
+ * 重读头部后怎么更新列表（2026-12-05）。已翻出的列表靠游标接着往下翻，所以新头部必须与已有列表接得上：
+ * - 头部最老的一行比已有最新的一行还新、且后面还有更多（`has_more`）：中间可能隔着没读到的行
+ *   （例如标签页隐藏期间来了超过 30 轮），只合并会让那些行永远翻不到，所以整个换成新的第一页并重置游标；
+ * - 没有更多（头部就是全部）或原列表为空：以头部为准（顺带去掉已被清理 / 删除的旧行）；
+ * - 其余（头部与已有列表有重叠）：合并，已翻出的页与游标不动。
+ * 返回 `{replace, items, hasMore, cursor}`；`replace` 为 false 时 `hasMore` / `cursor` 沿用调用方现有的。
+ */
+export function planChatLogHeadRefresh(items, page) {
+  const head = Array.isArray(page?.items) ? page.items : [];
+  const known = Array.isArray(items) ? items : [];
+  const hasMore = Boolean(page?.has_more);
+  const fresh = { replace: true, items: head, hasMore, cursor: page?.next_cursor ?? null };
+  if (!known.length || !hasMore || !head.length) return fresh;
+  const newestKnown = known.reduce((a, b) => (rowOrder(a, b) <= 0 ? a : b));
+  const oldestHead = head.reduce((a, b) => (rowOrder(a, b) >= 0 ? a : b));
+  if (rowOrder(oldestHead, newestKnown) < 0) return fresh;
+  return { replace: false, items: mergeChatLogHead(known, head), hasMore: null, cursor: null };
+}
+
+/** 统计刷新的节流（毫秒）：距上次不足 `gapMs` 时返回还要等多久，可立即刷新返回 0。用户主动操作不走这里。 */
+export const CHAT_LOG_STATS_MIN_GAP_MS = 30_000;
+export function statsRefreshDelay(lastAtMs, nowMs, gapMs = CHAT_LOG_STATS_MIN_GAP_MS) {
+  const last = Number(lastAtMs);
+  if (!Number.isFinite(last) || last <= 0) return 0;
+  // 夹在 0 ~ gapMs：系统时钟回拨时不会算出比一个间隔更长的等待
+  return Math.min(gapMs, Math.max(0, gapMs - (Number(nowMs) - last)));
 }
 
 /** 追加下一页（按编号去重）。 */

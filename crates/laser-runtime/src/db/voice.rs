@@ -41,6 +41,54 @@ fn voice_chat_log_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<VoiceCha
 /// 每行固定开销估算（行头、索引项、整型列），用于“占用”显示。
 const VOICE_CHAT_LOG_ROW_OVERHEAD_BYTES: i64 = 160;
 
+/// 搜索、翻页与计数共用的 `WHERE` 子句与参数（搜索词与设备是“或”，再与 `before` 游标“且”）。
+fn chat_log_where(query: &VoiceChatLogQuery) -> (String, Vec<rusqlite::types::Value>) {
+    use rusqlite::types::Value as Sql;
+    let mut clauses: Vec<String> = Vec::new();
+    let mut args: Vec<Sql> = Vec::new();
+    if let Some((at_ms, id)) = query.before {
+        clauses.push("(at_ms < ? OR (at_ms = ? AND id < ?))".into());
+        args.extend([Sql::Integer(at_ms), Sql::Integer(at_ms), Sql::Integer(id)]);
+    }
+    if let Some(max_id) = query.max_id {
+        clauses.push("id <= ?".into());
+        args.push(Sql::Integer(max_id));
+    }
+    let text = query.text.trim();
+    let device_ids: Vec<&String> = query.device_ids.iter().take(64).collect();
+    if !text.is_empty() || !device_ids.is_empty() {
+        let mut any: Vec<String> = Vec::new();
+        if !text.is_empty() {
+            let pattern = like_pattern(text);
+            for column in [
+                "raw_asr",
+                "corrected_asr",
+                "reply",
+                "spoken",
+                "device_id",
+                "tools_json",
+            ] {
+                any.push(format!("{column} LIKE ? ESCAPE '\\'"));
+                args.push(Sql::Text(pattern.clone()));
+            }
+        }
+        if !device_ids.is_empty() {
+            any.push(format!(
+                "device_id IN ({})",
+                vec!["?"; device_ids.len()].join(",")
+            ));
+            args.extend(device_ids.into_iter().map(|id| Sql::Text(id.clone())));
+        }
+        clauses.push(format!("({})", any.join(" OR ")));
+    }
+    let where_sql = if clauses.is_empty() {
+        String::new()
+    } else {
+        format!("WHERE {}", clauses.join(" AND "))
+    };
+    (where_sql, args)
+}
+
 /// LIKE 通配符转义（`\` 作转义符），搜索词里的 `%`、`_` 按字面匹配。
 fn like_pattern(text: &str) -> String {
     let mut out = String::with_capacity(text.len() + 2);
@@ -474,44 +522,7 @@ impl RuntimeDb {
         use rusqlite::types::Value as Sql;
         // 比一页多留 1 条余量：调用方多取一条来判断“还有没有下一页”
         let limit = query.limit.clamp(1, VOICE_CHAT_LOGS_PAGE_MAX + 1) as i64;
-        let mut clauses: Vec<String> = Vec::new();
-        let mut args: Vec<Sql> = Vec::new();
-        if let Some((at_ms, id)) = query.before {
-            clauses.push("(at_ms < ? OR (at_ms = ? AND id < ?))".into());
-            args.extend([Sql::Integer(at_ms), Sql::Integer(at_ms), Sql::Integer(id)]);
-        }
-        let text = query.text.trim();
-        let device_ids: Vec<&String> = query.device_ids.iter().take(64).collect();
-        if !text.is_empty() || !device_ids.is_empty() {
-            let mut any: Vec<String> = Vec::new();
-            if !text.is_empty() {
-                let pattern = like_pattern(text);
-                for column in [
-                    "raw_asr",
-                    "corrected_asr",
-                    "reply",
-                    "spoken",
-                    "device_id",
-                    "tools_json",
-                ] {
-                    any.push(format!("{column} LIKE ? ESCAPE '\\'"));
-                    args.push(Sql::Text(pattern.clone()));
-                }
-            }
-            if !device_ids.is_empty() {
-                any.push(format!(
-                    "device_id IN ({})",
-                    vec!["?"; device_ids.len()].join(",")
-                ));
-                args.extend(device_ids.into_iter().map(|id| Sql::Text(id.clone())));
-            }
-            clauses.push(format!("({})", any.join(" OR ")));
-        }
-        let where_sql = if clauses.is_empty() {
-            String::new()
-        } else {
-            format!("WHERE {}", clauses.join(" AND "))
-        };
+        let (where_sql, mut args) = chat_log_where(query);
         args.push(Sql::Integer(limit));
         let sql = format!(
             "SELECT {VOICE_CHAT_LOG_COLUMNS} FROM voice_chat_logs {where_sql}
@@ -522,6 +533,19 @@ impl RuntimeDb {
         rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
     }
 
+    /// 与 [`Self::search_voice_chat_logs`] 同一组条件（搜索词、设备、`before` 游标）下共有多少条，忽略 `limit`；
+    /// 导出前先数一遍，导出文件头里的条数才与随后分页写入的条数一致。
+    pub fn count_voice_chat_logs(&self, query: &VoiceChatLogQuery) -> Result<i64, SchemaError> {
+        let (where_sql, args) = chat_log_where(query);
+        self.connection
+            .query_row(
+                &format!("SELECT COUNT(*) FROM voice_chat_logs {where_sql}"),
+                rusqlite::params_from_iter(args),
+                |row| row.get(0),
+            )
+            .map_err(Into::into)
+    }
+
     /// n213 对话记录条数、占用估算与最早 / 最新时间；`before_ms` 给出时只统计 `at_ms` 小于它的记录
     /// （改短保留时长前，用来告诉用户将删除多少条）。
     pub fn voice_chat_log_stats(
@@ -530,10 +554,10 @@ impl RuntimeDb {
     ) -> Result<VoiceChatLogStats, SchemaError> {
         let (count, bytes, oldest, newest) = self.connection.query_row(
             "SELECT COUNT(*),
-                    COALESCE(SUM(LENGTH(CAST(raw_asr AS BLOB)) + LENGTH(CAST(corrected_asr AS BLOB))
-                        + LENGTH(CAST(reply AS BLOB)) + LENGTH(CAST(spoken AS BLOB))
-                        + LENGTH(CAST(tools_json AS BLOB)) + LENGTH(CAST(outcome AS BLOB))
-                        + LENGTH(CAST(device_id AS BLOB)) + LENGTH(CAST(session_id AS BLOB))), 0),
+                    COALESCE(SUM(octet_length(raw_asr) + octet_length(corrected_asr)
+                        + octet_length(reply) + octet_length(spoken)
+                        + octet_length(tools_json) + octet_length(outcome)
+                        + octet_length(device_id) + octet_length(session_id)), 0),
                     MIN(at_ms), MAX(at_ms)
              FROM voice_chat_logs WHERE (?1 IS NULL OR at_ms < ?1)",
             params![before_ms],

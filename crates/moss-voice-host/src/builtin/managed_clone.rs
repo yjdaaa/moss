@@ -24,15 +24,31 @@ pub enum CloneAction {
     Detect,
     PreviewActive,
     Progress,
-    Prepare { engine: runtime::Engine },
+    Prepare {
+        engine: runtime::Engine,
+        /// 已按 CPU 准备好、现在显卡达标时，明确要求把共用环境改成 CUDA 版重新准备（只接受 `"cuda"`）。
+        #[serde(default)]
+        switch_backend: Option<SwitchBackend>,
+    },
     Cancel,
-    Enable { receipt: String },
+    Enable {
+        receipt: String,
+    },
+}
+
+/// `prepare` 的 `switch_backend` 取值；目前只有从 CPU 改用显卡一种。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SwitchBackend {
+    Cuda,
 }
 
 #[derive(Default)]
 pub(super) struct CloneSetup {
     running: Option<Arc<AtomicBool>>,
     enabling: bool,
+    /// 正在重装 GPT-SoVITS 的共用 Python 环境：期间不启动新的 GPT-SoVITS 进程（Windows 上它会锁住 DLL）。
+    reinstalling_gpt: bool,
     stage: String,
     tested: Option<TestedClone>,
 }
@@ -42,6 +58,17 @@ struct TestedClone {
     engine: runtime::Engine,
     generation: Option<u64>,
     tts_selection: Value,
+}
+
+/// 清除“正在重装 GPT-SoVITS 环境”标记（安装成功、失败或取消都要清）。
+struct GptReinstallGuard<'a>(&'a Mutex<CloneSetup>);
+
+impl Drop for GptReinstallGuard<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut state) = self.0.lock() {
+            state.reinstalling_gpt = false;
+        }
+    }
 }
 
 fn setup_failed(message: impl Into<String>) -> CenterError {
@@ -173,6 +200,13 @@ impl ManagedGptSovits {
             .map(|worker| worker.device().as_str())
             .unwrap_or("cpu")
     }
+
+    /// 结束桥接进程；之后的合成请求会连接失败，直到宿主重新启动一个实例。
+    fn stop(&self) {
+        if let Ok(mut worker) = self.worker.lock() {
+            worker.stop();
+        }
+    }
 }
 
 impl Tts for ManagedGptSovits {
@@ -216,6 +250,18 @@ impl BuiltinVoice {
         {
             return Ok(tts);
         }
+        // 对话里正占着另一个受管模型（旧的 IndexTTS 实例、GPT-SoVITS）时，新进程要装得进可用内存
+        let other_alive = slot
+            .upgrade()
+            .is_some_and(|tts| tts.worker.lock().is_ok_and(|mut w| w.is_alive()))
+            || self.managed_gpt_alive();
+        runtime::second_worker_check(
+            other_alive,
+            "IndexTTS 2.5",
+            runtime::index_memory_need(),
+            runtime::available_memory_bytes(),
+        )
+        .map_err(setup_failed)?;
         let clone_root = self.local_clone_root();
         let worker = runtime::IndexWorker::start(
             self.models.root(),
@@ -253,6 +299,27 @@ impl BuiltinVoice {
         {
             return Ok(tts);
         }
+        if self
+            .clone_setup
+            .lock()
+            .map_err(|_| internal("克隆准备状态锁失败"))?
+            .reinstalling_gpt
+        {
+            return Err(setup_failed(
+                "正在重新准备 GPT-SoVITS 的运行环境（改用显卡），完成前不能启动，请稍后再试",
+            ));
+        }
+        let other_alive = slot
+            .upgrade()
+            .is_some_and(|tts| tts.worker.lock().is_ok_and(|mut w| w.is_alive()))
+            || self.managed_index_alive();
+        runtime::second_worker_check(
+            other_alive,
+            variant.label(),
+            variant.ram_need(),
+            runtime::available_memory_bytes(),
+        )
+        .map_err(setup_failed)?;
         let clone_root = self.local_clone_root();
         // 保存过参考录音时，先按当前版本的要求核对；不合格就不启动，省掉几十秒的模型加载
         if let Some(meta) = audio_cpp::read_clone_meta(&clone_root) {
@@ -295,6 +362,54 @@ impl BuiltinVoice {
             self.managed_index_tts(local.tts_speed, cancel)
                 .map(|tts| (tts as Arc<dyn Tts>, "IndexTTS 2.5".to_owned()))
         })
+    }
+
+    /// 受管 IndexTTS 进程是否在跑或正在加载（锁被占着说明正在启动，按在跑算）。
+    fn managed_index_alive(&self) -> bool {
+        match self.managed_index.try_lock() {
+            Ok(slot) => slot
+                .upgrade()
+                .is_some_and(|tts| tts.worker.lock().is_ok_and(|mut w| w.is_alive())),
+            Err(_) => true,
+        }
+    }
+
+    /// 受管 GPT-SoVITS 进程是否在跑或正在加载。
+    fn managed_gpt_alive(&self) -> bool {
+        match self.managed_gpt.try_lock() {
+            Ok(slot) => slot
+                .upgrade()
+                .is_some_and(|tts| tts.worker.lock().is_ok_and(|mut w| w.is_alive())),
+            Err(_) => true,
+        }
+    }
+
+    /// 结束在跑的受管 GPT-SoVITS 进程。启动中占着槽位锁时等它结束（可被取消）。
+    fn stop_managed_gpt(&self, cancel: &AtomicBool) -> Result<(), CenterError> {
+        loop {
+            match self.managed_gpt.try_lock() {
+                Ok(slot) => {
+                    if let Some(tts) = slot.upgrade() {
+                        tts.stop();
+                    }
+                    return Ok(());
+                }
+                Err(std::sync::TryLockError::Poisoned(poisoned)) => {
+                    if let Some(tts) = poisoned.into_inner().upgrade() {
+                        tts.stop();
+                    }
+                    return Ok(());
+                }
+                Err(std::sync::TryLockError::WouldBlock) => {
+                    if cancel.load(Ordering::Acquire)
+                        || self.clone_shutting_down.load(Ordering::Acquire)
+                    {
+                        return Err(setup_failed("已取消准备"));
+                    }
+                    std::thread::sleep(Duration::from_millis(200));
+                }
+            }
+        }
     }
 
     fn clone_recommendation(&self, cancel: &AtomicBool) -> runtime::Recommendation {
@@ -352,7 +467,10 @@ impl BuiltinVoice {
                 self.cancel_clone_setup();
                 Ok(json!({}))
             }
-            CloneAction::Prepare { engine } => {
+            CloneAction::Prepare {
+                engine,
+                switch_backend,
+            } => {
                 let cancel = Arc::new(AtomicBool::new(false));
                 {
                     let mut state = lock()?;
@@ -366,7 +484,7 @@ impl BuiltinVoice {
                     state.tested = None;
                     state.stage = "检查本机运行条件".into();
                 }
-                let result = self.prepare_clone(engine, &cancel);
+                let result = self.prepare_clone(engine, switch_backend, &cancel);
                 let mut state = lock()?;
                 state.running = None;
                 state.stage.clear();
@@ -432,6 +550,7 @@ impl BuiltinVoice {
     fn prepare_clone(
         &self,
         engine: runtime::Engine,
+        switch_backend: Option<SwitchBackend>,
         cancel: &AtomicBool,
     ) -> Result<(TestedClone, Value), CenterError> {
         let current = self.settings();
@@ -469,7 +588,7 @@ impl BuiltinVoice {
                     gpt::check_reference(variant, meta.duration_secs, &meta.transcript)
                         .map_err(setup_failed)?;
                 }
-                let backend = recommendation
+                let planned = recommendation
                     .candidates
                     .iter()
                     .find(|c| c.engine == engine)
@@ -479,17 +598,48 @@ impl BuiltinVoice {
                         _ => None,
                     })
                     .ok_or_else(|| internal("缺少 GPT-SoVITS 运行后端"))?;
+                // 两个版本共用一个环境，后端以环境为准（`planned` 已按它给出）；
+                // 只有用户明确要求、且当前判定确实允许时才改用显卡，不信任前端的说法
+                let switch = switch_backend.is_some();
+                let backend = if switch {
+                    let allowed = recommendation
+                        .gpt_sovits_variants
+                        .iter()
+                        .any(|v| v.engine == engine && v.cuda_switch_available);
+                    if !allowed {
+                        let note = match engine {
+                            runtime::Engine::GptSovitsV5 => &recommendation.gpt_sovits_v5_note,
+                            _ => &recommendation.gpt_sovits_note,
+                        };
+                        return Err(setup_failed(format!(
+                            "现在不能改用显卡重新准备：环境不是按 CPU 准备的，或这台电脑的显卡此刻不满足条件（{note}）"
+                        )));
+                    }
+                    gpt::Backend::Cuda
+                } else {
+                    planned
+                };
                 let mirrors =
                     runtime::DownloadMirrors::from_setting(current.builtin_local.mirror.as_deref());
+                // 换后端或重装环境前先停掉在跑的实例（Windows 上运行中的进程锁着环境里的 DLL），
+                // 并在安装期间拒绝启动新实例；停下的声音克隆在重新启用或试听成功后才恢复
+                let reinstall = switch || gpt::env_needs_sync(self.models.root(), backend);
+                let reinstall_guard = if reinstall {
+                    Some(self.begin_gpt_reinstall(cancel)?)
+                } else {
+                    None
+                };
                 gpt::prepare(
                     self.models.root(),
                     variant,
                     backend,
+                    switch,
                     &mirrors,
                     cancel,
                     &report,
                 )
                 .map_err(setup_failed)?;
+                drop(reinstall_guard);
                 report(&format!("启动 {} 并生成试听音频", variant.label()));
                 self.preview_gpt_sovits(variant, current.builtin_local.tts_speed, cancel)?
             }
@@ -521,6 +671,20 @@ impl BuiltinVoice {
             tts_selection: tts_selection(&current),
         };
         Ok((tested, preview))
+    }
+
+    /// 重装 GPT-SoVITS 环境前：标记“正在重装”（期间不启动新实例），再停掉在跑的实例。返回的守卫在安装结束时清除标记。
+    fn begin_gpt_reinstall(
+        &self,
+        cancel: &AtomicBool,
+    ) -> Result<GptReinstallGuard<'_>, CenterError> {
+        self.clone_setup
+            .lock()
+            .map_err(|_| internal("克隆准备状态锁失败"))?
+            .reinstalling_gpt = true;
+        let guard = GptReinstallGuard(&self.clone_setup);
+        self.stop_managed_gpt(cancel)?;
+        Ok(guard)
     }
 
     fn preview_index(&self, speed: f32, cancel: &AtomicBool) -> Result<Value, CenterError> {
@@ -830,9 +994,28 @@ mod tests {
         assert!(matches!(
             action,
             CloneAction::Prepare {
-                engine: runtime::Engine::GptSovitsV5
+                engine: runtime::Engine::GptSovitsV5,
+                switch_backend: None,
             }
         ));
+        // 改用显卡重新准备：只认 "cuda"，其他取值与未知字段值一律拒绝
+        let action: CloneAction = serde_json::from_str(
+            r#"{"action":"prepare","engine":"gpt_sovits","switch_backend":"cuda"}"#,
+        )
+        .unwrap();
+        assert!(matches!(
+            action,
+            CloneAction::Prepare {
+                engine: runtime::Engine::GptSovits,
+                switch_backend: Some(SwitchBackend::Cuda),
+            }
+        ));
+        assert!(
+            serde_json::from_str::<CloneAction>(
+                r#"{"action":"prepare","engine":"gpt_sovits","switch_backend":"cpu"}"#
+            )
+            .is_err()
+        );
         let temp = tempfile::tempdir().unwrap();
         let host = Arc::new(
             laser_host::HostApplication::init_with_runtime_dir(Some(temp.path())).unwrap(),
@@ -859,6 +1042,58 @@ mod tests {
         let mut changed = builtin.settings();
         changed.builtin_local.managed_gpt_sovits = Some(gpt::GptSovitsVariant::V2ProPlus);
         assert_ne!(tts_selection(&changed), before);
+    }
+
+    #[test]
+    fn switching_to_cuda_is_validated_server_side_and_blocks_new_gpt_workers_while_reinstalling() {
+        let temp = tempfile::tempdir().unwrap();
+        let host = Arc::new(
+            laser_host::HostApplication::init_with_runtime_dir(Some(temp.path())).unwrap(),
+        );
+        let builtin = init(Some(host)).0.unwrap();
+        // 什么都没准备好（环境不是按 CPU 准备的）：前端说要改用显卡也不照办，且不开始下载
+        let error = builtin
+            .managed_clone_action(CloneAction::Prepare {
+                engine: runtime::Engine::GptSovits,
+                switch_backend: Some(SwitchBackend::Cuda),
+            })
+            .unwrap_err();
+        assert_eq!(error.code, "clone_setup_failed");
+        assert!(builtin.clone_setup.lock().unwrap().running.is_none());
+        let downloaded = std::fs::read_dir(builtin.models.root().join(".runtime"))
+            .map(|entries| {
+                entries
+                    .flatten()
+                    .any(|e| e.file_name().to_string_lossy().starts_with("gpt-sovits"))
+            })
+            .unwrap_or(false);
+        assert!(!downloaded, "校验不通过时不能开始准备");
+        // 重装环境期间不启动新的 GPT-SoVITS 进程；守卫结束后标记清除
+        {
+            let _guard = builtin
+                .begin_gpt_reinstall(&AtomicBool::new(false))
+                .unwrap();
+            assert!(builtin.clone_setup.lock().unwrap().reinstalling_gpt);
+            let error = builtin
+                .managed_gpt_sovits_tts(
+                    gpt::GptSovitsVariant::V2ProPlus,
+                    1.0,
+                    &AtomicBool::new(false),
+                )
+                .err()
+                .unwrap();
+            assert!(error.message.contains("重新准备"), "{}", error.message);
+        }
+        assert!(!builtin.clone_setup.lock().unwrap().reinstalling_gpt);
+        let error = builtin
+            .managed_gpt_sovits_tts(
+                gpt::GptSovitsVariant::V2ProPlus,
+                1.0,
+                &AtomicBool::new(false),
+            )
+            .err()
+            .unwrap();
+        assert!(!error.message.contains("重新准备"), "{}", error.message);
     }
 
     #[test]

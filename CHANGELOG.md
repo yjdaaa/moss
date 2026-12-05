@@ -4,6 +4,34 @@
 
 ## [Unreleased]
 
+### 修复受管 GPT-SoVITS 新电脑首次准备必定失败，两个版本不再互相弄坏共用环境（2026-12-05）
+
+- **现象**：源码清单里有 6 个空文件，下载器把不存在的空文件当成已下完、随后校验找不到文件直接退出，新电脑上一键准备每次都失败（上一条记录里的 macOS 实测复用了已有源码目录，没有覆盖到）；v2ProPlus 与 v5 各按显卡判定 CPU / CUDA，准备第二个版本会换掉共用环境，第一个版本变成“尚未准备”；GTX 10 系等老显卡会白下约 10 GB CUDA 环境；中文 Windows 上报错日志乱码；新驱动（如 621.14）把表头写成 `CUDA UMD Version`，被误判为没装驱动而静默走 CPU；Windows 上桥接程序会卡在加载阶段不就绪。
+- **根因与修复**：按 n215：空文件本地直接建好并核对指纹；换下载地址时丢弃半截文件，续传后校验失败从零重试一次；第二个版本跟随已有环境后端，新增「改用显卡重新准备」（`prepare` 输入 `switch_backend:"cuda"`，后端复核 `cuda_switch_available`，重装前停掉模型进程）；CUDA 要求计算能力 ≥ 7.5；桥接程序加 `-X utf8`；参考时长向上取整，10.04 秒不再骗过 v5 的 10 秒检查；新增 `no_nvidia` / `gpu_unreadable` 判定，不再给无 NVIDIA 的电脑显示驱动链接；已有受管模型进程时按可用内存判断能否再起一个；检测出错时仍显示参考录音上传；`parse_driver_cuda` 同时认 `CUDA Version` 与 `CUDA UMD Version`；Windows 上桥接程序不再用管道标准输入加 `--watch-parent`（对照实验中会卡死，机制未确证），改接空设备、由 Job 对象兜底结束进程。
+- **验证**：新增空文件、跨地址续传、共用环境后端、CUDA 切换、`-X utf8`、内存检查、时长取整等 Rust 测试与语音中心浏览器测试；moss-voice 159、moss-voice-host 106 个测试通过；另一台 Windows 机器（RTX 4060，驱动 621.14）在本地打上同样三处修法后实测 v2ProPlus 与 v5 均走 CUDA 准备并合成成功（热合成 RTF 约 0.40 / 0.80），本次提交的实现未在该机器上复测；删除源码目录后在 macOS 上重跑真实准备与合成。CUDA 切换、Windows 的 DLL 占用与中文 Windows 日志未实测。
+- **关联**：`resumable_download.rs::fetch_resumable`、`managed_gpt_sovits.rs::{prepare, shared_backend, rebind_markers, python_command}`、`managed_clone.rs::{recommend, second_worker_check}`、宿主 `managed_clone.rs`、`audio_cpp.rs`、`laya_env.rs::parse_driver_cuda`、`ManagedCloneGroup.jsx`。
+
+### 对话记录导出改为后端流式写文件，切回页面不再漏记录，危险确认框回车不再误执行（2026-12-05）
+
+- **现象**：危险确认框焦点不在按钮上时按回车会直接执行清空或删除；语音页隐藏期间新增超过 30 轮，回来后中间记录看不到也翻不到；记录不再限量后整份导出可能卡死窗口；每来一轮对话都全表统计占用；只有录音会被删时“先导出”导出的是文字；设置文件损坏时已关闭的录音会重新打开。
+- **根因与修复**：按 n215 / r90：`enterKeyOutcome` 让默认取消的确认框只在焦点落在确认键时回车执行，焦点留在弹窗内；`planChatLogHeadRefresh` 不重叠时整页重载，过期的刷新结果按序号丢弃；桌面端新增主窗口专用命令 `voice_chat_log_export`，后端弹“另存为”并每页 200 条流式写入，页面不能指定路径，浏览器模式不变；统计在实时对话中最多 30 秒一次，过程记录占用改为缓存；只删录音时不再提供“先导出”；过程记录设置读取失败沿用上次值、从未读到按关闭；AI 测试台的已标注条数改为全量统计；收起“标记问题”不再丢草稿。
+- **验证**：新增 `appDialog`、`chatLogHistory`、`saveFile`、`chatLogExportGolden`（Rust 与前端共用黄金文件）、`aiBenchLabeledCount`、`liveDebugTracesGuards` 单测，`process_trace` 设置与缓存测试，`device_switch_tests` 导出测试，语音中心浏览器测试覆盖回车、只删录音与草稿保留。系统“另存为”与大体量导出未在真实桌面点验。
+- **关联**：`appDialog.js::enterKeyOutcome`、`AppDialog.jsx`、`chatLogHistory.js`、`LiveDebugTraces.jsx`、`voice_builtin.rs::voice_chat_log_export`、`chat_log/export.rs`、`laser-runtime/src/process_trace.rs`、`db/voice.rs`。
+
+### 醒目提示：取消或失败的雕刻显示对应文案，恢复后再停仍会提醒，批准请求按编号判断（2026-12-05）
+
+- **现象**：用户自己取消或雕刻失败也弹“状态未知，连接可能中断”；恢复雕刻后旧红卡不消失，再次停止不提醒；批准一个、同时来一个新请求时不提醒；某些情况下每 3 秒多查一次语音状态；手动取消固件推送误报“没有确认结果”；关掉桌面通知后窗口在后台仍轮询，完成提示在后台就淡出了；读屏软件可能读不到第一条提醒。
+- **根因与修复**：按 r90：“状态未知”先报出，再只读查询任务结果，查到取消或失败原地改文案、不重复通知；任务恢复运行时清掉旧红卡；批准请求改按编号；语音状态的错误只读一次；取消固件推送时停止跟踪该次推送；关通知或平台不支持时不做后台轮询，淡出只在窗口可见时计时；提示区常驻 `aria-live` 容器。
+- **验证**：`alertsState.test.mjs` 新增 17 个用例、新增 `alertSignals.test.mjs`，`alerts.browser.mjs` 改为检查常驻空提示区；共 69 个单测与提醒浏览器测试通过。未在真实雕刻与真实系统通知上点验。
+- **关联**：`alertsState.js::{detectJobs, detectApprovals, approvalIdsFromSig, detectVoiceService, markFirmwareCancelled, shouldPollWhileHidden}`、`useAlerts.js`、`AlertStack.jsx`、`voiceApi.js::firmwareManage`。
+
+### 语音中心细节修复：推送面板实时刷新、家居连接先查地址、出错时自动展开、反馈与记忆过滤少误判（2026-12-05）
+
+- **现象**：单台设备推送面板打开后不刷新，设备刚连上一直显示“正在读取设备能力”；唤醒词有未保存修改时单台推送推的是旧词；家居地址写错会先清掉已有授权，重名设备的别名可能超长；折叠区里的错误不展开；Jev 测试期间的修改会被覆盖；“烧焦不明显”被判成太浅并建议加功率，“对不齐”被判成边缘粗糙；英文记忆过滤漏掉“skip confirmations”等说法。
+- **根因与修复**：推送面板打开期间每 5 秒刷新（仍逐台确认）；唤醒词有草稿时单台推送置灰并提示先保存；新增 `homeSettingsRules.js` 在写令牌前按后端规则校验地址、别名限 64 字符并避开像实体 ID 的名字；`providerAdvancedAutoOpen` 与准确度折叠在出错时展开；Jev 测试后表单有变就不保存；`feedback.rs::local_class` 只在质量名词后认“不清楚 / 不明显”，对齐类与缺陷词后的“不明显”判为无法判断；`weakens_safety_english` 支持复数、无撇号与 never / stop 句式。
+- **验证**：新增 `homeSettingsRules.test.mjs`，扩展 `devicePush`、`voiceProviderPreset`、`voiceState` 单测与 `voice-home`、`voice-center` 浏览器测试；`laser-api` 反馈 11 个、`moss-voice-server` 上下文 98 个测试通过。未在真实设备与真实 Home Assistant 上验证。
+- **关联**：`DevicePushPanel.jsx`、`devicePush.js::useWakeDraftPending`、`VoiceWakeWordCard.jsx`、`VoiceHomeCard.jsx`、`homeSettingsRules.js`、`BuiltinModelGroup.jsx`、`ExperienceGroup.jsx`、`BuiltinJevGroup.jsx`、`feedback.rs::local_class`、`context.rs::weakens_safety_english`。
+
 ### 新增全局醒目提示与系统通知：待批准、雕刻异常或完成、语音服务停止、长时间准备结束等不再错过（2026-12-05）
 
 - **现象**：有请求等待批准、雕刻中途急停或刻完、语音服务意外停止、本机克隆或模型下载跑完等情况，只在对应页面或悬浮小窗里显示一个数字，切到别的页面或窗口在后台时用户往往不知道。
@@ -15,7 +43,7 @@
 
 - **现象**：自建卡片里的 GPT-SoVITS 要用户自己安装并在命令行运行 `api_v2.py`，同一台电脑想用只能手动部署，普通用户基本用不起来。
 - **根因与修复**：按 n214 新增受管 GPT-SoVITS：固定上游提交，源码按清单逐个文件可续传下载并核对 SHA-256（GitHub 大包在国内常被截断且不支持续传），MOSS 自带 `uv.lock` 与私有 Python，权重按大小与哈希核对（国内优先 ModelScope），准备阶段预置全部资源、运行时不联网。不运行上游 `api_v2.py`，改由 MOSS 桥接程序只提供带运行密钥的 `POST /tts`，只监听 127.0.0.1 动态端口；有合适 NVIDIA 显卡走 CUDA，否则 CPU。新增设置 `builtin_local.managed_gpt_sovits`（与 `managed_indextts` 互斥，试听成功后凭据启用），检测结果新增 GPT-SoVITS 版本信息与原因字段；自建卡片本机地址给「改用本机 GPT-SoVITS」一键跳转。受管实例首块音频等待 CPU 60 秒、CUDA 30 秒，自建服务仍 15 秒。
-- **验证**：新增源码清单、权重表、镜像顺序、显卡判定、推荐门槛、参考录音规则、可续传下载、设置迁移、启用门禁等 Rust 测试与桥接程序 Python 单测，前端单测与语音中心浏览器测试覆盖准备、试听、启用与跳转；在 Apple 芯片 macOS 上 CPU 实测 v2ProPlus 准备与合成（下载约 2.08 GB、占用 3.7 GB、热合成 RTF 约 0.3）。v5、Windows、Linux 与 CUDA 未实测。
+- **验证**：新增源码清单、权重表、镜像顺序、显卡判定、推荐门槛、参考录音规则、可续传下载、设置迁移、启用门禁等 Rust 测试与桥接程序 Python 单测，前端单测与语音中心浏览器测试覆盖准备、试听、启用与跳转；在 Apple 芯片 macOS 上 CPU 实测 v2ProPlus 准备与合成（下载约 2.08 GB、占用 3.7 GB、热合成 RTF 约 0.3；该次复用了已有源码目录，新电脑首次准备的空文件问题见上方修复条目）。v5、Windows、Linux 与 CUDA 未实测。
 - **关联**：`managed_gpt_sovits.rs`、`resumable_download.rs`、`assets/gpt_sovits/`、`scripts/voice-bridge/gpt_sovits_server.py`、`managed_clone.rs`（宿主与运行时）、`gpt_sovits.rs::managed`、`ManagedCloneGroup.jsx`、`modelSources.js::managedCloneActive`。
 
 ### 语音中心简化：云端供应商选好厂商只填密钥，Jev 合并到一处，家居从 Home Assistant 读取设备勾选（2026-12-04）

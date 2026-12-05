@@ -75,6 +75,8 @@ function BuiltinJevGroup({ builtin }) {
   const comboRef = useRef(null);
   const formRef = useRef(form);
   formRef.current = form;
+  // 「测试并保存」要在测试结束后用最新的 save，而不是点击那一刻渲染出来的旧闭包
+  const saveRef = useRef(null);
   const lastPresetSnapshotRef = useRef("");
 
   // 已保存的设置内容（签名）变了才同步草稿；运行时读最新的 baseline
@@ -390,12 +392,15 @@ function BuiltinJevGroup({ builtin }) {
     }
   };
 
-  // n213 ⑤：「测试并保存」= 先测试、通过才保存；测试没过不保存
+  saveRef.current = save;
+
+  // n213 ⑤：「测试并保存」= 先测试、通过才保存；测试没过不保存。
+  // 测试期间表单有任何改动（包括备注名、反馈勾选，它们不在测试指纹里）就不保存，免得用旧内容覆盖新输入；用户确认后再点保存。
   const runTestAndSave = async () => {
-    const snapshot = jevFingerprint(form);
+    const snapshot = JSON.stringify(form);
     const ok = await runTest();
-    if (ok && jevFingerprint(formRef.current) === snapshot) {
-      await save({ tested: true });
+    if (ok && JSON.stringify(formRef.current) === snapshot) {
+      await saveRef.current?.({ tested: true });
     }
   };
 

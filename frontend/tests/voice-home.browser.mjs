@@ -72,6 +72,16 @@ try {
   await page.getByRole('alert').filter({ hasText: '请先填写长期访问令牌' }).waitFor();
   assert.equal(await page.evaluate(() => window.__calls.filter((c) => c.command !== 'voice_home_status').length), 0, '校验不过不调用后端');
 
+  // 地址写错（http://、带子路径）时先在页面拦下：令牌不写、不调后端，旧授权不丢
+  await page.getByPlaceholder('粘贴长期访问令牌').fill(TOKEN);
+  for (const [bad, reason] of [['http://ha.example.test:8123/', '必须以 https:// 开头'], ['https://ha.example.test:8123/api', '不能带子路径']]) {
+    await page.getByPlaceholder('https://ha.example.test:8123/').fill(bad);
+    await page.locator('#voice-home-connect').click();
+    await page.getByRole('alert').filter({ hasText: reason }).waitFor();
+  }
+  assert.equal(await page.evaluate(() => window.__calls.filter((c) => c.command !== 'voice_home_status').length), 0, '地址不合法时不写令牌也不调后端');
+  await page.getByPlaceholder('https://ha.example.test:8123/').fill('https://ha.example.test:8123/');
+
   // 读取失败：错误显示出来，不显示列表
   await page.evaluate(() => { window.__failList = true; });
   await page.getByPlaceholder('粘贴长期访问令牌').fill(TOKEN);

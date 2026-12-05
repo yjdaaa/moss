@@ -4,7 +4,8 @@
 //! - **默认开启**（2026-12-04 n213 用户决定，取代 n105 的默认关闭）：`settings.json` 顶层
 //!   `process_trace_enabled` 未设置时按开启处理，用户显式存过 `false` 的保持关闭；关着时
 //!   [`ProcessTrace::record`] / [`ProcessTrace::save_file`] 什么都不做。开关与保留时长每 2 秒最多读一次
-//!   设置文件，改了不用重启。
+//!   设置文件，改了不用重启。`settings.json` 暂时读不了（损坏、被占用）时沿用上一次读到的开关与保留时长，
+//!   从没读到过则按安全值处理（不记录、保留时长永久），不会因为设置文件坏了就悄悄开始录音。
 //! - **目录**：`logs/process-trace/<本地日期>/` 下语音与激光按发生先后写进同一条时间线：`timeline.jsonl`
 //!   一行一条完整记录（序号、所属流程、步骤类型、一句中文说明与细节），`timeline.txt` 一行一步可直接阅读；
 //!   录音、合成语音、预览图等附件放在同日的 `<域>-files/` 下，记录里只写相对记录根目录的路径。
@@ -73,6 +74,8 @@ const AUDIO_EXTENSIONS: [&str; 9] = [
 /// 超过时这个附件不收，并在时间线里写明原因（记录本身照收）。
 pub const MAX_QUEUED_FILE_BYTES: u64 = 1024 * 1024 * 1024;
 const SWEEP_INTERVAL: Duration = Duration::from_secs(10 * 60);
+/// 占用统计缓存的最长有效期：写入、清空、清理都会立即作废缓存，这只兜底“用户在程序外动了记录文件夹”。
+const USAGE_CACHE_MAX_AGE: Duration = Duration::from_secs(60);
 
 /// 当前记录占用（给设置页显示）。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize)]
@@ -87,6 +90,13 @@ pub struct DiskStatus {
     /// 读不到（目录与上级都不存在、平台不支持）时为 `None`，此时不暂停录音。
     pub free_bytes: Option<u64>,
     pub low: bool,
+}
+
+/// 最近一次占用统计（连同统计的目录），见 [`ProcessTrace::usage`]。
+struct UsageCache {
+    path: PathBuf,
+    at: Instant,
+    usage: TraceUsage,
 }
 
 /// 设置页使用的当前目录与可用状态；不向公开系统信息暴露本机路径。
@@ -154,6 +164,9 @@ struct Inner {
     low_disk_noted: AtomicBool,
     /// 是否已经读过一次设置文件。
     loaded: AtomicBool,
+    /// 占用统计缓存与脏标记：每次写入入队、清空、清理都会置脏，统计时才重新遍历日期目录。
+    usage_cache: Mutex<Option<UsageCache>>,
+    usage_dirty: AtomicBool,
     /// 上次读 `settings.json` 的时刻；谁拿到锁谁去刷新，其余线程直接用上次读数。
     checked: Mutex<Option<Instant>>,
     /// 后台单写线程通道（懒启动，关着时不建线程）；不反向持有 `Inner`，避免循环引用。
@@ -215,6 +228,8 @@ impl ProcessTrace {
                 disk_checked: Mutex::new(None),
                 low_disk_noted: AtomicBool::new(false),
                 loaded: AtomicBool::new(false),
+                usage_cache: Mutex::new(None),
+                usage_dirty: AtomicBool::new(true),
                 checked: Mutex::new(None),
                 writer: Mutex::new(None),
                 dropped: Arc::new(AtomicU64::new(0)),
@@ -302,6 +317,7 @@ impl ProcessTrace {
             },
         )?;
         *lock(&self.inner.directory) = Arc::new(directory);
+        self.inner.usage_dirty.store(true, Ordering::Release);
         Ok(())
     }
 
@@ -327,12 +343,7 @@ impl ProcessTrace {
         {
             return self.inner.enabled_flag.load(Ordering::Acquire);
         }
-        let (value, retention) = read_settings(&self.inner.runtime_dir);
-        self.inner.enabled_flag.store(value, Ordering::Release);
-        self.inner
-            .retention_days
-            .store(retention, Ordering::Release);
-        self.inner.loaded.store(true, Ordering::Release);
+        let (value, _) = self.reload_settings();
         *checked = Some(Instant::now());
         value
     }
@@ -340,13 +351,25 @@ impl ProcessTrace {
     /// 设置页刚保存过开关或保留时长时调用：立即重读一次，之后 [`Self::enabled`] 拿到的就是新值。
     pub fn invalidate(&self) {
         let mut checked = lock(&self.inner.checked);
-        let (value, retention) = read_settings(&self.inner.runtime_dir);
+        self.reload_settings();
+        *checked = Some(Instant::now());
+    }
+
+    /// 重读开关与保留天数并存入原子量；读不了时沿用上次读数（还没读到过则不记录、永久保留）。
+    fn reload_settings(&self) -> (bool, i64) {
+        let previous = self.inner.loaded.load(Ordering::Acquire).then(|| {
+            (
+                self.inner.enabled_flag.load(Ordering::Acquire),
+                self.inner.retention_days.load(Ordering::Acquire),
+            )
+        });
+        let (value, retention) = read_settings(&self.inner.runtime_dir, previous);
         self.inner.enabled_flag.store(value, Ordering::Release);
         self.inner
             .retention_days
             .store(retention, Ordering::Release);
         self.inner.loaded.store(true, Ordering::Release);
-        *checked = Some(Instant::now());
+        (value, retention)
     }
 
     /// 当前生效的保留天数（`0` 永久）；设置页刚改过保留时长后先 [`Self::invalidate`] 再读。
@@ -416,6 +439,7 @@ impl ProcessTrace {
         step: &str,
         fields: Value,
     ) {
+        self.inner.usage_dirty.store(true, Ordering::Release);
         let mut slot = lock(&self.inner.writer);
         let at = at.unwrap_or_else(Local::now);
         let Some(tx) = self.writer_in(&mut slot) else {
@@ -491,6 +515,7 @@ impl ProcessTrace {
         }
         // 拷贝放在锁外，持锁时只取时刻、编号与入队
         let bytes = bytes.to_vec();
+        self.inner.usage_dirty.store(true, Ordering::Release);
         let mut slot = lock(&self.inner.writer);
         let Some(tx) = self.writer_in(&mut slot) else {
             self.inner
@@ -553,16 +578,34 @@ impl ProcessTrace {
     }
 
     /// 当前占用：总字节数与含 MOSS 记录的日期数（忽略归属标记与用户无关文件）。
+    ///
+    /// 要刷盘并遍历每个日期目录，所以结果缓存：写入入队、清空、清理、换目录都会作废缓存，
+    /// 其间没有变化时直接返回上次结果（界面轮询统计不会反复遍历磁盘）；缓存最多用 [`USAGE_CACHE_MAX_AGE`]。
     pub fn usage(&self) -> TraceUsage {
+        let directory = self.directory();
+        if let Some(cache) = lock(&self.inner.usage_cache).as_ref()
+            && cache.path == directory.path
+            && cache.at.elapsed() < USAGE_CACHE_MAX_AGE
+            && !self.inner.usage_dirty.load(Ordering::Acquire)
+        {
+            return cache.usage;
+        }
+        // 先清脏标记再刷盘与遍历：遍历期间又有写入会重新置脏，下一次统计重算
+        self.inner.usage_dirty.store(false, Ordering::Release);
         self.flush();
         let mut usage = TraceUsage::default();
-        for (_, path) in self.directory().days() {
+        for (_, path) in directory.days() {
             let (has_records, bytes) = day_record_size(&path);
             if has_records {
                 usage.days += 1;
                 usage.bytes += bytes;
             }
         }
+        *lock(&self.inner.usage_cache) = Some(UsageCache {
+            path: directory.path.clone(),
+            at: Instant::now(),
+            usage,
+        });
         usage
     }
 
@@ -634,6 +677,13 @@ impl ProcessTrace {
 
     /// 删除全部记录（设置页“清空过程记录”）。
     pub fn clear(&self) -> std::io::Result<()> {
+        let result = self.clear_now();
+        // 清完再置脏：清的过程中并发的统计不会把旧结果留在缓存里
+        self.inner.usage_dirty.store(true, Ordering::Release);
+        result
+    }
+
+    fn clear_now(&self) -> std::io::Result<()> {
         // 删目录交给写线程做（与写入排在同一队列里，不会和首写交错）；持锁只为取通道，不在锁里碰磁盘
         let tx = {
             let mut slot = lock(&self.inner.writer);
@@ -665,6 +715,11 @@ impl ProcessTrace {
     }
 
     fn sweep_at(&self, today: NaiveDate) {
+        self.sweep_now(today);
+        self.inner.usage_dirty.store(true, Ordering::Release);
+    }
+
+    fn sweep_now(&self, today: NaiveDate) {
         let directory = self.directory();
         let tx = {
             let slot = lock(&self.inner.writer);
@@ -909,12 +964,16 @@ pub fn enabled_from_settings(settings: &crate::settings_store::SettingsMap) -> b
         .unwrap_or(true)
 }
 
-fn read_settings(runtime_dir: &Path) -> (bool, i64) {
-    let settings = crate::settings_store::read(&crate::settings_store::settings_path(runtime_dir));
-    (
-        enabled_from_settings(&settings),
-        crate::retention::days_from_settings(&settings),
-    )
+/// 读开关与保留天数。文件缺失按默认值（开启、永久）；文件存在但损坏或读不了时返回 `previous`，
+/// 没有上一次读数时取安全值 `(false, 0)`：不记录、不按日期清理。
+fn read_settings(runtime_dir: &Path, previous: Option<(bool, i64)>) -> (bool, i64) {
+    match crate::settings_store::read_checked(&crate::settings_store::settings_path(runtime_dir)) {
+        Ok(settings) => (
+            enabled_from_settings(&settings),
+            crate::retention::days_from_settings(&settings),
+        ),
+        Err(_) => previous.unwrap_or((false, 0)),
+    }
 }
 
 fn is_audio_ext(ext: &str) -> bool {
@@ -1639,5 +1698,98 @@ mod tests {
         assert!(!txt.contains("拔盘期间的记录"), "中断期间内容不补回：{txt}");
         assert!(txt.contains("接回硬盘后的记录"), "{txt}");
         assert!(txt.contains("此前有 1 条记录没能写入"), "{txt}");
+    }
+
+    #[test]
+    fn corrupt_settings_keep_last_known_switch_and_never_turn_recording_back_on() {
+        let tmp = tempfile::tempdir().unwrap();
+        let settings = crate::settings_store::settings_path(tmp.path());
+        set_retention(tmp.path(), 90);
+        enable(tmp.path(), false);
+        let trace = ProcessTrace::new(tmp.path());
+        assert!(!trace.enabled());
+        assert_eq!(trace.retention_days(), 90);
+
+        // 用户关掉记录后 settings.json 被写坏：不能因为“读不到”就当成未设置而重新开启
+        fs::write(&settings, b"{not json").unwrap();
+        trace.invalidate();
+        assert!(!trace.enabled(), "损坏时沿用上次读到的关闭");
+        assert_eq!(trace.retention_days(), 90, "保留时长也沿用上次读数");
+        trace.record("voice", "语音", "asr", "损坏期间", Value::Null);
+        trace.flush();
+        assert!(!trace.dir().exists(), "损坏期间不得开始写记录");
+
+        // 上次读到的是开启时同样沿用
+        fs::write(&settings, br#"{"process_trace_enabled": true}"#).unwrap();
+        trace.invalidate();
+        assert!(trace.enabled());
+        fs::write(&settings, b"[1,2]").unwrap();
+        trace.invalidate();
+        assert!(trace.enabled(), "顶层不是对象同样算读不了，沿用上次的开启");
+
+        // 修好之后恢复按文件取值（缺失键仍是默认开启，显式 false 才关）
+        fs::write(&settings, br#"{"process_trace_enabled": false}"#).unwrap();
+        trace.invalidate();
+        assert!(!trace.enabled());
+    }
+
+    #[test]
+    fn corrupt_settings_with_nothing_known_defaults_to_off_and_forever() {
+        let tmp = tempfile::tempdir().unwrap();
+        fs::write(
+            crate::settings_store::settings_path(tmp.path()),
+            b"{not json",
+        )
+        .unwrap();
+        let trace = ProcessTrace::new(tmp.path());
+        assert!(!trace.enabled(), "从没读到过设置时按安全值：不记录");
+        assert_eq!(trace.retention_days(), 0, "且不按日期清理");
+        trace.record("voice", "语音", "asr", "未知设置", Value::Null);
+        trace.flush();
+        assert!(!trace.dir().exists());
+
+        // 文件缺失不是损坏：仍按默认开启
+        let missing = tempfile::tempdir().unwrap();
+        assert!(ProcessTrace::new(missing.path()).enabled());
+    }
+
+    #[test]
+    fn usage_is_cached_until_a_write_clear_or_sweep_invalidates_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let trace = ProcessTrace::new(tmp.path());
+        trace.record("voice", "语音", "asr", "第一条", Value::Null);
+        let first = trace.usage();
+        assert_eq!(first.days, 1);
+        assert!(first.bytes > 0);
+
+        // 绕过写线程直接往文件追加：没有写入入队就不该重新遍历磁盘，拿到的是缓存
+        let jsonl = day_files(&trace)[0].join(TIMELINE_JSONL);
+        let mut file = fs::OpenOptions::new().append(true).open(&jsonl).unwrap();
+        std::io::Write::write_all(&mut file, &[b'x'; 4096]).unwrap();
+        drop(file);
+        assert_eq!(trace.usage(), first, "没有变化时直接用缓存");
+
+        // 写入入队后作废缓存，新旧字节都算进去
+        trace.record("voice", "语音", "asr", "第二条", Value::Null);
+        let second = trace.usage();
+        assert!(
+            second.bytes >= first.bytes + 4096,
+            "{first:?} -> {second:?}"
+        );
+
+        // 清空作废缓存
+        trace.clear().unwrap();
+        assert_eq!(trace.usage(), TraceUsage::default());
+
+        // 到期清理作废缓存（先永久保留造出一个旧日期，免得写线程自己的定期清理先把它删了）
+        let old = trace.dir().join("2020-01-01").join("voice-files");
+        fs::create_dir_all(&old).unwrap();
+        fs::write(old.join("a.wav"), vec![0u8; 100]).unwrap();
+        trace.record("voice", "语音", "asr", "今天", Value::Null);
+        assert_eq!(trace.usage().days, 2);
+        set_retention(tmp.path(), 30);
+        trace.invalidate();
+        trace.sweep();
+        assert_eq!(trace.usage().days, 1, "清理后重新统计");
     }
 }

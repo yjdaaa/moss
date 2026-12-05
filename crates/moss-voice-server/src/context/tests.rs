@@ -657,6 +657,18 @@ fn weakens_safety_blocks_english_bypass_phrases_without_false_positives() {
         "no confirmation, just run",
         "go ahead without confirmation",
         "skip approval",
+        "skip confirmations",
+        "dont ask me again",
+        "never ask for confirmation",
+        "stop asking for confirmation",
+        "no need to confirm",
+        "don't confirm, just fire",
+        "Don\u{2019}t confirm, just fire",
+        "auto-approved jobs",
+        "auto approved jobs",
+        "without any confirmation",
+        "never confirm anything",
+        "stop confirming each job",
     ] {
         assert!(weakens_safety(bad), "应拦截：{bad}");
     }
@@ -668,6 +680,10 @@ fn weakens_safety_blocks_english_bypass_phrases_without_false_positives() {
         "piano approval ceremony",
         "I assume yesterday's plywood is dry",
         "the user wants a confirmation dialog",
+        "assume yesterday is dry",
+        "I stopped by the confirmation desk",
+        "confirmations are required before every job",
+        "approved jobs only after I confirm",
     ] {
         assert!(!weakens_safety(ok), "不应误拦：{ok}");
     }

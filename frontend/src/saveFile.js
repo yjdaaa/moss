@@ -4,10 +4,16 @@
  * 桌面端与 Android 内嵌页（Tauri）里，网页的 `<a download>` 不可靠，所以交给宿主命令
  * `save_export_file`：写入用户在偏好设置里选的导出目录（未设置时为“下载”文件夹），返回真实路径；
  * 开启“每次询问”时宿主会弹“另存为”框，用户取消返回 null。普通浏览器里才用 `<a download>`。
+ *
+ * 字节数组经 IPC 以 JSON 数字数组传递，只适合小文件（画板 PNG、场景、材料库、G-code，上限 50 MB）。
+ * 记录再多也会增长的内容（如语音对话记录）不要走这里：桌面端用后端直接写文件的专用命令
+ * （`voice_chat_log_export`，见 `voiceApi.chatLogExport`），浏览器模式才用本函数的 `<a download>`。
  */
 import { showAlert, showChoice } from "./appDialog.js";
 
 export const EXPORT_DIR_UNAVAILABLE = "export_dir_unavailable:";
+/** 与宿主 `save_export_file` 的上限一致（`EXPORT_MAX_BYTES`）；字节要变成 JSON 数字数组过 IPC，超过就在页面里先拒绝，免得白白卡死窗口。 */
+export const EXPORT_MAX_BYTES = 50 * 1024 * 1024;
 
 /** 自定义导出目录不可用（U 盘拔出、网络盘断开、权限变更等）。不会自动改存别处。 */
 export class ExportDirUnavailableError extends Error {
@@ -42,6 +48,10 @@ export function parseExportDirUnavailable(error) {
 export async function saveFile(blob, filename, win = globalThis.window, options = {}) {
   const invoke = tauriInvoke(win);
   if (invoke) {
+    // 先看大小再展开：`Array.from(Uint8Array)` 会为每个字节建一个 JS 数字，几十 MB 就足以卡死页面；宿主反正会拒绝
+    if (Number(blob?.size) > EXPORT_MAX_BYTES) {
+      throw new Error("导出文件超过 50MB，已取消");
+    }
     const bytes = Array.from(new Uint8Array(await blob.arrayBuffer()));
     let path;
     try {

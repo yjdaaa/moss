@@ -261,7 +261,9 @@ test("断点续雕二次确认文案、异步 showPrompt 输入弹窗与前端�
   assert.match(labConnSrc, /connectionSummaryView\(/, "材料实验室连接条须收口为共享紧凑连接摘要");
   assert.doesNotMatch(labConnSrc, /<select\b/, "材料实验室连接条不得再维护分叉串口或残缺波特率下拉");
   assert.match(appDialogSrc, /e\.isComposing/, "AppDialog 输入框必须忽略中文输入法组合键回车");
-  assert.match(appDialogSrc, /action === "cancel"/, "AppDialog 聚焦取消按钮按回车不得误判为确认");
+  // 回车判定已抽到 appDialog.js 的 enterKeyOutcome（行为见 appDialog.test.mjs）：焦点在取消键 → "cancel"，不在任何按钮 → 危险框不确认
+  assert.match(appDialogSrc, /enterKeyOutcome\(dialog, action\)/, "AppDialog 回车必须经 enterKeyOutcome 判定");
+  assert.match(appDialogSrc, /outcome === "cancel"/, "AppDialog 聚焦取消按钮按回车不得误判为确认");
   assert.match(homeSrc, /workbenchResumeSendPrompt\(/, "断点续雕必须先经二次确认");
   assert.match(voiceBuiltinSrc.split('id="voice-colab-cli-install"')[0].slice(-700), /showConfirm\(/, "安装外部 Colab CLI 必须先经二次确认");
 

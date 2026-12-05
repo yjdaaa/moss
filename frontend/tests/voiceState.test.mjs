@@ -4551,3 +4551,14 @@ test("本机声音克隆：v5 参考录音须 3～10 秒并带原话", () => {
   assert.equal(gptSovitsV5ReferenceHint({ configured: true, duration_secs: 10.1, transcript: "你好" }), hint, "太长");
   assert.equal(gptSovitsV5ReferenceHint({ configured: true, transcript: "你好" }), hint, "读不到时长按不合格处理");
 });
+
+test("识别准确度折叠只认自己字段的错误", async () => {
+  const { experienceAccuracyError } = await import("../src/voiceState.js");
+  assert.equal(experienceAccuracyError({ custom_hotwords: "", custom_asr_corrections: "", custom_tts_readings: "" }), "");
+  assert.equal(experienceAccuracyError({}), "");
+  assert.match(experienceAccuracyError({ custom_asr_corrections: "没有等号" }), /错词=正词/);
+  assert.match(experienceAccuracyError({ custom_tts_readings: "a=a" }), /不能相同/);
+  assert.match(experienceAccuracyError({ custom_hotwords: "x".repeat(40) }), /最多 32 个字符/);
+  // 别处的错误（如插话时长）不算
+  assert.equal(experienceAccuracyError({ barge_in_ms: 5000, custom_hotwords: "" }), "");
+});

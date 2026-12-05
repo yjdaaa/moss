@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
+  enterKeyOutcome,
   getCurrentDialog,
   isHostMounted,
   parseLegacyMessage,
@@ -10,6 +11,7 @@ import {
   showChoice,
   showConfirm,
   subscribe,
+  trapTabTarget,
 } from "../src/appDialog.js";
 
 test("parseLegacyMessage 拆分【标题】与正文", () => {
@@ -129,4 +131,60 @@ test("defaultFocus 只认 cancel，默认仍落在确认按钮", () => {
     resetDialogs();
     unsubscribe();
   }
+});
+
+test("危险确认框（默认焦点在取消）里焦点不在按钮上时回车不会确认", () => {
+  const danger = { kind: "confirm", defaultFocus: "cancel", danger: true };
+  // 点了说明文字（焦点落到 body）或弹出后 30 ms 内焦点还没挪过来：回车只把焦点拉回取消键
+  assert.equal(enterKeyOutcome(danger, undefined), "focus-cancel");
+  assert.equal(enterKeyOutcome(danger, null), "focus-cancel");
+  assert.equal(enterKeyOutcome(danger, ""), "focus-cancel");
+  assert.equal(enterKeyOutcome({ ...danger, kind: "choice" }, undefined), "focus-cancel");
+  // 焦点就在某个按钮上：按那个按钮办；明确把焦点移到确认键再回车才确认
+  assert.equal(enterKeyOutcome(danger, "cancel"), "cancel");
+  assert.equal(enterKeyOutcome(danger, "dismiss"), "dismiss");
+  assert.equal(enterKeyOutcome(danger, "confirm"), "confirm");
+});
+
+test("普通确认框与输入框弹窗回车仍然确认", () => {
+  assert.equal(enterKeyOutcome({ kind: "confirm", defaultFocus: "confirm" }, undefined), "confirm");
+  assert.equal(enterKeyOutcome({ kind: "alert", defaultFocus: "confirm" }, undefined), "confirm");
+  assert.equal(enterKeyOutcome({ kind: "prompt", defaultFocus: "confirm" }, undefined), "confirm");
+  // 输入框弹窗在输入框里回车就是提交，即使有人给它传了 defaultFocus: "cancel"
+  assert.equal(enterKeyOutcome({ kind: "prompt", defaultFocus: "cancel" }, undefined), "confirm");
+  assert.equal(enterKeyOutcome(null, undefined), "confirm");
+});
+
+test("showConfirm 的危险选项带到弹窗状态里，回车判定用得上", () => {
+  resetDialogs();
+  const unsubscribe = subscribe(() => {});
+  try {
+    void showConfirm("清空？", { danger: true, defaultFocus: "cancel" });
+    assert.equal(enterKeyOutcome(getCurrentDialog(), undefined), "focus-cancel");
+    resetDialogs();
+    void showConfirm("继续？");
+    assert.equal(enterKeyOutcome(getCurrentDialog(), undefined), "confirm");
+  } finally {
+    resetDialogs();
+    unsubscribe();
+  }
+});
+
+test("Tab 在弹窗内循环：焦点在弹窗外时拉回，首尾互相接上，中间交给浏览器", () => {
+  assert.equal(trapTabTarget(0, -1, false), null, "没有可聚焦元素不接管");
+  assert.equal(trapTabTarget(3, -1, false), 0, "焦点在弹窗外：Tab 进第一个");
+  assert.equal(trapTabTarget(3, -1, true), 2, "焦点在弹窗外：Shift+Tab 进最后一个");
+  assert.equal(trapTabTarget(3, 2, false), 0, "最后一个再 Tab 回到第一个");
+  assert.equal(trapTabTarget(3, 0, true), 2, "第一个再 Shift+Tab 回到最后一个");
+  assert.equal(trapTabTarget(3, 1, false), null);
+  assert.equal(trapTabTarget(3, 1, true), null);
+});
+
+test("AppDialogHost 的回车处理走 enterKeyOutcome，弹窗容器可接收焦点并按 Tab 循环", async () => {
+  const { readFileSync } = await import("node:fs");
+  const source = readFileSync(new URL("../src/components/AppDialog.jsx", import.meta.url), "utf8");
+  assert.match(source, /enterKeyOutcome\(dialog, action\)/);
+  assert.match(source, /outcome === "focus-cancel"[\s\S]{0,80}cancelRef\.current\?\.focus\(\)/);
+  assert.match(source, /tabIndex=\{-1\}/, "点说明文字时焦点留在弹窗容器内，不掉到 body");
+  assert.match(source, /trapTabTarget\(/);
 });

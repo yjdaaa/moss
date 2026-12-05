@@ -1,4 +1,4 @@
-import React from "react";
+import React, { useEffect, useState } from "react";
 import { voiceApi } from "../../voiceApi.js";
 import { SaveBar, VoiceGroup, focusVoiceGroup } from "../VoiceLayout.jsx";
 import { AdvancedFold } from "./AdvancedFold.jsx";
@@ -13,6 +13,7 @@ import {
   parseCustomPersonas,
   personaOptions,
   canonicalLocalJevModel,
+  experienceAccuracyError,
   experienceSettingsError,
   isAsrHotwordsSupported,
   isLlmFastReplySupported,
@@ -89,6 +90,12 @@ export function ExperienceGroup({ builtin }) {
   const group = useLocalGroup(builtin, EXPERIENCE_KEYS, experienceSettingsError);
   const { baseline, draft: form, update, dirty, error, result } = group;
   const busy = builtin.busy;
+  // “识别准确度”是嵌在“更多设置”里的第二层折叠：它自己的字段校验出错时也要展开，修正处才看得见
+  const [accuracyOpen, setAccuracyOpen] = useState(false);
+  const accuracyFailed = Boolean(dirty && experienceAccuracyError(form));
+  useEffect(() => {
+    if (accuracyFailed) setAccuracyOpen(true);
+  }, [accuracyFailed]);
   const selectedJevModel = form.jev_model || baseline.jev_model || DEFAULT_JEV_MODEL;
   const activeLocalJevId = canonicalLocalJevModel(selectedJevModel);
   const isLocalJev = Boolean(activeLocalJevId);
@@ -173,7 +180,7 @@ export function ExperienceGroup({ builtin }) {
         id="voice-experience-more"
         label="更多设置"
         hint="背景说明、自建角色、快速回答、等待提示、播报、旁人说话、识别纠偏"
-        autoOpen={Boolean(dirty && error)}
+        autoOpen={Boolean(dirty && error) || accuracyFailed}
       >
         <div className="voice-form-grid">
           <label className="voice-check voice-wide">
@@ -263,7 +270,7 @@ export function ExperienceGroup({ builtin }) {
             </button>
           </div>
           </div>
-        <details className="voice-more" id="voice-experience-accuracy">
+        <details className="voice-more" id="voice-experience-accuracy" open={accuracyOpen} onToggle={(event) => setAccuracyOpen(event.currentTarget.open)}>
           <summary>识别准确度：热词与同音纠偏</summary>
           <div className="voice-form-grid">
             <label className="voice-check voice-wide">

@@ -164,17 +164,19 @@ try {
   assert.equal(await page.locator("#job-progress-gcode-0").count(), 0, "走边框没有 G-code 下载");
   await page.locator("#job-progress-pause-0").click();
   await page.locator("#job-progress-note").filter({ hasText: "走边框已暂停" }).waitFor();
-  assert.deepEqual(posts.at(-1), { path: "/api/safe-action", body: { action: "pause", job_id: "framing-7" } }, "暂停不弹确认");
+  // 醒目提示会对离开列表的任务做只读状态查询（r90），可能穿插在操作请求之间；这里只看最近一次操作请求
+  const lastAction = () => posts.filter((item) => !(item.path === "/api/workflow" && item.body.action === "status")).at(-1);
+  assert.deepEqual(lastAction(), { path: "/api/safe-action", body: { action: "pause", job_id: "framing-7" } }, "暂停不弹确认");
   state.jobs = [{ ...state.jobs[0], paused: true }];
   await page.locator("#job-progress-resume-0").waitFor({ timeout: 10_000 });
   assert.match(await dock.innerText(), /走边框已暂停（不出光）/);
   await page.locator("#job-progress-resume-0").click();
   await confirmDialog("继续");
   await page.locator("#job-progress-note").filter({ hasText: "走边框继续" }).waitFor();
-  assert.deepEqual(posts.at(-1).body, { action: "resume", job_id: "framing-7", confirmed: true }, "继续须确认并带 confirmed");
+  assert.deepEqual(lastAction().body, { action: "resume", job_id: "framing-7", confirmed: true }, "继续须确认并带 confirmed");
   await page.locator("#job-progress-stop-framing-0").click();
   await page.locator("#job-progress-note").filter({ hasText: "已停止走边框" }).waitFor();
-  assert.deepEqual(posts.at(-1).body, { action: "stop_framing", job_id: "framing-7" });
+  assert.deepEqual(lastAction().body, { action: "stop_framing", job_id: "framing-7" });
 
   assert.deepEqual(errors, [], "页面运行期无异常");
   console.log(`JOB_DOCK_BROWSER_TEST=PASS posts=${posts.length}`);

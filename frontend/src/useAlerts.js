@@ -5,7 +5,8 @@ import { readVoiceSignals, subscribeAlertSignals } from "./alertSignals.js";
 import {
   alertJobsFromViews,
   applyEvents,
-  approvalCountFromSig,
+  armFadeTimers,
+  approvalIdsFromSig,
   classifyWorkflowOutcome,
   detectAlerts,
   dismissAlert,
@@ -13,9 +14,11 @@ import {
   emptyStack,
   expireAlerts,
   nextExpiry,
+  pauseFadeTimers,
   pendingJobLookups,
   planNotifications,
   readDesktopNotify,
+  shouldPollWhileHidden,
   voiceRunFromSystemInfo,
   windowInFront,
 } from "./alertsState.js";
@@ -28,7 +31,8 @@ import { VOICE_BUILTIN_STATUS_EVENT, voiceApi } from "./voiceApi.js";
 // - 窗口可见时：待批准数、任务进度、语音服务是否在运行都来自 App 已有的轮询（系统信息每 3 秒、任务浮层、
 //   内置语音状态广播事件）；这里只在“有事要盯”时才补请求——已消失任务的最终状态、模型下载 / 环境准备进度、推送结果。
 // - 窗口被遮住或最小化（document.hidden）时，已有轮询都会暂停，系统通知却正是为这种时候准备的，
-//   所以由这里按慢节奏补一轮（空闲 20 秒、有事 8 秒）。
+//   所以由这里按慢节奏补一轮（空闲 20 秒、有事 8 秒）；但「桌面通知」关着、或发送方是 noop（Android、没有
+//   Notification 的浏览器）时补了也发不出通知，这一轮就跳过。
 // - 什么都不用盯且窗口可见时，这里完全不发请求。
 
 const HIDDEN_IDLE_MS = 20_000;
@@ -39,6 +43,11 @@ const PUSH_WAKE_MS = 10_000;
 const PUSH_FIRMWARE_MS = 30_000;
 const STATUS_FRESH_MS = 2_500;
 const WATCH_MS = { models: 3 * 60_000, firmware: 2 * 60_000, wake: 2 * 60_000 };
+
+/** 窗口不可见时是否还要为系统通知补一轮请求（「桌面通知」开着，且发送方真能发）。 */
+function hiddenPollingOn(notifier) {
+  return shouldPollWhileHidden({ hidden: document.hidden, notifyEnabled: readDesktopNotify(), notifierKind: notifier?.kind });
+}
 
 async function lookupWorkflowOutcome(workflowId) {
   let res = await postJson("/api/workflow", { action: "status", workflow_id: workflowId }, { timeoutMs: DEFAULT_READ_TIMEOUT_MS });
@@ -72,6 +81,7 @@ export function useAlerts({ voiceEnabled = false, approvalSig = null, jobViews =
   navigateRef.current = onNavigate;
   const aliveRef = useRef(true);
   const wakeLoopRef = useRef(() => {});
+  const visibleRef = useRef(typeof document === "undefined" ? true : !document.hidden);
 
   const process = useCallback((partial) => {
     const now = Date.now();
@@ -80,7 +90,7 @@ export function useAlerts({ voiceEnabled = false, approvalSig = null, jobViews =
     const { memory, events } = detectAlerts(memoryRef.current, snapshot, now);
     memoryRef.current = memory;
     if (events.length > 0) {
-      setStack((previous) => applyEvents(previous, events, now));
+      setStack((previous) => applyEvents(previous, events, now, { visible: !document.hidden }));
       for (const item of planNotifications(events, { enabled: readDesktopNotify(), focused: windowInFront() })) {
         void notifierRef.current.notify(item);
       }
@@ -114,7 +124,7 @@ export function useAlerts({ voiceEnabled = false, approvalSig = null, jobViews =
       const res = await getJson("/api/system/info", { timeoutMs: DEFAULT_READ_TIMEOUT_MS });
       if (!aliveRef.current || !(res?.ok && res?.data?.success)) return;
       const info = res.data.result || {};
-      const partial = { approvals: approvalCountFromSig(info.pending_approval_sig) };
+      const partial = { approvalIds: approvalIdsFromSig(info.pending_approval_sig) };
       const run = voiceEnabledRef.current ? voiceRunFromSystemInfo(info.voice) : null;
       if (run) {
         latestRef.current.voiceRun = run;
@@ -141,7 +151,7 @@ export function useAlerts({ voiceEnabled = false, approvalSig = null, jobViews =
         if (aliveRef.current) process({ outcomes });
       }
       if (document.hidden) {
-        await hiddenCollect();
+        if (hiddenPollingOn(notifierRef.current)) await hiddenCollect();
       } else if (want.status && Date.now() - latestRef.current.builtinAt > STATUS_FRESH_MS) {
         await voiceApi.builtinStatusLiteShared().catch(() => {});
       }
@@ -167,7 +177,7 @@ export function useAlerts({ voiceEnabled = false, approvalSig = null, jobViews =
       const memory = memoryRef.current;
       const jobsRunning = Object.keys(memory.jobs.seen).length > 0;
       const busy = want.lookups || want.status || want.wakePush || jobsRunning || memory.approvals.notified > 0;
-      if (document.hidden) return busy || want.firmwarePush ? HIDDEN_BUSY_MS : HIDDEN_IDLE_MS;
+      if (hiddenPollingOn(notifierRef.current)) return busy || want.firmwarePush ? HIDDEN_BUSY_MS : HIDDEN_IDLE_MS;
       const delays = [];
       if (want.lookups) delays.push(LOOKUP_MS);
       if (want.status) delays.push(PREP_MS);
@@ -193,7 +203,7 @@ export function useAlerts({ voiceEnabled = false, approvalSig = null, jobViews =
 
     const wake = () => {
       if (!aliveRef.current || loop.timer !== null || loop.running) return;
-      if (nextDelay() === null && !document.hidden) return;
+      if (nextDelay() === null && !hiddenPollingOn(notifierRef.current)) return;
       loop.timer = setTimeout(run, 0);
     };
     wakeLoopRef.current = wake;
@@ -203,11 +213,11 @@ export function useAlerts({ voiceEnabled = false, approvalSig = null, jobViews =
         clearTimeout(loop.timer);
         loop.timer = null;
       }
-      if (document.hidden) loop.timer = setTimeout(run, 0);
+      if (hiddenPollingOn(notifierRef.current)) loop.timer = setTimeout(run, 0);
       else wake();
     };
     document.addEventListener("visibilitychange", onVisibility);
-    if (document.hidden) wake();
+    if (hiddenPollingOn(notifierRef.current)) wake();
 
     return () => {
       aliveRef.current = false;
@@ -243,6 +253,8 @@ export function useAlerts({ voiceEnabled = false, approvalSig = null, jobViews =
           process({ cloneEvents: [event] });
         } else if (event.type === "push" && event.kind === "wake") {
           process({ wakePushed: [event.deviceId] });
+        } else if (event.type === "push" && event.kind === "firmware-cancel") {
+          process({ firmwareCancelled: [event.deliveryId] });
         } else if (event.type === "voice" && latestRef.current.voiceRun) {
           process({ voiceRun: latestRef.current.voiceRun });
         }
@@ -252,7 +264,7 @@ export function useAlerts({ voiceEnabled = false, approvalSig = null, jobViews =
 
   // ---- 已有轮询的结果 ----
   useEffect(() => {
-    process({ approvals: approvalCountFromSig(approvalSig) });
+    process({ approvalIds: approvalIdsFromSig(approvalSig) });
   }, [approvalSig, process]);
 
   useEffect(() => {
@@ -286,8 +298,20 @@ export function useAlerts({ voiceEnabled = false, approvalSig = null, jobViews =
     [],
   );
 
-  // ---- 完成类提示淡出 ----
+  // ---- 完成类提示淡出：只在窗口可见时计时，用户回来后才走完整的停留时间 ----
   useEffect(() => {
+    const onVisible = () => {
+      const visible = !document.hidden;
+      if (visible === visibleRef.current) return;
+      visibleRef.current = visible;
+      setStack((previous) => (visible ? armFadeTimers(previous, Date.now()) : pauseFadeTimers(previous, Date.now())));
+    };
+    document.addEventListener("visibilitychange", onVisible);
+    return () => document.removeEventListener("visibilitychange", onVisible);
+  }, []);
+
+  useEffect(() => {
+    if (document.hidden) return undefined;
     const at = nextExpiry(stack);
     if (at === null) return undefined;
     const timer = setTimeout(() => setStack((previous) => expireAlerts(previous, Date.now())), Math.max(0, at - Date.now()) + 20);

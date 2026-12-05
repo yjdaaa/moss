@@ -1,0 +1,111 @@
+{
+  "_comment": "前后端导出格式共用的黄金样本输入；改格式时重新生成 expected-*（见 frontend/tests/chatLogExportGolden.test.mjs 顶部说明），时区固定 UTC",
+  "exported_at_ms": 1790010000000,
+  "query": "MOSS",
+  "device_labels": {
+    "dev-1": "客厅小智 (dev-1)"
+  },
+  "rows": [
+    {
+      "id": 5,
+      "at_ms": 1790003600000,
+      "device_id": "dev-1",
+      "session_id": "s-a",
+      "turn": 3,
+      "raw_asr": "帮我刻一个“MOSS”字样 /path\\ 100%",
+      "corrected_asr": "帮我刻一个MOSS字样",
+      "tools": [
+        {
+          "name": "laser_workflow_tool",
+          "arguments": "{\"text\":\"MOSS\"}",
+          "result": "已生成预览",
+          "blocked": false
+        },
+        {
+          "name": "laser_send",
+          "arguments": "",
+          "result": "",
+          "blocked": true,
+          "block_reason": "需要桌面批准"
+        }
+      ],
+      "reply": "好的，已生成预览。\r\n请在桌面确认。\n第三行",
+      "spoken": "好的，已生成预览。",
+      "outcome": "done",
+      "simulated": false,
+      "bench_window": false,
+      "voice_to_voice_ms": 1234
+    },
+    {
+      "id": 4,
+      "at_ms": 1790003000000,
+      "device_id": "",
+      "session_id": "",
+      "turn": 1,
+      "raw_asr": "",
+      "corrected_asr": "",
+      "tools": [],
+      "reply": "  　",
+      "spoken": "",
+      "outcome": "ignored",
+      "simulated": false,
+      "bench_window": false,
+      "voice_to_voice_ms": null
+    },
+    {
+      "id": 3,
+      "at_ms": 1790002000123,
+      "device_id": "dev-2",
+      "session_id": "s-b",
+      "turn": 12,
+      "raw_asr": "今天天气",
+      "corrected_asr": "今天天气",
+      "tools": [],
+      "reply": "晴",
+      "spoken": "晴",
+      "outcome": "done",
+      "simulated": true,
+      "bench_window": true,
+      "voice_to_voice_ms": 0
+    },
+    {
+      "id": 2,
+      "at_ms": 1790001000999,
+      "device_id": "dev-1",
+      "session_id": "s-a",
+      "turn": 2,
+      "raw_asr": "你好😀\t制表符\u0001控制符",
+      "corrected_asr": "你好",
+      "tools": [
+        {
+          "name": "music_play",
+          "arguments": "{}",
+          "result": "-",
+          "blocked": false
+        }
+      ],
+      "reply": "行 分隔符　",
+      "spoken": "行",
+      "outcome": "interrupted",
+      "simulated": false,
+      "bench_window": false,
+      "voice_to_voice_ms": 987
+    },
+    {
+      "id": 1,
+      "at_ms": 0,
+      "device_id": "dev-1",
+      "session_id": "s-a",
+      "turn": 7,
+      "raw_asr": "时间无效",
+      "corrected_asr": "时间无效",
+      "tools": [],
+      "reply": "",
+      "spoken": "",
+      "outcome": "",
+      "simulated": false,
+      "bench_window": false,
+      "voice_to_voice_ms": null
+    }
+  ]
+}

@@ -61,6 +61,8 @@ pub struct VoiceChatLogQuery {
     pub device_ids: Vec<String>,
     /// 上一页最后一条的 `(at_ms, id)`；只返回排在它之后（更早）的记录。
     pub before: Option<(i64, i64)>,
+    /// 只看编号不超过它的记录：导出先固定一个快照上界，翻页期间新追加的记录不会混进来、条数也不会漂。
+    pub max_id: Option<i64>,
     /// 本页条数，夹在 `1..=VOICE_CHAT_LOGS_PAGE_MAX`。
     pub limit: usize,
 }

@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
+  EXPORT_MAX_BYTES,
   ExportDirUnavailableError,
   exportFile,
   parseExportDirUnavailable,
@@ -91,4 +92,18 @@ test("导出成功后选择“打开所在文件夹”调用 reveal_exported_fil
   const { calls, win } = tauri((cmd) => (cmd === "save_export_file" ? "C:\\x\\a.png" : null));
   await exportFile(new Blob(["x"]), "a.png", "PNG ", { win, showChoice: async () => "confirm", showAlert: async () => {} });
   assert.deepEqual(calls.at(-1), ["reveal_exported_file", { path: "C:\\x\\a.png" }]);
+});
+
+test("超过 50 MB 的内容在页面里先拒绝，不展开成字节数组也不发给宿主", async () => {
+  const { calls, win } = tauri(() => "x");
+  let expanded = false;
+  const huge = { size: EXPORT_MAX_BYTES + 1, arrayBuffer: async () => { expanded = true; return new ArrayBuffer(0); } };
+  await assert.rejects(saveFile(huge, "big.json", win), /超过 50MB/);
+  assert.equal(expanded, false, "不能为了拒绝先把几十 MB 展开成数字数组");
+  assert.deepEqual(calls, []);
+  // 恰好等于上限仍然放行
+  const edge = { size: EXPORT_MAX_BYTES, arrayBuffer: async () => new ArrayBuffer(2) };
+  const result = await saveFile(edge, "edge.json", win);
+  assert.deepEqual(calls[0][1].bytes, [0, 0]);
+  assert.equal(result.cancelled, false);
 });

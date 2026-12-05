@@ -62,3 +62,29 @@ test("同时刷入全屏画风的本机偏好默认开，可关，读写失败�
   assert.equal(readWakeWithScreen({ getItem() { throw new Error("blocked"); } }), true);
   assert.doesNotThrow(() => writeWakeWithScreen(false, { setItem() { throw new Error("blocked"); } }));
 });
+
+test("唤醒词卡有未保存修改时广播草稿待保存，设备行据此禁用推送；重复设置不重复广播", async () => {
+  const { isWakeDraftPending, setWakeDraftPending, WAKE_DRAFT_PENDING_HINT } = await import("../src/components/voice-builtin/devicePush.js");
+  const events = [];
+  const onEvent = () => events.push(isWakeDraftPending());
+  globalThis.addEventListener = (_name, fn) => { globalThis.__wakeDraftListener = fn; };
+  const realDispatch = globalThis.dispatchEvent;
+  globalThis.dispatchEvent = () => globalThis.__wakeDraftListener?.();
+  try {
+    globalThis.addEventListener("moss:voice-wake-draft-pending", onEvent);
+    assert.equal(isWakeDraftPending(), false);
+    setWakeDraftPending(true);
+    setWakeDraftPending(true);
+    assert.equal(isWakeDraftPending(), true);
+    setWakeDraftPending(false);
+    assert.equal(isWakeDraftPending(), false);
+    assert.deepEqual(events, [true, false], "状态没变时不广播");
+  } finally {
+    setWakeDraftPending(false);
+    delete globalThis.addEventListener;
+    delete globalThis.__wakeDraftListener;
+    if (realDispatch) globalThis.dispatchEvent = realDispatch;
+    else delete globalThis.dispatchEvent;
+  }
+  assert.match(WAKE_DRAFT_PENDING_HINT, /先保存唤醒词再推送/);
+});

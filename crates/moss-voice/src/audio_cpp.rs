@@ -922,6 +922,14 @@ fn prune_old_voice_files(voices_dir: &Path, keep_min_gen: u64) {
     }
 }
 
+/// 保存到元数据里的时长：精确到 0.1 秒并向上取整。
+/// 四舍五入会把 10.04 秒存成 10.0，GPT-SoVITS v5 的“不超过 10 秒”检查就放行了，到试听时才被桥接程序拒绝；
+/// 向上取整保证“存下来的值不大于 10”时真实时长一定不大于 10。
+fn stored_duration(secs: f64) -> f64 {
+    // 减去一个远小于采样间隔的量，避免 8.3 * 10.0 = 83.00000000000001 这类浮点误差多进一位
+    ((secs * 10.0 - 1e-6).ceil() / 10.0).max(0.0)
+}
+
 /// 原子保存新的参考 WAV 与参考台词，单调递增代次号（跨移除持久化 `generation.seq`，杜绝撞上常驻进程缓存）。
 pub fn store_clone_reference(
     clone_root: &Path,
@@ -946,7 +954,7 @@ pub fn store_clone_reference(
         generation: next_gen,
         file_name: wav.file_name.clone(),
         sample_rate: wav.sample_rate,
-        duration_secs: (wav.duration_secs * 10.0).round() / 10.0,
+        duration_secs: stored_duration(wav.duration_secs),
         transcript,
     };
     let meta_json =
@@ -1173,6 +1181,33 @@ mod tests {
             out.extend_from_slice(&[0x00, 0x00, 0x20, 0x00, 0x00, 0x20]);
         }
         out
+    }
+
+    #[test]
+    fn stored_reference_duration_rounds_up_so_the_v5_ten_second_check_is_not_fooled() {
+        assert_eq!(stored_duration(10.04), 10.1);
+        assert_eq!(stored_duration(10.0), 10.0);
+        assert_eq!(stored_duration(8.3), 8.3);
+        assert_eq!(stored_duration(5.0), 5.0);
+        assert_eq!(stored_duration(3.01), 3.1);
+        let tmp = tempfile::tempdir().unwrap();
+        let wav = ValidatedCloneWav {
+            bytes: vec![0; 44],
+            mono_samples: Vec::new(),
+            file_name: "long.wav".into(),
+            sample_rate: 24_000,
+            duration_secs: 10.04,
+        };
+        let meta = store_clone_reference(tmp.path(), &wav, "").unwrap();
+        assert_eq!(meta.duration_secs, 10.1);
+        assert_eq!(read_clone_meta(tmp.path()).unwrap().duration_secs, 10.1);
+        let error = crate::managed_gpt_sovits::check_reference(
+            crate::managed_gpt_sovits::GptSovitsVariant::V5,
+            meta.duration_secs,
+            "原话",
+        )
+        .unwrap_err();
+        assert!(error.contains("10.1") && error.contains("重新录"));
     }
 
     #[test]

@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from "react";
 import { voiceApi } from "../voiceApi.js";
 import { showConfirm } from "../appDialog.js";
 import { WAKE_WORD_PRESETS, applyWakeText, normalizeWakeCommand, wakeWordDraftError } from "../voiceState.js";
-import { pushWakeWordToDevice, useWakeWithScreen } from "./voice-builtin/devicePush.js";
+import { pushWakeWordToDevice, setWakeDraftPending, useWakeWithScreen } from "./voice-builtin/devicePush.js";
 import { gotoVoiceGroup } from "./VoiceLayout.jsx";
 
 // n61 设备唤醒词（2026-11-06 用户决定：唤醒词改为 MOSS，并能在设置里修改）。
@@ -85,6 +85,11 @@ export default function VoiceWakeWordCard() {
   const saved = data?.word;
   const dirty = Boolean(draft && saved) && (draft.text !== saved.text || normalizeWakeCommand(draft.command) !== saved.command || Number(draft.threshold) !== saved.threshold);
   const draftError = draft ? wakeWordDraftError(draft) : "";
+  // 告诉“已连接设备”每台的推送面板：这里有没保存的修改，别推旧词；卸载时清掉
+  useEffect(() => {
+    setWakeDraftPending(dirty);
+  }, [dirty]);
+  useEffect(() => () => setWakeDraftPending(false), []);
   /**
    * 把设备一台一台排队推送：每台各弹一次自己的确认框（取消只跳过这一台），确认后才发送；
    * 接口出错就停在这一台，已推送的不受影响。全屏画风按“副屏预览”里的开关决定是否同时刷入。

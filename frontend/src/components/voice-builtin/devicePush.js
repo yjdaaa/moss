@@ -41,6 +41,35 @@ export function useWakeWithScreen() {
   return [on, set];
 }
 
+// 唤醒词卡有未保存的修改时，每台设备行里的“推送自定义唤醒词”推的是上次保存的词，与卡里显示的不一致，
+// 所以由卡广播“草稿待保存”，设备行据此禁用并提示先保存。只在本窗口内存里，不落盘。
+const WAKE_DRAFT_EVENT = "moss:voice-wake-draft-pending";
+let wakeDraftPending = false;
+
+export function isWakeDraftPending() {
+  return wakeDraftPending;
+}
+
+export function setWakeDraftPending(on) {
+  const next = Boolean(on);
+  if (next === wakeDraftPending) return;
+  wakeDraftPending = next;
+  globalThis.dispatchEvent?.(new CustomEvent(WAKE_DRAFT_EVENT));
+}
+
+export function useWakeDraftPending() {
+  const [on, setOn] = useState(() => wakeDraftPending);
+  useEffect(() => {
+    const sync = () => setOn(wakeDraftPending);
+    globalThis.addEventListener?.(WAKE_DRAFT_EVENT, sync);
+    sync();
+    return () => globalThis.removeEventListener?.(WAKE_DRAFT_EVENT, sync);
+  }, []);
+  return on;
+}
+
+export const WAKE_DRAFT_PENDING_HINT = "先保存唤醒词再推送：卡里有没保存的修改，这里只会推上次保存的词。";
+
 /** 读取唤醒词状态（含在线可推送的设备）；`enabled` 为 false 时不查询、不轮询。 */
 export function useWakewordStatus(enabled, intervalMs = 5000) {
   const [data, setData] = useState(null);

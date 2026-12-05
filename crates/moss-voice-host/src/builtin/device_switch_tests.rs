@@ -1362,6 +1362,188 @@ fn chat_log_single_delete_and_clear_process_trace_are_separate_from_clear_all() 
 }
 
 #[test]
+fn chat_log_export_streams_every_page_to_the_chosen_file() {
+    let temp = tempfile::tempdir().unwrap();
+    let host =
+        Arc::new(laser_host::HostApplication::init_with_runtime_dir(Some(temp.path())).unwrap());
+    let builtin = init(Some(host.clone())).0.unwrap();
+    let now = 1_790_000_000_000i64;
+    // 跨多页（每页 200 条）：旧的前端导出会把这些全拼进内存
+    let texts: Vec<String> = (0..520).map(|i| format!("第{i}句话")).collect();
+    let rows: Vec<(i64, &str)> = texts
+        .iter()
+        .enumerate()
+        .map(|(i, t)| (now + i as i64 * 1000, t.as_str()))
+        .collect();
+    seed_chat_logs(&builtin, &rows);
+    let out = tempfile::tempdir().unwrap();
+
+    let plan = builtin
+        .chat_log_export_plan(&serde_json::json!({"format": "json"}))
+        .unwrap();
+    assert_eq!(plan["count"], 520);
+    assert_eq!(plan["extension"], "json");
+    assert!(
+        plan["file_name"]
+            .as_str()
+            .unwrap()
+            .starts_with("moss-chat-log-")
+    );
+
+    let target = out.path().join("all.json");
+    let saved = builtin
+        .chat_log_export_to_file(&serde_json::json!({"format": "json"}), &target)
+        .unwrap();
+    assert_eq!(saved["saved"], true);
+    assert_eq!(saved["count"], 520);
+    assert_eq!(saved["file_name"], "all.json");
+    assert!(
+        !saved
+            .to_string()
+            .contains(&out.path().display().to_string()),
+        "返回值不含本机路径"
+    );
+    let parsed: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&target).unwrap()).unwrap();
+    assert_eq!(parsed["count"], 520);
+    let records = parsed["records"].as_array().unwrap();
+    assert_eq!(records.len(), 520);
+    assert_eq!(records[0]["raw_asr"], "第519句话", "最新的在前");
+    assert_eq!(records[519]["raw_asr"], "第0句话");
+    assert_eq!(parsed["filter"], serde_json::Value::Null);
+    assert_eq!(
+        saved["bytes"].as_u64().unwrap(),
+        std::fs::metadata(&target).unwrap().len()
+    );
+    assert!(
+        std::fs::read_dir(out.path()).unwrap().all(|entry| !entry
+            .unwrap()
+            .file_name()
+            .to_string_lossy()
+            .contains("moss-part")),
+        "写完不留临时文件"
+    );
+
+    // 搜索结果导出：条数与文件头一致，Markdown 带搜索词
+    let md = out.path().join("hit.md");
+    let saved_md = builtin
+        .chat_log_export_to_file(
+            &serde_json::json!({"format": "markdown", "query": "第30"}),
+            &md,
+        )
+        .unwrap();
+    assert_eq!(saved_md["count"], 11, "第30句、第300~309句");
+    let text = std::fs::read_to_string(&md).unwrap();
+    assert!(text.contains("共 11 条 · 搜索：第30"), "{text}");
+    assert_eq!(text.matches("\n## ").count(), 11);
+
+    // 没有可导出的记录：不创建文件
+    let none = out.path().join("none.json");
+    let empty = builtin
+        .chat_log_export_to_file(
+            &serde_json::json!({"format": "json", "query": "绝对不存在的话"}),
+            &none,
+        )
+        .unwrap();
+    assert_eq!(empty["saved"], false);
+    assert_eq!(empty["count"], 0);
+    assert!(!none.exists());
+
+    // 扩展名不在白名单：拒绝，且不创建任何文件
+    for bad in ["x.exe", "x.bat", "x.json.ps1"] {
+        let path = out.path().join(bad);
+        assert!(
+            builtin
+                .chat_log_export_to_file(&serde_json::json!({"format": "json"}), &path)
+                .is_err(),
+            "{bad}"
+        );
+        assert!(!path.exists());
+    }
+    assert!(
+        builtin
+            .chat_log_export_to_file(
+                &serde_json::json!({"format": "markdown"}),
+                &out.path().join("md-as.json")
+            )
+            .is_err(),
+        "Markdown 不能存成 .json"
+    );
+    // 参数不对
+    assert!(
+        builtin
+            .chat_log_export_plan(&serde_json::json!({"format": "csv"}))
+            .is_err()
+    );
+    assert!(
+        builtin
+            .chat_log_export_plan(&serde_json::json!({"format": "json", "query": "字".repeat(201)}))
+            .is_err()
+    );
+
+    // 目标目录不存在：报错，不留半截文件
+    let missing = out.path().join("missing-dir").join("a.json");
+    assert!(
+        builtin
+            .chat_log_export_to_file(&serde_json::json!({"format": "json"}), &missing)
+            .is_err()
+    );
+    assert!(!missing.exists());
+}
+
+#[test]
+fn chat_log_stats_counts_labeled_turns_across_all_history_only_when_asked() {
+    let temp = tempfile::tempdir().unwrap();
+    let host =
+        Arc::new(laser_host::HostApplication::init_with_runtime_dir(Some(temp.path())).unwrap());
+    let builtin = init(Some(host.clone())).0.unwrap();
+    let trace_root = host.api_service.process_trace().unwrap().dir();
+    // 三个不同日期、都远多于状态里的最近 30 条切片
+    let mut expected_labeled = 0;
+    for day in ["2026-10-01", "2026-10-02", "2026-10-03"] {
+        let files = trace_root.join(day).join("voice-files");
+        std::fs::create_dir_all(&files).unwrap();
+        for turn in 0..40 {
+            let stem = format!("120000000-{turn:06}-dev-t{turn}-user");
+            std::fs::write(files.join(format!("{stem}.wav")), b"RIFF").unwrap();
+            std::fs::write(
+                files.join(format!("{stem}.label.json")),
+                serde_json::json!({"reference_text": "正确文字"}).to_string(),
+            )
+            .unwrap();
+            expected_labeled += 1;
+        }
+    }
+    let files = trace_root.join("2026-10-03").join("voice-files");
+    // 只有问题标记、没填正确文字：不算“已标注真值”，但算已标记问题
+    std::fs::write(files.join("only-issue-t1-user.wav"), b"RIFF").unwrap();
+    std::fs::write(
+        files.join("only-issue-t1-user.label.json"),
+        serde_json::json!({"issue": {"type": "wrong_word"}}).to_string(),
+    )
+    .unwrap();
+    // 有正确文字但录音已不在：不算
+    std::fs::write(
+        files.join("orphan-t1-user.label.json"),
+        serde_json::json!({"reference_text": "孤儿"}).to_string(),
+    )
+    .unwrap();
+    // 损坏的标注文件当作没有
+    std::fs::write(files.join("broken-t1-user.wav"), b"RIFF").unwrap();
+    std::fs::write(files.join("broken-t1-user.label.json"), b"{not json").unwrap();
+
+    let plain = builtin
+        .asr_corpus_manage(&serde_json::json!({"action": "chat_log_stats"}))
+        .unwrap();
+    assert!(plain["labels"].is_null(), "不要就不遍历标注文件");
+    let counted = builtin
+        .asr_corpus_manage(&serde_json::json!({"action": "chat_log_stats", "labels": true}))
+        .unwrap();
+    assert_eq!(counted["labels"]["labeled"], expected_labeled);
+    assert_eq!(counted["labels"]["issues"], 1);
+}
+
+#[test]
 fn screen_pack_counts_as_installed_only_after_the_device_downloads_it() {
     let temp = tempfile::tempdir().unwrap();
     let host =

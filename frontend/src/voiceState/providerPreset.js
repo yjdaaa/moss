@@ -71,3 +71,12 @@ export function providerCardView(section, form, chosenPresetId = "") {
     advancedForced: !preset || diverged.length > 0,
   };
 }
+
+/**
+ * 厂商卡“高级”折叠是否自动展开：偏离预设 / 没选预设、测试失败、有端点提示，
+ * 或表单自己的输入校验出错（修正处可能就在高级里，如千问克隆专属音色没有系统音色时要去高级上传录音）。
+ * `inputError` 只在表单有内容且改过时传入，空白表单不弹开。
+ */
+export function providerAdvancedAutoOpen(view, { testFailed = false, hints = false, inputError = "" } = {}) {
+  return Boolean(view?.advancedForced || testFailed || hints || inputError);
+}
