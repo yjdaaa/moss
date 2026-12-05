@@ -4,6 +4,13 @@
 
 ## [Unreleased]
 
+### 语音中心设备标签：还没有设备时 USB 一键配网排到前面并自动展开（2026-12-05）
+
+- **现象**：新用户的第一步是 USB 一键配网，但它排在设备标签最后且默认收起，“已连接设备”的空状态只提示改 OTA 地址，新用户不容易找到配网入口。
+- **根因与修复**：按 n216：从没有设备连过（含已撤销）时，配网组排在“已连接设备”之后并自动展开（不写入折叠偏好），空状态新增「用 USB 一键配网」按钮；有设备连过后回到末尾并收起，位置只在进入标签或重新加载时判定，配网途中不挪动。固件升级标题改为「固件升级（进阶）」。
+- **验证**：`voiceState.test.mjs` 新增 `hasBuiltinDeviceHistory` / `shouldPromoteUsbProvision` 用例，`voice-center.browser.mjs` 覆盖无设备时的顺序与展开、空状态按钮、配网途中不挪动、重进标签后回到末尾、只有已撤销设备时的位置；`voicePrivacyAcl.test.mjs` 跟随组件拆分并补断言。未在真实设备上配网。
+- **关联**：`voiceState/devices.js`、`useUsbProvisionPlacement.js`、`VoicePage.jsx::DevicesTabContent`、`BuiltinDevicesPanel.jsx`、`VoiceLayout.jsx::setVoiceGroupOpen`。
+
 ### 修复受管 GPT-SoVITS 新电脑首次准备必定失败，两个版本不再互相弄坏共用环境（2026-12-05）
 
 - **现象**：源码清单里有 6 个空文件，下载器把不存在的空文件当成已下完、随后校验找不到文件直接退出，新电脑上一键准备每次都失败（上一条记录里的 macOS 实测复用了已有源码目录，没有覆盖到）；v2ProPlus 与 v5 各按显卡判定 CPU / CUDA，准备第二个版本会换掉共用环境，第一个版本变成“尚未准备”；GTX 10 系等老显卡会白下约 10 GB CUDA 环境；中文 Windows 上报错日志乱码；新驱动（如 621.14）把表头写成 `CUDA UMD Version`，被误判为没装驱动而静默走 CPU；Windows 上桥接程序会卡在加载阶段不就绪。

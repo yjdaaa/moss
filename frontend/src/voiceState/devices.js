@@ -286,6 +286,20 @@ export function partitionBuiltinDevices(devices) {
   return { activeDevices, revokedDevices };
 }
 
+/**
+ * 内置服务是否曾经有设备连过（含已撤销的）：设备表为空 = 还没连过。
+ * 状态没读到或读取出错时返回 false（调用方另按“状态是否已知”判断，不把未知当成“没连过”）。
+ * 已连接设备的空态文案与设备标签里 USB 一键配网的排位共用它，两处不会各说各话。
+ */
+export function hasBuiltinDeviceHistory(status) {
+  return Array.isArray(status?.devices) && status.devices.length > 0;
+}
+
+/** 设备标签是否该把 USB 一键配网提到第二位并自动展开：状态已读到、没有任何设备连过。 */
+export function shouldPromoteUsbProvision(status) {
+  return Boolean(status) && !status.error && !hasBuiltinDeviceHistory(status);
+}
+
 /** 移除设备前的确认文字（n134）。 */
 export function removeDeviceConfirmText(device, autoAllow = false) {
   const facts = [

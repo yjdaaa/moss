@@ -67,6 +67,8 @@ import {
   voiceErrorText,
   builtinDeviceView,
   partitionBuiltinDevices,
+  hasBuiltinDeviceHistory,
+  shouldPromoteUsbProvision,
   allowDeviceConfirmText,
   removeDeviceConfirmText,
   builtinModeView,
@@ -4561,4 +4563,21 @@ test("识别准确度折叠只认自己字段的错误", async () => {
   assert.match(experienceAccuracyError({ custom_hotwords: "x".repeat(40) }), /最多 32 个字符/);
   // 别处的错误（如插话时长）不算
   assert.equal(experienceAccuracyError({ barge_in_ms: 5000, custom_hotwords: "" }), "");
+});
+
+test("设备是否连过：已撤销的也算，与设备列表的“还没有设备连接过”同一判断", () => {
+  assert.equal(hasBuiltinDeviceHistory({ devices: [] }), false, "设备表为空 = 没连过");
+  assert.equal(hasBuiltinDeviceHistory({ devices: [{ device_id: "d1", status: "revoked" }] }), true, "只有已撤销设备也算连过");
+  assert.equal(hasBuiltinDeviceHistory({ devices: [{ device_id: "d1", status: "pending" }] }), true);
+  assert.equal(hasBuiltinDeviceHistory({}), false, "没有 devices 字段按没连过");
+  assert.equal(hasBuiltinDeviceHistory(null), false);
+  assert.equal(hasBuiltinDeviceHistory({ devices: "x" }), false, "devices 不是数组时不当作有设备");
+});
+
+test("设备标签提前 USB 一键配网：只在状态已读到且没有任何设备连过时", () => {
+  assert.equal(shouldPromoteUsbProvision({ devices: [] }), true);
+  assert.equal(shouldPromoteUsbProvision({ devices: [{ device_id: "d1", status: "allowed" }] }), false);
+  assert.equal(shouldPromoteUsbProvision({ devices: [{ device_id: "d1", status: "revoked" }] }), false, "已撤销的设备也说明连过");
+  assert.equal(shouldPromoteUsbProvision(null), false, "状态还没读到时不当作没连过");
+  assert.equal(shouldPromoteUsbProvision({ error: "读取失败" }), false, "读取出错时不当作没连过");
 });

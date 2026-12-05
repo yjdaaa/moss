@@ -2,7 +2,7 @@ import React, { useState } from "react";
 import { ShieldCheck, ShieldOff, Trash2, Pencil, Check, X } from "lucide-react";
 import { showAlert, showConfirm } from "../../appDialog.js";
 import { voiceApi } from "../../voiceApi.js";
-import { VoiceGroup } from "../VoiceLayout.jsx";
+import { VoiceGroup, gotoVoiceGroup } from "../VoiceLayout.jsx";
 import {
   AUTO_ALLOW_DEVICES_CONFIRM_OPTIONS,
   AUTO_ALLOW_DEVICES_CONFIRM_TEXT,
@@ -11,6 +11,7 @@ import {
   builtinDeviceInfoView,
   builtinDeviceView,
   debugInjectStateView,
+  hasBuiltinDeviceHistory,
   formatPreviewDeliveryNotice,
   partitionBuiltinDevices,
   removeDeviceConfirmText,
@@ -51,7 +52,8 @@ export function BuiltinDevicesPanel({ builtin }) {
   const autoAllow = status.local?.settings?.auto_allow_devices === true;
   const debugInject = debugInjectStateView(status);
   const pending = activeDevices.filter((device) => builtinDeviceView(device).status === "pending").length;
-  const summary = devices.length
+  const everConnected = hasBuiltinDeviceHistory(status);
+  const summary = everConnected
     ? [
         `${activeDevices.length} 台`,
         `${sessions.length} 台在线`,
@@ -730,9 +732,25 @@ export function BuiltinDevicesPanel({ builtin }) {
               {activeDevices.length === 0 ? (
                 <tr>
                   <td colSpan={5} className="voice-muted">
-                    {revokedDevices.length > 0
-                      ? "当前没有已允许或待允许的设备；已撤销设备收在下方分组。"
-                      : "还没有设备连接过。启动服务并把设备 OTA 地址指向本机后，设备会出现在这里。"}
+                    {revokedDevices.length > 0 ? (
+                      "当前没有已允许或待允许的设备；已撤销设备收在下方分组。"
+                    ) : (
+                      <>
+                        还没有设备连接过。启动服务并把设备 OTA 地址指向本机后，设备会出现在这里。
+                        {/* 新设备最省事的一步：插线直写 Wi-Fi 与本机地址，不必手填 OTA 地址 */}
+                        {!everConnected && (
+                          <button
+                            type="button"
+                            id="voice-devices-empty-usb-provision"
+                            className="btn btn-primary voice-inline-btn"
+                            style={{ marginLeft: 8 }}
+                            onClick={() => gotoVoiceGroup("devices", "device-usb-provision", "xiaozhi-usb-port-select")}
+                          >
+                            用 USB 一键配网
+                          </button>
+                        )}
+                      </>
+                    )}
                   </td>
                 </tr>
               ) : (

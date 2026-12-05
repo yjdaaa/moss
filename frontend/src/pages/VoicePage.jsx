@@ -28,6 +28,7 @@ import { VoiceMcpCard } from "../components/VoiceMcpCard.jsx";
 import { VoiceEndpointsCard, VoiceToolsCard } from "../components/VoiceEndpointsCard.jsx";
 import { JevSettingsSection } from "../components/JevSettingsSection.jsx";
 import VoiceWakeWordSection from "../components/VoiceWakeWordSection.jsx";
+import { USB_PROVISION_GROUP_ID, useUsbProvisionPlacement } from "../components/voice-builtin/useUsbProvisionPlacement.js";
 import { SaveBar, VOICE_GOTO_EVENT, VoiceDirtyProvider, VoiceGroup, VoiceTabPanel, focusVoiceGroup, gotoVoiceGroup } from "../components/VoiceLayout.jsx";
 import { HOME_APPROVALS, LASER_BENCH, VOICE_FOCUS_EVENT, clearVoiceFocus, peekVoiceFocus, takeVoiceGoto } from "../voiceFocus.js";
 import { MossVoiceTwin } from "../components/MossVoiceTwin.jsx";
@@ -266,6 +267,45 @@ function BuiltinAdvancedSettings(props) {
         </SettingsGroup>
       </div>
     </VoiceGroup>
+  );
+}
+
+/**
+ * 设备标签内容。USB 一键配网写地址是新用户的第一步：还没有设备连过时排在“已连接设备”之后并自动展开，
+ * 有设备连过后排在末尾、默认收起（排位规则与锁定见 `useUsbProvisionPlacement`）。配网卡片只挂载一份，
+ * 用带 key 的数组换位置，React 复用同一个分组，不重新挂载。
+ */
+function DevicesTabContent({ mode, builtin, active }) {
+  const builtinMode = mode === "builtin";
+  const usbFirst = useUsbProvisionPlacement({ active, enabled: builtinMode, status: builtin.status });
+  const items = [];
+  // n69：设备列表与快捷控制（音量只在这里调）、唤醒词、副屏预览、固件都在“设备”标签
+  if (builtinMode) items.push(<BuiltinDevicesPanel key="devices" builtin={builtin} />);
+  const usbGroup = builtinMode ? (
+    <VoiceGroup
+      key="usb"
+      id={USB_PROVISION_GROUP_ID}
+      title="USB 一键配网写地址"
+      summary="插线直写小智 Wi-Fi、本机地址与设备密钥（免手机热点）"
+      lazy
+    >
+      <XiaozhiUsbProvisionCard serviceStatus={builtin.status} onSetStatus={builtin.setStatus} />
+    </VoiceGroup>
+  ) : null;
+  if (usbFirst) items.push(usbGroup);
+  items.push(<VoiceWakeWordSection key="wake" mode={mode} active={active} />);
+  if (builtinMode) items.push(<BuiltinScreenPreview key="screen" builtin={builtin} />);
+  // n67（2026-11-07）：独立安全窗口取消，固件升级直接在这里；每台推送前仍逐台确认
+  items.push(
+    <VoiceGroup key="firmware" id="device-firmware" title="固件升级（进阶）" summary="导入自己编译的固件；推送在“已连接设备”每台的操作里逐台确认" lazy>
+      <VoiceFirmwareCard active={active} mode={mode} />
+    </VoiceGroup>,
+  );
+  if (!usbFirst && usbGroup) items.push(usbGroup);
+  return (
+    <div className="voice-stack" id="voice-devices-panel">
+      {items}
+    </div>
   );
 }
 
@@ -842,29 +882,7 @@ export function VoicePage({
           </VoiceTabPanel>
 
           <VoiceTabPanel tab="devices" active={activeTab === "devices"}>
-            <div className="voice-stack" id="voice-devices-panel">
-              {/* n69：设备列表与快捷控制（音量只在这里调）、唤醒词、副屏预览、固件都在“设备”标签 */}
-              {mode === "builtin" && <BuiltinDevicesPanel builtin={builtin} />}
-              <VoiceWakeWordSection mode={mode} active={activeTab === "devices"} />
-              {mode === "builtin" && <BuiltinScreenPreview builtin={builtin} />}
-              {/* n67（2026-11-07）：独立安全窗口取消，固件升级直接在这里；每台推送前仍逐台确认 */}
-              <VoiceGroup id="device-firmware" title="固件升级" summary="导入自己编译的固件；推送在“已连接设备”每台的操作里逐台确认" lazy>
-                <VoiceFirmwareCard active={activeTab === "devices"} mode={mode} />
-              </VoiceGroup>
-              {mode === "builtin" && (
-                <VoiceGroup
-                  id="device-usb-provision"
-                  title="USB 一键配网写地址"
-                  summary="插线直写小智 Wi-Fi、本机地址与设备密钥（免手机热点）"
-                  lazy
-                >
-                  <XiaozhiUsbProvisionCard
-                    serviceStatus={builtin.status}
-                    onSetStatus={builtin.setStatus}
-                  />
-                </VoiceGroup>
-              )}
-            </div>
+            <DevicesTabContent mode={mode} builtin={builtin} active={activeTab === "devices"} />
           </VoiceTabPanel>
 
           <VoiceTabPanel tab="features" active={activeTab === "features"}>

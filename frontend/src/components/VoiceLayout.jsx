@@ -66,8 +66,9 @@ export function gotoVoiceGroup(tab, group, target = "") {
   globalThis.dispatchEvent?.(new CustomEvent(VOICE_GOTO_EVENT, { detail: { tab, group, target } }));
 }
 
-export function setVoiceGroupOpen(id, open) {
-  globalThis.dispatchEvent?.(new CustomEvent(VOICE_SET_GROUP_OPEN_EVENT, { detail: { id, open: Boolean(open) } }));
+/** `persist: false` 只改当前展开状态、不写入本机折叠偏好（程序自动展开 / 收起用，不替用户记住）。 */
+export function setVoiceGroupOpen(id, open, { persist = true } = {}) {
+  globalThis.dispatchEvent?.(new CustomEvent(VOICE_SET_GROUP_OPEN_EVENT, { detail: { id, open: Boolean(open), persist } }));
 }
 
 function revealDetails(element) {
@@ -157,7 +158,7 @@ export function VoiceGroup({
       const wantOpen = Boolean(event.detail.open);
       if (!wantOpen && dirtyRef.current) return;
       setOpen(wantOpen);
-      if (persistFold) writeFoldOpen(`voice-${id}`, wantOpen);
+      if (persistFold && event.detail.persist !== false) writeFoldOpen(`voice-${id}`, wantOpen);
     };
     globalThis.addEventListener?.(VOICE_SET_GROUP_OPEN_EVENT, onSetOpen);
     return () => globalThis.removeEventListener?.(VOICE_SET_GROUP_OPEN_EVENT, onSetOpen);

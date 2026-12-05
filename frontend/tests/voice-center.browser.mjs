@@ -2943,6 +2943,69 @@ try {
   await page.reload({ waitUntil: "domcontentloaded" });
   await page.locator("#voice-page-tab-devices[aria-selected=true]").waitFor();
   await page.locator("#voice-group-builtin-devices").waitFor();
+  // 8e2. 2026-12-05：设备标签里 USB 一键配网的排位——没有任何设备连过（含已撤销）时提到第二位并自动展开，连过后回到末尾收起
+  {
+    const usbFoldKey = "moss_ui_fold_voice-device-usb-provision";
+    const usbHeader = page.locator("#voice-group-device-usb-provision > .voice-group-h");
+    const devicesBackup = structuredClone(state.builtin.devices);
+    const deviceGroupIds = () => page.locator("#voice-devices-panel > .voice-group").evaluateAll((els) => els.map((el) => el.id));
+    const reloadDevicesTab = async () => {
+      await page.evaluate((key) => localStorage.removeItem(key), usbFoldKey);
+      await page.reload({ waitUntil: "domcontentloaded" });
+      await page.locator("#voice-page-tab-devices[aria-selected=true]").waitFor();
+      await page.locator("#voice-group-builtin-devices").waitFor();
+    };
+    const lastOrder = ["voice-group-builtin-devices", "voice-group-wake-word", "voice-group-screen-preview", "voice-group-device-firmware", "voice-group-device-usb-provision"];
+    const firstOrder = ["voice-group-builtin-devices", "voice-group-device-usb-provision", "voice-group-wake-word", "voice-group-screen-preview", "voice-group-device-firmware"];
+    assert.equal((await page.locator("#voice-group-device-firmware .voice-group-title").innerText()).trim(), "固件升级（进阶）", "固件升级标题标明进阶");
+
+    // 没有任何设备：USB 组排第二并自动展开（不写入折叠偏好），空态按钮可再次展开并滚到它
+    state.builtin.devices = [];
+    await reloadDevicesTab();
+    await page.locator("#voice-builtin-devices").getByText("还没有设备连接过").waitFor();
+    assert.deepEqual(await deviceGroupIds(), firstOrder, "没有设备连过：USB 一键配网排第二，其余相对顺序不变");
+    assert.equal(await usbHeader.getAttribute("aria-expanded"), "true", "没有设备连过：USB 一键配网自动展开");
+    await page.locator("#xiaozhi-usb-card").waitFor();
+    assert.equal(await page.evaluate((key) => localStorage.getItem(key), usbFoldKey), null, "自动展开不写入折叠偏好");
+    assert.equal(await page.locator("#xiaozhi-usb-card").count(), 1, "配网卡片只挂载一份");
+    await usbHeader.click();
+    assert.equal(await usbHeader.getAttribute("aria-expanded"), "false");
+    await page.locator("#voice-devices-empty-usb-provision").click();
+    await page.waitForFunction(() => document.querySelector("#voice-group-device-usb-provision > .voice-group-h")?.getAttribute("aria-expanded") === "true");
+    await page.locator("#xiaozhi-usb-card").waitFor();
+    await page.waitForFunction(() => {
+      const rect = document.getElementById("voice-group-device-usb-provision")?.getBoundingClientRect();
+      return Boolean(rect) && rect.bottom > 0 && rect.top < window.innerHeight;
+    });
+    // 配网中设备连上：排位锁定，不把正在用的卡片挪走；重新进入设备标签后才回到末尾并收起
+    await page.evaluate((key) => localStorage.removeItem(key), usbFoldKey);
+    state.builtin.devices = structuredClone(devicesBackup);
+    await page.locator("#voice-builtin-devices").getByText("立创实战派小智").waitFor({ timeout: 8000 });
+    assert.deepEqual(await deviceGroupIds(), firstOrder, "配网途中设备连上也不挪动 USB 组");
+    assert.equal(await usbHeader.getAttribute("aria-expanded"), "true", "配网途中不收起");
+    assert.equal(await page.locator("#xiaozhi-usb-card").count(), 1, "配网卡片仍只有一份");
+    await tab("服务").click();
+    await tab("设备").click();
+    await page.waitForFunction(() => document.querySelector("#voice-devices-panel > .voice-group:last-child")?.id === "voice-group-device-usb-provision");
+    assert.deepEqual(await deviceGroupIds(), lastOrder, "重新进入设备标签后回到末尾");
+    await page.waitForFunction(() => document.querySelector("#voice-group-device-usb-provision > .voice-group-h")?.getAttribute("aria-expanded") === "false");
+    assert.equal(await usbHeader.getAttribute("aria-expanded"), "false", "重新进入设备标签后收起");
+
+    // 只有一台已撤销设备也算连过：USB 组在末尾且收起
+    state.builtin.devices = [{ ...structuredClone(devicesBackup[0]), status: "revoked" }];
+    await reloadDevicesTab();
+    await page.locator("#voice-revoked-devices").waitFor();
+    assert.deepEqual(await deviceGroupIds(), lastOrder, "只有已撤销设备：保持 USB 一键配网在末尾");
+    assert.equal(await usbHeader.getAttribute("aria-expanded"), "false", "只有已撤销设备：USB 一键配网收起");
+    assert.equal(await page.locator("#xiaozhi-usb-card").count(), 0, "收起时懒挂载，不渲染配网卡片");
+    assert.equal(await page.locator("#voice-devices-empty-usb-provision").count(), 0, "连过设备后空态不再有配网按钮");
+
+    // 有已允许设备：同样在末尾且收起；恢复现场
+    state.builtin.devices = structuredClone(devicesBackup);
+    await reloadDevicesTab();
+    assert.deepEqual(await deviceGroupIds(), lastOrder, "有设备连过：USB 一键配网在末尾");
+    assert.equal(await usbHeader.getAttribute("aria-expanded"), "false", "有设备连过：USB 一键配网收起");
+  }
   // 8f. n165 一键套用方案卡片：未下载先提示、点一键使用触发下载进度并在下完后自动保存套用、测一下缓存一位小数实测值
   await tab("模型").click();
   await page.locator("#voice-scheme-cards").waitFor();

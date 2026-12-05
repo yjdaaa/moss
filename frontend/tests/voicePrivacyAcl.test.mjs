@@ -95,13 +95,19 @@ test("n67 / n69：唤醒词卡与固件卡都挂在主窗口语音中心“设�
   assert.match(panel, /<VoiceWakeWordCard \/>/);
   assert.match(panel, /active && <VoiceWakeWordCard/, "只在标签打开时挂载，避免后台轮询");
   const page = frontend("src/pages/VoicePage.jsx");
-  const devices = page.split('<VoiceTabPanel tab="devices"')[1].split("</VoiceTabPanel>")[0];
-  assert.match(devices, /<VoiceWakeWordSection mode=\{mode\} active=\{activeTab === "devices"\} \/>/, "唤醒词只在设备标签打开时挂载");
-  assert.match(devices, /<VoiceFirmwareCard active=\{activeTab === "devices"\} mode=\{mode\} \/>/);
+  // 2026-12-05：设备标签内容抽成 DevicesTabContent（USB 配网排位需要 hook）；面板只传“设备标签是否打开”，卡片挂载条件不变
+  assert.match(
+    page.split('<VoiceTabPanel tab="devices"')[1].split("</VoiceTabPanel>")[0],
+    /<DevicesTabContent mode=\{mode\} builtin=\{builtin\} active=\{activeTab === "devices"\} \/>/,
+    "设备标签内容只在设备标签打开时算作 active",
+  );
+  const devices = page.split("function DevicesTabContent")[1].split("\nexport function VoicePage")[0];
+  assert.match(devices, /<VoiceWakeWordSection key="wake" mode=\{mode\} active=\{active\} \/>/, "唤醒词只在设备标签打开时挂载");
+  assert.match(devices, /<VoiceFirmwareCard active=\{active\} mode=\{mode\} \/>/);
   assert.match(devices, /lazy>/, "固件卡收起时不挂载");
   assert.doesNotMatch(page, /<VoiceTabPanel tab="wake"/, "“唤醒词与音量”标签已并入设备标签");
   // n69 音量去重：扬声器音量只在“已连接设备”的快捷控制里调，仍走主窗口设备即时请求 set_volume
-  assert.match(devices, /<BuiltinDevicesPanel builtin=\{builtin\} \/>/);
+  assert.match(devices, /<BuiltinDevicesPanel key="devices" builtin=\{builtin\} \/>/);
   // 2026-11-13 拆分：BuiltinDevicesPanel 实现搬到 voice-builtin/，VoiceBuiltinCard.jsx 只做转导出
   assert.match(frontend("src/components/VoiceBuiltinCard.jsx"), /export \{ BuiltinDevicesPanel \} from "\.\/voice-builtin\/BuiltinDevicesPanel\.jsx"/);
   const builtinCard = frontend("src/components/voice-builtin/BuiltinDevicesPanel.jsx");
