@@ -29,7 +29,7 @@ use crate::{
     },
     managed_python::{self, DownloadMirrors},
     onejev,
-    resumable_download::{downloaded_bytes, fetch_resumable},
+    resumable_download::{downloaded_bytes, fetch_resumable, fetch_resumable_adaptive},
 };
 
 const GIB: u64 = 1 << 30;
@@ -47,6 +47,11 @@ const HF_ASSETS_REPO: &str = "XXXXRT/GPT-SoVITS-Pretrained";
 const HF_ASSETS_REVISION: &str = "0c47645e02a7bc3688d7b263b0042c81e3cd82cd";
 const MODELSCOPE_ASSETS: &str =
     "https://www.modelscope.cn/models/XXXXRT/GPT-SoVITS-Pretrained/resolve/master";
+/// v5 预训练权重在 ModelScope 上的固定提交镜像源（落盘前仍强制校验原厂大小与 SHA-256）。
+const MODELSCOPE_V5_MIRRORS: [&str; 2] = [
+    "https://www.modelscope.cn/models/YinLai/yinlai-gptsovits-v5/resolve/d27db9896f08f50d99946342801e9d431fcc8921",
+    "https://www.modelscope.cn/models/drz8848/GPT-SoVITS-v5-Pretrained/resolve/c1fbcaa2c17892ebeb08540b2c1d5f9f75b293bf",
+];
 
 /// 国内网络下换用的 PyPI / PyTorch 镜像前缀（路径结构与官方一致；轮子的 SHA-256 仍由 `uv.lock` 固定）。
 const PYPI_FILES: &str = "https://files.pythonhosted.org/packages/";
@@ -85,7 +90,7 @@ pub enum GptSovitsVariant {
     /// v2ProPlus：默认，权重约 2 GB，参考录音可不带原话，CPU 可用。
     #[serde(rename = "gpt_sovits")]
     V2ProPlus,
-    /// v5：音色更像、48 kHz，参考录音必须 3～10 秒并带原话，权重只在 Hugging Face。
+    /// v5：音色更像、48 kHz，参考录音必须 3～10 秒并带原话。
     #[serde(rename = "gpt_sovits_v5")]
     V5,
 }
@@ -166,8 +171,8 @@ impl Backend {
 enum Host {
     /// `lj1995/GPT-SoVITS` 的 `pretrained_models/<rel>`，ModelScope 的 `XXXXRT/GPT-SoVITS-Pretrained` 有同名同哈希文件。
     Pretrained,
-    /// 只在 Hugging Face（v5 权重在 ModelScope 上没有）。
-    PretrainedHfOnly,
+    /// `lj1995/GPT-SoVITS` 的 v5 权重，ModelScope 固定提交镜像仓库提供同名同哈希文件。
+    PretrainedV5,
     /// `XXXXRT/GPT-SoVITS-Pretrained` 仓库根目录的压缩包。
     AssetArchive,
     /// `XXXXRT/GPT-SoVITS-Pretrained` 的 `pretrained_models/<rel>`。
@@ -280,13 +285,13 @@ const V5_WEIGHTS: &[Weight] = &[
         "gsv-v5-pretrained/s2Gv5turbo.pth",
         766_406_144,
         "287b32a06b7d486f5303ec520468b0728fb01aac8b0f5d86fd5455c9a1d3e022",
-        Host::PretrainedHfOnly,
+        Host::PretrainedV5,
     ),
     weight(
         "gsv-v5-pretrained/vocoder.pth",
         57_761_163,
         "b7543c83222aa2105bb4efb56845086bc5f2eeba61243d723ffa062052b3221f",
-        Host::PretrainedHfOnly,
+        Host::PretrainedV5,
     ),
 ];
 
@@ -328,7 +333,7 @@ fn weight_urls(weight: &Weight, mirrors: &DownloadMirrors) -> Vec<String> {
     let mut hf = Vec::new();
     for endpoint in mirrors.hf_endpoints() {
         hf.push(match weight.host {
-            Host::Pretrained | Host::PretrainedHfOnly => format!(
+            Host::Pretrained | Host::PretrainedV5 => format!(
                 "{endpoint}/{HF_PRETRAINED_REPO}/resolve/{HF_PRETRAINED_REVISION}/{}",
                 weight.rel
             ),
@@ -342,26 +347,24 @@ fn weight_urls(weight: &Weight, mirrors: &DownloadMirrors) -> Vec<String> {
             ),
         });
     }
-    let modelscope = match weight.host {
-        Host::Pretrained | Host::AssetPretrained => Some(format!(
+    let modelscope: Vec<String> = match weight.host {
+        Host::Pretrained | Host::AssetPretrained => vec![format!(
             "{MODELSCOPE_ASSETS}/pretrained_models/{}",
             weight.rel
-        )),
-        Host::AssetArchive => Some(format!("{MODELSCOPE_ASSETS}/{}", weight.rel)),
-        Host::PretrainedHfOnly => None,
+        )],
+        Host::AssetArchive => vec![format!("{MODELSCOPE_ASSETS}/{}", weight.rel)],
+        Host::PretrainedV5 => MODELSCOPE_V5_MIRRORS
+            .iter()
+            .map(|base| format!("{base}/{}", weight.rel))
+            .collect(),
     };
     let mut urls = Vec::new();
-    match modelscope {
-        // 国内网络：ModelScope 在前（同名同哈希），再 hf-mirror 与官方
-        Some(url) if mirrors.prefer_domestic() => {
-            urls.push(url);
-            urls.extend(hf);
-        }
-        Some(url) => {
-            urls.extend(hf);
-            urls.push(url);
-        }
-        None => urls.extend(hf),
+    if mirrors.prefer_domestic() {
+        urls.extend(modelscope);
+        urls.extend(hf);
+    } else {
+        urls.extend(hf);
+        urls.extend(modelscope);
     }
     urls
 }
@@ -895,6 +898,110 @@ fn sync_env_with(
     })
 }
 
+fn is_uv_network_error(error: &str, output: &str) -> bool {
+    let err_trimmed = error.trim();
+    if err_trimmed == "已取消"
+        || err_trimmed == "命令超时"
+        || err_trimmed.starts_with("无法运行 ")
+        || err_trimmed.starts_with("等待进程失败")
+        || err_trimmed.starts_with("写入依赖锁失败")
+    {
+        return false;
+    }
+    let combined = format!("{error}\n{output}").to_ascii_lowercase();
+    const NON_NETWORK_MARKERS: &[&str] = &[
+        "hash mismatch",
+        "hashes do not match",
+        "no space left",
+        "not enough space",
+        "disk full",
+        "os error 28",
+        "os error 112",
+        "permission denied",
+        "read-only file system",
+        "the build backend returned an error",
+    ];
+    if NON_NETWORK_MARKERS.iter().any(|m| combined.contains(m)) {
+        return false;
+    }
+    const NETWORK_MARKERS: &[&str] = &[
+        "failed to fetch",
+        "failed to download",
+        "request failed",
+        "are you offline",
+        "could not connect",
+        "error sending request",
+        "error decoding response body",
+        "broken pipe",
+        "unexpected eof",
+        "connection refused",
+        "connection reset",
+        "connection aborted",
+        "network is unreachable",
+        "no route to host",
+        "host is unreachable",
+        "timed out",
+        "timeout",
+        "dns error",
+        "failed to lookup address",
+        "name or service not known",
+        "nodename nor servname",
+        "temporary failure in name resolution",
+        "no such host",
+        "tls",
+        "ssl",
+        "certificate",
+        "handshake",
+        "http status server error",
+        "500 internal server error",
+        "502 bad gateway",
+        "503 service unavailable",
+        "504 gateway timeout",
+        "429 too many requests",
+    ];
+    NETWORK_MARKERS.iter().any(|m| combined.contains(m))
+}
+
+fn sync_uv_with_fallback(
+    prefer_domestic: bool,
+    cancel: &AtomicBool,
+    mut run_sync: impl FnMut(&str, Option<&str>) -> Result<(), (String, bool)>,
+) -> Result<(), String> {
+    let outcome = if prefer_domestic {
+        // 配了国内镜像：先走镜像，镜像缺文件或不通时再用官方锁
+        let mirrored = mirrored_lock(UV_LOCK);
+        match run_sync(&mirrored, Some(PYPI_SIMPLE_MIRROR)) {
+            Ok(()) => Ok(()),
+            Err((error, _)) if cancel.load(Ordering::Acquire) => Err(error),
+            Err((mirror_err, _)) => run_sync(UV_LOCK, None).map_err(|(official_err, _)| {
+                if cancel.load(Ordering::Acquire) {
+                    official_err
+                } else {
+                    format!("国内镜像失败（{mirror_err}）；回退官方源亦失败（{official_err}）")
+                }
+            }),
+        }
+    } else {
+        // 未显式配镜像时：仅在官方源发生网络类错误时回退国内 PyPI / PyTorch 镜像锁
+        match run_sync(UV_LOCK, None) {
+            Ok(()) => Ok(()),
+            Err((error, _)) if cancel.load(Ordering::Acquire) => Err(error),
+            Err((official_err, true)) => {
+                let mirrored = mirrored_lock(UV_LOCK);
+                run_sync(&mirrored, Some(PYPI_SIMPLE_MIRROR)).map_err(|(mirror_err, _)| {
+                    if cancel.load(Ordering::Acquire) {
+                        mirror_err
+                    } else {
+                        format!("官方源失败（{official_err}）；回退国内镜像亦失败（{mirror_err}）")
+                    }
+                })
+            }
+            Err((official_err, false)) => Err(official_err),
+        }
+    };
+    outcome.map_err(|detail| format!("准备 GPT-SoVITS 的 Python 依赖失败：{detail}"))
+}
+
 fn sync_env(
     root: &Path,
     backend: Backend,
@@ -912,11 +1019,10 @@ fn sync_env(
         around_swap,
         &|staging, backend, mirrors, cancel, line| {
             let python = managed_python::python(root, "3.11", mirrors, cancel, line)?;
-            let domestic = mirrors.prefer_domestic();
-            let run_sync = |lock: &str, build_index: Option<&str>, line: &mut dyn FnMut(&str)| {
+            sync_uv_with_fallback(mirrors.prefer_domestic(), cancel, |lock, build_index| {
                 fs::write(staging.join("uv.lock"), lock)
-                    .map_err(|e| format!("写入依赖锁失败：{e}"))?;
-                let mut sync = managed_python::uv(root, mirrors, cancel)?;
+                    .map_err(|e| (format!("写入依赖锁失败：{e}"), false))?;
+                let mut sync = managed_python::uv(root, mirrors, cancel).map_err(|e| (e, false))?;
                 sync.current_dir(staging)
                     .env("UV_PROJECT_ENVIRONMENT", ".venv")
                     .args([
@@ -932,19 +1038,22 @@ fn sync_env(
                     // 纯 Python 源码包（jieba、distance）的构建依赖 setuptools 从这个索引取
                     sync.env("UV_DEFAULT_INDEX", index);
                 }
-                run_python_command(sync, cancel, Some(Duration::from_secs(7200)), line)
-                    .map_err(|e| format!("准备 GPT-SoVITS 的 Python 依赖失败：{e}"))
-            };
-            if domestic {
-                // 配了国内镜像：先走镜像，镜像缺文件或不通时再用官方锁
-                match run_sync(&mirrored_lock(UV_LOCK), Some(PYPI_SIMPLE_MIRROR), line) {
+                let mut captured = String::new();
+                let mut sink = |text: &str| {
+                    if captured.len() < 16 * 1024 {
+                        captured.push_str(text);
+                        captured.push('\n');
+                    }
+                    line(text);
+                };
+                match run_python_command(sync, cancel, Some(Duration::from_secs(7200)), &mut sink) {
                     Ok(_) => Ok(()),
-                    Err(error) if cancel.load(Ordering::Acquire) => Err(error),
-                    Err(_) => run_sync(UV_LOCK, None, line).map(|_| ()),
+                    Err(raw) => {
+                        let is_net = is_uv_network_error(&raw, &captured);
+                        Err((raw, is_net))
+                    }
                 }
-            } else {
-                run_sync(UV_LOCK, None, line).map(|_| ())
-            }
+            })
         },
     )
 }
@@ -1032,7 +1141,7 @@ fn download_weights(
                 if weight_ready(root, weight) {
                     continue;
                 }
-                fetch_resumable(
+                fetch_resumable_adaptive(
                     &weight_urls(weight, mirrors),
                     weight.sha256,
                     weight.size,
@@ -1627,8 +1736,8 @@ mod tests {
             install_bytes(GptSovitsVariant::V2ProPlus, Backend::Cuda)
                 > install_bytes(GptSovitsVariant::V2ProPlus, Backend::Cpu)
         );
-        // v5 权重只在 Hugging Face
-        assert!(V5_WEIGHTS.iter().all(|w| w.host == Host::PretrainedHfOnly));
+        // v5 权重具备独立的固定提交 ModelScope 镜像候选源
+        assert!(V5_WEIGHTS.iter().all(|w| w.host == Host::PretrainedV5));
     }
 
     #[test]
@@ -1654,13 +1763,27 @@ mod tests {
         assert!(domestic[0].starts_with("https://www.modelscope.cn/models/XXXXRT/"));
         assert!(domestic[0].ends_with("/pretrained_models/fast_langdetect/lid.176.bin"));
         assert!(domestic[1].starts_with("https://hf-mirror.com/"));
-        // v5 权重没有 ModelScope 来源
-        let v5 = weight_urls(
+        let v5_plain = weight_urls(&V5_WEIGHTS[0], &DownloadMirrors::from_setting(None));
+        assert_eq!(v5_plain.len(), 4);
+        assert!(v5_plain[0].starts_with("https://huggingface.co/lj1995/GPT-SoVITS/resolve/8f88"));
+        assert!(v5_plain[2].starts_with(
+            "https://www.modelscope.cn/models/YinLai/yinlai-gptsovits-v5/resolve/d27db989"
+        ));
+        assert!(v5_plain[3].starts_with(
+            "https://www.modelscope.cn/models/drz8848/GPT-SoVITS-v5-Pretrained/resolve/c1fbcaa2"
+        ));
+        let v5_domestic = weight_urls(
             &V5_WEIGHTS[0],
             &DownloadMirrors::from_setting(Some("https://hf-mirror.com")),
         );
-        assert_eq!(v5.len(), 2);
-        assert!(v5[0].starts_with("https://hf-mirror.com/lj1995/GPT-SoVITS/resolve/8f88"));
+        assert_eq!(v5_domestic.len(), 4);
+        assert!(v5_domestic[0].starts_with(
+            "https://www.modelscope.cn/models/YinLai/yinlai-gptsovits-v5/resolve/d27db989"
+        ));
+        assert!(v5_domestic[1].starts_with(
+            "https://www.modelscope.cn/models/drz8848/GPT-SoVITS-v5-Pretrained/resolve/c1fbcaa2"
+        ));
+        assert!(v5_domestic[2].starts_with("https://hf-mirror.com/lj1995/GPT-SoVITS/resolve/8f88"));
         let archive = weight_urls(
             &SHARED_WEIGHTS[8],
             &DownloadMirrors::from_setting(Some("mirror")),
@@ -2192,5 +2315,92 @@ mod tests {
             );
         }
         assert!(script.contains("!= \"/tts\""));
+    }
+
+    #[test]
+    fn uv_sync_falls_back_to_domestic_mirror_only_on_network_errors_and_keeps_both_reasons() {
+        // 1. 网络类错误（含最后一行是 help: 提示、前文输出含 Failed to fetch）才返回 true
+        assert!(is_uv_network_error(
+            "╰─▶ client error (Connect): operation timed out",
+            "× Failed to download `torch==2.7.1`\n├─▶ Request failed after 3 retries"
+        ));
+        assert!(is_uv_network_error(
+            "help: Consider enabling network access",
+            "× Failed to download distributions\n├─▶ Failed to fetch: `https://pypi.org/simple/setuptools/`"
+        ));
+        assert!(is_uv_network_error(
+            "HTTP status server error (502 Bad Gateway) for url (https://pypi.org/simple/)",
+            ""
+        ));
+        assert!(is_uv_network_error("tls handshake eof", ""));
+
+        // 构建错误、磁盘空间不足、进程级超时、哈希校验不符、取消均不得误判为网络错误
+        assert!(!is_uv_network_error(
+            "SyntaxError: invalid syntax",
+            "× Failed to build `jieba==0.42.1`\n╰─▶ The build backend returned an error"
+        ));
+        assert!(!is_uv_network_error(
+            "No space left on device (os error 28)",
+            "× Failed to download and build `torch==2.7.1`"
+        ));
+        assert!(!is_uv_network_error("命令超时", "Downloading torch..."));
+        assert!(!is_uv_network_error(
+            "Hash mismatch for `torch==2.7.1`",
+            "× Failed to download `torch==2.7.1`"
+        ));
+        assert!(!is_uv_network_error("已取消", ""));
+
+        let cancel = AtomicBool::new(false);
+
+        // 2. 未选镜像时，非网络错误（构建失败 / 磁盘满 / 命令超时）只跑官方源，不触碰国内镜像
+        for non_net in [
+            "The build backend returned an error",
+            "No space left on device (os error 28)",
+            "命令超时",
+        ] {
+            let mut calls = Vec::new();
+            let err = sync_uv_with_fallback(false, &cancel, |lock, index| {
+                calls.push((lock.contains(PYPI_FILES_MIRROR), index.map(str::to_owned)));
+                Err((non_net.to_owned(), is_uv_network_error(non_net, "")))
+            })
+            .unwrap_err();
+            assert_eq!(
+                calls,
+                vec![(false, None)],
+                "非网络错误不应回退国内镜像: {non_net}"
+            );
+            assert!(err.contains(non_net), "{err}");
+        }
+
+        // 3. 未选镜像且官方源报网络错误时，自动回退国内镜像锁 + 清华构建索引
+        let mut net_calls = Vec::new();
+        sync_uv_with_fallback(false, &cancel, |lock, index| {
+            let mirrored = lock.contains(PYPI_FILES_MIRROR);
+            net_calls.push((mirrored, index.map(str::to_owned)));
+            if !mirrored {
+                Err(("Connection reset by peer".into(), true))
+            } else {
+                Ok(())
+            }
+        })
+        .unwrap();
+        assert_eq!(
+            net_calls,
+            vec![(false, None), (true, Some(PYPI_SIMPLE_MIRROR.to_owned()))]
+        );
+
+        // 4. 官方网络错误且回退国内镜像也失败时，错误信息同时保留双方原因
+        let both_err = sync_uv_with_fallback(false, &cancel, |lock, _| {
+            if !lock.contains(PYPI_FILES_MIRROR) {
+                Err(("pypi.org 连接超时".into(), true))
+            } else {
+                Err(("镜像返回 HTTP 503".into(), true))
+            }
+        })
+        .unwrap_err();
+        assert!(
+            both_err.contains("pypi.org 连接超时") && both_err.contains("镜像返回 HTTP 503"),
+            "回退失败时应同时保留官方与镜像原因：{both_err}"
+        );
     }
 }
