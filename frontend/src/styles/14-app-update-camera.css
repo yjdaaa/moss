@@ -36,10 +36,14 @@
   display: flex;
   flex-direction: column;
   gap: 14px;
-  padding: 18px 22px 32px;
-  max-width: 1440px;
-  margin: 0 auto;
-  width: 100%;
+}
+.camera-empty-action {
+  margin-top: 10px;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 11px !important;
+  font-size: 12px !important;
 }
 .camera-jump-voice {
   display: inline-flex;
@@ -220,6 +224,16 @@
   color: var(--ob-ink-2);
   cursor: pointer;
   transition: background 0.14s, color 0.14s, border-color 0.14s;
+}
+.camera-icon-btn.camera-tool-chip {
+  width: auto;
+  padding: 0 9px;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 600;
 }
 .camera-icon-btn:hover:not(:disabled) {
   background: var(--ob-raise-2);

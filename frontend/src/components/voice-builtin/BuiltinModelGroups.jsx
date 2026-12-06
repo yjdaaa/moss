@@ -623,7 +623,7 @@ export function BuiltinModelGroups({ builtin }) {
           {views.map(({ key, label, hint, view }) => {
             const badge = mixSourceBadge(key, view);
             return (
-              <label
+              <div
                 className="voice-mix-field"
                 key={key}
                 id={`voice-builtin-mix-${key}`}
@@ -632,7 +632,9 @@ export function BuiltinModelGroups({ builtin }) {
               >
                 <span className="voice-mix-field-head">
                   <span className="voice-mix-field-title">
-                    <b>{label}</b>
+                    <label className="voice-mix-label-text" htmlFor={`voice-builtin-mix-select-${key}`}>
+                      <b>{label}</b>
+                    </label>
                     <span className={`voice-mix-badge voice-mix-badge--${badge.tone}`}>{badge.text}</span>
                   </span>
                   {key !== "vad" && (
@@ -677,7 +679,7 @@ export function BuiltinModelGroups({ builtin }) {
                     {pipeline.results[key].running ? "测试中…" : `${pipeline.results[key].skipped ? "—" : pipeline.results[key].ok ? "✓" : "✗"} ${pipeline.results[key].detail}`}
                   </span>
                 )}
-              </label>
+              </div>
             );
           })}
         </div>

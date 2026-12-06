@@ -281,7 +281,7 @@ export function XiaozhiUsbProvisionCard({ serviceStatus, onSetStatus }) {
       otaTouchedRef.current = true;
       setInspectData(res);
       setDraft(createDraftFromInspect(res, serviceStatusRef.current));
-      setNoticeText("已读取小智板子 NVS 配置，按原生配网结构展开（原 Wi-Fi 密码不回显）。");
+      setNoticeText("已读取小智板子当前配置，按原生配网结构展开（原 Wi-Fi 密码不回显）。");
     } catch (error) {
       if (!mountedRef.current || requestSeqRef.current !== seq) return;
       setNoticeText("");
@@ -301,7 +301,7 @@ export function XiaozhiUsbProvisionCard({ serviceStatus, onSetStatus }) {
     if (!recognizedXiaozhi) {
       setPendingWrite(null);
       setNoticeText("");
-      setErrText("该设备分区表与 NVS 中未检出小智固件特征，已阻止写入以防误刷其他开发板。");
+      setErrText("该设备分区表与配置区中未检出小智固件特征，已阻止写入以防误刷其他开发板。");
       return;
     }
     const validationError = validateUsbProvisionDraft(draft);

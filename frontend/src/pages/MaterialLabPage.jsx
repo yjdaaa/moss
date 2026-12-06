@@ -918,10 +918,10 @@ export function MaterialLabPage({
           已连接电脑 MOSS：材料只能查看和用于加工，修改请在电脑上进行。
         </div>
       )}
-      {/* 工具条：页面标题已在顶栏；存储文件路径放悬停提示，不占工具条宽度 */}
+      {/* 工具条：页面标题已在顶栏；展示当前库内材料数量，文件路径放悬停提示 */}
       <div className="ob-toolbar">
         <div className="ob-toolbar-info" title={sourcePath ? `材料库文件：${sourcePath}` : undefined}>
-          <span>材料库 · 校准矩阵</span>
+          <span>共 {Object.keys(materials).length} 种材料{selectedMaterial ? ` · 当前：${selectedMaterial}` : ""}</span>
         </div>
 
         <div className="lab-row">
@@ -1029,7 +1029,7 @@ export function MaterialLabPage({
 
         {/* Right Column: Calibration Grid Matrix */}
         <div className="hud-card ob-card lab-row-4" id="lab-matrix-card">
-          <FoldHeader id="lab-matrix" title="校准矩阵" n={3} />
+          <FoldHeader id="lab-matrix" title="校准矩阵" />
           <LabMatrixSettings
             selectedMaterial={selectedMaterial}
             selectedThickness={selectedThickness}
@@ -1084,7 +1084,12 @@ export function MaterialLabPage({
           />
 
           <div className="lab-action-bar">
-            <button type="button" className="btn btn-ghost" onClick={handleGenerateMatrix} disabled={matrixBusy || isMatrixRunning || !selectedMaterial}>
+            <button
+              type="button"
+              className={`btn ${!matrixId || matrixStale ? "btn-hud-primary" : "btn-ghost"}`}
+              onClick={handleGenerateMatrix}
+              disabled={matrixBusy || isMatrixRunning || !selectedMaterial}
+            >
               <Grid size={13} className="lab-icon" />
               {matrixId && matrixStale ? "重新生成矩阵" : "生成矩阵"}
             </button>
@@ -1102,7 +1107,7 @@ export function MaterialLabPage({
             )}
             <button
               type="button"
-              className="btn btn-primary"
+              className={`btn ${matrixId && !matrixStale && !isMatrixRunning ? "btn-hud-fire" : "btn-ghost"}`}
               onClick={handleSendMatrix}
               disabled={matrixBusy || isMatrixRunning || !matrixId || matrixStale}
             >

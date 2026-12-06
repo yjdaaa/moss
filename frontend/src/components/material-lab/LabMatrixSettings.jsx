@@ -97,7 +97,7 @@ export function LabMatrixSettings({
 
           {(matrixXAxis === "speed" || matrixYAxis === "speed") && (
             <div>
-              <label className="lab-label-3">速度区间 (Min-Max)</label>
+              <label className="lab-label-3">速度区间 (mm/min)</label>
               <div className="lab-row-10">
                 <input
                   type="number"

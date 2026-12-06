@@ -1173,3 +1173,40 @@ test("builtinStatusPoll: throws, error payloads, or missing devices/sessions bac
   assert.equal(shouldFetchBuiltinStatus(poll, T0 + 122_000, 2500), false);
   assert.equal(shouldFetchBuiltinStatus(poll, T0 + 124_000, 2500), true);
 });
+
+test("F5: state.seen remembers job source target so unknown cards and notifications use /draw or /material-lab from the start", () => {
+  // 1. 创作画板任务（包含经过对位/反馈派生的 wf-* 编号，通过 drawWorkflowId 或 job.target 识别）
+  const views = [
+    jobView({ job_id: "draw-wf-1", workflow_id: "draw-wf-1", state: "running", lines_sent: 5, total_lines: 20 }),
+    jobView({ job_id: "wf-reg-9", workflow_id: "wf-reg-9", state: "running", lines_sent: 3, total_lines: 10 }),
+    jobView({ job_id: "cal-101", workflow_id: "cal-101", state: "running", lines_sent: 2, total_lines: 8 }),
+  ];
+  const mapped = alertJobsFromViews(views, { drawWorkflowId: "wf-reg-9" });
+  assert.deepEqual(mapped.map((item) => item.target), [TARGETS.draw, TARGETS.draw, TARGETS.materialLab]);
+
+  // 2. 运行中记入 state.seen 后，转入“状态未知”（不带 workflow_id、不带 target）时立即使用原来源目标，通知也是同一目标
+  for (const [running, uncertain, expectedTarget] of [
+    [mapped[0], { jobId: "draw-wf-1", workflowId: "", framing: false, unknown: true }, TARGETS.draw],
+    [mapped[1], { jobId: "wf-reg-9", workflowId: "", framing: false, unknown: true }, TARGETS.draw],
+    [mapped[2], { jobId: "cal-101", workflowId: "", framing: false, unknown: true }, TARGETS.materialLab],
+  ]) {
+    const r = runner();
+    r.feed({ jobs: [running] }, T0);
+    assert.deepEqual(r.memory.jobs.seen[running.jobId].target, expectedTarget);
+
+    r.feed({ jobs: [uncertain] }, T0 + 1000);
+    assert.equal(r.stack.items[0].title, "雕刻任务状态未知");
+    assert.deepEqual(r.stack.items[0].target, expectedTarget, `${running.jobId} 未知卡首发即指向正确页面`);
+    assert.equal(r.notifications.length, 1);
+    assert.deepEqual(r.notifications[0].target, expectedTarget, `${running.jobId} 系统通知首发即指向正确页面`);
+
+    // 即使只读查询返回 running / missing（真断线未知，不改口径），目标仍保持原页面，不会退回工作台
+    r.feed({ outcomes: [{ workflowId: running.jobId, outcome: "running" }] }, T0 + 2000);
+    assert.deepEqual(r.stack.items[0].target, expectedTarget);
+
+    // 查到 cancelled 时原地改文案，目标仍保持原页面
+    r.feed({ outcomes: [{ workflowId: running.jobId, outcome: "stopped", kind: "cancelled" }] }, T0 + 3000);
+    assert.equal(r.stack.items[0].title, "雕刻被急停或取消");
+    assert.deepEqual(r.stack.items[0].target, expectedTarget);
+  }
+});

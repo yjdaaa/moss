@@ -294,7 +294,19 @@ export function BuiltinDevicesPanel({ builtin }) {
               </span>
             ) : (
               <>
-                <b>{view.title}</b>
+                <span className="voice-device-name-row">
+                  <b>{view.title}</b>
+                  <button
+                    type="button"
+                    className="voice-device-rename-btn"
+                    disabled={Boolean(busy)}
+                    onClick={() => setEditing({ id: device.device_id, name: device.name || "" })}
+                    title="修改设备备注名"
+                    aria-label="修改名称"
+                  >
+                    <Pencil size={12} aria-hidden="true" />
+                  </button>
+                </span>
                 {device.name && <div className="voice-muted mono">{device.device_id}</div>}
                 {online && (
                   <div className="voice-ok">
@@ -356,9 +368,6 @@ export function BuiltinDevicesPanel({ builtin }) {
                   <Trash2 size={13} /> 移除
                 </button>
               )}
-              <button type="button" className="btn btn-ghost" disabled={Boolean(busy)} onClick={() => setEditing({ id: device.device_id, name: device.name || "" })} title="修改名称">
-                <Pencil size={13} />
-              </button>
               <button
                 type="button"
                 className="btn btn-ghost"
@@ -385,7 +394,7 @@ export function BuiltinDevicesPanel({ builtin }) {
           </td>
         </tr>
         {(expanded === device.device_id || (pushOpen === device.device_id && device.status === "allowed")) && (
-          <tr>
+          <tr className="voice-device-drawer-row">
             <td colSpan={5}>
               <div className="voice-device-drawer">
                 {expanded === device.device_id && device.status === "allowed" && hasAnyControl && (
@@ -435,14 +444,16 @@ export function BuiltinDevicesPanel({ builtin }) {
                               }}
                               aria-label="设备音量"
                             />
-                            <button
-                              type="button"
-                              className="btn btn-ghost"
-                              disabled={deviceBusy || !online || !controls.canVolume || (knownVol !== null && volVal === knownVol)}
-                              onClick={() => sendDeviceControl(device, "set_volume", { volume: volVal }, `音量已设为 ${volVal}%`)}
-                            >
-                              应用
-                            </button>
+                            {(knownVol === null || volVal !== knownVol) && (
+                              <button
+                                type="button"
+                                className="btn btn-ghost"
+                                disabled={deviceBusy || !online || !controls.canVolume}
+                                onClick={() => sendDeviceControl(device, "set_volume", { volume: volVal }, `音量已设为 ${volVal}%`)}
+                              >
+                                应用
+                              </button>
+                            )}
                             <button
                               type="button"
                               className="btn btn-ghost"
@@ -488,14 +499,16 @@ export function BuiltinDevicesPanel({ builtin }) {
                               }}
                               aria-label="设备屏幕亮度"
                             />
-                            <button
-                              type="button"
-                              className="btn btn-ghost"
-                              disabled={deviceBusy || !online || !controls.canBrightness || (knownBri !== null && briVal === knownBri)}
-                              onClick={() => sendDeviceControl(device, "set_brightness", { brightness: briVal }, `屏幕亮度已设为 ${briVal}%`)}
-                            >
-                              应用
-                            </button>
+                            {(knownBri === null || briVal !== knownBri) && (
+                              <button
+                                type="button"
+                                className="btn btn-ghost"
+                                disabled={deviceBusy || !online || !controls.canBrightness}
+                                onClick={() => sendDeviceControl(device, "set_brightness", { brightness: briVal }, `屏幕亮度已设为 ${briVal}%`)}
+                              >
+                                应用
+                              </button>
+                            )}
                           </div>
                         </div>
                       )}

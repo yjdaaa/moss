@@ -3,6 +3,7 @@ import { DEFAULT_READ_TIMEOUT_MS, getJson, postJson } from "./api/client.js";
 import { createNotifier } from "./alertNotifier.js";
 import { readVoiceSignals, subscribeAlertSignals } from "./alertSignals.js";
 import {
+  TARGETS,
   alertJobsFromViews,
   applyEvents,
   armFadeTimers,
@@ -31,6 +32,7 @@ import {
   windowInFront,
 } from "./alertsState.js";
 import { jobsView } from "./jobProgressState.js";
+import { DRAW_LAST_PREVIEW_KEY } from "./drawScenePersist.js";
 import { VOICE_BUILTIN_STATUS_EVENT, voiceApi } from "./voiceApi.js";
 
 // 全局醒目提示的数据汇集（融合技术书 r89）。只读：不发任何写请求，也不替用户做任何决定。
@@ -52,19 +54,37 @@ const PUSH_FIRMWARE_MS = 30_000;
 const STATUS_FRESH_MS = 2_500;
 const WATCH_MS = { models: 3 * 60_000, firmware: 2 * 60_000, wake: 2 * 60_000 };
 
+function readDrawPreviewWorkflowId() {
+  try {
+    const raw = globalThis.localStorage?.getItem(DRAW_LAST_PREVIEW_KEY);
+    const parsed = raw ? JSON.parse(raw) : null;
+    return typeof parsed?.workflowId === "string" ? parsed.workflowId.trim() : "";
+  } catch {
+    return "";
+  }
+}
+
 /** 窗口不可见时是否还要为系统通知补一轮请求（「桌面通知」开着，且发送方真能发）。 */
 function hiddenPollingOn(notifier) {
   return shouldPollWhileHidden({ hidden: document.hidden, notifyEnabled: readDesktopNotify(), notifierKind: notifier?.kind });
 }
 
 async function lookupWorkflowOutcome(workflowId) {
+  let isCalibration = false;
   let res = await postJson("/api/workflow", { action: "status", workflow_id: workflowId }, { timeoutMs: DEFAULT_READ_TIMEOUT_MS });
   if (!(res?.ok && res?.data?.success)) {
     // 材料标定矩阵的任务编号不是 workflow
+    isCalibration = true;
     res = await postJson("/api/material-lab/status", { calibration_id: workflowId }, { timeoutMs: DEFAULT_READ_TIMEOUT_MS });
   }
   if (!(res?.ok && res?.data?.success)) return { workflowId, outcome: "missing" };
-  return { workflowId, ...classifyWorkflowOutcome(res.data.result) };
+  const result = res.data.result;
+  const target = isCalibration
+    ? TARGETS.materialLab
+    : result?.draw_lab || result?.source_type === "draw"
+      ? TARGETS.draw
+      : TARGETS.workbench;
+  return { workflowId, target, ...classifyWorkflowOutcome(result) };
 }
 
 /**
@@ -164,7 +184,7 @@ export function useAlerts({ voiceEnabled = false, approvalSig = null, jobViews =
       if (info.active_job_count !== 0 || Object.keys(memory.jobs.seen).length > 0) {
         const jobs = await getJson("/api/jobs/stop-targets", { timeoutMs: DEFAULT_READ_TIMEOUT_MS });
         if (aliveRef.current && jobs?.ok && jobs?.data?.success && Array.isArray(jobs.data.result?.jobs)) {
-          process({ jobs: alertJobsFromViews(jobsView(jobs.data.result)) });
+          process({ jobs: alertJobsFromViews(jobsView(jobs.data.result), { drawWorkflowId: readDrawPreviewWorkflowId() }) });
         }
       }
       if (run?.mode === "builtin") {
@@ -276,7 +296,7 @@ export function useAlerts({ voiceEnabled = false, approvalSig = null, jobViews =
   }, [approvalSig, process]);
 
   useEffect(() => {
-    process({ jobs: alertJobsFromViews(jobViews) });
+    process({ jobs: alertJobsFromViews(jobViews, { drawWorkflowId: readDrawPreviewWorkflowId() }) });
   }, [jobViews, process]);
 
   useEffect(() => {

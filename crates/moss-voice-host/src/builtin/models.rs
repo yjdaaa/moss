@@ -1939,6 +1939,7 @@ impl BuiltinVoice {
     }
 
     fn sync_running_clone_caches(&self, rewarm_fixed_phrases: bool) {
+        self.evict_unused_warm_clone(false);
         if !rewarm_fixed_phrases
             && let Ok(fb_guard) = self.fallback_tts.lock()
             && let Some(fb) = fb_guard.as_ref()

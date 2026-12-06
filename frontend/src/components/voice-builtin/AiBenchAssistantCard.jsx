@@ -2,7 +2,7 @@ import React, { useEffect, useRef, useState } from "react";
 import { Check, Copy, OctagonX, X } from "lucide-react";
 import { showAlert, showConfirm } from "../../appDialog.js";
 import { voiceApi } from "../../voiceApi.js";
-import { VoiceGroup, gotoVoiceGroup } from "../VoiceLayout.jsx";
+import { VoiceGroup, gotoVoiceGroup, setVoiceGroupOpen } from "../VoiceLayout.jsx";
 import { LaserBenchSection } from "../LaserBenchSection.jsx";
 import { DRY_RUN_DEFAULT_MAX_FEED, formatLaserBenchStatusLine } from "../../laserBenchPrompt.js";
 import {
@@ -64,6 +64,12 @@ export function AiBenchAssistantCard({
     : `激光雕刻机测试 · ${laserStatusLine}`;
 
   const groupTone = (showVoice && hasBenchWindow) || dryRunStatus?.enabled ? "warn" : undefined;
+  const benchOrDryRunActive = Boolean((showVoice && hasBenchWindow) || dryRunStatus?.enabled);
+  useEffect(() => {
+    if (benchOrDryRunActive) {
+      setVoiceGroupOpen("ai-bench-hub", true, { persist: false });
+    }
+  }, [benchOrDryRunActive]);
 
   const copyPrompt = async (kind = "analyze_issues") => {
     const options = { issueNote };
@@ -136,7 +142,8 @@ export function AiBenchAssistantCard({
       title="AI 联调与测试"
       summary={summary}
       tone={groupTone}
-      defaultOpen
+      persistFold={false}
+      defaultOpen={Boolean((showVoice && hasBenchWindow) || dryRunStatus?.enabled)}
     >
       <div className="voice-stack" id="voice-ai-bench-card">
         {showVoice && (

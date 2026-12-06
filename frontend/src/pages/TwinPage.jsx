@@ -1132,10 +1132,12 @@ export function TwinPage({ onNavigate, connectionStatus, setConnectionStatus, on
           <section className="hud-card ob-card twin-side-card">
             <FoldHeader id="twin-source" title="刀路源与任务同步" />
             <div className="twin-card-body">
-              <div className="twin-source-current">
-                <span className="twin-field-label">当前挂载刀路</span>
-                <div className="twin-source-value">{gcodeSourceLabel}</div>
-              </div>
+              {!selectedWorkflowId && !String(gcodeSourceLabel || "").startsWith("内置演示刀路") ? (
+                <div className="twin-source-current">
+                  <span className="twin-field-label">当前本地文件</span>
+                  <div className="twin-source-value">{gcodeSourceLabel}</div>
+                </div>
+              ) : null}
 
               <div className="twin-row-actions">
                 <select
@@ -1223,17 +1225,6 @@ export function TwinPage({ onNavigate, connectionStatus, setConnectionStatus, on
                 </p>
 
                 <div className="twin-pins-box twin-layout-group">
-                  <div className="twin-telemetry-head twin-layout-group-head">
-                    <span className="twin-field-label">
-                      材料外框尺寸与台面起点
-                    </span>
-                    <span className="ob-pill ob-pill--info">
-                      <span>
-                        {workspace.material.autoSize ? "1:1 同步 G-code" : "自定义外框"} · 起点 ({workspace.offsetX}, {workspace.offsetY})
-                      </span>
-                    </span>
-                  </div>
-
                   <div className="twin-row-actions twin-layout-group-actions">
                   <button
                     type="button"
@@ -1689,13 +1680,7 @@ export function TwinPage({ onNavigate, connectionStatus, setConnectionStatus, on
                     aria-label="Y 轴可调行程 (mm)"
                   />
                 </label>
-                <div className="twin-metric-box">
-                  <span>当前有效工作区</span>
-                  <b>
-                    {workspace.xTravelMm} × {workspace.yTravelMm} mm
-                  </b>
-                </div>
-                <div className="twin-metric-box" id="twin-limits-source">
+                <div className="twin-metric-box twin-metric-box--wide" id="twin-limits-source">
                   <span>行程来源</span>
                   <b>{limitsSourceLabel}</b>
                 </div>

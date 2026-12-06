@@ -530,7 +530,25 @@ test("B1/B2/B4/B5/B6/B7/B8：界面组件 SSR 渲染与状态交互契约全覆�
     assert.match(homeSrc, /hud-tool-jump-icon/, "创意画板按钮保留内联外跳箭头提示");
 
     // 6. 2026-11-26 校准矩阵网格响应式按钮、按钮基类补齐与后台隐藏标签轮询门禁
-    const { LabMatrixGrid } = await server.ssrLoadModule("/src/components/material-lab/LabMatrixGrid.jsx");
+    const { LabMatrixGrid, matrixStatusLabel } = await server.ssrLoadModule("/src/components/material-lab/LabMatrixGrid.jsx");
+    assert.equal(matrixStatusLabel("cancelled"), "已取消", "F3：cancelled 仅显示已取消，不宣称硬件已停止");
+    assert.equal(matrixStatusLabel("canceled"), "已取消");
+    assert.equal(matrixStatusLabel("failed"), "未完成 / 失败", "F3：failed 显示未完成 / 失败");
+    assert.equal(matrixStatusLabel("unknown"), "状态未知");
+    const cancelledMatrixHtml = renderToStaticMarkup(
+      React.createElement(LabMatrixGrid, {
+        matrixPreview: { material: "椴木", thickness_mm: 3, columns: 1, cells: [{ id: "A1", power: 200, speed: 1200, passes: 1 }] },
+        matrixCols: 1,
+        readOnly: false,
+        selectedMaterial: "椴木",
+        selectedThickness: "3",
+        selectedCellNum: null,
+        handleSaveBestCell: () => {},
+        matrixSendState: { status: "cancelled", lines_sent: 10, total_lines: 30 },
+      }),
+    );
+    assert.match(cancelledMatrixHtml, /发送状态：已取消 · 10\/30 行/);
+    assert.doesNotMatch(cancelledMatrixHtml, /发送状态：已停止/);
     const gridHtml = renderToStaticMarkup(
       React.createElement(LabMatrixGrid, {
         matrixPreview: {
@@ -983,6 +1001,17 @@ test("B1/B2/B4/B5/B6/B7/B8：界面组件 SSR 渲染与状态交互契约全覆�
       }),
     );
     assert.match(unknownSendHtml, /id="draw-cancel-job-btn"[\s\S]*?取消任务/, "请求结果未知（HTTP 0 / 轮询失联）时保留取消任务按钮");
+    assert.match(unknownSendHtml, /状态未知，请到设备旁确认/, "F6：jobStatusUnknown 时进度头显示状态未知提示");
+    assert.doesNotMatch(unknownSendHtml, /正在流式下发刀路/, "F6：状态未知时不得声称正在流式下发刀路");
+
+    const explicitUnknownSendHtml = renderToStaticMarkup(
+      React.createElement(DrawSendCard, {
+        ...baseSendProps,
+        result: { result: { status: "unknown" } },
+      }),
+    );
+    assert.match(explicitUnknownSendHtml, /状态未知，请到设备旁确认/, "F6：status=unknown 时显示状态未知提示");
+    assert.doesNotMatch(explicitUnknownSendHtml, /正在流式下发刀路/);
 
     const dirtyParamsHtml = renderToStaticMarkup(
       React.createElement(LabParamsPanel, {
@@ -1244,5 +1273,78 @@ test("B1/B2/B4/B5/B6/B7/B8：界面组件 SSR 渲染与状态交互契约全覆�
         && sendMatrixFn.indexOf("if (matrixStaleRef.current || matrixIdRef.current !== matrixId)") > sendMatrixFn.indexOf("await showConfirm("),
       "标定矩阵发送在确认弹窗返回后必须重查 matrixStaleRef",
     );
+
+    // 13. F4 / F7：焦点陷阱不抢模态外输入控件、切到发送浮层聚焦容器本身（tabIndex=-1）、设置页关闭安全提示折叠外常驻
+    const {
+      isExternalTextEntry,
+      resolveModalInitialFocus,
+      resolveModalCleanupFocus,
+    } = await server.ssrLoadModule("/src/components/useModalFocusTrap.js");
+    const closeBtn = { id: "dismiss", focus: () => {} };
+    const modalDialog = {
+      contains: (el) => el === closeBtn,
+      querySelector: () => closeBtn,
+    };
+    const extInput = { tagName: "INPUT", type: "text", disabled: false, readOnly: false, focus: () => {} };
+    const extTextarea = { tagName: "TEXTAREA", disabled: false, readOnly: false, focus: () => {} };
+    const extCheckbox = { tagName: "INPUT", type: "checkbox", disabled: false, focus: () => {} };
+    assert.equal(isExternalTextEntry(extInput, modalDialog), true);
+    assert.equal(isExternalTextEntry(extTextarea, modalDialog), true);
+    assert.equal(isExternalTextEntry(extCheckbox, modalDialog), false, "复选框不算正在打字的文本框");
+    assert.equal(
+      resolveModalInitialFocus({ dialogEl: modalDialog, activeElement: extInput, preserveInputFocus: true }),
+      null,
+      "preserveInputFocus=true 且用户在模态外文本框输入时不抢焦点",
+    );
+    assert.equal(
+      resolveModalInitialFocus({ dialogEl: modalDialog, activeElement: extCheckbox, preserveInputFocus: true }),
+      closeBtn,
+      "焦点不在模态外输入控件时正常聚焦首个可聚焦元素",
+    );
+
+    const cancelSendBtn = { id: "send-cancel", focus: () => {} };
+    const attrs = new Map();
+    const sendOverlayEl = {
+      id: "send-overlay",
+      classList: { contains: (cls) => cls === "send-overlay" },
+      contains: (el) => el === cancelSendBtn,
+      querySelector: () => cancelSendBtn,
+      getAttribute: (name) => (attrs.has(name) ? attrs.get(name) : null),
+      setAttribute: (name, val) => attrs.set(name, String(val)),
+      focus: () => {},
+    };
+    const cleanupTarget = resolveModalCleanupFocus({
+      topModal: sendOverlayEl,
+      previousFocus: extInput,
+      activeElement: {},
+    });
+    assert.equal(cleanupTarget, sendOverlayEl, "转入 SendOverlay 时聚焦浮层容器本身而非取消按钮");
+    assert.equal(attrs.get("tabindex"), "-1", "SendOverlay 容器自动补齐 tabindex=-1");
+
+    const { SettingsModal } = await server.ssrLoadModule("/src/components/SettingsModal.jsx");
+    const prevTauri = globalThis.window;
+    Object.defineProperty(globalThis, "window", {
+      configurable: true,
+      value: {
+        __TAURI__: { core: { invoke: async () => ({}) } },
+        location: { protocol: "http:", hostname: "127.0.0.1", port: "9666" },
+      },
+    });
+    try {
+      const desktopSettingsHtml = renderToStaticMarkup(
+        React.createElement(SettingsModal, { visible: true, onClose: () => {} }),
+      );
+      const closeFoldIdx = desktopSettingsHtml.indexOf("窗口关闭行为");
+      const safetyNoteIdx = desktopSettingsHtml.indexOf('id="settings-close-safety-note"');
+      const topPillsIdx = desktopSettingsHtml.indexOf('id="settings-top-pills-section"');
+      assert.ok(closeFoldIdx > 0 && safetyNoteIdx > closeFoldIdx && topPillsIdx > safetyNoteIdx);
+      const between = desktopSettingsHtml.slice(closeFoldIdx, safetyNoteIdx);
+      const closeFoldCloseDivs = (between.match(/<\/div>/g) || []).length;
+      const closeFoldOpenDivs = (between.match(/<div\b/g) || []).length;
+      assert.ok(closeFoldCloseDivs > closeFoldOpenDivs, "F7：完全退出的硬件急停安全提示须位于关闭行为 .ob-fold 容器外部");
+    } finally {
+      if (prevTauri !== undefined) Object.defineProperty(globalThis, "window", { configurable: true, value: prevTauri });
+      else delete globalThis.window;
+    }
   });
 });

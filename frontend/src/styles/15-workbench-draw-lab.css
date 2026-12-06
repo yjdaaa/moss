@@ -141,9 +141,40 @@ button.conn-pill:hover {
 }
 
 /* 2026-11-16 填充与走刀设置（对齐 LightBurn）：工作台文字与画板矢量模式共用 */
-.fill-options { margin-top: 10px; border: 1px solid var(--ob-line, rgba(127, 127, 127, 0.25)); border-radius: 8px; padding: 6px 10px; }
-.fill-options > summary { cursor: pointer; display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; font-size: 12px; font-weight: 600; color: var(--ob-ink-2); }
+.fill-options { margin-top: 10px; border: 1px solid var(--ob-line, rgba(127, 127, 127, 0.25)); border-radius: 8px; padding: 6px 10px; transition: border-color 0.15s ease; }
+.fill-options:hover { border-color: var(--ob-line-2, rgba(255, 255, 255, 0.2)); }
+.fill-options > summary {
+  cursor: pointer;
+  list-style: none;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ob-ink-2);
+  user-select: none;
+  transition: color 0.15s ease;
+}
+.fill-options > summary::-webkit-details-marker { display: none; }
+.fill-options > summary::after {
+  content: "";
+  width: 14px;
+  height: 14px;
+  margin-left: auto;
+  flex: none;
+  background: currentColor;
+  opacity: 0.72;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.3' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E") center / contain no-repeat;
+  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.3' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E") center / contain no-repeat;
+  transition: transform 0.2s var(--ob-ease, ease), opacity 0.15s ease;
+}
+.fill-options > summary:hover { color: var(--ob-ink); }
+.fill-options > summary:hover::after { opacity: 1; }
+.fill-options[open] > summary::after { transform: rotate(180deg); }
 .fill-options-summary { font-weight: 400; font-size: 11px; opacity: 0.8; min-width: 0; overflow-wrap: anywhere; }
+#wb-image-advanced > .wb-params-grid,
+.wb-recent-body { margin-top: 8px; }
 .fill-options-body { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin-top: 8px; }
 .fill-options-body label { display: flex; flex-direction: column; gap: 4px; font-size: 11px; color: var(--ob-ink-2); min-width: 0; }
 .fill-options-body label.checkbox-row { flex-direction: row; align-items: center; gap: 6px; grid-column: 1 / -1; }
@@ -196,6 +227,52 @@ button.conn-pill:hover {
 /* 2026-11-17（r49）创作画板“预览与发送”重新布局：主操作并排、一条提示、深色底刀路预览、一行次要操作 */
 .draw-send-card .draw-send-primary { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
 .draw-send-card .draw-send-primary > button { justify-content: center; min-width: 0; }
+.draw-send-progress {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid var(--ob-line);
+}
+.draw-send-progress-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--ob-ink-2);
+}
+.draw-send-progress-head .mono {
+  font-family: var(--ob-mono);
+  color: var(--ob-ink);
+}
+.draw-send-progress-track {
+  height: 6px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.08);
+  overflow: hidden;
+}
+.draw-send-progress-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #34d399, var(--ob-accent));
+  transition: width 0.25s ease;
+}
+.draw-send-progress-fill.is-indeterminate {
+  opacity: 0.78;
+}
+.draw-send-status {
+  padding: 6px 10px;
+  border-radius: 8px;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--ob-ink-2);
+  background: rgba(255, 255, 255, 0.025);
+  border: 1px solid var(--ob-line);
+  overflow-wrap: anywhere;
+}
 .draw-send-notice { padding: 7px 10px; border-radius: 8px; font-size: 12px; line-height: 1.45; overflow-wrap: anywhere; }
 .draw-send-notice.is-warn { color: var(--ob-amber, #fbbf24); background: var(--ob-amber-bg, rgba(245, 158, 11, 0.12)); border: 1px solid var(--ob-amber-bd, rgba(245, 158, 11, 0.38)); }
 .draw-send-origin { font-size: 12px; font-weight: 600; color: #fbbf24; line-height: 1.45; }
@@ -474,6 +551,39 @@ button.conn-pill:hover {
 .wb-params-grid.wb-text-params-grid {
   grid-template-columns: minmax(64px, 0.72fr) minmax(0, 1.16fr) minmax(0, 1.12fr);
 }
+.wb-params-grid.wb-border-params-grid {
+  grid-template-columns: minmax(116px, 1.15fr) minmax(0, 1fr) minmax(0, 1fr);
+}
+.wb-origin-note {
+  margin-top: 4px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: #fbbf24;
+  line-height: 1.45;
+}
+.wb-meta-note {
+  margin-top: 4px;
+  font-size: 11.5px;
+  color: var(--ob-ink-2);
+  line-height: 1.45;
+}
+.wb-poll-safety-alert {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  margin-bottom: 8px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--ob-red-2);
+  background: var(--ob-red-bg);
+  border: 1px solid rgba(255, 59, 92, 0.42);
+}
+.wb-poll-safety-alert > svg {
+  flex: none;
+  margin-top: 2px;
+}
 
 /* 6. 材料实验室首次标定向导：并排合法双按钮头部（展开按钮 + 独立稍后/收起按钮），步骤三按钮同行排列 */
 .lab-wizard-head {
@@ -709,10 +819,14 @@ button.conn-pill:hover {
 .fill-options > summary.twin-layout-fold-summary {
   display: flex;
   align-items: center;
-  justify-content: space-between;
   gap: 8px;
 }
+.fill-options > summary.twin-layout-fold-summary::after,
+.wb-recent-tasks > summary::after {
+  margin-left: 0;
+}
 .twin-layout-fold-meta {
+  margin-left: auto;
   font-family: var(--ob-mono);
   font-size: 11px;
   color: var(--ob-ink-3);
@@ -1078,8 +1192,18 @@ button.conn-pill:hover {
 
 /* 2026-11-26 工作台矢量文字：多行输入（最多 3 行）与外框 / 铭牌行 */
 .wb-text-area.wb-text-area { display: block; resize: vertical; min-height: 42px; max-height: 120px; line-height: 1.45; white-space: pre-wrap; }
-#wb-text-border-row .wb-check-inline { display: flex; flex-direction: column; justify-content: flex-end; gap: 6px; }
-#wb-text-border-row .wb-check-inline input { width: 18px; height: 18px; margin: 0 0 9px; accent-color: var(--gold); }
+#wb-text-border-row .wb-check-inline {
+  display: inline-flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 6px;
+  min-height: 34px;
+  align-self: end;
+  font-size: 12px;
+  color: var(--ob-ink);
+  cursor: pointer;
+}
+#wb-text-border-row .wb-check-inline input { width: 16px; height: 16px; margin: 0; accent-color: var(--ob-accent); }
 
 /* 2026-11-26 工作台「最近任务」：折叠行，展开后一行下拉 + 回填按钮 */
 .wb-recent-tasks > summary { display: flex; align-items: center; gap: 6px; }

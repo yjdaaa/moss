@@ -273,6 +273,26 @@ class BindHostAndAudioPathGuardTests(unittest.TestCase):
             with self.assertRaises(PermissionError):
                 bridge.resolve_ref_audio("../prompt.wav", auto_ref, auto_root)
 
+    def test_configure_runtime_caches_sets_headless_mpl_and_jieba_dir(self) -> None:
+        import os
+
+        with tempfile.TemporaryDirectory() as tmp:
+            cache_root = Path(tmp) / "cache"
+            fake_jieba = types.ModuleType("jieba")
+            fake_jieba.dt = types.SimpleNamespace(initialized=False, tmp_dir=None)  # type: ignore[attr-defined]
+            with mock.patch.dict(
+                "os.environ",
+                {"MPLBACKEND": "", "MPLCONFIGDIR": "", "MOSS_JIEBA_CACHE_DIR": ""},
+                clear=False,
+            ), mock.patch.dict(sys.modules, {"jieba": fake_jieba}):
+                os.environ.pop("MPLBACKEND", None)
+                bridge.configure_runtime_caches(cache_root)
+                self.assertEqual(os.environ.get("MPLBACKEND"), "Agg")
+                self.assertEqual(Path(os.environ["MPLCONFIGDIR"]), cache_root / "mpl")
+                self.assertTrue((cache_root / "mpl").is_dir())
+                self.assertEqual(Path(fake_jieba.dt.tmp_dir), cache_root / "jieba")
+                self.assertTrue((cache_root / "jieba").is_dir())
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

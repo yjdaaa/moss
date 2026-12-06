@@ -16,6 +16,7 @@ import {
 import { createPollRunner } from "../pollGuard.js";
 import { offerDrawReference } from "../drawReference.js";
 import { voiceApi } from "../voiceApi.js";
+import { requestVoiceGoto } from "../voiceFocus.js";
 import { formatBytes, voiceErrorText } from "../voiceState.js";
 import {
   CAMERA_AUTO_GAP_MS,
@@ -432,13 +433,13 @@ export function CameraPage({ onNavigate }) {
   );
   const disabledHint =
     frameMeta?.has_camera_tool === false
-      ? "该设备固件未上报摄像头工具（self.camera.take_photo）"
+      ? "该设备固件不支持拍照功能"
       : activeDevice?.disabledReason || "";
 
   // 2026-11-07 布局改版：去掉与顶栏重复的大标题和使用说明；左侧设备卡，右侧画面卡；
   // 抓拍 / 连续刷新放在画面上方工具条，镜像 / 旋转 / 清空收成图标按钮，画面信息叠在画面角上
   return (
-    <div className="camera-page" id="camera-page">
+    <div className="ob-page camera-page" id="camera-page">
       {!view.running && builtinStatus && (
         <section className="camera-banner ob-card" role="status" id="camera-stopped-banner">
           <div className="camera-banner-text">
@@ -464,7 +465,14 @@ export function CameraPage({ onNavigate }) {
             <span>有 {view.pendingCount} 台新的小智设备在等你允许，允许后才能看它的摄像头。</span>
           </div>
           {onNavigate && (
-            <button type="button" className="btn btn-ghost" onClick={() => onNavigate("/voice")}>
+            <button
+              type="button"
+              className="btn btn-ghost"
+              onClick={() => {
+                requestVoiceGoto({ tab: "devices", group: "builtin-devices" });
+                onNavigate("/voice");
+              }}
+            >
               去允许设备
             </button>
           )}
@@ -480,7 +488,20 @@ export function CameraPage({ onNavigate }) {
           {view.devices.length === 0 ? (
             <div className="camera-empty-devices" id="camera-no-devices">
               <p>还没有已允许的小智设备。</p>
-              <small>把小智固件的 OTA 地址指向本机语音中心后开机，再到「语音中心 → 设备」点一次允许。</small>
+              <small>插上 USB 线在「语音中心 → 设备」一键配网并指向本机，开机后点一次允许即可。</small>
+              {onNavigate && (
+                <button
+                  type="button"
+                  className="btn btn-ghost camera-empty-action"
+                  onClick={() => {
+                    requestVoiceGoto({ tab: "devices", group: "device-usb-provision" });
+                    onNavigate("/voice");
+                  }}
+                >
+                  <span>去 USB 一键配网</span>
+                  <ArrowUpRight size={13} aria-hidden="true" />
+                </button>
+              )}
             </div>
           ) : (
             <div className="camera-device-list" role="listbox" aria-label="已允许的小智设备">
@@ -601,7 +622,7 @@ export function CameraPage({ onNavigate }) {
               {onNavigate && (
                 <button
                   type="button"
-                  className="camera-icon-btn"
+                  className="camera-icon-btn camera-tool-chip"
                   id="camera-to-draw-btn"
                   aria-label="设为画板参考底图"
                   title="设为创作画板的参考底图（只作摆位参考、不参与雕刻；照片未与激光平台标定，开刻前用“走边框”核对）"
@@ -616,7 +637,8 @@ export function CameraPage({ onNavigate }) {
                     onNavigate("/draw");
                   }}
                 >
-                  <ImagePlus size={15} aria-hidden="true" />
+                  <ImagePlus size={14} aria-hidden="true" />
+                  <span>垫入画板</span>
                 </button>
               )}
               <button
@@ -633,7 +655,7 @@ export function CameraPage({ onNavigate }) {
             </div>
           </div>
 
-          {disabledHint && (
+          {disabledHint && Boolean(frame?.data_url) && view.running && (
             <p className="camera-hint camera-hint--warn" id="camera-disabled-reason">
               {disabledHint}
             </p>
@@ -674,20 +696,24 @@ export function CameraPage({ onNavigate }) {
                 </span>
               </div>
             )}
-            <div className="camera-overlay camera-overlay--top">
-              <span className={`ob-pill ${TONE_CLASS[sourceBadge.tone] || TONE_CLASS.off}`} id="camera-source-pill">
-                {sourceBadge.label}
-              </span>
-              {autoRefresh && (
-                <span
-                  className="ob-pill ob-pill--ok"
-                  id="camera-live-pill"
-                  title="小智固件只有拍照没有视频流：连续刷新是一张接一张抓拍，帧率取决于小智拍照和上传的速度"
-                >
-                  连续刷新中{fpsView ? ` · ${fpsView.text}` : ""}
-                </span>
-              )}
-            </div>
+            {(frame || autoRefresh) && (
+              <div className="camera-overlay camera-overlay--top">
+                {frame ? (
+                  <span className={`ob-pill ${TONE_CLASS[sourceBadge.tone] || TONE_CLASS.off}`} id="camera-source-pill">
+                    {sourceBadge.label}
+                  </span>
+                ) : <span />}
+                {autoRefresh && (
+                  <span
+                    className="ob-pill ob-pill--ok"
+                    id="camera-live-pill"
+                    title="小智固件只有拍照没有视频流：连续刷新是一张接一张抓拍，帧率取决于小智拍照和上传的速度"
+                  >
+                    连续刷新中{fpsView ? ` · ${fpsView.text}` : ""}
+                  </span>
+                )}
+              </div>
+            )}
             {frame && (
               <div className="camera-overlay camera-overlay--bottom">
                 <span className="camera-meta-chip" id="camera-resolution">

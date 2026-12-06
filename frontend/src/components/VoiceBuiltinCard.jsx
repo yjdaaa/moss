@@ -1,10 +1,11 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import { ChevronDown } from "lucide-react";
 import VoiceContextCard from "./VoiceContextCard.jsx";
 import VoicePluginsCard from "./VoicePluginsCard.jsx";
 import VoiceSpeakerCard from "./VoiceSpeakerCard.jsx";
 import VoiceHomeCard from "./VoiceHomeCard.jsx";
 import VoiceHomeApprovalCard from "./VoiceHomeApprovalCard.jsx";
+import { VoiceDirtyProvider, useVoiceDirty } from "./VoiceLayout.jsx";
 import { HOME_APPROVALS, VOICE_FOCUS_EVENT, clearVoiceFocus, peekVoiceFocus } from "../voiceFocus.js";
 
 // 内置语音服务（内置语音技术书 NV1 起）。设备连到 MOSS 本身，不需要外部服务端。
@@ -34,10 +35,33 @@ const PRIVATE_TASKS = [
   { key: "speaker", title: "声纹识别（实验）", description: "只提示可能是谁在说话，不授权任何动作" },
 ];
 
+function PrivateItemDirtyScope({ itemKey, onDirtyChange, children }) {
+  const [subMap, setSubMap] = useState({});
+  const report = useCallback((id, tab) => {
+    setSubMap((prev) => {
+      if (tab) return prev[id] === tab ? prev : { ...prev, [id]: tab };
+      if (!(id in prev)) return prev;
+      const next = { ...prev };
+      delete next[id];
+      return next;
+    });
+  }, []);
+  const isDirty = Object.keys(subMap).length > 0;
+  useVoiceDirty(isDirty);
+  useEffect(() => {
+    onDirtyChange?.(itemKey, isDirty);
+  }, [itemKey, isDirty, onDirtyChange]);
+  return <VoiceDirtyProvider report={report}>{children}</VoiceDirtyProvider>;
+}
+
 export function PrivateSettingsEntry({ status, active = true }) {
   const [opened, setOpened] = useState(() => new Set());
   const [openKeys, setOpenKeys] = useState(() => new Set());
   const [advanced, setAdvanced] = useState(() => new Set());
+  const [dirtyMap, setDirtyMap] = useState({});
+  const handleSubDirty = useCallback((key, isDirty) => {
+    setDirtyMap((prev) => (Boolean(prev[key]) === Boolean(isDirty) ? prev : { ...prev, [key]: Boolean(isDirty) }));
+  }, []);
   const [homeApprovalsOpen, setHomeApprovalsOpen] = useState(false);
   const expand = (key) => setOpened((old) => (old.has(key) ? old : new Set([...old, key])));
   const expandAdvanced = (key) => setAdvanced((old) => (old.has(key) ? old : new Set([...old, key])));
@@ -92,29 +116,32 @@ export function PrivateSettingsEntry({ status, active = true }) {
             <summary>
               <ChevronDown className="voice-private-item-arrow" size={15} aria-hidden="true" />
               <strong>{title}</strong>
+              {dirtyMap[key] && <span className="ob-pill ob-pill--warn voice-dirty">未保存</span>}
               <small>{description}</small>
             </summary>
             <div className="voice-private-item-body">
-              {key === "memory" && opened.has("memory") && <VoiceContextCard status={status} />}
-              {key === "plugins" && opened.has("plugins") && <VoicePluginsCard active={active && openKeys.has("plugins")} status={status} />}
-              {key === "speaker" && opened.has("speaker") && <VoiceSpeakerCard active={active && openKeys.has("speaker")} />}
-              {key === "home" && opened.has("home") && (
-                <>
-                  <VoiceHomeCard active={active && openKeys.has("home")} />
-                  <details className="voice-private-more" id="voice-private-home-approvals"
-                    ref={homeApprovalsRef}
-                    onToggle={(event) => {
-                      const isOpen = Boolean(event.currentTarget.open);
-                      if (isOpen) expandAdvanced("home");
-                      setHomeApprovalsOpen(isOpen);
-                    }}>
-                    <summary>家居审批</summary>
-                    {advanced.has("home") && (
-                      <VoiceHomeApprovalCard active={active && openKeys.has("home") && homeApprovalsOpen} />
-                    )}
-                  </details>
-                </>
-              )}
+              <PrivateItemDirtyScope itemKey={key} onDirtyChange={handleSubDirty}>
+                {key === "memory" && opened.has("memory") && <VoiceContextCard status={status} />}
+                {key === "plugins" && opened.has("plugins") && <VoicePluginsCard active={active && openKeys.has("plugins")} status={status} />}
+                {key === "speaker" && opened.has("speaker") && <VoiceSpeakerCard active={active && openKeys.has("speaker")} />}
+                {key === "home" && opened.has("home") && (
+                  <>
+                    <VoiceHomeCard active={active && openKeys.has("home")} />
+                    <details className="voice-private-more" id="voice-private-home-approvals"
+                      ref={homeApprovalsRef}
+                      onToggle={(event) => {
+                        const isOpen = Boolean(event.currentTarget.open);
+                        if (isOpen) expandAdvanced("home");
+                        setHomeApprovalsOpen(isOpen);
+                      }}>
+                      <summary>家居审批</summary>
+                      {advanced.has("home") && (
+                        <VoiceHomeApprovalCard active={active && openKeys.has("home") && homeApprovalsOpen} />
+                      )}
+                    </details>
+                  </>
+                )}
+              </PrivateItemDirtyScope>
             </div>
           </details>
         ))}

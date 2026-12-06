@@ -67,9 +67,14 @@ export function WorkbenchMonitorCard({
   handleExportGcode,
   handleCancelJob,
   handleEStop,
+  pollSafetyNotice = "",
 }) {
   const previewWarnings = workbenchPreviewWarnings(currentWorkflow);
   const sendWarnings = workbenchSendWarnings(sendProgress, currentWorkflow);
+  const showStreamingProgress = Boolean(
+    (sendProgress && sendProgress.total > 0)
+    || ["running", "sending", "preparing", "awaiting_completion", "completed", "cancelled", "failed"].includes(overlayStatus),
+  );
   const [overrideBusy, setOverrideBusy] = useState("");
   // N1（2026-11-27，技术书 r73）：实时调参必须走正在运行任务的原通道，与急停同口径，绝不随连接表单改动发到别的设备
   const liveOverrideTarget = resolveLiveOverrideTarget({ sendProgress, activeJobs, currentWorkflow });
@@ -166,10 +171,10 @@ export function WorkbenchMonitorCard({
                 <Cpu size={28} className="wb-icon-2" />
               </div>
               <div className="wb-box-10">
-                加工监视舱就绪
+                等待生成刀路预览
               </div>
               <div className="wb-box-11">
-                请在左侧设定参数后点击【计算加工轨迹】
+                选好左侧内容与材料后，点下方「计算加工轨迹」预览刀路
               </div>
             </div>
           )}
@@ -219,7 +224,7 @@ export function WorkbenchMonitorCard({
             </div>
           )}
           {actualParamsText(currentWorkflow) && (
-            <div className="wb-origin-note" id="wb-actual-params">加工参数：{actualParamsText(currentWorkflow)}</div>
+            <div className="wb-meta-note" id="wb-actual-params">加工参数：{actualParamsText(currentWorkflow)}</div>
           )}
           {dimensions?.originNote && (
             <div className="wb-origin-note" id="wb-origin-note">{dimensions.originNote}</div>
@@ -228,13 +233,13 @@ export function WorkbenchMonitorCard({
             <div className="wb-origin-note" id="wb-fit-note">{fitNote}</div>
           )}
           {routeNote && (
-            <div className="wb-origin-note" id="wb-route-note">{routeNote}</div>
+            <div className="wb-meta-note" id="wb-route-note">{routeNote}</div>
           )}
           {fillNote && (
-            <div className="wb-origin-note" id="wb-fill-note">刀路：{fillNote}</div>
+            <div className="wb-meta-note" id="wb-fill-note">刀路：{fillNote}</div>
           )}
           {timeEstimateNote(timeEstimate) && (
-            <div className="wb-origin-note" id="wb-time-note">耗时：{timeEstimateNote(timeEstimate)}</div>
+            <div className="wb-meta-note" id="wb-time-note">耗时：{timeEstimateNote(timeEstimate)}</div>
           )}
           {previewWarnings.length > 0 && (
             <div className="wb-preview-warnings" id="wb-preview-warnings" role="status">
@@ -365,6 +370,13 @@ export function WorkbenchMonitorCard({
             </div>
           )}
 
+          {pollSafetyNotice ? (
+            <div className="wb-poll-safety-alert" id="wb-poll-safety-notice" role="alert">
+              <AlertTriangle size={14} aria-hidden="true" />
+              <span>{pollSafetyNotice}</span>
+            </div>
+          ) : null}
+
           {/* 大号醒目急停安全制动按钮 */}
           <button
             type="button"
@@ -378,6 +390,7 @@ export function WorkbenchMonitorCard({
           </button>
 
           {/* 雕刻下发进度与加工中实时调参 */}
+          {(canLiveOverride || showStreamingProgress || liveOverrideState || sendWarnings.length > 0) && (
           <div className="streaming-progress-group">
             {canLiveOverride && (
               <div className="wb-live-override-bar" id="wb-live-override-bar" role="group" aria-label="加工中实时功率与速度微调">
@@ -449,40 +462,44 @@ export function WorkbenchMonitorCard({
                 </div>
               </div>
             )}
-            <div className="streaming-progress-header">
-              <span>雕刻下发进度</span>
-              <span className="wb-text-6">
-                {sendProgress && sendProgress.total > 0
-                  ? `${Math.min(100, Math.round((sendProgress.sent / sendProgress.total) * 100))}%`
-                  : "0%"}
-              </span>
-            </div>
+            {showStreamingProgress && (
+              <>
+                <div className="streaming-progress-header">
+                  <span>雕刻下发进度</span>
+                  <span className="wb-text-6">
+                    {sendProgress && sendProgress.total > 0
+                      ? `${Math.min(100, Math.round((sendProgress.sent / sendProgress.total) * 100))}%`
+                      : "0%"}
+                  </span>
+                </div>
 
-            <div className="streaming-progress-track">
-              <div
-                className={`streaming-progress-bar ${
-                  overlayStatus === "running" || overlayStatus === "sending" ? "active" : ""
-                }`}
-                style={{
-                  width: `${
-                    sendProgress && sendProgress.total > 0
-                      ? Math.min(100, Math.round((sendProgress.sent / sendProgress.total) * 100))
-                      : 0
-                  }%`,
-                }}
-              />
-            </div>
+                <div className="streaming-progress-track">
+                  <div
+                    className={`streaming-progress-bar ${
+                      overlayStatus === "running" || overlayStatus === "sending" ? "active" : ""
+                    }`}
+                    style={{
+                      width: `${
+                        sendProgress && sendProgress.total > 0
+                          ? Math.min(100, Math.round((sendProgress.sent / sendProgress.total) * 100))
+                          : 0
+                      }%`,
+                    }}
+                  />
+                </div>
 
-            <div className="streaming-progress-footer">
-              <span>
-                {sendProgress && sendProgress.total > 0
-                  ? `${sendProgress.sent.toLocaleString()} / ${sendProgress.total.toLocaleString()} 行`
-                  : "0 / 0 行"}
-              </span>
-              <span id="wb-progress-status">
-                {workbenchStatusLabel(overlayStatus, sendProgress?.phase, Boolean(currentWorkflow?.workflow_id))}
-              </span>
-            </div>
+                <div className="streaming-progress-footer">
+                  <span>
+                    {sendProgress && sendProgress.total > 0
+                      ? `${sendProgress.sent.toLocaleString()} / ${sendProgress.total.toLocaleString()} 行`
+                      : "0 / 0 行"}
+                  </span>
+                  <span id="wb-progress-status">
+                    {workbenchStatusLabel(overlayStatus, sendProgress?.phase, Boolean(currentWorkflow?.workflow_id))}
+                  </span>
+                </div>
+              </>
+            )}
             {liveOverrideState && (
               <div
                 className={`wb-live-override-status${overrideModified ? " is-modified" : ""}`}
@@ -503,6 +520,7 @@ export function WorkbenchMonitorCard({
               </div>
             )}
           </div>
+          )}
         </div>
     </WbCard>
   );

@@ -6,6 +6,7 @@ import { DEFAULT_READ_TIMEOUT_MS, fetchPreviewBlobUrl, getJson, postJson } from 
 import { hasDesktopSession } from "../authSession.js";
 import { showAlert } from "../appDialog.js";
 import { isTopmostModalBackdrop } from "./AppDialog.jsx";
+import { useModalFocusTrap } from "./useModalFocusTrap.js";
 import { onEmergencyStop } from "../estopBus.js";
 import { claimEstopContext, estopTargetFromDescription, stopPageTarget } from "../globalEstop.js";
 import { sendEstopRequest } from "../usePageEstop.js";
@@ -113,6 +114,7 @@ export function ApprovalCenter({
   const dismissedRef = useRef(new Set());
   const targetsSigRef = useRef(null);
   const backdropRef = useRef(null);
+  const dialogRef = useRef(null);
   const backdropPressRef = useRef(false);
   const jobRef = useRef(null);
   jobRef.current = job;
@@ -376,6 +378,7 @@ export function ApprovalCenter({
   );
 
   const approvalOpen = enabled && Boolean(open && shown);
+  useModalFocusTrap({ backdropRef, dialogRef, enabled: approvalOpen, preserveInputFocus: true });
   const dismissApproval = useCallback(() => {
     if (busy || !shown) return;
     if (failure) {
@@ -432,7 +435,7 @@ export function ApprovalCenter({
         backdropPressRef.current = false;
       }}
     >
-      <div className="mat-modal approval-card" role="dialog" aria-modal="true" aria-labelledby="approval-title" id="approval-card">
+      <div ref={dialogRef} className="mat-modal approval-card" role="dialog" aria-modal="true" aria-labelledby="approval-title" id="approval-card">
         <div className="mat-modal-head">
           <h3 id="approval-title" className="approval-title">
             <ShieldAlert size={18} aria-hidden="true" />
@@ -458,7 +461,7 @@ export function ApprovalCenter({
                 <div className="approval-queue">还有 {pending.length - 1} 个请求等待处理</div>
               )}
               <div className="approval-grid">
-                <div className="approval-preview" aria-label="刀路预览">
+                <div className={`approval-preview${details?.previewInvert ? " is-invert" : ""}`} aria-label="刀路预览">
                   {previewUrl ? (
                     <img src={previewUrl} alt="刀路预览" />
                   ) : (
@@ -506,7 +509,9 @@ export function ApprovalCenter({
                   </div>
                 ) : null;
               })()}
-              <p className="approval-summary">{shown.summary}</p>
+              {shown.summary && details?.content && details.content !== shown.summary ? (
+                <p className="approval-summary">{shown.summary}</p>
+              ) : null}
               {approvalWarnings.length > 0 && (
                 <div className="voice-hint" id="approval-risk-warnings" role="note">
                   {`⚠️ 风险提示：${approvalWarnings.join("；")}`}

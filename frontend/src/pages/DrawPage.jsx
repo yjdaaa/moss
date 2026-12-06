@@ -188,8 +188,12 @@ export function DrawPage({
   const drawMode = drawRequestMode(engraveRoute, form.image_strategy);
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState("准备就绪");
+  const [framingNote, setFramingNote] = useState("");
   const [drawSyncWarning, setDrawSyncWarning] = useState("");
   const [workflowId, setWorkflowId] = useState("");
+  useEffect(() => {
+    setFramingNote("");
+  }, [workflowId]);
   const [result, setResult] = useState(null);
   const [jobStatusUnknown, setJobStatusUnknown] = useState(false);
   const [sceneRev, setSceneRev] = useState(() => computeSceneRevision(initialScene?.elements));
@@ -656,7 +660,17 @@ export function DrawPage({
 
   const web = result?.result?.web || {};
   const lab = result?.result?.draw_lab || {};
-  const jobSummary = lab.job_summary || null;
+  const rawJobSummary = lab.job_summary || null;
+  const jobSummary = rawJobSummary
+    ? {
+        ...rawJobSummary,
+        power_scale:
+          rawJobSummary.power_scale
+          ?? result?.result?.artifacts?.actual_params?.power_scale
+          ?? materialLibrary?.power_scale
+          ?? 1000,
+      }
+    : null;
   const canActOnWorkflow = Boolean(workflowId);
   const hostReady = drawTargetReady(form);
   const nextActions = Array.isArray(result?.result?.next_actions) ? result.result.next_actions : [];
@@ -826,6 +840,7 @@ export function DrawPage({
       });
       if (!ok) return;
     }
+    setFramingNote("");
     const dimCheck = validateDrawDimensions(form, { maxWidthMm, maxHeightMm });
     if (dimCheck.error) {
       setStatus(`成品尺寸有误：${dimCheck.error}`);
@@ -984,6 +999,7 @@ export function DrawPage({
       return;
     }
     if (inFlightJobsRef.current.has(workflowId)) return;
+    setFramingNote("");
     setBusy(true);
     setStatus(offlineSd ? "提交脱机离线加工..." : "提交确认发送...");
     const inFlight = { jobId: workflowId, target: estopTargetArgs(form) };
@@ -1090,6 +1106,7 @@ export function DrawPage({
       return;
     }
 
+    setFramingNote("");
     setBusy(true);
     setStatus(`正在从第 ${startLine} 行发起断点续雕...`);
     const inFlight = { jobId: workflowId, target: estopTargetArgs(form) };
@@ -1188,13 +1205,22 @@ export function DrawPage({
       return;
     }
     setBusy(true);
+    setFramingNote("正在沿作品外框移动激光头对位（激光关闭）…");
     setStatus("正在走边框（激光关闭，只移动激光头）…顶栏急停可随时停止");
     try {
       // 默认不出光；附带 relative_to_head: true 以当前激光头位置为左下角起点（与正式雕刻同一参照）
       const res = await postJson("/api/device/framing", payload);
       setStatus(formatFramingStatus(res, effectiveWidth, effectiveHeight));
+      if (isApprovalRequiredResponse(res)) {
+        setFramingNote("边框对位请求已提交，正在等待桌面端批准");
+      } else if (res?.ok && res?.data?.success) {
+        setFramingNote("边框对位移动已完成，可核对位置后点「确认发送」");
+      } else {
+        setFramingNote("边框对位未完成，请核对上方提示与设备连接");
+      }
     } catch (e) {
       setStatus(`走边框请求失败：${e.message || e}`);
+      setFramingNote("边框对位请求失败，请检查设备连接");
     } finally {
       setBusy(false);
     }
@@ -1258,6 +1284,7 @@ export function DrawPage({
       },
     );
     if (!confirmed) return;
+    setFramingNote("");
     setBusy(true);
     setStatus("提交取消...");
     try {
@@ -1442,7 +1469,7 @@ export function DrawPage({
                 )}
               </div>
               <div className="ob-canvasbar">
-                <span className="draw-note" role="status">{status}</span>
+                <span className="draw-note" title={status} role="status">{status}</span>
               </div>
               {drawSyncWarning && <p className="draw-note" role="alert">{drawSyncWarning}</p>}
             </>
@@ -1549,7 +1576,7 @@ export function DrawPage({
             <button
               type="button"
               id="draw-dock-send-btn"
-              className={dockNeedsConn ? "btn btn-ghost draw-dock-btn" : "danger-button draw-dock-btn"}
+              className={dockNeedsConn ? "btn btn-ghost draw-dock-btn" : "btn btn-hud-fire draw-dock-btn"}
               onClick={() => {
                 if (dockNeedsConn) {
                   if (onOpenConnection) onOpenConnection();
@@ -1660,6 +1687,7 @@ export function DrawPage({
           downloadFromUrl={downloadFromUrl}
           jobStatusUnknown={jobStatusUnknown}
           activeJobs={activeJobs}
+          framingNote={canActOnWorkflow && !previewStale ? framingNote : ""}
         />
         </WorkbenchCanvas>
       </section>

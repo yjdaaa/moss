@@ -66,6 +66,7 @@ try {
   await page.exposeFunction("__fakeInvoke", async (command) => {
     if (command === "get_backend_origin") return "http://127.0.0.1:9666";
     if (command === "get_desktop_session") return "a".repeat(64);
+    if (command === "desktop_notify") return { shown: false, reason: "focused" };
     if (command === "voice_status") return { mode: "official", settings: {}, server: {}, device: {}, strict: { enabled: state.strict }, mcp: { endpoints: [], tools: [] } };
     throw new Error(`Synthetic Tauri command unavailable: ${command}`);
   });
@@ -80,29 +81,40 @@ try {
   await context.route("**/*", async (route) => {
     const request = route.request();
     const target = new URL(request.url());
-    if (target.origin === new URL(local).origin) return route.continue();
-    if (target.hostname === "127.0.0.1" && target.port === "9666") {
-      const body = request.postDataJSON?.() || {};
-      if (request.method() === "POST") posts.push({ path: target.pathname, body });
-      if (target.pathname === "/api/workflow" && body.action === "recent") return json(route, { workflows: state.workflows });
-      if (target.pathname === "/v1/approvals") return json(route, { approvals: state.approvals, server_time: now, ttl_seconds: 120 });
-      if (target.pathname === "/api/workflow" && body.action === "confirm_send") {
-        setStatus(body.workflow_id, "sending");
-        return json(route, { workflow_id: body.workflow_id, status: "sending" });
+    if (target.origin === new URL(local).origin) {
+      if (!target.pathname.startsWith("/api/") && !target.pathname.startsWith("/v1/") && !target.pathname.startsWith("/preview")) {
+        return route.continue();
       }
-      if (target.pathname === "/api/workflow" && body.action === "cancel") {
-        setStatus(body.workflow_id, "cancelled");
-        return json(route, { workflow_id: body.workflow_id, status: "cancelled" });
-      }
-      if (target.pathname === "/api/workflow" && body.action === "status") {
-        const record = state.workflows.find((item) => item.workflow_id === body.workflow_id);
-        return json(route, record || { workflow_id: body.workflow_id, status: "sending" });
-      }
-      if (target.pathname === "/preview") return route.fulfill({ status: 200, contentType: "image/png", body: PNG });
-      if (target.pathname === "/api/device/framing") return json(route, { laser_on: false });
-      return json(route, { mcp: {}, approvals: [], jobs: [] });
+    } else if (!(target.hostname === "127.0.0.1" && target.port === "9666")) {
+      return route.abort("blockedbyclient");
     }
-    return route.abort("blockedbyclient");
+    const body = request.postDataJSON?.() || {};
+    if (request.method() === "POST") posts.push({ path: target.pathname, body });
+    if (target.pathname === "/api/system/info") {
+      return json(route, {
+        mcp: { connected: false },
+        voice: { mode: "official", phase: "idle", level: 0 },
+        pending_approval_sig: state.approvals.map((item) => item.approval_id).join(","),
+        ai_preview_sig: state.workflows.map((item) => `${item.workflow_id}:${item.status}`).join(","),
+      });
+    }
+    if (target.pathname === "/api/workflow" && body.action === "recent") return json(route, { workflows: state.workflows });
+    if (target.pathname === "/v1/approvals") return json(route, { approvals: state.approvals, server_time: now, ttl_seconds: 120 });
+    if (target.pathname === "/api/workflow" && body.action === "confirm_send") {
+      setStatus(body.workflow_id, "sending");
+      return json(route, { workflow_id: body.workflow_id, status: "sending" });
+    }
+    if (target.pathname === "/api/workflow" && body.action === "cancel") {
+      setStatus(body.workflow_id, "cancelled");
+      return json(route, { workflow_id: body.workflow_id, status: "cancelled" });
+    }
+    if (target.pathname === "/api/workflow" && body.action === "status") {
+      const record = state.workflows.find((item) => item.workflow_id === body.workflow_id);
+      return json(route, record || { workflow_id: body.workflow_id, status: "sending" });
+    }
+    if (target.pathname === "/preview") return route.fulfill({ status: 200, contentType: "image/png", body: PNG });
+    if (target.pathname === "/api/device/framing") return json(route, { laser_on: false });
+    return json(route, { mcp: {}, approvals: [], jobs: [] });
   });
 
   await page.goto(local, { waitUntil: "domcontentloaded" });
@@ -148,6 +160,13 @@ try {
   await page.locator("#ai-preview-site-check").check();
   await page.locator("#ai-preview-start").click();
   await page.locator("#send-overlay.show").waitFor();
+  assert.deepEqual(
+    await page.evaluate(() => ({ id: document.activeElement?.id, tabIndex: document.activeElement?.getAttribute("tabindex") })),
+    { id: "send-overlay", tabIndex: "-1" },
+    "同意开刻转入发送浮层时聚焦浮层容器本身而非取消按钮（F4）",
+  );
+  await page.keyboard.press("Enter");
+  assert.equal(posts.filter((item) => item.body.action === "cancel").length, 0, "在发送浮层容器上误按回车不会取消刚开刻的任务（F4）");
   assert.match(await page.locator("#send-title").innerText(), /AI 任务/);
   const send = posts.find((item) => item.body.action === "confirm_send");
   assert.deepEqual(send.body, {
@@ -170,19 +189,29 @@ try {
   const close = page.locator("#send-overlay.show button", { hasText: "关闭" });
   if (await close.count()) await close.first().click();
 
-  // 3. 严格模式开启：提示只能在界面同意；“取消这个任务”走 workflow cancel
+  // 3. 严格模式开启：提示只能在界面同意；“取消这个任务”走 workflow cancel；用户正在输入框打字时自动弹窗不抢焦（F4）
+  await page.locator("#wb-text-content").focus();
   state.strict = true;
   state.workflows = [aiRecord("wf-ai-2", { origin: "voice", created_at: now + 1 }), ...state.workflows];
   await page.locator("#ai-preview-card").filter({ hasText: "MOSS 语音生成了雕刻预览" }).waitFor({ timeout: 10_000 });
+  await page.waitForTimeout(80);
+  assert.equal(await page.evaluate(() => document.activeElement?.id), "wb-text-content", "用户在模态外输入框时 AI 预览窗不抢焦点（F4）");
+  await page.keyboard.press(" ");
+  assert.equal(await page.locator("#ai-preview-card").count(), 1, "继续输入空格不会误点关闭按钮收起 AI 预览窗（F4）");
   await page.locator("#ai-preview-strict-hint").filter({ hasText: "口头确认不会直接开刻" }).waitFor();
   await page.locator("#ai-preview-discard").click();
   await card.waitFor({ state: "detached", timeout: 10_000 });
   assert.deepEqual(posts.filter((item) => item.body.action === "cancel").map((item) => item.body), [{ action: "cancel", workflow_id: "wf-ai-2" }]);
 
-  // 4. 严格模式下 AI 口头确认生成了审批：交给审批卡，本窗口不重复弹出
+  // 4. 严格模式下 AI 口头确认生成了审批：交给审批卡，本窗口不重复弹出；审批卡弹出同样不抢模态外输入框焦点（F4）
+  await page.locator("#wb-text-content").focus();
   state.workflows = [aiRecord("wf-ai-3", { origin: "gateway", created_at: now + 2 }), ...state.workflows];
   state.approvals = [{ approval_id: "ap-1", status: "pending", created_at: now, kind: "workflow_confirm_send", target_record: "wf-ai-3", source: "gateway", digest: "d".repeat(64), summary: "开始加工", expires_at: now + 120, target: {} }];
   await page.locator("#approval-card").waitFor({ timeout: 10_000 });
+  await page.waitForTimeout(80);
+  assert.equal(await page.evaluate(() => document.activeElement?.id), "wb-text-content", "用户在模态外输入框时审批卡不抢焦点（F4）");
+  await page.keyboard.press(" ");
+  assert.equal(await page.locator("#approval-card").count(), 1, "继续输入空格不会误关审批卡（F4）");
   assert.equal(await page.locator("#ai-preview-card").count(), 0, "进入审批的任务不再弹 AI 预览窗");
   await page.locator("#approval-later").click();
   state.approvals = [];

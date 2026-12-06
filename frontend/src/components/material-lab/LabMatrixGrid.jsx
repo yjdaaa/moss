@@ -1,8 +1,26 @@
 import React from "react";
 import { Grid } from "lucide-react";
 import { TEST_AXIS_OPTIONS, cellAxisText, powerScaleToPercent } from "../../materialLabState.js";
+import { normalizeWorkflowStatus } from "../../state/statusNormalize.js";
 
 const TEST_AXIS_LABELS = Object.fromEntries(TEST_AXIS_OPTIONS.map((a) => [a.id, `${a.label} ${a.unit}`]));
+const MATRIX_STATUS_LABELS = {
+  pending: "等待中",
+  preparing: "准备中",
+  sending: "正在下发",
+  running: "加工中",
+  awaiting_completion: "等待落位",
+  completed: "已完成",
+  failed: "未完成 / 失败",
+  cancelled: "已取消",
+  unknown: "状态未知",
+};
+
+export function matrixStatusLabel(status) {
+  if (!status) return "";
+  const normalized = normalizeWorkflowStatus(status);
+  return MATRIX_STATUS_LABELS[normalized] || String(status);
+}
 
 /** 材料实验室 ③ 校准矩阵 · 预览网格：点选最佳单元格存为推荐参数，并显示发送状态。原样搬自 pages/MaterialLabPage.jsx（2026-11-16 按职责拆分） */
 export function LabMatrixGrid({
@@ -68,7 +86,7 @@ export function LabMatrixGrid({
           </div>
           {matrixSendState ? (
             <div className="lab-box-6">
-              发送状态: {matrixSendState.status} · {matrixSendState.lines_sent}/{matrixSendState.total_lines} 行
+              发送状态：{matrixStatusLabel(matrixSendState.status)} · {matrixSendState.lines_sent}/{matrixSendState.total_lines} 行
               {matrixSendState.error ? ` · ${matrixSendState.error}` : ""}
             </div>
           ) : null}

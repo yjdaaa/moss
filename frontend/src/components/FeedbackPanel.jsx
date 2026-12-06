@@ -24,7 +24,12 @@ export function applyFeedbackChip(currentText, chip) {
 
 function paramsText(params) {
   if (!params) return "未采用";
-  return `S${params.laser_max_power} / ${params.power_scale} · F${params.feed_rate} mm/min · ${params.passes} 次`;
+  const power = Number(params.laser_max_power);
+  const scale = Number(params.power_scale) > 0 ? Number(params.power_scale) : 1000;
+  const pct = Number.isFinite(power) ? `${Number(((power * 100) / scale).toFixed(1))}%` : `S${params.laser_max_power}`;
+  const feed = Number.isFinite(Number(params.feed_rate)) ? `${Math.round(Number(params.feed_rate))} mm/min` : `${params.feed_rate} mm/min`;
+  const passes = Number.isFinite(Number(params.passes)) ? `${Math.round(Number(params.passes))} 遍` : `${params.passes} 遍`;
+  return `功率 ${pct} · ${feed} · ${passes}`;
 }
 
 export function FeedbackPanel({ workflowId, origin = null, disabled = false, showHeading = true, onAdopt }) {
@@ -134,7 +139,7 @@ export function FeedbackPanel({ workflowId, origin = null, disabled = false, sho
             <dl>
               <dt>原参数</dt><dd>{paramsText(entry.original_params)}</dd>
               <dt>建议参数</dt><dd>{entry.suggested_params ? paramsText(entry.suggested_params) : "不调整"}</dd>
-              <dt>已采用</dt><dd>{paramsText(entry.adopted_params)}</dd>
+              {entry.adopted_params ? <><dt>已采用</dt><dd>{paramsText(entry.adopted_params)}</dd></> : null}
             </dl>
             {entry.decision?.confidence != null && <p className="feedback-muted">判断置信度 {Math.round(entry.decision.confidence * 100)}%</p>}
             {entry.can_adopt && entry.workflow_id === workflowId && (

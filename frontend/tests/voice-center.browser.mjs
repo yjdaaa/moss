@@ -188,8 +188,21 @@ try {
       warning: "本地音乐目录当前不可用（换电脑或移动盘拔出时请重新选择音乐文件夹），本次启动已跳过本地音乐",
     }),
     voice_vision_status: () => structuredClone(state.vision),
-    // 看图测试按已保存的设置发起（不接收草稿）：模拟一次通过
-    voice_vision_test: () => ({ ok: true, elapsed_ms: 120, preview: "一张程序生成的测试小图" }),
+    // 看图测试支持可选草稿 input（先测内存草稿，通过后前端再调保存；不传 input 时测已存设置）
+    voice_vision_test: (args = {}) => {
+      const draft = args?.input;
+      if (draft) {
+        const explicitActive = String(draft.active_profile || draft.settings?.active_profile || "").trim();
+        const explicitPid = String(draft.profile_id || "").trim();
+        if (explicitActive && explicitPid && explicitActive !== explicitPid) {
+          throw new Error("草稿测试的供应商编号与待启用供应商不一致");
+        }
+        if (draft.key?.action === "set" && draft.key.value === "sk-vl-bad") {
+          throw new Error("视觉模型连接或返回内容异常，请核对模型和密钥");
+        }
+      }
+      return { ok: true, elapsed_ms: 120, preview: "一张程序生成的测试小图" };
+    },
     voice_vision_save: ({ input }) => {
       const profiles = Array.isArray(state.vision.profiles) ? structuredClone(state.vision.profiles) : [];
       if (input.delete_profile_id) {
@@ -1126,6 +1139,12 @@ try {
     .evaluateAll((els) => els.map((el) => el.id));
   assert.equal(officialRecordsGroupIds[0], "voice-group-ai-bench-hub", "LD：非 builtin 模式下 AI 联调与测试仍在记录与诊断最上方");
   assert.match(await page.locator("#voice-group-ai-bench-hub > .voice-group-h").innerText(), /激光雕刻机测试 ·/, "LD：非 builtin 模式摘要调整为激光状态");
+  assert.equal(
+    await page.locator("#voice-group-ai-bench-hub > .voice-group-h").getAttribute("aria-expanded"),
+    "false",
+    "无空跑时官方模式 AI 联调与测试默认收起",
+  );
+  await openGroup("ai-bench-hub");
   assert.ok(await page.locator("#voice-group-ai-bench-hub #voice-laser-bench-box").isVisible(), "LD：非 builtin 模式显示激光雕刻机测试子块");
   assert.equal(
     await page.locator("#voice-group-ai-bench-hub #voice-ai-bench-checklist, #voice-group-ai-bench-hub #voice-ai-bench-prompt-actions, #voice-group-ai-bench-hub #voice-bench-recordings-fold, #voice-group-ai-bench-hub #voice-debug-inject-switch").count(),
@@ -1159,6 +1178,7 @@ try {
   await officialDryRunToggle.click();
   await page.waitForFunction(() => document.querySelector("#voice-laser-dry-run-toggle")?.checked === false);
   await page.locator("#nav-dry-run-badge").waitFor({ state: "detached" });
+  await page.locator("#voice-group-ai-bench-hub > .voice-group-h").click();
   await tab("服务").click();
   assert.equal(await page.locator("#voice-moss-twin").getAttribute("data-mode"), "official", "语音状态条默认跟随官方链路");
   assert.equal(await page.locator("#voice-moss-twin").getAttribute("data-expanded"), "false", "非对话时默认收成单行状态条");
@@ -1744,12 +1764,18 @@ try {
   await page.locator("#voice-vision-local-model").selectOption("qwen3_vl_4b");
   assert.equal(await page.locator("#voice-vision-local-missing").count(), 0);
   await page.locator("#voice-vision-enabled").check();
-  // n213 ⑤：改过内容、已开启时主按钮是「保存并测试」（看图测试只认已保存的设置，所以先存再测；测试没过也已存下）
-  assert.equal(await page.locator("#voice-vision-save").innerText(), "保存并测试", "视觉的主按钮合并保存与测试");
+  // 对齐识别 / 大模型 / 合成 / Jev：改过内容且启用时主按钮为「测试并使用」（先测内存草稿，通过后才保存）
+  assert.equal(await page.locator("#voice-vision-save").innerText(), "测试并使用", "视觉的主按钮对齐为测试并使用");
+  const visionCallsBefore = calls.length;
   await page.locator("#voice-vision-save").click();
   await page.locator("#voice-group-vision [role=status]").filter({ hasText: "已保存视觉设置" }).waitFor();
   await page.locator("#voice-group-vision").getByText(/测试通过（120 ms）/).waitFor();
-  assert.equal(calls.filter((call) => call.command === "voice_vision_test").length >= 1, true, "保存后随即发起看图测试");
+  const visionSeqCalls = calls
+    .slice(visionCallsBefore)
+    .filter((call) => call.command === "voice_vision_test" || call.command === "voice_vision_save");
+  assert.equal(visionSeqCalls[0]?.command, "voice_vision_test", "先拿草稿发起看图测试");
+  assert.equal(visionSeqCalls[0]?.args?.input?.settings?.local_model, "qwen3_vl_4b", "测试请求携带当前未保存的草稿");
+  assert.equal(visionSeqCalls[1]?.command, "voice_vision_save", "草稿测试通过后再落盘保存");
   const visionSaved = last("voice_vision_save").args.input;
   assert.equal(visionSaved.settings.local_model, "qwen3_vl_4b");
   assert.equal(visionSaved.settings.use_dialog_llm, false);
@@ -2138,13 +2164,25 @@ try {
   await page.locator("#voice-group-device-firmware #voice-firmware-card").waitFor();
   assert.ok(calls.some((call) => call.command === "voice_firmware_status"), "展开后在主窗口直接读取固件状态");
   await tab("记录与诊断").click();
-  // VD6：记录与诊断最上方默认展开“AI 联调与测试”（仅内置链路），依次为 状态清单 → 复制按钮 → 录制测试语料 → 调试注入开关 → 识别语料子块
+  // 记录与诊断：内置链路最上方默认展开高频“对话记录与排障”，AI 联调与测试紧随其后（无测试锁定时默认折叠）
   const recordsGroupIds = await page
     .locator("#voice-panel-records .voice-group")
     .evaluateAll((els) => els.map((el) => el.id));
-  assert.equal(recordsGroupIds[0], "voice-group-ai-bench-hub", "VD6：AI 联调与测试须在记录与诊断最上方");
+  assert.equal(recordsGroupIds[0], "voice-group-live-debug-traces", "内置链路下对话记录与排障须排在记录与诊断最上方");
+  assert.equal(recordsGroupIds[1], "voice-group-ai-bench-hub", "AI 联调与测试排在第二位");
   assert.equal(recordsGroupIds.includes("voice-group-asr-corpus"), false, "VD6：识别语料不再在记录与诊断单独列一组");
-  // UI 布局与防穿模回归断言：2×2 双列状态卡零溢出/零重叠、提示不单行截断、可选录音折叠栏带卡片边框与内边距
+  assert.equal(
+    await page.locator("#voice-group-live-debug-traces > .voice-group-h").getAttribute("aria-expanded"),
+    "true",
+    "对话记录与排障默认展开",
+  );
+  assert.equal(
+    await page.locator("#voice-group-ai-bench-hub > .voice-group-h").getAttribute("aria-expanded"),
+    "false",
+    "无活跃联调窗口或空跑时 AI 联调与测试默认收起",
+  );
+  await openGroup("ai-bench-hub");
+  // UI 布局与防穿模回归断言：3 列状态卡零溢出/零重叠、提示不单行截断、可选录音折叠栏带卡片边框与内边距
   const benchLayout = await page.evaluate(() => {
     const hub = document.getElementById("voice-group-ai-bench-hub");
     const cards = Array.from(document.querySelectorAll("#voice-ai-bench-checklist .ai-bench-check-card"));
@@ -2249,7 +2287,7 @@ try {
   assert.equal(
     await page.locator("#voice-group-ai-bench-hub > .voice-group-h").getAttribute("aria-expanded"),
     "true",
-    "VD6：AI 联调与测试默认展开",
+    "展开后缩放视口保持展开态",
   );
   const hubOrderOk = await page.evaluate(() => {
     const ids = [
@@ -2285,6 +2323,7 @@ try {
   await debugSwitch.click();
   await page.waitForFunction(() => document.querySelector("#voice-debug-inject-switch")?.checked === false);
   // 8a. n68：服务事件带级别 / 分类 / 怎么办 / 技术细节，可只看错误和警告，覆盖计数明确提示，可导出诊断包
+  await openGroup("approvals");
   await page.locator("#voice-approvals-card").getByText("原因：控制器忙，未开始加工（错误码 controller_busy）").waitFor();
   assert.match(await page.locator("#voice-group-approvals").innerText(), /最近 1 条/);
   await openGroup("builtin-events");
@@ -3302,17 +3341,127 @@ try {
   await confirmDialog("继续");
   await page.locator("#voice-vision-profile-new-tag").waitFor();
   assert.equal(await page.locator("#voice-vision-key-clear-toggle").count(), 0, "切换新建预设后不残留清除密钥状态");
+  // 草稿填错密钥时「测试并使用」只报错、不调用保存，已存的百炼主力保持完好
+  const savesBeforeBadDraft = calls.filter((call) => call.command === "voice_vision_save").length;
+  await page.locator("#voice-vision-key-input").fill("sk-vl-bad");
+  await page.locator("#voice-vision-save").click();
+  await page.locator("#voice-group-vision [role=alert]").filter({ hasText: "请核对模型和密钥" }).waitFor();
+  assert.equal(
+    calls.filter((call) => call.command === "voice_vision_save").length,
+    savesBeforeBadDraft,
+    "视觉草稿测试失败绝不调用保存覆盖旧配置",
+  );
+  assert.equal(state.vision.profiles.length, 1, "草稿测试失败后原供应商仍完好保留");
+  assert.equal(state.vision.active_id, "default");
   await page.locator("#voice-vision-key-input").fill("sk-vl-ark");
   await page.locator("#voice-vision-save").click();
   await page.locator("#voice-group-vision [role=status]").filter({ hasText: "已保存视觉设置" }).waitFor();
   assert.equal(state.vision.profiles.length, 2, "视觉理解并存两家云端供应商");
   await page.locator("#voice-vision-profile-item-default").click();
   assert.equal(await page.locator("#voice-vision-save").isDisabled(), true, "点视觉胶囊只切换编辑对象、不算有未保存改动");
+  await page.locator("#voice-group-vision").getByRole("button", { name: "测试模型" }).click();
+  assert.equal(last("voice_vision_test").args?.input?.profile_id, "default", "点选非激活胶囊后点「测试模型」测当前展示胶囊");
+  assert.equal("active_profile" in (last("voice_vision_test").args?.input?.settings || {}), false, "测试非激活胶囊时剥离 settings.active_profile 避免编号冲突");
   await page.locator("#voice-vision-preset-bailian-vl").click();
   await page.locator("#voice-vision-profile-new-tag").waitFor();
   await page.locator("#voice-vision-cancel-new").click();
   await page.locator("#voice-vision-source").selectOption("cloud:default");
   assert.equal(await page.locator("#voice-vision-model").inputValue(), "qwen3-vl-plus", "下拉框切回百炼视觉自动带出对应模型");
+  // 下拉切换来源后顺手点另一枚胶囊仅查看、未改胶囊字段：点「测试并使用」仍以来源下拉选定的 default 为准
+  const arkVisionPid = state.vision.profiles.find((p) => p.id !== "default").id;
+  await page.locator(`#voice-vision-profile-item-${arkVisionPid}`).click();
+  await page.locator("#voice-vision-save").click();
+  await page.locator("#voice-group-vision [role=status]").filter({ hasText: "已保存视觉设置" }).waitFor();
+  assert.equal(state.vision.active_id, "default", "点选其他胶囊查看不覆盖来源下拉选定的供应商");
+
+  // V1：启用状态下编辑备用供应商（即使备用暂时不通），点次按钮「只保存」不发测试、不改当前激活供应商
+  await page.locator(`#voice-vision-profile-item-${arkVisionPid}`).click();
+  await page.locator("#voice-vision-key-input").fill("sk-vl-bad");
+  await page.locator("#voice-vision-save-only").waitFor();
+  await page.locator("#voice-vision-backup-save-hint").waitFor();
+  const visionTestsBeforeSaveOnly = calls.filter((call) => call.command === "voice_vision_test").length;
+  await page.locator("#voice-vision-save-only").click();
+  await page.locator("#voice-group-vision [role=status]").filter({ hasText: "当前使用不变" }).waitFor();
+  assert.equal(
+    calls.filter((call) => call.command === "voice_vision_test").length,
+    visionTestsBeforeSaveOnly,
+    "点「只保存」跳过连接测试直接落盘",
+  );
+  assert.equal(last("voice_vision_save").args?.input?.profile_id, arkVisionPid, "「只保存」写入正在编辑的备用供应商");
+  assert.equal("active_profile" in (last("voice_vision_save").args?.input || {}), false, "「只保存」不携带 active_profile");
+  assert.equal(state.vision.active_id, "default", "编辑备用供应商点「只保存」后当前供应商保持不变");
+
+  // V4：表单修改立即清除旧测试结果；测试期间表单被改时跳过保存并明确提示未保存（不误显“测试通过”）
+  await page.locator("#voice-vision-key-input").fill("sk-vl-bad");
+  await page.locator("#voice-vision-save").click();
+  await page.locator("#voice-group-vision [role=alert]").filter({ hasText: "请核对模型和密钥" }).waitFor();
+  await page.locator("#voice-vision-model").fill("doubao-1-5-vision-pro-32k");
+  assert.equal(
+    await page.locator("#voice-group-vision [role=alert]").filter({ hasText: "请核对模型和密钥" }).count(),
+    0,
+    "修改表单字段立即清除旧的测试结果提示",
+  );
+  await page.locator("#voice-vision-key-input").fill("sk-vl-ark-renewed");
+  await page.locator("#voice-vision-profile-label").fill("并发改表触发");
+  await page.evaluate(() => {
+    const origInvoke = window.__TAURI__.core.invoke;
+    window.__TAURI__.core.invoke = (command, args) => {
+      const pending = origInvoke(command, args);
+      if (command === "voice_vision_test" && args?.input?.name === "并发改表触发") {
+        window.__TAURI__.core.invoke = origInvoke;
+        const labelInput = document.getElementById("voice-vision-profile-label");
+        const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value")?.set;
+        setter?.call(labelInput, "并发改表已变");
+        labelInput?.dispatchEvent(new Event("input", { bubbles: true }));
+      }
+      return pending;
+    };
+  });
+  const savesBeforeRace = calls.filter((call) => call.command === "voice_vision_save").length;
+  await page.locator("#voice-vision-save").click();
+  await page
+    .locator("#voice-group-vision [role=alert]")
+    .filter({ hasText: "测试期间表单已修改，未保存，请再点一次" })
+    .waitFor();
+  assert.equal(
+    await page.locator("#voice-group-vision").getByText(/测试通过/).count(),
+    0,
+    "测试期间表单变更时不得误显示测试通过",
+  );
+  assert.equal(
+    calls.filter((call) => call.command === "voice_vision_save").length,
+    savesBeforeRace,
+    "测试期间表单变更时跳过落盘保存",
+  );
+  await page.locator("#voice-vision-profile-label").fill("火山方舟");
+  await page.locator("#voice-vision-save-only").click();
+  await page.locator("#voice-group-vision [role=status]").filter({ hasText: "当前使用不变" }).waitFor();
+  assert.equal(state.vision.active_id, "default");
+
+  // V5：视觉关闭时新建第二个及以上供应商保存，不会悄悄把当前激活供应商切走
+  await page.locator("#voice-vision-enabled").uncheck();
+  assert.equal(
+    await page.locator("#voice-group-vision").getByRole("button", { name: "测试模型" }).count(),
+    0,
+    "视觉关闭时隐藏「测试模型」按钮",
+  );
+  await page.locator("#voice-vision-save").click();
+  await page.locator("#voice-group-vision [role=status]").filter({ hasText: "已保存视觉设置" }).waitFor();
+  assert.equal(state.vision.settings.enabled, false);
+  assert.equal(state.vision.active_id, "default");
+  await page.locator("#voice-vision-profile-add").click();
+  await page.locator("#voice-vision-url").fill("https://third-vl.example.test/v1");
+  await page.locator("#voice-vision-model").fill("vl-third");
+  await page.locator("#voice-vision-profile-label").fill("第三家备用");
+  await page.locator("#voice-vision-key-input").fill("sk-vl-third");
+  await page.locator("#voice-vision-save").click();
+  await page.locator("#voice-group-vision [role=status]").filter({ hasText: "当前使用不变" }).waitFor();
+  assert.equal(state.vision.profiles.length, 3, "关闭状态下成功新增第 3 套供应商");
+  assert.equal(state.vision.active_id, "default", "关闭状态下新增非首个供应商不悄悄切换当前供应商");
+  await page.locator("#voice-vision-profile-delete").click();
+  await confirmDialog("删除");
+  await page.locator("#voice-group-vision [role=status]").filter({ hasText: "已删除视觉供应商" }).waitFor();
+  await page.locator("#voice-vision-enabled").check();
   await page.locator("#voice-vision-save").click();
   await page.locator("#voice-group-vision [role=status]").filter({ hasText: "已保存视觉设置" }).waitFor();
   assert.equal(state.vision.active_id, "default");

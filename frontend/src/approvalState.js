@@ -225,6 +225,11 @@ export function workflowDetails(record) {
   } else if (source.source_type === "image" || source.source_type === "draw") {
     content = source.source_type === "draw" ? "画板图形" : "上传图片";
   }
+  const previewPath = artifacts.path_preview_file || artifacts.preview_file || artifacts.image_file || null;
+  const usesRawPreview = Boolean(artifacts.path_preview_file || (!artifacts.preview_file && artifacts.image_file));
+  const isRasterPreview = artifacts.path_preview_file
+    ? artifacts.mode === "raster"
+    : artifacts.mode === "raster" || Boolean(artifacts.raster) || artifacts.engraving_mode === "raster";
   return {
     content,
     material: material ? (thickness !== null ? `${material} · ${thickness} mm` : String(material)) : null,
@@ -234,7 +239,8 @@ export function workflowDetails(record) {
     passes: passes !== null ? `${passes} 遍` : null,
     size: width !== null && height !== null ? `${Math.round(width * 10) / 10} × ${Math.round(height * 10) / 10} mm` : null,
     duration: seconds !== null ? (seconds >= 60 ? `约 ${Math.round(seconds / 60)} 分钟` : `约 ${Math.round(seconds)} 秒`) : null,
-    previewPath: artifacts.preview_file || artifacts.image_file || null,
+    previewPath,
+    previewInvert: Boolean(usesRawPreview && isRasterPreview),
     warnings: Array.isArray(artifacts.warnings)
       ? artifacts.warnings.map((w) => (typeof w === "string" ? w.trim() : "")).filter(Boolean)
       : [],

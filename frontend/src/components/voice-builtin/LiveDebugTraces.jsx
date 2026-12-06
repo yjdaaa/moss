@@ -892,6 +892,7 @@ function LiveDebugTracesInner({ builtin }) {
       id="live-debug-traces"
       title="对话记录与排障"
       summary={summaryParts.join(" · ")}
+      defaultOpen
     >
       <div className="voice-stack" id="voice-live-debug">
         <div className="voice-actions" style={{ flexWrap: "wrap", gap: "8px 14px" }}>

@@ -370,6 +370,7 @@ pub fn init(host: Option<Arc<laser_host::HostApplication>>) -> BuiltinState {
                 clone_shutting_down: std::sync::atomic::AtomicBool::new(false),
                 managed_index: Mutex::default(),
                 managed_gpt: Mutex::default(),
+                warm_clone: Mutex::default(),
                 laya_setup: moss_voice::laya_env::LayaSetup::new(Arc::new(
                     moss_voice::laya_env::SystemHost,
                 )),
@@ -468,6 +469,7 @@ pub fn autostart(state: &BuiltinState) {
                     .duration_since(std::time::UNIX_EPOCH)
                     .map(|d| d.as_secs())
                     .unwrap_or(0);
+                builtin.reap_expired_warm_clone(std::time::Instant::now());
                 builtin.screen_pack_auto_tick(now);
             }
         });
@@ -535,18 +537,21 @@ impl BuiltinVoice {
         if !self.running() {
             let settings = self.settings();
             let colab = self.active_colab(&settings)?;
-            struct StartLocalCleanupGuard {
+            self.evict_unused_warm_clone(true);
+            struct StartLocalCleanupGuard<'a> {
                 armed: bool,
+                builtin: &'a BuiltinVoice,
                 helper: Option<LocalHelper>,
                 speech_worker: Option<SpeechCppWorker>,
                 audiocpp_worker: Option<AudioCppWorker>,
                 fallback_tts: Option<Arc<LazyLocalFallbackTts>>,
             }
-            impl Drop for StartLocalCleanupGuard {
+            impl Drop for StartLocalCleanupGuard<'_> {
                 fn drop(&mut self) {
                     if !self.armed {
                         return;
                     }
+                    self.builtin.evict_unused_warm_clone(false);
                     if let Some(fb) = self.fallback_tts.take() {
                         fb.terminate_all();
                     }
@@ -579,6 +584,7 @@ impl BuiltinVoice {
             let fallback_tts_handle = local.fallback_tts_handle.take();
             let mut local_cleanup = StartLocalCleanupGuard {
                 armed: true,
+                builtin: self,
                 helper: helper.clone(),
                 speech_worker: speech_worker.clone(),
                 audiocpp_worker: audiocpp_worker.clone(),
@@ -755,8 +761,9 @@ impl BuiltinVoice {
 
     fn stop_locked(&self) {
         self.stop_locked_inner(false);
-        // n74：手动停止服务与退出时结束本地视觉推理进程；设置变更触发的重启不经过这里，模型保持加载
+        // n74 / n221：手动停止服务与退出时结束本地视觉与保活的受管声音克隆推理进程；设置变更触发的重启不经过这里，模型保持加载
         self.local_vision.configure(None);
+        self.clear_warm_clone();
     }
 
     pub(super) fn stop_locked_inner(&self, keep_local_jev: bool) {
@@ -888,11 +895,15 @@ impl BuiltinVoice {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         if !self.running() {
+            self.evict_unused_warm_clone(false);
             return Ok(false);
         }
         let keep_local_jev = self.should_run_local_laya();
+        // 先按最新设置固定正在使用的克隆子进程，再停止旧对话释放句柄，防止无关设置变更把即将复用的进程杀掉
+        self.evict_unused_warm_clone(true);
         self.stop_locked_for(keep_local_jev, true);
         if let Err(err) = self.start_locked() {
+            self.evict_unused_warm_clone(false);
             if !self.should_run_local_laya_for_feedback() {
                 self.stop_laya();
             }

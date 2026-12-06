@@ -10,8 +10,15 @@ import {
   ChevronDown,
 } from "lucide-react";
 import { readFoldOpen, writeFoldOpen } from "../foldState.js";
+import { mcpPillState } from "../state/mcpStatus.js";
 
 const DRAWER_FOLD_ID = "wb-console-drawer";
+const PILL_TONE_CLASS = {
+  unconfigured: "ob-pill--off",
+  disconnected: "ob-pill--bad",
+  waiting_device: "ob-pill--warn",
+  connected: "ob-pill--ok",
+};
 
 export function ConsoleDrawer({
   logs = [],
@@ -21,6 +28,8 @@ export function ConsoleDrawer({
   currentLine = 0,
   totalLines = 0,
   mcpStatus = null,
+  voiceStatus = null,
+  onOpenVoice = null,
 }) {
   const [activeTab, setActiveTab] = useState("console"); // console | mcp | gcode
   const [open, setOpen] = useState(() => readFoldOpen(DRAWER_FOLD_ID, true));
@@ -49,10 +58,14 @@ export function ConsoleDrawer({
   const GCODE_OVERSCAN = 20;
   const GCODE_VIEWPORT_ROWS = 24;
 
-  // 真实 MCP 状态判断：只有桥当前连上接入点才算在线（configured 只表示填了地址）
-  const isMcpConfigured = Boolean(mcpStatus?.configured);
-  const isMcpOnline = isMcpConfigured && mcpStatus?.connected === true;
-  const mcpEndpoint = mcpStatus?.endpoint || "未配置（在偏好设置填写接入点，或设置 MCP_ENDPOINT）";
+  // 统一兼容「MOSS 内置服务」与「官方小智 MCP 桥」两条链路状态（与顶栏小智胶囊一致）
+  const isBuiltinVoice = voiceStatus?.mode === "builtin";
+  const mcpPill = mcpPillState(mcpStatus, voiceStatus);
+  const isMcpConfigured = isBuiltinVoice ? true : Boolean(mcpStatus?.configured);
+  const isMcpOnline = mcpPill.key === "connected" || mcpPill.key === "waiting_device";
+  const mcpEndpoint = isBuiltinVoice
+    ? "MOSS 内置语音服务（本机直连）"
+    : mcpStatus?.endpoint || (onOpenVoice ? "未配置（在语音中心填写官方接入点）" : "未配置（在偏好设置填写接入点）");
 
   // 拆分 G-code 行
   const gcodeLines = React.useMemo(() => {
@@ -145,7 +158,7 @@ export function ConsoleDrawer({
             id="tab-mcp-bridge"
           >
             <Radio size={13} className="drawer-icon" aria-hidden="true" />
-            <span title={`小智 MCP 桥接状态（${isMcpOnline ? "已连接" : "未连接"}）`}>小智网关</span>
+            <span title={`小智语音与网关状态（${mcpPill.label}）`}>小智网关</span>
             <span className={`drawer-mcp-dot${isMcpOnline ? " is-online" : ""}`} aria-hidden="true" />
           </button>
 
@@ -170,7 +183,7 @@ export function ConsoleDrawer({
 
         <div className="drawer-row">
           {/* 辅助工具：清空控制台日志 */}
-          {open && activeTab === "console" && onClear && (
+          {open && activeTab === "console" && onClear && logs.length > 0 && (
             <button
               type="button"
               className="btn btn-ghost drawer-btn"
@@ -226,7 +239,7 @@ export function ConsoleDrawer({
         >
           {logs.length === 0 ? (
             <div className="console-empty">
-              &gt; 开始雕刻或探测设备后，这里显示与雕刻机的实时通信记录
+              开始雕刻或探测设备后，这里显示与雕刻机的实时通信记录
             </div>
           ) : (
             logs.map((item, idx) => (
@@ -244,7 +257,7 @@ export function ConsoleDrawer({
         </div>
       )}
 
-      {/* Tab 2: 小智 MCP 桥接状态 */}
+      {/* Tab 2: 小智语音与网关状态 */}
       {open && activeTab === "mcp" && (
         <div className="mcp-bridge-panel" id="drawer-mcp-panel" role="tabpanel" aria-labelledby="tab-mcp-bridge">
           <div className="drawer-grid">
@@ -256,33 +269,68 @@ export function ConsoleDrawer({
                   ) : (
                     <WifiOff size={16} className="drawer-icon-4" />
                   )}
-                  <span className="drawer-text-2">WebSocket 协议网关</span>
+                  <span className="drawer-text-2">{isBuiltinVoice ? "内置语音服务" : "WebSocket 协议网关"}</span>
                 </div>
-                <span className={`badge ${isMcpOnline ? "badge-success" : "badge-error"}`}>
-                  {isMcpOnline ? "已连接" : "未连接"}
+                <span className={`ob-pill ${PILL_TONE_CLASS[mcpPill.key] || "ob-pill--off"}`}>
+                  {mcpPill.label}
                 </span>
               </div>
               <div className="mcp-card-body">
-                <div className="mcp-row">
-                  <span className="mcp-label">客户端标识</span>
-                  <span className="mcp-val mono drawer-text-3">
-                    {mcpStatus?.client_info || "—"}
-                  </span>
-                </div>
-                <div className="mcp-row">
-                  <span className="mcp-label">网关端点</span>
-                  <span className="mcp-val mono drawer-text-4">{mcpEndpoint}</span>
-                </div>
-                <div className="mcp-row">
-                  <span className="mcp-label">协议版本</span>
-                  <span className="mcp-val mono">{mcpStatus?.protocol_version ? `MCP ${mcpStatus.protocol_version}` : "未知（尚未握手）"}</span>
-                </div>
-                <div className="mcp-row">
-                  <span className="mcp-label">连接状态</span>
-                  <span className={`mcp-val ${isMcpOnline ? "mcp-val--online" : "mcp-val--offline"}`}>
-                    {isMcpOnline ? "已连接接入点" : isMcpConfigured ? "未连接（正在重连或接入点不可达）" : "未配置"}
-                  </span>
-                </div>
+                {isBuiltinVoice ? (
+                  <>
+                    <div className="mcp-row">
+                      <span className="mcp-label">当前链路</span>
+                      <span className="mcp-val">{mcpEndpoint}</span>
+                    </div>
+                    <div className="mcp-row">
+                      <span className="mcp-label">在线小智</span>
+                      <span className={`mcp-val ${isMcpOnline ? "mcp-val--online" : "mcp-val--offline"}`}>
+                        {voiceStatus?.device_sessions != null
+                          ? `${voiceStatus.device_sessions} 台设备在线`
+                          : "内置语音服务未运行"}
+                      </span>
+                    </div>
+                    {onOpenVoice && (
+                      <div className="mcp-row">
+                        <span className="mcp-label">语音与设备管理</span>
+                        <button type="button" className="btn btn-ghost drawer-btn-2" onClick={onOpenVoice}>
+                          打开语音中心
+                        </button>
+                      </div>
+                    )}
+                  </>
+                ) : (
+                  <>
+                    <div className="mcp-row">
+                      <span className="mcp-label">客户端标识</span>
+                      <span className="mcp-val mono drawer-text-3">
+                        {mcpStatus?.client_info || "—"}
+                      </span>
+                    </div>
+                    <div className="mcp-row">
+                      <span className="mcp-label">网关端点</span>
+                      <span className="mcp-val mono drawer-text-4">{mcpEndpoint}</span>
+                    </div>
+                    <div className="mcp-row">
+                      <span className="mcp-label">协议版本</span>
+                      <span className="mcp-val mono">{mcpStatus?.protocol_version ? `MCP ${mcpStatus.protocol_version}` : "未知（尚未握手）"}</span>
+                    </div>
+                    <div className="mcp-row">
+                      <span className="mcp-label">连接状态</span>
+                      <span className={`mcp-val ${isMcpOnline ? "mcp-val--online" : "mcp-val--offline"}`}>
+                        {isMcpOnline ? "已连接接入点" : isMcpConfigured ? "未连接（正在重连或接入点不可达）" : "未配置"}
+                      </span>
+                    </div>
+                    {onOpenVoice && !isMcpConfigured && (
+                      <div className="mcp-row">
+                        <span className="mcp-label">配置入口</span>
+                        <button type="button" className="btn btn-ghost drawer-btn-2" onClick={onOpenVoice}>
+                          去语音中心配置
+                        </button>
+                      </div>
+                    )}
+                  </>
+                )}
               </div>
             </div>
 
@@ -290,9 +338,9 @@ export function ConsoleDrawer({
               <div className="mcp-card-header">
                 <div className="drawer-row-2">
                   <Cpu size={16} className="drawer-icon-5" />
-                  <span className="drawer-text-2">AI 工具路由与安全执行</span>
+                  <span className="drawer-text-2">AI 工具路由与安全门禁</span>
                 </div>
-                <span className="badge badge-info">{mcpStatus?.tools_count ?? "—"} 项工具</span>
+                <span className="ob-pill ob-pill--info">{mcpStatus?.tools_count ?? "—"} 项工具</span>
               </div>
               <div className="mcp-card-body">
                 <div className="mcp-row">
@@ -342,7 +390,7 @@ export function ConsoleDrawer({
                 ))
               ) : (
                 <div className="console-empty drawer-spacer-2">
-                  &gt; 暂无小智 MCP 交互记录
+                  暂无小智工具交互记录
                 </div>
               )}
             </div>
@@ -362,7 +410,7 @@ export function ConsoleDrawer({
         >
           {gcodeLines.length === 0 ? (
             <div className="console-empty">
-              &gt; 暂无 G-code 刀路数据 · 请在左侧配置参数后点击【计算加工轨迹】
+              暂无 G-code 刀路数据，请先计算加工轨迹
             </div>
           ) : (
             <div className="gcode-lines-list">

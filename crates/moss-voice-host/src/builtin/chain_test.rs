@@ -188,9 +188,11 @@ impl BuiltinVoice {
                     .map_err(|e| e.to_string())?;
                 return Ok((Arc::new(tts), format!("Colab {}", c.tts_model)));
             }
-            if let Some(managed) =
-                self.managed_clone_tts(experience, &std::sync::atomic::AtomicBool::new(false))
-            {
+            if let Some(managed) = self.managed_clone_tts(
+                experience,
+                &std::sync::atomic::AtomicBool::new(false),
+                false,
+            ) {
                 let engine = experience
                     .managed_gpt_sovits
                     .map_or("IndexTTS", |variant| variant.label());

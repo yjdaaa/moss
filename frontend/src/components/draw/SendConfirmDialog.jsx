@@ -93,47 +93,49 @@ export function SendConfirmDialog({
             <X size={18} />
           </button>
         </div>
-        <JobSummaryCard summary={summary} compact />
-        <div className="wb-origin-note wb-origin-inline" id="draw-confirm-origin">
-          <OriginBadge origin={inferOriginKind(originNote)} />
-          <span>对刀起点：{originNote || "开刻前请把激光头对准作品左下角"}</span>
-        </div>
-        <div className="confirm-device">
-          <Wifi size={17} />
-          <span>设备：{target}</span>
-        </div>
-        {effectiveSafetyWarning ? (
-          <div className="wb-stale-notice" id="draw-confirm-soft-limit-warning" role="note">
-            {effectiveSafetyWarning}
+        <div className="send-confirm-body">
+          <JobSummaryCard summary={summary} compact />
+          <div className="wb-origin-note wb-origin-inline" id="draw-confirm-origin">
+            <OriginBadge origin={inferOriginKind(originNote)} />
+            <span>对刀起点：{originNote || "开刻前请把激光头对准作品左下角"}</span>
           </div>
-        ) : null}
-        {sdAvailable ? (
-          <label className="checkbox-row confirm-moved-ack draw-label">
-            <input
-              type="checkbox"
-              checked={offlineSd}
-              onChange={(e) => setOfflineSd(e.target.checked)}
-            />
-            改用 SD 卡脱机离线加工（需机器插卡并开启脱机文件支持）
-          </label>
-        ) : null}
-        {requireMovedAck ? (
-          <label className="checkbox-row confirm-moved-ack">
-            <input
-              type="checkbox"
-              checked={Boolean(movedAcknowledged)}
-              onChange={(event) => onMovedAckChange?.(event.target.checked)}
-            />
-            已移动材料或原点（相同图案再次发送前必须勾选）
-          </label>
-        ) : null}
+          <div className="confirm-device">
+            <Wifi size={17} />
+            <span>设备：{target}</span>
+          </div>
+          {effectiveSafetyWarning ? (
+            <div className="wb-stale-notice" id="draw-confirm-soft-limit-warning" role="note">
+              {effectiveSafetyWarning}
+            </div>
+          ) : null}
+          {sdAvailable ? (
+            <label className="checkbox-row confirm-moved-ack draw-label">
+              <input
+                type="checkbox"
+                checked={offlineSd}
+                onChange={(e) => setOfflineSd(e.target.checked)}
+              />
+              <span>改用 SD 卡脱机离线加工（需机器插卡并开启脱机文件支持）</span>
+            </label>
+          ) : null}
+          {requireMovedAck ? (
+            <label className="checkbox-row confirm-moved-ack">
+              <input
+                type="checkbox"
+                checked={Boolean(movedAcknowledged)}
+                onChange={(event) => onMovedAckChange?.(event.target.checked)}
+              />
+              <span>已移动材料或原点（相同图案再次发送前必须勾选）</span>
+            </label>
+          ) : null}
+        </div>
         <div className="confirm-actions">
           <button ref={cancelBtnRef} type="button" className="secondary-button" onClick={onCancel} disabled={busy}>
             取消
           </button>
           <button
             type="button"
-            className="danger-button"
+            className="btn btn-hud-fire"
             onClick={() => onConfirm(offlineSd)}
             disabled={busy || !target || !sendAllowed || !canConfirm}
           >

@@ -35,6 +35,8 @@ export const ALERT_PREFS_EVENT = "moss:alert-prefs";
 export const TARGETS = Object.freeze({
   approvals: Object.freeze({ kind: "approvals" }),
   workbench: Object.freeze({ kind: "path", path: "/" }),
+  draw: Object.freeze({ kind: "path", path: "/draw" }),
+  materialLab: Object.freeze({ kind: "path", path: "/material-lab" }),
   voiceService: Object.freeze({ kind: "voice", tab: "service", group: "builtin-service" }),
   voiceClone: Object.freeze({ kind: "voice", tab: "models", group: "managed-clone" }),
   voiceModels: Object.freeze({ kind: "voice", tab: "models", group: "local-models" }),
@@ -237,7 +239,19 @@ export function classifyWorkflowOutcome(result) {
   return { outcome: "missing" };
 }
 
-function abnormalAlert(key, kind, now) {
+function isAlertTarget(value) {
+  return Boolean(value && typeof value === "object" && typeof value.kind === "string");
+}
+
+/** 按任务编号前缀推断默认来源页面：标定矩阵回材料实验室，画板预览回创作画板，其余回工作台。 */
+export function jobTargetFromId(id) {
+  const text = typeof id === "string" ? id.trim() : "";
+  if (text.startsWith("cal-")) return TARGETS.materialLab;
+  if (text.startsWith("draw-")) return TARGETS.draw;
+  return TARGETS.workbench;
+}
+
+function abnormalAlert(key, kind, now, target = TARGETS.workbench) {
   const unknown = kind === "unknown";
   return makeAlert({
     key: `job-abnormal:${key}`,
@@ -248,19 +262,30 @@ function abnormalAlert(key, kind, now) {
       ? "连接可能中断，机器可能仍在运行。请到设备旁确认，必要时按实体急停。"
       : "报警、断线、急停都会这样。请到设备旁检查，确认安全后再继续。",
     actionLabel: "去查看",
-    target: TARGETS.workbench,
+    target: isAlertTarget(target) ? target : TARGETS.workbench,
     now,
   });
 }
 
 /** 任务浮层的视图（`jobsView`）→ 检测输入；只认后端明确报告的“状态未知”，没有百分比不算异常。 */
-export function alertJobsFromViews(views) {
-  return (Array.isArray(views) ? views : []).map((view) => ({
-    jobId: view?.jobId || "",
-    workflowId: view?.workflowId || "",
-    framing: Boolean(view?.framing),
-    unknown: view?.stateUnknown === true,
-  }));
+export function alertJobsFromViews(views, { drawWorkflowId = "" } = {}) {
+  const drawId = typeof drawWorkflowId === "string" ? drawWorkflowId.trim() : "";
+  return (Array.isArray(views) ? views : []).map((view) => {
+    const jobId = view?.jobId || "";
+    const workflowId = view?.workflowId || "";
+    const target = isAlertTarget(view?.target)
+      ? view.target
+      : drawId && (jobId === drawId || workflowId === drawId)
+        ? TARGETS.draw
+        : jobTargetFromId(workflowId || jobId);
+    return {
+      jobId,
+      workflowId,
+      framing: Boolean(view?.framing),
+      unknown: view?.stateUnknown === true,
+      target,
+    };
+  });
 }
 
 export function detectJobs(memory, { jobs = null, outcomes = [] } = {}, now) {
@@ -272,6 +297,15 @@ export function detectJobs(memory, { jobs = null, outcomes = [] } = {}, now) {
     const lookup = state.lookups[item?.workflowId];
     if (!lookup) continue;
     const key = item.workflowId;
+    const outcomeTarget = isAlertTarget(item?.target) ? item.target : null;
+    if (outcomeTarget && state.seen[key]) {
+      state.seen[key].target = outcomeTarget;
+    }
+    const jobTarget =
+      outcomeTarget
+      || (isAlertTarget(state.seen[key]?.target) ? state.seen[key].target : null)
+      || (isAlertTarget(lookup.target) ? lookup.target : null)
+      || jobTargetFromId(key);
     if (lookup.forUnknown) {
       // 列表里的“状态未知”：后端把每次取消 / 失败都先记成“无法证明已停”。查到明确的 cancelled / failed 就改口径
       // （同一张卡原地改字，不再发第二条系统通知）；其余结果都不能证明什么，保持“状态未知”，不猜
@@ -279,8 +313,11 @@ export function detectJobs(memory, { jobs = null, outcomes = [] } = {}, now) {
         delete state.lookups[key];
         const kind = item.kind === "cancelled" ? "cancelled" : "failed";
         state.abnormal[key] = kind;
-        events.push(raise(abnormalAlert(key, kind, now)));
+        events.push(raise(abnormalAlert(key, kind, now, jobTarget)));
       } else {
+        if (outcomeTarget && state.abnormal[key] === "unknown") {
+          events.push(raise(abnormalAlert(key, "unknown", now, jobTarget)));
+        }
         lookup.attempts += 1;
         if (lookup.attempts >= LOOKUP_MAX_ATTEMPTS) delete state.lookups[key];
       }
@@ -301,10 +338,10 @@ export function detectJobs(memory, { jobs = null, outcomes = [] } = {}, now) {
             severity: SEVERITY.DONE,
             title: "雕刻已完成",
             actionLabel: "去查看",
-            target: TARGETS.workbench,
+            target: jobTarget,
             now,
           }),
-          { notify: { category: "job-done", count: 1, target: TARGETS.workbench } },
+          { notify: { category: "job-done", count: 1, target: jobTarget } },
         ),
       );
     } else if (item.outcome === "stopped") {
@@ -313,8 +350,8 @@ export function detectJobs(memory, { jobs = null, outcomes = [] } = {}, now) {
       const kind = item.kind === "cancelled" ? "cancelled" : "failed";
       state.abnormal[key] = kind;
       events.push(
-        raise(abnormalAlert(key, kind, now), {
-          notify: first ? { category: "job-abnormal", count: 1, target: TARGETS.workbench } : null,
+        raise(abnormalAlert(key, kind, now, jobTarget), {
+          notify: first ? { category: "job-abnormal", count: 1, target: jobTarget } : null,
         }),
       );
     } else {
@@ -330,8 +367,13 @@ export function detectJobs(memory, { jobs = null, outcomes = [] } = {}, now) {
     if (!key) continue;
     present.add(key);
     const previous = state.seen[key];
-    // 取消 / 失败的任务会以同一个编号转进“状态未知”列表且不带 workflow_id：保留之前见过的 workflowId
-    state.seen[key] = { workflowId: job.workflowId || previous?.workflowId || "", framing: Boolean(job.framing) };
+    const workflowId = job.workflowId || previous?.workflowId || "";
+    const jobTarget =
+      (isAlertTarget(job.target) ? job.target : null)
+      || (isAlertTarget(previous?.target) ? previous.target : null)
+      || jobTargetFromId(workflowId || key);
+    // 取消 / 失败的任务会以同一个编号转进“状态未知”列表且不带 workflow_id：保留之前见过的 workflowId 与来源目标
+    state.seen[key] = { workflowId, framing: Boolean(job.framing), target: jobTarget };
     const pending = state.lookups[key];
     if (pending && !(job.unknown && pending.forUnknown)) delete state.lookups[key];
     if (job.unknown) {
@@ -339,10 +381,12 @@ export function detectJobs(memory, { jobs = null, outcomes = [] } = {}, now) {
         state.abnormal[key] = "unknown";
         state.listUnknown[key] = true;
         // 只读查一次它的 workflow 状态，用来判断这次是取消、失败还是真的不知道；走边框没有 workflow 记录，不查
-        if (!job.framing) state.lookups[key] = { workflowId: key, attempts: 0, forUnknown: true };
+        if (!job.framing) {
+          state.lookups[key] = { workflowId: workflowId || key, attempts: 0, forUnknown: true, target: jobTarget };
+        }
         events.push(
-          raise(abnormalAlert(key, "unknown", now), {
-            notify: { category: "job-abnormal", count: 1, target: TARGETS.workbench },
+          raise(abnormalAlert(key, "unknown", now, jobTarget), {
+            notify: { category: "job-abnormal", count: 1, target: jobTarget },
           }),
         );
       }
@@ -363,7 +407,11 @@ export function detectJobs(memory, { jobs = null, outcomes = [] } = {}, now) {
       delete state.abnormal[key];
       events.push(resolve(`job-abnormal:${key}`));
     } else if (info.workflowId && !info.framing) {
-      state.lookups[key] = { workflowId: info.workflowId, attempts: 0 };
+      state.lookups[key] = {
+        workflowId: info.workflowId,
+        attempts: 0,
+        target: isAlertTarget(info.target) ? info.target : jobTargetFromId(info.workflowId),
+      };
     } else if (state.abnormal[key]) {
       // 走边框 / 点射这类没有 workflow 记录的任务：不再在列表里，状态未知的提示随之解除
       delete state.abnormal[key];

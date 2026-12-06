@@ -200,6 +200,31 @@ def resolve_v25_language(text: str, requested: str) -> str:
     return "en"
 
 
+def configure_runtime_caches(cache_root: Path | None = None) -> None:
+    """在导入上游模型前固定无头绘图后端与持久化缓存目录，避免每次新建临时 worker-* 重扫系统字体库与重建分词词典。"""
+    os.environ.setdefault("MPLBACKEND", "Agg")
+    mpl_raw = os.environ.get("MPLCONFIGDIR", "").strip()
+    mpl_dir = Path(mpl_raw) if mpl_raw else (cache_root / "mpl" if cache_root is not None else None)
+    if mpl_dir is not None:
+        try:
+            mpl_dir.mkdir(parents=True, exist_ok=True)
+            os.environ["MPLCONFIGDIR"] = str(mpl_dir)
+        except OSError:
+            pass
+
+    jieba_raw = os.environ.get("MOSS_JIEBA_CACHE_DIR", "").strip()
+    jieba_dir = Path(jieba_raw) if jieba_raw else (cache_root / "jieba" if cache_root is not None else None)
+    if jieba_dir is not None:
+        try:
+            jieba_dir.mkdir(parents=True, exist_ok=True)
+            import jieba  # type: ignore[import-not-found]
+
+            if not getattr(jieba.dt, "initialized", False):
+                jieba.dt.tmp_dir = str(jieba_dir)
+        except (ImportError, OSError):
+            pass
+
+
 class IndexTtsEngine:
     """封装 IndexTTS 1.x / 2.x / 2.5 推理差异，线程安全串行占用单张 GPU。"""
 
@@ -218,6 +243,7 @@ class IndexTtsEngine:
 
     @staticmethod
     def _load_model(model_dir: Path, cfg_path: Path, fp16: bool, require_cuda: bool = False) -> Tuple[Any, str]:
+        configure_runtime_caches()
         loaders = [
             ("indextts.infer_v2_5", "IndexTTS2"),
             ("indextts.infer_v2", "IndexTTS2"),
@@ -651,6 +677,7 @@ def main() -> None:
         )
         if not cfg_path.is_file():
             sys.exit(f"错误：未找到模型配置文件 {cfg_path}（请通过 --model-dir 指定 checkpoints 目录）")
+        configure_runtime_caches(model_dir.parent / ".moss-cache")
         sys.stderr.write(f"[indextts-bridge] 正在加载模型 {model_dir} (fp16={args.fp16})...\n")
         engine = IndexTtsEngine(model_dir=model_dir, cfg_path=cfg_path, fp16=args.fp16, require_cuda=args.require_cuda)
 

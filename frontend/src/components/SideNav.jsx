@@ -196,7 +196,7 @@ export function SideNav({
           className="ob-nav-item"
           onClick={onSettingsClick}
           aria-label={collapsed ? "偏好设置" : undefined}
-          title={collapsed ? "偏好设置" : "系统偏好设置 (关闭行为 / 硬件参数)"}
+          title={collapsed ? "偏好设置" : "系统偏好设置（手机连接 / 导出 / 更新 / 关闭行为）"}
         >
           <Settings size={18} aria-hidden="true" />
           <span>偏好设置</span>

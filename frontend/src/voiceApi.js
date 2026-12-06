@@ -183,7 +183,7 @@ export const voiceApi = {
   agentSave: (input) => invokeVoice("voice_agent_save", { input }),
   visionStatus: () => invokeVoice("voice_vision_status"),
   visionSave: (input) => invokeVoice("voice_vision_save", { input }),
-  visionTest: () => invokeVoice("voice_vision_test"),
+  visionTest: (input) => invokeVoice("voice_vision_test", input === undefined ? undefined : { input }),
   pluginsStatus: () => invokeVoice("voice_plugins_status"),
   pluginsSave: (input) => invokeVoice("voice_plugins_save", { input }),
   // 内置语音服务（内置语音技术书 NV1；lite=true 时跳过大体积静态 GIF 并复用环境探测短缓存）

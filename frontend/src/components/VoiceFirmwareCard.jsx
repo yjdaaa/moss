@@ -86,7 +86,7 @@ export default function VoiceFirmwareCard({ active = true, mode = "builtin" }) {
     await run(() => voiceApi.firmwareManage({ action: "delete", sha256: artifact.sha256, confirmed: true }), "已删除固件");
   };
   return (
-    <section className="voice-card voice-speaker-card firmware-card" id="voice-firmware-card">
+    <section className="voice-card firmware-card" id="voice-firmware-card">
       <p>导入自己编译的 ESP32 应用固件（编译输出里的应用 .bin，不是整片烧录包）。设备下次开机检查更新时会自动下载并刷写；只有设备之后上报了新版本才算升级完成。一次只推一台，先确认没问题再推下一台。</p>
       <p className="voice-muted" id="voice-firmware-push-hint">
         {mode === "builtin"

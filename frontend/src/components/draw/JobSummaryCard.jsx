@@ -41,9 +41,9 @@ export function JobSummaryCard({ summary, compact = false }) {
         <SummaryItem label="策略" value={modeLabel(summary.mode, summary.task_type, summary.vector_style)} />
         <SummaryItem label="尺寸" value={sizeText} icon={<Ruler size={15} />} />
         <SummaryItem label="预计时间" value={summary.estimated_display || "待估算"} icon={<Clock size={15} />} />
-        <SummaryItem label="功率" value={summary.power ? `S${summary.power}` : "材料库默认"} />
-        <SummaryItem label="速度" value={summary.speed ? `F${summary.speed}` : "材料库默认"} />
-        <SummaryItem label="次数" value={summary.passes || "默认"} />
+        <SummaryItem label="功率" value={formatPowerPercent(summary.power, summary.power_scale)} />
+        <SummaryItem label="速度" value={formatSpeedMpm(summary.speed)} />
+        <SummaryItem label="遍数" value={formatPasses(summary.passes)} />
         {summary.mode === "raster" ? (
           <SummaryItem label="线距" value={formatWithUnit(summary.pixel_size_mm, "mm")} />
         ) : null}
@@ -85,6 +85,26 @@ function formatMm(value) {
   const number = Number(value);
   if (!Number.isFinite(number)) return "未知";
   return `${Number(number.toFixed(2)).toString()} mm`;
+}
+
+function formatPowerPercent(powerValue, scaleValue) {
+  const power = Number(powerValue);
+  if (!Number.isFinite(power) || power <= 0) return "材料库默认";
+  const scale = Number(scaleValue) > 0 ? Number(scaleValue) : 1000;
+  const pct = Number(((power * 100) / scale).toFixed(1));
+  return `${pct}%`;
+}
+
+function formatSpeedMpm(speedValue) {
+  const speed = Number(speedValue);
+  if (!Number.isFinite(speed) || speed <= 0) return "材料库默认";
+  return `${Math.round(speed)} mm/min`;
+}
+
+function formatPasses(passesValue) {
+  const passes = Number(passesValue);
+  if (!Number.isFinite(passes) || passes <= 0) return "默认";
+  return `${Math.round(passes)} 遍`;
 }
 
 function formatWithUnit(value, unit) {

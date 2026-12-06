@@ -88,18 +88,35 @@ export function DrawSendCard({
   downloadFromUrl,
   jobStatusUnknown = false,
   activeJobs = [],
+  framingNote = "",
 }) {
   const status = result?.result?.status;
   const jobActive = isDrawJobActive({ result, workflowId, jobStatusUnknown, activeJobs });
+  const activeJobEntry =
+    workflowId && Array.isArray(activeJobs)
+      ? activeJobs.find((job) => (job?.workflowId || job?.workflow_id || job?.jobId || job?.job_id) === workflowId)
+      : null;
+  const jobUnknown = Boolean(
+    status === "unknown"
+    || (jobStatusUnknown && workflowId)
+    || activeJobEntry?.stateUnknown === true
+    || activeJobEntry?.state === "unknown",
+  );
   const sendProgress = sendProgressFromResult(result?.result?.send_result);
   const canResume = Boolean(
     canActOnWorkflow && !previewStale && hostReady && !jobActive && canResumeJob(sendProgress, status),
   );
   const notice = drawSendNotice({ canActOnWorkflow, previewStale, hostReady, summaryAllowsSend, form });
   const pathUrl = web.gcode_preview_url || web.image_preview_url;
+  const showProgress = Boolean(
+    jobActive || (sendProgress && sendProgress.total > 0 && status && status !== "pending"),
+  );
+  const progressPct = sendProgress && sendProgress.total > 0
+    ? Math.max(0, Math.min(100, Math.round((sendProgress.sent / sendProgress.total) * 100)))
+    : 0;
   return (
     <WbCard id="draw-send" className="hud-card ob-card control-panel result-panel draw-send-card" label="预览与发送">
-      <FoldHeader id="draw-send" title="预览与发送" n={2} />
+      <FoldHeader id="draw-send" title="预览与发送" />
 
       <div className="draw-send-primary">
         <button type="button" className="primary-button" onClick={generatePreview} disabled={busy || !excalidrawAPI}>
@@ -109,7 +126,7 @@ export function DrawSendCard({
         <button
           type="button"
           id="draw-confirm-send-btn"
-          className="danger-button"
+          className="btn btn-hud-fire"
           onClick={openSendConfirmation}
           disabled={busy || !canConfirmSend}
         >
@@ -117,6 +134,40 @@ export function DrawSendCard({
           {previewStale ? "参数已改 · 请先重算" : "确认发送"}
         </button>
       </div>
+
+      {showProgress ? (
+        <div className="draw-send-progress" id="draw-send-progress" role={jobUnknown ? "alert" : "status"}>
+          <div className="draw-send-progress-head">
+            <span>
+              {jobUnknown
+                ? "状态未知，请到设备旁确认"
+                : jobActive
+                  ? "正在流式下发刀路"
+                  : status === "completed"
+                    ? "本次下发已完成"
+                    : "下发进度记录"}
+            </span>
+            <span className="mono">
+              {sendProgress && sendProgress.total > 0
+                ? `${progressPct}% · ${sendProgress.sent} / ${sendProgress.total} 行`
+                : jobUnknown
+                  ? "进度未知"
+                  : "连接与准备中…"}
+            </span>
+          </div>
+          <div className="draw-send-progress-track">
+            <div
+              className={`draw-send-progress-fill${jobActive && !jobUnknown && (!sendProgress || sendProgress.total === 0) ? " is-indeterminate" : ""}`}
+              style={{ width: sendProgress && sendProgress.total > 0 ? `${progressPct}%` : "35%" }}
+            />
+          </div>
+        </div>
+      ) : null}
+      {framingNote ? (
+        <div className="draw-send-status" id="draw-send-status" role="status">
+          {framingNote}
+        </div>
+      ) : null}
 
       {notice ? (
         <div className={`draw-send-notice is-${notice.tone}`} id={notice.id} role="status">

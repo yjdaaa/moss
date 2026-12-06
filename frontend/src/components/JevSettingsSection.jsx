@@ -191,12 +191,16 @@ export function JevSettingsSection({ frame = "settings", onBusyChange = null, bu
     }
   };
 
+  const savedJevEnabledRef = useRef(false);
+  savedJevEnabledRef.current = savedJevEnabled;
   const forgetPlaintext = useCallback(() => {
     setJevKeyVisible(false);
     setJevRevealedKey("");
     setJevApiKeyInput("");
+    setJevEnabled(savedJevEnabledRef.current);
   }, []);
 
+  const jevDirty = jevEnabled !== savedJevEnabled || Boolean(jevApiKeyInput.trim());
   const summary = jevSettingsSummary({ enabled: jevEnabled, maskedKey: jevMaskedKey });
   const prefix = frame === "voice" ? "voice-official-jev" : "settings-jev";
 
@@ -324,7 +328,7 @@ export function JevSettingsSection({ frame = "settings", onBusyChange = null, bu
   if (frame === "voice") {
     return (
       // lazy：收起即卸载内容，卸载时隐藏查看过的明文密钥并清掉未保存的密钥输入（同偏好设置“关闭即重置”）
-      <VoiceGroup id="official-jev" title="OpenRouter · Jev 判断服务" summary={summary} lazy>
+      <VoiceGroup id="official-jev" title="OpenRouter · Jev 判断服务" summary={summary} dirty={jevDirty} lazy>
         <ClearOnUnmount onUnmount={forgetPlaintext}>{body}</ClearOnUnmount>
       </VoiceGroup>
     );

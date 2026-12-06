@@ -9,11 +9,11 @@ import { formatCloudProfileLabel, isOpenRouterHttpsUrl } from "./sections.js";
  * 拾音判停 (vad) → 语音识别 (asr) → Jev 前置粗筛 (jev，识别后·进大模型前) → 大模型 (llm) → 语音合成 (tts)
  */
 export const MIX_SECTIONS = [
-  { key: "vad", label: "1. 拾音判停", hint: "检测说话开始与结束（本地模型可抗风扇/机器噪音）" },
-  { key: "asr", label: "2. 语音识别", hint: "将语音转为文字（可混搭云端或本地模型）" },
-  { key: "jev", label: "3. Jev 前置粗筛", hint: "识别后·大模型前：半截话续听、快答分流、工具与记忆粗筛" },
-  { key: "llm", label: "4. 大模型", hint: "接收粗筛后的上下文与工具，生成对话回复与调用" },
-  { key: "tts", label: "5. 语音合成", hint: "将回复合成为语音播报（可混搭云端或本地模型）" },
+  { key: "vad", label: "拾音判停", hint: "检测说话开始与结束（本地模型可抗风扇/机器噪音）" },
+  { key: "asr", label: "语音识别", hint: "将语音转为文字（可混搭云端或本地模型）" },
+  { key: "jev", label: "Jev 前置粗筛", hint: "识别后·大模型前：半截话续听、快答分流、工具与记忆粗筛" },
+  { key: "llm", label: "大模型", hint: "接收粗筛后的上下文与工具，生成对话回复与调用" },
+  { key: "tts", label: "语音合成", hint: "将回复合成为语音播报（可混搭云端或本地模型）" },
 ];
 
 /**

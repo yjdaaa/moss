@@ -237,6 +237,11 @@
   color: var(--ob-fg-3, #94a3b8);
 }
 .tts-filter-bar {
+  position: sticky;
+  top: -4px;
+  z-index: 3;
+  padding: 6px 0;
+  background: rgba(16, 16, 24, 0.94);
   display: flex;
   align-items: center;
   justify-content: space-between;

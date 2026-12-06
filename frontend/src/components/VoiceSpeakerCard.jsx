@@ -3,6 +3,7 @@ import { voiceApi } from "../voiceApi.js";
 import { showConfirm } from "../appDialog.js";
 import { speakerCalibrationView } from "../voiceState.js";
 import { VOICE_MEMORY_CHANGED_EVENT, gotoMemoryCard } from "../voiceContextState.js";
+import { gotoVoiceGroup, useVoiceDirty } from "./VoiceLayout.jsx";
 
 const MEMORY_POLL_MS = 8000;
 
@@ -10,6 +11,7 @@ export default function VoiceSpeakerCard({ active = true }) {
   const [data,setData]=useState(null),[error,setError]=useState(""),[pollError,setPollError]=useState(""),[busy,setBusy]=useState(false);
   const [name,setName]=useState(""),[session,setSession]=useState("");
   const [drafts,setDrafts]=useState({});
+  useVoiceDirty(Object.keys(drafts).length > 0);
   // 「让小智记住我的习惯」是否已开：null = 读不到，不据此拦人
   const [memoryOn,setMemoryOn]=useState(null);
   const epoch=useRef(0),mutating=useRef(false);
@@ -75,7 +77,20 @@ export default function VoiceSpeakerCard({ active = true }) {
         await act({action:"personal_mode",enabled,confirmed:true});
       }}/><span>按人使用对话记忆{data?.recognition_enabled?"":"（先登记 2 人并标定后才能开）"}</span></label>}
     {memoryOff&&data?.personal_memory_enabled&&<p className="voice-hint voice-hint--warn" role="status" id="voice-speaker-memory-off-note">“让小智记住我的习惯”现在是关的：个人偏好和习惯不会按人记。 <button type="button" className="btn btn-ghost voice-inline-btn" onClick={gotoMemoryCard}>去「记忆」打开</button></p>}
-    {data?.warning&&<p className="voice-hint voice-hint--warn" role="status">{data.warning}</p>}
+    {data?.warning&&(
+      <p className="voice-hint voice-hint--warn voice-inline" role="status">
+        <span>{data.warning}</span>
+        {(String(data.warning).includes("模型") || String(data.warning).includes("下载")) && (
+          <button
+            type="button"
+            className="voice-link-btn"
+            onClick={() => gotoVoiceGroup("models", "local-models", "voice-local-group-speaker")}
+          >
+            去下载声纹模型
+          </button>
+        )}
+      </p>
+    )}
     {error&&<p role="alert">{error}</p>}
     {pollError&&<p role="alert">状态刷新失败：{pollError}</p>}
     <div className="voice-form-grid">
@@ -101,7 +116,7 @@ export default function VoiceSpeakerCard({ active = true }) {
     </div>
     }
     {data?.speakers?.map(row=><div className="voice-form-group" key={row.id}>
-      <h3>{row.name} · {row.dimension}维</h3>
+      <h3>{row.name}</h3>
       {!needSecondPerson&&<><p className="voice-muted">标定测试音 {calibration.counts[row.id]||0}/3</p>
       <button type="button" className="btn btn-ghost" disabled={busy||!activeTarget||data?.enrollment?.active} onClick={()=>beginTest(row)}>录测试音</button></>}
       <label className="voice-person-summary">个人摘要 <textarea className="text-input" rows={3} maxLength={1500} value={drafts[row.id]?.text??row.memory_summary??""} disabled={busy} onChange={e=>setDrafts(old=>({...old,[row.id]:{text:e.target.value,revision:old[row.id]?.revision??row.memory_revision}}))}/></label>

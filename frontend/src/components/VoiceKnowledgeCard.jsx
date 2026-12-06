@@ -134,7 +134,7 @@ export default function VoiceKnowledgeCard() {
       tone={enabledCount > 0 && !loadError ? "ok" : undefined}
     >
       <p className="voice-muted">
-        把本机电脑文件夹挂载为独立离线知识库（只读 txt / md / csv 文本，本机自动建索引、不上传、无需 API 密钥；勾选即在语音对话中生效，与「隐私与家居 → 信息服务」里的外部 RAGFlow 远程服务相互独立）。
+        把本机电脑文件夹挂载为独立离线知识库（只读 txt / md / csv 文本，本机自动建索引、不上传、无需 API 密钥，勾选即在语音对话中生效）。
       </p>
       {loadError && (
         <div className="voice-hint voice-hint--bad" role="alert">

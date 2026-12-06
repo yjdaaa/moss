@@ -278,6 +278,113 @@ class ArgsTests(unittest.TestCase):
         with self.assertRaises(SystemExit):
             bridge.parse_args([a for a in self.base if a != "--ready-file" and a != "/ready"])
 
+    def test_jieba_fast_shim_pins_persistent_cache_dir(self) -> None:
+        import builtins
+        import os
+        import types
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory() as tmp:
+            cache_dir = Path(tmp) / "jieba-cache"
+            fake_jieba = types.ModuleType("jieba")
+            fake_jieba.dt = types.SimpleNamespace(initialized=False, tmp_dir=None)  # type: ignore[attr-defined]
+            fake_posseg = types.ModuleType("jieba.posseg")
+            fake_jieba.posseg = fake_posseg  # type: ignore[attr-defined]
+            real_import = builtins.__import__
+
+            def block_jieba_fast(name, *args, **kwargs):
+                if name == "jieba_fast":
+                    raise ImportError("no jieba_fast")
+                return real_import(name, *args, **kwargs)
+
+            saved_fast = sys.modules.pop("jieba_fast", None)
+            saved_fast_posseg = sys.modules.pop("jieba_fast.posseg", None)
+            try:
+                with mock.patch.dict(
+                    os.environ,
+                    {"MOSS_JIEBA_CACHE_DIR": str(cache_dir)},
+                    clear=False,
+                ), mock.patch.dict(
+                    sys.modules,
+                    {"jieba": fake_jieba, "jieba.posseg": fake_posseg},
+                ), mock.patch("builtins.__import__", side_effect=block_jieba_fast):
+                    bridge.install_jieba_fast_shim()
+                    self.assertIs(sys.modules["jieba_fast"], fake_jieba)
+                    self.assertEqual(Path(fake_jieba.dt.tmp_dir), cache_dir)
+                    self.assertTrue(cache_dir.is_dir())
+            finally:
+                if saved_fast is not None:
+                    sys.modules["jieba_fast"] = saved_fast
+                else:
+                    sys.modules.pop("jieba_fast", None)
+                if saved_fast_posseg is not None:
+                    sys.modules["jieba_fast.posseg"] = saved_fast_posseg
+                else:
+                    sys.modules.pop("jieba_fast.posseg", None)
+
+    def test_jieba_fast_shim_returns_early_when_real_jieba_fast_is_loaded_or_importable(self) -> None:
+        import builtins
+        import os
+        import types
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory() as tmp:
+            cache_dir = Path(tmp) / "unused-jieba-cache"
+            real_fast = types.ModuleType("jieba_fast")
+            fake_jieba = types.ModuleType("jieba")
+            fake_jieba.dt = types.SimpleNamespace(initialized=False, tmp_dir=None)  # type: ignore[attr-defined]
+            fake_posseg = types.ModuleType("jieba.posseg")
+            fake_jieba.posseg = fake_posseg  # type: ignore[attr-defined]
+            saved_fast = sys.modules.get("jieba_fast")
+            saved_fast_posseg = sys.modules.get("jieba_fast.posseg")
+            try:
+                # 1) sys.modules 里已有真实 jieba_fast：直接提前返回，不覆盖成纯 Python jieba，也不建缓存目录
+                with mock.patch.dict(
+                    os.environ,
+                    {"MOSS_JIEBA_CACHE_DIR": str(cache_dir)},
+                    clear=False,
+                ), mock.patch.dict(
+                    sys.modules,
+                    {"jieba_fast": real_fast, "jieba": fake_jieba, "jieba.posseg": fake_posseg},
+                ):
+                    bridge.install_jieba_fast_shim(cache_dir)
+                    self.assertIs(sys.modules["jieba_fast"], real_fast)
+                    self.assertIsNone(fake_jieba.dt.tmp_dir)
+                    self.assertFalse(cache_dir.exists())
+
+                # 2) sys.modules 尚未加载但环境可导入真实 jieba_fast：导入后提前返回，同样不覆盖、不设垫片缓存目录
+                sys.modules.pop("jieba_fast", None)
+                sys.modules.pop("jieba_fast.posseg", None)
+                real_import = builtins.__import__
+
+                def allow_real_fast(name, *args, **kwargs):
+                    if name == "jieba_fast":
+                        sys.modules["jieba_fast"] = real_fast
+                        return real_fast
+                    return real_import(name, *args, **kwargs)
+
+                with mock.patch.dict(
+                    os.environ,
+                    {"MOSS_JIEBA_CACHE_DIR": str(cache_dir)},
+                    clear=False,
+                ), mock.patch.dict(
+                    sys.modules,
+                    {"jieba": fake_jieba, "jieba.posseg": fake_posseg},
+                ), mock.patch("builtins.__import__", side_effect=allow_real_fast):
+                    bridge.install_jieba_fast_shim(cache_dir)
+                    self.assertIs(sys.modules["jieba_fast"], real_fast)
+                    self.assertIsNone(fake_jieba.dt.tmp_dir)
+                    self.assertFalse(cache_dir.exists())
+            finally:
+                if saved_fast is not None:
+                    sys.modules["jieba_fast"] = saved_fast
+                else:
+                    sys.modules.pop("jieba_fast", None)
+                if saved_fast_posseg is not None:
+                    sys.modules["jieba_fast.posseg"] = saved_fast_posseg
+                else:
+                    sys.modules.pop("jieba_fast.posseg", None)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

@@ -5,6 +5,7 @@ import { DEFAULT_READ_TIMEOUT_MS, fetchPreviewBlobUrl, getJson, postJson } from 
 import { hasDesktopSession } from "../authSession.js";
 import { showAlert, showConfirm } from "../appDialog.js";
 import { isTopmostModalBackdrop } from "./AppDialog.jsx";
+import { useModalFocusTrap } from "./useModalFocusTrap.js";
 import { onEmergencyStop } from "../estopBus.js";
 import { claimEstopContext, estopTargetFromDescription, stopPageTarget } from "../globalEstop.js";
 import { sendEstopRequest } from "../usePageEstop.js";
@@ -168,6 +169,7 @@ export function AiPreviewCenter({
   const externalTargetsRef = useRef(pendingApprovalTargets);
   externalTargetsRef.current = pendingApprovalTargets;
   const backdropRef = useRef(null);
+  const dialogRef = useRef(null);
   const backdropPressRef = useRef(false);
   const jobRef = useRef(null);
   jobRef.current = job;
@@ -475,6 +477,7 @@ export function AiPreviewCenter({
   }, [reopenNonce]);
 
   const visible = enabled && Boolean(shown) && !hidden && !job;
+  useModalFocusTrap({ backdropRef, dialogRef, enabled: visible, preserveInputFocus: true });
   useEffect(() => {
     if (!visible) return undefined;
     const onKey = (e) => {
@@ -513,7 +516,7 @@ export function AiPreviewCenter({
         backdropPressRef.current = false;
       }}
     >
-      <div className="mat-modal approval-card" role="dialog" aria-modal="true" aria-labelledby="ai-preview-title" id="ai-preview-card">
+      <div ref={dialogRef} className="mat-modal approval-card" role="dialog" aria-modal="true" aria-labelledby="ai-preview-title" id="ai-preview-card">
         <div className="mat-modal-head">
           <h3 id="ai-preview-title" className="approval-title">
             <Sparkles size={18} aria-hidden="true" />
@@ -537,7 +540,7 @@ export function AiPreviewCenter({
             <div className="mat-modal-body">
               {pending.length > 1 && <div className="approval-queue">还有 {pending.length - 1} 个 AI 预览等待处理</div>}
               <div className="approval-grid">
-                <div className="approval-preview" aria-label="刀路预览">
+                <div className={`approval-preview${details?.previewInvert ? " is-invert" : ""}`} aria-label="刀路预览">
                   {previewUrl ? <img src={previewUrl} alt="刀路预览" /> : <span>{details?.previewPath ? "正在读取…" : "无预览图"}</span>}
                 </div>
                 <dl className="approval-kv">

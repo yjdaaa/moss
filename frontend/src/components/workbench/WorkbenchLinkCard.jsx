@@ -16,7 +16,7 @@ export function WorkbenchLinkCard({
   const view = connectionSummaryView(connectionForm, connectionStatus);
   return (
     <WbCard id="link" className="hud-card ob-card" label="通信链路">
-      <FoldHeader id="wb-link" title="通信链路" n={1} />
+      <FoldHeader id="wb-link" title="通信链路" />
       <div className="conn-summary-card" id="wb-link-summary">
         <div className="conn-summary-info">
           <span className={`conn-summary-dot is-${view.statusTone}`} aria-hidden="true" />

@@ -289,6 +289,7 @@ export function BuiltinScreenPreview({ builtin }) {
             })}
           </div>
         </div>
+        {botNotice && <div className="voice-ok" id="voice-bot-showcase-notice" role="status">{botNotice}</div>}
         {!onlineColorDevice && (
           <div className="voice-bot-offline-tip" id="voice-bot-offline-tip">
             <Sparkles size={13} aria-hidden="true" />
@@ -379,7 +380,6 @@ export function BuiltinScreenPreview({ builtin }) {
             <li>没刷全屏画风的小智：雕刻进度、审批、完工等仍在屏幕中央半屏显示，几秒后回到官方画面</li>
           </ul>
         </details>
-        {botNotice && <div className="voice-ok" id="voice-bot-showcase-notice">{botNotice}</div>}
       </div>
     </VoiceGroup>
   );

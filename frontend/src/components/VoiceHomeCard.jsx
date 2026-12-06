@@ -546,13 +546,11 @@ export default function VoiceHomeCard({ active = true }) {
               onClick={addManual}>添加到已选设备</button>
           </div>
         </details>
-        <p>更改设备或令牌会撤销旧审批；结果未知时不会自动重发。尚未用真实 Home Assistant 验收。</p>
+        <p>更改设备或令牌会撤销旧审批；结果未知时不会自动重发。</p>
         <button type="button" className="btn btn-primary" disabled={!loaded || busy} onClick={() => controlConsent(!voiceControlEnabled)} id="voice-home-control-consent">
           {voiceControlEnabled ? "关闭家居语音控制" : "开启家居语音控制"}
         </button>
       </details>
-      <details className="voice-private-more" open={recoveryOnly}>
-        <summary>其他管理（备份、只读同步）</summary>
       <details className="voice-private-more" open={recoveryOnly}>
         <summary>备份与迁移</summary>
         <p>这里只导出已保存的 HTTPS 地址和白名单，不导出令牌、本机加密凭据、审批或设备授权；不要直接复制数据库文件当作凭据备份。</p>
@@ -586,9 +584,9 @@ export default function VoiceHomeCard({ active = true }) {
             允许小智查询家里的状态（只读）
           </button>
         )}
-        <label><input type="checkbox" checked={syncEnabled} disabled={!loaded || busy || !credentialConfigured || !revision}
+        <label className="voice-check"><input type="checkbox" checked={syncEnabled} disabled={!loaded || busy || !credentialConfigured || !revision}
           onChange={(event) => setSyncEnabled(event.target.checked)} />
-          开启每 15 秒只读刷新（关闭窗口或改变授权后停止）
+          <span>开启每 15 秒只读刷新（关闭窗口或改变授权后停止）</span>
         </label>
         {syncedAt && <p role="status">上次只读同步时间：{syncedAt}</p>}
         {Array.isArray(discovery) && <ul aria-label="Home Assistant 已选设备的同步状态">
@@ -597,7 +595,6 @@ export default function VoiceHomeCard({ active = true }) {
             {entity.actions_available?.length ? " · 可用服务：" + entity.actions_available.join("、") : " · 无可用控制服务"}
           </li>)}
         </ul>}
-      </details>
       </details>
     </section>
   );

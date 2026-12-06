@@ -30,7 +30,7 @@ import { VoiceEndpointsCard, VoiceToolsCard } from "../components/VoiceEndpoints
 import { JevSettingsSection } from "../components/JevSettingsSection.jsx";
 import VoiceWakeWordSection from "../components/VoiceWakeWordSection.jsx";
 import { USB_PROVISION_GROUP_ID, useUsbProvisionPlacement } from "../components/voice-builtin/useUsbProvisionPlacement.js";
-import { SaveBar, VOICE_GOTO_EVENT, VoiceDirtyProvider, VoiceGroup, VoiceTabPanel, focusVoiceGroup, gotoVoiceGroup } from "../components/VoiceLayout.jsx";
+import { SaveBar, VOICE_GOTO_EVENT, VoiceDirtyProvider, VoiceGroup, VoiceTabPanel, focusVoiceGroup, gotoVoiceGroup, setVoiceGroupOpen } from "../components/VoiceLayout.jsx";
 import { HOME_APPROVALS, LASER_BENCH, VOICE_FOCUS_EVENT, clearVoiceFocus, peekVoiceFocus, takeVoiceGoto } from "../voiceFocus.js";
 import { MossVoiceTwin } from "../components/MossVoiceTwin.jsx";
 import {
@@ -298,8 +298,11 @@ function DevicesTabContent({ mode, builtin, active }) {
   items.push(<VoiceWakeWordSection key="wake" mode={mode} active={active} />);
   if (!usbFirst && usbGroup) items.push(usbGroup);
   // n67（2026-11-07）：独立安全窗口取消，固件升级直接在这里；进阶低频操作永远垫底，每台推送前仍逐台确认
+  const firmwareSummary = builtinMode
+    ? "导入自己编译的固件；推送在“已连接设备”每台的操作里逐台确认"
+    : "先导入自己编译的固件；切换到“MOSS 内置服务”后可按台确认推送";
   items.push(
-    <VoiceGroup key="firmware" id="device-firmware" title="固件升级（进阶）" summary="导入自己编译的固件；推送在“已连接设备”每台的操作里逐台确认" lazy>
+    <VoiceGroup key="firmware" id="device-firmware" title="固件升级（进阶）" summary={firmwareSummary} lazy>
       <VoiceFirmwareCard active={active} mode={mode} />
     </VoiceGroup>,
   );
@@ -484,11 +487,18 @@ export function VoicePage({
   const activeTabRef = useRef(activeTab);
   activeTabRef.current = activeTab;
 
+  const hasPendingApproval = Boolean(approvalCount > 0 || approvals.some((item) => item?.status === "pending"));
   useEffect(() => {
     if (activeTab === "records") {
       void refreshApprovals();
     }
   }, [activeTab, approvalCount, refreshApprovals]);
+
+  useEffect(() => {
+    if (activeTab === "records" && hasPendingApproval) {
+      setVoiceGroupOpen("approvals", true, { persist: false });
+    }
+  }, [activeTab, hasPendingApproval]);
 
   useEffect(() => {
     mounted.current = true;
@@ -896,7 +906,6 @@ export function VoicePage({
                   <VoiceKnowledgeCard />
                 </>
               )}
-              <h3 className="voice-section-h">MOSS 内置工具（所有链路共用）</h3>
               <VoiceToolsCard
                 overview={status.mcp}
                 mode={mode}
@@ -928,7 +937,9 @@ export function VoicePage({
               id="records"
               mode={mode}
               parts={[
-                // VD6 / LD（2026-11-28 用户决定）：所有语音链路均显示，默认展开；内置链路含小智语音联调 + 激光雕刻机测试，非内置链路仅显示激光雕刻机测试
+                // 内置链路日常最高频是回看与搜索语音对话记录，置顶默认展开；AI 联调、审批与服务事件按需展开
+                { key: "debug-traces", modes: ["builtin"], node: <LiveDebugTraces builtin={builtin} active={activeTab === "records"} /> },
+                // VD6 / LD：所有语音链路均显示；有测试时间窗或空跑激活时自动展开
                 {
                   key: "ai-bench-hub",
                   modes: ["official", "builtin"],
@@ -947,7 +958,12 @@ export function VoicePage({
                   key: "approvals",
                   modes: ["official", "builtin"],
                   node: (
-                    <VoiceGroup id="approvals" title="审批记录" summary={approvalListSummary(approvals.length, approvalsMeta.limit, approvalsMeta.error)} defaultOpen>
+                    <VoiceGroup
+                      id="approvals"
+                      title="审批记录"
+                      summary={approvalListSummary(approvals.length, approvalsMeta.limit, approvalsMeta.error)}
+                      defaultOpen={pendingApprovals > 0}
+                    >
                       {approvalsMeta.error && (
                         <div className="voice-hint voice-hint--bad" id="voice-approvals-error">
                           审批记录读取失败：{approvalsMeta.error}{approvals.length ? "（下面是上次读到的记录）" : ""}
@@ -995,7 +1011,6 @@ export function VoicePage({
                 },
                 // 2026-11-09：激光雕刻机与 MOSS 软件的事件和语音链路无关，两种链路都显示
                 { key: "builtin-events", modes: ["official", "builtin"], node: <BuiltinEvents builtin={builtin} active={activeTab === "records"} /> },
-                { key: "debug-traces", modes: ["builtin"], node: <LiveDebugTraces builtin={builtin} active={activeTab === "records"} /> },
               ]}
             />
           </VoiceTabPanel>

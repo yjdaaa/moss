@@ -234,3 +234,91 @@ test("N5：审批记录缺少 target.fields 时不退回读取当前界面连接
   assert.doesNotMatch(centerSrc, /readUnifiedConnection/, "ApprovalCenter 不得退回读取当前界面连接");
   assert.match(centerSrc, /resolveApprovalWarnings\(/);
 });
+
+test("F2：workflowDetails 刀路预览优先取 path_preview_file，且仅在光栅位图时反色（draw outline 不反色）", () => {
+  // 画板转图片轮廓模式：engrave_route 为 image，但 mode 为 outline，path_preview_file 是透明底发光线条，不能反色
+  const drawOutline = workflowDetails({
+    source_type: "draw",
+    artifacts: {
+      path_preview_file: "generated/draw_path.png",
+      preview_file: "generated/draw_prev.png",
+      image_file: "generated/draw_scene.png",
+      mode: "outline",
+      engrave_route: "image",
+    },
+  });
+  assert.equal(drawOutline.previewPath, "generated/draw_path.png");
+  assert.equal(drawOutline.previewInvert, false);
+
+  // 画板转图片填充模式（raster）：白底黑点需要反色，且 path_preview_file 优先于 preview_file / image_file
+  const drawRaster = workflowDetails({
+    source_type: "draw",
+    artifacts: {
+      path_preview_file: "generated/draw_raster_path.png",
+      preview_file: "generated/draw_prev.png",
+      image_file: "generated/draw_scene.png",
+      mode: "raster",
+      engrave_route: "image",
+    },
+  });
+  assert.equal(drawRaster.previewPath, "generated/draw_raster_path.png");
+  assert.equal(drawRaster.previewInvert, true);
+
+  // 画板矢量模式：不反色
+  const drawVector = workflowDetails({
+    source_type: "draw",
+    artifacts: {
+      path_preview_file: "generated/draw_vec_path.png",
+      image_file: "generated/draw_scene.png",
+      mode: "vector",
+      engrave_route: "vector",
+    },
+  });
+  assert.equal(drawVector.previewPath, "generated/draw_vec_path.png");
+  assert.equal(drawVector.previewInvert, false);
+
+  // 文字任务：带 raster 元数据时反色；矢量文字 raster=null 时不反色
+  const textRaster = workflowDetails({
+    source_type: "text",
+    input: { text: "测试" },
+    artifacts: {
+      image_file: "generated/text_raster.png",
+      engrave_route: "image",
+      raster: { grid_width: 120, grid_height: 40, pixel_size_mm: 0.1 },
+    },
+  });
+  assert.equal(textRaster.previewPath, "generated/text_raster.png");
+  assert.equal(textRaster.previewInvert, true);
+
+  const textVector = workflowDetails({
+    source_type: "text",
+    input: { text: "测试" },
+    artifacts: {
+      image_file: "generated/text_vec.png",
+      engrave_route: "vector",
+      raster: null,
+    },
+  });
+  assert.equal(textVector.previewPath, "generated/text_vec.png");
+  assert.equal(textVector.previewInvert, false);
+
+  // 上传图片：engraving_mode 为 raster 反色，outline / cut 不反色；已有 preview_file 时优先用 preview_file 且不反色
+  assert.equal(
+    workflowDetails({ source_type: "image", artifacts: { image_file: "a.png", engraving_mode: "raster" } }).previewInvert,
+    true,
+  );
+  assert.equal(
+    workflowDetails({ source_type: "image", artifacts: { image_file: "a.png", engraving_mode: "outline" } }).previewInvert,
+    false,
+  );
+  assert.equal(
+    workflowDetails({ source_type: "image", artifacts: { image_file: "a.png", engraving_mode: "cut" } }).previewInvert,
+    false,
+  );
+  const withPreviewFile = workflowDetails({
+    source_type: "image",
+    artifacts: { preview_file: "styled.png", image_file: "raw.png", engraving_mode: "raster" },
+  });
+  assert.equal(withPreviewFile.previewPath, "styled.png");
+  assert.equal(withPreviewFile.previewInvert, false);
+});

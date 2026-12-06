@@ -399,25 +399,77 @@
   line-height: 1.7;
 }
 #voice-bot-showcase-notice {
-  align-self: center;
-  padding: 5px 14px;
-  border-radius: 999px;
+  align-self: stretch;
+  padding: 7px 12px;
+  border-radius: 10px;
   background: var(--bot-tint-bg);
+  border: 1px solid rgba(255, 255, 255, 0.08);
   color: var(--ob-ink);
   font-size: 12px;
+  line-height: 1.45;
+}
+
+/* 已连接设备表解除 320px 内嵌限高，屏蔽展开抽屉整行悬停染色，并压缩设备名旁改名图标 */
+#voice-builtin-devices .voice-tbl {
+  max-height: none;
+}
+.ob-tbl tbody tr.voice-device-drawer-row:hover td {
+  background: transparent !important;
+  color: inherit !important;
+}
+.voice-device-name-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.voice-device-rename-btn {
+  appearance: none;
+  display: inline-grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border-radius: 6px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--ob-ink-3);
+  cursor: pointer;
+  transition: color 0.15s ease, background 0.15s ease, border-color 0.15s ease;
+}
+.voice-device-rename-btn:hover:not(:disabled) {
+  color: var(--ob-ink);
+  background: var(--ob-raise-2);
+  border-color: var(--ob-line-2);
+}
+.voice-mix-label-text {
+  cursor: pointer;
+}
+.voice-home-approval-list {
+  list-style: none;
+  margin: 10px 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.voice-home-approval-item {
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.025);
+  border: 1px solid var(--ob-line);
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.voice-home-approval-item p {
+  margin: 0;
 }
 @media (prefers-reduced-motion: reduce) {
   .voice-bot-showcase-mascot { animation: none; }
   .voice-bot-gif-tile, .voice-bot-gif-tile:hover, .voice-bot-push:hover:not(:disabled) { transform: none; transition: none; }
 }
 
-/* 开刻前激光头对准位置提示（2026-11-06：文字默认对准木牌中心） */
-.wb-origin-note {
-  margin-top: 4px;
-  font-size: 11px;
-  font-weight: 600;
-  color: #fbbf24;
-}
+/* 开刻前激光头对准位置提示（工作台主规则已迁至 15-workbench-draw-lab.css） */
 .ai-preview-origin b { color: #fbbf24; }
 
 /* ===== 唤醒词卡（n69 起在“设备”标签） ===== */

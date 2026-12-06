@@ -771,10 +771,10 @@ export function LocalModelsGroup({ builtin }) {
         <ColabBridgeSection builtin={builtin} />
         {renderOther("tts")}
         {renderOther("vision")}
-        {models.filter((model) => model.kind === "speaker").map((model) => {
+        {models.filter((model) => model.kind === "speaker").map((model, idx) => {
           const view = localModelView(model);
           return (
-            <div className="voice-local-group" key={model.id}>
+            <div className="voice-local-group" key={model.id} id={idx === 0 ? "voice-local-group-speaker" : undefined}>
               <b>{model.label}</b>
               <p className="voice-muted">
                 {model.note} {formatBytes(model.size)} · {view.text}

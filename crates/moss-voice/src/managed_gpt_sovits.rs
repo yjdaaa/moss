@@ -13,7 +13,7 @@ use std::{
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     sync::{
-        Mutex, OnceLock,
+        Arc, Mutex, OnceLock,
         atomic::{AtomicBool, AtomicUsize, Ordering},
     },
     time::{Duration, Instant},
@@ -1140,9 +1140,10 @@ pub fn prepare_with_swap_guard(
 // ---------------------------------------------------------------------------
 
 /// 是否用标准输入监视宿主（`--watch-parent`：宿主关闭管道即退出）。
-/// Windows 不用：实测管道 stdin 加 `--watch-parent` 会让桥接卡在加载阶段（364 MB、20 分钟无进展），去掉后 30 秒内就绪；
-/// 这是对照实验的结论，机制未确证。Windows 上宿主退出由 Job 对象（KILL_ON_JOB_CLOSE）兜底结束进程，标准输入接空设备。
-const WATCH_PARENT_VIA_STDIN: bool = !cfg!(windows);
+/// Windows 不用：对照实验确认 Windows 下管道 `stdin` 配合 `--watch-parent` 会导致桥接启动卡死，改为 `Stdio::null()` 后消失；
+/// 具体机制推断为后台 `watch_parent` 线程 `sys.stdin.buffer.read(1)` 持有的 UCRT `fd 0` 锁与主线程导入 `torch` / `numpy` 时的标准输入检查互锁（机制属推断，尚未作符号级确证）。
+/// Windows 上宿主退出改由 Job 对象（`KILL_ON_JOB_CLOSE`）兜底结束进程。
+pub(crate) const WATCH_PARENT_VIA_STDIN: bool = !cfg!(windows);
 
 pub struct GptSovitsWorker {
     child: Child,
@@ -1152,6 +1153,7 @@ pub struct GptSovitsWorker {
     token: String,
     variant: GptSovitsVariant,
     device: Backend,
+    synthesized_once: Arc<AtomicBool>,
 }
 
 /// 受管私有 Python 的启动命令。`-I` 隔离用户环境与当前目录，但它隐含 `-E`，会让 `PYTHONUTF8` /
@@ -1175,7 +1177,7 @@ struct Attempt {
 }
 
 /// 不用标准输入监视宿主（Windows）时，宿主退出全靠 Job Object 结束进程树；绑定失败必须立即杀掉子进程并报错。
-fn ensure_job_guard(
+pub(crate) fn ensure_job_guard(
     child: &mut Child,
     job: Option<moss_process::JobHandle>,
     watch_parent_via_stdin: bool,
@@ -1324,6 +1326,9 @@ impl GptSovitsWorker {
             .env("HF_HOME", root.join("hf"))
             .env("TORCH_HOME", root.join("torch"))
             .env("NLTK_DATA", root.join("nltk_data"))
+            .env("MPLBACKEND", "Agg")
+            .env("MPLCONFIGDIR", root.join("cache").join("mpl"))
+            .env("MOSS_JIEBA_CACHE_DIR", root.join("cache").join("jieba"))
             .env(
                 "OPEN_JTALK_DICT_DIR",
                 root.join("jtalk").join("open_jtalk_dic_utf_8-1.11"),
@@ -1356,6 +1361,7 @@ impl GptSovitsWorker {
         let mut child = command
             .spawn()
             .map_err(|e| format!("无法启动 {}：{e}", variant.label()))?;
+        // Windows 下标准库先 spawn 再 AssignProcessToJobObject，存在极短窗口期供 .venv 启动器派生内层 python.exe；详见 moss-process 与 safety.md §4.9。
         let job = moss_process::JobHandle::for_child(&child);
         let job = ensure_job_guard(&mut child, job, WATCH_PARENT_VIA_STDIN, variant.label())?;
         let mut worker = Self {
@@ -1366,6 +1372,7 @@ impl GptSovitsWorker {
             token,
             variant,
             device: attempt.device,
+            synthesized_once: Arc::new(AtomicBool::new(false)),
         };
         let deadline = Instant::now() + load_timeout;
         loop {
@@ -1419,8 +1426,20 @@ impl GptSovitsWorker {
         self.device
     }
 
-    /// 结束子进程并等它退出（Windows 上运行中的进程锁着环境里的 DLL，换后端重装前必须先停）。
+    /// 当前合成请求的首块音频等待上限：首句按设备给足冷启动预算，成功合成过一次后收紧至 20～30 秒。
+    pub fn audio_timeout(&self) -> Duration {
+        audio_timeout_for(self.device, self.synthesized_once.load(Ordering::Acquire))
+    }
+
+    pub fn synthesized_flag(&self) -> Arc<AtomicBool> {
+        self.synthesized_once.clone()
+    }
+
+    /// 终止子进程与已纳入 Job 的进程并等待其退出（Windows 下受限于 `spawn` 后绑定 Job 的极短窗口期，仅保证等待已入 Job 的进程退尽；见 `moss-process`）。
     pub fn stop(&mut self) {
+        if let Some(job) = self._job.take() {
+            job.terminate_and_wait();
+        }
         #[cfg(unix)]
         if self.is_alive()
             && let Ok(pgid) = i32::try_from(self.child.id())
@@ -1448,6 +1467,7 @@ impl GptSovitsWorker {
             token: "test-token".into(),
             variant,
             device,
+            synthesized_once: Arc::new(AtomicBool::new(false)),
         }
     }
 }
@@ -1458,11 +1478,20 @@ impl Drop for GptSovitsWorker {
     }
 }
 
-/// 首块音频的等待上限：CPU 或冷启动比 GPU 慢得多，自建服务默认的 15 秒不够。
+pub const STEADY_AUDIO_TIMEOUT_CPU: Duration = Duration::from_secs(30);
+pub const STEADY_AUDIO_TIMEOUT_CUDA: Duration = Duration::from_secs(20);
+
+/// 首句音频的等待上限：CPU 或冷启动比 GPU 慢得多，自建服务默认的 15 秒不够。
 pub fn first_audio_timeout(device: Backend) -> Duration {
-    match device {
-        Backend::Cpu => Duration::from_secs(60),
-        Backend::Cuda => Duration::from_secs(30),
+    audio_timeout_for(device, false)
+}
+
+pub(crate) fn audio_timeout_for(device: Backend, synthesized_once: bool) -> Duration {
+    match (device, synthesized_once) {
+        (Backend::Cpu, false) => Duration::from_secs(60),
+        (Backend::Cuda, false) => Duration::from_secs(30),
+        (Backend::Cpu, true) => STEADY_AUDIO_TIMEOUT_CPU,
+        (Backend::Cuda, true) => STEADY_AUDIO_TIMEOUT_CUDA,
     }
 }
 
@@ -1755,6 +1784,14 @@ mod tests {
     fn first_audio_budget_is_longer_than_the_self_hosted_default() {
         assert!(first_audio_timeout(Backend::Cpu) >= Duration::from_secs(60));
         assert!(first_audio_timeout(Backend::Cuda) > Duration::from_secs(15));
+        assert_eq!(
+            audio_timeout_for(Backend::Cpu, true),
+            STEADY_AUDIO_TIMEOUT_CPU
+        );
+        assert_eq!(
+            audio_timeout_for(Backend::Cuda, true),
+            STEADY_AUDIO_TIMEOUT_CUDA
+        );
     }
 
     #[test]
@@ -2093,6 +2130,7 @@ mod tests {
             token: String::new(),
             variant: GptSovitsVariant::V5,
             device: Backend::Cpu,
+            synthesized_once: Arc::new(AtomicBool::new(false)),
         };
         assert!(worker.is_alive());
         worker.stop();

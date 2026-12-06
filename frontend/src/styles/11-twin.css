@@ -92,6 +92,19 @@
   min-width: 0;
 }
 
+@media (min-width: 761px) and (min-height: 820px) {
+  .twin-left-col {
+    position: sticky;
+    top: calc(var(--ob-top-h, 64px) + 12px);
+    max-height: calc(100vh - var(--ob-top-h, 64px) - 24px);
+    overflow-y: auto;
+    align-self: start;
+  }
+  .twin-left-col > .twin-viewport-card {
+    flex-shrink: 0;
+  }
+}
+
 .twin-viewport-card {
   display: flex;
   flex-direction: column;
@@ -523,6 +536,7 @@
   min-width: 42px;
   text-align: right;
   font-family: var(--ob-mono);
+  font-variant-numeric: tabular-nums;
   font-size: 12px;
   font-weight: 700;
   color: var(--ob-accent-2);
@@ -608,6 +622,9 @@
   border-radius: 10px;
   background: rgba(12, 12, 20, 0.38);
   border: 1px solid var(--ob-line);
+}
+.twin-metric-box--wide {
+  grid-column: 1 / -1;
 }
 label.twin-metric-box {
   display: grid;

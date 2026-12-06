@@ -1045,13 +1045,17 @@ pub async fn voice_vision_save(
     result
 }
 #[tauri::command]
-pub async fn voice_vision_test(app: tauri::AppHandle, window: tauri::WebviewWindow) -> CmdResult {
+pub async fn voice_vision_test(
+    app: tauri::AppHandle,
+    window: tauri::WebviewWindow,
+    input: Option<Value>,
+) -> CmdResult {
     #[cfg(desktop)]
     require_main_window(&window)?;
     #[cfg(desktop)]
-    let result = imp::run(app, |voice| voice.vision_test()).await;
+    let result = imp::run(app, move |voice| voice.vision_test(input.as_ref())).await;
     #[cfg(mobile)]
-    let result = desktop_only((app, window));
+    let result = desktop_only((app, window, input));
     result
 }
 

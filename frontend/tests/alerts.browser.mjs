@@ -330,6 +330,9 @@ try {
   for (let i = 0; i < 50 && notified.length === notifiedBeforeCancel; i += 1) await page.waitForTimeout(100);
   assert.equal(notified.length, notifiedBeforeCancel + 1, "转入状态未知时发一次系统通知");
   assert.deepEqual(notified.at(-1), { category: "job-abnormal", count: 1 });
+  await abnormal.locator("button.alert-action").filter({ hasText: "去查看" }).click();
+  await page.waitForTimeout(200);
+  assert.equal(await abnormal.count(), 1, "同页点击去查看只滚回顶部，不关闭粘滞红色安全提示（F1）");
 
   state.workflowStatus["wf-3"] = "cancelled";
   await page.waitForFunction(
@@ -337,8 +340,9 @@ try {
     null,
     { timeout: 15_000 },
   );
+  await abnormal.locator("button.alert-action").filter({ hasText: "去查看" }).click();
   await page.waitForTimeout(2_000);
-  assert.equal(await abnormal.count(), 1, "同一张红卡原地改字，不叠第二张");
+  assert.equal(await abnormal.count(), 1, "同一张红卡原地改字且同页点击去查看后仍在，不叠第二张");
   assert.equal(notified.length, notifiedBeforeCancel + 1, "改口径后不再发第二条系统通知");
   assert.deepEqual(writes(), [], "只读查询 workflow 状态，不发任何写请求");
 
@@ -352,6 +356,7 @@ try {
   assert.equal(await page.evaluate(() => localStorage.getItem("moss_desktop_notify")), null, "没动过开关时不写存储");
   await page.locator(".ob-nav-item", { hasText: "偏好设置" }).click();
   await page.locator("#settings-desktop-notify-section").waitFor({ timeout: 10_000 });
+  assert.equal(await page.locator("#settings-close-safety-note").isVisible(), true, "关闭行为默认收起时硬件急停安全提示仍始终可见（F7）");
   await page.locator("#settings-desktop-notify-section .ob-fold-toggle").click();
   const toggle = page.locator("#settings-desktop-notify");
   assert.equal(await toggle.isChecked(), true, "默认开启");
@@ -360,6 +365,7 @@ try {
   await page.reload({ waitUntil: "domcontentloaded" });
   await page.locator(".ob-nav-item", { hasText: "偏好设置" }).click();
   await page.locator("#settings-desktop-notify-section").waitFor({ timeout: 10_000 });
+  assert.equal(await page.locator("#settings-close-safety-note").isVisible(), true, "关闭行为默认收起时硬件急停安全提示仍始终可见（F7）");
   await page.locator("#settings-desktop-notify-section .ob-fold-toggle").click();
   assert.equal(await page.locator("#settings-desktop-notify").isChecked(), false, "刷新后仍是关闭");
   await page.keyboard.press("Escape");

@@ -40,15 +40,16 @@ export function WorkbenchMaterialCard({
 
   return (
     <WbCard id="material" className="hud-card ob-card" label="材质与参数">
-      <FoldHeader id="wb-material" title={isGcode ? "加工材质（安全核验）" : "材质与参数"} n={3} />
+      <FoldHeader id="wb-material" title={isGcode ? "加工材质（安全核验）" : "材质与参数"} />
         {/* Material & Specs selection Deck */}
         <div
           className="wb-box-6"
         >
+          {(isGcode || !isReadOnlyReferenceClient()) && (
           <div className="wb-row-5">
             <span className="wb-row-6">
               <span className="wb-text-3" />
-              {isGcode ? "确认材料安全（PVC 等禁刻材料拦截）" : "加工材质与物理参数联动"}
+              {isGcode ? "确认材料安全（PVC 等禁刻材料拦截）" : "库内材料规格"}
             </span>
             {!isReadOnlyReferenceClient() && !isGcode && (
               <button
@@ -97,6 +98,7 @@ export function WorkbenchMaterialCard({
               </button>
             )}
           </div>
+          )}
 
           <div className="wb-grid-2">
             <div>

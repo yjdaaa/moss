@@ -39,13 +39,86 @@ pub(super) struct LocalVisionLaunch {
     pub(super) mirror: Option<String>,
 }
 
+#[cfg(test)]
+pub(super) struct TestLocalVisionServer {
+    pub(super) model_id: String,
+    pub(super) base_url: String,
+    pub(super) accelerator: String,
+    pub(super) on_drop: Option<Box<dyn FnOnce() + Send>>,
+}
+
+#[cfg(test)]
+impl Drop for TestLocalVisionServer {
+    fn drop(&mut self) {
+        if let Some(cb) = self.on_drop.take() {
+            cb();
+        }
+    }
+}
+
+#[cfg(test)]
+type TestVisionSpawner = Arc<
+    dyn Fn(
+            &LocalVisionLaunch,
+            &std::sync::atomic::AtomicBool,
+        ) -> Result<TestLocalVisionServer, String>
+        + Send
+        + Sync,
+>;
+
+enum VisionServerInstance {
+    Real(moss_voice::local_vision::LocalVisionServer),
+    #[cfg(test)]
+    Test(TestLocalVisionServer),
+}
+
+impl VisionServerInstance {
+    fn model_id(&self) -> &str {
+        match self {
+            Self::Real(server) => server.model_id(),
+            #[cfg(test)]
+            Self::Test(server) => &server.model_id,
+        }
+    }
+
+    fn base_url(&self) -> String {
+        match self {
+            Self::Real(server) => server.base_url(),
+            #[cfg(test)]
+            Self::Test(server) => server.base_url.clone(),
+        }
+    }
+
+    fn accelerator_text(&self) -> String {
+        match self {
+            Self::Real(server) => server.accelerator_text(),
+            #[cfg(test)]
+            Self::Test(server) => server.accelerator.clone(),
+        }
+    }
+
+    fn check_alive(&mut self) -> Result<(), String> {
+        match self {
+            Self::Real(server) => server.check_alive(),
+            #[cfg(test)]
+            Self::Test(_) => Ok(()),
+        }
+    }
+}
+
+struct LoadedLocalVision {
+    launch: LocalVisionLaunch,
+    server: VisionServerInstance,
+}
+
 #[derive(Default)]
 struct LocalVisionState {
     launch: Option<LocalVisionLaunch>,
-    server: Option<moss_voice::local_vision::LocalVisionServer>,
-    starting: Option<(String, Arc<std::sync::atomic::AtomicBool>)>,
+    server: Option<LoadedLocalVision>,
+    starting: Option<(LocalVisionLaunch, Arc<std::sync::atomic::AtomicBool>)>,
     failure: Option<String>,
     generation: u64,
+    shutting_down: bool,
 }
 
 /// n74 本地视觉模型（Qwen3-VL）运行管理：后台预加载，就绪后视觉理解直接调用本机地址；
@@ -53,8 +126,10 @@ struct LocalVisionState {
 #[derive(Default)]
 pub(crate) struct LocalVision {
     state: Mutex<LocalVisionState>,
-    /// 串行化启动，避免预加载与设备请求同时各起一个进程
+    /// 串行化启动，避免预加载、设备请求与草稿测试同时各起一个进程
     start_lock: Mutex<()>,
+    #[cfg(test)]
+    test_spawner: Mutex<Option<TestVisionSpawner>>,
 }
 
 impl LocalVision {
@@ -64,79 +139,153 @@ impl LocalVision {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
-    /// 设置要用的模型；为 `None` 时停掉推理进程。模型或路径变了也会先停掉旧的。
-    pub(super) fn configure(&self, launch: Option<LocalVisionLaunch>) {
-        let mut state = self.lock();
-        if state.launch == launch {
-            return;
-        }
-        state.generation += 1;
-        if let Some((_, cancel)) = state.starting.take() {
-            cancel.store(true, std::sync::atomic::Ordering::SeqCst);
-        }
-        state.server = None;
-        state.failure = None;
-        state.launch = launch;
+    #[cfg(test)]
+    pub(super) fn set_test_spawner(&self, spawner: Option<TestVisionSpawner>) {
+        *self
+            .test_spawner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = spawner;
     }
 
-    /// 停掉当前或正在启动的视觉推理子进程，并持 `start_lock` 等待在途 `LocalVisionServer::start` 完成回收。
-    pub(super) fn stop_and_wait(&self) {
+    fn start_server(
+        &self,
+        launch: &LocalVisionLaunch,
+        cancel: &std::sync::atomic::AtomicBool,
+    ) -> Result<VisionServerInstance, String> {
+        #[cfg(test)]
+        if let Some(spawner) = self
+            .test_spawner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
         {
+            return spawner(launch, cancel).map(VisionServerInstance::Test);
+        }
+        moss_voice::local_vision::LocalVisionServer::start(
+            &launch.model,
+            &launch.dir,
+            &launch.root,
+            launch.mirror.as_deref(),
+            cancel,
+        )
+        .map(VisionServerInstance::Real)
+    }
+
+    /// 设置要用的模型；为 `None` 时停掉推理进程。若当前已驻留同配置实例（如刚通过草稿测试后立即保存），
+    /// 直接纳管复用，避免二次冷加载；其余情况先停掉不匹配的旧实例或草稿进程。
+    pub(super) fn configure(&self, launch: Option<LocalVisionLaunch>) {
+        let old_server = {
             let mut state = self.lock();
+            if state.shutting_down {
+                return;
+            }
+            let server_matches = state
+                .server
+                .as_ref()
+                .is_some_and(|loaded| Some(&loaded.launch) == launch.as_ref());
+            let starting_matches = state
+                .starting
+                .as_ref()
+                .is_some_and(|(starting_launch, _)| Some(starting_launch) == launch.as_ref());
+            if state.launch == launch
+                && (state.server.is_none() || server_matches)
+                && (state.starting.is_none() || starting_matches)
+            {
+                return;
+            }
+            if !starting_matches {
+                state.generation += 1;
+                if let Some((_, cancel)) = state.starting.take() {
+                    cancel.store(true, std::sync::atomic::Ordering::SeqCst);
+                }
+            }
+            let evicted = if server_matches {
+                None
+            } else {
+                state.server.take()
+            };
+            if state.launch != launch || server_matches {
+                state.failure = None;
+            }
+            state.launch = launch;
+            evicted
+        };
+        drop(old_server);
+    }
+
+    /// 停掉当前或正在启动的视觉推理子进程（含草稿测试实例），并持 `start_lock` 等待在途启动完成回收。
+    pub(super) fn stop_and_wait(&self) {
+        let old_server = {
+            let mut state = self.lock();
+            state.shutting_down = true;
             state.generation += 1;
             if let Some((_, cancel)) = state.starting.take() {
                 cancel.store(true, std::sync::atomic::Ordering::SeqCst);
             }
-            state.server = None;
             state.failure = None;
             state.launch = None;
-        }
+            state.server.take()
+        };
+        drop(old_server);
         let _wait = self
             .start_lock
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
     }
 
-    /// 删除指定视觉模型前调用：仅当目标 `model_id` 正被选用、正在后台启动或已在运行中时，
+    /// 删除指定视觉模型前调用：仅当目标 `model_id` 正被选用、正在启动或已在运行中（含草稿测试）时，
     /// 才取消在途启动 / 停掉进程并持 `start_lock` 等待 `llama-server` 释放 `.gguf` 文件句柄；
     /// 无关视觉模型正在启动时不阻塞当前删除。
     ///
     /// 锁顺序：先获取并释放 `self.state`，需要等待时再单独获取 `self.start_lock`
-    /// （`ensure` 为 `start_lock -> state` 短暂临界区，本函数绝不同时持有两把锁，无死锁环路）。
+    /// （`ensure` / `ensure_draft` 为 `start_lock -> state` 短暂临界区，本函数绝不同时持有两把锁，无死锁环路）。
     pub(super) fn stop_for_model_delete(&self, model_id: &str) {
         if moss_voice::local_models::spec_of(model_id, moss_voice::local_models::ModelKind::Vision)
             .is_none()
         {
             return;
         }
-        let should_wait_start = {
+        let (old_server, should_wait_start) = {
             let mut state = self.lock();
             let matches_launch = state
                 .launch
                 .as_ref()
                 .is_some_and(|launch| launch.model == model_id);
-            let matches_server = state
-                .server
-                .as_ref()
-                .is_some_and(|server| server.model_id() == model_id);
+            let matches_server = state.server.as_ref().is_some_and(|loaded| {
+                loaded.launch.model == model_id || loaded.server.model_id() == model_id
+            });
             let matches_starting = state
                 .starting
                 .as_ref()
-                .is_some_and(|(starting_model, _)| starting_model == model_id);
+                .is_some_and(|(starting_launch, _)| starting_launch.model == model_id);
+            let other_model_starting = state
+                .starting
+                .as_ref()
+                .is_some_and(|(starting_launch, _)| starting_launch.model != model_id);
             if matches_launch {
                 state.launch = None;
-            }
-            let matched = matches_launch || matches_server || matches_starting;
-            if matched {
-                state.generation += 1;
-                state.server = None;
                 state.failure = None;
             }
-            if matches_starting && let Some((_, cancel)) = state.starting.take() {
-                cancel.store(true, std::sync::atomic::Ordering::SeqCst);
+            let evicted = if matches_server {
+                state.failure = None;
+                state.server.take()
+            } else {
+                None
+            };
+            if matches_starting {
+                state.generation += 1;
+                state.failure = None;
+                if let Some((_, cancel)) = state.starting.take() {
+                    cancel.store(true, std::sync::atomic::Ordering::SeqCst);
+                }
+            } else if (matches_launch || matches_server) && !other_model_starting {
+                state.generation += 1;
             }
-            matched
+            let wait =
+                matches_starting || ((matches_launch || matches_server) && !other_model_starting);
+            (evicted, wait)
         };
+        drop(old_server);
         if should_wait_start {
             let _wait = self
                 .start_lock
@@ -149,22 +298,40 @@ impl LocalVision {
         self.lock().launch.clone()
     }
 
-    fn ready_url(&self) -> Option<String> {
+    fn ready_url_for(
+        &self,
+        target: &LocalVisionLaunch,
+        record_unexpected_exit: bool,
+    ) -> Option<String> {
         let mut state = self.lock();
-        let alive = state.server.as_mut()?.check_alive();
+        if state.server.as_ref().map(|loaded| &loaded.launch) != Some(target) {
+            return None;
+        }
+        let alive = state.server.as_mut()?.server.check_alive();
         match alive {
-            Ok(()) => state.server.as_ref().map(|server| server.base_url()),
+            Ok(()) => state.server.as_ref().map(|loaded| loaded.server.base_url()),
             Err(error) => {
-                state.server = None;
-                state.failure = Some(error.clone());
-                record_moss_event(
-                    EventRecord::error(DiagCategory::Model, "本地视觉模型的推理进程意外退出")
-                        .hint("下次看图时会自动重新加载；反复出现时到“本地模型”重新下载视觉模型")
-                        .detail(error),
-                );
+                let dead = state.server.take();
+                if record_unexpected_exit {
+                    state.failure = Some(error.clone());
+                    record_moss_event(
+                        EventRecord::error(DiagCategory::Model, "本地视觉模型的推理进程意外退出")
+                            .hint(
+                                "下次看图时会自动重新加载；反复出现时到“本地模型”重新下载视觉模型",
+                            )
+                            .detail(error),
+                    );
+                }
+                drop(state);
+                drop(dead);
                 None
             }
         }
+    }
+
+    fn ready_url(&self) -> Option<String> {
+        let target = self.launch()?;
+        self.ready_url_for(&target, true)
     }
 
     /// 确保推理进程在跑，返回本机地址；没在跑就启动并等它就绪（会阻塞，只在后台线程调用）。
@@ -180,32 +347,40 @@ impl LocalVision {
             return Ok(url);
         }
         let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let (launch, generation) = {
+        let (launch, old_server, generation) = {
             let mut state = self.lock();
+            if state.shutting_down {
+                return Err("本地视觉服务正在关闭".into());
+            }
             let launch = state
                 .launch
                 .clone()
                 .ok_or_else(|| "没有选用已下载的本地视觉模型".to_owned())?;
-            state.starting = Some((launch.model.clone(), cancel.clone()));
+            let old_server = state.server.take();
+            state.starting = Some((launch.clone(), cancel.clone()));
             state.failure = None;
-            (launch, state.generation)
+            (launch, old_server, state.generation)
         };
-        let result = moss_voice::local_vision::LocalVisionServer::start(
-            &launch.model,
-            &launch.dir,
-            &launch.root,
-            launch.mirror.as_deref(),
-            &cancel,
-        );
+        drop(old_server);
+        let result = self.start_server(&launch, &cancel);
         let mut state = self.lock();
-        if state.generation != generation {
+        if state
+            .starting
+            .as_ref()
+            .is_some_and(|(_, c)| Arc::ptr_eq(c, &cancel))
+        {
+            state.starting = None;
+        }
+        if state.shutting_down
+            || state.generation != generation
+            || state.launch.as_ref() != Some(&launch)
+        {
             return Err("本地视觉模型设置已变化，请重试".into());
         }
-        state.starting = None;
         match result {
             Ok(server) => {
                 let url = server.base_url();
-                state.server = Some(server);
+                state.server = Some(LoadedLocalVision { launch, server });
                 Ok(url)
             }
             Err(error) => {
@@ -223,9 +398,99 @@ impl LocalVision {
         }
     }
 
+    /// 草稿测试本地视觉模型：走同一 `LocalVision` 状态与 `start_lock`，先取消/停掉已有本地视觉进程再拉起草稿进程，
+    /// 避免双实例占满内存及孤儿进程；不改已保存 `launch`，测试通过后紧接着 `configure` 保存时可直接复用该实例。
+    pub(super) fn ensure_draft(&self, draft: &LocalVisionLaunch) -> Result<String, String> {
+        if let Some(url) = self.ready_url_for(draft, false) {
+            return Ok(url);
+        }
+        {
+            let mut state = self.lock();
+            if state.shutting_down {
+                return Err("本地视觉服务正在关闭".into());
+            }
+            if state
+                .starting
+                .as_ref()
+                .is_some_and(|(starting_launch, _)| starting_launch != draft)
+                && let Some((_, cancel)) = state.starting.take()
+            {
+                state.generation += 1;
+                cancel.store(true, std::sync::atomic::Ordering::SeqCst);
+            }
+        }
+        let _start = self
+            .start_lock
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(url) = self.ready_url_for(draft, false) {
+            return Ok(url);
+        }
+        let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (old_server, generation) = {
+            let mut state = self.lock();
+            if state.shutting_down {
+                return Err("本地视觉服务正在关闭".into());
+            }
+            let old_server = state.server.take();
+            state.starting = Some((draft.clone(), cancel.clone()));
+            (old_server, state.generation)
+        };
+        drop(old_server);
+        let result = self.start_server(draft, &cancel);
+        let mut state = self.lock();
+        if state
+            .starting
+            .as_ref()
+            .is_some_and(|(_, c)| Arc::ptr_eq(c, &cancel))
+        {
+            state.starting = None;
+        }
+        if state.shutting_down || state.generation != generation {
+            return Err("本地视觉模型设置已变化，请重试".into());
+        }
+        match result {
+            Ok(server) => {
+                let url = server.base_url();
+                state.server = Some(LoadedLocalVision {
+                    launch: draft.clone(),
+                    server,
+                });
+                Ok(url)
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    pub(super) fn evict_unconfigured_draft(&self, draft: &LocalVisionLaunch) {
+        let evicted = {
+            let mut state = self.lock();
+            if state.launch.as_ref() != Some(draft)
+                && state
+                    .server
+                    .as_ref()
+                    .is_some_and(|loaded| &loaded.launch == draft)
+            {
+                state.server.take()
+            } else {
+                None
+            }
+        };
+        drop(evicted);
+    }
+
     /// 后台预加载（服务启动、保存设置后调用），不阻塞调用方。
     fn preload(self: &Arc<Self>) {
-        if self.launch().is_none() || self.ready_url().is_some() || self.lock().starting.is_some() {
+        let Some(launch) = self.launch() else {
+            return;
+        };
+        if self.ready_url_for(&launch, true).is_some()
+            || self
+                .lock()
+                .starting
+                .as_ref()
+                .is_some_and(|(starting_launch, _)| starting_launch == &launch)
+        {
             return;
         }
         let this = self.clone();
@@ -240,20 +505,33 @@ impl LocalVision {
     pub(super) fn status(&self) -> Value {
         let ready = self.ready_url().is_some();
         let state = self.lock();
+        let configured = state.launch.as_ref();
+        let starting = configured.is_some_and(|launch| {
+            state
+                .starting
+                .as_ref()
+                .is_some_and(|(starting_launch, _)| starting_launch == launch)
+        });
+        let matched_server = configured.and_then(|launch| {
+            state
+                .server
+                .as_ref()
+                .filter(|loaded| &loaded.launch == launch)
+        });
         let phase = if ready {
             "ready"
-        } else if state.starting.is_some() {
+        } else if starting {
             "starting"
-        } else if state.failure.is_some() {
+        } else if configured.is_some() && state.failure.is_some() {
             "failed"
         } else {
             "idle"
         };
         serde_json::json!({
             "state": phase,
-            "model": state.launch.as_ref().map(|launch| launch.model.clone()),
-            "accelerator": state.server.as_ref().map(|server| server.accelerator_text()),
-            "error": state.failure,
+            "model": configured.map(|launch| launch.model.clone()),
+            "accelerator": matched_server.map(|loaded| loaded.server.accelerator_text()),
+            "error": configured.and(state.failure.clone()),
         })
     }
 }
@@ -350,14 +628,15 @@ impl moss_voice_server::vision::VisionFactory for DesktopVisionFactory {
     }
     fn open(&self) -> Option<moss_voice_server::vision::VisionSession> {
         let (url, model, key, generation) = self.profile()?;
-        let (url, model) = if url.is_empty() {
+        let (url, model, key) = if url.is_empty() {
             // 本地视觉：在后台线程里调用，推理进程没在跑就等它加载好（服务启动时已预加载，通常立即可用）
             (
                 self.local.ensure().ok()?,
                 moss_voice::local_vision::LOCAL_VISION_MODEL_NAME.to_owned(),
+                "local".to_owned(),
             )
         } else {
-            (url, model)
+            (url, model, key)
         };
         let provider = moss_voice_providers::vision::OpenAiVision::new(&url, &model, &key).ok()?;
         Some(moss_voice_server::vision::VisionSession {
@@ -856,7 +1135,13 @@ impl BuiltinVoice {
 
     /// A button press uses only an in-memory synthetic 8x8 image.
     /// It does not access a device or a computer camera.
-    pub fn vision_test(&self) -> Result<Value, CenterError> {
+    /// When `input` is `Some`, tests the unsaved draft in memory without mutating
+    /// `settings.json` or `app_secrets`; local-model drafts run through `LocalVision`
+    /// so at most one local vision server is resident and a subsequent save reuses it.
+    pub fn vision_test(&self, input: Option<&Value>) -> Result<Value, CenterError> {
+        if let Some(draft) = input.filter(|v| !v.is_null()) {
+            return self.vision_test_draft(draft);
+        }
         use moss_voice_server::vision::VisionFactory;
         self.sync_local_vision(false);
         let factory = DesktopVisionFactory {
@@ -884,32 +1169,301 @@ impl BuiltinVoice {
         let session = factory
             .open()
             .ok_or_else(|| CenterError::new("vision_disabled", 409, missing))?;
+        let (elapsed_ms, preview) = Self::run_synthetic_vision_test(session.provider.as_ref())?;
+        if !factory.still_current(session.generation) {
+            return Err(CenterError::new(
+                "vision_settings_changed",
+                409,
+                "测试中配置发生变化，请重试",
+            ));
+        }
+        Ok(serde_json::json!({
+            "ok": true, "elapsed_ms": elapsed_ms, "preview": preview,
+        }))
+    }
+
+    fn run_synthetic_vision_test(
+        provider: &dyn moss_voice_providers::vision::VisionProvider,
+    ) -> Result<(u128, String), CenterError> {
         let mut output = std::io::Cursor::new(Vec::new());
         image::DynamicImage::new_rgb8(8, 8)
             .write_to(&mut output, image::ImageFormat::Png)
             .map_err(|_| internal("生成内存测试图片失败"))?;
         let png = output.into_inner();
         let started = std::time::Instant::now();
-        let result = crate::block_on(session.provider.explain(
-            "请仅用一句话描述此测试图像。",
-            "image/png",
-            &png,
-        ));
-        match result {
-            Ok(text) if factory.still_current(session.generation) => Ok(serde_json::json!({
-                "ok":true,"elapsed_ms":started.elapsed().as_millis(),"preview":text.chars().take(160).collect::<String>(),
-            })),
-            Ok(_) => Err(CenterError::new(
-                "vision_settings_changed",
-                409,
-                "测试中配置发生变化，请重试",
-            )),
-            Err(error) => Err(CenterError::new(
-                error.code(),
-                502,
-                "视觉模型连接或返回内容异常，请核对模型和密钥",
-            )),
+        let text =
+            crate::block_on(provider.explain("请仅用一句话描述此测试图像。", "image/png", &png))
+                .map_err(|error| {
+                    CenterError::new(
+                        error.code(),
+                        502,
+                        "视觉模型连接或返回内容异常，请核对模型和密钥",
+                    )
+                })?;
+        Ok((
+            started.elapsed().as_millis(),
+            text.chars().take(160).collect::<String>(),
+        ))
+    }
+
+    fn vision_test_draft(&self, input: &Value) -> Result<Value, CenterError> {
+        use moss_voice::settings::BuiltinVision;
+        let invalid = |reason: &str| CenterError::new("vision_invalid", 400, reason);
+        if !input.is_object() {
+            return Err(invalid("视觉配置格式错误"));
         }
+        let current_settings = self.settings();
+        let prev_active = current_settings.builtin_vision.active_profile.clone();
+        let settings_val = input.get("settings").cloned().unwrap_or(Value::Null);
+        let mut draft: BuiltinVision =
+            serde_json::from_value(settings_val).map_err(|_| invalid("视觉配置格式错误"))?;
+        let settings_active_raw = draft.active_profile.take();
+        let validate_opt_id = |val: Option<&Value>| -> Result<Option<String>, CenterError> {
+            match val {
+                None | Some(Value::Null) => Ok(None),
+                Some(Value::String(s)) => {
+                    let trimmed = s.trim();
+                    if trimmed.is_empty() {
+                        Ok(None)
+                    } else {
+                        moss_voice::settings::validate_profile_id(trimmed)
+                            .map(Some)
+                            .map_err(|msg| invalid(&msg))
+                    }
+                }
+                Some(_) => Err(invalid("供应商配置编号须为字符串")),
+            }
+        };
+        let top_active = validate_opt_id(input.get("active_profile"))?;
+        let settings_active = match settings_active_raw {
+            None => None,
+            Some(raw) => {
+                let trimmed = raw.trim();
+                if trimmed.is_empty() {
+                    None
+                } else {
+                    Some(
+                        moss_voice::settings::validate_profile_id(trimmed)
+                            .map_err(|msg| invalid(&msg))?,
+                    )
+                }
+            }
+        };
+        let explicit_active = top_active.or(settings_active);
+        let explicit_pid = validate_opt_id(input.get("profile_id"))?;
+        match input.get("name") {
+            None | Some(Value::Null) => {}
+            Some(Value::String(s)) => {
+                moss_voice::settings::normalize_profile_name(s).map_err(|msg| invalid(&msg))?;
+            }
+            Some(_) => return Err(invalid("供应商备注名称须为字符串")),
+        }
+        if !draft.local_model.is_empty()
+            && moss_voice::local_models::spec_of(
+                &draft.local_model,
+                moss_voice::local_models::ModelKind::Vision,
+            )
+            .is_none()
+        {
+            return Err(invalid("未知的本地视觉模型"));
+        }
+        if draft.url.len() > 1024 || draft.model.len() > 200 {
+            return Err(invalid("模型名称或地址太长"));
+        }
+
+        if !draft.use_dialog_llm && !draft.local_model.is_empty() {
+            let Some(dir) = self.models.path_if_installed(&draft.local_model) else {
+                return Err(invalid("请先在“本地模型”里下载这个视觉模型"));
+            };
+            let draft_launch = LocalVisionLaunch {
+                root: self.models.root_for(&draft.local_model).to_path_buf(),
+                model: draft.local_model.clone(),
+                dir,
+                mirror: current_settings.builtin_local.mirror,
+            };
+            let url = self
+                .local_vision
+                .ensure_draft(&draft_launch)
+                .map_err(|error| {
+                    if self.running() {
+                        self.local_vision.preload();
+                    }
+                    CenterError::new("vision_local_failed", 502, error)
+                })?;
+            let provider = moss_voice_providers::vision::OpenAiVision::new(
+                &url,
+                moss_voice::local_vision::LOCAL_VISION_MODEL_NAME,
+                "local",
+            )
+            .map_err(|_| internal("初始化本地视觉请求失败"))?;
+            match Self::run_synthetic_vision_test(&provider) {
+                Ok((elapsed_ms, preview)) => {
+                    return Ok(serde_json::json!({
+                        "ok": true, "elapsed_ms": elapsed_ms, "preview": preview,
+                    }));
+                }
+                Err(err) => {
+                    self.local_vision.evict_unconfigured_draft(&draft_launch);
+                    if self.running() {
+                        self.local_vision.preload();
+                    }
+                    return Err(err);
+                }
+            }
+        }
+
+        if draft.use_dialog_llm {
+            let Some(llm) = current_settings.builtin_models.llm.as_ref().filter(|llm| {
+                llm.kind.is_openai()
+                    && !llm.model.trim().is_empty()
+                    && moss_voice_providers::vision::endpoint(&llm.url).is_ok()
+            }) else {
+                return Err(invalid(
+                    "请先在模型设置里填写 OpenAI 兼容的对话模型地址与模型名，再用它看照片",
+                ));
+            };
+            let llm_key = {
+                let db = self.host.db.lock().map_err(|_| internal("数据库锁失败"))?;
+                let active_llm = current_settings.builtin_models.active_id(Section::Llm);
+                match active_llm {
+                    Some(pid) => {
+                        super::settings::profile_secret_locked(&db, Section::Llm, pid, active_llm)?
+                    }
+                    None => db
+                        .get_secret("voice.llm.main")
+                        .map_err(db_failure)?
+                        .filter(|s| !s.trim().is_empty()),
+                }
+            };
+            let Some(llm_key) = llm_key else {
+                return Err(invalid("请先保存对话大模型的密钥"));
+            };
+            let provider =
+                moss_voice_providers::vision::OpenAiVision::new(&llm.url, &llm.model, &llm_key)
+                    .map_err(|_| invalid("对话大模型地址、模型名或密钥格式无效"))?;
+            let (elapsed_ms, preview) = Self::run_synthetic_vision_test(&provider)?;
+            return Ok(serde_json::json!({
+                "ok": true, "elapsed_ms": elapsed_ms, "preview": preview,
+            }));
+        }
+
+        if explicit_pid.is_none()
+            && let Some(aid) = explicit_active.as_deref()
+        {
+            if let Some(chosen) = current_settings
+                .builtin_vision
+                .profiles
+                .iter()
+                .find(|p| p.id == aid)
+            {
+                if draft.url.trim().is_empty()
+                    || draft.model.trim().is_empty()
+                    || prev_active.as_deref() != Some(aid)
+                {
+                    draft.url = chosen.url.clone();
+                    draft.model = chosen.model.clone();
+                }
+            } else if draft.url.trim().is_empty() && draft.model.trim().is_empty() {
+                return Err(invalid("视觉：未找到指定的云端供应商配置"));
+            }
+        }
+        let target_pid = explicit_pid
+            .clone()
+            .or_else(|| explicit_active.clone())
+            .or_else(|| prev_active.clone())
+            .or_else(|| {
+                (!draft.url.trim().is_empty() || !draft.model.trim().is_empty())
+                    .then(|| moss_voice::settings::DEFAULT_PROFILE_ID.to_owned())
+            });
+        if let Some(ref pid) = target_pid
+            && !current_settings
+                .builtin_vision
+                .profiles
+                .iter()
+                .any(|p| p.id == *pid)
+            && current_settings.builtin_vision.profiles.len()
+                >= moss_voice::settings::MAX_CLOUD_PROFILES
+        {
+            return Err(invalid(&format!(
+                "视觉：最多只能保存 {} 套云端供应商配置",
+                moss_voice::settings::MAX_CLOUD_PROFILES
+            )));
+        }
+        if let Some(ref aid) = explicit_active
+            && Some(aid) != target_pid.as_ref()
+        {
+            return Err(invalid("草稿测试的供应商编号与待启用供应商不一致"));
+        }
+        if draft.model.trim().is_empty()
+            || moss_voice_providers::vision::endpoint(&draft.url).is_err()
+        {
+            return Err(invalid(
+                "请填写有效的模型名称和 HTTPS 地址（或本地明确的 HTTP 地址）",
+            ));
+        }
+        let action = input["key"]["action"].as_str().unwrap_or("keep");
+        let resolved_secret = match action {
+            "set" => {
+                let key = input["key"]["value"].as_str().unwrap_or("");
+                if key.trim().is_empty() || key.len() > 8192 {
+                    return Err(invalid("视觉模型密钥不能空或超过 8192 字节"));
+                }
+                Some(key.to_owned())
+            }
+            "clear" => None,
+            "keep" => {
+                let db = self.host.db.lock().map_err(|_| internal("数据库锁失败"))?;
+                if let Some(ref pid) = target_pid {
+                    let saved_url = current_settings
+                        .builtin_vision
+                        .profiles
+                        .iter()
+                        .find(|p| p.id == *pid)
+                        .map(|p| p.url.as_str())
+                        .or_else(|| {
+                            (!current_settings.builtin_vision.url.trim().is_empty()
+                                && pid == moss_voice::settings::DEFAULT_PROFILE_ID)
+                                .then_some(current_settings.builtin_vision.url.as_str())
+                        });
+                    let own = super::settings::vision_profile_secret_locked(
+                        &db,
+                        pid,
+                        prev_active.as_deref(),
+                    )?;
+                    let target_list_url = moss_voice::models::models_list_url(&draft.url);
+                    let url_matches = saved_url.is_some_and(|old_u| {
+                        !target_list_url.is_empty()
+                            && moss_voice::models::models_list_url(old_u) == target_list_url
+                    });
+                    if own.is_some() && url_matches {
+                        own
+                    } else if !target_list_url.is_empty() {
+                        self.peer_same_origin_openai_secret_locked(
+                            &db,
+                            &current_settings,
+                            &target_list_url,
+                        )?
+                    } else {
+                        None
+                    }
+                } else {
+                    db.get_secret("voice.vision.main")
+                        .map_err(db_failure)?
+                        .filter(|s| !s.trim().is_empty())
+                }
+            }
+            _ => return Err(invalid("密钥操作只能保留、更新或清除")),
+        };
+        let Some(secret) = resolved_secret else {
+            return Err(invalid("请填写视觉模型 API 密钥"));
+        };
+        let provider =
+            moss_voice_providers::vision::OpenAiVision::new(&draft.url, &draft.model, &secret)
+                .map_err(|_| invalid("视觉模型地址、名称或密钥格式无效"))?;
+        let (elapsed_ms, preview) = Self::run_synthetic_vision_test(&provider)?;
+        Ok(serde_json::json!({
+            "ok": true, "elapsed_ms": elapsed_ms, "preview": preview,
+        }))
     }
 }
 
@@ -1012,7 +1566,7 @@ mod vision_credentials_tests {
 
     #[test]
     fn stop_for_model_delete_only_waits_for_matching_vision_model() {
-        use super::LocalVision;
+        use super::{LocalVision, LocalVisionLaunch};
         use std::sync::{
             Arc,
             atomic::{AtomicBool, Ordering},
@@ -1024,7 +1578,15 @@ mod vision_credentials_tests {
         let cancel_2b = Arc::new(AtomicBool::new(false));
         {
             let mut state = vision.lock();
-            state.starting = Some(("qwen3_vl_2b".into(), cancel_2b.clone()));
+            state.starting = Some((
+                LocalVisionLaunch {
+                    model: "qwen3_vl_2b".into(),
+                    dir: Default::default(),
+                    root: Default::default(),
+                    mirror: None,
+                },
+                cancel_2b.clone(),
+            ));
         }
 
         let (locked_tx, locked_rx) = mpsc::channel();
@@ -1077,5 +1639,724 @@ mod vision_credentials_tests {
             .expect("start_lock 释放后目标模型删除应立即完成");
         holder.join().unwrap();
         waiter.join().unwrap();
+    }
+
+    #[test]
+    fn vision_draft_test_runs_in_memory_without_overwriting_saved_config() {
+        use std::io::{Read, Write};
+        use std::sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering},
+        };
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_server = stop.clone();
+        let server_thread = std::thread::spawn(move || {
+            while !stop_server.load(Ordering::Relaxed) {
+                match listener.accept() {
+                    Ok((mut stream, _)) => {
+                        let _ = stream.set_nonblocking(false);
+                        let _ =
+                            stream.set_read_timeout(Some(std::time::Duration::from_millis(500)));
+                        let mut buf = Vec::new();
+                        let mut chunk = [0u8; 4096];
+                        loop {
+                            match stream.read(&mut chunk) {
+                                Ok(0) => break,
+                                Ok(n) => {
+                                    buf.extend_from_slice(&chunk[..n]);
+                                    if let Some(hdr_end) =
+                                        buf.windows(4).position(|w| w == b"\r\n\r\n")
+                                    {
+                                        let hdr = String::from_utf8_lossy(&buf[..hdr_end]);
+                                        let clen = hdr
+                                            .lines()
+                                            .find_map(|line| {
+                                                let (k, v) = line.split_once(':')?;
+                                                k.eq_ignore_ascii_case("content-length")
+                                                    .then(|| v.trim().parse::<usize>().ok())
+                                                    .flatten()
+                                            })
+                                            .unwrap_or(0);
+                                        if buf.len() >= hdr_end + 4 + clen {
+                                            break;
+                                        }
+                                    }
+                                }
+                                Err(ref e)
+                                    if e.kind() == std::io::ErrorKind::WouldBlock
+                                        || e.kind() == std::io::ErrorKind::TimedOut =>
+                                {
+                                    break;
+                                }
+                                Err(_) => break,
+                            }
+                        }
+                        let req_text = String::from_utf8_lossy(&buf);
+                        let lower = req_text.to_ascii_lowercase();
+                        let authorized = lower.contains("authorization: bearer sk-saved-a")
+                            || lower.contains("authorization: bearer sk-new-good");
+                        if authorized {
+                            let body =
+                                r#"{"choices":[{"message":{"content":"8x8内存测试图描述正常"}}]}"#;
+                            let resp = format!(
+                                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                                body.len(),
+                                body
+                            );
+                            let _ = stream.write_all(resp.as_bytes());
+                        } else {
+                            let body = r#"{"error":{"message":"invalid api key"}}"#;
+                            let resp = format!(
+                                "HTTP/1.1 401 Unauthorized\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                                body.len(),
+                                body
+                            );
+                            let _ = stream.write_all(resp.as_bytes());
+                        }
+                    }
+                    Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(std::time::Duration::from_millis(5));
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+
+        let temp = tempfile::tempdir().unwrap();
+        let host = Arc::new(
+            laser_host::HostApplication::init_with_runtime_dir(Some(temp.path())).unwrap(),
+        );
+        let builtin = super::super::init(Some(Arc::clone(&host))).0.unwrap();
+        let base_url = format!("http://{addr}/v1");
+
+        // 1. 保存一套可用的主力视觉配置，无参测试走已落盘配置通过
+        builtin
+            .vision_save(&serde_json::json!({
+                "profile_id": "default",
+                "active_profile": "default",
+                "name": "主力视觉",
+                "settings": {
+                    "enabled": true,
+                    "use_dialog_llm": false,
+                    "local_model": "",
+                    "keep_in_history": false,
+                    "url": base_url,
+                    "model": "vl-saved"
+                },
+                "key": { "action": "set", "value": "sk-saved-a" }
+            }))
+            .unwrap();
+        let ok_saved = builtin.vision_test(None).unwrap();
+        assert_eq!(ok_saved["ok"], true);
+        assert_eq!(ok_saved["preview"], "8x8内存测试图描述正常");
+
+        // 2. 草稿填错密钥测试失败：不改 settings.json，也不覆盖 app_secrets 里的原密钥
+        let bad_err = builtin
+            .vision_test(Some(&serde_json::json!({
+                "profile_id": "default",
+                "active_profile": "default",
+                "settings": {
+                    "enabled": true,
+                    "use_dialog_llm": false,
+                    "local_model": "",
+                    "keep_in_history": true,
+                    "url": base_url,
+                    "model": "vl-broken-draft"
+                },
+                "key": { "action": "set", "value": "sk-wrong-draft" }
+            })))
+            .unwrap_err();
+        assert_eq!(bad_err.code, "vision_model_auth_failed");
+        assert_eq!(bad_err.status, 502);
+        let st_after_bad = builtin.vision_status();
+        assert_eq!(st_after_bad["settings"]["model"], "vl-saved");
+        assert_eq!(st_after_bad["settings"]["keep_in_history"], false);
+        assert_eq!(
+            host.db
+                .lock()
+                .unwrap()
+                .get_secret("voice.vision.main")
+                .unwrap()
+                .as_deref(),
+            Some("sk-saved-a"),
+            "草稿测试失败绝不覆盖已存主力密钥"
+        );
+
+        // 3. 同源改模型名、密钥选 keep：只读复用已存密钥测试通过，仍不提前落盘
+        let ok_keep = builtin
+            .vision_test(Some(&serde_json::json!({
+                "profile_id": "default",
+                "settings": {
+                    "enabled": true,
+                    "use_dialog_llm": false,
+                    "local_model": "",
+                    "keep_in_history": false,
+                    "url": base_url,
+                    "model": "vl-draft-v2"
+                },
+                "key": { "action": "keep" }
+            })))
+            .unwrap();
+        assert_eq!(ok_keep["ok"], true);
+        assert_eq!(builtin.vision_status()["settings"]["model"], "vl-saved");
+
+        // 4. 异源地址（含不同主机与同主机不同路径）且密钥选 keep：拒绝跨源泄漏原密钥
+        let cross_err = builtin
+            .vision_test(Some(&serde_json::json!({
+                "profile_id": "default",
+                "settings": {
+                    "enabled": true,
+                    "use_dialog_llm": false,
+                    "local_model": "",
+                    "keep_in_history": false,
+                    "url": "https://other-vendor.example.test/v1",
+                    "model": "vl-other"
+                },
+                "key": { "action": "keep" }
+            })))
+            .unwrap_err();
+        assert_eq!(cross_err.code, "vision_invalid");
+        assert_eq!(cross_err.message, "请填写视觉模型 API 密钥");
+
+        let diff_path_err = builtin
+            .vision_test(Some(&serde_json::json!({
+                "profile_id": "default",
+                "settings": {
+                    "enabled": true,
+                    "use_dialog_llm": false,
+                    "local_model": "",
+                    "keep_in_history": false,
+                    "url": format!("http://{addr}/other-tenant/v1"),
+                    "model": "vl-other"
+                },
+                "key": { "action": "keep" }
+            })))
+            .unwrap_err();
+        assert_eq!(diff_path_err.code, "vision_invalid");
+        assert_eq!(diff_path_err.message, "请填写视觉模型 API 密钥");
+
+        // 5. 新建第 2 套供应商草稿测试通过：在显式调用 vision_save 前不写入 profiles 与密钥表
+        let ok_new = builtin
+            .vision_test(Some(&serde_json::json!({
+                "profile_id": "ark-vl",
+                "active_profile": "ark-vl",
+                "name": "新增视觉",
+                "settings": {
+                    "enabled": true,
+                    "use_dialog_llm": false,
+                    "local_model": "",
+                    "keep_in_history": false,
+                    "url": base_url,
+                    "model": "vl-new"
+                },
+                "key": { "action": "set", "value": "sk-new-good" }
+            })))
+            .unwrap();
+        assert_eq!(ok_new["ok"], true);
+        assert_eq!(
+            builtin.vision_status()["profiles"]
+                .as_array()
+                .unwrap()
+                .len(),
+            1,
+            "仅测试草稿不写入新供应商配置"
+        );
+        assert!(
+            host.db
+                .lock()
+                .unwrap()
+                .get_secret("voice.vision.profile.ark-vl")
+                .unwrap()
+                .is_none(),
+            "仅测试草稿不写入新供应商密钥"
+        );
+
+        // 6. 与 vision_save 契约一致：未带 profile_id、仅带 active_profile 且 settings 含空 url/model 时自动读取已存条目；profile_id 与 active_profile 冲突时拒绝
+        let ok_switch_only = builtin
+            .vision_test(Some(&serde_json::json!({
+                "active_profile": "default",
+                "settings": {
+                    "enabled": true,
+                    "use_dialog_llm": false,
+                    "local_model": "",
+                    "keep_in_history": false,
+                    "url": "",
+                    "model": ""
+                },
+                "key": { "action": "keep" }
+            })))
+            .unwrap();
+        assert_eq!(ok_switch_only["ok"], true);
+
+        let mismatch_err = builtin
+            .vision_test(Some(&serde_json::json!({
+                "profile_id": "default",
+                "active_profile": "ark-vl",
+                "settings": {
+                    "enabled": true,
+                    "use_dialog_llm": false,
+                    "local_model": "",
+                    "keep_in_history": false,
+                    "url": base_url,
+                    "model": "vl-saved"
+                },
+                "key": { "action": "keep" }
+            })))
+            .unwrap_err();
+        assert_eq!(mismatch_err.code, "vision_invalid");
+
+        stop.store(true, Ordering::Relaxed);
+        let _ = server_thread.join();
+    }
+
+    fn fake_install_vision_model(builtin: &super::BuiltinVoice, id: &str) {
+        let spec = moss_voice::local_models::spec(id).unwrap();
+        let dir = builtin.models.root_for(id).join(id);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::File::create(dir.join(spec.path))
+            .unwrap()
+            .set_len(spec.size)
+            .unwrap();
+        for extra in spec.extras {
+            std::fs::File::create(dir.join(extra.path))
+                .unwrap()
+                .set_len(extra.size)
+                .unwrap();
+        }
+        assert!(builtin.models.path_if_installed(id).is_some());
+    }
+
+    fn spawn_loopback_local_vision_endpoint(
+        expected_model_tag: String,
+    ) -> (
+        String,
+        std::sync::Arc<std::sync::atomic::AtomicBool>,
+        std::thread::JoinHandle<()>,
+    ) {
+        use std::io::{Read, Write};
+        use std::sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering},
+        };
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_bg = stop.clone();
+        let handle = std::thread::spawn(move || {
+            while !stop_bg.load(Ordering::Relaxed) {
+                match listener.accept() {
+                    Ok((mut stream, _)) => {
+                        let _ = stream.set_nonblocking(false);
+                        let _ =
+                            stream.set_read_timeout(Some(std::time::Duration::from_millis(500)));
+                        let mut buf = Vec::new();
+                        let mut chunk = [0u8; 4096];
+                        loop {
+                            match stream.read(&mut chunk) {
+                                Ok(0) => break,
+                                Ok(n) => {
+                                    buf.extend_from_slice(&chunk[..n]);
+                                    if let Some(hdr_end) =
+                                        buf.windows(4).position(|w| w == b"\r\n\r\n")
+                                    {
+                                        let hdr = String::from_utf8_lossy(&buf[..hdr_end]);
+                                        let clen = hdr
+                                            .lines()
+                                            .find_map(|line| {
+                                                let (k, v) = line.split_once(':')?;
+                                                k.eq_ignore_ascii_case("content-length")
+                                                    .then(|| v.trim().parse::<usize>().ok())
+                                                    .flatten()
+                                            })
+                                            .unwrap_or(0);
+                                        if buf.len() >= hdr_end + 4 + clen {
+                                            break;
+                                        }
+                                    }
+                                }
+                                Err(ref e)
+                                    if e.kind() == std::io::ErrorKind::WouldBlock
+                                        || e.kind() == std::io::ErrorKind::TimedOut =>
+                                {
+                                    break;
+                                }
+                                Err(_) => break,
+                            }
+                        }
+                        let req_text = String::from_utf8_lossy(&buf);
+                        let lower = req_text.to_ascii_lowercase();
+                        let has_placeholder_key = lower.contains("authorization: bearer local");
+                        let has_local_model =
+                            req_text.contains(moss_voice::local_vision::LOCAL_VISION_MODEL_NAME);
+                        if has_placeholder_key && has_local_model {
+                            let body = format!(
+                                r#"{{"choices":[{{"message":{{"content":"本地视觉回复:{expected_model_tag}"}}}}]}}"#
+                            );
+                            let resp = format!(
+                                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                                body.len(),
+                                body
+                            );
+                            let _ = stream.write_all(resp.as_bytes());
+                        } else {
+                            let body = r#"{"error":{"message":"missing local placeholder key"}}"#;
+                            let resp = format!(
+                                "HTTP/1.1 401 Unauthorized\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                                body.len(),
+                                body
+                            );
+                            let _ = stream.write_all(resp.as_bytes());
+                        }
+                    }
+                    Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(std::time::Duration::from_millis(5));
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+        (format!("http://{addr}/v1"), stop, handle)
+    }
+
+    #[test]
+    fn desktop_vision_factory_opens_local_model_with_placeholder_key() {
+        use moss_voice_server::vision::VisionFactory;
+        use std::sync::Arc;
+
+        let temp = tempfile::tempdir().unwrap();
+        let host = Arc::new(
+            laser_host::HostApplication::init_with_runtime_dir(Some(temp.path())).unwrap(),
+        );
+        let builtin = super::super::init(Some(Arc::clone(&host))).0.unwrap();
+        fake_install_vision_model(&builtin, "qwen3_vl_2b");
+
+        builtin
+            .local_vision
+            .set_test_spawner(Some(Arc::new(|launch, _cancel| {
+                let (base_url, stop, handle) =
+                    spawn_loopback_local_vision_endpoint(launch.model.clone());
+                Ok(super::TestLocalVisionServer {
+                    model_id: launch.model.clone(),
+                    base_url,
+                    accelerator: "CPU（回环测试）".into(),
+                    on_drop: Some(Box::new(move || {
+                        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+                        let _ = handle.join();
+                    })),
+                })
+            })));
+
+        builtin
+            .vision_save(&serde_json::json!({
+                "settings": {
+                    "enabled": true,
+                    "use_dialog_llm": false,
+                    "local_model": "qwen3_vl_2b",
+                    "keep_in_history": false,
+                    "url": "",
+                    "model": ""
+                },
+                "key": { "action": "keep" }
+            }))
+            .unwrap();
+
+        let factory = super::DesktopVisionFactory {
+            host: Arc::clone(&host),
+            local: Arc::clone(&builtin.local_vision),
+        };
+        assert!(
+            factory.ready(),
+            "已安装且已启用本地视觉模型时 factory.ready() 应为 true"
+        );
+        let session = factory
+            .open()
+            .expect("本地视觉模型无密钥时 DesktopVisionFactory::open 应补占位密钥并返回 Some");
+        let mut png_buf = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::new_rgb8(4, 4)
+            .write_to(&mut png_buf, image::ImageFormat::Png)
+            .unwrap();
+        let text = crate::block_on(session.provider.explain(
+            "描述测试图像",
+            "image/png",
+            &png_buf.into_inner(),
+        ))
+        .expect("占位密钥 local 应能正常请求本地视觉回环端点");
+        assert_eq!(text, "本地视觉回复:qwen3_vl_2b");
+
+        let tested = builtin.vision_test(None).unwrap();
+        assert_eq!(tested["ok"], true);
+        assert_eq!(tested["preview"], "本地视觉回复:qwen3_vl_2b");
+
+        builtin.shutdown();
+    }
+
+    #[test]
+    fn local_vision_draft_test_never_coexists_reuses_on_save_and_stops_on_delete_or_shutdown() {
+        use std::sync::{
+            Arc,
+            atomic::{AtomicBool, AtomicUsize, Ordering},
+        };
+        use std::time::{Duration, Instant};
+
+        let temp = tempfile::tempdir().unwrap();
+        let host = Arc::new(
+            laser_host::HostApplication::init_with_runtime_dir(Some(temp.path())).unwrap(),
+        );
+        let builtin = super::super::init(Some(Arc::clone(&host))).0.unwrap();
+        fake_install_vision_model(&builtin, "qwen3_vl_2b");
+        fake_install_vision_model(&builtin, "qwen3_vl_4b");
+
+        let live_count = Arc::new(AtomicUsize::new(0));
+        let max_live = Arc::new(AtomicUsize::new(0));
+        let spawn_count = Arc::new(AtomicUsize::new(0));
+        let block_starts = Arc::new(AtomicBool::new(false));
+        let entered_start = Arc::new(AtomicBool::new(false));
+
+        {
+            let live_count = Arc::clone(&live_count);
+            let max_live = Arc::clone(&max_live);
+            let spawn_count = Arc::clone(&spawn_count);
+            let block_starts = Arc::clone(&block_starts);
+            let entered_start = Arc::clone(&entered_start);
+            builtin
+                .local_vision
+                .set_test_spawner(Some(Arc::new(move |launch, cancel| {
+                    spawn_count.fetch_add(1, Ordering::SeqCst);
+                    let prev = live_count.fetch_add(1, Ordering::SeqCst);
+                    max_live.fetch_max(prev + 1, Ordering::SeqCst);
+                    entered_start.store(true, Ordering::SeqCst);
+
+                    #[cfg(windows)]
+                    let mut child = {
+                        use std::os::windows::process::CommandExt;
+                        std::process::Command::new("ping")
+                            .args(["-n", "30", "127.0.0.1"])
+                            .creation_flags(0x0800_0000)
+                            .stdout(std::process::Stdio::null())
+                            .stderr(std::process::Stdio::null())
+                            .spawn()
+                            .unwrap()
+                    };
+                    #[cfg(unix)]
+                    let mut child = std::process::Command::new("sleep")
+                        .arg("30")
+                        .stdout(std::process::Stdio::null())
+                        .stderr(std::process::Stdio::null())
+                        .spawn()
+                        .unwrap();
+
+                    if block_starts.load(Ordering::SeqCst) {
+                        let deadline = Instant::now() + Duration::from_secs(5);
+                        while !cancel.load(Ordering::SeqCst) && Instant::now() < deadline {
+                            std::thread::sleep(Duration::from_millis(10));
+                        }
+                        if cancel.load(Ordering::SeqCst) {
+                            let _ = child.kill();
+                            let _ = child.wait();
+                            live_count.fetch_sub(1, Ordering::SeqCst);
+                            return Err("本地视觉模型启动已取消".into());
+                        }
+                    }
+
+                    let (base_url, stop, handle) =
+                        spawn_loopback_local_vision_endpoint(launch.model.clone());
+                    let live_for_drop = Arc::clone(&live_count);
+                    Ok(super::TestLocalVisionServer {
+                        model_id: launch.model.clone(),
+                        base_url,
+                        accelerator: "CPU（回环测试）".into(),
+                        on_drop: Some(Box::new(move || {
+                            let _ = child.kill();
+                            let _ = child.wait();
+                            stop.store(true, Ordering::Relaxed);
+                            let _ = handle.join();
+                            live_for_drop.fetch_sub(1, Ordering::SeqCst);
+                        })),
+                    })
+                })));
+        }
+
+        // 1. 先保存并拉起 qwen3_vl_2b：驻留 1 个本地视觉进程
+        builtin
+            .vision_save(&serde_json::json!({
+                "settings": {
+                    "enabled": true,
+                    "use_dialog_llm": false,
+                    "local_model": "qwen3_vl_2b",
+                    "keep_in_history": false,
+                    "url": "",
+                    "model": ""
+                },
+                "key": { "action": "keep" }
+            }))
+            .unwrap();
+        let ok_2b = builtin.vision_test(None).unwrap();
+        assert_eq!(ok_2b["preview"], "本地视觉回复:qwen3_vl_2b");
+        assert_eq!(live_count.load(Ordering::SeqCst), 1);
+        assert_eq!(spawn_count.load(Ordering::SeqCst), 1);
+
+        // 2. 草稿测试 qwen3_vl_4b：必须先停 2b 再起 4b，峰值驻留进程数绝不超过 1；且不覆盖已保存配置
+        let ok_draft_4b = builtin
+            .vision_test(Some(&serde_json::json!({
+                "settings": {
+                    "enabled": true,
+                    "use_dialog_llm": false,
+                    "local_model": "qwen3_vl_4b",
+                    "keep_in_history": false,
+                    "url": "",
+                    "model": ""
+                },
+                "key": { "action": "keep" }
+            })))
+            .unwrap();
+        assert_eq!(ok_draft_4b["preview"], "本地视觉回复:qwen3_vl_4b");
+        assert_eq!(live_count.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            max_live.load(Ordering::SeqCst),
+            1,
+            "草稿测试与原本地视觉模型绝不能同时驻留两个推理进程"
+        );
+        assert_eq!(spawn_count.load(Ordering::SeqCst), 2);
+        assert_eq!(
+            builtin.vision_status()["settings"]["local_model"],
+            "qwen3_vl_2b",
+            "仅测试草稿不改已落盘 local_model"
+        );
+
+        // 3. 测试通过后紧接着保存 qwen3_vl_4b：直接复用刚加载好的 4b 实例，不重复冷加载
+        let saved_4b = builtin
+            .vision_save(&serde_json::json!({
+                "settings": {
+                    "enabled": true,
+                    "use_dialog_llm": false,
+                    "local_model": "qwen3_vl_4b",
+                    "keep_in_history": false,
+                    "url": "",
+                    "model": ""
+                },
+                "key": { "action": "keep" }
+            }))
+            .unwrap();
+        assert_eq!(
+            spawn_count.load(Ordering::SeqCst),
+            2,
+            "草稿测试通过后保存应直接复用已加载实例，不得再次启动"
+        );
+        assert_eq!(live_count.load(Ordering::SeqCst), 1);
+        assert_eq!(saved_4b["local_runtime"]["state"], "ready");
+        assert_eq!(saved_4b["local_runtime"]["model"], "qwen3_vl_4b");
+
+        // 4. 草稿测试 qwen3_vl_2b 后不保存，直接删除 qwen3_vl_2b：应停掉已驻留的草稿进程并删掉目录
+        let ok_draft_2b = builtin
+            .vision_test(Some(&serde_json::json!({
+                "settings": {
+                    "enabled": true,
+                    "use_dialog_llm": false,
+                    "local_model": "qwen3_vl_2b",
+                    "keep_in_history": false,
+                    "url": "",
+                    "model": ""
+                },
+                "key": { "action": "keep" }
+            })))
+            .unwrap();
+        assert_eq!(ok_draft_2b["preview"], "本地视觉回复:qwen3_vl_2b");
+        assert_eq!(live_count.load(Ordering::SeqCst), 1);
+        assert_eq!(max_live.load(Ordering::SeqCst), 1);
+        builtin.model_delete("qwen3_vl_2b").unwrap();
+        assert_eq!(
+            live_count.load(Ordering::SeqCst),
+            0,
+            "删除模型必须回收该模型已驻留的草稿测试进程"
+        );
+        assert!(builtin.models.path_if_installed("qwen3_vl_2b").is_none());
+
+        // 5. 草稿测试正在启动中时删除该模型：置取消标记、等待子进程回收完成后再删除
+        fake_install_vision_model(&builtin, "qwen3_vl_2b");
+        entered_start.store(false, Ordering::SeqCst);
+        block_starts.store(true, Ordering::SeqCst);
+        let builtin_for_inflight_del = Arc::clone(&builtin);
+        let inflight_del = std::thread::spawn(move || {
+            builtin_for_inflight_del.vision_test(Some(&serde_json::json!({
+                "settings": {
+                    "enabled": true,
+                    "use_dialog_llm": false,
+                    "local_model": "qwen3_vl_2b",
+                    "keep_in_history": false,
+                    "url": "",
+                    "model": ""
+                },
+                "key": { "action": "keep" }
+            })))
+        });
+        let wait_enter = Instant::now() + Duration::from_secs(2);
+        while !entered_start.load(Ordering::SeqCst) {
+            assert!(Instant::now() < wait_enter, "等待草稿启动进入 spawner 超时");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        builtin.model_delete("qwen3_vl_2b").unwrap();
+        assert_eq!(
+            live_count.load(Ordering::SeqCst),
+            0,
+            "删除正在启动的草稿模型返回时子进程必须已完全回收"
+        );
+        assert!(inflight_del.join().unwrap().is_err());
+        block_starts.store(false, Ordering::SeqCst);
+
+        // 6. 草稿测试驻留及在途启动时调用 shutdown：一律取消并回收草稿进程，退出后不残留孤儿进程
+        fake_install_vision_model(&builtin, "qwen3_vl_2b");
+        builtin
+            .vision_test(Some(&serde_json::json!({
+                "settings": {
+                    "enabled": true,
+                    "use_dialog_llm": false,
+                    "local_model": "qwen3_vl_2b",
+                    "keep_in_history": false,
+                    "url": "",
+                    "model": ""
+                },
+                "key": { "action": "keep" }
+            })))
+            .unwrap();
+        assert_eq!(live_count.load(Ordering::SeqCst), 1);
+
+        entered_start.store(false, Ordering::SeqCst);
+        block_starts.store(true, Ordering::SeqCst);
+        let builtin_for_shutdown = Arc::clone(&builtin);
+        let inflight_shutdown = std::thread::spawn(move || {
+            builtin_for_shutdown.vision_test(Some(&serde_json::json!({
+                "settings": {
+                    "enabled": true,
+                    "use_dialog_llm": false,
+                    "local_model": "qwen3_vl_4b",
+                    "keep_in_history": false,
+                    "url": "",
+                    "model": ""
+                },
+                "key": { "action": "keep" }
+            })))
+        });
+        let wait_enter2 = Instant::now() + Duration::from_secs(2);
+        while !entered_start.load(Ordering::SeqCst) {
+            assert!(
+                Instant::now() < wait_enter2,
+                "等待第二次草稿启动进入 spawner 超时"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        builtin.shutdown();
+        assert_eq!(
+            live_count.load(Ordering::SeqCst),
+            0,
+            "shutdown 返回时在途与驻留的草稿视觉子进程必须全部回收"
+        );
+        assert_eq!(max_live.load(Ordering::SeqCst), 1);
+        assert!(inflight_shutdown.join().unwrap().is_err());
     }
 }

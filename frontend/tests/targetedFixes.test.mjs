@@ -385,7 +385,7 @@ test("全局浮层、语音子卡、摄像头与 3D 视口边界回归（防轮�
   assert.match(twinStage, /isDirectHardwareCoord/, "实机遥测 MPos/WPos 坐标不得二次叠加虚拟木牌偏置与缩放");
 
   const home = readPageSource("pages/HomePage.jsx");
-  const editMatBlock = home.slice(home.indexOf("加工材质与物理参数联动"), home.indexOf("调整库内参数") + 50);
+  const editMatBlock = home.slice(home.indexOf('id="wb-material"'), home.indexOf("调整库内参数") + 50);
   assert.match(editMatBlock, /\/api\/material-lab\/export/, "工作台调整库内参数须拉取完整各厚度参数传入 existing_thicknesses");
   assert.match(editMatBlock, /existing_thicknesses:\s*existingThicknesses/);
 

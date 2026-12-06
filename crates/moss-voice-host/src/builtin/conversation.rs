@@ -1725,7 +1725,11 @@ impl BuiltinVoice {
                 }
                 (None, _, _) if experience.managed_clone_active() => {
                     let managed = self
-                        .managed_clone_tts(experience, &std::sync::atomic::AtomicBool::new(false))
+                        .managed_clone_tts(
+                            experience,
+                            &std::sync::atomic::AtomicBool::new(false),
+                            true,
+                        )
                         .ok_or_else(|| internal("未选中受管克隆引擎"))?;
                     let label = if let Some(variant) = experience.managed_gpt_sovits {
                         variant.label()

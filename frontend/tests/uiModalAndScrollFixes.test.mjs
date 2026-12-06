@@ -70,6 +70,16 @@ test("吸顶栏滚动避让与通用模态框视口限高样式契约", () => {
     /\.app-dialog-ext-box\s*\{\s*z-index:\s*150;\s*\}/,
     ".app-dialog-ext-box 层级须与 .app-dialog-backdrop 对齐为 150，防止后置规则回退覆盖",
   );
+  assert.match(
+    css,
+    /@media\s*\(min-width:\s*761px\)\s*and\s*\(min-height:\s*820px\)\s*\{[^}]*\.twin-left-col\s*\{[^}]*position:\s*sticky;[^}]*max-height:\s*calc\(100vh\s*-\s*var\(--ob-top-h,\s*64px\)\s*-\s*24px\);[^}]*overflow-y:\s*auto;/s,
+    "数字孪生左栏仅在高度足够时吸顶，并限制视口最大高度与纵向滚动，避免矮窗口遮住底部缩放手柄与时间轴（F8）",
+  );
+  assert.match(
+    css,
+    /\.twin-left-col\s*>\s*\.twin-viewport-card\s*\{\s*flex-shrink:\s*0;\s*\}/,
+    "数字孪生左栏滚动时视口卡片不得被 flex 压缩裁切",
+  );
 });
 
 test("模态框统一 Portal 逃逸层叠上下文、顶层栈 Esc 关闭及拖拽安全背景点击", () => {

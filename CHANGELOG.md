@@ -4,6 +4,27 @@
 
 ## [Unreleased]
 
+### 修复 Windows 本机声音克隆 IndexTTS 启动死锁、首句超时与启用重复冷加载（2026-12-06）
+
+- **现象**：Windows 上点击「本机声音克隆 → IndexTTS 2.5」的「准备并试听」时，带 `--watch-parent` 与标准输入管道启动的子进程稳定卡死直至超时（对照实验结论，UCRT `fd 0` 锁与 `torch`/`numpy` 初始化互锁是推断的机制，未确证）；可用物理内存偏紧时首句特征提取与算子初始化超过自建客户端默认的 15 秒即被误判连接超时；且试听一返回即销毁唯一直引用杀掉 Python 进程，点击「启用」或普通设置变更重启服务时被迫重头二次冷加载数 GB 权重，每次启动还会重复扫描系统字体与重建 `jieba` 词典。
+- **根因与修复**：按 n221 Windows 下 `IndexWorker::start` 与 GPT-SoVITS 一致：不用 `--watch-parent`、标准输入接空设备、强制 Job 对象并等整棵进程树退出，Python 参数补 `-I -X utf8`；宿主复用 GPT-SoVITS 进程不再按语速区分；新增预热保留，复审后拆成“正在使用”（服务运行期固定，设置重启前先保住）与“已试听待启用”（空闲 10 分钟或参考音更换即释放，停服时启用会保留到下次启动复用）两类，内存紧张时优先保留正在使用的；首句给 60～90 秒，合成成功一次后收紧为 20～30 秒；桥接脚本固定绘图与分词缓存目录，离线变量由宿主设置；Job 对象绑定前的极短窗口已写入 safety.md。默认配置与安全门禁不变。
+- **验证**：`moss-process`（5 项）、`moss-voice`（166 项）、`moss-voice-host`（111 项）及桥接 Python 单测在 macOS 与 Windows 双端通过；Tailscale Windows（RTX 4060 8 GB、15.6 GB 内存）实机拉起 `%APPDATA%\moss\models` 下 `IndexTTS 2.5` 配合参考录音一次就绪并合成约 210 KB 有效音频，「启用」复用耗时 262 ms、调速重启复用耗时 121 ms、停止回收耗时 651 ms 且残留桥接进程数为 0，Windows 实测由该会话完成；复审修复后与同日其他改动一起在 macOS 跑 `verify.mjs --finish` 通过，复审修复部分未在 Windows 复测。未连接真实激光机硬件实测。
+- **关联**：`crates/moss-voice/src/{managed_clone,managed_gpt_sovits}.rs`、`crates/moss-process/src/lib.rs`、`crates/moss-voice-providers/src/gpt_sovits.rs`、`crates/moss-voice-host/src/builtin.rs`、`crates/moss-voice-host/src/builtin/{lifecycle,managed_clone,conversation,chain_test,models}.rs`、`scripts/voice-bridge/{indextts_server,gpt_sovits_server}.py`、`docs/developer/safety.md`。
+
+### 语音中心「视觉理解」改为先测试草稿再保存，对齐「测试并使用」（2026-12-06）
+
+- **现象**：「视觉理解」卡片原先采用「保存并测试」，填错地址或 API Key 点击按钮会先覆盖磁盘配置与本机旧密钥，导致原本可用的小智看图立即失效；另外自 n74 起本地视觉模型因会话缺少占位密钥，看图与测试一直失败。
+- **根因与修复**：按 n220 为桌面端主窗口命令 `voice_vision_test` 扩展可选内存草稿 `input`（未传时兼容原已存配置测试），只读解析草稿与已存/同源密钥发 8×8 测试图，绝不写 `settings.json` 或 `app_secrets`，并补齐本地视觉会话占位密钥；前端 `VoiceVisionCard` 对齐识别/大模型/合成卡片改为「测试并使用」，草稿测通且表单未变才调用 `voice_vision_save` 保存启用，关闭视觉或仅改备注名/保留上下文时直接保存。复审后补「只保存」（不测试、不切换当前供应商），本地模型草稿测试纳入本地视觉统一生命周期（不同时驻留两个推理进程、删除与退出可回收、测通后保存复用已加载实例），测试期间改表会提示未保存，视觉关闭时新建非首个供应商不再自动设为当前。默认配置、命令权限与安全门禁不变，无破坏性变更。
+- **验证**：新增 `vision_draft_test_runs_in_memory_without_overwriting_saved_config`、本地视觉占位密钥与草稿生命周期单测，`voice-center.browser.mjs` 覆盖草稿失败不落盘与备用供应商「只保存」不切换；与同日其他改动一起跑 `verify.mjs --finish` 通过。未连真实小智摄像头与真实大模型权重实测。
+- **关联**：`crates/moss-voice-host/src/builtin/vision.rs`、`apps/desktop/src-tauri/src/voice_builtin.rs`、`frontend/src/voiceApi.js`、`frontend/src/components/VoiceVisionCard.jsx`。
+
+### 全站前端界面细节收口：补齐画板确认框样式与卡内进度、内聚工作台告警、统一语音中心交互与排障层级（2026-12-06）
+
+- **现象**：创作画板「发送确认框」与「作业摘要卡」漏写内边距与键值样式导致文字粘连贴边，下发进度只写在顶栏而卡片底部看不到；激光页 `.fill-options` 折叠框缺右侧箭头，工作台轮询失联告警挂在控制台下方视口外，底部小智网关标签在内置语音下显示未连接；语音中心链路栏 `<label>` 包双控件易误触，设备展开抽屉被 `320px` 限高卡死且悬停泛紫，「隐私与家居」缺未保存提示，「记录与诊断」把高频对话记录压在联调台底下。
+- **根因与修复**：补齐画板确认框、摘要卡与 `.fill-options` 旋转箭头样式，将摘要与反馈参数统一为功率 `%`、速度 `mm/min` 与遍数，并在画板「预览与发送」卡内就近显示流式下发进度条与状态回执；将 `pollSafetyNotice` 移入监视舱吸底卡，收敛工作台黄色提示与空闲进度条，补齐审批/AI 预览窗焦点环与暗色底，适配底部控制台双语音链路状态，同页点击完成类横幅自动收起（安全与需处理类只导航、不收起），按画板/实验室来源精准跳转（状态未知卡一开始即用任务来源）；复审后另修：审批与 AI 预览卡轮廓预览不再反色，自动弹出时不抢正在输入的焦点、同意开刻后焦点不落在“取消任务”，校准矩阵状态改为“已取消 / 未完成”，画板状态未知时不再显示“正在下发”，“完全退出”急停提示移回折叠外，孪生页左栏矮窗口可滚动；语音中心修正链路栏 `<label htmlFor>` 绑定，解除设备表 `320px` 限高与抽屉悬停染色，补齐视觉模型 `AdvancedFold` 与隐私家居「未保存」联动，将内置链路「对话记录与排障」置顶默认展开，并补齐数字孪生 3D 视口吸顶与摄像头空态配网跳转。
+- **验证**：与同日其他改动一起跑 `verify.mjs --finish` 通过（全工作区 clippy 与 Rust 测试、前端 ESLint / 单测 / 构建、全部 Playwright 浏览器测试、回环 E2E 与本机快更）；新增同页点击不收起安全横幅、预览反色规则、焦点与状态文案等测试。未连接真实激光机与小智硬件实测。
+- **关联**：`SendConfirmDialog.jsx`、`JobSummaryCard.jsx`、`DrawSendCard.jsx`、`WorkbenchMonitorCard.jsx`、`ConsoleDrawer.jsx`、`ApprovalCenter.jsx`、`TwinPage.jsx`、`CameraPage.jsx`、`VoicePage.jsx`、`BuiltinModelGroups.jsx`、`BuiltinDevicesPanel.jsx`、`VoiceVisionCard.jsx`、`VoiceBuiltinCard.jsx`、`main.jsx`、`alertsState.js`、`useAlerts.js`、`approvalState.js`、`AiPreviewCenter.jsx`、`AppDialog.jsx`、`useModalFocusTrap.js`、`SettingsModal.jsx`、`DrawPage.jsx`、`HomePage.jsx`、`material-lab/*`、`styles/{04,08,11,13,14,15,16}-*.css`。
+
 ### 语音中心设备与模型页 UI 重整，全局醒目提示升级为屏幕顶部居中横幅（2026-12-06）
 
 - **现象**：语音中心「设备」标签零设备时未把配网排在首位、唤醒词写死默认展开轮询、单台设备展开后低频推送压在高频快捷控制上方且 16 行硬件参数平铺占屏；桌面端全局提示缩在右上角暗色小卡，离屏幕稍远易漏看；「模型」标签本机声音克隆为无样式原生控件、顶部链路栏吸顶挡屏且缺本地/云端色标、推荐方案卡片藏在二级折叠里、视觉卡片密钥多套一层下拉。

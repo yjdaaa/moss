@@ -7,7 +7,10 @@
 //! - 本机回环与局域网私网（含 Tailscale / ZeroTier `100.64.0.0/10`）允许 `http://`，公网地址强制要求 `https://`。
 
 use std::net::IpAddr;
-use std::sync::OnceLock;
+use std::sync::{
+    Arc, OnceLock,
+    atomic::{AtomicBool, Ordering},
+};
 use std::time::Duration;
 
 use serde_json::{Value, json};
@@ -523,6 +526,7 @@ pub struct GptSovitsTts {
     speed: f32,
     first_audio_timeout: Duration,
     managed: bool,
+    synthesized_once: Option<Arc<AtomicBool>>,
 }
 
 impl GptSovitsTts {
@@ -588,6 +592,7 @@ impl GptSovitsTts {
             speed,
             first_audio_timeout: FIRST_AUDIO_TIMEOUT,
             managed: false,
+            synthesized_once: None,
         })
     }
 
@@ -601,6 +606,22 @@ impl GptSovitsTts {
     pub fn managed(mut self) -> Self {
         self.managed = true;
         self
+    }
+
+    /// 绑定受管实例的“已成功合成过一次”标记：首次完整合成成功后自动置位，超时文案按首句与后续区分。
+    pub fn with_synthesized_flag(mut self, flag: Arc<AtomicBool>) -> Self {
+        self.synthesized_once = Some(flag);
+        self
+    }
+
+    fn managed_first_audio_timeout_error(&self, already_warmed: bool) -> ProviderError {
+        if already_warmed {
+            ProviderError::with_category(DiagCategory::Model, "本机声音克隆引擎合成响应超时")
+                .hint("本机克隆进程当前无响应，可在语音中心重启语音服务或重新试听")
+        } else {
+            ProviderError::with_category(DiagCategory::Model, "本机声音克隆引擎首句合成等待超时")
+                .hint("若本机正在运行其他占用显存或内存的大型程序，可先关闭后再重新试听")
+        }
     }
 
     async fn speak(&self, text: &str, chunks: &UnboundedSender<Pcm>) -> Result<(), ProviderError> {
@@ -637,6 +658,10 @@ impl GptSovitsTts {
             req = req.header("Authorization", format!("Bearer {}", self.api_key));
         }
 
+        let already_warmed = self
+            .synthesized_once
+            .as_ref()
+            .is_some_and(|flag| flag.load(Ordering::Acquire));
         let send_budget = first_audio_deadline.saturating_duration_since(Instant::now());
         let response = tokio::select! {
             biased;
@@ -644,12 +669,20 @@ impl GptSovitsTts {
             res = tokio::time::timeout(send_budget, req.send()) => res,
         }
         .map_err(|_| {
-            ProviderError::with_category(DiagCategory::Network, "连接自建克隆服务超时")
-                .hint("请检查 N 卡机器 IP 与端口是否可达，以及防火墙是否放行")
+            if self.managed {
+                self.managed_first_audio_timeout_error(already_warmed)
+            } else {
+                ProviderError::with_category(DiagCategory::Network, "连接自建克隆服务超时")
+                    .hint("请检查 N 卡机器 IP 与端口是否可达，以及防火墙是否放行")
+            }
         })?
         .map_err(|err| {
             describe_send_error(LABEL, &err).hint(if self.managed {
-                "本机 GPT-SoVITS 进程已退出，可在语音中心「本机声音克隆」重新试听以重新启动"
+                if self.model.eq_ignore_ascii_case(INDEXTTS_MODEL) {
+                    "本机 IndexTTS 进程已退出，可在语音中心「本机声音克隆」重新试听以重新启动"
+                } else {
+                    "本机 GPT-SoVITS 进程已退出，可在语音中心「本机声音克隆」重新试听以重新启动"
+                }
             } else {
                 unreachable_hint(&self.tts_url, &self.model)
             })
@@ -689,10 +722,14 @@ impl GptSovitsTts {
                 ));
             }
             if !got_first_audio && now >= first_audio_deadline {
-                return Err(ProviderError::with_category(
-                    DiagCategory::Network,
-                    "自建克隆服务等待首块音频超时",
-                ));
+                return Err(if self.managed {
+                    self.managed_first_audio_timeout_error(already_warmed)
+                } else {
+                    ProviderError::with_category(
+                        DiagCategory::Network,
+                        "自建克隆服务等待首块音频超时",
+                    )
+                });
             }
             let wait_budget = if got_first_audio {
                 CHUNK_IDLE_TIMEOUT.min(deadline.saturating_duration_since(now))
@@ -708,12 +745,22 @@ impl GptSovitsTts {
                 res = tokio::time::timeout(wait_budget, response.chunk()) => res,
             }
             .map_err(|_| {
-                let msg = if got_first_audio {
-                    "自建克隆服务等待音频流超时"
+                if self.managed && !got_first_audio {
+                    self.managed_first_audio_timeout_error(already_warmed)
+                } else if self.managed {
+                    ProviderError::with_category(
+                        DiagCategory::Model,
+                        "本机声音克隆引擎合成音频流中断超时",
+                    )
+                    .hint("本机克隆进程中途卡住，可在语音中心重启语音服务或重新试听")
                 } else {
-                    "自建克隆服务等待首块音频超时"
-                };
-                ProviderError::with_category(DiagCategory::Network, msg)
+                    let msg = if got_first_audio {
+                        "自建克隆服务等待音频流超时"
+                    } else {
+                        "自建克隆服务等待首块音频超时"
+                    };
+                    ProviderError::with_category(DiagCategory::Network, msg)
+                }
             })?
             .map_err(|err| describe_send_error(LABEL, &err))?;
 
@@ -744,6 +791,9 @@ impl GptSovitsTts {
                 DiagCategory::Audio,
                 "自建克隆服务未返回任何音频采样",
             ));
+        }
+        if let Some(flag) = &self.synthesized_once {
+            flag.store(true, Ordering::Release);
         }
         Ok(())
     }
@@ -1091,5 +1141,75 @@ mod tests {
             .managed();
         assert_eq!(managed.first_audio_timeout, Duration::from_secs(60));
         assert!(managed.managed);
+    }
+
+    #[tokio::test]
+    async fn managed_timeout_distinguishes_first_utterance_from_subsequent_hangs() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let synthesized_once = Arc::new(AtomicBool::new(false));
+
+        let server = tokio::spawn(async move {
+            for seq in 0..3 {
+                let Ok((mut sock, _)) = listener.accept().await else {
+                    break;
+                };
+                tokio::spawn(async move {
+                    let mut buf = vec![0u8; 2048];
+                    let _ = sock.read(&mut buf).await;
+                    if seq == 1 {
+                        // 第 2 次请求：正常返回一段有效 WAV
+                        let wav = crate::wav::encode_wav(&[800, -800, 1200, -1200], 24_000);
+                        let head = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: audio/wav\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            wav.len()
+                        );
+                        let _ = sock.write_all(head.as_bytes()).await;
+                        let _ = sock.write_all(&wav).await;
+                    } else {
+                        // 第 1 次（首句未热身）与第 3 次（热身后中途卡死）：挂起超时
+                        tokio::time::sleep(Duration::from_millis(300)).await;
+                    }
+                });
+            }
+        });
+
+        let make_tts = || {
+            GptSovitsTts::new(
+                &format!("http://{addr}"),
+                "k",
+                "indextts",
+                "default",
+                "",
+                1.0,
+            )
+            .unwrap()
+            .with_first_audio_timeout(Duration::from_millis(80))
+            .managed()
+            .with_synthesized_flag(synthesized_once.clone())
+        };
+
+        // 1) 首句超时：报“首句合成等待超时”，且未标记为已成功合成
+        let err1 = make_tts().synthesize("第一句").await.unwrap_err();
+        assert_eq!(err1.category, DiagCategory::Model);
+        assert!(
+            err1.message.contains("首句合成等待超时"),
+            "{}",
+            err1.message
+        );
+        assert!(!synthesized_once.load(Ordering::Acquire));
+
+        // 2) 成功合成一次后：标记置位
+        let ok_pcm = make_tts().synthesize("第二句").await.unwrap();
+        assert_eq!(ok_pcm.samples.len(), 4);
+        assert!(synthesized_once.load(Ordering::Acquire));
+
+        // 3) 后续句子中途卡住：不再误报“首句”，改报运行期合成响应超时
+        let err3 = make_tts().synthesize("第三句").await.unwrap_err();
+        assert_eq!(err3.category, DiagCategory::Model);
+        assert!(err3.message.contains("合成响应超时"), "{}", err3.message);
+        assert!(!err3.message.contains("首句"), "{}", err3.message);
+
+        server.abort();
     }
 }

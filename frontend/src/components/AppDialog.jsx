@@ -15,16 +15,18 @@ const TONE_META = {
  * 判断给定模态框遮罩是否为当前可见模态栈的最顶层（含跨 Portal 与根层叠比较），
  * 防止多层弹窗叠加时 window 冒泡监听按 FIFO 先关掉底层弹窗。
  */
-export function isTopmostModalBackdrop(backdropEl, doc = globalThis.document, win = globalThis.window) {
-  if (!backdropEl || !doc) return true;
-  if (doc.querySelector?.('[data-testid="app-dialog"]')) return false;
-  const all = Array.from(doc.querySelectorAll?.(".mat-modal-backdrop, .modal-backdrop") || []);
+export function getTopmostModalContainer(doc = globalThis.document, win = globalThis.window, excludeEl = null) {
+  if (!doc) return null;
+  const appDialog = doc.querySelector?.('[data-testid="app-dialog"]');
+  if (appDialog && appDialog !== excludeEl) return appDialog;
+  const all = Array.from(doc.querySelectorAll?.(".mat-modal-backdrop, .modal-backdrop, .send-overlay.show") || []);
   const visible = all.filter((el) => {
+    if (el === excludeEl) return false;
     const style = win?.getComputedStyle?.(el);
     if (!style) return true;
     return style.display !== "none" && style.visibility !== "hidden" && Number(style.opacity || "1") > 0;
   });
-  if (visible.length === 0) return true;
+  if (visible.length === 0) return null;
   let topmost = null;
   let topZ = -Infinity;
   for (const el of visible) {
@@ -36,6 +38,14 @@ export function isTopmostModalBackdrop(backdropEl, doc = globalThis.document, wi
       topmost = el;
     }
   }
+  return topmost;
+}
+
+export function isTopmostModalBackdrop(backdropEl, doc = globalThis.document, win = globalThis.window) {
+  if (!backdropEl || !doc) return true;
+  if (doc.querySelector?.('[data-testid="app-dialog"]')) return false;
+  const topmost = getTopmostModalContainer(doc, win);
+  if (!topmost) return true;
   return topmost === backdropEl;
 }
 

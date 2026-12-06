@@ -101,6 +101,8 @@ export function HomePage({
   setConnectionStatus,
   onOpenConnection = null,
   mcpStatus: externalMcpStatus = null,
+  voiceStatus = null,
+  onOpenVoice = null,
   activeJobs = [],
 }) {
   // Connection state（连接参数读写收口在 useDeviceConnection，全站共用同一份存储）
@@ -1165,7 +1167,7 @@ export function HomePage({
         />
 
         <WbCard id="source" className="hud-card ob-card" label="加工内容">
-          <FoldHeader id="wb-source" title="加工内容" n={2} />
+          <FoldHeader id="wb-source" title="加工内容" />
             {/* Tool selection cards */}
             <div className="wb-grid">
               {[
@@ -1323,6 +1325,7 @@ export function HomePage({
           handleExportGcode={handleExportGcode}
           handleCancelJob={handleCancelJob}
           handleEStop={handleEStop}
+          pollSafetyNotice={pollSafetyNotice}
         />
 
         {activeTool !== "gcode" && (
@@ -1363,9 +1366,9 @@ export function HomePage({
         currentLine={sendProgress?.sent || 0}
         totalLines={sendProgress?.total || 0}
         mcpStatus={effectiveMcpStatus}
+        voiceStatus={voiceStatus}
+        onOpenVoice={onOpenVoice}
       />
-
-      {pollSafetyNotice && <p role="alert" className="send-desc">{pollSafetyNotice}</p>}
 
       {/* Material Modal */}
       <MaterialModal

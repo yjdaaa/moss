@@ -128,7 +128,7 @@ export function WorkbenchTextTool({
         </label>
       </div>
       {/* 外框 / 铭牌（2026-11-26）：复用后端已有的边框生成（与语音“给木牌加边框”同一套），要填木牌尺寸 */}
-      <div className="wb-params-grid wb-text-params-grid" id="wb-text-border-row">
+      <div className="wb-params-grid wb-border-params-grid" id="wb-text-border-row">
         <label>
           <span>外框 / 铭牌</span>
           <select
@@ -171,26 +171,26 @@ export function WorkbenchTextTool({
               </label>
             )}
             <label className="wb-check-inline">
-              <span>双线框</span>
               <input
                 id="wb-text-border-double"
                 type="checkbox"
                 checked={Boolean(border.double)}
                 onChange={(e) => updateBorder({ double: e.target.checked })}
               />
+              <span>双线框</span>
             </label>
             {textBorderCutAllowed({ textIsCut, surfaceOnly }) ? (
               <label
                 className="wb-check-inline"
                 title="先按雕刻参数刻完内部文字（双线框时含内圈装饰框），再自动按当前材料厚度的切割参数沿最外框切穿"
               >
-                <span>切下外框</span>
                 <input
                   id="wb-text-border-cut"
                   type="checkbox"
                   checked={Boolean(border.cutBorder)}
                   onChange={(e) => updateBorder({ cutBorder: e.target.checked })}
                 />
+                <span>切下外框</span>
               </label>
             ) : null}
           </>

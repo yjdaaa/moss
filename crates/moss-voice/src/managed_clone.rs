@@ -5,7 +5,10 @@ use std::{
     io::{Read, Seek, SeekFrom},
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
-    sync::atomic::{AtomicBool, Ordering},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, Instant},
 };
 
@@ -229,6 +232,28 @@ pub fn second_worker_check(
 }
 
 const INDEX_LOAD_TIMEOUT: Duration = Duration::from_secs(600);
+/// 受管 IndexTTS 已成功合成过至少一次后的单句首块音频超时：
+/// 算子与参考音特征均已就绪，正常首响为数秒；若桥接中途卡住，在 25 秒内报错或走备用合成，不再每句傻等 60～90 秒。
+pub const STEADY_AUDIO_TIMEOUT: Duration = Duration::from_secs(25);
+
+/// 受管 IndexTTS 首句音频等待上限：桥接不在写 `ready` 前跑预热句，首次推理需做参考录音特征提取与 CUDA/CPU 算子初始化，
+/// 物理内存吃紧触发换页时更慢，放宽至 60～90 秒（常规自建客户端默认 15 秒不够）。
+pub fn first_audio_timeout() -> Duration {
+    audio_timeout_for(false, moss_process::sysmem::memory_fit(index_memory_need()))
+}
+
+pub(crate) fn audio_timeout_for(
+    synthesized_once: bool,
+    fit: moss_process::sysmem::MemoryFit,
+) -> Duration {
+    if synthesized_once {
+        return STEADY_AUDIO_TIMEOUT;
+    }
+    match fit {
+        moss_process::sysmem::MemoryFit::Tight { .. } => Duration::from_secs(90),
+        _ => Duration::from_secs(60),
+    }
+}
 
 /// 按本机内存决定加载等待时间。装不下时直接说明原因，由宿主改用备用合成。
 fn index_load_budget(
@@ -989,14 +1014,22 @@ fn download_weights(
     Ok(())
 }
 
+/// 受管 IndexTTS 私有 Python 的启动命令。
+/// `-I` 隔离用户环境与当前目录（它隐含 `-E` 会忽略 `PYTHONUTF8`，故用 `-X utf8` 保证中文 Windows 上报错日志为 UTF-8）；
+/// 同时固定无头绘图后端 `MPLBACKEND=Agg`、持久化缓存目录并关闭上游运行期 ModelScope 探测。
 fn index_command(root: &Path) -> Command {
     let source = source(root);
     let mut command = Command::new(venv_python(&source));
     command
         .current_dir(source)
+        .args(["-I", "-X", "utf8"])
         .env("HF_HUB_DISABLE_IMPLICIT_TOKEN", "1")
         .env("HF_HOME", root.join("hf"))
         .env("TORCH_HOME", root.join("torch"))
+        .env("MPLBACKEND", "Agg")
+        .env("MPLCONFIGDIR", root.join("cache").join("mpl"))
+        .env("MOSS_JIEBA_CACHE_DIR", root.join("cache").join("jieba"))
+        .env("USE_MODELSCOPE", "false")
         .env("PYTHONIOENCODING", "utf-8")
         .env("PYTHONUTF8", "1")
         .env_remove("PYTHONHOME")
@@ -1010,6 +1043,7 @@ pub struct IndexWorker {
     _files: WorkerFiles,
     port: u16,
     token: String,
+    synthesized_once: Arc<AtomicBool>,
 }
 
 /// 受管实例的临时目录，实例结束时删除。
@@ -1070,6 +1104,8 @@ impl IndexWorker {
         fs::create_dir_all(voices_dir).map_err(|e| format!("创建参考音目录失败：{e}"))?;
         let log = files.0.join("stderr.log");
         let stderr = fs::File::create(&log).map_err(|e| format!("打开 IndexTTS 日志失败：{e}"))?;
+        let _ = fs::create_dir_all(root.join("cache").join("mpl"));
+        let _ = fs::create_dir_all(root.join("cache").join("jieba"));
         let mut command = index_command(&root);
         command
             .arg(&script)
@@ -1079,13 +1115,18 @@ impl IndexWorker {
             .arg(sample)
             .arg("--voices-dir")
             .arg(voices_dir)
-            .args(["--require-cuda", "--watch-parent"])
+            .arg("--require-cuda")
             .env("CUDA_VISIBLE_DEVICES", &gpu.uuid)
             .env("HF_HUB_OFFLINE", "1")
+            .env("TRANSFORMERS_OFFLINE", "1")
             .env("INDEXTTS_API_KEY", &token)
-            .stdin(Stdio::piped())
             .stdout(Stdio::null())
             .stderr(Stdio::from(stderr));
+        if managed_gpt_sovits::WATCH_PARENT_VIA_STDIN {
+            command.arg("--watch-parent").stdin(Stdio::piped());
+        } else {
+            command.stdin(Stdio::null());
+        }
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
@@ -1096,16 +1137,24 @@ impl IndexWorker {
             use std::os::unix::process::CommandExt;
             command.process_group(0);
         }
-        let child = command
+        let mut child = command
             .spawn()
             .map_err(|e| format!("无法启动 IndexTTS：{e}"))?;
+        // Windows 下标准库先 spawn 再 AssignProcessToJobObject，存在极短窗口期供 .venv 启动器派生内层 python.exe；详见 moss-process 与 safety.md §4.9。
         let job = moss_process::JobHandle::for_child(&child);
+        let job = managed_gpt_sovits::ensure_job_guard(
+            &mut child,
+            job,
+            managed_gpt_sovits::WATCH_PARENT_VIA_STDIN,
+            "IndexTTS 2.5",
+        )?;
         let mut worker = Self {
             child,
             _job: job,
             _files: files,
             port: 0,
             token,
+            synthesized_once: Arc::new(AtomicBool::new(false)),
         };
         let deadline = Instant::now() + load_timeout;
         loop {
@@ -1143,10 +1192,27 @@ impl IndexWorker {
     pub fn token(&self) -> &str {
         &self.token
     }
-}
 
-impl Drop for IndexWorker {
-    fn drop(&mut self) {
+    /// 当前合成请求的首块音频等待上限：首句使用 60～90 秒冷启动预算，成功合成过一次后收紧至 [`STEADY_AUDIO_TIMEOUT`]。
+    pub fn audio_timeout(&self) -> Duration {
+        audio_timeout_for(
+            self.synthesized_once.load(Ordering::Acquire),
+            moss_process::sysmem::memory_fit(index_memory_need()),
+        )
+    }
+
+    pub fn synthesized_flag(&self) -> Arc<AtomicBool> {
+        self.synthesized_once.clone()
+    }
+
+    pub fn has_synthesized(&self) -> bool {
+        self.synthesized_once.load(Ordering::Acquire)
+    }
+
+    pub fn stop(&mut self) {
+        if let Some(job) = self._job.take() {
+            job.terminate_and_wait();
+        }
         #[cfg(unix)]
         if self.is_alive()
             && let Ok(pgid) = i32::try_from(self.child.id())
@@ -1156,6 +1222,49 @@ impl Drop for IndexWorker {
         }
         let _ = self.child.kill();
         let _ = self.child.wait();
+    }
+
+    #[doc(hidden)]
+    pub fn from_child_for_test(child: Child, work_dir: PathBuf) -> Self {
+        let job = moss_process::JobHandle::for_child(&child);
+        Self {
+            child,
+            _job: job,
+            _files: WorkerFiles::new(work_dir),
+            port: 1,
+            token: "test-token".into(),
+            synthesized_once: Arc::new(AtomicBool::new(false)),
+        }
+    }
+
+    #[doc(hidden)]
+    pub fn with_port_for_test(mut self, port: u16) -> Self {
+        self.port = port;
+        self
+    }
+}
+
+#[doc(hidden)]
+pub fn fake_install_index_for_test(models_root: &Path) {
+    let root = index_root(models_root);
+    let source = source(&root);
+    let sparse = |path: &Path, size: u64| {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::File::create(path).unwrap().set_len(size).unwrap();
+    };
+    sparse(&venv_python(&source), 1);
+    for model in INDEX_WEIGHTS {
+        let folder = source.join(model.folder);
+        for &(name, size) in model.files {
+            sparse(&folder.join(name), size);
+        }
+    }
+    fs::write(root.join("prepared"), INDEX_REVISION).unwrap();
+}
+
+impl Drop for IndexWorker {
+    fn drop(&mut self) {
+        self.stop();
         // Windows 先结束进程再释放文件。
     }
 }
@@ -1767,5 +1876,102 @@ mod tests {
         let wav = crate::models::audio_data_url(SAMPLE_WAV, "audio/wav");
         audio_cpp::parse_clone_wav_upload(&wav, "xiaoxiao.wav").unwrap();
         audio_cpp::sanitize_clone_transcript(SAMPLE_TRANSCRIPT).unwrap();
+    }
+
+    #[test]
+    fn index_audio_timeout_uses_long_budget_only_before_first_synthesis() {
+        use moss_process::sysmem::MemoryFit;
+        let need = index_memory_need();
+        assert_eq!(
+            audio_timeout_for(false, MemoryFit::Fits),
+            Duration::from_secs(60)
+        );
+        assert_eq!(
+            audio_timeout_for(
+                false,
+                MemoryFit::Tight {
+                    available_bytes: 4 * GIB,
+                    need_bytes: need,
+                }
+            ),
+            Duration::from_secs(90)
+        );
+        // 一旦该 worker 成功合成过一次，无论内存宽裕或偏紧都收紧至 20～30 秒短超时
+        assert_eq!(
+            audio_timeout_for(true, MemoryFit::Fits),
+            STEADY_AUDIO_TIMEOUT
+        );
+        assert_eq!(
+            audio_timeout_for(
+                true,
+                MemoryFit::Tight {
+                    available_bytes: 4 * GIB,
+                    need_bytes: need,
+                }
+            ),
+            STEADY_AUDIO_TIMEOUT
+        );
+        assert!(
+            (Duration::from_secs(20)..=Duration::from_secs(30)).contains(&STEADY_AUDIO_TIMEOUT)
+        );
+    }
+
+    #[test]
+    fn windows_index_bridge_does_not_watch_parent_via_stdin_and_isolates_python_utf8() {
+        let source = include_str!("managed_clone.rs");
+        let spawn = &source[source
+            .find("if managed_gpt_sovits::WATCH_PARENT_VIA_STDIN {")
+            .unwrap()..];
+        assert!(spawn.starts_with(
+            "if managed_gpt_sovits::WATCH_PARENT_VIA_STDIN {\n            command.arg(\"--watch-parent\").stdin(Stdio::piped());\n        } else {\n            command.stdin(Stdio::null());"
+        ));
+        assert_eq!(source.matches(".arg(\"--watch-parent\")").count(), 1);
+        assert!(
+            spawn.contains(
+                "let job = moss_process::JobHandle::for_child(&child);\n        let job = managed_gpt_sovits::ensure_job_guard(\n            &mut child,\n            job,\n            managed_gpt_sovits::WATCH_PARENT_VIA_STDIN,\n            \"IndexTTS 2.5\",\n        )?;"
+            ),
+            "IndexWorker::start 必须在 spawn 后立即经 ensure_job_guard 校验 Job 守卫"
+        );
+
+        // 行为核验：不通过 stdin 监视父进程（Windows 路径）且缺少 Job 句柄时，ensure_job_guard 必须立即终止子进程并报错
+        let mut unguarded = if cfg!(windows) {
+            Command::new("ping")
+                .args(["-n", "30", "127.0.0.1"])
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .unwrap()
+        } else {
+            Command::new("sleep").arg("30").spawn().unwrap()
+        };
+        let guard_err =
+            managed_gpt_sovits::ensure_job_guard(&mut unguarded, None, false, "IndexTTS 2.5")
+                .err()
+                .unwrap();
+        assert!(
+            guard_err.contains("IndexTTS 2.5") && guard_err.contains("Job Object"),
+            "{guard_err}"
+        );
+        assert!(unguarded.try_wait().unwrap().is_some());
+
+        let command = index_command(Path::new("index-root"));
+        let args: Vec<_> = command
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(args, ["-I", "-X", "utf8"]);
+        let envs: Vec<_> = command
+            .get_envs()
+            .map(|(k, v)| {
+                (
+                    k.to_string_lossy().into_owned(),
+                    v.map(|v| v.to_string_lossy().into_owned()),
+                )
+            })
+            .collect();
+        assert!(envs.contains(&("MPLBACKEND".into(), Some("Agg".into()))));
+        assert!(envs.contains(&("USE_MODELSCOPE".into(), Some("false".into()))));
+        assert!(envs.contains(&("PYTHONHOME".into(), None)));
+        assert!(envs.contains(&("PYTHONPATH".into(), None)));
     }
 }

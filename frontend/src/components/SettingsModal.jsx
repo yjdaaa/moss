@@ -621,125 +621,125 @@ function SettingsModalBody({
 
           {/* 桌面客户端关闭行为（仅桌面端有托盘 / 菜单栏图标与主窗口关闭拦截） */}
           {showDesktopTraySettings && (
-            <div className="ob-fold settings-spacer">
-              <FoldHeader variant="section" id="settings-close" icon={Monitor} title="窗口关闭行为" summary={closeSummary} defaultOpen={false} />
+            <>
+              <div className="ob-fold settings-spacer">
+                <FoldHeader variant="section" id="settings-close" icon={Monitor} title="窗口关闭行为" summary={closeSummary} defaultOpen={false} />
 
-              <div className="settings-box-4">
-                关闭主窗口时的默认行为：
+                <div className="settings-box-4">
+                  关闭主窗口时的默认行为：
+                </div>
+
+                <div className="settings-row-6">
+                  <label className={`close-confirm-option${closeAction === "ask" ? " is-active" : ""}`}>
+                    <input
+                      type="radio"
+                      name="settingCloseAction"
+                      value="ask"
+                      checked={closeAction === "ask"}
+                      onChange={() => handleActionChange("ask")}
+                      className="settings-field-3"
+                    />
+                    <div>
+                      <div className="settings-box-9">
+                        每次询问（推荐）
+                      </div>
+                      <div className="settings-box-10">
+                        关闭时弹窗询问隐藏还是完全退出
+                      </div>
+                    </div>
+                  </label>
+
+                  <label className={`close-confirm-option${closeAction === "tray" ? " is-active" : ""}`}>
+                    <input
+                      type="radio"
+                      name="settingCloseAction"
+                      value="tray"
+                      checked={closeAction === "tray"}
+                      onChange={() => handleActionChange("tray")}
+                      className="settings-field-3"
+                    />
+                    <div>
+                      <div className="settings-box-9">
+                        {trayActionCopy().title}
+                      </div>
+                      <div className="settings-box-10">
+                        {trayActionCopy().settingsDetail}
+                      </div>
+                    </div>
+                  </label>
+
+                  <label className={`close-confirm-option is-danger${closeAction === "exit" ? " is-active" : ""}`}>
+                    <input
+                      type="radio"
+                      name="settingCloseAction"
+                      value="exit"
+                      checked={closeAction === "exit"}
+                      onChange={() => handleActionChange("exit")}
+                      className="settings-field-3"
+                    />
+                    <div>
+                      <div className="settings-box-9">
+                        完全退出程序
+                      </div>
+                      <div className="settings-box-10">
+                        停止激光任务与语音服务并直接退出程序
+                      </div>
+                    </div>
+                  </label>
+                </div>
               </div>
 
-              <div className="settings-row-6">
-                <label className={`close-confirm-option${closeAction === "ask" ? " is-active" : ""}`}>
+              <div className="settings-row-7 settings-spacer" id="settings-close-safety-note">
+                <ShieldAlert size={16} className="settings-icon-2" />
+                <div className="settings-box-11">
+                  <strong>安全提示</strong>：完全退出会停止正在下发的任务，并向加工中的设备发送软件停止请求。软件停止不代表激光已熄灭或断电，请以设备实际状态为准，紧急情况立即使用硬件急停。
+                </div>
+              </div>
+            </>
+          )}
+
+            {/* 顶栏右上角状态显示 */}
+            {!isRemoteMode() && (
+              <div className="ob-fold settings-spacer" id="settings-top-pills-section">
+                <FoldHeader variant="section" id="settings-top-pills" icon={EyeOff} title="顶栏右上角状态显示" summary={topPillsSummary} defaultOpen={false} />
+                <label className="settings-label">
                   <input
-                    type="radio"
-                    name="settingCloseAction"
-                    value="ask"
-                    checked={closeAction === "ask"}
-                    onChange={() => handleActionChange("ask")}
-                    className="settings-field-3"
+                    type="checkbox"
+                    id="settings-hide-top-pills"
+                    checked={hideTopPills}
+                    onChange={(e) => handleHideTopPillsChange(e.target.checked)}
                   />
-                  <div>
-                    <div className="settings-box-9">
-                      每次询问（推荐）
-                    </div>
-                    <div className="settings-box-10">
-                      关闭时弹窗询问隐藏还是完全退出
-                    </div>
-                  </div>
+                  <span>{hasDesktopSession() ? "隐藏右上角状态胶囊（硬件 / 小智 / 审批）" : "隐藏右上角状态胶囊（硬件 / 小智）"}</span>
                 </label>
+                <div className="settings-box-4" style={{ marginTop: "6px", marginBottom: 0 }}>
+                  {hasDesktopSession() ? "不影响常驻急停按钮与新审批弹窗。" : "不影响常驻急停按钮。"}
+                </div>
+              </div>
+            )}
 
-                <label className={`close-confirm-option${closeAction === "tray" ? " is-active" : ""}`}>
+            {/* 桌面通知：窗口不在前台时的系统通知开关，默认开启 */}
+            {!isRemoteMode() && (
+              <div className="ob-fold settings-spacer" id="settings-desktop-notify-section">
+                <FoldHeader variant="section" id="settings-desktop-notify-fold" icon={Bell} title="桌面通知" summary={desktopNotifySummary} defaultOpen={false} />
+                <label className="settings-label">
                   <input
-                    type="radio"
-                    name="settingCloseAction"
-                    value="tray"
-                    checked={closeAction === "tray"}
-                    onChange={() => handleActionChange("tray")}
-                    className="settings-field-3"
+                    type="checkbox"
+                    id="settings-desktop-notify"
+                    checked={desktopNotify}
+                    onChange={(e) => {
+                      const next = e.target.checked;
+                      setDesktopNotify(next);
+                      writeDesktopNotify(next);
+                    }}
                   />
-                  <div>
-                    <div className="settings-box-9">
-                      {trayActionCopy().title}
-                    </div>
-                    <div className="settings-box-10">
-                      {trayActionCopy().settingsDetail}
-                    </div>
-                  </div>
+                  <span>MOSS 窗口不在前台时，用系统通知提醒我</span>
                 </label>
-
-                <label className={`close-confirm-option is-danger${closeAction === "exit" ? " is-active" : ""}`}>
-                  <input
-                    type="radio"
-                    name="settingCloseAction"
-                    value="exit"
-                    checked={closeAction === "exit"}
-                    onChange={() => handleActionChange("exit")}
-                    className="settings-field-3"
-                  />
-                  <div>
-                    <div className="settings-box-9">
-                      完全退出程序
-                    </div>
-                    <div className="settings-box-10">
-                      停止激光任务与语音服务并直接退出程序
-                    </div>
-                  </div>
-                </label>
+                <div className="settings-box-4" style={{ marginTop: "6px", marginBottom: 0 }}>
+                  只在有请求等待批准、雕刻异常停止或完成、语音服务停止等情况下通知，内容只有类别和数量。通知只用来提醒你回来看，不会替你批准或启停任何东西。
+                </div>
               </div>
-            </div>
-          )}
-
-          {/* 顶栏右上角状态显示 */}
-          {!isRemoteMode() && (
-            <div className="ob-fold settings-spacer" id="settings-top-pills-section">
-              <FoldHeader variant="section" id="settings-top-pills" icon={EyeOff} title="顶栏右上角状态显示" summary={topPillsSummary} defaultOpen={false} />
-              <label className="settings-label">
-                <input
-                  type="checkbox"
-                  id="settings-hide-top-pills"
-                  checked={hideTopPills}
-                  onChange={(e) => handleHideTopPillsChange(e.target.checked)}
-                />
-                <span>{hasDesktopSession() ? "隐藏右上角状态胶囊（硬件 / 小智 / 审批）" : "隐藏右上角状态胶囊（硬件 / 小智）"}</span>
-              </label>
-              <div className="settings-box-4" style={{ marginTop: "6px", marginBottom: 0 }}>
-                {hasDesktopSession() ? "不影响常驻急停按钮与新审批弹窗。" : "不影响常驻急停按钮。"}
-              </div>
-            </div>
-          )}
-
-          {/* 桌面通知：窗口不在前台时的系统通知开关，默认开启 */}
-          {!isRemoteMode() && (
-            <div className="ob-fold settings-spacer" id="settings-desktop-notify-section">
-              <FoldHeader variant="section" id="settings-desktop-notify-fold" icon={Bell} title="桌面通知" summary={desktopNotifySummary} defaultOpen={false} />
-              <label className="settings-label">
-                <input
-                  type="checkbox"
-                  id="settings-desktop-notify"
-                  checked={desktopNotify}
-                  onChange={(e) => {
-                    const next = e.target.checked;
-                    setDesktopNotify(next);
-                    writeDesktopNotify(next);
-                  }}
-                />
-                <span>MOSS 窗口不在前台时，用系统通知提醒我</span>
-              </label>
-              <div className="settings-box-4" style={{ marginTop: "6px", marginBottom: 0 }}>
-                只在有请求等待批准、雕刻异常停止或完成、语音服务停止等情况下通知，内容只有类别和数量。通知只用来提醒你回来看，不会替你批准或启停任何东西。
-              </div>
-            </div>
-          )}
-
-          {showDesktopTraySettings && (
-            <div className="settings-row-7">
-              <ShieldAlert size={16} className="settings-icon-2" />
-              <div className="settings-box-11">
-                <strong>安全提示</strong>：完全退出会停止正在下发的任务，并向加工中的设备发送软件停止请求。软件停止不代表激光已熄灭或断电，请以设备实际状态为准，紧急情况立即使用硬件急停。
-              </div>
-            </div>
-          )}
-        </div>
+            )}
+          </div>
 
         <div className="mat-modal-foot">
           <button type="button" className="btn btn-ghost settings-btn-6" onClick={onRequestClose} disabled={modalBusy}>

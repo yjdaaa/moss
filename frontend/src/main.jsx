@@ -38,7 +38,7 @@ import { VoiceErrorBoundary } from "./components/VoiceErrorBoundary.jsx";
 import { isVoiceCenterAvailable } from "./voiceApi.js";
 import { LASER_BENCH, requestVoiceFocus, requestVoiceGoto } from "./voiceFocus.js";
 import { AlertStack } from "./components/AlertStack.jsx";
-import { visibleAlerts } from "./alertsState.js";
+import { SEVERITY, visibleAlerts } from "./alertsState.js";
 import { useAlerts } from "./useAlerts.js";
 import {
   readHideTopPills,
@@ -526,9 +526,20 @@ function App() {
   });
   const handleAlertAction = useCallback(
     (item) => {
-      goToAlertTarget(item?.target);
+      const target = item?.target;
+      const alreadyAtPath =
+        target?.kind === "path" &&
+        typeof target.path === "string" &&
+        (currentPath === target.path || window.location.pathname === target.path);
+      goToAlertTarget(target);
+      if (alreadyAtPath) {
+        window.scrollTo?.({ top: 0, behavior: "smooth" });
+      }
+      if (item?.key && item.severity === SEVERITY.DONE) {
+        dismissAlertItem(item.key);
+      }
     },
-    [goToAlertTarget],
+    [currentPath, dismissAlertItem, goToAlertTarget],
   );
 
   return (
@@ -691,6 +702,8 @@ function App() {
                 setConnectionStatus={setConnectionStatus}
                 onOpenConnection={openConnectionModal}
                 mcpStatus={mcpStatus}
+                voiceStatus={voiceStatus}
+                onOpenVoice={voiceEnabled ? () => navigateTo("/voice") : null}
                 activeJobs={activeJobs}
               />
             )}

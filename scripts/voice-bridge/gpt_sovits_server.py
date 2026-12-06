@@ -222,7 +222,15 @@ class GptSovitsEngine:
         for needed in (t2s, vits):
             if not needed.is_file():
                 raise FileNotFoundError(f"缺少模型文件：{needed}")
-        install_jieba_fast_shim()
+        os.environ.setdefault("MPLBACKEND", "Agg")
+        mpl_raw = os.environ.get("MPLCONFIGDIR", "").strip()
+        mpl_dir = Path(mpl_raw) if mpl_raw else (source_dir.parent / "cache" / "mpl")
+        try:
+            mpl_dir.mkdir(parents=True, exist_ok=True)
+            os.environ["MPLCONFIGDIR"] = str(mpl_dir)
+        except OSError:
+            pass
+        install_jieba_fast_shim(source_dir.parent / "cache" / "jieba")
         from GPT_SoVITS.TTS_infer_pack.TTS import TTS, TTS_Config  # type: ignore[import-not-found]
 
         configs = {
@@ -275,8 +283,8 @@ class GptSovitsEngine:
             generator.close()
 
 
-def install_jieba_fast_shim() -> None:
-    """jieba_fast 只有源码包（需要 C 编译器），用同接口的 jieba 代替；分词算法相同，只是纯 Python 实现。"""
+def install_jieba_fast_shim(cache_dir: Path | None = None) -> None:
+    """jieba_fast 只有源码包（需要 C 编译器），缺失时用同接口的 jieba 代替；缓存目录仅在走垫片路径时设置。"""
     if "jieba_fast" in sys.modules:
         return
     try:
@@ -287,6 +295,14 @@ def install_jieba_fast_shim() -> None:
     import jieba
     import jieba.posseg
 
+    raw_cache = os.environ.get("MOSS_JIEBA_CACHE_DIR", "").strip()
+    resolved_cache = Path(raw_cache) if raw_cache else cache_dir
+    if resolved_cache is not None and not getattr(jieba.dt, "initialized", False):
+        try:
+            resolved_cache.mkdir(parents=True, exist_ok=True)
+            jieba.dt.tmp_dir = str(resolved_cache)
+        except OSError:
+            pass
     sys.modules["jieba_fast"] = jieba
     sys.modules["jieba_fast.posseg"] = jieba.posseg
 

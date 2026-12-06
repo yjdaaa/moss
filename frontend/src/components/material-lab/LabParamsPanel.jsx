@@ -39,7 +39,7 @@ export function LabParamsPanel({
   const modeOptions = modeOptionsForThickness(selectedThickness);
   return (
     <div className="hud-card ob-card lab-row-4">
-      <FoldHeader id="lab-params" title="材料参数" n={2} />
+      <FoldHeader id="lab-params" title="材料参数" />
       <div className="lab-row-5">
         <h3 className="lab-heading">
           <span>{selectedMaterial ? `${selectedMaterial} · ${thicknessChipLabel(selectedThickness)}` : "未选择材料"}</span>
