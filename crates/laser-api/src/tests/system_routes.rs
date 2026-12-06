@@ -1499,6 +1499,43 @@ fn process_trace_switch_status_and_clear_are_desktop_only() {
 }
 
 #[test]
+fn system_info_process_trace_enabled_matches_effective_trace_when_settings_corrupt() {
+    let temp = tempfile::tempdir().unwrap();
+    let service = cors_test_service().with_runtime_path(temp.path().to_path_buf());
+    let off = post_json(
+        &service,
+        "/api/settings",
+        &serde_json::json!({"process_trace_enabled": false}),
+    );
+    assert_eq!(off["success"], true, "{off}");
+
+    // 用户显式关掉后 settings.json 损坏：/api/system/info 必须与 ProcessTrace 一致报 false，不能误报开启
+    let settings_file = laser_runtime::settings_store::settings_path(temp.path());
+    std::fs::write(&settings_file, b"{corrupt").unwrap();
+    service.process_trace().unwrap().invalidate();
+    let info = parse_json_response(
+        &service.handle_http(b"GET /api/system/info HTTP/1.1\r\nHost: localhost\r\n\r\n"),
+    );
+    assert_eq!(info["result"]["process_trace_enabled"], false, "{info}");
+
+    // 启动时 settings.json 已损坏（从未读到有效值）：同样报 false
+    let fresh = tempfile::tempdir().unwrap();
+    std::fs::write(
+        laser_runtime::settings_store::settings_path(fresh.path()),
+        b"{corrupt",
+    )
+    .unwrap();
+    let fresh_service = cors_test_service().with_runtime_path(fresh.path().to_path_buf());
+    let fresh_info = parse_json_response(
+        &fresh_service.handle_http(b"GET /api/system/info HTTP/1.1\r\nHost: localhost\r\n\r\n"),
+    );
+    assert_eq!(
+        fresh_info["result"]["process_trace_enabled"], false,
+        "{fresh_info}"
+    );
+}
+
+#[test]
 fn process_trace_directory_is_reported_but_http_cannot_change_it() {
     let temp = tempfile::tempdir().unwrap();
     let selected = tempfile::tempdir().unwrap();

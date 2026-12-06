@@ -96,13 +96,23 @@ export const voiceApi = {
   firmwareStatus: () => invokeVoice("voice_firmware_status"),
   firmwareImport: () => invokeVoice("voice_firmware_import"),
   firmwareManage: async (input) => {
-    // 用户自己取消推送：后端会把到期时间设为当下，先告诉提示逻辑别把随后的“到期”当成没有确认结果
-    if (input?.action === "cancel" && typeof input?.delivery_id === "string" && input.delivery_id) {
-      signalAlertEvent({ type: "push", kind: "firmware-cancel", deliveryId: input.delivery_id });
+    // 用户自己取消推送：后端会把到期时间设为当下，先告诉提示逻辑别把随后的“到期”当成没有确认结果；
+    // 若后端拒绝取消（如 409 已完成），撤回取消标记以便恢复“推送完成”或真实超时提醒
+    const cancelId =
+      input?.action === "cancel" && typeof input?.delivery_id === "string" && input.delivery_id ? input.delivery_id : "";
+    if (cancelId) {
+      signalAlertEvent({ type: "push", kind: "firmware-cancel", deliveryId: cancelId });
     }
-    const result = await invokeVoice("voice_firmware_manage", { input });
-    if (input?.action === "offer") signalAlertEvent({ type: "watch", what: "firmware" });
-    return result;
+    try {
+      const result = await invokeVoice("voice_firmware_manage", { input });
+      if (input?.action === "offer") signalAlertEvent({ type: "watch", what: "firmware" });
+      return result;
+    } catch (error) {
+      if (cancelId) {
+        signalAlertEvent({ type: "push", kind: "firmware-uncancel", deliveryId: cancelId });
+      }
+      throw error;
+    }
   },
   // n61 设备唤醒词（仅打包私密窗口）
   wakewordStatus: () => invokeVoice("voice_wakeword_status"),

@@ -15,8 +15,10 @@ import {
   chatLogStatsText,
   clearAllMessage,
   clearProcessTraceMessage,
+  filterDeletedChatLogPage,
   normalizeRetentionDays,
   planChatLogHeadRefresh,
+  rememberDeletedChatLogId,
   retentionAfterExportMessage,
   retentionCanExportFirst,
   retentionConfirmText,
@@ -180,6 +182,8 @@ function LiveDebugTracesInner({ builtin }) {
   devicesRef.current = devices;
   // 列表代号：搜索、重读第一页、清空、翻页、头部整体替换都会让它前进，在途响应据此丢弃过期结果
   const listSeq = useRef(0);
+  const deletedIdsRef = useRef(new Set());
+  const [headRetry, setHeadRetry] = useState(0);
   const appliedQueryRef = useRef("");
   const itemsRef = useRef(items);
   itemsRef.current = items;
@@ -233,12 +237,13 @@ function LiveDebugTracesInner({ builtin }) {
     const seq = ++listSeq.current;
     setListState({ loading: true, error: "" });
     try {
-      const page = await voiceApi.chatLogList({
+      const rawPage = await voiceApi.chatLogList({
         query: q,
         device_ids: deviceIdsFor(q),
         limit: TRACES_INITIAL_LIMIT,
       });
       if (seq !== listSeq.current) return;
+      const page = filterDeletedChatLogPage(rawPage, deletedIdsRef.current);
       setItems(Array.isArray(page?.items) ? page.items : []);
       setHasMore(Boolean(page?.has_more));
       setCursor(page?.next_cursor ?? null);
@@ -254,14 +259,15 @@ function LiveDebugTracesInner({ builtin }) {
     const seq = ++listSeq.current;
     setListState({ loading: true, error: "" });
     try {
-      const page = await voiceApi.chatLogList({
+      const rawPage = await voiceApi.chatLogList({
         query: appliedQuery,
         device_ids: deviceIdsFor(appliedQuery),
         before: cursor,
         limit: TRACES_PAGE_STEP,
       });
       if (seq !== listSeq.current) return;
-      setItems((prev) => appendChatLogPage(prev, page?.items));
+      const page = filterDeletedChatLogPage(rawPage, deletedIdsRef.current);
+      setItems((prev) => appendChatLogPage(prev, page?.items, deletedIdsRef.current));
       setHasMore(Boolean(page?.has_more));
       setCursor(page?.next_cursor ?? null);
       setListState({ loading: false, error: "" });
@@ -275,10 +281,17 @@ function LiveDebugTracesInner({ builtin }) {
   const refreshHead = useCallback(async () => {
     const seq = listSeq.current;
     try {
-      const page = await voiceApi.chatLogList({ limit: TRACES_INITIAL_LIMIT });
+      const rawPage = await voiceApi.chatLogList({ limit: TRACES_INITIAL_LIMIT });
       // 响应回来时列表已被别的操作接管（搜索、清空、清理、翻页、重读第一页），或正在看搜索结果：丢弃，
-      // 免得把没过滤的行混进搜索结果，或把刚清掉 / 删掉的行又加回来
-      if (seq !== listSeq.current || appliedQueryRef.current) return;
+      // 免得把没过滤的行混进搜索结果，或把刚清掉 / 删掉的行又加回来；被并发翻页等顶掉时重置已见签名让它再跑一次
+      if (seq !== listSeq.current || appliedQueryRef.current) {
+        if (!appliedQueryRef.current) {
+          seenSignatureRef.current = null;
+          setHeadRetry((n) => n + 1);
+        }
+        return;
+      }
+      const page = filterDeletedChatLogPage(rawPage, deletedIdsRef.current);
       const plan = planChatLogHeadRefresh(itemsRef.current, page);
       if (plan.replace) {
         // 头部与已翻出的列表接不上（或头部就是全部）：整个换成新的第一页并重置游标；在途的翻页接的是旧游标，一并作废
@@ -313,7 +326,7 @@ function LiveDebugTracesInner({ builtin }) {
     if (!appliedQuery) void refreshHead();
     loadStatsThrottled();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [liveSignature, surfaceVisible]);
+  }, [liveSignature, surfaceVisible, headRetry]);
 
   useEffect(() => {
     void loadStats();
@@ -565,13 +578,16 @@ function LiveDebugTracesInner({ builtin }) {
     }
   };
 
-  // 单条删除不弹窗：先隐藏并提示“已删除 · 撤销”，5 秒后才真正调用删除接口
-  const deleteTrace = (trace) =>
-    undoable.schedule(trace, async (item) => {
+  // 单条删除不弹窗：先隐藏并提示“已删除 · 撤销”，5 秒后才真正调用删除接口；提交后记下编号过滤在途刷新响应
+  const deleteTrace = (trace) => {
+    return undoable.schedule(trace, async (item) => {
       await voiceApi.chatLogDelete(item.id);
+      rememberDeletedChatLogId(deletedIdsRef.current, item.id);
+      itemsRef.current = itemsRef.current.filter((row) => row.id !== item.id);
       setItems((prev) => prev.filter((row) => row.id !== item.id));
       void loadStats();
     });
+  };
 
   const openSelectionForTrace = (trace, word, keyOverride = "") => {
     setSelectedWord(word);

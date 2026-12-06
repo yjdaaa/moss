@@ -19,8 +19,16 @@ import {
 } from "../../voiceState.js";
 import { JEV_GROUP_TITLE, restartEffect, focusLocalModel } from "./shared.js";
 import { BuiltinModelGroup } from "./BuiltinModelGroup.jsx";
-import { ManagedCloneGroup } from "./ManagedCloneGroup.jsx";
 import { BuiltinJevGroup } from "./BuiltinJevGroup.jsx";
+
+function mixSourceBadge(key, view) {
+  if (view.source === "colab") return { text: "Colab", tone: "info" };
+  if (view.source === "managed_index") return { text: view.localReady ? "克隆" : "待准备", tone: view.localReady ? "info" : "warn" };
+  if (view.source === "off") return { text: "已关", tone: "off" };
+  if (view.localOn) return { text: view.localReady ? "本地" : "待下载", tone: view.localReady ? "ok" : "warn" };
+  if (key === "vad") return { text: "内置", tone: "off" };
+  return { text: view.cloudConfigured ? "云端" : "未配", tone: view.cloudConfigured ? "accent" : "warn" };
+}
 
 /** 内置服务顶部五栏自由搭配下拉选择栏 + 下方云端模型与 Jev 配置卡片。 */
 export function BuiltinModelGroups({ builtin }) {
@@ -33,11 +41,15 @@ export function BuiltinModelGroups({ builtin }) {
   const [openingMic, setOpeningMic] = useState(false);
   const [moreTestOpen, setMoreTestOpen] = useState(false);
   const [playingSlot, setPlayingSlot] = useState(""); // "" | "input" | "reply"
+  const moreTestsRef = useRef(null);
+  const moreTestsSummaryRef = useRef(null);
   const chainAudioRef = useRef(null);
   const recSessionRef = useRef(null);
   const micOpeningRef = useRef(false);
   const micEpochRef = useRef(0);
   const mountedRef = useRef(true);
+  const forcedMoreTestOpen =
+    recordingChain || openingMic || Boolean(pipeline?.running && pipeline?.mode === "chain");
 
   const stopChainAudio = useCallback(() => {
     if (chainAudioRef.current) {
@@ -83,10 +95,22 @@ export function BuiltinModelGroups({ builtin }) {
 
   useEffect(() => {
     if (!surfaceVisible) {
+      setMoreTestOpen(false);
       stopChainAudio();
       stopMicSession(true);
     }
   }, [surfaceVisible, stopChainAudio, stopMicSession]);
+
+  useEffect(() => {
+    if (!moreTestOpen || forcedMoreTestOpen) return undefined;
+    const onDocClick = (event) => {
+      if (moreTestsRef.current && !moreTestsRef.current.contains(event.target)) {
+        setMoreTestOpen(false);
+      }
+    };
+    document.addEventListener("click", onDocClick);
+    return () => document.removeEventListener("click", onDocClick);
+  }, [moreTestOpen, forcedMoreTestOpen]);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -163,6 +187,7 @@ export function BuiltinModelGroups({ builtin }) {
 
   /** 整链连贯测试：测试录音 → 1.判停 → 2.语音识别（本地也真跑推理） → 3.Jev粗筛 → 4.大模型回复 → 5.语音合成。 */
   const runChainTest = async (payload = {}) => {
+    setMoreTestOpen(false);
     stopChainAudio();
     const runningResults = Object.fromEntries(
       MIX_SECTIONS.map(({ key }, idx) => [
@@ -200,9 +225,11 @@ export function BuiltinModelGroups({ builtin }) {
       return;
     }
     if (!globalThis.navigator?.mediaDevices?.getUserMedia) {
+      setMoreTestOpen(false);
       setMixNote({ ok: false, text: "当前环境不支持麦克风录音，可直接点击「连贯试跑」使用内置测试语音跑完全链路。" });
       return;
     }
+    setMoreTestOpen(false);
     stopChainAudio();
     setMixNote(null);
     const myEpoch = ++micEpochRef.current;
@@ -513,7 +540,10 @@ export function BuiltinModelGroups({ builtin }) {
     <>
       <div className="voice-mix-bar" id="voice-builtin-mix-bar">
         <div className="voice-mix-head">
-          <b>当前语音链路</b>
+          <div className="voice-mix-title-wrap">
+            <b>当前语音链路</b>
+            <span className="voice-muted">按收音到播报顺序排列，下拉切换立即生效</span>
+          </div>
           <div className="voice-mix-actions">
             {hasRecommendation ? (
               <button
@@ -539,88 +569,117 @@ export function BuiltinModelGroups({ builtin }) {
             >
               <FlaskConical size={13} /> {pipeline?.running && pipeline?.mode !== "chain" ? "测试中…" : "测试链路"}
             </button>
+            <details
+              ref={moreTestsRef}
+              className="voice-mix-more-tests"
+              id="voice-builtin-more-tests"
+              open={moreTestOpen || forcedMoreTestOpen}
+              onKeyDown={(e) => {
+                if (e.key === "Escape" && moreTestOpen && !forcedMoreTestOpen) {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  setMoreTestOpen(false);
+                  moreTestsSummaryRef.current?.focus();
+                }
+              }}
+            >
+              <summary
+                ref={moreTestsSummaryRef}
+                className="btn btn-ghost"
+                onClick={(e) => {
+                  e.preventDefault();
+                  if (!forcedMoreTestOpen) setMoreTestOpen((prev) => !prev);
+                }}
+              >
+                更多测试
+              </summary>
+              <div className="voice-mix-more-pop">
+                <button
+                  type="button"
+                  className="btn btn-ghost"
+                  id="voice-builtin-test-chain"
+                  onClick={() => void runChainTest({})}
+                  disabled={Boolean(busy || mixBusy || pipeline?.running || recordingChain || openingMic)}
+                  title="整链连贯试跑：内置测试录音 → 1.判停 → 2.语音识别（本地模型也真实推理） → 3.Jev粗筛 → 4.大模型回复 → 5.语音合成并可试听"
+                >
+                  <Sparkles size={13} /> {pipeline?.running && pipeline?.mode === "chain" ? "连贯试跑中…" : "连贯试跑"}
+                </button>
+                <button
+                  type="button"
+                  className={`btn ${recordingChain ? "btn-hud-fire" : "btn-ghost"}`}
+                  id="voice-builtin-record-chain"
+                  onClick={() => void toggleRecordChainTest()}
+                  disabled={Boolean((busy && !recordingChain) || mixBusy || pipeline?.running || openingMic)}
+                  title="用电脑麦克风录一句真话（最长 3.5 秒，再点立即结束），从 1.判停 到 5.语音合成 真实跑通全链路"
+                >
+                  {recordingChain ? <Square size={12} /> : <Mic size={13} />}
+                  {recordingChain ? "说完点此送测…" : openingMic ? "请求麦克风…" : "录真话测"}
+                </button>
+              </div>
+            </details>
           </div>
         </div>
-        <details
-          className="voice-mix-more-tests"
-          id="voice-builtin-more-tests"
-          open={moreTestOpen || recordingChain || openingMic || Boolean(pipeline?.running && pipeline?.mode === "chain")}
-          onToggle={(e) => setMoreTestOpen(e.currentTarget.open)}
-        >
-          <summary>更多测试</summary>
-          <div className="voice-mix-actions">
-            <button
-              type="button"
-              className="btn btn-ghost"
-              id="voice-builtin-test-chain"
-              onClick={() => void runChainTest({})}
-              disabled={Boolean(busy || mixBusy || pipeline?.running || recordingChain || openingMic)}
-              title="整链连贯试跑：内置测试录音 → 1.判停 → 2.语音识别（本地模型也真实推理） → 3.Jev粗筛 → 4.大模型回复 → 5.语音合成并可试听"
-            >
-              <Sparkles size={13} /> {pipeline?.running && pipeline?.mode === "chain" ? "连贯试跑中…" : "连贯试跑"}
-            </button>
-            <button
-              type="button"
-              className={`btn ${recordingChain ? "btn-hud-fire" : "btn-ghost"}`}
-              id="voice-builtin-record-chain"
-              onClick={() => void toggleRecordChainTest()}
-              disabled={Boolean((busy && !recordingChain) || mixBusy || pipeline?.running || openingMic)}
-              title="用电脑麦克风录一句真话（最长 3.5 秒，再点立即结束），从 1.判停 到 5.语音合成 真实跑通全链路"
-            >
-              {recordingChain ? <Square size={12} /> : <Mic size={13} />}
-              {recordingChain ? "说完点此送测…" : openingMic ? "请求麦克风…" : "录真话测"}
-            </button>
-          </div>
-        </details>
         <div className={`voice-mix-grid${pipeline ? " voice-mix-grid--tested" : ""}`}>
-          {views.map(({ key, label, hint, view }) => (
-            <label className="voice-mix-field" key={key} id={`voice-builtin-mix-${key}`} title={hint || ""}>
-              <span className="voice-mix-field-head">
-                <b>{label}</b>
-                {key !== "vad" && (
-                  <button
-                    type="button"
-                    className="voice-link-btn"
-                    id={`voice-builtin-mix-config-${key}`}
-                    onClick={() =>
-                      view.source === "colab"
-                        ? focusConfigGroup("local-models", "voice-local-colab-bridge")
-                        : view.source === "managed_index"
-                          ? focusConfigGroup("managed-clone", "voice-group-managed-clone")
-                          : view.localOn
-                          ? focusConfigGroup("local-models", `voice-local-group-${key}`)
-                          : focusConfigGroup(`builtin-model-${key}`, `voice-group-builtin-model-${key}`)
-                    }
-                  >
-                    {view.source !== "colab" && view.source !== "off" && !view.localOn && view.cloudConfigured ? "修改" : "去配置"}
-                  </button>
-                )}
-              </span>
-              <select
-                className="text-input"
-                value={view.selectValue}
-                disabled={Boolean(busy || mixBusy || pipeline?.running || recordingChain || openingMic)}
-                onChange={(e) => handleSelectSource(key, label, e.target.value)}
-                id={`voice-builtin-mix-select-${key}`}
-                aria-label={`${label}当前使用模型`}
+          {views.map(({ key, label, hint, view }) => {
+            const badge = mixSourceBadge(key, view);
+            return (
+              <label
+                className="voice-mix-field"
+                key={key}
+                id={`voice-builtin-mix-${key}`}
+                data-source-tone={badge.tone}
+                title={hint || ""}
               >
-                {view.options.map((opt) => (
-                  <option key={opt.value} value={opt.value}>
-                    {opt.label}
-                  </option>
-                ))}
-              </select>
-              {pipeline?.results?.[key] && (
-                <span
-                  className={`voice-mix-test voice-mix-test--${pipeline.results[key].running ? "running" : pipeline.results[key].skipped ? "skip" : pipeline.results[key].ok ? "ok" : "fail"}`}
-                  id={`voice-builtin-test-${key}`}
-                  role={pipeline.results[key].ok === false ? "alert" : undefined}
-                >
-                  {pipeline.results[key].running ? "测试中…" : `${pipeline.results[key].skipped ? "—" : pipeline.results[key].ok ? "✓" : "✗"} ${pipeline.results[key].detail}`}
+                <span className="voice-mix-field-head">
+                  <span className="voice-mix-field-title">
+                    <b>{label}</b>
+                    <span className={`voice-mix-badge voice-mix-badge--${badge.tone}`}>{badge.text}</span>
+                  </span>
+                  {key !== "vad" && (
+                    <button
+                      type="button"
+                      className="voice-link-btn"
+                      id={`voice-builtin-mix-config-${key}`}
+                      onClick={() =>
+                        view.source === "colab"
+                          ? focusConfigGroup("local-models", "voice-local-colab-bridge")
+                          : view.source === "managed_index"
+                            ? focusConfigGroup("managed-clone", "voice-group-managed-clone")
+                            : view.localOn
+                              ? focusConfigGroup("local-models", `voice-local-group-${key}`)
+                              : focusConfigGroup(`builtin-model-${key}`, `voice-group-builtin-model-${key}`)
+                      }
+                    >
+                      {view.source !== "colab" && view.source !== "off" && !view.localOn && view.cloudConfigured ? "修改" : "去配置"}
+                    </button>
+                  )}
                 </span>
-              )}
-            </label>
-          ))}
+                <select
+                  className="text-input"
+                  value={view.selectValue}
+                  disabled={Boolean(busy || mixBusy || pipeline?.running || recordingChain || openingMic)}
+                  onChange={(e) => handleSelectSource(key, label, e.target.value)}
+                  id={`voice-builtin-mix-select-${key}`}
+                  aria-label={`${label}当前使用模型`}
+                >
+                  {view.options.map((opt) => (
+                    <option key={opt.value} value={opt.value}>
+                      {opt.label}
+                    </option>
+                  ))}
+                </select>
+                {pipeline?.results?.[key] && (
+                  <span
+                    className={`voice-mix-test voice-mix-test--${pipeline.results[key].running ? "running" : pipeline.results[key].skipped ? "skip" : pipeline.results[key].ok ? "ok" : "fail"}`}
+                    id={`voice-builtin-test-${key}`}
+                    role={pipeline.results[key].ok === false ? "alert" : undefined}
+                  >
+                    {pipeline.results[key].running ? "测试中…" : `${pipeline.results[key].skipped ? "—" : pipeline.results[key].ok ? "✓" : "✗"} ${pipeline.results[key].detail}`}
+                  </span>
+                )}
+              </label>
+            );
+          })}
         </div>
         {pipeline?.summary && (
           <div className={`voice-hint voice-hint--${pipeline.summary.ok ? "ok" : "warn"}`} role="status" id="voice-builtin-test-summary">
@@ -672,11 +731,7 @@ export function BuiltinModelGroups({ builtin }) {
             {mixNote.text}
           </div>
         )}
-        <span className="voice-muted voice-mix-foot">
-          按执行顺序从左到右排列，下拉切换立即生效；下方卡片只填密钥、选模型与下载本地模型。
-        </span>
       </div>
-      <ManagedCloneGroup builtin={builtin} />
       <h3 className="voice-section-h">云端与自建服务（密钥只存本机）</h3>
       <BuiltinModelGroup section="asr" builtin={builtin} />
       <BuiltinModelGroup section="llm" builtin={builtin} />

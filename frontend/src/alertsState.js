@@ -24,6 +24,9 @@ export const RESTART_GRACE_MS = 45_000;
 export const LOOKUP_MAX_ATTEMPTS = 8;
 /** 设备推送等了多久还没结果就不再等（唤醒词 / 画风包链接 30 分钟失效，固件 24 小时）。 */
 export const PUSH_WATCH_MAX_MS = 40 * 60 * 1000;
+/** 内置语音状态读取失败后的初始退避与最大退避时长，避免服务停止或报错期间每 3 秒反复请求。 */
+export const STATUS_RETRY_BASE_MS = 30_000;
+export const STATUS_RETRY_MAX_MS = 5 * 60_000;
 
 const DESKTOP_NOTIFY_KEY = "moss_desktop_notify";
 export const ALERT_PREFS_EVENT = "moss:alert-prefs";
@@ -680,9 +683,19 @@ export function markWakePushOpen(memory, deviceId, now) {
 /** 用户自己取消了固件推送：不再盯这条，也不把随后的“到期”当成没有确认结果（取消会把到期时间设为当下）。 */
 export function markFirmwareCancelled(memory, deliveryId) {
   if (typeof deliveryId !== "string" || !deliveryId) return;
+  const prior = memory.push.firmware[deliveryId];
   delete memory.push.firmware[deliveryId];
   if (!memory.push.cancelled) memory.push.cancelled = {};
-  memory.push.cancelled[deliveryId] = true;
+  memory.push.cancelled[deliveryId] = prior ? { since: prior.since } : true;
+}
+
+/** 取消推送调用失败（如后端返回 409 已完成）：撤回提前记下的取消标记，恢复跟踪该推送的完成或超时。 */
+export function unmarkFirmwareCancelled(memory, deliveryId, now) {
+  if (typeof deliveryId !== "string" || !deliveryId) return;
+  const entry = memory.push.cancelled?.[deliveryId];
+  if (memory.push.cancelled) delete memory.push.cancelled[deliveryId];
+  const since = entry && typeof entry === "object" && Number.isFinite(entry.since) ? entry.since : now;
+  memory.push.firmware[deliveryId] = { since };
 }
 
 /** 是否还有在等结果的推送（决定要不要继续查）。 */
@@ -806,6 +819,7 @@ export function detectAlerts(memory, snapshot, now) {
   }
   if (Array.isArray(snap.wakePushed)) for (const id of snap.wakePushed) markWakePushOpen(next, id, now);
   if (Array.isArray(snap.firmwareCancelled)) for (const id of snap.firmwareCancelled) markFirmwareCancelled(next, id);
+  if (Array.isArray(snap.firmwareUncancelled)) for (const id of snap.firmwareUncancelled) unmarkFirmwareCancelled(next, id, now);
   if (snap.firmware !== undefined || snap.wake !== undefined) {
     events.push(...detectPushes(next, { firmware: snap.firmware, wake: snap.wake, nowSec: snap.nowSec }, now));
   }
@@ -909,6 +923,122 @@ export function armFadeTimers(stack, now) {
  */
 export function shouldPollWhileHidden({ hidden, notifyEnabled, notifierKind }) {
   return Boolean(hidden && notifyEnabled && notifierKind && notifierKind !== "noop");
+}
+
+/** 内置语音状态响应是否可用（无 error 且含 devices 或 sessions，才会进入检测并置位 statusRead）。 */
+export function isUsableBuiltinStatus(status) {
+  return Boolean(
+    status &&
+      typeof status === "object" &&
+      !status.error &&
+      (Array.isArray(status.devices) || Array.isArray(status.sessions)),
+  );
+}
+
+/** 内置语音状态请求的尝试与退避记录。 */
+export function emptyBuiltinStatusPoll() {
+  return { attemptedAt: 0, okAt: 0, failures: 0, retryAt: 0, lifecycleAt: 0 };
+}
+
+/** 发生启动 / 重启 / 保存设置等生命周期变化时清空退避，允许立即重读一次状态。 */
+export function syncBuiltinStatusLifecycle(poll, lifecycleAt = 0) {
+  const nextAt = Number(lifecycleAt) || 0;
+  if (poll.lifecycleAt !== nextAt) {
+    poll.lifecycleAt = nextAt;
+    poll.failures = 0;
+    poll.retryAt = 0;
+  }
+}
+
+export function shouldFetchBuiltinStatus(poll, now, freshMs) {
+  if (now < poll.retryAt) return false;
+  if (poll.okAt > 0 && now - poll.okAt <= freshMs) return false;
+  return true;
+}
+
+export function recordBuiltinStatusAttempt(poll, now) {
+  poll.attemptedAt = now;
+}
+
+export function recordBuiltinStatusOutcome(poll, ok, now) {
+  if (ok) {
+    poll.okAt = now;
+    poll.failures = 0;
+    poll.retryAt = 0;
+    return;
+  }
+  poll.failures += 1;
+  const backoff = Math.min(STATUS_RETRY_MAX_MS, STATUS_RETRY_BASE_MS * 2 ** (poll.failures - 1));
+  poll.retryAt = now + backoff;
+}
+
+export function builtinStatusNextDelay(poll, now, baseMs) {
+  return poll.retryAt > now ? Math.max(baseMs, poll.retryAt - now) : baseMs;
+}
+
+/**
+ * 后台盯守轮询的单例调度器：保证任意时刻最多一条在途 tick、最多一个挂起定时器。
+ * 运行中收到可见性切换等立即重跑请求时只置 `rerun` 标记，由当前 `run` 的 `finally` 统一重新排期。
+ */
+export function createAlertPollLoop({
+  tick,
+  nextDelay,
+  setTimer = globalThis.setTimeout,
+  clearTimer = globalThis.clearTimeout,
+}) {
+  const state = { timer: null, running: false, rerun: false, alive: true };
+  const clear = () => {
+    if (state.timer !== null) {
+      clearTimer(state.timer);
+      state.timer = null;
+    }
+  };
+  const schedule = (delay) => {
+    clear();
+    state.timer = setTimer(run, delay);
+  };
+  async function run() {
+    clear();
+    if (!state.alive) return;
+    state.running = true;
+    state.rerun = false;
+    try {
+      await tick();
+    } catch {
+      // 一轮失败不影响下一轮；提示只是辅助，不能因此影响主界面
+    } finally {
+      state.running = false;
+      clear();
+      if (state.alive) {
+        const immediate = state.rerun;
+        state.rerun = false;
+        const delay = nextDelay();
+        if (delay !== null) schedule(immediate ? 0 : delay);
+      }
+    }
+  }
+  return {
+    state,
+    wake() {
+      if (!state.alive || state.running || state.timer !== null) return;
+      if (nextDelay() === null) return;
+      schedule(0);
+    },
+    rescheduleNow() {
+      if (!state.alive) return;
+      clear();
+      if (state.running) {
+        state.rerun = true;
+        return;
+      }
+      if (nextDelay() !== null) schedule(0);
+    },
+    stop() {
+      state.alive = false;
+      state.rerun = false;
+      clear();
+    },
+  };
 }
 
 /** 下一个要淡出的时刻（没有则 null），供定时器使用。 */

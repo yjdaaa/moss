@@ -141,3 +141,67 @@ test("高级折叠：表单自己的输入校验出错时也自动展开，空�
   assert.equal(isSectionBlank(form), false);
   assert.equal(providerAdvancedAutoOpen(view, { inputError }), true);
 });
+
+test("n218 常用厂商预设胶囊高亮 activeVendorPresetId：覆盖自定义空地址、手改地址切走、同厂商换模型与 Jev 双预设", async () => {
+  const { activeVendorPresetId, DEFAULT_JEV_DECISIONS_URL } = await import("../src/voiceState.js");
+  const blank = emptyForm("llm");
+  assert.equal(activeVendorPresetId("llm", blank, ""), "", "空白表单不高亮任何预设");
+  assert.equal(activeVendorPresetId("llm", blank, "custom"), "custom", "刚点「自定义」即使地址尚空也高亮自定义");
+  assert.equal(
+    activeVendorPresetId("llm", { ...blank, url: "https://my-proxy.example.test/v1" }, ""),
+    "custom",
+    "已保存的自定义地址打开时自动高亮自定义",
+  );
+  assert.equal(
+    activeVendorPresetId("llm", { ...blank, url: "https://my-proxy.example.test/v1" }, "deepseek"),
+    "custom",
+    "点选厂商后手改地址偏离该厂商，自动回退高亮自定义",
+  );
+  assert.equal(
+    activeVendorPresetId("llm", { ...blank, url: "http://192.168.1.50:11434/v1" }, "ollama"),
+    "ollama",
+    "自建服务预设改为局域网地址仍保持该预设高亮",
+  );
+  assert.equal(
+    activeVendorPresetId("vision", { url: "https://dashscope.aliyuncs.com/compatible-mode/v1/", model: "qwen-vl-max" }, ""),
+    "bailian-vl",
+    "视觉同厂商换其他模型或带尾斜杠仍高亮百炼预设",
+  );
+  assert.equal(activeVendorPresetId("vision", { url: "", model: "" }, "custom"), "custom", "视觉点「自定义」空地址高亮");
+  assert.equal(
+    activeVendorPresetId("jev", { url: DEFAULT_JEV_DECISIONS_URL, model: "typesafe/jev-1.14" }, ""),
+    "openrouter-114",
+  );
+  assert.equal(
+    activeVendorPresetId("jev", { url: DEFAULT_JEV_DECISIONS_URL, model: "typesafe/jev-1.13" }, ""),
+    "openrouter-113",
+  );
+  assert.equal(activeVendorPresetId("jev", { url: "", model: "typesafe/jev-1.14" }, "custom"), "custom", "Jev 点「自定义中转」空地址高亮");
+  assert.equal(
+    activeVendorPresetId("jev", { url: "https://jev-b.example.test/v1/decisions", model: "typesafe/jev-1.14" }, ""),
+    "custom",
+    "Jev 已存自定义中转地址高亮自定义中转",
+  );
+});
+
+test("点选固定地址厂商预设后在高级里改地址或接口类型：chosenPresetId 保留使地址框留在高级不跳位，胶囊高亮仍自动回退", async () => {
+  const { activeVendorPresetId } = await import("../src/voiceState.js");
+  const baseLlm = formFor("llm", "deepseek");
+  // 清空或逐字改成自定义网关地址期间，chosenPresetId 保持 "deepseek"，showUrl 仍为 false（输入框不卸载重挂到首屏）
+  const clearedView = providerCardView("llm", { ...baseLlm, url: "" }, "deepseek");
+  assert.equal(clearedView.showUrl, false);
+  assert.equal(clearedView.advancedForced, true);
+  const editedLlm = { ...baseLlm, url: "https://gw.example.test/v1" };
+  const editedView = providerCardView("llm", editedLlm, "deepseek");
+  assert.equal(editedView.showUrl, false);
+  assert.equal(editedView.showModel, false);
+  assert.equal(editedView.advancedForced, true);
+  assert.equal(activeVendorPresetId("llm", editedLlm, "deepseek"), "custom", "地址偏离后高亮回退为自定义");
+
+  // 合成卡片点选豆包后在高级里切换接口类型：chosenPresetId 保留不让字段跳位，高亮跟随新接口类型
+  const switchedDashscope = switchKind("tts", emptyForm("tts"), "dashscope");
+  const ttsView = providerCardView("tts", switchedDashscope, "doubao-tts");
+  assert.equal(ttsView.showUrl, false);
+  assert.equal(ttsView.advancedForced, true);
+  assert.equal(activeVendorPresetId("tts", switchedDashscope, "doubao-tts"), "dashscope-tts");
+});

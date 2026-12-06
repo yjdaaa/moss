@@ -14,7 +14,7 @@ export default function VoiceWakeWordSection({ mode, active = true }) {
     );
   }
   return (
-    <VoiceGroup id="wake-word" title="唤醒词" summary="默认“你好小智”，可改成“你好 MOSS”等；每台推送前确认" defaultOpen lazy>
+    <VoiceGroup id="wake-word" title="唤醒词" summary="默认“你好小智”，可改为“你好 MOSS”等；每台推送前确认" lazy>
       <div className="voice-stack" id="voice-wake-word-section">
         {/* 只在“设备”标签打开、且本组展开时挂载，避免后台每 5 秒查询唤醒词状态 */}
         {active && <VoiceWakeWordCard />}

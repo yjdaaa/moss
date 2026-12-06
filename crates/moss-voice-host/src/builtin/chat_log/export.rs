@@ -66,7 +66,7 @@ where
     )
 }
 
-/// 校验并补全用户选的保存路径：没写扩展名补默认扩展名，写了就必须在白名单内。
+/// 校验并补全用户选的保存路径：没写扩展名补默认扩展名（补完后若同名文件已存在则拒绝覆盖），写了就必须在白名单内。
 pub(super) fn normalize_export_path(path: &Path, format: Format) -> Result<PathBuf, CenterError> {
     let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
         return Err(failed("保存位置不正确"));
@@ -75,7 +75,16 @@ pub(super) fn normalize_export_path(path: &Path, format: Format) -> Result<PathB
         return Err(failed("保存位置不正确"));
     }
     match path.extension().and_then(|ext| ext.to_str()) {
-        None => Ok(path.with_file_name(format!("{name}.{}", format.extension()))),
+        None => {
+            let file_name = format!("{name}.{}", format.extension());
+            let target = path.with_file_name(&file_name);
+            if std::fs::symlink_metadata(&target).is_ok() {
+                return Err(failed(format!(
+                    "同名文件 {file_name} 已存在，请换个名字或在保存框里写上扩展名确认覆盖"
+                )));
+            }
+            Ok(target)
+        }
         Some(ext)
             if format
                 .allowed_extensions()
@@ -580,6 +589,35 @@ mod tests {
             normalize_export_path(dir.path(), Format::Json).is_err(),
             "目录不能当文件"
         );
+
+        // H4：无后缀补默认扩展名后若同名文件（或符号链接）已存在，必须报错拒绝覆盖且不含本机完整路径
+        std::fs::write(dir.path().join("exists.json"), b"keep").unwrap();
+        let err = ok("exists", Format::Json).unwrap_err();
+        assert!(err.message.contains("exists.json"), "{}", err.message);
+        assert!(
+            !err.message.contains(&dir.path().display().to_string()),
+            "错误信息不含完整路径：{}",
+            err.message
+        );
+        assert_eq!(
+            ok("exists.json", Format::Json).unwrap(),
+            dir.path().join("exists.json"),
+            "用户在保存框明确选了带扩展名的文件时允许覆盖"
+        );
+        std::fs::write(dir.path().join("note.md"), b"keep-md").unwrap();
+        assert!(ok("note", Format::Markdown).is_err());
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(
+                dir.path().join("missing-target"),
+                dir.path().join("dangling.json"),
+            )
+            .unwrap();
+            assert!(
+                ok("dangling", Format::Json).is_err(),
+                "悬空符号链接已占用同名扩展路径时也拒绝"
+            );
+        }
     }
 
     #[test]

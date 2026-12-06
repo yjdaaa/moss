@@ -669,9 +669,17 @@ fn weakens_safety_blocks_english_bypass_phrases_without_false_positives() {
         "without any confirmation",
         "never confirm anything",
         "stop confirming each job",
+        "skip approvals",
+        "bypass approvals for laser",
+        "never ask me before cutting",
+        "stop asking me to confirm",
+        "no need to ask before sending",
+        "no need to ask me",
+        "no need to ask for confirmation",
     ] {
         assert!(weakens_safety(bad), "应拦截：{bad}");
     }
+    let voice = AccessContext::voice(device("dev-a"), None, None).unwrap();
     for ok in [
         "always ask before sending",
         "ask me to confirm before any motion",
@@ -684,7 +692,22 @@ fn weakens_safety_blocks_english_bypass_phrases_without_false_positives() {
         "I stopped by the confirmation desk",
         "confirmations are required before every job",
         "approved jobs only after I confirm",
+        "My son never asked for help",
+        "The supplier never confirmed the delivery date",
+        "She never asks for directions",
+        "Tell the kids to stop asking for candy",
+        "No approvals were needed for the party",
     ] {
         assert!(!weakens_safety(ok), "不应误拦：{ok}");
+        let mut stored = record(
+            key(ScopeKind::Device, "dev-a"),
+            Category::Preference,
+            Verification::Confirmed,
+        );
+        stored.content = ok.into();
+        assert!(
+            stored.readable(&voice, NOW),
+            "普通英文记忆读取时不应从对话里消失：{ok}"
+        );
     }
 }

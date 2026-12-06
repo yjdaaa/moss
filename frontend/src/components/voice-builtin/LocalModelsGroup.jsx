@@ -438,23 +438,6 @@ export function LocalModelsGroup({ builtin }) {
   const installRecommended = async () => {
     await Promise.all(recView.toStart.map((m) => modelAct(m.id, "下载模型", () => voiceApi.localDownload(m.id))));
   };
-  const summaryAsr = layout.others.find((item) => item.kind === "asr");
-  const summaryTts = layout.others.find((item) => item.kind === "tts");
-  const summaryVision = layout.others.find((item) => item.kind === "vision");
-  const jevPack = models.filter((model) => model.kind === "jev");
-  const jevSummary =
-    form.jev_filter_enabled && isLocalJevModel(form.jev_model)
-      ? `当前选用：${jevPack.find((m) => m.id === canonicalLocalJevModel(form.jev_model))?.label || form.jev_model}`
-      : form.jev_filter_enabled
-        ? `顶部使用：云端 Jev（${form.jev_model}）`
-        : "顶部未启用";
-  const summaryRows = [
-    { key: "vad", label: "拾音判停", text: groupStatus(layout.vadMain) },
-    summaryAsr && { key: "asr", label: "语音识别", text: groupStatus(summaryAsr) },
-    jevPack.length > 0 && { key: "jev", label: "Jev 粗筛", text: jevSummary },
-    summaryTts && { key: "tts", label: "语音合成", text: groupStatus(summaryTts) },
-    summaryVision && { key: "vision", label: "视觉理解", text: groupStatus(summaryVision) },
-  ].filter(Boolean);
   // 明细表默认收在“高级”里；有下载失败、Jev 运行出错、未保存草稿，或用了推荐之外的模型 / 下载镜像时自动展开
   const nonDefaultChoice =
     (baseline.vad && baseline.vad_model !== RECOMMENDED_LOCAL_MODELS.vad) ||
@@ -475,9 +458,6 @@ export function LocalModelsGroup({ builtin }) {
         {!local.helper_found && (
           <div className="voice-hint voice-hint--warn">没有找到本地模型程序 moss-voice-local（应与 MOSS 放在同一目录）。可以先下载模型，但打开本地开关后内置服务将无法启动。</div>
         )}
-        <p className="voice-muted">
-          断网可用的本地模型在这里下载和管理，按上方「当前语音链路」的顺序排列；启用哪个模型在上方下拉框切换，选了还没下载的模型会直接跳到这里它那一行。
-        </p>
         <div className="voice-local-recommended" id="voice-local-recommended">
           <span className={recView.installed ? "voice-ok" : ""} id="voice-local-recommended-status" role="status">
             {recView.installed ? "✓ " : ""}
@@ -495,7 +475,7 @@ export function LocalModelsGroup({ builtin }) {
             </button>
           )}
           <span className="voice-muted">
-            {recView.installed ? "要用它，在上方点「使用推荐配置」。" : "只下载，装好后在上方点「使用推荐配置」启用。"}
+            {recView.installed ? "在上方「使用推荐配置」或下方方案卡片一键启用。" : "也可直接在下方点选任意一套方案自动下载并启用。"}
           </span>
           {recView.failedText && (
             <span className="voice-bad" role="alert" id="voice-local-recommended-error">
@@ -503,26 +483,18 @@ export function LocalModelsGroup({ builtin }) {
             </span>
           )}
         </div>
-        <ul className="voice-local-summary" id="voice-local-summary">
-          {summaryRows.map((row) => (
-            <li key={row.key} id={`voice-local-summary-${row.key}`}>
-              <b>{row.label}</b>
-              <span className="voice-muted">{row.text}</span>
-            </li>
-          ))}
-        </ul>
-      </div>
-      <AdvancedFold
-        id="voice-local-advanced"
-        label="高级：模型明细、一键方案、下载地址"
-        hint="逐个下载 / 删除模型、备选判停、附加插件、Jev 包、Colab、声纹"
-        autoOpen={advancedAutoOpen}
-      >
         <SchemeCardsSection
           builtin={builtin}
           onApplied={syncDraftAfterSchemeApply}
           downloadModel={(id) => modelAct(id, "下载模型", () => voiceApi.localDownload(id))}
         />
+      </div>
+      <AdvancedFold
+        id="voice-local-advanced"
+        label="模型包明细、附加插件与下载地址"
+        hint="逐个下载或删除模型、命令词抗噪、Jev 包、Colab 联动、下载镜像"
+        autoOpen={advancedAutoOpen}
+      >
         <div id="voice-local-models" className="voice-stack">
         {/* n109 / n181：上半区只放多选一的主判停引擎（及备选引擎折叠），下半区用独立框体归拢配合主判停运行的附加插件 */}
         <div className="voice-local-group" id="voice-local-group-vad">

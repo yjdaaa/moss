@@ -166,19 +166,15 @@ impl BuiltinVoice {
         device_ids: Vec<String>,
     ) -> Result<(VoiceChatLogQuery, i64), CenterError> {
         let db = self.host.db.lock().map_err(|_| internal("数据库锁失败"))?;
-        let newest = db
-            .list_voice_chat_logs(1)
-            .map_err(db_failure)?
-            .into_iter()
-            .next();
+        let max_id = db.max_voice_chat_log_id().map_err(db_failure)?;
         let mut query = VoiceChatLogQuery {
             text,
             device_ids,
             before: None,
-            max_id: newest.as_ref().map(|row| row.id),
+            max_id,
             limit: laser_runtime::VOICE_CHAT_LOGS_PAGE_MAX,
         };
-        if newest.is_none() {
+        if max_id.is_none() {
             query.max_id = Some(0);
             return Ok((query, 0));
         }
@@ -207,6 +203,15 @@ impl BuiltinVoice {
         &self,
         input: &Value,
         path: &Path,
+    ) -> Result<Value, CenterError> {
+        self.export_chat_log_to_file(input, path, |_| Ok(()))
+    }
+
+    pub(super) fn export_chat_log_to_file(
+        &self,
+        input: &Value,
+        path: &Path,
+        mut after_page: impl FnMut(usize) -> std::io::Result<()>,
     ) -> Result<Value, CenterError> {
         let format = export::Format::parse(input)?;
         let target = export::normalize_export_path(path, format)?;
@@ -244,8 +249,18 @@ impl BuiltinVoice {
                 ),
             )
         };
+        let file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&part)
+            .map_err(|error| {
+                if error.kind() == std::io::ErrorKind::AlreadyExists {
+                    export::failed("临时导出文件已存在，可能有未完成的导出，请稍后或换个文件名再试")
+                } else {
+                    write_failed(error)
+                }
+            })?;
         let result = (|| -> Result<u64, CenterError> {
-            let file = std::fs::File::create(&part).map_err(write_failed)?;
             let mut writer = export::ExportWriter::start(
                 std::io::BufWriter::new(file),
                 format,
@@ -257,6 +272,7 @@ impl BuiltinVoice {
             )
             .map_err(write_failed)?;
             let mut written = 0usize;
+            let mut page_index = 0usize;
             loop {
                 let rows = {
                     let db = self.host.db.lock().map_err(|_| internal("数据库锁失败"))?;
@@ -266,6 +282,8 @@ impl BuiltinVoice {
                     writer.write_row(row).map_err(write_failed)?;
                 }
                 written += rows.len();
+                page_index += 1;
+                after_page(page_index).map_err(write_failed)?;
                 match rows.last() {
                     Some(last) if rows.len() >= query.limit => {
                         query.before = Some((last.at_ms, last.id));

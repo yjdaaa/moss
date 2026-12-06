@@ -46,3 +46,16 @@ test("firmwareManage offer still only asks to watch; cancel without a delivery i
   off();
   assert.deepEqual(events, [{ type: "watch", what: "firmware" }]);
 });
+
+test("firmwareManage cancel failure emits firmware-uncancel to roll back optimistic cancel and rethrows", async () => {
+  resetAlertSignalsForTest();
+  calls.length = 0;
+  failNext = true;
+  const { events, off } = collect();
+  await assert.rejects(() => voiceApi.firmwareManage({ action: "cancel", delivery_id: "fw-409" }), /boom/);
+  off();
+  assert.deepEqual(events, [
+    { type: "push", kind: "firmware-cancel", deliveryId: "fw-409" },
+    { type: "push", kind: "firmware-uncancel", deliveryId: "fw-409" },
+  ]);
+});

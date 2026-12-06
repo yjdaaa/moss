@@ -111,12 +111,18 @@ export function showDialog(options = {}) {
  *
  * `action` 是事件目标所在按钮的 `data-dialog-action`（`confirm` / `cancel` / `dismiss`，不在按钮上为空）。
  * - 焦点就在某个按钮上：按那个按钮的意思办；
- * - 焦点不在任何按钮上：`defaultFocus === "cancel"`（危险确认）时回车什么也不确认，只把焦点拉回取消键（`"focus-cancel"`）；
- *   普通确认框仍按“确认”；输入框弹窗在输入框里回车就是提交。
+ * - 焦点不在任何按钮上：`defaultFocus === "cancel"` 或 `danger` 为真（危险确认）时回车什么也不确认，
+ *   只把焦点拉回取消键（`"focus-cancel"`）；普通确认框仍按“确认”；输入框弹窗在输入框里回车就是提交。
  */
 export function enterKeyOutcome(dialog, action) {
   if (action === "confirm" || action === "cancel" || action === "dismiss") return action;
-  if (dialog?.kind !== "prompt" && dialog?.defaultFocus === "cancel") return "focus-cancel";
+  if (
+    dialog?.kind !== "prompt" &&
+    dialog?.kind !== "alert" &&
+    (dialog?.defaultFocus === "cancel" || Boolean(dialog?.danger))
+  ) {
+    return "focus-cancel";
+  }
   return "confirm";
 }
 

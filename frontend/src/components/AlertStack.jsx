@@ -1,8 +1,8 @@
-import React from "react";
+import React, { useState } from "react";
 import { AlertTriangle, CheckCircle2, ShieldAlert, X } from "lucide-react";
-import { SEVERITY } from "../alertsState.js";
+import { DONE_FADE_MS, SEVERITY } from "../alertsState.js";
 
-// 全局醒目提示栈（融合技术书 r89）：右上角叠放，红 = 安全、黄 = 需要处理、绿 = 完成。
+// 全局醒目提示栈（融合技术书 r89，2026-12-06 升级为屏幕顶部居中醒目横幅）：红 = 安全、黄 = 需要处理、绿 = 完成。
 // 只展示与导航：按钮只把用户带到现有界面，由用户自己在那里处理；这里没有批准、启停或任何设备命令。
 // 无障碍：容器始终存在并带 aria-live；红色用 role="alert"，黄绿用 role="status"；不抢焦点（出现时不 focus 任何东西）；
 // 卡片里的按钮在 Tab 顺序里（本组件紧跟顶栏），焦点在卡片内按 Esc 关闭当前一条。
@@ -12,6 +12,39 @@ const ICONS = {
   [SEVERITY.ACTION]: AlertTriangle,
   [SEVERITY.DONE]: CheckCircle2,
 };
+
+/**
+ * 按完成类提示的真实剩余停留时间计算进度条动画参数，使视觉进度与 expiresAt 消失时刻一致：
+ * 已走过的时间以负 animationDelay 跳过（涵盖排在前 4 条之后延迟挂载，或窗口隐藏暂停后再恢复可见）。
+ */
+export function alertProgressTiming(item, now = Date.now()) {
+  const remainingMs =
+    item?.expiresAt != null
+      ? Math.max(0, item.expiresAt - now)
+      : Math.max(0, Number.isFinite(item?.fadeMs) ? item.fadeMs : DONE_FADE_MS);
+  const durationMs = Math.max(DONE_FADE_MS, remainingMs);
+  const elapsedMs = durationMs - remainingMs;
+  return {
+    durationMs,
+    delayMs: elapsedMs > 0 ? -elapsedMs : 0,
+    playState: item?.expiresAt != null ? "running" : "paused",
+  };
+}
+
+function DoneProgress({ item }) {
+  const [timing] = useState(() => alertProgressTiming(item, Date.now()));
+  return (
+    <span
+      className="alert-progress"
+      aria-hidden="true"
+      style={{
+        animationDuration: `${timing.durationMs}ms`,
+        animationDelay: `${timing.delayMs}ms`,
+        animationPlayState: timing.playState,
+      }}
+    />
+  );
+}
 
 export function AlertStack({ shown = [], more = 0, onAction = null, onDismiss = null }) {
   // 空时也渲染容器：屏幕阅读器只会播报“已存在的 live 区域里新增的内容”，容器随第一条提示一起出现会被漏读。
@@ -35,7 +68,9 @@ export function AlertStack({ shown = [], more = 0, onAction = null, onDismiss = 
               }
             }}
           >
-            <Icon className="alert-icon" size={18} aria-hidden="true" />
+            <span className="alert-icon-wrap" aria-hidden="true">
+              <Icon className="alert-icon" size={20} />
+            </span>
             <div className="alert-body">
               <div className="alert-title">{item.title}</div>
               {item.detail ? <div className="alert-detail">{item.detail}</div> : null}
@@ -53,9 +88,15 @@ export function AlertStack({ shown = [], more = 0, onAction = null, onDismiss = 
                 title="关闭（焦点在这条提示里时按 Esc）"
                 onClick={() => onDismiss?.(item.key)}
               >
-                <X size={14} aria-hidden="true" />
+                <X size={15} aria-hidden="true" />
               </button>
             </div>
+            {item.severity === SEVERITY.DONE ? (
+              <DoneProgress
+                key={`${item.expiresAt ?? "paused"}:${item.fadeMs ?? DONE_FADE_MS}`}
+                item={item}
+              />
+            ) : null}
           </div>
         );
       })}

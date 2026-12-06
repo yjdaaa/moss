@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
+import { Check, FlaskConical, RefreshCw, Trash2, Upload, X } from "lucide-react";
 import { voiceApi } from "../../voiceApi.js";
 import { showConfirm } from "../../appDialog.js";
 import { gptSovitsV5ReferenceHint, managedCloneActive, managedCloneVariant, managedCloneVariantText, voiceErrorText } from "../../voiceState.js";
@@ -149,13 +150,16 @@ function ManagedCloneSetup({ builtin }) {
     setStage("检查本机运行条件");
     try {
       setPreview(await voiceApi.managedClone({ action: "prepare", engine, ...extra }));
-      if (extra.switch_backend) {
-        // 环境已换成显卡版：静默重新检测，让后端标签与「改用显卡」入口随之更新
-        voiceApi.managedClone({ action: "detect" }).then((result) => setHardware(result), () => {});
-      }
     } catch (error) {
       setNote({ error: true, text: voiceErrorText(error) });
     } finally {
+      if (extra.switch_backend) {
+        // 无论切换成败都静默重新检测，让后端标签与「改用显卡」入口反映当前真实状态
+        voiceApi.managedClone({ action: "detect" }).then((result) => {
+          setHardware(result);
+          setEngine(pickEngine(latest.current.engine, result.candidates));
+        }, () => {});
+      }
       setWorking("");
     }
   };
@@ -262,7 +266,7 @@ function ManagedCloneSetup({ builtin }) {
   const needDriver = (!listed("index_tts") && DRIVER_FIXES.includes(indexFix)) || DRIVER_FIXES.includes(selectedGpuFix);
   const showFreeVram = (!listed("index_tts") && indexFix === "free_vram") || selectedGpuFix === "free_vram";
   return (
-    <div className="voice-form">
+    <div className="voice-stack voice-managed-clone">
       {!hardware && <p className="voice-muted" role="status">正在检测本机硬件和可用空间…</p>}
       {unlisted.map((item) => (
         <p className={noCandidates ? "voice-hint voice-hint--warn" : "voice-muted"} key={item.engine}>
@@ -278,30 +282,51 @@ function ManagedCloneSetup({ builtin }) {
       {showFreeVram && (
         <p className="voice-muted">关掉占用显卡的程序后会自动重新检测</p>
       )}
-      {hasCandidates && (
-        <label className="voice-field">
-          <span>本机引擎</span>
-          <select value={engine} disabled={Boolean(working)} onChange={(event) => {
-            setEngine(event.target.value);
-            setPreview(null);
-            setNote(null);
-          }}>
-            {hardware.candidates.map((item, index) => (
-              <option value={item.engine} key={item.engine}>
-                {ENGINE_OPTION[item.engine] || ENGINES[item.engine]} · {(isGptEngine(item.engine) ? GPT_BACKENDS : BACKENDS)[item.backend] || item.backend}{index === 0 ? "（推荐）" : ""}
-              </option>
-            ))}
-          </select>
-        </label>
-      )}
-      {showReference && (
-        <label className="voice-field" id="voice-managed-clone-upload">
-          <span>参考录音（3 ~ 30 秒，使用自有或获授权的 WAV）</span>
-          <input type="file" accept=".wav,audio/wav,audio/x-wav" disabled={Boolean(working || busy)} onChange={(event) => void upload(event)} />
-          <small className="voice-muted">{refConfigured
-            ? `当前录音：${cloneRef.file_name}`
-            : "留空使用内置的晓晓参考音。"}</small>
-        </label>
+      {(hasCandidates || showReference) && (
+        <div className="voice-form-grid">
+          {hasCandidates && (
+            <label className="voice-field">
+              <span>本机引擎</span>
+              <select
+                className="text-input"
+                value={engine}
+                disabled={Boolean(working)}
+                onChange={(event) => {
+                  setEngine(event.target.value);
+                  setPreview(null);
+                  setNote(null);
+                }}
+              >
+                {hardware.candidates.map((item, index) => (
+                  <option value={item.engine} key={item.engine}>
+                    {ENGINE_OPTION[item.engine] || ENGINES[item.engine]} · {(isGptEngine(item.engine) ? GPT_BACKENDS : BACKENDS)[item.backend] || item.backend}{index === 0 ? "（推荐）" : ""}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
+          {showReference && (
+            <div className={`voice-field${hasCandidates ? "" : " voice-wide"}`} id="voice-managed-clone-upload">
+              <span>参考录音（3 ~ 30 秒，自有或获授权 WAV）</span>
+              <label className={`voice-clone-upload-box${working || busy ? " is-disabled" : ""}`}>
+                <input
+                  type="file"
+                  className="voice-clone-file-input"
+                  accept=".wav,audio/wav,audio/x-wav"
+                  disabled={Boolean(working || busy)}
+                  onChange={(event) => void upload(event)}
+                />
+                <span className="voice-clone-upload-btn">
+                  <Upload size={13} aria-hidden="true" />
+                  {refConfigured ? "更换录音" : "选择 WAV 录音"}
+                </span>
+                <span className="voice-clone-upload-name">
+                  {refConfigured ? `当前：${cloneRef.file_name}` : "留空使用内置晓晓参考音"}
+                </span>
+              </label>
+            </div>
+          )}
+        </div>
       )}
       {hasCandidates && (isGptEngine(engine) ? (
         <>
@@ -333,8 +358,8 @@ function ManagedCloneSetup({ builtin }) {
         </p>
       ))}
       {refConfigured && (
-        <div className="voice-field" id="voice-managed-clone-reference">
-          <label>
+        <div className="voice-clone-ref-box" id="voice-managed-clone-reference">
+          <label className="voice-field">
             <span>参考原话（填准原话克隆最像；留空只提取声纹）</span>
             <input
               className="text-input"
@@ -350,11 +375,15 @@ function ManagedCloneSetup({ builtin }) {
               id="voice-managed-clone-transcript"
             />
           </label>
-          <div className="voice-card-toolbar">
+          <div className="voice-actions">
             {transcriptDirty && (
-              <button type="button" disabled={Boolean(working || busy)} onClick={() => void saveTranscript()} id="voice-managed-clone-save-transcript">保存原话</button>
+              <button type="button" className="btn btn-primary" disabled={Boolean(working || busy)} onClick={() => void saveTranscript()} id="voice-managed-clone-save-transcript">
+                <Check size={13} /> 保存原话
+              </button>
             )}
-            <button type="button" disabled={Boolean(working || busy)} onClick={() => void removeReference()} id="voice-managed-clone-remove-reference">移除参考录音</button>
+            <button type="button" className="btn btn-ghost" disabled={Boolean(working || busy)} onClick={() => void removeReference()} id="voice-managed-clone-remove-reference">
+              <Trash2 size={13} /> 移除参考录音
+            </button>
           </div>
         </div>
       )}
@@ -362,23 +391,45 @@ function ManagedCloneSetup({ builtin }) {
         这份录音只用于本机声音克隆；云端「阿里百炼」克隆的音色和 Colab 的参考音频是各自独立的另一份。
       </p>
       {colabActive && <p className="voice-muted">关闭 Colab 联动后即可启用本机声音克隆。</p>}
-      <div className="voice-card-toolbar">
-        {selected && <button type="button" disabled={Boolean(working || busy)} onClick={() => void prepare()}>准备并试听</button>}
-        {hardware && !working && <button type="button" disabled={Boolean(busy)} onClick={() => {
-          setHardware(null);
-          setPreview(null);
-          setNote(null);
-          setScan((value) => value + 1);
-        }}>重新检测</button>}
-        {working === "prepare" && <button type="button" onClick={() => void cancel()}>取消准备</button>}
+      <div className="voice-savebar" data-dirty="false">
+        {selected && (
+          <button type="button" className="btn btn-primary" disabled={Boolean(working || busy)} onClick={() => void prepare()}>
+            <FlaskConical size={13} /> {working === "prepare" ? "准备中…" : "准备并试听"}
+          </button>
+        )}
+        {hardware && !working && (
+          <button
+            type="button"
+            className="btn btn-ghost"
+            disabled={Boolean(busy)}
+            onClick={() => {
+              setHardware(null);
+              setPreview(null);
+              setNote(null);
+              setScan((value) => value + 1);
+            }}
+          >
+            <RefreshCw size={13} /> 重新检测
+          </button>
+        )}
+        {working === "prepare" && (
+          <button type="button" className="btn btn-ghost" onClick={() => void cancel()}>
+            <X size={13} /> 取消准备
+          </button>
+        )}
+        {(working === "prepare" || working === "cancel") && (
+          <span className="voice-muted" role="status">
+            <RefreshCw size={12} className="voice-spin" aria-hidden="true" style={{ marginRight: 5, verticalAlign: "-1px" }} />
+            {working === "cancel" ? "正在取消…" : stage}
+          </span>
+        )}
       </div>
-      {(working === "prepare" || working === "cancel") && <p className="voice-muted" role="status">{working === "cancel" ? "正在取消…" : stage}</p>}
       {preview?.audio_data_url && (
-        <div className="voice-card-toolbar">
+        <div className="voice-clone-preview-bar">
           <audio controls src={preview.audio_data_url} aria-label="本机合成试听" />
-          {preview.device && <span className="voice-muted">这次用{preview.device === "cuda" ? "显卡" : "CPU"}合成</span>}
-          <button type="button" disabled={Boolean(working || busy || colabActive)} onClick={() => void enable()}>
-            {working === "enable" ? "正在启用…" : "启用这个引擎"}
+          {preview.device && <span className="ob-pill ob-pill--info">这次用{preview.device === "cuda" ? "显卡" : "CPU"}合成</span>}
+          <button type="button" className="btn btn-primary" disabled={Boolean(working || busy || colabActive)} onClick={() => void enable()}>
+            <Check size={13} /> {working === "enable" ? "正在启用…" : "启用这个引擎"}
           </button>
         </div>
       )}
@@ -396,7 +447,12 @@ export function ManagedCloneGroup({ builtin }) {
       ? ENGINES.qwen
       : "";
   return (
-    <VoiceGroup id="managed-clone" title="本机声音克隆" summary={active}>
+    <VoiceGroup
+      id="managed-clone"
+      title="本机声音克隆"
+      summary={active ? `已启用：${active}` : "一键准备本机克隆引擎并试听"}
+      tone={active ? "ok" : undefined}
+    >
       <ManagedCloneSetup builtin={builtin} />
     </VoiceGroup>
   );

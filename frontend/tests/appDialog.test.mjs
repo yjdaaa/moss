@@ -162,6 +162,24 @@ test("showConfirm 的危险选项带到弹窗状态里，回车判定用得上",
     void showConfirm("清空？", { danger: true, defaultFocus: "cancel" });
     assert.equal(enterKeyOutcome(getCurrentDialog(), undefined), "focus-cancel");
     resetDialogs();
+    // H6：只传 danger: true（不改默认焦点，defaultFocus 仍为 "confirm"）时，焦点不在确认键上按回车同样不确认并拉回取消
+    void showConfirm("删除？", { danger: true });
+    assert.equal(getCurrentDialog().defaultFocus, "confirm");
+    assert.equal(enterKeyOutcome(getCurrentDialog(), undefined), "focus-cancel");
+    assert.equal(enterKeyOutcome(getCurrentDialog(), null), "focus-cancel");
+    assert.equal(enterKeyOutcome(getCurrentDialog(), ""), "focus-cancel");
+    assert.equal(enterKeyOutcome(getCurrentDialog(), "confirm"), "confirm");
+    assert.equal(enterKeyOutcome(getCurrentDialog(), "cancel"), "cancel");
+    assert.equal(enterKeyOutcome(getCurrentDialog(), "dismiss"), "dismiss");
+    resetDialogs();
+    void showChoice("缩短保留时长？", { danger: true });
+    assert.equal(getCurrentDialog().defaultFocus, "confirm");
+    assert.equal(enterKeyOutcome(getCurrentDialog(), undefined), "focus-cancel");
+    assert.equal(enterKeyOutcome(getCurrentDialog(), "confirm"), "confirm");
+    resetDialogs();
+    // prompt / alert 即使带了 danger 也不拦截输入框回车或单按钮关闭
+    assert.equal(enterKeyOutcome({ kind: "prompt", danger: true, defaultFocus: "confirm" }, undefined), "confirm");
+    assert.equal(enterKeyOutcome({ kind: "alert", danger: true, defaultFocus: "confirm" }, undefined), "confirm");
     void showConfirm("继续？");
     assert.equal(enterKeyOutcome(getCurrentDialog(), undefined), "confirm");
   } finally {

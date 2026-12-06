@@ -139,13 +139,38 @@ function rowOrder(a, b) {
   return (Number(b.at_ms) || 0) - (Number(a.at_ms) || 0) || (Number(b.id) || 0) - (Number(a.id) || 0);
 }
 
+/** 记住近期已提交删除的记录编号（有上限，避免常驻增长），过滤删除前已在途的分页或头部刷新响应。 */
+export const RECENT_DELETED_CHAT_LOG_MAX = 256;
+export function rememberDeletedChatLogId(deletedIds, id) {
+  if (!(deletedIds instanceof Set) || id == null) return;
+  deletedIds.delete(id);
+  deletedIds.add(id);
+  while (deletedIds.size > RECENT_DELETED_CHAT_LOG_MAX) {
+    deletedIds.delete(deletedIds.values().next().value);
+  }
+}
+
+function isDeletedRow(deletedIds, row) {
+  return Boolean(deletedIds?.size) && deletedIds.has(row?.id);
+}
+
+/** 过滤分页响应里刚被删除的行，避免删除前发出的请求把已删记录当成新行并回列表。 */
+export function filterDeletedChatLogPage(page, deletedIds) {
+  if (!page || typeof page !== "object") return page;
+  const items = Array.isArray(page.items) ? page.items : [];
+  if (!deletedIds?.size) return page;
+  const filtered = items.filter((row) => !isDeletedRow(deletedIds, row));
+  return filtered.length === items.length ? page : { ...page, items: filtered };
+}
+
 /** 把重读到的头部并进已有列表：同编号的用新数据替换，新增的按时间排好，更早翻出来的页保持不动。 */
-export function mergeChatLogHead(items, head) {
-  const incoming = Array.isArray(head) ? head : [];
-  if (!items.length) return incoming;
+export function mergeChatLogHead(items, head, deletedIds = null) {
+  const incoming = (Array.isArray(head) ? head : []).filter((row) => !isDeletedRow(deletedIds, row));
+  const existing = (Array.isArray(items) ? items : []).filter((row) => !isDeletedRow(deletedIds, row));
+  if (!existing.length) return incoming;
   const byId = new Map(incoming.map((row) => [row.id, row]));
-  const kept = items.map((row) => byId.get(row.id) ?? row);
-  const known = new Set(items.map((row) => row.id));
+  const kept = existing.map((row) => byId.get(row.id) ?? row);
+  const known = new Set(existing.map((row) => row.id));
   const added = incoming.filter((row) => !known.has(row.id));
   return [...added, ...kept].sort(rowOrder);
 }
@@ -158,9 +183,9 @@ export function mergeChatLogHead(items, head) {
  * - 其余（头部与已有列表有重叠）：合并，已翻出的页与游标不动。
  * 返回 `{replace, items, hasMore, cursor}`；`replace` 为 false 时 `hasMore` / `cursor` 沿用调用方现有的。
  */
-export function planChatLogHeadRefresh(items, page) {
-  const head = Array.isArray(page?.items) ? page.items : [];
-  const known = Array.isArray(items) ? items : [];
+export function planChatLogHeadRefresh(items, page, deletedIds = null) {
+  const head = (Array.isArray(page?.items) ? page.items : []).filter((row) => !isDeletedRow(deletedIds, row));
+  const known = (Array.isArray(items) ? items : []).filter((row) => !isDeletedRow(deletedIds, row));
   const hasMore = Boolean(page?.has_more);
   const fresh = { replace: true, items: head, hasMore, cursor: page?.next_cursor ?? null };
   if (!known.length || !hasMore || !head.length) return fresh;
@@ -179,10 +204,14 @@ export function statsRefreshDelay(lastAtMs, nowMs, gapMs = CHAT_LOG_STATS_MIN_GA
   return Math.min(gapMs, Math.max(0, gapMs - (Number(nowMs) - last)));
 }
 
-/** 追加下一页（按编号去重）。 */
-export function appendChatLogPage(items, page) {
-  const known = new Set(items.map((row) => row.id));
-  return [...items, ...(Array.isArray(page) ? page : []).filter((row) => !known.has(row.id))];
+/** 追加下一页（按编号去重，并跳过近期已删除的记录）。 */
+export function appendChatLogPage(items, page, deletedIds = null) {
+  const existing = (Array.isArray(items) ? items : []).filter((row) => !isDeletedRow(deletedIds, row));
+  const known = new Set(existing.map((row) => row.id));
+  return [
+    ...existing,
+    ...(Array.isArray(page) ? page : []).filter((row) => !known.has(row.id) && !isDeletedRow(deletedIds, row)),
+  ];
 }
 
 /** 导出文件名：`moss-chat-log-20261204-101500.json`。 */

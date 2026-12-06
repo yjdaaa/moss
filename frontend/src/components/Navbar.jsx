@@ -49,11 +49,22 @@ export function Navbar({
   const headerRef = useRef(null);
 
   // 顶栏实际高度写进 CSS 变量 --ob-top-h，页面里的吸顶元素（如语音中心标签栏）贴在它下面；
+  // 头部实测视口下边缘写进 --ob-top-bottom（随尺寸变化与滚动同步），供固定定位的顶部醒目横幅避让顶栏、窄屏顶部导航条与急停按钮；
   // 宽屏收起为右上角悬浮胶囊（position: fixed）时不占整行高度（--ob-top-h 设为 0px），并将实测胶囊宽度写入 --ob-compact-top-w；
   // ≤ 900px 窄屏自动退回常规顶栏，照常记录真实高度以确保滚动避让与吸顶标签不重叠。
   useLayoutEffect(() => {
     const element = headerRef.current;
     if (!element) return undefined;
+    let rafId = 0;
+    let lastBottom = -1;
+    const syncBottom = () => {
+      rafId = 0;
+      const bottom = Math.max(0, Math.ceil(element.getBoundingClientRect().bottom));
+      if (bottom !== lastBottom) {
+        lastBottom = bottom;
+        document.documentElement.style.setProperty("--ob-top-bottom", `${bottom}px`);
+      }
+    };
     const apply = () => {
       const floating =
         compact
@@ -68,17 +79,33 @@ export function Navbar({
       } else {
         document.documentElement.style.removeProperty("--ob-compact-top-w");
       }
+      syncBottom();
+    };
+    const onScroll = () => {
+      if (rafId) return;
+      if (typeof window !== "undefined" && typeof window.requestAnimationFrame === "function") {
+        rafId = window.requestAnimationFrame(syncBottom);
+      } else {
+        syncBottom();
+      }
     };
     apply();
     if (typeof window !== "undefined") {
       window.addEventListener("resize", apply);
+      window.addEventListener("scroll", onScroll, { capture: true, passive: true });
     }
     const observer = typeof ResizeObserver !== "undefined" ? new ResizeObserver(apply) : null;
     observer?.observe(element);
+    const sideNav = typeof document !== "undefined" ? document.querySelector(".ob-side") : null;
+    if (sideNav) observer?.observe(sideNav);
     return () => {
+      if (rafId && typeof window !== "undefined" && typeof window.cancelAnimationFrame === "function") {
+        window.cancelAnimationFrame(rafId);
+      }
       observer?.disconnect();
       if (typeof window !== "undefined") {
         window.removeEventListener("resize", apply);
+        window.removeEventListener("scroll", onScroll, true);
       }
     };
   }, [compact]);

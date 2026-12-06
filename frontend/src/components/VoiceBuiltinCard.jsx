@@ -19,6 +19,7 @@ export { BuiltinScreenPreview } from "./voice-builtin/BuiltinScreenPreview.jsx";
 export { XiaozhiUsbProvisionCard } from "./voice-builtin/XiaozhiUsbProvisionCard.jsx";
 export { BuiltinModelGroups } from "./voice-builtin/BuiltinModelGroups.jsx";
 export { BuiltinJevModelGroup } from "./voice-builtin/BuiltinModelGroups.jsx";
+export { ManagedCloneGroup } from "./voice-builtin/ManagedCloneGroup.jsx";
 export { LocalModelsGroup } from "./voice-builtin/LocalModelsGroup.jsx";
 export { ExperienceGroup } from "./voice-builtin/ExperienceGroup.jsx";
 export { LiveDebugTraces } from "./voice-builtin/LiveDebugTraces.jsx";

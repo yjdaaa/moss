@@ -10,6 +10,7 @@ import {
   DEFAULT_JEV_MODEL,
   JEV_PRESET_MODELS,
   VOICE_START_NEW_PROFILE_EVENT,
+  activeVendorPresetId,
   builtinJevForm,
   builtinJevKeyPlaceholder,
   builtinJevSavePayload,
@@ -68,6 +69,7 @@ function BuiltinJevGroup({ builtin }) {
   const [result, setResult] = useState(null);
   const [localBusy, setLocalBusy] = useState("");
   const [menuOpen, setMenuOpen] = useState(false);
+  const [chosenPresetId, setChosenPresetId] = useState("");
   const [remoteModels, setRemoteModels] = useState({ loading: false, ok: false, models: [], detail: "" });
   const [detailResult, setDetailResult] = useState(null);
   // 勾选即生效：请求在途时先按点选的值显示，成功后以保存回来的状态为准，失败就退回去
@@ -187,6 +189,9 @@ function BuiltinJevGroup({ builtin }) {
   })();
 
   const update = (key, value) => {
+    if (key === "url" && chosenPresetId && chosenPresetId !== "custom") {
+      setChosenPresetId("");
+    }
     setForm((prev) => ({ ...prev, [key]: value }));
     setResult(null);
   };
@@ -202,6 +207,7 @@ function BuiltinJevGroup({ builtin }) {
     if (!creatingNew && prof.id === resolvedEditingId) return;
     if (formModified && !(await confirmDiscard())) return;
     lastPresetSnapshotRef.current = "";
+    setChosenPresetId("");
     setCreatingNew(false);
     setEditingId(prof.id);
     const nextBase = builtinJevForm(status, prof.id);
@@ -216,6 +222,7 @@ function BuiltinJevGroup({ builtin }) {
     if (profiles.length >= 16) return;
     if (formModified && !(await confirmDiscard())) return;
     lastPresetSnapshotRef.current = "";
+    setChosenPresetId("");
     const nextId = profiles.length === 0 ? "default" : generateProfileId("jev");
     setCreatingNew(profiles.length > 0);
     setEditingId(nextId);
@@ -236,6 +243,7 @@ function BuiltinJevGroup({ builtin }) {
 
   const cancelNewProfile = () => {
     lastPresetSnapshotRef.current = "";
+    setChosenPresetId("");
     setCreatingNew(false);
     setEditingId(activeId);
     const nextBase = hasProfilesArray ? builtinJevForm(status, activeId) : builtinJevForm(status);
@@ -267,6 +275,7 @@ function BuiltinJevGroup({ builtin }) {
       model: preset.model || DEFAULT_JEV_MODEL,
     };
     lastPresetSnapshotRef.current = JSON.stringify(nextForm);
+    setChosenPresetId(preset.id);
     setForm(nextForm);
     setMenuOpen(false);
     setTest(null);
@@ -374,6 +383,8 @@ function BuiltinJevGroup({ builtin }) {
       });
       const nextHasProfiles = Array.isArray(next?.jev?.profiles);
       const savedPid = submitForm.profile_id || next?.jev?.active_id || "default";
+      lastPresetSnapshotRef.current = "";
+      setChosenPresetId("");
       setCreatingNew(false);
       setEditingId(savedPid);
       prevActiveIdRef.current = next?.jev?.active_id || activeId;
@@ -450,6 +461,8 @@ function BuiltinJevGroup({ builtin }) {
         : await voiceApi.builtinModelsSave({}, ["jev"]);
       const nextHasProfiles = Array.isArray(next?.jev?.profiles);
       const nextPid = next?.jev?.active_id || "default";
+      lastPresetSnapshotRef.current = "";
+      setChosenPresetId("");
       setCreatingNew(false);
       setEditingId(nextPid);
       prevActiveIdRef.current = nextPid;
@@ -500,8 +513,7 @@ function BuiltinJevGroup({ builtin }) {
       </p>
       <div className="voice-inline" id="voice-builtin-jev-voice-state">
         <span>
-          语音对话粗筛：<b>{baseline.voice_enabled ? (localOn ? "已开启（用本地模型）" : "已开启（用云端模型）") : "未开启"}</b>
-          <span className="voice-muted">（开关在顶部第 3 栏）</span>
+          语音对话粗筛：<b>{baseline.voice_enabled ? (localOn ? "已开启（用本地模型）" : "已开启（用云端）") : "未开启"}</b>
         </span>
         <button type="button" className="voice-link-btn" onClick={focusJevSwitch} id="voice-builtin-jev-goto-switch">
           去顶部切换
@@ -511,9 +523,8 @@ function BuiltinJevGroup({ builtin }) {
         <span>
           来源：
           {isCurrentLocal
-            ? `本地模型 ${sourceView.selectedLocalModel?.label || activeLocalId}（${localInstalled ? "已下载" : "还没下载"}）`
-            : `云端 ${sourceView.cloudModel}（${sourceView.cloudConfigured ? "密钥已配置" : "还没填密钥"}）`}
-          <span className="voice-muted">（本地模型包的下载在“本地模型”里）</span>
+            ? `本地模型 ${sourceView.selectedLocalModel?.label || activeLocalId}（${localInstalled ? "已下载" : "未下载"}）`
+            : `云端 ${sourceView.cloudModel}（${sourceView.cloudConfigured ? "已配密钥" : "未填密钥"}）`}
         </span>
         {isCurrentLocal && !localInstalled && (
           <button type="button" className="voice-link-btn" onClick={() => focusLocalModel(activeLocalId)} id="voice-builtin-jev-goto-download">
@@ -563,19 +574,26 @@ function BuiltinJevGroup({ builtin }) {
       )}
       <div className="voice-preset-row" id="voice-builtin-vendor-presets-jev">
         <span className="voice-preset-label">常用预设：</span>
-        {CLOUD_VENDOR_PRESETS.jev.map((preset) => (
-          <button
-            type="button"
-            key={preset.id}
-            className="voice-preset-chip"
-            disabled={sectionBusy || presetsDisabledAtLimit}
-            title={presetsDisabledAtLimit ? "最多 16 个，先删一个" : undefined}
-            onClick={() => void applyVendorPreset(preset)}
-            id={`voice-builtin-preset-jev-${preset.id}`}
-          >
-            {preset.label}
-          </button>
-        ))}
+        {(() => {
+          const effectiveUrl = hasUrlField ? currentUrl : DEFAULT_JEV_DECISIONS_URL;
+          const activePresetId = activeVendorPresetId("jev", { ...form, url: effectiveUrl }, chosenPresetId);
+          return CLOUD_VENDOR_PRESETS.jev.map((preset) => {
+            const isPresetActive = activePresetId === preset.id;
+            return (
+              <button
+                type="button"
+                key={preset.id}
+                className={`voice-preset-chip${isPresetActive ? " is-active" : ""}`}
+                disabled={sectionBusy || presetsDisabledAtLimit}
+                title={presetsDisabledAtLimit ? "最多 16 个，先删一个" : undefined}
+                onClick={() => void applyVendorPreset(preset)}
+                id={`voice-builtin-preset-jev-${preset.id}`}
+              >
+                {preset.label}
+              </button>
+            );
+          });
+        })()}
         {presetsDisabledAtLimit && <span className="voice-muted">最多 16 个，先删一个</span>}
       </div>
       <div className="voice-form-grid">

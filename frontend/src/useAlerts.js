@@ -7,18 +7,26 @@ import {
   applyEvents,
   armFadeTimers,
   approvalIdsFromSig,
+  builtinStatusNextDelay,
   classifyWorkflowOutcome,
+  createAlertPollLoop,
   detectAlerts,
   dismissAlert,
+  emptyBuiltinStatusPoll,
   emptyMemory,
   emptyStack,
   expireAlerts,
+  isUsableBuiltinStatus,
   nextExpiry,
   pauseFadeTimers,
   pendingJobLookups,
   planNotifications,
   readDesktopNotify,
+  recordBuiltinStatusAttempt,
+  recordBuiltinStatusOutcome,
+  shouldFetchBuiltinStatus,
   shouldPollWhileHidden,
+  syncBuiltinStatusLifecycle,
   voiceRunFromSystemInfo,
   windowInFront,
 } from "./alertsState.js";
@@ -72,27 +80,35 @@ export function useAlerts({ voiceEnabled = false, approvalSig = null, jobViews =
   const memoryRef = useRef(emptyMemory());
   const notifierRef = useRef(null);
   if (!notifierRef.current) notifierRef.current = createNotifier();
-  const latestRef = useRef({ voiceRun: null, builtinAt: 0 });
+  const latestRef = useRef({ voiceRun: null });
+  const statusPollRef = useRef(emptyBuiltinStatusPoll());
   const watchRef = useRef({ models: 0, firmware: 0, wake: 0 });
-  const loopRef = useRef({ timer: null, running: false, statusAskedAt: 0 });
   const voiceEnabledRef = useRef(voiceEnabled);
   voiceEnabledRef.current = voiceEnabled;
   const navigateRef = useRef(onNavigate);
   navigateRef.current = onNavigate;
   const aliveRef = useRef(true);
   const wakeLoopRef = useRef(() => {});
+  const rescheduleLoopRef = useRef(() => {});
   const visibleRef = useRef(typeof document === "undefined" ? true : !document.hidden);
 
   const process = useCallback((partial) => {
     const now = Date.now();
     const snapshot = { ...partial };
-    if (partial.voiceRun) snapshot.voiceSignals = readVoiceSignals();
+    if (partial.voiceRun) {
+      const signals = readVoiceSignals();
+      snapshot.voiceSignals = signals;
+      syncBuiltinStatusLifecycle(statusPollRef.current, signals.lifecycleAt);
+    }
     const { memory, events } = detectAlerts(memoryRef.current, snapshot, now);
     memoryRef.current = memory;
     if (events.length > 0) {
       setStack((previous) => applyEvents(previous, events, now, { visible: !document.hidden }));
       for (const item of planNotifications(events, { enabled: readDesktopNotify(), focused: windowInFront() })) {
-        void notifierRef.current.notify(item);
+        const kindBefore = notifierRef.current.kind;
+        void notifierRef.current.notify(item).then(() => {
+          if (aliveRef.current && notifierRef.current.kind !== kindBefore) rescheduleLoopRef.current();
+        });
       }
     }
     wakeLoopRef.current();
@@ -101,8 +117,21 @@ export function useAlerts({ voiceEnabled = false, approvalSig = null, jobViews =
   // ---- 后台盯守循环：只在有事要盯（或窗口被遮住）时运行，空闲即停 ----
   useEffect(() => {
     aliveRef.current = true;
-    const loop = loopRef.current;
     const watching = (name) => watchRef.current[name] > Date.now();
+
+    const fetchBuiltinStatus = async (forceFresh = false) => {
+      const poll = statusPollRef.current;
+      const now = Date.now();
+      syncBuiltinStatusLifecycle(poll, readVoiceSignals().lifecycleAt);
+      if (!shouldFetchBuiltinStatus(poll, now, forceFresh ? 0 : STATUS_FRESH_MS)) return;
+      recordBuiltinStatusAttempt(poll, now);
+      try {
+        const res = await voiceApi.builtinStatusLiteShared();
+        recordBuiltinStatusOutcome(poll, isUsableBuiltinStatus(res), Date.now());
+      } catch {
+        recordBuiltinStatusOutcome(poll, false, Date.now());
+      }
+    };
 
     const needs = () => {
       const memory = memoryRef.current;
@@ -139,8 +168,8 @@ export function useAlerts({ voiceEnabled = false, approvalSig = null, jobViews =
         }
       }
       if (run?.mode === "builtin") {
-        // 经 VOICE_BUILTIN_STATUS_EVENT 回到下面的监听
-        await voiceApi.builtinStatusLiteShared().catch(() => {});
+        // 经 VOICE_BUILTIN_STATUS_EVENT 回到下面的监听；失败时同样按退避重试
+        await fetchBuiltinStatus(true);
       }
     };
 
@@ -152,8 +181,8 @@ export function useAlerts({ voiceEnabled = false, approvalSig = null, jobViews =
       }
       if (document.hidden) {
         if (hiddenPollingOn(notifierRef.current)) await hiddenCollect();
-      } else if (want.status && Date.now() - latestRef.current.builtinAt > STATUS_FRESH_MS) {
-        await voiceApi.builtinStatusLiteShared().catch(() => {});
+      } else if (want.status) {
+        await fetchBuiltinStatus(false);
       }
       const push = {};
       if (want.firmwarePush) {
@@ -173,57 +202,34 @@ export function useAlerts({ voiceEnabled = false, approvalSig = null, jobViews =
     };
 
     const nextDelay = () => {
+      const now = Date.now();
       const want = needs();
       const memory = memoryRef.current;
       const jobsRunning = Object.keys(memory.jobs.seen).length > 0;
-      const busy = want.lookups || want.status || want.wakePush || jobsRunning || memory.approvals.notified > 0;
+      const statusBackingOff = statusPollRef.current.retryAt > now;
+      const busy = want.lookups || (want.status && !statusBackingOff) || want.wakePush || jobsRunning || memory.approvals.notified > 0;
       if (hiddenPollingOn(notifierRef.current)) return busy || want.firmwarePush ? HIDDEN_BUSY_MS : HIDDEN_IDLE_MS;
       const delays = [];
       if (want.lookups) delays.push(LOOKUP_MS);
-      if (want.status) delays.push(PREP_MS);
+      if (want.status) delays.push(builtinStatusNextDelay(statusPollRef.current, now, PREP_MS));
       if (want.wakePush) delays.push(PUSH_WAKE_MS);
       if (want.firmwarePush) delays.push(PUSH_FIRMWARE_MS);
       return delays.length > 0 ? Math.min(...delays) : null;
     };
 
-    const run = async () => {
-      loop.timer = null;
-      loop.running = true;
-      try {
-        await tick();
-      } catch {
-        // 一轮失败不影响下一轮；提示只是辅助，不能因此影响主界面
-      } finally {
-        loop.running = false;
-      }
-      if (!aliveRef.current) return;
-      const delay = nextDelay();
-      if (delay !== null) loop.timer = setTimeout(run, delay);
-    };
+    const pollLoop = createAlertPollLoop({ tick, nextDelay });
+    wakeLoopRef.current = () => pollLoop.wake();
+    rescheduleLoopRef.current = () => pollLoop.rescheduleNow();
 
-    const wake = () => {
-      if (!aliveRef.current || loop.timer !== null || loop.running) return;
-      if (nextDelay() === null && !hiddenPollingOn(notifierRef.current)) return;
-      loop.timer = setTimeout(run, 0);
-    };
-    wakeLoopRef.current = wake;
-
-    const onVisibility = () => {
-      if (loop.timer !== null) {
-        clearTimeout(loop.timer);
-        loop.timer = null;
-      }
-      if (hiddenPollingOn(notifierRef.current)) loop.timer = setTimeout(run, 0);
-      else wake();
-    };
+    const onVisibility = () => pollLoop.rescheduleNow();
     document.addEventListener("visibilitychange", onVisibility);
-    if (hiddenPollingOn(notifierRef.current)) wake();
+    if (hiddenPollingOn(notifierRef.current)) pollLoop.wake();
 
     return () => {
       aliveRef.current = false;
       wakeLoopRef.current = () => {};
-      if (loop.timer !== null) clearTimeout(loop.timer);
-      loop.timer = null;
+      rescheduleLoopRef.current = () => {};
+      pollLoop.stop();
       document.removeEventListener("visibilitychange", onVisibility);
     };
   }, [process]);
@@ -233,8 +239,8 @@ export function useAlerts({ voiceEnabled = false, approvalSig = null, jobViews =
     if (!voiceEnabled) return undefined;
     const onStatus = (event) => {
       const status = event?.detail?.status;
-      if (!status || typeof status !== "object" || status.error) return;
-      latestRef.current.builtinAt = Date.now();
+      if (!isUsableBuiltinStatus(status)) return;
+      recordBuiltinStatusOutcome(statusPollRef.current, true, Date.now());
       // 带上最近一次的运行状态：自动启动失败的原因（last_error）只在这份状态里
       process({ builtin: status, voiceRun: latestRef.current.voiceRun || undefined });
     };
@@ -255,6 +261,8 @@ export function useAlerts({ voiceEnabled = false, approvalSig = null, jobViews =
           process({ wakePushed: [event.deviceId] });
         } else if (event.type === "push" && event.kind === "firmware-cancel") {
           process({ firmwareCancelled: [event.deliveryId] });
+        } else if (event.type === "push" && event.kind === "firmware-uncancel") {
+          process({ firmwareUncancelled: [event.deliveryId] });
         } else if (event.type === "voice" && latestRef.current.voiceRun) {
           process({ voiceRun: latestRef.current.voiceRun });
         }

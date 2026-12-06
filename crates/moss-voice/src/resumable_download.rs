@@ -73,6 +73,8 @@ enum Attempt {
 }
 
 /// `resumed`：这一轮下载是否接在已有的 `.part` 之后（含上一次运行留下的、本轮内 206 续传的），哈希不符时据此决定要不要从头再来。
+/// `wrote_part`：当前地址在本次调用中是否改写过 `.part`，换下一个地址时据此决定要不要清理。
+#[allow(clippy::too_many_arguments)]
 fn attempt(
     client: &reqwest::blocking::Client,
     url: &str,
@@ -81,6 +83,7 @@ fn attempt(
     cancel: &AtomicBool,
     progress: &dyn Fn(u64),
     resumed: &Cell<bool>,
+    wrote_part: &Cell<bool>,
 ) -> Result<Attempt, String> {
     let have_file = part.metadata().ok();
     let mut have = have_file.as_ref().map(|m| m.len()).unwrap_or(0);
@@ -141,7 +144,9 @@ fn attempt(
             .open(part)
             .map_err(|e| format!("写入失败：{e}"))?
     } else {
-        fs::File::create(part).map_err(|e| format!("写入失败：{e}"))?
+        let file = fs::File::create(part).map_err(|e| format!("写入失败：{e}"))?;
+        wrote_part.set(true);
+        file
     };
     let mut done = if append { have } else { 0 };
     let mut response = response;
@@ -159,8 +164,10 @@ fn attempt(
         if done > size {
             drop(file);
             let _ = fs::remove_file(part);
+            wrote_part.set(false);
             return Ok(Attempt::Skip("下载的文件比预期大".into()));
         }
+        wrote_part.set(true);
         file.write_all(&buffer[..read])
             .map_err(|e| format!("写入失败（磁盘空间不足？）：{e}"))?;
         progress(done);
@@ -207,9 +214,10 @@ pub(crate) fn fetch_resumable(
         return Ok(());
     }
     let mut last = String::from("没有可用的下载地址");
-    'urls: for (index, url) in urls.iter().enumerate() {
-        if index > 0 {
-            // 上一个地址留下的 `.part` 可能是短的、错的或来自另一份内容，换地址不接着用
+    let wrote_part = Cell::new(false);
+    'urls: for url in urls {
+        if wrote_part.replace(false) {
+            // 上一个地址在本次调用中写过 `.part`，可能是短的、错的或来自另一份内容，换地址不接着用
             let _ = fs::remove_file(&part);
         }
         let client = reqwest::blocking::Client::builder()
@@ -240,6 +248,7 @@ pub(crate) fn fetch_resumable(
                     cancel,
                     progress,
                     &resumed,
+                    &wrote_part,
                 )? {
                     Attempt::Done => {
                         finished = true;
@@ -264,6 +273,7 @@ pub(crate) fn fetch_resumable(
                 return Ok(());
             }
             let _ = fs::remove_file(&part);
+            wrote_part.set(false);
             last = "SHA-256 校验不一致，文件已删除（可能被篡改或下载出错）".into();
             if pass == 0 && resumed.get() {
                 continue;
@@ -497,16 +507,51 @@ mod tests {
         assert_eq!(*ranges.lock().unwrap(), ["Some(1000)", "None"]);
     }
 
+    /// 第一次写入半截数据后断流，随后回 404 的本机服务。
+    fn serve_partial_then_not_found(partial: Vec<u8>, claimed_total: usize) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!(
+            "http://127.0.0.1:{}/f.bin",
+            listener.local_addr().unwrap().port()
+        );
+        std::thread::spawn(move || {
+            let mut first = true;
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { break };
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                loop {
+                    let mut line = String::new();
+                    if reader.read_line(&mut line).unwrap_or(0) == 0 || line == "\r\n" {
+                        break;
+                    }
+                }
+                if first {
+                    first = false;
+                    let head = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {claimed_total}\r\nConnection: close\r\n\r\n"
+                    );
+                    let _ = stream.write_all(head.as_bytes());
+                    let _ = stream.write_all(&partial);
+                    let _ = stream.flush();
+                } else {
+                    let _ = stream.write_all(
+                        b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                    );
+                }
+            }
+        });
+        url
+    }
+
     #[test]
     fn a_leftover_part_is_not_resumed_by_a_different_url() {
         let body: Vec<u8> = (0..30_000u32).map(|i| (i % 233) as u8).collect();
-        let missing = serve_not_found();
+        let broken = serve_partial_then_not_found(vec![0xEEu8; 500], body.len());
         let (good, ranges) = serve(body.clone(), true, None);
         let temp = tempfile::tempdir().unwrap();
         let dest = temp.path().join("f.bin");
-        fs::write(part_path(&dest), vec![0xEEu8; 500]).unwrap();
         fetch_resumable(
-            &[missing, good],
+            &[broken, good],
             &digest(&body),
             body.len() as u64,
             &dest,
@@ -517,6 +562,51 @@ mod tests {
         assert_eq!(fs::read(&dest).unwrap(), body);
         // 第二个地址从头下载，没有带 Range
         assert_eq!(*ranges.lock().unwrap(), ["None"]);
+    }
+
+    #[test]
+    fn saved_part_is_resumed_by_fallback_url_when_first_url_never_wrote() {
+        let body: Vec<u8> = (0..40_000u32).map(|i| (i % 229) as u8).collect();
+        let closed = TcpListener::bind("127.0.0.1:0").unwrap();
+        let unreachable = format!(
+            "http://127.0.0.1:{}/f.bin",
+            closed.local_addr().unwrap().port()
+        );
+        drop(closed);
+        let (good, ranges) = serve(body.clone(), true, None);
+        let temp = tempfile::tempdir().unwrap();
+        let dest = temp.path().join("f.bin");
+        // 上次运行在第二个地址下到了 12000 字节；本次第一个地址连不上（未写过 `.part`），第二个地址应直接续传
+        fs::write(part_path(&dest), &body[..12_000]).unwrap();
+        fetch_resumable(
+            &[unreachable, good],
+            &digest(&body),
+            body.len() as u64,
+            &dest,
+            &AtomicBool::new(false),
+            &|_| {},
+        )
+        .unwrap();
+        assert_eq!(fs::read(&dest).unwrap(), body);
+        assert!(!part_path(&dest).exists());
+        assert_eq!(*ranges.lock().unwrap(), ["Some(12000)"]);
+
+        // 第一个地址回 404 但残留 `.part` 内容已损坏时：第二个地址先续传，校验不一致后同地址从零重试成功
+        let missing = serve_not_found();
+        let (good2, ranges2) = serve(body.clone(), true, None);
+        let dest2 = temp.path().join("g.bin");
+        fs::write(part_path(&dest2), vec![0xEEu8; 800]).unwrap();
+        fetch_resumable(
+            &[missing, good2],
+            &digest(&body),
+            body.len() as u64,
+            &dest2,
+            &AtomicBool::new(false),
+            &|_| {},
+        )
+        .unwrap();
+        assert_eq!(fs::read(&dest2).unwrap(), body);
+        assert_eq!(*ranges2.lock().unwrap(), ["Some(800)", "None"]);
     }
 
     #[test]

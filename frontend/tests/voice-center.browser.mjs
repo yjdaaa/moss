@@ -438,6 +438,7 @@ try {
       if (input.action === "prepare") {
         assert.ok(["qwen", "gpt_sovits", "gpt_sovits_v5"].includes(input.engine), `未预期的引擎 ${input.engine}`);
         state.clonePrepared = input.engine;
+        if (state.clonePrepareError) throw new Error(state.clonePrepareError);
         if (input.engine !== "qwen") {
           state.cloneProgress = "下载模型权重（0.4 GB / 2.0 GB，20%）";
           await new Promise((resolve) => setTimeout(resolve, 1500));
@@ -1388,6 +1389,21 @@ try {
   assert.equal(await page.locator("#voice-builtin-test-chain").isVisible(), false, "连贯试跑默认收在「更多测试」里");
   assert.equal(await page.locator("#voice-builtin-record-chain").isVisible(), false, "录真话测默认收在「更多测试」里");
   if (process.env.VOICE_QA_DIR) await page.locator("#voice-builtin-mix-bar").screenshot({ path: path.join(process.env.VOICE_QA_DIR, "voice-mix-bar.png") });
+  // 「更多测试」浮层：支持 Escape 关闭并归还焦点、点击外部关闭，连贯试跑结束后自动收起不遮挡第 4/5 栏
+  await page.locator("#voice-builtin-more-tests > summary").click();
+  assert.equal(await page.locator("#voice-builtin-test-chain").isVisible(), true, "点更多测试展开浮层");
+  await page.locator("#voice-builtin-test-chain").focus();
+  await page.keyboard.press("Escape");
+  assert.equal(await page.locator("#voice-builtin-test-chain").isVisible(), false, "Escape 收起更多测试浮层");
+  assert.equal(await page.evaluate(() => document.activeElement?.parentElement?.id), "voice-builtin-more-tests", "Escape 关闭后焦点回到 summary");
+  await page.locator("#voice-builtin-more-tests > summary").click();
+  assert.equal(await page.locator("#voice-builtin-test-chain").isVisible(), true);
+  await page.locator("#voice-builtin-mix-bar b").first().click();
+  assert.equal(await page.locator("#voice-builtin-test-chain").isVisible(), false, "点击浮层外部自动收起");
+  await page.locator("#voice-builtin-more-tests > summary").click();
+  await page.locator("#voice-builtin-test-chain").click();
+  await page.locator("#voice-builtin-test-summary").waitFor();
+  assert.equal(await page.locator("#voice-builtin-more-tests").evaluate((el) => el.open), false, "连贯试跑完成后自动收起浮层，不遮挡下方结果");
   assert.deepEqual(mixOrder, ["voice-builtin-mix-vad", "voice-builtin-mix-asr", "voice-builtin-mix-jev", "voice-builtin-mix-llm", "voice-builtin-mix-tts"]);
   // 5d-1. 链路栏右上角“测试全部环节”（2026-11-08）：按当前选用逐个测，不通的环节在对应下拉框下方报错。
   // 此时只保存了大模型：判停为内置能量判停（无需测试）、Jev 关闭（跳过）、识别与合成未配置（报错）、大模型真实请求一次
@@ -1486,20 +1502,24 @@ try {
   delete state.builtin.local.models.find((item) => item.id === "onejev_1_6_9b").progress;
   state.builtin.local.laya_env = savedLayaEnv;
   state.builtin.local.laya_setup = { state: "idle" };
-  // 5e. n69：模型标签顺序——混搭栏 → 本机声音克隆（n209）→ 识别 → 大模型 → 合成 → 视觉理解 → Jev（高级）→ 本地模型 → 对话体验
+  // 5e. 2026-12-06 模型标签分区整理：总控台 → 云端与自建服务（识别 → 大模型 → 合成 → 视觉理解 → Jev）→ 本地模型与声音克隆（本地模型与音色 → 本机声音克隆）→ 对话体验
   const modelOrder = await page.locator("#voice-builtin-models-panel > .voice-group").evaluateAll((els) => els.map((el) => el.id));
   assert.deepEqual(modelOrder, [
-    "voice-group-managed-clone", "voice-group-builtin-model-asr", "voice-group-builtin-model-llm", "voice-group-builtin-model-tts", "voice-group-vision",
-    "voice-group-builtin-model-jev", "voice-group-local-models", "voice-group-experience",
+    "voice-group-builtin-model-asr", "voice-group-builtin-model-llm", "voice-group-builtin-model-tts", "voice-group-vision",
+    "voice-group-builtin-model-jev", "voice-group-local-models", "voice-group-managed-clone", "voice-group-experience",
   ]);
   const modelHeadings = await page.locator("#voice-builtin-models-panel > .voice-section-h").allInnerTexts();
-  assert.deepEqual(modelHeadings, ["云端与自建服务（密钥只存本机）", "本地模型（断网可用）", "对话体验"], "不再有“内置服务 · 本地模型与体验”这种混在一起的标题");
+  assert.deepEqual(
+    modelHeadings,
+    ["云端与自建服务（密钥只存本机）", "本地模型与声音克隆（断网 / 本机推理）", "对话体验"],
+    "模型标签三段小节标题齐全",
+  );
   assert.equal(await page.locator("#voice-panel-features #voice-group-vision").count(), 0, "视觉理解从扩展移到模型标签");
-  // 6. 本地模型与对话体验分开保存：保存体验时不带上本地模型未保存的改动
+  // 6. 本地模型与对话体验分开保存：首屏直接展示推荐包安装条与 4 张一键套用方案卡，单模型明细表在“高级”里
   await openGroup("local-models");
-  // n213 ⑤：默认只显示“推荐方案已装好 / 一键安装推荐方案”和每类的一行摘要，逐个模型的明细表在“高级”里
   assert.equal(await page.locator("#voice-local-recommended-status").isVisible(), true, "本地模型首屏有推荐方案状态");
-  assert.equal(await page.locator("#voice-local-summary li").count() >= 4, true, "首屏有每类的一行摘要");
+  assert.equal(await page.locator("#voice-scheme-cards").isVisible(), true, "本地模型首屏直接显示一键套用方案卡片");
+  assert.equal(await page.locator("#voice-local-summary").count(), 0, "不再重复渲染与顶部链路栏重叠的 5 行文字摘要");
   await openFold("voice-local-advanced");
   // Colab T4 专属联动默认收起，标题栏保留状态胶囊；点击展开 / 收起，接管中点顶部“去配置”会自动展开
   assert.equal(await page.locator("#voice-local-colab-bridge").evaluate((el) => el.open), false, "Colab T4 专属联动默认收起");
@@ -1713,9 +1733,12 @@ try {
   // 6f. n74：视觉理解可选本地视觉模型——云端地址与密钥栏隐藏，未下载给出去下载入口，保存只提交本地模型编号
   await openGroup("vision");
   assert.equal(await page.locator("#voice-vision-source").inputValue(), "cloud", "旧配置（无本地模型、未用对话模型）显示为云端");
+  assert.equal(await page.locator("#voice-vision-key-input").count(), 1, "云端视觉显示密钥输入框");
+  assert.equal(await page.locator("#voice-vision-url").count(), 1, "云端视觉显示地址输入框");
   await page.locator("#voice-vision-source").selectOption("local");
   assert.equal(await page.locator("#voice-vision-local-model").inputValue(), "qwen3_vl_4b", "切到本地时优先选已下载的模型");
-  assert.equal(await page.getByLabel("视觉模型密钥操作").count(), 0, "本地视觉不需要地址与密钥");
+  assert.equal(await page.locator("#voice-vision-key-input").count(), 0, "本地视觉不显示云端密钥输入框");
+  assert.equal(await page.locator("#voice-vision-url").count(), 0, "本地视觉不显示云端地址输入框");
   await page.locator("#voice-vision-local-model").selectOption("qwen3_vl_2b");
   await page.locator("#voice-vision-local-missing").filter({ hasText: "还没下载" }).waitFor();
   await page.locator("#voice-vision-local-model").selectOption("qwen3_vl_4b");
@@ -1997,6 +2020,22 @@ try {
   const switched = cloneCalls().filter((input) => input.action === "prepare").at(-1);
   assert.deepEqual(switched, { action: "prepare", engine: "gpt_sovits", switch_backend: "cuda" });
   assert.equal(cloneCalls().filter((input) => input.action === "prepare").length, preparesBefore + 1);
+  // 切换失败后也自动重新检测，更新后端标签并收起「改用显卡重新准备」入口
+  state.clonePrepareError = "试听生成失败";
+  await switchButton.click();
+  state.cloneDetect = {
+    ...state.cloneDetect,
+    candidates: state.cloneDetect.candidates.map((item) => (item.engine.startsWith("gpt_sovits") ? { ...item, backend: "cuda", reason: "已检测到可用的 NVIDIA 显卡，使用 CUDA 加速" } : item)),
+    gpt_sovits_variants: state.cloneDetect.gpt_sovits_variants.map((item) => ({ ...item, backend: "cuda", prepared: true, cuda_switch_available: false })),
+  };
+  const detectsBeforeFailedSwitch = state.cloneDetectCalls;
+  await confirmDialog("改用显卡重新准备");
+  await cloneSetup.getByText("试听生成失败").waitFor();
+  await page.waitForFunction(() => !document.querySelector("#voice-managed-clone-switch-cuda"));
+  assert.ok(state.cloneDetectCalls > detectsBeforeFailedSwitch, "切换失败后也重新检测硬件与后端状态");
+  const cudaOptions = await cloneSetup.locator("select option").allInnerTexts();
+  assert.ok(cudaOptions.some((text) => text.includes("GPT-SoVITS v2ProPlus（默认） · 显卡加速")), "重新检测后下拉标签更新为显卡加速");
+  state.clonePrepareError = null;
   // 普通「准备并试听」不带 switch_backend
   await cloneSetup.getByRole("button", { name: "准备并试听" }).click();
   await cloneSetup.getByLabel("本机合成试听").waitFor();
@@ -2619,7 +2658,7 @@ try {
   await page.waitForFunction(() => document.querySelector("#xiaozhi-usb-port-select")?.value === "/dev/cu.usbmodem14201");
   await page.waitForFunction(() => document.activeElement?.id === "xiaozhi-usb-port-select");
   const deviceOrder = await page.locator("#voice-devices-panel > .voice-group").evaluateAll((els) => els.map((el) => el.id));
-  assert.deepEqual(deviceOrder, ["voice-group-builtin-devices", "voice-group-wake-word", "voice-group-screen-preview", "voice-group-device-firmware", "voice-group-device-usb-provision"], "设备标签：已连接设备 → 唤醒词 → 副屏预览 → 固件升级 → USB 一键配网写地址");
+  assert.deepEqual(deviceOrder, ["voice-group-builtin-devices", "voice-group-screen-preview", "voice-group-wake-word", "voice-group-device-usb-provision", "voice-group-device-firmware"], "设备标签：已连接设备 → 副屏预览 → 唤醒词 → USB 一键配网写地址 → 固件升级（进阶）");
   await page.locator("#xiaozhi-usb-inspect").click();
   await page.locator("#xiaozhi-usb-card .xiaozhi-usb-board-chip").getByText("esp32s3").waitFor();
   await page.locator("#xiaozhi-usb-card").getByText("HomeNet").waitFor();
@@ -2839,8 +2878,10 @@ try {
   await packRows.nth(0).getByText(/已推送，等设备下载全屏画风/).waitFor();
   assert.equal(await packBox.locator('[data-quick-pack="aa:bb:cc:11:22:33"]').count(), 0, "等下载时不重复推送");
   await shot("voice-devices");
-  // 8d. n67 / n69：唤醒词卡在“设备”标签就地显示（原“唤醒词与音量”标签已并入）；n213：只管唤醒词，不再列设备、不再有全屏画风选项
+  // 8d. n67 / n69：唤醒词卡在“设备”标签默认收起，点开就地显示；n213：只管唤醒词，不再列设备、不再有全屏画风选项
   const wakeGroup = page.locator("#voice-group-wake-word");
+  assert.equal(await wakeGroup.locator("> .voice-group-h").getAttribute("aria-expanded"), "false", "唤醒词组默认收起，不霸占首屏");
+  await openGroup("wake-word");
   await wakeGroup.locator("#voice-wakeword-card").waitFor();
   assert.equal(await wakeGroup.locator(".wakeword-device, [data-quick-pack], #voice-wakeword-screen-pack").count(), 0, "唤醒词卡不再重复设备清单与全屏画风按钮");
   assert.equal(await wakeGroup.locator("#voice-wakeword-save").count(), 0, "保存与推送合成一个「应用到设备」");
@@ -2892,6 +2933,14 @@ try {
   await devToggle.click();
   const devPanel = page.locator('[id="voice-device-push-panel-aa:bb:cc:11:22:33"]');
   await devPanel.waitFor();
+  const [ctrlTop, pushTop, techOpen] = await page.evaluate(() => {
+    const ctrl = document.getElementById("voice-device-controls-aa:bb:cc:11:22:33")?.getBoundingClientRect().top ?? 0;
+    const push = document.getElementById("voice-device-push-panel-aa:bb:cc:11:22:33")?.getBoundingClientRect().top ?? 0;
+    const tech = document.getElementById("voice-device-tech-aa:bb:cc:11:22:33")?.open ?? true;
+    return [ctrl, push, tech];
+  });
+  assert.ok(ctrlTop < pushTop, `单台设备展开后在线快捷控制应排在低频推送面板上方：${ctrlTop} vs ${pushTop}`);
+  assert.equal(techOpen, false, "16 行底层硬件与协议详情默认收起");
   await devPanel.getByText("还没有导入固件").waitFor();
   const rowPushCount = calls.filter((c) => c.command === "voice_wakeword_manage").length;
   // 唤醒词卡有没保存的修改时，设备行的“推送自定义唤醒词”禁用并提示先保存（否则推的是上次保存的旧词）；改回去后恢复
@@ -2943,7 +2992,8 @@ try {
   await page.reload({ waitUntil: "domcontentloaded" });
   await page.locator("#voice-page-tab-devices[aria-selected=true]").waitFor();
   await page.locator("#voice-group-builtin-devices").waitFor();
-  // 8e2. 2026-12-05：设备标签里 USB 一键配网的排位——没有任何设备连过（含已撤销）时提到第二位并自动展开，连过后回到末尾收起
+  // 8e2. 2026-12-05 / 2026-12-06：设备标签里 USB 一键配网的排位——没有任何设备连过（含已撤销）时置顶排第一位并自动展开；
+  // 连过后重进标签移回固件升级之前，但不自动收起（避免 lazy 收起卸载 XiaozhiUsbProvisionCard 冲掉配网草稿与结果）
   {
     const usbFoldKey = "moss_ui_fold_voice-device-usb-provision";
     const usbHeader = page.locator("#voice-group-device-usb-provision > .voice-group-h");
@@ -2955,15 +3005,15 @@ try {
       await page.locator("#voice-page-tab-devices[aria-selected=true]").waitFor();
       await page.locator("#voice-group-builtin-devices").waitFor();
     };
-    const lastOrder = ["voice-group-builtin-devices", "voice-group-wake-word", "voice-group-screen-preview", "voice-group-device-firmware", "voice-group-device-usb-provision"];
-    const firstOrder = ["voice-group-builtin-devices", "voice-group-device-usb-provision", "voice-group-wake-word", "voice-group-screen-preview", "voice-group-device-firmware"];
+    const lastOrder = ["voice-group-builtin-devices", "voice-group-screen-preview", "voice-group-wake-word", "voice-group-device-usb-provision", "voice-group-device-firmware"];
+    const firstOrder = ["voice-group-device-usb-provision", "voice-group-builtin-devices", "voice-group-screen-preview", "voice-group-wake-word", "voice-group-device-firmware"];
     assert.equal((await page.locator("#voice-group-device-firmware .voice-group-title").innerText()).trim(), "固件升级（进阶）", "固件升级标题标明进阶");
 
-    // 没有任何设备：USB 组排第二并自动展开（不写入折叠偏好），空态按钮可再次展开并滚到它
+    // 没有任何设备：USB 组置顶排第一并自动展开（不写入折叠偏好），空态按钮可再次展开并滚到它
     state.builtin.devices = [];
     await reloadDevicesTab();
     await page.locator("#voice-builtin-devices").getByText("还没有设备连接过").waitFor();
-    assert.deepEqual(await deviceGroupIds(), firstOrder, "没有设备连过：USB 一键配网排第二，其余相对顺序不变");
+    assert.deepEqual(await deviceGroupIds(), firstOrder, "没有设备连过：USB 一键配网置顶第一，高频副屏预览在前，进阶固件升级垫底");
     assert.equal(await usbHeader.getAttribute("aria-expanded"), "true", "没有设备连过：USB 一键配网自动展开");
     await page.locator("#xiaozhi-usb-card").waitFor();
     assert.equal(await page.evaluate((key) => localStorage.getItem(key), usbFoldKey), null, "自动展开不写入折叠偏好");
@@ -2977,7 +3027,8 @@ try {
       const rect = document.getElementById("voice-group-device-usb-provision")?.getBoundingClientRect();
       return Boolean(rect) && rect.bottom > 0 && rect.top < window.innerHeight;
     });
-    // 配网中设备连上：排位锁定，不把正在用的卡片挪走；重新进入设备标签后才回到末尾并收起
+    // 配网中设备连上：排位锁定，不把正在用的卡片挪走；
+    // 重新进入设备标签后回到常规位置（固件升级之前），但不自动收起，防止 lazy 分组收起卸载卡片丢失 Wi-Fi 草稿、日志与写入结果
     await page.evaluate((key) => localStorage.removeItem(key), usbFoldKey);
     state.builtin.devices = structuredClone(devicesBackup);
     await page.locator("#voice-builtin-devices").getByText("立创实战派小智").waitFor({ timeout: 8000 });
@@ -2986,25 +3037,59 @@ try {
     assert.equal(await page.locator("#xiaozhi-usb-card").count(), 1, "配网卡片仍只有一份");
     await tab("服务").click();
     await tab("设备").click();
-    await page.waitForFunction(() => document.querySelector("#voice-devices-panel > .voice-group:last-child")?.id === "voice-group-device-usb-provision");
-    assert.deepEqual(await deviceGroupIds(), lastOrder, "重新进入设备标签后回到末尾");
-    await page.waitForFunction(() => document.querySelector("#voice-group-device-usb-provision > .voice-group-h")?.getAttribute("aria-expanded") === "false");
-    assert.equal(await usbHeader.getAttribute("aria-expanded"), "false", "重新进入设备标签后收起");
+    await page.waitForFunction(() => document.querySelector("#voice-devices-panel > .voice-group:first-child")?.id === "voice-group-builtin-devices");
+    assert.deepEqual(await deviceGroupIds(), lastOrder, "重新进入设备标签后按日常高频顺序排位，进阶固件升级垫底");
+    assert.equal(await usbHeader.getAttribute("aria-expanded"), "true", "重新进入设备标签后不被自动收起");
+    assert.equal(await page.locator("#xiaozhi-usb-card").count(), 1, "回到常规位置时已展开的配网卡片保持挂载");
 
-    // 只有一台已撤销设备也算连过：USB 组在末尾且收起
+    // 在设备标签内设备列表变空：不中途把配网组提上来
+    state.builtin.devices = [];
+    await page.locator("#voice-builtin-devices").getByText("还没有设备连接过").waitFor({ timeout: 8000 });
+    assert.deepEqual(await deviceGroupIds(), lastOrder, "停留在设备标签期间删空设备也不中途提上配网组");
+
+    // 只有一台已撤销设备也算连过：USB 组在常规位置且收起
     state.builtin.devices = [{ ...structuredClone(devicesBackup[0]), status: "revoked" }];
     await reloadDevicesTab();
     await page.locator("#voice-revoked-devices").waitFor();
-    assert.deepEqual(await deviceGroupIds(), lastOrder, "只有已撤销设备：保持 USB 一键配网在末尾");
+    assert.deepEqual(await deviceGroupIds(), lastOrder, "只有已撤销设备：保持常规排位");
     assert.equal(await usbHeader.getAttribute("aria-expanded"), "false", "只有已撤销设备：USB 一键配网收起");
     assert.equal(await page.locator("#xiaozhi-usb-card").count(), 0, "收起时懒挂载，不渲染配网卡片");
     assert.equal(await page.locator("#voice-devices-empty-usb-provision").count(), 0, "连过设备后空态不再有配网按钮");
 
-    // 有已允许设备：同样在末尾且收起；恢复现场
+    // 有已允许设备：同样在常规位置且收起；恢复现场
     state.builtin.devices = structuredClone(devicesBackup);
     await reloadDevicesTab();
-    assert.deepEqual(await deviceGroupIds(), lastOrder, "有设备连过：USB 一键配网在末尾");
+    assert.deepEqual(await deviceGroupIds(), lastOrder, "有设备连过：按日常高频顺序排位，固件升级垫底");
     assert.equal(await usbHeader.getAttribute("aria-expanded"), "false", "有设备连过：USB 一键配网收起");
+
+    // A7：页面刚重载、无在途推送提醒盯守（useAlerts 无 wake/firmware watch）且收起唤醒词与副屏预览组后，
+    // 只有 DevicePushPanel 会请求唤醒词与固件状态；切到别的标签期间面板仍挂载（hidden）但停止 5 秒轮询
+    for (const groupId of ["voice-group-wake-word", "voice-group-screen-preview"]) {
+      const header = page.locator(`#${groupId} > .voice-group-h`);
+      if ((await header.getAttribute("aria-expanded")) === "true") await header.click();
+    }
+    await devToggle.click();
+    await devPanel.waitFor();
+    await devPanel.getByText("还没有导入固件").waitFor();
+    await tab("服务").click();
+    await page.locator("#voice-page-tab-service[aria-selected=true]").waitFor();
+    assert.equal(await devPanel.count(), 1, "切换标签只隐藏面板，DevicePushPanel 仍挂载在 DOM 中");
+    const wakePollBeforeHiddenTab = calls.filter((c) => c.command === "voice_wakeword_status").length;
+    const fwPollBeforeHiddenTab = calls.filter((c) => c.command === "voice_firmware_status").length;
+    await page.waitForTimeout(5_600);
+    assert.equal(calls.filter((c) => c.command === "voice_wakeword_status").length, wakePollBeforeHiddenTab, "切到其他标签后 DevicePushPanel 不再轮询唤醒词状态");
+    assert.equal(calls.filter((c) => c.command === "voice_firmware_status").length, fwPollBeforeHiddenTab, "切到其他标签后 DevicePushPanel 不再轮询固件状态");
+    await tab("设备").click();
+    await page.locator("#voice-page-tab-devices[aria-selected=true]").waitFor();
+    for (let i = 0; i < 30; i += 1) {
+      const wNow = calls.filter((c) => c.command === "voice_wakeword_status").length;
+      const fNow = calls.filter((c) => c.command === "voice_firmware_status").length;
+      if (wNow > wakePollBeforeHiddenTab && fNow > fwPollBeforeHiddenTab) break;
+      await page.waitForTimeout(50);
+    }
+    assert.ok(calls.filter((c) => c.command === "voice_wakeword_status").length > wakePollBeforeHiddenTab, "切回设备标签后 DevicePushPanel 恢复重读");
+    assert.ok(calls.filter((c) => c.command === "voice_firmware_status").length > fwPollBeforeHiddenTab, "切回设备标签后 DevicePushPanel 恢复重读固件状态");
+    await devToggle.click();
   }
   // 8f. n165 一键套用方案卡片：未下载先提示、点一键使用触发下载进度并在下完后自动保存套用、测一下缓存一位小数实测值
   await tab("模型").click();
@@ -3140,6 +3225,39 @@ try {
   await page.locator("#voice-builtin-profile-new-tag-llm").waitFor();
   await page.locator("#voice-builtin-profile-cancel-new-llm").click();
 
+  // 点选固定地址厂商预设 → 展开高级 → 在地址框连续逐字输入：输入框留在高级原位不卸载重挂、焦点不丢、输入值完整、高亮回退自定义
+  if (await page.locator("#voice-builtin-advanced-llm").evaluate((el) => el.open)) {
+    await page.locator("#voice-builtin-advanced-llm > summary").click();
+    await page.waitForFunction(() => document.getElementById("voice-builtin-advanced-llm")?.open === false);
+  }
+  await page.locator("#voice-builtin-preset-llm-deepseek").click();
+  await page.locator("#voice-builtin-profile-new-tag-llm").waitFor();
+  assert.match(await page.locator("#voice-builtin-preset-llm-deepseek").getAttribute("class"), /is-active/);
+  assert.equal(await page.locator("#voice-builtin-advanced-llm").evaluate((el) => el.open), false);
+  await openFold("voice-builtin-advanced-llm");
+  const llmUrlInput = page.locator("#voice-builtin-model-url-llm");
+  assert.equal(
+    await llmUrlInput.evaluate((el) => Boolean(el.closest("#voice-builtin-advanced-llm"))),
+    true,
+    "选定厂商预设后地址框位于高级折叠内",
+  );
+  await llmUrlInput.selectText();
+  await page.keyboard.type("https://gw.example.test/v1");
+  assert.equal(
+    await page.evaluate(() => document.activeElement?.id),
+    "voice-builtin-model-url-llm",
+    "连续输入多字符期间地址框保持焦点不丢失",
+  );
+  assert.equal(
+    await llmUrlInput.evaluate((el) => Boolean(el.closest("#voice-builtin-advanced-llm"))),
+    true,
+    "地址偏离预设后输入框仍留在高级折叠原位，不跳到主区",
+  );
+  assert.equal(await llmUrlInput.inputValue(), "https://gw.example.test/v1", "连续按键输入的全部字符完整保留");
+  assert.match(await page.locator("#voice-builtin-preset-llm-custom").getAttribute("class"), /is-active/, "地址偏离后预设胶囊回退高亮自定义");
+  assert.doesNotMatch(await page.locator("#voice-builtin-preset-llm-deepseek").getAttribute("class"), /is-active/);
+  await page.locator("#voice-builtin-profile-cancel-new-llm").click();
+
   // 满 16 个供应商时：预设按钮禁用并提示“最多 16 个，先删一个”，顶部下拉隐藏“+ 新增云端供应商…”
   const savedTwoLlm = structuredClone(state.builtin.models.llm.profiles);
   state.builtin.models.llm.profiles = Array.from({ length: 16 }, (_, i) => ({
@@ -3168,12 +3286,22 @@ try {
   // 视觉理解多云端供应商：一键预设保存两家并在看图来源下拉框切换；点胶囊不标脏、预设一律新建
   await openGroup("vision");
   await page.locator("#voice-vision-source").selectOption("cloud");
+  await page.locator("#voice-vision-preset-custom").click();
+  assert.match(await page.locator("#voice-vision-preset-custom").getAttribute("class"), /is-active/, "点视觉「自定义」空地址也高亮");
+  await page.locator("#voice-vision-source").selectOption("local");
+  assert.equal(await page.locator('[data-testid="app-dialog"]').count(), 0, "空预设未填任何内容时切回本地来源不误弹丢弃确认");
+  await page.locator("#voice-vision-source").selectOption("cloud");
   await page.locator("#voice-vision-preset-bailian-vl").click();
+  assert.match(await page.locator("#voice-vision-preset-bailian-vl").getAttribute("class"), /is-active/, "点百炼视觉高亮预设胶囊");
   await page.locator("#voice-vision-key-input").fill("sk-vl-bailian");
   await page.locator("#voice-vision-save").click();
   await page.locator("#voice-group-vision [role=status]").filter({ hasText: "已保存视觉设置" }).waitFor();
+  await page.locator("#voice-vision-key-clear-toggle").click();
+  assert.match(await page.locator("#voice-vision-key-clear-toggle").innerText(), /保留原密钥/);
   await page.locator("#voice-vision-preset-ark-vl").click();
+  await confirmDialog("继续");
   await page.locator("#voice-vision-profile-new-tag").waitFor();
+  assert.equal(await page.locator("#voice-vision-key-clear-toggle").count(), 0, "切换新建预设后不残留清除密钥状态");
   await page.locator("#voice-vision-key-input").fill("sk-vl-ark");
   await page.locator("#voice-vision-save").click();
   await page.locator("#voice-group-vision [role=status]").filter({ hasText: "已保存视觉设置" }).waitFor();

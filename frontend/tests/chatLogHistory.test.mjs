@@ -3,6 +3,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   CHAT_LOG_RETENTION_OPTIONS,
+  RECENT_DELETED_CHAT_LOG_MAX,
   appendChatLogPage,
   buildChatLogJson,
   buildChatLogMarkdown,
@@ -11,10 +12,12 @@ import {
   chatLogStatsText,
   clearAllMessage,
   clearProcessTraceMessage,
+  filterDeletedChatLogPage,
   formatLocalDate,
   mergeChatLogHead,
   normalizeRetentionDays,
   planChatLogHeadRefresh,
+  rememberDeletedChatLogId,
   retentionAfterExportMessage,
   retentionCanExportFirst,
   retentionConfirmText,
@@ -236,4 +239,28 @@ test("文字与录音一起要删时，先导出只含文字这件事写明白�
   const textOnly = { count: 5, approx_bytes: 100, trace_days: 0, trace_bytes: 0 };
   assert.doesNotMatch(retentionDeleteMessage(textOnly, 30), /录音与过程记录不在导出/);
   assert.doesNotMatch(retentionAfterExportMessage(textOnly, 30), /录音/);
+});
+
+test("单条删除前在途的头部刷新或翻页响应不会把刚删掉的记录重新并回列表", () => {
+  const deleted = new Set();
+  rememberDeletedChatLogId(deleted, 40);
+  // 删除前发出的 refreshHead 带回了已删的 40 与新来的 41
+  const stalePage = { items: [row(41), row(40), row(39)], has_more: true, next_cursor: { at_ms: 39000, id: 39 } };
+  const cleaned = filterDeletedChatLogPage(stalePage, deleted);
+  assert.deepEqual(ids(cleaned.items), [41, 39]);
+
+  // 即使 items 尚未完成重渲染仍含 40，planChatLogHeadRefresh / mergeChatLogHead / appendChatLogPage 也会一并剔除
+  const mergedPlan = planChatLogHeadRefresh([row(40), row(39), row(10)], cleaned, deleted);
+  assert.equal(mergedPlan.replace, false);
+  assert.deepEqual(ids(mergedPlan.items), [41, 39, 10]);
+  assert.deepEqual(ids(mergeChatLogHead([row(40), row(39)], [row(41), row(40)], deleted)), [41, 39]);
+  assert.deepEqual(ids(appendChatLogPage([row(40), row(39)], [row(40), row(38)], deleted)), [39, 38]);
+
+  // 近期删除集合有固定容量上限，按插入先后淘汰最老项
+  for (let i = 1; i <= RECENT_DELETED_CHAT_LOG_MAX + 10; i += 1) {
+    rememberDeletedChatLogId(deleted, 1000 + i);
+  }
+  assert.equal(deleted.size, RECENT_DELETED_CHAT_LOG_MAX);
+  assert.equal(deleted.has(40), false);
+  assert.equal(deleted.has(1000 + RECENT_DELETED_CHAT_LOG_MAX + 10), true);
 });

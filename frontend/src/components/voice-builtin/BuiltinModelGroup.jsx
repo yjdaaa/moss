@@ -12,6 +12,7 @@ import {
   GPT_SOVITS_MODEL_OPTIONS,
   SECTIONS,
   VOICE_START_NEW_PROFILE_EVENT,
+  activeVendorPresetId,
   alibabaOpenaiTtsMismatch,
   applyDefaultTtsVoice,
   applyTtsVoiceChange,
@@ -1007,6 +1008,8 @@ function BuiltinModelGroup({ section, builtin }) {
       REMOTE_MODELS_CACHE.delete(currentCacheKey);
       const nextEntry = next.models?.[section];
       const nextPid = nextEntry?.active_id || "default";
+      lastPresetSnapshotRef.current = "";
+      setChosenPresetId("");
       setCreatingNew(false);
       setEditingId(nextPid);
       prevActiveIdRef.current = nextPid;
@@ -1541,10 +1544,10 @@ function BuiltinModelGroup({ section, builtin }) {
     >
       {localOn ? (
         <p className="voice-muted">
-          当前已在上方下拉框选用本地{current.label}（{sourceView.selectedLocalModel?.label || "本地模型"}）；这里的云端配置与密钥作为备用保留，随时可在上方下拉切回。
+          当前已在上方选用本地{current.label}（{sourceView.selectedLocalModel?.label || "本地模型"}）；这里的云端配置作为备用保留。
         </p>
       ) : section === "llm" ? (
-        <p className="voice-muted">选一个常用厂商、填好密钥，点「测试并使用」就能用。可以存多套（也支持本机 Ollama，密钥留空）；「只保存」不会换掉正在用的，也可以随时在最上方下拉框切换。</p>
+        <p className="voice-muted">选厂商、填密钥，点「测试并使用」即可；支持存多套备用（含本机 Ollama）。</p>
       ) : null}
       {(profiles.length > 0 || creatingNew) && (
         <div className="voice-profile-bar" id={n("profile-bar")} role="tablist" aria-label={`已保存的${current.label}供应商`}>
@@ -1588,19 +1591,25 @@ function BuiltinModelGroup({ section, builtin }) {
       )}
       <div className="voice-preset-row" id={n("vendor-presets")}>
         <span className="voice-preset-label">常用厂商：</span>
-        {(CLOUD_VENDOR_PRESETS[section] || []).map((preset) => (
-          <button
-            type="button"
-            key={preset.id}
-            className="voice-preset-chip"
-            disabled={sectionBusy || presetsDisabledAtLimit}
-            title={presetsDisabledAtLimit ? "最多 16 个，先删一个" : undefined}
-            onClick={() => void applyVendorPreset(preset)}
-            id={`${n("preset")}-${preset.id}`}
-          >
-            {preset.label}
-          </button>
-        ))}
+        {(() => {
+          const activePresetId = activeVendorPresetId(section, form, chosenPresetId);
+          return (CLOUD_VENDOR_PRESETS[section] || []).map((preset) => {
+            const isActive = activePresetId === preset.id;
+            return (
+              <button
+                type="button"
+                key={preset.id}
+                className={`voice-preset-chip${isActive ? " is-active" : ""}`}
+                disabled={sectionBusy || presetsDisabledAtLimit}
+                title={presetsDisabledAtLimit ? "最多 16 个，先删一个" : undefined}
+                onClick={() => void applyVendorPreset(preset)}
+                id={`${n("preset")}-${preset.id}`}
+              >
+                {preset.label}
+              </button>
+            );
+          });
+        })()}
         {presetsDisabledAtLimit && <span className="voice-muted">最多 16 个，先删一个</span>}
       </div>
       <div className="voice-form-grid">
@@ -1741,8 +1750,6 @@ function BuiltinModelGroup({ section, builtin }) {
             ? "仓库 scripts/voice-bridge/voices/ 已内置晓晓、云希等 4 套参考干声，运行同目录 indextts_server.py 即自动挂载，下拉即选。"
             : "将仓库 scripts/voice-bridge/voices/ 拷到服务端根目录，即可在上方下拉一键切换晓晓、云希等 4 套预置音色（自动带入原话）。"}
         </p>
-      ) : !dirty && !edge ? (
-        <p className="voice-muted">密钥留空时测试默认使用已保存的密钥。</p>
       ) : null}
       <SaveBar
         id={n("model-save")}

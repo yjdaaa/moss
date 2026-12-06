@@ -4,38 +4,61 @@ import { setVoiceGroupOpen } from "../VoiceLayout.jsx";
 
 export const USB_PROVISION_GROUP_ID = "device-usb-provision";
 
+export function createUsbPlacementState() {
+  return { promoted: false, wasActive: false, decided: false };
+}
+
 /**
- * 设备标签里「USB 一键配网写地址」排在哪（2026-12-05 用户确认）：还没有任何设备连过（含已撤销）时，
- * 新用户的第一步就是它，所以提到“已连接设备”之后并自动展开；有设备连过后回到末尾、收起。
+ * 纯排位状态机：只在进入设备标签（或进入时状态刚读回）那一次判定排位，
+ * 标签停留期间增删设备都不改排位，重进标签才按最新设备历史重新排位。
+ */
+export function nextUsbPlacementState(prev, { active, enabled, status }) {
+  if (!enabled) {
+    return { promoted: false, wasActive: Boolean(active), decided: false };
+  }
+  if (!active) {
+    return { promoted: prev.promoted, wasActive: false, decided: false };
+  }
+  const entering = !prev.wasActive;
+  const decided = entering ? false : prev.decided;
+  if (decided) {
+    return { promoted: prev.promoted, wasActive: true, decided: true };
+  }
+  const statusKnown = Boolean(status) && !status.error && Array.isArray(status.devices);
+  if (!statusKnown) {
+    return { promoted: entering ? false : prev.promoted, wasActive: true, decided: false };
+  }
+  return {
+    promoted: shouldPromoteUsbProvision(status),
+    wasActive: true,
+    decided: true,
+  };
+}
+
+/**
+ * 设备标签里「USB 一键配网写地址」排在哪（2026-12-06 优化上下顺序）：
+ * 还没有任何设备连过（含已撤销）时，新用户的第一步就是插线配网，置顶排在第一位并自动展开；
+ * 有设备连过后排在「唤醒词」之后、「固件升级（进阶）」之前，默认收起（但不自动收起已展开项，避免 lazy 卸载冲掉草稿、日志与写入结果）。
  *
- * 配网途中设备会连上、设备表随之变化，所以排位只在进入设备标签（或页面重新加载）时重新判定，
- * 之后锁住不动，不让正在填的配网卡片被挪走。自动展开 / 收起不写入折叠偏好。
- * 返回 true 表示当前应排第二位。
+ * 排位只在进入设备标签时判定一次，停留期间设备连上或被删空都不中途挪动卡片。
+ * 自动展开不写入折叠偏好。返回 true 表示当前应置顶排第一位。
  */
 export function useUsbProvisionPlacement({ active, enabled, status }) {
-  const promotedRef = useRef(false);
-  const wasActiveRef = useRef(false);
+  const stateRef = useRef(null);
+  if (!stateRef.current) stateRef.current = createUsbPlacementState();
   const autoOpenedRef = useRef(false);
-  const noHistory = shouldPromoteUsbProvision(status);
-  if (!enabled) {
-    promotedRef.current = false;
-  } else if (active && !wasActiveRef.current) {
-    promotedRef.current = noHistory;
-  } else if (active && noHistory) {
-    promotedRef.current = true;
-  }
-  wasActiveRef.current = Boolean(active);
-  const promoted = promotedRef.current;
+  stateRef.current = nextUsbPlacementState(stateRef.current, { active, enabled, status });
+  const promoted = stateRef.current.promoted;
   useEffect(() => {
-    if (promoted && !autoOpenedRef.current) {
-      const header = document.querySelector(`#voice-group-${USB_PROVISION_GROUP_ID} > .voice-group-h`);
-      if (header?.getAttribute("aria-expanded") !== "true") {
-        setVoiceGroupOpen(USB_PROVISION_GROUP_ID, true, { persist: false });
-        autoOpenedRef.current = true;
-      }
-    } else if (!promoted && autoOpenedRef.current) {
-      setVoiceGroupOpen(USB_PROVISION_GROUP_ID, false, { persist: false });
+    if (!promoted) {
       autoOpenedRef.current = false;
+      return;
+    }
+    if (autoOpenedRef.current) return;
+    autoOpenedRef.current = true;
+    const header = document.querySelector(`#voice-group-${USB_PROVISION_GROUP_ID} > .voice-group-h`);
+    if (header?.getAttribute("aria-expanded") !== "true") {
+      setVoiceGroupOpen(USB_PROVISION_GROUP_ID, true, { persist: false });
     }
   }, [promoted]);
   return promoted;

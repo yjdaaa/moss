@@ -65,3 +65,18 @@ test("收起“高级：标记问题”不丢正在写的问题草稿", () => {
   assert.match(block, /setIssueTools\(Boolean\(event\.currentTarget\.open\)\)/);
   assert.doesNotMatch(block, /setIssueDraftKey/, "收起时不清草稿");
 });
+
+test("单条删除提交后过滤在途刷新响应；refreshHead 被并发翻页顶掉时重置已见签名补跑一次", () => {
+  const delBody = fnBody("deleteTrace");
+  assert.match(delBody, /await voiceApi\.chatLogDelete\(item\.id\)/);
+  assert.match(delBody, /rememberDeletedChatLogId\(deletedIdsRef\.current,\s*item\.id\)/);
+  assert.match(delBody, /itemsRef\.current = itemsRef\.current\.filter/);
+
+  const headBody = fnBody("refreshHead");
+  assert.match(headBody, /filterDeletedChatLogPage\(rawPage,\s*deletedIdsRef\.current\)/);
+  assert.match(
+    headBody,
+    /if \(!appliedQueryRef\.current\) \{\s*seenSignatureRef\.current = null;\s*setHeadRetry\(\(n\) => n \+ 1\);\s*\}/,
+  );
+  assert.match(source, /\[liveSignature,\s*surfaceVisible,\s*headRetry\]/);
+});

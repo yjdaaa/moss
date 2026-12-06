@@ -384,312 +384,319 @@ export function BuiltinDevicesPanel({ builtin }) {
             </span>
           </td>
         </tr>
-        {pushOpen === device.device_id && device.status === "allowed" && (
+        {(expanded === device.device_id || (pushOpen === device.device_id && device.status === "allowed")) && (
           <tr>
             <td colSpan={5}>
-              <DevicePushPanel device={device} />
-            </td>
-          </tr>
-        )}
-        {expanded === device.device_id && (
-          <tr>
-            <td colSpan={5}>
-              {device.status === "allowed" && hasAnyControl && (
-                <div className="voice-device-controls" id={`voice-device-controls-${device.device_id}`}>
-                  <div className="voice-device-controls-head">
-                    <span className="voice-actions">
-                      <b>小智硬件在线快捷控制</b>
-                      {controls.screenResolution && (
-                        <span className="ob-pill ob-pill--info voice-tag mono">
-                          {controls.screenResolution}
-                          {controls.screenMonochrome === true ? " OLED" : " 彩屏"}
-                        </span>
-                      )}
-                    </span>
-                    <span className="voice-muted">
-                      {online
-                        ? "调节后自动记忆偏好（静音 0% / 息屏 0% / 按键模式在设备断电重连后自动恢复）"
-                        : "设备离线（上线后可即时调节音量、亮度、深浅色主题、按键抗噪模式与投送雕刻预览）"}
-                    </span>
-                  </div>
-                  <div className="voice-device-controls-grid">
-                    {controls.showVolume && (
-                      <div className="voice-device-control-item">
-                        <span className="voice-device-control-label">
-                          <span>扬声器音量</span>
-                          <b className="mono">{volVal}%</b>
-                        </span>
-                        <div className="voice-actions">
-                          <input
-                            type="range"
-                            min="0"
-                            max="100"
-                            step="5"
-                            value={volVal}
-                            disabled={deviceBusy || !online || !controls.canVolume}
-                            onChange={(e) =>
-                              setControlDrafts((prev) => ({
-                                ...prev,
-                                [device.device_id]: { ...(prev[device.device_id] || {}), volume: Number(e.target.value) },
-                              }))
-                            }
-                            onPointerUp={(e) => {
-                              const nextVol = Number(e.currentTarget.value);
-                              if (!deviceBusy && online && controls.canVolume && (knownVol === null || nextVol !== knownVol)) {
-                                void sendDeviceControl(device, "set_volume", { volume: nextVol }, `音量已设为 ${nextVol}%`);
-                              }
-                            }}
-                            aria-label="设备音量"
-                          />
-                          <button
-                            type="button"
-                            className="btn btn-ghost"
-                            disabled={deviceBusy || !online || !controls.canVolume || (knownVol !== null && volVal === knownVol)}
-                            onClick={() => sendDeviceControl(device, "set_volume", { volume: volVal }, `音量已设为 ${volVal}%`)}
-                          >
-                            应用
-                          </button>
-                          <button
-                            type="button"
-                            className="btn btn-ghost"
-                            disabled={deviceBusy || !online || !controls.canVolume}
-                            onClick={() => {
-                              setControlDrafts((prev) => ({
-                                ...prev,
-                                [device.device_id]: { ...(prev[device.device_id] || {}), volume: 0 },
-                              }));
-                              sendDeviceControl(device, "set_volume", { volume: 0 }, "已静音（0%，设备重启后 MOSS 会自动恢复静音）");
-                            }}
-                          >
-                            静音
-                          </button>
-                        </div>
-                      </div>
-                    )}
-                    {controls.showBrightness && (
-                      <div className="voice-device-control-item">
-                        <span className="voice-device-control-label">
-                          <span>屏幕亮度</span>
-                          <b className="mono">{briVal}%</b>
-                        </span>
-                        <div className="voice-actions">
-                          <input
-                            type="range"
-                            min="0"
-                            max="100"
-                            step="5"
-                            value={briVal}
-                            disabled={deviceBusy || !online || !controls.canBrightness}
-                            onChange={(e) =>
-                              setControlDrafts((prev) => ({
-                                ...prev,
-                                [device.device_id]: { ...(prev[device.device_id] || {}), brightness: Number(e.target.value) },
-                              }))
-                            }
-                            onPointerUp={(e) => {
-                              const nextBri = Number(e.currentTarget.value);
-                              if (!deviceBusy && online && controls.canBrightness && (knownBri === null || nextBri !== knownBri)) {
-                                void sendDeviceControl(device, "set_brightness", { brightness: nextBri }, `屏幕亮度已设为 ${nextBri}%`);
-                              }
-                            }}
-                            aria-label="设备屏幕亮度"
-                          />
-                          <button
-                            type="button"
-                            className="btn btn-ghost"
-                            disabled={deviceBusy || !online || !controls.canBrightness || (knownBri !== null && briVal === knownBri)}
-                            onClick={() => sendDeviceControl(device, "set_brightness", { brightness: briVal }, `屏幕亮度已设为 ${briVal}%`)}
-                          >
-                            应用
-                          </button>
-                        </div>
-                      </div>
-                    )}
-                    {(controls.showTheme || controls.showPreview) && (
-                      <div className="voice-device-control-item">
-                        <span className="voice-device-control-label">
-                          <span>
-                            {controls.showTheme && controls.showPreview
-                              ? "屏幕主题与激光预览投屏"
-                              : controls.showTheme
-                                ? "屏幕主题"
-                                : "激光预览投屏"}
+              <div className="voice-device-drawer">
+                {expanded === device.device_id && device.status === "allowed" && hasAnyControl && (
+                  <div className="voice-device-controls" id={`voice-device-controls-${device.device_id}`}>
+                    <div className="voice-device-controls-head">
+                      <span className="voice-actions">
+                        <b>小智硬件在线快捷控制</b>
+                        {controls.screenResolution && (
+                          <span className="ob-pill ob-pill--info voice-tag mono">
+                            {controls.screenResolution}
+                            {controls.screenMonochrome === true ? " OLED" : " 彩屏"}
                           </span>
-                        </span>
-                        <div className="voice-actions">
-                          {controls.showTheme && (
-                            <>
-                              <button
-                                type="button"
-                                className={`btn btn-ghost${controls.theme === "dark" ? " is-active" : ""}`}
-                                disabled={deviceBusy || !online || !controls.canTheme}
-                                onClick={() => sendDeviceControl(device, "set_theme", { theme: "dark" }, "已切换为深色主题")}
-                              >
-                                深色屏
-                              </button>
-                              <button
-                                type="button"
-                                className={`btn btn-ghost${controls.theme === "light" ? " is-active" : ""}`}
-                                disabled={deviceBusy || !online || !controls.canTheme}
-                                onClick={() => sendDeviceControl(device, "set_theme", { theme: "light" }, "已切换为浅色主题")}
-                              >
-                                浅色屏
-                              </button>
-                            </>
-                          )}
-                          {controls.showPreview && (
+                        )}
+                      </span>
+                      <span className="voice-muted">
+                        {online
+                          ? "调节后自动记忆偏好（静音 0% / 息屏 0% / 按键模式在设备断电重连后自动恢复）"
+                          : "设备离线（上线后可即时调节音量、亮度、深浅色主题、按键抗噪模式与投送雕刻预览）"}
+                      </span>
+                    </div>
+                    <div className="voice-device-controls-grid">
+                      {controls.showVolume && (
+                        <div className="voice-device-control-item">
+                          <span className="voice-device-control-label">
+                            <span>扬声器音量</span>
+                            <b className="mono">{volVal}%</b>
+                          </span>
+                          <div className="voice-actions">
+                            <input
+                              type="range"
+                              min="0"
+                              max="100"
+                              step="5"
+                              value={volVal}
+                              disabled={deviceBusy || !online || !controls.canVolume}
+                              onChange={(e) =>
+                                setControlDrafts((prev) => ({
+                                  ...prev,
+                                  [device.device_id]: { ...(prev[device.device_id] || {}), volume: Number(e.target.value) },
+                                }))
+                              }
+                              onPointerUp={(e) => {
+                                const nextVol = Number(e.currentTarget.value);
+                                if (!deviceBusy && online && controls.canVolume && (knownVol === null || nextVol !== knownVol)) {
+                                  void sendDeviceControl(device, "set_volume", { volume: nextVol }, `音量已设为 ${nextVol}%`);
+                                }
+                              }}
+                              aria-label="设备音量"
+                            />
                             <button
                               type="button"
-                              className="btn btn-primary"
-                              disabled={deviceBusy || !online}
-                              title={
-                                controls.screenMonochrome === true
-                                  ? "已识别为单色 OLED 官方固件：将把最新雕刻预览的材料、尺寸、功率与速度作为滚动文字预览卡投送到 OLED 屏"
-                                  : controls.canPreviewImage
-                                    ? "已识别为彩屏：将把最近生成的激光雕刻预览缩略图推送到小智屏幕上显示"
-                                    : "彩屏推送 PNG 缩略图，普通单色 OLED 自动适配推送滚动参数预览卡（无需改官方固件）"
+                              className="btn btn-ghost"
+                              disabled={deviceBusy || !online || !controls.canVolume || (knownVol !== null && volVal === knownVol)}
+                              onClick={() => sendDeviceControl(device, "set_volume", { volume: volVal }, `音量已设为 ${volVal}%`)}
+                            >
+                              应用
+                            </button>
+                            <button
+                              type="button"
+                              className="btn btn-ghost"
+                              disabled={deviceBusy || !online || !controls.canVolume}
+                              onClick={() => {
+                                setControlDrafts((prev) => ({
+                                  ...prev,
+                                  [device.device_id]: { ...(prev[device.device_id] || {}), volume: 0 },
+                                }));
+                                sendDeviceControl(device, "set_volume", { volume: 0 }, "已静音（0%，设备重启后 MOSS 会自动恢复静音）");
+                              }}
+                            >
+                              静音
+                            </button>
+                          </div>
+                        </div>
+                      )}
+                      {controls.showBrightness && (
+                        <div className="voice-device-control-item">
+                          <span className="voice-device-control-label">
+                            <span>屏幕亮度</span>
+                            <b className="mono">{briVal}%</b>
+                          </span>
+                          <div className="voice-actions">
+                            <input
+                              type="range"
+                              min="0"
+                              max="100"
+                              step="5"
+                              value={briVal}
+                              disabled={deviceBusy || !online || !controls.canBrightness}
+                              onChange={(e) =>
+                                setControlDrafts((prev) => ({
+                                  ...prev,
+                                  [device.device_id]: { ...(prev[device.device_id] || {}), brightness: Number(e.target.value) },
+                                }))
                               }
+                              onPointerUp={(e) => {
+                                const nextBri = Number(e.currentTarget.value);
+                                if (!deviceBusy && online && controls.canBrightness && (knownBri === null || nextBri !== knownBri)) {
+                                  void sendDeviceControl(device, "set_brightness", { brightness: nextBri }, `屏幕亮度已设为 ${nextBri}%`);
+                                }
+                              }}
+                              aria-label="设备屏幕亮度"
+                            />
+                            <button
+                              type="button"
+                              className="btn btn-ghost"
+                              disabled={deviceBusy || !online || !controls.canBrightness || (knownBri !== null && briVal === knownBri)}
+                              onClick={() => sendDeviceControl(device, "set_brightness", { brightness: briVal }, `屏幕亮度已设为 ${briVal}%`)}
+                            >
+                              应用
+                            </button>
+                          </div>
+                        </div>
+                      )}
+                      {(controls.showTheme || controls.showPreview) && (
+                        <div className="voice-device-control-item">
+                          <span className="voice-device-control-label">
+                            <span>
+                              {controls.showTheme && controls.showPreview
+                                ? "屏幕主题与激光预览投屏"
+                                : controls.showTheme
+                                  ? "屏幕主题"
+                                  : "激光预览投屏"}
+                            </span>
+                          </span>
+                          <div className="voice-actions">
+                            {controls.showTheme && (
+                              <>
+                                <button
+                                  type="button"
+                                  className={`btn btn-ghost${controls.theme === "dark" ? " is-active" : ""}`}
+                                  disabled={deviceBusy || !online || !controls.canTheme}
+                                  onClick={() => sendDeviceControl(device, "set_theme", { theme: "dark" }, "已切换为深色主题")}
+                                >
+                                  深色屏
+                                </button>
+                                <button
+                                  type="button"
+                                  className={`btn btn-ghost${controls.theme === "light" ? " is-active" : ""}`}
+                                  disabled={deviceBusy || !online || !controls.canTheme}
+                                  onClick={() => sendDeviceControl(device, "set_theme", { theme: "light" }, "已切换为浅色主题")}
+                                >
+                                  浅色屏
+                                </button>
+                              </>
+                            )}
+                            {controls.showPreview && (
+                              <button
+                                type="button"
+                                className="btn btn-primary"
+                                disabled={deviceBusy || !online}
+                                title={
+                                  controls.screenMonochrome === true
+                                    ? "已识别为单色 OLED 官方固件：将把最新雕刻预览的材料、尺寸、功率与速度作为滚动文字预览卡投送到 OLED 屏"
+                                    : controls.canPreviewImage
+                                      ? "已识别为彩屏：将把最近生成的激光雕刻预览缩略图推送到小智屏幕上显示"
+                                      : "彩屏推送 PNG 缩略图，普通单色 OLED 自动适配推送滚动参数预览卡（无需改官方固件）"
+                                }
+                                onClick={() =>
+                                  sendDeviceControl(
+                                    device,
+                                    "push_preview",
+                                    undefined,
+                                    (res) => formatPreviewDeliveryNotice(res?.delivery, controls),
+                                  )
+                                }
+                              >
+                                {controls.screenMonochrome === true ? "投送预览参数卡" : "投送雕刻预览"}
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      )}
+                      {controls.showPressToTalk && (
+                        <div className="voice-device-control-item">
+                          <span className="voice-device-control-label">
+                            <span>按键拾音模式（排风抗噪）</span>
+                            <span className="voice-muted mono">
+                              {controls.talkMode === "press_to_talk" ? "长按说话" : "单击唤醒"}
+                            </span>
+                          </span>
+                          <div className="voice-actions">
+                            <button
+                              type="button"
+                              className={`btn btn-ghost${controls.talkMode === "click_to_talk" ? " is-active" : ""}`}
+                              disabled={deviceBusy || !online || !controls.canPressToTalk}
+                              title="安静环境推荐：短按 BOOT 键或说唤醒词即可连续对话"
                               onClick={() =>
                                 sendDeviceControl(
                                   device,
-                                  "push_preview",
-                                  undefined,
-                                  (res) => formatPreviewDeliveryNotice(res?.delivery, controls),
+                                  "set_talk_mode",
+                                  { mode: "click_to_talk" },
+                                  "已切换为「单击唤醒」模式（已同步写入设备闪存与上位机记忆）",
                                 )
                               }
                             >
-                              {controls.screenMonochrome === true ? "投送预览参数卡" : "投送雕刻预览"}
+                              单击唤醒
                             </button>
-                          )}
+                            <button
+                              type="button"
+                              className={`btn btn-ghost${controls.talkMode === "press_to_talk" ? " is-active" : ""}`}
+                              disabled={deviceBusy || !online || !controls.canPressToTalk}
+                              title="激光雕刻排风/气泵轰鸣时推荐：按住 BOOT 键说话、松手立即判停，彻底隔绝环境噪音误触发"
+                              onClick={() =>
+                                sendDeviceControl(
+                                  device,
+                                  "set_talk_mode",
+                                  { mode: "press_to_talk" },
+                                  "已切换为「长按说话（抗噪）」模式：按住设备按键说话，松手即停",
+                                )
+                              }
+                            >
+                              长按说话（抗噪）
+                            </button>
+                          </div>
                         </div>
-                      </div>
-                    )}
-                    {controls.showPressToTalk && (
-                      <div className="voice-device-control-item">
-                        <span className="voice-device-control-label">
-                          <span>按键拾音模式（排风抗噪）</span>
-                          <span className="voice-muted mono">
-                            {controls.talkMode === "press_to_talk" ? "长按说话" : "单击唤醒"}
-                          </span>
-                        </span>
-                        <div className="voice-actions">
-                          <button
-                            type="button"
-                            className={`btn btn-ghost${controls.talkMode === "click_to_talk" ? " is-active" : ""}`}
-                            disabled={deviceBusy || !online || !controls.canPressToTalk}
-                            title="安静环境推荐：短按 BOOT 键或说唤醒词即可连续对话"
-                            onClick={() =>
-                              sendDeviceControl(
-                                device,
-                                "set_talk_mode",
-                                { mode: "click_to_talk" },
-                                "已切换为「单击唤醒」模式（已同步写入设备闪存与上位机记忆）",
-                              )
-                            }
-                          >
-                            单击唤醒
-                          </button>
-                          <button
-                            type="button"
-                            className={`btn btn-ghost${controls.talkMode === "press_to_talk" ? " is-active" : ""}`}
-                            disabled={deviceBusy || !online || !controls.canPressToTalk}
-                            title="激光雕刻排风/气泵轰鸣时推荐：按住 BOOT 键说话、松手立即判停，彻底隔绝环境噪音误触发"
-                            onClick={() =>
-                              sendDeviceControl(
-                                device,
-                                "set_talk_mode",
-                                { mode: "press_to_talk" },
-                                "已切换为「长按说话（抗噪）」模式：按住设备按键说话，松手即停",
-                              )
-                            }
-                          >
-                            长按说话（抗噪）
-                          </button>
-                        </div>
-                      </div>
+                      )}
+                    </div>
+                    {controlNotice[device.device_id] && (
+                      <div className="voice-ok" style={{ marginTop: 6 }}>{controlNotice[device.device_id]}</div>
                     )}
                   </div>
-                  {controlNotice[device.device_id] && (
-                    <div className="voice-ok" style={{ marginTop: 6 }}>{controlNotice[device.device_id]}</div>
-                  )}
-                </div>
-              )}
-              {debugInject.showDeviceInput(device, online) && (
-                <div className="voice-device-controls" id={`voice-device-inject-${device.device_id}`}>
-                  <div className="voice-device-controls-head">
-                    <b>发送测试文字（模拟联调）</b>
-                    <span className="voice-muted">跳过麦克风与识别，走完整后半段链路；自动带模拟标记并拒绝物理动作</span>
-                  </div>
-                  <div className="voice-actions" style={{ marginTop: 6 }}>
-                    <input
-                      type="text"
-                      className="text-input"
-                      id={`voice-device-inject-input-${device.device_id}`}
-                      maxLength={500}
-                      placeholder="输入要注入小智的话（例如：激光机现在什么状态）"
-                      value={injectDrafts[device.device_id] || ""}
-                      disabled={deviceBusy}
-                      onChange={(e) =>
-                        setInjectDrafts((prev) => ({ ...prev, [device.device_id]: e.target.value }))
-                      }
-                      onKeyDown={(e) => {
-                        if (e.key === "Enter" && String(injectDrafts[device.device_id] || "").trim()) {
-                          void sendDebugInjectText(device);
-                        }
-                      }}
-                      style={{ flex: 1, minWidth: 220 }}
-                    />
-                    <button
-                      type="button"
-                      className="btn btn-primary"
-                      id={`voice-device-inject-send-${device.device_id}`}
-                      disabled={deviceBusy || !String(injectDrafts[device.device_id] || "").trim()}
-                      onClick={() => void sendDebugInjectText(device)}
-                    >
-                      发送测试文字
-                    </button>
-                  </div>
-                  {injectNotice[device.device_id] && (
-                    <div className="voice-ok" style={{ marginTop: 6 }}>{injectNotice[device.device_id]}</div>
-                  )}
-                </div>
-              )}
-              <p className="voice-muted">
-                版本与芯片来自开机上报，音频参数来自握手，「刷新信息」仅更新实时状态；设备端自带的回声消除不会在这里显示。
-              </p>
-              <table className="voice-table">
-                <tbody>
-                  {details.rows.map(([label, value]) => (
-                    <tr key={label}>
-                      <th scope="row">{label}</th>
-                      <td className="mono">{value}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-              <span className="voice-actions">
-                <button
-                  type="button"
-                  className="btn btn-ghost"
-                  disabled={deviceBusy || !online}
-                  onClick={() => refreshDeviceInfo(device)}
-                  title="让设备重新上报实时状态（音量、屏幕、电池、网络）"
-                >
-                  刷新信息
-                </button>
-                <button
-                  type="button"
-                  className="btn btn-ghost"
-                  disabled={deviceBusy || !online}
-                  onClick={() => rebootDevice(device)}
-                  title="重启设备，让它重新上报固件版本"
-                >
-                  重启设备
-                </button>
-                {infoNotice[device.device_id] && (
-                  <span className="voice-ok">{infoNotice[device.device_id]}</span>
                 )}
-              </span>
+                {pushOpen === device.device_id && device.status === "allowed" && (
+                  <DevicePushPanel device={device} />
+                )}
+                {expanded === device.device_id && debugInject.showDeviceInput(device, online) && (
+                  <div className="voice-device-controls" id={`voice-device-inject-${device.device_id}`}>
+                    <div className="voice-device-controls-head">
+                      <b>发送测试文字（模拟联调）</b>
+                      <span className="voice-muted">跳过麦克风与识别，走完整后半段链路；自动带模拟标记并拒绝物理动作</span>
+                    </div>
+                    <div className="voice-actions" style={{ marginTop: 6 }}>
+                      <input
+                        type="text"
+                        className="text-input"
+                        id={`voice-device-inject-input-${device.device_id}`}
+                        maxLength={500}
+                        placeholder="输入要注入小智的话（例如：激光机现在什么状态）"
+                        value={injectDrafts[device.device_id] || ""}
+                        disabled={deviceBusy}
+                        onChange={(e) =>
+                          setInjectDrafts((prev) => ({ ...prev, [device.device_id]: e.target.value }))
+                        }
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter" && String(injectDrafts[device.device_id] || "").trim()) {
+                            void sendDebugInjectText(device);
+                          }
+                        }}
+                        style={{ flex: 1, minWidth: 220 }}
+                      />
+                      <button
+                        type="button"
+                        className="btn btn-primary"
+                        id={`voice-device-inject-send-${device.device_id}`}
+                        disabled={deviceBusy || !String(injectDrafts[device.device_id] || "").trim()}
+                        onClick={() => void sendDebugInjectText(device)}
+                      >
+                        发送测试文字
+                      </button>
+                    </div>
+                    {injectNotice[device.device_id] && (
+                      <div className="voice-ok" style={{ marginTop: 6 }}>{injectNotice[device.device_id]}</div>
+                    )}
+                  </div>
+                )}
+                {expanded === device.device_id && (
+                  <div className="voice-device-maint">
+                    <div className="voice-device-maint-bar">
+                      <span className="voice-actions">
+                        <button
+                          type="button"
+                          className="btn btn-ghost"
+                          disabled={deviceBusy || !online}
+                          onClick={() => refreshDeviceInfo(device)}
+                          title="让设备重新上报实时状态（音量、屏幕、电池、网络）"
+                        >
+                          刷新信息
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-ghost"
+                          disabled={deviceBusy || !online}
+                          onClick={() => rebootDevice(device)}
+                          title="重启设备，让它重新上报固件版本"
+                        >
+                          重启设备
+                        </button>
+                        {infoNotice[device.device_id] && (
+                          <span className="voice-ok">{infoNotice[device.device_id]}</span>
+                        )}
+                      </span>
+                      <details className="fill-options voice-device-tech-fold" id={`voice-device-tech-${device.device_id}`}>
+                        <summary>硬件与协议详情（芯片、内存、音频握手、MAC）</summary>
+                        <p className="voice-muted" style={{ margin: "6px 0 8px" }}>
+                          版本与芯片来自开机上报，音频参数来自握手，「刷新信息」仅更新实时状态；设备端自带的回声消除不会在这里显示。
+                        </p>
+                        <table className="voice-table">
+                          <tbody>
+                            {details.rows.map(([label, value]) => (
+                              <tr key={label}>
+                                <th scope="row">{label}</th>
+                                <td className="mono">{value}</td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </details>
+                    </div>
+                  </div>
+                )}
+              </div>
             </td>
           </tr>
         )}

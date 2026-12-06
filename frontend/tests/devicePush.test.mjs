@@ -88,3 +88,56 @@ test("唤醒词卡有未保存修改时广播草稿待保存，设备行据此�
   }
   assert.match(WAKE_DRAFT_PENDING_HINT, /先保存唤醒词再推送/);
 });
+
+test("USB 配网排位只在进入标签时判定，且设备推送面板切离可见表面时停止轮询", async () => {
+  const { createServer } = await import("vite");
+  const server = await createServer({
+    root: new URL("../", import.meta.url).pathname,
+    logLevel: "silent",
+    server: { middlewareMode: true, hmr: false, watch: null },
+  });
+  try {
+    const { createUsbPlacementState, nextUsbPlacementState } = await server.ssrLoadModule(
+      "/src/components/voice-builtin/useUsbProvisionPlacement.js",
+    );
+    const { shouldPollDevicePush } = await server.ssrLoadModule(
+      "/src/components/voice-builtin/DevicePushPanel.jsx",
+    );
+
+    let state = createUsbPlacementState();
+    // 刚进入标签时状态尚未读回：先按不提升等待，读到空设备表后锁定在第二位
+    state = nextUsbPlacementState(state, { active: true, enabled: true, status: null });
+    assert.equal(state.promoted, false);
+    assert.equal(state.decided, false);
+    state = nextUsbPlacementState(state, { active: true, enabled: true, status: { devices: [] } });
+    assert.equal(state.promoted, true);
+    assert.equal(state.decided, true);
+
+    // 配网途中设备连上：保持排位不变
+    state = nextUsbPlacementState(state, { active: true, enabled: true, status: { devices: [{ device_id: "d1" }] } });
+    assert.equal(state.promoted, true);
+
+    // 切走再重新进入设备标签：按已有设备回到末尾
+    state = nextUsbPlacementState(state, { active: false, enabled: true, status: { devices: [{ device_id: "d1" }] } });
+    state = nextUsbPlacementState(state, { active: true, enabled: true, status: { devices: [{ device_id: "d1" }] } });
+    assert.equal(state.promoted, false);
+
+    // 在设备标签内把设备删到空：不中途把配网组提上来
+    state = nextUsbPlacementState(state, { active: true, enabled: true, status: { devices: [] } });
+    assert.equal(state.promoted, false, "标签内删空设备不中途重排");
+
+    // 再次切标签重进才提到第二位
+    state = nextUsbPlacementState(state, { active: false, enabled: true, status: { devices: [] } });
+    state = nextUsbPlacementState(state, { active: true, enabled: true, status: { devices: [] } });
+    assert.equal(state.promoted, true);
+
+    // DevicePushPanel 轮询必须同时满足 surfaceVisible、文档可见、未在确认/请求中
+    assert.equal(shouldPollDevicePush({ surfaceVisible: true, hidden: false, busy: false, inFlight: false }), true);
+    assert.equal(shouldPollDevicePush({ surfaceVisible: false, hidden: false, busy: false, inFlight: false }), false);
+    assert.equal(shouldPollDevicePush({ surfaceVisible: true, hidden: true, busy: false, inFlight: false }), false);
+    assert.equal(shouldPollDevicePush({ surfaceVisible: true, hidden: false, busy: true, inFlight: false }), false);
+    assert.equal(shouldPollDevicePush({ surfaceVisible: true, hidden: false, busy: false, inFlight: true }), false);
+  } finally {
+    await server.close();
+  }
+});

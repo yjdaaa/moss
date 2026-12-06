@@ -7,6 +7,8 @@ import {
   PUSH_WATCH_MAX_MS,
   RESTART_GRACE_MS,
   SEVERITY,
+  STATUS_RETRY_BASE_MS,
+  STATUS_RETRY_MAX_MS,
   TARGETS,
   UNEXPECTED_STOP_GRACE_MS,
   alertJobsFromViews,
@@ -14,16 +16,20 @@ import {
   approvalCountFromSig,
   approvalIdsFromSig,
   armFadeTimers,
+  builtinStatusNextDelay,
   classifyWorkflowOutcome,
+  createAlertPollLoop,
   detectAlerts,
   detectLowDisk,
   dismissAlert,
+  emptyBuiltinStatusPoll,
   emptyMemory,
   emptyStack,
   expireAlerts,
   firmwarePushState,
   hasBusyPreparation,
   hasOpenPushes,
+  isUsableBuiltinStatus,
   nextExpiry,
   pauseFadeTimers,
   notifyBody,
@@ -31,12 +37,17 @@ import {
   pendingJobLookups,
   planNotifications,
   readDesktopNotify,
+  recordBuiltinStatusAttempt,
+  recordBuiltinStatusOutcome,
+  shouldFetchBuiltinStatus,
   shouldPollWhileHidden,
+  syncBuiltinStatusLifecycle,
   visibleAlerts,
   voiceRunFromSystemInfo,
   windowInFront,
   writeDesktopNotify,
 } from "../src/alertsState.js";
+import { createNotifier } from "../src/alertNotifier.js";
 import { jobView } from "../src/jobProgressState.js";
 
 const T0 = 1_000_000;
@@ -987,4 +998,178 @@ test("shouldPollWhileHidden needs a hidden window, the desktop-notify toggle on,
   assert.equal(shouldPollWhileHidden({ hidden: true, notifyEnabled: true, notifierKind: "noop" }), false);
   assert.equal(shouldPollWhileHidden({ hidden: true, notifyEnabled: true }), false);
   assert.equal(shouldPollWhileHidden({ hidden: false, notifyEnabled: true, notifierKind: "tauri" }), false);
+});
+
+// ---------------------------------------------------------------------------
+// 第二轮审查修复：轮询调度、通知降级、固件取消回滚与语音状态退避
+// ---------------------------------------------------------------------------
+
+test("pollLoop: visibility change while running sets rerun instead of spawning a parallel loop, and clears prior timers", async () => {
+  const scheduled = [];
+  const cleared = [];
+  let nextId = 1;
+  const activeTimers = new Map();
+  let delayValue = 20_000;
+  let releaseTick = null;
+  let inFlight = 0;
+  let maxInFlight = 0;
+  let ticks = 0;
+
+  const loop = createAlertPollLoop({
+    tick: async () => {
+      ticks += 1;
+      inFlight += 1;
+      maxInFlight = Math.max(maxInFlight, inFlight);
+      await new Promise((resolve) => {
+        releaseTick = resolve;
+      });
+      inFlight -= 1;
+    },
+    nextDelay: () => delayValue,
+    setTimer: (fn, delay) => {
+      const id = nextId++;
+      activeTimers.set(id, { fn, delay });
+      scheduled.push({ id, delay });
+      return id;
+    },
+    clearTimer: (id) => {
+      activeTimers.delete(id);
+      cleared.push(id);
+    },
+  });
+
+  loop.wake();
+  assert.equal(activeTimers.size, 1);
+  const firstTimer = [...activeTimers.values()][0];
+  const firstRun = firstTimer.fn();
+  assert.equal(loop.state.running, true);
+  assert.equal(activeTimers.size, 0, "进入 run 时已清掉旧定时器");
+
+  // tick 尚未完成时连续触发可见性切换和 wake：不得新开定时器，只记 rerun
+  loop.rescheduleNow();
+  loop.rescheduleNow();
+  loop.wake();
+  assert.equal(activeTimers.size, 0, "运行中不得并发排第二个定时器");
+  assert.equal(loop.state.rerun, true);
+
+  releaseTick();
+  await firstRun;
+  assert.equal(maxInFlight, 1);
+  assert.equal(ticks, 1);
+  assert.equal(activeTimers.size, 1, "finally 只排一个重跑定时器");
+  assert.equal([...activeTimers.values()][0].delay, 0, "因为运行中收到 rescheduleNow，立即以 0ms 重跑");
+
+  // 正常完成一轮（期间只有 wake，没有 rescheduleNow）：按 nextDelay 排期，不会死循环 0ms
+  const secondRun = [...activeTimers.values()][0].fn();
+  loop.wake();
+  releaseTick();
+  await secondRun;
+  assert.equal(activeTimers.size, 1);
+  assert.equal([...activeTimers.values()][0].delay, 20_000);
+
+  // 空闲等待期间 rescheduleNow 会先 clearTimeout 再重排；卸载 stop 会清掉挂起定时器
+  const pendingId = [...activeTimers.keys()][0];
+  loop.rescheduleNow();
+  assert.ok(cleared.includes(pendingId), "重排前先 clearTimeout");
+  assert.equal(activeTimers.size, 1);
+  loop.stop();
+  assert.equal(activeTimers.size, 0, "stop 清空所有定时器");
+});
+
+test("createNotifier: Android unsupported and browser denied permissions downgrade kind to noop", async () => {
+  let invokeCalls = 0;
+  const android = createNotifier({
+    win: {
+      __TAURI__: {
+        core: {
+          invoke: async () => {
+            invokeCalls += 1;
+            return { shown: false, reason: "unsupported" };
+          },
+        },
+      },
+    },
+  });
+  assert.equal(android.kind, "tauri");
+  assert.equal(await android.notify({ category: "approvals", count: 1 }), false);
+  assert.equal(android.kind, "noop", "收到 unsupported 后记住并视为 noop");
+  assert.equal(shouldPollWhileHidden({ hidden: true, notifyEnabled: true, notifierKind: android.kind }), false);
+  assert.equal(await android.notify({ category: "approvals", count: 2 }), false);
+  assert.equal(invokeCalls, 1, "已确认为 unsupported 后不再发 IPC");
+
+  const desktopFocused = createNotifier({
+    win: { __TAURI__: { core: { invoke: async () => ({ shown: false, reason: "focused" }) } } },
+  });
+  await desktopFocused.notify({ category: "approvals", count: 1 });
+  assert.equal(desktopFocused.kind, "tauri", "桌面端仅因窗口在前台未显示时不降级");
+
+  function DeniedNotification() {}
+  DeniedNotification.permission = "denied";
+  const deniedWeb = createNotifier({ win: {}, WebNotification: DeniedNotification });
+  assert.equal(deniedWeb.kind, "noop", "浏览器权限已 denied 时直接视为 noop");
+  assert.equal(shouldPollWhileHidden({ hidden: true, notifyEnabled: true, notifierKind: deniedWeb.kind }), false);
+
+  function PromptDeniedNotification() {}
+  PromptDeniedNotification.permission = "default";
+  PromptDeniedNotification.requestPermission = async () => "denied";
+  const promptDenied = createNotifier({ win: {}, WebNotification: PromptDeniedNotification });
+  assert.equal(promptDenied.kind, "web");
+  assert.equal(await promptDenied.notify({ category: "job-done", count: 1 }), false);
+  assert.equal(promptDenied.kind, "noop", "询问后被拒绝也降为 noop");
+});
+
+test("firmware push: failed cancel (firmwareUncancelled) restores tracking so completion and timeout still alert", () => {
+  // 场景 1：取消返回 409（设备刚好升级完成），撤回取消后下一轮上报仍弹“推送已完成”
+  const doneCase = runner();
+  doneCase.feed({ firmware: [{ delivery_id: "f20", expires_at: NOW_SEC + 600 }], nowSec: NOW_SEC }, T0);
+  assert.equal(hasOpenPushes(doneCase.memory), true);
+  doneCase.feed({ firmwareCancelled: ["f20"] }, T0 + 100);
+  assert.equal(hasOpenPushes(doneCase.memory), false);
+  doneCase.feed({ firmwareUncancelled: ["f20"] }, T0 + 200);
+  assert.equal(hasOpenPushes(doneCase.memory), true);
+  doneCase.feed({ firmware: [{ delivery_id: "f20", device_report_status: "reported", expires_at: NOW_SEC + 600 }], nowSec: NOW_SEC + 1 }, T0 + 1000);
+  assert.deepEqual(doneCase.notifications.map((n) => n.category), ["push-done"]);
+
+  // 场景 2：取消失败后推送仍在下载并最终超时未上报，仍弹“没有确认结果”
+  const lapsedCase = runner();
+  lapsedCase.feed({ firmware: [{ delivery_id: "f21", expires_at: NOW_SEC + 10, download_status: "downloading" }], nowSec: NOW_SEC }, T0);
+  lapsedCase.feed({ firmwareCancelled: ["f21"] }, T0 + 100);
+  lapsedCase.feed({ firmwareUncancelled: ["f21"] }, T0 + 200);
+  lapsedCase.feed({ firmware: [{ delivery_id: "f21", expires_at: NOW_SEC + 10, download_status: "downloading" }], nowSec: NOW_SEC + 20 }, T0 + 2000);
+  assert.deepEqual(lapsedCase.notifications.map((n) => n.category), ["push-failed"]);
+});
+
+test("builtinStatusPoll: throws, error payloads, or missing devices/sessions back off from 30s up to 5m and reset on lifecycle/success", () => {
+  assert.equal(isUsableBuiltinStatus(null), false);
+  assert.equal(isUsableBuiltinStatus({ error: "stopped" }), false);
+  assert.equal(isUsableBuiltinStatus({ running: false }), false, "无 devices 和 sessions 时不会触发广播置位 statusRead");
+  assert.equal(isUsableBuiltinStatus({ running: false, devices: [] }), true);
+
+  const poll = emptyBuiltinStatusPoll();
+  assert.equal(shouldFetchBuiltinStatus(poll, T0, 2500), true);
+
+  recordBuiltinStatusAttempt(poll, T0);
+  assert.equal(poll.attemptedAt, T0);
+  recordBuiltinStatusOutcome(poll, false, T0 + 50);
+  assert.equal(poll.failures, 1);
+  assert.equal(poll.retryAt, T0 + 50 + STATUS_RETRY_BASE_MS);
+  assert.equal(shouldFetchBuiltinStatus(poll, T0 + 3000, 2500), false, "退避期内不再每 3 秒请求");
+  assert.equal(builtinStatusNextDelay(poll, T0 + 3050, 3000), STATUS_RETRY_BASE_MS - 3000);
+
+  // 连续失败指数退避并封顶 STATUS_RETRY_MAX_MS
+  recordBuiltinStatusOutcome(poll, false, T0 + 40_000);
+  assert.equal(poll.retryAt, T0 + 40_000 + STATUS_RETRY_BASE_MS * 2);
+  for (let i = 0; i < 6; i += 1) recordBuiltinStatusOutcome(poll, false, T0 + 100_000);
+  assert.equal(poll.retryAt, T0 + 100_000 + STATUS_RETRY_MAX_MS);
+
+  // 用户启动 / 重启 / 保存设置触发的生命周期信号立即解除退避
+  syncBuiltinStatusLifecycle(poll, T0 + 120_000);
+  assert.equal(poll.failures, 0);
+  assert.equal(poll.retryAt, 0);
+  assert.equal(shouldFetchBuiltinStatus(poll, T0 + 120_000, 2500), true);
+
+  // 成功后记住新鲜时间，短时间内复用广播不重拉
+  recordBuiltinStatusOutcome(poll, true, T0 + 121_000);
+  assert.equal(shouldFetchBuiltinStatus(poll, T0 + 122_000, 2500), false);
+  assert.equal(shouldFetchBuiltinStatus(poll, T0 + 124_000, 2500), true);
 });

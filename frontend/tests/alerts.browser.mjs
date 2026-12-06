@@ -116,6 +116,70 @@ try {
   assert.equal(await approvalAlert.getAttribute("data-severity"), "action");
   assert.equal(await approvalAlert.getAttribute("role"), "status");
   assert.match(await approvalAlert.innerText(), /有 1 个请求等待批准/);
+  const centerDelta = await approvalAlert.evaluate((el) => {
+    const rect = el.getBoundingClientRect();
+    return Math.abs(rect.left + rect.width / 2 - window.innerWidth / 2);
+  });
+  assert.ok(centerDelta <= 2, `醒目提示横幅应在屏幕顶部水平居中（偏差 ${centerDelta}px）`);
+  // 宽屏（>= 901px）精简顶栏模式下，顶部居中横幅自动下移避让右上角急停悬浮胶囊，绝不遮挡 #nav-estop
+  await page.setViewportSize({ width: 960, height: 900 });
+  await page.locator("#top-compact-toggle").click();
+  await page.locator(".ob-top.ob-top--compact").waitFor();
+  const compactClearance = await page.evaluate(() => {
+    const alertRect = document.querySelector("#alert-stack .alert-card")?.getBoundingClientRect();
+    const estopRect = document.getElementById("nav-estop")?.getBoundingClientRect();
+    return { alertTop: alertRect?.top ?? 0, estopBottom: estopRect?.bottom ?? 0 };
+  });
+  assert.ok(
+    compactClearance.alertTop >= compactClearance.estopBottom,
+    `精简顶栏下醒目横幅不得遮挡急停按钮（alertTop=${compactClearance.alertTop}, estopBottom=${compactClearance.estopBottom}）`,
+  );
+  await page.locator("#top-compact-toggle").click();
+  // 窄屏（<= 900px 顶部静态导航行在 .ob-top 上方，<= 760px 顶栏状态胶囊折入第二行）：非紧凑、滚动为 0 时横幅在顶栏下方且绝不与 #nav-estop 相交
+  for (const vp of [
+    { width: 800, height: 900 },
+    { width: 400, height: 800 },
+  ]) {
+    await page.setViewportSize(vp);
+    await page.evaluate(() => window.scrollTo(0, 0));
+    await page.waitForTimeout(50);
+    const narrowCheck = await page.evaluate(() => {
+      const topEl = document.querySelector(".ob-top");
+      const alertRect = document.querySelector("#alert-stack .alert-card")?.getBoundingClientRect();
+      const estopRect = document.getElementById("nav-estop")?.getBoundingClientRect();
+      const topRect = topEl?.getBoundingClientRect();
+      const overlap =
+        alertRect && estopRect
+          ? alertRect.left < estopRect.right
+            && alertRect.right > estopRect.left
+            && alertRect.top < estopRect.bottom
+            && alertRect.bottom > estopRect.top
+          : true;
+      return {
+        compact: Boolean(topEl?.classList.contains("ob-top--compact")),
+        scrollY: window.scrollY,
+        overlap,
+        alertTop: alertRect?.top ?? 0,
+        alertWidth: alertRect?.width ?? 0,
+        estopBottom: estopRect?.bottom ?? 0,
+        topBottom: topRect?.bottom ?? 0,
+      };
+    });
+    assert.equal(narrowCheck.compact, false, `${vp.width}x${vp.height} 处于非紧凑顶栏模式`);
+    assert.equal(narrowCheck.scrollY, 0, `${vp.width}x${vp.height} 滚动位置为 0`);
+    assert.equal(narrowCheck.overlap, false, `${vp.width}x${vp.height} 醒目横幅不得与 #nav-estop 相交`);
+    assert.ok(
+      narrowCheck.alertTop >= narrowCheck.topBottom,
+      `${vp.width}x${vp.height} 醒目横幅应位于整个顶栏下方（alertTop=${narrowCheck.alertTop}, topBottom=${narrowCheck.topBottom}）`,
+    );
+    if (vp.width <= 720) {
+      assert.ok(
+        Math.abs(narrowCheck.alertWidth - (vp.width - 16)) <= 1,
+        `<=720px 横幅宽度应为 100vw - 16px（实测 ${narrowCheck.alertWidth}px）`,
+      );
+    }
+  }
+  await page.setViewportSize({ width: 1280, height: 900 });
   assert.equal(await focusInsideStack(), false, "提示出现时不抢焦点");
   assert.ok(!(await page.locator("#alert-stack").innerText()).includes(secretSummary), "提示不含审批内容");
 
@@ -167,10 +231,69 @@ try {
   await doneAlert.waitFor({ timeout: 15_000 });
   assert.equal(await doneAlert.getAttribute("data-severity"), "done");
   assert.match(await doneAlert.innerText(), /雕刻已完成/);
+  assert.equal(
+    await doneAlert.locator(".alert-progress").evaluate((el) => getComputedStyle(el).animationPlayState),
+    "running",
+    "窗口可见时完成进度条正常播放",
+  );
+  await page.waitForTimeout(1_200);
+  await page.evaluate(() => {
+    Object.defineProperty(document, "visibilityState", { configurable: true, get: () => "hidden" });
+    Object.defineProperty(document, "hidden", { configurable: true, get: () => true });
+    document.dispatchEvent(new Event("visibilitychange"));
+  });
+  const pausedProgress = await doneAlert.locator(".alert-progress").evaluate((el) => {
+    const cs = getComputedStyle(el);
+    return { playState: cs.animationPlayState, delaySec: parseFloat(cs.animationDelay) };
+  });
+  assert.equal(pausedProgress.playState, "paused", "窗口隐藏暂停计时期间同步暂停进度条动画");
+  assert.ok(
+    pausedProgress.delaySec <= -0.8 && pausedProgress.delaySec >= -4,
+    `暂停时进度条负延迟反映已流逝时长（animationDelay=${pausedProgress.delaySec}s）`,
+  );
+  await page.evaluate(() => {
+    Object.defineProperty(document, "visibilityState", { configurable: true, get: () => "visible" });
+    Object.defineProperty(document, "hidden", { configurable: true, get: () => false });
+    document.dispatchEvent(new Event("visibilitychange"));
+  });
+  const resumedProgress = await doneAlert.locator(".alert-progress").evaluate((el) => {
+    const cs = getComputedStyle(el);
+    return { playState: cs.animationPlayState, delaySec: parseFloat(cs.animationDelay) };
+  });
+  assert.equal(resumedProgress.playState, "running", "窗口恢复可见后恢复进度条动画");
+  assert.ok(
+    resumedProgress.delaySec <= -0.8 && resumedProgress.delaySec >= -4,
+    `恢复可见后进度条从剩余时长继续而非重置为满 8 秒（animationDelay=${resumedProgress.delaySec}s）`,
+  );
   assert.equal(await focusInsideStack(), false);
   await doneAlert.waitFor({ state: "detached", timeout: 15_000 });
   await page.waitForTimeout(2_500);
   assert.equal(await page.locator("#alert-stack .alert-card[data-category='job-done']").count(), 0, "淡出后不会再弹");
+
+  // 5b. 排在前 4 条粘性提示后（折叠在 .alert-more 中）延迟挂载的完成提示：露出时进度条按 expiresAt 剩余时间负延迟对齐，不重算满 8 秒
+  state.jobs = [
+    { job_id: "u-1", state: "unknown", mode: "network", target: "127.0.0.1:2301" },
+    { job_id: "u-2", state: "unknown", mode: "network", target: "127.0.0.1:2301" },
+    { job_id: "u-3", state: "unknown", mode: "network", target: "127.0.0.1:2301" },
+    { job_id: "u-4", state: "unknown", mode: "network", target: "127.0.0.1:2301" },
+    { job_id: "job-late", workflow_id: "wf-late", state: "running", phase: "streaming", mode: "network", target: "127.0.0.1:2301", lines_sent: 80, total_lines: 100, elapsed_ms: 10_000 },
+  ];
+  await page.waitForFunction(() => document.querySelectorAll("#alert-stack .alert-card").length === 4, null, { timeout: 15_000 });
+  state.workflowStatus["wf-late"] = "completed";
+  state.jobs = state.jobs.filter((j) => j.job_id !== "job-late");
+  await page.locator("#alert-stack .alert-more").waitFor({ timeout: 15_000 });
+  assert.equal(await doneAlert.count(), 0, "前 4 条满额时完成提示暂在折叠区尚未挂载");
+  await page.waitForTimeout(2_200);
+  state.jobs = [];
+  await doneAlert.waitFor({ timeout: 10_000 });
+  const lateMountDelaySec = await doneAlert.locator(".alert-progress").evaluate((el) => parseFloat(getComputedStyle(el).animationDelay));
+  assert.ok(
+    lateMountDelaySec <= -1.8 && lateMountDelaySec >= -6.5,
+    `延迟挂载的完成提示进度条应跳过已等待秒数（animationDelay=${lateMountDelaySec}s）`,
+  );
+  const lateShownAt = Date.now();
+  await doneAlert.waitFor({ state: "detached", timeout: 7_000 });
+  assert.ok(Date.now() - lateShownAt < 6_800, "延迟挂载的完成提示按原 expiresAt 到点消失，不会再多留整 8 秒");
 
   // 6. 雕刻异常停止：红色 role=alert、粘住；Esc 关掉后同一件事不再弹
   state.jobs = [{ job_id: "job-2", workflow_id: "wf-2", state: "running", phase: "streaming", mode: "network", target: "127.0.0.1:2301", lines_sent: 10, total_lines: 100, elapsed_ms: 5_000 }];
@@ -189,6 +312,41 @@ try {
   await page.waitForTimeout(3_500);
   assert.equal(await page.locator("#alert-stack .alert-card[data-category='job-abnormal']").count(), 0, "关掉的提示不会因下一次轮询又弹出");
   assert.deepEqual(writes(), [], "整个过程没有任何写请求");
+
+  // 6b. 真实取消流程：后端把取消 / 失败任务以同一 id 移入 unknown 列表（不带 workflow_id），
+  // 先弹红卡“雕刻任务状态未知”并发一次通知，只读状态查询返回 cancelled 后同一张卡原地改为“雕刻被急停或取消”、不再发第二条通知
+  await page.evaluate(() => {
+    window.__focused = false;
+  });
+  const notifiedBeforeCancel = notified.length;
+  state.workflowStatus["wf-3"] = "sending";
+  state.jobs = [{ job_id: "wf-3", workflow_id: "wf-3", state: "running", phase: "streaming", mode: "network", target: "127.0.0.1:2301", lines_sent: 20, total_lines: 100, elapsed_ms: 6_000 }];
+  await page.locator("#job-progress-dock").waitFor({ timeout: 15_000 });
+  await page.waitForTimeout(1_500);
+  state.jobs = [{ job_id: "wf-3", state: "unknown", mode: "network", target: "127.0.0.1:2301" }];
+  await abnormal.waitFor({ timeout: 15_000 });
+  assert.equal(await abnormal.count(), 1);
+  assert.match(await abnormal.innerText(), /雕刻任务状态未知/);
+  for (let i = 0; i < 50 && notified.length === notifiedBeforeCancel; i += 1) await page.waitForTimeout(100);
+  assert.equal(notified.length, notifiedBeforeCancel + 1, "转入状态未知时发一次系统通知");
+  assert.deepEqual(notified.at(-1), { category: "job-abnormal", count: 1 });
+
+  state.workflowStatus["wf-3"] = "cancelled";
+  await page.waitForFunction(
+    () => document.querySelector("#alert-stack .alert-card[data-category='job-abnormal']")?.textContent?.includes("雕刻被急停或取消"),
+    null,
+    { timeout: 15_000 },
+  );
+  await page.waitForTimeout(2_000);
+  assert.equal(await abnormal.count(), 1, "同一张红卡原地改字，不叠第二张");
+  assert.equal(notified.length, notifiedBeforeCancel + 1, "改口径后不再发第二条系统通知");
+  assert.deepEqual(writes(), [], "只读查询 workflow 状态，不发任何写请求");
+
+  state.jobs = [];
+  await abnormal.waitFor({ state: "detached", timeout: 10_000 });
+  await page.evaluate(() => {
+    window.__focused = true;
+  });
 
   // 7. 「桌面通知」开关：默认开启，关掉后记在本机，刷新仍是关闭，且不再请求系统通知
   assert.equal(await page.evaluate(() => localStorage.getItem("moss_desktop_notify")), null, "没动过开关时不写存储");

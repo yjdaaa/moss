@@ -546,6 +546,13 @@ impl RuntimeDb {
             .map_err(Into::into)
     }
 
+    /// 当前对话记录的最大编号（空表为 `None`），供导出快照固定上界；直接取 `MAX(id)`，不受墙钟回拨后 `at_ms` 变小影响。
+    pub fn max_voice_chat_log_id(&self) -> Result<Option<i64>, SchemaError> {
+        self.connection
+            .query_row("SELECT MAX(id) FROM voice_chat_logs", [], |row| row.get(0))
+            .map_err(Into::into)
+    }
+
     /// n213 对话记录条数、占用估算与最早 / 最新时间；`before_ms` 给出时只统计 `at_ms` 小于它的记录
     /// （改短保留时长前，用来告诉用户将删除多少条）。
     pub fn voice_chat_log_stats(

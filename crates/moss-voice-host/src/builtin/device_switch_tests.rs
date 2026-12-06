@@ -1492,6 +1492,270 @@ fn chat_log_export_streams_every_page_to_the_chosen_file() {
 }
 
 #[test]
+fn chat_log_export_snapshot_includes_higher_id_after_wall_clock_rollback() {
+    let temp = tempfile::tempdir().unwrap();
+    let host =
+        Arc::new(laser_host::HostApplication::init_with_runtime_dir(Some(temp.path())).unwrap());
+    let builtin = init(Some(host.clone())).0.unwrap();
+    {
+        let db = host.db.lock().unwrap();
+        for (expected_id, at_ms, text) in [
+            (1, 100, "第一条"),
+            (2, 300, "墙钟偏快第二条"),
+            (3, 200, "校正后第三条"),
+        ] {
+            let id = db
+                .append_voice_chat_log(&laser_runtime::VoiceChatLogRecord {
+                    at_ms,
+                    device_id: "dev-clock".into(),
+                    session_id: "s1".into(),
+                    turn: expected_id,
+                    raw_asr: text.into(),
+                    corrected_asr: text.into(),
+                    reply: "收到".into(),
+                    outcome: "done".into(),
+                    ..Default::default()
+                })
+                .unwrap();
+            assert_eq!(id, expected_id);
+        }
+    }
+    let plan = builtin
+        .chat_log_export_plan(&serde_json::json!({"format": "json"}))
+        .unwrap();
+    assert_eq!(plan["count"], 3, "快照上界按 MAX(id) 取，不能漏掉 id=3");
+
+    let out = tempfile::tempdir().unwrap();
+    let target = out.path().join("clock-skew.json");
+    let saved = builtin
+        .chat_log_export_to_file(&serde_json::json!({"format": "json"}), &target)
+        .unwrap();
+    assert_eq!(saved["count"], 3);
+    let parsed: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&target).unwrap()).unwrap();
+    assert_eq!(parsed["count"], 3);
+    let exported_texts: Vec<&str> = parsed["records"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row["raw_asr"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        exported_texts,
+        ["墙钟偏快第二条", "校正后第三条", "第一条"],
+        "三条记录全部按 (at_ms, id) 倒序导出"
+    );
+}
+
+#[test]
+fn chat_log_export_protects_existing_files_part_files_and_cleans_up_on_midway_errors() {
+    let temp = tempfile::tempdir().unwrap();
+    let host =
+        Arc::new(laser_host::HostApplication::init_with_runtime_dir(Some(temp.path())).unwrap());
+    let builtin = init(Some(host.clone())).0.unwrap();
+    let now = 1_790_000_000_000i64;
+    let long_texts: Vec<String> = (0..250)
+        .map(|i| format!("第{i}轮长对话内容-{}", "测".repeat(64)))
+        .collect();
+    let rows: Vec<(i64, &str)> = long_texts
+        .iter()
+        .enumerate()
+        .map(|(i, text)| (now + i as i64 * 1000, text.as_str()))
+        .collect();
+    seed_chat_logs(&builtin, &rows);
+    let out = tempfile::tempdir().unwrap();
+    let out_dir_str = out.path().display().to_string();
+
+    // H4-1：无后缀路径补全 .json / .md 后若同名文件已存在，拒绝静默覆盖且错误不含完整路径
+    let existing_json = out.path().join("report.json");
+    std::fs::write(&existing_json, "ORIGINAL-JSON").unwrap();
+    let err_no_ext = builtin
+        .chat_log_export_to_file(
+            &serde_json::json!({"format": "json"}),
+            &out.path().join("report"),
+        )
+        .unwrap_err();
+    assert_eq!(err_no_ext.code, "chat_log_export_failed");
+    assert!(
+        !err_no_ext.message.contains(&out_dir_str),
+        "{}",
+        err_no_ext.message
+    );
+    assert_eq!(
+        std::fs::read_to_string(&existing_json).unwrap(),
+        "ORIGINAL-JSON"
+    );
+
+    // H4-2：临时文件 .moss-part 已存在（普通文件或符号链接）时 create_new 拒绝，不截断、不跟随链接、也不误删原有 .moss-part
+    let guarded_target = out.path().join("guarded.json");
+    let guarded_part = out.path().join("guarded.json.moss-part");
+    std::fs::write(&guarded_target, "KEEP-TARGET").unwrap();
+    std::fs::write(&guarded_part, "IN-PROGRESS-PART").unwrap();
+    let err_part = builtin
+        .chat_log_export_to_file(&serde_json::json!({"format": "json"}), &guarded_target)
+        .unwrap_err();
+    assert_eq!(err_part.code, "chat_log_export_failed");
+    assert!(
+        !err_part.message.contains(&out_dir_str),
+        "{}",
+        err_part.message
+    );
+    assert_eq!(
+        std::fs::read_to_string(&guarded_part).unwrap(),
+        "IN-PROGRESS-PART",
+        "已有的 .moss-part 不得被截断或删除"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&guarded_target).unwrap(),
+        "KEEP-TARGET"
+    );
+    std::fs::remove_file(&guarded_part).unwrap();
+
+    #[cfg(unix)]
+    {
+        let victim = out.path().join("victim.txt");
+        std::fs::write(&victim, "PRECIOUS-DATA").unwrap();
+        let sym_target = out.path().join("symlinked.json");
+        let sym_part = out.path().join("symlinked.json.moss-part");
+        std::os::unix::fs::symlink(&victim, &sym_part).unwrap();
+        let err_sym = builtin
+            .chat_log_export_to_file(&serde_json::json!({"format": "json"}), &sym_target)
+            .unwrap_err();
+        assert_eq!(err_sym.code, "chat_log_export_failed");
+        assert_eq!(
+            std::fs::read_to_string(&victim).unwrap(),
+            "PRECIOUS-DATA",
+            "符号链接目标绝不能被截断覆盖"
+        );
+        assert!(
+            std::fs::symlink_metadata(&sym_part).is_ok(),
+            "预置符号链接本身也不得被误删"
+        );
+        std::fs::remove_file(&sym_part).unwrap();
+    }
+
+    // H7-1：写到一半出错时，已落盘的半截 .moss-part 被删除，目标位置原有文件内容不变
+    let half_target = out.path().join("half-failed.json");
+    let half_part = out.path().join("half-failed.json.moss-part");
+    std::fs::write(&half_target, "UNTOUCHED-BEFORE-FAIL").unwrap();
+    let mut saw_non_empty_part = false;
+    let err_mid_write = builtin
+        .export_chat_log_to_file(
+            &serde_json::json!({"format": "json"}),
+            &half_target,
+            |page_idx| {
+                if page_idx == 1 {
+                    let len = std::fs::metadata(&half_part)?.len();
+                    saw_non_empty_part = len > 0;
+                    return Err(std::io::Error::other("simulated disk full"));
+                }
+                Ok(())
+            },
+        )
+        .unwrap_err();
+    assert_eq!(err_mid_write.code, "chat_log_export_failed");
+    assert!(saw_non_empty_part, "第 1 页 200 条长记录已刷入 .moss-part");
+    assert!(!half_part.exists(), "中途写入失败后必须删除临时文件");
+    assert_eq!(
+        std::fs::read_to_string(&half_target).unwrap(),
+        "UNTOUCHED-BEFORE-FAIL",
+        "目标位置原有文件内容保持不变"
+    );
+
+    // H7-2：导出期间有记录被删除时返回明确错误、删除临时文件并保留目标原有文件
+    let del_target = out.path().join("deleted-during-export.json");
+    let del_part = out.path().join("deleted-during-export.json.moss-part");
+    std::fs::write(&del_target, "UNTOUCHED-ON-ROW-DELETE").unwrap();
+    let oldest_id = host
+        .db
+        .lock()
+        .unwrap()
+        .search_voice_chat_logs(&laser_runtime::VoiceChatLogQuery {
+            limit: 1,
+            before: Some((now + 1000, i64::MAX)),
+            ..Default::default()
+        })
+        .unwrap()[0]
+        .id;
+    let db_for_hook = host.db.clone();
+    let err_deleted = builtin
+        .export_chat_log_to_file(
+            &serde_json::json!({"format": "json"}),
+            &del_target,
+            |page_idx| {
+                if page_idx == 1 {
+                    assert!(del_part.exists());
+                    assert!(
+                        db_for_hook
+                            .lock()
+                            .unwrap()
+                            .delete_voice_chat_log(oldest_id)
+                            .unwrap()
+                    );
+                }
+                Ok(())
+            },
+        )
+        .unwrap_err();
+    assert_eq!(err_deleted.code, "chat_log_export_failed");
+    assert!(
+        err_deleted.message.contains("导出期间有记录被删除"),
+        "{}",
+        err_deleted.message
+    );
+    assert!(!del_part.exists(), "条数不一致报错后必须清理临时文件");
+    assert_eq!(
+        std::fs::read_to_string(&del_target).unwrap(),
+        "UNTOUCHED-ON-ROW-DELETE"
+    );
+}
+
+#[test]
+fn corrupt_settings_display_matches_effective_process_trace_and_retention() {
+    let temp = tempfile::tempdir().unwrap();
+    let host =
+        Arc::new(laser_host::HostApplication::init_with_runtime_dir(Some(temp.path())).unwrap());
+    let builtin = init(Some(host.clone())).0.unwrap();
+    builtin
+        .local_save(&serde_json::json!({
+            "chat_log_retention_days": 90,
+            "chat_log_retention_confirmed": true
+        }))
+        .unwrap();
+    builtin
+        .asr_corpus_manage(&serde_json::json!({"action": "set_process_trace", "enabled": false}))
+        .unwrap();
+    assert_eq!(builtin.status()["chat_log_retention_days"], 90);
+    assert_eq!(builtin.status()["process_trace_enabled"], false);
+
+    // settings.json 损坏后：状态与统计显示都沿用上次生效的“录音关、90 天”，不误报“录音开、永久”
+    std::fs::write(builtin.settings_file(), b"{corrupt").unwrap();
+    host.api_service.process_trace().unwrap().invalidate();
+    let status = builtin.status();
+    assert_eq!(status["process_trace_enabled"], false);
+    assert_eq!(status["chat_log_retention_days"], 90);
+    let stats = builtin
+        .asr_corpus_manage(&serde_json::json!({"action": "chat_log_stats"}))
+        .unwrap();
+    assert_eq!(stats["retention_days"], 90);
+    assert_eq!(stats["trace"]["enabled"], false);
+
+    // 从未读到过有效设置即损坏：按安全值“录音关、永久（0）”显示
+    let fresh = tempfile::tempdir().unwrap();
+    std::fs::write(
+        laser_runtime::settings_store::settings_path(fresh.path()),
+        b"{corrupt",
+    )
+    .unwrap();
+    let fresh_host =
+        Arc::new(laser_host::HostApplication::init_with_runtime_dir(Some(fresh.path())).unwrap());
+    let fresh_builtin = init(Some(fresh_host)).0.unwrap();
+    let fresh_status = fresh_builtin.status();
+    assert_eq!(fresh_status["process_trace_enabled"], false);
+    assert_eq!(fresh_status["chat_log_retention_days"], 0);
+}
+
+#[test]
 fn chat_log_stats_counts_labeled_turns_across_all_history_only_when_asked() {
     let temp = tempfile::tempdir().unwrap();
     let host =

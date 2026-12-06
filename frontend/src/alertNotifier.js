@@ -23,10 +23,22 @@ function tauriListen(win) {
 export function createNotifier({ win = globalThis.window, WebNotification = globalThis.Notification } = {}) {
   const invoke = tauriInvoke(win);
   const listen = tauriListen(win);
-  const kind = invoke ? "tauri" : typeof WebNotification === "function" ? "web" : "noop";
+  const baseKind = invoke ? "tauri" : typeof WebNotification === "function" ? "web" : "noop";
   const targets = new Map();
   let clickHandler = null;
   let webAsked = false;
+  let tauriUnsupported = false;
+  let webDenied = false;
+
+  function currentKind() {
+    if (baseKind === "tauri") return tauriUnsupported ? "noop" : "tauri";
+    if (baseKind === "web") {
+      const permission = WebNotification.permission;
+      if (permission === "denied" || (webDenied && permission !== "granted")) return "noop";
+      return "web";
+    }
+    return "noop";
+  }
 
   async function notifyWeb({ category, count }) {
     let permission = WebNotification.permission;
@@ -39,6 +51,7 @@ export function createNotifier({ win = globalThis.window, WebNotification = glob
         permission = "denied";
       }
     }
+    if (permission === "denied") webDenied = true;
     if (permission !== "granted") return false;
     try {
       const note = new WebNotification("MOSS", { body: notifyBody(category, count), tag: `moss-${category}` });
@@ -58,24 +71,28 @@ export function createNotifier({ win = globalThis.window, WebNotification = glob
   }
 
   return {
-    kind,
+    get kind() {
+      return currentKind();
+    },
     async notify(item) {
       if (!item?.category) return false;
       targets.set(item.category, item.target ?? null);
-      if (kind === "tauri") {
+      const activeKind = currentKind();
+      if (activeKind === "tauri") {
         try {
           const result = await invoke("desktop_notify", { input: { category: item.category, count: item.count ?? 1 } });
+          if (result?.reason === "unsupported") tauriUnsupported = true;
           return Boolean(result?.shown);
         } catch {
           return false;
         }
       }
-      if (kind === "web") return notifyWeb(item);
+      if (activeKind === "web") return notifyWeb(item);
       return false;
     },
     onClick(handler) {
       clickHandler = handler;
-      if (kind !== "tauri" || !listen) return () => {};
+      if (baseKind !== "tauri" || tauriUnsupported || !listen) return () => {};
       let disposed = false;
       let unlisten = null;
       Promise.resolve(

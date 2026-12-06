@@ -1,10 +1,36 @@
 /* ---------- 小智硬件在线快捷控制与实时对话排障镜（n51） ---------- */
+.voice-device-drawer {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 6px 0 4px;
+}
+.voice-device-drawer > .voice-device-controls {
+  margin: 0;
+}
 .voice-device-controls {
   margin: 8px 0 12px;
   padding: 12px 14px;
   border: 1px solid var(--ob-line-2);
   border-radius: 10px;
   background: rgba(255, 255, 255, 0.02);
+}
+.voice-device-maint {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.voice-device-maint-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.voice-device-tech-fold {
+  margin: 0;
+}
+.voice-device-tech-fold > summary {
+  font-size: 12.5px;
+  color: var(--ob-ink-2);
 }
 .voice-device-controls-head {
   display: flex;

@@ -1493,4 +1493,40 @@ mod tests {
         );
         assert_eq!(db.voice_chat_log_stats(None).unwrap().count, 1);
     }
+
+    #[test]
+    fn max_voice_chat_log_id_uses_primary_key_even_after_wall_clock_rollback() {
+        let db = RuntimeDb::open_memory().unwrap();
+        assert_eq!(db.max_voice_chat_log_id().unwrap(), None);
+        for (expected_id, at_ms, text) in [
+            (1, 100, "第一句"),
+            (2, 300, "第二句"),
+            (3, 200, "回拨后第三句"),
+        ] {
+            let inserted = db
+                .append_voice_chat_log(&VoiceChatLogRecord {
+                    at_ms,
+                    device_id: "dev-a".into(),
+                    session_id: "s1".into(),
+                    turn: expected_id,
+                    raw_asr: text.into(),
+                    corrected_asr: text.into(),
+                    reply: "好".into(),
+                    outcome: "done".into(),
+                    ..VoiceChatLogRecord::default()
+                })
+                .unwrap();
+            assert_eq!(inserted, expected_id);
+        }
+        assert_eq!(
+            db.list_voice_chat_logs(1).unwrap()[0].id,
+            2,
+            "按时间倒序首条是 at_ms=300 的 id=2"
+        );
+        assert_eq!(
+            db.max_voice_chat_log_id().unwrap(),
+            Some(3),
+            "导出快照上界必须取真实最大编号 id=3"
+        );
+    }
 }

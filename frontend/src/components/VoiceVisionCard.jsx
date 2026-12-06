@@ -4,6 +4,7 @@ import { showConfirm } from "../appDialog.js";
 import { voiceApi } from "../voiceApi.js";
 import {
   CLOUD_VENDOR_PRESETS,
+  activeVendorPresetId,
   cleanUrlInput,
   formDirty,
   formatBytes,
@@ -32,8 +33,9 @@ export default function VoiceVisionCard() {
   const [colabOverride, setColabOverride] = useState({ active: false, url: "", model: "" });
   const [localModels, setLocalModels] = useState([]);
   const [runtime, setRuntime] = useState(null);
-  const [keyChange, setKeyChange] = useState("keep");
+  const [clearKey, setClearKey] = useState(false);
   const [keyValue, setKeyValue] = useState("");
+  const [chosenPresetId, setChosenPresetId] = useState("");
   const [busy, setBusy] = useState(false);
   const [testing, setTesting] = useState(false);
   const [loadError, setLoadError] = useState("");
@@ -42,6 +44,10 @@ export default function VoiceVisionCard() {
   const lastPresetSnapshotRef = useRef("");
 
   const selectedProfile = !creatingNew ? profiles.find((p) => p.id === editingId) || null : null;
+  const effectiveHasKey = creatingNew ? false : selectedProfile ? Boolean(selectedProfile.key_set) : hasKey;
+  const trimmedKey = keyValue.trim();
+  const effectiveKeyAction = trimmedKey ? "set" : clearKey && effectiveHasKey && !creatingNew ? "clear" : "keep";
+  const keyModified = effectiveKeyAction !== "keep";
   const baselineConfig = {
     ...saved,
     url: creatingNew ? "" : selectedProfile ? selectedProfile.url || "" : saved.url || "",
@@ -52,13 +58,13 @@ export default function VoiceVisionCard() {
     loaded &&
     (formDirty(baselineConfig, config) ||
       profileName.trim() !== baselineProfileName.trim() ||
-      (creatingNew ? Boolean(keyValue.trim()) : keyChange !== "keep"));
+      keyModified);
   const hasUnsavedProfileInput =
     loaded &&
     (profileName.trim() !== baselineProfileName.trim() ||
       String(config.url || "").trim() !== String(baselineConfig.url || "").trim() ||
       String(config.model || "").trim() !== String(baselineConfig.model || "").trim() ||
-      (creatingNew ? Boolean(keyValue.trim()) : keyChange !== "keep"));
+      keyModified);
   const dirty = loaded && (creatingNew || formModified);
 
   const apply = (state, opts = {}) => {
@@ -84,6 +90,7 @@ export default function VoiceVisionCard() {
     };
     setProfiles(nextProfiles);
     lastPresetSnapshotRef.current = "";
+    setChosenPresetId("");
     setCreatingNew(false);
     setEditingId(targetEditPid);
     setProfileName(editProf?.name || "");
@@ -95,7 +102,7 @@ export default function VoiceVisionCard() {
     setColabOverride(state.colab_override || { active: false, url: "", model: "" });
     setLocalModels(Array.isArray(state.local_models) ? state.local_models : []);
     setRuntime(state.local_runtime || null);
-    setKeyChange("keep");
+    setClearKey(false);
     setKeyValue("");
     setLoaded(true);
   };
@@ -130,11 +137,13 @@ export default function VoiceVisionCard() {
   }, [runtime?.state]);
   const source = visionSource(config, profiles, creatingNew);
   const isCloudSource = source === "cloud" || source.startsWith("cloud:");
-  const effectiveHasKey = creatingNew ? false : selectedProfile ? Boolean(selectedProfile.key_set) : hasKey;
   const presetsDisabledAtLimit = !creatingNew && Boolean(selectedProfile) && profiles.length >= 16;
   const localPicked = localModels.find((item) => item.id === config.local_model);
   const update = (field, value) => {
     const nextVal = field === "url" ? cleanUrlInput(value) : value;
+    if (field === "url" && chosenPresetId && chosenPresetId !== "custom") {
+      setChosenPresetId("");
+    }
     setConfig((current) => ({ ...current, [field]: nextVal }));
     setResult(null);
   };
@@ -147,6 +156,7 @@ export default function VoiceVisionCard() {
     });
 
   const applySelectedVisionProfile = (prof, switchActive = false) => {
+    setChosenPresetId("");
     setCreatingNew(false);
     setEditingId(prof.id);
     setProfileName(prof.name || "");
@@ -156,7 +166,7 @@ export default function VoiceVisionCard() {
       url: prof.url || "",
       model: prof.model || "",
     }));
-    setKeyChange("keep");
+    setClearKey(false);
     setKeyValue("");
     setResult(null);
     setTestResult(null);
@@ -173,6 +183,7 @@ export default function VoiceVisionCard() {
     if (profiles.length >= 16) return;
     if (hasUnsavedProfileInput && !(await confirmDiscard())) return;
     lastPresetSnapshotRef.current = "";
+    setChosenPresetId("");
     const nextId = profiles.length === 0 ? "default" : generateProfileId("vis");
     setCreatingNew(profiles.length > 0);
     setEditingId(nextId);
@@ -184,7 +195,7 @@ export default function VoiceVisionCard() {
       url: "",
       model: "",
     }));
-    setKeyChange("set");
+    setClearKey(false);
     setKeyValue("");
     setResult(null);
     setTestResult(null);
@@ -192,11 +203,14 @@ export default function VoiceVisionCard() {
 
   const cancelNewVisionProfile = () => {
     lastPresetSnapshotRef.current = "";
+    setChosenPresetId("");
     const fallback = profiles.find((p) => p.id === (config.active_profile || saved.active_profile)) || profiles[0];
     if (fallback) {
       applySelectedVisionProfile(fallback, false);
     } else {
       setCreatingNew(false);
+      setClearKey(false);
+      setKeyValue("");
     }
   };
 
@@ -206,7 +220,7 @@ export default function VoiceVisionCard() {
       name: profileName,
       url: config.url,
       model: config.model,
-      keyChange,
+      clearKey,
       keyValue,
     });
     const untouchedPreset =
@@ -214,19 +228,14 @@ export default function VoiceVisionCard() {
     if (hasUnsavedProfileInput && !untouchedPreset && !(await confirmDiscard())) return;
     const isCustom = preset.id === "custom";
     let targetPid = editingId || "default";
-    let nextKeyChange = keyChange;
     if (!creatingNew && selectedProfile) {
       targetPid = generateProfileId("vis");
       setCreatingNew(true);
       setEditingId(targetPid);
-      nextKeyChange = "set";
-      setKeyChange("set");
-      setKeyValue("");
-    } else if (creatingNew || !effectiveHasKey) {
-      nextKeyChange = "set";
-      setKeyChange("set");
-      setKeyValue("");
     }
+    setChosenPresetId(preset.id);
+    setClearKey(false);
+    setKeyValue("");
     const nextName = isCustom ? "" : preset.name || "";
     const nextUrl = isCustom ? "" : preset.url || "";
     const nextModel = preset.model || "";
@@ -234,7 +243,7 @@ export default function VoiceVisionCard() {
       name: nextName,
       url: nextUrl,
       model: nextModel,
-      keyChange: nextKeyChange,
+      clearKey: false,
       keyValue: "",
     });
     setProfileName(nextName);
@@ -264,10 +273,12 @@ export default function VoiceVisionCard() {
       }
     }
     const fallbackProf = profiles.find((p) => p.id === saved.active_profile) || profiles[0] || null;
+    lastPresetSnapshotRef.current = "";
+    setChosenPresetId("");
     setCreatingNew(false);
     setEditingId(fallbackProf?.id || "default");
     setProfileName(fallbackProf?.name || "");
-    setKeyChange("keep");
+    setClearKey(false);
     setKeyValue("");
     setConfig((current) => ({
       ...current,
@@ -282,7 +293,7 @@ export default function VoiceVisionCard() {
 
   const save = async () => {
     // 选了“清除密钥”且已有密钥：保存时才真正删，先确认
-    if (keyChange === "clear" && effectiveHasKey) {
+    if (effectiveKeyAction === "clear") {
       const name = profileName.trim() || selectedProfile?.name || "当前视觉模型";
       if (!(await showConfirm(
         `保存后将删除「${name}」已保存的 API 密钥，不能恢复；看图功能在重新填写密钥前不可用。`,
@@ -306,7 +317,7 @@ export default function VoiceVisionCard() {
       delete settingsPayload.active_profile;
       const req = {
         settings: settingsPayload,
-        key: { action: keyChange, value: keyChange === "set" ? keyValue : "" },
+        key: { action: effectiveKeyAction, value: effectiveKeyAction === "set" ? trimmedKey : "" },
       };
       if (isCloudSource && (profiles.length > 0 || creatingNew || profileName.trim())) {
         req.profile_id = targetPid;
@@ -332,9 +343,10 @@ export default function VoiceVisionCard() {
         ...config,
         active_profile: explicitActive || prev.active_profile,
       }));
+      setChosenPresetId("");
       setCreatingNew(false);
-      setHasKey(keyChange === "set" || (keyChange === "keep" && effectiveHasKey));
-      setKeyChange("keep");
+      setHasKey(effectiveKeyAction === "set" || (effectiveKeyAction === "keep" && effectiveHasKey));
+      setClearKey(false);
       setKeyValue("");
       effect += ` · 读取最新状态失败：${e.message || "未知错误"}`;
     }
@@ -539,21 +551,79 @@ export default function VoiceVisionCard() {
             )}
             <div className="voice-preset-row voice-wide" id="voice-vision-vendor-presets">
               <span className="voice-preset-label">常用厂商：</span>
-              {CLOUD_VENDOR_PRESETS.vision.map((preset) => (
-                <button
-                  type="button"
-                  key={preset.id}
-                  className="voice-preset-chip"
-                  disabled={busy || testing || presetsDisabledAtLimit}
-                  title={presetsDisabledAtLimit ? "最多 16 个，先删一个" : undefined}
-                  onClick={() => void applyVisionPreset(preset)}
-                  id={`voice-vision-preset-${preset.id}`}
-                >
-                  {preset.label}
-                </button>
-              ))}
+              {(() => {
+                const activePresetId = activeVendorPresetId("vision", config, chosenPresetId);
+                return CLOUD_VENDOR_PRESETS.vision.map((preset) => {
+                  const isPresetActive = activePresetId === preset.id;
+                  return (
+                    <button
+                      type="button"
+                      key={preset.id}
+                      className={`voice-preset-chip${isPresetActive ? " is-active" : ""}`}
+                      disabled={busy || testing || presetsDisabledAtLimit}
+                      title={presetsDisabledAtLimit ? "最多 16 个，先删一个" : undefined}
+                      onClick={() => void applyVisionPreset(preset)}
+                      id={`voice-vision-preset-${preset.id}`}
+                    >
+                      {preset.label}
+                    </button>
+                  );
+                });
+              })()}
               {presetsDisabledAtLimit && <span className="voice-muted">最多 16 个，先删一个</span>}
             </div>
+            <div className="voice-field voice-wide">
+              <div className="voice-field-head">
+                <label htmlFor="voice-vision-key-input">
+                  API Key（{effectiveKeyAction === "clear" ? "保存后清除" : effectiveHasKey ? "已保存，留空不修改" : "未设置"}）
+                </label>
+                {effectiveHasKey && !creatingNew && (
+                  <button
+                    type="button"
+                    className="voice-link-btn"
+                    disabled={busy || testing}
+                    onClick={() => {
+                      setClearKey((prev) => !prev);
+                      setKeyValue("");
+                      setResult(null);
+                    }}
+                    id="voice-vision-key-clear-toggle"
+                  >
+                    {clearKey && !trimmedKey ? "保留原密钥" : "清除已存密钥"}
+                  </button>
+                )}
+              </div>
+              <input
+                className="text-input"
+                aria-label="新的视觉模型 API 密钥"
+                type="password"
+                autoComplete="new-password"
+                value={keyValue}
+                placeholder={
+                  clearKey && !trimmedKey
+                    ? "保存后将清除已保存密钥（直接输入新密钥可替换）"
+                    : effectiveHasKey
+                      ? "已保存密钥（留空表示不修改）"
+                      : "填写视觉模型 API Key"
+                }
+                disabled={busy || testing}
+                onChange={(e) => {
+                  const nextVal = e.target.value;
+                  setKeyValue(nextVal);
+                  if (nextVal.trim()) setClearKey(false);
+                  setResult(null);
+                }}
+                id="voice-vision-key-input"
+              />
+            </div>
+            <label>
+              <span>模型地址（OpenAI 兼容）</span>
+              <input className="text-input mono" value={config.url} disabled={busy || testing} placeholder="https://example.com/v1" onChange={(e) => update("url", e.target.value)} id="voice-vision-url" />
+            </label>
+            <label>
+              <span>视觉模型名称</span>
+              <input className="text-input mono" value={config.model} disabled={busy || testing} placeholder="视觉模型 ID" onChange={(e) => update("model", e.target.value)} id="voice-vision-model" />
+            </label>
             <label className="voice-wide">
               <span>备注名称（可选，显示在上方看图来源下拉框）</span>
               <input
@@ -568,29 +638,7 @@ export default function VoiceVisionCard() {
                 id="voice-vision-profile-label"
               />
             </label>
-            <label>
-              <span>模型地址（OpenAI 兼容）</span>
-              <input className="text-input mono" value={config.url} disabled={busy || testing} placeholder="https://example.com/v1" onChange={(e) => update("url", e.target.value)} id="voice-vision-url" />
-            </label>
-            <label>
-              <span>视觉模型名称</span>
-              <input className="text-input mono" value={config.model} disabled={busy || testing} placeholder="视觉模型 ID" onChange={(e) => update("model", e.target.value)} id="voice-vision-model" />
-            </label>
-            <label>
-              <span>密钥（{effectiveHasKey ? "已保存" : "未设置"}）</span>
-              <select className="text-input" aria-label="视觉模型密钥操作" value={keyChange} disabled={busy || testing} onChange={(e) => { setKeyChange(e.target.value); setKeyValue(""); setResult(null); }}>
-                <option value="keep">保留原密钥</option>
-                <option value="set">设置新密钥</option>
-                <option value="clear">清除密钥</option>
-              </select>
-            </label>
           </>
-        )}
-        {keyChange === "set" && isCloudSource && (
-          <label>
-            <span>新密钥</span>
-            <input className="text-input" aria-label="新的视觉模型 API 密钥" type="password" autoComplete="new-password" value={keyValue} disabled={busy || testing} onChange={(e) => setKeyValue(e.target.value)} id="voice-vision-key-input" />
-          </label>
         )}
       </div>
       {testResult && <div className={`voice-hint voice-hint--${testResult.ok ? "ok" : "bad"}`} role={testResult.ok ? "status" : "alert"}>{testResult.text}</div>}

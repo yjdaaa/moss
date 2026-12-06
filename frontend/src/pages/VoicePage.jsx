@@ -15,6 +15,7 @@ import {
   ExperienceGroup,
   LiveDebugTraces,
   LocalModelsGroup,
+  ManagedCloneGroup,
   PrivateSettingsEntry,
   XiaozhiUsbProvisionCard,
   useBuiltinStatus,
@@ -271,16 +272,15 @@ function BuiltinAdvancedSettings(props) {
 }
 
 /**
- * 设备标签内容。USB 一键配网写地址是新用户的第一步：还没有设备连过时排在“已连接设备”之后并自动展开，
- * 有设备连过后排在末尾、默认收起（排位规则与锁定见 `useUsbProvisionPlacement`）。配网卡片只挂载一份，
- * 用带 key 的数组换位置，React 复用同一个分组，不重新挂载。
+ * 设备标签内容（2026-12-06 上下顺序优化）：
+ * - 零设备首次进入：USB 一键配网（置顶自动展开）→ 已连接设备 → 副屏预览 → 唤醒词（默认收起）→ 固件升级（进阶）
+ * - 已有设备历史：已连接设备 → 副屏预览 → 唤醒词（默认收起）→ USB 一键配网（配第 2 台）→ 固件升级（进阶，永远垫底）
+ * 配网卡片只挂载一份，用带 key 的数组换位置，React 复用同一个分组，不重新挂载。
  */
 function DevicesTabContent({ mode, builtin, active }) {
   const builtinMode = mode === "builtin";
   const usbFirst = useUsbProvisionPlacement({ active, enabled: builtinMode, status: builtin.status });
   const items = [];
-  // n69：设备列表与快捷控制（音量只在这里调）、唤醒词、副屏预览、固件都在“设备”标签
-  if (builtinMode) items.push(<BuiltinDevicesPanel key="devices" builtin={builtin} />);
   const usbGroup = builtinMode ? (
     <VoiceGroup
       key="usb"
@@ -292,16 +292,17 @@ function DevicesTabContent({ mode, builtin, active }) {
       <XiaozhiUsbProvisionCard serviceStatus={builtin.status} onSetStatus={builtin.setStatus} />
     </VoiceGroup>
   ) : null;
-  if (usbFirst) items.push(usbGroup);
-  items.push(<VoiceWakeWordSection key="wake" mode={mode} active={active} />);
+  if (usbFirst && usbGroup) items.push(usbGroup);
+  if (builtinMode) items.push(<BuiltinDevicesPanel key="devices" builtin={builtin} />);
   if (builtinMode) items.push(<BuiltinScreenPreview key="screen" builtin={builtin} />);
-  // n67（2026-11-07）：独立安全窗口取消，固件升级直接在这里；每台推送前仍逐台确认
+  items.push(<VoiceWakeWordSection key="wake" mode={mode} active={active} />);
+  if (!usbFirst && usbGroup) items.push(usbGroup);
+  // n67（2026-11-07）：独立安全窗口取消，固件升级直接在这里；进阶低频操作永远垫底，每台推送前仍逐台确认
   items.push(
     <VoiceGroup key="firmware" id="device-firmware" title="固件升级（进阶）" summary="导入自己编译的固件；推送在“已连接设备”每台的操作里逐台确认" lazy>
       <VoiceFirmwareCard active={active} mode={mode} />
     </VoiceGroup>,
   );
-  if (!usbFirst && usbGroup) items.push(usbGroup);
   return (
     <div className="voice-stack" id="voice-devices-panel">
       {items}
@@ -862,14 +863,15 @@ export function VoicePage({
                   modes: ["builtin"],
                   node: (
                     <div className="voice-stack" id="voice-builtin-models-panel">
-                      {/* n69 顺序：混搭栏 → 识别 → 大模型 → 合成 → 视觉理解 → Jev（高级）→ 本地模型 → 对话体验 */}
+                      {/* 1 个总控台 + 3 个分区：云端与自建服务 → 本地模型与声音克隆 → 对话体验 */}
                       <BuiltinModelGroups builtin={builtin} />
                       <VoiceVisionCard />
                       <BuiltinJevModelGroup builtin={builtin} />
                       {builtinStatus && (
                         <>
-                          <h3 className="voice-section-h">本地模型（断网可用）</h3>
+                          <h3 className="voice-section-h">本地模型与声音克隆（断网 / 本机推理）</h3>
                           <LocalModelsGroup builtin={builtin} />
+                          <ManagedCloneGroup builtin={builtin} />
                           <h3 className="voice-section-h">对话体验</h3>
                           <ExperienceGroup builtin={builtin} />
                         </>

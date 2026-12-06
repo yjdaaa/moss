@@ -201,12 +201,39 @@ impl ManagedGptSovits {
             .unwrap_or("cpu")
     }
 
-    /// 结束桥接进程；之后的合成请求会连接失败，直到宿主重新启动一个实例。
-    fn stop(&self) {
-        if let Ok(mut worker) = self.worker.lock() {
-            worker.stop();
+    fn is_alive(&self) -> bool {
+        match self.worker.lock() {
+            Ok(mut worker) => worker.is_alive(),
+            Err(poisoned) => poisoned.into_inner().is_alive(),
         }
     }
+
+    /// 结束桥接进程；之后的合成请求会连接失败，直到宿主重新启动一个实例。
+    fn stop(&self) {
+        match self.worker.lock() {
+            Ok(mut worker) => worker.stop(),
+            Err(poisoned) => poisoned.into_inner().stop(),
+        }
+    }
+}
+
+/// 清理已退出的受管 GPT-SoVITS 弱引用，返回当前全部存活的实例。
+fn retain_alive_gpt(
+    workers: &mut Vec<std::sync::Weak<ManagedGptSovits>>,
+) -> Vec<Arc<ManagedGptSovits>> {
+    let mut alive = Vec::with_capacity(workers.len());
+    workers.retain(|weak| {
+        let Some(tts) = weak.upgrade() else {
+            return false;
+        };
+        if tts.is_alive() {
+            alive.push(tts);
+            true
+        } else {
+            false
+        }
+    });
+    alive
 }
 
 impl Tts for ManagedGptSovits {
@@ -285,19 +312,19 @@ impl BuiltinVoice {
         speed: f32,
         cancel: &AtomicBool,
     ) -> Result<Arc<ManagedGptSovits>, CenterError> {
-        let mut slot = self
+        let mut workers = self
             .managed_gpt
             .lock()
             .map_err(|_| internal("GPT-SoVITS 状态锁失败"))?;
         if cancel.load(Ordering::Acquire) || self.clone_shutting_down.load(Ordering::Acquire) {
             return Err(setup_failed(format!("已取消加载 {}", variant.label())));
         }
-        if let Some(tts) = slot.upgrade()
-            && tts.speed == speed
-            && tts.variant == variant
-            && tts.worker.lock().is_ok_and(|mut w| w.is_alive())
+        let alive = retain_alive_gpt(&mut workers);
+        if let Some(tts) = alive
+            .iter()
+            .find(|tts| tts.speed == speed && tts.variant == variant)
         {
-            return Ok(tts);
+            return Ok(tts.clone());
         }
         if self
             .clone_setup
@@ -309,10 +336,7 @@ impl BuiltinVoice {
                 "正在重新准备 GPT-SoVITS 的运行环境（改用显卡），完成前不能启动，请稍后再试",
             ));
         }
-        let other_alive = slot
-            .upgrade()
-            .is_some_and(|tts| tts.worker.lock().is_ok_and(|mut w| w.is_alive()))
-            || self.managed_index_alive();
+        let other_alive = !alive.is_empty() || self.managed_index_alive();
         runtime::second_worker_check(
             other_alive,
             variant.label(),
@@ -342,7 +366,7 @@ impl BuiltinVoice {
             speed,
             variant,
         });
-        *slot = Arc::downgrade(&tts);
+        workers.push(Arc::downgrade(&tts));
         Ok(tts)
     }
 
@@ -377,27 +401,31 @@ impl BuiltinVoice {
     /// 受管 GPT-SoVITS 进程是否在跑或正在加载。
     fn managed_gpt_alive(&self) -> bool {
         match self.managed_gpt.try_lock() {
-            Ok(slot) => slot
-                .upgrade()
-                .is_some_and(|tts| tts.worker.lock().is_ok_and(|mut w| w.is_alive())),
-            Err(_) => true,
+            Ok(mut workers) => !retain_alive_gpt(&mut workers).is_empty(),
+            Err(std::sync::TryLockError::Poisoned(poisoned)) => {
+                !retain_alive_gpt(&mut poisoned.into_inner()).is_empty()
+            }
+            Err(std::sync::TryLockError::WouldBlock) => true,
         }
     }
 
-    /// 结束在跑的受管 GPT-SoVITS 进程。启动中占着槽位锁时等它结束（可被取消）。
+    /// 结束所有在跑的受管 GPT-SoVITS 进程。启动中占着槽位锁时等它结束（可被取消）。
     fn stop_managed_gpt(&self, cancel: &AtomicBool) -> Result<(), CenterError> {
         loop {
             match self.managed_gpt.try_lock() {
-                Ok(slot) => {
-                    if let Some(tts) = slot.upgrade() {
+                Ok(mut workers) => {
+                    for tts in retain_alive_gpt(&mut workers) {
                         tts.stop();
                     }
+                    workers.clear();
                     return Ok(());
                 }
                 Err(std::sync::TryLockError::Poisoned(poisoned)) => {
-                    if let Some(tts) = poisoned.into_inner().upgrade() {
+                    let mut workers = poisoned.into_inner();
+                    for tts in retain_alive_gpt(&mut workers) {
                         tts.stop();
                     }
+                    workers.clear();
                     return Ok(());
                 }
                 Err(std::sync::TryLockError::WouldBlock) => {
@@ -420,12 +448,7 @@ impl BuiltinVoice {
             .ok()
             .and_then(|slot| slot.upgrade())
             .is_some_and(|tts| tts.worker.lock().is_ok_and(|mut worker| worker.is_alive()));
-        let gpt_running = self
-            .managed_gpt
-            .try_lock()
-            .ok()
-            .and_then(|slot| slot.upgrade())
-            .is_some_and(|tts| tts.worker.lock().is_ok_and(|mut worker| worker.is_alive()));
+        let gpt_running = self.managed_gpt_alive();
         runtime::detect(
             self.models.root(),
             self.models.root_for(QWEN),
@@ -621,15 +644,9 @@ impl BuiltinVoice {
                 };
                 let mirrors =
                     runtime::DownloadMirrors::from_setting(current.builtin_local.mirror.as_deref());
-                // 换后端或重装环境前先停掉在跑的实例（Windows 上运行中的进程锁着环境里的 DLL），
-                // 并在安装期间拒绝启动新实例；停下的声音克隆在重新启用或试听成功后才恢复
-                let reinstall = switch || gpt::env_needs_sync(self.models.root(), backend);
-                let reinstall_guard = if reinstall {
-                    Some(self.begin_gpt_reinstall(cancel)?)
-                } else {
-                    None
-                };
-                gpt::prepare(
+                // 新环境先在暂存目录安装成功，真正替换环境前才停掉所有在跑的实例（Windows 上运行中的进程锁着 DLL），
+                // 并在替换期间拒绝启动新实例；停下的声音克隆在重新启用或试听成功后恢复
+                gpt::prepare_with_swap_guard(
                     self.models.root(),
                     variant,
                     backend,
@@ -637,9 +654,14 @@ impl BuiltinVoice {
                     &mirrors,
                     cancel,
                     &report,
+                    &mut |swap| {
+                        let _guard = self
+                            .begin_gpt_reinstall(cancel)
+                            .map_err(|err| err.message)?;
+                        swap()
+                    },
                 )
                 .map_err(setup_failed)?;
-                drop(reinstall_guard);
                 report(&format!("启动 {} 并生成试听音频", variant.label()));
                 self.preview_gpt_sovits(variant, current.builtin_local.tts_speed, cancel)?
             }
@@ -1059,6 +1081,11 @@ mod tests {
             })
             .unwrap_err();
         assert_eq!(error.code, "clone_setup_failed");
+        assert!(
+            error.message.contains("现在不能改用显卡重新准备"),
+            "{}",
+            error.message
+        );
         assert!(builtin.clone_setup.lock().unwrap().running.is_none());
         let downloaded = std::fs::read_dir(builtin.models.root().join(".runtime"))
             .map(|entries| {
@@ -1094,6 +1121,82 @@ mod tests {
             .err()
             .unwrap();
         assert!(!error.message.contains("重新准备"), "{}", error.message);
+    }
+
+    #[test]
+    fn all_live_gpt_workers_are_tracked_reused_and_stopped_together() {
+        let temp = tempfile::tempdir().unwrap();
+        let host = Arc::new(
+            laser_host::HostApplication::init_with_runtime_dir(Some(temp.path())).unwrap(),
+        );
+        let builtin = init(Some(host)).0.unwrap();
+        let spawn_dummy = |name: &str, variant: gpt::GptSovitsVariant| {
+            let child = if cfg!(windows) {
+                std::process::Command::new("ping")
+                    .args(["-n", "30", "127.0.0.1"])
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null())
+                    .spawn()
+                    .unwrap()
+            } else {
+                use std::os::unix::process::CommandExt;
+                std::process::Command::new("sleep")
+                    .arg("30")
+                    .process_group(0)
+                    .spawn()
+                    .unwrap()
+            };
+            let worker = gpt::GptSovitsWorker::from_child_for_test(
+                child,
+                temp.path().join(name),
+                variant,
+                gpt::Backend::Cpu,
+            );
+            Arc::new(ManagedGptSovits {
+                worker: Mutex::new(worker),
+                clone_root: builtin.local_clone_root(),
+                speed: 1.0,
+                variant,
+            })
+        };
+
+        assert!(!builtin.managed_gpt_alive());
+        let chat_v2 = spawn_dummy("chat-v2", gpt::GptSovitsVariant::V2ProPlus);
+        let preview_v5 = spawn_dummy("preview-v5", gpt::GptSovitsVariant::V5);
+        builtin
+            .managed_gpt
+            .lock()
+            .unwrap()
+            .extend([Arc::downgrade(&chat_v2), Arc::downgrade(&preview_v5)]);
+        assert!(builtin.managed_gpt_alive());
+
+        // 试听另一个版本结束后 preview_v5 释放并退出，但对话持有的 chat_v2 仍在跑：
+        // 存活判断不能因最近启动的实例已退出而漏判，且同参数请求仍复用 chat_v2 并顺手清理失效弱引用
+        drop(preview_v5);
+        assert!(builtin.managed_gpt_alive());
+        let reused = builtin
+            .managed_gpt_sovits_tts(
+                gpt::GptSovitsVariant::V2ProPlus,
+                1.0,
+                &AtomicBool::new(false),
+            )
+            .unwrap();
+        assert!(Arc::ptr_eq(&reused, &chat_v2));
+        assert_eq!(builtin.managed_gpt.lock().unwrap().len(), 1);
+
+        // 对话拿着 v2、试听又起了 v5 时，stop_managed_gpt 必须把所有活着的实例一起停掉
+        let active_v5 = spawn_dummy("active-v5", gpt::GptSovitsVariant::V5);
+        builtin
+            .managed_gpt
+            .lock()
+            .unwrap()
+            .push(Arc::downgrade(&active_v5));
+        assert!(chat_v2.is_alive() && active_v5.is_alive());
+        builtin.stop_managed_gpt(&AtomicBool::new(false)).unwrap();
+        assert!(!chat_v2.is_alive());
+        assert!(!active_v5.is_alive());
+        assert!(!builtin.managed_gpt_alive());
+        assert!(builtin.managed_gpt.lock().unwrap().is_empty());
     }
 
     #[test]

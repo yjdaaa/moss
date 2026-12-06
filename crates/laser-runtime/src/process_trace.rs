@@ -92,9 +92,10 @@ pub struct DiskStatus {
     pub low: bool,
 }
 
-/// 最近一次占用统计（连同统计的目录），见 [`ProcessTrace::usage`]。
+/// 最近一次占用统计（连同统计时的目录与代数），见 [`ProcessTrace::usage`]。
 struct UsageCache {
     path: PathBuf,
+    generation: u64,
     at: Instant,
     usage: TraceUsage,
 }
@@ -164,9 +165,11 @@ struct Inner {
     low_disk_noted: AtomicBool,
     /// 是否已经读过一次设置文件。
     loaded: AtomicBool,
-    /// 占用统计缓存与脏标记：每次写入入队、清空、清理都会置脏，统计时才重新遍历日期目录。
+    /// 占用统计缓存与代数：写入入队、清空、清理、换目录都会递增代数，遍历前后代数一致才写入缓存。
     usage_cache: Mutex<Option<UsageCache>>,
-    usage_dirty: AtomicBool,
+    usage_gen: AtomicU64,
+    #[cfg(test)]
+    usage_scan_hook: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     /// 上次读 `settings.json` 的时刻；谁拿到锁谁去刷新，其余线程直接用上次读数。
     checked: Mutex<Option<Instant>>,
     /// 后台单写线程通道（懒启动，关着时不建线程）；不反向持有 `Inner`，避免循环引用。
@@ -201,9 +204,18 @@ impl std::fmt::Debug for ProcessTrace {
 impl ProcessTrace {
     pub fn new(runtime_dir: impl Into<PathBuf>) -> Self {
         let runtime_dir = runtime_dir.into();
-        let settings =
-            crate::settings_store::read(&crate::settings_store::settings_path(&runtime_dir));
-        let retention_days = crate::retention::days_from_settings(&settings);
+        let settings_res = crate::settings_store::read_checked(
+            &crate::settings_store::settings_path(&runtime_dir),
+        );
+        let (enabled, retention_days, loaded, settings) = match settings_res {
+            Ok(map) => (
+                enabled_from_settings(&map),
+                crate::retention::days_from_settings(&map),
+                true,
+                map,
+            ),
+            Err(_) => (false, 0, false, crate::settings_store::SettingsMap::new()),
+        };
         let custom = match settings.get(DIRECTORY_KEY) {
             None | Some(Value::Null) => None,
             Some(Value::String(raw)) if raw.trim().is_empty() => None,
@@ -222,14 +234,16 @@ impl ProcessTrace {
                 runtime_dir,
                 directory: Arc::new(Mutex::new(directory)),
                 directory_change: Mutex::new(()),
-                enabled_flag: AtomicBool::new(true),
+                enabled_flag: AtomicBool::new(enabled),
                 retention_days: Arc::new(AtomicI64::new(retention_days)),
                 min_free_bytes: AtomicU64::new(MIN_FREE_BYTES),
                 disk_checked: Mutex::new(None),
                 low_disk_noted: AtomicBool::new(false),
-                loaded: AtomicBool::new(false),
+                loaded: AtomicBool::new(loaded),
                 usage_cache: Mutex::new(None),
-                usage_dirty: AtomicBool::new(true),
+                usage_gen: AtomicU64::new(1),
+                #[cfg(test)]
+                usage_scan_hook: Mutex::new(None),
                 checked: Mutex::new(None),
                 writer: Mutex::new(None),
                 dropped: Arc::new(AtomicU64::new(0)),
@@ -317,15 +331,15 @@ impl ProcessTrace {
             },
         )?;
         *lock(&self.inner.directory) = Arc::new(directory);
-        self.inner.usage_dirty.store(true, Ordering::Release);
+        self.bump_usage_gen();
         Ok(())
     }
 
-    /// 开关是否打开（读 `settings.json`，2 秒内复用上次结果）。
-    ///
-    /// 只用 `try_lock` 抢刷新权：别的线程正在读设置文件时不等，直接返回上次读数，
-    /// 所以急停、发送、音频线程不会因为别人在读盘而卡住。
-    pub fn enabled(&self) -> bool {
+    fn bump_usage_gen(&self) {
+        self.inner.usage_gen.fetch_add(1, Ordering::AcqRel);
+    }
+
+    fn refresh_settings_if_due(&self) {
         let mut checked = match self.inner.checked.try_lock() {
             Ok(guard) => guard,
             Err(std::sync::TryLockError::Poisoned(poison)) => poison.into_inner(),
@@ -333,7 +347,7 @@ impl ProcessTrace {
             Err(std::sync::TryLockError::WouldBlock)
                 if self.inner.loaded.load(Ordering::Acquire) =>
             {
-                return self.inner.enabled_flag.load(Ordering::Acquire);
+                return;
             }
             // 还一次都没读过：没有可用的读数，只能等第一次读完（否则这几条会被当成“关着”丢掉）
             Err(std::sync::TryLockError::WouldBlock) => lock(&self.inner.checked),
@@ -341,11 +355,19 @@ impl ProcessTrace {
         if let Some(at) = *checked
             && at.elapsed() < SETTING_CACHE
         {
-            return self.inner.enabled_flag.load(Ordering::Acquire);
+            return;
         }
-        let (value, _) = self.reload_settings();
+        self.reload_settings();
         *checked = Some(Instant::now());
-        value
+    }
+
+    /// 开关是否打开（读 `settings.json`，2 秒内复用上次结果）。
+    ///
+    /// 只用 `try_lock` 抢刷新权：别的线程正在读设置文件时不等，直接返回上次读数，
+    /// 所以急停、发送、音频线程不会因为别人在读盘而卡住。
+    pub fn enabled(&self) -> bool {
+        self.refresh_settings_if_due();
+        self.inner.enabled_flag.load(Ordering::Acquire)
     }
 
     /// 设置页刚保存过开关或保留时长时调用：立即重读一次，之后 [`Self::enabled`] 拿到的就是新值。
@@ -372,8 +394,9 @@ impl ProcessTrace {
         (value, retention)
     }
 
-    /// 当前生效的保留天数（`0` 永久）；设置页刚改过保留时长后先 [`Self::invalidate`] 再读。
+    /// 当前生效的保留天数（`0` 永久）；与 [`Self::enabled`] 共用 2 秒缓存与损坏回退，设置页刚改过保留时长后先 [`Self::invalidate`] 再读。
     pub fn retention_days(&self) -> i64 {
+        self.refresh_settings_if_due();
         self.inner.retention_days.load(Ordering::Acquire)
     }
 
@@ -439,7 +462,6 @@ impl ProcessTrace {
         step: &str,
         fields: Value,
     ) {
-        self.inner.usage_dirty.store(true, Ordering::Release);
         let mut slot = lock(&self.inner.writer);
         let at = at.unwrap_or_else(Local::now);
         let Some(tx) = self.writer_in(&mut slot) else {
@@ -463,6 +485,8 @@ impl ProcessTrace {
             self.inner
                 .dropped
                 .fetch_add(dropped_before.saturating_add(1), Ordering::AcqRel);
+        } else {
+            self.bump_usage_gen();
         }
     }
 
@@ -515,7 +539,6 @@ impl ProcessTrace {
         }
         // 拷贝放在锁外，持锁时只取时刻、编号与入队
         let bytes = bytes.to_vec();
-        self.inner.usage_dirty.store(true, Ordering::Release);
         let mut slot = lock(&self.inner.writer);
         let Some(tx) = self.writer_in(&mut slot) else {
             self.inner
@@ -549,6 +572,7 @@ impl ProcessTrace {
             self.inner.dropped.fetch_add(1, Ordering::AcqRel);
             return None;
         }
+        self.bump_usage_gen();
         Some(rel)
     }
 
@@ -579,19 +603,18 @@ impl ProcessTrace {
 
     /// 当前占用：总字节数与含 MOSS 记录的日期数（忽略归属标记与用户无关文件）。
     ///
-    /// 要刷盘并遍历每个日期目录，所以结果缓存：写入入队、清空、清理、换目录都会作废缓存，
-    /// 其间没有变化时直接返回上次结果（界面轮询统计不会反复遍历磁盘）；缓存最多用 [`USAGE_CACHE_MAX_AGE`]。
+    /// 要刷盘并遍历每个日期目录，所以结果缓存：写入入队、清空、清理、换目录都会递增代数，
+    /// 其间代数未变直接返回上次结果（界面轮询统计不会反复遍历磁盘），慢遍历结束后若代数已变则不覆盖新结果；缓存最多用 [`USAGE_CACHE_MAX_AGE`]。
     pub fn usage(&self) -> TraceUsage {
         let directory = self.directory();
+        let generation = self.inner.usage_gen.load(Ordering::Acquire);
         if let Some(cache) = lock(&self.inner.usage_cache).as_ref()
+            && cache.generation == generation
             && cache.path == directory.path
             && cache.at.elapsed() < USAGE_CACHE_MAX_AGE
-            && !self.inner.usage_dirty.load(Ordering::Acquire)
         {
             return cache.usage;
         }
-        // 先清脏标记再刷盘与遍历：遍历期间又有写入会重新置脏，下一次统计重算
-        self.inner.usage_dirty.store(false, Ordering::Release);
         self.flush();
         let mut usage = TraceUsage::default();
         for (_, path) in directory.days() {
@@ -601,11 +624,24 @@ impl ProcessTrace {
                 usage.bytes += bytes;
             }
         }
-        *lock(&self.inner.usage_cache) = Some(UsageCache {
-            path: directory.path.clone(),
-            at: Instant::now(),
-            usage,
-        });
+        #[cfg(test)]
+        {
+            let hook = lock(&self.inner.usage_scan_hook).take();
+            if let Some(hook) = hook {
+                hook();
+            }
+        }
+        let mut cache = lock(&self.inner.usage_cache);
+        if self.inner.usage_gen.load(Ordering::Acquire) == generation
+            && self.directory().path == directory.path
+        {
+            *cache = Some(UsageCache {
+                path: directory.path.clone(),
+                generation,
+                at: Instant::now(),
+                usage,
+            });
+        }
         usage
     }
 
@@ -677,9 +713,10 @@ impl ProcessTrace {
 
     /// 删除全部记录（设置页“清空过程记录”）。
     pub fn clear(&self) -> std::io::Result<()> {
+        self.bump_usage_gen();
         let result = self.clear_now();
-        // 清完再置脏：清的过程中并发的统计不会把旧结果留在缓存里
-        self.inner.usage_dirty.store(true, Ordering::Release);
+        // 清完再递增代数：清的过程中并发的统计不会把旧结果留在缓存里
+        self.bump_usage_gen();
         result
     }
 
@@ -715,8 +752,9 @@ impl ProcessTrace {
     }
 
     fn sweep_at(&self, today: NaiveDate) {
+        self.bump_usage_gen();
         self.sweep_now(today);
-        self.inner.usage_dirty.store(true, Ordering::Release);
+        self.bump_usage_gen();
     }
 
     fn sweep_now(&self, today: NaiveDate) {
@@ -974,6 +1012,12 @@ fn read_settings(runtime_dir: &Path, previous: Option<(bool, i64)>) -> (bool, i6
         ),
         Err(_) => previous.unwrap_or((false, 0)),
     }
+}
+
+/// 无 [`ProcessTrace`] 实例时的回退读取：按与 [`ProcessTrace`] 相同的 `read_checked` 规则返回 `(开关, 保留天数)`，
+/// 文件缺失为 `(true, 0)`，文件损坏或无法读取为安全值 `(false, 0)`。
+pub fn read_settings_or_safe_default(runtime_dir: &Path) -> (bool, i64) {
+    read_settings(runtime_dir, None)
 }
 
 fn is_audio_ext(ext: &str) -> bool {
@@ -1791,5 +1835,42 @@ mod tests {
         trace.invalidate();
         trace.sweep();
         assert_eq!(trace.usage().days, 1, "清理后重新统计");
+    }
+
+    #[test]
+    fn slow_usage_scan_never_overwrites_newer_cached_result_after_concurrent_write() {
+        let tmp = tempfile::tempdir().unwrap();
+        let trace = ProcessTrace::new(tmp.path());
+        trace.record("voice", "语音", "asr", "初始记录", Value::Null);
+        trace.flush();
+
+        let (scanned_tx, scanned_rx) = mpsc::sync_channel(1);
+        let (resume_tx, resume_rx) = mpsc::sync_channel(1);
+        *lock(&trace.inner.usage_scan_hook) = Some(Box::new(move || {
+            scanned_tx.send(()).unwrap();
+            resume_rx.recv().unwrap();
+        }));
+
+        let slow_trace = trace.clone();
+        let slow_handle = std::thread::spawn(move || slow_trace.usage());
+        scanned_rx.recv().unwrap();
+
+        // A 已读完旧目录但尚未写缓存；此时 B 写入大附件递增代数，C 重算并把新值写入缓存
+        trace
+            .save_file("voice", "fresh", "wav", &[9u8; 8192])
+            .unwrap();
+        let newer = trace.usage();
+        assert!(newer.bytes >= 8192, "{newer:?}");
+
+        // 放行慢遍历 A：A 发现代数已变，不得用旧结果覆盖 C 已存入的新缓存
+        resume_tx.send(()).unwrap();
+        let stale = slow_handle.join().unwrap();
+        assert!(stale.bytes < newer.bytes, "{stale:?} vs {newer:?}");
+        assert_eq!(trace.usage(), newer, "后续读取必须保留 C 的新统计结果");
+
+        // 换目录同样递增代数并刷新统计
+        let next_parent = tempfile::tempdir().unwrap();
+        trace.set_directory(Some(next_parent.path())).unwrap();
+        assert_eq!(trace.usage(), TraceUsage::default());
     }
 }

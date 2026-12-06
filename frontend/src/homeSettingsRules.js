@@ -3,8 +3,11 @@
 // 且不得长得像别的实体 ID（<允许的类型>.<字母数字_->）。后端仍是最终裁决，这里只为在写入令牌、撤销授权之前先拦下明显的错误。
 
 export const HOME_ALIAS_MAX_CHARS = 64;
+export const HOME_BASE_URL_MAX_BYTES = 512;
 const HOME_DOMAINS = new Set(["light", "switch", "climate", "lock", "alarm_control_panel", "cover", "media_player"]);
+const CONTROL_CHAR_ANY = /\p{Cc}/u;
 const CONTROL_CHARS = /\p{Cc}/gu;
+const UTF8_ENCODER = new TextEncoder();
 
 const charCount = (text) => Array.from(text).length;
 const clip = (text, max) => Array.from(text).slice(0, max).join("").trim();
@@ -13,6 +16,8 @@ const clip = (text, max) => Array.from(text).slice(0, max).join("").trim();
 export function homeBaseUrlError(raw) {
   const text = String(raw ?? "").trim();
   if (!text) return "请先填写 Home Assistant 的 HTTPS 地址。";
+  if (UTF8_ENCODER.encode(text).length > HOME_BASE_URL_MAX_BYTES) return "Home Assistant 地址过长（最多 512 字节）。";
+  if (CONTROL_CHAR_ANY.test(text)) return "Home Assistant 地址里不能包含控制字符。";
   let url;
   try {
     url = new URL(text);

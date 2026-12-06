@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from "react";
 import { showAlert } from "../../appDialog.js";
 import { voiceApi } from "../../voiceApi.js";
 import { screenPackDeviceView, voiceErrorText } from "../../voiceState.js";
+import { useVoiceSurfaceVisible } from "../VoiceLayout.jsx";
 import {
   FIRMWARE_OFFERED_TEXT,
   WAKE_DRAFT_PENDING_HINT,
@@ -14,12 +15,17 @@ import {
 
 const DEVICE_PUSH_POLL_MS = 5000;
 
+export function shouldPollDevicePush({ surfaceVisible, hidden, busy, inFlight }) {
+  return Boolean(surfaceVisible && !hidden && !busy && !inFlight);
+}
+
 /**
  * “已连接设备”里一台设备的推送面板（n213 ④）：推送唤醒词、恢复“你好小智”、一键刷入全屏画风、推送固件。
  * 每个按钮都先弹这一台自己的确认框，确认后才向后端发送；展开时现读一次唤醒词与固件状态（只读）。
  */
 export function DevicePushPanel({ device }) {
   const deviceId = device.device_id;
+  const surfaceVisible = useVoiceSurfaceVisible();
   const [wake, setWake] = useState(null);
   const [firmware, setFirmware] = useState(null);
   const [loadError, setLoadError] = useState("");
@@ -39,23 +45,31 @@ export function DevicePushPanel({ device }) {
     const failed = [wakeResult, fwResult].find((item) => item.status === "rejected");
     setLoadError(failed ? voiceErrorText(failed.reason) : "");
   }, []);
-  // 面板打开期间每 5 秒重读一次：设备上线、读完能力（tools_loading 结束）后状态自己更新；卸载即停。
-  // 推送进行中（含确认框）不轮询，免得中途刷新界面。
+
   useEffect(() => {
     mountedRef.current = true;
-    void load();
-    const timer = setInterval(() => {
-      if (document.hidden || busyRef.current || inFlightRef.current) return;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  // 面板可见期间每 5 秒重读一次：设备上线、读完能力（tools_loading 结束）后状态自己更新；切标签、收起分组或卸载即停。
+  // 推送进行中（含确认框）不轮询，免得中途刷新界面。
+  useEffect(() => {
+    if (!surfaceVisible) return undefined;
+    const runLoad = (checkHidden) => {
+      if (!shouldPollDevicePush({ surfaceVisible: true, hidden: checkHidden && document.hidden, busy: busyRef.current, inFlight: inFlightRef.current })) {
+        return;
+      }
       inFlightRef.current = true;
       void load().finally(() => {
         inFlightRef.current = false;
       });
-    }, DEVICE_PUSH_POLL_MS);
-    return () => {
-      mountedRef.current = false;
-      clearInterval(timer);
     };
-  }, [load]);
+    runLoad(false);
+    const timer = setInterval(() => runLoad(true), DEVICE_PUSH_POLL_MS);
+    return () => clearInterval(timer);
+  }, [surfaceVisible, load]);
 
   const guard = async (work) => {
     busyRef.current = true;

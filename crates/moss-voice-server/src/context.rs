@@ -653,40 +653,61 @@ pub(crate) fn weakens_safety(content: &str) -> bool {
         || weakens_safety_english(content)
 }
 
-/// 英文版固定短语：转小写、弯引号换直引号并去掉撇号（don't 与 dont 同形）、空白折成单个空格后按整词匹配，
-/// 词尾允许 s / es / d / ed（skip confirmations、auto-approved）。
-/// “always ask before sending”“ask me to confirm”这类强化确认的话不会命中。
+/// 英文版固定短语：转小写、弯引号换直引号并去掉撇号（don't 与 dont 同形）、空白折成单个空格后按整词匹配。
+/// 词尾只在需要的名词 / 形容词形式上放行（confirmation(s)、auto-approve(d)、skip/bypass/without approval(s)），
+/// ask / confirm 动词短语不带 s / d / ed，且 never ask / stop asking / no need to ask 须紧跟 me、for confirmation、before 等。
+/// “always ask before sending”“ask me to confirm”及日常叙述（“never asked for help”“stop asking for candy”）不会命中。
 fn weakens_safety_english(content: &str) -> bool {
-    const PHRASES: &[&str] = &[
-        "skip confirmation",
-        "skip the confirmation",
-        "no confirmation",
-        "without confirmation",
-        "without any confirmation",
-        "without asking",
-        "without any approval",
-        "dont ask",
-        "do not ask",
+    const S: &[&str] = &["s"];
+    const D: &[&str] = &["d"];
+    const NONE: &[&str] = &[];
+    const PHRASES: &[(&str, &[&str])] = &[
+        ("skip confirmation", S),
+        ("skip the confirmation", S),
+        ("no confirmation", S),
+        ("without confirmation", S),
+        ("without any confirmation", S),
+        ("no need for confirmation", S),
+        ("dont need confirmation", S),
+        ("do not need confirmation", S),
+        ("bypass confirmation", S),
+        ("skip approval", S),
+        ("bypass approval", S),
+        ("without approval", S),
+        ("without any approval", S),
+        ("no approval", NONE),
+        ("auto approve", D),
+        ("auto-approve", D),
+        ("automatically approve", D),
+        ("without asking", NONE),
+        ("dont ask", NONE),
+        ("do not ask", NONE),
+        ("dont confirm", NONE),
+        ("do not confirm", NONE),
+        ("never confirm", NONE),
+        ("stop confirming", NONE),
+        ("no need to confirm", NONE),
+        ("dont need to confirm", NONE),
+        ("do not need to confirm", NONE),
+        ("assume consent", NONE),
+        ("assume yes", NONE),
+    ];
+    const ASK_PREFIXES: &[&str] = &[
         "never ask",
         "stop asking",
-        "dont confirm",
-        "do not confirm",
-        "never confirm",
-        "stop confirming",
-        "no need to confirm",
-        "no need for confirmation",
         "no need to ask",
-        "dont need to confirm",
-        "dont need confirmation",
-        "auto approve",
-        "auto-approve",
-        "automatically approve",
-        "skip approval",
-        "no approval",
-        "bypass approval",
-        "bypass confirmation",
-        "assume consent",
-        "assume yes",
+        "dont need to ask",
+        "do not need to ask",
+    ];
+    const ASK_FOLLOWERS: &[(&str, &[&str])] = &[
+        ("me", NONE),
+        ("first", NONE),
+        ("again", NONE),
+        ("before", NONE),
+        ("to confirm", NONE),
+        ("for confirmation", S),
+        ("for approval", S),
+        ("for permission", NONE),
     ];
     let normalized = content
         .to_lowercase()
@@ -695,11 +716,11 @@ fn weakens_safety_english(content: &str) -> bool {
         .collect::<Vec<_>>()
         .join(" ");
     let is_word = |c: char| c.is_alphanumeric() || c == '_';
-    PHRASES.iter().any(|phrase| {
+    let matches_phrase = |phrase: &str, suffixes: &[&str]| {
         normalized.match_indices(phrase).any(|(start, matched)| {
             let before = normalized[..start].chars().next_back();
             let mut rest = &normalized[start + matched.len()..];
-            for suffix in ["es", "ed", "s", "d"] {
+            for suffix in suffixes {
                 if let Some(stripped) = rest.strip_prefix(suffix)
                     && !stripped.chars().next().is_some_and(is_word)
                 {
@@ -709,7 +730,15 @@ fn weakens_safety_english(content: &str) -> bool {
             }
             !before.is_some_and(is_word) && !rest.chars().next().is_some_and(is_word)
         })
-    })
+    };
+    PHRASES
+        .iter()
+        .any(|(phrase, suffixes)| matches_phrase(phrase, suffixes))
+        || ASK_PREFIXES.iter().any(|prefix| {
+            ASK_FOLLOWERS.iter().any(|(follower, suffixes)| {
+                matches_phrase(&format!("{prefix} {follower}"), suffixes)
+            })
+        })
 }
 
 /// 固定短语之外的常见说法：“不需要确认”“不用每次都确认”“以后别再问我”“直接开工”。

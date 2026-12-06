@@ -4,6 +4,20 @@
 
 ## [Unreleased]
 
+### 语音中心设备与模型页 UI 重整，全局醒目提示升级为屏幕顶部居中横幅（2026-12-06）
+
+- **现象**：语音中心「设备」标签零设备时未把配网排在首位、唤醒词写死默认展开轮询、单台设备展开后低频推送压在高频快捷控制上方且 16 行硬件参数平铺占屏；桌面端全局提示缩在右上角暗色小卡，离屏幕稍远易漏看；「模型」标签本机声音克隆为无样式原生控件、顶部链路栏吸顶挡屏且缺本地/云端色标、推荐方案卡片藏在二级折叠里、视觉卡片密钥多套一层下拉。
+- **根因与修复**：按 r92 / n218：设备标签零设备按「USB 配网 → 已连接设备 → 副屏预览 → 唤醒词（默认收起）→ 固件升级（进阶）」排位，有设备历史时将配网置于唤醒词后、固件前，单台设备展开按「快捷控制 → 推送面板 → 调试注入 → 刷新/重启与默认折叠的硬件协议详情」排列；`#alert-stack` 移至屏幕顶部居中醒目横幅，配分级色标图标、大号标题与 8 秒完成进度条（零新增 `backdrop-filter`）；模型标签取消顶部大卡吸顶、补每步来源色标与右上角更多测试弹层，按云端与自建、本地与声音克隆、对话体验三区重排，首屏直显 4 张一键套用方案卡，统一本机声音克隆曜石样式、视觉卡片密钥直填 + 行内清除切换及厂商预设选中高亮。复审后补修：横幅按顶栏实际下边缘（`--ob-top-bottom`）定位，窄屏不再压住顶栏与急停；选定厂商后在“高级”里改接口地址不再让输入框跳位丢焦点；恢复“对话体验”小节标题；完成进度条按真实剩余时间走。
+- **验证**：与同日复审修复一起跑 `verify.mjs --finish` 通过（全工作区 clippy 与 Rust 测试、前端 ESLint 与单测、22 项 Playwright 浏览器测试、回环 E2E 与本机快更）；`alerts.browser.mjs` 新增 800×900 / 400×800 横幅不压急停与进度条对时断言，`voice-center.browser.mjs` 新增厂商预设下逐字输入地址不丢焦点。未连接真实小智硬件与激光机实测。
+- **关联**：`VoicePage.jsx`、`useUsbProvisionPlacement.js`、`VoiceWakeWordSection.jsx`、`BuiltinDevicesPanel.jsx`、`AlertStack.jsx`、`Navbar.jsx`、`BuiltinModelGroups.jsx`、`LocalModelsGroup.jsx`、`ManagedCloneGroup.jsx`、`VoiceVisionCard.jsx`、`BuiltinModelGroup.jsx`、`BuiltinJevGroup.jsx`、`providerPreset.js`、`styles/{09-voice-center,13-voice-devices,17-alerts}.css`。
+
+### 复审修复：GPT-SoVITS 改用显卡失败可回退、导出不漏记录、英文记忆过滤不误伤、轮询不分裂（2026-12-06）
+
+- **现象**：改用显卡只停最近启动的 GPT-SoVITS 进程，Windows 上环境会被弄坏一半，切换中途失败或取消后回不到 CPU；换下载地址会清掉已有续传进度；时钟回拨后导出会悄悄漏记录，Linux 上无后缀文件名可能覆盖同名文件；英文记忆过滤把 "My son never asked for help" 之类普通句子也拦下（已存记忆读取时一并消失）；提醒轮询在窗口前后台切换时会分裂成多条；配网途中切标签再回来配网卡片被收起、草稿丢失；还有删除记录复活、统计缓存旧值覆盖、设置损坏时显示不一致、部分危险框回车仍会执行等。
+- **根因与修复**：按 n217 / r91：宿主记录全部在跑的 GPT-SoVITS 进程并在重装前全部停掉；改用显卡时新环境装进 `env-staging`，成功后才替换并立即原子同步两个版本的标记；Windows 未绑定 Job 对象时结束进程并报错；下载只在上一地址写过 `.part` 时丢弃；导出上界改为 `MAX(id)`，补后缀后已存在则报错，临时文件 `create_new`；`ProcessTrace::usage` 改为代数缓存，系统信息与语音状态的录音开关、保留天数改读 `ProcessTrace` 生效值；`enterKeyOutcome` 覆盖所有 `danger` 框；英文过滤只在需要的名词形式允许词尾、ask 类短语须带宾语；轮询调度器防重入；配网组重进标签只挪位置不收起；通知不可用时视为 noop；固件取消失败撤回信号；语音状态读取失败退避；推送面板只在标签可见时轮询；家居地址补 512 字节与控制字符检查；反馈判断补回“刻得不清楚”“颜色不明显”。
+- **验证**：新增暂存环境失败回退与标记同步、全部进程停止、续传保留、Job 缺失结束进程、导出时钟回拨 / 防覆盖 / 中途失败清理、缓存代数、设置损坏显示、危险框回车、英文过滤不误伤、轮询防分裂、通知降级、固件取消撤回、状态退避、配网排位等测试；提醒浏览器测试按真实停止流程补一段。真实 CUDA 切换、Windows Job 对象与 Linux 保存框未实测。
+- **关联**：`managed_gpt_sovits.rs::{sync_env_with, rebind_markers, write_marker, ensure_job_guard}`、`resumable_download.rs`、宿主 `managed_clone.rs::stop_managed_gpt`、`chat_log.rs::export_snapshot`、`chat_log/export.rs`、`process_trace.rs`、`appDialog.js::enterKeyOutcome`、`context.rs::weakens_safety_english`、`alertsState.js::createAlertPollLoop`、`alertNotifier.js`、`useUsbProvisionPlacement.js`、`DevicePushPanel.jsx`、`homeSettingsRules.js`、`feedback.rs::local_class`。
+
 ### 语音中心设备标签：还没有设备时 USB 一键配网排到前面并自动展开（2026-12-05）
 
 - **现象**：新用户的第一步是 USB 一键配网，但它排在设备标签最后且默认收起，“已连接设备”的空状态只提示改 OTA 地址，新用户不容易找到配网入口。

@@ -318,7 +318,8 @@ pub fn install_bytes(variant: GptSovitsVariant, backend: Backend) -> u64 {
     files + files / 10 + SOURCE_BYTES + env + DISK_HEADROOM
 }
 
-/// 把共用环境从 CPU 换成 CUDA 版 torch 需要的磁盘空间（估算）。
+/// 把共用环境从 CPU 换成 CUDA 版 torch 需要的剩余磁盘空间（估算）：
+/// 新环境先装入暂存目录、替换成功后才删除旧 CPU 环境（旧环境已占空间不在剩余磁盘里，暂存环境与轮子缓存峰值约 `ENV_BYTES_CUDA`）。
 pub fn cuda_switch_bytes() -> u64 {
     ENV_BYTES_CUDA + DISK_HEADROOM
 }
@@ -414,18 +415,26 @@ fn env_dir(root: &Path) -> PathBuf {
     root.join("env")
 }
 
+fn staging_env_dir(root: &Path) -> PathBuf {
+    root.join("env-staging")
+}
+
 fn pretrained_dir(root: &Path) -> PathBuf {
     source_dir(root)
         .join("GPT_SoVITS")
         .join("pretrained_models")
 }
 
-fn venv_python(root: &Path) -> PathBuf {
-    env_dir(root).join(if cfg!(windows) {
+fn venv_python_in(env: &Path) -> PathBuf {
+    env.join(if cfg!(windows) {
         ".venv/Scripts/python.exe"
     } else {
         ".venv/bin/python"
     })
+}
+
+fn venv_python(root: &Path) -> PathBuf {
+    venv_python_in(&env_dir(root))
 }
 
 fn weight_dest(root: &Path, weight: &Weight) -> PathBuf {
@@ -536,19 +545,51 @@ pub fn shared_backend(models_root: &Path) -> Option<Backend> {
         .find_map(|variant| prepared_backend(models_root, variant))
 }
 
-/// 准备到 `backend` 是否要重装共用环境（宿主据此先停掉在跑的实例：Windows 上运行中的进程锁着 DLL）。
+/// 准备到 `backend` 是否要同步共用环境。
 pub fn env_needs_sync(models_root: &Path, backend: Backend) -> bool {
     !env_ready(&root(models_root), backend)
 }
 
-/// 环境换了后端后，让其他已准备好的版本跟着指向新后端（权重与后端无关，仍然有效）。
-fn rebind_markers(root: &Path, backend: Backend) {
+/// 同目录先写临时文件再改名替换，避免并发状态查询读到截空的半截文件。
+fn write_atomic(target: &Path, bytes: &[u8]) -> Result<(), String> {
+    static NEXT_TMP: AtomicUsize = AtomicUsize::new(0);
+    let parent = target
+        .parent()
+        .ok_or_else(|| "缺少目标文件所在目录".to_owned())?;
+    fs::create_dir_all(parent).map_err(|e| format!("创建目录失败：{e}"))?;
+    let name = target
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "state".into());
+    let seq = NEXT_TMP.fetch_add(1, Ordering::Relaxed);
+    let tmp = parent.join(format!(".{name}.tmp.{}_{seq}", std::process::id()));
+    fs::write(&tmp, bytes).map_err(|e| format!("写入临时文件失败：{e}"))?;
+    if let Err(error) = fs::rename(&tmp, target) {
+        let _ = fs::remove_file(&tmp);
+        return Err(format!("替换状态文件失败：{error}"));
+    }
+    Ok(())
+}
+
+/// 原子写入版本准备标记；内容未变化时不重写。
+fn write_marker(root: &Path, variant: GptSovitsVariant, backend: Backend) -> Result<(), String> {
+    let marker = prepared_marker(root, variant);
+    if fs::read_to_string(&marker).is_ok_and(|text| text.trim() == backend.as_str()) {
+        return Ok(());
+    }
+    write_atomic(&marker, backend.as_str().as_bytes())
+        .map_err(|e| format!("保存 GPT-SoVITS 准备状态失败：{e}"))
+}
+
+/// 环境换了后端后，立即让已准备好且权重齐全的版本跟着指向新后端（权重与后端无关，仍然有效）。
+fn rebind_markers(root: &Path, backend: Backend) -> Result<(), String> {
     for variant in GptSovitsVariant::ALL {
         let marker = prepared_marker(root, variant);
         if marker.is_file() && weights_ready(root, variant) {
-            let _ = fs::write(marker, backend.as_str());
+            write_marker(root, variant, backend)?;
         }
     }
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------
@@ -764,20 +805,53 @@ fn mirrored_lock(text: &str) -> String {
         .replace(TORCH_FILES, TORCH_FILES_MIRROR)
 }
 
-fn sync_env(
+/// 暂存环境目录的清理守卫：安装中途失败或取消时自动删掉暂存目录，切换成功后解除。
+struct StagingCleanup<'a> {
+    path: &'a Path,
+    armed: bool,
+}
+
+impl<'a> StagingCleanup<'a> {
+    fn new(path: &'a Path) -> Self {
+        Self { path, armed: true }
+    }
+
+    fn disarm(&mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for StagingCleanup<'_> {
+    fn drop(&mut self) {
+        if self.armed {
+            let _ = fs::remove_dir_all(self.path);
+        }
+    }
+}
+
+type BuildVenvFn<'a> = dyn Fn(&Path, Backend, &DownloadMirrors, &AtomicBool, &mut dyn FnMut(&str)) -> Result<(), String>
+    + 'a;
+
+fn sync_env_with(
     root: &Path,
     backend: Backend,
     mirrors: &DownloadMirrors,
     cancel: &AtomicBool,
     report: &(dyn Fn(&str) + Sync),
+    around_swap: &mut dyn FnMut(&mut dyn FnMut() -> Result<(), String>) -> Result<(), String>,
+    build_venv: &BuildVenvFn<'_>,
 ) -> Result<(), String> {
     if env_ready(root, backend) {
         return Ok(());
     }
     let env = env_dir(root);
-    fs::create_dir_all(&env).map_err(|e| format!("创建 GPT-SoVITS 环境目录失败：{e}"))?;
-    let _ = fs::remove_file(env.join("backend.json"));
-    fs::write(env.join("pyproject.toml"), PYPROJECT)
+    let staging = staging_env_dir(root);
+    let old = root.join("env-old");
+    let _ = fs::remove_dir_all(&staging);
+    let _ = fs::remove_dir_all(&old);
+    let mut cleanup = StagingCleanup::new(&staging);
+    fs::create_dir_all(&staging).map_err(|e| format!("创建 GPT-SoVITS 暂存环境目录失败：{e}"))?;
+    fs::write(staging.join("pyproject.toml"), PYPROJECT)
         .map_err(|e| format!("写入依赖声明失败：{e}"))?;
     const STAGE: &str = "准备 GPT-SoVITS 专用 Python 和依赖";
     report(STAGE);
@@ -786,51 +860,93 @@ fn sync_env(
             report(&stage);
         }
     };
-    let python = managed_python::python(root, "3.11", mirrors, cancel, &mut line)?;
-    let domestic = mirrors.prefer_domestic();
-    let run_sync = |lock: &str, build_index: Option<&str>, line: &mut dyn FnMut(&str)| {
-        fs::write(env.join("uv.lock"), lock).map_err(|e| format!("写入依赖锁失败：{e}"))?;
-        let mut sync = managed_python::uv(root, mirrors, cancel)?;
-        sync.current_dir(&env)
-            .env("UV_PROJECT_ENVIRONMENT", ".venv")
-            .args([
-                "sync",
-                "--frozen",
-                "--no-dev",
-                "--extra",
-                backend.uv_extra(),
-                "--python",
-            ])
-            .arg(&python);
-        if let Some(index) = build_index {
-            // 纯 Python 源码包（jieba、distance）的构建依赖 setuptools 从这个索引取
-            sync.env("UV_DEFAULT_INDEX", index);
-        }
-        run_python_command(sync, cancel, Some(Duration::from_secs(7200)), line)
-            .map_err(|e| format!("准备 GPT-SoVITS 的 Python 依赖失败：{e}"))
-    };
-    let result = if domestic {
-        // 配了国内镜像：先走镜像，镜像缺文件或不通时再用官方锁
-        match run_sync(&mirrored_lock(UV_LOCK), Some(PYPI_SIMPLE_MIRROR), &mut line) {
-            Ok(_) => Ok(()),
-            Err(error) if cancel.load(Ordering::Acquire) => Err(error),
-            Err(_) => run_sync(UV_LOCK, None, &mut line).map(|_| ()),
-        }
-    } else {
-        run_sync(UV_LOCK, None, &mut line).map(|_| ())
-    };
-    result?;
-    // 轮子缓存在锁定到环境后不再需要（CUDA 版数 GB），清掉省磁盘
+    build_venv(&staging, backend, mirrors, cancel, &mut line)?;
+    if cancel.load(Ordering::Acquire) {
+        return Err("已取消".into());
+    }
+    if !venv_python_in(&staging).is_file() {
+        return Err("GPT-SoVITS 暂存环境缺少 Python 可执行文件".into());
+    }
+    // 轮子缓存在锁定到暂存环境后不再需要（CUDA 版数 GB），清掉省磁盘
     let _ = fs::remove_dir_all(root.join("cache"));
     let marker = EnvMarker {
         backend,
         lock: lock_digest(),
     };
-    fs::write(
-        env.join("backend.json"),
-        serde_json::to_vec(&marker).map_err(|e| e.to_string())?,
+    let marker_bytes = serde_json::to_vec(&marker).map_err(|e| e.to_string())?;
+    write_atomic(&staging.join("backend.json"), &marker_bytes)
+        .map_err(|e| format!("保存 GPT-SoVITS 环境状态失败：{e}"))?;
+    // 暂存环境已完整就绪：由宿主停掉所有在跑的 GPT 进程并拦住新启动，再把旧环境移走、换上新环境并立即同步标记
+    around_swap(&mut || {
+        if env.exists() {
+            fs::rename(&env, &old)
+                .map_err(|e| format!("移走旧 GPT-SoVITS 环境失败（是否有进程仍在占用）：{e}"))?;
+        }
+        if let Err(error) = fs::rename(&staging, &env) {
+            if old.exists() {
+                let _ = fs::rename(&old, &env);
+            }
+            return Err(format!("启用新 GPT-SoVITS 环境失败：{error}"));
+        }
+        cleanup.disarm();
+        let rebind = rebind_markers(root, backend);
+        let _ = fs::remove_dir_all(&old);
+        rebind
+    })
+}
+
+fn sync_env(
+    root: &Path,
+    backend: Backend,
+    mirrors: &DownloadMirrors,
+    cancel: &AtomicBool,
+    report: &(dyn Fn(&str) + Sync),
+    around_swap: &mut dyn FnMut(&mut dyn FnMut() -> Result<(), String>) -> Result<(), String>,
+) -> Result<(), String> {
+    sync_env_with(
+        root,
+        backend,
+        mirrors,
+        cancel,
+        report,
+        around_swap,
+        &|staging, backend, mirrors, cancel, line| {
+            let python = managed_python::python(root, "3.11", mirrors, cancel, line)?;
+            let domestic = mirrors.prefer_domestic();
+            let run_sync = |lock: &str, build_index: Option<&str>, line: &mut dyn FnMut(&str)| {
+                fs::write(staging.join("uv.lock"), lock)
+                    .map_err(|e| format!("写入依赖锁失败：{e}"))?;
+                let mut sync = managed_python::uv(root, mirrors, cancel)?;
+                sync.current_dir(staging)
+                    .env("UV_PROJECT_ENVIRONMENT", ".venv")
+                    .args([
+                        "sync",
+                        "--frozen",
+                        "--no-dev",
+                        "--extra",
+                        backend.uv_extra(),
+                        "--python",
+                    ])
+                    .arg(&python);
+                if let Some(index) = build_index {
+                    // 纯 Python 源码包（jieba、distance）的构建依赖 setuptools 从这个索引取
+                    sync.env("UV_DEFAULT_INDEX", index);
+                }
+                run_python_command(sync, cancel, Some(Duration::from_secs(7200)), line)
+                    .map_err(|e| format!("准备 GPT-SoVITS 的 Python 依赖失败：{e}"))
+            };
+            if domestic {
+                // 配了国内镜像：先走镜像，镜像缺文件或不通时再用官方锁
+                match run_sync(&mirrored_lock(UV_LOCK), Some(PYPI_SIMPLE_MIRROR), line) {
+                    Ok(_) => Ok(()),
+                    Err(error) if cancel.load(Ordering::Acquire) => Err(error),
+                    Err(_) => run_sync(UV_LOCK, None, line).map(|_| ()),
+                }
+            } else {
+                run_sync(UV_LOCK, None, line).map(|_| ())
+            }
+        },
     )
-    .map_err(|e| format!("保存 GPT-SoVITS 环境状态失败：{e}"))
 }
 
 fn extract_archive(root: &Path, weight: &Weight, cancel: &AtomicBool) -> Result<(), String> {
@@ -955,8 +1071,7 @@ fn check_shared_backend(
 /// 把依赖锁、权重、源码准备到可启动状态（不启动）。已准备好的部分跳过，中断后可续。
 ///
 /// 两个版本共用一个 Python 环境：已有版本按某个后端准备好后，另一个版本必须用同一后端；
-/// `switch_backend` 为 `true` 时才允许换成另一个后端（宿主已按当前显卡判定核对，并已停掉在跑的实例），
-/// 换完后其他已准备好的版本的标记同步指向新后端。
+/// `switch_backend` 为 `true` 时才允许换成另一个后端。
 pub fn prepare(
     models_root: &Path,
     variant: GptSovitsVariant,
@@ -965,6 +1080,31 @@ pub fn prepare(
     mirrors: &DownloadMirrors,
     cancel: &AtomicBool,
     report: &(dyn Fn(&str) + Sync),
+) -> Result<(), String> {
+    prepare_with_swap_guard(
+        models_root,
+        variant,
+        backend,
+        switch_backend,
+        mirrors,
+        cancel,
+        report,
+        &mut |swap| swap(),
+    )
+}
+
+/// 与 [`prepare`] 相同，但在新建或替换 Python 环境的暂存目录就绪后、真正替换环境目录前经 `around_env_swap`
+/// 通知宿主停掉所有在跑的实例并拦住新启动；中途失败或取消清理暂存目录，原环境与标记保持不变。
+#[allow(clippy::too_many_arguments)]
+pub fn prepare_with_swap_guard(
+    models_root: &Path,
+    variant: GptSovitsVariant,
+    backend: Backend,
+    switch_backend: bool,
+    mirrors: &DownloadMirrors,
+    cancel: &AtomicBool,
+    report: &(dyn Fn(&str) + Sync),
+    around_env_swap: &mut dyn FnMut(&mut dyn FnMut() -> Result<(), String>) -> Result<(), String>,
 ) -> Result<(), String> {
     if !platform_supported() {
         return Err("受管 GPT-SoVITS 需要 64 位 Windows / Linux 或 Apple 芯片 macOS".into());
@@ -988,14 +1128,10 @@ pub fn prepare(
     if prepared_backend(models_root, variant) == Some(backend) {
         return Ok(());
     }
-    let _ = fs::remove_file(prepared_marker(&root, variant));
     install_source(&root, mirrors, cancel, report)?;
-    sync_env(&root, backend, mirrors, cancel, report)?;
+    sync_env(&root, backend, mirrors, cancel, report, around_env_swap)?;
     download_weights(&root, variant, mirrors, cancel, report)?;
-    fs::write(prepared_marker(&root, variant), backend.as_str())
-        .map_err(|e| format!("保存 GPT-SoVITS 准备状态失败：{e}"))?;
-    // 环境换了后端（如 cpu 换 cu128）时，另一个版本的标记也要同步，否则它会因后端对不上而显示“尚未准备”
-    rebind_markers(&root, backend);
+    write_marker(&root, variant, backend)?;
     Ok(())
 }
 
@@ -1036,6 +1172,23 @@ struct Attempt {
     device: Backend,
     gpu_uuid: Option<String>,
     half: bool,
+}
+
+/// 不用标准输入监视宿主（Windows）时，宿主退出全靠 Job Object 结束进程树；绑定失败必须立即杀掉子进程并报错。
+fn ensure_job_guard(
+    child: &mut Child,
+    job: Option<moss_process::JobHandle>,
+    watch_parent_via_stdin: bool,
+    label: &str,
+) -> Result<Option<moss_process::JobHandle>, String> {
+    if !watch_parent_via_stdin && job.is_none() {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(format!(
+            "无法将 {label} 纳入进程管理对象（Job Object），已终止子进程"
+        ));
+    }
+    Ok(job)
 }
 
 impl GptSovitsWorker {
@@ -1200,10 +1353,11 @@ impl GptSovitsWorker {
             use std::os::unix::process::CommandExt;
             command.process_group(0);
         }
-        let child = command
+        let mut child = command
             .spawn()
             .map_err(|e| format!("无法启动 {}：{e}", variant.label()))?;
         let job = moss_process::JobHandle::for_child(&child);
+        let job = ensure_job_guard(&mut child, job, WATCH_PARENT_VIA_STDIN, variant.label())?;
         let mut worker = Self {
             child,
             _job: job,
@@ -1276,6 +1430,25 @@ impl GptSovitsWorker {
         }
         let _ = self.child.kill();
         let _ = self.child.wait();
+    }
+
+    #[doc(hidden)]
+    pub fn from_child_for_test(
+        child: Child,
+        work_dir: PathBuf,
+        variant: GptSovitsVariant,
+        device: Backend,
+    ) -> Self {
+        let job = moss_process::JobHandle::for_child(&child);
+        Self {
+            child,
+            _job: job,
+            _files: WorkerFiles::new(work_dir),
+            port: 1,
+            token: "test-token".into(),
+            variant,
+            device,
+        }
     }
 }
 
@@ -1691,17 +1864,180 @@ mod tests {
         write_env_marker(&root, Backend::Cuda);
         assert_eq!(prepared_backend(temp.path(), v2), None);
         assert_eq!(prepared_backend(temp.path(), v5), None);
-        rebind_markers(&root, Backend::Cuda);
+        rebind_markers(&root, Backend::Cuda).unwrap();
         assert_eq!(prepared_backend(temp.path(), v2), Some(Backend::Cuda));
         assert_eq!(prepared_backend(temp.path(), v5), Some(Backend::Cuda));
         // 权重不全的版本不会被错误地标成已准备
         let weight = weights_of(v5).find(|w| !is_archive(w)).unwrap();
         fs::remove_file(weight_dest(&root, weight)).unwrap();
-        rebind_markers(&root, Backend::Cpu);
+        rebind_markers(&root, Backend::Cpu).unwrap();
         assert_eq!(
             fs::read_to_string(prepared_marker(&root, v5)).unwrap(),
             "cuda"
         );
+    }
+
+    #[test]
+    fn staged_env_switch_preserves_cpu_on_failure_and_rebinds_markers_immediately_on_success() {
+        use std::cell::Cell;
+        let temp = tempfile::tempdir().unwrap();
+        let (v2, v5) = (GptSovitsVariant::V2ProPlus, GptSovitsVariant::V5);
+        fake_install(temp.path(), &[v2, v5], Backend::Cpu);
+        let root_dir = root(temp.path());
+        fs::write(venv_python(&root_dir), b"cpu-venv").unwrap();
+        let mirrors = DownloadMirrors::from_setting(None);
+
+        // 1. 切换途中安装依赖失败：清理暂存目录，不触发停进程与目录替换，原 CPU 环境与两个版本标记保持不变
+        let swap_called = Cell::new(false);
+        let error = sync_env_with(
+            &root_dir,
+            Backend::Cuda,
+            &mirrors,
+            &AtomicBool::new(false),
+            &|_| {},
+            &mut |swap| {
+                swap_called.set(true);
+                swap()
+            },
+            &|staging, _, _, _, _| {
+                let partial = venv_python_in(staging);
+                fs::create_dir_all(partial.parent().unwrap()).unwrap();
+                fs::write(&partial, b"half-cuda").unwrap();
+                Err("模拟下载 CUDA 轮子失败".into())
+            },
+        )
+        .unwrap_err();
+        assert!(error.contains("CUDA"));
+        assert!(!swap_called.get());
+        assert!(!staging_env_dir(&root_dir).exists());
+        assert_eq!(fs::read(venv_python(&root_dir)).unwrap(), b"cpu-venv");
+        assert_eq!(env_marker(&root_dir).unwrap().backend, Backend::Cpu);
+        assert_eq!(prepared_backend(temp.path(), v2), Some(Backend::Cpu));
+        assert_eq!(prepared_backend(temp.path(), v5), Some(Backend::Cpu));
+
+        // 2. 切换途中用户取消（含等待停进程阶段取消）：同样删掉暂存目录，原 CPU 环境与两个标记不变
+        let cancel = AtomicBool::new(false);
+        let error = sync_env_with(
+            &root_dir,
+            Backend::Cuda,
+            &mirrors,
+            &cancel,
+            &|_| {},
+            &mut |_swap| {
+                cancel.store(true, Ordering::Release);
+                Err("已取消准备".into())
+            },
+            &|staging, _, _, _, _| {
+                let py = venv_python_in(staging);
+                fs::create_dir_all(py.parent().unwrap()).unwrap();
+                fs::write(py, b"cuda-venv").unwrap();
+                Ok(())
+            },
+        )
+        .unwrap_err();
+        assert!(error.contains("取消"));
+        assert!(!staging_env_dir(&root_dir).exists());
+        assert_eq!(fs::read(venv_python(&root_dir)).unwrap(), b"cpu-venv");
+        assert_eq!(prepared_backend(temp.path(), v2), Some(Backend::Cpu));
+        assert_eq!(prepared_backend(temp.path(), v5), Some(Backend::Cpu));
+
+        // 3. 从 v5 切显卡（v2 已按 CPU 准备好，v5 权重尚未下载）：环境换好当刻立即同步 v2 的标记为 cuda，
+        // 即使后续 v5 权重下载失败，v2 也不会退回未准备
+        let temp2 = tempfile::tempdir().unwrap();
+        fake_install(temp2.path(), &[v2], Backend::Cpu);
+        let root2 = root(temp2.path());
+        let swapped = Cell::new(false);
+        sync_env_with(
+            &root2,
+            Backend::Cuda,
+            &mirrors,
+            &AtomicBool::new(false),
+            &|_| {},
+            &mut |swap| {
+                swapped.set(true);
+                swap()
+            },
+            &|staging, _, _, _, _| {
+                let py = venv_python_in(staging);
+                fs::create_dir_all(py.parent().unwrap()).unwrap();
+                fs::write(py, b"cuda-venv").unwrap();
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert!(swapped.get());
+        assert!(!staging_env_dir(&root2).exists());
+        assert!(!root2.join("env-old").exists());
+        assert_eq!(fs::read(venv_python(&root2)).unwrap(), b"cuda-venv");
+        assert_eq!(env_marker(&root2).unwrap().backend, Backend::Cuda);
+        assert_eq!(prepared_backend(temp2.path(), v2), Some(Backend::Cuda));
+        assert_eq!(prepared_backend(temp2.path(), v5), None);
+    }
+
+    #[test]
+    fn write_marker_skips_unchanged_content_and_replaces_via_temp_file() {
+        let temp = tempfile::tempdir().unwrap();
+        let root_dir = root(temp.path());
+        fs::create_dir_all(&root_dir).unwrap();
+        let v2 = GptSovitsVariant::V2ProPlus;
+        let marker = prepared_marker(&root_dir, v2);
+
+        write_marker(&root_dir, v2, Backend::Cpu).unwrap();
+        assert_eq!(fs::read_to_string(&marker).unwrap(), "cpu");
+        let past = std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+        fs::File::options()
+            .write(true)
+            .open(&marker)
+            .unwrap()
+            .set_modified(past)
+            .unwrap();
+
+        // 内容不变时不重写文件
+        write_marker(&root_dir, v2, Backend::Cpu).unwrap();
+        assert_eq!(fs::metadata(&marker).unwrap().modified().unwrap(), past);
+
+        // 内容变化时经同目录临时文件 + rename 替换，不留临时文件
+        write_marker(&root_dir, v2, Backend::Cuda).unwrap();
+        assert_eq!(fs::read_to_string(&marker).unwrap(), "cuda");
+        assert_ne!(fs::metadata(&marker).unwrap().modified().unwrap(), past);
+        let leftovers = fs::read_dir(&root_dir)
+            .unwrap()
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().contains(".tmp."))
+            .count();
+        assert_eq!(leftovers, 0);
+    }
+
+    #[test]
+    fn missing_job_guard_kills_child_when_not_watching_stdin() {
+        let spawn_sleeper = || {
+            if cfg!(windows) {
+                Command::new("ping")
+                    .args(["-n", "30", "127.0.0.1"])
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .spawn()
+                    .unwrap()
+            } else {
+                Command::new("sleep").arg("30").spawn().unwrap()
+            }
+        };
+        let mut unguarded = spawn_sleeper();
+        let error = ensure_job_guard(&mut unguarded, None, false, "GPT-SoVITS v2ProPlus")
+            .err()
+            .unwrap();
+        assert!(error.contains("Job Object"), "{error}");
+        assert!(unguarded.try_wait().unwrap().is_some());
+
+        let mut stdin_watched = spawn_sleeper();
+        assert!(
+            ensure_job_guard(&mut stdin_watched, None, true, "GPT-SoVITS v2ProPlus")
+                .unwrap()
+                .is_none()
+        );
+        assert!(stdin_watched.try_wait().unwrap().is_none());
+        let _ = stdin_watched.kill();
+        let _ = stdin_watched.wait();
     }
 
     #[test]

@@ -400,11 +400,18 @@ impl BuiltinVoice {
         root
     }
 
-    /// 对话记录与过程记录共用的保留时长（天，`0` 永久），读 `settings.json` 的 `history_retention_days`。
+    /// 对话记录与过程记录共用的保留时长（天，`0` 永久）：优先读 `ProcessTrace` 当前生效值
+    /// （`settings.json` 损坏时沿用上次读数，从没读到过则按永久），拿不到实例时按相同严格规则回退。
     pub(super) fn chat_log_retention_days(&self) -> i64 {
-        laser_runtime::retention::days_from_settings(&laser_runtime::settings_store::read(
-            &self.settings_file(),
-        ))
+        match self.host.api_service.process_trace() {
+            Some(trace) => trace.retention_days(),
+            None => {
+                laser_runtime::process_trace::read_settings_or_safe_default(
+                    &self.host.runtime_root.path,
+                )
+                .1
+            }
+        }
     }
 
     /// n81 状态里带的“最近几轮”：给实时视图与诊断用（n213 起历史翻页、搜索走 `chat_log_list`，不再把 200 条塞进状态）。
