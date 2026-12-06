@@ -151,6 +151,12 @@ pub struct BuiltinVoice {
         Mutex<Vec<std::sync::Weak<Mutex<moss_voice::managed_gpt_sovits::GptSovitsWorker>>>>,
     /// 分别保活当前对话正在使用（active）与试听待启用/停服已启用待启动（tested）的受管声音克隆子进程。
     warm_clone: Mutex<managed_clone::WarmCloneSlots>,
+    /// 内置语音服务当前会话的受管克隆延迟加载运行态（Loading / Ready / Failed，停服清空）。
+    managed_clone_runtime: Mutex<Option<Arc<managed_clone::ManagedCloneRuntime>>>,
+    /// 在途的受管克隆后台加载线程计数，供退出时等待取消后的线程完成子进程回收。
+    clone_bg_loads: (Mutex<usize>, std::sync::Condvar),
+    #[cfg(test)]
+    test_clone_spawner: Mutex<Option<managed_clone::TestCloneWorkerSpawner>>,
     /// Laya 的 Python 运行环境自动准备（2026-11-07：点下载 Laya 时在软件目录创建虚拟环境并安装 laya[serve]）
     laya_setup: moss_voice::laya_env::LayaSetup,
     /// 测试用 Laya 根目录（测试中不碰真实用户目录下的虚拟环境）
@@ -349,11 +355,13 @@ impl BuiltinVoice {
         self.clone_shutting_down
             .store(true, std::sync::atomic::Ordering::Release);
         self.cancel_clone_setup();
+        self.cancel_managed_clone_runtime();
         self.cancel_colab_cli_runner(None);
         self.laya_setup.cancel_and_wait();
         self.stop_all_tts_preview_warmups();
         self.stop();
         self.wait_clone_setup_shutdown();
+        self.wait_managed_clone_bg_loads();
         self.clear_warm_clone();
         // 等待已被取消中断的本地视觉与 Jev（OneJev / Laya）后台启动线程完成子进程回收，杜绝退出时残留孤儿 llama-server
         self.local_vision.stop_and_wait();

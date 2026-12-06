@@ -448,19 +448,45 @@ try {
         if (state.cloneDetectError) throw new Error(state.cloneDetectError);
         return state.cloneDetect || { candidates: [{ engine: "qwen", backend: "metal", reason: "可尝试 Metal 加速" }] };
       }
+      if (input.action === "preview_active") {
+        state.clonePreviewActiveCalls = (state.clonePreviewActiveCalls || 0) + 1;
+        const voiceSource = state.builtin.local?.tts_clone_ref?.configured ? "reference" : "sample";
+        return {
+          ok: true,
+          device: "cpu",
+          preview_text: "你好，我是 MOSS。这段语音是在你的电脑上合成的。",
+          voice_source: voiceSource,
+          audio_data_url: "data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAgD4AAAB9AAACABAAZGF0YQAAAAA=",
+        };
+      }
       if (input.action === "prepare") {
         assert.ok(["qwen", "gpt_sovits", "gpt_sovits_v5"].includes(input.engine), `未预期的引擎 ${input.engine}`);
         state.clonePrepared = input.engine;
         if (state.clonePrepareError) throw new Error(state.clonePrepareError);
+        const voiceSource = state.builtin.local?.tts_clone_ref?.configured ? "reference" : "sample";
+        const previewText = "你好，我是 MOSS。这段语音是在你的电脑上合成的。";
         if (input.engine !== "qwen") {
           state.cloneProgress = "下载模型权重（0.4 GB / 2.0 GB，20%）";
           await new Promise((resolve) => setTimeout(resolve, 1500));
           state.cloneProgress = "";
-          return { ok: true, receipt: "gpt-preview-receipt", device: "cpu", audio_data_url: "data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAgD4AAAB9AAACABAAZGF0YQAAAAA=" };
+          return {
+            ok: true,
+            receipt: "gpt-preview-receipt",
+            device: "cpu",
+            preview_text: previewText,
+            voice_source: voiceSource,
+            audio_data_url: "data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAgD4AAAB9AAACABAAZGF0YQAAAAA=",
+          };
         }
         state.cloneAttempts = (state.cloneAttempts || 0) + 1;
         if (state.cloneAttempts === 1) throw new Error("测试用合成失败");
-        return { ok: true, receipt: "clone-preview-receipt", audio_data_url: "data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAgD4AAAB9AAACABAAZGF0YQAAAAA=" };
+        return {
+          ok: true,
+          receipt: "clone-preview-receipt",
+          preview_text: previewText,
+          voice_source: voiceSource,
+          audio_data_url: "data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAgD4AAAB9AAACABAAZGF0YQAAAAA=",
+        };
       }
       if (input.action === "enable") {
         if (input.receipt === "gpt-preview-receipt") {
@@ -2062,8 +2088,9 @@ try {
   const cudaOptions = await cloneSetup.locator("select option").allInnerTexts();
   assert.ok(cudaOptions.some((text) => text.includes("GPT-SoVITS v2ProPlus（默认） · 显卡加速")), "重新检测后下拉标签更新为显卡加速");
   state.clonePrepareError = null;
-  // 普通「准备并试听」不带 switch_backend
-  await cloneSetup.getByRole("button", { name: "准备并试听" }).click();
+  // 已启用引擎：显示“已启用 · 正在使用”，普通「重新准备」不带 switch_backend
+  await cloneSetup.locator("#voice-managed-clone-active-state").filter({ hasText: "已启用 · 正在使用" }).waitFor();
+  await cloneSetup.getByRole("button", { name: "重新准备" }).click();
   await cloneSetup.getByLabel("本机合成试听").waitFor();
   assert.deepEqual(cloneCalls().filter((input) => input.action === "prepare").at(-1), { action: "prepare", engine: "gpt_sovits" });
   // 硬件检测失败时，已经启用本机克隆（或配置过参考录音）的用户仍能管理参考录音
@@ -2077,6 +2104,125 @@ try {
   await page.locator("#voice-builtin-model-url-tts").fill("http://192.168.1.50:9880");
   await page.waitForFunction(() => !document.querySelector("#voice-builtin-loopback-hint-tts"));
   assert.equal(await page.locator("#voice-builtin-clone-guide-tts").count(), 1, "指向局域网其他机器时保留原有说明");
+
+  // 6j. 跨路由状态恢复与后台加载提示：离开 /voice 再回来保留试听启用条、默认选已启用引擎，加载中提示在就绪后消失
+  const leaveAndReturnToVoiceClone = async () => {
+    await page.locator(".ob-logo").click();
+    await page.locator("#voice-mode-card").waitFor({ state: "detached" });
+    await page.locator(".ob-nav .nav-tab").filter({ hasText: "语音" }).click();
+    await page.locator("#voice-mode-card").waitFor();
+    await tab("模型").click();
+    await openGroup("managed-clone");
+  };
+  state.cloneDetect = {
+    candidates: [indexCandidate, gptV2, gptV5, qwenOnly],
+    active_engine: "gpt_sovits",
+    tested: null,
+    index_fix: null, index_note: "", qwen_note: "",
+    gpt_sovits_note: "", gpt_sovits_fix: null, gpt_sovits_gpu_fix: null,
+    gpt_sovits_v5_note: "", gpt_sovits_v5_fix: null, gpt_sovits_v5_gpu_fix: null,
+    gpt_sovits_variants: [
+      { engine: "gpt_sovits", label: "GPT-SoVITS v2ProPlus", backend: "cpu", download_mb: 3481, install_gb: 7.5, prepared: true, needs_prompt_text: false },
+      { engine: "gpt_sovits_v5", label: "GPT-SoVITS v5", backend: "cpu", download_mb: 5120, install_gb: 9, prepared: true, needs_prompt_text: true },
+    ],
+  };
+  await leaveAndReturnToVoiceClone();
+  await page.waitForFunction(() => document.querySelector("#voice-group-managed-clone select")?.value === "gpt_sovits");
+  await cloneSetup.locator("#voice-managed-clone-sample-hint").filter({ hasText: "当前试听与使用的是内置示例声音（晓晓）" }).waitFor();
+  await cloneSetup.locator("#voice-managed-clone-active-state").filter({ hasText: "已启用 · 正在使用" }).waitFor();
+  assert.equal(await cloneSetup.getByRole("button", { name: "重新准备" }).count(), 1, "已启用引擎把准备降为重新准备");
+  await cloneSetup.getByRole("button", { name: "试听当前" }).click();
+  await cloneSetup.getByLabel("本机合成试听").waitFor();
+  await cloneSetup.locator("#voice-managed-clone-preview-meta").filter({
+    hasText: "试听文字：你好，我是 MOSS。这段语音是在你的电脑上合成的。；音色来自：内置示例声音（晓晓）——上传你的录音后改用你的声音",
+  }).waitFor();
+  assert.equal(await cloneSetup.getByRole("button", { name: "启用这个引擎" }).count(), 0, "试听当前不弹启用按钮");
+  assert.deepEqual(cloneCalls().at(-1), { action: "preview_active" });
+
+  // 切到 v5 准备并试听 → 离开 /voice 再回来：detect.tested 匹配时恢复启用条、重载秒数与试听来源说明；tested 为空时清除
+  await cloneSetup.getByLabel("本机引擎").selectOption("gpt_sovits_v5");
+  assert.equal(await cloneSetup.locator("#voice-managed-clone-active-state").count(), 0, "切到未启用引擎时不显示已启用标记");
+  await cloneSetup.getByRole("button", { name: "准备并试听" }).click();
+  await cloneSetup.getByRole("button", { name: "启用这个引擎" }).waitFor();
+  await cloneSetup.locator("#voice-managed-clone-preview-meta").filter({
+    hasText: "试听文字：你好，我是 MOSS。这段语音是在你的电脑上合成的。；音色来自：内置示例声音（晓晓）——上传你的录音后改用你的声音",
+  }).waitFor();
+  state.cloneDetect = {
+    ...state.cloneDetect,
+    tested: { engine: "gpt_sovits_v5", generation_ok: true, warm: false },
+  };
+  await leaveAndReturnToVoiceClone();
+  await page.waitForFunction(() => document.querySelector("#voice-group-managed-clone select")?.value === "gpt_sovits_v5");
+  await cloneSetup.getByRole("button", { name: "启用这个引擎" }).waitFor();
+  await cloneSetup.locator("#voice-managed-clone-cold-hint").filter({ hasText: /启用时需重新加载约 \d+ 秒/ }).waitFor();
+  await cloneSetup.locator("#voice-managed-clone-preview-meta").filter({
+    hasText: "试听文字：你好，我是 MOSS。这段语音是在你的电脑上合成的。；音色来自：内置示例声音（晓晓）——上传你的录音后改用你的声音",
+  }).waitFor();
+
+  state.cloneDetect = { ...state.cloneDetect, tested: null };
+  await leaveAndReturnToVoiceClone();
+  await page.waitForFunction(() => document.querySelector("#voice-group-managed-clone select")?.value === "gpt_sovits");
+  assert.equal(await cloneSetup.getByRole("button", { name: "启用这个引擎" }).count(), 0, "detect.tested 为空时不再提供启用");
+
+  // 上传用户参考录音后：示例音色提示消失；参考原话说明随引擎切换；试听显示“音色来自：你的参考录音”
+  await cloneSetup.locator("input[type=file]").setInputFiles({
+    name: "moss550w.wav",
+    mimeType: "audio/wav",
+    buffer: Buffer.from("UklGRiQAAABXQVZFZm10IBAAAAABAAEAgD4AAAB9AAACABAAZGF0YQAAAAA=", "base64"),
+  });
+  await cloneSetup.getByText("已保存参考录音 moss550w.wav").waitFor();
+  assert.equal(await cloneSetup.locator("#voice-managed-clone-sample-hint").count(), 0, "上传录音后不再提示使用内置示例声音");
+  assert.equal(
+    await cloneSetup.locator("#voice-managed-clone-transcript-label").innerText(),
+    "参考原话（填录音里实际说的话，填准克隆更像）",
+    "GPT-SoVITS v2ProPlus 显示按实话填写说明",
+  );
+  await cloneSetup.getByRole("button", { name: "试听当前" }).click();
+  await cloneSetup.locator("#voice-managed-clone-preview-meta").filter({
+    hasText: "试听文字：你好，我是 MOSS。这段语音是在你的电脑上合成的。；音色来自：你的参考录音",
+  }).waitFor();
+  await cloneSetup.getByLabel("本机引擎").selectOption("index_tts");
+  assert.equal(
+    await cloneSetup.locator("#voice-managed-clone-transcript-label").innerText(),
+    "参考原话（IndexTTS 只用录音音色，不用原话，可不填）",
+    "IndexTTS 写明不用原话可不填",
+  );
+  await cloneSetup.getByLabel("本机引擎").selectOption("qwen");
+  assert.equal(
+    await cloneSetup.locator("#voice-managed-clone-transcript-label").innerText(),
+    "参考原话（填准原话克隆最像；留空只提取声纹）",
+    "Qwen 保持原有参考原话说明",
+  );
+  await cloneSetup.locator("#voice-managed-clone-transcript").fill("");
+  await cloneSetup.locator("#voice-managed-clone-save-transcript").click();
+  await cloneSetup.getByText("已更新参考录音台词").waitFor();
+  await cloneSetup.getByLabel("本机引擎").selectOption("gpt_sovits_v5");
+  assert.equal(
+    await cloneSetup.locator("#voice-managed-clone-transcript-label").innerText(),
+    "参考原话（填录音里实际说的话，填准克隆更像）",
+    "GPT-SoVITS v5 同样显示填实话说明",
+  );
+  await cloneSetup.locator("#voice-managed-clone-reference-hint").filter({ hasText: "v5 需要 3～10 秒录音并填写原话" }).waitFor();
+  await cloneSetup.locator("#voice-managed-clone-remove-reference").click();
+  await confirmDialog("移除录音");
+  await cloneSetup.getByText("已移除本地克隆参考录音").waitFor();
+  await cloneSetup.locator("#voice-managed-clone-sample-hint").filter({ hasText: "当前试听与使用的是内置示例声音（晓晓）" }).waitFor();
+
+  // 后台加载状态提示：loading 出现提示，ready 后消失
+  const prevRunning = state.builtin.running;
+  state.builtin.running = true;
+  state.builtin.local.managed_clone_state = "loading";
+  state.builtin.local.managed_clone_elapsed_secs = 9;
+  state.builtin.local.managed_clone_error = null;
+  await page.locator("#voice-clone-load-status").filter({ hasText: "本机声音克隆加载中（已 9 秒），加载好后才会出声" }).waitFor();
+  await cloneSetup.locator("#voice-managed-clone-load-status").filter({ hasText: "本机声音克隆加载中（已 9 秒），加载好后才会出声" }).waitFor();
+  state.builtin.local.managed_clone_state = "ready";
+  await page.locator("#voice-clone-load-status").waitFor({ state: "detached" });
+  assert.equal(await cloneSetup.locator("#voice-managed-clone-load-status").count(), 0, "就绪后克隆卡加载中提示消失");
+  state.builtin.running = prevRunning;
+  state.builtin.local.managed_clone_state = null;
+  state.builtin.local.managed_clone_elapsed_secs = null;
+  state.cloneDetect = null;
 
   await page.locator("#voice-group-experience").scrollIntoViewIfNeeded();
   await shot("voice-builtin");

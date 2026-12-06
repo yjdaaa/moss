@@ -4,7 +4,21 @@ import assert from "node:assert/strict";
 // voiceApi 包装层发给提示逻辑的信号：只测发出的内容，不碰真实桌面命令（invoke 是假的）。
 const calls = [];
 let failNext = false;
+let nextResult = { ok: true };
+const dispatchedEvents = [];
+globalThis.CustomEvent =
+  globalThis.CustomEvent ||
+  class CustomEvent {
+    constructor(type, init = {}) {
+      this.type = type;
+      this.detail = init.detail;
+    }
+  };
 globalThis.window = {
+  dispatchEvent: (event) => {
+    dispatchedEvents.push(event);
+    return true;
+  },
   __TAURI__: {
     core: {
       invoke: async (command, args) => {
@@ -13,13 +27,13 @@ globalThis.window = {
           failNext = false;
           throw new Error("boom");
         }
-        return { ok: true };
+        return nextResult;
       },
     },
   },
 };
 
-const { voiceApi } = await import("../src/voiceApi.js");
+const { VOICE_BUILTIN_STATUS_EVENT, voiceApi } = await import("../src/voiceApi.js");
 const { resetAlertSignalsForTest, subscribeAlertSignals } = await import("../src/alertSignals.js");
 
 function collect() {
@@ -38,13 +52,31 @@ test("firmwareManage cancel signals firmware-cancel with the delivery id only", 
   assert.equal(calls[0].command, "voice_firmware_manage");
 });
 
-test("firmwareManage offer still only asks to watch; cancel without a delivery id signals nothing", async () => {
+test("firmwareManage offer signals firmware-offer + watch; cancel without a delivery id signals nothing", async () => {
   resetAlertSignalsForTest();
   const { events, off } = collect();
   await voiceApi.firmwareManage({ action: "offer", device_id: "d", sha256: "x", confirmed: true });
   await voiceApi.firmwareManage({ action: "cancel" });
   off();
-  assert.deepEqual(events, [{ type: "watch", what: "firmware" }]);
+  assert.deepEqual(events, [
+    { type: "push", kind: "firmware-offer", deviceId: "d" },
+    { type: "watch", what: "firmware" },
+  ]);
+});
+
+test("local model download, cancel, delete and Laya setup broadcast returned builtin status immediately", async () => {
+  resetAlertSignalsForTest();
+  dispatchedEvents.length = 0;
+  nextResult = { running: true, devices: [], local: { models: [] } };
+  await voiceApi.localDownload("m1");
+  await voiceApi.localCancel("m1");
+  await voiceApi.localDelete("m1");
+  await voiceApi.localLayaSetup("start");
+  nextResult = { ok: true };
+  assert.deepEqual(
+    dispatchedEvents.filter((e) => e.type === VOICE_BUILTIN_STATUS_EVENT).map((e) => e.detail.command),
+    ["voice_local_model_download", "voice_local_model_cancel", "voice_local_model_delete", "voice_local_laya_setup"],
+  );
 });
 
 test("firmwareManage cancel failure emits firmware-uncancel to roll back optimistic cancel and rethrows", async () => {

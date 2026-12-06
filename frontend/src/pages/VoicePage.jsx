@@ -48,6 +48,7 @@ import {
   dirtyTabs,
   dismissVoiceHint,
   isVoiceLinkReady,
+  managedCloneLoadNotice,
   modeConfirmText,
   readDismissedVoiceHints,
   restoreVoiceHint,
@@ -620,6 +621,7 @@ export function VoicePage({
 
   const linkReady = isVoiceLinkReady(mode, status, builtinStatus);
   const modeCompact = linkReady && !modePickerOpen;
+  const cloneLoadNotice = mode === "builtin" ? managedCloneLoadNotice(builtinStatus) : null;
   const ActiveModeIcon = mode === "builtin" ? Cpu : Cloud;
   const statusPills = (
     <div className="voice-statusline" id="voice-statusline">
@@ -731,6 +733,15 @@ export function VoicePage({
               </div>
               {statusPills}
             </>
+          )}
+          {cloneLoadNotice && (
+            <div
+              className={`voice-hint voice-hint--${cloneLoadNotice.state === "failed" ? "bad" : "warn"}`}
+              id="voice-clone-load-status"
+              role="status"
+            >
+              {cloneLoadNotice.text}
+            </div>
           )}
           {(() => {
             const checklist = builtinSetupChecklist(mode, builtinStatus);

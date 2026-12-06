@@ -49,6 +49,7 @@ pub(super) struct LocalParts {
     pub(super) vad_active: Option<&'static str>,
     pub(super) kws_active: Option<&'static str>,
     pub(super) tts_promoted_fallback: bool,
+    pub(super) pending_clone_load: Option<super::managed_clone::PendingManagedCloneLoad>,
 }
 
 #[derive(Default)]
@@ -1724,32 +1725,11 @@ impl BuiltinVoice {
                     )
                 }
                 (None, _, _) if experience.managed_clone_active() => {
-                    let managed = self
-                        .managed_clone_tts(
-                            experience,
-                            &std::sync::atomic::AtomicBool::new(false),
-                            true,
-                        )
+                    let (tts, label, pending_load) = self
+                        .prepare_managed_clone_for_service(experience)
                         .ok_or_else(|| internal("未选中受管克隆引擎"))?;
-                    let label = if let Some(variant) = experience.managed_gpt_sovits {
-                        variant.label()
-                    } else {
-                        "IndexTTS 2.5"
-                    };
-                    match managed {
-                        Ok((tts, label)) => (tts, true, format!("TTS:{label}")),
-                        Err(error) => {
-                            self.promote_fallback_if_primary_failed(
-                                local,
-                                Some((label, error.message)),
-                            )?;
-                            let fallback = local
-                                .tts
-                                .take()
-                                .ok_or_else(|| internal("备用语音合成未加载"))?;
-                            (fallback, true, "TTS:fallback".to_owned())
-                        }
-                    }
+                    local.pending_clone_load = Some(pending_load);
+                    (tts, true, format!("TTS:{label}"))
                 }
                 (None, Some(local_tts), _) => (
                     local_tts,

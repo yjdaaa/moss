@@ -324,6 +324,13 @@ pub struct Candidate {
     pub reason: &'static str,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct TestedCloneStatus {
+    pub engine: Engine,
+    pub generation_ok: bool,
+    pub warm: bool,
+}
+
 #[derive(Debug, Serialize)]
 pub struct Recommendation {
     pub candidates: Vec<Candidate>,
@@ -348,6 +355,10 @@ pub struct Recommendation {
     pub gpt_sovits_v5_gpu_fix: Option<&'static str>,
     /// 两个 GPT-SoVITS 版本的下载量、磁盘占用与准备状态（体积为估算）。
     pub gpt_sovits_variants: Vec<GptSovitsInfo>,
+    /// 当前内存里有效待启用的试听状态（不返回一次性回执字符串本身）。
+    pub tested: Option<TestedCloneStatus>,
+    /// 当前已启用且未被 Colab 接管的受管克隆引擎。
+    pub active_engine: Option<Engine>,
 }
 
 /// 受管 GPT-SoVITS 单个版本的概况，供前端在准备前展示体积与状态。
@@ -369,7 +380,7 @@ pub struct GptSovitsInfo {
     pub needs_prompt_text: bool,
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct NvidiaGpu {
     pub(crate) uuid: String,
     pub(crate) compute: (u16, u16),
@@ -511,32 +522,76 @@ fn index_verdict(gpus: &[NvidiaGpu], driver: Option<(u32, u32)>, running: bool) 
     }
 }
 
-pub(crate) fn probe_nvidia(cancel: &AtomicBool) -> (Vec<NvidiaGpu>, Option<(u32, u32)>) {
-    let host = SystemHost;
-    let Some(smi) = host.nvidia_smi() else {
-        return (Vec::new(), None);
-    };
-    let run = |args: &[String]| {
-        host.run(
-            &smi,
-            args,
-            cancel,
-            Some(Duration::from_secs(4)),
-            &mut |_| {},
-        )
-        .ok()
-    };
-    let driver = run(&[]).as_deref().and_then(parse_driver_cuda);
-    if driver.is_none() {
+const NVIDIA_PROBE_CACHE_TTL: Duration = Duration::from_secs(30);
+
+struct NvidiaProbeCacheEntry {
+    captured_at: Instant,
+    gpus: Vec<NvidiaGpu>,
+    driver: Option<(u32, u32)>,
+}
+
+static NVIDIA_PROBE_CACHE: std::sync::OnceLock<std::sync::Mutex<Option<NvidiaProbeCacheEntry>>> =
+    std::sync::OnceLock::new();
+
+fn probe_nvidia_cached_with(
+    cache: &std::sync::Mutex<Option<NvidiaProbeCacheEntry>>,
+    now: Instant,
+    cancel: &AtomicBool,
+    probe_fn: impl FnOnce() -> (Vec<NvidiaGpu>, Option<(u32, u32)>),
+) -> (Vec<NvidiaGpu>, Option<(u32, u32)>) {
+    if cancel.load(Ordering::Acquire) {
         return (Vec::new(), None);
     }
-    let gpus = run(&[
-        "--query-gpu=uuid,compute_cap,memory.total,memory.free".into(),
-        "--format=csv,noheader,nounits".into(),
-    ])
-    .map(|out| parse_gpus(&out))
-    .unwrap_or_default();
+    if let Some(entry) = cache
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .as_ref()
+        && now.saturating_duration_since(entry.captured_at) < NVIDIA_PROBE_CACHE_TTL
+    {
+        return (entry.gpus.clone(), entry.driver);
+    }
+    let (gpus, driver) = probe_fn();
+    if !cancel.load(Ordering::Acquire) {
+        *cache
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(NvidiaProbeCacheEntry {
+            captured_at: now,
+            gpus: gpus.clone(),
+            driver,
+        });
+    }
     (gpus, driver)
+}
+
+pub(crate) fn probe_nvidia(cancel: &AtomicBool) -> (Vec<NvidiaGpu>, Option<(u32, u32)>) {
+    let cache = NVIDIA_PROBE_CACHE.get_or_init(|| std::sync::Mutex::new(None));
+    probe_nvidia_cached_with(cache, Instant::now(), cancel, || {
+        let host = SystemHost;
+        let Some(smi) = host.nvidia_smi() else {
+            return (Vec::new(), None);
+        };
+        let run = |args: &[String]| {
+            host.run(
+                &smi,
+                args,
+                cancel,
+                Some(Duration::from_secs(4)),
+                &mut |_| {},
+            )
+            .ok()
+        };
+        let driver = run(&[]).as_deref().and_then(parse_driver_cuda);
+        if driver.is_none() {
+            return (Vec::new(), None);
+        }
+        let gpus = run(&[
+            "--query-gpu=uuid,compute_cap,memory.total,memory.free".into(),
+            "--format=csv,noheader,nounits".into(),
+        ])
+        .map(|out| parse_gpus(&out))
+        .unwrap_or_default();
+        (gpus, driver)
+    })
 }
 
 struct Environment<'a> {
@@ -678,6 +733,8 @@ fn recommend(env: Environment<'_>) -> Recommendation {
         gpt_sovits_v5_fix,
         gpt_sovits_v5_gpu_fix,
         gpt_sovits_variants: infos,
+        tested: None,
+        active_engine: None,
     }
 }
 
@@ -1973,5 +2030,47 @@ mod tests {
         assert!(envs.contains(&("USE_MODELSCOPE".into(), Some("false".into()))));
         assert!(envs.contains(&("PYTHONHOME".into(), None)));
         assert!(envs.contains(&("PYTHONPATH".into(), None)));
+    }
+
+    #[test]
+    fn nvidia_probe_cache_reuses_within_ttl_and_skips_cancelled_runs() {
+        let cache = std::sync::Mutex::new(None);
+        let calls = std::sync::atomic::AtomicUsize::new(0);
+        let t0 = Instant::now();
+        let active = AtomicBool::new(false);
+        let cancelled = AtomicBool::new(true);
+
+        // 取消状态下直接返回空且不写缓存
+        let (gpus, driver) = probe_nvidia_cached_with(&cache, t0, &cancelled, || {
+            calls.fetch_add(1, Ordering::SeqCst);
+            (vec![gpu((8, 9), 12288, 9000)], Some((12, 8)))
+        });
+        assert!(gpus.is_empty() && driver.is_none());
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+
+        // 首次正常探测写缓存，30 秒内直接命中不重复调用
+        let first = probe_nvidia_cached_with(&cache, t0, &active, || {
+            calls.fetch_add(1, Ordering::SeqCst);
+            (vec![gpu((8, 9), 12288, 9000)], Some((12, 8)))
+        });
+        assert_eq!(first.1, Some((12, 8)));
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+        let within_ttl =
+            probe_nvidia_cached_with(&cache, t0 + Duration::from_secs(29), &active, || {
+                calls.fetch_add(1, Ordering::SeqCst);
+                (Vec::new(), None)
+            });
+        assert_eq!(within_ttl, first);
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+        // 满 30 秒重新探测
+        let expired =
+            probe_nvidia_cached_with(&cache, t0 + NVIDIA_PROBE_CACHE_TTL, &active, || {
+                calls.fetch_add(1, Ordering::SeqCst);
+                (vec![gpu((8, 9), 12288, 7500)], Some((12, 9)))
+            });
+        assert_eq!(expired.1, Some((12, 9)));
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
     }
 }

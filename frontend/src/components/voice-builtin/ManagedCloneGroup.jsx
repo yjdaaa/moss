@@ -2,7 +2,18 @@ import React, { useEffect, useRef, useState } from "react";
 import { Check, FlaskConical, RefreshCw, Trash2, Upload, X } from "lucide-react";
 import { voiceApi } from "../../voiceApi.js";
 import { showConfirm } from "../../appDialog.js";
-import { gptSovitsV5ReferenceHint, managedCloneActive, managedCloneVariant, managedCloneVariantText, voiceErrorText } from "../../voiceState.js";
+import {
+  activeManagedCloneEngine,
+  gptSovitsV5ReferenceHint,
+  managedCloneActive,
+  managedCloneLoadNotice,
+  managedClonePreviewMetaText,
+  managedCloneTranscriptHint,
+  managedCloneVariant,
+  managedCloneVariantText,
+  pickManagedCloneEngine,
+  voiceErrorText,
+} from "../../voiceState.js";
 import { confirmRemoveCloneReference, confirmReplaceCloneReference, uploadLocalCloneReference } from "./cloneReference.js";
 import { VoiceGroup, useVoiceSurfaceVisible } from "../VoiceLayout.jsx";
 
@@ -37,6 +48,8 @@ const RESCAN_MS = 10_000;
 const REQUEST_TTL_MS = 30_000;
 let pendingEngine = "";
 let pendingAt = 0;
+// 最近一次试听成功待启用的预览（不含运行态状态，离开 /voice 再回来且后端 detect.tested 仍匹配时恢复启用条）。
+let cachedPreview = null;
 
 export function requestManagedCloneEngine(engine) {
   pendingEngine = String(engine || "");
@@ -49,15 +62,23 @@ function rescanDelay() {
   return override > 0 ? override : RESCAN_MS;
 }
 
-/** 检测结果里该选哪个引擎：优先满足一次待办的引擎请求（不在候选里就保持现状，原因见“未列出”），其次保持当前选择，最后取第一个候选。 */
-function pickEngine(previous, candidates) {
+function reloadEstimateSeconds(backend) {
+  return backend === "cpu" ? 40 : 20;
+}
+
+/** 检测结果里该选哪个引擎：待处理请求 → 已挂载保持当前选择 → 重新挂载恢复试听或当前已启用引擎 → candidates[0]。 */
+function pickEngine(previous, candidates, activeEngine = "", restoredEngine = "") {
   if (pendingEngine && Date.now() - pendingAt > REQUEST_TTL_MS) pendingEngine = "";
-  if (pendingEngine && candidates.some((item) => item.engine === pendingEngine)) {
-    const wanted = pendingEngine;
-    pendingEngine = "";
-    return wanted;
-  }
-  return candidates.some((item) => item.engine === previous) ? previous : candidates[0]?.engine || "";
+  const list = Array.isArray(candidates) ? candidates : [];
+  const wanted = pendingEngine && list.some((item) => item.engine === pendingEngine) ? pendingEngine : "";
+  if (wanted) pendingEngine = "";
+  return pickManagedCloneEngine({
+    previous,
+    pending: wanted,
+    activeEngine,
+    restoredEngine,
+    candidates: list,
+  });
 }
 
 function ManagedCloneSetup({ builtin }) {
@@ -75,7 +96,9 @@ function ManagedCloneSetup({ builtin }) {
   const savedTranscript = String(cloneRef?.transcript || "");
   const [transcript, setTranscript] = useState(savedTranscript);
   const latest = useRef({});
-  latest.current = { engine, hardware, working };
+  latest.current = { engine, hardware, working, status };
+  const activeEngine = activeManagedCloneEngine(status, hardware);
+  const loadNotice = managedCloneLoadNotice(status);
   const indexFix = hardware?.index_fix || null;
   const gpuFixOf = (engine) => hardware?.[gptKey(engine, "gpu_fix")] || null;
   // 显卡被别的程序占着：IndexTTS 因此没列出，或 GPT-SoVITS 因此只能用 CPU；关掉占用程序后自动重检
@@ -86,8 +109,28 @@ function ManagedCloneSetup({ builtin }) {
     let disposed = false;
     voiceApi.managedClone({ action: "detect" }).then((result) => {
       if (disposed) return;
+      const detectedActive = activeManagedCloneEngine(latest.current.status, result);
+      const tested = result?.tested;
+      const restored = cachedPreview
+        && tested
+        && tested.engine === cachedPreview.engine
+        && tested.generation_ok !== false
+        ? cachedPreview
+        : null;
+      if (!restored) cachedPreview = null;
+      const nextEngine = pickEngine(
+        latest.current.engine,
+        result.candidates,
+        detectedActive,
+        restored ? restored.engine : "",
+      );
       setHardware(result);
-      setEngine(pickEngine(latest.current.engine, result.candidates));
+      setEngine(nextEngine);
+      if (restored && nextEngine === restored.engine) {
+        setPreview({ ...restored, warm: Boolean(tested.warm) });
+      } else {
+        setPreview(null);
+      }
     }, (error) => {
       if (!disposed) {
         setHardware({ candidates: [] });
@@ -100,10 +143,11 @@ function ManagedCloneSetup({ builtin }) {
   // 已经在页面上时，其他卡片发来“想用哪个引擎”的请求。
   useEffect(() => {
     const onRequest = () => {
-      const { engine: current, hardware: loaded, working: busyNow } = latest.current;
+      const { engine: current, hardware: loaded, working: busyNow, status: curStatus } = latest.current;
       if (!loaded || busyNow) return;
-      const next = pickEngine(current, loaded.candidates);
+      const next = pickEngine(current, loaded.candidates, activeManagedCloneEngine(curStatus, loaded));
       if (next === current) return;
+      cachedPreview = null;
       setEngine(next);
       setPreview(null);
       setNote(null);
@@ -119,8 +163,9 @@ function ManagedCloneSetup({ builtin }) {
     const timer = setInterval(() => {
       voiceApi.managedClone({ action: "detect" }).then((result) => {
         if (disposed) return;
+        const detectedActive = activeManagedCloneEngine(latest.current.status, result);
         setHardware(result);
-        setEngine(pickEngine(latest.current.engine, result.candidates));
+        setEngine(pickEngine(latest.current.engine, result.candidates, detectedActive));
       }, () => {
         // 静默重检失败就保持原样，等下一轮。
       });
@@ -145,21 +190,55 @@ function ManagedCloneSetup({ builtin }) {
   // extra 只用于改用显卡：{ switch_backend: "cuda" }，后端会按当前检测结果再校验
   const prepare = async (extra = {}) => {
     setWorking("prepare");
+    cachedPreview = null;
     setPreview(null);
     setNote(null);
     setStage("检查本机运行条件");
     try {
-      setPreview(await voiceApi.managedClone({ action: "prepare", engine, ...extra }));
+      const result = await voiceApi.managedClone({ action: "prepare", engine, ...extra });
+      cachedPreview = result?.receipt && result?.audio_data_url
+        ? {
+            engine,
+            receipt: result.receipt,
+            audio_data_url: result.audio_data_url,
+            device: result.device || null,
+            preview_text: result.preview_text || "",
+            voice_source: result.voice_source || "",
+          }
+        : null;
+      setPreview({ ...result, engine, warm: true });
     } catch (error) {
       setNote({ error: true, text: voiceErrorText(error) });
     } finally {
       if (extra.switch_backend) {
         // 无论切换成败都静默重新检测，让后端标签与「改用显卡」入口反映当前真实状态
         voiceApi.managedClone({ action: "detect" }).then((result) => {
+          const detectedActive = activeManagedCloneEngine(latest.current.status, result);
           setHardware(result);
-          setEngine(pickEngine(latest.current.engine, result.candidates));
+          setEngine(pickEngine(latest.current.engine, result.candidates, detectedActive));
         }, () => {});
       }
+      setWorking("");
+    }
+  };
+  const previewActive = async () => {
+    setWorking("preview_active");
+    setPreview(null);
+    setNote(null);
+    try {
+      const result = await voiceApi.managedClone({ action: "preview_active" });
+      setPreview({
+        engine,
+        receipt: "",
+        audio_data_url: result?.audio_data_url || "",
+        device: result?.device || null,
+        preview_text: result?.preview_text || "",
+        voice_source: result?.voice_source || "",
+        warm: true,
+      });
+    } catch (error) {
+      setNote({ error: true, text: voiceErrorText(error) });
+    } finally {
       setWorking("");
     }
   };
@@ -184,7 +263,9 @@ function ManagedCloneSetup({ builtin }) {
     setNote(null);
     try {
       const next = await voiceApi.managedClone({ action: "enable", receipt: preview.receipt });
+      cachedPreview = null;
       setStatus(next);
+      setHardware((prev) => (prev ? { ...prev, active_engine: engine === "qwen" ? null : engine, tested: null } : prev));
       setPreview(null);
       setNote({ text: `已启用 ${ENGINES[engine]}，顶部「语音合成」已改为本机声音克隆` });
     } catch (error) {
@@ -205,6 +286,7 @@ function ManagedCloneSetup({ builtin }) {
     if (!file) return;
     const current = status.local?.tts_clone_ref;
     if (current?.configured && !(await confirmReplaceCloneReference(current.file_name, file.name))) return;
+    cachedPreview = null;
     setPreview(null);
     setWorking("upload");
     setNote(null);
@@ -222,6 +304,7 @@ function ManagedCloneSetup({ builtin }) {
   // 参考录音的移除与原话修改只在这里（n213：一个设置一个可编辑位置），本机合成模型包那边只读显示
   const transcriptDirty = refConfigured && transcript.trim() !== savedTranscript.trim();
   const manageReference = async (input, fallbackNote, failText) => {
+    cachedPreview = null;
     setPreview(null);
     setWorking("reference");
     setNote(null);
@@ -263,10 +346,20 @@ function ManagedCloneSetup({ builtin }) {
   // 检测失败（candidates 为空）时参考录音仍要能管理：已经配置过录音，或本机克隆模型正被选用
   const cloneSelected = Boolean(managedCloneActive(status)) || Boolean(status.local?.settings?.tts && status.local?.settings?.tts_model === "qwen3_tts_1_7b_clone");
   const showReference = hasCandidates || refConfigured || cloneSelected;
+  const isCurrentActive = Boolean(engine && engine === activeEngine);
   const needDriver = (!listed("index_tts") && DRIVER_FIXES.includes(indexFix)) || DRIVER_FIXES.includes(selectedGpuFix);
   const showFreeVram = (!listed("index_tts") && indexFix === "free_vram") || selectedGpuFix === "free_vram";
   return (
     <div className="voice-stack voice-managed-clone">
+      {loadNotice && (
+        <p
+          className={`voice-hint voice-hint--${loadNotice.state === "failed" ? "bad" : "warn"}`}
+          id="voice-managed-clone-load-status"
+          role="status"
+        >
+          {loadNotice.text}
+        </p>
+      )}
       {!hardware && <p className="voice-muted" role="status">正在检测本机硬件和可用空间…</p>}
       {unlisted.map((item) => (
         <p className={noCandidates ? "voice-hint voice-hint--warn" : "voice-muted"} key={item.engine}>
@@ -292,6 +385,7 @@ function ManagedCloneSetup({ builtin }) {
                 value={engine}
                 disabled={Boolean(working)}
                 onChange={(event) => {
+                  cachedPreview = null;
                   setEngine(event.target.value);
                   setPreview(null);
                   setNote(null);
@@ -321,9 +415,14 @@ function ManagedCloneSetup({ builtin }) {
                   {refConfigured ? "更换录音" : "选择 WAV 录音"}
                 </span>
                 <span className="voice-clone-upload-name">
-                  {refConfigured ? `当前：${cloneRef.file_name}` : "留空使用内置晓晓参考音"}
+                  {refConfigured ? `当前：${cloneRef.file_name}` : "未上传录音"}
                 </span>
               </label>
+              {!refConfigured && (
+                <span className="voice-muted" id="voice-managed-clone-sample-hint">
+                  当前试听与使用的是内置示例声音（晓晓）
+                </span>
+              )}
             </div>
           )}
         </div>
@@ -360,7 +459,9 @@ function ManagedCloneSetup({ builtin }) {
       {refConfigured && (
         <div className="voice-clone-ref-box" id="voice-managed-clone-reference">
           <label className="voice-field">
-            <span>参考原话（填准原话克隆最像；留空只提取声纹）</span>
+            <span id="voice-managed-clone-transcript-label">
+              参考原话（{managedCloneTranscriptHint(engine || activeEngine)}）
+            </span>
             <input
               className="text-input"
               value={transcript}
@@ -392,9 +493,30 @@ function ManagedCloneSetup({ builtin }) {
       </p>
       {colabActive && <p className="voice-muted">关闭 Colab 联动后即可启用本机声音克隆。</p>}
       <div className="voice-savebar" data-dirty="false">
+        {isCurrentActive && (
+          <>
+            <span className="ob-pill ob-pill--ok" id="voice-managed-clone-active-state">
+              已启用 · 正在使用
+            </span>
+            <button
+              type="button"
+              className="btn btn-primary"
+              id="voice-managed-clone-preview-active"
+              disabled={Boolean(working || busy)}
+              onClick={() => void previewActive()}
+            >
+              <FlaskConical size={13} /> {working === "preview_active" ? "合成中…" : "试听当前"}
+            </button>
+          </>
+        )}
         {selected && (
-          <button type="button" className="btn btn-primary" disabled={Boolean(working || busy)} onClick={() => void prepare()}>
-            <FlaskConical size={13} /> {working === "prepare" ? "准备中…" : "准备并试听"}
+          <button
+            type="button"
+            className={`btn ${isCurrentActive ? "btn-ghost" : "btn-primary"}`}
+            disabled={Boolean(working || busy)}
+            onClick={() => void prepare()}
+          >
+            <FlaskConical size={13} /> {working === "prepare" ? "准备中…" : isCurrentActive ? "重新准备" : "准备并试听"}
           </button>
         )}
         {hardware && !working && (
@@ -425,13 +547,29 @@ function ManagedCloneSetup({ builtin }) {
         )}
       </div>
       {preview?.audio_data_url && (
-        <div className="voice-clone-preview-bar">
-          <audio controls src={preview.audio_data_url} aria-label="本机合成试听" />
-          {preview.device && <span className="ob-pill ob-pill--info">这次用{preview.device === "cuda" ? "显卡" : "CPU"}合成</span>}
-          <button type="button" className="btn btn-primary" disabled={Boolean(working || busy || colabActive)} onClick={() => void enable()}>
-            <Check size={13} /> {working === "enable" ? "正在启用…" : "启用这个引擎"}
-          </button>
-        </div>
+        <>
+          <div className="voice-clone-preview-bar">
+            <audio controls src={preview.audio_data_url} aria-label="本机合成试听" />
+            {preview.device && <span className="ob-pill ob-pill--info">这次用{preview.device === "cuda" ? "显卡" : "CPU"}合成</span>}
+            {preview.receipt && (
+              <>
+                {engine !== "qwen" && preview.warm === false && (
+                  <span className="voice-muted" id="voice-managed-clone-cold-hint">
+                    启用时需重新加载约 {reloadEstimateSeconds(preview.device || selected?.backend)} 秒
+                  </span>
+                )}
+                <button type="button" className="btn btn-primary" disabled={Boolean(working || busy || colabActive)} onClick={() => void enable()}>
+                  <Check size={13} /> {working === "enable" ? "正在启用…" : "启用这个引擎"}
+                </button>
+              </>
+            )}
+          </div>
+          {managedClonePreviewMetaText(preview) && (
+            <p className="voice-muted" id="voice-managed-clone-preview-meta">
+              {managedClonePreviewMetaText(preview)}
+            </p>
+          )}
+        </>
       )}
       {note && <p className={`voice-hint voice-hint--${note.error ? "warn" : "ok"}`} role="status">{note.text}</p>}
     </div>
@@ -441,17 +579,32 @@ function ManagedCloneSetup({ builtin }) {
 export function ManagedCloneGroup({ builtin }) {
   const settings = builtin.status.local?.settings;
   const managed = managedCloneActive(builtin.status);
+  const loadNotice = managedCloneLoadNotice(builtin.status);
   const active = managed
     ? managed.name
     : settings?.tts && settings?.tts_model === "qwen3_tts_1_7b_clone"
       ? ENGINES.qwen
       : "";
+  const summary = loadNotice?.state === "loading" && active
+    ? `已启用：${active} · 加载中`
+    : loadNotice?.state === "failed" && active
+      ? `已启用：${active} · 加载失败`
+      : active
+        ? `已启用：${active}`
+        : "一键准备本机克隆引擎并试听";
+  const tone = loadNotice?.state === "failed"
+    ? "bad"
+    : loadNotice?.state === "loading"
+      ? "warn"
+      : active
+        ? "ok"
+        : undefined;
   return (
     <VoiceGroup
       id="managed-clone"
       title="本机声音克隆"
-      summary={active ? `已启用：${active}` : "一键准备本机克隆引擎并试听"}
-      tone={active ? "ok" : undefined}
+      summary={summary}
+      tone={tone}
     >
       <ManagedCloneSetup builtin={builtin} />
     </VoiceGroup>

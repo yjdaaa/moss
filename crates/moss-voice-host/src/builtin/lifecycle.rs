@@ -371,6 +371,10 @@ pub fn init(host: Option<Arc<laser_host::HostApplication>>) -> BuiltinState {
                 managed_index: Mutex::default(),
                 managed_gpt: Mutex::default(),
                 warm_clone: Mutex::default(),
+                managed_clone_runtime: Mutex::new(None),
+                clone_bg_loads: (Mutex::new(0), std::sync::Condvar::new()),
+                #[cfg(test)]
+                test_clone_spawner: Mutex::new(None),
                 laya_setup: moss_voice::laya_env::LayaSetup::new(Arc::new(
                     moss_voice::laya_env::SystemHost,
                 )),
@@ -551,6 +555,7 @@ impl BuiltinVoice {
                     if !self.armed {
                         return;
                     }
+                    self.builtin.cancel_and_clear_managed_clone_runtime();
                     self.builtin.evict_unused_warm_clone(false);
                     if let Some(fb) = self.fallback_tts.take() {
                         fb.terminate_all();
@@ -714,6 +719,7 @@ impl BuiltinVoice {
                 server.set_debug_enabled(chat_log_on);
                 *guard = Some(server);
             }
+            self.activate_managed_clone_load(local.pending_clone_load.take());
             if let Ok(mut slot) = self.helper.lock() {
                 *slot = helper;
             }
@@ -790,6 +796,13 @@ impl BuiltinVoice {
         if let Ok(mut slot) = self.tts_warning.lock() {
             *slot = None;
         }
+        // 先标停本地兜底再取消受管克隆后台加载，避免停止瞬间残留会话误拉起备用合成子进程
+        if let Ok(fb_guard) = self.fallback_tts.lock()
+            && let Some(fb) = fb_guard.as_ref()
+        {
+            fb.terminate_all();
+        }
+        self.cancel_and_clear_managed_clone_runtime();
         let server = self
             .server
             .lock()
@@ -948,10 +961,21 @@ impl BuiltinVoice {
         .map(|(kind, name)| {
             if kind == ModelKind::Tts && local.managed_clone_active() && !colab_tts {
                 let installed = local.managed_clone_prepared(self.models.root());
-                let loaded = chat_active && !parts.tts_promoted_fallback;
-                let outcome = if parts.tts_promoted_fallback { "已切换备用本地合成" }
-                    else if loaded { "已加载" }
-                    else { "未加载，当前为回声测试模式" };
+                let (loaded, outcome) = if parts.tts_promoted_fallback {
+                    (false, "已切换备用本地合成")
+                } else if !chat_active {
+                    (false, "未加载，当前为回声测试模式")
+                } else {
+                    match &parts.pending_clone_load {
+                        Some(super::managed_clone::PendingManagedCloneLoad::AlreadyReady(_)) => {
+                            (true, "已加载")
+                        }
+                        Some(
+                            super::managed_clone::PendingManagedCloneLoad::SpawnInBackground { .. },
+                        ) => (false, "后台加载中"),
+                        None => (false, "未加载"),
+                    }
+                };
                 let (model_id, model) = match local.managed_gpt_sovits {
                     Some(variant) => (variant.id(), variant.label()),
                     None => ("indextts_2_5", "IndexTTS 2.5"),

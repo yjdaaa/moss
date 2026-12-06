@@ -31,6 +31,10 @@ const BUILTIN_STATUS_COMMANDS = new Set([
   "voice_device_rename",
   "voice_device_remove",
   "voice_local_save",
+  "voice_local_model_download",
+  "voice_local_model_cancel",
+  "voice_local_model_delete",
+  "voice_local_laya_setup",
 ]);
 
 // 会让内置语音服务启动或重启的命令：之后一小段时间服务暂时不在运行不算意外（全局提示用，融合技术书 r89）
@@ -60,6 +64,7 @@ export async function invokeVoice(command, args = {}) {
   if (LIFECYCLE_COMMANDS.has(command)) markVoiceLifecycle();
   try {
     const res = await invoke(command, args);
+    if (LIFECYCLE_COMMANDS.has(command)) markVoiceLifecycle();
     // 用户主动停止成功后，服务不在运行是预期内的，不提示“意外停止”
     if (command === "voice_builtin_stop") markVoiceUserStop();
     if (
@@ -105,7 +110,10 @@ export const voiceApi = {
     }
     try {
       const result = await invokeVoice("voice_firmware_manage", { input });
-      if (input?.action === "offer") signalAlertEvent({ type: "watch", what: "firmware" });
+      if (input?.action === "offer") {
+        signalAlertEvent({ type: "push", kind: "firmware-offer", deviceId: String(input.device_id || "") });
+        signalAlertEvent({ type: "watch", what: "firmware" });
+      }
       return result;
     } catch (error) {
       if (cancelId) {
@@ -217,12 +225,33 @@ export const voiceApi = {
   managedClone: async (input) => {
     const action = input?.action;
     if (action === "cancel") cloneCancelRequested = true;
-    if (action === "prepare") cloneCancelRequested = false;
+    if (action === "prepare") {
+      cloneCancelRequested = false;
+      signalAlertEvent({ type: "clone", outcome: "started" });
+    }
+    if (action === "enable") markVoiceLifecycle();
     try {
       const result = await invokeVoice("voice_managed_clone", { input });
+      if (action === "enable") {
+        markVoiceLifecycle();
+        if (
+          result &&
+          typeof result === "object" &&
+          (Array.isArray(result.devices) || Array.isArray(result.sessions)) &&
+          typeof window !== "undefined" &&
+          typeof window.dispatchEvent === "function"
+        ) {
+          try {
+            window.dispatchEvent(new CustomEvent(VOICE_BUILTIN_STATUS_EVENT, { detail: { command: "voice_managed_clone", status: result } }));
+          } catch {
+            // 非浏览器测试环境忽略事件广播
+          }
+        }
+      }
       if (action === "prepare") signalAlertEvent({ type: "clone", outcome: "done" });
       return result;
     } catch (error) {
+      if (action === "enable") markVoiceLifecycle();
       if (action === "prepare" && !cloneCancelRequested && !/已取消|已有本机克隆引擎正在准备/.test(String(error?.message || ""))) {
         signalAlertEvent({ type: "clone", outcome: "failed" });
       }

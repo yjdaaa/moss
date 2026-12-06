@@ -22,6 +22,7 @@ import {
   detectAlerts,
   detectLowDisk,
   dismissAlert,
+  dismissOnAction,
   emptyBuiltinStatusPoll,
   emptyMemory,
   emptyStack,
@@ -29,6 +30,7 @@ import {
   firmwarePushState,
   hasBusyPreparation,
   hasOpenPushes,
+  isTargetGroupVisibleInFront,
   isUsableBuiltinStatus,
   nextExpiry,
   pauseFadeTimers,
@@ -1209,4 +1211,167 @@ test("F5: state.seen remembers job source target so unknown cards and notificati
     assert.equal(r.stack.items[0].title, "雕刻被急停或取消");
     assert.deepEqual(r.stack.items[0].target, expectedTarget);
   }
+});
+
+test("one-shot prep/push failures dedupe by slot, reopen on a fresh failure, and auto-resolve on retry or success", () => {
+  // 1. 本机声音克隆：连续失败不叠罗汉；手动关掉后再次失败仍会提示；开始重试或成功后自动清掉旧黄卡
+  const clone = runner();
+  clone.feed({ cloneEvents: [{ outcome: "failed" }] }, T0);
+  clone.feed({ cloneEvents: [{ outcome: "failed" }] }, T0 + 1000);
+  assert.deepEqual(clone.keys(), ["prep-failed:clone"]);
+  clone.dismiss("prep-failed:clone");
+  assert.deepEqual(clone.keys(), []);
+  clone.feed({ cloneEvents: [{ outcome: "failed" }] }, T0 + 2000);
+  assert.deepEqual(clone.keys(), ["prep-failed:clone"]);
+  clone.feed({ cloneEvents: [{ outcome: "started" }] }, T0 + 3000);
+  assert.deepEqual(clone.keys(), [], "点击重新准备时立即收起上一次失败横幅");
+  clone.feed({ cloneEvents: [{ outcome: "failed" }] }, T0 + 4000);
+  assert.deepEqual(clone.keys(), ["prep-failed:clone"]);
+  clone.feed({ cloneEvents: [{ outcome: "done" }] }, T0 + 5000);
+  assert.deepEqual(clone.stack.items.map((item) => item.category), ["prep-done"], "准备成功时清掉旧失败横幅");
+
+  // 2. 本地模型下载：并发另一个模型完成不会误消仍处于 failed 的模型提示，重试该失败模型或装好后立即自动解除
+  const models = runner();
+  models.feed(
+    {
+      builtin: modelStatus([
+        { id: "m1", label: "模型一", installed: false, progress: { state: "downloading" } },
+        { id: "m2", label: "模型二", installed: false, progress: { state: "downloading" } },
+      ]),
+    },
+    T0,
+  );
+  models.feed(
+    {
+      builtin: modelStatus([
+        { id: "m1", label: "模型一", installed: false, progress: { state: "failed" } },
+        { id: "m2", label: "模型二", installed: false, progress: { state: "downloading" } },
+      ]),
+    },
+    T0 + 1000,
+  );
+  assert.deepEqual(models.keys(), ["prep-failed:models"]);
+  models.feed(
+    {
+      builtin: modelStatus([
+        { id: "m1", label: "模型一", installed: false, progress: { state: "failed" } },
+        { id: "m2", label: "模型二", installed: true, progress: { state: "idle" } },
+      ]),
+    },
+    T0 + 2000,
+  );
+  assert.ok(models.keys().includes("prep-failed:models"), "m1 仍处于 failed 时不因 m2 完成误消");
+  models.feed(
+    {
+      builtin: modelStatus([
+        { id: "m1", label: "模型一", installed: false, progress: { state: "downloading" } },
+        { id: "m2", label: "模型二", installed: true, progress: { state: "idle" } },
+      ]),
+    },
+    T0 + 3000,
+  );
+  assert.ok(!models.keys().includes("prep-failed:models"), "重新下载失败模型时立即清掉旧失败提示");
+
+  // 3. Laya 环境与设备推送：重试、删除（cancelled）或环境已就绪自动解除旧失败提示；多设备/跨类型推送混跑不互相误消
+  const laya = runner();
+  laya.feed({ builtin: modelStatus([], "running") }, T0);
+  laya.feed({ builtin: modelStatus([], "failed") }, T0 + 1000);
+  assert.deepEqual(laya.keys(), ["prep-failed:laya"]);
+  laya.feed({ builtin: modelStatus([], "cancelled") }, T0 + 1500);
+  assert.deepEqual(laya.keys(), [], "删除模型把 Laya 置为 cancelled 时自动解除旧失败提示");
+  laya.feed({ builtin: modelStatus([], "running") }, T0 + 2000);
+  laya.feed({ builtin: modelStatus([], "failed") }, T0 + 2500);
+  assert.deepEqual(laya.keys(), ["prep-failed:laya"]);
+  laya.feed({ builtin: { local: { models: [], laya_setup: { state: "failed" }, laya_env: { ready: true } } } }, T0 + 3000);
+  assert.deepEqual(laya.keys(), [], "Laya 环境变为就绪时自动解除旧失败提示");
+
+  const push = runner();
+  push.feed(
+    {
+      wakePushed: ["d1", "d2"],
+      firmware: [{ delivery_id: "fw-1", device_id: "d1", expires_at: NOW_SEC + 600 }],
+      nowSec: NOW_SEC,
+    },
+    T0,
+  );
+  push.feed({ wake: [{ device_id: "d1", screen_pack_state: "download_expired" }, { device_id: "d2", screen_pack_state: "pending_download" }] }, T0 + 1000);
+  assert.deepEqual(push.keys(), ["push-failed"]);
+  // d2 唤醒词完成、d3 新推唤醒词、甚至同台 d1 的固件推送完成，都不得误消 d1 尚未重推的唤醒词失败提示
+  push.feed(
+    {
+      wake: [{ device_id: "d2", screen_pack_state: "ready" }],
+      wakePushed: ["d3"],
+      firmware: [{ delivery_id: "fw-1", device_id: "d1", device_report_status: "reported", expires_at: NOW_SEC + 600 }],
+      nowSec: NOW_SEC + 5,
+    },
+    T0 + 2000,
+  );
+  assert.ok(push.keys().includes("push-failed"), "异设备或跨类型推送完成不得误消 d1 唤醒词未确认提示");
+  push.feed({ wakePushed: ["d1"] }, T0 + 3000);
+  assert.ok(!push.keys().includes("push-failed"), "对同一台 d1 重新发起唤醒词推送时立即清掉未确认提示");
+
+  // 固件推送同样按设备隔离，firmwareOffered 立即解除对应设备的固件未确认提示
+  const fwPush = runner();
+  fwPush.feed({ firmware: [{ delivery_id: "fw-a", device_id: "d1", expires_at: NOW_SEC + 10, download_status: "downloading" }], nowSec: NOW_SEC }, T0);
+  fwPush.feed({ firmware: [{ delivery_id: "fw-a", device_id: "d1", expires_at: NOW_SEC + 10, download_status: "downloading" }], nowSec: NOW_SEC + 20 }, T0 + 1000);
+  assert.deepEqual(fwPush.keys(), ["push-failed"]);
+  fwPush.feed({ firmwareOffered: ["d2"] }, T0 + 1500);
+  assert.deepEqual(fwPush.keys(), ["push-failed"], "给另一台 d2 推固件不消 d1 的固件未确认提示");
+  fwPush.feed({ firmwareOffered: ["d1"] }, T0 + 2000);
+  assert.deepEqual(fwPush.keys(), [], "给同一台 d1 重新发起固件推送立即解除");
+});
+
+test("jobs: starting a new engraving job clears historical cancelled/failed banners, but never clears unknown safety alerts", () => {
+  const r = runner();
+  r.feed({ jobs: [runningJob] }, T0);
+  r.feed({ jobs: [] }, T0 + 1000);
+  r.feed({ outcomes: [{ workflowId: "wf-1", outcome: "stopped", kind: "cancelled" }] }, T0 + 2000);
+  assert.deepEqual(r.keys(), ["job-abnormal:wf-1"]);
+
+  // 走边框不算正式开刻新任务：旧红卡保留
+  r.feed({ jobs: [{ jobId: "f-1", workflowId: "", framing: true, unknown: false }] }, T0 + 3000);
+  assert.deepEqual(r.keys(), ["job-abnormal:wf-1"]);
+
+  // 同时存在一个真未知任务 u-1，且新雕刻任务 wf-2 已正式启动：wf-1 历史取消卡自动退场，u-1 未知安全红卡严格保留
+  r.feed(
+    {
+      jobs: [
+        { jobId: "u-1", workflowId: "", framing: false, unknown: true },
+        { jobId: "job-2", workflowId: "wf-2", framing: false, unknown: false },
+      ],
+    },
+    T0 + 4000,
+  );
+  assert.deepEqual(r.keys(), ["job-abnormal:u-1"]);
+});
+
+test("dismissOnAction and isTargetGroupVisibleInFront distinguish one-shot jump notices from live sticky hazards", () => {
+  assert.equal(dismissOnAction({ severity: SEVERITY.DONE, category: "job-done" }), true);
+  assert.equal(dismissOnAction({ severity: SEVERITY.ACTION, category: "prep-failed" }), true);
+  assert.equal(dismissOnAction({ severity: SEVERITY.ACTION, category: "push-failed" }), true);
+  assert.equal(dismissOnAction({ severity: SEVERITY.SAFETY, category: "job-abnormal" }), false);
+  assert.equal(dismissOnAction({ severity: SEVERITY.ACTION, category: "approvals" }), false);
+  assert.equal(dismissOnAction({ severity: SEVERITY.ACTION, category: "voice-service" }), false);
+  assert.equal(dismissOnAction({ severity: SEVERITY.ACTION, category: "low-disk" }), false);
+
+  const makeEnv = ({ pathname = "/voice", visible = true, focused = true, open = true, top = 160, bottom = 520 } = {}) => ({
+    win: { location: { pathname }, innerHeight: 900 },
+    doc: {
+      visibilityState: visible ? "visible" : "hidden",
+      hasFocus: () => focused,
+      getElementById: (id) =>
+        id === "voice-group-managed-clone"
+          ? {
+              classList: { contains: (cls) => cls === "open" && open },
+              getBoundingClientRect: () => ({ top, bottom, height: Math.max(0, bottom - top) }),
+            }
+          : null,
+    },
+  });
+
+  assert.equal(isTargetGroupVisibleInFront(TARGETS.voiceClone, makeEnv()), true);
+  assert.equal(isTargetGroupVisibleInFront(TARGETS.voiceClone, makeEnv({ pathname: "/" })), false);
+  assert.equal(isTargetGroupVisibleInFront(TARGETS.voiceClone, makeEnv({ focused: false })), false);
+  assert.equal(isTargetGroupVisibleInFront(TARGETS.voiceClone, makeEnv({ open: false })), false);
+  assert.equal(isTargetGroupVisibleInFront(TARGETS.voiceClone, makeEnv({ top: -500, bottom: 20 })), false);
 });

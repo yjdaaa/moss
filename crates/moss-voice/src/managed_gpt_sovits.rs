@@ -1153,6 +1153,8 @@ pub struct GptSovitsWorker {
     token: String,
     variant: GptSovitsVariant,
     device: Backend,
+    fell_back_from_cuda: bool,
+    cuda_fallback_reason: Option<String>,
     synthesized_once: Arc<AtomicBool>,
 }
 
@@ -1224,16 +1226,20 @@ impl GptSovitsWorker {
             MemoryFit::Fits => LOAD_TIMEOUT,
         };
         let mut attempts = Vec::new();
+        let mut cuda_skip_note: Option<String> = None;
         if prepared == Backend::Cuda {
             let (gpus, driver) = probe_nvidia(cancel);
-            if let CudaVerdict::Eligible { uuid, half } =
-                cuda_verdict(&gpus, driver, variant, false)
-            {
-                attempts.push(Attempt {
-                    device: Backend::Cuda,
-                    gpu_uuid: Some(uuid),
-                    half,
-                });
+            match cuda_verdict(&gpus, driver, variant, false) {
+                CudaVerdict::Eligible { uuid, half } => {
+                    attempts.push(Attempt {
+                        device: Backend::Cuda,
+                        gpu_uuid: Some(uuid),
+                        half,
+                    });
+                }
+                verdict => {
+                    cuda_skip_note = Some(verdict.note());
+                }
             }
         }
         attempts.push(Attempt {
@@ -1242,6 +1248,7 @@ impl GptSovitsWorker {
             half: false,
         });
         let mut last = String::new();
+        let mut cuda_failure: Option<String> = cuda_skip_note;
         for attempt in attempts {
             match Self::spawn(
                 models_root,
@@ -1254,7 +1261,13 @@ impl GptSovitsWorker {
                 cancel,
                 shutdown,
             ) {
-                Ok(worker) => return Ok(worker),
+                Ok(mut worker) => {
+                    if prepared == Backend::Cuda && worker.device == Backend::Cpu {
+                        worker.fell_back_from_cuda = true;
+                        worker.cuda_fallback_reason = cuda_failure;
+                    }
+                    return Ok(worker);
+                }
                 Err(error)
                     if cancel.load(Ordering::Acquire) || shutdown.load(Ordering::Acquire) =>
                 {
@@ -1266,6 +1279,9 @@ impl GptSovitsWorker {
                         variant.label(),
                         attempt.device.as_str()
                     );
+                    if attempt.device == Backend::Cuda {
+                        cuda_failure = Some(error.clone());
+                    }
                     last = error;
                 }
             }
@@ -1372,6 +1388,8 @@ impl GptSovitsWorker {
             token,
             variant,
             device: attempt.device,
+            fell_back_from_cuda: false,
+            cuda_fallback_reason: None,
             synthesized_once: Arc::new(AtomicBool::new(false)),
         };
         let deadline = Instant::now() + load_timeout;
@@ -1426,6 +1444,15 @@ impl GptSovitsWorker {
         self.device
     }
 
+    /// 环境按 CUDA 准备但本次因显卡或启动失败退回 CPU 运行时为 `true`。
+    pub fn fell_back_from_cuda(&self) -> bool {
+        self.fell_back_from_cuda
+    }
+
+    pub fn cuda_fallback_reason(&self) -> Option<&str> {
+        self.cuda_fallback_reason.as_deref()
+    }
+
     /// 当前合成请求的首块音频等待上限：首句按设备给足冷启动预算，成功合成过一次后收紧至 20～30 秒。
     pub fn audio_timeout(&self) -> Duration {
         audio_timeout_for(self.device, self.synthesized_once.load(Ordering::Acquire))
@@ -1467,8 +1494,16 @@ impl GptSovitsWorker {
             token: "test-token".into(),
             variant,
             device,
+            fell_back_from_cuda: false,
+            cuda_fallback_reason: None,
             synthesized_once: Arc::new(AtomicBool::new(false)),
         }
+    }
+
+    #[doc(hidden)]
+    pub fn with_port_for_test(mut self, port: u16) -> Self {
+        self.port = port;
+        self
     }
 }
 
@@ -2130,6 +2165,8 @@ mod tests {
             token: String::new(),
             variant: GptSovitsVariant::V5,
             device: Backend::Cpu,
+            fell_back_from_cuda: false,
+            cuda_fallback_reason: None,
             synthesized_once: Arc::new(AtomicBool::new(false)),
         };
         assert!(worker.is_alive());

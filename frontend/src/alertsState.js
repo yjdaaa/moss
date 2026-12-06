@@ -101,6 +101,37 @@ export function windowInFront(doc = globalThis.document) {
   return Boolean(visible && focused);
 }
 
+/**
+ * 点击提示上的跳转按钮后是否自动收起该条提示：
+ * - 完成类（绿色）一律收起；
+ * - 一次性后台结果失败类（`prep-failed` / `push-failed`）以把人带去目标分组查看原因为目的，跳过去即收起；
+ * - 持续性安全与待办状态（`job-abnormal`、`approvals`、`voice-service`、`low-disk`）只导航不收起，须等条件真正解除或手动关闭（r93）。
+ */
+export function dismissOnAction(item) {
+  if (!item || typeof item !== "object") return false;
+  return (
+    item.severity === SEVERITY.DONE ||
+    item.category === "prep-failed" ||
+    item.category === "push-failed"
+  );
+}
+
+/**
+ * 用户此刻是否正停留在目标语音中心分组且该分组处于展开可见状态：
+ * 用于抑制“人正盯着本机声音克隆 / 本地模型卡片看就地红字报错，头顶又重复砸一条去语音中心横幅”。
+ */
+export function isTargetGroupVisibleInFront(target, { doc = globalThis.document, win = globalThis.window } = {}) {
+  if (!target || target.kind !== "voice" || !target.group) return false;
+  if (!doc || !win || !windowInFront(doc)) return false;
+  if (win.location?.pathname !== "/voice") return false;
+  const groupEl = doc.getElementById?.(`voice-group-${target.group}`);
+  if (!groupEl || !groupEl.classList?.contains?.("open")) return false;
+  const rect = groupEl.getBoundingClientRect?.();
+  if (!rect || rect.height <= 0) return false;
+  const vh = Number(win.innerHeight) || 0;
+  return vh > 0 ? rect.bottom > 72 && rect.top < vh - 40 : true;
+}
+
 // ---------------------------------------------------------------------------
 // 记忆与事件
 // ---------------------------------------------------------------------------
@@ -125,10 +156,10 @@ export function emptyMemory() {
       statusRead: false,
       statusLifecycleAt: 0,
     },
-    models: { busy: {}, laya: "" },
+    models: { busy: {}, failed: {}, laya: "" },
     devices: { pending: [] },
     lowDisk: false,
-    push: { firmware: {}, wake: {}, cancelled: {} },
+    push: { firmware: {}, wake: {}, cancelled: {}, failed: {} },
   };
 }
 
@@ -288,6 +319,14 @@ export function alertJobsFromViews(views, { drawWorkflowId = "" } = {}) {
   });
 }
 
+function resolveFinishedAbnormals(state, events, keepKeys) {
+  for (const [oldKey, oldKind] of Object.entries(state.abnormal)) {
+    if (keepKeys.has(oldKey) || state.listUnknown[oldKey] || oldKind === "unknown") continue;
+    delete state.abnormal[oldKey];
+    events.push(resolve(`job-abnormal:${oldKey}`));
+  }
+}
+
 export function detectJobs(memory, { jobs = null, outcomes = [] } = {}, now) {
   const events = [];
   const state = memory.jobs;
@@ -330,6 +369,7 @@ export function detectJobs(memory, { jobs = null, outcomes = [] } = {}, now) {
         delete state.listUnknown[key];
         events.push(resolve(`job-abnormal:${key}`));
       }
+      resolveFinishedAbnormals(state, events, new Set(Object.keys(state.seen)));
       events.push(
         raise(
           makeAlert({
@@ -362,10 +402,12 @@ export function detectJobs(memory, { jobs = null, outcomes = [] } = {}, now) {
 
   if (!Array.isArray(jobs)) return events;
   const present = new Set();
+  let hasActiveEngravingJob = false;
   for (const job of jobs) {
     const key = job?.workflowId || job?.jobId;
     if (!key) continue;
     present.add(key);
+    if (!job.unknown && !job.framing) hasActiveEngravingJob = true;
     const previous = state.seen[key];
     const workflowId = job.workflowId || previous?.workflowId || "";
     const jobTarget =
@@ -396,6 +438,10 @@ export function detectJobs(memory, { jobs = null, outcomes = [] } = {}, now) {
       delete state.listUnknown[key];
       events.push(resolve(`job-abnormal:${key}`));
     }
+  }
+  if (hasActiveEngravingJob) {
+    // 新的正常雕刻任务已启动：已明确完结（cancelled / failed 且早已离开列表）的历史任务红卡自动退场；状态未知卡绝不自动消
+    resolveFinishedAbnormals(state, events, present);
   }
   for (const [key, info] of Object.entries(state.seen)) {
     if (present.has(key)) continue;
@@ -553,30 +599,49 @@ export function hasBusyPreparation(status) {
   return models.some((model) => MODEL_BUSY_STATES.has(model?.progress?.state)) || local.laya_setup?.state === "running";
 }
 
-function prepAlert(memory, { ok, title, detail, target, now }) {
+function prepDoneAlert(memory, { title, detail, target, now }) {
   const key = `prep:${nextSeq(memory)}`;
   return raise(
     makeAlert({
       key,
-      category: ok ? "prep-done" : "prep-failed",
-      severity: ok ? SEVERITY.DONE : SEVERITY.ACTION,
+      category: "prep-done",
+      severity: SEVERITY.DONE,
       title,
       detail,
       actionLabel: "去语音中心",
       target,
       now,
     }),
-    { notify: { category: ok ? "prep-done" : "prep-failed", count: 1, target } },
+    { notify: { category: "prep-done", count: 1, target } },
+  );
+}
+
+function prepFailedAlert({ slot, title, detail, target, now }) {
+  return raise(
+    makeAlert({
+      key: `prep-failed:${slot}`,
+      category: "prep-failed",
+      severity: SEVERITY.ACTION,
+      title,
+      detail,
+      actionLabel: "去语音中心",
+      target,
+      now,
+    }),
+    { reopen: true, notify: { category: "prep-failed", count: 1, target } },
   );
 }
 
 export function detectPreparations(memory, { cloneEvents = [], status = null } = {}, now) {
   const events = [];
+  if (!memory.models.failed) memory.models.failed = {};
   for (const item of Array.isArray(cloneEvents) ? cloneEvents : []) {
-    if (item?.outcome === "done") {
+    if (item?.outcome === "started") {
+      events.push(resolve("prep-failed:clone"));
+    } else if (item?.outcome === "done") {
+      events.push(resolve("prep-failed:clone"));
       events.push(
-        prepAlert(memory, {
-          ok: true,
+        prepDoneAlert(memory, {
           title: "本机声音克隆已准备好",
           detail: "请到语音中心试听，满意再启用。",
           target: TARGETS.voiceClone,
@@ -585,8 +650,8 @@ export function detectPreparations(memory, { cloneEvents = [], status = null } =
       );
     } else if (item?.outcome === "failed") {
       events.push(
-        prepAlert(memory, {
-          ok: false,
+        prepFailedAlert({
+          slot: "clone",
           title: "本机声音克隆准备失败",
           detail: "原因在语音中心里。",
           target: TARGETS.voiceClone,
@@ -598,26 +663,42 @@ export function detectPreparations(memory, { cloneEvents = [], status = null } =
   const local = status && typeof status === "object" ? status.local : null;
   if (!local) return events;
 
+  const hadFailedModels = Object.keys(memory.models.failed).length > 0;
+  const seenIds = new Set();
   const done = [];
   let failed = 0;
   const models = Array.isArray(local.models) ? local.models : [];
   for (const model of models) {
     const id = typeof model?.id === "string" ? model.id : "";
     if (!id) continue;
+    seenIds.add(id);
     const progress = model.progress?.state || "";
     if (MODEL_BUSY_STATES.has(progress)) {
       memory.models.busy[id] = true;
+      delete memory.models.failed[id];
     } else if (memory.models.busy[id]) {
       delete memory.models.busy[id];
-      if (progress === "failed") failed += 1;
-      else if (progress !== "cancelled" && model.installed) done.push(typeof model.label === "string" ? model.label : "");
+      if (progress === "failed") {
+        failed += 1;
+        memory.models.failed[id] = true;
+      } else {
+        delete memory.models.failed[id];
+        if (progress !== "cancelled" && model.installed) done.push(typeof model.label === "string" ? model.label : "");
+      }
+    } else if (memory.models.failed[id] && (model.installed || progress !== "failed")) {
+      delete memory.models.failed[id];
     }
+  }
+  for (const id of Object.keys(memory.models.failed)) {
+    if (!seenIds.has(id)) delete memory.models.failed[id];
+  }
+  if (hadFailedModels && Object.keys(memory.models.failed).length === 0 && failed === 0) {
+    events.push(resolve("prep-failed:models"));
   }
   if (done.length > 0) {
     const names = done.filter(Boolean).slice(0, 3).join("、");
     events.push(
-      prepAlert(memory, {
-        ok: true,
+      prepDoneAlert(memory, {
         title: done.length > 1 ? `${done.length} 个本地模型已下载完成` : "本地模型已下载完成",
         detail: names,
         target: TARGETS.voiceModels,
@@ -627,8 +708,8 @@ export function detectPreparations(memory, { cloneEvents = [], status = null } =
   }
   if (failed > 0) {
     events.push(
-      prepAlert(memory, {
-        ok: false,
+      prepFailedAlert({
+        slot: "models",
         title: failed > 1 ? `${failed} 个本地模型下载失败` : "本地模型下载失败",
         detail: "原因在语音中心里。",
         target: TARGETS.voiceModels,
@@ -639,16 +720,24 @@ export function detectPreparations(memory, { cloneEvents = [], status = null } =
 
   const laya = typeof local.laya_setup?.state === "string" ? local.laya_setup.state : "";
   if (laya === "running") {
+    if (memory.models.laya !== "running") events.push(resolve("prep-failed:laya"));
     memory.models.laya = "running";
   } else if (memory.models.laya === "running") {
-    memory.models.laya = "";
     if (laya === "done") {
-      events.push(prepAlert(memory, { ok: true, title: "Laya 运行环境已准备好", detail: "", target: TARGETS.voiceModels, now }));
+      memory.models.laya = "";
+      events.push(resolve("prep-failed:laya"));
+      events.push(prepDoneAlert(memory, { title: "Laya 运行环境已准备好", detail: "", target: TARGETS.voiceModels, now }));
     } else if (laya === "failed") {
+      memory.models.laya = "failed";
       events.push(
-        prepAlert(memory, { ok: false, title: "Laya 运行环境准备失败", detail: "原因在语音中心里。", target: TARGETS.voiceModels, now }),
+        prepFailedAlert({ slot: "laya", title: "Laya 运行环境准备失败", detail: "原因在语音中心里。", target: TARGETS.voiceModels, now }),
       );
+    } else {
+      memory.models.laya = "";
     }
+  } else if (memory.models.laya === "failed" && (laya !== "failed" || local.laya_env?.ready === true)) {
+    memory.models.laya = "";
+    events.push(resolve("prep-failed:laya"));
   }
   return events;
 }
@@ -722,10 +811,25 @@ export function firmwarePushState(row, nowSec) {
   return "open";
 }
 
+function fwFailureKey(deviceId) {
+  const clean = typeof deviceId === "string" ? deviceId.trim() : "";
+  return `fw:${clean || "*"}`;
+}
+
 /** 记下“刚给某台设备推了唤醒词 / 画风包”，之后看到它离开等待下载就出结果。 */
 export function markWakePushOpen(memory, deviceId, now) {
-  if (typeof deviceId !== "string" || !deviceId) return;
+  if (typeof deviceId !== "string" || !deviceId) return false;
   memory.push.wake[deviceId] = { since: now };
+  if (memory.push.failed) delete memory.push.failed[`wake:${deviceId}`];
+  return true;
+}
+
+function markFirmwareOffered(memory, deviceId) {
+  if (!memory.push.failed) return false;
+  const key = fwFailureKey(deviceId);
+  const had = Boolean(memory.push.failed[key]);
+  delete memory.push.failed[key];
+  return had;
 }
 
 /** 用户自己取消了固件推送：不再盯这条，也不把随后的“到期”当成没有确认结果（取消会把到期时间设为当下）。 */
@@ -751,7 +855,9 @@ export function hasOpenPushes(memory) {
   return Object.keys(memory.push.firmware).length > 0 || Object.keys(memory.push.wake).length > 0;
 }
 
-export function detectPushes(memory, { firmware = null, wake = null, nowSec = 0 } = {}, now) {
+export function detectPushes(memory, { firmware = null, wake = null, nowSec = 0, hadFailedBefore = false } = {}, now) {
+  if (!memory.push.failed) memory.push.failed = {};
+  const hadFailedPushes = Boolean(hadFailedBefore) || Object.keys(memory.push.failed).length > 0;
   let done = 0;
   let failed = 0;
   if (Array.isArray(firmware)) {
@@ -762,14 +868,21 @@ export function detectPushes(memory, { firmware = null, wake = null, nowSec = 0 
       if (!id) continue;
       seen.add(id);
       if (cancelled[id]) continue;
+      const fwKey = fwFailureKey(row?.device_id);
       const current = firmwarePushState(row, nowSec);
       const waiting = Boolean(memory.push.firmware[id]);
       if (current === "open") {
+        if (!waiting) delete memory.push.failed[fwKey];
         memory.push.firmware[id] = { since: memory.push.firmware[id]?.since ?? now };
       } else {
         delete memory.push.firmware[id];
-        if (waiting && current === "reported") done += 1;
-        else if (waiting && current === "lapsed") failed += 1;
+        if (waiting && current === "reported") {
+          done += 1;
+          delete memory.push.failed[fwKey];
+        } else if (waiting && current === "lapsed") {
+          failed += 1;
+          memory.push.failed[fwKey] = true;
+        }
       }
     }
     for (const id of Object.keys(memory.push.firmware)) if (!seen.has(id)) delete memory.push.firmware[id];
@@ -786,11 +899,20 @@ export function detectPushes(memory, { firmware = null, wake = null, nowSec = 0 
       }
       if (device.screen_pack_state === "pending_download") continue;
       delete memory.push.wake[id];
-      if (device.screen_pack_state === "download_expired") failed += 1;
-      else done += 1;
+      const wakeKey = `wake:${id}`;
+      if (device.screen_pack_state === "download_expired") {
+        failed += 1;
+        memory.push.failed[wakeKey] = true;
+      } else {
+        done += 1;
+        delete memory.push.failed[wakeKey];
+      }
     }
   }
   const events = [];
+  if (hadFailedPushes && Object.keys(memory.push.failed).length === 0 && failed === 0) {
+    events.push(resolve("push-failed"));
+  }
   if (done > 0) {
     events.push(
       raise(
@@ -811,7 +933,7 @@ export function detectPushes(memory, { firmware = null, wake = null, nowSec = 0 
     events.push(
       raise(
         makeAlert({
-          key: `push-failed:${nextSeq(memory)}`,
+          key: "push-failed",
           category: "push-failed",
           severity: SEVERITY.ACTION,
           title: failed > 1 ? `${failed} 台设备推送没有确认结果` : "设备推送没有确认结果",
@@ -820,7 +942,7 @@ export function detectPushes(memory, { firmware = null, wake = null, nowSec = 0 
           target: TARGETS.voiceDevices,
           now,
         }),
-        { notify: { category: "push-failed", count: failed, target: TARGETS.voiceDevices } },
+        { reopen: true, notify: { category: "push-failed", count: failed, target: TARGETS.voiceDevices } },
       ),
     );
   }
@@ -865,11 +987,23 @@ export function detectAlerts(memory, snapshot, now) {
     events.push(...detectDeviceAccess(next, pendingDeviceIds(builtin)));
     if (typeof builtin.process_trace_low_disk === "boolean") events.push(...detectLowDisk(next, builtin.process_trace_low_disk, now));
   }
-  if (Array.isArray(snap.wakePushed)) for (const id of snap.wakePushed) markWakePushOpen(next, id, now);
+  if (!next.push.failed) next.push.failed = {};
+  const hadFailedBefore = Object.keys(next.push.failed).length > 0;
+  let pushSignalChanged = false;
+  if (Array.isArray(snap.wakePushed)) {
+    for (const id of snap.wakePushed) {
+      if (markWakePushOpen(next, id, now)) pushSignalChanged = true;
+    }
+  }
+  if (Array.isArray(snap.firmwareOffered)) {
+    for (const id of snap.firmwareOffered) {
+      if (markFirmwareOffered(next, id)) pushSignalChanged = true;
+    }
+  }
   if (Array.isArray(snap.firmwareCancelled)) for (const id of snap.firmwareCancelled) markFirmwareCancelled(next, id);
   if (Array.isArray(snap.firmwareUncancelled)) for (const id of snap.firmwareUncancelled) unmarkFirmwareCancelled(next, id, now);
-  if (snap.firmware !== undefined || snap.wake !== undefined) {
-    events.push(...detectPushes(next, { firmware: snap.firmware, wake: snap.wake, nowSec: snap.nowSec }, now));
+  if (snap.firmware !== undefined || snap.wake !== undefined || pushSignalChanged) {
+    events.push(...detectPushes(next, { firmware: snap.firmware, wake: snap.wake, nowSec: snap.nowSec, hadFailedBefore }, now));
   }
   return { memory: next, events };
 }

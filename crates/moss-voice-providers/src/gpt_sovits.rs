@@ -34,7 +34,7 @@ const CHUNK_IDLE_TIMEOUT: Duration = Duration::from_secs(20);
 const STREAM_TOTAL_TIMEOUT: Duration = Duration::from_secs(90);
 const MAX_WAV_HEADER_BYTES: usize = 8 * 1024;
 /// 自回归克隆模型在过短半句上易跳调，首句逗号切分放宽到 12 字以兼顾首响与稳定度。
-const CLONE_FIRST_PAUSE_MIN_CHARS: usize = 12;
+pub const CLONE_FIRST_PAUSE_MIN_CHARS: usize = 12;
 
 fn client() -> Result<reqwest::Client, ProviderError> {
     static CLIENT: OnceLock<Result<reqwest::Client, String>> = OnceLock::new();

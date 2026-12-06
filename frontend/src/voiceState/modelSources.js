@@ -216,6 +216,95 @@ export function managedCloneActive(status) {
   return { engine, name: MANAGED_CLONE_NAMES[engine], ready };
 }
 
+/** 将后端状态或配置里的克隆引擎标识统一映射为前端候选引擎 ID（indextts → index_tts）。 */
+export function managedCloneEngineId(raw) {
+  const value = String(raw || "").trim();
+  if (value === "indextts" || value === "index_tts") return "index_tts";
+  if (value === "gpt_sovits" || value === "gpt_sovits_v5" || value === "qwen") return value;
+  return "";
+}
+
+/** 当前已启用且未被 Colab 接管的受管克隆引擎前端 ID；未启用时返回空串。 */
+export function activeManagedCloneEngine(status, hardware = null) {
+  if (status?.local?.colab?.active) return "";
+  const active = managedCloneActive(status);
+  if (active) return managedCloneEngineId(active.engine);
+  return managedCloneEngineId(hardware?.active_engine);
+}
+
+/**
+ * 计算本机声音克隆下拉框应选中的引擎：
+ * - 有待处理跳转请求时优先满足请求；
+ * - 已挂载重检时保持当前已选引擎；
+ * - 首次挂载时依次按待恢复试听引擎 → 当前已启用引擎 → 首个候选引擎。
+ */
+export function pickManagedCloneEngine({
+  previous = "",
+  pending = "",
+  activeEngine = "",
+  restoredEngine = "",
+  candidates = [],
+} = {}) {
+  const list = Array.isArray(candidates) ? candidates : [];
+  const has = (id) => Boolean(id && list.some((item) => item?.engine === id));
+  if (has(pending)) return pending;
+  if (has(previous)) return previous;
+  if (!previous && has(restoredEngine)) return restoredEngine;
+  const activeId = managedCloneEngineId(activeEngine);
+  if (has(activeId)) return activeId;
+  return list[0]?.engine || "";
+}
+
+/** 本机声音克隆后台加载或加载失败时的提示；就绪或未启用受管克隆时返回 null。 */
+export function managedCloneLoadNotice(builtinStatus) {
+  if (!builtinStatus?.running || builtinStatus?.local?.colab?.active) return null;
+  if (!managedCloneActive(builtinStatus)) return null;
+  const local = builtinStatus?.local;
+  const state = local?.managed_clone_state;
+  if (state === "loading") {
+    const secs = Math.max(0, Math.floor(Number(local?.managed_clone_elapsed_secs) || 0));
+    return {
+      state: "loading",
+      text: `本机声音克隆加载中（已 ${secs} 秒），加载好后才会出声`,
+    };
+  }
+  if (state === "failed") {
+    const reason = String(local?.managed_clone_error || "").trim();
+    return {
+      state: "failed",
+      text: reason ? `本机声音克隆加载失败：${reason}` : "本机声音克隆加载失败",
+    };
+  }
+  return null;
+}
+
+/** 试听播放器下方展示本次合成文字与音色来源说明。 */
+export function managedClonePreviewMetaText(preview) {
+  if (!preview || typeof preview !== "object") return "";
+  const text = String(preview.preview_text || "").trim();
+  const sourceLabel =
+    preview.voice_source === "reference"
+      ? "你的参考录音"
+      : preview.voice_source === "sample"
+        ? "内置示例声音（晓晓）——上传你的录音后改用你的声音"
+        : "";
+  const parts = [];
+  if (text) parts.push(`试听文字：${text}`);
+  if (sourceLabel) parts.push(`音色来自：${sourceLabel}`);
+  return parts.join("；");
+}
+
+/** 「参考原话」输入框括号内的说明，按当前所选引擎区分。 */
+export function managedCloneTranscriptHint(engine) {
+  if (engine === "gpt_sovits" || engine === "gpt_sovits_v5") {
+    return "填录音里实际说的话，填准克隆更像";
+  }
+  if (engine === "index_tts") {
+    return "IndexTTS 只用录音音色，不用原话，可不填";
+  }
+  return "填准原话克隆最像；留空只提取声纹";
+}
+
 /** 检测结果里某个 GPT-SoVITS 引擎（含后端）对应的版本信息；后端对不上时退回同引擎的第一项。 */
 export function managedCloneVariant(hardware, engine, backend) {
   const list = Array.isArray(hardware?.gpt_sovits_variants) ? hardware.gpt_sovits_variants : [];

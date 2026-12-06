@@ -38,7 +38,7 @@ import { VoiceErrorBoundary } from "./components/VoiceErrorBoundary.jsx";
 import { isVoiceCenterAvailable } from "./voiceApi.js";
 import { LASER_BENCH, requestVoiceFocus, requestVoiceGoto } from "./voiceFocus.js";
 import { AlertStack } from "./components/AlertStack.jsx";
-import { SEVERITY, visibleAlerts } from "./alertsState.js";
+import { dismissOnAction, visibleAlerts } from "./alertsState.js";
 import { useAlerts } from "./useAlerts.js";
 import {
   readHideTopPills,
@@ -535,7 +535,7 @@ function App() {
       if (alreadyAtPath) {
         window.scrollTo?.({ top: 0, behavior: "smooth" });
       }
-      if (item?.key && item.severity === SEVERITY.DONE) {
+      if (item?.key && dismissOnAction(item)) {
         dismissAlertItem(item.key);
       }
     },

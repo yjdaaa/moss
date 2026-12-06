@@ -53,9 +53,15 @@ import {
   isSectionBlank,
   isLoopbackServiceUrl,
   serviceUrlPort,
+  activeManagedCloneEngine,
   managedCloneActive,
+  managedCloneEngineId,
+  managedCloneLoadNotice,
+  managedClonePreviewMetaText,
+  managedCloneTranscriptHint,
   managedCloneVariant,
   managedCloneVariantText,
+  pickManagedCloneEngine,
   gptSovitsV5ReferenceHint,
   builtinSectionSourceView,
   maskLogLine,
@@ -4572,6 +4578,110 @@ test("设备是否连过：已撤销的也算，与设备列表的“还没有�
   assert.equal(hasBuiltinDeviceHistory({}), false, "没有 devices 字段按没连过");
   assert.equal(hasBuiltinDeviceHistory(null), false);
   assert.equal(hasBuiltinDeviceHistory({ devices: "x" }), false, "devices 不是数组时不当作有设备");
+});
+
+test("本机声音克隆：indextts / index_tts 映射、初始引擎选择与加载状态提示", () => {
+  assert.equal(managedCloneEngineId("indextts"), "index_tts");
+  assert.equal(managedCloneEngineId("index_tts"), "index_tts");
+  assert.equal(managedCloneEngineId("gpt_sovits"), "gpt_sovits");
+  assert.equal(managedCloneEngineId("gpt_sovits_v5"), "gpt_sovits_v5");
+  assert.equal(managedCloneEngineId("qwen"), "qwen");
+  assert.equal(managedCloneEngineId("unknown"), "");
+  assert.equal(managedCloneEngineId(""), "");
+
+  assert.equal(
+    activeManagedCloneEngine({ local: { managed_clone_engine: "indextts", settings: { managed_indextts: true } } }),
+    "index_tts",
+    "状态里的 indextts 映射为前端 index_tts",
+  );
+  assert.equal(
+    activeManagedCloneEngine({ local: { settings: {} } }, { active_engine: "gpt_sovits" }),
+    "gpt_sovits",
+    "状态未带时回退 detect.active_engine",
+  );
+  assert.equal(
+    activeManagedCloneEngine({ local: { colab: { active: true }, managed_clone_engine: "indextts" } }, { active_engine: "index_tts" }),
+    "",
+    "Colab 接管时不视为本机受管克隆正在启用",
+  );
+
+  const candidates = [{ engine: "index_tts" }, { engine: "gpt_sovits" }, { engine: "gpt_sovits_v5" }];
+  assert.equal(
+    pickManagedCloneEngine({ previous: "", pending: "", activeEngine: "gpt_sovits", candidates }),
+    "gpt_sovits",
+    "重新挂载优先选当前已启用引擎而非 candidates[0]",
+  );
+  assert.equal(
+    pickManagedCloneEngine({ previous: "", pending: "", activeEngine: "indextts", candidates: [{ engine: "qwen" }, { engine: "index_tts" }] }),
+    "index_tts",
+    "状态 indextts 经映射后命中 index_tts 候选",
+  );
+  assert.equal(
+    pickManagedCloneEngine({ previous: "", pending: "gpt_sovits_v5", activeEngine: "gpt_sovits", candidates }),
+    "gpt_sovits_v5",
+    "待处理跳转请求优先于已启用引擎",
+  );
+  assert.equal(
+    pickManagedCloneEngine({ previous: "", pending: "", activeEngine: "index_tts", restoredEngine: "gpt_sovits_v5", candidates }),
+    "gpt_sovits_v5",
+    "重新挂载且有待启用试听缓存时保持对应试听引擎",
+  );
+  assert.equal(
+    pickManagedCloneEngine({ previous: "gpt_sovits_v5", pending: "", activeEngine: "gpt_sovits", candidates }),
+    "gpt_sovits_v5",
+    "页内重检保持用户当前选择",
+  );
+  assert.equal(
+    pickManagedCloneEngine({ previous: "", pending: "", activeEngine: "", candidates }),
+    "index_tts",
+    "无请求且未启用时取 candidates[0]",
+  );
+
+  const loadingStatus = {
+    running: true,
+    local: { managed_clone_engine: "indextts", managed_clone_state: "loading", managed_clone_elapsed_secs: 12 },
+  };
+  assert.deepEqual(managedCloneLoadNotice(loadingStatus), {
+    state: "loading",
+    text: "本机声音克隆加载中（已 12 秒），加载好后才会出声",
+  });
+  assert.deepEqual(
+    managedCloneLoadNotice({
+      running: true,
+      local: { managed_clone_engine: "gpt_sovits", managed_clone_state: "failed", managed_clone_error: "显存不足" },
+    }),
+    { state: "failed", text: "本机声音克隆加载失败：显存不足" },
+  );
+  assert.equal(
+    managedCloneLoadNotice({ running: true, local: { managed_clone_engine: "indextts", managed_clone_state: "ready" } }),
+    null,
+  );
+  assert.equal(
+    managedCloneLoadNotice({ running: false, local: { managed_clone_engine: "indextts", managed_clone_state: "loading", managed_clone_elapsed_secs: 5 } }),
+    null,
+  );
+
+  assert.equal(
+    managedClonePreviewMetaText({
+      preview_text: "你好，我是 MOSS。这段语音是在你的电脑上合成的。",
+      voice_source: "reference",
+    }),
+    "试听文字：你好，我是 MOSS。这段语音是在你的电脑上合成的。；音色来自：你的参考录音",
+  );
+  assert.equal(
+    managedClonePreviewMetaText({
+      preview_text: "你好，我是 MOSS。这段语音是在你的电脑上合成的。",
+      voice_source: "sample",
+    }),
+    "试听文字：你好，我是 MOSS。这段语音是在你的电脑上合成的。；音色来自：内置示例声音（晓晓）——上传你的录音后改用你的声音",
+  );
+  assert.equal(managedClonePreviewMetaText(null), "");
+
+  assert.equal(managedCloneTranscriptHint("gpt_sovits"), "填录音里实际说的话，填准克隆更像");
+  assert.equal(managedCloneTranscriptHint("gpt_sovits_v5"), "填录音里实际说的话，填准克隆更像");
+  assert.equal(managedCloneTranscriptHint("index_tts"), "IndexTTS 只用录音音色，不用原话，可不填");
+  assert.equal(managedCloneTranscriptHint("qwen"), "填准原话克隆最像；留空只提取声纹");
+  assert.equal(managedCloneTranscriptHint(""), "填准原话克隆最像；留空只提取声纹");
 });
 
 test("设备标签提前 USB 一键配网：只在状态已读到且没有任何设备连过时", () => {

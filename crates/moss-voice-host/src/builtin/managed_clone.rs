@@ -112,6 +112,14 @@ impl WarmCloneWorker {
         }
     }
 
+    fn same_instance(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Index(a), Self::Index(b)) => Arc::ptr_eq(a, b),
+            (Self::Gpt { worker: a, .. }, Self::Gpt { worker: b, .. }) => Arc::ptr_eq(a, b),
+            _ => false,
+        }
+    }
+
     fn is_alive(&self) -> bool {
         match self {
             Self::Index(worker) => match worker.lock() {
@@ -227,6 +235,10 @@ impl Tts for ManagedIndexTts {
         chunks: tokio::sync::mpsc::UnboundedSender<Pcm>,
     ) -> BoxFuture<'a, Result<(), ProviderError>> {
         Box::pin(async move { self.provider()?.synthesize_stream(text, chunks).await })
+    }
+
+    fn first_pause_min_chars(&self) -> usize {
+        moss_voice_providers::gpt_sovits::CLONE_FIRST_PAUSE_MIN_CHARS
     }
 
     fn supports_startup_prewarm(&self) -> bool {
@@ -349,6 +361,10 @@ impl Tts for ManagedGptSovits {
         Box::pin(async move { self.provider()?.synthesize_stream(text, chunks).await })
     }
 
+    fn first_pause_min_chars(&self) -> usize {
+        moss_voice_providers::gpt_sovits::CLONE_FIRST_PAUSE_MIN_CHARS
+    }
+
     fn supports_startup_prewarm(&self) -> bool {
         false
     }
@@ -356,6 +372,359 @@ impl Tts for ManagedGptSovits {
     fn model_name(&self) -> Option<String> {
         Some(self.variant.label().into())
     }
+}
+
+#[cfg(test)]
+pub(super) struct TestSpawnedCloneWorker {
+    pub(super) worker: WarmCloneWorker,
+    pub(super) device: &'static str,
+    pub(super) fell_back_from_cuda: bool,
+    pub(super) cuda_fallback_reason: Option<String>,
+}
+
+#[cfg(test)]
+pub(super) type TestCloneWorkerSpawner = Arc<
+    dyn Fn(runtime::Engine, &AtomicBool) -> Result<TestSpawnedCloneWorker, String> + Send + Sync,
+>;
+
+#[derive(Clone)]
+enum ManagedClonePhase {
+    Loading,
+    Ready(Arc<dyn Tts>),
+    Failed(String),
+    Cancelled,
+}
+
+pub(super) struct ManagedCloneRuntime {
+    engine: runtime::Engine,
+    label: &'static str,
+    started_at: Instant,
+    finished_elapsed_secs: std::sync::atomic::AtomicU64,
+    cancel: Arc<AtomicBool>,
+    phase_tx: tokio::sync::watch::Sender<ManagedClonePhase>,
+    phase_rx: tokio::sync::watch::Receiver<ManagedClonePhase>,
+}
+
+impl ManagedCloneRuntime {
+    fn new_loading(engine: runtime::Engine, label: &'static str) -> Arc<Self> {
+        let (phase_tx, phase_rx) = tokio::sync::watch::channel(ManagedClonePhase::Loading);
+        Arc::new(Self {
+            engine,
+            label,
+            started_at: Instant::now(),
+            finished_elapsed_secs: std::sync::atomic::AtomicU64::new(0),
+            cancel: Arc::new(AtomicBool::new(false)),
+            phase_tx,
+            phase_rx,
+        })
+    }
+
+    fn new_ready(engine: runtime::Engine, label: &'static str, tts: Arc<dyn Tts>) -> Arc<Self> {
+        let (phase_tx, phase_rx) = tokio::sync::watch::channel(ManagedClonePhase::Ready(tts));
+        Arc::new(Self {
+            engine,
+            label,
+            started_at: Instant::now(),
+            finished_elapsed_secs: std::sync::atomic::AtomicU64::new(0),
+            cancel: Arc::new(AtomicBool::new(false)),
+            phase_tx,
+            phase_rx,
+        })
+    }
+
+    pub(super) fn cancel(&self) {
+        self.cancel.store(true, Ordering::Release);
+        self.phase_tx.send_if_modified(|phase| {
+            if matches!(phase, ManagedClonePhase::Loading) {
+                *phase = ManagedClonePhase::Cancelled;
+                true
+            } else {
+                false
+            }
+        });
+    }
+
+    fn mark_ready(&self, tts: Arc<dyn Tts>, elapsed: Duration) -> bool {
+        self.finished_elapsed_secs
+            .store(elapsed.as_secs(), Ordering::Release);
+        self.phase_tx.send_if_modified(|phase| {
+            if matches!(phase, ManagedClonePhase::Loading) {
+                *phase = ManagedClonePhase::Ready(tts);
+                true
+            } else {
+                false
+            }
+        })
+    }
+
+    fn mark_failed(&self, error: String, elapsed: Duration) -> bool {
+        self.finished_elapsed_secs
+            .store(elapsed.as_secs(), Ordering::Release);
+        self.phase_tx.send_if_modified(|phase| {
+            if matches!(phase, ManagedClonePhase::Loading) {
+                *phase = ManagedClonePhase::Failed(error);
+                true
+            } else {
+                false
+            }
+        })
+    }
+
+    pub(super) fn status_snapshot(&self) -> Option<(&'static str, u64, Option<String>)> {
+        match &*self.phase_rx.borrow() {
+            ManagedClonePhase::Loading => {
+                Some(("loading", self.started_at.elapsed().as_secs(), None))
+            }
+            ManagedClonePhase::Ready(_) => Some((
+                "ready",
+                self.finished_elapsed_secs.load(Ordering::Acquire),
+                None,
+            )),
+            ManagedClonePhase::Failed(error) => Some((
+                "failed",
+                self.finished_elapsed_secs.load(Ordering::Acquire),
+                Some(error.clone()),
+            )),
+            ManagedClonePhase::Cancelled => None,
+        }
+    }
+}
+
+pub(super) enum PendingManagedCloneLoad {
+    AlreadyReady(Arc<ManagedCloneRuntime>),
+    SpawnInBackground {
+        runtime: Arc<ManagedCloneRuntime>,
+        speed: f32,
+    },
+}
+
+struct LazyManagedCloneTts {
+    runtime: Arc<ManagedCloneRuntime>,
+}
+
+impl LazyManagedCloneTts {
+    async fn wait_ready_tts(
+        &self,
+        abort_rx: Option<&tokio::sync::mpsc::UnboundedSender<Pcm>>,
+    ) -> Result<Option<Arc<dyn Tts>>, ProviderError> {
+        if abort_rx.is_some_and(tokio::sync::mpsc::UnboundedSender::is_closed) {
+            return Ok(None);
+        }
+        let mut rx = self.runtime.phase_rx.clone();
+        loop {
+            let current = rx.borrow_and_update().clone();
+            match current {
+                ManagedClonePhase::Ready(tts) => return Ok(Some(tts)),
+                ManagedClonePhase::Failed(err) => {
+                    return Err(ProviderError::with_category(
+                        moss_voice_providers::DiagCategory::Model,
+                        format!("本机声音克隆（{}）加载失败：{err}", self.runtime.label),
+                    ));
+                }
+                ManagedClonePhase::Cancelled => {
+                    return Err(ProviderError::with_category(
+                        moss_voice_providers::DiagCategory::Model,
+                        "本机声音克隆加载已取消",
+                    ));
+                }
+                ManagedClonePhase::Loading => {
+                    if self.runtime.cancel.load(Ordering::Acquire) {
+                        return Err(ProviderError::with_category(
+                            moss_voice_providers::DiagCategory::Model,
+                            "本机声音克隆加载已取消",
+                        ));
+                    }
+                    if let Some(chunks) = abort_rx {
+                        tokio::select! {
+                            biased;
+                            () = chunks.closed() => return Ok(None),
+                            changed = rx.changed() => {
+                                if changed.is_err() {
+                                    return Err(ProviderError::with_category(
+                                        moss_voice_providers::DiagCategory::Model,
+                                        "本机声音克隆加载已取消",
+                                    ));
+                                }
+                            }
+                        }
+                    } else if rx.changed().await.is_err() {
+                        return Err(ProviderError::with_category(
+                            moss_voice_providers::DiagCategory::Model,
+                            "本机声音克隆加载已取消",
+                        ));
+                    }
+                }
+            }
+        }
+    }
+}
+
+impl Tts for LazyManagedCloneTts {
+    fn synthesize<'a>(&'a self, text: &'a str) -> BoxFuture<'a, Result<Pcm, ProviderError>> {
+        Box::pin(async move {
+            let Some(tts) = self.wait_ready_tts(None).await? else {
+                return Err(ProviderError::new("本机声音克隆合成已中断"));
+            };
+            tts.synthesize(text).await
+        })
+    }
+
+    fn synthesize_stream<'a>(
+        &'a self,
+        text: &'a str,
+        chunks: tokio::sync::mpsc::UnboundedSender<Pcm>,
+    ) -> BoxFuture<'a, Result<(), ProviderError>> {
+        Box::pin(async move {
+            let Some(tts) = self.wait_ready_tts(Some(&chunks)).await? else {
+                return Ok(());
+            };
+            tts.synthesize_stream(text, chunks).await
+        })
+    }
+
+    fn first_pause_min_chars(&self) -> usize {
+        moss_voice_providers::gpt_sovits::CLONE_FIRST_PAUSE_MIN_CHARS
+    }
+
+    fn supports_startup_prewarm(&self) -> bool {
+        false
+    }
+
+    fn model_name(&self) -> Option<String> {
+        Some(self.runtime.label.to_owned())
+    }
+}
+
+struct SpawnedCloneWorker {
+    worker: WarmCloneWorker,
+    device: &'static str,
+    fell_back_from_cuda: bool,
+    cuda_fallback_reason: Option<String>,
+}
+
+fn is_path_stop_char(ch: char) -> bool {
+    ch.is_whitespace()
+        || matches!(
+            ch,
+            '"' | '\''
+                | ')'
+                | ']'
+                | '}'
+                | '>'
+                | ','
+                | ';'
+                | '，'
+                | '。'
+                | '；'
+                | '：'
+                | '）'
+                | '】'
+                | '」'
+        )
+}
+
+fn strip_filesystem_paths(input: &str) -> String {
+    let chars: Vec<char> = input.chars().collect();
+    let mut out = String::with_capacity(input.len());
+    let mut i = 0;
+    while i < chars.len() {
+        let prev = if i == 0 { None } else { Some(chars[i - 1]) };
+        let at_boundary = prev.is_none_or(|c| {
+            c.is_whitespace()
+                || matches!(
+                    c,
+                    '(' | '[' | '{' | '"' | '\'' | '=' | ':' | '：' | '，' | ','
+                )
+        });
+        // Windows 盘符路径（如 C:\... 或 D:/...）
+        if at_boundary
+            && i + 2 < chars.len()
+            && chars[i].is_ascii_alphabetic()
+            && chars[i + 1] == ':'
+            && matches!(chars[i + 2], '\\' | '/')
+        {
+            i += 3;
+            while i < chars.len() && !is_path_stop_char(chars[i]) {
+                i += 1;
+            }
+            continue;
+        }
+        // UNC 路径 \\server\share...
+        if at_boundary && i + 2 < chars.len() && chars[i] == '\\' && chars[i + 1] == '\\' {
+            i += 2;
+            while i < chars.len() && !is_path_stop_char(chars[i]) {
+                i += 1;
+            }
+            continue;
+        }
+        // Unix 绝对路径（至少两级 /a/b，不误伤单斜杠）
+        if at_boundary
+            && i + 1 < chars.len()
+            && chars[i] == '/'
+            && (chars[i + 1].is_ascii_alphanumeric() || matches!(chars[i + 1], '.' | '_'))
+        {
+            let mut end = i + 1;
+            let mut slash_count = 1usize;
+            while end < chars.len() && !is_path_stop_char(chars[end]) {
+                if chars[end] == '/' {
+                    slash_count += 1;
+                }
+                end += 1;
+            }
+            if slash_count >= 2 {
+                i = end;
+                continue;
+            }
+        }
+        out.push(chars[i]);
+        i += 1;
+    }
+    out
+}
+
+fn sanitize_clone_failure_text(raw: &str, known_roots: &[PathBuf]) -> String {
+    let mut scrubbed =
+        moss_voice_providers::scrub_diagnostic_text(&moss_voice::redact::redact_line(raw));
+    for root in known_roots {
+        let native = root.to_string_lossy();
+        if !native.is_empty() {
+            scrubbed = scrubbed.replace(native.as_ref(), "");
+            let slash = native.replace('\\', "/");
+            scrubbed = scrubbed.replace(&slash, "");
+        }
+    }
+    scrubbed = strip_filesystem_paths(&scrubbed);
+    scrubbed = scrubbed
+        .replace("File \"\",", "")
+        .replace("File \"\"", "")
+        .replace("File '',", "")
+        .replace("File ''", "");
+    let collapsed = scrubbed.split_whitespace().collect::<Vec<_>>().join(" ");
+    let trimmed = collapsed
+        .trim()
+        .trim_end_matches([':', '：', ',', '，', ';', '；'])
+        .trim();
+    let lower = trimmed.to_ascii_lowercase();
+    let has_cjk = trimmed
+        .chars()
+        .any(|c| ('\u{4E00}'..='\u{9FFF}').contains(&c));
+    let normalized = if trimmed.is_empty() {
+        "本机克隆进程启动失败，请重新试听或查看诊断记录".to_owned()
+    } else if !has_cjk {
+        if lower.contains("out of memory") || lower.contains("cuda error") {
+            "显存或内存不足，请关闭占用显存的程序后重试".to_owned()
+        } else {
+            "本机克隆进程启动失败，请重新试听或查看诊断记录".to_owned()
+        }
+    } else if (lower.contains("out of memory") || lower.contains("cuda error"))
+        && !trimmed.contains("显存")
+        && !trimmed.contains("内存")
+    {
+        format!("{trimmed}（显存或内存不足）")
+    } else {
+        trimmed.to_owned()
+    };
+    normalized.chars().take(200).collect()
 }
 
 impl BuiltinVoice {
@@ -573,6 +942,18 @@ impl BuiltinVoice {
         );
     }
 
+    fn configured_managed_clone_engine(&self, settings: &VoiceSettings) -> Option<runtime::Engine> {
+        if self.active_colab(settings).ok().flatten().is_some() {
+            None
+        } else if let Some(variant) = settings.builtin_local.managed_gpt_sovits {
+            Some(runtime::Engine::from_variant(variant))
+        } else if settings.builtin_local.managed_indextts {
+            Some(runtime::Engine::IndexTts)
+        } else {
+            None
+        }
+    }
+
     pub(super) fn evict_unused_warm_clone_with(
         &self,
         service_restarting: bool,
@@ -587,15 +968,7 @@ impl BuiltinVoice {
         let current_sel = tts_selection(&settings);
         let current_gen =
             audio_cpp::read_clone_meta(&self.local_clone_root()).map(|m| m.generation);
-        let configured_engine = if self.active_colab(&settings).ok().flatten().is_some() {
-            None
-        } else if let Some(variant) = settings.builtin_local.managed_gpt_sovits {
-            Some(runtime::Engine::from_variant(variant))
-        } else if settings.builtin_local.managed_indextts {
-            Some(runtime::Engine::IndexTts)
-        } else {
-            None
-        };
+        let configured_engine = self.configured_managed_clone_engine(&settings);
         let non_qwen = |engine: runtime::Engine| match engine {
             runtime::Engine::Qwen => None,
             other => Some(other),
@@ -933,10 +1306,60 @@ impl BuiltinVoice {
                 .map_err(|_| internal("克隆准备状态锁失败"))
         };
         match action {
-            CloneAction::Detect => Ok(serde_json::to_value(
-                self.clone_recommendation(&AtomicBool::new(false)),
-            )
-            .map_err(|err| internal(err.to_string()))?),
+            CloneAction::Detect => {
+                self.evict_unused_warm_clone(false);
+                let mut rec = self.clone_recommendation(&AtomicBool::new(false));
+                let settings = self.settings();
+                let current_sel = tts_selection(&settings);
+                let current_gen =
+                    audio_cpp::read_clone_meta(&self.local_clone_root()).map(|m| m.generation);
+                rec.active_engine = self.configured_managed_clone_engine(&settings);
+                let valid_tested_engine = {
+                    let mut setup = self
+                        .clone_setup
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    if setup
+                        .tested
+                        .as_ref()
+                        .is_some_and(|t| t.tts_selection != current_sel)
+                    {
+                        setup.tested = None;
+                    }
+                    setup
+                        .tested
+                        .as_ref()
+                        .filter(|t| t.generation == current_gen)
+                        .map(|t| t.engine)
+                };
+                rec.tested = valid_tested_engine.map(|engine| {
+                    let warm = if engine == runtime::Engine::Qwen {
+                        false
+                    } else {
+                        let slots = self
+                            .warm_clone
+                            .lock()
+                            .unwrap_or_else(|poisoned| poisoned.into_inner());
+                        let tested_warm = slots.tested.as_ref().is_some_and(|t| {
+                            !t.awaiting_start
+                                && t.engine == engine
+                                && t.generation == current_gen
+                                && t.worker.is_alive()
+                        });
+                        let active_warm = slots
+                            .active
+                            .as_ref()
+                            .is_some_and(|w| w.matches_engine(engine) && w.is_alive());
+                        tested_warm || active_warm
+                    };
+                    runtime::TestedCloneStatus {
+                        engine,
+                        generation_ok: true,
+                        warm,
+                    }
+                });
+                Ok(serde_json::to_value(rec).map_err(|err| internal(err.to_string()))?)
+            }
             CloneAction::PreviewActive => {
                 let settings = self.settings();
                 if !settings.builtin_local.managed_clone_active()
@@ -1181,14 +1604,23 @@ impl BuiltinVoice {
                 } else {
                     &clone_root
                 };
-                (
-                    self.local_tts_preview_at(
-                        &json!({"model_id": QWEN, "speaker": 0}),
-                        reference,
-                        &|| cancel.load(Ordering::Acquire),
-                    )?,
-                    None,
-                )
+                let mut preview = self.local_tts_preview_at(
+                    &json!({"model_id": QWEN, "speaker": 0}),
+                    reference,
+                    &|| cancel.load(Ordering::Acquire),
+                )?;
+                let preview_text = preview
+                    .get("sample_text")
+                    .and_then(Value::as_str)
+                    .unwrap_or(SAMPLE_TEXT)
+                    .to_owned();
+                preview["preview_text"] = json!(preview_text);
+                preview["voice_source"] = json!(if generation.is_some() {
+                    "reference"
+                } else {
+                    "sample"
+                });
+                (preview, None)
             }
         };
         let mut random = [0u8; 16];
@@ -1212,8 +1644,548 @@ impl BuiltinVoice {
             .map_err(|_| internal("克隆准备状态锁失败"))?
             .reinstalling_gpt = true;
         let guard = GptReinstallGuard(&self.clone_setup);
+        self.cancel_gpt_managed_clone_runtime();
         self.stop_managed_gpt(cancel)?;
         Ok(guard)
+    }
+
+    #[cfg(test)]
+    pub(super) fn set_test_clone_spawner(&self, spawner: Option<TestCloneWorkerSpawner>) {
+        *self
+            .test_clone_spawner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = spawner;
+    }
+
+    pub(super) fn managed_clone_status_fields(
+        &self,
+    ) -> (Option<&'static str>, Option<u64>, Option<String>) {
+        let guard = self
+            .managed_clone_runtime
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let Some(runtime) = guard.as_ref() else {
+            return (None, None, None);
+        };
+        match runtime.status_snapshot() {
+            Some((state, elapsed, error)) => (Some(state), Some(elapsed), error),
+            None => (None, None, None),
+        }
+    }
+
+    pub(super) fn cancel_managed_clone_runtime(&self) {
+        if let Some(runtime) = self
+            .managed_clone_runtime
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .as_ref()
+            .cloned()
+        {
+            runtime.cancel();
+        }
+    }
+
+    pub(super) fn cancel_and_clear_managed_clone_runtime(&self) {
+        let taken = self
+            .managed_clone_runtime
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .take();
+        if let Some(runtime) = taken {
+            runtime.cancel();
+        }
+    }
+
+    fn cancel_gpt_managed_clone_runtime(&self) {
+        if let Some(runtime) = self
+            .managed_clone_runtime
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .as_ref()
+            .filter(|rt| rt.engine.gpt_sovits_variant().is_some())
+            .cloned()
+        {
+            runtime.cancel();
+        }
+    }
+
+    pub(super) fn wait_managed_clone_bg_loads(&self) {
+        let (lock, cvar) = &self.clone_bg_loads;
+        let guard = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let _ = cvar.wait_timeout_while(guard, Duration::from_secs(10), |count| *count > 0);
+    }
+
+    fn tts_for_warm_clone(&self, warm: &WarmCloneWorker, speed: f32) -> Arc<dyn Tts> {
+        let clone_root = self.local_clone_root();
+        match warm {
+            WarmCloneWorker::Index(worker) => Arc::new(ManagedIndexTts {
+                worker: worker.clone(),
+                clone_root,
+                speed,
+            }),
+            WarmCloneWorker::Gpt { variant, worker } => Arc::new(ManagedGptSovits {
+                worker: worker.clone(),
+                clone_root,
+                speed,
+                variant: *variant,
+            }),
+        }
+    }
+
+    fn register_weak_clone_worker(&self, warm: &WarmCloneWorker) {
+        match warm {
+            WarmCloneWorker::Index(worker) => {
+                if let Ok(mut slot) = self.managed_index.try_lock() {
+                    let already = slot.upgrade().is_some_and(|cur| Arc::ptr_eq(&cur, worker));
+                    if !already {
+                        *slot = Arc::downgrade(worker);
+                    }
+                }
+            }
+            WarmCloneWorker::Gpt { worker, .. } => {
+                if let Ok(mut list) = self.managed_gpt.try_lock() {
+                    let alive = retain_alive_gpt(&mut list);
+                    if !alive.iter().any(|cur| Arc::ptr_eq(cur, worker)) {
+                        list.push(Arc::downgrade(worker));
+                    }
+                }
+            }
+        }
+    }
+
+    fn find_ready_warm_clone_for_start(&self, engine: runtime::Engine) -> Option<WarmCloneWorker> {
+        let reinstalling_gpt = self
+            .clone_setup
+            .lock()
+            .map(|s| s.reinstalling_gpt)
+            .unwrap_or(false);
+        if matches!(
+            engine,
+            runtime::Engine::GptSovits | runtime::Engine::GptSovitsV5
+        ) && reinstalling_gpt
+        {
+            return None;
+        }
+        let from_warm = {
+            let slots = self
+                .warm_clone
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            slots
+                .active
+                .as_ref()
+                .filter(|w| w.matches_engine(engine) && w.is_alive())
+                .cloned()
+                .or_else(|| {
+                    slots
+                        .tested
+                        .as_ref()
+                        .filter(|t| t.worker.matches_engine(engine) && t.worker.is_alive())
+                        .map(|t| t.worker.clone())
+                })
+        };
+        from_warm.or_else(|| self.find_live_worker(engine, reinstalling_gpt))
+    }
+
+    /// 构造内置语音服务使用的延迟加载（或直接复用）受管克隆合成器：
+    /// 若已有存活的 `active` / `tested` 子进程则直接挂上不起线程，否则返回 `Loading` 态句柄待服务启动成功后后台加载。
+    pub(super) fn prepare_managed_clone_for_service(
+        &self,
+        local: &moss_voice::settings::BuiltinLocal,
+    ) -> Option<(Arc<dyn Tts>, String, PendingManagedCloneLoad)> {
+        let (engine, label) = if let Some(variant) = local.managed_gpt_sovits {
+            (runtime::Engine::from_variant(variant), variant.label())
+        } else if local.managed_indextts {
+            (runtime::Engine::IndexTts, "IndexTTS 2.5")
+        } else {
+            return None;
+        };
+        if let Some(warm) = self.find_ready_warm_clone_for_start(engine) {
+            self.register_weak_clone_worker(&warm);
+            self.pin_active_warm_clone(warm.clone());
+            let ready_tts = self.tts_for_warm_clone(&warm, local.tts_speed);
+            let rt = ManagedCloneRuntime::new_ready(engine, label, ready_tts);
+            let lazy = Arc::new(LazyManagedCloneTts {
+                runtime: rt.clone(),
+            });
+            return Some((
+                lazy,
+                label.to_owned(),
+                PendingManagedCloneLoad::AlreadyReady(rt),
+            ));
+        }
+        let rt = ManagedCloneRuntime::new_loading(engine, label);
+        let lazy = Arc::new(LazyManagedCloneTts {
+            runtime: rt.clone(),
+        });
+        Some((
+            lazy,
+            label.to_owned(),
+            PendingManagedCloneLoad::SpawnInBackground {
+                runtime: rt,
+                speed: local.tts_speed,
+            },
+        ))
+    }
+
+    pub(super) fn activate_managed_clone_load(&self, pending: Option<PendingManagedCloneLoad>) {
+        match pending {
+            None => {
+                self.cancel_and_clear_managed_clone_runtime();
+            }
+            Some(PendingManagedCloneLoad::AlreadyReady(runtime)) => {
+                let prev = self
+                    .managed_clone_runtime
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .replace(runtime);
+                if let Some(old) = prev {
+                    old.cancel();
+                }
+            }
+            Some(PendingManagedCloneLoad::SpawnInBackground { runtime, speed }) => {
+                let prev = self
+                    .managed_clone_runtime
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .replace(runtime.clone());
+                if let Some(old) = prev {
+                    old.cancel();
+                }
+                let Some(me) = self.self_weak.upgrade() else {
+                    runtime.cancel();
+                    return;
+                };
+                {
+                    let (lock, _) = &self.clone_bg_loads;
+                    *lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) += 1;
+                }
+                let spawned = std::thread::Builder::new()
+                    .name("voice-managed-clone-loader".into())
+                    .spawn(move || {
+                        struct BgGuard<'a>(&'a (Mutex<usize>, std::sync::Condvar));
+                        impl Drop for BgGuard<'_> {
+                            fn drop(&mut self) {
+                                let (lock, cvar) = self.0;
+                                let mut count =
+                                    lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+                                *count = count.saturating_sub(1);
+                                if *count == 0 {
+                                    cvar.notify_all();
+                                }
+                            }
+                        }
+                        let _guard = BgGuard(&me.clone_bg_loads);
+                        me.run_background_managed_clone_load(runtime, speed);
+                    });
+                if spawned.is_err() {
+                    let (lock, cvar) = &self.clone_bg_loads;
+                    let mut count = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+                    *count = count.saturating_sub(1);
+                    if *count == 0 {
+                        cvar.notify_all();
+                    }
+                }
+            }
+        }
+    }
+
+    fn sanitize_clone_error(&self, raw: &str) -> String {
+        let mut roots = self.models.all_roots();
+        roots.push(self.host.runtime_root.path.clone());
+        sanitize_clone_failure_text(raw, &roots)
+    }
+
+    fn load_managed_clone_worker_raw(
+        &self,
+        engine: runtime::Engine,
+        cancel: &AtomicBool,
+    ) -> Result<SpawnedCloneWorker, String> {
+        #[cfg(test)]
+        if let Some(spawner) = self
+            .test_clone_spawner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+        {
+            return spawner(engine, cancel).map(|res| SpawnedCloneWorker {
+                worker: res.worker,
+                device: res.device,
+                fell_back_from_cuda: res.fell_back_from_cuda,
+                cuda_fallback_reason: res.cuda_fallback_reason,
+            });
+        }
+        match engine {
+            runtime::Engine::IndexTts => {
+                let mut slot = self
+                    .managed_index
+                    .lock()
+                    .map_err(|_| "IndexTTS 状态锁失败".to_owned())?;
+                if cancel.load(Ordering::Acquire)
+                    || self.clone_shutting_down.load(Ordering::Acquire)
+                {
+                    return Err("已取消".into());
+                }
+                if let Some(existing) = slot.upgrade()
+                    && existing.lock().is_ok_and(|mut w| w.is_alive())
+                {
+                    return Ok(SpawnedCloneWorker {
+                        worker: WarmCloneWorker::Index(existing),
+                        device: "cuda",
+                        fell_back_from_cuda: false,
+                        cuda_fallback_reason: None,
+                    });
+                }
+                let other_alive = self.managed_gpt_alive();
+                runtime::second_worker_check(
+                    other_alive,
+                    "IndexTTS 2.5",
+                    runtime::index_memory_need(),
+                    runtime::available_memory_bytes(),
+                )?;
+                let clone_root = self.local_clone_root();
+                let worker = runtime::IndexWorker::start(
+                    self.models.root(),
+                    &audio_cpp::clone_voices_dir(&clone_root),
+                    cancel,
+                    &self.clone_shutting_down,
+                )?;
+                let worker = Arc::new(Mutex::new(worker));
+                *slot = Arc::downgrade(&worker);
+                Ok(SpawnedCloneWorker {
+                    worker: WarmCloneWorker::Index(worker),
+                    device: "cuda",
+                    fell_back_from_cuda: false,
+                    cuda_fallback_reason: None,
+                })
+            }
+            runtime::Engine::GptSovits | runtime::Engine::GptSovitsV5 => {
+                let variant = engine
+                    .gpt_sovits_variant()
+                    .ok_or_else(|| "缺少 GPT-SoVITS 版本".to_owned())?;
+                let mut workers = self
+                    .managed_gpt
+                    .lock()
+                    .map_err(|_| "GPT-SoVITS 状态锁失败".to_owned())?;
+                if cancel.load(Ordering::Acquire)
+                    || self.clone_shutting_down.load(Ordering::Acquire)
+                {
+                    return Err("已取消".into());
+                }
+                let alive = retain_alive_gpt(&mut workers);
+                if let Some(existing) = alive
+                    .iter()
+                    .find(|w| w.lock().is_ok_and(|g| g.variant() == variant))
+                {
+                    let (device, fell_back, reason) = existing
+                        .lock()
+                        .map(|g| {
+                            (
+                                g.device().as_str(),
+                                g.fell_back_from_cuda(),
+                                g.cuda_fallback_reason().map(str::to_owned),
+                            )
+                        })
+                        .unwrap_or(("cpu", false, None));
+                    return Ok(SpawnedCloneWorker {
+                        worker: WarmCloneWorker::Gpt {
+                            variant,
+                            worker: existing.clone(),
+                        },
+                        device,
+                        fell_back_from_cuda: fell_back,
+                        cuda_fallback_reason: reason,
+                    });
+                }
+                if self
+                    .clone_setup
+                    .lock()
+                    .map_err(|_| "克隆准备状态锁失败".to_owned())?
+                    .reinstalling_gpt
+                {
+                    return Err(
+                        "正在重新准备 GPT-SoVITS 的运行环境（改用显卡），完成前不能启动，请稍后再试"
+                            .into(),
+                    );
+                }
+                let other_alive = !alive.is_empty() || self.managed_index_alive();
+                runtime::second_worker_check(
+                    other_alive,
+                    variant.label(),
+                    variant.ram_need(),
+                    runtime::available_memory_bytes(),
+                )?;
+                let clone_root = self.local_clone_root();
+                if let Some(meta) = audio_cpp::read_clone_meta(&clone_root) {
+                    gpt::check_reference(variant, meta.duration_secs, &meta.transcript)?;
+                }
+                let worker = gpt::GptSovitsWorker::start(
+                    self.models.root(),
+                    variant,
+                    &audio_cpp::clone_voices_dir(&clone_root),
+                    runtime::SAMPLE_WAV,
+                    runtime::SAMPLE_TRANSCRIPT,
+                    cancel,
+                    &self.clone_shutting_down,
+                )?;
+                let device = worker.device().as_str();
+                let fell_back = worker.fell_back_from_cuda();
+                let reason = worker.cuda_fallback_reason().map(str::to_owned);
+                let worker = Arc::new(Mutex::new(worker));
+                workers.push(Arc::downgrade(&worker));
+                Ok(SpawnedCloneWorker {
+                    worker: WarmCloneWorker::Gpt { variant, worker },
+                    device,
+                    fell_back_from_cuda: fell_back,
+                    cuda_fallback_reason: reason,
+                })
+            }
+            runtime::Engine::Qwen => Err("不支持的受管克隆引擎".into()),
+        }
+    }
+
+    fn is_worker_pinned_elsewhere(&self, candidate: &WarmCloneWorker) -> bool {
+        let slots = self
+            .warm_clone
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        slots
+            .active
+            .as_ref()
+            .is_some_and(|w| w.same_instance(candidate))
+            || slots
+                .tested
+                .as_ref()
+                .is_some_and(|t| t.worker.same_instance(candidate))
+    }
+
+    fn run_background_managed_clone_load(&self, runtime: Arc<ManagedCloneRuntime>, speed: f32) {
+        if runtime.cancel.load(Ordering::Acquire)
+            || self.clone_shutting_down.load(Ordering::Acquire)
+        {
+            runtime.cancel();
+            return;
+        }
+        let outcome = self.load_managed_clone_worker_raw(runtime.engine, &runtime.cancel);
+        let elapsed = runtime.started_at.elapsed();
+        match outcome {
+            Ok(loaded) => {
+                // 先按锁序 `managed_clone_runtime -> warm_clone` 核对本次服务启动仍是当前这一次，
+                // 防止 stop/restart 后晚到的后台线程把进程固定进 active。
+                let committed = {
+                    let rt_guard = self
+                        .managed_clone_runtime
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    let is_current = !runtime.cancel.load(Ordering::Acquire)
+                        && !self.clone_shutting_down.load(Ordering::Acquire)
+                        && rt_guard
+                            .as_ref()
+                            .is_some_and(|cur| Arc::ptr_eq(cur, &runtime));
+                    if is_current {
+                        self.register_weak_clone_worker(&loaded.worker);
+                        self.pin_active_warm_clone(loaded.worker.clone());
+                        let ready_tts = self.tts_for_warm_clone(&loaded.worker, speed);
+                        runtime.mark_ready(ready_tts, elapsed);
+                        true
+                    } else {
+                        false
+                    }
+                };
+                if !committed {
+                    runtime.cancel();
+                    if !self.is_worker_pinned_elsewhere(&loaded.worker) {
+                        loaded.worker.stop();
+                    }
+                    return;
+                }
+                let device_upper = if loaded.device == "cuda" {
+                    "CUDA"
+                } else {
+                    "CPU"
+                };
+                let record = if loaded.fell_back_from_cuda {
+                    let mut ev = EventRecord::warn(
+                        DiagCategory::Model,
+                        format!(
+                            "本机声音克隆（{}）已从 CUDA 退回 CPU 加载完成，耗时 {:.1} 秒",
+                            runtime.label,
+                            elapsed.as_secs_f64()
+                        ),
+                    )
+                    .hint("显卡显存不足或 CUDA 初始化失败时会自动退回 CPU，合成速度较慢");
+                    if let Some(reason) = loaded.cuda_fallback_reason {
+                        ev = ev.detail(reason);
+                    }
+                    ev
+                } else {
+                    EventRecord::info(
+                        DiagCategory::Model,
+                        format!(
+                            "本机声音克隆（{}）加载完成，耗时 {:.1} 秒（{}）",
+                            runtime.label,
+                            elapsed.as_secs_f64(),
+                            device_upper
+                        ),
+                    )
+                };
+                self.diagnostics
+                    .push_from(moss_voice_server::DiagSource::Moss, record);
+            }
+            Err(raw_error) => {
+                let cancelled = runtime.cancel.load(Ordering::Acquire)
+                    || self.clone_shutting_down.load(Ordering::Acquire);
+                if cancelled {
+                    runtime.cancel();
+                    return;
+                }
+                let clean = self.sanitize_clone_error(&raw_error);
+                let marked = {
+                    let rt_guard = self
+                        .managed_clone_runtime
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    let is_current = !runtime.cancel.load(Ordering::Acquire)
+                        && !self.clone_shutting_down.load(Ordering::Acquire)
+                        && rt_guard
+                            .as_ref()
+                            .is_some_and(|cur| Arc::ptr_eq(cur, &runtime));
+                    if is_current {
+                        runtime.mark_failed(clean.clone(), elapsed)
+                    } else {
+                        false
+                    }
+                };
+                if !marked {
+                    runtime.cancel();
+                    return;
+                }
+                let planned_device = match runtime.engine {
+                    runtime::Engine::IndexTts => "CUDA",
+                    other => match other
+                        .gpt_sovits_variant()
+                        .and_then(|v| gpt::prepared_backend(self.models.root(), v))
+                    {
+                        Some(gpt::Backend::Cuda) => "CUDA 优先，失败退回 CPU",
+                        _ => "CPU",
+                    },
+                };
+                self.diagnostics.push_from(
+                    moss_voice_server::DiagSource::Moss,
+                    EventRecord::error(
+                        DiagCategory::Model,
+                        format!(
+                            "本机声音克隆（{}）加载失败（耗时 {:.1} 秒，{}）：{clean}",
+                            runtime.label,
+                            elapsed.as_secs_f64(),
+                            planned_device
+                        ),
+                    )
+                    .hint("可在语音中心「本机声音克隆」重新试听，或切换为其他语音合成模型")
+                    .detail(raw_error),
+                );
+            }
+        }
     }
 
     fn preview_index(
@@ -1221,9 +2193,14 @@ impl BuiltinVoice {
         speed: f32,
         cancel: &AtomicBool,
     ) -> Result<(Value, WarmCloneWorker), CenterError> {
+        let voice_source = if audio_cpp::read_clone_meta(&self.local_clone_root()).is_some() {
+            "reference"
+        } else {
+            "sample"
+        };
         let tts = self.managed_index_tts(speed, cancel)?;
         let warm = WarmCloneWorker::Index(tts.worker.clone());
-        let preview = self.preview_tts(tts, "IndexTTS", None, cancel)?;
+        let preview = self.preview_tts(tts, "IndexTTS", None, voice_source, cancel)?;
         Ok((preview, warm))
     }
 
@@ -1233,13 +2210,18 @@ impl BuiltinVoice {
         speed: f32,
         cancel: &AtomicBool,
     ) -> Result<(Value, WarmCloneWorker), CenterError> {
+        let voice_source = if audio_cpp::read_clone_meta(&self.local_clone_root()).is_some() {
+            "reference"
+        } else {
+            "sample"
+        };
         let tts = self.managed_gpt_sovits_tts(variant, speed, cancel)?;
         let warm = WarmCloneWorker::Gpt {
             variant,
             worker: tts.worker.clone(),
         };
         let device = tts.device();
-        let preview = self.preview_tts(tts, variant.label(), Some(device), cancel)?;
+        let preview = self.preview_tts(tts, variant.label(), Some(device), voice_source, cancel)?;
         Ok((preview, warm))
     }
 
@@ -1264,6 +2246,7 @@ impl BuiltinVoice {
         tts: Arc<dyn Tts>,
         label: &str,
         device: Option<&str>,
+        voice_source: &str,
         cancel: &AtomicBool,
     ) -> Result<Value, CenterError> {
         let started = Instant::now();
@@ -1280,9 +2263,15 @@ impl BuiltinVoice {
             return Err(setup_failed(format!("{label} 没有生成可播放的音频")));
         }
         let wav = moss_voice_providers::wav::encode_wav(&pcm.samples, pcm.sample_rate);
-        Ok(
-            json!({"ok": true, "detail": format!("{label} 已在本机生成试听音频"), "device": device, "elapsed_ms": started.elapsed().as_millis() as u64, "audio_data_url": moss_voice::models::audio_data_url(&wav, "audio/wav")}),
-        )
+        Ok(json!({
+            "ok": true,
+            "detail": format!("{label} 已在本机生成试听音频"),
+            "device": device,
+            "preview_text": SAMPLE_TEXT,
+            "voice_source": voice_source,
+            "elapsed_ms": started.elapsed().as_millis() as u64,
+            "audio_data_url": moss_voice::models::audio_data_url(&wav, "audio/wav"),
+        }))
     }
 
     fn prepare_qwen(&self, cancel: &AtomicBool, report: &dyn Fn(&str)) -> Result<(), CenterError> {
@@ -2451,5 +3440,676 @@ mod tests {
         assert!(gpt_reference(gpt::GptSovitsVariant::V2ProPlus, root).is_ok());
         let error = gpt_reference(gpt::GptSovitsVariant::V5, root).unwrap_err();
         assert!(error.message.contains("原话"));
+    }
+
+    #[test]
+    fn detect_reports_tested_and_active_engine_and_clears_tested_on_generation_or_tts_change() {
+        let temp = tempfile::tempdir().unwrap();
+        let builtin = init_chat_ready_builtin(temp.path());
+
+        let initial = builtin.managed_clone_action(CloneAction::Detect).unwrap();
+        assert!(initial["tested"].is_null());
+        assert!(initial["active_engine"].is_null());
+
+        // 1) 试听成功后（warm 存活）：Detect 返回 tested { engine, generation_ok: true, warm: true }，绝不泄露 receipt 原文
+        let idx_worker = Arc::new(Mutex::new(runtime::IndexWorker::from_child_for_test(
+            spawn_dummy_child(),
+            temp.path().join("detect-tested-index"),
+        )));
+        *builtin.managed_index.lock().unwrap() = Arc::downgrade(&idx_worker);
+        builtin.clone_setup.lock().unwrap().tested = Some(TestedClone {
+            receipt: "secret-receipt-never-expose".into(),
+            engine: runtime::Engine::IndexTts,
+            generation: None,
+            tts_selection: tts_selection(&builtin.settings()),
+        });
+        builtin.set_tested_warm_clone(
+            WarmCloneWorker::Index(idx_worker),
+            runtime::Engine::IndexTts,
+            None,
+        );
+        let detected = builtin.managed_clone_action(CloneAction::Detect).unwrap();
+        let raw_json = serde_json::to_string(&detected).unwrap();
+        assert!(
+            !raw_json.contains("secret-receipt-never-expose"),
+            "Detect 不得返回一次性回执字符串本身"
+        );
+        assert_eq!(
+            detected["tested"],
+            json!({"engine": "index_tts", "generation_ok": true, "warm": true})
+        );
+
+        // 2) 预热进程空闲超时回收后：回执仍有效，warm 变为 false
+        let armed_at = builtin
+            .warm_clone
+            .lock()
+            .unwrap()
+            .tested
+            .as_ref()
+            .unwrap()
+            .armed_at;
+        builtin.reap_expired_warm_clone(armed_at + TESTED_WARM_IDLE_TIMEOUT);
+        let cold_detected = builtin.managed_clone_action(CloneAction::Detect).unwrap();
+        assert_eq!(
+            cold_detected["tested"],
+            json!({"engine": "index_tts", "generation_ok": true, "warm": false})
+        );
+
+        // 3) 参考音 generation 变化后：Detect 返回的 tested 清空
+        let samples: Vec<i16> = (0..24_000 * 5)
+            .map(|i| ((i as f32 * 0.05).sin() * 8000.0) as i16)
+            .collect();
+        let wav = moss_voice_providers::wav::encode_wav(&samples, 24_000);
+        let b64 = moss_voice::models::audio_data_url(&wav, "audio/wav");
+        builtin
+            .local_tts_clone_manage(&json!({
+                "action": "upload",
+                "audio_base64": b64,
+                "file_name": "gen_change.wav",
+                "transcript": "参考音色代次变化测试。"
+            }))
+            .unwrap();
+        let after_gen = builtin.managed_clone_action(CloneAction::Detect).unwrap();
+        assert!(
+            after_gen["tested"].is_null(),
+            "参考音 generation 变化后 Detect.tested 必须清空: {}",
+            after_gen["tested"]
+        );
+
+        // 4) 重新签发匹配当前 generation 的试听记录，随后修改 TTS 选择：Detect 返回的 tested 清空
+        let cur_gen = audio_cpp::read_clone_meta(&builtin.local_clone_root()).map(|m| m.generation);
+        builtin.clone_setup.lock().unwrap().tested = Some(TestedClone {
+            receipt: "rcpt-tts-change".into(),
+            engine: runtime::Engine::GptSovits,
+            generation: cur_gen,
+            tts_selection: tts_selection(&builtin.settings()),
+        });
+        let matched = builtin.managed_clone_action(CloneAction::Detect).unwrap();
+        assert_eq!(matched["tested"]["engine"], "gpt_sovits");
+        builtin.local_save(&json!({"tts_speed": 1.3})).unwrap();
+        let after_tts = builtin.managed_clone_action(CloneAction::Detect).unwrap();
+        assert!(
+            after_tts["tested"].is_null(),
+            "TTS 选择变化后 Detect.tested 必须清空: {}",
+            after_tts["tested"]
+        );
+
+        // 5) active_engine 反映当前已启用的受管引擎（含 indextts -> index_tts），Colab 接管时为空
+        moss_voice::settings::update_voice(&builtin.settings_file(), |s| {
+            s.builtin_local.managed_indextts = true;
+            s.builtin_local.managed_gpt_sovits = None;
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(
+            builtin.managed_clone_action(CloneAction::Detect).unwrap()["active_engine"],
+            "index_tts"
+        );
+        moss_voice::settings::update_voice(&builtin.settings_file(), |s| {
+            s.builtin_local.managed_indextts = false;
+            s.builtin_local.managed_gpt_sovits = Some(gpt::GptSovitsVariant::V2ProPlus);
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(
+            builtin.managed_clone_action(CloneAction::Detect).unwrap()["active_engine"],
+            "gpt_sovits"
+        );
+        {
+            let db = builtin.host.db.lock().unwrap();
+            db.set_secret(moss_voice::colab::COLAB_SECRET_NAME, "colab-key", 1.0)
+                .unwrap();
+        }
+        moss_voice::settings::update_voice(&builtin.settings_file(), |s| {
+            s.builtin_colab.enabled = true;
+            s.builtin_colab.url = "https://colab.example.test/v1".into();
+            Ok(())
+        })
+        .unwrap();
+        assert!(
+            builtin.managed_clone_action(CloneAction::Detect).unwrap()["active_engine"].is_null()
+        );
+
+        builtin.shutdown();
+    }
+
+    #[test]
+    fn background_clone_load_lifecycle_starts_nonblocking_cancels_on_stop_and_restarts_without_lock_stall()
+     {
+        let temp = tempfile::tempdir().unwrap();
+        let builtin = init_chat_ready_builtin(temp.path());
+        moss_voice::settings::update_voice(&builtin.settings_file(), |s| {
+            s.builtin_local.managed_gpt_sovits = Some(gpt::GptSovitsVariant::V2ProPlus);
+            Ok(())
+        })
+        .unwrap();
+
+        // 1) fake worker 仍在加载时 start() 立即返回且 running() 为真，status 从 loading 变为 ready 并写诊断事件
+        let (entered_tx, entered_rx) = std::sync::mpsc::channel::<()>();
+        let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+        let release_rx = Arc::new(Mutex::new(release_rx));
+        let spawn_calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let calls_for_spawner = spawn_calls.clone();
+        let work_root = temp.path().to_path_buf();
+        builtin.set_test_clone_spawner(Some(Arc::new(move |_engine, cancel| {
+            calls_for_spawner.fetch_add(1, Ordering::SeqCst);
+            let _ = entered_tx.send(());
+            loop {
+                if cancel.load(Ordering::Acquire) {
+                    return Err("已取消".into());
+                }
+                if release_rx
+                    .lock()
+                    .unwrap()
+                    .recv_timeout(Duration::from_millis(20))
+                    .is_ok()
+                {
+                    break;
+                }
+            }
+            let worker = Arc::new(Mutex::new(gpt::GptSovitsWorker::from_child_for_test(
+                spawn_dummy_child(),
+                work_root.join("bg-gpt-1"),
+                gpt::GptSovitsVariant::V2ProPlus,
+                gpt::Backend::Cpu,
+            )));
+            Ok(TestSpawnedCloneWorker {
+                worker: WarmCloneWorker::Gpt {
+                    variant: gpt::GptSovitsVariant::V2ProPlus,
+                    worker,
+                },
+                device: "cpu",
+                fell_back_from_cuda: true,
+                cuda_fallback_reason: Some("CUDA 显存不足".into()),
+            })
+        })));
+
+        let start_began = Instant::now();
+        let started_status = builtin.start().unwrap();
+        assert!(
+            start_began.elapsed() < Duration::from_secs(2),
+            "start() 不得被受管克隆模型冷加载阻塞"
+        );
+        assert!(builtin.running());
+        assert_eq!(started_status["local"]["managed_clone_state"], "loading");
+        assert!(started_status["local"]["managed_clone_elapsed_secs"].is_u64());
+        assert!(started_status["local"]["managed_clone_error"].is_null());
+        entered_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert_eq!(
+            builtin.status()["local"]["managed_clone_state"],
+            "loading",
+            "worker 未就绪前状态保持 loading"
+        );
+
+        // 放行后台加载完成 → 状态变为 ready、固定到 active、写诊断事件（含耗时与从 CUDA 退回 CPU）
+        release_tx.send(()).unwrap();
+        let wait_deadline = Instant::now() + Duration::from_secs(3);
+        while builtin.status()["local"]["managed_clone_state"] != "ready" {
+            assert!(Instant::now() < wait_deadline, "等待 ready 超时");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(builtin.warm_clone.lock().unwrap().active.is_some());
+        let events = builtin.status()["events"].as_array().cloned().unwrap();
+        assert!(
+            events.iter().any(|ev| {
+                ev["text"]
+                    .as_str()
+                    .is_some_and(|t| t.contains("从 CUDA 退回 CPU 加载完成") && t.contains("耗时"))
+            }),
+            "加载完成须记录包含耗时与 CUDA→CPU 回退的诊断事件: {events:?}"
+        );
+
+        // 已有存活 active worker 时改设置重启：直接挂上，不再启动后台加载线程
+        assert_eq!(spawn_calls.load(Ordering::SeqCst), 1);
+        builtin.local_save(&json!({"barge_in": false})).unwrap();
+        assert_eq!(
+            spawn_calls.load(Ordering::SeqCst),
+            1,
+            "重启路径已有存活 active worker 时不得重新拉起后台加载"
+        );
+        assert_eq!(builtin.status()["local"]["managed_clone_state"], "ready");
+
+        // 2) 加载中调用 stop()：立即取消加载，即使后台刚构造出 worker 也不得固定进 active 或残留存活进程
+        builtin.stop();
+        assert!(builtin.warm_clone.lock().unwrap().is_empty());
+        let (stop_entered_tx, stop_entered_rx) = std::sync::mpsc::channel::<()>();
+        let late_worker_holder: Arc<Mutex<Option<Arc<Mutex<runtime::IndexWorker>>>>> =
+            Arc::new(Mutex::new(None));
+        let holder_clone = late_worker_holder.clone();
+        let cancel_observed = Arc::new(AtomicBool::new(false));
+        let cancel_observed_clone = cancel_observed.clone();
+        let work_root_2 = temp.path().to_path_buf();
+        moss_voice::settings::update_voice(&builtin.settings_file(), |s| {
+            s.builtin_local.managed_gpt_sovits = None;
+            s.builtin_local.managed_indextts = true;
+            Ok(())
+        })
+        .unwrap();
+        builtin.set_test_clone_spawner(Some(Arc::new(move |_engine, cancel| {
+            let _ = stop_entered_tx.send(());
+            while !cancel.load(Ordering::Acquire) {
+                std::thread::sleep(Duration::from_millis(15));
+            }
+            cancel_observed_clone.store(true, Ordering::Release);
+            // 模拟极端竞态：取消发生的同一瞬间底层刚产出子进程句柄
+            let w = Arc::new(Mutex::new(runtime::IndexWorker::from_child_for_test(
+                spawn_dummy_child(),
+                work_root_2.join("late-cancelled-index"),
+            )));
+            *holder_clone.lock().unwrap() = Some(w.clone());
+            Ok(TestSpawnedCloneWorker {
+                worker: WarmCloneWorker::Index(w),
+                device: "cuda",
+                fell_back_from_cuda: false,
+                cuda_fallback_reason: None,
+            })
+        })));
+        builtin.start().unwrap();
+        stop_entered_rx
+            .recv_timeout(Duration::from_secs(2))
+            .unwrap();
+        let stop_began = Instant::now();
+        let stopped_status = builtin.stop();
+        assert!(
+            stop_began.elapsed() < Duration::from_secs(2),
+            "加载中停止服务不得被后台加载卡住"
+        );
+        assert!(!builtin.running());
+        assert!(stopped_status["local"]["managed_clone_state"].is_null());
+        builtin.wait_managed_clone_bg_loads();
+        assert!(cancel_observed.load(Ordering::Acquire));
+        assert!(
+            builtin.warm_clone.lock().unwrap().is_empty(),
+            "停止后不得把被取消启动的 worker 留进 active"
+        );
+        let late = late_worker_holder.lock().unwrap().take().unwrap();
+        assert!(
+            !late.lock().unwrap().is_alive(),
+            "已被取消的服务启动所产出的晚到子进程必须立即终止"
+        );
+
+        // 3) 加载中修改设置触发重启：不被 lifecycle 锁卡住，取消旧加载并切换到新一次启动
+        let gen_counter = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let gen_counter_clone = gen_counter.clone();
+        let (first_in_tx, first_in_rx) = std::sync::mpsc::channel::<()>();
+        let (second_go_tx, second_go_rx) = std::sync::mpsc::channel::<()>();
+        let second_go_rx = Arc::new(Mutex::new(second_go_rx));
+        let first_cancelled = Arc::new(AtomicBool::new(false));
+        let first_cancelled_clone = first_cancelled.clone();
+        let work_root_3 = temp.path().to_path_buf();
+        builtin.set_test_clone_spawner(Some(Arc::new(move |_engine, cancel| {
+            let seq = gen_counter_clone.fetch_add(1, Ordering::SeqCst) + 1;
+            if seq == 1 {
+                let _ = first_in_tx.send(());
+                while !cancel.load(Ordering::Acquire) {
+                    std::thread::sleep(Duration::from_millis(15));
+                }
+                first_cancelled_clone.store(true, Ordering::Release);
+                return Err("已取消".into());
+            }
+            loop {
+                if cancel.load(Ordering::Acquire) {
+                    return Err("已取消".into());
+                }
+                if second_go_rx
+                    .lock()
+                    .unwrap()
+                    .recv_timeout(Duration::from_millis(20))
+                    .is_ok()
+                {
+                    break;
+                }
+            }
+            let w = Arc::new(Mutex::new(runtime::IndexWorker::from_child_for_test(
+                spawn_dummy_child(),
+                work_root_3.join("restarted-index"),
+            )));
+            Ok(TestSpawnedCloneWorker {
+                worker: WarmCloneWorker::Index(w),
+                device: "cuda",
+                fell_back_from_cuda: false,
+                cuda_fallback_reason: None,
+            })
+        })));
+        builtin.start().unwrap();
+        first_in_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+
+        let save_began = Instant::now();
+        let saved = builtin.local_save(&json!({"barge_in": true})).unwrap();
+        assert!(
+            save_began.elapsed() < Duration::from_secs(2),
+            "加载中设置重启不得被 lifecycle 锁卡住"
+        );
+        assert_eq!(saved["restarted"], true);
+        assert_eq!(saved["local"]["managed_clone_state"], "loading");
+
+        second_go_tx.send(()).unwrap();
+        let ready_deadline = Instant::now() + Duration::from_secs(3);
+        while builtin.status()["local"]["managed_clone_state"] != "ready" {
+            assert!(Instant::now() < ready_deadline, "重启后等待 ready 超时");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(first_cancelled.load(Ordering::Acquire));
+        assert!(builtin.warm_clone.lock().unwrap().active.is_some());
+
+        builtin.shutdown();
+    }
+
+    #[test]
+    fn background_clone_synthesis_waits_for_ready_is_interruptible_skips_fallback_while_loading_and_falls_back_on_failure()
+     {
+        struct CountingFallbackTts {
+            calls: Arc<std::sync::atomic::AtomicUsize>,
+        }
+        impl Tts for CountingFallbackTts {
+            fn synthesize<'a>(
+                &'a self,
+                _text: &'a str,
+            ) -> BoxFuture<'a, Result<Pcm, ProviderError>> {
+                self.calls.fetch_add(1, Ordering::SeqCst);
+                Box::pin(async move {
+                    Ok(Pcm {
+                        samples: vec![600, -600, 600, -600],
+                        sample_rate: 24_000,
+                    })
+                })
+            }
+        }
+
+        let temp = tempfile::tempdir().unwrap();
+        let builtin = init_chat_ready_builtin(temp.path());
+        moss_voice::settings::update_voice(&builtin.settings_file(), |s| {
+            s.builtin_local.managed_indextts = true;
+            Ok(())
+        })
+        .unwrap();
+
+        // 1) 加载期间合成等待就绪信号，绝不提前切去备用音色；就绪后用克隆音色回答
+        let (mock_port, mock_srv) = spawn_mock_wav_server(1);
+        let (ready_tx, ready_rx) = std::sync::mpsc::channel::<()>();
+        let ready_rx = Arc::new(Mutex::new(ready_rx));
+        let work_root = temp.path().to_path_buf();
+        builtin.set_test_clone_spawner(Some(Arc::new(move |_engine, cancel| {
+            loop {
+                if cancel.load(Ordering::Acquire) {
+                    return Err("已取消".into());
+                }
+                if ready_rx
+                    .lock()
+                    .unwrap()
+                    .recv_timeout(Duration::from_millis(20))
+                    .is_ok()
+                {
+                    break;
+                }
+            }
+            let w = Arc::new(Mutex::new(
+                runtime::IndexWorker::from_child_for_test(
+                    spawn_dummy_child(),
+                    work_root.join("synth-wait-index"),
+                )
+                .with_port_for_test(mock_port),
+            ));
+            Ok(TestSpawnedCloneWorker {
+                worker: WarmCloneWorker::Index(w),
+                device: "cuda",
+                fell_back_from_cuda: false,
+                cuda_fallback_reason: None,
+            })
+        })));
+
+        let fallback_calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let settings = builtin.settings();
+        let mut parts = super::conversation::LocalParts {
+            fallback_tts: Some(Arc::new(CountingFallbackTts {
+                calls: fallback_calls.clone(),
+            })),
+            ..Default::default()
+        };
+        let (chat, _) = builtin
+            .conversation(
+                &settings.builtin_models,
+                &mut parts,
+                &settings.builtin_local,
+                None,
+                Arc::new(moss_voice_server::TimerStore::new()),
+            )
+            .unwrap()
+            .unwrap();
+        let chat_tts = chat.tts.clone();
+        builtin.activate_managed_clone_load(parts.pending_clone_load.take());
+
+        crate::block_on(async {
+            let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Pcm>();
+            let tts_for_task = chat_tts.clone();
+            let synth_task =
+                tokio::spawn(async move { tts_for_task.synthesize_stream("你好世界", tx).await });
+
+            // 加载尚未完成：合成保持等待，且备用音色一次都未被调用
+            tokio::time::sleep(Duration::from_millis(120)).await;
+            assert!(!synth_task.is_finished(), "模型未就绪前合成请求须等待");
+            assert_eq!(fallback_calls.load(Ordering::SeqCst), 0);
+
+            // 放行就绪：立即由克隆模型合成出音频，仍不走备用音色
+            ready_tx.send(()).unwrap();
+            let res = tokio::time::timeout(Duration::from_secs(3), synth_task)
+                .await
+                .expect("就绪后合成不应超时")
+                .unwrap();
+            res.unwrap();
+            let first = rx.recv().await.expect("应收到克隆模型输出的音频块");
+            assert!(!first.samples.is_empty());
+            assert_eq!(
+                fallback_calls.load(Ordering::SeqCst),
+                0,
+                "正常等待克隆模型加载完成时绝不走备用音色"
+            );
+        });
+        mock_srv.join().unwrap();
+        builtin.cancel_and_clear_managed_clone_runtime();
+        builtin.clear_warm_clone();
+
+        // 2) 加载中等待可被用户插话（关闭 chunks_rx）与服务停止（stop）立即打断
+        builtin.set_test_clone_spawner(Some(Arc::new(move |_engine, cancel| {
+            while !cancel.load(Ordering::Acquire) {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            Err("已取消".into())
+        })));
+        builtin.start().unwrap();
+        let loading_rt = builtin
+            .managed_clone_runtime
+            .lock()
+            .unwrap()
+            .clone()
+            .unwrap();
+        let interruptible_tts: Arc<dyn Tts> = Arc::new(LazyManagedCloneTts {
+            runtime: loading_rt,
+        });
+        crate::block_on(async {
+            // 2a) 用户插话关闭接收通道：立即返回 Ok(())，不报错、不触发备用音色
+            let (tx, rx) = tokio::sync::mpsc::unbounded_channel::<Pcm>();
+            let t1 = interruptible_tts.clone();
+            let barge_task =
+                tokio::spawn(async move { t1.synthesize_stream("插话打断", tx).await });
+            tokio::time::sleep(Duration::from_millis(60)).await;
+            assert!(!barge_task.is_finished());
+            drop(rx);
+            let barge_res = tokio::time::timeout(Duration::from_millis(500), barge_task)
+                .await
+                .expect("关闭接收通道后等待必须立即结束")
+                .unwrap();
+            assert!(barge_res.is_ok());
+
+            // 2b) 服务停止：整段 synthesize 等待也立即解除
+            let t2 = interruptible_tts.clone();
+            let stop_task = tokio::spawn(async move { t2.synthesize("停止服务打断").await });
+            tokio::time::sleep(Duration::from_millis(60)).await;
+            assert!(!stop_task.is_finished());
+            builtin.stop();
+            let stop_res = tokio::time::timeout(Duration::from_millis(500), stop_task)
+                .await
+                .expect("停止服务后等待必须立即解除")
+                .unwrap();
+            assert!(stop_res.is_err());
+        });
+        builtin.wait_managed_clone_bg_loads();
+
+        // 3) 加载失败时：等待者收到错误并走现有备用合成路径；status 暴露中文脱敏原因且不含路径与密钥
+        let (fail_go_tx, fail_go_rx) = std::sync::mpsc::channel::<()>();
+        let fail_go_rx = Arc::new(Mutex::new(fail_go_rx));
+        let secret_path = temp.path().join("private_dir").join("weights.pth");
+        builtin.set_test_clone_spawner(Some(Arc::new(move |_engine, _cancel| {
+            let _ = fail_go_rx
+                .lock()
+                .unwrap()
+                .recv_timeout(Duration::from_secs(2));
+            Err(format!(
+                "IndexTTS 加载失败：File \"{}\", Authorization: Bearer sk-supersecret987654321 CUDA out of memory",
+                secret_path.display()
+            ))
+        })));
+        builtin.start().unwrap();
+        let fail_rt = builtin
+            .managed_clone_runtime
+            .lock()
+            .unwrap()
+            .clone()
+            .unwrap();
+        let fail_primary: Arc<dyn Tts> = Arc::new(LazyManagedCloneTts { runtime: fail_rt });
+        let fb_for_fail: Arc<dyn Tts> = Arc::new(CountingFallbackTts {
+            calls: fallback_calls.clone(),
+        });
+        crate::block_on(async {
+            let p = fail_primary.clone();
+            let fb = fb_for_fail.clone();
+            let call_with_fallback = tokio::spawn(async move {
+                match p.synthesize("加载失败自动走兜底").await {
+                    Ok(pcm) => Ok(pcm),
+                    Err(_) => fb.synthesize("加载失败自动走兜底").await,
+                }
+            });
+            tokio::time::sleep(Duration::from_millis(60)).await;
+            assert_eq!(
+                fallback_calls.load(Ordering::SeqCst),
+                0,
+                "失败发生前仍不调用备用音色"
+            );
+            fail_go_tx.send(()).unwrap();
+            let pcm = tokio::time::timeout(Duration::from_secs(2), call_with_fallback)
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap();
+            assert!(!pcm.samples.is_empty());
+            assert_eq!(
+                fallback_calls.load(Ordering::SeqCst),
+                1,
+                "加载失败后按现有失败路径走备用音色"
+            );
+        });
+        let failed_status = builtin.status();
+        assert_eq!(failed_status["local"]["managed_clone_state"], "failed");
+        let err_text = failed_status["local"]["managed_clone_error"]
+            .as_str()
+            .expect("失败状态须给出中文原因");
+        assert!(err_text.contains("IndexTTS 加载失败"), "{err_text}");
+        assert!(
+            !err_text.contains("sk-supersecret")
+                && !err_text.contains("private_dir")
+                && !err_text.contains("weights.pth"),
+            "失败原因不得泄露本机路径或密钥: {err_text}"
+        );
+        let events = failed_status["events"].as_array().cloned().unwrap();
+        assert!(
+            events.iter().any(|ev| {
+                ev["level"] == "error"
+                    && ev["text"]
+                        .as_str()
+                        .is_some_and(|t| t.contains("加载失败") && t.contains("耗时"))
+            }),
+            "加载失败须写入带耗时的诊断事件: {events:?}"
+        );
+
+        builtin.shutdown();
+    }
+
+    #[test]
+    fn preview_results_include_preview_text_and_voice_source_without_paths() {
+        let temp = tempfile::tempdir().unwrap();
+        let host = Arc::new(
+            laser_host::HostApplication::init_with_runtime_dir(Some(temp.path())).unwrap(),
+        );
+        let builtin = init(Some(host)).0.unwrap();
+
+        let (port, srv) = spawn_mock_wav_server(3);
+        let idx_worker = Arc::new(Mutex::new(
+            runtime::IndexWorker::from_child_for_test(
+                spawn_dummy_child(),
+                temp.path().join("preview-src-idx"),
+            )
+            .with_port_for_test(port),
+        ));
+        *builtin.managed_index.lock().unwrap() = Arc::downgrade(&idx_worker);
+        moss_voice::settings::update_voice(&builtin.settings_file(), |s| {
+            s.builtin_local.managed_indextts = true;
+            Ok(())
+        })
+        .unwrap();
+
+        // 1) 未保存参考录音：voice_source 为 "sample"，带 preview_text，不含任何路径
+        let sample_preview = builtin
+            .managed_clone_action(CloneAction::PreviewActive)
+            .unwrap();
+        assert_eq!(sample_preview["preview_text"], SAMPLE_TEXT);
+        assert_eq!(sample_preview["voice_source"], "sample");
+        let serialized = sample_preview.to_string();
+        assert!(
+            !serialized.contains(&temp.path().display().to_string()),
+            "预览返回不得包含本机路径: {serialized}"
+        );
+
+        // 2) 保存用户参考录音后：PreviewActive 与 GPT-SoVITS 预览均返回 voice_source = "reference"
+        let b64 = moss_voice::models::audio_data_url(runtime::SAMPLE_WAV, "audio/wav");
+        let wav = audio_cpp::parse_clone_wav_upload(&b64, "user.wav").unwrap();
+        audio_cpp::store_clone_reference(&builtin.local_clone_root(), &wav, "用户自己的参考原话")
+            .unwrap();
+
+        let ref_preview = builtin
+            .managed_clone_action(CloneAction::PreviewActive)
+            .unwrap();
+        assert_eq!(ref_preview["preview_text"], SAMPLE_TEXT);
+        assert_eq!(ref_preview["voice_source"], "reference");
+        assert!(!ref_preview.to_string().contains("user.wav"));
+
+        let gpt_worker = Arc::new(Mutex::new(
+            gpt::GptSovitsWorker::from_child_for_test(
+                spawn_dummy_child(),
+                temp.path().join("preview-src-gpt"),
+                gpt::GptSovitsVariant::V2ProPlus,
+                gpt::Backend::Cpu,
+            )
+            .with_port_for_test(port),
+        ));
+        builtin
+            .managed_gpt
+            .lock()
+            .unwrap()
+            .push(Arc::downgrade(&gpt_worker));
+        let (gpt_preview, _warm) = builtin
+            .preview_gpt_sovits(
+                gpt::GptSovitsVariant::V2ProPlus,
+                1.0,
+                &AtomicBool::new(false),
+            )
+            .unwrap();
+        assert_eq!(gpt_preview["preview_text"], SAMPLE_TEXT);
+        assert_eq!(gpt_preview["voice_source"], "reference");
+        assert_eq!(gpt_preview["device"], "cpu");
+
+        srv.join().unwrap();
+        idx_worker.lock().unwrap().stop();
+        gpt_worker.lock().unwrap().stop();
+        builtin.shutdown();
     }
 }

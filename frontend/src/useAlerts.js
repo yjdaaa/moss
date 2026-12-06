@@ -17,6 +17,7 @@ import {
   emptyMemory,
   emptyStack,
   expireAlerts,
+  isTargetGroupVisibleInFront,
   isUsableBuiltinStatus,
   nextExpiry,
   pauseFadeTimers,
@@ -123,7 +124,14 @@ export function useAlerts({ voiceEnabled = false, approvalSig = null, jobViews =
     const { memory, events } = detectAlerts(memoryRef.current, snapshot, now);
     memoryRef.current = memory;
     if (events.length > 0) {
-      setStack((previous) => applyEvents(previous, events, now, { visible: !document.hidden }));
+      const stackEvents = events.map((event) =>
+        event?.type === "raise" &&
+        event.alert?.category === "prep-failed" &&
+        isTargetGroupVisibleInFront(event.alert.target)
+          ? { type: "resolve", key: event.alert.key }
+          : event,
+      );
+      setStack((previous) => applyEvents(previous, stackEvents, now, { visible: !document.hidden }));
       for (const item of planNotifications(events, { enabled: readDesktopNotify(), focused: windowInFront() })) {
         const kindBefore = notifierRef.current.kind;
         void notifierRef.current.notify(item).then(() => {
@@ -279,6 +287,10 @@ export function useAlerts({ voiceEnabled = false, approvalSig = null, jobViews =
           process({ cloneEvents: [event] });
         } else if (event.type === "push" && event.kind === "wake") {
           process({ wakePushed: [event.deviceId] });
+          rescheduleLoopRef.current();
+        } else if (event.type === "push" && event.kind === "firmware-offer") {
+          process({ firmwareOffered: [event.deviceId] });
+          rescheduleLoopRef.current();
         } else if (event.type === "push" && event.kind === "firmware-cancel") {
           process({ firmwareCancelled: [event.deliveryId] });
         } else if (event.type === "push" && event.kind === "firmware-uncancel") {

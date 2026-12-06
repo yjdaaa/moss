@@ -281,6 +281,12 @@ impl BuiltinVoice {
                 regression_summary,
             )
         };
+        let (managed_clone_state, managed_clone_elapsed_secs, managed_clone_error) =
+            if view.is_some() {
+                self.managed_clone_status_fields()
+            } else {
+                (None, None, None)
+            };
         let mut root = serde_json::json!({
             "running": view.is_some(),
             "mode": mode,
@@ -340,6 +346,9 @@ impl BuiltinVoice {
                     .map(|variant| (variant.id().to_owned(), Value::Bool(moss_voice::managed_gpt_sovits::is_prepared(self.models.root(), variant))))
                     .collect::<serde_json::Map<_, _>>(),
                 "managed_clone_engine": settings.builtin_local.managed_clone_engine(),
+                "managed_clone_state": managed_clone_state,
+                "managed_clone_elapsed_secs": managed_clone_elapsed_secs,
+                "managed_clone_error": managed_clone_error,
                 "jev_runtime": self.local_jev_runtime_status(&settings, jev_feedback_enabled),
                 "laya_env": laya_env,
                 "laya_setup": self.laya_setup.status(),
@@ -682,6 +691,9 @@ impl BuiltinVoice {
                 "managed_indextts_ready": status["local"]["managed_indextts_ready"],
                 "managed_gpt_sovits_ready": status["local"]["managed_gpt_sovits_ready"],
                 "managed_clone_engine": status["local"]["managed_clone_engine"],
+                "managed_clone_state": status["local"]["managed_clone_state"],
+                "managed_clone_elapsed_secs": status["local"]["managed_clone_elapsed_secs"],
+                "managed_clone_error": status["local"]["managed_clone_error"],
                 "vad_model": settings.builtin_local.vad_model,
                 "kws": settings.builtin_local.kws,
                 "kws_model": settings.builtin_local.kws_model,

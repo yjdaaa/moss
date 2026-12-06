@@ -4,6 +4,20 @@
 
 ## [Unreleased]
 
+### 本机声音克隆：离开语音页回来不用重新试听，启动不再卡在模型加载，试听写明念的是什么（2026-12-06）
+
+- **现象**：准备并试听后切到别的页面再回来，「启用」消失，又要重新准备；下拉总选第一个引擎，启用后仍显示「准备并试听」。每次启动 App 语音服务要等克隆模型加载完才启动，期间设备连不上、停止和改设置都卡住且看不到进度。试听念的固定测试句与“参考原话”不同，又不说明音色来源，像是假的。
+- **根因与修复**：按 n223：`Detect` 返回已试听引擎与当前引擎，页面缓存最近一次试听并在回执仍有效时恢复「启用」，默认选中在用引擎并显示“已启用”；新增延迟加载的受管克隆合成器，服务立即启动、模型后台加载且可取消，合成请求等就绪（不用备用音色），首句超时从就绪起算，状态新增 `managed_clone_state` 与加载耗时，加载结果记入诊断，显卡探测结果缓存约 30 秒；试听结果带 `preview_text` 与 `voice_source`，原话说明按引擎区分，无参考录音时提示正在用内置示例晓晓。
+- **验证**：新增后台加载不阻塞启动、加载中停止取消、加载中合成等待就绪、`Detect` 回报、预览来源字段等宿主测试，`voice-center.browser.mjs` 覆盖离开再回来恢复「启用」、默认选中在用引擎、加载提示、试听来源与按引擎切换的原话说明；与同日醒目提示改动一起跑 `verify.mjs --finish` 通过（含全部浏览器测试与快更）。未在 Windows 实机测冷启动耗时与真实合成。
+- **关联**：宿主 `managed_clone.rs::{LazyManagedCloneTts, ManagedClonePhase}`、`lifecycle.rs`、`conversation.rs`、`status.rs`、moss-voice `managed_clone.rs`、`managed_gpt_sovits.rs`、`ManagedCloneGroup.jsx`、`VoicePage.jsx`、`voiceState/modelSources.js`。
+
+### 优化顶部醒目提示横幅自动退场：消除准备失败叠卡残留与旧雕刻红卡死粘（2026-12-06）
+
+- **现象**：本机声音克隆准备失败、本地模型下载失败、Laya 环境失败与设备推送未确认横幅使用递增键且缺少解除分支，重试成功或点击跳转查看原因后旧黄色横幅仍长期钉在屏幕顶部，连续失败还会叠出多条，甚至人正停留在对应展开卡片看报错时头顶仍重复弹横幅；上一单已取消/失败的雕刻红卡在新一单雕刻正常开刻后也不退场；点击「启用克隆引擎」重启语音服务期间缺宽限信号易误弹“意外停止”。
+- **根因与修复**：按 r94 将 `prep-failed`（`clone` / `models` / `laya`）与 `push-failed` 改为固定槽位键去重（新失败 `reopen: true`），按单模型与单设备推送通道独立记账并在该实体重试、取消清理或完成时自动解除，前台已展开可见目标语音分组时不重复弹 `prep-failed` 横幅，点击「去语音中心 / 去设备页」跳转后自动收起一次性失败通知（`approvals`、`job-abnormal`、`voice-service`、`low-disk` 四类持续安全/待办提示保持不因跳转关闭）；已离开运行列表且明确完结为 `cancelled` / `failed` 的旧雕刻红卡在发起新一单正常雕刻任务或新任务完成时自动解除（`unknown` 状态未知安全红卡严格保留不自动消）；`voiceApi` 补齐本地模型/Laya 命令即刻状态广播、`firmware-offer` 信号与 `managedClone(enable)` 生命周期宽限。默认配置与安全门禁不变。
+- **验证**：`alertsState.test.mjs` 与 `alertSignals.test.mjs` 新增失败槽位去重、跨模型/跨设备独立解除、新雕刻任务清理历史完结红卡同时保留 `unknown` 安全红卡、跳转收起与命令状态广播单测，`alerts.browser.mjs` 补充浏览器端到端回归；`node scripts/verify.mjs --finish` 全量通过（前端单测 616 项、浏览器交互测试 22/22、全工作区 clippy 与 Rust 单测、生产构建及本机 `/Applications/MOSS.app` 快更）。未连接真实激光机与小智硬件实测。
+- **关联**：`frontend/src/{alertsState,alertSignals,useAlerts,voiceApi,main}.js*`、`frontend/tests/{alertsState.test,alertSignals.test,alerts.browser}.mjs`、`docs/developer/frontend-behavior.md`。
+
 ### 修复 Windows 本机声音克隆 IndexTTS 启动死锁、首句超时与启用重复冷加载（2026-12-06）
 
 - **现象**：Windows 上点击「本机声音克隆 → IndexTTS 2.5」的「准备并试听」时，带 `--watch-parent` 与标准输入管道启动的子进程稳定卡死直至超时（对照实验结论，UCRT `fd 0` 锁与 `torch`/`numpy` 初始化互锁是推断的机制，未确证）；可用物理内存偏紧时首句特征提取与算子初始化超过自建客户端默认的 15 秒即被误判连接超时；且试听一返回即销毁唯一直引用杀掉 Python 进程，点击「启用」或普通设置变更重启服务时被迫重头二次冷加载数 GB 权重，每次启动还会重复扫描系统字体与重建 `jieba` 词典。

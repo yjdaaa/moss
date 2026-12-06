@@ -352,6 +352,47 @@ try {
     window.__focused = true;
   });
 
+  // 6c. 已离开列表的历史失败/取消红卡，在发起新一单正常雕刻任务时自动退场；一次性准备失败黄卡点击「去语音中心」跳过去后自动收起
+  state.jobs = [{ job_id: "job-old", workflow_id: "wf-old", state: "running", phase: "streaming", mode: "network", target: "127.0.0.1:2301", lines_sent: 15, total_lines: 100, elapsed_ms: 4_000 }];
+  await page.locator("#job-progress-dock").waitFor({ timeout: 15_000 });
+  await page.waitForTimeout(1_500);
+  state.jobs = [];
+  state.workflowStatus["wf-old"] = "failed";
+  await abnormal.waitFor({ timeout: 15_000 });
+  assert.match(await abnormal.innerText(), /雕刻异常停止/);
+  state.jobs = [{ job_id: "job-next", workflow_id: "wf-next", state: "running", phase: "streaming", mode: "network", target: "127.0.0.1:2301", lines_sent: 5, total_lines: 100, elapsed_ms: 1_000 }];
+  await abnormal.waitFor({ state: "detached", timeout: 10_000 });
+  state.workflowStatus["wf-next"] = "completed";
+  state.jobs = [];
+  await doneAlert.waitFor({ timeout: 15_000 });
+  await doneAlert.locator("button.alert-close").click();
+  await doneAlert.waitFor({ state: "detached", timeout: 5_000 });
+
+  await page.evaluate(() => {
+    window.dispatchEvent(
+      new CustomEvent("moss:voice-builtin-status", {
+        detail: {
+          command: "voice_builtin_status",
+          status: { running: true, devices: [], local: { models: [{ id: "m-dl", label: "测试模型", installed: false, progress: { state: "downloading" } }] } },
+        },
+      }),
+    );
+    window.dispatchEvent(
+      new CustomEvent("moss:voice-builtin-status", {
+        detail: {
+          command: "voice_builtin_status",
+          status: { running: true, devices: [], local: { models: [{ id: "m-dl", label: "测试模型", installed: false, progress: { state: "failed" } }] } },
+        },
+      }),
+    );
+  });
+  const prepFailedAlert = page.locator("#alert-stack .alert-card[data-category='prep-failed']");
+  await prepFailedAlert.waitFor({ timeout: 5_000 });
+  await prepFailedAlert.locator("button.alert-action").filter({ hasText: "去语音中心" }).click();
+  await prepFailedAlert.waitFor({ state: "detached", timeout: 5_000 });
+  await page.locator(".ob-nav-item", { hasText: "雕刻工作台" }).click();
+  assert.deepEqual(writes(), [], "点击去语音中心收起失败通知后同样零写请求");
+
   // 7. 「桌面通知」开关：默认开启，关掉后记在本机，刷新仍是关闭，且不再请求系统通知
   assert.equal(await page.evaluate(() => localStorage.getItem("moss_desktop_notify")), null, "没动过开关时不写存储");
   await page.locator(".ob-nav-item", { hasText: "偏好设置" }).click();
