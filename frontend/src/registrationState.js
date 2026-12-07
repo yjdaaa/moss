@@ -412,7 +412,7 @@ export function resolveHeadJogGuard({
     return {
       disabled: true,
       code: "unconfigured",
-      reason: "尚未配置设备地址，请先点「修改连接」填写控制器 IP 或串口并完成握手探测",
+      reason: "尚未配置设备地址，请先点「修改连接」填写控制器 IP 或串口并点击「连接设备」",
       shortSummary: "尚未配置连接",
       stopTarget: null,
       targetLabel: "",
@@ -424,8 +424,8 @@ export function resolveHeadJogGuard({
     return {
       disabled: true,
       code: "unprobed",
-      reason: "设备尚未握手探测，请先在「修改连接」点击「握手探测」确认在线",
-      shortSummary: "需先握手探测",
+      reason: "设备尚未连接，请先在通信链路卡点击「连接」或在「修改连接」点击「连接设备」",
+      shortSummary: "需先连接设备",
       stopTarget,
       targetLabel,
       homingDisabled,
@@ -439,7 +439,7 @@ export function resolveHeadJogGuard({
     return {
       disabled: true,
       code: "disconnected",
-      reason: `设备未连接${detail}，请先检查连接并重新握手探测`,
+      reason: `设备未连接${detail}，请检查连接后重新点击「连接」`,
       shortSummary: "设备未连接",
       stopTarget,
       targetLabel,

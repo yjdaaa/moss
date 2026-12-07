@@ -1,5 +1,15 @@
 use super::super::*;
 
+pub(crate) fn is_authenticated_workbench_caller(ctx: &laser_contracts::CallerContext) -> bool {
+    matches!(
+        ctx,
+        laser_contracts::CallerContext::Desktop | laser_contracts::CallerContext::Loopback
+    ) || matches!(
+        ctx,
+        laser_contracts::CallerContext::Lan { pairing_id } if !pairing_id.is_empty()
+    )
+}
+
 impl ApiService {
     pub(super) fn route_device(
         &self,
@@ -19,6 +29,8 @@ impl ApiService {
             }
             "/api/safe-action" => Some(self.handle_safe_action_route(body, ctx)),
             "/api/connection/check" => Some(self.handle_connection_check(body, ctx)),
+            "/api/connection/disconnect" => Some(self.handle_connection_disconnect(body, ctx)),
+            "/api/connection/presence" => Some(self.handle_connection_presence(body, ctx)),
             "/api/device/framing" => Some(self.handle_device_framing(body, ctx, short_job_watch)),
             _ => None,
         }
@@ -198,12 +210,7 @@ impl ApiService {
             Ok(value) => value,
             Err(error) => return http_json(400, failure(error, None)),
         };
-        let is_workbench = matches!(
-            ctx,
-            laser_contracts::CallerContext::Desktop
-                | laser_contracts::CallerContext::Loopback
-                | laser_contracts::CallerContext::Lan { .. }
-        );
+        let is_workbench = is_authenticated_workbench_caller(ctx);
         // 工作台显式切换连接目标发起探测时，先清掉旧目标的连通态，防止未连通新目标沿用旧标记
         if is_workbench && let Some(req_target) = self.explicit_target_key_for_request(&object) {
             self.clear_laser_connected_if_different_target(&req_target);
@@ -242,8 +249,7 @@ impl ApiService {
         if is_workbench {
             match verdict {
                 crate::connection::ConnectionProbeVerdict::Connected(spec) => {
-                    let key = crate::machine_profiles::connection_target_key(&spec);
-                    self.set_laser_connected_target(key);
+                    self.set_laser_connected_spec(&spec);
                     self.remember_verified_connection_with_capabilities(
                         &spec,
                         result.get("machine_limits"),
@@ -261,6 +267,102 @@ impl ApiService {
             }
         }
         http_json(200, success(result))
+    }
+
+    fn handle_connection_disconnect(
+        &self,
+        body: &[u8],
+        ctx: &laser_contracts::CallerContext,
+    ) -> Vec<u8> {
+        if !is_authenticated_workbench_caller(ctx) {
+            return http_json(
+                403,
+                failure(
+                    "仅允许在工作台手动断开设备连接",
+                    Some(serde_json::json!({"error_code": "connection_control_not_allowed"})),
+                ),
+            );
+        }
+        if !body.iter().all(u8::is_ascii_whitespace)
+            && let Err(error) = parse_json_object(body, 16 * 1024)
+        {
+            return http_json(400, failure(error, None));
+        }
+        let snapshot = self.connected_target_snapshot();
+        let busy_workflow = match snapshot.as_ref().and_then(|s| s.spec.as_ref()) {
+            Some(spec) => self.target_inflight_workflow(&spec.canonical_target_key()),
+            None => self
+                .active_jobs
+                .lock()
+                .ok()
+                .and_then(|jobs| jobs.values().next().map(|j| j.workflow_id.clone()))
+                .or_else(|| {
+                    self.uncertain_jobs
+                        .lock()
+                        .ok()
+                        .and_then(|jobs| jobs.values().next().map(|j| j.workflow_id.clone()))
+                })
+                .or_else(|| {
+                    self.launching_workflows
+                        .lock()
+                        .ok()
+                        .and_then(|state| state.active.keys().next().cloned())
+                }),
+        };
+        if let Some(wf_id) = busy_workflow {
+            return http_json(
+                409,
+                failure(
+                    format!(
+                        "设备存在进行中或待确认停止的任务 {wf_id}，请先等待完成或确认停机后再断开连接"
+                    ),
+                    Some(serde_json::json!({"error_code": "device_busy", "workflow_id": wf_id})),
+                ),
+            );
+        }
+        let prev_key = snapshot.map(|s| s.target_key);
+        let was_connected = self.is_laser_connected();
+        self.set_laser_connected(false);
+        if was_connected {
+            self.emit_event(LaserEvent {
+                level: LaserEventLevel::Info,
+                text: match prev_key.as_deref() {
+                    Some(key) => format!("已断开激光雕刻机连接（{key}）"),
+                    None => "已断开激光雕刻机连接".to_owned(),
+                },
+                hint: None,
+                detail: None,
+            });
+        }
+        http_json(
+            200,
+            success(serde_json::json!({
+                "connected": false,
+                "disconnected_target_key": prev_key,
+            })),
+        )
+    }
+
+    fn handle_connection_presence(
+        &self,
+        body: &[u8],
+        ctx: &laser_contracts::CallerContext,
+    ) -> Vec<u8> {
+        if !is_authenticated_workbench_caller(ctx) {
+            return http_json(
+                403,
+                failure(
+                    "仅允许工作台查询设备在线状态",
+                    Some(serde_json::json!({"error_code": "connection_control_not_allowed"})),
+                ),
+            );
+        }
+        if !body.iter().all(u8::is_ascii_whitespace)
+            && let Err(error) = parse_json_object(body, 16 * 1024)
+        {
+            return http_json(400, failure(error, None));
+        }
+        http_json(200, success(self.check_connected_target_presence()))
     }
 
     fn handle_device_framing(

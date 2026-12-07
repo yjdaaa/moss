@@ -18,7 +18,7 @@ test("局域网扫描：只找到 1 台才自动填入，多台让用户选，�
   assert.equal(one.fill, fluidnc);
   assert.deepEqual(one.choices, []);
   assert.equal(one.log.level, "ok");
-  assert.match(one.log.text, /找到 1 台.*已填入.*握手探测/);
+  assert.match(one.log.text, /找到 1 台.*已填入.*连接设备/);
 
   const many = discoveryOutcome({ controllers: [fluidnc, grbl], busy: [{ ip: "192.0.2.40", telnet_port: 23, workflow_id: "wf-1" }] });
   assert.equal(many.fill, null, "多台时不替用户选第一个");

@@ -108,6 +108,14 @@ try {
         body: JSON.stringify({ success: true, result: { network_connected: true, serial_connected: true, summary: "Idle ($32=1)" } }),
       });
     }
+    if (target.pathname === "/api/connection/disconnect") {
+      apiCalls.connectionDisconnect = (apiCalls.connectionDisconnect || 0) + 1;
+      return route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({ success: true, result: { connected: false } }),
+      });
+    }
     if (target.pathname === "/api/ui/serial-ports") {
       return route.fulfill({
         status: 200,
@@ -626,12 +634,13 @@ try {
   await page.locator("#draw-dock-send-btn").click();
   const connModal = page.locator("#device-connection-modal");
   await connModal.waitFor({ timeout: 5_000 });
-  await connModal.locator("#conn-mode-select").selectOption("serial");
-  await connModal.locator("#conn-mode-select").selectOption("network");
+  assert.match(await connModal.locator("#conn-channel-serial").innerText(), /优先推荐/, "USB 串口通道卡排第一并标明优先推荐");
+  await connModal.locator("#conn-channel-serial").click();
+  await connModal.locator("#conn-channel-network").click();
   await connModal.locator("#conn-network-host").fill("192.0.2.88");
   await connModal.locator("#conn-telnet-port").fill("2323");
   await page.waitForTimeout(200);
-  assert.equal(apiCalls.connectionCheck, 0, "打开面板、切换连接方式或填写 IP 不得自动发起握手探测");
+  assert.equal(apiCalls.connectionCheck, 0, "打开面板、切换连接方式或填写 IP 不得自动发起连接探测");
   assert.equal(apiCalls.discover, 0, "打开面板或编辑输入不得自动发起局域网扫描");
 
   await page.keyboard.press("Escape");
@@ -665,8 +674,9 @@ try {
   await page.waitForTimeout(700);
   assert.equal(apiCalls.connectionCheck, 0, "外页改完连接切回工作台也不得自动发起握手探测");
   assert.match(await page.locator("#wb-link-summary").innerText(), /192\.0\.2\.88:2323/, "工作台紧凑连接摘要应立即同步");
+  assert.equal(await page.locator("#wb-quick-connect").isVisible(), true, "工作台通信链路卡在填好地址且未连接时直接提供一键「连接」按钮");
 
-  // 第 7 条：点击「握手探测」成功后，弹窗提示包含“语音和 AI 发送时没指定串口或 IP 就用这个连接”，且日志写入工作台底部终端
+  // 第 7 条：点击「连接设备」成功后，弹窗显示已连接与断开按钮、提示包含“语音和 AI 发送时没指定串口或 IP 就用这个连接”，且日志写入工作台底部终端
   const hwPill = page.locator("#nav-hardware-status");
   await hwPill.focus();
   await hwPill.click();
@@ -674,9 +684,12 @@ try {
   await connModal.locator("#conn-probe-btn").click();
   await connModal.locator("#conn-probe-status").filter({ hasText: "语音和 AI 发送时没指定串口或 IP 就用这个连接" }).waitFor({ timeout: 5_000 });
   assert.equal(apiCalls.connectionCheck, 1);
+  assert.equal(await connModal.locator("#conn-disconnect-btn").isVisible(), true, "连接成功后面板应显示断开连接按钮");
+  assert.match(await connModal.locator("#conn-channel-network").innerText(), /已连接/, "当前连上的通道卡显式标记已连接");
   await page.keyboard.press("Escape");
   await connModal.waitFor({ state: "detached", timeout: 5_000 });
   assert.equal(await page.evaluate(() => document.activeElement?.id || ""), "nav-hardware-status");
+  assert.equal(await page.locator("#wb-quick-disconnect").isVisible(), true, "连接成功后工作台通信链路卡显示快捷「断开」按钮");
   assert.match(await page.locator(".bottom-drawer").innerText(), /语音和 AI 发送时没指定串口或 IP 就用这个连接/, "连接弹窗握手日志须同步写入工作台终端");
 
   // ========== 4. 材料实验室：不覆盖已存非空串口 + 统一连接摘要弹窗 + 标定向导 6/6 回看收起不封死新材料 ==========
@@ -794,7 +807,7 @@ try {
   });
   apiCalls.connectionCheck = 0;
   await page.goto(new URL("index.html", local).href, { waitUntil: "domcontentloaded" });
-  await page.locator("#nav-hardware-status").filter({ hasText: "硬件 · 握手通过" }).waitFor({ timeout: 5_000 });
+  await page.locator("#nav-hardware-status").filter({ hasText: "硬件 · 已连接" }).waitFor({ timeout: 5_000 });
   assert.equal(apiCalls.connectionCheck, 1, "已有已保存目标时，应用启动 600ms 后自动静默握手且只握手一次");
   await page.locator("nav.ob-nav button", { hasText: "创作画板" }).click();
   await page.locator("#draw-board-action-bar").waitFor({ timeout: 10_000 });

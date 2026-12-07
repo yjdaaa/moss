@@ -13,13 +13,6 @@
           "laser_mode_ok": false,
           "summary": "参数无效: 请填写设备 host/IP",
           "target": ""
-        },
-        {
-          "mode": "serial",
-          "connected": false,
-          "laser_mode_ok": false,
-          "summary": "未尝试: 未选择串口且未发现任何系统串口，请插入 USB 线并点击刷新",
-          "target": ""
         }
       ],
       "connected": false,

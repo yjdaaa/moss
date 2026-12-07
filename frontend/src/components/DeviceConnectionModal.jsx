@@ -1,12 +1,15 @@
 import React, { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { AlertTriangle, CheckCircle2, RefreshCw, Wifi, X, Zap } from "lucide-react";
+import { AlertTriangle, CheckCircle2, Link2, RefreshCw, Unlink, Usb, Wifi, X, Zap } from "lucide-react";
 import { DEFAULT_READ_TIMEOUT_MS, getJson, postJson } from "../api/client.js";
 import { showPrompt } from "../appDialog.js";
 import { controllerLabel, discoveryOutcome } from "../controllerDiscovery.js";
 import {
   MACHINE_FEATURES_EVENT,
   SERIAL_BAUDRATES,
+  connectionTargetKey,
+  disconnectControllerConnection,
+  dualChannelCardsView,
   isHostSerialAvailable,
   probeControllerConnection,
   readMachineFeaturesStore,
@@ -38,6 +41,7 @@ function DeviceConnectionModalBody({
   connectionStatus,
   setConnectionStatus,
   onLog = null,
+  hasActiveJob = false,
 }) {
   const {
     connectionMode,
@@ -57,6 +61,7 @@ function DeviceConnectionModalBody({
   const [discovering, setDiscovering] = useState(false);
   const [discoveredChoices, setDiscoveredChoices] = useState([]);
   const [probing, setProbing] = useState(false);
+  const [disconnecting, setDisconnecting] = useState(false);
   const [notice, setNotice] = useState(null);
   const [telnetPortText, setTelnetPortText] = useState(() => String(telnetPort || 23));
 
@@ -84,16 +89,17 @@ function DeviceConnectionModalBody({
 
   const backdropRef = useRef(null);
   const dialogRef = useRef(null);
-  const modeSelectRef = useRef(null);
+  const serialChannelBtnRef = useRef(null);
   const hostInputRef = useRef(null);
   const backdropPressRef = useRef(false);
   const mountedRef = useRef(true);
-  const modalBusy = discovering || probing;
+  const modalBusy = discovering || probing || disconnecting;
+  const editLocked = modalBusy || Boolean(hasActiveJob);
 
   useModalFocusTrap({
     backdropRef,
     dialogRef,
-    initialFocusRef: connectionMode === "network" ? hostInputRef : modeSelectRef,
+    initialFocusRef: effectiveMode === "network" ? hostInputRef : serialChannelBtnRef,
   });
 
   useEffect(() => {
@@ -182,29 +188,29 @@ function DeviceConnectionModalBody({
   };
 
   const handleProbe = async () => {
-    if (probing || discovering) return;
-    if (connectionMode === "serial" && !String(serialPort || "").trim()) {
-      setNotice({ tone: "warn", text: "请先选择或输入串口号后再握手探测" });
+    if (modalBusy) return;
+    if (effectiveMode === "serial" && !String(serialPort || "").trim()) {
+      setNotice({ tone: "warn", text: "请先选择或输入串口号后再连接设备" });
       return;
     }
-    if (connectionMode === "network" && !String(networkHost || "").trim()) {
-      setNotice({ tone: "warn", text: "请先填写控制器 IP 地址后再握手探测" });
+    if (effectiveMode === "network" && !String(networkHost || "").trim()) {
+      setNotice({ tone: "warn", text: "请先填写控制器 IP 地址后再连接设备" });
       return;
     }
     const epoch = ++probeEpochRef.current;
     setProbing(true);
-    const modeName = connectionMode === "serial" ? "串口" : "网络";
-    setNotice({ tone: "info", text: `正在探测${modeName}控制器连接…` });
-    onLog?.("DEVICE", `正在探测${modeName}控制器连接…`, "info");
+    const modeName = effectiveMode === "serial" ? " USB 串口" : " Wi-Fi 网络";
+    setNotice({ tone: "info", text: `正在通过${modeName}连接激光雕刻机…` });
+    onLog?.("DEVICE", `正在通过${modeName}连接激光雕刻机…`, "info");
     const effectiveTelnetPort = Number(telnetPortText) >= 1 && Number(telnetPortText) <= 65535
       ? Math.round(Number(telnetPortText))
       : (Number(telnetPort) || 23);
-    if (connectionMode === "network" && effectiveTelnetPort !== telnetPort) {
+    if (effectiveMode === "network" && effectiveTelnetPort !== telnetPort) {
       setTelnetPort(effectiveTelnetPort);
     }
     try {
       const probeForm = {
-        connection_mode: connectionMode,
+        connection_mode: effectiveMode,
         port: serialPort,
         baudrate,
         network_host: networkHost.trim(),
@@ -225,6 +231,25 @@ function DeviceConnectionModalBody({
       onLog?.("DEVICE", outcome.text, outcome.logLevel);
     } finally {
       if (mountedRef.current) setProbing(false);
+    }
+  };
+
+  const handleDisconnect = async () => {
+    if (modalBusy || hasActiveJob) return;
+    setDisconnecting(true);
+    try {
+      const res = await disconnectControllerConnection(postJson);
+      if (!mountedRef.current) return;
+      if (!res.ok) {
+        setNotice({ tone: res.busy ? "warn" : "bad", text: res.message });
+        onLog?.("DEVICE", res.message, res.busy ? "warn" : "error");
+        return;
+      }
+      setConnectionStatus?.(res.status);
+      setNotice({ tone: "info", text: res.text });
+      onLog?.("DEVICE", res.text, "info");
+    } finally {
+      if (mountedRef.current) setDisconnecting(false);
     }
   };
 
@@ -249,16 +274,30 @@ function DeviceConnectionModalBody({
     resolveMachineFeaturesForTarget(featuresStore, currentModalTarget),
   );
 
+  const currentTargetKey = connectionTargetKey(currentModalTarget);
+  const isCurrentTargetConnected = Boolean(
+    connectionStatus?.connected
+    && (!connectionStatus.targetKey || connectionStatus.targetKey === currentTargetKey),
+  );
+  const channelCards = dualChannelCardsView(currentModalTarget, connectionStatus, {
+    serialAvailable,
+  });
+
   const statusBanner = notice
     ? notice
-    : connectionStatus?.checkedAt
+    : hasActiveJob
       ? {
-          tone: connectionStatus.connected ? "ok" : "bad",
-          text: connectionStatus.connected
-            ? `上次探测通过：${connectionStatus.summary || "控制器已连接"}`
-            : `上次探测未连通：${connectionStatus.summary || "未连接"}`,
+          tone: "warn",
+          text: "当前有进行中或待确认停机的任务，完工或确认停机前不能切换或断开通信链路。",
         }
-      : null;
+      : connectionStatus?.checkedAt
+        ? {
+            tone: connectionStatus.connected ? "ok" : "bad",
+            text: connectionStatus.connected
+              ? `当前已连接：${connectionStatus.summary || "控制器在线"}`
+              : `当前未连接：${connectionStatus.summary || "连接失败"}`,
+          }
+        : null;
 
   const content = (
     <div
@@ -305,25 +344,54 @@ function DeviceConnectionModalBody({
 
         <div className="mat-modal-body device-conn-body">
           <p className="device-conn-lead">
-            雕刻工作台、创作画板、材料实验室与 AI 预览共用这份连接设置；修改即时保存，不自动探测。
+            {serialAvailable
+              ? "两套连接参数独立保存，同一时刻只激活一条链路；USB 串口与 Wi-Fi 都能用时优先用 USB 串口（不断流、急停更稳）。"
+              : "雕刻工作台、创作画板、材料实验室与 AI 预览共用这份连接设置；修改即时保存，点击「连接设备」后生效。"}
           </p>
 
-          <div className="mat-field">
-            <label htmlFor="conn-mode-select">连接方式</label>
-            <select
-              ref={modeSelectRef}
-              id="conn-mode-select"
-              value={effectiveMode}
-              disabled={modalBusy || !serialAvailable}
-              onChange={(e) => {
-                setConnectionMode(e.target.value);
-                setNotice(null);
-              }}
-              className="select-input wb-field"
-            >
-              <option value="network">网络 (Telnet / TCP)</option>
-              {serialAvailable && <option value="serial">串口 (USB / Serial)</option>}
-            </select>
+          <div
+            className={`device-conn-channels${channelCards.length > 1 ? " is-dual" : ""}`}
+            role="radiogroup"
+            aria-label="选择通信链路"
+          >
+            {channelCards.map((card) => {
+              const Icon = card.mode === "serial" ? Usb : Wifi;
+              return (
+                <button
+                  key={card.mode}
+                  ref={card.mode === "serial" ? serialChannelBtnRef : undefined}
+                  type="button"
+                  id={`conn-channel-${card.mode}`}
+                  role="radio"
+                  aria-checked={card.selected}
+                  disabled={editLocked}
+                  className={`device-conn-channel-card${card.selected ? " is-selected" : ""}${card.connected ? " is-connected" : ""}`}
+                  onClick={() => {
+                    if (effectiveMode !== card.mode) {
+                      setConnectionMode(card.mode);
+                      setNotice(null);
+                    }
+                  }}
+                >
+                  <div className="device-conn-channel-head">
+                    <span className="device-conn-channel-title">
+                      <Icon size={14} aria-hidden="true" />
+                      <span>{card.title}</span>
+                    </span>
+                    {card.connected ? (
+                      <span className="device-conn-channel-pill is-ok">已连接</span>
+                    ) : (
+                      <span className={`device-conn-channel-pill${card.mode === "serial" ? " is-rec" : ""}`}>
+                        {card.badge}
+                      </span>
+                    )}
+                  </div>
+                  <div className={`device-conn-channel-target mono${card.targetReady ? "" : " is-empty"}`}>
+                    {card.targetText}
+                  </div>
+                </button>
+              );
+            })}
           </div>
 
           {effectiveMode === "serial" ? (
@@ -334,7 +402,7 @@ function DeviceConnectionModalBody({
                   <select
                     id="conn-serial-port"
                     value={serialPort}
-                    disabled={modalBusy}
+                    disabled={editLocked}
                     onChange={async (e) => {
                       const selectEl = e.target;
                       const chosen = selectEl.value;
@@ -378,7 +446,7 @@ function DeviceConnectionModalBody({
                     id="conn-refresh-ports"
                     className="btn btn-ghost"
                     onClick={refreshSerialPorts}
-                    disabled={portsBusy || modalBusy}
+                    disabled={portsBusy || editLocked}
                     title="扫描系统可用串口"
                   >
                     <RefreshCw size={13} className={portsBusy ? "spin" : undefined} />
@@ -392,7 +460,7 @@ function DeviceConnectionModalBody({
                 <select
                   id="conn-baudrate"
                   value={baudrate}
-                  disabled={modalBusy}
+                  disabled={editLocked}
                   onChange={(e) => {
                     setBaudrate(Number(e.target.value));
                     setNotice(null);
@@ -408,7 +476,7 @@ function DeviceConnectionModalBody({
               </div>
 
               <p className="wb-hint" id="wb-serial-probe-hint">
-                点“握手探测”会打开所选串口确认是不是雕刻机；部分 ESP32 / Arduino 板子打开串口时会自动重启，加工中不要探测别的串口。
+                点击“连接设备”会打开所选串口确认是不是雕刻机；部分 ESP32 / Arduino 板子打开串口时会自动重启，加工中不要连接别的串口。
               </p>
             </>
           ) : (
@@ -422,14 +490,14 @@ function DeviceConnectionModalBody({
                     type="text"
                     placeholder="例 192.168.1.10"
                     value={networkHost}
-                    disabled={modalBusy}
+                    disabled={editLocked}
                     onChange={(e) => {
                       setNetworkHost(e.target.value);
                       setNotice(null);
                     }}
                     onKeyDown={(e) => {
                       if (e.isComposing || e.keyCode === 229) return;
-                      if (e.key === "Enter" && !modalBusy) {
+                      if (e.key === "Enter" && !editLocked) {
                         e.preventDefault();
                         void handleProbe();
                       }
@@ -447,7 +515,7 @@ function DeviceConnectionModalBody({
                     min={1}
                     max={65535}
                     value={telnetPortText}
-                    disabled={modalBusy}
+                    disabled={editLocked}
                     onChange={(e) => {
                       const raw = e.target.value;
                       setTelnetPortText(raw);
@@ -459,7 +527,7 @@ function DeviceConnectionModalBody({
                     }}
                     onKeyDown={(e) => {
                       if (e.isComposing || e.keyCode === 229) return;
-                      if (e.key === "Enter" && !modalBusy) {
+                      if (e.key === "Enter" && !editLocked) {
                         e.preventDefault();
                         void handleProbe();
                       }
@@ -481,7 +549,7 @@ function DeviceConnectionModalBody({
                   <select
                     className="select-input"
                     id="wb-discovered-controllers"
-                    disabled={modalBusy}
+                    disabled={editLocked}
                     value={
                       discoveredChoices.find((c) => c.ip === networkHost && c.telnet_port === telnetPort)
                         ? `${networkHost}:${telnetPort}`
@@ -507,18 +575,31 @@ function DeviceConnectionModalBody({
             </>
           )}
 
-          <div className={`wb-link-actions${effectiveMode === "network" ? " is-dual" : ""}`}>
+          <div className="wb-link-actions device-conn-actions-row">
             {effectiveMode === "network" ? (
               <button
                 type="button"
                 id="conn-discover-btn"
                 className="btn btn-ghost"
                 onClick={handleDiscover}
-                disabled={modalBusy}
+                disabled={editLocked}
                 title="查找局域网里的设备（mDNS + 本网段 23 端口），逐台发送只读状态查询，只列出按 GRBL / FluidNC 回应的雕刻机"
               >
                 <RefreshCw size={13} className={`wb-icon${discovering ? " spin" : ""}`} />
                 <span>{discovering ? "扫描中…" : "扫描局域网"}</span>
+              </button>
+            ) : null}
+            {connectionStatus?.connected ? (
+              <button
+                type="button"
+                id="conn-disconnect-btn"
+                className="btn btn-ghost"
+                onClick={handleDisconnect}
+                disabled={editLocked}
+                title="断开当前激光机连接"
+              >
+                <Unlink size={13} className="wb-icon" />
+                <span>{disconnecting ? "断开中…" : "断开连接"}</span>
               </button>
             ) : null}
             <button
@@ -526,10 +607,16 @@ function DeviceConnectionModalBody({
               id="conn-probe-btn"
               className="btn btn-hud-primary wb-btn"
               onClick={handleProbe}
-              disabled={modalBusy}
+              disabled={editLocked}
             >
-              <Wifi size={14} className="wb-icon" />
-              <span>{probing ? "探测中…" : "握手探测"}</span>
+              <Link2 size={14} className="wb-icon" />
+              <span>
+                {probing
+                  ? "连接中…"
+                  : isCurrentTargetConnected
+                    ? "重新检测"
+                    : "连接设备"}
+              </span>
             </button>
           </div>
 

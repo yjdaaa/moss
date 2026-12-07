@@ -689,6 +689,9 @@ impl ApiService {
             {
                 return Some(job.workflow_id.clone());
             }
+            if let Some(wf_id) = launching_workflow_for_target(&self.launching_workflows, target) {
+                return Some(wf_id);
+            }
             if crate::jobs::short_io_contains(&self.short_io_targets, target) {
                 return Some("probing".to_owned());
             }
@@ -726,6 +729,7 @@ impl ApiService {
                 open_locks: self.target_open_locks.clone(),
                 active_jobs: self.active_jobs.clone(),
                 uncertain_jobs: self.uncertain_jobs.clone(),
+                launching_workflows: self.launching_workflows.clone(),
                 short_io_targets: self.short_io_targets.clone(),
             };
             let shutdown_flag = self.shutdown_requested.clone();
@@ -834,6 +838,7 @@ impl ApiService {
                 open_locks: self.target_open_locks.clone(),
                 active_jobs: self.active_jobs.clone(),
                 uncertain_jobs: self.uncertain_jobs.clone(),
+                launching_workflows: self.launching_workflows.clone(),
                 short_io_targets: self.short_io_targets.clone(),
             };
             match probe_discovery_candidate(&busy, &candidate, reply_timeout) {
@@ -999,8 +1004,8 @@ impl ApiService {
         }
     }
 
-    /// 握手探测：只发 `$$` 读取固件设置（不移动轴、不出光）。先探首选模式，
-    /// 失败且另一模式参数可用时回退探测，输出与前端契约一致的 attempts/summary 结构与连通判定。
+    /// 握手探测：只发 `$$` 读取固件设置（不移动轴、不出光）。默认仅探测指定的单一连接方式（绝不静默跨通道打开串口防 DTR 复位或串台）；
+    /// 仅当显式传入 `auto_fallback=true` / `allow_fallback=true` 时才在失败后回退尝试另一通道。
     pub(crate) fn probe_connections(
         &self,
         object: &serde_json::Map<String, serde_json::Value>,
@@ -1056,7 +1061,7 @@ impl ApiService {
             object
                 .get("auto_fallback")
                 .or_else(|| object.get("allow_fallback")),
-            true,
+            false,
         );
         let modes: &[&str] = if allow_fallback {
             &[preferred, other]
@@ -1126,6 +1131,10 @@ impl ApiService {
                     });
                     if let Some(wf_id) = uncertain_wf {
                         ProbeOpenOutcome::Uncertain(wf_id)
+                    } else if let Some(wf_id) =
+                        launching_workflow_for_target(&self.launching_workflows, &target)
+                    {
+                        ProbeOpenOutcome::Active(wf_id)
                     } else if crate::jobs::short_io_contains(&self.short_io_targets, &target) {
                         ProbeOpenOutcome::Busy
                     } else {
@@ -1390,6 +1399,211 @@ impl ApiService {
         };
         (result, verdict)
     }
+
+    /// 检查指定规范目标是否存在运行中任务、待确认停机任务或正在启动的任务预约（存在时禁止主动断开或抢开连接）。
+    pub(crate) fn target_inflight_workflow(&self, canonical_target: &str) -> Option<String> {
+        if let Ok(jobs) = self.active_jobs.lock()
+            && let Some(job) = jobs
+                .values()
+                .find(|j| laser_device::targets_match_canonical(&j.target, canonical_target))
+        {
+            return Some(job.workflow_id.clone());
+        }
+        if let Ok(uncertain) = self.uncertain_jobs.lock()
+            && let Some(job) = uncertain
+                .values()
+                .find(|j| laser_device::targets_match_canonical(&j.target, canonical_target))
+        {
+            return Some(job.workflow_id.clone());
+        }
+        launching_workflow_for_target(&self.launching_workflows, canonical_target)
+    }
+
+    fn current_connected_presence_json(&self) -> serde_json::Value {
+        match self.connected_target_snapshot() {
+            Some(cur) => serde_json::json!({
+                "connected": true,
+                "lost": false,
+                "busy": false,
+                "target_key": cur.target_key,
+            }),
+            None => serde_json::json!({
+                "connected": false,
+                "lost": false,
+                "busy": false,
+            }),
+        }
+    }
+
+    /// 空闲期轻量连接在位巡检：
+    /// - 串口模式：仅比对系统串口枚举列表（零端口打开、绝不触发 ESP32 DTR 硬件重启）；
+    /// - 网络模式：仅在 `try_lock` 拿到打开锁且无活动/待确认/短连接占用时，用短超时做只读 `?` + `$I` 确认在线。
+    pub(crate) fn check_connected_target_presence(&self) -> serde_json::Value {
+        if self.is_shutdown_requested() {
+            return serde_json::json!({
+                "connected": false,
+                "lost": false,
+                "busy": false,
+            });
+        }
+        let Some(state) = self.connected_target_snapshot() else {
+            return serde_json::json!({
+                "connected": false,
+                "lost": false,
+                "busy": false,
+            });
+        };
+        let target_key = state.target_key.clone();
+        let Some(spec) = state.spec.as_ref() else {
+            return serde_json::json!({
+                "connected": true,
+                "lost": false,
+                "busy": false,
+                "target_key": target_key,
+            });
+        };
+        let canonical = spec.canonical_target_key();
+        if self.target_inflight_workflow(&canonical).is_some()
+            || crate::jobs::short_io_contains(&self.short_io_targets, &canonical)
+        {
+            return serde_json::json!({
+                "connected": true,
+                "lost": false,
+                "busy": true,
+                "target_key": target_key,
+            });
+        }
+
+        match spec {
+            laser_device::ConnectionSpec::Serial { port, .. } => {
+                if !state.serial_enumerated_at_connect {
+                    return serde_json::json!({
+                        "connected": true,
+                        "lost": false,
+                        "busy": false,
+                        "target_key": target_key,
+                    });
+                }
+                let expected = laser_device::normalize_serial_port(port);
+                let still_present = (self.serial_port_lister)()
+                    .into_iter()
+                    .any(|p| laser_device::normalize_serial_port(&p) == expected);
+                if still_present {
+                    return serde_json::json!({
+                        "connected": true,
+                        "lost": false,
+                        "busy": false,
+                        "target_key": target_key,
+                    });
+                }
+                let summary = format!("USB 串口 {port} 已拔出或设备已断电");
+                if !self.clear_laser_connected_if_same_target(&target_key) {
+                    return self.current_connected_presence_json();
+                }
+                self.emit_event(LaserEvent {
+                    level: LaserEventLevel::Warn,
+                    text: format!("激光雕刻机连接已断开：{summary}"),
+                    hint: Some("重新插好 USB 线并开机后，在设备连接面板点击“连接设备”".to_owned()),
+                    detail: None,
+                });
+                serde_json::json!({
+                    "connected": false,
+                    "lost": true,
+                    "busy": false,
+                    "target_key": target_key,
+                    "summary": summary,
+                })
+            }
+            laser_device::ConnectionSpec::Tcp { .. } => {
+                let opened = {
+                    let open_mutex = target_open_mutex(&self.target_open_locks, &canonical);
+                    let Ok(_open_guard) = open_mutex.try_lock() else {
+                        return serde_json::json!({
+                            "connected": true,
+                            "lost": false,
+                            "busy": true,
+                            "target_key": target_key,
+                        });
+                    };
+                    if self.target_inflight_workflow(&canonical).is_some()
+                        || crate::jobs::short_io_contains(&self.short_io_targets, &canonical)
+                    {
+                        return serde_json::json!({
+                            "connected": true,
+                            "lost": false,
+                            "busy": true,
+                            "target_key": target_key,
+                        });
+                    }
+                    match laser_device::open_transport(spec, std::time::Duration::from_millis(1200))
+                    {
+                        Ok(transport) => {
+                            let arc: std::sync::Arc<dyn laser_device::DeviceTransport> =
+                                std::sync::Arc::from(transport);
+                            let guard = register_short_io_target(
+                                &self.short_io_targets,
+                                &canonical,
+                                arc.clone(),
+                            );
+                            Ok((arc, guard))
+                        }
+                        Err(err) => Err(err),
+                    }
+                };
+
+                let lost_reason = match opened {
+                    Ok((transport, short_io)) => {
+                        let identity = laser_device::identify_grbl(
+                            transport.as_ref(),
+                            std::time::Duration::from_millis(900),
+                        );
+                        drop(transport);
+                        drop(short_io);
+                        if identity.is_some() {
+                            return serde_json::json!({
+                                "connected": true,
+                                "lost": false,
+                                "busy": false,
+                                "target_key": target_key,
+                            });
+                        }
+                        "控制器未响应状态查询".to_owned()
+                    }
+                    Err(err) => err,
+                };
+
+                // 若探测期间并发启动了新作业占用，按忙碌保留连通态而不误标掉线
+                if self.target_inflight_workflow(&canonical).is_some() {
+                    return serde_json::json!({
+                        "connected": true,
+                        "lost": false,
+                        "busy": true,
+                        "target_key": target_key,
+                    });
+                }
+
+                let summary = format!("网络连接已断开：{lost_reason}");
+                if !self.clear_laser_connected_if_same_target(&target_key) {
+                    return self.current_connected_presence_json();
+                }
+                self.emit_event(LaserEvent {
+                    level: LaserEventLevel::Warn,
+                    text: format!("激光雕刻机连接已断开：{lost_reason}"),
+                    hint: Some(
+                        "确认雕刻机已开机且与电脑在同一局域网后，点击“连接设备”重新连接".to_owned(),
+                    ),
+                    detail: None,
+                });
+                serde_json::json!({
+                    "connected": false,
+                    "lost": true,
+                    "busy": false,
+                    "target_key": target_key,
+                    "summary": summary,
+                })
+            }
+        }
+    }
 }
 
 /// 将 `MachineCapabilities` 转为结构化 JSON（供 `/api/connection/check` 返回）。
@@ -1454,11 +1668,31 @@ fn discovery_target(candidate: &ControllerCandidate) -> laser_device::Connection
     }
 }
 
+pub(crate) fn launching_workflow_for_target(
+    reservations: &crate::jobs::LaunchReservations,
+    canonical_target: &str,
+) -> Option<String> {
+    let state = reservations.lock().ok()?;
+    if let Some((wf_id, _)) = state
+        .active_targets
+        .iter()
+        .find(|(_, tgt)| laser_device::targets_match_canonical(tgt, canonical_target))
+    {
+        return Some(wf_id.clone());
+    }
+    state
+        .active
+        .keys()
+        .find(|id| !state.active_targets.contains_key(*id))
+        .cloned()
+}
+
 /// 扫描确认时要避让的占用表（与连接探测、发送、安全动作共用）。
 pub(crate) struct DiscoveryBusyTables {
     pub(crate) open_locks: crate::jobs::TargetOpenLocks,
     pub(crate) active_jobs: ActiveJobs,
     pub(crate) uncertain_jobs: crate::jobs::UncertainJobs,
+    pub(crate) launching_workflows: crate::jobs::LaunchReservations,
     pub(crate) short_io_targets: crate::jobs::ShortIoTargets,
 }
 
@@ -1490,6 +1724,10 @@ pub(crate) fn probe_discovery_candidate(
                 .find(|j| laser_device::targets_match_canonical(&j.target, &target))
                 .map(|j| j.workflow_id.clone())
         }) {
+            return Err(workflow_id);
+        }
+        if let Some(workflow_id) = launching_workflow_for_target(&busy.launching_workflows, &target)
+        {
             return Err(workflow_id);
         }
         if crate::jobs::short_io_contains(&busy.short_io_targets, &target) {

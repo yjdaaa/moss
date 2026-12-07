@@ -11,6 +11,8 @@ import { CloseConfirmModal } from "./components/CloseConfirmModal.jsx";
 import { DeviceConnectionModal } from "./components/DeviceConnectionModal.jsx";
 import { SettingsModal } from "./components/SettingsModal.jsx";
 import {
+  checkControllerPresence,
+  disconnectControllerConnection,
   emitDeviceLog,
   probeControllerConnection,
   readUnifiedConnection,
@@ -193,14 +195,20 @@ function App() {
     globalConnMode === "serial"
       ? `serial:${globalSerialPort}:${globalBaudrate}`
       : `network:${globalNetworkHost.trim()}:${globalTelnetPort}`;
+  const globalTargetKeyRef = useRef(globalTargetKey);
+  globalTargetKeyRef.current = globalTargetKey;
   const prevGlobalTargetKeyRef = useRef(globalTargetKey);
   useEffect(() => {
     if (prevGlobalTargetKeyRef.current !== globalTargetKey) {
       prevGlobalTargetKeyRef.current = globalTargetKey;
+      const wasConnected = Boolean(connectionStatusRef.current?.connected);
       setConnectionStatus({
         connected: false,
-        summary: "连接参数已更改，请重新握手探测",
+        summary: "连接参数已更改，请点击「连接设备」生效",
       });
+      if (wasConnected) {
+        void disconnectControllerConnection(postJson);
+      }
     }
   }, [globalTargetKey]);
   const [startupUpdate, setStartupUpdate] = useState(null);
@@ -351,12 +359,24 @@ function App() {
     let cancelled = false;
     const controller = typeof AbortController !== "undefined" ? new AbortController() : null;
     const syncMcp = createPollRunner(async (isCurrent) => {
+      const reqStartedAt = Date.now();
       const res = await getJson("/api/system/info", {
         signal: controller?.signal,
         timeoutMs: DEFAULT_READ_TIMEOUT_MS,
       });
       if (!cancelled && isCurrent() && res.ok && res.data?.success && res.data?.result?.mcp) {
         const result = res.data.result;
+        if (
+          result.laser_connected === false
+          && connectionStatusRef.current?.connected
+          && reqStartedAt > (Number(connectionStatusRef.current?.checkedAt) || 0)
+        ) {
+          setConnectionStatus({
+            connected: false,
+            summary: "未连接",
+            syncedOffline: true,
+          });
+        }
         const nextMcp = result.mcp;
         const nextVoice = result.voice ?? null;
         const nextDryRun = {
@@ -422,6 +442,60 @@ function App() {
   }, [activeVoicePhase]);
 
   useEffect(() => installCardSpotlight(), []);
+
+  // 已连接且空闲时低频巡检设备在线状态（15 秒一次：串口零打开查拔线，Wi-Fi 短超时只读查状态）
+  const appUnmountedRef = useRef(false);
+  useEffect(() => {
+    appUnmountedRef.current = false;
+    return () => {
+      appUnmountedRef.current = true;
+    };
+  }, []);
+  const isHardwareOnline = Boolean(connectionStatus?.connected);
+  const hasInflightJob = Boolean(uiPollHints.activeJobCount) || activeJobs.length > 0;
+  useEffect(() => {
+    if (!isHardwareOnline || hasInflightJob) return undefined;
+    let stopped = false;
+    let inFlight = false;
+    const pollPresence = async () => {
+      if (stopped || inFlight || (typeof document !== "undefined" && document.hidden)) return;
+      inFlight = true;
+      const startedAt = Date.now();
+      try {
+        const outcome = await checkControllerPresence(postJson);
+        if (appUnmountedRef.current || !outcome.ok || !outcome.lost) return;
+        const cur = connectionStatusRef.current;
+        if (outcome.targetKey && outcome.targetKey !== globalTargetKeyRef.current) return;
+        if (outcome.targetKey && cur?.targetKey && outcome.targetKey !== cur.targetKey) return;
+        if (cur?.checkedAt && startedAt < Number(cur.checkedAt)) return;
+        // 仅当目前仍处于该连接在线态，或刚被并发 syncMcp 先一步写成 syncedOffline 灰态时才落地红色掉线告警与日志（手动点断开或切目标不在此列）
+        if (!cur?.connected && !cur?.syncedOffline) return;
+        const reason = outcome.summary || "设备连接已断开";
+        setConnectionStatus({
+          connected: false,
+          checkedAt: Date.now(),
+          summary: reason,
+        });
+        emitDeviceLog("DEVICE", reason, "warn");
+      } finally {
+        inFlight = false;
+      }
+    };
+    const timer = setInterval(() => {
+      void pollPresence();
+    }, 15000);
+    const onVisible = () => {
+      if (typeof document !== "undefined" && !document.hidden) {
+        void pollPresence();
+      }
+    };
+    document.addEventListener("visibilitychange", onVisible);
+    return () => {
+      stopped = true;
+      clearInterval(timer);
+      document.removeEventListener("visibilitychange", onVisible);
+    };
+  }, [isHardwareOnline, hasInflightJob]);
 
   useEffect(() => {
     // 仅在空闲时预热轻量页面；重型三维引擎（/twin）与 Excalidraw 画板（/draw）改为侧栏悬停或实际切换时按需加载
@@ -702,6 +776,7 @@ function App() {
                   connectionStatus={connectionStatus}
                   dryRunStatus={dryRunStatus}
                   onDryRunChange={setDryRunStatus}
+                  onOpenConnection={openConnectionModal}
                 />
               </VoiceErrorBoundary>
             )}
@@ -734,6 +809,7 @@ function App() {
         connectionStatus={connectionStatus}
         setConnectionStatus={setConnectionStatus}
         onLog={emitDeviceLog}
+        hasActiveJob={hasInflightJob}
       />
 
       <SettingsModal

@@ -146,8 +146,8 @@ pub struct ApiService {
     dry_run: std::sync::Arc<laser_device::DryRunState>,
     /// 当前进程内工作台最近一次 `/api/connection/check` 是否握手连通（默认 false，重启清零；用于门禁开启真机空跑）。
     laser_connected: std::sync::atomic::AtomicBool,
-    /// 与 `laser_connected` 对应的已连通目标键（工作台切换到不同目标时自动清掉旧连通态）。
-    laser_connected_target: std::sync::RwLock<Option<String>>,
+    /// 与 `laser_connected` 对应的已连通目标快照（工作台切换目标、主动断开或检测到拔线/掉线时清掉旧连通态）。
+    laser_connected_target: std::sync::RwLock<Option<service::ConnectedTargetState>>,
     #[cfg(test)]
     pub(crate) jev_endpoint_override: Option<String>,
 }

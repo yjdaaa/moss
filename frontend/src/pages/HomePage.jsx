@@ -66,6 +66,7 @@ import { loadWorkbenchPreviewUrl, useWorkbenchAssets } from "../components/workb
 import { pickThicknessForMaterial } from "../materialSelectState.js";
 import {
   DEVICE_LOG_EVENT,
+  disconnectControllerConnection,
   probeControllerConnection,
   readBufferedDeviceLogs,
   resolveSoftLimitSendWarning,
@@ -435,7 +436,7 @@ export function HomePage({
       probeEpochRef.current += 1;
       setConnectionStatus?.({
         connected: false,
-        summary: "连接参数已更改，请重新握手探测",
+        summary: "连接参数已更改，请点击「连接」重新连接设备",
       });
     }
   }, [connectionTargetKey, setConnectionStatus]);
@@ -491,6 +492,8 @@ export function HomePage({
     network_telnet_port: String(telnetPort),
   };
 
+  const [linkActionBusy, setLinkActionBusy] = useState(false);
+
   // 开刻/续雕前的快速连通性核验（复用全局共享 probeControllerConnection）
   const verifyConnectionBeforeSend = async () => {
     const epoch = ++probeEpochRef.current;
@@ -507,6 +510,49 @@ export function HomePage({
       addLog("DEVICE", outcome.text, outcome.logLevel || "ok");
     }
     return outcome.connected;
+  };
+
+  const handleQuickConnect = async () => {
+    if (linkActionBusy || busy || framingBusy || !drawTargetReady(connectionForm)) return;
+    setLinkActionBusy(true);
+    addLog("DEVICE", `正在连接 ${drawTargetLabel(connectionForm)}…`, "info");
+    try {
+      const epoch = ++probeEpochRef.current;
+      const outcome = await probeControllerConnection(postJson, connectionForm);
+      if (probeEpochRef.current !== epoch) return;
+      setConnectionStatus(outcome.status);
+      if (outcome.connected) {
+        const synced = syncHardwareWorkspaceLimits(outcome.machineLimits, connectionForm, undefined, outcome.handshakeMeta);
+        if (synced?.identity_changed_notice) {
+          void clearTargetMachineProfile(connectionForm);
+        }
+        syncHardwareMachineFeatures(outcome.status?.features ?? null, connectionForm);
+        writeMachineMotion(outcome.machineLimits, connectionForm);
+        addLog("DEVICE", outcome.text, outcome.logLevel || "ok");
+      } else {
+        addLog("DEVICE", outcome.text, outcome.logLevel || "warn");
+        void showAlert(outcome.text, { title: "连接设备未成功", tone: "warning" });
+      }
+    } finally {
+      setLinkActionBusy(false);
+    }
+  };
+
+  const handleQuickDisconnect = async () => {
+    if (linkActionBusy || busy || framingBusy) return;
+    setLinkActionBusy(true);
+    try {
+      const res = await disconnectControllerConnection(postJson);
+      if (!res.ok) {
+        addLog("DEVICE", res.message, res.busy ? "warn" : "error");
+        void showAlert(res.message, { title: "无法断开连接", tone: "warning" });
+        return;
+      }
+      setConnectionStatus(res.status);
+      addLog("DEVICE", res.text, "info");
+    } finally {
+      setLinkActionBusy(false);
+    }
   };
 
   // Generate Preview
@@ -1164,6 +1210,10 @@ export function HomePage({
           connectionForm={connectionForm}
           connectionStatus={connectionStatus}
           onOpenConnection={onOpenConnection}
+          onConnect={handleQuickConnect}
+          onDisconnect={handleQuickDisconnect}
+          busy={linkActionBusy || busy || framingBusy}
+          hasActiveJob={Array.isArray(activeJobs) && activeJobs.length > 0}
         />
 
         <WbCard id="source" className="hud-card ob-card" label="加工内容">

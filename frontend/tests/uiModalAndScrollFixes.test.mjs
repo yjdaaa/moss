@@ -249,7 +249,7 @@ test("模态框在无 document 的 SSR 静态渲染环境下安全回退且 isTo
       const androidLanConnHtml = renderToStaticMarkup(
         React.createElement(DeviceConnectionModal, { visible: true, onClose: () => {} }),
       );
-      assert.match(androidLanConnHtml, /<option value="serial"[^>]*>串口 \(USB \/ Serial\)<\/option>/);
+      assert.match(androidLanConnHtml, /id="conn-channel-serial"[\s\S]*?USB 串口/);
       assert.match(androidLanConnHtml, /id="conn-serial-port"/, "已存 serial 模式在安卓手机网页上保持串口表单");
       assert.equal(storeMap.get("laser-forge-conn-mode"), "serial");
     } finally {

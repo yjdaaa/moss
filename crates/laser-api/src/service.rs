@@ -1,5 +1,13 @@
 use super::*;
 
+#[derive(Debug, Clone)]
+pub(crate) struct ConnectedTargetState {
+    pub target_key: String,
+    pub spec: Option<laser_device::ConnectionSpec>,
+    /// 串口目标在连接建立时是否出现在 `serial_port_lister` 枚举列表中（仅真机枚举串口才按列表消失判定物理拔线，避免误判自定义虚拟串口或测试桩）。
+    pub serial_enumerated_at_connect: bool,
+}
+
 impl ApiService {
     pub fn new(
         settings: laser_runtime::LaserSettings,
@@ -74,23 +82,82 @@ impl ApiService {
         self.dry_run.active_policy_now().is_some()
     }
 
-    /// 当前进程内工作台最近一次激光机握手探测是否成功（重启后默认 false）。
+    /// 当前进程内工作台最近一次激光机连接握手是否在线（重启后默认 false，主动断开或掉线后归 false）。
     pub fn is_laser_connected(&self) -> bool {
         self.laser_connected
             .load(std::sync::atomic::Ordering::Acquire)
     }
 
+    /// 当前已连接的激光机规范目标键（未连接时返回 `None`）。
+    pub fn laser_connected_target_key(&self) -> Option<String> {
+        if !self.is_laser_connected() {
+            return None;
+        }
+        self.laser_connected_target
+            .read()
+            .ok()
+            .and_then(|slot| slot.as_ref().map(|s| s.target_key.clone()))
+    }
+
+    pub(crate) fn connected_target_snapshot(&self) -> Option<ConnectedTargetState> {
+        if !self.is_laser_connected() {
+            return None;
+        }
+        self.laser_connected_target
+            .read()
+            .ok()
+            .and_then(|slot| slot.clone())
+    }
+
     pub(crate) fn set_laser_connected(&self, connected: bool) {
-        if !connected && let Ok(mut target) = self.laser_connected_target.write() {
-            *target = None;
+        if let Ok(mut target) = self.laser_connected_target.write() {
+            if !connected {
+                *target = None;
+            }
+            self.laser_connected
+                .store(connected, std::sync::atomic::Ordering::Release);
+            return;
         }
         self.laser_connected
             .store(connected, std::sync::atomic::Ordering::Release);
     }
 
+    #[cfg(test)]
     pub(crate) fn set_laser_connected_target(&self, target_key: String) {
         if let Ok(mut target) = self.laser_connected_target.write() {
-            *target = Some(target_key);
+            *target = Some(ConnectedTargetState {
+                target_key,
+                spec: None,
+                serial_enumerated_at_connect: false,
+            });
+            self.laser_connected
+                .store(true, std::sync::atomic::Ordering::Release);
+            return;
+        }
+        self.laser_connected
+            .store(true, std::sync::atomic::Ordering::Release);
+    }
+
+    pub(crate) fn set_laser_connected_spec(&self, spec: &laser_device::ConnectionSpec) {
+        let target_key = crate::machine_profiles::connection_target_key(spec);
+        let serial_enumerated_at_connect = match spec {
+            laser_device::ConnectionSpec::Serial { port, .. } => {
+                let norm = laser_device::normalize_serial_port(port);
+                (self.serial_port_lister)()
+                    .into_iter()
+                    .any(|p| laser_device::normalize_serial_port(&p) == norm)
+            }
+            laser_device::ConnectionSpec::Tcp { .. } => false,
+        };
+        if let Ok(mut target) = self.laser_connected_target.write() {
+            *target = Some(ConnectedTargetState {
+                target_key,
+                spec: Some(spec.clone()),
+                serial_enumerated_at_connect,
+            });
+            self.laser_connected
+                .store(true, std::sync::atomic::Ordering::Release);
+            return;
         }
         self.laser_connected
             .store(true, std::sync::atomic::Ordering::Release);
@@ -98,15 +165,30 @@ impl ApiService {
 
     /// 工作台切换到另一连接目标时清空旧目标的连通标记，避免拿上一台机器的连通态给新目标放行空跑。
     pub(crate) fn clear_laser_connected_if_different_target(&self, next_target_key: &str) {
-        let switched = self
-            .laser_connected_target
-            .read()
-            .ok()
-            .and_then(|slot| slot.as_deref().map(|prev| prev != next_target_key))
-            .unwrap_or(false);
-        if switched {
-            self.set_laser_connected(false);
+        if let Ok(mut slot) = self.laser_connected_target.write()
+            && slot
+                .as_ref()
+                .is_some_and(|prev| prev.target_key != next_target_key)
+        {
+            *slot = None;
+            self.laser_connected
+                .store(false, std::sync::atomic::Ordering::Release);
         }
+    }
+
+    /// 在线巡检发现指定目标掉线时按目标键 CAS 清零，避免巡检途中用户已切换到新目标而被误清。
+    pub(crate) fn clear_laser_connected_if_same_target(&self, expected_target_key: &str) -> bool {
+        if let Ok(mut slot) = self.laser_connected_target.write()
+            && slot
+                .as_ref()
+                .is_some_and(|cur| cur.target_key == expected_target_key)
+        {
+            *slot = None;
+            self.laser_connected
+                .store(false, std::sync::atomic::Ordering::Release);
+            return true;
+        }
+        false
     }
 
     /// 注入隔离的 MCP 遥测实例（默认使用进程级全局单例）。

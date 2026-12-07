@@ -4,8 +4,11 @@ import {
   DRAW_CONNECTION_KEYS,
   SERIAL_BAUDRATES,
   WORKBENCH_CONNECTION_KEYS,
+  checkControllerPresence,
   clearBufferedDeviceLogs,
   connectionSummaryView,
+  disconnectControllerConnection,
+  dualChannelCardsView,
   emitDeviceLog,
   isHostSerialAvailable,
   probeControllerConnection,
@@ -109,7 +112,7 @@ test("统一连接存储与紧凑摘要：兼容旧画板回退，写入后只�
     modeLabel: "网络",
     targetReady: false,
     targetText: "未填 IP",
-    statusText: "未探测",
+    statusText: "未连接",
     statusTone: "off",
   });
   assert.deepEqual(
@@ -121,7 +124,7 @@ test("统一连接存储与紧凑摘要：兼容旧画板回退，写入后只�
       modeLabel: "网络",
       targetReady: true,
       targetText: "<device-ip>:23",
-      statusText: "握手通过",
+      statusText: "已连接",
       statusTone: "ok",
     },
   );
@@ -545,4 +548,81 @@ test("r68 硬件证据链：同地址换机重置行程与运动参数、软限�
   assert.match(html, /draw-confirm-soft-limit-warning/);
   assert.match(html, /固件未报告行程且软限位未开启，越界不会被拦截/);
   assert.match(html, /超过固件最大速度 3000 mm\/min/);
+});
+
+test("双通道并列视图（串口优先 + 单活连接标记）、主动断开与在线巡检", async () => {
+  const form = {
+    connection_mode: "network",
+    port: "COM6",
+    baudrate: "115200",
+    network_host: "<device-ip>",
+    network_telnet_port: "23",
+  };
+  const cards = dualChannelCardsView(form, {
+    connected: true,
+    mode: "network",
+    targetKey: "network:<device-ip>:23",
+  });
+  assert.equal(cards.length, 2);
+  assert.equal(cards[0].mode, "serial", "USB 串口始终排在第一顺位优先推荐");
+  assert.equal(cards[0].badge, "优先推荐");
+  assert.equal(cards[0].targetText, "COM6 · 115200", "切换到网络模式时仍同时显示已保存的串口配置");
+  assert.equal(cards[0].selected, false);
+  assert.equal(cards[0].connected, false);
+  assert.equal(cards[1].mode, "network");
+  assert.equal(cards[1].targetText, "<device-ip>:23");
+  assert.equal(cards[1].selected, true);
+  assert.equal(cards[1].connected, true, "只有当前真正连上的那条链路标为已连接");
+
+  const mobileCards = dualChannelCardsView(form, null, { serialAvailable: false });
+  assert.deepEqual(mobileCards.map((c) => c.mode), ["network"]);
+
+  const busyDisc = await disconnectControllerConnection(async () => ({
+    ok: false,
+    status: 409,
+    data: { success: false, result: "正在加工中", detail: { error_code: "device_busy" } },
+  }));
+  assert.equal(busyDisc.ok, false);
+  assert.equal(busyDisc.busy, true);
+  assert.equal(busyDisc.message, "正在加工中");
+
+  const okDisc = await disconnectControllerConnection(async () => ({
+    ok: true,
+    data: { success: true, result: { connected: false } },
+  }));
+  assert.equal(okDisc.ok, true);
+  assert.equal(okDisc.status.connected, false);
+
+  const lostPres = await checkControllerPresence(async () => ({
+    ok: true,
+    data: {
+      success: true,
+      result: { connected: false, lost: true, busy: false, summary: "USB 串口已拔出" },
+    },
+  }));
+  assert.equal(lostPres.ok, true);
+  assert.equal(lostPres.lost, true);
+  assert.equal(lostPres.summary, "USB 串口已拔出");
+
+  // 握手完成时刻 checkedAt 必须在异步请求返回后采集，晚于请求在途时刻，防止在途 /api/system/info 轮询竞态误清连接
+  let midFlightAt = 0;
+  let delayedProbe = await (async () => {
+    let mid = 0;
+    const out = await probeControllerConnection(async () => {
+      await new Promise((r) => setTimeout(r, 8));
+      mid = Date.now();
+      await new Promise((r) => setTimeout(r, 8));
+      return {
+        ok: true,
+        data: { success: true, result: { network_connected: true, summary: "Idle" } },
+      };
+    }, form);
+    assert.ok(mid > midFlightAt);
+    assert.ok(
+      out.status.checkedAt >= mid,
+      `checkedAt (${out.status.checkedAt}) 须在握手返回后采集，不得早于在途时刻 (${mid})`,
+    );
+    return out;
+  })();
+  assert.equal(delayedProbe.connected, true);
 });

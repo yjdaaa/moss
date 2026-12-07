@@ -4,6 +4,13 @@
 
 ## [Unreleased]
 
+### 通信链路支持双配置单活连接/断开与掉线检测，未连接点击真机空跑开关即时提示并可就地连接（2026-12-07）
+
+- **现象**：通信链路只有“握手探测”按钮与“未探测 / 握手通过”文案，缺少明确的连接/断开入口且拔线或关机后仍显示在线，串口与 Wi-Fi 两路配置也无法同时查看优先级；未连接激光机时点击语音中心「允许 AI 真机空跑测试（不出光、限速）」开关显示为手型光标却无任何响应或提示。
+- **根因与修复**：按融合技术书 r98：连接面板改为「USB 串口（优先推荐）」与「Wi-Fi 网络（免插线）」双卡并列展示已存参数、单活互斥连接（主按钮改为「连接设备 / 重新检测」与「断开连接」），工作台通信链路卡新增一键「连接 / 断开」；后端 `/api/connection/check` 默认 `auto_fallback` 由 `true` 收紧为 `false` 防网络失败误开串口触发 DTR 重启，新增 `POST /api/connection/disconnect`（忙碌 409 拦截）、`POST /api/connection/presence` 空闲掉线巡检（串口仅查系统枚举列表零打开端口，网络短超时只读查状态）及 `/api/system/info` 的 `laser_connected` 同步；补齐 `.voice-check` 禁用灰态与点击穿透，未连接点空跑开关立即弹窗引导「去连接设备」，并在测试卡旁补上就地「连接设备」按钮。既有发送、审批与急停门禁不变。
+- **验证**：新增后端单测 `connection_disconnect_presence_and_single_channel_probe_guards`（单通道防误退串口、忙碌拒断、串口拔线与网络关机检测、未鉴权脱敏）与前端 `dualChannelCardsView` / 断开 / 巡检单测，更新语音中心与易用性浏览器测试覆盖未连接点空跑开关直达连接面板及双通道单活连接；`verify.mjs --finish` 通过。未连接实体激光机验证物理拔线。
+- **关联**：`crates/laser-api/src/{connection.rs,service.rs,routes/device.rs,routes/system.rs}`、`frontend/src/{deviceConnection.js,main.jsx,state/hardwareStatus.js}`、`frontend/src/components/{DeviceConnectionModal.jsx,LaserBenchSection.jsx,workbench/WorkbenchLinkCard.jsx}`、`docs/integration/revisions/fusion-technical-spec.md`（r98）。
+
 ### 急停与退出补修：急停后任何启动中的任务都不会再发出指令，真正的 M3 超速才拦下（2026-12-07）
 
 - **现象**：上一条修复让急停写出 `0x18` 后等待复位横幅再断开，但退出时逐台“写 → 等”导致后续机器晚收到 `0x18`，运行中退出仍可能丢 `0x18`，同一机器的第二次急停可能排在等待之后；为了不阻塞急停改成另开连接后，正在启动的发送在急停后仍可能解锁并开始加工，串口下还会因端口占用报急停未发出。上传的 M3 恒功率文件速度高于固件上限时固件静默降速，单位长度能量成倍增加。L1 只读核对脚本把握手超时误判为设备占用（另一会话提交 ffeefd4，此前缺记录）。

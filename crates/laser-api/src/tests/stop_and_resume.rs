@@ -2919,6 +2919,7 @@ fn discovery_busy_tables(service: &ApiService) -> crate::connection::DiscoveryBu
         open_locks: service.target_open_locks.clone(),
         active_jobs: service.active_jobs.clone(),
         uncertain_jobs: service.uncertain_jobs.clone(),
+        launching_workflows: service.launching_workflows.clone(),
         short_io_targets: service.short_io_targets.clone(),
     }
 }

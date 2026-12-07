@@ -177,7 +177,7 @@ test("B3 工作台现场移头：未配地址、未探测、未连接、正在�
   });
   assert.equal(unprobed.disabled, true);
   assert.equal(unprobed.code, "unprobed");
-  assert.match(unprobed.reason, /握手探测/);
+  assert.match(unprobed.reason, /尚未连接.*连接设备/);
 
   const disconnected = resolveHeadJogGuard({
     connectionForm: netForm,

@@ -1707,9 +1707,10 @@ impl ApiService {
         }
         if !matches!(
             ctx,
-            laser_contracts::CallerContext::Desktop
-                | laser_contracts::CallerContext::Loopback
-                | laser_contracts::CallerContext::Lan { .. }
+            laser_contracts::CallerContext::Desktop | laser_contracts::CallerContext::Loopback
+        ) && !matches!(
+            ctx,
+            laser_contracts::CallerContext::Lan { pairing_id } if !pairing_id.is_empty()
         ) {
             return http_json(
                 403,

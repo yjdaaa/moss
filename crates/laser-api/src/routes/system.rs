@@ -420,6 +420,16 @@ impl ApiService {
         } else {
             None
         };
+        let laser_connected = if include_mcp_details {
+            self.is_laser_connected()
+        } else {
+            false
+        };
+        let laser_connected_target_key = if include_mcp_details {
+            self.laser_connected_target_key()
+        } else {
+            None
+        };
         let active_job_count = if include_mcp_details {
             let running_len = self.active_jobs.lock().map(|g| g.len()).unwrap_or(0);
             let uncertain_len = self.uncertain_jobs.lock().map(|g| g.len()).unwrap_or(0);
@@ -456,6 +466,8 @@ impl ApiService {
                 "machine_profiles": machine_profiles,
                 "laser_framing_shape": self.framing_shape().as_str(),
                 "verified_connection_target_key": verified_target_key,
+                "laser_connected": laser_connected,
+                "laser_connected_target_key": laser_connected_target_key,
                 "active_job_count": active_job_count,
                 "pending_approval_sig": pending_approval_sig,
                 "ai_preview_sig": ai_preview_sig,

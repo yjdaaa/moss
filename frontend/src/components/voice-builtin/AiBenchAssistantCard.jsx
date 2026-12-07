@@ -29,6 +29,7 @@ export function AiBenchAssistantCard({
   connectionStatus = null,
   dryRunStatus = null,
   onDryRunChange = null,
+  onOpenConnection = null,
 }) {
   const status = builtin?.status;
   const busy = builtin?.busy;
@@ -369,6 +370,7 @@ export function AiBenchAssistantCard({
             connectionStatus={connectionStatus}
             initialDryRun={dryRunStatus}
             onDryRunChange={onDryRunChange}
+            onOpenConnection={onOpenConnection}
           />
         </div>
       </div>

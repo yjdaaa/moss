@@ -317,7 +317,7 @@ try {
   mockAirCapability = { state: "absent", command: null };
   mockFeatures = { has_air_assist: false, air_assist: mockAirCapability };
   await page.locator("#draw-dock-connection").click();
-  const probeBtn = page.getByRole("button", { name: /握手探测|测试连接/ }).first();
+  const probeBtn = page.getByRole("button", { name: /连接设备|重新检测|握手探测|测试连接/ }).first();
   await probeBtn.waitFor({ state: "visible", timeout: 5_000 });
   await probeBtn.click();
   await page.waitForFunction(

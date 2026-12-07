@@ -39,7 +39,7 @@ export function discoveryOutcome(result) {
       fill: only,
       choices: [],
       log: {
-        text: `找到 1 台雕刻机控制器：${controllerLabel(only)}，已填入；可点“握手探测”确认激光模式${busyNote}`,
+        text: `找到 1 台雕刻机控制器：${controllerLabel(only)}，已填入；可点“连接设备”建立连接${busyNote}`,
         level: "ok",
       },
     };

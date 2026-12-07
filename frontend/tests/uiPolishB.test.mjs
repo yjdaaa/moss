@@ -245,7 +245,7 @@ test("B1/B2/B4/B5/B6/B7/B8：界面组件 SSR 渲染与状态交互契约全覆�
     );
     assert.match(twinHtml, /id="twin-conn-summary"/);
     assert.match(twinHtml, /id="twin-open-connection"[\s\S]*?修改连接/);
-    assert.match(twinHtml, /握手通过/);
+    assert.match(twinHtml, /已连接/);
     const mainSrc = readFileSync(path.join(srcRoot, "main.jsx"), "utf8");
     assert.match(mainSrc, /<TwinPage[\s\S]*?onOpenConnection=\{openConnectionModal\}/);
 

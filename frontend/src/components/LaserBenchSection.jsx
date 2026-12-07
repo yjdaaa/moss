@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
-import { Check, Copy, FlaskConical } from "lucide-react";
+import { Check, Copy, FlaskConical, Link2 } from "lucide-react";
 import { FoldHeader } from "./FoldHeader.jsx";
 import { getJson, postJson } from "../api/client.js";
 import { showAlert, showConfirm } from "../appDialog.js";
@@ -45,6 +45,7 @@ export function LaserBenchSection({
   connectionStatus = null,
   initialDryRun = null,
   onDryRunChange = null,
+  onOpenConnection = null,
 } = {}) {
   return (
     <LaserBenchPanel
@@ -53,6 +54,7 @@ export function LaserBenchSection({
       connectionStatus={connectionStatus}
       initialDryRun={initialDryRun}
       onDryRunChange={onDryRunChange}
+      onOpenConnection={onOpenConnection}
     />
   );
 }
@@ -63,6 +65,7 @@ function LaserBenchPanel({
   connectionStatus = null,
   initialDryRun = null,
   onDryRunChange = null,
+  onOpenConnection = null,
 }) {
   const [dryRun, setDryRun] = useState(
     () =>
@@ -151,9 +154,42 @@ function LaserBenchPanel({
   const connected = Boolean(connectionStatus?.connected);
   const canToggleDryRun = connected || Boolean(dryRun.enabled);
 
+  const promptConnectFirst = () => {
+    if (typeof onOpenConnection === "function") {
+      void showConfirm(
+        "开启真机空跑前，需要先通过 USB 串口或 Wi-Fi 连接激光雕刻机（未连接时仅可复制提示词跑 L0 模拟机）。现在去连接设备吗？",
+        {
+          title: "请先连接激光雕刻机",
+          confirmText: "去连接设备",
+          cancelText: "取消",
+          tone: "warning",
+        },
+      ).then((ok) => {
+        if (ok) onOpenConnection();
+      });
+      return;
+    }
+    void showAlert(
+      "请先通过 USB 串口或 Wi-Fi 连接激光雕刻机后再开启真机空跑（未连接时仅可复制提示词跑 L0 模拟机）。",
+      {
+        title: "尚未连接激光雕刻机",
+        tone: "warning",
+      },
+    );
+  };
+
+  const handleDisabledToggleClick = (e) => {
+    if (!editable || busy || canToggleDryRun) return;
+    e.preventDefault();
+    promptConnectFirst();
+  };
+
   const handleToggleDryRun = async (checked) => {
     if (!editable) return;
-    if (checked && !connected) return;
+    if (checked && !connected) {
+      promptConnectFirst();
+      return;
+    }
     const feed = parseFeed();
     if (checked && feed === null) {
       await showAlert(`速度上限必须在 ${DRY_RUN_MIN_FEED} ~ ${DRY_RUN_MAX_FEED} mm/min 之间`, {
@@ -245,9 +281,10 @@ function LaserBenchPanel({
   const controlsRow = editable ? (
     <div className={embedded ? "ai-bench-laser-controls" : "settings-row"} style={embedded ? undefined : { flexWrap: "wrap", alignItems: "center", gap: "10px", marginBottom: "10px" }}>
       <label
-        className={embedded ? "voice-check" : "settings-label"}
+        className={`${embedded ? "voice-check" : "settings-label"}${busy || !canToggleDryRun ? " is-disabled" : ""}`}
         style={embedded ? undefined : { marginBottom: 0 }}
-        title={!canToggleDryRun ? "请先连接激光雕刻机后再开启真机空跑" : undefined}
+        title={!canToggleDryRun ? "请先连接激光雕刻机后再开启真机空跑（点击可前往连接）" : undefined}
+        onClick={handleDisabledToggleClick}
       >
         <input
           type="checkbox"
@@ -315,8 +352,21 @@ function LaserBenchPanel({
             <FlaskConical size={14} aria-hidden="true" className="ai-bench-laser-icon" />
             <span>激光雕刻机测试</span>
           </h3>
-          <span className={`ob-pill ${dryRun.enabled ? "ob-pill--warn" : "ob-pill--off"}`} id="voice-laser-bench-status">
-            {statusLine}
+          <span className="ai-bench-check-meta">
+            <span className={`ob-pill ${dryRun.enabled ? "ob-pill--warn" : connected ? "ob-pill--ok" : "ob-pill--off"}`} id="voice-laser-bench-status">
+              {statusLine}
+            </span>
+            {editable && !connected && typeof onOpenConnection === "function" ? (
+              <button
+                type="button"
+                className="btn btn-ghost voice-inline-btn"
+                id="voice-laser-connect-btn"
+                onClick={onOpenConnection}
+              >
+                <Link2 size={12} aria-hidden="true" />
+                <span>连接设备</span>
+              </button>
+            ) : null}
           </span>
         </div>
         {controlsRow}

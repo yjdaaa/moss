@@ -4637,3 +4637,288 @@ fn system_info_poll_signatures_cover_present_empty_and_error_as_null() {
         "工作流查询出错时 ai_preview_sig 必须为 null：{info_err}"
     );
 }
+
+#[test]
+fn connection_disconnect_presence_and_single_channel_probe_guards() {
+    use std::io::{BufRead, BufReader, Write};
+    use std::sync::{Arc, Mutex};
+
+    let ports_state = Arc::new(Mutex::new(vec!["COM7".to_string()]));
+    let lister_ports = ports_state.clone();
+    let service = ApiService::new(
+        test_loopback_settings(),
+        laser_contracts::builtin_material_library(),
+    )
+    .with_serial_port_lister(Arc::new(move || lister_ports.lock().unwrap().clone()));
+
+    // 1. 默认单通道探测：即使系统存在可用串口 COM7，网络探测失败时默认也不得自动跨物理通道去开串口
+    let closed_port = {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        l.local_addr().unwrap().port()
+    };
+    let (st_check, single_probe) = service.dispatch_json(
+        "POST",
+        "/api/connection/check",
+        &serde_json::json!({
+            "connection_mode": "network",
+            "network_host": "127.0.0.1",
+            "network_telnet_port": closed_port,
+            "network_timeout": 0.5,
+        }),
+        laser_contracts::CallerContext::Desktop,
+    );
+    assert_eq!(st_check, 200, "{single_probe}");
+    let attempts = single_probe["result"]["attempts"].as_array().unwrap();
+    assert_eq!(
+        attempts.len(),
+        1,
+        "默认不得静默回退打开串口：{single_probe}"
+    );
+    assert_eq!(attempts[0]["mode"], "network");
+
+    // 2. 启动一台可控回环 GRBL 设备，连接成功后 /api/system/info 返回 laser_connected 与 target_key，未鉴权局域网脱敏
+    let alive = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let live_port = listener.local_addr().unwrap().port();
+    let alive_srv = alive.clone();
+    let srv_handle = std::thread::spawn(move || {
+        while alive_srv.load(std::sync::atomic::Ordering::Acquire) {
+            match listener.accept() {
+                Ok((stream, _)) => {
+                    let _ = stream.set_nonblocking(false);
+                    let _ = stream.set_read_timeout(Some(std::time::Duration::from_millis(500)));
+                    let mut reader = BufReader::new(stream.try_clone().unwrap());
+                    let mut writer = stream;
+                    let mut line = String::new();
+                    while reader.read_line(&mut line).unwrap_or(0) > 0 {
+                        let trimmed = line.trim().trim_start_matches('?');
+                        if line.contains('?') {
+                            let _ = write!(writer, "<Idle|MPos:0.000,0.000,0.000>\r\n");
+                        }
+                        if trimmed == "$$" {
+                            let _ = write!(writer, "$30=1000\r\n$32=1\r\nok\r\n");
+                        } else if trimmed == "$CD" {
+                            let _ = write!(writer, "error:3\r\n");
+                        } else if trimmed == "$I" {
+                            let _ = write!(writer, "[VER:1.1h.20190825:]\r\nok\r\n");
+                        } else if !trimmed.is_empty() {
+                            let _ = write!(writer, "ok\r\n");
+                        }
+                        line.clear();
+                    }
+                }
+                Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                Err(_) => break,
+            }
+        }
+    });
+
+    let (_, ok_probe) = service.dispatch_json(
+        "POST",
+        "/api/connection/check",
+        &serde_json::json!({
+            "connection_mode": "network",
+            "network_host": "127.0.0.1",
+            "network_telnet_port": live_port,
+            "network_timeout": 1.5,
+        }),
+        laser_contracts::CallerContext::Desktop,
+    );
+    assert_eq!(ok_probe["result"]["connected"], true, "{ok_probe}");
+    let expected_net_key = format!("network:127.0.0.1:{live_port}");
+
+    let (_, sys_desktop) = service.dispatch_json(
+        "GET",
+        "/api/system/info",
+        &serde_json::json!({}),
+        laser_contracts::CallerContext::Desktop,
+    );
+    assert_eq!(sys_desktop["result"]["laser_connected"], true);
+    assert_eq!(
+        sys_desktop["result"]["laser_connected_target_key"],
+        expected_net_key
+    );
+
+    let (_, sys_unauth_lan) = service.dispatch_json(
+        "GET",
+        "/api/system/info",
+        &serde_json::json!({}),
+        laser_contracts::CallerContext::Lan {
+            pairing_id: String::new(),
+        },
+    );
+    assert_eq!(
+        sys_unauth_lan["result"]["laser_connected"], false,
+        "未鉴权局域网不得暴露激光连通态"
+    );
+    assert!(sys_unauth_lan["result"]["laser_connected_target_key"].is_null());
+
+    // 3. 非工作台身份（语音 / MCP 桥 / 空 pairing_id 的未鉴权局域网）调用 disconnect 与 presence 一律 403
+    for bad_caller in [
+        laser_contracts::CallerContext::McpBridge,
+        laser_contracts::CallerContext::Lan {
+            pairing_id: String::new(),
+        },
+    ] {
+        let (st_disc, _) = service.dispatch_json(
+            "POST",
+            "/api/connection/disconnect",
+            &serde_json::json!({}),
+            bad_caller.clone(),
+        );
+        assert_eq!(st_disc, 403);
+        let (st_pres, _) = service.dispatch_json(
+            "POST",
+            "/api/connection/presence",
+            &serde_json::json!({}),
+            bad_caller,
+        );
+        assert_eq!(st_pres, 403);
+    }
+
+    // 4. 网络在线时 presence 返回 connected=true, lost=false；启动预约（launching_workflows）与待确认停机任务期间 disconnect 返回 409 device_busy 且 presence 返回 busy=true
+    let (_, pres_ok) = service.dispatch_json(
+        "POST",
+        "/api/connection/presence",
+        &serde_json::json!({}),
+        laser_contracts::CallerContext::Desktop,
+    );
+    assert_eq!(pres_ok["result"]["connected"], true, "{pres_ok}");
+    assert_eq!(pres_ok["result"]["lost"], false, "{pres_ok}");
+
+    let net_spec = laser_device::ConnectionSpec::Tcp {
+        host: "127.0.0.1".into(),
+        port: live_port,
+    };
+    {
+        let mut launching = service.launching_workflows.lock().unwrap();
+        launching.active.insert(
+            "wf-launching".into(),
+            laser_device::CancellationToken::default(),
+        );
+        launching
+            .active_targets
+            .insert("wf-launching".into(), net_spec.canonical_target_key());
+    }
+    let (st_launch_disc, launch_disc) = service.dispatch_json(
+        "POST",
+        "/api/connection/disconnect",
+        &serde_json::json!({}),
+        laser_contracts::CallerContext::Desktop,
+    );
+    assert_eq!(st_launch_disc, 409, "{launch_disc}");
+    assert_eq!(launch_disc["detail"]["workflow_id"], "wf-launching");
+    let (_, pres_launching) = service.dispatch_json(
+        "POST",
+        "/api/connection/presence",
+        &serde_json::json!({}),
+        laser_contracts::CallerContext::Desktop,
+    );
+    assert_eq!(pres_launching["result"]["busy"], true, "{pres_launching}");
+    {
+        let mut launching = service.launching_workflows.lock().unwrap();
+        launching.active.clear();
+        launching.active_targets.clear();
+    }
+    service.uncertain_jobs.lock().unwrap().insert(
+        "wf-busy".into(),
+        Arc::new(crate::jobs::UncertainJob {
+            workflow_id: "wf-busy".into(),
+            mode: "network",
+            target: net_spec.canonical_target_key(),
+            spec: Some(net_spec.clone()),
+            cancel: laser_device::CancellationToken::default(),
+            transport: std::sync::Mutex::new(None),
+            banner_wait_active: std::sync::atomic::AtomicBool::new(false),
+            last_banner_outcome: std::sync::Mutex::new(None),
+            uses_air_assist: false,
+            connection_lost: std::sync::atomic::AtomicBool::new(false),
+            result_unknown: true,
+            fallback_estop_failed: false,
+        }),
+    );
+    let (st_busy_disc, busy_disc) = service.dispatch_json(
+        "POST",
+        "/api/connection/disconnect",
+        &serde_json::json!({}),
+        laser_contracts::CallerContext::Desktop,
+    );
+    assert_eq!(st_busy_disc, 409, "{busy_disc}");
+    assert_eq!(busy_disc["detail"]["error_code"], "device_busy");
+    assert!(service.is_laser_connected(), "忙碌拒绝断开后仍须保持已连接");
+
+    let (_, pres_busy) = service.dispatch_json(
+        "POST",
+        "/api/connection/presence",
+        &serde_json::json!({}),
+        laser_contracts::CallerContext::Desktop,
+    );
+    assert_eq!(pres_busy["result"]["busy"], true, "{pres_busy}");
+    assert_eq!(pres_busy["result"]["connected"], true);
+    service.uncertain_jobs.lock().unwrap().clear();
+
+    // 5. 关停设备后，网络 presence 自动检出掉线并清零 laser_connected
+    alive.store(false, std::sync::atomic::Ordering::Release);
+    let _ = srv_handle.join();
+    let (_, pres_lost_net) = service.dispatch_json(
+        "POST",
+        "/api/connection/presence",
+        &serde_json::json!({}),
+        laser_contracts::CallerContext::Desktop,
+    );
+    assert_eq!(
+        pres_lost_net["result"]["connected"], false,
+        "{pres_lost_net}"
+    );
+    assert_eq!(pres_lost_net["result"]["lost"], true, "{pres_lost_net}");
+    assert!(!service.is_laser_connected());
+
+    // 6. 串口拔线检测（零打开串口）与主动断开连接
+    let serial_spec = laser_device::ConnectionSpec::Serial {
+        port: "COM7".into(),
+        baud_rate: 115_200,
+    };
+    service.set_laser_connected_spec(&serial_spec);
+    assert!(service.is_laser_connected());
+    let (_, pres_serial_ok) = service.dispatch_json(
+        "POST",
+        "/api/connection/presence",
+        &serde_json::json!({}),
+        laser_contracts::CallerContext::Desktop,
+    );
+    assert_eq!(pres_serial_ok["result"]["connected"], true);
+    assert_eq!(pres_serial_ok["result"]["lost"], false);
+
+    // 主动断开
+    let (st_disc_ok, disc_ok) = service.dispatch_json(
+        "POST",
+        "/api/connection/disconnect",
+        &serde_json::json!({}),
+        laser_contracts::CallerContext::Desktop,
+    );
+    assert_eq!(st_disc_ok, 200, "{disc_ok}");
+    assert!(!service.is_laser_connected());
+    assert_eq!(
+        disc_ok["result"]["disconnected_target_key"],
+        "serial:COM7:115200"
+    );
+
+    // 再次建立串口连接后模拟物理拔掉 USB（串口从系统枚举消失）
+    service.set_laser_connected_spec(&serial_spec);
+    ports_state.lock().unwrap().clear();
+    let (_, pres_serial_lost) = service.dispatch_json(
+        "POST",
+        "/api/connection/presence",
+        &serde_json::json!({}),
+        laser_contracts::CallerContext::Desktop,
+    );
+    assert_eq!(
+        pres_serial_lost["result"]["connected"], false,
+        "{pres_serial_lost}"
+    );
+    assert_eq!(pres_serial_lost["result"]["lost"], true);
+    assert!(!service.is_laser_connected());
+}

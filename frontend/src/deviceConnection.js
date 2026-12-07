@@ -939,11 +939,12 @@ export function buildConnectionCheckPayload(form) {
 /**
  * 统一执行一次硬件只读握手探测（`/api/connection/check`），供启动静默握手、统一连接弹窗与工作台开刻门禁共用。
  */
-export async function probeControllerConnection(postJsonFn, form, now = Date.now()) {
+export async function probeControllerConnection(postJsonFn, form, now) {
   const mode = form?.connection_mode === "serial" ? "serial" : "network";
   const payload = buildConnectionCheckPayload(form);
   try {
     const res = await postJsonFn("/api/connection/check", payload);
+    const checkedAt = now ?? Date.now();
     if (res?.ok && res?.data?.success) {
       const result = res.data.result || {};
       const connected = mode === "serial" ? Boolean(result.serial_connected) : Boolean(result.network_connected);
@@ -965,9 +966,9 @@ export async function probeControllerConnection(postJsonFn, form, now = Date.now
           configurable: true,
         });
       }
+      const targetKey = connectionTargetKey(form);
       let swapPreviewNotice = "";
       if (connected && identity) {
-        const targetKey = connectionTargetKey(form);
         const prevIdentity = readWorkspaceLimitsStore()?.targets?.[targetKey]?.identity;
         if (prevIdentity && !isSameDeviceIdentity(prevIdentity, identity)) {
           const addr = formatTargetAddressFromKey(targetKey);
@@ -975,7 +976,7 @@ export async function probeControllerConnection(postJsonFn, form, now = Date.now
         }
       }
       const baseText = connected
-        ? `硬件握手通过：${summary}；语音和 AI 发送时没指定串口或 IP 就用这个连接`
+        ? `已连接（硬件握手通过）：${summary}；语音和 AI 发送时没指定串口或 IP 就用这个连接`
         : summary;
       const text = swapPreviewNotice ? `${baseText}；${swapPreviewNotice}` : baseText;
       const airAssist = normalizeAirAssistCapability(
@@ -988,8 +989,10 @@ export async function probeControllerConnection(postJsonFn, form, now = Date.now
         connected,
         status: {
           connected,
+          mode,
+          targetKey,
           summary: result.summary,
-          checkedAt: now,
+          checkedAt,
           isFluidnc: Boolean(result.features),
           features: featuresWithAir,
           capabilities: result.capabilities || null,
@@ -1012,17 +1015,18 @@ export async function probeControllerConnection(postJsonFn, form, now = Date.now
     const errMsg = res?.data?.result || "探测失败：未检测到控制器连接";
     return {
       connected: false,
-      status: { connected: false, summary: errMsg, checkedAt: now, isFluidnc: false, features: null },
+      status: { connected: false, summary: errMsg, checkedAt, isFluidnc: false, features: null },
       bannerTone: "bad",
       logLevel: "error",
       text: errMsg,
       machineLimits: null,
     };
   } catch (error) {
+    const checkedAt = now ?? Date.now();
     const message = error instanceof Error ? error.message : String(error);
     return {
       connected: false,
-      status: { connected: false, summary: "连接探测网络异常", checkedAt: now, isFluidnc: false, features: null },
+      status: { connected: false, summary: "连接探测网络异常", checkedAt, isFluidnc: false, features: null },
       bannerTone: "bad",
       logLevel: "error",
       text: `连接探测网络异常：${message}`,
@@ -1046,6 +1050,105 @@ export function isHostSerialAvailable({
   return !inLocalAndroidApp;
 }
 
+/** 主动断开当前激光机连接（同步清除后端本进程连通态；存在运行中或待确认任务时返回 busy）。 */
+export async function disconnectControllerConnection(postJsonFn) {
+  try {
+    const res = await postJsonFn("/api/connection/disconnect", {});
+    if (res?.ok && res?.data?.success) {
+      return {
+        ok: true,
+        busy: false,
+        status: { connected: false, summary: "未连接" },
+        text: "已断开激光雕刻机连接",
+      };
+    }
+    const errCode = res?.data?.detail?.error_code || "";
+    const msg = res?.data?.result || res?.error || "断开连接失败";
+    return {
+      ok: false,
+      busy: res?.status === 409 || errCode === "device_busy",
+      message: msg,
+    };
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    return {
+      ok: false,
+      busy: false,
+      message: `断开连接网络异常：${message}`,
+    };
+  }
+}
+
+/** 空闲期轻量巡检当前已连接设备是否仍然在线（串口零打开查拔线，网络短超时只读查状态）。 */
+export async function checkControllerPresence(postJsonFn) {
+  try {
+    const res = await postJsonFn("/api/connection/presence", {});
+    if (res?.ok && res?.data?.success) {
+      const r = res.data.result || {};
+      return {
+        ok: true,
+        connected: Boolean(r.connected),
+        lost: Boolean(r.lost),
+        busy: Boolean(r.busy),
+        targetKey: r.target_key || "",
+        summary: r.summary || "",
+      };
+    }
+    return { ok: false, connected: true, lost: false, busy: false, summary: "" };
+  } catch {
+    return { ok: false, connected: true, lost: false, busy: false, summary: "" };
+  }
+}
+
+/**
+ * 设备连接面板的双通道并列视图：
+ * - 同时展示已保存的 USB 串口与 Wi-Fi 网络参数，切换查看时不隐藏另一路已存配置；
+ * - 同一时刻仅单活连接一条链路，同连一台机器时优先推荐 USB 串口。
+ */
+export function dualChannelCardsView(form, status, { serialAvailable = true } = {}) {
+  const effectiveMode = serialAvailable && form?.connection_mode === "serial" ? "serial" : "network";
+  const port = String(form?.port ?? "").trim();
+  const baud = Number(form?.baudrate) || Number(DEFAULT_BAUDRATE);
+  const host = String(form?.network_host ?? "").trim();
+  const telnetPort = Number(form?.network_telnet_port) || Number(DEFAULT_TELNET_PORT);
+  const serialKey = port ? `serial:${port}:${baud}` : "";
+  const networkKey = host ? `network:${host}:${telnetPort}` : "";
+  const isConnected = Boolean(status?.connected);
+  const statusTargetKey = String(status?.targetKey || "").trim();
+  const serialConnected = isConnected && (
+    statusTargetKey
+      ? statusTargetKey === serialKey && Boolean(serialKey)
+      : status?.mode === "serial" || (!status?.mode && effectiveMode === "serial")
+  );
+  const networkConnected = isConnected && (
+    statusTargetKey
+      ? statusTargetKey === networkKey && Boolean(networkKey)
+      : status?.mode === "network" || (!status?.mode && effectiveMode === "network")
+  );
+  const cards = [];
+  if (serialAvailable) {
+    cards.push({
+      mode: "serial",
+      title: "USB 串口",
+      badge: "优先推荐",
+      targetReady: Boolean(port),
+      targetText: port ? `${port} · ${baud}` : "未选串口",
+      selected: effectiveMode === "serial",
+      connected: serialConnected,
+    });
+  }
+  cards.push({
+    mode: "network",
+    title: "Wi-Fi 网络",
+    badge: "免插线",
+    targetReady: Boolean(host),
+    targetText: host ? `${host}:${telnetPort}` : "未填 IP",
+    selected: effectiveMode === "network",
+    connected: networkConnected,
+  });
+  return cards;
+}
+
 /** 工作台连接卡、画板连接卡与画板底部操作条共用的紧凑连接摘要视图。 */
 export function connectionSummaryView(form, status) {
   const serial = form?.connection_mode === "serial";
@@ -1059,10 +1162,10 @@ export function connectionSummaryView(form, status) {
     ? (targetReady ? `${port} · ${baud}` : "未选串口")
     : (targetReady ? `${host}:${telnetPort}` : "未填 IP");
   if (!status?.checkedAt) {
-    return { modeLabel, targetReady, targetText, statusText: "未探测", statusTone: "off" };
+    return { modeLabel, targetReady, targetText, statusText: "未连接", statusTone: "off" };
   }
   if (status.connected) {
-    return { modeLabel, targetReady, targetText, statusText: "握手通过", statusTone: "ok" };
+    return { modeLabel, targetReady, targetText, statusText: "已连接", statusTone: "ok" };
   }
   return {
     modeLabel,

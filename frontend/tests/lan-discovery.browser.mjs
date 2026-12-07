@@ -79,8 +79,9 @@ try {
   assert.equal(await host.inputValue(), "192.0.2.20");
   assert.equal(state.scans, 3);
 
-  // 4. 串口模式给出握手探测会打开串口、部分板子会重启的提示
-  await modal.locator("#conn-mode-select").selectOption("serial");
+  // 4. 双通道并列切换：切到串口模式时仍同时显示已存网络 IP，并给出连接设备打开串口可能触发自动重启的提示
+  await modal.locator("#conn-channel-serial").click();
+  assert.match(await modal.locator("#conn-channel-network").innerText(), /192\.0\.2\.20:23/, "切换到串口模式时仍同时展示已保存的 Wi-Fi 地址");
   await modal.locator("#wb-serial-probe-hint").filter({ hasText: "自动重启" }).waitFor();
 
   assert.deepEqual(errors, [], "页面运行期无异常");

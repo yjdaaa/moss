@@ -1180,9 +1180,13 @@ try {
   const officialDryRunToggle = page.locator("#voice-group-ai-bench-hub #voice-laser-dry-run-toggle");
   assert.equal(await officialDryRunToggle.isChecked(), false, "空跑开关默认关闭");
   assert.equal(await officialDryRunToggle.isDisabled(), true, "r79：未连接激光机时必须禁用空跑开关");
+  assert.equal(await page.locator("#voice-laser-connect-btn").isVisible(), true, "未连接时卡片就地提供连接设备按钮");
   assert.match(await page.locator("#voice-laser-bench-hint").innerText(), /请先连接激光雕刻机后再开启真机空跑/);
-  // 通过顶栏统一连接弹窗完成一次握手探测后，空跑开关解锁并可正常开关
-  await page.locator("#nav-hardware-status").click();
+  // 未连接时用真实鼠标坐标直接点击被禁用的「允许 AI 真机空跑测试」复选框（含 input 小方块位置），验证穿透触发提示且点「去连接设备」直达统一连接弹窗
+  const dryRunLabelBox = await page.locator("#voice-group-ai-bench-hub label.voice-check").boundingBox();
+  assert.ok(dryRunLabelBox, "空跑开关标签须可见");
+  await page.mouse.click(dryRunLabelBox.x + 8, dryRunLabelBox.y + dryRunLabelBox.height / 2);
+  await confirmDialog("去连接设备");
   const connModal = page.locator("#device-connection-modal");
   await connModal.waitFor();
   await connModal.locator("#conn-network-host").fill("192.0.2.88");

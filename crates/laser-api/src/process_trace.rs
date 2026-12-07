@@ -209,6 +209,7 @@ const UNTRACED_ROUTES: &[&str] = &[
     "/api/material-lab/status",
     "/api/material-lab/recent",
     "/api/registration/read-position",
+    "/api/connection/presence",
 ];
 /// 只读的轮询动作不进时间线（前端每几秒查一次状态，记下来全是噪音）。
 const READ_ONLY_ACTIONS: &[&str] = &[
@@ -652,6 +653,7 @@ pub(crate) fn api_step_label(method: &str, route: &str, body: &serde_json::Value
     let action = str_field(body, "action").unwrap_or("");
     match route {
         "/api/connection/check" => "检查激光机连接（握手）".into(),
+        "/api/connection/disconnect" => "断开激光机连接".into(),
         "/api/text-task/generate" => "请求生成文字刻图预览".into(),
         "/api/draw/preview" => "创作画板请求生成预览".into(),
         "/api/upload" => "上传文件".into(),

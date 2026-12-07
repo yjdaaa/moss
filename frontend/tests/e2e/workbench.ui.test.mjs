@@ -469,8 +469,8 @@ test("[UI-08] 工作台现场移头与对刀原点: 未探测时按钮禁用，�
     // 1. 面板默认收起；展开后因尚未握手探测，点动与设原点按钮禁用
     assert.equal(await page.locator("#wb-head-jog").evaluate((el) => el.open), false);
     await page.locator("#wb-head-jog-toggle").click();
-    assert.equal(await page.locator("#wb-jog-x-plus").isDisabled(), true, "未握手探测时点动按钮必须禁用");
-    assert.match(await page.locator("#wb-jog-reason").innerText(), /握手探测/);
+    assert.equal(await page.locator("#wb-jog-x-plus").isDisabled(), true, "未连接时点动按钮必须禁用");
+    assert.match(await page.locator("#wb-jog-reason").innerText(), /尚未连接|连接设备/);
 
     // 2. 在统一连接弹窗完成握手探测后，移头面板按钮解锁可用
     await page.locator("#wb-open-connection").click();

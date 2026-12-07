@@ -320,6 +320,7 @@ export function VoicePage({
   connectionStatus = null,
   dryRunStatus = null,
   onDryRunChange = null,
+  onOpenConnection = null,
 }) {
   const [status, setStatus] = useState(null);
   const [loadError, setLoadError] = useState("");
@@ -962,6 +963,7 @@ export function VoicePage({
                       connectionStatus={connectionStatus}
                       dryRunStatus={dryRunStatus}
                       onDryRunChange={onDryRunChange}
+                      onOpenConnection={onOpenConnection}
                     />
                   ),
                 },
