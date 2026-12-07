@@ -2,6 +2,23 @@
 
 阶段收尾或交付时的构建证据：时间、大小、SHA-256 与核对说明。规则见 [`AGENTS.md`](../../AGENTS.md)。新回执追加在最前面；历史条目内嵌的 hash 仍保留在 `CHANGELOG.md` 原条目中。
 
+## GitHub 仓库 `v0.4.0` 三端正式发布（2026-12-07）
+
+从 `main` 的 `9aee190` 推送附注标签 `v0.4.0`，触发 `.github/workflows/release.yml` [Run `47749740798`](https://github.com/yjdaaa/moss/actions/runs/47749740798)，Windows、macOS、Android 与发布任务全部成功。Android 固定使用 Build Tools 36.0.0 完成正式证书校验，离线语音版按原生许可门禁跳过；归档后的超长更新记录截断尾注正确指向 `docs/changelog/0.4.md`。[Release v0.4.0](https://github.com/yjdaaa/moss/releases/tag/v0.4.0) 于 05:07:33 UTC 公开并设为最新版本。
+
+| 产物 | 上传时间（UTC） | 字节 | SHA-256 |
+| --- | --- | ---: | --- |
+| `MOSS_0.4.0_android_aarch64.apk` | 05:07:31 | 43,105,910 | `a725c110362787565f59bf19b4971e3e2bd4a3a1af5a610931436dd4f28f013d` |
+| `MOSS_0.4.0_macos_universal.dmg` | 05:07:33 | 83,425,251 | `ca3040e98ee7427f8178ea134d40c37b83d3e5c032f1b1a230830f8ded14003a` |
+| `MOSS_0.4.0_windows_x64_portable.exe` | 05:07:33 | 96,697,856 | `b2cfc764a95185ef45c2543a86958d5497720ddc6187ab035595ecbd0d97b998` |
+| `MOSS_0.4.0_x64-lite-setup.exe` | 05:07:31 | 30,030,352 | `3384418a38bbae4e215d4859ee531c93a1e937bb8898476fb228a54edb98ff5b` |
+| `SHA256SUMS.txt` | 05:07:29 | 470 | `2bfb3562399e0577294630916a3b044fa806e0308fe0e5cf9bfb43a495f91f2e` |
+| `latest.json` | 05:07:30 | 1,298 | `cd2f54c9154fd1b7967faf83d5cb1fc20899e1d2024c219bc42b0d503501c5d4` |
+
+核对：六个公开下载地址均返回 HTTP 200；安装包的 GitHub 资产摘要与 `SHA256SUMS.txt` 逐项一致，另下载并复算 `SHA256SUMS.txt` 与 `latest.json` 哈希一致；`latest.json` 版本为 `0.4.0`，含 `windows-x86_64-lite` 与 `android-aarch64` 的更新地址与绑定版本的 minisign 签名。
+
+**未验证**：未下载全部云端大体积安装包到干净机器实装运行，未实测从 `v0.3.12` 经应用内更新升级到 `v0.4.0`；Windows 无 OV/EV 代码签名，macOS 采用 ad-hoc 签名且未公证；未连接真实激光雕刻机与小智硬件设备。
+
 ## `v0.4.0` 本机 macOS 通用发布包与 Apple Silicon 离线语音自用包（2026-12-07）
 
 工作区版本升至 `0.4.0` 并将 `0.4.0` 更新记录归档至 `docs/changelog/0.4.md`，在 macOS 开发机上通过 `node scripts/verify.mjs --full --e2e` 全量交付验证（脚本单测、根工作区与 `moss-voice-local` 格式/clippy/单测、前端 ESLint/单测/构建、22 项 Playwright 浏览器交互测试与 41 项回环 E2E 测试全部通过）。随后以 `scripts/build-macos-installer.sh --without-voice-sidecar` 构建对齐云端公开版的通用架构 DMG（`arm64` + `x86_64`），并以 `--with-voice-sidecar`（`MOSS_ALLOW_UNAUDITED_SIDECAR=1`，临时移出本地许可证据归档避免重复压入）构建仅供本机内部自用的 Apple Silicon 含离线语音辅助程序（协议 12、数据库 schema 24）完整 DMG，同时用 `scripts/quick-update-desktop.sh --with-voice-helper --with-host --version 0.4.0` 快更本机 `/Applications/MOSS.app`。交付文件与 `SHA256SUMS.txt` 位于 `target/moss-v0.4.0-local-release/`。
