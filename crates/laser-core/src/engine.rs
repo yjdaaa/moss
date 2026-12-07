@@ -911,6 +911,7 @@ fn rasterize_layout(layout: &RasterLayout<'_, '_>) -> Result<TextTaskArtifacts, 
             power_scale: None,
             dot_width_mm: 0.0,
             scan_offset_mm: scan_offset,
+            origin_offset_mm: (0.0, 0.0),
         },
     )?;
     // 位图坐标：x 右移一个过扫描，y 与版面（y 向上）相同

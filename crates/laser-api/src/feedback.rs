@@ -13,7 +13,7 @@ const CLASSES: &[&str] = &[
 const MIN_CONFIDENCE: f64 = 0.8;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) struct Params {
+pub(crate) struct Params {
     pub power: f64,
     pub feed: f64,
     pub passes: u32,
@@ -83,20 +83,10 @@ pub(super) fn generation_params(
     Ok(params)
 }
 
-/// n73（2026-11-08 用户决定）：这一次临时指定的功率 / 速度 / 遍数，覆盖材料库推荐或已采用的调参建议；
-/// 只影响这次生成的刀路（预览里显示，确认后才发送），不改材料库。范围与反馈调参相同。
-fn apply_manual_params(params: &mut Params, value: &Value) -> Result<(), String> {
-    let object = value
-        .as_object()
-        .ok_or("manual_params 必须是对象：{power_percent, feed_rate, passes}")?;
-    if let Some(key) = object
-        .keys()
-        .find(|key| !matches!(key.as_str(), "power_percent" | "feed_rate" | "passes"))
-    {
-        return Err(format!(
-            "manual_params 不支持 {key}，只能是 power_percent、feed_rate、passes"
-        ));
-    }
+pub(crate) fn apply_layer_param_overrides(
+    params: &mut Params,
+    object: &Map<String, Value>,
+) -> Result<(), String> {
     let number = |key: &str| -> Result<Option<f64>, String> {
         match object.get(key) {
             None | Some(Value::Null) => Ok(None),
@@ -126,6 +116,23 @@ fn apply_manual_params(params: &mut Params, value: &Value) -> Result<(), String>
         params.passes = passes as u32;
     }
     Ok(())
+}
+
+/// n73（2026-11-08 用户决定）：这一次临时指定的功率 / 速度 / 遍数，覆盖材料库推荐或已采用的调参建议；
+/// 只影响这次生成的刀路（预览里显示，确认后才发送），不改材料库。范围与反馈调参相同。
+fn apply_manual_params(params: &mut Params, value: &Value) -> Result<(), String> {
+    let object = value
+        .as_object()
+        .ok_or("manual_params 必须是对象：{power_percent, feed_rate, passes}")?;
+    if let Some(key) = object
+        .keys()
+        .find(|key| !matches!(key.as_str(), "power_percent" | "feed_rate" | "passes"))
+    {
+        return Err(format!(
+            "manual_params 不支持 {key}，只能是 power_percent、feed_rate、passes"
+        ));
+    }
+    apply_layer_param_overrides(params, object)
 }
 
 fn parse_g92_xy(line: &str) -> Option<(f64, f64)> {
@@ -1105,7 +1112,7 @@ pub(super) fn add_draw_view(workflow: &mut Value) {
     // 实际模式：vector（带刻法）/ raster / outline；原来矢量也写成 raster，摘要“策略”显示错（r49）
     let actual_mode = artifacts["mode"]
         .as_str()
-        .filter(|mode| matches!(*mode, "vector" | "outline"))
+        .filter(|mode| matches!(*mode, "vector" | "outline" | "layers"))
         .unwrap_or("raster");
     let task_type = if artifacts["laser_mode"].as_str() == Some("cut") {
         "cut"
@@ -1126,8 +1133,13 @@ pub(super) fn add_draw_view(workflow: &mut Value) {
         "mode": actual_mode, "task_type": task_type, "vector_style": artifacts["vector_style"],
         "pixel_size_mm": artifacts["pixel_size_mm"]
     });
-    if let (Some(warnings), Some(summary_map)) = (view_warnings, job_summary.as_object_mut()) {
-        summary_map.insert("warnings".into(), Value::Array(warnings));
+    if let Some(summary_map) = job_summary.as_object_mut() {
+        if let Some(layers) = artifacts.get("layers").filter(|v| v.is_array()) {
+            summary_map.insert("layers".into(), layers.clone());
+        }
+        if let Some(warnings) = view_warnings {
+            summary_map.insert("warnings".into(), Value::Array(warnings));
+        }
     }
     let view = json!({
         "job_summary": job_summary,

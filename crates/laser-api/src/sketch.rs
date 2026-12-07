@@ -401,6 +401,96 @@ pub(crate) fn select_elements(scene: &Value, ids: &std::collections::HashSet<Str
     }
 }
 
+/// 元素是否参与加工（排除已删除、完全透明与摄像头参考底图）。
+pub(crate) fn is_active_scene_element(element: &Value) -> bool {
+    if element.get("isDeleted").and_then(Value::as_bool) == Some(true)
+        || element
+            .get("opacity")
+            .and_then(Value::as_f64)
+            .is_some_and(|o| o <= 0.0)
+    {
+        return false;
+    }
+    !(element.get("type").and_then(Value::as_str) == Some("image")
+        && element
+            .get("customData")
+            .and_then(|c| c.get("moss_reference"))
+            .and_then(Value::as_bool)
+            == Some(true))
+}
+
+/// 元素是否为位图图片（`type == "image"` 且不带导入 SVG/DXF 的 `customData.moss_vector`）。
+pub(crate) fn is_bitmap_scene_element(element: &Value) -> bool {
+    is_active_scene_element(element)
+        && element.get("type").and_then(Value::as_str) == Some("image")
+        && element
+            .get("customData")
+            .and_then(|c| c.get("moss_vector"))
+            .is_none()
+}
+
+/// 按显式图层成员列表从画板场景中切分出各层有效元素，并校验图层元素类型约束：
+/// - 同一元素 ID 不能同时出现在多个图层；
+/// - 绑定文字（`containerId`）在自身未单独指定图层时跟随容器所在图层；
+/// - 位图只能放入 `image`（图片雕刻）层；`engrave` 与 `cut` 层只接受矢量元素。
+pub(crate) fn partition_explicit_layers(
+    scene: &Value,
+    assignments: &[(
+        laser_core::gcode::LayerKind,
+        std::collections::HashSet<String>,
+    )],
+) -> Result<Vec<(laser_core::gcode::LayerKind, Vec<Value>)>, String> {
+    let elements = scene
+        .get("elements")
+        .and_then(Value::as_array)
+        .or_else(|| scene.as_array())
+        .ok_or("画板场景里没有图形")?;
+
+    let mut all_explicit_ids: std::collections::HashSet<&str> = std::collections::HashSet::new();
+    for (_, ids) in assignments {
+        for id in ids {
+            if !all_explicit_ids.insert(id.as_str()) {
+                return Err(format!("图形 {id} 不能同时放入多个图层"));
+            }
+        }
+    }
+
+    let active: Vec<&Value> = elements
+        .iter()
+        .filter(|e| is_active_scene_element(e))
+        .collect();
+    let mut out = Vec::with_capacity(assignments.len());
+    for (kind, ids) in assignments {
+        let matched: Vec<Value> = active
+            .iter()
+            .filter(|element| {
+                let id = element.get("id").and_then(Value::as_str);
+                let container_id = element.get("containerId").and_then(Value::as_str);
+                id.is_some_and(|v| ids.contains(v))
+                    || (id.is_none_or(|v| !all_explicit_ids.contains(v))
+                        && container_id.is_some_and(|c| ids.contains(c)))
+            })
+            .map(|e| (*e).clone())
+            .collect();
+
+        match kind {
+            laser_core::gcode::LayerKind::Image => {}
+            laser_core::gcode::LayerKind::Engrave => {
+                if matched.iter().any(is_bitmap_scene_element) {
+                    return Err("位图只能放入图片雕刻层，矢量雕刻层不能包含位图元素".into());
+                }
+            }
+            laser_core::gcode::LayerKind::Cut => {
+                if matched.iter().any(is_bitmap_scene_element) {
+                    return Err("切割层只接受矢量图形，位图只能放入图片雕刻层".into());
+                }
+            }
+        }
+        out.push((*kind, matched));
+    }
+    Ok(out)
+}
+
 pub(crate) fn sketch_from_scene(
     scene: &Value,
     font_for: &dyn Fn(&str) -> Option<std::path::PathBuf>,
@@ -901,5 +991,78 @@ mod tests {
         assert!(sketch.has_image);
         assert!(sketch.is_empty());
         assert!(sketch_from_scene(&json!({"nothing": 1}), &no_font, VectorStyle::Canvas).is_err());
+    }
+
+    #[test]
+    fn partition_explicit_layers_validates_membership_types_and_bound_text() {
+        use laser_core::gcode::LayerKind;
+        let svg_vec = json!({
+            "version": 1,
+            "size": [10, 10],
+            "paths": [{"rings": [[[0, 0], [10, 0], [10, 10], [0, 10], [0, 0]]], "fill": false, "stroke": true}]
+        });
+        let scene = json!({"elements": [
+            {"id": "bmp-1", "type": "image", "x": 0, "y": 0, "width": 20, "height": 20},
+            {"id": "ref-1", "type": "image", "x": 0, "y": 0, "width": 100, "height": 100, "customData": {"moss_reference": true}},
+            {"id": "del-1", "type": "rectangle", "x": 0, "y": 0, "width": 10, "height": 10, "isDeleted": true},
+            {"id": "svg-1", "type": "image", "x": 30, "y": 0, "width": 10, "height": 10, "customData": {"moss_vector": svg_vec}},
+            {"id": "box-1", "type": "rectangle", "x": 0, "y": 30, "width": 40, "height": 20, "strokeColor": "#e03131"},
+            {"id": "txt-bound-follow", "type": "text", "containerId": "box-1", "x": 5, "y": 35, "width": 20, "height": 10, "text": "A"},
+            {"id": "box-2", "type": "rectangle", "x": 60, "y": 30, "width": 40, "height": 20, "strokeColor": "#e03131"},
+            {"id": "txt-bound-override", "type": "text", "containerId": "box-2", "x": 65, "y": 35, "width": 20, "height": 10, "text": "B"},
+        ]});
+
+        let set = |ids: &[&str]| -> std::collections::HashSet<String> {
+            ids.iter().map(|s| (*s).to_owned()).collect()
+        };
+
+        // 显式归层：导入 SVG 可入切割或雕刻层；未单独归层的绑定文字跟随容器，单独归层的绑定文字走显式层
+        let parts = partition_explicit_layers(
+            &scene,
+            &[
+                (LayerKind::Image, set(&["bmp-1", "ref-1", "del-1"])),
+                (LayerKind::Engrave, set(&["txt-bound-override"])),
+                (LayerKind::Cut, set(&["svg-1", "box-1", "box-2"])),
+            ],
+        )
+        .unwrap();
+        let ids_of = |idx: usize| -> Vec<String> {
+            parts[idx]
+                .1
+                .iter()
+                .filter_map(|e| e.get("id").and_then(Value::as_str).map(str::to_owned))
+                .collect()
+        };
+        assert_eq!(ids_of(0), vec!["bmp-1"]);
+        assert_eq!(ids_of(1), vec!["txt-bound-override"]);
+        assert_eq!(
+            ids_of(2),
+            vec!["svg-1", "box-1", "txt-bound-follow", "box-2"]
+        );
+
+        // 同一元素 ID 跨层重复拒绝
+        assert!(
+            partition_explicit_layers(
+                &scene,
+                &[
+                    (LayerKind::Engrave, set(&["box-1"])),
+                    (LayerKind::Cut, set(&["box-1"])),
+                ],
+            )
+            .unwrap_err()
+            .contains("多个图层")
+        );
+
+        // 位图放入矢量雕刻层或切割层一律拒绝
+        assert!(
+            partition_explicit_layers(&scene, &[(LayerKind::Engrave, set(&["bmp-1"]))])
+                .unwrap_err()
+                .contains("图片雕刻层")
+        );
+        assert!(
+            partition_explicit_layers(&scene, &[(LayerKind::Cut, set(&["bmp-1"]))])
+                .unwrap_err()
+                .contains("矢量")
+        );
     }
 }

@@ -3,6 +3,7 @@
 use super::*;
 
 mod draw;
+mod draw_layers;
 mod image_upload;
 mod options;
 mod shapes;

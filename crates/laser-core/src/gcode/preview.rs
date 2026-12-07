@@ -260,6 +260,128 @@ pub fn preview_outline_rgba_with_options(
     Ok(image)
 }
 
+/// 渲染创作画板多图层合成预览图：白底，位图层按实际灰度网格绘制，矢量雕刻线画蓝色，切割线画红色。
+pub fn preview_layered_rgba(
+    raster: Option<(&image::GrayImage, (f64, f64, f64, f64))>,
+    engrave_paths: &Paths,
+    cut_paths: &Paths,
+    width: u32,
+    height: u32,
+    width_mm: f64,
+    height_mm: f64,
+) -> Result<image::RgbaImage, &'static str> {
+    if width == 0
+        || height == 0
+        || !width_mm.is_finite()
+        || !height_mm.is_finite()
+        || width_mm <= 0.0
+        || height_mm <= 0.0
+    {
+        return Err("invalid preview dimensions");
+    }
+    let mut canvas = image::RgbaImage::from_pixel(width, height, image::Rgba([255, 255, 255, 255]));
+    let margin_x = f64::from(width) * 0.05;
+    let margin_y = f64::from(height) * 0.05;
+    let draw_w = (f64::from(width) - 2.0 * margin_x).max(1.0);
+    let draw_h = (f64::from(height) - 2.0 * margin_y).max(1.0);
+    let scale = (draw_w / width_mm).min(draw_h / height_mm);
+    let offset_x = margin_x + (draw_w - width_mm * scale) * 0.5;
+    let offset_y = margin_y + (draw_h - height_mm * scale) * 0.5;
+
+    if let Some((gray, (rx, ry, rw, rh))) = raster
+        && gray.width() > 0
+        && gray.height() > 0
+        && rw > 0.0
+        && rh > 0.0
+    {
+        let px0 = (rx * scale + offset_x).floor().max(0.0) as u32;
+        let py0 = (ry * scale + offset_y).floor().max(0.0) as u32;
+        let px1 = ((rx + rw) * scale + offset_x)
+            .ceil()
+            .clamp(0.0, f64::from(width)) as u32;
+        let py1 = ((ry + rh) * scale + offset_y)
+            .ceil()
+            .clamp(0.0, f64::from(height)) as u32;
+        let (gw, gh) = (gray.width(), gray.height());
+        let span_x = (rw * scale).max(1.0);
+        let span_y = (rh * scale).max(1.0);
+        for py in py0..py1 {
+            let v =
+                ((f64::from(py) + 0.5 - (ry * scale + offset_y)) / span_y).clamp(0.0, 0.999_999);
+            let gy = ((v * f64::from(gh)) as u32).min(gh - 1);
+            for px in px0..px1 {
+                let u = ((f64::from(px) + 0.5 - (rx * scale + offset_x)) / span_x)
+                    .clamp(0.0, 0.999_999);
+                let gx = ((u * f64::from(gw)) as u32).min(gw - 1);
+                let luma = gray.get_pixel(gx, gy).0[0];
+                canvas.put_pixel(px, py, image::Rgba([luma, luma, luma, 255]));
+            }
+        }
+    }
+
+    let w_i32 = width as i32;
+    let h_i32 = height as i32;
+    let mut draw_paths =
+        |paths: &Paths, core: [u8; 4], halo: [u8; 4]| -> Result<(), &'static str> {
+            for path in paths {
+                for pair in path.windows(2) {
+                    let ((x0, y0), (x1, y1)) = (pair[0], pair[1]);
+                    if !x0.is_finite() || !y0.is_finite() || !x1.is_finite() || !y1.is_finite() {
+                        return Err("path contains non-finite coordinates");
+                    }
+                    let (px0, py0) = (x0 * scale + offset_x, y0 * scale + offset_y);
+                    let (px1, py1) = (x1 * scale + offset_x, y1 * scale + offset_y);
+                    let Some((t0, t1)) = clip_segment(
+                        (px0, py0),
+                        (px1, py1),
+                        (-2.0, -2.0),
+                        (f64::from(width) + 2.0, f64::from(height) + 2.0),
+                    ) else {
+                        continue;
+                    };
+                    let (sx0, sy0) = (px0 + (px1 - px0) * t0, py0 + (py1 - py0) * t0);
+                    let (sx1, sy1) = (px0 + (px1 - px0) * t1, py0 + (py1 - py0) * t1);
+                    let steps = ((sx1 - sx0).hypot(sy1 - sy0) * 2.0).ceil().max(1.0) as u32;
+                    for step in 0..=steps {
+                        let t = f64::from(step) / f64::from(steps);
+                        let cx = (sx0 + (sx1 - sx0) * t).round() as i32;
+                        let cy = (sy0 + (sy1 - sy0) * t).round() as i32;
+                        for dy in -1..=1 {
+                            for dx in -1..=1 {
+                                let (nx, ny) = (cx + dx, cy + dy);
+                                if nx >= 0 && ny >= 0 && nx < w_i32 && ny < h_i32 {
+                                    let d2 = dx * dx + dy * dy;
+                                    if d2 == 0 {
+                                        canvas.put_pixel(nx as u32, ny as u32, image::Rgba(core));
+                                    } else if d2 == 1 {
+                                        let dst = canvas.get_pixel_mut(nx as u32, ny as u32);
+                                        if dst.0 != core {
+                                            let a = f64::from(halo[3]) / 255.0;
+                                            for (dst_c, &halo_c) in
+                                                dst.0[..3].iter_mut().zip(&halo[..3])
+                                            {
+                                                *dst_c = (f64::from(halo_c) * a
+                                                    + f64::from(*dst_c) * (1.0 - a))
+                                                    .round()
+                                                    as u8;
+                                            }
+                                            dst.0[3] = 255;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            Ok(())
+        };
+
+    draw_paths(engrave_paths, [24, 100, 171, 255], [24, 100, 171, 140])?;
+    draw_paths(cut_paths, [224, 49, 49, 255], [224, 49, 49, 160])?;
+    Ok(canvas)
+}
+
 /// 预览把圆弧拆成折线时的弦高容差（mm）：弧线看起来是光滑的，又不会为大圆生成过多点。
 pub const PREVIEW_ARC_TOLERANCE_MM: f64 = 0.02;
 

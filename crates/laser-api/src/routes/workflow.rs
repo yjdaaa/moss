@@ -385,7 +385,7 @@ impl ApiService {
     }
 
     fn handle_draw_preview(&self, body: &[u8]) -> Vec<u8> {
-        let mut object = match parse_json_object(body, 10 * 1024 * 1024) {
+        let mut object = match parse_json_object(body, 20 * 1024 * 1024) {
             Ok(value) => value,
             Err(error) => return http_json(400, failure(error, None)),
         };
@@ -419,6 +419,16 @@ impl ApiService {
         ) {
             Ok(a) => a,
             Err(error) => {
+                if let Some(msg) = error.strip_prefix("layers_conflict: ") {
+                    self.trace_generation_failed("/api/draw/preview", "draw", &object, msg);
+                    return http_json(
+                        400,
+                        failure(
+                            msg,
+                            Some(serde_json::json!({ "error_code": "layers_conflict" })),
+                        ),
+                    );
+                }
                 self.trace_generation_failed("/api/draw/preview", "draw", &object, &error);
                 return http_json(400, failure(error, None));
             }
@@ -444,6 +454,12 @@ impl ApiService {
 
         let mut input = object.clone();
         input.remove("image_data_url");
+        if let Some(layers_map) = input
+            .get_mut("layers")
+            .and_then(serde_json::Value::as_object_mut)
+        {
+            layers_map.remove("raster_image_data_url");
+        }
         let mut record = serde_json::json!({
             "workflow_id": workflow_id,
             "status": "preview_ready",

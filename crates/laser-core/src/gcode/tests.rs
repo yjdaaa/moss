@@ -96,6 +96,7 @@ fn raster_writer_supports_scanline_and_segment() {
         power_scale: None,
         dot_width_mm: 0.0,
         scan_offset_mm: 0.0,
+        origin_offset_mm: (0.0, 0.0),
     };
     let gcode = write_raster(&plan, 10, 2, &options).unwrap();
     assert!(gcode.contains("; Raster mode: black/white dithered scan"));
@@ -334,6 +335,7 @@ fn raster_writer_omits_redundant_m5_and_inherits_modal_feed_rate() {
         power_scale: Some(1000),
         dot_width_mm: 0.0,
         scan_offset_mm: 0.0,
+        origin_offset_mm: (0.0, 0.0),
     };
     let gcode = write_raster(&plan, 4, 2, &options).unwrap();
     // 验证：中间各行换向处不含 M5，整个 G-code 仅在结束时出现一次 M5
@@ -384,6 +386,7 @@ fn raster_options_for_tests() -> RasterWriterOptions {
         power_scale: Some(1000),
         dot_width_mm: 0.0,
         scan_offset_mm: 0.0,
+        origin_offset_mm: (0.0, 0.0),
     }
 }
 
@@ -525,6 +528,7 @@ fn write_raster_vertical_and_nan_options_never_panic() {
         power_scale: Some(1000),
         dot_width_mm: 0.0,
         scan_offset_mm: 0.0,
+        origin_offset_mm: (0.0, 0.0),
     };
     let gcode = write_raster(&plan, 2, 4, &options).unwrap();
     assert!(gcode.contains("G0 X0.000 Y"), "{gcode}");
@@ -707,6 +711,7 @@ fn raster_scan_offset_shifts_alternate_rows_against_travel() {
         power_scale: None,
         dot_width_mm: 0.0,
         scan_offset_mm: offset,
+        origin_offset_mm: (0.0, 0.0),
     };
     let burns = |gcode: &str| -> Vec<String> {
         gcode

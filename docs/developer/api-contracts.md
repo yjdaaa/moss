@@ -180,7 +180,7 @@ schema v8 的 voice_agent_runs 最近 50 条记录包含 run id、approval id、
 
 - 只接受 JSON 对象；`Content-Length` 为 0 视为空对象。
 - 超限 → 400 `请求体过大`；解析失败 → 400 `JSON 解析失败: …`；顶层非对象 → 400 `JSON 顶层必须是对象`。
-- 上限：`/api/upload` 20 MiB；`/api/draw/preview` 10 MiB；`/api/draw/state` 8 MiB；其余 64 KiB。
+- 上限：`/api/upload` 20 MiB；`/api/draw/preview` 20 MiB；`/api/draw/state` 8 MiB；其余 64 KiB。
 - 未知路径 → 404 `未找到路径`。
 
 ### 1.3 字段转换规则
@@ -320,11 +320,12 @@ Rust 实现复刻这些规则（`parse_bool` / `parse_float` / `parse_int`），
 | selected_element_ids | string[] | 否 | 仅 `vector`（2026-11-16，对齐 LightBurn“只加工选中图形”，不用选区原点）：只刻这些 Excalidraw 元素（及绑在选中容器上的文字），排版（缩放、居中、过扫描留边）仍按整幅画算，选中部分刻在它在整幅画里的位置；1 ~ 10000 个非空字符串。非矢量模式、选中图片、选中部分没有可刻内容时 400；成功时结果含 `selected_only=true` 与 `selection_note` |
 | machine_motion | object | 否 | 2026-11-16 按加速度估算工时：键名与 §3.3 `machine_limits` 相同——`x_accel_mm_s2`、`y_accel_mm_s2`（0 ~ 100000，只给一个时两轴同值）、`x_max_rate_mm_per_min`、`y_max_rate_mm_per_min`（G0 按两轴较大者走，再按方向逐轴封顶）、`junction_deviation_mm`（默认 0.01）；全部可省略，缺省按 1000 mm/s²。自动过扫描缺省时也取两轴加速度较小者。非数字或越界 400 |
 | path_options | object | 否 | 仅 `vector`。2026-11-16 对齐 LightBurn 优化设置：`prefer_corners`（闭合轮廓起刀点优先放在转角 > 45° 的尖角，默认 true）、`remove_overlaps`（整条重复的轮廓 / 线段只刻一遍，容差 0.01 mm，默认 true）；切割先内后外由刻法决定，不能在这里关 |
-| cut_options | object | 否 | 2026-11-17 技术书 r47 起只用于 `vector_style=cut`（矢量切割），键与 §3.4 文字外框切割相同（`kerf_mm`、桥位、引线、过切，默认全关），请求没写的键取材料库该厚度切割条目随材料保存的值；其他模式带非 null 的 `cut_options` 时 400“cut_options（切割设置）只用于画板矢量刻法“切割”或工作台文字的外框切割”。结果另含 `laser_mode`（`cut` / `engrave`）与 `cut_options`（同 §3.4 回显，含 `report`） |
+| cut_options | object | 否 | 2026-11-17 技术书 r47 起只用于 `vector_style=cut`（矢量切割）或含 `cut` 图层的多图层请求，键与 §3.4 文字外框切割相同（`kerf_mm`、桥位、引线、过切，默认全关），请求没写的键取材料库该厚度切割条目随材料保存的值；其他模式带非 null 的 `cut_options` 时 400。结果另含 `laser_mode`（`cut` / `engrave`）与 `cut_options`（同 §3.4 回显，含 `report`） |
+| layers | object | 否 | 2026-12-07（技术书 r95，S1）：多图层单任务先雕后切。结构 `{version?:1, raster_image_data_url?, raster_frame?:{x,y,width,height}, items:[{kind, element_ids, vector_style?, power_percent?, feed_rate?, passes?, air?}]}`。需同时传 `scene_json`；与顶层 `mode` / `vector_style` / `laser_mode` / `manual_params` / `feedback_params` / `selected_element_ids` 互斥（并存返回 400 `detail.error_code="layers_conflict"`）；不传或为 `null` 时走旧单模式路径、输出逐字节不变。`items` 含 1~3 项且 `kind`（`image` 图片雕刻 / `engrave` 矢量雕刻 / `cut` 切割）不重复，未知键拒绝；`element_ids` 为属于该层的画板元素 ID 数组（`0~10000` 个非空字符串，跨层重复 ID 返回 400，未显式归层的绑定文字 `containerId` 跟随容器）；位图元素只能放入 `image` 层，`engrave` 与 `cut` 层包含位图返回 400；无有效图形的空层自动忽略并写入 `artifacts.layer_note`（全空返回 400）；`image` 层非空时须同时提供 `raster_image_data_url`（只含该层元素、`exportPadding:0`）与 `raster_frame`（画板坐标正宽高外框）。`vector_style`（`canvas` / `outline` / `fill`）仅允许在 `engrave` 层；`power_percent`（`1~100`）、`feed_rate`（`100~6000` 整数）、`passes`（`1~5` 整数）省略时按该层查材料推荐（`cut` 层非空且材料库无该厚度切割参数时照旧 400）；S1 中 `air` 仅接受省略或 `false`（`true` 或 `air_command` 返回 400“气泵输出下一步开放”）。后端按所有非空矢量层外框 ∪ `raster_frame` 统一排版对齐，固定按 **`image` → `engrave`（先填充后描线）→ `cut`（先内后外）** 合成单份 G-code（全文件唯一 `G92`、结尾唯一 `M2`、单次写盘与单次 SHA-256，层内多遍连续执行不回原点） |
 | 连接字段 | 见 §1.5 | 否 | 只记录，不连接设备 |
 
-后端直接生成光栅或轮廓 G-code（`generate_draw_artifacts`），写入运行目录 `generated_assets/`，创建 `source_type="draw"` 的 workflow 并冻结 `confirmation_snapshot`。
-成功 `result` 含 `workflow_id`、`status=preview_ready`、`gcode_file`、`gcode_sha256`、`image_file`、`time_estimate`、`origin="lower_left"`、`origin_note`、`frame_mm:{min_x,max_x,min_y,max_y}`（供红光走边框）、`frame_hull_mm`（出光点凸包 `[[x,y],…]`，以激光头起点为原点，供橡皮筋走边框；含圆弧或出光点不足时为 null）、`artifacts.width_mm/height_mm/mode`（实际成品尺寸与生成方式）、`draw_lab:{job_summary, content_fingerprint}` 与 §1.4 的 `web`。`outline` 没有可描边的深色图形时 400。
+后端直接生成光栅、轮廓或多图层合成 G-code（`generate_draw_artifacts`），写入运行目录 `generated_assets/`，创建 `source_type="draw"` 的 workflow 并冻结 `confirmation_snapshot`。
+成功 `result` 含 `workflow_id`、`status=preview_ready`、`gcode_file`、`gcode_sha256`、`image_file`、`time_estimate`、`origin="lower_left"`、`origin_note`、`frame_mm:{min_x,max_x,min_y,max_y}`（供红光走边框）、`frame_hull_mm`（出光点凸包 `[[x,y],…]`，以激光头起点为原点，供橡皮筋走边框；含圆弧或出光点不足时为 null）、`artifacts.width_mm/height_mm/mode`（实际成品尺寸与生成方式）、`draw_lab:{job_summary, content_fingerprint}` 与 §1.4 的 `web`。`outline` 没有可描边的深色图形时 400。多图层请求成功时 `artifacts.mode="layers"`、`artifacts.actual_params=null`、`artifacts.laser_mode`（含非空切割层时为 `"cut"`，否则 `"engrave"`），并新增 `artifacts.layers[]`（每项含 `index`、`kind`、`label`、`mode`、`elements`、`power`、`power_scale`、`power_percent`、`feed_rate`、`passes`、`air`、`laser_mode`、剥注释后的待发送行号区间 `lines:[start,end)`、`estimated_seconds`，`engrave` 层另含 `vector_style`、`cut` 层另含 `cut_options`；`draw_lab.job_summary` 同步带 `mode:"layers"` 与 `layers`）以及合成白底彩色刀路预览图 `path_preview_file`。
 2026-11-17（技术书 r49）起画板记录的 `draw_lab.job_summary` 按实际模式填写：`mode` 为 `vector` / `raster` / `outline`（此前矢量也写成 `raster`，摘要“策略”显示错），另有 `vector_style`（矢量刻法）、`task_type`（`cut` / `engrave`）与 `pixel_size_mm`（光栅线距）；2026-11-26（技术书 r68）起当有效进给速度大于 `machine_motion` 两轴最大速度中的较小值时，`artifacts.warnings` 与 `draw_lab.job_summary.warnings` 返回非阻断提示 `["雕刻速度 X mm/min 超过固件最大速度 Y mm/min，固件会自动降速，工时与出光效果会偏离设定"]`（不夹紧或修改原速度；未超速时不带该键）。
 失败 400：各校验文案；`保存画板素材失败: …`。前端未收录的字段（`threshold`、`dither_algorithm`、`raster_quality_strategy` 等）当前被忽略。
 
@@ -506,7 +507,7 @@ Rust 实现：`cell_number` 必须在 1..cell_count；缺省的 material/thickne
 | 材料测试结果写回 | `select-cell` 写回功率、速度、遍数与线距（`pixel_size_mm`） | 线距即 LightBurn Interval |
 | 库条目保存整套图层设置（r40） | 雕刻参数格可带 `fill_options`（`grouping`、`angle_deg`、`cross_hatch`、`bidirectional`、`overscan_mm`），切割参数格可带 `cut_options`（`kerf_mm`、`tab_count` / `tab_spacing_mm`、`tab_width_mm`、`tabs_skip_inner`、`lead_in_mm`、`lead_out_mm`、`lead_angle_deg`、`overcut_mm`），存于参数格 `extra`，值域与生成请求相同 | **双向扫描偏移（含速度表）与机器加速度跟机器走，不进材料库**（放进来 400）。生成请求没写的键回落到推荐条目的值，结果 `fill_options.from_material` / `cut_options.from_material` 列出取自材料库的键；导入的库同样校验 |
 | Load / Save / Merge `.clb` | JSON 导出、导入（`replace` / `merge`） | **不支持 `.clb`**：LightBurn 私有 XML，单位与字段（mm/s、百分比功率、图层模式）需人工换算，未做导入器 |
-| Assign（复制设置到图层）/ Link（图层跟随库条目） | 无图层模型：每次预览按当时的材料库取推荐参数，预览后参数冻结进确认快照 | 行为接近“预览时 Link、确认后 Assign”；没有可链接的图层，故 Link **不适用** |
+| Assign（复制设置到图层）/ Link（图层跟随库条目） | 画板最多 3 个固定工艺图层（图片雕刻 / 矢量雕刻 / 切割，r95）；每次预览对未手填参数的图层按当时材料库取推荐参数，预览生成后冻结进确认快照 | 行为接近“未填项预览时按库取值、确认后冻结”；不支持图层持久化链接库条目 ID，故 Link **不适用** |
 | 每台设备一份材料库 | 单一材料库，参数统一按 0~1000 标尺存储、发送时按设备 `$30` 换算 | 多设备分库**暂不适用**（当前一台机器的使用方式）；不同功率机器请用不同材料名或导入 / 导出切换 |
 
 ### 3.10b `/api/time-calibration`（工时自校准，r40）

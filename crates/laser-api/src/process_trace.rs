@@ -15,6 +15,7 @@ use super::*;
 const ARTIFACT_FILE_KEYS: &[&str] = &[
     "gcode_file",
     "image_file",
+    "raster_image_file",
     "scene_file",
     "path_preview_file",
     "source_image_file",
@@ -24,6 +25,7 @@ const ARTIFACT_FILE_KEYS: &[&str] = &[
 /// 记录里写附件路径与字节数（2026-11-23 n110 起不再只留字节数）。
 const BULKY_KEYS: &[&str] = &[
     "image_data_url",
+    "raster_image_data_url",
     "scene_json",
     "scene",
     "_artifacts",

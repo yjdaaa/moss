@@ -9,6 +9,9 @@ pub(crate) fn generate_draw_artifacts(
     // 全局雕刻路线（r45）：请求没写 `mode` 时，矢量 → vector，转图片 → raster
     default_route: crate::engrave_route::EngraveRoute,
 ) -> Result<serde_json::Map<String, serde_json::Value>, String> {
+    if object.get("layers").is_some_and(|v| !v.is_null()) {
+        return super::draw_layers::generate_draw_layers_artifacts(object, generated_root, library);
+    }
     // 2026-11-16：工时按机器加速度估算（请求 `machine_motion`，缺省按默认值）
     let motion = parse_machine_motion(object)?;
     let image_data_url = object
@@ -602,108 +605,116 @@ pub(crate) fn generate_draw_artifacts(
 /// 留边与光栅导出一致（四周 16 个画板单位），等比放进成品尺寸并居中；有填充时四周再让出过扫描的距离，
 /// 关光滑行也不越出成品范围（激光头起点在左下角，不往负方向走）。
 /// 原尺寸排版的实际成品（2026-11-26 r70）：`(宽 mm, 高 mm, 是否因超出幅面等比缩小)`；没用原尺寸时为 `None`。
-type NativeSize = Option<(f64, f64, bool)>;
+pub(super) type NativeSize = Option<(f64, f64, bool)>;
 
-fn plan_sketch(
-    sketch: &crate::sketch::SketchGeometry,
-    // 排版（缩放、居中、过扫描留边）按它算：只刻选中图形时是整幅画，否则就是 `sketch`
-    layout: &crate::sketch::SketchGeometry,
-    width_mm: f64,
-    height_mm: f64,
+/// 画板坐标（y 向下）到成品毫米坐标（y 向下）的统一排版映射，单模式与多图层共用。
+pub(super) struct LayoutTransform {
+    pub bounds: (f64, f64, f64, f64),
+    pub padding: f64,
+    pub scale: f64,
+    pub ox: f64,
+    pub oy: f64,
+    pub height_mm: f64,
+    pub native_size: NativeSize,
+}
+
+impl LayoutTransform {
+    pub fn compute(
+        bounds: (f64, f64, f64, f64),
+        (reach_x, reach_y): (f64, f64),
+        width_mm: f64,
+        height_mm: f64,
+        native: Option<(f64, (f64, f64))>,
+    ) -> Result<Self, String> {
+        const PADDING: f64 = 16.0;
+        let (x0, y0, x1, y1) = bounds;
+        let padding = if native.is_some() { 0.0 } else { PADDING };
+        let (frame_w, frame_h) = ((x1 - x0) + 2.0 * padding, (y1 - y0) + 2.0 * padding);
+        let (width_mm, height_mm, scale, native_size) = match native {
+            Some((unit, (area_w, area_h))) => {
+                let (need_w, need_h) = (
+                    frame_w * unit + 2.0 * reach_x,
+                    frame_h * unit + 2.0 * reach_y,
+                );
+                if need_w <= area_w + 1e-9 && need_h <= area_h + 1e-9 {
+                    (need_w, need_h, unit, Some(false))
+                } else {
+                    // 超出幅面：整体等比缩小到放得下（过扫描 / 引线余量不缩），且不拉满行程，四周各留余量（r71）
+                    let axis = |avail: f64, frame: f64| {
+                        if frame > 1e-9 {
+                            avail / frame
+                        } else {
+                            f64::INFINITY
+                        }
+                    };
+                    let room = |area: f64, reach: f64| {
+                        (area - 2.0 * super::auto_fit_margin_mm(area)).max(area * 0.5) - 2.0 * reach
+                    };
+                    let s = axis(room(area_w, reach_x), frame_w)
+                        .min(axis(room(area_h, reach_y), frame_h))
+                        .min(unit);
+                    if !s.is_finite() || s <= 0.0 {
+                        return Err(
+                            "机器幅面放不下过扫描 / 引线余量，请调小过扫描或换大幅面".into()
+                        );
+                    }
+                    (
+                        frame_w * s + 2.0 * reach_x,
+                        frame_h * s + 2.0 * reach_y,
+                        s,
+                        Some(true),
+                    )
+                }
+            }
+            None => {
+                let (inner_w, inner_h) = (width_mm - 2.0 * reach_x, height_mm - 2.0 * reach_y);
+                if inner_w <= 0.0 || inner_h <= 0.0 {
+                    return Err("成品尺寸太小，放不下过扫描，请加大尺寸或调小过扫描".into());
+                }
+                let scale = (inner_w / frame_w).min(inner_h / frame_h);
+                (width_mm, height_mm, scale, None)
+            }
+        };
+        if !scale.is_finite() || scale <= 0.0 {
+            return Err("画板图形尺寸无效".into());
+        }
+        let (ox, oy) = (
+            (width_mm - frame_w * scale) / 2.0,
+            (height_mm - frame_h * scale) / 2.0,
+        );
+        let native_size: NativeSize = native_size.map(|shrunk| (width_mm, height_mm, shrunk));
+        Ok(Self {
+            bounds,
+            padding,
+            scale,
+            ox,
+            oy,
+            height_mm,
+            native_size,
+        })
+    }
+
+    pub fn point(&self, (x, y): (f64, f64)) -> (f64, f64) {
+        (
+            (x - self.bounds.0 + self.padding) * self.scale + self.ox,
+            (y - self.bounds.1 + self.padding) * self.scale + self.oy,
+        )
+    }
+
+    pub fn rect(&self, (x, y, w, h): (f64, f64, f64, f64)) -> (f64, f64, f64, f64) {
+        let (x0, y0) = self.point((x, y));
+        let (x1, y1) = self.point((x + w, y + h));
+        (x0, y0, x1 - x0, y1 - y0)
+    }
+}
+
+pub(super) fn plan_engrave(
+    mm: &crate::sketch::SketchGeometry,
+    start: laser_contracts::geometry::Point,
     fill: laser_core::vector_plan::FillOptions,
     path_options: &laser_core::vector_plan::PlanOptions,
-    // 切割刻法（r47）：先内后外切穿，切缝补偿按嵌套层数决定方向，规划后再加桥位、引线、过切
-    cut: Option<&laser_core::cut::CutOptions>,
-    // 原尺寸（2026-11-26 r70）：`(每画板单位 mm, 机器幅面)`；给了就忽略 width_mm / height_mm，
-    // 按这个比例 1:1 排版、不加四周留边，超出幅面时整体等比缩小
-    native: Option<(f64, (f64, f64))>,
-) -> Result<
-    (
-        laser_core::vector_plan::Planned,
-        Option<laser_core::cut::CutReport>,
-        NativeSize,
-    ),
-    String,
-> {
+) -> Result<laser_core::vector_plan::Planned, String> {
     use laser_core::vector_plan::{FillOptions, FillRule, Unit, plan_layers, scan_fill};
-    const PADDING: f64 = 16.0;
-    let (x0, y0, x1, y1) = layout.bounds().ok_or("画板里没有可刻的图形")?;
-    let (reach_x, reach_y) = if let Some(cut) = cut {
-        cut.validate().map_err(|e| e.to_string())?;
-        let reach = if cut.is_active() {
-            cut.extension_mm()
-        } else {
-            0.0
-        };
-        (reach, reach)
-    } else if layout.has_fills() {
-        fill.extension_mm()
-    } else {
-        (0.0, 0.0)
-    };
-    let padding = if native.is_some() { 0.0 } else { PADDING };
-    let (frame_w, frame_h) = ((x1 - x0) + 2.0 * padding, (y1 - y0) + 2.0 * padding);
-    let (width_mm, height_mm, scale, native_size) = match native {
-        Some((unit, (area_w, area_h))) => {
-            let (need_w, need_h) = (
-                frame_w * unit + 2.0 * reach_x,
-                frame_h * unit + 2.0 * reach_y,
-            );
-            if need_w <= area_w + 1e-9 && need_h <= area_h + 1e-9 {
-                (need_w, need_h, unit, Some(false))
-            } else {
-                // 超出幅面：整体等比缩小到放得下（过扫描 / 引线余量不缩），且不拉满行程，四周各留余量（r71）
-                let axis = |avail: f64, frame: f64| {
-                    if frame > 1e-9 {
-                        avail / frame
-                    } else {
-                        f64::INFINITY
-                    }
-                };
-                let room = |area: f64, reach: f64| {
-                    (area - 2.0 * super::auto_fit_margin_mm(area)).max(area * 0.5) - 2.0 * reach
-                };
-                let s = axis(room(area_w, reach_x), frame_w)
-                    .min(axis(room(area_h, reach_y), frame_h))
-                    .min(unit);
-                if !s.is_finite() || s <= 0.0 {
-                    return Err("机器幅面放不下过扫描 / 引线余量，请调小过扫描或换大幅面".into());
-                }
-                (
-                    frame_w * s + 2.0 * reach_x,
-                    frame_h * s + 2.0 * reach_y,
-                    s,
-                    Some(true),
-                )
-            }
-        }
-        None => {
-            let (inner_w, inner_h) = (width_mm - 2.0 * reach_x, height_mm - 2.0 * reach_y);
-            if inner_w <= 0.0 || inner_h <= 0.0 {
-                return Err("成品尺寸太小，放不下过扫描，请加大尺寸或调小过扫描".into());
-            }
-            let scale = (inner_w / frame_w).min(inner_h / frame_h);
-            (width_mm, height_mm, scale, None)
-        }
-    };
-    if !scale.is_finite() || scale <= 0.0 {
-        return Err("画板图形尺寸无效".into());
-    }
-    let (ox, oy) = (
-        (width_mm - frame_w * scale) / 2.0,
-        (height_mm - frame_h * scale) / 2.0,
-    );
-    let mm = sketch.map(|(x, y)| {
-        (
-            (x - x0 + padding) * scale + ox,
-            (y - y0 + padding) * scale + oy,
-        )
-    });
-    let native_size: NativeSize = native_size.map(|shrunk| (width_mm, height_mm, shrunk));
-    if let Some(cut) = cut {
-        let (planned, report) = plan_cut(&mm, height_mm, path_options, cut)?;
-        return Ok((planned, report, native_size));
-    }
     // 扫描角度按机器视角逆时针，画板坐标 y 向下时取反
     let options = |rule| FillOptions {
         rule,
@@ -727,10 +738,55 @@ fn plan_sketch(
         .map(Unit::Closed)
         .chain(mm.open.iter().cloned().map(Unit::Open))
         .collect();
+    plan_layers(vec![fills, strokes], start, path_options).map_err(|e| e.to_string())
+}
+
+fn plan_sketch(
+    sketch: &crate::sketch::SketchGeometry,
+    // 排版（缩放、居中、过扫描留边）按它算：只刻选中图形时是整幅画，否则就是 `sketch`
+    layout: &crate::sketch::SketchGeometry,
+    width_mm: f64,
+    height_mm: f64,
+    fill: laser_core::vector_plan::FillOptions,
+    path_options: &laser_core::vector_plan::PlanOptions,
+    // 切割刻法（r47）：先内后外切穿，切缝补偿按嵌套层数决定方向，规划后再加桥位、引线、过切
+    cut: Option<&laser_core::cut::CutOptions>,
+    // 原尺寸（2026-11-26 r70）：`(每画板单位 mm, 机器幅面)`；给了就忽略 width_mm / height_mm，
+    // 按这个比例 1:1 排版、不加四周留边，超出幅面时整体等比缩小
+    native: Option<(f64, (f64, f64))>,
+) -> Result<
+    (
+        laser_core::vector_plan::Planned,
+        Option<laser_core::cut::CutReport>,
+        NativeSize,
+    ),
+    String,
+> {
+    let bounds = layout.bounds().ok_or("画板里没有可刻的图形")?;
+    let (reach_x, reach_y) = if let Some(cut) = cut {
+        cut.validate().map_err(|e| e.to_string())?;
+        let reach = if cut.is_active() {
+            cut.extension_mm()
+        } else {
+            0.0
+        };
+        (reach, reach)
+    } else if layout.has_fills() {
+        fill.extension_mm()
+    } else {
+        (0.0, 0.0)
+    };
+    let transform =
+        LayoutTransform::compute(bounds, (reach_x, reach_y), width_mm, height_mm, native)?;
+    let mm = sketch.map(|p| transform.point(p));
+    let start = (0.0, transform.height_mm);
+    if let Some(cut) = cut {
+        let (planned, report) = plan_cut(&mm, start, path_options, cut)?;
+        return Ok((planned, report, transform.native_size));
+    }
     // 激光头起点在左下角：y 向下坐标里是 (0, height)；规划内部自检出光总长度不变
-    let planned = plan_layers(vec![fills, strokes], (0.0, height_mm), path_options)
-        .map_err(|e| e.to_string())?;
-    Ok((planned, None, native_size))
+    let planned = plan_engrave(&mm, start, fill, path_options)?;
+    Ok((planned, None, transform.native_size))
 }
 
 /// 点在多边形里（射线法，首尾点可重复）。
@@ -749,9 +805,9 @@ fn inside(p: laser_contracts::geometry::Point, ring: &[laser_contracts::geometry
 /// 画板切割（r47）：闭合图形各自一组、同一段文字一组；每组被别的组的轮廓包了几层决定是零件外框（偶数层，
 /// 切缝往外）还是孔（奇数层，切缝往孔里），切缝补偿按组做（文字组内按非零环绕合并、字里的孔自动反向）；
 /// 开放线条沿线切。先内后外规划，出光长度自检后再加桥位、引线、过切（同工作台文字外框切割）。
-fn plan_cut(
+pub(super) fn plan_cut(
     mm: &crate::sketch::SketchGeometry,
-    height_mm: f64,
+    start: laser_contracts::geometry::Point,
     path_options: &laser_core::vector_plan::PlanOptions,
     cut: &laser_core::cut::CutOptions,
 ) -> Result<
@@ -804,7 +860,7 @@ fn plan_cut(
     units.extend(mm.open.iter().cloned().map(Unit::Open));
     let mut planned = plan_layers(
         vec![units],
-        (0.0, height_mm),
+        start,
         &PlanOptions {
             inside_first: true,
             ..*path_options

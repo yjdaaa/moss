@@ -109,8 +109,7 @@ pub(super) fn raster_scan_options(
     Ok(parsed)
 }
 
-/// 按 [`raster_scan_options`] 的结果写位图 G-code（灰度模式变功率）；返回 G-code 与灰度的最小 / 最大 S 值。
-pub(super) fn write_prepared_raster(
+fn prepare_raster_writer(
     prepared: &laser_core::image_job::PreparedRaster,
     extras: &ImageModeExtras,
     scan: &ParsedFill,
@@ -118,7 +117,8 @@ pub(super) fn write_prepared_raster(
     power: i32,
     feed_rate: i32,
     work_area: (f64, f64),
-) -> Result<(String, Option<(i32, i32)>), String> {
+    origin_offset_mm: (f64, f64),
+) -> Result<(laser_core::gcode::RasterWriterOptions, Option<(i32, i32)>), String> {
     let pixel_size_mm = prepared.pixel_size_mm;
     if extras.dot_width_mm >= pixel_size_mm {
         return Err(format!(
@@ -145,9 +145,9 @@ pub(super) fn write_prepared_raster(
         } else {
             0.0
         },
+        origin_offset_mm,
     };
-    if let (Some(levels), Some(count)) = (&prepared.levels, prepared.gray_levels) {
-        // 灰度模式：最大功率 = 本次功率（材料库推荐 / 自定义 / 采用的调参建议），最小功率由请求给出
+    let gray_power = if prepared.levels.is_some() && prepared.gray_levels.is_some() {
         let min_power = (extras.gray_min_power_percent * 10.0).round() as i32;
         if min_power >= power {
             return Err(format!(
@@ -156,10 +156,86 @@ pub(super) fn write_prepared_raster(
                 f64::from(power) / 10.0
             ));
         }
+        Some((min_power, power))
+    } else {
+        None
+    };
+    Ok((writer_options, gray_power))
+}
+
+/// 写出位图程序体（供多图层任务合并，支持 `origin_offset_mm` 偏移）。
+pub(super) fn write_prepared_raster_body(
+    prepared: &laser_core::image_job::PreparedRaster,
+    extras: &ImageModeExtras,
+    scan: &ParsedFill,
+    material: &str,
+    power: i32,
+    feed_rate: i32,
+    work_area: (f64, f64),
+    origin_offset_mm: (f64, f64),
+) -> Result<(Vec<String>, Option<(i32, i32)>), String> {
+    let (writer_options, gray_power) = prepare_raster_writer(
+        prepared,
+        extras,
+        scan,
+        material,
+        power,
+        feed_rate,
+        work_area,
+        origin_offset_mm,
+    )?;
+    if let (Some(levels), Some(count), Some((min_power, _))) =
+        (&prepared.levels, prepared.gray_levels, gray_power)
+    {
+        let table = laser_core::raster::grayscale_power_table(count, min_power, power);
+        let body = laser_core::gcode::write_grayscale_raster_body(levels, &table, &writer_options)
+            .map_err(|e| e.to_string())?;
+        Ok((body, gray_power))
+    } else {
+        let plan = laser_core::raster::raster_plan_with_direction(
+            &prepared.bitmap,
+            "horizontal",
+            "scanline",
+        )
+        .map_err(|e| e.to_string())?;
+        let body = laser_core::gcode::write_raster_body(
+            &plan,
+            prepared.grid_width as usize,
+            prepared.grid_height as usize,
+            &writer_options,
+        )
+        .map_err(|e| e.to_string())?;
+        Ok((body, None))
+    }
+}
+
+/// 按 [`raster_scan_options`] 的结果写位图 G-code（灰度模式变功率）；返回 G-code 与灰度的最小 / 最大 S 值。
+pub(super) fn write_prepared_raster(
+    prepared: &laser_core::image_job::PreparedRaster,
+    extras: &ImageModeExtras,
+    scan: &ParsedFill,
+    material: &str,
+    power: i32,
+    feed_rate: i32,
+    work_area: (f64, f64),
+) -> Result<(String, Option<(i32, i32)>), String> {
+    let (writer_options, gray_power) = prepare_raster_writer(
+        prepared,
+        extras,
+        scan,
+        material,
+        power,
+        feed_rate,
+        work_area,
+        (0.0, 0.0),
+    )?;
+    if let (Some(levels), Some(count), Some((min_power, _))) =
+        (&prepared.levels, prepared.gray_levels, gray_power)
+    {
         let table = laser_core::raster::grayscale_power_table(count, min_power, power);
         let gcode = laser_core::gcode::write_grayscale_raster(levels, &table, &writer_options)
             .map_err(|e| e.to_string())?;
-        Ok((gcode, Some((min_power, power))))
+        Ok((gcode, gray_power))
     } else {
         let plan = laser_core::raster::raster_plan_with_direction(
             &prepared.bitmap,

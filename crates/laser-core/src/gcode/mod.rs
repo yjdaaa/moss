@@ -2,6 +2,7 @@
 
 mod estimate;
 mod framing;
+mod job;
 mod parse;
 mod preview;
 mod raster;
@@ -15,16 +16,21 @@ pub use framing::{
     MAX_FRAMING_OUTLINE_POINTS, burn_hull, generate_framing_gcode, generate_outline_framing_gcode,
     generate_paths_framing_gcode,
 };
+pub use job::{LayerBody, LayerKind, LayerSpan, last_body_xy, write_layered_job};
 pub use parse::{
     MotionExtents, detect_gcode_power_scale, motion_extents, parse_moves, rescale_gcode_power,
     write_move,
 };
 pub use preview::{
     MAX_PREVIEW_ARC_POINTS, MAX_PREVIEW_ARC_SEGMENTS, PREVIEW_ARC_TOLERANCE_MM, PreviewToolpath,
-    preview_outline, preview_outline_rgba, preview_outline_rgba_with_options, preview_toolpath,
+    preview_layered_rgba, preview_outline, preview_outline_rgba, preview_outline_rgba_with_options,
+    preview_toolpath,
 };
-pub use raster::{RasterWriterOptions, write_grayscale_raster, write_raster};
-pub use writer::{Step, write_outline, write_steps};
+pub use raster::{
+    RasterWriterOptions, write_grayscale_raster, write_grayscale_raster_body, write_raster,
+    write_raster_body,
+};
+pub use writer::{Step, write_outline, write_outline_body, write_steps, write_steps_body};
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Move {

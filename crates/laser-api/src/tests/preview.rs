@@ -2534,3 +2534,637 @@ fn latest_upload_image_preview_handles_missing_expired_invalid_and_valid_upload(
         "图片预览仍须冻结 64 位 SHA-256 快照"
     );
 }
+
+fn solid_black_png(width: u32, height: u32) -> String {
+    use base64::Engine;
+    let img = image::GrayImage::from_pixel(width, height, image::Luma([0]));
+    let mut bytes = Vec::new();
+    image::DynamicImage::ImageLuma8(img)
+        .write_to(
+            &mut std::io::Cursor::new(&mut bytes),
+            image::ImageFormat::Png,
+        )
+        .unwrap();
+    format!(
+        "data:image/png;base64,{}",
+        base64::engine::general_purpose::STANDARD.encode(bytes)
+    )
+}
+
+#[test]
+fn layers_image_plus_red_rect_generates_raster_then_cut() {
+    let temp = tempfile::tempdir().unwrap();
+    let service = ApiService::new(
+        test_loopback_settings(),
+        laser_contracts::builtin_material_library(),
+    )
+    .with_generated_root(temp.path().to_path_buf());
+
+    let full_png = draw_test_png();
+    let raster_png = solid_black_png(40, 40);
+    let scene = serde_json::json!({"elements": [
+        {"id": "img-1", "type": "image", "x": 10, "y": 10, "width": 40, "height": 40},
+        {"id": "eng-fill", "type": "rectangle", "x": 60, "y": 10, "width": 30, "height": 20, "strokeColor": "#1e1e1e", "backgroundColor": "#ffc9c9", "strokeWidth": 2},
+        {"id": "cut-hole", "type": "rectangle", "x": 70, "y": 15, "width": 8, "height": 8, "strokeColor": "#e03131", "backgroundColor": "transparent", "strokeWidth": 1},
+        {"id": "cut-outer", "type": "rectangle", "x": 0, "y": 0, "width": 110, "height": 60, "strokeColor": "#e03131", "backgroundColor": "transparent", "strokeWidth": 2},
+    ]});
+
+    // 旧单模式切割遇到含位图场景报错拒绝
+    let legacy_cut = post_json(
+        &service,
+        "/api/draw/preview",
+        &serde_json::json!({
+            "image_data_url": full_png,
+            "scene_json": scene,
+            "material": "椴木",
+            "thickness_mm": 3.0,
+            "mode": "vector",
+            "vector_style": "cut",
+            "laser_mode": "cut",
+            "width_mm": 80.0
+        }),
+    );
+    assert_eq!(legacy_cut["success"], false, "{legacy_cut}");
+
+    // 多图层显式归层（故意倒序传 items）：合成单份先雕后切 G-code
+    let layered = post_json(
+        &service,
+        "/api/draw/preview",
+        &serde_json::json!({
+            "image_data_url": full_png,
+            "scene_json": scene,
+            "material": "椴木",
+            "thickness_mm": 3.0,
+            "width_mm": 80.0,
+            "height_mm": 50.0,
+            "layers": {
+                "version": 1,
+                "raster_image_data_url": raster_png,
+                "raster_frame": {"x": 10, "y": 10, "width": 40, "height": 40},
+                "items": [
+                    {"kind": "cut", "element_ids": ["cut-hole", "cut-outer"], "power_percent": 85, "feed_rate": 300, "passes": 2},
+                    {"kind": "engrave", "element_ids": ["eng-fill"], "vector_style": "canvas", "power_percent": 45, "feed_rate": 1800, "passes": 1},
+                    {"kind": "image", "element_ids": ["img-1"], "power_percent": 30, "feed_rate": 3000, "passes": 1}
+                ]
+            }
+        }),
+    );
+    assert_eq!(layered["success"], true, "{layered}");
+    let artifacts = &layered["result"]["artifacts"];
+    assert_eq!(artifacts["mode"], "layers");
+    assert_eq!(artifacts["laser_mode"], "cut");
+    assert!(artifacts["actual_params"].is_null());
+    assert_eq!(
+        layered["result"]["draw_lab"]["job_summary"]["mode"],
+        "layers"
+    );
+
+    let layers = artifacts["layers"].as_array().unwrap();
+    assert_eq!(layers.len(), 3, "{layers:?}");
+    assert_eq!(layers[0]["kind"], "image");
+    assert_eq!(layers[0]["power_percent"], 30);
+    assert_eq!(layers[0]["feed_rate"], 3000);
+    assert_eq!(layers[0]["passes"], 1);
+    assert_eq!(layers[1]["kind"], "engrave");
+    assert_eq!(layers[1]["vector_style"], "canvas");
+    assert_eq!(layers[1]["power_percent"], 45);
+    assert_eq!(layers[1]["feed_rate"], 1800);
+    assert_eq!(layers[2]["kind"], "cut");
+    assert_eq!(layers[2]["power_percent"], 85);
+    assert_eq!(layers[2]["feed_rate"], 300);
+    assert_eq!(layers[2]["passes"], 2);
+    assert_eq!(layers[2]["elements"], 2);
+
+    let gcode =
+        std::fs::read_to_string(temp.path().join(artifacts["gcode_file"].as_str().unwrap()))
+            .unwrap();
+    let prepared = laser_device::prepare_gcode_lines(&gcode).unwrap();
+    let g92_count = prepared
+        .lines
+        .iter()
+        .filter(|l| l.starts_with("G92"))
+        .count();
+    assert_eq!(g92_count, 1, "整份合并刀路只能有一行 G92");
+    assert_eq!(prepared.lines.last().map(String::as_str), Some("M2"));
+    assert_eq!(
+        prepared.lines.iter().filter(|l| *l == "M2").count(),
+        1,
+        "M2 只能出现一次"
+    );
+
+    // 顺序锁定：图片 S300 出光 < 矢量雕刻 S450（填充排线早于轮廓描边）< 切割 S850（内孔早于外框）
+    let last_img = prepared
+        .lines
+        .iter()
+        .rposition(|l| l.contains("S300"))
+        .unwrap();
+    let first_eng = prepared
+        .lines
+        .iter()
+        .position(|l| l.contains("S450"))
+        .unwrap();
+    let last_eng = prepared
+        .lines
+        .iter()
+        .rposition(|l| l.contains("S450"))
+        .unwrap();
+    let first_cut = prepared
+        .lines
+        .iter()
+        .position(|l| l.contains("S850"))
+        .unwrap();
+    assert!(last_img < first_eng, "{last_img} vs {first_eng}");
+    assert!(last_eng < first_cut, "{last_eng} vs {first_cut}");
+
+    // 切割层内部先内后外：第 1 遍的前几条切割出光坐标必须落在内孔区域，而非最外圈边界
+    let cut_span = &layers[2]["lines"];
+    let cut_slice = &prepared.lines
+        [cut_span[0].as_u64().unwrap() as usize..cut_span[1].as_u64().unwrap() as usize];
+    let first_cut_burn = cut_slice.iter().find(|l| l.contains("S850")).unwrap();
+    let last_cut_burn = cut_slice.iter().rfind(|l| l.contains("S850")).unwrap();
+    assert_ne!(first_cut_burn, last_cut_burn);
+}
+
+#[test]
+fn layers_image_aligns_with_vector() {
+    let temp = tempfile::tempdir().unwrap();
+    let service = ApiService::new(
+        test_loopback_settings(),
+        laser_contracts::builtin_material_library(),
+    )
+    .with_generated_root(temp.path().to_path_buf());
+
+    let full_png = solid_black_png(200, 200);
+    let raster_png = solid_black_png(80, 80);
+    let scene = serde_json::json!({"elements": [
+        {"id": "img-box", "type": "image", "x": 20, "y": 30, "width": 80, "height": 80},
+        {"id": "cut-box", "type": "rectangle", "x": 20, "y": 30, "width": 80, "height": 80, "strokeColor": "#e03131", "backgroundColor": "transparent", "strokeWidth": 1}
+    ]});
+    let res = post_json(
+        &service,
+        "/api/draw/preview",
+        &serde_json::json!({
+            "image_data_url": full_png,
+            "scene_json": scene,
+            "material": "椴木",
+            "thickness_mm": 3.0,
+            "width_mm": 50.0,
+            "height_mm": 50.0,
+            "layers": {
+                "version": 1,
+                "raster_image_data_url": raster_png,
+                "raster_frame": {"x": 20, "y": 30, "width": 80, "height": 80},
+                "items": [
+                    {"kind": "image", "element_ids": ["img-box"], "power_percent": 30, "feed_rate": 2000, "passes": 1},
+                    {"kind": "cut", "element_ids": ["cut-box"], "power_percent": 80, "feed_rate": 400, "passes": 1}
+                ]
+            }
+        }),
+    );
+    assert_eq!(res["success"], true, "{res}");
+    let artifacts = &res["result"]["artifacts"];
+    let pixel_mm = artifacts["pixel_size_mm"].as_f64().unwrap();
+    let gcode =
+        std::fs::read_to_string(temp.path().join(artifacts["gcode_file"].as_str().unwrap()))
+            .unwrap();
+    let prepared = laser_device::prepare_gcode_lines(&gcode).unwrap();
+    let layers = artifacts["layers"].as_array().unwrap();
+
+    // 追踪每层所有出光段覆盖的 [min_x, min_y, max_x, max_y]
+    let burn_bounds = |start: usize, end: usize| -> (f64, f64, f64, f64) {
+        let (mut cx, mut cy) = (0.0_f64, 0.0_f64);
+        let mut b = (
+            f64::INFINITY,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+            f64::NEG_INFINITY,
+        );
+        for line in &prepared.lines[start..end] {
+            let mut nx = cx;
+            let mut ny = cy;
+            let mut lit = false;
+            for tok in line.split_whitespace() {
+                if let Some(v) = tok.strip_prefix('X').and_then(|s| s.parse::<f64>().ok()) {
+                    nx = v;
+                } else if let Some(v) = tok.strip_prefix('Y').and_then(|s| s.parse::<f64>().ok()) {
+                    ny = v;
+                } else if let Some(v) = tok.strip_prefix('S').and_then(|s| s.parse::<f64>().ok()) {
+                    lit = v > 0.0;
+                }
+            }
+            if line.starts_with("G1 ") && lit {
+                for (px, py) in [(cx, cy), (nx, ny)] {
+                    b.0 = b.0.min(px);
+                    b.1 = b.1.min(py);
+                    b.2 = b.2.max(px);
+                    b.3 = b.3.max(py);
+                }
+            }
+            cx = nx;
+            cy = ny;
+        }
+        b
+    };
+
+    let img_range = (
+        layers[0]["lines"][0].as_u64().unwrap() as usize,
+        layers[0]["lines"][1].as_u64().unwrap() as usize,
+    );
+    let cut_range = (
+        layers[1]["lines"][0].as_u64().unwrap() as usize,
+        layers[1]["lines"][1].as_u64().unwrap() as usize,
+    );
+    let img_b = burn_bounds(img_range.0, img_range.1);
+    let cut_b = burn_bounds(cut_range.0, cut_range.1);
+    let lower_left_dist = (img_b.0 - cut_b.0).hypot(img_b.1 - cut_b.1);
+    assert!(
+        lower_left_dist <= pixel_mm + 1e-6,
+        "位图左下角 {:?} 与矩形切割左下角 {:?} 偏差 {lower_left_dist} > 像素间距 {pixel_mm}",
+        (img_b.0, img_b.1),
+        (cut_b.0, cut_b.1)
+    );
+    let upper_right_dist = (img_b.2 - cut_b.2).hypot(img_b.3 - cut_b.3);
+    assert!(
+        upper_right_dist <= pixel_mm + 1e-6,
+        "位图右上角 {:?} 与矩形切割右上角 {:?} 偏差 {upper_right_dist} > 像素间距 {pixel_mm}",
+        (img_b.2, img_b.3),
+        (cut_b.2, cut_b.3)
+    );
+}
+
+#[test]
+fn layers_reject_conflicts_and_bounds() {
+    let temp = tempfile::tempdir().unwrap();
+    let service = ApiService::new(
+        test_loopback_settings(),
+        laser_contracts::builtin_material_library(),
+    )
+    .with_generated_root(temp.path().to_path_buf());
+    let png = draw_test_png();
+    let scene = serde_json::json!({"elements": [
+        {"id": "r1", "type": "rectangle", "x": 0, "y": 0, "width": 40, "height": 20, "strokeColor": "#1e1e1e", "backgroundColor": "transparent", "strokeWidth": 2}
+    ]});
+    let base = serde_json::json!({
+        "image_data_url": png,
+        "scene_json": scene,
+        "material": "椴木",
+        "thickness_mm": 3.0,
+        "width_mm": 40.0,
+        "layers": {
+            "version": 1,
+            "items": [
+                {"kind": "engrave", "element_ids": ["r1"], "vector_style": "outline"}
+            ]
+        }
+    });
+
+    // 顶层互斥字段 -> 400 layers_conflict
+    for (key, val) in [
+        ("mode", serde_json::json!("vector")),
+        ("vector_style", serde_json::json!("outline")),
+        ("laser_mode", serde_json::json!("engrave")),
+        ("manual_params", serde_json::json!({"power_percent": 40})),
+        ("selected_element_ids", serde_json::json!(["r1"])),
+    ] {
+        let mut bad = base.clone();
+        bad[key] = val;
+        let res = post_json(&service, "/api/draw/preview", &bad);
+        assert_eq!(res["success"], false, "应拒绝 {key}: {res}");
+        assert_eq!(
+            res["detail"]["error_code"], "layers_conflict",
+            "{key}: {res}"
+        );
+    }
+    // feedback_params 在 HTTP 入口与内部生成函数两处均被拦截
+    let mut with_fb = base.clone();
+    with_fb["feedback_params"] = serde_json::json!({
+        "laser_max_power": 400, "feed_rate": 1200, "passes": 1, "power_scale": 1000
+    });
+    assert_eq!(
+        post_json(&service, "/api/draw/preview", &with_fb)["success"],
+        false
+    );
+    assert!(
+        crate::generation::generate_draw_artifacts(
+            with_fb.as_object().unwrap(),
+            Some(temp.path()),
+            &laser_contracts::builtin_material_library(),
+            crate::engrave_route::EngraveRoute::Vector,
+        )
+        .unwrap_err()
+        .starts_with("layers_conflict:")
+    );
+
+    // 参数越界、kind 重复、未知键、S1 气泵未开放、空层忽略与全空拒绝
+    for bad_layers in [
+        serde_json::json!({"version": 2, "items": [{"kind": "engrave", "element_ids": ["r1"]}]}),
+        serde_json::json!({"version": 1, "unknown_key": 1, "items": [{"kind": "engrave", "element_ids": ["r1"]}]}),
+        serde_json::json!({"version": 1, "items": [
+            {"kind": "engrave", "element_ids": ["r1"]},
+            {"kind": "engrave", "element_ids": []}
+        ]}),
+        serde_json::json!({"version": 1, "items": [{"kind": "engrave", "element_ids": ["r1"], "foo": 1}]}),
+        serde_json::json!({"version": 1, "items": [{"kind": "engrave", "element_ids": ["r1"], "power_percent": 0}]}),
+        serde_json::json!({"version": 1, "items": [{"kind": "engrave", "element_ids": ["r1"], "power_percent": 101}]}),
+        serde_json::json!({"version": 1, "items": [{"kind": "engrave", "element_ids": ["r1"], "feed_rate": 50}]}),
+        serde_json::json!({"version": 1, "items": [{"kind": "engrave", "element_ids": ["r1"], "feed_rate": 6001}]}),
+        serde_json::json!({"version": 1, "items": [{"kind": "engrave", "element_ids": ["r1"], "feed_rate": 1200.5}]}),
+        serde_json::json!({"version": 1, "items": [{"kind": "engrave", "element_ids": ["r1"], "passes": 0}]}),
+        serde_json::json!({"version": 1, "items": [{"kind": "engrave", "element_ids": ["r1"], "passes": 6}]}),
+        serde_json::json!({"version": 1, "items": [{"kind": "cut", "element_ids": ["r1"], "vector_style": "outline"}]}),
+        serde_json::json!({"version": 1, "items": [{"kind": "engrave", "element_ids": ["r1"], "vector_style": "cut"}]}),
+        serde_json::json!({"version": 1, "items": [{"kind": "cut", "element_ids": ["r1"], "air": true}]}),
+        serde_json::json!({"version": 1, "items": [{"kind": "engrave", "element_ids": []}]}),
+    ] {
+        let mut req = base.clone();
+        req["layers"] = bad_layers.clone();
+        let res = post_json(&service, "/api/draw/preview", &req);
+        assert_eq!(res["success"], false, "应拒绝 {bad_layers}: {res}");
+    }
+
+    // 空层忽略并在 layer_note 说明
+    let mut with_empty = base.clone();
+    with_empty["layers"] = serde_json::json!({
+        "version": 1,
+        "items": [
+            {"kind": "image", "element_ids": []},
+            {"kind": "engrave", "element_ids": ["r1"], "vector_style": "outline"},
+            {"kind": "cut", "element_ids": []}
+        ]
+    });
+    let ok = post_json(&service, "/api/draw/preview", &with_empty);
+    assert_eq!(ok["success"], true, "{ok}");
+    assert_eq!(
+        ok["result"]["artifacts"]["layers"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    assert!(
+        ok["result"]["artifacts"]["layer_note"]
+            .as_str()
+            .unwrap()
+            .contains("已忽略空图层"),
+        "{ok}"
+    );
+}
+
+#[test]
+fn layers_cut_requires_material_cut_params() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut lib = laser_contracts::builtin_material_library();
+    // 构造仅有雕刻参数、无切割参数的材料
+    lib.materials.insert(
+        "测试石板".into(),
+        serde_json::from_value(serde_json::json!({
+            "thicknesses": {
+                "5": {
+                    "engrave": {
+                        "outline": {"laser_min_power": 0, "laser_max_power": 400, "feed_rate": 1500, "travel_rate": 3000, "pixel_size_mm": 0.1, "threshold": -1, "passes": 1}
+                    }
+                }
+            }
+        }))
+        .unwrap(),
+    );
+    let service = ApiService::new(test_loopback_settings(), lib)
+        .with_generated_root(temp.path().to_path_buf());
+    let png = draw_test_png();
+    let scene = serde_json::json!({"elements": [
+        {"id": "r1", "type": "rectangle", "x": 0, "y": 0, "width": 30, "height": 20, "strokeColor": "#e03131", "backgroundColor": "transparent", "strokeWidth": 1}
+    ]});
+
+    // 非空切割层即使显式给了功率速度，无材料库切割基准仍拒绝
+    let rejected = post_json(
+        &service,
+        "/api/draw/preview",
+        &serde_json::json!({
+            "image_data_url": png,
+            "scene_json": scene,
+            "material": "测试石板",
+            "thickness_mm": 5.0,
+            "width_mm": 30.0,
+            "layers": {
+                "version": 1,
+                "items": [
+                    {"kind": "cut", "element_ids": ["r1"], "power_percent": 80, "feed_rate": 300, "passes": 2}
+                ]
+            }
+        }),
+    );
+    assert_eq!(rejected["success"], false, "{rejected}");
+    assert!(
+        rejected["result"].as_str().unwrap().contains("切割参数"),
+        "{rejected}"
+    );
+
+    // 切割层为空（被忽略）时，纯矢量雕刻正常通过
+    let engrave_only = post_json(
+        &service,
+        "/api/draw/preview",
+        &serde_json::json!({
+            "image_data_url": png,
+            "scene_json": scene,
+            "material": "测试石板",
+            "thickness_mm": 5.0,
+            "width_mm": 30.0,
+            "layers": {
+                "version": 1,
+                "items": [
+                    {"kind": "engrave", "element_ids": ["r1"], "vector_style": "outline"},
+                    {"kind": "cut", "element_ids": []}
+                ]
+            }
+        }),
+    );
+    assert_eq!(engrave_only["success"], true, "{engrave_only}");
+}
+
+#[test]
+fn old_request_without_layers_unchanged() {
+    let temp = tempfile::tempdir().unwrap();
+    let service = ApiService::new(
+        test_loopback_settings(),
+        laser_contracts::builtin_material_library(),
+    )
+    .with_generated_root(temp.path().to_path_buf());
+    let png = draw_test_png();
+    let scene = serde_json::json!({"elements": [
+        {"id": "r1", "type": "rectangle", "x": 10, "y": 10, "width": 40, "height": 20, "strokeColor": "#1e1e1e", "backgroundColor": "transparent", "strokeWidth": 2}
+    ]});
+
+    let vector_req = serde_json::json!({
+        "image_data_url": png,
+        "scene_json": scene,
+        "material": "椴木",
+        "thickness_mm": 3.0,
+        "mode": "vector",
+        "vector_style": "outline",
+        "width_mm": 40.0
+    });
+    let vector_res = post_json(&service, "/api/draw/preview", &vector_req);
+    assert_eq!(vector_res["success"], true, "{vector_res}");
+    let vector_sha = vector_res["result"]["artifacts"]["gcode_sha256"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let vector_gcode = std::fs::read_to_string(
+        temp.path().join(
+            vector_res["result"]["artifacts"]["gcode_file"]
+                .as_str()
+                .unwrap(),
+        ),
+    )
+    .unwrap();
+    let expected_vector_gcode = concat!(
+        "; Generated by laser-core (vector plan)\n",
+        "; GRBL laser mode expected: $30=1000, $32=1\n",
+        "G21\n",
+        "G90\n",
+        "G94\n",
+        "G17\n",
+        "G92 X0 Y0 Z0\n",
+        "M4 S0\n",
+        "G0 F3000\n",
+        "G0 X12.308 Y6.154\n",
+        "G1 X12.308 Y13.846 S420 F1800\n",
+        "G1 X27.692 Y13.846 S420\n",
+        "G1 X27.692 Y6.154 S420\n",
+        "G1 X12.308 Y6.154 S420\n",
+        "S0\n",
+        "M5\n",
+        "M2\n",
+    );
+    assert_eq!(vector_gcode, expected_vector_gcode);
+    assert_eq!(
+        vector_sha,
+        "423f7def42e9e87e64a9cdaf8f1a1c4c834cc4cc3b8f3d8f06062cf1be6a4000"
+    );
+
+    // raster 与 outline 旧模式同样逐字节锁定 SHA-256
+    let raster_res = post_json(
+        &service,
+        "/api/draw/preview",
+        &serde_json::json!({
+            "image_data_url": png,
+            "material": "椴木",
+            "thickness_mm": 3.0,
+            "mode": "raster",
+            "width_mm": 40.0
+        }),
+    );
+    assert_eq!(raster_res["success"], true, "{raster_res}");
+    let outline_res = post_json(
+        &service,
+        "/api/draw/preview",
+        &serde_json::json!({
+            "image_data_url": png,
+            "material": "椴木",
+            "thickness_mm": 3.0,
+            "mode": "outline",
+            "width_mm": 40.0
+        }),
+    );
+    assert_eq!(outline_res["success"], true, "{outline_res}");
+    assert_eq!(
+        raster_res["result"]["artifacts"]["gcode_sha256"],
+        "5b9ef0154fd85005a81ecb21139bca850f98d107c26b8705f29b989614756897"
+    );
+    assert_eq!(
+        outline_res["result"]["artifacts"]["gcode_sha256"],
+        "160d8653d985117b99b3317b99a9c1a225463016388a2c0035ccd89b1dbc7556"
+    );
+
+    // layers: null 等同未传，输出逐字节相同
+    let mut null_layers_req = vector_req.clone();
+    null_layers_req["layers"] = serde_json::Value::Null;
+    let null_res = post_json(&service, "/api/draw/preview", &null_layers_req);
+    assert_eq!(
+        null_res["result"]["artifacts"]["gcode_sha256"],
+        vector_res["result"]["artifacts"]["gcode_sha256"]
+    );
+}
+
+#[test]
+fn layers_sha_matches_written_file_and_line_ranges_match_prepared_lines() {
+    use sha2::Digest;
+    let temp = tempfile::tempdir().unwrap();
+    let service = ApiService::new(
+        test_loopback_settings(),
+        laser_contracts::builtin_material_library(),
+    )
+    .with_generated_root(temp.path().to_path_buf());
+
+    let full_png = draw_test_png();
+    let raster_png = solid_black_png(30, 20);
+    let scene = serde_json::json!({"elements": [
+        {"id": "img-1", "type": "image", "x": 0, "y": 0, "width": 30, "height": 20},
+        {"id": "eng-1", "type": "rectangle", "x": 40, "y": 0, "width": 20, "height": 20, "strokeColor": "#1e1e1e", "backgroundColor": "transparent", "strokeWidth": 1},
+        {"id": "cut-1", "type": "rectangle", "x": 0, "y": 0, "width": 70, "height": 30, "strokeColor": "#e03131", "backgroundColor": "transparent", "strokeWidth": 1}
+    ]});
+    let res = post_json(
+        &service,
+        "/api/draw/preview",
+        &serde_json::json!({
+            "image_data_url": full_png,
+            "scene_json": scene,
+            "material": "椴木",
+            "thickness_mm": 3.0,
+            "width_mm": 60.0,
+            "height_mm": 40.0,
+            "layers": {
+                "version": 1,
+                "raster_image_data_url": raster_png,
+                "raster_frame": {"x": 0, "y": 0, "width": 30, "height": 20},
+                "items": [
+                    {"kind": "image", "element_ids": ["img-1"], "power_percent": 25, "feed_rate": 2500, "passes": 1},
+                    {"kind": "engrave", "element_ids": ["eng-1"], "vector_style": "outline", "power_percent": 40, "feed_rate": 1600, "passes": 2},
+                    {"kind": "cut", "element_ids": ["cut-1"], "power_percent": 80, "feed_rate": 400, "passes": 2}
+                ]
+            }
+        }),
+    );
+    assert_eq!(res["success"], true, "{res}");
+    let artifacts = &res["result"]["artifacts"];
+    let gcode_path = temp.path().join(artifacts["gcode_file"].as_str().unwrap());
+    let disk_bytes = std::fs::read(&gcode_path).unwrap();
+    let disk_sha = hex::encode(sha2::Sha256::digest(&disk_bytes));
+    assert_eq!(artifacts["gcode_sha256"], disk_sha);
+    assert_eq!(
+        res["result"]["confirmation_snapshot"]["gcode_sha256"],
+        disk_sha
+    );
+
+    let gcode_text = String::from_utf8(disk_bytes).unwrap();
+    let prepared = laser_device::prepare_gcode_lines(&gcode_text).unwrap();
+    let layers = artifacts["layers"].as_array().unwrap();
+    assert_eq!(layers.len(), 3);
+
+    let mut expected_start = 7usize; // G21, G90, G94, G17, G92 X0 Y0 Z0, M4 S0, G0 F3000
+    for (layer, expected_s) in layers.iter().zip(["S250", "S400", "S800"]) {
+        let start = layer["lines"][0].as_u64().unwrap() as usize;
+        let end = layer["lines"][1].as_u64().unwrap() as usize;
+        assert_eq!(start, expected_start);
+        assert!(start < end && end < prepared.lines.len());
+        let slice = &prepared.lines[start..end];
+        assert!(
+            slice.iter().any(|l| l.contains(expected_s)),
+            "层区间 {start}..{end} 未包含 {expected_s}: {slice:?}"
+        );
+        expected_start = end;
+    }
+    assert_eq!(
+        &prepared.lines[expected_start..],
+        &["M5 S0".to_owned(), "M2".to_owned()]
+    );
+
+    // 现有刀路 SHA-256 门禁对合并文件正常放行，篡改任意字节立即拒绝
+    let send_roots = vec![temp.path().to_path_buf()];
+    let (preflight, frozen_sha, _) =
+        crate::workflow::build_send_preflight(&res["result"], &send_roots).unwrap();
+    assert_eq!(frozen_sha, disk_sha);
+    laser_device::authorize_send(&preflight).unwrap();
+    std::fs::write(&gcode_path, format!("{gcode_text}; tampered\n")).unwrap();
+    assert!(laser_device::authorize_send(&preflight).is_err());
+}

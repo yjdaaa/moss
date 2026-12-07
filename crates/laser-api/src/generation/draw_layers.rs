@@ -1,0 +1,952 @@
+//! 创作画板多图层单任务生成（S1：显式图层成员、统一排版、先雕后切合并写出）。
+
+use super::draw::{LayoutTransform, plan_cut, plan_engrave};
+use super::image_upload::{
+    ImageModeExtras, insert_raster_fields, raster_scan_options, write_prepared_raster_body,
+};
+use super::*;
+use crate::sketch::{SketchGeometry, VectorStyle, partition_explicit_layers};
+use laser_core::gcode::{LayerBody, LayerKind};
+use serde_json::{Map, Value, json};
+use sha2::Digest;
+
+const CONFLICTING_TOP_KEYS: &[&str] = &[
+    "mode",
+    "vector_style",
+    "laser_mode",
+    "manual_params",
+    "feedback_params",
+    "selected_element_ids",
+];
+
+struct ParsedLayerSpec {
+    kind: LayerKind,
+    vector_style: VectorStyle,
+    element_ids: std::collections::HashSet<String>,
+    raw_item: Map<String, Value>,
+}
+
+fn decode_data_url_bytes(raw: &str, field: &str) -> Result<Vec<u8>, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(format!("{field} 不能为空"));
+    }
+    let data_part = trimmed.split_once(',').map_or(trimmed, |(_, b64)| b64);
+    base64::engine::general_purpose::STANDARD
+        .decode(data_part.trim())
+        .map_err(|e| format!("{field} Base64 解码失败: {e}"))
+}
+
+fn parse_raster_frame(value: &Value) -> Result<(f64, f64, f64, f64), String> {
+    let map = value
+        .as_object()
+        .ok_or("layers.raster_frame 必须是对象：{x, y, width, height}")?;
+    if let Some(unknown) = map
+        .keys()
+        .find(|k| !matches!(k.as_str(), "x" | "y" | "width" | "height"))
+    {
+        return Err(format!("layers.raster_frame 不支持字段 {unknown}"));
+    }
+    let num = |key: &str| -> Result<f64, String> {
+        map.get(key)
+            .and_then(Value::as_f64)
+            .filter(|v| v.is_finite())
+            .ok_or_else(|| format!("layers.raster_frame.{key} 必须是有限数字"))
+    };
+    let (x, y, w, h) = (num("x")?, num("y")?, num("width")?, num("height")?);
+    if w <= 0.0 || h <= 0.0 {
+        return Err("layers.raster_frame 的 width 和 height 必须大于 0".into());
+    }
+    Ok((x, y, w, h))
+}
+
+fn parse_layer_item(value: &Value) -> Result<ParsedLayerSpec, String> {
+    let item = value.as_object().ok_or("layers.items 的每一项必须是对象")?;
+    if let Some(unknown) = item.keys().find(|k| {
+        !matches!(
+            k.as_str(),
+            "kind"
+                | "element_ids"
+                | "vector_style"
+                | "power_percent"
+                | "feed_rate"
+                | "passes"
+                | "air"
+        )
+    }) {
+        return Err(format!("layers.items 不支持字段 {unknown}"));
+    }
+
+    let kind = match item.get("kind").and_then(Value::as_str).map(str::trim) {
+        Some("image") => LayerKind::Image,
+        Some("engrave") => LayerKind::Engrave,
+        Some("cut") => LayerKind::Cut,
+        Some(other) => {
+            return Err(format!(
+                "layers.items[].kind 只能是 image / engrave / cut，收到 {other}"
+            ));
+        }
+        None => return Err("layers.items[].kind 不能为空".into()),
+    };
+
+    let vector_style = match kind {
+        LayerKind::Engrave => {
+            let style = VectorStyle::parse(item.get("vector_style").and_then(Value::as_str))?;
+            if style == VectorStyle::Cut {
+                return Err(
+                    "engrave（矢量雕刻）图层的 vector_style 只能是 canvas / outline / fill".into(),
+                );
+            }
+            style
+        }
+        LayerKind::Image | LayerKind::Cut => {
+            if item.get("vector_style").is_some_and(|v| !v.is_null()) {
+                return Err("vector_style 只允许出现在 engrave（矢量雕刻）图层".into());
+            }
+            if kind == LayerKind::Cut {
+                VectorStyle::Cut
+            } else {
+                VectorStyle::Canvas
+            }
+        }
+    };
+
+    match item.get("air") {
+        None | Some(Value::Null) | Some(Value::Bool(false)) => {}
+        Some(Value::Bool(true)) => {
+            return Err("气泵输出下一步开放，当前请将 air 设为 false 或省略".into());
+        }
+        Some(_) => return Err("layers.items[].air 必须是 true 或 false".into()),
+    }
+
+    let raw_ids = item
+        .get("element_ids")
+        .and_then(Value::as_array)
+        .ok_or("layers.items[].element_ids 必须是字符串数组")?;
+    if raw_ids.len() > 10_000 {
+        return Err("layers.items[].element_ids 最多 10000 个元素".into());
+    }
+    let mut element_ids = std::collections::HashSet::with_capacity(raw_ids.len());
+    for entry in raw_ids {
+        let id = entry
+            .as_str()
+            .filter(|s| !s.is_empty() && s.len() <= 128)
+            .ok_or("layers.items[].element_ids 里的每项必须是 1 ~ 128 字节的非空字符串")?;
+        element_ids.insert(id.to_owned());
+    }
+
+    // 即使该层稍后因无有效元素被忽略，也在入口统一校验参数范围
+    let mut dummy = feedback::Params {
+        power: 400.0,
+        feed: 1500.0,
+        passes: 1,
+        scale: 1000.0,
+    };
+    feedback::apply_layer_param_overrides(&mut dummy, item)?;
+
+    Ok(ParsedLayerSpec {
+        kind,
+        vector_style,
+        element_ids,
+        raw_item: item.clone(),
+    })
+}
+
+fn union_bounds(
+    a: Option<(f64, f64, f64, f64)>,
+    b: Option<(f64, f64, f64, f64)>,
+) -> Option<(f64, f64, f64, f64)> {
+    match (a, b) {
+        (Some(a), Some(b)) => Some((a.0.min(b.0), a.1.min(b.1), a.2.max(b.2), a.3.max(b.3))),
+        (Some(a), None) => Some(a),
+        (None, Some(b)) => Some(b),
+        (None, None) => None,
+    }
+}
+
+fn power_percent_json(power: i32) -> Value {
+    let pct = f64::from(power) / 10.0;
+    if (pct - pct.round()).abs() < 1e-9 {
+        json!(pct.round() as i32)
+    } else {
+        json!(pct)
+    }
+}
+
+fn estimate_layer_seconds(
+    body: &[String],
+    passes: u32,
+    laser_mode: &str,
+    profile: &laser_core::gcode::MotionProfile,
+) -> f64 {
+    let mut snippet = format!("G21\nG90\nG94\nG17\nG92 X0 Y0 Z0\n{laser_mode} S0\nG0 F3000\n");
+    for _ in 0..passes {
+        for line in body {
+            snippet.push_str(line);
+            snippet.push('\n');
+        }
+        snippet.push_str("S0\n");
+    }
+    snippet.push_str("M5 S0\nM2\n");
+    let secs = laser_core::gcode::estimate_time_with(&snippet, profile).estimated_seconds;
+    (secs * 10.0).round() / 10.0
+}
+
+pub(super) fn generate_draw_layers_artifacts(
+    object: &Map<String, Value>,
+    generated_root: Option<&std::path::Path>,
+    library: &laser_contracts::MaterialLibrary,
+) -> Result<Map<String, Value>, String> {
+    if let Some(conflict_key) = CONFLICTING_TOP_KEYS
+        .iter()
+        .copied()
+        .find(|key| object.get(*key).is_some_and(|v| !v.is_null()))
+    {
+        return Err(format!(
+            "layers_conflict: 传入 layers 多图层设置时，不能同时传顶层 {conflict_key}"
+        ));
+    }
+
+    let motion = parse_machine_motion(object)?;
+    let image_data_url = object
+        .get("image_data_url")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim();
+    if image_data_url.is_empty() {
+        return Err("image_data_url 不能为空".into());
+    }
+    let material = object.get("material").and_then(Value::as_str).unwrap_or("");
+    validate_material_safety(material)?;
+    let thickness = parse_float(object.get("thickness_mm"), "thickness_mm", 0.0)
+        .map_err(|_| "thickness_mm 必须是大于 0 的数字")?;
+    if material.is_empty() || !thickness.is_finite() || thickness <= 0.0 {
+        return Err("thickness_mm 必须是大于 0 的数字".into());
+    }
+
+    let scene_value: Value = match object.get("scene_json") {
+        Some(Value::String(raw)) => {
+            serde_json::from_str(raw).map_err(|e| format!("scene_json 解析失败: {e}"))?
+        }
+        Some(other) if !other.is_null() => other.clone(),
+        _ => return Err("多图层预览必须提供 scene_json".into()),
+    };
+
+    let layers_obj = object
+        .get("layers")
+        .and_then(Value::as_object)
+        .ok_or("layers 必须是对象")?;
+    if let Some(unknown) = layers_obj.keys().find(|k| {
+        !matches!(
+            k.as_str(),
+            "version" | "items" | "raster_image_data_url" | "raster_frame" | "air_command"
+        )
+    }) {
+        return Err(format!("layers 不支持字段 {unknown}"));
+    }
+    if let Some(version) = layers_obj.get("version").filter(|v| !v.is_null())
+        && version.as_i64() != Some(1)
+    {
+        return Err("layers.version 必须为整数 1".into());
+    }
+    if layers_obj.get("air_command").is_some_and(|v| !v.is_null()) {
+        return Err("气泵输出下一步开放，当前请省略 air_command".into());
+    }
+
+    let raster_url = match layers_obj.get("raster_image_data_url") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(s)) if !s.trim().is_empty() => Some(s.as_str()),
+        Some(_) => return Err("layers.raster_image_data_url 必须是非空字符串".into()),
+    };
+    let raster_frame = match layers_obj.get("raster_frame") {
+        None | Some(Value::Null) => None,
+        Some(frame) => Some(parse_raster_frame(frame)?),
+    };
+    if raster_url.is_some() != raster_frame.is_some() {
+        return Err("layers.raster_image_data_url 与 layers.raster_frame 必须同时提供".into());
+    }
+
+    let items_arr = layers_obj
+        .get("items")
+        .and_then(Value::as_array)
+        .ok_or("layers.items 必须是数组")?;
+    if items_arr.is_empty() || items_arr.len() > 3 {
+        return Err("layers.items 必须包含 1 ~ 3 个图层".into());
+    }
+    let mut specs = Vec::with_capacity(items_arr.len());
+    let mut seen_kinds = std::collections::HashSet::new();
+    for raw in items_arr {
+        let spec = parse_layer_item(raw)?;
+        if !seen_kinds.insert(spec.kind) {
+            return Err(format!(
+                "layers.items 里图层类型 {} 不能重复",
+                spec.kind.as_str()
+            ));
+        }
+        specs.push(spec);
+    }
+    specs.sort_by_key(|s| s.kind);
+
+    let had_cut_spec = seen_kinds.contains(&LayerKind::Cut);
+    if !had_cut_spec && object.get("cut_options").is_some_and(|v| !v.is_null()) {
+        return Err("没有切割图层时不能传 cut_options".into());
+    }
+    if had_cut_spec && object.get("cut_options").is_some_and(|v| !v.is_null()) {
+        parse_cut_options(object.get("cut_options"))?;
+    }
+
+    let assignments: Vec<(LayerKind, std::collections::HashSet<String>)> = specs
+        .iter()
+        .map(|s| (s.kind, s.element_ids.clone()))
+        .collect();
+    let partitioned = partition_explicit_layers(&scene_value, &assignments)?;
+
+    let font = &laser_core::font::find_system_font_for_text;
+    let mut active_image: Option<(ParsedLayerSpec, usize)> = None;
+    let mut active_engrave: Option<(ParsedLayerSpec, usize, SketchGeometry)> = None;
+    let mut active_cut: Option<(ParsedLayerSpec, usize, SketchGeometry)> = None;
+    let mut ignored_labels: Vec<&'static str> = Vec::new();
+
+    for (spec, (_, matched)) in specs.into_iter().zip(partitioned) {
+        if matched.is_empty() {
+            ignored_labels.push(spec.kind.label());
+            continue;
+        }
+        let elem_count = matched.len();
+        match spec.kind {
+            LayerKind::Image => {
+                active_image = Some((spec, elem_count));
+            }
+            LayerKind::Engrave => {
+                let sub = json!({ "elements": matched });
+                let sketch = crate::sketch::sketch_from_scene(&sub, font, spec.vector_style)?;
+                if sketch.is_empty() {
+                    ignored_labels.push(spec.kind.label());
+                } else {
+                    active_engrave = Some((spec, elem_count, sketch));
+                }
+            }
+            LayerKind::Cut => {
+                let sub = json!({ "elements": matched });
+                let sketch = crate::sketch::sketch_from_scene(&sub, font, VectorStyle::Cut)?;
+                if sketch.is_empty() {
+                    ignored_labels.push(spec.kind.label());
+                } else {
+                    active_cut = Some((spec, elem_count, sketch));
+                }
+            }
+        }
+    }
+
+    if active_image.is_none() && active_engrave.is_none() && active_cut.is_none() {
+        return Err("图层里没有可加工的图形，请先将画布元素放入图层".into());
+    }
+
+    let raster_decoded = if active_image.is_some() {
+        let url = raster_url.ok_or(
+            "图片雕刻层非空时必须同时提供 layers.raster_image_data_url 与 layers.raster_frame",
+        )?;
+        let frame = raster_frame.expect("raster_url 与 raster_frame 已成对校验");
+        let bytes = decode_data_url_bytes(url, "layers.raster_image_data_url")?;
+        let luma = laser_core::image_job::flatten_on_white(
+            &image::load_from_memory(&bytes).map_err(|e| format!("图片雕刻层图像加载失败: {e}"))?,
+        );
+        if luma.width() == 0 || luma.height() == 0 {
+            return Err("图片雕刻层图像尺寸为 0".into());
+        }
+        Some((bytes, luma, frame))
+    } else {
+        None
+    };
+
+    let image_bytes = decode_data_url_bytes(image_data_url, "image_data_url")?;
+    let fingerprint = hex::encode(sha2::Sha256::digest(&image_bytes));
+    let full_luma = laser_core::image_job::flatten_on_white(
+        &image::load_from_memory(&image_bytes).map_err(|e| format!("图像加载失败: {e}"))?,
+    );
+    let (img_w, img_h) = (full_luma.width(), full_luma.height());
+    if img_w == 0 || img_h == 0 {
+        return Err("图像尺寸为 0".into());
+    }
+
+    let (area_w, area_h) = (
+        parse_work_area_mm(object.get("work_area_width_mm"), "work_area_width_mm")?,
+        parse_work_area_mm(object.get("work_area_height_mm"), "work_area_height_mm")?,
+    );
+    let width_given = optional_positive_mm(object.get("width_mm"), "width_mm")?;
+    let height_given = optional_positive_mm(object.get("height_mm"), "height_mm")?;
+    let (mut width_mm, mut height_mm, mut draw_auto_fitted) = draw_target_size_mm(
+        img_w,
+        img_h,
+        width_given,
+        height_given,
+        (area_w, area_h),
+        (area_w, area_h),
+    )?;
+
+    let resolve_params = |rec: Option<&laser_core::material::Recommendation>,
+                          raw: &Map<String, Value>|
+     -> Result<feedback::Params, String> {
+        let mut params = feedback::Params {
+            power: f64::from(rec.map_or(400, |r| r.params.laser_max_power)),
+            feed: f64::from(rec.map_or(1500, |r| r.params.feed_rate)),
+            passes: rec.map_or(1, |r| r.params.passes.clamp(1, 5) as u32),
+            scale: 1000.0,
+        };
+        feedback::apply_layer_param_overrides(&mut params, raw)?;
+        Ok(params)
+    };
+
+    let image_setup = if let Some((spec, elem_count)) = &active_image {
+        let rec = laser_core::material::recommend_in_library(
+            library,
+            material,
+            thickness,
+            "engrave",
+            Some("raster"),
+            1000.0,
+        );
+        let params = resolve_params(rec.as_ref(), &spec.raw_item)?;
+        let scan = raster_scan_options(object, params.feed, &motion, rec.as_ref())?;
+        let number = |key: &str| crate::http::parse_optional_float(object.get(key), key);
+        let extras = ImageModeExtras::parse(object, &number)?;
+        if extras.pass_through {
+            return Err("画板图片雕刻层不支持直通（pass_through），请去掉".into());
+        }
+        let interval_scale = number("line_interval_scale")?;
+        if let Some(scale) = interval_scale
+            && !(0.5..=3.0).contains(&scale)
+        {
+            return Err("line_interval_scale（行间距倍数）须在 0.5 ~ 3 之间".into());
+        }
+        let threshold = match number("threshold")? {
+            None => None,
+            Some(v) if (0.0..=255.0).contains(&v) => Some(v.round() as u8),
+            Some(_) => return Err("threshold 必须在 0 ~ 255 之间".into()),
+        };
+        let base_spacing = rec
+            .as_ref()
+            .map(|r| r.params.pixel_size_mm)
+            .filter(|v| v.is_finite() && *v > 0.0)
+            .unwrap_or(DRAW_PIXEL_MM);
+        let tone_mode = laser_core::image_job::ToneMode::parse(
+            object.get("image_mode").and_then(Value::as_str),
+        )?;
+        Some((
+            *elem_count,
+            params,
+            scan,
+            extras,
+            interval_scale,
+            threshold,
+            base_spacing,
+            tone_mode,
+        ))
+    } else {
+        None
+    };
+
+    let engrave_setup = if let Some((spec, elem_count, sketch)) = &active_engrave {
+        let rec_mode = if spec.vector_style == VectorStyle::Fill {
+            "raster"
+        } else {
+            "outline"
+        };
+        let rec = laser_core::material::recommend_in_library(
+            library,
+            material,
+            thickness,
+            "engrave",
+            Some(rec_mode),
+            1000.0,
+        );
+        let params = resolve_params(rec.as_ref(), &spec.raw_item)?;
+        let fill_spacing = rec
+            .as_ref()
+            .map(|r| r.params.pixel_size_mm)
+            .filter(|v| v.is_finite() && *v > 0.0)
+            .unwrap_or(DRAW_PIXEL_MM);
+        let (fill_req, fill_from_mat) = merge_layer_options(
+            object.get("fill_options"),
+            rec.as_ref().and_then(|r| {
+                r.params
+                    .layer_options(laser_contracts::MATERIAL_FILL_OPTIONS_KEY)
+            }),
+            laser_contracts::MATERIAL_FILL_OPTION_KEYS,
+        );
+        let mut fill = parse_fill_options(fill_req.as_ref(), params.feed, motion.overscan_accel())?;
+        fill.from_material = fill_from_mat;
+        Some((
+            spec.vector_style,
+            *elem_count,
+            sketch,
+            params,
+            fill_spacing,
+            fill,
+        ))
+    } else {
+        None
+    };
+
+    let cut_setup = if let Some((spec, elem_count, sketch)) = &active_cut {
+        let rec = laser_core::material::recommend_in_library(
+            library, material, thickness, "cut", None, 1000.0,
+        );
+        if rec.is_none() {
+            return Err(format!(
+                "材料库里还没有「{material} {thickness}mm」的切割参数，请先在材料实验室做切割标定并保存"
+            ));
+        }
+        let params = resolve_params(rec.as_ref(), &spec.raw_item)?;
+        let (cut_req, cut_from_mat) = merge_layer_options(
+            object.get("cut_options"),
+            rec.as_ref().and_then(|r| {
+                r.params
+                    .layer_options(laser_contracts::MATERIAL_CUT_OPTIONS_KEY)
+            }),
+            laser_contracts::MATERIAL_CUT_OPTION_KEYS,
+        );
+        let cut_opts = parse_cut_options(cut_req.as_ref())?;
+        cut_opts.validate().map_err(|e| e.to_string())?;
+        Some((*elem_count, sketch, params, cut_opts, cut_from_mat))
+    } else {
+        None
+    };
+
+    let mut bounds: Option<(f64, f64, f64, f64)> = None;
+    if let Some((_, _, (fx, fy, fw, fh))) = &raster_decoded {
+        bounds = union_bounds(bounds, Some((*fx, *fy, fx + fw, fy + fh)));
+    }
+    if let Some((_, _, sketch, _, _, _)) = &engrave_setup {
+        bounds = union_bounds(bounds, sketch.bounds());
+    }
+    if let Some((_, sketch, _, _, _)) = &cut_setup {
+        bounds = union_bounds(bounds, sketch.bounds());
+    }
+    let bounds = bounds.ok_or("图层里没有可排版的图形外框")?;
+
+    let image_overscan = image_setup
+        .as_ref()
+        .map_or(0.0, |(_, _, scan, _, _, _, _, _)| scan.options.overscan_mm);
+    let (engrave_ext_x, engrave_ext_y) = engrave_setup.as_ref().map_or((0.0, 0.0), |s| {
+        if s.2.has_fills() {
+            s.5.options.extension_mm()
+        } else {
+            (0.0, 0.0)
+        }
+    });
+    let cut_ext = cut_setup.as_ref().map_or(0.0, |(_, _, _, cut_opts, _)| {
+        if cut_opts.is_active() {
+            cut_opts.extension_mm()
+        } else {
+            0.0
+        }
+    });
+    let reach = (
+        image_overscan.max(engrave_ext_x).max(cut_ext),
+        engrave_ext_y.max(cut_ext),
+    );
+
+    let imported_unit = engrave_setup
+        .as_ref()
+        .and_then(|s| s.2.vector_unit_mm)
+        .or_else(|| cut_setup.as_ref().and_then(|s| s.1.vector_unit_mm));
+    let native = (width_given.is_none() && height_given.is_none())
+        .then_some(imported_unit)
+        .flatten()
+        .map(|unit| (unit, (area_w, area_h)));
+
+    let layout = LayoutTransform::compute(bounds, reach, width_mm, height_mm, native)?;
+    let mut native_layout: Option<bool> = None;
+    if let Some((w, h, shrunk)) = layout.native_size {
+        (width_mm, height_mm) = (w, h);
+        draw_auto_fitted = shrunk;
+        native_layout = Some(shrunk);
+    }
+
+    let path_options = parse_path_options(object)?;
+    let mut current_start = (0.0, height_mm);
+    let mut layer_bodies: Vec<LayerBody> = Vec::new();
+    let mut layer_meta: Vec<Map<String, Value>> = Vec::new();
+    let mut warnings: Vec<String> = Vec::new();
+
+    let mut raster_preview_layer: Option<(image::GrayImage, (f64, f64, f64, f64))> = None;
+    let mut raster_artifacts: Option<(
+        laser_core::image_job::PreparedRaster,
+        ImageModeExtras,
+        Option<(i32, i32)>,
+        Option<f64>,
+        ParsedFill,
+    )> = None;
+
+    if let (
+        Some((
+            elem_count,
+            params,
+            scan,
+            extras,
+            interval_scale,
+            threshold,
+            base_spacing,
+            tone_mode,
+        )),
+        Some((_, raster_luma, frame)),
+    ) = (image_setup, &raster_decoded)
+    {
+        let (rx_mm, ry_down_mm, rw_mm, rh_mm) = layout.rect(*frame);
+        let raster_options = laser_core::image_job::ImageRasterOptions {
+            pixel_size_mm: base_spacing * interval_scale.unwrap_or(1.0),
+            width_mm: Some(rw_mm),
+            height_mm: Some(rh_mm),
+            work_area_width_mm: area_w,
+            work_area_height_mm: area_h,
+            scan_overscan_mm: scan.options.overscan_mm,
+            mode: tone_mode,
+            threshold,
+            negative: extras.negative,
+            halftone_cell_mm: extras.halftone_cell_mm,
+            halftone_angle_deg: extras.halftone_angle_deg,
+            gray_levels: extras.gray_levels,
+            pass_through: false,
+        };
+        let prepared = laser_core::image_job::prepare_raster(raster_luma, &raster_options)?;
+        let power = params.power as i32;
+        let feed_rate = params.feed as i32;
+        let rect_machine_x = rx_mm;
+        let rect_machine_y = (height_mm - (ry_down_mm + rh_mm)).max(0.0);
+        let origin_offset_mm = (
+            (rect_machine_x - scan.options.overscan_mm).max(0.0),
+            rect_machine_y,
+        );
+        let (body, gray_power) = write_prepared_raster_body(
+            &prepared,
+            &extras,
+            &scan,
+            material,
+            power,
+            feed_rate,
+            (area_w, area_h),
+            origin_offset_mm,
+        )?;
+        if body.is_empty() {
+            return Err("图片雕刻层没有可雕刻的深色像素，请检查图片或阈值设置".into());
+        }
+        let (last_mx, last_my) = laser_core::gcode::last_body_xy(&body, (0.0, 0.0));
+        current_start = (last_mx, height_mm - last_my);
+
+        let est_secs = estimate_layer_seconds(&body, params.passes, "M4", &motion.profile);
+        if let Some(w) = feed_exceeds_max_rate_warning(params.feed, &motion)
+            && !warnings.contains(&w)
+        {
+            warnings.push(w);
+        }
+        raster_preview_layer = Some((
+            prepared.preview(),
+            (
+                rx_mm,
+                (height_mm - rect_machine_y - prepared.height_mm).max(0.0),
+                prepared.width_mm,
+                prepared.height_mm,
+            ),
+        ));
+        raster_artifacts = Some((prepared, extras, gray_power, interval_scale, scan));
+
+        let mut meta = Map::new();
+        meta.insert("kind".into(), json!("image"));
+        meta.insert("label".into(), json!("图片雕刻"));
+        meta.insert("mode".into(), json!("raster"));
+        meta.insert("elements".into(), json!(elem_count));
+        meta.insert("power".into(), json!(power));
+        meta.insert("power_scale".into(), json!(1000));
+        meta.insert("power_percent".into(), power_percent_json(power));
+        meta.insert("feed_rate".into(), json!(feed_rate));
+        meta.insert("passes".into(), json!(params.passes));
+        meta.insert("air".into(), json!(false));
+        meta.insert("laser_mode".into(), json!("M4"));
+        meta.insert("estimated_seconds".into(), json!(est_secs));
+        layer_meta.push(meta);
+        layer_bodies.push(LayerBody {
+            kind: LayerKind::Image,
+            power,
+            feed_rate,
+            passes: params.passes,
+            laser_mode: "M4",
+            body,
+        });
+    }
+
+    let mut engrave_preview_paths = Vec::new();
+    let mut engrave_extra: Option<(Option<Value>, usize, Value)> = None;
+    if let Some((style, elem_count, sketch, params, fill_spacing, fill)) = engrave_setup {
+        let mm = sketch.map(|p| layout.point(p));
+        let effective_fill = laser_core::vector_plan::FillOptions {
+            spacing: fill_spacing,
+            ..fill.options
+        };
+        let planned = plan_engrave(&mm, current_start, effective_fill, &path_options)?;
+        current_start = planned.exit().unwrap_or(current_start);
+        let power = params.power as i32;
+        let feed_rate = params.feed as i32;
+        let body = laser_core::gcode::write_steps_body(
+            &planned.steps,
+            &laser_core::gcode::WriterOptions {
+                width_mm,
+                height_mm,
+                power,
+                feed_rate,
+                auto_close: false,
+                laser_mode: "M4",
+                power_scale: None,
+            },
+        )
+        .map_err(|e| e.to_string())?;
+        let est_secs = estimate_layer_seconds(&body, params.passes, "M4", &motion.profile);
+        if let Some(w) = feed_exceeds_max_rate_warning(params.feed, &motion)
+            && !warnings.contains(&w)
+        {
+            warnings.push(w);
+        }
+        engrave_preview_paths = planned.paths;
+        engrave_extra = Some((
+            sketch
+                .has_fills()
+                .then(|| fill_options_json(&effective_fill, &fill)),
+            planned.removed_duplicates,
+            json!(planned.stats),
+        ));
+
+        let mut meta = Map::new();
+        meta.insert("kind".into(), json!("engrave"));
+        meta.insert("label".into(), json!("矢量雕刻"));
+        meta.insert("mode".into(), json!("vector"));
+        meta.insert("vector_style".into(), json!(style.as_str()));
+        meta.insert("elements".into(), json!(elem_count));
+        meta.insert("power".into(), json!(power));
+        meta.insert("power_scale".into(), json!(1000));
+        meta.insert("power_percent".into(), power_percent_json(power));
+        meta.insert("feed_rate".into(), json!(feed_rate));
+        meta.insert("passes".into(), json!(params.passes));
+        meta.insert("air".into(), json!(false));
+        meta.insert("laser_mode".into(), json!("M4"));
+        meta.insert("estimated_seconds".into(), json!(est_secs));
+        layer_meta.push(meta);
+        layer_bodies.push(LayerBody {
+            kind: LayerKind::Engrave,
+            power,
+            feed_rate,
+            passes: params.passes,
+            laser_mode: "M4",
+            body,
+        });
+    }
+
+    let mut cut_preview_paths = Vec::new();
+    let mut cut_json: Option<Value> = None;
+    let has_cut = cut_setup.is_some();
+    if let Some((elem_count, sketch, params, cut_opts, cut_from_mat)) = cut_setup {
+        let mm = sketch.map(|p| layout.point(p));
+        let (planned, cut_report) = plan_cut(&mm, current_start, &path_options, &cut_opts)?;
+        let power = params.power as i32;
+        let feed_rate = params.feed as i32;
+        let body = laser_core::gcode::write_steps_body(
+            &planned.steps,
+            &laser_core::gcode::WriterOptions {
+                width_mm,
+                height_mm,
+                power,
+                feed_rate,
+                auto_close: false,
+                laser_mode: "M4",
+                power_scale: None,
+            },
+        )
+        .map_err(|e| e.to_string())?;
+        let est_secs = estimate_layer_seconds(&body, params.passes, "M4", &motion.profile);
+        if let Some(w) = feed_exceeds_max_rate_warning(params.feed, &motion)
+            && !warnings.contains(&w)
+        {
+            warnings.push(w);
+        }
+        let cut_val = cut_options_json(&cut_opts, cut_report.as_ref(), &cut_from_mat);
+        cut_preview_paths = planned.paths;
+
+        let mut meta = Map::new();
+        meta.insert("kind".into(), json!("cut"));
+        meta.insert("label".into(), json!("切割"));
+        meta.insert("mode".into(), json!("cut"));
+        meta.insert("elements".into(), json!(elem_count));
+        meta.insert("power".into(), json!(power));
+        meta.insert("power_scale".into(), json!(1000));
+        meta.insert("power_percent".into(), power_percent_json(power));
+        meta.insert("feed_rate".into(), json!(feed_rate));
+        meta.insert("passes".into(), json!(params.passes));
+        meta.insert("air".into(), json!(false));
+        meta.insert("laser_mode".into(), json!("M4"));
+        meta.insert("estimated_seconds".into(), json!(est_secs));
+        meta.insert("cut_options".into(), cut_val.clone());
+        cut_json = Some(cut_val);
+        layer_meta.push(meta);
+        layer_bodies.push(LayerBody {
+            kind: LayerKind::Cut,
+            power,
+            feed_rate,
+            passes: params.passes,
+            laser_mode: "M4",
+            body,
+        });
+    }
+
+    let (gcode_str, spans) =
+        laser_core::gcode::write_layered_job(&layer_bodies, Some(1000)).map_err(str::to_owned)?;
+    for (index, (meta, span)) in layer_meta.iter_mut().zip(spans.iter()).enumerate() {
+        debug_assert_eq!(
+            meta.get("kind").and_then(Value::as_str),
+            Some(span.kind.as_str())
+        );
+        meta.insert("index".into(), json!(index + 1));
+        meta.insert("lines".into(), json!([span.start_line, span.end_line]));
+    }
+
+    let root = generated_root.ok_or("生成目录未配置")?;
+    std::fs::create_dir_all(root).map_err(|e| e.to_string())?;
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.subsec_nanos())
+        .unwrap_or(0);
+    let id = format!("draw-{}-{}-{}", unix_seconds(), nanos, std::process::id());
+
+    let img_name = format!("{id}.png");
+    std::fs::write(root.join(&img_name), &image_bytes).map_err(|e| e.to_string())?;
+
+    let raster_img_name = if let Some((raster_bytes, _, _)) = &raster_decoded {
+        let name = format!("{id}.raster.png");
+        std::fs::write(root.join(&name), raster_bytes).map_err(|e| e.to_string())?;
+        Some(name)
+    } else {
+        None
+    };
+
+    let scene_name = format!("{id}.scene.json");
+    let scene_bytes = serde_json::to_vec_pretty(&scene_value).map_err(|e| e.to_string())?;
+    std::fs::write(root.join(&scene_name), scene_bytes).map_err(|e| e.to_string())?;
+
+    let path_preview_name = format!("{id}.path.png");
+    let preview_scale = (1024.0 / width_mm.max(height_mm)).max(1.0);
+    laser_core::gcode::preview_layered_rgba(
+        raster_preview_layer
+            .as_ref()
+            .map(|(gray, rect)| (gray, *rect)),
+        &engrave_preview_paths,
+        &cut_preview_paths,
+        (width_mm * preview_scale).ceil().max(1.0) as u32,
+        (height_mm * preview_scale).ceil().max(1.0) as u32,
+        width_mm,
+        height_mm,
+    )
+    .map_err(str::to_owned)?
+    .save(root.join(&path_preview_name))
+    .map_err(|e| e.to_string())?;
+
+    // 合并后的 G-code 文件只落盘一次、只计算一次 SHA-256，算完不再修改
+    let gcode_name = format!("{id}.gcode");
+    std::fs::write(root.join(&gcode_name), gcode_str.as_bytes()).map_err(|e| e.to_string())?;
+    let gcode_sha = hex::encode(sha2::Sha256::digest(gcode_str.as_bytes()));
+
+    let estimate = laser_core::gcode::estimate_time_with(&gcode_str, &motion.profile);
+
+    let mut res_map = Map::new();
+    res_map.insert("actual_params".into(), Value::Null);
+    res_map.insert(
+        "layers".into(),
+        Value::Array(layer_meta.into_iter().map(Value::Object).collect()),
+    );
+    res_map.insert("image_file".into(), Value::String(img_name));
+    if let Some(raster_name) = raster_img_name {
+        res_map.insert("raster_image_file".into(), Value::String(raster_name));
+    }
+    res_map.insert("gcode_file".into(), Value::String(gcode_name));
+    res_map.insert("gcode_sha256".into(), Value::String(gcode_sha));
+    res_map.insert("scene_file".into(), Value::String(scene_name));
+    res_map.insert("path_preview_file".into(), Value::String(path_preview_name));
+    res_map.insert("material".into(), Value::String(material.to_string()));
+    res_map.insert("thickness_mm".into(), json!(thickness));
+    res_map.insert("width_mm".into(), json!(width_mm));
+    res_map.insert("height_mm".into(), json!(height_mm));
+    res_map.insert("auto_fitted".into(), json!(draw_auto_fitted));
+    if let Some(shrunk) = native_layout {
+        res_map.insert("native_size".into(), json!(true));
+        res_map.insert(
+            "fit_note".into(),
+            json!(if shrunk {
+                format!(
+                    "导入图形按原尺寸会超出机器幅面，已等比缩小到 {width_mm:.1} × {height_mm:.1} mm（四周留了余量，没有拉满行程）"
+                )
+            } else {
+                format!("宽 / 高留空：导入图形按原尺寸 1:1 输出，成品 {width_mm:.1} × {height_mm:.1} mm")
+            }),
+        );
+    } else if draw_auto_fitted {
+        res_map.insert(
+            "fit_note".into(),
+            json!(format!(
+                "画板按 0.1 mm/像素会超出机器幅面，已等比缩小到 {width_mm:.1} × {height_mm:.1} mm（四周留了余量，没有拉满行程）"
+            )),
+        );
+    }
+    res_map.insert("mode".into(), json!("layers"));
+    if !ignored_labels.is_empty() {
+        res_map.insert(
+            "layer_note".into(),
+            json!(format!("已忽略空图层：{}", ignored_labels.join("、"))),
+        );
+    }
+    let has_engrave = engrave_extra.is_some();
+    if let Some((fill_val, removed, stats)) = engrave_extra {
+        res_map.insert("path_optimization".into(), stats);
+        res_map.insert("fill_options".into(), json!(fill_val));
+        res_map.insert("removed_duplicates".into(), json!(removed));
+    }
+    if let Some((prepared, extras, gray_power, interval_scale, scan)) = &raster_artifacts {
+        if let Some(scale) = interval_scale {
+            res_map.insert("line_interval_scale".into(), json!(scale));
+        }
+        insert_raster_fields(&mut res_map, prepared, extras, scan, *gray_power);
+    }
+    res_map.insert(
+        "laser_mode".into(),
+        json!(if has_cut { "cut" } else { "engrave" }),
+    );
+    if let Some(cut) = cut_json {
+        res_map.insert("cut_options".into(), cut);
+    }
+    res_map.insert(
+        "engrave_route".into(),
+        json!(if raster_artifacts.is_some() && !has_engrave && !has_cut {
+            "image"
+        } else {
+            "vector"
+        }),
+    );
+    res_map.insert("origin".into(), json!("lower_left"));
+    res_map.insert("origin_note".into(), json!("开刻前把激光头移到图案左下角"));
+    res_map.insert(
+        "frame_mm".into(),
+        json!({
+            "min_x": 0.0,
+            "max_x": width_mm,
+            "min_y": 0.0,
+            "max_y": height_mm,
+        }),
+    );
+    res_map.insert("frame_hull_mm".into(), frame_hull_json(&gcode_str));
+    res_map.insert(
+        "time_estimate".into(),
+        time_estimate_json(&estimate, &motion),
+    );
+    if !warnings.is_empty() {
+        res_map.insert("warnings".into(), json!(warnings));
+    }
+    res_map.insert("fingerprint".into(), Value::String(fingerprint));
+
+    Ok(res_map)
+}
