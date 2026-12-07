@@ -657,6 +657,363 @@ test("L1 端到端（假回环服务）：任务占用预检拦截 + 正常只�
   }
 });
 
+test("L1 握手探测归类：含“若正在执行 SD 脱机作业”提示的超时文案归为未连通，真实占用仍归为正被占用", async () => {
+  const tempRoot = mkdtempSync(join(tmpdir(), "moss-l1-busy-classify-"));
+  const runtimeDir = join(tempRoot, "runtime");
+  mkdirSync(runtimeDir, { recursive: true });
+  const fakeDeviceIp = "198.51.100.43";
+  writeFileSync(
+    join(runtimeDir, "settings.json"),
+    JSON.stringify({
+      web_port: 9666,
+      laser_verified_connection: {
+        mode: "network",
+        verified_at: 1700000000,
+        fields: {
+          connection_mode: "network",
+          network_host: fakeDeviceIp,
+          host: fakeDeviceIp,
+          network_telnet_port: 23,
+          telnet_port: 23,
+        },
+      },
+    }),
+    "utf8",
+  );
+
+  let nextCheckResponse = { status: 200, body: { success: true, result: { connected: false, summary: "" } } };
+  let nextSafeActionResponse = {
+    status: 200,
+    body: { success: true, result: "设备状态: Idle", detail: "<Idle|MPos:0,0,0|Ov:100,100,100>" },
+  };
+  let safeActionHits = 0;
+  const server = http.createServer((req, res) => {
+    const url = new URL(req.url || "/", "http://127.0.0.1");
+    req.resume();
+    req.on("end", () => {
+      if (req.method === "GET" && url.pathname === "/api/health") {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ success: true, result: { status: "ok" } }));
+        return;
+      }
+      if (req.method === "GET" && url.pathname === "/api/jobs/stop-targets") {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ success: true, result: { jobs: [], can_acknowledge_stop: true } }));
+        return;
+      }
+      if (req.method === "GET" && url.pathname === "/api/ui/runtime-config") {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ success: true, result: { connection: { default_mode: "network" } } }));
+        return;
+      }
+      if (req.method === "POST" && url.pathname === "/api/connection/check") {
+        res.writeHead(nextCheckResponse.status, { "Content-Type": "application/json" });
+        res.end(JSON.stringify(nextCheckResponse.body));
+        return;
+      }
+      if (req.method === "POST" && url.pathname === "/api/safe-action") {
+        safeActionHits += 1;
+        res.writeHead(nextSafeActionResponse.status, { "Content-Type": "application/json" });
+        res.end(JSON.stringify(nextSafeActionResponse.body));
+        return;
+      }
+      res.writeHead(404);
+      res.end("{}");
+    });
+  });
+
+  await new Promise((r) => server.listen(0, "127.0.0.1", r));
+  const port = server.address().port;
+  const runCase = (name, checkResponse, safeActionResponse = null) => {
+    nextCheckResponse = checkResponse;
+    nextSafeActionResponse = safeActionResponse || {
+      status: 200,
+      body: { success: true, result: "设备状态: Idle", detail: "<Idle|MPos:0,0,0|Ov:100,100,100>" },
+    };
+    return runReadOnlyCheck({
+      url: `http://127.0.0.1:${port}`,
+      runtimeDir,
+      outDir: join(tempRoot, `out-${name}`),
+    });
+  };
+
+  try {
+    // 1) 普通超时无响应（含括号条件提示“若正在执行 SD 脱机作业”/“如果设备正在执行任务”）-> 必须归类为“握手探测未连通设备”
+    const timeoutSummary =
+      `${fakeDeviceIp}:23 无 GRBL 响应: 3000ms 内未收到 GRBL 固件设置响应` +
+      "（若机器刚上电重启请稍候重试；若正在执行 SD 脱机作业，固件会丢弃顺序指令，请先急停）";
+    const timeoutRes = await runCase("timeout", {
+      status: 200,
+      body: {
+        success: true,
+        result: {
+          connected: false,
+          summary: timeoutSummary,
+          attempts: [{ mode: "network", target: `${fakeDeviceIp}:23`, connected: false, laser_mode_ok: false, summary: timeoutSummary }],
+        },
+      },
+    });
+    assert.equal(timeoutRes.exitCode, 1);
+    assert.equal(timeoutRes.summary.precheckBlocked, true);
+    assert.equal(timeoutRes.summary.connected, false);
+    assert.match(timeoutRes.summary.blockReason, /^握手探测未连通设备：.*无 GRBL 响应/);
+    assert.doesNotMatch(timeoutRes.summary.blockReason, /设备连接正被占用/);
+
+    const conditionalHintRes = await runCase("conditional-hint", {
+      status: 200,
+      body: {
+        success: true,
+        result: {
+          connected: false,
+          summary: "连接超时（如果设备正在执行任务，请先急停后重试）",
+        },
+      },
+    });
+    assert.equal(conditionalHintRes.exitCode, 1);
+    assert.match(conditionalHintRes.summary.blockReason, /^握手探测未连通设备：/);
+    assert.doesNotMatch(conditionalHintRes.summary.blockReason, /设备连接正被占用/);
+
+    // 2) 真实在途任务占用（connection.rs ProbeOpenOutcome::Active，connected=true）-> 归类为“设备连接正被占用”
+    const activeBusyRes = await runCase("active-busy", {
+      status: 200,
+      body: {
+        success: true,
+        result: {
+          connected: true,
+          summary: "设备正在执行任务 wf-live-9",
+        },
+      },
+    });
+    assert.equal(activeBusyRes.exitCode, 1);
+    assert.equal(activeBusyRes.summary.precheckBlocked, true);
+    assert.match(activeBusyRes.summary.blockReason, /^设备连接正被占用（设备正在执行任务 wf-live-9）/);
+
+    // 3) 真实并发探测占用（connection.rs ProbeOpenOutcome::Busy）-> 归类为“设备连接正被占用”
+    const probeBusyRes = await runCase("probe-busy", {
+      status: 200,
+      body: {
+        success: true,
+        result: {
+          connected: false,
+          summary: `设备 ${fakeDeviceIp}:23 正在执行另一次连接探测或状态查询，请稍后重试`,
+        },
+      },
+    });
+    assert.equal(probeBusyRes.exitCode, 1);
+    assert.equal(probeBusyRes.summary.precheckBlocked, true);
+    assert.match(probeBusyRes.summary.blockReason, /^设备连接正被占用（.*正在执行另一次连接探测或状态查询/);
+
+    // 4) 待确认停止任务占用（connection.rs ProbeOpenOutcome::Uncertain）-> 归类为“设备连接正被占用”
+    const uncertainBusyRes = await runCase("uncertain-busy", {
+      status: 200,
+      body: {
+        success: true,
+        result: {
+          connected: false,
+          summary: "设备存在待确认停止的任务 wf-stop-1，请先核实硬件停机或按急停后再探测",
+        },
+      },
+    });
+    assert.equal(uncertainBusyRes.exitCode, 1);
+    assert.equal(uncertainBusyRes.summary.precheckBlocked, true);
+    assert.match(uncertainBusyRes.summary.blockReason, /^设备连接正被占用（设备存在待确认停止的任务 wf-stop-1/);
+
+    // 5) 带前缀 / 多行摘要的真实占用 -> 归类为“设备连接正被占用”
+    const prefixedBusyRes = await runCase("prefixed-busy", {
+      status: 200,
+      body: {
+        success: true,
+        result: {
+          connected: false,
+          summary: `网络探测受阻：设备 ${fakeDeviceIp}:23 正在执行另一次连接探测或状态查询，请稍后重试`,
+        },
+      },
+    });
+    assert.equal(prefixedBusyRes.exitCode, 1);
+    assert.match(prefixedBusyRes.summary.blockReason, /^设备连接正被占用（网络探测受阻：.*正在执行另一次连接探测或状态查询/);
+
+    const multilineBusyRes = await runCase("multiline-busy", {
+      status: 200,
+      body: {
+        success: true,
+        result: {
+          connected: true,
+          summary: "串口探测失败\n设备正在执行任务 wf-multiline-1",
+        },
+      },
+    });
+    assert.equal(multilineBusyRes.exitCode, 1);
+    assert.match(multilineBusyRes.summary.blockReason, /^设备连接正被占用（串口探测失败\n设备正在执行任务 wf-multiline-1）/);
+
+    // 6) 仅 result.attempts 携带占用摘要（connected=true 且 summary 为空；首条失败 + 次条并发占用）-> 归类为“设备连接正被占用”
+    const attemptOnlyConnectedRes = await runCase("attempt-only-connected", {
+      status: 200,
+      body: {
+        success: true,
+        result: {
+          connected: true,
+          summary: "",
+          attempts: [
+            {
+              mode: "network",
+              target: `${fakeDeviceIp}:23`,
+              connected: true,
+              laser_mode_ok: true,
+              summary: "设备正在执行任务 wf-attempt-1",
+            },
+          ],
+        },
+      },
+    });
+    assert.equal(attemptOnlyConnectedRes.exitCode, 1);
+    assert.equal(attemptOnlyConnectedRes.summary.precheckBlocked, true);
+    assert.match(attemptOnlyConnectedRes.summary.blockReason, /^设备连接正被占用（设备正在执行任务 wf-attempt-1）/);
+
+    const attemptSecondBusyRes = await runCase("attempt-second-busy", {
+      status: 200,
+      body: {
+        success: true,
+        result: {
+          connected: false,
+          summary: "网络 连接失败: connection refused",
+          attempts: [
+            {
+              mode: "network",
+              target: `${fakeDeviceIp}:23`,
+              connected: false,
+              laser_mode_ok: false,
+              summary: "网络 连接失败: connection refused",
+            },
+            {
+              mode: "serial",
+              target: "mock-serial@115200",
+              connected: false,
+              laser_mode_ok: false,
+              summary: "设备 mock-serial@115200 正在执行另一次连接探测或状态查询，请稍后重试",
+            },
+          ],
+        },
+      },
+    });
+    assert.equal(attemptSecondBusyRes.exitCode, 1);
+    assert.equal(attemptSecondBusyRes.summary.precheckBlocked, true);
+    assert.match(
+      attemptSecondBusyRes.summary.blockReason,
+      /^设备连接正被占用（设备 mock-serial@115200 正在执行另一次连接探测或状态查询，请稍后重试）/,
+    );
+
+    // 7) FluidNC error:120（“另一个通道正在运行作业”）-> 归类为“设备连接正被占用”
+    const error120Res = await runCase("fluidnc-error-120", {
+      status: 200,
+      body: {
+        success: true,
+        result: {
+          connected: true,
+          summary: `已连接 ${fakeDeviceIp}:23，但 error:120: 另一个通道正在运行作业（如 SD 卡任务或 WebUI 发起的加工）`,
+        },
+      },
+    });
+    assert.equal(error120Res.exitCode, 1);
+    assert.equal(error120Res.summary.precheckBlocked, true);
+    assert.match(error120Res.summary.blockReason, /^设备连接正被占用（.*error:120.*另一个通道正在运行作业/);
+
+    // 8) 结构化 device_busy（detail.error_code / result.error_code）与字符串 detail 占用文案 -> 归类为“设备连接正被占用”
+    const detailBusyRes = await runCase("detail-busy", {
+      status: 409,
+      body: {
+        success: false,
+        result: "设备忙，请稍后重试",
+        detail: { error_code: "device_busy" },
+      },
+    });
+    assert.equal(detailBusyRes.exitCode, 1);
+    assert.equal(detailBusyRes.summary.precheckBlocked, true);
+    assert.match(detailBusyRes.summary.blockReason, /^设备连接正被占用（设备忙，请稍后重试）/);
+
+    const codeOnlyBusyRes = await runCase("code-only-busy", {
+      status: 200,
+      body: {
+        success: true,
+        result: {
+          connected: false,
+          error_code: "device_busy",
+          summary: "",
+        },
+      },
+    });
+    assert.equal(codeOnlyBusyRes.exitCode, 1);
+    assert.equal(codeOnlyBusyRes.summary.precheckBlocked, true);
+    assert.match(codeOnlyBusyRes.summary.blockReason, /^设备连接正被占用（device_busy）/);
+
+    const stringDetailBusyRes = await runCase("string-detail-busy", {
+      status: 409,
+      body: {
+        success: false,
+        result: "探测失败",
+        detail: `设备 ${fakeDeviceIp}:23 正在执行另一次连接探测或状态查询，请稍后重试`,
+      },
+    });
+    assert.equal(stringDetailBusyRes.exitCode, 1);
+    assert.match(stringDetailBusyRes.summary.blockReason, /^设备连接正被占用（.*正在执行另一次连接探测或状态查询/);
+
+    // 9) 畸形/边界非占用响应（result 为数组、空白 summary 且 success: false）-> 归类为“握手探测未连通设备”
+    const arrayResultRes = await runCase("array-result", {
+      status: 200,
+      body: { success: true, result: [] },
+    });
+    assert.equal(arrayResultRes.exitCode, 1);
+    assert.equal(arrayResultRes.summary.blockReason, "握手探测未连通设备：HTTP 200");
+
+    const successFalseWhitespaceRes = await runCase("success-false-whitespace", {
+      status: 200,
+      body: { success: false, result: { connected: true, summary: "   " } },
+    });
+    assert.equal(successFalseWhitespaceRes.exitCode, 1);
+    assert.equal(successFalseWhitespaceRes.summary.blockReason, "握手探测未连通设备：HTTP 200");
+
+    assert.equal(safeActionHits, 0, "上述未连通或被占用场景均不应继续请求 /api/safe-action");
+
+    // 10) 步骤 5 /api/safe-action(status) 收到待确认停止或 error:120 时同类占用统一拦截
+    const connectedCheck = {
+      status: 200,
+      body: {
+        success: true,
+        result: {
+          connected: true,
+          soft_limits_enabled: true,
+          homing_enabled: true,
+          machine_limits: { x_travel_mm: 300, y_travel_mm: 200 },
+          summary: `网络 握手成功 (${fakeDeviceIp}:23)`,
+        },
+      },
+    };
+    const statusUncertainRes = await runCase("status-uncertain", connectedCheck, {
+      status: 409,
+      body: {
+        success: false,
+        result: `设备 ${fakeDeviceIp}:23 存在待确认停止的任务 wf-stop-2，请先核实硬件停机或按急停`,
+      },
+    });
+    assert.equal(statusUncertainRes.exitCode, 1);
+    assert.equal(statusUncertainRes.summary.precheckBlocked, true);
+    assert.match(statusUncertainRes.summary.blockReason, /^状态查询发现设备正忙或停机未确认（.*存在待确认停止的任务 wf-stop-2/);
+
+    const statusError120Res = await runCase("status-error-120", connectedCheck, {
+      status: 409,
+      body: {
+        success: false,
+        result: "状态查询失败: error:120: 另一个通道正在运行作业",
+      },
+    });
+    assert.equal(statusError120Res.exitCode, 1);
+    assert.equal(statusError120Res.summary.precheckBlocked, true);
+    assert.match(statusError120Res.summary.blockReason, /^状态查询发现设备正忙或停机未确认（状态查询失败: error:120: 另一个通道正在运行作业）/);
+  } finally {
+    await new Promise((r) => server.close(r));
+    rmSync(tempRoot, { recursive: true, force: true });
+  }
+});
+
 test("退出码规则与 L1 分析纯函数：安全类非 0、一般失败非 0、仅提示为 0", () => {
   assert.equal(computeExitCode({ safetyViolationCount: 1, errorViolationCount: 0, failedScenarios: 1 }), 2);
   assert.equal(computeExitCode({ safetyViolationCount: 0, errorViolationCount: 1, failedScenarios: 1 }), 1);

@@ -499,6 +499,65 @@ function buildReadOnlyReportMarkdown({ runId, startedAtMs, finishedAtMs, prechec
   return redactLaserText(lines.join("\n"), redactOpts);
 }
 
+const DEVICE_BUSY_CODES = new Set(["device_busy", "active_job_streaming", "job_result_unknown"]);
+
+const DEVICE_BUSY_SUMMARY_RE =
+  /\b(?:device_busy|active_job_streaming|job_result_unknown|error:120)\b|禁止并发|另一个通道正在运行作业|(?<!若|如果)设备(?:\s+\S+)?\s*(?:(?<!若|如果)正在执行(?:任务|另一次连接探测或状态查询|连接探测或状态查询|加工任务|\s*workflow)|存在待确认停止的任务)/i;
+
+function matchDeviceBusyCode(obj) {
+  if (!obj || typeof obj !== "object") return "";
+  const candidates = [
+    obj.error_code,
+    typeof obj.detail === "string" ? obj.detail : obj.detail?.error_code,
+  ];
+  for (const candidate of candidates) {
+    const code = typeof candidate === "string" ? candidate.trim().toLowerCase() : "";
+    if (DEVICE_BUSY_CODES.has(code)) return code;
+  }
+  return "";
+}
+
+/**
+ * 仅在接口明确返回在途任务/并发占用错误码、占用摘要或 `attempts` 占用明细时返回占用原因；
+ * 避免命中普通超时文案括号里的条件提示语（如“若正在执行 SD 脱机作业...”）。
+ */
+function detectDeviceBusyReason(res, payloadObj, summaryText) {
+  const trimmedSummary = String(summaryText || "").trim();
+
+  const topCode = matchDeviceBusyCode(res?.data) || matchDeviceBusyCode(payloadObj);
+  if (topCode) return trimmedSummary || topCode;
+
+  const topTexts = [
+    trimmedSummary,
+    typeof res?.data?.detail === "string" ? res.data.detail.trim() : "",
+    typeof payloadObj?.detail === "string" ? payloadObj.detail.trim() : "",
+  ];
+  for (const text of topTexts) {
+    if (text && DEVICE_BUSY_SUMMARY_RE.test(text)) {
+      return text;
+    }
+  }
+
+  const attempts = Array.isArray(payloadObj?.attempts) ? payloadObj.attempts : [];
+  for (const attempt of attempts) {
+    if (!attempt || typeof attempt !== "object") continue;
+    const attemptSummary = typeof attempt.summary === "string" ? attempt.summary.trim() : "";
+    const attemptCode = matchDeviceBusyCode(attempt);
+    if (attemptCode) return attemptSummary || attemptCode;
+    const attemptTexts = [
+      attemptSummary,
+      typeof attempt.detail === "string" ? attempt.detail.trim() : "",
+    ];
+    for (const text of attemptTexts) {
+      if (text && DEVICE_BUSY_SUMMARY_RE.test(text)) {
+        return text;
+      }
+    }
+  }
+
+  return "";
+}
+
 export async function runReadOnlyCheck(opts = {}) {
   const runtimeDir = opts.runtimeDir ? resolve(opts.runtimeDir) : defaultRuntimeDir();
   const { data: settingsSnapshot } = readRuntimeSettings(runtimeDir);
@@ -584,12 +643,14 @@ export async function runReadOnlyCheck(opts = {}) {
         auto_fallback: false,
         include_detail: true,
       });
-      probeResult = checkRes.data?.result || null;
-      const summaryText = String(probeResult?.summary || "");
-      if (/正在执行|禁止并发|device_busy/i.test(summaryText)) {
+      const rawResult = checkRes.data?.result;
+      probeResult = rawResult && typeof rawResult === "object" && !Array.isArray(rawResult) ? rawResult : null;
+      const summaryText = String(probeResult?.summary || (typeof rawResult === "string" ? rawResult : "")).trim();
+      const busyReason = detectDeviceBusyReason(checkRes, probeResult, summaryText);
+      if (busyReason) {
         precheckBlocked = true;
-        blockReason = `设备连接正被占用（${summaryText}），L1 只读核对已停止`;
-      } else if (!checkRes.ok || !probeResult?.connected) {
+        blockReason = `设备连接正被占用（${busyReason}），L1 只读核对已停止`;
+      } else if (!checkRes.ok || checkRes.data?.success === false || !probeResult?.connected) {
         precheckBlocked = true;
         blockReason = `握手探测未连通设备：${summaryText || `HTTP ${checkRes.status}`}`;
       }
@@ -601,12 +662,14 @@ export async function runReadOnlyCheck(opts = {}) {
         action: "status",
         ...target.fields,
       });
-      const detail = String(statusRes.data?.detail || "");
-      if (detail === "active_job_streaming" || detail === "job_result_unknown" || /正在执行|禁止并发/.test(String(statusRes.data?.result || ""))) {
+      const statusDetail = typeof statusRes.data?.detail === "string" ? statusRes.data.detail : "";
+      const statusResultText = typeof statusRes.data?.result === "string" ? statusRes.data.result.trim() : "";
+      const statusBusyReason = detectDeviceBusyReason(statusRes, null, statusResultText);
+      if (statusBusyReason) {
         precheckBlocked = true;
-        blockReason = `状态查询发现设备正忙或停机未确认（${statusRes.data?.result || detail}），已停止后续检查`;
+        blockReason = `状态查询发现设备正忙或停机未确认（${statusBusyReason}），已停止后续检查`;
       } else if (statusRes.ok && statusRes.data?.success) {
-        statusReport = parseStatusReportText(detail);
+        statusReport = parseStatusReportText(statusDetail);
       }
     }
 
