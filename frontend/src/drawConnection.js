@@ -372,6 +372,7 @@ export function drawGenerationSignature(form, custom = {}, route = "vector") {
         ? `preset:${custom.presetParams}`
         : "preset",
     ...(custom?.workArea && custom.workArea !== "100x100" ? { work_area: String(custom.workArea) } : {}),
+    ...(custom?.layersSig ? { layers: String(custom.layersSig) } : {}),
   });
 }
 
@@ -426,6 +427,9 @@ export function parseImportedSceneJson(rawText) {
   }
   const appState = parsed.appState && typeof parsed.appState === "object" ? parsed.appState : {};
   const files = parsed.files && typeof parsed.files === "object" ? parsed.files : null;
+  const layers = parsed.moss_layers && typeof parsed.moss_layers === "object"
+    ? parsed.moss_layers
+    : (parsed.layers && typeof parsed.layers === "object" ? parsed.layers : null);
   return {
     elements: parsed.elements,
     appState: {
@@ -433,5 +437,6 @@ export function parseImportedSceneJson(rawText) {
       ...(typeof appState.viewBackgroundColor === "string" ? { viewBackgroundColor: appState.viewBackgroundColor } : {}),
     },
     files,
+    ...(layers ? { layers } : {}),
   };
 }

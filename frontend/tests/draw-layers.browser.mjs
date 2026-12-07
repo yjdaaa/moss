@@ -1,0 +1,482 @@
+// 创作画板独立图层面板（r95 / r96，S3）真实浏览器实测：
+// 1. 图层面板默认收起；无任何元素归层时点「生成预览」保持旧单一刻法请求（不带 layers）。
+// 2. 气泵开关按设备三态能力显示：Unknown -> 禁用并提示“固件未报告气泵”；Absent -> 禁用并提示“这台机器没有气泵引脚”；
+//    Present(M8) -> 可开关，切割层默认开、雕刻层默认关，并注明空跑模式下气泵照常开关。
+// 3. 选中位图元素时「放入矢量雕刻 / 放入切割」禁用并说明原因，位图只能放入图片雕刻层；矢量元素归入雕刻与切割层，
+//    未归层元素显示“这些元素没放进任何图层，不会雕刻”；参数越界即时红字提示。
+// 4. 生成多图层预览请求体包含显式 element_ids、逐层功率/速度/遍数/气泵、raster_image_data_url 与 raster_frame，且不含互斥单模式字段。
+// 5. 在画布上删除已归层元素后，该元素立即从图层移出（成员数同步扣减，后续请求不再包含）。
+// Run: node scripts/test-frontend-browser.mjs tests/draw-layers.browser.mjs (from repo root)
+import assert from "node:assert/strict";
+import { createRequire } from "node:module";
+import { fileURLToPath } from "node:url";
+import path from "node:path";
+import { createServer } from "vite";
+
+const require = createRequire(import.meta.url);
+const { chromium } = require("playwright");
+const root = path.dirname(fileURLToPath(new URL("../package.json", import.meta.url)));
+
+// 不透明 8×8 PNG（Excalidraw 0.18 对 image 元素按像素 alpha 做命中检测，透明像素会穿透点击）
+const OPAQUE_TEST_PNG =
+  "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAAEklEQVR4nGP4z8CAFWEXHbQSACj/P8Fu7N9hAAAAAElFTkSuQmCC";
+
+function makeRectElement(id, x, y, width, height, color) {
+  return {
+    id,
+    type: "rectangle",
+    x,
+    y,
+    width,
+    height,
+    angle: 0,
+    strokeColor: color,
+    backgroundColor: color,
+    fillStyle: "solid",
+    strokeWidth: 2,
+    strokeStyle: "solid",
+    roughness: 0,
+    opacity: 100,
+    groupIds: [],
+    frameId: null,
+    roundness: null,
+    seed: 10,
+    version: 1,
+    versionNonce: 1,
+    isDeleted: false,
+    boundElements: null,
+    updated: 1,
+    link: null,
+    locked: false,
+  };
+}
+
+const INITIAL_SCENE = JSON.stringify({
+  version: 1,
+  elements: [
+    {
+      id: "bmp-1",
+      type: "image",
+      fileId: "file-bmp-1",
+      status: "saved",
+      scale: [1, 1],
+      x: 160,
+      y: 160,
+      width: 70,
+      height: 70,
+      angle: 0,
+      strokeColor: "transparent",
+      backgroundColor: "transparent",
+      fillStyle: "solid",
+      strokeWidth: 1,
+      strokeStyle: "solid",
+      roughness: 0,
+      opacity: 100,
+      groupIds: [],
+      frameId: null,
+      roundness: null,
+      seed: 1,
+      version: 1,
+      versionNonce: 1,
+      isDeleted: false,
+      boundElements: null,
+      updated: 1,
+      link: null,
+      locked: false,
+    },
+    makeRectElement("eng-1", 280, 160, 70, 70, "#1971c2"),
+    makeRectElement("cut-1", 400, 160, 70, 70, "#e03131"),
+    makeRectElement("extra-1", 520, 160, 60, 60, "#2f9e44"),
+  ],
+  appState: {
+    viewBackgroundColor: "#ffffff",
+    scrollX: 0,
+    scrollY: 0,
+    zoom: { value: 1 },
+  },
+  files: {
+    "file-bmp-1": {
+      id: "file-bmp-1",
+      mimeType: "image/png",
+      dataURL: OPAQUE_TEST_PNG,
+      created: 1700000000000,
+    },
+  },
+  filesDropped: false,
+});
+
+const vite = await createServer({
+  root,
+  server: { host: "127.0.0.1", port: 0, strictPort: false },
+  logLevel: "error",
+});
+
+let browser;
+try {
+  await vite.listen();
+  const local = vite.resolvedUrls?.local?.[0];
+  if (!local) throw new Error("Vite loopback server URL unavailable");
+
+  let mockAirCapability = { state: "unknown", command: null };
+  let mockFeatures = null;
+  let savedDrawState = {
+    exists: true,
+    scene: INITIAL_SCENE,
+    last_preview: null,
+    form: { material: "椴木", thickness_mm: "3" },
+    last_accepted_fingerprint: null,
+  };
+  const previewRequests = [];
+
+  browser = await chromium.launch({
+    headless: true,
+    channel: process.env.PLAYWRIGHT_CHANNEL || (process.platform === "win32" ? "msedge" : undefined),
+  });
+  const context = await browser.newContext({
+    serviceWorkers: "block",
+    viewport: { width: 1440, height: 960 },
+  });
+  const page = await context.newPage();
+  const pageErrors = [];
+  page.on("pageerror", (err) => pageErrors.push(err.message));
+
+  await page.addInitScript(({ initialScene }) => {
+    localStorage.setItem("laser-forge-conn-mode", "network");
+    localStorage.setItem("laser-forge-host", "127.0.0.1");
+    localStorage.setItem("laser-forge-telnet-port", "23");
+    if (!localStorage.getItem("moss.draw.scene.v1")) {
+      localStorage.setItem("moss.draw.scene.v1", initialScene);
+    }
+  }, { initialScene: INITIAL_SCENE });
+
+  await context.route("**/*", async (route) => {
+    const req = route.request();
+    const url = new URL(req.url());
+    const json = (body, status = 200) =>
+      route.fulfill({ status, contentType: "application/json", body: JSON.stringify(body) });
+
+    if (url.pathname === "/api/system/info") {
+      return json({
+        success: true,
+        result: {
+          version: "0.4.0",
+          laser_dry_run_enabled: false,
+          dry_run_max_feed_mm_min: 2000,
+          active_job_count: 0,
+          can_edit_operator_settings: true,
+          can_write_reference_data: true,
+          can_acknowledge_stop: true,
+          machine_profiles: { targets: {} },
+          laser_framing_shape: "box",
+          mcp: {},
+          voice: { mode: "official" },
+        },
+      });
+    }
+    if (url.pathname === "/api/engrave-route") {
+      return json({ success: true, result: { route: "vector" } });
+    }
+    if (url.pathname === "/api/ui/material-options") {
+      return json({
+        success: true,
+        result: {
+          power_scale: 1000,
+          materials: [{ name: "椴木", thicknesses: [3, 5], surface: false }],
+        },
+      });
+    }
+    if (url.pathname === "/api/ui/material-recommendation") {
+      const laserMode = url.searchParams.get("laser_mode");
+      const engMode = url.searchParams.get("engraving_mode");
+      if (laserMode === "cut") {
+        return json({
+          success: true,
+          result: { laser_max_power: 850, feed_rate: 360, passes: 2, pixel_size_mm: 0.1 },
+        });
+      }
+      if (engMode === "raster") {
+        return json({
+          success: true,
+          result: { laser_max_power: 300, feed_rate: 2400, passes: 1, pixel_size_mm: 0.1 },
+        });
+      }
+      return json({
+        success: true,
+        result: { laser_max_power: 450, feed_rate: 1600, passes: 1, pixel_size_mm: 0.1 },
+      });
+    }
+    if (url.pathname === "/api/draw/state") {
+      if (req.method() === "GET") {
+        return json({ success: true, result: savedDrawState });
+      }
+      const patch = JSON.parse(req.postData() || "{}");
+      savedDrawState = {
+        ...savedDrawState,
+        exists: true,
+        ...(typeof patch.scene === "string" ? { scene: patch.scene } : {}),
+        ...(typeof patch.last_preview === "string" ? { last_preview: patch.last_preview } : {}),
+        ...(patch.form ? { form: { ...savedDrawState.form, ...patch.form } } : {}),
+      };
+      return json({ success: true, result: savedDrawState });
+    }
+    if (url.pathname === "/api/connection/check") {
+      return json({
+        success: true,
+        result: {
+          connected: true,
+          network_connected: true,
+          serial_connected: false,
+          summary: "控制器已连接 ($32=1 就绪)",
+          machine_limits: { x_travel_mm: 200, y_travel_mm: 200 },
+          features: mockFeatures,
+          capabilities: {
+            air_assist: mockAirCapability,
+          },
+        },
+      });
+    }
+    if (url.pathname === "/api/draw/preview") {
+      const body = JSON.parse(req.postData() || "{}");
+      previewRequests.push(body);
+      const wfId = `wf-draw-test-${previewRequests.length}`;
+      const isLayered = Boolean(body.layers);
+      return json({
+        success: true,
+        result: {
+          workflow_id: wfId,
+          status: "preview_ready",
+          source_type: "draw",
+          next_actions: ["status", "cancel", "confirm_send"],
+          artifacts: {
+            mode: isLayered ? "layers" : body.mode,
+            gcode_file: `${wfId}.gcode`,
+            gcode_sha256: "a".repeat(64),
+            width_mm: 50,
+            height_mm: 20,
+            frame_mm: { min_x: 0, min_y: 0, max_x: 50, max_y: 20 },
+            time_estimate: { estimated_seconds: 12 },
+          },
+          draw_lab: {
+            content_fingerprint: "b".repeat(64),
+            job_summary: {
+              can_send: true,
+              material: body.material,
+              thickness_mm: body.thickness_mm,
+              mode: isLayered ? "layers" : body.mode,
+              actual_width_mm: 50,
+              actual_height_mm: 20,
+              estimated_seconds: 12,
+              estimated_display: "12 秒",
+            },
+          },
+          web: {
+            gcode_preview_url: OPAQUE_TEST_PNG,
+            gcode_download_url: `/preview?path=${wfId}.gcode&download=1`,
+          },
+        },
+      });
+    }
+    if (url.pathname === "/api/jobs/stop-targets") {
+      return json({ success: true, result: { jobs: [], can_acknowledge_stop: true } });
+    }
+    if (url.pathname.startsWith("/api/") || url.pathname.startsWith("/v1/")) {
+      return json({ success: true, result: { approvals: [], items: [], workflows: [] } });
+    }
+    if (url.origin === new URL(local).origin) {
+      return route.continue();
+    }
+    return route.abort("blockedbyclient");
+  });
+
+  await page.goto(new URL("/draw", local).href, { waitUntil: "domcontentloaded" });
+  await page.locator("#draw-layers-panel").waitFor({ state: "attached", timeout: 15_000 });
+  const canvas = page.locator(".ob-board-stage .excalidraw canvas.interactive");
+  await canvas.waitFor({ state: "visible", timeout: 15_000 });
+  // 等待启动静默握手（600ms）与画布初始化落定
+  await page.waitForTimeout(850);
+
+  // 1. 图层面板默认收起；未归层时生成预览不带 layers
+  assert.equal(
+    await page.locator("#draw-layers-panel").evaluate((el) => el.open),
+    false,
+    "没有元素归层时图层面板默认收起",
+  );
+  await page.locator("#draw-dock-preview-btn").click();
+  await page.waitForFunction(() => document.querySelector("#draw-dock-preview-summary") !== null);
+  assert.equal(previewRequests.length, 1);
+  assert.equal("layers" in previewRequests[0], false, "无元素归层时不得发送 layers 字段");
+  assert.equal(previewRequests[0].mode, "vector");
+
+  // 2. 展开图层面板：验证气泵三态禁用原因与开启能力（Unknown -> Absent -> Present M8）
+  await page.locator("#draw-layers-summary").click();
+  assert.equal(await page.locator("#draw-layers-panel").evaluate((el) => el.open), true);
+  assert.equal(await page.locator("#draw-layer-air-cut").isDisabled(), true);
+  assert.match(await page.locator("#draw-layers-air-status").innerText(), /固件未报告气泵/);
+
+  // 切换固件为 Absent（NO_PIN）并触发一次连接探测
+  mockAirCapability = { state: "absent", command: null };
+  mockFeatures = { has_air_assist: false, air_assist: mockAirCapability };
+  await page.locator("#draw-dock-connection").click();
+  const probeBtn = page.getByRole("button", { name: /握手探测|测试连接/ }).first();
+  await probeBtn.waitFor({ state: "visible", timeout: 5_000 });
+  await probeBtn.click();
+  await page.waitForFunction(
+    () => document.querySelector("#draw-layers-air-status")?.textContent?.includes("这台机器没有气泵引脚"),
+  );
+  assert.equal(await page.locator("#draw-layer-air-cut").isDisabled(), true);
+
+  // 切换固件为 Present（M8）并再次握手探测
+  mockAirCapability = { state: "present", command: "M8" };
+  mockFeatures = { has_air_assist: true, air_assist: mockAirCapability };
+  await probeBtn.click();
+  await page.waitForFunction(
+    () => document.querySelector("#draw-layer-air-cut") && !document.querySelector("#draw-layer-air-cut").disabled,
+  );
+  // 关闭连接弹窗（等待探测忙态解除后点击关闭并确认弹窗卸载）
+  await page.locator("#device-conn-close").click();
+  await page.locator("#device-connection-modal").waitFor({ state: "detached" });
+  assert.equal(await page.locator("#draw-layer-air-cut").isChecked(), true, "Present 下切割层气泵默认开启");
+  assert.equal(await page.locator("#draw-layer-air-image").isChecked(), false, "图片雕刻层气泵默认关闭");
+  assert.equal(await page.locator("#draw-layer-air-engrave").isChecked(), false, "矢量雕刻层气泵默认关闭");
+  assert.match(await page.locator("#draw-layers-air-status").innerText(), /气泵就绪（M8）.*空跑模式下气泵照常开关/);
+
+  // 3. 在真实画布上点选元素归层，验证位图禁入矢量/切割层与未归层元素提示
+  const clickCanvasAt = async (sceneX, sceneY) => {
+    await page.evaluate(() => {
+      window.scrollTo(0, 0);
+      window.dispatchEvent(new Event("resize"));
+    });
+    await page.waitForTimeout(160);
+    const box = await canvas.boundingBox();
+    assert.ok(box, "Excalidraw 交互画布尺寸应可用");
+    await page.mouse.click(box.x + sceneX, box.y + sceneY);
+  };
+
+  // 点击位图 bmp-1 中心 (195, 195)
+  await clickCanvasAt(195, 195);
+  await page.waitForFunction(
+    () => document.querySelector("#draw-layer-assign-image") && !document.querySelector("#draw-layer-assign-image").disabled,
+    null,
+    { timeout: 5_000 },
+  );
+  assert.equal(await page.locator("#draw-layer-assign-engrave").isDisabled(), true, "选中位图时矢量雕刻按钮必须禁用");
+  assert.equal(await page.locator("#draw-layer-assign-cut").isDisabled(), true, "选中位图时切割按钮必须禁用");
+  assert.match(await page.locator("#draw-layer-assign-reason").innerText(), /位图只能放入图片雕刻层/);
+  await page.locator("#draw-layer-assign-image").click();
+  assert.equal((await page.locator("#draw-layer-count-image").innerText()).trim(), "1 个");
+
+  // 点击矢量矩形 eng-1 中心 (315, 195) -> 放入矢量雕刻
+  await clickCanvasAt(315, 195);
+  await page.waitForFunction(
+    () => document.querySelector("#draw-layer-assign-engrave") && !document.querySelector("#draw-layer-assign-engrave").disabled,
+    null,
+    { timeout: 5_000 },
+  );
+  await page.locator("#draw-layer-assign-engrave").click();
+  assert.equal((await page.locator("#draw-layer-count-engrave").innerText()).trim(), "1 个");
+
+  // 点击矢量矩形 cut-1 中心 (435, 195) -> 放入切割
+  await clickCanvasAt(435, 195);
+  await page.waitForFunction(
+    () => document.querySelector("#draw-layer-assign-cut") && !document.querySelector("#draw-layer-assign-cut").disabled,
+    null,
+    { timeout: 5_000 },
+  );
+  await page.locator("#draw-layer-assign-cut").click();
+  assert.equal((await page.locator("#draw-layer-count-cut").innerText()).trim(), "1 个");
+
+  // extra-1 未放入任何图层：必须提示“这些元素没放进任何图层，不会雕刻”
+  await page.locator("#draw-layer-unassigned-notice").waitFor({ state: "visible" });
+  assert.match(
+    await page.locator("#draw-layer-unassigned-notice").innerText(),
+    /这些元素没放进任何图层，不会雕刻/,
+  );
+
+  // 4. 参数越界即时提示，修正后生成多图层预览并核对请求体与画布本地保存
+  await page.locator("#draw-layer-power-cut").fill("150");
+  await page.locator("#draw-layer-error-cut").waitFor({ state: "visible" });
+  assert.match(await page.locator("#draw-layer-error-cut").innerText(), /1 ~ 100%/);
+
+  await page.locator("#draw-layer-power-cut").fill("82");
+  assert.equal(await page.locator("#draw-layer-error-cut").count(), 0);
+
+  const waitForPreviewCount = async (expectedCount) => {
+    const deadline = Date.now() + 8_000;
+    while (previewRequests.length < expectedCount && Date.now() < deadline) {
+      await page.waitForTimeout(40);
+    }
+    assert.equal(previewRequests.length, expectedCount);
+  };
+
+  await page.locator("#draw-dock-preview-btn").click();
+  await waitForPreviewCount(2);
+  const layeredReq = previewRequests[1];
+  assert.equal("mode" in layeredReq, false, "多图层请求不得含单模式 mode");
+  assert.equal("vector_style" in layeredReq, false);
+  assert.equal("manual_params" in layeredReq, false);
+  assert.equal(layeredReq.layers.version, 1);
+  assert.match(layeredReq.layers.raster_image_data_url, /^data:image\/png;base64,/);
+  assert.deepEqual(layeredReq.layers.raster_frame, { x: 160, y: 160, width: 70, height: 70 });
+  assert.deepEqual(layeredReq.layers.items, [
+    {
+      kind: "image",
+      element_ids: ["bmp-1"],
+      power_percent: 30,
+      feed_rate: 2400,
+      passes: 1,
+      air: false,
+    },
+    {
+      kind: "engrave",
+      element_ids: ["eng-1"],
+      vector_style: "outline",
+      power_percent: 45,
+      feed_rate: 1600,
+      passes: 1,
+      air: false,
+    },
+    {
+      kind: "cut",
+      element_ids: ["cut-1"],
+      power_percent: 82,
+      feed_rate: 360,
+      passes: 2,
+      air: true,
+    },
+  ]);
+
+  const storedScene = await page.evaluate(() => JSON.parse(localStorage.getItem("moss.draw.scene.v1") || "{}"));
+  assert.deepEqual(storedScene.layers?.cut?.elementIds, ["cut-1"], "图层归属应随画布保存在本地状态");
+
+  // 刷新页面后：有元素归层时图层面板应自动展开，且成员数完整恢复
+  await page.reload({ waitUntil: "domcontentloaded" });
+  await page.locator("#draw-layers-panel").waitFor({ state: "attached", timeout: 15_000 });
+  await canvas.waitFor({ state: "visible", timeout: 15_000 });
+  await page.waitForTimeout(850);
+  assert.equal(
+    await page.locator("#draw-layers-panel").evaluate((el) => el.open),
+    true,
+    "有元素归层时图层面板应自动展开",
+  );
+  assert.equal((await page.locator("#draw-layer-count-cut").innerText()).trim(), "1 个");
+
+  // 5. 在画布上删除已归层的 cut-1 元素：图层成员数立即变 0，再次生成请求不再含 cut 层
+  await clickCanvasAt(435, 195);
+  await page.keyboard.press("Delete");
+  await page.waitForFunction(
+    () => document.querySelector("#draw-layer-count-cut")?.textContent?.trim() === "0 个",
+  );
+
+  await page.locator("#draw-dock-preview-btn").click();
+  await waitForPreviewCount(3);
+  assert.deepEqual(
+    previewRequests[2].layers.items.map((it) => it.kind),
+    ["image", "engrave"],
+    "删除画布元素后应同步从切割图层移出",
+  );
+
+  assert.deepEqual(pageErrors, [], `页面不应出现未捕获异常: ${pageErrors.join("; ")}`);
+} finally {
+  await browser?.close();
+  await vite.close();
+}

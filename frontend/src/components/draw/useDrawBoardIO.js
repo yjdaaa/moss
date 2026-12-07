@@ -9,6 +9,7 @@ import {
   parseImportedSceneJson,
 } from "../../drawConnection.js";
 import { DRAW_REFERENCE_EVENT, drawReferenceSkeleton, isDrawReferenceElement, takeDrawReference } from "../../drawReference.js";
+import { computeDrawElementsBounds, serializeDrawLayersState } from "../../drawLayers.js";
 import { extractDxfVectors, ignoredDxfSummary } from "../../dxfImport.js";
 import { getLaserExportDimensions } from "../../laserExportDimensions.js";
 import { prepareRasterExportElements } from "../../rasterInkElements.js";
@@ -57,6 +58,8 @@ export function useDrawBoardIO({
   setSceneRev,
   setHasSceneImages,
   setStatus,
+  layersState = null,
+  onImportLayers = null,
 }) {
   const handleImportSceneFile = async (event) => {
     const file = event.target.files?.[0];
@@ -82,6 +85,7 @@ export function useDrawBoardIO({
       setTimeout(() => excalidrawAPI.scrollToContent?.(parsed.elements, { fitToContent: true }), 40);
       setSceneRev(computeSceneRevision(parsed.elements));
       setHasSceneImages(hasSceneImageElements(parsed.elements));
+      onImportLayers?.(parsed.layers || null, parsed.elements);
       setStatus(`已导入场景：${file.name}`);
     } catch (error) {
       const msg = error?.message || String(error);
@@ -228,7 +232,11 @@ export function useDrawBoardIO({
     }
   };
 
-  const exportScene = async ({ forLaser = false } = {}) => {
+  const exportScene = async ({
+    forLaser = false,
+    exportElementsOverride = null,
+    rasterLayerElements = null,
+  } = {}) => {
     if (!excalidrawAPI) {
       throw new Error("画板还没有加载完成");
     }
@@ -239,7 +247,11 @@ export function useDrawBoardIO({
     }
     const appState = excalidrawAPI.getAppState();
     const files = excalidrawAPI.getFiles();
-    const laserElements = forLaser ? activeElements.filter((element) => !isDrawReferenceElement(element)) : activeElements;
+    const laserElements = forLaser
+      ? (Array.isArray(exportElementsOverride) && exportElementsOverride.length > 0
+        ? exportElementsOverride.filter((element) => !isDrawReferenceElement(element))
+        : activeElements.filter((element) => !isDrawReferenceElement(element)))
+      : activeElements;
     if (forLaser && laserElements.length === 0) {
       throw new Error("画板里只有摄像头参考底图，没有要刻的图形");
     }
@@ -261,6 +273,25 @@ export function useDrawBoardIO({
       exportPadding: 16,
       ...(forLaser ? { getDimensions: getLaserExportDimensions } : {}),
     });
+    let rasterBlob = null;
+    let rasterFrame = null;
+    if (forLaser && Array.isArray(rasterLayerElements) && rasterLayerElements.length > 0) {
+      rasterFrame = computeDrawElementsBounds(rasterLayerElements);
+      const rasterExportElements = prepareRasterExportElements(
+        rasterLayerElements,
+        drawInkExportMode("raster", imageMode),
+      );
+      rasterBlob = await exportToBlob({
+        elements: rasterExportElements,
+        appState: exportAppState,
+        files,
+        mimeType: "image/png",
+        quality: 1,
+        exportPadding: 0,
+        getDimensions: getLaserExportDimensions,
+      });
+    }
+    const serializedLayers = !forLaser ? serializeDrawLayersState(layersState) : null;
     const scene = {
       type: "excalidraw",
       version: 2,
@@ -272,8 +303,9 @@ export function useDrawBoardIO({
         viewBackgroundColor: appState.viewBackgroundColor,
       },
       files,
+      ...(serializedLayers ? { moss_layers: serializedLayers } : {}),
     };
-    return { blob, scene, activeElements };
+    return { blob, scene, activeElements, rasterBlob, rasterFrame };
   };
 
   const downloadPng = async () => {

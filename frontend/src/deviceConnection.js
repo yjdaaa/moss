@@ -676,6 +676,26 @@ export function workspaceLimitsExceedsHardwareWarning(resolved) {
   return `大于固件报告的 Y ${hwY} mm，发送时仍按固件行程拦截`;
 }
 
+/**
+ * 归一化后端 `/api/connection/check` 返回的气泵三态能力（r95 / S2）：
+ * - `{ state: "present", command: "M8" | "M7" }`
+ * - `{ state: "absent", command: null }`
+ * - `{ state: "unknown", command: null }`
+ */
+export function normalizeAirAssistCapability(raw) {
+  const state = typeof raw?.state === "string" ? raw.state.trim().toLowerCase() : "";
+  if (state === "present") {
+    const command = typeof raw?.command === "string" ? raw.command.trim().toUpperCase() : "";
+    if (command === "M7" || command === "M8") {
+      return { state: "present", command };
+    }
+  }
+  if (state === "absent") {
+    return { state: "absent", command: null };
+  }
+  return { state: "unknown", command: null };
+}
+
 function normalizeStoredFeatures(raw) {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
   const out = {};
@@ -683,10 +703,34 @@ function normalizeStoredFeatures(raw) {
     out.axes = raw.axes.map((a) => String(a || "").trim().toLowerCase()).filter(Boolean);
   }
   if (typeof raw.has_air_assist === "boolean") out.has_air_assist = raw.has_air_assist;
+  if (raw.air_assist && typeof raw.air_assist === "object") {
+    out.air_assist = normalizeAirAssistCapability(raw.air_assist);
+  }
   if (typeof raw.has_door === "boolean") out.has_door = raw.has_door;
   if (typeof raw.has_estop_or_fault_pin === "boolean") out.has_estop_or_fault_pin = raw.has_estop_or_fault_pin;
   if (typeof raw.speed_map === "string" && raw.speed_map.trim()) out.speed_map = raw.speed_map.trim();
   return Object.keys(out).length ? out : null;
+}
+
+/**
+ * 读取当前连接目标已知的固件气泵三态能力：
+ * 优先取当次会话已连通的 `liveStatus`（`capabilities.air_assist` / `features.air_assist`），
+ * 尚未重探测时回退读取该连接目标本地握手缓存 `moss.machineFeatures.v1`，都没有则为 `unknown`（绝不猜测）。
+ */
+export function resolveAirAssistCapability(form, liveStatus = null, storage = undefined) {
+  if (liveStatus?.connected) {
+    const rawLive =
+      liveStatus.airAssist
+      ?? liveStatus.capabilities?.air_assist
+      ?? liveStatus.features?.air_assist;
+    return normalizeAirAssistCapability(rawLive);
+  }
+  const resolvedStorage = storage === undefined ? defaultStorage() : storage;
+  const cached = resolveMachineFeaturesForTarget(resolvedStorage, form);
+  if (cached?.air_assist) {
+    return normalizeAirAssistCapability(cached.air_assist);
+  }
+  return { state: "unknown", command: null };
 }
 
 export function readMachineFeaturesStore(storage = defaultStorage()) {
@@ -934,6 +978,12 @@ export async function probeControllerConnection(postJsonFn, form, now = Date.now
         ? `硬件握手通过：${summary}；语音和 AI 发送时没指定串口或 IP 就用这个连接`
         : summary;
       const text = swapPreviewNotice ? `${baseText}；${swapPreviewNotice}` : baseText;
+      const airAssist = normalizeAirAssistCapability(
+        result.capabilities?.air_assist ?? result.features?.air_assist,
+      );
+      const featuresWithAir = result.features && typeof result.features === "object"
+        ? { ...result.features, air_assist: airAssist }
+        : null;
       return {
         connected,
         status: {
@@ -941,7 +991,9 @@ export async function probeControllerConnection(postJsonFn, form, now = Date.now
           summary: result.summary,
           checkedAt: now,
           isFluidnc: Boolean(result.features),
-          features: result.features || null,
+          features: featuresWithAir,
+          capabilities: result.capabilities || null,
+          airAssist,
           identity,
           softLimitsEnabled,
           homingEnabled,

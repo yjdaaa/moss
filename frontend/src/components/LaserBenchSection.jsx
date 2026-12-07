@@ -232,7 +232,7 @@ function LaserBenchPanel({
     ? dryRun.enabled
       ? "当前未连接激光机，可随时取消勾选关闭空跑；重新连接后再跑真机空跑。"
       : "请先连接激光雕刻机后再开启真机空跑（未连接时仅可跑 L0 模拟机，不能进入真机测试）。"
-    : "模拟机与只读核对不用开开关；跑真机空跑再勾选（不出光、60 分钟自动关）。";
+    : "模拟机与只读核对不用开开关；跑真机空跑再勾选（不出光、气泵照常开关、60 分钟自动关）。";
 
   const previewFeed = parseFeed() ?? (Number(dryRun.max_feed_mm_min) || DRY_RUN_DEFAULT_MAX_FEED);
   const approxMmPerSec = Math.max(1, Math.round(previewFeed / 60));

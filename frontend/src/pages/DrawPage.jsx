@@ -51,7 +51,9 @@ import { canResumeJob, getResumeStartLine, sendProgressFromResult } from "../est
 import { applyImagePreset } from "../qualityPresets.js";
 import { useEngraveRoute } from "../useEngraveRoute.js";
 import {
+  MACHINE_FEATURES_EVENT,
   connectionSummaryView,
+  resolveAirAssistCapability,
   resolveSoftLimitSendWarning,
 } from "../deviceConnection.js";
 import { useDeviceConnection } from "../useDeviceConnection.js";
@@ -80,6 +82,20 @@ import { blobToDataUrl, useDrawBoardIO } from "../components/draw/useDrawBoardIO
 import { useDrawMaterials } from "../components/draw/useDrawMaterials.js";
 import { DRAW_DEFAULT_LAYOUT, DRAW_STORAGE_KEY } from "../workbenchLayout.js";
 import {
+  assignElementsToDrawLayer,
+  buildDrawPreviewRequest,
+  clearDrawLayerElements,
+  drawLayersSignature,
+  normalizeDrawLayersState,
+  pruneDeletedLayerElements,
+  removeElementsFromDrawLayers,
+  resolveDrawLayersMembership,
+  resolveEngraveLayerVectorStyle,
+  resolveLayerAssignmentButtons,
+  resolveLayerRecommendation,
+  validateLayerParams,
+} from "../drawLayers.js";
+import {
   buildDrawFramingPayload,
   checkDerivedDrawAdoption,
   drawFramingOutlineError,
@@ -92,7 +108,6 @@ import {
   drawRequestMode,
   drawVectorLayerFlags,
   effectiveDrawVectorStyle,
-  drawSizeValue,
   drawTargetLabel,
   drawTargetMissingText,
   drawTargetReady,
@@ -228,6 +243,33 @@ export function DrawPage({
   const [selectedOnly, setSelectedOnly] = useState(false);
   const [selectionKey, setSelectionKey] = useState("");
   const [hasSceneImages, setHasSceneImages] = useState(() => hasSceneImageElements(initialScene?.elements));
+  const [canvasElements, setCanvasElements] = useState(() => initialScene?.elements || []);
+  const [layersState, setLayersState] = useState(() =>
+    pruneDeletedLayerElements(normalizeDrawLayersState(initialScene?.layers), initialScene?.elements || []),
+  );
+  const layersStateRef = useRef(layersState);
+  layersStateRef.current = layersState;
+  const clearedLayersRef = useRef(null);
+  const [featuresTick, setFeaturesTick] = useState(0);
+  useEffect(() => {
+    const onFeatures = () => setFeaturesTick((n) => n + 1);
+    window.addEventListener(MACHINE_FEATURES_EVENT, onFeatures);
+    return () => window.removeEventListener(MACHINE_FEATURES_EVENT, onFeatures);
+  }, []);
+  const layersMembership = resolveDrawLayersMembership(layersState, canvasElements);
+  const hasAssignedLayers = layersMembership.hasAssignedLayers;
+  const [layersPanelOpen, setLayersPanelOpen] = useState(() => hasAssignedLayers);
+  const prevHasAssignedRef = useRef(hasAssignedLayers);
+  useEffect(() => {
+    if (hasAssignedLayers && !prevHasAssignedRef.current) {
+      setLayersPanelOpen(true);
+    }
+    prevHasAssignedRef.current = hasAssignedLayers;
+  }, [hasAssignedLayers]);
+  const selectedIdsList = selectionKey ? selectionKey.split(",").filter(Boolean) : [];
+  const layerAssignButtons = resolveLayerAssignmentButtons(canvasElements, selectedIdsList, layersState);
+  void featuresTick;
+  const airCapability = resolveAirAssistCapability(form, connectionStatus);
   const formRef = useRef(form);
   const persistedRef = useRef({});
   const inFlightJobsRef = useRef(new Map());
@@ -244,7 +286,12 @@ export function DrawPage({
   const [lastPreviewHydrated, setLastPreviewHydrated] = useState(false);
   const appliedSceneRef = useRef(null);
   if (!appliedSceneRef.current) {
-    appliedSceneRef.current = snapshotDrawScene(initialScene?.elements, initialScene?.appState, initialScene?.files);
+    appliedSceneRef.current = snapshotDrawScene(
+      initialScene?.elements,
+      initialScene?.appState,
+      initialScene?.files,
+      initialScene?.layers,
+    );
   }
   const applyingRemoteSceneRef = useRef(false);
   const canvasReadyRef = useRef(false);
@@ -255,7 +302,8 @@ export function DrawPage({
   const localSessionAcceptedRef = useRef(false);
   const lastPersistedPreviewRef = useRef(undefined);
 
-  const vectorRasterFallback = drawMode === "vector" && hasSceneImages;
+  const vectorRasterFallback = !hasAssignedLayers && drawMode === "vector" && hasSceneImages;
+  const engraveLayerStyle = resolveEngraveLayerVectorStyle(form.vector_style);
   const {
     materialLibrary,
     materialMode,
@@ -266,6 +314,7 @@ export function DrawPage({
     recFeedMpm,
     recPasses,
     hasRec,
+    layerRecs,
     bumpRecRefresh,
     applyHydratedMaterialForm,
     refreshMaterialLibrary,
@@ -281,6 +330,8 @@ export function DrawPage({
     vectorRasterFallback,
     applyRecommendationLayer,
     clearRecommendationLayer,
+    layersActive: layersPanelOpen || hasAssignedLayers,
+    engraveLayerStyle,
   });
 
   const {
@@ -299,6 +350,16 @@ export function DrawPage({
     setSceneRev,
     setHasSceneImages,
     setStatus,
+    layersState,
+    onImportLayers: (importedLayers, importedElements) => {
+      const nextLayers = pruneDeletedLayerElements(
+        normalizeDrawLayersState(importedLayers),
+        importedElements || [],
+      );
+      layersStateRef.current = nextLayers;
+      setLayersState(nextLayers);
+      setCanvasElements(importedElements || []);
+    },
   });
 
   useEffect(() => {
@@ -348,16 +409,28 @@ export function DrawPage({
   const applyRemoteSceneToBoard = useCallback((api, parsed) => {
     if (!api || !parsed) return false;
     const fileEntries = Object.values(parsed.files || {}).filter((item) => item && typeof item === "object");
+    const restoredLayers = pruneDeletedLayerElements(
+      normalizeDrawLayersState(parsed.layers),
+      parsed.elements || [],
+    );
+    layersStateRef.current = restoredLayers;
     // 恢复时 0.6 秒内排队的旧视图和同步触发的回调都不能写回去。
     pendingSceneRef.current = null;
     applyingRemoteSceneRef.current = true;
     try {
       if (fileEntries.length > 0) api.addFiles?.(fileEntries);
       api.updateScene({ elements: parsed.elements, appState: parsed.appState });
-      appliedSceneRef.current = snapshotDrawScene(api.getSceneElements(), api.getAppState(), api.getFiles());
+      appliedSceneRef.current = snapshotDrawScene(
+        api.getSceneElements(),
+        api.getAppState(),
+        api.getFiles(),
+        restoredLayers,
+      );
     } finally {
       applyingRemoteSceneRef.current = false;
     }
+    setLayersState(restoredLayers);
+    setCanvasElements(parsed.elements || []);
     setSceneRev(appliedSceneRef.current.sceneRev);
     setHasSceneImages(hasSceneImageElements(parsed.elements));
     setStatus(
@@ -377,9 +450,34 @@ export function DrawPage({
     const pending = pendingSceneRef.current;
     if (!pending) return;
     pendingSceneRef.current = null;
-    const serialized = serializeDrawScene(pending.elements, pending.appState, pending.files);
+    const serialized = serializeDrawScene(
+      pending.elements,
+      pending.appState,
+      pending.files,
+      pending.layers ?? layersStateRef.current,
+    );
     writeStored(safeBrowserStorage(), DRAW_SCENE_KEY, serialized);
     if (pending.syncRemote) syncDrawStateToBackend({ scene: serialized }, { keepalive });
+  };
+  const persistLayersWithScene = (nextLayers) => {
+    layersStateRef.current = nextLayers;
+    setLayersState(nextLayers);
+    sceneDirtyRef.current = true;
+    const api = excalidrawApiRef.current;
+    const elements = api?.getSceneElements?.() || canvasElements;
+    const appState = api?.getAppState?.() || {};
+    const files = api?.getFiles?.() || {};
+    appliedSceneRef.current = snapshotDrawScene(elements, appState, files, nextLayers);
+    writeStored(safeBrowserStorage(), DRAW_SCENE_KEY, serializeDrawScene(elements, appState, files, nextLayers));
+    pendingSceneRef.current = {
+      elements,
+      appState,
+      files,
+      layers: nextLayers,
+      syncRemote: true,
+    };
+    clearTimeout(sceneSaveTimerRef.current);
+    sceneSaveTimerRef.current = setTimeout(() => flushSceneRef.current(), 600);
   };
   const flushSceneRef = useRef(flushScene);
   useEffect(() => {
@@ -481,7 +579,12 @@ export function DrawPage({
       const plan = planDrawHydration({
         remoteState,
         localSceneRaw: pendingSceneRef.current
-          ? serializeDrawScene(pendingSceneRef.current.elements, pendingSceneRef.current.appState, pendingSceneRef.current.files)
+          ? serializeDrawScene(
+              pendingSceneRef.current.elements,
+              pendingSceneRef.current.appState,
+              pendingSceneRef.current.files,
+              pendingSceneRef.current.layers ?? layersStateRef.current,
+            )
           : readStored(storage, DRAW_SCENE_KEY) ?? localSceneRaw,
         localLastPreviewRaw,
         localForm: localFormSnapshot,
@@ -636,21 +739,36 @@ export function DrawPage({
     });
   };
 
+  const layersSig = drawLayersSignature(layersState, canvasElements, {
+    layerRecs,
+    airCapability,
+    engraveVectorStyle: engraveLayerStyle,
+  });
   const currentFormSig = drawGenerationSignature({ ...form, vector_style: effectiveVectorStyle }, {
-    enabled: customParams,
+    enabled: !hasAssignedLayers && customParams,
     power: customPower,
     feed: customFeed,
     passes: customPasses,
-    presetParams: hasRec ? `${recPowerPct}/${recFeedMpm}/${recPasses}` : "",
+    presetParams: !hasAssignedLayers && hasRec ? `${recPowerPct}/${recFeedMpm}/${recPasses}` : "",
     vectorRasterFallback,
     workArea: `${maxWidthMm}x${maxHeightMm}`,
+    ...(layersSig ? { layersSig } : {}),
     // 矢量看填充设置与选区，光栅扫描（含插入图片触发光栅回退）看过扫描 / 双向 / 扫描偏移（自动过扫描随机器加速度变）
-    fill: drawMode === "vector" && !vectorRasterFallback
-      ? fillSettingsSignature(fillSettings, drawVectorLayerFlags(effectiveVectorStyle)) + JSON.stringify(motionPayload) + (selectedOnly ? `|sel:${selectionKey}` : "")
-      : drawMode === "raster" || vectorRasterFallback
-        ? rasterScanSignature(fillSettings) + JSON.stringify(motionPayload)
-        : "",
-  }, engraveRoute);
+    fill: hasAssignedLayers
+      ? ((layersMembership.counts.engrave > 0 || layersMembership.counts.cut > 0)
+        ? fillSettingsSignature(fillSettings, {
+            withFill: layersMembership.counts.engrave > 0 && engraveLayerStyle === "fill",
+            withCut: layersMembership.counts.cut > 0,
+          }) + JSON.stringify(motionPayload)
+        : layersMembership.counts.image > 0
+          ? rasterScanSignature(fillSettings) + JSON.stringify(motionPayload)
+          : "")
+      : drawMode === "vector" && !vectorRasterFallback
+        ? fillSettingsSignature(fillSettings, drawVectorLayerFlags(effectiveVectorStyle)) + JSON.stringify(motionPayload) + (selectedOnly ? `|sel:${selectionKey}` : "")
+        : drawMode === "raster" || vectorRasterFallback
+          ? rasterScanSignature(fillSettings) + JSON.stringify(motionPayload)
+          : "",
+  }, hasAssignedLayers && layersMembership.counts.image > 0 ? "image" : engraveRoute);
   const previewStale = Boolean(workflowId) && isDrawPreviewStale(previewSnap, {
     sceneRev,
     formSig: currentFormSig,
@@ -847,28 +965,55 @@ export function DrawPage({
       void showAlert(dimCheck.error, { title: "成品尺寸超出雕刻范围", tone: "warning" });
       return;
     }
-    const manual = manualParamsPayload({
-      enabled: customParams,
-      powerPercent: customPower,
-      feedRate: customFeed,
-      passes: customPasses,
-    });
+    const manual = !hasAssignedLayers
+      ? manualParamsPayload({
+          enabled: customParams,
+          powerPercent: customPower,
+          feedRate: customFeed,
+          passes: customPasses,
+        })
+      : null;
     if (manual?.error) {
       setStatus(`自定义参数有误：${manual.error}`);
       void showAlert(manual.error, { title: "自定义参数不对", tone: "warning" });
       return;
     }
 
+    if (hasAssignedLayers) {
+      for (const [kind, label] of [["image", "图片雕刻"], ["engrave", "矢量雕刻"], ["cut", "切割"]]) {
+        if ((layersMembership.counts[kind] || 0) === 0) continue;
+        const rec = resolveLayerRecommendation(kind, layerRecs);
+        const checked = validateLayerParams(layersState[kind], rec);
+        if (!checked.valid) {
+          const msg = `${label}层参数有误：${checked.firstError}`;
+          setStatus(msg);
+          void showAlert(msg, { title: "图层参数不对", tone: "warning" });
+          return;
+        }
+      }
+    }
+
     const formSigSnapshot = currentFormSig;
     const modeSnapshot = drawMode;
     // 矢量带整套填充设置；光栅扫描带扫描子集（过扫描、双向、扫描偏移表）与转换方式；只刻选中的图形只在矢量下可用
-    const fillPayload = modeSnapshot === "vector" && !vectorRasterFallback
-      ? fillSettingsPayload(fillSettings, drawVectorLayerFlags(effectiveVectorStyle))
-      : modeSnapshot === "raster" || vectorRasterFallback
-        ? rasterScanPayload(fillSettings)
-        : {};
-    const imagePayload = modeSnapshot === "raster" ? drawRasterImagePayload(form) : {};
-    const selection = selectedOnly && modeSnapshot === "vector" && !vectorRasterFallback
+    const fillPayload = hasAssignedLayers
+      ? ((layersMembership.counts.engrave > 0 || layersMembership.counts.cut > 0)
+        ? fillSettingsPayload(fillSettings, {
+            withFill: layersMembership.counts.engrave > 0 && engraveLayerStyle === "fill",
+            withCut: layersMembership.counts.cut > 0,
+          })
+        : layersMembership.counts.image > 0
+          ? rasterScanPayload(fillSettings)
+          : {})
+      : modeSnapshot === "vector" && !vectorRasterFallback
+        ? fillSettingsPayload(fillSettings, drawVectorLayerFlags(effectiveVectorStyle))
+        : modeSnapshot === "raster" || vectorRasterFallback
+          ? rasterScanPayload(fillSettings)
+          : {};
+    const imagePayload = (hasAssignedLayers ? layersMembership.counts.image > 0 : modeSnapshot === "raster")
+      ? drawRasterImagePayload(form)
+      : {};
+    const selection = !hasAssignedLayers && selectedOnly && modeSnapshot === "vector" && !vectorRasterFallback
       ? selectedElementIds(excalidrawAPI?.getAppState?.())
       : [];
     if (imagePayload.error) {
@@ -876,7 +1021,7 @@ export function DrawPage({
       void showAlert(imagePayload.error, { title: "转图片设置不对", tone: "warning" });
       return;
     }
-    if (selectedOnly && modeSnapshot === "vector" && !vectorRasterFallback && selection.length === 0) {
+    if (!hasAssignedLayers && selectedOnly && modeSnapshot === "vector" && !vectorRasterFallback && selection.length === 0) {
       setStatus("请先在画布上选中要刻的图形，或取消“只刻选中的图形”");
       void showAlert("请先在画布上选中要刻的图形（可框选或按住 Shift 多选），或取消勾选“只刻选中的图形”。", {
         title: "没有选中图形",
@@ -893,34 +1038,48 @@ export function DrawPage({
     setBusy(true);
     setStatus("导出画板中...");
     try {
-      const { blob, scene, activeElements } = await exportScene({ forLaser: true });
+      const liveSceneElements = excalidrawAPI?.getSceneElements?.() || canvasElements;
+      const liveMembership = resolveDrawLayersMembership(layersStateRef.current, liveSceneElements);
+      const { blob, scene, activeElements, rasterBlob, rasterFrame } = await exportScene({
+        forLaser: true,
+        ...(liveMembership.hasAssignedLayers
+          ? {
+              exportElementsOverride: liveMembership.assignedElements,
+              rasterLayerElements: liveMembership.members.image,
+            }
+          : {}),
+      });
       const revSnapshot = computeSceneRevision(activeElements);
       const imageDataUrl = await blobToDataUrl(blob);
-      setStatus("上传并生成预览中...");
-      const payload = {
-        image_data_url: imageDataUrl,
-        scene_json: scene,
-        material: form.material,
-        thickness_mm: Number(form.thickness_mm) || 3.0,
-        width_mm: drawSizeValue(form.width_mm),
-        height_mm: drawSizeValue(form.height_mm),
-        work_area_width_mm: maxWidthMm,
-        work_area_height_mm: maxHeightMm,
+      const rasterImageDataUrl = rasterBlob ? await blobToDataUrl(rasterBlob) : null;
+      const built = buildDrawPreviewRequest({
+        form,
         mode: modeSnapshot,
-        ...(modeSnapshot === "vector" ? { vector_style: effectiveVectorStyle } : {}),
-        ...(drawIsCut(modeSnapshot, effectiveVectorStyle) ? { laser_mode: "cut" } : {}),
-        ...imagePayload,
-        ...fillPayload,
-        ...motionPayload,
-        ...(selection.length ? { selected_element_ids: selection } : {}),
-        ...drawConnectionPayload(form),
-        ...(manual ? { manual_params: manual } : {}),
-      };
-      if (modeSnapshot === "outline") {
-        const simplifyRaw = String(form.vector_simplify_factor ?? "").trim();
-        payload.vector_simplify_factor = simplifyRaw === "" ? 3 : Number(simplifyRaw);
+        effectiveVectorStyle,
+        maxWidthMm,
+        maxHeightMm,
+        imageDataUrl,
+        scene,
+        elements: activeElements,
+        layersState: layersStateRef.current,
+        layerRecs,
+        airCapability,
+        rasterImageDataUrl,
+        rasterFrame,
+        imagePayload,
+        fillPayload,
+        fillSettings,
+        motionPayload,
+        selection,
+        manualParams: manual,
+      });
+      if (built.error) {
+        setStatus(built.error);
+        void showAlert(built.error, { title: "图层设置不对", tone: "warning" });
+        return;
       }
-      const res = await postJson("/api/draw/preview", payload);
+      setStatus("上传并生成预览中...");
+      const res = await postJson("/api/draw/preview", built.payload);
       const data = res.data || { success: false, result: `HTTP ${res.status}` };
       setJobStatusUnknown(false);
       setResult(data);
@@ -937,6 +1096,8 @@ export function DrawPage({
         const artifacts = data.result?.artifacts || {};
         setStatus([
           data.result?.speech || "预览已生成",
+          built.unassignedNotice ? `未归层元素提示：${built.unassignedNotice}` : "",
+          artifacts.layer_note,
           artifacts.fit_note,
           artifacts.vector_note,
           artifacts.route_note,
@@ -1323,6 +1484,7 @@ export function DrawPage({
     );
     if (!confirmed) return;
     clearedSceneRef.current = live;
+    clearedLayersRef.current = layersStateRef.current;
     sceneDirtyRef.current = true;
     excalidrawAPI.updateScene({ elements: live.map((el) => newElementWith(el, { isDeleted: true })) });
     setHasSceneImages(false);
@@ -1333,11 +1495,18 @@ export function DrawPage({
   function undoClearCanvas() {
     const cleared = clearedSceneRef.current;
     if (!excalidrawAPI || !cleared) return;
+    const savedLayers = clearedLayersRef.current;
     clearedSceneRef.current = null;
+    clearedLayersRef.current = null;
     sceneDirtyRef.current = true;
     setCanUndoClear(false);
     const restored = cleared.map((el) => newElementWith(el, { isDeleted: false }));
+    if (savedLayers) {
+      layersStateRef.current = savedLayers;
+      setLayersState(savedLayers);
+    }
     excalidrawAPI.updateScene({ elements: restored });
+    setCanvasElements(restored);
     setHasSceneImages(hasSceneImageElements(restored));
     setStatus(`已恢复清空前的 ${cleared.length} 个图形`);
   }
@@ -1489,20 +1658,32 @@ export function DrawPage({
               } : undefined}
               onChange={(elements, appState, files) => {
                 if (applyingRemoteSceneRef.current) return;
-                const next = snapshotDrawScene(elements, appState, files);
+                const prunedLayers = pruneDeletedLayerElements(layersStateRef.current, elements);
+                if (prunedLayers !== layersStateRef.current) {
+                  layersStateRef.current = prunedLayers;
+                  setLayersState(prunedLayers);
+                }
+                const next = snapshotDrawScene(elements, appState, files, prunedLayers);
                 // Excalidraw 先给 API，initialData 恢复后才发第一次 onChange。
                 if (!canvasReadyRef.current) {
                   canvasReadyRef.current = true;
                   appliedSceneRef.current = next;
+                  setCanvasElements(elements);
                   if (applyPendingRemoteScene(excalidrawApiRef.current)) return;
                 }
                 if (pendingRemoteSceneRef.current) return;
                 const changes = drawSceneChanges(appliedSceneRef.current, next);
                 appliedSceneRef.current = next;
-                if (changes.content) sceneDirtyRef.current = true;
+                if (changes.content) {
+                  sceneDirtyRef.current = true;
+                  setCanvasElements(elements);
+                }
                 if (changes.content || changes.view) {
                   pendingSceneRef.current = {
-                    elements, appState, files,
+                    elements,
+                    appState,
+                    files,
+                    layers: prunedLayers,
                     syncRemote: changes.content || Boolean(pendingSceneRef.current?.syncRemote),
                   };
                   clearTimeout(sceneSaveTimerRef.current);
@@ -1512,6 +1693,7 @@ export function DrawPage({
                 // 清空后又画了东西（或已恢复）：撤销清空作废
                 if (clearedSceneRef.current && elements.some((el) => !el.isDeleted)) {
                   clearedSceneRef.current = null;
+                  clearedLayersRef.current = null;
                   setCanUndoClear(false);
                 }
                 setSceneRev((prev) => (prev === nextRev ? prev : nextRev));
@@ -1658,6 +1840,56 @@ export function DrawPage({
           maxHeightMm={maxHeightMm}
           workspaceLimits={effectiveWorkspaceLimits}
           onResetManualLimits={canEditProfiles ? handleResetManualLimits : null}
+          layersPanelOpen={layersPanelOpen}
+          onToggleLayersPanel={setLayersPanelOpen}
+          layersState={layersState}
+          layersMembership={layersMembership}
+          layerAssignButtons={layerAssignButtons}
+          layerRecs={layerRecs}
+          airCapability={airCapability}
+          onAssignLayer={(targetKind) => {
+            const liveEls = excalidrawAPI?.getSceneElements?.() || canvasElements;
+            const liveSelected = selectedElementIds(excalidrawAPI?.getAppState?.());
+            const outcome = assignElementsToDrawLayer(
+              layersStateRef.current,
+              liveEls,
+              liveSelected,
+              targetKind,
+            );
+            if (outcome.error) {
+              setStatus(outcome.error);
+              return;
+            }
+            setCanvasElements(liveEls);
+            persistLayersWithScene(outcome.state);
+            setLayersPanelOpen(true);
+            const labelMap = { image: "图片雕刻", engrave: "矢量雕刻", cut: "切割" };
+            setStatus(`已将 ${outcome.assignedCount} 个元素放入「${labelMap[targetKind] || targetKind}」图层`);
+          }}
+          onUnassignSelected={() => {
+            const liveEls = excalidrawAPI?.getSceneElements?.() || canvasElements;
+            const liveSelected = selectedElementIds(excalidrawAPI?.getAppState?.());
+            const nextLayers = removeElementsFromDrawLayers(layersStateRef.current, liveSelected, liveEls);
+            persistLayersWithScene(nextLayers);
+            setStatus("已将选中元素移出图层");
+          }}
+          onClearLayer={(kind) => {
+            const nextLayers = clearDrawLayerElements(layersStateRef.current, kind);
+            persistLayersWithScene(nextLayers);
+            const labelMap = { image: "图片雕刻", engrave: "矢量雕刻", cut: "切割" };
+            setStatus(`已清空「${labelMap[kind] || kind}」图层`);
+          }}
+          onUpdateLayerParam={(kind, patch) => {
+            const prev = layersStateRef.current;
+            const nextLayers = {
+              ...prev,
+              [kind]: {
+                ...prev[kind],
+                ...patch,
+              },
+            };
+            persistLayersWithScene(nextLayers);
+          }}
         />
 
         <DrawSendCard

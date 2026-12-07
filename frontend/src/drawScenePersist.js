@@ -1,4 +1,5 @@
 import { computeSceneRevision } from "./drawConnection.js";
+import { normalizeDrawLayersState, serializeDrawLayersState } from "./drawLayers.js";
 
 // 创作画板的画布与上次预览本机保存（2026-11-17 用户决定，技术书 r49：“我希望我做的这些设置以及画板文字这些东西
 // 都要保持上一次”）。切页面时画板常驻（main.jsx），这里负责关掉 MOSS 再打开也能接着画：
@@ -14,8 +15,8 @@ export const MAX_FILES_CHARS = 3_000_000;
 
 const APP_STATE_KEYS = ["viewBackgroundColor", "scrollX", "scrollY", "zoom", "gridSize"];
 
-/** 画布 → 要保存的字符串；没有元素时返回 ""（表示清掉保存）。 */
-export function serializeDrawScene(elements, appState = {}, files = {}) {
+/** 画布 → 要保存的字符串；没有元素时返回 ""（表示清掉保存）。图层归属与每层参数随画布一并保存。 */
+export function serializeDrawScene(elements, appState = {}, files = {}, layers = null) {
   const live = (Array.isArray(elements) ? elements : []).filter((el) => el && !el.isDeleted);
   if (!live.length) return "";
   const usedFileIds = new Set(live.map((el) => el.fileId).filter(Boolean));
@@ -36,7 +37,15 @@ export function serializeDrawScene(elements, appState = {}, files = {}) {
   for (const key of APP_STATE_KEYS) {
     if (appState && appState[key] !== undefined) view[key] = appState[key];
   }
-  return JSON.stringify({ version: 1, elements: live, appState: view, files: keptFiles, filesDropped });
+  const serializedLayers = serializeDrawLayersState(layers);
+  return JSON.stringify({
+    version: 1,
+    elements: live,
+    appState: view,
+    files: keptFiles,
+    filesDropped,
+    ...(serializedLayers ? { layers: serializedLayers } : {}),
+  });
 }
 
 /** 保存的字符串 → Excalidraw `initialData`；损坏或为空时返回 null。 */
@@ -48,12 +57,16 @@ export function parseDrawScene(raw) {
     const appState = data.appState && typeof data.appState === "object" ? { ...data.appState } : {};
     // zoom 在 Excalidraw 里是 { value }
     if (appState.zoom && typeof appState.zoom !== "object") delete appState.zoom;
-    return {
+    const out = {
       elements: data.elements,
       appState,
       files: data.files && typeof data.files === "object" ? data.files : {},
       filesDropped: Boolean(data.filesDropped),
     };
+    if (data.layers && typeof data.layers === "object") {
+      out.layers = normalizeDrawLayersState(data.layers);
+    }
+    return out;
   } catch {
     return null;
   }
@@ -69,7 +82,7 @@ export function takePendingDrawScene(pending, { apiReady, canvasReady, sceneDirt
   return apiReady && canvasReady && !sceneDirty ? pending : null;
 }
 
-export function snapshotDrawScene(elements, appState = {}, files = {}) {
+export function snapshotDrawScene(elements, appState = {}, files = {}, layers = null) {
   const referencedFiles = new Map();
   for (const element of elements || []) {
     if (element?.isDeleted || !element?.fileId) continue;
@@ -78,8 +91,10 @@ export function snapshotDrawScene(elements, appState = {}, files = {}) {
       referencedFiles.set(element.fileId, { dataURL: file.dataURL, mimeType: file.mimeType });
     }
   }
+  const serializedLayers = serializeDrawLayersState(layers);
   return {
     sceneRev: computeSceneRevision(elements),
+    layersRev: serializedLayers ? JSON.stringify(serializedLayers) : "",
     referencedFiles,
     view: APP_STATE_KEYS.map((key) => key === "zoom" ? appState?.zoom?.value : appState?.[key]),
   };
@@ -87,6 +102,7 @@ export function snapshotDrawScene(elements, appState = {}, files = {}) {
 
 export function drawSceneChanges(previous, next) {
   const content = previous.sceneRev !== next.sceneRev
+    || (previous.layersRev || "") !== (next.layersRev || "")
     || previous.referencedFiles.size !== next.referencedFiles.size
     || [...next.referencedFiles].some(([id, file]) => {
       const old = previous.referencedFiles.get(id);
@@ -178,8 +194,8 @@ export function planDrawHydration({
       const remoteScene = parseDrawScene(remote.scene);
       const localScene = parseDrawScene(localSceneRaw);
       if (remoteScene && localScene && !drawSceneChanges(
-        snapshotDrawScene(remoteScene.elements, remoteScene.appState, remoteScene.files),
-        snapshotDrawScene(localScene.elements, localScene.appState, localScene.files),
+        snapshotDrawScene(remoteScene.elements, remoteScene.appState, remoteScene.files, remoteScene.layers),
+        snapshotDrawScene(localScene.elements, localScene.appState, localScene.files, localScene.layers),
       ).content) {
         sceneToApply = localSceneRaw;
       }

@@ -1264,3 +1264,125 @@ button.conn-pill:hover {
   font-size: 10.5px;
   font-weight: 600;
 }
+
+/* ---- 创作画板独立图层面板（r95 / S3） ---- */
+.draw-layers-panel {
+  margin-bottom: 12px;
+}
+.draw-layers-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 8px;
+}
+.draw-layers-assign {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.draw-layers-assign-btns {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.draw-layer-assign-btn.draw-layer-assign-btn {
+  height: 28px;
+  padding: 0 9px;
+  font-size: 11.5px;
+}
+.draw-layers-hint {
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--ob-ink-3, var(--ink-dim));
+}
+.draw-layers-hint.is-warn,
+.draw-layers-unassigned {
+  font-size: 11.5px;
+  line-height: 1.4;
+  padding: 5px 8px;
+  border-radius: 6px;
+  color: var(--ob-amber, #fbbf24);
+  background: var(--ob-amber-bg, rgba(245, 158, 11, 0.12));
+  border: 1px solid var(--ob-amber-bd, rgba(245, 158, 11, 0.35));
+}
+.draw-layers-list {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+.draw-layer-row {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 9px;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.02);
+  border: 1px solid var(--ob-line, var(--line));
+}
+.draw-layer-row.is-active {
+  border-color: var(--ob-line-2, rgba(255, 255, 255, 0.24));
+  background: rgba(255, 255, 255, 0.04);
+}
+.draw-layer-row-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+}
+.draw-layer-name {
+  font-size: 12px;
+  color: var(--ob-ink, var(--ink));
+}
+.draw-layer-count {
+  font-size: 11px;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: rgba(255, 255, 255, 0.06);
+  color: var(--ob-ink-2, var(--ink-dim));
+}
+.draw-layer-mode {
+  font-size: 11px;
+  color: var(--ob-ink-3, var(--ink-dim));
+}
+.draw-layer-clear-btn.draw-layer-clear-btn {
+  height: 22px;
+  padding: 0 7px;
+  font-size: 11px;
+}
+.control-panel label.draw-layer-air {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  margin: 0 0 0 auto;
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--ob-ink-2, var(--ink-dim));
+}
+.control-panel label.draw-layer-air.is-disabled {
+  opacity: 0.6;
+}
+.draw-layer-row-params {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+}
+.control-panel .draw-layer-row-params > label {
+  margin-bottom: 0;
+  gap: 4px;
+  font-size: 11px;
+}
+.draw-layer-row-params input.text-input {
+  height: 30px;
+  padding: 4px 7px;
+  font-size: 12px;
+}
+.draw-layer-error {
+  font-size: 11px;
+  color: var(--red, #f87171);
+}
+.draw-layers-air-note {
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--ob-ink-3, var(--ink-dim));
+}

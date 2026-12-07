@@ -9,7 +9,7 @@ export const DRY_RUN_MIN_FEED = 300;
 export const DRY_RUN_MAX_FEED = 5000;
 
 export const DRY_RUN_CONFIRM_MESSAGE =
-  "开启真机空跑模式后：不出光，所有移动限速，急停照常可用，60 分钟后自动关闭。可随时手动关闭。确定开启吗？";
+  "开启真机空跑模式后：不出光，所有移动限速，气泵照常开关（便于检查接线），急停照常可用，60 分钟后自动关闭。可随时手动关闭。确定开启吗？";
 
 /** 格式化空跑剩余时长（秒 → 中文短语）。 */
 export function formatDryRunRemaining(remainingSeconds) {

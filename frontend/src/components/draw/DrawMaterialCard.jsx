@@ -26,6 +26,8 @@ import FillOptionsPanel from "../FillOptionsPanel.jsx";
 import QualityPresetBar from "../QualityPresetBar.jsx";
 import { FoldHeader } from "../FoldHeader.jsx";
 import { WbCard } from "../WorkbenchCanvas.jsx";
+import { DrawLayersPanel } from "./DrawLayersPanel.jsx";
+import { resolveEngraveLayerVectorStyle } from "../../drawLayers.js";
 
 /**
  * 创意画板 ① 材料与尺寸卡：材料库 / 自定义材料、厚度、尺寸、雕刻路线、填充设置与这次自定义功率速度。原样搬自 pages/DrawPage.jsx（2026-11-16 按职责拆分）。
@@ -74,6 +76,17 @@ export function DrawMaterialCard({
   maxHeightMm = 100,
   workspaceLimits = null,
   onResetManualLimits = null,
+  layersPanelOpen = false,
+  onToggleLayersPanel = null,
+  layersState = null,
+  layersMembership = null,
+  layerAssignButtons = null,
+  layerRecs = {},
+  airCapability = null,
+  onAssignLayer = null,
+  onUnassignSelected = null,
+  onClearLayer = null,
+  onUpdateLayerParam = null,
 }) {
   const limitW = Number(maxWidthMm) > 0 ? Number(maxWidthMm) : 100;
   const limitH = Number(maxHeightMm) > 0 ? Number(maxHeightMm) : 100;
@@ -95,6 +108,12 @@ export function DrawMaterialCard({
   });
   const rasterImageMode = normalizeImageMode(form.image_mode);
   const rasterModeFields = imageModeFields(rasterImageMode);
+  const hasAssignedLayers = Boolean(layersMembership?.hasAssignedLayers);
+  const engraveLayerStyle = resolveEngraveLayerVectorStyle(form.vector_style);
+  const engraveOnlyStyles = vectorStyles.filter((opt) => opt.value !== "cut");
+  const showRasterControls = hasAssignedLayers
+    ? (layersMembership?.counts?.image || 0) > 0
+    : drawMode === "raster";
   return (
     <WbCard id="draw-material" className="hud-card ob-card control-panel" label="材料与尺寸">
       <FoldHeader id="draw-material" title="材料与尺寸" />
@@ -237,88 +256,134 @@ export function DrawMaterialCard({
         </div>
       ) : null}
 
-      <EngraveRouteSwitch
-        idPrefix="draw"
-        route={engraveRoute}
-        onChange={setEngraveRoute}
-        saving={engraveRouteSaving}
-        readOnly={engraveRouteReadOnly}
+      <DrawLayersPanel
+        open={layersPanelOpen}
+        onToggleOpen={onToggleLayersPanel}
+        layersState={layersState}
+        membership={layersMembership}
+        assignButtons={layerAssignButtons}
+        layerRecs={layerRecs}
+        airCapability={airCapability}
+        engraveVectorStyle={engraveLayerStyle}
+        onAssignLayer={onAssignLayer}
+        onUnassignSelected={onUnassignSelected}
+        onClearLayer={onClearLayer}
+        onUpdateLayerParam={onUpdateLayerParam}
       />
 
-      {/* 刻法（r46）：按雕刻路线只列能用的——矢量：轮廓 / 填充；转图片：轮廓（描深色边缘）/ 填充（逐行扫描） */}
-      {drawMode === "vector" ? (
-        hasSceneImages ? (
-          <>
-            <div className="wb-params-hint" id="draw-vector-image-note">
-              画布含有插入的图片，生成时将自动按光栅整幅扫描。
-            </div>
-            <FillOptionsPanel idPrefix="draw-scan" settings={fillSettings} onChange={updateFillSettings} scanOnly />
-          </>
-        ) : (
-          <>
-            <label title="只影响闭合图形（矩形、菱形、椭圆、首尾相接的线）与文字；手绘、直线和箭头始终刻一笔">
+      {!hasAssignedLayers ? (
+        <>
+          <EngraveRouteSwitch
+            idPrefix="draw"
+            route={engraveRoute}
+            onChange={setEngraveRoute}
+            saving={engraveRouteSaving}
+            readOnly={engraveRouteReadOnly}
+          />
+
+          {/* 刻法（r46）：按雕刻路线只列能用的——矢量：轮廓 / 填充；转图片：轮廓（描深色边缘）/ 填充（逐行扫描） */}
+          {drawMode === "vector" ? (
+            hasSceneImages ? (
+              <>
+                <div className="wb-params-hint" id="draw-vector-image-note">
+                  画布含有插入的图片，生成时将自动按光栅整幅扫描。
+                </div>
+                <FillOptionsPanel idPrefix="draw-scan" settings={fillSettings} onChange={updateFillSettings} scanOnly />
+              </>
+            ) : (
+              <>
+                <label title="只影响闭合图形（矩形、菱形、椭圆、首尾相接的线）与文字；手绘、直线和箭头始终刻一笔">
+                  刻法
+                  <select
+                    className="select-input"
+                    id="draw-vector-style"
+                    value={effectiveVectorStyle}
+                    onChange={(event) => updateForm("vector_style", event.target.value)}
+                  >
+                    {vectorStyles.map((opt) => (
+                      <option key={opt.value} value={opt.value}>{opt.label}</option>
+                    ))}
+                  </select>
+                </label>
+                <label
+                  className="checkbox-row draw-label"
+                  title="只刻画布上选中的图形，位置保持在整幅画里的位置（补刻、重刻某一部分时能对上）"
+                >
+                  <input
+                    type="checkbox"
+                    id="draw-selected-only"
+                    checked={selectedOnly}
+                    onChange={(event) => setSelectedOnly(event.target.checked)}
+                  />
+                  只刻选中的图形（位置与整幅一致）
+                  {selectedOnly ? `：已选 ${selectionKey ? selectionKey.split(",").length : 0} 个` : ""}
+                </label>
+                <FillOptionsPanel
+                  idPrefix="draw"
+                  settings={fillSettings}
+                  onChange={updateFillSettings}
+                  withFill={effectiveVectorStyle === "fill"}
+                  withCut={effectiveVectorStyle === "cut"}
+                  materialHint={
+                    effectiveVectorStyle === "fill" || effectiveVectorStyle === "cut"
+                      ? materialLayerHint(materialApplied, materialLayer?.label)
+                      : ""
+                  }
+                  materialEntryLabel={materialLayer?.label || ""}
+                  onSaveToMaterial={
+                    !isReadOnlyReferenceClient() && materialLayer && (effectiveVectorStyle === "fill" || effectiveVectorStyle === "cut")
+                      ? saveFillToMaterial
+                      : null
+                  }
+                />
+              </>
+            )
+          ) : (
+            <label>
               刻法
               <select
                 className="select-input"
-                id="draw-vector-style"
-                value={effectiveVectorStyle}
-                onChange={(event) => updateForm("vector_style", event.target.value)}
+                id="draw-image-strategy"
+                value={normalizeDrawImageStrategy(form.image_strategy)}
+                onChange={(event) => updateForm("image_strategy", event.target.value)}
               >
-                {vectorStyles.map((opt) => (
+                {DRAW_IMAGE_STRATEGIES.map((opt) => (
                   <option key={opt.value} value={opt.value}>{opt.label}</option>
                 ))}
               </select>
             </label>
-            <label
-              className="checkbox-row draw-label"
-              title="只刻画布上选中的图形，位置保持在整幅画里的位置（补刻、重刻某一部分时能对上）"
-            >
-              <input
-                type="checkbox"
-                id="draw-selected-only"
-                checked={selectedOnly}
-                onChange={(event) => setSelectedOnly(event.target.checked)}
-              />
-              只刻选中的图形（位置与整幅一致）
-              {selectedOnly ? `：已选 ${selectionKey ? selectionKey.split(",").length : 0} 个` : ""}
+          )}
+        </>
+      ) : (
+        <>
+          {(layersMembership?.counts?.engrave || 0) > 0 ? (
+            <label title="设置矢量雕刻图层的闭合图形与文字刻法；切割由独立切割层按先内后外执行">
+              矢量雕刻层刻法
+              <select
+                className="select-input"
+                id="draw-vector-style"
+                value={engraveLayerStyle}
+                onChange={(event) => updateForm("vector_style", event.target.value)}
+              >
+                {engraveOnlyStyles.map((opt) => (
+                  <option key={opt.value} value={opt.value}>{opt.label}</option>
+                ))}
+              </select>
             </label>
+          ) : null}
+          {((layersMembership?.counts?.engrave || 0) > 0 || (layersMembership?.counts?.cut || 0) > 0) ? (
             <FillOptionsPanel
               idPrefix="draw"
               settings={fillSettings}
               onChange={updateFillSettings}
-              withFill={effectiveVectorStyle === "fill"}
-              withCut={effectiveVectorStyle === "cut"}
-              materialHint={
-                effectiveVectorStyle === "fill" || effectiveVectorStyle === "cut"
-                  ? materialLayerHint(materialApplied, materialLayer?.label)
-                  : ""
-              }
-              materialEntryLabel={materialLayer?.label || ""}
-              onSaveToMaterial={
-                !isReadOnlyReferenceClient() && materialLayer && (effectiveVectorStyle === "fill" || effectiveVectorStyle === "cut")
-                  ? saveFillToMaterial
-                  : null
-              }
+              withFill={(layersMembership?.counts?.engrave || 0) > 0 && engraveLayerStyle === "fill"}
+              withCut={(layersMembership?.counts?.cut || 0) > 0}
             />
-          </>
-        )
-      ) : (
-        <label>
-          刻法
-          <select
-            className="select-input"
-            id="draw-image-strategy"
-            value={normalizeDrawImageStrategy(form.image_strategy)}
-            onChange={(event) => updateForm("image_strategy", event.target.value)}
-          >
-            {DRAW_IMAGE_STRATEGIES.map((opt) => (
-              <option key={opt.value} value={opt.value}>{opt.label}</option>
-            ))}
-          </select>
-        </label>
+          ) : null}
+        </>
       )}
 
-      {drawMode === "raster" ? (
+      {showRasterControls ? (
         <>
           <QualityPresetBar
             id="draw-image-preset"
@@ -399,11 +464,13 @@ export function DrawMaterialCard({
               />
             </label>
           ) : null}
-          <FillOptionsPanel idPrefix="draw-scan" settings={fillSettings} onChange={updateFillSettings} scanOnly />
+          {(!hasAssignedLayers || ((layersMembership?.counts?.engrave || 0) === 0 && (layersMembership?.counts?.cut || 0) === 0)) ? (
+            <FillOptionsPanel idPrefix="draw-scan" settings={fillSettings} onChange={updateFillSettings} scanOnly />
+          ) : null}
         </>
       ) : null}
 
-      {drawMode === "outline" ? (
+      {!hasAssignedLayers && drawMode === "outline" ? (
         <label>
           轮廓平滑度（0.25 精细 ～ 8 简化）
           <input
@@ -419,6 +486,7 @@ export function DrawMaterialCard({
         </label>
       ) : null}
 
+      {!hasAssignedLayers ? (
       <div className="wb-params" id="draw-params">
         <label className="wb-params-switch checkbox-row draw-label">
           <input
@@ -493,6 +561,7 @@ export function DrawMaterialCard({
           </div>
         )}
       </div>
+      ) : null}
 
     </WbCard>
   );
