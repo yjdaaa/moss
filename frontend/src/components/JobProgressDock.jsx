@@ -6,6 +6,7 @@ import { exportFile, savedMessage } from "../saveFile.js";
 import {
   JOB_LINGER_MS,
   JOB_POLL_MS,
+  acknowledgeAirOffPayload,
   acknowledgeStopPayload,
   cancelPayload,
   dockPillText,
@@ -14,6 +15,7 @@ import {
   framingControlPayload,
   jobGcodeUrl,
   jobsView,
+  manualAirOffAlertsView,
 } from "../jobProgressState.js";
 
 function gcodeFilenameFromUrl(url, fallback) {
@@ -50,8 +52,9 @@ function writeMinimized(value) {
   }
 }
 
-export function JobProgressDock({ activeJobCount = null, onJobsChange = null } = {}) {
+export function JobProgressDock({ activeJobCount = null, onJobsChange = null, onAirAlertsChange = null } = {}) {
   const [views, setViews] = useState([]);
+  const [airAlerts, setAirAlerts] = useState([]);
   const [error, setError] = useState("");
   const [minimized, setMinimized] = useState(readMinimized);
   const [note, setNote] = useState("");
@@ -64,6 +67,34 @@ export function JobProgressDock({ activeJobCount = null, onJobsChange = null } =
   activeJobCountRef.current = activeJobCount;
   const wakePollRef = useRef(null);
   const wakeUntilRef = useRef(0);
+  const lastPayloadRef = useRef(null);
+  const layersByWfRef = useRef(new Map());
+  const fetchingLayersRef = useRef(new Set());
+
+  const ensureWorkflowLayers = useCallback((jobViews) => {
+    for (const view of jobViews) {
+      const wfId = view.workflowId;
+      if (!wfId || view.framing || view.stateUnknown) continue;
+      if (layersByWfRef.current.has(wfId) || fetchingLayersRef.current.has(wfId)) continue;
+      fetchingLayersRef.current.add(wfId);
+      postJson("/api/workflow", { action: "status", workflow_id: wfId }, { timeoutMs: DEFAULT_READ_TIMEOUT_MS })
+        .then((res) => {
+          fetchingLayersRef.current.delete(wfId);
+          if (!alive.current || !(res?.ok && res?.data?.success)) return;
+          const layers = Array.isArray(res.data.result?.artifacts?.layers)
+            ? res.data.result.artifacts.layers
+            : [];
+          layersByWfRef.current.set(wfId, layers);
+          if (layers.length > 0 && lastPayloadRef.current) {
+            const refreshed = jobsView(lastPayloadRef.current, { workflowLayers: layersByWfRef.current });
+            setViews((prev) => (JSON.stringify(prev) === JSON.stringify(refreshed) ? prev : refreshed));
+          }
+        })
+        .catch(() => {
+          fetchingLayersRef.current.delete(wfId);
+        });
+    }
+  }, []);
 
   useEffect(() => {
     alive.current = true;
@@ -83,20 +114,27 @@ export function JobProgressDock({ activeJobCount = null, onJobsChange = null } =
       if (cancelled || !alive.current || myGen !== pollGen) return;
       const jobs = res?.data?.result?.jobs;
       let hasJobs = false;
+      let hasAirAlerts = false;
       let hadError = false;
       if (res?.ok && res?.data?.success && Array.isArray(jobs)) {
-        const next = jobsView(res.data.result);
+        lastPayloadRef.current = res.data.result;
+        const next = jobsView(res.data.result, { workflowLayers: layersByWfRef.current });
+        const nextAirAlerts = manualAirOffAlertsView(res.data.result);
         hasJobs = next.length > 0;
+        hasAirAlerts = nextAirAlerts.length > 0;
         setError("");
+        setAirAlerts((prev) => (JSON.stringify(prev) === JSON.stringify(nextAirAlerts) ? prev : nextAirAlerts));
         setViews((previous) => {
           if (next.length === 0 && previous.length === 0) {
             return previous;
           }
           if (next.length === 0 && previous.length > 0) {
-            // 任务从运行列表消失：只说“已结束”，不冒充“雕刻成功”
-            setLingering(true);
-            clearTimeout(lingerTimer.current);
-            lingerTimer.current = setTimeout(() => alive.current && setLingering(false), JOB_LINGER_MS);
+            if (!hasAirAlerts) {
+              // 任务从运行列表消失：只说“已结束”，不冒充“雕刻成功”
+              setLingering(true);
+              clearTimeout(lingerTimer.current);
+              lingerTimer.current = setTimeout(() => alive.current && setLingering(false), JOB_LINGER_MS);
+            }
             return next;
           }
           if (
@@ -107,6 +145,7 @@ export function JobProgressDock({ activeJobCount = null, onJobsChange = null } =
           }
           return next;
         });
+        ensureWorkflowLayers(next);
       } else {
         // 读取失败时明确说数据可能过期，不把上一次的百分比当成还在跑
         hadError = true;
@@ -114,7 +153,7 @@ export function JobProgressDock({ activeJobCount = null, onJobsChange = null } =
       }
       const hint = activeJobCountRef.current;
       const keepPolling =
-        hint === null || hint > 0 || hasJobs || hadError || Date.now() < wakeUntilRef.current;
+        hint === null || hint > 0 || hasJobs || hasAirAlerts || hadError || Date.now() < wakeUntilRef.current;
       if (!cancelled && !document.hidden && keepPolling) {
         timer = setTimeout(poll, JOB_POLL_MS);
       }
@@ -147,7 +186,7 @@ export function JobProgressDock({ activeJobCount = null, onJobsChange = null } =
         window.removeEventListener(JOB_WAKEUP_EVENT, onJobWakeup);
       }
     };
-  }, []);
+  }, [ensureWorkflowLayers]);
 
   useEffect(() => {
     if (typeof activeJobCount === "number" && activeJobCount > 0) {
@@ -160,6 +199,12 @@ export function JobProgressDock({ activeJobCount = null, onJobsChange = null } =
       onJobsChange(views);
     }
   }, [views, onJobsChange]);
+
+  useEffect(() => {
+    if (typeof onAirAlertsChange === "function") {
+      onAirAlertsChange(airAlerts);
+    }
+  }, [airAlerts, onAirAlertsChange]);
 
   const toggleMinimized = useCallback(() => {
     setMinimized((value) => {
@@ -227,7 +272,27 @@ export function JobProgressDock({ activeJobCount = null, onJobsChange = null } =
     setBusy(false);
     if (res?.ok && res?.data?.success) {
       setViews((prev) => prev.filter((item) => item.jobId !== view.jobId));
+      setAirAlerts((prev) =>
+        prev.filter((item) => item.jobId !== view.jobId && (!view.target || item.target !== view.target)),
+      );
       setNote("已确认设备停稳并移除未知状态卡片");
+    } else {
+      setNote(`确认失败：${res?.data?.result || "请重试"}`);
+    }
+  }, []);
+
+  const acknowledgeAirOff = useCallback(async (alert) => {
+    if (!alert?.jobId) return;
+    setBusy(true);
+    setNote("");
+    const res = await postJson("/api/jobs/acknowledge-stop", acknowledgeAirOffPayload(alert));
+    setBusy(false);
+    if (res?.ok && res?.data?.success) {
+      setAirAlerts((prev) =>
+        prev.filter((item) => item.jobId !== alert.jobId && (!alert.target || item.target !== alert.target)),
+      );
+      setViews((prev) => prev.filter((item) => !(item.stateUnknown && item.jobId === alert.jobId)));
+      setNote("已确认手动关闭气泵");
     } else {
       setNote(`确认失败：${res?.data?.result || "请重试"}`);
     }
@@ -264,13 +329,15 @@ export function JobProgressDock({ activeJobCount = null, onJobsChange = null } =
     }
   }, []);
 
-  const visible = views.length > 0;
+  const hasAirAlerts = airAlerts.length > 0;
+  const hasViews = views.length > 0;
+  const visible = hasViews || hasAirAlerts;
   if (!visible && !lingering) return null;
 
-  const pillText = visible ? dockPillText(views) : "已结束";
+  const pillText = visible ? dockPillText(views, airAlerts) : "已结束";
   const single = views.length === 1 ? views[0] : null;
 
-  if (minimized) {
+  if (minimized && !hasAirAlerts) {
     return (
       <div className="job-dock job-dock--pill" id="job-progress-pill">
         <button type="button" className="job-dock-pill-main" onClick={toggleMinimized} id="job-progress-pill-open" title="展开雕刻任务面板">
@@ -296,15 +363,40 @@ export function JobProgressDock({ activeJobCount = null, onJobsChange = null } =
     <div className="job-dock" id="job-progress-dock" role="region" aria-label="激光雕刻任务">
       <div className="job-dock-h">
         <span className="job-dock-title">
-          激光任务{visible ? `（${views.length}）` : ""}
+          激光任务{hasViews ? `（${views.length}）` : ""}
         </span>
-        <button type="button" className="job-dock-icon" onClick={toggleMinimized} id="job-progress-minimize" title="收成小胶囊">
-          <ChevronDown size={14} />
-        </button>
+        {!hasAirAlerts ? (
+          <button type="button" className="job-dock-icon" onClick={toggleMinimized} id="job-progress-minimize" title="收成小胶囊">
+            <ChevronDown size={14} />
+          </button>
+        ) : null}
       </div>
 
-      {!visible && <p className="job-dock-note">任务已从运行列表消失：可能已完成、已取消或已失败，请到工作台或记录里查看结果。</p>}
+      {!hasViews && !hasAirAlerts && (
+        <p className="job-dock-note">任务已从运行列表消失：可能已完成、已取消或已失败，请到工作台或记录里查看结果。</p>
+      )}
       {error && <p className="job-dock-warn">{error}</p>}
+
+      {airAlerts.map((alert, index) => (
+        <div className="job-dock-air-alert" key={`air-${alert.jobId}-${index}`} id={`job-air-off-alert-${index}`} role="alert">
+          <div className="job-dock-air-head">
+            <strong>请手动关闭气泵</strong>
+            {alert.target ? <span className="mono">{alert.target}</span> : null}
+          </div>
+          <p className="job-dock-air-text">{alert.hint}</p>
+          {alert.canAcknowledge ? (
+            <button
+              type="button"
+              className="btn btn-primary job-dock-air-btn"
+              id={`job-air-off-ack-${index}`}
+              disabled={busy}
+              onClick={() => acknowledgeAirOff(alert)}
+            >
+              我已关闭气泵
+            </button>
+          ) : null}
+        </div>
+      ))}
 
       {views.map((view, index) => (
         <div className="job-dock-item" key={`${view.jobId || view.workflowId}-${index}`} id={`job-progress-item-${index}`}>
@@ -315,6 +407,11 @@ export function JobProgressDock({ activeJobCount = null, onJobsChange = null } =
           <div className="job-dock-bar" aria-hidden="true">
             <div className="job-dock-bar-fill" style={{ width: `${view.unknown ? 0 : view.percent}%` }} />
           </div>
+          {view.layerText ? (
+            <div className="job-dock-layer" id={`job-progress-layer-${index}`}>
+              {view.layerText}
+            </div>
+          ) : null}
           <div className="job-dock-meta">
             <span>{view.linesText}</span>
             <span>{view.elapsedText}</span>

@@ -121,6 +121,7 @@ function App() {
     aiPreviewSig: null,
   });
   const [activeJobs, setActiveJobs] = useState([]);
+  const [manualAirOffAlerts, setManualAirOffAlerts] = useState([]);
   const [showAuthModal, setShowAuthModal] = useState(false);
   const [showConnectionModal, setShowConnectionModal] = useState(false);
   const [showSettingsModal, setShowSettingsModal] = useState(false);
@@ -504,6 +505,14 @@ function App() {
   navigateToRef.current = navigateTo;
   const goToAlertTarget = useCallback((target) => {
     if (!target) return;
+    if (target.kind === "ack-air-off" && Array.isArray(target.jobIds)) {
+      void Promise.all(
+        target.jobIds
+          .filter((id) => typeof id === "string" && id.trim())
+          .map((id) => postJson("/api/jobs/acknowledge-stop", { job_id: id.trim(), confirmed: true })),
+      );
+      return;
+    }
     if (target.kind === "approvals") {
       openApprovalsRef.current();
     } else if (target.kind === "path" && typeof target.path === "string") {
@@ -517,6 +526,7 @@ function App() {
     voiceEnabled,
     approvalSig: uiPollHints.pendingApprovalSig,
     jobViews: activeJobs,
+    manualAirOff: manualAirOffAlerts,
     systemVoice: voiceStatus,
     onNavigate: goToAlertTarget,
   });
@@ -787,7 +797,11 @@ function App() {
           approvalWaiting={approvalOpen ? 0 : approvalCount}
           onOpenApprovals={openApprovals}
         />
-        <JobProgressDock activeJobCount={uiPollHints.activeJobCount} onJobsChange={setActiveJobs} />
+        <JobProgressDock
+          activeJobCount={uiPollHints.activeJobCount}
+          onJobsChange={setActiveJobs}
+          onAirAlertsChange={setManualAirOffAlerts}
+        />
       </div>
 
       <ObsidianSelectHost />

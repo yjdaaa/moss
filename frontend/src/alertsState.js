@@ -159,6 +159,7 @@ export function emptyMemory() {
     models: { busy: {}, failed: {}, laya: "" },
     devices: { pending: [] },
     lowDisk: false,
+    airOff: { ids: [] },
     push: { firmware: {}, wake: {}, cancelled: {}, failed: {} },
   };
 }
@@ -949,6 +950,44 @@ export function detectPushes(memory, { firmware = null, wake = null, nowSec = 0,
   return events;
 }
 
+/**
+ * S2 / r96 断线、结果未知或急停兜底失败后的手动关气泵提醒：
+ * 作为需处理（黄色粘性）提示显示，不自动消失、不允许未经确认关闭，直到操作者点「我已关闭气泵」经后端确认清除。
+ */
+export function detectManualAirOff(memory, airAlerts, now) {
+  if (!Array.isArray(airAlerts)) return [];
+  if (!memory.airOff) memory.airOff = { ids: [] };
+  const list = airAlerts.filter((item) => item && typeof item.jobId === "string" && item.jobId.trim());
+  if (list.length === 0) {
+    memory.airOff.ids = [];
+    return [resolve("manual-air-off")];
+  }
+  const ids = [...new Set(list.map((item) => item.jobId.trim()))];
+  const known = new Set(memory.airOff.ids || []);
+  const rose = ids.some((id) => !known.has(id));
+  memory.airOff.ids = ids;
+  const first = list[0];
+  const canAck = list.some((item) => item.canAcknowledge !== false);
+  const title = list.length > 1 ? `请手动关闭气泵（${list.length} 台设备）` : "请手动关闭气泵";
+  const detail = first.hint
+    || "连接中断或停机未确认，软件无法确保已发送 M9 关闭气泵，请立即到机器旁检查并手动关闭气泵";
+  const alert = {
+    ...makeAlert({
+      key: "manual-air-off",
+      category: "manual-air-off",
+      severity: SEVERITY.ACTION,
+      title,
+      detail: first.target ? `${first.target} · ${detail}` : detail,
+      count: list.length,
+      actionLabel: canAck ? "我已关闭气泵" : "",
+      target: canAck ? { kind: "ack-air-off", jobIds: ids } : null,
+      now,
+    }),
+    requireAck: true,
+  };
+  return [raise(alert, { reopen: rose, notify: null })];
+}
+
 // ---------------------------------------------------------------------------
 // 总入口：快照 → 事件。快照里缺的部分表示“这次没更新”，对应类别不动。
 // ---------------------------------------------------------------------------
@@ -967,6 +1006,9 @@ export function detectAlerts(memory, snapshot, now) {
   if (approvalInput !== undefined) events.push(...detectApprovals(next, approvalInput, now));
   if (snap.jobs !== undefined || snap.outcomes !== undefined) {
     events.push(...detectJobs(next, { jobs: snap.jobs, outcomes: snap.outcomes }, now));
+  }
+  if (snap.manualAirOff !== undefined) {
+    events.push(...detectManualAirOff(next, snap.manualAirOff, now));
   }
   const builtin = snap.builtin && typeof snap.builtin === "object" ? snap.builtin : null;
   if (snap.voiceRun) {
@@ -1060,10 +1102,10 @@ export function applyEvents(stack, events, now, { visible = true } = {}) {
   return { items: sortItems(items), suppressed, seen };
 }
 
-/** 用户点了关闭：需处理的提示记入“已关闭”，条件没解除前不再弹。 */
+/** 用户点了关闭：需处理的提示记入“已关闭”，条件没解除前不再弹；要求现场确认的（`requireAck`）不能直接关闭。 */
 export function dismissAlert(stack, key) {
   const target = stack.items.find((item) => item.key === key);
-  if (!target) return stack;
+  if (!target || target.requireAck) return stack;
   return {
     items: stack.items.filter((item) => item.key !== key),
     suppressed: target.sticky ? { ...stack.suppressed, [key]: true } : stack.suppressed,

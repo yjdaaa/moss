@@ -1,4 +1,5 @@
 import { estopTargetArgs, visibleEstopContext } from "./globalEstop.js";
+import { formatLayerSummaryRows, resolveActiveLayerAtPreparedLine } from "./jobSummaryView.js";
 // 数字孪生核心纯逻辑：
 // 1. G-code 刀路解析（模态跟踪 G0/G1/G90/G91/M3/M4/M5/F/S、三维线段、包络、行号索引与连续进度插值）
 // 2. GRBL / FluidNC <State|MPos|WPos|Bf|FS|Pn|Ov|SD> 实时遥测报文解析
@@ -67,6 +68,33 @@ export function parseGcodeWords(rawLine) {
   return words;
 }
 
+const LAYER_COMMENT_RE = /^;\s*LAYER\s+(\d+)\/(\d+)\s+(image|engrave|cut)\b(.*)$/i;
+
+function parseLayerCommentHeader(rawLine, powerScale) {
+  const trimmed = String(rawLine || "").trim();
+  const m = LAYER_COMMENT_RE.exec(trimmed);
+  if (!m) return null;
+  const index = Number(m[1]);
+  const kind = m[3].toLowerCase();
+  const tail = m[4] || "";
+  const powerMatch = /\bpower=(\d+)(?:\/(\d+))?/i.exec(tail);
+  const feedMatch = /\bfeed=(\d+)/i.exec(tail);
+  const passesMatch = /\bpasses=(\d+)/i.exec(tail);
+  const airMatch = /\bair=(M7|M8|off)\b/i.exec(tail);
+  const rawAir = airMatch ? airMatch[1].toUpperCase() : "OFF";
+  return {
+    index,
+    kind,
+    mode: kind === "image" ? "raster" : kind === "cut" ? "cut" : "vector",
+    power: powerMatch ? Number(powerMatch[1]) : null,
+    power_scale: powerMatch && powerMatch[2] ? Number(powerMatch[2]) : powerScale,
+    feed_rate: feedMatch ? Number(feedMatch[1]) : null,
+    passes: passesMatch ? Number(passesMatch[1]) : 1,
+    air: rawAir === "M7" || rawAir === "M8",
+    air_command: rawAir === "M7" || rawAir === "M8" ? rawAir : null,
+  };
+}
+
 /**
  * 将完整 G-code 文本解析为可用于 3D 渲染、行号同步与时间轴回放的轨迹结构。
  */
@@ -80,15 +108,25 @@ export function parseGcodeToolpath(gcodeText, options = {}) {
   let motionMode = "G0"; // G0 rapid | G1 linear cut
   let spindleArmed = false; // M3/M4 enabled
   let explicitM5 = false; // M5 explicitly active until next M3/M4 or S>0
+  let coolantCommand = null; // "M7" | "M8" | null
+  let usesAirAssist = false;
   let currentPower = 0;
   let currentFeed = DEFAULT_FEED_RATE_MM_MIN;
   let x = 0;
   let y = 0;
   let z = 0;
 
+  const metaLayers = formatLayerSummaryRows(options.layers);
+  const commentLayersRaw = [];
+  let activeCommentLayerIdx = -1;
+  let preparedIndex = 0;
+
   const segments = [];
   const lineToSegmentIndex = new Int32Array(rawLines.length + 1);
   lineToSegmentIndex.fill(-1);
+  const lineLayerIndex = new Int32Array(rawLines.length + 1);
+  lineLayerIndex.fill(-1);
+  const lineCoolant = new Array(rawLines.length + 1).fill(null);
 
   let minX = Infinity;
   let maxX = -Infinity;
@@ -116,8 +154,42 @@ export function parseGcodeToolpath(gcodeText, options = {}) {
 
   for (let i = 0; i < rawLines.length; i++) {
     const lineNumber = i + 1;
+    const commentLayer = parseLayerCommentHeader(rawLines[i], powerScale);
+    if (commentLayer) {
+      commentLayersRaw.push(commentLayer);
+      activeCommentLayerIdx = commentLayersRaw.length - 1;
+    }
+    const stripped = stripGcodeComment(rawLines[i]);
+    const currentPreparedIdx = stripped ? preparedIndex : -1;
+    if (stripped) {
+      preparedIndex += 1;
+    }
+    if (metaLayers.length > 0) {
+      if (currentPreparedIdx >= 0) {
+        const foundIdx = metaLayers.findIndex(
+          (row) => row.startLine !== null && row.endLine !== null && currentPreparedIdx >= row.startLine && currentPreparedIdx < row.endLine,
+        );
+        if (foundIdx >= 0) {
+          lineLayerIndex[lineNumber] = foundIdx;
+        } else if (metaLayers[0].startLine !== null && currentPreparedIdx < metaLayers[0].startLine) {
+          lineLayerIndex[lineNumber] = 0;
+        } else {
+          lineLayerIndex[lineNumber] = metaLayers.length - 1;
+        }
+      } else {
+        lineLayerIndex[lineNumber] = activeCommentLayerIdx >= 0
+          ? Math.min(activeCommentLayerIdx, metaLayers.length - 1)
+          : lineNumber > 1 && lineLayerIndex[lineNumber - 1] >= 0
+            ? lineLayerIndex[lineNumber - 1]
+            : 0;
+      }
+    } else if (activeCommentLayerIdx >= 0) {
+      lineLayerIndex[lineNumber] = activeCommentLayerIdx;
+    }
+
     const words = parseGcodeWords(rawLines[i]);
     if (words.length === 0) {
+      lineCoolant[lineNumber] = coolantCommand;
       lineToSegmentIndex[lineNumber] = segments.length - 1;
       continue;
     }
@@ -148,6 +220,15 @@ export function parseGcodeToolpath(gcodeText, options = {}) {
           spindleArmed = false;
           explicitM5 = true;
           currentPower = 0;
+          if (code === 2 || code === 30) coolantCommand = null;
+        } else if (code === 7) {
+          coolantCommand = "M7";
+          usesAirAssist = true;
+        } else if (code === 8) {
+          coolantCommand = "M8";
+          usesAirAssist = true;
+        } else if (code === 9) {
+          coolantCommand = null;
         }
       } else if (letter === "S") {
         currentPower = Math.max(0, value);
@@ -184,6 +265,7 @@ export function parseGcodeToolpath(gcodeText, options = {}) {
       x = nextX;
       y = nextY;
       z = nextZ;
+      lineCoolant[lineNumber] = coolantCommand;
       lineToSegmentIndex[lineNumber] = segments.length - 1;
       continue;
     }
@@ -226,6 +308,8 @@ export function parseGcodeToolpath(gcodeText, options = {}) {
           power: effectivePower,
           powerRatio,
           feedRate: effectiveFeed,
+          layerIndex: lineLayerIndex[lineNumber],
+          coolantCommand,
           cumulativeLengthMm: totalLengthMm,
           cumulativeSeconds: totalSeconds,
           rawLine: stripGcodeComment(rawLines[i]),
@@ -237,6 +321,7 @@ export function parseGcodeToolpath(gcodeText, options = {}) {
       z = nextZ;
     }
 
+    lineCoolant[lineNumber] = coolantCommand;
     lineToSegmentIndex[lineNumber] = segments.length - 1;
   }
 
@@ -263,11 +348,19 @@ export function parseGcodeToolpath(gcodeText, options = {}) {
         heightMm: 0,
       };
 
+  const resolvedLayers = metaLayers.length > 0
+    ? metaLayers
+    : formatLayerSummaryRows(commentLayersRaw);
+
   return {
     totalLines: rawLines.length,
     laserLineCount,
     segments,
     lineToSegmentIndex,
+    lineLayerIndex,
+    lineCoolant,
+    layers: resolvedLayers,
+    usesAirAssist,
     bounds,
     totalLengthMm,
     rapidLengthMm,
@@ -276,6 +369,42 @@ export function parseGcodeToolpath(gcodeText, options = {}) {
     cutSeconds,
     rapidSeconds,
     powerScale,
+  };
+}
+
+/**
+ * 解析数字孪生当前所处的图层、刻法与实时气泵状态：
+ * - `driveMode === "job"` 且 workflow 含 `artifacts.layers` 时按已发送准备行数 `lines_sent` 精确定位；
+ * - 离线仿真或导入 `.gcode` 时按当前 `pose.lineNumber` 的图层与 M7/M8/M9 模态定位；
+ * - 单一层无多图层信息时返回 null。
+ */
+export function resolveTwinLayerStatus({
+  toolpath = null,
+  pose = null,
+  driveMode = "sim",
+  jobSendResult = null,
+  workflow = null,
+} = {}) {
+  const wfLayers = workflow?.artifacts?.layers;
+  if (driveMode === "job" && Array.isArray(wfLayers) && wfLayers.length > 0 && jobSendResult?.lines_sent != null) {
+    const byPrepared = resolveActiveLayerAtPreparedLine(wfLayers, jobSendResult.lines_sent);
+    if (byPrepared) return byPrepared;
+  }
+  const layers = Array.isArray(toolpath?.layers) && toolpath.layers.length > 0
+    ? toolpath.layers
+    : formatLayerSummaryRows(wfLayers);
+  if (layers.length === 0) return null;
+  const totalLines = Number(toolpath?.totalLines) || 0;
+  const lineNumber = clamp(Math.floor(Number(pose?.lineNumber) || 0), 0, totalLines);
+  const rawIdx = lineNumber > 0 && toolpath?.lineLayerIndex ? toolpath.lineLayerIndex[lineNumber] : 0;
+  const idx = clamp(rawIdx >= 0 ? rawIdx : 0, 0, layers.length - 1);
+  const row = layers[idx];
+  const liveCoolant = lineNumber > 0 && Array.isArray(toolpath?.lineCoolant) ? toolpath.lineCoolant[lineNumber] : null;
+  const airText = liveCoolant ? `开(${liveCoolant})` : row.airText;
+  return {
+    ...row,
+    airText,
+    progressText: `第 ${row.index} / ${layers.length} 层 · ${row.label}（${row.craftLabel}）· 气泵 ${airText}`,
   };
 }
 
@@ -1058,13 +1187,27 @@ export const NONLINEAR_SPEED_MAP_WARNING =
 /** 提取 FluidNC 固件上报的气泵接线状态与 `speed_map` 展示摘要（仅展示，不改功率换算）。 */
 export function describeMachinePeripherals(machineFeatures) {
   if (!machineFeatures || typeof machineFeatures !== "object") return null;
-  const hasAirField = typeof machineFeatures.has_air_assist === "boolean";
+  const airCap = machineFeatures.air_assist && typeof machineFeatures.air_assist === "object"
+    ? machineFeatures.air_assist
+    : null;
+  const hasAirField = typeof machineFeatures.has_air_assist === "boolean" || Boolean(airCap);
   const speedMap = typeof machineFeatures.speed_map === "string" && machineFeatures.speed_map.trim()
     ? machineFeatures.speed_map.trim()
     : "";
   if (!hasAirField && !speedMap) return null;
+  let airAssistLabel = null;
+  if (airCap?.state === "present") {
+    const cmd = typeof airCap.command === "string" ? airCap.command.trim().toUpperCase() : "";
+    airAssistLabel = cmd === "M7" || cmd === "M8" ? `已接线 (${cmd})` : "已接线";
+  } else if (airCap?.state === "absent") {
+    airAssistLabel = "未接线";
+  } else if (airCap?.state === "unknown") {
+    airAssistLabel = "未知";
+  } else if (typeof machineFeatures.has_air_assist === "boolean") {
+    airAssistLabel = machineFeatures.has_air_assist ? "已接线" : "未接线";
+  }
   return {
-    airAssistLabel: hasAirField ? (machineFeatures.has_air_assist ? "已接线" : "未接线") : null,
+    airAssistLabel,
     speedMap: speedMap || null,
     speedMapWarning: speedMap && !isLinearSpeedMap(speedMap) ? NONLINEAR_SPEED_MAP_WARNING : "",
   };

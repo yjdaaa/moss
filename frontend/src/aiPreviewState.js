@@ -8,6 +8,7 @@
  */
 import { readUnifiedConnection } from "./deviceConnection.js";
 import { drawConnectionPayload, drawTargetLabel, drawTargetMissingText, drawTargetReady } from "./drawConnection.js";
+import { extractUploadedAirAssistNotice } from "./jobSummaryView.js";
 import { normalizeWorkflowStatus } from "./state/statusNormalize.js";
 
 export const AI_PREVIEW_POLL_MS = 3000;
@@ -87,6 +88,13 @@ export function aiPreviewNotes(record, { safetyWarning = "" } = {}) {
   if (artifacts.image_mode === "dither") notes.push("照片按灰度抖动雕刻");
   if (artifacts.image_mode === "grayscale") notes.push("灰度变功率雕刻：越黑功率越高");
   if (artifacts.negative === true) notes.push("已反相：原图浅色处出光");
+  if (typeof artifacts.layer_note === "string" && artifacts.layer_note.trim()) {
+    notes.push(artifacts.layer_note.trim());
+  }
+  const airNotice = extractUploadedAirAssistNotice(record);
+  if (airNotice && !notes.includes(airNotice)) {
+    notes.push(airNotice);
+  }
   if (Array.isArray(artifacts.warnings)) {
     for (const warning of artifacts.warnings) {
       if (typeof warning === "string" && warning.trim() && !notes.includes(warning.trim())) {

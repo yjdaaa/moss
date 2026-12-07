@@ -28,7 +28,7 @@ import {
   shouldPersistLastPreview,
   writeStored,
 } from "../drawScenePersist.js";
-import { summaryAllowsConfirmSend } from "../jobSummaryView.js";
+import { extractUploadedAirAssistNotice, summaryAllowsConfirmSend } from "../jobSummaryView.js";
 import {
   LAST_ACCEPTED_FINGERPRINT_KEY,
   applyConfirmSendResponse,
@@ -1941,6 +1941,7 @@ export function DrawPage({
           }
           safetyWarning={resolveSoftLimitSendWarning(form, undefined, connectionStatus)}
           sendWarnings={result?.result?.send_result?.warnings}
+          airAssistNotice={extractUploadedAirAssistNotice(result?.result)}
         />
       )}
     </div>

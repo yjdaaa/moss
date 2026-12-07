@@ -2,6 +2,7 @@
  * 全局审批卡的纯逻辑（技术书 §9.5.2，实施清单 P1-09）：不依赖 React，便于单元测试。
  * 审批数据来自 `GET /v1/approvals?status=pending`；只有桌面会话能读取与批准。
  */
+import { extractUploadedAirAssistNotice, formatLayerSummaryRows } from "./jobSummaryView.js";
 
 export const APPROVAL_POLL_MS = 4000;
 export const SITE_CHECK_TEXT = "我在机器旁，材料已放好、原点已确认，排风已开启";
@@ -225,11 +226,22 @@ export function workflowDetails(record) {
   } else if (source.source_type === "image" || source.source_type === "draw") {
     content = source.source_type === "draw" ? "画板图形" : "上传图片";
   }
+  const layers = formatLayerSummaryRows(
+    artifacts.layers || snapshot.layers || source.draw_lab?.job_summary?.layers,
+  );
+  const isLayered = layers.length > 0 || artifacts.mode === "layers";
   const previewPath = artifacts.path_preview_file || artifacts.preview_file || artifacts.image_file || null;
   const usesRawPreview = Boolean(artifacts.path_preview_file || (!artifacts.preview_file && artifacts.image_file));
-  const isRasterPreview = artifacts.path_preview_file
-    ? artifacts.mode === "raster"
-    : artifacts.mode === "raster" || Boolean(artifacts.raster) || artifacts.engraving_mode === "raster";
+  const isRasterPreview = isLayered
+    ? false
+    : artifacts.path_preview_file
+      ? artifacts.mode === "raster"
+      : artifacts.mode === "raster" || Boolean(artifacts.raster) || artifacts.engraving_mode === "raster";
+  const airAssistNotice = extractUploadedAirAssistNotice(source);
+  const baseWarnings = Array.isArray(artifacts.warnings)
+    ? artifacts.warnings.map((w) => (typeof w === "string" ? w.trim() : "")).filter(Boolean)
+    : [];
+  const warnings = [...new Set([...baseWarnings, airAssistNotice].filter(Boolean))];
   return {
     content,
     material: material ? (thickness !== null ? `${material} · ${thickness} mm` : String(material)) : null,
@@ -237,13 +249,14 @@ export function workflowDetails(record) {
     powerPercent,
     feed: feed !== null ? `${feed} mm/min` : null,
     passes: passes !== null ? `${passes} 遍` : null,
+    layers,
+    isLayered,
+    airAssistNotice,
     size: width !== null && height !== null ? `${Math.round(width * 10) / 10} × ${Math.round(height * 10) / 10} mm` : null,
     duration: seconds !== null ? (seconds >= 60 ? `约 ${Math.round(seconds / 60)} 分钟` : `约 ${Math.round(seconds)} 秒`) : null,
     previewPath,
     previewInvert: Boolean(usesRawPreview && isRasterPreview),
-    warnings: Array.isArray(artifacts.warnings)
-      ? artifacts.warnings.map((w) => (typeof w === "string" ? w.trim() : "")).filter(Boolean)
-      : [],
+    warnings,
   };
 }
 

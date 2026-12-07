@@ -30,6 +30,7 @@ import {
   parseGrblStatusReport,
   resolveMachineWorkspace,
   resolveTwinHeadPose,
+  resolveTwinLayerStatus,
   resolveTwinHasZAxis,
   resolveTwinSafetySwitchStatus,
   describeMachinePeripherals,
@@ -340,10 +341,13 @@ export function TwinPage({ onNavigate, connectionStatus, setConnectionStatus, on
     });
   }, []);
 
-  // 解析三维刀路
+  // 解析三维刀路（带多图层行段与 M7/M8/M9 气泵模态追踪）
   const toolpath = useMemo(() => {
     const scale = activeWorkflow?.artifacts?.actual_params?.power_scale || 1000;
-    return parseGcodeToolpath(gcodeText, { powerScale: scale });
+    return parseGcodeToolpath(gcodeText, {
+      powerScale: scale,
+      layers: activeWorkflow?.artifacts?.layers,
+    });
   }, [gcodeText, activeWorkflow]);
 
   // 计算三维机台工作区包络、板材外框尺寸与工作原点偏置
@@ -376,6 +380,19 @@ export function TwinPage({ onNavigate, connectionStatus, setConnectionStatus, on
         jobRunning: isJobRunning,
       }),
     [driveMode, simPose, jobPose, telemetry, isJobRunning],
+  );
+
+  // 当前所处图层、刻法与气泵状态（多图层任务在离线仿真与实时下发同步中均实时显示）
+  const activeLayerStatus = useMemo(
+    () =>
+      resolveTwinLayerStatus({
+        toolpath,
+        pose: activePose,
+        driveMode,
+        jobSendResult,
+        workflow: activeWorkflow,
+      }),
+    [toolpath, activePose, driveMode, jobSendResult, activeWorkflow],
   );
 
   // 刀路与材料包络越界检查（包含板材台面起点 offsetX/Y 与缩放比例）
@@ -1083,6 +1100,14 @@ export function TwinPage({ onNavigate, connectionStatus, setConnectionStatus, on
                     <span className="twin-gcode-line-badge">
                       第 {activePose.lineNumber || 0} / {toolpath.totalLines} 行
                     </span>
+                    {activeLayerStatus ? (
+                      <span
+                        className={`twin-gcode-layer-badge${activeLayerStatus.isCut ? " is-cut" : ""}`}
+                        id="twin-timeline-layer"
+                      >
+                        {activeLayerStatus.progressText}
+                      </span>
+                    ) : null}
                     <code className="twin-gcode-code">
                       {activePose.rawLine || "G0 X0.000 Y0.000 ; 等待刀路指令"}
                     </code>
@@ -1105,6 +1130,12 @@ export function TwinPage({ onNavigate, connectionStatus, setConnectionStatus, on
                     <span>
                       第 {activePose.lineNumber || 0} / {toolpath.totalLines} 行
                     </span>
+                    {activeLayerStatus ? (
+                      <>
+                        <span>·</span>
+                        <span>{activeLayerStatus.progressText}</span>
+                      </>
+                    ) : null}
                     <span>·</span>
                     <span style={{ color: simLoop ? "var(--ob-green-2, #34d399)" : "var(--ob-ink-3)" }}>
                       {simLoop ? "循环：已开启" : "循环：未开启"}
@@ -1184,6 +1215,17 @@ export function TwinPage({ onNavigate, connectionStatus, setConnectionStatus, on
                   hidden
                 />
               </label>
+
+              {activeLayerStatus ? (
+                <div
+                  className={`twin-layer-status-box${activeLayerStatus.isCut ? " is-cut" : ""}`}
+                  id="twin-layer-status"
+                  role="status"
+                >
+                  <span className="twin-field-label">当前图层与气泵</span>
+                  <b>{activeLayerStatus.progressText}</b>
+                </div>
+              ) : null}
 
               {/* 刀路量化指标网格 */}
               <div className="twin-metrics-grid">

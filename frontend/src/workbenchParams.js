@@ -6,6 +6,7 @@
 
 import { normalizeEngraveRoute } from "./engraveRoute.js";
 import { estopTargetArgs, estopTargetFromDescription } from "./globalEstop.js";
+import { extractUploadedAirAssistNotice } from "./jobSummaryView.js";
 import { intervalScaleValue } from "./qualityPresets.js";
 import { parseGrblStatusReport } from "./twinState.js";
 
@@ -426,16 +427,28 @@ function normalizeWarningList(items) {
   return out;
 }
 
-/** 提取预览产物 `artifacts.warnings` 中的提示（如雕刻速度超过固件最大速度）。 */
+/** 提取预览产物 `artifacts.warnings` 与上传 G-code `air_assist_notice` 中的提示（如超速、固件未报告气泵）。 */
 export function workbenchPreviewWarnings(workflow) {
-  return normalizeWarningList(workflow?.artifacts?.warnings);
+  return normalizeWarningList([
+    ...(Array.isArray(workflow?.artifacts?.warnings) ? workflow.artifacts.warnings : []),
+    extractUploadedAirAssistNotice(workflow),
+  ]);
 }
 
-/** 提取发送阶段后端返回的 `send_result.warnings`（软限位未开启/未知、机械坐标估算越界等）。 */
+/** 提取发送阶段后端返回的 `send_result.warnings`（软限位未开启/未知、机械坐标估算越界、气泵提示等）。 */
 export function workbenchSendWarnings(sendProgress, workflow = null) {
-  const fromProgress = normalizeWarningList(sendProgress?.warnings);
+  const sendNotice = typeof sendProgress?.air_assist_notice === "string"
+    ? sendProgress.air_assist_notice
+    : workflow?.send_result?.air_assist_notice || "";
+  const fromProgress = normalizeWarningList([
+    ...(Array.isArray(sendProgress?.warnings) ? sendProgress.warnings : []),
+    sendNotice,
+  ]);
   if (fromProgress.length > 0) return fromProgress;
-  return normalizeWarningList(workflow?.send_result?.warnings);
+  return normalizeWarningList([
+    ...(Array.isArray(workflow?.send_result?.warnings) ? workflow.send_result.warnings : []),
+    sendNotice,
+  ]);
 }
 
 // 2026-11-27（N2）：复用 `twinState.js::parseGrblStatusReport` 解析控制器实时状态报告中的 `Ov:` 倍率，

@@ -1386,3 +1386,128 @@ button.conn-pill:hover {
   line-height: 1.4;
   color: var(--ob-ink-3, var(--ink-dim));
 }
+
+/* 2026-12-07 创作画板合成预览图例、逐层加工摘要（切割层醒目）与孪生页当前图层提示（r95 / r96，S4） */
+.preview-legend {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 6px 14px;
+  margin-top: 8px;
+  padding-top: 6px;
+  border-top: 1px dashed var(--ob-line, rgba(255, 255, 255, 0.12));
+  font-size: 11.5px;
+  color: var(--ob-ink-2, #b4b4bd);
+}
+.preview-legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.preview-legend-swatch {
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  border-radius: 3px;
+}
+.preview-legend-swatch.is-image {
+  background: #8c8c96;
+  border: 1px solid rgba(255, 255, 255, 0.35);
+}
+.preview-legend-swatch.is-engrave {
+  background: #1971c2;
+}
+.preview-legend-swatch.is-cut {
+  background: #e03131;
+}
+
+.layer-summary-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 8px;
+}
+.layer-summary-list.is-compact {
+  margin-top: 0;
+}
+.layer-summary-row {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 7px 9px;
+  border-radius: 8px;
+  border: 1px solid var(--ob-line, rgba(255, 255, 255, 0.1));
+  background: rgba(255, 255, 255, 0.03);
+}
+.layer-summary-row.is-cut {
+  border-color: rgba(248, 113, 113, 0.55);
+  background: rgba(224, 49, 49, 0.11);
+}
+.layer-summary-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+}
+.layer-summary-order {
+  color: var(--ob-ink-3, #7a7a85);
+}
+.layer-summary-name {
+  color: var(--ob-ink, #fafafa);
+}
+.layer-summary-row.is-cut .layer-summary-name {
+  color: #fca5a5;
+}
+.layer-summary-cut-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 700;
+  color: #fecaca;
+  background: rgba(239, 68, 68, 0.25);
+  border: 1px solid rgba(248, 113, 113, 0.5);
+}
+.layer-summary-craft {
+  font-size: 11.5px;
+  color: var(--ob-ink-3, #9ca3af);
+}
+.layer-summary-params {
+  font-size: 11.5px;
+  line-height: 1.4;
+  color: var(--ob-ink-2, #d1d5db);
+}
+
+.twin-layer-status-box {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  border: 1px solid var(--ob-line-2, rgba(255, 255, 255, 0.14));
+  background: rgba(139, 123, 255, 0.08);
+  font-size: 12px;
+}
+.twin-layer-status-box.is-cut {
+  border-color: rgba(248, 113, 113, 0.5);
+  background: rgba(224, 49, 49, 0.12);
+}
+.twin-gcode-layer-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 6px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--ob-accent-2, #b7acff);
+  background: rgba(139, 123, 255, 0.14);
+  border: 1px solid rgba(139, 123, 255, 0.35);
+}
+.twin-gcode-layer-badge.is-cut {
+  color: #fecaca;
+  background: rgba(224, 49, 49, 0.18);
+  border-color: rgba(248, 113, 113, 0.5);
+}

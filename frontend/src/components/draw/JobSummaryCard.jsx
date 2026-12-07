@@ -1,6 +1,11 @@
 import React from "react";
 import { Clock, Ruler, Settings2, ShieldAlert } from "lucide-react";
-import { sendBadgeLabel, summaryDisplayWarnings, thicknessDisplayRows } from "../../jobSummaryView.js";
+import {
+  formatLayerSummaryRows,
+  sendBadgeLabel,
+  summaryDisplayWarnings,
+  thicknessDisplayRows,
+} from "../../jobSummaryView.js";
 
 // 创意画板作业摘要卡（预览与发送卡、发送确认框共用）。原样搬自 pages/DrawPage.jsx（2026-11-16 按职责拆分）
 
@@ -19,6 +24,8 @@ export function JobSummaryCard({ summary, compact = false }) {
 
   const displayWarnings = summaryDisplayWarnings(summary, formatWithUnit);
   const thicknessRows = thicknessDisplayRows(summary);
+  const layerRows = formatLayerSummaryRows(summary.layers);
+  const isLayered = layerRows.length > 0 || summary.mode === "layers";
   const sizeText =
     summary.actual_width_mm && summary.actual_height_mm
       ? `${formatMm(summary.actual_width_mm)} x ${formatMm(summary.actual_height_mm)}`
@@ -38,16 +45,42 @@ export function JobSummaryCard({ summary, compact = false }) {
         {thicknessRows.map((row) => (
           <SummaryItem key={row.label} label={row.label} value={formatWithUnit(summary[row.valueKey], "mm")} />
         ))}
-        <SummaryItem label="策略" value={modeLabel(summary.mode, summary.task_type, summary.vector_style)} />
+        <SummaryItem
+          label="策略"
+          value={isLayered ? `先雕后切（${layerRows.length || 1} 层）` : modeLabel(summary.mode, summary.task_type, summary.vector_style)}
+        />
         <SummaryItem label="尺寸" value={sizeText} icon={<Ruler size={15} />} />
         <SummaryItem label="预计时间" value={summary.estimated_display || "待估算"} icon={<Clock size={15} />} />
-        <SummaryItem label="功率" value={formatPowerPercent(summary.power, summary.power_scale)} />
-        <SummaryItem label="速度" value={formatSpeedMpm(summary.speed)} />
-        <SummaryItem label="遍数" value={formatPasses(summary.passes)} />
+        {!isLayered ? (
+          <>
+            <SummaryItem label="功率" value={formatPowerPercent(summary.power, summary.power_scale)} />
+            <SummaryItem label="速度" value={formatSpeedMpm(summary.speed)} />
+            <SummaryItem label="遍数" value={formatPasses(summary.passes)} />
+          </>
+        ) : null}
         {summary.mode === "raster" ? (
           <SummaryItem label="线距" value={formatWithUnit(summary.pixel_size_mm, "mm")} />
         ) : null}
       </div>
+      {layerRows.length > 0 ? (
+        <div className="layer-summary-list" id="job-summary-layers" aria-label="逐层加工参数">
+          {layerRows.map((row) => (
+            <div
+              key={`${row.index}-${row.kind}`}
+              className={`layer-summary-row${row.isCut ? " is-cut" : ""}`}
+              data-layer-kind={row.kind}
+            >
+              <div className="layer-summary-head">
+                <span className="layer-summary-order mono">{row.index}.</span>
+                <strong className="layer-summary-name">{row.label}</strong>
+                {row.isCut ? <span className="layer-summary-cut-badge">切穿</span> : null}
+                <span className="layer-summary-craft">{row.craftLabel}</span>
+              </div>
+              <div className="layer-summary-params mono">{row.paramsText}</div>
+            </div>
+          ))}
+        </div>
+      ) : null}
       {summary.size_note && <p className="size-note">{summary.size_note}</p>}
       {displayWarnings.length > 0 && (
         <div className="warning-list">

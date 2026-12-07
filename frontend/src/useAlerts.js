@@ -32,7 +32,7 @@ import {
   voiceRunFromSystemInfo,
   windowInFront,
 } from "./alertsState.js";
-import { jobsView } from "./jobProgressState.js";
+import { jobsView, manualAirOffAlertsView } from "./jobProgressState.js";
 import { DRAW_LAST_PREVIEW_KEY } from "./drawScenePersist.js";
 import { VOICE_BUILTIN_STATUS_EVENT, voiceApi } from "./voiceApi.js";
 
@@ -96,7 +96,14 @@ async function lookupWorkflowOutcome(workflowId) {
  * @param {object|null} props.systemVoice `/api/system/info` 的 `voice`
  * @param {(target: object) => void} props.onNavigate 点击系统通知后回到哪（只是导航）
  */
-export function useAlerts({ voiceEnabled = false, approvalSig = null, jobViews = [], systemVoice = null, onNavigate = null }) {
+export function useAlerts({
+  voiceEnabled = false,
+  approvalSig = null,
+  jobViews = [],
+  manualAirOff = null,
+  systemVoice = null,
+  onNavigate = null,
+}) {
   const [stack, setStack] = useState(emptyStack);
   const memoryRef = useRef(emptyMemory());
   const notifierRef = useRef(null);
@@ -192,7 +199,10 @@ export function useAlerts({ voiceEnabled = false, approvalSig = null, jobViews =
       if (info.active_job_count !== 0 || Object.keys(memory.jobs.seen).length > 0) {
         const jobs = await getJson("/api/jobs/stop-targets", { timeoutMs: DEFAULT_READ_TIMEOUT_MS });
         if (aliveRef.current && jobs?.ok && jobs?.data?.success && Array.isArray(jobs.data.result?.jobs)) {
-          process({ jobs: alertJobsFromViews(jobsView(jobs.data.result), { drawWorkflowId: readDrawPreviewWorkflowId() }) });
+          process({
+            jobs: alertJobsFromViews(jobsView(jobs.data.result), { drawWorkflowId: readDrawPreviewWorkflowId() }),
+            manualAirOff: manualAirOffAlertsView(jobs.data.result),
+          });
         }
       }
       if (run?.mode === "builtin") {
@@ -310,6 +320,12 @@ export function useAlerts({ voiceEnabled = false, approvalSig = null, jobViews =
   useEffect(() => {
     process({ jobs: alertJobsFromViews(jobViews, { drawWorkflowId: readDrawPreviewWorkflowId() }) });
   }, [jobViews, process]);
+
+  useEffect(() => {
+    if (Array.isArray(manualAirOff)) {
+      process({ manualAirOff });
+    }
+  }, [manualAirOff, process]);
 
   useEffect(() => {
     if (!voiceEnabled) return;

@@ -5,6 +5,10 @@
  * total_lines / elapsed_ms / mode / target）。这里只做展示换算与载荷构造，不包含任何设备写入；
  * 停止动作一律走既有 `/api/workflow {action:"cancel"}` 与 `/api/safe-action {action:"emergency_stop"}`。
  */
+import { resolveActiveLayerAtPreparedLine } from "./jobSummaryView.js";
+
+const DEFAULT_MANUAL_AIR_OFF_HINT =
+  "连接中断或停机未确认，软件无法确保已发送 M9 关闭气泵，请立即到机器旁检查并手动关闭气泵";
 
 /** 浮层轮询间隔（毫秒）。 */
 export const JOB_POLL_MS = 1000;
@@ -55,8 +59,15 @@ export function isFramingJob(job) {
   return id.trim().startsWith("framing-");
 }
 
+function lookupWorkflowLayers(workflowLayers, workflowId) {
+  if (!workflowLayers || !workflowId) return null;
+  if (workflowLayers instanceof Map) return workflowLayers.get(workflowId) || null;
+  if (typeof workflowLayers === "object") return workflowLayers[workflowId] || null;
+  return null;
+}
+
 /** 单条任务的展示视图。停不掉的字段一律为 null，界面据此隐藏按钮。 */
-export function jobView(job, { canAcknowledgeStop = true } = {}) {
+export function jobView(job, { canAcknowledgeStop = true, layers = null } = {}) {
   const jobId = typeof job?.job_id === "string" && job.job_id.trim() ? job.job_id.trim() : "";
   const workflowId = typeof job?.workflow_id === "string" && job.workflow_id.trim() ? job.workflow_id.trim() : "";
   const percent = jobPercent(job);
@@ -64,6 +75,14 @@ export function jobView(job, { canAcknowledgeStop = true } = {}) {
   const total = Number(job?.total_lines) || 0;
   const unknown = job?.state === "unknown" || percent === null;
   const framing = isFramingJob(job);
+  const rawLayers = Array.isArray(layers) ? layers : Array.isArray(job?.layers) ? job.layers : null;
+  const activeLayer = !framing && job?.state !== "unknown" && rawLayers
+    ? resolveActiveLayerAtPreparedLine(rawLayers, sent)
+    : null;
+  const manualAirOffRequired = job?.air_assist_manual_off_required === true;
+  const manualAirOffHint = typeof job?.manual_air_off_hint === "string" && job.manual_air_off_hint.trim()
+    ? job.manual_air_off_hint.trim()
+    : "";
   return {
     framing,
     paused: framing && job?.paused === true,
@@ -80,6 +99,11 @@ export function jobView(job, { canAcknowledgeStop = true } = {}) {
     elapsedText: `用时 ${formatDuration(job?.elapsed_ms)}`,
     remainingText: jobRemainingText(job),
     phaseText: jobPhaseText(job),
+    activeLayer,
+    layerText: activeLayer ? activeLayer.progressText : "",
+    airAssistUsed: job?.air_assist_used === true,
+    manualAirOffRequired,
+    manualAirOffHint,
     target: typeof job?.target === "string" ? job.target : "",
     mode: job?.mode === "serial" ? "串口" : job?.mode === "network" ? "网络" : "",
     canCancel: !framing && Boolean(workflowId) && job?.state !== "unknown",
@@ -97,7 +121,7 @@ export function jobView(job, { canAcknowledgeStop = true } = {}) {
 }
 
 /** 接口载荷 → 视图数组；非法输入按空列表处理，避免一个坏字段整块消失。 */
-export function jobsView(payload) {
+export function jobsView(payload, { workflowLayers = null } = {}) {
   const jobs = Array.isArray(payload?.jobs) ? payload.jobs : Array.isArray(payload) ? payload : [];
   const canAck =
     payload && typeof payload === "object" && !Array.isArray(payload)
@@ -105,14 +129,56 @@ export function jobsView(payload) {
       : true;
   return jobs
     .filter((job) => job && (job.job_id || job.workflow_id))
-    .map((job) => jobView(job, { canAcknowledgeStop: canAck }))
+    .map((job) => {
+      const wfId = typeof job?.workflow_id === "string" ? job.workflow_id.trim() : "";
+      return jobView(job, {
+        canAcknowledgeStop: canAck,
+        layers: lookupWorkflowLayers(workflowLayers, wfId),
+      });
+    })
     .sort((a, b) => (a.jobId || a.workflowId).localeCompare(b.jobId || b.workflowId));
 }
 
-/** 胶囊文案：单任务显示百分比，多任务显示数量。 */
-export function dockPillText(views) {
+/**
+ * 提取需人工现场确认关闭气泵的持续性提醒（来自 `manual_air_off_alerts` 或 `jobs[].air_assist_manual_off_required`）。
+ * 后续走边框或非气泵任务覆盖 `uncertain_jobs` 后，`manual_air_off_alerts` 仍保留到用户点「我已关闭气泵」确认。
+ */
+export function manualAirOffAlertsView(payload) {
+  if (!payload || typeof payload !== "object" || Array.isArray(payload)) return [];
+  const canAck = payload.can_acknowledge_stop !== false;
+  const byKey = new Map();
+  const addEntry = (raw) => {
+    if (!raw || typeof raw !== "object") return;
+    const jobId = typeof raw.job_id === "string" && raw.job_id.trim() ? raw.job_id.trim() : "";
+    if (!jobId) return;
+    const target = typeof raw.target === "string" ? raw.target.trim() : "";
+    const hint = typeof raw.manual_air_off_hint === "string" && raw.manual_air_off_hint.trim()
+      ? raw.manual_air_off_hint.trim()
+      : DEFAULT_MANUAL_AIR_OFF_HINT;
+    const dedupKey = target ? `target:${target}` : `job:${jobId}`;
+    byKey.set(dedupKey, {
+      jobId,
+      target,
+      hint,
+      canAcknowledge: canAck,
+    });
+  };
+  if (Array.isArray(payload.manual_air_off_alerts)) {
+    for (const alert of payload.manual_air_off_alerts) addEntry(alert);
+  }
+  if (Array.isArray(payload.jobs)) {
+    for (const job of payload.jobs) {
+      if (job?.air_assist_manual_off_required === true) addEntry(job);
+    }
+  }
+  return [...byKey.values()].sort((a, b) => a.jobId.localeCompare(b.jobId));
+}
+
+/** 胶囊文案：单任务显示百分比，多任务显示数量；仅剩手动关气泵提醒时显示“请手动关气泵”。 */
+export function dockPillText(views, airAlerts = []) {
   const list = Array.isArray(views) ? views : [];
-  if (list.length === 0) return "";
+  const alerts = Array.isArray(airAlerts) ? airAlerts : [];
+  if (list.length === 0) return alerts.length > 0 ? "请手动关气泵" : "";
   if (list.length > 1) return `${list.length} 个任务`;
   return list[0].unknown ? "进行中" : list[0].percentText;
 }
@@ -152,6 +218,16 @@ export function framingControlNote(action, res) {
 /** 未知态人工现场核对停稳后移除卡片：走 `/api/jobs/acknowledge-stop`，必须显式 confirmed。 */
 export function acknowledgeStopPayload(view) {
   return { job_id: view?.jobId || "", confirmed: true };
+}
+
+/** 现场核对并手动关闭气泵后确认清除提醒：复用 `/api/jobs/acknowledge-stop`，携带 `job_id` 与 `confirmed: true`。 */
+export function acknowledgeAirOffPayload(alertOrJobId) {
+  const jobId = typeof alertOrJobId === "string"
+    ? alertOrJobId.trim()
+    : typeof alertOrJobId?.jobId === "string"
+      ? alertOrJobId.jobId.trim()
+      : "";
+  return { job_id: jobId, confirmed: true };
 }
 
 /** 从 workflow 状态载荷里找 G-code 下载地址；找不到返回空字符串（界面隐藏按钮）。 */

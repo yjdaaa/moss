@@ -186,6 +186,7 @@ export function DrawSendCard({
         stale={previewStale}
         tone="dark"
         invert={result?.result?.artifacts?.mode === "raster"}
+        layered={result?.result?.artifacts?.mode === "layers"}
         empty="生成预览后在这里看实际要刻的刀路"
       />
 

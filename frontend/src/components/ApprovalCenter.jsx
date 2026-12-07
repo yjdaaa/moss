@@ -477,13 +477,35 @@ export function ApprovalCenter({
                       <dd>{details?.material || "—"}</dd>
                       <dt>参数</dt>
                       <dd>
-                        <span className="mono">
-                          {[details?.power && `功率 ${details.power}`, details?.feed, details?.passes].filter(Boolean).join(" · ") || "—"}
-                        </span>
-                        {typeof details?.powerPercent === "number" && (
-                          <span className="approval-ruler" aria-label={`功率 ${Math.round(details.powerPercent)}%`}>
-                            <i style={{ width: `${details.powerPercent}%` }} />
-                          </span>
+                        {details?.layers?.length > 0 ? (
+                          <div className="layer-summary-list is-compact" id="approval-layers">
+                            {details.layers.map((row) => (
+                              <div
+                                key={`${row.index}-${row.kind}`}
+                                className={`layer-summary-row${row.isCut ? " is-cut" : ""}`}
+                                data-layer-kind={row.kind}
+                              >
+                                <div className="layer-summary-head">
+                                  <span className="layer-summary-order mono">{row.index}.</span>
+                                  <strong className="layer-summary-name">{row.label}</strong>
+                                  {row.isCut ? <span className="layer-summary-cut-badge">切穿</span> : null}
+                                  <span className="layer-summary-craft">{row.craftLabel}</span>
+                                </div>
+                                <div className="layer-summary-params mono">{row.paramsText}</div>
+                              </div>
+                            ))}
+                          </div>
+                        ) : (
+                          <>
+                            <span className="mono">
+                              {[details?.power && `功率 ${details.power}`, details?.feed, details?.passes].filter(Boolean).join(" · ") || "—"}
+                            </span>
+                            {typeof details?.powerPercent === "number" && (
+                              <span className="approval-ruler" aria-label={`功率 ${Math.round(details.powerPercent)}%`}>
+                                <i style={{ width: `${details.powerPercent}%` }} />
+                              </span>
+                            )}
+                          </>
                         )}
                       </dd>
                       <dt>尺寸 / 时长</dt>

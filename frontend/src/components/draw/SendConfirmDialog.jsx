@@ -6,6 +6,7 @@ import { readUnifiedConnection, resolveSoftLimitSendWarning } from "../../device
 import { controllerOverrideWarning, readControllerOverride } from "../../workbenchParams.js";
 import { OriginBadge, inferOriginKind } from "../OriginBadge.jsx";
 import { useModalFocusTrap } from "../useModalFocusTrap.js";
+import { extractUploadedAirAssistNotice } from "../../jobSummaryView.js";
 import { JobSummaryCard } from "./JobSummaryCard.jsx";
 
 // 创意画板发送确认框。原样搬自 pages/DrawPage.jsx（2026-11-16 按职责拆分）
@@ -25,6 +26,7 @@ export function SendConfirmDialog({
   safetyWarning,
   sendWarnings = [],
   controllerOverride,
+  airAssistNotice = "",
 }) {
   // 默认走在线流式发送（与雕刻工作台一致），避免未插 SD 卡或固件未开脱机文件支持时默认脱机直接报错失败
   const [offlineSdChoice, setOfflineSd] = React.useState(false);
@@ -45,6 +47,10 @@ export function SendConfirmDialog({
   const extraSendWarnings = Array.isArray(sendWarnings)
     ? sendWarnings.map((w) => (typeof w === "string" ? w.trim() : "")).filter(Boolean)
     : [];
+  const resolvedAirNotice = String(airAssistNotice || extractUploadedAirAssistNotice(summary) || "").trim();
+  const summaryAlreadyHasAirNotice = Boolean(
+    resolvedAirNotice && extractUploadedAirAssistNotice(summary) === resolvedAirNotice,
+  );
   const effectiveSafetyWarning = [
     ...new Set([baseSafetyWarning, overrideNotice, ...extraSendWarnings].filter(Boolean)),
   ].join("；");
@@ -83,7 +89,20 @@ export function SendConfirmDialog({
         backdropPressRef.current = false;
       }}
     >
-      <section ref={dialogRef} className="send-confirm-dialog" role="dialog" aria-modal="true" aria-labelledby="send-confirm-title">
+      <section
+        ref={dialogRef}
+        className="send-confirm-dialog"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="send-confirm-title"
+        onKeyDown={(e) => {
+          // 保持发送门禁：回车键不得触发确认发送，须显式点击确认按钮
+          if (e.key === "Enter" && e.target !== cancelBtnRef.current) {
+            e.preventDefault();
+            e.stopPropagation();
+          }
+        }}
+      >
         <div className="confirm-heading">
           <div>
             <Send size={18} />
@@ -103,6 +122,11 @@ export function SendConfirmDialog({
             <Wifi size={17} />
             <span>设备：{target}</span>
           </div>
+          {resolvedAirNotice && !summaryAlreadyHasAirNotice ? (
+            <div className="wb-stale-notice" id="draw-confirm-air-notice" role="note">
+              {resolvedAirNotice}
+            </div>
+          ) : null}
           {effectiveSafetyWarning ? (
             <div className="wb-stale-notice" id="draw-confirm-soft-limit-warning" role="note">
               {effectiveSafetyWarning}
@@ -135,6 +159,7 @@ export function SendConfirmDialog({
           </button>
           <button
             type="button"
+            id="send-confirm-submit-btn"
             className="btn btn-hud-fire"
             onClick={() => onConfirm(offlineSd)}
             disabled={busy || !target || !sendAllowed || !canConfirm}

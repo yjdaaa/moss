@@ -61,7 +61,7 @@ export function AlertStack({ shown = [], more = 0, onAction = null, onDismiss = 
             data-category={item.category}
             role={item.severity === SEVERITY.SAFETY ? "alert" : "status"}
             onKeyDown={(event) => {
-              if (event.key === "Escape" && !event.defaultPrevented) {
+              if (event.key === "Escape" && !event.defaultPrevented && !item.requireAck) {
                 event.preventDefault();
                 event.stopPropagation();
                 onDismiss?.(item.key);
@@ -77,19 +77,26 @@ export function AlertStack({ shown = [], more = 0, onAction = null, onDismiss = 
             </div>
             <div className="alert-actions">
               {item.actionLabel && onAction ? (
-                <button type="button" className="alert-action" onClick={() => onAction(item)}>
+                <button
+                  type="button"
+                  className="alert-action"
+                  id={item.category === "manual-air-off" ? "alert-manual-air-off-ack" : undefined}
+                  onClick={() => onAction(item)}
+                >
                   {item.actionLabel}
                 </button>
               ) : null}
-              <button
-                type="button"
-                className="alert-close"
-                aria-label={`关闭提示：${item.title}`}
-                title="关闭（焦点在这条提示里时按 Esc）"
-                onClick={() => onDismiss?.(item.key)}
-              >
-                <X size={15} aria-hidden="true" />
-              </button>
+              {!item.requireAck ? (
+                <button
+                  type="button"
+                  className="alert-close"
+                  aria-label={`关闭提示：${item.title}`}
+                  title="关闭（焦点在这条提示里时按 Esc）"
+                  onClick={() => onDismiss?.(item.key)}
+                >
+                  <X size={15} aria-hidden="true" />
+                </button>
+              ) : null}
             </div>
             {item.severity === SEVERITY.DONE ? (
               <DoneProgress
