@@ -654,13 +654,22 @@ test("release.yml 的发布说明生成器对超长 CHANGELOG 自动按行截断
   assert.match(shortRes.stdout, /- 精简改动/);
   assert.doesNotMatch(shortRes.stdout, /完整更新记录见/);
 
-  // 版本段已被 archive-changelog.mjs 移到 docs/changelog/<主.次>.md 时从归档读取
+  // 版本段已被 archive-changelog.mjs 移到 docs/changelog/<主.次>.md 时从归档读取，超长截断链接也指向归档文件
   const archivedRes = runNotes(`# Changelog\n\n## [Unreleased]\n\n- 未发布\n`, {
     archived: `# 归档\n\n## [0.3.12] - 2026-11-19\n\n- 归档里的改动\n\n## [0.3.11] - 2026-11-07\n\n- 更旧\n`,
   });
   assert.equal(archivedRes.status, 0, archivedRes.stderr);
   assert.match(archivedRes.stdout, /- 归档里的改动/);
   assert.doesNotMatch(archivedRes.stdout, /更旧|未发布/);
+
+  const archivedHugeRes = runNotes(`# Changelog\n\n## [Unreleased]\n`, {
+    archived: `# 归档\n\n## [0.3.12] - 2026-11-19\n\n${hugeSection}\n`,
+  });
+  assert.equal(archivedHugeRes.status, 0, archivedHugeRes.stderr);
+  assert.match(
+    archivedHugeRes.stdout,
+    /完整更新记录见 \[docs\/changelog\/0\.3\.md\]\(https:\/\/github\.com\/yjdaaa\/moss\/blob\/v0\.3\.12\/docs\/changelog\/0\.3\.md\)/,
+  );
 
   // 已存在 Release 重跑覆盖上传资产时，必须同步更新正文 release-notes.md（含最新 SHA-256 校验表）
   assert.match(

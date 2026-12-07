@@ -2,6 +2,21 @@
 
 阶段收尾或交付时的构建证据：时间、大小、SHA-256 与核对说明。规则见 [`AGENTS.md`](../../AGENTS.md)。新回执追加在最前面；历史条目内嵌的 hash 仍保留在 `CHANGELOG.md` 原条目中。
 
+## `v0.4.0` 本机 macOS 通用发布包与 Apple Silicon 离线语音自用包（2026-12-07）
+
+工作区版本升至 `0.4.0` 并将 `0.4.0` 更新记录归档至 `docs/changelog/0.4.md`，在 macOS 开发机上通过 `node scripts/verify.mjs --full --e2e` 全量交付验证（脚本单测、根工作区与 `moss-voice-local` 格式/clippy/单测、前端 ESLint/单测/构建、22 项 Playwright 浏览器交互测试与 41 项回环 E2E 测试全部通过）。随后以 `scripts/build-macos-installer.sh --without-voice-sidecar` 构建对齐云端公开版的通用架构 DMG（`arm64` + `x86_64`），并以 `--with-voice-sidecar`（`MOSS_ALLOW_UNAUDITED_SIDECAR=1`，临时移出本地许可证据归档避免重复压入）构建仅供本机内部自用的 Apple Silicon 含离线语音辅助程序（协议 12、数据库 schema 24）完整 DMG，同时用 `scripts/quick-update-desktop.sh --with-voice-helper --with-host --version 0.4.0` 快更本机 `/Applications/MOSS.app`。交付文件与 `SHA256SUMS.txt` 位于 `target/moss-v0.4.0-local-release/`。
+
+| 产物 | UTC 时间（2026-12-07） | 字节 | SHA-256 |
+| --- | --- | ---: | --- |
+| `MOSS_0.4.0_macos_universal.dmg`（公开版同规格，不含未审计 sidecar） | 04:24:10 | 83,467,000 | `df59b731ffb4bd5fccc7fdc98e136a398df3579b3e31fa685ff9fd5c8dec7caf` |
+| `MOSS_0.4.0_macos_aarch64_offline_voice_internal.dmg`（本机自用，含 `moss-voice-local` 协议 12，禁止对外分发） | 04:24:53 | 50,796,054 | `f72ac8f6f3bd41c91eae20ff192860c32888095e067e1156520d5e126c2fde2e` |
+| 自用 `.app` 内 `moss-desktop`（`aarch64`） | 04:24:53 | 99,315,088 | `59e5de7a3225381fc99c36bce737a058bc714c7c7b221e2905efa2f5428d33f8` |
+| 自用 `.app` 内 `moss-voice-local`（`0.4.0`，协议 12） | 04:24:53 | 28,735,024 | `1fc0f8e2f84713f04b062628b73eea315357378b24db98807741e4a6387bdc0b` |
+
+核对：两份 `.app` 的 `Info.plist` `CFBundleShortVersionString` 均为 `0.4.0`，`codesign --verify --deep --strict` 与 `hdiutil verify` 均通过；本机 `/Applications/MOSS.app` 已同步至 `0.4.0`（签名校验通过）。
+
+**未验证**：未从新生成的两份 DMG 挂载重装验证；macOS 采用 ad-hoc 签名、未公证；带 `moss-voice-local` 的内部自用包未完成上游原生依赖许可闭环，不对外分发；未连接真实激光雕刻机与小智硬件设备。
+
 ## GitHub 仓库 `v0.3.12` 三端正式发布（2026-11-19）
 
 从 `main` 的 `a7c3c80` 手动启动发布工作流，传入已有标签 `v0.3.12`（应用源码 `64761a6`）。[Run `44529797517`](https://github.com/yjdaaa/moss/actions/runs/44529797517) 的 Windows、macOS、Android 构建和发布任务均成功。Android 固定使用 Build Tools 36.0.0 完成正式证书校验，离线语音版按原生许可门禁跳过。[Release v0.3.12](https://github.com/yjdaaa/moss/releases/tag/v0.3.12) 于 13:36:35 UTC 公开，并设为最新版本。
