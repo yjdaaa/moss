@@ -288,6 +288,55 @@ pub(crate) fn send_emergency_stop_transport(
     transport.write_realtime(laser_device::RealtimeCommand::EmergencyStop)
 }
 
+/// 立即写出 `0x18`（优先走无锁裸句柄），随后在当前线程独占读取端的句柄上有界等待固件复位横幅。
+/// 严禁在另有活动工作线程或探测线程并发读取 `LineReader` 的共享句柄上调用。
+pub(crate) fn send_emergency_stop_and_await_reset(
+    transport: &dyn laser_device::DeviceTransport,
+) -> Result<(), String> {
+    send_emergency_stop_transport(transport)?;
+    let _ = laser_device::await_transport_post_reset_banner(
+        transport,
+        laser_device::POST_RESET_BANNER_WAIT_BUDGET,
+    );
+    Ok(())
+}
+
+/// 借用在途活动作业或 `short_io_targets` 探测句柄执行实时急停/软复位时的只写包装：
+/// `EmergencyStop` 优先走无锁裸句柄；`read_line` 恒返回 `Ok(None)`，绝不与拥有方线程争抢 `LineReader` 锁或偷读协议行。
+pub(crate) struct SharedRealtimeOnlyTransport(
+    pub std::sync::Arc<dyn laser_device::DeviceTransport>,
+);
+
+impl laser_device::DeviceTransport for SharedRealtimeOnlyTransport {
+    fn write_line(&self, _line: &str) -> Result<(), String> {
+        Err("共享在途实时句柄禁止下发顺序 G-code".into())
+    }
+
+    fn write_realtime(&self, command: laser_device::RealtimeCommand) -> Result<(), String> {
+        if command == laser_device::RealtimeCommand::EmergencyStop {
+            send_emergency_stop_transport(self.0.as_ref())
+        } else {
+            self.0.write_realtime(command)
+        }
+    }
+
+    fn read_line(&self) -> Result<Option<String>, String> {
+        Ok(None)
+    }
+
+    fn raw_abort_handle(&self) -> Option<Box<dyn Fn() -> Result<(), String> + Send + Sync>> {
+        self.0.raw_abort_handle()
+    }
+
+    fn default_rx_buffer_size(&self) -> usize {
+        self.0.default_rx_buffer_size()
+    }
+
+    fn dry_run_policy(&self) -> Option<laser_device::DryRunPolicy> {
+        self.0.dry_run_policy()
+    }
+}
+
 impl UncertainJob {
     pub fn from_active(
         job: &ActiveJob,
@@ -351,27 +400,40 @@ impl UncertainJob {
         }
     }
 
-    pub fn write_emergency_stop(
+    fn write_estop_and_hold_until_reset(
         &self,
         factory: &TransportFactory,
         open_locks: &TargetOpenLocks,
+        missing_spec_msg: &'static str,
     ) -> Result<(), String> {
         if let Some(transport) = self.current_handle() {
-            return send_emergency_stop_transport(transport.as_ref());
+            // 先立即无锁写出 0x18，再在 target_open_mutex 与本地 Arc 保活下有界等待复位横幅，
+            // 防止紧随其后的 acknowledge-stop 或下一动作提前关闭 Telnet 连接丢失 0x18。
+            send_emergency_stop_transport(transport.as_ref())?;
+            let open_mutex = target_open_mutex(open_locks, &self.target);
+            let _open_guard = open_mutex
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let _ = laser_device::await_transport_post_reset_banner(
+                transport.as_ref(),
+                laser_device::POST_RESET_BANNER_WAIT_BUDGET,
+            );
+            drop(transport);
+            return Ok(());
         }
         let Some(spec) = self.spec.clone() else {
-            return Err("原设备句柄已释放且无重连参数，请使用实体急停".into());
+            return Err(missing_spec_msg.into());
         };
         let open_mutex = target_open_mutex(open_locks, &self.target);
         let _open_guard = open_mutex
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         if let Some(transport) = self.current_handle() {
-            return send_emergency_stop_transport(transport.as_ref());
+            return send_emergency_stop_and_await_reset(transport.as_ref());
         }
         let reopened: std::sync::Arc<dyn laser_device::DeviceTransport> =
             std::sync::Arc::from((factory)(&spec)?);
-        let res = send_emergency_stop_transport(reopened.as_ref());
+        let res = send_emergency_stop_and_await_reset(reopened.as_ref());
         if res.is_ok() {
             *self
                 .transport
@@ -381,35 +443,29 @@ impl UncertainJob {
         res
     }
 
+    pub fn write_emergency_stop(
+        &self,
+        factory: &TransportFactory,
+        open_locks: &TargetOpenLocks,
+    ) -> Result<(), String> {
+        self.write_estop_and_hold_until_reset(
+            factory,
+            open_locks,
+            "原设备句柄已释放且无重连参数，请使用实体急停",
+        )
+    }
+
     pub fn abort_with_factory(
         &self,
         factory: &TransportFactory,
         open_locks: &TargetOpenLocks,
     ) -> Result<(), String> {
         self.cancel.cancel();
-        if let Some(transport) = self.current_handle() {
-            return send_emergency_stop_transport(transport.as_ref());
-        }
-        let Some(spec) = self.spec.clone() else {
-            return Err("原设备句柄已释放且无重连参数，无法向未知状态设备发送退出急停".into());
-        };
-        let open_mutex = target_open_mutex(open_locks, &self.target);
-        let _open_guard = open_mutex
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        if let Some(transport) = self.current_handle() {
-            return send_emergency_stop_transport(transport.as_ref());
-        }
-        let reopened: std::sync::Arc<dyn laser_device::DeviceTransport> =
-            std::sync::Arc::from((factory)(&spec)?);
-        let res = send_emergency_stop_transport(reopened.as_ref());
-        if res.is_ok() {
-            *self
-                .transport
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(reopened);
-        }
-        res
+        self.write_estop_and_hold_until_reset(
+            factory,
+            open_locks,
+            "原设备句柄已释放且无重连参数，无法向未知状态设备发送退出急停",
+        )
     }
 }
 

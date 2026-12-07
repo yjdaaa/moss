@@ -1388,3 +1388,98 @@ test("LB3: laser-dryrun-bench 预检失败非 0 退出，开启空跑后经模�
     rmSync(tempRoot, { recursive: true, force: true });
   }
 });
+
+test("LB3: laser-dryrun-bench 未传 CLI 端口与连接参数时读取 settings.json 的 web_port 与记住的串口连接，归档脱敏串口名", async () => {
+  const tempRoot = mkdtempSync(join(tmpdir(), "moss-l2-remembered-"));
+  const runtimeDir = join(tempRoot, "runtime");
+  mkdirSync(runtimeDir, { recursive: true });
+  const fakeSerialPort = "COM251";
+  const checkBodies = [];
+  const safeBodies = [];
+  const server = http.createServer((req, res) => {
+    const url = new URL(req.url || "/", "http://127.0.0.1");
+    let body = "";
+    req.on("data", (c) => { body += c; });
+    req.on("end", () => {
+      const json = body ? JSON.parse(body) : {};
+      const reply = (code, payload) => {
+        res.writeHead(code, { "Content-Type": "application/json" });
+        res.end(JSON.stringify(payload));
+      };
+      if (req.method === "GET" && url.pathname === "/api/system/info") {
+        return reply(200, {
+          success: true,
+          result: {
+            laser_dry_run_enabled: true,
+            dry_run_max_feed_mm_min: 2000,
+            laser_dry_run_effective_max_feed_mm_min: 1000,
+            laser_dry_run_remaining_seconds: 3500,
+          },
+        });
+      }
+      if (req.method === "GET" && url.pathname === "/api/jobs/stop-targets") {
+        return reply(200, { success: true, result: { jobs: [] } });
+      }
+      if (req.method === "POST" && url.pathname === "/api/connection/check") {
+        checkBodies.push(json);
+        return reply(200, {
+          success: true,
+          result: {
+            connected: json.port === fakeSerialPort,
+            homing_enabled: false,
+            soft_limits_enabled: true,
+            machine_limits: { x_travel_mm: 300, y_travel_mm: 300 },
+            summary: `串口握手成功 (${fakeSerialPort}@115200)`
+          },
+        });
+      }
+      if (req.method === "POST" && url.pathname === "/api/safe-action") {
+        safeBodies.push(json);
+        return reply(200, {
+          success: true,
+          result: "设备状态: Idle",
+          detail: "<Idle|MPos:0.000,0.000,0.000|Bf:15,128|FS:0,0|Ov:100,100,100>",
+        });
+      }
+      return reply(404, { success: false });
+    });
+  });
+  await new Promise((r) => server.listen(0, "127.0.0.1", r));
+  const port = server.address().port;
+  writeFileSync(
+    join(runtimeDir, "settings.json"),
+    JSON.stringify({
+      web_port: port,
+      laser_verified_connection: {
+        mode: "serial",
+        verified_at: 1700000000,
+        fields: {
+          connection_mode: "serial",
+          port: fakeSerialPort,
+          baudrate: 115200,
+        },
+      },
+    }),
+    "utf8",
+  );
+  try {
+    const outDir = join(tempRoot, "out-remembered");
+    const res = await runDryRunBench({
+      runtimeDir,
+      outDir,
+      scenarios: ["dryrun_home"],
+      log: () => {},
+    });
+    assert.equal(res.exitCode, 0, JSON.stringify(res.summary));
+    assert.equal(checkBodies.length, 1);
+    assert.equal(checkBodies[0].connection_mode, "serial");
+    assert.equal(checkBodies[0].port, fakeSerialPort);
+    assert.equal(checkBodies[0].baudrate, 115200);
+    assert.ok(safeBodies.length >= 1 && safeBodies.every((b) => b.port === fakeSerialPort));
+    const stepsText = readFileSync(join(outDir, "steps.jsonl"), "utf8");
+    assert.ok(!stepsText.includes(fakeSerialPort), "归档不得泄露真实串口名");
+  } finally {
+    await new Promise((r) => server.close(r));
+    rmSync(tempRoot, { recursive: true, force: true });
+  }
+});

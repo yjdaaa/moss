@@ -1534,6 +1534,12 @@ impl<T: DeviceTransport> DeviceConnection<T> {
             .transport
             .write_realtime(RealtimeCommand::EmergencyStop);
         self.auto_report_ms = 0;
+        // FluidNC 在 Hold:0 且单槽 cmd_queue 已满时，pollChannels(nullptr) 每 50ms 才轮询一次实时字节；
+        // 若写完 0x18 立即返回并在数毫秒内关闭旧 Telnet 连接，固件尚未读走 0x18 就会丢弃该通道，
+        // 导致机器滞留在 Hold:0 且拒绝后续连接上的 $$。只要 0x18 已写出且未断线，均有界等待复位横幅回包（不覆盖 pre_reset_report）。
+        if reset.is_ok() && self.state != DeviceState::Disconnected {
+            self.await_post_reset_banner(POST_RESET_BANNER_WAIT_BUDGET);
+        }
         if let Err(error) = stopped.and(reset) {
             // 保留明确的报警或断线状态，其他故障也必须阻断后续顺序指令。
             if matches!(self.state, DeviceState::Ready | DeviceState::Hold) {
@@ -1544,6 +1550,22 @@ impl<T: DeviceTransport> DeviceConnection<T> {
         self.state = DeviceState::Alarm;
         self.sd_job_active = false;
         Ok(())
+    }
+
+    /// 写出 0x18 后在独占连接关闭前有界排空输出直到读到固件复位横幅（不改动 last_cancel_report 与 DeviceState）。
+    pub fn await_post_reset_banner(&mut self, budget: Duration) {
+        let started = Instant::now();
+        while started.elapsed() < budget {
+            match self.transport.read_line() {
+                Ok(Some(line)) => {
+                    self.last_response_at = Instant::now();
+                    if is_reset_banner(&line) {
+                        break;
+                    }
+                }
+                Ok(None) | Err(_) => break,
+            }
+        }
     }
 
     /// 解锁 `$X`：等 `ok`，再等到 Idle。FluidNC 在 `$X` 后会执行 `macros.after_unlock`
@@ -1626,3 +1648,26 @@ fn sha256_from_hash_json(json: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests;
+
+/// 写出 `0x18` 后释放连接前的复位横幅等待上限（覆盖 FluidNC `Hold:0` 满单槽 `cmd_queue` 时 50 ms 轮询节流）。
+pub const POST_RESET_BANNER_WAIT_BUDGET: Duration = Duration::from_millis(250);
+
+/// 写出 `0x18` 后在独占传输句柄释放前有界排空输出直到读到固件复位横幅。
+/// 调用方必须独占 `transport` 读取端（禁止在另有活动读取线程的共享句柄上调用）。
+pub fn await_transport_post_reset_banner(
+    transport: &(impl DeviceTransport + ?Sized),
+    budget: Duration,
+) -> bool {
+    let started = Instant::now();
+    while started.elapsed() < budget {
+        match transport.read_line() {
+            Ok(Some(line)) => {
+                if is_reset_banner(&line) {
+                    return true;
+                }
+            }
+            Ok(None) | Err(_) => break,
+        }
+    }
+    false
+}

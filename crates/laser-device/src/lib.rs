@@ -9,7 +9,8 @@ mod transport;
 mod upload;
 
 pub use connection::{
-    CancellationToken, DeviceConnection, DeviceState, JobProgress, JobWorker, rescale_gcode_line_s,
+    CancellationToken, DeviceConnection, DeviceState, JobProgress, JobWorker,
+    POST_RESET_BANNER_WAIT_BUDGET, await_transport_post_reset_banner, rescale_gcode_line_s,
 };
 pub use diagnose::diagnose_device_message;
 pub use discovery::{

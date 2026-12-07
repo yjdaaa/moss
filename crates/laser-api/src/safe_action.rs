@@ -438,7 +438,9 @@ impl ApiService {
                             &busy.workflow_id,
                         );
                         busy.cancel.cancel();
-                        return Ok(Box::new(busy.transport.clone())
+                        return Ok(Box::new(crate::jobs::SharedRealtimeOnlyTransport(
+                            busy.transport.clone(),
+                        ))
                             as Box<dyn laser_device::DeviceTransport>);
                     }
                     let uncertain_hit = uncertain_for_opener
@@ -450,6 +452,14 @@ impl ApiService {
                     if let Some(uncertain) = uncertain_hit {
                         uncertain.cancel.cancel();
                         if let Some(existing) = uncertain.current_handle() {
+                            let guard = register_short_io_target(
+                                &short_io_for_opener,
+                                &target_desc,
+                                existing.clone(),
+                            );
+                            *short_io_guard_for_opener
+                                .lock()
+                                .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(guard);
                             return Ok(Box::new(existing) as Box<dyn laser_device::DeviceTransport>);
                         }
                     }
@@ -459,7 +469,8 @@ impl ApiService {
                         .get(&target_desc)
                         .map(|(_, t)| t.clone());
                     if let Some(existing) = short_io_hit {
-                        return Ok(Box::new(existing) as Box<dyn laser_device::DeviceTransport>);
+                        return Ok(Box::new(crate::jobs::SharedRealtimeOnlyTransport(existing))
+                            as Box<dyn laser_device::DeviceTransport>);
                     }
                 } else {
                     {
@@ -1705,7 +1716,8 @@ impl ApiService {
                     );
                 }
                 if cancel.is_cancelled() {
-                    let _ = send_emergency_stop_transport(transport.as_ref());
+                    drop(jobs);
+                    let _ = crate::jobs::send_emergency_stop_and_await_reset(transport.as_ref());
                     return failed(
                         409,
                         format!("{label}在预检前已取消，急停 0x18 已发送"),
@@ -1729,7 +1741,9 @@ impl ApiService {
                     return;
                 }
                 if self.job.cancel.is_cancelled() {
-                    let _ = send_emergency_stop_transport(self.job.transport.as_ref());
+                    let _ = crate::jobs::send_emergency_stop_and_await_reset(
+                        self.job.transport.as_ref(),
+                    );
                     let uncertain_entry =
                         UncertainJob::from_active(&self.job, Some(self.spec.clone()));
                     let mut jobs = self
@@ -1891,7 +1905,7 @@ impl ApiService {
                 // 取消或失败都不能证明机器已停：在同锁对内原子完成 active -> uncertain 交接；
                 // 失败分支（即便同时置有 cancel）都必须保留真实错误并兜底补发 0x18，绝不能伪报安全停机。
                 let fallback_res = if result.is_err() || !cancel.is_cancelled() {
-                    send_emergency_stop_transport(transport.as_ref())
+                    crate::jobs::send_emergency_stop_and_await_reset(transport.as_ref())
                 } else {
                     Ok(())
                 };

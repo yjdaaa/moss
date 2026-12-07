@@ -3325,3 +3325,174 @@ fn resume_modals_skip_non_modal_offsets_and_restore_full_circle_arc_power() {
     );
     assert_eq!(explicit_full_circle[0], "G3 I5.000 J0.000 S700");
 }
+
+#[test]
+fn shared_short_io_emergency_stop_never_steals_reader_lines_and_uses_raw_abort() {
+    struct SharedProbeTransport {
+        fake: laser_device::FakeGrbl,
+        read_hits: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+        rt_hits: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    }
+    impl laser_device::DeviceTransport for SharedProbeTransport {
+        fn write_line(&self, line: &str) -> Result<(), String> {
+            self.fake.write_line(line)
+        }
+        fn write_realtime(&self, _command: laser_device::RealtimeCommand) -> Result<(), String> {
+            self.rt_hits
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok(())
+        }
+        fn read_line(&self) -> Result<Option<String>, String> {
+            self.read_hits
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            self.fake.read_line()
+        }
+        fn raw_abort_handle(&self) -> Option<Box<dyn Fn() -> Result<(), String> + Send + Sync>> {
+            self.fake.raw_abort_handle()
+        }
+    }
+
+    let service = ApiService::new(
+        test_loopback_settings(),
+        laser_contracts::builtin_material_library(),
+    );
+    let fake = laser_device::FakeGrbl::new(["Grbl 4.1 [FluidNC v4.1.1]".to_owned()]);
+    let read_hits = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let rt_hits = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let shared: std::sync::Arc<dyn laser_device::DeviceTransport> =
+        std::sync::Arc::new(SharedProbeTransport {
+            fake: fake.clone(),
+            read_hits: read_hits.clone(),
+            rt_hits: rt_hits.clone(),
+        });
+    let _guard =
+        register_short_io_target(&service.short_io_targets, "127.0.0.1:23", shared.clone());
+
+    let res = post_json(
+        &service,
+        "/api/safe-action",
+        &serde_json::json!({
+            "action": "emergency_stop",
+            "confirmed": true,
+            "connection_mode": "network",
+            "host": "127.0.0.1",
+            "telnet_port": 23
+        }),
+    );
+    assert_eq!(res["success"], true, "{res}");
+    assert_eq!(fake.realtime(), vec![0x18], "急停必须送达 0x18");
+    assert_eq!(
+        rt_hits.load(std::sync::atomic::Ordering::SeqCst),
+        0,
+        "复用在途 short_io 通道时必须优先走无锁 raw_abort_handle"
+    );
+    assert_eq!(
+        read_hits.load(std::sync::atomic::Ordering::SeqCst),
+        0,
+        "复用共享在途句柄写急停严禁争抢 LineReader 锁或偷读探测线程的复位横幅"
+    );
+    assert_eq!(
+        shared.read_line().unwrap().as_deref(),
+        Some("Grbl 4.1 [FluidNC v4.1.1]"),
+        "拥有方探测线程仍可完整读到复位横幅以立即终止 $CD/握手"
+    );
+}
+
+#[test]
+fn uncertain_job_estop_waits_for_throttled_tcp_reset_before_acknowledge_stop_closes_socket() {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+    let addr = listener.local_addr().expect("local_addr");
+    let reset_consumed = std::sync::Arc::new(AtomicBool::new(false));
+    let reset_bg = reset_consumed.clone();
+
+    let srv = std::thread::spawn(move || {
+        let (mut first, _) = listener.accept().expect("accept first");
+        // 模拟 FluidNC Hold:0 满队列 50ms 节流
+        std::thread::sleep(std::time::Duration::from_millis(60));
+        let mut buf = [0u8; 16];
+        if let Ok(n) = first.read(&mut buf)
+            && buf[..n].contains(&0x18)
+        {
+            reset_bg.store(true, Ordering::Release);
+            let _ = first.write_all(b"\r\nGrbl 4.1 [FluidNC v4.1.1]\r\n");
+            let _ = first.flush();
+        }
+        if let Ok((mut second, _)) = listener.accept() {
+            let _ = second.set_read_timeout(Some(std::time::Duration::from_millis(500)));
+            let mut req = [0u8; 64];
+            if let Ok(n) = second.read(&mut req) {
+                let text = String::from_utf8_lossy(&req[..n]);
+                if reset_bg.load(Ordering::Acquire) && text.contains("$$") {
+                    let _ = second.write_all(b"$10=3\r\n$30=1000\r\n$32=1\r\nok\r\n");
+                    let _ = second.flush();
+                }
+            }
+        }
+    });
+
+    let service = ApiService::new(
+        test_loopback_settings(),
+        laser_contracts::builtin_material_library(),
+    );
+    let tcp = std::sync::Arc::new(
+        laser_device::TcpGrbl::connect(&addr.to_string()).expect("connect uncertain tcp"),
+    );
+    let spec = laser_device::ConnectionSpec::Tcp {
+        host: addr.ip().to_string(),
+        port: addr.port(),
+    };
+    let active = ActiveJob {
+        workflow_id: "wf-uncertain-tcp".into(),
+        mode: "network",
+        target: spec.describe(),
+        cancel: laser_device::CancellationToken::default(),
+        progress: Default::default(),
+        transport: tcp,
+        started_at: std::time::Instant::now(),
+        spec: Some(spec),
+    };
+    service.uncertain_jobs.lock().unwrap().insert(
+        "wf-uncertain-tcp".into(),
+        UncertainJob::from_active(&active, active.spec.clone()),
+    );
+
+    let estop = post_json(
+        &service,
+        "/api/safe-action",
+        &serde_json::json!({
+            "action": "emergency_stop",
+            "confirmed": true,
+            "job_id": "wf-uncertain-tcp"
+        }),
+    );
+    assert_eq!(estop["success"], true, "{estop}");
+    // 紧接着确认停机（立即释放 UncertainJob 持有的 TCP 连接）并重连探测
+    let ack = post_json(
+        &service,
+        "/api/jobs/acknowledge-stop",
+        &serde_json::json!({ "job_id": "wf-uncertain-tcp", "confirmed": true }),
+    );
+    assert_eq!(ack["success"], true, "{ack}");
+    assert!(
+        service.uncertain_jobs.lock().unwrap().is_empty(),
+        "acknowledge-stop 必须清除待确认停止记录并释放其持有的句柄"
+    );
+    assert!(
+        reset_consumed.load(Ordering::Acquire),
+        "acknowledge-stop 关闭旧连接前固件必须已收到并处理 0x18"
+    );
+
+    let mut reconnect = laser_device::DeviceConnection::new(
+        laser_device::TcpGrbl::connect(&addr.to_string()).expect("reconnect tcp"),
+    );
+    let settings = reconnect
+        .handshake_with_deadline(std::time::Duration::from_millis(600))
+        .expect("reconnect handshake succeeds");
+    assert!(settings.iter().any(|s| s == "$32=1"));
+    drop(reconnect);
+    srv.join().expect("server thread");
+}

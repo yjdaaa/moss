@@ -81,7 +81,7 @@ impl Drop for SendPreflightGuard {
             return;
         }
         if self.job.cancel.is_cancelled() {
-            let _ = send_emergency_stop_transport(self.job.transport.as_ref());
+            let _ = crate::jobs::send_emergency_stop_and_await_reset(self.job.transport.as_ref());
             let uncertain_entry = UncertainJob::from_active(&self.job, Some(self.spec.clone()));
             let mut jobs = self
                 .active_jobs
@@ -671,7 +671,8 @@ fn build_terminal_send_outcome(
             }),
         ),
         Err(error) => {
-            let fallback_estop = send_emergency_stop_transport(params.job.transport.as_ref());
+            let fallback_estop =
+                crate::jobs::send_emergency_stop_and_await_reset(params.job.transport.as_ref());
             let diagnostic = laser_device::diagnose_device_message(&error)
                 .map(|d| format!(" ({d})"))
                 .unwrap_or_default();

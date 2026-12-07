@@ -1050,3 +1050,87 @@ fn verify_sd_file_hash_without_hash_preserves_loaded_machine_features() {
         "固件未回文件哈希时不得清空已读回的急停引脚、speed_map、回零与气泵能力"
     );
 }
+
+#[test]
+fn cancel_waits_for_post_reset_banner_so_immediate_tcp_reconnect_handshake_succeeds() {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+    let addr = listener.local_addr().expect("local_addr");
+    let reset_consumed = Arc::new(AtomicBool::new(false));
+    let reset_flag = reset_consumed.clone();
+
+    let server = std::thread::spawn(move || {
+        // 连接 1：模拟 FluidNC 在 Hold:0 且 cmd_queue 满时 pollChannels(nullptr) 50ms 节流
+        let (mut first, _) = listener.accept().expect("accept first");
+        let mut saw_hold = false;
+        let mut buf = [0u8; 64];
+        loop {
+            let n = match first.read(&mut buf) {
+                Ok(0) | Err(_) => break,
+                Ok(n) => n,
+            };
+            for &b in &buf[..n] {
+                if b == b'!' {
+                    saw_hold = true;
+                } else if b == b'?' && saw_hold {
+                    let _ = first
+                        .write_all(b"<Hold:0|MPos:2.612,2.675,0.000|Bf:5,1194|FS:0,0|Ln:4>\r\n");
+                    let _ = first.flush();
+                    // 模拟 FluidNC Serial.cpp counter=50 节流窗口（60ms 后才轮询到 0x18）
+                    std::thread::sleep(Duration::from_millis(60));
+                } else if b == 0x18 {
+                    reset_flag.store(true, Ordering::Release);
+                    let _ =
+                        first.write_all(b"\r\nGrbl 4.1 [FluidNC v4.1.1 (wifi) '$' for help]\r\n");
+                    let _ = first.flush();
+                    break;
+                }
+            }
+            if reset_flag.load(Ordering::Acquire) {
+                break;
+            }
+        }
+
+        // 连接 2：调用方在 cancel() 返回后立即关闭旧连接并重连发 $$
+        if let Ok((mut second, _)) = listener.accept() {
+            let _ = second.set_read_timeout(Some(Duration::from_millis(500)));
+            let mut req = [0u8; 64];
+            if let Ok(n) = second.read(&mut req) {
+                let text = String::from_utf8_lossy(&req[..n]);
+                // 若上一连接过早断开导致 0x18 丢失，控制器仍卡在 Hold:0 满队列态，不响应 $$
+                if reset_flag.load(Ordering::Acquire) && text.contains("$$") {
+                    let _ = second.write_all(b"$10=3\r\n$30=1000\r\n$32=1\r\nok\r\n");
+                    let _ = second.flush();
+                }
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    });
+
+    let tcp1 = TcpGrbl::connect(&addr.to_string()).expect("connect first");
+    let mut dev1 = DeviceConnection::new(tcp1);
+    dev1.state = DeviceState::Ready;
+    dev1.cancel().expect("cancel succeeds after reset banner");
+    // 复位前捕获的 Hold:0|Ln:4 报告不得被复位横幅清空或覆盖
+    assert_eq!(
+        dev1.last_cancel_report.as_ref().and_then(|r| r.line_number),
+        Some(4)
+    );
+    // 模拟 release_uncertain_target_handle 立即释放旧连接并马上发起新连接握手
+    drop(dev1);
+    assert!(
+        reset_consumed.load(Ordering::Acquire),
+        "关闭旧连接前固件必须已收到并执行 0x18 软复位"
+    );
+
+    let tcp2 = TcpGrbl::connect(&addr.to_string()).expect("connect second");
+    let mut dev2 = DeviceConnection::new(tcp2);
+    let settings = dev2
+        .handshake_with_deadline(Duration::from_millis(600))
+        .expect("immediate reconnect handshake must succeed");
+    assert!(settings.iter().any(|s| s == "$32=1"));
+    server.join().expect("server thread");
+}

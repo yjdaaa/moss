@@ -4,6 +4,13 @@
 
 ## [Unreleased]
 
+### 修复 FluidNC 网络取消与短连接急停过早断连丢失 `0x18` 复位及 L2 脚本漏读记住连接（2026-12-07）
+
+- **现象**：FluidNC 经 Wi-Fi Telnet 加工中途取消或无在途任务执行短连接急停/软复位后，若连接数毫秒内关闭会导致 `0x18` 丢失、后续新连接 `$$` 握手超时；多串口机器不传连接参数运行 `laser-dryrun-bench.mjs` 会忽略已记住连接，且 Windows 下 `laser-tools` 因非 Windows 辅助函数报 `dead_code` 阻断工作区 Clippy。
+- **根因与修复**：FluidNC 在 `Hold:0` 满单槽 `cmd_queue` 时 `pollChannels(nullptr)` 每 50 ms 才轮询一次实时字节；现 `DeviceConnection::cancel_with_sd_monitoring` 与 `laser-tools` 短连接 `emergency_stop`/`soft_reset` 写出 `0x18` 后均有界等待（250 ms）复位横幅回包再释放连接，不覆盖复位前 `Hold:0|Ln` 断点报告。`laser-dryrun-bench.mjs` 解构 `readRuntimeSettings(...).data`，`run_status_with_timeout` 补齐 `#[cfg(not(target_os = "windows"))]`。
+- **验证**：新增 `laser-device` 与 `laser-tools` 回环 TCP 60 ms 节流复位重连单测及 L2 记住串口脱敏单测；工作区 Clippy、单测与 FluidNC v4.1.1 真机空跑核验通过。
+- **关联**：`crates/laser-device/src/connection.rs`（`await_transport_post_reset_banner`）、`crates/laser-tools/src/lib.rs`、`crates/laser-api/src/{jobs.rs,safe_action.rs,send.rs}`、`scripts/laser-bench/laser-dryrun-bench.mjs`、`docs/developer/safety.md`。
+
 ### 多图层任务在预览、发送确认、审批、作业坞与孪生页逐层显示，断线后提示手动关闭气泵（2026-12-07）
 
 - **现象**：多图层与气泵已能生成和发送，但预览、确认框、审批卡与作业坞只显示单一刻法，看不出哪层切割、哪层开气泵；断线等情况下软件关不了气泵，也没有提醒。

@@ -385,7 +385,7 @@ export function buildDryRunReportMarkdown({
  */
 export async function runDryRunBench(opts = {}) {
   const runtimeDir = opts.runtimeDir ? resolve(opts.runtimeDir) : defaultRuntimeDir();
-  const savedSettings = readRuntimeSettings(runtimeDir);
+  const { data: savedSettings } = readRuntimeSettings(runtimeDir);
   const webPort = Number(opts.port) || Number(savedSettings.web_port) || 9666;
   const baseUrl = opts.url || `http://127.0.0.1:${webPort}`;
   const runId = formatRunId("dryrun");

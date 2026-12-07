@@ -555,7 +555,15 @@ pub fn execute_laser_safe_action_with_gate_cancel_and_dispatch(
         return ToolCallResult::err("连接期间设备授权已失效，操作未执行");
     }
     if cancel.is_some_and(laser_device::CancellationToken::is_cancelled) {
-        let _ = transport.write_realtime(RealtimeCommand::EmergencyStop);
+        if transport
+            .write_realtime(RealtimeCommand::EmergencyStop)
+            .is_ok()
+        {
+            let _ = laser_device::await_transport_post_reset_banner(
+                transport.as_ref(),
+                laser_device::POST_RESET_BANNER_WAIT_BUDGET,
+            );
+        }
         return ToolCallResult::err("连接期间操作已取消，已发送急停 0x18 兜底");
     }
     let mut device = DeviceConnection::new(transport);
@@ -586,6 +594,7 @@ pub fn execute_laser_safe_action_with_gate_cancel_and_dispatch(
         } => match device.transport.write_realtime(command) {
             Ok(()) => {
                 if alters_alarm_state {
+                    device.await_post_reset_banner(laser_device::POST_RESET_BANNER_WAIT_BUDGET);
                     ToolCallResult::ok(format!(
                         "{label} 已发送到 {target}，控制器将进入 Alarm/复位态"
                     ))
@@ -601,9 +610,7 @@ pub fn execute_laser_safe_action_with_gate_cancel_and_dispatch(
             match device.handshake_with_deadline_cancellable(timeout, cancel) {
                 Ok(_) => {}
                 Err(error) if cancel.is_some_and(laser_device::CancellationToken::is_cancelled) => {
-                    let _ = device
-                        .transport
-                        .write_realtime(RealtimeCommand::EmergencyStop);
+                    let _ = write_fallback_estop_and_await_reset(&mut device);
                     return ToolCallResult::err(format!(
                         "{label} 在握手阶段已取消，已发送急停 0x18 兜底 ({target}): {error}"
                     ));
@@ -622,9 +629,7 @@ pub fn execute_laser_safe_action_with_gate_cancel_and_dispatch(
                 }
             }
             if cancel.is_some_and(laser_device::CancellationToken::is_cancelled) {
-                let _ = device
-                    .transport
-                    .write_realtime(RealtimeCommand::EmergencyStop);
+                let _ = write_fallback_estop_and_await_reset(&mut device);
                 return ToolCallResult::err(format!(
                     "{label} 在预检阶段已取消，已发送急停 0x18 兜底 ({target})"
                 ));
@@ -649,9 +654,7 @@ pub fn execute_laser_safe_action_with_gate_cancel_and_dispatch(
                 return ToolCallResult::err("预检期间设备授权已失效，操作未执行");
             }
             if cancel.is_some_and(laser_device::CancellationToken::is_cancelled) {
-                let _ = device
-                    .transport
-                    .write_realtime(RealtimeCommand::EmergencyStop);
+                let _ = write_fallback_estop_and_await_reset(&mut device);
                 return ToolCallResult::err(format!(
                     "{label} 已取消，已发送急停 0x18 兜底 ({target})"
                 ));
@@ -676,9 +679,7 @@ pub fn execute_laser_safe_action_with_gate_cancel_and_dispatch(
             };
             match outcome {
                 Ok(()) if cancel.is_some_and(laser_device::CancellationToken::is_cancelled) => {
-                    let _ = device
-                        .transport
-                        .write_realtime(RealtimeCommand::EmergencyStop);
+                    let _ = write_fallback_estop_and_await_reset(&mut device);
                     ToolCallResult::err(format!(
                         "{label} 执行期间收到取消/急停，已发送急停 0x18 兜底 ({target})"
                     ))
@@ -689,9 +690,7 @@ pub fn execute_laser_safe_action_with_gate_cancel_and_dispatch(
                     lines.join(" | "),
                 ),
                 Err(error) => {
-                    let estop_res = device
-                        .transport
-                        .write_realtime(RealtimeCommand::EmergencyStop);
+                    let estop_res = write_fallback_estop_and_await_reset(&mut device);
                     let diagnostic = laser_device::diagnose_device_message(&error)
                         .map(|d| format!(" ({d})"))
                         .unwrap_or_default();
@@ -710,6 +709,18 @@ pub fn execute_laser_safe_action_with_gate_cancel_and_dispatch(
             }
         }
     }
+}
+
+fn write_fallback_estop_and_await_reset(
+    device: &mut DeviceConnection<Box<dyn DeviceTransport>>,
+) -> Result<(), String> {
+    let res = device
+        .transport
+        .write_realtime(RealtimeCommand::EmergencyStop);
+    if res.is_ok() && device.state() != laser_device::DeviceState::Disconnected {
+        device.await_post_reset_banner(laser_device::POST_RESET_BANNER_WAIT_BUDGET);
+    }
+    res
 }
 
 fn summarize_status(report: &str) -> String {
@@ -830,6 +841,7 @@ fn wait_child_until(
     }
 }
 
+#[cfg(not(target_os = "windows"))]
 fn run_status_with_timeout(
     cmd: &mut std::process::Command,
     timeout: Duration,
@@ -1467,6 +1479,38 @@ mod tests {
         assert!(stop.success, "{stop:?}");
         assert_eq!(fake.realtime(), vec![0x18]);
         assert!(fake.lines().is_empty());
+        // 短连接 TCP 急停/软复位：写 0x18 后有界等待复位横幅，防 FluidNC 50ms 节流未读走前提前关连接
+        {
+            use std::io::{Read, Write};
+            use std::net::TcpListener;
+            use std::sync::atomic::{AtomicBool, Ordering};
+            let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+            let addr = listener.local_addr().expect("local_addr");
+            let consumed = Arc::new(AtomicBool::new(false));
+            let consumed_bg = consumed.clone();
+            let srv = std::thread::spawn(move || {
+                let (mut sock, _) = listener.accept().expect("accept");
+                std::thread::sleep(Duration::from_millis(60));
+                let mut b = [0u8; 8];
+                if let Ok(n) = sock.read(&mut b)
+                    && b[..n].contains(&0x18)
+                {
+                    consumed_bg.store(true, Ordering::Release);
+                    let _ = sock.write_all(b"\r\nGrbl 4.1 [FluidNC v4.1.1]\r\n");
+                    let _ = sock.flush();
+                }
+            });
+            let mut tcp_stop = host_args("soft_reset", true);
+            tcp_stop.host = Some(addr.ip().to_string());
+            tcp_stop.telnet_port = Some(addr.port().into());
+            let res = execute_laser_safe_action(&tcp_stop);
+            assert!(res.success, "{res:?}");
+            assert!(
+                consumed.load(Ordering::Acquire),
+                "短连接关闭前固件必须已读取 0x18 并返回复位横幅"
+            );
+            srv.join().expect("join");
+        }
 
         // 绝对移动：握手后写 M5/G90/G1 S0 F，按指定速度可控移动且激光关闭（GRBL 的 G0 会忽略 F）
         // 响应：握手($32=1, ok) → $CD(ok, 非 FluidNC 视为空配置) → M5/G90/G1 各一个 ok
