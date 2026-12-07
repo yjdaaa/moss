@@ -1134,4 +1134,60 @@ mod tests {
         wrapped_off.write_line("G0 X10 F4000").unwrap();
         assert_eq!(fake_off.lines(), vec!["M4 S800", "G0 X10 F4000"]);
     }
+
+    #[test]
+    fn dry_run_preserves_air_assist_m7_m8_m9_commands() {
+        let lines = vec![
+            "G21".to_string(),
+            "G90".to_string(),
+            "M9".to_string(),
+            "M4 S0".to_string(),
+            "M8".to_string(),
+            "G0 X10 Y10".to_string(),
+            "G1 X20 Y10 F600 S750".to_string(),
+            "S0".to_string(),
+            "M9".to_string(),
+            "M7".to_string(),
+            "G1 X20 Y20 F500 S600".to_string(),
+            "M5 S0".to_string(),
+            "M9".to_string(),
+            "M2".to_string(),
+        ];
+        let rewritten = rewrite_gcode_lines_for_dry_run(
+            &lines,
+            DryRunPolicy {
+                max_feed_mm_min: 1000,
+            },
+        );
+        let coolant_seq: Vec<&str> = rewritten
+            .iter()
+            .map(String::as_str)
+            .filter(|l| matches!(*l, "M7" | "M8" | "M9"))
+            .collect();
+        assert_eq!(
+            coolant_seq,
+            vec!["M9", "M8", "M9", "M7", "M9"],
+            "空跑改写必须原样保留 M7/M8/M9 气泵开关序列: {rewritten:?}"
+        );
+        assert!(
+            rewritten
+                .iter()
+                .all(|l| !l.contains("S750") && !l.contains("S600")),
+            "空跑改写仍须将全部激光功率强制置零: {rewritten:?}"
+        );
+
+        let state = Arc::new(DryRunState::new(1000));
+        state.enable(Some(1000)).unwrap();
+        let fake = FakeGrbl::new(vec!["ok".to_string(); 5]);
+        let wrapped = DryRunTransport::wrap(fake.clone(), state);
+        wrapped.write_line("M9").unwrap();
+        wrapped.write_line("M8").unwrap();
+        wrapped.write_line("G1 X10 Y10 F600 S800").unwrap();
+        wrapped.write_line("M7").unwrap();
+        wrapped.write_line("M9").unwrap();
+        assert_eq!(
+            fake.lines(),
+            vec!["M9", "M8", "G1 X10 Y10 F500 S0", "M7", "M9"]
+        );
+    }
 }

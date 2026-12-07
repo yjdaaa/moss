@@ -244,9 +244,10 @@ impl ApiService {
                 crate::connection::ConnectionProbeVerdict::Connected(spec) => {
                     let key = crate::machine_profiles::connection_target_key(&spec);
                     self.set_laser_connected_target(key);
-                    self.remember_verified_connection_with_limits(
+                    self.remember_verified_connection_with_capabilities(
                         &spec,
                         result.get("machine_limits"),
+                        result.get("capabilities").and_then(|c| c.get("air_assist")),
                     );
                 }
                 crate::connection::ConnectionProbeVerdict::Disconnected => {

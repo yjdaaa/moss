@@ -26,6 +26,7 @@ impl ApiService {
             process_trace: None,
             active_jobs: Default::default(),
             uncertain_jobs: Default::default(),
+            manual_air_off_alerts: Default::default(),
             launching_workflows: std::sync::Arc::new(std::sync::Mutex::new(
                 LaunchReservationState::default(),
             )),

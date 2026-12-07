@@ -316,6 +316,7 @@ pub(crate) fn generate_image_or_gcode_artifacts(
     generated_root: Option<&std::path::Path>,
     preview_roots: &[std::path::PathBuf],
     library: &laser_contracts::MaterialLibrary,
+    uploaded_gcode_known_air: Option<laser_contracts::AirAssistCapability>,
 ) -> Result<Option<serde_json::Map<String, serde_json::Value>>, String> {
     // 2026-11-16：工时按机器加速度估算（请求 `machine_motion`，缺省按默认值）
     let motion = parse_machine_motion(object)?;
@@ -723,6 +724,17 @@ pub(crate) fn generate_image_or_gcode_artifacts(
             "time_estimate".into(),
             time_estimate_json(&estimate, &motion),
         );
+        if let Some(known_air) = uploaded_gcode_known_air {
+            let (uses_m7, uses_m8) = crate::send::gcode_air_commands_in_text(&gcode_str);
+            if let Some(notice) =
+                crate::send::format_uploaded_gcode_air_notice(uses_m7, uses_m8, known_air)
+            {
+                res.insert(
+                    "air_assist_notice".into(),
+                    serde_json::Value::String(notice),
+                );
+            }
+        }
         return Ok(Some(res));
     }
 

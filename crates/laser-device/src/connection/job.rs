@@ -33,6 +33,12 @@ pub struct JobProgress {
     pub last_status_report: std::sync::Mutex<Option<String>>,
     /// 走边框被暂停（进给保持 `!`）还没继续：只用于界面显示（2026-11-18）
     pub paused: AtomicBool,
+    /// 当前作业刀路是否包含气泵开启指令（`M7` / `M8`）；预检阶段配置，真正向传输层写出首行加工指令后才置位 `uses_air_assist`。
+    pub job_has_air_commands: AtomicBool,
+    /// 当前作业是否已向控制器写出过至少一行加工指令（或 `$SD/Run`）且刀路含气泵指令，供作业坞与断线提醒使用（r95 / r96）。
+    pub uses_air_assist: AtomicBool,
+    /// 发送或取消收尾期间是否发生连接断开 / 失步（软件无法确保气泵已关闭）。
+    pub connection_lost: AtomicBool,
 }
 
 impl JobProgress {
@@ -56,6 +62,13 @@ impl JobProgress {
             .lock()
             .ok()
             .and_then(|guard| guard.clone())
+    }
+
+    /// 真正向设备写出第一行作业指令（或 `$SD/Run`）后调用：若本单包含气泵开启指令，则置位 `uses_air_assist`。
+    pub fn note_first_job_line_written(&self) {
+        if self.job_has_air_commands.load(Ordering::Acquire) {
+            self.uses_air_assist.store(true, Ordering::Release);
+        }
     }
 }
 
@@ -352,6 +365,7 @@ impl<T: DeviceTransport> JobWorker<T> {
                     let _ = lines_iter.next();
                     // 传输 I/O 失败不得被并发取消吞并改写为“已取消”；外层错误分支仍会尽力补发 0x18
                     self.device.send_line(&line)?;
+                    self.progress.note_first_job_line_written();
                     chars_in_buffer += line_len;
                     in_flight.push_back(line_len);
                 } else {

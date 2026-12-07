@@ -1,8 +1,8 @@
 use std::time::Duration;
 
 use crate::{
-    ConnectionSpec, DeviceConnection, DeviceIdentity, DeviceState, DeviceTransport,
-    MachineFeatures, MachineLimits, laser_off_on_alarm_warning, open_transport,
+    AirAssistCapability, ConnectionSpec, DeviceConnection, DeviceIdentity, DeviceState,
+    DeviceTransport, MachineFeatures, MachineLimits, laser_off_on_alarm_warning, open_transport,
     parse_grbl_laser_mode, parse_grbl_settings_limits, parse_grbl_spindle_max,
 };
 
@@ -54,6 +54,7 @@ pub struct MachineCapabilities {
     pub spindle_max_s: Option<f64>,
     pub laser_mode_enabled: Option<bool>,
     pub firmware_type: Option<String>,
+    pub air_assist: AirAssistCapability,
 }
 
 fn format_cap_number(value: f64) -> String {
@@ -154,6 +155,7 @@ pub fn build_machine_capabilities(
         spindle_max_s: parse_grbl_spindle_max(firmware_settings),
         laser_mode_enabled: parse_grbl_laser_mode(firmware_settings),
         firmware_type: format_firmware_type(identity, features),
+        air_assist: features.map_or(AirAssistCapability::Unknown, |f| f.air_assist),
     }
 }
 
@@ -178,6 +180,10 @@ impl MachineCapabilities {
 
     pub fn firmware_type_label(&self) -> &str {
         self.firmware_type.as_deref().unwrap_or("未知")
+    }
+
+    pub fn air_assist_label(&self) -> &'static str {
+        self.air_assist.label_zh()
     }
 
     /// 供语音播报与 AI 直接复述的一句中文能力摘要。
@@ -221,6 +227,14 @@ pub struct ProbeReport {
     pub features: Option<MachineFeatures>,
     pub identity: Option<DeviceIdentity>,
     pub summary: String,
+}
+
+impl ProbeReport {
+    pub fn air_assist_capability(&self) -> AirAssistCapability {
+        self.features
+            .as_ref()
+            .map_or(AirAssistCapability::Unknown, |f| f.air_assist)
+    }
 }
 
 /// 进程内枚举系统可用串口名（Windows 直接通过 Win32 SetupAPI / 注册表读取，不拉起外部终端子进程，也不打开串口句柄）。
@@ -612,5 +626,76 @@ mod tests {
         assert!(empty_summary.contains("S 上限未知"), "{empty_summary}");
         assert!(empty_summary.contains("激光模式未知"), "{empty_summary}");
         assert!(empty_summary.contains("固件未知"), "{empty_summary}");
+        assert_eq!(empty.air_assist, AirAssistCapability::Unknown);
+        assert_eq!(empty.air_assist_label(), "未知");
+    }
+
+    #[test]
+    fn probe_air_assist_capability_consistent_for_fluidnc_and_grbl() {
+        use crate::AirAssistCommand;
+        use std::io::{BufRead, BufReader, Write};
+        for (cd_reply, expected) in [
+            (
+                "coolant:\r\n  flood_pin: gpio.22\r\nok\r\n",
+                AirAssistCapability::Present {
+                    command: AirAssistCommand::M8,
+                },
+            ),
+            (
+                "coolant:\r\n  mist_pin: gpio.23\r\nok\r\n",
+                AirAssistCapability::Present {
+                    command: AirAssistCommand::M7,
+                },
+            ),
+            (
+                "coolant:\r\n  flood_pin: NO_PIN\r\nok\r\n",
+                AirAssistCapability::Absent,
+            ),
+            ("error:3\r\n", AirAssistCapability::Unknown),
+        ] {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let cd = cd_reply.to_owned();
+            std::thread::spawn(move || {
+                if let Ok((stream, _)) = listener.accept() {
+                    let mut reader = BufReader::new(stream.try_clone().unwrap());
+                    let mut writer = stream;
+                    let mut line = String::new();
+                    while reader.read_line(&mut line).is_ok() && !line.is_empty() {
+                        match line.trim() {
+                            "$$" => {
+                                let _ = write!(writer, "$30=1000\r\n$32=1\r\nok\r\n");
+                            }
+                            "$CD" => {
+                                let _ = write!(writer, "{cd}");
+                            }
+                            _ => {
+                                let _ = write!(writer, "ok\r\n");
+                            }
+                        }
+                        line.clear();
+                    }
+                }
+            });
+            let report = probe_device(
+                &ConnectionSpec::Tcp {
+                    host: "127.0.0.1".into(),
+                    port,
+                },
+                Duration::from_secs(2),
+            );
+            assert!(report.connected, "{}", report.summary);
+            assert_eq!(report.air_assist_capability(), expected);
+            let caps = build_machine_capabilities(
+                None,
+                None,
+                report.machine_limits.as_ref(),
+                (None, None),
+                &report.firmware_settings,
+                report.features.as_ref(),
+                report.identity.as_ref(),
+            );
+            assert_eq!(caps.air_assist, expected);
+        }
     }
 }

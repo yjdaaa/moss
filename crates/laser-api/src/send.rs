@@ -110,6 +110,8 @@ struct SendPreflightOutcome {
     origin_mpos: Option<(f64, f64, f64)>,
     current_mpos: Option<(f64, f64, f64)>,
     warnings: Vec<String>,
+    has_air_commands: bool,
+    air_assist_notice: Option<String>,
 }
 
 struct SendWorkerParams {
@@ -128,6 +130,7 @@ struct SendWorkerParams {
     origin_mpos: Option<(f64, f64, f64)>,
     current_mpos: Option<(f64, f64, f64)>,
     warnings: Vec<String>,
+    air_assist_notice: Option<String>,
     raw_estimate: Option<f64>,
     runtime_path: Option<std::path::PathBuf>,
     object: serde_json::Map<String, serde_json::Value>,
@@ -148,6 +151,7 @@ struct SendWorkerParams {
         std::sync::Arc<std::sync::Mutex<std::collections::BTreeMap<String, serde_json::Value>>>,
     active_jobs: ActiveJobs,
     uncertain_jobs: UncertainJobs,
+    manual_air_off_alerts: ManualAirOffAlerts,
     shutdown_requested: std::sync::Arc<std::sync::atomic::AtomicBool>,
     event_sink: SharedLaserEventSink,
 }
@@ -205,6 +209,175 @@ fn read_and_verify_gcode(
         sha256,
         lines,
     })
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum AirGatePolicy {
+    /// MOSS 画板生成（`source_type == "draw"` / `layers` 及画板两点对位派生）：严格按固件能力门禁拒发。
+    EnforceFirmwareGate,
+    /// 用户上传的 G-code 工作流（`source_type == "gcode"` 且非画板派生）：照旧放行，仅在预览与确认处给出提示。
+    AllowWithNotice,
+}
+
+impl AirGatePolicy {
+    pub(crate) fn as_internal_tag(self) -> &'static str {
+        match self {
+            Self::EnforceFirmwareGate => "enforce_firmware_gate",
+            Self::AllowWithNotice => "allow_with_notice",
+        }
+    }
+
+    pub(crate) fn from_internal_tag(tag: Option<&str>) -> Self {
+        match tag {
+            Some("allow_with_notice") => Self::AllowWithNotice,
+            _ => Self::EnforceFirmwareGate,
+        }
+    }
+}
+
+/// r96 ①：仅按工作流来源元数据判定气泵门禁策略，绝不按 G-code 文件文本内容猜测来源。
+pub(crate) fn workflow_air_gate_policy(record: Option<&serde_json::Value>) -> AirGatePolicy {
+    let Some(rec) = record else {
+        return AirGatePolicy::EnforceFirmwareGate;
+    };
+    let origin_source = rec
+        .get("registered_source_type")
+        .and_then(|v| v.as_str())
+        .or_else(|| rec.get("source_type").and_then(|v| v.as_str()))
+        .unwrap_or("");
+    if origin_source == "draw"
+        || rec.get("draw_lab").is_some_and(|v| !v.is_null())
+        || rec
+            .get("input")
+            .and_then(|v| v.get("layers"))
+            .is_some_and(|v| !v.is_null())
+    {
+        return AirGatePolicy::EnforceFirmwareGate;
+    }
+    if origin_source == "gcode" {
+        return AirGatePolicy::AllowWithNotice;
+    }
+    AirGatePolicy::EnforceFirmwareGate
+}
+
+/// 扫描刀路行中是否出现气泵开启字地址 `M7` / `M8`（剥注释后按与固件一致的去空白分词，`M9` 关冷却不触发能力准入拦截）。
+pub(crate) fn gcode_air_commands<S: AsRef<str>>(lines: &[S]) -> (bool, bool) {
+    let mut uses_m7 = false;
+    let mut uses_m8 = false;
+    for line in lines {
+        for (letter, val) in crate::resume::parse_gcode_words(line.as_ref()) {
+            if letter == 'M' {
+                let code = val.round() as i32;
+                if (val - f64::from(code)).abs() < 1e-4 {
+                    match code {
+                        7 => uses_m7 = true,
+                        8 => uses_m8 = true,
+                        _ => {}
+                    }
+                }
+            }
+        }
+    }
+    (uses_m7, uses_m8)
+}
+
+pub(crate) fn gcode_air_commands_in_text(text: &str) -> (bool, bool) {
+    let mut uses_m7 = false;
+    let mut uses_m8 = false;
+    for line in text.lines() {
+        for (letter, val) in crate::resume::parse_gcode_words(line) {
+            if letter == 'M' {
+                let code = val.round() as i32;
+                if (val - f64::from(code)).abs() < 1e-4 {
+                    match code {
+                        7 => uses_m7 = true,
+                        8 => uses_m8 = true,
+                        _ => {}
+                    }
+                }
+            }
+        }
+    }
+    (uses_m7, uses_m8)
+}
+
+/// 用户上传 G-code 工作流的非阻断气泵提示文案（r96 ①）。
+pub(crate) fn format_uploaded_gcode_air_notice(
+    uses_m7: bool,
+    uses_m8: bool,
+    capability: laser_contracts::AirAssistCapability,
+) -> Option<String> {
+    use laser_contracts::{AirAssistCapability, AirAssistCommand};
+    let cmds = match (uses_m7, uses_m8) {
+        (true, true) => "M7/M8",
+        (true, false) => "M7",
+        (false, true) => "M8",
+        (false, false) => return None,
+    };
+    match capability {
+        AirAssistCapability::Unknown => Some(format!("文件含气泵指令 {cmds}，固件未报告气泵")),
+        AirAssistCapability::Absent => Some(format!(
+            "文件含气泵指令 {cmds}，固件配置（$CD）明确无气泵引脚（NO_PIN）"
+        )),
+        AirAssistCapability::Present {
+            command: AirAssistCommand::M8,
+        } => uses_m7.then(|| format!("文件含气泵指令 {cmds}，固件气泵接在 M8（flood_pin）")),
+        AirAssistCapability::Present {
+            command: AirAssistCommand::M7,
+        } => uses_m8.then(|| format!("文件含气泵指令 {cmds}，固件气泵接在 M7（mist_pin）")),
+    }
+}
+
+/// r95 / r96 发送预检气泵复核：排在行程复核之后、`$X` 解锁之前，按当场握手读回的固件气泵三态能力复核刀路 `M7`/`M8`。
+/// 画板来源不符则拒发并提示重做连接检查或关掉气泵；上传 G-code 来源放行并给出 `air_assist_notice`。
+fn check_air_assist_preflight(
+    lines: &[String],
+    capability: laser_contracts::AirAssistCapability,
+    target: &str,
+    policy: AirGatePolicy,
+) -> Result<(bool, Option<String>), (u16, serde_json::Value)> {
+    use laser_contracts::{AirAssistCapability, AirAssistCommand};
+    let (uses_m7, uses_m8) = gcode_air_commands(lines);
+    if !uses_m7 && !uses_m8 {
+        return Ok((false, None));
+    }
+    if policy == AirGatePolicy::AllowWithNotice {
+        return Ok((
+            true,
+            format_uploaded_gcode_air_notice(uses_m7, uses_m8, capability),
+        ));
+    }
+    let reject = |msg: String| {
+        Err((
+            400,
+            failure(
+                format!("{msg}；请重新做一次连接检查，或把该层气泵关掉"),
+                Some(serde_json::json!({
+                    "error_code": "air_assist_unavailable",
+                    "air_assist": crate::connection::air_assist_capability_json(capability),
+                })),
+            ),
+        ))
+    };
+    match capability {
+        AirAssistCapability::Absent => reject(format!(
+            "刀路包含气泵开启指令，但当场握手读到固件配置（$CD）明确无气泵引脚（NO_PIN），已拒绝发送（{target}）"
+        )),
+        AirAssistCapability::Unknown => reject(format!(
+            "刀路包含气泵开启指令，但当场握手未能从固件读到气泵引脚配置，已拒绝发送（{target}）"
+        )),
+        AirAssistCapability::Present {
+            command: AirAssistCommand::M8,
+        } if uses_m7 => reject(format!(
+            "刀路使用了 M7 开启气泵，但当场握手读到固件气泵接在 M8（flood_pin），指令不符已拒绝发送（{target}）"
+        )),
+        AirAssistCapability::Present {
+            command: AirAssistCommand::M7,
+        } if uses_m8 => reject(format!(
+            "刀路使用了 M8 开启气泵，但当场握手读到固件气泵接在 M7（mist_pin），指令不符已拒绝发送（{target}）"
+        )),
+        AirAssistCapability::Present { .. } => Ok((true, None)),
+    }
 }
 
 /// LC：空跑模式开启时，发送预检直接拒绝含 `G28`/`G30`（`G28.1`/`G30.1` 放行）、`G93`、`G20` 或外部固件文件/宏执行的刀路。
@@ -327,8 +500,8 @@ fn execute_streaming_job(
         params.progress.clone(),
     )
     .with_scale_factor(params.scale_factor);
-    if params.start_from_line > 0 {
-        // 断点续雕：先同步下发从前缀刀路重建的模态头（G21/G90/G92 偏移/无光定位 G0/进给率 F/M4 S0），
+    let res = if params.start_from_line > 0 {
+        // 断点续雕：先同步下发从前缀刀路重建的模态头（G21/G90/G92 偏移/无光定位 G0/进给率 F/气泵 M7|M8|M9/M4 S0），
         // 避免 0x18 软复位清空模态后首条 G1 报 error:22、丢 M4 不出光或丢 G92 偏移撞错位；不计入刀路进度行。
         let plan = build_resume_plan(
             &lines[..params.start_from_line],
@@ -336,13 +509,38 @@ fn execute_streaming_job(
             params.current_mpos,
         );
         for cmd in plan.preamble {
+            if !params.cancel.is_cancelled() && matches!(cmd.as_str(), "M7" | "M8") {
+                params.progress.note_first_job_line_written();
+            }
             let acked = worker
                 .device
                 .send_line_wait_ack_or_cancel(&cmd, Some(&params.cancel))
-                .map_err(|error| format!("断点续雕恢复模态指令 `{cmd}` 失败: {error}"))?;
+                .map_err(|error| {
+                    if matches!(
+                        worker.device.state(),
+                        laser_device::DeviceState::Disconnected | laser_device::DeviceState::Lost
+                    ) {
+                        params
+                            .progress
+                            .connection_lost
+                            .store(true, std::sync::atomic::Ordering::Release);
+                    }
+                    format!("断点续雕恢复模态指令 `{cmd}` 失败: {error}")
+                })?;
+            params.progress.note_first_job_line_written();
             if !acked {
                 // 模态头也可能已经移动激光头，先进给保持并等停稳，再复位。
-                worker.device.cancel()?;
+                let cancel_res = worker.device.cancel();
+                if matches!(
+                    worker.device.state(),
+                    laser_device::DeviceState::Disconnected | laser_device::DeviceState::Lost
+                ) {
+                    params
+                        .progress
+                        .connection_lost
+                        .store(true, std::sync::atomic::Ordering::Release);
+                }
+                cancel_res?;
                 return Ok(0);
             }
         }
@@ -356,7 +554,17 @@ fn execute_streaming_job(
         worker.send_lines(remaining)
     } else {
         worker.send_lines(lines)
+    };
+    if matches!(
+        worker.device.state(),
+        laser_device::DeviceState::Disconnected | laser_device::DeviceState::Lost
+    ) {
+        params
+            .progress
+            .connection_lost
+            .store(true, std::sync::atomic::Ordering::Release);
     }
+    res
 }
 
 fn build_terminal_send_outcome(
@@ -364,7 +572,7 @@ fn build_terminal_send_outcome(
     sent_mode: &str,
     outcome: Result<usize, String>,
     total: usize,
-) -> (&'static str, serde_json::Value) {
+) -> (&'static str, serde_json::Value, bool, bool) {
     use std::sync::atomic::Ordering;
     let confirmed_acked = match (&outcome, params.is_offline_sd) {
         (Ok(acked), false) => params.start_from_line.saturating_add(*acked).min(total),
@@ -391,6 +599,7 @@ fn build_terminal_send_outcome(
     let target = &params.target;
 
     let shutdown_interrupted = params.shutdown_requested.load(Ordering::Acquire);
+    let mut fallback_estop_failed = false;
     let (status, mut send_result) = match outcome {
         Ok(_) if shutdown_interrupted => (
             "failed",
@@ -469,6 +678,7 @@ fn build_terminal_send_outcome(
             let fallback_note = match fallback_estop {
                 Ok(()) => "",
                 Err(ref estop_err) => {
+                    fallback_estop_failed = true;
                     eprintln!(
                         "[laser-api] workflow {} 急停 0x18 兜底失败: {estop_err}",
                         params.workflow_id
@@ -497,6 +707,34 @@ fn build_terminal_send_outcome(
             )
         }
     };
+    let uses_air_assist = params.progress.uses_air_assist.load(Ordering::Acquire);
+    let result_unknown =
+        send_result.get("phase").and_then(|v| v.as_str()) == Some("result_unknown");
+    if let Some(map) = send_result.as_object_mut() {
+        if let Some(ref notice) = params.air_assist_notice {
+            map.insert("air_assist_notice".into(), serde_json::json!(notice));
+        }
+        if uses_air_assist {
+            map.insert("air_assist_used".into(), serde_json::json!(true));
+            let connection_lost = params.progress.connection_lost.load(Ordering::Acquire);
+            if crate::jobs::needs_manual_air_off_warning(
+                uses_air_assist,
+                status == "completed",
+                connection_lost,
+                result_unknown,
+                fallback_estop_failed,
+            ) {
+                map.insert(
+                    "air_assist_manual_off_required".into(),
+                    serde_json::json!(true),
+                );
+                map.insert(
+                    "manual_air_off_hint".into(),
+                    serde_json::json!(crate::jobs::MANUAL_AIR_OFF_HINT),
+                );
+            }
+        }
+    }
     if let (Some((mx, my, mz)), Some(map)) = (params.origin_mpos, send_result.as_object_mut())
         && status != "completed"
     {
@@ -526,10 +764,15 @@ fn build_terminal_send_outcome(
             map.insert("time_calibration".into(), note);
         }
     }
-    (status, send_result)
+    (status, send_result, result_unknown, fallback_estop_failed)
 }
 
-fn finish_active_send_job(params: SendWorkerParams, status: &str) {
+fn finish_active_send_job(
+    params: SendWorkerParams,
+    status: &str,
+    result_unknown: bool,
+    fallback_estop_failed: bool,
+) {
     if status == "completed" {
         if let Ok(mut jobs) = params.active_jobs.lock() {
             jobs.remove(&params.workflow_id);
@@ -537,7 +780,13 @@ fn finish_active_send_job(params: SendWorkerParams, status: &str) {
         drop(params.job);
     } else {
         // cancelled/failed 都不能证明激光已物理停止；在同锁对内原子完成 active -> uncertain 迁移。
-        let uncertain_entry = UncertainJob::from_active(&params.job, Some(params.spec));
+        let uncertain_entry = UncertainJob::from_active_with_outcome(
+            &params.job,
+            Some(params.spec),
+            result_unknown,
+            fallback_estop_failed,
+        );
+        let manual_air_off = uncertain_entry.manual_air_off_required();
         let replaced_uncertain = {
             let mut jobs = params
                 .active_jobs
@@ -560,6 +809,21 @@ fn finish_active_send_job(params: SendWorkerParams, status: &str) {
             uncertain.insert(params.workflow_id.clone(), uncertain_entry);
             old_entries
         };
+        if manual_air_off {
+            let mut air_alerts = params
+                .manual_air_off_alerts
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            air_alerts.insert(
+                params.target.clone(),
+                crate::jobs::ManualAirOffAlert {
+                    job_id: params.workflow_id.clone(),
+                    target: params.target.clone(),
+                    hint: crate::jobs::MANUAL_AIR_OFF_HINT.into(),
+                    created_at: unix_seconds(),
+                },
+            );
+        }
         drop(replaced_uncertain);
         drop(params.job);
     }
@@ -771,6 +1035,15 @@ fn run_send_worker(mut device: SharedDeviceConnection, mut params: SendWorkerPar
         Ok(0)
     } else if params.is_offline_sd {
         let result = execute_sd_offline_job(&mut device, &params, total);
+        if matches!(
+            device.state(),
+            laser_device::DeviceState::Disconnected | laser_device::DeviceState::Lost
+        ) {
+            params
+                .progress
+                .connection_lost
+                .store(true, Ordering::Release);
+        }
         drop(device);
         result
     } else {
@@ -778,7 +1051,8 @@ fn run_send_worker(mut device: SharedDeviceConnection, mut params: SendWorkerPar
         execute_streaming_job(device, &params, lines)
     };
 
-    let (status, send_result) = build_terminal_send_outcome(&params, sent_mode, outcome, total);
+    let (status, send_result, result_unknown, fallback_estop_failed) =
+        build_terminal_send_outcome(&params, sent_mode, outcome, total);
     // 立即唤醒并回收进度线程（微秒级），保证 job_progress 不会晚到排在 job_end 之后
     drop(progress_trace);
     crate::process_trace::trace_job_step_with_meta(
@@ -807,7 +1081,7 @@ fn run_send_worker(mut device: SharedDeviceConnection, mut params: SendWorkerPar
         status,
         send_result,
     );
-    finish_active_send_job(params, status);
+    finish_active_send_job(params, status, result_unknown, fallback_estop_failed);
 }
 
 impl ApiService {
@@ -1320,6 +1594,18 @@ impl ApiService {
                 ),
             ));
         }
+        let air_policy = AirGatePolicy::from_internal_tag(
+            object.get("_air_gate_policy").and_then(|v| v.as_str()),
+        );
+        let (has_air_commands, air_assist_notice) = check_air_assist_preflight(
+            &verified.lines,
+            device.air_assist_capability(),
+            &plan.target,
+            air_policy,
+        )?;
+        if has_air_commands {
+            progress.job_has_air_commands.store(true, Ordering::Release);
+        }
 
         let preflight_res = if plan.start_from_line > 0 {
             device.verify_job_ready_for_resume_cancellable(
@@ -1397,6 +1683,8 @@ impl ApiService {
             origin_mpos,
             current_mpos,
             warnings,
+            has_air_commands,
+            air_assist_notice,
         })
     }
 
@@ -1580,6 +1868,7 @@ impl ApiService {
             origin_mpos: preflight.origin_mpos,
             current_mpos: preflight.current_mpos,
             warnings: preflight_warnings.clone(),
+            air_assist_notice: preflight.air_assist_notice.clone(),
             raw_estimate,
             runtime_path: self.runtime_path.clone(),
             object: object.clone(),
@@ -1596,6 +1885,7 @@ impl ApiService {
             calibrations: self.calibrations.clone(),
             active_jobs: self.active_jobs.clone(),
             uncertain_jobs: self.uncertain_jobs.clone(),
+            manual_air_off_alerts: self.manual_air_off_alerts.clone(),
             shutdown_requested: self.shutdown_requested.clone(),
             event_sink: self.event_sink.clone(),
         };
@@ -1630,6 +1920,17 @@ impl ApiService {
             && let Some(map) = initial_result.as_object_mut()
         {
             map.insert("warnings".into(), serde_json::json!(preflight_warnings));
+        }
+        if preflight.has_air_commands
+            && let Some(map) = initial_result.as_object_mut()
+        {
+            map.insert("air_assist_used".into(), serde_json::json!(true));
+        }
+        if let (Some(notice), Some(map)) = (
+            preflight.air_assist_notice.as_ref(),
+            initial_result.as_object_mut(),
+        ) {
+            map.insert("air_assist_notice".into(), serde_json::json!(notice));
         }
         Ok(initial_result)
     }
@@ -1706,6 +2007,58 @@ fn send_approval_summary(
         if !items.is_empty() {
             parts.push(items.join("，"));
         }
+    }
+    if let Some(layers) = facts.get("layers").and_then(|v| v.as_array())
+        && !layers.is_empty()
+    {
+        let mut layer_parts = Vec::new();
+        for layer in layers {
+            let layer_name = layer
+                .get("label")
+                .and_then(|v| v.as_str())
+                .or_else(|| layer.get("kind").and_then(|v| v.as_str()))
+                .unwrap_or("图层");
+            let mut seg = layer_name.to_owned();
+            if let Some(pct) = layer.get("power_percent").filter(|v| !v.is_null()) {
+                seg.push_str(&format!(" 功率 {pct}%"));
+            } else if let Some(p) = layer.get("power").filter(|v| !v.is_null()) {
+                seg.push_str(&format!(" 功率 {p}"));
+            }
+            if let Some(f) = layer.get("feed_rate").filter(|v| !v.is_null()) {
+                seg.push_str(&format!(" 速度 {f}"));
+            }
+            if let Some(passes) = layer.get("passes").filter(|v| !v.is_null()) {
+                seg.push_str(&format!(" {passes} 遍"));
+            }
+            let air_on = layer.get("air").and_then(|v| v.as_bool()).unwrap_or(false);
+            if air_on {
+                if let Some(cmd) = layer.get("air_command").and_then(|v| v.as_str()) {
+                    seg.push_str(&format!(" 气泵开({cmd})"));
+                } else {
+                    seg.push_str(" 气泵开");
+                }
+            } else {
+                seg.push_str(" 气泵关");
+            }
+            layer_parts.push(seg);
+        }
+        parts.push(layer_parts.join(" → "));
+    } else if let Some(air) = facts.get("air_assist").and_then(|v| v.as_object())
+        && air.get("used").and_then(|v| v.as_bool()) == Some(true)
+    {
+        if let Some(cmd) = air.get("command").and_then(|v| v.as_str()) {
+            parts.push(format!("气泵开({cmd})"));
+        } else {
+            parts.push("气泵开".into());
+        }
+    }
+    if let Some(notice) = facts
+        .get("air_assist_notice")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        parts.push(notice.to_owned());
     }
     if let Some(mode) = facts.get("send_mode").and_then(|v| v.as_str()) {
         parts.push(if mode == "sd_offline" {

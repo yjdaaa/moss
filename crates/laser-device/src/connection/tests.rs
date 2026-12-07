@@ -937,3 +937,116 @@ fn stream_cancel_reports_eof_as_disconnect_while_sending_estop() {
     assert_eq!(device.state(), DeviceState::Disconnected);
     assert_eq!(fake.realtime(), [b'!', b'?', 0x18]);
 }
+
+#[test]
+fn connection_air_assist_capability_tracks_live_cd_and_resets_on_rehandshake() {
+    use crate::{AirAssistCapability, AirAssistCommand};
+    let fake = FakeGrbl::new(
+        [
+            "$30=1000",
+            "$32=1",
+            "ok",
+            "coolant:",
+            "  flood_pin: gpio.22",
+            "ok",
+            "$30=1000",
+            "$32=1",
+            "ok",
+            "error:3",
+        ]
+        .map(str::to_owned),
+    );
+    let mut device = DeviceConnection::new(fake);
+    assert_eq!(device.air_assist_capability(), AirAssistCapability::Unknown);
+    device.handshake().unwrap();
+    assert_eq!(device.load_features(Duration::from_secs(1)), Ok(true));
+    assert_eq!(
+        device.air_assist_capability(),
+        AirAssistCapability::Present {
+            command: AirAssistCommand::M8
+        }
+    );
+
+    // 同一连接对象再次握手切到无 $CD 的 GRBL 时，绝不能残留上一轮 FluidNC 气泵能力
+    device.handshake().unwrap();
+    assert_eq!(device.air_assist_capability(), AirAssistCapability::Unknown);
+    assert_eq!(device.load_features(Duration::from_secs(1)), Ok(false));
+    assert_eq!(device.air_assist_capability(), AirAssistCapability::Unknown);
+}
+
+#[test]
+fn validate_and_prepare_gcode_reject_unpaired_or_nested_parentheses() {
+    for bad in [
+        "G0 X10 (unclosed",
+        "G0 X10 ) M8",
+        "G0 X10 ((nested) M8)",
+        "((nested) M8)",
+    ] {
+        let line_err = validate_gcode_line(bad).unwrap_err();
+        assert!(line_err.contains("括号"), "{bad} -> {line_err}");
+        let prep_err = prepare_gcode_lines(&format!("G21\n{bad}\n")).unwrap_err();
+        assert!(
+            prep_err.contains("第 2 行") && prep_err.contains("括号"),
+            "{bad} -> {prep_err}"
+        );
+    }
+    // 合法非嵌套括号及分号注释后的括号照常通过
+    let ok = prepare_gcode_lines("G21 (mm ; ok) ; trailing ((ignored))\nG0 (a) X10 (b)\n").unwrap();
+    assert_eq!(ok.lines, vec!["G21", "G0  X10"]);
+}
+
+#[test]
+fn verify_sd_file_hash_without_hash_preserves_loaded_machine_features() {
+    use crate::{AirAssistCapability, AirAssistCommand};
+    let fake = FakeGrbl::new(
+        [
+            "$30=1000",
+            "$32=1",
+            "ok",
+            "axes:",
+            "  x:",
+            "    homing:",
+            "      cycle: 1",
+            "laser:",
+            "  speed_map: 0=0% 1000=100%",
+            "control:",
+            "  estop_pin: gpio.4",
+            "coolant:",
+            "  flood_pin: gpio.22",
+            "ok",
+            // $File/ShowHash 未开启 HashFS 时仅回 ok（无哈希行）
+            "ok",
+        ]
+        .map(str::to_owned),
+    );
+    let mut device = DeviceConnection::new(fake);
+    device.handshake().unwrap();
+    assert_eq!(device.load_features(Duration::from_secs(1)), Ok(true));
+    let expected_features = device.features.clone().expect("features loaded");
+    assert!(expected_features.has_estop_or_fault_pin);
+    assert_eq!(
+        expected_features.speed_map.as_deref(),
+        Some("0=0% 1000=100%")
+    );
+    assert!(expected_features.x_homing.is_some());
+    assert_eq!(
+        expected_features.air_assist,
+        AirAssistCapability::Present {
+            command: AirAssistCommand::M8
+        }
+    );
+
+    let verified = device
+        .verify_sd_file_hash(
+            "/sd/job.gcode",
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            Duration::from_secs(1),
+        )
+        .unwrap();
+    assert!(!verified);
+    assert_eq!(
+        device.features.as_ref(),
+        Some(&expected_features),
+        "固件未回文件哈希时不得清空已读回的急停引脚、speed_map、回零与气泵能力"
+    );
+}

@@ -2931,6 +2931,7 @@ version = "0.4.0"
 dependencies = [
  "hex",
  "if-addrs",
+ "laser-contracts",
  "mdns-sd",
  "serialport",
  "sha2 0.10.9",

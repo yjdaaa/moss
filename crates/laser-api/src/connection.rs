@@ -8,14 +8,45 @@ const SAVED_MOTION_KEYS: &[&str] = &[
     "junction_deviation_mm",
 ];
 
+pub(crate) fn air_assist_capability_json(
+    cap: laser_contracts::AirAssistCapability,
+) -> serde_json::Value {
+    serde_json::json!({
+        "state": cap.state_str(),
+        "command": cap.command().map(laser_contracts::AirAssistCommand::as_str),
+    })
+}
+
+pub(crate) fn parse_air_assist_capability_json(
+    value: Option<&serde_json::Value>,
+) -> laser_contracts::AirAssistCapability {
+    let Some(obj) = value.and_then(serde_json::Value::as_object) else {
+        return laser_contracts::AirAssistCapability::Unknown;
+    };
+    match obj.get("state").and_then(serde_json::Value::as_str) {
+        Some("present") => obj
+            .get("command")
+            .and_then(serde_json::Value::as_str)
+            .and_then(laser_contracts::AirAssistCommand::from_code)
+            .map_or(laser_contracts::AirAssistCapability::Unknown, |command| {
+                laser_contracts::AirAssistCapability::Present { command }
+            }),
+        Some("absent") => laser_contracts::AirAssistCapability::Absent,
+        _ => laser_contracts::AirAssistCapability::Unknown,
+    }
+}
+
 /// n73 握手成功的连接 → 记录：`fields` 同时带两套别名（串口 `port`/`baudrate`，网络 `host`/`network_host`、
 /// `telnet_port`/`network_telnet_port`），各工具按自己认的字段名取用；
-/// r66 同时持久化当次握手的固件 X/Y 行程与运动参数（`machine_limits`），供省略 `work_area_*` / `machine_motion` 的 AI/语音/MCP 生成路由取用。
+/// r66 同时持久化当次握手的固件 X/Y 行程与运动参数（`machine_limits`），供省略 `work_area_*` / `machine_motion` 的 AI/语音/MCP 生成路由取用；
+/// r95 同时记住当次握手读回的气泵能力三态（`air_assist`），供画板生成阶段预检。
 fn verified_connection_value(
     spec: &laser_device::ConnectionSpec,
     at: u64,
     machine_limits: Option<&serde_json::Value>,
+    air_assist: Option<&serde_json::Value>,
 ) -> serde_json::Value {
+    let saved_air = air_assist_capability_json(parse_air_assist_capability_json(air_assist));
     let saved_limits = machine_limits
         .and_then(|lim| {
             let pos = |key: &str| {
@@ -51,6 +82,7 @@ fn verified_connection_value(
             "verified_at": at,
             "fields": {"connection_mode": "serial", "port": port, "baudrate": baud_rate},
             "machine_limits": saved_limits,
+            "air_assist": saved_air,
         }),
         laser_device::ConnectionSpec::Tcp { host, port } => serde_json::json!({
             "mode": "network",
@@ -62,6 +94,7 @@ fn verified_connection_value(
                 "telnet_port": port, "network_telnet_port": port,
             },
             "machine_limits": saved_limits,
+            "air_assist": saved_air,
         }),
     }
 }
@@ -160,7 +193,17 @@ impl ApiService {
         spec: &laser_device::ConnectionSpec,
         machine_limits: Option<&serde_json::Value>,
     ) {
-        let value = verified_connection_value(spec, unix_seconds(), machine_limits);
+        self.remember_verified_connection_with_capabilities(spec, machine_limits, None);
+    }
+
+    /// r95 记住握手成功的连接、固件行程与固件气泵三态能力。
+    pub fn remember_verified_connection_with_capabilities(
+        &self,
+        spec: &laser_device::ConnectionSpec,
+        machine_limits: Option<&serde_json::Value>,
+        air_assist: Option<&serde_json::Value>,
+    ) {
+        let value = verified_connection_value(spec, unix_seconds(), machine_limits, air_assist);
         if let Ok(mut slot) = self.verified_connection.write() {
             *slot = Some(value.clone());
         }
@@ -317,6 +360,20 @@ impl ApiService {
             lim.get("x_travel_mm").and_then(serde_json::Value::as_f64),
             lim.get("y_travel_mm").and_then(serde_json::Value::as_f64),
         )
+    }
+
+    /// r95 读取最近一次工作台握手记下的固件气泵能力（目标不匹配或未握手时一律为 `Unknown`，不猜）。
+    pub(crate) fn remembered_air_assist(
+        &self,
+        object: &serde_json::Map<String, serde_json::Value>,
+    ) -> laser_contracts::AirAssistCapability {
+        let Some(record) = self
+            .verified_connection()
+            .filter(|rec| self.request_matches_verified_connection(object, rec))
+        else {
+            return laser_contracts::AirAssistCapability::Unknown;
+        };
+        parse_air_assist_capability_json(record.get("air_assist"))
     }
 
     /// r66 / r78 读取当前目标的默认 X/Y 行程：逐轴按“手填（后端档案） → 固件（最近握手）”取值。
@@ -1144,6 +1201,17 @@ impl ApiService {
             }
         }
         let connected = serial_connected || network_connected;
+        let air_assist_cap = if probed_live {
+            machine_features
+                .as_ref()
+                .map_or(laser_contracts::AirAssistCapability::Unknown, |feat| {
+                    feat.air_assist
+                })
+        } else if connected {
+            self.remembered_air_assist(object)
+        } else {
+            laser_contracts::AirAssistCapability::Unknown
+        };
         let soft_limits_enabled = machine_limits
             .as_ref()
             .and_then(|lim| lim.soft_limits_enabled);
@@ -1178,7 +1246,7 @@ impl ApiService {
             } else {
                 self.remembered_firmware_work_area(object)
             };
-            laser_device::build_machine_capabilities(
+            let mut caps = laser_device::build_machine_capabilities(
                 manual_x,
                 manual_y,
                 machine_limits.as_ref(),
@@ -1186,7 +1254,11 @@ impl ApiService {
                 &firmware_settings,
                 machine_features.as_ref(),
                 device_identity.as_ref(),
-            )
+            );
+            if !probed_live {
+                caps.air_assist = air_assist_cap;
+            }
+            caps
         });
         let capabilities_json = capabilities.as_ref().map(machine_capabilities_json);
         let capabilities_summary = capabilities
@@ -1234,7 +1306,8 @@ impl ApiService {
             })),
             "features": machine_features.map(|feat| serde_json::json!({
                 "axes": feat.axes,
-                "has_air_assist": feat.has_air_assist,
+                "has_air_assist": feat.air_assist.is_present(),
+                "air_assist": air_assist_capability_json(feat.air_assist),
                 "has_door": feat.has_door,
                 "has_estop_or_fault_pin": feat.has_estop_or_fault_pin,
                 "speed_map": feat.speed_map,
@@ -1284,6 +1357,8 @@ fn machine_capabilities_json(caps: &laser_device::MachineCapabilities) -> serde_
         "laser_mode_enabled": caps.laser_mode_enabled,
         "laser_mode_label": caps.laser_mode_label(),
         "firmware_type": caps.firmware_type_label(),
+        "air_assist": air_assist_capability_json(caps.air_assist),
+        "air_assist_label": caps.air_assist_label(),
         "summary": caps.summary_zh(),
     })
 }

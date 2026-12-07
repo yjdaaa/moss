@@ -1,3 +1,5 @@
+use laser_contracts::{AirAssistCapability, AirAssistCommand};
+
 /// FluidNC `$CD` 中单轴 `homing:` 段的解析结果（r66，未配置的字段保持 `None`）。
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct AxisHoming {
@@ -79,7 +81,7 @@ pub struct MachineFeatures {
     pub z_homing: Option<AxisHoming>,
     pub x_soft_limits: Option<bool>,
     pub y_soft_limits: Option<bool>,
-    pub has_air_assist: bool,
+    pub air_assist: AirAssistCapability,
     pub has_door: bool,
     pub speed_map: Option<String>,
     /// `control.estop_pin` / `control.fault_pin` 已接线：状态报告 `Pn:` 会出现 `E`/`F`，固件会阻止解锁与回零
@@ -114,17 +116,50 @@ pub struct MachineFeatures {
 /// 上位机侧允许的最大行长（不含换行）。
 pub const MAX_GCODE_LINE_BYTES: usize = 254;
 
-/// 剥离 G-code 行内注释：`;` 之后的内容与 `( ... )` 括号注释，返回去除首尾空白的指令部分。
+/// 校验单行 G-code 的括号注释语法（`;` 行尾注释之前）：拒绝未闭合 `(`、多余 `)` 与嵌套 `((...))`。
+/// FluidNC / GRBL 在遇到首个 `)` 时即结束括号注释，拒绝嵌套与未配对括号可消除上位机剥注释与 SD 原始上传之间的语义分歧。
+fn check_gcode_parentheses(line: &str) -> Result<(), String> {
+    let mut in_paren = false;
+    for ch in line.chars() {
+        if !in_paren {
+            match ch {
+                ';' => break,
+                '(' => in_paren = true,
+                ')' => return Err("括号注释未配对：出现多余的右括号 ')'".into()),
+                _ => {}
+            }
+        } else {
+            match ch {
+                '(' => {
+                    return Err(
+                        "不支持嵌套括号注释 '('（固件在首个 ')' 即结束注释，请去掉内层括号）"
+                            .into(),
+                    );
+                }
+                ')' => in_paren = false,
+                _ => {}
+            }
+        }
+    }
+    if in_paren {
+        return Err("括号注释未闭合：缺少右括号 ')'".into());
+    }
+    Ok(())
+}
+
+/// 剥离 G-code 行内注释：括号外 `;` 之后的内容与不嵌套的 `( ... )` 括号注释，返回去除首尾空白的指令部分。
 pub fn strip_gcode_comments(line: &str) -> String {
-    let code = line.split(';').next().unwrap_or("");
-    let mut out = String::with_capacity(code.len());
-    let mut depth = 0usize;
-    for ch in code.chars() {
-        match ch {
-            '(' => depth += 1,
-            ')' if depth > 0 => depth -= 1,
-            _ if depth == 0 => out.push(ch),
-            _ => {}
+    let mut out = String::with_capacity(line.len());
+    let mut in_paren = false;
+    for ch in line.chars() {
+        if !in_paren {
+            match ch {
+                ';' => break,
+                '(' => in_paren = true,
+                _ => out.push(ch),
+            }
+        } else if ch == ')' {
+            in_paren = false;
         }
     }
     out.trim().to_string()
@@ -141,7 +176,7 @@ pub struct PreparedGcode {
     pub skipped_lines: usize,
 }
 
-/// 单行发送前校验：行长与 ASCII。FluidNC 把所有 ≥0x80 的字节当实时字符走 UTF-8 解码而不进入行缓冲，
+/// 单行发送前校验：行长、ASCII 与括号配对。FluidNC 把所有 ≥0x80 的字节当实时字符走 UTF-8 解码而不进入行缓冲，
 /// 因此非 ASCII 内容既不会被固件当作 G-code，也会让上位机字符计数与固件实际占用不一致。
 pub fn validate_gcode_line(line: &str) -> Result<(), String> {
     if line.len() > MAX_GCODE_LINE_BYTES {
@@ -159,14 +194,16 @@ pub fn validate_gcode_line(line: &str) -> Result<(), String> {
             pos + 1
         ));
     }
+    check_gcode_parentheses(line)?;
     Ok(())
 }
 
-/// 把 G-code 文本整理为可发送的行：剥离注释、丢弃空行、校验每行长度与字符集。
+/// 把 G-code 文本整理为可发送的行：校验括号配对、剥离注释、丢弃空行、校验每行长度与字符集。
 /// 出错时报告原文件行号（从 1 起）。不修改磁盘文件，SHA 门禁仍针对原文件。
 pub fn prepare_gcode_lines(text: &str) -> Result<PreparedGcode, String> {
     let mut prepared = PreparedGcode::default();
     for (index, raw) in text.lines().enumerate() {
+        check_gcode_parentheses(raw).map_err(|e| format!("G-code 第 {} 行：{e}", index + 1))?;
         let stripped = strip_gcode_comments(raw);
         if stripped.len() != raw.trim().len() {
             prepared.comment_stripped_lines += 1;
@@ -380,10 +417,17 @@ pub fn parse_fluidnc_yaml(yaml: &str) -> (MachineLimits, MachineFeatures) {
     let mut current_axis_sub = "";
     let mut axis_sub_indent = 0usize;
     let mut top_soft_limits: Option<bool> = None;
+    let mut saw_coolant_section = false;
+    let mut flood_wired = false;
+    let mut mist_wired = false;
 
     for line in yaml.lines() {
         let trimmed = line.trim();
-        if trimmed.is_empty() || trimmed.starts_with('#') {
+        if trimmed.is_empty()
+            || trimmed.starts_with('#')
+            || trimmed.starts_with('[')
+            || trimmed.starts_with('<')
+        {
             continue;
         }
         let indent = line.chars().take_while(|c| c.is_whitespace()).count();
@@ -392,6 +436,7 @@ pub fn parse_fluidnc_yaml(yaml: &str) -> (MachineLimits, MachineFeatures) {
             current_axis = "";
             current_axis_sub = "";
             features.has_laser |= current_section.eq_ignore_ascii_case("laser");
+            saw_coolant_section |= current_section.eq_ignore_ascii_case("coolant");
             continue;
         }
         if current_section == "axes" && trimmed.ends_with(':') {
@@ -445,6 +490,12 @@ pub fn parse_fluidnc_yaml(yaml: &str) -> (MachineLimits, MachineFeatures) {
         if let Some((k, v)) = trimmed.split_once(':') {
             let key = k.trim();
             let val = v.trim();
+            let clean_val = val
+                .split('#')
+                .next()
+                .unwrap_or("")
+                .trim()
+                .trim_matches(['"', '\'']);
             if current_section == "axes"
                 && !current_axis.is_empty()
                 && !current_axis_sub.is_empty()
@@ -452,7 +503,15 @@ pub fn parse_fluidnc_yaml(yaml: &str) -> (MachineLimits, MachineFeatures) {
             {
                 current_axis_sub = "";
             }
-            let pin_wired = !val.is_empty() && !val.eq_ignore_ascii_case("no_pin");
+            let pin_wired = !clean_val.is_empty() && !clean_val.eq_ignore_ascii_case("no_pin");
+            if current_section.eq_ignore_ascii_case("coolant") && indent > 0 {
+                match key {
+                    "flood_pin" => flood_wired |= pin_wired,
+                    "mist_pin" => mist_wired |= pin_wired,
+                    _ => {}
+                }
+                continue;
+            }
             if current_section == "macros" {
                 let has_body = !val.is_empty() && val != "\"\"" && val != "''";
                 match key {
@@ -549,19 +608,25 @@ pub fn parse_fluidnc_yaml(yaml: &str) -> (MachineLimits, MachineFeatures) {
                 }
             } else if key == "speed_map" {
                 features.speed_map = Some(val.to_string());
-            } else if (key.contains("air_assist") || key == "flood_pin" || key == "mist_pin")
-                && !val.eq_ignore_ascii_case("no_pin")
-                && !val.is_empty()
-            {
-                features.has_air_assist = true;
-            } else if (key.contains("door") || key == "safety_door_pin")
-                && !val.eq_ignore_ascii_case("no_pin")
-                && !val.is_empty()
-            {
+            } else if (key.contains("door") || key == "safety_door_pin") && pin_wired {
                 features.has_door = true;
             }
         }
     }
+
+    features.air_assist = if flood_wired {
+        AirAssistCapability::Present {
+            command: AirAssistCommand::M8,
+        }
+    } else if mist_wired {
+        AirAssistCapability::Present {
+            command: AirAssistCommand::M7,
+        }
+    } else if saw_coolant_section {
+        AirAssistCapability::Absent
+    } else {
+        AirAssistCapability::Unknown
+    };
 
     let has_x = features.axes.iter().any(|a| a == "x");
     let has_y = features.axes.iter().any(|a| a == "y");
@@ -710,12 +775,71 @@ control:
         assert_eq!(limits.y_accel_mm_s2, Some(600.0));
         assert_eq!(features.axes, vec!["x", "y", "z"]);
         assert_eq!(features.speed_map.as_deref(), Some("0=0% 1000=100%"));
-        assert!(features.has_air_assist);
+        assert_eq!(
+            features.air_assist,
+            AirAssistCapability::Present {
+                command: AirAssistCommand::M8,
+            }
+        );
         assert!(features.has_door);
 
         let two_axis_yaml = "axes:\n  x:\n    motor0:\n      limit_neg_pin: gpio.17\n  y:\n    homing:\n      cycle: 1\n";
         let (_, two_axis_features) = parse_fluidnc_yaml(two_axis_yaml);
         assert_eq!(two_axis_features.axes, vec!["x", "y"]);
+        assert_eq!(
+            two_axis_features.air_assist,
+            AirAssistCapability::Unknown,
+            "未读到 coolant 段时必须按 Unknown 处理，不猜 Absent"
+        );
+
+        let (_, mist_features) =
+            parse_fluidnc_yaml("coolant:\n  mist_pin: gpio.23:high\n  flood_pin: NO_PIN\n");
+        assert_eq!(
+            mist_features.air_assist,
+            AirAssistCapability::Present {
+                command: AirAssistCommand::M7,
+            }
+        );
+        let (_, both_features) =
+            parse_fluidnc_yaml("coolant:\n  mist_pin: gpio.23\n  flood_pin: gpio.22\n");
+        assert_eq!(
+            both_features.air_assist,
+            AirAssistCapability::Present {
+                command: AirAssistCommand::M8,
+            }
+        );
+        let (_, nopin_features) =
+            parse_fluidnc_yaml("coolant:\n  flood_pin: NO_PIN # unused\n  mist_pin: NO_PIN\n");
+        assert_eq!(nopin_features.air_assist, AirAssistCapability::Absent);
+        let (_, empty_coolant_features) = parse_fluidnc_yaml("coolant:\n  delay_ms: 0\n");
+        assert_eq!(
+            empty_coolant_features.air_assist,
+            AirAssistCapability::Absent
+        );
+        let (_, msg_only_features) =
+            parse_fluidnc_yaml("[MSG:INFO: FluidNC v4.1]\n[MSG:DBG: foo: bar]\n");
+        assert_eq!(
+            msg_only_features.air_assist,
+            AirAssistCapability::Unknown,
+            "[MSG:...] 说明行绝不能被误判为 Absent"
+        );
+        let (_, heuristic_rejected) = parse_fluidnc_yaml(
+            "user_outputs:\n  air_assist_pin: gpio.22\n  flood_pin: gpio.23\n  mist_pin: gpio.25\n",
+        );
+        assert_eq!(
+            heuristic_rejected.air_assist,
+            AirAssistCapability::Unknown,
+            "非 coolant 段的 flood_pin/mist_pin 或自定义 air_assist 键不得猜测为气泵能力"
+        );
+        let (_, coolant_air_key_ignored) =
+            parse_fluidnc_yaml("coolant:\n  air_assist_pin: gpio.22\n  flood_pin: NO_PIN\n");
+        assert_eq!(
+            coolant_air_key_ignored.air_assist,
+            AirAssistCapability::Absent,
+            "coolant 段只认官方 flood_pin / mist_pin"
+        );
+        let (_, empty_features) = parse_fluidnc_yaml("   \n# comment only\n");
+        assert_eq!(empty_features.air_assist, AirAssistCapability::Unknown);
 
         let grbl_settings = vec![
             "$130=280.000".to_string(),

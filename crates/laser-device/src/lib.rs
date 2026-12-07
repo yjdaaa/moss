@@ -26,6 +26,7 @@ pub use dry_run::{
     detect_dry_run_blocked_line_for_transport, rewrite_gcode_line_for_dry_run,
     rewrite_gcode_lines_for_dry_run, validate_dry_run_max_feed,
 };
+pub use laser_contracts::{AirAssistCapability, AirAssistCommand};
 pub use preflight::{SendPreflight, authorize_send};
 pub use probe::{
     DEFAULT_WORK_AREA_MM, EffectiveAxisTravel, MachineCapabilities, ProbeReport, TravelSource,

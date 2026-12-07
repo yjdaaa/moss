@@ -1334,6 +1334,17 @@ impl ApiService {
         ctx: &laser_contracts::CallerContext,
         short_job_watch: Option<&std::sync::Arc<crate::jobs::ShortJobWatch>>,
     ) -> Vec<u8> {
+        if object.get("air").and_then(|v| v.as_bool()) == Some(true)
+            || object.get("air_assist").and_then(|v| v.as_bool()) == Some(true)
+        {
+            return http_json(
+                400,
+                failure(
+                    "走边框严禁开启气泵",
+                    Some(serde_json::json!({"error_code": "framing_air_forbidden"})),
+                ),
+            );
+        }
         let permit = match self.voice_permit(ctx) {
             Ok(permit) => permit,
             Err((status, body)) => return http_json(status, body),
@@ -1418,6 +1429,17 @@ impl ApiService {
         object: &serde_json::Map<String, serde_json::Value>,
         ctx: &laser_contracts::CallerContext,
     ) -> Vec<u8> {
+        if object.get("air").and_then(|v| v.as_bool()) == Some(true)
+            || object.get("air_assist").and_then(|v| v.as_bool()) == Some(true)
+        {
+            return http_json(
+                400,
+                failure(
+                    "点射严禁开启气泵",
+                    Some(serde_json::json!({"error_code": "framing_air_forbidden"})),
+                ),
+            );
+        }
         if !matches!(
             ctx,
             laser_contracts::CallerContext::Desktop
@@ -1490,10 +1512,26 @@ impl ApiService {
         }
     }
 
+    pub(crate) fn check_short_job_forbids_air_assist(
+        lines: &[String],
+        label: &str,
+    ) -> Result<(), String> {
+        let (uses_m7, uses_m8) = crate::send::gcode_air_commands(lines);
+        if uses_m7 || uses_m8 {
+            let cmd = match (uses_m7, uses_m8) {
+                (true, true) => "M7/M8",
+                (true, false) => "M7",
+                _ => "M8",
+            };
+            return Err(format!("{label}严禁开启气泵（检测到 {cmd}），已拦截下发"));
+        }
+        Ok(())
+    }
+
     /// 走边框与点射共用的短作业执行：同设备占用检查、打开传输、有界握手、Idle 预检、
     /// （可选）行程复核，登记为活动作业后流式发送；完成后解除占用，失败或取消时补发 0x18
     /// 并原子转为“待确认停止”。成功返回作业编号，失败返回完整 HTTP 响应。
-    fn run_short_device_job(
+    pub(crate) fn run_short_device_job(
         &self,
         object: &serde_json::Map<String, serde_json::Value>,
         permit: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
@@ -1509,6 +1547,9 @@ impl ApiService {
                 failure(message, Some(serde_json::json!({"error_code": code}))),
             ))
         };
+        if let Err(msg) = Self::check_short_job_forbids_air_assist(&lines, label) {
+            return failed(400, msg, "framing_air_forbidden");
+        }
         if self.is_shutdown_requested() {
             return failed(
                 503,

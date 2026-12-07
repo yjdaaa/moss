@@ -1,6 +1,7 @@
 //! 多图层单任务 G-code 合成：共享单一 `G92` 原点与结尾 `M2`，固定按“图片雕刻 → 矢量雕刻 → 切割”顺序写出。
 
 use super::parse::words;
+use laser_contracts::AirAssistCommand;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum LayerKind {
@@ -34,6 +35,7 @@ pub struct LayerBody {
     pub feed_rate: i32,
     pub passes: u32,
     pub laser_mode: &'static str,
+    pub air: Option<AirAssistCommand>,
     pub body: Vec<String>,
 }
 
@@ -63,7 +65,12 @@ fn strip_comment(line: &str) -> String {
 fn body_contains_forbidden_program_control(line: &str) -> bool {
     words(line).into_iter().any(|(letter, value)| {
         (letter == 'G' && (value - 92.0).abs() < 1e-9)
-            || (letter == 'M' && ((value - 2.0).abs() < 1e-9 || (value - 30.0).abs() < 1e-9))
+            || (letter == 'M'
+                && ((value - 2.0).abs() < 1e-9
+                    || (value - 30.0).abs() < 1e-9
+                    || (value - 7.0).abs() < 1e-9
+                    || (value - 8.0).abs() < 1e-9
+                    || (value - 9.0).abs() < 1e-9))
     })
 }
 
@@ -153,8 +160,12 @@ pub fn write_layered_job(
         &mut prepared_index,
         format!("; MOSS layers: {} ({order_desc})", ordered.len()),
     );
+    let any_air = ordered.iter().any(|layer| layer.air.is_some());
     for header in ["G21", "G90", "G94", "G17", "G92 X0 Y0 Z0"] {
         push_gcode_line(&mut lines, &mut prepared_index, header.to_owned());
+    }
+    if any_air {
+        push_gcode_line(&mut lines, &mut prepared_index, "M9".to_owned());
     }
     push_gcode_line(&mut lines, &mut prepared_index, format!("{active_mode} S0"));
     push_gcode_line(&mut lines, &mut prepared_index, "G0 F3000".to_owned());
@@ -162,11 +173,12 @@ pub fn write_layered_job(
     let total = ordered.len();
     let mut spans = Vec::with_capacity(total);
     for (idx, layer) in ordered.iter().enumerate() {
+        let air_desc = layer.air.map_or("off", AirAssistCommand::as_str);
         push_gcode_line(
             &mut lines,
             &mut prepared_index,
             format!(
-                "; LAYER {}/{total} {} power={}/{scale} feed={} passes={}",
+                "; LAYER {}/{total} {} power={}/{scale} feed={} passes={} air={air_desc}",
                 idx + 1,
                 layer.kind.as_str(),
                 layer.power,
@@ -183,6 +195,9 @@ pub fn write_layered_job(
             );
             active_mode = layer.laser_mode;
         }
+        if let Some(cmd) = layer.air {
+            push_gcode_line(&mut lines, &mut prepared_index, cmd.as_str().to_owned());
+        }
         let ends_with_s0 = layer
             .body
             .iter()
@@ -198,6 +213,9 @@ pub fn write_layered_job(
                 push_gcode_line(&mut lines, &mut prepared_index, "S0".to_owned());
             }
         }
+        if layer.air.is_some() {
+            push_gcode_line(&mut lines, &mut prepared_index, "M9".to_owned());
+        }
         let end_line = prepared_index;
         spans.push(LayerSpan {
             kind: layer.kind,
@@ -208,6 +226,9 @@ pub fn write_layered_job(
 
     push_gcode_line(&mut lines, &mut prepared_index, "; END".to_owned());
     push_gcode_line(&mut lines, &mut prepared_index, "M5 S0".to_owned());
+    if any_air {
+        push_gcode_line(&mut lines, &mut prepared_index, "M9".to_owned());
+    }
     push_gcode_line(&mut lines, &mut prepared_index, "M2".to_owned());
 
     Ok((lines.join("\n") + "\n", spans))
@@ -294,6 +315,7 @@ mod tests {
                 feed_rate: 3000,
                 passes: 1,
                 laser_mode: "M4",
+                air: None,
                 body: image_body,
             },
             LayerBody {
@@ -302,6 +324,7 @@ mod tests {
                 feed_rate: 1800,
                 passes: 1,
                 laser_mode: "M4",
+                air: None,
                 body: engrave_body,
             },
             LayerBody {
@@ -310,6 +333,7 @@ mod tests {
                 feed_rate: 400,
                 passes: 2,
                 laser_mode: "M4",
+                air: None,
                 body: cut_body,
             },
         )
@@ -507,6 +531,17 @@ mod tests {
         assert_eq!(spans[0].end_line, spans[1].start_line);
         assert_eq!(spans[1].end_line, spans[2].start_line);
         assert!(spans[2].end_line < code_lines.len());
+        assert!(
+            !code_lines
+                .iter()
+                .any(|l| matches!(l.as_str(), "M7" | "M8" | "M9")),
+            "没有任何层启用气泵时整份文件不得出现 M7/M8/M9: {code_lines:?}"
+        );
+        assert_eq!(
+            &code_lines[code_lines.len() - 2..],
+            &["M5 S0".to_string(), "M2".to_string()],
+            "未启用气泵时结尾应为 M5 S0 / M2"
+        );
     }
 
     #[test]
@@ -700,6 +735,90 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+
+    #[test]
+    fn layered_job_air_assist_positions_header_footer_and_m7_support() {
+        let (image, engrave, mut cut) = sample_layers();
+        cut.air = Some(AirAssistCommand::M8);
+        let (gcode, spans) = write_layered_job(&[image, engrave, cut], Some(1000)).unwrap();
+        let code_lines: Vec<String> = gcode
+            .lines()
+            .map(strip_comment)
+            .filter(|l| !l.is_empty())
+            .collect();
+
+        // 文件头固定写 M9（在 G92 之后、首条运动之前）；文件尾固定为 M5 S0 / M9 / M2
+        assert_eq!(code_lines[4], "G92 X0 Y0 Z0");
+        assert_eq!(code_lines[5], "M9");
+        let n = code_lines.len();
+        assert_eq!(
+            &code_lines[n - 3..],
+            &["M5 S0".to_string(), "M9".to_string(), "M2".to_string()],
+            "文件尾必须固定为 M5 S0 / M9 / M2"
+        );
+
+        // 雕刻层 air=None 不出现 M7/M8；切割层关光后、第一次 G0 空走前写 M8，全部 2 遍结束写 M9
+        let image_slice = &code_lines[spans[0].start_line..spans[0].end_line];
+        let engrave_slice = &code_lines[spans[1].start_line..spans[1].end_line];
+        assert!(
+            !image_slice
+                .iter()
+                .chain(engrave_slice.iter())
+                .any(|l| matches!(l.as_str(), "M7" | "M8" | "M9")),
+            "未开气泵的雕刻层内不得写冷却指令"
+        );
+        assert_eq!(
+            engrave_slice.last().map(String::as_str),
+            Some("S0"),
+            "进入开气泵层前上一层末尾必须已关光 S0"
+        );
+
+        let cut_slice = &code_lines[spans[2].start_line..spans[2].end_line];
+        assert_eq!(cut_slice[0], "M8", "气泵层首行必须先开气泵 M8");
+        assert!(
+            cut_slice[1].starts_with("G0 "),
+            "开气泵后紧跟该层第一次 G0 空走: {:?}",
+            cut_slice[1]
+        );
+        assert_eq!(
+            cut_slice.iter().filter(|l| l.as_str() == "M8").count(),
+            1,
+            "多遍切割层只在进入该层时开一次 M8"
+        );
+        assert_eq!(
+            cut_slice.iter().filter(|l| l.as_str() == "M9").count(),
+            1,
+            "多遍切割层只在全部遍数完成后关一次 M9"
+        );
+        assert_eq!(cut_slice[cut_slice.len() - 2], "S0");
+        assert_eq!(cut_slice[cut_slice.len() - 1], "M9");
+
+        // M7 机器（mist_pin）输出 M7 并在层尾与文件尾各写 M9
+        let (_, mut engrave_m7, mut cut_m7) = sample_layers();
+        engrave_m7.air = Some(AirAssistCommand::M7);
+        cut_m7.air = Some(AirAssistCommand::M7);
+        let (m7_gcode, m7_spans) = write_layered_job(&[engrave_m7, cut_m7], Some(1000)).unwrap();
+        let m7_lines: Vec<String> = m7_gcode
+            .lines()
+            .map(strip_comment)
+            .filter(|l| !l.is_empty())
+            .collect();
+        let coolant_seq: Vec<&str> = m7_lines
+            .iter()
+            .map(String::as_str)
+            .filter(|l| matches!(*l, "M7" | "M8" | "M9"))
+            .collect();
+        assert_eq!(
+            coolant_seq,
+            vec!["M9", "M7", "M9", "M7", "M9", "M9"],
+            "头 M9 -> 雕刻层 M7..M9 -> 切割层 M7..M9 -> 尾 M9: {coolant_seq:?}"
+        );
+        for span in m7_spans {
+            let s = &m7_lines[span.start_line..span.end_line];
+            assert_eq!(s.first().map(String::as_str), Some("M7"));
+            assert_eq!(s.last().map(String::as_str), Some("M9"));
         }
     }
 }

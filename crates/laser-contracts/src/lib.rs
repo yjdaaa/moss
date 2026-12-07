@@ -52,6 +52,77 @@ pub const MATERIAL_CUT_OPTION_KEYS: &[&str] = &[
     "overcut_mm",
 ];
 
+/// 气泵开启 G-code 指令（融合技术书 r95 ③）：以固件读回的冷却引脚为准，喷水引脚 `flood_pin` 走 `M8`，喷雾引脚 `mist_pin` 走 `M7`。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+pub enum AirAssistCommand {
+    M7,
+    M8,
+}
+
+impl AirAssistCommand {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::M7 => "M7",
+            Self::M8 => "M8",
+        }
+    }
+
+    pub fn from_code(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_uppercase().as_str() {
+            "M7" => Some(Self::M7),
+            "M8" => Some(Self::M8),
+            _ => None,
+        }
+    }
+}
+
+/// 机器气泵能力三态（融合技术书 r95 ③）：仅依据固件读回字段，读不到一律为 `Unknown`，不猜、不提供手动放行。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum AirAssistCapability {
+    /// 固件未报告冷却/气泵配置（如标准 GRBL 不支持 `$CD` 或尚未握手读取）
+    #[default]
+    Unknown,
+    /// 固件配置已读回且明确未接线气泵引脚（如 FluidNC `$CD` 中 `NO_PIN` 或未配 `coolant` 引脚）
+    Absent,
+    /// 固件配置明确声明了气泵控制引脚及对应指令
+    Present { command: AirAssistCommand },
+}
+
+impl AirAssistCapability {
+    pub fn is_present(self) -> bool {
+        matches!(self, Self::Present { .. })
+    }
+
+    pub fn command(self) -> Option<AirAssistCommand> {
+        match self {
+            Self::Present { command } => Some(command),
+            Self::Unknown | Self::Absent => None,
+        }
+    }
+
+    pub fn state_str(self) -> &'static str {
+        match self {
+            Self::Present { .. } => "present",
+            Self::Absent => "absent",
+            Self::Unknown => "unknown",
+        }
+    }
+
+    pub fn label_zh(self) -> &'static str {
+        match self {
+            Self::Present {
+                command: AirAssistCommand::M8,
+            } => "已配置（M8）",
+            Self::Present {
+                command: AirAssistCommand::M7,
+            } => "已配置（M7）",
+            Self::Absent => "无气泵引脚",
+            Self::Unknown => "未知",
+        }
+    }
+}
+
 /// 调用方上下文（技术书 §6.4）：由 HTTP 入口或进程内调用方**构造**，绝不从请求体读取。
 /// P1-00 只做传递，不参与任何判定；严格模式（P1-04）将据此决定 R3 动作是否放行。
 #[derive(Debug, Clone, PartialEq, Eq)]

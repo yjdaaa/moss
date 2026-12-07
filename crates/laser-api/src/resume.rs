@@ -17,58 +17,47 @@ pub(crate) fn parse_mpos_value(val: Option<&serde_json::Value>) -> Option<(f64, 
     (x.is_finite() && y.is_finite() && z.is_finite()).then_some((x, y, z))
 }
 
-fn strip_gcode_comments(line: &str) -> String {
-    let mut out = String::with_capacity(line.len());
-    let mut paren_depth: usize = 0;
-    for ch in line.chars() {
-        if ch == ';' && paren_depth == 0 {
-            break;
-        }
-        if ch == '(' {
-            paren_depth = paren_depth.saturating_add(1);
-            continue;
-        }
-        if ch == ')' {
-            paren_depth = paren_depth.saturating_sub(1);
-            continue;
-        }
-        if paren_depth == 0 {
-            out.push(ch);
-        }
-    }
-    out
-}
-
-fn parse_gcode_words(line: &str) -> Vec<(char, f64)> {
-    let cleaned = strip_gcode_comments(line);
+/// 与 GRBL / FluidNC 固件一致的行内注释剥离（首个 `)` 结束括号注释，括号外 `;` 结束整行）+ 压空白分词：
+/// 先丢弃所有 `<= 0x20` 的空白与控制字节（含空格与制表符 `\t`）并转大写，再按 `<字母><可选正负号><数值>` 切词，
+/// 确保 `M0 8`、`M\t8`、`M+ 8`、`m 8` 与标准 `M8` 得到完全一致的词序列（门禁扫描与续雕模态追踪共用）。
+pub(crate) fn parse_gcode_words(line: &str) -> Vec<(char, f64)> {
+    let cleaned = laser_device::strip_gcode_comments(line);
     let trimmed = cleaned.trim();
     if trimmed.is_empty() || trimmed.starts_with('$') {
         return Vec::new();
     }
-    let bytes = trimmed.as_bytes();
+    let mut compact = Vec::with_capacity(trimmed.len());
+    for &b in trimmed.as_bytes() {
+        if b > b' ' {
+            compact.push(b.to_ascii_uppercase());
+        }
+    }
     let mut i = 0;
     let mut words = Vec::new();
-    while i < bytes.len() {
-        let b = bytes[i];
-        if b.is_ascii_whitespace() {
-            i += 1;
-            continue;
-        }
+    while i < compact.len() {
+        let b = compact[i];
         if b.is_ascii_alphabetic() {
-            let letter = (b as char).to_ascii_uppercase();
+            let letter = b as char;
             i += 1;
-            while i < bytes.len() && bytes[i] == b' ' {
-                i += 1;
-            }
             let start = i;
-            if i < bytes.len() && (bytes[i] == b'+' || bytes[i] == b'-') {
+            if i < compact.len() && (compact[i] == b'+' || compact[i] == b'-') {
                 i += 1;
             }
-            while i < bytes.len() && (bytes[i].is_ascii_digit() || bytes[i] == b'.') {
-                i += 1;
+            let mut saw_digit = false;
+            let mut saw_dot = false;
+            while i < compact.len() {
+                if compact[i].is_ascii_digit() {
+                    saw_digit = true;
+                    i += 1;
+                } else if compact[i] == b'.' && !saw_dot {
+                    saw_dot = true;
+                    i += 1;
+                } else {
+                    break;
+                }
             }
-            if i > start
-                && let Ok(num_str) = std::str::from_utf8(&bytes[start..i])
+            if saw_digit
+                && let Ok(num_str) = std::str::from_utf8(&compact[start..i])
                 && let Ok(val) = num_str.parse::<f64>()
                 && val.is_finite()
             {
@@ -97,6 +86,8 @@ pub(crate) fn build_resume_plan(
     let mut spindle_mode: &'static str = "M5";
     let mut feed_rate: Option<f64> = None;
     let mut last_s: f64 = 0.0;
+    let mut saw_coolant_word = false;
+    let mut active_coolant: Option<&'static str> = None;
 
     let mut phys_x: f64 = 0.0;
     let mut phys_y: f64 = 0.0;
@@ -156,15 +147,37 @@ pub(crate) fn build_resume_plan(
                         }
                     }
                 }
-                'M' => match val.round() as i32 {
-                    3 => spindle_mode = "M3",
-                    4 => spindle_mode = "M4",
-                    5 => {
-                        spindle_mode = "M5";
-                        last_s = 0.0;
+                'M' => {
+                    let code = val.round() as i32;
+                    if (val - f64::from(code)).abs() < 1e-4 {
+                        match code {
+                            2 | 30 => {
+                                spindle_mode = "M5";
+                                last_s = 0.0;
+                                active_coolant = None;
+                            }
+                            3 => spindle_mode = "M3",
+                            4 => spindle_mode = "M4",
+                            5 => {
+                                spindle_mode = "M5";
+                                last_s = 0.0;
+                            }
+                            7 => {
+                                saw_coolant_word = true;
+                                active_coolant = Some("M7");
+                            }
+                            8 => {
+                                saw_coolant_word = true;
+                                active_coolant = Some("M8");
+                            }
+                            9 => {
+                                saw_coolant_word = true;
+                                active_coolant = None;
+                            }
+                            _ => {}
+                        }
                     }
-                    _ => {}
-                },
+                }
                 'F' if val > 0.0 => feed_rate = Some(val),
                 'S' if val >= 0.0 => last_s = val,
                 'X' => x_word = Some(val),
@@ -220,6 +233,9 @@ pub(crate) fn build_resume_plan(
     }
 
     let mut preamble = vec!["M5 S0".to_owned()];
+    if saw_coolant_word && active_coolant.is_none() {
+        preamble.push("M9".to_owned());
+    }
     if let Some(u) = units {
         preamble.push(u.to_owned());
     }
@@ -292,6 +308,10 @@ pub(crate) fn build_resume_plan(
         preamble.push("G1 S0".to_owned());
     }
 
+    if let Some(coolant) = active_coolant {
+        // 断点落在开启气泵的层内：回到断点并恢复进给后、恢复激光模式与出光前补发开气泵
+        preamble.push(coolant.to_owned());
+    }
     if spindle_mode != "M5" {
         preamble.push(format!("{spindle_mode} S0"));
     }

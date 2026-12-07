@@ -2850,6 +2850,7 @@ fn layers_reject_conflicts_and_bounds() {
             Some(temp.path()),
             &laser_contracts::builtin_material_library(),
             crate::engrave_route::EngraveRoute::Vector,
+            laser_contracts::AirAssistCapability::Unknown,
         )
         .unwrap_err()
         .starts_with("layers_conflict:")
@@ -3141,6 +3142,14 @@ fn layers_sha_matches_written_file_and_line_ranges_match_prepared_lines() {
     let layers = artifacts["layers"].as_array().unwrap();
     assert_eq!(layers.len(), 3);
 
+    assert!(
+        !prepared
+            .lines
+            .iter()
+            .any(|l| matches!(l.as_str(), "M7" | "M8" | "M9")),
+        "没有任何层启用气泵时整份文件不得输出 M7/M8/M9: {:?}",
+        prepared.lines
+    );
     let mut expected_start = 7usize; // G21, G90, G94, G17, G92 X0 Y0 Z0, M4 S0, G0 F3000
     for (layer, expected_s) in layers.iter().zip(["S250", "S400", "S800"]) {
         let start = layer["lines"][0].as_u64().unwrap() as usize;
@@ -3167,4 +3176,1719 @@ fn layers_sha_matches_written_file_and_line_ranges_match_prepared_lines() {
     laser_device::authorize_send(&preflight).unwrap();
     std::fs::write(&gcode_path, format!("{gcode_text}; tampered\n")).unwrap();
     assert!(laser_device::authorize_send(&preflight).is_err());
+}
+
+fn spawn_loopback_probe_server(cd_reply: &'static str) -> u16 {
+    use std::io::{BufRead, BufReader, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        if let Ok((stream, _)) = listener.accept() {
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut writer = stream;
+            let mut line = String::new();
+            while reader.read_line(&mut line).is_ok() && !line.is_empty() {
+                match line.trim() {
+                    "$$" => {
+                        let _ = write!(
+                            writer,
+                            "$10=3\r\n$130=200\r\n$131=200\r\n$30=1000\r\n$32=1\r\nok\r\n"
+                        );
+                    }
+                    "$CD" => {
+                        let _ = write!(writer, "{cd_reply}");
+                    }
+                    "$I" => {
+                        let _ = write!(writer, "[VER:4.1 FluidNC v4.1.1:]\r\nok\r\n");
+                    }
+                    _ => {
+                        let _ = write!(writer, "ok\r\n");
+                    }
+                }
+                line.clear();
+            }
+        }
+    });
+    port
+}
+
+fn build_fluidnc_fake_grbl_responses(cd_lines: &[&str], gcode_line_count: usize) -> Vec<String> {
+    let mut responses = vec![
+        "$10=3".to_owned(),
+        "$130=200".to_owned(),
+        "$131=200".to_owned(),
+        "$30=1000".to_owned(),
+        "$32=1".to_owned(),
+        "ok".to_owned(),
+    ];
+    responses.extend(cd_lines.iter().map(|s| (*s).to_owned()));
+    // Idle 预检 `?`
+    responses.push("<Idle|MPos:0,0,0|Bf:15,128>".to_owned());
+    // FluidNC 开启自动上报 `$RI=200`（若为 GRBL error:3 则无此条）
+    let is_fluidnc = !cd_lines
+        .first()
+        .is_some_and(|first| first.starts_with("error:"));
+    if is_fluidnc {
+        responses.push("ok".to_owned());
+    }
+    // 全部 G-code 行 + G4 P0 栅栏
+    responses.extend(std::iter::repeat_n("ok".to_owned(), gcode_line_count + 1));
+    // 等待 Idle `?`
+    responses.push("<Idle|MPos:0,0,0|Bf:15,128>".to_owned());
+    if is_fluidnc {
+        // 关闭自动上报 `$RI=0`
+        responses.push("ok".to_owned());
+    }
+    responses
+}
+
+#[test]
+fn connection_check_and_draw_layers_air_assist_tristate_admission_and_defaults() {
+    let temp = tempfile::tempdir().unwrap();
+    let service = ApiService::new(
+        test_loopback_settings(),
+        laser_contracts::builtin_material_library(),
+    )
+    .with_generated_root(temp.path().to_path_buf());
+    let png = draw_test_png();
+    let scene = serde_json::json!({"elements": [
+        {"id": "e1", "type": "rectangle", "x": 10, "y": 10, "width": 20, "height": 15, "strokeColor": "#1971c2", "backgroundColor": "transparent", "strokeWidth": 1},
+        {"id": "c1", "type": "rectangle", "x": 0, "y": 0, "width": 50, "height": 40, "strokeColor": "#e03131", "backgroundColor": "transparent", "strokeWidth": 1}
+    ]});
+
+    // 1. 标准 GRBL（$CD 返回 error:3 -> Unknown）：缺省 air 为 false 不报错；显式 air:true 拒绝并说明未读到配置
+    let grbl_port = spawn_loopback_probe_server("error:3\r\n");
+    let grbl_check = post_json(
+        &service,
+        "/api/connection/check",
+        &serde_json::json!({
+            "connection_mode": "network",
+            "network_host": "127.0.0.1",
+            "network_telnet_port": grbl_port,
+            "auto_fallback": false
+        }),
+    );
+    assert_eq!(grbl_check["result"]["connected"], true, "{grbl_check}");
+    assert_eq!(
+        grbl_check["result"]["capabilities"]["air_assist"],
+        serde_json::json!({"state": "unknown", "command": null})
+    );
+
+    let unknown_default = post_json(
+        &service,
+        "/api/draw/preview",
+        &serde_json::json!({
+            "image_data_url": png,
+            "scene_json": scene,
+            "material": "椴木",
+            "thickness_mm": 3.0,
+            "width_mm": 40.0,
+            "layers": {
+                "version": 1,
+                "items": [
+                    {"kind": "engrave", "element_ids": ["e1"], "vector_style": "outline"},
+                    {"kind": "cut", "element_ids": ["c1"]}
+                ]
+            }
+        }),
+    );
+    assert_eq!(unknown_default["success"], true, "{unknown_default}");
+    assert_eq!(
+        unknown_default["result"]["artifacts"]["air_assist"]["used"],
+        false
+    );
+    for layer in unknown_default["result"]["artifacts"]["layers"]
+        .as_array()
+        .unwrap()
+    {
+        assert_eq!(layer["air"], false);
+        assert!(layer["air_command"].is_null());
+    }
+
+    let unknown_explicit = post_json(
+        &service,
+        "/api/draw/preview",
+        &serde_json::json!({
+            "image_data_url": png,
+            "scene_json": scene,
+            "material": "椴木",
+            "thickness_mm": 3.0,
+            "width_mm": 40.0,
+            "layers": {
+                "version": 1,
+                "items": [
+                    {"kind": "cut", "element_ids": ["c1"], "air": true}
+                ]
+            }
+        }),
+    );
+    assert_eq!(unknown_explicit["success"], false, "{unknown_explicit}");
+    assert_eq!(
+        unknown_explicit["detail"]["error_code"],
+        "air_assist_unavailable"
+    );
+    assert!(
+        unknown_explicit["result"]
+            .as_str()
+            .unwrap()
+            .contains("尚未从固件读到气泵引脚配置"),
+        "{unknown_explicit}"
+    );
+
+    // 2. FluidNC NO_PIN（Absent）：缺省 air 为 false 不报错；显式 air:true 拒绝并说明明确无引脚；禁止手动放行参数
+    let absent_port = spawn_loopback_probe_server(
+        "coolant:\r\n  flood_pin: NO_PIN\r\n  mist_pin: NO_PIN\r\nok\r\n",
+    );
+    let absent_check = post_json(
+        &service,
+        "/api/connection/check",
+        &serde_json::json!({
+            "connection_mode": "network",
+            "network_host": "127.0.0.1",
+            "network_telnet_port": absent_port,
+            "auto_fallback": false
+        }),
+    );
+    assert_eq!(
+        absent_check["result"]["capabilities"]["air_assist"],
+        serde_json::json!({"state": "absent", "command": null})
+    );
+    assert_eq!(absent_check["result"]["features"]["has_air_assist"], false);
+
+    let absent_default = post_json(
+        &service,
+        "/api/draw/preview",
+        &serde_json::json!({
+            "image_data_url": png,
+            "scene_json": scene,
+            "material": "椴木",
+            "thickness_mm": 3.0,
+            "width_mm": 40.0,
+            "layers": {
+                "version": 1,
+                "items": [
+                    {"kind": "cut", "element_ids": ["c1"]}
+                ]
+            }
+        }),
+    );
+    assert_eq!(absent_default["success"], true, "{absent_default}");
+    assert_eq!(
+        absent_default["result"]["artifacts"]["layers"][0]["air"],
+        false
+    );
+
+    let absent_explicit = post_json(
+        &service,
+        "/api/draw/preview",
+        &serde_json::json!({
+            "image_data_url": png,
+            "scene_json": scene,
+            "material": "椴木",
+            "thickness_mm": 3.0,
+            "width_mm": 40.0,
+            "layers": {
+                "version": 1,
+                "items": [
+                    {"kind": "cut", "element_ids": ["c1"], "air": true}
+                ]
+            }
+        }),
+    );
+    assert_eq!(absent_explicit["success"], false, "{absent_explicit}");
+    assert_eq!(
+        absent_explicit["detail"]["error_code"],
+        "air_assist_unavailable"
+    );
+    assert!(
+        absent_explicit["result"]
+            .as_str()
+            .unwrap()
+            .contains("NO_PIN"),
+        "{absent_explicit}"
+    );
+
+    for manual_override in [
+        serde_json::json!({"air_assist_override": true, "layers": {"version": 1, "items": [{"kind": "cut", "element_ids": ["c1"]}]}}),
+        serde_json::json!({"layers": {"version": 1, "air_command": "M8", "items": [{"kind": "cut", "element_ids": ["c1"]}]}}),
+    ] {
+        let mut req = serde_json::json!({
+            "image_data_url": png,
+            "scene_json": scene,
+            "material": "椴木",
+            "thickness_mm": 3.0,
+            "width_mm": 40.0,
+        });
+        for (k, v) in manual_override.as_object().unwrap() {
+            req[k] = v.clone();
+        }
+        let res = post_json(&service, "/api/draw/preview", &req);
+        assert_eq!(res["success"], false, "{res}");
+        assert_eq!(res["detail"]["error_code"], "air_assist_unavailable");
+    }
+
+    // 3. FluidNC flood_pin（Present M8）：缺省时雕刻层关、切割层自动开 M8；每层也可显式改写
+    let m8_port = spawn_loopback_probe_server("coolant:\r\n  flood_pin: gpio.22\r\nok\r\n");
+    let m8_check = post_json(
+        &service,
+        "/api/connection/check",
+        &serde_json::json!({
+            "connection_mode": "network",
+            "network_host": "127.0.0.1",
+            "network_telnet_port": m8_port,
+            "auto_fallback": false
+        }),
+    );
+    assert_eq!(
+        m8_check["result"]["capabilities"]["air_assist"],
+        serde_json::json!({"state": "present", "command": "M8"})
+    );
+    assert_eq!(m8_check["result"]["features"]["has_air_assist"], true);
+
+    let m8_default = post_json(
+        &service,
+        "/api/draw/preview",
+        &serde_json::json!({
+            "image_data_url": png,
+            "scene_json": scene,
+            "material": "椴木",
+            "thickness_mm": 3.0,
+            "width_mm": 40.0,
+            "layers": {
+                "version": 1,
+                "items": [
+                    {"kind": "engrave", "element_ids": ["e1"], "vector_style": "outline"},
+                    {"kind": "cut", "element_ids": ["c1"]}
+                ]
+            }
+        }),
+    );
+    assert_eq!(m8_default["success"], true, "{m8_default}");
+    let m8_layers = m8_default["result"]["artifacts"]["layers"]
+        .as_array()
+        .unwrap();
+    assert_eq!(m8_layers[0]["air"], false);
+    assert!(m8_layers[0]["air_command"].is_null());
+    assert_eq!(m8_layers[1]["air"], true);
+    assert_eq!(m8_layers[1]["air_command"], "M8");
+    assert_eq!(
+        m8_default["result"]["artifacts"]["air_assist"]["used"],
+        true
+    );
+    assert_eq!(
+        m8_default["result"]["artifacts"]["air_assist"]["command"],
+        "M8"
+    );
+
+    // 4. FluidNC mist_pin（Present M7）：气泵机器使用 M7 开启并在层尾与文件尾写 M9
+    let m7_port = spawn_loopback_probe_server("coolant:\r\n  mist_pin: gpio.23\r\nok\r\n");
+    let m7_check = post_json(
+        &service,
+        "/api/connection/check",
+        &serde_json::json!({
+            "connection_mode": "network",
+            "network_host": "127.0.0.1",
+            "network_telnet_port": m7_port,
+            "auto_fallback": false
+        }),
+    );
+    assert_eq!(
+        m7_check["result"]["capabilities"]["air_assist"],
+        serde_json::json!({"state": "present", "command": "M7"})
+    );
+
+    let m7_preview = post_json(
+        &service,
+        "/api/draw/preview",
+        &serde_json::json!({
+            "image_data_url": png,
+            "scene_json": scene,
+            "material": "椴木",
+            "thickness_mm": 3.0,
+            "width_mm": 40.0,
+            "layers": {
+                "version": 1,
+                "items": [
+                    {"kind": "engrave", "element_ids": ["e1"], "vector_style": "outline", "air": true},
+                    {"kind": "cut", "element_ids": ["c1"], "air": true}
+                ]
+            }
+        }),
+    );
+    assert_eq!(m7_preview["success"], true, "{m7_preview}");
+    let m7_gcode = std::fs::read_to_string(
+        temp.path().join(
+            m7_preview["result"]["artifacts"]["gcode_file"]
+                .as_str()
+                .unwrap(),
+        ),
+    )
+    .unwrap();
+    let m7_prepared = laser_device::prepare_gcode_lines(&m7_gcode).unwrap();
+    let m7_coolant: Vec<&str> = m7_prepared
+        .lines
+        .iter()
+        .map(String::as_str)
+        .filter(|l| matches!(*l, "M7" | "M8" | "M9"))
+        .collect();
+    assert_eq!(m7_coolant, vec!["M9", "M7", "M9", "M7", "M9", "M9"]);
+}
+
+#[test]
+fn fake_grbl_e2e_layered_air_assist_order_dry_run_and_preflight_recheck() {
+    let temp = tempfile::tempdir().unwrap();
+    let active_fake: std::sync::Arc<std::sync::Mutex<Option<laser_device::FakeGrbl>>> =
+        std::sync::Arc::new(std::sync::Mutex::new(None));
+    let active_fake_for_factory = active_fake.clone();
+    let service = ApiService::new(
+        test_loopback_settings(),
+        laser_contracts::builtin_material_library(),
+    )
+    .with_runtime_path(temp.path().to_path_buf())
+    .with_generated_root(temp.path().to_path_buf())
+    .with_preview_roots(vec![temp.path().to_path_buf()])
+    .with_transport_factory(std::sync::Arc::new(move |_spec| {
+        let fake = active_fake_for_factory
+            .lock()
+            .unwrap()
+            .clone()
+            .expect("测试需预置 FakeGrbl");
+        Ok(Box::new(fake) as Box<dyn laser_device::DeviceTransport>)
+    }));
+
+    let spec = laser_device::ConnectionSpec::Tcp {
+        host: "127.0.0.1".into(),
+        port: 23,
+    };
+    service.set_laser_connected_target(crate::machine_profiles::connection_target_key(&spec));
+    service.remember_verified_connection_with_capabilities(
+        &spec,
+        Some(&serde_json::json!({"x_travel_mm": 200.0, "y_travel_mm": 200.0})),
+        Some(&serde_json::json!({"state": "present", "command": "M8"})),
+    );
+
+    let png = draw_test_png();
+    let scene = serde_json::json!({"elements": [
+        {"id": "e1", "type": "rectangle", "x": 10, "y": 10, "width": 20, "height": 15, "strokeColor": "#1971c2", "backgroundColor": "transparent", "strokeWidth": 1},
+        {"id": "c1", "type": "rectangle", "x": 0, "y": 0, "width": 50, "height": 40, "strokeColor": "#e03131", "backgroundColor": "transparent", "strokeWidth": 1}
+    ]});
+    let preview_req = serde_json::json!({
+        "image_data_url": png,
+        "scene_json": scene,
+        "material": "椴木",
+        "thickness_mm": 3.0,
+        "width_mm": 40.0,
+        "layers": {
+            "version": 1,
+            "items": [
+                {"kind": "engrave", "element_ids": ["e1"], "vector_style": "outline", "power_percent": 40, "feed_rate": 1500, "passes": 1},
+                {"kind": "cut", "element_ids": ["c1"], "power_percent": 80, "feed_rate": 400, "passes": 2}
+            ]
+        }
+    });
+
+    // 1. 完整 FakeGrbl E2E：预览 -> confirm_send -> completed，断言真实线上 M9/M8/S>0/M9/M5 S0/M9/M2 顺序
+    let preview = post_json(&service, "/api/draw/preview", &preview_req);
+    assert_eq!(preview["success"], true, "{preview}");
+    let wf_id = preview["result"]["workflow_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let gcode_text = std::fs::read_to_string(
+        temp.path().join(
+            preview["result"]["artifacts"]["gcode_file"]
+                .as_str()
+                .unwrap(),
+        ),
+    )
+    .unwrap();
+    let prepared_count = laser_device::prepare_gcode_lines(&gcode_text)
+        .unwrap()
+        .lines
+        .len();
+
+    let fake_e2e = laser_device::FakeGrbl::new(build_fluidnc_fake_grbl_responses(
+        &[
+            "axes:",
+            "  x:",
+            "    max_travel_mm: 200",
+            "  y:",
+            "    max_travel_mm: 200",
+            "coolant:",
+            "  flood_pin: gpio.22",
+            "ok",
+        ],
+        prepared_count,
+    ));
+    *active_fake.lock().unwrap() = Some(fake_e2e.clone());
+
+    let send_res = post_json(
+        &service,
+        "/api/workflow",
+        &serde_json::json!({
+            "action": "confirm_send",
+            "workflow_id": wf_id,
+            "confirmed": true,
+            "connection_mode": "network",
+            "network_host": "127.0.0.1"
+        }),
+    );
+    assert_eq!(send_res["success"], true, "{send_res}");
+    let completed = wait_for_status(&service, &wf_id, "completed");
+    assert_eq!(completed["result"]["status"], "completed", "{completed}");
+    assert_eq!(
+        completed["result"]["send_result"]["air_assist_used"], true,
+        "{completed}"
+    );
+
+    let wire = fake_e2e.lines();
+    assert_eq!(&wire[..3], &["$$", "$CD", "$RI=200"]);
+    let gcode_wire: Vec<&str> = wire
+        .iter()
+        .map(String::as_str)
+        .filter(|l| !l.starts_with('$') && *l != "G4 P0")
+        .collect();
+    assert_eq!(gcode_wire.len(), prepared_count);
+    let g92_idx = gcode_wire
+        .iter()
+        .position(|l| *l == "G92 X0 Y0 Z0")
+        .unwrap();
+    assert_eq!(gcode_wire[g92_idx + 1], "M9", "文件头 G92 后必须紧跟 M9");
+    let last_engrave_burn = gcode_wire.iter().rposition(|l| l.contains("S400")).unwrap();
+    let m8_indices: Vec<usize> = gcode_wire
+        .iter()
+        .enumerate()
+        .filter_map(|(i, l)| (*l == "M8").then_some(i))
+        .collect();
+    assert_eq!(
+        m8_indices.len(),
+        1,
+        "2 遍切割层只能开一次 M8: {gcode_wire:?}"
+    );
+    let m8_idx = m8_indices[0];
+    assert!(m8_idx > last_engrave_burn, "M8 必须在雕刻层结束之后才开启");
+    assert_eq!(
+        gcode_wire[m8_idx - 1],
+        "S0",
+        "开气泵 M8 前一行必须是上一层关光 S0"
+    );
+    assert!(
+        gcode_wire[m8_idx + 1].starts_with("G0 "),
+        "开气泵 M8 后必须紧跟切割层第一次 G0 空走: {}",
+        gcode_wire[m8_idx + 1]
+    );
+    let last_cut_burn = gcode_wire.iter().rposition(|l| l.contains("S800")).unwrap();
+    assert!(last_cut_burn > m8_idx);
+    assert_eq!(gcode_wire[last_cut_burn + 1], "S0");
+    assert_eq!(
+        gcode_wire[last_cut_burn + 2],
+        "M9",
+        "切割层全部遍数结束必须写 M9"
+    );
+    assert_eq!(
+        &gcode_wire[gcode_wire.len() - 3..],
+        &["M5 S0", "M9", "M2"],
+        "文件尾固定为 M5 S0 / M9 / M2"
+    );
+
+    // 1b. r96 ② FakeGrbl E2E：所有层均关闭气泵时，整份文件与实际下发线上均不出现任何 M7/M8/M9（结尾 M5 S0 / M2）
+    let no_air_req = serde_json::json!({
+        "image_data_url": png,
+        "scene_json": scene,
+        "material": "椴木",
+        "thickness_mm": 3.0,
+        "width_mm": 40.0,
+        "layers": {
+            "version": 1,
+            "items": [
+                {"kind": "engrave", "element_ids": ["e1"], "vector_style": "outline", "power_percent": 40, "feed_rate": 1500, "passes": 1, "air": false},
+                {"kind": "cut", "element_ids": ["c1"], "power_percent": 80, "feed_rate": 400, "passes": 1, "air": false}
+            ]
+        }
+    });
+    let preview_no_air = post_json(&service, "/api/draw/preview", &no_air_req);
+    assert_eq!(preview_no_air["success"], true, "{preview_no_air}");
+    let wf_no_air = preview_no_air["result"]["workflow_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let no_air_gcode = std::fs::read_to_string(
+        temp.path().join(
+            preview_no_air["result"]["artifacts"]["gcode_file"]
+                .as_str()
+                .unwrap(),
+        ),
+    )
+    .unwrap();
+    let no_air_count = laser_device::prepare_gcode_lines(&no_air_gcode)
+        .unwrap()
+        .lines
+        .len();
+    let fake_no_air = laser_device::FakeGrbl::new(build_fluidnc_fake_grbl_responses(
+        &[
+            "axes:",
+            "  x:",
+            "    max_travel_mm: 200",
+            "  y:",
+            "    max_travel_mm: 200",
+            "coolant:",
+            "  flood_pin: gpio.22",
+            "ok",
+        ],
+        no_air_count,
+    ));
+    *active_fake.lock().unwrap() = Some(fake_no_air.clone());
+    let send_no_air = post_json(
+        &service,
+        "/api/workflow",
+        &serde_json::json!({
+            "action": "confirm_send",
+            "workflow_id": wf_no_air,
+            "confirmed": true,
+            "connection_mode": "network",
+            "network_host": "127.0.0.1"
+        }),
+    );
+    assert_eq!(send_no_air["success"], true, "{send_no_air}");
+    let no_air_done = wait_for_status(&service, &wf_no_air, "completed");
+    assert_eq!(
+        no_air_done["result"]["status"], "completed",
+        "{no_air_done}"
+    );
+    assert!(no_air_done["result"]["send_result"]["air_assist_used"].is_null());
+    let raw_no_air = fake_no_air.lines();
+    let no_air_wire: Vec<&str> = raw_no_air
+        .iter()
+        .map(String::as_str)
+        .filter(|l| !l.starts_with('$') && *l != "G4 P0")
+        .collect();
+    assert!(
+        !no_air_wire.iter().any(|l| matches!(*l, "M7" | "M8" | "M9")),
+        "所有层关闭气泵时线上不得出现 M7/M8/M9: {no_air_wire:?}"
+    );
+    assert_eq!(
+        &no_air_wire[no_air_wire.len() - 2..],
+        &["M5 S0", "M2"],
+        "未启用气泵时结尾应为 M5 S0 / M2"
+    );
+
+    // 2. 空跑模式（r95 ④）：激光功率全部改写为 S0，但 M9 / M8 / M9 / M9 气泵开关原样保留
+    let dry_on = post_json(
+        &service,
+        "/api/settings",
+        &serde_json::json!({"laser_dry_run_enabled": true, "dry_run_max_feed_mm_min": 2000}),
+    );
+    assert_eq!(dry_on["success"], true, "{dry_on}");
+    let preview_dry = post_json(&service, "/api/draw/preview", &preview_req);
+    let wf_dry = preview_dry["result"]["workflow_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    // 空跑传输首条顺序指令会注入一条安全模态重置行，因此多准备 1 个 ok
+    let fake_dry = laser_device::FakeGrbl::new(build_fluidnc_fake_grbl_responses(
+        &["coolant:", "  flood_pin: gpio.22", "ok"],
+        prepared_count + 1,
+    ));
+    *active_fake.lock().unwrap() = Some(fake_dry.clone());
+    let dry_send = post_json(
+        &service,
+        "/api/workflow",
+        &serde_json::json!({
+            "action": "confirm_send",
+            "workflow_id": wf_dry,
+            "confirmed": true,
+            "connection_mode": "network",
+            "network_host": "127.0.0.1"
+        }),
+    );
+    assert_eq!(dry_send["success"], true, "{dry_send}");
+    let dry_done = wait_for_status(&service, &wf_dry, "completed");
+    assert_eq!(dry_done["result"]["status"], "completed", "{dry_done}");
+    let dry_wire = fake_dry.lines();
+    let dry_coolant: Vec<&str> = dry_wire
+        .iter()
+        .map(String::as_str)
+        .filter(|l| matches!(*l, "M7" | "M8" | "M9"))
+        .collect();
+    assert_eq!(
+        dry_coolant,
+        vec!["M9", "M8", "M9", "M9"],
+        "空跑下发必须保留完整气泵开关序列: {dry_wire:?}"
+    );
+    assert!(
+        dry_wire
+            .iter()
+            .filter(|l| !l.starts_with('$'))
+            .all(|l| !l.contains("S400") && !l.contains("S800")),
+        "空跑下发不得出现任何非零激光功率: {dry_wire:?}"
+    );
+    let _ = post_json(
+        &service,
+        "/api/settings",
+        &serde_json::json!({"laser_dry_run_enabled": false}),
+    );
+
+    // 3. 发送预检实时复核：预览时为 Present(M8)，发送当场固件变为 Absent(NO_PIN) / Unknown(error:3) / Present(M7) 一律在 $X 前拒发
+    let preview_recheck = post_json(&service, "/api/draw/preview", &preview_req);
+    let wf_recheck = preview_recheck["result"]["workflow_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    for changed_cd in [
+        vec!["coolant:", "  flood_pin: NO_PIN", "ok"],
+        vec!["error:3"],
+        vec!["coolant:", "  mist_pin: gpio.23", "ok"],
+    ] {
+        let mut responses = vec![
+            "$10=3".to_owned(),
+            "$130=200".to_owned(),
+            "$131=200".to_owned(),
+            "$30=1000".to_owned(),
+            "$32=1".to_owned(),
+            "ok".to_owned(),
+        ];
+        responses.extend(changed_cd.iter().map(|s| (*s).to_owned()));
+        let fake_changed = laser_device::FakeGrbl::new(responses);
+        *active_fake.lock().unwrap() = Some(fake_changed.clone());
+
+        let rejected = post_json(
+            &service,
+            "/api/workflow",
+            &serde_json::json!({
+                "action": "confirm_send",
+                "workflow_id": wf_recheck,
+                "confirmed": true,
+                "connection_mode": "network",
+                "network_host": "127.0.0.1"
+            }),
+        );
+        assert_eq!(rejected["success"], false, "{changed_cd:?} -> {rejected}");
+        assert_eq!(
+            rejected["detail"]["error_code"], "air_assist_unavailable",
+            "{rejected}"
+        );
+        assert!(
+            rejected["result"]
+                .as_str()
+                .unwrap()
+                .contains("请重新做一次连接检查，或把该层气泵关掉"),
+            "拒发文案须提示重做连接检查或关掉气泵: {rejected}"
+        );
+        assert_eq!(
+            fake_changed.lines(),
+            vec!["$$", "$CD"],
+            "能力不符必须在行程复核后、解锁/运动前立即拒发: {:?}",
+            fake_changed.lines()
+        );
+    }
+}
+
+#[test]
+fn layered_air_assist_resume_estop_disconnect_framing_and_approval_digest() {
+    let temp = tempfile::tempdir().unwrap();
+    let gen_dir = temp.path().join("generated");
+    std::fs::create_dir_all(&gen_dir).unwrap();
+
+    // 1. 断点续雕模态追踪（M8 / M7 开气泵层内回到断点恢复进给后、出光前补发；关气泵层确保 M9）
+    let layered_lines = vec![
+        "G21".to_owned(),
+        "G90".to_owned(),
+        "G94".to_owned(),
+        "G17".to_owned(),
+        "G92 X0 Y0 Z0".to_owned(),
+        "M9".to_owned(),
+        "M4 S0".to_owned(),
+        "G0 F3000".to_owned(),
+        // 层 1：雕刻（无气泵）
+        "G0 X5.000 Y5.000".to_owned(),
+        "G1 X15.000 Y5.000 F1500 S400".to_owned(),
+        "S0".to_owned(),
+        // 层 2：切割（M8 气泵）
+        "M8".to_owned(),
+        "G0 X2.000 Y2.000".to_owned(),
+        "G1 X20.000 Y2.000 F400 S800".to_owned(),
+        "G1 X20.000 Y20.000 S800".to_owned(),
+        "S0".to_owned(),
+        "M9".to_owned(),
+        "M5 S0".to_owned(),
+        "M9".to_owned(),
+        "M2".to_owned(),
+    ];
+
+    // 1a. 断点落在雕刻层（索引 10，气泵关）：开头确保发 M9，绝不发 M7/M8
+    let off_plan = crate::resume::build_resume_plan(
+        &layered_lines[..10],
+        Some((0.0, 0.0, 0.0)),
+        Some((15.0, 5.0, 0.0)),
+    );
+    assert_eq!(off_plan.preamble[0], "M5 S0");
+    assert_eq!(off_plan.preamble[1], "M9");
+    assert!(
+        !off_plan.preamble.iter().any(|l| l == "M8" || l == "M7"),
+        "{:?}",
+        off_plan.preamble
+    );
+
+    // 1b. 断点落在切割层（索引 14，M8 气泵开）：G0 回断点 -> G1 F400 S0 -> M8 -> M4 S0（出光前开气泵）
+    let on_plan = crate::resume::build_resume_plan(
+        &layered_lines[..14],
+        Some((0.0, 0.0, 0.0)),
+        Some((20.0, 2.0, 0.0)),
+    );
+    let g0_pos = on_plan
+        .preamble
+        .iter()
+        .position(|l| l == "G0 X20.000 Y2.000")
+        .unwrap();
+    let f_pos = on_plan
+        .preamble
+        .iter()
+        .position(|l| l == "G1 F400.000 S0")
+        .unwrap();
+    let m8_pos = on_plan.preamble.iter().position(|l| l == "M8").unwrap();
+    let m4_pos = on_plan.preamble.iter().position(|l| l == "M4 S0").unwrap();
+    assert!(
+        g0_pos < f_pos && f_pos < m8_pos && m8_pos < m4_pos,
+        "必须回到断点并恢复进给后、恢复出光模态前补发 M8: {:?}",
+        on_plan.preamble
+    );
+
+    // 1c. M7 机器续雕同样补发 M7；层尾 M9 之后断点回到关气泵态确保 M9
+    let mut m7_lines = layered_lines.clone();
+    m7_lines[11] = "M7".to_owned();
+    let m7_plan = crate::resume::build_resume_plan(
+        &m7_lines[..14],
+        Some((0.0, 0.0, 0.0)),
+        Some((20.0, 2.0, 0.0)),
+    );
+    assert!(m7_plan.preamble.contains(&"M7".to_owned()));
+    let after_m9_plan = crate::resume::build_resume_plan(
+        &layered_lines[..17],
+        Some((0.0, 0.0, 0.0)),
+        Some((20.0, 20.0, 0.0)),
+    );
+    assert_eq!(after_m9_plan.preamble[1], "M9");
+    assert!(!after_m9_plan.preamble.contains(&"M8".to_owned()));
+
+    // 1d. FakeGrbl E2E resume：落盘多图层刀路并从切割层断点 14 续雕完结
+    let gcode_body = layered_lines.join("\n") + "\n";
+    let gcode_path = gen_dir.join("air_resume.gcode");
+    std::fs::write(&gcode_path, &gcode_body).unwrap();
+    let gcode_sha = hex::encode(sha2::Sha256::digest(gcode_body.as_bytes()));
+
+    let active_fake: std::sync::Arc<std::sync::Mutex<Option<laser_device::FakeGrbl>>> =
+        std::sync::Arc::new(std::sync::Mutex::new(None));
+    let active_fake_factory = active_fake.clone();
+    let service = ApiService::new(
+        test_loopback_settings(),
+        laser_contracts::builtin_material_library(),
+    )
+    .with_generated_root(gen_dir.clone())
+    .with_preview_roots(vec![gen_dir.clone()])
+    .with_transport_factory(std::sync::Arc::new(move |_spec| {
+        let fake = active_fake_factory.lock().unwrap().clone().unwrap();
+        Ok(Box::new(fake) as Box<dyn laser_device::DeviceTransport>)
+    }));
+
+    service.workflows.lock().unwrap().insert(
+        "wf-air-resume".into(),
+        serde_json::json!({
+            "workflow_id": "wf-air-resume",
+            "status": "cancelled",
+            "material": "椴木",
+            "thickness_mm": 3.0,
+            "artifacts": {
+                "gcode_file": "air_resume.gcode",
+                "gcode_sha256": gcode_sha,
+                "air_assist": {"used": true, "command": "M8"}
+            },
+            "confirmation_snapshot": {
+                "gcode_file": "air_resume.gcode",
+                "gcode_sha256": gcode_sha
+            },
+            "send_result": {
+                "success": false,
+                "target": "127.0.0.1:23",
+                "origin_mpos": [0.0, 0.0, 0.0],
+                "lines_sent": 15,
+                "lines_completed": 14,
+                "resumable_from_line": 14,
+                "resume_boundary_source": "device_hold_ln",
+                "total_lines": layered_lines.len(),
+                "can_resume": true
+            }
+        }),
+    );
+
+    let remaining_count = layered_lines.len() - 14;
+    let mut resume_responses = vec![
+        "$10=3".to_owned(),
+        "$130=200".to_owned(),
+        "$131=200".to_owned(),
+        "$30=1000".to_owned(),
+        "$32=1".to_owned(),
+        "ok".to_owned(),
+        "coolant:".to_owned(),
+        "  flood_pin: gpio.22".to_owned(),
+        "ok".to_owned(),
+        // verify_job_ready_for_resume_cancellable: Alarm -> $X -> ok -> wait_until_idle(Idle) -> require_idle_typed(Idle)
+        "<Alarm|MPos:20,2,0|Bf:15,128>".to_owned(),
+        "ok".to_owned(),
+        "<Idle|MPos:20,2,0|Bf:15,128>".to_owned(),
+        "<Idle|MPos:20,2,0|Bf:15,128>".to_owned(),
+    ];
+    // preamble 逐行等待 ok，随后 JobWorker 开启 $RI=200 (ok) + remaining + G4 P0 + Idle + $RI=0 (ok)
+    resume_responses.extend(std::iter::repeat_n("ok".to_owned(), on_plan.preamble.len()));
+    resume_responses.push("ok".to_owned()); // $RI=200
+    resume_responses.extend(std::iter::repeat_n("ok".to_owned(), remaining_count + 1)); // remaining + G4 P0
+    resume_responses.push("<Idle|MPos:20,20,0|Bf:15,128>".to_owned());
+    resume_responses.push("ok".to_owned()); // $RI=0
+
+    let fake_resume = laser_device::FakeGrbl::new(resume_responses);
+    *active_fake.lock().unwrap() = Some(fake_resume.clone());
+    let resume_res = post_json(
+        &service,
+        "/api/workflow",
+        &serde_json::json!({
+            "action": "resume",
+            "workflow_id": "wf-air-resume",
+            "confirmed": true,
+            "connection_mode": "network",
+            "network_host": "127.0.0.1"
+        }),
+    );
+    assert_eq!(resume_res["success"], true, "{resume_res}");
+    let resumed_done = wait_for_status(&service, "wf-air-resume", "completed");
+    assert_eq!(
+        resumed_done["result"]["status"], "completed",
+        "{resumed_done}"
+    );
+    let resume_wire = fake_resume.lines();
+    let resume_m8 = resume_wire.iter().position(|l| l == "M8").unwrap();
+    let resume_first_burn = resume_wire.iter().position(|l| l.contains("S800")).unwrap();
+    assert!(
+        resume_m8 < resume_first_burn,
+        "续雕必须在首条出光行前补发 M8: {resume_wire:?}"
+    );
+
+    // 2. 断线与急停边界：中途 EOF 断线时软件无法关气泵，send_result 与 /api/jobs/stop-targets 给出手动关气泵提示；急停只写 0x18 不插 M9
+    service.workflows.lock().unwrap().insert(
+        "wf-air-disconnect".into(),
+        serde_json::json!({
+            "workflow_id": "wf-air-disconnect",
+            "status": "preview_ready",
+            "material": "椴木",
+            "thickness_mm": 3.0,
+            "artifacts": {
+                "gcode_file": "air_resume.gcode",
+                "gcode_sha256": gcode_sha,
+                "air_assist": {"used": true, "command": "M8"}
+            },
+            "confirmation_snapshot": {
+                "gcode_file": "air_resume.gcode",
+                "gcode_sha256": gcode_sha
+            }
+        }),
+    );
+    // 只给前 13 行 ok 后立即 EOF 断线（模拟气泵 M8 已开启后设备掉线）
+    let mut eof_responses = vec![
+        "$10=3".to_owned(),
+        "$130=200".to_owned(),
+        "$131=200".to_owned(),
+        "$30=1000".to_owned(),
+        "$32=1".to_owned(),
+        "ok".to_owned(),
+        "coolant:".to_owned(),
+        "  flood_pin: gpio.22".to_owned(),
+        "ok".to_owned(),
+        "<Idle|MPos:0,0,0|Bf:15,128>".to_owned(),
+        "ok".to_owned(), // $RI=200
+    ];
+    eof_responses.extend(std::iter::repeat_n("ok".to_owned(), 13));
+    let fake_eof = laser_device::FakeGrbl::new(eof_responses);
+    *active_fake.lock().unwrap() = Some(fake_eof.clone());
+    let eof_send = post_json(
+        &service,
+        "/api/workflow",
+        &serde_json::json!({
+            "action": "confirm_send",
+            "workflow_id": "wf-air-disconnect",
+            "confirmed": true,
+            "connection_mode": "network",
+            "network_host": "127.0.0.1"
+        }),
+    );
+    assert_eq!(eof_send["success"], true, "{eof_send}");
+    let eof_failed = wait_for_status(&service, "wf-air-disconnect", "failed");
+    assert_eq!(eof_failed["result"]["status"], "failed", "{eof_failed}");
+    assert_eq!(eof_failed["result"]["send_result"]["air_assist_used"], true);
+    assert_eq!(
+        eof_failed["result"]["send_result"]["air_assist_manual_off_required"],
+        true
+    );
+    assert!(
+        eof_failed["result"]["send_result"]["manual_air_off_hint"]
+            .as_str()
+            .unwrap()
+            .contains("请手动关闭气泵"),
+        "{eof_failed}"
+    );
+    assert!(
+        fake_eof.realtime().contains(&0x18),
+        "故障收尾兜底仍须发实时 0x18"
+    );
+
+    let stop_targets_resp = parse_json_response(
+        &service.handle_http(b"GET /api/jobs/stop-targets HTTP/1.1\r\nHost: localhost\r\n\r\n"),
+    );
+    let uncertain_entry = stop_targets_resp["result"]["jobs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|j| j["job_id"] == "wf-air-disconnect")
+        .expect("断线任务应留在待确认停止列表");
+    assert_eq!(uncertain_entry["state"], "unknown");
+    assert_eq!(uncertain_entry["air_assist_manual_off_required"], true);
+    assert!(
+        uncertain_entry["manual_air_off_hint"]
+            .as_str()
+            .unwrap()
+            .contains("请手动关闭气泵"),
+        "{uncertain_entry}"
+    );
+
+    // 2b. 气泵开启期间急停 / 取消：只走实时通道 0x18（或 ! -> ? -> 0x18），绝不在 0x18 前排队插顺序 M9
+    {
+        struct HoldAfterM8 {
+            written: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+            realtime: std::sync::Arc<std::sync::Mutex<Vec<u8>>>,
+            responses: std::sync::Mutex<std::collections::VecDeque<String>>,
+            saw_m8: std::sync::Arc<std::sync::atomic::AtomicBool>,
+        }
+        impl laser_device::DeviceTransport for HoldAfterM8 {
+            fn write_line(&self, line: &str) -> Result<(), String> {
+                self.written.lock().unwrap().push(line.to_owned());
+                let mut q = self.responses.lock().unwrap();
+                if line == "$$" {
+                    q.extend(
+                        ["$10=3", "$130=200", "$131=200", "$30=1000", "$32=1", "ok"]
+                            .map(str::to_owned),
+                    );
+                } else if line == "$CD" {
+                    q.extend(["coolant:", "  flood_pin: gpio.22", "ok"].map(str::to_owned));
+                } else if line.starts_with("$RI=") {
+                    q.push_back("ok".into());
+                } else if line == "M8" || line.ends_with(" M8") {
+                    self.saw_m8
+                        .store(true, std::sync::atomic::Ordering::Release);
+                    // 不回 ok，模拟控制器规划器满正在吹气切割，等待急停
+                } else if !self.saw_m8.load(std::sync::atomic::Ordering::Acquire) {
+                    q.push_back("ok".into());
+                }
+                Ok(())
+            }
+            fn write_realtime(&self, cmd: laser_device::RealtimeCommand) -> Result<(), String> {
+                self.realtime.lock().unwrap().push(cmd.byte());
+                if cmd == laser_device::RealtimeCommand::StatusQuery {
+                    let state = if self.saw_m8.load(std::sync::atomic::Ordering::Acquire) {
+                        "<Hold:0|MPos:2,2,0|Bf:15,32>"
+                    } else {
+                        "<Idle|MPos:0,0,0|Bf:15,32>"
+                    };
+                    self.responses.lock().unwrap().push_back(state.into());
+                }
+                Ok(())
+            }
+            fn read_line(&self) -> Result<Option<String>, String> {
+                if let Some(next) = self.responses.lock().unwrap().pop_front() {
+                    return Ok(Some(next));
+                }
+                std::thread::sleep(std::time::Duration::from_millis(5));
+                Err("timeout".into())
+            }
+        }
+
+        let estop_written = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let estop_rt = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let saw_m8 = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let estop_written_f = estop_written.clone();
+        let estop_rt_f = estop_rt.clone();
+        let saw_m8_f = saw_m8.clone();
+        let estop_service = ApiService::new(
+            test_loopback_settings(),
+            laser_contracts::builtin_material_library(),
+        )
+        .with_generated_root(gen_dir.clone())
+        .with_preview_roots(vec![gen_dir.clone()])
+        .with_transport_factory(std::sync::Arc::new(move |_spec| {
+            Ok(Box::new(HoldAfterM8 {
+                written: estop_written_f.clone(),
+                realtime: estop_rt_f.clone(),
+                responses: Default::default(),
+                saw_m8: saw_m8_f.clone(),
+            }) as Box<dyn laser_device::DeviceTransport>)
+        }));
+        estop_service.workflows.lock().unwrap().insert(
+            "wf-air-estop".into(),
+            serde_json::json!({
+                "workflow_id": "wf-air-estop",
+                "status": "preview_ready",
+                "material": "椴木",
+                "thickness_mm": 3.0,
+                "artifacts": {
+                    "gcode_file": "air_resume.gcode",
+                    "gcode_sha256": gcode_sha,
+                    "air_assist": {"used": true, "command": "M8"}
+                },
+                "confirmation_snapshot": {
+                    "gcode_file": "air_resume.gcode",
+                    "gcode_sha256": gcode_sha
+                }
+            }),
+        );
+        let started = post_json(
+            &estop_service,
+            "/api/workflow",
+            &serde_json::json!({
+                "action": "confirm_send",
+                "workflow_id": "wf-air-estop",
+                "confirmed": true,
+                "connection_mode": "network",
+                "network_host": "127.0.0.1"
+            }),
+        );
+        assert_eq!(started["success"], true, "{started}");
+        let wait_m8 = std::time::Instant::now();
+        while !saw_m8.load(std::sync::atomic::Ordering::Acquire) {
+            assert!(wait_m8.elapsed() < std::time::Duration::from_secs(3));
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let estop_resp = post_json(
+            &estop_service,
+            "/api/safe-action",
+            &serde_json::json!({
+                "action": "emergency_stop",
+                "job_id": "wf-air-estop",
+                "confirmed": true
+            }),
+        );
+        assert_eq!(estop_resp["success"], true, "{estop_resp}");
+        let cancelled = wait_for_status(&estop_service, "wf-air-estop", "cancelled");
+        assert_eq!(cancelled["result"]["status"], "cancelled", "{cancelled}");
+        assert!(estop_rt.lock().unwrap().contains(&0x18));
+        let sent_lines = estop_written.lock().unwrap().clone();
+        let m8_pos = sent_lines
+            .iter()
+            .position(|l| l == "M8" || l.ends_with(" M8"))
+            .unwrap();
+        assert!(
+            !sent_lines[m8_pos + 1..]
+                .iter()
+                .any(|l| l == "M9" || l.ends_with(" M9")),
+            "急停/取消期间绝不能在 0x18 前向顺序信道插 M9: {sent_lines:?}"
+        );
+        // 统一判定（r96 修复 5）：正常急停取消（未断线、非 result_unknown、0x18 未失败）时 send_result 与 stop-targets 均不得误报需手动关气泵
+        assert!(
+            cancelled["result"]["send_result"]["air_assist_manual_off_required"].is_null(),
+            "{cancelled}"
+        );
+        let estop_targets = parse_json_response(
+            &estop_service
+                .handle_http(b"GET /api/jobs/stop-targets HTTP/1.1\r\nHost: localhost\r\n\r\n"),
+        );
+        assert_eq!(
+            estop_targets["result"]["air_assist_manual_off_required"], false,
+            "{estop_targets}"
+        );
+        let estop_uncertain = estop_targets["result"]["jobs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|j| j["job_id"] == "wf-air-estop")
+            .unwrap();
+        assert_eq!(estop_uncertain["air_assist_used"], true);
+        assert!(
+            estop_uncertain["air_assist_manual_off_required"].is_null(),
+            "正常 0x18 取消的待确认项不得误报需手动关气泵: {estop_uncertain}"
+        );
+    }
+
+    // 3. 走边框与点射：请求带 air:true 或短作业入口含 M7/M8 一律返回 400 framing_air_forbidden，正常走边框不出 M7/M8
+    for (route, payload) in [
+        (
+            "/api/device/framing",
+            serde_json::json!({"min_x": 0, "min_y": 0, "max_x": 20, "max_y": 20, "air": true}),
+        ),
+        (
+            "/api/device/pointer-fire",
+            serde_json::json!({"confirmed": true, "power": 5, "duration_ms": 50, "air_assist": true}),
+        ),
+    ] {
+        let res = post_json(&service, route, &payload);
+        assert_eq!(res["success"], false, "{route} -> {res}");
+        assert_eq!(res["detail"]["error_code"], "framing_air_forbidden");
+    }
+    assert!(
+        ApiService::check_short_job_forbids_air_assist(
+            &["G21".into(), "M8".into(), "G0 X10 Y10".into()],
+            "走边框"
+        )
+        .is_err()
+    );
+    assert!(
+        ApiService::check_short_job_forbids_air_assist(
+            &["G21".into(), "M7".into(), "G0 X10 Y10".into()],
+            "点射"
+        )
+        .is_err()
+    );
+
+    // 不手动清空 uncertain_jobs：让后续正常走边框通过真实 clear_uncertain_for_launch 替换待确认项，
+    // 验证断线触发的“请手动关闭气泵”提醒不会因走边框/非气泵任务消失，直到操作者显式确认（r96 修复 5）。
+    let fake_framing = laser_device::FakeGrbl::new(build_fluidnc_fake_grbl_responses(
+        &["coolant:", "  flood_pin: gpio.22", "ok"],
+        20,
+    ));
+    *active_fake.lock().unwrap() = Some(fake_framing.clone());
+    let framing_ok = post_json(
+        &service,
+        "/api/device/framing",
+        &serde_json::json!({
+            "min_x": 0,
+            "min_y": 0,
+            "max_x": 20,
+            "max_y": 20,
+            "connection_mode": "network",
+            "network_host": "127.0.0.1"
+        }),
+    );
+    assert_eq!(framing_ok["success"], true, "{framing_ok}");
+    assert!(
+        !fake_framing
+            .lines()
+            .iter()
+            .any(|l| l.contains("M7") || l.contains("M8")),
+        "走边框线上绝不能输出 M7/M8: {:?}",
+        fake_framing.lines()
+    );
+    let after_framing_targets = parse_json_response(
+        &service.handle_http(b"GET /api/jobs/stop-targets HTTP/1.1\r\nHost: localhost\r\n\r\n"),
+    );
+    assert_eq!(
+        after_framing_targets["result"]["jobs"]
+            .as_array()
+            .unwrap()
+            .len(),
+        0,
+        "走边框正常完成后待确认停止任务已被替换清空"
+    );
+    assert_eq!(
+        after_framing_targets["result"]["air_assist_manual_off_required"], true,
+        "走边框替换 uncertain_jobs 后手动关气泵提示必须继续保留: {after_framing_targets}"
+    );
+    assert_eq!(
+        after_framing_targets["result"]["manual_air_off_alerts"][0]["job_id"],
+        "wf-air-disconnect"
+    );
+    let ack_air = post_json(
+        &service,
+        "/api/jobs/acknowledge-stop",
+        &serde_json::json!({"job_id": "wf-air-disconnect", "confirmed": true}),
+    );
+    assert_eq!(ack_air["success"], true, "{ack_air}");
+    assert_eq!(ack_air["result"]["acknowledged"], true);
+    assert_eq!(ack_air["result"]["air_off_acknowledged"], true);
+    let after_ack_targets = parse_json_response(
+        &service.handle_http(b"GET /api/jobs/stop-targets HTTP/1.1\r\nHost: localhost\r\n\r\n"),
+    );
+    assert_eq!(
+        after_ack_targets["result"]["air_assist_manual_off_required"],
+        false
+    );
+    assert!(
+        after_ack_targets["result"]["manual_air_off_alerts"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+
+    // 4. 审批摘要与审批签名覆盖气泵：篡改任意层的 air 或 air_command 后审批重算摘要不匹配（409 approval_mismatch）
+    let runtime_store: std::sync::Arc<dyn laser_runtime::RuntimeStore + Send + Sync> =
+        std::sync::Arc::new(laser_runtime::MemoryStore::new());
+    let approvals_db = std::sync::Arc::new(std::sync::Mutex::new(
+        laser_runtime::RuntimeDb::open_memory().unwrap(),
+    ));
+    let strict_service = ApiService::new(
+        test_loopback_settings(),
+        laser_contracts::builtin_material_library(),
+    )
+    .with_store(runtime_store.clone())
+    .with_strict_mode(true)
+    .with_runtime_db(approvals_db.clone())
+    .with_approval_service(std::sync::Arc::new(
+        crate::approval::ApprovalService::new(approvals_db).with_ttl_seconds(120),
+    ))
+    .with_generated_root(gen_dir.clone())
+    .with_preview_roots(vec![gen_dir]);
+    let desktop_token = strict_service.enable_desktop_session().unwrap();
+
+    let wf_record = serde_json::json!({
+        "workflow_id": "wf-air-approval",
+        "status": "preview_ready",
+        "material": "椴木",
+        "thickness_mm": 3.0,
+        "artifacts": {
+            "gcode_file": "air_resume.gcode",
+            "gcode_sha256": gcode_sha,
+            "air_assist": {"used": true, "command": "M8"},
+            "layers": [
+                {"kind": "engrave", "label": "矢量雕刻", "power": 400, "power_percent": 40, "feed_rate": 1500, "passes": 1, "air": false, "air_command": null},
+                {"kind": "cut", "label": "切割", "power": 800, "power_percent": 80, "feed_rate": 400, "passes": 2, "air": true, "air_command": "M8"}
+            ]
+        },
+        "confirmation_snapshot": {
+            "gcode_file": "air_resume.gcode",
+            "gcode_sha256": gcode_sha,
+            "material": "椴木",
+            "thickness_mm": 3.0,
+            "air_assist": {"used": true, "command": "M8"}
+        }
+    });
+    strict_service
+        .with_effective_store(|store| {
+            store.put(&laser_runtime::StoredRecord {
+                kind: laser_runtime::RecordKind::Workflow,
+                id: "wf-air-approval".into(),
+                status: Some("preview_ready".into()),
+                payload: wf_record.clone(),
+            })
+        })
+        .unwrap();
+
+    let req_map: serde_json::Map<String, serde_json::Value> =
+        serde_json::from_value(serde_json::json!({
+            "action": "confirm_send",
+            "workflow_id": "wf-air-approval",
+            "confirmed": true,
+            "connection_mode": "network",
+            "network_host": "127.0.0.1",
+            "network_telnet_port": 23
+        }))
+        .unwrap();
+    let conn = laser_contracts::ApprovalConnection::Network {
+        host: "127.0.0.1".into(),
+        port: 23,
+    };
+    let digest_before = crate::approval::approval_digest(
+        laser_contracts::ApprovalKind::WorkflowConfirmSend,
+        "wf-air-approval",
+        &crate::approval::record_digest_facts(&wf_record, &req_map),
+        &conn,
+    );
+    let mut wf_tampered = wf_record.clone();
+    wf_tampered["artifacts"]["layers"][1]["air"] = serde_json::json!(false);
+    wf_tampered["artifacts"]["layers"][1]["air_command"] = serde_json::Value::Null;
+    wf_tampered["artifacts"]["air_assist"] = serde_json::json!({"used": false, "command": null});
+    let digest_after_off = crate::approval::approval_digest(
+        laser_contracts::ApprovalKind::WorkflowConfirmSend,
+        "wf-air-approval",
+        &crate::approval::record_digest_facts(&wf_tampered, &req_map),
+        &conn,
+    );
+    let mut wf_tampered_cmd = wf_record.clone();
+    wf_tampered_cmd["artifacts"]["layers"][1]["air_command"] = serde_json::json!("M7");
+    wf_tampered_cmd["artifacts"]["air_assist"]["command"] = serde_json::json!("M7");
+    let digest_after_m7 = crate::approval::approval_digest(
+        laser_contracts::ApprovalKind::WorkflowConfirmSend,
+        "wf-air-approval",
+        &crate::approval::record_digest_facts(&wf_tampered_cmd, &req_map),
+        &conn,
+    );
+    assert_ne!(digest_before, digest_after_off, "关闭气泵必须改变审批签名");
+    assert_ne!(
+        digest_before, digest_after_m7,
+        "切换 M8/M7 必须改变审批签名"
+    );
+
+    let (st_202, approval_resp) = strict_service.dispatch_json(
+        "POST",
+        "/api/workflow",
+        &serde_json::Value::Object(req_map),
+        laser_contracts::CallerContext::McpBridge,
+    );
+    assert_eq!(st_202, 202, "{approval_resp}");
+    let summary = approval_resp["result"]["summary"].as_str().unwrap();
+    assert!(
+        summary.contains("矢量雕刻")
+            && summary.contains("气泵关")
+            && summary.contains("气泵开(M8)"),
+        "审批摘要须包含逐层气泵状态与指令: {summary}"
+    );
+    let approval_id = approval_resp["result"]["approval_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    // 审批创建后若记录气泵字段被篡改，桌面批准重算摘要必须以 409 approval_mismatch 拦截
+    strict_service
+        .with_effective_store(|store| {
+            store.put(&laser_runtime::StoredRecord {
+                kind: laser_runtime::RecordKind::Workflow,
+                id: "wf-air-approval".into(),
+                status: Some("preview_ready".into()),
+                payload: wf_tampered,
+            })
+        })
+        .unwrap();
+    let approve_body = serde_json::json!({"digest": digest_before}).to_string();
+    let approve_http = format!(
+        "POST /v1/approvals/{approval_id}/approve HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Moss-Desktop-Session: {desktop_token}\r\nContent-Length: {}\r\n\r\n{}",
+        approve_body.len(),
+        approve_body
+    );
+    let approve_res = parse_json_response(&strict_service.handle_http(approve_http.as_bytes()));
+    assert_eq!(approve_res["success"], false, "{approve_res}");
+    assert_eq!(
+        approve_res["detail"]["error_code"], "approval_mismatch",
+        "{approve_res}"
+    );
+}
+
+#[test]
+fn r96_uploaded_gcode_notice_draw_sd_reject_and_firmware_whitespace_tokenizer() {
+    use sha2::Digest;
+
+    // 1. 来源分类函数（r96 ①）：只看工作流来源元数据，不按刀路内容猜来源
+    assert_eq!(
+        crate::send::workflow_air_gate_policy(Some(&serde_json::json!({"source_type": "draw"}))),
+        crate::send::AirGatePolicy::EnforceFirmwareGate
+    );
+    assert_eq!(
+        crate::send::workflow_air_gate_policy(Some(&serde_json::json!({
+            "source_type": "gcode",
+            "registered_from": "wf-draw-1",
+            "registered_source_type": "draw"
+        }))),
+        crate::send::AirGatePolicy::EnforceFirmwareGate,
+        "画板两点对位派生记录仍按画板来源受固件气泵门禁约束"
+    );
+    assert_eq!(
+        crate::send::workflow_air_gate_policy(Some(&serde_json::json!({
+            "source_type": "gcode",
+            "draw_lab": {"job_summary": {}}
+        }))),
+        crate::send::AirGatePolicy::EnforceFirmwareGate
+    );
+    assert_eq!(
+        crate::send::workflow_air_gate_policy(Some(&serde_json::json!({"source_type": "gcode"}))),
+        crate::send::AirGatePolicy::AllowWithNotice,
+        "用户上传 G-code 工作流应放行并给出提示"
+    );
+    assert_eq!(
+        crate::send::workflow_air_gate_policy(Some(&serde_json::json!({
+            "source_type": "gcode",
+            "registered_from": "wf-gc-1",
+            "registered_source_type": "gcode"
+        }))),
+        crate::send::AirGatePolicy::AllowWithNotice
+    );
+    assert_eq!(
+        crate::send::workflow_air_gate_policy(None),
+        crate::send::AirGatePolicy::EnforceFirmwareGate
+    );
+
+    // 2. 与固件一致的去空白分词（r96 修复 1）：M0 8 / M\t8 / M+ 8 / m 8 全部识别为 M8，并参与短作业拦截与续雕模态追踪
+    for sneaky_m8 in ["M0 8", "M\t8", "M+ 8", "m 8"] {
+        assert_eq!(
+            crate::send::gcode_air_commands(&[sneaky_m8.to_owned()]),
+            (false, true),
+            "`{sneaky_m8}` 必须被识别为 M8"
+        );
+        assert!(
+            ApiService::check_short_job_forbids_air_assist(
+                &["G21".into(), sneaky_m8.into()],
+                "走边框"
+            )
+            .is_err(),
+            "短作业入口必须拦截 `{sneaky_m8}`"
+        );
+        let plan_on = crate::resume::build_resume_plan(
+            &[
+                "G21".into(),
+                "G90".into(),
+                "M4 S0".into(),
+                sneaky_m8.into(),
+                "G0 X5 Y5".into(),
+                "G1 X10 Y5 S500 F1000".into(),
+            ],
+            Some((0.0, 0.0, 0.0)),
+            Some((10.0, 5.0, 0.0)),
+        );
+        assert!(
+            plan_on.preamble.iter().any(|l| l == "M8"),
+            "续雕模态重建必须追踪 `{sneaky_m8}` -> {:?}",
+            plan_on.preamble
+        );
+        let plan_off = crate::resume::build_resume_plan(
+            &[
+                "G21".into(),
+                "G90".into(),
+                "M4 S0".into(),
+                sneaky_m8.into(),
+                "m 0 9".into(),
+                "G1 X10 Y5 S500 F1000".into(),
+            ],
+            Some((0.0, 0.0, 0.0)),
+            Some((10.0, 5.0, 0.0)),
+        );
+        assert!(
+            plan_off.preamble.iter().any(|l| l == "M9"),
+            "续雕模态重建必须追踪 `m 0 9` -> {:?}",
+            plan_off.preamble
+        );
+    }
+    assert_eq!(
+        crate::send::gcode_air_commands(&["m0\t7".to_owned()]),
+        (true, false)
+    );
+
+    let temp = tempfile::tempdir().unwrap();
+    let upload_dir = temp.path().join("uploads");
+    let gen_dir = temp.path().join("generated");
+    std::fs::create_dir_all(&upload_dir).unwrap();
+    std::fs::create_dir_all(&gen_dir).unwrap();
+
+    let active_fake: std::sync::Arc<std::sync::Mutex<Option<laser_device::FakeGrbl>>> =
+        std::sync::Arc::new(std::sync::Mutex::new(None));
+    let active_fake_factory = active_fake.clone();
+    let service = ApiService::new(
+        test_loopback_settings(),
+        laser_contracts::builtin_material_library(),
+    )
+    .with_upload_root(upload_dir.clone())
+    .with_generated_root(gen_dir.clone())
+    .with_preview_roots(vec![upload_dir.clone(), gen_dir.clone()])
+    .with_transport_factory(std::sync::Arc::new(move |_spec| {
+        let fake = active_fake_factory
+            .lock()
+            .unwrap()
+            .clone()
+            .expect("测试需预置 FakeGrbl");
+        Ok(Box::new(fake) as Box<dyn laser_device::DeviceTransport>)
+    }));
+
+    // 3. 用户上传 G-code（source_type="gcode"）含 M8：在 Unknown 固件下预览与发送均照旧放行，并带 air_assist_notice
+    let uploaded_gcode = "G21\nG90\nM4 S0\nM8\nG0 X0 Y0\nG1 X12 Y0 S400 F1200\nS0\nM9\nM5\nM2\n";
+    std::fs::write(upload_dir.join("user_cut.gcode"), uploaded_gcode).unwrap();
+    let gc_preview = post_json(
+        &service,
+        "/api/workflow",
+        &serde_json::json!({
+            "action": "preview",
+            "source_type": "gcode",
+            "gcode_file": "user_cut.gcode",
+            "material": "椴木",
+            "thickness_mm": 3.0
+        }),
+    );
+    assert_eq!(gc_preview["success"], true, "{gc_preview}");
+    let expected_notice = "文件含气泵指令 M8，固件未报告气泵";
+    assert_eq!(
+        gc_preview["result"]["air_assist_notice"], expected_notice,
+        "{gc_preview}"
+    );
+    assert_eq!(
+        gc_preview["result"]["artifacts"]["air_assist_notice"],
+        expected_notice
+    );
+    assert_eq!(
+        gc_preview["result"]["confirmation_snapshot"]["air_assist_notice"],
+        expected_notice
+    );
+    let gc_wf_id = gc_preview["result"]["workflow_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    // Unknown 固件（GRBL：$CD 返回 error:3）下发送该上传 G-code：放行完结，并在 send_result 带提示
+    let gc_line_count = laser_device::prepare_gcode_lines(uploaded_gcode)
+        .unwrap()
+        .lines
+        .len();
+    let fake_grbl_upload = laser_device::FakeGrbl::new(build_fluidnc_fake_grbl_responses(
+        &["error:3"],
+        gc_line_count,
+    ));
+    *active_fake.lock().unwrap() = Some(fake_grbl_upload.clone());
+
+    let gc_send = post_json(
+        &service,
+        "/api/workflow",
+        &serde_json::json!({
+            "action": "confirm_send",
+            "workflow_id": gc_wf_id,
+            "confirmed": true,
+            "connection_mode": "network",
+            "network_host": "127.0.0.1"
+        }),
+    );
+    assert_eq!(
+        gc_send["success"], true,
+        "上传 G-code 在 Unknown 固件下必须放行: {gc_send}"
+    );
+    assert_eq!(
+        gc_send["result"]["send_result"]["air_assist_notice"],
+        expected_notice
+    );
+    let gc_done = wait_for_status(&service, &gc_wf_id, "completed");
+    assert_eq!(gc_done["result"]["status"], "completed", "{gc_done}");
+    assert_eq!(
+        gc_done["result"]["send_result"]["air_assist_notice"],
+        expected_notice
+    );
+    assert!(
+        fake_grbl_upload.lines().iter().any(|l| l == "M8"),
+        "上传 G-code 的 M8 应照常下发: {:?}",
+        fake_grbl_upload.lines()
+    );
+
+    // 严格模式审批卡摘要也应包含上传 G-code 的气泵提示
+    let strict_store: std::sync::Arc<dyn laser_runtime::RuntimeStore + Send + Sync> =
+        std::sync::Arc::new(laser_runtime::MemoryStore::new());
+    let strict_db = std::sync::Arc::new(std::sync::Mutex::new(
+        laser_runtime::RuntimeDb::open_memory().unwrap(),
+    ));
+    let strict_svc = ApiService::new(
+        test_loopback_settings(),
+        laser_contracts::builtin_material_library(),
+    )
+    .with_store(strict_store)
+    .with_strict_mode(true)
+    .with_runtime_db(strict_db.clone())
+    .with_approval_service(std::sync::Arc::new(
+        crate::approval::ApprovalService::new(strict_db).with_ttl_seconds(120),
+    ))
+    .with_upload_root(upload_dir.clone())
+    .with_generated_root(gen_dir.clone())
+    .with_preview_roots(vec![upload_dir.clone(), gen_dir.clone()]);
+    let (_, strict_gc_prev) = strict_svc.dispatch_json(
+        "POST",
+        "/api/workflow",
+        &serde_json::json!({
+            "action": "preview",
+            "source_type": "gcode",
+            "gcode_file": "user_cut.gcode",
+            "material": "椴木",
+            "thickness_mm": 3.0
+        }),
+        laser_contracts::CallerContext::McpBridge,
+    );
+    let strict_gc_id = strict_gc_prev["result"]["workflow_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let (st_gc_202, strict_gc_app) = strict_svc.dispatch_json(
+        "POST",
+        "/api/workflow",
+        &serde_json::json!({
+            "action": "confirm_send",
+            "workflow_id": strict_gc_id,
+            "confirmed": true,
+            "connection_mode": "network",
+            "network_host": "127.0.0.1"
+        }),
+        laser_contracts::CallerContext::McpBridge,
+    );
+    assert_eq!(st_gc_202, 202, "{strict_gc_app}");
+    assert!(
+        strict_gc_app["result"]["summary"]
+            .as_str()
+            .unwrap()
+            .contains(expected_notice),
+        "严格模式审批摘要须包含上传 G-code 气泵提示: {strict_gc_app}"
+    );
+
+    // 4. 画板来源（source_type="draw"）：SD 离线含 M8（以及变形写法 `M0 8`）在 Unknown / Absent 下必须在上传与 $X 前拒发，
+    //    且伪造 `_air_gate_policy: "allow_with_notice"` 无效，首行未写出前不得置位手动关气泵警告
+    for (wf_id, gcode_body, cd_lines) in [
+        (
+            "wf-draw-sd-m8",
+            "G21\nG90\nM4 S0\nM8\nG0 X0 Y0\nG1 X10 Y0 S500 F1000\nS0\nM9\nM5 S0\nM2\n",
+            vec!["axes:", "  x:", "    max_travel_mm: 200", "ok"], // 无 coolant 段 -> Unknown
+        ),
+        (
+            "wf-draw-sneaky-m08",
+            "G21\nG90\nM4 S0\nM0 8\nG0 X0 Y0\nG1 X10 Y0 S500 F1000\nS0\nM5 S0\nM2\n",
+            vec!["coolant:", "  flood_pin: NO_PIN", "ok"], // Absent
+        ),
+    ] {
+        let fname = format!("{wf_id}.gcode");
+        std::fs::write(gen_dir.join(&fname), gcode_body).unwrap();
+        let sha = hex::encode(sha2::Sha256::digest(gcode_body.as_bytes()));
+        service.workflows.lock().unwrap().insert(
+            wf_id.into(),
+            serde_json::json!({
+                "workflow_id": wf_id,
+                "status": "preview_ready",
+                "source_type": "draw",
+                "material": "椴木",
+                "thickness_mm": 3.0,
+                "artifacts": {
+                    "gcode_file": fname,
+                    "gcode_sha256": sha,
+                },
+                "confirmation_snapshot": {
+                    "gcode_file": fname,
+                    "gcode_sha256": sha,
+                }
+            }),
+        );
+        let mut responses = vec![
+            "$10=3".to_owned(),
+            "$130=200".to_owned(),
+            "$131=200".to_owned(),
+            "$30=1000".to_owned(),
+            "$32=1".to_owned(),
+            "ok".to_owned(),
+        ];
+        responses.extend(cd_lines.into_iter().map(str::to_owned));
+        let fake_sd = laser_device::FakeGrbl::new(responses);
+        *active_fake.lock().unwrap() = Some(fake_sd.clone());
+
+        let rejected = post_json(
+            &service,
+            "/api/workflow",
+            &serde_json::json!({
+                "action": "confirm_send",
+                "workflow_id": wf_id,
+                "confirmed": true,
+                "offline_sd": true,
+                "_air_gate_policy": "allow_with_notice",
+                "connection_mode": "network",
+                "network_host": "127.0.0.1"
+            }),
+        );
+        assert_eq!(rejected["success"], false, "{wf_id} -> {rejected}");
+        assert_eq!(
+            rejected["detail"]["error_code"], "air_assist_unavailable",
+            "{wf_id} -> {rejected}"
+        );
+        assert!(
+            rejected["result"]
+                .as_str()
+                .unwrap()
+                .contains("请重新做一次连接检查，或把该层气泵关掉"),
+            "{wf_id} -> {rejected}"
+        );
+        assert_eq!(
+            fake_sd.lines(),
+            vec!["$$", "$CD"],
+            "画板来源 SD 离线含气泵指令被拒时不得执行 $X 解锁或 $SD/Run: {:?}",
+            fake_sd.lines()
+        );
+        assert!(
+            service.manual_air_off_alerts.lock().unwrap().is_empty(),
+            "首行刀路未写出时不得产生手动关气泵提醒"
+        );
+    }
 }

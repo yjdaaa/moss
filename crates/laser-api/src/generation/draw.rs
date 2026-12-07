@@ -8,9 +8,15 @@ pub(crate) fn generate_draw_artifacts(
     library: &laser_contracts::MaterialLibrary,
     // 全局雕刻路线（r45）：请求没写 `mode` 时，矢量 → vector，转图片 → raster
     default_route: crate::engrave_route::EngraveRoute,
+    known_air: laser_contracts::AirAssistCapability,
 ) -> Result<serde_json::Map<String, serde_json::Value>, String> {
     if object.get("layers").is_some_and(|v| !v.is_null()) {
-        return super::draw_layers::generate_draw_layers_artifacts(object, generated_root, library);
+        return super::draw_layers::generate_draw_layers_artifacts(
+            object,
+            generated_root,
+            library,
+            known_air,
+        );
     }
     // 2026-11-16：工时按机器加速度估算（请求 `machine_motion`，缺省按默认值）
     let motion = parse_machine_motion(object)?;

@@ -96,6 +96,8 @@ pub struct ApiService {
     active_jobs: ActiveJobs,
     /// 已结束但物理停机未获确认的任务：保留原设备实时通道供 0x18 重试，绝不猜测其他目标。
     uncertain_jobs: UncertainJobs,
+    /// 跨后续走边框 / 非气泵作业持续保留的“请手动关闭气泵”提醒表，直至操作者显式确认。
+    manual_air_off_alerts: ManualAirOffAlerts,
     launching_workflows: LaunchReservations,
     target_open_locks: TargetOpenLocks,
     short_io_targets: ShortIoTargets,

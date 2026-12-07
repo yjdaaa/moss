@@ -47,6 +47,11 @@ impl ActiveJob {
             map.insert("start_from_line".into(), serde_json::json!(start_from_line));
             map.insert("resumed".into(), serde_json::json!(true));
         }
+        if self.progress.uses_air_assist.load(Ordering::Acquire)
+            && let Some(map) = val.as_object_mut()
+        {
+            map.insert("air_assist_used".into(), serde_json::json!(true));
+        }
         val
     }
 }
@@ -223,6 +228,33 @@ impl<T> JobRegistry<T> {
 
 pub type ActiveJobs = std::sync::Arc<JobRegistry<ActiveJob>>;
 
+#[derive(Debug, Clone)]
+pub struct ManualAirOffAlert {
+    pub job_id: String,
+    pub target: String,
+    pub hint: String,
+    pub created_at: u64,
+}
+
+/// 跨后续走边框 / 非气泵任务保留的“请手动关闭气泵”提醒（按 `target` 键控，直到操作者显式确认清除）。
+pub type ManualAirOffAlerts =
+    std::sync::Arc<std::sync::Mutex<std::collections::BTreeMap<String, ManualAirOffAlert>>>;
+
+pub(crate) const MANUAL_AIR_OFF_HINT: &str =
+    "设备连接已断开或停机未确认，软件无法关闭气泵，请手动关闭气泵";
+
+/// r96 修复 5：`send.rs` 终态结算与 `/api/jobs/stop-targets` 共用的手动关气泵统一判定——
+/// 仅当首行刀路真正写出后（`uses_air_assist == true`）、未正常完成且发生断线 / `result_unknown` / 兜底急停失败时才提示。
+pub(crate) fn needs_manual_air_off_warning(
+    uses_air_assist: bool,
+    completed: bool,
+    connection_lost: bool,
+    result_unknown: bool,
+    fallback_estop_failed: bool,
+) -> bool {
+    uses_air_assist && !completed && (connection_lost || result_unknown || fallback_estop_failed)
+}
+
 /// 已退出活动发送但尚未确认物理停稳的任务记录：允许为重连/探测先行释放底层串口句柄，
 /// 同时持续保留 `job_id`、`target` 与 `spec`，直到新作业通过 Idle 预检启动或操作者显式确认停稳。
 pub struct UncertainJob {
@@ -232,6 +264,10 @@ pub struct UncertainJob {
     pub spec: Option<laser_device::ConnectionSpec>,
     pub cancel: laser_device::CancellationToken,
     pub transport: std::sync::Mutex<Option<std::sync::Arc<dyn laser_device::DeviceTransport>>>,
+    pub uses_air_assist: bool,
+    pub connection_lost: bool,
+    pub result_unknown: bool,
+    pub fallback_estop_failed: bool,
 }
 
 /// 优先通过无锁/独立裸句柄发送 0x18（不被 `realtime_writer` 上的 `?` 心跳阻塞），
@@ -257,6 +293,16 @@ impl UncertainJob {
         job: &ActiveJob,
         spec: Option<laser_device::ConnectionSpec>,
     ) -> std::sync::Arc<Self> {
+        Self::from_active_with_outcome(job, spec, false, false)
+    }
+
+    pub fn from_active_with_outcome(
+        job: &ActiveJob,
+        spec: Option<laser_device::ConnectionSpec>,
+        result_unknown: bool,
+        fallback_estop_failed: bool,
+    ) -> std::sync::Arc<Self> {
+        use std::sync::atomic::Ordering;
         std::sync::Arc::new(Self {
             workflow_id: job.workflow_id.clone(),
             mode: job.mode,
@@ -264,7 +310,21 @@ impl UncertainJob {
             spec,
             cancel: job.cancel.clone(),
             transport: std::sync::Mutex::new(Some(job.transport.clone())),
+            uses_air_assist: job.progress.uses_air_assist.load(Ordering::Acquire),
+            connection_lost: job.progress.connection_lost.load(Ordering::Acquire),
+            result_unknown,
+            fallback_estop_failed,
         })
+    }
+
+    pub fn manual_air_off_required(&self) -> bool {
+        needs_manual_air_off_warning(
+            self.uses_air_assist,
+            false,
+            self.connection_lost,
+            self.result_unknown,
+            self.fallback_estop_failed,
+        )
     }
 
     pub fn release_handle(&self) -> Option<std::sync::Arc<dyn laser_device::DeviceTransport>> {

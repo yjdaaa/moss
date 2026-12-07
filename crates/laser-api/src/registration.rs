@@ -385,12 +385,22 @@ impl ApiService {
                 );
             }
         };
+        let origin_source_type = source
+            .get("registered_source_type")
+            .and_then(|v| v.as_str())
+            .or_else(|| source.get("source_type").and_then(|v| v.as_str()))
+            .unwrap_or("gcode")
+            .to_owned();
+        let uploaded_gcode_known_air = (crate::send::workflow_air_gate_policy(Some(&source))
+            == crate::send::AirGatePolicy::AllowWithNotice)
+            .then(|| self.remembered_air_assist(object));
         let mut artifacts = match generate_image_or_gcode_artifacts(
             &generate,
             self.upload_root.as_deref(),
             self.generated_root.as_deref(),
             &self.send_gcode_roots(),
             &library,
+            uploaded_gcode_known_air,
         ) {
             Ok(Some(artifacts)) => artifacts,
             Ok(None) => return http_json(500, failure("对位预览生成失败", None)),
@@ -495,10 +505,16 @@ impl ApiService {
                 }
                 registered_draw_view(&source, source_id, &artifacts, frame, &new_sha)
             });
+        let air_notice = artifacts
+            .get("air_assist_notice")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
         let mut record = serde_json::json!({
             "workflow_id": workflow_id,
             "status": "preview_ready",
             "source_type": "gcode",
+            "registered_source_type": origin_source_type,
             "input": {
                 "source_type": "gcode",
                 "gcode_file": gcode_name,
@@ -521,6 +537,10 @@ impl ApiService {
             "created_at": unix_seconds(),
             "updated_at": unix_seconds(),
         });
+        if let Some(notice) = air_notice {
+            record["air_assist_notice"] = serde_json::json!(notice);
+            record["confirmation_snapshot"]["air_assist_notice"] = serde_json::json!(notice);
+        }
         if let Some(view) = draw_lab {
             record["draw_lab"] = view;
         }

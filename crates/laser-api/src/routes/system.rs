@@ -244,13 +244,42 @@ impl ApiService {
         let Ok(uncertain) = self.uncertain_jobs.lock() else {
             return http_json(500, failure("待确认停止任务表不可用", None));
         };
+        let Ok(air_alerts) = self.manual_air_off_alerts.lock() else {
+            return http_json(500, failure("手动关气泵提醒表不可用", None));
+        };
         let mut targets = std::collections::BTreeMap::<String, serde_json::Value>::new();
         for (id, job) in uncertain.iter() {
-            targets.insert(
-                id.clone(),
-                serde_json::json!({"job_id": id, "target": job.target, "state": "unknown"}),
-            );
+            let mut entry =
+                serde_json::json!({"job_id": id, "target": job.target, "state": "unknown"});
+            if let Some(map) = entry.as_object_mut() {
+                if job.uses_air_assist {
+                    map.insert("air_assist_used".into(), serde_json::json!(true));
+                }
+                if job.manual_air_off_required() {
+                    map.insert(
+                        "air_assist_manual_off_required".into(),
+                        serde_json::json!(true),
+                    );
+                    map.insert(
+                        "manual_air_off_hint".into(),
+                        serde_json::json!(crate::jobs::MANUAL_AIR_OFF_HINT),
+                    );
+                }
+            }
+            targets.insert(id.clone(), entry);
         }
+        let manual_air_off_alerts: Vec<serde_json::Value> = air_alerts
+            .values()
+            .map(|alert| {
+                serde_json::json!({
+                    "job_id": alert.job_id,
+                    "target": alert.target,
+                    "manual_air_off_hint": alert.hint,
+                    "created_at": alert.created_at,
+                })
+            })
+            .collect();
+        drop(air_alerts);
         for (id, job) in running.iter() {
             // 进度浮层（2026-11-02）：顶栏急停只用 job_id / state，这里额外带上只读进度字段
             // （workflow_id、phase、lines_sent、total_lines、elapsed_ms、mode），供全局浮层显示；
@@ -267,6 +296,8 @@ impl ApiService {
             200,
             success(serde_json::json!({
                 "jobs": targets.into_values().collect::<Vec<_>>(),
+                "air_assist_manual_off_required": !manual_air_off_alerts.is_empty(),
+                "manual_air_off_alerts": manual_air_off_alerts,
                 "can_acknowledge_stop": self.can_acknowledge_stop(ctx),
             })),
         )
@@ -311,9 +342,28 @@ impl ApiService {
             };
             uncertain.remove(id)
         };
+        let air_off_acknowledged = {
+            let Ok(mut air_alerts) = self.manual_air_off_alerts.lock() else {
+                return http_json(500, failure("手动关气泵提醒表不可用", None));
+            };
+            let before = air_alerts.len();
+            air_alerts.retain(|target, alert| {
+                alert.job_id != id
+                    && !dropped_job
+                        .as_ref()
+                        .is_some_and(|job| &job.target == target)
+            });
+            air_alerts.len() != before
+        };
         let removed = dropped_job.is_some();
         drop(dropped_job);
-        http_json(200, success(serde_json::json!({ "acknowledged": removed })))
+        http_json(
+            200,
+            success(serde_json::json!({
+                "acknowledged": removed || air_off_acknowledged,
+                "air_off_acknowledged": air_off_acknowledged,
+            })),
+        )
     }
 
     fn handle_system_info(&self, ctx: &laser_contracts::CallerContext) -> Vec<u8> {

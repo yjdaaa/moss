@@ -117,6 +117,14 @@ impl<T: DeviceTransport> DeviceConnection<T> {
         self.state
     }
 
+    /// 当前会话实测的气泵能力（r95 ③）：仅在 `$CD` 成功读回时取 FluidNC 配置三态；
+    /// 标准 GRBL（`$CD` 返回 `error:3`，`features = None`）或尚未读取时一律为 `Unknown`，不猜。
+    pub fn air_assist_capability(&self) -> crate::AirAssistCapability {
+        self.features
+            .as_ref()
+            .map_or(crate::AirAssistCapability::Unknown, |f| f.air_assist)
+    }
+
     /// 记录固件说明行；返回是否为说明行。
     fn note_line(&mut self, line: &str) -> bool {
         if let Some(text) = extract_device_explanation(line) {
@@ -214,6 +222,7 @@ impl<T: DeviceTransport> DeviceConnection<T> {
         self.state = DeviceState::Disconnected;
         self.max_spindle_speed = None;
         self.report_status_mask = None;
+        self.features = None;
         self.rx_capacity_observed = None;
         self.travel_limits = MachineLimits::default();
         self.last_mpos = None;
@@ -354,7 +363,10 @@ impl<T: DeviceTransport> DeviceConnection<T> {
                 self.features = Some(features);
                 Ok(true)
             }
-            None => Ok(false),
+            None => {
+                self.features = None;
+                Ok(false)
+            }
         }
     }
 
@@ -1218,6 +1230,9 @@ impl<T: DeviceTransport> DeviceConnection<T> {
             return Ok(false);
         }
         self.send_line(&format!("$SD/Run={remote_path}"))?;
+        if let Some(p) = progress {
+            p.note_first_job_line_written();
+        }
         self.last_response_at = Instant::now();
         self.wait_sd_job_or_cancel(timeout, progress, cancel, true)
     }
@@ -1431,6 +1446,8 @@ impl<T: DeviceTransport> DeviceConnection<T> {
         }
     }
 
+    /// 急停仅写实时单字节 `0x18`，绝不在其前面排队顺序 `M9`。
+    /// GRBL 1.1 软复位会调用 `coolant_stop()` 关冷却/气泵；FluidNC 软复位是否立即关闭气泵引脚需实机核对。
     pub fn emergency_stop(&mut self) -> Result<(), String> {
         self.transport
             .write_realtime(RealtimeCommand::EmergencyStop)?;
@@ -1440,6 +1457,8 @@ impl<T: DeviceTransport> DeviceConnection<T> {
         Ok(())
     }
 
+    /// 主动取消作业：只走实时通道 `!` → `?` → `0x18`，不在 `0x18` 前插入顺序 `M9`（后续续雕或新任务文件头均带 `M9`）。
+    /// GRBL 1.1 软复位会关闭冷却；FluidNC 软复位对气泵引脚的行为需实机核对。
     pub fn cancel(&mut self) -> Result<(), String> {
         self.cancel_with_sd_monitoring(self.sd_job_active)
     }

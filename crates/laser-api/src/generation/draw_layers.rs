@@ -6,6 +6,7 @@ use super::image_upload::{
 };
 use super::*;
 use crate::sketch::{SketchGeometry, VectorStyle, partition_explicit_layers};
+use laser_contracts::{AirAssistCapability, AirAssistCommand};
 use laser_core::gcode::{LayerBody, LayerKind};
 use serde_json::{Map, Value, json};
 use sha2::Digest;
@@ -22,6 +23,7 @@ const CONFLICTING_TOP_KEYS: &[&str] = &[
 struct ParsedLayerSpec {
     kind: LayerKind,
     vector_style: VectorStyle,
+    air: Option<AirAssistCommand>,
     element_ids: std::collections::HashSet<String>,
     raw_item: Map<String, Value>,
 }
@@ -60,7 +62,33 @@ fn parse_raster_frame(value: &Value) -> Result<(f64, f64, f64, f64), String> {
     Ok((x, y, w, h))
 }
 
-fn parse_layer_item(value: &Value) -> Result<ParsedLayerSpec, String> {
+fn resolve_layer_air(
+    kind: LayerKind,
+    explicit_air: Option<bool>,
+    known_air: AirAssistCapability,
+) -> Result<Option<AirAssistCommand>, String> {
+    match (explicit_air, known_air) {
+        (Some(true), AirAssistCapability::Present { command }) => Ok(Some(command)),
+        (Some(true), AirAssistCapability::Absent) => Err(format!(
+            "air_assist_unavailable: {}图层请求开启气泵，但当前固件配置（$CD）明确无气泵引脚（NO_PIN），无法开启气泵",
+            kind.label()
+        )),
+        (Some(true), AirAssistCapability::Unknown) => Err(format!(
+            "air_assist_unavailable: {}图层请求开启气泵，但尚未从固件读到气泵引脚配置（标准 GRBL 未报告或尚未握手探测），无法开启气泵",
+            kind.label()
+        )),
+        (Some(false), _) => Ok(None),
+        (None, AirAssistCapability::Present { command }) if kind == LayerKind::Cut => {
+            Ok(Some(command))
+        }
+        (None, _) => Ok(None),
+    }
+}
+
+fn parse_layer_item(
+    value: &Value,
+    known_air: AirAssistCapability,
+) -> Result<ParsedLayerSpec, String> {
     let item = value.as_object().ok_or("layers.items 的每一项必须是对象")?;
     if let Some(unknown) = item.keys().find(|k| {
         !matches!(
@@ -111,13 +139,12 @@ fn parse_layer_item(value: &Value) -> Result<ParsedLayerSpec, String> {
         }
     };
 
-    match item.get("air") {
-        None | Some(Value::Null) | Some(Value::Bool(false)) => {}
-        Some(Value::Bool(true)) => {
-            return Err("气泵输出下一步开放，当前请将 air 设为 false 或省略".into());
-        }
+    let explicit_air = match item.get("air") {
+        None | Some(Value::Null) => None,
+        Some(Value::Bool(flag)) => Some(*flag),
         Some(_) => return Err("layers.items[].air 必须是 true 或 false".into()),
-    }
+    };
+    let air = resolve_layer_air(kind, explicit_air, known_air)?;
 
     let raw_ids = item
         .get("element_ids")
@@ -147,6 +174,7 @@ fn parse_layer_item(value: &Value) -> Result<ParsedLayerSpec, String> {
     Ok(ParsedLayerSpec {
         kind,
         vector_style,
+        air,
         element_ids,
         raw_item: item.clone(),
     })
@@ -196,7 +224,17 @@ pub(super) fn generate_draw_layers_artifacts(
     object: &Map<String, Value>,
     generated_root: Option<&std::path::Path>,
     library: &laser_contracts::MaterialLibrary,
+    known_air: AirAssistCapability,
 ) -> Result<Map<String, Value>, String> {
+    if ["air_assist_override", "air_override", "air_command"]
+        .iter()
+        .any(|key| object.get(*key).is_some_and(|v| !v.is_null()))
+    {
+        return Err(
+            "air_assist_unavailable: 气泵开关与指令完全以固件读回配置为准，不支持手动指定或强制放行"
+                .into(),
+        );
+    }
     if let Some(conflict_key) = CONFLICTING_TOP_KEYS
         .iter()
         .copied()
@@ -236,10 +274,19 @@ pub(super) fn generate_draw_layers_artifacts(
         .get("layers")
         .and_then(Value::as_object)
         .ok_or("layers 必须是对象")?;
+    if ["air_assist_override", "air_override", "air_command"]
+        .iter()
+        .any(|key| layers_obj.get(*key).is_some_and(|v| !v.is_null()))
+    {
+        return Err(
+            "air_assist_unavailable: 气泵开关与指令完全以固件读回配置为准，不支持手动指定或强制放行"
+                .into(),
+        );
+    }
     if let Some(unknown) = layers_obj.keys().find(|k| {
         !matches!(
             k.as_str(),
-            "version" | "items" | "raster_image_data_url" | "raster_frame" | "air_command"
+            "version" | "items" | "raster_image_data_url" | "raster_frame"
         )
     }) {
         return Err(format!("layers 不支持字段 {unknown}"));
@@ -248,9 +295,6 @@ pub(super) fn generate_draw_layers_artifacts(
         && version.as_i64() != Some(1)
     {
         return Err("layers.version 必须为整数 1".into());
-    }
-    if layers_obj.get("air_command").is_some_and(|v| !v.is_null()) {
-        return Err("气泵输出下一步开放，当前请省略 air_command".into());
     }
 
     let raster_url = match layers_obj.get("raster_image_data_url") {
@@ -276,7 +320,7 @@ pub(super) fn generate_draw_layers_artifacts(
     let mut specs = Vec::with_capacity(items_arr.len());
     let mut seen_kinds = std::collections::HashSet::new();
     for raw in items_arr {
-        let spec = parse_layer_item(raw)?;
+        let spec = parse_layer_item(raw, known_air)?;
         if !seen_kinds.insert(spec.kind) {
             return Err(format!(
                 "layers.items 里图层类型 {} 不能重复",
@@ -651,6 +695,7 @@ pub(super) fn generate_draw_layers_artifacts(
         ));
         raster_artifacts = Some((prepared, extras, gray_power, interval_scale, scan));
 
+        let image_air = active_image.as_ref().and_then(|(s, _)| s.air);
         let mut meta = Map::new();
         meta.insert("kind".into(), json!("image"));
         meta.insert("label".into(), json!("图片雕刻"));
@@ -661,7 +706,11 @@ pub(super) fn generate_draw_layers_artifacts(
         meta.insert("power_percent".into(), power_percent_json(power));
         meta.insert("feed_rate".into(), json!(feed_rate));
         meta.insert("passes".into(), json!(params.passes));
-        meta.insert("air".into(), json!(false));
+        meta.insert("air".into(), json!(image_air.is_some()));
+        meta.insert(
+            "air_command".into(),
+            json!(image_air.map(AirAssistCommand::as_str)),
+        );
         meta.insert("laser_mode".into(), json!("M4"));
         meta.insert("estimated_seconds".into(), json!(est_secs));
         layer_meta.push(meta);
@@ -671,6 +720,7 @@ pub(super) fn generate_draw_layers_artifacts(
             feed_rate,
             passes: params.passes,
             laser_mode: "M4",
+            air: image_air,
             body,
         });
     }
@@ -715,6 +765,7 @@ pub(super) fn generate_draw_layers_artifacts(
             json!(planned.stats),
         ));
 
+        let engrave_air = active_engrave.as_ref().and_then(|(s, _, _)| s.air);
         let mut meta = Map::new();
         meta.insert("kind".into(), json!("engrave"));
         meta.insert("label".into(), json!("矢量雕刻"));
@@ -726,7 +777,11 @@ pub(super) fn generate_draw_layers_artifacts(
         meta.insert("power_percent".into(), power_percent_json(power));
         meta.insert("feed_rate".into(), json!(feed_rate));
         meta.insert("passes".into(), json!(params.passes));
-        meta.insert("air".into(), json!(false));
+        meta.insert("air".into(), json!(engrave_air.is_some()));
+        meta.insert(
+            "air_command".into(),
+            json!(engrave_air.map(AirAssistCommand::as_str)),
+        );
         meta.insert("laser_mode".into(), json!("M4"));
         meta.insert("estimated_seconds".into(), json!(est_secs));
         layer_meta.push(meta);
@@ -736,6 +791,7 @@ pub(super) fn generate_draw_layers_artifacts(
             feed_rate,
             passes: params.passes,
             laser_mode: "M4",
+            air: engrave_air,
             body,
         });
     }
@@ -770,6 +826,7 @@ pub(super) fn generate_draw_layers_artifacts(
         let cut_val = cut_options_json(&cut_opts, cut_report.as_ref(), &cut_from_mat);
         cut_preview_paths = planned.paths;
 
+        let cut_air = active_cut.as_ref().and_then(|(s, _, _)| s.air);
         let mut meta = Map::new();
         meta.insert("kind".into(), json!("cut"));
         meta.insert("label".into(), json!("切割"));
@@ -780,7 +837,11 @@ pub(super) fn generate_draw_layers_artifacts(
         meta.insert("power_percent".into(), power_percent_json(power));
         meta.insert("feed_rate".into(), json!(feed_rate));
         meta.insert("passes".into(), json!(params.passes));
-        meta.insert("air".into(), json!(false));
+        meta.insert("air".into(), json!(cut_air.is_some()));
+        meta.insert(
+            "air_command".into(),
+            json!(cut_air.map(AirAssistCommand::as_str)),
+        );
         meta.insert("laser_mode".into(), json!("M4"));
         meta.insert("estimated_seconds".into(), json!(est_secs));
         meta.insert("cut_options".into(), cut_val.clone());
@@ -792,6 +853,7 @@ pub(super) fn generate_draw_layers_artifacts(
             feed_rate,
             passes: params.passes,
             laser_mode: "M4",
+            air: cut_air,
             body,
         });
     }
@@ -854,8 +916,17 @@ pub(super) fn generate_draw_layers_artifacts(
 
     let estimate = laser_core::gcode::estimate_time_with(&gcode_str, &motion.profile);
 
+    let used_air_cmd = layer_bodies.iter().find_map(|l| l.air);
     let mut res_map = Map::new();
     res_map.insert("actual_params".into(), Value::Null);
+    res_map.insert(
+        "air_assist".into(),
+        json!({
+            "used": used_air_cmd.is_some(),
+            "command": used_air_cmd.map(AirAssistCommand::as_str),
+            "capability": crate::connection::air_assist_capability_json(known_air),
+        }),
+    );
     res_map.insert(
         "layers".into(),
         Value::Array(layer_meta.into_iter().map(Value::Object).collect()),

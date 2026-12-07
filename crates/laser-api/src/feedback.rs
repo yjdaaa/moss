@@ -993,6 +993,7 @@ impl ApiService {
                     Some(root),
                     &effective_library,
                     self.engrave_route(),
+                    self.remembered_air_assist(&input),
                 )?
             }
             Some("image") => {
@@ -1025,6 +1026,7 @@ impl ApiService {
                     self.generated_root.as_deref(),
                     &roots,
                     &effective_library,
+                    None,
                 )?
                 .ok_or_else(|| "图片预览生成失败".to_owned())?
             }
@@ -1136,6 +1138,9 @@ pub(super) fn add_draw_view(workflow: &mut Value) {
     if let Some(summary_map) = job_summary.as_object_mut() {
         if let Some(layers) = artifacts.get("layers").filter(|v| v.is_array()) {
             summary_map.insert("layers".into(), layers.clone());
+        }
+        if let Some(air_assist) = artifacts.get("air_assist").filter(|v| !v.is_null()) {
+            summary_map.insert("air_assist".into(), air_assist.clone());
         }
         if let Some(warnings) = view_warnings {
             summary_map.insert("warnings".into(), Value::Array(warnings));

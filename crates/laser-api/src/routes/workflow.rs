@@ -110,6 +110,7 @@ impl ApiService {
         // 桌面端据此把 AI（语音 / 小智 / 网关）生成的任务弹出预览窗（2026-11-06）
         object.remove("_origin");
         object.remove("_origin_mpos");
+        object.remove("_air_gate_policy");
         object.remove("_artifacts");
         object.remove("_acceleration_origin");
         if let Some(fill) = object
@@ -308,12 +309,15 @@ impl ApiService {
                         }
                     };
                     let generation_input = self.with_remembered_work_area(&object);
+                    let uploaded_gcode_known_air =
+                        (source_type == "gcode").then(|| self.remembered_air_assist(&object));
                     match generate_image_or_gcode_artifacts(
                         &generation_input,
                         self.upload_root.as_deref(),
                         self.generated_root.as_deref(),
                         &self.preview_roots,
                         &effective_library,
+                        uploaded_gcode_known_air,
                     ) {
                         Ok(Some(mut artifacts)) => {
                             self.apply_time_calibration(
@@ -409,6 +413,7 @@ impl ApiService {
             }
         };
         let generation_input = self.with_remembered_work_area(&object);
+        let known_air = self.remembered_air_assist(&object);
         let mut artifacts = match generate_draw_artifacts(
             &generation_input,
             self.generated_root
@@ -416,6 +421,7 @@ impl ApiService {
                 .or(self.upload_root.as_deref()),
             &effective_library,
             self.engrave_route(),
+            known_air,
         ) {
             Ok(a) => a,
             Err(error) => {
@@ -426,6 +432,19 @@ impl ApiService {
                         failure(
                             msg,
                             Some(serde_json::json!({ "error_code": "layers_conflict" })),
+                        ),
+                    );
+                }
+                if let Some(msg) = error.strip_prefix("air_assist_unavailable: ") {
+                    self.trace_generation_failed("/api/draw/preview", "draw", &object, msg);
+                    return http_json(
+                        400,
+                        failure(
+                            msg,
+                            Some(serde_json::json!({
+                                "error_code": "air_assist_unavailable",
+                                "air_assist": crate::connection::air_assist_capability_json(known_air),
+                            })),
                         ),
                     );
                 }
@@ -473,6 +492,7 @@ impl ApiService {
                 "gcode_sha256": gcode_sha,
                 "material": material,
                 "thickness_mm": thickness_mm,
+                "air_assist": artifacts.get("air_assist").cloned().unwrap_or(serde_json::Value::Null),
             },
             "next_actions": ["status", "cancel", "confirm_send"],
             "created_at": unix_seconds(),

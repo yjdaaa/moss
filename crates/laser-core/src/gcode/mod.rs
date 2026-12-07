@@ -17,6 +17,7 @@ pub use framing::{
     generate_paths_framing_gcode,
 };
 pub use job::{LayerBody, LayerKind, LayerSpan, last_body_xy, write_layered_job};
+pub use laser_contracts::{AirAssistCapability, AirAssistCommand};
 pub use parse::{
     MotionExtents, detect_gcode_power_scale, motion_extents, parse_moves, rescale_gcode_power,
     write_move,

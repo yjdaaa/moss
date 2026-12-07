@@ -343,6 +343,58 @@ pub fn record_digest_facts(record: &Value, request: &Map<String, Value>) -> Map<
     if !params.is_empty() {
         facts.insert("params".into(), Value::Object(params));
     }
+    if let Some(layers) = lookup("artifacts", "layers")
+        .and_then(|v| v.as_array().cloned())
+        .filter(|arr| !arr.is_empty())
+    {
+        let canonical_layers: Vec<Value> = layers
+            .into_iter()
+            .map(|layer| {
+                let mut item = Map::new();
+                for key in [
+                    "kind",
+                    "label",
+                    "power",
+                    "power_percent",
+                    "feed_rate",
+                    "passes",
+                    "air",
+                    "air_command",
+                ] {
+                    if let Some(val) = layer.get(key) {
+                        item.insert(key.into(), val.clone());
+                    }
+                }
+                Value::Object(item)
+            })
+            .collect();
+        facts.insert("layers".into(), Value::Array(canonical_layers));
+    } else if let Some(input_items) = record
+        .get("input")
+        .and_then(|v| v.get("layers"))
+        .and_then(|v| v.get("items"))
+        .and_then(|v| v.as_array())
+        .filter(|arr| !arr.is_empty())
+    {
+        facts.insert("layers".into(), Value::Array(input_items.clone()));
+    }
+    if let Some(air) = first("air_assist").and_then(|v| v.as_object().cloned()) {
+        let mut canonical_air = Map::new();
+        for key in ["used", "command"] {
+            if let Some(val) = air.get(key) {
+                canonical_air.insert(key.into(), val.clone());
+            }
+        }
+        if !canonical_air.is_empty() {
+            facts.insert("air_assist".into(), Value::Object(canonical_air));
+        }
+    }
+    if let Some(notice) = first("air_assist_notice")
+        .and_then(|v| v.as_str().map(|s| s.trim().to_owned()))
+        .filter(|s| !s.is_empty())
+    {
+        facts.insert("air_assist_notice".into(), Value::String(notice));
+    }
     let offline = request
         .get("offline_sd")
         .and_then(Value::as_bool)

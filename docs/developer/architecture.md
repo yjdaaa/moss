@@ -29,9 +29,9 @@
 ```text
 apps/moss-host / Tauri ──► laser-host ──► laser-api ──► laser-runtime ──► laser-contracts
                            │                 ├──► laser-core ──► laser-contracts
-                           │                 └──► laser-device（串口/Telnet、SD 上传）
+                           │                 └──► laser-device（串口/Telnet、SD 上传）──► laser-contracts
                            └──► laser-mcp ──► laser-tools ──► laser-core
-                                    │               └──► laser-device（独立安全动作/探测）
+                                    │               └──► laser-device（独立安全动作/探测）──► laser-contracts
                                     └──► HostBackend（laser-host 实现）──► laser-api
 ```
 

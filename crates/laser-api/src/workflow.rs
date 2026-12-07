@@ -868,7 +868,12 @@ pub(crate) fn handle_workflow_store_request(
             let material = input.get("material").and_then(|v| v.as_str()).unwrap_or("");
             let thickness =
                 parse_float(input.get("thickness_mm"), "thickness_mm", 3.0).unwrap_or(3.0);
-            let confirmation_snapshot = if !gcode_name.is_empty() && !gcode_sha.is_empty() {
+            let air_notice = artifacts
+                .get("air_assist_notice")
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned);
+            let mut confirmation_snapshot = if !gcode_name.is_empty() && !gcode_sha.is_empty() {
                 serde_json::json!({
                     "gcode_file": gcode_name,
                     "gcode_sha256": gcode_sha,
@@ -878,8 +883,13 @@ pub(crate) fn handle_workflow_store_request(
             } else {
                 serde_json::Value::Null
             };
+            if let (Some(notice), Some(snap)) =
+                (air_notice.as_ref(), confirmation_snapshot.as_object_mut())
+            {
+                snap.insert("air_assist_notice".into(), serde_json::json!(notice));
+            }
 
-            let record = serde_json::json!({
+            let mut record = serde_json::json!({
                 "workflow_id": workflow_id,
                 "status": "preview_ready",
                 "source_type": object.get("source_type").and_then(|value| value.as_str()).unwrap_or(
@@ -893,6 +903,9 @@ pub(crate) fn handle_workflow_store_request(
                 "created_at": unix_seconds(),
                 "updated_at": unix_seconds()
             });
+            if let (Some(notice), Some(map)) = (air_notice, record.as_object_mut()) {
+                map.insert("air_assist_notice".into(), serde_json::json!(notice));
+            }
             let stored = laser_runtime::StoredRecord {
                 kind: laser_runtime::RecordKind::Workflow,
                 id: workflow_id,
@@ -1238,6 +1251,11 @@ pub(crate) fn handle_workflow_store_request(
                 resume_object.insert("_origin_mpos".into(), origin_mpos);
             }
             resume_object.insert("start_from_line".into(), serde_json::json!(resume_line));
+            let air_policy = crate::send::workflow_air_gate_policy(Some(&stored.payload));
+            resume_object.insert(
+                "_air_gate_policy".into(),
+                serde_json::Value::String(air_policy.as_internal_tag().into()),
+            );
             let snapshot_before_launch = stored.payload.clone();
             let send_result = match launch(&workflow_id, gcode_path, &gcode_sha, &resume_object) {
                 Ok(value) => value,
@@ -1245,10 +1263,23 @@ pub(crate) fn handle_workflow_store_request(
             };
             let mut response_payload = snapshot_before_launch.clone();
             if let Some(map) = response_payload.as_object_mut() {
+                let live_notice = send_result
+                    .get("air_assist_notice")
+                    .and_then(|v| v.as_str())
+                    .map(str::to_owned);
                 map.insert("status".into(), serde_json::Value::String("sending".into()));
                 map.insert("updated_at".into(), serde_json::json!(unix_seconds()));
                 map.insert("send_result".into(), send_result);
                 freeze_confirmation_snapshot(map, &gcode_file, &gcode_sha);
+                if let Some(notice) = live_notice {
+                    map.insert("air_assist_notice".into(), serde_json::json!(notice));
+                    if let Some(snap) = map
+                        .get_mut("confirmation_snapshot")
+                        .and_then(|v| v.as_object_mut())
+                    {
+                        snap.insert("air_assist_notice".into(), serde_json::json!(notice));
+                    }
+                }
             }
             if let Err((status, body)) = persist_launched_sending_record(
                 store,
@@ -1411,16 +1442,36 @@ pub(crate) fn handle_workflow_store_request(
 
                     let gcode_path = preflight.gcode_path.clone().unwrap_or_default();
                     let snapshot_before_launch = stored.payload.clone();
-                    let send_result = match launch(&workflow_id, gcode_path, &gcode_sha, object) {
-                        Ok(value) => value,
-                        Err((status, body)) => return http_json(status, body),
-                    };
+                    let mut send_object = object.clone();
+                    let air_policy = crate::send::workflow_air_gate_policy(Some(&stored.payload));
+                    send_object.insert(
+                        "_air_gate_policy".into(),
+                        serde_json::Value::String(air_policy.as_internal_tag().into()),
+                    );
+                    let send_result =
+                        match launch(&workflow_id, gcode_path, &gcode_sha, &send_object) {
+                            Ok(value) => value,
+                            Err((status, body)) => return http_json(status, body),
+                        };
                     let mut response_payload = snapshot_before_launch.clone();
                     if let Some(map) = response_payload.as_object_mut() {
+                        let live_notice = send_result
+                            .get("air_assist_notice")
+                            .and_then(|v| v.as_str())
+                            .map(str::to_owned);
                         map.insert("status".into(), serde_json::Value::String("sending".into()));
                         map.insert("updated_at".into(), serde_json::json!(unix_seconds()));
                         map.insert("send_result".into(), send_result);
                         freeze_confirmation_snapshot(map, &gcode_file, &gcode_sha);
+                        if let Some(notice) = live_notice {
+                            map.insert("air_assist_notice".into(), serde_json::json!(notice));
+                            if let Some(snap) = map
+                                .get_mut("confirmation_snapshot")
+                                .and_then(|v| v.as_object_mut())
+                            {
+                                snap.insert("air_assist_notice".into(), serde_json::json!(notice));
+                            }
+                        }
                     }
                     if let Err((status, body)) = persist_launched_sending_record(
                         store,
