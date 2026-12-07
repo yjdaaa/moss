@@ -10,7 +10,8 @@ mod upload;
 
 pub use connection::{
     CancellationToken, DeviceConnection, DeviceState, JobProgress, JobWorker,
-    POST_RESET_BANNER_WAIT_BUDGET, await_transport_post_reset_banner, rescale_gcode_line_s,
+    POST_RESET_BANNER_WAIT_BUDGET, POST_RESET_MIN_HOLD, PostResetBannerOutcome,
+    await_transport_post_reset_banner, rescale_gcode_line_s,
 };
 pub use diagnose::diagnose_device_message;
 pub use discovery::{
@@ -41,8 +42,9 @@ pub use protocol::{
     strip_gcode_comments, validate_gcode_line,
 };
 pub use transport::{
-    ConnectionSpec, DeviceTransport, FLUIDNC_CHANNEL_RX_WINDOW, FLUIDNC_LINE_QUEUE_LIMIT, FakeGrbl,
-    GRBL_CLASSIC_RX_WINDOW, LineReader, MAX_RX_WINDOW, RealtimeCommand, SerialGrbl, TcpGrbl,
-    open_transport,
+    ConnectionSpec, DEFAULT_TCP_CONNECT_TIMEOUT, DeviceTransport, FLUIDNC_CHANNEL_RX_WINDOW,
+    FLUIDNC_LINE_QUEUE_LIMIT, FakeGrbl, FakeWireEvent, GRBL_CLASSIC_RX_WINDOW, LineReader,
+    MAX_RX_WINDOW, RealtimeCommand, SerialGrbl, TcpGrbl, canonicalize_target_key,
+    normalize_serial_port, open_transport, targets_match_canonical,
 };
 pub use upload::upload_gcode_to_fluidnc_sd;

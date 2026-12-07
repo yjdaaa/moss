@@ -4892,3 +4892,790 @@ fn r96_uploaded_gcode_notice_draw_sd_reject_and_firmware_whitespace_tokenizer() 
         );
     }
 }
+
+#[test]
+fn true_m3_per_axis_overspeed_blocked_while_moss_m4_engrave_and_cut_only_warn() {
+    use sha2::Digest;
+
+    let temp = tempfile::tempdir().unwrap();
+    let gen_dir = temp.path().join("generated");
+    let up_dir = temp.path().join("uploads");
+    std::fs::create_dir_all(&gen_dir).unwrap();
+    std::fs::create_dir_all(&up_dir).unwrap();
+
+    let active_fake: std::sync::Arc<std::sync::Mutex<Option<laser_device::FakeGrbl>>> =
+        std::sync::Arc::new(std::sync::Mutex::new(None));
+    let active_fake_factory = active_fake.clone();
+    let service = ApiService::new(
+        test_loopback_settings(),
+        laser_contracts::builtin_material_library(),
+    )
+    .with_upload_root(up_dir.clone())
+    .with_generated_root(gen_dir.clone())
+    .with_preview_roots(vec![gen_dir.clone(), up_dir.clone()])
+    .with_transport_factory(std::sync::Arc::new(move |_spec| {
+        let fake = active_fake_factory
+            .lock()
+            .unwrap()
+            .clone()
+            .expect("test fake configured");
+        Ok(Box::new(fake))
+    }));
+
+    let fw_motion = serde_json::json!({
+        "x_max_rate_mm_per_min": 5000.0,
+        "y_max_rate_mm_per_min": 3000.0
+    });
+
+    // 0. R3-6：无后端机器档案、无已验证固件连接时，请求自带的 machine_motion（乃至伪造内部标记）只用于非阻断提示，绝不触发真 M3 拦截
+    let req_only_m3_file = up_dir.join("req_only_m3_overspeed.gcode");
+    std::fs::write(
+        &req_only_m3_file,
+        "G21\nG90\nM3 S600\nG0 X0 Y0\nG1 X0 Y30 F4500\nM5 S0\nM2\n",
+    )
+    .unwrap();
+    let req_only_m3 = post_json(
+        &service,
+        "/api/workflow",
+        &serde_json::json!({
+            "action": "preview",
+            "source_type": "gcode",
+            "gcode_file": "req_only_m3_overspeed.gcode",
+            "material": "椴木",
+            "thickness_mm": 3.0,
+            "machine_motion": fw_motion,
+            "_max_rate_origin": "firmware",
+            "_firmware_x_max_rate_mm_per_min": 3000.0,
+            "_firmware_y_max_rate_mm_per_min": 3000.0
+        }),
+    );
+    assert_eq!(
+        req_only_m3["success"], true,
+        "无固件连接与无后端档案时，请求自带的 machine_motion 只提示、不触发真 M3 拦截: {req_only_m3}"
+    );
+    assert!(
+        req_only_m3["result"]["artifacts"]["warnings"][0]
+            .as_str()
+            .unwrap_or("")
+            .contains("超过固件最大速度 3000 mm/min"),
+        "请求自带的最高速度仍应给出非阻断降速提示: {req_only_m3}"
+    );
+
+    // 记下真实握手读回的固件轴最高速度（x=5000, y=3000），供后续真 M3 生成与对位拦截测试使用
+    service.remember_verified_connection_with_limits(
+        &laser_device::ConnectionSpec::Tcp {
+            host: "127.0.0.1".into(),
+            port: 23,
+        },
+        Some(&fw_motion),
+    );
+    let full_png = draw_test_png();
+    let scene = serde_json::json!({"elements": [
+        {"id": "eng-1", "type": "rectangle", "x": 10, "y": 10, "width": 30, "height": 20, "strokeColor": "#1e1e1e", "backgroundColor": "transparent", "strokeWidth": 2},
+        {"id": "cut-1", "type": "rectangle", "x": 5, "y": 5, "width": 50, "height": 40, "strokeColor": "#e03131", "backgroundColor": "transparent", "strokeWidth": 2}
+    ]});
+
+    // 1. r97：MOSS 生成的多图层切割层、文字切割、图片轮廓切割与切割标定均为 M4 动态功率，超速只提示“固件会限速、用时变长”，绝不拦截
+    let layered_cut_warn = post_json(
+        &service,
+        "/api/draw/preview",
+        &serde_json::json!({
+            "image_data_url": full_png,
+            "scene_json": scene,
+            "material": "椴木",
+            "thickness_mm": 3.0,
+            "width_mm": 60.0,
+            "machine_motion": fw_motion,
+            "layers": {
+                "version": 1,
+                "items": [
+                    {"kind": "engrave", "element_ids": ["eng-1"], "vector_style": "outline", "power_percent": 40, "feed_rate": 1800, "passes": 1},
+                    {"kind": "cut", "element_ids": ["cut-1"], "power_percent": 85, "feed_rate": 4500, "passes": 1}
+                ]
+            }
+        }),
+    );
+    assert_eq!(layered_cut_warn["success"], true, "{layered_cut_warn}");
+    let cut_warn_msg = layered_cut_warn["result"]["artifacts"]["warnings"][0]
+        .as_str()
+        .unwrap_or("");
+    assert!(
+        cut_warn_msg.contains("超过固件最大速度 3000 mm/min")
+            && cut_warn_msg.contains("固件会限速、用时变长"),
+        "MOSS M4 切割层超速应仅返回限速警告: {layered_cut_warn}"
+    );
+    let layered_cut_wf_id = layered_cut_warn["result"]["workflow_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    let text_cut_warn = post_json(
+        &service,
+        "/api/text-task/generate",
+        &serde_json::json!({
+            "text": "A",
+            "material": "椴木",
+            "thickness_mm": 3.0,
+            "laser_mode": "cut",
+            "engraving_mode": "cut",
+            "manual_params": {"power_percent": 80, "feed_rate": 4500, "passes": 1},
+            "machine_motion": fw_motion
+        }),
+    );
+    assert_eq!(text_cut_warn["success"], true, "{text_cut_warn}");
+    assert!(
+        text_cut_warn["result"]["artifacts"]["warnings"][0]
+            .as_str()
+            .unwrap_or("")
+            .contains("固件会限速、用时变长"),
+        "{text_cut_warn}"
+    );
+
+    let cal_cut_warn = post_json(
+        &service,
+        "/api/material-lab/preview",
+        &serde_json::json!({
+            "material": "椴木",
+            "thickness_mm": 3.0,
+            "laser_mode": "cut",
+            "x_axis": "power",
+            "y_axis": "passes",
+            "rows": 2,
+            "columns": 2,
+            "speed": 4500,
+            "machine_motion": fw_motion
+        }),
+    );
+    assert_eq!(cal_cut_warn["success"], true, "{cal_cut_warn}");
+    assert!(
+        cal_cut_warn["result"]["warnings"][0]
+            .as_str()
+            .unwrap_or("")
+            .contains("固件会限速、用时变长"),
+        "{cal_cut_warn}"
+    );
+
+    // MOSS M4 切割层在发送预检阶段同样放行并附带降速警告
+    let layered_gcode_name = layered_cut_warn["result"]["artifacts"]["gcode_file"]
+        .as_str()
+        .unwrap();
+    let layered_gcode_str = std::fs::read_to_string(gen_dir.join(layered_gcode_name)).unwrap();
+    let layered_line_count = laser_device::prepare_gcode_lines(&layered_gcode_str)
+        .unwrap()
+        .lines
+        .len();
+    let mut layered_ok_resp = vec![
+        "$10=3".to_owned(),
+        "$110=5000.0".to_owned(),
+        "$111=3000.0".to_owned(),
+        "$130=200.0".to_owned(),
+        "$131=200.0".to_owned(),
+        "$30=1000".to_owned(),
+        "$32=1".to_owned(),
+        "ok".to_owned(),
+        "error:3".to_owned(),
+        "<Idle|MPos:0,0,0|Bf:15,128>".to_owned(),
+    ];
+    layered_ok_resp.extend(std::iter::repeat_n("ok".to_owned(), layered_line_count + 1));
+    layered_ok_resp.push("<Idle|MPos:0,0,0|Bf:15,128>".to_owned());
+    *active_fake.lock().unwrap() = Some(laser_device::FakeGrbl::new(layered_ok_resp));
+    let layered_sent = post_json(
+        &service,
+        "/api/workflow",
+        &serde_json::json!({
+            "action": "confirm_send",
+            "workflow_id": layered_cut_wf_id,
+            "confirmed": true,
+            "connection_mode": "network",
+            "network_host": "127.0.0.1"
+        }),
+    );
+    assert_eq!(layered_sent["success"], true, "{layered_sent}");
+    let layered_done = wait_for_status(&service, &layered_cut_wf_id, "completed");
+    assert!(
+        layered_done["result"]["send_result"]["warnings"][0]
+            .as_str()
+            .unwrap_or("")
+            .contains("固件会限速、用时变长"),
+        "{layered_done}"
+    );
+
+    // 2. 分轴速度分量检查（#6）：x_max=5000, y_max=3000 下，只沿 X 轴的真 M3 运动 F4500 <= 5000 不得被误拦；
+    //    经两点对位旋转 90° 变为沿 Y 轴 F4500 > 3000 后立即拦截！
+    let m3_pure_x_file = up_dir.join("m3_pure_x_4500.gcode");
+    let m3_pure_x_text = "G21\nG90\nM3 S600\nG0 X0 Y0\nG1 X50 Y0 F4500\nM5 S0\nM2\n";
+    std::fs::write(&m3_pure_x_file, m3_pure_x_text).unwrap();
+    let m3_pure_x_ok = post_json(
+        &service,
+        "/api/workflow",
+        &serde_json::json!({
+            "action": "preview",
+            "source_type": "gcode",
+            "gcode_file": "m3_pure_x_4500.gcode",
+            "material": "椴木",
+            "thickness_mm": 3.0,
+            "machine_motion": fw_motion
+        }),
+    );
+    assert_eq!(
+        m3_pure_x_ok["success"], true,
+        "纯 X 方向 M3 F4500 <= x_max(5000) 不得被 y_max(3000) 误拦: {m3_pure_x_ok}"
+    );
+    let m3_pure_x_wf_id = m3_pure_x_ok["result"]["workflow_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    // 两点对位把纯 X 刀路旋转 90° 变成纯 Y 运动（|v_y|=4500 > 3000）：对位预览必须拦截
+    let m3_rotated_blocked = post_json(
+        &service,
+        "/api/registration/preview",
+        &serde_json::json!({
+            "workflow_id": m3_pure_x_wf_id,
+            "design_points": [{"x": 0.0, "y": 0.0}, {"x": 50.0, "y": 0.0}],
+            "measured_points": [{"x": 0.0, "y": 0.0}, {"x": 0.0, "y": 50.0}],
+            "machine_motion": fw_motion
+        }),
+    );
+    assert_eq!(
+        m3_rotated_blocked["success"], false,
+        "旋转到 Y 轴后超 y_max(3000) 必须拦截: {m3_rotated_blocked}"
+    );
+    assert_eq!(
+        m3_rotated_blocked["detail"]["error_code"],
+        "feed_exceeds_max_rate"
+    );
+    assert!(
+        m3_rotated_blocked["result"]
+            .as_str()
+            .unwrap_or("")
+            .contains("请在原软件里把速度降到 3000 mm/min 以下重新导出"),
+        "{m3_rotated_blocked}"
+    );
+
+    // 45° 斜线真 M3 F4500（Y 分量 4500*sin45° ≈ 3182 > 3000，方向上限 3000/sin45° ≈ 4242）：按方向上限拦截并给出 4242 mm/min
+    let m3_diag_file = up_dir.join("m3_diag_4500.gcode");
+    std::fs::write(
+        &m3_diag_file,
+        "G21\nG90\nM0 3 S600\nG0 X0 Y0\nG1 X30 Y30 F4500\nM5 S0\nM2\n",
+    )
+    .unwrap();
+    let m3_diag_blocked = post_json(
+        &service,
+        "/api/workflow",
+        &serde_json::json!({
+            "action": "preview",
+            "source_type": "gcode",
+            "gcode_file": "m3_diag_4500.gcode",
+            "material": "椴木",
+            "thickness_mm": 3.0,
+            "machine_motion": fw_motion
+        }),
+    );
+    assert_eq!(m3_diag_blocked["success"], false, "{m3_diag_blocked}");
+    assert_eq!(
+        m3_diag_blocked["detail"]["error_code"],
+        "feed_exceeds_max_rate"
+    );
+    assert!(
+        m3_diag_blocked["result"]
+            .as_str()
+            .unwrap_or("")
+            .contains("请在原软件里把速度降到 4242 mm/min 以下重新导出"),
+        "{m3_diag_blocked}"
+    );
+
+    // 3. 上传真 M3 Y 轴超速文件：已知固件最高速度时预览拦截；未知时预览放行，但在 confirm_send / resume / 严格模式审批重放均在 $X 前拦截
+    let m3_file = up_dir.join("custom_m3_overspeed.gcode");
+    let m3_text = "G21\nG90\nM0 3 S600\nG0 X0 Y0\nG1 X0 Y30 F4500\nM5 S0\nM2\n";
+    std::fs::write(&m3_file, m3_text).unwrap();
+
+    let m3_gen_blocked = post_json(
+        &service,
+        "/api/workflow",
+        &serde_json::json!({
+            "action": "preview",
+            "source_type": "gcode",
+            "gcode_file": "custom_m3_overspeed.gcode",
+            "material": "椴木",
+            "thickness_mm": 3.0,
+            "machine_motion": fw_motion
+        }),
+    );
+    assert_eq!(m3_gen_blocked["success"], false, "{m3_gen_blocked}");
+    assert_eq!(
+        m3_gen_blocked["detail"]["error_code"],
+        "feed_exceeds_max_rate"
+    );
+    assert!(
+        m3_gen_blocked["result"]
+            .as_str()
+            .unwrap_or("")
+            .contains("请在原软件里把速度降到 3000 mm/min 以下重新导出"),
+        "{m3_gen_blocked}"
+    );
+
+    // 固件最高速度未知（目标尚未握手且无后端档案）时上传 M3 G-code 生成阶段放行
+    let m3_gen_unknown = post_json(
+        &service,
+        "/api/workflow",
+        &serde_json::json!({
+            "action": "preview",
+            "source_type": "gcode",
+            "gcode_file": "custom_m3_overspeed.gcode",
+            "material": "椴木",
+            "thickness_mm": 3.0,
+            "connection_mode": "network",
+            "network_host": "127.0.0.2"
+        }),
+    );
+    assert_eq!(m3_gen_unknown["success"], true, "{m3_gen_unknown}");
+    let m3_wf_id = m3_gen_unknown["result"]["workflow_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    // 上传 M4 G-code（即便请求带 laser_mode="cut"）超速：绝不把整份上传文件误判成 M3 拦截，预览与发送均放行并保留警告
+    let m4_file = up_dir.join("custom_m4_overspeed.gcode");
+    let m4_text = "G21\nG90\nM4 S600\nG0 X0 Y0\nG1 X0 Y30 F4500\nM5 S0\nM2\n";
+    std::fs::write(&m4_file, m4_text).unwrap();
+    let m4_gen_warn = post_json(
+        &service,
+        "/api/workflow",
+        &serde_json::json!({
+            "action": "preview",
+            "source_type": "gcode",
+            "gcode_file": "custom_m4_overspeed.gcode",
+            "laser_mode": "cut",
+            "engraving_mode": "cut",
+            "material": "椴木",
+            "thickness_mm": 3.0,
+            "machine_motion": fw_motion
+        }),
+    );
+    assert_eq!(m4_gen_warn["success"], true, "{m4_gen_warn}");
+    assert!(
+        m4_gen_warn["result"]["artifacts"]["warnings"][0]
+            .as_str()
+            .unwrap_or("")
+            .contains("超过固件最大速度 3000 mm/min"),
+        "{m4_gen_warn}"
+    );
+    let m4_wf_id = m4_gen_warn["result"]["workflow_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    // 3a. 发送预检阶段：连接真实上报 $110=5000/$111=3000 的固件时，真 M3 超速刀路在 $X 前被拒发
+    let fake_preflight_block = laser_device::FakeGrbl::new(
+        [
+            "$10=3",
+            "$110=5000.0",
+            "$111=3000.0",
+            "$130=200.0",
+            "$131=200.0",
+            "$30=1000",
+            "$32=1",
+            "ok",
+            "error:3",
+        ]
+        .map(str::to_owned),
+    );
+    *active_fake.lock().unwrap() = Some(fake_preflight_block.clone());
+    let rejected = post_json(
+        &service,
+        "/api/workflow",
+        &serde_json::json!({
+            "action": "confirm_send",
+            "workflow_id": m3_wf_id,
+            "confirmed": true,
+            "connection_mode": "network",
+            "network_host": "127.0.0.1"
+        }),
+    );
+    assert_eq!(rejected["success"], false, "{rejected}");
+    assert_eq!(rejected["detail"]["error_code"], "feed_exceeds_max_rate");
+    assert!(
+        rejected["result"]
+            .as_str()
+            .unwrap_or("")
+            .contains("请在原软件里把速度降到 3000 mm/min 以下重新导出"),
+        "{rejected}"
+    );
+    assert_eq!(
+        fake_preflight_block.lines(),
+        vec!["$$", "$CD"],
+        "真 M3 超速拒发必须先于 $X 解锁且不发任何运动行: {:?}",
+        fake_preflight_block.lines()
+    );
+
+    // 3b. 发送预检阶段：带 laser_mode="cut" 的上传 M4 超速刀路不拦截，正常跑完并在 send_result.warnings 保留降速警告
+    let m4_prepared = laser_device::prepare_gcode_lines(m4_text).unwrap();
+    let mut m4_responses = vec![
+        "$10=3".to_owned(),
+        "$110=5000.0".to_owned(),
+        "$111=3000.0".to_owned(),
+        "$130=200.0".to_owned(),
+        "$131=200.0".to_owned(),
+        "$30=1000".to_owned(),
+        "$32=1".to_owned(),
+        "ok".to_owned(),
+        "error:3".to_owned(),
+        "<Idle|MPos:0,0,0|Bf:15,128>".to_owned(),
+    ];
+    m4_responses.extend(std::iter::repeat_n(
+        "ok".to_owned(),
+        m4_prepared.lines.len() + 1,
+    ));
+    m4_responses.push("<Idle|MPos:0,30,0|Bf:15,128>".to_owned());
+    *active_fake.lock().unwrap() = Some(laser_device::FakeGrbl::new(m4_responses));
+    let m4_sent = post_json(
+        &service,
+        "/api/workflow",
+        &serde_json::json!({
+            "action": "confirm_send",
+            "workflow_id": m4_wf_id,
+            "confirmed": true,
+            "connection_mode": "network",
+            "network_host": "127.0.0.1"
+        }),
+    );
+    assert_eq!(m4_sent["success"], true, "{m4_sent}");
+    let m4_done = wait_for_status(&service, &m4_wf_id, "completed");
+    assert!(
+        m4_done["result"]["send_result"]["warnings"][0]
+            .as_str()
+            .unwrap_or("")
+            .contains("超过固件最大速度 3000 mm/min"),
+        "{m4_done}"
+    );
+
+    // 3c. 发送预检阶段：固件未报告 $110/$111（未知）时，真 M3 刀路不猜测拦截
+    let m3_unknown_send_sha = hex::encode(sha2::Sha256::digest(m3_text.as_bytes()));
+    service.workflows.lock().unwrap().insert(
+        "wf-m3-unknown-fw".into(),
+        serde_json::json!({
+            "workflow_id": "wf-m3-unknown-fw",
+            "source_type": "gcode",
+            "status": "preview_ready",
+            "material": "椴木",
+            "thickness_mm": 3.0,
+            "artifacts": {
+                "gcode_file": "custom_m3_overspeed.gcode",
+                "gcode_sha256": m3_unknown_send_sha
+            },
+            "confirmation_snapshot": {
+                "gcode_file": "custom_m3_overspeed.gcode",
+                "gcode_sha256": m3_unknown_send_sha
+            }
+        }),
+    );
+    let m3_prepared = laser_device::prepare_gcode_lines(m3_text).unwrap();
+    let mut m3_unknown_responses = vec![
+        "$10=3".to_owned(),
+        "$130=200.0".to_owned(),
+        "$131=200.0".to_owned(),
+        "$30=1000".to_owned(),
+        "$32=1".to_owned(),
+        "ok".to_owned(),
+        "error:3".to_owned(),
+        "<Idle|MPos:0,0,0|Bf:15,128>".to_owned(),
+    ];
+    m3_unknown_responses.extend(std::iter::repeat_n(
+        "ok".to_owned(),
+        m3_prepared.lines.len() + 1,
+    ));
+    m3_unknown_responses.push("<Idle|MPos:0,30,0|Bf:15,128>".to_owned());
+    *active_fake.lock().unwrap() = Some(laser_device::FakeGrbl::new(m3_unknown_responses));
+    let m3_unknown_sent = post_json(
+        &service,
+        "/api/workflow",
+        &serde_json::json!({
+            "action": "confirm_send",
+            "workflow_id": "wf-m3-unknown-fw",
+            "confirmed": true,
+            "connection_mode": "network",
+            "network_host": "127.0.0.1"
+        }),
+    );
+    assert_eq!(
+        m3_unknown_sent["success"], true,
+        "固件未报告 max_rate_mm_per_min 时不得猜测拦截: {m3_unknown_sent}"
+    );
+    let _ = wait_for_status(&service, "wf-m3-unknown-fw", "completed");
+
+    // 4a. 后端已保存机器档案 vs 固件握手记录（R3-6）：后端已保存机器档案在无固件记录时用于真 M3 拦截；已记下固件真实 3000 时手填档案 6000 不得绕过拦截
+    {
+        let rt_dir = temp.path().join("runtime_manual_vs_fw");
+        std::fs::create_dir_all(&rt_dir).unwrap();
+        std::fs::write(
+            rt_dir.join("settings.json"),
+            serde_json::to_vec_pretty(&serde_json::json!({
+                "laser_machine_profiles": {
+                    "targets": {
+                        "network:127.0.0.1:23": {
+                            "manual_motion": {
+                                "x_max_rate_mm_per_min": 3000.0,
+                                "y_max_rate_mm_per_min": 3000.0
+                            }
+                        }
+                    }
+                }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let manual_only_svc = ApiService::new(
+            test_loopback_settings(),
+            laser_contracts::builtin_material_library(),
+        )
+        .with_runtime_path(rt_dir.clone())
+        .with_generated_root(gen_dir.clone())
+        .with_upload_root(up_dir.clone())
+        .with_preview_roots(vec![gen_dir.clone(), up_dir.clone()]);
+
+        let manual_only_m3 = post_json(
+            &manual_only_svc,
+            "/api/workflow",
+            &serde_json::json!({
+                "action": "preview",
+                "source_type": "gcode",
+                "gcode_file": "custom_m3_overspeed.gcode",
+                "material": "椴木",
+                "thickness_mm": 3.0,
+                "connection_mode": "network",
+                "network_host": "127.0.0.1",
+                "network_telnet_port": 23,
+                "machine_motion": {
+                    "x_max_rate_mm_per_min": 6000.0,
+                    "y_max_rate_mm_per_min": 6000.0
+                }
+            }),
+        );
+        assert_eq!(
+            manual_only_m3["success"], false,
+            "后端已保存机器档案的最高速度应触发真 M3 拦截（请求传 6000 亦不得绕过）: {manual_only_m3}"
+        );
+        assert_eq!(
+            manual_only_m3["detail"]["error_code"], "feed_exceeds_max_rate",
+            "{manual_only_m3}"
+        );
+
+        std::fs::write(
+            rt_dir.join("settings.json"),
+            serde_json::to_vec_pretty(&serde_json::json!({
+                "laser_machine_profiles": {
+                    "targets": {
+                        "network:127.0.0.1:23": {
+                            "manual_motion": {
+                                "x_max_rate_mm_per_min": 6000.0,
+                                "y_max_rate_mm_per_min": 6000.0
+                            }
+                        }
+                    }
+                }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let fw_backed_svc = ApiService::new(
+            test_loopback_settings(),
+            laser_contracts::builtin_material_library(),
+        )
+        .with_runtime_path(rt_dir)
+        .with_generated_root(gen_dir.clone())
+        .with_upload_root(up_dir.clone())
+        .with_preview_roots(vec![gen_dir.clone(), up_dir.clone()]);
+        fw_backed_svc.remember_verified_connection_with_limits(
+            &laser_device::ConnectionSpec::Tcp {
+                host: "127.0.0.1".into(),
+                port: 23,
+            },
+            Some(&serde_json::json!({
+                "x_max_rate_mm_per_min": 5000.0,
+                "y_max_rate_mm_per_min": 3000.0
+            })),
+        );
+        let fw_m3_blocked = post_json(
+            &fw_backed_svc,
+            "/api/workflow",
+            &serde_json::json!({
+                "action": "preview",
+                "source_type": "gcode",
+                "gcode_file": "custom_m3_overspeed.gcode",
+                "material": "椴木",
+                "thickness_mm": 3.0,
+                "connection_mode": "network",
+                "network_host": "127.0.0.1",
+                "network_telnet_port": 23,
+                "machine_motion": {
+                    "x_max_rate_mm_per_min": 6000.0,
+                    "y_max_rate_mm_per_min": 6000.0
+                }
+            }),
+        );
+        assert_eq!(fw_m3_blocked["success"], false, "{fw_m3_blocked}");
+        assert_eq!(
+            fw_m3_blocked["detail"]["error_code"], "feed_exceeds_max_rate",
+            "手填运动档案不得覆盖已记住的固件轴最高速度: {fw_m3_blocked}"
+        );
+    }
+
+    // 4b. 断点续雕（action="resume"）与严格模式审批重放：真 M3 超速任务同样在 $X 前以 feed_exceeds_max_rate 拦截
+    {
+        let mut resumable_m3 = service
+            .workflows
+            .lock()
+            .unwrap()
+            .get(&m3_wf_id)
+            .unwrap()
+            .clone();
+        resumable_m3["status"] = serde_json::json!("cancelled");
+        resumable_m3["send_result"] = serde_json::json!({
+            "cancelled": true,
+            "can_resume": true,
+            "resume_boundary_source": "device_hold_ln",
+            "resumable_from_line": 2,
+            "lines_completed": 2,
+            "lines_sent": 4,
+            "total_lines": 7,
+            "mode": "network",
+            "target": "127.0.0.1:23",
+            "origin_mpos": [0.0, 0.0, 0.0]
+        });
+        service
+            .workflows
+            .lock()
+            .unwrap()
+            .insert("wf-m3-resume-block".into(), resumable_m3);
+        let resume_fake = laser_device::FakeGrbl::new(
+            [
+                "$10=3",
+                "$110=5000.0",
+                "$111=3000.0",
+                "$130=200.0",
+                "$131=200.0",
+                "$30=1000",
+                "$32=1",
+                "ok",
+                "error:3",
+            ]
+            .map(str::to_owned),
+        );
+        *active_fake.lock().unwrap() = Some(resume_fake.clone());
+        let resume_rejected = post_json(
+            &service,
+            "/api/workflow",
+            &serde_json::json!({
+                "action": "resume",
+                "workflow_id": "wf-m3-resume-block",
+                "confirmed": true,
+                "connection_mode": "network",
+                "network_host": "127.0.0.1",
+                "network_telnet_port": 23
+            }),
+        );
+        assert_eq!(resume_rejected["success"], false, "{resume_rejected}");
+        assert_eq!(
+            resume_rejected["detail"]["error_code"],
+            "feed_exceeds_max_rate"
+        );
+        assert_eq!(
+            resume_fake.lines(),
+            vec!["$$", "$CD"],
+            "续雕真 M3 超速拒发必须先于 $X 解锁"
+        );
+
+        let runtime_store: std::sync::Arc<dyn laser_runtime::RuntimeStore + Send + Sync> =
+            std::sync::Arc::new(laser_runtime::MemoryStore::new());
+        let db = std::sync::Arc::new(std::sync::Mutex::new(
+            laser_runtime::RuntimeDb::open_memory().unwrap(),
+        ));
+        let strict_fake = laser_device::FakeGrbl::new(
+            [
+                "$10=3",
+                "$110=5000.0",
+                "$111=3000.0",
+                "$130=200.0",
+                "$131=200.0",
+                "$30=1000",
+                "$32=1",
+                "ok",
+                "error:3",
+            ]
+            .map(str::to_owned),
+        );
+        let strict_fake_bg = strict_fake.clone();
+        let strict_svc = ApiService::new(
+            test_loopback_settings(),
+            laser_contracts::builtin_material_library(),
+        )
+        .with_store(runtime_store)
+        .with_generated_root(gen_dir.clone())
+        .with_upload_root(up_dir.clone())
+        .with_preview_roots(vec![gen_dir.clone(), up_dir.clone()])
+        .with_runtime_db(db.clone())
+        .with_approval_service(std::sync::Arc::new(
+            crate::approval::ApprovalService::new(db).with_ttl_seconds(120),
+        ))
+        .with_strict_mode(true)
+        .with_transport_factory(std::sync::Arc::new(move |_spec| {
+            Ok(Box::new(strict_fake_bg.clone()))
+        }));
+        let desktop_token = strict_svc.enable_desktop_session().unwrap();
+        let stored_m3 = service
+            .workflows
+            .lock()
+            .unwrap()
+            .get(&m3_wf_id)
+            .unwrap()
+            .clone();
+        strict_svc
+            .with_effective_store(|store| {
+                store.put(&laser_runtime::StoredRecord {
+                    kind: laser_runtime::RecordKind::Workflow,
+                    id: m3_wf_id.clone(),
+                    status: Some("preview_ready".into()),
+                    payload: stored_m3.clone(),
+                })
+            })
+            .unwrap();
+        let send_req = serde_json::json!({
+            "action": "confirm_send",
+            "workflow_id": m3_wf_id,
+            "confirmed": true,
+            "connection_mode": "network",
+            "network_host": "127.0.0.1",
+            "network_telnet_port": 23
+        });
+        let app_digest = crate::approval::approval_digest(
+            laser_contracts::ApprovalKind::WorkflowConfirmSend,
+            &m3_wf_id,
+            &crate::approval::record_digest_facts(&stored_m3, send_req.as_object().unwrap()),
+            &laser_contracts::ApprovalConnection::Network {
+                host: "127.0.0.1".into(),
+                port: 23,
+            },
+        );
+        let (st_202, created_app) = strict_svc.dispatch_json(
+            "POST",
+            "/api/workflow",
+            &send_req,
+            laser_contracts::CallerContext::McpBridge,
+        );
+        assert_eq!(st_202, 202, "{created_app}");
+        let app_id = created_app["result"]["approval_id"].as_str().unwrap();
+        let approve_body = serde_json::json!({"digest": app_digest}).to_string();
+        let approve_http = format!(
+            "POST /v1/approvals/{app_id}/approve HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Moss-Desktop-Session: {desktop_token}\r\nContent-Length: {}\r\n\r\n{approve_body}",
+            approve_body.len()
+        );
+        let approved_exec = parse_json_response(&strict_svc.handle_http(approve_http.as_bytes()));
+        assert_eq!(approved_exec["success"], false, "{approved_exec}");
+        assert_eq!(
+            strict_fake.lines(),
+            vec!["$$", "$CD"],
+            "严格模式审批重放真 M3 超速拒发时不得执行 $X 或任何运动指令"
+        );
+    }
+}

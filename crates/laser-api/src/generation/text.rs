@@ -415,7 +415,21 @@ pub(crate) fn generate_text_artifacts(
         .map_err(|error| error.to_string())?;
 
     let gcode_sha = hex::encode(sha2::Sha256::digest(gcode.as_bytes()));
-    let speed_warning = feed_exceeds_max_rate_warning(params.feed, &motion);
+    let mut speed_warnings = Vec::new();
+    let main_warning = if is_cut {
+        cut_feed_exceeds_max_rate_warning(params.feed, &motion)
+    } else {
+        feed_exceeds_max_rate_warning(params.feed, &motion)
+    };
+    if let Some(w) = main_warning {
+        speed_warnings.push(w);
+    }
+    if let Some(ref cut_rec) = border_cut_rec
+        && let Some(w) = cut_feed_exceeds_max_rate_warning(cut_rec.params.feed_rate as f64, &motion)
+        && !speed_warnings.contains(&w)
+    {
+        speed_warnings.push(w);
+    }
 
     let mut map = serde_json::json!({
         "gcode_file": gcode_path.file_name().and_then(|value| value.to_str()).unwrap_or(""),
@@ -468,8 +482,8 @@ pub(crate) fn generate_text_artifacts(
         "weld": artifacts.weld.map(|w| serde_json::json!({"contours_before": w.before, "contours_after": w.after})),
         "time_estimate": time_estimate_json(&estimate, &motion)
     }).as_object().cloned().unwrap_or_default();
-    if let Some(warning) = speed_warning {
-        map.insert("warnings".into(), serde_json::json!([warning]));
+    if !speed_warnings.is_empty() {
+        map.insert("warnings".into(), serde_json::json!(speed_warnings));
     }
     Ok(map)
 }

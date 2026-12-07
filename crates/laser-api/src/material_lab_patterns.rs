@@ -325,9 +325,12 @@ impl ApiService {
                 .get("speed_max")
                 .and_then(|v| v.as_f64())
                 .unwrap_or(speed as f64);
-            if let Some(warning) =
+            let speed_warning = if is_kerf {
+                crate::generation::cut_feed_exceeds_max_rate_warning(max_pattern_speed, &motion)
+            } else {
                 crate::generation::feed_exceeds_max_rate_warning(max_pattern_speed, &motion)
-            {
+            };
+            if let Some(warning) = speed_warning {
                 map.insert("warnings".into(), serde_json::json!([warning.clone()]));
                 if let Some(art) = map.get_mut("artifacts").and_then(|v| v.as_object_mut()) {
                     art.insert("warnings".into(), serde_json::json!([warning]));

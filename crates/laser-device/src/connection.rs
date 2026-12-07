@@ -88,6 +88,8 @@ pub struct DeviceConnection<T: DeviceTransport> {
     pub last_mpos: Option<(f64, f64, f64)>,
     /// 最近一次 `cancel()` 发送 `0x18` 前观测到的状态报告（用于评估规划器队列剩余深度）。
     pub last_cancel_report: Option<StatusReport>,
+    /// 最近一次 `0x18` 发出后等待固件复位横幅的三态结果。
+    pub last_post_reset_banner: Option<PostResetBannerOutcome>,
     /// `$CD` / `$RI` 超时且未能排空终止应答后置位，阻止后续顺序发送消费迟到的 `ok`。
     sequential_channel_dirty: bool,
 }
@@ -109,12 +111,17 @@ impl<T: DeviceTransport> DeviceConnection<T> {
             travel_limits: MachineLimits::default(),
             last_mpos: None,
             last_cancel_report: None,
+            last_post_reset_banner: None,
             sequential_channel_dirty: false,
         }
     }
 
     pub fn state(&self) -> DeviceState {
         self.state
+    }
+
+    pub fn set_progress_sink(&mut self, sink: Option<Arc<JobProgress>>) {
+        self.progress_sink = sink;
     }
 
     /// 当前会话实测的气泵能力（r95 ③）：仅在 `$CD` 成功读回时取 FluidNC 配置三态；
@@ -1259,6 +1266,11 @@ impl<T: DeviceTransport> DeviceConnection<T> {
     ) -> Result<bool, String> {
         /// 发出 `$SD/Run` 后这么久仍空闲且没有任何开始迹象，判定没有启动
         const START_GRACE: Duration = Duration::from_secs(5);
+        if self.progress_sink.is_none()
+            && let Some(p) = progress
+        {
+            self.progress_sink = Some((*p).clone());
+        }
         let mut started = !require_start;
         let start = Instant::now();
         let mut last_poll = Instant::now();
@@ -1446,11 +1458,10 @@ impl<T: DeviceTransport> DeviceConnection<T> {
         }
     }
 
-    /// 急停仅写实时单字节 `0x18`，绝不在其前面排队顺序 `M9`。
+    /// 急停写出实时单字节 `0x18` 并锁存该底层传输通道（阻止后续普通顺序行，并为在途竞态行补发 `0x18`），绝不在其前面排队顺序 `M9`。
     /// GRBL 1.1 软复位会调用 `coolant_stop()` 关冷却/气泵；FluidNC 软复位是否立即关闭气泵引脚需实机核对。
     pub fn emergency_stop(&mut self) -> Result<(), String> {
-        self.transport
-            .write_realtime(RealtimeCommand::EmergencyStop)?;
+        self.transport.send_latched_emergency_stop()?;
         self.state = DeviceState::Alarm;
         self.sd_job_active = false;
         self.auto_report_ms = 0;
@@ -1538,7 +1549,7 @@ impl<T: DeviceTransport> DeviceConnection<T> {
         // 若写完 0x18 立即返回并在数毫秒内关闭旧 Telnet 连接，固件尚未读走 0x18 就会丢弃该通道，
         // 导致机器滞留在 Hold:0 且拒绝后续连接上的 $$。只要 0x18 已写出且未断线，均有界等待复位横幅回包（不覆盖 pre_reset_report）。
         if reset.is_ok() && self.state != DeviceState::Disconnected {
-            self.await_post_reset_banner(POST_RESET_BANNER_WAIT_BUDGET);
+            let _ = self.await_post_reset_banner(POST_RESET_BANNER_WAIT_BUDGET);
         }
         if let Err(error) = stopped.and(reset) {
             // 保留明确的报警或断线状态，其他故障也必须阻断后续顺序指令。
@@ -1552,20 +1563,23 @@ impl<T: DeviceTransport> DeviceConnection<T> {
         Ok(())
     }
 
-    /// 写出 0x18 后在独占连接关闭前有界排空输出直到读到固件复位横幅（不改动 last_cancel_report 与 DeviceState）。
-    pub fn await_post_reset_banner(&mut self, budget: Duration) {
-        let started = Instant::now();
-        while started.elapsed() < budget {
-            match self.transport.read_line() {
-                Ok(Some(line)) => {
-                    self.last_response_at = Instant::now();
-                    if is_reset_banner(&line) {
-                        break;
-                    }
-                }
-                Ok(None) | Err(_) => break,
-            }
+    /// 写出 0x18 后在独占连接关闭前有界排空输出直到读到固件复位横幅（不改动 last_cancel_report 与 DeviceState）；
+    /// 若等待期间读到 EOF，记录为 `PostResetBannerOutcome::Eof` 并向已绑定的 `JobProgress` 置位 `connection_lost`。
+    pub fn await_post_reset_banner(&mut self, budget: Duration) -> PostResetBannerOutcome {
+        let mut saw_any_line = false;
+        let outcome = await_transport_post_reset_banner_inner(&self.transport, budget, |_| {
+            saw_any_line = true;
+        });
+        if saw_any_line {
+            self.last_response_at = Instant::now();
         }
+        self.last_post_reset_banner = Some(outcome);
+        if outcome == PostResetBannerOutcome::Eof
+            && let Some(ref sink) = self.progress_sink
+        {
+            sink.connection_lost.store(true, Ordering::Release);
+        }
+        outcome
     }
 
     /// 解锁 `$X`：等 `ok`，再等到 Idle。FluidNC 在 `$X` 后会执行 `macros.after_unlock`
@@ -1649,25 +1663,96 @@ fn sha256_from_hash_json(json: &str) -> Option<String> {
 #[cfg(test)]
 mod tests;
 
-/// 写出 `0x18` 后释放连接前的复位横幅等待上限（覆盖 FluidNC `Hold:0` 满单槽 `cmd_queue` 时 50 ms 轮询节流）。
+/// 写出 `0x18` 后释放连接前的复位横幅等待上限（覆盖 FluidNC `Hold:0` 满单槽 `cmd_queue` 时 50 ms 轮询节流；
+/// 对支持 `read_line_timeout` 的 TCP / 串口传输按剩余截止时间收口，对未覆盖 `read_line_timeout` 的自定义传输上界为预算加一次读超时）。
 pub const POST_RESET_BANNER_WAIT_BUDGET: Duration = Duration::from_millis(250);
+/// 写出 `0x18` 后的最短保持时长（两个 FluidNC 50 ms 轮询周期），防止接收缓冲里早先残留的旧横幅提前结束等待。
+pub const POST_RESET_MIN_HOLD: Duration = Duration::from_millis(100);
 
-/// 写出 `0x18` 后在独占传输句柄释放前有界排空输出直到读到固件复位横幅。
+/// 写出 `0x18` 后在连接释放前等待固件复位横幅的结果。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PostResetBannerOutcome {
+    /// 已读到复位横幅且满足最短保持时长。
+    Banner,
+    /// 截止时间内未读到复位横幅（连接未断）。
+    Timeout,
+    /// 等待期间对端关闭连接（EOF，视为连接丢失）。
+    Eof,
+    /// 借用在途活动作业或短 I/O 共享句柄写出 `0x18`（不争抢读取端，最短保持由句柄拥有方保证）。
+    Shared,
+}
+
+impl PostResetBannerOutcome {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Banner => "banner",
+            Self::Timeout => "timeout",
+            Self::Eof => "eof",
+            Self::Shared => "shared",
+        }
+    }
+}
+
+fn await_transport_post_reset_banner_inner(
+    transport: &(impl DeviceTransport + ?Sized),
+    budget: Duration,
+    mut on_line: impl FnMut(&str),
+) -> PostResetBannerOutcome {
+    if transport.is_shared_realtime_only() {
+        return PostResetBannerOutcome::Shared;
+    }
+    let started = Instant::now();
+    let deadline = started + budget;
+    let min_hold = budget.min(POST_RESET_MIN_HOLD);
+    let mut saw_banner = false;
+    loop {
+        let now = Instant::now();
+        if saw_banner && now.saturating_duration_since(started) >= min_hold {
+            return PostResetBannerOutcome::Banner;
+        }
+        let target_instant = if saw_banner {
+            started + min_hold
+        } else {
+            deadline
+        };
+        let Some(wait) = target_instant
+            .checked_duration_since(now)
+            .filter(|d| !d.is_zero())
+        else {
+            break;
+        };
+        let read_started = Instant::now();
+        match transport.read_line_timeout(wait) {
+            Ok(Some(line)) => {
+                on_line(&line);
+                if is_reset_banner(&line) {
+                    saw_banner = true;
+                }
+            }
+            Ok(None) => return PostResetBannerOutcome::Eof,
+            Err(_) => {
+                if read_started.elapsed() < Duration::from_millis(2)
+                    && let Some(rem) = target_instant
+                        .checked_duration_since(Instant::now())
+                        .filter(|d| !d.is_zero())
+                {
+                    std::thread::sleep(rem.min(Duration::from_millis(5)));
+                }
+            }
+        }
+    }
+    if saw_banner {
+        PostResetBannerOutcome::Banner
+    } else {
+        PostResetBannerOutcome::Timeout
+    }
+}
+
+/// 写出 `0x18` 后在独占传输句柄释放前有界排空输出直到读到固件复位横幅（且至少保持 `min(100ms, budget)`）。
 /// 调用方必须独占 `transport` 读取端（禁止在另有活动读取线程的共享句柄上调用）。
 pub fn await_transport_post_reset_banner(
     transport: &(impl DeviceTransport + ?Sized),
     budget: Duration,
-) -> bool {
-    let started = Instant::now();
-    while started.elapsed() < budget {
-        match transport.read_line() {
-            Ok(Some(line)) => {
-                if is_reset_banner(&line) {
-                    return true;
-                }
-            }
-            Ok(None) | Err(_) => break,
-        }
-    }
-    false
+) -> PostResetBannerOutcome {
+    await_transport_post_reset_banner_inner(transport, budget, |_| {})
 }

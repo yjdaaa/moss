@@ -5,6 +5,9 @@
 /// `x_max_rate_mm_per_min`、`y_max_rate_mm_per_min`、`junction_deviation_mm`，全部可省略。
 pub(crate) struct MachineMotion {
     pub(crate) profile: laser_core::gcode::MotionProfile,
+    /// 固件或后端已保存机器档案中可信的 X / Y 轴最高速度（mm/min）；仅来自请求 `machine_motion` 的值只用于非阻断提示与工时估算，此处为 `None` 以免误拦真 `M3`。
+    pub(crate) firmware_max_rate_x_mm_per_min: Option<f64>,
+    pub(crate) firmware_max_rate_y_mm_per_min: Option<f64>,
     /// `machine`：带了机器加速度（请求、后端手填档案或固件）；`default`：按默认 1000 mm/s² 估算
     pub(crate) source: &'static str,
     /// 细粒度来源（r78）：`manual`（后端手填档案）/ `firmware`（固件读回）/ `request`（请求显式传入）/ `default`
@@ -18,38 +21,406 @@ impl MachineMotion {
     }
 }
 
-/// r66：有效雕刻进给速度超过固件两轴最大速度中的较小值时，返回非阻断警告文案（不修改、不夹紧原速度）。
-pub(crate) fn feed_exceeds_max_rate_warning(
-    feed_rate_mm_per_min: f64,
-    motion: &MachineMotion,
-) -> Option<String> {
-    if !feed_rate_mm_per_min.is_finite() || feed_rate_mm_per_min <= 0.0 {
-        return None;
-    }
-    let max_rate = match (
-        motion.profile.max_rate_x_mm_per_min,
-        motion.profile.max_rate_y_mm_per_min,
+pub(crate) fn effective_max_rate_mm_per_min(
+    x_max_rate_mm_per_min: Option<f64>,
+    y_max_rate_mm_per_min: Option<f64>,
+) -> Option<f64> {
+    match (
+        x_max_rate_mm_per_min.filter(|v| v.is_finite() && *v > 0.0),
+        y_max_rate_mm_per_min.filter(|v| v.is_finite() && *v > 0.0),
     ) {
         (Some(x), Some(y)) => Some(x.min(y)),
         (Some(x), None) => Some(x),
         (None, Some(y)) => Some(y),
         (None, None) => None,
-    }?;
-    if feed_rate_mm_per_min <= max_rate + 1e-6 {
+    }
+}
+
+fn format_rate_mm_per_min(v: f64) -> String {
+    if (v - v.round()).abs() < 1e-6 {
+        format!("{v:.0}")
+    } else {
+        format!("{v}")
+    }
+}
+
+fn format_m4_feed_exceeds_max_rate_warning(
+    feed_rate_mm_per_min: f64,
+    max_rate_mm_per_min: f64,
+) -> Option<String> {
+    if !feed_rate_mm_per_min.is_finite()
+        || feed_rate_mm_per_min <= 0.0
+        || !max_rate_mm_per_min.is_finite()
+        || max_rate_mm_per_min <= 0.0
+        || feed_rate_mm_per_min <= max_rate_mm_per_min + 1e-6
+    {
         return None;
     }
-    let fmt = |v: f64| {
-        if (v - v.round()).abs() < 1e-6 {
-            format!("{v:.0}")
-        } else {
-            format!("{v}")
-        }
-    };
     Some(format!(
         "雕刻速度 {} mm/min 超过固件最大速度 {} mm/min，固件会自动降速，工时与出光效果会偏离设定",
-        fmt(feed_rate_mm_per_min),
-        fmt(max_rate)
+        format_rate_mm_per_min(feed_rate_mm_per_min),
+        format_rate_mm_per_min(max_rate_mm_per_min),
     ))
+}
+
+/// r97：MOSS 生成的切割层与切割任务均为 `M4` 动态功率（功率随实际速度调整，固件限速只延长用时、不增加单位长度能量），仅提示不拦截。
+fn format_m4_cut_feed_exceeds_max_rate_warning(
+    feed_rate_mm_per_min: f64,
+    max_rate_mm_per_min: f64,
+) -> Option<String> {
+    if !feed_rate_mm_per_min.is_finite()
+        || feed_rate_mm_per_min <= 0.0
+        || !max_rate_mm_per_min.is_finite()
+        || max_rate_mm_per_min <= 0.0
+        || feed_rate_mm_per_min <= max_rate_mm_per_min + 1e-6
+    {
+        return None;
+    }
+    Some(format!(
+        "切割速度 {} mm/min 超过固件最大速度 {} mm/min，固件会限速、用时变长",
+        format_rate_mm_per_min(feed_rate_mm_per_min),
+        format_rate_mm_per_min(max_rate_mm_per_min),
+    ))
+}
+
+/// r66：有效雕刻进给速度超过固件两轴最大速度中的较小值时，返回非阻断警告文案（不修改、不夹紧原速度）。
+pub(crate) fn feed_exceeds_max_rate_warning(
+    feed_rate_mm_per_min: f64,
+    motion: &MachineMotion,
+) -> Option<String> {
+    let max_rate = effective_max_rate_mm_per_min(
+        motion.profile.max_rate_x_mm_per_min,
+        motion.profile.max_rate_y_mm_per_min,
+    )?;
+    format_m4_feed_exceeds_max_rate_warning(feed_rate_mm_per_min, max_rate)
+}
+
+pub(crate) fn cut_feed_exceeds_max_rate_warning(
+    feed_rate_mm_per_min: f64,
+    motion: &MachineMotion,
+) -> Option<String> {
+    let max_rate = effective_max_rate_mm_per_min(
+        motion.profile.max_rate_x_mm_per_min,
+        motion.profile.max_rate_y_mm_per_min,
+    )?;
+    format_m4_cut_feed_exceeds_max_rate_warning(feed_rate_mm_per_min, max_rate)
+}
+
+/// r97：真正使用 `M3` 恒功率且分轴速度分量超出固件轴最高速度上限的违例记录。
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct M3OverspeedViolation {
+    pub(crate) offending_feed_mm_per_min: f64,
+    pub(crate) allowed_feed_mm_per_min: f64,
+}
+
+const FEED_EXCEEDS_MAX_RATE_PREFIX: &str = "feed_exceeds_max_rate: ";
+
+impl M3OverspeedViolation {
+    pub(crate) fn suggested_max_feed_rate(self) -> f64 {
+        self.allowed_feed_mm_per_min.floor().max(1.0)
+    }
+
+    pub(crate) fn message(self) -> String {
+        let suggested = self.suggested_max_feed_rate();
+        let allowed_display = if (self.allowed_feed_mm_per_min - suggested).abs() < 1e-6 {
+            format_rate_mm_per_min(self.allowed_feed_mm_per_min)
+        } else {
+            format!("{:.0}", suggested)
+        };
+        format!(
+            "M3 恒功率刀路进给速度 {} mm/min 高于固件当前方向最高速度上限 {} mm/min：固件会静默限速，M3 恒功率不会按实际速度下调激光功率，单位长度能量增加，存在过烧或起火风险；请在原软件里把速度降到 {} mm/min 以下重新导出",
+            format_rate_mm_per_min(self.offending_feed_mm_per_min),
+            allowed_display,
+            format_rate_mm_per_min(suggested),
+        )
+    }
+
+    pub(crate) fn prefixed_error(self) -> String {
+        format!("{FEED_EXCEEDS_MAX_RATE_PREFIX}{}", self.message())
+    }
+}
+
+pub(crate) fn parse_feed_exceeds_max_rate_error(error: &str) -> Option<(&str, serde_json::Value)> {
+    error.strip_prefix(FEED_EXCEEDS_MAX_RATE_PREFIX).map(|msg| {
+        (
+            msg,
+            crate::failure(
+                msg,
+                Some(serde_json::json!({ "error_code": "feed_exceeds_max_rate" })),
+            ),
+        )
+    })
+}
+
+#[derive(Debug, Default, Clone, Copy)]
+pub(crate) struct GcodeActiveFeedScan {
+    pub(crate) m3_overspeed: Option<M3OverspeedViolation>,
+    pub(crate) max_m3_feed_mm_per_min: Option<f64>,
+    pub(crate) max_m4_feed_mm_per_min: Option<f64>,
+}
+
+/// 按与固件一致的去注释、去空白字地址分词扫描 G-code 出光运动段（`G1`/`G2`/`G3` 且 `S > 0`），
+/// 跟踪 `G90`/`G91`、`G20`/`G21` 与 `G92`/`G92.1` 坐标，按每段 `M3` 运动的分轴速度分量对比固件 X/Y 轴最高速度。
+pub(crate) fn scan_gcode_active_laser_feeds<'a>(
+    lines: impl IntoIterator<Item = &'a str>,
+    fw_x_max_rate_mm_per_min: Option<f64>,
+    fw_y_max_rate_mm_per_min: Option<f64>,
+) -> GcodeActiveFeedScan {
+    let fw_x_max = fw_x_max_rate_mm_per_min.filter(|v| v.is_finite() && *v > 0.0);
+    let fw_y_max = fw_y_max_rate_mm_per_min.filter(|v| v.is_finite() && *v > 0.0);
+    let mut motion_mode = 0i32;
+    let mut spindle_mode = 5i32;
+    let mut power_s = 0.0f64;
+    let mut feed_mm_per_min = 0.0f64;
+    let mut unit_scale = 1.0f64;
+    let mut absolute = true;
+    let (mut px, mut py, mut pz) = (0.0f64, 0.0f64, 0.0f64);
+    let (mut ox, mut oy, mut oz) = (0.0f64, 0.0f64, 0.0f64);
+    let mut out = GcodeActiveFeedScan::default();
+
+    for raw_line in lines {
+        let stripped = laser_device::strip_gcode_comments(raw_line);
+        if stripped.trim().is_empty() {
+            continue;
+        }
+        let words = crate::resume::parse_gcode_words(&stripped);
+        if words.is_empty() {
+            continue;
+        }
+        let mut non_cutting_block = false;
+        let mut is_g92 = false;
+        let mut is_g92_reset = false;
+        let mut has_move_target = false;
+        let mut block_f: Option<f64> = None;
+        let (mut word_x, mut word_y, mut word_z) = (None, None, None);
+        let (mut word_i, mut word_j, mut word_r) = (None, None, None);
+        for (letter, value) in words {
+            if !value.is_finite() {
+                continue;
+            }
+            match letter {
+                'G' => {
+                    let code = (value * 10.0).round() as i32;
+                    match code {
+                        0 => motion_mode = 0,
+                        10 => motion_mode = 1,
+                        20 => motion_mode = 2,
+                        30 => motion_mode = 3,
+                        40 | 100 | 280 | 281 | 300 | 301 | 530 => {
+                            non_cutting_block = true;
+                        }
+                        920 => {
+                            non_cutting_block = true;
+                            is_g92 = true;
+                        }
+                        921 | 922 => {
+                            non_cutting_block = true;
+                            is_g92_reset = true;
+                        }
+                        200 => unit_scale = 25.4,
+                        210 => unit_scale = 1.0,
+                        900 => absolute = true,
+                        910 => absolute = false,
+                        _ => {}
+                    }
+                }
+                'M' => {
+                    let code = value.round() as i32;
+                    if (value - f64::from(code)).abs() < 1e-6 {
+                        match code {
+                            3 => spindle_mode = 3,
+                            4 => spindle_mode = 4,
+                            2 | 5 | 30 => spindle_mode = 5,
+                            _ => {}
+                        }
+                    }
+                }
+                'F' if value > 0.0 => block_f = Some(value),
+                'S' if value >= 0.0 => power_s = value,
+                'X' => {
+                    word_x = Some(value);
+                    has_move_target = true;
+                }
+                'Y' => {
+                    word_y = Some(value);
+                    has_move_target = true;
+                }
+                'Z' => {
+                    word_z = Some(value);
+                    has_move_target = true;
+                }
+                'I' => {
+                    word_i = Some(value);
+                    has_move_target = true;
+                }
+                'J' => {
+                    word_j = Some(value);
+                    has_move_target = true;
+                }
+                'R' => {
+                    word_r = Some(value);
+                    has_move_target = true;
+                }
+                _ => {}
+            }
+        }
+        if let Some(f) = block_f {
+            feed_mm_per_min = f * unit_scale;
+        }
+        if is_g92_reset {
+            ox = 0.0;
+            oy = 0.0;
+            oz = 0.0;
+            continue;
+        }
+        if is_g92 {
+            if let Some(v) = word_x {
+                ox = px - v * unit_scale;
+            }
+            if let Some(v) = word_y {
+                oy = py - v * unit_scale;
+            }
+            if let Some(v) = word_z {
+                oz = pz - v * unit_scale;
+            }
+            if word_x.is_none() && word_y.is_none() && word_z.is_none() {
+                ox = px;
+                oy = py;
+                oz = pz;
+            }
+            continue;
+        }
+        if non_cutting_block {
+            continue;
+        }
+        let (sx, sy, sz) = (px, py, pz);
+        let resolve_axis = |cur: f64, orig: f64, val: Option<f64>| match val {
+            None => cur,
+            Some(v) if absolute => orig + v * unit_scale,
+            Some(v) => cur + v * unit_scale,
+        };
+        let (tx, ty, tz) = if word_x.is_some() || word_y.is_some() || word_z.is_some() {
+            (
+                resolve_axis(px, ox, word_x),
+                resolve_axis(py, oy, word_y),
+                resolve_axis(pz, oz, word_z),
+            )
+        } else {
+            (px, py, pz)
+        };
+        px = tx;
+        py = ty;
+        pz = tz;
+
+        if !matches!(motion_mode, 1..=3)
+            || !has_move_target
+            || power_s <= 0.0
+            || feed_mm_per_min <= 0.0
+        {
+            continue;
+        }
+        if spindle_mode == 3 {
+            out.max_m3_feed_mm_per_min = Some(
+                out.max_m3_feed_mm_per_min
+                    .map_or(feed_mm_per_min, |prev| prev.max(feed_mm_per_min)),
+            );
+            let (max_ux, max_uy) = if motion_mode == 1 {
+                let (dx, dy, dz) = (tx - sx, ty - sy, tz - sz);
+                let len3 = (dx * dx + dy * dy + dz * dz).sqrt();
+                if len3 > 1e-9 {
+                    (dx.abs() / len3, dy.abs() / len3)
+                } else {
+                    (0.0, 0.0)
+                }
+            } else if word_r.is_some() {
+                (1.0, 1.0)
+            } else {
+                let cx = sx + word_i.unwrap_or(0.0) * unit_scale;
+                let cy = sy + word_j.unwrap_or(0.0) * unit_scale;
+                let radius = (sx - cx).hypot(sy - cy);
+                if radius <= 1e-9 {
+                    let chord = (tx - sx).hypot(ty - sy);
+                    if chord > 1e-9 {
+                        ((tx - sx).abs() / chord, (ty - sy).abs() / chord)
+                    } else {
+                        (0.0, 0.0)
+                    }
+                } else {
+                    let start = (sy - cy).atan2(sx - cx);
+                    let end = (ty - cy).atan2(tx - cx);
+                    let full = (sx - tx).abs() < 1e-9 && (sy - ty).abs() < 1e-9;
+                    let tau = std::f64::consts::TAU;
+                    let (from, sweep) = if motion_mode == 3 {
+                        (
+                            start,
+                            if full {
+                                tau
+                            } else {
+                                (end - start).rem_euclid(tau)
+                            },
+                        )
+                    } else {
+                        (
+                            end,
+                            if full {
+                                tau
+                            } else {
+                                (start - end).rem_euclid(tau)
+                            },
+                        )
+                    };
+                    let mut ux = start.sin().abs().max(end.sin().abs());
+                    let mut uy = start.cos().abs().max(end.cos().abs());
+                    for quadrant in 0..4 {
+                        let angle = f64::from(quadrant) * std::f64::consts::FRAC_PI_2;
+                        if (angle - from).rem_euclid(tau) <= sweep + 1e-12 {
+                            ux = ux.max(angle.sin().abs());
+                            uy = uy.max(angle.cos().abs());
+                        }
+                    }
+                    (ux, uy)
+                }
+            };
+            let limit_x = fw_x_max.and_then(|mx| (max_ux > 1e-9).then(|| mx / max_ux));
+            let limit_y = fw_y_max.and_then(|my| (max_uy > 1e-9).then(|| my / max_uy));
+            let allowed_feed = match (limit_x, limit_y) {
+                (Some(a), Some(b)) => Some(a.min(b)),
+                (Some(a), None) => Some(a),
+                (None, Some(b)) => Some(b),
+                (None, None) => None,
+            };
+            if let Some(allowed) = allowed_feed
+                && feed_mm_per_min > allowed + 1e-6
+            {
+                let candidate = M3OverspeedViolation {
+                    offending_feed_mm_per_min: feed_mm_per_min,
+                    allowed_feed_mm_per_min: allowed,
+                };
+                out.m3_overspeed = Some(match out.m3_overspeed {
+                    None => candidate,
+                    Some(prev) => {
+                        if candidate.allowed_feed_mm_per_min + 1e-6 < prev.allowed_feed_mm_per_min
+                            || ((candidate.allowed_feed_mm_per_min - prev.allowed_feed_mm_per_min)
+                                .abs()
+                                <= 1e-6
+                                && candidate.offending_feed_mm_per_min
+                                    > prev.offending_feed_mm_per_min)
+                        {
+                            candidate
+                        } else {
+                            prev
+                        }
+                    }
+                });
+            }
+        } else if spindle_mode == 4 {
+            out.max_m4_feed_mm_per_min = Some(
+                out.max_m4_feed_mm_per_min
+                    .map_or(feed_mm_per_min, |prev| prev.max(feed_mm_per_min)),
+            );
+        }
+    }
+    out
 }
 
 pub(crate) fn parse_machine_motion(
@@ -104,6 +475,22 @@ pub(crate) fn parse_machine_motion(
     } else {
         "default"
     };
+    let pos_internal = |key: &str| {
+        object
+            .get(key)
+            .and_then(serde_json::Value::as_f64)
+            .filter(|v| v.is_finite() && *v > 0.0)
+    };
+    let (firmware_max_rate_x_mm_per_min, firmware_max_rate_y_mm_per_min) = match object
+        .get("_max_rate_origin")
+        .and_then(serde_json::Value::as_str)
+    {
+        Some("firmware" | "trusted") => (
+            pos_internal("_firmware_x_max_rate_mm_per_min"),
+            pos_internal("_firmware_y_max_rate_mm_per_min"),
+        ),
+        _ => (None, None),
+    };
     Ok(MachineMotion {
         profile: MotionProfile {
             rapid_mm_per_min: rapid,
@@ -113,6 +500,8 @@ pub(crate) fn parse_machine_motion(
             max_rate_y_mm_per_min: ry,
             junction_deviation_mm: jd.unwrap_or(defaults.junction_deviation_mm),
         },
+        firmware_max_rate_x_mm_per_min,
+        firmware_max_rate_y_mm_per_min,
         source: if has_accel { "machine" } else { "default" },
         origin,
     })

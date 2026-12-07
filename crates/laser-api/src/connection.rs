@@ -249,7 +249,7 @@ impl ApiService {
         let Ok(ver_spec) = self.connection_spec_from_request(fields) else {
             return false;
         };
-        req_spec.describe() == ver_spec.describe()
+        req_spec.canonical_target_key() == ver_spec.canonical_target_key()
     }
 
     /// r78 当前记住连接的规范目标键（与前端 `connectionTargetKey` 对齐）。
@@ -396,6 +396,9 @@ impl ApiService {
         &self,
         object: &'a serde_json::Map<String, serde_json::Value>,
     ) -> std::borrow::Cow<'a, serde_json::Map<String, serde_json::Value>> {
+        let has_spoofed_internal = object.contains_key("_max_rate_origin")
+            || object.contains_key("_firmware_x_max_rate_mm_per_min")
+            || object.contains_key("_firmware_y_max_rate_mm_per_min");
         let profile = self
             .resolve_target_key_for_request(object)
             .and_then(|key| self.machine_profile_for_key(&key));
@@ -404,6 +407,13 @@ impl ApiService {
             .filter(|rec| self.request_matches_verified_connection(object, rec))
             .map(|rec| rec["machine_limits"].clone());
         if profile.is_none() && verified_limits.is_none() {
+            if has_spoofed_internal {
+                let mut cleaned = object.clone();
+                cleaned.remove("_max_rate_origin");
+                cleaned.remove("_firmware_x_max_rate_mm_per_min");
+                cleaned.remove("_firmware_y_max_rate_mm_per_min");
+                return std::borrow::Cow::Owned(cleaned);
+            }
             return std::borrow::Cow::Borrowed(object);
         }
         let missing = |key: &str| matches!(object.get(key), None | Some(serde_json::Value::Null));
@@ -429,6 +439,9 @@ impl ApiService {
         // 2. 运动参数（工时估算 / 自动过扫描 / 剩余时间）：请求显式 > 后端手填运动 > 固件握手运动
         let mut merged_motion: Option<serde_json::Map<String, serde_json::Value>> = None;
         let mut accel_origin: Option<&'static str> = None;
+        let mut max_rate_origin: Option<&'static str> = None;
+        let mut remembered_fw_x_max_rate: Option<f64> = None;
+        let mut remembered_fw_y_max_rate: Option<f64> = None;
         let motion_allows_fill = matches!(
             object.get("machine_motion"),
             None | Some(serde_json::Value::Null | serde_json::Value::Object(_))
@@ -499,6 +512,27 @@ impl ApiService {
                     manual_motion.and_then(|m| m.junction_deviation_mm),
                 ),
             ];
+            let explicit_max_rate =
+                explicit_has("x_max_rate_mm_per_min") || explicit_has("y_max_rate_mm_per_min");
+            let fw_rx = fw_pos("x_max_rate_mm_per_min");
+            let fw_ry = fw_pos("y_max_rate_mm_per_min");
+            let man_rx = manual_motion.and_then(|m| m.x_max_rate_mm_per_min);
+            let man_ry = manual_motion.and_then(|m| m.y_max_rate_mm_per_min);
+            // r97 / R3-6：预览阶段真 M3 拦截只采信固件握手读回或后端已保存机器档案（固件优先于手填档案）；
+            // 请求自带的 machine_motion 仅用于非阻断提示与工时估算，绝不触发拦截。
+            let trusted_rx = fw_rx.or(man_rx);
+            let trusted_ry = fw_ry.or(man_ry);
+            if trusted_rx.is_some() || trusted_ry.is_some() {
+                max_rate_origin = Some(if fw_rx.is_some() || fw_ry.is_some() {
+                    "firmware"
+                } else {
+                    "trusted"
+                });
+                remembered_fw_x_max_rate = trusted_rx;
+                remembered_fw_y_max_rate = trusted_ry;
+            } else if explicit_max_rate {
+                max_rate_origin = Some("request");
+            }
             for (key, man_val) in other_keys {
                 if !explicit_has(key)
                     && let Some(val) = man_val.or_else(|| fw_pos(key))
@@ -550,15 +584,22 @@ impl ApiService {
             }
         }
 
-        if fill_w.is_none()
+        if !has_spoofed_internal
+            && fill_w.is_none()
             && fill_h.is_none()
             && merged_motion.is_none()
             && merged_fill.is_none()
             && accel_origin.is_none()
+            && max_rate_origin.is_none()
+            && remembered_fw_x_max_rate.is_none()
+            && remembered_fw_y_max_rate.is_none()
         {
             return std::borrow::Cow::Borrowed(object);
         }
         let mut cloned = object.clone();
+        cloned.remove("_max_rate_origin");
+        cloned.remove("_firmware_x_max_rate_mm_per_min");
+        cloned.remove("_firmware_y_max_rate_mm_per_min");
         if let Some(w) = fill_w {
             cloned.insert("work_area_width_mm".into(), serde_json::json!(w));
         }
@@ -572,6 +613,24 @@ impl ApiService {
             cloned.insert(
                 "_acceleration_origin".into(),
                 serde_json::Value::String(origin.into()),
+            );
+        }
+        if let Some(origin) = max_rate_origin {
+            cloned.insert(
+                "_max_rate_origin".into(),
+                serde_json::Value::String(origin.into()),
+            );
+        }
+        if let Some(fw_rx) = remembered_fw_x_max_rate {
+            cloned.insert(
+                "_firmware_x_max_rate_mm_per_min".into(),
+                serde_json::json!(fw_rx),
+            );
+        }
+        if let Some(fw_ry) = remembered_fw_y_max_rate {
+            cloned.insert(
+                "_firmware_y_max_rate_mm_per_min".into(),
+                serde_json::json!(fw_ry),
             );
         }
         if let Some(fill) = merged_fill {
@@ -617,18 +676,20 @@ impl ApiService {
 
         let busy_workflow_for = |target: &str| -> Option<String> {
             if let Ok(jobs) = self.active_jobs.lock()
-                && let Some(job) = jobs.values().find(|j| j.target == target)
+                && let Some(job) = jobs
+                    .values()
+                    .find(|j| laser_device::targets_match_canonical(&j.target, target))
             {
                 return Some(job.workflow_id.clone());
             }
             if let Ok(uncertain) = self.uncertain_jobs.lock()
-                && let Some(job) = uncertain.values().find(|j| j.target == target)
+                && let Some(job) = uncertain
+                    .values()
+                    .find(|j| laser_device::targets_match_canonical(&j.target, target))
             {
                 return Some(job.workflow_id.clone());
             }
-            if let Ok(short_io) = self.short_io_targets.lock()
-                && short_io.contains_key(target)
-            {
+            if crate::jobs::short_io_contains(&self.short_io_targets, target) {
                 return Some("probing".to_owned());
             }
             None
@@ -893,6 +954,7 @@ impl ApiService {
                     .next()
                     .ok_or("未选择串口且未发现任何系统串口，请插入 USB 线并点击刷新")?;
             }
+            let port = laser_device::normalize_serial_port(&port);
             let baud = parse_int(
                 object.get("baudrate").or_else(|| object.get("baud")),
                 "baudrate",
@@ -913,7 +975,9 @@ impl ApiService {
                 .and_then(|v| v.as_str())
                 .unwrap_or("")
                 .trim()
-                .to_owned();
+                .trim_start_matches('[')
+                .trim_end_matches(']')
+                .to_ascii_lowercase();
             if host.is_empty() {
                 return Err("请填写设备 host/IP".into());
             }
@@ -1027,7 +1091,7 @@ impl ApiService {
                     continue;
                 }
             };
-            let target = spec.describe();
+            let target = spec.canonical_target_key();
             enum ProbeOpenOutcome {
                 Active(String),
                 Uncertain(String),
@@ -1048,7 +1112,7 @@ impl ApiService {
                     .unwrap_or_else(|poisoned| poisoned.into_inner());
                 let active_wf = self.active_jobs.lock().ok().and_then(|jobs| {
                     jobs.values()
-                        .find(|j| j.target == target)
+                        .find(|j| laser_device::targets_match_canonical(&j.target, &target))
                         .map(|j| j.workflow_id.clone())
                 });
                 if let Some(wf_id) = active_wf {
@@ -1057,17 +1121,12 @@ impl ApiService {
                     let uncertain_wf = self.uncertain_jobs.lock().ok().and_then(|uncertain| {
                         uncertain
                             .values()
-                            .find(|j| j.target == target)
+                            .find(|j| laser_device::targets_match_canonical(&j.target, &target))
                             .map(|j| j.workflow_id.clone())
                     });
                     if let Some(wf_id) = uncertain_wf {
                         ProbeOpenOutcome::Uncertain(wf_id)
-                    } else if self
-                        .short_io_targets
-                        .lock()
-                        .unwrap_or_else(|poisoned| poisoned.into_inner())
-                        .contains_key(&target)
-                    {
+                    } else if crate::jobs::short_io_contains(&self.short_io_targets, &target) {
                         ProbeOpenOutcome::Busy
                     } else {
                         match laser_device::open_transport(&spec, timeout) {
@@ -1412,7 +1471,7 @@ pub(crate) fn probe_discovery_candidate(
     reply_timeout: std::time::Duration,
 ) -> Result<Result<laser_device::ControllerIdentity, String>, String> {
     let spec = discovery_target(candidate);
-    let target = spec.describe();
+    let target = spec.canonical_target_key();
     let (transport, short_io) = {
         let open_mutex = target_open_mutex(&busy.open_locks, &target);
         let _open_guard = open_mutex
@@ -1420,7 +1479,7 @@ pub(crate) fn probe_discovery_candidate(
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         if let Some(workflow_id) = busy.active_jobs.lock().ok().and_then(|jobs| {
             jobs.values()
-                .find(|j| j.target == target)
+                .find(|j| laser_device::targets_match_canonical(&j.target, &target))
                 .map(|j| j.workflow_id.clone())
         }) {
             return Err(workflow_id);
@@ -1428,17 +1487,12 @@ pub(crate) fn probe_discovery_candidate(
         if let Some(workflow_id) = busy.uncertain_jobs.lock().ok().and_then(|uncertain| {
             uncertain
                 .values()
-                .find(|j| j.target == target)
+                .find(|j| laser_device::targets_match_canonical(&j.target, &target))
                 .map(|j| j.workflow_id.clone())
         }) {
             return Err(workflow_id);
         }
-        if busy
-            .short_io_targets
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .contains_key(&target)
-        {
+        if crate::jobs::short_io_contains(&busy.short_io_targets, &target) {
             return Err("probing".to_owned());
         }
         let transport: std::sync::Arc<dyn laser_device::DeviceTransport> =

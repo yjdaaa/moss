@@ -182,6 +182,12 @@ impl ApiService {
                     object.insert("_artifacts".into(), serde_json::Value::Object(artifacts));
                 }
                 Err(error) => {
+                    if let Some((msg, body)) =
+                        crate::generation::parse_feed_exceeds_max_rate_error(&error)
+                    {
+                        self.trace_generation_failed(route, ctx.label(), &object, msg);
+                        return http_json(400, body);
+                    }
                     self.trace_generation_failed(route, ctx.label(), &object, &error);
                     return http_json(400, failure(error, None));
                 }
@@ -341,6 +347,12 @@ impl ApiService {
                         }
                         Ok(None) => {}
                         Err(error) => {
+                            if let Some((msg, body)) =
+                                crate::generation::parse_feed_exceeds_max_rate_error(&error)
+                            {
+                                self.trace_generation_failed(route, ctx.label(), &object, msg);
+                                return http_json(400, body);
+                            }
                             self.trace_generation_failed(route, ctx.label(), &object, &error);
                             return http_json(400, failure(error, None));
                         }
@@ -447,6 +459,12 @@ impl ApiService {
                             })),
                         ),
                     );
+                }
+                if let Some((msg, body)) =
+                    crate::generation::parse_feed_exceeds_max_rate_error(&error)
+                {
+                    self.trace_generation_failed("/api/draw/preview", "draw", &object, msg);
+                    return http_json(400, body);
                 }
                 self.trace_generation_failed("/api/draw/preview", "draw", &object, &error);
                 return http_json(400, failure(error, None));

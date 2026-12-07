@@ -19,6 +19,10 @@ fn realtime_commands_are_separate_from_gcode() {
     assert_eq!(fake.lines(), vec!["$$".to_string(), "M5".to_string()]);
     assert_eq!(fake.realtime(), vec![0x18]);
     assert_eq!(device.state(), DeviceState::Alarm);
+    assert!(
+        device.send_line("G0 X0").is_err(),
+        "emergency_stop 锁存传输后不得再允许该通道写出顺序指令"
+    );
 }
 
 #[test]
@@ -70,8 +74,10 @@ fn unlock_and_home_recover_alarm_state() {
     // 解锁：ok 之后仍要等到 Idle（FluidNC 可能跑 after_unlock 宏），中间的 [MSG:INFO: Caution: Unlocked] 被忽略
     let fake = FakeGrbl::new(
         [
+            "$30=1000",
             "$32=1",
             "ok",
+            "<Alarm|MPos:0,0,0>",
             "[MSG:INFO: Caution: Unlocked]",
             "ok",
             "<Run|MPos:0,0,0>",
@@ -81,7 +87,11 @@ fn unlock_and_home_recover_alarm_state() {
     );
     let mut device = DeviceConnection::new(fake.clone());
     device.handshake().unwrap();
-    device.emergency_stop().unwrap();
+    assert!(
+        device
+            .verify_job_ready_adaptive(Duration::from_millis(50))
+            .is_err()
+    );
     assert_eq!(device.state(), DeviceState::Alarm);
 
     device.unlock().unwrap();
@@ -91,8 +101,10 @@ fn unlock_and_home_recover_alarm_state() {
     // 回零：Home 状态视为忙碌持续等待，不再被当成报警
     let fake = FakeGrbl::new(
         [
+            "$30=1000",
             "$32=1",
             "ok",
+            "<Alarm|MPos:0,0,0>",
             "ok",
             "<Home|MPos:0,0,0>",
             "<Home|MPos:1,0,0>",
@@ -102,16 +114,34 @@ fn unlock_and_home_recover_alarm_state() {
     );
     let mut device = DeviceConnection::new(fake.clone());
     device.handshake().unwrap();
-    device.emergency_stop().unwrap();
+    assert!(
+        device
+            .verify_job_ready_adaptive(Duration::from_millis(50))
+            .is_err()
+    );
     device.home().unwrap();
     assert_eq!(device.state(), DeviceState::Ready);
     assert_eq!(fake.lines().last().unwrap(), "$H");
 
     // 解锁只收到 ok 而机器一直不回 Idle：不得标记就绪
-    let fake = FakeGrbl::new(["$32=1", "ok", "ok", "<Alarm|MPos:0,0,0>"].map(str::to_owned));
+    let fake = FakeGrbl::new(
+        [
+            "$30=1000",
+            "$32=1",
+            "ok",
+            "<Alarm|MPos:0,0,0>",
+            "ok",
+            "<Alarm|MPos:0,0,0>",
+        ]
+        .map(str::to_owned),
+    );
     let mut device = DeviceConnection::new(fake.clone());
     device.handshake().unwrap();
-    device.emergency_stop().unwrap();
+    assert!(
+        device
+            .verify_job_ready_adaptive(Duration::from_millis(50))
+            .is_err()
+    );
     assert!(device.unlock().is_err());
     assert_ne!(device.state(), DeviceState::Ready);
 }
@@ -1133,4 +1163,195 @@ fn cancel_waits_for_post_reset_banner_so_immediate_tcp_reconnect_handshake_succe
         .expect("immediate reconnect handshake must succeed");
     assert!(settings.iter().any(|s| s == "$32=1"));
     server.join().expect("server thread");
+}
+
+#[test]
+fn post_reset_banner_wait_enforces_silent_deadline_min_hold_and_eof_connection_lost() {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::sync::atomic::AtomicBool;
+
+    // 1) 静默设备等待上限：按剩余截止时间收口，不得因默认 500ms 读超时放大到 0.5~1.25s（放宽抖动余量防 Windows CI 误报）
+    {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind silent");
+        let addr = listener.local_addr().expect("addr");
+        let srv = std::thread::spawn(move || {
+            let (_sock, _) = listener.accept().expect("accept");
+            std::thread::sleep(Duration::from_millis(800));
+        });
+        let tcp = TcpGrbl::connect(&addr.to_string()).expect("connect silent");
+        let started_120 = Instant::now();
+        let outcome_120 = await_transport_post_reset_banner(&tcp, Duration::from_millis(120));
+        let elapsed_120 = started_120.elapsed();
+        assert_eq!(outcome_120, PostResetBannerOutcome::Timeout);
+        assert!(
+            elapsed_120 < Duration::from_millis(360),
+            "静默设备 120ms 预算下不应阻塞到 500ms 默认读超时，实际耗时 {elapsed_120:?}"
+        );
+
+        let started = Instant::now();
+        let outcome = await_transport_post_reset_banner(&tcp, POST_RESET_BANNER_WAIT_BUDGET);
+        let elapsed = started.elapsed();
+        assert_eq!(outcome, PostResetBannerOutcome::Timeout);
+        assert!(
+            elapsed < Duration::from_millis(400),
+            "静默设备 250ms 预算下不应阻塞到 500ms+ 读超时，实际耗时 {elapsed:?}"
+        );
+        drop(tcp);
+        srv.join().expect("join silent");
+    }
+
+    // 1b) 共享只写实时包装：is_shared_realtime_only() 返回 true 时立即返回 Shared，不读取也不标断开
+    {
+        struct DummyShared;
+        impl DeviceTransport for DummyShared {
+            fn write_line(&self, _line: &str) -> Result<(), String> {
+                Ok(())
+            }
+            fn write_realtime(&self, _cmd: RealtimeCommand) -> Result<(), String> {
+                Ok(())
+            }
+            fn read_line(&self) -> Result<Option<String>, String> {
+                panic!("shared transport must never read_line during banner wait");
+            }
+            fn is_shared_realtime_only(&self) -> bool {
+                true
+            }
+        }
+        let progress = Arc::new(JobProgress::default());
+        let mut dev = DeviceConnection::new(DummyShared);
+        dev.state = DeviceState::Ready;
+        dev.progress_sink = Some(progress.clone());
+        let outcome = dev.await_post_reset_banner(POST_RESET_BANNER_WAIT_BUDGET);
+        assert_eq!(outcome, PostResetBannerOutcome::Shared);
+        assert_eq!(outcome.as_str(), "shared");
+        assert_eq!(dev.state(), DeviceState::Ready);
+        assert!(!progress.connection_lost.load(Ordering::Acquire));
+    }
+
+    // 2) 接收缓冲早先残留的旧复位横幅不得在 <100ms 提前结束等待，确保 60ms 节流轮询读到 0x18
+    {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind stale");
+        let addr = listener.local_addr().expect("addr");
+        let saw_estop = Arc::new(AtomicBool::new(false));
+        let saw_estop_bg = saw_estop.clone();
+        let srv = std::thread::spawn(move || {
+            let (mut sock, _) = listener.accept().expect("accept");
+            // 连接刚建立就先吐出欢迎横幅（滞留在客户端接收缓冲中）
+            sock.write_all(b"Grbl 4.1 [FluidNC v4.1.1 (wifi) '$' for help]\r\n")
+                .expect("write stale banner");
+            sock.flush().expect("flush");
+            // 模拟 FluidNC 60ms 后才轮询读取 0x18
+            std::thread::sleep(Duration::from_millis(65));
+            let mut buf = [0u8; 16];
+            let _ = sock.set_read_timeout(Some(Duration::from_millis(200)));
+            if let Ok(n) = sock.read(&mut buf)
+                && buf[..n].contains(&0x18)
+            {
+                saw_estop_bg.store(true, Ordering::Release);
+            }
+            std::thread::sleep(Duration::from_millis(120));
+        });
+        let tcp = TcpGrbl::connect(&addr.to_string()).expect("connect stale");
+        // 给内核一点时间让早先的欢迎横幅进入客户端接收缓冲
+        std::thread::sleep(Duration::from_millis(15));
+        tcp.write_realtime(RealtimeCommand::EmergencyStop)
+            .expect("write 0x18");
+        let started = Instant::now();
+        let outcome = await_transport_post_reset_banner(&tcp, POST_RESET_BANNER_WAIT_BUDGET);
+        let elapsed = started.elapsed();
+        drop(tcp);
+        assert_eq!(outcome, PostResetBannerOutcome::Banner);
+        assert!(
+            elapsed >= POST_RESET_MIN_HOLD,
+            "缓冲旧横幅不得早于 100ms 最短保持窗口结束，实际耗时 {elapsed:?}"
+        );
+        assert!(
+            saw_estop.load(Ordering::Acquire),
+            "最短保持 100ms 期间节流对端必须在关连接前读到 0x18"
+        );
+        srv.join().expect("join stale");
+    }
+
+    // 3) 等待横幅期间对端断开（EOF）：返回 PostResetBannerOutcome::Eof 并置位 JobProgress::connection_lost
+    {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind eof");
+        let addr = listener.local_addr().expect("addr");
+        let srv = std::thread::spawn(move || {
+            let (sock, _) = listener.accept().expect("accept");
+            std::thread::sleep(Duration::from_millis(20));
+            drop(sock);
+        });
+        let tcp = TcpGrbl::connect(&addr.to_string()).expect("connect eof");
+        let progress = Arc::new(JobProgress::default());
+        let mut dev = DeviceConnection::new(tcp);
+        dev.progress_sink = Some(progress.clone());
+        let outcome = dev.await_post_reset_banner(POST_RESET_BANNER_WAIT_BUDGET);
+        assert_eq!(outcome, PostResetBannerOutcome::Eof);
+        assert_eq!(
+            dev.last_post_reset_banner,
+            Some(PostResetBannerOutcome::Eof)
+        );
+        assert!(
+            progress.connection_lost.load(Ordering::Acquire),
+            "横幅等待期间遇到 EOF 必须标记 connection_lost"
+        );
+        srv.join().expect("join eof");
+    }
+
+    // 4) SD 脱机任务取消：run_sd_file_or_cancel（未手工预绑 progress_sink）在等待复位横幅遇到 EOF 时同样必须置位 progress.connection_lost
+    {
+        let cancel = CancellationToken::default();
+        let progress = Arc::new(JobProgress::default());
+        progress.job_has_air_commands.store(true, Ordering::Release);
+        let fake = FakeGrbl::new(["ok", "<Hold:0|MPos:0,0,0>"].map(str::to_owned));
+        let mut dev = DeviceConnection::new(fake);
+        dev.state = DeviceState::Ready;
+        // 预先置取消并非已发送 $SD/Run；我们在写出 $SD/Run 后（利用自定义包装在 StatusQuery 时置取消）触发 SD 取消
+        struct CancelOnStatus {
+            inner: FakeGrbl,
+            cancel: CancellationToken,
+            queries: std::sync::atomic::AtomicUsize,
+        }
+        impl DeviceTransport for CancelOnStatus {
+            fn write_line(&self, line: &str) -> Result<(), String> {
+                self.inner.write_line(line)
+            }
+            fn write_realtime(&self, command: RealtimeCommand) -> Result<(), String> {
+                if command == RealtimeCommand::StatusQuery
+                    && self.queries.fetch_add(1, Ordering::AcqRel) == 0
+                {
+                    self.cancel.cancel();
+                }
+                self.inner.write_realtime(command)
+            }
+            fn read_line(&self) -> Result<Option<String>, String> {
+                self.inner.read_line()
+            }
+        }
+        let mut sd_dev = DeviceConnection::new(CancelOnStatus {
+            inner: FakeGrbl::new(["ok", "<Hold:0|MPos:0,0,0>"].map(str::to_owned)),
+            cancel: cancel.clone(),
+            queries: std::sync::atomic::AtomicUsize::new(0),
+        });
+        sd_dev.state = DeviceState::Ready;
+        let completed = sd_dev
+            .run_sd_file_or_cancel(
+                "/sd/air_cut.gcode",
+                Duration::from_secs(2),
+                Some(&progress),
+                Some(&cancel),
+            )
+            .expect("sd cancel returns Ok(false)");
+        assert!(!completed);
+        assert!(progress.uses_air_assist.load(Ordering::Acquire));
+        assert_eq!(
+            sd_dev.last_post_reset_banner,
+            Some(PostResetBannerOutcome::Eof)
+        );
+        assert!(
+            progress.connection_lost.load(Ordering::Acquire),
+            "SD 脱机取消等待横幅读到 EOF 必须置位 progress.connection_lost"
+        );
+    }
 }

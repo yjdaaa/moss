@@ -920,7 +920,15 @@ impl ApiService {
         })();
         match result {
             Ok(value) => http_json(200, success(value)),
-            Err((status, error)) => http_json(status, failure(error, None)),
+            Err((status, error)) => {
+                if let Some((_, body)) =
+                    crate::generation::parse_feed_exceeds_max_rate_error(&error)
+                {
+                    http_json(status, body)
+                } else {
+                    http_json(status, failure(error, None))
+                }
+            }
         }
     }
 

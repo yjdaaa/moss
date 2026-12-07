@@ -373,9 +373,37 @@ impl ApiService {
         generate.insert("gcode_file".into(), serde_json::json!(gcode_name));
         generate.insert("material".into(), serde_json::json!(material));
         generate.insert("thickness_mm".into(), serde_json::json!(thickness));
+        const REG_CONNECTION_FIELDS: &[&str] = &[
+            "connection_mode",
+            "preferred_mode",
+            "port",
+            "serial_port",
+            "baudrate",
+            "baud",
+            "network_host",
+            "host",
+            "network_telnet_port",
+            "telnet_port",
+        ];
+        let request_has_conn = REG_CONNECTION_FIELDS
+            .iter()
+            .any(|k| object.get(*k).is_some_and(|v| !v.is_null()));
+        let conn_source = if request_has_conn {
+            Some(object)
+        } else {
+            source.get("input").and_then(serde_json::Value::as_object)
+        };
+        if let Some(src_map) = conn_source {
+            for conn_key in REG_CONNECTION_FIELDS {
+                if let Some(val) = src_map.get(*conn_key).filter(|v| !v.is_null()) {
+                    generate.insert((*conn_key).into(), val.clone());
+                }
+            }
+        }
         if let Some(motion) = object.get("machine_motion") {
             generate.insert("machine_motion".into(), motion.clone());
         }
+        let generate_with_defaults = self.with_remembered_work_area(&generate);
         let library = match self.effective_material_library() {
             Ok(library) => library,
             Err(error) => {
@@ -393,9 +421,9 @@ impl ApiService {
             .to_owned();
         let uploaded_gcode_known_air = (crate::send::workflow_air_gate_policy(Some(&source))
             == crate::send::AirGatePolicy::AllowWithNotice)
-            .then(|| self.remembered_air_assist(object));
+            .then(|| self.remembered_air_assist(&generate));
         let mut artifacts = match generate_image_or_gcode_artifacts(
-            &generate,
+            &generate_with_defaults,
             self.upload_root.as_deref(),
             self.generated_root.as_deref(),
             &self.send_gcode_roots(),
@@ -404,7 +432,14 @@ impl ApiService {
         ) {
             Ok(Some(artifacts)) => artifacts,
             Ok(None) => return http_json(500, failure("对位预览生成失败", None)),
-            Err(error) => return http_json(400, failure(error, None)),
+            Err(error) => {
+                if let Some((_, body)) =
+                    crate::generation::parse_feed_exceeds_max_rate_error(&error)
+                {
+                    return http_json(400, body);
+                }
+                return http_json(400, failure(error, None));
+            }
         };
         self.apply_time_calibration(artifacts.get_mut("time_estimate"), &generate);
         let new_sha = artifacts

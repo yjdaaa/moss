@@ -100,6 +100,7 @@ pub struct ApiService {
     manual_air_off_alerts: ManualAirOffAlerts,
     launching_workflows: LaunchReservations,
     target_open_locks: TargetOpenLocks,
+    target_estop_epochs: TargetEstopEpochs,
     short_io_targets: ShortIoTargets,
     material_write_lock: std::sync::Mutex<()>,
     feedback_adoption: std::sync::Mutex<()>,

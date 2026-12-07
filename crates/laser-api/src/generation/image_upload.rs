@@ -583,6 +583,9 @@ pub(crate) fn generate_image_or_gcode_artifacts(
 
         let mut res = serde_json::Map::new();
         res.insert("actual_params".into(), params.json());
+        if is_cut {
+            res.insert("laser_mode".into(), serde_json::json!("cut"));
+        }
         res.insert(
             "engraving_mode".into(),
             serde_json::json!(if is_cut {
@@ -639,7 +642,12 @@ pub(crate) fn generate_image_or_gcode_artifacts(
             "time_estimate".into(),
             time_estimate_json(&estimate, &motion),
         );
-        if let Some(warning) = feed_exceeds_max_rate_warning(params.feed, &motion) {
+        let speed_warning = if is_cut {
+            cut_feed_exceeds_max_rate_warning(params.feed, &motion)
+        } else {
+            feed_exceeds_max_rate_warning(params.feed, &motion)
+        };
+        if let Some(warning) = speed_warning {
             res.insert("warnings".into(), serde_json::json!([warning]));
         }
         return Ok(Some(res));
@@ -666,6 +674,14 @@ pub(crate) fn generate_image_or_gcode_artifacts(
         let gcode_bytes =
             std::fs::read(&gcode_path).map_err(|e| format!("读取刀路文件失败: {e}"))?;
         let gcode_str = String::from_utf8_lossy(&gcode_bytes);
+        let feed_scan = scan_gcode_active_laser_feeds(
+            gcode_str.lines(),
+            motion.firmware_max_rate_x_mm_per_min,
+            motion.firmware_max_rate_y_mm_per_min,
+        );
+        if let Some(violation) = feed_scan.m3_overspeed {
+            return Err(violation.prefixed_error());
+        }
 
         let mut hasher = sha2::Sha256::new();
         use sha2::Digest;
@@ -724,6 +740,20 @@ pub(crate) fn generate_image_or_gcode_artifacts(
             "time_estimate".into(),
             time_estimate_json(&estimate, &motion),
         );
+        let max_any_feed = match (
+            feed_scan.max_m3_feed_mm_per_min,
+            feed_scan.max_m4_feed_mm_per_min,
+        ) {
+            (Some(a), Some(b)) => Some(a.max(b)),
+            (Some(a), None) => Some(a),
+            (None, Some(b)) => Some(b),
+            (None, None) => None,
+        };
+        if let Some(feed_for_warn) = max_any_feed
+            && let Some(warning) = feed_exceeds_max_rate_warning(feed_for_warn, &motion)
+        {
+            res.insert("warnings".into(), serde_json::json!([warning]));
+        }
         if let Some(known_air) = uploaded_gcode_known_air {
             let (uses_m7, uses_m8) = crate::send::gcode_air_commands_in_text(&gcode_str);
             if let Some(notice) =

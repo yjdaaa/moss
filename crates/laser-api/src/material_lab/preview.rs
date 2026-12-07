@@ -203,6 +203,8 @@ impl ApiService {
                 failure("功率/速度区间无效：min 必须 ≤ max 且为正数", None),
             ));
         }
+        let motion =
+            crate::generation::parse_machine_motion(object).map_err(|e| (400, failure(e, None)))?;
         let task_type = if laser_mode == "cut" {
             "cut_contour"
         } else if engraving_mode == "outline" {
@@ -456,8 +458,6 @@ impl ApiService {
         std::fs::write(&gcode_path, gcode.as_bytes())
             .map_err(|e| (500, failure(format!("写入标定 G-code 失败: {e}"), None)))?;
         let gcode_sha = hex::encode(Sha256::digest(gcode.as_bytes()));
-        let motion =
-            crate::generation::parse_machine_motion(object).map_err(|e| (400, failure(e, None)))?;
         let estimate = laser_core::gcode::estimate_time_with(&gcode, &motion.profile);
         let cells_json = cells
             .iter()
@@ -547,9 +547,12 @@ impl ApiService {
         });
         if let (Some(map), serde_json::Value::Object(meta)) = (record.as_object_mut(), test_meta) {
             map.extend(meta);
-            if let Some(warning) =
+            let speed_warning = if laser_mode == "cut" {
+                crate::generation::cut_feed_exceeds_max_rate_warning(speed_max as f64, &motion)
+            } else {
                 crate::generation::feed_exceeds_max_rate_warning(speed_max as f64, &motion)
-            {
+            };
+            if let Some(warning) = speed_warning {
                 map.insert("warnings".into(), serde_json::json!([warning.clone()]));
                 if let Some(art) = map.get_mut("artifacts").and_then(|v| v.as_object_mut()) {
                     art.insert("warnings".into(), serde_json::json!([warning]));

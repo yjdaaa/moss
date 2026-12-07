@@ -3496,3 +3496,2254 @@ fn uncertain_job_estop_waits_for_throttled_tcp_reset_before_acknowledge_stop_clo
     drop(reconnect);
     srv.join().expect("server thread");
 }
+
+#[test]
+fn exit_abort_all_writes_0x18_to_all_machines_before_banner_waits_and_settles_active_telnet() {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::{Duration, Instant};
+
+    // 机器 A：运行中的 Telnet 活动任务，客户端 socket 接收缓冲中滞留未读状态报文，对端 70ms 后才轮询读 0x18。
+    // 若退出写完 0x18 不停顿直接关闭含未读 RX 数据的 socket，内核发 RST 会导致对端丢弃 0x18。
+    let active_listener = TcpListener::bind("127.0.0.1:0").expect("bind active");
+    let active_addr = active_listener.local_addr().expect("active addr");
+    let events: std::sync::Arc<std::sync::Mutex<Vec<(&'static str, Instant)>>> =
+        std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let active_consumed = std::sync::Arc::new(AtomicBool::new(false));
+    let events_a = events.clone();
+    let active_consumed_bg = active_consumed.clone();
+    let srv_a = std::thread::spawn(move || {
+        let (mut sock, _) = active_listener.accept().expect("accept active");
+        // 先塞入未读状态报告，制造客户端 RX 缓冲未排空场景
+        let _ = sock.write_all(b"<Run|MPos:8.000,4.000,0.000|Bf:12,255|FS:1200,500>\r\n");
+        let _ = sock.flush();
+        std::thread::sleep(Duration::from_millis(70));
+        let _ = sock.set_read_timeout(Some(Duration::from_millis(300)));
+        let mut buf = [0u8; 16];
+        if let Ok(n) = sock.read(&mut buf)
+            && buf[..n].contains(&0x18)
+        {
+            active_consumed_bg.store(true, Ordering::Release);
+            events_a
+                .lock()
+                .unwrap()
+                .push(("A_consumed", Instant::now()));
+        }
+    });
+
+    // 机器 B（待确认、持有打开句柄，静默 250ms 超时）与机器 C（待确认、句柄已释放需重连）
+    struct SlowBannerTransport {
+        name: &'static str,
+        events: std::sync::Arc<std::sync::Mutex<Vec<(&'static str, Instant)>>>,
+    }
+    impl laser_device::DeviceTransport for SlowBannerTransport {
+        fn write_line(&self, _line: &str) -> Result<(), String> {
+            Ok(())
+        }
+        fn write_realtime(&self, cmd: laser_device::RealtimeCommand) -> Result<(), String> {
+            if cmd == laser_device::RealtimeCommand::EmergencyStop {
+                self.events
+                    .lock()
+                    .unwrap()
+                    .push((self.name, Instant::now()));
+            }
+            Ok(())
+        }
+        fn read_line(&self) -> Result<Option<String>, String> {
+            self.read_line_timeout(Duration::from_millis(250))
+        }
+        fn read_line_timeout(&self, timeout: Duration) -> Result<Option<String>, String> {
+            std::thread::sleep(timeout.min(Duration::from_millis(200)));
+            self.events
+                .lock()
+                .unwrap()
+                .push(("banner_wait_polled", Instant::now()));
+            Err("silent timeout".into())
+        }
+    }
+
+    let events_c = events.clone();
+    let service = ApiService::new(
+        test_loopback_settings(),
+        laser_contracts::builtin_material_library(),
+    )
+    .with_transport_factory(std::sync::Arc::new(move |spec| {
+        assert_eq!(spec.describe(), "127.0.0.1:2303");
+        Ok(Box::new(SlowBannerTransport {
+            name: "C_0x18",
+            events: events_c.clone(),
+        }) as Box<dyn laser_device::DeviceTransport>)
+    }));
+
+    let tcp_a = std::sync::Arc::new(
+        laser_device::TcpGrbl::connect(&active_addr.to_string()).expect("connect active"),
+    );
+    // 确保对端发来的未读 `<Run|...>` 已进入客户端内核接收缓冲且无人读取
+    std::thread::sleep(Duration::from_millis(20));
+
+    let spec_a = laser_device::ConnectionSpec::Tcp {
+        host: active_addr.ip().to_string(),
+        port: active_addr.port(),
+    };
+    service.active_jobs.lock().unwrap().insert(
+        "wf-exit-a".into(),
+        std::sync::Arc::new(ActiveJob {
+            workflow_id: "wf-exit-a".into(),
+            mode: "network",
+            target: spec_a.describe(),
+            cancel: laser_device::CancellationToken::default(),
+            progress: Default::default(),
+            transport: tcp_a,
+            started_at: Instant::now(),
+            spec: Some(spec_a),
+        }),
+    );
+
+    let spec_b = laser_device::ConnectionSpec::Tcp {
+        host: "127.0.0.1".into(),
+        port: 2302,
+    };
+    let active_b = ActiveJob {
+        workflow_id: "wf-exit-b".into(),
+        mode: "network",
+        target: spec_b.describe(),
+        cancel: laser_device::CancellationToken::default(),
+        progress: Default::default(),
+        transport: std::sync::Arc::new(SlowBannerTransport {
+            name: "B_0x18",
+            events: events.clone(),
+        }),
+        started_at: Instant::now(),
+        spec: Some(spec_b),
+    };
+    service.uncertain_jobs.lock().unwrap().insert(
+        "wf-exit-b".into(),
+        UncertainJob::from_active(&active_b, active_b.spec.clone()),
+    );
+
+    let spec_c = laser_device::ConnectionSpec::Tcp {
+        host: "127.0.0.1".into(),
+        port: 2303,
+    };
+    let dummy_c = ActiveJob {
+        workflow_id: "wf-exit-c".into(),
+        mode: "network",
+        target: spec_c.describe(),
+        cancel: laser_device::CancellationToken::default(),
+        progress: Default::default(),
+        transport: std::sync::Arc::new(laser_device::FakeGrbl::new(Vec::<String>::new())),
+        started_at: Instant::now(),
+        spec: Some(spec_c),
+    };
+    let uncertain_c = UncertainJob::from_active(&dummy_c, dummy_c.spec.clone());
+    let _ = uncertain_c.release_handle();
+    service
+        .uncertain_jobs
+        .lock()
+        .unwrap()
+        .insert("wf-exit-c".into(), uncertain_c);
+
+    let exit_started = Instant::now();
+    service
+        .abort_all_active_jobs()
+        .expect("two-round exit abort");
+    // 模拟进程退出立即销毁所有表与 socket
+    service.active_jobs.lock().unwrap().clear();
+    service.uncertain_jobs.lock().unwrap().clear();
+    drop(service);
+
+    srv_a.join().expect("join active server");
+    assert!(
+        active_consumed.load(Ordering::Acquire),
+        "运行中含未读 RX 缓冲的 Telnet 连接在退出关 socket 前必须已完成有界停顿让固件读走 0x18"
+    );
+
+    let log = events.lock().unwrap().clone();
+    let t_b = log
+        .iter()
+        .find(|(n, _)| *n == "B_0x18")
+        .expect("B wrote 0x18")
+        .1;
+    let t_c = log
+        .iter()
+        .find(|(n, _)| *n == "C_0x18")
+        .expect("C wrote 0x18")
+        .1;
+    let first_banner_poll_end = log
+        .iter()
+        .find(|(n, _)| *n == "banner_wait_polled")
+        .expect("banner wait ran")
+        .1;
+    assert!(
+        t_b < first_banner_poll_end && t_c < first_banner_poll_end,
+        "所有机器必须在任何横幅等待结束前先收到 0x18: {log:?}"
+    );
+    assert!(
+        t_b.duration_since(exit_started) < Duration::from_millis(180)
+            && t_c.duration_since(exit_started) < Duration::from_millis(180),
+        "第 2/3 台机器不得被前一台的横幅等待拖延 250ms+: t_b={:?}, t_c={:?}",
+        t_b.duration_since(exit_started),
+        t_c.duration_since(exit_started)
+    );
+}
+
+#[test]
+fn concurrent_estop_is_never_blocked_by_banner_wait_or_slow_connect_and_eof_triggers_air_alert() {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::{Duration, Instant};
+
+    // 1) 同一目标正在等待复位横幅（250ms 静默）期间：并发急停（无论按 job_id 还是按目标地址开连接）均立即发出 0x18 并返回，不排在横幅等待后面
+    {
+        struct SilentHoldTransport {
+            estops: std::sync::Arc<AtomicUsize>,
+        }
+        impl laser_device::DeviceTransport for SilentHoldTransport {
+            fn write_line(&self, _line: &str) -> Result<(), String> {
+                Ok(())
+            }
+            fn write_realtime(&self, cmd: laser_device::RealtimeCommand) -> Result<(), String> {
+                if cmd == laser_device::RealtimeCommand::EmergencyStop {
+                    self.estops.fetch_add(1, Ordering::AcqRel);
+                }
+                Ok(())
+            }
+            fn read_line(&self) -> Result<Option<String>, String> {
+                self.read_line_timeout(Duration::from_millis(250))
+            }
+            fn read_line_timeout(&self, timeout: Duration) -> Result<Option<String>, String> {
+                std::thread::sleep(timeout);
+                Err("silent".into())
+            }
+        }
+
+        let estops = std::sync::Arc::new(AtomicUsize::new(0));
+        let service = std::sync::Arc::new(ApiService::new(
+            test_loopback_settings(),
+            laser_contracts::builtin_material_library(),
+        ));
+        let spec = laser_device::ConnectionSpec::Tcp {
+            host: "127.0.0.1".into(),
+            port: 2391,
+        };
+        let active = ActiveJob {
+            workflow_id: "wf-banner-hold".into(),
+            mode: "network",
+            target: spec.describe(),
+            cancel: laser_device::CancellationToken::default(),
+            progress: Default::default(),
+            transport: std::sync::Arc::new(SilentHoldTransport {
+                estops: estops.clone(),
+            }),
+            started_at: Instant::now(),
+            spec: Some(spec),
+        };
+        service.uncertain_jobs.lock().unwrap().insert(
+            "wf-banner-hold".into(),
+            UncertainJob::from_active(&active, active.spec.clone()),
+        );
+
+        let svc_bg = service.clone();
+        let first_estop = std::thread::spawn(move || {
+            post_json(
+                &svc_bg,
+                "/api/safe-action",
+                &serde_json::json!({
+                    "action": "emergency_stop",
+                    "confirmed": true,
+                    "job_id": "wf-banner-hold"
+                }),
+            )
+        });
+        std::thread::sleep(Duration::from_millis(25));
+
+        // 并发急停 A（带 job_id）与并发急停 B（不带 job_id，走 safe_action opener）都必须在 <180ms 内完成（远低于 250ms 横幅预算，且耐受 CI 线程抖动）
+        let t1 = Instant::now();
+        let second_by_job = post_json(
+            &service,
+            "/api/safe-action",
+            &serde_json::json!({
+                "action": "emergency_stop",
+                "confirmed": true,
+                "job_id": "wf-banner-hold"
+            }),
+        );
+        let d1 = t1.elapsed();
+        assert_eq!(second_by_job["success"], true, "{second_by_job}");
+        assert!(
+            d1 < Duration::from_millis(180),
+            "同 job 并发急停不得排在 250ms 横幅等待后面，实际耗时 {d1:?}"
+        );
+
+        let t2 = Instant::now();
+        let third_by_target = post_json(
+            &service,
+            "/api/safe-action",
+            &serde_json::json!({
+                "action": "emergency_stop",
+                "confirmed": true,
+                "connection_mode": "network",
+                "host": "127.0.0.1",
+                "telnet_port": 2391
+            }),
+        );
+        let d2 = t2.elapsed();
+        assert_eq!(third_by_target["success"], true, "{third_by_target}");
+        assert!(
+            d2 < Duration::from_millis(180),
+            "同目标地址并发急停不得排在 target_open_mutex / 横幅等待后面，实际耗时 {d2:?}"
+        );
+        assert!(
+            estops.load(Ordering::Acquire) >= 3,
+            "三次急停都必须真实写出 0x18"
+        );
+        assert_eq!(first_estop.join().unwrap()["success"], true);
+    }
+
+    // 2a) 网络目标：发送/续雕（原本会握手、$X 并下发 G-code）正在慢建连（420ms）并持有 target_open_mutex 时：
+    //     并发急停立即递增每目标急停纪元并另开回退连接写出 0x18；慢建连随后建连成功时必须因纪元变化立即中止，
+    //     设备上绝不出现任何 `$X`、`$$` 或 G-code 行！
+    {
+        use sha2::{Digest, Sha256};
+        let temp = tempfile::tempdir().unwrap();
+        let gcode_text = "G21\nG90\nM4 S500\nG1 X15 Y15 F1200\nM5 S0\nM2\n";
+        std::fs::write(temp.path().join("slow_epoch.gcode"), gcode_text).unwrap();
+        let gcode_sha = hex::encode(Sha256::digest(gcode_text.as_bytes()));
+
+        let call_count = std::sync::Arc::new(AtomicUsize::new(0));
+        // 配备完整可跑通响应：若未按急停纪元拦截，持锁方将顺利握手、发送 $X 并流式下发 G-code！
+        let slow_holder_dev = laser_device::FakeGrbl::new(
+            [
+                "$10=3",
+                "$30=1000",
+                "$32=1",
+                "ok",
+                "error:3",
+                "<Alarm|MPos:0,0,0|Bf:15,128>",
+                "ok",
+                "<Idle|MPos:0,0,0|Bf:15,128>",
+                "<Idle|MPos:0,0,0|Bf:15,128>",
+                "ok",
+                "ok",
+                "ok",
+                "ok",
+                "ok",
+                "ok",
+                "ok",
+                "<Idle|MPos:15,15,0|Bf:15,128>",
+            ]
+            .map(str::to_owned),
+        );
+        let fast_estop_dev = laser_device::FakeGrbl::new(Vec::<String>::new());
+        let holder_dev_bg = slow_holder_dev.clone();
+        let fast_dev_bg = fast_estop_dev.clone();
+        let count_bg = call_count.clone();
+        let service = std::sync::Arc::new(
+            ApiService::new(
+                test_loopback_settings(),
+                laser_contracts::builtin_material_library(),
+            )
+            .with_preview_roots(vec![temp.path().to_path_buf()])
+            .with_transport_factory(std::sync::Arc::new(move |_spec| {
+                let idx = count_bg.fetch_add(1, Ordering::AcqRel);
+                if idx == 0 {
+                    // 第 1 次建连（持锁方发送/续雕）：慢建连 420ms 后成功连上设备
+                    std::thread::sleep(Duration::from_millis(420));
+                    Ok(Box::new(holder_dev_bg.clone()) as Box<dyn laser_device::DeviceTransport>)
+                } else {
+                    // 第 2 次建连（并发 emergency_stop 回退通道）：立即可用
+                    Ok(Box::new(fast_dev_bg.clone()) as Box<dyn laser_device::DeviceTransport>)
+                }
+            })),
+        );
+        service.workflows.lock().unwrap().insert(
+            "wf-slow-net-send".into(),
+            serde_json::json!({
+                "workflow_id": "wf-slow-net-send",
+                "status": "cancelled",
+                "material": "椴木",
+                "thickness_mm": 3.0,
+                "artifacts": {
+                    "gcode_file": "slow_epoch.gcode",
+                    "gcode_sha256": gcode_sha
+                },
+                "confirmation_snapshot": {
+                    "gcode_file": "slow_epoch.gcode",
+                    "gcode_sha256": gcode_sha
+                },
+                "send_result": {
+                    "cancelled": true,
+                    "can_resume": true,
+                    "resume_boundary_source": "device_hold_ln",
+                    "resumable_from_line": 1,
+                    "lines_completed": 1,
+                    "lines_sent": 2,
+                    "total_lines": 6,
+                    "mode": "network",
+                    "target": "127.0.0.1:2392",
+                    "origin_mpos": [0.0, 0.0, 0.0]
+                }
+            }),
+        );
+
+        let svc_slow = service.clone();
+        let slow_send = std::thread::spawn(move || {
+            post_json(
+                &svc_slow,
+                "/api/workflow",
+                &serde_json::json!({
+                    "action": "resume",
+                    "workflow_id": "wf-slow-net-send",
+                    "confirmed": true,
+                    "connection_mode": "network",
+                    "network_host": "127.0.0.1",
+                    "network_telnet_port": 2392
+                }),
+            )
+        });
+        std::thread::sleep(Duration::from_millis(30));
+
+        let started = Instant::now();
+        let estop_res = post_json(
+            &service,
+            "/api/safe-action",
+            &serde_json::json!({
+                "action": "emergency_stop",
+                "confirmed": true,
+                "connection_mode": "network",
+                "host": "127.0.0.1",
+                "telnet_port": 2392
+            }),
+        );
+        let elapsed = started.elapsed();
+        assert_eq!(estop_res["success"], true, "{estop_res}");
+        assert!(
+            elapsed < Duration::from_millis(180),
+            "慢建连持有 target_open_mutex 期间急停不得被阻塞 420ms，实际耗时 {elapsed:?}"
+        );
+        assert_eq!(fast_estop_dev.realtime(), vec![0x18]);
+
+        let slow_send_res = slow_send.join().unwrap();
+        assert_eq!(
+            slow_send_res["success"], false,
+            "急停之后慢建连完成的发送/续雕必须被急停纪元中止: {slow_send_res}"
+        );
+        assert_eq!(
+            slow_send_res["detail"]["error_code"], "workflow_cancelled",
+            "{slow_send_res}"
+        );
+        assert!(
+            slow_holder_dev.lines().is_empty(),
+            "被急停纪元中止的持锁方连接上不得发出任何 $X、$$ 或 G-code 行，实际收到: {:?}",
+            slow_holder_dev.lines()
+        );
+        assert!(
+            slow_holder_dev.realtime().contains(&0x18),
+            "持锁方建连完成后也必须补发 0x18: {:?}",
+            slow_holder_dev.realtime()
+        );
+    }
+
+    // 2b) 串口目标：持锁方慢打开串口（120ms）期间并发急停绝不打开第二个串口（避免端口占用失败），
+    //     而是有界轮询借用持锁方句柄写 0x18，且持锁方的发送/解锁被急停纪元中止、不发任何 $X 或 G-code 行
+    {
+        use sha2::{Digest, Sha256};
+        let temp = tempfile::tempdir().unwrap();
+        let gcode_text = "G21\nG90\nM4 S500\nG1 X10 Y10 F1200\nM5 S0\nM2\n";
+        std::fs::write(temp.path().join("serial_epoch.gcode"), gcode_text).unwrap();
+        let gcode_sha = hex::encode(Sha256::digest(gcode_text.as_bytes()));
+
+        let serial_opens = std::sync::Arc::new(AtomicUsize::new(0));
+        let serial_dev = laser_device::FakeGrbl::new(
+            [
+                "$10=3",
+                "$30=1000",
+                "$32=1",
+                "ok",
+                "error:3",
+                "<Idle|MPos:0,0,0|Bf:15,128>",
+                "ok",
+                "ok",
+                "ok",
+                "ok",
+                "ok",
+                "ok",
+                "ok",
+                "<Idle|MPos:10,10,0|Bf:15,128>",
+            ]
+            .map(str::to_owned),
+        );
+        let serial_opens_bg = serial_opens.clone();
+        let serial_dev_bg = serial_dev.clone();
+        let service = std::sync::Arc::new(
+            ApiService::new(
+                test_loopback_settings(),
+                laser_contracts::builtin_material_library(),
+            )
+            .with_preview_roots(vec![temp.path().to_path_buf()])
+            .with_transport_factory(std::sync::Arc::new(move |spec| {
+                assert!(matches!(spec, laser_device::ConnectionSpec::Serial { .. }));
+                let n = serial_opens_bg.fetch_add(1, Ordering::AcqRel);
+                if n > 0 {
+                    // 真实 OS 串口在已打开时第二次 open 会报端口忙！
+                    return Err("串口已被占用 (Port busy)".into());
+                }
+                std::thread::sleep(Duration::from_millis(120));
+                Ok(Box::new(serial_dev_bg.clone()) as Box<dyn laser_device::DeviceTransport>)
+            })),
+        );
+        service.workflows.lock().unwrap().insert(
+            "wf-serial-send".into(),
+            serde_json::json!({
+                "workflow_id": "wf-serial-send",
+                "status": "preview_ready",
+                "material": "椴木",
+                "thickness_mm": 3.0,
+                "artifacts": {
+                    "gcode_file": "serial_epoch.gcode",
+                    "gcode_sha256": gcode_sha
+                },
+                "confirmation_snapshot": {
+                    "gcode_file": "serial_epoch.gcode",
+                    "gcode_sha256": gcode_sha
+                }
+            }),
+        );
+
+        let svc_send = service.clone();
+        let slow_serial_send = std::thread::spawn(move || {
+            post_json(
+                &svc_send,
+                "/api/workflow",
+                &serde_json::json!({
+                    "action": "confirm_send",
+                    "workflow_id": "wf-serial-send",
+                    "confirmed": true,
+                    "connection_mode": "serial",
+                    "port": "COM9",
+                    "baudrate": 115200
+                }),
+            )
+        });
+        std::thread::sleep(Duration::from_millis(25));
+
+        let serial_estop = post_json(
+            &service,
+            "/api/safe-action",
+            &serde_json::json!({
+                "action": "emergency_stop",
+                "confirmed": true,
+                "connection_mode": "serial",
+                "port": "COM9",
+                "baudrate": 115200
+            }),
+        );
+        assert_eq!(
+            serial_estop["success"], true,
+            "串口慢打开期间急停必须轮询借用句柄成功而不双开报错: {serial_estop}"
+        );
+        let serial_send_res = slow_serial_send.join().unwrap();
+        assert_eq!(serial_send_res["success"], false, "{serial_send_res}");
+        assert_eq!(
+            serial_opens.load(Ordering::Acquire),
+            1,
+            "串口只允许打开一次"
+        );
+        assert!(
+            serial_dev.lines().is_empty(),
+            "串口发送被急停中止后不得发出任何 $X 或 G-code 行: {:?}",
+            serial_dev.lines()
+        );
+        assert!(
+            serial_dev.realtime().contains(&0x18),
+            "串口必须收到 0x18: {:?}",
+            serial_dev.realtime()
+        );
+    }
+
+    // 3) 横幅等待期间收到 EOF：UncertainJob（已开启气泵）置位 connection_lost 并自动触发“请手动关闭气泵”提醒
+    {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind air eof");
+        let addr = listener.local_addr().expect("addr");
+        let srv = std::thread::spawn(move || {
+            let (mut sock, _) = listener.accept().expect("accept");
+            let mut b = [0u8; 8];
+            let _ = sock.read(&mut b);
+            let _ = Write::flush(&mut sock);
+            // 收到 0x18 后对端直接断开（EOF，无复位横幅）
+            drop(sock);
+        });
+
+        let service = ApiService::new(
+            test_loopback_settings(),
+            laser_contracts::builtin_material_library(),
+        );
+        let tcp = std::sync::Arc::new(
+            laser_device::TcpGrbl::connect(&addr.to_string()).expect("connect air eof"),
+        );
+        let spec = laser_device::ConnectionSpec::Tcp {
+            host: addr.ip().to_string(),
+            port: addr.port(),
+        };
+        let progress = std::sync::Arc::new(laser_device::JobProgress::default());
+        progress.uses_air_assist.store(true, Ordering::Release);
+        let active = ActiveJob {
+            workflow_id: "wf-air-banner-eof".into(),
+            mode: "network",
+            target: spec.describe(),
+            cancel: laser_device::CancellationToken::default(),
+            progress,
+            transport: tcp,
+            started_at: Instant::now(),
+            spec: Some(spec),
+        };
+        let u_job = UncertainJob::from_active(&active, active.spec.clone());
+        assert!(
+            !u_job.manual_air_off_required(),
+            "断线前正常取消态不应要求手动关气泵"
+        );
+        service
+            .uncertain_jobs
+            .lock()
+            .unwrap()
+            .insert("wf-air-banner-eof".into(), u_job.clone());
+
+        let estop = post_json(
+            &service,
+            "/api/safe-action",
+            &serde_json::json!({
+                "action": "emergency_stop",
+                "confirmed": true,
+                "job_id": "wf-air-banner-eof"
+            }),
+        );
+        assert_eq!(estop["success"], true, "{estop}");
+        srv.join().expect("join air eof");
+
+        assert!(
+            u_job.connection_lost.load(Ordering::Acquire),
+            "横幅等待读到 EOF 必须将 connection_lost 置为 true"
+        );
+        assert!(u_job.manual_air_off_required());
+        let targets = parse_json_response(
+            &service.handle_http(b"GET /api/jobs/stop-targets HTTP/1.1\r\nHost: localhost\r\n\r\n"),
+        );
+        let alerts = targets["result"]["manual_air_off_alerts"]
+            .as_array()
+            .expect("manual_air_off_alerts array");
+        assert!(
+            alerts.iter().any(|a| a["job_id"] == "wf-air-banner-eof"
+                && a["manual_air_off_hint"]
+                    .as_str()
+                    .unwrap_or("")
+                    .contains("请手动关闭气泵")),
+            "EOF 置位 connection_lost 后必须触发请手动关闭气泵提醒: {targets}"
+        );
+    }
+
+    // 4) 不带 job_id 按目标地址发 emergency_stop（走 safe_action opener 命中 UncertainJob）读到 EOF 同样必须置位 connection_lost 与手动关气泵提醒
+    {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind opener eof");
+        let addr = listener.local_addr().expect("addr");
+        let srv = std::thread::spawn(move || {
+            let (mut sock, _) = listener.accept().expect("accept");
+            let mut b = [0u8; 8];
+            let _ = sock.read(&mut b);
+            drop(sock);
+        });
+        let service = ApiService::new(
+            test_loopback_settings(),
+            laser_contracts::builtin_material_library(),
+        );
+        let tcp = std::sync::Arc::new(
+            laser_device::TcpGrbl::connect(&addr.to_string()).expect("connect opener eof"),
+        );
+        let spec = laser_device::ConnectionSpec::Tcp {
+            host: addr.ip().to_string(),
+            port: addr.port(),
+        };
+        let progress = std::sync::Arc::new(laser_device::JobProgress::default());
+        progress.uses_air_assist.store(true, Ordering::Release);
+        let active = ActiveJob {
+            workflow_id: "wf-opener-air-eof".into(),
+            mode: "network",
+            target: spec.describe(),
+            cancel: laser_device::CancellationToken::default(),
+            progress,
+            transport: tcp,
+            started_at: Instant::now(),
+            spec: Some(spec),
+        };
+        let u_job = UncertainJob::from_active(&active, active.spec.clone());
+        service
+            .uncertain_jobs
+            .lock()
+            .unwrap()
+            .insert("wf-opener-air-eof".into(), u_job.clone());
+
+        let estop = post_json(
+            &service,
+            "/api/safe-action",
+            &serde_json::json!({
+                "action": "emergency_stop",
+                "confirmed": true,
+                "connection_mode": "network",
+                "host": addr.ip().to_string(),
+                "telnet_port": addr.port()
+            }),
+        );
+        assert_eq!(estop["success"], true, "{estop}");
+        srv.join().expect("join opener eof");
+        assert!(
+            u_job.connection_lost.load(Ordering::Acquire),
+            "opener 命中待确认任务时遇到 EOF 也必须置位 connection_lost"
+        );
+        assert!(
+            service
+                .manual_air_off_alerts
+                .lock()
+                .unwrap()
+                .contains_key(&u_job.target),
+            "opener 命中待确认任务遇到 EOF 必须写入 manual_air_off_alerts"
+        );
+    }
+
+    // 5) 退出 abort_all_active_jobs：已释放句柄且离线慢重连（420ms）的待确认设备不得拖延现成打开句柄或另一台在线重连设备写 0x18
+    {
+        let estop_times: std::sync::Arc<std::sync::Mutex<Vec<(&'static str, Instant)>>> =
+            std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        struct StampTransport {
+            name: &'static str,
+            stamp: std::sync::Arc<std::sync::Mutex<Vec<(&'static str, Instant)>>>,
+        }
+        impl laser_device::DeviceTransport for StampTransport {
+            fn write_line(&self, _line: &str) -> Result<(), String> {
+                Ok(())
+            }
+            fn write_realtime(&self, cmd: laser_device::RealtimeCommand) -> Result<(), String> {
+                if cmd == laser_device::RealtimeCommand::EmergencyStop {
+                    self.stamp.lock().unwrap().push((self.name, Instant::now()));
+                }
+                Ok(())
+            }
+            fn read_line(&self) -> Result<Option<String>, String> {
+                Ok(None)
+            }
+        }
+
+        let stamp_factory = estop_times.clone();
+        let service = ApiService::new(
+            test_loopback_settings(),
+            laser_contracts::builtin_material_library(),
+        )
+        .with_transport_factory(std::sync::Arc::new(move |spec| {
+            if spec.describe() == "127.0.0.1:2401" {
+                std::thread::sleep(Duration::from_millis(420));
+                Err("offline peer".into())
+            } else {
+                Ok(Box::new(StampTransport {
+                    name: "reconnected_fast",
+                    stamp: stamp_factory.clone(),
+                }) as Box<dyn laser_device::DeviceTransport>)
+            }
+        }));
+
+        for (id, port, release, name) in [
+            ("wf-offline-1", 2401u16, true, "offline"),
+            ("wf-open-2", 2402u16, false, "already_open"),
+            ("wf-fast-3", 2403u16, true, "reconnected_fast"),
+        ] {
+            let spec = laser_device::ConnectionSpec::Tcp {
+                host: "127.0.0.1".into(),
+                port,
+            };
+            let active = ActiveJob {
+                workflow_id: id.into(),
+                mode: "network",
+                target: spec.describe(),
+                cancel: laser_device::CancellationToken::default(),
+                progress: Default::default(),
+                transport: std::sync::Arc::new(StampTransport {
+                    name,
+                    stamp: estop_times.clone(),
+                }),
+                started_at: Instant::now(),
+                spec: Some(spec),
+            };
+            let u = UncertainJob::from_active(&active, active.spec.clone());
+            if release {
+                let _ = u.release_handle();
+            }
+            service.uncertain_jobs.lock().unwrap().insert(id.into(), u);
+        }
+
+        let t0 = Instant::now();
+        let res = service.abort_all_active_jobs();
+        assert!(res.is_err(), "offline peer error should be surfaced");
+        let stamps = estop_times.lock().unwrap().clone();
+        let open_dt = stamps
+            .iter()
+            .find(|(n, _)| *n == "already_open")
+            .expect("open handle wrote 0x18")
+            .1
+            .duration_since(t0);
+        let fast_dt = stamps
+            .iter()
+            .find(|(n, _)| *n == "reconnected_fast")
+            .expect("online reconnect wrote 0x18")
+            .1
+            .duration_since(t0);
+        assert!(
+            open_dt < Duration::from_millis(160) && fast_dt < Duration::from_millis(180),
+            "离线慢重连不得拖延现成句柄或并行在线重连写 0x18: open_dt={open_dt:?}, fast_dt={fast_dt:?}"
+        );
+    }
+
+    // 6) 按待确认任务 job_id 急停时，若同目标已有活动任务（如回零/解锁正在运行），直接复用该活动句柄取消并写 0x18，绝不另开第二通道
+    {
+        let factory_calls = std::sync::Arc::new(AtomicUsize::new(0));
+        let fc_bg = factory_calls.clone();
+        let service = ApiService::new(
+            test_loopback_settings(),
+            laser_contracts::builtin_material_library(),
+        )
+        .with_transport_factory(std::sync::Arc::new(move |_spec| {
+            fc_bg.fetch_add(1, Ordering::AcqRel);
+            Err("must not open new channel when active_jobs has same target".into())
+        }));
+        let spec = laser_device::ConnectionSpec::Tcp {
+            host: "127.0.0.1".into(),
+            port: 2411,
+        };
+        let old_fake = std::sync::Arc::new(laser_device::FakeGrbl::new(Vec::<String>::new()));
+        let old_active = ActiveJob {
+            workflow_id: "wf-old-uncertain".into(),
+            mode: "network",
+            target: spec.describe(),
+            cancel: laser_device::CancellationToken::default(),
+            progress: Default::default(),
+            transport: old_fake,
+            started_at: Instant::now(),
+            spec: Some(spec.clone()),
+        };
+        let u = UncertainJob::from_active(&old_active, old_active.spec.clone());
+        // 模拟后续同目标启动了新的 home/unlock 活动任务：旧待确认句柄已释放，新活动句柄在 active_jobs 中
+        let _ = u.release_handle();
+        service
+            .uncertain_jobs
+            .lock()
+            .unwrap()
+            .insert("wf-old-uncertain".into(), u);
+
+        let home_fake = std::sync::Arc::new(laser_device::FakeGrbl::new(Vec::<String>::new()));
+        let home_cancel = laser_device::CancellationToken::default();
+        service.active_jobs.lock().unwrap().insert(
+            "safe-home-live".into(),
+            std::sync::Arc::new(ActiveJob {
+                workflow_id: "safe-home-live".into(),
+                mode: "network",
+                target: spec.describe(),
+                cancel: home_cancel.clone(),
+                progress: Default::default(),
+                transport: home_fake.clone(),
+                started_at: Instant::now(),
+                spec: Some(spec),
+            }),
+        );
+
+        let estop = post_json(
+            &service,
+            "/api/safe-action",
+            &serde_json::json!({
+                "action": "emergency_stop",
+                "confirmed": true,
+                "job_id": "wf-old-uncertain"
+            }),
+        );
+        assert_eq!(estop["success"], true, "{estop}");
+        assert_eq!(factory_calls.load(Ordering::Acquire), 0);
+        assert!(home_cancel.is_cancelled(), "同目标活动任务必须被取消");
+        assert_eq!(home_fake.realtime(), vec![0x18]);
+    }
+
+    // 7) 借用别人短 I/O 句柄写 0x18：返回 shared（不报连接被关闭），且对方提前 drop ShortIoGuard 时保持到写出后 100ms；
+    //    而独立短连接写 0x18 后对端真断开（EOF）时，保留 success=true 并在消息追加“连接被设备关闭，0x18 可能未送达，请按实体急停”
+    {
+        let service = ApiService::new(
+            test_loopback_settings(),
+            laser_contracts::builtin_material_library(),
+        )
+        .with_transport_factory(std::sync::Arc::new(move |_spec| {
+            // 独立短连接（无在途句柄）：FakeGrbl 空队列立即返回 Ok(None) 模拟对端关闭（EOF）
+            Ok(Box::new(laser_device::FakeGrbl::new(Vec::<String>::new()))
+                as Box<dyn laser_device::DeviceTransport>)
+        }));
+
+        // 7a) 借用 short_io_targets 句柄
+        let borrowed_dev = std::sync::Arc::new(laser_device::FakeGrbl::new(Vec::<String>::new()));
+        let short_guard = register_short_io_target(
+            &service.short_io_targets,
+            "127.0.0.1:2412",
+            borrowed_dev.clone(),
+        );
+        let t_estop = Instant::now();
+        let borrowed_estop = post_json(
+            &service,
+            "/api/safe-action",
+            &serde_json::json!({
+                "action": "emergency_stop",
+                "confirmed": true,
+                "connection_mode": "network",
+                "host": "127.0.0.1",
+                "telnet_port": 2412
+            }),
+        );
+        assert_eq!(borrowed_estop["success"], true, "{borrowed_estop}");
+        assert_eq!(
+            borrowed_estop["detail"].as_str(),
+            Some("post_reset_banner=shared"),
+            "{borrowed_estop}"
+        );
+        assert!(
+            !borrowed_estop["result"]
+                .as_str()
+                .unwrap_or("")
+                .contains("连接被设备关闭"),
+            "借用共享句柄不得误报连接被设备关闭: {borrowed_estop}"
+        );
+        assert_eq!(borrowed_dev.realtime(), vec![0x18]);
+        // 拥有方几毫秒后立即 drop ShortIoGuard，必须阻塞补足到 0x18 写出后至少 POST_RESET_MIN_HOLD (100ms)
+        std::thread::sleep(Duration::from_millis(10));
+        drop(short_guard);
+        assert!(
+            t_estop.elapsed() >= laser_device::POST_RESET_MIN_HOLD,
+            "ShortIoGuard 释放前必须等到 0x18 写出时刻 + 100ms，实际 {0:?}",
+            t_estop.elapsed()
+        );
+
+        // 7b) 独立短连接写 0x18 后对端直接 EOF（无横幅）：保留成功但消息明确提示按实体急停
+        let standalone_eof_estop = post_json(
+            &service,
+            "/api/safe-action",
+            &serde_json::json!({
+                "action": "emergency_stop",
+                "confirmed": true,
+                "connection_mode": "network",
+                "host": "127.0.0.1",
+                "telnet_port": 2413
+            }),
+        );
+        assert_eq!(
+            standalone_eof_estop["success"], true,
+            "{standalone_eof_estop}"
+        );
+        assert_eq!(
+            standalone_eof_estop["detail"].as_str(),
+            Some("post_reset_banner=eof")
+        );
+        let eof_msg = standalone_eof_estop["result"].as_str().unwrap_or("");
+        assert!(
+            eof_msg.contains("连接被设备关闭，0x18 可能未送达，请按实体急停"),
+            "独立短连接 EOF 必须追加实体急停提示: {standalone_eof_estop}"
+        );
+    }
+}
+
+fn assert_device_received_no_unlock_motion_or_gcode(lines: &[String], context: &str) {
+    for raw in lines {
+        let upper = raw.trim().to_ascii_uppercase();
+        let forbidden = upper.starts_with("$X")
+            || upper.starts_with("$SD/RUN")
+            || upper.starts_with("$H")
+            || upper.starts_with("$J")
+            || upper.starts_with('G')
+            || upper.starts_with('M')
+            || upper.starts_with('N');
+        assert!(
+            !forbidden,
+            "{context}: 设备上不得出现 $X、$SD/Run、$H、$J 或任何 G-code 行，实际收到: {lines:?}"
+        );
+    }
+}
+
+#[test]
+fn estop_epoch_alone_aborts_slow_send_when_launch_token_is_unbound() {
+    use sha2::{Digest, Sha256};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::time::Duration;
+
+    let temp = tempfile::tempdir().unwrap();
+    let gcode_text = "G21\nG90\nM4 S500\nG1 X15 Y15 F1200\nM5 S0\nM2\n";
+    std::fs::write(temp.path().join("unbound_epoch.gcode"), gcode_text).unwrap();
+    let gcode_sha = hex::encode(Sha256::digest(gcode_text.as_bytes()));
+
+    let holder_dev = laser_device::FakeGrbl::new(
+        [
+            "$10=3",
+            "$30=1000",
+            "$32=1",
+            "ok",
+            "error:3",
+            "<Alarm|MPos:0,0,0|Bf:15,128>",
+            "ok",
+            "<Idle|MPos:0,0,0|Bf:15,128>",
+            "ok",
+            "ok",
+            "ok",
+            "ok",
+            "ok",
+            "ok",
+            "ok",
+            "<Idle|MPos:15,15,0|Bf:15,128>",
+        ]
+        .map(str::to_owned),
+    );
+    let estop_dev = laser_device::FakeGrbl::new(Vec::<String>::new());
+    let call_count = std::sync::Arc::new(AtomicUsize::new(0));
+    let token_was_uncancelled_after_estop = std::sync::Arc::new(AtomicBool::new(false));
+
+    let service_slot: std::sync::Arc<std::sync::OnceLock<std::sync::Arc<ApiService>>> =
+        std::sync::Arc::new(std::sync::OnceLock::new());
+    let slot_bg = service_slot.clone();
+    let holder_bg = holder_dev.clone();
+    let estop_bg = estop_dev.clone();
+    let count_bg = call_count.clone();
+    let uncancelled_bg = token_was_uncancelled_after_estop.clone();
+
+    let service = std::sync::Arc::new(
+        ApiService::new(
+            test_loopback_settings(),
+            laser_contracts::builtin_material_library(),
+        )
+        .with_preview_roots(vec![temp.path().to_path_buf()])
+        .with_transport_factory(std::sync::Arc::new(move |_spec| {
+            let idx = count_bg.fetch_add(1, Ordering::AcqRel);
+            if idx == 0 {
+                let svc = slot_bg.get().expect("service initialized");
+                // 关键：在急停到来前清除 active_targets 绑定，使 cancel_launching_workflows_for_target 找不到该令牌；
+                // 只有 current_target_estop_epoch 纪元检查才能拦住持锁方！
+                let holder_token = {
+                    let mut st = svc.launching_workflows.lock().unwrap();
+                    st.active_targets.clear();
+                    st.active
+                        .get("wf-unbound-epoch")
+                        .cloned()
+                        .expect("launch token exists")
+                };
+                std::thread::sleep(Duration::from_millis(240));
+                uncancelled_bg.store(!holder_token.is_cancelled(), Ordering::Release);
+                Ok(Box::new(holder_bg.clone()) as Box<dyn laser_device::DeviceTransport>)
+            } else {
+                Ok(Box::new(estop_bg.clone()) as Box<dyn laser_device::DeviceTransport>)
+            }
+        })),
+    );
+    let _ = service_slot.set(service.clone());
+
+    service.workflows.lock().unwrap().insert(
+        "wf-unbound-epoch".into(),
+        serde_json::json!({
+            "workflow_id": "wf-unbound-epoch",
+            "status": "preview_ready",
+            "material": "椴木",
+            "thickness_mm": 3.0,
+            "artifacts": {
+                "gcode_file": "unbound_epoch.gcode",
+                "gcode_sha256": gcode_sha
+            },
+            "confirmation_snapshot": {
+                "gcode_file": "unbound_epoch.gcode",
+                "gcode_sha256": gcode_sha
+            }
+        }),
+    );
+
+    let svc_send = service.clone();
+    let send_handle = std::thread::spawn(move || {
+        post_json(
+            &svc_send,
+            "/api/workflow",
+            &serde_json::json!({
+                "action": "confirm_send",
+                "workflow_id": "wf-unbound-epoch",
+                "confirmed": true,
+                "connection_mode": "network",
+                "network_host": "127.0.0.1",
+                "network_telnet_port": 2451
+            }),
+        )
+    });
+    std::thread::sleep(Duration::from_millis(35));
+
+    let estop_res = post_json(
+        &service,
+        "/api/safe-action",
+        &serde_json::json!({
+            "action": "emergency_stop",
+            "confirmed": true,
+            "connection_mode": "network",
+            "host": "127.0.0.1",
+            "telnet_port": 2451
+        }),
+    );
+    assert_eq!(estop_res["success"], true, "{estop_res}");
+    assert_eq!(estop_dev.realtime(), vec![0x18]);
+
+    let send_res = send_handle.join().unwrap();
+    assert!(
+        token_was_uncancelled_after_estop.load(Ordering::Acquire),
+        "急停完成时持锁方令牌仍为未取消态，证明只能靠急停纪元拦截"
+    );
+    assert_eq!(send_res["success"], false, "{send_res}");
+    assert_eq!(send_res["detail"]["error_code"], "workflow_cancelled");
+    assert_device_received_no_unlock_motion_or_gcode(
+        &holder_dev.lines(),
+        "未绑定令牌仅靠纪元拦截的发送",
+    );
+}
+
+#[test]
+fn safe_action_home_aborts_on_concurrent_estop_via_entry_epoch() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::Duration;
+
+    let home_dev = laser_device::FakeGrbl::new(["ok", "ok"].map(str::to_owned));
+    let estop_dev = laser_device::FakeGrbl::new(Vec::<String>::new());
+    let calls = std::sync::Arc::new(AtomicUsize::new(0));
+    let slot: std::sync::Arc<std::sync::OnceLock<std::sync::Arc<ApiService>>> =
+        std::sync::Arc::new(std::sync::OnceLock::new());
+
+    let slot_bg = slot.clone();
+    let home_bg = home_dev.clone();
+    let estop_bg = estop_dev.clone();
+    let calls_bg = calls.clone();
+    let service = std::sync::Arc::new(
+        ApiService::new(
+            test_loopback_settings(),
+            laser_contracts::builtin_material_library(),
+        )
+        .with_transport_factory(std::sync::Arc::new(move |_spec| {
+            let idx = calls_bg.fetch_add(1, Ordering::AcqRel);
+            if idx == 0 {
+                let svc = slot_bg.get().expect("svc");
+                // 清除 active_targets，使并发急停只能通过 handle_safe_action 入口快照的纪元拦截 home
+                svc.launching_workflows
+                    .lock()
+                    .unwrap()
+                    .active_targets
+                    .clear();
+                std::thread::sleep(Duration::from_millis(220));
+                Ok(Box::new(home_bg.clone()) as Box<dyn laser_device::DeviceTransport>)
+            } else {
+                Ok(Box::new(estop_bg.clone()) as Box<dyn laser_device::DeviceTransport>)
+            }
+        })),
+    );
+    let _ = slot.set(service.clone());
+
+    // 场景 A：慢建连期间并发急停，home 绝不下发 $H
+    let svc_home = service.clone();
+    let home_handle = std::thread::spawn(move || {
+        post_json(
+            &svc_home,
+            "/api/safe-action",
+            &serde_json::json!({
+                "action": "home",
+                "confirmed": true,
+                "connection_mode": "network",
+                "host": "127.0.0.1",
+                "telnet_port": 2452
+            }),
+        )
+    });
+    std::thread::sleep(Duration::from_millis(35));
+
+    let estop_res = post_json(
+        &service,
+        "/api/safe-action",
+        &serde_json::json!({
+            "action": "emergency_stop",
+            "confirmed": true,
+            "connection_mode": "network",
+            "host": "127.0.0.1",
+            "telnet_port": 2452
+        }),
+    );
+    assert_eq!(estop_res["success"], true, "{estop_res}");
+    let home_res = home_handle.join().unwrap();
+    assert_eq!(home_res["success"], false, "{home_res}");
+    assert_device_received_no_unlock_motion_or_gcode(&home_dev.lines(), "并发急停下的 home");
+
+    // 场景 B（验证 R3-4 入口即记录纪元）：在 opener 拿到打开锁之前（排队等打开锁期间）纪元递增且清除 active_targets，opener 获锁后立即拒绝建连
+    let open_mutex = crate::jobs::target_open_mutex(&service.target_open_locks, "127.0.0.1:2453");
+    let held_guard = open_mutex.lock().unwrap();
+    let svc_home_b = service.clone();
+    let home_b_handle = std::thread::spawn(move || {
+        post_json(
+            &svc_home_b,
+            "/api/safe-action",
+            &serde_json::json!({
+                "action": "home",
+                "confirmed": true,
+                "connection_mode": "network",
+                "host": "127.0.0.1",
+                "telnet_port": 2453
+            }),
+        )
+    });
+    std::thread::sleep(Duration::from_millis(30));
+    service
+        .launching_workflows
+        .lock()
+        .unwrap()
+        .active_targets
+        .clear();
+    crate::jobs::bump_target_estop_epoch(&service.target_estop_epochs, "127.0.0.1:2453");
+    drop(held_guard);
+    let home_b_res = home_b_handle.join().unwrap();
+    assert_eq!(home_b_res["success"], false, "{home_b_res}");
+    assert_device_received_no_unlock_motion_or_gcode(
+        &home_dev.lines(),
+        "入口快照纪元变化下的 home",
+    );
+}
+
+#[test]
+fn framing_short_device_job_aborts_on_concurrent_estop_via_epoch() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::Duration;
+
+    let framing_dev = laser_device::FakeGrbl::new(
+        [
+            "$10=3",
+            "$130=200.0",
+            "$131=200.0",
+            "$30=1000",
+            "$32=1",
+            "ok",
+            "error:3",
+            "<Idle|MPos:0,0,0|Bf:15,128>",
+            "ok",
+            "ok",
+            "ok",
+            "ok",
+            "ok",
+            "ok",
+            "ok",
+            "ok",
+            "<Idle|MPos:0,0,0|Bf:15,128>",
+        ]
+        .map(str::to_owned),
+    );
+    let estop_dev = laser_device::FakeGrbl::new(Vec::<String>::new());
+    let calls = std::sync::Arc::new(AtomicUsize::new(0));
+    let slot: std::sync::Arc<std::sync::OnceLock<std::sync::Arc<ApiService>>> =
+        std::sync::Arc::new(std::sync::OnceLock::new());
+
+    let slot_bg = slot.clone();
+    let frame_bg = framing_dev.clone();
+    let estop_bg = estop_dev.clone();
+    let calls_bg = calls.clone();
+    let service = std::sync::Arc::new(
+        ApiService::new(
+            test_loopback_settings(),
+            laser_contracts::builtin_material_library(),
+        )
+        .with_transport_factory(std::sync::Arc::new(move |_spec| {
+            let idx = calls_bg.fetch_add(1, Ordering::AcqRel);
+            if idx == 0 {
+                let svc = slot_bg.get().expect("svc");
+                svc.launching_workflows
+                    .lock()
+                    .unwrap()
+                    .active_targets
+                    .clear();
+                std::thread::sleep(Duration::from_millis(220));
+                Ok(Box::new(frame_bg.clone()) as Box<dyn laser_device::DeviceTransport>)
+            } else {
+                Ok(Box::new(estop_bg.clone()) as Box<dyn laser_device::DeviceTransport>)
+            }
+        })),
+    );
+    let _ = slot.set(service.clone());
+
+    let svc_frame = service.clone();
+    let frame_handle = std::thread::spawn(move || {
+        post_json(
+            &svc_frame,
+            "/api/device/framing",
+            &serde_json::json!({
+                "connection_mode": "network",
+                "network_host": "127.0.0.1",
+                "network_telnet_port": 2454,
+                "min_x": 0.0,
+                "min_y": 0.0,
+                "max_x": 30.0,
+                "max_y": 20.0,
+                "feed_rate": 1500,
+                "power": 0
+            }),
+        )
+    });
+    std::thread::sleep(Duration::from_millis(35));
+
+    let estop_res = post_json(
+        &service,
+        "/api/safe-action",
+        &serde_json::json!({
+            "action": "emergency_stop",
+            "confirmed": true,
+            "connection_mode": "network",
+            "host": "127.0.0.1",
+            "telnet_port": 2454
+        }),
+    );
+    assert_eq!(estop_res["success"], true, "{estop_res}");
+    let frame_res = frame_handle.join().unwrap();
+    assert_eq!(frame_res["success"], false, "{frame_res}");
+    assert_eq!(frame_res["detail"]["error_code"], "framing_cancelled");
+    assert_device_received_no_unlock_motion_or_gcode(
+        &framing_dev.lines(),
+        "并发急停下的 run_short_device_job 走边框",
+    );
+}
+
+#[test]
+fn sd_offline_epoch_change_before_sd_run_aborts_without_starting_sd_job() {
+    use sha2::{Digest, Sha256};
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::time::{Duration, Instant};
+
+    let temp = tempfile::tempdir().unwrap();
+    let gcode_text = "G21\nG90\nM4 S500\nG1 X10 Y10 F1200\nM5 S0\nM2\n";
+    std::fs::write(temp.path().join("sd_epoch.gcode"), gcode_text).unwrap();
+    let gcode_sha = hex::encode(Sha256::digest(gcode_text.as_bytes()));
+    let prepared = laser_device::prepare_gcode_lines(gcode_text).unwrap();
+    let sd_payload_bytes = format!("{}\n", prepared.lines.join("\n")).into_bytes();
+    let sd_upload_sha = if gcode_text.as_bytes() == sd_payload_bytes.as_slice() {
+        gcode_sha.clone()
+    } else {
+        hex::encode(Sha256::digest(&sd_payload_bytes))
+    };
+
+    // 本地回环 HTTP 上传桩：接收 /upload 后返回 200 OK
+    let http_listener = TcpListener::bind("127.0.0.1:0").expect("bind http upload");
+    let http_port = http_listener.local_addr().unwrap().port();
+    let http_srv = std::thread::spawn(move || {
+        if let Ok((mut stream, _)) = http_listener.accept() {
+            let _ = stream.set_read_timeout(Some(Duration::from_millis(120)));
+            let mut req = Vec::new();
+            let mut buf = [0u8; 4096];
+            while let Ok(n) = stream.read(&mut buf) {
+                if n == 0 {
+                    break;
+                }
+                req.extend_from_slice(&buf[..n]);
+                if let Some(hdr_end) = req.windows(4).position(|w| w == b"\r\n\r\n") {
+                    let hdr_str = String::from_utf8_lossy(&req[..hdr_end]);
+                    let content_len = hdr_str
+                        .lines()
+                        .find_map(|l| {
+                            let (k, v) = l.split_once(':')?;
+                            k.trim()
+                                .eq_ignore_ascii_case("content-length")
+                                .then(|| v.trim().parse::<usize>().ok())
+                                .flatten()
+                        })
+                        .unwrap_or(0);
+                    if req.len() >= hdr_end + 4 + content_len {
+                        break;
+                    }
+                }
+            }
+            let _ = stream
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+            let _ = stream.flush();
+        }
+    });
+
+    struct BumpEpochBeforeSdRunTransport {
+        inner: laser_device::FakeGrbl,
+        epochs: crate::jobs::TargetEstopEpochs,
+        target: String,
+    }
+    impl laser_device::DeviceTransport for BumpEpochBeforeSdRunTransport {
+        fn write_line(&self, line: &str) -> Result<(), String> {
+            if line.starts_with("$File/ShowHash=") {
+                // 在哈希校验返回、紧接在 `$SD/Run` 之前递增该目标急停纪元（不直接置 cancel，专门验证 `$SD/Run` 前的纪元门禁！）
+                crate::jobs::bump_target_estop_epoch(&self.epochs, &self.target);
+            }
+            self.inner.write_line(line)
+        }
+        fn write_realtime(&self, cmd: laser_device::RealtimeCommand) -> Result<(), String> {
+            self.inner.write_realtime(cmd)
+        }
+        fn read_line(&self) -> Result<Option<String>, String> {
+            self.inner.read_line()
+        }
+        fn send_latched_emergency_stop(&self) -> Result<(), String> {
+            self.inner.send_latched_emergency_stop()
+        }
+    }
+
+    let target = "127.0.0.1:2455".to_owned();
+    let sd_fake = laser_device::FakeGrbl::new(vec![
+        "$10=3".into(),
+        "$130=200.0".into(),
+        "$131=200.0".into(),
+        "$30=1000".into(),
+        "$32=1".into(),
+        "ok".into(),
+        "axes:".into(),
+        "  x:".into(),
+        "  y:".into(),
+        "ok".into(),
+        "<Idle|MPos:0,0,0|Bf:15,128>".into(),
+        format!(
+            r#"{{"cmd":"$File/ShowHash","status":"0","data":[{{"value":"{sd_upload_sha}"}}]}}"#
+        ),
+        "ok".into(),
+    ]);
+    let slot: std::sync::Arc<std::sync::OnceLock<std::sync::Arc<ApiService>>> =
+        std::sync::Arc::new(std::sync::OnceLock::new());
+    let slot_bg = slot.clone();
+    let sd_fake_bg = sd_fake.clone();
+    let target_bg = target.clone();
+    let service = std::sync::Arc::new(
+        ApiService::new(
+            test_loopback_settings(),
+            laser_contracts::builtin_material_library(),
+        )
+        .with_preview_roots(vec![temp.path().to_path_buf()])
+        .with_transport_factory(std::sync::Arc::new(move |_spec| {
+            let svc = slot_bg.get().expect("svc");
+            Ok(Box::new(BumpEpochBeforeSdRunTransport {
+                inner: sd_fake_bg.clone(),
+                epochs: svc.target_estop_epochs.clone(),
+                target: target_bg.clone(),
+            }) as Box<dyn laser_device::DeviceTransport>)
+        })),
+    );
+    let _ = slot.set(service.clone());
+
+    service.workflows.lock().unwrap().insert(
+        "wf-sd-epoch".into(),
+        serde_json::json!({
+            "workflow_id": "wf-sd-epoch",
+            "status": "preview_ready",
+            "material": "椴木",
+            "thickness_mm": 3.0,
+            "artifacts": {
+                "gcode_file": "sd_epoch.gcode",
+                "gcode_sha256": gcode_sha
+            },
+            "confirmation_snapshot": {
+                "gcode_file": "sd_epoch.gcode",
+                "gcode_sha256": gcode_sha
+            }
+        }),
+    );
+
+    let launched = post_json(
+        &service,
+        "/api/workflow",
+        &serde_json::json!({
+            "action": "confirm_send",
+            "workflow_id": "wf-sd-epoch",
+            "confirmed": true,
+            "connection_mode": "network",
+            "network_host": "127.0.0.1",
+            "network_telnet_port": 2455,
+            "offline_sd": true,
+            "network_http_port": http_port
+        }),
+    );
+    assert_eq!(launched["success"], true, "{launched}");
+
+    let deadline = Instant::now() + Duration::from_secs(3);
+    loop {
+        let rec = service
+            .workflows
+            .lock()
+            .unwrap()
+            .get("wf-sd-epoch")
+            .cloned()
+            .unwrap();
+        let st = rec["status"].as_str().unwrap_or("");
+        if st == "cancelled" || st == "failed" || st == "completed" {
+            assert_eq!(
+                st, "cancelled",
+                "SD 离线 $SD/Run 前纪元变化必须将任务中止为 cancelled: {rec}"
+            );
+            break;
+        }
+        assert!(Instant::now() < deadline, "等待 SD 任务收尾超时: {rec}");
+        std::thread::sleep(Duration::from_millis(15));
+    }
+    let _ = http_srv.join();
+
+    let sent_lines = sd_fake.lines();
+    assert!(
+        sent_lines.iter().any(|l| l.starts_with("$File/ShowHash=")),
+        "测试应真实走到 SD 哈希复核之后、$SD/Run 之前: {sent_lines:?}"
+    );
+    assert_device_received_no_unlock_motion_or_gcode(&sent_lines, "SD 离线 $SD/Run 前纪元变化中止");
+}
+
+#[test]
+fn abort_all_active_jobs_increments_estop_epoch_and_aborts_unbound_connecting_holder() {
+    use sha2::{Digest, Sha256};
+    use std::time::Duration;
+
+    let temp = tempfile::tempdir().unwrap();
+    let gcode_text = "G21\nG90\nM4 S500\nG1 X12 Y12 F1200\nM5 S0\nM2\n";
+    std::fs::write(temp.path().join("abort_all_epoch.gcode"), gcode_text).unwrap();
+    let gcode_sha = hex::encode(Sha256::digest(gcode_text.as_bytes()));
+
+    let holder_dev = laser_device::FakeGrbl::new(
+        [
+            "$10=3",
+            "$30=1000",
+            "$32=1",
+            "ok",
+            "error:3",
+            "<Idle|MPos:0,0,0|Bf:15,128>",
+            "ok",
+            "ok",
+            "ok",
+            "ok",
+            "ok",
+            "ok",
+            "ok",
+            "<Idle|MPos:12,12,0|Bf:15,128>",
+        ]
+        .map(str::to_owned),
+    );
+    let slot: std::sync::Arc<std::sync::OnceLock<std::sync::Arc<ApiService>>> =
+        std::sync::Arc::new(std::sync::OnceLock::new());
+    let slot_bg = slot.clone();
+    let holder_bg = holder_dev.clone();
+    let service = std::sync::Arc::new(
+        ApiService::new(
+            test_loopback_settings(),
+            laser_contracts::builtin_material_library(),
+        )
+        .with_preview_roots(vec![temp.path().to_path_buf()])
+        .with_transport_factory(std::sync::Arc::new(move |_spec| {
+            let svc = slot_bg.get().expect("svc");
+            {
+                // 同时清空 active 与 active_targets，使 abort_all_active_jobs 无法直接拿令牌取消，只能靠递增纪元拦截
+                let mut st = svc.launching_workflows.lock().unwrap();
+                st.active.clear();
+                st.active_targets.clear();
+            }
+            std::thread::sleep(Duration::from_millis(220));
+            Ok(Box::new(holder_bg.clone()) as Box<dyn laser_device::DeviceTransport>)
+        })),
+    );
+    let _ = slot.set(service.clone());
+
+    service.workflows.lock().unwrap().insert(
+        "wf-abort-all-epoch".into(),
+        serde_json::json!({
+            "workflow_id": "wf-abort-all-epoch",
+            "status": "preview_ready",
+            "material": "椴木",
+            "thickness_mm": 3.0,
+            "artifacts": {
+                "gcode_file": "abort_all_epoch.gcode",
+                "gcode_sha256": gcode_sha
+            },
+            "confirmation_snapshot": {
+                "gcode_file": "abort_all_epoch.gcode",
+                "gcode_sha256": gcode_sha
+            }
+        }),
+    );
+
+    let svc_send = service.clone();
+    let send_handle = std::thread::spawn(move || {
+        post_json(
+            &svc_send,
+            "/api/workflow",
+            &serde_json::json!({
+                "action": "confirm_send",
+                "workflow_id": "wf-abort-all-epoch",
+                "confirmed": true,
+                "connection_mode": "network",
+                "network_host": "127.0.0.1",
+                "network_telnet_port": 2456
+            }),
+        )
+    });
+    std::thread::sleep(Duration::from_millis(35));
+
+    assert_eq!(
+        crate::jobs::current_target_estop_epoch(&service.target_estop_epochs, "127.0.0.1:2456"),
+        0
+    );
+    service.abort_all_active_jobs().expect("abort_all");
+    assert!(
+        crate::jobs::current_target_estop_epoch(&service.target_estop_epochs, "127.0.0.1:2456")
+            >= 1,
+        "abort_all_active_jobs 必须递增在途目标的急停纪元"
+    );
+
+    let send_res = send_handle.join().unwrap();
+    assert_eq!(send_res["success"], false, "{send_res}");
+    assert_eq!(send_res["detail"]["error_code"], "workflow_cancelled");
+    assert_device_received_no_unlock_motion_or_gcode(
+        &holder_dev.lines(),
+        "abort_all_active_jobs 递增纪元中止慢建连",
+    );
+}
+
+#[test]
+fn fallback_estop_post_write_rescan_cancels_newly_registered_lock_holder() {
+    use laser_device::DeviceTransport as _;
+    use std::time::{Duration, Instant};
+
+    let target = "127.0.0.1:2457";
+    let holder_dev = std::sync::Arc::new(laser_device::FakeGrbl::new(Vec::<String>::new()));
+    let holder_cancel = laser_device::CancellationToken::default();
+
+    // 模拟回退窗口：急停在 opener 检查时 active_jobs 仍为空且打开锁被持锁方占用（走 FallbackEstopTransport），
+    // 在回退通道写出 0x18 期间持锁方恰好完成登记进入 active_jobs，回退写完后的重扫必须命中该持锁方并向其句柄发 0x18！
+    struct RegisterHolderDuringFallbackWrite {
+        inner: laser_device::FakeGrbl,
+        active_jobs: ActiveJobs,
+        holder_job: std::sync::Arc<ActiveJob>,
+    }
+    impl laser_device::DeviceTransport for RegisterHolderDuringFallbackWrite {
+        fn write_line(&self, line: &str) -> Result<(), String> {
+            self.inner.write_line(line)
+        }
+        fn write_realtime(&self, cmd: laser_device::RealtimeCommand) -> Result<(), String> {
+            let res = self.inner.write_realtime(cmd);
+            if cmd == laser_device::RealtimeCommand::EmergencyStop {
+                self.active_jobs
+                    .lock()
+                    .unwrap()
+                    .insert(self.holder_job.workflow_id.clone(), self.holder_job.clone());
+            }
+            res
+        }
+        fn read_line(&self) -> Result<Option<String>, String> {
+            self.inner.read_line()
+        }
+    }
+
+    let fallback_inner = laser_device::FakeGrbl::new(Vec::<String>::new());
+    let slot: std::sync::Arc<std::sync::OnceLock<std::sync::Arc<ApiService>>> =
+        std::sync::Arc::new(std::sync::OnceLock::new());
+    let slot_bg = slot.clone();
+    let fallback_bg = fallback_inner.clone();
+    let holder_dev_bg = holder_dev.clone();
+    let holder_cancel_bg = holder_cancel.clone();
+
+    let service = std::sync::Arc::new(
+        ApiService::new(
+            test_loopback_settings(),
+            laser_contracts::builtin_material_library(),
+        )
+        .with_transport_factory(std::sync::Arc::new(move |spec| {
+            let svc = slot_bg.get().expect("svc");
+            let job = std::sync::Arc::new(ActiveJob {
+                workflow_id: "wf-late-registered-holder".into(),
+                mode: "network",
+                target: spec.canonical_target_key(),
+                cancel: holder_cancel_bg.clone(),
+                progress: Default::default(),
+                transport: holder_dev_bg.clone(),
+                started_at: Instant::now(),
+                spec: Some(spec.clone()),
+            });
+            Ok(Box::new(RegisterHolderDuringFallbackWrite {
+                inner: fallback_bg.clone(),
+                active_jobs: svc.active_jobs.clone(),
+                holder_job: job,
+            }) as Box<dyn laser_device::DeviceTransport>)
+        })),
+    );
+    let _ = slot.set(service.clone());
+
+    let open_mutex = crate::jobs::target_open_mutex(&service.target_open_locks, target);
+    let held_open_guard = open_mutex.lock().unwrap();
+
+    let estop_res = post_json(
+        &service,
+        "/api/safe-action",
+        &serde_json::json!({
+            "action": "emergency_stop",
+            "confirmed": true,
+            "connection_mode": "network",
+            "host": "127.0.0.1",
+            "telnet_port": 2457
+        }),
+    );
+    drop(held_open_guard);
+
+    assert_eq!(estop_res["success"], true, "{estop_res}");
+    assert_eq!(fallback_inner.realtime(), vec![0x18]);
+    assert!(
+        holder_cancel.is_cancelled(),
+        "回退写出 0x18 后的重扫必须取消刚刚登记进 active_jobs 的持锁方"
+    );
+    assert_eq!(
+        holder_dev.realtime(),
+        vec![0x18],
+        "回退重扫命中已登记持锁方后必须在其句柄上补写 0x18"
+    );
+    assert!(
+        holder_dev.write_line("$X").is_err(),
+        "已登记持锁方句柄经补写 0x18 后必须进入锁存态拒绝 $X"
+    );
+    assert_device_received_no_unlock_motion_or_gcode(
+        &holder_dev.lines(),
+        "回退重扫命中的已登记持锁方",
+    );
+    let _ = Duration::from_millis(1);
+}
+
+#[test]
+fn serial_estop_polling_timeout_reports_failure_and_never_fakes_success() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::{Duration, Instant};
+
+    let factory_calls = std::sync::Arc::new(AtomicUsize::new(0));
+    let fc_bg = factory_calls.clone();
+    let serial_dev = laser_device::FakeGrbl::new(Vec::<String>::new());
+    let dev_bg = serial_dev.clone();
+    let service = std::sync::Arc::new(
+        ApiService::new(
+            test_loopback_settings(),
+            laser_contracts::builtin_material_library(),
+        )
+        .with_transport_factory(std::sync::Arc::new(move |_spec| {
+            fc_bg.fetch_add(1, Ordering::AcqRel);
+            Ok(Box::new(dev_bg.clone()) as Box<dyn laser_device::DeviceTransport>)
+        })),
+    );
+
+    // 模拟持锁方长时间卡在串口驱动打开中（超过本次急停 0.2s 超时预算），且始终未产生可借用句柄
+    let serial_mutex = crate::jobs::target_open_mutex(&service.target_open_locks, "COM7@115200");
+    let held_serial_guard = serial_mutex.lock().unwrap();
+
+    let t0 = Instant::now();
+    let estop_res = post_json(
+        &service,
+        "/api/safe-action",
+        &serde_json::json!({
+            "action": "emergency_stop",
+            "confirmed": true,
+            "connection_mode": "serial",
+            "port": "com7",
+            "baudrate": 115200,
+            "timeout": 0.2
+        }),
+    );
+    let elapsed = t0.elapsed();
+    drop(held_serial_guard);
+
+    assert_eq!(
+        estop_res["success"], false,
+        "串口轮询超时未发出 0x18 时必须如实报失败，绝不能伪报成功: {estop_res}"
+    );
+    let err_msg = estop_res["result"].as_str().unwrap_or("");
+    assert!(
+        err_msg.contains("超时") && err_msg.contains("0x18 未发出"),
+        "错误文案必须明确告知超时且 0x18 未发出: {estop_res}"
+    );
+    assert_eq!(
+        factory_calls.load(Ordering::Acquire),
+        0,
+        "串口目标被占用时绝不能尝试双开第二个串口句柄"
+    );
+    assert!(
+        elapsed >= Duration::from_millis(180) && elapsed < Duration::from_millis(600),
+        "串口有界轮询应按请求超时预算（200ms）收口，实际 {elapsed:?}"
+    );
+    assert_device_received_no_unlock_motion_or_gcode(&serial_dev.lines(), "串口轮询超时");
+}
+
+#[test]
+fn case_alias_targets_share_estop_epoch_open_lock_and_active_lookup() {
+    use sha2::{Digest, Sha256};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::{Duration, Instant};
+
+    // 1) 网络主机名大小写与缺省端口别名：`MyLaser.Local`（port 23）慢建连，急停传 `mylaser.local`（省略端口）
+    let temp = tempfile::tempdir().unwrap();
+    let gcode_text = "G21\nG90\nM4 S500\nG1 X8 Y8 F1200\nM5 S0\nM2\n";
+    std::fs::write(temp.path().join("alias_epoch.gcode"), gcode_text).unwrap();
+    let gcode_sha = hex::encode(Sha256::digest(gcode_text.as_bytes()));
+
+    let holder_dev = laser_device::FakeGrbl::new(
+        [
+            "$10=3",
+            "$30=1000",
+            "$32=1",
+            "ok",
+            "error:3",
+            "<Idle|MPos:0,0,0|Bf:15,128>",
+            "ok",
+            "ok",
+        ]
+        .map(str::to_owned),
+    );
+    let estop_dev = laser_device::FakeGrbl::new(Vec::<String>::new());
+    let calls = std::sync::Arc::new(AtomicUsize::new(0));
+    let slot: std::sync::Arc<std::sync::OnceLock<std::sync::Arc<ApiService>>> =
+        std::sync::Arc::new(std::sync::OnceLock::new());
+    let slot_bg = slot.clone();
+    let holder_bg = holder_dev.clone();
+    let estop_bg = estop_dev.clone();
+    let calls_bg = calls.clone();
+
+    let service = std::sync::Arc::new(
+        ApiService::new(
+            test_loopback_settings(),
+            laser_contracts::builtin_material_library(),
+        )
+        .with_preview_roots(vec![temp.path().to_path_buf()])
+        .with_transport_factory(std::sync::Arc::new(move |_spec| {
+            let idx = calls_bg.fetch_add(1, Ordering::AcqRel);
+            if idx == 0 {
+                let svc = slot_bg.get().expect("svc");
+                svc.launching_workflows
+                    .lock()
+                    .unwrap()
+                    .active_targets
+                    .clear();
+                std::thread::sleep(Duration::from_millis(200));
+                Ok(Box::new(holder_bg.clone()) as Box<dyn laser_device::DeviceTransport>)
+            } else {
+                Ok(Box::new(estop_bg.clone()) as Box<dyn laser_device::DeviceTransport>)
+            }
+        })),
+    );
+    let _ = slot.set(service.clone());
+
+    service.workflows.lock().unwrap().insert(
+        "wf-case-alias".into(),
+        serde_json::json!({
+            "workflow_id": "wf-case-alias",
+            "status": "preview_ready",
+            "material": "椴木",
+            "thickness_mm": 3.0,
+            "artifacts": {
+                "gcode_file": "alias_epoch.gcode",
+                "gcode_sha256": gcode_sha
+            },
+            "confirmation_snapshot": {
+                "gcode_file": "alias_epoch.gcode",
+                "gcode_sha256": gcode_sha
+            }
+        }),
+    );
+
+    let svc_send = service.clone();
+    let send_handle = std::thread::spawn(move || {
+        post_json(
+            &svc_send,
+            "/api/workflow",
+            &serde_json::json!({
+                "action": "confirm_send",
+                "workflow_id": "wf-case-alias",
+                "confirmed": true,
+                "connection_mode": "network",
+                "network_host": "MyLaser.Local",
+                "network_telnet_port": 23
+            }),
+        )
+    });
+    std::thread::sleep(Duration::from_millis(35));
+
+    let estop_res = post_json(
+        &service,
+        "/api/safe-action",
+        &serde_json::json!({
+            "action": "emergency_stop",
+            "confirmed": true,
+            "connection_mode": "network",
+            "host": "mylaser.local"
+        }),
+    );
+    assert_eq!(estop_res["success"], true, "{estop_res}");
+    let send_res = send_handle.join().unwrap();
+    assert_eq!(send_res["success"], false, "{send_res}");
+    assert_eq!(send_res["detail"]["error_code"], "workflow_cancelled");
+    assert_device_received_no_unlock_motion_or_gcode(
+        &holder_dev.lines(),
+        "大小写别名 MyLaser.Local vs mylaser.local",
+    );
+
+    // 2) Windows 串口大小写与前缀别名：活动表登记 `\\.\com8@115200`，急停传 `COM8` 必须直接命中现成活动句柄而不新开串口
+    let serial_active_dev = std::sync::Arc::new(laser_device::FakeGrbl::new(Vec::<String>::new()));
+    let serial_cancel = laser_device::CancellationToken::default();
+    service.active_jobs.lock().unwrap().insert(
+        "wf-serial-alias".into(),
+        std::sync::Arc::new(ActiveJob {
+            workflow_id: "wf-serial-alias".into(),
+            mode: "serial",
+            target: r"\\.\com8@115200".into(),
+            cancel: serial_cancel.clone(),
+            progress: Default::default(),
+            transport: serial_active_dev.clone(),
+            started_at: Instant::now(),
+            spec: Some(laser_device::ConnectionSpec::Serial {
+                port: "COM8".into(),
+                baud_rate: 115_200,
+            }),
+        }),
+    );
+    let calls_before = calls.load(Ordering::Acquire);
+    let serial_estop = post_json(
+        &service,
+        "/api/safe-action",
+        &serde_json::json!({
+            "action": "emergency_stop",
+            "confirmed": true,
+            "connection_mode": "serial",
+            "port": "com8",
+            "baudrate": 115200
+        }),
+    );
+    assert_eq!(serial_estop["success"], true, "{serial_estop}");
+    assert_eq!(
+        calls.load(Ordering::Acquire),
+        calls_before,
+        "串口别名命中活动任务时不得新开连接"
+    );
+    assert!(serial_cancel.is_cancelled());
+    assert_eq!(serial_active_dev.realtime(), vec![0x18]);
+    assert_device_received_no_unlock_motion_or_gcode(
+        &serial_active_dev.lines(),
+        "串口大小写别名活动任务急停",
+    );
+}
+
+#[test]
+fn registered_job_estop_latch_appends_followup_0x18_and_blocks_post_reset_lines() {
+    use laser_device::DeviceTransport as _;
+    use std::time::{Duration, Instant};
+
+    let service = ApiService::new(
+        test_loopback_settings(),
+        laser_contracts::builtin_material_library(),
+    );
+    let active_dev = std::sync::Arc::new(laser_device::FakeGrbl::new(["ok"].map(str::to_owned)));
+    active_dev.set_backpressure(Duration::from_millis(80));
+    let cancel = laser_device::CancellationToken::default();
+    service.active_jobs.lock().unwrap().insert(
+        "wf-racing-writer".into(),
+        std::sync::Arc::new(ActiveJob {
+            workflow_id: "wf-racing-writer".into(),
+            mode: "network",
+            target: "127.0.0.1:2458".into(),
+            cancel: cancel.clone(),
+            progress: Default::default(),
+            transport: active_dev.clone(),
+            started_at: Instant::now(),
+            spec: Some(laser_device::ConnectionSpec::Tcp {
+                host: "127.0.0.1".into(),
+                port: 2458,
+            }),
+        }),
+    );
+
+    // 模拟已登记持锁方刚刚通过 cancel 检查并开始向传输写入 `$X`，同时并发急停到达
+    let writer_dev = active_dev.clone();
+    let writer = std::thread::spawn(move || writer_dev.write_line("$X"));
+    std::thread::sleep(Duration::from_millis(15));
+
+    let t0 = Instant::now();
+    let estop_res = post_json(
+        &service,
+        "/api/safe-action",
+        &serde_json::json!({
+            "action": "emergency_stop",
+            "confirmed": true,
+            "connection_mode": "network",
+            "host": "127.0.0.1",
+            "telnet_port": 2458
+        }),
+    );
+    assert_eq!(estop_res["success"], true, "{estop_res}");
+    assert!(
+        t0.elapsed() < Duration::from_millis(55),
+        "急停不得等待正在背压的顺序写锁"
+    );
+    writer.join().unwrap().expect("in-flight $X completes");
+
+    // 锁存生效后任何后续运动/出光行均被底层传输直接拒绝
+    assert!(active_dev.write_line("G1 X20 Y20 F1200").is_err());
+    assert_eq!(
+        active_dev.wire_events(),
+        vec![
+            laser_device::FakeWireEvent::Realtime(0x18),
+            laser_device::FakeWireEvent::Line("$X".into()),
+            laser_device::FakeWireEvent::Realtime(0x18),
+        ],
+        "竞态漏过的 $X 后必须立即跟上补发的 0x18，绝不让控制器停留在复位后已解锁态"
+    );
+}
+
+#[test]
+fn uncertain_job_id_estop_reconnect_eof_appends_physical_estop_warning_and_voice_revoke_never_blocks_0x18()
+ {
+    use std::time::Instant;
+
+    // 1) R3-5：按待确认任务 job_id 急停时重开短连接遇到对端关闭（EOF），回复必须追加“连接被设备关闭，0x18 可能未送达，请按实体急停”
+    {
+        let eof_dev = laser_device::FakeGrbl::new(Vec::<String>::new());
+        let eof_bg = eof_dev.clone();
+        let service = ApiService::new(
+            test_loopback_settings(),
+            laser_contracts::builtin_material_library(),
+        )
+        .with_transport_factory(std::sync::Arc::new(move |_spec| {
+            Ok(Box::new(eof_bg.clone()) as Box<dyn laser_device::DeviceTransport>)
+        }));
+
+        let spec = laser_device::ConnectionSpec::Tcp {
+            host: "127.0.0.1".into(),
+            port: 2459,
+        };
+        let old_active = ActiveJob {
+            workflow_id: "wf-uncertain-reconnect-eof".into(),
+            mode: "network",
+            target: spec.canonical_target_key(),
+            cancel: laser_device::CancellationToken::default(),
+            progress: Default::default(),
+            transport: std::sync::Arc::new(laser_device::FakeGrbl::new(Vec::<String>::new())),
+            started_at: Instant::now(),
+            spec: Some(spec),
+        };
+        let u_job = UncertainJob::from_active(&old_active, old_active.spec.clone());
+        let _ = u_job.release_handle();
+        service
+            .uncertain_jobs
+            .lock()
+            .unwrap()
+            .insert("wf-uncertain-reconnect-eof".into(), u_job);
+
+        let estop = post_json(
+            &service,
+            "/api/safe-action",
+            &serde_json::json!({
+                "action": "emergency_stop",
+                "confirmed": true,
+                "job_id": "wf-uncertain-reconnect-eof"
+            }),
+        );
+        assert_eq!(estop["success"], true, "{estop}");
+        assert_eq!(estop["detail"].as_str(), Some("post_reset_banner=eof"));
+        assert_eq!(eof_dev.realtime(), vec![0x18]);
+        assert!(
+            estop["result"]
+                .as_str()
+                .unwrap_or("")
+                .contains("连接被设备关闭，0x18 可能未送达，请按实体急停"),
+            "按待确认 job_id 急停遇到对端关闭时必须追加实体急停警告: {estop}"
+        );
+    }
+
+    // 2) R3-8：语音会话在通过入口校验后、打开连接与写出字节之间被撤销（permit 变 false）时，
+    //    `emergency_stop` 绝不能被语音许可阻止写出 0x18；而 `unlock` 等顺序动作在连接期间许可失效必须被拦截！
+    {
+        let db = std::sync::Arc::new(std::sync::Mutex::new(
+            laser_runtime::RuntimeDb::open_memory().unwrap(),
+        ));
+        let estop_voice_dev = laser_device::FakeGrbl::new(Vec::<String>::new());
+        let unlock_voice_dev = laser_device::FakeGrbl::new(["ok"].map(str::to_owned));
+        let slot: std::sync::Arc<std::sync::OnceLock<std::sync::Arc<ApiService>>> =
+            std::sync::Arc::new(std::sync::OnceLock::new());
+        let slot_bg = slot.clone();
+        let estop_bg = estop_voice_dev.clone();
+        let unlock_bg = unlock_voice_dev.clone();
+
+        let service = std::sync::Arc::new(
+            ApiService::new(
+                test_loopback_settings(),
+                laser_contracts::builtin_material_library(),
+            )
+            .with_runtime_db(db.clone())
+            .with_transport_factory(std::sync::Arc::new(move |spec| {
+                let svc = slot_bg.get().expect("svc");
+                if spec.canonical_target_key() == "127.0.0.1:2460" {
+                    let _ = svc.set_voice_device_status(
+                        "voice-estop-dev",
+                        laser_runtime::VOICE_DEVICE_REVOKED,
+                        10.0,
+                    );
+                    Ok(Box::new(estop_bg.clone()) as Box<dyn laser_device::DeviceTransport>)
+                } else {
+                    let _ = svc.set_voice_device_status(
+                        "voice-unlock-dev",
+                        laser_runtime::VOICE_DEVICE_REVOKED,
+                        10.0,
+                    );
+                    Ok(Box::new(unlock_bg.clone()) as Box<dyn laser_device::DeviceTransport>)
+                }
+            })),
+        );
+        let _ = slot.set(service.clone());
+
+        for (dev_id, sess_id) in [
+            ("voice-estop-dev", "sess-estop"),
+            ("voice-unlock-dev", "sess-unlock"),
+        ] {
+            db.lock()
+                .unwrap()
+                .voice_device_seen(dev_id, "client", "", "", "", 1.0)
+                .unwrap();
+            service
+                .set_voice_device_status(dev_id, laser_runtime::VOICE_DEVICE_ALLOWED, 2.0)
+                .unwrap();
+            service
+                .register_voice_session(dev_id, "client", sess_id)
+                .unwrap();
+        }
+
+        let voice_estop_res = service.handle_safe_action(
+            &laser_contracts::LaserSafeActionArgs {
+                action: "emergency_stop".into(),
+                confirmed: Some(true),
+                connection_mode: Some("network".into()),
+                host: Some("127.0.0.1".into()),
+                telnet_port: Some(2460),
+                ..Default::default()
+            },
+            &laser_contracts::CallerContext::Voice {
+                device_id: "voice-estop-dev".into(),
+                session_id: "sess-estop".into(),
+            },
+        );
+        assert!(
+            voice_estop_res.success,
+            "建连期间语音许可变 false 绝不能阻止 emergency_stop 写 0x18: {voice_estop_res:?}"
+        );
+        assert_eq!(estop_voice_dev.realtime(), vec![0x18]);
+
+        let voice_unlock_res = service.handle_safe_action(
+            &laser_contracts::LaserSafeActionArgs {
+                action: "unlock".into(),
+                confirmed: Some(true),
+                connection_mode: Some("network".into()),
+                host: Some("127.0.0.1".into()),
+                telnet_port: Some(2461),
+                ..Default::default()
+            },
+            &laser_contracts::CallerContext::Voice {
+                device_id: "voice-unlock-dev".into(),
+                session_id: "sess-unlock".into(),
+            },
+        );
+        assert!(
+            !voice_unlock_res.success,
+            "建连期间语音许可失效仍必须阻止 unlock 下发 $X: {voice_unlock_res:?}"
+        );
+        assert_device_received_no_unlock_motion_or_gcode(
+            &unlock_voice_dev.lines(),
+            "建连期间语音许可失效的 unlock",
+        );
+    }
+}
+
+#[test]
+fn blocked_sequential_writer_on_first_machine_never_delays_second_machine_0x18_in_abort_all() {
+    use laser_device::DeviceTransport as _;
+    use std::time::{Duration, Instant};
+
+    let service = ApiService::new(
+        test_loopback_settings(),
+        laser_contracts::builtin_material_library(),
+    );
+    let m1_dev = std::sync::Arc::new(laser_device::FakeGrbl::new(["ok", "ok"].map(str::to_owned)));
+    let m2_dev = std::sync::Arc::new(laser_device::FakeGrbl::new(Vec::<String>::new()));
+
+    // 先完成一行顺序写推进 seq_completed，再开启 450 ms 背压长时间占用第 1 台机器的顺序写入锁
+    m1_dev.write_line("G0 X0 Y0").expect("initial line");
+    m1_dev.set_backpressure(Duration::from_millis(450));
+    let m1_writer = m1_dev.clone();
+    let writer_handle = std::thread::spawn(move || m1_writer.write_line("G1 X10 Y10 F1200"));
+    std::thread::sleep(Duration::from_millis(20));
+
+    service.active_jobs.lock().unwrap().insert(
+        "wf-m1-blocked-writer".into(),
+        std::sync::Arc::new(ActiveJob {
+            workflow_id: "wf-m1-blocked-writer".into(),
+            mode: "network",
+            target: "127.0.0.1:2471".into(),
+            cancel: laser_device::CancellationToken::default(),
+            progress: Default::default(),
+            transport: m1_dev.clone(),
+            started_at: Instant::now(),
+            spec: Some(laser_device::ConnectionSpec::Tcp {
+                host: "127.0.0.1".into(),
+                port: 2471,
+            }),
+        }),
+    );
+    service.active_jobs.lock().unwrap().insert(
+        "wf-m2-waiting-estop".into(),
+        std::sync::Arc::new(ActiveJob {
+            workflow_id: "wf-m2-waiting-estop".into(),
+            mode: "network",
+            target: "127.0.0.1:2472".into(),
+            cancel: laser_device::CancellationToken::default(),
+            progress: Default::default(),
+            transport: m2_dev.clone(),
+            started_at: Instant::now(),
+            spec: Some(laser_device::ConnectionSpec::Tcp {
+                host: "127.0.0.1".into(),
+                port: 2472,
+            }),
+        }),
+    );
+
+    // 用 cancel_and_estop_active_for_target 与逐台 send_emergency_stop_transport 验证第 1 台 450ms 背压绝不阻塞第 2 台收到 0x18
+    let t0 = Instant::now();
+    crate::jobs::cancel_and_estop_active_for_target(
+        &service.active_jobs,
+        &service.launching_workflows,
+        "127.0.0.1:2471",
+    );
+    let m1_estop_elapsed = t0.elapsed();
+    assert!(
+        m1_estop_elapsed < Duration::from_millis(15),
+        "第 1 台机器顺序写入锁被 450ms 背压占用时急停必须在 ~10ms 内返回，实际 {m1_estop_elapsed:?}"
+    );
+    crate::jobs::cancel_and_estop_active_for_target(
+        &service.active_jobs,
+        &service.launching_workflows,
+        "127.0.0.1:2472",
+    );
+    let m2_events = m2_dev.realtime_events();
+    assert_eq!(m2_events.len(), 1);
+    assert_eq!(m2_events[0].0, 0x18);
+    assert!(
+        m2_events[0].1.duration_since(t0) < Duration::from_millis(15),
+        "第 2 台机器的 0x18 不得排在第 1 台机器的 450ms 顺序写背压后面，实际 {:?}",
+        m2_events[0].1.duration_since(t0)
+    );
+
+    // 第 1 台机器在途背压写完后，仍由 after_write_under_lock 自动补发第二个 0x18
+    writer_handle
+        .join()
+        .unwrap()
+        .expect("in-flight write finishes");
+    assert_eq!(
+        m1_dev.wire_events(),
+        vec![
+            laser_device::FakeWireEvent::Line("G0 X0 Y0".into()),
+            laser_device::FakeWireEvent::Realtime(0x18),
+            laser_device::FakeWireEvent::Line("G1 X10 Y10 F1200".into()),
+            laser_device::FakeWireEvent::Realtime(0x18),
+        ]
+    );
+}

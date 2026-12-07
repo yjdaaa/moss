@@ -349,9 +349,9 @@ impl ApiService {
             let before = air_alerts.len();
             air_alerts.retain(|target, alert| {
                 alert.job_id != id
-                    && !dropped_job
-                        .as_ref()
-                        .is_some_and(|job| &job.target == target)
+                    && !dropped_job.as_ref().is_some_and(|job| {
+                        laser_device::targets_match_canonical(&job.target, target)
+                    })
             });
             air_alerts.len() != before
         };

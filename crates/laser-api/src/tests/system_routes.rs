@@ -4016,8 +4016,10 @@ fn r81_connection_check_preserves_connected_on_active_busy_uncertain_and_clears_
         }),
         cancel: laser_device::CancellationToken::default(),
         transport: std::sync::Mutex::new(Some(fake_transport.clone())),
+        banner_wait_active: std::sync::atomic::AtomicBool::new(false),
+        last_banner_outcome: std::sync::Mutex::new(None),
         uses_air_assist: false,
-        connection_lost: false,
+        connection_lost: std::sync::atomic::AtomicBool::new(false),
         result_unknown: false,
         fallback_estop_failed: false,
     });

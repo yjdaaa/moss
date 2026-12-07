@@ -489,7 +489,12 @@ impl MachineProfileStore {
     }
 
     pub(crate) fn get(&self, target_key: &str) -> Option<&MachineProfile> {
-        self.targets.get(target_key)
+        self.targets.get(target_key).or_else(|| {
+            self.targets
+                .iter()
+                .find(|(k, _)| laser_device::targets_match_canonical(k, target_key))
+                .map(|(_, v)| v)
+        })
     }
 
     /// 严格校验并增量更新单个目标的档案；某目标所有字段都清空时自动删除该目标条目并记录已清空。

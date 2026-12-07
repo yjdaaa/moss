@@ -424,8 +424,17 @@ impl<T: DeviceTransport> DeviceTransport for DryRunTransport<T> {
         self.inner.read_line()
     }
 
+    fn read_line_timeout(&self, timeout: std::time::Duration) -> Result<Option<String>, String> {
+        self.inner.read_line_timeout(timeout)
+    }
+
     fn raw_abort_handle(&self) -> Option<Box<dyn Fn() -> Result<(), String> + Send + Sync>> {
         self.inner.raw_abort_handle()
+    }
+
+    fn send_latched_emergency_stop(&self) -> Result<(), String> {
+        self.modal_motion_safe.store(false, Ordering::Release);
+        self.inner.send_latched_emergency_stop()
     }
 
     fn default_rx_buffer_size(&self) -> usize {
@@ -434,6 +443,10 @@ impl<T: DeviceTransport> DeviceTransport for DryRunTransport<T> {
 
     fn dry_run_policy(&self) -> Option<DryRunPolicy> {
         self.effective_policy()
+    }
+
+    fn is_shared_realtime_only(&self) -> bool {
+        self.inner.is_shared_realtime_only()
     }
 }
 

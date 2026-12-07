@@ -85,7 +85,22 @@ impl ApiService {
         };
         let explicit_target = explicit_spec
             .as_ref()
-            .map(laser_device::ConnectionSpec::describe);
+            .map(laser_device::ConnectionSpec::canonical_target_key);
+        let entry_resolved_spec = explicit_spec.clone().or_else(|| {
+            laser_tools::resolve_connection_spec(
+                args.port.as_deref(),
+                args.host.as_deref(),
+                args.baudrate,
+                args.telnet_port,
+                args.connection_mode.as_deref(),
+            )
+            .ok()
+        });
+        let entry_target_epoch = entry_resolved_spec.as_ref().map(|spec| {
+            let target = spec.canonical_target_key();
+            let epoch = crate::jobs::current_target_estop_epoch(&self.target_estop_epochs, &target);
+            (target, epoch)
+        });
         enum StopTarget {
             Running(std::sync::Arc<ActiveJob>),
             Uncertain(std::sync::Arc<UncertainJob>),
@@ -194,22 +209,30 @@ impl ApiService {
                     );
                 }
             } else if let Some(target) = explicit_target.as_ref() {
-                if let Some(job) = jobs.values().find(|j| &j.target == target).cloned() {
+                if let Some(job) = jobs
+                    .values()
+                    .find(|j| laser_device::targets_match_canonical(&j.target, target))
+                    .cloned()
+                {
                     Some(StopTarget::Running(job))
                 } else if alters_alarm {
                     uncertain
                         .values()
-                        .find(|j| &j.target == target)
+                        .find(|j| laser_device::targets_match_canonical(&j.target, target))
                         .cloned()
                         .map(StopTarget::Uncertain)
                 } else {
                     None
                 }
             } else if alters_alarm {
-                let distinct_targets: std::collections::BTreeSet<&str> = jobs
+                let distinct_targets: std::collections::BTreeSet<String> = jobs
                     .values()
-                    .map(|j| j.target.as_str())
-                    .chain(uncertain.values().map(|u| u.target.as_str()))
+                    .map(|j| laser_device::canonicalize_target_key(&j.target))
+                    .chain(
+                        uncertain
+                            .values()
+                            .map(|u| laser_device::canonicalize_target_key(&u.target)),
+                    )
                     .collect();
                 if distinct_targets.len() > 1 {
                     return laser_contracts::ToolCallResult::err(
@@ -242,6 +265,14 @@ impl ApiService {
                         ));
                     }
                     if alters_alarm {
+                        crate::jobs::bump_target_estop_epoch(
+                            &self.target_estop_epochs,
+                            &job.target,
+                        );
+                        crate::jobs::cancel_launching_workflows_for_target(
+                            &self.launching_workflows,
+                            &job.target,
+                        );
                         // 与 HTTP 取消同口径推进取消世代，阻止并发待启动续雕复用急停前快照
                         let _ = mark_job_cancelled_in_memory(
                             &self.active_jobs,
@@ -308,17 +339,34 @@ impl ApiService {
                         ));
                     }
                     job.cancel.cancel();
-                    if let Err(error) =
-                        job.write_emergency_stop(&self.transport_factory, &self.target_open_locks)
-                    {
-                        return laser_contracts::ToolCallResult::err(format!(
-                            "作业取消已请求，但急停 0x18 发送失败：{error}"
-                        ));
-                    }
-                    return laser_contracts::ToolCallResult::ok(format!(
+                    let banner_outcome = match job.write_emergency_stop(
+                        &self.active_jobs,
+                        &self.launching_workflows,
+                        &self.target_estop_epochs,
+                        &self.transport_factory,
+                        &self.target_open_locks,
+                        &self.short_io_targets,
+                        Some(&self.manual_air_off_alerts),
+                    ) {
+                        Ok(outcome) => outcome,
+                        Err(error) => {
+                            return laser_contracts::ToolCallResult::err(format!(
+                                "作业取消已请求，但急停 0x18 发送失败：{error}"
+                            ));
+                        }
+                    };
+                    let mut msg = format!(
                         "{label} 已发送到任务的原设备通道（目标 {}，此前任务结果未知），不代表实际停机，请确认硬件状态",
                         job.target
-                    ));
+                    );
+                    if banner_outcome == laser_device::PostResetBannerOutcome::Eof {
+                        msg.push_str("；连接被设备关闭，0x18 可能未送达，请按实体急停");
+                    }
+                    return laser_contracts::ToolCallResult::with_detail(
+                        true,
+                        msg,
+                        format!("post_reset_banner={}", banner_outcome.as_str()),
+                    );
                 } else if action == "status" {
                     return laser_contracts::ToolCallResult::with_detail(
                         false,
@@ -343,17 +391,22 @@ impl ApiService {
             }
         }
 
-        if self.is_shutdown_requested() && !laser_contracts::is_emergency_stop_action(action) {
+        let is_estop_action = laser_contracts::is_emergency_stop_action(action);
+        if self.is_shutdown_requested() && !is_estop_action {
             return laser_contracts::ToolCallResult::with_detail(
                 false,
                 "服务正在关闭，已拒绝新的设备操作",
                 "host_shutting_down",
             );
         }
-        let permit = match self.voice_permit(_ctx) {
-            Ok(permit) => permit,
-            Err(_) => {
-                return laser_contracts::ToolCallResult::err("语音设备授权已失效，请重新连接");
+        let permit = if is_estop_action {
+            None
+        } else {
+            match self.voice_permit(_ctx) {
+                Ok(permit) => permit,
+                Err(_) => {
+                    return laser_contracts::ToolCallResult::err("语音设备授权已失效，请重新连接");
+                }
             }
         };
         // 实时字节命令（急停、软复位、倍率）与查询不占互斥任务位；分类只看 `laser_tools::realtime_action` 一张表
@@ -373,6 +426,11 @@ impl ApiService {
                 Ok(mut guard) => {
                     if let Ok(mut state) = self.launching_workflows.lock() {
                         state.active.insert(safe_job_id.clone(), cancel.clone());
+                        if let Some((ref entry_target, _)) = entry_target_epoch {
+                            state
+                                .active_targets
+                                .insert(safe_job_id.clone(), entry_target.clone());
+                        }
                     }
                     guard.reservations = self.launching_workflows.clone();
                     Some(guard)
@@ -393,9 +451,11 @@ impl ApiService {
         let dry_run_block_handler = self.make_dry_run_block_handler();
         let uncertain_for_opener = self.uncertain_jobs.clone();
         let open_locks_for_opener = self.target_open_locks.clone();
+        let estop_epochs_for_opener = self.target_estop_epochs.clone();
         let active_for_opener = self.active_jobs.clone();
         let launching_for_opener = self.launching_workflows.clone();
         let short_io_for_opener = self.short_io_targets.clone();
+        let manual_air_off_alerts_for_opener = self.manual_air_off_alerts.clone();
         let cancel_for_opener = cancel.clone();
         let registered_job: std::sync::Arc<
             std::sync::Mutex<Option<(std::sync::Arc<ActiveJob>, laser_device::ConnectionSpec)>>,
@@ -404,10 +464,18 @@ impl ApiService {
         let short_io_guard_slot: std::sync::Arc<std::sync::Mutex<Option<ShortIoGuard>>> =
             std::sync::Arc::new(std::sync::Mutex::new(None));
         let short_io_guard_for_opener = short_io_guard_slot.clone();
+        let mutating_epoch_slot: std::sync::Arc<std::sync::Mutex<Option<(String, u64)>>> =
+            std::sync::Arc::new(std::sync::Mutex::new(
+                is_mutating_sequential
+                    .then(|| entry_target_epoch.clone())
+                    .flatten(),
+            ));
+        let mutating_epoch_for_opener = mutating_epoch_slot.clone();
+        let entry_epoch_for_opener = entry_target_epoch;
         let job_id_for_opener = safe_job_id.clone();
 
         let opener: laser_tools::TransportOpener = std::sync::Arc::new(
-            move |spec: &laser_device::ConnectionSpec, _timeout: std::time::Duration| {
+            move |spec: &laser_device::ConnectionSpec, timeout: std::time::Duration| {
                 if is_mutating_sequential
                     && shutdown_flag.load(std::sync::atomic::Ordering::Acquire)
                 {
@@ -416,99 +484,262 @@ impl ApiService {
                 if cancel_for_opener.is_cancelled() {
                     return Err("操作已取消，未打开设备连接".to_owned());
                 }
-                let target_desc = spec.describe();
+                let target_desc = spec.canonical_target_key();
                 let mutex = target_open_mutex(&open_locks_for_opener, &target_desc);
-                let _open_guard = mutex
+                // 急停/软复位（alters_alarm）绝不阻塞等待 target_open_mutex（避免排在慢建连或横幅等待后面）：
+                // 先推进每目标急停纪元并取消同目标在途启动预约，再无锁查询活动作业、在途短连接与待确认任务；
+                // 拿不到打开锁时，网络目标另开回退通道并在写出 0x18 后重扫活动表，串口目标有界轮询在途句柄而不双开端口。
+                if alters_alarm {
+                    crate::jobs::bump_target_estop_epoch(&estop_epochs_for_opener, &target_desc);
+                    crate::jobs::cancel_launching_workflows_for_target(
+                        &launching_for_opener,
+                        &target_desc,
+                    );
+                    let try_borrow_existing =
+                        || -> Option<Box<dyn laser_device::DeviceTransport>> {
+                            let active_hit = active_for_opener
+                                .lock()
+                                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                                .values()
+                                .find(|j| {
+                                    laser_device::targets_match_canonical(&j.target, &target_desc)
+                                })
+                                .cloned();
+                            if let Some(busy) = active_hit {
+                                let _ = mark_job_cancelled_in_memory(
+                                    &active_for_opener,
+                                    &launching_for_opener,
+                                    &busy.workflow_id,
+                                );
+                                busy.cancel.cancel();
+                                return Some(
+                                    Box::new(crate::jobs::SharedRealtimeOnlyTransport::new(
+                                        busy.transport.clone(),
+                                    ))
+                                        as Box<dyn laser_device::DeviceTransport>,
+                                );
+                            }
+                            let short_io_hit =
+                                crate::jobs::short_io_get(&short_io_for_opener, &target_desc);
+                            if let Some(entry) = short_io_hit {
+                                if let Some(uncertain) = uncertain_for_opener
+                                    .lock()
+                                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                                    .values()
+                                    .find(|j| {
+                                        laser_device::targets_match_canonical(
+                                            &j.target,
+                                            &target_desc,
+                                        )
+                                    })
+                                    .cloned()
+                                {
+                                    uncertain.cancel.cancel();
+                                }
+                                return Some(Box::new(
+                                    crate::jobs::SharedRealtimeOnlyTransport::with_short_io_stamp(
+                                        entry.transport,
+                                        entry.estop_written_at,
+                                    ),
+                                )
+                                    as Box<dyn laser_device::DeviceTransport>);
+                            }
+                            let uncertain_hit = uncertain_for_opener
+                                .lock()
+                                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                                .values()
+                                .find(|j| {
+                                    laser_device::targets_match_canonical(&j.target, &target_desc)
+                                })
+                                .cloned();
+                            if let Some(uncertain) = uncertain_hit {
+                                uncertain.cancel.cancel();
+                                if let Some(existing) = uncertain.current_handle() {
+                                    if let Some(wait_guard) = uncertain.try_claim_banner_wait() {
+                                        if let Some(guard) =
+                                            crate::jobs::register_short_io_target_if_vacant(
+                                                &short_io_for_opener,
+                                                &target_desc,
+                                                existing.clone(),
+                                            )
+                                        {
+                                            *short_io_guard_for_opener
+                                                .lock()
+                                                .unwrap_or_else(|poisoned| poisoned.into_inner()) =
+                                                Some(guard);
+                                            return Some(Box::new(
+                                                crate::jobs::UncertainBannerTrackingTransport {
+                                                    inner: existing,
+                                                    uncertain: uncertain.clone(),
+                                                    alerts: manual_air_off_alerts_for_opener
+                                                        .clone(),
+                                                    _wait_guard: wait_guard,
+                                                },
+                                            )
+                                                as Box<dyn laser_device::DeviceTransport>);
+                                        }
+                                        drop(wait_guard);
+                                    }
+                                    return Some(Box::new(
+                                        crate::jobs::SharedRealtimeOnlyTransport::new(existing),
+                                    )
+                                        as Box<dyn laser_device::DeviceTransport>);
+                                }
+                            }
+                            None
+                        };
+
+                    if let Some(borrowed) = try_borrow_existing() {
+                        return Ok(borrowed);
+                    }
+                    let mut try_open_guard = match mutex.try_lock() {
+                        Ok(guard) => Some(guard),
+                        Err(std::sync::TryLockError::Poisoned(poisoned)) => {
+                            Some(poisoned.into_inner())
+                        }
+                        Err(std::sync::TryLockError::WouldBlock) => None,
+                    };
+                    if let Some(borrowed) = try_borrow_existing() {
+                        return Ok(borrowed);
+                    }
+                    if try_open_guard.is_none()
+                        && matches!(spec, laser_device::ConnectionSpec::Serial { .. })
+                    {
+                        let poll_budget = timeout
+                            .min(laser_device::DEFAULT_TCP_CONNECT_TIMEOUT)
+                            .max(std::time::Duration::from_millis(50));
+                        let deadline = std::time::Instant::now() + poll_budget;
+                        loop {
+                            if let Some(borrowed) = try_borrow_existing() {
+                                return Ok(borrowed);
+                            }
+                            match mutex.try_lock() {
+                                Ok(guard) => {
+                                    try_open_guard = Some(guard);
+                                    break;
+                                }
+                                Err(std::sync::TryLockError::Poisoned(poisoned)) => {
+                                    try_open_guard = Some(poisoned.into_inner());
+                                    break;
+                                }
+                                Err(std::sync::TryLockError::WouldBlock) => {}
+                            }
+                            if std::time::Instant::now() >= deadline {
+                                return Err(format!(
+                                    "等待串口 {target_desc} 在途建连释放或登记句柄超时，急停 0x18 未发出，请立刻按物理急停"
+                                ));
+                            }
+                            std::thread::sleep(std::time::Duration::from_millis(5));
+                        }
+                        if let Some(borrowed) = try_borrow_existing() {
+                            return Ok(borrowed);
+                        }
+                    }
+                    let was_fallback = try_open_guard.is_none();
+                    let opened: Box<dyn laser_device::DeviceTransport> = Box::new(
+                        laser_device::DryRunTransport::wrap(
+                            (factory)(spec)?,
+                            dry_run_for_opener.clone(),
+                        )
+                        .with_block_handler(dry_run_block_handler.clone()),
+                    );
+                    if cancel_for_opener.is_cancelled() {
+                        return Err("建连期间收到取消/急停，已拒绝继续操作".to_owned());
+                    }
+                    let transport_arc: std::sync::Arc<dyn laser_device::DeviceTransport> =
+                        std::sync::Arc::from(opened);
+                    if let Some(guard) = crate::jobs::register_short_io_target_if_vacant(
+                        &short_io_for_opener,
+                        &target_desc,
+                        transport_arc.clone(),
+                    ) {
+                        *short_io_guard_for_opener
+                            .lock()
+                            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(guard);
+                    }
+                    drop(try_open_guard);
+                    if was_fallback {
+                        return Ok(Box::new(crate::jobs::FallbackEstopTransport {
+                            inner: transport_arc,
+                            active_jobs: active_for_opener.clone(),
+                            launching_workflows: launching_for_opener.clone(),
+                            target: target_desc,
+                        })
+                            as Box<dyn laser_device::DeviceTransport>);
+                    }
+                    return Ok(Box::new(transport_arc) as Box<dyn laser_device::DeviceTransport>);
+                }
+
+                let epoch_before = entry_epoch_for_opener
+                    .as_ref()
+                    .filter(|(t, _)| laser_device::targets_match_canonical(t, &target_desc))
+                    .map(|(_, ep)| *ep)
+                    .unwrap_or_else(|| {
+                        crate::jobs::current_target_estop_epoch(
+                            &estop_epochs_for_opener,
+                            &target_desc,
+                        )
+                    });
+                if is_mutating_sequential {
+                    crate::jobs::bind_launch_target(
+                        &launching_for_opener,
+                        &job_id_for_opener,
+                        &target_desc,
+                    );
+                    *mutating_epoch_for_opener
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner()) =
+                        Some((target_desc.clone(), epoch_before));
+                }
+                let open_guard = mutex
                     .lock()
                     .unwrap_or_else(|poisoned| poisoned.into_inner());
-                // 统一锁序 target_open_mutex -> active_jobs -> uncertain_jobs -> short_io_targets：
-                // 急停/软复位（alters_alarm）绝不被并发建连中的任务或探测阻塞，直接复用在途句柄并推进取消世代；
-                // 其他动作严禁在已有作业/待确认停止/探测占位期间并发打开第二个物理通道。
-                if alters_alarm {
-                    let active_hit = active_for_opener
+                if is_mutating_sequential
+                    && (cancel_for_opener.is_cancelled()
+                        || crate::jobs::current_target_estop_epoch(
+                            &estop_epochs_for_opener,
+                            &target_desc,
+                        ) != epoch_before)
+                {
+                    cancel_for_opener.cancel();
+                    return Err("建连前收到急停/取消，已拒绝打开设备连接".to_owned());
+                }
+                {
+                    let jobs = active_for_opener
                         .lock()
-                        .unwrap_or_else(|poisoned| poisoned.into_inner())
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    if let Some(busy) = jobs
                         .values()
-                        .find(|j| j.target == target_desc)
-                        .cloned();
-                    if let Some(busy) = active_hit {
-                        let _ = mark_job_cancelled_in_memory(
-                            &active_for_opener,
-                            &launching_for_opener,
-                            &busy.workflow_id,
-                        );
-                        busy.cancel.cancel();
-                        return Ok(Box::new(crate::jobs::SharedRealtimeOnlyTransport(
-                            busy.transport.clone(),
-                        ))
-                            as Box<dyn laser_device::DeviceTransport>);
-                    }
-                    let uncertain_hit = uncertain_for_opener
-                        .lock()
-                        .unwrap_or_else(|poisoned| poisoned.into_inner())
-                        .values()
-                        .find(|j| j.target == target_desc)
-                        .cloned();
-                    if let Some(uncertain) = uncertain_hit {
-                        uncertain.cancel.cancel();
-                        if let Some(existing) = uncertain.current_handle() {
-                            let guard = register_short_io_target(
-                                &short_io_for_opener,
-                                &target_desc,
-                                existing.clone(),
-                            );
-                            *short_io_guard_for_opener
-                                .lock()
-                                .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(guard);
-                            return Ok(Box::new(existing) as Box<dyn laser_device::DeviceTransport>);
-                        }
-                    }
-                    let short_io_hit = short_io_for_opener
-                        .lock()
-                        .unwrap_or_else(|poisoned| poisoned.into_inner())
-                        .get(&target_desc)
-                        .map(|(_, t)| t.clone());
-                    if let Some(existing) = short_io_hit {
-                        return Ok(Box::new(crate::jobs::SharedRealtimeOnlyTransport(existing))
-                            as Box<dyn laser_device::DeviceTransport>);
-                    }
-                } else {
-                    {
-                        let jobs = active_for_opener
-                            .lock()
-                            .unwrap_or_else(|poisoned| poisoned.into_inner());
-                        if let Some(busy) = jobs.values().find(|j| j.target == target_desc) {
-                            return Err(format!(
-                                "设备 {target_desc} 正在执行 {}，禁止并发打开新通道",
-                                busy.workflow_id
-                            ));
-                        }
-                    }
-                    if !is_mutating_sequential {
-                        let uncertain_wf = uncertain_for_opener.lock().ok().and_then(|uncertain| {
-                            uncertain
-                                .values()
-                                .find(|j| j.target == target_desc)
-                                .map(|j| j.workflow_id.clone())
-                        });
-                        if let Some(wf_id) = uncertain_wf {
-                            return Err(format!(
-                                "设备 {target_desc} 存在待确认停止的任务 {wf_id}，请先核实硬件停机或按急停"
-                            ));
-                        }
-                    }
-                    if short_io_for_opener
-                        .lock()
-                        .unwrap_or_else(|poisoned| poisoned.into_inner())
-                        .contains_key(&target_desc)
+                        .find(|j| laser_device::targets_match_canonical(&j.target, &target_desc))
                     {
                         return Err(format!(
-                            "设备 {target_desc} 正在执行连接探测或状态查询，禁止并发打开新通道"
+                            "设备 {target_desc} 正在执行 {}，禁止并发打开新通道",
+                            busy.workflow_id
                         ));
                     }
-                    if is_mutating_sequential {
-                        release_uncertain_target_handle(&uncertain_for_opener, &target_desc);
+                }
+                if !is_mutating_sequential {
+                    let uncertain_wf = uncertain_for_opener.lock().ok().and_then(|uncertain| {
+                        uncertain
+                            .values()
+                            .find(|j| {
+                                laser_device::targets_match_canonical(&j.target, &target_desc)
+                            })
+                            .map(|j| j.workflow_id.clone())
+                    });
+                    if let Some(wf_id) = uncertain_wf {
+                        return Err(format!(
+                            "设备 {target_desc} 存在待确认停止的任务 {wf_id}，请先核实硬件停机或按急停"
+                        ));
                     }
+                }
+                if crate::jobs::short_io_contains(&short_io_for_opener, &target_desc) {
+                    return Err(format!(
+                        "设备 {target_desc} 正在执行连接探测或状态查询，禁止并发打开新通道"
+                    ));
+                }
+                if is_mutating_sequential {
+                    release_uncertain_target_handle(&uncertain_for_opener, &target_desc);
                 }
                 let opened: Box<dyn laser_device::DeviceTransport> = Box::new(
                     laser_device::DryRunTransport::wrap(
@@ -517,14 +748,6 @@ impl ApiService {
                     )
                     .with_block_handler(dry_run_block_handler.clone()),
                 );
-                if is_mutating_sequential
-                    && shutdown_flag.load(std::sync::atomic::Ordering::Acquire)
-                {
-                    return Err("建连期间服务进入关闭流程，已拒绝继续操作".to_owned());
-                }
-                if cancel_for_opener.is_cancelled() {
-                    return Err("建连期间收到取消/急停，已拒绝继续操作".to_owned());
-                }
                 let transport_arc: std::sync::Arc<dyn laser_device::DeviceTransport> =
                     std::sync::Arc::from(opened);
                 if is_mutating_sequential {
@@ -538,27 +761,47 @@ impl ApiService {
                         started_at: std::time::Instant::now(),
                         spec: Some(spec.clone()),
                     });
-                    let mut jobs = active_for_opener
-                        .lock()
-                        .unwrap_or_else(|poisoned| poisoned.into_inner());
-                    if let Some(busy) = jobs.values().find(|j| j.target == target_desc) {
-                        return Err(format!(
-                            "设备 {target_desc} 正在执行 {}，禁止并发下发其他安全动作",
-                            busy.workflow_id
-                        ));
+                    {
+                        let mut jobs = active_for_opener
+                            .lock()
+                            .unwrap_or_else(|poisoned| poisoned.into_inner());
+                        if let Some(busy) = jobs.values().find(|j| {
+                            laser_device::targets_match_canonical(&j.target, &target_desc)
+                        }) {
+                            return Err(format!(
+                                "设备 {target_desc} 正在执行 {}，禁止并发下发其他安全动作",
+                                busy.workflow_id
+                            ));
+                        }
+                        if shutdown_flag.load(std::sync::atomic::Ordering::Acquire) {
+                            return Err("登记活动通道时服务进入关闭流程，已拒绝继续操作".to_owned());
+                        }
+                        jobs.insert(job_id_for_opener.clone(), job.clone());
+                        *registered_for_opener
+                            .lock()
+                            .unwrap_or_else(|poisoned| poisoned.into_inner()) =
+                            Some((job, spec.clone()));
                     }
-                    if shutdown_flag.load(std::sync::atomic::Ordering::Acquire) {
-                        return Err("登记活动通道时服务进入关闭流程，已拒绝继续操作".to_owned());
+                    drop(open_guard);
+                    if cancel_for_opener.is_cancelled()
+                        || crate::jobs::current_target_estop_epoch(
+                            &estop_epochs_for_opener,
+                            &target_desc,
+                        ) != epoch_before
+                    {
+                        cancel_for_opener.cancel();
+                        let _ = crate::jobs::send_emergency_stop_and_await_reset(
+                            transport_arc.as_ref(),
+                        );
+                        return Err(
+                            "登记活动通道后检测到并发急停/取消，已发送急停 0x18 并中止动作"
+                                .to_owned(),
+                        );
                     }
-                    if cancel_for_opener.is_cancelled() {
-                        return Err("登记活动通道时收到急停/取消，已中止动作".to_owned());
-                    }
-                    jobs.insert(job_id_for_opener.clone(), job.clone());
-                    *registered_for_opener
-                        .lock()
-                        .unwrap_or_else(|poisoned| poisoned.into_inner()) =
-                        Some((job, spec.clone()));
                 } else {
+                    if cancel_for_opener.is_cancelled() {
+                        return Err("建连期间收到取消/急停，已拒绝继续操作".to_owned());
+                    }
                     let guard = register_short_io_target(
                         &short_io_for_opener,
                         &target_desc,
@@ -567,6 +810,7 @@ impl ApiService {
                     *short_io_guard_for_opener
                         .lock()
                         .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(guard);
+                    drop(open_guard);
                 }
                 Ok(Box::new(transport_arc) as Box<dyn laser_device::DeviceTransport>)
             },
@@ -611,7 +855,9 @@ impl ApiService {
                         .lock()
                         .unwrap_or_else(|poisoned| poisoned.into_inner());
                     jobs.remove(&job.workflow_id);
-                    uncertain.retain(|_, old| old.target != uncertain_entry.target);
+                    uncertain.retain(|_, old| {
+                        !laser_device::targets_match_canonical(&old.target, &uncertain_entry.target)
+                    });
                     uncertain.insert(job.workflow_id.clone(), uncertain_entry);
                 } else {
                     let mut jobs = self
@@ -636,6 +882,14 @@ impl ApiService {
             args,
             &opener,
             &|| {
+                if let Some((ref tgt, snap)) = *mutating_epoch_slot
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    && crate::jobs::current_target_estop_epoch(&self.target_estop_epochs, tgt)
+                        != snap
+                {
+                    cancel.cancel();
+                }
                 permit
                     .as_ref()
                     .is_none_or(|p| p.load(std::sync::atomic::Ordering::Acquire))
@@ -691,7 +945,7 @@ impl ApiService {
         }
         // 显式连接目标（含审批保存的目标）必须就是这次走边框的设备，不能把 `~` 发给别的机器
         if let Some(target) = explicit_safe_action_target(args)
-            && target != job.target
+            && !laser_device::targets_match_canonical(&target, &job.target)
         {
             return laser_contracts::ToolCallResult::with_detail(
                 false,
@@ -1583,9 +1837,13 @@ impl ApiService {
                 );
             }
         };
-        let target = spec.describe();
+        let target = spec.canonical_target_key();
+        let estop_epoch =
+            crate::jobs::current_target_estop_epoch(&self.target_estop_epochs, &target);
         if let Ok(jobs) = self.active_jobs.lock()
-            && let Some(job) = jobs.values().find(|job| job.target == target)
+            && let Some(job) = jobs
+                .values()
+                .find(|job| laser_device::targets_match_canonical(&job.target, &target))
         {
             return failed(
                 409,
@@ -1607,6 +1865,7 @@ impl ApiService {
             Ok(guard) => {
                 if let Ok(mut state) = self.launching_workflows.lock() {
                     state.active.insert(job_id.clone(), cancel.clone());
+                    state.active_targets.insert(job_id.clone(), target.clone());
                 }
                 guard
             }
@@ -1629,7 +1888,11 @@ impl ApiService {
                     "host_shutting_down",
                 );
             }
-            if cancel.is_cancelled() {
+            if cancel.is_cancelled()
+                || crate::jobs::current_target_estop_epoch(&self.target_estop_epochs, &target)
+                    != estop_epoch
+            {
+                cancel.cancel();
                 return failed(
                     409,
                     format!("{label}在连接前已取消"),
@@ -1641,7 +1904,10 @@ impl ApiService {
                     .active_jobs
                     .lock()
                     .unwrap_or_else(|poisoned| poisoned.into_inner());
-                if let Some(busy) = jobs.values().find(|j| j.target == target) {
+                if let Some(busy) = jobs
+                    .values()
+                    .find(|j| laser_device::targets_match_canonical(&j.target, &target))
+                {
                     return failed(
                         409,
                         format!(
@@ -1653,12 +1919,7 @@ impl ApiService {
                 }
             }
             release_uncertain_target_handle(&self.uncertain_jobs, &target);
-            if self
-                .short_io_targets
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .contains_key(&target)
-            {
+            if crate::jobs::short_io_contains(&self.short_io_targets, &target) {
                 return failed(
                     409,
                     format!("设备 {target} 正在执行连接探测或状态查询，请稍后重试"),
@@ -1698,7 +1959,10 @@ impl ApiService {
                     .active_jobs
                     .lock()
                     .unwrap_or_else(|poisoned| poisoned.into_inner());
-                if let Some(busy) = jobs.values().find(|j| j.target == target) {
+                if let Some(busy) = jobs
+                    .values()
+                    .find(|j| laser_device::targets_match_canonical(&j.target, &target))
+                {
                     return failed(
                         409,
                         format!(
@@ -1713,15 +1977,6 @@ impl ApiService {
                         503,
                         "服务正在关闭，已中止新任务预检".into(),
                         "host_shutting_down",
-                    );
-                }
-                if cancel.is_cancelled() {
-                    drop(jobs);
-                    let _ = crate::jobs::send_emergency_stop_and_await_reset(transport.as_ref());
-                    return failed(
-                        409,
-                        format!("{label}在预检前已取消，急停 0x18 已发送"),
-                        job_spec.cancelled_code,
                     );
                 }
                 jobs.insert(job_id.clone(), job.clone());
@@ -1741,9 +1996,16 @@ impl ApiService {
                     return;
                 }
                 if self.job.cancel.is_cancelled() {
-                    let _ = crate::jobs::send_emergency_stop_and_await_reset(
-                        self.job.transport.as_ref(),
-                    );
+                    if let Ok(laser_device::PostResetBannerOutcome::Eof) =
+                        crate::jobs::send_emergency_stop_and_await_reset(
+                            self.job.transport.as_ref(),
+                        )
+                    {
+                        self.job
+                            .progress
+                            .connection_lost
+                            .store(true, Ordering::Release);
+                    }
                     let uncertain_entry =
                         UncertainJob::from_active(&self.job, Some(self.spec.clone()));
                     let mut jobs = self
@@ -1755,7 +2017,9 @@ impl ApiService {
                         .lock()
                         .unwrap_or_else(|poisoned| poisoned.into_inner());
                     jobs.remove(&self.job.workflow_id);
-                    uncertain.retain(|_, old| old.target != uncertain_entry.target);
+                    uncertain.retain(|_, old| {
+                        !laser_device::targets_match_canonical(&old.target, &uncertain_entry.target)
+                    });
                     uncertain.insert(self.job.workflow_id.clone(), uncertain_entry);
                 } else {
                     let mut jobs = self
@@ -1773,6 +2037,17 @@ impl ApiService {
             spec: spec.clone(),
             armed: true,
         };
+        if cancel.is_cancelled()
+            || crate::jobs::current_target_estop_epoch(&self.target_estop_epochs, &target)
+                != estop_epoch
+        {
+            cancel.cancel();
+            return failed(
+                409,
+                format!("{label}在预检前已取消，急停 0x18 已发送"),
+                job_spec.cancelled_code,
+            );
+        }
         let mut device = laser_device::DeviceConnection::new(transport.clone());
         if let Err(e) = device
             .handshake_with_deadline_cancellable(std::time::Duration::from_secs(3), Some(&cancel))
@@ -1802,6 +2077,17 @@ impl ApiService {
                 400,
                 format!("设备 $CD 配置读取异常 ({target}): {e}"),
                 "device_not_ready",
+            );
+        }
+        if cancel.is_cancelled()
+            || crate::jobs::current_target_estop_epoch(&self.target_estop_epochs, &target)
+                != estop_epoch
+        {
+            cancel.cancel();
+            return failed(
+                409,
+                format!("{label}在就绪检查前收到急停/取消，急停 0x18 已发送"),
+                job_spec.cancelled_code,
             );
         }
         let device_scale = match device
@@ -1842,7 +2128,11 @@ impl ApiService {
                 "host_shutting_down",
             );
         }
-        if cancel.is_cancelled() {
+        if cancel.is_cancelled()
+            || crate::jobs::current_target_estop_epoch(&self.target_estop_epochs, &target)
+                != estop_epoch
+        {
+            cancel.cancel();
             return failed(
                 409,
                 format!("{label}在预检通过后取消，急停 0x18 已发送"),
@@ -1869,7 +2159,7 @@ impl ApiService {
                 );
             }
             uncertain.retain(|_, old| {
-                if old.target == target {
+                if laser_device::targets_match_canonical(&old.target, &target) {
                     dropped.push(old.clone());
                     false
                 } else {
@@ -1905,7 +2195,12 @@ impl ApiService {
                 // 取消或失败都不能证明机器已停：在同锁对内原子完成 active -> uncertain 交接；
                 // 失败分支（即便同时置有 cancel）都必须保留真实错误并兜底补发 0x18，绝不能伪报安全停机。
                 let fallback_res = if result.is_err() || !cancel.is_cancelled() {
-                    crate::jobs::send_emergency_stop_and_await_reset(transport.as_ref())
+                    let outcome =
+                        crate::jobs::send_emergency_stop_and_await_reset(transport.as_ref());
+                    if matches!(outcome, Ok(laser_device::PostResetBannerOutcome::Eof)) {
+                        job.progress.connection_lost.store(true, Ordering::Release);
+                    }
+                    outcome.map(|_| ())
                 } else {
                     Ok(())
                 };
@@ -1922,7 +2217,10 @@ impl ApiService {
                     jobs.remove(&job_id);
                     let mut old_entries = Vec::new();
                     uncertain.retain(|_, old| {
-                        if old.target == uncertain_entry.target {
+                        if laser_device::targets_match_canonical(
+                            &old.target,
+                            &uncertain_entry.target,
+                        ) {
                             old_entries.push(old.clone());
                             false
                         } else {
@@ -2176,7 +2474,7 @@ fn explicit_safe_action_target(args: &laser_contracts::LaserSafeActionArgs) -> O
         args.connection_mode.as_deref(),
     )
     .ok()
-    .map(|spec| spec.describe())
+    .map(|spec| spec.canonical_target_key())
 }
 
 pub(crate) fn apply_connection_to_safe_action(

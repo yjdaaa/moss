@@ -81,7 +81,14 @@ impl Drop for SendPreflightGuard {
             return;
         }
         if self.job.cancel.is_cancelled() {
-            let _ = crate::jobs::send_emergency_stop_and_await_reset(self.job.transport.as_ref());
+            if let Ok(laser_device::PostResetBannerOutcome::Eof) =
+                crate::jobs::send_emergency_stop_and_await_reset(self.job.transport.as_ref())
+            {
+                self.job
+                    .progress
+                    .connection_lost
+                    .store(true, std::sync::atomic::Ordering::Release);
+            }
             let uncertain_entry = UncertainJob::from_active(&self.job, Some(self.spec.clone()));
             let mut jobs = self
                 .active_jobs
@@ -92,7 +99,9 @@ impl Drop for SendPreflightGuard {
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
             jobs.remove(&self.job.workflow_id);
-            uncertain.retain(|_, old| old.target != uncertain_entry.target);
+            uncertain.retain(|_, old| {
+                !laser_device::targets_match_canonical(&old.target, &uncertain_entry.target)
+            });
             uncertain.insert(self.job.workflow_id.clone(), uncertain_entry);
         } else {
             let mut jobs = self
@@ -152,6 +161,8 @@ struct SendWorkerParams {
     active_jobs: ActiveJobs,
     uncertain_jobs: UncertainJobs,
     manual_air_off_alerts: ManualAirOffAlerts,
+    target_estop_epochs: TargetEstopEpochs,
+    estop_epoch: u64,
     shutdown_requested: std::sync::Arc<std::sync::atomic::AtomicBool>,
     event_sink: SharedLaserEventSink,
 }
@@ -380,6 +391,66 @@ fn check_air_assist_preflight(
     }
 }
 
+/// 发送预检（先于 `$X` 解锁）：按当场握手读回的固件 X / Y 轴 `max_rate_mm_per_min` 复核物理刀路进给速度（r97）。
+/// 真正使用 `M3` 恒功率且分轴速度分量超出固件轴最高速度时，直接 400 `feed_exceeds_max_rate` 拒发并提示在原软件降速重新导出；
+/// `M4` 动态功率（含 MOSS 生成的雕刻与切割层）超速仅返回非阻断警告；固件最高速度未知时不拦截。
+pub(crate) fn check_feed_rate_preflight(
+    lines: &[String],
+    limits: &laser_device::MachineLimits,
+    target: &str,
+) -> Result<Option<String>, (u16, serde_json::Value)> {
+    if limits
+        .x_max_rate_mm_per_min
+        .filter(|v| v.is_finite() && *v > 0.0)
+        .is_none()
+        && limits
+            .y_max_rate_mm_per_min
+            .filter(|v| v.is_finite() && *v > 0.0)
+            .is_none()
+    {
+        return Ok(None);
+    }
+    let scan = crate::generation::scan_gcode_active_laser_feeds(
+        lines.iter().map(String::as_str),
+        limits.x_max_rate_mm_per_min,
+        limits.y_max_rate_mm_per_min,
+    );
+    if let Some(violation) = scan.m3_overspeed {
+        let suggested = violation.suggested_max_feed_rate();
+        return Err((
+            400,
+            failure(
+                format!("{}（{target}）", violation.message()),
+                Some(serde_json::json!({
+                    "error_code": "feed_exceeds_max_rate",
+                    "max_rate_mm_per_min": violation.allowed_feed_mm_per_min,
+                    "suggested_max_feed_rate": suggested,
+                })),
+            ),
+        ));
+    }
+    if let Some(max_rate) = crate::generation::effective_max_rate_mm_per_min(
+        limits.x_max_rate_mm_per_min,
+        limits.y_max_rate_mm_per_min,
+    ) && let Some(m4_feed) = scan.max_m4_feed_mm_per_min
+        && m4_feed > max_rate + 1e-6
+    {
+        let fmt = |v: f64| {
+            if (v - v.round()).abs() < 1e-6 {
+                format!("{v:.0}")
+            } else {
+                format!("{v}")
+            }
+        };
+        return Ok(Some(format!(
+            "进给速度 {} mm/min 超过固件最大速度 {} mm/min（M4 动态功率下固件会限速、用时变长）",
+            fmt(m4_feed),
+            fmt(max_rate),
+        )));
+    }
+    Ok(None)
+}
+
 /// LC：空跑模式开启时，发送预检直接拒绝含 `G28`/`G30`（`G28.1`/`G30.1` 放行）、`G93`、`G20` 或外部固件文件/宏执行的刀路。
 fn check_dry_run_preflight_lines(lines: &[String]) -> Result<(), (u16, serde_json::Value)> {
     laser_device::check_gcode_lines_for_dry_run(lines).map_err(|hit| {
@@ -456,9 +527,16 @@ fn execute_sd_offline_job(
         Err(e) => Err(e),
         Ok(false) => Err(SD_HASH_UNAVAILABLE.to_owned()),
         Ok(true) => {
-            // 上传和哈希校验可能耗时很久；真正启动机器前必须再次检查撤销和取消。
-            // 不论结果是否已经上传到 SD，都不能在授权失效后发送 $SD/Run。
+            // 上传和哈希校验可能耗时很久；真正启动机器前必须再次检查急停纪元、撤销和取消。
+            // 不论结果是否已经上传到 SD，都不能在授权失效或急停后发送 $SD/Run。
+            if crate::jobs::current_target_estop_epoch(&params.target_estop_epochs, &params.target)
+                != params.estop_epoch
+            {
+                params.cancel.cancel();
+            }
             if params.cancel.is_cancelled() {
+                let _ =
+                    crate::jobs::send_emergency_stop_and_await_reset(params.job.transport.as_ref());
                 Ok(0)
             } else if params
                 .voice_permit
@@ -494,6 +572,14 @@ fn execute_streaming_job(
     params: &SendWorkerParams,
     lines: Vec<String>,
 ) -> Result<usize, String> {
+    if params.cancel.is_cancelled()
+        || crate::jobs::current_target_estop_epoch(&params.target_estop_epochs, &params.target)
+            != params.estop_epoch
+    {
+        params.cancel.cancel();
+        let _ = crate::jobs::send_emergency_stop_and_await_reset(params.job.transport.as_ref());
+        return Ok(0);
+    }
     let mut worker = laser_device::JobWorker::with_progress(
         device,
         params.cancel.clone(),
@@ -673,11 +759,20 @@ fn build_terminal_send_outcome(
         Err(error) => {
             let fallback_estop =
                 crate::jobs::send_emergency_stop_and_await_reset(params.job.transport.as_ref());
+            if matches!(
+                fallback_estop,
+                Ok(laser_device::PostResetBannerOutcome::Eof)
+            ) {
+                params
+                    .progress
+                    .connection_lost
+                    .store(true, Ordering::Release);
+            }
             let diagnostic = laser_device::diagnose_device_message(&error)
                 .map(|d| format!(" ({d})"))
                 .unwrap_or_default();
             let fallback_note = match fallback_estop {
-                Ok(()) => "",
+                Ok(_) => "",
                 Err(ref estop_err) => {
                     fallback_estop_failed = true;
                     eprintln!(
@@ -800,7 +895,7 @@ fn finish_active_send_job(
             jobs.remove(&params.workflow_id);
             let mut old_entries = Vec::new();
             uncertain.retain(|_, old| {
-                if old.target == uncertain_entry.target {
+                if laser_device::targets_match_canonical(&old.target, &uncertain_entry.target) {
                     old_entries.push(old.clone());
                     false
                 } else {
@@ -1026,6 +1121,11 @@ fn run_send_worker(mut device: SharedDeviceConnection, mut params: SendWorkerPar
         params.trace_dry_run,
     );
     let progress_trace = spawn_progress_trace(&params, total);
+    if crate::jobs::current_target_estop_epoch(&params.target_estop_epochs, &params.target)
+        != params.estop_epoch
+    {
+        params.cancel.cancel();
+    }
     let outcome = if params
         .voice_permit
         .as_ref()
@@ -1033,13 +1133,15 @@ fn run_send_worker(mut device: SharedDeviceConnection, mut params: SendWorkerPar
     {
         Err("语音授权已撤销，排队中的加工未执行".to_owned())
     } else if params.is_offline_sd && params.cancel.is_cancelled() {
+        let _ = crate::jobs::send_emergency_stop_and_await_reset(params.job.transport.as_ref());
         Ok(0)
     } else if params.is_offline_sd {
         let result = execute_sd_offline_job(&mut device, &params, total);
         if matches!(
             device.state(),
             laser_device::DeviceState::Disconnected | laser_device::DeviceState::Lost
-        ) {
+        ) || device.last_post_reset_banner == Some(laser_device::PostResetBannerOutcome::Eof)
+        {
             params
                 .progress
                 .connection_lost
@@ -1266,7 +1368,7 @@ impl ApiService {
             )
         })?;
         let mode = spec.mode();
-        let target = spec.describe();
+        let target = spec.canonical_target_key();
         let is_offline_sd = object
             .get("offline_sd")
             .and_then(|v| v.as_bool())
@@ -1320,10 +1422,10 @@ impl ApiService {
             .active_jobs
             .lock()
             .map_err(|_| (500, failure("活动任务注册表不可用", None)))?;
-        if let Some(job) = jobs
-            .get(workflow_id)
-            .or_else(|| jobs.values().find(|job| job.target == target))
-        {
+        if let Some(job) = jobs.get(workflow_id).or_else(|| {
+            jobs.values()
+                .find(|job| laser_device::targets_match_canonical(&job.target, target))
+        }) {
             return Err((
                 409,
                 failure(
@@ -1335,17 +1437,24 @@ impl ApiService {
                 ),
             ));
         }
+        let canonical_target = laser_device::canonicalize_target_key(target);
         let mut reservations = self
             .launching_workflows
             .lock()
             .map_err(|_| (500, failure("发送预约表不可用", None)))?;
         if let Some(existing) = reservations.active.get(workflow_id).cloned() {
+            reservations
+                .active_targets
+                .insert(workflow_id.to_owned(), canonical_target);
             Ok((existing, None))
         } else {
             let token = laser_device::CancellationToken::default();
             reservations
                 .active
                 .insert(workflow_id.to_owned(), token.clone());
+            reservations
+                .active_targets
+                .insert(workflow_id.to_owned(), canonical_target);
             drop(reservations);
             drop(jobs);
             Ok((
@@ -1364,6 +1473,7 @@ impl ApiService {
         plan: &SendLaunchPlan,
         initial_line_count: usize,
         cancel: &laser_device::CancellationToken,
+        estop_epoch: u64,
     ) -> Result<
         (
             std::sync::Arc<dyn laser_device::DeviceTransport>,
@@ -1389,11 +1499,15 @@ impl ApiService {
                 ),
             ));
         }
-        if cancel.is_cancelled() {
+        if cancel.is_cancelled()
+            || crate::jobs::current_target_estop_epoch(&self.target_estop_epochs, &plan.target)
+                != estop_epoch
+        {
+            cancel.cancel();
             return Err((
                 409,
                 failure(
-                    "预检前任务已被取消，未下发刀路",
+                    "预检前任务已被急停/取消，未下发刀路",
                     Some(serde_json::json!({"error_code": "workflow_cancelled"})),
                 ),
             ));
@@ -1403,10 +1517,10 @@ impl ApiService {
                 .active_jobs
                 .lock()
                 .map_err(|_| (500, failure("活动任务注册表不可用", None)))?;
-            if let Some(busy) = jobs
-                .get(workflow_id)
-                .or_else(|| jobs.values().find(|j| j.target == plan.target))
-            {
+            if let Some(busy) = jobs.get(workflow_id).or_else(|| {
+                jobs.values()
+                    .find(|j| laser_device::targets_match_canonical(&j.target, &plan.target))
+            }) {
                 return Err((
                     409,
                     failure(
@@ -1420,12 +1534,7 @@ impl ApiService {
             }
         }
         release_uncertain_target_handle(&self.uncertain_jobs, &plan.target);
-        if self
-            .short_io_targets
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .contains_key(&plan.target)
-        {
+        if crate::jobs::short_io_contains(&self.short_io_targets, &plan.target) {
             return Err((
                 409,
                 failure(
@@ -1497,19 +1606,10 @@ impl ApiService {
                     ),
                 ));
             }
-            if cancel.is_cancelled() {
-                return Err((
-                    409,
-                    failure(
-                        "预检前任务已被取消，未下发刀路",
-                        Some(serde_json::json!({"error_code": "workflow_cancelled"})),
-                    ),
-                ));
-            }
-            if let Some(busy) = jobs
-                .get(workflow_id)
-                .or_else(|| jobs.values().find(|j| j.target == plan.target))
-            {
+            if let Some(busy) = jobs.get(workflow_id).or_else(|| {
+                jobs.values()
+                    .find(|j| laser_device::targets_match_canonical(&j.target, &plan.target))
+            }) {
                 return Err((
                     409,
                     failure(
@@ -1531,9 +1631,23 @@ impl ApiService {
             spec: plan.spec.clone(),
             armed: true,
         };
+        if cancel.is_cancelled()
+            || crate::jobs::current_target_estop_epoch(&self.target_estop_epochs, &plan.target)
+                != estop_epoch
+        {
+            cancel.cancel();
+            return Err((
+                409,
+                failure(
+                    "登记连接后检测到并发急停/取消，已发送急停 0x18 并中止下发",
+                    Some(serde_json::json!({"error_code": "workflow_cancelled"})),
+                ),
+            ));
+        }
         Ok((transport, progress, job, preflight_guard))
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn run_send_preflight(
         device: &mut SharedDeviceConnection,
         gcode_path: &std::path::Path,
@@ -1542,6 +1656,8 @@ impl ApiService {
         plan: &SendLaunchPlan,
         cancel: &laser_device::CancellationToken,
         progress: &laser_device::JobProgress,
+        target_estop_epochs: &TargetEstopEpochs,
+        estop_epoch: u64,
     ) -> Result<SendPreflightOutcome, (u16, serde_json::Value)> {
         use std::sync::atomic::Ordering;
         device
@@ -1607,7 +1723,25 @@ impl ApiService {
         if has_air_commands {
             progress.job_has_air_commands.store(true, Ordering::Release);
         }
+        let feed_rate_warning =
+            check_feed_rate_preflight(&verified.lines, &device.travel_limits, &plan.target)?;
 
+        if cancel.is_cancelled()
+            || crate::jobs::current_target_estop_epoch(target_estop_epochs, &plan.target)
+                != estop_epoch
+        {
+            cancel.cancel();
+            return Err((
+                409,
+                failure(
+                    format!(
+                        "解锁与就绪检查前收到急停/取消，未下发刀路 ({})",
+                        plan.target
+                    ),
+                    Some(serde_json::json!({"error_code": "workflow_cancelled"})),
+                ),
+            ));
+        }
         let preflight_res = if plan.start_from_line > 0 {
             device.verify_job_ready_for_resume_cancellable(
                 std::time::Duration::from_secs(3),
@@ -1667,6 +1801,9 @@ impl ApiService {
             recorded_origin
         };
         let mut warnings = Vec::new();
+        if let Some(w) = feed_rate_warning {
+            warnings.push(w);
+        }
         if let Some(w) = crate::generation::soft_limit_preflight_warning(&device.travel_limits) {
             warnings.push(w);
         }
@@ -1714,7 +1851,7 @@ impl ApiService {
             .map_err(|_| (500, failure("待确认停止任务表不可用", None)))?;
         let mut dropped = Vec::new();
         uncertain.retain(|_, old| {
-            if old.target == target {
+            if laser_device::targets_match_canonical(&old.target, target) {
                 dropped.push(old.clone());
                 false
             } else {
@@ -1737,6 +1874,8 @@ impl ApiService {
     ) -> Result<serde_json::Value, (u16, serde_json::Value)> {
         use std::sync::atomic::Ordering;
         let plan = self.validate_send_launch_plan(object)?;
+        let estop_epoch =
+            crate::jobs::current_target_estop_epoch(&self.target_estop_epochs, &plan.target);
         let (cancel, _owned_reservation) = self.reserve_send_launch(workflow_id, &plan.target)?;
         if self.is_shutdown_requested() {
             return Err((
@@ -1788,8 +1927,10 @@ impl ApiService {
             &plan,
             initial_verified.lines.len(),
             &cancel,
+            estop_epoch,
         )?;
         let mut device = laser_device::DeviceConnection::new(transport.clone());
+        device.set_progress_sink(Some(progress.clone()));
         let preflight = Self::run_send_preflight(
             &mut device,
             &gcode_path,
@@ -1798,7 +1939,22 @@ impl ApiService {
             &plan,
             &cancel,
             &progress,
+            &self.target_estop_epochs,
+            estop_epoch,
         )?;
+        if cancel.is_cancelled()
+            || crate::jobs::current_target_estop_epoch(&self.target_estop_epochs, &plan.target)
+                != estop_epoch
+        {
+            cancel.cancel();
+            return Err((
+                409,
+                failure(
+                    "预检完成前收到急停/取消，未启动发送线程",
+                    Some(serde_json::json!({"error_code": "workflow_cancelled"})),
+                ),
+            ));
+        }
         if voice_permit
             .as_ref()
             .is_some_and(|permit| !permit.load(Ordering::Acquire))
@@ -1887,6 +2043,8 @@ impl ApiService {
             active_jobs: self.active_jobs.clone(),
             uncertain_jobs: self.uncertain_jobs.clone(),
             manual_air_off_alerts: self.manual_air_off_alerts.clone(),
+            target_estop_epochs: self.target_estop_epochs.clone(),
+            estop_epoch,
             shutdown_requested: self.shutdown_requested.clone(),
             event_sink: self.event_sink.clone(),
         };

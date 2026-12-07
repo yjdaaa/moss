@@ -818,7 +818,7 @@ pub(super) fn generate_draw_layers_artifacts(
         )
         .map_err(|e| e.to_string())?;
         let est_secs = estimate_layer_seconds(&body, params.passes, "M4", &motion.profile);
-        if let Some(w) = feed_exceeds_max_rate_warning(params.feed, &motion)
+        if let Some(w) = cut_feed_exceeds_max_rate_warning(params.feed, &motion)
             && !warnings.contains(&w)
         {
             warnings.push(w);

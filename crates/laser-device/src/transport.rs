@@ -64,8 +64,30 @@ pub trait DeviceTransport: Send + Sync {
     fn write_line(&self, line: &str) -> Result<(), String>;
     fn write_realtime(&self, command: RealtimeCommand) -> Result<(), String>;
     fn read_line(&self) -> Result<Option<String>, String>;
+    /// 按给定截止时长读取一行；默认退回 `read_line()`，TCP / 串口传输按 `timeout` 临时收紧底层读超时。
+    fn read_line_timeout(&self, _timeout: Duration) -> Result<Option<String>, String> {
+        self.read_line()
+    }
     fn raw_abort_handle(&self) -> Option<Box<dyn Fn() -> Result<(), String> + Send + Sync>> {
         None
+    }
+    /// 立即写出急停 `0x18` 并锁存该传输通道的顺序写入端，确保任何与首次 `0x18` 竞态漏过的顺序行之后必定紧跟补发一次 `0x18`，且后续 `write_line` 一律被拒。
+    /// 绝不阻塞等待正在背压的顺序写锁。
+    ///
+    /// 所有生产与模拟传输（[`TcpGrbl`]、[`SerialGrbl`]、[`FakeGrbl`]）及全部包装层（`Box`、`Arc`、`DryRunTransport`、`laser-api` 共享/回退/待确认包装）均覆盖实现了顺序写锁存；
+    /// 此处默认实现仅作为无状态测试桩的兜底回退（优先走 `raw_abort_handle`，否则调 `write_realtime(EmergencyStop)`，无状态桩自身不含锁存字段）。
+    fn send_latched_emergency_stop(&self) -> Result<(), String> {
+        if let Some(raw) = self.raw_abort_handle() {
+            match raw() {
+                Ok(()) => return Ok(()),
+                Err(raw_err) => {
+                    return self
+                        .write_realtime(RealtimeCommand::EmergencyStop)
+                        .map_err(|rt_err| format!("{raw_err}; {rt_err}"));
+                }
+            }
+        }
+        self.write_realtime(RealtimeCommand::EmergencyStop)
     }
     /// 传输层建议的字符计数窗口上限（字节）。默认取经典 GRBL 1.1 串口可用的 127 字节；
     /// 实际窗口还要经 [`DeviceConnection::effective_rx_window`] 按设备身份与 `Bf:` 观测收紧。
@@ -75,6 +97,11 @@ pub trait DeviceTransport: Send + Sync {
     /// 当前传输通道是否启用了空跑强制策略（不出光、限速）；开启时由底层与流控层同步执行。
     fn dry_run_policy(&self) -> Option<crate::DryRunPolicy> {
         None
+    }
+    /// 是否为借用在途活动作业或 `short_io_targets` 句柄的只写实时共享包装。
+    /// 为 `true` 时 [`crate::await_transport_post_reset_banner`] 不争抢读取端，直接返回 [`crate::PostResetBannerOutcome::Shared`]。
+    fn is_shared_realtime_only(&self) -> bool {
+        false
     }
 }
 
@@ -113,6 +140,10 @@ impl<R: Read> LineReader<R> {
             partial: Vec::new(),
             dropping_oversized_line: false,
         }
+    }
+
+    pub fn inner_mut(&mut self) -> &mut R {
+        self.inner.get_mut()
     }
 
     /// `Ok(Some(line))`：完整一行（只去行尾 CR/LF，保留行首缩进）；`Ok(None)`：EOF；
@@ -205,20 +236,161 @@ impl<R: Read> LineReader<R> {
     }
 }
 
+/// 顺序写入锁正忙且检测到急停期间刚有一行完成底层写出时，尝试拿锁补发第二个 `0x18` 的最大有界自旋时长。
+/// 超时后立即返回（绝不阻塞在最长 5 秒的 TCP 写背压上拖延后续机器急停）；已在锁存前通过检查的在途写入会在 `after_write_under_lock` 自行补发第二个 `0x18`。
+const ESTOP_FOLLOWUP_SPIN_BUDGET: Duration = Duration::from_millis(3);
+
+#[derive(Default)]
+struct SequentialEstopLatch {
+    latched: std::sync::atomic::AtomicBool,
+    seq_completed: std::sync::atomic::AtomicU64,
+    followup_sent: std::sync::atomic::AtomicBool,
+}
+
+impl SequentialEstopLatch {
+    fn check_before_write(&self) -> Result<(), String> {
+        if self.latched.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err("传输通道已锁存急停 0x18，拒绝继续写入顺序指令".into());
+        }
+        Ok(())
+    }
+
+    fn after_write_under_lock(&self, write_estop_on_writer: impl FnOnce()) {
+        self.seq_completed
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        if self.latched.load(std::sync::atomic::Ordering::SeqCst)
+            && !self
+                .followup_sent
+                .swap(true, std::sync::atomic::Ordering::SeqCst)
+        {
+            write_estop_on_writer();
+        }
+    }
+
+    fn prepare_estop(&self) -> u64 {
+        let completed_before = self.seq_completed.load(std::sync::atomic::Ordering::SeqCst);
+        self.followup_sent
+            .store(false, std::sync::atomic::Ordering::SeqCst);
+        completed_before
+    }
+
+    fn execute_estop<W>(
+        &self,
+        writer_mutex: &Mutex<W>,
+        write_primary_estop: impl FnOnce() -> Result<(), String>,
+        write_followup_estop: impl FnOnce(&mut W),
+    ) -> Result<(), String> {
+        let completed_before = self.prepare_estop();
+        let res = write_primary_estop();
+        self.latch_and_followup(writer_mutex, completed_before, write_followup_estop);
+        res
+    }
+
+    fn latch_and_followup<W>(
+        &self,
+        writer_mutex: &Mutex<W>,
+        completed_before: u64,
+        write_estop: impl FnOnce(&mut W),
+    ) {
+        self.latched
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        let try_acquire = || match writer_mutex.try_lock() {
+            Ok(guard) => Some(guard),
+            Err(std::sync::TryLockError::Poisoned(poisoned)) => Some(poisoned.into_inner()),
+            Err(std::sync::TryLockError::WouldBlock) => None,
+        };
+        let mut guard = try_acquire();
+        if guard.is_none()
+            && self.seq_completed.load(std::sync::atomic::Ordering::SeqCst) != completed_before
+        {
+            let deadline = Instant::now() + ESTOP_FOLLOWUP_SPIN_BUDGET;
+            while Instant::now() < deadline {
+                if self.followup_sent.load(std::sync::atomic::Ordering::SeqCst) {
+                    return;
+                }
+                if let Some(acquired) = try_acquire() {
+                    guard = Some(acquired);
+                    break;
+                }
+                std::hint::spin_loop();
+                std::thread::yield_now();
+            }
+        }
+        if let Some(mut w) = guard
+            && self.seq_completed.load(std::sync::atomic::Ordering::SeqCst) != completed_before
+            && !self
+                .followup_sent
+                .swap(true, std::sync::atomic::Ordering::SeqCst)
+        {
+            write_estop(&mut w);
+        }
+    }
+}
+
+fn write_estop_bytes_and_flush(writer: &mut impl Write) {
+    let _ = writer.write_all(&[0x18]);
+    let _ = writer.flush();
+}
+
 pub struct TcpGrbl {
     reader: Mutex<LineReader<TcpStream>>,
     writer: Mutex<TcpStream>,
     realtime_writer: Mutex<TcpStream>,
     raw_abort_stream: Option<Arc<TcpStream>>,
+    estop_latch: Arc<SequentialEstopLatch>,
 }
+
+/// `TcpGrbl::connect` 默认建连超时，防止目标离线/丢包时无期限阻塞建连锁。
+pub const DEFAULT_TCP_CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
 
 impl TcpGrbl {
     pub fn connect(address: &str) -> Result<Self, String> {
-        let stream = TcpStream::connect(address).map_err(|e| e.to_string())?;
-        stream.set_nodelay(true).map_err(|e| e.to_string())?;
-        let _ = stream.set_read_timeout(Some(Duration::from_millis(500)));
-        let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
-        Self::from_stream(stream)
+        Self::connect_timeout(address, DEFAULT_TCP_CONNECT_TIMEOUT)
+    }
+
+    pub fn connect_timeout(address: &str, connect_timeout: Duration) -> Result<Self, String> {
+        let addrs = address
+            .to_socket_addrs()
+            .map_err(|e| format!("解析地址 {address} 失败: {e}"))?;
+        Self::connect_addrs_timeout(addrs, address, connect_timeout)
+    }
+
+    fn connect_host_port_timeout(
+        host: &str,
+        port: u16,
+        connect_timeout: Duration,
+    ) -> Result<Self, String> {
+        let host_clean = host.trim().trim_start_matches('[').trim_end_matches(']');
+        let label = if host_clean.contains(':') {
+            format!("[{host_clean}]:{port}")
+        } else {
+            format!("{host_clean}:{port}")
+        };
+        let addrs = (host_clean, port)
+            .to_socket_addrs()
+            .map_err(|e| format!("解析地址 {label} 失败: {e}"))?;
+        Self::connect_addrs_timeout(addrs, &label, connect_timeout)
+    }
+
+    fn connect_addrs_timeout(
+        addrs: impl Iterator<Item = std::net::SocketAddr>,
+        label: &str,
+        connect_timeout: Duration,
+    ) -> Result<Self, String> {
+        let timeout = connect_timeout.max(Duration::from_millis(1));
+        let mut last_error = format!("地址 {label} 无法解析");
+        for addr in addrs {
+            match TcpStream::connect_timeout(&addr, timeout) {
+                Ok(stream) => {
+                    stream.set_nodelay(true).map_err(|e| e.to_string())?;
+                    let _ = stream.set_read_timeout(Some(LINE_READ_BUDGET));
+                    let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
+                    return Self::from_stream(stream);
+                }
+                Err(e) => last_error = format!("连接 {addr} 失败: {e}"),
+            }
+        }
+        Err(last_error)
     }
 
     pub fn from_stream(stream: TcpStream) -> Result<Self, String> {
@@ -232,7 +404,23 @@ impl TcpGrbl {
             writer: Mutex::new(stream),
             realtime_writer: Mutex::new(realtime),
             raw_abort_stream: raw_abort,
+            estop_latch: Arc::new(SequentialEstopLatch::default()),
         })
+    }
+
+    fn write_estop_now(&self) -> Result<(), String> {
+        if let Some(raw) = self.raw_abort_stream.as_ref() {
+            let mut s = raw.as_ref();
+            if s.write_all(&[0x18]).is_ok() {
+                return Ok(());
+            }
+        }
+        let mut writer = self
+            .realtime_writer
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        writer.write_all(&[0x18]).map_err(|e| e.to_string())?;
+        writer.flush().map_err(|e| e.to_string())
     }
 }
 
@@ -252,36 +440,42 @@ impl DeviceTransport for TcpGrbl {
             .writer
             .lock()
             .map_err(|_| "TCP writer lock poisoned".to_string())?;
-        writer
-            .write_all(line.as_bytes())
-            .map_err(|e| e.to_string())?;
-        writer.write_all(b"\n").map_err(|e| e.to_string())?;
-        writer.flush().map_err(|e| e.to_string())
+        self.estop_latch.check_before_write()?;
+        let res = (|| {
+            writer
+                .write_all(line.as_bytes())
+                .map_err(|e| e.to_string())?;
+            writer.write_all(b"\n").map_err(|e| e.to_string())?;
+            writer.flush().map_err(|e| e.to_string())
+        })();
+        self.estop_latch.after_write_under_lock(|| {
+            let _ = writer.write_all(&[0x18]);
+            let _ = writer.flush();
+        });
+        res
     }
 
     fn write_realtime(&self, command: RealtimeCommand) -> Result<(), String> {
-        if command == RealtimeCommand::EmergencyStop
-            && let Some(raw) = self.raw_abort_stream.as_ref()
-        {
-            let mut s = raw.as_ref();
-            if s.write_all(&[0x18]).is_ok() {
-                return Ok(());
-            }
+        if command == RealtimeCommand::EmergencyStop {
+            return self.write_estop_now();
         }
         // Direct non-queuing send via dedicated realtime writer stream
-        let mut writer = if command == RealtimeCommand::EmergencyStop {
-            self.realtime_writer
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-        } else {
-            self.realtime_writer
-                .lock()
-                .map_err(|_| "TCP realtime writer lock poisoned".to_string())?
-        };
+        let mut writer = self
+            .realtime_writer
+            .lock()
+            .map_err(|_| "TCP realtime writer lock poisoned".to_string())?;
         writer
             .write_all(&[command.byte()])
             .map_err(|e| e.to_string())?;
         writer.flush().map_err(|e| e.to_string())
+    }
+
+    fn send_latched_emergency_stop(&self) -> Result<(), String> {
+        self.estop_latch.execute_estop(
+            &self.writer,
+            || self.write_estop_now(),
+            write_estop_bytes_and_flush,
+        )
     }
 
     fn read_line(&self) -> Result<Option<String>, String> {
@@ -291,9 +485,25 @@ impl DeviceTransport for TcpGrbl {
             .read_line()
     }
 
+    fn read_line_timeout(&self, timeout: Duration) -> Result<Option<String>, String> {
+        let mut guard = self
+            .reader
+            .lock()
+            .map_err(|_| "TCP reader lock poisoned".to_string())?;
+        let effective = timeout.max(Duration::from_millis(1)).min(LINE_READ_BUDGET);
+        let _ = guard.inner_mut().set_read_timeout(Some(effective));
+        let res = guard.read_line_with_budget(effective);
+        let _ = guard.inner_mut().set_read_timeout(Some(LINE_READ_BUDGET));
+        res
+    }
+
     fn raw_abort_handle(&self) -> Option<Box<dyn Fn() -> Result<(), String> + Send + Sync>> {
         let stream = self.raw_abort_stream.clone()?;
+        let latch = self.estop_latch.clone();
         Some(Box::new(move || {
+            latch
+                .latched
+                .store(true, std::sync::atomic::Ordering::Release);
             let mut s = stream.as_ref();
             s.write_all(&[0x18]).map_err(|e| e.to_string())
         }))
@@ -314,14 +524,23 @@ impl DeviceTransport for Box<dyn DeviceTransport> {
     fn read_line(&self) -> Result<Option<String>, String> {
         (**self).read_line()
     }
+    fn read_line_timeout(&self, timeout: Duration) -> Result<Option<String>, String> {
+        (**self).read_line_timeout(timeout)
+    }
     fn raw_abort_handle(&self) -> Option<Box<dyn Fn() -> Result<(), String> + Send + Sync>> {
         (**self).raw_abort_handle()
+    }
+    fn send_latched_emergency_stop(&self) -> Result<(), String> {
+        (**self).send_latched_emergency_stop()
     }
     fn default_rx_buffer_size(&self) -> usize {
         (**self).default_rx_buffer_size()
     }
     fn dry_run_policy(&self) -> Option<crate::DryRunPolicy> {
         (**self).dry_run_policy()
+    }
+    fn is_shared_realtime_only(&self) -> bool {
+        (**self).is_shared_realtime_only()
     }
 }
 
@@ -335,14 +554,23 @@ impl DeviceTransport for Arc<dyn DeviceTransport> {
     fn read_line(&self) -> Result<Option<String>, String> {
         (**self).read_line()
     }
+    fn read_line_timeout(&self, timeout: Duration) -> Result<Option<String>, String> {
+        (**self).read_line_timeout(timeout)
+    }
     fn raw_abort_handle(&self) -> Option<Box<dyn Fn() -> Result<(), String> + Send + Sync>> {
         (**self).raw_abort_handle()
+    }
+    fn send_latched_emergency_stop(&self) -> Result<(), String> {
+        (**self).send_latched_emergency_stop()
     }
     fn default_rx_buffer_size(&self) -> usize {
         (**self).default_rx_buffer_size()
     }
     fn dry_run_policy(&self) -> Option<crate::DryRunPolicy> {
         (**self).dry_run_policy()
+    }
+    fn is_shared_realtime_only(&self) -> bool {
+        (**self).is_shared_realtime_only()
     }
 }
 
@@ -353,6 +581,7 @@ pub struct SerialGrbl {
     writer: Mutex<Box<dyn serialport::SerialPort>>,
     realtime_writer: Mutex<Box<dyn serialport::SerialPort>>,
     raw_abort_port: Option<Arc<Mutex<Box<dyn serialport::SerialPort>>>>,
+    estop_latch: Arc<SequentialEstopLatch>,
 }
 
 impl SerialGrbl {
@@ -375,7 +604,30 @@ impl SerialGrbl {
             writer: Mutex::new(port),
             realtime_writer: Mutex::new(realtime),
             raw_abort_port: raw_abort,
+            estop_latch: Arc::new(SequentialEstopLatch::default()),
         })
+    }
+
+    fn write_estop_now(&self) -> Result<(), String> {
+        if let Some(raw) = self.raw_abort_port.as_ref() {
+            let try_guard = match raw.try_lock() {
+                Ok(guard) => Some(guard),
+                Err(std::sync::TryLockError::Poisoned(poisoned)) => Some(poisoned.into_inner()),
+                Err(std::sync::TryLockError::WouldBlock) => None,
+            };
+            if let Some(mut guard) = try_guard
+                && guard.write_all(&[0x18]).is_ok()
+                && guard.flush().is_ok()
+            {
+                return Ok(());
+            }
+        }
+        let mut writer = self
+            .realtime_writer
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        writer.write_all(&[0x18]).map_err(|e| e.to_string())?;
+        writer.flush().map_err(|e| e.to_string())
     }
 }
 
@@ -388,35 +640,41 @@ impl DeviceTransport for SerialGrbl {
             .writer
             .lock()
             .map_err(|_| "串口 writer lock poisoned".to_string())?;
-        writer
-            .write_all(line.as_bytes())
-            .map_err(|e| e.to_string())?;
-        writer.write_all(b"\n").map_err(|e| e.to_string())?;
-        writer.flush().map_err(|e| e.to_string())
+        self.estop_latch.check_before_write()?;
+        let res = (|| {
+            writer
+                .write_all(line.as_bytes())
+                .map_err(|e| e.to_string())?;
+            writer.write_all(b"\n").map_err(|e| e.to_string())?;
+            writer.flush().map_err(|e| e.to_string())
+        })();
+        self.estop_latch.after_write_under_lock(|| {
+            let _ = writer.write_all(&[0x18]);
+            let _ = writer.flush();
+        });
+        res
     }
 
     fn write_realtime(&self, command: RealtimeCommand) -> Result<(), String> {
-        if command == RealtimeCommand::EmergencyStop
-            && let Some(raw) = self.raw_abort_port.as_ref()
-        {
-            let mut guard = raw.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-            if guard.write_all(&[0x18]).is_ok() && guard.flush().is_ok() {
-                return Ok(());
-            }
+        if command == RealtimeCommand::EmergencyStop {
+            return self.write_estop_now();
         }
-        let mut writer = if command == RealtimeCommand::EmergencyStop {
-            self.realtime_writer
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-        } else {
-            self.realtime_writer
-                .lock()
-                .map_err(|_| "串口 realtime writer lock poisoned".to_string())?
-        };
+        let mut writer = self
+            .realtime_writer
+            .lock()
+            .map_err(|_| "串口 realtime writer lock poisoned".to_string())?;
         writer
             .write_all(&[command.byte()])
             .map_err(|e| e.to_string())?;
         writer.flush().map_err(|e| e.to_string())
+    }
+
+    fn send_latched_emergency_stop(&self) -> Result<(), String> {
+        self.estop_latch.execute_estop(
+            &self.writer,
+            || self.write_estop_now(),
+            write_estop_bytes_and_flush,
+        )
     }
 
     fn read_line(&self) -> Result<Option<String>, String> {
@@ -426,9 +684,29 @@ impl DeviceTransport for SerialGrbl {
             .read_line()
     }
 
+    fn read_line_timeout(&self, timeout: Duration) -> Result<Option<String>, String> {
+        let mut guard = self
+            .reader
+            .lock()
+            .map_err(|_| "串口 reader lock poisoned".to_string())?;
+        let effective = timeout.max(Duration::from_millis(1)).min(LINE_READ_BUDGET);
+        // Windows 串口 `set_timeout` 会调用 `SetCommTimeouts` 同时改写整端口读写超时（含克隆出的实时急停写句柄），
+        // 把超时缩到几毫秒可能导致横幅等待期间并发写出的第二个 `0x18` 写超时失败；因此仅在非 Windows 平台收紧底层串口读超时。
+        #[cfg(not(windows))]
+        let _ = guard.inner_mut().set_timeout(effective);
+        let res = guard.read_line_with_budget(effective);
+        #[cfg(not(windows))]
+        let _ = guard.inner_mut().set_timeout(LINE_READ_BUDGET);
+        res
+    }
+
     fn raw_abort_handle(&self) -> Option<Box<dyn Fn() -> Result<(), String> + Send + Sync>> {
         let port = self.raw_abort_port.clone()?;
+        let latch = self.estop_latch.clone();
         Some(Box::new(move || {
+            latch
+                .latched
+                .store(true, std::sync::atomic::Ordering::Release);
             let mut guard = match port.try_lock() {
                 Ok(guard) => guard,
                 Err(std::sync::TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
@@ -463,9 +741,36 @@ impl ConnectionSpec {
 
     pub fn describe(&self) -> String {
         match self {
-            Self::Tcp { host, port } if host.contains(':') => format!("[{host}]:{port}"),
-            Self::Tcp { host, port } => format!("{host}:{port}"),
+            Self::Tcp { host, port } => {
+                let clean = host.trim().trim_start_matches('[').trim_end_matches(']');
+                if clean.contains(':') {
+                    format!("[{clean}]:{port}")
+                } else {
+                    format!("{clean}:{port}")
+                }
+            }
             Self::Serial { port, baud_rate } => format!("{port}@{baud_rate}"),
+        }
+    }
+
+    /// 规范化设备目标键（主机名与 IPv6 转小写并补齐括号/端口，Windows `comN` / `\\.\comN` 统一为 `COMN@<baud>`）。
+    pub fn canonical_target_key(&self) -> String {
+        match self {
+            Self::Tcp { host, port } => {
+                let clean = host
+                    .trim()
+                    .trim_start_matches('[')
+                    .trim_end_matches(']')
+                    .to_ascii_lowercase();
+                if clean.contains(':') {
+                    format!("[{clean}]:{port}")
+                } else {
+                    format!("{clean}:{port}")
+                }
+            }
+            Self::Serial { port, baud_rate } => {
+                format!("{}@{baud_rate}", normalize_serial_port(port))
+            }
         }
     }
 
@@ -518,10 +823,11 @@ pub enum NormalizedTarget {
     },
 }
 
-fn normalize_serial_port(port: &str) -> String {
+pub fn normalize_serial_port(port: &str) -> String {
     let trimmed = port.trim();
-    if is_windows_com_port(trimmed) {
-        return format!("COM{}", &trimmed[3..]);
+    let stripped = trimmed.strip_prefix(r"\\.\").unwrap_or(trimmed);
+    if is_windows_com_port(stripped) {
+        return format!("COM{}", &stripped[3..]);
     }
     trimmed.to_owned()
 }
@@ -577,6 +883,10 @@ pub fn normalize_connection_target(raw: &str) -> Option<NormalizedTarget> {
         let (host, port) = parse_tcp_host_port(&trimmed[6..])?;
         return Some(NormalizedTarget::Tcp { host, port });
     }
+    if lower.starts_with("network:") {
+        let (host, port) = parse_tcp_host_port(&trimmed[8..])?;
+        return Some(NormalizedTarget::Tcp { host, port });
+    }
     if lower.starts_with("serial://") || lower.starts_with("serial:") {
         let rest = if lower.starts_with("serial://") {
             trimmed[9..].trim()
@@ -626,7 +936,8 @@ pub fn normalize_connection_target(raw: &str) -> Option<NormalizedTarget> {
             baud_rate: Some(baud),
         });
     }
-    if is_windows_com_port(trimmed) || trimmed.starts_with('/') {
+    let stripped_win = trimmed.strip_prefix(r"\\.\").unwrap_or(trimmed);
+    if is_windows_com_port(stripped_win) || trimmed.starts_with('/') {
         return Some(NormalizedTarget::Serial {
             port: normalize_serial_port(trimmed),
             baud_rate: None,
@@ -636,34 +947,54 @@ pub fn normalize_connection_target(raw: &str) -> Option<NormalizedTarget> {
     Some(NormalizedTarget::Tcp { host, port })
 }
 
+/// 将任意目标描述字符串规范化为统一键（主机名与 IPv6 转小写、缺省端口补 `23`、Windows 串口名统一 `COMN`），
+/// 供急停纪元、每目标打开锁、`active_jobs` / `uncertain_jobs` / `short_io_targets` 统一键控与比对。
+pub fn canonicalize_target_key(raw: &str) -> String {
+    match normalize_connection_target(raw) {
+        Some(NormalizedTarget::Tcp { host, port }) => {
+            if host.contains(':') {
+                format!("[{host}]:{port}")
+            } else {
+                format!("{host}:{port}")
+            }
+        }
+        Some(NormalizedTarget::Serial {
+            port,
+            baud_rate: Some(baud),
+        }) => format!("{port}@{baud}"),
+        Some(NormalizedTarget::Serial {
+            port,
+            baud_rate: None,
+        }) => port,
+        None => raw.trim().to_ascii_lowercase(),
+    }
+}
+
+pub fn targets_match_canonical(a: &str, b: &str) -> bool {
+    canonicalize_target_key(a) == canonicalize_target_key(b)
+}
+
 /// 按连接描述打开传输层（TCP 使用带超时的连接；串口按指定波特率打开）。
 pub fn open_transport(
     spec: &ConnectionSpec,
     connect_timeout: Duration,
 ) -> Result<Box<dyn DeviceTransport>, String> {
     match spec {
-        ConnectionSpec::Tcp { host, port } => {
-            let addrs = (host.as_str(), *port)
-                .to_socket_addrs()
-                .map_err(|e| format!("解析地址 {host}:{port} 失败: {e}"))?;
-            let mut last_error = format!("地址 {host}:{port} 无法解析");
-            for addr in addrs {
-                match TcpStream::connect_timeout(&addr, connect_timeout) {
-                    Ok(stream) => {
-                        stream.set_nodelay(true).map_err(|e| e.to_string())?;
-                        let _ = stream.set_read_timeout(Some(Duration::from_millis(500)));
-                        let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
-                        return Ok(Box::new(TcpGrbl::from_stream(stream)?));
-                    }
-                    Err(e) => last_error = format!("连接 {addr} 失败: {e}"),
-                }
-            }
-            Err(last_error)
-        }
+        ConnectionSpec::Tcp { host, port } => Ok(Box::new(TcpGrbl::connect_host_port_timeout(
+            host,
+            *port,
+            connect_timeout,
+        )?)),
         ConnectionSpec::Serial { port, baud_rate } => {
             Ok(Box::new(SerialGrbl::open(port, *baud_rate)?))
         }
     }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FakeWireEvent {
+    Line(String),
+    Realtime(u8),
 }
 
 #[derive(Clone)]
@@ -671,6 +1002,9 @@ pub struct FakeGrbl {
     lines: Arc<Mutex<Vec<String>>>,
     realtime: Arc<Mutex<Vec<u8>>>,
     realtime_events: Arc<Mutex<Vec<(u8, Instant)>>>,
+    wire_events: Arc<Mutex<Vec<FakeWireEvent>>>,
+    writer_lock: Arc<Mutex<()>>,
+    estop_latch: Arc<SequentialEstopLatch>,
     pub(crate) responses: Arc<Mutex<VecDeque<String>>>,
     artificial_backpressure: Arc<Mutex<Option<Duration>>>,
 }
@@ -681,6 +1015,9 @@ impl FakeGrbl {
             lines: Arc::new(Mutex::new(Vec::new())),
             realtime: Arc::new(Mutex::new(Vec::new())),
             realtime_events: Arc::new(Mutex::new(Vec::new())),
+            wire_events: Arc::new(Mutex::new(Vec::new())),
+            writer_lock: Arc::new(Mutex::new(())),
+            estop_latch: Arc::new(SequentialEstopLatch::default()),
             responses: Arc::new(Mutex::new(responses.into_iter().collect())),
             artificial_backpressure: Arc::new(Mutex::new(None)),
         }
@@ -698,8 +1035,24 @@ impl FakeGrbl {
         self.realtime_events.lock().unwrap().clone()
     }
 
+    pub fn wire_events(&self) -> Vec<FakeWireEvent> {
+        self.wire_events.lock().unwrap().clone()
+    }
+
     pub fn set_backpressure(&self, delay: Duration) {
         *self.artificial_backpressure.lock().unwrap() = Some(delay);
+    }
+
+    fn record_estop_byte(&self) {
+        self.realtime.lock().unwrap().push(0x18);
+        self.realtime_events
+            .lock()
+            .unwrap()
+            .push((0x18, Instant::now()));
+        self.wire_events
+            .lock()
+            .unwrap()
+            .push(FakeWireEvent::Realtime(0x18));
     }
 }
 
@@ -708,11 +1061,23 @@ impl DeviceTransport for FakeGrbl {
         if contains_realtime_byte(line) {
             return Err("实时单字节禁止混入顺序 G-code 信道".into());
         }
+        let _writer_guard = self
+            .writer_lock
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        self.estop_latch.check_before_write()?;
         let delay = *self.artificial_backpressure.lock().unwrap();
         if let Some(d) = delay {
             std::thread::sleep(d);
         }
         self.lines.lock().unwrap().push(line.to_string());
+        self.wire_events
+            .lock()
+            .unwrap()
+            .push(FakeWireEvent::Line(line.to_string()));
+        self.estop_latch.after_write_under_lock(|| {
+            self.record_estop_byte();
+        });
         Ok(())
     }
 
@@ -723,7 +1088,22 @@ impl DeviceTransport for FakeGrbl {
             .lock()
             .unwrap()
             .push((command.byte(), Instant::now()));
+        self.wire_events
+            .lock()
+            .unwrap()
+            .push(FakeWireEvent::Realtime(command.byte()));
         Ok(())
+    }
+
+    fn send_latched_emergency_stop(&self) -> Result<(), String> {
+        self.estop_latch.execute_estop(
+            &self.writer_lock,
+            || {
+                self.record_estop_byte();
+                Ok(())
+            },
+            |()| self.record_estop_byte(),
+        )
     }
 
     fn read_line(&self) -> Result<Option<String>, String> {
@@ -733,9 +1113,15 @@ impl DeviceTransport for FakeGrbl {
     fn raw_abort_handle(&self) -> Option<Box<dyn Fn() -> Result<(), String> + Send + Sync>> {
         let rt = self.realtime.clone();
         let ev = self.realtime_events.clone();
+        let wire = self.wire_events.clone();
+        let latch = self.estop_latch.clone();
         Some(Box::new(move || {
+            latch
+                .latched
+                .store(true, std::sync::atomic::Ordering::Release);
             rt.lock().unwrap().push(0x18);
             ev.lock().unwrap().push((0x18, Instant::now()));
+            wire.lock().unwrap().push(FakeWireEvent::Realtime(0x18));
             Ok(())
         }))
     }
@@ -1021,5 +1407,237 @@ mod tests {
         assert!(!serial.matches_target("COM3@9600"));
         assert!(!serial.matches_target("COM4@115200"));
         assert!(!serial.matches_target("127.0.0.1:23"));
+    }
+
+    #[test]
+    fn tcp_connect_timeout_and_read_line_timeout_bound_blocking_duration() {
+        use std::net::TcpListener;
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let srv = std::thread::spawn(move || {
+            let (_socket, _) = listener.accept().unwrap();
+            std::thread::sleep(Duration::from_millis(400));
+        });
+        let grbl = TcpGrbl::connect_timeout(&address.to_string(), Duration::from_millis(200))
+            .expect("connect_timeout loopback");
+        let started = Instant::now();
+        let res = grbl.read_line_timeout(Duration::from_millis(80));
+        assert!(res.is_err(), "silent peer must time out: {res:?}");
+        assert!(
+            started.elapsed() < Duration::from_millis(250),
+            "read_line_timeout(80ms) must not fall back to 500ms socket timeout"
+        );
+        drop(grbl);
+        srv.join().unwrap();
+
+        // 已关闭的回环端口带超时建连立即返回中文错误，不挂起
+        let closed_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let closed_addr = closed_listener.local_addr().unwrap();
+        drop(closed_listener);
+        assert_err_contains(
+            TcpGrbl::connect_timeout(&closed_addr.to_string(), Duration::from_millis(120)),
+            "失败",
+        );
+    }
+
+    fn assert_err_contains<T>(res: Result<T, String>, needle: &str) {
+        let err = res.err().expect("expected error");
+        assert!(err.contains(needle), "{err}");
+    }
+
+    #[test]
+    fn canonicalize_target_key_unifies_host_case_default_port_ipv6_and_windows_com() {
+        assert_eq!(
+            crate::canonicalize_target_key("MyLaser.Local:23"),
+            "mylaser.local:23"
+        );
+        assert_eq!(
+            crate::canonicalize_target_key("  MYLASER.LOCAL "),
+            "mylaser.local:23"
+        );
+        assert_eq!(
+            crate::canonicalize_target_key("tcp://MyLaser.Local:23/"),
+            "mylaser.local:23"
+        );
+        assert_eq!(
+            crate::canonicalize_target_key("network:MyLaser.Local:23"),
+            "mylaser.local:23"
+        );
+        assert!(crate::targets_match_canonical(
+            "MyLaser.local:23",
+            "mylaser.local"
+        ));
+        assert!(!crate::targets_match_canonical(
+            "MyLaser.local:23",
+            "mylaser.local:2323"
+        ));
+
+        assert_eq!(
+            crate::canonicalize_target_key("[FE80::1]:23"),
+            "[fe80::1]:23"
+        );
+        assert!(crate::targets_match_canonical("[FE80::1]:23", "[fe80::1]"));
+
+        assert_eq!(crate::canonicalize_target_key("com8@115200"), "COM8@115200");
+        assert_eq!(
+            crate::canonicalize_target_key(r"\\.\com8@115200"),
+            "COM8@115200"
+        );
+        assert_eq!(
+            crate::canonicalize_target_key("serial:com8:115200"),
+            "COM8@115200"
+        );
+        assert!(crate::targets_match_canonical(
+            r"\\.\com8@115200",
+            "COM8@115200"
+        ));
+        assert!(!crate::targets_match_canonical("com8@115200", "COM8@9600"));
+        assert_eq!(
+            crate::canonicalize_target_key("/dev/ttyUSB0@115200"),
+            "/dev/ttyUSB0@115200"
+        );
+    }
+
+    #[test]
+    fn estop_latch_appends_followup_0x18_after_racing_line_without_delaying_first_0x18() {
+        use std::net::TcpListener;
+
+        // 1) FakeGrbl：顺序写线程已通过上层取消检查并进入 80ms 背压写入 `$X` 时，
+        //    并发急停立即发出第 1 个 0x18（不等待顺序写锁），`$X` 写完释放锁前必定紧跟补发第 2 个 0x18，且后续普通行被锁存拒绝。
+        let fake = FakeGrbl::new(["ok", "ok"].map(str::to_owned));
+        fake.set_backpressure(Duration::from_millis(80));
+        let fake_writer = fake.clone();
+        let writer_thread = std::thread::spawn(move || fake_writer.write_line("$X"));
+        std::thread::sleep(Duration::from_millis(15));
+
+        let t0 = Instant::now();
+        fake.send_latched_emergency_stop()
+            .expect("latched emergency stop");
+        let estop_elapsed = t0.elapsed();
+        assert!(
+            estop_elapsed < Duration::from_millis(45),
+            "第一次 0x18 绝不能被正在背压的顺序写锁延迟，实际耗时 {estop_elapsed:?}"
+        );
+        writer_thread
+            .join()
+            .expect("join racing writer")
+            .expect("in-flight line completes");
+
+        assert!(
+            fake.write_line("G1 X10 Y10 F1200").is_err(),
+            "急停锁存后必须拒绝任何后续普通顺序行"
+        );
+        assert_eq!(
+            fake.wire_events(),
+            vec![
+                crate::FakeWireEvent::Realtime(0x18),
+                crate::FakeWireEvent::Line("$X".into()),
+                crate::FakeWireEvent::Realtime(0x18),
+            ],
+            "任何竞态漏过的顺序行之后必须紧跟补发 0x18"
+        );
+
+        // 2) TcpGrbl 真实回环 socket：顺序写完成后在释放锁窗口内与急停交错，或急停后再次调用 write_line，线序同样保证末尾为 0x18 且后续行被拒
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+        let addr = listener.local_addr().expect("local_addr");
+        let srv = std::thread::spawn(move || {
+            let (mut sock, _) = listener.accept().expect("accept");
+            let mut received = Vec::new();
+            sock.read_to_end(&mut received).expect("read_to_end");
+            received
+        });
+        let tcp = Arc::new(TcpGrbl::connect(&addr.to_string()).expect("connect loopback"));
+        tcp.write_line("$I").expect("pre-estop line");
+        tcp.send_latched_emergency_stop()
+            .expect("tcp latched estop");
+        let err = tcp
+            .write_line("$X")
+            .expect_err("post-estop write_line on TcpGrbl must be rejected");
+        assert!(err.contains("锁存"), "{err}");
+        drop(tcp);
+        let wire_bytes = srv.join().expect("join server");
+        assert_eq!(wire_bytes, b"$I\n\x18", "锁存后的 $X 绝不能写入底层 TCP 流");
+    }
+
+    #[test]
+    fn latch_followup_spin_returns_within_10ms_and_never_delays_second_machine_0x18() {
+        use std::net::TcpListener;
+
+        let listener1 = TcpListener::bind("127.0.0.1:0").expect("bind loopback 1");
+        let addr1 = listener1.local_addr().expect("local_addr 1");
+        let srv1 = std::thread::spawn(move || {
+            let (mut sock, _) = listener1.accept().expect("accept 1");
+            let mut first = [0u8; 1];
+            sock.read_exact(&mut first).expect("read first 0x18");
+            assert_eq!(first, [0x18]);
+            let mut rest = Vec::new();
+            let _ = sock.read_to_end(&mut rest);
+        });
+
+        let listener2 = TcpListener::bind("127.0.0.1:0").expect("bind loopback 2");
+        let addr2 = listener2.local_addr().expect("local_addr 2");
+        let (m2_tx, m2_rx) = std::sync::mpsc::channel();
+        let srv2 = std::thread::spawn(move || {
+            let (mut sock, _) = listener2.accept().expect("accept 2");
+            let mut b = [0u8; 1];
+            sock.read_exact(&mut b).expect("read machine 2 0x18");
+            m2_tx.send((b[0], Instant::now())).unwrap();
+        });
+
+        let tcp1 = Arc::new(TcpGrbl::connect(&addr1.to_string()).expect("connect 1"));
+        let tcp2 = Arc::new(TcpGrbl::connect(&addr2.to_string()).expect("connect 2"));
+
+        // L2：毒化 realtime_writer 锁，确认普通 write_realtime(EmergencyStop) 仍优先走无锁裸句柄 / 毒锁恢复
+        let tcp1_poison = tcp1.clone();
+        let _ = std::thread::spawn(move || {
+            let _g = tcp1_poison.realtime_writer.lock().unwrap();
+            panic!("poison realtime_writer");
+        })
+        .join();
+        tcp1.write_realtime(RealtimeCommand::EmergencyStop)
+            .expect("write_realtime(EmergencyStop) must bypass poisoned realtime_writer");
+
+        // M1：第 1 台机器顺序写入锁被背压长时间占用（500 ms），且 seq_completed != completed_before 触发补发自旋分支
+        let tcp1_holder = tcp1.clone();
+        let (locked_tx, locked_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        let holder = std::thread::spawn(move || {
+            let _held_writer = tcp1_holder.writer.lock().unwrap();
+            locked_tx.send(()).unwrap();
+            let _ = release_rx.recv_timeout(Duration::from_millis(500));
+        });
+        locked_rx.recv().unwrap();
+
+        tcp1.estop_latch
+            .seq_completed
+            .store(1, std::sync::atomic::Ordering::SeqCst);
+        let t0 = Instant::now();
+        tcp1.estop_latch
+            .latch_and_followup(&tcp1.writer, 0, write_estop_bytes_and_flush);
+        let spin_elapsed = t0.elapsed();
+        assert!(
+            spin_elapsed < Duration::from_millis(10),
+            "顺序写入锁被长时间背压占用时，补发自旋必须在 10ms 内返回，实际耗时 {spin_elapsed:?}"
+        );
+
+        // 紧接着顺序给第 2 台机器发急停 0x18，第 2 台必须在 ~10ms 内收到，绝不被第 1 台的 500ms 写锁拖延
+        tcp2.send_latched_emergency_stop()
+            .expect("machine 2 latched estop");
+        let (m2_byte, m2_at) = m2_rx
+            .recv_timeout(Duration::from_millis(100))
+            .expect("machine 2 received 0x18");
+        assert_eq!(m2_byte, 0x18);
+        assert!(
+            m2_at.duration_since(t0) < Duration::from_millis(15),
+            "第 2 台机器的 0x18 不得被第 1 台机器的顺序写入锁延迟，实际耗时 {:?}",
+            m2_at.duration_since(t0)
+        );
+
+        let _ = release_tx.send(());
+        holder.join().unwrap();
+        drop(tcp1);
+        drop(tcp2);
+        srv1.join().unwrap();
+        srv2.join().unwrap();
     }
 }

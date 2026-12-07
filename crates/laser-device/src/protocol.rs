@@ -607,7 +607,10 @@ pub fn parse_fluidnc_yaml(yaml: &str) -> (MachineLimits, MachineFeatures) {
                     }
                 }
             } else if key == "speed_map" {
-                features.speed_map = Some(val.to_string());
+                let cleaned = clean_val.trim();
+                if !cleaned.is_empty() {
+                    features.speed_map = Some(cleaned.to_string());
+                }
             } else if (key.contains("door") || key == "safety_door_pin") && pin_wired {
                 features.has_door = true;
             }
@@ -1034,5 +1037,22 @@ axes:
         assert!(f.must_home);
         assert_eq!(f.planner_blocks, Some(32));
         assert!(f.use_line_numbers && f.verbose_errors);
+    }
+
+    #[test]
+    fn speed_map_strips_surrounding_quotes_and_trailing_comments() {
+        let (_, dbl) = parse_fluidnc_yaml(
+            "Laser:\n  pwm_hz: 5000\n  speed_map: \"0=0.00% 1000=100.00%\" # FluidNC default\n",
+        );
+        assert_eq!(dbl.speed_map.as_deref(), Some("0=0.00% 1000=100.00%"));
+
+        let (_, sgl) = parse_fluidnc_yaml("Laser:\n  speed_map: '0=0.0% 500=50.0% 1000=100.0%'\n");
+        assert_eq!(
+            sgl.speed_map.as_deref(),
+            Some("0=0.0% 500=50.0% 1000=100.0%")
+        );
+
+        let (_, empty) = parse_fluidnc_yaml("Laser:\n  speed_map: \"\"\n");
+        assert_eq!(empty.speed_map, None);
     }
 }

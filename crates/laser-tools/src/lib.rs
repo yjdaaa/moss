@@ -149,6 +149,7 @@ pub fn resolve_connection_spec(
                     .ok()
                     .filter(|v| !v.trim().is_empty())
             })
+            .map(|p| laser_device::normalize_serial_port(&p))
             .ok_or("串口模式需要提供 port（或配置 GRBL_DEFAULT_PORT）")?;
         Ok(ConnectionSpec::Serial {
             port,
@@ -162,6 +163,13 @@ pub fn resolve_connection_spec(
                     .ok()
                     .filter(|v| !v.trim().is_empty() && !v.starts_with('<'))
             })
+            .map(|h| {
+                h.trim()
+                    .trim_start_matches('[')
+                    .trim_end_matches(']')
+                    .to_ascii_lowercase()
+            })
+            .filter(|h| !h.is_empty())
             .ok_or("网络模式需要提供 host（或配置 LASER_NETWORK_HOST）")?;
         Ok(ConnectionSpec::Tcp { host, port: telnet })
     }
@@ -540,7 +548,8 @@ pub fn execute_laser_safe_action_with_gate_cancel_and_dispatch(
             "未连接设备，未发送任何字节",
         );
     }
-    if !allowed() {
+    let is_estop = laser_contracts::is_emergency_stop_action(&action);
+    if !is_estop && !allowed() {
         return ToolCallResult::err("语音设备授权已失效，操作未执行");
     }
     if cancel.is_some_and(laser_device::CancellationToken::is_cancelled) {
@@ -551,20 +560,23 @@ pub fn execute_laser_safe_action_with_gate_cancel_and_dispatch(
         Ok(transport) => transport,
         Err(error) => return ToolCallResult::err(format!("设备连接失败 ({target}): {error}")),
     };
-    if !allowed() {
+    if !is_estop && !allowed() {
         return ToolCallResult::err("连接期间设备授权已失效，操作未执行");
     }
     if cancel.is_some_and(laser_device::CancellationToken::is_cancelled) {
-        if transport
-            .write_realtime(RealtimeCommand::EmergencyStop)
-            .is_ok()
-        {
-            let _ = laser_device::await_transport_post_reset_banner(
+        let mut banner_detail = "not_sent";
+        if transport.send_latched_emergency_stop().is_ok() {
+            banner_detail = laser_device::await_transport_post_reset_banner(
                 transport.as_ref(),
                 laser_device::POST_RESET_BANNER_WAIT_BUDGET,
-            );
+            )
+            .as_str();
         }
-        return ToolCallResult::err("连接期间操作已取消，已发送急停 0x18 兜底");
+        return ToolCallResult::with_detail(
+            false,
+            "连接期间操作已取消，已发送急停 0x18 兜底",
+            format!("post_reset_banner={banner_detail}"),
+        );
     }
     let mut device = DeviceConnection::new(transport);
     match plan {
@@ -591,19 +603,39 @@ pub fn execute_laser_safe_action_with_gate_cancel_and_dispatch(
             command,
             label,
             alters_alarm_state,
-        } => match device.transport.write_realtime(command) {
-            Ok(()) => {
-                if alters_alarm_state {
-                    device.await_post_reset_banner(laser_device::POST_RESET_BANNER_WAIT_BUDGET);
-                    ToolCallResult::ok(format!(
-                        "{label} 已发送到 {target}，控制器将进入 Alarm/复位态"
-                    ))
-                } else {
-                    ToolCallResult::ok(format!("{label} 已实时发送到 {target}，即时生效（不停机）"))
+        } => {
+            let write_res = if command == RealtimeCommand::EmergencyStop {
+                device.transport.send_latched_emergency_stop()
+            } else {
+                device.transport.write_realtime(command)
+            };
+            match write_res {
+                Ok(()) => {
+                    if alters_alarm_state {
+                        let outcome = device
+                            .await_post_reset_banner(laser_device::POST_RESET_BANNER_WAIT_BUDGET);
+                        let message = if outcome == laser_device::PostResetBannerOutcome::Eof {
+                            device.state = laser_device::DeviceState::Disconnected;
+                            format!(
+                                "{label} 已发送到 {target}，控制器将进入 Alarm/复位态；连接被设备关闭，0x18 可能未送达，请按实体急停"
+                            )
+                        } else {
+                            format!("{label} 已发送到 {target}，控制器将进入 Alarm/复位态")
+                        };
+                        ToolCallResult::with_detail(
+                            true,
+                            message,
+                            format!("post_reset_banner={}", outcome.as_str()),
+                        )
+                    } else {
+                        ToolCallResult::ok(format!(
+                            "{label} 已实时发送到 {target}，即时生效（不停机）"
+                        ))
+                    }
                 }
+                Err(error) => ToolCallResult::err(format!("{label} 发送失败 ({target}): {error}")),
             }
-            Err(error) => ToolCallResult::err(format!("{label} 发送失败 ({target}): {error}")),
-        },
+        }
         Plan::Lines(lines, label) => {
             // 运动/解锁类顺序命令必须先握手：$32=1 门禁 + 设备可响应
             let needs_laser_mode = !matches!(action.as_str(), "unlock" | "laser_off");
@@ -695,7 +727,10 @@ pub fn execute_laser_safe_action_with_gate_cancel_and_dispatch(
                         .map(|d| format!(" ({d})"))
                         .unwrap_or_default();
                     let estop_note = match estop_res {
-                        Ok(()) => "已发送急停 0x18 兜底",
+                        Ok(Some(outcome)) => {
+                            format!("已发送急停 0x18 兜底（复位等待={}）", outcome.as_str())
+                        }
+                        Ok(None) => "已发送急停 0x18 兜底".to_owned(),
                         Err(ref estop_err) => {
                             return ToolCallResult::err(format!(
                                 "{label} 执行失败 ({target})，且急停 0x18 兜底失败（{estop_err}）: {error}{diagnostic}"
@@ -713,14 +748,17 @@ pub fn execute_laser_safe_action_with_gate_cancel_and_dispatch(
 
 fn write_fallback_estop_and_await_reset(
     device: &mut DeviceConnection<Box<dyn DeviceTransport>>,
-) -> Result<(), String> {
-    let res = device
-        .transport
-        .write_realtime(RealtimeCommand::EmergencyStop);
-    if res.is_ok() && device.state() != laser_device::DeviceState::Disconnected {
-        device.await_post_reset_banner(laser_device::POST_RESET_BANNER_WAIT_BUDGET);
+) -> Result<Option<laser_device::PostResetBannerOutcome>, String> {
+    device.transport.send_latched_emergency_stop()?;
+    if device.state() != laser_device::DeviceState::Disconnected {
+        let outcome = device.await_post_reset_banner(laser_device::POST_RESET_BANNER_WAIT_BUDGET);
+        if outcome == laser_device::PostResetBannerOutcome::Eof {
+            device.state = laser_device::DeviceState::Disconnected;
+        }
+        Ok(Some(outcome))
+    } else {
+        Ok(None)
     }
-    res
 }
 
 fn summarize_status(report: &str) -> String {
@@ -1722,5 +1760,65 @@ mod tests {
             assert!(spam_err.contains("已中止"), "{spam_err}");
             assert!(spam_started.elapsed() < Duration::from_secs(1));
         }
+    }
+
+    #[test]
+    fn emergency_stop_ignores_revoked_gate_and_normalizes_connection_spec() {
+        let tcp_spec = resolve_connection_spec(
+            None,
+            Some(" [MyLaser.Local] "),
+            None,
+            Some(23),
+            Some("network"),
+        )
+        .expect("resolve network spec");
+        assert_eq!(tcp_spec.describe(), "mylaser.local:23");
+
+        let serial_spec =
+            resolve_connection_spec(Some(r"\\.\com8"), None, Some(115_200), None, Some("serial"))
+                .expect("resolve serial spec");
+        assert_eq!(serial_spec.describe(), "COM8@115200");
+
+        let fake_estop =
+            laser_device::FakeGrbl::new(["Grbl 1.1h ['$' for help]"].map(str::to_owned));
+        let estop_bg = fake_estop.clone();
+        let opener: TransportOpener =
+            Arc::new(move |_spec, _timeout| Ok(Box::new(estop_bg.clone())));
+        let estop_res = execute_laser_safe_action_with_gate(
+            &LaserSafeActionArgs {
+                action: "emergency_stop".into(),
+                confirmed: Some(true),
+                connection_mode: Some("network".into()),
+                host: Some("MyLaser.Local".into()),
+                telnet_port: Some(23),
+                ..Default::default()
+            },
+            &opener,
+            &|| false,
+        );
+        assert!(
+            estop_res.success,
+            "emergency_stop 绝不能被 allowed() == false 阻止写出 0x18: {estop_res:?}"
+        );
+        assert_eq!(fake_estop.realtime(), vec![0x18]);
+
+        let fake_unlock = laser_device::FakeGrbl::new(["ok"].map(str::to_owned));
+        let unlock_bg = fake_unlock.clone();
+        let unlock_opener: TransportOpener =
+            Arc::new(move |_spec, _timeout| Ok(Box::new(unlock_bg.clone())));
+        let unlock_res = execute_laser_safe_action_with_gate(
+            &LaserSafeActionArgs {
+                action: "unlock".into(),
+                confirmed: Some(true),
+                connection_mode: Some("network".into()),
+                host: Some("MyLaser.Local".into()),
+                telnet_port: Some(23),
+                ..Default::default()
+            },
+            &unlock_opener,
+            &|| false,
+        );
+        assert!(!unlock_res.success, "非急停动作在许可失效时必须拒绝");
+        assert!(fake_unlock.lines().is_empty());
     }
 }

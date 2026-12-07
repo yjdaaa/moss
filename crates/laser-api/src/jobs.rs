@@ -264,48 +264,59 @@ pub struct UncertainJob {
     pub spec: Option<laser_device::ConnectionSpec>,
     pub cancel: laser_device::CancellationToken,
     pub transport: std::sync::Mutex<Option<std::sync::Arc<dyn laser_device::DeviceTransport>>>,
+    pub banner_wait_active: std::sync::atomic::AtomicBool,
+    pub last_banner_outcome: std::sync::Mutex<Option<laser_device::PostResetBannerOutcome>>,
     pub uses_air_assist: bool,
-    pub connection_lost: bool,
+    pub connection_lost: std::sync::atomic::AtomicBool,
     pub result_unknown: bool,
     pub fallback_estop_failed: bool,
 }
 
-/// 优先通过无锁/独立裸句柄发送 0x18（不被 `realtime_writer` 上的 `?` 心跳阻塞），
-/// 无裸句柄或裸句柄失败时再回退到 `write_realtime(EmergencyStop)`。
+/// 立即发送急停 `0x18` 并锁存该传输通道的顺序写锁，阻止后续普通行写出并对任何竞态漏过的行紧跟补写一次 `0x18`。
 pub(crate) fn send_emergency_stop_transport(
     transport: &dyn laser_device::DeviceTransport,
 ) -> Result<(), String> {
-    if let Some(raw) = transport.raw_abort_handle() {
-        match raw() {
-            Ok(()) => return Ok(()),
-            Err(raw_err) => {
-                return transport
-                    .write_realtime(laser_device::RealtimeCommand::EmergencyStop)
-                    .map_err(|rt_err| format!("{raw_err}; {rt_err}"));
-            }
-        }
-    }
-    transport.write_realtime(laser_device::RealtimeCommand::EmergencyStop)
+    transport.send_latched_emergency_stop()
 }
 
-/// 立即写出 `0x18`（优先走无锁裸句柄），随后在当前线程独占读取端的句柄上有界等待固件复位横幅。
+/// 立即写出 `0x18`（优先走无锁裸句柄），随后在当前线程独占读取端的句柄上有界等待固件复位横幅并返回三态结果。
 /// 严禁在另有活动工作线程或探测线程并发读取 `LineReader` 的共享句柄上调用。
 pub(crate) fn send_emergency_stop_and_await_reset(
     transport: &dyn laser_device::DeviceTransport,
-) -> Result<(), String> {
+) -> Result<laser_device::PostResetBannerOutcome, String> {
     send_emergency_stop_transport(transport)?;
-    let _ = laser_device::await_transport_post_reset_banner(
+    Ok(laser_device::await_transport_post_reset_banner(
         transport,
         laser_device::POST_RESET_BANNER_WAIT_BUDGET,
-    );
-    Ok(())
+    ))
 }
 
 /// 借用在途活动作业或 `short_io_targets` 探测句柄执行实时急停/软复位时的只写包装：
-/// `EmergencyStop` 优先走无锁裸句柄；`read_line` 恒返回 `Ok(None)`，绝不与拥有方线程争抢 `LineReader` 锁或偷读协议行。
-pub(crate) struct SharedRealtimeOnlyTransport(
-    pub std::sync::Arc<dyn laser_device::DeviceTransport>,
-);
+/// `EmergencyStop` 优先走无锁裸句柄并在存在短 I/O 戳记槽位时记录 `0x18` 写出时刻；
+/// `is_shared_realtime_only` 返回 `true`，绝不与拥有方线程争抢 `LineReader` 锁或误报 `Eof`。
+pub(crate) struct SharedRealtimeOnlyTransport {
+    pub inner: std::sync::Arc<dyn laser_device::DeviceTransport>,
+    pub estop_written_at: Option<std::sync::Arc<std::sync::Mutex<Option<std::time::Instant>>>>,
+}
+
+impl SharedRealtimeOnlyTransport {
+    pub(crate) fn new(inner: std::sync::Arc<dyn laser_device::DeviceTransport>) -> Self {
+        Self {
+            inner,
+            estop_written_at: None,
+        }
+    }
+
+    pub(crate) fn with_short_io_stamp(
+        inner: std::sync::Arc<dyn laser_device::DeviceTransport>,
+        estop_written_at: std::sync::Arc<std::sync::Mutex<Option<std::time::Instant>>>,
+    ) -> Self {
+        Self {
+            inner,
+            estop_written_at: Some(estop_written_at),
+        }
+    }
+}
 
 impl laser_device::DeviceTransport for SharedRealtimeOnlyTransport {
     fn write_line(&self, _line: &str) -> Result<(), String> {
@@ -314,10 +325,21 @@ impl laser_device::DeviceTransport for SharedRealtimeOnlyTransport {
 
     fn write_realtime(&self, command: laser_device::RealtimeCommand) -> Result<(), String> {
         if command == laser_device::RealtimeCommand::EmergencyStop {
-            send_emergency_stop_transport(self.0.as_ref())
-        } else {
-            self.0.write_realtime(command)
+            return self.send_latched_emergency_stop();
         }
+        self.inner.write_realtime(command)
+    }
+
+    fn send_latched_emergency_stop(&self) -> Result<(), String> {
+        let res = send_emergency_stop_transport(self.inner.as_ref());
+        if res.is_ok()
+            && let Some(stamp) = &self.estop_written_at
+        {
+            *stamp
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(std::time::Instant::now());
+        }
+        res
     }
 
     fn read_line(&self) -> Result<Option<String>, String> {
@@ -325,15 +347,141 @@ impl laser_device::DeviceTransport for SharedRealtimeOnlyTransport {
     }
 
     fn raw_abort_handle(&self) -> Option<Box<dyn Fn() -> Result<(), String> + Send + Sync>> {
-        self.0.raw_abort_handle()
+        self.inner.raw_abort_handle()
     }
 
     fn default_rx_buffer_size(&self) -> usize {
-        self.0.default_rx_buffer_size()
+        self.inner.default_rx_buffer_size()
     }
 
     fn dry_run_policy(&self) -> Option<laser_device::DryRunPolicy> {
-        self.0.dry_run_policy()
+        self.inner.dry_run_policy()
+    }
+
+    fn is_shared_realtime_only(&self) -> bool {
+        true
+    }
+}
+
+/// 网络目标 `try_lock` 未拿到 `target_open_mutex` 时另开回退急停通道的包装：
+/// 在回退通道写出 `0x18` 后立即重扫 `active_jobs`，对持锁方刚登记的活动连接同步置取消并补写 `0x18`。
+pub(crate) struct FallbackEstopTransport {
+    pub inner: std::sync::Arc<dyn laser_device::DeviceTransport>,
+    pub active_jobs: ActiveJobs,
+    pub launching_workflows: LaunchReservations,
+    pub target: String,
+}
+
+impl laser_device::DeviceTransport for FallbackEstopTransport {
+    fn write_line(&self, line: &str) -> Result<(), String> {
+        self.inner.write_line(line)
+    }
+
+    fn write_realtime(&self, command: laser_device::RealtimeCommand) -> Result<(), String> {
+        if command == laser_device::RealtimeCommand::EmergencyStop {
+            return self.send_latched_emergency_stop();
+        }
+        self.inner.write_realtime(command)
+    }
+
+    fn send_latched_emergency_stop(&self) -> Result<(), String> {
+        let res = send_emergency_stop_transport(self.inner.as_ref());
+        cancel_and_estop_active_for_target(
+            &self.active_jobs,
+            &self.launching_workflows,
+            &self.target,
+        );
+        res
+    }
+
+    fn read_line(&self) -> Result<Option<String>, String> {
+        self.inner.read_line()
+    }
+
+    fn read_line_timeout(&self, timeout: std::time::Duration) -> Result<Option<String>, String> {
+        self.inner.read_line_timeout(timeout)
+    }
+
+    fn raw_abort_handle(&self) -> Option<Box<dyn Fn() -> Result<(), String> + Send + Sync>> {
+        self.inner.raw_abort_handle()
+    }
+
+    fn default_rx_buffer_size(&self) -> usize {
+        self.inner.default_rx_buffer_size()
+    }
+
+    fn dry_run_policy(&self) -> Option<laser_device::DryRunPolicy> {
+        self.inner.dry_run_policy()
+    }
+}
+
+pub(crate) struct UncertainBannerWaitGuard(std::sync::Arc<UncertainJob>);
+
+impl Drop for UncertainBannerWaitGuard {
+    fn drop(&mut self) {
+        self.0
+            .banner_wait_active
+            .store(false, std::sync::atomic::Ordering::Release);
+    }
+}
+
+/// 按目标地址在 `safe_action` 打开现有 `UncertainJob` 句柄做急停/软复位时的独占读取包装：
+/// 持有 `UncertainBannerWaitGuard` 防并发抢读 `LineReader`，并在读取到 `Eof` 时同步写回 `connection_lost` 与手动关气泵提醒。
+pub(crate) struct UncertainBannerTrackingTransport {
+    pub inner: std::sync::Arc<dyn laser_device::DeviceTransport>,
+    pub uncertain: std::sync::Arc<UncertainJob>,
+    pub alerts: ManualAirOffAlerts,
+    pub _wait_guard: UncertainBannerWaitGuard,
+}
+
+impl laser_device::DeviceTransport for UncertainBannerTrackingTransport {
+    fn write_line(&self, line: &str) -> Result<(), String> {
+        self.inner.write_line(line)
+    }
+
+    fn write_realtime(&self, command: laser_device::RealtimeCommand) -> Result<(), String> {
+        if command == laser_device::RealtimeCommand::EmergencyStop {
+            return self.send_latched_emergency_stop();
+        }
+        self.inner.write_realtime(command)
+    }
+
+    fn send_latched_emergency_stop(&self) -> Result<(), String> {
+        send_emergency_stop_transport(self.inner.as_ref())
+    }
+
+    fn read_line(&self) -> Result<Option<String>, String> {
+        let res = self.inner.read_line();
+        if matches!(res, Ok(None)) {
+            self.uncertain.record_banner_outcome(
+                laser_device::PostResetBannerOutcome::Eof,
+                Some(&self.alerts),
+            );
+        }
+        res
+    }
+
+    fn read_line_timeout(&self, timeout: std::time::Duration) -> Result<Option<String>, String> {
+        let res = self.inner.read_line_timeout(timeout);
+        if matches!(res, Ok(None)) {
+            self.uncertain.record_banner_outcome(
+                laser_device::PostResetBannerOutcome::Eof,
+                Some(&self.alerts),
+            );
+        }
+        res
+    }
+
+    fn raw_abort_handle(&self) -> Option<Box<dyn Fn() -> Result<(), String> + Send + Sync>> {
+        self.inner.raw_abort_handle()
+    }
+
+    fn default_rx_buffer_size(&self) -> usize {
+        self.inner.default_rx_buffer_size()
+    }
+
+    fn dry_run_policy(&self) -> Option<laser_device::DryRunPolicy> {
+        self.inner.dry_run_policy()
     }
 }
 
@@ -359,8 +507,12 @@ impl UncertainJob {
             spec,
             cancel: job.cancel.clone(),
             transport: std::sync::Mutex::new(Some(job.transport.clone())),
+            banner_wait_active: std::sync::atomic::AtomicBool::new(false),
+            last_banner_outcome: std::sync::Mutex::new(None),
             uses_air_assist: job.progress.uses_air_assist.load(Ordering::Acquire),
-            connection_lost: job.progress.connection_lost.load(Ordering::Acquire),
+            connection_lost: std::sync::atomic::AtomicBool::new(
+                job.progress.connection_lost.load(Ordering::Acquire),
+            ),
             result_unknown,
             fallback_estop_failed,
         })
@@ -370,10 +522,46 @@ impl UncertainJob {
         needs_manual_air_off_warning(
             self.uses_air_assist,
             false,
-            self.connection_lost,
+            self.connection_lost
+                .load(std::sync::atomic::Ordering::Acquire),
             self.result_unknown,
             self.fallback_estop_failed,
         )
+    }
+
+    pub(crate) fn record_banner_outcome(
+        &self,
+        outcome: laser_device::PostResetBannerOutcome,
+        manual_air_off_alerts: Option<&ManualAirOffAlerts>,
+    ) {
+        *self
+            .last_banner_outcome
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(outcome);
+        if outcome == laser_device::PostResetBannerOutcome::Eof {
+            self.connection_lost
+                .store(true, std::sync::atomic::Ordering::Release);
+            if self.manual_air_off_required()
+                && let Some(alerts) = manual_air_off_alerts
+            {
+                let now = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_secs())
+                    .unwrap_or(0);
+                let mut guard = alerts
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                guard.insert(
+                    self.target.clone(),
+                    ManualAirOffAlert {
+                        job_id: self.workflow_id.clone(),
+                        target: self.target.clone(),
+                        hint: MANUAL_AIR_OFF_HINT.into(),
+                        created_at: now,
+                    },
+                );
+            }
+        }
     }
 
     pub fn release_handle(&self) -> Option<std::sync::Arc<dyn laser_device::DeviceTransport>> {
@@ -400,84 +588,234 @@ impl UncertainJob {
         }
     }
 
-    fn write_estop_and_hold_until_reset(
+    pub(crate) fn try_claim_banner_wait(
+        self: &std::sync::Arc<Self>,
+    ) -> Option<UncertainBannerWaitGuard> {
+        use std::sync::atomic::Ordering;
+        self.banner_wait_active
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .ok()
+            .map(|_| UncertainBannerWaitGuard(self.clone()))
+    }
+
+    /// 仅当同目标已有活动句柄、本记录现成打开句柄或 `short_io_targets` 在途句柄时立即写出 `0x18`，不触发建连。
+    pub(crate) fn write_estop_if_handle_ready(
         &self,
+        active_jobs: &ActiveJobs,
+        launching_workflows: &LaunchReservations,
+        short_io_targets: &ShortIoTargets,
+    ) -> Option<
+        Result<
+            (
+                std::sync::Arc<dyn laser_device::DeviceTransport>,
+                Option<ShortIoGuard>,
+            ),
+            String,
+        >,
+    > {
+        let active_hit = active_jobs
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .values()
+            .find(|j| laser_device::targets_match_canonical(&j.target, &self.target))
+            .cloned();
+        if let Some(busy) = active_hit {
+            let _ =
+                mark_job_cancelled_in_memory(active_jobs, launching_workflows, &busy.workflow_id);
+            busy.cancel.cancel();
+            return Some(
+                send_emergency_stop_transport(busy.transport.as_ref())
+                    .map(|()| (busy.transport.clone(), None)),
+            );
+        }
+        if let Some(transport) = self.current_handle() {
+            let res = send_emergency_stop_transport(transport.as_ref()).map(|()| {
+                let hold = register_short_io_target_if_vacant(
+                    short_io_targets,
+                    &self.target,
+                    transport.clone(),
+                );
+                (transport, hold)
+            });
+            return Some(res);
+        }
+        let in_flight = short_io_get(short_io_targets, &self.target)?;
+        Some(
+            send_emergency_stop_transport(in_flight.transport.as_ref()).map(|()| {
+                *in_flight
+                    .estop_written_at
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner()) =
+                    Some(std::time::Instant::now());
+                (in_flight.transport, None)
+            }),
+        )
+    }
+
+    /// 第一阶段：推进该目标急停纪元并取消在途启动预约，立即向现有句柄（或网络回退连接 / 串口有界轮询句柄）写出 `0x18`，
+    /// 并登记 `ShortIoGuard` 释放屏障（不持有 `target_open_mutex` 等待横幅）。
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn prepare_and_write_estop(
+        &self,
+        active_jobs: &ActiveJobs,
+        launching_workflows: &LaunchReservations,
+        estop_epochs: &TargetEstopEpochs,
         factory: &TransportFactory,
         open_locks: &TargetOpenLocks,
+        short_io_targets: &ShortIoTargets,
         missing_spec_msg: &'static str,
-    ) -> Result<(), String> {
-        if let Some(transport) = self.current_handle() {
-            // 先立即无锁写出 0x18，再在 target_open_mutex 与本地 Arc 保活下有界等待复位横幅，
-            // 防止紧随其后的 acknowledge-stop 或下一动作提前关闭 Telnet 连接丢失 0x18。
-            send_emergency_stop_transport(transport.as_ref())?;
-            let open_mutex = target_open_mutex(open_locks, &self.target);
-            let _open_guard = open_mutex
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            let _ = laser_device::await_transport_post_reset_banner(
-                transport.as_ref(),
-                laser_device::POST_RESET_BANNER_WAIT_BUDGET,
-            );
-            drop(transport);
-            return Ok(());
+    ) -> Result<
+        (
+            std::sync::Arc<dyn laser_device::DeviceTransport>,
+            Option<ShortIoGuard>,
+        ),
+        String,
+    > {
+        bump_target_estop_epoch(estop_epochs, &self.target);
+        cancel_launching_workflows_for_target(launching_workflows, &self.target);
+        if let Some(ready) =
+            self.write_estop_if_handle_ready(active_jobs, launching_workflows, short_io_targets)
+        {
+            return ready;
         }
         let Some(spec) = self.spec.clone() else {
             return Err(missing_spec_msg.into());
         };
         let open_mutex = target_open_mutex(open_locks, &self.target);
-        let _open_guard = open_mutex
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        if let Some(transport) = self.current_handle() {
-            return send_emergency_stop_and_await_reset(transport.as_ref());
+        let mut try_open_guard = match open_mutex.try_lock() {
+            Ok(guard) => Some(guard),
+            Err(std::sync::TryLockError::Poisoned(poisoned)) => Some(poisoned.into_inner()),
+            Err(std::sync::TryLockError::WouldBlock) => None,
+        };
+        if let Some(ready) =
+            self.write_estop_if_handle_ready(active_jobs, launching_workflows, short_io_targets)
+        {
+            return ready;
         }
+        if try_open_guard.is_none() && matches!(spec, laser_device::ConnectionSpec::Serial { .. }) {
+            // 串口独占：绝不并发打开第二个串口，有界轮询持锁方登记的活动/短 I/O 句柄或等待建连锁释放。
+            let deadline = std::time::Instant::now() + laser_device::DEFAULT_TCP_CONNECT_TIMEOUT;
+            loop {
+                if let Some(ready) = self.write_estop_if_handle_ready(
+                    active_jobs,
+                    launching_workflows,
+                    short_io_targets,
+                ) {
+                    return ready;
+                }
+                match open_mutex.try_lock() {
+                    Ok(guard) => {
+                        try_open_guard = Some(guard);
+                        break;
+                    }
+                    Err(std::sync::TryLockError::Poisoned(poisoned)) => {
+                        try_open_guard = Some(poisoned.into_inner());
+                        break;
+                    }
+                    Err(std::sync::TryLockError::WouldBlock) => {}
+                }
+                if std::time::Instant::now() >= deadline {
+                    return Err(format!(
+                        "等待串口 {} 在途建连释放或登记句柄超时，急停 0x18 未发出，请立刻按物理急停",
+                        self.target
+                    ));
+                }
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            if let Some(ready) =
+                self.write_estop_if_handle_ready(active_jobs, launching_workflows, short_io_targets)
+            {
+                return ready;
+            }
+        }
+        let was_fallback = try_open_guard.is_none();
         let reopened: std::sync::Arc<dyn laser_device::DeviceTransport> =
             std::sync::Arc::from((factory)(&spec)?);
-        let res = send_emergency_stop_and_await_reset(reopened.as_ref());
-        if res.is_ok() {
-            *self
+        send_emergency_stop_transport(reopened.as_ref())?;
+        if was_fallback {
+            cancel_and_estop_active_for_target(active_jobs, launching_workflows, &self.target);
+        }
+        {
+            let mut slot = self
                 .transport
                 .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(reopened);
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if !was_fallback || slot.is_none() {
+                *slot = Some(reopened.clone());
+            }
         }
-        res
+        let hold =
+            register_short_io_target_if_vacant(short_io_targets, &self.target, reopened.clone());
+        drop(try_open_guard);
+        Ok((reopened, hold))
     }
 
-    pub fn write_emergency_stop(
-        &self,
+    /// 第二阶段：仅当本线程同时持有 `ShortIoGuard` 释放屏障与 `banner_wait_active` 独占读取权时有界等待复位横幅；
+    /// 若另一线程已在读取同一 `LineReader`，立即返回 `Shared` 不阻塞、绝不并发抢读或并发改写底层读超时。
+    pub(crate) fn await_reset_after_estop(
+        self: &std::sync::Arc<Self>,
+        transport: &std::sync::Arc<dyn laser_device::DeviceTransport>,
+        hold_guard: Option<ShortIoGuard>,
+        manual_air_off_alerts: Option<&ManualAirOffAlerts>,
+    ) -> laser_device::PostResetBannerOutcome {
+        let Some(hold_guard) = hold_guard else {
+            return laser_device::PostResetBannerOutcome::Shared;
+        };
+        let Some(wait_guard) = self.try_claim_banner_wait() else {
+            drop(hold_guard);
+            return laser_device::PostResetBannerOutcome::Shared;
+        };
+        let outcome = laser_device::await_transport_post_reset_banner(
+            transport.as_ref(),
+            laser_device::POST_RESET_BANNER_WAIT_BUDGET,
+        );
+        self.record_banner_outcome(outcome, manual_air_off_alerts);
+        drop(wait_guard);
+        drop(hold_guard);
+        outcome
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn write_emergency_stop(
+        self: &std::sync::Arc<Self>,
+        active_jobs: &ActiveJobs,
+        launching_workflows: &LaunchReservations,
+        estop_epochs: &TargetEstopEpochs,
         factory: &TransportFactory,
         open_locks: &TargetOpenLocks,
-    ) -> Result<(), String> {
-        self.write_estop_and_hold_until_reset(
+        short_io_targets: &ShortIoTargets,
+        manual_air_off_alerts: Option<&ManualAirOffAlerts>,
+    ) -> Result<laser_device::PostResetBannerOutcome, String> {
+        let (transport, hold_guard) = self.prepare_and_write_estop(
+            active_jobs,
+            launching_workflows,
+            estop_epochs,
             factory,
             open_locks,
+            short_io_targets,
             "原设备句柄已释放且无重连参数，请使用实体急停",
-        )
-    }
-
-    pub fn abort_with_factory(
-        &self,
-        factory: &TransportFactory,
-        open_locks: &TargetOpenLocks,
-    ) -> Result<(), String> {
-        self.cancel.cancel();
-        self.write_estop_and_hold_until_reset(
-            factory,
-            open_locks,
-            "原设备句柄已释放且无重连参数，无法向未知状态设备发送退出急停",
-        )
+        )?;
+        Ok(self.await_reset_after_estop(&transport, hold_guard, manual_air_off_alerts))
     }
 }
 
 pub type UncertainJobs = std::sync::Arc<JobRegistry<UncertainJob>>;
 pub(crate) type TargetOpenLocks =
     std::sync::Arc<std::sync::Mutex<HashMap<String, std::sync::Arc<std::sync::Mutex<()>>>>>;
-/// 正在执行只读探测或非变更安全动作（status / laser_off / 倍率 / 急停直写）的独占句柄表。
-/// 键为 `ConnectionSpec::describe()`，值为 `(唯一代次, 传输句柄)`，防止并发双开串口/Telnet，
-/// 同时允许实时急停复用在途句柄写 0x18 而不等待探测结束。
-pub(crate) type ShortIoTargets = std::sync::Arc<
-    std::sync::Mutex<HashMap<String, (u64, std::sync::Arc<dyn laser_device::DeviceTransport>)>>,
->;
+pub(crate) type TargetEstopEpochs =
+    std::sync::Arc<std::sync::Mutex<HashMap<String, std::sync::Arc<std::sync::atomic::AtomicU64>>>>;
+
+#[derive(Clone)]
+pub(crate) struct ShortIoEntry {
+    pub id: u64,
+    pub transport: std::sync::Arc<dyn laser_device::DeviceTransport>,
+    pub estop_written_at: std::sync::Arc<std::sync::Mutex<Option<std::time::Instant>>>,
+}
+
+/// 正在执行只读探测或非变更安全动作（status / 急停直写横幅保持）的独占句柄表。
+/// 键为 `ConnectionSpec::describe()`，值含唯一代次、传输句柄与借用写出 `0x18` 的时间戳，防止并发双开串口/Telnet，
+/// 同时允许实时急停复用在途句柄写 `0x18` 并在 `ShortIoGuard` 释放前补足最少保持窗口。
+pub(crate) type ShortIoTargets = std::sync::Arc<std::sync::Mutex<HashMap<String, ShortIoEntry>>>;
 
 static SHORT_IO_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
@@ -489,11 +827,45 @@ pub(crate) struct ShortIoGuard {
 
 impl Drop for ShortIoGuard {
     fn drop(&mut self) {
+        let cap_deadline = std::time::Instant::now() + laser_device::POST_RESET_BANNER_WAIT_BUDGET;
+        loop {
+            let now = std::time::Instant::now();
+            let Some(cap_rem) = cap_deadline.checked_duration_since(now) else {
+                break;
+            };
+            let hold_rem = {
+                let map = self
+                    .targets
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                map.get(&self.target)
+                    .filter(|entry| entry.id == self.id)
+                    .and_then(|entry| {
+                        *entry
+                            .estop_written_at
+                            .lock()
+                            .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    })
+                    .and_then(|written_at| {
+                        laser_device::POST_RESET_MIN_HOLD.checked_sub(written_at.elapsed())
+                    })
+            };
+            match hold_rem
+                .map(|rem| rem.min(cap_rem))
+                .filter(|d| !d.is_zero())
+            {
+                Some(wait) => std::thread::sleep(wait),
+                None => break,
+            }
+        }
         let mut map = self
             .targets
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        if map.get(&self.target).is_some_and(|(id, _)| *id == self.id) {
+        if map
+            .get(&self.target)
+            .is_some_and(|entry| entry.id == self.id)
+        {
             // 在锁内 drop 最后一个传输 Arc，确保底层串口/TCP fd 释放先于下一请求通过占位校验
             let removed = map.remove(&self.target);
             drop(removed);
@@ -501,26 +873,85 @@ impl Drop for ShortIoGuard {
     }
 }
 
+pub(crate) fn short_io_contains(targets: &ShortIoTargets, target: &str) -> bool {
+    let key = laser_device::canonicalize_target_key(target);
+    targets
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .contains_key(&key)
+}
+
+pub(crate) fn short_io_get(targets: &ShortIoTargets, target: &str) -> Option<ShortIoEntry> {
+    let key = laser_device::canonicalize_target_key(target);
+    targets
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .get(&key)
+        .cloned()
+}
+
 pub(crate) fn register_short_io_target(
     targets: &ShortIoTargets,
     target: &str,
     transport: std::sync::Arc<dyn laser_device::DeviceTransport>,
 ) -> ShortIoGuard {
+    let key = laser_device::canonicalize_target_key(target);
     let id = SHORT_IO_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let mut map = targets
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    map.insert(target.to_owned(), (id, transport));
+    map.insert(
+        key.clone(),
+        ShortIoEntry {
+            id,
+            transport,
+            estop_written_at: std::sync::Arc::new(std::sync::Mutex::new(None)),
+        },
+    );
     ShortIoGuard {
         targets: targets.clone(),
-        target: target.to_owned(),
+        target: key,
         id,
     }
 }
 
+pub(crate) fn register_short_io_target_if_vacant(
+    targets: &ShortIoTargets,
+    target: &str,
+    transport: std::sync::Arc<dyn laser_device::DeviceTransport>,
+) -> Option<ShortIoGuard> {
+    let key = laser_device::canonicalize_target_key(target);
+    let mut map = targets
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if map.contains_key(&key) {
+        return None;
+    }
+    let id = SHORT_IO_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    map.insert(
+        key.clone(),
+        ShortIoEntry {
+            id,
+            transport,
+            estop_written_at: std::sync::Arc::new(std::sync::Mutex::new(None)),
+        },
+    );
+    Some(ShortIoGuard {
+        targets: targets.clone(),
+        target: key,
+        id,
+    })
+}
+
+/// 退出流程向正在流式运行的活动连接写出 `0x18` 后保持句柄存活的有界停顿（不抢读共享 `LineReader`）：
+/// 覆盖 3 个 FluidNC 50 ms 实时轮询周期，避免接收缓冲有未读状态报文时立即关 socket 触发 TCP `RST` 导致固件丢弃未读 `0x18`。
+pub(crate) const EXIT_ACTIVE_ESTOPS_SETTLE_BUDGET: std::time::Duration =
+    std::time::Duration::from_millis(150);
+
 #[derive(Default)]
 pub(crate) struct LaunchReservationState {
     pub(crate) active: HashMap<String, laser_device::CancellationToken>,
+    pub(crate) active_targets: HashMap<String, String>,
     cancel_epochs: HashMap<String, u64>,
 }
 
@@ -540,7 +971,89 @@ impl Drop for LaunchReservationGuard {
     fn drop(&mut self) {
         if let Ok(mut state) = self.reservations.lock() {
             state.active.remove(&self.workflow_id);
+            state.active_targets.remove(&self.workflow_id);
         }
+    }
+}
+
+pub(crate) fn bind_launch_target(
+    reservations: &LaunchReservations,
+    workflow_id: &str,
+    target: &str,
+) {
+    let key = laser_device::canonicalize_target_key(target);
+    if let Ok(mut state) = reservations.lock()
+        && state.active.contains_key(workflow_id)
+    {
+        state.active_targets.insert(workflow_id.to_owned(), key);
+    }
+}
+
+pub(crate) fn cancel_launching_workflows_for_target(
+    reservations: &LaunchReservations,
+    target: &str,
+) {
+    let key = laser_device::canonicalize_target_key(target);
+    let mut state = reservations
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let matching_ids: Vec<String> = state
+        .active_targets
+        .iter()
+        .filter(|(_, tgt)| laser_device::targets_match_canonical(tgt, &key))
+        .map(|(wf_id, _)| wf_id.clone())
+        .collect();
+    for wf_id in matching_ids {
+        let next = state
+            .cancel_epochs
+            .get(&wf_id)
+            .copied()
+            .unwrap_or(0)
+            .wrapping_add(1);
+        state.cancel_epochs.insert(wf_id.clone(), next);
+        if let Some(token) = state.active.get(&wf_id) {
+            token.cancel();
+        }
+    }
+}
+
+pub(crate) fn target_estop_epoch_counter(
+    epochs: &TargetEstopEpochs,
+    target: &str,
+) -> std::sync::Arc<std::sync::atomic::AtomicU64> {
+    let key = laser_device::canonicalize_target_key(target);
+    let mut map = epochs
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    map.entry(key)
+        .or_insert_with(|| std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)))
+        .clone()
+}
+
+pub(crate) fn current_target_estop_epoch(epochs: &TargetEstopEpochs, target: &str) -> u64 {
+    target_estop_epoch_counter(epochs, target).load(std::sync::atomic::Ordering::Acquire)
+}
+
+pub(crate) fn bump_target_estop_epoch(epochs: &TargetEstopEpochs, target: &str) -> u64 {
+    target_estop_epoch_counter(epochs, target).fetch_add(1, std::sync::atomic::Ordering::AcqRel) + 1
+}
+
+pub(crate) fn cancel_and_estop_active_for_target(
+    active_jobs: &ActiveJobs,
+    launching_workflows: &LaunchReservations,
+    target: &str,
+) {
+    let hits: Vec<std::sync::Arc<ActiveJob>> = active_jobs
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .values()
+        .filter(|j| laser_device::targets_match_canonical(&j.target, target))
+        .cloned()
+        .collect();
+    for busy in hits {
+        let _ = mark_job_cancelled_in_memory(active_jobs, launching_workflows, &busy.workflow_id);
+        busy.cancel.cancel();
+        let _ = send_emergency_stop_transport(busy.transport.as_ref());
     }
 }
 
@@ -586,10 +1099,11 @@ pub(crate) fn target_open_mutex(
     locks: &TargetOpenLocks,
     target: &str,
 ) -> std::sync::Arc<std::sync::Mutex<()>> {
+    let key = laser_device::canonicalize_target_key(target);
     let mut map = locks
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    map.entry(target.to_owned())
+    map.entry(key)
         .or_insert_with(|| std::sync::Arc::new(std::sync::Mutex::new(())))
         .clone()
 }
@@ -660,24 +1174,171 @@ impl ApiService {
             for token in launching.active.values() {
                 token.cancel();
             }
+            let mut known_targets: std::collections::HashSet<String> = launching
+                .active_targets
+                .values()
+                .chain(jobs_guard.values().map(|j| &j.target))
+                .chain(uncertain_guard.values().map(|u| &u.target))
+                .map(|t| laser_device::canonicalize_target_key(t))
+                .collect();
+            if let Ok(short_io) = self.short_io_targets.lock() {
+                known_targets.extend(
+                    short_io
+                        .keys()
+                        .map(|t| laser_device::canonicalize_target_key(t)),
+                );
+            }
+            if let Ok(open_locks) = self.target_open_locks.lock() {
+                known_targets.extend(
+                    open_locks
+                        .keys()
+                        .map(|t| laser_device::canonicalize_target_key(t)),
+                );
+            }
+            if let Ok(epochs) = self.target_estop_epochs.lock() {
+                known_targets.extend(
+                    epochs
+                        .keys()
+                        .map(|t| laser_device::canonicalize_target_key(t)),
+                );
+            }
+            for target in known_targets {
+                bump_target_estop_epoch(&self.target_estop_epochs, &target);
+            }
             (
                 jobs_guard.values().cloned().collect::<Vec<_>>(),
                 uncertain_guard.values().cloned().collect::<Vec<_>>(),
             )
         };
+        // 两轮停机：
+        // 第一轮先向全部活动句柄与全部待确认句柄（必要时重开）立即写完 0x18，杜绝第 2 台及之后机器排在横幅等待后面；
+        // 第二轮再并行等待独占待确认句柄的复位横幅，并为运行中的连接做有界静默保持（不读共享 LineReader），防关 socket 触发 TCP RST 丢弃 0x18。
         let mut first_error = None;
-        for job in jobs {
+        let mut active_estopped_count = 0usize;
+        for job in &jobs {
             job.cancel.cancel();
-            if let Err(e) = send_emergency_stop_transport(job.transport.as_ref()) {
-                first_error.get_or_insert(e);
+            match send_emergency_stop_transport(job.transport.as_ref()) {
+                Ok(()) => active_estopped_count += 1,
+                Err(e) => {
+                    first_error.get_or_insert(e);
+                }
             }
         }
+        let mut pending_banner_waits = Vec::with_capacity(uncertain.len());
+        let mut needs_reconnect = Vec::new();
         for job in uncertain {
-            if let Err(e) = job.abort_with_factory(&self.transport_factory, &self.target_open_locks)
-            {
-                first_error.get_or_insert(e);
+            job.cancel.cancel();
+            match job.write_estop_if_handle_ready(
+                &self.active_jobs,
+                &self.launching_workflows,
+                &self.short_io_targets,
+            ) {
+                Some(Ok((transport, hold_guard))) => {
+                    pending_banner_waits.push((job, transport, hold_guard));
+                }
+                Some(Err(e)) => {
+                    first_error.get_or_insert(e);
+                }
+                None => {
+                    needs_reconnect.push(job);
+                }
             }
         }
+        const EXIT_MISSING_SPEC_MSG: &str =
+            "原设备句柄已释放且无重连参数，无法向未知状态设备发送退出急停";
+        if needs_reconnect.len() == 1 {
+            let job = needs_reconnect.pop().expect("len == 1");
+            match job.prepare_and_write_estop(
+                &self.active_jobs,
+                &self.launching_workflows,
+                &self.target_estop_epochs,
+                &self.transport_factory,
+                &self.target_open_locks,
+                &self.short_io_targets,
+                EXIT_MISSING_SPEC_MSG,
+            ) {
+                Ok((transport, hold_guard)) => {
+                    pending_banner_waits.push((job, transport, hold_guard));
+                }
+                Err(e) => {
+                    first_error.get_or_insert(e);
+                }
+            }
+        } else if needs_reconnect.len() > 1 {
+            // 并行重连已释放句柄的待确认机器并立即发 0x18，避免排在前面的离线设备连接超时拖延后续在线机器。
+            let results: std::sync::Mutex<
+                Vec<(
+                    std::sync::Arc<UncertainJob>,
+                    Result<
+                        (
+                            std::sync::Arc<dyn laser_device::DeviceTransport>,
+                            Option<ShortIoGuard>,
+                        ),
+                        String,
+                    >,
+                )>,
+            > = std::sync::Mutex::new(Vec::with_capacity(needs_reconnect.len()));
+            std::thread::scope(|scope| {
+                for job in needs_reconnect {
+                    let res_ref = &results;
+                    let active_jobs = &self.active_jobs;
+                    let launching = &self.launching_workflows;
+                    let estop_epochs = &self.target_estop_epochs;
+                    let factory = &self.transport_factory;
+                    let open_locks = &self.target_open_locks;
+                    let short_io = &self.short_io_targets;
+                    scope.spawn(move || {
+                        let outcome = job.prepare_and_write_estop(
+                            active_jobs,
+                            launching,
+                            estop_epochs,
+                            factory,
+                            open_locks,
+                            short_io,
+                            EXIT_MISSING_SPEC_MSG,
+                        );
+                        res_ref
+                            .lock()
+                            .unwrap_or_else(|poisoned| poisoned.into_inner())
+                            .push((job, outcome));
+                    });
+                }
+            });
+            for (job, outcome) in results
+                .into_inner()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+            {
+                match outcome {
+                    Ok((transport, hold_guard)) => {
+                        pending_banner_waits.push((job, transport, hold_guard));
+                    }
+                    Err(e) => {
+                        first_error.get_or_insert(e);
+                    }
+                }
+            }
+        }
+        let after_writes = std::time::Instant::now();
+        if pending_banner_waits.len() == 1 {
+            let (job, transport, hold_guard) = pending_banner_waits.pop().expect("len == 1");
+            job.await_reset_after_estop(&transport, hold_guard, Some(&self.manual_air_off_alerts));
+        } else if pending_banner_waits.len() > 1 {
+            let alerts = &self.manual_air_off_alerts;
+            std::thread::scope(|scope| {
+                for (job, transport, hold_guard) in pending_banner_waits {
+                    scope.spawn(move || {
+                        job.await_reset_after_estop(&transport, hold_guard, Some(alerts));
+                    });
+                }
+            });
+        }
+        if active_estopped_count > 0
+            && let Some(rem) = EXIT_ACTIVE_ESTOPS_SETTLE_BUDGET.checked_sub(after_writes.elapsed())
+            && !rem.is_zero()
+        {
+            std::thread::sleep(rem);
+        }
+        drop(jobs);
         match first_error {
             Some(e) => Err(e),
             None => Ok(()),
@@ -750,7 +1411,7 @@ pub(crate) fn release_uncertain_target_handle(uncertain_jobs: &UncertainJobs, ta
         match uncertain_jobs.lock() {
             Ok(uncertain) => uncertain
                 .values()
-                .filter(|old| old.target == target)
+                .filter(|old| laser_device::targets_match_canonical(&old.target, target))
                 .filter_map(|old| old.release_handle())
                 .collect(),
             Err(_) => Vec::new(),
