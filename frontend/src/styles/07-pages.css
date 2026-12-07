@@ -353,11 +353,19 @@ input:not([type]):focus {
   display: grid;
   gap: 18px;
   align-items: start;
-  grid-template-columns: minmax(300px, 380px) minmax(0, 1fr) minmax(0, 1.1fr);
+  grid-template-columns: minmax(256px, 326px) minmax(0, 1fr) minmax(0, 1.12fr);
+}
+@media (max-width: 1480px) {
+  .ob-shell:not(.ob-shell--side-collapsed) .ob-lab {
+    grid-template-columns: minmax(256px, 326px) minmax(0, 1fr);
+  }
+  .ob-shell:not(.ob-shell--side-collapsed) .ob-lab > :nth-child(3) {
+    grid-column: 1 / -1;
+  }
 }
 @media (max-width: 1300px) {
   .ob-lab {
-    grid-template-columns: minmax(300px, 380px) minmax(0, 1fr);
+    grid-template-columns: minmax(256px, 326px) minmax(0, 1fr);
   }
   .ob-lab > :nth-child(3) {
     grid-column: 1 / -1;

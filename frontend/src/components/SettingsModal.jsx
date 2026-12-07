@@ -62,6 +62,7 @@ function SettingsModalBody({
   const [savingMcpEndpoint, setSavingMcpEndpoint] = useState(false);
   const [mcpSaveStatus, setMcpSaveStatus] = useState("");
   const [phonePinDirty, setPhonePinDirty] = useState(false);
+  const [jevDirty, setJevDirty] = useState(false);
   const [jevBusy, setJevBusy] = useState(false);
   const [autoCheckUpdate, setAutoCheckUpdate] = useState(true);
   const [checkPrerelease, setCheckPrerelease] = useState(false);
@@ -162,7 +163,7 @@ function SettingsModalBody({
 
   const portDirty = isPortDraftDirty(portInput, savedPort);
   const hasUnsavedDraft =
-    portDirty || Boolean(mcpEndpointInput.trim()) || phonePinDirty;
+    portDirty || Boolean(mcpEndpointInput.trim()) || phonePinDirty || jevDirty;
 
   const handleRequestClose = async () => {
     if (modalBusy) return;
@@ -504,7 +505,7 @@ function SettingsModalBody({
 
           {/* Jev 判断服务（加工反馈判断）：桌面端统一在「语音中心」配置（内置链路“模型 → Jev”，官方链路“服务”标签），
               这里只给没有语音中心的网页 / 手机环境保留入口（2026-11-26） */}
-          {showJevSettings && <JevSettingsSection frame="settings" onBusyChange={setJevBusy} />}
+          {showJevSettings && <JevSettingsSection frame="settings" onBusyChange={setJevBusy} onDraftChange={setJevDirty} />}
           </>)}
 
           {/* 导出目录（仅桌面版） */}

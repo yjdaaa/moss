@@ -289,6 +289,7 @@ function DevicesTabContent({ mode, builtin, active }) {
       title="USB 一键配网写地址"
       summary="插线直写小智 Wi-Fi、本机地址与设备密钥（免手机热点）"
       lazy
+      unmountOnClose
     >
       <XiaozhiUsbProvisionCard serviceStatus={builtin.status} onSetStatus={builtin.setStatus} />
     </VoiceGroup>
@@ -393,7 +394,18 @@ export function VoicePage({
   const statusInFlightRef = useRef(false);
   const approvalsSeqRef = useRef(0);
   const approvalsInFlightRef = useRef(false);
-  const builtin = useBuiltinStatus();
+  const builtin = useBuiltinStatus({ pollEnabled: !status || status.mode === "builtin" });
+
+  const hasUnsavedVoiceDraft = Object.values(dirty).some(Boolean);
+  useEffect(() => {
+    if (!hasUnsavedVoiceDraft) return undefined;
+    const onBeforeUnload = (event) => {
+      event.preventDefault();
+      event.returnValue = "";
+    };
+    window.addEventListener("beforeunload", onBeforeUnload);
+    return () => window.removeEventListener("beforeunload", onBeforeUnload);
+  }, [hasUnsavedVoiceDraft]);
 
   const reportDirty = useCallback((id, where) => {
     setDirty((current) => ((current[id] || "") === where ? current : { ...current, [id]: where }));
@@ -843,7 +855,7 @@ export function VoicePage({
         </div>
 
         <section className="ob-card voice-panels">
-          <VoiceTabPanel tab="service" active={activeTab === "service"}>
+          <VoiceTabPanel tab="service" active={activeTab === "service"} freezeKey={mode}>
             <ModeSplit
               id="service"
               mode={mode}
@@ -875,7 +887,7 @@ export function VoicePage({
             />
           </VoiceTabPanel>
 
-          <VoiceTabPanel tab="models" active={activeTab === "models"}>
+          <VoiceTabPanel tab="models" active={activeTab === "models"} freezeKey={mode}>
             <ModeSplit
               id="models"
               mode={mode}
@@ -905,11 +917,11 @@ export function VoicePage({
             />
           </VoiceTabPanel>
 
-          <VoiceTabPanel tab="devices" active={activeTab === "devices"}>
+          <VoiceTabPanel tab="devices" active={activeTab === "devices"} freezeKey={mode}>
             <DevicesTabContent mode={mode} builtin={builtin} active={activeTab === "devices"} />
           </VoiceTabPanel>
 
-          <VoiceTabPanel tab="features" active={activeTab === "features"}>
+          <VoiceTabPanel tab="features" active={activeTab === "features"} freezeKey={mode}>
             <div className="voice-stack">
               {mode === "builtin" && (
                 <>
@@ -940,11 +952,11 @@ export function VoicePage({
             </div>
           </VoiceTabPanel>
 
-          <VoiceTabPanel tab="privacy" active={activeTab === "privacy"}>
+          <VoiceTabPanel tab="privacy" active={activeTab === "privacy"} freezeKey={mode}>
             {mode === "builtin" && <PrivateSettingsEntry status={builtinStatus} active={activeTab === "privacy"} />}
           </VoiceTabPanel>
 
-          <VoiceTabPanel tab="records" active={activeTab === "records"}>
+          <VoiceTabPanel tab="records" active={activeTab === "records"} freezeKey={mode}>
             <ModeSplit
               id="records"
               mode={mode}

@@ -37,7 +37,7 @@ import { SendOverlay } from "./SendOverlay.jsx";
 import { voiceApi } from "../voiceApi.js";
 import { applyJobPoll, markStopRequested, jobSafetyNotice, startJobPolling } from "../approvalJobMonitor.js";
 
-const SOURCE_SHORT = { mcp_bridge: "小智", lan: "局域网设备", gateway: "小智" };
+const SOURCE_SHORT = { mcp_bridge: "小智", lan: "局域网设备", gateway: "小智", voice: "小智" };
 
 /**
  * 启动全局审批卡轮询控制器（导出供单测验证 sig 为 null / 空闲未变 / 变化立即唤醒三类行为）。
@@ -588,6 +588,13 @@ export function ApprovalCenter({
                     id="approval-approve"
                     onClick={handleApprove}
                     disabled={!canApprove({ checked, busy, failed: Boolean(failure), remaining })}
+                    title={
+                      remaining <= 0
+                        ? "该审批请求已过期"
+                        : !checked
+                          ? "请先勾选上方现场安全确认"
+                          : undefined
+                    }
                   >
                     {busy ? "正在处理…" : shown.kind === "external_tool" ? "批准本次调用" : "批准并开始"}
                   </button>

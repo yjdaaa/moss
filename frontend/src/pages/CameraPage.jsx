@@ -253,7 +253,7 @@ export function CameraPage({ onNavigate }) {
         if (nextError) {
           setAutoRefresh(false);
         }
-        setFrameMeta({
+        const nextMeta = {
           running: Boolean(next?.running),
           online: Boolean(next?.online),
           session_state: next?.session_state || null,
@@ -261,7 +261,19 @@ export function CameraPage({ onNavigate }) {
           pending: Boolean(next?.pending),
           last_error: nextError,
           error_seq: errorSeq,
-        });
+        };
+        setFrameMeta((prev) =>
+          prev
+          && prev.running === nextMeta.running
+          && prev.online === nextMeta.online
+          && prev.session_state === nextMeta.session_state
+          && prev.has_camera_tool === nextMeta.has_camera_tool
+          && prev.pending === nextMeta.pending
+          && prev.last_error === nextMeta.last_error
+          && prev.error_seq === nextMeta.error_seq
+            ? prev
+            : nextMeta,
+        );
         if (!next?.unchanged) {
           if (next?.frame) {
             if (frameSeqRef.current !== next.frame.seq) {
@@ -530,7 +542,7 @@ export function CameraPage({ onNavigate }) {
                       {dev.ip && <span>{dev.ip}</span>}
                       {dev.model && <span>{dev.model}</span>}
                       {dev.hasCameraTool === true && <span>支持拍照</span>}
-                      {dev.hasCameraTool === false && <span>无摄像头工具</span>}
+                      {dev.hasCameraTool === false && <span>不支持拍照</span>}
                     </div>
                   </button>
                 );
@@ -569,6 +581,13 @@ export function CameraPage({ onNavigate }) {
                 id="camera-capture-btn"
                 disabled={!effectiveCanCapture || isWaitingFrame}
                 onClick={() => void triggerCapture({ silent: false })}
+                title={
+                  !effectiveCanCapture
+                    ? disabledHint || "请先选择在线且支持拍照的小智设备"
+                    : isWaitingFrame
+                    ? "正在等待上一张照片传回"
+                    : "让小智拍一张当前画面"
+                }
               >
                 {isWaitingFrame ? (
                   <>
@@ -589,7 +608,11 @@ export function CameraPage({ onNavigate }) {
                 aria-pressed={autoRefresh}
                 disabled={!effectiveCanCapture && !autoRefresh}
                 onClick={handleToggleAuto}
-                title="每约 1.6 秒抓拍一张；你和小智说话时会自动暂停"
+                title={
+                  !effectiveCanCapture && !autoRefresh
+                    ? disabledHint || "请先选择在线且支持拍照的小智设备"
+                    : "上一张传回后自动续拍；你和小智说话时会自动暂停"
+                }
               >
                 {autoRefresh ? <Pause size={14} aria-hidden="true" /> : <Play size={14} aria-hidden="true" />}
                 <span>{autoRefresh ? "停止连续刷新" : "连续刷新"}</span>
@@ -625,7 +648,11 @@ export function CameraPage({ onNavigate }) {
                   className="camera-icon-btn camera-tool-chip"
                   id="camera-to-draw-btn"
                   aria-label="设为画板参考底图"
-                  title="设为创作画板的参考底图（只作摆位参考、不参与雕刻；照片未与激光平台标定，开刻前用“走边框”核对）"
+                  title={
+                    !frame?.data_url
+                      ? "请先抓拍一张画面，再垫入创作画板作摆位参考"
+                      : "设为创作画板的参考底图（只作摆位参考、不参与雕刻；照片未与激光平台标定，开刻前用“走边框”核对）"
+                  }
                   disabled={!frame?.data_url}
                   onClick={() => {
                     offerDrawReference({
@@ -646,7 +673,7 @@ export function CameraPage({ onNavigate }) {
                 className="camera-icon-btn"
                 id="camera-clear-btn"
                 aria-label="清空画面"
-                title="清空画面"
+                title={!frame && !displayError ? "当前没有画面需要清空" : "清空画面"}
                 disabled={!frame && !displayError}
                 onClick={handleClearFrame}
               >

@@ -112,7 +112,7 @@ export function useDrawBoardIO({
       const fileId = `moss-ref-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
       excalidrawAPI.addFiles([{ id: fileId, dataURL: reference.dataUrl, mimeType, created: Date.now() }]);
       const current = excalidrawAPI.getSceneElements();
-      const live = current.filter((el) => !el.isDeleted);
+      const live = current.filter((el) => !el.isDeleted && !isDrawReferenceElement(el));
       const at = live.length > 0
         ? { x: Math.min(...live.map((el) => el.x)), y: Math.min(...live.map((el) => el.y)) }
         : { x: 0, y: 0 };
@@ -127,7 +127,9 @@ export function useDrawBoardIO({
           at,
         }),
       ]);
-      const next = [element, ...current];
+      // 替换上一张摄像头参考底图，避免多张锁定底图重复叠压
+      const cleaned = current.map((el) => (isDrawReferenceElement(el) && !el.isDeleted ? { ...el, isDeleted: true } : el));
+      const next = [element, ...cleaned];
       sceneDirtyRef.current = true;
       excalidrawAPI.updateScene({ elements: next });
       setTimeout(() => excalidrawAPI.scrollToContent?.(next.filter((el) => !el.isDeleted), { fitToContent: true }), 40);
@@ -347,9 +349,21 @@ export function useDrawBoardIO({
     }
   };
 
+  const clearReferenceElements = useCallback(() => {
+    if (!excalidrawAPI) return;
+    const current = excalidrawAPI.getSceneElements();
+    if (!current.some((el) => isDrawReferenceElement(el) && !el.isDeleted)) return;
+    const next = current.map((el) => (isDrawReferenceElement(el) && !el.isDeleted ? { ...el, isDeleted: true } : el));
+    sceneDirtyRef.current = true;
+    excalidrawAPI.updateScene({ elements: next });
+    setSceneRev(computeSceneRevision(next.filter((el) => !el.isDeleted)));
+    setStatus("已移除摄像头参考底图");
+  }, [excalidrawAPI, sceneDirtyRef, setSceneRev, setStatus]);
+
   return {
     handleImportSceneFile,
     handleImportSvgFile,
+    clearReferenceElements,
     exportScene,
     downloadPng,
     downloadScene,

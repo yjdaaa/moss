@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState, useCallback } from "react";
+import React, { useEffect, useMemo, useRef, useState, useCallback } from "react";
 import { disposeObjectResources } from "../threeDispose.js";
 import * as THREE from "three";
 import { RoomEnvironment } from "three/examples/jsm/environments/RoomEnvironment.js";
@@ -59,14 +59,17 @@ export function TwinStage3D({
   });
   const [stageHeight, setStageHeight] = useState(() => {
     try {
-      const saved = Number(window.localStorage.getItem("moss_yisu_stage_height_v1"));
-      if (Number.isFinite(saved) && saved >= 220 && saved <= 960) {
-        return Math.round(saved);
+      const raw = window.localStorage.getItem("moss_yisu_stage_height_v1");
+      if (raw !== null && raw !== "") {
+        const saved = Number(raw);
+        if (Number.isFinite(saved) && saved >= 220 && saved <= 960) {
+          return Math.round(saved);
+        }
       }
     } catch {
       // ignore storage errors
     }
-    return 520;
+    return null;
   });
   const [resizingStage, setResizingStage] = useState(false);
 
@@ -88,6 +91,19 @@ export function TwinStage3D({
   }, []);
 
   const updateStageHeight = useCallback((nextH) => {
+    if (nextH === null) {
+      setStageHeight(null);
+      if (stageWrapRef.current) {
+        stageWrapRef.current.style.height = "";
+      }
+      try {
+        window.localStorage.removeItem("moss_yisu_stage_height_v1");
+      } catch {
+        // ignore storage errors
+      }
+      requestAnimationFrame(() => syncStageViewport());
+      return;
+    }
     const clamped = Math.min(960, Math.max(220, Math.round(Number(nextH) || 520)));
     setStageHeight(clamped);
     syncStageViewport(clamped);
@@ -108,7 +124,7 @@ export function TwinStage3D({
     e.stopPropagation();
     stageResizeCleanupRef.current?.();
     const startY = e.clientY;
-    const startH = stageHeight;
+    const startH = stageHeight ?? stageWrapRef.current?.clientHeight ?? 520;
     setResizingStage(true);
 
     const onMove = (moveEvent) => {
@@ -563,6 +579,7 @@ export function TwinStage3D({
     ctx.rimLight.intensity = brightMode ? 1.1 : 1.4;
     ctx.scene.environmentIntensity = brightMode ? 0.55 : 0.3;
     ctx.renderer.toneMappingExposure = brightMode ? 1.05 : 0.85;
+    ctx.requestRender?.();
   }, [brightMode]);
 
   // 切换半透亚克力护罩（顶盖、前遮光板、上侧框、铰链与卡扣）显隐；背板、风扇、主板盖等实体件始终显示。
@@ -570,13 +587,17 @@ export function TwinStage3D({
   const ghostTargetRef = useRef(GHOST_PRESETS.has(activePreset) ? 1 : 0);
   useEffect(() => {
     ghostTargetRef.current = GHOST_PRESETS.has(activePreset) ? 1 : 0;
-    if (sceneRef.current) sceneRef.current.ghostTarget = ghostTargetRef.current;
+    if (sceneRef.current) {
+      sceneRef.current.ghostTarget = ghostTargetRef.current;
+      sceneRef.current.requestRender?.();
+    }
   }, [activePreset]);
 
   const showEnclosureRef = useRef(showEnclosure);
   useEffect(() => {
     showEnclosureRef.current = showEnclosure;
     applyCoverVisibility(sceneRef.current, showEnclosure);
+    sceneRef.current?.requestRender?.();
   }, [showEnclosure]);
 
   // 下面几个 effect 只在各自的触发条件变化时运行（换刀路、重建机台、重建刀路），运行时读这里的最新值，
@@ -612,12 +633,14 @@ export function TwinStage3D({
       ghostTarget: ghostTargetRef.current,
       offsets: latestRef.current,
     });
+    sceneRef.current?.requestRender?.();
     // 偏置不在依赖里：只改板材 / 雕刻起点时由下一个 effect 平移对象，不重建机台
   }, [xMax, yMax, zMax, matWidth, matHeight, matThick, matName]);
 
   // 板材起点与雕刻起点变化：只平移相关对象（2026-11-05）
   useEffect(() => {
     placeOffsetObjects(sceneRef.current, { offsetX, offsetY, toolpathOffsetX, toolpathOffsetY, matWidth, matHeight, matThick });
+    sceneRef.current?.requestRender?.();
   }, [offsetX, offsetY, toolpathOffsetX, toolpathOffsetY, matWidth, matHeight, matThick]);
   // 构建三维刀路轨迹（2026-11-07 视口改版）：待雕刻为半透青色细线，已雕刻由板面烧灼痕迹表现
   // （无烧灼画布时回退为按功率着色的线），G0 空移为紫色虚线 + 方向箭头，当前位置带一段亮色尾迹
@@ -627,6 +650,7 @@ export function TwinStage3D({
       matThick,
       showRapid: latestRef.current.showRapid,
     });
+    sceneRef.current?.requestRender?.();
   }, [toolpath, matThick]);
 
   // 同步 G0 空移线与方向箭头显隐
@@ -634,6 +658,7 @@ export function TwinStage3D({
     const ctx = sceneRef.current;
     if (ctx?.rapidLine) ctx.rapidLine.visible = Boolean(showRapid);
     if (ctx?.arrowLine) ctx.arrowLine.visible = Boolean(showRapid);
+    ctx?.requestRender?.();
   }, [showRapid]);
 
   // 实时更新龙门架、激光头位置、刀路偏置、激光束与落点、十字游标、尾迹与板面烧灼痕迹
@@ -773,21 +798,25 @@ export function TwinStage3D({
       orbitRef.current.goal = null;
       orbitRef.current.target.set(px, surfaceY, -py);
       applyCameraOrbit();
+    } else {
+      ctx.requestRender?.();
     }
   }, [pose, toolpath, xMax, yMax, matWidth, matHeight, matThick, matName, offsetX, offsetY, toolpathOffsetX, toolpathOffsetY, toolpathScaleX, toolpathScaleY, followHead, applyCameraOrbit]);
 
-  // 按需渲染：上面各 effect 改完场景后统一排一帧（必须放在所有改场景的 effect 之后）
-  useEffect(() => {
-    sceneRef.current?.requestRender?.();
-  });
-  // 鼠标拖拽旋转 / 平移
+  // 鼠标拖拽旋转 / 平移（用 Pointer Capture 防止掠过浮层或离开视口边缘时断触）
   const handlePointerDown = (e) => {
     const orb = orbitRef.current;
     orb.goal = null;
     orb.dragging = true;
+    orb.pointerId = e.pointerId;
     orb.panMode = e.button === 2 || e.shiftKey;
     orb.lastX = e.clientX;
     orb.lastY = e.clientY;
+    try {
+      e.currentTarget?.setPointerCapture?.(e.pointerId);
+    } catch {
+      // ignore synthetic events without active pointerId
+    }
   };
 
   const handlePointerMove = (e) => {
@@ -809,9 +838,33 @@ export function TwinStage3D({
     applyCameraOrbit();
   };
 
-  const handlePointerUp = () => {
-    orbitRef.current.dragging = false;
+  const handlePointerUp = (e) => {
+    const orb = orbitRef.current;
+    orb.dragging = false;
+    if (orb.pointerId != null) {
+      try {
+        e?.currentTarget?.releasePointerCapture?.(orb.pointerId);
+      } catch {
+        // ignore already released capture
+      }
+      orb.pointerId = null;
+    }
   };
+
+  const fallbackSegmentLines = useMemo(() => {
+    if (!webglError) return null;
+    return (toolpath?.segments || []).map((seg) => (
+      <line
+        key={seg.index}
+        x1={toolpathOffsetX + seg.from.x * toolpathScaleX}
+        y1={yMax - (toolpathOffsetY + seg.from.y * toolpathScaleY)}
+        x2={toolpathOffsetX + seg.to.x * toolpathScaleX}
+        y2={yMax - (toolpathOffsetY + seg.to.y * toolpathScaleY)}
+        stroke={seg.laserOn ? "#38bdf8" : "rgba(167,139,250,0.45)"}
+        strokeWidth={seg.laserOn ? "1.1" : "0.5"}
+      />
+    ));
+  }, [webglError, toolpath?.segments, toolpathOffsetX, toolpathOffsetY, toolpathScaleX, toolpathScaleY, yMax]);
 
   const isDirectHardwareCoord = Boolean(
     pose?.isLiveHardware && String(pose?.sourceLabel || "").includes("坐标"),
@@ -828,7 +881,7 @@ export function TwinStage3D({
     <div
       ref={stageWrapRef}
       className={`twin-stage-wrap ${brightMode ? "twin-stage-wrap--bright" : ""} ${resizingStage ? "is-resizing" : ""}`}
-      style={{ height: `${stageHeight}px` }}
+      style={stageHeight !== null ? { height: `${stageHeight}px` } : undefined}
     >
       {/* 视口浮层（2026-11-07 改版）：左上读数卡、右侧竖排视角栏、底部图例与规格；可整体收起 */}
       <div className={`twin-hud-top ${hudCollapsed ? "is-collapsed" : ""}`}>
@@ -976,17 +1029,7 @@ export function TwinStage3D({
               stroke="#fbbf24"
               strokeWidth="0.9"
             />
-            {(toolpath?.segments || []).map((seg) => (
-              <line
-                key={seg.index}
-                x1={toolpathOffsetX + seg.from.x * toolpathScaleX}
-                y1={yMax - (toolpathOffsetY + seg.from.y * toolpathScaleY)}
-                x2={toolpathOffsetX + seg.to.x * toolpathScaleX}
-                y2={yMax - (toolpathOffsetY + seg.to.y * toolpathScaleY)}
-                stroke={seg.laserOn ? "#38bdf8" : "rgba(167,139,250,0.45)"}
-                strokeWidth={seg.laserOn ? "1.1" : "0.5"}
-              />
-            ))}
+            {fallbackSegmentLines}
             <line
               x1="0"
               y1={yMax - (toolpathOffsetY + (pose?.y || 0) * toolpathScaleY)}
@@ -1008,10 +1051,11 @@ export function TwinStage3D({
         <div
           ref={mountRef}
           className="twin-webgl-canvas"
+          title="左键拖动旋转 · 右键或 Shift 拖动平移 · 滚轮缩放"
           onPointerDown={handlePointerDown}
           onPointerMove={handlePointerMove}
           onPointerUp={handlePointerUp}
-          onPointerLeave={handlePointerUp}
+          onPointerCancel={handlePointerUp}
           onContextMenu={(e) => e.preventDefault()}
         />
       )}
@@ -1042,7 +1086,6 @@ export function TwinStage3D({
             <span>
               {matName} {matWidth}×{matHeight}×{matThick} mm
             </span>
-            <span className="twin-workspace-hint">左键旋转 · 右键平移 · 滚轮缩放</span>
           </div>
         </div>
       )}
@@ -1053,9 +1096,9 @@ export function TwinStage3D({
         role="separator"
         aria-orientation="horizontal"
         aria-label="上下拖动边框放大或缩小 3D 工作台高度"
-        title="按住底部边框上下拖动可放大或缩小 3D 工作台（双击恢复默认高度 520px）"
+        title="按住底部边框上下拖动可放大或缩小 3D 工作台（双击恢复自适应高度）"
         onPointerDown={handleStageResizeStart}
-        onDoubleClick={() => updateStageHeight(520)}
+        onDoubleClick={() => updateStageHeight(null)}
       >
         <span className="twin-stage-resize-grip" />
       </div>

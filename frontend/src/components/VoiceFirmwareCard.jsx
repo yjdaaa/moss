@@ -2,12 +2,15 @@ import React, { useCallback, useEffect, useRef, useState } from "react";
 import { voiceApi } from "../voiceApi.js";
 import { showConfirm } from "../appDialog.js";
 import { firmwareDeliveryView } from "../voiceState.js";
+import { useVoiceSurfaceVisible } from "./VoiceLayout.jsx";
 
 // NV17 固件 OTA（2026-10-15 用户决定：逐台确认推送）。导入自己编译的 ESP32 应用固件；
 // 设备下次检查更新时自动下载刷写，上报新版本后才算升级完成。
 // n213 ④（2026-12-04）：推送入口收拢到“已连接设备”每台的「推送…」里（仍逐台确认，见 voice-builtin/DevicePushPanel.jsx），
 // 本卡只管导入、删除固件和推送记录，不再另列一份设备清单。
 export default function VoiceFirmwareCard({ active = true, mode = "builtin" }) {
+  const surfaceVisible = useVoiceSurfaceVisible();
+  const pollActive = Boolean(active && surfaceVisible);
   const [data, setData] = useState(null);
   const [error, setError] = useState("");
   const [message, setMessage] = useState("");
@@ -39,7 +42,7 @@ export default function VoiceFirmwareCard({ active = true, mode = "builtin" }) {
     };
   }, []);
   useEffect(() => {
-    if (!active) return undefined;
+    if (!pollActive) return undefined;
     void refresh(false);
     const timer = setInterval(() => {
       if (!document.hidden) void refresh(true);
@@ -49,7 +52,7 @@ export default function VoiceFirmwareCard({ active = true, mode = "builtin" }) {
       inFlightRef.current = false;
       clearInterval(timer);
     };
-  }, [active, refresh]);
+  }, [pollActive, refresh]);
   const run = async (work, done) => {
     setBusy(true); setError(""); setMessage("");
     try {

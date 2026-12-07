@@ -70,6 +70,7 @@ export function CalibrationWizard({
   // 完成全部步骤自动收起时不写入 localStorage，切换到尚未标定的新材料时仍会自动展开
   const syncKey = `${materialKey}::${allDone}`;
   const [prevSyncKey, setPrevSyncKey] = useState(syncKey);
+  const [prevMaterialKey, setPrevMaterialKey] = useState(materialKey);
   const [expanded, setExpanded] = useState(() => resolveWizardExpanded(wizard, materialKey));
   if (prevSyncKey !== syncKey) {
     setPrevSyncKey(syncKey);
@@ -84,6 +85,16 @@ export function CalibrationWizard({
   const [kerfMeasured, setKerfMeasured] = useState("");
   const [timeStatus, setTimeStatus] = useState(null);
   const [note, setNote] = useState("");
+  if (prevMaterialKey !== materialKey) {
+    setPrevMaterialKey(materialKey);
+    setOpenStep(undefined);
+    setSpeedsText("");
+    setMeasured({});
+    setOverscanAnswer("");
+    setOverscanNext("");
+    setKerfMeasured("");
+    setNote("");
+  }
 
   const label = `${material || "未选材料"} · ${thickness === "surface" ? "表面通用" : `${thickness || "-"}mm`}`;
   const pattern =
@@ -338,7 +349,7 @@ export function CalibrationWizard({
                 </button>
               </div>
             ) : null}
-            {overscanAnswer === "dark" ? (
+            {pattern && overscanAnswer === "dark" ? (
               <div className="lab-wizard-measure">
                 <p>{suggestion.text}</p>
                 <label className="lab-wizard-field">

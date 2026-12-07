@@ -147,8 +147,6 @@
   inset: 0;
   z-index: 130;
   background: rgba(7, 7, 10, 0.82);
-  backdrop-filter: blur(14px);
-  -webkit-backdrop-filter: blur(14px);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -164,7 +162,6 @@
   border: 1px solid rgba(139, 123, 255, 0.35) !important;
   border-radius: 12px;
   background: rgba(20, 20, 23, 0.96) !important;
-  backdrop-filter: blur(24px);
   box-shadow: 0 28px 80px rgba(0, 0, 0, 0.9), 0 0 35px rgba(139, 123, 255, 0.15) !important;
   overflow: hidden;
 }

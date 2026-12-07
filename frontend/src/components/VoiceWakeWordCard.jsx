@@ -3,7 +3,7 @@ import { voiceApi } from "../voiceApi.js";
 import { showConfirm } from "../appDialog.js";
 import { WAKE_WORD_PRESETS, applyWakeText, normalizeWakeCommand, wakeWordDraftError } from "../voiceState.js";
 import { pushWakeWordToDevice, setWakeDraftPending, useWakeWithScreen } from "./voice-builtin/devicePush.js";
-import { gotoVoiceGroup } from "./VoiceLayout.jsx";
+import { gotoVoiceGroup, useVoiceDirty, useVoiceSurfaceVisible } from "./VoiceLayout.jsx";
 
 // n61 设备唤醒词（2026-11-06 用户决定：唤醒词改为 MOSS，并能在设置里修改）。
 // 唤醒词由小智设备自己识别；MOSS 生成资源包，逐台确认后让设备重启、自己下载写入资源分区。
@@ -52,19 +52,25 @@ export default function VoiceWakeWordCard() {
     const command = normalizeWakeCommand(draft.command);
     if (command !== "ni hao xiao zhi" && !WAKE_WORD_PRESETS.some((preset) => preset.command === command)) setAdvOpen(true);
   }, [draft]);
+  const surfaceVisible = useVoiceSurfaceVisible();
+  const surfaceVisibleRef = useRef(surfaceVisible);
+  surfaceVisibleRef.current = surfaceVisible;
   useEffect(() => {
     mountedRef.current = true;
     void refresh(true, false);
-    const timer = setInterval(() => {
-      if (!document.hidden) void refresh(false, true);
-    }, 5000);
     return () => {
       mountedRef.current = false;
       pollSeqRef.current += 1;
       inFlightRef.current = false;
-      clearInterval(timer);
     };
   }, [refresh]);
+  useEffect(() => {
+    if (!surfaceVisible) return undefined;
+    const timer = setInterval(() => {
+      if (!document.hidden && surfaceVisibleRef.current) void refresh(false, true);
+    }, 5000);
+    return () => clearInterval(timer);
+  }, [surfaceVisible, refresh]);
   const run = async (work, done) => {
     setBusy(true); setError(""); setMessage("");
     try {
@@ -84,6 +90,7 @@ export default function VoiceWakeWordCard() {
   };
   const saved = data?.word;
   const dirty = Boolean(draft && saved) && (draft.text !== saved.text || normalizeWakeCommand(draft.command) !== saved.command || Number(draft.threshold) !== saved.threshold);
+  useVoiceDirty(dirty);
   const draftError = draft ? wakeWordDraftError(draft) : "";
   // 告诉“已连接设备”每台的推送面板：这里有没保存的修改，别推旧词；卸载时清掉
   useEffect(() => {

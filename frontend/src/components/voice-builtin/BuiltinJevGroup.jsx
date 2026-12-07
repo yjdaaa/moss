@@ -622,7 +622,7 @@ function BuiltinJevGroup({ builtin }) {
             onChange={(e) => update("feedback_enabled", e.target.checked)}
             id="voice-builtin-jev-feedback-enabled"
           />
-          <span>加工反馈判断（用同把密钥与 typesafe/jev-1.13 判断“太焦、太浅、切不透”并给调参建议）</span>
+          <span>加工反馈判断（用同把密钥与当前 Jev 模型判断“太焦、太浅、切不透”并给调参建议）</span>
         </label>
       </div>
       {/* n213 ⑤：选好预设只要填密钥；备注名、接口地址、模型名放进“高级”，改过默认或测试出错时自动展开 */}

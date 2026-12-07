@@ -14,6 +14,7 @@ import {
 } from "../../workbenchParams.js";
 import EngraveRouteSwitch from "../EngraveRouteSwitch.jsx";
 import FillOptionsPanel from "../FillOptionsPanel.jsx";
+import { DraftNumberInput } from "../DraftNumberInput.jsx";
 import { OriginBadge } from "../OriginBadge.jsx";
 import { TEXT_ORIGIN_SHARED_HINT } from "../../textOrigin.js";
 
@@ -85,12 +86,11 @@ export function WorkbenchTextTool({
       <div className="wb-params-grid wb-text-params-grid">
         <label>
           <span>字高 (mm)</span>
-          <input
-            type="number"
+          <DraftNumberInput
             min={1}
             max={100}
             value={fontSizeMm}
-            onChange={(e) => setFontSizeMm(Number(e.target.value))}
+            onChangeValue={setFontSizeMm}
             className="text-input wb-field-5"
           />
         </label>

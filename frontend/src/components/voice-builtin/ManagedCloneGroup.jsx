@@ -15,7 +15,7 @@ import {
   voiceErrorText,
 } from "../../voiceState.js";
 import { confirmRemoveCloneReference, confirmReplaceCloneReference, uploadLocalCloneReference } from "./cloneReference.js";
-import { VoiceGroup, useVoiceSurfaceVisible } from "../VoiceLayout.jsx";
+import { VoiceGroup, useVoiceDirty, useVoiceSurfaceVisible } from "../VoiceLayout.jsx";
 
 const ENGINES = {
   index_tts: "IndexTTS 2.5",
@@ -95,6 +95,7 @@ function ManagedCloneSetup({ builtin }) {
   const refConfigured = Boolean(cloneRef?.configured);
   const savedTranscript = String(cloneRef?.transcript || "");
   const [transcript, setTranscript] = useState(savedTranscript);
+  useVoiceDirty(refConfigured && transcript.trim() !== savedTranscript.trim());
   const latest = useRef({});
   latest.current = { engine, hardware, working, status };
   const activeEngine = activeManagedCloneEngine(status, hardware);

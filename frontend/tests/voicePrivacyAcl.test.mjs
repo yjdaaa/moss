@@ -84,7 +84,8 @@ test("四项私密设置在主语音页“隐私与家居”就地展开", () =>
   for (const card of ["<VoiceContextCard", "<VoicePluginsCard", "<VoiceSpeakerCard", "<VoiceHomeCard", "<VoiceHomeApprovalCard"]) {
     assert.match(main, new RegExp(card), card);
   }
-  assert.match(frontend("src/pages/VoicePage.jsx"), /<VoiceTabPanel tab="privacy"/);
+  assert.match(frontend("src/pages/VoicePage.jsx"), /<VoiceTabPanel tab="privacy"[^>]*freezeKey=\{mode\}/);
+  assert.match(frontend("src/components/VoiceFirmwareCard.jsx"), /useVoiceSurfaceVisible\(\)/, "固件卡收起或切走标签时暂停后台轮询");
   assert.doesNotMatch(frontend("src/pages/VoicePage.jsx").split('<VoiceTabPanel tab="features"')[1].split("</VoiceTabPanel>")[0], /PrivateSettingsEntry/);
   assert.equal(frontendExists("src/components/VoiceMemoryCard.jsx"), false, "薄壳 VoiceMemoryCard 已删除");
   assert.doesNotMatch(frontend("src/pages/VoicePage.jsx"), /VoiceContextCard|contextManage|contextPickFolder/, "长期记忆不挂到整页顶层");
@@ -93,7 +94,8 @@ test("四项私密设置在主语音页“隐私与家居”就地展开", () =>
 test("n67 / n69：唤醒词卡与固件卡都挂在主窗口语音中心“设备”标签，推送前仍逐台确认", () => {
   const panel = frontend("src/components/VoiceWakeWordSection.jsx");
   assert.match(panel, /<VoiceWakeWordCard \/>/);
-  assert.match(panel, /active && <VoiceWakeWordCard/, "只在标签打开时挂载，避免后台轮询");
+  assert.match(panel, /\(mountedRef\.current \|\| active\) && <VoiceWakeWordCard/, "首次进入设备标签前不挂载，进入后保持挂载防丢草稿");
+  assert.match(frontend("src/components/VoiceWakeWordCard.jsx"), /useVoiceSurfaceVisible\(\)/, "收起或切走标签时暂停后台轮询");
   const page = frontend("src/pages/VoicePage.jsx");
   // 2026-12-05：设备标签内容抽成 DevicesTabContent（USB 配网排位需要 hook）；面板只传“设备标签是否打开”，卡片挂载条件不变
   assert.match(

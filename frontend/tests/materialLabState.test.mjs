@@ -168,9 +168,13 @@ test("材料测试载荷：默认功率×速度不变，轴参数、线距测试
   assert.equal(axes.payload.labels, false);
   assert.equal("passes_min" in plain.payload, false);
 
-  // 两轴相同、线距用于切割都在前端就拦下
+  // 两轴相同、线距用于切割、行列或轴区间删空 NaN 都在前端就拦下，不序列化成 null 静默回退
   assert.match(buildMatrixPreviewPayload({ material: "椴木", xAxis: "speed", yAxis: "speed" }).error, /不同/);
   assert.match(buildMatrixPreviewPayload({ material: "椴木", mode: "cut", xAxis: "interval" }).error, /线距/);
+  assert.match(buildMatrixPreviewPayload({ material: "椴木", rows: NaN, cols: 5 }).error, /行数与列数/);
+  assert.match(buildMatrixPreviewPayload({ material: "椴木", testType: "interval", intervalCount: NaN }).error, /方块数/);
+  assert.match(buildMatrixPreviewPayload({ material: "椴木", xAxis: "interval", yAxis: "power", intervalMin: NaN }).error, /线距区间/);
+  assert.match(buildMatrixPreviewPayload({ material: "椴木", xAxis: "passes", yAxis: "power", passesMin: NaN }).error, /遍数区间/);
   assert.deepEqual(axisOptionsForMode("cut").map((a) => a.id), ["power", "speed", "passes"]);
   assert.equal(validateMatrixAxes({ xAxis: "passes", yAxis: "power", mode: "outline" }).xAxis, "passes");
 
@@ -418,6 +422,9 @@ test("校准矩阵列参数与行参数选重自动互换，材料参数面板�
   };
   assert.equal(isCellEditorDirty(SAMPLE_MATERIALS, "胡桃木", "5", "cut", current), false);
   assert.equal(isCellEditorDirty(SAMPLE_MATERIALS, "胡桃木", "5", "cut", { ...current, maxPower: 800 }), true);
+  assert.equal(isCellEditorDirty(SAMPLE_MATERIALS, "胡桃木", "5", "cut", { ...current, passes: NaN }), true, "退格删空数字框必须标为未保存脏状态");
+  assert.equal(isCellEditorDirty(SAMPLE_MATERIALS, "亚克力", "3", "raster", { ...resolveCellEditorValues(SAMPLE_MATERIALS, "亚克力", "3", "raster"), passes: 0 }), true, "遍数填 0 不得被 || 1 吞成未改动");
+  assert.equal(isCellEditorDirty(SAMPLE_MATERIALS, "亚克力", "3", "raster", { ...resolveCellEditorValues(SAMPLE_MATERIALS, "亚克力", "3", "raster"), pixelSize: NaN }), true, "光栅线距删空必须标为未保存脏状态");
   assert.equal(isCellEditorDirty(SAMPLE_MATERIALS, "胡桃木", "5", "cut", { ...current, notes: "改一条备注" }), true);
   assert.equal(isCellEditorDirty(SAMPLE_MATERIALS, "胡桃木", "5", "cut", { ...current, aliases: "walnut ,  黑胡桃 " }), false, "仅空格差异不算脏");
 });

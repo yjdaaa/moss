@@ -31,7 +31,14 @@ export function VoiceDirtyProvider({ report, children }) {
   return <VoiceDirtyContext.Provider value={report}>{children}</VoiceDirtyContext.Provider>;
 }
 
-export function VoiceTabPanel({ tab, active, children }) {
+const FrozenTabSubtree = React.memo(
+  function FrozenTabSubtree({ children }) {
+    return children;
+  },
+  (prev, next) => !prev.active && !next.active && prev.freezeKey === next.freezeKey,
+);
+
+export function VoiceTabPanel({ tab, active, freezeKey = "", children }) {
   const mountedRef = useRef(Boolean(active));
   const panelRef = useRef(null);
   const parentVisible = useContext(VoiceSurfaceVisibleContext);
@@ -51,7 +58,9 @@ export function VoiceTabPanel({ tab, active, children }) {
           aria-labelledby={`voice-page-tab-${tab}`}
           hidden={!active}
         >
-          {mountedRef.current ? children : null}
+          <FrozenTabSubtree active={active} freezeKey={freezeKey}>
+            {mountedRef.current ? children : null}
+          </FrozenTabSubtree>
         </div>
       </VoiceSurfaceVisibleContext.Provider>
     </VoiceTabContext.Provider>
@@ -141,8 +150,11 @@ export function VoiceGroup({
   children,
   label,
   lazy = false,
+  unmountOnClose = false,
 }) {
   const [open, setOpen] = useState(() => (persistFold ? readFoldOpen(`voice-${id}`, defaultOpen) : Boolean(defaultOpen)));
+  const everOpenedRef = useRef(open);
+  if (open) everOpenedRef.current = true;
   const bodyRef = useRef(null);
   const parentVisible = useContext(VoiceSurfaceVisibleContext);
   const visible = Boolean(parentVisible && open);
@@ -180,8 +192,8 @@ export function VoiceGroup({
       </button>
       <div ref={bodyRef} className="voice-group-body" hidden={!open}>
         <VoiceSurfaceVisibleContext.Provider value={visible}>
-          {/* lazy：收起时不挂载内容（如固件卡会定时查询，收起后不再后台轮询） */}
-          {(!lazy || open) && children}
+          {/* lazy：首次展开前不挂载内容；展开过一次后收起只隐藏不卸载（借助 VoiceSurfaceVisibleContext 停轮询且保留未保存草稿） */}
+          {(!lazy || everOpenedRef.current) && !(unmountOnClose && !open) && children}
         </VoiceSurfaceVisibleContext.Provider>
       </div>
     </section>

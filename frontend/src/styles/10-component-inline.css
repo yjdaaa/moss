@@ -128,6 +128,7 @@
 /* ---- 发送覆盖层 SendOverlay（UI-02：原组件内联样式迁移，2026-10-13） ---- */
 .send-overlay-box { margin-top: 6px; font-family: var(--font-mono); }
 .send-overlay-row { display: flex; gap: 10px; margin-top: 14px; align-items: center; }
+.send-overlay-row .send-cancel { margin-top: 0; }
 :is(.send-overlay, body) .send-overlay-btn { border-color: var(--line); }
 
 /* ---- 偏好设置 SettingsModal（UI-02：原组件内联样式迁移，2026-10-13） ---- */

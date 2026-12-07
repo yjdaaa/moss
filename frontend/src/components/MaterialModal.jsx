@@ -370,7 +370,16 @@ function MaterialModalDialog({ initialData, onClose, onSaved, onDeleted }) {
           </button>
         </div>
 
-        <div className="mat-modal-body">
+        <div
+          className="mat-modal-body"
+          onKeyDown={(e) => {
+            if (e.defaultPrevented || e.isComposing || e.keyCode === 229) return;
+            if (e.key === "Enter" && !busy && e.target?.tagName === "INPUT") {
+              e.preventDefault();
+              void handleSave();
+            }
+          }}
+        >
           <div className="mat-field">
             <label htmlFor="mat-f-name">材料名称</label>
             <input
@@ -435,7 +444,9 @@ function MaterialModalDialog({ initialData, onClose, onSaved, onDeleted }) {
           </div>
 
           <p className="mat-modal-hint">
-            保存后将同步写入后端材料库（支持多厚度单次提交），用于推荐雕刻与切割加工参数。
+            {isEditing
+              ? "修改推荐功率与速度仅更新当前选中厚度及本次新增厚度；从上方删掉某个厚度数字会同时移除该厚度的已存参数。"
+              : "可一次填入多个厚度（逗号分隔），各厚度将按上方推荐功率与速度初始化。"}
           </p>
 
           {error && (

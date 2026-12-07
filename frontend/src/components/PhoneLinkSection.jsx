@@ -7,8 +7,12 @@ import { clearAuthToken, isRemoteMode, remoteOriginLabel } from "../authSession.
 import { clearRemoteOrigin, isAndroidDevice, normalizeRemoteOrigin, probeRemoteOrigin, saveRemoteOrigin } from "../remoteHost.js";
 import { phoneLinkHostCopy } from "../platform.js";
 
-const foldStyle = { marginBottom: "20px", paddingBottom: "18px", borderBottom: "1px solid var(--line)" };
-const hintStyle = { fontSize: "12px", color: "var(--ink-dim)", marginBottom: "10px", lineHeight: 1.5 };
+function formatRemainingTime(remainingMs) {
+  const totalSec = Math.max(0, Math.ceil(remainingMs / 1000));
+  const mins = Math.floor(totalSec / 60);
+  const secs = totalSec % 60;
+  return `${mins}:${String(secs).padStart(2, "0")}`;
+}
 
 /**
  * 偏好设置 → 手机连接（技术书 §9.8）。
@@ -28,8 +32,22 @@ function ComputerHostPanel({ onDraftChange = null }) {
   const [info, setInfo] = useState(null);
   const [busy, setBusy] = useState(false);
   const [code, setCode] = useState(null);
+  const [now, setNow] = useState(() => Date.now());
   const [staticPinInput, setStaticPinInput] = useState("");
   const [pinStatus, setPinStatus] = useState("");
+
+  useEffect(() => {
+    if (!code?.expiresAt) return undefined;
+    setNow(Date.now());
+    const timer = setInterval(() => {
+      const tick = Date.now();
+      setNow(tick);
+      if (tick >= code.expiresAt) {
+        clearInterval(timer);
+      }
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [code?.expiresAt]);
 
   useEffect(() => {
     onDraftChange?.(Boolean(staticPinInput.trim()));
@@ -157,10 +175,14 @@ function ComputerHostPanel({ onDraftChange = null }) {
       ? `${address || `端口 ${info.port}`}${Number(info.paired_devices_count) > 0 ? ` · 已配对 ${info.paired_devices_count} 台` : ""}`
       : "未开启";
 
+  const codeRemainingMs = code ? code.expiresAt - now : 0;
+  const codeActive = Boolean(code && codeRemainingMs > 0);
+  const codeExpired = Boolean(code && codeRemainingMs <= 0);
+
   return (
-    <div className="ob-fold" style={foldStyle}>
+    <div className="ob-fold settings-box-3">
       <FoldHeader variant="section" id="settings-phone-link" icon={Smartphone} title="手机连接" summary={hostSummary} defaultOpen={false} />
-      <div style={hintStyle}>
+      <div className="settings-box-4">
         开启后，同一 Wi-Fi 下的手机 App 可连接这台电脑操作雕刻机（连接、预览、发送、急停）。配对成功后长期记住，重启无需重配。
       </div>
       <label className="phone-link-label">
@@ -237,9 +259,9 @@ function ComputerHostPanel({ onDraftChange = null }) {
           <div className="phone-link-row" style={{ marginTop: "10px", flexWrap: "wrap", gap: "8px" }}>
             <button type="button" className="btn btn-ghost phone-link-btn" disabled={busy} onClick={() => void generateCode()}>
               <KeyRound size={13} />
-              <span>生成临时配对码 (5分钟)</span>
+              <span>{codeExpired ? "重新生成临时配对码 (5分钟)" : "生成临时配对码 (5分钟)"}</span>
             </button>
-            {code && (
+            {codeActive && (
               <span className="mono phone-link-text-3">
                 {code.value}
               </span>
@@ -256,9 +278,14 @@ function ComputerHostPanel({ onDraftChange = null }) {
               </button>
             )}
           </div>
-          {code && (
+          {codeActive && (
             <div className="phone-link-box-3">
-              5 分钟内在手机上输入，配对成功后自动记住。
+              剩余 {formatRemainingTime(codeRemainingMs)} 内在手机上输入，配对成功后自动记住。
+            </div>
+          )}
+          {codeExpired && (
+            <div className="phone-link-box-3" role="status" style={{ color: "var(--gold)" }}>
+              临时配对码已满 5 分钟过期，请点击上方重新生成。
             </div>
           )}
         </>
@@ -290,9 +317,9 @@ function ConnectToComputerPanel() {
   };
 
   return (
-    <div className="ob-fold" style={foldStyle}>
+    <div className="ob-fold settings-box-3">
       <FoldHeader variant="section" id="settings-phone-link" icon={Smartphone} title="连接电脑 MOSS" summary="本机独立模式" defaultOpen={false} />
-      <div style={hintStyle}>
+      <div className="settings-box-4">
         连接后手机使用电脑上的数据（材料库、任务记录），通过电脑操作雕刻机；手机上材料与设置只读。
         需要电脑开着 MOSS 并在“偏好设置 → 手机连接”中允许手机连接，手机与电脑在同一个 WiFi。
       </div>
@@ -304,6 +331,13 @@ function ConnectToComputerPanel() {
           value={input}
           placeholder="例如 192.168.1.20:9666"
           onChange={(event) => setInput(event.target.value)}
+          onKeyDown={(e) => {
+            if (e.isComposing || e.keyCode === 229) return;
+            if (e.key === "Enter" && !busy && input.trim()) {
+              e.preventDefault();
+              void connect();
+            }
+          }}
         />
         <button type="button" className="btn btn-hud-primary phone-link-btn" disabled={busy} onClick={() => void connect()}>
           <RefreshCw size={13} />
@@ -329,9 +363,9 @@ function RemoteConnectedPanel() {
   };
 
   return (
-    <div className="ob-fold" style={foldStyle}>
+    <div className="ob-fold settings-box-3">
       <FoldHeader variant="section" id="settings-phone-link" icon={Smartphone} title="连接电脑 MOSS" summary={`已连 ${remoteOriginLabel()}`} defaultOpen />
-      <div style={hintStyle}>
+      <div className="settings-box-4">
         已连接电脑：<span className="mono phone-link-text">{remoteOriginLabel()}</span>
         <br />
         材料、校准参数和系统设置只读，请在电脑上修改；以下其他设置项已隐藏。

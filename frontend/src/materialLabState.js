@@ -185,13 +185,19 @@ export function isCellEditorDirty(materialsMap, materialName, thicknessKey, mode
       .map((s) => s.trim())
       .filter(Boolean)
       .join(", ");
-  if (Math.round(Number(current.maxPower) || 0) !== Math.round(Number(baseline.maxPower) || 0)) return true;
-  if (Math.round(Number(current.feedRate) || 0) !== Math.round(Number(baseline.feedRate) || 0)) return true;
-  if (Math.round(Number(current.passes) || 1) !== Math.round(Number(baseline.passes) || 1)) return true;
+  const numDiff = (cur, base) => {
+    const c = Number(cur);
+    const b = Number(base);
+    if (!Number.isFinite(c)) return true;
+    return Math.round(c) !== Math.round(b);
+  };
+  if (numDiff(current.maxPower, baseline.maxPower)) return true;
+  if (numDiff(current.feedRate, baseline.feedRate)) return true;
+  if (numDiff(current.passes, baseline.passes)) return true;
   if (mode === "raster") {
     const curPix = Number(current.pixelSize);
     const basePix = Number(baseline.pixelSize);
-    if (Number.isFinite(curPix) && Number.isFinite(basePix) && Math.abs(curPix - basePix) > 1e-6) return true;
+    if (!Number.isFinite(curPix) || (Number.isFinite(basePix) && Math.abs(curPix - basePix) > 1e-6)) return true;
   }
   if (normAliases(current.aliases) !== normAliases(baseline.aliases)) return true;
   if (String(current.entryTitle ?? "").trim() !== String(baseline.title ?? "").trim()) return true;
@@ -358,9 +364,13 @@ export function buildMatrixPreviewPayload({
     if (modeInfo.mode !== "raster") {
       return { error: "线距测试只用于光栅雕刻（填充）" };
     }
+    const countNum = Number(intervalCount);
+    if (!Number.isInteger(countNum) || countNum < 2 || countNum > 20) {
+      return { error: "线距测试方块数须为 2 ~ 20 的整数" };
+    }
     const min = Number(intervalMin);
     const max = Number(intervalMax);
-    if (!(min > 0) || !(max >= min)) {
+    if (!Number.isFinite(min) || !Number.isFinite(max) || !(min > 0) || !(max >= min)) {
       return { error: "线距区间无效：起始值必须大于 0 且不大于结束值" };
     }
     return {
@@ -368,11 +378,16 @@ export function buildMatrixPreviewPayload({
         ...payload,
         test_type: "interval",
         rows: 1,
-        columns: Number(intervalCount),
+        columns: countNum,
         interval_min_mm: min,
         interval_max_mm: max,
       },
     };
+  }
+  const rowsNum = Number(rows);
+  const colsNum = Number(cols);
+  if (!Number.isInteger(rowsNum) || rowsNum < 1 || rowsNum > 25 || !Number.isInteger(colsNum) || colsNum < 1 || colsNum > 25) {
+    return { error: "矩阵行数与列数须为 1 ~ 25 的整数" };
   }
   const axes = validateMatrixAxes({ xAxis, yAxis, mode: modeInfo.mode });
   if (axes.error) return axes;
@@ -387,9 +402,23 @@ export function buildMatrixPreviewPayload({
   if (uses("speed") && (!Number.isFinite(sMin) || !Number.isFinite(sMax) || sMin <= 0 || sMin > sMax)) {
     return { error: "速度区间无效：下限必须大于 0 且不大于上限" };
   }
+  if (uses("interval")) {
+    const iMin = Number(intervalMin);
+    const iMax = Number(intervalMax);
+    if (!Number.isFinite(iMin) || !Number.isFinite(iMax) || !(iMin > 0) || !(iMax >= iMin)) {
+      return { error: "线距区间无效：下限必须大于 0 且不大于上限" };
+    }
+  }
+  if (uses("passes")) {
+    const passMin = Number(passesMin);
+    const passMax = Number(passesMax);
+    if (!Number.isInteger(passMin) || !Number.isInteger(passMax) || passMin < 1 || passMax > 10 || passMin > passMax) {
+      return { error: "遍数区间须为 1 ~ 10 的整数，且下限不大于上限" };
+    }
+  }
   Object.assign(payload, {
-    rows: Number(rows),
-    columns: Number(cols),
+    rows: rowsNum,
+    columns: colsNum,
     power_min: Math.round(pMin),
     power_max: Math.round(pMax),
     speed_min: sMin,

@@ -117,6 +117,7 @@ function AuthModalDialog({ onClose, onAuthenticated }) {
               ref={codeInputRef}
               id="auth-code-input"
               type="text"
+              inputMode="numeric"
               maxLength={6}
               placeholder="例如：123456"
               value={code}

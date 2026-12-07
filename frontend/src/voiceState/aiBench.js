@@ -92,7 +92,7 @@ export function regressionSummaryView(status) {
 
   let statusText = "暂无用例";
   let fixHint =
-    "平时和小智说话发现不对，在下方「对话记录与排障」点“这轮有问题”即自动收入回归集。";
+    "平时和小智说话发现不对，在上方「对话记录与排障」点“这轮有问题”即自动收入回归集。";
   if (totalCases > 0 && checkedCount > 0) {
     statusText = `共 ${totalCases} 条 · 最近通过 ${passedCount} / ${checkedCount}`;
     fixHint =

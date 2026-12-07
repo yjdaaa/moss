@@ -3,7 +3,9 @@ import { Excalidraw, newElementWith } from "@excalidraw/excalidraw";
 import "@excalidraw/excalidraw/index.css";
 import {
   Download,
+  Eye,
   FileJson,
+  ImageOff,
   Layers,
   Send,
   Trash2,
@@ -74,6 +76,7 @@ import {
   rasterScanSignature,
   timeEstimateNote,
 } from "../fillOptions.js";
+import { isDrawReferenceElement } from "../drawReference.js";
 import { WbCard, WorkbenchCanvas } from "../components/WorkbenchCanvas.jsx";
 import { DrawMaterialCard } from "../components/draw/DrawMaterialCard.jsx";
 import { DrawSendCard } from "../components/draw/DrawSendCard.jsx";
@@ -142,6 +145,7 @@ export function DrawPage({
   onNavigate,
   active = true,
   connectionStatus = null,
+  setConnectionStatus = null,
   onOpenConnection = null,
   activeJobs = [],
 }) {
@@ -337,6 +341,7 @@ export function DrawPage({
   const {
     handleImportSceneFile,
     handleImportSvgFile,
+    clearReferenceElements,
     exportScene,
     downloadPng,
     downloadScene,
@@ -1202,6 +1207,13 @@ export function DrawPage({
           }
         }
         if (res.ok && data.success) {
+          if (!connectionStatus?.connected) {
+            setConnectionStatus?.({
+              connected: true,
+              checkedAt: Date.now(),
+              summary: "加工连接已建立",
+            });
+          }
           const sendWarnings = Array.isArray(data.result?.send_result?.warnings)
             ? data.result.send_result.warnings.filter((w) => typeof w === "string" && w.trim())
             : [];
@@ -1375,6 +1387,13 @@ export function DrawPage({
       if (isApprovalRequiredResponse(res)) {
         setFramingNote("边框对位请求已提交，正在等待桌面端批准");
       } else if (res?.ok && res?.data?.success) {
+        if (!connectionStatus?.connected) {
+          setConnectionStatus?.({
+            connected: true,
+            checkedAt: Date.now(),
+            summary: "走边框连接正常",
+          });
+        }
         setFramingNote("边框对位移动已完成，可核对位置后点「确认发送」");
       } else {
         setFramingNote("边框对位未完成，请核对上方提示与设备连接");
@@ -1533,6 +1552,7 @@ export function DrawPage({
     setStatus("调参预览已生成，尚未发送");
   };
 
+  const hasReferenceBackdrop = canvasElements.some((el) => !el?.isDeleted && isDrawReferenceElement(el));
   const dockConn = connectionSummaryView(form, connectionStatus);
   const dockMaterialText = `${form.material || "未选材料"} · ${form.thickness_mm === "surface" ? "表面通用" : `${form.thickness_mm || "-"}mm`}`;
   const scrollToCard = (cardId) => {
@@ -1575,7 +1595,7 @@ export function DrawPage({
                   title="导入之前保存的 .excalidraw.json 场景继续编辑"
                 >
                   <Upload size={14} aria-hidden="true" />
-                  导入
+                  导入场景
                 </button>
                 <input
                   ref={importInputRef}
@@ -1593,7 +1613,7 @@ export function DrawPage({
                   title="导入 SVG / DXF 矢量图（Logo、轮廓、CAD 零件图），按矢量路径雕刻或切割"
                 >
                   <Upload size={14} aria-hidden="true" />
-                  SVG/DXF
+                  导入 SVG/DXF
                 </button>
                 <input
                   ref={importSvgInputRef}
@@ -1603,14 +1623,27 @@ export function DrawPage({
                   onChange={handleImportSvgFile}
                   aria-label="导入 SVG / DXF 文件"
                 />
-                <button type="button" className="btn btn-ghost" onClick={downloadScene} disabled={busy || !excalidrawAPI}>
+                <button type="button" className="btn btn-ghost" onClick={downloadScene} disabled={busy || !excalidrawAPI} title="将当前画布保存为 .excalidraw.json 场景文件">
                   <FileJson size={14} aria-hidden="true" />
-                  场景
+                  保存场景
                 </button>
-                <button type="button" className="btn btn-ghost" onClick={downloadPng} disabled={busy || !excalidrawAPI}>
+                <button type="button" className="btn btn-ghost" onClick={downloadPng} disabled={busy || !excalidrawAPI} title="将当前画布导出为 PNG 图片">
                   <Download size={14} aria-hidden="true" />
-                  PNG
+                  导出 PNG
                 </button>
+                {hasReferenceBackdrop ? (
+                  <button
+                    type="button"
+                    id="draw-clear-reference"
+                    className="btn btn-ghost"
+                    onClick={clearReferenceElements}
+                    disabled={busy || !excalidrawAPI}
+                    title="移除从摄像头垫入的摆位参考底图"
+                  >
+                    <ImageOff size={14} aria-hidden="true" />
+                    移除底图
+                  </button>
+                ) : null}
                 {canUndoClear ? (
                   <button
                     type="button"
@@ -1755,6 +1788,25 @@ export function DrawPage({
               <UploadCloud size={16} aria-hidden="true" />
               <span>{busy ? "正在解算..." : workflowId ? "重新生成预览" : "生成预览"}</span>
             </button>
+            {canActOnWorkflow && !previewStale && Boolean(jobSummary?.actual_width_mm) ? (
+              <button
+                type="button"
+                id="draw-dock-framing-btn"
+                className="btn btn-ghost draw-dock-btn"
+                onClick={() => {
+                  if (!hostReady && onOpenConnection) {
+                    onOpenConnection();
+                  } else {
+                    void runFraming();
+                  }
+                }}
+                disabled={busy || (!hostReady && !onOpenConnection)}
+                title={hostReady ? "激光头沿作品外框绕一圈核对位置（不出光）" : `${drawTargetMissingText(form)}（点击配置连接）`}
+              >
+                <Eye size={15} aria-hidden="true" />
+                <span>先走边框</span>
+              </button>
+            ) : null}
             <button
               type="button"
               id="draw-dock-send-btn"
@@ -1920,6 +1972,7 @@ export function DrawPage({
           jobStatusUnknown={jobStatusUnknown}
           activeJobs={activeJobs}
           framingNote={canActOnWorkflow && !previewStale ? framingNote : ""}
+          connectionStatus={connectionStatus}
         />
         </WorkbenchCanvas>
       </section>

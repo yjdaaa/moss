@@ -7,8 +7,8 @@ import {
   voiceErrorText,
 } from "../../voiceState.js";
 
-/** 内置服务状态：每 4 秒刷新；`busy` 在本服务的各部分之间共享，避免并发操作。 */
-export function useBuiltinStatus() {
+/** 内置服务状态：每 4 秒刷新（官方小智链路下暂停后台周期轮询，切回内置时立即刷新）；`busy` 在本服务的各部分之间共享，避免并发操作。 */
+export function useBuiltinStatus({ pollEnabled = true } = {}) {
   const [status, rawSetStatus] = useState(null);
   const [busy, setBusy] = useState("");
   const mounted = useRef(true);
@@ -97,7 +97,16 @@ export function useBuiltinStatus() {
     };
   }, [refresh, setStatus]);
 
+  const prevPollEnabledRef = useRef(pollEnabled);
   useEffect(() => {
+    if (!pollEnabled) {
+      prevPollEnabledRef.current = false;
+      return undefined;
+    }
+    if (!prevPollEnabledRef.current && !document.hidden) {
+      void refresh();
+    }
+    prevPollEnabledRef.current = true;
     const intervalMs = activeTurn ? 140 : VOICE_POLL_MS;
     const timer = setInterval(() => {
       if (!document.hidden) void refresh();
@@ -110,7 +119,7 @@ export function useBuiltinStatus() {
       clearInterval(timer);
       document.removeEventListener("visibilitychange", onVisibility);
     };
-  }, [activeTurn, refresh]);
+  }, [activeTurn, pollEnabled, refresh]);
   const act = useCallback(async (label, action) => {
     setBusy(label);
     try {

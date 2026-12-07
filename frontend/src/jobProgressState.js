@@ -113,7 +113,7 @@ export function jobView(job, { canAcknowledgeStop = true, layers = null } = {}) 
     cancelHint: framing
       ? ""
       : !workflowId
-      ? "这条任务缺少 workflow_id，无法温和取消，只能用急停"
+      ? "当前标定或单步任务不支持记断点取消，需停止请用急停"
       : job?.state === "unknown"
         ? "连接状态未知，无法温和取消，请用急停并在机器旁确认"
         : "",

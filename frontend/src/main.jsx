@@ -729,6 +729,7 @@ function App() {
                 onNavigate={navigateTo}
                 active={drawActive}
                 connectionStatus={connectionStatus}
+                setConnectionStatus={setConnectionStatus}
                 onOpenConnection={openConnectionModal}
                 activeJobs={activeJobs}
               />
@@ -752,6 +753,7 @@ function App() {
               <MaterialLabPage
                 onNavigate={navigateTo}
                 connectionStatus={connectionStatus}
+                setConnectionStatus={setConnectionStatus}
                 onOpenConnection={openConnectionModal}
               />
             )}

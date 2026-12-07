@@ -237,6 +237,10 @@ test("resolveMachineWorkspace 与 resolveTwinHeadPose 正确处理翼宿 V1.0 �
   assert.equal(fromJobLive.feedRate, 1200);
   assert.equal(fromJobLive.completedSegmentCount, 3);
   assert.equal(fromJobLive.isLiveHardware, true);
+  assert.equal(fromJobLive.sourceLabel, "加工同步 + 实机实时坐标");
+  assert.doesNotMatch(fromJobLive.sourceLabel, /JobWorker|\$RI/);
+  const fromJobOnly = resolveTwinHeadPose({ driveMode: "job", jobPose, telemetry: null, jobRunning: true });
+  assert.equal(fromJobOnly.sourceLabel, "加工下发实时同步");
 });
 
 test("数字孪生：实机行程上限支持 200/300/400mm 至 2000mm，默认值保持 100×100×20mm", () => {

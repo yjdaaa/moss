@@ -1,13 +1,21 @@
-import React from "react";
+import React, { useEffect, useRef } from "react";
+import { createPortal } from "react-dom";
 import { Check, Cpu, Flame, UploadCloud } from "lucide-react";
 import { getSendOverlayStage } from "../state/statusNormalize.js";
+import { isTopmostModalBackdrop } from "./AppDialog.jsx";
+import { useModalFocusTrap } from "./useModalFocusTrap.js";
 
 /**
  * 发送覆盖层（STAGE_MAP 四步映射见 statusNormalize.js，前端行为契约 §2）。
  * 可选 `onEmergencyStop`：发送全程显示“急停 0x18”（审批执行时使用，技术书 §9.5.2）；
  * 可选 `cancelLabel` / `badge`：取消按钮文字与标题旁标签。不传时与原来完全一致。
  */
-export function SendOverlay({
+export function SendOverlay(props) {
+  if (!props.visible) return null;
+  return <SendOverlayDialog {...props} />;
+}
+
+function SendOverlayDialog({
   visible,
   status,
   onCancel,
@@ -19,10 +27,29 @@ export function SendOverlay({
   safetyNotice = "",
   keepEmergencyStop = false,
 }) {
-  if (!visible) return null;
-
   const stage = getSendOverlayStage(status);
+  const overlayRef = useRef(null);
   const C = 402.12; // 2 * PI * 64
+
+  useModalFocusTrap({
+    backdropRef: overlayRef,
+    dialogRef: overlayRef,
+    initialFocusRef: overlayRef,
+  });
+
+  useEffect(() => {
+    if (!stage.terminal || !onClose) return undefined;
+    const onKey = (e) => {
+      if (e.defaultPrevented || e.isComposing || e.keyCode === 229) return;
+      if (e.key === "Escape") {
+        if (!isTopmostModalBackdrop(overlayRef.current)) return;
+        e.preventDefault();
+        onClose();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [stage.terminal, onClose]);
 
   // Arc stroke offset calculation
   let strokeDashoffset = "0";
@@ -37,8 +64,16 @@ export function SendOverlay({
     { label: "执行", icon: Flame },
   ];
 
-  return (
-    <div className={`send-overlay ${visible ? "show" : ""}`} id="send-overlay">
+  const content = (
+    <div
+      ref={overlayRef}
+      tabIndex={-1}
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="send-title"
+      className={`send-overlay ${visible ? "show" : ""}`}
+      id="send-overlay"
+    >
       <div className="send-ring">
         <svg viewBox="0 0 150 150">
           <circle className="track" cx="75" cy="75" r="64" fill="none" strokeWidth="3" />
@@ -114,13 +149,11 @@ export function SendOverlay({
 
       <div className="send-overlay-row">
         {!stage.terminal ? (
-          <>
-            <button className="send-cancel" id="send-cancel" onClick={onCancel}>
-              {cancelLabel}
-            </button>
-          </>
+          <button type="button" className="send-cancel" id="send-cancel" onClick={onCancel}>
+            {cancelLabel}
+          </button>
         ) : (
-          <button className="send-cancel send-overlay-btn" onClick={onClose}>
+          <button type="button" className="send-cancel send-overlay-btn" onClick={onClose}>
             关闭窗口
           </button>
         )}
@@ -134,4 +167,7 @@ export function SendOverlay({
       )}
     </div>
   );
+  return typeof document !== "undefined" && document.body
+    ? createPortal(content, document.body)
+    : content;
 }

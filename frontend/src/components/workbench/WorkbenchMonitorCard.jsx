@@ -35,6 +35,130 @@ const WORKBENCH_REGISTRATION_JOG = {
   onOpen: openHeadJogPanel,
 };
 
+/** 加工中实时功率与速度微调条（工作台与创作画板共用）：失败时就地显示报错，不依赖底部控制台展开。 */
+export function LiveOverrideBar({
+  idPrefix = "wb",
+  target,
+  onLog = null,
+}) {
+  const [overrideBusy, setOverrideBusy] = useState("");
+  const [overrideError, setOverrideError] = useState("");
+
+  if (!target) return null;
+
+  const handleLiveOverride = async (action) => {
+    if (overrideBusy) return;
+    const payload = liveOverrideRequest(target, action);
+    if (!payload) return;
+    const label = LIVE_OVERRIDE_ACTIONS[action] || action;
+    setOverrideBusy(action);
+    setOverrideError("");
+    try {
+      const res = await postJson("/api/safe-action", payload);
+      if (isApprovalRequiredResponse(res)) {
+        const msg = approvalPendingMessage(res, label);
+        onLog?.("SAFE", msg, "warn");
+        await showAlert(msg, { title: "等待桌面审批", tone: "info" });
+        return;
+      }
+      if (res?.ok && res?.data?.success) {
+        onLog?.("SAFE", res.data.result || `${label}已实时发送`, "ok");
+      } else {
+        const reason = res?.data?.result || `${label}发送失败`;
+        setOverrideError(reason);
+        onLog?.("SAFE", reason, "error");
+      }
+    } catch (error) {
+      const reason = `${label}请求异常：${error instanceof Error ? error.message : String(error)}`;
+      setOverrideError(reason);
+      onLog?.("SAFE", reason, "error");
+    } finally {
+      setOverrideBusy("");
+    }
+  };
+
+  const id = (suffix) => `${idPrefix}-${suffix}`;
+
+  return (
+    <>
+      <div className="wb-live-override-bar" id={id("live-override-bar")} role="group" aria-label="加工中实时功率与速度微调">
+        <div className="wb-live-override-group">
+          <span className="wb-live-override-label">实时功率</span>
+          <button
+            type="button"
+            id={id("override-power-minus")}
+            className="btn btn-ghost wb-sec-btn wb-override-btn"
+            disabled={Boolean(overrideBusy)}
+            onClick={() => void handleLiveOverride("power_override_minus_10")}
+            title="边刻边把当前激光功率降低 10%（GRBL 实时指令 0x9B，不停机）"
+          >
+            −10%
+          </button>
+          <button
+            type="button"
+            id={id("override-power-reset")}
+            className="btn btn-ghost wb-sec-btn wb-override-btn"
+            disabled={Boolean(overrideBusy)}
+            onClick={() => void handleLiveOverride("power_override_reset")}
+            title="把激光功率倍率恢复到 100%（GRBL 实时指令 0x99，不停机）"
+          >
+            100%
+          </button>
+          <button
+            type="button"
+            id={id("override-power-plus")}
+            className="btn btn-ghost wb-sec-btn wb-override-btn"
+            disabled={Boolean(overrideBusy)}
+            onClick={() => void handleLiveOverride("power_override_plus_10")}
+            title="边刻边把当前激光功率提高 10%（GRBL 实时指令 0x9A，不停机；严格模式需桌面审批）"
+          >
+            +10%
+          </button>
+        </div>
+        <div className="wb-live-override-group">
+          <span className="wb-live-override-label">实时速度</span>
+          <button
+            type="button"
+            id={id("override-feed-minus")}
+            className="btn btn-ghost wb-sec-btn wb-override-btn"
+            disabled={Boolean(overrideBusy)}
+            onClick={() => void handleLiveOverride("feed_override_minus_10")}
+            title="边刻边把进给速度放慢 10%（GRBL 实时指令 0x92，不停机）"
+          >
+            −10%
+          </button>
+          <button
+            type="button"
+            id={id("override-feed-reset")}
+            className="btn btn-ghost wb-sec-btn wb-override-btn"
+            disabled={Boolean(overrideBusy)}
+            onClick={() => void handleLiveOverride("feed_override_reset")}
+            title="把进给速度倍率恢复到 100%（GRBL 实时指令 0x90，不停机）"
+          >
+            100%
+          </button>
+          <button
+            type="button"
+            id={id("override-feed-plus")}
+            className="btn btn-ghost wb-sec-btn wb-override-btn"
+            disabled={Boolean(overrideBusy)}
+            onClick={() => void handleLiveOverride("feed_override_plus_10")}
+            title="边刻边把进给速度加快 10%（GRBL 实时指令 0x91，不停机；严格模式需桌面审批）"
+          >
+            +10%
+          </button>
+        </div>
+      </div>
+      {overrideError ? (
+        <div className="wb-poll-safety-alert" id={id("live-override-error")} role="alert">
+          <AlertTriangle size={14} aria-hidden="true" />
+          <span>{overrideError}</span>
+        </div>
+      ) : null}
+    </>
+  );
+}
+
 export function WorkbenchMonitorCard({
   onNavigate,
   previewUrl,
@@ -75,7 +199,6 @@ export function WorkbenchMonitorCard({
     (sendProgress && sendProgress.total > 0)
     || ["running", "sending", "preparing", "awaiting_completion", "completed", "cancelled", "failed"].includes(overlayStatus),
   );
-  const [overrideBusy, setOverrideBusy] = useState("");
   // N1（2026-11-27，技术书 r73）：实时调参必须走正在运行任务的原通道，与急停同口径，绝不随连接表单改动发到别的设备
   const liveOverrideTarget = resolveLiveOverrideTarget({ sendProgress, activeJobs, currentWorkflow });
   const canLiveOverride =
@@ -95,33 +218,6 @@ export function WorkbenchMonitorCard({
     || parseControllerOverride(runningJobReport)
     || parseControllerOverride(controllerOverride);
   const overrideModified = isControllerOverrideModified(liveOverrideState);
-
-  const handleLiveOverride = async (action) => {
-    if (overrideBusy) return;
-    const payload = liveOverrideRequest(liveOverrideTarget, action);
-    if (!payload) return;
-    const label = LIVE_OVERRIDE_ACTIONS[action] || action;
-    setOverrideBusy(action);
-    try {
-      const res = await postJson("/api/safe-action", payload);
-      if (isApprovalRequiredResponse(res)) {
-        const msg = approvalPendingMessage(res, label);
-        addLog?.("SAFE", msg, "warn");
-        await showAlert(msg, { title: "等待桌面审批", tone: "info" });
-        return;
-      }
-      if (res?.ok && res?.data?.success) {
-        addLog?.("SAFE", res.data.result || `${label}已实时发送`, "ok");
-      } else {
-        const reason = res?.data?.result || `${label}发送失败`;
-        addLog?.("SAFE", reason, "error");
-      }
-    } catch (error) {
-      addLog?.("SAFE", `${label}请求异常：${error instanceof Error ? error.message : String(error)}`, "error");
-    } finally {
-      setOverrideBusy("");
-    }
-  };
   return (
     <WbCard id="monitor" className="hud-card ob-card ob-monitor" label="加工监视舱">
       <FoldHeader id="wb-monitor" title="加工监视舱" />
@@ -393,74 +489,7 @@ export function WorkbenchMonitorCard({
           {(canLiveOverride || showStreamingProgress || liveOverrideState || sendWarnings.length > 0) && (
           <div className="streaming-progress-group">
             {canLiveOverride && (
-              <div className="wb-live-override-bar" id="wb-live-override-bar" role="group" aria-label="加工中实时功率与速度微调">
-                <div className="wb-live-override-group">
-                  <span className="wb-live-override-label">实时功率</span>
-                  <button
-                    type="button"
-                    id="wb-override-power-minus"
-                    className="btn btn-ghost wb-sec-btn wb-override-btn"
-                    disabled={Boolean(overrideBusy)}
-                    onClick={() => void handleLiveOverride("power_override_minus_10")}
-                    title="边刻边把当前激光功率降低 10%（GRBL 实时指令 0x9B，不停机）"
-                  >
-                    −10%
-                  </button>
-                  <button
-                    type="button"
-                    id="wb-override-power-reset"
-                    className="btn btn-ghost wb-sec-btn wb-override-btn"
-                    disabled={Boolean(overrideBusy)}
-                    onClick={() => void handleLiveOverride("power_override_reset")}
-                    title="把激光功率倍率恢复到 100%（GRBL 实时指令 0x99，不停机）"
-                  >
-                    100%
-                  </button>
-                  <button
-                    type="button"
-                    id="wb-override-power-plus"
-                    className="btn btn-ghost wb-sec-btn wb-override-btn"
-                    disabled={Boolean(overrideBusy)}
-                    onClick={() => void handleLiveOverride("power_override_plus_10")}
-                    title="边刻边把当前激光功率提高 10%（GRBL 实时指令 0x9A，不停机；严格模式需桌面审批）"
-                  >
-                    +10%
-                  </button>
-                </div>
-                <div className="wb-live-override-group">
-                  <span className="wb-live-override-label">实时速度</span>
-                  <button
-                    type="button"
-                    id="wb-override-feed-minus"
-                    className="btn btn-ghost wb-sec-btn wb-override-btn"
-                    disabled={Boolean(overrideBusy)}
-                    onClick={() => void handleLiveOverride("feed_override_minus_10")}
-                    title="边刻边把进给速度放慢 10%（GRBL 实时指令 0x92，不停机）"
-                  >
-                    −10%
-                  </button>
-                  <button
-                    type="button"
-                    id="wb-override-feed-reset"
-                    className="btn btn-ghost wb-sec-btn wb-override-btn"
-                    disabled={Boolean(overrideBusy)}
-                    onClick={() => void handleLiveOverride("feed_override_reset")}
-                    title="把进给速度倍率恢复到 100%（GRBL 实时指令 0x90，不停机）"
-                  >
-                    100%
-                  </button>
-                  <button
-                    type="button"
-                    id="wb-override-feed-plus"
-                    className="btn btn-ghost wb-sec-btn wb-override-btn"
-                    disabled={Boolean(overrideBusy)}
-                    onClick={() => void handleLiveOverride("feed_override_plus_10")}
-                    title="边刻边把进给速度加快 10%（GRBL 实时指令 0x91，不停机；严格模式需桌面审批）"
-                  >
-                    +10%
-                  </button>
-                </div>
-              </div>
+              <LiveOverrideBar idPrefix="wb" target={liveOverrideTarget} onLog={addLog} />
             )}
             {showStreamingProgress && (
               <>

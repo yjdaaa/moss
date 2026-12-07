@@ -6,6 +6,7 @@ import {
   swapMatrixAxis,
   thicknessChipLabel,
 } from "../../materialLabState.js";
+import { DraftNumberInput } from "../DraftNumberInput.jsx";
 import { PowerPercentInput } from "./PowerPercentInput.jsx";
 
 /** 材料实验室 ③ 校准矩阵 · 标定条件：标题与模式、状态行、功率 / 速度区间、行列、测试类型与轴参数。原样搬自 pages/MaterialLabPage.jsx（2026-11-16 按职责拆分） */
@@ -99,42 +100,42 @@ export function LabMatrixSettings({
             <div>
               <label className="lab-label-3">速度区间 (mm/min)</label>
               <div className="lab-row-10">
-                <input
-                  type="number"
+                <DraftNumberInput
                   min={1}
                   value={matrixSpeedMin}
-                  onChange={(e) => setMatrixSpeedMin(Number(e.target.value))}
+                  onChangeValue={setMatrixSpeedMin}
                   className="text-input lab-field-4"
+                  aria-label="最小加工速度"
                 />
-                <input
-                  type="number"
+                <DraftNumberInput
                   min={1}
                   value={matrixSpeedMax}
-                  onChange={(e) => setMatrixSpeedMax(Number(e.target.value))}
+                  onChangeValue={setMatrixSpeedMax}
                   className="text-input lab-field-4"
+                  aria-label="最大加工速度"
                 />
               </div>
             </div>
           )}
 
           <div>
-            <label className="lab-label-3">矩阵行列 ({matrixRows}x{matrixCols})</label>
+            <label className="lab-label-3">矩阵行列 ({Number.isFinite(matrixRows) ? matrixRows : "—"}x{Number.isFinite(matrixCols) ? matrixCols : "—"})</label>
             <div className="lab-row-10">
-              <input
-                type="number"
+              <DraftNumberInput
                 min={1}
                 max={25}
                 value={matrixRows}
-                onChange={(e) => setMatrixRows(Number(e.target.value))}
+                onChangeValue={setMatrixRows}
                 className="text-input lab-field-4"
+                aria-label="矩阵行数"
               />
-              <input
-                type="number"
+              <DraftNumberInput
                 min={1}
                 max={25}
                 value={matrixCols}
-                onChange={(e) => setMatrixCols(Number(e.target.value))}
+                onChangeValue={setMatrixCols}
                 className="text-input lab-field-4"
+                aria-label="矩阵列数"
               />
             </div>
           </div>
@@ -163,21 +164,19 @@ export function LabMatrixSettings({
             <div className="lab-axis-field">
               <label className="lab-label-3">线距起止 (mm)</label>
               <div className="lab-row-10">
-                <input
-                  type="number"
+                <DraftNumberInput
                   step="0.01"
                   min="0.01"
                   value={matrixIntervalMin}
-                  onChange={(e) => setMatrixIntervalMin(Number(e.target.value))}
+                  onChangeValue={setMatrixIntervalMin}
                   className="text-input lab-field-4"
                   aria-label="起始线距"
                 />
-                <input
-                  type="number"
+                <DraftNumberInput
                   step="0.01"
                   min="0.01"
                   value={matrixIntervalMax}
-                  onChange={(e) => setMatrixIntervalMax(Number(e.target.value))}
+                  onChangeValue={setMatrixIntervalMax}
                   className="text-input lab-field-4"
                   aria-label="结束线距"
                 />
@@ -185,13 +184,12 @@ export function LabMatrixSettings({
             </div>
             <div className="lab-axis-field">
               <label className="lab-label-3" htmlFor="lab-interval-count">方块数</label>
-              <input
+              <DraftNumberInput
                 id="lab-interval-count"
-                type="number"
                 min={2}
                 max={20}
                 value={matrixIntervalCount}
-                onChange={(e) => setMatrixIntervalCount(Number(e.target.value))}
+                onChangeValue={setMatrixIntervalCount}
                 className="text-input lab-field-4"
                 aria-label="线距测试方块数"
               />
@@ -239,21 +237,19 @@ export function LabMatrixSettings({
               <div className="lab-axis-field">
                 <label className="lab-label-3">线距区间 (mm)</label>
                 <div className="lab-row-10">
-                  <input
-                    type="number"
+                  <DraftNumberInput
                     step="0.01"
                     min="0.01"
                     value={matrixIntervalMin}
-                    onChange={(e) => setMatrixIntervalMin(Number(e.target.value))}
+                    onChangeValue={setMatrixIntervalMin}
                     className="text-input lab-field-4"
                     aria-label="线距下限"
                   />
-                  <input
-                    type="number"
+                  <DraftNumberInput
                     step="0.01"
                     min="0.01"
                     value={matrixIntervalMax}
-                    onChange={(e) => setMatrixIntervalMax(Number(e.target.value))}
+                    onChangeValue={setMatrixIntervalMax}
                     className="text-input lab-field-4"
                     aria-label="线距上限"
                   />
@@ -264,21 +260,19 @@ export function LabMatrixSettings({
               <div className="lab-axis-field">
                 <label className="lab-label-3">遍数区间</label>
                 <div className="lab-row-10">
-                  <input
-                    type="number"
+                  <DraftNumberInput
                     min={1}
                     max={10}
                     value={matrixPassesMin}
-                    onChange={(e) => setMatrixPassesMin(Number(e.target.value))}
+                    onChangeValue={setMatrixPassesMin}
                     className="text-input lab-field-4"
                     aria-label="遍数下限"
                   />
-                  <input
-                    type="number"
+                  <DraftNumberInput
                     min={1}
                     max={10}
                     value={matrixPassesMax}
-                    onChange={(e) => setMatrixPassesMax(Number(e.target.value))}
+                    onChangeValue={setMatrixPassesMax}
                     className="text-input lab-field-4"
                     aria-label="遍数上限"
                   />

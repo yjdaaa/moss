@@ -641,7 +641,20 @@ export function AiPreviewCenter({
               <button type="button" className="btn btn-ghost" id="ai-preview-later" onClick={() => setHidden(true)} disabled={busy}>
                 稍后再看
               </button>
-              <button type="button" className="btn btn-ghost" id="ai-preview-frame" onClick={handleFraming} disabled={busy || !canFrame}>
+              <button
+                type="button"
+                className="btn btn-ghost"
+                id="ai-preview-frame"
+                onClick={handleFraming}
+                disabled={busy || !canFrame}
+                title={
+                  !connection.ready
+                    ? "请先配置目标设备连接"
+                    : !canFrame
+                      ? "当前预览没有可走的边框范围"
+                      : undefined
+                }
+              >
                 先走边框
               </button>
               <button type="button" className="btn btn-danger" id="ai-preview-discard" onClick={handleDiscard} disabled={busy}>
@@ -653,6 +666,13 @@ export function AiPreviewCenter({
                 id="ai-preview-start"
                 onClick={handleStart}
                 disabled={!canStartAiPreview({ checked, busy, targetReady: connection.ready })}
+                title={
+                  !connection.ready
+                    ? "请先配置目标设备连接"
+                    : !checked
+                      ? "请先勾选上方现场安全确认"
+                      : undefined
+                }
               >
                 {busy ? "正在处理…" : "同意开刻"}
               </button>

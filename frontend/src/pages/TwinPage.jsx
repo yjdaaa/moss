@@ -19,6 +19,7 @@ import {
   Settings2,
 } from "lucide-react";
 import { DEFAULT_READ_TIMEOUT_MS, fetchPreviewText, postJson } from "../api/client.js";
+import { DraftNumberInput } from "../components/DraftNumberInput.jsx";
 import { FoldHeader } from "../components/FoldHeader.jsx";
 import { readFoldOpen, writeFoldOpen } from "../foldState.js";
 import { TwinStage3D } from "../components/TwinStage3D.jsx";
@@ -1048,24 +1049,57 @@ export function TwinPage({ onNavigate, connectionStatus, setConnectionStatus, on
                       <span>{simLoop ? "循环：开启" : "循环：关闭"}</span>
                     </button>
 
-                    <div className="twin-speed-group" aria-label="1:1 真实雕刻时长对应">
-                      <span
-                        className="ob-pill ob-pill--info"
-                        style={{ fontFamily: "var(--ob-mono)", fontSize: "11.5px" }}
-                        title="按 G-code 每段进给速度与长度 1:1 实时推演"
-                      >
-                        <span>
-                          1:1 实时推演 · 剩余{" "}
-                          {(
-                            activePose.remainingSeconds ??
-                            Math.max(0, toolpath.estimatedSeconds - (activePose.elapsedSeconds || 0))
-                          ).toFixed(1)}
-                          s
+                    <div className="twin-speed-group" aria-label="当前驱动模式状态">
+                      {driveMode === "telemetry" ? (
+                        <>
+                          <span
+                            className={`ob-pill ob-pill--${telemetry.tone || "off"}`}
+                            style={{ fontSize: "11.5px" }}
+                            title="实机遥测映射：显示控制器当前回报的物理位置"
+                          >
+                            <span>{telemetry.stateLabel}{lastTelemetryAt ? ` · ${lastTelemetryAt}` : ""}</span>
+                          </span>
+                          <button
+                            type="button"
+                            className={`btn ${pollingTelemetry ? "btn-hud-primary" : "btn-ghost"} twin-speed-btn`}
+                            onClick={() => setPollingTelemetry((v) => !v)}
+                            title="切换每 2 秒自动向控制器查询一次实时坐标"
+                          >
+                            <Radio size={12} />
+                            <span>{pollingTelemetry ? "停止自动刷新" : "每 2 秒自动刷新"}</span>
+                          </button>
+                        </>
+                      ) : driveMode === "job" ? (
+                        <span
+                          className={`ob-pill ${isJobRunning ? "ob-pill--ok" : "ob-pill--info"}`}
+                          style={{ fontFamily: "var(--ob-mono)", fontSize: "11.5px" }}
+                          title="跟踪工作台或创作画板正在下发的任务进度"
+                        >
+                          <span>
+                            {isJobRunning
+                              ? `下发同步中 · ${jobSendResult?.lines_sent || 0}/${jobSendResult?.total_lines || toolpath.totalLines} 行`
+                              : "当前无正在下发的任务"}
+                          </span>
                         </span>
-                      </span>
+                      ) : (
+                        <span
+                          className="ob-pill ob-pill--info"
+                          style={{ fontFamily: "var(--ob-mono)", fontSize: "11.5px" }}
+                          title="按 G-code 每段进给速度与长度 1:1 实时推演"
+                        >
+                          <span>
+                            1:1 实时推演 · 剩余{" "}
+                            {(
+                              activePose.remainingSeconds ??
+                              Math.max(0, toolpath.estimatedSeconds - (activePose.elapsedSeconds || 0))
+                            ).toFixed(1)}
+                            s
+                          </span>
+                        </span>
+                      )}
                       <button
                         type="button"
-                        className="btn btn-ghost twin-hud-collapse-btn twin-timeline-collapse-btn"
+                        className="btn btn-ghost twin-timeline-collapse-btn"
                         onClick={toggleTimelineOpen}
                         aria-expanded={timelineOpen}
                         title="收起底部刀路推演控制、进度条与实时 G-code 指令栏"
@@ -1143,7 +1177,7 @@ export function TwinPage({ onNavigate, connectionStatus, setConnectionStatus, on
                   </span>
                   <button
                     type="button"
-                    className="btn btn-ghost twin-hud-collapse-btn is-collapsed twin-timeline-collapse-btn"
+                    className="btn btn-ghost is-collapsed twin-timeline-collapse-btn"
                     onClick={toggleTimelineOpen}
                     aria-expanded={timelineOpen}
                     title="展开底部刀路推演控制、进度条与实时 G-code 指令栏"
@@ -1421,13 +1455,14 @@ export function TwinPage({ onNavigate, connectionStatus, setConnectionStatus, on
                   </label>
                   <label className="twin-metric-box">
                     <span>起点坐标 X0 (mm)</span>
-                    <input
-                      type="number"
+                    <DraftNumberInput
                       min={0}
                       max={workspace.material.maxOffsetX}
                       step={0.5}
                       value={workspace.offsetX}
-                      onChange={(e) => updateMaterialConfig({ offsetX: e.target.value })}
+                      onChangeValue={(num) => {
+                        if (Number.isFinite(num)) updateMaterialConfig({ offsetX: num });
+                      }}
                       className="text-input"
                       aria-label="材料与激光起点坐标 X0 (mm)"
                     />
@@ -1444,13 +1479,14 @@ export function TwinPage({ onNavigate, connectionStatus, setConnectionStatus, on
                   </label>
                   <label className="twin-metric-box">
                     <span>起点坐标 Y0 (mm)</span>
-                    <input
-                      type="number"
+                    <DraftNumberInput
                       min={0}
                       max={workspace.material.maxOffsetY}
                       step={0.5}
                       value={workspace.offsetY}
-                      onChange={(e) => updateMaterialConfig({ offsetY: e.target.value })}
+                      onChangeValue={(num) => {
+                        if (Number.isFinite(num)) updateMaterialConfig({ offsetY: num });
+                      }}
                       className="text-input"
                       aria-label="材料与激光起点坐标 Y0 (mm)"
                     />

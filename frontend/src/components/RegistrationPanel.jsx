@@ -325,24 +325,26 @@ export default function RegistrationPanel({
                   <option key={value} value={value}>{value} mm</option>
                 ))}
               </select>
-              {[
-                ["←", -1, 0, "x-"],
-                ["→", 1, 0, "x+"],
-                ["↑", 0, 1, "y+"],
-                ["↓", 0, -1, "y-"],
-              ].map(([label, dx, dy, key]) => (
-                <button
-                  key={key}
-                  type="button"
-                  id={`${idPrefix}-jog-${key}`}
-                  className="btn btn-ghost wb-sec-btn"
-                  disabled={blocked}
-                  onClick={() => jog(dx, dy)}
-                  title={`${key.toUpperCase()} 方向移动 ${step} mm`}
-                >
-                  {label}
-                </button>
-              ))}
+              <div className="wb-jog-pad registration-jog-pad" role="group" aria-label="十字点动方向">
+                {[
+                  ["↑", 0, 1, "y+", "up"],
+                  ["←", -1, 0, "x-", "left"],
+                  ["→", 1, 0, "x+", "right"],
+                  ["↓", 0, -1, "y-", "down"],
+                ].map(([label, dx, dy, key, area]) => (
+                  <button
+                    key={key}
+                    type="button"
+                    id={`${idPrefix}-jog-${key}`}
+                    className={`btn btn-ghost wb-sec-btn wb-jog-pad--${area}`}
+                    disabled={blocked}
+                    onClick={() => jog(dx, dy)}
+                    title={`${key.toUpperCase()} 方向移动 ${step} mm`}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
               <button type="button" className="btn btn-ghost wb-sec-btn" onClick={() => setJogArmed(false)}>
                 关闭点动
               </button>

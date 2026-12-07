@@ -21,6 +21,7 @@ import { showChoice } from "../../appDialog.js";
 import { detectClientOs } from "../../platform.js";
 import { voiceApi } from "../../voiceApi.js";
 import { voiceErrorText } from "../../voiceState.js";
+import { useVoiceDirty, useVoiceSurfaceVisible } from "../VoiceLayout.jsx";
 import {
   MAX_TX_POWER_OPTIONS,
   USB_CHECKIN_POLL_MS,
@@ -69,6 +70,9 @@ const DEVICE_STATUS_LABELS = {
 
 /** 无弹窗内联小智 USB 一键配网写地址卡片（MOSS 曜石暗色双标签风格）。 */
 export function XiaozhiUsbProvisionCard({ serviceStatus, onSetStatus }) {
+  const surfaceVisible = useVoiceSurfaceVisible();
+  const surfaceVisibleRef = useRef(surfaceVisible);
+  surfaceVisibleRef.current = surfaceVisible;
   const [tab, setTab] = useState("wifi");
   const [ports, setPorts] = useState([]);
   const [laserBusy, setLaserBusy] = useState(false);
@@ -245,15 +249,25 @@ export function XiaozhiUsbProvisionCard({ serviceStatus, onSetStatus }) {
     void loadPorts();
   }, [loadPorts]);
 
-  // 还没检测到任何串口且尚未读取板子时，每 4 秒后台扫一次，插上数据线自动出现，不用手点刷新
+  const baselineDraft = inspectData ? createDraftFromInspect(inspectData, serviceStatus) : null;
+  const usbDirty = inspectData
+    ? JSON.stringify(draft) !== JSON.stringify(baselineDraft)
+    : Boolean(draft.newSsid.trim() || draft.newPassword);
+  useVoiceDirty(usbDirty);
+
   useEffect(() => {
-    if (ports.length > 0 || inspectData || busy) return;
+    if (!surfaceVisible) setShowPassword(false);
+  }, [surfaceVisible]);
+
+  // 还没检测到任何串口且尚未读取板子时，每 4 秒后台扫一次（仅在当前分组展开可见时运行）
+  useEffect(() => {
+    if (!surfaceVisible || ports.length > 0 || inspectData || busy) return;
     const timer = window.setInterval(() => {
-      if (document.visibilityState === "hidden") return;
+      if (document.visibilityState === "hidden" || !surfaceVisibleRef.current) return;
       void loadPorts({ silent: true });
     }, PORT_AUTOSCAN_MS);
     return () => window.clearInterval(timer);
-  }, [ports.length, inspectData, busy, loadPorts]);
+  }, [surfaceVisible, ports.length, inspectData, busy, loadPorts]);
 
   const loadPortsRef = useRef(loadPorts);
   loadPortsRef.current = loadPorts;
@@ -281,6 +295,7 @@ export function XiaozhiUsbProvisionCard({ serviceStatus, onSetStatus }) {
       otaTouchedRef.current = true;
       setInspectData(res);
       setDraft(createDraftFromInspect(res, serviceStatusRef.current));
+      setShowPassword(false);
       setNoticeText("已读取小智板子当前配置，按原生配网结构展开（原 Wi-Fi 密码不回显）。");
     } catch (error) {
       if (!mountedRef.current || requestSeqRef.current !== seq) return;
@@ -345,6 +360,7 @@ export function XiaozhiUsbProvisionCard({ serviceStatus, onSetStatus }) {
       if (!mountedRef.current || requestSeqRef.current !== seq) return;
       setInspectData(res);
       setDraft(createDraftFromInspect(res, serviceStatusRef.current));
+      setShowPassword(false);
       if (payload.patch?.new_wifi?.ssid) {
         lastWrittenWifiSession = {
           ssid: payload.patch.new_wifi.ssid,
@@ -549,6 +565,7 @@ export function XiaozhiUsbProvisionCard({ serviceStatus, onSetStatus }) {
         void queryHostWifiRef.current?.(action, { auto: true });
         return;
       }
+      if (!surfaceVisibleRef.current) return;
       if (!busyRef.current && !inFlightRef.current && !inspectDataRef.current && !wifiBusyRef.current) {
         void loadPortsRef.current?.({ silent: true });
       }
@@ -657,7 +674,7 @@ export function XiaozhiUsbProvisionCard({ serviceStatus, onSetStatus }) {
         >
           <div className="xz-confirm-title">
             <AlertTriangle size={15} aria-hidden="true" />
-            <span>写入后小智将自动重启生效。确认写入板子 Flash 吗？</span>
+            <span>写入后小智将自动重启生效。确认写入小智板子吗？</span>
           </div>
           <ul className="xz-confirm-lines">
             {pendingWrite.confirmLines.map((line, idx) => (
@@ -957,8 +974,7 @@ export function XiaozhiUsbProvisionCard({ serviceStatus, onSetStatus }) {
               >
                 <AlertTriangle size={14} />{" "}
                 <span>
-                  该板卡分区表与 NVS 中未检出小智固件特征（无小智资源分区或 board / websocket
-                  命名空间），已禁止写入以防误刷非小智开发板。
+                  该板卡中未检出小智固件特征，已禁止写入以防误刷非小智开发板。
                 </span>
               </div>
             )}
@@ -1022,7 +1038,7 @@ export function XiaozhiUsbProvisionCard({ serviceStatus, onSetStatus }) {
               {draft.savedSlots.length === 0 ? (
                 <p className="voice-muted" style={{ margin: 0 }}>
                   {inspectData
-                    ? "板子 NVS 里还没有保存过 Wi-Fi。"
+                    ? "板子里还没有保存过 Wi-Fi。"
                     : "点击上方“读取板子配置”后，这里会列出板子已保存的 Wi-Fi 列表。"}
                 </p>
               ) : (

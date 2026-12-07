@@ -1,4 +1,4 @@
-import React, { useRef, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { ChevronDown, ChevronUp } from "lucide-react";
 import { isMossTwinConversing, mossEyeCorePalette, mossEyeTwinView } from "../voiceState.js";
 import { MossEye } from "./MossEye.jsx";
@@ -38,26 +38,41 @@ export function MossVoiceTwin({
   const conversing = isMossTwinConversing(twin.visualState);
 
   const rootRef = useRef(null);
-  const [gaze, setGaze] = useState({ x: 0, y: 0 });
+  const gazeRafRef = useRef(0);
   const [focusPulse, setFocusPulse] = useState(false);
   const [manualOpen, setManualOpen] = useState(false);
   const expanded = conversing || manualOpen;
 
+  useEffect(() => () => {
+    if (gazeRafRef.current) cancelAnimationFrame(gazeRafRef.current);
+  }, []);
+
   const handlePointerMove = (e) => {
     const el = rootRef.current;
     if (!el) return;
-    const rect = el.getBoundingClientRect();
-    if (!rect.width || !rect.height) return;
-    const nx = ((e.clientX - rect.left) / rect.width - 0.25) * 2;
-    const ny = ((e.clientY - rect.top) / rect.height - 0.5) * 2;
-    setGaze({
-      x: Math.max(-1, Math.min(1, nx)),
-      y: Math.max(-1, Math.min(1, ny)),
+    const clientX = e.clientX;
+    const clientY = e.clientY;
+    if (gazeRafRef.current) return;
+    gazeRafRef.current = requestAnimationFrame(() => {
+      gazeRafRef.current = 0;
+      const node = rootRef.current;
+      if (!node) return;
+      const rect = node.getBoundingClientRect();
+      if (!rect.width || !rect.height) return;
+      const nx = Math.max(-1, Math.min(1, ((clientX - rect.left) / rect.width - 0.25) * 2));
+      const ny = Math.max(-1, Math.min(1, ((clientY - rect.top) / rect.height - 0.5) * 2));
+      node.style.setProperty("--eye-gaze-x", nx.toFixed(3));
+      node.style.setProperty("--eye-gaze-y", ny.toFixed(3));
     });
   };
 
   const handlePointerLeave = () => {
-    setGaze({ x: 0, y: 0 });
+    if (gazeRafRef.current) {
+      cancelAnimationFrame(gazeRafRef.current);
+      gazeRafRef.current = 0;
+    }
+    rootRef.current?.style.setProperty("--eye-gaze-x", "0.000");
+    rootRef.current?.style.setProperty("--eye-gaze-y", "0.000");
   };
 
   const triggerFocusPulse = () => {
@@ -77,12 +92,10 @@ export function MossVoiceTwin({
         data-expanded="false"
         style={{
           "--moss-twin-level": levelRatio.toFixed(2),
-          "--eye-gaze-x": gaze.x.toFixed(3),
-          "--eye-gaze-y": gaze.y.toFixed(3),
+          "--eye-gaze-x": "0.000",
+          "--eye-gaze-y": "0.000",
           "--moss-accent": palette.accent,
         }}
-        onPointerMove={handlePointerMove}
-        onPointerLeave={handlePointerLeave}
         role="region"
         aria-label="MOSS 语音状态"
       >
@@ -127,8 +140,8 @@ export function MossVoiceTwin({
       data-expanded="true"
       style={{
         "--moss-twin-level": levelRatio.toFixed(2),
-        "--eye-gaze-x": gaze.x.toFixed(3),
-        "--eye-gaze-y": gaze.y.toFixed(3),
+        "--eye-gaze-x": "0.000",
+        "--eye-gaze-y": "0.000",
         "--moss-accent": palette.accent,
       }}
       onPointerMove={handlePointerMove}

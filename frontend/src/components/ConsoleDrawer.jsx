@@ -24,7 +24,6 @@ export function ConsoleDrawer({
   logs = [],
   onClear,
   gcodeText = "",
-  onClearGcode,
   currentLine = 0,
   totalLines = 0,
   mcpStatus = null,
@@ -192,20 +191,6 @@ export function ConsoleDrawer({
             >
               <Trash2 size={12} className="drawer-icon-2" aria-hidden="true" />
               清空终端
-            </button>
-          )}
-
-          {/* 辅助工具：清空 G-code 刀路视图 */}
-          {open && activeTab === "gcode" && onClearGcode && gcodeLines.length > 0 && (
-            <button
-              type="button"
-              className="btn btn-ghost drawer-btn-2"
-              onClick={onClearGcode}
-              title="清空当前 G-code 刀路视图"
-              id="btn-clear-gcode"
-            >
-              <Trash2 size={12} className="drawer-icon-2" aria-hidden="true" />
-              清空视图 ({gcodeLines.length} 行)
             </button>
           )}
 

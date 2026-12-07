@@ -31,9 +31,10 @@ function ClearOnUnmount({ onUnmount, children }) {
  *
  * `onBusyChange` 把保存 / 测试中的状态交给外层（偏好设置用它阻止保存中关闭弹窗）。
  */
-export function JevSettingsSection({ frame = "settings", onBusyChange = null, builtin = null }) {
+export function JevSettingsSection({ frame = "settings", onBusyChange = null, onDraftChange = null, builtin = null }) {
   const [jevEnabled, setJevEnabled] = useState(false);
   const [savedJevEnabled, setSavedJevEnabled] = useState(false);
+  const [jevModel, setJevModel] = useState("typesafe/jev-1.13");
   const [jevApiKeyInput, setJevApiKeyInput] = useState("");
   const [jevMaskedKey, setJevMaskedKey] = useState("");
   const [jevRevealedKey, setJevRevealedKey] = useState("");
@@ -41,6 +42,7 @@ export function JevSettingsSection({ frame = "settings", onBusyChange = null, bu
   const [savingJev, setSavingJev] = useState(false);
   const [testingJev, setTestingJev] = useState(false);
   const [jevSaveStatus, setJevSaveStatus] = useState("");
+  const settingsFoldRef = useRef(null);
 
   useEffect(() => {
     let alive = true;
@@ -52,6 +54,9 @@ export function JevSettingsSection({ frame = "settings", onBusyChange = null, bu
         setJevEnabled(enabled);
         setSavedJevEnabled(enabled);
         setJevMaskedKey(jev.masked_key || "");
+        if (typeof jev.model === "string" && jev.model.trim()) {
+          setJevModel(jev.model.trim());
+        }
       }
     });
     return () => { alive = false; };
@@ -201,6 +206,25 @@ export function JevSettingsSection({ frame = "settings", onBusyChange = null, bu
   }, []);
 
   const jevDirty = jevEnabled !== savedJevEnabled || Boolean(jevApiKeyInput.trim());
+  useEffect(() => {
+    onDraftChange?.(jevDirty);
+    return () => onDraftChange?.(false);
+  }, [jevDirty, onDraftChange]);
+
+  useEffect(() => {
+    if (frame !== "settings" || typeof MutationObserver === "undefined") return undefined;
+    const header = settingsFoldRef.current?.querySelector(".ob-fold-toggle");
+    if (!header) return undefined;
+    const observer = new MutationObserver(() => {
+      if (header.getAttribute("data-open") === "false") {
+        setJevKeyVisible(false);
+        setJevRevealedKey("");
+      }
+    });
+    observer.observe(header, { attributes: true, attributeFilter: ["data-open"] });
+    return () => observer.disconnect();
+  }, [frame]);
+
   const summary = jevSettingsSummary({ enabled: jevEnabled, maskedKey: jevMaskedKey });
   const prefix = frame === "voice" ? "voice-official-jev" : "settings-jev";
 
@@ -262,7 +286,7 @@ export function JevSettingsSection({ frame = "settings", onBusyChange = null, bu
         <span>启用 Jev 判断</span>
       </label>
       <div className="settings-box-8">
-        模型：typesafe/jev-1.13
+        模型：{jevModel}
       </div>
       <div className="settings-row-4">
         <input
@@ -307,7 +331,7 @@ export function JevSettingsSection({ frame = "settings", onBusyChange = null, bu
           type="button"
           className="btn btn-hud-primary settings-btn"
           onClick={handleSaveJev}
-          disabled={savingJev}
+          disabled={savingJev || !jevDirty}
         >
           {savingJev ? "保存中..." : "保存 Jev 设置"}
         </button>
@@ -328,13 +352,13 @@ export function JevSettingsSection({ frame = "settings", onBusyChange = null, bu
   if (frame === "voice") {
     return (
       // lazy：收起即卸载内容，卸载时隐藏查看过的明文密钥并清掉未保存的密钥输入（同偏好设置“关闭即重置”）
-      <VoiceGroup id="official-jev" title="OpenRouter · Jev 判断服务" summary={summary} dirty={jevDirty} lazy>
+      <VoiceGroup id="official-jev" title="OpenRouter · Jev 判断服务" summary={summary} dirty={jevDirty} lazy unmountOnClose>
         <ClearOnUnmount onUnmount={forgetPlaintext}>{body}</ClearOnUnmount>
       </VoiceGroup>
     );
   }
   return (
-    <div className="ob-fold settings-box-3" id="settings-jev">
+    <div ref={settingsFoldRef} className="ob-fold settings-box-3" id="settings-jev">
       <FoldHeader variant="section" id="settings-jev" icon={Link2} title="OpenRouter · Jev 判断服务" summary={summary} defaultOpen={false} />
       {body}
     </div>

@@ -75,6 +75,24 @@ export default function VoiceHomeApprovalCard({ active = true }) {
     } catch (e) {setError(e?.message || "执行结果未确认，请刷新记录；不要重复请求。");await refresh();}
     finally {setBusy("");}
   };
+const HOME_APPROVAL_STATUS_LABELS = {
+  pending: "待批准",
+  approved: "已批准",
+  rejected: "已拒绝",
+  cancelled: "已撤销",
+  expired: "已过期",
+  executed: "已执行",
+  failed: "执行未完成",
+};
+
+const HOME_OUTCOME_PHASE_LABELS = {
+  succeeded: "已执行",
+  completed: "已执行",
+  failed: "执行失败",
+  unknown: "结果未确认",
+  pending: "执行中",
+};
+
   return (
     <section className="voice-card" aria-label="HomeControl 独立审批收件箱">
       <h3>家居控制审批</h3>
@@ -91,13 +109,13 @@ export default function VoiceHomeApprovalCard({ active = true }) {
             return (
               <li key={item.approval_id} className="voice-home-approval-item">
                 <div>
-                  <strong>{item.entity_id}</strong> · {item.service} · {item.status}
+                  <strong>{item.entity_id}</strong> · {item.service} · {HOME_APPROVAL_STATUS_LABELS[item.status] || item.status}
                   {item.stale && <span> · 白名单或凭据版本已变</span>}
                 </div>
                 <p>{item.summary}</p>
                 <p className="voice-muted">动作参数：{paramText} · 来源：语音设备 …{item.device_suffix}</p>
                 <p className="voice-muted">摘要：{item.digest.slice(0, 8)}… · 到期时间：{new Date(item.expires_at * 1000).toLocaleString("zh-CN")}</p>
-                {item.outcome && <p>结果：{item.outcome.phase || "未知"} · {item.outcome.message}</p>}
+                {item.outcome && <p>结果：{HOME_OUTCOME_PHASE_LABELS[item.outcome.phase] || item.outcome.phase || "未知"} · {item.outcome.message}</p>}
                 {(item.can_revoke || item.status === "pending") && (
                   <div className="voice-actions">
                     {item.can_revoke && <button type="button" className="btn btn-ghost" disabled={!!busy}

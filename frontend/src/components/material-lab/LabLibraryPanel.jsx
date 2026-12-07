@@ -1,5 +1,5 @@
 import React from "react";
-import { Plus, Search } from "lucide-react";
+import { Plus, Search, X } from "lucide-react";
 import { thicknessChipLabel } from "../../materialLabState.js";
 import { FoldHeader } from "../FoldHeader.jsx";
 
@@ -21,14 +21,32 @@ export function LabLibraryPanel({
       <FoldHeader id="lab-library" title="材料库" />
       <div className="lab-row-3">
         <div className="lab-box-2">
-          <Search size={14} className="lab-icon-2" />
+          <Search size={14} className="lab-icon-2" aria-hidden="true" />
           <input
             type="text"
             placeholder="搜索材料名或别名..."
+            aria-label="搜索材料名或别名"
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
-            className="text-input lab-field-2"
+            onKeyDown={(e) => {
+              if (e.key === "Escape" && searchQuery) {
+                e.stopPropagation();
+                setSearchQuery("");
+              }
+            }}
+            className={`text-input lab-field-2${searchQuery ? " has-clear" : ""}`}
           />
+          {searchQuery ? (
+            <button
+              type="button"
+              className="lab-search-clear"
+              aria-label="清空材料搜索"
+              title="清空搜索（Esc）"
+              onClick={() => setSearchQuery("")}
+            >
+              <X size={13} aria-hidden="true" />
+            </button>
+          ) : null}
         </div>
         {!readOnly && (
           <button
@@ -75,7 +93,12 @@ export function LabLibraryPanel({
                   >
                     <td>
                       <b>{matName}</b>
-                      <div className="ob-sub">{thickKeys.length} 档厚度</div>
+                      <div className="ob-sub">
+                        {thickKeys.length} 档厚度
+                        {Array.isArray(matObj?.aliases) && matObj.aliases.length > 0
+                          ? ` · ${matObj.aliases.join(" / ")}`
+                          : ""}
+                      </div>
                     </td>
                     <td>
                       <div className="ob-chips">

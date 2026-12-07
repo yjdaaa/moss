@@ -2,14 +2,28 @@ import React from "react";
 import { Eye, Flame, Save, Send, Square, UploadCloud } from "lucide-react";
 import { drawTargetMissingText } from "../../drawConnection.js";
 import { canResumeJob, formatResumeActionLabel, sendProgressFromResult } from "../../estopResumeState.js";
-import { REGISTRATION_DRAW_SESSION_KEY, drawOriginNote } from "../../registrationState.js";
+import { REGISTRATION_DRAW_SESSION_KEY, drawOriginNote, resolveLiveOverrideTarget } from "../../registrationState.js";
 import { FeedbackPanel } from "../FeedbackPanel.jsx";
 import { FoldHeader } from "../FoldHeader.jsx";
 import { OriginBadge } from "../OriginBadge.jsx";
 import RegistrationPanel from "../RegistrationPanel.jsx";
 import { WbCard } from "../WorkbenchCanvas.jsx";
+import { WorkbenchHeadJogPanel } from "../workbench/WorkbenchHeadJogPanel.jsx";
+import { LiveOverrideBar } from "../workbench/WorkbenchMonitorCard.jsx";
 import { JobSummaryCard } from "./JobSummaryCard.jsx";
 import { PreviewImage } from "./PreviewImage.jsx";
+
+function openDrawHeadJogPanel() {
+  const panel = document.getElementById("draw-head-jog");
+  if (!panel) return;
+  if (!panel.open) panel.querySelector("summary")?.click();
+  panel.scrollIntoView?.({ block: "nearest", behavior: "smooth" });
+}
+const DRAW_REGISTRATION_JOG = {
+  hint: "点动：用上方「现场移头与对刀原点」把激光头（激光关闭）对准标记，再点“记录”",
+  openLabel: "打开移头面板",
+  onOpen: openDrawHeadJogPanel,
+};
 
 const ACTIVE_STATUSES = ["sending", "running", "preparing", "awaiting_completion"];
 
@@ -89,6 +103,7 @@ export function DrawSendCard({
   jobStatusUnknown = false,
   activeJobs = [],
   framingNote = "",
+  connectionStatus = null,
 }) {
   const status = result?.result?.status;
   const jobActive = isDrawJobActive({ result, workflowId, jobStatusUnknown, activeJobs });
@@ -103,6 +118,16 @@ export function DrawSendCard({
     || activeJobEntry?.state === "unknown",
   );
   const sendProgress = sendProgressFromResult(result?.result?.send_result);
+  const liveOverrideTarget = resolveLiveOverrideTarget({
+    sendProgress,
+    activeJobs,
+    currentWorkflow: workflowId ? { workflow_id: workflowId } : null,
+  });
+  const canLiveOverride =
+    jobActive
+    && !jobUnknown
+    && sendProgress?.mode !== "sd_offline"
+    && Boolean(liveOverrideTarget);
   const canResume = Boolean(
     canActOnWorkflow && !previewStale && hostReady && !jobActive && canResumeJob(sendProgress, status),
   );
@@ -117,6 +142,17 @@ export function DrawSendCard({
   return (
     <WbCard id="draw-send" className="hud-card ob-card control-panel result-panel draw-send-card" label="预览与发送">
       <FoldHeader id="draw-send" title="预览与发送" />
+
+      <WorkbenchHeadJogPanel
+        idPrefix="draw"
+        foldId="draw-head-jog"
+        connectionForm={form}
+        connectionStatus={connectionStatus}
+        busy={busy}
+        overlayStatus={jobActive ? "running" : "pending"}
+        activeJobs={activeJobs}
+        onLog={(_tag, text) => setStatus?.(text)}
+      />
 
       <div className="draw-send-primary">
         <button type="button" className="primary-button" onClick={generatePreview} disabled={busy || !excalidrawAPI}>
@@ -134,6 +170,14 @@ export function DrawSendCard({
           {previewStale ? "参数已改 · 请先重算" : "确认发送"}
         </button>
       </div>
+
+      {canLiveOverride ? (
+        <LiveOverrideBar
+          idPrefix="draw"
+          target={liveOverrideTarget}
+          onLog={(_tag, text) => setStatus?.(text)}
+        />
+      ) : null}
 
       {showProgress ? (
         <div className="draw-send-progress" id="draw-send-progress" role={jobUnknown ? "alert" : "status"}>
@@ -270,6 +314,7 @@ export function DrawSendCard({
           idPrefix="draw-reg"
           rootId="draw-registration"
           sessionKey={REGISTRATION_DRAW_SESSION_KEY}
+          externalJog={DRAW_REGISTRATION_JOG}
         />
       ) : null}
       {canActOnWorkflow ? (

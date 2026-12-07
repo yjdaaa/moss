@@ -33,8 +33,13 @@ const snippet = (text, max = 20) => {
   return flat.length > max ? `${flat.slice(0, max)}…` : flat;
 };
 
-function MemoryItemRow({ row, multiScope, busy, onEdit, onDelete }) {
+function MemoryItemRow({ row, multiScope, busy, onEdit, onDelete, onDraftDirtyChange }) {
   const [draft, setDraft] = useState(null);
+  const rowDirty = draft !== null && draft.trim() !== String(row.content || "").trim();
+  useEffect(() => {
+    onDraftDirtyChange?.(row.id, rowDirty);
+  }, [row.id, rowDirty, onDraftDirtyChange]);
+  useEffect(() => () => onDraftDirtyChange?.(row.id, false), [row.id, onDraftDirtyChange]);
   return (
     <article className="voice-context-row" data-id={row.id}>
       {draft === null ? (
@@ -94,7 +99,17 @@ export default function VoiceContextCard() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [result, setResult] = useState(null);
-  useVoiceDirty(Boolean(newContent.trim()));
+  const [editingDirtyMap, setEditingDirtyMap] = useState({});
+  const handleRowDirtyChange = useCallback((rowId, isDirty) => {
+    setEditingDirtyMap((prev) => {
+      if (isDirty) return prev[rowId] ? prev : { ...prev, [rowId]: true };
+      if (!prev[rowId]) return prev;
+      const next = { ...prev };
+      delete next[rowId];
+      return next;
+    });
+  }, []);
+  useVoiceDirty(Boolean(newContent.trim()) || Object.keys(editingDirtyMap).length > 0);
 
   const loadAll = useCallback(async (searchText = "") => {
     const [nextStatus, listed] = await Promise.all([
@@ -350,6 +365,7 @@ export default function VoiceContextCard() {
                   busy={busy}
                   onEdit={handleEdit}
                   onDelete={handleDelete}
+                  onDraftDirtyChange={handleRowDirtyChange}
                 />
               ))
             )}

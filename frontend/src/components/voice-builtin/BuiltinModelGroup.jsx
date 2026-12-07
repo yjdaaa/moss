@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { Square, FlaskConical, Trash2, ChevronDown, RefreshCw, Upload, Volume2, Plus, Check } from "lucide-react";
 import { showConfirm } from "../../appDialog.js";
 import { voiceApi } from "../../voiceApi.js";
@@ -63,6 +63,7 @@ import { remoteCacheKey, REMOTE_MODELS_CACHE } from "./remoteModelsCache.js";
 
 /** 编辑地址 / 密钥时自动读取模型列表前的停手时间 */
 const MODELS_AUTO_FETCH_DEBOUNCE_MS = 1000;
+const EMPTY_OPTIONS = [];
 
 /** 内置服务的一项云端模型（大模型 / 语音识别 / 语音合成）：支持拉取全量模型下拉筛选或手填；先测试、后保存；密钥只提交、不回显。 */
 function BuiltinModelGroup({ section, builtin }) {
@@ -158,7 +159,10 @@ function BuiltinModelGroup({ section, builtin }) {
   const currentVoicesKey = dashscopeClonedVoicesKey(form, effectiveEntry, peerKeySet);
   const currentCacheKey = remoteCacheKey(section, form, effectiveEntry, peerKeySet);
   const cachedModels = !presetKind ? REMOTE_MODELS_CACHE.get(currentCacheKey) : null;
-  const presetOptions = !presetKind ? presetModelOptionsFor(section, form.url) : [];
+  const presetOptions = useMemo(
+    () => (!presetKind ? presetModelOptionsFor(section, form.url) : EMPTY_OPTIONS),
+    [presetKind, section, form.url],
+  );
   const liveItems = !presetKind
     ? remoteModels.key === currentListKey && remoteModels.ok !== null
       ? remoteModels.items
@@ -167,26 +171,42 @@ function BuiltinModelGroup({ section, builtin }) {
         : null
     : null;
   const usingPresets = !presetKind && (!liveItems || liveItems.length === 0) && presetOptions.length > 0;
-  const rawOptions = doubao
-    ? DOUBAO_MODEL_OPTIONS[section] || []
-    : dashscope
-      ? DASHSCOPE_MODEL_OPTIONS[section] || []
-      : gptSovits
-        ? GPT_SOVITS_MODEL_OPTIONS[section] || []
-        : liveItems && liveItems.length > 0
-          ? liveItems
-          : presetOptions;
+  const rawOptions = useMemo(
+    () =>
+      doubao
+        ? DOUBAO_MODEL_OPTIONS[section] || EMPTY_OPTIONS
+        : dashscope
+          ? DASHSCOPE_MODEL_OPTIONS[section] || EMPTY_OPTIONS
+          : gptSovits
+            ? GPT_SOVITS_MODEL_OPTIONS[section] || EMPTY_OPTIONS
+            : liveItems && liveItems.length > 0
+              ? liveItems
+              : presetOptions,
+    [doubao, dashscope, gptSovits, section, liveItems, presetOptions],
+  );
   const modelSections = !presetKind && !usingPresets
     ? remoteModels.key === currentListKey && remoteModels.ok !== null
       ? remoteModels.modelSections
       : cachedModels?.modelSections || null
     : null;
-  const allOptions = filterModelOptions(rawOptions, "", false, { section, modelSections });
-  const matchedOptions = allOptions.filter((item) => item.sections?.includes(section));
-  const anyClassified = allOptions.some((item) => item.sections?.length > 0);
+  const allOptions = useMemo(
+    () => filterModelOptions(rawOptions, "", false, { section, modelSections }),
+    [rawOptions, section, modelSections],
+  );
+  const matchedOptions = useMemo(
+    () => allOptions.filter((item) => item.sections?.includes(section)),
+    [allOptions, section],
+  );
+  const anyClassified = useMemo(
+    () => allOptions.some((item) => item.sections?.length > 0),
+    [allOptions],
+  );
   const onlyMatched = !presetKind && !showAllModels && anyClassified;
   const scopedOptions = onlyMatched ? matchedOptions : allOptions;
-  const filteredOptions = filterModelOptions(rawOptions, form.model, filtering, { section, onlyMatched, modelSections });
+  const filteredOptions = useMemo(
+    () => filterModelOptions(rawOptions, form.model, filtering, { section, onlyMatched, modelSections }),
+    [rawOptions, form.model, filtering, section, onlyMatched, modelSections],
+  );
   const baseVoiceOptions = section === "tts" ? ttsVoiceOptionsFor(form) : [];
   const canCloneVoice = section === "tts" && canCloneDashscopeModel(form);
   const clonedVoiceOptions =
@@ -1322,23 +1342,34 @@ function BuiltinModelGroup({ section, builtin }) {
               <span>先填好上方地址与密钥，点“读取模型”即可拉取全部模型</span>
             )}
           </div>
-          {filteredOptions.length > 0 ? (
-            <div className="voice-combo-list">
-              {filteredOptions.map((option, idx) => (
-                <button
-                  type="button"
-                  role="option"
-                  aria-selected={option.id === form.model}
-                  key={option.id}
-                  className={`voice-combo-option mono${option.id === form.model ? " is-selected" : ""}${idx === activeIndex ? " is-active" : ""}`}
-                  onClick={() => pickModel(option.id)}
-                >
-                  <span className="voice-combo-id">{option.id}</span>
-                  {(option.displayHint || option.hint) && <span className="voice-combo-hint">{option.displayHint || option.hint}</span>}
-                </button>
-              ))}
-            </div>
-          ) : (
+          {filteredOptions.length > 0 ? (() => {
+            const MAX_VISIBLE = 80;
+            const limit = Math.max(MAX_VISIBLE, activeIndex + 1);
+            const visibleOptions = filteredOptions.length > limit ? filteredOptions.slice(0, limit) : filteredOptions;
+            const hiddenCount = filteredOptions.length - visibleOptions.length;
+            return (
+              <div className="voice-combo-list">
+                {visibleOptions.map((option, idx) => (
+                  <button
+                    type="button"
+                    role="option"
+                    aria-selected={option.id === form.model}
+                    key={option.id}
+                    className={`voice-combo-option mono${option.id === form.model ? " is-selected" : ""}${idx === activeIndex ? " is-active" : ""}`}
+                    onClick={() => pickModel(option.id)}
+                  >
+                    <span className="voice-combo-id">{option.id}</span>
+                    {(option.displayHint || option.hint) && <span className="voice-combo-hint">{option.displayHint || option.hint}</span>}
+                  </button>
+                ))}
+                {hiddenCount > 0 && (
+                  <div className="voice-combo-empty">
+                    还有 {hiddenCount} 个模型未展开，输入关键词可快速筛选
+                  </div>
+                )}
+              </div>
+            );
+          })() : (
             allOptions.length > 0 && !remoteModels.loading && (
               <div className="voice-combo-empty">
                 {onlyMatched && matchedOptions.length === 0

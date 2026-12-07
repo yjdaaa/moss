@@ -107,6 +107,7 @@ function LaserBenchPanel({
     syncFeedFromServer(initialDryRun.max_feed_mm_min);
   }, [initialDryRun]);
 
+  const hasParentDryRunFeed = Boolean(embedded && initialDryRun !== null);
   useEffect(() => {
     let alive = true;
     const refresh = async () => {
@@ -123,6 +124,11 @@ function LaserBenchPanel({
       }
     };
     void refresh();
+    if (hasParentDryRunFeed) {
+      return () => {
+        alive = false;
+      };
+    }
     const timer = setInterval(() => {
       if (typeof document !== "undefined" && !document.hidden) void refresh();
     }, 10000);
@@ -130,7 +136,7 @@ function LaserBenchPanel({
       alive = false;
       clearInterval(timer);
     };
-  }, []);
+  }, [hasParentDryRunFeed]);
 
   const parseFeed = () => {
     const num = Math.round(Number(feedInput));

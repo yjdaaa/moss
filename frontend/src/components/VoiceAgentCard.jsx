@@ -3,7 +3,7 @@ import { Square } from "lucide-react";
 import { voiceApi } from "../voiceApi.js";
 import { agentErrorText, agentView, formDirty, savedNoteText } from "../voiceState.js";
 import { showConfirm } from "../appDialog.js";
-import { SaveBar, VoiceGroup } from "./VoiceLayout.jsx";
+import { SaveBar, VoiceGroup, useVoiceSurfaceVisible } from "./VoiceLayout.jsx";
 import { agentPlatformCopy } from "../platform.js";
 
 // NV13 Claude Code / Codex（2026-10-15 用户决定）：
@@ -126,12 +126,14 @@ export default function VoiceAgentCard({ active = true }) {
     }
   };
   // 小智可能随时发起任务：仅在当前标签页激活且窗口可见时每 5 秒刷新一次状态，切回标签或恢复窗口时立即刷新一次。
+  const surfaceVisible = useVoiceSurfaceVisible();
+  const pollActive = Boolean(active && surfaceVisible);
   const refreshRef = useRef(refresh);
   useEffect(() => {
     refreshRef.current = refresh;
   });
   useEffect(() => {
-    if (!active) return undefined;
+    if (!pollActive) return undefined;
     if (loadedRef.current && !document.hidden) void refreshRef.current(true);
     const timer = setInterval(() => {
       if (!document.hidden) void refreshRef.current(true);
@@ -144,7 +146,7 @@ export default function VoiceAgentCard({ active = true }) {
       clearInterval(timer);
       document.removeEventListener("visibilitychange", onVisibility);
     };
-  }, [active]);
+  }, [pollActive]);
   const change = (name, value) => {
     epochRef.current += 1;
     setConfig((current) => {

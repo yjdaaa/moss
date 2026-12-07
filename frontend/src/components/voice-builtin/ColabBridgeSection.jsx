@@ -2,7 +2,7 @@ import React, { useEffect, useRef, useState } from "react";
 import { Play, Square, Check, FlaskConical, Trash2, Download, Copy, RefreshCw, Volume2 } from "lucide-react";
 import { showAlert, showConfirm } from "../../appDialog.js";
 import { voiceApi } from "../../voiceApi.js";
-import { SaveBar } from "../VoiceLayout.jsx";
+import { SaveBar, useVoiceDirty } from "../VoiceLayout.jsx";
 import {
   colabBridgeDefaultOpen,
   colabSavePayload,
@@ -75,6 +75,7 @@ function ColabBridgeSection({ builtin }) {
     String(form.tts_speed).trim() !== String(baseline.tts_speed).trim() ||
     Boolean(form.api_key.trim()) ||
     hasLegacyModelOverride;
+  useVoiceDirty(dirty);
   const validationError = colabSettingsError(form, keyConfigured, cliLoggedIn);
 
   const updateField = (key, value) => {
@@ -185,7 +186,7 @@ function ColabBridgeSection({ builtin }) {
       await runCliAction(
         "set_ref_audio",
         { file_name: file.name, wav_base64: dataUrl },
-        `已保存 550W 参考音频（${file.name}），云端 T4 启动时将自动上传克隆`,
+        `已保存参考音频（${file.name}），云端 T4 启动时将自动上传克隆`,
       );
     };
     reader.onerror = () => {
@@ -338,7 +339,7 @@ function ColabBridgeSection({ builtin }) {
                   className="btn btn-ghost"
                   disabled={Boolean(busy || cliBusy || runnerBusy)}
                   onClick={async () => {
-                    if (active && !(await confirmDanger("重新拉起会中断当前云端 T4 会话并重新部署，期间对话里用到 Colab 的识别、大模型、合成会暂时不可用。", "重新拉起云端 T4？", "中断并重新拉起"))) return;
+                    if (active && !(await confirmDanger("重新拉起会中断当前云端 T4 会话并重新部署，期间对话里用到 Colab 的大模型、看图与克隆合成会暂时不可用。", "重新拉起云端 T4？", "中断并重新拉起"))) return;
                     await runCliAction("start_session", {}, "已在后台启动 Colab T4 极速并发部署，请稍候…");
                   }}
                   id="voice-colab-cli-start"
@@ -351,7 +352,7 @@ function ColabBridgeSection({ builtin }) {
                     className="btn btn-ghost"
                     disabled={Boolean(busy || cliBusy)}
                     onClick={async () => {
-                      if (!(await confirmDanger("将结束云端 T4 会话，Colab 联动期间的识别、大模型、合成会立即不可用，要再用需重新拉起。", "释放云端 T4？", "释放 T4"))) return;
+                      if (!(await confirmDanger("将结束云端 T4 会话，Colab 联动期间的大模型、看图与克隆合成会立即不可用，要再用需重新拉起。", "释放云端 T4？", "释放 T4"))) return;
                       await runCliAction("stop_session", {}, "已释放云端 Colab T4 会话");
                     }}
                     id="voice-colab-cli-stop"

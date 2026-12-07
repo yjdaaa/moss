@@ -201,7 +201,7 @@ export function WorkbenchImageTool({
       </div>
       <details className="fill-options" id="wb-image-advanced">
         <summary>
-          <span className="fill-options-title">高级设置</span>
+          <span className="fill-options-title">高级设置 · 图像转换与补偿</span>
           <span className="fill-options-summary">{imageAdvancedSummary(imageMode, imageExtras)}</span>
         </summary>
         <div className="wb-params-grid wb-params-grid--2">

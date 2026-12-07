@@ -3,7 +3,7 @@ import { Plus, Save, X, RefreshCw, Trash2 } from "lucide-react";
 import { voiceApi } from "../voiceApi.js";
 import { savedNoteText, voiceErrorText, VOICE_POLL_MS } from "../voiceState.js";
 import { showConfirm } from "../appDialog.js";
-import { VoiceGroup } from "./VoiceLayout.jsx";
+import { VoiceGroup, useVoiceSurfaceVisible } from "./VoiceLayout.jsx";
 import { MCP_POLICIES, mcpForm, mcpFormError, mcpSavePayload, mcpConfirmation, mcpConnectionText } from "../voiceMcpState.js";
 
 const time = (seconds) => seconds ? new Date(seconds * 1000).toLocaleString("zh-CN", { hour12: false }) : "未调用";
@@ -18,6 +18,8 @@ export function VoiceMcpCard({ defaultOpen = true, active = true }) {
   const alive = useRef(true);
   const busyRef = useRef(false);
   const epoch = useRef(0);
+  const surfaceVisible = useVoiceSurfaceVisible();
+  const pollActive = Boolean(active && surfaceVisible);
   useEffect(() => {
     alive.current = true;
     return () => { alive.current = false; };
@@ -26,19 +28,19 @@ export function VoiceMcpCard({ defaultOpen = true, active = true }) {
     let cancelled = false;
     let timer;
     const poll = async (fromTimer = false) => {
-      if (fromTimer && (!active || document.hidden)) {
-        if (!cancelled && active) timer = setTimeout(() => void poll(true), VOICE_POLL_MS);
+      if (fromTimer && (!pollActive || document.hidden)) {
+        if (!cancelled && pollActive) timer = setTimeout(() => void poll(true), VOICE_POLL_MS);
         return;
       }
       const version = epoch.current;
       try {
         if (!busyRef.current) { const next = await voiceApi.mcpStatus(); if (!cancelled && version === epoch.current) { setStatus(next); setError(""); } }
       } catch (e) { if (!cancelled && version === epoch.current) setError(voiceErrorText(e)); }
-      if (!cancelled && active) timer = setTimeout(() => void poll(true), VOICE_POLL_MS);
+      if (!cancelled && pollActive) timer = setTimeout(() => void poll(true), VOICE_POLL_MS);
     };
-    if (active || !status) void poll(false);
+    if (pollActive || !status) void poll(false);
     return () => { cancelled = true; clearTimeout(timer); };
-  }, [active]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [pollActive]); // eslint-disable-line react-hooks/exhaustive-deps
   const act = async (work) => {
     if (busyRef.current) return false;
     setBusy(true); busyRef.current = true; epoch.current += 1;

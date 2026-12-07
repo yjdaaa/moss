@@ -65,6 +65,7 @@ import { LabMatrixGrid } from "../components/material-lab/LabMatrixGrid.jsx";
 export function MaterialLabPage({
   onNavigate,
   connectionStatus = null,
+  setConnectionStatus = null,
   onOpenConnection = null,
 }) {
   const [materials, setMaterials] = useState({});
@@ -100,6 +101,20 @@ export function MaterialLabPage({
   const [entryTitle, setEntryTitle] = useState("");
   const [aliases, setAliases] = useState("");
   const [editorStatus, setEditorStatus] = useState("");
+  const editorStatusTimerRef = useRef(null);
+  const flashEditorStatus = useCallback((message, clearAfterMs = 0) => {
+    if (editorStatusTimerRef.current) {
+      clearTimeout(editorStatusTimerRef.current);
+      editorStatusTimerRef.current = null;
+    }
+    setEditorStatus(message);
+    if (clearAfterMs > 0) {
+      editorStatusTimerRef.current = setTimeout(() => {
+        editorStatusTimerRef.current = null;
+        setEditorStatus("");
+      }, clearAfterMs);
+    }
+  }, []);
 
   // Calibration Matrix & Device Connection State（与工作台共享连接配置）
   const [matrixMode, setMatrixMode] = useState("raster");
@@ -148,6 +163,8 @@ export function MaterialLabPage({
   const [selectedCellNum, setSelectedCellNum] = useState(null);
   const [matrixStatus, setMatrixStatus] = useState("");
   const [matrixBusy, setMatrixBusy] = useState(false);
+  const [savingCell, setSavingCell] = useState(false);
+  const savingCellRef = useRef(false);
   const [matrixSendState, setMatrixSendState] = useState(null); // {status, lines_sent, total_lines, error}
   const matrixPollRef = useRef(null);
   // 首次标定向导进度（r40）：存本机，跟材料的步骤按“材料|厚度”分开
@@ -248,6 +265,10 @@ export function MaterialLabPage({
     });
     return () => {
       matrixPollRef.current?.();
+      if (editorStatusTimerRef.current) {
+        clearTimeout(editorStatusTimerRef.current);
+        editorStatusTimerRef.current = null;
+      }
       unsubscribeMaterials();
     };
   }, [loadBootstrap]);
@@ -343,32 +364,42 @@ export function MaterialLabPage({
     const surface = toSurface === true || isSurfaceKey(selectedThickness);
     const thickNum = Number(selectedThickness);
     if (!trimmedMat) {
-      setEditorStatus("保存失败: 请先新建或选择材料");
+      flashEditorStatus("保存失败: 请先新建或选择材料");
       return;
     }
     if (surface && activeMode === "cut") {
-      setEditorStatus("保存失败: 表面通用条目只存雕刻参数，切割请按真实厚度保存");
+      flashEditorStatus("保存失败: 表面通用条目只存雕刻参数，切割请按真实厚度保存");
       return;
     }
     if (!surface && (!Number.isFinite(thickNum) || thickNum <= 0)) {
-      setEditorStatus("保存失败: 厚度必须大于 0");
+      flashEditorStatus("保存失败: 厚度必须大于 0");
       return;
     }
     const maxP = Number(maxPower);
     if (!Number.isFinite(maxP) || maxP < 0 || maxP > 1000) {
-      setEditorStatus("保存失败: 最大激光功率须在 0 ~ 100% 之间");
+      flashEditorStatus("保存失败: 最大激光功率须在 0 ~ 100% 之间");
+      return;
+    }
+    const feedNum = Number(feedRate);
+    if (!Number.isFinite(feedNum) || feedNum < 1) {
+      flashEditorStatus("保存失败: 加工进给速度须至少为 1 mm/min");
       return;
     }
     const passesNum = Number(passes);
     if (!Number.isInteger(passesNum) || passesNum < 1 || passesNum > 5) {
-      setEditorStatus("保存失败: 加工遍数须为 1 ~ 5 的整数");
+      flashEditorStatus("保存失败: 加工遍数须为 1 ~ 5 的整数");
+      return;
+    }
+    const pixNum = Number(pixelSize);
+    if (activeMode === "raster" && (!Number.isFinite(pixNum) || pixNum <= 0)) {
+      flashEditorStatus("保存失败: 线距 / 点距须大于 0 mm");
       return;
     }
     const safeMinP = Number.isFinite(Number(minPower))
       ? Math.max(0, Math.min(Math.round(Number(minPower)), Math.round(maxP)))
       : 0;
 
-    setEditorStatus("正在保存...");
+    flashEditorStatus("正在保存...");
     const payload = {
       action: "save",
       material: trimmedMat,
@@ -378,10 +409,10 @@ export function MaterialLabPage({
       engraving_mode: activeMode === "cut" ? "" : activeMode,
       laser_min_power: safeMinP,
       laser_max_power: Math.round(maxP),
-      feed_rate: Number(feedRate),
+      feed_rate: feedNum,
       travel_rate: Number(travelRate),
       passes: passesNum,
-      pixel_size_mm: Number(pixelSize),
+      pixel_size_mm: Number.isFinite(pixNum) && pixNum > 0 ? pixNum : 0.1,
       threshold: Number(threshold),
       notes: notes.trim(),
       aliases: aliases.split(/[,，\s]+/).map((s) => s.trim()).filter(Boolean),
@@ -390,8 +421,7 @@ export function MaterialLabPage({
     try {
       const res = await postJson("/api/material-lab/manage", payload);
       if (res.ok && res.data?.success) {
-        setEditorStatus(surface ? "参数已成功保存为表面通用条目！" : "参数已成功保存！");
-        setTimeout(() => setEditorStatus(""), 3000);
+        flashEditorStatus(surface ? "参数已成功保存为表面通用条目！" : "参数已成功保存！", 3000);
         notifyMaterialsUpdated();
         await loadBootstrap({
           material: trimmedMat,
@@ -399,10 +429,10 @@ export function MaterialLabPage({
           mode: activeMode,
         });
       } else {
-        setEditorStatus(`保存失败: ${res.data?.result || "未知错误"}`);
+        flashEditorStatus(`保存失败: ${res.data?.result || "未知错误"}`);
       }
     } catch (e) {
-      setEditorStatus(`保存异常: ${e.message}`);
+      flashEditorStatus(`保存异常: ${e.message}`);
     }
   };
 
@@ -422,7 +452,7 @@ export function MaterialLabPage({
     );
     if (!confirmed) return;
 
-    setEditorStatus("正在删除厚度...");
+    flashEditorStatus("正在删除厚度...");
     try {
       const res = await postJson("/api/material-lab/manage", {
         action: "delete",
@@ -431,21 +461,20 @@ export function MaterialLabPage({
         confirmed: true,
       });
       if (res.ok && res.data?.success) {
-        setEditorStatus(`已移除 ${thicknessLabel}`);
-        setTimeout(() => setEditorStatus(""), 3000);
+        flashEditorStatus(`已移除 ${thicknessLabel}`, 3000);
         notifyMaterialsUpdated();
         await loadBootstrap({ material: selectedMaterial, mode: activeMode });
       } else {
-        setEditorStatus(`删除失败: ${res.data?.result || "未知错误"}`);
+        flashEditorStatus(`删除失败: ${res.data?.result || "未知错误"}`);
       }
     } catch (e) {
-      setEditorStatus(`删除异常: ${e.message}`);
+      flashEditorStatus(`删除异常: ${e.message}`);
     }
   };
 
   // Save from Recent workflow
   const handleSaveRecent = async () => {
-    setEditorStatus("正在拉取最近加工参数...");
+    flashEditorStatus("正在拉取最近加工参数...");
     try {
       const res = await postJson("/api/material-lab/recent", {});
       if (res.ok && res.data?.success) {
@@ -470,13 +499,12 @@ export function MaterialLabPage({
           setPixelSize(p.params.pixel_size_mm ?? 0.1);
           setThreshold(p.params.threshold ?? -1);
         }
-        setEditorStatus("已提取最近工作流真实参数（点下方保存即可入库）");
-        setTimeout(() => setEditorStatus(""), 4000);
+        flashEditorStatus("已提取最近工作流真实参数（点下方保存即可入库）", 4000);
       } else {
-        setEditorStatus(res.data?.result || "最近无可用参数");
+        flashEditorStatus(res.data?.result || "最近无可用参数");
       }
     } catch (e) {
-      setEditorStatus(`套用异常: ${e.message}`);
+      flashEditorStatus(`套用异常: ${e.message}`);
     }
   };
 
@@ -745,6 +773,13 @@ export function MaterialLabPage({
       if (outcome.sendState) setMatrixSendState(outcome.sendState);
       setMatrixStatus(outcome.status);
       if (outcome.poll) startMatrixPolling(matrixId);
+      if (res.ok && res.data?.success && !connectionStatus?.connected) {
+        setConnectionStatus?.({
+          connected: true,
+          checkedAt: Date.now(),
+          summary: "标定下发连接已建立",
+        });
+      }
     } catch (e) {
       setMatrixBusy(false);
       setMatrixStatus(`发送网络异常: ${e.message}`);
@@ -775,7 +810,9 @@ export function MaterialLabPage({
 
   // Select Best Cell and Save（按生成该矩阵时绑定的材料、厚度与模式精确写回）
   const handleSaveBestCell = async (cellIndex) => {
-    if (!matrixId) return;
+    if (!matrixId || savingCellRef.current) return;
+    savingCellRef.current = true;
+    setSavingCell(true);
     const cellNumber = cellIndex + 1;
     const targetMat = matrixPreview?.material || selectedMaterial;
     const targetThick = Number(matrixPreview?.thickness_mm) || Number(selectedThickness);
@@ -833,6 +870,9 @@ export function MaterialLabPage({
     } catch (e) {
       setSelectedCellNum(prevSelectedCellNum);
       setMatrixStatus(`保存单元格网络异常: ${e.message}`);
+    } finally {
+      savingCellRef.current = false;
+      setSavingCell(false);
     }
   };
 
@@ -1110,6 +1150,13 @@ export function MaterialLabPage({
               className={`btn ${matrixId && !matrixStale && !isMatrixRunning ? "btn-hud-fire" : "btn-ghost"}`}
               onClick={handleSendMatrix}
               disabled={matrixBusy || isMatrixRunning || !matrixId || matrixStale}
+              title={
+                !matrixId
+                  ? "请先点击「生成矩阵」生成标定刀路"
+                  : matrixStale
+                  ? "标定条件已修改，请先点击「重新生成矩阵」"
+                  : undefined
+              }
             >
               <Send size={13} className="lab-icon" />
               {isMatrixRunning ? "正在下发测试…" : "发送测试"}
@@ -1142,6 +1189,7 @@ export function MaterialLabPage({
             selectedCellNum={selectedCellNum}
             handleSaveBestCell={handleSaveBestCell}
             matrixSendState={matrixSendState}
+            savingCell={savingCell}
           />
         </div>
       </div>

@@ -1,6 +1,7 @@
 import React from "react";
 import { RotateCcw, Save, Settings2, Trash2 } from "lucide-react";
 import { formatPowerScaleHint, isSurfaceKey, modeOptionsForThickness, thicknessChipLabel } from "../../materialLabState.js";
+import { DraftNumberInput } from "../DraftNumberInput.jsx";
 import { FoldHeader } from "../FoldHeader.jsx";
 import { PowerPercentInput } from "./PowerPercentInput.jsx";
 
@@ -135,11 +136,10 @@ export function LabParamsPanel({
           <label className="lab-label-2">
             加工进给速度 (mm/min)
           </label>
-          <input
-            type="number"
+          <DraftNumberInput
             min={1}
             value={feedRate}
-            onChange={(e) => setFeedRate(Number(e.target.value))}
+            onChangeValue={setFeedRate}
             readOnly={readOnly}
             className="text-input lab-field-3"
           />
@@ -149,12 +149,11 @@ export function LabParamsPanel({
           <label className="lab-label-2">
             加工遍数
           </label>
-          <input
-            type="number"
+          <DraftNumberInput
             min={1}
             max={5}
             value={passes}
-            onChange={(e) => setPasses(Number(e.target.value))}
+            onChangeValue={setPasses}
             readOnly={readOnly}
             className="text-input lab-field-3"
           />
@@ -165,12 +164,11 @@ export function LabParamsPanel({
             <label className="lab-label-2" title="填充扫描线距 / 光栅点距，对应 LightBurn 的 Interval；可用线距测试标定">
               线距 / 点距 (mm)
             </label>
-            <input
-              type="number"
+            <DraftNumberInput
               step="0.01"
               min="0.01"
               value={pixelSize}
-              onChange={(e) => setPixelSize(Number(e.target.value))}
+              onChangeValue={setPixelSize}
               readOnly={readOnly}
               className="text-input lab-field-3"
             />

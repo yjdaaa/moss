@@ -29,6 +29,12 @@ function gcodeFilenameFromUrl(url, fallback) {
   }
 }
 
+function shortTaskId(id) {
+  const raw = String(id || "");
+  if (raw.length <= 22) return raw;
+  return `${raw.slice(0, 10)}…${raw.slice(-8)}`;
+}
+
 // 激光任务进度浮层（2026-11-02 用户决定）：挂在 App 级，任何页面都能看见正在雕刻的进度；
 // 数据只读 `/api/jobs/stop-targets`，停止只走既有的 workflow cancel 与 safe-action 急停通道。
 // 不点按钮不发任何写请求；浮层不遮挡顶栏急停。
@@ -420,7 +426,9 @@ export function JobProgressDock({ activeJobCount = null, onJobsChange = null, on
           <div className="job-dock-meta">
             {view.target && <span className="mono">{view.target}</span>}
             {view.mode && <span>{view.mode}</span>}
-            <span className="mono" title="任务标识">{view.workflowId || view.jobId}</span>
+            <span className="mono" title={`任务标识：${view.workflowId || view.jobId}`}>
+              {shortTaskId(view.workflowId || view.jobId)}
+            </span>
           </div>
           <div className="job-dock-actions">
             {view.framing ? (
@@ -442,10 +450,19 @@ export function JobProgressDock({ activeJobCount = null, onJobsChange = null, on
               )
             ) : (
               <>
-                <button type="button" className="btn btn-ghost" disabled={busy || downloading} onClick={() => download(view)} id={`job-progress-gcode-${index}`}>
-                  <Download size={13} /> G-code
-                </button>
-                <button type="button" className="btn btn-ghost" disabled={busy} onClick={() => cancel(view)} id={`job-progress-cancel-${index}`}>
+                {view.workflowId ? (
+                  <button type="button" className="btn btn-ghost" disabled={busy || downloading} onClick={() => download(view)} id={`job-progress-gcode-${index}`}>
+                    <Download size={13} /> G-code
+                  </button>
+                ) : null}
+                <button
+                  type="button"
+                  className="btn btn-ghost"
+                  disabled={busy || !view.canCancel}
+                  title={!view.canCancel && view.cancelHint ? view.cancelHint : undefined}
+                  onClick={() => cancel(view)}
+                  id={`job-progress-cancel-${index}`}
+                >
                   <Square size={13} /> 取消（记断点）
                 </button>
               </>

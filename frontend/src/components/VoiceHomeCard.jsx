@@ -266,7 +266,7 @@ export default function VoiceHomeCard({ active = true }) {
     setMessage("");
     try {
       await writeToken(action, credentialRevision);
-      setMessage(action === "clear" ? "Home Assistant 令牌已撤销，旧审批失效；真实控制保持禁用。" : "令牌已保存到独立凭据表；不会回显或写入普通配置。真实控制保持禁用。");
+      setMessage(action === "clear" ? "Home Assistant 令牌已撤销，旧审批失效；查询与控制权限已一并关闭。" : "令牌已保存到独立凭据表（不会回显或写入普通配置）；需在下方开启查询或控制权限后才会生效。");
     } catch (e) {
       setToken("");
       setError(e?.code === "home_conflict" ? "凭据版本发生变化，请重新加载。" : e?.message || "令牌操作失败");

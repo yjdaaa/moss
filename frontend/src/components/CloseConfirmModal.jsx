@@ -16,10 +16,11 @@ function CloseConfirmModalBody({ onClose, onConfirm }) {
   const [remember, setRemember] = useState(false);
   const backdropRef = useRef(null);
   const dialogRef = useRef(null);
+  const confirmBtnRef = useRef(null);
   const backdropPressRef = useRef(false);
   const trayCopy = trayActionCopy();
 
-  useModalFocusTrap({ backdropRef, dialogRef });
+  useModalFocusTrap({ backdropRef, dialogRef, initialFocusRef: confirmBtnRef });
 
   useEffect(() => {
     const onKey = (e) => {
@@ -55,7 +56,20 @@ function CloseConfirmModalBody({ onClose, onConfirm }) {
         backdropPressRef.current = false;
       }}
     >
-      <div ref={dialogRef} className="mat-modal close-confirm-box-2" role="dialog" aria-modal="true" aria-labelledby="close-confirm-title">
+      <div
+        ref={dialogRef}
+        className="mat-modal close-confirm-box-2"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="close-confirm-title"
+        onKeyDown={(e) => {
+          if (e.defaultPrevented || e.isComposing || e.keyCode === 229) return;
+          if (e.key === "Enter" && selectedAction === "tray" && e.target?.tagName === "INPUT") {
+            e.preventDefault();
+            handleConfirm();
+          }
+        }}
+      >
         <div className="mat-modal-head">
           <h3 id="close-confirm-title" className="close-confirm-heading">
             <AlertCircle size={18} className="close-confirm-icon" />
@@ -128,6 +142,7 @@ function CloseConfirmModalBody({ onClose, onConfirm }) {
             取消
           </button>
           <button
+            ref={confirmBtnRef}
             type="button"
             className={`btn ${selectedAction === "exit" ? "btn-danger" : "btn-primary"}`}
             onClick={handleConfirm}

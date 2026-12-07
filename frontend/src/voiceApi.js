@@ -47,6 +47,7 @@ const LIFECYCLE_COMMANDS = new Set([
 ]);
 
 let liteStatusInFlight = null;
+let wakewordStatusInFlight = null;
 let cloneCancelRequested = false;
 
 /**
@@ -122,8 +123,14 @@ export const voiceApi = {
       throw error;
     }
   },
-  // n61 设备唤醒词（仅打包私密窗口）
-  wakewordStatus: () => invokeVoice("voice_wakeword_status"),
+  // n61 设备唤醒词（仅打包私密窗口；并发请求合并为一趟 IPC）
+  wakewordStatus: () => {
+    if (wakewordStatusInFlight) return wakewordStatusInFlight;
+    wakewordStatusInFlight = invokeVoice("voice_wakeword_status").finally(() => {
+      wakewordStatusInFlight = null;
+    });
+    return wakewordStatusInFlight;
+  },
   wakewordImportBase: () => invokeVoice("voice_wakeword_import_base"),
   wakewordManage: async (input) => {
     const result = await invokeVoice("voice_wakeword_manage", { input });

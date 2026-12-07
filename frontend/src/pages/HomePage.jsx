@@ -141,9 +141,10 @@ export function HomePage({
     }
     return { shape: "none", double: false, boardWidthMm: "", boardHeightMm: "" };
   });
-  const [fontSizeMm, setFontSizeMm] = useState(
-    () => Number(readLocal("laser-forge-font-size", "12") || 12)
-  );
+  const [fontSizeMm, setFontSizeMm] = useState(() => {
+    const saved = Number(readLocal("laser-forge-font-size", "12"));
+    return Number.isFinite(saved) && saved >= 1 && saved <= 100 ? saved : 12;
+  });
   const [textStyle, setTextStyle] = useState(
     () => resolveTextStyle(readLocal("laser-forge-text-style", "outline")).style
   );
@@ -218,7 +219,6 @@ export function HomePage({
     mcpStatus,
     previewUrl,
     gcodeText,
-    setGcodeText,
     timeEstimate,
     dimensions,
     fitNote,
@@ -448,7 +448,9 @@ export function HomePage({
       ["laser-forge-mat", selectedMaterial],
       ["laser-forge-thick", selectedThickness],
       ["laser-forge-text", textContent],
-      ["laser-forge-font-size", String(fontSizeMm)],
+      ...(Number.isFinite(fontSizeMm) && fontSizeMm >= 1 && fontSizeMm <= 100
+        ? [["laser-forge-font-size", String(fontSizeMm)]]
+        : []),
       ["laser-forge-text-style", textStyle],
       ["laser-forge-text-border", JSON.stringify(textBorder)],
     ];
@@ -572,6 +574,11 @@ export function HomePage({
         addLog("PREVIEW", "已保留当前轨迹与 G-code", "info");
         return;
       }
+    }
+
+    if (activeTool === "text" && (!Number.isFinite(Number(fontSizeMm)) || Number(fontSizeMm) < 1 || Number(fontSizeMm) > 100)) {
+      showAlert("请输入 1 ~ 100 mm 之间的有效字高", { title: "字高填写有误", tone: "warning" });
+      return;
     }
 
     const manual = activeTool === "gcode" ? null : manualParamsPayload({
@@ -1224,7 +1231,7 @@ export function HomePage({
                 { id: "text", label: "矢量文字", icon: Type },
                 { id: "image", label: "图片处理", icon: ImageIcon },
                 { id: "gcode", label: "已有G码", icon: FileCode },
-                { id: "draw", label: "创意画板", icon: PenTool, jump: "/draw" },
+                { id: "draw", label: "创作画板", icon: PenTool, jump: "/draw" },
               ].map((t) => {
                 const Icon = t.icon;
                 const active = !t.jump && activeTool === t.id;
@@ -1409,10 +1416,6 @@ export function HomePage({
         logs={logs}
         onClear={() => setLogs([])}
         gcodeText={gcodeText}
-        onClearGcode={() => {
-          setGcodeText("");
-          addLog("GCODE", "已清空当前 G-code 刀路视图", "info");
-        }}
         currentLine={sendProgress?.sent || 0}
         totalLines={sendProgress?.total || 0}
         mcpStatus={effectiveMcpStatus}

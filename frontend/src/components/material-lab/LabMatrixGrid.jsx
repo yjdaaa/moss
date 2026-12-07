@@ -32,6 +32,7 @@ export function LabMatrixGrid({
   selectedCellNum,
   handleSaveBestCell,
   matrixSendState,
+  savingCell = false,
 }) {
   return (
     <div className="lab-row-12">
@@ -64,7 +65,7 @@ export function LabMatrixGrid({
                   <button
                     type="button"
                     key={cell.id || i}
-                    disabled={!interactive}
+                    disabled={!interactive || savingCell}
                     aria-pressed={interactive ? selected : undefined}
                     onClick={interactive ? () => handleSaveBestCell(i) : undefined}
                     className={`lab-matrix-cell${selected ? " is-selected" : ""}`}

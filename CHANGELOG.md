@@ -4,6 +4,13 @@
 
 ## [Unreleased]
 
+### 全站界面体验与性能治理：防串台丢草稿、拉齐工作台与画板交互并消除语音/孪生高频无效重绘（2026-12-07）
+
+- **现象**：标定向导换材料残留未存输入可能串写；语音中心收起分组或切标签会卸载丢草稿，对话 140 ms 轮询与眼球移动带动隐藏标签重算；工作台字高与实验室数字框退格回弹 `0`、实时调参失败无提示，画板缺现场移头、实时调参、底栏走边框与底图清理；孪生页遥测模式底栏仍显示推演倒计时且露 `JobWorker` 术语，临时配对码过期不隐藏，关闭确认框回车误触取消。
+- **根因与修复**：新增 `DraftNumberInput` 保留编辑期字符串草稿，覆盖字高、材料参数、标定矩阵与孪生起点；`CalibrationWizard` 换料重置草稿并收紧过扫描渲染条件；画板 `DrawSendCard` 复用十字方向键 `WorkbenchHeadJogPanel` 与就地报错 `LiveOverrideBar`，底栏补「先走边框」，垫入参考底图自动替换旧图并可一键移除，画板与实验室下发成功同步连通态；孪生页按模式切换底栏控制、捕获指针防断触、按需排帧并自适应矮屏高度，相机页去重 `frameMeta` 空转重绘；语音中心冻结非激活标签、`VoiceGroup` 切标签与收起保活（`official-jev` 与 USB 配网保留收起卸载清明文凭据）、`MossVoiceTwin` 直写 CSS 变量、按链路与可见性门控轮询、统一 `ExperienceGroup` 保存并清理内部术语；补齐配对码到期隐藏、`SendOverlay` 焦点环与 `CloseConfirmModal` 默认焦点。硬件安全门禁不变。
+- **验证**：`node scripts/verify.mjs --finish` 通过（130 项脚本单测、全工作区 Clippy 与单测、前端 ESLint 零告警、627 项前端单测、生产构建、24 项 Playwright 浏览器交互测试、41 项回环 E2E 测试及本机桌面程序快更全部通过）。未连接实体激光机与小智硬件实测。
+- **关联**：`frontend/src/components/{DraftNumberInput.jsx,CalibrationWizard.jsx,VoiceLayout.jsx,MossVoiceTwin.jsx,SendOverlay.jsx,CloseConfirmModal.jsx,PhoneLinkSection.jsx,JobProgressDock.jsx}`、`frontend/src/components/{workbench/WorkbenchHeadJogPanel.jsx,workbench/WorkbenchMonitorCard.jsx,draw/DrawSendCard.jsx}`、`frontend/src/pages/{HomePage.jsx,DrawPage.jsx,MaterialLabPage.jsx,TwinPage.jsx,CameraPage.jsx,VoicePage.jsx}`、`docs/developer/frontend-behavior.md`。
+
 ### 通信链路支持双配置单活连接/断开与掉线检测，未连接点击真机空跑开关即时提示并可就地连接（2026-12-07）
 
 - **现象**：通信链路只有“握手探测”按钮与“未探测 / 握手通过”文案，缺少明确的连接/断开入口且拔线或关机后仍显示在线，串口与 Wi-Fi 两路配置也无法同时查看优先级；未连接激光机时点击语音中心「允许 AI 真机空跑测试（不出光、限速）」开关显示为手型光标却无任何响应或提示。

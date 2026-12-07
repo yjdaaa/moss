@@ -1,4 +1,4 @@
-import React from "react";
+import React, { useRef } from "react";
 import { VoiceGroup } from "./VoiceLayout.jsx";
 import VoiceWakeWordCard from "./VoiceWakeWordCard.jsx";
 
@@ -6,6 +6,8 @@ import VoiceWakeWordCard from "./VoiceWakeWordCard.jsx";
 // n69 同日“完整整理”：原“唤醒词与音量”标签并入“设备”，音量只在“已连接设备”的快捷控制里调，不再重复一份）。
 // 推送会重启设备并写闪存，每台推送前仍逐台确认（VoiceWakeWordCard 内）。
 export default function VoiceWakeWordSection({ mode, active = true }) {
+  const mountedRef = useRef(false);
+  if (active) mountedRef.current = true;
   if (mode !== "builtin") {
     return (
       <div className="voice-hint" id="voice-wake-volume-mode-hint">
@@ -16,8 +18,8 @@ export default function VoiceWakeWordSection({ mode, active = true }) {
   return (
     <VoiceGroup id="wake-word" title="唤醒词" summary="默认“你好小智”，可改为“你好 MOSS”等；每台推送前确认" lazy>
       <div className="voice-stack" id="voice-wake-word-section">
-        {/* 只在“设备”标签打开、且本组展开时挂载，避免后台每 5 秒查询唤醒词状态 */}
-        {active && <VoiceWakeWordCard />}
+        {/* 首次打开“设备”标签并展开本组时才挂载；切走标签后保持挂载不丢草稿，由 VoiceSurfaceVisibleContext 暂停后台轮询 */}
+        {(mountedRef.current || active) && <VoiceWakeWordCard />}
       </div>
     </VoiceGroup>
   );

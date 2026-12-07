@@ -1031,14 +1031,14 @@ export function resolveTwinHeadPose({
         power: spindle,
         powerRatio: clamp(spindle / DEFAULT_POWER_SCALE, 0, 1),
         feedRate: feed,
-        sourceLabel: "JobWorker 实时下发 + 固件坐标 ($RI)",
+        sourceLabel: "加工同步 + 实机实时坐标",
         isLiveHardware: true,
       };
     }
     return {
       ...base,
       laserOn: Boolean(jobRunning && base.laserOn),
-      sourceLabel: jobRunning ? "JobWorker 实时下发同步" : "任务记录断点行映射",
+      sourceLabel: jobRunning ? "加工下发实时同步" : "任务记录断点行映射",
       isLiveHardware: Boolean(jobRunning),
     };
   }

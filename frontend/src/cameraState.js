@@ -74,9 +74,9 @@ export function cameraDevicesView(builtinStatus) {
     } else if (!online) {
       disabledReason = "设备当前离线";
     } else if (!mcpSupported) {
-      disabledReason = "设备未启用设备端 MCP";
+      disabledReason = "设备固件未开启远程控制能力";
     } else if (hasCameraTool === false) {
-      disabledReason = "该设备固件未上报摄像头工具（self.camera.take_photo）";
+      disabledReason = "该设备固件不支持拍照功能（未上报 self.camera.take_photo）";
     }
     const sessionState = session?.state || null;
     devices.push({
@@ -133,7 +133,7 @@ export function shouldAutoCaptureNext({ autoEnabled, device, frameView }) {
     return { allow: false, pausedReason: device.disabledReason || "当前设备暂不可抓拍" };
   }
   if (frameView?.has_camera_tool === false) {
-    return { allow: false, pausedReason: "该设备固件未上报摄像头工具（self.camera.take_photo）" };
+    return { allow: false, pausedReason: "该设备固件不支持拍照功能（未上报 self.camera.take_photo）" };
   }
   if (frameView?.online === false) {
     return { allow: false, pausedReason: "设备刚刚离线，等待重连…" };
