@@ -10,10 +10,9 @@ pub(crate) fn normalize_mcp_endpoint(value: &str) -> Option<String> {
 /// （来自内置语音服务）；未知时为 null。2026-11-17 删除的自建链路（遗留 `self_hosted`）按内置链路报告，
 /// 与桌面端启动时的设置迁移一致。
 pub(crate) fn voice_status_json(
-    runtime_path: Option<&std::path::Path>,
+    settings: &serde_json::Map<String, serde_json::Value>,
     telemetry: &laser_contracts::VoiceTelemetry,
 ) -> serde_json::Value {
-    let settings = read_runtime_settings(runtime_path);
     let mode = match settings
         .get("voice")
         .and_then(|voice| voice.get("mode"))
@@ -193,8 +192,10 @@ pub(crate) fn mcp_status_json(
     })
 }
 
-pub(crate) fn configured_mcp_endpoint(runtime_path: Option<&std::path::Path>) -> Option<String> {
-    let saved = read_runtime_settings(runtime_path)
+pub(crate) fn configured_mcp_endpoint(
+    settings: &serde_json::Map<String, serde_json::Value>,
+) -> Option<String> {
+    let saved = settings
         .get("mcp_endpoint")
         .and_then(|item| item.as_str())
         .map(str::to_owned);

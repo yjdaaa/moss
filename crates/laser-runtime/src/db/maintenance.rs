@@ -175,18 +175,10 @@ impl RuntimeDb {
         Ok(removed)
     }
 
-    /// 启动时回收 `generated_assets/` 与 `previews/` 中已被历史定额清理淘汰且超过 7 天无人引用的自动生成产物。
-    /// 绝不触碰 `uploads/` 用户上传目录、符号链接、7 天内新文件或仍在任何表记录中出现过文件名的产物。
-    pub fn prune_orphan_generated_files(
+    /// 纯只读收集所有数据库记录中引用过的自动生成产物文件名（供后台清理在释放数据库锁后再扫描文件系统，避免磁盘 I/O 持锁阻塞语音急停或写库）。
+    pub fn collect_referenced_artifact_names(
         &self,
-        generated_dirs: &[&Path],
-        now: f64,
-    ) -> Result<usize, SchemaError> {
-        const ORPHAN_GENERATED_MIN_AGE_SECS: f64 = 7.0 * 86_400.0;
-        if !now.is_finite() || now <= ORPHAN_GENERATED_MIN_AGE_SECS {
-            return Ok(0);
-        }
-        let cutoff = now - ORPHAN_GENERATED_MIN_AGE_SECS;
+    ) -> Result<std::collections::HashSet<String>, SchemaError> {
         let mut referenced = std::collections::HashSet::new();
 
         fn record_str_ref(raw: &str, set: &mut std::collections::HashSet<String>) {
@@ -246,6 +238,20 @@ impl RuntimeDb {
                 record_str_ref(&path, &mut referenced);
             }
         }
+        Ok(referenced)
+    }
+
+    /// 在不持有任何数据库锁的前提下，按给定的已引用文件名集合回收 `generated_dirs` 中超过 7 天无人引用的自动生成产物。
+    pub fn prune_orphan_generated_files_with_refs(
+        generated_dirs: &[&Path],
+        referenced: &std::collections::HashSet<String>,
+        now: f64,
+    ) -> usize {
+        const ORPHAN_GENERATED_MIN_AGE_SECS: f64 = 7.0 * 86_400.0;
+        if !now.is_finite() || now <= ORPHAN_GENERATED_MIN_AGE_SECS {
+            return 0;
+        }
+        let cutoff = now - ORPHAN_GENERATED_MIN_AGE_SECS;
 
         fn is_generated_artifact_name(name: &str) -> bool {
             if name.starts_with('.') {
@@ -290,7 +296,26 @@ impl RuntimeDb {
                 }
             }
         }
-        Ok(removed)
+        removed
+    }
+
+    /// 启动时回收 `generated_assets/` 与 `previews/` 中已被历史定额清理淘汰且超过 7 天无人引用的自动生成产物。
+    /// 绝不触碰 `uploads/` 用户上传目录、符号链接、7 天内新文件或仍在任何表记录中出现过文件名的产物。
+    pub fn prune_orphan_generated_files(
+        &self,
+        generated_dirs: &[&Path],
+        now: f64,
+    ) -> Result<usize, SchemaError> {
+        const ORPHAN_GENERATED_MIN_AGE_SECS: f64 = 7.0 * 86_400.0;
+        if !now.is_finite() || now <= ORPHAN_GENERATED_MIN_AGE_SECS {
+            return Ok(0);
+        }
+        let referenced = self.collect_referenced_artifact_names()?;
+        Ok(Self::prune_orphan_generated_files_with_refs(
+            generated_dirs,
+            &referenced,
+            now,
+        ))
     }
 
     /// 退出前执行统计优化与限时 WAL 截断归并，避免阻塞停机路径的同时收回 `.sqlite-wal` 体积。

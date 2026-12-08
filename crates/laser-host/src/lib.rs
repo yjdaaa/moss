@@ -416,6 +416,9 @@ impl laser_mcp::HostBackend for InProcessBackend {
     }
 
     fn default_connection(&self) -> Option<serde_json::Map<String, serde_json::Value>> {
+        if !self.api.is_laser_connected() {
+            return None;
+        }
         self.api
             .verified_connection()
             .and_then(|record| record["fields"].as_object().cloned())
@@ -487,6 +490,9 @@ impl laser_mcp::HostBackend for VoiceBackend {
     }
 
     fn default_connection(&self) -> Option<serde_json::Map<String, serde_json::Value>> {
+        if !self.api.is_laser_connected() {
+            return None;
+        }
         self.api
             .verified_connection()
             .and_then(|record| record["fields"].as_object().cloned())
@@ -2065,5 +2071,152 @@ mod tests {
         assert_eq!(api.voice_telemetry().pulse(), (Some("speaking"), 42));
         assert_eq!(other.voice_telemetry().device_sessions(), None);
         assert_eq!(other.voice_telemetry().pulse(), (None, 0));
+    }
+
+    #[test]
+    fn disconnect_blocks_mcp_and_voice_tool_dispatch_from_using_remembered_connection() {
+        use laser_mcp::HostBackend as _;
+        use laser_runtime::RuntimeStore as _;
+        let _stats = workflow_tool_stats_guard();
+        let temp = tempfile::tempdir().unwrap();
+        let gen_dir = temp.path().join("generated_assets");
+        std::fs::create_dir_all(&gen_dir).unwrap();
+        let db = Arc::new(std::sync::Mutex::new(
+            laser_runtime::RuntimeDb::open_memory().unwrap(),
+        ));
+        {
+            let guard = db.lock().unwrap();
+            guard
+                .voice_device_seen("dev-disc", "cli-disc", "", "", "", 0.0)
+                .unwrap();
+            guard
+                .set_voice_device_status("dev-disc", laser_runtime::VOICE_DEVICE_ALLOWED, 0.0)
+                .unwrap();
+        }
+        let api = Arc::new(
+            ApiService::new(
+                LaserSettings {
+                    default_connection_mode: "network".into(),
+                    engraving_mode: "raster".into(),
+                    web_host: "127.0.0.1".into(),
+                    web_port: 0,
+                    material_params_file: None,
+                },
+                laser_contracts::builtin_material_library(),
+            )
+            .with_runtime_path(temp.path().to_path_buf())
+            .with_generated_root(gen_dir)
+            .with_store(db.clone())
+            .with_runtime_db(db.clone())
+            .with_mcp_telemetry(Arc::new(laser_contracts::McpTelemetry::new())),
+        );
+        api.register_voice_session("dev-disc", "cli-disc", "sess-disc")
+            .unwrap();
+
+        let grbl_listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = grbl_listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            use std::io::{BufRead, BufReader, Write};
+            if let Ok((stream, _)) = grbl_listener.accept() {
+                let _ = stream.set_read_timeout(Some(Duration::from_millis(500)));
+                let Ok(mut writer) = stream.try_clone() else {
+                    return;
+                };
+                let mut reader = BufReader::new(stream);
+                let mut line = String::new();
+                while reader.read_line(&mut line).unwrap_or(0) > 0 {
+                    let trimmed = line.trim().trim_start_matches('?');
+                    if line.contains('?') {
+                        let _ = write!(writer, "<Idle|MPos:0.000,0.000,0.000>\r\n");
+                    }
+                    if trimmed == "$$" {
+                        let _ = write!(writer, "$30=1000\r\n$32=1\r\nok\r\n");
+                    } else if trimmed == "$CD" {
+                        let _ = write!(writer, "error:3\r\n");
+                    } else if trimmed == "$I" {
+                        let _ = write!(writer, "[VER:1.1h.20190825:]\r\nok\r\n");
+                    }
+                    line.clear();
+                }
+            }
+        });
+
+        let (st_chk, chk_body) = api.dispatch_json(
+            "POST",
+            "/api/connection/check",
+            &serde_json::json!({
+                "connection_mode": "network",
+                "network_host": "127.0.0.1",
+                "network_telnet_port": port,
+            }),
+            laser_contracts::CallerContext::Desktop,
+        );
+        assert_eq!(st_chk, 200, "{chk_body}");
+
+        let mcp_backend = InProcessBackend { api: api.clone() };
+        let voice_backend = VoiceBackend {
+            api: api.clone(),
+            device_id: "dev-disc".into(),
+            session_id: "sess-disc".into(),
+            short_job_watch: None,
+        };
+        assert!(mcp_backend.default_connection().is_some());
+        assert!(voice_backend.default_connection().is_some());
+        assert!(mcp_backend.has_configured_connection());
+
+        // 工作台断开连接后，MCP 与内置语音均不再回填记住的连接，发送工具返回明确中文断开提示
+        let (st_disc, _) = api.dispatch_json(
+            "POST",
+            "/api/connection/disconnect",
+            &serde_json::json!({}),
+            laser_contracts::CallerContext::Desktop,
+        );
+        assert_eq!(st_disc, 200);
+        assert!(mcp_backend.default_connection().is_none());
+        assert!(voice_backend.default_connection().is_none());
+        assert!(!mcp_backend.has_configured_connection());
+
+        let preview = laser_mcp::dispatch_tool_call_with(
+            "laser_workflow_tool",
+            &serde_json::json!({
+                "action": "preview",
+                "text": "HI",
+                "material": "椴木",
+                "thickness_mm": 3.0,
+            }),
+            false,
+            Some(&voice_backend),
+        );
+        assert!(preview.success, "{preview:?}");
+        let wf_id = db
+            .list_recent(laser_runtime::RecordKind::Workflow, 1)
+            .unwrap()
+            .into_iter()
+            .next()
+            .expect("created preview workflow")
+            .id;
+
+        for backend in [
+            &mcp_backend as &dyn laser_mcp::HostBackend,
+            &voice_backend as &dyn laser_mcp::HostBackend,
+        ] {
+            let send_res = laser_mcp::dispatch_tool_call_with(
+                "laser_workflow_tool",
+                &serde_json::json!({
+                    "action": "confirm_send",
+                    "workflow_id": wf_id,
+                    "confirmed": true,
+                }),
+                false,
+                Some(backend),
+            );
+            assert!(!send_res.success, "{send_res:?}");
+            assert!(
+                send_res
+                    .result
+                    .contains("设备已断开，请先在桌面工作台连接设备"),
+                "{send_res:?}"
+            );
+        }
     }
 }

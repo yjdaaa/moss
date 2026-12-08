@@ -604,25 +604,115 @@ test("双通道并列视图（串口优先 + 单活连接标记）、主动断�
   assert.equal(lostPres.lost, true);
   assert.equal(lostPres.summary, "USB 串口已拔出");
 
-  // 握手完成时刻 checkedAt 必须在异步请求返回后采集，晚于请求在途时刻，防止在途 /api/system/info 轮询竞态误清连接
-  let midFlightAt = 0;
-  let delayedProbe = await (async () => {
+  const busyUnknownPres = await checkControllerPresence(async () => ({
+    ok: true,
+    data: {
+      success: true,
+      result: { connected: null, lost: false, busy: true, target_key: "network:<device-ip>:23" },
+    },
+  }));
+  assert.equal(busyUnknownPres.ok, true);
+  assert.equal(busyUnknownPres.connected, null, "任务忙碌期间 connected=null 应原样保留为未知态而非转成 false");
+  assert.equal(busyUnknownPres.busy, true);
+
+  const {
+    backendTargetMatchesLocal,
+    connectionSummaryView,
+    shouldAutoDisconnectOnFormChange,
+  } = await import("../src/deviceConnection.js");
+  assert.equal(
+    backendTargetMatchesLocal("serial:COM9:115200", "serial::115200", { allowEmptyLocalTarget: true }),
+    true,
+    "掉线归属：前端空串口自动选首个端口时应匹配后端枚举出的同波特率串口",
+  );
+  assert.equal(
+    backendTargetMatchesLocal("serial:COM9:115200", "serial::115200", { allowEmptyLocalTarget: false }),
+    false,
+    "正向同步在线态：前端未配置端口时不得凭空匹配任意已连串口",
+  );
+  assert.equal(
+    backendTargetMatchesLocal("serial:COM10:115200", "serial:\\\\.\\com10:115200"),
+    true,
+    "Windows 串口大小写与 \\\\.\\ 前缀规范化后应一致匹配",
+  );
+  assert.equal(
+    backendTargetMatchesLocal("network:fluidnc.local:23", "network:FluidNC.local:23"),
+    true,
+    "网络主机名忽略大小写匹配",
+  );
+  assert.equal(
+    backendTargetMatchesLocal("network:fe80::1:23", "network:[FE80::1]:23"),
+    true,
+    "IPv6 方括号剥离与大小写规范化后一致匹配",
+  );
+  assert.equal(
+    backendTargetMatchesLocal("serial:COM9:115200", "serial:COM8:115200", { allowEmptyLocalTarget: true }),
+    false,
+    "用户已切换到其他串口号时不得误匹配旧目标掉线",
+  );
+  assert.equal(
+    connectionSummaryView(form, { connected: null, checkedAt: 1700000000000 }).statusText,
+    "状态未知",
+  );
+  assert.equal(
+    shouldAutoDisconnectOnFormChange({ wasConnected: true, desktopMain: true, readOnlyClient: false }),
+    true,
+    "桌面主窗口改连接表单时应发断开请求",
+  );
+  assert.equal(
+    shouldAutoDisconnectOnFormChange({
+      wasConnected: true,
+      desktopMain: false,
+      readOnlyClient: true,
+      sessionOwnedConnection: true,
+    }),
+    false,
+    "手机远程或局域网只读客户端改本地表单绝不能清掉桌面已连接状态",
+  );
+  assert.equal(
+    shouldAutoDisconnectOnFormChange({
+      wasConnected: true,
+      desktopMain: false,
+      readOnlyClient: false,
+      sessionOwnedConnection: false,
+    }),
+    false,
+    "非连接所有者的旁路会话改表单不发断开",
+  );
+  assert.equal(
+    shouldAutoDisconnectOnFormChange({
+      wasConnected: true,
+      desktopMain: false,
+      readOnlyClient: false,
+      sessionOwnedConnection: true,
+    }),
+    true,
+    "独立本机工作台会话主动建立连接后改表单可断开自身连接",
+  );
+
+  // 握手完成时刻 checkedAt 必须在异步请求返回后采集，严格晚于发起时刻且不早于请求在途时刻，防止在途 /api/system/info 轮询竞态误清连接
+  const startedAt = Date.now();
+  const delayedProbe = await (async () => {
     let mid = 0;
     const out = await probeControllerConnection(async () => {
-      await new Promise((r) => setTimeout(r, 8));
+      await new Promise((r) => setTimeout(r, 12));
       mid = Date.now();
-      await new Promise((r) => setTimeout(r, 8));
+      await new Promise((r) => setTimeout(r, 12));
       return {
         ok: true,
         data: { success: true, result: { network_connected: true, summary: "Idle" } },
       };
     }, form);
-    assert.ok(mid > midFlightAt);
     assert.ok(
-      out.status.checkedAt >= mid,
+      mid > startedAt,
+      `在途时刻 (${mid}) 须严格晚于握手发起时刻 (${startedAt})`,
+    );
+    assert.ok(
+      out.status.checkedAt > startedAt && out.status.checkedAt >= mid,
       `checkedAt (${out.status.checkedAt}) 须在握手返回后采集，不得早于在途时刻 (${mid})`,
     );
     return out;
   })();
   assert.equal(delayedProbe.connected, true);
+  assert.equal(delayedProbe.status.ownedBySession, true);
 });

@@ -113,9 +113,11 @@ export function Navbar({
   const hardwareToneClass =
     hardware.tone === "ok"
       ? "ob-pill--ok online"
-      : hardware.tone === "bad"
-        ? "ob-pill--bad offline"
-        : "ob-pill--off offline";
+      : hardware.tone === "warn"
+        ? "ob-pill--warn offline"
+        : hardware.tone === "bad"
+          ? "ob-pill--bad offline"
+          : "ob-pill--off offline";
 
   return (
     <header className={`ob-top${compact ? " ob-top--compact" : ""}`} ref={headerRef} data-compact={compact ? "true" : "false"}>

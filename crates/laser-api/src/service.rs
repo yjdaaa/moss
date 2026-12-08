@@ -8,6 +8,13 @@ pub(crate) struct ConnectedTargetState {
     pub serial_enumerated_at_connect: bool,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct LaserDisconnectNotice {
+    pub target_key: String,
+    pub summary: String,
+    pub at_ms: u64,
+}
+
 impl ApiService {
     pub fn new(
         settings: laser_runtime::LaserSettings,
@@ -68,18 +75,41 @@ impl ApiService {
             dry_run: std::sync::Arc::new(laser_device::DryRunState::default()),
             laser_connected: std::sync::atomic::AtomicBool::new(false),
             laser_connected_target: std::sync::RwLock::new(None),
+            last_laser_disconnect: std::sync::RwLock::new(None),
+            low_disk_cached: std::sync::atomic::AtomicBool::new(false),
+            guardian_wake: std::sync::Arc::new(guardian::GuardianWake::new()),
+            guardian_started: std::sync::atomic::AtomicBool::new(false),
+            guardian_config: guardian::GuardianConfig::default(),
             #[cfg(test)]
             jev_endpoint_override: None,
         }
     }
 
-    /// LB2 当前真机空跑模式快照（自动结算 60 分钟到期）。
+    #[cfg(test)]
+    pub(crate) fn with_guardian_config(mut self, cfg: guardian::GuardianConfig) -> Self {
+        self.guardian_config = cfg;
+        self
+    }
+
+    /// LB2 当前真机空跑模式快照（自动结算 60 分钟到期；首次跨过到期点时单次写入诊断提醒）。
     pub fn dry_run_snapshot(&self) -> laser_device::DryRunSnapshot {
-        self.dry_run.snapshot_now()
+        let (snap, just_expired) = self.dry_run.expire_if_due_now();
+        if just_expired {
+            self.emit_event(LaserEvent {
+                level: LaserEventLevel::Warn,
+                text: format!(
+                    "真机空跑模式已满 60 分钟自动关闭（原限速 {} mm/min），后续发送将恢复正常出光功率",
+                    snap.max_feed_mm_min
+                ),
+                hint: Some("若仍需不出光空跑测试，可在语音中心重新开启真机空跑".to_owned()),
+                detail: None,
+            });
+        }
+        snap
     }
 
     pub fn is_dry_run_active(&self) -> bool {
-        self.dry_run.active_policy_now().is_some()
+        self.dry_run_snapshot().enabled
     }
 
     /// 当前进程内工作台最近一次激光机连接握手是否在线（重启后默认 false，主动断开或掉线后归 false）。
@@ -109,21 +139,37 @@ impl ApiService {
             .and_then(|slot| slot.clone())
     }
 
+    pub(crate) fn last_laser_disconnect(&self) -> Option<LaserDisconnectNotice> {
+        self.last_laser_disconnect
+            .read()
+            .ok()
+            .and_then(|slot| slot.clone())
+    }
+
+    fn clear_last_laser_disconnect(&self) {
+        if let Ok(mut slot) = self.last_laser_disconnect.write() {
+            *slot = None;
+        }
+    }
+
     pub(crate) fn set_laser_connected(&self, connected: bool) {
+        self.clear_last_laser_disconnect();
         if let Ok(mut target) = self.laser_connected_target.write() {
             if !connected {
                 *target = None;
             }
             self.laser_connected
                 .store(connected, std::sync::atomic::Ordering::Release);
-            return;
+        } else {
+            self.laser_connected
+                .store(connected, std::sync::atomic::Ordering::Release);
         }
-        self.laser_connected
-            .store(connected, std::sync::atomic::Ordering::Release);
+        self.notify_background_guardian();
     }
 
     #[cfg(test)]
     pub(crate) fn set_laser_connected_target(&self, target_key: String) {
+        self.clear_last_laser_disconnect();
         if let Ok(mut target) = self.laser_connected_target.write() {
             *target = Some(ConnectedTargetState {
                 target_key,
@@ -132,10 +178,11 @@ impl ApiService {
             });
             self.laser_connected
                 .store(true, std::sync::atomic::Ordering::Release);
-            return;
+        } else {
+            self.laser_connected
+                .store(true, std::sync::atomic::Ordering::Release);
         }
-        self.laser_connected
-            .store(true, std::sync::atomic::Ordering::Release);
+        self.notify_background_guardian();
     }
 
     pub(crate) fn set_laser_connected_spec(&self, spec: &laser_device::ConnectionSpec) {
@@ -149,6 +196,7 @@ impl ApiService {
             }
             laser_device::ConnectionSpec::Tcp { .. } => false,
         };
+        self.clear_last_laser_disconnect();
         if let Ok(mut target) = self.laser_connected_target.write() {
             *target = Some(ConnectedTargetState {
                 target_key,
@@ -157,14 +205,16 @@ impl ApiService {
             });
             self.laser_connected
                 .store(true, std::sync::atomic::Ordering::Release);
-            return;
+        } else {
+            self.laser_connected
+                .store(true, std::sync::atomic::Ordering::Release);
         }
-        self.laser_connected
-            .store(true, std::sync::atomic::Ordering::Release);
+        self.notify_background_guardian();
     }
 
     /// 工作台切换到另一连接目标时清空旧目标的连通标记，避免拿上一台机器的连通态给新目标放行空跑。
     pub(crate) fn clear_laser_connected_if_different_target(&self, next_target_key: &str) {
+        let mut cleared = false;
         if let Ok(mut slot) = self.laser_connected_target.write()
             && slot
                 .as_ref()
@@ -173,11 +223,21 @@ impl ApiService {
             *slot = None;
             self.laser_connected
                 .store(false, std::sync::atomic::Ordering::Release);
+            cleared = true;
+        }
+        if cleared {
+            self.clear_last_laser_disconnect();
+            self.notify_background_guardian();
         }
     }
 
-    /// 在线巡检发现指定目标掉线时按目标键 CAS 清零，避免巡检途中用户已切换到新目标而被误清。
-    pub(crate) fn clear_laser_connected_if_same_target(&self, expected_target_key: &str) -> bool {
+    /// 在线巡检发现指定目标被动掉线时按目标键 CAS 清零并记录掉线原因与毫秒时间戳，避免巡检途中用户已切到新目标而被误清。
+    pub(crate) fn record_laser_connection_lost(
+        &self,
+        expected_target_key: &str,
+        summary: String,
+    ) -> bool {
+        let mut matched = false;
         if let Ok(mut slot) = self.laser_connected_target.write()
             && slot
                 .as_ref()
@@ -186,9 +246,20 @@ impl ApiService {
             *slot = None;
             self.laser_connected
                 .store(false, std::sync::atomic::Ordering::Release);
-            return true;
+            matched = true;
         }
-        false
+        if !matched {
+            return false;
+        }
+        if let Ok(mut disc) = self.last_laser_disconnect.write() {
+            *disc = Some(LaserDisconnectNotice {
+                target_key: expected_target_key.to_owned(),
+                summary,
+                at_ms: unix_millis().max(1),
+            });
+        }
+        self.notify_background_guardian();
+        true
     }
 
     /// 注入隔离的 MCP 遥测实例（默认使用进程级全局单例）。
@@ -270,6 +341,7 @@ impl ApiService {
         service: std::sync::Arc<approval::ApprovalService>,
     ) -> Self {
         self.approvals = Some(service);
+        self.bind_approval_wake_hook();
         self
     }
 
@@ -333,6 +405,7 @@ impl ApiService {
     pub fn request_shutdown(&self) {
         self.shutdown_requested
             .store(true, std::sync::atomic::Ordering::SeqCst);
+        self.notify_background_guardian();
     }
 
     pub fn is_shutdown_requested(&self) -> bool {
@@ -440,6 +513,7 @@ impl ApiService {
         self.set_disabled_tools(disabled);
         self.process_trace = Some(laser_runtime::ProcessTrace::new(runtime_path.clone()));
         self.runtime_path = Some(runtime_path);
+        self.refresh_low_disk_cache();
         self
     }
 
@@ -505,6 +579,7 @@ impl ApiService {
                 approval::ApprovalService::new(runtime_db.clone()).with_read_db(read_db.clone()),
             ));
         }
+        self.bind_approval_wake_hook();
         let split_store =
             std::sync::Arc::new(laser_runtime::SplitSqliteStore::new(runtime_db, read_db));
         self.with_store(split_store)

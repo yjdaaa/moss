@@ -773,13 +773,6 @@ export function MaterialLabPage({
       if (outcome.sendState) setMatrixSendState(outcome.sendState);
       setMatrixStatus(outcome.status);
       if (outcome.poll) startMatrixPolling(matrixId);
-      if (res.ok && res.data?.success && !connectionStatus?.connected) {
-        setConnectionStatus?.({
-          connected: true,
-          checkedAt: Date.now(),
-          summary: "标定下发连接已建立",
-        });
-      }
     } catch (e) {
       setMatrixBusy(false);
       setMatrixStatus(`发送网络异常: ${e.message}`);

@@ -4818,6 +4818,11 @@ fn connection_disconnect_presence_and_single_channel_probe_guards() {
         laser_contracts::CallerContext::Desktop,
     );
     assert_eq!(pres_launching["result"]["busy"], true, "{pres_launching}");
+    assert_eq!(
+        pres_launching["result"]["connected"],
+        serde_json::Value::Null,
+        "启动预约占用期间无法在线探活，presence 须返回 connected=null"
+    );
     {
         let mut launching = service.launching_workflows.lock().unwrap();
         launching.active.clear();
@@ -4857,7 +4862,11 @@ fn connection_disconnect_presence_and_single_channel_probe_guards() {
         laser_contracts::CallerContext::Desktop,
     );
     assert_eq!(pres_busy["result"]["busy"], true, "{pres_busy}");
-    assert_eq!(pres_busy["result"]["connected"], true);
+    assert_eq!(
+        pres_busy["result"]["connected"],
+        serde_json::Value::Null,
+        "待确认停机但尚未证实断线时，presence 须返回 connected=null 而非假报在线"
+    );
     service.uncertain_jobs.lock().unwrap().clear();
 
     // 5. 关停设备后，网络 presence 自动检出掉线并清零 laser_connected
@@ -4921,4 +4930,781 @@ fn connection_disconnect_presence_and_single_channel_probe_guards() {
     );
     assert_eq!(pres_serial_lost["result"]["lost"], true);
     assert!(!service.is_laser_connected());
+}
+
+#[test]
+fn background_guardian_auto_detects_disconnects_and_tolerates_single_tcp_blip() {
+    use std::sync::{Arc, Mutex};
+    let ports_state = Arc::new(Mutex::new(vec!["COM9".to_owned()]));
+    let ports_reader = ports_state.clone();
+    let service = Arc::new(
+        ApiService::new(
+            test_loopback_settings(),
+            laser_contracts::builtin_material_library(),
+        )
+        .with_serial_port_lister(Arc::new(move || ports_reader.lock().unwrap().clone()))
+        .with_guardian_config(crate::guardian::GuardianConfig {
+            presence_interval: std::time::Duration::from_millis(45),
+            tcp_retry_delay: std::time::Duration::from_millis(15),
+            disk_check_interval: std::time::Duration::from_secs(60),
+            maintenance_interval: std::time::Duration::from_secs(3600),
+        }),
+    );
+    ApiService::spawn_background_guardian(&service);
+
+    let grbl_listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let live_port = grbl_listener.local_addr().unwrap().port();
+    grbl_listener.set_nonblocking(true).unwrap();
+    let alive = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let drop_next_conn = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let accepted_conns = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let alive_srv = alive.clone();
+    let drop_srv = drop_next_conn.clone();
+    let count_srv = accepted_conns.clone();
+    let srv_handle = std::thread::spawn(move || {
+        use std::io::{BufRead, BufReader, Write};
+        while alive_srv.load(std::sync::atomic::Ordering::Acquire) {
+            match grbl_listener.accept() {
+                Ok((stream, _)) => {
+                    count_srv.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+                    if drop_srv.swap(false, std::sync::atomic::Ordering::AcqRel) {
+                        // 模拟单次无线抖动（立即断开而不回任何 GRBL 状态）
+                        drop(stream);
+                        continue;
+                    }
+                    let _ = stream.set_nonblocking(false);
+                    let _ = stream.set_read_timeout(Some(std::time::Duration::from_millis(250)));
+                    let mut writer = match stream.try_clone() {
+                        Ok(w) => w,
+                        Err(_) => continue,
+                    };
+                    let mut reader = BufReader::new(stream);
+                    let mut line = String::new();
+                    while reader.read_line(&mut line).unwrap_or(0) > 0 {
+                        let trimmed = line.trim().trim_start_matches('?');
+                        if line.contains('?') {
+                            let _ = write!(writer, "<Idle|MPos:0.000,0.000,0.000>\r\n");
+                        }
+                        if trimmed == "$$" {
+                            let _ = write!(writer, "$30=1000\r\n$32=1\r\nok\r\n");
+                        } else if trimmed == "$CD" {
+                            let _ = write!(writer, "error:3\r\n");
+                        } else if trimmed == "$I" {
+                            let _ = write!(writer, "[VER:1.1h.20190825:]\r\nok\r\n");
+                        } else if !trimmed.is_empty() {
+                            let _ = write!(writer, "ok\r\n");
+                        }
+                        line.clear();
+                    }
+                }
+                Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+                Err(_) => break,
+            }
+        }
+    });
+
+    // 1. 建立 Wi-Fi 网络连接，注入一次瞬时断包：后台线程重试通过后必须保持在线，不误报断连
+    drop_next_conn.store(false, std::sync::atomic::Ordering::Release);
+    let (_, ok_probe) = service.dispatch_json(
+        "POST",
+        "/api/connection/check",
+        &serde_json::json!({
+            "connection_mode": "network",
+            "network_host": "127.0.0.1",
+            "network_telnet_port": live_port,
+            "network_timeout": 1.5,
+        }),
+        laser_contracts::CallerContext::Desktop,
+    );
+    assert_eq!(ok_probe["result"]["connected"], true, "{ok_probe}");
+    let after_handshake_conns = accepted_conns.load(std::sync::atomic::Ordering::Acquire);
+    drop_next_conn.store(true, std::sync::atomic::Ordering::Release);
+
+    let blip_deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    while accepted_conns.load(std::sync::atomic::Ordering::Acquire) < after_handshake_conns + 2 {
+        assert!(
+            std::time::Instant::now() < blip_deadline,
+            "后台守护线程未在时限内完成单次抖动后的复核探测"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert!(
+        service.is_laser_connected(),
+        "单次无线抖动复核成功后必须维持已连接状态"
+    );
+
+    // 2. 关停设备（不调用前端 /api/connection/presence）：后台守护线程在识别周期自动更新为离线并填充掉线原因
+    alive.store(false, std::sync::atomic::Ordering::Release);
+    let _ = srv_handle.join();
+
+    let net_lost_deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+    while service.is_laser_connected() {
+        assert!(
+            std::time::Instant::now() < net_lost_deadline,
+            "设备下线后后台守护线程未在识别周期内自动清零连通态"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(15));
+    }
+
+    let expected_net_key = format!("network:127.0.0.1:{live_port}");
+    let (_, info_after_net_loss) = service.dispatch_json(
+        "GET",
+        "/api/system/info",
+        &serde_json::json!({}),
+        laser_contracts::CallerContext::Desktop,
+    );
+    assert_eq!(info_after_net_loss["result"]["laser_connected"], false);
+    assert_eq!(
+        info_after_net_loss["result"]["laser_disconnect_target_key"],
+        expected_net_key
+    );
+    assert!(
+        info_after_net_loss["result"]["laser_disconnect_reason"]
+            .as_str()
+            .unwrap_or("")
+            .contains("网络连接已断开"),
+        "{info_after_net_loss}"
+    );
+    assert!(
+        info_after_net_loss["result"]["laser_disconnect_at_ms"]
+            .as_u64()
+            .unwrap_or(0)
+            > 0,
+        "{info_after_net_loss}"
+    );
+
+    // 未鉴权局域网访问必须脱敏掉线目标与原因
+    let (_, info_unauth_lan) = service.dispatch_json(
+        "GET",
+        "/api/system/info",
+        &serde_json::json!({}),
+        laser_contracts::CallerContext::Lan {
+            pairing_id: String::new(),
+        },
+    );
+    assert!(info_unauth_lan["result"]["laser_disconnect_target_key"].is_null());
+    assert!(info_unauth_lan["result"]["laser_disconnect_reason"].is_null());
+    assert!(info_unauth_lan["result"]["laser_disconnect_at_ms"].is_null());
+
+    // 3. 重新连接 USB 串口应清空旧掉线通知；拔掉 USB（从系统枚举列表消失）后后台线程自动检出拔线
+    let serial_spec = laser_device::ConnectionSpec::Serial {
+        port: "COM9".into(),
+        baud_rate: 115_200,
+    };
+    service.set_laser_connected_spec(&serial_spec);
+    let (_, info_reconnected) = service.dispatch_json(
+        "GET",
+        "/api/system/info",
+        &serde_json::json!({}),
+        laser_contracts::CallerContext::Desktop,
+    );
+    assert_eq!(info_reconnected["result"]["laser_connected"], true);
+    assert!(info_reconnected["result"]["laser_disconnect_reason"].is_null());
+    assert!(info_reconnected["result"]["laser_disconnect_at_ms"].is_null());
+
+    ports_state.lock().unwrap().clear();
+    let serial_lost_deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    while service.is_laser_connected() {
+        assert!(
+            std::time::Instant::now() < serial_lost_deadline,
+            "USB 串口拔出后后台守护线程未在识别周期内自动更新离线状态"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(15));
+    }
+    let (_, info_serial_loss) = service.dispatch_json(
+        "GET",
+        "/api/system/info",
+        &serde_json::json!({}),
+        laser_contracts::CallerContext::Desktop,
+    );
+    assert_eq!(
+        info_serial_loss["result"]["laser_disconnect_target_key"],
+        "serial:COM9:115200"
+    );
+    assert!(
+        info_serial_loss["result"]["laser_disconnect_reason"]
+            .as_str()
+            .unwrap_or("")
+            .contains("COM9"),
+        "{info_serial_loss}"
+    );
+}
+
+#[test]
+fn background_guardian_expires_approvals_and_runs_idle_maintenance_safely() {
+    use std::sync::{Arc, Mutex};
+    let temp = tempfile::tempdir().unwrap();
+    let uploads_dir = temp.path().join("uploads");
+    let generated_dir = temp.path().join("generated_assets");
+    let previews_dir = temp.path().join("previews");
+    std::fs::create_dir_all(&uploads_dir).unwrap();
+    std::fs::create_dir_all(&generated_dir).unwrap();
+    std::fs::create_dir_all(&previews_dir).unwrap();
+
+    // 用户上传目录中的文件即使在任意表无引用也绝不能被后台孤儿清理误删
+    let user_upload_file = uploads_dir.join("user_keep.gcode");
+    std::fs::write(&user_upload_file, b"G0 X0 Y0\n").unwrap();
+
+    let db_path = temp.path().join("runtime.sqlite");
+    let db = Arc::new(Mutex::new(
+        laser_runtime::RuntimeDb::open(&db_path).unwrap(),
+    ));
+    let clock = Arc::new(Mutex::new(1_000.0_f64));
+    let clock_reader = clock.clone();
+    let approval_svc = Arc::new(
+        crate::approval::ApprovalService::new(db.clone())
+            .with_ttl_seconds(30)
+            .with_clock(Arc::new(move || *clock_reader.lock().unwrap())),
+    );
+
+    let service = Arc::new(
+        ApiService::new(
+            test_loopback_settings(),
+            laser_contracts::builtin_material_library(),
+        )
+        .with_runtime_path(temp.path().to_path_buf())
+        .with_upload_root(uploads_dir.clone())
+        .with_generated_root(generated_dir)
+        .with_preview_roots(vec![previews_dir, uploads_dir])
+        .with_runtime_db(db.clone())
+        .with_approval_service(approval_svc.clone())
+        .with_guardian_config(crate::guardian::GuardianConfig {
+            presence_interval: std::time::Duration::from_millis(60),
+            tcp_retry_delay: std::time::Duration::from_millis(15),
+            disk_check_interval: std::time::Duration::from_millis(40),
+            maintenance_interval: std::time::Duration::from_millis(50),
+        }),
+    );
+    ApiService::spawn_background_guardian(&service);
+
+    let wf_doc = serde_json::json!({
+        "workflow_id": "wf_bg_exp",
+        "input": {"material": "椴木板", "thickness_mm": 3.0, "power": 300, "feed_rate": 1500, "passes": 1},
+        "artifacts": {"gcode_file": "job.gcode", "gcode_sha256": "a".repeat(64)},
+    });
+    let created = approval_svc
+        .create(crate::approval::NewApproval {
+            owner: Some("peer-1".into()),
+            voice_permit: None,
+            kind: laser_contracts::ApprovalKind::WorkflowConfirmSend,
+            target_record: "wf_bg_exp".into(),
+            source: laser_contracts::ApprovalSource::McpBridge,
+            session_id: None,
+            request_id: Some("req-bg-1".into()),
+            summary: "测试后台审批到期".into(),
+            facts: crate::approval::record_digest_facts(&wf_doc, &serde_json::Map::new()),
+            connection: laser_contracts::ApprovalConnection::Network {
+                host: "192.0.2.10".into(),
+                port: 23,
+            },
+            request: serde_json::Map::new(),
+            client: "mcp".into(),
+            removed_fields: Vec::new(),
+        })
+        .unwrap();
+
+    let (_, info_before) = service.dispatch_json(
+        "GET",
+        "/api/system/info",
+        &serde_json::json!({}),
+        laser_contracts::CallerContext::Desktop,
+    );
+    assert_eq!(
+        info_before["result"]["pending_approval_sig"],
+        created.approval_id
+    );
+    assert!(
+        info_before["result"]["process_trace_low_disk"].is_boolean(),
+        "桌面端应返回低磁盘布尔状态: {info_before}"
+    );
+
+    // 推进时钟跨过 TTL，不调用 /api/system/info 或 approvals.list()：由后台守护线程主动将审批置为 Expired 并写审计
+    *clock.lock().unwrap() = 1_040.0;
+    service.notify_background_guardian();
+
+    let exp_deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    loop {
+        let has_expired_audit = db
+            .lock()
+            .unwrap()
+            .recent_audit(20)
+            .unwrap()
+            .iter()
+            .any(|e| e.action == laser_contracts::AuditAction::ApprovalExpired);
+        if has_expired_audit {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < exp_deadline,
+            "后台守护线程未在审批到期后主动落库写入 ApprovalExpired 审计"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(15));
+    }
+
+    let (_, info_after) = service.dispatch_json(
+        "GET",
+        "/api/system/info",
+        &serde_json::json!({}),
+        laser_contracts::CallerContext::Desktop,
+    );
+    assert_eq!(info_after["result"]["pending_approval_sig"], "");
+    assert!(
+        user_upload_file.exists(),
+        "后台空闲维护绝不能误删 uploads 用户上传目录中的文件"
+    );
+}
+
+/// r99 ① (A1) + C1：工作台断开连接后，语音 / MCP / 网关等非桌面手动发起方不得使用记住的连接开连接，
+/// 返回明确中文错误“设备已断开，请先在桌面工作台连接设备”（停止与急停不受影响）；
+/// 桌面手动发送与走边框仍可用，且仅在真正握手与预检成功时把该目标重新标记为已连接。
+#[test]
+fn disconnect_isolates_non_workbench_callers_while_desktop_manual_send_marks_connected_on_real_handshake()
+ {
+    use std::sync::{Arc, Mutex};
+    let temp = tempfile::tempdir().unwrap();
+    let gen_dir = temp.path().join("generated_assets");
+    std::fs::create_dir_all(&gen_dir).unwrap();
+    let db = Arc::new(Mutex::new(
+        laser_runtime::RuntimeDb::open(temp.path().join("runtime.sqlite")).unwrap(),
+    ));
+    {
+        let guard = db.lock().unwrap();
+        guard
+            .voice_device_seen("dev-iso", "cli-iso", "", "", "", 0.0)
+            .unwrap();
+        guard
+            .set_voice_device_status("dev-iso", laser_runtime::VOICE_DEVICE_ALLOWED, 0.0)
+            .unwrap();
+    }
+    let approvals = Arc::new(crate::approval::ApprovalService::new(db.clone()));
+
+    let laser_mode_setting = Arc::new(std::sync::atomic::AtomicU8::new(1));
+    let opened_count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let written = Arc::new(Mutex::new(Vec::new()));
+    let base_ok_factory = recording_transport_factory(20_000, written);
+    let laser_mode_for_factory = laser_mode_setting.clone();
+    let opened_for_factory = opened_count.clone();
+    let factory: crate::TransportFactory = Arc::new(move |spec| {
+        opened_for_factory.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+        let lm = laser_mode_for_factory.load(std::sync::atomic::Ordering::Acquire);
+        if lm == 0 {
+            return Ok(Box::new(laser_device::FakeGrbl::new([
+                "$30=1000".to_owned(),
+                "$32=0".to_owned(),
+                "ok".to_owned(),
+            ])));
+        }
+        base_ok_factory(spec)
+    });
+
+    let grbl_port = fake_grbl_handshake(1);
+    let service = ApiService::new(
+        test_loopback_settings(),
+        laser_contracts::builtin_material_library(),
+    )
+    .with_runtime_path(temp.path().to_path_buf())
+    .with_generated_root(gen_dir)
+    .with_store(db.clone())
+    .with_runtime_db(db)
+    .with_approval_service(approvals.clone())
+    .with_transport_factory(factory);
+    service
+        .register_voice_session("dev-iso", "cli-iso", "sess-iso")
+        .unwrap();
+    let voice_ctx = laser_contracts::CallerContext::Voice {
+        device_id: "dev-iso".into(),
+        session_id: "sess-iso".into(),
+    };
+
+    // 1. 桌面工作台握手连接成功，记住连接（verified_connection）并置 laser_connected=true
+    let (st_conn, conn_body) = service.dispatch_json(
+        "POST",
+        "/api/connection/check",
+        &serde_json::json!({
+            "connection_mode": "network",
+            "network_host": "127.0.0.1",
+            "network_telnet_port": grbl_port,
+        }),
+        laser_contracts::CallerContext::Desktop,
+    );
+    assert_eq!(st_conn, 200, "{conn_body}");
+    assert!(service.is_laser_connected());
+    assert!(service.verified_connection().is_some());
+
+    // 2. 桌面工作台点击“断开连接”：laser_connected=false，但 verified_connection 能力缓存仍保留
+    let (st_disc, disc_body) = service.dispatch_json(
+        "POST",
+        "/api/connection/disconnect",
+        &serde_json::json!({}),
+        laser_contracts::CallerContext::Desktop,
+    );
+    assert_eq!(st_disc, 200, "{disc_body}");
+    assert!(!service.is_laser_connected());
+    assert!(service.verified_connection().is_some());
+
+    // 生成一份待发送预览
+    let (st_prev, prev_body) = service.dispatch_json(
+        "POST",
+        "/api/text-task/generate",
+        &serde_json::json!({
+            "text": "ISO",
+            "material": "椴木",
+            "thickness_mm": 3.0,
+        }),
+        laser_contracts::CallerContext::Desktop,
+    );
+    assert_eq!(st_prev, 200, "{prev_body}");
+    let wf_id = prev_body["result"]["workflow_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    // 3. 断开状态下：语音、MCP 桥与网关无论是省去连接参数回退，还是重放已断开的记住目标，一律被拒且不触碰设备
+    let before_opens = opened_count.load(std::sync::atomic::Ordering::Acquire);
+    for strict in [false, true] {
+        service.set_strict_mode(strict);
+        for caller in [
+            voice_ctx.clone(),
+            laser_contracts::CallerContext::McpBridge,
+            laser_contracts::CallerContext::Gateway {
+                session_id: "gw-1".into(),
+            },
+        ] {
+            for send_payload in [
+                serde_json::json!({
+                    "action": "confirm_send",
+                    "workflow_id": wf_id,
+                    "confirmed": true,
+                }),
+                serde_json::json!({
+                    "action": "confirm_send",
+                    "workflow_id": wf_id,
+                    "confirmed": true,
+                    "connection_mode": "network",
+                    "network_host": "127.0.0.1",
+                    "network_telnet_port": grbl_port,
+                }),
+            ] {
+                let (st_send, res_send) =
+                    service.dispatch_json("POST", "/api/workflow", &send_payload, caller.clone());
+                assert_eq!(
+                    st_send, 409,
+                    "strict={strict} caller={caller:?}: {res_send}"
+                );
+                assert_eq!(res_send["result"], "设备已断开，请先在桌面工作台连接设备");
+                assert_eq!(res_send["detail"]["error_code"], "laser_not_connected");
+            }
+            let (st_frame, res_frame) = service.dispatch_json(
+                "POST",
+                "/api/workflow",
+                &serde_json::json!({
+                    "action": "frame",
+                    "workflow_id": wf_id,
+                    "confirmed": true,
+                }),
+                caller.clone(),
+            );
+            assert_eq!(st_frame, 409, "{res_frame}");
+            assert_eq!(res_frame["result"], "设备已断开，请先在桌面工作台连接设备");
+
+            let (st_safe, res_safe) = service.dispatch_json(
+                "POST",
+                "/api/safe-action",
+                &serde_json::json!({
+                    "action": "unlock",
+                    "confirmed": true,
+                }),
+                caller,
+            );
+            assert!(!res_safe["success"].as_bool().unwrap_or(true), "{res_safe}");
+            assert_eq!(st_safe, 409, "{res_safe}");
+            assert_eq!(res_safe["result"], "设备已断开，请先在桌面工作台连接设备");
+        }
+    }
+    service.set_strict_mode(false);
+    assert_eq!(
+        opened_count.load(std::sync::atomic::Ordering::Acquire),
+        before_opens,
+        "断开隔离拦截期间绝不能打开任何传输通道"
+    );
+    assert!(
+        approvals.list(None, 10).unwrap().is_empty(),
+        "断开隔离拦截在严格模式下也不得创建废审批"
+    );
+
+    // 急停动作即使在断开后显式指向该目标也绝不被断开隔离拦下
+    let (st_estop, res_estop) = service.dispatch_json(
+        "POST",
+        "/api/safe-action",
+        &serde_json::json!({
+            "action": "emergency_stop",
+            "confirmed": true,
+            "connection_mode": "network",
+            "host": "127.0.0.1",
+            "telnet_port": grbl_port,
+        }),
+        voice_ctx,
+    );
+    assert_eq!(st_estop, 200, "断开隔离绝不能阻断急停: {res_estop}");
+
+    // 4. C1：桌面手动发送若握手失败（$32=0），不得把设备标为已连接
+    laser_mode_setting.store(0, std::sync::atomic::Ordering::Release);
+    let (st_fail_send, fail_send_body) = service.dispatch_json(
+        "POST",
+        "/api/workflow",
+        &serde_json::json!({
+            "action": "confirm_send",
+            "workflow_id": wf_id,
+            "confirmed": true,
+            "connection_mode": "network",
+            "network_host": "127.0.0.1",
+            "network_telnet_port": grbl_port,
+        }),
+        laser_contracts::CallerContext::Desktop,
+    );
+    assert_eq!(st_fail_send, 400, "{fail_send_body}");
+    assert!(
+        !service.is_laser_connected(),
+        "握手未通过时绝不能标记为已连接"
+    );
+
+    // 5. C1：桌面手动走边框与手动发送在真实通信握手（$32=1）通过后，自动将该目标标记为已连接
+    laser_mode_setting.store(1, std::sync::atomic::Ordering::Release);
+    let (st_desk_frame, desk_frame_body) = service.dispatch_json(
+        "POST",
+        "/api/device/framing",
+        &serde_json::json!({
+            "min_x": 0.0,
+            "min_y": 0.0,
+            "max_x": 20.0,
+            "max_y": 15.0,
+            "connection_mode": "network",
+            "network_host": "127.0.0.1",
+            "network_telnet_port": grbl_port,
+        }),
+        laser_contracts::CallerContext::Desktop,
+    );
+    assert_eq!(st_desk_frame, 200, "{desk_frame_body}");
+    assert!(
+        service.is_laser_connected(),
+        "桌面手动走边框真实握手成功后应同步置为已连接"
+    );
+    assert_eq!(
+        service.laser_connected_target_key().as_deref(),
+        Some(format!("network:127.0.0.1:{grbl_port}").as_str())
+    );
+
+    // 再次断开后验证桌面手动 confirm_send 同样在真实握手通过后同步置为已连接
+    service.set_laser_connected(false);
+    assert!(!service.is_laser_connected());
+    let (st_desk_send, desk_send_body) = service.dispatch_json(
+        "POST",
+        "/api/workflow",
+        &serde_json::json!({
+            "action": "confirm_send",
+            "workflow_id": wf_id,
+            "confirmed": true,
+            "connection_mode": "network",
+            "network_host": "127.0.0.1",
+            "network_telnet_port": grbl_port,
+        }),
+        laser_contracts::CallerContext::Desktop,
+    );
+    assert_eq!(st_desk_send, 200, "{desk_send_body}");
+    assert!(
+        service.is_laser_connected(),
+        "桌面手动发送握手通过后后端应将该目标标记为已连接"
+    );
+    let wait_deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+    loop {
+        let (_, st_wf) = service.dispatch_json(
+            "POST",
+            "/api/workflow",
+            &serde_json::json!({"action": "status", "workflow_id": wf_id}),
+            laser_contracts::CallerContext::Desktop,
+        );
+        if st_wf["result"]["status"] == "completed" {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < wait_deadline,
+            "桌面发送未在时限内完成: {st_wf}"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(15));
+    }
+    assert!(
+        service.is_laser_connected(),
+        "发送完成后连通态保持为 true，不再被 /api/system/info 轮询刷回未连接"
+    );
+}
+
+/// A2 + A3 + A4：
+/// - A2：显式 `/api/connection/presence` 遇到 Wi-Fi 单次抖动自动重试保持已连接，连续两次失败才判掉线；
+/// - A3：存在进行中或待确认任务时返回 `connected: null, busy: true`，若待确认任务已 `connection_lost=true` 则落为掉线；
+/// - A4：未绑定目标的启动预约（`launching_workflows`）只让无关目标探测返回 Busy（`connected: false`），绝不报 `connected: true`。
+#[test]
+fn presence_retry_unknown_busy_lost_and_unbound_launch_busy_semantics() {
+    use std::sync::Arc;
+    let grbl_listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let live_port = grbl_listener.local_addr().unwrap().port();
+    grbl_listener.set_nonblocking(true).unwrap();
+    let alive = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let fail_budget = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let alive_srv = alive.clone();
+    let fail_srv = fail_budget.clone();
+    let srv_handle = std::thread::spawn(move || {
+        use std::io::{BufRead, BufReader, Write};
+        while alive_srv.load(std::sync::atomic::Ordering::Acquire) {
+            match grbl_listener.accept() {
+                Ok((stream, _)) => {
+                    let cur = fail_srv.load(std::sync::atomic::Ordering::Acquire);
+                    if cur > 0
+                        && fail_srv
+                            .compare_exchange(
+                                cur,
+                                cur - 1,
+                                std::sync::atomic::Ordering::AcqRel,
+                                std::sync::atomic::Ordering::Acquire,
+                            )
+                            .is_ok()
+                    {
+                        drop(stream);
+                        continue;
+                    }
+                    let _ = stream.set_nonblocking(false);
+                    let _ = stream.set_read_timeout(Some(std::time::Duration::from_millis(250)));
+                    let Ok(mut writer) = stream.try_clone() else {
+                        continue;
+                    };
+                    let mut reader = BufReader::new(stream);
+                    let mut line = String::new();
+                    while reader.read_line(&mut line).unwrap_or(0) > 0 {
+                        let trimmed = line.trim().trim_start_matches('?');
+                        if line.contains('?') {
+                            let _ = write!(writer, "<Idle|MPos:0.000,0.000,0.000>\r\n");
+                        }
+                        if trimmed == "$$" {
+                            let _ = write!(writer, "$30=1000\r\n$32=1\r\nok\r\n");
+                        } else if trimmed == "$CD" {
+                            let _ = write!(writer, "error:3\r\n");
+                        } else if trimmed == "$I" {
+                            let _ = write!(writer, "[VER:1.1h.20190825:]\r\nok\r\n");
+                        }
+                        line.clear();
+                    }
+                }
+                Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+                Err(_) => break,
+            }
+        }
+    });
+
+    let service = ApiService::new(
+        test_loopback_settings(),
+        laser_contracts::builtin_material_library(),
+    );
+    let net_spec = laser_device::ConnectionSpec::Tcp {
+        host: "127.0.0.1".into(),
+        port: live_port,
+    };
+    service.set_laser_connected_spec(&net_spec);
+
+    // A2：单次失败（fail_budget=1）后重试一次通过，保持 connected=true
+    fail_budget.store(1, std::sync::atomic::Ordering::Release);
+    let pres_single_blip =
+        service.check_connected_target_presence_with_retry(std::time::Duration::from_millis(10));
+    assert_eq!(pres_single_blip["connected"], true, "{pres_single_blip}");
+    assert_eq!(pres_single_blip["lost"], false, "{pres_single_blip}");
+    assert!(service.is_laser_connected());
+
+    // A2：连续两次失败（fail_budget=2）才判定掉线并清零 laser_connected
+    fail_budget.store(2, std::sync::atomic::Ordering::Release);
+    let pres_double_fail =
+        service.check_connected_target_presence_with_retry(std::time::Duration::from_millis(10));
+    assert_eq!(pres_double_fail["connected"], false, "{pres_double_fail}");
+    assert_eq!(pres_double_fail["lost"], true, "{pres_double_fail}");
+    assert!(!service.is_laser_connected());
+
+    // A3：重新置为已连接，待确认任务 connection_lost=false 时返回 connected=null；connection_lost=true 时直接落为掉线
+    service.set_laser_connected_spec(&net_spec);
+    let uncertain_job = Arc::new(crate::jobs::UncertainJob {
+        workflow_id: "wf-uncertain-a3".into(),
+        mode: "network",
+        target: net_spec.canonical_target_key(),
+        spec: Some(net_spec.clone()),
+        cancel: laser_device::CancellationToken::default(),
+        transport: std::sync::Mutex::new(None),
+        banner_wait_active: std::sync::atomic::AtomicBool::new(false),
+        last_banner_outcome: std::sync::Mutex::new(None),
+        uses_air_assist: false,
+        connection_lost: std::sync::atomic::AtomicBool::new(false),
+        result_unknown: true,
+        fallback_estop_failed: false,
+    });
+    service
+        .uncertain_jobs
+        .lock()
+        .unwrap()
+        .insert("wf-uncertain-a3".into(), uncertain_job.clone());
+    let (_, pres_unknown) = service.dispatch_json(
+        "POST",
+        "/api/connection/presence",
+        &serde_json::json!({}),
+        laser_contracts::CallerContext::Desktop,
+    );
+    assert!(
+        pres_unknown["result"]["connected"].is_null(),
+        "{pres_unknown}"
+    );
+    assert_eq!(pres_unknown["result"]["busy"], true);
+    assert_eq!(pres_unknown["result"]["lost"], false);
+    assert!(service.is_laser_connected());
+
+    uncertain_job
+        .connection_lost
+        .store(true, std::sync::atomic::Ordering::Release);
+    let (_, pres_lost_from_job) = service.dispatch_json(
+        "POST",
+        "/api/connection/presence",
+        &serde_json::json!({}),
+        laser_contracts::CallerContext::Desktop,
+    );
+    assert_eq!(
+        pres_lost_from_job["result"]["connected"], false,
+        "{pres_lost_from_job}"
+    );
+    assert_eq!(pres_lost_from_job["result"]["lost"], true);
+    assert_eq!(pres_lost_from_job["result"]["busy"], true);
+    assert!(!service.is_laser_connected());
+    service.uncertain_jobs.lock().unwrap().clear();
+
+    // A4：未绑定目标的启动预约（仅在 active 中、未登记 active_targets）对无关目标探测只能返回 Busy（connected: false）
+    service.launching_workflows.lock().unwrap().active.insert(
+        "wf-unbound-launch".into(),
+        laser_device::CancellationToken::default(),
+    );
+    let (_, check_unrelated) = service.dispatch_json(
+        "POST",
+        "/api/connection/check",
+        &serde_json::json!({
+            "connection_mode": "network",
+            "network_host": "192.0.2.77",
+            "network_telnet_port": 23,
+            "auto_fallback": false,
+        }),
+        laser_contracts::CallerContext::Desktop,
+    );
+    assert_eq!(
+        check_unrelated["result"]["connected"], false,
+        "未绑定目标的启动预约不得为无关目标报 connected=true: {check_unrelated}"
+    );
+    assert_eq!(check_unrelated["result"]["attempts"][0]["connected"], false);
+    service.launching_workflows.lock().unwrap().active.clear();
+
+    alive.store(false, std::sync::atomic::Ordering::Release);
+    let _ = srv_handle.join();
 }

@@ -178,6 +178,55 @@ try {
   await page.locator("#job-progress-note").filter({ hasText: "已停止走边框" }).waitFor();
   assert.deepEqual(lastAction().body, { action: "stop_framing", job_id: "framing-7" });
 
+  // 9. 多任务触发作业坞限高滚动时，每个任务的急停按钮都固定在滚动区外、始终在可见视野内（C6）
+  state.jobs = [
+    { job_id: "job-m1", workflow_id: "wf-m1", state: "running", phase: "streaming", mode: "network", target: "127.0.0.1:2301", lines_sent: 12, total_lines: 100, elapsed_ms: 10_000 },
+    { job_id: "job-m2", workflow_id: "wf-m2", state: "running", phase: "streaming", mode: "network", target: "127.0.0.1:2302", lines_sent: 25, total_lines: 100, elapsed_ms: 20_000 },
+    { job_id: "job-m3", workflow_id: "wf-m3", state: "running", phase: "streaming", mode: "serial", target: "COM3", lines_sent: 48, total_lines: 100, elapsed_ms: 30_000 },
+    { job_id: "job-m4", workflow_id: "wf-m4", state: "running", phase: "streaming", mode: "serial", target: "COM4", lines_sent: 75, total_lines: 100, elapsed_ms: 40_000 },
+    { job_id: "job-m5", workflow_id: "wf-m5", state: "unknown", mode: "network", target: "127.0.0.1:2305" },
+  ];
+  await page.locator("#job-progress-estop-4").waitFor({ timeout: 10_000 });
+  const assertAllEstopsVisibleInDock = async (phaseLabel) => {
+    const metrics = await page.evaluate(() => {
+      const dockEl = document.getElementById("job-progress-dock");
+      const scrollEl = document.getElementById("job-progress-scroll");
+      const dockRect = dockEl.getBoundingClientRect();
+      const buttons = [0, 1, 2, 3, 4].map((idx) => {
+        const btn = document.getElementById(`job-progress-estop-${idx}`);
+        const r = btn.getBoundingClientRect();
+        return {
+          idx,
+          insideScroll: scrollEl.contains(btn),
+          visibleInDock:
+            r.width > 0
+            && r.height > 0
+            && r.top >= dockRect.top - 1
+            && r.bottom <= dockRect.bottom + 1
+            && r.left >= dockRect.left - 1
+            && r.right <= dockRect.right + 1,
+          inViewport: r.top >= 0 && r.bottom <= window.innerHeight && r.left >= 0 && r.right <= window.innerWidth,
+        };
+      });
+      return {
+        overflows: scrollEl.scrollHeight > scrollEl.clientHeight,
+        buttons,
+      };
+    });
+    assert.equal(metrics.overflows, true, `${phaseLabel}：5 个并发任务应触发滚动区限高溢出`);
+    for (const b of metrics.buttons) {
+      assert.equal(b.insideScroll, false, `${phaseLabel}：急停 #${b.idx} 须位于滚动区外`);
+      assert.equal(b.visibleInDock, true, `${phaseLabel}：急停 #${b.idx} 须完整可见且不被作业坞裁切`);
+      assert.equal(b.inViewport, true, `${phaseLabel}：急停 #${b.idx} 须位于浏览器视口内`);
+    }
+  };
+  await assertAllEstopsVisibleInDock("滚动在顶部");
+  await page.evaluate(() => {
+    const scrollEl = document.getElementById("job-progress-scroll");
+    scrollEl.scrollTop = scrollEl.scrollHeight;
+  });
+  await assertAllEstopsVisibleInDock("滚到底部");
+
   assert.deepEqual(errors, [], "页面运行期无异常");
   console.log(`JOB_DOCK_BROWSER_TEST=PASS posts=${posts.length}`);
 } finally {

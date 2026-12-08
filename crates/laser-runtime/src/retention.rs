@@ -45,6 +45,25 @@ pub fn cutoff_ms_now(days: i64) -> Option<i64> {
     cutoff_ms(days, Local::now().date_naive())
 }
 
+/// 返回当前本地日历日 `(年, 月, 日)` 以及距离下一个本地自然日零点的剩余时长（对齐 `cutoff_ms_now` 与过程记录目录跨天边界）。
+pub fn local_day_and_until_next_midnight() -> ((i32, u32, u32), std::time::Duration) {
+    use chrono::Datelike;
+    let now = Local::now();
+    let today = now.date_naive();
+    let until = today
+        .succ_opt()
+        .and_then(|tomorrow| tomorrow.and_hms_opt(0, 0, 0))
+        .and_then(|midnight| Local.from_local_datetime(&midnight).earliest())
+        .and_then(|next| {
+            let diff_ms = (next.timestamp_millis() - now.timestamp_millis()).max(1_000);
+            u64::try_from(diff_ms)
+                .ok()
+                .map(std::time::Duration::from_millis)
+        })
+        .unwrap_or_else(|| std::time::Duration::from_secs(60));
+    ((today.year(), today.month(), today.day()), until)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

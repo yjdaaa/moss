@@ -19,6 +19,7 @@ mod engrave_route;
 mod events;
 mod files;
 mod generation;
+mod guardian;
 mod http;
 mod jobs;
 mod machine_profiles;
@@ -148,14 +149,34 @@ pub struct ApiService {
     laser_connected: std::sync::atomic::AtomicBool,
     /// 与 `laser_connected` 对应的已连通目标快照（工作台切换目标、主动断开或检测到拔线/掉线时清掉旧连通态）。
     laser_connected_target: std::sync::RwLock<Option<service::ConnectedTargetState>>,
+    /// 后台巡检检出物理拔线或网络掉线时记录的最近一次被动断连通知（重新连上、手动断开或切目标时清空）。
+    last_laser_disconnect: std::sync::RwLock<Option<service::LaserDisconnectNotice>>,
+    /// 过程记录目录低磁盘空间缓存（由 `moss-bg-guardian` 低频刷新，避免高频 `/api/system/info` 每次查盘）。
+    low_disk_cached: std::sync::atomic::AtomicBool,
+    guardian_wake: std::sync::Arc<guardian::GuardianWake>,
+    guardian_started: std::sync::atomic::AtomicBool,
+    guardian_config: guardian::GuardianConfig,
     #[cfg(test)]
     pub(crate) jev_endpoint_override: Option<String>,
+}
+
+impl Drop for ApiService {
+    fn drop(&mut self) {
+        self.guardian_wake.notify();
+    }
 }
 
 fn unix_seconds() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|duration| duration.as_secs())
+        .unwrap_or(0)
+}
+
+fn unix_millis() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| u64::try_from(duration.as_millis()).unwrap_or(u64::MAX))
         .unwrap_or(0)
 }
 

@@ -14,9 +14,12 @@
 }
 .job-dock:not(.job-dock--pill) {
   max-height: min(56vh, 440px);
-  overflow-y: auto;
+  overflow: hidden;
 }
-.job-dock-h { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.job-dock-h { flex: none; display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.job-dock-scroll { display: flex; flex-direction: column; gap: 8px; flex: 1 1 auto; min-height: 0; overflow-y: auto; }
+.job-dock-estop-bar { flex: none; display: flex; flex-wrap: wrap; gap: 6px; padding-top: 8px; border-top: 1px solid var(--ob-line); }
+.job-dock-estop-bar .btn { display: inline-flex; align-items: center; gap: 5px; }
 .job-dock-title { font-weight: 700; font-size: 12.5px; }
 .job-dock-icon { display: inline-flex; align-items: center; padding: 2px; border: 0; border-radius: 6px; background: none; color: var(--ob-ink-3); cursor: pointer; }
 .job-dock-item { display: flex; flex-direction: column; gap: 6px; padding-top: 8px; border-top: 1px dashed var(--ob-line); }

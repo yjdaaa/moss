@@ -1230,6 +1230,11 @@ impl ApiService {
             ));
         }
         let voice_permit = self.voice_permit(ctx)?;
+        if let Some(rejected) = self.reject_disconnected_non_workbench(object, ctx) {
+            return Err(rejected);
+        }
+        let mark_connected = self.is_manual_workbench_caller(ctx)
+            || matches!(ctx, laser_contracts::CallerContext::Approval { .. });
         // 严格模式检查点（技术书 §6.2）：workflow confirm_send / send / resume、文字任务发送、
         // 标定矩阵发送都经过这里。严格模式关闭且不是审批执行时直接走原逻辑，不读取任何额外数据（A-40）。
         if !self.strict_mode() && !matches!(ctx, laser_contracts::CallerContext::Approval { .. }) {
@@ -1241,6 +1246,7 @@ impl ApiService {
                 object,
                 None,
                 voice_permit,
+                mark_connected,
             );
         }
         let (approval_kind, label) = match kind {
@@ -1296,6 +1302,7 @@ impl ApiService {
                         &effective,
                         hook,
                         voice_permit,
+                        mark_connected,
                     )
                 }
                 None => Err(approval::error_response(&approval::ApprovalError::Mismatch)),
@@ -1308,6 +1315,7 @@ impl ApiService {
                 object,
                 None,
                 voice_permit,
+                mark_connected,
             ),
         })();
         // 成功时的结果由发送线程在作业结束时写回；这里只记录没能启动的情况
@@ -1862,6 +1870,7 @@ impl ApiService {
     }
 
     /// 原有的真实下发链路（不含授权检查，只能经 [`Self::launch_send_job_for`] 调用）。
+    #[allow(clippy::too_many_arguments)]
     fn launch_send_job_unchecked(
         &self,
         kind: laser_runtime::RecordKind,
@@ -1871,6 +1880,7 @@ impl ApiService {
         object: &serde_json::Map<String, serde_json::Value>,
         on_terminal: Option<JobTerminalHook>,
         voice_permit: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+        mark_connected: bool,
     ) -> Result<serde_json::Value, (u16, serde_json::Value)> {
         use std::sync::atomic::Ordering;
         let plan = self.validate_send_launch_plan(object)?;
@@ -2057,6 +2067,9 @@ impl ApiService {
                 }
                 (500, failure(format!("无法启动发送线程: {e}"), None))
             })?;
+        if mark_connected {
+            self.set_laser_connected_spec(&plan.spec);
+        }
         let mut initial_result = serde_json::json!({
             "success": true,
             "running": true,

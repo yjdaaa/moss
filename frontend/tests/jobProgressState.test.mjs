@@ -70,7 +70,7 @@ test("激光任务浮层：视图只暴露可执行的动作，缺 workflow_id �
   assert.equal(unknown.canEstop, true, "未知态仍保留 0x18 急停重试入口，与后端 stop-targets 契约一致");
   assert.equal(unknown.canAcknowledgeStop, true, "未知态提供现场确认停稳后的清除入口");
   assert.deepEqual(acknowledgeStopPayload(unknown), { job_id: "job-1", confirmed: true });
-  assert.match(unknown.cancelHint, /不支持记断点取消/);
+  assert.equal(unknown.cancelHint, "单步动作（移头、点射等）不支持记断点取消");
 
   const unknownWithWf = jobView({ job_id: "job-2", workflow_id: "wf-2", state: "unknown", target: "COM3" });
   assert.equal(unknownWithWf.canCancel, false, "未知态带 workflow_id 也不允许温和取消");

@@ -378,115 +378,135 @@ export function JobProgressDock({ activeJobCount = null, onJobsChange = null, on
         ) : null}
       </div>
 
-      {!hasViews && !hasAirAlerts && (
-        <p className="job-dock-note">任务已从运行列表消失：可能已完成、已取消或已失败，请到工作台或记录里查看结果。</p>
-      )}
-      {error && <p className="job-dock-warn">{error}</p>}
+      <div className="job-dock-scroll" id="job-progress-scroll">
+        {!hasViews && !hasAirAlerts && (
+          <p className="job-dock-note">任务已从运行列表消失：可能已完成、已取消或已失败，请到工作台或记录里查看结果。</p>
+        )}
+        {error && <p className="job-dock-warn">{error}</p>}
 
-      {airAlerts.map((alert, index) => (
-        <div className="job-dock-air-alert" key={`air-${alert.jobId}-${index}`} id={`job-air-off-alert-${index}`} role="alert">
-          <div className="job-dock-air-head">
-            <strong>请手动关闭气泵</strong>
-            {alert.target ? <span className="mono">{alert.target}</span> : null}
-          </div>
-          <p className="job-dock-air-text">{alert.hint}</p>
-          {alert.canAcknowledge ? (
-            <button
-              type="button"
-              className="btn btn-primary job-dock-air-btn"
-              id={`job-air-off-ack-${index}`}
-              disabled={busy}
-              onClick={() => acknowledgeAirOff(alert)}
-            >
-              我已关闭气泵
-            </button>
-          ) : null}
-        </div>
-      ))}
-
-      {views.map((view, index) => (
-        <div className="job-dock-item" key={`${view.jobId || view.workflowId}-${index}`} id={`job-progress-item-${index}`}>
-          <div className="job-dock-item-h">
-            <span className="job-dock-percent" id={`job-progress-percent-${index}`}>{view.percentText}</span>
-            <span className="job-dock-phase">{view.phaseText}</span>
-          </div>
-          <div className="job-dock-bar" aria-hidden="true">
-            <div className="job-dock-bar-fill" style={{ width: `${view.unknown ? 0 : view.percent}%` }} />
-          </div>
-          {view.layerText ? (
-            <div className="job-dock-layer" id={`job-progress-layer-${index}`}>
-              {view.layerText}
+        {airAlerts.map((alert, index) => (
+          <div className="job-dock-air-alert" key={`air-${alert.jobId}-${index}`} id={`job-air-off-alert-${index}`} role="alert">
+            <div className="job-dock-air-head">
+              <strong>请手动关闭气泵</strong>
+              {alert.target ? <span className="mono">{alert.target}</span> : null}
             </div>
-          ) : null}
-          <div className="job-dock-meta">
-            <span>{view.linesText}</span>
-            <span>{view.elapsedText}</span>
-            {view.remainingText && <span>{view.remainingText}</span>}
+            <p className="job-dock-air-text">{alert.hint}</p>
+            {alert.canAcknowledge ? (
+              <button
+                type="button"
+                className="btn btn-primary job-dock-air-btn"
+                id={`job-air-off-ack-${index}`}
+                disabled={busy}
+                onClick={() => acknowledgeAirOff(alert)}
+              >
+                我已关闭气泵
+              </button>
+            ) : null}
           </div>
-          <div className="job-dock-meta">
-            {view.target && <span className="mono">{view.target}</span>}
-            {view.mode && <span>{view.mode}</span>}
-            <span className="mono" title={`任务标识：${view.workflowId || view.jobId}`}>
-              {shortTaskId(view.workflowId || view.jobId)}
-            </span>
-          </div>
-          <div className="job-dock-actions">
-            {view.framing ? (
-              view.canControlFraming && (
+        ))}
+
+        {views.map((view, index) => (
+          <div className="job-dock-item" key={`${view.jobId || view.workflowId}-${index}`} id={`job-progress-item-${index}`}>
+            <div className="job-dock-item-h">
+              <span className="job-dock-percent" id={`job-progress-percent-${index}`}>{view.percentText}</span>
+              <span className="job-dock-phase">{view.phaseText}</span>
+            </div>
+            <div className="job-dock-bar" aria-hidden="true">
+              <div className="job-dock-bar-fill" style={{ width: `${view.unknown ? 0 : view.percent}%` }} />
+            </div>
+            {view.layerText ? (
+              <div className="job-dock-layer" id={`job-progress-layer-${index}`}>
+                {view.layerText}
+              </div>
+            ) : null}
+            <div className="job-dock-meta">
+              <span>{view.linesText}</span>
+              <span>{view.elapsedText}</span>
+              {view.remainingText && <span>{view.remainingText}</span>}
+            </div>
+            <div className="job-dock-meta">
+              {view.target && <span className="mono">{view.target}</span>}
+              {view.mode && <span>{view.mode}</span>}
+              <span className="mono" title={`任务标识：${view.workflowId || view.jobId}`}>
+                {shortTaskId(view.workflowId || view.jobId)}
+              </span>
+            </div>
+            <div className="job-dock-actions">
+              {view.framing ? (
+                view.canControlFraming && (
+                  <>
+                    {view.paused ? (
+                      <button type="button" className="btn btn-ghost" disabled={busy} onClick={() => controlFraming(view, "resume")} id={`job-progress-resume-${index}`}>
+                        <Play size={13} /> 继续
+                      </button>
+                    ) : (
+                      <button type="button" className="btn btn-ghost" disabled={busy} onClick={() => controlFraming(view, "pause")} id={`job-progress-pause-${index}`}>
+                        <Pause size={13} /> 暂停
+                      </button>
+                    )}
+                    <button type="button" className="btn btn-ghost" disabled={busy} onClick={() => controlFraming(view, "stop_framing")} id={`job-progress-stop-framing-${index}`}>
+                      <Square size={13} /> 停止走边框
+                    </button>
+                  </>
+                )
+              ) : (
                 <>
-                  {view.paused ? (
-                    <button type="button" className="btn btn-ghost" disabled={busy} onClick={() => controlFraming(view, "resume")} id={`job-progress-resume-${index}`}>
-                      <Play size={13} /> 继续
+                  {view.workflowId ? (
+                    <button type="button" className="btn btn-ghost" disabled={busy || downloading} onClick={() => download(view)} id={`job-progress-gcode-${index}`}>
+                      <Download size={13} /> G-code
                     </button>
-                  ) : (
-                    <button type="button" className="btn btn-ghost" disabled={busy} onClick={() => controlFraming(view, "pause")} id={`job-progress-pause-${index}`}>
-                      <Pause size={13} /> 暂停
-                    </button>
-                  )}
-                  <button type="button" className="btn btn-ghost" disabled={busy} onClick={() => controlFraming(view, "stop_framing")} id={`job-progress-stop-framing-${index}`}>
-                    <Square size={13} /> 停止走边框
+                  ) : null}
+                  <button
+                    type="button"
+                    className="btn btn-ghost"
+                    disabled={busy || !view.canCancel}
+                    title={!view.canCancel && view.cancelHint ? view.cancelHint : undefined}
+                    onClick={() => cancel(view)}
+                    id={`job-progress-cancel-${index}`}
+                  >
+                    <Square size={13} /> 取消（记断点）
                   </button>
                 </>
-              )
-            ) : (
-              <>
-                {view.workflowId ? (
-                  <button type="button" className="btn btn-ghost" disabled={busy || downloading} onClick={() => download(view)} id={`job-progress-gcode-${index}`}>
-                    <Download size={13} /> G-code
-                  </button>
-                ) : null}
+              )}
+              {(view.canAcknowledgeStop ?? (view.unknown && Boolean(view.jobId))) && (
                 <button
                   type="button"
                   className="btn btn-ghost"
-                  disabled={busy || !view.canCancel}
-                  title={!view.canCancel && view.cancelHint ? view.cancelHint : undefined}
-                  onClick={() => cancel(view)}
-                  id={`job-progress-cancel-${index}`}
+                  disabled={busy}
+                  onClick={() => acknowledgeStop(view)}
+                  id={`job-progress-ack-${index}`}
                 >
-                  <Square size={13} /> 取消（记断点）
+                  已确认停稳
                 </button>
-              </>
-            )}
-            {(view.canAcknowledgeStop ?? (view.unknown && Boolean(view.jobId))) && (
-              <button
-                type="button"
-                className="btn btn-ghost"
-                disabled={busy}
-                onClick={() => acknowledgeStop(view)}
-                id={`job-progress-ack-${index}`}
-              >
-                已确认停稳
-              </button>
-            )}
-            <button type="button" className="btn btn-danger" onClick={() => estop(view)} id={`job-progress-estop-${index}`}>
-              <OctagonX size={13} /> 急停
-            </button>
+              )}
+            </div>
+            {view.cancelHint && <p className="job-dock-note">{view.cancelHint}</p>}
           </div>
-          {view.cancelHint && <p className="job-dock-note">{view.cancelHint}</p>}
-        </div>
-      ))}
+        ))}
 
-      {note && <p className="job-dock-note" role="status" id="job-progress-note">{note}</p>}
+        {note && <p className="job-dock-note" role="status" id="job-progress-note">{note}</p>}
+      </div>
+
+      {views.some((view) => view.canEstop !== false) ? (
+        <div className="job-dock-estop-bar" id="job-progress-estop-bar">
+          {views.map((view, index) => (
+            view.canEstop === false ? null : (
+              <button
+                key={`estop-${view.jobId || view.workflowId}-${index}`}
+                type="button"
+                className="btn btn-danger"
+                onClick={() => estop(view)}
+                id={`job-progress-estop-${index}`}
+              >
+                <OctagonX size={13} />
+                {views.length > 1
+                  ? `急停（${view.target || shortTaskId(view.workflowId || view.jobId)}）`
+                  : "急停"}
+              </button>
+            )
+          ))}
+        </div>
+      ) : null}
     </div>
   );
 }

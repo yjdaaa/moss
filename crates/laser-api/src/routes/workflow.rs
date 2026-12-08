@@ -361,7 +361,20 @@ impl ApiService {
             }
         }
         let send_roots = self.send_gcode_roots();
-        let requested_spec = self.connection_spec_from_request(&object);
+        let requested_spec =
+            if let Some(rejected) = self.reject_disconnected_non_workbench(&object, ctx) {
+                Err(rejected)
+            } else {
+                self.connection_spec_from_request(&object).map_err(|e| {
+                    (
+                        400,
+                        failure(
+                            format!("连接参数无效: {e}"),
+                            Some(serde_json::json!({"error_code": "connection_params_invalid"})),
+                        ),
+                    )
+                })
+            };
         let launcher =
             |workflow_id: &str,
              gcode_path: std::path::PathBuf,

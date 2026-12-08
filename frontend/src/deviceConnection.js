@@ -5,7 +5,7 @@
 // - 创作画板一组（`laserLab.*`）：画板自己的记忆，没填时回退工作台那一组（见 drawConnection.js）。
 // 存储被禁用或读写抛错时逐项退回默认值 / 静默跳过，页面照常工作，急停路径也不会因此中断。
 
-import { isRemoteMode, isTauriHost } from "./authSession.js";
+import { hasDesktopSession, isReadOnlyReferenceClient, isRemoteMode, isTauriHost } from "./authSession.js";
 import { detectClientOs } from "./platform.js";
 
 /** 连接表单字段 → 工作台存储键。 */
@@ -989,6 +989,7 @@ export async function probeControllerConnection(postJsonFn, form, now) {
         connected,
         status: {
           connected,
+          ownedBySession: connected,
           mode,
           targetKey,
           summary: result.summary,
@@ -1050,6 +1051,21 @@ export function isHostSerialAvailable({
   return !inLocalAndroidApp;
 }
 
+/**
+ * 本地连接表单目标变化时是否应向后端发送 `/api/connection/disconnect`：
+ * 只在非只读客户端（非手机远程连接模式、非局域网浏览器）且当前为桌面主窗口（`hasDesktopSession()`）
+ * 或该会话确实是当前连接的所有者时才发断开请求，防止手机 / 局域网改本地表单清掉桌面的已连接状态。
+ */
+export function shouldAutoDisconnectOnFormChange({
+  wasConnected = false,
+  desktopMain = hasDesktopSession(),
+  readOnlyClient = isReadOnlyReferenceClient(),
+  sessionOwnedConnection = false,
+} = {}) {
+  if (!wasConnected || readOnlyClient) return false;
+  return Boolean(desktopMain || sessionOwnedConnection);
+}
+
 /** 主动断开当前激光机连接（同步清除后端本进程连通态；存在运行中或待确认任务时返回 busy）。 */
 export async function disconnectControllerConnection(postJsonFn) {
   try {
@@ -1087,7 +1103,7 @@ export async function checkControllerPresence(postJsonFn) {
       const r = res.data.result || {};
       return {
         ok: true,
-        connected: Boolean(r.connected),
+        connected: r.connected === null ? null : Boolean(r.connected),
         lost: Boolean(r.lost),
         busy: Boolean(r.busy),
         targetKey: r.target_key || "",
@@ -1149,6 +1165,44 @@ export function dualChannelCardsView(form, status, { serialAvailable = true } = 
   return cards;
 }
 
+/**
+ * 比对后端上报的连接目标键（`serial:<port>:<baud>` / `network:<host>:<port>`）与本地表单目标键是否指向同一目标：
+ * - 统一剥离 Windows `\\.\` 前缀并将 `comN` 规范为大写 `COMN`；
+ * - 统一剥离 IPv6 首尾方括号并将网络主机名转小写；
+ * - `allowEmptyLocalTarget=true`（掉线告警归属）时，允许前端未手选串口 `serial::<baud>` 匹配后端自动选取的同波特率枚举串口。
+ */
+export function backendTargetMatchesLocal(
+  backendTargetKey,
+  localTargetKey,
+  { allowEmptyLocalTarget = false } = {},
+) {
+  const bRaw = String(backendTargetKey ?? "").trim();
+  const lRaw = String(localTargetKey ?? "").trim();
+  if (!bRaw || !lRaw) return allowEmptyLocalTarget;
+  const parseKey = (raw) => {
+    const firstColon = raw.indexOf(":");
+    const lastColon = raw.lastIndexOf(":");
+    if (firstColon <= 0 || lastColon <= firstColon) return null;
+    const mode = raw.slice(0, firstColon).toLowerCase();
+    if (mode !== "serial" && mode !== "network") return null;
+    const addr = raw.slice(firstColon + 1, lastColon).trim();
+    const num = Number(raw.slice(lastColon + 1).trim());
+    if (!Number.isFinite(num) || num <= 0) return null;
+    if (mode === "serial") {
+      const stripped = addr.replace(/^\\\\\.\\/i, "");
+      const normAddr = /^com\d+$/i.test(stripped) ? stripped.toUpperCase() : stripped;
+      return { mode, addr: normAddr, num };
+    }
+    const normHost = addr.replace(/^\[(.*)\]$/, "$1").toLowerCase();
+    return { mode, addr: normHost, num };
+  };
+  const b = parseKey(bRaw);
+  const l = parseKey(lRaw);
+  if (!b || !l || b.mode !== l.mode || b.num !== l.num) return false;
+  if (!l.addr) return allowEmptyLocalTarget;
+  return b.addr === l.addr;
+}
+
 /** 工作台连接卡、画板连接卡与画板底部操作条共用的紧凑连接摘要视图。 */
 export function connectionSummaryView(form, status) {
   const serial = form?.connection_mode === "serial";
@@ -1161,6 +1215,9 @@ export function connectionSummaryView(form, status) {
   const targetText = serial
     ? (targetReady ? `${port} · ${baud}` : "未选串口")
     : (targetReady ? `${host}:${telnetPort}` : "未填 IP");
+  if (status?.connected === null) {
+    return { modeLabel, targetReady, targetText, statusText: "状态未知", statusTone: "warn" };
+  }
   if (!status?.checkedAt) {
     return { modeLabel, targetReady, targetText, statusText: "未连接", statusTone: "off" };
   }

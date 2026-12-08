@@ -16,6 +16,17 @@ impl ApprovalService {
             read_db,
             ttl_seconds: approval_ttl_seconds(raw.as_deref()),
             clock: system_clock(),
+            wake_hook: std::sync::OnceLock::new(),
+        }
+    }
+
+    pub(crate) fn bind_wake_hook(&self, hook: Arc<dyn Fn() + Send + Sync>) {
+        let _ = self.wake_hook.set(hook);
+    }
+
+    fn notify_wake(&self) {
+        if let Some(hook) = self.wake_hook.get() {
+            hook();
         }
     }
 
@@ -273,6 +284,50 @@ impl ApprovalService {
         self.expire_with_audit(&db, now, false)
     }
 
+    /// 供后台守护线程低开销结算到期审批并计算下一次最早到期唤醒延时：
+    /// 无到期项时仅读只读连接、不抢 SQLite 主写锁；无未结审批时返回 `None`，守护线程无需空转轮询。
+    pub(crate) fn expire_due_and_next_delay(
+        &self,
+    ) -> Result<(usize, Option<std::time::Duration>), ApprovalError> {
+        let now = self.now();
+        let has_due = {
+            let read_db = self.lock_read()?;
+            !read_db.approvals_due_for_expiry(now, false)?.is_empty()
+        };
+        let expired = if has_due {
+            let db = self.lock()?;
+            self.expire_with_audit(&db, now, false)?
+        } else {
+            0
+        };
+        let now_after = self.now();
+        let read_db = self.lock_read()?;
+        let next_delay = read_db.earliest_open_approval_expiry()?.map(|min_exp| {
+            let rem = (min_exp - now_after).max(0.0);
+            if rem <= 0.02 {
+                std::time::Duration::from_millis(20)
+            } else {
+                std::time::Duration::from_secs_f64(rem.min(600.0))
+            }
+        });
+        Ok((expired, next_delay))
+    }
+
+    /// 纯只读列出当前仍未过期的审批（供高频 `GET /api/system/info` 生成签名，绝不升级主写锁；到期落库与审计由后台守护线程及显式 `list`/`get` 完成）。
+    pub fn list_active_readonly(
+        &self,
+        status: Option<ApprovalStatus>,
+        limit: usize,
+    ) -> Result<Vec<ApprovalRecord>, ApprovalError> {
+        let now = self.now();
+        let read_db = self.lock_read()?;
+        Ok(read_db
+            .list_approvals(status, limit)?
+            .into_iter()
+            .filter(|rec| !rec.is_expired_at(now))
+            .collect())
+    }
+
     /// 创建审批。可信调用方 + 原请求编号生成作用域哈希；相同编号但不同内容返回冲突。
     /// 审批与“创建”审计（以及删除 `confirmed` 的审计）在同一事务中写入，审计写不进去就不创建。
     pub fn create(&self, request: NewApproval) -> Result<ApprovalRecord, ApprovalError> {
@@ -407,6 +462,8 @@ impl ApprovalService {
             }
             Ok(())
         })?;
+        drop(db);
+        self.notify_wake();
         Ok(record)
     }
 

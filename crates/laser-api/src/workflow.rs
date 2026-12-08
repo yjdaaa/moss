@@ -697,7 +697,7 @@ pub(crate) fn handle_workflow_store_request(
     send_roots: &[std::path::PathBuf],
     jobs: &ActiveJobs,
     reservations: &LaunchReservations,
-    requested_spec: &Result<laser_device::ConnectionSpec, String>,
+    requested_spec: &Result<laser_device::ConnectionSpec, (u16, serde_json::Value)>,
     launch: SendLauncher<'_>,
 ) -> Vec<u8> {
     let action = if route == "/api/text-task/generate" {
@@ -1111,18 +1111,10 @@ pub(crate) fn handle_workflow_store_request(
                             ),
                         ));
                     };
-                    let req_spec = match &requested_spec {
+                    let req_spec = match requested_spec {
                         Ok(spec) => spec,
-                        Err(e) => {
-                            return Err((
-                                400,
-                                failure(
-                                    format!("连接参数无效: {e}"),
-                                    Some(
-                                        serde_json::json!({"error_code": "connection_params_invalid"}),
-                                    ),
-                                ),
-                            ));
+                        Err((status, body)) => {
+                            return Err((*status, body.clone()));
                         }
                     };
                     if !req_spec.matches_target(orig_target) {

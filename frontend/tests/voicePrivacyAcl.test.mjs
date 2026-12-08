@@ -243,3 +243,193 @@ test("VD2/VD6：测试录音主窗口 ACL、macOS 麦克风权限说明与 AI �
   );
   assert.doesNotMatch(recordsTab, /key:\s*"asr-corpus"/, "VD6：识别语料不再在记录与诊断单独列一组");
 });
+
+test("C9：唤醒词卡与固件卡在不可见（收起分组或离开标签仍保持挂载）时实际清除轮询定时器、恢复可见后重开轮询", async () => {
+  const [{ createServer }, { default: React }] = await Promise.all([
+    import("vite"),
+    import("react"),
+  ]);
+  const server = await createServer({
+    root: new URL("../", import.meta.url).pathname,
+    logLevel: "silent",
+    server: { middlewareMode: true },
+  });
+
+  const prevWindow = globalThis.window;
+  const prevDocument = globalThis.document;
+  const prevSetInterval = globalThis.setInterval;
+  const prevClearInterval = globalThis.clearInterval;
+
+  const invoked = [];
+  const activeIntervals = new Map();
+  let nextTimerId = 1;
+
+  globalThis.document = { hidden: false };
+  globalThis.window = {
+    __TAURI__: {
+      core: {
+        invoke: async (cmd) => {
+          invoked.push(cmd);
+          if (cmd === "voice_wakeword_status") {
+            return {
+              word: { text: "你好小智", command: "ni hao xiao zhi", threshold: 0.2 },
+              eligible_devices: [],
+              ineligible_devices: [],
+            };
+          }
+          if (cmd === "voice_firmware_status") {
+            return { firmwares: [], deliveries: [] };
+          }
+          return {};
+        },
+      },
+    },
+    dispatchEvent() {},
+    addEventListener() {},
+    removeEventListener() {},
+  };
+  globalThis.setInterval = (fn, ms) => {
+    const id = nextTimerId++;
+    activeIntervals.set(id, { fn, ms });
+    return id;
+  };
+  globalThis.clearInterval = (id) => {
+    activeIntervals.delete(id);
+  };
+
+  function createHookInstance(Component, getVisible) {
+    const internals = React.__SECRET_INTERNALS_DO_NOT_USE_OR_YOU_WILL_BE_FIRED;
+    const slots = [];
+    const effects = [];
+    let cursor = 0;
+
+    function depsSame(a, b) {
+      if (!a || !b || a.length !== b.length) return false;
+      for (let i = 0; i < a.length; i += 1) {
+        if (!Object.is(a[i], b[i])) return false;
+      }
+      return true;
+    }
+
+    const dispatcher = {
+      useState(init) {
+        const idx = cursor++;
+        if (!(idx in slots)) slots[idx] = typeof init === "function" ? init() : init;
+        const set = (up) => {
+          slots[idx] = typeof up === "function" ? up(slots[idx]) : up;
+        };
+        return [slots[idx], set];
+      },
+      useRef(init) {
+        const idx = cursor++;
+        if (!(idx in slots)) slots[idx] = { current: init };
+        return slots[idx];
+      },
+      useId() {
+        const idx = cursor++;
+        if (!(idx in slots)) slots[idx] = `:r${idx}:`;
+        return slots[idx];
+      },
+      useCallback(fn, deps) {
+        const idx = cursor++;
+        const prev = slots[idx];
+        if (prev && depsSame(prev.deps, deps)) return prev.fn;
+        slots[idx] = { fn, deps };
+        return fn;
+      },
+      useMemo(factory, deps) {
+        const idx = cursor++;
+        const prev = slots[idx];
+        if (prev && depsSame(prev.deps, deps)) return prev.val;
+        const val = factory();
+        slots[idx] = { val, deps };
+        return val;
+      },
+      useContext(ctx) {
+        if (typeof ctx?._currentValue === "boolean") return getVisible();
+        return ctx?._currentValue;
+      },
+      useEffect(create, deps) {
+        const idx = cursor++;
+        const prev = effects[idx];
+        if (!prev || !depsSame(prev.deps, deps)) {
+          effects[idx] = { create, deps, cleanup: prev?.cleanup, pending: true };
+        }
+      },
+    };
+
+    return {
+      render(props = {}) {
+        const prevDisp = internals.ReactCurrentDispatcher.current;
+        internals.ReactCurrentDispatcher.current = dispatcher;
+        try {
+          cursor = 0;
+          Component(props);
+        } finally {
+          internals.ReactCurrentDispatcher.current = prevDisp;
+        }
+        for (const eff of effects) {
+          if (eff && eff.pending) {
+            eff.pending = false;
+            if (typeof eff.cleanup === "function") eff.cleanup();
+            eff.cleanup = eff.create();
+          }
+        }
+      },
+      unmount() {
+        for (const eff of effects) {
+          if (typeof eff?.cleanup === "function") eff.cleanup();
+        }
+      },
+    };
+  }
+
+  try {
+    const [{ default: VoiceWakeWordCard }, { default: VoiceFirmwareCard }] = await Promise.all([
+      server.ssrLoadModule("/src/components/VoiceWakeWordCard.jsx"),
+      server.ssrLoadModule("/src/components/VoiceFirmwareCard.jsx"),
+    ]);
+
+    let surfaceVisible = true;
+    const wakeInst = createHookInstance(VoiceWakeWordCard, () => surfaceVisible);
+    const fwInst = createHookInstance(VoiceFirmwareCard, () => surfaceVisible);
+
+    // 1. 可见态挂载：两张卡片均注册 5000ms 轮询定时器，触发节拍会实际请求状态
+    wakeInst.render({});
+    fwInst.render({ active: true, mode: "builtin" });
+    await new Promise((r) => setTimeout(r, 10));
+    assert.equal(activeIntervals.size, 2, "可见时唤醒词卡与固件卡各注册 1 个 5 秒轮询定时器");
+    const countBeforeTick = invoked.length;
+    for (const timer of [...activeIntervals.values()]) timer.fn();
+    await new Promise((r) => setTimeout(r, 10));
+    assert.equal(invoked.length, countBeforeTick + 2, "可见时定时器节拍触发唤醒词与固件状态重读");
+
+    // 2. 切换标签或收起分组（保持组件挂载，仅 surfaceVisible 变 false）：定时器被全部清除，后台零轮询
+    surfaceVisible = false;
+    wakeInst.render({});
+    fwInst.render({ active: false, mode: "builtin" });
+    await new Promise((r) => setTimeout(r, 10));
+    assert.equal(activeIntervals.size, 0, "不可见但保持挂载时必须清除全部轮询定时器");
+    const countWhileHidden = invoked.length;
+    for (const timer of [...activeIntervals.values()]) timer.fn();
+    await new Promise((r) => setTimeout(r, 10));
+    assert.equal(invoked.length, countWhileHidden, "不可见期间零后台轮询请求");
+
+    // 3. 重新切回可见：恢复轮询定时器
+    surfaceVisible = true;
+    wakeInst.render({});
+    fwInst.render({ active: true, mode: "builtin" });
+    await new Promise((r) => setTimeout(r, 10));
+    assert.equal(activeIntervals.size, 2, "重新可见后恢复两个轮询定时器");
+
+    wakeInst.unmount();
+    fwInst.unmount();
+    assert.equal(activeIntervals.size, 0);
+  } finally {
+    globalThis.window = prevWindow;
+    globalThis.document = prevDocument;
+    globalThis.setInterval = prevSetInterval;
+    globalThis.clearInterval = prevClearInterval;
+    await server.close();
+  }
+});

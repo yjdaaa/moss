@@ -169,9 +169,78 @@ pub(crate) fn require_trusted_app_window(
     }
 }
 
+/// 主窗口生命周期命令（最小化到托盘、完全退出）的来源判定：
+/// 只认 `main` 窗口，接受本进程回环后端来源（含 debug 热重载白名单）或应用自身本地打包来源
+/// （`tauri.localhost` / `tauri://localhost`），保证任何回退或启动异常下退出与托盘收起永不卡死，
+/// 同时继续拒绝其他本机端口页面与非 `main` 窗口。
+#[cfg(desktop)]
+pub(crate) fn is_trusted_window_lifecycle(
+    label: &str,
+    url: &tauri::Url,
+    expected: Option<&str>,
+    dev_ui_origin: Option<&str>,
+) -> bool {
+    app_update::is_trusted_mobile_main(label, url)
+        || expected.is_some_and(|exp| is_trusted_main_with_dev(label, url, exp, dev_ui_origin))
+}
+
+#[cfg(desktop)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum WindowCloseDecision {
+    AllowDestroy,
+    SpawnShutdownAndExit,
+    PromptFrontendClose,
+}
+
+#[cfg(desktop)]
+pub(crate) fn decide_window_close(window_label: &str, backend_ready: bool) -> WindowCloseDecision {
+    if window_label != "main" {
+        return WindowCloseDecision::AllowDestroy;
+    }
+    if !backend_ready {
+        return WindowCloseDecision::SpawnShutdownAndExit;
+    }
+    WindowCloseDecision::PromptFrontendClose
+}
+
+/// 主窗口生命周期守卫（仅用于 `minimize_to_tray` 与 `exit_application`）。
+pub(crate) fn require_window_lifecycle_access(
+    window: &tauri::WebviewWindow,
+    action: &str,
+) -> Result<(), String> {
+    #[cfg(desktop)]
+    {
+        let expected = window
+            .app_handle()
+            .try_state::<BackendOrigin>()
+            .and_then(|state| state.0.as_ref().ok().cloned());
+        let dev_ui_origin = window
+            .app_handle()
+            .try_state::<DevUiOrigin>()
+            .and_then(|state| state.0.clone());
+        let ok = window.url().is_ok_and(|url| {
+            is_trusted_window_lifecycle(
+                window.label(),
+                &url,
+                expected.as_deref(),
+                dev_ui_origin.as_deref(),
+            )
+        });
+        if ok {
+            Ok(())
+        } else {
+            Err(format!("{action}只能在 MOSS 主窗口操作"))
+        }
+    }
+    #[cfg(mobile)]
+    {
+        require_trusted_app_window(window, action)
+    }
+}
+
 #[tauri::command]
 fn minimize_to_tray(window: tauri::WebviewWindow) -> Result<(), String> {
-    require_trusted_app_window(&window, "最小化到托盘")?;
+    require_window_lifecycle_access(&window, "最小化到托盘")?;
     let _ = window.hide();
     Ok(())
 }
@@ -183,7 +252,7 @@ async fn exit_application(
     app: tauri::AppHandle,
     window: tauri::WebviewWindow,
 ) -> Result<(), String> {
-    require_trusted_app_window(&window, "退出程序")?;
+    require_window_lifecycle_access(&window, "退出程序")?;
     let handle = app.clone();
     // 急停（shutdown_desktop_services 首步）与停止子进程均放入阻塞线程，避免串口重连或数据库锁卡住异步运行时
     let _ = tauri::async_runtime::spawn_blocking(move || shutdown_and_exit(&handle)).await;
@@ -431,6 +500,36 @@ pub fn run() {
         .plugin(tauri_plugin_updater::Builder::new().build())
         // 系统通知（融合技术书 r89）：同样不把插件的前端命令授权给页面，只经 notify::desktop_notify
         .plugin(tauri_plugin_notification::init())
+        .on_page_load(|webview, payload| {
+            // 桌面主窗口先按 tauri.conf.json 建在打包来源（Windows 为 http://tauri.localhost/），
+            // 再在 setup 中导航到本进程回环后端；冷启动竞态或浏览器后退（如鼠标侧键 / Alt+Left）
+            // 回到打包来源时，用 location.replace 原地覆盖历史栈槽位切回同源后端，保持主窗口来源一致。
+            if !matches!(payload.event(), tauri::webview::PageLoadEvent::Finished)
+                || !app_update::is_trusted_mobile_main(webview.label(), payload.url())
+            {
+                return;
+            }
+            let Some(origin) = webview
+                .app_handle()
+                .try_state::<BackendOrigin>()
+                .and_then(|state| state.0.as_ref().ok().cloned())
+            else {
+                return;
+            };
+            let dev_origin = webview
+                .app_handle()
+                .try_state::<DevUiOrigin>()
+                .and_then(|state| state.0.clone());
+            let target = format!("{}/", dev_origin.as_deref().unwrap_or(origin.as_str()));
+            if let Ok(target_json) = serde_json::to_string(&target) {
+                let js = format!("window.location.replace({target_json});");
+                if webview.eval(&js).is_err()
+                    && let Ok(parsed) = target.parse()
+                {
+                    let _ = webview.navigate(parsed);
+                }
+            }
+        })
         .setup(move |app| {
             use tauri::menu::{Menu, MenuItem};
             use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
@@ -503,17 +602,30 @@ pub fn run() {
         .on_window_event(move |window, event| {
             // 路径 1: Tauri 窗口关闭事件拦截与自适应安全流转
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
-                // Private settings windows must be destroyed on close, not
-                // trapped as hidden windows retaining personal memory data.
-                if window.label() != "main" {
-                    return;
-                }
-                // 拦截操作系统粗暴强杀以保护可能正在运行的激光加工任务
-                api.prevent_close();
-                // 优先通知前端弹出“最小化到托盘 / 完全退出”选择框
-                if let Err(e) = window.emit("moss:close-requested", ()) {
-                    eprintln!("通知前端关闭弹窗失败，自动兜底最小化到系统托盘: {e}");
-                    let _ = window.hide();
+                let backend_ready = window
+                    .app_handle()
+                    .try_state::<BackendOrigin>()
+                    .is_some_and(|state| state.0.is_ok());
+                match decide_window_close(window.label(), backend_ready) {
+                    // Private settings windows must be destroyed on close, not
+                    // trapped as hidden windows retaining personal memory data.
+                    WindowCloseDecision::AllowDestroy => {}
+                    // 后端 HTTP 端口绑定或初始化失败时前端未挂载关闭确认弹窗；但若 Host 已启动，小智 MCP 桥仍可能运行任务。
+                    // 与托盘“退出”一致：阻止在窗口事件线程同步销毁，另起线程执行 shutdown_and_exit（先急停 0x18、停子进程，再退出）。
+                    WindowCloseDecision::SpawnShutdownAndExit => {
+                        api.prevent_close();
+                        let handle = window.app_handle().clone();
+                        std::thread::spawn(move || shutdown_and_exit(&handle));
+                    }
+                    WindowCloseDecision::PromptFrontendClose => {
+                        // 拦截操作系统粗暴强杀以保护可能正在运行的激光加工任务
+                        api.prevent_close();
+                        // 优先通知前端弹出“最小化到托盘 / 完全退出”选择框
+                        if let Err(e) = window.emit("moss:close-requested", ()) {
+                            eprintln!("通知前端关闭弹窗失败，自动兜底最小化到系统托盘: {e}");
+                            let _ = window.hide();
+                        }
+                    }
                 }
             }
         });
@@ -908,17 +1020,27 @@ mod tests {
         for (sig, call) in [
             (
                 "fn minimize_to_tray(",
-                "require_trusted_app_window(&window,",
+                "require_window_lifecycle_access(&window,",
             ),
             (
                 "async fn exit_application(",
-                "require_trusted_app_window(&window,",
+                "require_window_lifecycle_access(&window,",
             ),
         ] {
             let start = lib_src.find(sig).expect(sig);
             let body = &lib_src[start..start + lib_src[start..].find("\n}\n").expect(sig)];
             assert!(body.contains(call), "{sig} 须校验主窗口来源");
         }
+        let lifecycle_guard = lib_src
+            .find("pub(crate) fn require_window_lifecycle_access(")
+            .expect("require_window_lifecycle_access");
+        let lifecycle_guard_body = &lib_src[lifecycle_guard
+            ..lifecycle_guard
+                + lib_src[lifecycle_guard..]
+                    .find("\n}\n")
+                    .expect("lifecycle_guard_body")];
+        assert!(lifecycle_guard_body.contains("is_trusted_window_lifecycle("));
+        assert!(lifecycle_guard_body.contains("require_trusted_app_window(window, action)"));
         let app_guard = lib_src
             .find("pub(crate) fn require_trusted_app_window(")
             .expect("require_trusted_app_window");
@@ -1059,6 +1181,69 @@ mod tests {
                 "{label} {url}"
             );
         }
+    }
+
+    #[cfg(desktop)]
+    #[test]
+    fn window_lifecycle_accepts_main_bundled_or_backend_origin_only() {
+        let expected = Some("http://127.0.0.1:19666");
+        for url in [
+            "http://127.0.0.1:19666/",
+            "http://127.0.0.1:19666/voice",
+            "http://tauri.localhost/",
+            "https://tauri.localhost/index.html",
+            "tauri://localhost/",
+        ] {
+            assert!(
+                super::is_trusted_window_lifecycle("main", &url.parse().unwrap(), expected, None),
+                "main should allow {url}"
+            );
+        }
+        // 后端启动失败（expected 为 None）时，打包主界面仍允许关闭/退出而不锁死窗口
+        assert!(super::is_trusted_window_lifecycle(
+            "main",
+            &"http://tauri.localhost/".parse().unwrap(),
+            None,
+            None,
+        ));
+        assert!(!super::is_trusted_window_lifecycle(
+            "main",
+            &"http://127.0.0.1:19666/".parse().unwrap(),
+            None,
+            None,
+        ));
+        for (label, url) in [
+            ("voice-private", "http://127.0.0.1:19666/"),
+            ("voice-private", "http://tauri.localhost/"),
+            ("main", "http://127.0.0.1:8003/"),
+            ("main", "http://localhost:19666/"),
+            ("main", "http://tauri.localhost:8080/"),
+            ("main", "https://127.0.0.1:19666/"),
+            ("main", "http://u@127.0.0.1:19666/"),
+            ("main", "http://u@tauri.localhost/"),
+            ("main", "https://evil.example/"),
+        ] {
+            assert!(
+                !super::is_trusted_window_lifecycle(label, &url.parse().unwrap(), expected, None),
+                "{label} {url}"
+            );
+        }
+        assert_eq!(
+            super::decide_window_close("voice-private", false),
+            super::WindowCloseDecision::AllowDestroy
+        );
+        assert_eq!(
+            super::decide_window_close("voice-private", true),
+            super::WindowCloseDecision::AllowDestroy
+        );
+        assert_eq!(
+            super::decide_window_close("main", false),
+            super::WindowCloseDecision::SpawnShutdownAndExit
+        );
+        assert_eq!(
+            super::decide_window_close("main", true),
+            super::WindowCloseDecision::PromptFrontendClose
+        );
     }
 
     #[cfg(desktop)]

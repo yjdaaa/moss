@@ -254,6 +254,14 @@ function DeviceConnectionModalBody({
   };
 
   const [featuresStore, setFeaturesStore] = useState(() => readMachineFeaturesStore());
+  const prevConnectedRef = useRef(Boolean(connectionStatus?.connected));
+  useEffect(() => {
+    const nowConnected = Boolean(connectionStatus?.connected);
+    if (prevConnectedRef.current && !nowConnected && !probing && !disconnecting) {
+      setNotice(null);
+    }
+    prevConnectedRef.current = nowConnected;
+  }, [connectionStatus?.connected, connectionStatus?.checkedAt, probing, disconnecting]);
   useEffect(() => {
     const onFeatures = (e) => {
       if (e?.detail) setFeaturesStore(e.detail);
@@ -290,14 +298,19 @@ function DeviceConnectionModalBody({
           tone: "warn",
           text: "当前有进行中或待确认停机的任务，完工或确认停机前不能切换或断开通信链路。",
         }
-      : connectionStatus?.checkedAt
+      : connectionStatus?.connected === null
         ? {
-            tone: connectionStatus.connected ? "ok" : "bad",
-            text: connectionStatus.connected
-              ? `当前已连接：${connectionStatus.summary || "控制器在线"}`
-              : `当前未连接：${connectionStatus.summary || "连接失败"}`,
+            tone: "warn",
+            text: `当前状态未知：${connectionStatus.summary || "设备存在运行中或待确认停机任务"}`,
           }
-        : null;
+        : connectionStatus?.checkedAt
+          ? {
+              tone: connectionStatus.connected ? "ok" : "bad",
+              text: connectionStatus.connected
+                ? `当前已连接：${connectionStatus.summary || "控制器在线"}`
+                : `当前未连接：${connectionStatus.summary || "连接失败"}`,
+            }
+          : null;
 
   const content = (
     <div

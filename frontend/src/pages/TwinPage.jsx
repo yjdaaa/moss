@@ -751,12 +751,15 @@ export function TwinPage({ onNavigate, connectionStatus, setConnectionStatus, on
         setTelemetry(parsed);
         setLastTelemetryAt(new Date().toLocaleTimeString());
         if (parsed.online) {
-          setConnectionStatus?.((prev) => ({
-            ...(prev || {}),
-            connected: true,
-            summary: `状态 ${parsed.state}`,
-            checkedAt: Date.now(),
-          }));
+          setConnectionStatus?.((prev) =>
+            prev?.connected
+              ? {
+                  ...prev,
+                  summary: `状态 ${parsed.state}`,
+                  checkedAt: Date.now(),
+                }
+              : prev,
+          );
         }
         return parsed;
       }

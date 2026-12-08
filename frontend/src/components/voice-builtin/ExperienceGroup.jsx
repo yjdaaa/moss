@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from "react";
+import { voiceApi } from "../../voiceApi.js";
 import { SaveBar, VoiceGroup, focusVoiceGroup } from "../VoiceLayout.jsx";
 import { AdvancedFold } from "./AdvancedFold.jsx";
 import {
@@ -16,8 +17,11 @@ import {
   experienceSettingsError,
   isAsrHotwordsSupported,
   isLlmFastReplySupported,
+  savedNoteText,
+  voiceErrorText,
+  waitCueStylePatch,
 } from "../../voiceState.js";
-import { JEV_GROUP_TITLE } from "./shared.js";
+import { JEV_GROUP_TITLE, restartEffect } from "./shared.js";
 import { useLocalGroup } from "./useLocalGroup.js";
 
 /** n59 自建角色：名字 + 人设，最多 6 个；表单里存 JSON 文字。 */
@@ -103,6 +107,24 @@ export function ExperienceGroup({ builtin }) {
   const hotwordsSupported = isAsrHotwordsSupported(form, builtin.status);
   const fastReplySupported = isLlmFastReplySupported(builtin.status);
   const xAsrInUse = localAsrModel.startsWith("x_asr");
+  const changeWaitCueStyle = async (rawStyle) => {
+    const patch = waitCueStylePatch(rawStyle);
+    const nextStyle = patch.wait_cue_style;
+    update("wait_cue_style", nextStyle);
+    update("wait_cue", nextStyle !== "off");
+    builtin.setBusy("local-save-wait-cue");
+    try {
+      const next = await voiceApi.localSave(patch);
+      builtin.setStatus(next);
+      group.setResult({ ok: true, text: savedNoteText("等待提示设置", restartEffect(next)) });
+    } catch (e) {
+      update("wait_cue_style", baseline.wait_cue_style);
+      update("wait_cue", baseline.wait_cue);
+      group.setResult({ ok: false, text: `保存失败：${voiceErrorText(e)}` });
+    } finally {
+      builtin.setBusy("");
+    }
+  };
   const waitCueSummary =
     baseline.wait_cue_style === "off"
       ? "等待提示关"
@@ -206,11 +228,7 @@ export function ExperienceGroup({ builtin }) {
               className="select-input"
               value={normalizeWaitCueStyle(form)}
               disabled={Boolean(busy)}
-              onChange={(e) => {
-                const nextStyle = e.target.value;
-                update("wait_cue_style", nextStyle);
-                update("wait_cue", nextStyle !== "off");
-              }}
+              onChange={(e) => void changeWaitCueStyle(e.target.value)}
               id="voice-wait-cue"
             >
               {WAIT_CUE_STYLE_OPTIONS.map((opt) => (
@@ -303,6 +321,8 @@ export function ExperienceGroup({ builtin }) {
 
       </AdvancedFold>
       {dirty && error && <div className="voice-hint voice-hint--bad">{error}</div>}
+      {/* r99 ②：等待提示选了立即生效，其余改动要点保存 */}
+      <p className="voice-muted" id="voice-experience-save-hint">等待提示选了就生效；其余改动点「保存对话体验设置」后生效。</p>
       <SaveBar id="voice-experience-save" target="对话体验设置" dirty={dirty} busy={Boolean(busy)} saving={busy === "local-save-对话体验设置"} blocked={error ? "请先改正上面的错误" : ""} result={result} onSave={() => group.save("对话体验设置")} />
     </VoiceGroup>
   );

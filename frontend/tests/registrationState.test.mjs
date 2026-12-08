@@ -391,4 +391,44 @@ test("B3 工作台现场移头：每次动作先二次确认、在途防连点�
     null,
     "没有运行中任务通道时不得退回连接表单",
   );
+  // C5：画板传 requireWorkflowMatch=true 时只接受按 workflow_id 匹配到的任务（支持 jobView 的 workflowId/jobId），不回退“唯一运行中任务”
+  assert.equal(
+    resolveLiveOverrideTarget({
+      sendProgress: null,
+      activeJobs: [{ jobId: "wf-voice", workflowId: "wf-voice", stateUnknown: false, target: "127.0.0.1:2301" }],
+      currentWorkflow: { workflow_id: "wf-draw" },
+      requireWorkflowMatch: true,
+    }),
+    null,
+    "画板任务与唯一运行中任务 workflow_id 不一致时不得回退占用他人通道",
+  );
+  assert.equal(
+    resolveLiveOverrideTarget({
+      sendProgress: null,
+      activeJobs: [{ jobId: "wf-voice", workflowId: "wf-voice", stateUnknown: false, target: "127.0.0.1:2301" }],
+      currentWorkflow: null,
+      requireWorkflowMatch: true,
+    }),
+    null,
+    "画板无 workflow_id 时不得回退唯一运行中任务",
+  );
+  assert.deepEqual(
+    resolveLiveOverrideTarget({
+      sendProgress: null,
+      activeJobs: [{ jobId: "wf-draw", workflowId: "wf-draw", stateUnknown: false, target: "127.0.0.1:2301" }],
+      currentWorkflow: { workflow_id: "wf-draw" },
+      requireWorkflowMatch: true,
+    }),
+    { connection_mode: "network", host: "127.0.0.1", telnet_port: 2301 },
+  );
+  // C7：画板走边框期间同时置 busy=true 与 framingBusy=true 时，移头面板禁用原因应为 job_active（正在加工或发送指令中）而非解算轨迹中
+  const drawFramingGuard = resolveHeadJogGuard({
+    connectionForm: { mode: "network", host: "127.0.0.1", telnetPort: "2302" },
+    connectionStatus: { checkedAt: 1700000000000, connected: true },
+    busy: true,
+    framingBusy: true,
+  });
+  assert.equal(drawFramingGuard.disabled, true);
+  assert.equal(drawFramingGuard.code, "job_active");
+  assert.match(drawFramingGuard.reason, /正在加工或发送指令中/);
 });

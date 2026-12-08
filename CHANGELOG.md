@@ -4,12 +4,26 @@
 
 ## [Unreleased]
 
+### 新增后端独立守护线程 `moss-bg-guardian` 并收口断开连接隔离、忙碌未知态与语音体验即改即生效（2026-12-08）
+
+- **现象**：激光机在线巡检原由前端 `15s` 网页定时器驱动，锁屏或窗口在后台时停跑且离线不保留掉线原因，断开连接后语音/MCP 仍回退记住连接、任务忙碌期顶栏仍报在线；同时空跑到点无留痕、审批过期占高频状态写锁、长时挂机不触发垃圾回收，且对话体验设置被改为需点保存生效、作业坞多任务滚动时急停可能滚出视野。
+- **根因与修复**：按融合技术书 r99 / r100 新增按需唤醒守护线程 `moss-bg-guardian`（已连接空闲期每 10 秒后台巡检串口枚举与 Wi-Fi 双次只读确认，掉线经 `/api/system/info` 下发原因并移除前端定时器；托管空跑到期单次告警、审批纯后台到期审计与每 6 小时/本地跨天无锁孤儿回收）；`laser_connected=false` 时拦截非工作台自动发起方回退记住连接（桌面手动发送与既有门禁不变），忙碌期顶栏展示“状态未知”，发送真实连通后由后端同步在线态，恢复 `ExperienceGroup` 即改即生效并固定作业坞每项急停按钮可见。
+- **验证**：新增 `background_guardian_auto_detects_disconnects_and_tolerates_single_tcp_blip`、`background_guardian_expires_approvals_and_runs_idle_maintenance_safely`、断开后语音/MCP 隔离单测、`DraftNumberInput` 单测及作业坞急停可见浏览器测试；`node scripts/verify.mjs --finish` 全部通过（629 项前端单测、24 项浏览器测试、回环 E2E 与本机快更通过）。未接实体激光机实测拔线。
+- **关联**：`crates/laser-api/src/{guardian.rs,connection.rs,service.rs,server.rs,send.rs,safe_action.rs,routes/device.rs,routes/system.rs}`、`crates/laser-device/src/dry_run.rs`、`crates/laser-runtime/src/{retention.rs,db/approvals.rs,db/maintenance.rs}`、`frontend/src/{main.jsx,deviceConnection.js,useAlerts.js,state/hardwareStatus.js,components/voice-builtin/ExperienceGroup.jsx}`、`docs/integration/revisions/fusion-technical-spec.md`（r99、r100）。
+
 ### 全站界面体验与性能治理：防串台丢草稿、拉齐工作台与画板交互并消除语音/孪生高频无效重绘（2026-12-07）
 
 - **现象**：标定向导换材料残留未存输入可能串写；语音中心收起分组或切标签会卸载丢草稿，对话 140 ms 轮询与眼球移动带动隐藏标签重算；工作台字高与实验室数字框退格回弹 `0`、实时调参失败无提示，画板缺现场移头、实时调参、底栏走边框与底图清理；孪生页遥测模式底栏仍显示推演倒计时且露 `JobWorker` 术语，临时配对码过期不隐藏，关闭确认框回车误触取消。
 - **根因与修复**：新增 `DraftNumberInput` 保留编辑期字符串草稿，覆盖字高、材料参数、标定矩阵与孪生起点；`CalibrationWizard` 换料重置草稿并收紧过扫描渲染条件；画板 `DrawSendCard` 复用十字方向键 `WorkbenchHeadJogPanel` 与就地报错 `LiveOverrideBar`，底栏补「先走边框」，垫入参考底图自动替换旧图并可一键移除，画板与实验室下发成功同步连通态；孪生页按模式切换底栏控制、捕获指针防断触、按需排帧并自适应矮屏高度，相机页去重 `frameMeta` 空转重绘；语音中心冻结非激活标签、`VoiceGroup` 切标签与收起保活（`official-jev` 与 USB 配网保留收起卸载清明文凭据）、`MossVoiceTwin` 直写 CSS 变量、按链路与可见性门控轮询、统一 `ExperienceGroup` 保存并清理内部术语；补齐配对码到期隐藏、`SendOverlay` 焦点环与 `CloseConfirmModal` 默认焦点。硬件安全门禁不变。
 - **验证**：`node scripts/verify.mjs --finish` 通过（130 项脚本单测、全工作区 Clippy 与单测、前端 ESLint 零告警、627 项前端单测、生产构建、24 项 Playwright 浏览器交互测试、41 项回环 E2E 测试及本机桌面程序快更全部通过）。未连接实体激光机与小智硬件实测。
 - **关联**：`frontend/src/components/{DraftNumberInput.jsx,CalibrationWizard.jsx,VoiceLayout.jsx,MossVoiceTwin.jsx,SendOverlay.jsx,CloseConfirmModal.jsx,PhoneLinkSection.jsx,JobProgressDock.jsx}`、`frontend/src/components/{workbench/WorkbenchHeadJogPanel.jsx,workbench/WorkbenchMonitorCard.jsx,draw/DrawSendCard.jsx}`、`frontend/src/pages/{HomePage.jsx,DrawPage.jsx,MaterialLabPage.jsx,TwinPage.jsx,CameraPage.jsx,VoicePage.jsx}`、`docs/developer/frontend-behavior.md`。
+
+### 修复 Windows 桌面端点击关闭窗口选“完全退出程序”误报“退出程序只能在 MOSS 主窗口操作”（2026-12-07）
+
+- **现象**：Windows WebView2 主窗口在浏览器后退（如鼠标侧键 / `Alt+Left`）回到初始打包页 `http://tauri.localhost/` 或冷启动导航竞态下，界面因跨域白名单仍正常显示，但点右上角 `×` 选「完全退出程序 / 最小化到托盘」报“关闭操作失败：退出程序只能在 MOSS 主窗口操作”，且后端启动失败页点 `×` 无法关窗。
+- **根因与修复**：Tauri 先按 `tauri.conf.json` 加载本地打包源再在 `setup` 中 `navigate` 到 `http://127.0.0.1:<端口>/`，使 `http://tauri.localhost/` 留在 WebView2 历史栈第 0 项；现桌面端新增 `on_page_load` 对落回打包源的 `main` 窗口用 `location.replace` 原地覆盖切回同源后端，`minimize_to_tray` 与 `exit_application` 改用 `require_window_lifecycle_access`（同时接受 `main` 窗口的本进程回环后端来源与本地打包源，继续拒绝非 `main` 窗口与其他本机端口，`get_desktop_session` 及数据/语音特权命令门禁不变），并在后端未就绪时放行 `CloseRequested` 直接收尾关窗。
+- **验证**：更新 `main_window_commands_pin_backend_origin` 并新增 `window_lifecycle_accepts_main_bundled_or_backend_origin_only` 单测覆盖回环源、打包源、后端未启动及非主窗口/异端口拦截；`moss-desktop` Clippy 与单测、`voicePrivacyAcl.test.mjs` 及仓库静态门禁通过。待同步到 Windows 实机复核窗口关闭退出。
+- **关联**：`apps/desktop/src-tauri/src/lib.rs`（`is_trusted_window_lifecycle`、`require_window_lifecycle_access`、`on_page_load`、`CloseRequested`）、`docs/developer/safety.md`（§4.5）。
 
 ### 通信链路支持双配置单活连接/断开与掉线检测，未连接点击真机空跑开关即时提示并可就地连接（2026-12-07）
 

@@ -139,6 +139,7 @@ pub struct ApprovalService {
     read_db: Option<Arc<Mutex<RuntimeDb>>>,
     ttl_seconds: u64,
     clock: ApprovalClock,
+    wake_hook: std::sync::OnceLock<Arc<dyn Fn() + Send + Sync>>,
 }
 
 /// 审计写入失败：R3 路径据此拒绝（技术书 §7.3，验收 A-34）。

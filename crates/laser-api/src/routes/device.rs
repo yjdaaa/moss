@@ -115,6 +115,24 @@ impl ApiService {
                 Err(e) => return http_json(400, failure(format!("参数解析失败: {e}"), None)),
             };
         }
+        // r99 ①：设备已断开时，非桌面手动调用方不得使用记住的连接发起需打开新连接的 R3 安全动作（也不生成废审批）
+        if !laser_contracts::is_safe_action_stop_or_halt(&args.action)
+            && !action_lower.eq("laser_off")
+            && !action_lower.eq("resume")
+            && !is_override_action
+            && !action_lower.eq("status")
+            && args.dry_run != Some(true)
+            && self.should_block_disconnected_non_workbench(&object, ctx)
+        {
+            return http_json(
+                409,
+                serde_json::json!({
+                    "success": false,
+                    "result": crate::connection::DISCONNECTED_NON_WORKBENCH_MSG,
+                    "detail": "laser_not_connected",
+                }),
+            );
+        }
         // 严格模式检查点（技术书 §6.2）：只对 R3 动作；急停、软复位、关激光、降低倍率永不追加条件（A-27）
         let mut authority = approval::R3Authority::Unchecked;
         if laser_contracts::safe_action_requires_approval(&args.action) {
@@ -211,6 +229,21 @@ impl ApiService {
             Err(error) => return http_json(400, failure(error, None)),
         };
         let is_workbench = is_authenticated_workbench_caller(ctx);
+        if self.should_block_disconnected_non_workbench(&object, ctx) {
+            return http_json(
+                200,
+                success(serde_json::json!({
+                    "connected": false,
+                    "serial_connected": false,
+                    "network_connected": false,
+                    "selected_mode": serde_json::Value::Null,
+                    "fallback_used": false,
+                    "error_code": "laser_not_connected",
+                    "summary": crate::connection::DISCONNECTED_NON_WORKBENCH_MSG,
+                    "attempts": [],
+                })),
+            );
+        }
         // 工作台显式切换连接目标发起探测时，先清掉旧目标的连通态，防止未连通新目标沿用旧标记
         if is_workbench && let Some(req_target) = self.explicit_target_key_for_request(&object) {
             self.clear_laser_connected_if_different_target(&req_target);

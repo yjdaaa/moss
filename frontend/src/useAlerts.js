@@ -102,6 +102,7 @@ export function useAlerts({
   jobViews = [],
   manualAirOff = null,
   systemVoice = null,
+  systemLowDisk = null,
   onNavigate = null,
 }) {
   const [stack, setStack] = useState(emptyStack);
@@ -109,6 +110,11 @@ export function useAlerts({
   const notifierRef = useRef(null);
   if (!notifierRef.current) notifierRef.current = createNotifier();
   const latestRef = useRef({ voiceRun: null });
+  const builtinLowDiskAtRef = useRef(0);
+  const isBuiltinLowDiskFresh = () =>
+    latestRef.current.voiceRun?.mode === "builtin"
+    && builtinLowDiskAtRef.current > 0
+    && Date.now() - builtinLowDiskAtRef.current < 30_000;
   const statusPollRef = useRef(emptyBuiltinStatusPoll());
   const watchRef = useRef({ models: 0, firmware: 0, wake: 0 });
   const voiceEnabledRef = useRef(voiceEnabled);
@@ -189,6 +195,9 @@ export function useAlerts({
       if (!aliveRef.current || !(res?.ok && res?.data?.success)) return;
       const info = res.data.result || {};
       const partial = { approvalIds: approvalIdsFromSig(info.pending_approval_sig) };
+      if (voiceEnabledRef.current && !isBuiltinLowDiskFresh() && typeof info.process_trace_low_disk === "boolean") {
+        partial.lowDisk = info.process_trace_low_disk;
+      }
       const run = voiceEnabledRef.current ? voiceRunFromSystemInfo(info.voice) : null;
       if (run) {
         latestRef.current.voiceRun = run;
@@ -278,6 +287,9 @@ export function useAlerts({
     const onStatus = (event) => {
       const status = event?.detail?.status;
       if (!isUsableBuiltinStatus(status)) return;
+      if (typeof status.process_trace_low_disk === "boolean") {
+        builtinLowDiskAtRef.current = Date.now();
+      }
       recordBuiltinStatusOutcome(statusPollRef.current, true, Date.now());
       // 带上最近一次的运行状态：自动启动失败的原因（last_error）只在这份状态里
       process({ builtin: status, voiceRun: latestRef.current.voiceRun || undefined });
@@ -334,6 +346,11 @@ export function useAlerts({
     latestRef.current.voiceRun = run;
     process({ voiceRun: run });
   }, [voiceEnabled, systemVoice, process]);
+
+  useEffect(() => {
+    if (!voiceEnabled || isBuiltinLowDiskFresh() || typeof systemLowDisk !== "boolean") return;
+    process({ lowDisk: systemLowDisk });
+  }, [voiceEnabled, systemLowDisk, process]);
 
   // 服务不在运行时要等一小段时间才算“意外”，时间到了即使状态没变也要重判（纯本地计算，不发请求）
   useEffect(() => {

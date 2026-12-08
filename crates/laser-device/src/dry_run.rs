@@ -179,6 +179,7 @@ struct DryRunInner {
     enabled: bool,
     max_feed_mm_min: u32,
     expires_at_unix: Option<u64>,
+    expired_notice_pending: bool,
 }
 
 /// 空跑状态回滚点：用于在设置写盘失败时恢复调用前的开关、限速与到期时间。
@@ -205,6 +206,7 @@ impl DryRunState {
                 enabled: false,
                 max_feed_mm_min: clamped,
                 expires_at_unix: None,
+                expired_notice_pending: false,
             }),
         }
     }
@@ -225,6 +227,7 @@ impl DryRunState {
             if remaining == 0 {
                 inner.enabled = false;
                 inner.expires_at_unix = None;
+                inner.expired_notice_pending = true;
             }
         }
         let policy = DryRunPolicy::new(inner.max_feed_mm_min);
@@ -264,6 +267,7 @@ impl DryRunState {
         }
         guard.enabled = true;
         guard.expires_at_unix = Some(now_unix.saturating_add(DRY_RUN_TTL_SECS));
+        guard.expired_notice_pending = false;
         Ok(Self::snapshot_locked(&mut guard, now_unix))
     }
 
@@ -280,6 +284,7 @@ impl DryRunState {
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         guard.enabled = false;
         guard.expires_at_unix = None;
+        guard.expired_notice_pending = false;
         Self::snapshot_locked(&mut guard, now)
     }
 
@@ -305,6 +310,21 @@ impl DryRunState {
 
     pub fn snapshot_now(&self) -> DryRunSnapshot {
         self.snapshot_at(Self::now_unix())
+    }
+
+    /// 结算 60 分钟自动到期状态并消费待发到期提醒标记（即使传输层 `active_policy_now` 先一步结算到期，该标记也会保留至首次 `expire_if_due_*` 消费，绝不丢失单次告警）。
+    pub fn expire_if_due_at(&self, now_unix: u64) -> (DryRunSnapshot, bool) {
+        let mut guard = self
+            .inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let snap = Self::snapshot_locked(&mut guard, now_unix);
+        let notice = std::mem::take(&mut guard.expired_notice_pending);
+        (snap, notice)
+    }
+
+    pub fn expire_if_due_now(&self) -> (DryRunSnapshot, bool) {
+        self.expire_if_due_at(Self::now_unix())
     }
 
     pub fn active_policy_at(&self, now_unix: u64) -> Option<DryRunPolicy> {
@@ -1202,5 +1222,33 @@ mod tests {
             fake.lines(),
             vec!["M9", "M8", "G1 X10 Y10 F500 S0", "M7", "M9"]
         );
+    }
+
+    #[test]
+    fn dry_run_expire_if_due_fires_transition_flag_exactly_once() {
+        let state = DryRunState::new(1600);
+        assert!(!state.expire_if_due_at(1000).1);
+        state.enable_at(1000, Some(1600)).unwrap();
+        let (mid_snap, mid_expired) = state.expire_if_due_at(1000 + DRY_RUN_TTL_SECS - 1);
+        assert!(mid_snap.enabled);
+        assert!(!mid_expired);
+
+        let (due_snap, due_expired) = state.expire_if_due_at(1000 + DRY_RUN_TTL_SECS);
+        assert!(!due_snap.enabled);
+        assert!(due_expired, "首次跨越 60 分钟到期点应报告状态翻转");
+
+        let (after_snap, after_expired) = state.expire_if_due_at(1000 + DRY_RUN_TTL_SECS + 5);
+        assert!(!after_snap.enabled);
+        assert!(!after_expired, "已到期关闭后再次结算不得重复触发到期事件");
+
+        // 即使传输层 active_policy_at 先一步观察到满 60 分钟到期，待消费提醒标记也不得被吞掉
+        state.enable_at(2000, Some(1600)).unwrap();
+        assert!(state.active_policy_at(2000 + DRY_RUN_TTL_SECS).is_none());
+        let (_, consumed_after_policy) = state.expire_if_due_at(2000 + DRY_RUN_TTL_SECS + 1);
+        assert!(
+            consumed_after_policy,
+            "传输层先一步结算到期不得吞掉守护线程的单次到期提醒"
+        );
+        assert!(!state.expire_if_due_at(2000 + DRY_RUN_TTL_SECS + 2).1);
     }
 }

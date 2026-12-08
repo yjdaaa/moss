@@ -8,6 +8,14 @@ impl ApiService {
                 self.0.fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
             }
         }
+        struct ServeExitWake(std::sync::Arc<guardian::GuardianWake>);
+        impl Drop for ServeExitWake {
+            fn drop(&mut self) {
+                self.0.notify();
+            }
+        }
+        Self::spawn_background_guardian(&service);
+        let _exit_wake = ServeExitWake(service.guardian_wake.clone());
         let active_conns = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
         for stream in listener.incoming() {
             let mut stream = match stream {

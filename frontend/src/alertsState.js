@@ -1028,6 +1028,8 @@ export function detectAlerts(memory, snapshot, now) {
   if (builtin) {
     events.push(...detectDeviceAccess(next, pendingDeviceIds(builtin)));
     if (typeof builtin.process_trace_low_disk === "boolean") events.push(...detectLowDisk(next, builtin.process_trace_low_disk, now));
+  } else if (typeof snap.lowDisk === "boolean") {
+    events.push(...detectLowDisk(next, snap.lowDisk, now));
   }
   if (!next.push.failed) next.push.failed = {};
   const hadFailedBefore = Object.keys(next.push.failed).length > 0;

@@ -1,5 +1,5 @@
 import { useCallback, useEffect } from "react";
-import { convertToExcalidrawElements, exportToBlob } from "@excalidraw/excalidraw";
+import { convertToExcalidrawElements, exportToBlob, newElementWith } from "@excalidraw/excalidraw";
 import { apiFetch } from "../../api/client.js";
 import { showAlert } from "../../appDialog.js";
 import {
@@ -128,7 +128,7 @@ export function useDrawBoardIO({
         }),
       ]);
       // 替换上一张摄像头参考底图，避免多张锁定底图重复叠压
-      const cleaned = current.map((el) => (isDrawReferenceElement(el) && !el.isDeleted ? { ...el, isDeleted: true } : el));
+      const cleaned = current.map((el) => (isDrawReferenceElement(el) && !el.isDeleted ? newElementWith(el, { isDeleted: true }) : el));
       const next = [element, ...cleaned];
       sceneDirtyRef.current = true;
       excalidrawAPI.updateScene({ elements: next });
@@ -353,7 +353,7 @@ export function useDrawBoardIO({
     if (!excalidrawAPI) return;
     const current = excalidrawAPI.getSceneElements();
     if (!current.some((el) => isDrawReferenceElement(el) && !el.isDeleted)) return;
-    const next = current.map((el) => (isDrawReferenceElement(el) && !el.isDeleted ? { ...el, isDeleted: true } : el));
+    const next = current.map((el) => (isDrawReferenceElement(el) && !el.isDeleted ? newElementWith(el, { isDeleted: true }) : el));
     sceneDirtyRef.current = true;
     excalidrawAPI.updateScene({ elements: next });
     setSceneRev(computeSceneRevision(next.filter((el) => !el.isDeleted)));

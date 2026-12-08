@@ -399,6 +399,17 @@ impl ApiService {
                 "host_shutting_down",
             );
         }
+        if !laser_contracts::is_safe_action_stop_or_halt(action)
+            && !action.eq_ignore_ascii_case("laser_off")
+            && args.dry_run != Some(true)
+            && self.should_block_disconnected_safe_action(args, _ctx)
+        {
+            return laser_contracts::ToolCallResult::with_detail(
+                false,
+                crate::connection::DISCONNECTED_NON_WORKBENCH_MSG,
+                "laser_not_connected",
+            );
+        }
         let permit = if is_estop_action {
             None
         } else {
@@ -1325,6 +1336,9 @@ impl ApiService {
         if let Err(error) = crate::safe_action::framing_outline(&object, bounds) {
             return framing_params_invalid(error);
         }
+        if let Some((status, body)) = self.reject_disconnected_non_workbench(&object, ctx) {
+            return http_json(status, body);
+        }
         // 严格模式检查点（技术书 §6.2）：走边框真实驱动机器
         let framing_facts = approval::framing_digest_facts(&object);
         let framing_summary = framing_approval_summary(&framing_facts);
@@ -1665,7 +1679,16 @@ impl ApiService {
             cancelled_code: "framing_cancelled",
             travel_check: Some(&framing_gcode),
         };
-        let job_id = match self.run_short_device_job(object, permit, lines, &job, short_job_watch) {
+        let mark_connected = self.is_manual_workbench_caller(ctx)
+            || matches!(ctx, laser_contracts::CallerContext::Approval { .. });
+        let job_id = match self.run_short_device_job(
+            object,
+            permit,
+            lines,
+            &job,
+            short_job_watch,
+            mark_connected,
+        ) {
             Ok(job_id) => job_id,
             Err(response) => return response,
         };
@@ -1764,7 +1787,14 @@ impl ApiService {
             cancelled_code: "pointer_fire_cancelled",
             travel_check: None,
         };
-        match self.run_short_device_job(object, None, lines, &job, None) {
+        match self.run_short_device_job(
+            object,
+            None,
+            lines,
+            &job,
+            None,
+            self.is_manual_workbench_caller(ctx),
+        ) {
             Ok(job_id) => http_json(
                 200,
                 success(serde_json::json!({
@@ -1804,6 +1834,7 @@ impl ApiService {
         lines: Vec<String>,
         job_spec: &ShortDeviceJob<'_>,
         short_job_watch: Option<&std::sync::Arc<crate::jobs::ShortJobWatch>>,
+        mark_connected: bool,
     ) -> Result<String, Vec<u8>> {
         use std::sync::atomic::Ordering;
         let label = job_spec.label;
@@ -2189,6 +2220,9 @@ impl ApiService {
             Ok(_) if !cancel.is_cancelled() => {
                 if let Ok(mut jobs) = self.active_jobs.lock() {
                     jobs.remove(&job_id);
+                }
+                if mark_connected {
+                    self.set_laser_connected_spec(&spec);
                 }
                 Ok(job_id)
             }

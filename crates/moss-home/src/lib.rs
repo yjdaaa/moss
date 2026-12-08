@@ -342,7 +342,11 @@ impl HomeControlCoordinator {
             )
             .map_err(|_| "home_invalid_parameters")?;
         let fingerprint = Self::fingerprint(&profile);
-        let service = ApprovalService::new(host.db.clone());
+        let service = host
+            .api_service
+            .approvals()
+            .cloned()
+            .unwrap_or_else(|| Arc::new(ApprovalService::new(host.db.clone())));
         let mut pending = self.pending.lock().map_err(|_| "home_unavailable")?;
         pending.retain(|id, item| {
             if item.approving.load(Ordering::Acquire) {
@@ -414,7 +418,11 @@ impl HomeControlCoordinator {
             }
             item
         };
-        let record_pending = ApprovalService::new(host.db.clone())
+        let record_pending = host
+            .api_service
+            .approvals()
+            .cloned()
+            .unwrap_or_else(|| Arc::new(ApprovalService::new(host.db.clone())))
             .get(id)
             .is_ok_and(|r| r.status == ApprovalStatus::Pending && r.expires_at > now());
         if !record_pending {
@@ -442,7 +450,11 @@ impl HomeControlCoordinator {
             return Err("home_confirmation_required");
         }
         let host = self.host().ok_or("home_disabled")?;
-        let service = ApprovalService::new(host.db.clone());
+        let service = host
+            .api_service
+            .approvals()
+            .cloned()
+            .unwrap_or_else(|| Arc::new(ApprovalService::new(host.db.clone())));
         let item = {
             let pending = self.pending.lock().map_err(|_| "home_unavailable")?;
             let Some(item) = pending.get(id).cloned() else {

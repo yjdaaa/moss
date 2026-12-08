@@ -528,6 +528,15 @@ test("low disk: yellow alert once per occurrence with 去清理, resolves and re
 
   // 字段缺失（旧后端）不当成“空间恢复”也不当成“不足”
   assert.deepEqual(detectLowDisk(emptyMemory(), undefined, T0), []);
+
+  // 未进入语音中心时由 /api/system/info 的 lowDisk 驱动顶栏预警；一旦传入 builtin 则以 builtin.process_trace_low_disk 为准
+  const wb = runner();
+  wb.feed({ lowDisk: true }, T0 + 20_000);
+  assert.deepEqual(wb.keys(), ["low-disk"]);
+  wb.feed({ lowDisk: false, builtin: { process_trace_low_disk: true } }, T0 + 21_000);
+  assert.deepEqual(wb.keys(), ["low-disk"]);
+  wb.feed({ builtin: { process_trace_low_disk: false } }, T0 + 22_000);
+  assert.deepEqual(wb.keys(), []);
 });
 
 // ---------------------------------------------------------------------------

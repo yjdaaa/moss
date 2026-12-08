@@ -113,6 +113,8 @@ pub(crate) fn valid_verified_connection(value: &serde_json::Value) -> bool {
     }
 }
 
+pub(crate) const DISCONNECTED_NON_WORKBENCH_MSG: &str = "设备已断开，请先在桌面工作台连接设备";
+
 /// 串口枚举函数类型（见 [`ApiService::with_serial_port_lister`]）。
 pub type SerialPortLister = std::sync::Arc<dyn Fn() -> Vec<String> + Send + Sync>;
 
@@ -267,11 +269,75 @@ impl ApiService {
         &self,
         env: &dyn Fn(&str) -> Option<String>,
     ) -> bool {
-        if self.verified_connection_target_key().is_some() {
+        if self.is_laser_connected() && self.verified_connection_target_key().is_some() {
             return true;
         }
         self.strict_mode()
             && crate::approval::resolve_approval_target(&serde_json::Map::new(), env).is_ok()
+    }
+
+    /// 是否为由人在界面手动操作的受信任工作台调用方（桌面主窗口、已配对局域网工作台，或未启用桌面会话时的本机回环工作台）。
+    pub(crate) fn is_manual_workbench_caller(&self, ctx: &laser_contracts::CallerContext) -> bool {
+        let workbench_identity = matches!(
+            ctx,
+            laser_contracts::CallerContext::Desktop | laser_contracts::CallerContext::Loopback
+        ) || matches!(
+            ctx,
+            laser_contracts::CallerContext::Lan { pairing_id } if !pairing_id.is_empty()
+        );
+        workbench_identity
+            && !(self.desktop_session.get().is_some()
+                && matches!(ctx, laser_contracts::CallerContext::Loopback))
+    }
+
+    /// r99 ①：当 `laser_connected` 为 `false` 时，语音、小智 MCP、网关、无桌面会话的外部本机回环等非桌面手动发起方
+    /// 不得回退使用已记住的 `laser_verified_connection`（或重放该已断开目标）打开设备连接。
+    pub(crate) fn should_block_disconnected_non_workbench(
+        &self,
+        object: &serde_json::Map<String, serde_json::Value>,
+        ctx: &laser_contracts::CallerContext,
+    ) -> bool {
+        if self.is_laser_connected()
+            || self.is_manual_workbench_caller(ctx)
+            || matches!(ctx, laser_contracts::CallerContext::Approval { .. })
+        {
+            return false;
+        }
+        if self.explicit_target_key_for_request(object).is_none() {
+            return true;
+        }
+        self.verified_connection()
+            .is_some_and(|rec| self.request_matches_verified_connection(object, &rec))
+    }
+
+    pub(crate) fn reject_disconnected_non_workbench(
+        &self,
+        object: &serde_json::Map<String, serde_json::Value>,
+        ctx: &laser_contracts::CallerContext,
+    ) -> Option<(u16, serde_json::Value)> {
+        self.should_block_disconnected_non_workbench(object, ctx)
+            .then(|| {
+                (
+                    409,
+                    failure(
+                        DISCONNECTED_NON_WORKBENCH_MSG,
+                        Some(serde_json::json!({"error_code": "laser_not_connected"})),
+                    ),
+                )
+            })
+    }
+
+    pub(crate) fn should_block_disconnected_safe_action(
+        &self,
+        args: &laser_contracts::LaserSafeActionArgs,
+        ctx: &laser_contracts::CallerContext,
+    ) -> bool {
+        let Ok(serde_json::Value::Object(map)) = serde_json::to_value(args) else {
+            return !self.is_laser_connected()
+                && !self.is_manual_workbench_caller(ctx)
+                && !matches!(ctx, laser_contracts::CallerContext::Approval { .. });
+        };
+        self.should_block_disconnected_non_workbench(&map, ctx)
     }
 
     pub fn has_configured_connection(&self) -> bool {
@@ -1132,10 +1198,12 @@ impl ApiService {
                     if let Some(wf_id) = uncertain_wf {
                         ProbeOpenOutcome::Uncertain(wf_id)
                     } else if let Some(wf_id) =
-                        launching_workflow_for_target(&self.launching_workflows, &target)
+                        bound_launching_workflow_for_target(&self.launching_workflows, &target)
                     {
                         ProbeOpenOutcome::Active(wf_id)
-                    } else if crate::jobs::short_io_contains(&self.short_io_targets, &target) {
+                    } else if has_unbound_launching_workflow(&self.launching_workflows)
+                        || crate::jobs::short_io_contains(&self.short_io_targets, &target)
+                    {
                         ProbeOpenOutcome::Busy
                     } else {
                         match laser_device::open_transport(&spec, timeout) {
@@ -1419,6 +1487,61 @@ impl ApiService {
         launching_workflow_for_target(&self.launching_workflows, canonical_target)
     }
 
+    /// 检查指定规范目标上的在途或待确认停机任务是否已明确检出物理/网络断连（`connection_lost`）。
+    pub(crate) fn target_inflight_connection_lost(&self, canonical_target: &str) -> bool {
+        use std::sync::atomic::Ordering;
+        if let Ok(jobs) = self.active_jobs.lock()
+            && jobs.values().any(|j| {
+                laser_device::targets_match_canonical(&j.target, canonical_target)
+                    && j.progress.connection_lost.load(Ordering::Acquire)
+            })
+        {
+            return true;
+        }
+        if let Ok(uncertain) = self.uncertain_jobs.lock()
+            && uncertain.values().any(|j| {
+                laser_device::targets_match_canonical(&j.target, canonical_target)
+                    && j.connection_lost.load(Ordering::Acquire)
+            })
+        {
+            return true;
+        }
+        false
+    }
+
+    fn busy_target_presence_json(
+        &self,
+        canonical_target: &str,
+        target_key: &str,
+    ) -> serde_json::Value {
+        if self.target_inflight_connection_lost(canonical_target) {
+            let summary = "任务运行或停机确认期间设备连接已中断".to_owned();
+            if self.record_laser_connection_lost(target_key, summary.clone()) {
+                self.emit_event(LaserEvent {
+                    level: LaserEventLevel::Warn,
+                    text: format!("激光雕刻机连接已断开：{summary}"),
+                    hint: Some(
+                        "请先到设备旁确认机器停稳，排除断线原因后重新点击“连接设备”".to_owned(),
+                    ),
+                    detail: None,
+                });
+            }
+            return serde_json::json!({
+                "connected": false,
+                "lost": true,
+                "busy": true,
+                "target_key": target_key,
+                "summary": summary,
+            });
+        }
+        serde_json::json!({
+            "connected": serde_json::Value::Null,
+            "lost": false,
+            "busy": true,
+            "target_key": target_key,
+        })
+    }
+
     fn current_connected_presence_json(&self) -> serde_json::Value {
         match self.connected_target_snapshot() {
             Some(cur) => serde_json::json!({
@@ -1437,8 +1560,15 @@ impl ApiService {
 
     /// 空闲期轻量连接在位巡检：
     /// - 串口模式：仅比对系统串口枚举列表（零端口打开、绝不触发 ESP32 DTR 硬件重启）；
-    /// - 网络模式：仅在 `try_lock` 拿到打开锁且无活动/待确认/短连接占用时，用短超时做只读 `?` + `$I` 确认在线。
+    /// - 网络模式：仅在 `try_lock` 拿到打开锁且无活动/待确认/短连接占用时，用短超时做只读 `?` + `$I` 确认在线，单次失败后复核一次再判掉线（消除单包无线抖动误报）。
     pub(crate) fn check_connected_target_presence(&self) -> serde_json::Value {
+        self.check_connected_target_presence_with_retry(std::time::Duration::from_millis(150))
+    }
+
+    pub(crate) fn check_connected_target_presence_with_retry(
+        &self,
+        tcp_retry_delay: std::time::Duration,
+    ) -> serde_json::Value {
         if self.is_shutdown_requested() {
             return serde_json::json!({
                 "connected": false,
@@ -1466,12 +1596,7 @@ impl ApiService {
         if self.target_inflight_workflow(&canonical).is_some()
             || crate::jobs::short_io_contains(&self.short_io_targets, &canonical)
         {
-            return serde_json::json!({
-                "connected": true,
-                "lost": false,
-                "busy": true,
-                "target_key": target_key,
-            });
+            return self.busy_target_presence_json(&canonical, &target_key);
         }
 
         match spec {
@@ -1497,7 +1622,7 @@ impl ApiService {
                     });
                 }
                 let summary = format!("USB 串口 {port} 已拔出或设备已断电");
-                if !self.clear_laser_connected_if_same_target(&target_key) {
+                if !self.record_laser_connection_lost(&target_key, summary.clone()) {
                     return self.current_connected_presence_json();
                 }
                 self.emit_event(LaserEvent {
@@ -1515,75 +1640,71 @@ impl ApiService {
                 })
             }
             laser_device::ConnectionSpec::Tcp { .. } => {
-                let opened = {
-                    let open_mutex = target_open_mutex(&self.target_open_locks, &canonical);
-                    let Ok(_open_guard) = open_mutex.try_lock() else {
+                let first = self.probe_tcp_target_presence_once(spec, &canonical);
+                let lost_reason = match first {
+                    TcpPresenceAttempt::Online => {
                         return serde_json::json!({
                             "connected": true,
                             "lost": false,
-                            "busy": true,
-                            "target_key": target_key,
-                        });
-                    };
-                    if self.target_inflight_workflow(&canonical).is_some()
-                        || crate::jobs::short_io_contains(&self.short_io_targets, &canonical)
-                    {
-                        return serde_json::json!({
-                            "connected": true,
-                            "lost": false,
-                            "busy": true,
+                            "busy": false,
                             "target_key": target_key,
                         });
                     }
-                    match laser_device::open_transport(spec, std::time::Duration::from_millis(1200))
-                    {
-                        Ok(transport) => {
-                            let arc: std::sync::Arc<dyn laser_device::DeviceTransport> =
-                                std::sync::Arc::from(transport);
-                            let guard = register_short_io_target(
-                                &self.short_io_targets,
-                                &canonical,
-                                arc.clone(),
-                            );
-                            Ok((arc, guard))
-                        }
-                        Err(err) => Err(err),
+                    TcpPresenceAttempt::Busy => {
+                        return self.busy_target_presence_json(&canonical, &target_key);
                     }
-                };
-
-                let lost_reason = match opened {
-                    Ok((transport, short_io)) => {
-                        let identity = laser_device::identify_grbl(
-                            transport.as_ref(),
-                            std::time::Duration::from_millis(900),
-                        );
-                        drop(transport);
-                        drop(short_io);
-                        if identity.is_some() {
+                    TcpPresenceAttempt::Failed(_) => {
+                        if self.is_shutdown_requested() {
                             return serde_json::json!({
-                                "connected": true,
+                                "connected": false,
                                 "lost": false,
                                 "busy": false,
-                                "target_key": target_key,
                             });
                         }
-                        "控制器未响应状态查询".to_owned()
+                        if !tcp_retry_delay.is_zero() {
+                            let seq = self.guardian_wake.current_seq();
+                            self.guardian_wake.wait_timeout_since(
+                                seq,
+                                Some(tcp_retry_delay.min(std::time::Duration::from_secs(3))),
+                            );
+                        }
+                        if self.is_shutdown_requested() {
+                            return serde_json::json!({
+                                "connected": false,
+                                "lost": false,
+                                "busy": false,
+                            });
+                        }
+                        let Some(cur) = self.connected_target_snapshot() else {
+                            return self.current_connected_presence_json();
+                        };
+                        if cur.target_key != target_key {
+                            return self.current_connected_presence_json();
+                        }
+                        match self.probe_tcp_target_presence_once(spec, &canonical) {
+                            TcpPresenceAttempt::Online => {
+                                return serde_json::json!({
+                                    "connected": true,
+                                    "lost": false,
+                                    "busy": false,
+                                    "target_key": target_key,
+                                });
+                            }
+                            TcpPresenceAttempt::Busy => {
+                                return self.busy_target_presence_json(&canonical, &target_key);
+                            }
+                            TcpPresenceAttempt::Failed(second_err) => second_err,
+                        }
                     }
-                    Err(err) => err,
                 };
 
-                // 若探测期间并发启动了新作业占用，按忙碌保留连通态而不误标掉线
+                // 若探测期间并发启动了新作业占用，按忙碌未知（或已确认断线）返回而不误标空闲掉线
                 if self.target_inflight_workflow(&canonical).is_some() {
-                    return serde_json::json!({
-                        "connected": true,
-                        "lost": false,
-                        "busy": true,
-                        "target_key": target_key,
-                    });
+                    return self.busy_target_presence_json(&canonical, &target_key);
                 }
 
                 let summary = format!("网络连接已断开：{lost_reason}");
-                if !self.clear_laser_connected_if_same_target(&target_key) {
+                if !self.record_laser_connection_lost(&target_key, summary.clone()) {
                     return self.current_connected_presence_json();
                 }
                 self.emit_event(LaserEvent {
@@ -1604,6 +1725,51 @@ impl ApiService {
             }
         }
     }
+
+    fn probe_tcp_target_presence_once(
+        &self,
+        spec: &laser_device::ConnectionSpec,
+        canonical: &str,
+    ) -> TcpPresenceAttempt {
+        // 整个短探活（建连 + `?`/`$I` + 释放 `short_io_targets`）全程持有 `target_open_mutex`：
+        // - 急停 `0x18` 对 `target_open_mutex` 仅 `try_lock` 且无锁借用 `short_io_targets` 通道写出，完全不受影响；
+        // - 正常发送 / 走边框 / 单次审批执行会在 `open_mutex.lock()` 平顺等待几十毫秒待探活收尾，绝不会在中途醒来撞上 `short_io_targets` 误报 `409 device_busy` 或烧毁单次 R3 审批。
+        let open_mutex = target_open_mutex(&self.target_open_locks, canonical);
+        let Ok(_open_guard) = open_mutex.try_lock() else {
+            return TcpPresenceAttempt::Busy;
+        };
+        if self.target_inflight_workflow(canonical).is_some()
+            || crate::jobs::short_io_contains(&self.short_io_targets, canonical)
+        {
+            return TcpPresenceAttempt::Busy;
+        }
+        let transport =
+            match laser_device::open_transport(spec, std::time::Duration::from_millis(1200)) {
+                Ok(transport) => {
+                    let arc: std::sync::Arc<dyn laser_device::DeviceTransport> =
+                        std::sync::Arc::from(transport);
+                    arc
+                }
+                Err(err) => return TcpPresenceAttempt::Failed(err),
+            };
+        let short_io =
+            register_short_io_target(&self.short_io_targets, canonical, transport.clone());
+        let identity =
+            laser_device::identify_grbl(transport.as_ref(), std::time::Duration::from_millis(900));
+        drop(transport);
+        drop(short_io);
+        if identity.is_some() {
+            TcpPresenceAttempt::Online
+        } else {
+            TcpPresenceAttempt::Failed("控制器未响应状态查询".to_owned())
+        }
+    }
+}
+
+enum TcpPresenceAttempt {
+    Online,
+    Busy,
+    Failed(String),
 }
 
 /// 将 `MachineCapabilities` 转为结构化 JSON（供 `/api/connection/check` 返回）。
@@ -1668,18 +1834,38 @@ fn discovery_target(candidate: &ControllerCandidate) -> laser_device::Connection
     }
 }
 
-pub(crate) fn launching_workflow_for_target(
+pub(crate) fn bound_launching_workflow_for_target(
     reservations: &crate::jobs::LaunchReservations,
     canonical_target: &str,
 ) -> Option<String> {
     let state = reservations.lock().ok()?;
-    if let Some((wf_id, _)) = state
+    state
         .active_targets
         .iter()
         .find(|(_, tgt)| laser_device::targets_match_canonical(tgt, canonical_target))
-    {
-        return Some(wf_id.clone());
+        .map(|(wf_id, _)| wf_id.clone())
+}
+
+pub(crate) fn has_unbound_launching_workflow(
+    reservations: &crate::jobs::LaunchReservations,
+) -> bool {
+    let Ok(state) = reservations.lock() else {
+        return false;
+    };
+    state
+        .active
+        .keys()
+        .any(|id| !state.active_targets.contains_key(id))
+}
+
+pub(crate) fn launching_workflow_for_target(
+    reservations: &crate::jobs::LaunchReservations,
+    canonical_target: &str,
+) -> Option<String> {
+    if let Some(wf_id) = bound_launching_workflow_for_target(reservations, canonical_target) {
+        return Some(wf_id);
     }
+    let state = reservations.lock().ok()?;
     state
         .active
         .keys()

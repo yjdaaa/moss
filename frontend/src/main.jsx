@@ -11,11 +11,12 @@ import { CloseConfirmModal } from "./components/CloseConfirmModal.jsx";
 import { DeviceConnectionModal } from "./components/DeviceConnectionModal.jsx";
 import { SettingsModal } from "./components/SettingsModal.jsx";
 import {
-  checkControllerPresence,
+  backendTargetMatchesLocal,
   disconnectControllerConnection,
   emitDeviceLog,
   probeControllerConnection,
   readUnifiedConnection,
+  shouldAutoDisconnectOnFormChange,
   syncHardwareMachineFeatures,
   syncHardwareWorkspaceLimits,
 } from "./deviceConnection.js";
@@ -27,7 +28,7 @@ import { CyberBackground } from "./components/CyberBackground.jsx";
 import { AppDialogHost } from "./components/AppDialog.jsx";
 import { ObsidianSelectHost } from "./components/ObsidianSelectHost.jsx";
 import { showAlert, showConfirm } from "./appDialog.js";
-import { DEFAULT_READ_TIMEOUT_MS, getJson, postJson } from "./api/client.js";
+import { DEFAULT_READ_TIMEOUT_MS, JOB_WAKEUP_EVENT, getJson, postJson } from "./api/client.js";
 import { backendStartupErrorText, hasDesktopSession, initializeBackendOrigin, isRemoteMode, refreshDesktopSession } from "./authSession.js";
 import { ApprovalCenter } from "./components/ApprovalCenter.jsx";
 import { AiPreviewCenter } from "./components/AiPreviewCenter.jsx";
@@ -121,6 +122,7 @@ function App() {
     activeJobCount: null,
     pendingApprovalSig: null,
     aiPreviewSig: null,
+    processTraceLowDisk: null,
   });
   const [activeJobs, setActiveJobs] = useState([]);
   const [manualAirOffAlerts, setManualAirOffAlerts] = useState([]);
@@ -198,15 +200,20 @@ function App() {
   const globalTargetKeyRef = useRef(globalTargetKey);
   globalTargetKeyRef.current = globalTargetKey;
   const prevGlobalTargetKeyRef = useRef(globalTargetKey);
+  const canEditOperatorSettingsRef = useRef(true);
   useEffect(() => {
     if (prevGlobalTargetKeyRef.current !== globalTargetKey) {
       prevGlobalTargetKeyRef.current = globalTargetKey;
-      const wasConnected = Boolean(connectionStatusRef.current?.connected);
+      const curStatus = connectionStatusRef.current;
+      const wasConnected = Boolean(curStatus?.connected);
+      const sessionOwnedConnection = Boolean(
+        curStatus?.ownedBySession && canEditOperatorSettingsRef.current,
+      );
       setConnectionStatus({
         connected: false,
         summary: "连接参数已更改，请点击「连接设备」生效",
       });
-      if (wasConnected) {
+      if (shouldAutoDisconnectOnFormChange({ wasConnected, sessionOwnedConnection })) {
         void disconnectControllerConnection(postJson);
       }
     }
@@ -354,6 +361,7 @@ function App() {
   // 定期同步小智 MCP 与语音遥测状态（活跃拾音/思考/播报时自适应加密至 240ms，跨页面实时驱动左上角 MOSS 机械眼）
   const activeVoicePhase = voiceStatus?.phase === "listening" || voiceStatus?.phase === "thinking" || voiceStatus?.phase === "speaking";
   const autoUpdateCheckedRef = useRef(false);
+  const lastDisconnectAtRef = useRef(0);
   // 2026-11-05：上一次请求未返回时跳过本节拍（240ms 高频时不叠加请求），切换间隔或卸载后丢弃旧响应
   useEffect(() => {
     let cancelled = false;
@@ -366,16 +374,76 @@ function App() {
       });
       if (!cancelled && isCurrent() && res.ok && res.data?.success && res.data?.result?.mcp) {
         const result = res.data.result;
-        if (
-          result.laser_connected === false
-          && connectionStatusRef.current?.connected
-          && reqStartedAt > (Number(connectionStatusRef.current?.checkedAt) || 0)
-        ) {
-          setConnectionStatus({
-            connected: false,
-            summary: "未连接",
-            syncedOffline: true,
-          });
+        if (result.laser_connected === false) {
+          const cur = connectionStatusRef.current;
+          const newerThanLocalCheck = !cur?.checkedAt || reqStartedAt > Number(cur.checkedAt);
+          const disconnectAtMs = Number(result.laser_disconnect_at_ms) || 0;
+          const disconnectTargetKey = typeof result.laser_disconnect_target_key === "string"
+            ? result.laser_disconnect_target_key.trim()
+            : "";
+          const wasSessionOnline = Boolean(cur?.connected || cur?.syncedOffline);
+          const targetMatches =
+            !disconnectTargetKey
+            || (cur?.targetKey
+              ? backendTargetMatchesLocal(disconnectTargetKey, cur.targetKey, { allowEmptyLocalTarget: true })
+              : backendTargetMatchesLocal(disconnectTargetKey, globalTargetKeyRef.current, {
+                  allowEmptyLocalTarget: true,
+                }));
+          if (disconnectAtMs > 0 && disconnectAtMs > lastDisconnectAtRef.current) {
+            if (!wasSessionOnline) {
+              // 页面首次挂载或刷新前早已发生的历史掉线：仅消化时间戳，不误亮本次故障红灯、不阻断 600ms 启动自动握手
+              lastDisconnectAtRef.current = disconnectAtMs;
+            } else if (newerThanLocalCheck && targetMatches) {
+              lastDisconnectAtRef.current = disconnectAtMs;
+              const reason = result.laser_disconnect_reason || "设备连接已断开";
+              setConnectionStatus({
+                connected: false,
+                checkedAt: Date.now(),
+                targetKey: disconnectTargetKey || cur?.targetKey || globalTargetKeyRef.current,
+                summary: reason,
+              });
+              emitDeviceLog("DEVICE", reason, "warn");
+            } else if (cur?.connected && newerThanLocalCheck) {
+              setConnectionStatus({
+                connected: false,
+                summary: "未连接",
+                syncedOffline: true,
+              });
+            }
+          } else if (cur?.connected && newerThanLocalCheck) {
+            setConnectionStatus({
+              connected: false,
+              summary: "未连接",
+              syncedOffline: true,
+            });
+          }
+        } else if (result.laser_connected === true) {
+          const cur = connectionStatusRef.current;
+          const newerThanLocalCheck = !cur?.checkedAt || reqStartedAt > Number(cur.checkedAt);
+          const connectedTargetKey = typeof result.laser_connected_target_key === "string"
+            ? result.laser_connected_target_key.trim()
+            : "";
+          if (
+            !cur?.connected
+            && newerThanLocalCheck
+            && connectedTargetKey
+            && backendTargetMatchesLocal(connectedTargetKey, globalTargetKeyRef.current, {
+              allowEmptyLocalTarget: false,
+            })
+          ) {
+            setConnectionStatus((prev) => ({
+              ...(prev || {}),
+              connected: true,
+              checkedAt: Date.now(),
+              mode: connectedTargetKey.startsWith("serial:") ? "serial" : "network",
+              targetKey: connectedTargetKey,
+              summary: "已连接",
+              syncedOffline: false,
+            }));
+          }
+        }
+        if (typeof result.can_edit_operator_settings === "boolean") {
+          canEditOperatorSettingsRef.current = result.can_edit_operator_settings;
         }
         const nextMcp = result.mcp;
         const nextVoice = result.voice ?? null;
@@ -385,11 +453,15 @@ function App() {
           effective_max_feed_mm_min: Number(result.laser_dry_run_effective_max_feed_mm_min) || 1000,
           remaining_seconds: Number(result.laser_dry_run_remaining_seconds) || 0,
           expires_at: result.laser_dry_run_expires_at ?? null,
+          ...(typeof result.can_edit_operator_settings === "boolean"
+            ? { can_edit_operator_settings: result.can_edit_operator_settings }
+            : {}),
         };
         const nextHints = {
           activeJobCount: typeof result.active_job_count === "number" ? result.active_job_count : null,
           pendingApprovalSig: typeof result.pending_approval_sig === "string" ? result.pending_approval_sig : null,
           aiPreviewSig: typeof result.ai_preview_sig === "string" ? result.ai_preview_sig : null,
+          processTraceLowDisk: typeof result.process_trace_low_disk === "boolean" ? result.process_trace_low_disk : null,
         };
         setMcpStatus((prev) => (JSON.stringify(prev) === JSON.stringify(nextMcp) ? prev : nextMcp));
         setVoiceStatus((prev) => (JSON.stringify(prev) === JSON.stringify(nextVoice) ? prev : nextVoice));
@@ -397,7 +469,8 @@ function App() {
         setUiPollHints((prev) =>
           prev.activeJobCount === nextHints.activeJobCount &&
           prev.pendingApprovalSig === nextHints.pendingApprovalSig &&
-          prev.aiPreviewSig === nextHints.aiPreviewSig
+          prev.aiPreviewSig === nextHints.aiPreviewSig &&
+          prev.processTraceLowDisk === nextHints.processTraceLowDisk
             ? prev
             : nextHints,
         );
@@ -429,8 +502,12 @@ function App() {
         setDryRunStatus(event.detail);
       }
     };
+    const handleJobWakeup = () => {
+      if (!document.hidden) void syncMcp();
+    };
     document.addEventListener("visibilitychange", handleVisibility);
     window.addEventListener("moss:dry-run-changed", handleDryRunChanged);
+    window.addEventListener(JOB_WAKEUP_EVENT, handleJobWakeup);
     return () => {
       cancelled = true;
       controller?.abort();
@@ -438,64 +515,23 @@ function App() {
       clearInterval(timer);
       document.removeEventListener("visibilitychange", handleVisibility);
       window.removeEventListener("moss:dry-run-changed", handleDryRunChanged);
+      window.removeEventListener(JOB_WAKEUP_EVENT, handleJobWakeup);
     };
   }, [activeVoicePhase]);
 
   useEffect(() => installCardSpotlight(), []);
 
-  // 已连接且空闲时低频巡检设备在线状态（15 秒一次：串口零打开查拔线，Wi-Fi 短超时只读查状态）
-  const appUnmountedRef = useRef(false);
-  useEffect(() => {
-    appUnmountedRef.current = false;
-    return () => {
-      appUnmountedRef.current = true;
-    };
-  }, []);
-  const isHardwareOnline = Boolean(connectionStatus?.connected);
+  // 设备空闲掉线巡检由后端独立守护线程 `moss-bg-guardian` 在后台周期执行并通过 `/api/system/info` 同步，前端不再另起网页轮询定时器；
+  // 任务进行中或存在待确认停止任务时，顶栏硬件胶囊显式展示“状态未知”而非假装仍在线（A3）
   const hasInflightJob = Boolean(uiPollHints.activeJobCount) || activeJobs.length > 0;
-  useEffect(() => {
-    if (!isHardwareOnline || hasInflightJob) return undefined;
-    let stopped = false;
-    let inFlight = false;
-    const pollPresence = async () => {
-      if (stopped || inFlight || (typeof document !== "undefined" && document.hidden)) return;
-      inFlight = true;
-      const startedAt = Date.now();
-      try {
-        const outcome = await checkControllerPresence(postJson);
-        if (appUnmountedRef.current || !outcome.ok || !outcome.lost) return;
-        const cur = connectionStatusRef.current;
-        if (outcome.targetKey && outcome.targetKey !== globalTargetKeyRef.current) return;
-        if (outcome.targetKey && cur?.targetKey && outcome.targetKey !== cur.targetKey) return;
-        if (cur?.checkedAt && startedAt < Number(cur.checkedAt)) return;
-        // 仅当目前仍处于该连接在线态，或刚被并发 syncMcp 先一步写成 syncedOffline 灰态时才落地红色掉线告警与日志（手动点断开或切目标不在此列）
-        if (!cur?.connected && !cur?.syncedOffline) return;
-        const reason = outcome.summary || "设备连接已断开";
-        setConnectionStatus({
-          connected: false,
-          checkedAt: Date.now(),
-          summary: reason,
-        });
-        emitDeviceLog("DEVICE", reason, "warn");
-      } finally {
-        inFlight = false;
-      }
-    };
-    const timer = setInterval(() => {
-      void pollPresence();
-    }, 15000);
-    const onVisible = () => {
-      if (typeof document !== "undefined" && !document.hidden) {
-        void pollPresence();
-      }
-    };
-    document.addEventListener("visibilitychange", onVisible);
-    return () => {
-      stopped = true;
-      clearInterval(timer);
-      document.removeEventListener("visibilitychange", onVisible);
-    };
-  }, [isHardwareOnline, hasInflightJob]);
+  const topbarConnectionStatus =
+    connectionStatus?.connected === true && hasInflightJob
+      ? {
+          ...connectionStatus,
+          connected: null,
+          summary: "任务进行中或待确认停机，暂停空闲在线检测",
+        }
+      : connectionStatus;
 
   useEffect(() => {
     // 仅在空闲时预热轻量页面；重型三维引擎（/twin）与 Excalidraw 画板（/draw）改为侧栏悬停或实际切换时按需加载
@@ -602,6 +638,7 @@ function App() {
     jobViews: activeJobs,
     manualAirOff: manualAirOffAlerts,
     systemVoice: voiceStatus,
+    systemLowDisk: uiPollHints.processTraceLowDisk,
     onNavigate: goToAlertTarget,
   });
   // 审批卡已经打开时，“有请求等待批准”的提示就是多余的，先收起；关掉审批卡后若仍有待批准会重新显示
@@ -650,7 +687,7 @@ function App() {
           onNavigate={navigateTo}
           onHardwareClick={openConnectionModal}
           onMcpClick={() => (voiceEnabled ? navigateTo("/voice") : setShowSettingsModal(true))}
-          connectionStatus={connectionStatus}
+          connectionStatus={topbarConnectionStatus}
           mcpStatus={mcpStatus}
           voiceStatus={voiceStatus}
           onEmergencyStop={handleGlobalEmergencyStop}

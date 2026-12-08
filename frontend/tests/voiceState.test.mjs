@@ -1833,6 +1833,7 @@ test("n162 / n178 等待提示默认轻提示音、下拉三项渲染、兼容�
     assert.match(html, /<option value="voice">说一句“我想想”<\/option>/, "渲染语音方式选项");
     assert.match(html, /<option value="off">不提示<\/option>/, "渲染不提示选项");
     assert.match(html, /说完约 3 秒还没开口时提示一次/, "下方一行小字准确");
+    assert.match(html, /id="voice-experience-save-hint"/, "r99 ②：渲染等待提示选了立即生效说明");
 
     assert.match(renderWithSettings({ wait_cue_style: "voice" }), /<option value="voice" selected="">说一句“我想想”<\/option>/);
     assert.match(renderWithSettings({ wait_cue: false }), /<option value="off" selected="">不提示<\/option>/, "旧布尔关闭渲染为不提示");

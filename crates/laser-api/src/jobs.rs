@@ -1339,6 +1339,7 @@ impl ApiService {
             std::thread::sleep(rem);
         }
         drop(jobs);
+        self.notify_background_guardian();
         match first_error {
             Some(e) => Err(e),
             None => Ok(()),

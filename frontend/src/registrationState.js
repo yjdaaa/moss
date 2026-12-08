@@ -328,23 +328,44 @@ export function liveOverrideRequest(target, action) {
  * 仅从当前运行中任务记录的原通道（`sendProgress.target` 或后端 `activeJobs` 中匹配当前任务的 running 记录）取值，
  * 绝不回退到连接表单 `connectionForm`，避免加工途中修改连接面板后把倍率发给另一台设备。
  */
+function isRunningActiveJobEntry(job) {
+  if (!job || typeof job !== "object") return false;
+  if ("state" in job) return job.state === "running";
+  return job.stateUnknown !== true && Boolean(job.jobId || job.workflowId);
+}
+
+function activeJobMatchesWorkflowId(job, wfId) {
+  if (!job || !wfId) return false;
+  return (
+    job.workflow_id === wfId
+    || job.job_id === wfId
+    || job.workflowId === wfId
+    || job.jobId === wfId
+  );
+}
+
 export function resolveLiveOverrideTarget({
   sendProgress = null,
   activeJobs = [],
   currentWorkflow = null,
+  requireWorkflowMatch = false,
 } = {}) {
+  const rawWfId = currentWorkflow?.workflow_id ?? currentWorkflow?.workflowId;
+  const wfId = typeof rawWfId === "string" ? rawWfId.trim() : "";
+  if (requireWorkflowMatch && !wfId) {
+    return null;
+  }
   const fromProgress = estopTargetFromDescription(sendProgress?.target);
   if (fromProgress) return fromProgress;
   const running = Array.isArray(activeJobs)
-    ? activeJobs.filter((job) => job && job.state === "running")
+    ? activeJobs.filter((job) => isRunningActiveJobEntry(job) && !job.framing)
     : [];
-  const wfId = typeof currentWorkflow?.workflow_id === "string" ? currentWorkflow.workflow_id.trim() : "";
   if (wfId) {
-    const matched = running.find((job) => job.workflow_id === wfId || job.job_id === wfId);
+    const matched = running.find((job) => activeJobMatchesWorkflowId(job, wfId));
     const fromMatched = estopTargetFromDescription(matched?.target);
     if (fromMatched) return fromMatched;
   }
-  if (running.length === 1) {
+  if (!requireWorkflowMatch && running.length === 1) {
     const fromOnly = estopTargetFromDescription(running[0]?.target);
     if (fromOnly) return fromOnly;
   }
@@ -383,7 +404,7 @@ export function resolveHeadJogGuard({
       homingReason,
     };
   }
-  const hasRunningJob = Array.isArray(activeJobs) && activeJobs.some((job) => job && job.state === "running");
+  const hasRunningJob = Array.isArray(activeJobs) && activeJobs.some((job) => isRunningActiveJobEntry(job));
   if (framingBusy || ACTIVE_OVERLAY_STATUSES.has(overlayStatus) || hasRunningJob) {
     return {
       disabled: true,

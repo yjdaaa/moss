@@ -123,6 +123,8 @@ impl ApiService {
         let usage = trace.usage();
         let directory = trace.directory_status();
         let disk = trace.disk_status();
+        self.low_disk_cached
+            .store(disk.low, std::sync::atomic::Ordering::Release);
         http_json(
             200,
             success(serde_json::json!({
@@ -394,7 +396,7 @@ impl ApiService {
             }),
         };
 
-        let mcp_endpoint = configured_mcp_endpoint(self.runtime_path.as_deref());
+        let mcp_endpoint = configured_mcp_endpoint(&saved_settings);
         let telemetry = self.mcp_telemetry.snapshot();
         let include_mcp_details = !matches!(
             ctx,
@@ -420,6 +422,17 @@ impl ApiService {
         } else {
             None
         };
+        if include_mcp_details
+            && self.is_laser_connected()
+            && let Some(state) = self.connected_target_snapshot()
+            && let Some(spec) = state.spec.as_ref()
+            && self.target_inflight_connection_lost(&spec.canonical_target_key())
+        {
+            let _ = self.record_laser_connection_lost(
+                &state.target_key,
+                "任务运行或停机确认期间设备连接已中断".to_owned(),
+            );
+        }
         let laser_connected = if include_mcp_details {
             self.is_laser_connected()
         } else {
@@ -427,6 +440,11 @@ impl ApiService {
         };
         let laser_connected_target_key = if include_mcp_details {
             self.laser_connected_target_key()
+        } else {
+            None
+        };
+        let last_disconnect = if include_mcp_details && !laser_connected {
+            self.last_laser_disconnect()
         } else {
             None
         };
@@ -438,11 +456,16 @@ impl ApiService {
             None
         };
         let is_desktop = matches!(ctx, laser_contracts::CallerContext::Desktop);
+        let process_trace_low_disk = if is_desktop {
+            self.is_process_trace_low_disk()
+        } else {
+            None
+        };
         let pending_approval_sig = Self::compute_pending_approval_sig(
             is_desktop,
-            self.approvals
-                .as_ref()
-                .map(|svc| svc.list(Some(laser_contracts::ApprovalStatus::Pending), 50)),
+            self.approvals.as_ref().map(|svc| {
+                svc.list_active_readonly(Some(laser_contracts::ApprovalStatus::Pending), 50)
+            }),
         );
         let ai_preview_sig = self.with_effective_store(|store| {
             Self::compute_ai_preview_sig(
@@ -457,6 +480,7 @@ impl ApiService {
                 "auto_check_update": auto_check_update,
                 "check_prerelease": check_prerelease,
                 "process_trace_enabled": process_trace_enabled,
+                "process_trace_low_disk": process_trace_low_disk,
                 "laser_dry_run_enabled": dry_run.enabled,
                 "dry_run_max_feed_mm_min": dry_run.max_feed_mm_min,
                 "laser_dry_run_effective_max_feed_mm_min": dry_run.effective_max_feed_mm_min,
@@ -468,6 +492,9 @@ impl ApiService {
                 "verified_connection_target_key": verified_target_key,
                 "laser_connected": laser_connected,
                 "laser_connected_target_key": laser_connected_target_key,
+                "laser_disconnect_target_key": last_disconnect.as_ref().map(|d| d.target_key.as_str()),
+                "laser_disconnect_reason": last_disconnect.as_ref().map(|d| d.summary.as_str()),
+                "laser_disconnect_at_ms": last_disconnect.as_ref().map(|d| d.at_ms),
                 "active_job_count": active_job_count,
                 "pending_approval_sig": pending_approval_sig,
                 "ai_preview_sig": ai_preview_sig,
@@ -481,7 +508,7 @@ impl ApiService {
                 "mcp": mcp_status_json(mcp_endpoint.as_deref(), &telemetry, tools_count, include_mcp_details),
                 // 链路模式来自 settings.json 的 voice.mode（语音中心写入）；设备会话数由桌面端内置语音服务
                 // 上报，官方链路或未知时为 null（技术书 §9.4.5）
-                "voice": voice_status_json(self.runtime_path.as_deref(), self.voice_telemetry.as_ref())
+                "voice": voice_status_json(&saved_settings, self.voice_telemetry.as_ref())
             })),
         )
     }
@@ -1060,6 +1087,9 @@ impl ApiService {
             && let Ok(mut slot) = self.framing_shape.write()
         {
             *slot = Some(shape);
+        }
+        if dry_run_enabled_update.is_some() || dry_run_max_feed_update.is_some() {
+            self.notify_background_guardian();
         }
         let dry_run = self.dry_run_snapshot();
         http_json(

@@ -1696,6 +1696,15 @@ try {
   await page.locator("#voice-hotwords").waitFor();
   assert.equal(await page.locator("#voice-asr-beam").count(), 0, "没用本地 X-ASR 时不显示 X-ASR 热词识别");
   await page.locator("#voice-llm-fast-reply").uncheck();
+  // r99 ②：对话体验“等待提示”选了立即生效（不等点“保存对话体验设置”），且不顺带提交未保存的快速回答草稿
+  assert.match(await page.locator("#voice-experience-save-hint").innerText(), /等待提示选了就生效/, "显示等待提示即时生效说明");
+  await page.locator("#voice-wait-cue").selectOption("voice");
+  await page.locator("#voice-group-experience [role=status]").filter({ hasText: "已保存等待提示设置" }).waitFor();
+  assert.deepEqual(last("voice_local_save").args, { settings: { wait_cue_style: "voice" } }, "等待提示切换立即局部保存且不夹带同组未保存草稿");
+  assert.equal(state.builtin.local.settings.llm_fast_reply ?? true, true, "未点保存的快速回答草稿尚未落盘");
+  await page.locator("#voice-wait-cue").selectOption("tone");
+  await page.locator("#voice-group-experience [role=status]").filter({ hasText: "已保存等待提示设置" }).waitFor();
+  assert.deepEqual(last("voice_local_save").args, { settings: { wait_cue_style: "tone" } });
   // 2026-11-25：音色与语速在“5. 语音合成模型包”里，紧跟合成模型表
   assert.equal(await page.locator("#voice-local-group-tts #voice-local-tts-settings").getByLabel("本地合成语速（0.5 ~ 2.0）").count(), 1, "语速框在语音合成模型包里");
   assert.equal(await page.locator("#voice-local-group-tts #voice-local-speaker-browse").count(), 1, "音色在语音合成模型包里");
@@ -3279,6 +3288,23 @@ try {
     assert.ok(calls.filter((c) => c.command === "voice_wakeword_status").length > wakePollBeforeHiddenTab, "切回设备标签后 DevicePushPanel 恢复重读");
     assert.ok(calls.filter((c) => c.command === "voice_firmware_status").length > fwPollBeforeHiddenTab, "切回设备标签后 DevicePushPanel 恢复重读固件状态");
     await devToggle.click();
+
+    // C9：展开唤醒词组与固件升级组后切走标签，两张卡片均保持挂载（保留草稿），但不可见期间暂停后台 5 秒轮询
+    for (const groupId of ["voice-group-wake-word", "voice-group-device-firmware"]) {
+      const header = page.locator(`#${groupId} > .voice-group-h`);
+      if ((await header.getAttribute("aria-expanded")) !== "true") await header.click();
+    }
+    await page.locator("#voice-wakeword-text").waitFor();
+    await page.locator("#voice-firmware-card").waitFor();
+    await tab("服务").click();
+    await page.locator("#voice-page-tab-service[aria-selected=true]").waitFor();
+    assert.equal(await page.locator("#voice-wakeword-text").count(), 1, "离开设备标签后唤醒词卡仍保持挂载");
+    assert.equal(await page.locator("#voice-firmware-card").count(), 1, "离开设备标签后固件卡仍保持挂载");
+    const wakeCardsBeforeHidden = calls.filter((c) => c.command === "voice_wakeword_status").length;
+    const fwCardsBeforeHidden = calls.filter((c) => c.command === "voice_firmware_status").length;
+    await page.waitForTimeout(5_500);
+    assert.equal(calls.filter((c) => c.command === "voice_wakeword_status").length, wakeCardsBeforeHidden, "离开标签不可见时唤醒词卡暂停 5 秒轮询");
+    assert.equal(calls.filter((c) => c.command === "voice_firmware_status").length, fwCardsBeforeHidden, "离开标签不可见时固件卡暂停 5 秒轮询");
   }
   // 8f. n165 一键套用方案卡片：未下载先提示、点一键使用触发下载进度并在下完后自动保存套用、测一下缓存一位小数实测值
   await tab("模型").click();

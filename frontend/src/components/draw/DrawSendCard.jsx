@@ -78,6 +78,7 @@ export function drawSendNotice({ canActOnWorkflow, previewStale, hostReady, summ
 export function DrawSendCard({
   form,
   busy,
+  framingBusy = false,
   excalidrawAPI,
   workflowId,
   result,
@@ -118,13 +119,17 @@ export function DrawSendCard({
     || activeJobEntry?.state === "unknown",
   );
   const sendProgress = sendProgressFromResult(result?.result?.send_result);
-  const liveOverrideTarget = resolveLiveOverrideTarget({
-    sendProgress,
-    activeJobs,
-    currentWorkflow: workflowId ? { workflow_id: workflowId } : null,
-  });
+  const isDrawStreamingStatus = status === "running" || status === "sending";
+  const liveOverrideTarget = isDrawStreamingStatus
+    ? resolveLiveOverrideTarget({
+        sendProgress,
+        activeJobs,
+        currentWorkflow: workflowId ? { workflow_id: workflowId } : null,
+        requireWorkflowMatch: true,
+      })
+    : null;
   const canLiveOverride =
-    jobActive
+    isDrawStreamingStatus
     && !jobUnknown
     && sendProgress?.mode !== "sd_offline"
     && Boolean(liveOverrideTarget);
@@ -149,6 +154,7 @@ export function DrawSendCard({
         connectionForm={form}
         connectionStatus={connectionStatus}
         busy={busy}
+        framingBusy={framingBusy}
         overlayStatus={jobActive ? "running" : "pending"}
         activeJobs={activeJobs}
         onLog={(_tag, text) => setStatus?.(text)}

@@ -206,6 +206,7 @@ export function DrawPage({
   } = useEngraveRoute();
   const drawMode = drawRequestMode(engraveRoute, form.image_strategy);
   const [busy, setBusy] = useState(false);
+  const [framingBusy, setFramingBusy] = useState(false);
   const [status, setStatus] = useState("准备就绪");
   const [framingNote, setFramingNote] = useState("");
   const [drawSyncWarning, setDrawSyncWarning] = useState("");
@@ -1207,13 +1208,6 @@ export function DrawPage({
           }
         }
         if (res.ok && data.success) {
-          if (!connectionStatus?.connected) {
-            setConnectionStatus?.({
-              connected: true,
-              checkedAt: Date.now(),
-              summary: "加工连接已建立",
-            });
-          }
           const sendWarnings = Array.isArray(data.result?.send_result?.warnings)
             ? data.result.send_result.warnings.filter((w) => typeof w === "string" && w.trim())
             : [];
@@ -1378,6 +1372,7 @@ export function DrawPage({
       return;
     }
     setBusy(true);
+    setFramingBusy(true);
     setFramingNote("正在沿作品外框移动激光头对位（激光关闭）…");
     setStatus("正在走边框（激光关闭，只移动激光头）…顶栏急停可随时停止");
     try {
@@ -1387,13 +1382,6 @@ export function DrawPage({
       if (isApprovalRequiredResponse(res)) {
         setFramingNote("边框对位请求已提交，正在等待桌面端批准");
       } else if (res?.ok && res?.data?.success) {
-        if (!connectionStatus?.connected) {
-          setConnectionStatus?.({
-            connected: true,
-            checkedAt: Date.now(),
-            summary: "走边框连接正常",
-          });
-        }
         setFramingNote("边框对位移动已完成，可核对位置后点「确认发送」");
       } else {
         setFramingNote("边框对位未完成，请核对上方提示与设备连接");
@@ -1402,6 +1390,7 @@ export function DrawPage({
       setStatus(`走边框请求失败：${e.message || e}`);
       setFramingNote("边框对位请求失败，请检查设备连接");
     } finally {
+      setFramingBusy(false);
       setBusy(false);
     }
   }
@@ -1947,6 +1936,7 @@ export function DrawPage({
         <DrawSendCard
           form={form}
           busy={busy}
+          framingBusy={framingBusy}
           excalidrawAPI={excalidrawAPI}
           workflowId={workflowId}
           result={result}

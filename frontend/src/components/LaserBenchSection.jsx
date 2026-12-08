@@ -14,15 +14,19 @@ import {
   formatLaserBenchStatusLine,
 } from "../laserBenchPrompt.js";
 
-function extractDryRun(info) {
+export function extractDryRun(info) {
   if (!info || typeof info !== "object") return null;
-  return {
+  const out = {
     enabled: Boolean(info.laser_dry_run_enabled),
     max_feed_mm_min: Number(info.dry_run_max_feed_mm_min) || DRY_RUN_DEFAULT_MAX_FEED,
     effective_max_feed_mm_min: Number(info.laser_dry_run_effective_max_feed_mm_min) || 1000,
     remaining_seconds: Number(info.laser_dry_run_remaining_seconds) || 0,
     expires_at: info.laser_dry_run_expires_at ?? null,
   };
+  if ("can_edit_operator_settings" in info) {
+    out.can_edit_operator_settings = info.can_edit_operator_settings !== false;
+  }
+  return out;
 }
 
 function broadcastDryRun(next) {
@@ -78,7 +82,11 @@ function LaserBenchPanel({
   const [feedInput, setFeedInput] = useState(() =>
     String(initialDryRun?.max_feed_mm_min || DRY_RUN_DEFAULT_MAX_FEED),
   );
-  const [serverCanEdit, setServerCanEdit] = useState(true);
+  const [serverCanEdit, setServerCanEdit] = useState(() =>
+    initialDryRun && "can_edit_operator_settings" in initialDryRun
+      ? initialDryRun.can_edit_operator_settings !== false
+      : true,
+  );
   const [busy, setBusy] = useState(false);
   const [copied, setCopied] = useState(false);
   const copyTimerRef = useRef(null);
@@ -105,6 +113,9 @@ function LaserBenchPanel({
     if (!initialDryRun) return;
     setDryRun(initialDryRun);
     syncFeedFromServer(initialDryRun.max_feed_mm_min);
+    if ("can_edit_operator_settings" in initialDryRun) {
+      setServerCanEdit(initialDryRun.can_edit_operator_settings !== false);
+    }
   }, [initialDryRun]);
 
   const hasParentDryRunFeed = Boolean(embedded && initialDryRun !== null);

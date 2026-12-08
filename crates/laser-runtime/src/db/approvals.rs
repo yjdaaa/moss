@@ -231,6 +231,16 @@ impl RuntimeDb {
         row.map(ApprovalRow::into_record).transpose()
     }
 
+    /// 查询当前所有未结审批（`pending` / `approved`）中最早的到期时间戳（Unix 秒）；无未结审批时返回 `None`。
+    pub fn earliest_open_approval_expiry(&self) -> Result<Option<f64>, SchemaError> {
+        let mut statement = self.connection.prepare_cached(
+            "SELECT MIN(expires_at) FROM approvals WHERE status IN ('pending', 'approved')",
+        )?;
+        statement
+            .query_row([], |row| row.get::<_, Option<f64>>(0))
+            .map_err(SchemaError::from)
+    }
+
     /// 列出审批，新的在前；`status` 为空时列出全部。
     pub fn list_approvals(
         &self,
