@@ -248,7 +248,8 @@ impl ApiService {
         if is_workbench && let Some(req_target) = self.explicit_target_key_for_request(&object) {
             self.clear_laser_connected_if_different_target(&req_target);
         }
-        let (result, verdict) = self.probe_connections(&object);
+        let retain_session = is_workbench && !self.has_custom_transport_factory;
+        let (result, verdict) = self.probe_connections(&object, retain_session);
         let summary = result["summary"].as_str().unwrap_or("").to_owned();
         if result["connected"].as_bool() == Some(true) {
             // 握手成功但有配置提醒（off_on_alarm、verbose_errors、$10 等）时记为警告
@@ -281,13 +282,23 @@ impl ApiService {
         // Active / Busy / Uncertain 保持原值（命中另一台目标时按切换清掉旧标记）；握手成功时记下连接与固件行程。
         if is_workbench {
             match verdict {
-                crate::connection::ConnectionProbeVerdict::Connected(spec) => {
-                    self.set_laser_connected_spec(&spec);
-                    self.remember_verified_connection_with_capabilities(
-                        &spec,
-                        result.get("machine_limits"),
-                        result.get("capabilities").and_then(|c| c.get("air_assist")),
-                    );
+                crate::connection::ConnectionProbeVerdict::Connected {
+                    spec,
+                    deferred_handshake,
+                    session,
+                } => {
+                    self.set_laser_connected_spec_with_deferred(&spec, deferred_handshake);
+                    if let Some(session) = session {
+                        self.store_persistent_session(session);
+                        self.notify_background_guardian();
+                    }
+                    if !deferred_handshake {
+                        self.remember_verified_connection_with_capabilities(
+                            &spec,
+                            result.get("machine_limits"),
+                            result.get("capabilities").and_then(|c| c.get("air_assist")),
+                        );
+                    }
                 }
                 crate::connection::ConnectionProbeVerdict::Disconnected => {
                     self.set_laser_connected(false);

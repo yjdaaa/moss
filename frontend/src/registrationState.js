@@ -417,6 +417,19 @@ export function resolveHeadJogGuard({
       homingReason,
     };
   }
+  if (connectionStatus?.connected && connectionStatus?.liveStatus?.busy && !connectionStatus?.liveStatus?.local_active) {
+    const actText = connectionStatus.liveStatus.label_zh || "正在运行";
+    return {
+      disabled: true,
+      code: "external_busy",
+      reason: `激光机${actText}，移头与设原点已锁定（完工回到空闲后自动恢复）`,
+      shortSummary: "激光机运行中已锁定",
+      stopTarget,
+      targetLabel,
+      homingDisabled,
+      homingReason,
+    };
+  }
   if (busy) {
     return {
       disabled: true,

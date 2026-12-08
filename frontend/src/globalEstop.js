@@ -103,14 +103,36 @@ function estopAddressKey(target) {
   return "";
 }
 
-/** 活动作业返回的设备描述供页面识别设备和补发。 */
+/** 活动作业或后端已连接 `target_key`（如 `serial:COM3:115200` / `network:127.0.0.1:23`）解析为急停目标参数。 */
 export function estopTargetFromDescription(value) {
   if (typeof value !== "string") return null;
-  const raw = value.trim().replace(/^tcp:\/\//i, "");
+  const trimmed = value.trim();
+  if (/^serial:/i.test(trimmed)) {
+    const rest = trimmed.replace(/^serial:(?:\/\/)?/i, "").trim();
+    const match = rest.match(/^(.+)[:@](\d+)$/);
+    if (match) {
+      return estopTargetArgs({ connection_mode: "serial", port: match[1], baudrate: match[2] });
+    }
+    return rest ? estopTargetArgs({ connection_mode: "serial", port: rest, baudrate: 115200 }) : null;
+  }
+  const raw = trimmed.replace(/^(?:tcp:\/\/|network:)/i, "");
   const serial = raw.match(/^(.+)@(\d+)$/);
   if (serial) return estopTargetArgs({ connection_mode: "serial", port: serial[1], baudrate: serial[2] });
   const tcp = raw.match(/^(?:\[([^\]]+)\]|([^:\s/]+)):(\d+)$/);
   return tcp ? estopTargetArgs({ connection_mode: "network", network_host: tcp[1] || tcp[2], network_telnet_port: tcp[3] }) : null;
+}
+
+/**
+ * 顶栏全局急停在后端无本机任务且当前页面未挂载页面级急停（如语音中心 `/voice`、摄像头 `/camera`）时的兜底目标：
+ * 仅当本进程明确处于已连接状态（`connectionStatus.connected === true`）时才返回当前已连接机器目标，未连接时绝不按陈旧表单猜测设备。
+ */
+export function resolveConnectedFallbackEstopTarget(connectionStatus, fallbackForm = null) {
+  if (!connectionStatus?.connected) return null;
+  return (
+    estopTargetFromDescription(connectionStatus.targetKey || "")
+    || estopTargetFromDescription(connectionStatus.liveStatus?.target_key || "")
+    || estopTargetArgs(fallbackForm)
+  );
 }
 
 export function isSameEstopTarget(target, jobTarget) {

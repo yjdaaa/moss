@@ -458,6 +458,8 @@ impl ApiService {
 
         let shutdown_flag = self.shutdown_requested.clone();
         let factory = self.transport_factory.clone();
+        let has_custom_factory = self.has_custom_transport_factory;
+        let persistent_for_opener = self.persistent_session.clone();
         let dry_run_for_opener = self.dry_run.clone();
         let dry_run_block_handler = self.make_dry_run_block_handler();
         let uncertain_for_opener = self.uncertain_jobs.clone();
@@ -468,6 +470,24 @@ impl ApiService {
         let short_io_for_opener = self.short_io_targets.clone();
         let manual_air_off_alerts_for_opener = self.manual_air_off_alerts.clone();
         let cancel_for_opener = cancel.clone();
+        let recyclable_raw_slot: std::sync::Arc<
+            std::sync::Mutex<
+                Option<(
+                    laser_device::ConnectionSpec,
+                    std::sync::Arc<dyn laser_device::DeviceTransport>,
+                )>,
+            >,
+        > = std::sync::Arc::new(std::sync::Mutex::new(None));
+        let recyclable_for_opener = recyclable_raw_slot.clone();
+        let exclusive_bystander_session_slot: std::sync::Arc<
+            std::sync::Mutex<
+                Option<(
+                    laser_device::ConnectionSpec,
+                    std::sync::Arc<dyn laser_device::DeviceTransport>,
+                )>,
+            >,
+        > = std::sync::Arc::new(std::sync::Mutex::new(None));
+        let exclusive_bystander_for_opener = exclusive_bystander_session_slot.clone();
         let registered_job: std::sync::Arc<
             std::sync::Mutex<Option<(std::sync::Arc<ActiveJob>, laser_device::ConnectionSpec)>>,
         > = std::sync::Arc::new(std::sync::Mutex::new(None));
@@ -594,6 +614,104 @@ impl ApiService {
                                     return Some(Box::new(
                                         crate::jobs::SharedRealtimeOnlyTransport::new(existing),
                                     )
+                                        as Box<dyn laser_device::DeviceTransport>);
+                                }
+                            }
+                            if !has_custom_factory {
+                                let taken = {
+                                    let mut p_guard = persistent_for_opener
+                                        .lock()
+                                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                                    if p_guard.as_ref().is_some_and(|cur| {
+                                        laser_device::targets_match_canonical(
+                                            &cur.canonical_target,
+                                            &target_desc,
+                                        )
+                                    }) {
+                                        p_guard.take()
+                                    } else {
+                                        None
+                                    }
+                                };
+                                if let Some(session) = taken {
+                                    // 从 `persistent_session` 独占取出的长连接句柄（本机无任何并发活动任务或顺序写线程）：
+                                    // 急停直接走底层实时裸通道写 `0x18` 并等待复位横幅，不永久锁存顺序写端，
+                                    // 使旁观 USB 串口按急停后仍能刷新实时状态并保留已打开串口（无需重新开关串口触发 DTR）。
+                                    struct ExclusivePersistentRealtimeTransport(
+                                        std::sync::Arc<dyn laser_device::DeviceTransport>,
+                                    );
+                                    impl laser_device::DeviceTransport for ExclusivePersistentRealtimeTransport {
+                                        fn write_line(&self, line: &str) -> Result<(), String> {
+                                            self.0.write_line(line)
+                                        }
+                                        fn write_realtime(
+                                            &self,
+                                            command: laser_device::RealtimeCommand,
+                                        ) -> Result<(), String>
+                                        {
+                                            self.0.write_realtime(command)
+                                        }
+                                        fn send_latched_emergency_stop(
+                                            &self,
+                                        ) -> Result<(), String>
+                                        {
+                                            self.0.write_realtime(
+                                                laser_device::RealtimeCommand::EmergencyStop,
+                                            )
+                                        }
+                                        fn read_line(&self) -> Result<Option<String>, String> {
+                                            self.0.read_line()
+                                        }
+                                        fn read_line_timeout(
+                                            &self,
+                                            timeout: std::time::Duration,
+                                        ) -> Result<Option<String>, String>
+                                        {
+                                            self.0.read_line_timeout(timeout)
+                                        }
+                                        fn raw_abort_handle(
+                                            &self,
+                                        ) -> Option<Box<dyn Fn() -> Result<(), String> + Send + Sync>>
+                                        {
+                                            self.0.raw_abort_handle()
+                                        }
+                                        fn default_rx_buffer_size(&self) -> usize {
+                                            self.0.default_rx_buffer_size()
+                                        }
+                                        fn dry_run_policy(
+                                            &self,
+                                        ) -> Option<laser_device::DryRunPolicy>
+                                        {
+                                            self.0.dry_run_policy()
+                                        }
+                                        fn is_shared_realtime_only(&self) -> bool {
+                                            self.0.is_shared_realtime_only()
+                                        }
+                                        fn is_estop_latched(&self) -> bool {
+                                            self.0.is_estop_latched()
+                                        }
+                                    }
+
+                                    let existing = session.raw_transport;
+                                    if let Some(guard) =
+                                        crate::jobs::register_short_io_target_if_vacant(
+                                            &short_io_for_opener,
+                                            &target_desc,
+                                            existing.clone(),
+                                        )
+                                    {
+                                        *short_io_guard_for_opener
+                                            .lock()
+                                            .unwrap_or_else(|poisoned| poisoned.into_inner()) =
+                                            Some(guard);
+                                    }
+                                    *exclusive_bystander_for_opener
+                                        .lock()
+                                        .unwrap_or_else(|poisoned| poisoned.into_inner()) =
+                                        Some((spec.clone(), existing.clone()));
+                                    return Some(Box::new(ExclusivePersistentRealtimeTransport(
+                                        existing,
+                                    ))
                                         as Box<dyn laser_device::DeviceTransport>);
                                 }
                             }
@@ -752,13 +870,55 @@ impl ApiService {
                 if is_mutating_sequential {
                     release_uncertain_target_handle(&uncertain_for_opener, &target_desc);
                 }
-                let opened: Box<dyn laser_device::DeviceTransport> = Box::new(
-                    laser_device::DryRunTransport::wrap(
-                        (factory)(spec)?,
-                        dry_run_for_opener.clone(),
+                let (opened, maybe_recyclable): (
+                    Box<dyn laser_device::DeviceTransport>,
+                    Option<std::sync::Arc<dyn laser_device::DeviceTransport>>,
+                ) = if !has_custom_factory {
+                    let taken = {
+                        let mut p_guard = persistent_for_opener
+                            .lock()
+                            .unwrap_or_else(|poisoned| poisoned.into_inner());
+                        if p_guard.as_ref().is_some_and(|cur| {
+                            laser_device::targets_match_canonical(
+                                &cur.canonical_target,
+                                &target_desc,
+                            )
+                        }) {
+                            p_guard.take()
+                        } else {
+                            None
+                        }
+                    };
+                    let raw: std::sync::Arc<dyn laser_device::DeviceTransport> = match taken {
+                        Some(session) => session.raw_transport,
+                        None => std::sync::Arc::from((factory)(spec)?),
+                    };
+                    let wrapped = Box::new(
+                        laser_device::DryRunTransport::wrap(
+                            Box::new(raw.clone()) as Box<dyn laser_device::DeviceTransport>,
+                            dry_run_for_opener.clone(),
+                        )
+                        .with_block_handler(dry_run_block_handler.clone()),
+                    );
+                    (wrapped, Some(raw))
+                } else {
+                    (
+                        Box::new(
+                            laser_device::DryRunTransport::wrap(
+                                (factory)(spec)?,
+                                dry_run_for_opener.clone(),
+                            )
+                            .with_block_handler(dry_run_block_handler.clone()),
+                        ),
+                        None,
                     )
-                    .with_block_handler(dry_run_block_handler.clone()),
-                );
+                };
+                if let Some(raw) = maybe_recyclable {
+                    *recyclable_for_opener
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner()) =
+                        Some((spec.clone(), raw));
+                }
                 let transport_arc: std::sync::Arc<dyn laser_device::DeviceTransport> =
                     std::sync::Arc::from(opened);
                 if is_mutating_sequential {
@@ -833,6 +993,23 @@ impl ApiService {
                 std::sync::Mutex<Option<(std::sync::Arc<ActiveJob>, laser_device::ConnectionSpec)>>,
             >,
             short_io_guard: std::sync::Arc<std::sync::Mutex<Option<ShortIoGuard>>>,
+            recyclable_raw: std::sync::Arc<
+                std::sync::Mutex<
+                    Option<(
+                        laser_device::ConnectionSpec,
+                        std::sync::Arc<dyn laser_device::DeviceTransport>,
+                    )>,
+                >,
+            >,
+            persistent_session: crate::service::PersistentSessionSlot,
+            laser_connected: std::sync::Arc<std::sync::atomic::AtomicBool>,
+            laser_connected_target:
+                std::sync::Arc<std::sync::RwLock<Option<crate::service::ConnectedTargetState>>>,
+            shutdown_requested: std::sync::Arc<std::sync::atomic::AtomicBool>,
+            short_io_targets: ShortIoTargets,
+            target_open_locks: TargetOpenLocks,
+            guardian_wake: std::sync::Arc<crate::guardian::GuardianWake>,
+            allow_recycle: bool,
             cancel: laser_device::CancellationToken,
             dispatched: std::sync::Arc<std::sync::atomic::AtomicBool>,
             succeeded: bool,
@@ -844,38 +1021,66 @@ impl ApiService {
                     .lock()
                     .unwrap_or_else(|poisoned| poisoned.into_inner())
                     .take();
-                let Some((job, spec)) = self
+                let recyclable = self
+                    .recyclable_raw
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .take();
+                if let Some((job, spec)) = self
                     .registered
                     .lock()
                     .unwrap_or_else(|poisoned| poisoned.into_inner())
                     .take()
-                else {
-                    return;
-                };
-                if !self.succeeded
-                    && (self.cancel.is_cancelled()
-                        || self.dispatched.load(std::sync::atomic::Ordering::Acquire))
                 {
-                    let uncertain_entry = UncertainJob::from_active(&job, Some(spec));
+                    if !self.succeeded
+                        && (self.cancel.is_cancelled()
+                            || self.dispatched.load(std::sync::atomic::Ordering::Acquire))
+                    {
+                        let uncertain_entry = UncertainJob::from_active(&job, Some(spec));
+                        let mut jobs = self
+                            .active_jobs
+                            .lock()
+                            .unwrap_or_else(|poisoned| poisoned.into_inner());
+                        let mut uncertain = self
+                            .uncertain_jobs
+                            .lock()
+                            .unwrap_or_else(|poisoned| poisoned.into_inner());
+                        jobs.remove(&job.workflow_id);
+                        uncertain.retain(|_, old| {
+                            !laser_device::targets_match_canonical(
+                                &old.target,
+                                &uncertain_entry.target,
+                            )
+                        });
+                        uncertain.insert(job.workflow_id.clone(), uncertain_entry);
+                        return;
+                    }
                     let mut jobs = self
                         .active_jobs
                         .lock()
                         .unwrap_or_else(|poisoned| poisoned.into_inner());
-                    let mut uncertain = self
-                        .uncertain_jobs
-                        .lock()
-                        .unwrap_or_else(|poisoned| poisoned.into_inner());
                     jobs.remove(&job.workflow_id);
-                    uncertain.retain(|_, old| {
-                        !laser_device::targets_match_canonical(&old.target, &uncertain_entry.target)
-                    });
-                    uncertain.insert(job.workflow_id.clone(), uncertain_entry);
-                } else {
-                    let mut jobs = self
-                        .active_jobs
-                        .lock()
-                        .unwrap_or_else(|poisoned| poisoned.into_inner());
-                    jobs.remove(&job.workflow_id);
+                    drop(jobs);
+                    drop(job);
+                }
+                if self.allow_recycle
+                    && self.succeeded
+                    && !self.cancel.is_cancelled()
+                    && let Some((spec, raw)) = recyclable
+                {
+                    crate::service::recycle_clean_raw_transport(
+                        &self.persistent_session,
+                        &self.laser_connected,
+                        &self.laser_connected_target,
+                        &self.shutdown_requested,
+                        &self.active_jobs,
+                        &self.uncertain_jobs,
+                        &self.short_io_targets,
+                        &self.target_open_locks,
+                        &self.guardian_wake,
+                        &spec,
+                        raw,
+                    );
                 }
             }
         }
@@ -885,6 +1090,15 @@ impl ApiService {
             uncertain_jobs: self.uncertain_jobs.clone(),
             registered: registered_job,
             short_io_guard: short_io_guard_slot,
+            recyclable_raw: recyclable_raw_slot.clone(),
+            persistent_session: self.persistent_session.clone(),
+            laser_connected: self.laser_connected.clone(),
+            laser_connected_target: self.laser_connected_target.clone(),
+            shutdown_requested: self.shutdown_requested.clone(),
+            short_io_targets: self.short_io_targets.clone(),
+            target_open_locks: self.target_open_locks.clone(),
+            guardian_wake: self.guardian_wake.clone(),
+            allow_recycle: !alters_alarm,
             cancel: cancel.clone(),
             dispatched: dispatched.clone(),
             succeeded: false,
@@ -909,6 +1123,75 @@ impl ApiService {
             is_mutating_sequential.then_some(dispatched.as_ref()),
         );
         cleanup.succeeded = result.success;
+        if alters_alarm {
+            let exclusive_taken = exclusive_bystander_session_slot
+                .lock()
+                .ok()
+                .and_then(|mut g| g.take());
+            if let Some((bystander_spec, bystander_raw)) = exclusive_taken {
+                let target_key = crate::machine_profiles::connection_target_key(&bystander_spec);
+                let saw_eof = result.detail.as_deref().is_some_and(|d| d.contains("=eof"));
+                if result.success && !saw_eof && !bystander_raw.is_estop_latched() {
+                    match laser_device::query_realtime_status_once(
+                        bystander_raw.as_ref(),
+                        std::time::Duration::from_millis(160),
+                    ) {
+                        laser_device::RealtimePollOutcome::Report(report)
+                            if !bystander_raw.is_estop_latched() =>
+                        {
+                            self.update_live_machine_status(
+                                &target_key,
+                                bystander_spec.mode(),
+                                report,
+                                self.is_target_deferred_handshake(&target_key),
+                            );
+                            *recyclable_raw_slot
+                                .lock()
+                                .unwrap_or_else(|poisoned| poisoned.into_inner()) =
+                                Some((bystander_spec, bystander_raw));
+                            cleanup.allow_recycle = true;
+                        }
+                        laser_device::RealtimePollOutcome::Timeout
+                            if !bystander_raw.is_estop_latched() =>
+                        {
+                            self.clear_live_machine_status_for_target(&target_key);
+                            *recyclable_raw_slot
+                                .lock()
+                                .unwrap_or_else(|poisoned| poisoned.into_inner()) =
+                                Some((bystander_spec, bystander_raw));
+                            cleanup.allow_recycle = true;
+                        }
+                        _ => {
+                            self.clear_live_machine_status_for_target(&target_key);
+                        }
+                    }
+                } else {
+                    self.clear_live_machine_status_for_target(&target_key);
+                }
+            } else if let Some(ref used_spec) = entry_resolved_spec {
+                let target_key = crate::machine_profiles::connection_target_key(used_spec);
+                self.clear_live_machine_status_for_target(&target_key);
+            }
+        } else if action == "status"
+            && result.success
+            && let Some(ref raw_line) = result.detail
+            && let Some(report) = laser_device::parse_status_report(raw_line)
+        {
+            let spec_opt = recyclable_raw_slot
+                .lock()
+                .ok()
+                .and_then(|g| g.as_ref().map(|(s, _)| s.clone()))
+                .or(entry_resolved_spec);
+            if let Some(used_spec) = spec_opt {
+                let target_key = crate::machine_profiles::connection_target_key(&used_spec);
+                self.update_live_machine_status(
+                    &target_key,
+                    used_spec.mode(),
+                    report,
+                    self.is_target_deferred_handshake(&target_key),
+                );
+            }
+        }
         result
     }
 
@@ -1908,7 +2191,7 @@ impl ApiService {
         let progress = std::sync::Arc::new(laser_device::JobProgress::default());
         progress.total_lines.store(lines.len(), Ordering::Relaxed);
         progress.preflighting.store(true, Ordering::Relaxed);
-        let (transport, job) = {
+        let (transport, recyclable_raw, job) = {
             let open_mutex = target_open_mutex(&self.target_open_locks, &target);
             let _open_guard = open_mutex
                 .lock()
@@ -1958,24 +2241,26 @@ impl ApiService {
                     "device_busy",
                 );
             }
-            let transport: std::sync::Arc<dyn laser_device::DeviceTransport> =
-                match self.open_device_transport(&spec) {
-                    Ok(t) => std::sync::Arc::from(t),
-                    Err(e) if self.is_shutdown_requested() => {
-                        return failed(
-                            503,
-                            format!("服务正在关闭 ({target}): {e}"),
-                            "host_shutting_down",
-                        );
-                    }
-                    Err(e) => {
-                        return failed(
-                            400,
-                            format!("设备连接失败 ({target}): {e}"),
-                            "device_unreachable",
-                        );
-                    }
-                };
+            let (transport, recyclable_raw): (
+                std::sync::Arc<dyn laser_device::DeviceTransport>,
+                Option<std::sync::Arc<dyn laser_device::DeviceTransport>>,
+            ) = match self.open_or_checkout_device_transport(&spec) {
+                Ok((t, raw)) => (std::sync::Arc::from(t), raw),
+                Err(e) if self.is_shutdown_requested() => {
+                    return failed(
+                        503,
+                        format!("服务正在关闭 ({target}): {e}"),
+                        "host_shutting_down",
+                    );
+                }
+                Err(e) => {
+                    return failed(
+                        400,
+                        format!("设备连接失败 ({target}): {e}"),
+                        "device_unreachable",
+                    );
+                }
+            };
             let job = std::sync::Arc::new(ActiveJob {
                 workflow_id: job_id.clone(),
                 mode: spec.mode(),
@@ -2013,7 +2298,7 @@ impl ApiService {
                 }
                 jobs.insert(job_id.clone(), job.clone());
             }
-            (transport, job)
+            (transport, recyclable_raw, job)
         };
         struct ActivePreflightCleanup {
             active_jobs: ActiveJobs,
@@ -2210,11 +2495,13 @@ impl ApiService {
         };
         preflight_cleanup.armed = false;
         drop(cleared_uncertain);
-        let outcome = {
+        let (outcome, channel_clean) = {
             let mut worker =
                 laser_device::JobWorker::with_progress(device, cancel.clone(), progress)
                     .with_scale_factor(device_scale / 1000.0);
-            worker.send_lines(lines)
+            let res = worker.send_lines(lines);
+            let clean = worker.device.is_channel_clean_for_reuse();
+            (res, clean)
         };
         match outcome {
             Ok(_) if !cancel.is_cancelled() => {
@@ -2223,6 +2510,23 @@ impl ApiService {
                 }
                 if mark_connected {
                     self.set_laser_connected_spec(&spec);
+                }
+                drop(job);
+                drop(transport);
+                if channel_clean && let Some(raw) = recyclable_raw {
+                    crate::service::recycle_clean_raw_transport(
+                        &self.persistent_session,
+                        &self.laser_connected,
+                        &self.laser_connected_target,
+                        &self.shutdown_requested,
+                        &self.active_jobs,
+                        &self.uncertain_jobs,
+                        &self.short_io_targets,
+                        &self.target_open_locks,
+                        &self.guardian_wake,
+                        &spec,
+                        raw,
+                    );
                 }
                 Ok(job_id)
             }

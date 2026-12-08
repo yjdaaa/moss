@@ -29,6 +29,7 @@ import {
 } from "../aiPreviewState.js";
 import { createSigGatedPoller } from "../pollGuard.js";
 import { DEVICE_CONNECTION_EVENT, resolveSoftLimitSendWarning } from "../deviceConnection.js";
+import { externalMachineBusyReason, isExternalMachineBusy } from "../state/hardwareStatus.js";
 import { OriginBadge, inferOriginKind } from "./OriginBadge.jsx";
 import { SendOverlay } from "./SendOverlay.jsx";
 import { voiceApi } from "../voiceApi.js";
@@ -151,6 +152,7 @@ export function AiPreviewCenter({
   reopenNonce = 0,
   onOpenConnection = null,
   aiPreviewSig = null,
+  connectionStatus = null,
 } = {}) {
   const [pending, setPending] = useState([]);
   const [shown, setShown] = useState(null);
@@ -310,6 +312,10 @@ export function AiPreviewCenter({
   }, []);
 
   const handleStart = async () => {
+    if (isExternalMachineBusy(connectionStatus, Boolean(job))) {
+      setFailure(externalMachineBusyReason(connectionStatus));
+      return;
+    }
     const liveConn = connectionView(savedConnectionForm());
     if (liveConn.label !== connection.label || liveConn.ready !== connection.ready) {
       setConnection(liveConn);
@@ -371,6 +377,10 @@ export function AiPreviewCenter({
 
   // 先走边框（2026-11-06）：激光头从当前位置沿刀路范围绕一圈再回到起点，默认不出光；会移动机器，先确认
   const handleFraming = async () => {
+    if (isExternalMachineBusy(connectionStatus, Boolean(job))) {
+      setFailure(externalMachineBusyReason(connectionStatus));
+      return;
+    }
     const liveConn = connectionView(savedConnectionForm());
     if (liveConn.label !== connection.label || liveConn.ready !== connection.ready) {
       setConnection(liveConn);
@@ -498,6 +508,8 @@ export function AiPreviewCenter({
   const notes = shown ? aiPreviewNotes(shown, { safetyWarning: resolveSoftLimitSendWarning(savedConnectionForm()) }) : [];
   const origin = shown ? originNote(shown) : "";
   const canFrame = Boolean(shown && framingRequest(shown, connection.payload));
+  const externalBusy = isExternalMachineBusy(connectionStatus, Boolean(job));
+  const externalReason = externalBusy ? externalMachineBusyReason(connectionStatus) : "";
 
   const content = visible ? (
     <div
@@ -635,6 +647,9 @@ export function AiPreviewCenter({
                 />
                 <span>{SITE_CHECK_TEXT}</span>
               </label>
+              {externalBusy && !failure && (
+                <div className="approval-error" role="status" id="ai-preview-external-busy">{externalReason}</div>
+              )}
               {failure && <div className="approval-error" role="alert" id="ai-preview-error">{failure}</div>}
             </div>
             <div className="mat-modal-foot">
@@ -646,13 +661,15 @@ export function AiPreviewCenter({
                 className="btn btn-ghost"
                 id="ai-preview-frame"
                 onClick={handleFraming}
-                disabled={busy || !canFrame}
+                disabled={busy || !canFrame || externalBusy}
                 title={
-                  !connection.ready
-                    ? "请先配置目标设备连接"
-                    : !canFrame
-                      ? "当前预览没有可走的边框范围"
-                      : undefined
+                  externalBusy
+                    ? externalReason
+                    : !connection.ready
+                      ? "请先配置目标设备连接"
+                      : !canFrame
+                        ? "当前预览没有可走的边框范围"
+                        : undefined
                 }
               >
                 先走边框
@@ -665,16 +682,18 @@ export function AiPreviewCenter({
                 className="btn btn-primary"
                 id="ai-preview-start"
                 onClick={handleStart}
-                disabled={!canStartAiPreview({ checked, busy, targetReady: connection.ready })}
+                disabled={externalBusy || !canStartAiPreview({ checked, busy, targetReady: connection.ready })}
                 title={
-                  !connection.ready
-                    ? "请先配置目标设备连接"
-                    : !checked
-                      ? "请先勾选上方现场安全确认"
-                      : undefined
+                  externalBusy
+                    ? externalReason
+                    : !connection.ready
+                      ? "请先配置目标设备连接"
+                      : !checked
+                        ? "请先勾选上方现场安全确认"
+                        : undefined
                 }
               >
-                {busy ? "正在处理…" : "同意开刻"}
+                {busy ? "正在处理…" : externalBusy ? "激光机运行中" : "同意开刻"}
               </button>
             </div>
       </div>

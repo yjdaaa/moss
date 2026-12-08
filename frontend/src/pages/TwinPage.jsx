@@ -54,6 +54,7 @@ import {
   connectionTargetKey,
   emitDeviceLog,
   formatWorkspaceLimitsLabel,
+  probeControllerConnection,
   readMachineFeaturesStore,
   readUnifiedConnection,
   readWorkspaceLimitsStore,
@@ -328,6 +329,16 @@ export function TwinPage({ onNavigate, connectionStatus, setConnectionStatus, on
   const [pollingTelemetry, setPollingTelemetry] = useState(false);
   const [probingDevice, setProbingDevice] = useState(false);
   const [lastTelemetryAt, setLastTelemetryAt] = useState(null);
+
+  // 多设备同连单台激光机时，自动将后台单字节 `?` 同步到的实时 `<...>` 报文喂入 3D 实机遥测状态
+  useEffect(() => {
+    const raw = connectionStatus?.connected ? connectionStatus?.liveStatus?.raw : "";
+    if (!raw || typeof raw !== "string") return;
+    const parsed = parseGrblStatusReport(raw);
+    if (!parsed?.valid) return;
+    setTelemetry((prev) => (prev?.raw === parsed.raw ? prev : parsed));
+    setLastTelemetryAt(new Date().toLocaleTimeString());
+  }, [connectionStatus?.connected, connectionStatus?.liveStatus?.raw]);
 
   // 读取工作台保存的连接参数
   // 存储被禁用时读取会抛错；急停路径也会调用这里，必须退回空目标而不是中断（2026-11-05）
@@ -660,54 +671,33 @@ export function TwinPage({ onNavigate, connectionStatus, setConnectionStatus, on
     if (probingDevice) return;
     setProbingDevice(true);
     try {
-      const payload = getConnectionPayload();
-      const res = await postJson("/api/connection/check", payload);
-      if (!mountedRef.current || JSON.stringify(payload) !== JSON.stringify(getConnectionPayload())) return;
-      if (res.ok && res.data?.success) {
-        const r = res.data.result || {};
-        const isConn = Boolean(r.connected || r.serial_connected || r.network_connected);
+      const conn = readUnifiedConnection();
+      const payloadSnap = JSON.stringify(getConnectionPayload());
+      const outcome = await probeControllerConnection(postJson, conn);
+      if (!mountedRef.current || payloadSnap !== JSON.stringify(getConnectionPayload())) return;
+      if (outcome.connected) {
         let syncedSwapNotice = "";
-        if (isConn) {
-          const conn = readUnifiedConnection();
-          const synced = syncHardwareWorkspaceLimits(r.machine_limits, conn, undefined, {
-            probed: true,
-            identity: r.identity || null,
-            softLimitsEnabled: typeof r.soft_limits_enabled === "boolean" ? r.soft_limits_enabled : null,
-            homingEnabled: typeof r.homing_enabled === "boolean" ? r.homing_enabled : null,
-          });
+        if (!outcome.deferredHandshake) {
+          const synced = syncHardwareWorkspaceLimits(outcome.machineLimits, conn, undefined, outcome.handshakeMeta);
           syncedSwapNotice = synced?.identity_changed_notice || "";
-          syncHardwareMachineFeatures(r.features || null, conn);
-          writeMachineMotion(r.machine_limits, conn);
+          syncHardwareMachineFeatures(outcome.status?.features ?? null, conn);
+          writeMachineMotion(outcome.machineLimits, conn);
           setWorkspaceLimitsStore(readWorkspaceLimitsStore());
           setFeaturesStore(readMachineFeaturesStore());
           if (syncedSwapNotice) {
             void clearTargetMachineProfile(conn);
             emitDeviceLog("DEVICE", syncedSwapNotice, "warn");
           }
+          setLiveFeatures(outcome.status?.features || null);
         }
-        const summaryText = r.summary || (isConn ? "硬件握手通过" : "未连接");
         setConnectionStatus?.({
-          connected: isConn,
-          summary: syncedSwapNotice ? `${summaryText}；${syncedSwapNotice}` : summaryText,
-          checkedAt: Date.now(),
-          isFluidnc: Boolean(r.features),
-          features: r.features || null,
-          identity: r.identity || null,
-          softLimitsEnabled: typeof r.soft_limits_enabled === "boolean" ? r.soft_limits_enabled : null,
-          homingEnabled: typeof r.homing_enabled === "boolean" ? r.homing_enabled : null,
+          ...outcome.status,
+          summary: syncedSwapNotice ? `${outcome.status.summary}；${syncedSwapNotice}` : outcome.status.summary,
         });
-        setLiveFeatures(r.features || null);
       } else {
-        const msg = (typeof res.data?.result === "string" && res.data.result) || "读取实机行程失败，请检查设备连接";
-        setConnectionStatus?.({
-          connected: false,
-          summary: msg,
-          checkedAt: Date.now(),
-          isFluidnc: false,
-          features: null,
-        });
+        setConnectionStatus?.(outcome.status);
         setLiveFeatures(null);
-        setTelemetry(parseGrblStatusReport("", msg));
+        setTelemetry(parseGrblStatusReport("", outcome.text));
       }
     } catch (err) {
       if (!mountedRef.current) return;

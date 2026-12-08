@@ -74,6 +74,7 @@ import {
   syncHardwareWorkspaceLimits,
 } from "../deviceConnection.js";
 import { clearTargetMachineProfile } from "../machineProfileSync.js";
+import { externalMachineBusyReason, isExternalMachineBusy } from "../state/hardwareStatus.js";
 import { useDeviceConnection } from "../useDeviceConnection.js";
 import { useLaserMachineCalibration } from "../useLaserMachineCalibration.js";
 
@@ -501,14 +502,17 @@ export function HomePage({
     const epoch = ++probeEpochRef.current;
     const outcome = await probeControllerConnection(postJson, connectionForm);
     if (probeEpochRef.current !== epoch) return false;
+    connectionStatusRef.current = outcome.status;
     setConnectionStatus(outcome.status);
     if (outcome.connected) {
-      const synced = syncHardwareWorkspaceLimits(outcome.machineLimits, connectionForm, undefined, outcome.handshakeMeta);
-      if (synced?.identity_changed_notice) {
-        void clearTargetMachineProfile(connectionForm);
+      if (!outcome.deferredHandshake) {
+        const synced = syncHardwareWorkspaceLimits(outcome.machineLimits, connectionForm, undefined, outcome.handshakeMeta);
+        if (synced?.identity_changed_notice) {
+          void clearTargetMachineProfile(connectionForm);
+        }
+        syncHardwareMachineFeatures(outcome.status?.features ?? null, connectionForm);
+        writeMachineMotion(outcome.machineLimits, connectionForm);
       }
-      syncHardwareMachineFeatures(outcome.status?.features ?? null, connectionForm);
-      writeMachineMotion(outcome.machineLimits, connectionForm);
       addLog("DEVICE", outcome.text, outcome.logLevel || "ok");
     }
     return outcome.connected;
@@ -522,14 +526,17 @@ export function HomePage({
       const epoch = ++probeEpochRef.current;
       const outcome = await probeControllerConnection(postJson, connectionForm);
       if (probeEpochRef.current !== epoch) return;
+      connectionStatusRef.current = outcome.status;
       setConnectionStatus(outcome.status);
       if (outcome.connected) {
-        const synced = syncHardwareWorkspaceLimits(outcome.machineLimits, connectionForm, undefined, outcome.handshakeMeta);
-        if (synced?.identity_changed_notice) {
-          void clearTargetMachineProfile(connectionForm);
+        if (!outcome.deferredHandshake) {
+          const synced = syncHardwareWorkspaceLimits(outcome.machineLimits, connectionForm, undefined, outcome.handshakeMeta);
+          if (synced?.identity_changed_notice) {
+            void clearTargetMachineProfile(connectionForm);
+          }
+          syncHardwareMachineFeatures(outcome.status?.features ?? null, connectionForm);
+          writeMachineMotion(outcome.machineLimits, connectionForm);
         }
-        syncHardwareMachineFeatures(outcome.status?.features ?? null, connectionForm);
-        writeMachineMotion(outcome.machineLimits, connectionForm);
         addLog("DEVICE", outcome.text, outcome.logLevel || "ok");
       } else {
         addLog("DEVICE", outcome.text, outcome.logLevel || "warn");
@@ -550,6 +557,7 @@ export function HomePage({
         void showAlert(res.message, { title: "无法断开连接", tone: "warning" });
         return;
       }
+      connectionStatusRef.current = res.status;
       setConnectionStatus(res.status);
       addLog("DEVICE", res.text, "info");
     } finally {
@@ -799,6 +807,12 @@ export function HomePage({
       showAlert("确认期间左侧参数或预览已变化，请先重新生成轨迹后再走边框。", { title: "预览已变更 · 拦截走边框", tone: "warning" });
       return;
     }
+    if (isExternalMachineBusy(connectionStatusRef.current, false)) {
+      const reason = externalMachineBusyReason(connectionStatusRef.current);
+      addLog("FRAMING", reason, "warn");
+      showAlert(reason, { title: "激光机正在运行", tone: "warning" });
+      return;
+    }
 
     setFramingBusy(true);
     addLog("FRAMING", `正在向 ${targetName} 请求走边框（${w} × ${h} mm，不出光）...`, "info");
@@ -937,6 +951,13 @@ export function HomePage({
         showAlert(hint, { title: "发送失败 · 设备未连接", tone: "error", confirmText: "知道了" });
         return;
       }
+      if (isExternalMachineBusy(connectionStatusRef.current, false)) {
+        setOverlayStatus(prevOverlayStatus);
+        const reason = externalMachineBusyReason(connectionStatusRef.current);
+        addLog("GATE", `发送被安全门禁拦截：${reason}`, "warn");
+        showAlert(reason, { title: "发送失败 · 激光机正在运行", tone: "warning", confirmText: "知道了" });
+        return;
+      }
 
       lastLoggedPctRef.current = -1;
       addLog("DISPATCH", "安全门禁校验通过，开始逐行下发加工指令...", "info");
@@ -1065,6 +1086,13 @@ export function HomePage({
       if (!isConnected) {
         setOverlayStatus(prevOverlayStatus);
         showAlert("未检测到控制器连接，请确认设备已开机并完成握手！", { title: "断点续雕失败", tone: "error" });
+        return;
+      }
+      if (isExternalMachineBusy(connectionStatusRef.current, false)) {
+        setOverlayStatus(prevOverlayStatus);
+        const reason = externalMachineBusyReason(connectionStatusRef.current);
+        addLog("GATE", `续雕被安全门禁拦截：${reason}`, "warn");
+        showAlert(reason, { title: "断点续雕失败 · 激光机正在运行", tone: "warning" });
         return;
       }
 

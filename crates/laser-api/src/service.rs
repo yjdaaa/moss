@@ -6,6 +6,8 @@ pub(crate) struct ConnectedTargetState {
     pub spec: Option<laser_device::ConnectionSpec>,
     /// 串口目标在连接建立时是否出现在 `serial_port_lister` 枚举列表中（仅真机枚举串口才按列表消失判定物理拔线，避免误判自定义虚拟串口或测试桩）。
     pub serial_enumerated_at_connect: bool,
+    /// 机器正忙时柔和接入（跳过了 `$$` / `$CD` / `$I`），待观测到 `<Idle>` 完成 `$32=1` 握手前保持为 `true`（权威状态，不随会话临时借出/重连丢失）。
+    pub deferred_handshake: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -13,6 +15,155 @@ pub(crate) struct LaserDisconnectNotice {
     pub target_key: String,
     pub summary: String,
     pub at_ms: u64,
+}
+
+pub(crate) struct PersistentTargetSession {
+    pub target_key: String,
+    pub canonical_target: String,
+    /// 底层原始传输句柄（未包 `DryRunTransport`），借出给作业时按当次请求包裹 `DryRunTransport`，正常完成后原句柄归还。
+    pub raw_transport: std::sync::Arc<dyn laser_device::DeviceTransport>,
+    /// 机器正忙时柔和接入（跳过了 `$$` / `$CD` / `$I`），待后台巡检观测到 `<Idle>` 时自动补做一次完整握手。
+    pub deferred_handshake: bool,
+}
+
+pub(crate) type PersistentSessionSlot =
+    std::sync::Arc<std::sync::Mutex<Option<PersistentTargetSession>>>;
+
+#[derive(Debug, Clone)]
+pub(crate) struct LiveMachineStatus {
+    pub target_key: String,
+    pub mode: &'static str,
+    pub report: laser_device::StatusReport,
+    pub updated_at_ms: u64,
+    pub deferred_handshake: bool,
+}
+
+pub(crate) type LiveMachineStatusSlot =
+    std::sync::Arc<std::sync::RwLock<Option<LiveMachineStatus>>>;
+
+fn status_activity_code(activity: laser_device::MachineActivity) -> &'static str {
+    match activity {
+        laser_device::MachineActivity::Idle => "idle",
+        laser_device::MachineActivity::Busy => "busy",
+        laser_device::MachineActivity::Held => "held",
+        laser_device::MachineActivity::DoorOpen => "door",
+        laser_device::MachineActivity::Alarm => "alarm",
+        laser_device::MachineActivity::Sleep => "sleep",
+        laser_device::MachineActivity::Check => "check",
+        laser_device::MachineActivity::Unknown => "unknown",
+    }
+}
+
+pub(crate) fn status_report_to_live_json(
+    target_key: &str,
+    mode: &str,
+    report: &laser_device::StatusReport,
+    updated_at_ms: u64,
+    local_active: bool,
+    local_workflow_id: Option<&str>,
+    deferred_handshake: bool,
+) -> serde_json::Value {
+    let (sd_percent, sd_path) = match &report.sd {
+        Some(laser_device::SdProgress::Running { percent, path }) => {
+            (Some(*percent), Some(path.as_str()))
+        }
+        _ => (None, None),
+    };
+    serde_json::json!({
+        "target_key": target_key,
+        "mode": mode,
+        "state": report.state,
+        "activity": status_activity_code(report.activity),
+        "busy": report.is_busy_or_held(),
+        "non_idle": report.is_non_idle_activity(),
+        "local_active": local_active,
+        "local_workflow_id": local_workflow_id,
+        "deferred_handshake": deferred_handshake,
+        "label_zh": report.describe_activity_zh(),
+        "mpos": report.mpos.map(|(x, y, z)| [x, y, z]),
+        "wpos": report.wpos.map(|(x, y, z)| [x, y, z]),
+        "wco": report.wco.map(|(x, y, z)| [x, y, z]),
+        "feed_rate": report.feed_rate,
+        "spindle_speed": report.spindle_speed,
+        "overrides": report.overrides.map(|(f, r, s)| [f, r, s]),
+        "pins": report.pins,
+        "line_number": report.line_number,
+        "sd_percent": sd_percent,
+        "sd_path": sd_path,
+        "raw": report.raw,
+        "updated_at_ms": updated_at_ms,
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn recycle_clean_raw_transport(
+    persistent_session: &PersistentSessionSlot,
+    laser_connected: &std::sync::atomic::AtomicBool,
+    laser_connected_target: &std::sync::RwLock<Option<ConnectedTargetState>>,
+    shutdown_requested: &std::sync::atomic::AtomicBool,
+    active_jobs: &ActiveJobs,
+    uncertain_jobs: &UncertainJobs,
+    short_io_targets: &ShortIoTargets,
+    open_locks: &TargetOpenLocks,
+    guardian_wake: &guardian::GuardianWake,
+    spec: &laser_device::ConnectionSpec,
+    raw_transport: std::sync::Arc<dyn laser_device::DeviceTransport>,
+) {
+    if raw_transport.is_estop_latched()
+        || shutdown_requested.load(std::sync::atomic::Ordering::Acquire)
+        || !laser_connected.load(std::sync::atomic::Ordering::Acquire)
+    {
+        return;
+    }
+    let target_key = crate::machine_profiles::connection_target_key(spec);
+    let Some(deferred_handshake) = laser_connected_target.read().ok().and_then(|slot| {
+        slot.as_ref()
+            .filter(|cur| cur.target_key == target_key)
+            .map(|cur| cur.deferred_handshake)
+    }) else {
+        return;
+    };
+    let canonical = spec.canonical_target_key();
+    let open_mutex = crate::jobs::target_open_mutex(open_locks, &canonical);
+    let Ok(_open_guard) = open_mutex.try_lock() else {
+        return;
+    };
+    if shutdown_requested.load(std::sync::atomic::Ordering::Acquire)
+        || !laser_connected.load(std::sync::atomic::Ordering::Acquire)
+    {
+        return;
+    }
+    if active_jobs.lock().ok().is_some_and(|jobs| {
+        jobs.values()
+            .any(|j| laser_device::targets_match_canonical(&j.target, &canonical))
+    }) {
+        return;
+    }
+    if uncertain_jobs.lock().ok().is_some_and(|jobs| {
+        jobs.values()
+            .any(|j| laser_device::targets_match_canonical(&j.target, &canonical))
+    }) {
+        return;
+    }
+    if crate::jobs::short_io_contains(short_io_targets, &canonical) {
+        return;
+    }
+    let replaced = {
+        let mut slot = persistent_session
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if slot.is_some() || raw_transport.is_estop_latched() {
+            return;
+        }
+        slot.replace(PersistentTargetSession {
+            target_key,
+            canonical_target: canonical,
+            raw_transport,
+            deferred_handshake,
+        })
+    };
+    drop(replaced);
+    guardian_wake.notify();
 }
 
 impl ApiService {
@@ -53,6 +204,9 @@ impl ApiService {
             draw_state_lock: std::sync::Mutex::new(()),
             draw_state_memory: std::sync::Mutex::new(Default::default()),
             transport_factory: default_transport_factory(),
+            has_custom_transport_factory: false,
+            #[cfg(test)]
+            use_factory_in_probe: false,
             extra_allowed_origins: Vec::new(),
             serial_port_lister: std::sync::Arc::new(enumerate_system_serial_ports),
             controller_candidates: std::sync::Arc::new(find_controller_candidates),
@@ -73,9 +227,11 @@ impl ApiService {
             mcp_telemetry: laser_contracts::global_mcp_telemetry_arc(),
             voice_telemetry: laser_contracts::global_voice_telemetry_arc(),
             dry_run: std::sync::Arc::new(laser_device::DryRunState::default()),
-            laser_connected: std::sync::atomic::AtomicBool::new(false),
-            laser_connected_target: std::sync::RwLock::new(None),
+            laser_connected: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            laser_connected_target: std::sync::Arc::new(std::sync::RwLock::new(None)),
             last_laser_disconnect: std::sync::RwLock::new(None),
+            persistent_session: std::sync::Arc::new(std::sync::Mutex::new(None)),
+            live_machine_status: std::sync::Arc::new(std::sync::RwLock::new(None)),
             low_disk_cached: std::sync::atomic::AtomicBool::new(false),
             guardian_wake: std::sync::Arc::new(guardian::GuardianWake::new()),
             guardian_started: std::sync::atomic::AtomicBool::new(false),
@@ -152,6 +308,251 @@ impl ApiService {
         }
     }
 
+    pub(crate) fn clear_persistent_session_and_live_status(&self) {
+        let dropped = self
+            .persistent_session
+            .lock()
+            .ok()
+            .and_then(|mut slot| slot.take());
+        drop(dropped);
+        if let Ok(mut live) = self.live_machine_status.write() {
+            *live = None;
+        }
+    }
+
+    pub(crate) fn clear_persistent_session_for_target(&self, expected_target_key: &str) {
+        let dropped = self.persistent_session.lock().ok().and_then(|mut slot| {
+            if slot
+                .as_ref()
+                .is_some_and(|cur| cur.target_key == expected_target_key)
+            {
+                slot.take()
+            } else {
+                None
+            }
+        });
+        drop(dropped);
+        if let Ok(mut live) = self.live_machine_status.write()
+            && live
+                .as_ref()
+                .is_some_and(|cur| cur.target_key == expected_target_key)
+        {
+            *live = None;
+        }
+    }
+
+    pub(crate) fn take_persistent_session_matching(
+        &self,
+        canonical_target: &str,
+    ) -> Option<PersistentTargetSession> {
+        let mut slot = self
+            .persistent_session
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if slot.as_ref().is_some_and(|cur| {
+            laser_device::targets_match_canonical(&cur.canonical_target, canonical_target)
+        }) {
+            slot.take()
+        } else {
+            None
+        }
+    }
+
+    pub(crate) fn clear_live_machine_status_for_target(&self, expected_target_key: &str) {
+        if let Ok(mut live) = self.live_machine_status.write()
+            && live
+                .as_ref()
+                .is_some_and(|cur| cur.target_key == expected_target_key)
+        {
+            *live = None;
+        }
+    }
+
+    pub(crate) fn store_persistent_session(&self, mut session: PersistentTargetSession) {
+        if session.raw_transport.is_estop_latched()
+            || self.is_shutdown_requested()
+            || !self.is_laser_connected()
+        {
+            return;
+        }
+        let Some(authoritative_deferred) =
+            self.laser_connected_target.read().ok().and_then(|slot| {
+                slot.as_ref()
+                    .filter(|cur| cur.target_key == session.target_key)
+                    .map(|cur| cur.deferred_handshake)
+            })
+        else {
+            return;
+        };
+        session.deferred_handshake = authoritative_deferred;
+        let replaced = {
+            let mut slot = self
+                .persistent_session
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            slot.replace(session)
+        };
+        drop(replaced);
+    }
+
+    pub(crate) fn has_persistent_session(&self) -> bool {
+        self.persistent_session
+            .lock()
+            .is_ok_and(|slot| slot.is_some())
+    }
+
+    pub(crate) fn update_live_machine_status(
+        &self,
+        target_key: &str,
+        mode: &'static str,
+        report: laser_device::StatusReport,
+        deferred_handshake: bool,
+    ) {
+        if let Ok(mut live) = self.live_machine_status.write() {
+            *live = Some(LiveMachineStatus {
+                target_key: target_key.to_owned(),
+                mode,
+                report,
+                updated_at_ms: unix_millis().max(1),
+                deferred_handshake,
+            });
+        }
+    }
+
+    pub(crate) fn is_target_deferred_handshake(&self, target_key: &str) -> bool {
+        if !self.is_laser_connected() {
+            return false;
+        }
+        self.laser_connected_target.read().ok().is_some_and(|slot| {
+            slot.as_ref()
+                .is_some_and(|cur| cur.target_key == target_key && cur.deferred_handshake)
+        })
+    }
+
+    pub(crate) fn clear_live_deferred_handshake_flag(&self, target_key: &str) {
+        if let Ok(mut target) = self.laser_connected_target.write()
+            && let Some(cur) = target.as_mut()
+            && cur.target_key == target_key
+        {
+            cur.deferred_handshake = false;
+        }
+        if let Ok(mut live) = self.live_machine_status.write()
+            && let Some(cur) = live.as_mut()
+            && cur.target_key == target_key
+        {
+            cur.deferred_handshake = false;
+        }
+    }
+
+    pub(crate) fn live_machine_status_is_non_idle_or_deferred(&self) -> bool {
+        let Some(conn_state) = self.connected_target_snapshot() else {
+            return false;
+        };
+        if conn_state.deferred_handshake {
+            return true;
+        }
+        let target_key = conn_state.target_key.as_str();
+        self.live_machine_status.read().ok().is_some_and(|slot| {
+            slot.as_ref().is_some_and(|cur| {
+                cur.target_key == target_key
+                    && (cur.deferred_handshake || cur.report.is_non_idle_activity())
+            })
+        })
+    }
+
+    pub(crate) fn current_laser_live_status_json(&self, redact: bool) -> serde_json::Value {
+        if redact || !self.is_laser_connected() {
+            return serde_json::Value::Null;
+        }
+        let Some(conn_state) = self.connected_target_snapshot() else {
+            return serde_json::Value::Null;
+        };
+        let target_key = conn_state.target_key.as_str();
+        let canonical = conn_state
+            .spec
+            .as_ref()
+            .map(laser_device::ConnectionSpec::canonical_target_key);
+        let default_mode = conn_state
+            .spec
+            .as_ref()
+            .map_or("network", laser_device::ConnectionSpec::mode);
+
+        // 本机当前正在向该目标执行活动任务时，直接从内存 JobProgress 投影实时坐标与状态（零设备 I/O）。
+        if let Some(ref canon) = canonical
+            && let Ok(jobs) = self.active_jobs.lock()
+            && let Some(job) = jobs
+                .values()
+                .find(|j| laser_device::targets_match_canonical(&j.target, canon))
+        {
+            let wf_id = job.workflow_id.clone();
+            let job_mode = job.mode;
+            let raw_opt = job.progress.status_report();
+            let updated_ms = job
+                .progress
+                .updated_at_millis
+                .load(std::sync::atomic::Ordering::Relaxed)
+                .max(1);
+            drop(jobs);
+            if let Some(raw) = raw_opt
+                && let Some(report) = laser_device::parse_status_report(&raw)
+            {
+                return status_report_to_live_json(
+                    target_key,
+                    job_mode,
+                    &report,
+                    updated_ms,
+                    true,
+                    Some(&wf_id),
+                    false,
+                );
+            }
+            return serde_json::json!({
+                "target_key": target_key,
+                "mode": job_mode,
+                "state": "Run",
+                "activity": "busy",
+                "busy": true,
+                "non_idle": true,
+                "local_active": true,
+                "local_workflow_id": wf_id,
+                "deferred_handshake": false,
+                "label_zh": "正在加工",
+                "mpos": serde_json::Value::Null,
+                "wpos": serde_json::Value::Null,
+                "wco": serde_json::Value::Null,
+                "feed_rate": serde_json::Value::Null,
+                "spindle_speed": serde_json::Value::Null,
+                "overrides": serde_json::Value::Null,
+                "pins": "",
+                "line_number": serde_json::Value::Null,
+                "sd_percent": serde_json::Value::Null,
+                "sd_path": serde_json::Value::Null,
+                "raw": serde_json::Value::Null,
+                "updated_at_ms": unix_millis().max(1),
+            });
+        }
+
+        if let Ok(live_guard) = self.live_machine_status.read()
+            && let Some(live) = live_guard.as_ref()
+            && live.target_key == target_key
+        {
+            return status_report_to_live_json(
+                target_key,
+                if live.mode.is_empty() {
+                    default_mode
+                } else {
+                    live.mode
+                },
+                &live.report,
+                live.updated_at_ms,
+                false,
+                None,
+                live.deferred_handshake || conn_state.deferred_handshake,
+            );
+        }
+        serde_json::Value::Null
+    }
+
     pub(crate) fn set_laser_connected(&self, connected: bool) {
         self.clear_last_laser_disconnect();
         if let Ok(mut target) = self.laser_connected_target.write() {
@@ -164,6 +565,9 @@ impl ApiService {
             self.laser_connected
                 .store(connected, std::sync::atomic::Ordering::Release);
         }
+        if !connected {
+            self.clear_persistent_session_and_live_status();
+        }
         self.notify_background_guardian();
     }
 
@@ -175,6 +579,7 @@ impl ApiService {
                 target_key,
                 spec: None,
                 serial_enumerated_at_connect: false,
+                deferred_handshake: false,
             });
             self.laser_connected
                 .store(true, std::sync::atomic::Ordering::Release);
@@ -186,6 +591,14 @@ impl ApiService {
     }
 
     pub(crate) fn set_laser_connected_spec(&self, spec: &laser_device::ConnectionSpec) {
+        self.set_laser_connected_spec_with_deferred(spec, false);
+    }
+
+    pub(crate) fn set_laser_connected_spec_with_deferred(
+        &self,
+        spec: &laser_device::ConnectionSpec,
+        deferred_handshake: bool,
+    ) {
         let target_key = crate::machine_profiles::connection_target_key(spec);
         let serial_enumerated_at_connect = match spec {
             laser_device::ConnectionSpec::Serial { port, .. } => {
@@ -202,6 +615,7 @@ impl ApiService {
                 target_key,
                 spec: Some(spec.clone()),
                 serial_enumerated_at_connect,
+                deferred_handshake,
             });
             self.laser_connected
                 .store(true, std::sync::atomic::Ordering::Release);
@@ -226,6 +640,7 @@ impl ApiService {
             cleared = true;
         }
         if cleared {
+            self.clear_persistent_session_and_live_status();
             self.clear_last_laser_disconnect();
             self.notify_background_guardian();
         }
@@ -251,6 +666,7 @@ impl ApiService {
         if !matched {
             return false;
         }
+        self.clear_persistent_session_for_target(expected_target_key);
         if let Ok(mut disc) = self.last_laser_disconnect.write() {
             *disc = Some(LaserDisconnectNotice {
                 target_key: expected_target_key.to_owned(),
@@ -390,6 +806,19 @@ impl ApiService {
 
     pub fn with_transport_factory(mut self, factory: TransportFactory) -> Self {
         self.transport_factory = factory;
+        self.has_custom_transport_factory = true;
+        #[cfg(test)]
+        {
+            self.use_factory_in_probe = false;
+        }
+        self
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_persistent_transport_factory(mut self, factory: TransportFactory) -> Self {
+        self.transport_factory = factory;
+        self.has_custom_transport_factory = false;
+        self.use_factory_in_probe = true;
         self
     }
 
@@ -451,22 +880,71 @@ impl ApiService {
         })
     }
 
-    pub(crate) fn open_device_transport(
+    /// 优先借用当前目标已保持的持久长连接（避免重复打开串口触发 CH340 DTR 复位或占用额外 Telnet 槽位），
+    /// 无现成持久句柄时走 `transport_factory` 新建；返回包裹了当次 `DryRunTransport` 的传输句柄与可回收底层裸句柄。
+    pub(crate) fn open_or_checkout_device_transport(
         &self,
         spec: &laser_device::ConnectionSpec,
-    ) -> Result<Box<dyn laser_device::DeviceTransport>, String> {
+    ) -> Result<
+        (
+            Box<dyn laser_device::DeviceTransport>,
+            Option<std::sync::Arc<dyn laser_device::DeviceTransport>>,
+        ),
+        String,
+    > {
         if self.is_shutdown_requested() {
             return Err("服务正在关闭，已拒绝建立新的设备连接".to_owned());
+        }
+        if !self.has_custom_transport_factory
+            && let Some(session) =
+                self.take_persistent_session_matching(&spec.canonical_target_key())
+        {
+            if self.is_shutdown_requested() {
+                return Err("建立设备连接期间服务进入关闭流程，已拒绝继续使用连接".to_owned());
+            }
+            let raw = session.raw_transport;
+            let wrapped = Box::new(
+                laser_device::DryRunTransport::wrap(
+                    Box::new(raw.clone()) as Box<dyn laser_device::DeviceTransport>,
+                    self.dry_run.clone(),
+                )
+                .with_block_handler(self.make_dry_run_block_handler()),
+            );
+            return Ok((wrapped, Some(raw)));
         }
         let transport = (self.transport_factory)(spec)?;
         if self.is_shutdown_requested() {
             // 新连接尚未写过指令，直接释放，避免打断控制器自己的 SD 任务。
             return Err("建立设备连接期间服务进入关闭流程，已拒绝继续使用新连接".to_owned());
         }
-        Ok(Box::new(
-            laser_device::DryRunTransport::wrap(transport, self.dry_run.clone())
-                .with_block_handler(self.make_dry_run_block_handler()),
-        ))
+        if self.has_custom_transport_factory {
+            return Ok((
+                Box::new(
+                    laser_device::DryRunTransport::wrap(transport, self.dry_run.clone())
+                        .with_block_handler(self.make_dry_run_block_handler()),
+                ),
+                None,
+            ));
+        }
+        let raw: std::sync::Arc<dyn laser_device::DeviceTransport> =
+            std::sync::Arc::from(transport);
+        let wrapped = Box::new(
+            laser_device::DryRunTransport::wrap(
+                Box::new(raw.clone()) as Box<dyn laser_device::DeviceTransport>,
+                self.dry_run.clone(),
+            )
+            .with_block_handler(self.make_dry_run_block_handler()),
+        );
+        Ok((wrapped, Some(raw)))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn open_device_transport(
+        &self,
+        spec: &laser_device::ConnectionSpec,
+    ) -> Result<Box<dyn laser_device::DeviceTransport>, String> {
+        self.open_or_checkout_device_transport(spec)
+            .map(|(wrapped, _)| wrapped)
     }
 
     pub fn with_runtime_path(mut self, runtime_path: std::path::PathBuf) -> Self {

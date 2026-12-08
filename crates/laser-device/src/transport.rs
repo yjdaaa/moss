@@ -103,6 +103,10 @@ pub trait DeviceTransport: Send + Sync {
     fn is_shared_realtime_only(&self) -> bool {
         false
     }
+    /// 当前传输通道的顺序写端是否已被急停 `0x18` 永久锁存（锁存后不可归还到持久长连接槽位复用）。
+    fn is_estop_latched(&self) -> bool {
+        false
+    }
 }
 
 /// 经典 GRBL 1.1 串口 RX 环形缓冲 `RX_BUFFER_SIZE = 128`，环形结构实际只能存 127 字节；
@@ -248,6 +252,10 @@ struct SequentialEstopLatch {
 }
 
 impl SequentialEstopLatch {
+    fn is_latched(&self) -> bool {
+        self.latched.load(std::sync::atomic::Ordering::Acquire)
+    }
+
     fn check_before_write(&self) -> Result<(), String> {
         if self.latched.load(std::sync::atomic::Ordering::SeqCst) {
             return Err("传输通道已锁存急停 0x18，拒绝继续写入顺序指令".into());
@@ -512,6 +520,10 @@ impl DeviceTransport for TcpGrbl {
     fn default_rx_buffer_size(&self) -> usize {
         MAX_RX_WINDOW
     }
+
+    fn is_estop_latched(&self) -> bool {
+        self.estop_latch.is_latched()
+    }
 }
 
 impl DeviceTransport for Box<dyn DeviceTransport> {
@@ -541,6 +553,9 @@ impl DeviceTransport for Box<dyn DeviceTransport> {
     }
     fn is_shared_realtime_only(&self) -> bool {
         (**self).is_shared_realtime_only()
+    }
+    fn is_estop_latched(&self) -> bool {
+        (**self).is_estop_latched()
     }
 }
 
@@ -572,6 +587,9 @@ impl DeviceTransport for Arc<dyn DeviceTransport> {
     fn is_shared_realtime_only(&self) -> bool {
         (**self).is_shared_realtime_only()
     }
+    fn is_estop_latched(&self) -> bool {
+        (**self).is_estop_latched()
+    }
 }
 
 /// 串口 GRBL 传输：与 `TcpGrbl` 对等，顺序 G-code 写入与实时单字节写入使用独立的串口句柄克隆，
@@ -590,6 +608,7 @@ impl SerialGrbl {
             return Err("串口名称不能为空".into());
         }
         let port = serialport::new(port_name, baud_rate)
+            .dtr_on_open(false)
             .timeout(Duration::from_millis(500))
             .open()
             .map_err(|e| format!("打开串口 {port_name} 失败: {e}"))?;
@@ -721,6 +740,10 @@ impl DeviceTransport for SerialGrbl {
 
     fn default_rx_buffer_size(&self) -> usize {
         GRBL_CLASSIC_RX_WINDOW
+    }
+
+    fn is_estop_latched(&self) -> bool {
+        self.estop_latch.is_latched()
     }
 }
 
@@ -1124,6 +1147,10 @@ impl DeviceTransport for FakeGrbl {
             wire.lock().unwrap().push(FakeWireEvent::Realtime(0x18));
             Ok(())
         }))
+    }
+
+    fn is_estop_latched(&self) -> bool {
+        self.estop_latch.is_latched()
     }
 }
 

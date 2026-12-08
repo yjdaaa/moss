@@ -416,12 +416,7 @@ impl laser_mcp::HostBackend for InProcessBackend {
     }
 
     fn default_connection(&self) -> Option<serde_json::Map<String, serde_json::Value>> {
-        if !self.api.is_laser_connected() {
-            return None;
-        }
-        self.api
-            .verified_connection()
-            .and_then(|record| record["fields"].as_object().cloned())
+        self.api.active_default_connection_fields()
     }
 
     fn has_configured_connection(&self) -> bool {
@@ -490,12 +485,7 @@ impl laser_mcp::HostBackend for VoiceBackend {
     }
 
     fn default_connection(&self) -> Option<serde_json::Map<String, serde_json::Value>> {
-        if !self.api.is_laser_connected() {
-            return None;
-        }
-        self.api
-            .verified_connection()
-            .and_then(|record| record["fields"].as_object().cloned())
+        self.api.active_default_connection_fields()
     }
 
     fn has_configured_connection(&self) -> bool {

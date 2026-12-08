@@ -286,17 +286,27 @@ fn guardian_loop(
 
         let mut next_sleep: Option<std::time::Duration> = None;
 
-        // 1. 激光机空闲期掉线自动巡检（仅在已连接时激活周期；未连接时零轮询）
+        // 1. 激光机空闲期掉线与多设备实时状态自动巡检（仅在已连接时激活周期；未连接时零轮询）
         if service.is_laser_connected() {
+            let effective_presence_interval =
+                if service.live_machine_status_is_non_idle_or_deferred() {
+                    cfg.presence_interval
+                        .min(std::time::Duration::from_millis(450))
+                } else if service.has_persistent_session() {
+                    cfg.presence_interval
+                        .min(std::time::Duration::from_millis(1500))
+                } else {
+                    cfg.presence_interval
+                };
             if !was_connected {
                 was_connected = true;
                 last_presence_at = Some(std::time::Instant::now());
-                min_sleep(&mut next_sleep, cfg.presence_interval);
+                min_sleep(&mut next_sleep, effective_presence_interval);
             } else {
                 let elapsed = last_presence_at
                     .map(|at| at.elapsed())
-                    .unwrap_or(cfg.presence_interval);
-                if elapsed >= cfg.presence_interval {
+                    .unwrap_or(effective_presence_interval);
+                if elapsed >= effective_presence_interval {
                     let _ = service.check_connected_target_presence_with_retry(cfg.tcp_retry_delay);
                     if service.is_shutdown_requested() {
                         break;
@@ -304,10 +314,20 @@ fn guardian_loop(
                     last_presence_at = Some(std::time::Instant::now());
                     was_connected = service.is_laser_connected();
                     if was_connected {
-                        min_sleep(&mut next_sleep, cfg.presence_interval);
+                        let next_interval = if service.live_machine_status_is_non_idle_or_deferred()
+                        {
+                            cfg.presence_interval
+                                .min(std::time::Duration::from_millis(450))
+                        } else if service.has_persistent_session() {
+                            cfg.presence_interval
+                                .min(std::time::Duration::from_millis(1500))
+                        } else {
+                            cfg.presence_interval
+                        };
+                        min_sleep(&mut next_sleep, next_interval);
                     }
                 } else {
-                    min_sleep(&mut next_sleep, cfg.presence_interval - elapsed);
+                    min_sleep(&mut next_sleep, effective_presence_interval - elapsed);
                 }
             }
         } else {

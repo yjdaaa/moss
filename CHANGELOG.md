@@ -4,6 +4,13 @@
 
 ## [Unreleased]
 
+### 支持多设备同时保持长连接并实时同步单台激光机运行状态（2026-12-08）
+
+- **现象**：多台电脑（如 1 台 USB 串口 + 多台 Wi-Fi）接入同一台 FluidNC 激光机时，工作台点完连接即断开通道、后台巡检也不透传控制器实时状态，导致一台设备开刻时其余旁观设备仍只显示静态已连接、看不见激光机正在干什么，且雕刻中途新设备接入下发 `$$`/`$CD` 会干扰运行或超出连接上限无明确提示。
+- **根因与修复**：按融合技术书 r101：串口打开显式设 `.dtr_on_open(false)`，工作台连通后保留底层长连接会话并供本机发送、走边框、点射与安全动作（含旁观串口急停）借用与干净回收（被动关停不向旁观会话误发 `0x18`）；忙碌中途接入仅发单字节 `?` 置 `deferred_handshake: true`、待回到 `Idle` 自动补完 `$$`/`$CD`/`$I` 校验 `$32=1`，TCP 23 建连即 `EOF` 识别为 `controller_connection_limit` 提示“控制器连接数已满（1 串口 + 4 Wi-Fi）”；`moss-bg-guardian` 在长会话上按忙碌 450 ms / 空闲 1500 ms 轮询 `?` 并经 `/api/system/info` 下发 `laser_live_status`（未鉴权局域网脱敏为 `null`），前端同步更新顶栏胶囊、旁观实时浮层卡 `#job-external-live-card`、3D 孪生实时坐标及外部忙碌防撞按钮锁。既有发送确认、审批、SHA-256 与实时 `0x18` 门禁不变。
+- **验证**：新增 `session_probe_handles_busy_controller_without_sequential_commands_and_detects_connection_limit`、`multi_device_persistent_sessions_sync_live_status_handle_busy_join_and_connection_limit` 与前端实时状态/防撞锁/急停兜底单测；`node scripts/verify.mjs --finish` 全部通过（130 项脚本单测、全工作区 Clippy 与单测、631 项前端单测、24/24 浏览器测试、41/41 回环 E2E 与本机快更通过）。未接多台实体电脑与真机并连实测。
+- **关联**：`crates/laser-device/src/{transport,dry_run,protocol,connection,probe}.rs`、`crates/laser-tools/src/lib.rs`、`crates/laser-api/src/{service,guardian,connection,jobs,send,safe_action,time_calibration}.rs`、`crates/laser-host/src/lib.rs`、`frontend/src/{main.jsx,globalEstop.js,state/hardwareStatus.js,components/JobProgressDock.jsx,components/DeviceConnectionModal.jsx,pages/TwinPage.jsx}`、`docs/integration/revisions/fusion-technical-spec.md`（r101）。
+
 ### 新增后端独立守护线程 `moss-bg-guardian` 并收口断开连接隔离、忙碌未知态与语音体验即改即生效（2026-12-08）
 
 - **现象**：激光机在线巡检原由前端 `15s` 网页定时器驱动，锁屏或窗口在后台时停跑且离线不保留掉线原因，断开连接后语音/MCP 仍回退记住连接、任务忙碌期顶栏仍报在线；同时空跑到点无留痕、审批过期占高频状态写锁、长时挂机不触发垃圾回收，且对话体验设置被改为需点保存生效、作业坞多任务滚动时急停可能滚出视野。

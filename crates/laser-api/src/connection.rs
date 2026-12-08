@@ -40,6 +40,27 @@ pub(crate) fn parse_air_assist_capability_json(
 /// `telnet_port`/`network_telnet_port`），各工具按自己认的字段名取用；
 /// r66 同时持久化当次握手的固件 X/Y 行程与运动参数（`machine_limits`），供省略 `work_area_*` / `machine_motion` 的 AI/语音/MCP 生成路由取用；
 /// r95 同时记住当次握手读回的气泵能力三态（`air_assist`），供画板生成阶段预检。
+pub fn connection_fields_for_spec(
+    spec: &laser_device::ConnectionSpec,
+) -> serde_json::Map<String, serde_json::Value> {
+    let mut map = serde_json::Map::new();
+    match spec {
+        laser_device::ConnectionSpec::Serial { port, baud_rate } => {
+            map.insert("connection_mode".into(), serde_json::json!("serial"));
+            map.insert("port".into(), serde_json::json!(port));
+            map.insert("baudrate".into(), serde_json::json!(baud_rate));
+        }
+        laser_device::ConnectionSpec::Tcp { host, port } => {
+            map.insert("connection_mode".into(), serde_json::json!("network"));
+            map.insert("host".into(), serde_json::json!(host));
+            map.insert("network_host".into(), serde_json::json!(host));
+            map.insert("telnet_port".into(), serde_json::json!(port));
+            map.insert("network_telnet_port".into(), serde_json::json!(port));
+        }
+    }
+    map
+}
+
 fn verified_connection_value(
     spec: &laser_device::ConnectionSpec,
     at: u64,
@@ -75,12 +96,13 @@ fn verified_connection_value(
             (!map.is_empty()).then_some(serde_json::Value::Object(map))
         })
         .unwrap_or(serde_json::Value::Null);
+    let fields = serde_json::Value::Object(connection_fields_for_spec(spec));
     match spec {
         laser_device::ConnectionSpec::Serial { port, baud_rate } => serde_json::json!({
             "mode": "serial",
             "label": format!("串口 {port}（{baud_rate}）"),
             "verified_at": at,
-            "fields": {"connection_mode": "serial", "port": port, "baudrate": baud_rate},
+            "fields": fields,
             "machine_limits": saved_limits,
             "air_assist": saved_air,
         }),
@@ -88,11 +110,7 @@ fn verified_connection_value(
             "mode": "network",
             "label": format!("网络 {host}:{port}"),
             "verified_at": at,
-            "fields": {
-                "connection_mode": "network",
-                "host": host, "network_host": host,
-                "telnet_port": port, "network_telnet_port": port,
-            },
+            "fields": fields,
             "machine_limits": saved_limits,
             "air_assist": saved_air,
         }),
@@ -118,12 +136,17 @@ pub(crate) const DISCONNECTED_NON_WORKBENCH_MSG: &str = "设备已断开，请�
 /// 串口枚举函数类型（见 [`ApiService::with_serial_port_lister`]）。
 pub type SerialPortLister = std::sync::Arc<dyn Fn() -> Vec<String> + Send + Sync>;
 
-/// r81 `/api/connection/check` 探测结论：区分明确连通、明确连不上与未完成完整握手（加工中 / 占用 / 待确认停机 / 关停）。
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// r81 / r101 `/api/connection/check` 探测结论：区分明确连通（可附带柔和接入标记）、明确连不上与未完成完整握手（加工中 / 占用 / 待确认停机 / 关停）。
 pub(crate) enum ConnectionProbeVerdict {
-    Connected(laser_device::ConnectionSpec),
+    Connected {
+        spec: laser_device::ConnectionSpec,
+        deferred_handshake: bool,
+        session: Option<crate::service::PersistentTargetSession>,
+    },
     Disconnected,
-    Indeterminate { target_key: Option<String> },
+    Indeterminate {
+        target_key: Option<String>,
+    },
 }
 
 /// 局域网扫描的候选地址（2026-11-09）：mDNS 广播到的设备 + 本网段开着 23 端口的设备。
@@ -262,14 +285,33 @@ impl ApiService {
         Some(crate::machine_profiles::connection_target_key(&spec))
     }
 
-    /// 当前是否已有可用的激光机连接目标（工作台握手记住的连接，或严格模式审批下 `.env` 合法默认连接）。
+    /// 当前进程已连通目标的默认工具连接字段（供语音 / MCP 在 `laser_connected=true` 且调用方未显式传目标时补全）：
+    /// 优先取当前权威已连接目标 `ConnectedTargetState.spec`（保证忙碌柔和接入 `deferred_handshake` 切换机器期间语音急停也命中当前正在运行的机器，绝不误发到上一台旧 `verified_connection`），
+    /// 无 `spec` 快照时再回退 `verified_connection.fields`。
+    pub fn active_default_connection_fields(
+        &self,
+    ) -> Option<serde_json::Map<String, serde_json::Value>> {
+        if !self.is_laser_connected() {
+            return None;
+        }
+        if let Some(spec) = self.connected_target_snapshot().and_then(|s| s.spec) {
+            return Some(connection_fields_for_spec(&spec));
+        }
+        self.verified_connection()
+            .and_then(|record| record["fields"].as_object().cloned())
+    }
+
+    /// 当前是否已有可用的激光机连接目标（工作台当前已连接或握手记住的连接，或严格模式审批下 `.env` 合法默认连接）。
     /// 与 `require_r3_authority` 共用 `resolve_approval_target` 同源校验（过滤 `<...>` 占位符与越界端口/波特率），
     /// 绝不枚举系统串口，仅作零副作用只读判定，供 AI 预览提示词决定是否提醒用户先去电脑工作台连机器。
     pub(crate) fn has_configured_connection_with_env(
         &self,
         env: &dyn Fn(&str) -> Option<String>,
     ) -> bool {
-        if self.is_laser_connected() && self.verified_connection_target_key().is_some() {
+        if self.is_laser_connected()
+            && (self.laser_connected_target_key().is_some()
+                || self.verified_connection_target_key().is_some())
+        {
             return true;
         }
         self.strict_mode()
@@ -405,6 +447,9 @@ impl ApiService {
         request: &serde_json::Map<String, serde_json::Value>,
     ) -> Option<String> {
         if let Some(key) = self.explicit_target_key_for_request(request) {
+            return Some(key);
+        }
+        if let Some(key) = self.laser_connected_target_key() {
             return Some(key);
         }
         self.verified_connection_target_key()
@@ -1070,11 +1115,13 @@ impl ApiService {
         }
     }
 
-    /// 握手探测：只发 `$$` 读取固件设置（不移动轴、不出光）。默认仅探测指定的单一连接方式（绝不静默跨通道打开串口防 DTR 复位或串台）；
+    /// 握手探测：先用单字节 `?` 探活（另一台设备正在加工时不发 `$$`/`$CD` 以免打扰，连接数已满时直接提示），空闲时发 `$$`/`$CD`/`$I` 读取固件设置（不移动轴、不出光）。
+    /// 默认仅探测指定的单一连接方式（绝不静默跨通道打开串口防 DTR 复位或串台）；
     /// 仅当显式传入 `auto_fallback=true` / `allow_fallback=true` 时才在失败后回退尝试另一通道。
     pub(crate) fn probe_connections(
         &self,
         object: &serde_json::Map<String, serde_json::Value>,
+        retain_session: bool,
     ) -> (serde_json::Value, ConnectionProbeVerdict) {
         if self.is_shutdown_requested() {
             return (
@@ -1088,6 +1135,10 @@ impl ApiService {
             );
         }
         let mut verified: Option<laser_device::ConnectionSpec> = None;
+        let mut verified_deferred = false;
+        let mut verified_session: Option<crate::service::PersistentTargetSession> = None;
+        let mut verified_live_status: Option<laser_device::StatusReport> = None;
+        let mut top_error_code: Option<&'static str> = None;
         let mut indeterminate_target: Option<String> = None;
         let preferred = object
             .get("connection_mode")
@@ -1205,8 +1256,26 @@ impl ApiService {
                         || crate::jobs::short_io_contains(&self.short_io_targets, &target)
                     {
                         ProbeOpenOutcome::Busy
+                    } else if !self.has_custom_transport_factory
+                        && let Some(existing) = self.take_persistent_session_matching(&target)
+                    {
+                        let transport_arc = existing.raw_transport;
+                        let guard = register_short_io_target(
+                            &self.short_io_targets,
+                            &target,
+                            transport_arc.clone(),
+                        );
+                        ProbeOpenOutcome::Opened(transport_arc, guard)
                     } else {
-                        match laser_device::open_transport(&spec, timeout) {
+                        #[cfg(test)]
+                        let open_res = if self.use_factory_in_probe {
+                            (self.transport_factory)(&spec)
+                        } else {
+                            laser_device::open_transport(&spec, timeout)
+                        };
+                        #[cfg(not(test))]
+                        let open_res = laser_device::open_transport(&spec, timeout);
+                        match open_res {
                             Ok(t) => {
                                 let transport_arc: std::sync::Arc<
                                     dyn laser_device::DeviceTransport,
@@ -1287,40 +1356,103 @@ impl ApiService {
                     } else {
                         "串口"
                     };
-                    laser_device::ProbeReport {
-                        mode: spec.mode(),
-                        target: target.clone(),
-                        connected: false,
-                        laser_mode_ok: false,
-                        firmware_settings: Vec::new(),
-                        machine_limits: None,
-                        features: None,
-                        identity: None,
-                        summary: format!("{label} 连接失败: {error}"),
-                    }
+                    (
+                        laser_device::ProbeReport {
+                            mode: spec.mode(),
+                            target: target.clone(),
+                            connected: false,
+                            laser_mode_ok: false,
+                            firmware_settings: Vec::new(),
+                            machine_limits: None,
+                            features: None,
+                            identity: None,
+                            summary: format!("{label} 连接失败: {error}"),
+                        },
+                        None,
+                        false,
+                        None,
+                        None,
+                    )
                 }
-                ProbeOpenOutcome::Opened(transport_arc, _short_io_guard) => {
-                    // probe_opened_device 持有 Box<Arc<...>> 并在返回前释放，随后 _short_io_guard
-                    // 在锁内释放最后一个 Arc（关闭串口/TCP fd），保证无并发双开窗口。
-                    laser_device::probe_opened_device(
+                ProbeOpenOutcome::Opened(transport_arc, short_io_guard) => {
+                    let outcome = laser_device::probe_opened_session_device(
                         &spec,
-                        Box::new(transport_arc) as Box<dyn laser_device::DeviceTransport>,
+                        Box::new(transport_arc.clone()) as Box<dyn laser_device::DeviceTransport>,
                         timeout,
+                    );
+                    let laser_device::SessionProbeOutcome {
+                        report,
+                        live_status,
+                        deferred_handshake,
+                        error_code,
+                        reusable_transport,
+                    } = outcome;
+                    let channel_clean = reusable_transport.is_some();
+                    drop(reusable_transport);
+                    let can_keep =
+                        retain_session && channel_clean && report.connected && report.laser_mode_ok;
+                    // 若保留长连接，释放 short_io_guard 占位并将底层裸句柄移交给 verified_session；
+                    // 否则先释放本地 Arc，再由 short_io_guard 在锁内释放最后一个引用关闭 fd。
+                    let kept_raw = if can_keep {
+                        drop(short_io_guard);
+                        Some(transport_arc)
+                    } else {
+                        drop(transport_arc);
+                        drop(short_io_guard);
+                        None
+                    };
+                    (
+                        report,
+                        live_status,
+                        deferred_handshake,
+                        error_code,
+                        kept_raw,
                     )
                 }
             };
-            attempts.push(serde_json::json!({
+            let (report, live_status, deferred_handshake, attempt_error_code, kept_raw) = report;
+            let mut attempt_obj = serde_json::json!({
                 "mode": mode,
                 "target": report.target,
                 "connected": report.connected,
                 "laser_mode_ok": report.laser_mode_ok,
                 "summary": report.summary,
-            }));
+            });
+            if let Some(code) = attempt_error_code
+                && let Some(map) = attempt_obj.as_object_mut()
+            {
+                map.insert("error_code".into(), serde_json::json!(code));
+            }
+            if deferred_handshake && let Some(map) = attempt_obj.as_object_mut() {
+                map.insert("deferred_handshake".into(), serde_json::json!(true));
+            }
+            attempts.push(attempt_obj);
             if index == 0 || summary.is_empty() {
                 summary = report.summary.clone();
+                if top_error_code.is_none() {
+                    top_error_code = attempt_error_code;
+                }
             }
             if report.connected && report.laser_mode_ok {
+                let target_key = crate::machine_profiles::connection_target_key(&spec);
+                if let Some(ref st) = live_status {
+                    self.update_live_machine_status(
+                        &target_key,
+                        spec.mode(),
+                        st.clone(),
+                        deferred_handshake,
+                    );
+                }
                 verified = Some(spec.clone());
+                verified_deferred = deferred_handshake;
+                verified_live_status = live_status;
+                verified_session = kept_raw.map(|raw| crate::service::PersistentTargetSession {
+                    target_key,
+                    canonical_target: target.clone(),
+                    raw_transport: raw,
+                    deferred_handshake,
+                });
+                top_error_code = None;
                 if mode == "serial" {
                     serial_connected = true;
                 } else {
@@ -1331,7 +1463,7 @@ impl ApiService {
                 machine_limits = report.machine_limits.clone();
                 machine_features = report.features.clone();
                 device_identity = report.identity.clone();
-                probed_live = true;
+                probed_live = !deferred_handshake;
                 summary = report.summary.clone();
                 break;
             }
@@ -1409,7 +1541,19 @@ impl ApiService {
                 })
             })
         };
-        let result = serde_json::json!({
+        let live_status_json = match (&verified, &verified_live_status) {
+            (Some(spec), Some(st)) => crate::service::status_report_to_live_json(
+                &crate::machine_profiles::connection_target_key(spec),
+                spec.mode(),
+                st,
+                unix_millis().max(1),
+                false,
+                None,
+                verified_deferred,
+            ),
+            _ => serde_json::Value::Null,
+        };
+        let mut result = serde_json::json!({
             "preferred_mode": preferred,
             "selected_mode": selected,
             "fallback_used": selected.is_some_and(|m| m != preferred),
@@ -1456,8 +1600,25 @@ impl ApiService {
             "timeout_seconds": timeout_secs,
             "summary": summary,
         });
+        if verified_deferred && let Some(map) = result.as_object_mut() {
+            map.insert("deferred_handshake".into(), serde_json::json!(true));
+        }
+        if !live_status_json.is_null()
+            && let Some(map) = result.as_object_mut()
+        {
+            map.insert("live_status".into(), live_status_json);
+        }
+        if let Some(code) = top_error_code
+            && let Some(map) = result.as_object_mut()
+        {
+            map.insert("error_code".into(), serde_json::json!(code));
+        }
         let verdict = if let Some(spec) = verified {
-            ConnectionProbeVerdict::Connected(spec)
+            ConnectionProbeVerdict::Connected {
+                spec,
+                deferred_handshake: verified_deferred,
+                session: verified_session,
+            }
         } else if let Some(target_key) = indeterminate_target {
             ConnectionProbeVerdict::Indeterminate {
                 target_key: Some(target_key),
@@ -1601,46 +1762,63 @@ impl ApiService {
 
         match spec {
             laser_device::ConnectionSpec::Serial { port, .. } => {
-                if !state.serial_enumerated_at_connect {
+                if state.serial_enumerated_at_connect {
+                    let expected = laser_device::normalize_serial_port(port);
+                    let still_present = (self.serial_port_lister)()
+                        .into_iter()
+                        .any(|p| laser_device::normalize_serial_port(&p) == expected);
+                    if !still_present {
+                        let summary = format!("USB 串口 {port} 已拔出或设备已断电");
+                        if !self.record_laser_connection_lost(&target_key, summary.clone()) {
+                            return self.current_connected_presence_json();
+                        }
+                        self.emit_event(LaserEvent {
+                            level: LaserEventLevel::Warn,
+                            text: format!("激光雕刻机连接已断开：{summary}"),
+                            hint: Some(
+                                "重新插好 USB 线并开机后，在设备连接面板点击“连接设备”".to_owned(),
+                            ),
+                            detail: None,
+                        });
+                        return serde_json::json!({
+                            "connected": false,
+                            "lost": true,
+                            "busy": false,
+                            "target_key": target_key,
+                            "summary": summary,
+                        });
+                    }
+                }
+                if let Err(fatal_summary) =
+                    self.poll_persistent_serial_presence_once(spec, &canonical, &target_key)
+                {
+                    if !self.record_laser_connection_lost(&target_key, fatal_summary.clone()) {
+                        return self.current_connected_presence_json();
+                    }
+                    self.emit_event(LaserEvent {
+                        level: LaserEventLevel::Warn,
+                        text: format!("激光雕刻机门禁未通过，已断开连接：{fatal_summary}"),
+                        hint: Some("请确认控制器固件已开启 $32=1 激光模式后重新连接".to_owned()),
+                        detail: None,
+                    });
                     return serde_json::json!({
-                        "connected": true,
-                        "lost": false,
+                        "connected": false,
+                        "lost": true,
                         "busy": false,
                         "target_key": target_key,
+                        "summary": fatal_summary,
                     });
                 }
-                let expected = laser_device::normalize_serial_port(port);
-                let still_present = (self.serial_port_lister)()
-                    .into_iter()
-                    .any(|p| laser_device::normalize_serial_port(&p) == expected);
-                if still_present {
-                    return serde_json::json!({
-                        "connected": true,
-                        "lost": false,
-                        "busy": false,
-                        "target_key": target_key,
-                    });
-                }
-                let summary = format!("USB 串口 {port} 已拔出或设备已断电");
-                if !self.record_laser_connection_lost(&target_key, summary.clone()) {
-                    return self.current_connected_presence_json();
-                }
-                self.emit_event(LaserEvent {
-                    level: LaserEventLevel::Warn,
-                    text: format!("激光雕刻机连接已断开：{summary}"),
-                    hint: Some("重新插好 USB 线并开机后，在设备连接面板点击“连接设备”".to_owned()),
-                    detail: None,
-                });
                 serde_json::json!({
-                    "connected": false,
-                    "lost": true,
+                    "connected": true,
+                    "lost": false,
                     "busy": false,
                     "target_key": target_key,
-                    "summary": summary,
+                    "live_status": self.current_laser_live_status_json(false),
                 })
             }
             laser_device::ConnectionSpec::Tcp { .. } => {
-                let first = self.probe_tcp_target_presence_once(spec, &canonical);
+                let first = self.probe_tcp_target_presence_once(spec, &canonical, &target_key);
                 let lost_reason = match first {
                     TcpPresenceAttempt::Online => {
                         return serde_json::json!({
@@ -1648,11 +1826,13 @@ impl ApiService {
                             "lost": false,
                             "busy": false,
                             "target_key": target_key,
+                            "live_status": self.current_laser_live_status_json(false),
                         });
                     }
                     TcpPresenceAttempt::Busy => {
                         return self.busy_target_presence_json(&canonical, &target_key);
                     }
+                    TcpPresenceAttempt::Fatal(reason) => reason,
                     TcpPresenceAttempt::Failed(_) => {
                         if self.is_shutdown_requested() {
                             return serde_json::json!({
@@ -1681,19 +1861,21 @@ impl ApiService {
                         if cur.target_key != target_key {
                             return self.current_connected_presence_json();
                         }
-                        match self.probe_tcp_target_presence_once(spec, &canonical) {
+                        match self.probe_tcp_target_presence_once(spec, &canonical, &target_key) {
                             TcpPresenceAttempt::Online => {
                                 return serde_json::json!({
                                     "connected": true,
                                     "lost": false,
                                     "busy": false,
                                     "target_key": target_key,
+                                    "live_status": self.current_laser_live_status_json(false),
                                 });
                             }
                             TcpPresenceAttempt::Busy => {
                                 return self.busy_target_presence_json(&canonical, &target_key);
                             }
-                            TcpPresenceAttempt::Failed(second_err) => second_err,
+                            TcpPresenceAttempt::Fatal(reason)
+                            | TcpPresenceAttempt::Failed(reason) => reason,
                         }
                     }
                 };
@@ -1726,12 +1908,139 @@ impl ApiService {
         }
     }
 
+    /// 机器忙碌期柔和接入后首次观测到 `<Idle>` 时，在已持有的持久连接上自动补做一次完整 `$$` / `$CD` / `$I` 握手并记下能力。
+    /// 返回 `Ok(channel_clean)`；若检出 `$32!=1` 非激光模式门禁失败则返回 `Err(summary)` 供上层断开告警。
+    fn finish_deferred_handshake_on_idle(
+        &self,
+        spec: &laser_device::ConnectionSpec,
+        target_key: &str,
+        session: &mut crate::service::PersistentTargetSession,
+    ) -> Result<bool, String> {
+        let (full_report, channel_clean) = laser_device::complete_deferred_handshake(
+            spec,
+            Box::new(session.raw_transport.clone()),
+            std::time::Duration::from_millis(1800),
+        );
+        if full_report.connected && full_report.laser_mode_ok {
+            let limits_json = full_report.machine_limits.as_ref().map(|lim| {
+                serde_json::json!({
+                    "x_travel_mm": lim.x_travel_mm,
+                    "y_travel_mm": lim.y_travel_mm,
+                    "z_travel_mm": lim.z_travel_mm,
+                    "x_max_rate_mm_per_min": lim.x_max_rate_mm_per_min,
+                    "y_max_rate_mm_per_min": lim.y_max_rate_mm_per_min,
+                    "x_accel_mm_s2": lim.x_accel_mm_s2,
+                    "y_accel_mm_s2": lim.y_accel_mm_s2,
+                    "junction_deviation_mm": lim.junction_deviation_mm,
+                    "soft_limits_enabled": lim.soft_limits_enabled,
+                    "homing_enabled": lim.homing_enabled,
+                    "homing_dir_mask": lim.homing_dir_mask,
+                })
+            });
+            let air_json = air_assist_capability_json(full_report.air_assist_capability());
+            self.remember_verified_connection_with_capabilities(
+                spec,
+                limits_json.as_ref(),
+                Some(&air_json),
+            );
+            session.deferred_handshake = false;
+            self.clear_live_deferred_handshake_flag(target_key);
+            return Ok(channel_clean);
+        }
+        if !full_report.laser_mode_ok && full_report.summary.contains("$32=1") {
+            return Err(full_report.summary);
+        }
+        Ok(channel_clean)
+    }
+
+    /// 串口持久长连接上的单字节 `?` 状态巡检：仅当 `persistent_session` 已握有已打开串口句柄时才发 `?` 读取，
+    /// 绝不在后台调用 `SerialGrbl::open` 打开未连串口（零 DTR 脉冲）。
+    fn poll_persistent_serial_presence_once(
+        &self,
+        spec: &laser_device::ConnectionSpec,
+        canonical: &str,
+        target_key: &str,
+    ) -> Result<(), String> {
+        let open_mutex = target_open_mutex(&self.target_open_locks, canonical);
+        let Ok(_open_guard) = open_mutex.try_lock() else {
+            return Ok(());
+        };
+        if self.target_inflight_workflow(canonical).is_some()
+            || crate::jobs::short_io_contains(&self.short_io_targets, canonical)
+        {
+            return Ok(());
+        }
+        let Some(mut session) = self.take_persistent_session_matching(canonical) else {
+            return Ok(());
+        };
+        session.deferred_handshake |= self.is_target_deferred_handshake(target_key);
+        let short_io = register_short_io_target(
+            &self.short_io_targets,
+            canonical,
+            session.raw_transport.clone(),
+        );
+        let poll = laser_device::query_realtime_status_once(
+            session.raw_transport.as_ref(),
+            std::time::Duration::from_millis(160),
+        );
+        if session.raw_transport.is_estop_latched() {
+            drop(session);
+            self.clear_live_machine_status_for_target(target_key);
+            drop(short_io);
+            return Ok(());
+        }
+        match poll {
+            laser_device::RealtimePollOutcome::Report(report) => {
+                self.update_live_machine_status(
+                    target_key,
+                    "serial",
+                    report.clone(),
+                    session.deferred_handshake,
+                );
+                let mut keep = true;
+                if session.deferred_handshake && !report.is_non_idle_activity() {
+                    match self.finish_deferred_handshake_on_idle(spec, target_key, &mut session) {
+                        Ok(clean) => keep = clean,
+                        Err(fatal) => {
+                            drop(session);
+                            self.clear_live_machine_status_for_target(target_key);
+                            drop(short_io);
+                            return Err(fatal);
+                        }
+                    }
+                }
+                if keep && !session.raw_transport.is_estop_latched() {
+                    self.store_persistent_session(session);
+                } else {
+                    drop(session);
+                    self.clear_live_machine_status_for_target(target_key);
+                }
+            }
+            laser_device::RealtimePollOutcome::Timeout => {
+                if !session.raw_transport.is_estop_latched() {
+                    self.store_persistent_session(session);
+                } else {
+                    drop(session);
+                    self.clear_live_machine_status_for_target(target_key);
+                }
+            }
+            laser_device::RealtimePollOutcome::Eof { .. }
+            | laser_device::RealtimePollOutcome::WriteError(_) => {
+                drop(session);
+                self.clear_live_machine_status_for_target(target_key);
+            }
+        }
+        drop(short_io);
+        Ok(())
+    }
+
     fn probe_tcp_target_presence_once(
         &self,
         spec: &laser_device::ConnectionSpec,
         canonical: &str,
+        target_key: &str,
     ) -> TcpPresenceAttempt {
-        // 整个短探活（建连 + `?`/`$I` + 释放 `short_io_targets`）全程持有 `target_open_mutex`：
+        // 整个短探活（持久句柄 `?` 或重连 `?`/`$I` + 释放 `short_io_targets`）全程持有 `target_open_mutex`：
         // - 急停 `0x18` 对 `target_open_mutex` 仅 `try_lock` 且无锁借用 `short_io_targets` 通道写出，完全不受影响；
         // - 正常发送 / 走边框 / 单次审批执行会在 `open_mutex.lock()` 平顺等待几十毫秒待探活收尾，绝不会在中途醒来撞上 `short_io_targets` 误报 `409 device_busy` 或烧毁单次 R3 审批。
         let open_mutex = target_open_mutex(&self.target_open_locks, canonical);
@@ -1743,6 +2052,59 @@ impl ApiService {
         {
             return TcpPresenceAttempt::Busy;
         }
+        if let Some(mut session) = self.take_persistent_session_matching(canonical) {
+            session.deferred_handshake |= self.is_target_deferred_handshake(target_key);
+            let short_io = register_short_io_target(
+                &self.short_io_targets,
+                canonical,
+                session.raw_transport.clone(),
+            );
+            let poll = laser_device::query_realtime_status_once(
+                session.raw_transport.as_ref(),
+                std::time::Duration::from_millis(160),
+            );
+            if session.raw_transport.is_estop_latched() {
+                drop(session);
+                self.clear_live_machine_status_for_target(target_key);
+                drop(short_io);
+            } else if let laser_device::RealtimePollOutcome::Report(report) = poll {
+                self.update_live_machine_status(
+                    target_key,
+                    "network",
+                    report.clone(),
+                    session.deferred_handshake,
+                );
+                let mut keep = true;
+                if session.deferred_handshake && !report.is_non_idle_activity() {
+                    match self.finish_deferred_handshake_on_idle(spec, target_key, &mut session) {
+                        Ok(clean) => keep = clean,
+                        Err(fatal) => {
+                            drop(session);
+                            self.clear_live_machine_status_for_target(target_key);
+                            drop(short_io);
+                            return TcpPresenceAttempt::Fatal(fatal);
+                        }
+                    }
+                }
+                if keep && !session.raw_transport.is_estop_latched() {
+                    self.store_persistent_session(session);
+                } else {
+                    let should_clear =
+                        session.deferred_handshake || session.raw_transport.is_estop_latched();
+                    drop(session);
+                    if should_clear {
+                        self.clear_live_machine_status_for_target(target_key);
+                    }
+                }
+                drop(short_io);
+                return TcpPresenceAttempt::Online;
+            } else {
+                drop(session);
+                drop(short_io);
+            }
+        }
+
+        let prev_deferred = self.is_target_deferred_handshake(target_key);
         let transport =
             match laser_device::open_transport(spec, std::time::Duration::from_millis(1200)) {
                 Ok(transport) => {
@@ -1754,13 +2116,129 @@ impl ApiService {
             };
         let short_io =
             register_short_io_target(&self.short_io_targets, canonical, transport.clone());
-        let identity =
-            laser_device::identify_grbl(transport.as_ref(), std::time::Duration::from_millis(900));
-        drop(transport);
-        drop(short_io);
-        if identity.is_some() {
+        match laser_device::query_realtime_status_once(
+            transport.as_ref(),
+            std::time::Duration::from_millis(100),
+        ) {
+            laser_device::RealtimePollOutcome::Report(report) => {
+                if transport.is_estop_latched() {
+                    drop(transport);
+                    self.clear_live_machine_status_for_target(target_key);
+                    drop(short_io);
+                    return TcpPresenceAttempt::Online;
+                }
+                self.update_live_machine_status(
+                    target_key,
+                    "network",
+                    report.clone(),
+                    prev_deferred,
+                );
+                let mut session = crate::service::PersistentTargetSession {
+                    target_key: target_key.to_owned(),
+                    canonical_target: canonical.to_owned(),
+                    raw_transport: transport,
+                    deferred_handshake: prev_deferred,
+                };
+                let mut keep = !self.has_custom_transport_factory;
+                if session.deferred_handshake && !report.is_non_idle_activity() {
+                    match self.finish_deferred_handshake_on_idle(spec, target_key, &mut session) {
+                        Ok(clean) => keep &= clean,
+                        Err(fatal) => {
+                            drop(session);
+                            self.clear_live_machine_status_for_target(target_key);
+                            drop(short_io);
+                            return TcpPresenceAttempt::Fatal(fatal);
+                        }
+                    }
+                }
+                if keep && !session.raw_transport.is_estop_latched() {
+                    self.store_persistent_session(session);
+                } else {
+                    drop(session);
+                }
+                drop(short_io);
+                return TcpPresenceAttempt::Online;
+            }
+            laser_device::RealtimePollOutcome::Eof { .. }
+            | laser_device::RealtimePollOutcome::WriteError(_) => {
+                drop(transport);
+                drop(short_io);
+                return TcpPresenceAttempt::Failed("控制器关闭了网络连接".to_owned());
+            }
+            laser_device::RealtimePollOutcome::Timeout => {}
+        }
+
+        // 兼容未对裸 `?` 即时响应的行缓冲端点：发送一次只读 `$I` 并排空到终止符后保留连接。
+        if transport.write_line("$I").is_err() {
+            drop(transport);
+            drop(short_io);
+            return TcpPresenceAttempt::Failed("发送状态查询失败".to_owned());
+        }
+        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(750);
+        let mut identity = laser_device::DeviceIdentity::default();
+        let mut saw_status_or_banner = false;
+        let mut latest_report = None;
+        let mut terminated = false;
+        let mut saw_eof = false;
+        while std::time::Instant::now() < deadline {
+            let rem = deadline
+                .saturating_duration_since(std::time::Instant::now())
+                .max(std::time::Duration::from_millis(20));
+            match transport.read_line_timeout(rem) {
+                Ok(Some(line)) => {
+                    let trimmed = line.trim();
+                    if let Some(rep) = laser_device::parse_status_report(trimmed) {
+                        saw_status_or_banner = true;
+                        latest_report = Some(rep);
+                        continue;
+                    }
+                    if laser_device::is_reset_banner(trimmed) {
+                        saw_status_or_banner = true;
+                    }
+                    laser_device::parse_device_identity_line(trimmed, &mut identity);
+                    if trimmed.eq_ignore_ascii_case("ok")
+                        || trimmed.to_ascii_lowercase().starts_with("error:")
+                        || trimmed.starts_with("ALARM:")
+                    {
+                        terminated = true;
+                        break;
+                    }
+                }
+                Ok(None) => {
+                    saw_eof = true;
+                    break;
+                }
+                Err(_) => continue,
+            }
+        }
+        if let Some(rep) = latest_report {
+            self.update_live_machine_status(target_key, "network", rep, prev_deferred);
+        }
+        let online = saw_status_or_banner || !identity.is_empty();
+        if online {
+            if !self.has_custom_transport_factory
+                && terminated
+                && !saw_eof
+                && !transport.is_estop_latched()
+            {
+                self.store_persistent_session(crate::service::PersistentTargetSession {
+                    target_key: target_key.to_owned(),
+                    canonical_target: canonical.to_owned(),
+                    raw_transport: transport,
+                    deferred_handshake: self.is_target_deferred_handshake(target_key),
+                });
+            } else {
+                let was_latched = transport.is_estop_latched();
+                drop(transport);
+                if saw_eof || was_latched {
+                    self.clear_live_machine_status_for_target(target_key);
+                }
+            }
+            drop(short_io);
             TcpPresenceAttempt::Online
         } else {
+            drop(transport);
+            drop(short_io);
             TcpPresenceAttempt::Failed("控制器未响应状态查询".to_owned())
         }
     }
@@ -1770,6 +2248,7 @@ enum TcpPresenceAttempt {
     Online,
     Busy,
     Failed(String),
+    Fatal(String),
 }
 
 /// 将 `MachineCapabilities` 转为结构化 JSON（供 `/api/connection/check` 返回）。

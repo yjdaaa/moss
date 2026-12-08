@@ -3188,7 +3188,7 @@ fn spawn_loopback_probe_server(cd_reply: &'static str) -> u16 {
             let mut writer = stream;
             let mut line = String::new();
             while reader.read_line(&mut line).is_ok() && !line.is_empty() {
-                match line.trim() {
+                match line.trim().trim_start_matches('?') {
                     "$$" => {
                         let _ = write!(
                             writer,

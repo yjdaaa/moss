@@ -10,6 +10,7 @@ import {
   estopTargetArgs,
   isJobCoveringPageTarget,
   isSameEstopTarget,
+  resolveConnectedFallbackEstopTarget,
   stopKnownJob,
   stopPageTarget,
   triggerTopbarEmergencyStop,
@@ -590,4 +591,43 @@ test("确认发送的响应丢失时，画板继续轮询原任务并保留急�
   const source = readFileSync(new URL("../src/pages/DrawPage.jsx", import.meta.url), "utf8");
   assert.match(source, /else if \(res.status === 0\) \{[^}]*startDrawJobPolling\(workflowId, inFlight\);/);
   assert.match(source, /if \(!inFlight.stop\) inFlightJobsRef.current.delete\(workflowId\)/);
+});
+
+test("后端已连接 target_key 解析急停参数与无任务页已连接兜底目标", () => {
+  assert.deepEqual(estopTargetFromDescription("serial:COM3:115200"), {
+    connection_mode: "serial",
+    port: "COM3",
+    baudrate: 115200,
+  });
+  assert.deepEqual(estopTargetFromDescription("serial:/dev/cu.usbserial-1410:115200"), {
+    connection_mode: "serial",
+    port: "/dev/cu.usbserial-1410",
+    baudrate: 115200,
+  });
+  assert.deepEqual(estopTargetFromDescription("network:127.0.0.1:23"), {
+    connection_mode: "network",
+    host: "127.0.0.1",
+    telnet_port: 23,
+  });
+  assert.deepEqual(estopTargetFromDescription("network:[::1]:2323"), {
+    connection_mode: "network",
+    host: "::1",
+    telnet_port: 2323,
+  });
+  // 未连接时绝不猜测陈旧表单地址
+  assert.equal(
+    resolveConnectedFallbackEstopTarget(
+      { connected: false, targetKey: "network:127.0.0.1:23" },
+      { connection_mode: "network", network_host: "127.0.0.1", network_telnet_port: "23" },
+    ),
+    null,
+  );
+  // 已连接旁观态（如停留在 /voice 或配对局域网空表单）直接按已连接 target_key 解析急停目标
+  assert.deepEqual(
+    resolveConnectedFallbackEstopTarget(
+      { connected: true, targetKey: "", liveStatus: { target_key: "serial:COM3:115200" } },
+      { connection_mode: "serial", port: "", baudrate: "115200" },
+    ),
+    { connection_mode: "serial", port: "COM3", baudrate: 115200 },
+  );
 });

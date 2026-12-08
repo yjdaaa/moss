@@ -31,8 +31,11 @@ pub use dry_run::{
 pub use laser_contracts::{AirAssistCapability, AirAssistCommand};
 pub use preflight::{SendPreflight, authorize_send};
 pub use probe::{
-    DEFAULT_WORK_AREA_MM, EffectiveAxisTravel, MachineCapabilities, ProbeReport, TravelSource,
-    available_serial_ports, build_machine_capabilities, probe_device, probe_opened_device,
+    CONTROLLER_CONNECTION_LIMIT_CODE, CONTROLLER_CONNECTION_LIMIT_SUMMARY, DEFAULT_WORK_AREA_MM,
+    EffectiveAxisTravel, MachineCapabilities, ProbeReport, RealtimePollOutcome,
+    SessionProbeOutcome, TravelSource, available_serial_ports, build_machine_capabilities,
+    complete_deferred_handshake, probe_device, probe_opened_device, probe_opened_session_device,
+    query_realtime_status_once,
 };
 pub use protocol::{
     AxisHoming, MAX_GCODE_LINE_BYTES, MachineActivity, MachineFeatures, MachineLimits,

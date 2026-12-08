@@ -2,7 +2,9 @@ import React, { useCallback, useEffect, useRef, useState } from "react";
 import { ChevronDown, Download, OctagonX, Pause, Play, Square } from "lucide-react";
 import { apiFetch, DEFAULT_READ_TIMEOUT_MS, getJson, JOB_WAKEUP_EVENT, postJson } from "../api/client.js";
 import { showAlert, showConfirm } from "../appDialog.js";
+import { ESTOP_SEND_TIMEOUT_MS, estopTargetArgs, estopTargetFromDescription } from "../globalEstop.js";
 import { exportFile, savedMessage } from "../saveFile.js";
+import { formatLiveMachineMetrics } from "../state/hardwareStatus.js";
 import {
   JOB_LINGER_MS,
   JOB_POLL_MS,
@@ -58,7 +60,13 @@ function writeMinimized(value) {
   }
 }
 
-export function JobProgressDock({ activeJobCount = null, onJobsChange = null, onAirAlertsChange = null } = {}) {
+export function JobProgressDock({
+  activeJobCount = null,
+  liveMachineStatus = null,
+  connectionForm = null,
+  onJobsChange = null,
+  onAirAlertsChange = null,
+} = {}) {
   const [views, setViews] = useState([]);
   const [airAlerts, setAirAlerts] = useState([]);
   const [error, setError] = useState("");
@@ -335,12 +343,42 @@ export function JobProgressDock({ activeJobCount = null, onJobsChange = null, on
     }
   }, []);
 
+  const estopExternal = useCallback(async () => {
+    const targetArgs =
+      estopTargetArgs(connectionForm)
+      || estopTargetFromDescription(liveMachineStatus?.target_key || "");
+    if (!targetArgs) {
+      await showAlert("当前未获取到设备连接地址，请立即使用机器上的实体急停。", { title: "无法急停", tone: "error" });
+      return;
+    }
+    const ok = await showConfirm(
+      "急停会立刻向当前连接的激光机发送实时软复位（0x18）：立即停止，但可能丢步，之后需要重新回零再加工。",
+      { title: "急停？", danger: true, confirmText: "急停" },
+    );
+    if (!ok) return;
+    setNote("");
+    const res = await postJson(
+      "/api/safe-action",
+      { action: "emergency_stop", confirmed: true, ...targetArgs },
+      { timeoutMs: ESTOP_SEND_TIMEOUT_MS },
+    );
+    setNote(res?.ok && res?.data?.success ? "已发出急停指令，请到设备旁确认已停" : `急停失败：${res?.data?.result || "请用实体急停"}`);
+  }, [connectionForm, liveMachineStatus?.target_key]);
+
   const hasAirAlerts = airAlerts.length > 0;
   const hasViews = views.length > 0;
-  const visible = hasViews || hasAirAlerts;
+  const hasExternalLive = !hasViews && Boolean(liveMachineStatus?.non_idle && !liveMachineStatus?.local_active);
+  const visible = hasViews || hasAirAlerts || hasExternalLive;
   if (!visible && !lingering) return null;
 
-  const pillText = visible ? dockPillText(views, airAlerts) : "已结束";
+  const externalPillText = hasExternalLive
+    ? `激光机 · ${liveMachineStatus.label_zh || liveMachineStatus.state}`
+    : "";
+  const pillText = hasViews || hasAirAlerts
+    ? dockPillText(views, airAlerts)
+    : hasExternalLive
+      ? externalPillText
+      : "已结束";
   const single = views.length === 1 ? views[0] : null;
 
   if (minimized && !hasAirAlerts) {
@@ -350,7 +388,7 @@ export function JobProgressDock({ activeJobCount = null, onJobsChange = null, on
           <span className="job-dock-pill-dot" aria-hidden="true" />
           <span className="job-dock-pill-text" id="job-progress-pill-text">{pillText}</span>
         </button>
-        {single && single.canEstop && (
+        {single && single.canEstop ? (
           <button
             type="button"
             className="job-dock-pill-estop"
@@ -360,16 +398,31 @@ export function JobProgressDock({ activeJobCount = null, onJobsChange = null, on
           >
             <OctagonX size={14} />
           </button>
-        )}
+        ) : hasExternalLive ? (
+          <button
+            type="button"
+            className="job-dock-pill-estop"
+            onClick={() => void estopExternal()}
+            id="job-progress-pill-estop"
+            title="急停（0x18 实时软复位）"
+          >
+            <OctagonX size={14} />
+          </button>
+        ) : null}
       </div>
     );
   }
+
+  const externalMetrics = hasExternalLive ? formatLiveMachineMetrics(liveMachineStatus) : "";
+  const externalSdPercent = hasExternalLive && Number.isFinite(liveMachineStatus?.sd_percent)
+    ? Math.max(0, Math.min(100, Number(liveMachineStatus.sd_percent)))
+    : null;
 
   return (
     <div className="job-dock" id="job-progress-dock" role="region" aria-label="激光雕刻任务">
       <div className="job-dock-h">
         <span className="job-dock-title">
-          激光任务{hasViews ? `（${views.length}）` : ""}
+          {hasExternalLive ? "激光机实时动态" : `激光任务${hasViews ? `（${views.length}）` : ""}`}
         </span>
         {!hasAirAlerts ? (
           <button type="button" className="job-dock-icon" onClick={toggleMinimized} id="job-progress-minimize" title="收成小胶囊">
@@ -379,10 +432,44 @@ export function JobProgressDock({ activeJobCount = null, onJobsChange = null, on
       </div>
 
       <div className="job-dock-scroll" id="job-progress-scroll">
-        {!hasViews && !hasAirAlerts && (
+        {!hasViews && !hasAirAlerts && !hasExternalLive && (
           <p className="job-dock-note">任务已从运行列表消失：可能已完成、已取消或已失败，请到工作台或记录里查看结果。</p>
         )}
         {error && <p className="job-dock-warn">{error}</p>}
+
+        {hasExternalLive ? (
+          <div className="job-dock-item" id="job-external-live-card">
+            <div className="job-dock-item-h">
+              <span className="job-dock-percent" id="job-external-live-state">
+                {externalSdPercent !== null ? `${Math.round(externalSdPercent)}%` : (liveMachineStatus.label_zh || liveMachineStatus.state)}
+              </span>
+              <span className="job-dock-phase">
+                {externalSdPercent !== null ? (liveMachineStatus.label_zh || "SD 脱机加工中") : `控制器 ${liveMachineStatus.state}`}
+              </span>
+            </div>
+            {externalSdPercent !== null ? (
+              <div className="job-dock-bar" aria-hidden="true">
+                <div className="job-dock-bar-fill" style={{ width: `${externalSdPercent}%` }} />
+              </div>
+            ) : null}
+            {externalMetrics ? (
+              <div className="job-dock-meta mono" id="job-external-live-metrics">
+                <span>{externalMetrics}</span>
+              </div>
+            ) : null}
+            {liveMachineStatus.target_key ? (
+              <div className="job-dock-meta">
+                <span className="mono">{liveMachineStatus.target_key}</span>
+                {liveMachineStatus.sd_path ? <span className="mono">{liveMachineStatus.sd_path}</span> : null}
+              </div>
+            ) : null}
+            {liveMachineStatus.busy && externalSdPercent === null ? (
+              <p className="job-dock-note">
+                其他设备正在控制此激光机，仅同步实时坐标、速度与出光功率。
+              </p>
+            ) : null}
+          </div>
+        ) : null}
 
         {airAlerts.map((alert, index) => (
           <div className="job-dock-air-alert" key={`air-${alert.jobId}-${index}`} id={`job-air-off-alert-${index}`} role="alert">
@@ -505,6 +592,18 @@ export function JobProgressDock({ activeJobCount = null, onJobsChange = null, on
               </button>
             )
           ))}
+        </div>
+      ) : hasExternalLive ? (
+        <div className="job-dock-estop-bar" id="job-progress-estop-bar">
+          <button
+            type="button"
+            className="btn btn-danger"
+            onClick={() => void estopExternal()}
+            id="job-external-estop"
+          >
+            <OctagonX size={13} />
+            急停
+          </button>
         </div>
       ) : null}
     </div>

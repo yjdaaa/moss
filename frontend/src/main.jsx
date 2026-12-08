@@ -3,8 +3,14 @@ import { createRoot } from "react-dom/client";
 import { Navbar } from "./components/Navbar.jsx";
 import { SideNav } from "./components/SideNav.jsx";
 import { requestEmergencyStop } from "./estopBus.js";
-import { ESTOP_LOOKUP_TIMEOUT_MS, ESTOP_SEND_TIMEOUT_MS, triggerTopbarEmergencyStop } from "./globalEstop.js";
+import {
+  ESTOP_LOOKUP_TIMEOUT_MS,
+  ESTOP_SEND_TIMEOUT_MS,
+  resolveConnectedFallbackEstopTarget,
+  triggerTopbarEmergencyStop,
+} from "./globalEstop.js";
 import { createPollRunner } from "./pollGuard.js";
+import { normalizeLiveMachineStatus } from "./state/hardwareStatus.js";
 import { installCardSpotlight } from "./spotlight.js";
 import { AuthModal } from "./components/AuthModal.jsx";
 import { CloseConfirmModal } from "./components/CloseConfirmModal.jsx";
@@ -167,12 +173,14 @@ function App() {
       if (!sameTarget) return;
       setConnectionStatus(outcome.status);
       if (outcome.connected) {
-        const synced = syncHardwareWorkspaceLimits(outcome.machineLimits, saved, undefined, outcome.handshakeMeta);
-        if (synced?.identity_changed_notice) {
-          void clearTargetMachineProfile(saved);
+        if (!outcome.deferredHandshake) {
+          const synced = syncHardwareWorkspaceLimits(outcome.machineLimits, saved, undefined, outcome.handshakeMeta);
+          if (synced?.identity_changed_notice) {
+            void clearTargetMachineProfile(saved);
+          }
+          syncHardwareMachineFeatures(outcome.status?.features ?? null, saved);
+          writeMachineMotion(outcome.machineLimits, saved);
         }
-        syncHardwareMachineFeatures(outcome.status?.features ?? null, saved);
-        writeMachineMotion(outcome.machineLimits, saved);
         emitDeviceLog("DEVICE", outcome.text, outcome.logLevel || "ok");
       }
     }, 600);
@@ -358,9 +366,12 @@ function App() {
     };
   }, [triggerCloseHandling, voiceEnabled]);
 
-  // 定期同步小智 MCP 与语音遥测状态（活跃拾音/思考/播报时自适应加密至 240ms，跨页面实时驱动左上角 MOSS 机械眼）
+  // 定期同步小智 MCP、语音遥测与激光机多设备实时状态（活跃语音 240ms，激光机非空闲 600ms，已连接空闲 1500ms，未连接 3000ms）
   const activeVoicePhase = voiceStatus?.phase === "listening" || voiceStatus?.phase === "thinking" || voiceStatus?.phase === "speaking";
+  const activeLaserLive = Boolean(connectionStatus?.connected && connectionStatus?.liveStatus?.non_idle);
+  const connectedIdle = Boolean(connectionStatus?.connected);
   const autoUpdateCheckedRef = useRef(false);
+  const initialSystemSyncRef = useRef(false);
   const lastDisconnectAtRef = useRef(0);
   // 2026-11-05：上一次请求未返回时跳过本节拍（240ms 高频时不叠加请求），切换间隔或卸载后丢弃旧响应
   useEffect(() => {
@@ -423,6 +434,17 @@ function App() {
           const connectedTargetKey = typeof result.laser_connected_target_key === "string"
             ? result.laser_connected_target_key.trim()
             : "";
+          const nextLive = normalizeLiveMachineStatus(result.laser_live_status);
+          const sameLiveStatus = (a, b) => {
+            if (!a && !b) return true;
+            if (!a || !b) return false;
+            return (
+              a.raw === b.raw
+              && a.state === b.state
+              && a.local_active === b.local_active
+              && a.deferred_handshake === b.deferred_handshake
+            );
+          };
           if (
             !cur?.connected
             && newerThanLocalCheck
@@ -439,7 +461,26 @@ function App() {
               targetKey: connectedTargetKey,
               summary: "已连接",
               syncedOffline: false,
+              liveStatus: nextLive,
             }));
+          } else if (
+            cur?.connected
+            && (!connectedTargetKey
+              || backendTargetMatchesLocal(connectedTargetKey, cur.targetKey || globalTargetKeyRef.current, {
+                allowEmptyLocalTarget: true,
+              }))
+          ) {
+            setConnectionStatus((prev) => {
+              if (!prev?.connected) return prev;
+              if (sameLiveStatus(prev.liveStatus || null, nextLive)) return prev;
+              return {
+                ...prev,
+                liveStatus: nextLive,
+                ...(prev.deferredHandshake && nextLive && !nextLive.deferred_handshake
+                  ? { deferredHandshake: false }
+                  : {}),
+              };
+            });
           }
         }
         if (typeof result.can_edit_operator_settings === "boolean") {
@@ -489,8 +530,11 @@ function App() {
         }
       }
     });
-    void syncMcp();
-    const intervalMs = activeVoicePhase ? 240 : 3000;
+    if (!initialSystemSyncRef.current) {
+      initialSystemSyncRef.current = true;
+      void syncMcp();
+    }
+    const intervalMs = activeVoicePhase ? 240 : activeLaserLive ? 600 : connectedIdle ? 1500 : 3000;
     const timer = setInterval(() => {
       if (!document.hidden) void syncMcp();
     }, intervalMs);
@@ -517,7 +561,7 @@ function App() {
       window.removeEventListener("moss:dry-run-changed", handleDryRunChanged);
       window.removeEventListener(JOB_WAKEUP_EVENT, handleJobWakeup);
     };
-  }, [activeVoicePhase]);
+  }, [activeVoicePhase, activeLaserLive, connectedIdle]);
 
   useEffect(() => installCardSpotlight(), []);
 
@@ -582,13 +626,45 @@ function App() {
       await showAlert(`${outcome.message || "急停 0x18 已写出"}。停止尚未确认，请现场检查机床状态；必要时按实体急停。`, { title: "已发送急停", tone: "warning" });
     } else if (outcome.kind === "failed") {
       await showAlert(`${outcome.message || "急停发送失败"}。请立即使用实体急停，并检查设备连接。`, { title: "急停未确认", tone: "error" });
-    } else {
-      await showAlert(
-        outcome.kind === "lookup_failed"
-          ? "无法查询后端当前任务，不能确认软件急停能否发送。请立即使用实体急停。"
-          : "没有找到正在下发的任务。如设备仍在运动或出光，请立即使用实体急停。",
-        { title: "停止状态未知", tone: "warning" },
+    } else if (outcome.kind === "none") {
+      const connectedFallback = resolveConnectedFallbackEstopTarget(
+        connectionStatusRef.current,
+        readUnifiedConnection(),
       );
+      if (connectedFallback) {
+        estopBusy.current = true;
+        let fallbackRes;
+        try {
+          fallbackRes = await postJson(
+            "/api/safe-action",
+            { action: "emergency_stop", confirmed: true, ...connectedFallback },
+            { timeoutMs: ESTOP_SEND_TIMEOUT_MS },
+          );
+        } finally {
+          estopBusy.current = false;
+        }
+        if (fallbackRes?.ok && fallbackRes?.data?.success) {
+          const msg = typeof fallbackRes.data.result === "string" && fallbackRes.data.result
+            ? fallbackRes.data.result
+            : "急停 0x18 已写出";
+          await showAlert(`${msg}。停止尚未确认，请现场检查机床状态；必要时按实体急停。`, { title: "已发送急停", tone: "warning" });
+        } else {
+          const msg = typeof fallbackRes?.data?.result === "string" && fallbackRes.data.result
+            ? fallbackRes.data.result
+            : "急停发送失败";
+          await showAlert(`${msg}。请立即使用实体急停，并检查设备连接。`, { title: "急停未确认", tone: "error" });
+        }
+        return;
+      }
+      await showAlert("没有找到正在下发的任务。如设备仍在运动或出光，请立即使用实体急停。", {
+        title: "停止状态未知",
+        tone: "warning",
+      });
+    } else {
+      await showAlert("无法查询后端当前任务，不能确认软件急停能否发送。请立即使用实体急停。", {
+        title: "停止状态未知",
+        tone: "warning",
+      });
     }
   }, []);
 
@@ -892,6 +968,7 @@ function App() {
         reopenNonce={aiPreviewReopen}
         onOpenConnection={openConnectionModal}
         aiPreviewSig={uiPollHints.aiPreviewSig}
+        connectionStatus={connectionStatus}
       />
 
       <VoiceDeviceAllowModal
@@ -914,6 +991,14 @@ function App() {
         />
         <JobProgressDock
           activeJobCount={uiPollHints.activeJobCount}
+          liveMachineStatus={connectionStatus?.connected ? connectionStatus?.liveStatus || null : null}
+          connectionForm={{
+            connection_mode: globalConnMode,
+            port: globalSerialPort,
+            baudrate: globalBaudrate,
+            network_host: globalNetworkHost,
+            network_telnet_port: globalTelnetPort,
+          }}
           onJobsChange={setActiveJobs}
           onAirAlertsChange={setManualAirOffAlerts}
         />

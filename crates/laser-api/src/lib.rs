@@ -108,6 +108,9 @@ pub struct ApiService {
     draw_state_lock: std::sync::Mutex<()>,
     draw_state_memory: std::sync::Mutex<draw_state::DrawStateRecord>,
     transport_factory: TransportFactory,
+    has_custom_transport_factory: bool,
+    #[cfg(test)]
+    use_factory_in_probe: bool,
     /// `MOSS_ALLOWED_ORIGINS` 额外允许的浏览器来源（精确匹配，已拒绝 `*`）。
     extra_allowed_origins: Vec<String>,
     /// 系统串口枚举：默认查询本机真实串口；测试注入固定列表，避免结果随插拔的设备变化。
@@ -146,11 +149,16 @@ pub struct ApiService {
     /// LB2 真机空跑模式运行时状态（默认关闭，开启后 60 分钟自动到期，底盘传输出口强制不出光与限速）。
     dry_run: std::sync::Arc<laser_device::DryRunState>,
     /// 当前进程内工作台最近一次 `/api/connection/check` 是否握手连通（默认 false，重启清零；用于门禁开启真机空跑）。
-    laser_connected: std::sync::atomic::AtomicBool,
+    laser_connected: std::sync::Arc<std::sync::atomic::AtomicBool>,
     /// 与 `laser_connected` 对应的已连通目标快照（工作台切换目标、主动断开或检测到拔线/掉线时清掉旧连通态）。
-    laser_connected_target: std::sync::RwLock<Option<service::ConnectedTargetState>>,
+    laser_connected_target:
+        std::sync::Arc<std::sync::RwLock<Option<service::ConnectedTargetState>>>,
     /// 后台巡检检出物理拔线或网络掉线时记录的最近一次被动断连通知（重新连上、手动断开或切目标时清空）。
     last_laser_disconnect: std::sync::RwLock<Option<service::LaserDisconnectNotice>>,
+    /// 工作台点“连接设备”后保持不挂断的持久传输通道（多设备同连单台激光机时借出执行本地动作，空闲时由守护线程发单字节 `?` 同步状态）。
+    persistent_session: service::PersistentSessionSlot,
+    /// 最近一次从激光控制器读回的实时状态报告（供 `/api/system/info` 多端同步展示与防撞机门禁使用）。
+    live_machine_status: service::LiveMachineStatusSlot,
     /// 过程记录目录低磁盘空间缓存（由 `moss-bg-guardian` 低频刷新，避免高频 `/api/system/info` 每次查盘）。
     low_disk_cached: std::sync::atomic::AtomicBool,
     guardian_wake: std::sync::Arc<guardian::GuardianWake>,

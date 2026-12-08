@@ -287,6 +287,14 @@ pub struct StatusReport {
     pub mpos: Option<(f64, f64, f64)>,
     /// `WPos:x,y,z` 工件坐标（mm）
     pub wpos: Option<(f64, f64, f64)>,
+    /// `WCO:x,y,z` 工件坐标偏移（mm）
+    pub wco: Option<(f64, f64, f64)>,
+    /// `FS:feed,spindle` 或 `F:feed` 中的当前进给速度（mm/min）
+    pub feed_rate: Option<f64>,
+    /// `FS:feed,spindle` 中的当前激光功率 S 标尺值
+    pub spindle_speed: Option<f64>,
+    /// `Ov:feed,rapid,spindle` 当前倍率百分比（如 `(100, 100, 90)`）
+    pub overrides: Option<(u32, u32, u32)>,
     /// `Ln:N` 当前正在执行的行号（`use_line_numbers: true` 时报告）
     pub line_number: Option<usize>,
     pub raw: String,
@@ -313,6 +321,39 @@ impl StatusReport {
             self.sd,
             Some(SdProgress::Running { .. }) | Some(SdProgress::Unknown(_))
         )
+    }
+
+    /// 机器处于正在运动、暂停保持、安全门打开或 SD 脱机加工中（另一台设备接入时应跳过 `$$`/`$CD` 顺序握手以免打扰）。
+    pub fn is_busy_or_held(&self) -> bool {
+        matches!(
+            self.activity,
+            MachineActivity::Busy | MachineActivity::Held | MachineActivity::DoorOpen
+        ) || self.has_sd_job()
+    }
+
+    /// 机器非空闲（含 `Run`/`Jog`/`Home`/`Hold`/`Door`/`Alarm`/`Sleep`/`Check` 或正在跑 SD 脱机任务）。
+    pub fn is_non_idle_activity(&self) -> bool {
+        self.activity != MachineActivity::Idle || self.has_sd_job()
+    }
+
+    pub fn describe_activity_zh(&self) -> String {
+        if let Some(SdProgress::Running { percent, .. }) = &self.sd {
+            return format!("正在执行 SD 脱机加工 ({percent:.0}%)");
+        }
+        match self.state.as_str() {
+            "Run" => "正在加工".to_string(),
+            "Jog" => "正在点动移头".to_string(),
+            "Home" => "正在回零".to_string(),
+            "Starting" => "正在启动".to_string(),
+            s if s.starts_with("Hold") => "已暂停保持".to_string(),
+            s if s.starts_with("Door") => "安全门已打开".to_string(),
+            "Alarm" => "处于报警锁定".to_string(),
+            "Check" => "处于校验模式".to_string(),
+            "Sleep" => "处于休眠状态".to_string(),
+            "Idle" if self.has_sd_job() => "正在执行 SD 脱机加工".to_string(),
+            "Idle" => "空闲就绪".to_string(),
+            other => format!("状态 {other}"),
+        }
     }
 }
 
@@ -351,6 +392,10 @@ pub fn parse_status_report(line: &str) -> Option<StatusReport> {
         planner_free: None,
         mpos: None,
         wpos: None,
+        wco: None,
+        feed_rate: None,
+        spindle_speed: None,
+        overrides: None,
         line_number: None,
         raw: line.trim().to_string(),
     };
@@ -363,6 +408,33 @@ pub fn parse_status_report(line: &str) -> Option<StatusReport> {
             report.mpos = parse_xyz_triplet(mpos);
         } else if let Some(wpos) = field.strip_prefix("WPos:") {
             report.wpos = parse_xyz_triplet(wpos);
+        } else if let Some(wco) = field.strip_prefix("WCO:") {
+            report.wco = parse_xyz_triplet(wco);
+        } else if let Some(fs) = field.strip_prefix("FS:") {
+            let mut parts = fs.split(',');
+            report.feed_rate = parts
+                .next()
+                .and_then(|v| v.trim().parse::<f64>().ok())
+                .filter(|v| v.is_finite() && *v >= 0.0);
+            report.spindle_speed = parts
+                .next()
+                .and_then(|v| v.trim().parse::<f64>().ok())
+                .filter(|v| v.is_finite() && *v >= 0.0);
+        } else if let Some(f_only) = field.strip_prefix("F:") {
+            report.feed_rate = f_only
+                .trim()
+                .parse::<f64>()
+                .ok()
+                .filter(|v| v.is_finite() && *v >= 0.0);
+        } else if let Some(ov) = field.strip_prefix("Ov:") {
+            let mut parts = ov.split(',');
+            if let (Some(f), Some(r), Some(s)) = (
+                parts.next().and_then(|v| v.trim().parse::<u32>().ok()),
+                parts.next().and_then(|v| v.trim().parse::<u32>().ok()),
+                parts.next().and_then(|v| v.trim().parse::<u32>().ok()),
+            ) {
+                report.overrides = Some((f, r, s));
+            }
         } else if let Some(bf) = field.strip_prefix("Bf:") {
             let mut parts = bf.split(',');
             report.planner_free = parts.next().and_then(|v| v.trim().parse().ok());
@@ -1024,6 +1096,19 @@ axes:
         }
         assert!(parse_status_report("ok").is_none());
         assert!(parse_status_report("[MSG:INFO: x]").is_none());
+
+        let live = parse_status_report(
+            "<Run|MPos:42.500,18.250,0.000|WCO:10.000,5.000,0.000|FS:1200,850|Ov:100,100,90>",
+        )
+        .unwrap();
+        assert_eq!(live.mpos, Some((42.5, 18.25, 0.0)));
+        assert_eq!(live.wco, Some((10.0, 5.0, 0.0)));
+        assert_eq!(live.feed_rate, Some(1200.0));
+        assert_eq!(live.spindle_speed, Some(850.0));
+        assert_eq!(live.overrides, Some((100, 100, 90)));
+        assert!(live.is_busy_or_held());
+        assert!(live.is_non_idle_activity());
+        assert_eq!(live.describe_activity_zh(), "正在加工");
     }
 
     #[test]

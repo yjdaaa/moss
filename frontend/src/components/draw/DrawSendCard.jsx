@@ -3,6 +3,7 @@ import { Eye, Flame, Save, Send, Square, UploadCloud } from "lucide-react";
 import { drawTargetMissingText } from "../../drawConnection.js";
 import { canResumeJob, formatResumeActionLabel, sendProgressFromResult } from "../../estopResumeState.js";
 import { REGISTRATION_DRAW_SESSION_KEY, drawOriginNote, resolveLiveOverrideTarget } from "../../registrationState.js";
+import { externalMachineBusyReason, isExternalMachineBusy } from "../../state/hardwareStatus.js";
 import { FeedbackPanel } from "../FeedbackPanel.jsx";
 import { FoldHeader } from "../FoldHeader.jsx";
 import { OriginBadge } from "../OriginBadge.jsx";
@@ -51,7 +52,14 @@ export function isDrawJobActive({ result = null, workflowId = "", jobStatusUnkno
  * 当前最该看的一条提示（r49 布局）：旧预览 > 没设连接目标 > 不可发送；都没有时为 null。
  * 开刻前激光头放哪另起一行（`#draw-origin-note`），不和警告挤在一起。
  */
-export function drawSendNotice({ canActOnWorkflow, previewStale, hostReady, summaryAllowsSend, form }) {
+export function drawSendNotice({ canActOnWorkflow, previewStale, hostReady, summaryAllowsSend, form, externalReason = "" }) {
+  if (externalReason) {
+    return {
+      id: "draw-external-busy-notice",
+      tone: "warn",
+      text: externalReason,
+    };
+  }
   if (previewStale) {
     return {
       id: "draw-stale-notice",
@@ -133,10 +141,12 @@ export function DrawSendCard({
     && !jobUnknown
     && sendProgress?.mode !== "sd_offline"
     && Boolean(liveOverrideTarget);
+  const externalBusy = isExternalMachineBusy(connectionStatus, jobActive || framingBusy);
+  const externalReason = externalBusy ? externalMachineBusyReason(connectionStatus) : "";
   const canResume = Boolean(
-    canActOnWorkflow && !previewStale && hostReady && !jobActive && canResumeJob(sendProgress, status),
+    canActOnWorkflow && !previewStale && hostReady && !jobActive && !externalBusy && canResumeJob(sendProgress, status),
   );
-  const notice = drawSendNotice({ canActOnWorkflow, previewStale, hostReady, summaryAllowsSend, form });
+  const notice = drawSendNotice({ canActOnWorkflow, previewStale, hostReady, summaryAllowsSend, form, externalReason });
   const pathUrl = web.gcode_preview_url || web.image_preview_url;
   const showProgress = Boolean(
     jobActive || (sendProgress && sendProgress.total > 0 && status && status !== "pending"),
@@ -170,10 +180,11 @@ export function DrawSendCard({
           id="draw-confirm-send-btn"
           className="btn btn-hud-fire"
           onClick={openSendConfirmation}
-          disabled={busy || !canConfirmSend}
+          disabled={busy || externalBusy || !canConfirmSend}
+          title={externalBusy ? externalReason : undefined}
         >
           <Send size={18} />
-          {previewStale ? "参数已改 · 请先重算" : "确认发送"}
+          {externalBusy ? "激光机运行中" : previewStale ? "参数已改 · 请先重算" : "确认发送"}
         </button>
       </div>
 
@@ -249,8 +260,8 @@ export function DrawSendCard({
             id="draw-framing-btn"
             className="btn btn-ghost wb-sec-btn"
             onClick={runFraming}
-            disabled={busy || previewStale || !hostReady || !jobSummary?.actual_width_mm}
-            title="从激光头当前位置（左下角起点）沿作品外框绕一圈对位，不出光"
+            disabled={busy || externalBusy || previewStale || !hostReady || !jobSummary?.actual_width_mm}
+            title={externalBusy ? externalReason : "从激光头当前位置（左下角起点）沿作品外框绕一圈对位，不出光"}
           >
             <Eye size={14} aria-hidden="true" />
             <span>先走边框</span>
@@ -314,7 +325,7 @@ export function DrawSendCard({
           workflow={result?.result}
           connectionForm={form}
           machineMotion={motionPayload.machine_motion}
-          disabled={busy || previewStale || jobActive}
+          disabled={busy || previewStale || jobActive || externalBusy}
           onLog={(_tag, text) => setStatus(text)}
           onRegistered={adoptRegistered}
           idPrefix="draw-reg"

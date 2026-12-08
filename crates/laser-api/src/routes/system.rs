@@ -448,6 +448,7 @@ impl ApiService {
         } else {
             None
         };
+        let laser_live_status = self.current_laser_live_status_json(!include_mcp_details);
         let active_job_count = if include_mcp_details {
             let running_len = self.active_jobs.lock().map(|g| g.len()).unwrap_or(0);
             let uncertain_len = self.uncertain_jobs.lock().map(|g| g.len()).unwrap_or(0);
@@ -492,6 +493,7 @@ impl ApiService {
                 "verified_connection_target_key": verified_target_key,
                 "laser_connected": laser_connected,
                 "laser_connected_target_key": laser_connected_target_key,
+                "laser_live_status": laser_live_status,
                 "laser_disconnect_target_key": last_disconnect.as_ref().map(|d| d.target_key.as_str()),
                 "laser_disconnect_reason": last_disconnect.as_ref().map(|d| d.summary.as_str()),
                 "laser_disconnect_at_ms": last_disconnect.as_ref().map(|d| d.at_ms),

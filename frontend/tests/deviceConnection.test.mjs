@@ -715,4 +715,57 @@ test("双通道并列视图（串口优先 + 单活连接标记）、主动断�
   })();
   assert.equal(delayedProbe.connected, true);
   assert.equal(delayedProbe.status.ownedBySession, true);
+
+  // 多设备忙碌期柔和接入（deferred_handshake）与第 6 台连接上限（controller_connection_limit）透传
+  const deferredOut = await probeControllerConnection(
+    async () => ({
+      ok: true,
+      data: {
+        success: true,
+        result: {
+          network_connected: true,
+          connected: true,
+          deferred_handshake: true,
+          summary: "网络 已接入 (<device-ip>:23)，激光机正在加工，已开启实时状态同步",
+          live_status: {
+            state: "Run",
+            activity: "busy",
+            busy: true,
+            non_idle: true,
+            local_active: false,
+            label_zh: "正在加工",
+            mpos: [12, 8, 0],
+            feed_rate: 1200,
+            spindle_speed: 600,
+          },
+        },
+      },
+    }),
+    form,
+    1700000005000,
+  );
+  assert.equal(deferredOut.connected, true);
+  assert.equal(deferredOut.deferredHandshake, true);
+  assert.equal(deferredOut.status.liveStatus.state, "Run");
+  assert.equal(connectionSummaryView(form, deferredOut.status).statusText, "正在加工");
+
+  const limitOut = await probeControllerConnection(
+    async () => ({
+      ok: true,
+      data: {
+        success: true,
+        result: {
+          network_connected: false,
+          connected: false,
+          error_code: "controller_connection_limit",
+          summary: "控制器连接数已满（FluidNC Wi-Fi 最多同时连接 4 台设备，外加 1 台 USB 串口），请先断开其他闲置设备后再试",
+        },
+      },
+    }),
+    form,
+    1700000006000,
+  );
+  assert.equal(limitOut.connected, false);
+  assert.equal(limitOut.errorCode, "controller_connection_limit");
+  assert.match(limitOut.text, /控制器连接数已满/);
 });

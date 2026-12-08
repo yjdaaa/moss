@@ -120,6 +120,14 @@ impl<T: DeviceTransport> DeviceConnection<T> {
         self.state
     }
 
+    /// 当前会话顺序信道是否已完整收齐终止应答、未锁存急停且未断连/复位（`$RI` 已关闭），可安全归还到持久长连接槽位复用。
+    pub fn is_channel_clean_for_reuse(&self) -> bool {
+        !self.sequential_channel_dirty
+            && self.auto_report_ms == 0
+            && !self.transport.is_estop_latched()
+            && !matches!(self.state, DeviceState::Disconnected | DeviceState::Lost)
+    }
+
     pub fn set_progress_sink(&mut self, sink: Option<Arc<JobProgress>>) {
         self.progress_sink = sink;
     }
@@ -243,8 +251,10 @@ impl<T: DeviceTransport> DeviceConnection<T> {
         let mut saw_reset_banner = false;
         let mut retried_after_boot = false;
         let mut terminated = false;
+        let mut saw_eof = false;
         loop {
             if cancel.is_some_and(CancellationToken::is_cancelled) {
+                self.sequential_channel_dirty = true;
                 return Err("用户取消，停止握手".into());
             }
             if start.elapsed() > deadline {
@@ -294,11 +304,17 @@ impl<T: DeviceTransport> DeviceConnection<T> {
                         continue;
                     }
                     if line.starts_with("error:") || line.starts_with("ALARM:") {
+                        if got_settings {
+                            self.sequential_channel_dirty = true;
+                        }
                         self.state = DeviceState::Alarm;
                         return Err(self.explain(&line));
                     }
                 }
-                Ok(None) => break,
+                Ok(None) => {
+                    saw_eof = true;
+                    break;
+                }
                 Err(_) => {
                     if saw_reset_banner && !got_settings && !retried_after_boot {
                         retried_after_boot = true;
@@ -307,6 +323,9 @@ impl<T: DeviceTransport> DeviceConnection<T> {
                     continue;
                 }
             }
+        }
+        if saw_eof || !terminated {
+            self.sequential_channel_dirty = true;
         }
         if laser_mode != Some(true) {
             if got_settings {
@@ -322,6 +341,9 @@ impl<T: DeviceTransport> DeviceConnection<T> {
             ));
         }
         if !terminated {
+            if saw_eof {
+                self.state = DeviceState::Disconnected;
+            }
             return Err("固件设置响应不完整（缺少终止 ok），拒绝发送".into());
         }
         self.state = DeviceState::Ready;
@@ -330,15 +352,22 @@ impl<T: DeviceTransport> DeviceConnection<T> {
     }
 
     /// 握手探测阶段发送只读 `$I` 读取固件版本与 FluidNC `Machine:` 名称（r66，不移动轴、不出光）。
-    /// 仅用于短探测连接（返回后即关闭通道）；旧模拟固件未响应或返回 `error:3` 时静默返回 `None`。
+    /// 旧模拟固件未响应或返回 `error:3` 时静默返回 `None`；若未收齐终止应答则标记 `sequential_channel_dirty`
+    /// 或 `Disconnected`，避免未排空通道被复用到持久连接。
     pub fn query_identity(&mut self, timeout: Duration) -> Option<crate::DeviceIdentity> {
         if self.transport.write_line("$I").is_err() {
+            self.state = DeviceState::Disconnected;
             return None;
         }
         let deadline = Instant::now() + timeout.min(Duration::from_millis(800));
         let mut identity = crate::DeviceIdentity::default();
+        let mut terminated = false;
+        let mut saw_eof = false;
         while Instant::now() < deadline {
-            match self.transport.read_line() {
+            let rem = deadline
+                .saturating_duration_since(Instant::now())
+                .max(Duration::from_millis(20));
+            match self.transport.read_line_timeout(rem) {
                 Ok(Some(line)) => {
                     self.last_response_at = Instant::now();
                     let trimmed = line.trim();
@@ -350,11 +379,28 @@ impl<T: DeviceTransport> DeviceConnection<T> {
                         || trimmed.to_ascii_lowercase().starts_with("error:")
                         || trimmed.starts_with("ALARM:")
                     {
+                        terminated = true;
                         break;
                     }
                 }
-                Ok(None) => break,
+                Ok(None) => {
+                    saw_eof = true;
+                    break;
+                }
                 Err(_) => continue,
+            }
+        }
+        if saw_eof {
+            self.state = DeviceState::Disconnected;
+        } else if !terminated {
+            match self.drain_until_terminator(Duration::from_millis(120)) {
+                DrainResult::Terminated => {}
+                DrainResult::Disconnected => {
+                    self.state = DeviceState::Disconnected;
+                }
+                DrainResult::TimedOut => {
+                    self.sequential_channel_dirty = true;
+                }
             }
         }
         (!identity.is_empty()).then_some(identity)

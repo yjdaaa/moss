@@ -7,6 +7,7 @@ import { approvalPendingMessage, isApprovalRequiredResponse } from "../../approv
 import { canResumeJob, formatResumeActionLabel } from "../../estopResumeState.js";
 import { timeEstimateNote } from "../../fillOptions.js";
 import { LIVE_OVERRIDE_ACTIONS, liveOverrideRequest, resolveLiveOverrideTarget } from "../../registrationState.js";
+import { externalMachineBusyReason, isExternalMachineBusy } from "../../state/hardwareStatus.js";
 import {
   actualParamsText,
   formatControllerOverrideText,
@@ -199,6 +200,13 @@ export function WorkbenchMonitorCard({
     (sendProgress && sendProgress.total > 0)
     || ["running", "sending", "preparing", "awaiting_completion", "completed", "cancelled", "failed"].includes(overlayStatus),
   );
+  const isActiveSend =
+    overlayStatus === "running"
+    || overlayStatus === "sending"
+    || overlayStatus === "preparing"
+    || overlayStatus === "awaiting_completion";
+  const externalBusy = isExternalMachineBusy(connectionStatus, isActiveSend || framingBusy);
+  const externalReason = externalBusy ? externalMachineBusyReason(connectionStatus) : "";
   // N1（2026-11-27，技术书 r73）：实时调参必须走正在运行任务的原通道，与急停同口径，绝不随连接表单改动发到别的设备
   const liveOverrideTarget = resolveLiveOverrideTarget({ sendProgress, activeJobs, currentWorkflow });
   const canLiveOverride =
@@ -285,6 +293,7 @@ export function WorkbenchMonitorCard({
             disabled={
               busy
               || framingBusy
+              || externalBusy
               || previewStale
               || ["running", "sending", "preparing", "awaiting_completion"].includes(overlayStatus)
             }
@@ -361,21 +370,24 @@ export function WorkbenchMonitorCard({
               <span>{busy ? "正在解算..." : currentWorkflow ? "重新生成轨迹" : "计算加工轨迹"}</span>
             </button>
             {(() => {
-              const isActiveSend = overlayStatus === "running" || overlayStatus === "sending" || overlayStatus === "preparing";
-              const canResume = !previewStale && canResumeJob(sendProgress, overlayStatus);
-              const canFire = Boolean(currentWorkflow) && !previewStale && !isActiveSend;
+              const isSendBusy = overlayStatus === "running" || overlayStatus === "sending" || overlayStatus === "preparing";
+              const canResume = !previewStale && !externalBusy && canResumeJob(sendProgress, overlayStatus);
+              const canFire = Boolean(currentWorkflow) && !previewStale && !isSendBusy && !externalBusy;
               return (
                 <button
                   type="button"
                   id="wb-btn-send"
                   className={`btn ${canFire ? "btn-hud-fire" : "btn-ghost"}${canResume ? " btn-resume" : ""}`}
                   onClick={canResume ? handleResumeSend : handleConfirmSend}
-                  disabled={busy || framingBusy || !currentWorkflow || previewStale || isActiveSend}
+                  disabled={busy || framingBusy || externalBusy || !currentWorkflow || previewStale || isSendBusy}
+                  title={externalBusy ? externalReason : undefined}
                 >
                   <Flame size={16} aria-hidden="true" />
                   <span>
-                    {isActiveSend
+                    {isSendBusy
                       ? "正在雕刻…"
+                      : externalBusy
+                      ? "激光机运行中"
                       : canResume
                       ? formatResumeActionLabel(sendProgress)
                       : previewStale
@@ -412,11 +424,12 @@ export function WorkbenchMonitorCard({
                     disabled={
                       busy
                       || framingBusy
+                      || externalBusy
                       || previewStale
                       || overlayStatus === "running"
                       || overlayStatus === "sending"
                     }
-                    title="激光头沿刀路外框绕一圈（默认不出光），核对木牌摆放位置"
+                    title={externalBusy ? externalReason : "激光头沿刀路外框绕一圈（默认不出光），核对木牌摆放位置"}
                   >
                     <Square size={13} aria-hidden="true" />
                     <span>{framingBusy ? "走边框中…" : "先走边框"}</span>

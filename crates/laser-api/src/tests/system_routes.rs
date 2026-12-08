@@ -241,7 +241,7 @@ fn fake_grbl_handshake(laser_mode: u8) -> u16 {
             let mut reader = BufReader::new(stream.try_clone().unwrap());
             let mut writer = stream;
             let mut line = String::new();
-            if reader.read_line(&mut line).is_ok() && line.trim() == "$$" {
+            if reader.read_line(&mut line).is_ok() && line.trim().trim_start_matches('?') == "$$" {
                 let _ = write!(writer, "$0=10\r\n$32={laser_mode}\r\nok\r\n");
                 line.clear();
                 if reader.read_line(&mut line).is_ok() && line.trim() == "$CD" {
@@ -352,7 +352,9 @@ fn connection_check_exposes_fluidnc_has_estop_or_fault_pin_and_null_features_for
                 let mut reader = BufReader::new(stream.try_clone().unwrap());
                 let mut writer = stream;
                 let mut line = String::new();
-                if reader.read_line(&mut line).is_ok() && line.trim() == "$$" {
+                if reader.read_line(&mut line).is_ok()
+                    && line.trim().trim_start_matches('?') == "$$"
+                {
                     let _ = write!(writer, "$0=10\r\n$32=1\r\nok\r\n");
                     line.clear();
                     if reader.read_line(&mut line).is_ok() && line.trim() == "$CD" {
@@ -1863,7 +1865,7 @@ fn connection_check_reports_soft_limits_homing_identity_and_remembers_firmware_w
             let mut writer = stream;
             let mut line = String::new();
             while reader.read_line(&mut line).is_ok() && !line.is_empty() {
-                match line.trim() {
+                match line.trim().trim_start_matches('?') {
                     "$$" => {
                         let _ = write!(
                             writer,
@@ -2838,7 +2840,7 @@ fn connection_check_reports_structured_capabilities_and_unknown_for_missing_fiel
                     let mut writer = stream;
                     let mut line = String::new();
                     while reader.read_line(&mut line).is_ok() && !line.is_empty() {
-                        match line.trim() {
+                        match line.trim().trim_start_matches('?') {
                             "$$" => {
                                 let _ = write!(writer, "{dollar_dollar}");
                             }
@@ -3379,7 +3381,7 @@ fn r78_backend_profile_priority_voice_mcp_framing_and_firmware_send_gate() {
             let mut writer = stream;
             let mut line = String::new();
             while reader.read_line(&mut line).is_ok() && !line.is_empty() {
-                match line.trim() {
+                match line.trim().trim_start_matches('?') {
                     "$$" => {
                         let _ = write!(
                             writer,
@@ -3870,7 +3872,7 @@ fn r81_connection_check_preserves_connected_on_active_busy_uncertain_and_clears_
             let mut writer = stream;
             let mut line = String::new();
             while reader.read_line(&mut line).is_ok() && !line.is_empty() {
-                match line.trim() {
+                match line.trim().trim_start_matches('?') {
                     "$$" => {
                         let _ = write!(writer, "$30=1000\r\n$32=1\r\nok\r\n");
                         let _ = writer.flush();
@@ -5706,5 +5708,529 @@ fn presence_retry_unknown_busy_lost_and_unbound_launch_busy_semantics() {
     service.launching_workflows.lock().unwrap().active.clear();
 
     alive.store(false, std::sync::atomic::Ordering::Release);
+    let _ = srv_handle.join();
+}
+
+#[test]
+fn multi_device_persistent_sessions_sync_live_status_handle_busy_join_and_connection_limit() {
+    use std::io::{Read, Write};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex};
+
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let alive = Arc::new(AtomicBool::new(true));
+    let active_clients = Arc::new(AtomicUsize::new(0));
+    let total_accepts = Arc::new(AtomicUsize::new(0));
+    let status_line = Arc::new(Mutex::new(
+        "<Idle|MPos:0.000,0.000,0.000|FS:0,0>".to_owned(),
+    ));
+    let sequential_cmds = Arc::new(Mutex::new(Vec::<String>::new()));
+
+    let alive_srv = alive.clone();
+    let active_srv = active_clients.clone();
+    let accepts_srv = total_accepts.clone();
+    let status_srv = status_line.clone();
+    let cmds_srv = sequential_cmds.clone();
+    let srv_handle = std::thread::spawn(move || {
+        let mut workers = Vec::new();
+        while alive_srv.load(Ordering::Acquire) {
+            match listener.accept() {
+                Ok((mut stream, _)) => {
+                    accepts_srv.fetch_add(1, Ordering::AcqRel);
+                    let prev = active_srv.fetch_add(1, Ordering::AcqRel);
+                    if prev >= 4 {
+                        // FluidNC Wi-Fi Telnet 最多 4 路并发连接：第 5 路立即关闭
+                        active_srv.fetch_sub(1, Ordering::AcqRel);
+                        drop(stream);
+                        continue;
+                    }
+                    let alive_conn = alive_srv.clone();
+                    let active_conn = active_srv.clone();
+                    let status_conn = status_srv.clone();
+                    let cmds_conn = cmds_srv.clone();
+                    workers.push(std::thread::spawn(move || {
+                        let _ = stream.set_nonblocking(false);
+                        let _ =
+                            stream.set_read_timeout(Some(std::time::Duration::from_millis(100)));
+                        let mut buf = [0u8; 256];
+                        let mut line_buf = String::new();
+                        while alive_conn.load(Ordering::Acquire) {
+                            match stream.read(&mut buf) {
+                                Ok(0) => break,
+                                Ok(n) => {
+                                    for &b in &buf[..n] {
+                                        if b == b'?' {
+                                            let cur = status_conn.lock().unwrap().clone();
+                                            let _ = write!(stream, "{cur}\r\n");
+                                            let _ = stream.flush();
+                                            continue;
+                                        }
+                                        if b == 0x18 {
+                                            let _ = write!(
+                                                stream,
+                                                "\r\nGrbl 3.7 [FluidNC v3.7.8 '$' for help]\r\n"
+                                            );
+                                            let _ = stream.flush();
+                                            continue;
+                                        }
+                                        line_buf.push(b as char);
+                                    }
+                                    while let Some(pos) = line_buf.find('\n') {
+                                        let line = line_buf[..pos]
+                                            .trim_end_matches('\r')
+                                            .trim()
+                                            .to_owned();
+                                        line_buf.drain(..=pos);
+                                        if line.is_empty() {
+                                            continue;
+                                        }
+                                        cmds_conn.lock().unwrap().push(line.clone());
+                                        match line.as_str() {
+                                            "$$" => {
+                                                let _ = write!(
+                                                    stream,
+                                                    "$10=3\r\n$30=1000\r\n$32=1\r\n$130=300.0\r\n$131=200.0\r\nok\r\n"
+                                                );
+                                            }
+                                            "$CD" => {
+                                                let _ = write!(
+                                                    stream,
+                                                    "axes:\r\n  x:\r\n    max_travel_mm: 300\r\n  y:\r\n    max_travel_mm: 200\r\nok\r\n"
+                                                );
+                                            }
+                                            "$I" => {
+                                                let _ = write!(
+                                                    stream,
+                                                    "[VER:3.7 FluidNC v3.7.8:]\r\n[MSG:Machine: Yisu-Multi]\r\nok\r\n"
+                                                );
+                                            }
+                                            _ => {
+                                                let _ = write!(stream, "ok\r\n");
+                                            }
+                                        }
+                                        let _ = stream.flush();
+                                    }
+                                }
+                                Err(ref e)
+                                    if matches!(
+                                        e.kind(),
+                                        std::io::ErrorKind::WouldBlock
+                                            | std::io::ErrorKind::TimedOut
+                                    ) => {}
+                                Err(_) => break,
+                            }
+                        }
+                        active_conn.fetch_sub(1, Ordering::AcqRel);
+                    }));
+                }
+                Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+                Err(_) => break,
+            }
+        }
+        for w in workers {
+            let _ = w.join();
+        }
+    });
+
+    let make_client = || {
+        let svc = Arc::new(
+            ApiService::new(
+                test_loopback_settings(),
+                laser_contracts::builtin_material_library(),
+            )
+            .with_guardian_config(crate::guardian::GuardianConfig {
+                presence_interval: std::time::Duration::from_millis(60),
+                tcp_retry_delay: std::time::Duration::from_millis(40),
+                disk_check_interval: std::time::Duration::from_secs(3600),
+                maintenance_interval: std::time::Duration::from_secs(3600),
+            }),
+        );
+        ApiService::spawn_background_guardian(&svc);
+        svc
+    };
+
+    let check_payload = serde_json::json!({
+        "connection_mode": "network",
+        "network_host": "127.0.0.1",
+        "network_telnet_port": port,
+        "network_timeout": 1.5,
+    });
+
+    // 1. 3 台设备在空闲时同时连上同一台激光机并保持长连接
+    let client_a = make_client();
+    let client_b = make_client();
+    let client_c = make_client();
+    for c in [&client_a, &client_b, &client_c] {
+        let (_, resp) = c.dispatch_json(
+            "POST",
+            "/api/connection/check",
+            &check_payload,
+            laser_contracts::CallerContext::Desktop,
+        );
+        assert_eq!(resp["result"]["connected"], true, "{resp}");
+        assert!(resp["result"]["deferred_handshake"].is_null());
+    }
+    assert_eq!(active_clients.load(Ordering::Acquire), 3);
+    let accepts_after_3 = total_accepts.load(Ordering::Acquire);
+    assert_eq!(accepts_after_3, 3, "3 台设备各持 1 条持久长连接");
+
+    // 2. 激光机进入加工状态：3 台设备全部通过单字节 `?` 自动同步实时状态、坐标与功率，且零重连、零顺序指令
+    sequential_cmds.lock().unwrap().clear();
+    *status_line.lock().unwrap() =
+        "<Run|MPos:35.200,18.400,0.000|FS:1600,900|Ov:100,100,90>".to_owned();
+
+    let sync_deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    for c in [&client_a, &client_b, &client_c] {
+        loop {
+            let (_, info) = c.dispatch_json(
+                "GET",
+                "/api/system/info",
+                &serde_json::json!({}),
+                laser_contracts::CallerContext::Desktop,
+            );
+            if info["result"]["laser_live_status"]["state"] == "Run" {
+                assert_eq!(info["result"]["laser_live_status"]["busy"], true);
+                assert_eq!(info["result"]["laser_live_status"]["non_idle"], true);
+                assert_eq!(info["result"]["laser_live_status"]["local_active"], false);
+                assert_eq!(info["result"]["laser_live_status"]["feed_rate"], 1600.0);
+                assert_eq!(info["result"]["laser_live_status"]["spindle_speed"], 900.0);
+                assert_eq!(
+                    info["result"]["laser_live_status"]["mpos"],
+                    serde_json::json!([35.2, 18.4, 0.0])
+                );
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < sync_deadline,
+                "旁观设备未在时限内同步到激光机实时加工状态"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    }
+    assert_eq!(
+        total_accepts.load(Ordering::Acquire),
+        accepts_after_3,
+        "持久长连接巡检期间不得反复断开重连"
+    );
+    assert!(
+        sequential_cmds.lock().unwrap().is_empty(),
+        "加工期间后台巡检只能发单字节 `?`，禁止发送任何顺序指令"
+    );
+
+    // 未鉴权局域网访问必须脱敏 laser_live_status
+    let (_, unauth_info) = client_a.dispatch_json(
+        "GET",
+        "/api/system/info",
+        &serde_json::json!({}),
+        laser_contracts::CallerContext::Lan {
+            pairing_id: String::new(),
+        },
+    );
+    assert!(unauth_info["result"]["laser_live_status"].is_null());
+
+    // 3. 雕刻中途第 4 台设备新连上来：柔和接入（零顺序指令打扰，deferred_handshake=true，立刻显示实时状态）
+    let client_d = make_client();
+    // 预置一台旧机器 verified_connection，验证忙碌柔和接入新机器期间语音/MCP 默认连接目标立即指向当前新机器而非旧机器
+    client_d.remember_verified_connection(&laser_device::ConnectionSpec::Tcp {
+        host: "198.51.100.99".to_owned(),
+        port: 23,
+    });
+    let (_, join_busy) = client_d.dispatch_json(
+        "POST",
+        "/api/connection/check",
+        &check_payload,
+        laser_contracts::CallerContext::Desktop,
+    );
+    assert_eq!(join_busy["result"]["connected"], true, "{join_busy}");
+    assert_eq!(join_busy["result"]["deferred_handshake"], true);
+    assert_eq!(join_busy["result"]["live_status"]["state"], "Run");
+    assert_eq!(
+        client_d.verified_connection().unwrap()["fields"]["network_host"],
+        "198.51.100.99",
+        "尚未校验 $32=1 前不提前覆盖旧 verified_connection 磁盘缓存"
+    );
+    let active_fields = client_d
+        .active_default_connection_fields()
+        .expect("柔和接入期间 active_default_connection_fields 必须返回当前已连接机器");
+    assert_eq!(active_fields["network_host"], "127.0.0.1");
+    assert_eq!(active_fields["network_telnet_port"], port);
+    // 借出并归还持久句柄（safe-action status）不得弄丢 deferred_handshake 权威状态
+    let (d_st_code, d_st_resp) = client_d.dispatch_json(
+        "POST",
+        "/api/safe-action",
+        &serde_json::json!({
+            "action": "status",
+            "connection_mode": "network",
+            "host": "127.0.0.1",
+            "telnet_port": port,
+        }),
+        laser_contracts::CallerContext::Desktop,
+    );
+    assert_eq!(d_st_code, 200, "{d_st_resp}");
+    let (_, d_info_mid) = client_d.dispatch_json(
+        "GET",
+        "/api/system/info",
+        &serde_json::json!({}),
+        laser_contracts::CallerContext::Desktop,
+    );
+    assert_eq!(
+        d_info_mid["result"]["laser_live_status"]["deferred_handshake"], true,
+        "借出归还连接后 deferred_handshake 必须保持为 true: {d_info_mid}"
+    );
+    assert!(
+        sequential_cmds.lock().unwrap().is_empty(),
+        "第 4 台设备在雕刻中途接入及 status 查询时不得发送 $$ / $CD / $I"
+    );
+    assert_eq!(active_clients.load(Ordering::Acquire), 4);
+
+    // 4. 第 5 台 Wi-Fi 设备尝试连接（超出 FluidNC 4 路 Telnet 上限）：明确提示控制器连接数已满
+    let client_limit = make_client();
+    let (_, limit_resp) = client_limit.dispatch_json(
+        "POST",
+        "/api/connection/check",
+        &check_payload,
+        laser_contracts::CallerContext::Desktop,
+    );
+    assert_eq!(limit_resp["result"]["connected"], false, "{limit_resp}");
+    assert_eq!(
+        limit_resp["result"]["error_code"],
+        laser_device::CONTROLLER_CONNECTION_LIMIT_CODE
+    );
+    assert!(
+        limit_resp["result"]["summary"]
+            .as_str()
+            .unwrap_or("")
+            .contains("控制器连接数已满"),
+        "{limit_resp}"
+    );
+
+    // 5. 激光机雕刻结束回到 Idle：第 4 台设备自动在原长连接上补齐 $$ / $CD / $I 握手并记下固件行程
+    *status_line.lock().unwrap() = "<Idle|MPos:0.000,0.000,0.000|FS:0,0>".to_owned();
+    let defer_done_deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    loop {
+        if let Some(verified) = client_d.verified_connection()
+            && verified["fields"]["network_host"] == "127.0.0.1"
+        {
+            assert_eq!(verified["machine_limits"]["x_travel_mm"], 300.0);
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < defer_done_deadline,
+            "机器回到 Idle 后柔和接入设备未自动补齐完整握手"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+
+    // 6. 主动断开第 4 台设备后释放槽位，刚才被拒的设备即可正常连入
+    let (disc_code, _) = client_d.dispatch_json(
+        "POST",
+        "/api/connection/disconnect",
+        &serde_json::json!({}),
+        laser_contracts::CallerContext::Desktop,
+    );
+    assert_eq!(disc_code, 200);
+    let slot_free_deadline = std::time::Instant::now() + std::time::Duration::from_secs(1);
+    while active_clients.load(Ordering::Acquire) >= 4 {
+        assert!(std::time::Instant::now() < slot_free_deadline);
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    let (_, retry_ok) = client_limit.dispatch_json(
+        "POST",
+        "/api/connection/check",
+        &check_payload,
+        laser_contracts::CallerContext::Desktop,
+    );
+    assert_eq!(retry_ok["result"]["connected"], true, "{retry_ok}");
+
+    // 7. 串口持久连接复用验证：首次连接只打开 1 次端口，后续后台 `?` 巡检、安全动作与急停全部复用同一句柄（零重复开串口防 CH340 DTR 复位）
+    struct MockLiveSerialTransport {
+        status: Arc<Mutex<String>>,
+        inbox: Mutex<std::collections::VecDeque<String>>,
+        realtime_log: Arc<Mutex<Vec<u8>>>,
+    }
+    impl laser_device::DeviceTransport for MockLiveSerialTransport {
+        fn write_line(&self, line: &str) -> Result<(), String> {
+            let mut q = self.inbox.lock().unwrap();
+            match line.trim() {
+                "$$" => {
+                    q.push_back("$30=1000".to_owned());
+                    q.push_back("$32=1".to_owned());
+                    q.push_back("ok".to_owned());
+                }
+                "$CD" => q.push_back("error:3".to_owned()),
+                "$I" => {
+                    q.push_back("[VER:3.7 FluidNC v3.7.8:]".to_owned());
+                    q.push_back("ok".to_owned());
+                }
+                "$X" => {
+                    *self.status.lock().unwrap() =
+                        "<Idle|MPos:14.000,7.500,0.000|FS:0,0>".to_owned();
+                    q.push_back("ok".to_owned());
+                }
+                _ => q.push_back("ok".to_owned()),
+            }
+            Ok(())
+        }
+        fn write_realtime(&self, command: laser_device::RealtimeCommand) -> Result<(), String> {
+            self.realtime_log.lock().unwrap().push(command.byte());
+            let mut q = self.inbox.lock().unwrap();
+            match command {
+                laser_device::RealtimeCommand::StatusQuery => {
+                    q.push_back(self.status.lock().unwrap().clone());
+                }
+                laser_device::RealtimeCommand::EmergencyStop => {
+                    *self.status.lock().unwrap() =
+                        "<Alarm|MPos:14.000,7.500,0.000|FS:0,0>".to_owned();
+                    q.push_back("Grbl 3.7 [FluidNC '$' for help]".to_owned());
+                }
+                _ => {}
+            }
+            Ok(())
+        }
+        fn read_line(&self) -> Result<Option<String>, String> {
+            self.read_line_timeout(std::time::Duration::from_millis(20))
+        }
+        fn read_line_timeout(
+            &self,
+            timeout: std::time::Duration,
+        ) -> Result<Option<String>, String> {
+            if let Some(line) = self.inbox.lock().unwrap().pop_front() {
+                return Ok(Some(line));
+            }
+            std::thread::sleep(timeout.min(std::time::Duration::from_millis(10)));
+            Err("read timeout".to_owned())
+        }
+    }
+
+    let serial_open_count = Arc::new(AtomicUsize::new(0));
+    let serial_status = Arc::new(Mutex::new(
+        "<Idle|MPos:0.000,0.000,0.000|FS:0,0>".to_owned(),
+    ));
+    let serial_realtime_log = Arc::new(Mutex::new(Vec::<u8>::new()));
+    let open_counter = serial_open_count.clone();
+    let serial_status_for_factory = serial_status.clone();
+    let serial_rt_for_factory = serial_realtime_log.clone();
+    let serial_ports = Arc::new(Mutex::new(vec!["COM3".to_owned()]));
+    let serial_ports_lister = serial_ports.clone();
+    let serial_client = ApiService::new(
+        test_loopback_settings(),
+        laser_contracts::builtin_material_library(),
+    )
+    .with_serial_port_lister(Arc::new(move || {
+        serial_ports_lister.lock().unwrap().clone()
+    }))
+    .with_persistent_transport_factory(Arc::new(move |_spec| {
+        open_counter.fetch_add(1, Ordering::AcqRel);
+        Ok(Box::new(MockLiveSerialTransport {
+            status: serial_status_for_factory.clone(),
+            inbox: Mutex::new(std::collections::VecDeque::new()),
+            realtime_log: serial_rt_for_factory.clone(),
+        }))
+    }));
+    let (_, serial_check) = serial_client.dispatch_json(
+        "POST",
+        "/api/connection/check",
+        &serde_json::json!({
+            "connection_mode": "serial",
+            "port": "COM3",
+            "baudrate": 115200,
+        }),
+        laser_contracts::CallerContext::Desktop,
+    );
+    assert_eq!(serial_check["result"]["connected"], true, "{serial_check}");
+    assert_eq!(serial_open_count.load(Ordering::Acquire), 1);
+
+    *serial_status.lock().unwrap() = "<Run|MPos:12.000,6.500,0.000|FS:1200,750>".to_owned();
+    let pres_serial =
+        serial_client.check_connected_target_presence_with_retry(std::time::Duration::ZERO);
+    assert_eq!(pres_serial["connected"], true);
+    assert_eq!(pres_serial["live_status"]["state"], "Run");
+    assert_eq!(pres_serial["live_status"]["spindle_speed"], 750.0);
+    assert_eq!(
+        serial_open_count.load(Ordering::Acquire),
+        1,
+        "串口后台状态同步必须复用已打开句柄，绝不重复打开串口"
+    );
+
+    let (st_code, st_resp) = serial_client.dispatch_json(
+        "POST",
+        "/api/safe-action",
+        &serde_json::json!({
+            "action": "status",
+            "connection_mode": "serial",
+            "port": "COM3",
+            "baudrate": 115200,
+        }),
+        laser_contracts::CallerContext::Desktop,
+    );
+    assert_eq!(st_code, 200, "{st_resp}");
+    assert_eq!(
+        serial_open_count.load(Ordering::Acquire),
+        1,
+        "安全动作 status 应借用并归还持久串口句柄"
+    );
+
+    let (es_code, es_resp) = serial_client.dispatch_json(
+        "POST",
+        "/api/safe-action",
+        &serde_json::json!({
+            "action": "emergency_stop",
+            "confirmed": true,
+            "connection_mode": "serial",
+            "port": "COM3",
+            "baudrate": 115200,
+        }),
+        laser_contracts::CallerContext::Desktop,
+    );
+    assert_eq!(es_code, 200, "{es_resp}");
+    assert_eq!(
+        serial_open_count.load(Ordering::Acquire),
+        1,
+        "旁观串口按急停应直接借用已打开持久句柄写出 0x18，避免 Windows 串口独占冲突"
+    );
+    assert!(serial_realtime_log.lock().unwrap().contains(&0x18));
+    assert!(
+        serial_client.has_persistent_session(),
+        "旁观串口独占急停后应保持未锁存的干净持久句柄，无需重开串口"
+    );
+    let (_, serial_info_after_estop) = serial_client.dispatch_json(
+        "GET",
+        "/api/system/info",
+        &serde_json::json!({}),
+        laser_contracts::CallerContext::Desktop,
+    );
+    assert_eq!(
+        serial_info_after_estop["result"]["laser_live_status"]["state"], "Alarm",
+        "旁观串口急停后实时状态必须立刻从 Run 刷新为 Alarm，不得卡在 Run 锁死界面: {serial_info_after_estop}"
+    );
+    let (unlock_code, unlock_resp) = serial_client.dispatch_json(
+        "POST",
+        "/api/safe-action",
+        &serde_json::json!({
+            "action": "unlock",
+            "confirmed": true,
+            "connection_mode": "serial",
+            "port": "COM3",
+            "baudrate": 115200,
+        }),
+        laser_contracts::CallerContext::Desktop,
+    );
+    assert_eq!(unlock_code, 200, "{unlock_resp}");
+    assert_eq!(
+        serial_open_count.load(Ordering::Acquire),
+        1,
+        "旁观串口急停后紧跟 $X 解锁应继续复用同一句柄，全程只开过 1 次串口"
+    );
+
+    drop(client_a);
+    drop(client_b);
+    drop(client_c);
+    drop(client_d);
+    drop(client_limit);
+    alive.store(false, Ordering::Release);
     let _ = srv_handle.join();
 }

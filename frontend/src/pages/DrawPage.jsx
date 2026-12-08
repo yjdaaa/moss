@@ -31,6 +31,7 @@ import {
   writeStored,
 } from "../drawScenePersist.js";
 import { extractUploadedAirAssistNotice, summaryAllowsConfirmSend } from "../jobSummaryView.js";
+import { externalMachineBusyReason, isExternalMachineBusy } from "../state/hardwareStatus.js";
 import {
   LAST_ACCEPTED_FINGERPRINT_KEY,
   applyConfirmSendResponse,
@@ -79,7 +80,7 @@ import {
 import { isDrawReferenceElement } from "../drawReference.js";
 import { WbCard, WorkbenchCanvas } from "../components/WorkbenchCanvas.jsx";
 import { DrawMaterialCard } from "../components/draw/DrawMaterialCard.jsx";
-import { DrawSendCard } from "../components/draw/DrawSendCard.jsx";
+import { DrawSendCard, isDrawJobActive } from "../components/draw/DrawSendCard.jsx";
 import { SendConfirmDialog } from "../components/draw/SendConfirmDialog.jsx";
 import { blobToDataUrl, useDrawBoardIO } from "../components/draw/useDrawBoardIO.js";
 import { useDrawMaterials } from "../components/draw/useDrawMaterials.js";
@@ -799,7 +800,10 @@ export function DrawPage({
   const hostReady = drawTargetReady(form);
   const nextActions = Array.isArray(result?.result?.next_actions) ? result.result.next_actions : [];
   const summaryAllowsSend = summaryAllowsConfirmSend(jobSummary, nextActions);
-  const canConfirmSend = canActOnWorkflow && !previewStale && hostReady && summaryAllowsSend;
+  const localDrawJobActive = isDrawJobActive({ result, workflowId, jobStatusUnknown, activeJobs });
+  const externalBusy = isExternalMachineBusy(connectionStatus, localDrawJobActive || framingBusy);
+  const externalReason = externalBusy ? externalMachineBusyReason(connectionStatus) : "";
+  const canConfirmSend = canActOnWorkflow && !previewStale && hostReady && summaryAllowsSend && !externalBusy;
 
   function updateForm(key, value) {
     if (key === "connection_mode") {
@@ -1789,8 +1793,14 @@ export function DrawPage({
                     void runFraming();
                   }
                 }}
-                disabled={busy || (!hostReady && !onOpenConnection)}
-                title={hostReady ? "激光头沿作品外框绕一圈核对位置（不出光）" : `${drawTargetMissingText(form)}（点击配置连接）`}
+                disabled={busy || externalBusy || (!hostReady && !onOpenConnection)}
+                title={
+                  externalBusy
+                    ? externalReason
+                    : hostReady
+                      ? "激光头沿作品外框绕一圈核对位置（不出光）"
+                      : `${drawTargetMissingText(form)}（点击配置连接）`
+                }
               >
                 <Eye size={15} aria-hidden="true" />
                 <span>先走边框</span>
@@ -1808,26 +1818,30 @@ export function DrawPage({
                   openSendConfirmation();
                 }
               }}
-              disabled={busy || (!canConfirmSend && !dockNeedsConn)}
+              disabled={busy || externalBusy || (!canConfirmSend && !dockNeedsConn)}
               title={
-                !canActOnWorkflow
-                  ? "请先点击「生成预览」"
-                  : previewStale
-                    ? "画布或参数已修改，请先重新生成预览"
-                    : dockNeedsConn
-                      ? `${drawTargetMissingText(form)}（点击打开设备连接面板）`
-                      : !summaryAllowsSend
-                        ? "当前不可发送：请检查材料厚度参数与确认权限"
-                        : undefined
+                externalBusy
+                  ? externalReason
+                  : !canActOnWorkflow
+                    ? "请先点击「生成预览」"
+                    : previewStale
+                      ? "画布或参数已修改，请先重新生成预览"
+                      : dockNeedsConn
+                        ? `${drawTargetMissingText(form)}（点击打开设备连接面板）`
+                        : !summaryAllowsSend
+                          ? "当前不可发送：请检查材料厚度参数与确认权限"
+                          : undefined
               }
             >
               <Send size={16} aria-hidden="true" />
               <span>
-                {previewStale
-                  ? "参数已改 · 请先重算"
-                  : dockNeedsConn
-                    ? "请先配置连接"
-                    : "确认发送"}
+                {externalBusy
+                  ? "激光机运行中"
+                  : previewStale
+                    ? "参数已改 · 请先重算"
+                    : dockNeedsConn
+                      ? "请先配置连接"
+                      : "确认发送"}
               </span>
             </button>
           </div>

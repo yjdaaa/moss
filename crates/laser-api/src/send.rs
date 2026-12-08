@@ -165,6 +165,14 @@ struct SendWorkerParams {
     estop_epoch: u64,
     shutdown_requested: std::sync::Arc<std::sync::atomic::AtomicBool>,
     event_sink: SharedLaserEventSink,
+    recyclable_raw_transport: Option<std::sync::Arc<dyn laser_device::DeviceTransport>>,
+    persistent_session: crate::service::PersistentSessionSlot,
+    laser_connected: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    laser_connected_target:
+        std::sync::Arc<std::sync::RwLock<Option<crate::service::ConnectedTargetState>>>,
+    short_io_targets: ShortIoTargets,
+    target_open_locks: TargetOpenLocks,
+    guardian_wake: std::sync::Arc<crate::guardian::GuardianWake>,
 }
 
 fn read_and_verify_gcode(
@@ -571,14 +579,14 @@ fn execute_streaming_job(
     device: SharedDeviceConnection,
     params: &SendWorkerParams,
     lines: Vec<String>,
-) -> Result<usize, String> {
+) -> (Result<usize, String>, bool) {
     if params.cancel.is_cancelled()
         || crate::jobs::current_target_estop_epoch(&params.target_estop_epochs, &params.target)
             != params.estop_epoch
     {
         params.cancel.cancel();
         let _ = crate::jobs::send_emergency_stop_and_await_reset(params.job.transport.as_ref());
-        return Ok(0);
+        return (Ok(0), false);
     }
     let mut worker = laser_device::JobWorker::with_progress(
         device,
@@ -598,10 +606,12 @@ fn execute_streaming_job(
             if !params.cancel.is_cancelled() && matches!(cmd.as_str(), "M7" | "M8") {
                 params.progress.note_first_job_line_written();
             }
-            let acked = worker
+            let acked = match worker
                 .device
                 .send_line_wait_ack_or_cancel(&cmd, Some(&params.cancel))
-                .map_err(|error| {
+            {
+                Ok(acked) => acked,
+                Err(error) => {
                     if matches!(
                         worker.device.state(),
                         laser_device::DeviceState::Disconnected | laser_device::DeviceState::Lost
@@ -611,8 +621,12 @@ fn execute_streaming_job(
                             .connection_lost
                             .store(true, std::sync::atomic::Ordering::Release);
                     }
-                    format!("断点续雕恢复模态指令 `{cmd}` 失败: {error}")
-                })?;
+                    return (
+                        Err(format!("断点续雕恢复模态指令 `{cmd}` 失败: {error}")),
+                        false,
+                    );
+                }
+            };
             params.progress.note_first_job_line_written();
             if !acked {
                 // 模态头也可能已经移动激光头，先进给保持并等停稳，再复位。
@@ -626,8 +640,10 @@ fn execute_streaming_job(
                         .connection_lost
                         .store(true, std::sync::atomic::Ordering::Release);
                 }
-                cancel_res?;
-                return Ok(0);
+                if let Err(err) = cancel_res {
+                    return (Err(err), false);
+                }
+                return (Ok(0), false);
             }
         }
         let mut remaining = lines[params.start_from_line..].to_vec();
@@ -650,7 +666,8 @@ fn execute_streaming_job(
             .connection_lost
             .store(true, std::sync::atomic::Ordering::Release);
     }
-    res
+    let clean = worker.device.is_channel_clean_for_reuse();
+    (res, clean)
 }
 
 fn build_terminal_send_outcome(
@@ -864,16 +881,33 @@ fn build_terminal_send_outcome(
 }
 
 fn finish_active_send_job(
-    params: SendWorkerParams,
+    mut params: SendWorkerParams,
     status: &str,
+    channel_clean: bool,
     result_unknown: bool,
     fallback_estop_failed: bool,
 ) {
     if status == "completed" {
+        let recyclable = params.recyclable_raw_transport.take();
         if let Ok(mut jobs) = params.active_jobs.lock() {
             jobs.remove(&params.workflow_id);
         }
         drop(params.job);
+        if channel_clean && let Some(raw) = recyclable {
+            crate::service::recycle_clean_raw_transport(
+                &params.persistent_session,
+                &params.laser_connected,
+                &params.laser_connected_target,
+                &params.shutdown_requested,
+                &params.active_jobs,
+                &params.uncertain_jobs,
+                &params.short_io_targets,
+                &params.target_open_locks,
+                &params.guardian_wake,
+                &params.spec,
+                raw,
+            );
+        }
     } else {
         // cancelled/failed 都不能证明激光已物理停止；在同锁对内原子完成 active -> uncertain 迁移。
         let uncertain_entry = UncertainJob::from_active_with_outcome(
@@ -1126,15 +1160,15 @@ fn run_send_worker(mut device: SharedDeviceConnection, mut params: SendWorkerPar
     {
         params.cancel.cancel();
     }
-    let outcome = if params
+    let (outcome, channel_clean) = if params
         .voice_permit
         .as_ref()
         .is_some_and(|permit| !permit.load(Ordering::Acquire))
     {
-        Err("语音授权已撤销，排队中的加工未执行".to_owned())
+        (Err("语音授权已撤销，排队中的加工未执行".to_owned()), false)
     } else if params.is_offline_sd && params.cancel.is_cancelled() {
         let _ = crate::jobs::send_emergency_stop_and_await_reset(params.job.transport.as_ref());
-        Ok(0)
+        (Ok(0), false)
     } else if params.is_offline_sd {
         let result = execute_sd_offline_job(&mut device, &params, total);
         if matches!(
@@ -1147,8 +1181,9 @@ fn run_send_worker(mut device: SharedDeviceConnection, mut params: SendWorkerPar
                 .connection_lost
                 .store(true, Ordering::Release);
         }
+        let clean = device.is_channel_clean_for_reuse();
         drop(device);
-        result
+        (result, clean)
     } else {
         let lines = std::mem::take(&mut params.lines);
         execute_streaming_job(device, &params, lines)
@@ -1184,7 +1219,13 @@ fn run_send_worker(mut device: SharedDeviceConnection, mut params: SendWorkerPar
         status,
         send_result,
     );
-    finish_active_send_job(params, status, result_unknown, fallback_estop_failed);
+    finish_active_send_job(
+        params,
+        status,
+        channel_clean,
+        result_unknown,
+        fallback_estop_failed,
+    );
 }
 
 impl ApiService {
@@ -1485,6 +1526,7 @@ impl ApiService {
     ) -> Result<
         (
             std::sync::Arc<dyn laser_device::DeviceTransport>,
+            Option<std::sync::Arc<dyn laser_device::DeviceTransport>>,
             std::sync::Arc<laser_device::JobProgress>,
             std::sync::Arc<ActiveJob>,
             SendPreflightGuard,
@@ -1554,25 +1596,27 @@ impl ApiService {
                 ),
             ));
         }
-        let opened = self.open_device_transport(&plan.spec).map_err(|e| {
-            let status = if self.is_shutdown_requested() {
-                503
-            } else {
-                400
-            };
-            let code = if self.is_shutdown_requested() {
-                "host_shutting_down"
-            } else {
-                "device_unreachable"
-            };
-            (
-                status,
-                failure(
-                    format!("设备连接失败 ({}): {e}", plan.target),
-                    Some(serde_json::json!({"error_code": code})),
-                ),
-            )
-        })?;
+        let (opened, recyclable_raw) =
+            self.open_or_checkout_device_transport(&plan.spec)
+                .map_err(|e| {
+                    let status = if self.is_shutdown_requested() {
+                        503
+                    } else {
+                        400
+                    };
+                    let code = if self.is_shutdown_requested() {
+                        "host_shutting_down"
+                    } else {
+                        "device_unreachable"
+                    };
+                    (
+                        status,
+                        failure(
+                            format!("设备连接失败 ({}): {e}", plan.target),
+                            Some(serde_json::json!({"error_code": code})),
+                        ),
+                    )
+                })?;
         let transport: std::sync::Arc<dyn laser_device::DeviceTransport> =
             std::sync::Arc::from(opened);
         // 开连接后立刻登记 ActiveJob，覆盖握手 / $CD / $X / 二次哈希复核全预检窗口，使急停与退出可实时中止
@@ -1652,7 +1696,7 @@ impl ApiService {
                 ),
             ));
         }
-        Ok((transport, progress, job, preflight_guard))
+        Ok((transport, recyclable_raw, progress, job, preflight_guard))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1932,13 +1976,14 @@ impl ApiService {
         if self.is_dry_run_active() {
             check_dry_run_preflight_lines(&initial_verified.lines)?;
         }
-        let (transport, progress, job, mut preflight_guard) = self.open_and_register_send_job(
-            workflow_id,
-            &plan,
-            initial_verified.lines.len(),
-            &cancel,
-            estop_epoch,
-        )?;
+        let (transport, recyclable_raw, progress, job, mut preflight_guard) = self
+            .open_and_register_send_job(
+                workflow_id,
+                &plan,
+                initial_verified.lines.len(),
+                &cancel,
+                estop_epoch,
+            )?;
         let mut device = laser_device::DeviceConnection::new(transport.clone());
         device.set_progress_sink(Some(progress.clone()));
         let preflight = Self::run_send_preflight(
@@ -2057,6 +2102,13 @@ impl ApiService {
             estop_epoch,
             shutdown_requested: self.shutdown_requested.clone(),
             event_sink: self.event_sink.clone(),
+            recyclable_raw_transport: recyclable_raw,
+            persistent_session: self.persistent_session.clone(),
+            laser_connected: self.laser_connected.clone(),
+            laser_connected_target: self.laser_connected_target.clone(),
+            short_io_targets: self.short_io_targets.clone(),
+            target_open_locks: self.target_open_locks.clone(),
+            guardian_wake: self.guardian_wake.clone(),
         };
         std::thread::Builder::new()
             .name(format!("laser-send-{workflow_id}"))

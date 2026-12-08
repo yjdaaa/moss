@@ -651,10 +651,10 @@ pub fn execute_laser_safe_action_with_gate_cancel_and_dispatch(
                     return ToolCallResult::err(format!("{label} 拒绝执行：{error}"));
                 }
                 Err(_) => {
-                    // 解锁/关光允许在 Alarm 态下发；设备须至少有响应
-                    if device.state() == laser_device::DeviceState::Disconnected {
+                    // 解锁/关光允许在 Alarm 态下发；设备须至少有完整响应且顺序信道未脏/未断连
+                    if !device.is_channel_clean_for_reuse() {
                         return ToolCallResult::err(format!(
-                            "{label} 拒绝执行：{target} 无 GRBL 响应"
+                            "{label} 拒绝执行：{target} 无 GRBL 响应或信道未排空"
                         ));
                     }
                     device.state = laser_device::DeviceState::Ready;

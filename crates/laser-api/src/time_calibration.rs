@@ -227,6 +227,9 @@ impl ApiService {
         if explicit && let Ok(spec) = self.connection_spec_from_request(request) {
             return Some(spec.describe());
         }
+        if let Some(spec) = self.connected_target_snapshot().and_then(|s| s.spec) {
+            return Some(spec.describe());
+        }
         if let Some(fields) = self
             .verified_connection()
             .and_then(|v| v.get("fields").and_then(|f| f.as_object()).cloned())

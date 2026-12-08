@@ -24,6 +24,7 @@ import {
   writeWizardState,
 } from "../calibrationWizard.js";
 import { estopTargetArgs, visibleEstopContext } from "../globalEstop.js";
+import { externalMachineBusyReason, isExternalMachineBusy } from "../state/hardwareStatus.js";
 import { usePageEmergencyStop } from "../usePageEstop.js";
 import { notifyMaterialsUpdated, subscribeMaterialsUpdated } from "../materialSelectState.js";
 import {
@@ -1138,22 +1139,30 @@ export function MaterialLabPage({
                 导出刀路
               </button>
             )}
-            <button
-              type="button"
-              className={`btn ${matrixId && !matrixStale && !isMatrixRunning ? "btn-hud-fire" : "btn-ghost"}`}
-              onClick={handleSendMatrix}
-              disabled={matrixBusy || isMatrixRunning || !matrixId || matrixStale}
-              title={
-                !matrixId
-                  ? "请先点击「生成矩阵」生成标定刀路"
-                  : matrixStale
-                  ? "标定条件已修改，请先点击「重新生成矩阵」"
-                  : undefined
-              }
-            >
-              <Send size={13} className="lab-icon" />
-              {isMatrixRunning ? "正在下发测试…" : "发送测试"}
-            </button>
+            {(() => {
+              const externalBusy = isExternalMachineBusy(connectionStatus, isMatrixRunning);
+              const externalReason = externalBusy ? externalMachineBusyReason(connectionStatus) : "";
+              return (
+                <button
+                  type="button"
+                  className={`btn ${matrixId && !matrixStale && !isMatrixRunning && !externalBusy ? "btn-hud-fire" : "btn-ghost"}`}
+                  onClick={handleSendMatrix}
+                  disabled={matrixBusy || isMatrixRunning || externalBusy || !matrixId || matrixStale}
+                  title={
+                    externalBusy
+                      ? externalReason
+                      : !matrixId
+                        ? "请先点击「生成矩阵」生成标定刀路"
+                        : matrixStale
+                          ? "标定条件已修改，请先点击「重新生成矩阵」"
+                          : undefined
+                  }
+                >
+                  <Send size={13} className="lab-icon" />
+                  {isMatrixRunning ? "正在下发测试…" : externalBusy ? "激光机运行中" : "发送测试"}
+                </button>
+              );
+            })()}
             {isMatrixRunning && (
               <button
                 type="button"

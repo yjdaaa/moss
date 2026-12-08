@@ -1,10 +1,15 @@
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::{
     AirAssistCapability, ConnectionSpec, DeviceConnection, DeviceIdentity, DeviceState,
-    DeviceTransport, MachineFeatures, MachineLimits, laser_off_on_alarm_warning, open_transport,
-    parse_grbl_laser_mode, parse_grbl_settings_limits, parse_grbl_spindle_max,
+    DeviceTransport, MachineActivity, MachineFeatures, MachineLimits, RealtimeCommand,
+    StatusReport, is_reset_banner, laser_off_on_alarm_warning, open_transport,
+    parse_grbl_laser_mode, parse_grbl_settings_limits, parse_grbl_spindle_max, parse_status_report,
 };
+
+/// FluidNC Wi-Fi Telnet 超过 4 路并发客户端连接（外加 1 路 USB 串口）被固件立即挂断时的错误码与中文说明。
+pub const CONTROLLER_CONNECTION_LIMIT_CODE: &str = "controller_connection_limit";
+pub const CONTROLLER_CONNECTION_LIMIT_SUMMARY: &str = "控制器连接数已满（FluidNC Wi-Fi 最多同时连接 4 台设备，外加 1 台 USB 串口），请先断开其他闲置设备后再试";
 
 /// 有效行程缺省值（mm，翼宿 V1.0 默认幅面，与工作台一致）。
 pub const DEFAULT_WORK_AREA_MM: f64 = 100.0;
@@ -278,12 +283,70 @@ pub fn probe_device(spec: &ConnectionSpec, timeout: Duration) -> ProbeReport {
     probe_opened_device(spec, transport, timeout)
 }
 
-/// 对已打开的传输通道执行有界握手与 `$CD` 探测，便于上层在释放设备打开锁后再执行耗时 I/O。
-pub fn probe_opened_device(
-    spec: &ConnectionSpec,
-    transport: Box<dyn DeviceTransport>,
+/// 单字节实时 `?` 状态探测结果（不占用固件顺序 G-code 行队列，不产生 `ok`）。
+#[derive(Debug, Clone, PartialEq)]
+pub enum RealtimePollOutcome {
+    Report(StatusReport),
+    /// 对端关闭了连接；`before_grbl_output` 为 `true` 表示尚未返回任何 GRBL 横幅或 `<...>` 状态即被挂断（如 FluidNC Telnet 连接槽位已满）。
+    Eof {
+        before_grbl_output: bool,
+    },
+    Timeout,
+    WriteError(String),
+}
+
+/// 在已打开的传输通道上发送一次单字节 `?` 并等待 `<...>` 状态报告。
+pub fn query_realtime_status_once(
+    transport: &dyn DeviceTransport,
     timeout: Duration,
-) -> ProbeReport {
+) -> RealtimePollOutcome {
+    if let Err(err) = transport.write_realtime(RealtimeCommand::StatusQuery) {
+        return RealtimePollOutcome::WriteError(err);
+    }
+    let started = Instant::now();
+    let mut saw_grbl_output = false;
+    while started.elapsed() < timeout {
+        let rem = timeout
+            .saturating_sub(started.elapsed())
+            .max(Duration::from_millis(15));
+        match transport.read_line_timeout(rem) {
+            Ok(Some(line)) => {
+                if let Some(report) = parse_status_report(&line) {
+                    return RealtimePollOutcome::Report(report);
+                }
+                if is_reset_banner(&line) {
+                    saw_grbl_output = true;
+                }
+            }
+            Ok(None) => {
+                return RealtimePollOutcome::Eof {
+                    before_grbl_output: !saw_grbl_output,
+                };
+            }
+            Err(_) => continue,
+        }
+    }
+    RealtimePollOutcome::Timeout
+}
+
+/// 面向工作台持久长连接的接入探测结果（r101）：
+/// - 先用单字节 `?` 探活：若控制器立即关闭 TCP（连接数已满）直接报 `controller_connection_limit`；
+/// - 若另一台设备正在加工 / 点动 / 回零 / 暂停 / SD 脱机运行，跳过 `$$` / `$CD` / `$I` 顺序指令避免打扰，
+///   置 `deferred_handshake = true` 并保留连接同步实时状态，待空闲时由后台补齐固件参数；
+/// - 若机器空闲则完成完整 `$$` / `$CD` / `$I` 握手，仅在顺序信道排空干净时交回 `reusable_transport`。
+pub struct SessionProbeOutcome {
+    pub report: ProbeReport,
+    pub live_status: Option<StatusReport>,
+    pub deferred_handshake: bool,
+    pub error_code: Option<&'static str>,
+    pub reusable_transport: Option<Box<dyn DeviceTransport>>,
+}
+
+fn run_full_handshake_on_device<T: DeviceTransport>(
+    spec: &ConnectionSpec,
+    device: &mut DeviceConnection<T>,
+    timeout: Duration,
+) -> Result<ProbeReport, String> {
     let target = spec.describe();
     let mode = spec.mode();
     let label = if mode == "network" {
@@ -291,76 +354,89 @@ pub fn probe_opened_device(
     } else {
         "串口"
     };
-    let mut device = DeviceConnection::new(transport);
-    match device.handshake_with_deadline(timeout) {
-        Ok(settings) => {
-            let fallback_limits = parse_grbl_settings_limits(&settings);
-            // FluidNC：再读 $CD 拿 YAML 配置（宏、急停引脚、planner_blocks 等）；仅旧 GRBL 回 error:3 时静默跳过
-            let (yaml_limits, features) = match device.fetch_fluidnc_config(timeout) {
-                Ok(Some((limits, features))) => {
-                    device.features = Some(features.clone());
-                    (Some(limits), Some(features))
-                }
-                Ok(None) => (None, None),
-                Err(error) => {
-                    let alarm = device.state() == DeviceState::Alarm;
-                    return ProbeReport {
-                        mode,
-                        target: target.clone(),
-                        connected: alarm,
-                        laser_mode_ok: false,
-                        firmware_settings: Vec::new(),
-                        machine_limits: None,
-                        features: None,
-                        identity: None,
-                        summary: if alarm {
-                            format!("已连接 {target}，但读取 $CD 时触发报警: {error}")
-                        } else {
-                            format!("{target} 读取 $CD 异常: {error}")
-                        },
-                    };
-                }
-            };
-            let identity = device.query_identity(timeout);
-            let mut merged_limits = fallback_limits;
-            if let Some(l) = yaml_limits {
-                merged_limits.merge_prefer(&l);
-            }
-            let limits = (merged_limits != MachineLimits::default()).then_some(merged_limits);
-            let mut summary = format!("{label} 握手成功 ({target})，固件 $32=1 激光模式就绪");
-            if device.reports_buffer_state() == Some(false) {
-                summary.push_str("；$10 未开启缓冲汇报（建议设 $10=3），发送窗口保持保守值（串口 127 字节，网络 FluidNC 不超过 256 字节）");
-            }
-            if let Some(f) = &features {
-                if f.has_after_unlock_macro || f.has_after_homing_macro {
-                    summary.push_str("；配置了解锁/回零后自动宏，解锁与回零将等待宏执行完毕");
-                }
-                if f.must_home {
-                    summary.push_str("；start.must_home=true，上电后必须先回零");
-                }
-                if let Some(warning) = laser_off_on_alarm_warning(f) {
-                    summary.push('；');
-                    summary.push_str(warning);
-                }
-                if f.verbose_errors_disabled {
-                    summary.push_str("；config.yaml 关掉了 verbose_errors：固件报错不再附原因，遇到新错误码只能看到编号，建议改回 verbose_errors: true");
-                }
-            }
-            ProbeReport {
+    let settings = device.handshake_with_deadline(timeout)?;
+    let fallback_limits = parse_grbl_settings_limits(&settings);
+    // FluidNC：再读 $CD 拿 YAML 配置（宏、急停引脚、planner_blocks 等）；仅旧 GRBL 回 error:3 时静默跳过
+    let (yaml_limits, features) = match device.fetch_fluidnc_config(timeout) {
+        Ok(Some((limits, features))) => {
+            device.features = Some(features.clone());
+            (Some(limits), Some(features))
+        }
+        Ok(None) => (None, None),
+        Err(error) => {
+            let alarm = device.state() == DeviceState::Alarm;
+            return Ok(ProbeReport {
                 mode,
                 target: target.clone(),
-                connected: true,
-                laser_mode_ok: true,
-                firmware_settings: settings,
-                machine_limits: limits,
-                features,
-                identity,
-                summary,
-            }
+                connected: alarm,
+                laser_mode_ok: false,
+                firmware_settings: Vec::new(),
+                machine_limits: None,
+                features: None,
+                identity: None,
+                summary: if alarm {
+                    format!("已连接 {target}，但读取 $CD 时触发报警: {error}")
+                } else {
+                    format!("{target} 读取 $CD 异常: {error}")
+                },
+            });
+        }
+    };
+    let identity = device.query_identity(timeout);
+    let mut merged_limits = fallback_limits;
+    if let Some(l) = yaml_limits {
+        merged_limits.merge_prefer(&l);
+    }
+    let limits = (merged_limits != MachineLimits::default()).then_some(merged_limits);
+    let mut summary = format!("{label} 握手成功 ({target})，固件 $32=1 激光模式就绪");
+    if device.reports_buffer_state() == Some(false) {
+        summary.push_str("；$10 未开启缓冲汇报（建议设 $10=3），发送窗口保持保守值（串口 127 字节，网络 FluidNC 不超过 256 字节）");
+    }
+    if let Some(f) = &features {
+        if f.has_after_unlock_macro || f.has_after_homing_macro {
+            summary.push_str("；配置了解锁/回零后自动宏，解锁与回零将等待宏执行完毕");
+        }
+        if f.must_home {
+            summary.push_str("；start.must_home=true，上电后必须先回零");
+        }
+        if let Some(warning) = laser_off_on_alarm_warning(f) {
+            summary.push('；');
+            summary.push_str(warning);
+        }
+        if f.verbose_errors_disabled {
+            summary.push_str("；config.yaml 关掉了 verbose_errors：固件报错不再附原因，遇到新错误码只能看到编号，建议改回 verbose_errors: true");
+        }
+    }
+    Ok(ProbeReport {
+        mode,
+        target,
+        connected: true,
+        laser_mode_ok: true,
+        firmware_settings: settings,
+        machine_limits: limits,
+        features,
+        identity,
+        summary,
+    })
+}
+
+/// 在机器从忙碌回到 `<Idle>` 后，复用已持有的持久连接补做一次完整 `$$` / `$CD` / `$I` 握手，并返回顺序信道是否仍然干净可继续复用。
+pub fn complete_deferred_handshake(
+    spec: &ConnectionSpec,
+    transport: Box<dyn DeviceTransport>,
+    timeout: Duration,
+) -> (ProbeReport, bool) {
+    let target = spec.describe();
+    let mode = spec.mode();
+    let mut device = DeviceConnection::new(transport);
+    match run_full_handshake_on_device(spec, &mut device, timeout) {
+        Ok(report) => {
+            let clean = report.connected && device.is_channel_clean_for_reuse();
+            (report, clean)
         }
         Err(error) => {
             let alarm = device.state() == DeviceState::Alarm;
-            ProbeReport {
+            let report = ProbeReport {
                 mode,
                 target: target.clone(),
                 connected: alarm,
@@ -374,6 +450,191 @@ pub fn probe_opened_device(
                 } else {
                     format!("{target} 无 GRBL 响应: {error}")
                 },
+            };
+            let clean = report.connected && device.is_channel_clean_for_reuse();
+            (report, clean)
+        }
+    }
+}
+
+/// 对已打开的传输通道执行有界握手与 `$CD` 探测，便于上层在释放设备打开锁后再执行耗时 I/O。
+pub fn probe_opened_device(
+    spec: &ConnectionSpec,
+    transport: Box<dyn DeviceTransport>,
+    timeout: Duration,
+) -> ProbeReport {
+    complete_deferred_handshake(spec, transport, timeout).0
+}
+
+/// 面向工作台持久会话的柔和接入探测（支持多设备同连同一台激光控制器）。
+pub fn probe_opened_session_device(
+    spec: &ConnectionSpec,
+    transport: Box<dyn DeviceTransport>,
+    timeout: Duration,
+) -> SessionProbeOutcome {
+    let target = spec.describe();
+    let mode = spec.mode();
+    let label = if mode == "network" {
+        "网络"
+    } else {
+        "串口"
+    };
+    let precheck_budget = Duration::from_millis(160).min(timeout);
+    let initial_status = match query_realtime_status_once(transport.as_ref(), precheck_budget) {
+        RealtimePollOutcome::WriteError(err) => {
+            return SessionProbeOutcome {
+                report: ProbeReport {
+                    mode,
+                    target: target.clone(),
+                    connected: false,
+                    laser_mode_ok: false,
+                    firmware_settings: Vec::new(),
+                    machine_limits: None,
+                    features: None,
+                    identity: None,
+                    summary: format!("{label} 连接已断开 ({target}): {err}"),
+                },
+                live_status: None,
+                deferred_handshake: false,
+                error_code: None,
+                reusable_transport: None,
+            };
+        }
+        RealtimePollOutcome::Eof { before_grbl_output } => {
+            let is_tcp_limit = matches!(spec, ConnectionSpec::Tcp { .. }) && before_grbl_output;
+            return SessionProbeOutcome {
+                report: ProbeReport {
+                    mode,
+                    target: target.clone(),
+                    connected: false,
+                    laser_mode_ok: false,
+                    firmware_settings: Vec::new(),
+                    machine_limits: None,
+                    features: None,
+                    identity: None,
+                    summary: if is_tcp_limit {
+                        format!("{CONTROLLER_CONNECTION_LIMIT_SUMMARY} ({target})")
+                    } else {
+                        format!("{label} 连接被对端关闭 ({target})")
+                    },
+                },
+                live_status: None,
+                deferred_handshake: false,
+                error_code: is_tcp_limit.then_some(CONTROLLER_CONNECTION_LIMIT_CODE),
+                reusable_transport: None,
+            };
+        }
+        RealtimePollOutcome::Report(status) if status.is_busy_or_held() => {
+            let desc = status.describe_activity_zh();
+            return SessionProbeOutcome {
+                report: ProbeReport {
+                    mode,
+                    target: target.clone(),
+                    connected: true,
+                    laser_mode_ok: true,
+                    firmware_settings: Vec::new(),
+                    machine_limits: None,
+                    features: None,
+                    identity: None,
+                    summary: format!("{label} 已接入 ({target})，激光机{desc}，已开启实时状态同步"),
+                },
+                live_status: Some(status),
+                deferred_handshake: true,
+                error_code: None,
+                reusable_transport: Some(transport),
+            };
+        }
+        RealtimePollOutcome::Report(status) => Some(status),
+        RealtimePollOutcome::Timeout => None,
+    };
+
+    let mut device = DeviceConnection::new(transport);
+    match run_full_handshake_on_device(spec, &mut device, timeout) {
+        Ok(report) => {
+            let reusable = (report.connected && device.is_channel_clean_for_reuse())
+                .then_some(device.transport);
+            SessionProbeOutcome {
+                report,
+                live_status: initial_status,
+                deferred_handshake: false,
+                error_code: None,
+                reusable_transport: reusable,
+            }
+        }
+        Err(error) => {
+            if error.to_ascii_lowercase().contains("error:8")
+                && let RealtimePollOutcome::Report(status) =
+                    query_realtime_status_once(&device.transport, Duration::from_millis(160))
+            {
+                if status.is_busy_or_held() {
+                    let desc = status.describe_activity_zh();
+                    return SessionProbeOutcome {
+                        report: ProbeReport {
+                            mode,
+                            target: target.clone(),
+                            connected: true,
+                            laser_mode_ok: true,
+                            firmware_settings: Vec::new(),
+                            machine_limits: None,
+                            features: None,
+                            identity: None,
+                            summary: format!(
+                                "{label} 已接入 ({target})，激光机{desc}，已开启实时状态同步"
+                            ),
+                        },
+                        live_status: Some(status),
+                        deferred_handshake: true,
+                        error_code: None,
+                        reusable_transport: Some(device.transport),
+                    };
+                }
+                if status.activity == MachineActivity::Alarm {
+                    return SessionProbeOutcome {
+                        report: ProbeReport {
+                            mode,
+                            target: target.clone(),
+                            connected: true,
+                            laser_mode_ok: false,
+                            firmware_settings: Vec::new(),
+                            machine_limits: None,
+                            features: None,
+                            identity: None,
+                            summary: format!("已连接 {target}，控制器处于报警锁定 ({error})"),
+                        },
+                        live_status: Some(status),
+                        deferred_handshake: false,
+                        error_code: None,
+                        reusable_transport: Some(device.transport),
+                    };
+                }
+            }
+            let alarm = device.state() == DeviceState::Alarm
+                || initial_status
+                    .as_ref()
+                    .is_some_and(|s| s.activity == MachineActivity::Alarm);
+            let report = ProbeReport {
+                mode,
+                target: target.clone(),
+                connected: alarm,
+                laser_mode_ok: false,
+                firmware_settings: Vec::new(),
+                machine_limits: None,
+                features: None,
+                identity: None,
+                summary: if alarm {
+                    format!("已连接 {target}，但 {error}")
+                } else {
+                    format!("{target} 无 GRBL 响应: {error}")
+                },
+            };
+            let reusable = (report.connected && device.is_channel_clean_for_reuse())
+                .then_some(device.transport);
+            SessionProbeOutcome {
+                report,
+                live_status: initial_status,
+                deferred_handshake: false,
+                error_code: None,
+                reusable_transport: reusable,
             }
         }
     }
@@ -697,5 +958,54 @@ mod tests {
             );
             assert_eq!(caps.air_assist, expected);
         }
+    }
+
+    #[test]
+    fn session_probe_handles_busy_controller_without_sequential_commands_and_detects_connection_limit()
+     {
+        use crate::FakeGrbl;
+
+        // 1) 另一台设备正在加工（Run）：只发单字节 `?`，零顺序指令打扰，立即接入并返回实时状态 + 可复用句柄
+        let busy_fake = FakeGrbl::new([
+            "Grbl 3.7 [FluidNC v3.7.8 (wifi) '$' for help]".to_owned(),
+            "<Run|MPos:25.400,12.100,0.000|FS:1500,800>".to_owned(),
+        ]);
+        let spec = ConnectionSpec::Tcp {
+            host: "127.0.0.1".into(),
+            port: 23,
+        };
+        let outcome = probe_opened_session_device(
+            &spec,
+            Box::new(busy_fake.clone()),
+            Duration::from_millis(600),
+        );
+        assert!(outcome.report.connected);
+        assert!(outcome.report.laser_mode_ok);
+        assert!(outcome.deferred_handshake);
+        assert!(outcome.error_code.is_none());
+        assert!(outcome.reusable_transport.is_some());
+        assert_eq!(
+            busy_fake.lines(),
+            Vec::<String>::new(),
+            "控制器忙碌期间绝不能发送 $$ / $CD / $I 干扰正在运行的雕刻"
+        );
+        assert_eq!(busy_fake.realtime(), vec![b'?']);
+        let live = outcome.live_status.expect("live status");
+        assert_eq!(live.state, "Run");
+        assert_eq!(live.feed_rate, Some(1500.0));
+        assert_eq!(live.spindle_speed, Some(800.0));
+
+        // 2) 第 5 台 Wi-Fi 客户端接入被 FluidNC Telnet 立即挂断（EOF）：报 controller_connection_limit
+        let full_fake = FakeGrbl::new(Vec::<String>::new());
+        let limit_out =
+            probe_opened_session_device(&spec, Box::new(full_fake), Duration::from_millis(500));
+        assert!(!limit_out.report.connected);
+        assert_eq!(limit_out.error_code, Some(CONTROLLER_CONNECTION_LIMIT_CODE));
+        assert!(
+            limit_out.report.summary.contains("控制器连接数已满"),
+            "{}",
+            limit_out.report.summary
+        );
+        assert!(limit_out.reusable_transport.is_none());
     }
 }

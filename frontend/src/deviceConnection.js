@@ -7,6 +7,7 @@
 
 import { hasDesktopSession, isReadOnlyReferenceClient, isRemoteMode, isTauriHost } from "./authSession.js";
 import { detectClientOs } from "./platform.js";
+import { normalizeLiveMachineStatus } from "./state/hardwareStatus.js";
 
 /** 连接表单字段 → 工作台存储键。 */
 export const WORKBENCH_CONNECTION_KEYS = Object.freeze({
@@ -975,18 +976,25 @@ export async function probeControllerConnection(postJsonFn, form, now) {
           swapPreviewNotice = `检测到 ${addr} 上的机器已更换（原 ${formatDeviceIdentity(prevIdentity)} → 新 ${formatDeviceIdentity(identity)}），已重置行程与运动参数`;
         }
       }
-      const baseText = connected
-        ? `已连接（硬件握手通过）：${summary}；语音和 AI 发送时没指定串口或 IP 就用这个连接`
-        : summary;
-      const text = swapPreviewNotice ? `${baseText}；${swapPreviewNotice}` : baseText;
       const airAssist = normalizeAirAssistCapability(
         result.capabilities?.air_assist ?? result.features?.air_assist,
       );
       const featuresWithAir = result.features && typeof result.features === "object"
         ? { ...result.features, air_assist: airAssist }
         : null;
+      const deferredHandshake = Boolean(result.deferred_handshake);
+      const liveStatus = normalizeLiveMachineStatus(result.live_status);
+      const errorCode = typeof result.error_code === "string" ? result.error_code : "";
+      const baseConnectText = connected
+        ? deferredHandshake
+          ? `已接入：${summary}`
+          : `已连接（硬件握手通过）：${summary}；语音和 AI 发送时没指定串口或 IP 就用这个连接`
+        : summary;
+      const finalText = swapPreviewNotice ? `${baseConnectText}；${swapPreviewNotice}` : baseConnectText;
       return {
         connected,
+        deferredHandshake,
+        errorCode,
         status: {
           connected,
           ownedBySession: connected,
@@ -1001,10 +1009,13 @@ export async function probeControllerConnection(postJsonFn, form, now) {
           identity,
           softLimitsEnabled,
           homingEnabled,
+          deferredHandshake,
+          liveStatus,
+          errorCode,
         },
         bannerTone: connected ? (swapPreviewNotice ? "warn" : "ok") : "bad",
         logLevel: connected ? (swapPreviewNotice ? "warn" : "ok") : "warn",
-        text,
+        text: finalText,
         machineLimits: rawLimits,
         identity,
         softLimitsEnabled,
@@ -1222,6 +1233,17 @@ export function connectionSummaryView(form, status) {
     return { modeLabel, targetReady, targetText, statusText: "未连接", statusTone: "off" };
   }
   if (status.connected) {
+    const live = status.liveStatus;
+    if (live?.non_idle) {
+      const tone = live.state === "Alarm" ? "bad" : live.busy ? "ok" : "warn";
+      return {
+        modeLabel,
+        targetReady,
+        targetText,
+        statusText: live.label_zh || "运行中",
+        statusTone: tone,
+      };
+    }
     return { modeLabel, targetReady, targetText, statusText: "已连接", statusTone: "ok" };
   }
   return {

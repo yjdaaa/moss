@@ -361,6 +361,10 @@ impl laser_device::DeviceTransport for SharedRealtimeOnlyTransport {
     fn is_shared_realtime_only(&self) -> bool {
         true
     }
+
+    fn is_estop_latched(&self) -> bool {
+        self.inner.is_estop_latched()
+    }
 }
 
 /// 网络目标 `try_lock` 未拿到 `target_open_mutex` 时另开回退急停通道的包装：
@@ -412,6 +416,10 @@ impl laser_device::DeviceTransport for FallbackEstopTransport {
 
     fn dry_run_policy(&self) -> Option<laser_device::DryRunPolicy> {
         self.inner.dry_run_policy()
+    }
+
+    fn is_estop_latched(&self) -> bool {
+        self.inner.is_estop_latched()
     }
 }
 
@@ -482,6 +490,10 @@ impl laser_device::DeviceTransport for UncertainBannerTrackingTransport {
 
     fn dry_run_policy(&self) -> Option<laser_device::DryRunPolicy> {
         self.inner.dry_run_policy()
+    }
+
+    fn is_estop_latched(&self) -> bool {
+        self.inner.is_estop_latched()
     }
 }
 
@@ -1147,7 +1159,9 @@ impl ApiService {
     }
 
     /// 退出/崩溃兜底：对所有活动作业置取消并优先通过裸句柄直接写 0x18（锁中毒时恢复读取，绝不因锁中毒跳过急停）。
+    /// 空闲旁观长连接（无本机活动或待确认任务）直接关闭释放，不向另一台电脑正在雕刻的控制器误发 0x18。
     pub fn abort_all_active_jobs(&self) -> Result<(), String> {
+        self.clear_persistent_session_and_live_status();
         let (jobs, uncertain) = {
             let jobs_guard = self
                 .active_jobs

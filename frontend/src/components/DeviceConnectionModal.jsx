@@ -20,6 +20,7 @@ import {
 import { writeMachineMotion } from "../fillOptions.js";
 import { clearTargetMachineProfile } from "../machineProfileSync.js";
 import { defaultSerialPortHint } from "../platform.js";
+import { formatLiveMachineMetrics } from "../state/hardwareStatus.js";
 import { describeMachinePeripherals } from "../twinState.js";
 import { useDeviceConnection } from "../useDeviceConnection.js";
 import { isTopmostModalBackdrop } from "./AppDialog.jsx";
@@ -219,7 +220,7 @@ function DeviceConnectionModalBody({
       const outcome = await probeControllerConnection(postJson, probeForm);
       if (!mountedRef.current || probeEpochRef.current !== epoch) return;
       setConnectionStatus?.(outcome.status);
-      if (outcome.connected) {
+      if (outcome.connected && !outcome.deferredHandshake) {
         const synced = syncHardwareWorkspaceLimits(outcome.machineLimits, probeForm, undefined, outcome.handshakeMeta);
         if (synced?.identity_changed_notice) {
           void clearTargetMachineProfile(probeForm);
@@ -305,9 +306,20 @@ function DeviceConnectionModalBody({
           }
         : connectionStatus?.checkedAt
           ? {
-              tone: connectionStatus.connected ? "ok" : "bad",
+              tone: connectionStatus.connected
+                ? connectionStatus.liveStatus?.state === "Alarm"
+                  ? "bad"
+                  : "ok"
+                : "bad",
               text: connectionStatus.connected
-                ? `当前已连接：${connectionStatus.summary || "控制器在线"}`
+                ? (() => {
+                    const live = connectionStatus.liveStatus;
+                    const metrics = live?.non_idle ? formatLiveMachineMetrics(live) : "";
+                    const livePart = live?.non_idle
+                      ? ` · 激光机${live.label_zh || live.state}${metrics ? `（${metrics}）` : ""}`
+                      : "";
+                    return `当前已连接：${connectionStatus.summary || "控制器在线"}${livePart}`;
+                  })()
                 : `当前未连接：${connectionStatus.summary || "连接失败"}`,
             }
           : null;
@@ -358,8 +370,8 @@ function DeviceConnectionModalBody({
         <div className="mat-modal-body device-conn-body">
           <p className="device-conn-lead">
             {serialAvailable
-              ? "两套连接参数独立保存，同一时刻只激活一条链路；USB 串口与 Wi-Fi 都能用时优先用 USB 串口（不断流、急停更稳）。"
-              : "雕刻工作台、创作画板、材料实验室与 AI 预览共用这份连接设置；修改即时保存，点击「连接设备」后生效。"}
+              ? "最多支持 1 台 USB 串口 + 4 台 Wi-Fi（共 5 台设备）同时连上同一台激光机同步实时动态；USB 串口电脑请在空闲时先点好连接并保持在线。"
+              : "支持最多 4 台 Wi-Fi 设备（外加 1 台串口）同时连上同一台激光机同步实时动态；修改即时保存，点「连接设备」后生效。"}
           </p>
 
           <div
