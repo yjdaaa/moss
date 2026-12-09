@@ -1112,3 +1112,417 @@ fn p1_parallel_preview_outline_rgba_renders_clean_background_and_dark_stroke() {
     let opaque_count = img.pixels().filter(|p| p.0[3] >= 200).count();
     assert!(opaque_count > 500, "并行轮廓预览应渲染出完整轮廓线条");
 }
+
+#[test]
+fn option_a_single_axis_full_circle_arc_detected_by_hull_and_motion_segments() {
+    // 仅带单轴 I 或单轴 J 的合法 GRBL/FluidNC 整圆：burn_hull 必须安全返回 None，
+    // 且 motion_segments / estimate_time 必须计入整圆周长 2*PI*r
+    let single_i = "G21 G90 M4 F1000\n\
+                    G0 X0 Y0\n\
+                    G1 X10 Y0 S500\n\
+                    G1 X10 Y10 S500\n\
+                    G1 X0 Y10 S500\n\
+                    G2 X0 Y10 I20 S500\n\
+                    M5\n";
+    assert_eq!(burn_hull(single_i), None);
+    let segs_i = super::parse::motion_segments(single_i, 3000.0);
+    let arc_i = segs_i.last().expect("arc segment");
+    let expected_i = std::f64::consts::TAU * 20.0;
+    assert!(
+        (arc_i.length - expected_i).abs() < 1e-6,
+        "单轴 I 整圆弧长应为 {expected_i}，实际 {}",
+        arc_i.length
+    );
+
+    let single_j = "G21 G90 M4 F1000\nG0 X5 Y5\nG3 X5 Y5 J-15 S500\nM5\n";
+    assert_eq!(burn_hull(single_j), None);
+    let segs_j = super::parse::motion_segments(single_j, 3000.0);
+    let arc_j = segs_j.last().expect("arc segment");
+    let expected_j = std::f64::consts::TAU * 15.0;
+    assert!(
+        (arc_j.length - expected_j).abs() < 1e-6,
+        "单轴 J 整圆弧长应为 {expected_j}，实际 {}",
+        arc_j.length
+    );
+}
+
+#[test]
+fn option_a_layered_compact_and_direct_ir_vector_outline_match_text_reference() {
+    use crate::vector_plan::{PlanOptions, Unit, plan};
+    use laser_contracts::AirAssistCommand;
+
+    let profile = MotionProfile::default();
+    let square = vec![
+        (5.0, 5.0),
+        (25.0, 5.0),
+        (25.0, 25.0),
+        (5.0, 25.0),
+        (5.0, 5.0),
+    ];
+    let diag = vec![(8.0, 8.0), (22.0, 22.0)];
+    let planned = plan(
+        vec![Unit::Closed(square.clone()), Unit::Open(diag.clone())],
+        (0.0, 0.0),
+        &PlanOptions::default(),
+    )
+    .unwrap();
+    let wopts = WriterOptions {
+        width_mm: 40.0,
+        height_mm: 40.0,
+        power: 650,
+        feed_rate: 1800,
+        auto_close: false,
+        laser_mode: "M4",
+        power_scale: None,
+    };
+
+    // 1. write_steps_with_analysis（1 pass & 2 passes）
+    for passes in [1u32, 2u32] {
+        let bundle = write_steps_with_analysis(&planned.steps, &wopts, passes, &profile).unwrap();
+        let legacy = write_steps(&planned.steps, &wopts).unwrap();
+        assert_eq!(
+            bundle.gcode, legacy,
+            "write_steps_with_analysis 必须逐字节一致"
+        );
+        assert_eq!(
+            bundle.gcode_lines,
+            legacy.lines().filter(|l| !l.trim().is_empty()).count()
+        );
+        if passes == 1 {
+            let ref_est = estimate_time_with(&legacy, &profile);
+            assert!(
+                (bundle.time_estimate.estimated_seconds - ref_est.estimated_seconds).abs() <= 0.1,
+                "steps est {} vs {}",
+                bundle.time_estimate.estimated_seconds,
+                ref_est.estimated_seconds
+            );
+            assert_eq!(bundle.burn_hull, burn_hull(&legacy));
+        }
+    }
+
+    // 2. write_outline_with_analysis
+    let outline_opts = WriterOptions {
+        auto_close: true,
+        ..wopts
+    };
+    let outline_paths = vec![square.clone(), diag];
+    let ob = write_outline_with_analysis(&outline_paths, &outline_opts, 1, &profile).unwrap();
+    let o_legacy = write_outline(&outline_paths, &outline_opts).unwrap();
+    assert_eq!(ob.gcode, o_legacy);
+    let o_est = estimate_time_with(&o_legacy, &profile);
+    assert!((ob.time_estimate.estimated_seconds - o_est.estimated_seconds).abs() <= 0.1);
+    assert_eq!(ob.burn_hull, burn_hull(&o_legacy));
+
+    // 3. write_layered_job_compact vs write_layered_job（含 Step::Coast 末尾、passes > 1 与 M7/M8）
+    let coast_steps = vec![
+        Step::Travel((2.0, 2.0)),
+        Step::Burn((12.0, 2.0)),
+        Step::Coast((14.0, 2.0)),
+    ];
+    let body_a =
+        write_steps_body_with_analysis(&planned.steps, &wopts, 2, false, (0.0, 0.0), &profile)
+            .unwrap();
+    let body_b =
+        write_steps_body_with_analysis(&coast_steps, &wopts, 1, false, body_a.last_xy, &profile)
+            .unwrap();
+    assert!(body_a.ends_with_s0);
+    assert!(
+        !body_b.ends_with_s0,
+        "Step::Coast 末尾为 G1 ... S0 而非独立 S0 行"
+    );
+
+    let body_a_text = String::from_utf8(body_a.body_bytes.clone()).unwrap();
+    let body_b_text = String::from_utf8(body_b.body_bytes.clone()).unwrap();
+    let legacy_layers = vec![
+        LayerBody {
+            kind: LayerKind::Engrave,
+            power: 650,
+            feed_rate: 1800,
+            passes: 2,
+            laser_mode: "M4",
+            air: Some(AirAssistCommand::M8),
+            body: body_a_text.lines().map(str::to_owned).collect(),
+        },
+        LayerBody {
+            kind: LayerKind::Cut,
+            power: 900,
+            feed_rate: 500,
+            passes: 1,
+            laser_mode: "M4",
+            air: Some(AirAssistCommand::M7),
+            body: body_b_text.lines().map(str::to_owned).collect(),
+        },
+    ];
+    let compact_layers = vec![
+        CompactLayerBody {
+            kind: LayerKind::Engrave,
+            power: 650,
+            feed_rate: 1800,
+            passes: 2,
+            laser_mode: "M4",
+            air: Some(AirAssistCommand::M8),
+            body_bytes: body_a.body_bytes,
+            code_lines: body_a.code_lines,
+            ends_with_s0: body_a.ends_with_s0,
+            trusted_generated: true,
+        },
+        CompactLayerBody {
+            kind: LayerKind::Cut,
+            power: 900,
+            feed_rate: 500,
+            passes: 1,
+            laser_mode: "M4",
+            air: Some(AirAssistCommand::M7),
+            body_bytes: body_b.body_bytes,
+            code_lines: body_b.code_lines,
+            ends_with_s0: body_b.ends_with_s0,
+            trusted_generated: true,
+        },
+    ];
+    let (legacy_gc, legacy_meta) = write_layered_job(&legacy_layers, Some(1000)).unwrap();
+    let (compact_gc, compact_meta, compact_lines) =
+        write_layered_job_compact(&compact_layers, Some(1000)).unwrap();
+    assert_eq!(
+        compact_gc, legacy_gc,
+        "CompactLayerBody 输出必须与旧版逐字节一致"
+    );
+    assert_eq!(compact_meta, legacy_meta);
+    assert_eq!(
+        compact_lines,
+        legacy_gc.lines().filter(|l| !l.trim().is_empty()).count()
+    );
+}
+
+#[test]
+fn option_a_uploaded_gcode_single_pass_and_firmware_word_lexer_match_reference() {
+    let gcode = "$30=1000\n\
+                 G21 G90 M4 F1500\n\
+                 G0 X5 Y5\n\
+                 G4 S1.5\n\
+                 G4 P0.5\n\
+                 G1 X25 Y5 S500\n\
+                 G2 X25 Y25 I0 J10 S500\n\
+                 G91\n\
+                 G1 X-10 Y0 S400\n\
+                 G90\n\
+                 G92 X0 Y0\n\
+                 G1 X10 Y10 S300\n\
+                 M5\n";
+    let profile = MotionProfile::default();
+    let single = analyze_uploaded_gcode_toolpath(gcode, &profile);
+    let ref_tp = preview_toolpath(gcode);
+    let ref_est = estimate_time_with(gcode, &profile);
+    let ref_lines = gcode.lines().filter(|l| !l.trim().is_empty()).count();
+
+    assert_eq!(single.non_empty_lines, ref_lines);
+    assert_eq!(single.toolpath.paths, ref_tp.paths);
+    assert_eq!(single.toolpath.bounds, ref_tp.bounds);
+    assert_eq!(single.toolpath.arcs_simplified, ref_tp.arcs_simplified);
+    assert_eq!(
+        single.time_estimate.estimated_seconds,
+        ref_est.estimated_seconds
+    );
+    assert_eq!(
+        single.time_estimate.laser_distance_mm,
+        ref_est.laser_distance_mm
+    );
+
+    // 验证固件级零分配词法器与 FluidNC 首个 ')' 非嵌套注释、括号内 ';'、超 64 位前导零与超长小数防绕过语义
+    let collect_fw = |line: &str| {
+        let mut out = Vec::new();
+        for_each_firmware_word(line, |l, v| out.push((l as char, v)));
+        out
+    };
+    assert_eq!(
+        collect_fw("m (note ; ok) 3 F 3 0 0 0 ; M8"),
+        vec![('M', 3.0), ('F', 3000.0)],
+        "括号内的分号不得截断后续 M3/F 指令"
+    );
+    assert_eq!(
+        collect_fw("(a (b) M3 S1000 F9000 G1 X10"),
+        vec![
+            ('M', 3.0),
+            ('S', 1000.0),
+            ('F', 9000.0),
+            ('G', 1.0),
+            ('X', 10.0)
+        ],
+        "必须对齐 FluidNC 首个 ')' 即结束括号注释（不嵌套），防止绕过 M3/M8 门禁"
+    );
+    let long_m8 = format!("M{}8", "0".repeat(80));
+    assert_eq!(collect_fw(&long_m8), vec![('M', 8.0)]);
+    let long_m3_f = format!(
+        "M{}3 S1000 F{}9000.{}5",
+        "0".repeat(70),
+        "0".repeat(70),
+        "0".repeat(70)
+    );
+    assert_eq!(
+        collect_fw(&long_m3_f),
+        vec![('M', 3.0), ('S', 1000.0), ('F', 9000.0)]
+    );
+    assert!(
+        collect_fw("  \u{3000}$110=3000 M8").is_empty(),
+        "$ 系统设置行（含前导空白）必须被忽略"
+    );
+
+    // 兄弟 for_each_word 也须遵循括号内 ';' 不截断与首个 ')' 结束
+    let mut w = Vec::new();
+    for_each_word("(note ; ok) (a (b) G1 X10 Y20 ; X999", |l, v| {
+        w.push((l as char, v));
+    });
+    assert_eq!(w, vec![('G', 1.0), ('X', 10.0), ('Y', 20.0)]);
+}
+
+#[test]
+fn option_a_layered_collinear_and_large_hull_layers_preserve_exact_combined_hull() {
+    use laser_contracts::AirAssistCommand;
+
+    let profile = MotionProfile::default();
+    let wopts = WriterOptions {
+        width_mm: 120.0,
+        height_mm: 40.0,
+        power: 600,
+        feed_rate: 1500,
+        auto_close: false,
+        laser_mode: "M4",
+        power_scale: None,
+    };
+
+    // 1. 单条直线切割层（共线，<3 点）+ 小方框雕刻层：合并凸包必须覆盖整条 100 mm 直线
+    let line_steps = vec![Step::Travel((0.0, 0.0)), Step::Burn((100.0, 0.0))];
+    let box_steps = vec![
+        Step::Travel((10.0, 10.0)),
+        Step::Burn((20.0, 10.0)),
+        Step::Burn((20.0, 20.0)),
+        Step::Burn((10.0, 20.0)),
+        Step::Burn((10.0, 10.0)),
+    ];
+    let b_line =
+        write_steps_body_with_analysis(&line_steps, &wopts, 1, false, (0.0, 0.0), &profile)
+            .unwrap();
+    let b_box =
+        write_steps_body_with_analysis(&box_steps, &wopts, 1, false, b_line.last_xy, &profile)
+            .unwrap();
+    assert_eq!(
+        b_line.burn_hull_points.len(),
+        2,
+        "共线单层必须无损保留首尾两个端点"
+    );
+
+    let mut combined_pts = b_line.burn_hull_points.clone();
+    combined_pts.extend_from_slice(&b_box.burn_hull_points);
+    let combined_hull = convex_hull(combined_pts).expect("直线+方框合并凸包非空");
+
+    let (layered_gc, _, _) = write_layered_job_compact(
+        &[
+            CompactLayerBody {
+                kind: LayerKind::Cut,
+                power: 600,
+                feed_rate: 1500,
+                passes: 1,
+                laser_mode: "M4",
+                air: Some(AirAssistCommand::M8),
+                body_bytes: b_line.body_bytes,
+                code_lines: b_line.code_lines,
+                ends_with_s0: b_line.ends_with_s0,
+                trusted_generated: true,
+            },
+            CompactLayerBody {
+                kind: LayerKind::Engrave,
+                power: 600,
+                feed_rate: 1500,
+                passes: 1,
+                laser_mode: "M4",
+                air: None,
+                body_bytes: b_box.body_bytes.clone(),
+                code_lines: b_box.code_lines,
+                ends_with_s0: b_box.ends_with_s0,
+                trusted_generated: true,
+            },
+        ],
+        Some(1000),
+    )
+    .unwrap();
+    let ref_hull = burn_hull(&layered_gc).expect("物理 G-code 凸包非空");
+    assert_eq!(
+        combined_hull, ref_hull,
+        "合并共线层后的直连凸包必须与物理 G-code burn_hull 完全一致"
+    );
+    let max_x = combined_hull
+        .iter()
+        .map(|p| p.0)
+        .fold(f64::NEG_INFINITY, f64::max);
+    assert!(
+        (max_x - 100.0).abs() < 1e-6,
+        "合并凸包不得丢弃 100mm 直线层，实际 max_x={max_x}"
+    );
+
+    // 2. 300 顶点圆弧近似层（> MAX_FRAMING_OUTLINE_POINTS=256）+ 内层小方框：
+    //    单层不得因超 256 提前返回空而整层消失，合并后必须与物理 G-code burn_hull 完全一致
+    let mut circle_steps = Vec::with_capacity(302);
+    for k in 0..=300 {
+        let a = f64::from(k) * std::f64::consts::TAU / 300.0;
+        let pt = (50.0 + 40.0 * a.cos(), 50.0 + 40.0 * a.sin());
+        if k == 0 {
+            circle_steps.push(Step::Travel(pt));
+        } else {
+            circle_steps.push(Step::Burn(pt));
+        }
+    }
+    let b_circle = write_steps_body_with_analysis(
+        &circle_steps,
+        &WriterOptions {
+            width_mm: 100.0,
+            height_mm: 100.0,
+            ..wopts
+        },
+        1,
+        false,
+        (0.0, 0.0),
+        &profile,
+    )
+    .unwrap();
+    assert!(
+        b_circle.burn_hull_points.len() > MAX_FRAMING_OUTLINE_POINTS,
+        "单层极值提取不得提前截断或丢弃超 256 顶点的凸包"
+    );
+    let mut c2 = b_circle.burn_hull_points.clone();
+    c2.extend_from_slice(&b_box.burn_hull_points);
+    let combined_circle = convex_hull(c2);
+    let (circle_gc, _, _) = write_layered_job_compact(
+        &[
+            CompactLayerBody {
+                kind: LayerKind::Cut,
+                power: 600,
+                feed_rate: 1500,
+                passes: 1,
+                laser_mode: "M4",
+                air: None,
+                body_bytes: b_circle.body_bytes,
+                code_lines: b_circle.code_lines,
+                ends_with_s0: b_circle.ends_with_s0,
+                trusted_generated: true,
+            },
+            CompactLayerBody {
+                kind: LayerKind::Engrave,
+                power: 600,
+                feed_rate: 1500,
+                passes: 1,
+                laser_mode: "M4",
+                air: None,
+                body_bytes: b_box.body_bytes.clone(),
+                code_lines: b_box.code_lines,
+                ends_with_s0: b_box.ends_with_s0,
+                trusted_generated: true,
+            },
+        ],
+        Some(1000),
+    )
+    .unwrap();
+    assert_eq!(
+        combined_circle,
+        burn_hull(&circle_gc),
+        "超 256 顶点图层合并后的最终凸包/退回结果必须与 burn_hull 完全一致"
+    );
+}

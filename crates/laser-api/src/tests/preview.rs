@@ -5935,3 +5935,186 @@ fn p0_preview_artifacts_emit_gcode_metrics_immutable_cache_and_draw_feedback_rel
         "host 别名指向另一台设备时不得补入旧机器的幅面: {req_other_host:?}"
     );
 }
+
+#[test]
+fn option_a_traced_single_parse_and_mixed_three_layer_direct_ir_match_reference() {
+    use base64::Engine;
+
+    let dir = tempfile::tempdir().unwrap();
+    let gen_dir = dir.path().join("generated_assets");
+    let up_dir = dir.path().join("uploads");
+    std::fs::create_dir_all(&gen_dir).unwrap();
+    std::fs::create_dir_all(&up_dir).unwrap();
+
+    laser_runtime::settings_store::update(
+        &laser_runtime::settings_store::settings_path(dir.path()),
+        |map| {
+            map.insert(
+                laser_runtime::process_trace::SETTING_KEY.into(),
+                serde_json::json!(true),
+            );
+            Ok(())
+        },
+    )
+    .unwrap();
+    let service = ApiService::new(
+        laser_runtime::LaserSettings {
+            default_connection_mode: "network".into(),
+            engraving_mode: "raster".into(),
+            web_host: "127.0.0.1".into(),
+            web_port: 8766,
+            material_params_file: None,
+        },
+        laser_contracts::builtin_material_library(),
+    )
+    .with_runtime_path(dir.path().to_path_buf())
+    .with_generated_root(gen_dir.clone())
+    .with_upload_root(up_dir.clone())
+    .with_preview_roots(vec![gen_dir.clone(), up_dir.clone()]);
+    assert!(
+        service.is_process_trace_enabled(),
+        "测试应开启过程记录以覆盖单次 JSON 解析路径"
+    );
+
+    // 1. 构造 64x64 灰度测试图 + 混合三图层（Image + Engrave + Cut）请求
+    let img = image::GrayImage::from_fn(64, 64, |x, y| {
+        if (12..52).contains(&x) && (12..52).contains(&y) {
+            image::Luma([40])
+        } else {
+            image::Luma([255])
+        }
+    });
+    let mut png_bytes = Vec::new();
+    image::DynamicImage::ImageLuma8(img)
+        .write_to(
+            &mut std::io::Cursor::new(&mut png_bytes),
+            image::ImageFormat::Png,
+        )
+        .unwrap();
+    let data_url = format!(
+        "data:image/png;base64,{}",
+        base64::engine::general_purpose::STANDARD.encode(&png_bytes)
+    );
+
+    let elements = serde_json::json!([
+        {
+            "id": "img-1",
+            "type": "rectangle",
+            "x": 0.0, "y": 0.0, "width": 64.0, "height": 64.0,
+            "strokeColor": "#1e1e1e", "backgroundColor": "#1e1e1e",
+            "fillStyle": "solid", "isDeleted": false
+        },
+        {
+            "id": "eng-1",
+            "type": "rectangle",
+            "x": 10.0, "y": 10.0, "width": 20.0, "height": 20.0,
+            "strokeColor": "#1e1e1e", "backgroundColor": "transparent",
+            "fillStyle": "solid", "isDeleted": false
+        },
+        {
+            "id": "cut-1",
+            "type": "rectangle",
+            "x": 5.0, "y": 5.0, "width": 40.0, "height": 40.0,
+            "strokeColor": "#1e1e1e", "backgroundColor": "transparent",
+            "fillStyle": "solid", "isDeleted": false
+        }
+    ]);
+    let req_body = serde_json::to_vec(&serde_json::json!({
+        "image_data_url": data_url,
+        "scene_json": { "type": "excalidraw", "version": 2, "elements": elements },
+        "material": "椴木",
+        "thickness_mm": 3.0,
+        "width_mm": 40.0,
+        "height_mm": 40.0,
+        "work_area_width_mm": 120.0,
+        "work_area_height_mm": 120.0,
+        "image_mode": "threshold",
+        "layers": {
+            "version": 1,
+            "raster_image_data_url": data_url,
+            "raster_frame": { "x": 0.0, "y": 0.0, "width": 64.0, "height": 64.0 },
+            "items": [
+                { "kind": "image", "element_ids": ["img-1"] },
+                { "kind": "engrave", "vector_style": "outline", "element_ids": ["eng-1"] },
+                { "kind": "cut", "element_ids": ["cut-1"], "passes": 2 }
+            ]
+        }
+    }))
+    .unwrap();
+    let http_req = format!(
+        "POST /api/draw/preview HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: {}\r\n\r\n",
+        req_body.len()
+    );
+    let mut raw_req = http_req.into_bytes();
+    raw_req.extend_from_slice(&req_body);
+    let resp = service.handle_http(&raw_req);
+    let sep = resp.windows(4).position(|w| w == b"\r\n\r\n").unwrap();
+    let parsed: serde_json::Value = serde_json::from_slice(&resp[sep + 4..]).unwrap();
+    assert_eq!(parsed["success"], true, "混合三图层预览失败: {parsed}");
+
+    // 核对直连 IR 分析（工时、凸包、精确行数）与物理落盘 .gcode 文本复核一致
+    let artifacts = &parsed["result"]["artifacts"];
+    let gcode_file = artifacts["gcode_file"].as_str().unwrap();
+    let gcode_text = std::fs::read_to_string(gen_dir.join(gcode_file)).unwrap();
+    let ref_est = laser_core::gcode::estimate_time_with(
+        &gcode_text,
+        &laser_core::gcode::MotionProfile::default(),
+    );
+    let got_secs = artifacts["time_estimate"]["estimated_seconds"]
+        .as_f64()
+        .unwrap();
+    assert!(
+        (got_secs - ref_est.estimated_seconds).abs() <= 0.25,
+        "三图层直连工时应与文本复核一致: got={got_secs} ref={}",
+        ref_est.estimated_seconds
+    );
+    assert_eq!(
+        artifacts["gcode_lines"].as_u64().unwrap() as usize,
+        gcode_text.lines().filter(|l| !l.trim().is_empty()).count(),
+        "三图层精确非空行数应与落盘文件一致"
+    );
+    let ref_hull = laser_core::gcode::burn_hull(&gcode_text).unwrap();
+    let got_hull = artifacts["frame_hull_mm"].as_array().unwrap();
+    assert_eq!(got_hull.len(), ref_hull.len());
+    for (g, (rx, ry)) in got_hull.iter().zip(ref_hull.iter()) {
+        let arr = g.as_array().unwrap();
+        assert!((arr[0].as_f64().unwrap() - rx).abs() < 1e-6);
+        assert!((arr[1].as_f64().unwrap() - ry).abs() < 1e-6);
+    }
+
+    // 2. 开启 ProcessTrace 下非对象 JSON 与非法 JSON 仍返回精确 400
+    for (bad_body, expected_hint) in [
+        (b"[1,2,3]".as_slice(), "对象"),
+        (b"{broken json".as_slice(), "JSON 解析失败"),
+    ] {
+        let mut bad_req = format!(
+            "POST /api/draw/preview HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: {}\r\n\r\n",
+            bad_body.len()
+        )
+        .into_bytes();
+        bad_req.extend_from_slice(bad_body);
+        let bad_resp = service.handle_http(&bad_req);
+        let text = String::from_utf8_lossy(&bad_resp);
+        assert!(text.starts_with("HTTP/1.1 400 "), "{text}");
+        assert!(text.contains(expected_hint), "{text}");
+    }
+
+    // 3. 零分配固件词法器与 resume::parse_gcode_words 在全部门禁绕过样例上逐词等价
+    let long_m8 = format!("M{}8", "0".repeat(80));
+    let long_m3 = format!("M{}3 S1000 F{}9000 G1 X10", "0".repeat(70), "0".repeat(70));
+    for line in [
+        "(note ; ok) M3 S1000 F9000 G1 X10",
+        "(note ; ok) M8",
+        "(a (b) M3 S1000 F9000 G1 X10",
+        "(a (b) M8",
+        "M (c) 3 F 3 0 0 0 ; M7",
+        "  \u{3000}$110=3000 M8",
+        long_m8.as_str(),
+        long_m3.as_str(),
+    ] {
+        let mut fast = Vec::new();
+        laser_core::gcode::for_each_firmware_word(line, |l, v| fast.push((l as char, v)));
+        let legacy = crate::resume::parse_gcode_words(line);
+        assert_eq!(fast, legacy, "固件词法器与 parse_gcode_words 分歧: {line}");
+    }
+}

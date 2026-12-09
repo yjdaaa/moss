@@ -68,12 +68,15 @@ pub fn generate_paths_framing_gcode(
     generate_framing_gcode(min_x, min_y, max_x, max_y, feed_rate, power)
 }
 
-/// 从候选点集合计算逆时针单调链凸包（与旧 `burn_hull` 精度、去重与简化上限完全一致）。
-pub(super) fn convex_hull_from_points(mut points: Vec<(f64, f64)>) -> Option<Vec<(f64, f64)>> {
+/// 无损提取二维点集的极值顶点（用于多图层合并前的单层压缩）：
+/// - 保留 1~2 个共线端点，绝不丢弃直线/单行图层；
+/// - 非共线点集返回完整未简化逆时针单调链凸包顶点，不做 `MAX_FRAMING_OUTLINE_POINTS` 提前截断或简化。
+pub(super) fn raw_hull_extreme_points(mut points: Vec<(f64, f64)>) -> Vec<(f64, f64)> {
+    points.retain(|p| p.0.is_finite() && p.1.is_finite());
     points.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)));
     points.dedup_by(|a, b| (a.0 - b.0).abs() < 1e-6 && (a.1 - b.1).abs() < 1e-6);
-    if points.len() < 3 {
-        return None;
+    if points.len() <= 2 {
+        return points;
     }
     let cross = |o: (f64, f64), a: (f64, f64), b: (f64, f64)| {
         (a.0 - o.0) * (b.1 - o.1) - (a.1 - o.1) * (b.0 - o.0)
@@ -96,6 +99,16 @@ pub(super) fn convex_hull_from_points(mut points: Vec<(f64, f64)>) -> Option<Vec
         hull.push(p);
     }
     hull.pop();
+    hull
+}
+
+/// 按单调链计算给定二维点集的逆时针凸包（不足 3 个不共线点时返回 `None`）。
+pub fn convex_hull(points: Vec<(f64, f64)>) -> Option<Vec<(f64, f64)>> {
+    convex_hull_from_points(points)
+}
+
+pub(super) fn convex_hull_from_points(points: Vec<(f64, f64)>) -> Option<Vec<(f64, f64)>> {
+    let mut hull = raw_hull_extreme_points(points);
     if hull.len() < 3 {
         return None;
     }
@@ -237,9 +250,12 @@ pub fn burn_hull(text: &str) -> Option<Vec<(f64, f64)>> {
             continue;
         }
         if motion == 2 || motion == 3 {
-            // 仅按解析出的实际圆弧词判断是否有真实出光圆弧（大小写不敏感且忽略注释，兼容 I/J 正半径整圆）
+            // 仅按解析出的实际圆弧词判断是否有真实出光圆弧（大小写不敏感、忽略注释，支持单轴 I/J 省略零轴的整圆）
             let chord = (x - px).hypot(y - py);
-            let has_ij_full = matches!((i_val, j_val), (Some(i), Some(j)) if i.hypot(j) > 0.0);
+            let has_ij_full = (i_val.is_some() || j_val.is_some())
+                && i_val.unwrap_or(0.0).is_finite()
+                && j_val.unwrap_or(0.0).is_finite()
+                && i_val.unwrap_or(0.0).hypot(j_val.unwrap_or(0.0)) > 0.0;
             let has_r_arc = matches!(
                 r_val,
                 Some(r) if r.abs() > 0.0 && chord <= 2.0 * r.abs() && (chord > 0.0 || r < 0.0)

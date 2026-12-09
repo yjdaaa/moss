@@ -273,12 +273,9 @@ pub(crate) fn generate_draw_artifacts(
     let mut vector_details = None;
     let mut raster_details = None;
     let mut cut_json = None;
-    let mut raster_analysis: Option<(
-        laser_core::gcode::TimeEstimate,
-        Option<Vec<(f64, f64)>>,
-        usize,
-    )> = None;
-    let gcode_str = if let (Some(sketch), "vector") = (&sketch, mode) {
+    let (gcode_str, estimate, burn_hull, single_pass_lines) = if let (Some(sketch), "vector") =
+        (&sketch, mode)
+    {
         let (fill_request, fill_from_material) = merge_layer_options(
             object.get("fill_options"),
             recommendation.as_ref().and_then(|r| {
@@ -357,7 +354,7 @@ pub(crate) fn generate_draw_artifacts(
             false,
         )?;
         save_fast_rgba_png(&preview_rgba, &root.join(&path_preview_name))?;
-        laser_core::gcode::write_steps(
+        let bundle = laser_core::gcode::write_steps_with_analysis(
             &planned.steps,
             &laser_core::gcode::WriterOptions {
                 width_mm,
@@ -368,7 +365,15 @@ pub(crate) fn generate_draw_artifacts(
                 laser_mode: "M4",
                 power_scale: None,
             },
-        )?
+            params.passes,
+            &motion.profile,
+        )?;
+        (
+            bundle.gcode,
+            bundle.time_estimate,
+            bundle.burn_hull,
+            bundle.gcode_lines,
+        )
     } else if mode == "outline" {
         // 轮廓雕刻：深色区域描边（与 Python 版相同的灰度描摹、简化与点数预算），按成品尺寸缩放
         let luma_img = luma_img.as_ref().expect("非矢量模式已解码并合成灰度图");
@@ -410,7 +415,7 @@ pub(crate) fn generate_draw_artifacts(
             height_mm,
         )?;
         save_fast_rgba_png(&outline_rgba, &root.join(&path_preview_name))?;
-        laser_core::gcode::write_outline(
+        let bundle = laser_core::gcode::write_outline_with_analysis(
             &optimized.paths,
             &laser_core::gcode::WriterOptions {
                 width_mm,
@@ -421,7 +426,15 @@ pub(crate) fn generate_draw_artifacts(
                 laser_mode: "M4",
                 power_scale: None,
             },
-        )?
+            params.passes,
+            &motion.profile,
+        )?;
+        (
+            bundle.gcode,
+            bundle.time_estimate,
+            bundle.burn_hull,
+            bundle.gcode_lines,
+        )
     } else {
         // 转图片（2026-11-17 技术书 r45，与工作台图片同一套引擎）：按材料线距（可乘 line_interval_scale）重采样到
         // 成品尺寸，图片模式默认自动识别（画板线稿多为 Otsu 阈值，也可选 Jarvis 等抖动、灰度变功率），
@@ -477,28 +490,23 @@ pub(crate) fn generate_draw_artifacts(
             &motion.profile,
         )?;
         raster_details = Some((prepared, extras, gray_power, interval_scale));
-        raster_analysis = Some((bundle.time_estimate, bundle.burn_hull, bundle.gcode_lines));
-        bundle.gcode
+        (
+            bundle.gcode,
+            bundle.time_estimate,
+            bundle.burn_hull,
+            bundle.gcode_lines,
+        )
     };
 
     let gcode_str = feedback::repeat_generated(&gcode_str, params.passes);
     let gcode_path = root.join(format!("{id}.gcode"));
     std::fs::write(&gcode_path, gcode_str.as_bytes()).map_err(|error| error.to_string())?;
 
-    let (estimate, frame_hull_val, gcode_lines) = match raster_analysis {
-        Some((est, hull, single_pass_lines)) => {
-            let lines = if params.passes <= 1 {
-                single_pass_lines
-            } else {
-                gcode_line_count(&gcode_str)
-            };
-            (est, frame_hull_points_json(hull.as_deref()), lines)
-        }
-        None => (
-            laser_core::gcode::estimate_time_with(&gcode_str, &motion.profile),
-            frame_hull_json(&gcode_str),
-            gcode_line_count(&gcode_str),
-        ),
+    let frame_hull_val = frame_hull_points_json(burn_hull.as_deref());
+    let gcode_lines = if params.passes <= 1 {
+        single_pass_lines
+    } else {
+        gcode_line_count(&gcode_str)
     };
 
     let img_name = format!("{id}.png");

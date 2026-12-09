@@ -1,5 +1,7 @@
 //! 路线规划：最近邻贪心 + 2-opt 排序、内部优先、尖角起刀与去重复线。
 
+use std::collections::HashMap;
+
 use super::{Unit, close_contour, distance, finite};
 use crate::gcode::Step;
 use crate::safety::SafetyError;
@@ -12,6 +14,9 @@ pub const OVERLAP_TOLERANCE_MM: f64 = 0.01;
 const TWO_OPT_MAX_UNITS: usize = 2_500;
 
 const TWO_OPT_MAX_PASSES: usize = 40;
+
+/// 确定性 2-opt 比较次数上限（取代原 400 ms 挂钟截止，确保高并发负载下同输入产出逐字节一致的刀路与 SHA-256）。
+const TWO_OPT_MAX_EVALS: usize = 4_000_000;
 
 /// 拐角判定：前后两条边方向变化超过这个角度（度）算尖角。
 const CORNER_TURN_DEG: f64 = 45.0;
@@ -47,15 +52,56 @@ fn ring(points: &[Point]) -> &[Point] {
     &points[..points.len() - 1]
 }
 
-/// 预先算好的每个单元的进出点与可选起刀点。
+/// 预先算好的每个单元的进出点、候选起刀点及候选进点 AABB（供贪心下界剪枝）。
 struct Prepared {
     units: Vec<Unit>,
     /// 开放线段 / 扫描区块：[正走, 倒走] 的 (进点, 出点)
     ends: Vec<[(Point, Point); 2]>,
     /// 闭合轮廓可选的起刀顶点下标（优先尖角）
     starts: Vec<Vec<usize>>,
+    /// 每个单元全部候选进点的包围盒 `(min_x, min_y, max_x, max_y)`
+    entry_boxes: Vec<(f64, f64, f64, f64)>,
     /// 倒着走正好是原路反过来（2-opt 的前提）
     symmetric: bool,
+}
+
+#[inline]
+fn polyline_length(points: &[Point]) -> f64 {
+    points.windows(2).map(|w| distance(w[0], w[1])).sum()
+}
+
+#[inline]
+fn points_bbox(points: &[Point]) -> (f64, f64, f64, f64) {
+    let mut min_x = f64::INFINITY;
+    let mut min_y = f64::INFINITY;
+    let mut max_x = f64::NEG_INFINITY;
+    let mut max_y = f64::NEG_INFINITY;
+    for &(x, y) in points {
+        min_x = min_x.min(x);
+        min_y = min_y.min(y);
+        max_x = max_x.max(x);
+        max_y = max_y.max(y);
+    }
+    (min_x, min_y, max_x, max_y)
+}
+
+#[inline]
+fn aabb_min_dist_sq(p: Point, b: (f64, f64, f64, f64)) -> f64 {
+    let dx = if p.0 < b.0 {
+        b.0 - p.0
+    } else if p.0 > b.2 {
+        p.0 - b.2
+    } else {
+        0.0
+    };
+    let dy = if p.1 < b.1 {
+        b.1 - p.1
+    } else if p.1 > b.3 {
+        p.1 - b.3
+    } else {
+        0.0
+    };
+    dx * dx + dy * dy
 }
 
 fn corner_vertices(points: &[Point]) -> Vec<usize> {
@@ -77,6 +123,7 @@ fn corner_vertices(points: &[Point]) -> Vec<usize> {
 fn prepare(units: Vec<Unit>, prefer_corners: bool) -> Prepared {
     let mut ends = Vec::with_capacity(units.len());
     let mut starts = Vec::with_capacity(units.len());
+    let mut entry_boxes = Vec::with_capacity(units.len());
     let mut symmetric = true;
     for unit in &units {
         match unit {
@@ -86,15 +133,37 @@ fn prepare(units: Vec<Unit>, prefer_corners: bool) -> Prepared {
                 } else {
                     Vec::new()
                 };
-                starts.push(if corners.is_empty() {
+                let candidates: Vec<usize> = if corners.is_empty() {
                     (0..ring(points).len()).collect()
                 } else {
                     corners
-                });
+                };
+                let r = ring(points);
+                let mut b = (
+                    f64::INFINITY,
+                    f64::INFINITY,
+                    f64::NEG_INFINITY,
+                    f64::NEG_INFINITY,
+                );
+                for &idx in &candidates {
+                    let p = r[idx];
+                    b.0 = b.0.min(p.0);
+                    b.1 = b.1.min(p.1);
+                    b.2 = b.2.max(p.0);
+                    b.3 = b.3.max(p.1);
+                }
+                entry_boxes.push(b);
+                starts.push(candidates);
                 ends.push([(points[0], points[0]); 2]);
             }
             Unit::Open(points) => {
                 let (first, last) = (points[0], points[points.len() - 1]);
+                entry_boxes.push((
+                    first.0.min(last.0),
+                    first.1.min(last.1),
+                    first.0.max(last.0),
+                    first.1.max(last.1),
+                ));
                 starts.push(Vec::new());
                 ends.push([(first, last), (last, first)]);
             }
@@ -112,6 +181,12 @@ fn prepare(units: Vec<Unit>, prefer_corners: bool) -> Prepared {
                 {
                     symmetric = false;
                 }
+                entry_boxes.push((
+                    forward.0.0.min(backward.0.0),
+                    forward.0.1.min(backward.0.1),
+                    forward.0.0.max(backward.0.0),
+                    forward.0.1.max(backward.0.1),
+                ));
                 starts.push(Vec::new());
                 ends.push([forward, backward]);
             }
@@ -121,6 +196,7 @@ fn prepare(units: Vec<Unit>, prefer_corners: bool) -> Prepared {
         units,
         ends,
         starts,
+        entry_boxes,
         symmetric,
     }
 }
@@ -213,29 +289,42 @@ fn polygon_area(polygon: &[Point]) -> f64 {
         / 2.0
 }
 
-/// 每个闭合轮廓里面包着哪些闭合轮廓（只用于切割先内后外）。
+/// 每个闭合轮廓里面包着哪些闭合轮廓（只用于切割先内后外；带 AABB 预过滤避免无效射线检测）。
 fn containment(units: &[Unit]) -> Vec<Vec<usize>> {
-    let areas: Vec<f64> = units
+    let meta: Vec<Option<(f64, (f64, f64, f64, f64))>> = units
         .iter()
         .map(|unit| match unit {
-            Unit::Closed(points) => polygon_area(points),
-            _ => 0.0,
+            Unit::Closed(points) => Some((polygon_area(points), points_bbox(points))),
+            _ => None,
         })
         .collect();
     units
         .iter()
         .enumerate()
         .map(|(i, outer)| {
-            let Unit::Closed(polygon) = outer else {
+            let (Unit::Closed(polygon), Some((outer_area, (ox0, oy0, ox1, oy1)))) =
+                (outer, meta[i])
+            else {
                 return Vec::new();
             };
             units
                 .iter()
                 .enumerate()
-                .filter(|(j, inner)| {
-                    *j != i
-                        && areas[*j] < areas[i]
-                        && matches!(inner, Unit::Closed(points) if point_in_polygon(points[0], polygon))
+                .filter(|&(j, inner)| {
+                    if j == i {
+                        return false;
+                    }
+                    let (Unit::Closed(points), Some((inner_area, _))) = (inner, meta[j]) else {
+                        return false;
+                    };
+                    if inner_area >= outer_area {
+                        return false;
+                    }
+                    let p0 = points[0];
+                    if p0.0 < ox0 || p0.0 > ox1 || p0.1 < oy0 || p0.1 > oy1 {
+                        return false;
+                    }
+                    point_in_polygon(p0, polygon)
                 })
                 .map(|(j, _)| j)
                 .collect()
@@ -277,29 +366,34 @@ fn duplicates(a: &Unit, b: &Unit) -> bool {
 }
 
 /// 去掉重复的轮廓与线段（同 LightBurn“Remove Overlapping Lines”的整条重复部分），返回去掉几条。
+/// 按 `(量化长度桶, 顶点数)` 分桶检索相邻桶 `bucket-1..=bucket+1`，并保持“保留首个”的严格等价语义。
 fn remove_duplicates(units: &mut Vec<Unit>) -> usize {
-    let key = |unit: &Unit| match unit {
-        Unit::Closed(points) | Unit::Open(points) => {
-            let length = burn_length(&vec![points.clone()]);
-            Some(((length / 0.1).round() as i64, points.len()))
-        }
-        Unit::Scan(_) => None,
-    };
-    let keys: Vec<Option<(i64, usize)>> = units.iter().map(key).collect();
+    let mut buckets: HashMap<(i64, usize), Vec<usize>> = HashMap::new();
     let mut keep = vec![true; units.len()];
     for i in 0..units.len() {
-        if !keep[i] || keys[i].is_none() {
-            continue;
-        }
-        for j in i + 1..units.len() {
-            if keep[j]
-                && keys[j].is_some_and(|k| {
-                    keys[i].is_some_and(|ki| (ki.0 - k.0).abs() <= 1 && ki.1 == k.1)
-                })
-                && duplicates(&units[i], &units[j])
-            {
-                keep[j] = false;
+        let Some((len_bucket, count)) = (match &units[i] {
+            Unit::Closed(points) | Unit::Open(points) => {
+                Some(((polyline_length(points) / 0.1).round() as i64, points.len()))
             }
+            Unit::Scan(_) => None,
+        }) else {
+            continue;
+        };
+        let mut is_dup = false;
+        'probe: for delta in -1_i64..=1 {
+            if let Some(candidates) = buckets.get(&(len_bucket.saturating_add(delta), count)) {
+                for &prev in candidates {
+                    if duplicates(&units[prev], &units[i]) {
+                        is_dup = true;
+                        break 'probe;
+                    }
+                }
+            }
+        }
+        if is_dup {
+            keep[i] = false;
+        } else {
+            buckets.entry((len_bucket, count)).or_default().push(i);
         }
     }
     let removed = keep.iter().filter(|k| !**k).count();
@@ -359,7 +453,7 @@ pub fn burn_paths(steps: &[Step]) -> Paths {
 
 fn unit_burn(unit: &Unit) -> f64 {
     match unit {
-        Unit::Closed(points) | Unit::Open(points) => burn_length(&vec![points.clone()]),
+        Unit::Closed(points) | Unit::Open(points) => polyline_length(points),
         Unit::Scan(block) => block.burn_length(),
     }
 }
@@ -409,35 +503,72 @@ pub fn plan(units: Vec<Unit>, start: Point, options: &PlanOptions) -> Result<Pla
         .collect();
     let before = prepared.travel(&naive, start);
 
-    // 1. 贪心：每次挑离当前位置最近、且（切割时）里面的轮廓都已切完的单元
+    // 1. 贪心：维护就绪队列（remaining_inner == 0）+ 保守 AABB 下界剪枝 + O(1) swap_remove；
+    //    等距时按 unit 下标升序决胜，保持与原线性扫描 100% 相同的 tie-break 确定性。
     let mut done = vec![false; n];
+    let mut remaining_inner: Vec<usize> = inner.iter().map(Vec::len).collect();
+    let mut parents: Vec<Vec<usize>> = vec![Vec::new(); n];
+    for (outer, children) in inner.iter().enumerate() {
+        for &child in children {
+            parents[child].push(outer);
+        }
+    }
+    let mut ready: Vec<usize> = (0..n).filter(|&u| remaining_inner[u] == 0).collect();
     let mut order: Vec<Placed> = Vec::with_capacity(n);
     let mut current = start;
     for _ in 0..n {
-        let mut best: Option<(Placed, f64)> = None;
-        for unit in 0..n {
-            if done[unit] || inner[unit].iter().any(|&j| !done[j]) {
-                continue;
+        let mut best: Option<(usize, Placed, f64)> = None;
+        let mut best_sq_guard = f64::INFINITY;
+        for (pos, &unit) in ready.iter().enumerate() {
+            if best_sq_guard.is_finite() {
+                let lb = aabb_min_dist_sq(current, prepared.entry_boxes[unit]);
+                if lb.is_finite() && lb > best_sq_guard {
+                    continue;
+                }
             }
-            let candidate = prepared.best_entry(unit, current);
-            if best.is_none_or(|(_, d)| candidate.1 < d) {
-                best = Some(candidate);
+            let (cand_placed, cand_dist) = prepared.best_entry(unit, current);
+            let is_better = match best {
+                None => true,
+                Some((_, prev_placed, prev_dist)) => {
+                    cand_dist < prev_dist || (cand_dist == prev_dist && unit < prev_placed.unit)
+                }
+            };
+            if is_better {
+                best = Some((pos, cand_placed, cand_dist));
+                let sq = cand_dist * cand_dist;
+                best_sq_guard = if sq > 0.0 && sq.is_finite() {
+                    sq * (1.0 + 1e-12)
+                } else {
+                    f64::INFINITY
+                };
             }
         }
         // 包含关系成环（数值退化）时放开约束，保证每个单元都排进去
-        let (placed, _) = best.unwrap_or_else(|| {
+        let placed = if let Some((pos, placed, _)) = best {
+            ready.swap_remove(pos);
+            placed
+        } else {
             let unit = (0..n).find(|&u| !done[u]).unwrap_or(0);
-            prepared.best_entry(unit, current)
-        });
+            prepared.best_entry(unit, current).0
+        };
         done[placed.unit] = true;
+        for &parent in &parents[placed.unit] {
+            if remaining_inner[parent] > 0 {
+                remaining_inner[parent] -= 1;
+                if remaining_inner[parent] == 0 && !done[parent] {
+                    ready.push(parent);
+                }
+            }
+        }
         current = prepared.exit(placed);
         order.push(placed);
     }
 
-    // 2. 2-opt：整段反向能缩短空走就保留（切割先内后外、或有单向扫描区块时不做）
+    // 2. 2-opt：整段反向能缩短空走就保留（切割先内后外、或有单向扫描区块时不做）；
+    //    用确定性比较次数预算替代挂钟时间，消除多核高负载非确定性。
     let mut strategy = "nearest_neighbor";
     if !options.inside_first && prepared.symmetric && n > 2 && n <= TWO_OPT_MAX_UNITS {
-        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(400);
+        let mut evals = 0usize;
         let flip = |placed: Placed| match prepared.units[placed.unit] {
             Unit::Closed(_) => placed,
             _ => Placed {
@@ -467,9 +598,10 @@ pub fn plan(units: Vec<Unit>, start: Point, options: &PlanOptions) -> Result<Pla
                         improved = true;
                         strategy = "nearest_neighbor+2opt";
                     }
-                }
-                if std::time::Instant::now() > deadline {
-                    break 'passes;
+                    evals += 1;
+                    if evals >= TWO_OPT_MAX_EVALS {
+                        break 'passes;
+                    }
                 }
             }
             if !improved {

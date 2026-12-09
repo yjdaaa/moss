@@ -15,7 +15,7 @@ struct FontCacheEntry {
     len: u64,
     modified: Option<SystemTime>,
     bytes: Arc<[u8]>,
-    last_used: u64,
+    last_used: AtomicU64,
 }
 
 #[derive(Default)]
@@ -52,46 +52,48 @@ pub fn load_font_bytes(path: &Path) -> std::io::Result<Arc<[u8]>> {
         && entry.len == meta_len
         && entry.modified == modified
     {
+        entry.last_used.store(font_cache_clock(), Ordering::Relaxed);
         return Ok(Arc::clone(&entry.bytes));
     }
     let raw = std::fs::read(path)?;
     let bytes_len = raw.len();
     let bytes: Arc<[u8]> = raw.into();
-    // 仅缓存大小一致、未超过单文件上限且能通过 ttf_parser 基础校验的合法字体
-    if bytes_len as u64 == meta_len
+    let cacheable = bytes_len as u64 == meta_len
         && bytes_len <= FONT_CACHE_MAX_ENTRY_BYTES
-        && Face::parse(&bytes, 0).is_ok()
-        && let Ok(mut guard) = font_bytes_cache().write()
-    {
+        && Face::parse(&bytes, 0).is_ok();
+    if let Ok(mut guard) = font_bytes_cache().write() {
+        // 无论新文件是否合法可缓存，先清理该路径已失效的旧条目，防止坏文件或超大文件残留占用预算
         if let Some(old) = guard.entries.remove(path) {
             guard.total_bytes = guard.total_bytes.saturating_sub(old.bytes.len());
         }
-        while !guard.entries.is_empty()
-            && (guard.entries.len() >= FONT_CACHE_MAX_ENTRIES
-                || guard.total_bytes.saturating_add(bytes_len) > FONT_CACHE_MAX_TOTAL_BYTES)
-        {
-            let Some(evict_key) = guard
-                .entries
-                .iter()
-                .min_by_key(|(_, entry)| entry.last_used)
-                .map(|(k, _)| k.clone())
-            else {
-                break;
-            };
-            if let Some(evicted) = guard.entries.remove(&evict_key) {
-                guard.total_bytes = guard.total_bytes.saturating_sub(evicted.bytes.len());
+        if cacheable {
+            while !guard.entries.is_empty()
+                && (guard.entries.len() >= FONT_CACHE_MAX_ENTRIES
+                    || guard.total_bytes.saturating_add(bytes_len) > FONT_CACHE_MAX_TOTAL_BYTES)
+            {
+                let Some(evict_key) = guard
+                    .entries
+                    .iter()
+                    .min_by_key(|(_, entry)| entry.last_used.load(Ordering::Relaxed))
+                    .map(|(k, _)| k.clone())
+                else {
+                    break;
+                };
+                if let Some(evicted) = guard.entries.remove(&evict_key) {
+                    guard.total_bytes = guard.total_bytes.saturating_sub(evicted.bytes.len());
+                }
             }
+            guard.total_bytes = guard.total_bytes.saturating_add(bytes_len);
+            guard.entries.insert(
+                path.to_path_buf(),
+                FontCacheEntry {
+                    len: meta_len,
+                    modified,
+                    bytes: Arc::clone(&bytes),
+                    last_used: AtomicU64::new(font_cache_clock()),
+                },
+            );
         }
-        guard.total_bytes = guard.total_bytes.saturating_add(bytes_len);
-        guard.entries.insert(
-            path.to_path_buf(),
-            FontCacheEntry {
-                len: meta_len,
-                modified,
-                bytes: Arc::clone(&bytes),
-                last_used: font_cache_clock(),
-            },
-        );
     }
     Ok(bytes)
 }
@@ -813,6 +815,43 @@ mod tests {
         let bad1 = load_font_bytes(&invalid).unwrap();
         let bad2 = load_font_bytes(&invalid).unwrap();
         assert!(!Arc::ptr_eq(&bad1, &bad2), "非法字体不得驻留缓存");
+
+        // 已缓存的合法路径被覆写为损坏文件后，必须清理旧缓存条目并随后重新加载恢复
+        std::fs::write(&path, b"corrupted-font-bytes").unwrap();
+        let corrupted = load_font_bytes(&path).unwrap();
+        assert_eq!(&*corrupted, b"corrupted-font-bytes");
+        std::fs::write(&path, original).unwrap();
+        let restored = load_font_bytes(&path).unwrap();
+        assert!(
+            !Arc::ptr_eq(&third, &restored),
+            "被损坏覆写淘汰后的旧 Arc 不得残留在缓存中"
+        );
+
+        // 真 LRU：热点字体持续命中后，插入超过 FONT_CACHE_MAX_ENTRIES 个新字体时不应被先逐出
+        let hot_path = temp.join("hot-00.ttf");
+        std::fs::write(&hot_path, original).unwrap();
+        let hot_first = load_font_bytes(&hot_path).unwrap();
+        let cold_path = temp.join("cold-01.ttf");
+        std::fs::write(&cold_path, original).unwrap();
+        let cold_first = load_font_bytes(&cold_path).unwrap();
+        for idx in 0..FONT_CACHE_MAX_ENTRIES {
+            // 每轮触碰 hot_path 刷新其 last_used
+            let hit = load_font_bytes(&hot_path).unwrap();
+            assert!(Arc::ptr_eq(&hot_first, &hit));
+            let filler = temp.join(format!("filler-{idx:02}.ttf"));
+            std::fs::write(&filler, original).unwrap();
+            let _ = load_font_bytes(&filler).unwrap();
+        }
+        let hot_after = load_font_bytes(&hot_path).unwrap();
+        assert!(
+            Arc::ptr_eq(&hot_first, &hot_after),
+            "真 LRU 应保留持续命中的热点字体"
+        );
+        let cold_after = load_font_bytes(&cold_path).unwrap();
+        assert!(
+            !Arc::ptr_eq(&cold_first, &cold_after),
+            "最久未使用的冷字体应已被逐出"
+        );
 
         let _ = std::fs::remove_dir_all(&temp);
     }

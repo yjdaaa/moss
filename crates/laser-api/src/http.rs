@@ -66,22 +66,55 @@ pub(crate) fn header_value(head: &str, name: &str) -> Option<String> {
     })
 }
 
+/// 分离存放 HTTP 响应头与响应体，避免在拼装文件体、附加 CORS 头或改写 Keep-Alive 时整包拷贝数十 MB 载荷。
+/// 对于小型合并响应（如 JSON），整份报文可留在 `head` 中且 `body` 为空。
+#[derive(Debug, Clone)]
+pub(crate) struct RawHttpResponse {
+    pub(crate) head: Vec<u8>,
+    pub(crate) body: Vec<u8>,
+}
+
+impl RawHttpResponse {
+    pub(crate) fn from_combined(raw: Vec<u8>) -> Self {
+        Self {
+            head: raw,
+            body: Vec::new(),
+        }
+    }
+
+    pub(crate) fn from_parts(head: Vec<u8>, body: Vec<u8>) -> Self {
+        Self { head, body }
+    }
+
+    /// 在状态行之后插入允许来源的 CORS 头：仅修改 `head`，完全不触碰大体积 `body`。
+    pub(crate) fn with_cors_headers(mut self, origin: &str) -> Self {
+        let Some(line_end) = self.head.windows(2).position(|window| window == b"\r\n") else {
+            return self;
+        };
+        let cors = cors_header_block(origin);
+        let cors_bytes = cors.as_bytes();
+        let mut out = Vec::with_capacity(self.head.len() + cors_bytes.len());
+        out.extend_from_slice(&self.head[..line_end + 2]);
+        out.extend_from_slice(cors_bytes);
+        out.extend_from_slice(&self.head[line_end + 2..]);
+        self.head = out;
+        self
+    }
+
+    pub(crate) fn into_bytes(mut self) -> Vec<u8> {
+        if self.body.is_empty() {
+            return self.head;
+        }
+        self.head.reserve(self.body.len());
+        self.head.extend_from_slice(&self.body);
+        self.head
+    }
+}
+
 fn cors_header_block(origin: &str) -> String {
     format!(
         "Access-Control-Allow-Origin: {origin}\r\nVary: Origin\r\nAccess-Control-Allow-Methods: {CORS_ALLOW_METHODS}\r\nAccess-Control-Allow-Headers: {CORS_ALLOW_HEADERS}\r\n"
     )
-}
-
-/// 在状态行之后插入允许来源的 CORS 头。响应构造函数本身不再输出任何 CORS 头。
-pub(crate) fn with_cors_headers(response: Vec<u8>, origin: &str) -> Vec<u8> {
-    let Some(line_end) = response.windows(2).position(|window| window == b"\r\n") else {
-        return response;
-    };
-    let mut out = Vec::with_capacity(response.len() + 256);
-    out.extend_from_slice(&response[..line_end + 2]);
-    out.extend_from_slice(cors_header_block(origin).as_bytes());
-    out.extend_from_slice(&response[line_end + 2..]);
-    out
 }
 
 /// `OPTIONS` 响应：允许来源时带 CORS 头与缓存时长；无 `Origin` 时只返回空 200。
@@ -138,22 +171,13 @@ pub(crate) fn http_json_with_headers(
     out
 }
 
-pub(crate) fn http_bytes_with_disposition(
-    status: u16,
-    content_type: &str,
-    disposition: Option<&str>,
-    bytes: Vec<u8>,
-) -> Vec<u8> {
-    http_bytes_with_cache(status, content_type, disposition, "no-store", bytes)
-}
-
-pub(crate) fn http_bytes_with_cache(
+pub(crate) fn http_bytes_wire_with_cache(
     status: u16,
     content_type: &str,
     disposition: Option<&str>,
     cache_control: &str,
     bytes: Vec<u8>,
-) -> Vec<u8> {
+) -> RawHttpResponse {
     let reason = if status == 200 { "OK" } else { "Not Found" };
     let disp_header = match disposition {
         Some(d) => format!("Content-Disposition: {d}\r\n"),
@@ -162,15 +186,13 @@ pub(crate) fn http_bytes_with_cache(
     let head = format!(
         "HTTP/1.1 {status} {reason}\r\nContent-Type: {content_type}\r\n{disp_header}Cache-Control: {cache_control}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
         bytes.len()
-    );
-    let mut out = Vec::with_capacity(head.len() + bytes.len());
-    out.extend_from_slice(head.as_bytes());
-    out.extend_from_slice(&bytes);
-    out
+    )
+    .into_bytes();
+    RawHttpResponse::from_parts(head, bytes)
 }
 
-pub(crate) fn http_bytes(status: u16, content_type: &str, bytes: Vec<u8>) -> Vec<u8> {
-    http_bytes_with_disposition(status, content_type, None, bytes)
+pub(crate) fn http_bytes_wire(status: u16, content_type: &str, bytes: Vec<u8>) -> RawHttpResponse {
+    http_bytes_wire_with_cache(status, content_type, None, "no-store", bytes)
 }
 
 pub(crate) fn http_sse(body: String) -> Vec<u8> {
@@ -252,6 +274,27 @@ pub fn parse_json_object(
         serde_json::Value::Object(map) => Ok(map),
         _ => Err("JSON 顶层必须是对象".into()),
     }
+}
+
+/// 优先接管前置（如过程记录阶段）已解析好的 JSON 对象，避免大请求体在单次 HTTP 请求内重复 `serde_json::from_slice`。
+pub(crate) fn take_or_parse_json_object(
+    body: &[u8],
+    limit: usize,
+    pre_parsed: Option<serde_json::Value>,
+) -> Result<serde_json::Map<String, serde_json::Value>, String> {
+    if body.len() > limit {
+        return Err("请求体过大".into());
+    }
+    if body.is_empty() {
+        return Ok(serde_json::Map::new());
+    }
+    if let Some(value) = pre_parsed {
+        return match value {
+            serde_json::Value::Object(map) => Ok(map),
+            _ => Err("JSON 顶层必须是对象".into()),
+        };
+    }
+    parse_json_object(body, limit)
 }
 
 pub fn parse_bool(value: Option<&serde_json::Value>, default: bool) -> bool {

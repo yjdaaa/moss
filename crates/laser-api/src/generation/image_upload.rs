@@ -163,17 +163,20 @@ fn prepare_raster_writer(
     Ok((writer_options, gray_power))
 }
 
-/// 写出位图程序体（供多图层任务合并，支持 `origin_offset_mm` 偏移）。
-pub(super) fn write_prepared_raster_body(
+/// 写出紧凑位图层程序体并直连 IR 分析（供多图层任务合并，支持 `origin_offset_mm` 偏移，
+/// 免百万 `Vec<String>` 分配、`last_body_xy` 与文本重解析）。
+pub(super) fn write_prepared_raster_layer_body_with_analysis(
     prepared: &laser_core::image_job::PreparedRaster,
     extras: &ImageModeExtras,
     scan: &ParsedFill,
     material: &str,
     power: i32,
     feed_rate: i32,
+    passes: u32,
     work_area: (f64, f64),
     origin_offset_mm: (f64, f64),
-) -> Result<(Vec<String>, Option<(i32, i32)>), String> {
+    profile: &laser_core::gcode::MotionProfile,
+) -> Result<(laser_core::gcode::RasterLayerBodyBundle, Option<(i32, i32)>), String> {
     let (writer_options, gray_power) = prepare_raster_writer(
         prepared,
         extras,
@@ -188,21 +191,28 @@ pub(super) fn write_prepared_raster_body(
         (&prepared.levels, prepared.gray_levels, gray_power)
     {
         let table = laser_core::raster::grayscale_power_table(count, min_power, power);
-        let body =
-            laser_core::gcode::write_grayscale_raster_body_flat(levels, &table, &writer_options)
-                .map_err(|e| e.to_string())?;
-        Ok((body, gray_power))
+        let bundle = laser_core::gcode::write_grayscale_raster_layer_body_flat_with_analysis(
+            levels,
+            &table,
+            &writer_options,
+            passes,
+            profile,
+        )
+        .map_err(|e| e.to_string())?;
+        Ok((bundle, gray_power))
     } else {
         let plan = laser_core::raster::raster_plan_flat(&prepared.bitmap, "horizontal", "scanline")
             .map_err(|e| e.to_string())?;
-        let body = laser_core::gcode::write_raster_body(
+        let bundle = laser_core::gcode::write_raster_layer_body_with_analysis(
             &plan,
             prepared.grid_width as usize,
             prepared.grid_height as usize,
             &writer_options,
+            passes,
+            profile,
         )
         .map_err(|e| e.to_string())?;
-        Ok((body, None))
+        Ok((bundle, None))
     }
 }
 
@@ -547,7 +557,7 @@ pub(crate) fn generate_image_or_gcode_artifacts(
             )
             .map_err(|e| e.to_string())?;
             save_fast_rgba_png(&outline_img, &preview_path)?;
-            let gcode = laser_core::gcode::write_outline(
+            let bundle = laser_core::gcode::write_outline_with_analysis(
                 &optimized.paths,
                 &laser_core::gcode::WriterOptions {
                     width_mm,
@@ -558,9 +568,19 @@ pub(crate) fn generate_image_or_gcode_artifacts(
                     laser_mode: "M4",
                     power_scale: None,
                 },
+                params.passes,
+                &motion.profile,
             )
             .map_err(|e| e.to_string())?;
-            (gcode, None, width_mm, height_mm, auto_fitted, None, None)
+            (
+                bundle.gcode,
+                None,
+                width_mm,
+                height_mm,
+                auto_fitted,
+                None,
+                Some((bundle.time_estimate, bundle.burn_hull, bundle.gcode_lines)),
+            )
         } else {
             let prepared = laser_core::image_job::prepare_raster(&luma_img, &raster_options)?;
             let (bundle, gray) = write_prepared_raster_with_analysis(
@@ -730,12 +750,14 @@ pub(crate) fn generate_image_or_gcode_artifacts(
 
         let fingerprint = crate::sha256_hex(&gcode_bytes);
 
-        let estimate = laser_core::gcode::estimate_time_with(&gcode_str, &motion.profile);
-
-        // 2026-11-16（技术书 r41）：G2/G3 圆弧按弦高容差拆成折线画出，并跟踪 G90/G91、G20/G21、G92 与模态移动
-        let toolpath = laser_core::gcode::preview_toolpath(&gcode_str);
-        let mut paths = toolpath.paths;
-        let (min_x, min_y, max_x, max_y) = toolpath.bounds.unwrap_or((0.0, 0.0, 50.0, 50.0));
+        // 单遍零分配解析：同步产出轨迹预览、精准工时与非空行数（气泵 M7/M8 已由上方零分配 feed_scan 顺带收集）
+        let analyzed =
+            laser_core::gcode::analyze_uploaded_gcode_toolpath(&gcode_str, &motion.profile);
+        let estimate = analyzed.time_estimate;
+        let gcode_lines = analyzed.non_empty_lines;
+        let mut paths = analyzed.toolpath.paths;
+        let (min_x, min_y, max_x, max_y) =
+            analyzed.toolpath.bounds.unwrap_or((0.0, 0.0, 50.0, 50.0));
 
         let width_mm = (max_x - min_x).max(1.0);
         let height_mm = (max_y - min_y).max(1.0);
@@ -771,10 +793,7 @@ pub(crate) fn generate_image_or_gcode_artifacts(
             "gcode_sha256".into(),
             serde_json::Value::String(fingerprint),
         );
-        res.insert(
-            "gcode_lines".into(),
-            serde_json::json!(gcode_line_count(&gcode_str)),
-        );
+        res.insert("gcode_lines".into(), serde_json::json!(gcode_lines));
         res.insert("gcode_bytes".into(), serde_json::json!(gcode_bytes.len()));
         res.insert(
             "material".into(),
@@ -801,16 +820,17 @@ pub(crate) fn generate_image_or_gcode_artifacts(
         {
             res.insert("warnings".into(), serde_json::json!([warning]));
         }
-        if let Some(known_air) = uploaded_gcode_known_air {
-            let (uses_m7, uses_m8) = crate::send::gcode_air_commands_in_text(&gcode_str);
-            if let Some(notice) =
-                crate::send::format_uploaded_gcode_air_notice(uses_m7, uses_m8, known_air)
-            {
-                res.insert(
-                    "air_assist_notice".into(),
-                    serde_json::Value::String(notice),
-                );
-            }
+        if let Some(known_air) = uploaded_gcode_known_air
+            && let Some(notice) = crate::send::format_uploaded_gcode_air_notice(
+                feed_scan.uses_m7,
+                feed_scan.uses_m8,
+                known_air,
+            )
+        {
+            res.insert(
+                "air_assist_notice".into(),
+                serde_json::Value::String(notice),
+            );
         }
         return Ok(Some(res));
     }

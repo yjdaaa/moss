@@ -1,7 +1,9 @@
 //! HTTP API 端到端性能回归基准：覆盖上传、图片预览、多图层画板预览、文字外框切割与 12 并发吞吐。
 
 use std::fs;
-use std::io::Cursor;
+use std::io::{Cursor, Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
@@ -10,6 +12,16 @@ use image::{DynamicImage, Rgb, RgbImage};
 use laser_api::ApiService;
 use laser_contracts::builtin_material_library;
 use laser_runtime::{LaserSettings, RuntimeDb, SplitSqliteStore};
+
+fn current_rss_mb() -> Option<f64> {
+    let pid = std::process::id().to_string();
+    let out = std::process::Command::new("ps")
+        .args(["-o", "rss=", "-p", &pid])
+        .output()
+        .ok()?;
+    let kb: f64 = String::from_utf8_lossy(&out.stdout).trim().parse().ok()?;
+    Some(kb / 1024.0)
+}
 
 fn ms(t: Instant) -> f64 {
     t.elapsed().as_secs_f64() * 1000.0
@@ -52,6 +64,42 @@ fn http_post(path: &str, body: &[u8]) -> Vec<u8> {
 
 fn http_get(path: &str) -> Vec<u8> {
     format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1:9666\r\n\r\n").into_bytes()
+}
+
+fn read_http_response_from_tcp(stream: &mut TcpStream) -> Vec<u8> {
+    let mut buf = Vec::with_capacity(64 * 1024);
+    let mut chunk = [0u8; 65536];
+    let mut expected_total: Option<usize> = None;
+    loop {
+        let n = stream.read(&mut chunk).expect("tcp read");
+        if n == 0 {
+            break;
+        }
+        buf.extend_from_slice(&chunk[..n]);
+        if expected_total.is_none()
+            && let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n")
+        {
+            let head = String::from_utf8_lossy(&buf[..pos]);
+            let cl = head
+                .lines()
+                .skip(1)
+                .find_map(|l| {
+                    let (k, v) = l.split_once(':')?;
+                    k.trim()
+                        .eq_ignore_ascii_case("content-length")
+                        .then(|| v.trim().parse::<usize>().ok())
+                        .flatten()
+                })
+                .unwrap_or(0);
+            expected_total = Some(pos + 4 + cl);
+        }
+        if let Some(total) = expected_total
+            && buf.len() >= total
+        {
+            break;
+        }
+    }
+    buf
 }
 
 fn json_body(resp: &[u8]) -> serde_json::Value {
@@ -150,7 +198,108 @@ fn main() {
         get_resp.len() as f64 / 1e6,
     );
 
-    // 2. 图片轮廓描边（测量 image_upload 是否白跑 prepare_raster）
+    // 1b. 2000x2000 照片（R2）上传 + Jarvis 工作流预览 + 真实回环 TCP 带 Origin 的 /preview 零拷贝拉取
+    let png2000 = synthetic_photo_png(2000, 2000);
+    let b64_2000 = base64::engine::general_purpose::STANDARD.encode(&png2000);
+    let upload2_body = serde_json::to_vec(&serde_json::json!({
+        "filename": "photo_2000.png",
+        "content_base64": format!("data:image/png;base64,{b64_2000}")
+    }))
+    .expect("upload2 json");
+    let upload2_req = http_post("/api/upload", &upload2_body);
+    let t = Instant::now();
+    let upload2_resp = service.handle_http(&upload2_req);
+    let t_upload2 = ms(t);
+    let uploaded2_file = json_body(&upload2_resp)["result"]["file_path"]
+        .as_str()
+        .expect("file_path r2")
+        .to_owned();
+
+    let wf2_body = serde_json::to_vec(&serde_json::json!({
+        "action": "preview",
+        "source_type": "image",
+        "image_file": uploaded2_file,
+        "material": "椴木",
+        "thickness_mm": 3.0,
+        "width_mm": 200.0,
+        "height_mm": 200.0,
+        "work_area_width_mm": 240.0,
+        "work_area_height_mm": 240.0,
+        "pixel_size_mm": 0.1,
+        "image_mode": "jarvis"
+    }))
+    .expect("wf2 json");
+    let wf2_req = http_post("/api/workflow", &wf2_body);
+    let t = Instant::now();
+    let wf2_resp = service.handle_http(&wf2_req);
+    let t_wf2 = ms(t);
+    let wf2_json = json_body(&wf2_resp);
+    assert_eq!(wf2_json["success"], true, "workflow r2 failed: {wf2_json}");
+    let gcode2_file = wf2_json["result"]["artifacts"]["gcode_file"]
+        .as_str()
+        .expect("gcode_file r2")
+        .to_owned();
+
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+    let addr = listener.local_addr().expect("local_addr");
+    let svc_srv = Arc::clone(&service);
+    std::thread::spawn(move || {
+        let _ = ApiService::serve(listener, svc_srv);
+    });
+    let mut tcp = TcpStream::connect(addr).expect("connect loopback");
+    let tcp_req = format!(
+        "GET /preview?path={gcode2_file} HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nOrigin: http://127.0.0.1:{}\r\nConnection: close\r\n\r\n",
+        addr.port(),
+        addr.port(),
+    );
+    let t = Instant::now();
+    tcp.write_all(tcp_req.as_bytes()).expect("tcp write");
+    let tcp_resp = read_http_response_from_tcp(&mut tcp);
+    let t_tcp_get2 = ms(t);
+    let rss_after_r2 = current_rss_mb().unwrap_or(0.0);
+    println!(
+        "[API R2 2000x2000] upload={t_upload2:.2}ms workflow_preview={t_wf2:.2}ms tcp_cors_get_gcode={t_tcp_get2:.2}ms({:.2}MB) rss={rss_after_r2:.1}MB",
+        tcp_resp.len() as f64 / 1e6,
+    );
+
+    // 1c. 外部上传 G-code 单遍扫描预览（复用 1000x1000 生成的 ~10.7MB .gcode）
+    let r1_gcode_bytes =
+        fs::read(root.join("generated_assets").join(&gcode_file)).expect("read r1 gcode");
+    let b64_gcode = base64::engine::general_purpose::STANDARD.encode(&r1_gcode_bytes);
+    let up_gc_body = serde_json::to_vec(&serde_json::json!({
+        "filename": "uploaded_r1.gcode",
+        "content_base64": b64_gcode
+    }))
+    .expect("up gc json");
+    let up_gc_resp = service.handle_http(&http_post("/api/upload", &up_gc_body));
+    let up_gc_file = json_body(&up_gc_resp)["result"]["file_path"]
+        .as_str()
+        .expect("uploaded gcode file_path")
+        .to_owned();
+    let gc_wf_body = serde_json::to_vec(&serde_json::json!({
+        "action": "preview",
+        "source_type": "gcode",
+        "gcode_file": up_gc_file,
+        "material": "椴木",
+        "thickness_mm": 3.0,
+        "work_area_width_mm": 140.0,
+        "work_area_height_mm": 140.0
+    }))
+    .expect("gc wf json");
+    let t = Instant::now();
+    let gc_wf_resp = service.handle_http(&http_post("/api/workflow", &gc_wf_body));
+    let t_gc_wf = ms(t);
+    let gc_wf_json = json_body(&gc_wf_resp);
+    assert_eq!(
+        gc_wf_json["success"], true,
+        "gcode workflow failed: {gc_wf_json}"
+    );
+    println!(
+        "[API Uploaded G-code 10MB] workflow_preview={t_gc_wf:.2}ms size={:.2}MB",
+        r1_gcode_bytes.len() as f64 / 1e6,
+    );
+
+    // 2. 图片轮廓描边（合成图 + 真实 BMP 样例）
     let outline_body = serde_json::to_vec(&serde_json::json!({
         "action": "preview",
         "source_type": "image",
@@ -170,6 +319,40 @@ fn main() {
     let t_outline = ms(t);
     assert_eq!(json_body(&outline_resp)["success"], true);
     println!("[API O1 1000x1000 Outline] workflow_preview={t_outline:.2}ms");
+
+    let bmp_fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests/fixtures/images/打标机大全刻字图案-01 (20)_爱给网_aigei_com.bmp");
+    if let Ok(raw_bmp) = fs::read(&bmp_fixture) {
+        let b64_bmp = base64::engine::general_purpose::STANDARD.encode(&raw_bmp);
+        let up_bmp = serde_json::to_vec(&serde_json::json!({
+            "filename": "real_fixture.bmp",
+            "content_base64": format!("data:image/bmp;base64,{b64_bmp}")
+        }))
+        .expect("up bmp json");
+        let up_bmp_resp = service.handle_http(&http_post("/api/upload", &up_bmp));
+        let bmp_file = json_body(&up_bmp_resp)["result"]["file_path"]
+            .as_str()
+            .expect("bmp file_path")
+            .to_owned();
+        let bmp_outline_body = serde_json::to_vec(&serde_json::json!({
+            "action": "preview",
+            "source_type": "image",
+            "image_file": bmp_file,
+            "engraving_mode": "outline",
+            "material": "椴木",
+            "thickness_mm": 3.0,
+            "width_mm": 100.0,
+            "height_mm": 76.6,
+            "work_area_width_mm": 150.0,
+            "work_area_height_mm": 150.0
+        }))
+        .expect("bmp outline json");
+        let t = Instant::now();
+        let bmp_resp = service.handle_http(&http_post("/api/workflow", &bmp_outline_body));
+        let t_bmp = ms(t);
+        assert_eq!(json_body(&bmp_resp)["success"], true);
+        println!("[API O1 Real BMP 1097x841] workflow_preview={t_bmp:.2}ms");
+    }
 
     // 3. 画板纯矢量预览（200 图形 + 1000x1000 PNG data URL，测 3 次 JSON 解析与无用 PNG 解码）
     let mut elements = Vec::with_capacity(200);
@@ -237,7 +420,48 @@ fn main() {
         layers_resp.len() as f64 / 1e3,
     );
 
-    // 5. 文字 + border_cut 连续 3 次（测字体缓存与 3 次 TextTaskEngine）
+    // 4b. 画板多图层（Image 1000² + Engrave + Cut 三层混合，验证直连 IR 与 CompactLayerBody）
+    let img_ids: Vec<String> = ids.iter().take(90).cloned().collect();
+    let half_ids: Vec<String> = ids.iter().skip(90).take(100).cloned().collect();
+    let cut_ids: Vec<String> = ids.iter().skip(190).take(10).cloned().collect();
+    let mixed_layers_body = serde_json::to_vec(&serde_json::json!({
+        "image_data_url": format!("data:image/png;base64,{b64_1000}"),
+        "scene_json": { "type": "excalidraw", "version": 2, "elements": elements },
+        "material": "椴木",
+        "thickness_mm": 3.0,
+        "width_mm": 100.0,
+        "height_mm": 100.0,
+        "work_area_width_mm": 140.0,
+        "work_area_height_mm": 140.0,
+        "image_mode": "dither",
+        "layers": {
+            "version": 1,
+            "raster_image_data_url": format!("data:image/png;base64,{b64_1000}"),
+            "raster_frame": { "x": 0.0, "y": 0.0, "width": 790.0, "height": 390.0 },
+            "items": [
+                { "kind": "image", "element_ids": img_ids },
+                { "kind": "engrave", "vector_style": "outline", "element_ids": half_ids },
+                { "kind": "cut", "element_ids": cut_ids }
+            ]
+        }
+    }))
+    .expect("mixed layers json");
+    let mixed_layers_req = http_post("/api/draw/preview", &mixed_layers_body);
+    let t = Instant::now();
+    let mixed_layers_resp = service.handle_http(&mixed_layers_req);
+    let t_mixed_layers = ms(t);
+    let mixed_json = json_body(&mixed_layers_resp);
+    assert_eq!(
+        mixed_json["success"], true,
+        "mixed layers failed: {mixed_json}"
+    );
+    println!(
+        "[API Draw Mixed 3-Layer 1000x1000] elapsed={t_mixed_layers:.2}ms resp={:.2}KB lines={}",
+        mixed_layers_resp.len() as f64 / 1e3,
+        mixed_json["result"]["artifacts"]["gcode_lines"],
+    );
+
+    // 5. 文字 + border_cut 连续 10 次（测字体缓存与单次排版复用）
     let text_body = serde_json::to_vec(&serde_json::json!({
         "text": "MOSS 激光雕刻测试",
         "material": "椴木",
@@ -252,15 +476,15 @@ fn main() {
     .expect("text json");
     let text_req = http_post("/api/text-task/generate", &text_body);
     let t = Instant::now();
-    for _ in 0..3 {
+    for _ in 0..10 {
         let resp = service.handle_http(&text_req);
         let parsed = json_body(&resp);
         assert_eq!(parsed["success"], true, "text failed: {parsed}");
     }
-    let t_text3 = ms(t);
+    let t_text10 = ms(t);
     println!(
-        "[API Text+BorderCut 3x] total={t_text3:.2}ms avg={:.2}ms",
-        t_text3 / 3.0
+        "[API Text+BorderCut 10x] total={t_text10:.2}ms avg={:.2}ms",
+        t_text10 / 10.0
     );
 
     // 6. 12 线程并发吞吐（1000x1000 图片工作流预览）
@@ -284,4 +508,7 @@ fn main() {
         12_000.0 / t_12,
         t_12 / 12.0,
     );
+    if let Some(rss) = current_rss_mb() {
+        println!("[API Bench RSS] final={rss:.1}MB");
+    }
 }

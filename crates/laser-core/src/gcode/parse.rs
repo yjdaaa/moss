@@ -77,14 +77,18 @@ fn parse_fast_f64(bytes: &[u8]) -> Option<f64> {
     std::str::from_utf8(bytes).ok()?.parse::<f64>().ok()
 }
 
-/// 零堆分配逐词扫描单行 G-code（跳过 `;` 后与 `(...)` 注释），对每个合法 `(大写字母字节, 数值)` 调用回调。
+/// 零堆分配逐词扫描单行 G-code（括号外 `;` 结束整行，非嵌套 `(...)` 在首个 `)` 结束注释，对齐 FluidNC/GRBL 固件），
+/// 对每个合法 `(大写字母字节, 数值)` 调用回调。
 #[inline]
-pub(super) fn for_each_word(line: &str, mut visit: impl FnMut(u8, f64)) {
+pub fn for_each_word(line: &str, mut visit: impl FnMut(u8, f64)) {
     let bytes = line.as_bytes();
-    let len = bytes.iter().position(|&b| b == b';').unwrap_or(bytes.len());
+    let len = bytes.len();
     let mut i = 0usize;
     while i < len {
         let b = bytes[i];
+        if b == b';' {
+            break;
+        }
         if b == b'(' {
             i += 1;
             while i < len && bytes[i] != b')' {
@@ -112,6 +116,163 @@ pub(super) fn for_each_word(line: &str, mut visit: impl FnMut(u8, f64)) {
             }
         } else {
             i += 1;
+        }
+    }
+}
+
+/// 零堆分配固件同口径词法扫描（严格对齐 `strip_gcode_comments` + `resume::parse_gcode_words`：
+/// 括号外 `;` 结束整行、非嵌套 `(...)` 在首个 `)` 结束注释、忽略 `$` 系统命令行、
+/// 容忍词内空白/内联注释拆分数字如 `M (c) 3` / `F 3 0 0 0`、且绝不截断超长前导零或超长数字）。
+#[inline]
+pub fn for_each_firmware_word(line: &str, mut visit: impl FnMut(u8, f64)) {
+    let bytes = line.as_bytes();
+    let len = bytes.len();
+    // 跳过 <= 0x20 空白/控制字节与非嵌套 `(...)` 注释；括号外遇 `;` 立即跳到行尾 `len`
+    let skip_ws_and_comments = |mut idx: usize| -> usize {
+        while idx < len {
+            let b = bytes[idx];
+            if b == b';' {
+                return len;
+            }
+            if b <= b' ' {
+                idx += 1;
+            } else if b == b'(' {
+                idx += 1;
+                while idx < len && bytes[idx] != b')' {
+                    idx += 1;
+                }
+                if idx < len {
+                    idx += 1;
+                }
+            } else {
+                break;
+            }
+        }
+        idx
+    };
+
+    let mut i = skip_ws_and_comments(0);
+    // 兼容行首非 ASCII Unicode 空白（如全角空格，对齐 `strip_gcode_comments` 的 `.trim()`）
+    while i < len && bytes[i] >= 0x80 {
+        if let Some(ch) = line[i..].chars().next()
+            && ch.is_whitespace()
+        {
+            i = skip_ws_and_comments(i + ch.len_utf8());
+        } else {
+            break;
+        }
+    }
+    if i >= len || bytes[i] == b'$' {
+        return;
+    }
+
+    struct NumBuf {
+        stack: [u8; 64],
+        len: usize,
+        overflow: Vec<u8>,
+        spilled: bool,
+    }
+    impl NumBuf {
+        #[inline]
+        fn reset(&mut self) {
+            self.len = 0;
+            self.spilled = false;
+            self.overflow.clear();
+        }
+        #[inline]
+        fn push(&mut self, byte: u8) {
+            if self.spilled {
+                self.overflow.push(byte);
+            } else if self.len < self.stack.len() {
+                self.stack[self.len] = byte;
+                self.len += 1;
+            } else {
+                self.overflow.reserve(self.stack.len() + 32);
+                self.overflow.extend_from_slice(&self.stack[..self.len]);
+                self.overflow.push(byte);
+                self.spilled = true;
+            }
+        }
+        #[inline]
+        fn replace_last(&mut self, byte: u8) {
+            if self.spilled {
+                if let Some(last) = self.overflow.last_mut() {
+                    *last = byte;
+                }
+            } else if self.len > 0 {
+                self.stack[self.len - 1] = byte;
+            }
+        }
+        #[inline]
+        fn as_slice(&self) -> &[u8] {
+            if self.spilled {
+                &self.overflow
+            } else {
+                &self.stack[..self.len]
+            }
+        }
+    }
+
+    let mut buf = NumBuf {
+        stack: [0_u8; 64],
+        len: 0,
+        overflow: Vec::new(),
+        spilled: false,
+    };
+    while i < len {
+        let b = bytes[i];
+        if b.is_ascii_alphabetic() {
+            let letter = b.to_ascii_uppercase();
+            i = skip_ws_and_comments(i + 1);
+            buf.reset();
+            let mut saw_digit = false;
+            let mut saw_dot = false;
+            let mut saw_nonzero_int = false;
+            let mut has_leading_zero = false;
+            if i < len && (bytes[i] == b'+' || bytes[i] == b'-') {
+                buf.push(bytes[i]);
+                i = skip_ws_and_comments(i + 1);
+            }
+            while i < len {
+                let c = bytes[i];
+                if c.is_ascii_digit() {
+                    saw_digit = true;
+                    if !saw_dot && !saw_nonzero_int {
+                        if c == b'0' {
+                            if !has_leading_zero {
+                                buf.push(b'0');
+                                has_leading_zero = true;
+                            }
+                        } else {
+                            // 用首个非零整数位覆写先前保留的单个前导 '0'，避免长前导零触发堆分配
+                            if has_leading_zero {
+                                buf.replace_last(c);
+                                has_leading_zero = false;
+                            } else {
+                                buf.push(c);
+                            }
+                            saw_nonzero_int = true;
+                        }
+                    } else {
+                        buf.push(c);
+                    }
+                    i = skip_ws_and_comments(i + 1);
+                } else if c == b'.' && !saw_dot {
+                    saw_dot = true;
+                    buf.push(c);
+                    i = skip_ws_and_comments(i + 1);
+                } else {
+                    break;
+                }
+            }
+            if saw_digit
+                && let Some(val) = parse_fast_f64(buf.as_slice())
+                && val.is_finite()
+            {
+                visit(letter, val);
+            }
+        } else {
+            i = skip_ws_and_comments(i + 1);
         }
     }
 }
@@ -367,17 +528,17 @@ pub fn write_move(m: &Move) -> String {
 
 /// 一段运动（时间估算用）。
 #[derive(Debug, Clone, Copy)]
-pub(super) struct MotionSegment {
-    pub(super) dx: f64,
-    pub(super) dy: f64,
-    pub(super) length: f64,
+pub struct MotionSegment {
+    pub dx: f64,
+    pub dy: f64,
+    pub length: f64,
     /// 指令速度（mm/min，已按快移速度封顶）
-    pub(super) rate: f64,
-    pub(super) laser: bool,
+    pub rate: f64,
+    pub laser: bool,
     /// 这一段开始前机器必须停住（M3/M4/M5 切换、G4 停顿）
-    pub(super) stop_before: bool,
+    pub stop_before: bool,
     /// G4 停顿秒数（长度为 0 的停顿段）
-    pub(super) dwell: f64,
+    pub dwell: f64,
 }
 
 /// 逐行零分配解析出运动段（模态 G0/G1/G2/G3、G90/G91、G92、M3/M4/M5、F、S、G4）。
@@ -496,15 +657,20 @@ pub(super) fn motion_segments(text: &str, rapid_rate: f64) -> Vec<MotionSegment>
         }
         let mut distance = (x - px).hypot(y - py);
         if motion == 2 || motion == 3 {
-            if let (Some(i), Some(j)) = (i_val, j_val) {
-                let radius = (px - (px + i)).hypot(py - (py + j));
-                let start = (py - (py + j)).atan2(px - (px + i));
+            if i_val.is_some() || j_val.is_some() {
+                let i = i_val.unwrap_or(0.0);
+                let j = j_val.unwrap_or(0.0);
+                let radius = i.hypot(j);
+                let start = (-j).atan2(-i);
                 let end = (y - (py + j)).atan2(x - (px + i));
-                let sweep = if motion == 2 {
+                let mut sweep = if motion == 2 {
                     (start - end).rem_euclid(TAU)
                 } else {
                     (end - start).rem_euclid(TAU)
                 };
+                if radius > 0.0 && (x - px).hypot(y - py) <= 1e-9 && sweep <= 1e-9 {
+                    sweep = TAU;
+                }
                 if radius > 0.0 && sweep > 0.0 {
                     distance = radius * sweep;
                 }

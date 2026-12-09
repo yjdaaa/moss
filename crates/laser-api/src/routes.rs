@@ -55,20 +55,20 @@ impl ApiService {
         parse_http_json_reply(&raw)
     }
 
-    pub(crate) fn route_http(
+    pub(crate) fn route_http_wire(
         &self,
         request: &[u8],
         loopback: bool,
         source_ip: &str,
         ctx_override: Option<laser_contracts::CallerContext>,
-    ) -> Vec<u8> {
+    ) -> RawHttpResponse {
         let Some(separator) = request.windows(4).position(|window| window == b"\r\n\r\n") else {
-            return http_json(400, failure("请求格式错误", None));
+            return RawHttpResponse::from_combined(http_json(400, failure("请求格式错误", None)));
         };
         let head = String::from_utf8_lossy(&request[..separator]);
         let mut lines = head.lines();
         let Some(request_line) = lines.next() else {
-            return http_json(400, failure("请求格式错误", None));
+            return RawHttpResponse::from_combined(http_json(400, failure("请求格式错误", None)));
         };
         let mut parts = request_line.split_whitespace();
         let method = parts.next().unwrap_or("");
@@ -82,56 +82,62 @@ impl ApiService {
         let content_length = match parse_content_length(&head) {
             Ok(len) => len,
             Err(BodyFramingError::TransferEncodingUnsupported) => {
-                return http_json(
+                return RawHttpResponse::from_combined(http_json(
                     501,
                     failure(
                         "不支持 Transfer-Encoding 分块传输，请使用 Content-Length",
                         Some(serde_json::json!({"error_code": "transfer_encoding_unsupported"})),
                     ),
-                );
+                ));
             }
             Err(BodyFramingError::InvalidContentLength) => {
-                return http_json(
+                return RawHttpResponse::from_combined(http_json(
                     400,
                     failure(
                         "Content-Length 请求头无效或存在冲突",
                         Some(serde_json::json!({"error_code": "invalid_content_length"})),
                     ),
-                );
+                ));
             }
         };
         let body = &request[separator + 4..];
         if body.len() < content_length {
-            return http_json(400, failure("请求体不完整", None));
+            return RawHttpResponse::from_combined(http_json(400, failure("请求体不完整", None)));
         }
         let route = path.split('?').next().unwrap_or(path);
         if method == "OPTIONS" {
-            return http_options(None);
+            return RawHttpResponse::from_combined(http_options(None));
         }
         if method == "POST" && route == "/v1/auth/challenge" {
             if !loopback {
-                return http_json(403, failure("仅允许本地回环客户端生成配对挑战码", None));
+                return RawHttpResponse::from_combined(http_json(
+                    403,
+                    failure("仅允许本地回环客户端生成配对挑战码", None),
+                ));
             }
             // 桌面壳启用会话后，只允许受信任的 MOSS 桌面端签发配对码，防止本机其他网页跨源窃取配对码。
             if self.desktop_session.get().is_some() {
                 match self.check_desktop_session(&head, loopback) {
                     Ok(true) => {}
                     Ok(false) => {
-                        return http_json(
+                        return RawHttpResponse::from_combined(http_json(
                             403,
                             failure(
                                 "仅允许 MOSS 桌面端生成配对挑战码",
                                 Some(serde_json::json!({"error_code": "desktop_session_required"})),
                             ),
-                        );
+                        ));
                     }
-                    Err(response) => return response,
+                    Err(response) => return RawHttpResponse::from_combined(response),
                 }
             }
             let Some(auth) = self.auth.as_ref() else {
-                return http_json(500, failure("认证服务未配置", None));
+                return RawHttpResponse::from_combined(http_json(
+                    500,
+                    failure("认证服务未配置", None),
+                ));
             };
-            return match auth.issue_code(unix_seconds()) {
+            return RawHttpResponse::from_combined(match auth.issue_code(unix_seconds()) {
                 Ok(challenge) => http_json(
                     200,
                     success(serde_json::json!({
@@ -141,36 +147,42 @@ impl ApiService {
                     })),
                 ),
                 Err(error) => http_json(500, failure(error, None)),
-            };
+            });
         }
         if method == "POST" && route == "/v1/auth/pair" {
             let object = match parse_json_object(&body[..content_length], 64 * 1024) {
                 Ok(value) => value,
-                Err(error) => return http_json(400, failure(error, None)),
+                Err(error) => {
+                    return RawHttpResponse::from_combined(http_json(400, failure(error, None)));
+                }
             };
             let code = object
                 .get("pairing_code")
                 .and_then(|value| value.as_str())
                 .unwrap_or("");
             let Some(auth) = self.auth.as_ref() else {
-                return http_json(404, failure("未找到路径", None));
+                return RawHttpResponse::from_combined(http_json(404, failure("未找到路径", None)));
             };
-            return match auth.pair(source_ip, code, unix_seconds()) {
-                Ok((token, pairing_id)) => http_json(
-                    200,
-                    success(serde_json::json!({
-                        "token": token, "pairing_id": pairing_id
-                    })),
-                ),
-                Err(AuthError::Locked(seconds)) => http_json_with_headers(
-                    429,
-                    failure("配对请求过于频繁，请稍后重试", None),
-                    &[("Retry-After", seconds.to_string())],
-                ),
-                Err(AuthError::Invalid) => http_json(400, failure("配对码无效或已过期", None)),
-                Err(AuthError::Internal) => http_json(500, failure("认证服务不可用", None)),
-                Err(AuthError::Unauthorized) => http_json(400, failure("配对码无效或已过期", None)),
-            };
+            return RawHttpResponse::from_combined(
+                match auth.pair(source_ip, code, unix_seconds()) {
+                    Ok((token, pairing_id)) => http_json(
+                        200,
+                        success(serde_json::json!({
+                            "token": token, "pairing_id": pairing_id
+                        })),
+                    ),
+                    Err(AuthError::Locked(seconds)) => http_json_with_headers(
+                        429,
+                        failure("配对请求过于频繁，请稍后重试", None),
+                        &[("Retry-After", seconds.to_string())],
+                    ),
+                    Err(AuthError::Invalid) => http_json(400, failure("配对码无效或已过期", None)),
+                    Err(AuthError::Internal) => http_json(500, failure("认证服务不可用", None)),
+                    Err(AuthError::Unauthorized) => {
+                        http_json(400, failure("配对码无效或已过期", None))
+                    }
+                },
+            );
         }
         let public_route = (method == "GET"
             && (route == "/api/health"
@@ -190,15 +202,21 @@ impl ApiService {
                 pairing_id = Some(id);
             } else if !public_route {
                 if self.auth.is_none() || authorization.is_none() {
-                    return http_json(401, failure("需要 Bearer 鉴权", None));
+                    return RawHttpResponse::from_combined(http_json(
+                        401,
+                        failure("需要 Bearer 鉴权", None),
+                    ));
                 }
-                return http_json(401, failure("Bearer 鉴权失败", None));
+                return RawHttpResponse::from_combined(http_json(
+                    401,
+                    failure("Bearer 鉴权失败", None),
+                ));
             }
         }
         // 桌面会话头（技术书 §5.3）：只在回环连接上有效，值不对时 403，前端重新取会话后只重试一次
         let desktop = match self.check_desktop_session(&head, loopback) {
             Ok(desktop) => desktop,
-            Err(response) => return response,
+            Err(response) => return RawHttpResponse::from_combined(response),
         };
         // LB4：解析测试脚本来源标签 `X-Moss-Bench`（仅作过程记录标签，绝不授予任何权限）
         let bench_source = header_value(&head, "x-moss-bench")
@@ -209,7 +227,7 @@ impl ApiService {
         } else {
             caller_context_for(ctx_override, loopback, pairing_id)
         };
-        self.dispatch_authenticated_with_bench(
+        self.dispatch_authenticated_with_bench_wire(
             method,
             path,
             &body[..content_length],
@@ -229,10 +247,11 @@ impl ApiService {
         ctx: &laser_contracts::CallerContext,
         short_job_watch: Option<&std::sync::Arc<ShortJobWatch>>,
     ) -> Vec<u8> {
-        self.dispatch_authenticated_with_bench(method, path, body, ctx, short_job_watch, None)
+        self.dispatch_authenticated_with_bench_wire(method, path, body, ctx, short_job_watch, None)
+            .into_bytes()
     }
 
-    fn dispatch_authenticated_with_bench(
+    fn dispatch_authenticated_with_bench_wire(
         &self,
         method: &str,
         path: &str,
@@ -240,29 +259,66 @@ impl ApiService {
         ctx: &laser_contracts::CallerContext,
         short_job_watch: Option<&std::sync::Arc<ShortJobWatch>>,
         bench_source: Option<crate::process_trace::BenchTraceSource>,
-    ) -> Vec<u8> {
+    ) -> RawHttpResponse {
         let _bench_scope = crate::process_trace::enter_bench_trace_scope(bench_source);
         let route = path.split('?').next().unwrap_or(path);
         let began = std::time::Instant::now();
         if crate::process_trace::must_run_before_trace(route, body) {
             // 急停、取消这类动作先执行：执行前不读记录开关、不抢记录锁，处理完再补记开始与结束两步
             let received_at = laser_runtime::process_trace::now_timestamp();
-            let response =
-                self.dispatch_authenticated_inner(method, path, body, ctx, short_job_watch);
+            let response = self.dispatch_authenticated_inner_wire(
+                method,
+                path,
+                body,
+                ctx,
+                short_job_watch,
+                None,
+            );
             let elapsed_ms = began.elapsed().as_millis() as u64;
             let begun = self.trace_api_begin(method, route, body, ctx, Some(received_at));
-            self.trace_api_end(begun, method, route, &response, elapsed_ms);
+            self.trace_api_end_wire(begun, method, route, &response, elapsed_ms);
             return response;
         }
+        // 开启过程记录时对大 JSON 入口只解析一次，同时供 trace_api_begin 与业务处理器复用
+        let pre_parsed_limit = match (method, route) {
+            ("POST", "/api/draw/preview" | "/api/upload") => Some(20 * 1024 * 1024),
+            ("POST", "/api/workflow" | "/api/text-task/generate" | "/api/text-task/send") => {
+                Some(64 * 1024)
+            }
+            _ => None,
+        };
+        let pre_parsed: Option<Option<serde_json::Value>> = if let Some(limit) = pre_parsed_limit
+            && !body.is_empty()
+            && body.len() <= limit
+            && self.is_process_trace_enabled()
+        {
+            Some(serde_json::from_slice::<serde_json::Value>(body).ok())
+        } else {
+            None
+        };
         // 其余请求开始处理时先记一步，处理中触发的生成 / 加工步骤按真实先后排在它后面（n110）
         let received_at = laser_runtime::process_trace::now_timestamp();
-        let mut begun = self.trace_api_begin(method, route, body, ctx, None);
-        let response = self.dispatch_authenticated_inner(method, path, body, ctx, short_job_watch);
+        let mut begun = self.trace_api_begin_with_parsed(
+            method,
+            route,
+            body,
+            ctx,
+            None,
+            pre_parsed.as_ref().map(|opt| opt.as_ref()),
+        );
+        let response = self.dispatch_authenticated_inner_wire(
+            method,
+            path,
+            body,
+            ctx,
+            short_job_watch,
+            pre_parsed.flatten(),
+        );
         if begun.is_none() && route == "/api/settings" {
             // 这次调用本身打开了过程记录：开始时开关还关着，补记开始这一步并写明收到时刻
             begun = self.trace_api_begin(method, route, body, ctx, Some(received_at));
         }
-        self.trace_api_end(
+        self.trace_api_end_wire(
             begun,
             method,
             route,
@@ -272,58 +328,62 @@ impl ApiService {
         response
     }
 
-    fn dispatch_authenticated_inner(
+    fn dispatch_authenticated_inner_wire(
         &self,
         method: &str,
         path: &str,
         body: &[u8],
         ctx: &laser_contracts::CallerContext,
         short_job_watch: Option<&std::sync::Arc<ShortJobWatch>>,
-    ) -> Vec<u8> {
+        pre_parsed_body: Option<serde_json::Value>,
+    ) -> RawHttpResponse {
         let route = path.split('?').next().unwrap_or(path);
         if !self.voice_caller_allowed(ctx) {
-            return http_json(
+            return RawHttpResponse::from_combined(http_json(
                 403,
                 failure(
                     "语音设备授权已失效，请重新连接",
                     Some(serde_json::json!({"error_code":"voice_session_revoked"})),
                 ),
-            );
+            ));
         }
         // 手机 / 局域网连接（技术书 §9.8）：可以操作雕刻机，但材料、校准参数与系统设置只读，只能在电脑上修改
         if matches!(ctx, laser_contracts::CallerContext::Lan { .. })
             && is_reference_data_write(method, route, body)
         {
-            return http_json(
+            return RawHttpResponse::from_combined(http_json(
                 403,
                 failure(
                     "手机 / 局域网连接为只读：材料、校准参数和系统设置请在电脑上修改",
                     Some(serde_json::json!({"error_code": "lan_read_only"})),
                 ),
-            );
+            ));
         }
         if route == "/v1/approvals" || route.starts_with("/v1/approvals/") {
             let query = path.split_once('?').map(|(_, query)| query).unwrap_or("");
-            return self.handle_approval_route(method, route, query, body, ctx);
+            return RawHttpResponse::from_combined(
+                self.handle_approval_route(method, route, query, body, ctx),
+            );
         }
         if let Some(reply) = self.route_system(method, path, route, body, ctx) {
-            return reply;
+            return RawHttpResponse::from_combined(reply);
         }
         if let Some(reply) = self.route_static_and_preview(method, path, route) {
             return reply;
         }
         if let Some(reply) = self.route_material(method, path, route, body, ctx) {
-            return reply;
+            return RawHttpResponse::from_combined(reply);
         }
-        if let Some(reply) = self.route_workflow_and_draw(method, route, body, ctx, short_job_watch)
+        if let Some(reply) =
+            self.route_workflow_and_draw(method, route, body, ctx, short_job_watch, pre_parsed_body)
         {
-            return reply;
+            return RawHttpResponse::from_combined(reply);
         }
         if let Some(reply) = self.route_device(method, route, body, ctx, short_job_watch) {
-            return reply;
+            return RawHttpResponse::from_combined(reply);
         }
         let response = self.handle(method, route, body);
-        http_json(response.status, response.body)
+        RawHttpResponse::from_combined(http_json(response.status, response.body))
     }
 }
 

@@ -1084,3 +1084,116 @@ fn release_origin_check_rejects_dev_ports_and_challenge_requires_desktop_session
     assert!(allowed.starts_with("HTTP/1.1 200"), "{allowed}");
     assert!(allowed.contains("pairing_code"), "{allowed}");
 }
+
+#[test]
+fn read_http_request_rejects_oversized_header_spanning_two_chunks() {
+    use std::io::Write;
+    use std::net::{TcpListener, TcpStream};
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let writer = std::thread::spawn(move || {
+        let mut client = TcpStream::connect(addr).unwrap();
+        let mut first = b"GET /api/health HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Pad: ".to_vec();
+        first.resize(65_535, b'a');
+        client.write_all(&first).unwrap();
+        client.flush().unwrap();
+        let second = b"bbbbbbbb\r\n\r\n";
+        let _ = client.write_all(second);
+        let _ = client.flush();
+    });
+
+    let (mut server_stream, _) = listener.accept().unwrap();
+    let err = crate::server::read_http_request(&mut server_stream).unwrap_err();
+    assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
+    assert!(
+        err.to_string().contains("64KB"),
+        "超 64KB 头即使落在第二块读取末尾也必须被拒绝: {err}"
+    );
+    writer.join().unwrap();
+}
+
+#[test]
+fn write_http_response_vectored_handles_partial_writes_eintr_cors_and_keep_alive() {
+    struct FlakyWriter {
+        buf: Vec<u8>,
+        calls: usize,
+        max_per_write: usize,
+    }
+    impl std::io::Write for FlakyWriter {
+        fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+            self.calls += 1;
+            if self.calls.is_multiple_of(3) {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::Interrupted,
+                    "simulated EINTR",
+                ));
+            }
+            let take = data.len().min(self.max_per_write);
+            self.buf.extend_from_slice(&data[..take]);
+            Ok(take)
+        }
+        fn write_vectored(&mut self, bufs: &[std::io::IoSlice<'_>]) -> std::io::Result<usize> {
+            self.calls += 1;
+            if self.calls.is_multiple_of(3) {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::Interrupted,
+                    "simulated EINTR",
+                ));
+            }
+            let mut rem = self.max_per_write;
+            let mut total = 0usize;
+            for slice in bufs {
+                if rem == 0 {
+                    break;
+                }
+                let take = slice.len().min(rem);
+                self.buf.extend_from_slice(&slice[..take]);
+                rem -= take;
+                total += take;
+            }
+            Ok(total)
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    let large_body = vec![b'G'; 70_000];
+    let resp = crate::http::http_bytes_wire_with_cache(
+        200,
+        "text/plain; charset=utf-8",
+        None,
+        "private, max-age=3600, immutable",
+        large_body.clone(),
+    )
+    .with_cors_headers("http://127.0.0.1:9666");
+
+    // 确认 head 与 body 保持分离，未把 70KB body 拷贝进 head
+    assert!(resp.head.len() < 512);
+    assert_eq!(resp.body.len(), 70_000);
+
+    let mut w = FlakyWriter {
+        buf: Vec::new(),
+        calls: 0,
+        max_per_write: 97,
+    };
+    let kept = crate::server::write_http_response_vectored(&mut w, &resp, true).unwrap();
+    assert!(kept);
+    let sep = w.buf.windows(4).position(|p| p == b"\r\n\r\n").unwrap();
+    let head_str = String::from_utf8_lossy(&w.buf[..sep]);
+    assert!(head_str.contains("Access-Control-Allow-Origin: http://127.0.0.1:9666"));
+    assert!(head_str.contains("Connection: keep-alive"));
+    assert!(!head_str.contains("Connection: close"));
+    assert_eq!(&w.buf[sep + 4..], large_body.as_slice());
+
+    let mut w_close = FlakyWriter {
+        buf: Vec::new(),
+        calls: 0,
+        max_per_write: 131,
+    };
+    let kept_close =
+        crate::server::write_http_response_vectored(&mut w_close, &resp, false).unwrap();
+    assert!(!kept_close);
+    assert_eq!(w_close.buf, resp.into_bytes());
+}

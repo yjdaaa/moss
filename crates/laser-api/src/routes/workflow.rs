@@ -6,7 +6,7 @@ impl ApiService {
         method: &str,
         path: &str,
         route: &str,
-    ) -> Option<Vec<u8>> {
+    ) -> Option<RawHttpResponse> {
         if method != "GET" {
             return None;
         }
@@ -21,15 +21,17 @@ impl ApiService {
         };
         if let Some(asset) = asset {
             return Some(match FrontendFixture::get(&asset) {
-                Some(file) => http_bytes(200, embedded_content_type(&asset), file.data.to_vec()),
-                None if is_spa_route(route) => http_bytes(
+                Some(file) => {
+                    http_bytes_wire(200, embedded_content_type(&asset), file.data.to_vec())
+                }
+                None if is_spa_route(route) => http_bytes_wire(
                     200,
                     "text/html; charset=utf-8",
                     FrontendFixture::get("index.html")
                         .map(|file| file.data.to_vec())
                         .unwrap_or_default(),
                 ),
-                None => http_json(404, failure("未找到路径", None)),
+                None => RawHttpResponse::from_combined(http_json(404, failure("未找到路径", None))),
             });
         }
         if route == "/preview" {
@@ -38,19 +40,23 @@ impl ApiService {
         None
     }
 
-    fn handle_preview_file(&self, path: &str) -> Vec<u8> {
+    fn handle_preview_file(&self, path: &str) -> RawHttpResponse {
         let query = path.split_once('?').map(|(_, value)| value).unwrap_or("");
         let requested = query_param(query, "path").map(std::path::PathBuf::from);
         let Some(requested) = requested else {
-            return http_json(404, failure("缺少 path", None));
+            return RawHttpResponse::from_combined(http_json(404, failure("缺少 path", None)));
         };
         let resolved = match resolve_preview_file(&requested, &self.preview_roots) {
             Ok(path) => path,
-            Err(error) => return http_json(404, failure(error, None)),
+            Err(error) => {
+                return RawHttpResponse::from_combined(http_json(404, failure(error, None)));
+            }
         };
         let bytes = match std::fs::read(&resolved) {
             Ok(bytes) => bytes,
-            Err(_) => return http_json(404, failure("文件不存在", None)),
+            Err(_) => {
+                return RawHttpResponse::from_combined(http_json(404, failure("文件不存在", None)));
+            }
         };
         let is_download = query_param(query, "download").is_some_and(|v| v == "1" || v == "true");
         let disposition = if is_download {
@@ -94,7 +100,7 @@ impl ApiService {
         } else {
             "no-store"
         };
-        http_bytes_with_cache(
+        http_bytes_wire_with_cache(
             200,
             content_type(&resolved),
             disposition.as_deref(),
@@ -110,13 +116,20 @@ impl ApiService {
         body: &[u8],
         ctx: &laser_contracts::CallerContext,
         short_job_watch: Option<&std::sync::Arc<ShortJobWatch>>,
+        pre_parsed_body: Option<serde_json::Value>,
     ) -> Option<Vec<u8>> {
         match (method, route) {
             ("POST", "/api/workflow" | "/api/text-task/generate" | "/api/text-task/send") => {
-                Some(self.handle_workflow_or_text_task(route, body, ctx, short_job_watch))
+                Some(self.handle_workflow_or_text_task(
+                    route,
+                    body,
+                    ctx,
+                    short_job_watch,
+                    pre_parsed_body,
+                ))
             }
-            ("POST", "/api/draw/preview") => Some(self.handle_draw_preview(body)),
-            ("POST", "/api/upload") => Some(self.handle_upload(body)),
+            ("POST", "/api/draw/preview") => Some(self.handle_draw_preview(body, pre_parsed_body)),
+            ("POST", "/api/upload") => Some(self.handle_upload(body, pre_parsed_body)),
             ("GET" | "POST", "/api/draw/state") => Some(self.handle_draw_state(method, body, ctx)),
             _ => None,
         }
@@ -128,8 +141,9 @@ impl ApiService {
         body: &[u8],
         ctx: &laser_contracts::CallerContext,
         short_job_watch: Option<&std::sync::Arc<ShortJobWatch>>,
+        pre_parsed_body: Option<serde_json::Value>,
     ) -> Vec<u8> {
-        let mut object = match parse_json_object(body, 64 * 1024) {
+        let mut object = match take_or_parse_json_object(body, 64 * 1024, pre_parsed_body) {
             Ok(value) => value,
             Err(error) => return http_json(400, failure(error, None)),
         };
@@ -449,8 +463,12 @@ impl ApiService {
         response
     }
 
-    fn handle_draw_preview(&self, body: &[u8]) -> Vec<u8> {
-        let mut object = match parse_json_object(body, 20 * 1024 * 1024) {
+    fn handle_draw_preview(
+        &self,
+        body: &[u8],
+        pre_parsed_body: Option<serde_json::Value>,
+    ) -> Vec<u8> {
+        let mut object = match take_or_parse_json_object(body, 20 * 1024 * 1024, pre_parsed_body) {
             Ok(value) => value,
             Err(error) => return http_json(400, failure(error, None)),
         };
@@ -606,8 +624,8 @@ impl ApiService {
         http_json(200, success(record))
     }
 
-    fn handle_upload(&self, body: &[u8]) -> Vec<u8> {
-        let object = match parse_json_object(body, 20 * 1024 * 1024) {
+    fn handle_upload(&self, body: &[u8], pre_parsed_body: Option<serde_json::Value>) -> Vec<u8> {
+        let object = match take_or_parse_json_object(body, 20 * 1024 * 1024, pre_parsed_body) {
             Ok(value) => value,
             Err(error) => return http_json(400, failure(error, None)),
         };

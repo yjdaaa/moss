@@ -281,8 +281,8 @@ pub(crate) fn gcode_air_commands<S: AsRef<str>>(lines: &[S]) -> (bool, bool) {
     let mut uses_m7 = false;
     let mut uses_m8 = false;
     for line in lines {
-        for (letter, val) in crate::resume::parse_gcode_words(line.as_ref()) {
-            if letter == 'M' {
+        laser_core::gcode::for_each_firmware_word(line.as_ref(), |letter, val| {
+            if letter == b'M' {
                 let code = val.round() as i32;
                 if (val - f64::from(code)).abs() < 1e-4 {
                     match code {
@@ -292,27 +292,7 @@ pub(crate) fn gcode_air_commands<S: AsRef<str>>(lines: &[S]) -> (bool, bool) {
                     }
                 }
             }
-        }
-    }
-    (uses_m7, uses_m8)
-}
-
-pub(crate) fn gcode_air_commands_in_text(text: &str) -> (bool, bool) {
-    let mut uses_m7 = false;
-    let mut uses_m8 = false;
-    for line in text.lines() {
-        for (letter, val) in crate::resume::parse_gcode_words(line) {
-            if letter == 'M' {
-                let code = val.round() as i32;
-                if (val - f64::from(code)).abs() < 1e-4 {
-                    match code {
-                        7 => uses_m7 = true,
-                        8 => uses_m8 = true,
-                        _ => {}
-                    }
-                }
-            }
-        }
+        });
     }
     (uses_m7, uses_m8)
 }

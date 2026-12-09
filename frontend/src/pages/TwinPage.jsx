@@ -459,18 +459,18 @@ export function TwinPage({ onNavigate, connectionStatus, setConnectionStatus, on
   // 旧任务较慢返回的刀路不得覆盖新选中的任务。
   const workflowLoadSeqRef = useRef(0);
   const loadWorkflowToolpath = useCallback(async (wf) => {
-    if (!wf) return;
+    if (!wf) return false;
     const seq = ++workflowLoadSeqRef.current;
     const gcodeFile = wf.artifacts?.gcode_file || wf.gcode_file;
     if (!gcodeFile) {
       setLoadingWorkflow(false);
-      return;
+      return false;
     }
 
     setLoadingWorkflow(true);
     try {
       const res = await fetchPreviewText(gcodeFile);
-      if (seq !== workflowLoadSeqRef.current) return;
+      if (seq !== workflowLoadSeqRef.current) return false;
       const text = res.ok ? res.text : "";
       if (text && text.trim().length > 0) {
         setSelectedWorkflowId(wf.workflow_id || "");
@@ -496,8 +496,10 @@ export function TwinPage({ onNavigate, connectionStatus, setConnectionStatus, on
         setGcodeSourceLabel(formatTwinWorkflowLabel(wf));
         setSimProgress(0);
         setSimPlaying(true);
+        return true;
       }
       // 读取失败时完整保留当前刀路、选中任务与状态一致，不把新任务进度错配到旧刀路上
+      return false;
     } finally {
       if (seq === workflowLoadSeqRef.current) setLoadingWorkflow(false);
     }
@@ -519,8 +521,8 @@ export function TwinPage({ onNavigate, connectionStatus, setConnectionStatus, on
         setRecentWorkflows(list);
         if (list.length > 0 && !selectedWorkflowId) {
           const firstWithGcode = list.find((item) => item.artifacts?.gcode_file || item.gcode_file) || list[0];
-          await loadWorkflowToolpath(firstWithGcode);
-          if (firstWithGcode.status === "sending" || firstWithGcode.send_result?.running) {
+          const committed = await loadWorkflowToolpath(firstWithGcode);
+          if (committed && (firstWithGcode.status === "sending" || firstWithGcode.send_result?.running)) {
             setDriveMode("job");
           }
         }

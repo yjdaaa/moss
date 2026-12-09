@@ -179,7 +179,6 @@ pub struct TextTaskArtifacts {
     pub height_mm: f64,
     pub glyphs: usize,
     pub path_optimization: PathOptimizationStats,
-    pub estimate: gcode::TimeEstimate,
     /// 实际字高（自动适配后）
     pub font_size_mm: f64,
     pub fill: TextFill,
@@ -198,6 +197,16 @@ pub struct TextTaskArtifacts {
     pub shapes: usize,
     /// 转图片时的位图（矢量规划时为 `None`）
     pub raster: Option<ImageRaster>,
+}
+
+/// 文字/图形 + 外框切割一次排版复用结果：单次字形加载、排版、自动字号与焊接，
+/// 分别产出内层雕刻 G-code、外框切割 G-code 与单张合成预览图，避免 3 次重复调用 `generate`。
+#[derive(Debug, Clone)]
+pub struct BorderCutArtifacts {
+    pub summary: TextTaskArtifacts,
+    pub inner_gcode: Option<String>,
+    pub outer_gcode: String,
+    pub outer_cut_report: Option<cut::CutReport>,
 }
 
 pub struct TextTaskEngine;
@@ -279,6 +288,7 @@ pub fn weld_contours(paths: &Paths) -> Result<(Paths, WeldReport), String> {
 }
 
 /// 一个图形在版面里的几何（木牌坐标转成 y 向下后）。
+#[derive(Clone)]
 struct PlacedShape {
     shape: shapes::Shape,
     geometry: shapes::ShapeGeometry,
@@ -306,443 +316,768 @@ fn overlaps_text(placed: &PlacedShape, ink: (f64, f64, f64, f64)) -> bool {
         && vector_plan::point_in_polygon(((ink.0 + ink.2) / 2.0, (ink.1 + ink.3) / 2.0), points)
 }
 
-impl TextTaskEngine {
-    pub fn generate(spec: &TextTaskSpec<'_>) -> Result<TextTaskArtifacts, String> {
-        if !(spec.pixel_size_mm.is_finite() && (0.05..=1.0).contains(&spec.pixel_size_mm)) {
-            return Err("pixel_size_mm 必须在 0.05 ~ 1 mm 之间".into());
+/// 排版并焊接完成后的中间版面（木牌坐标与版面局部坐标齐全，可供单任务与外框切割复用）。
+struct PreparedTextLayout {
+    has_text: bool,
+    image: bool,
+    fills: bool,
+    shape_fills: bool,
+    board_w: Option<f64>,
+    board_h: Option<f64>,
+    /// 焊接后的文字笔画（已平移到总版面局部坐标，左上角为 (0,0)、y 向下）
+    text_paths: Paths,
+    /// 焊接前的墨迹框（木牌坐标，y 向上）
+    ink: (f64, f64, f64, f64),
+    placed: Vec<PlacedShape>,
+    /// 总版面在木牌坐标系中的左上角（x 向右，y_down 向下）
+    min_x: f64,
+    min_y: f64,
+    width: f64,
+    height: f64,
+    start_x: f64,
+    start_y: f64,
+    frame: HeadRelativeBox,
+    glyphs: usize,
+    font_size_mm: f64,
+    weld: Option<WeldReport>,
+}
+
+fn prepare_text_layout(spec: &TextTaskSpec<'_>) -> Result<PreparedTextLayout, String> {
+    if !(spec.pixel_size_mm.is_finite() && (0.05..=1.0).contains(&spec.pixel_size_mm)) {
+        return Err("pixel_size_mm 必须在 0.05 ~ 1 mm 之间".into());
+    }
+    if !(spec.margin_mm.is_finite() && spec.margin_mm >= 0.0) {
+        return Err("留边必须是不小于 0 的数字".into());
+    }
+    if !(spec.letter_spacing_mm.is_finite()) {
+        return Err("字距必须是有限数字".into());
+    }
+    if !(spec.scan.overscan_mm.is_finite() && spec.scan.overscan_mm >= 0.0) {
+        return Err("过扫描距离必须是不小于 0 的有限数字".into());
+    }
+    let has_text = !spec.text.trim().is_empty();
+    if has_text && !(spec.font_size_mm.is_finite() && spec.font_size_mm > 0.0) {
+        return Err("字号必须是大于 0 的有限数字".into());
+    }
+    if !has_text && spec.shapes.is_empty() && spec.border.is_none() {
+        return Err("要刻的文字和图形不能都为空".into());
+    }
+    let data: std::sync::Arc<[u8]> = if has_text {
+        crate::font::load_font_bytes(std::path::Path::new(spec.font_path))
+            .map_err(|_| "font file cannot be read".to_owned())?
+    } else {
+        Vec::new().into()
+    };
+    let positive = |v: Option<f64>, name: &str| -> Result<Option<f64>, String> {
+        match v {
+            None => Ok(None),
+            Some(v) if v.is_finite() && v > 0.0 => Ok(Some(v)),
+            Some(_) => Err(format!("{name} 必须是大于 0 的数字")),
         }
-        if !(spec.margin_mm.is_finite() && spec.margin_mm >= 0.0) {
-            return Err("留边必须是不小于 0 的数字".into());
+    };
+    let board_w = positive(spec.board_width_mm, "木牌宽度")?;
+    let board_h = positive(spec.board_height_mm, "木牌高度")?;
+    let image = spec.image;
+    if image && spec.cut.is_active() {
+        return Err("切割不能转图片，请用矢量".into());
+    }
+    let fills = has_text && (image || matches!(spec.fill, TextFill::Fill | TextFill::Hatch));
+    let shape_fills = spec.shapes.iter().any(|s| s.fill);
+    let (over_x, over_y) = if image {
+        (spec.scan.overscan_mm, 0.0)
+    } else if fills || shape_fills {
+        spec.scan.extension_mm()
+    } else {
+        (0.0, 0.0)
+    };
+    let (text_over_x, text_over_y) = if fills { (over_x, over_y) } else { (0.0, 0.0) };
+    spec.cut.validate().map_err(|e| e.to_string())?;
+    let cut_reach = if spec.cut.is_active() {
+        spec.cut.extension_mm()
+    } else {
+        0.0
+    };
+    let (text_over_x, text_over_y) = (text_over_x.max(cut_reach), text_over_y.max(cut_reach));
+    let (over_x, over_y) = (over_x.max(cut_reach), over_y.max(cut_reach));
+    let margin_x = spec.margin_mm.max(text_over_x);
+    let margin_y = spec.margin_mm.max(text_over_y);
+
+    let mut all_shapes: Vec<shapes::Shape> = spec.shapes.to_vec();
+    let mut region = None;
+    if let Some(border) = spec.border {
+        let (ring, inner) = border.build(board_w, board_h, spec.margin_mm)?;
+        all_shapes.extend(ring);
+        region = Some(inner);
+    }
+    if all_shapes.len() > shapes::MAX_SHAPES {
+        return Err(format!("图形最多 {} 个（含边框线）", shapes::MAX_SHAPES));
+    }
+    if let Some(text_box) = spec.text_box {
+        let w = positive(Some(text_box.width_mm), "text_box 宽度")?;
+        let h = positive(Some(text_box.height_mm), "text_box 高度")?;
+        if !(text_box.x_mm.is_finite() && text_box.y_mm.is_finite()) {
+            return Err("text_box 的 x_mm / y_mm 必须是数字".into());
         }
-        if !(spec.letter_spacing_mm.is_finite()) {
-            return Err("字距必须是有限数字".into());
+        let (w, h) = (w.unwrap_or_default(), h.unwrap_or_default());
+        let outside = board_w.is_some_and(|b| text_box.x_mm.abs() + w / 2.0 > b / 2.0 + 1e-6)
+            || board_h.is_some_and(|b| text_box.y_mm.abs() + h / 2.0 > b / 2.0 + 1e-6);
+        if outside {
+            return Err("text_box 超出了木牌范围".into());
         }
-        if !(spec.scan.overscan_mm.is_finite() && spec.scan.overscan_mm >= 0.0) {
-            return Err("过扫描距离必须是不小于 0 的有限数字".into());
-        }
-        let has_text = !spec.text.trim().is_empty();
-        if has_text && !(spec.font_size_mm.is_finite() && spec.font_size_mm > 0.0) {
-            return Err("字号必须是大于 0 的有限数字".into());
-        }
-        if !has_text && spec.shapes.is_empty() && spec.border.is_none() {
-            return Err("要刻的文字和图形不能都为空".into());
-        }
-        let data: std::sync::Arc<[u8]> = if has_text {
-            crate::font::load_font_bytes(std::path::Path::new(spec.font_path))
-                .map_err(|_| "font file cannot be read".to_owned())?
-        } else {
-            Vec::new().into()
-        };
-        let positive = |v: Option<f64>, name: &str| -> Result<Option<f64>, String> {
-            match v {
-                None => Ok(None),
-                Some(v) if v.is_finite() && v > 0.0 => Ok(Some(v)),
-                Some(_) => Err(format!("{name} 必须是大于 0 的数字")),
+        region = Some(shapes::TextRegion::Rect {
+            cx: text_box.x_mm,
+            cy: text_box.y_mm,
+            width: Some(w),
+            height: Some(h),
+        });
+    }
+    let default_region = region.is_none();
+    let region = match region {
+        Some(region) => region,
+        None => {
+            let avail_w = board_w.map(|b| b - 2.0 * margin_x);
+            let avail_h = board_h.map(|b| b - 2.0 * margin_y);
+            if has_text && (avail_w.is_some_and(|v| v <= 0.0) || avail_h.is_some_and(|v| v <= 0.0))
+            {
+                return Err("木牌尺寸小于两侧留边，放不下任何文字".into());
             }
-        };
-        let board_w = positive(spec.board_width_mm, "木牌宽度")?;
-        let board_h = positive(spec.board_height_mm, "木牌高度")?;
-        // 填充的过扫描让扫描线越出笔画：放进木牌时两侧留边至少容得下它（与旧位图扫描一致）
-        // 转图片：文字一律实心，位图横向逐行扫描，过扫描只往 x 两侧伸
-        let image = spec.image;
-        if image && spec.cut.is_active() {
-            return Err("切割不能转图片，请用矢量".into());
+            shapes::TextRegion::Rect {
+                cx: 0.0,
+                cy: 0.0,
+                width: avail_w,
+                height: avail_h,
+            }
         }
-        let fills = has_text && (image || matches!(spec.fill, TextFill::Fill | TextFill::Hatch));
-        let shape_fills = spec.shapes.iter().any(|s| s.fill);
-        let (over_x, over_y) = if image {
-            (spec.scan.overscan_mm, 0.0)
-        } else if fills || shape_fills {
-            spec.scan.extension_mm()
+    };
+
+    let mut size = spec.font_size_mm;
+    let (mut paths, mut ink_w, mut ink_h, mut glyphs) = if has_text {
+        layout(&data, spec, size)?
+    } else {
+        (Vec::new(), 0.0, 0.0, 0)
+    };
+    if has_text && region.is_bounded() {
+        if spec.auto_size {
+            for _ in 0..5 {
+                let ratio = region.ratio(ink_w, ink_h);
+                let fits = region.fits(ink_w, ink_h);
+                if !ratio.is_finite() || ratio <= 0.0 || (fits && ratio < 1.001) {
+                    break;
+                }
+                let step = if !fits && ratio >= 0.998 {
+                    0.995
+                } else {
+                    ratio * 0.999
+                };
+                let next_size = size * step;
+                if !next_size.is_finite() {
+                    break;
+                }
+                size = next_size;
+                if size < MIN_FONT_SIZE_MM {
+                    return Err(format!(
+                        "文字太长，放进{}后字高不到 {MIN_FONT_SIZE_MM} mm，请减少字数或分行",
+                        if default_region {
+                            "这块木牌"
+                        } else {
+                            "文字区域"
+                        }
+                    ));
+                }
+                (paths, ink_w, ink_h, glyphs) = layout(&data, spec, size)?;
+            }
+        }
+        if !region.fits(ink_w, ink_h) {
+            return Err(if default_region {
+                format!(
+                    "按 {size:.1} mm 字号文字约 {ink_w:.1} × {ink_h:.1} mm，放不进 {} × {} mm 的木牌（四周各留 {:.1} mm）；请减小字号，或不指定字号让 MOSS 自动适配",
+                    board_w.map_or("—".to_owned(), |v| format!("{v:.0}")),
+                    board_h.map_or("—".to_owned(), |v| format!("{v:.0}")),
+                    margin_x
+                )
+            } else {
+                format!(
+                    "按 {size:.1} mm 字号文字约 {ink_w:.1} × {ink_h:.1} mm，放不进{}；请减小字号，或不指定字号让 MOSS 自动适配",
+                    if spec.text_box.is_some() {
+                        " text_box"
+                    } else {
+                        "边框里面"
+                    }
+                )
+            });
+        }
+    }
+    let (rcx, rcy) = region.center();
+    let ink = (
+        rcx - ink_w / 2.0,
+        rcy - ink_h / 2.0,
+        rcx + ink_w / 2.0,
+        rcy + ink_h / 2.0,
+    );
+
+    let mut placed = Vec::with_capacity(all_shapes.len());
+    for shape in &all_shapes {
+        let geometry = shape.geometry()?;
+        let (x0, y0, x1, y1) = shapes::bounds(geometry.points()).ok_or("图形没有可雕刻的线条")?;
+        let (ox, oy) = if shape.fill || image {
+            (over_x, over_y)
         } else {
             (0.0, 0.0)
         };
-        let (text_over_x, text_over_y) = if fills { (over_x, over_y) } else { (0.0, 0.0) };
-        // 切缝外扩与引线同样会越出笔画，各方向都要留出来
-        spec.cut.validate().map_err(|e| e.to_string())?;
-        let cut_reach = if spec.cut.is_active() {
-            spec.cut.extension_mm()
-        } else {
-            0.0
-        };
-        let (text_over_x, text_over_y) = (text_over_x.max(cut_reach), text_over_y.max(cut_reach));
-        let (over_x, over_y) = (over_x.max(cut_reach), over_y.max(cut_reach));
-        let margin_x = spec.margin_mm.max(text_over_x);
-        let margin_y = spec.margin_mm.max(text_over_y);
-
-        // 图形：用户给的 + 边框生成的线
-        let mut all_shapes: Vec<shapes::Shape> = spec.shapes.to_vec();
-        let mut region = None;
-        if let Some(border) = spec.border {
-            let (ring, inner) = border.build(board_w, board_h, spec.margin_mm)?;
-            all_shapes.extend(ring);
-            region = Some(inner);
-        }
-        if all_shapes.len() > shapes::MAX_SHAPES {
-            return Err(format!("图形最多 {} 个（含边框线）", shapes::MAX_SHAPES));
-        }
-        if let Some(text_box) = spec.text_box {
-            let w = positive(Some(text_box.width_mm), "text_box 宽度")?;
-            let h = positive(Some(text_box.height_mm), "text_box 高度")?;
-            if !(text_box.x_mm.is_finite() && text_box.y_mm.is_finite()) {
-                return Err("text_box 的 x_mm / y_mm 必须是数字".into());
-            }
-            let (w, h) = (w.unwrap_or_default(), h.unwrap_or_default());
-            let outside = board_w.is_some_and(|b| text_box.x_mm.abs() + w / 2.0 > b / 2.0 + 1e-6)
-                || board_h.is_some_and(|b| text_box.y_mm.abs() + h / 2.0 > b / 2.0 + 1e-6);
-            if outside {
-                return Err("text_box 超出了木牌范围".into());
-            }
-            region = Some(shapes::TextRegion::Rect {
-                cx: text_box.x_mm,
-                cy: text_box.y_mm,
-                width: Some(w),
-                height: Some(h),
-            });
-        }
-        let default_region = region.is_none();
-        let region = match region {
-            Some(region) => region,
-            None => {
-                let avail_w = board_w.map(|b| b - 2.0 * margin_x);
-                let avail_h = board_h.map(|b| b - 2.0 * margin_y);
-                if has_text
-                    && (avail_w.is_some_and(|v| v <= 0.0) || avail_h.is_some_and(|v| v <= 0.0))
-                {
-                    return Err("木牌尺寸小于两侧留边，放不下任何文字".into());
-                }
-                shapes::TextRegion::Rect {
-                    cx: 0.0,
-                    cy: 0.0,
-                    width: avail_w,
-                    height: avail_h,
-                }
-            }
-        };
-
-        // 文字：按区域自动适配字号，墨迹框以区域中心为中心
-        let mut size = spec.font_size_mm;
-        let (mut paths, mut ink_w, mut ink_h, mut glyphs) = if has_text {
-            layout(&data, spec, size)?
-        } else {
-            (Vec::new(), 0.0, 0.0, 0)
-        };
-        if has_text && region.is_bounded() {
-            if spec.auto_size {
-                // 字号与笔画尺寸近似成正比，字距是固定 mm，迭代几次收敛到能放下的最大字号
-                for _ in 0..5 {
-                    let ratio = region.ratio(ink_w, ink_h);
-                    let fits = region.fits(ink_w, ink_h);
-                    if !ratio.is_finite() || ratio <= 0.0 || (fits && ratio < 1.001) {
-                        break;
-                    }
-                    let step = if !fits && ratio >= 0.998 {
-                        0.995
-                    } else {
-                        ratio * 0.999
-                    };
-                    let next_size = size * step;
-                    if !next_size.is_finite() {
-                        break;
-                    }
-                    size = next_size;
-                    if size < MIN_FONT_SIZE_MM {
-                        return Err(format!(
-                            "文字太长，放进{}后字高不到 {MIN_FONT_SIZE_MM} mm，请减少字数或分行",
-                            if default_region {
-                                "这块木牌"
-                            } else {
-                                "文字区域"
-                            }
-                        ));
-                    }
-                    (paths, ink_w, ink_h, glyphs) = layout(&data, spec, size)?;
-                }
-            }
-            if !region.fits(ink_w, ink_h) {
-                return Err(if default_region {
-                    format!(
-                        "按 {size:.1} mm 字号文字约 {ink_w:.1} × {ink_h:.1} mm，放不进 {} × {} mm 的木牌（四周各留 {:.1} mm）；请减小字号，或不指定字号让 MOSS 自动适配",
-                        board_w.map_or("—".to_owned(), |v| format!("{v:.0}")),
-                        board_h.map_or("—".to_owned(), |v| format!("{v:.0}")),
-                        margin_x
-                    )
+        let outside = board_w
+            .is_some_and(|b| x0 - ox < -b / 2.0 - 1e-6 || x1 + ox > b / 2.0 + 1e-6)
+            || board_h.is_some_and(|b| y0 - oy < -b / 2.0 - 1e-6 || y1 + oy > b / 2.0 + 1e-6);
+        if outside {
+            return Err(format!(
+                "{}（中心 {:.1}, {:.1}，{:.1} × {:.1} mm）超出了木牌{}；请缩小或往里挪",
+                shape.kind.label(),
+                shape.x_mm,
+                shape.y_mm,
+                x1 - x0,
+                y1 - y0,
+                if shape.fill && (ox > 0.0 || oy > 0.0) {
+                    "（填满时两头还要留出过扫描）"
                 } else {
-                    format!(
-                        "按 {size:.1} mm 字号文字约 {ink_w:.1} × {ink_h:.1} mm，放不进{}；请减小字号，或不指定字号让 MOSS 自动适配",
-                        if spec.text_box.is_some() {
-                            " text_box"
-                        } else {
-                            "边框里面"
-                        }
-                    )
-                });
-            }
+                    ""
+                }
+            ));
         }
-        let (rcx, rcy) = region.center();
-        // 墨迹框（木牌坐标，y 向上）
-        let ink = (
-            rcx - ink_w / 2.0,
-            rcy - ink_h / 2.0,
-            rcx + ink_w / 2.0,
-            rcy + ink_h / 2.0,
-        );
-
-        // 图形几何（木牌坐标，y 向上），检查是否超出木牌、是否与文字重叠
-        let mut placed = Vec::with_capacity(all_shapes.len());
-        for shape in &all_shapes {
-            let geometry = shape.geometry()?;
-            let (x0, y0, x1, y1) =
-                shapes::bounds(geometry.points()).ok_or("图形没有可雕刻的线条")?;
-            let (ox, oy) = if shape.fill || image {
-                (over_x, over_y)
-            } else {
-                (0.0, 0.0)
-            };
-            let outside = board_w
-                .is_some_and(|b| x0 - ox < -b / 2.0 - 1e-6 || x1 + ox > b / 2.0 + 1e-6)
-                || board_h.is_some_and(|b| y0 - oy < -b / 2.0 - 1e-6 || y1 + oy > b / 2.0 + 1e-6);
-            if outside {
-                return Err(format!(
-                    "{}（中心 {:.1}, {:.1}，{:.1} × {:.1} mm）超出了木牌{}；请缩小或往里挪",
-                    shape.kind.label(),
-                    shape.x_mm,
-                    shape.y_mm,
-                    x1 - x0,
-                    y1 - y0,
-                    if shape.fill && (ox > 0.0 || oy > 0.0) {
-                        "（填满时两头还要留出过扫描）"
-                    } else {
-                        ""
-                    }
-                ));
-            }
-            let item = PlacedShape {
-                shape: *shape,
-                geometry,
-            };
-            if has_text && overlaps_text(&item, ink) {
-                return Err(format!(
-                    "{}（中心 {:.1}, {:.1}）和文字重叠了；请挪开图形，或用 text_box 给文字留出位置",
-                    shape.kind.label(),
-                    shape.x_mm,
-                    shape.y_mm
-                ));
-            }
-            placed.push(item);
-        }
-
-        // 版面范围（y 向下）：文字墨迹框与全部图形；平移到左上角为 (0,0)
-        let mut min_x = f64::INFINITY;
-        let mut min_y = f64::INFINITY;
-        let mut max_x = f64::NEG_INFINITY;
-        let mut max_y = f64::NEG_INFINITY;
-        let mut grow = |x: f64, y_down: f64| {
-            min_x = min_x.min(x);
-            max_x = max_x.max(x);
-            min_y = min_y.min(y_down);
-            max_y = max_y.max(y_down);
+        let item = PlacedShape {
+            shape: *shape,
+            geometry,
         };
-        if has_text {
-            grow(ink.0, -ink.3);
-            grow(ink.2, -ink.1);
+        if has_text && overlaps_text(&item, ink) {
+            return Err(format!(
+                "{}（中心 {:.1}, {:.1}）和文字重叠了；请挪开图形，或用 text_box 给文字留出位置",
+                shape.kind.label(),
+                shape.x_mm,
+                shape.y_mm
+            ));
         }
-        for item in &placed {
-            for p in item.geometry.points() {
-                grow(p.0, -p.1);
-            }
-        }
-        let (width, height) = (max_x - min_x, max_y - min_y);
-        // 文字笔画（墨迹左上角为 0,0）在版面里的平移；只有文字时为 0
-        let (ink_dx, ink_dy) = ((rcx - ink_w / 2.0) - min_x, (-rcy - ink_h / 2.0) - min_y);
-        if ink_dx != 0.0 || ink_dy != 0.0 {
-            for point in paths.iter_mut().flatten() {
-                point.0 += ink_dx;
-                point.1 += ink_dy;
-            }
-        }
-        let to_layout =
-            |points: &[laser_contracts::geometry::Point]| -> Vec<laser_contracts::geometry::Point> {
-                points.iter().map(|p| (p.0 - min_x, -p.1 - min_y)).collect()
-            };
+        placed.push(item);
+    }
 
-        // 激光头起点在图案坐标（y 向上，版面范围 0..width × 0..height）中的位置：木牌中心在版面里是 (-min_x, -min_y)
-        let (board_cx, board_cy_up) = (-min_x, height + min_y);
-        let (start_x, start_y) = match spec.origin {
-            TextOrigin::Center => (board_cx, board_cy_up),
-            // 没给木牌时激光头在过扫描范围的左下角，扫描线不会往起点的负方向越界
-            TextOrigin::LowerLeft => (
-                board_w.map_or(-over_x, |b| board_cx - b / 2.0),
-                board_h.map_or(-over_y, |b| board_cy_up - b / 2.0),
-            ),
+    let (min_x, min_y, width, height, start_x, start_y, frame) = compute_layout_frame(
+        has_text,
+        ink,
+        &placed,
+        board_w,
+        board_h,
+        over_x,
+        over_y,
+        spec.origin,
+    );
+    let (ink_dx, ink_dy) = ((rcx - ink_w / 2.0) - min_x, (-rcy - ink_h / 2.0) - min_y);
+    if ink_dx != 0.0 || ink_dy != 0.0 {
+        for point in paths.iter_mut().flatten() {
+            point.0 += ink_dx;
+            point.1 += ink_dy;
+        }
+    }
+
+    let mut weld = None;
+    if has_text && spec.weld && !paths.is_empty() {
+        let (welded, report) = weld_contours(&paths)?;
+        weld = Some(report);
+        paths = welded;
+    }
+
+    Ok(PreparedTextLayout {
+        has_text,
+        image,
+        fills,
+        shape_fills,
+        board_w,
+        board_h,
+        text_paths: paths,
+        ink,
+        placed,
+        min_x,
+        min_y,
+        width,
+        height,
+        start_x,
+        start_y,
+        frame,
+        glyphs,
+        font_size_mm: if has_text { size } else { 0.0 },
+        weld,
+    })
+}
+
+fn compute_layout_frame(
+    has_text: bool,
+    ink: (f64, f64, f64, f64),
+    placed: &[PlacedShape],
+    board_w: Option<f64>,
+    board_h: Option<f64>,
+    over_x: f64,
+    over_y: f64,
+    origin: TextOrigin,
+) -> (f64, f64, f64, f64, f64, f64, HeadRelativeBox) {
+    let mut min_x = f64::INFINITY;
+    let mut min_y = f64::INFINITY;
+    let mut max_x = f64::NEG_INFINITY;
+    let mut max_y = f64::NEG_INFINITY;
+    let mut grow = |x: f64, y_down: f64| {
+        min_x = min_x.min(x);
+        max_x = max_x.max(x);
+        min_y = min_y.min(y_down);
+        max_y = max_y.max(y_down);
+    };
+    if has_text {
+        grow(ink.0, -ink.3);
+        grow(ink.2, -ink.1);
+    }
+    for item in placed {
+        for p in item.geometry.points() {
+            grow(p.0, -p.1);
+        }
+    }
+    let (width, height) = (max_x - min_x, max_y - min_y);
+    let (board_cx, board_cy_up) = (-min_x, height + min_y);
+    let (start_x, start_y) = match origin {
+        TextOrigin::Center => (board_cx, board_cy_up),
+        TextOrigin::LowerLeft => (
+            board_w.map_or(-over_x, |b| board_cx - b / 2.0),
+            board_h.map_or(-over_y, |b| board_cy_up - b / 2.0),
+        ),
+    };
+    let frame = HeadRelativeBox {
+        min_x: -start_x,
+        max_x: width - start_x,
+        min_y: -start_y,
+        max_y: height - start_y,
+    };
+    (min_x, min_y, width, height, start_x, start_y, frame)
+}
+
+fn execute_prepared_layout(
+    prepared: &PreparedTextLayout,
+    spec: &TextTaskSpec<'_>,
+    render_preview: bool,
+) -> Result<(TextTaskArtifacts, Paths), String> {
+    let min_x = prepared.min_x;
+    let min_y = prepared.min_y;
+    let to_layout =
+        |points: &[laser_contracts::geometry::Point]| -> Vec<laser_contracts::geometry::Point> {
+            points.iter().map(|p| (p.0 - min_x, -p.1 - min_y)).collect()
         };
-        let frame = HeadRelativeBox {
-            min_x: -start_x,
-            max_x: width - start_x,
-            min_y: -start_y,
-            max_y: height - start_y,
-        };
 
-        // 焊接（2026-11-17 技术书 r44）：字形轮廓按非零环绕取并集，交叠处不再多一道线；
-        // 填充本来就按非零环绕算，焊接前后填满的区域相同
-        let mut weld = None;
-        if has_text && spec.weld && !paths.is_empty() {
-            let (welded, report) = weld_contours(&paths)?;
-            weld = Some(report);
-            paths = welded;
-        }
-
-        if image {
-            return rasterize_layout(&RasterLayout {
+    if prepared.image {
+        let artifacts = rasterize_layout(
+            &RasterLayout {
                 spec,
-                text: &paths,
-                placed: &placed,
+                text: &prepared.text_paths,
+                placed: &prepared.placed,
                 to_layout: &to_layout,
-                width,
-                height,
-                start: (start_x, start_y),
-                frame,
-                glyphs,
-                font_size_mm: if has_text { size } else { 0.0 },
-                weld,
-            });
-        }
+                width: prepared.width,
+                height: prepared.height,
+                start: (prepared.start_x, prepared.start_y),
+                frame: prepared.frame,
+                glyphs: prepared.glyphs,
+                font_size_mm: prepared.font_size_mm,
+                weld: prepared.weld,
+            },
+            render_preview,
+        )?;
+        return Ok((artifacts, Vec::new()));
+    }
 
-        // 矢量规划（2026-11-16 用户决定：文字一律转矢量再规划路线；同日对齐 LightBurn：先扫描填充、再描轮廓）。
-        // 笔画坐标 y 向下，激光头在 (start_x, height - start_y)；扫描角度按机器视角逆时针，y 向下时取反
-        let head = (start_x, height - start_y);
-        // 切缝补偿：规划前把轮廓整体外扩 / 内缩（孔反向），规划自检的是补偿后的轮廓；图形各自补偿
-        let mut kerf_contours = None;
-        let mut contours: Vec<vector_plan::Unit> = Vec::new();
-        let mut filled_shapes: Vec<Vec<laser_contracts::geometry::Point>> = Vec::new();
-        let kerf = |ring: &[Vec<laser_contracts::geometry::Point>]| {
-            cut::offset_contours(ring, spec.cut.kerf_mm).map_err(|e| e.to_string())
-        };
-        let (mut kerf_before, mut kerf_after) = (0, 0);
-        if spec.cut.kerf_mm != 0.0 && !paths.is_empty() {
-            let offset = kerf(&paths)?;
-            kerf_before += offset.before;
-            kerf_after += offset.after;
-            contours.extend(offset.contours.into_iter().map(vector_plan::Unit::Closed));
-        } else {
-            contours.extend(paths.iter().cloned().map(vector_plan::Unit::Closed));
-        }
-        for item in &placed {
-            let points = to_layout(item.geometry.points());
-            match item.geometry {
-                shapes::ShapeGeometry::Open(_) => contours.push(vector_plan::Unit::Open(points)),
-                shapes::ShapeGeometry::Closed(_) => {
-                    if item.shape.fill {
-                        filled_shapes.push(points.clone());
-                    }
-                    if spec.cut.kerf_mm != 0.0 {
-                        let offset = kerf(std::slice::from_ref(&points))?;
-                        kerf_before += offset.before;
-                        kerf_after += offset.after;
-                        contours.extend(offset.contours.into_iter().map(vector_plan::Unit::Closed));
-                    } else {
-                        contours.push(vector_plan::Unit::Closed(points));
-                    }
+    let width = prepared.width;
+    let height = prepared.height;
+    let head = (prepared.start_x, height - prepared.start_y);
+    let mut kerf_contours = None;
+    let mut contours: Vec<vector_plan::Unit> = Vec::new();
+    let mut filled_shapes: Vec<Vec<laser_contracts::geometry::Point>> = Vec::new();
+    let kerf = |ring: &[Vec<laser_contracts::geometry::Point>]| {
+        cut::offset_contours(ring, spec.cut.kerf_mm).map_err(|e| e.to_string())
+    };
+    let (mut kerf_before, mut kerf_after) = (0, 0);
+    if spec.cut.kerf_mm != 0.0 && !prepared.text_paths.is_empty() {
+        let offset = kerf(&prepared.text_paths)?;
+        kerf_before += offset.before;
+        kerf_after += offset.after;
+        contours.extend(offset.contours.into_iter().map(vector_plan::Unit::Closed));
+    } else {
+        contours.extend(
+            prepared
+                .text_paths
+                .iter()
+                .cloned()
+                .map(vector_plan::Unit::Closed),
+        );
+    }
+    for item in &prepared.placed {
+        let points = to_layout(item.geometry.points());
+        match item.geometry {
+            shapes::ShapeGeometry::Open(_) => contours.push(vector_plan::Unit::Open(points)),
+            shapes::ShapeGeometry::Closed(_) => {
+                if item.shape.fill {
+                    filled_shapes.push(points.clone());
+                }
+                if spec.cut.kerf_mm != 0.0 {
+                    let offset = kerf(std::slice::from_ref(&points))?;
+                    kerf_before += offset.before;
+                    kerf_after += offset.after;
+                    contours.extend(offset.contours.into_iter().map(vector_plan::Unit::Closed));
+                } else {
+                    contours.push(vector_plan::Unit::Closed(points));
                 }
             }
         }
-        if spec.cut.kerf_mm != 0.0 {
-            kerf_contours = Some((kerf_before, kerf_after));
-        }
-        let fill_options = (fills || shape_fills).then(|| vector_plan::FillOptions {
-            spacing: if !fills || spec.fill == TextFill::Fill {
-                spec.pixel_size_mm
-            } else {
-                spec.pixel_size_mm * HATCH_SPACING_FACTOR
+    }
+    if spec.cut.kerf_mm != 0.0 {
+        kerf_contours = Some((kerf_before, kerf_after));
+    }
+    let fill_options = (prepared.fills || prepared.shape_fills).then(|| vector_plan::FillOptions {
+        spacing: if !prepared.fills || spec.fill == TextFill::Fill {
+            spec.pixel_size_mm
+        } else {
+            spec.pixel_size_mm * HATCH_SPACING_FACTOR
+        },
+        rule: vector_plan::FillRule::NonZero,
+        ..spec.scan
+    });
+    let scan = |rings: &[Vec<laser_contracts::geometry::Point>], spacing: f64| {
+        let options = fill_options.expect("有填充时才扫描");
+        vector_plan::scan_fill(
+            rings,
+            &vector_plan::FillOptions {
+                angle_deg: -options.angle_deg,
+                spacing,
+                ..options
             },
-            rule: vector_plan::FillRule::NonZero,
-            ..spec.scan
-        });
-        let scan = |rings: &[Vec<laser_contracts::geometry::Point>], spacing: f64| {
-            let options = fill_options.expect("有填充时才扫描");
-            vector_plan::scan_fill(
-                rings,
-                &vector_plan::FillOptions {
-                    angle_deg: -options.angle_deg,
-                    spacing,
-                    ..options
-                },
-            )
-            .map_err(|e| e.to_string())
-        };
-        let mut fill_units = Vec::new();
-        if fills {
-            let spacing = fill_options.map_or(spec.pixel_size_mm, |o| o.spacing);
-            fill_units.extend(scan(&paths, spacing)?);
-        }
-        if shape_fills {
-            // 图形填满一律实心线距（材料像素间距）
-            fill_units.extend(scan(&filled_shapes, spec.pixel_size_mm)?);
-        }
-        let layers = if fill_units.is_empty() {
-            vec![contours]
+        )
+        .map_err(|e| e.to_string())
+    };
+    let mut fill_units = Vec::new();
+    if prepared.fills {
+        let spacing = fill_options.map_or(spec.pixel_size_mm, |o| o.spacing);
+        fill_units.extend(scan(&prepared.text_paths, spacing)?);
+    }
+    if prepared.shape_fills {
+        fill_units.extend(scan(&filled_shapes, spec.pixel_size_mm)?);
+    }
+    let layers = if fill_units.is_empty() {
+        vec![contours]
+    } else {
+        vec![fill_units, contours]
+    };
+    let mut planned =
+        vector_plan::plan_layers(layers, head, &spec.plan).map_err(|e| e.to_string())?;
+    let cut_report = if spec.cut.is_active() {
+        let mut report = if spec.cut.needs_post_processing() {
+            let (steps, report) =
+                cut::apply_cut_options(&planned.steps, &spec.cut).map_err(|e| e.to_string())?;
+            planned.paths = vector_plan::burn_paths(&steps);
+            planned.steps = steps;
+            report
         } else {
-            vec![fill_units, contours]
+            cut::CutReport::default()
         };
-        let mut planned =
-            vector_plan::plan_layers(layers, head, &spec.plan).map_err(|e| e.to_string())?;
-        // 桥位、引线、过切：在规划（含出光长度自检）之后改写闭合轮廓，后处理另有自检
-        let cut_report = if spec.cut.is_active() {
-            let mut report = if spec.cut.needs_post_processing() {
-                let (steps, report) =
-                    cut::apply_cut_options(&planned.steps, &spec.cut).map_err(|e| e.to_string())?;
-                planned.paths = vector_plan::burn_paths(&steps);
-                planned.steps = steps;
-                report
-            } else {
-                cut::CutReport::default()
-            };
-            report.kerf_contours = kerf_contours;
-            if report.contours == 0 {
-                report.contours = kerf_contours.map_or(0, |(_, after)| after);
-            }
-            Some(report)
-        } else {
-            None
-        };
-        let options = gcode::WriterOptions {
-            width_mm: width.max(1e-3),
-            height_mm: height.max(1e-3),
-            power: spec.power,
-            feed_rate: spec.feed_rate,
-            auto_close: false,
-            laser_mode: "M4",
-            power_scale: None,
-        };
-        let written = gcode::write_steps(&planned.steps, &options)?;
-        let preview = gcode::preview_outline_rgba_with_options(
+        report.kerf_contours = kerf_contours;
+        if report.contours == 0 {
+            report.contours = kerf_contours.map_or(0, |(_, after)| after);
+        }
+        Some(report)
+    } else {
+        None
+    };
+    let options = gcode::WriterOptions {
+        width_mm: width.max(1e-3),
+        height_mm: height.max(1e-3),
+        power: spec.power,
+        feed_rate: spec.feed_rate,
+        auto_close: false,
+        laser_mode: "M4",
+        power_scale: None,
+    };
+    let written = gcode::write_steps(&planned.steps, &options)?;
+    let preview = if render_preview {
+        gcode::preview_outline_rgba_with_options(
             &planned.paths,
             spec.preview_width_px,
             spec.preview_height_px,
             options.width_mm,
             options.height_mm,
             false,
-        )?;
-        let gcode = place_at_head(&written, start_x, start_y)?;
-        let estimate = gcode::estimate_time(&gcode, 3000.0);
-        Ok(TextTaskArtifacts {
-            gcode,
+        )?
+    } else {
+        RgbaImage::new(1, 1)
+    };
+    let gcode = place_at_head(&written, prepared.start_x, prepared.start_y)?;
+    let artifacts = TextTaskArtifacts {
+        gcode,
+        preview,
+        width_mm: width,
+        height_mm: height,
+        glyphs: prepared.glyphs,
+        path_optimization: planned.stats,
+        font_size_mm: prepared.font_size_mm,
+        fill: spec.fill,
+        origin: spec.origin,
+        frame: prepared.frame,
+        fill_options,
+        removed_duplicates: planned.removed_duplicates,
+        cut_report,
+        weld: prepared.weld,
+        shapes: prepared.placed.len(),
+        raster: None,
+    };
+    Ok((artifacts, planned.paths))
+}
+
+impl TextTaskEngine {
+    pub fn generate(spec: &TextTaskSpec<'_>) -> Result<TextTaskArtifacts, String> {
+        let prepared = prepare_text_layout(spec)?;
+        let (artifacts, _) = execute_prepared_layout(&prepared, spec, true)?;
+        Ok(artifacts)
+    }
+
+    /// 外框切割复用入口：只执行 1 次字体加载、自动字号排版、图形重叠校验与焊接，
+    /// 随后分别规划内层雕刻与外框切割，并合成单张完整预览图。
+    pub fn generate_with_border_cut(
+        spec: &TextTaskSpec<'_>,
+        cut_power: i32,
+        cut_feed: i32,
+        cut_options: cut::CutOptions,
+    ) -> Result<BorderCutArtifacts, String> {
+        let border_val = spec.border.ok_or("border_cut requires border")?;
+        cut_options.validate().map_err(|e| e.to_string())?;
+        let full = prepare_text_layout(spec)?;
+
+        let user_shape_count = spec.shapes.len();
+        if full.placed.len() <= user_shape_count {
+            return Err("border_cut 缺少外框几何".into());
+        }
+        let outer_shape = full.placed[user_shape_count].clone();
+        let mut inner_placed = Vec::with_capacity(full.placed.len() - 1);
+        inner_placed.extend(full.placed[..user_shape_count].iter().cloned());
+        if border_val.double && full.placed.len() > user_shape_count + 1 {
+            inner_placed.extend(full.placed[user_shape_count + 1..].iter().cloned());
+        }
+
+        // 1. 外框切割（仅 1 条边框闭合环）
+        let cut_reach = if cut_options.is_active() {
+            cut_options.extension_mm()
+        } else {
+            0.0
+        };
+        let outer_placed = vec![outer_shape];
+        let (o_min_x, o_min_y, o_w, o_h, o_sx, o_sy, o_frame) = compute_layout_frame(
+            false,
+            (0.0, 0.0, 0.0, 0.0),
+            &outer_placed,
+            full.board_w,
+            full.board_h,
+            cut_reach,
+            cut_reach,
+            spec.origin,
+        );
+        let outer_layout = PreparedTextLayout {
+            has_text: false,
+            image: false,
+            fills: false,
+            shape_fills: false,
+            board_w: full.board_w,
+            board_h: full.board_h,
+            text_paths: Vec::new(),
+            ink: (0.0, 0.0, 0.0, 0.0),
+            placed: outer_placed,
+            min_x: o_min_x,
+            min_y: o_min_y,
+            width: o_w,
+            height: o_h,
+            start_x: o_sx,
+            start_y: o_sy,
+            frame: o_frame,
+            glyphs: 0,
+            font_size_mm: 0.0,
+            weld: None,
+        };
+        let outer_border = shapes::Border {
+            double: false,
+            ..border_val
+        };
+        let outer_spec = TextTaskSpec {
+            text: "",
+            shapes: &[],
+            border: Some(outer_border),
+            power: cut_power,
+            feed_rate: cut_feed,
+            preview_width_px: 1,
+            preview_height_px: 1,
+            fill: TextFill::Outline,
+            plan: vector_plan::PlanOptions {
+                inside_first: true,
+                ..spec.plan
+            },
+            cut: cut_options,
+            image: false,
+            ..*spec
+        };
+        let (outer_art, outer_paths) = execute_prepared_layout(&outer_layout, &outer_spec, false)?;
+
+        // 2. 内层（复用已排好版且已焊接的 text_paths 与 inner_placed，零重排/零重焊）
+        let has_inner = full.has_text || !inner_placed.is_empty();
+        let (inner_art_opt, inner_paths, inner_offset) = if has_inner {
+            let inner_shape_fills = inner_placed.iter().any(|item| item.shape.fill);
+            let (i_ox, i_oy) = if full.image {
+                (spec.scan.overscan_mm, 0.0)
+            } else if full.fills || inner_shape_fills {
+                spec.scan.extension_mm()
+            } else {
+                (0.0, 0.0)
+            };
+            let (i_min_x, i_min_y, i_w, i_h, i_sx, i_sy, i_frame) = compute_layout_frame(
+                full.has_text,
+                full.ink,
+                &inner_placed,
+                full.board_w,
+                full.board_h,
+                i_ox,
+                i_oy,
+                spec.origin,
+            );
+            // 将总版面局部坐标的文字笔画平移到内层版面局部坐标
+            let shift_x = full.min_x - i_min_x;
+            let shift_y = full.min_y - i_min_y;
+            let mut inner_text_paths = full.text_paths.clone();
+            if shift_x != 0.0 || shift_y != 0.0 {
+                for p in inner_text_paths.iter_mut().flatten() {
+                    p.0 += shift_x;
+                    p.1 += shift_y;
+                }
+            }
+            let inner_layout = PreparedTextLayout {
+                has_text: full.has_text,
+                image: full.image,
+                fills: full.fills,
+                shape_fills: inner_shape_fills,
+                board_w: full.board_w,
+                board_h: full.board_h,
+                text_paths: inner_text_paths,
+                ink: full.ink,
+                placed: inner_placed,
+                min_x: i_min_x,
+                min_y: i_min_y,
+                width: i_w,
+                height: i_h,
+                start_x: i_sx,
+                start_y: i_sy,
+                frame: i_frame,
+                glyphs: full.glyphs,
+                font_size_mm: full.font_size_mm,
+                weld: full.weld,
+            };
+            let inner_spec = TextTaskSpec {
+                font_size_mm: full.font_size_mm,
+                auto_size: false,
+                preview_width_px: 1,
+                preview_height_px: 1,
+                border: None,
+                cut: Default::default(),
+                ..*spec
+            };
+            let (art, paths) = execute_prepared_layout(&inner_layout, &inner_spec, false)?;
+            (
+                Some(art),
+                paths,
+                (i_min_x - full.min_x, i_min_y - full.min_y),
+            )
+        } else {
+            (None, Vec::new(), (0.0, 0.0))
+        };
+
+        // 3. 合成唯一一张完整预览图（合并内层与外框到总版面坐标系）
+        let preview = if full.image {
+            // 转图片模式：用总版面光栅化预览保留完整含边框视觉图（无需生成第二份 G-code）
+            let to_layout = |points: &[laser_contracts::geometry::Point]| {
+                points
+                    .iter()
+                    .map(|p| (p.0 - full.min_x, -p.1 - full.min_y))
+                    .collect()
+            };
+            rasterize_preview_only(&RasterLayout {
+                spec,
+                text: &full.text_paths,
+                placed: &full.placed,
+                to_layout: &to_layout,
+                width: full.width,
+                height: full.height,
+                start: (full.start_x, full.start_y),
+                frame: full.frame,
+                glyphs: full.glyphs,
+                font_size_mm: full.font_size_mm,
+                weld: full.weld,
+            })?
+        } else {
+            let mut combined_paths = Vec::with_capacity(inner_paths.len() + outer_paths.len());
+            let (idx, idy) = inner_offset;
+            for path in inner_paths {
+                combined_paths.push(path.into_iter().map(|(x, y)| (x + idx, y + idy)).collect());
+            }
+            let (odx, ody) = (o_min_x - full.min_x, o_min_y - full.min_y);
+            for path in outer_paths {
+                combined_paths.push(path.into_iter().map(|(x, y)| (x + odx, y + ody)).collect());
+            }
+            gcode::preview_outline_rgba_with_options(
+                &combined_paths,
+                spec.preview_width_px,
+                spec.preview_height_px,
+                full.width.max(1e-3),
+                full.height.max(1e-3),
+                false,
+            )?
+        };
+
+        let (inner_gcode, path_optimization, fill_options, removed_duplicates, raster) =
+            if let Some(inner_art) = inner_art_opt {
+                (
+                    Some(inner_art.gcode),
+                    inner_art.path_optimization,
+                    inner_art.fill_options,
+                    inner_art.removed_duplicates,
+                    inner_art.raster,
+                )
+            } else {
+                (
+                    None,
+                    outer_art.path_optimization,
+                    outer_art.fill_options,
+                    outer_art.removed_duplicates,
+                    outer_art.raster,
+                )
+            };
+
+        let summary = TextTaskArtifacts {
+            gcode: String::new(),
             preview,
-            width_mm: width,
-            height_mm: height,
-            glyphs,
-            path_optimization: planned.stats,
-            estimate,
-            font_size_mm: if has_text { size } else { 0.0 },
-            fill: spec.fill,
+            width_mm: full.width,
+            height_mm: full.height,
+            glyphs: full.glyphs,
+            path_optimization,
+            font_size_mm: full.font_size_mm,
+            fill: if full.image {
+                TextFill::Fill
+            } else {
+                spec.fill
+            },
             origin: spec.origin,
-            frame,
+            frame: full.frame,
             fill_options,
-            removed_duplicates: planned.removed_duplicates,
-            cut_report,
-            weld,
-            shapes: placed.len(),
-            raster: None,
+            removed_duplicates,
+            cut_report: outer_art.cut_report.clone(),
+            weld: full.weld,
+            shapes: full.placed.len(),
+            raster,
+        };
+        Ok(BorderCutArtifacts {
+            summary,
+            inner_gcode,
+            outer_gcode: outer_art.gcode,
+            outer_cut_report: outer_art.cut_report,
         })
     }
 }
@@ -792,10 +1127,9 @@ fn nonzero_spans(rings: &[Vec<laser_contracts::geometry::Point>], y: f64) -> Vec
     spans
 }
 
-/// 版面渲染成位图并逐行扫描（见模块说明“转图片”）。
-fn rasterize_layout(layout: &RasterLayout<'_, '_>) -> Result<TextTaskArtifacts, String> {
-    let spec = layout.spec;
-    let pixel = spec.pixel_size_mm;
+/// 将版面栅格化为扁平位图 `FlatGrid`（0 = 出光，255 = 空白）。
+fn rasterize_bitmap_flat(layout: &RasterLayout<'_, '_>) -> Result<crate::raster::FlatGrid, String> {
+    let pixel = layout.spec.pixel_size_mm;
     let grid_w = ((layout.width / pixel) - 1e-9).ceil().max(1.0) as usize;
     let grid_h = ((layout.height / pixel) - 1e-9).ceil().max(1.0) as usize;
     if grid_w.saturating_mul(grid_h) > MAX_IMAGE_PIXELS {
@@ -803,9 +1137,8 @@ fn rasterize_layout(layout: &RasterLayout<'_, '_>) -> Result<TextTaskArtifacts, 
             "转图片后约 {grid_w} × {grid_h} 像素，太大了；请缩小尺寸、加大线距或改用矢量"
         ));
     }
-    // 网格与版面左下角对齐：第 r 行（自上而下）像素中心在版面 y = height − (grid_h − r − 0.5)·pixel
     let center_y = |r: usize| layout.height - (grid_h - r) as f64 * pixel + pixel / 2.0;
-    let mut bitmap = vec![vec![255_u8; grid_w]; grid_h];
+    let mut bitmap = crate::raster::FlatGrid::new(grid_w, grid_h, 255);
     let mut fill_rings: Vec<Vec<laser_contracts::geometry::Point>> = layout
         .text
         .iter()
@@ -828,9 +1161,8 @@ fn rasterize_layout(layout: &RasterLayout<'_, '_>) -> Result<TextTaskArtifacts, 
             strokes.push(points);
         }
     }
-    for (r, row) in bitmap.iter_mut().enumerate() {
+    for (r, row) in bitmap.data.chunks_exact_mut(grid_w).enumerate() {
         for (x0, x1) in nonzero_spans(&fill_rings, center_y(r)) {
-            // 像素中心落在区间里就出光
             let first = ((x0 / pixel) - 0.5).ceil().max(0.0) as usize;
             let last = ((x1 / pixel) - 0.5).floor();
             if last < 0.0 {
@@ -856,7 +1188,7 @@ fn rasterize_layout(layout: &RasterLayout<'_, '_>) -> Result<TextTaskArtifacts, 
                 col(a.0.min(b.0) - half).floor() as usize,
                 col(a.0.max(b.0) + half).ceil() as usize,
             );
-            for (r, row) in bitmap.iter_mut().enumerate() {
+            for (r, row) in bitmap.data.chunks_exact_mut(grid_w).enumerate() {
                 let y = center_y(r);
                 if y < a.1.min(b.1) - half || y > a.1.max(b.1) + half {
                     continue;
@@ -876,9 +1208,40 @@ fn rasterize_layout(layout: &RasterLayout<'_, '_>) -> Result<TextTaskArtifacts, 
             }
         }
     }
-    if bitmap.iter().flatten().all(|v| *v != 0) {
+    if bitmap.data.iter().all(|&v| v != 0) {
         return Err("转图片后没有要出光的像素（图形太细？），请加粗或改用矢量".into());
     }
+    Ok(bitmap)
+}
+
+fn flat_grid_to_rgba_preview(bitmap: &crate::raster::FlatGrid) -> RgbaImage {
+    let mut raw = vec![255_u8; bitmap.width * bitmap.height * 4];
+    for (i, &v) in bitmap.data.iter().enumerate() {
+        if v == 0 {
+            let off = i * 4;
+            raw[off] = 0;
+            raw[off + 1] = 0;
+            raw[off + 2] = 0;
+        }
+    }
+    RgbaImage::from_raw(bitmap.width as u32, bitmap.height as u32, raw)
+        .expect("raster preview rgba matches flat grid dimensions")
+}
+
+fn rasterize_preview_only(layout: &RasterLayout<'_, '_>) -> Result<RgbaImage, String> {
+    let bitmap = rasterize_bitmap_flat(layout)?;
+    Ok(flat_grid_to_rgba_preview(&bitmap))
+}
+
+/// 版面渲染成扁平位图并逐行扫描（见模块说明“转图片”）。
+fn rasterize_layout(
+    layout: &RasterLayout<'_, '_>,
+    render_preview: bool,
+) -> Result<TextTaskArtifacts, String> {
+    let spec = layout.spec;
+    let pixel = spec.pixel_size_mm;
+    let bitmap = rasterize_bitmap_flat(layout)?;
+    let (grid_w, grid_h) = (bitmap.width, bitmap.height);
     let overscan = spec.scan.overscan_mm;
     let bidirectional = spec.scan.bidirectional;
     let scan_offset = if bidirectional {
@@ -892,7 +1255,7 @@ fn rasterize_layout(layout: &RasterLayout<'_, '_>) -> Result<TextTaskArtifacts, 
             scan_offset.abs() / 2.0
         ));
     }
-    let plan = crate::raster::raster_plan_with_direction(&bitmap, "horizontal", "scanline")
+    let plan = crate::raster::raster_plan_flat(&bitmap, "horizontal", "scanline")
         .map_err(|e| e.to_string())?;
     let written = gcode::write_raster(
         &plan,
@@ -918,19 +1281,11 @@ fn rasterize_layout(layout: &RasterLayout<'_, '_>) -> Result<TextTaskArtifacts, 
     // 位图坐标：x 右移一个过扫描，y 与版面（y 向上）相同
     let (start_x, start_y) = (layout.start.0 + overscan, layout.start.1);
     let gcode = place_at_head(&written, start_x, start_y)?;
-    let mut preview = RgbaImage::from_pixel(
-        grid_w as u32,
-        grid_h as u32,
-        image::Rgba([255, 255, 255, 255]),
-    );
-    for (r, row) in bitmap.iter().enumerate() {
-        for (c, value) in row.iter().enumerate() {
-            if *value == 0 {
-                preview.put_pixel(c as u32, r as u32, image::Rgba([0, 0, 0, 255]));
-            }
-        }
-    }
-    let estimate = gcode::estimate_time(&gcode, 3000.0);
+    let preview = if render_preview {
+        flat_grid_to_rgba_preview(&bitmap)
+    } else {
+        RgbaImage::new(1, 1)
+    };
     Ok(TextTaskArtifacts {
         gcode,
         preview,
@@ -944,7 +1299,6 @@ fn rasterize_layout(layout: &RasterLayout<'_, '_>) -> Result<TextTaskArtifacts, 
             travel_reduction_ratio: 0.0,
             path_count: 0,
         },
-        estimate,
         font_size_mm: layout.font_size_mm,
         fill: TextFill::Fill,
         origin: spec.origin,
@@ -1743,5 +2097,58 @@ mod tests {
             ..spec("A")
         });
         assert!(err_overscan.is_err());
+    }
+
+    #[test]
+    fn generate_with_border_cut_reuses_layout_and_matches_separate_runs() {
+        let border = shapes::Border {
+            shape: shapes::BorderShape::Rounded,
+            inset_mm: 2.0,
+            double: true,
+            gap_mm: 2.0,
+            corner_radius_mm: Some(3.0),
+        };
+        let base = TextTaskSpec {
+            board_width_mm: Some(80.0),
+            board_height_mm: Some(36.0),
+            border: Some(border),
+            weld: true,
+            ..spec("A")
+        };
+        let pair =
+            TextTaskEngine::generate_with_border_cut(&base, 900, 300, cut::CutOptions::default())
+                .unwrap();
+        let ref_outer = TextTaskEngine::generate(&TextTaskSpec {
+            text: "",
+            shapes: &[],
+            border: Some(shapes::Border {
+                double: false,
+                ..border
+            }),
+            power: 900,
+            feed_rate: 300,
+            fill: TextFill::Outline,
+            plan: vector_plan::PlanOptions {
+                inside_first: true,
+                ..base.plan
+            },
+            cut: cut::CutOptions::default(),
+            image: false,
+            ..base
+        })
+        .unwrap();
+        assert_eq!(
+            pair.outer_gcode, ref_outer.gcode,
+            "单次排版复用生成的外框切割 G-code 必须与独立外框生成逐字节一致"
+        );
+        assert!(pair.inner_gcode.is_some());
+        assert_eq!(
+            pair.summary.preview.dimensions(),
+            (base.preview_width_px, base.preview_height_px)
+        );
+        assert!(
+            pair.summary.preview.pixels().any(|p| p.0[3] > 0),
+            "合并预览图必须包含非空渲染像素"
+        );
     }
 }

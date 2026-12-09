@@ -270,38 +270,67 @@ fn scan_rows(
 }
 
 /// 把逐行交段连成一块块竖向区块：上下相邻、彼此只与对方重叠的交段接成一块（字的每一笔各成一块）。
+/// 利用每行交段严格按 `start` 升序且互不重叠的性质，用双指针在 `O(A + S)` 内完成区间重叠匹配。
 fn split_blocks(rows: Vec<ScanRow>) -> Vec<Vec<ScanRow>> {
-    let overlaps = |a: (f64, f64), b: (f64, f64)| a.0 < b.1 - EPS && b.0 < a.1 - EPS;
     let mut finished: Vec<Vec<ScanRow>> = Vec::new();
     // 进行中的区块与它最后一行的交段
     let mut active: Vec<(Vec<ScanRow>, (f64, f64))> = Vec::new();
+    let mut active_order: Vec<usize> = Vec::new();
+    let mut down_count: Vec<usize> = Vec::new();
+    let mut down_target: Vec<usize> = Vec::new();
+    let mut up_count: Vec<usize> = Vec::new();
+    let mut claimed: Vec<bool> = Vec::new();
+
     for row in rows {
         let spans = row.spans;
-        let down: Vec<Vec<usize>> = active
-            .iter()
-            .map(|(_, last)| {
-                (0..spans.len())
-                    .filter(|&j| overlaps(*last, spans[j]))
-                    .collect()
-            })
-            .collect();
-        let up: Vec<usize> = (0..spans.len())
-            .map(|j| down.iter().filter(|targets| targets.contains(&j)).count())
-            .collect();
-        let mut claimed = vec![false; spans.len()];
-        let mut next: Vec<(Vec<ScanRow>, (f64, f64))> = Vec::new();
-        for ((mut block, _), targets) in active.into_iter().zip(down) {
-            match targets.as_slice() {
-                [j] if up[*j] == 1 => {
-                    claimed[*j] = true;
+        let a_len = active.len();
+        let s_len = spans.len();
+
+        active_order.clear();
+        active_order.extend(0..a_len);
+        active_order.sort_unstable_by(|&i, &j| active[i].1.0.total_cmp(&active[j].1.0));
+
+        down_count.clear();
+        down_count.resize(a_len, 0);
+        down_target.clear();
+        down_target.resize(a_len, 0);
+        up_count.clear();
+        up_count.resize(s_len, 0);
+
+        let mut j_start = 0usize;
+        for &i in &active_order {
+            let a = active[i].1;
+            while j_start < s_len && spans[j_start].1 <= a.0 + EPS {
+                j_start += 1;
+            }
+            let mut j = j_start;
+            while j < s_len && spans[j].0 < a.1 - EPS {
+                if a.0 < spans[j].1 - EPS {
+                    down_count[i] += 1;
+                    down_target[i] = j;
+                    up_count[j] += 1;
+                }
+                j += 1;
+            }
+        }
+
+        claimed.clear();
+        claimed.resize(s_len, false);
+        let mut next: Vec<(Vec<ScanRow>, (f64, f64))> = Vec::with_capacity(s_len);
+        for (i, (mut block, _)) in active.into_iter().enumerate() {
+            if down_count[i] == 1 {
+                let j = down_target[i];
+                if up_count[j] == 1 {
+                    claimed[j] = true;
                     block.push(ScanRow {
                         v: row.v,
-                        spans: vec![spans[*j]],
+                        spans: vec![spans[j]],
                     });
-                    next.push((block, spans[*j]));
+                    next.push((block, spans[j]));
+                    continue;
                 }
-                _ => finished.push(block),
             }
+            finished.push(block);
         }
         for (j, span) in spans.iter().enumerate() {
             if !claimed[j] {

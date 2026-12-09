@@ -317,7 +317,9 @@ pub fn preview_layered_rgba(
     {
         return Err("invalid preview dimensions");
     }
-    let mut canvas = image::RgbaImage::from_pixel(width, height, image::Rgba([255, 255, 255, 255]));
+    let w_usize = width as usize;
+    let h_usize = height as usize;
+    let mut rgba = vec![255_u8; w_usize * h_usize * 4];
     let margin_x = f64::from(width) * 0.05;
     let margin_y = f64::from(height) * 0.05;
     let draw_w = (f64::from(width) - 2.0 * margin_x).max(1.0);
@@ -332,92 +334,156 @@ pub fn preview_layered_rgba(
         && rw > 0.0
         && rh > 0.0
     {
-        let px0 = (rx * scale + offset_x).floor().max(0.0) as u32;
-        let py0 = (ry * scale + offset_y).floor().max(0.0) as u32;
+        let px0 = (rx * scale + offset_x).floor().max(0.0) as usize;
+        let py0 = (ry * scale + offset_y).floor().max(0.0) as usize;
         let px1 = ((rx + rw) * scale + offset_x)
             .ceil()
-            .clamp(0.0, f64::from(width)) as u32;
+            .clamp(0.0, f64::from(width)) as usize;
         let py1 = ((ry + rh) * scale + offset_y)
             .ceil()
-            .clamp(0.0, f64::from(height)) as u32;
-        let (gw, gh) = (gray.width(), gray.height());
+            .clamp(0.0, f64::from(height)) as usize;
+        let (gw, gh) = (gray.width() as usize, gray.height() as usize);
+        let gray_raw = gray.as_raw();
         let span_x = (rw * scale).max(1.0);
         let span_y = (rh * scale).max(1.0);
-        for py in py0..py1 {
-            let v =
-                ((f64::from(py) + 0.5 - (ry * scale + offset_y)) / span_y).clamp(0.0, 0.999_999);
-            let gy = ((v * f64::from(gh)) as u32).min(gh - 1);
-            for px in px0..px1 {
-                let u = ((f64::from(px) + 0.5 - (rx * scale + offset_x)) / span_x)
-                    .clamp(0.0, 0.999_999);
-                let gx = ((u * f64::from(gw)) as u32).min(gw - 1);
-                let luma = gray.get_pixel(gx, gy).0[0];
-                canvas.put_pixel(px, py, image::Rgba([luma, luma, luma, 255]));
+        let origin_x = rx * scale + offset_x;
+        let origin_y = ry * scale + offset_y;
+        let gx_map: Vec<usize> = (px0..px1)
+            .map(|px| {
+                let u = ((px as f64 + 0.5 - origin_x) / span_x).clamp(0.0, 0.999_999);
+                ((u * gw as f64) as usize).min(gw - 1)
+            })
+            .collect();
+        let fill_raster_row = |py: usize, row_rgba: &mut [u8]| {
+            let v = ((py as f64 + 0.5 - origin_y) / span_y).clamp(0.0, 0.999_999);
+            let gy = ((v * gh as f64) as usize).min(gh - 1);
+            let src_off = gy * gw;
+            for (idx, &gx) in gx_map.iter().enumerate() {
+                let luma = gray_raw[src_off + gx];
+                let dst = (px0 + idx) * 4;
+                row_rgba[dst] = luma;
+                row_rgba[dst + 1] = luma;
+                row_rgba[dst + 2] = luma;
+                row_rgba[dst + 3] = 255;
+            }
+        };
+        if py0 < py1 && px0 < px1 {
+            let slice = &mut rgba[py0 * w_usize * 4..py1 * w_usize * 4];
+            if (py1 - py0) * (px1 - px0) >= 32_768 {
+                slice
+                    .par_chunks_exact_mut(w_usize * 4)
+                    .enumerate()
+                    .for_each(|(dy, row_rgba)| fill_raster_row(py0 + dy, row_rgba));
+            } else {
+                for (dy, row_rgba) in slice.chunks_exact_mut(w_usize * 4).enumerate() {
+                    fill_raster_row(py0 + dy, row_rgba);
+                }
             }
         }
     }
 
+    // 使用 1 字节核掩码 + 4 邻域并行着色，避免逐段反复混色过绘制
     let w_i32 = width as i32;
     let h_i32 = height as i32;
-    let mut draw_paths =
-        |paths: &Paths, core: [u8; 4], halo: [u8; 4]| -> Result<(), &'static str> {
-            for path in paths {
-                for pair in path.windows(2) {
-                    let ((x0, y0), (x1, y1)) = (pair[0], pair[1]);
-                    if !x0.is_finite() || !y0.is_finite() || !x1.is_finite() || !y1.is_finite() {
-                        return Err("path contains non-finite coordinates");
-                    }
-                    let (px0, py0) = (x0 * scale + offset_x, y0 * scale + offset_y);
-                    let (px1, py1) = (x1 * scale + offset_x, y1 * scale + offset_y);
-                    let Some((t0, t1)) = clip_segment(
-                        (px0, py0),
-                        (px1, py1),
-                        (-2.0, -2.0),
-                        (f64::from(width) + 2.0, f64::from(height) + 2.0),
-                    ) else {
-                        continue;
-                    };
-                    let (sx0, sy0) = (px0 + (px1 - px0) * t0, py0 + (py1 - py0) * t0);
-                    let (sx1, sy1) = (px0 + (px1 - px0) * t1, py0 + (py1 - py0) * t1);
-                    let steps = ((sx1 - sx0).hypot(sy1 - sy0) * 2.0).ceil().max(1.0) as u32;
-                    for step in 0..=steps {
-                        let t = f64::from(step) / f64::from(steps);
-                        let cx = (sx0 + (sx1 - sx0) * t).round() as i32;
-                        let cy = (sy0 + (sy1 - sy0) * t).round() as i32;
-                        for dy in -1..=1 {
-                            for dx in -1..=1 {
-                                let (nx, ny) = (cx + dx, cy + dy);
-                                if nx >= 0 && ny >= 0 && nx < w_i32 && ny < h_i32 {
-                                    let d2 = dx * dx + dy * dy;
-                                    if d2 == 0 {
-                                        canvas.put_pixel(nx as u32, ny as u32, image::Rgba(core));
-                                    } else if d2 == 1 {
-                                        let dst = canvas.get_pixel_mut(nx as u32, ny as u32);
-                                        if dst.0 != core {
-                                            let a = f64::from(halo[3]) / 255.0;
-                                            for (dst_c, &halo_c) in
-                                                dst.0[..3].iter_mut().zip(&halo[..3])
-                                            {
-                                                *dst_c = (f64::from(halo_c) * a
-                                                    + f64::from(*dst_c) * (1.0 - a))
-                                                    .round()
-                                                    as u8;
-                                            }
-                                            dst.0[3] = 255;
-                                        }
-                                    }
-                                }
-                            }
-                        }
+    let rasterize_mask = |paths: &Paths| -> Result<(Vec<u8>, Vec<bool>), &'static str> {
+        let mut mask = vec![0_u8; w_usize * h_usize];
+        let mut row_has_ink = vec![false; h_usize];
+        for path in paths {
+            for pair in path.windows(2) {
+                let ((x0, y0), (x1, y1)) = (pair[0], pair[1]);
+                if !x0.is_finite() || !y0.is_finite() || !x1.is_finite() || !y1.is_finite() {
+                    return Err("path contains non-finite coordinates");
+                }
+                let (px0, py0) = (x0 * scale + offset_x, y0 * scale + offset_y);
+                let (px1, py1) = (x1 * scale + offset_x, y1 * scale + offset_y);
+                let Some((t0, t1)) = clip_segment(
+                    (px0, py0),
+                    (px1, py1),
+                    (-2.0, -2.0),
+                    (f64::from(width) + 2.0, f64::from(height) + 2.0),
+                ) else {
+                    continue;
+                };
+                let (sx0, sy0) = (px0 + (px1 - px0) * t0, py0 + (py1 - py0) * t0);
+                let (sx1, sy1) = (px0 + (px1 - px0) * t1, py0 + (py1 - py0) * t1);
+                let steps = ((sx1 - sx0).hypot(sy1 - sy0) * 2.0).ceil().max(1.0) as u32;
+                let inv_steps = 1.0 / f64::from(steps);
+                for step in 0..=steps {
+                    let t = f64::from(step) * inv_steps;
+                    let cx = (sx0 + (sx1 - sx0) * t).round() as i32;
+                    let cy = (sy0 + (sy1 - sy0) * t).round() as i32;
+                    if cx >= 0 && cy >= 0 && cx < w_i32 && cy < h_i32 {
+                        let uy = cy as usize;
+                        mask[uy * w_usize + cx as usize] = 1;
+                        row_has_ink[uy] = true;
                     }
                 }
             }
-            Ok(())
+        }
+        Ok((mask, row_has_ink))
+    };
+
+    let (engrave_mask, engrave_rows) = rasterize_mask(engrave_paths)?;
+    let (cut_mask, cut_rows) = rasterize_mask(cut_paths)?;
+
+    let blend_layer =
+        |rgba: &mut [u8], mask: &[u8], row_has_ink: &[bool], core: [u8; 4], halo: [u8; 4]| {
+            let a = f64::from(halo[3]) / 255.0;
+            let inv_a = 1.0 - a;
+            let shade_row = |y: usize, row_rgba: &mut [u8]| {
+                let y_lo = y.saturating_sub(1);
+                let y_hi = (y + 1).min(h_usize - 1);
+                if !(y_lo..=y_hi).any(|ry| row_has_ink[ry]) {
+                    return;
+                }
+                let row_off = y * w_usize;
+                for x in 0..w_usize {
+                    let dst = x * 4;
+                    if mask[row_off + x] != 0 {
+                        row_rgba[dst..dst + 4].copy_from_slice(&core);
+                        continue;
+                    }
+                    let has_neighbor = (x > 0 && mask[row_off + x - 1] != 0)
+                        || (x + 1 < w_usize && mask[row_off + x + 1] != 0)
+                        || (y > 0 && mask[row_off - w_usize + x] != 0)
+                        || (y + 1 < h_usize && mask[row_off + w_usize + x] != 0);
+                    if has_neighbor {
+                        for c in 0..3 {
+                            row_rgba[dst + c] = (f64::from(halo[c]) * a
+                                + f64::from(row_rgba[dst + c]) * inv_a)
+                                .round() as u8;
+                        }
+                        row_rgba[dst + 3] = 255;
+                    }
+                }
+            };
+            if w_usize * h_usize >= 65_536 {
+                rgba.par_chunks_exact_mut(w_usize * 4)
+                    .enumerate()
+                    .for_each(|(y, row_rgba)| shade_row(y, row_rgba));
+            } else {
+                for (y, row_rgba) in rgba.chunks_exact_mut(w_usize * 4).enumerate() {
+                    shade_row(y, row_rgba);
+                }
+            }
         };
 
-    draw_paths(engrave_paths, [24, 100, 171, 255], [24, 100, 171, 140])?;
-    draw_paths(cut_paths, [224, 49, 49, 255], [224, 49, 49, 160])?;
-    Ok(canvas)
+    blend_layer(
+        &mut rgba,
+        &engrave_mask,
+        &engrave_rows,
+        [24, 100, 171, 255],
+        [24, 100, 171, 140],
+    );
+    blend_layer(
+        &mut rgba,
+        &cut_mask,
+        &cut_rows,
+        [224, 49, 49, 255],
+        [224, 49, 49, 160],
+    );
+    Ok(image::RgbaImage::from_raw(width, height, rgba)
+        .expect("layered preview rgba buffer matches dimensions"))
 }
 
 /// 预览把圆弧拆成折线时的弦高容差（mm）：弧线看起来是光滑的，又不会为大圆生成过多点。
@@ -679,4 +745,350 @@ pub fn preview_toolpath(text: &str) -> PreviewToolpath {
     }
     out.bounds = bounds.0.is_finite().then_some(bounds);
     out
+}
+
+/// 外部上传 `.gcode` 的单遍零分配解析结果（一次遍历同时产出轨迹预览、精准工时与非空行数）。
+#[derive(Debug, Clone, PartialEq)]
+pub struct UploadedToolpathAnalysis {
+    pub toolpath: PreviewToolpath,
+    pub time_estimate: super::TimeEstimate,
+    pub non_empty_lines: usize,
+}
+
+/// 单遍零分配解析外部上传 G-code：共享每行一次 `for_each_word`，同步产出与
+/// [`preview_toolpath`]、[`super::estimate_time_with`] 及非空行统计完全等价的结果。
+pub fn analyze_uploaded_gcode_toolpath(
+    text: &str,
+    profile: &super::MotionProfile,
+) -> UploadedToolpathAnalysis {
+    let rapid_rate = if profile.rapid_mm_per_min.is_finite() && profile.rapid_mm_per_min > 0.0 {
+        profile.rapid_mm_per_min
+    } else {
+        3000.0
+    };
+
+    // 预览状态（完全对齐 preview_toolpath）
+    let (mut p_px, mut p_py) = (0.0_f64, 0.0_f64);
+    let (mut p_ox, mut p_oy) = (0.0_f64, 0.0_f64);
+    let mut p_abs = true;
+    let mut p_unit = 1.0_f64;
+    let mut p_motion = 0_i32;
+    let mut xy_plane = true;
+    let mut budget = MAX_PREVIEW_ARC_POINTS;
+    let mut out = PreviewToolpath::default();
+    let mut current: Vec<(f64, f64)> = Vec::new();
+    let mut bounds = (
+        f64::INFINITY,
+        f64::INFINITY,
+        f64::NEG_INFINITY,
+        f64::NEG_INFINITY,
+    );
+    let mut include = |x: f64, y: f64| {
+        bounds.0 = bounds.0.min(x);
+        bounds.1 = bounds.1.min(y);
+        bounds.2 = bounds.2.max(x);
+        bounds.3 = bounds.3.max(y);
+    };
+
+    // 工时运动段状态（完全对齐 parse::motion_segments）
+    let (mut m_x, mut m_y) = (0.0_f64, 0.0_f64);
+    let (mut m_ox, mut m_oy) = (0.0_f64, 0.0_f64);
+    let mut m_feed = 0.0_f64;
+    let mut m_power = 0.0_f64;
+    let mut m_motion = 0_i32;
+    let mut m_spindle = 5_i32;
+    let mut m_abs = true;
+    let mut pending_stop = false;
+    let mut segments = Vec::with_capacity(text.len() / 24);
+    let mut non_empty_lines = 0usize;
+
+    for line in text.lines() {
+        if !line.trim().is_empty() {
+            non_empty_lines += 1;
+        }
+        let mut any_word = false;
+        let mut has_g20 = false;
+        let mut has_g21 = false;
+        let mut has_g90 = false;
+        let mut has_g91 = false;
+        let mut has_g17 = false;
+        let mut has_g18_19 = false;
+        let mut has_g92_exact = false;
+        let mut has_g92_round = false;
+        let mut has_g4 = false;
+        let mut has_skip_g = false;
+        let mut line_motion_exact: Option<i32> = None;
+        let mut first_x: Option<f64> = None;
+        let mut first_y: Option<f64> = None;
+        let mut last_x_opt: Option<f64> = None;
+        let mut last_y_opt: Option<f64> = None;
+        let mut rel_dx = 0.0_f64;
+        let mut rel_dy = 0.0_f64;
+        let mut dwell_val: Option<f64> = None;
+        let mut r_val: Option<f64> = None;
+        let mut i_val: Option<f64> = None;
+        let mut j_val: Option<f64> = None;
+
+        for_each_word(line, |letter, value| {
+            any_word = true;
+            match letter {
+                b'G' => {
+                    let rounded = value.round();
+                    if (value - rounded).abs() < 1e-9 {
+                        match rounded as i32 {
+                            0..=3 => line_motion_exact = Some(rounded as i32),
+                            20 => has_g20 = true,
+                            21 => has_g21 = true,
+                            90 => has_g90 = true,
+                            91 => has_g91 = true,
+                            17 => has_g17 = true,
+                            18 | 19 => has_g18_19 = true,
+                            92 => has_g92_exact = true,
+                            53 | 28 | 30 | 10 => has_skip_g = true,
+                            _ => {}
+                        }
+                    }
+                    if rounded == 0.0 || rounded == 1.0 || rounded == 2.0 || rounded == 3.0 {
+                        m_motion = value as i32;
+                    } else if rounded == 90.0 {
+                        m_abs = true;
+                    } else if rounded == 91.0 {
+                        m_abs = false;
+                    } else if rounded == 92.0 {
+                        has_g92_round = true;
+                    } else if rounded == 4.0 {
+                        has_g4 = true;
+                    }
+                }
+                b'M' if (3.0..=5.0).contains(&value) => {
+                    let next = value as i32;
+                    if next != m_spindle {
+                        pending_stop = true;
+                    }
+                    m_spindle = next;
+                }
+                b'F' => m_feed = value,
+                b'S' => {
+                    m_power = value;
+                    dwell_val = Some(value);
+                }
+                b'P' => dwell_val = Some(value),
+                b'X' => {
+                    if first_x.is_none() {
+                        first_x = Some(value);
+                    }
+                    last_x_opt = Some(value);
+                    rel_dx += value;
+                }
+                b'Y' => {
+                    if first_y.is_none() {
+                        first_y = Some(value);
+                    }
+                    last_y_opt = Some(value);
+                    rel_dy += value;
+                }
+                b'R' => r_val = Some(value),
+                b'I' => i_val = Some(value),
+                b'J' => j_val = Some(value),
+                _ => {}
+            }
+        });
+        if !any_word {
+            continue;
+        }
+
+        // --- 1. 更新预览轨迹状态（与 preview_toolpath 完全一致） ---
+        if has_g20 {
+            p_unit = 25.4;
+        }
+        if has_g21 {
+            p_unit = 1.0;
+        }
+        if has_g90 {
+            p_abs = true;
+        }
+        if has_g91 {
+            p_abs = false;
+        }
+        if has_g17 {
+            xy_plane = true;
+        }
+        if has_g18_19 {
+            xy_plane = false;
+        }
+        if has_g92_exact {
+            if let Some(v) = last_x_opt {
+                p_ox = p_px - v * p_unit;
+            }
+            if let Some(v) = last_y_opt {
+                p_oy = p_py - v * p_unit;
+            }
+            if last_x_opt.is_none() && last_y_opt.is_none() {
+                p_ox = p_px;
+                p_oy = p_py;
+            }
+        } else {
+            if let Some(m) = line_motion_exact {
+                p_motion = m;
+            }
+            if !has_skip_g && (last_x_opt.is_some() || last_y_opt.is_some()) {
+                let target = |cur: f64, orig: f64, val: Option<f64>| match val {
+                    None => cur,
+                    Some(v) if p_abs => orig + v * p_unit,
+                    Some(v) => cur + v * p_unit,
+                };
+                let (tx, ty) = (
+                    target(p_px, p_ox, last_x_opt),
+                    target(p_py, p_oy, last_y_opt),
+                );
+                if tx.is_finite() && ty.is_finite() {
+                    if p_motion == 0 {
+                        if current.len() > 1 {
+                            out.paths.push(std::mem::take(&mut current));
+                        } else {
+                            current.clear();
+                        }
+                        current.push((tx, ty));
+                        include(tx, ty);
+                    } else {
+                        if current.is_empty() {
+                            current.push((p_px, p_py));
+                            include(p_px, p_py);
+                        }
+                        let arc = if (p_motion == 2 || p_motion == 3) && xy_plane {
+                            let r = r_val.map(|r| r * p_unit);
+                            let ij = (i_val.unwrap_or(0.0) * p_unit, j_val.unwrap_or(0.0) * p_unit);
+                            let pts = tessellate_arc(
+                                (p_px, p_py),
+                                (tx, ty),
+                                p_motion == 3,
+                                r,
+                                ij,
+                                &mut budget,
+                            );
+                            if pts.is_none() {
+                                out.arcs_simplified += 1;
+                            }
+                            pts
+                        } else {
+                            if p_motion == 2 || p_motion == 3 {
+                                out.arcs_simplified += 1;
+                            }
+                            None
+                        };
+                        match arc {
+                            Some(points) => {
+                                for &(ax, ay) in &points {
+                                    include(ax, ay);
+                                }
+                                current.extend(points);
+                            }
+                            None => {
+                                include(tx, ty);
+                                current.push((tx, ty));
+                            }
+                        }
+                    }
+                    p_px = tx;
+                    p_py = ty;
+                }
+            }
+        }
+
+        // --- 2. 更新运动段状态（与 parse::motion_segments 完全一致） ---
+        if has_g92_round {
+            if let Some(v) = first_x {
+                m_ox = m_x - v;
+            }
+            if let Some(v) = first_y {
+                m_oy = m_y - v;
+            }
+            continue;
+        }
+        let prev_x = m_x;
+        let prev_y = m_y;
+        if let Some(lx) = last_x_opt {
+            m_x = if m_abs { lx + m_ox } else { m_x + rel_dx };
+        }
+        if let Some(ly) = last_y_opt {
+            m_y = if m_abs { ly + m_oy } else { m_y + rel_dy };
+        }
+        if has_g4 {
+            segments.push(super::parse::MotionSegment {
+                dx: 0.0,
+                dy: 0.0,
+                length: 0.0,
+                rate: 0.0,
+                laser: false,
+                stop_before: true,
+                dwell: dwell_val.unwrap_or(0.0),
+            });
+            pending_stop = true;
+            continue;
+        }
+        let mut distance = (m_x - prev_x).hypot(m_y - prev_y);
+        if m_motion == 2 || m_motion == 3 {
+            if i_val.is_some() || j_val.is_some() {
+                let i = i_val.unwrap_or(0.0);
+                let j = j_val.unwrap_or(0.0);
+                let radius = i.hypot(j);
+                let start = (-j).atan2(-i);
+                let end = (m_y - (prev_y + j)).atan2(m_x - (prev_x + i));
+                let mut sweep = if m_motion == 2 {
+                    (start - end).rem_euclid(TAU)
+                } else {
+                    (end - start).rem_euclid(TAU)
+                };
+                if radius > 0.0 && (m_x - prev_x).hypot(m_y - prev_y) <= 1e-9 && sweep <= 1e-9 {
+                    sweep = TAU;
+                }
+                if radius > 0.0 && sweep > 0.0 {
+                    distance = radius * sweep;
+                }
+            } else if let Some(r) = r_val {
+                let radius = r.abs();
+                let chord = (m_x - prev_x).hypot(m_y - prev_y);
+                if radius > 0.0 && chord <= 2.0 * radius {
+                    let mut sweep = 2.0 * (chord / (2.0 * radius)).asin();
+                    if r < 0.0 {
+                        sweep = TAU - sweep;
+                    }
+                    if sweep > 0.0 {
+                        distance = radius * sweep;
+                    }
+                }
+            }
+        }
+        if distance == 0.0 {
+            continue;
+        }
+        let rate = if m_motion == 0 {
+            rapid_rate
+        } else {
+            m_feed.min(rapid_rate)
+        };
+        if rate <= 0.0 {
+            continue;
+        }
+        segments.push(super::parse::MotionSegment {
+            dx: m_x - prev_x,
+            dy: m_y - prev_y,
+            length: distance,
+            rate,
+            laser: m_power > 0.0 && (m_spindle == 3 || (m_spindle == 4 && m_motion != 0)),
+            stop_before: std::mem::take(&mut pending_stop),
+            dwell: 0.0,
+        });
+    }
+
+    if current.len() > 1 {
+        out.paths.push(current);
+    }
+    out.bounds = bounds.0.is_finite().then_some(bounds);
+    let time_estimate = super::estimate::estimate_time_from_segments(&segments, profile);
+    UploadedToolpathAnalysis {
+        toolpath: out,
+        time_estimate,
+        non_empty_lines,
+    }
 }

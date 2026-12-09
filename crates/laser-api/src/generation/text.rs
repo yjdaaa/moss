@@ -317,8 +317,41 @@ pub(crate) fn generate_text_artifacts(
     // 2026-11-26（r65）：work_area_* 校验 (0, 2000] 有限数字，非法值直接返回 400
     let area_w = parse_work_area_mm(object.get("work_area_width_mm"), "work_area_width_mm")?;
     let area_h = parse_work_area_mm(object.get("work_area_height_mm"), "work_area_height_mm")?;
-    let artifacts = laser_core::TextTaskEngine::generate(&spec)?;
-    if let Ok(Some(extents)) = laser_core::gcode::motion_extents(&artifacts.gcode)
+    let (artifacts, gcode, border_cut_params, effective_cut_report) = if let Some(ref cut_rec) =
+        border_cut_rec
+    {
+        let cut_power = cut_rec.params.laser_max_power;
+        let cut_feed = cut_rec.params.feed_rate;
+        let cut_passes = cut_rec.params.passes.clamp(1, 5) as u32;
+        let pair =
+            laser_core::TextTaskEngine::generate_with_border_cut(&spec, cut_power, cut_feed, cut)?;
+        let outer_origin = parse_g92_origin(&pair.outer_gcode);
+        let stage2 = feedback::repeat_generated(&pair.outer_gcode, cut_passes);
+        let combined = if let Some(inner_gcode) = pair.inner_gcode {
+            let shifted_inner = shift_program_origin(&inner_gcode, outer_origin);
+            let stage1 = feedback::repeat_generated(&shifted_inner, params.passes);
+            append_stage_program(&stage1, &stage2)
+        } else {
+            stage2
+        };
+        (
+            pair.summary,
+            combined,
+            Some(serde_json::json!({
+                "laser_max_power": cut_power,
+                "feed_rate": cut_feed,
+                "passes": cut_passes,
+                "power_scale": 1000.0
+            })),
+            pair.outer_cut_report,
+        )
+    } else {
+        let artifacts = laser_core::TextTaskEngine::generate(&spec)?;
+        let gcode = feedback::repeat_generated(&artifacts.gcode, params.passes);
+        let cut_report = artifacts.cut_report.clone();
+        (artifacts, gcode, None, cut_report)
+    };
+    if let Ok(Some(extents)) = laser_core::gcode::motion_extents(&gcode)
         && (extents.width() > area_w + 0.01 || extents.height() > area_h + 0.01)
     {
         return Err(format!(
@@ -328,79 +361,6 @@ pub(crate) fn generate_text_artifacts(
             artifacts.font_size_mm
         ));
     }
-    let (gcode, border_cut_params, effective_cut_report) = if let Some(ref cut_rec) = border_cut_rec
-    {
-        let border_val = border.expect("border_cut requires border");
-        let mut inner_shapes = shapes.clone();
-        if border_val.double {
-            let (rings, _) =
-                border_val.build(spec.board_width_mm, spec.board_height_mm, spec.margin_mm)?;
-            if rings.len() > 1 {
-                inner_shapes.extend(rings.into_iter().skip(1));
-            }
-        }
-        let outer_border = laser_core::shapes::Border {
-            double: false,
-            ..border_val
-        };
-        let cut_power = cut_rec.params.laser_max_power;
-        let cut_feed = cut_rec.params.feed_rate;
-        let cut_passes = cut_rec.params.passes.clamp(1, 5) as u32;
-        let outer_spec = laser_core::TextTaskSpec {
-            text: "",
-            shapes: &[],
-            border: Some(outer_border),
-            power: cut_power,
-            feed_rate: cut_feed,
-            preview_width_px: 1,
-            preview_height_px: 1,
-            fill: laser_core::engine::TextFill::Outline,
-            plan: laser_core::vector_plan::PlanOptions {
-                inside_first: true,
-                ..spec.plan
-            },
-            cut,
-            image: false,
-            ..spec
-        };
-        let outer_artifacts = laser_core::TextTaskEngine::generate(&outer_spec)?;
-        let outer_origin = parse_g92_origin(&outer_artifacts.gcode);
-        let stage2 = feedback::repeat_generated(&outer_artifacts.gcode, cut_passes);
-        let combined = if !text.is_empty() || !inner_shapes.is_empty() {
-            let inner_spec = laser_core::TextTaskSpec {
-                font_size_mm: artifacts.font_size_mm,
-                auto_size: false,
-                preview_width_px: 1,
-                preview_height_px: 1,
-                shapes: &inner_shapes,
-                border: None,
-                cut: Default::default(),
-                ..spec
-            };
-            let inner_artifacts = laser_core::TextTaskEngine::generate(&inner_spec)?;
-            let shifted_inner = shift_program_origin(&inner_artifacts.gcode, outer_origin);
-            let stage1 = feedback::repeat_generated(&shifted_inner, params.passes);
-            append_stage_program(&stage1, &stage2)
-        } else {
-            stage2
-        };
-        (
-            combined,
-            Some(serde_json::json!({
-                "laser_max_power": cut_power,
-                "feed_rate": cut_feed,
-                "passes": cut_passes,
-                "power_scale": 1000.0
-            })),
-            outer_artifacts.cut_report,
-        )
-    } else {
-        (
-            feedback::repeat_generated(&artifacts.gcode, params.passes),
-            None,
-            artifacts.cut_report,
-        )
-    };
     let estimate = laser_core::gcode::estimate_time_with(&gcode, &motion.profile);
 
     let root = generated_root.ok_or("生成目录未配置")?;

@@ -10,17 +10,29 @@ use image::{DynamicImage, Rgb, RgbImage};
 use laser_core::engine::{TextFill, TextOrigin, TextTaskEngine, TextTaskSpec};
 use laser_core::font::{find_system_font_for_text, system_font_candidates};
 use laser_core::gcode::{
-    LayerBody, LayerKind, MotionProfile, RasterWriterOptions, WriterOptions, burn_hull,
-    estimate_time_with, last_body_xy, motion_extents, preview_outline_rgba_with_options,
-    write_layered_job, write_outline, write_raster, write_raster_with_analysis, write_steps_body,
+    CompactLayerBody, LayerBody, LayerKind, MotionProfile, RasterWriterOptions, WriterOptions,
+    burn_hull, estimate_time_with, last_body_xy, motion_extents, preview_outline_rgba_with_options,
+    write_layered_job, write_layered_job_compact, write_outline, write_raster,
+    write_raster_with_analysis, write_steps_body, write_steps_body_with_analysis,
 };
 use laser_core::image_job::{ImageRasterOptions, ToneMode, flatten_on_white, prepare_raster};
 use laser_core::path_opt::optimize_with_threshold;
 use laser_core::raster::raster_plan_flat;
+use laser_core::shapes::{Border, BorderShape};
 use laser_core::trace::{TraceOptions, trace_grayscale_flat};
 use laser_core::vector_plan::{
     FillGrouping, FillOptions, FillRule, PlanOptions, Unit, plan, scan_fill,
 };
+
+fn current_rss_mb() -> Option<f64> {
+    let pid = std::process::id().to_string();
+    let out = std::process::Command::new("ps")
+        .args(["-o", "rss=", "-p", &pid])
+        .output()
+        .ok()?;
+    let kb: f64 = String::from_utf8_lossy(&out.stdout).trim().parse().ok()?;
+    Some(kb / 1024.0)
+}
 
 fn ms(t: Instant) -> f64 {
     t.elapsed().as_secs_f64() * 1000.0
@@ -308,12 +320,49 @@ fn bench_vector_scene() {
     let t_layered = ms(t);
 
     let t = Instant::now();
+    let body_ir = write_steps_body_with_analysis(
+        &planned.steps,
+        &WriterOptions {
+            width_mm: 100.0,
+            height_mm: 100.0,
+            power: 600,
+            feed_rate: 2400,
+            auto_close: false,
+            laser_mode: "M4",
+            power_scale: None,
+        },
+        1,
+        false,
+        (0.0, 0.0),
+        &MotionProfile::default(),
+    )
+    .expect("write_steps_body_with_analysis");
+    let (gcode_compact, _, compact_lines) = write_layered_job_compact(
+        &[CompactLayerBody {
+            kind: LayerKind::Engrave,
+            power: 600,
+            feed_rate: 2400,
+            passes: 1,
+            laser_mode: "M4",
+            air: None,
+            body_bytes: body_ir.body_bytes,
+            code_lines: body_ir.code_lines,
+            ends_with_s0: body_ir.ends_with_s0,
+            trusted_generated: true,
+        }],
+        Some(1000),
+    )
+    .expect("write_layered_job_compact");
+    let t_compact = ms(t);
+    assert_eq!(gcode_compact.len(), gcode.len());
+
+    let t = Instant::now();
     let _prev = preview_outline_rgba_with_options(&planned.paths, 1024, 1024, 100.0, 100.0, false)
         .expect("preview_outline_rgba");
     let t_prev = ms(t);
 
     println!(
-        "[V1 1600-poly] scan_fill={t_scan:.2}ms path_opt={t_po:.2}ms(travel={:.1}mm) plan={t_plan:.2}ms body={t_body:.2}ms last_xy={t_last:.2}ms layered={t_layered:.2}ms preview={t_prev:.2}ms | lines={}",
+        "[V1 1600-poly] scan_fill={t_scan:.2}ms path_opt={t_po:.2}ms(travel={:.1}mm) plan={t_plan:.2}ms body={t_body:.2}ms last_xy={t_last:.2}ms layered={t_layered:.2}ms ir_compact={t_compact:.2}ms preview={t_prev:.2}ms | lines={}({compact_lines})",
         po.stats.travel_distance_after,
         gcode.lines().count(),
     );
@@ -329,48 +378,67 @@ fn bench_text_and_font() {
         println!("[T1] skipped (no system font)");
         return;
     };
-    let t_find5 = Instant::now();
-    for _ in 0..5 {
+    let t_find10 = Instant::now();
+    for _ in 0..10 {
         let _ = find_system_font_for_text(text);
     }
-    let find5_ms = ms(t_find5);
+    let find10_ms = ms(t_find10);
 
     let font_str = font_path.to_string_lossy().into_owned();
+    let make_spec = |border: Option<Border>| TextTaskSpec {
+        text,
+        font_path: &font_str,
+        font_size_mm: 12.0,
+        letter_spacing_mm: 0.5,
+        power: 600,
+        feed_rate: 1500,
+        preview_width_px: 800,
+        preview_height_px: 600,
+        fill: TextFill::Outline,
+        alignment: laser_core::engine::TextAlignment::Center,
+        origin: TextOrigin::Center,
+        board_width_mm: Some(80.0),
+        board_height_mm: Some(30.0),
+        margin_mm: 4.0,
+        auto_size: true,
+        pixel_size_mm: 0.1,
+        scan: FillOptions::new(0.1, FillRule::NonZero),
+        plan: PlanOptions::default(),
+        cut: Default::default(),
+        shapes: &[],
+        border,
+        text_box: None,
+        weld: true,
+        image: false,
+    };
+
     let t_gen = Instant::now();
-    for _ in 0..5 {
-        let spec = TextTaskSpec {
-            text,
-            font_path: &font_str,
-            font_size_mm: 12.0,
-            letter_spacing_mm: 0.5,
-            power: 600,
-            feed_rate: 1500,
-            preview_width_px: 800,
-            preview_height_px: 600,
-            fill: TextFill::Outline,
-            alignment: laser_core::engine::TextAlignment::Center,
-            origin: TextOrigin::Center,
-            board_width_mm: Some(80.0),
-            board_height_mm: Some(30.0),
-            margin_mm: 4.0,
-            auto_size: true,
-            pixel_size_mm: 0.1,
-            scan: FillOptions::new(0.1, FillRule::NonZero),
-            plan: PlanOptions::default(),
-            cut: Default::default(),
-            shapes: &[],
-            border: None,
-            text_box: None,
-            weld: true,
-            image: false,
-        };
+    for _ in 0..10 {
+        let spec = make_spec(None);
         let _ = TextTaskEngine::generate(&spec).expect("text generate");
     }
-    let gen5_ms = ms(t_gen);
+    let gen10_ms = ms(t_gen);
+
+    let border = Border {
+        shape: BorderShape::Rounded,
+        inset_mm: 2.0,
+        double: false,
+        gap_mm: 2.0,
+        corner_radius_mm: Some(3.0),
+    };
+    let t_bcut = Instant::now();
+    for _ in 0..10 {
+        let spec = make_spec(Some(border));
+        let _ = TextTaskEngine::generate_with_border_cut(&spec, 900, 300, Default::default())
+            .expect("border cut generate");
+    }
+    let bcut10_ms = ms(t_bcut);
+
     println!(
-        "[T1 CJK Font+Text] find_1st={find1_ms:.2}ms find_5x={find5_ms:.2}ms (avg {:.2}ms) gen_5x={gen5_ms:.2}ms (avg {:.2}ms)",
-        find5_ms / 5.0,
-        gen5_ms / 5.0,
+        "[T1 CJK Font+Text] find_1st={find1_ms:.2}ms find_10x={find10_ms:.2}ms(avg {:.2}ms) gen_10x={gen10_ms:.2}ms(avg {:.2}ms) border_cut_10x={bcut10_ms:.2}ms(avg {:.2}ms)",
+        find10_ms / 10.0,
+        gen10_ms / 10.0,
+        bcut10_ms / 10.0,
     );
 }
 
@@ -380,4 +448,7 @@ fn main() {
     bench_outline_fixture();
     bench_vector_scene();
     bench_text_and_font();
+    if let Some(rss) = current_rss_mb() {
+        println!("[Core Bench RSS] current={rss:.1}MB");
+    }
 }

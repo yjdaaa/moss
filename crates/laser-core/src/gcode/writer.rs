@@ -1,9 +1,18 @@
 //! 矢量刀路写出：轮廓与规划步骤（定点字节格式化，与历史输出逐字节一致）。
 
-use super::WriterOptions;
+use super::estimate::{MotionProfile, estimate_from_segments_raw, summarize_time_estimate};
+use super::framing::{convex_hull_from_points, raw_hull_extreme_points};
+use super::parse::MotionSegment;
 use super::raster::{push_f64_3, push_i32};
+use super::{TimeEstimate, WriterOptions};
 use laser_contracts::geometry::Paths;
 use std::io::Write as _;
+
+#[inline]
+fn round_3(v: f64) -> f64 {
+    let r = (v * 1000.0).round_ties_even() / 1000.0;
+    if r == 0.0 { 0.0 } else { r }
+}
 
 fn validate_writer_options(options: &WriterOptions) -> Result<i32, &'static str> {
     let scale = options.power_scale.unwrap_or(1000);
@@ -217,4 +226,416 @@ pub fn write_steps(steps: &[Step], options: &WriterOptions) -> Result<String, &'
     write_steps_body_bytes(steps, options, &mut out)?;
     out.extend_from_slice(b"M5\nM2\n");
     Ok(String::from_utf8(out).expect("steps gcode is valid UTF-8"))
+}
+
+/// 矢量层直连 IR 产出（单块连续字节流 + 末坐标 + 精确工时 + 出光凸包候选点，免百万 `String` 与文本重解析）。
+pub struct VectorLayerBodyBundle {
+    pub body_bytes: Vec<u8>,
+    pub code_lines: usize,
+    pub ends_with_s0: bool,
+    pub last_xy: (f64, f64),
+    pub time_estimate: TimeEstimate,
+    pub raw_timing: (f64, f64, f64, f64),
+    pub burn_hull_points: Vec<(f64, f64)>,
+}
+
+/// 矢量单任务直连 IR 产出（完整 G-code + 非空行数 + 精确工时 + 出光凸包）。
+pub struct VectorGcodeBundle {
+    pub gcode: String,
+    pub gcode_lines: usize,
+    pub time_estimate: TimeEstimate,
+    pub burn_hull: Option<Vec<(f64, f64)>>,
+}
+
+/// 一步完成 `Step` 层体写出与直连 IR 分析（零 `Vec<String>`、零文本重解析）。
+pub fn write_steps_body_with_analysis(
+    steps: &[Step],
+    options: &WriterOptions,
+    passes: u32,
+    return_to_origin_between_passes: bool,
+    initial_xy: (f64, f64),
+    profile: &MotionProfile,
+) -> Result<VectorLayerBodyBundle, &'static str> {
+    validate_writer_options(options)?;
+    let passes = passes.max(1);
+    let rapid = if profile.rapid_mm_per_min.is_finite() && profile.rapid_mm_per_min > 0.0 {
+        profile.rapid_mm_per_min
+    } else {
+        3000.0
+    };
+    let feed = f64::from(options.feed_rate).min(rapid);
+    let lit_power = options.power > 0;
+
+    let mut body_bytes = Vec::with_capacity(steps.len() * 28);
+    let mut code_lines = 0usize;
+    let mut need_feed = true;
+    let mut burning = false;
+    let mut all_segs: Vec<MotionSegment> = Vec::with_capacity(steps.len() * passes as usize + 4);
+    let mut burn_hull_points: Vec<(f64, f64)> = Vec::new();
+    let (mut cur_x, mut cur_y) = initial_xy;
+    let mut first_move = true;
+    let mut ends_with_s0 = false;
+
+    for pass_idx in 0..passes {
+        if pass_idx > 0 && return_to_origin_between_passes {
+            let dx = -cur_x;
+            let dy = -cur_y;
+            let len = dx.hypot(dy);
+            if len > 0.0 {
+                all_segs.push(MotionSegment {
+                    dx,
+                    dy,
+                    length: len,
+                    rate: rapid,
+                    laser: false,
+                    stop_before: true,
+                    dwell: 0.0,
+                });
+            }
+            cur_x = 0.0;
+            cur_y = 0.0;
+            first_move = true;
+        }
+        let emit_bytes = pass_idx == 0;
+        for step in steps {
+            let (Step::Travel((x, y)) | Step::Coast((x, y)) | Step::Burn((x, y))) = *step;
+            if emit_bytes && (!x.is_finite() || !y.is_finite()) {
+                return Err("path contains non-finite coordinates");
+            }
+            let my = options.height_mm - y;
+            let rx = round_3(x);
+            let ry = round_3(my);
+            match step {
+                Step::Travel(_) => {
+                    if emit_bytes {
+                        if burning {
+                            body_bytes.extend_from_slice(b"S0\n");
+                            code_lines += 1;
+                            burning = false;
+                        }
+                        body_bytes.extend_from_slice(b"G0 X");
+                        push_f64_3(&mut body_bytes, x);
+                        body_bytes.extend_from_slice(b" Y");
+                        push_f64_3(&mut body_bytes, my);
+                        body_bytes.push(b'\n');
+                        code_lines += 1;
+                    }
+                    let dx = rx - cur_x;
+                    let dy = ry - cur_y;
+                    let len = dx.hypot(dy);
+                    if len > 0.0 {
+                        all_segs.push(MotionSegment {
+                            dx,
+                            dy,
+                            length: len,
+                            rate: rapid,
+                            laser: false,
+                            stop_before: first_move,
+                            dwell: 0.0,
+                        });
+                        first_move = false;
+                    }
+                    cur_x = rx;
+                    cur_y = ry;
+                }
+                Step::Coast(_) => {
+                    if emit_bytes {
+                        burning = false;
+                        body_bytes.extend_from_slice(b"G1 X");
+                        push_f64_3(&mut body_bytes, x);
+                        body_bytes.extend_from_slice(b" Y");
+                        push_f64_3(&mut body_bytes, my);
+                        body_bytes.extend_from_slice(b" S0");
+                        if need_feed {
+                            body_bytes.extend_from_slice(b" F");
+                            push_i32(&mut body_bytes, options.feed_rate);
+                            need_feed = false;
+                        }
+                        body_bytes.push(b'\n');
+                        code_lines += 1;
+                    }
+                    let dx = rx - cur_x;
+                    let dy = ry - cur_y;
+                    let len = dx.hypot(dy);
+                    if len > 0.0 && feed > 0.0 {
+                        all_segs.push(MotionSegment {
+                            dx,
+                            dy,
+                            length: len,
+                            rate: feed,
+                            laser: false,
+                            stop_before: first_move,
+                            dwell: 0.0,
+                        });
+                        first_move = false;
+                    }
+                    cur_x = rx;
+                    cur_y = ry;
+                }
+                Step::Burn(_) => {
+                    if emit_bytes {
+                        burning = true;
+                        body_bytes.extend_from_slice(b"G1 X");
+                        push_f64_3(&mut body_bytes, x);
+                        body_bytes.extend_from_slice(b" Y");
+                        push_f64_3(&mut body_bytes, my);
+                        body_bytes.extend_from_slice(b" S");
+                        push_i32(&mut body_bytes, options.power);
+                        if need_feed {
+                            body_bytes.extend_from_slice(b" F");
+                            push_i32(&mut body_bytes, options.feed_rate);
+                            need_feed = false;
+                        }
+                        body_bytes.push(b'\n');
+                        code_lines += 1;
+                    }
+                    let dx = rx - cur_x;
+                    let dy = ry - cur_y;
+                    let len = dx.hypot(dy);
+                    if len > 0.0 {
+                        if emit_bytes && lit_power {
+                            burn_hull_points.push((cur_x, cur_y));
+                            burn_hull_points.push((rx, ry));
+                        }
+                        if feed > 0.0 {
+                            all_segs.push(MotionSegment {
+                                dx,
+                                dy,
+                                length: len,
+                                rate: feed,
+                                laser: lit_power,
+                                stop_before: first_move,
+                                dwell: 0.0,
+                            });
+                            first_move = false;
+                        }
+                    }
+                    cur_x = rx;
+                    cur_y = ry;
+                }
+            }
+        }
+        if emit_bytes && burning {
+            body_bytes.extend_from_slice(b"S0\n");
+            code_lines += 1;
+            burning = false;
+            ends_with_s0 = true;
+        }
+    }
+
+    let raw_timing = estimate_from_segments_raw(&all_segs, profile);
+    let time_estimate =
+        summarize_time_estimate(raw_timing.0, raw_timing.1, raw_timing.2, raw_timing.3);
+    let burn_hull_points = raw_hull_extreme_points(burn_hull_points);
+    Ok(VectorLayerBodyBundle {
+        body_bytes,
+        code_lines,
+        ends_with_s0,
+        last_xy: (cur_x, cur_y),
+        time_estimate,
+        raw_timing,
+        burn_hull_points,
+    })
+}
+
+/// 一步完成 `Step` 完整 G-code 写出与直连 IR 分析（免文本重解析）。
+pub fn write_steps_with_analysis(
+    steps: &[Step],
+    options: &WriterOptions,
+    passes: u32,
+    profile: &MotionProfile,
+) -> Result<VectorGcodeBundle, &'static str> {
+    let scale = validate_writer_options(options)?;
+    let bundle = write_steps_body_with_analysis(steps, options, passes, true, (0.0, 0.0), profile)?;
+    let mut out = Vec::with_capacity(bundle.body_bytes.len() + 200);
+    let _ = write!(
+        out,
+        "; Generated by laser-core (vector plan)\n\
+         ; GRBL laser mode expected: $30={scale}, $32=1\n\
+         G21\n\
+         G90\n\
+         G94\n\
+         G17\n\
+         G92 X0 Y0 Z0\n\
+         {} S0\n\
+         G0 F3000\n",
+        options.laser_mode
+    );
+    out.extend_from_slice(&bundle.body_bytes);
+    out.extend_from_slice(b"M5\nM2\n");
+    let gcode = String::from_utf8(out).expect("steps gcode is valid UTF-8");
+    let burn_hull = convex_hull_from_points(bundle.burn_hull_points);
+    Ok(VectorGcodeBundle {
+        gcode,
+        gcode_lines: bundle.code_lines + 11,
+        time_estimate: bundle.time_estimate,
+        burn_hull,
+    })
+}
+
+/// 一步完成轮廓完整 G-code 写出与直连 IR 分析（免文本重解析）。
+pub fn write_outline_with_analysis(
+    paths: &Paths,
+    options: &WriterOptions,
+    passes: u32,
+    profile: &MotionProfile,
+) -> Result<VectorGcodeBundle, &'static str> {
+    let scale = validate_writer_options(options)?;
+    let passes = passes.max(1);
+    let rapid = if profile.rapid_mm_per_min.is_finite() && profile.rapid_mm_per_min > 0.0 {
+        profile.rapid_mm_per_min
+    } else {
+        3000.0
+    };
+    let feed = f64::from(options.feed_rate).min(rapid);
+    let lit_power = options.power > 0;
+
+    let est_pts: usize = paths.iter().map(Vec::len).sum();
+    let mut out = Vec::with_capacity(est_pts * 28 + paths.len() * 8 + 192);
+    let _ = write!(
+        out,
+        "; Generated by laser-core\n\
+         ; GRBL laser mode expected: $30={scale}, $32=1\n\
+         G21\n\
+         G90\n\
+         G94\n\
+         G17\n\
+         G92 X0 Y0 Z0\n\
+         {} S0\n\
+         G0 F3000\n",
+        options.laser_mode
+    );
+    let mut body_lines = 0usize;
+    let mut need_feed = true;
+    let mut all_segs: Vec<MotionSegment> =
+        Vec::with_capacity((est_pts + paths.len()) * passes as usize + 4);
+    let mut burn_hull_points: Vec<(f64, f64)> = Vec::new();
+    let (mut cur_x, mut cur_y) = (0.0_f64, 0.0_f64);
+    let mut first_move = true;
+
+    for pass_idx in 0..passes {
+        if pass_idx > 0 {
+            let dx = -cur_x;
+            let dy = -cur_y;
+            let len = dx.hypot(dy);
+            if len > 0.0 {
+                all_segs.push(MotionSegment {
+                    dx,
+                    dy,
+                    length: len,
+                    rate: rapid,
+                    laser: false,
+                    stop_before: true,
+                    dwell: 0.0,
+                });
+            }
+            cur_x = 0.0;
+            cur_y = 0.0;
+            first_move = true;
+        }
+        let emit_bytes = pass_idx == 0;
+        for path in paths {
+            if path.is_empty() {
+                continue;
+            }
+            let point = |(x, y): (f64, f64)| -> Result<(f64, f64), &'static str> {
+                if emit_bytes && (!x.is_finite() || !y.is_finite()) {
+                    return Err("path contains non-finite coordinates");
+                }
+                Ok((x, options.height_mm - y))
+            };
+            let start = point(path[0])?;
+            let (sx_r, sy_r) = (round_3(start.0), round_3(start.1));
+            if emit_bytes {
+                out.extend_from_slice(b"G0 X");
+                push_f64_3(&mut out, start.0);
+                out.extend_from_slice(b" Y");
+                push_f64_3(&mut out, start.1);
+                out.push(b'\n');
+                body_lines += 1;
+            }
+            let dx = sx_r - cur_x;
+            let dy = sy_r - cur_y;
+            let len = dx.hypot(dy);
+            if len > 0.0 {
+                all_segs.push(MotionSegment {
+                    dx,
+                    dy,
+                    length: len,
+                    rate: rapid,
+                    laser: false,
+                    stop_before: first_move,
+                    dwell: 0.0,
+                });
+                first_move = false;
+            }
+            cur_x = sx_r;
+            cur_y = sy_r;
+
+            let mut emit_burn = |to: (f64, f64)| {
+                let (tx_r, ty_r) = (round_3(to.0), round_3(to.1));
+                if emit_bytes {
+                    out.extend_from_slice(b"G1 X");
+                    push_f64_3(&mut out, to.0);
+                    out.extend_from_slice(b" Y");
+                    push_f64_3(&mut out, to.1);
+                    out.extend_from_slice(b" S");
+                    push_i32(&mut out, options.power);
+                    if need_feed {
+                        out.extend_from_slice(b" F");
+                        push_i32(&mut out, options.feed_rate);
+                        need_feed = false;
+                    }
+                    out.push(b'\n');
+                    body_lines += 1;
+                }
+                let dx = tx_r - cur_x;
+                let dy = ty_r - cur_y;
+                let len = dx.hypot(dy);
+                if len > 0.0 {
+                    if emit_bytes && lit_power {
+                        burn_hull_points.push((cur_x, cur_y));
+                        burn_hull_points.push((tx_r, ty_r));
+                    }
+                    if feed > 0.0 {
+                        all_segs.push(MotionSegment {
+                            dx,
+                            dy,
+                            length: len,
+                            rate: feed,
+                            laser: lit_power,
+                            stop_before: first_move,
+                            dwell: 0.0,
+                        });
+                        first_move = false;
+                    }
+                }
+                cur_x = tx_r;
+                cur_y = ty_r;
+            };
+
+            for &vertex in path.iter().skip(1) {
+                emit_burn(point(vertex)?);
+            }
+            if options.auto_close && path.len() > 2 && path.last() != path.first() {
+                emit_burn(start);
+            }
+            if emit_bytes {
+                out.extend_from_slice(b"S0\n");
+                body_lines += 1;
+            }
+        }
+    }
+    out.extend_from_slice(b"M5\nM2\n");
+    let gcode = String::from_utf8(out).expect("outline gcode is valid UTF-8");
+    let raw_timing = estimate_from_segments_raw(&all_segs, profile);
+    let time_estimate =
+        summarize_time_estimate(raw_timing.0, raw_timing.1, raw_timing.2, raw_timing.3);
+    let burn_hull = convex_hull_from_points(burn_hull_points);
+    Ok(VectorGcodeBundle {
+        gcode,
+        gcode_lines: body_lines + 11,
+        time_estimate,
+        burn_hull,
+    })
 }

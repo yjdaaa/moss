@@ -90,6 +90,16 @@ pub fn fill_polygon(
 }
 
 fn hatch(path: &[Point], spacing: f64) -> Result<Option<Vec<(Point, Point)>>, SafetyError> {
+    #[derive(Clone, Copy)]
+    struct HatchEdge {
+        y_min: f64,
+        y_max: f64,
+        ax: f64,
+        ay: f64,
+        dx: f64,
+        dy: f64,
+    }
+
     let polygon = &path[..path.len() - 1];
     let low = polygon.iter().map(|p| p.1).fold(f64::INFINITY, f64::min);
     let high = polygon
@@ -101,23 +111,46 @@ fn hatch(path: &[Point], spacing: f64) -> Result<Option<Vec<(Point, Point)>>, Sa
     {
         return Err(SafetyError("Fill output exceeds the segment limit"));
     }
+
+    let mut edges: Vec<HatchEdge> = Vec::with_capacity(polygon.len());
+    for (a, b) in polygon.iter().zip(polygon.iter().cycle().skip(1)) {
+        if (a.1 - b.1).abs() <= EPS {
+            continue;
+        }
+        edges.push(HatchEdge {
+            y_min: a.1.min(b.1),
+            y_max: a.1.max(b.1),
+            ax: a.0,
+            ay: a.1,
+            dx: b.0 - a.0,
+            dy: b.1 - a.1,
+        });
+    }
+    edges.sort_unstable_by(|a, b| a.y_min.total_cmp(&b.y_min));
+
     let mut segments = Vec::new();
+    let mut active: Vec<HatchEdge> = Vec::with_capacity(8);
+    let mut intersections: Vec<f64> = Vec::with_capacity(8);
+    let mut edge_idx = 0usize;
     let mut y = low + spacing;
     while y < high - EPS {
-        let mut intersections = Vec::new();
-        for (a, b) in polygon.iter().zip(polygon.iter().cycle().skip(1)) {
-            if (a.1 - b.1).abs() <= EPS {
-                continue;
-            }
-            if a.1.min(b.1) <= y && y < a.1.max(b.1) {
-                let x = a.0 + (y - a.1) / (b.1 - a.1) * (b.0 - a.0);
-                if !x.is_finite() {
-                    return Err(SafetyError("Fill intersection overflowed"));
-                }
-                intersections.push(x);
+        while edge_idx < edges.len() && edges[edge_idx].y_min <= y {
+            let e = edges[edge_idx];
+            edge_idx += 1;
+            if e.y_max > y {
+                active.push(e);
             }
         }
-        intersections.sort_by(f64::total_cmp);
+        active.retain(|e| e.y_max > y);
+        intersections.clear();
+        for e in &active {
+            let x = e.ax + (y - e.ay) / e.dy * e.dx;
+            if !x.is_finite() {
+                return Err(SafetyError("Fill intersection overflowed"));
+            }
+            intersections.push(x);
+        }
+        intersections.sort_unstable_by(f64::total_cmp);
         if intersections.len() != 2 {
             return Ok(None);
         }
@@ -229,5 +262,59 @@ mod tests {
         assert!(simple_closed(&path));
         *path.last_mut().unwrap() = (1e-3, 0.0);
         assert!(!simple_closed(&path));
+    }
+
+    #[test]
+    fn aet_hatch_matches_naive_reference_on_convex_and_rejects_concave() {
+        // 1. 32 边凸多边形：AET 扫描线应与朴素全边遍历逐段一致
+        let mut poly: Vec<Point> = (0..32)
+            .map(|k| {
+                let a = f64::from(k) * std::f64::consts::TAU / 32.0;
+                (10.0 + 7.5 * a.cos(), 10.0 + 5.25 * a.sin())
+            })
+            .collect();
+        poly.push(poly[0]);
+        let spacing = 0.37;
+        let aet = hatch(&poly, spacing).unwrap().unwrap();
+        let low = poly[..poly.len() - 1]
+            .iter()
+            .map(|p| p.1)
+            .fold(f64::INFINITY, f64::min);
+        let high = poly[..poly.len() - 1]
+            .iter()
+            .map(|p| p.1)
+            .fold(f64::NEG_INFINITY, f64::max);
+        let mut naive = Vec::new();
+        let mut y = low + spacing;
+        while y < high - EPS {
+            let mut xs = Vec::new();
+            for pair in poly.windows(2) {
+                let (a, b) = (pair[0], pair[1]);
+                if (a.1 - b.1).abs() > EPS && ((a.1 <= y && b.1 > y) || (b.1 <= y && a.1 > y)) {
+                    xs.push(a.0 + (y - a.1) / (b.1 - a.1) * (b.0 - a.0));
+                }
+            }
+            xs.sort_by(f64::total_cmp);
+            assert_eq!(xs.len(), 2);
+            if xs[1] - xs[0] > EPS {
+                naive.push(((xs[0], y), (xs[1], y)));
+            }
+            y += spacing;
+        }
+        assert_eq!(aet, naive, "AET hatch 结果必须与朴素扫描线逐段一致");
+
+        // 2. 凹 U 形多边形产生 4 交点时保持旧语义返回 Ok(None)
+        let u_shape = vec![
+            (0.0, 0.0),
+            (10.0, 0.0),
+            (10.0, 10.0),
+            (7.0, 10.0),
+            (7.0, 3.0),
+            (3.0, 3.0),
+            (3.0, 10.0),
+            (0.0, 10.0),
+            (0.0, 0.0),
+        ];
+        assert_eq!(hatch(&u_shape, 0.75).unwrap(), None);
     }
 }

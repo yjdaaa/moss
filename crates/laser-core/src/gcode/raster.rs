@@ -1021,17 +1021,34 @@ pub struct RasterGcodeBundle {
     pub extents: Option<super::MotionExtents>,
 }
 
-/// 从 `PreparedScanline` 列表直接精确计算工时、O(H) 出光凸包与运动行程包络（完全等价于解析对应 G-code 文本，快 ~500×）。
+/// 光栅层体直连 IR 产物（供多图层画板直接拼装，免百万 `Vec<String>`、免 `last_body_xy` 与文本重解析）。
+pub struct RasterLayerBodyBundle {
+    pub body_bytes: Vec<u8>,
+    pub code_lines: usize,
+    pub ends_with_s0: bool,
+    pub last_xy: (f64, f64),
+    pub time_estimate: super::TimeEstimate,
+    pub raw_timing: (f64, f64, f64, f64),
+    pub burn_hull_points: Vec<(f64, f64)>,
+}
+
+/// `analyze_scanlines` 的结构化直连分析结果。
+pub(super) struct ScanlineAnalysis {
+    pub(super) time_estimate: super::TimeEstimate,
+    pub(super) raw_timing: (f64, f64, f64, f64),
+    pub(super) hull_points: Vec<(f64, f64)>,
+    pub(super) extents: Option<super::MotionExtents>,
+    pub(super) last_xy: (f64, f64),
+}
+
+/// 从 `PreparedScanline` 列表直接精确计算工时、原始未舍入计时、O(H) 出光凸包、行程包络与末坐标。
 pub(super) fn analyze_scanlines(
     scanlines: &[PreparedScanline],
     feed_rate: i32,
     passes: u32,
+    return_to_origin_between_passes: bool,
     profile: &super::MotionProfile,
-) -> (
-    super::TimeEstimate,
-    Option<Vec<(f64, f64)>>,
-    Option<super::MotionExtents>,
-) {
+) -> ScanlineAnalysis {
     let passes = passes.max(1);
     let positive = |v: f64, fallback: f64| {
         if v.is_finite() && v > 0.0 {
@@ -1125,6 +1142,8 @@ pub(super) fn analyze_scanlines(
     let mut cur_x = 0.0_f64;
     let mut cur_y = 0.0_f64;
     let mut first_move = true;
+    let mut first_scan_origin: Option<(f64, f64)> = None;
+    let mut first_was_rapid = false;
 
     for (row_idx, row) in scanlines.iter().enumerate() {
         let fixed_r = round_3(row.fixed_coord);
@@ -1141,6 +1160,9 @@ pub(super) fn analyze_scanlines(
         } else {
             (scan_start_r, fixed_r, scan_end_r, fixed_r)
         };
+        if first_scan_origin.is_none() {
+            first_scan_origin = Some((gx, gy));
+        }
 
         moved = true;
         extents.min_x = extents.min_x.min(gx).min(end_x);
@@ -1193,6 +1215,9 @@ pub(super) fn analyze_scanlines(
         let rdy = gy - cur_y;
         let rlen = rdx.hypot(rdy);
         if rlen > 0.0 {
+            if macros.is_empty() {
+                first_was_rapid = true;
+            }
             macros.push(MacroSeg {
                 dx: rdx,
                 dy: rdy,
@@ -1294,36 +1319,70 @@ pub(super) fn analyze_scanlines(
         cur_y = end_y;
     }
 
-    // 多遍雕刻：在 repeat_generated 下，每遍结尾回原点 (0,0) 再执行下一遍
+    // 多遍雕刻：单任务 `repeat_generated` 每遍回原点 (0,0) 并带 M5/M4 停顿；
+    // 多图层层内连续多遍不回原点，第 2 遍直接从末坐标 G0 走向首行起点。
     let one_pass_len = macros.len();
     if passes > 1 && one_pass_len > 0 {
         let mut all = Vec::with_capacity((one_pass_len + 1) * passes as usize);
-        let ret_dx = -cur_x;
-        let ret_dy = -cur_y;
-        let ret_len = ret_dx.hypot(ret_dy);
-        for pass_idx in 0..passes {
-            for (j, m) in macros.iter().enumerate() {
-                all.push(MacroSeg {
-                    stop_before: if pass_idx > 0 && j == 0 {
-                        true
-                    } else {
-                        m.stop_before
-                    },
-                    ..*m
-                });
+        if return_to_origin_between_passes {
+            let ret_dx = -cur_x;
+            let ret_dy = -cur_y;
+            let ret_len = ret_dx.hypot(ret_dy);
+            for pass_idx in 0..passes {
+                for (j, m) in macros.iter().enumerate() {
+                    all.push(MacroSeg {
+                        stop_before: if pass_idx > 0 && j == 0 {
+                            true
+                        } else {
+                            m.stop_before
+                        },
+                        ..*m
+                    });
+                }
+                if pass_idx + 1 < passes && ret_len > 0.0 {
+                    all.push(MacroSeg {
+                        dx: ret_dx,
+                        dy: ret_dy,
+                        length: ret_len,
+                        rate: rapid,
+                        laser_len: 0.0,
+                        lead_non_laser: ret_len,
+                        tail_non_laser: 0.0,
+                        scanline_idx: None,
+                        stop_before: true, // M5 切换触发停顿
+                    });
+                }
             }
-            if pass_idx + 1 < passes && ret_len > 0.0 {
-                all.push(MacroSeg {
-                    dx: ret_dx,
-                    dy: ret_dy,
-                    length: ret_len,
-                    rate: rapid,
-                    laser_len: 0.0,
-                    lead_non_laser: ret_len,
-                    tail_non_laser: 0.0,
-                    scanline_idx: None,
-                    stop_before: true, // M5 切换触发停顿
-                });
+        } else {
+            let (fx, fy) = first_scan_origin.unwrap_or((0.0, 0.0));
+            let jump_dx = fx - cur_x;
+            let jump_dy = fy - cur_y;
+            let jump_len = jump_dx.hypot(jump_dy);
+            for pass_idx in 0..passes {
+                if pass_idx == 0 {
+                    all.extend(macros.iter().map(|m| MacroSeg { ..*m }));
+                } else {
+                    if jump_len > 0.0 {
+                        all.push(MacroSeg {
+                            dx: jump_dx,
+                            dy: jump_dy,
+                            length: jump_len,
+                            rate: rapid,
+                            laser_len: 0.0,
+                            lead_non_laser: jump_len,
+                            tail_non_laser: 0.0,
+                            scanline_idx: None,
+                            stop_before: false,
+                        });
+                    }
+                    let skip = usize::from(first_was_rapid);
+                    for m in macros.iter().skip(skip) {
+                        all.push(MacroSeg {
+                            stop_before: false,
+                            ..*m
+                        });
+                    }
+                }
             }
         }
         macros = all;
@@ -1472,8 +1531,66 @@ pub(super) fn analyze_scanlines(
         laser_distance_mm: (laser_d * 1000.0).round() / 1000.0,
         non_laser_distance_mm: (other_d * 1000.0).round() / 1000.0,
     };
-    let burn_hull = super::framing::convex_hull_from_points(hull_candidates);
-    (time_estimate, burn_hull, moved.then_some(extents))
+    let hull_points = super::framing::raw_hull_extreme_points(hull_candidates);
+    ScanlineAnalysis {
+        time_estimate,
+        raw_timing: (laser_s, other_s, laser_d, other_d),
+        hull_points,
+        extents: moved.then_some(extents),
+        last_xy: (cur_x, cur_y),
+    }
+}
+
+/// 一步完成二值光栅层体（单块 `Vec<u8>`）并行写出与直连 IR 分析（多图层画板专用，免百万 `String` 与重解析）。
+pub fn write_raster_layer_body_with_analysis(
+    plan: &RasterPlan,
+    grid_width: usize,
+    grid_height: usize,
+    options: &RasterWriterOptions,
+    passes: u32,
+    profile: &super::MotionProfile,
+) -> Result<RasterLayerBodyBundle, &'static str> {
+    validate_raster_options(grid_width, grid_height, options)?;
+    if plan.output_strategy != "scanline" {
+        return Err("write_raster_layer_body_with_analysis only supports scanline strategy");
+    }
+    let scanlines = build_raster_scanlines(plan, grid_height, options);
+    let (body_bytes, code_lines) =
+        serialize_scanlines_parallel(&scanlines, options.feed_rate, false);
+    let analysis = analyze_scanlines(&scanlines, options.feed_rate, passes, false, profile);
+    Ok(RasterLayerBodyBundle {
+        body_bytes,
+        code_lines,
+        ends_with_s0: false, // 扫描行末行为 `G1 X... S0`，仍需 write_layered_job 与原行为一致追加 `S0\n`
+        last_xy: analysis.last_xy,
+        time_estimate: analysis.time_estimate,
+        raw_timing: analysis.raw_timing,
+        burn_hull_points: analysis.hull_points,
+    })
+}
+
+/// 一步完成扁平灰度光栅层体（单块 `Vec<u8>`）并行写出与直连 IR 分析（多图层画板专用）。
+pub fn write_grayscale_raster_layer_body_flat_with_analysis(
+    levels: &FlatGrid,
+    power_table: &[i32],
+    options: &RasterWriterOptions,
+    passes: u32,
+    profile: &super::MotionProfile,
+) -> Result<RasterLayerBodyBundle, &'static str> {
+    validate_grayscale_flat_options(levels, power_table, options)?;
+    let scanlines = build_grayscale_scanlines_flat(levels, power_table, options);
+    let (body_bytes, code_lines) =
+        serialize_scanlines_parallel(&scanlines, options.feed_rate, true);
+    let analysis = analyze_scanlines(&scanlines, options.feed_rate, passes, false, profile);
+    Ok(RasterLayerBodyBundle {
+        body_bytes,
+        code_lines,
+        ends_with_s0: false,
+        last_xy: analysis.last_xy,
+        time_estimate: analysis.time_estimate,
+        raw_timing: analysis.raw_timing,
+        burn_hull_points: analysis.hull_points,
+    })
 }
 
 /// 一步完成二值光栅 G-code 并行写出与直连 IR 分析（工时、O(H) 凸包、行程、非空行数）。
@@ -1521,8 +1638,9 @@ pub fn write_raster_with_analysis(
     let scanlines = build_raster_scanlines(plan, grid_height, options);
     let (body_bytes, body_lines) =
         serialize_scanlines_parallel(&scanlines, options.feed_rate, false);
-    let (time_estimate, burn_hull, extents) =
-        analyze_scanlines(&scanlines, options.feed_rate, passes, profile);
+    let analysis = analyze_scanlines(&scanlines, options.feed_rate, passes, true, profile);
+    let burn_hull = super::framing::convex_hull_from_points(analysis.hull_points);
+    let (time_estimate, extents) = (analysis.time_estimate, analysis.extents);
     let mut out = Vec::with_capacity(body_bytes.len() + 320);
     let header_lines = append_raster_header_bytes(
         &mut out,
@@ -1554,8 +1672,9 @@ pub fn write_grayscale_raster_flat_with_analysis(
     let scanlines = build_grayscale_scanlines_flat(levels, power_table, options);
     let (body_bytes, body_lines) =
         serialize_scanlines_parallel(&scanlines, options.feed_rate, true);
-    let (time_estimate, burn_hull, extents) =
-        analyze_scanlines(&scanlines, options.feed_rate, passes, profile);
+    let analysis = analyze_scanlines(&scanlines, options.feed_rate, passes, true, profile);
+    let burn_hull = super::framing::convex_hull_from_points(analysis.hull_points);
+    let (time_estimate, extents) = (analysis.time_estimate, analysis.extents);
     let mut out = Vec::with_capacity(body_bytes.len() + 340);
     let mode_comment = format!(
         "; Raster mode: grayscale variable power ({} levels)",

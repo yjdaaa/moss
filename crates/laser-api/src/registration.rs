@@ -481,7 +481,10 @@ impl ApiService {
                 }),
             );
         }
-        artifacts.insert("frame_hull_mm".into(), frame_hull_json(&transformed.gcode));
+        artifacts.insert(
+            "frame_hull_mm".into(),
+            frame_hull_points_json(hull.as_deref()),
+        );
         if let Some(params) = source_artifacts.get("actual_params") {
             artifacts.insert("actual_params".into(), params.clone());
         }

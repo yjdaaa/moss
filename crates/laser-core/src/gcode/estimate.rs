@@ -1,13 +1,14 @@
 //! 工时估算：匀速估算与按机器加速度的规划估算。
 
 use super::TimeEstimate;
-use super::parse::motion_segments;
+use super::parse::{MotionSegment, motion_segments};
 
 pub fn estimate_time_seconds(text: &str, rapid_mm_per_minute: f64) -> f64 {
     estimate_time(text, rapid_mm_per_minute).estimated_seconds
 }
 
-fn summarize(
+/// 将未舍入的激光/非激光耗时与距离汇总为标准 `TimeEstimate`（供多图层或分段直连 IR 精确合并后统一舍入）。
+pub fn summarize_time_estimate(
     laser_seconds: f64,
     non_laser_seconds: f64,
     laser_distance: f64,
@@ -22,6 +23,20 @@ fn summarize(
         laser_distance_mm: (laser_distance * 1000.0).round() / 1000.0,
         non_laser_distance_mm: (non_laser_distance * 1000.0).round() / 1000.0,
     }
+}
+
+fn summarize(
+    laser_seconds: f64,
+    non_laser_seconds: f64,
+    laser_distance: f64,
+    non_laser_distance: f64,
+) -> TimeEstimate {
+    summarize_time_estimate(
+        laser_seconds,
+        non_laser_seconds,
+        laser_distance,
+        non_laser_distance,
+    )
 }
 
 /// 匀速估算：每段按指令速度走满全程（不计加减速，与 Python 版一致）。
@@ -75,10 +90,11 @@ impl Default for MotionProfile {
     }
 }
 
-/// 按 GRBL 规划器估算工时：每段梯形加减速，相邻两段的衔接速度按转角偏差公式限速，
-/// 前后两遍扫描保证每段都能在下一段的限速前减下来；M3/M4/M5 切换与 G4 处停住。
-/// 扫描填充这种大量短行、来回掉头的刀路，匀速估算会明显偏短。
-pub fn estimate_time_with(text: &str, profile: &MotionProfile) -> TimeEstimate {
+/// 按 GRBL 规划器对已构建的运动段计算未舍入的 `(laser_s, non_laser_s, laser_d, non_laser_d)`。
+pub(super) fn estimate_from_segments_raw(
+    segments: &[MotionSegment],
+    profile: &MotionProfile,
+) -> (f64, f64, f64, f64) {
     let positive = |v: f64, fallback: f64| {
         if v.is_finite() && v > 0.0 {
             v
@@ -89,14 +105,12 @@ pub fn estimate_time_with(text: &str, profile: &MotionProfile) -> TimeEstimate {
     let ax = positive(profile.accel_x_mm_s2, DEFAULT_ACCELERATION_MM_S2);
     let ay = positive(profile.accel_y_mm_s2, DEFAULT_ACCELERATION_MM_S2);
     let jd = positive(profile.junction_deviation_mm, 0.01);
-    let rapid = positive(profile.rapid_mm_per_min, 3000.0);
-    let segments = motion_segments(text, rapid);
     let n = segments.len();
     // 每段：单位方向、加速度、巡航速度（mm/s）
     let mut unit = Vec::with_capacity(n);
     let mut accel = Vec::with_capacity(n);
     let mut cruise = Vec::with_capacity(n);
-    for seg in &segments {
+    for seg in segments {
         if seg.length == 0.0 {
             unit.push((0.0, 0.0));
             accel.push(ax.min(ay));
@@ -183,5 +197,27 @@ pub fn estimate_time_with(text: &str, profile: &MotionProfile) -> TimeEstimate {
             other_d += len;
         }
     }
-    summarize(laser_s, other_s, laser_d, other_d)
+    (laser_s, other_s, laser_d, other_d)
+}
+
+/// 按 GRBL 规划器直接从运动段估算工时（免重新解析 G-code 文本）。
+pub fn estimate_time_from_segments(
+    segments: &[MotionSegment],
+    profile: &MotionProfile,
+) -> TimeEstimate {
+    let (ls, os, ld, od) = estimate_from_segments_raw(segments, profile);
+    summarize(ls, os, ld, od)
+}
+
+/// 按 GRBL 规划器估算工时：每段梯形加减速，相邻两段的衔接速度按转角偏差公式限速，
+/// 前后两遍扫描保证每段都能在下一段的限速前减下来；M3/M4/M5 切换与 G4 处停住。
+/// 扫描填充这种大量短行、来回掉头的刀路，匀速估算会明显偏短。
+pub fn estimate_time_with(text: &str, profile: &MotionProfile) -> TimeEstimate {
+    let rapid = if profile.rapid_mm_per_min.is_finite() && profile.rapid_mm_per_min > 0.0 {
+        profile.rapid_mm_per_min
+    } else {
+        3000.0
+    };
+    let segments = motion_segments(text, rapid);
+    estimate_time_from_segments(&segments, profile)
 }

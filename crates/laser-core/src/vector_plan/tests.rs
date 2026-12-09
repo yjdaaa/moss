@@ -343,3 +343,28 @@ fn invalid_input_is_rejected() {
     };
     assert!(scan_fill(&[square(0.0, 0.0, 1.0, true)], &too_far).is_err());
 }
+
+#[test]
+fn option_a_planner_is_deterministic_with_containment_dedup_and_aabb_pruning() {
+    let mut units = Vec::new();
+    // 10x10 网格嵌套方框 + 故意加入的反向重复边，验证内孔先切、去重与确定性 2-opt
+    for gy in 0..10 {
+        for gx in 0..10 {
+            let x0 = f64::from(gx) * 12.0;
+            let y0 = f64::from(gy) * 12.0;
+            units.push(Unit::Closed(square(x0, y0, 10.0, true)));
+            units.push(Unit::Closed(square(x0 + 2.5, y0 + 2.5, 5.0, true)));
+            units.push(Unit::Open(vec![(x0, y0), (x0 + 10.0, y0)]));
+            units.push(Unit::Open(vec![(x0 + 10.0, y0), (x0, y0)]));
+        }
+    }
+    let opts = PlanOptions {
+        inside_first: true,
+        prefer_corners: true,
+        remove_overlaps: true,
+    };
+    let a = plan(units.clone(), (0.0, 0.0), &opts).unwrap();
+    let b = plan(units, (0.0, 0.0), &opts).unwrap();
+    assert_eq!(a.steps, b.steps, "确定性评估预算下多次规划结果必须完全一致");
+    assert!(a.removed_duplicates >= 100, "重复开放边应被分桶去重");
+}

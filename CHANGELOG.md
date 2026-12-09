@@ -4,6 +4,13 @@
 
 ## [Unreleased]
 
+### 收口 P0/P1 深度审查缺陷并补齐多图层直连 IR、上传单遍扫描、单次排版复用与 HTTP 零拷贝（2026-12-09）
+
+- **现象**：P0/P1 合并审查检出 4 处规范安全隐患（单轴 `I`/`J` 整圆漏判、`TwinPage` 加载失败或抢占后仍切 `job`、`font` 缓存退化 FIFO 且损坏覆写残留旧项、HTTP 头跨块读绕过 64 KiB 上限），以及矢量规划 400 ms 挂钟非确定性截断、多图层与上传 G-code 重复文本扫描、文字外框切割 3 次排版、`ProcessTrace` 开启时双 JSON 解析、CORS 整包拷贝大响应体等遗留缺口。
+- **根因与修复**：补单轴 `I`/`J` 整圆检测与无损极值凸包合并；`TwinPage` 仅在成功提交后切 `job`、`useWorkbenchAssets` 过期早退；字体缓存改 `AtomicU64` 真 LRU 并淘汰损坏项；封堵 HTTP 跨块 64 KiB 头绕过并引入 `RawHttpResponse` + `write_vectored` 消除 35 MB CORS 拷贝；`ProcessTrace` 复用单次 JSON 解析并无克隆外置附件；矢量规划改确定性评估预算 + AABB 剪枝/分桶去重，补齐双指针、AET 与可分离并行缩放/分层预览；多图层与矢量接通 `CompactLayerBody` 直连 IR；上传 G-code 与门禁改固件同口径零分配词法器与单遍分析；文字外框切割改 `generate_with_border_cut` 单次排版复用与 `FlatGrid` 光栅化。逐字节格式与安全门禁不变。
+- **验证**：补齐单轴整圆、字体真 LRU、跨块 64 KiB 头、`write_vectored`（含部分写/`EINTR`/CORS/Keep-Alive）、`ProcessTrace` 三图层直连 IR、共线与 >256 顶点多图层凸包、固件词法防绕过差分、`G4 S` 停顿、确定性规划、AET `hatch`、可分离 `resize_area`、`generate_with_border_cut` 及前端竞态单测，三轮双轴审查清零；实测 `API R2` 2000² 预览 72.2 ms / 35.4 MB TCP+CORS 11.4 ms、`API Draw Vector` 7.95 ms、`Mixed 3-Layer` 16.74 ms、`Text+BorderCut` 均值 2.09 ms；`node scripts/verify.mjs --finish` 全部通过。未接实体激光机实测。
+- **关联**：`crates/laser-core/{benches/pipeline_bench.rs,src/{engine,fill,font,image,vector_plan/{planner,scan,tests},gcode/{mod,estimate,framing,job,parse,preview,raster,writer,tests}}.rs}`、`crates/laser-api/{benches/api_pipeline_bench.rs,src/{http,server,routes,routes/workflow,process_trace,registration,send,generation/{draw,draw_layers,image_upload,options,text},tests/{preview,web}}.rs}`、`frontend/{src/{pages/TwinPage.jsx,components/workbench/useWorkbenchAssets.js},tests/targetedFixes.test.mjs}`、`docs/developer/api-contracts.md`。
+
 ### 完成 P1 核心引擎多核扁平化、零文本重解析与硬件 SHA-256 加速（2026-12-09）
 
 - **现象**：大图光栅与复杂矢量链路存在单核串行、锯齿二维数组分配、百万行 `format!` 堆拼接后重复解析 3 遍（工时/凸包/行程）、软件 SHA-256 限速，以及描摹 `HashSet`、全边扫描填充和无剪枝路径排序瓶颈，导致 2000×2000 光栅后端耗 ~702 ms、12 并发吞吐仅 30 req/s。

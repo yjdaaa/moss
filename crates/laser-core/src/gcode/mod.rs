@@ -9,31 +9,39 @@ mod raster;
 mod writer;
 
 pub use estimate::{
-    DEFAULT_ACCELERATION_MM_S2, MotionProfile, estimate_time, estimate_time_seconds,
-    estimate_time_with,
+    DEFAULT_ACCELERATION_MM_S2, MotionProfile, estimate_time, estimate_time_from_segments,
+    estimate_time_seconds, estimate_time_with, summarize_time_estimate,
 };
 pub use framing::{
-    MAX_FRAMING_OUTLINE_POINTS, burn_hull, generate_framing_gcode, generate_outline_framing_gcode,
-    generate_paths_framing_gcode,
+    MAX_FRAMING_OUTLINE_POINTS, burn_hull, convex_hull, generate_framing_gcode,
+    generate_outline_framing_gcode, generate_paths_framing_gcode,
 };
-pub use job::{LayerBody, LayerKind, LayerSpan, last_body_xy, write_layered_job};
+pub use job::{
+    CompactLayerBody, LayerBody, LayerKind, LayerSpan, last_body_xy, write_layered_job,
+    write_layered_job_compact,
+};
 pub use laser_contracts::{AirAssistCapability, AirAssistCommand};
 pub use parse::{
-    MotionExtents, detect_gcode_power_scale, motion_extents, parse_moves, rescale_gcode_power,
-    write_move,
+    MotionExtents, MotionSegment, detect_gcode_power_scale, for_each_firmware_word, for_each_word,
+    motion_extents, parse_moves, rescale_gcode_power, write_move,
 };
 pub use preview::{
     MAX_PREVIEW_ARC_POINTS, MAX_PREVIEW_ARC_SEGMENTS, PREVIEW_ARC_TOLERANCE_MM, PreviewToolpath,
-    preview_layered_rgba, preview_outline, preview_outline_rgba, preview_outline_rgba_with_options,
-    preview_toolpath,
+    UploadedToolpathAnalysis, analyze_uploaded_gcode_toolpath, preview_layered_rgba,
+    preview_outline, preview_outline_rgba, preview_outline_rgba_with_options, preview_toolpath,
 };
 pub use raster::{
-    RasterGcodeBundle, RasterWriterOptions, write_grayscale_raster, write_grayscale_raster_body,
-    write_grayscale_raster_body_flat, write_grayscale_raster_flat,
-    write_grayscale_raster_flat_with_analysis, write_raster, write_raster_body,
-    write_raster_with_analysis,
+    RasterGcodeBundle, RasterLayerBodyBundle, RasterWriterOptions, write_grayscale_raster,
+    write_grayscale_raster_body, write_grayscale_raster_body_flat, write_grayscale_raster_flat,
+    write_grayscale_raster_flat_with_analysis,
+    write_grayscale_raster_layer_body_flat_with_analysis, write_raster, write_raster_body,
+    write_raster_layer_body_with_analysis, write_raster_with_analysis,
 };
-pub use writer::{Step, write_outline, write_outline_body, write_steps, write_steps_body};
+pub use writer::{
+    Step, VectorGcodeBundle, VectorLayerBodyBundle, write_outline, write_outline_body,
+    write_outline_with_analysis, write_steps, write_steps_body, write_steps_body_with_analysis,
+    write_steps_with_analysis,
+};
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Move {

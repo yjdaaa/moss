@@ -305,10 +305,11 @@ export function useWorkbenchAssets({
       });
       if (!mountedRef.current || workflowAssetSeqRef.current !== assetSeq) {
         if (typeof nextUrl === "string" && nextUrl.startsWith("blob:")) URL.revokeObjectURL(nextUrl);
-      } else {
-        applyPreviewUrl(nextUrl);
+        return;
       }
+      applyPreviewUrl(nextUrl);
     }
+    if (!mountedRef.current || workflowAssetSeqRef.current !== assetSeq) return;
     if (artifacts.gcode_file) {
       // 预览完成不再静默下载整份几十 MB 的 G-code 文本；行数由后端 artifacts.gcode_lines 直给，
       // 完整文本仅在用户打开「G 码行视图」或点击「导出 G-code」时按需拉取。

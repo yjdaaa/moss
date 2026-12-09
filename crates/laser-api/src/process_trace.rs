@@ -986,7 +986,53 @@ pub(crate) fn must_run_before_trace(route: &str, body: &[u8]) -> bool {
     }
 }
 
+/// 非破坏性地从已解析 JSON 构造过程记录副本：隐藏密钥字段/片段并把大块字段直接另存为附件，
+/// 避免克隆或二次解析数 MB 的 `image_data_url` / `content_base64` / `scene_json`。
+fn build_traced_json_value(
+    trace: &laser_runtime::ProcessTrace,
+    stem: &str,
+    value: &serde_json::Value,
+) -> serde_json::Value {
+    match value {
+        serde_json::Value::Object(map) => {
+            let mut out = serde_json::Map::with_capacity(map.len());
+            for (key, child) in map {
+                let filled = match child {
+                    serde_json::Value::String(s) => !s.is_empty(),
+                    serde_json::Value::Number(_) => true,
+                    serde_json::Value::Array(items) => !items.is_empty(),
+                    serde_json::Value::Object(inner) => !inner.is_empty(),
+                    _ => false,
+                };
+                if filled && is_secret_field(key) {
+                    out.insert(key.clone(), serde_json::json!(HIDDEN));
+                } else if BULKY_KEYS.contains(&key.as_str()) && !child.is_null() {
+                    out.insert(
+                        key.clone(),
+                        save_bulky(trace, &format!("{stem}-{key}"), child),
+                    );
+                } else {
+                    out.insert(key.clone(), build_traced_json_value(trace, stem, child));
+                }
+            }
+            serde_json::Value::Object(out)
+        }
+        serde_json::Value::Array(items) => serde_json::Value::Array(
+            items
+                .iter()
+                .map(|item| build_traced_json_value(trace, stem, item))
+                .collect(),
+        ),
+        serde_json::Value::String(text) => serde_json::Value::String(redact_secret_spans(text)),
+        other => other.clone(),
+    }
+}
+
 impl ApiService {
+    pub(crate) fn is_process_trace_enabled(&self) -> bool {
+        self.trace_on().is_some()
+    }
+
     fn trace_on(&self) -> Option<laser_runtime::ProcessTrace> {
         self.process_trace()
             .filter(|trace| trace.enabled())
@@ -1003,6 +1049,20 @@ impl ApiService {
         body: &[u8],
         ctx: &laser_contracts::CallerContext,
         received_at: Option<laser_runtime::process_trace::TraceTimestamp>,
+    ) -> Option<ApiTraceCall> {
+        self.trace_api_begin_with_parsed(method, route, body, ctx, received_at, None)
+    }
+
+    /// 复用调用方已解析好的 JSON 请求体（`pre_parsed = Some(Some(v))` 为有效 JSON、`Some(None)` 为已尝试且非 JSON），
+    /// 消除大请求体在 `trace_api_begin` 与业务处理器之间的重复 `serde_json::from_slice`。
+    pub(crate) fn trace_api_begin_with_parsed(
+        &self,
+        method: &str,
+        route: &str,
+        body: &[u8],
+        ctx: &laser_contracts::CallerContext,
+        received_at: Option<laser_runtime::process_trace::TraceTimestamp>,
+        pre_parsed: Option<Option<&serde_json::Value>>,
     ) -> Option<ApiTraceCall> {
         let trace = self.trace_on()?;
         if matches!(method, "GET" | "HEAD" | "OPTIONS") || UNTRACED_ROUTES.contains(&route) {
@@ -1049,31 +1109,53 @@ impl ApiService {
                 dry_run,
             });
         }
-        // 只解析一次（大块非密钥字段在 redact_secret_values(skip_bulky=true) 跳过前置扫描，交由 save_bulky 处理一次）
-        let raw_json = serde_json::from_slice::<serde_json::Value>(body).ok();
-        let mut labeled = match raw_json {
-            Some(v) => v,
-            None if large => serde_json::Value::Null,
-            None => serde_json::Value::String(scrub_trace_text(&String::from_utf8_lossy(body))),
+        // 只解析一次；若调用方已解析，直接只读遍历生成脱敏与外置附件视图，不克隆大块字段
+        let owned_json = match pre_parsed {
+            Some(_) => None,
+            None => serde_json::from_slice::<serde_json::Value>(body).ok(),
         };
-        if !should_trace_api_with_bench(method, route, &labeled, bench_source) {
-            return None;
-        }
-        let call = API_CALL_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
-        let was_json = !labeled.is_null() || body.trim_ascii() == b"null";
-        redact_secret_values(&mut labeled, true);
-        let label = api_step_label(method, route, &labeled);
-        let workflow_id = str_field(&labeled, "workflow_id").map(str::to_owned);
-        let request = if large {
-            save_large_body(
-                &trace,
-                &format!("api{call}-request"),
-                body,
-                was_json.then_some(labeled),
-            )
+        let raw_ref: Option<&serde_json::Value> = match pre_parsed {
+            Some(opt) => opt,
+            None => owned_json.as_ref(),
+        };
+        let (label, workflow_id, request, call) = if let Some(raw_val) = raw_ref {
+            if !should_trace_api_with_bench(method, route, raw_val, bench_source) {
+                return None;
+            }
+            let call = API_CALL_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+            let stem = if large {
+                format!("api{call}-request")
+            } else {
+                format!("api{call}")
+            };
+            let traced = build_traced_json_value(&trace, &stem, raw_val);
+            let label = api_step_label(method, route, &traced);
+            let workflow_id = str_field(&traced, "workflow_id").map(str::to_owned);
+            let request = if large {
+                let text = traced.to_string();
+                let file = trace.save_file("laser", &stem, "json", text.as_bytes());
+                serde_json::json!({"body_bytes": body.len(), "body_file": file})
+            } else {
+                traced
+            };
+            (label, workflow_id, request, call)
         } else {
-            externalize_bulky(&trace, &format!("api{call}"), &mut labeled);
-            labeled
+            let labeled = if large {
+                serde_json::Value::Null
+            } else {
+                serde_json::Value::String(scrub_trace_text(&String::from_utf8_lossy(body)))
+            };
+            if !should_trace_api_with_bench(method, route, &labeled, bench_source) {
+                return None;
+            }
+            let call = API_CALL_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+            let label = api_step_label(method, route, &labeled);
+            let request = if large {
+                save_large_body(&trace, &format!("api{call}-request"), body, None)
+            } else {
+                labeled
+            };
+            (label, None, request, call)
         };
         let origin = ctx.label();
         let late = received_at
@@ -1113,6 +1195,27 @@ impl ApiService {
             bench_source,
             dry_run,
         })
+    }
+
+    pub(crate) fn trace_api_end_wire(
+        &self,
+        begun: Option<ApiTraceCall>,
+        method: &str,
+        route: &str,
+        response: &RawHttpResponse,
+        elapsed_ms: u64,
+    ) {
+        if begun.is_none() {
+            return;
+        }
+        if response.body.is_empty() {
+            self.trace_api_end(begun, method, route, &response.head, elapsed_ms);
+        } else {
+            let mut combined = Vec::with_capacity(response.head.len() + response.body.len());
+            combined.extend_from_slice(&response.head);
+            combined.extend_from_slice(&response.body);
+            self.trace_api_end(begun, method, route, &combined, elapsed_ms);
+        }
     }
 
     /// 接口处理完：记结果与耗时（与开始那一步用同一个 `call` 编号）。开始那一步记下了就一定补上这一步，

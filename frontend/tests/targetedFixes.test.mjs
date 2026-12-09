@@ -466,6 +466,17 @@ test("前端安全与状态止血回归护栏（发送未知结果、拖拽不�
   const twinSrc = readFileSync(path.join(srcRoot, "pages/TwinPage.jsx"), "utf8");
   assert.equal((twinSrc.match(/telemetryInFlightRef\.current = false;/g) || []).length >= 3, true);
   assert.match(twinSrc, /if \(telemetryInFlightRef\.current\)\s*\{\s*if \(!cancelled && !document\.hidden\)/);
+  assert.match(
+    twinSrc,
+    /const committed = await loadWorkflowToolpath\(firstWithGcode\);\s*if \(committed && \(firstWithGcode\.status === "sending" \|\| firstWithGcode\.send_result\?\.running\)\) \{\s*setDriveMode\("job"\);\s*\}/,
+    "TwinPage 仅在最近任务刀路通过序号守卫并成功提交时才切入 job 模式",
+  );
+  const assetsSrc = readFileSync(path.join(srcRoot, "components/workbench/useWorkbenchAssets.js"), "utf8");
+  assert.match(
+    assetsSrc,
+    /if \(!mountedRef\.current \|\| workflowAssetSeqRef\.current !== assetSeq\) \{\s*if \(typeof nextUrl === "string" && nextUrl\.startsWith\("blob:"\)\) URL\.revokeObjectURL\(nextUrl\);\s*return;\s*\}/,
+    "useWorkbenchAssets 在过期序号或卸载后必须回收 blobUrl 并立即返回",
+  );
 
   for (const rel of [
     "pages/VoicePage.jsx",

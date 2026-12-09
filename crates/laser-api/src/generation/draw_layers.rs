@@ -2,12 +2,13 @@
 
 use super::draw::{LayoutTransform, plan_cut, plan_engrave};
 use super::image_upload::{
-    ImageModeExtras, insert_raster_fields, raster_scan_options, write_prepared_raster_body,
+    ImageModeExtras, insert_raster_fields, raster_scan_options,
+    write_prepared_raster_layer_body_with_analysis,
 };
 use super::*;
 use crate::sketch::{SketchGeometry, VectorStyle, partition_explicit_layers};
 use laser_contracts::{AirAssistCapability, AirAssistCommand};
-use laser_core::gcode::{LayerBody, LayerKind};
+use laser_core::gcode::{CompactLayerBody, LayerKind};
 use serde_json::{Map, Value, json};
 
 const CONFLICTING_TOP_KEYS: &[&str] = &[
@@ -198,25 +199,6 @@ fn power_percent_json(power: i32) -> Value {
     } else {
         json!(pct)
     }
-}
-
-fn estimate_layer_seconds(
-    body: &[String],
-    passes: u32,
-    laser_mode: &str,
-    profile: &laser_core::gcode::MotionProfile,
-) -> f64 {
-    let mut snippet = format!("G21\nG90\nG94\nG17\nG92 X0 Y0 Z0\n{laser_mode} S0\nG0 F3000\n");
-    for _ in 0..passes {
-        for line in body {
-            snippet.push_str(line);
-            snippet.push('\n');
-        }
-        snippet.push_str("S0\n");
-    }
-    snippet.push_str("M5 S0\nM2\n");
-    let secs = laser_core::gcode::estimate_time_with(&snippet, profile).estimated_seconds;
-    (secs * 10.0).round() / 10.0
 }
 
 pub(super) fn generate_draw_layers_artifacts(
@@ -607,9 +589,12 @@ pub(super) fn generate_draw_layers_artifacts(
 
     let path_options = parse_path_options(object)?;
     let mut current_start = (0.0, height_mm);
-    let mut layer_bodies: Vec<LayerBody> = Vec::new();
-    let mut layer_meta: Vec<Map<String, Value>> = Vec::new();
+    let mut layer_bodies: Vec<CompactLayerBody> = Vec::with_capacity(3);
+    let mut layer_meta: Vec<Map<String, Value>> = Vec::with_capacity(3);
     let mut warnings: Vec<String> = Vec::new();
+    let mut cur_machine_xy = (0.0_f64, 0.0_f64);
+    let mut total_raw_timing = (0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64);
+    let mut combined_hull_points: Vec<(f64, f64)> = Vec::new();
 
     let mut raster_preview_layer: Option<(image::GrayImage, (f64, f64, f64, f64))> = None;
     let mut raster_artifacts: Option<(
@@ -659,23 +644,30 @@ pub(super) fn generate_draw_layers_artifacts(
             (rect_machine_x - scan.options.overscan_mm).max(0.0),
             rect_machine_y,
         );
-        let (body, gray_power) = write_prepared_raster_body(
+        let (bundle, gray_power) = write_prepared_raster_layer_body_with_analysis(
             &prepared,
             &extras,
             &scan,
             material,
             power,
             feed_rate,
+            params.passes,
             (area_w, area_h),
             origin_offset_mm,
+            &motion.profile,
         )?;
-        if body.is_empty() {
+        if bundle.code_lines == 0 {
             return Err("图片雕刻层没有可雕刻的深色像素，请检查图片或阈值设置".into());
         }
-        let (last_mx, last_my) = laser_core::gcode::last_body_xy(&body, (0.0, 0.0));
-        current_start = (last_mx, height_mm - last_my);
+        cur_machine_xy = bundle.last_xy;
+        current_start = (cur_machine_xy.0, height_mm - cur_machine_xy.1);
+        total_raw_timing.0 += bundle.raw_timing.0;
+        total_raw_timing.1 += bundle.raw_timing.1;
+        total_raw_timing.2 += bundle.raw_timing.2;
+        total_raw_timing.3 += bundle.raw_timing.3;
+        combined_hull_points.extend(bundle.burn_hull_points);
 
-        let est_secs = estimate_layer_seconds(&body, params.passes, "M4", &motion.profile);
+        let est_secs = (bundle.time_estimate.estimated_seconds * 10.0).round() / 10.0;
         if let Some(w) = feed_exceeds_max_rate_warning(params.feed, &motion)
             && !warnings.contains(&w)
         {
@@ -711,14 +703,17 @@ pub(super) fn generate_draw_layers_artifacts(
         meta.insert("laser_mode".into(), json!("M4"));
         meta.insert("estimated_seconds".into(), json!(est_secs));
         layer_meta.push(meta);
-        layer_bodies.push(LayerBody {
+        layer_bodies.push(CompactLayerBody {
             kind: LayerKind::Image,
             power,
             feed_rate,
             passes: params.passes,
             laser_mode: "M4",
             air: image_air,
-            body,
+            body_bytes: bundle.body_bytes,
+            code_lines: bundle.code_lines,
+            ends_with_s0: bundle.ends_with_s0,
+            trusted_generated: true,
         });
     }
 
@@ -734,7 +729,7 @@ pub(super) fn generate_draw_layers_artifacts(
         current_start = planned.exit().unwrap_or(current_start);
         let power = params.power as i32;
         let feed_rate = params.feed as i32;
-        let body = laser_core::gcode::write_steps_body(
+        let bundle = laser_core::gcode::write_steps_body_with_analysis(
             &planned.steps,
             &laser_core::gcode::WriterOptions {
                 width_mm,
@@ -745,9 +740,19 @@ pub(super) fn generate_draw_layers_artifacts(
                 laser_mode: "M4",
                 power_scale: None,
             },
+            params.passes,
+            false,
+            cur_machine_xy,
+            &motion.profile,
         )
         .map_err(|e| e.to_string())?;
-        let est_secs = estimate_layer_seconds(&body, params.passes, "M4", &motion.profile);
+        cur_machine_xy = bundle.last_xy;
+        total_raw_timing.0 += bundle.raw_timing.0;
+        total_raw_timing.1 += bundle.raw_timing.1;
+        total_raw_timing.2 += bundle.raw_timing.2;
+        total_raw_timing.3 += bundle.raw_timing.3;
+        combined_hull_points.extend(bundle.burn_hull_points);
+        let est_secs = (bundle.time_estimate.estimated_seconds * 10.0).round() / 10.0;
         if let Some(w) = feed_exceeds_max_rate_warning(params.feed, &motion)
             && !warnings.contains(&w)
         {
@@ -782,14 +787,17 @@ pub(super) fn generate_draw_layers_artifacts(
         meta.insert("laser_mode".into(), json!("M4"));
         meta.insert("estimated_seconds".into(), json!(est_secs));
         layer_meta.push(meta);
-        layer_bodies.push(LayerBody {
+        layer_bodies.push(CompactLayerBody {
             kind: LayerKind::Engrave,
             power,
             feed_rate,
             passes: params.passes,
             laser_mode: "M4",
             air: engrave_air,
-            body,
+            body_bytes: bundle.body_bytes,
+            code_lines: bundle.code_lines,
+            ends_with_s0: bundle.ends_with_s0,
+            trusted_generated: true,
         });
     }
 
@@ -801,7 +809,7 @@ pub(super) fn generate_draw_layers_artifacts(
         let (planned, cut_report) = plan_cut(&mm, current_start, &path_options, &cut_opts)?;
         let power = params.power as i32;
         let feed_rate = params.feed as i32;
-        let body = laser_core::gcode::write_steps_body(
+        let bundle = laser_core::gcode::write_steps_body_with_analysis(
             &planned.steps,
             &laser_core::gcode::WriterOptions {
                 width_mm,
@@ -812,9 +820,18 @@ pub(super) fn generate_draw_layers_artifacts(
                 laser_mode: "M4",
                 power_scale: None,
             },
+            params.passes,
+            false,
+            cur_machine_xy,
+            &motion.profile,
         )
         .map_err(|e| e.to_string())?;
-        let est_secs = estimate_layer_seconds(&body, params.passes, "M4", &motion.profile);
+        total_raw_timing.0 += bundle.raw_timing.0;
+        total_raw_timing.1 += bundle.raw_timing.1;
+        total_raw_timing.2 += bundle.raw_timing.2;
+        total_raw_timing.3 += bundle.raw_timing.3;
+        combined_hull_points.extend(bundle.burn_hull_points);
+        let est_secs = (bundle.time_estimate.estimated_seconds * 10.0).round() / 10.0;
         if let Some(w) = cut_feed_exceeds_max_rate_warning(params.feed, &motion)
             && !warnings.contains(&w)
         {
@@ -844,19 +861,23 @@ pub(super) fn generate_draw_layers_artifacts(
         meta.insert("cut_options".into(), cut_val.clone());
         cut_json = Some(cut_val);
         layer_meta.push(meta);
-        layer_bodies.push(LayerBody {
+        layer_bodies.push(CompactLayerBody {
             kind: LayerKind::Cut,
             power,
             feed_rate,
             passes: params.passes,
             laser_mode: "M4",
             air: cut_air,
-            body,
+            body_bytes: bundle.body_bytes,
+            code_lines: bundle.code_lines,
+            ends_with_s0: bundle.ends_with_s0,
+            trusted_generated: true,
         });
     }
 
-    let (gcode_str, spans) =
-        laser_core::gcode::write_layered_job(&layer_bodies, Some(1000)).map_err(str::to_owned)?;
+    let (gcode_str, spans, gcode_lines) =
+        laser_core::gcode::write_layered_job_compact(&layer_bodies, Some(1000))
+            .map_err(str::to_owned)?;
     for (index, (meta, span)) in layer_meta.iter_mut().zip(spans.iter()).enumerate() {
         debug_assert_eq!(
             meta.get("kind").and_then(Value::as_str),
@@ -910,7 +931,13 @@ pub(super) fn generate_draw_layers_artifacts(
     std::fs::write(root.join(&gcode_name), gcode_str.as_bytes()).map_err(|e| e.to_string())?;
     let gcode_sha = crate::sha256_hex(gcode_str.as_bytes());
 
-    let estimate = laser_core::gcode::estimate_time_with(&gcode_str, &motion.profile);
+    let estimate = laser_core::gcode::summarize_time_estimate(
+        total_raw_timing.0,
+        total_raw_timing.1,
+        total_raw_timing.2,
+        total_raw_timing.3,
+    );
+    let combined_hull = laser_core::gcode::convex_hull(combined_hull_points);
 
     let used_air_cmd = layer_bodies.iter().find_map(|l| l.air);
     let mut res_map = Map::new();
@@ -933,7 +960,7 @@ pub(super) fn generate_draw_layers_artifacts(
     }
     res_map.insert("gcode_file".into(), Value::String(gcode_name));
     res_map.insert("gcode_sha256".into(), Value::String(gcode_sha));
-    res_map.insert("gcode_lines".into(), json!(gcode_line_count(&gcode_str)));
+    res_map.insert("gcode_lines".into(), json!(gcode_lines));
     res_map.insert("gcode_bytes".into(), json!(gcode_str.len()));
     res_map.insert("scene_file".into(), Value::String(scene_name));
     res_map.insert("path_preview_file".into(), Value::String(path_preview_name));
@@ -1007,7 +1034,10 @@ pub(super) fn generate_draw_layers_artifacts(
             "max_y": height_mm,
         }),
     );
-    res_map.insert("frame_hull_mm".into(), frame_hull_json(&gcode_str));
+    res_map.insert(
+        "frame_hull_mm".into(),
+        frame_hull_points_json(combined_hull.as_deref()),
+    );
     res_map.insert(
         "time_estimate".into(),
         time_estimate_json(&estimate, &motion),

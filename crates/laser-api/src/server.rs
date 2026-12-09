@@ -64,14 +64,13 @@ impl ApiService {
                         served += 1;
                         let keep_alive = request_allows_keep_alive(&request, loopback, served);
                         let raw_response = missing_host_rejection(&request, loopback)
+                            .map(RawHttpResponse::from_combined)
                             .unwrap_or_else(|| {
-                                service.handle_http_from(&request, loopback, &source, None)
+                                service.handle_http_wire(&request, loopback, &source, None)
                             });
-                        let Ok(kept) = write_http_response_with_keep_alive(
-                            &mut stream,
-                            &raw_response,
-                            keep_alive,
-                        ) else {
+                        let Ok(kept) =
+                            write_http_response_vectored(&mut stream, &raw_response, keep_alive)
+                        else {
                             break;
                         };
                         if !kept {
@@ -156,42 +155,89 @@ fn request_allows_keep_alive(request: &[u8], loopback: bool, served_count: usize
     true
 }
 
-/// 分段写出 HTTP 响应头与体，避免为改写 `Connection: keep-alive` 而整包拷贝数十 MB 刀路响应体。
-fn write_http_response_with_keep_alive(
-    stream: &mut std::net::TcpStream,
-    response: &[u8],
+/// 使用 `write_vectored` 将多段只读切片零拷贝写出，完整处理部分写与 `EINTR`。
+pub(crate) fn write_all_vectored<W: std::io::Write>(
+    writer: &mut W,
+    chunks: &[&[u8]],
+) -> std::io::Result<()> {
+    let mut idx = 0usize;
+    let mut offset = 0usize;
+    while idx < chunks.len() {
+        while idx < chunks.len() && offset >= chunks[idx].len() {
+            idx += 1;
+            offset = 0;
+        }
+        if idx >= chunks.len() {
+            break;
+        }
+        let mut slices = [std::io::IoSlice::new(&[]); 4];
+        let mut count = 0usize;
+        for (i, chunk) in chunks.iter().enumerate().skip(idx) {
+            let slice = if i == idx { &chunk[offset..] } else { *chunk };
+            if slice.is_empty() {
+                continue;
+            }
+            if count == slices.len() {
+                break;
+            }
+            slices[count] = std::io::IoSlice::new(slice);
+            count += 1;
+        }
+        if count == 0 {
+            break;
+        }
+        match writer.write_vectored(&slices[..count]) {
+            Ok(0) => {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::WriteZero,
+                    "write_vectored 返回 0 字节",
+                ));
+            }
+            Ok(mut written) => {
+                while written > 0 && idx < chunks.len() {
+                    let avail = chunks[idx].len().saturating_sub(offset);
+                    if written < avail {
+                        offset += written;
+                        written = 0;
+                    } else {
+                        written -= avail;
+                        idx += 1;
+                        offset = 0;
+                    }
+                }
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(err) => return Err(err),
+        }
+    }
+    Ok(())
+}
+
+/// 零拷贝向量写出 HTTP 响应头与体，避免为改写 `Connection: keep-alive` 或拼接数十 MB 刀路响应体而整包拷贝。
+pub(crate) fn write_http_response_vectored<W: std::io::Write>(
+    writer: &mut W,
+    response: &RawHttpResponse,
     want_keep_alive: bool,
 ) -> std::io::Result<bool> {
-    if want_keep_alive && let Some(head_end) = response.windows(4).position(|w| w == b"\r\n\r\n") {
+    let head = response.head.as_slice();
+    let body = response.body.as_slice();
+    if want_keep_alive && let Some(head_end) = head.windows(4).position(|w| w == b"\r\n\r\n") {
         let needle = b"\r\nConnection: close\r\n";
-        if let Some(pos) = response[..head_end + 2]
+        if let Some(pos) = head[..head_end + 2]
             .windows(needle.len())
             .position(|w| w == needle)
         {
             let replacement = b"\r\nConnection: keep-alive\r\nKeep-Alive: timeout=5, max=64\r\n";
-            let body = &response[head_end + 4..];
-            let head_len = head_end + 4 + replacement.len() - needle.len();
-            if body.len() <= 64 * 1024 {
-                let mut combined = Vec::with_capacity(head_len + body.len());
-                combined.extend_from_slice(&response[..pos]);
-                combined.extend_from_slice(replacement);
-                combined.extend_from_slice(&response[pos + needle.len()..head_end + 4]);
-                combined.extend_from_slice(body);
-                stream.write_all(&combined)?;
-            } else {
-                let mut head = Vec::with_capacity(head_len);
-                head.extend_from_slice(&response[..pos]);
-                head.extend_from_slice(replacement);
-                head.extend_from_slice(&response[pos + needle.len()..head_end + 4]);
-                stream.write_all(&head)?;
-                stream.write_all(body)?;
-            }
-            stream.flush()?;
+            write_all_vectored(
+                writer,
+                &[&head[..pos], replacement, &head[pos + needle.len()..], body],
+            )?;
+            writer.flush()?;
             return Ok(true);
         }
     }
-    stream.write_all(response)?;
-    stream.flush()?;
+    write_all_vectored(writer, &[head, body])?;
+    writer.flush()?;
     Ok(false)
 }
 
@@ -216,6 +262,12 @@ fn read_http_request_buffered(
     loop {
         if header_end.is_none() {
             if let Some(pos) = buffer.windows(4).position(|w| w == b"\r\n\r\n") {
+                if pos + 4 > MAX_HEADER_SIZE {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::InvalidData,
+                        "HTTP 请求头超出 64KB 限制",
+                    ));
+                }
                 header_end = Some(pos + 4);
                 let head = String::from_utf8_lossy(&buffer[..pos]);
                 content_length = Some(parse_content_length(&head));
@@ -323,6 +375,17 @@ impl ApiService {
         source_ip: &str,
         ctx_override: Option<laser_contracts::CallerContext>,
     ) -> Vec<u8> {
+        self.handle_http_wire(request, loopback, source_ip, ctx_override)
+            .into_bytes()
+    }
+
+    pub(crate) fn handle_http_wire(
+        &self,
+        request: &[u8],
+        loopback: bool,
+        source_ip: &str,
+        ctx_override: Option<laser_contracts::CallerContext>,
+    ) -> RawHttpResponse {
         let head = request_head(request);
         let method = head
             .lines()
@@ -336,16 +399,16 @@ impl ApiService {
                 .as_deref()
                 .is_some_and(|host| !is_allowed_loopback_host(host, &self.extra_allowed_origins))
         {
-            return http_json(
+            return RawHttpResponse::from_combined(http_json(
                 403,
                 failure(
                     "请求的主机名不在允许范围内，请用 127.0.0.1 或 localhost 访问",
                     Some(serde_json::json!({"error_code": "host_not_allowed"})),
                 ),
-            );
+            ));
         }
         let Some(origin) = header_value(&head, "origin") else {
-            return self.route_http(request, loopback, source_ip, ctx_override.clone());
+            return self.route_http_wire(request, loopback, source_ip, ctx_override.clone());
         };
         if !is_allowed_origin(
             &origin,
@@ -354,23 +417,21 @@ impl ApiService {
             &self.extra_allowed_origins,
         ) {
             if method == "GET" || method == "HEAD" {
-                return self.route_http(request, loopback, source_ip, ctx_override.clone());
+                return self.route_http_wire(request, loopback, source_ip, ctx_override.clone());
             }
-            return http_json(
+            return RawHttpResponse::from_combined(http_json(
                 403,
                 failure(
                     "请求来源不在允许范围内",
                     Some(serde_json::json!({"error_code": "origin_not_allowed"})),
                 ),
-            );
+            ));
         }
         if method == "OPTIONS" {
-            return http_options(Some(&origin));
+            return RawHttpResponse::from_combined(http_options(Some(&origin)));
         }
-        with_cors_headers(
-            self.route_http(request, loopback, source_ip, ctx_override.clone()),
-            &origin,
-        )
+        self.route_http_wire(request, loopback, source_ip, ctx_override.clone())
+            .with_cors_headers(&origin)
     }
 
     pub fn handle(&self, method: &str, path: &str, body: &[u8]) -> ApiResponse {

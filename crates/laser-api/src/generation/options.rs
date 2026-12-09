@@ -157,6 +157,8 @@ pub(crate) struct GcodeActiveFeedScan {
     pub(crate) m3_overspeed: Option<M3OverspeedViolation>,
     pub(crate) max_m3_feed_mm_per_min: Option<f64>,
     pub(crate) max_m4_feed_mm_per_min: Option<f64>,
+    pub(crate) uses_m7: bool,
+    pub(crate) uses_m8: bool,
 }
 
 /// 按与固件一致的去注释、去空白字地址分词扫描 G-code 出光运动段（`G1`/`G2`/`G3` 且 `S > 0`），
@@ -179,14 +181,7 @@ pub(crate) fn scan_gcode_active_laser_feeds<'a>(
     let mut out = GcodeActiveFeedScan::default();
 
     for raw_line in lines {
-        let stripped = laser_device::strip_gcode_comments(raw_line);
-        if stripped.trim().is_empty() {
-            continue;
-        }
-        let words = crate::resume::parse_gcode_words(&stripped);
-        if words.is_empty() {
-            continue;
-        }
+        let mut any_word = false;
         let mut non_cutting_block = false;
         let mut is_g92 = false;
         let mut is_g92_reset = false;
@@ -194,12 +189,10 @@ pub(crate) fn scan_gcode_active_laser_feeds<'a>(
         let mut block_f: Option<f64> = None;
         let (mut word_x, mut word_y, mut word_z) = (None, None, None);
         let (mut word_i, mut word_j, mut word_r) = (None, None, None);
-        for (letter, value) in words {
-            if !value.is_finite() {
-                continue;
-            }
+        laser_core::gcode::for_each_firmware_word(raw_line, |letter, value| {
+            any_word = true;
             match letter {
-                'G' => {
+                b'G' => {
                     let code = (value * 10.0).round() as i32;
                     match code {
                         0 => motion_mode = 0,
@@ -224,45 +217,50 @@ pub(crate) fn scan_gcode_active_laser_feeds<'a>(
                         _ => {}
                     }
                 }
-                'M' => {
+                b'M' => {
                     let code = value.round() as i32;
-                    if (value - f64::from(code)).abs() < 1e-6 {
+                    if (value - f64::from(code)).abs() < 1e-4 {
                         match code {
                             3 => spindle_mode = 3,
                             4 => spindle_mode = 4,
                             2 | 5 | 30 => spindle_mode = 5,
+                            7 => out.uses_m7 = true,
+                            8 => out.uses_m8 = true,
                             _ => {}
                         }
                     }
                 }
-                'F' if value > 0.0 => block_f = Some(value),
-                'S' if value >= 0.0 => power_s = value,
-                'X' => {
+                b'F' if value > 0.0 => block_f = Some(value),
+                b'S' if value >= 0.0 => power_s = value,
+                b'X' => {
                     word_x = Some(value);
                     has_move_target = true;
                 }
-                'Y' => {
+                b'Y' => {
                     word_y = Some(value);
                     has_move_target = true;
                 }
-                'Z' => {
+                b'Z' => {
                     word_z = Some(value);
                     has_move_target = true;
                 }
-                'I' => {
+                b'I' => {
                     word_i = Some(value);
                     has_move_target = true;
                 }
-                'J' => {
+                b'J' => {
                     word_j = Some(value);
                     has_move_target = true;
                 }
-                'R' => {
+                b'R' => {
                     word_r = Some(value);
                     has_move_target = true;
                 }
                 _ => {}
             }
+        });
+        if !any_word {
+            continue;
         }
         if let Some(f) = block_f {
             feed_mm_per_min = f * unit_scale;
