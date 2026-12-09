@@ -28,8 +28,10 @@ pub use preview::{
     preview_toolpath,
 };
 pub use raster::{
-    RasterWriterOptions, write_grayscale_raster, write_grayscale_raster_body, write_raster,
-    write_raster_body,
+    RasterGcodeBundle, RasterWriterOptions, write_grayscale_raster, write_grayscale_raster_body,
+    write_grayscale_raster_body_flat, write_grayscale_raster_flat,
+    write_grayscale_raster_flat_with_analysis, write_raster, write_raster_body,
+    write_raster_with_analysis,
 };
 pub use writer::{Step, write_outline, write_outline_body, write_steps, write_steps_body};
 

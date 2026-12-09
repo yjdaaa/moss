@@ -188,16 +188,13 @@ pub(super) fn write_prepared_raster_body(
         (&prepared.levels, prepared.gray_levels, gray_power)
     {
         let table = laser_core::raster::grayscale_power_table(count, min_power, power);
-        let body = laser_core::gcode::write_grayscale_raster_body(levels, &table, &writer_options)
-            .map_err(|e| e.to_string())?;
+        let body =
+            laser_core::gcode::write_grayscale_raster_body_flat(levels, &table, &writer_options)
+                .map_err(|e| e.to_string())?;
         Ok((body, gray_power))
     } else {
-        let plan = laser_core::raster::raster_plan_with_direction(
-            &prepared.bitmap,
-            "horizontal",
-            "scanline",
-        )
-        .map_err(|e| e.to_string())?;
+        let plan = laser_core::raster::raster_plan_flat(&prepared.bitmap, "horizontal", "scanline")
+            .map_err(|e| e.to_string())?;
         let body = laser_core::gcode::write_raster_body(
             &plan,
             prepared.grid_width as usize,
@@ -209,16 +206,19 @@ pub(super) fn write_prepared_raster_body(
     }
 }
 
-/// 按 [`raster_scan_options`] 的结果写位图 G-code（灰度模式变功率）；返回 G-code 与灰度的最小 / 最大 S 值。
-pub(super) fn write_prepared_raster(
+/// 按 [`raster_scan_options`] 的结果并行写位图 G-code 并同步产出直连 IR 分析（工时、O(H) 凸包、行数），
+/// 免去写完几十 MB 文本再重复解析 3 遍。
+pub(super) fn write_prepared_raster_with_analysis(
     prepared: &laser_core::image_job::PreparedRaster,
     extras: &ImageModeExtras,
     scan: &ParsedFill,
     material: &str,
     power: i32,
     feed_rate: i32,
+    passes: u32,
     work_area: (f64, f64),
-) -> Result<(String, Option<(i32, i32)>), String> {
+    profile: &laser_core::gcode::MotionProfile,
+) -> Result<(laser_core::gcode::RasterGcodeBundle, Option<(i32, i32)>), String> {
     let (writer_options, gray_power) = prepare_raster_writer(
         prepared,
         extras,
@@ -233,24 +233,28 @@ pub(super) fn write_prepared_raster(
         (&prepared.levels, prepared.gray_levels, gray_power)
     {
         let table = laser_core::raster::grayscale_power_table(count, min_power, power);
-        let gcode = laser_core::gcode::write_grayscale_raster(levels, &table, &writer_options)
-            .map_err(|e| e.to_string())?;
-        Ok((gcode, gray_power))
-    } else {
-        let plan = laser_core::raster::raster_plan_with_direction(
-            &prepared.bitmap,
-            "horizontal",
-            "scanline",
+        let bundle = laser_core::gcode::write_grayscale_raster_flat_with_analysis(
+            levels,
+            &table,
+            &writer_options,
+            passes,
+            profile,
         )
         .map_err(|e| e.to_string())?;
-        let gcode = laser_core::gcode::write_raster(
+        Ok((bundle, gray_power))
+    } else {
+        let plan = laser_core::raster::raster_plan_flat(&prepared.bitmap, "horizontal", "scanline")
+            .map_err(|e| e.to_string())?;
+        let bundle = laser_core::gcode::write_raster_with_analysis(
             &plan,
             prepared.grid_width as usize,
             prepared.grid_height as usize,
             &writer_options,
+            passes,
+            profile,
         )
         .map_err(|e| e.to_string())?;
-        Ok((gcode, None))
+        Ok((bundle, None))
     }
 }
 
@@ -482,91 +486,111 @@ pub(crate) fn generate_image_or_gcode_artifacts(
         };
         let id = format!("img-{}-{}-{}", unix_seconds(), nanos, std::process::id());
         let preview_path = root.join(format!("{id}.png"));
-        let (gcode_str, gray_power, width_mm, height_mm, auto_fitted, prepared_raster) =
-            if is_outline {
-                // 轮廓描边仅需目标物理尺寸，跳过光栅缩放与抖动（P0）
-                let (width_mm, height_mm, auto_fitted) =
-                    laser_core::image_job::compute_target_size(
-                        luma_img.width(),
-                        luma_img.height(),
-                        &raster_options,
-                    )?;
-                let img_w = luma_img.width();
-                let img_h = luma_img.height();
-                let gray: Vec<Vec<u8>> = (0..img_h)
-                    .map(|y| {
-                        (0..img_w)
-                            .map(|x| {
-                                let p = luma_img.get_pixel(x, y).0[0];
-                                if extras.negative { 255 - p } else { p }
-                            })
-                            .collect()
-                    })
-                    .collect();
-                let traced = laser_core::trace::trace_grayscale(
-                    &gray,
-                    &laser_core::trace::TraceOptions {
-                        size_mm: width_mm.max(height_mm),
-                        width_mm: Some(width_mm),
-                        height_mm: Some(height_mm),
-                        lock_aspect_ratio: true,
-                        work_area_width_mm,
-                        work_area_height_mm,
-                        simplify_factor: 3.0,
-                    },
-                )
-                .map_err(|e| e.to_string())?;
-                if traced.paths.is_empty() {
-                    return Err("图片里没有可提取的深色轮廓，请改用位图逐行扫描或加深线条".into());
-                }
-                let optimized = laser_core::path_opt::optimize_with_threshold(
-                    &traced.paths,
-                    width_mm.max(height_mm),
-                )
-                .map_err(|e| e.to_string())?;
-                let preview_scale = (1024.0 / width_mm.max(height_mm)).max(1.0);
-                let outline_img = laser_core::gcode::preview_outline_rgba(
-                    &optimized.paths,
-                    (width_mm * preview_scale).ceil() as u32,
-                    (height_mm * preview_scale).ceil() as u32,
+        let (
+            gcode_str,
+            gray_power,
+            width_mm,
+            height_mm,
+            auto_fitted,
+            prepared_raster,
+            precomputed_analysis,
+        ) = if is_outline {
+            // 轮廓描边仅需目标物理尺寸，跳过光栅缩放与抖动（P0）
+            let (width_mm, height_mm, auto_fitted) = laser_core::image_job::compute_target_size(
+                luma_img.width(),
+                luma_img.height(),
+                &raster_options,
+            )?;
+            let img_w = luma_img.width() as usize;
+            let img_h = luma_img.height() as usize;
+            let inverted;
+            let trace_raw: &[u8] = if extras.negative {
+                inverted = luma_img
+                    .as_raw()
+                    .iter()
+                    .map(|&p| 255 - p)
+                    .collect::<Vec<_>>();
+                &inverted
+            } else {
+                luma_img.as_raw()
+            };
+            let traced = laser_core::trace::trace_grayscale_flat(
+                trace_raw,
+                img_w,
+                img_h,
+                &laser_core::trace::TraceOptions {
+                    size_mm: width_mm.max(height_mm),
+                    width_mm: Some(width_mm),
+                    height_mm: Some(height_mm),
+                    lock_aspect_ratio: true,
+                    work_area_width_mm,
+                    work_area_height_mm,
+                    simplify_factor: 3.0,
+                },
+            )
+            .map_err(|e| e.to_string())?;
+            if traced.paths.is_empty() {
+                return Err("图片里没有可提取的深色轮廓，请改用位图逐行扫描或加深线条".into());
+            }
+            let optimized = laser_core::path_opt::optimize_with_threshold(
+                &traced.paths,
+                width_mm.max(height_mm),
+            )
+            .map_err(|e| e.to_string())?;
+            let preview_scale = (1024.0 / width_mm.max(height_mm)).max(1.0);
+            let outline_img = laser_core::gcode::preview_outline_rgba(
+                &optimized.paths,
+                (width_mm * preview_scale).ceil() as u32,
+                (height_mm * preview_scale).ceil() as u32,
+                width_mm,
+                height_mm,
+            )
+            .map_err(|e| e.to_string())?;
+            save_fast_rgba_png(&outline_img, &preview_path)?;
+            let gcode = laser_core::gcode::write_outline(
+                &optimized.paths,
+                &laser_core::gcode::WriterOptions {
                     width_mm,
                     height_mm,
-                )
-                .map_err(|e| e.to_string())?;
-                save_fast_rgba_png(&outline_img, &preview_path)?;
-                let gcode = laser_core::gcode::write_outline(
-                    &optimized.paths,
-                    &laser_core::gcode::WriterOptions {
-                        width_mm,
-                        height_mm,
-                        power,
-                        feed_rate,
-                        auto_close: true,
-                        laser_mode: "M4",
-                        power_scale: None,
-                    },
-                )
-                .map_err(|e| e.to_string())?;
-                (gcode, None, width_mm, height_mm, auto_fitted, None)
-            } else {
-                let prepared = laser_core::image_job::prepare_raster(&luma_img, &raster_options)?;
-                let (gcode, gray) = write_prepared_raster(
-                    &prepared,
-                    &extras,
-                    &scan,
-                    material,
                     power,
                     feed_rate,
-                    (
-                        raster_options.work_area_width_mm,
-                        raster_options.work_area_height_mm,
-                    ),
-                )?;
-                // 预览图就是实际要雕刻的黑白网格（黑 = 出光），而不是原图
-                save_fast_gray_png(&prepared.preview(), &preview_path)?;
-                let (w, h, fit) = (prepared.width_mm, prepared.height_mm, prepared.auto_fitted);
-                (gcode, gray, w, h, fit, Some(prepared))
-            };
+                    auto_close: true,
+                    laser_mode: "M4",
+                    power_scale: None,
+                },
+            )
+            .map_err(|e| e.to_string())?;
+            (gcode, None, width_mm, height_mm, auto_fitted, None, None)
+        } else {
+            let prepared = laser_core::image_job::prepare_raster(&luma_img, &raster_options)?;
+            let (bundle, gray) = write_prepared_raster_with_analysis(
+                &prepared,
+                &extras,
+                &scan,
+                material,
+                power,
+                feed_rate,
+                params.passes,
+                (
+                    raster_options.work_area_width_mm,
+                    raster_options.work_area_height_mm,
+                ),
+                &motion.profile,
+            )?;
+            // 预览图就是实际要雕刻的黑白网格（二值走 1-bit Gray1 PNG，快 ~12×）
+            let preview_png = prepared.encode_preview_png()?;
+            std::fs::write(&preview_path, preview_png).map_err(|e| e.to_string())?;
+            let (w, h, fit) = (prepared.width_mm, prepared.height_mm, prepared.auto_fitted);
+            (
+                bundle.gcode,
+                gray,
+                w,
+                h,
+                fit,
+                Some(prepared),
+                Some((bundle.time_estimate, bundle.burn_hull, bundle.gcode_lines)),
+            )
+        };
 
         let gcode_str = feedback::repeat_generated(&gcode_str, params.passes);
         let gcode_path = root.join(format!("{id}.gcode"));
@@ -582,14 +606,26 @@ pub(crate) fn generate_image_or_gcode_artifacts(
             save_fast_gray_png(&luma_img, &source_path)?;
         }
 
-        let estimate = laser_core::gcode::estimate_time_with(&gcode_str, &motion.profile);
-        let gcode_lines = gcode_line_count(&gcode_str);
+        let (estimate, frame_hull_val, gcode_lines) = match precomputed_analysis {
+            Some((est, hull, single_pass_lines)) => {
+                let lines = if params.passes <= 1 {
+                    single_pass_lines
+                } else {
+                    gcode_line_count(&gcode_str)
+                };
+                (est, frame_hull_points_json(hull.as_deref()), lines)
+            }
+            None => (
+                laser_core::gcode::estimate_time_with(&gcode_str, &motion.profile),
+                frame_hull_json(&gcode_str),
+                gcode_line_count(&gcode_str),
+            ),
+        };
         let gcode_bytes_len = gcode_str.len();
 
         let img_name = format!("{id}.png");
         let gcode_name = format!("{id}.gcode");
-        use sha2::Digest;
-        let gcode_sha = hex::encode(sha2::Sha256::digest(gcode_str.as_bytes()));
+        let gcode_sha = crate::sha256_hex(gcode_str.as_bytes());
 
         let mut res = serde_json::Map::new();
         res.insert("actual_params".into(), params.json());
@@ -640,7 +676,7 @@ pub(crate) fn generate_image_or_gcode_artifacts(
         res.insert("frame_mm".into(), serde_json::json!({
             "min_x": 0.0, "max_x": width_mm + 2.0 * overscan_mm, "min_y": 0.0, "max_y": height_mm
         }));
-        res.insert("frame_hull_mm".into(), frame_hull_json(&gcode_str));
+        res.insert("frame_hull_mm".into(), frame_hull_val);
         if auto_fitted {
             res.insert("fit_note".into(), serde_json::json!(format!(
                 "原图按 {:.2} mm/像素会超出机器幅面，已等比缩小到 {width_mm:.1} × {height_mm:.1} mm",
@@ -692,10 +728,7 @@ pub(crate) fn generate_image_or_gcode_artifacts(
             return Err(violation.prefixed_error());
         }
 
-        let mut hasher = sha2::Sha256::new();
-        use sha2::Digest;
-        hasher.update(&gcode_bytes);
-        let fingerprint = hex::encode(hasher.finalize());
+        let fingerprint = crate::sha256_hex(&gcode_bytes);
 
         let estimate = laser_core::gcode::estimate_time_with(&gcode_str, &motion.profile);
 

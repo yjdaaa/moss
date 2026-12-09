@@ -14,8 +14,8 @@ pub(crate) use image_upload::generate_image_or_gcode_artifacts;
 use options::{MachineMotion, ParsedFill, cut_options_json, fill_options_json, parse_path_options};
 pub(crate) use options::{
     cut_feed_exceeds_max_rate_warning, effective_max_rate_mm_per_min,
-    feed_exceeds_max_rate_warning, frame_hull_json, merge_layer_options, parse_cut_options,
-    parse_feed_exceeds_max_rate_error, parse_fill_options, parse_machine_motion,
+    feed_exceeds_max_rate_warning, frame_hull_json, frame_hull_points_json, merge_layer_options,
+    parse_cut_options, parse_feed_exceeds_max_rate_error, parse_fill_options, parse_machine_motion,
     parse_scan_offset_table, scan_gcode_active_laser_feeds, time_estimate_json,
 };
 pub(crate) use text::generate_text_artifacts;

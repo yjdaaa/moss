@@ -1,9 +1,33 @@
 use base64::Engine;
 use sha1::Digest;
+#[cfg(test)]
 use sha2::Sha256;
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::net::TcpListener;
+
+/// 复用工作区 `ring`（支持 Apple Silicon ARMv8 / x86 SHA-NI 硬件汇编加速）计算标准 SHA-256 十六进制摘要。
+#[inline]
+pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
+    hex::encode(ring::digest::digest(&ring::digest::SHA256, bytes).as_ref())
+}
+
+/// 流式计算物理文件 SHA-256 十六进制摘要（64 KiB 分块 + 硬件指令，避免大文件整包读入内存）。
+pub(crate) fn sha256_file_hex(path: &std::path::Path) -> std::io::Result<String> {
+    let mut file = std::fs::File::open(path)?;
+    let mut ctx = ring::digest::Context::new(&ring::digest::SHA256);
+    let mut buf = [0_u8; 65536];
+    loop {
+        let n = match file.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => n,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        };
+        ctx.update(&buf[..n]);
+    }
+    Ok(hex::encode(ctx.finish().as_ref()))
+}
 
 pub mod agent_runs;
 pub mod approval;

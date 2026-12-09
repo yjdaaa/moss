@@ -1,7 +1,8 @@
 //! 多图层单任务 G-code 合成：共享单一 `G92` 原点与结尾 `M2`，固定按“图片雕刻 → 矢量雕刻 → 切割”顺序写出。
 
-use super::parse::words;
+use super::parse::for_each_word;
 use laser_contracts::AirAssistCommand;
+use std::fmt::Write as _;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum LayerKind {
@@ -47,56 +48,111 @@ pub struct LayerSpan {
     pub end_line: usize,
 }
 
-fn strip_comment(line: &str) -> String {
-    let code = line.split(';').next().unwrap_or("");
-    let mut out = String::with_capacity(code.len());
+/// 零分配判断剥除注释（`;` 后与 `(...)`）后是否还有非空白代码字符。
+#[inline]
+fn has_non_empty_code(line: &str) -> bool {
+    let bytes = line.as_bytes();
+    let len = bytes.iter().position(|&b| b == b';').unwrap_or(bytes.len());
     let mut depth = 0usize;
-    for ch in code.chars() {
-        match ch {
-            '(' => depth += 1,
-            ')' if depth > 0 => depth -= 1,
-            _ if depth == 0 => out.push(ch),
+    for &b in &bytes[..len] {
+        match b {
+            b'(' => depth += 1,
+            b')' if depth > 0 => depth -= 1,
+            _ if depth == 0 && !b.is_ascii_whitespace() => return true,
             _ => {}
         }
     }
-    out.trim().to_string()
+    false
+}
+
+/// 零分配判断剥除注释并裁剪空白后是否恰好等于 `"S0"`。
+#[inline]
+fn stripped_eq_s0(line: &str) -> bool {
+    let bytes = line.as_bytes();
+    let len = bytes.iter().position(|&b| b == b';').unwrap_or(bytes.len());
+    let mut depth = 0usize;
+    let mut matched = 0u8;
+    for &b in &bytes[..len] {
+        match b {
+            b'(' => depth += 1,
+            b')' if depth > 0 => depth -= 1,
+            _ if depth == 0 => {
+                if b.is_ascii_whitespace() {
+                    if matched == 1 {
+                        return false;
+                    }
+                    continue;
+                }
+                match (matched, b) {
+                    (0, b'S') => matched = 1,
+                    (1, b'0') => matched = 2,
+                    _ => return false,
+                }
+            }
+            _ => {}
+        }
+    }
+    matched == 2
 }
 
 fn body_contains_forbidden_program_control(line: &str) -> bool {
-    words(line).into_iter().any(|(letter, value)| {
-        (letter == 'G' && (value - 92.0).abs() < 1e-9)
-            || (letter == 'M'
+    let mut forbidden = false;
+    for_each_word(line, |letter, value| {
+        if forbidden {
+            return;
+        }
+        if (letter == b'G' && (value - 92.0).abs() < 1e-9)
+            || (letter == b'M'
                 && ((value - 2.0).abs() < 1e-9
                     || (value - 30.0).abs() < 1e-9
                     || (value - 7.0).abs() < 1e-9
                     || (value - 8.0).abs() < 1e-9
                     || (value - 9.0).abs() < 1e-9))
-    })
+        {
+            forbidden = true;
+        }
+    });
+    forbidden
 }
 
 /// 读取程序体执行结束后的机器 `(X, Y)` 坐标（绝对毫米，y 向上），供下一层路径规划衔接起点。
+/// 逆序查找最近一次出现的有限 `X` 与 `Y`，通常检查末尾 1~2 行即完成。
 pub fn last_body_xy(body: &[String], initial: (f64, f64)) -> (f64, f64) {
-    let (mut x, mut y) = initial;
-    for line in body {
-        for (letter, value) in words(line) {
+    let mut x: Option<f64> = None;
+    let mut y: Option<f64> = None;
+    for line in body.iter().rev() {
+        let mut line_x: Option<f64> = None;
+        let mut line_y: Option<f64> = None;
+        for_each_word(line, |letter, value| {
             if !value.is_finite() {
-                continue;
+                return;
             }
             match letter {
-                'X' => x = value,
-                'Y' => y = value,
+                b'X' => line_x = Some(value),
+                b'Y' => line_y = Some(value),
                 _ => {}
             }
+        });
+        if x.is_none() {
+            x = line_x;
+        }
+        if y.is_none() {
+            y = line_y;
+        }
+        if x.is_some() && y.is_some() {
+            break;
         }
     }
-    (x, y)
+    (x.unwrap_or(initial.0), y.unwrap_or(initial.1))
 }
 
-fn push_gcode_line(lines: &mut Vec<String>, prepared_index: &mut usize, line: String) {
-    if !strip_comment(&line).is_empty() {
+#[inline]
+fn append_gcode_line(out: &mut String, prepared_index: &mut usize, line: &str) {
+    if has_non_empty_code(line) {
         *prepared_index += 1;
     }
-    lines.push(line);
+    out.push_str(line);
+    out.push('\n');
 }
 
 /// 合并 1~3 个非空图层为单份 G-code 程序，强制按 `Image → Engrave → Cut` 排序，返回完整文本与各层行号区间。
@@ -113,6 +169,9 @@ pub fn write_layered_job(
     if ordered.windows(2).any(|pair| pair[0].kind == pair[1].kind) {
         return Err("duplicate layer kind in layered job");
     }
+    let mut estimated_bytes = 512usize;
+    let mut layer_code_counts = Vec::with_capacity(ordered.len());
+    let mut layer_ends_s0 = Vec::with_capacity(ordered.len());
     for layer in &ordered {
         if layer.power < 0
             || layer.power > scale
@@ -122,21 +181,32 @@ pub fn write_layered_job(
         {
             return Err("invalid layer parameters");
         }
-        let mut has_code = false;
+        let mut code_lines = 0usize;
+        let mut body_bytes = 0usize;
         for line in &layer.body {
             if body_contains_forbidden_program_control(line) {
                 return Err("layer body must not contain G92 or M2");
             }
-            if !strip_comment(line).is_empty() {
-                has_code = true;
+            if has_non_empty_code(line) {
+                code_lines += 1;
             }
+            body_bytes += line.len() + 1;
         }
-        if !has_code {
+        if code_lines == 0 {
             return Err("layer body is empty");
         }
+        let ends_with_s0 = layer
+            .body
+            .iter()
+            .rev()
+            .find(|l| has_non_empty_code(l))
+            .is_some_and(|last| stripped_eq_s0(last));
+        layer_code_counts.push(code_lines);
+        layer_ends_s0.push(ends_with_s0);
+        estimated_bytes += (body_bytes + 4) * layer.passes as usize + 128;
     }
 
-    let mut lines: Vec<String> = Vec::new();
+    let mut out = String::with_capacity(estimated_bytes);
     let mut prepared_index = 0usize;
 
     let order_desc = ordered
@@ -145,76 +215,57 @@ pub fn write_layered_job(
         .collect::<Vec<_>>()
         .join(" > ");
     let mut active_mode = ordered[0].laser_mode;
-    push_gcode_line(
-        &mut lines,
-        &mut prepared_index,
-        "; Generated by laser-core (layered job)".to_owned(),
-    );
-    push_gcode_line(
-        &mut lines,
-        &mut prepared_index,
-        format!("; GRBL laser mode expected: $30={scale}, $32=1"),
-    );
-    push_gcode_line(
-        &mut lines,
-        &mut prepared_index,
-        format!("; MOSS layers: {} ({order_desc})", ordered.len()),
-    );
+    out.push_str("; Generated by laser-core (layered job)\n");
+    let _ = writeln!(out, "; GRBL laser mode expected: $30={scale}, $32=1");
+    let _ = writeln!(out, "; MOSS layers: {} ({order_desc})", ordered.len());
     let any_air = ordered.iter().any(|layer| layer.air.is_some());
     for header in ["G21", "G90", "G94", "G17", "G92 X0 Y0 Z0"] {
-        push_gcode_line(&mut lines, &mut prepared_index, header.to_owned());
+        append_gcode_line(&mut out, &mut prepared_index, header);
     }
     if any_air {
-        push_gcode_line(&mut lines, &mut prepared_index, "M9".to_owned());
+        append_gcode_line(&mut out, &mut prepared_index, "M9");
     }
-    push_gcode_line(&mut lines, &mut prepared_index, format!("{active_mode} S0"));
-    push_gcode_line(&mut lines, &mut prepared_index, "G0 F3000".to_owned());
+    let _ = writeln!(out, "{active_mode} S0");
+    prepared_index += 1;
+    append_gcode_line(&mut out, &mut prepared_index, "G0 F3000");
 
     let total = ordered.len();
     let mut spans = Vec::with_capacity(total);
     for (idx, layer) in ordered.iter().enumerate() {
         let air_desc = layer.air.map_or("off", AirAssistCommand::as_str);
-        push_gcode_line(
-            &mut lines,
-            &mut prepared_index,
-            format!(
-                "; LAYER {}/{total} {} power={}/{scale} feed={} passes={} air={air_desc}",
-                idx + 1,
-                layer.kind.as_str(),
-                layer.power,
-                layer.feed_rate,
-                layer.passes
-            ),
+        let _ = writeln!(
+            out,
+            "; LAYER {}/{total} {} power={}/{scale} feed={} passes={} air={air_desc}",
+            idx + 1,
+            layer.kind.as_str(),
+            layer.power,
+            layer.feed_rate,
+            layer.passes
         );
         let start_line = prepared_index;
         if layer.laser_mode != active_mode {
-            push_gcode_line(
-                &mut lines,
-                &mut prepared_index,
-                format!("{} S0", layer.laser_mode),
-            );
+            let _ = writeln!(out, "{} S0", layer.laser_mode);
+            prepared_index += 1;
             active_mode = layer.laser_mode;
         }
         if let Some(cmd) = layer.air {
-            push_gcode_line(&mut lines, &mut prepared_index, cmd.as_str().to_owned());
+            append_gcode_line(&mut out, &mut prepared_index, cmd.as_str());
         }
-        let ends_with_s0 = layer
-            .body
-            .iter()
-            .rev()
-            .map(|l| strip_comment(l))
-            .find(|s| !s.is_empty())
-            .is_some_and(|last| last == "S0");
+        let ends_with_s0 = layer_ends_s0[idx];
+        let code_lines_per_pass = layer_code_counts[idx];
         for _ in 0..layer.passes {
             for body_line in &layer.body {
-                push_gcode_line(&mut lines, &mut prepared_index, body_line.clone());
+                out.push_str(body_line);
+                out.push('\n');
             }
+            prepared_index += code_lines_per_pass;
             if !ends_with_s0 {
-                push_gcode_line(&mut lines, &mut prepared_index, "S0".to_owned());
+                out.push_str("S0\n");
+                prepared_index += 1;
             }
         }
         if layer.air.is_some() {
-            push_gcode_line(&mut lines, &mut prepared_index, "M9".to_owned());
+            append_gcode_line(&mut out, &mut prepared_index, "M9");
         }
         let end_line = prepared_index;
         spans.push(LayerSpan {
@@ -224,24 +275,47 @@ pub fn write_layered_job(
         });
     }
 
-    push_gcode_line(&mut lines, &mut prepared_index, "; END".to_owned());
-    push_gcode_line(&mut lines, &mut prepared_index, "M5 S0".to_owned());
+    out.push_str("; END\n");
+    append_gcode_line(&mut out, &mut prepared_index, "M5 S0");
     if any_air {
-        push_gcode_line(&mut lines, &mut prepared_index, "M9".to_owned());
+        append_gcode_line(&mut out, &mut prepared_index, "M9");
     }
-    push_gcode_line(&mut lines, &mut prepared_index, "M2".to_owned());
+    append_gcode_line(&mut out, &mut prepared_index, "M2");
 
-    Ok((lines.join("\n") + "\n", spans))
+    Ok((out, spans))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::gcode::parse::words;
     use crate::gcode::{
         RasterWriterOptions, Step, WriterOptions, generate_framing_gcode,
         generate_outline_framing_gcode, generate_paths_framing_gcode, write_grayscale_raster,
         write_outline, write_raster, write_raster_body, write_steps, write_steps_body,
     };
+
+    fn strip_comment(line: &str) -> String {
+        let mut out = String::new();
+        let mut depth = 0usize;
+        for ch in line.chars() {
+            if ch == ';' {
+                break;
+            }
+            if ch == '(' {
+                depth += 1;
+                continue;
+            }
+            if ch == ')' {
+                depth = depth.saturating_sub(1);
+                continue;
+            }
+            if depth == 0 {
+                out.push(ch);
+            }
+        }
+        out.trim().to_string()
+    }
 
     fn sample_layers() -> (LayerBody, LayerBody, LayerBody) {
         let bitmap = vec![vec![0_u8, 0, 255], vec![255, 0, 0]];

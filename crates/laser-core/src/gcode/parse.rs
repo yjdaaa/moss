@@ -1,41 +1,125 @@
-//! G-code 文本解析：字段、移动、运动范围、运动段与功率标尺。
+//! G-code 文本解析：零分配单遍字段扫描、移动、运动范围、运动段与功率标尺。
 
 use super::Move;
 use std::f64::consts::TAU;
 use std::fmt::Write;
 
-pub(super) fn words(line: &str) -> Vec<(char, f64)> {
-    let line = line.split(';').next().unwrap_or("");
-    let mut out = Vec::new();
-    let bytes = line.as_bytes();
-    let mut i = 0;
+const POW10_F64: [f64; 10] = [
+    1.0,
+    10.0,
+    100.0,
+    1_000.0,
+    10_000.0,
+    100_000.0,
+    1_000_000.0,
+    10_000_000.0,
+    100_000_000.0,
+    1_000_000_000.0,
+];
+
+/// 快速 ASCII 浮点解析：当总有效数字 ≤ 15 位且小数 ≤ 9 位时，`(m as f64) / 10^k` 由 IEEE-754 单次正确舍入
+/// 定理保证与 `str::parse::<f64>()` 0 ULP 逐位一致；科学计数法或超长数字自动回退标准解析。
+#[inline]
+fn parse_fast_f64(bytes: &[u8]) -> Option<f64> {
+    if bytes.is_empty() {
+        return None;
+    }
+    let mut i = 0usize;
+    let neg = match bytes[0] {
+        b'-' => {
+            i = 1;
+            true
+        }
+        b'+' => {
+            i = 1;
+            false
+        }
+        _ => false,
+    };
+    if i == bytes.len() {
+        return None;
+    }
+    let mut mantissa: u64 = 0;
+    let mut digits = 0usize;
+    let mut frac_digits = 0usize;
+    let mut seen_dot = false;
+    let mut fast_ok = true;
     while i < bytes.len() {
-        if bytes[i] == b'(' {
-            while i < bytes.len() && bytes[i] != b')' {
+        let b = bytes[i];
+        if b.is_ascii_digit() {
+            let d = u64::from(b - b'0');
+            if digits < 15 {
+                mantissa = mantissa * 10 + d;
+                digits += 1;
+                if seen_dot {
+                    frac_digits += 1;
+                    if frac_digits > 9 {
+                        fast_ok = false;
+                        break;
+                    }
+                }
+            } else {
+                fast_ok = false;
+                break;
+            }
+        } else if b == b'.' && !seen_dot {
+            seen_dot = true;
+        } else {
+            fast_ok = false;
+            break;
+        }
+        i += 1;
+    }
+    if fast_ok && digits > 0 {
+        let v = (mantissa as f64) / POW10_F64[frac_digits];
+        return Some(if neg { -v } else { v });
+    }
+    std::str::from_utf8(bytes).ok()?.parse::<f64>().ok()
+}
+
+/// 零堆分配逐词扫描单行 G-code（跳过 `;` 后与 `(...)` 注释），对每个合法 `(大写字母字节, 数值)` 调用回调。
+#[inline]
+pub(super) fn for_each_word(line: &str, mut visit: impl FnMut(u8, f64)) {
+    let bytes = line.as_bytes();
+    let len = bytes.iter().position(|&b| b == b';').unwrap_or(bytes.len());
+    let mut i = 0usize;
+    while i < len {
+        let b = bytes[i];
+        if b == b'(' {
+            i += 1;
+            while i < len && bytes[i] != b')' {
                 i += 1;
             }
-            i += 1;
+            if i < len {
+                i += 1;
+            }
             continue;
         }
-        if bytes[i].is_ascii_alphabetic() {
-            let letter = bytes[i].to_ascii_uppercase() as char;
-            let start = i;
-            i += 1;
-            while i < bytes.len()
+        if b.is_ascii_alphabetic() {
+            let letter = b.to_ascii_uppercase();
+            let start = i + 1;
+            i = start;
+            while i < len
                 && (bytes[i].is_ascii_digit()
                     || matches!(bytes[i], b'+' | b'-' | b'.' | b'e' | b'E'))
             {
                 i += 1;
             }
-            if i > start + 1
-                && let Ok(value) = line[start + 1..i].parse()
+            if i > start
+                && let Some(value) = parse_fast_f64(&bytes[start..i])
             {
-                out.push((letter, value));
+                visit(letter, value);
             }
         } else {
             i += 1;
         }
     }
+}
+
+#[allow(dead_code)]
+pub(super) fn words(line: &str) -> Vec<(char, f64)> {
+    let mut out = Vec::new();
+    for_each_word(line, |letter, value| out.push((letter as char, value)));
     out
 }
 
@@ -45,27 +129,24 @@ pub fn parse_moves(text: &str) -> Vec<Move> {
     let mut power = None;
     let mut out = Vec::new();
     for line in text.lines() {
-        let ws = words(line);
-        for &(letter, value) in &ws {
-            if letter == 'G'
-                && matches!(value as i32, 0 | 1)
-                && (value - value.round()).abs() < 1e-9
-            {
+        let mut has_g01 = false;
+        let mut x = None;
+        let mut y = None;
+        for_each_word(line, |letter, value| match letter {
+            b'G' if matches!(value as i32, 0 | 1) && (value - value.round()).abs() < 1e-9 => {
                 motion = value as i32;
-            } else if letter == 'F' {
-                feed = Some(value);
-            } else if letter == 'S' {
-                power = Some(value);
+                has_g01 = true;
             }
-        }
-        if ws
-            .iter()
-            .any(|&(l, v)| l == 'G' && (v - v.round()).abs() < 1e-9 && matches!(v as i32, 0 | 1))
-            && ws.iter().any(|&(l, _)| l == 'X' || l == 'Y')
-        {
+            b'F' => feed = Some(value),
+            b'S' => power = Some(value),
+            b'X' => x = Some(value),
+            b'Y' => y = Some(value),
+            _ => {}
+        });
+        if has_g01 && (x.is_some() || y.is_some()) {
             out.push(Move {
-                x: ws.iter().rev().find(|(l, _)| *l == 'X').map(|(_, v)| *v),
-                y: ws.iter().rev().find(|(l, _)| *l == 'Y').map(|(_, v)| *v),
+                x,
+                y,
                 feed_rate: feed,
                 power,
                 rapid: motion == 0,
@@ -122,31 +203,64 @@ pub fn motion_extents(text: &str) -> Result<Option<MotionExtents>, String> {
     };
     let mut moved = false;
     for (index, line) in text.lines().enumerate() {
-        let ws = words(line);
-        if ws.is_empty() {
+        let mut any_word = false;
+        let mut has_g20 = false;
+        let mut has_g21 = false;
+        let mut has_g90 = false;
+        let mut has_g91 = false;
+        let mut has_g92 = false;
+        let mut has_g53_10 = false;
+        let mut has_g28_30 = false;
+        let mut line_motion: Option<i32> = None;
+        let mut x: Option<f64> = None;
+        let mut y: Option<f64> = None;
+        let mut r_val: Option<f64> = None;
+        let mut i_val: Option<f64> = None;
+        let mut j_val: Option<f64> = None;
+
+        for_each_word(line, |letter, value| {
+            any_word = true;
+            match letter {
+                b'G' => {
+                    let rounded = value.round();
+                    if (value - rounded).abs() < 1e-9 {
+                        match rounded as i32 {
+                            0..=3 => line_motion = Some(rounded as i32),
+                            20 => has_g20 = true,
+                            21 => has_g21 = true,
+                            90 => has_g90 = true,
+                            91 => has_g91 = true,
+                            92 => has_g92 = true,
+                            53 | 10 => has_g53_10 = true,
+                            28 | 30 => has_g28_30 = true,
+                            _ => {}
+                        }
+                    }
+                }
+                b'X' => x = Some(value),
+                b'Y' => y = Some(value),
+                b'R' => r_val = Some(value),
+                b'I' => i_val = Some(value),
+                b'J' => j_val = Some(value),
+                _ => {}
+            }
+        });
+        if !any_word {
             continue;
         }
-        let g_codes: Vec<f64> = ws
-            .iter()
-            .filter(|(l, _)| *l == 'G')
-            .map(|(_, v)| *v)
-            .collect();
-        let has = |code: f64| g_codes.iter().any(|v| (v - code).abs() < 1e-9);
-        let word = |letter: char| ws.iter().rev().find(|(l, _)| *l == letter).map(|(_, v)| *v);
-        if has(20.0) {
+        if has_g20 {
             unit = 25.4;
         }
-        if has(21.0) {
+        if has_g21 {
             unit = 1.0;
         }
-        if has(90.0) {
+        if has_g90 {
             absolute = true;
         }
-        if has(91.0) {
+        if has_g91 {
             absolute = false;
         }
-        let (x, y) = (word('X'), word('Y'));
-        if has(92.0) {
+        if has_g92 {
             // G92 Xa：当前位置在新坐标系里记为 a
             if let Some(v) = x {
                 ox = px - v * unit;
@@ -160,19 +274,15 @@ pub fn motion_extents(text: &str) -> Result<Option<MotionExtents>, String> {
             }
             continue;
         }
-        if [53.0, 28.0, 30.0, 10.0].iter().any(|code| has(*code))
-            && (x.is_some() || y.is_some() || has(28.0) || has(30.0))
-        {
+        if (has_g53_10 || has_g28_30) && (x.is_some() || y.is_some() || has_g28_30) {
             return Err(format!(
                 "第 {} 行使用机床坐标、回参考点或改坐标系指令（{}），无法从文件计算加工范围",
                 index + 1,
                 line.trim()
             ));
         }
-        for code in &g_codes {
-            if [0.0, 1.0, 2.0, 3.0].iter().any(|m| (code - m).abs() < 1e-9) {
-                motion = *code as i32;
-            }
+        if let Some(m) = line_motion {
+            motion = m;
         }
         if x.is_none() && y.is_none() {
             continue;
@@ -190,14 +300,14 @@ pub fn motion_extents(text: &str) -> Result<Option<MotionExtents>, String> {
         moved = true;
         extents.include(tx, ty);
         if motion == 2 || motion == 3 {
-            if let Some(r) = word('R') {
+            if let Some(r) = r_val {
                 let (cx, cy, radius) = ((sx + tx) / 2.0, (sy + ty) / 2.0, r.abs() * unit);
                 extents.include(cx - radius, cy - radius);
                 extents.include(cx + radius, cy + radius);
             } else {
                 let (cx, cy) = (
-                    sx + word('I').unwrap_or(0.0) * unit,
-                    sy + word('J').unwrap_or(0.0) * unit,
+                    sx + i_val.unwrap_or(0.0) * unit,
+                    sy + j_val.unwrap_or(0.0) * unit,
                 );
                 let radius = (sx - cx).hypot(sy - cy);
                 let start = (sy - cy).atan2(sx - cx);
@@ -258,10 +368,6 @@ pub fn write_move(m: &Move) -> String {
 /// 一段运动（时间估算用）。
 #[derive(Debug, Clone, Copy)]
 pub(super) struct MotionSegment {
-    /// 起点（以开始时激光头位置为原点，已计入 G92）
-    pub(super) start: (f64, f64),
-    /// 圆弧（G2/G3）：只记了端点
-    pub(super) arc: bool,
     pub(super) dx: f64,
     pub(super) dy: f64,
     pub(super) length: f64,
@@ -274,7 +380,7 @@ pub(super) struct MotionSegment {
     pub(super) dwell: f64,
 }
 
-/// 逐行解析出运动段（模态 G0/G1/G2/G3、G90/G91、G92、M3/M4/M5、F、S、G4）。
+/// 逐行零分配解析出运动段（模态 G0/G1/G2/G3、G90/G91、G92、M3/M4/M5、F、S、G4）。
 pub(super) fn motion_segments(text: &str, rapid_rate: f64) -> Vec<MotionSegment> {
     let mut x = 0.0;
     let mut y = 0.0;
@@ -286,80 +392,111 @@ pub(super) fn motion_segments(text: &str, rapid_rate: f64) -> Vec<MotionSegment>
     let mut ox = 0.0;
     let mut oy = 0.0;
     let mut pending_stop = false;
-    let mut out = Vec::new();
+    let mut out = Vec::with_capacity(text.len() / 24);
     for line in text.lines() {
-        let ws = words(line);
-        if ws.is_empty() {
-            continue;
-        }
-        for &(l, v) in &ws {
+        let mut any_word = false;
+        let mut has_g92 = false;
+        let mut has_g4 = false;
+        let mut first_x: Option<f64> = None;
+        let mut first_y: Option<f64> = None;
+        let mut dwell_val: Option<f64> = None;
+        let mut i_val: Option<f64> = None;
+        let mut j_val: Option<f64> = None;
+        let mut r_val: Option<f64> = None;
+        let mut x_words_count = 0usize;
+        let mut last_x = 0.0_f64;
+        let mut y_words_count = 0usize;
+        let mut last_y = 0.0_f64;
+        let mut rel_dx = 0.0_f64;
+        let mut rel_dy = 0.0_f64;
+
+        for_each_word(line, |l, v| {
+            any_word = true;
             match l {
-                'G' if v.round() == 0.0
-                    || v.round() == 1.0
-                    || v.round() == 2.0
-                    || v.round() == 3.0 =>
-                {
-                    motion = v as i32
+                b'G' => {
+                    let r = v.round();
+                    if r == 0.0 || r == 1.0 || r == 2.0 || r == 3.0 {
+                        motion = v as i32;
+                    } else if r == 90.0 {
+                        absolute = true;
+                    } else if r == 91.0 {
+                        absolute = false;
+                    } else if r == 92.0 {
+                        has_g92 = true;
+                    } else if r == 4.0 {
+                        has_g4 = true;
+                    }
                 }
-                'G' if v.round() == 90.0 => absolute = true,
-                'G' if v.round() == 91.0 => absolute = false,
-                'M' if (3.0..=5.0).contains(&v) => {
-                    // GRBL 在主轴 / 激光状态切换时强制停住
+                b'M' if (3.0..=5.0).contains(&v) => {
                     if v as i32 != spindle {
                         pending_stop = true;
                     }
-                    spindle = v as i32
+                    spindle = v as i32;
                 }
-                'F' => feed = v,
-                'S' => power = v,
+                b'F' => feed = v,
+                b'S' => {
+                    power = v;
+                    dwell_val = Some(v);
+                }
+                b'P' => dwell_val = Some(v),
+                b'X' => {
+                    if first_x.is_none() {
+                        first_x = Some(v);
+                    }
+                    x_words_count += 1;
+                    last_x = v;
+                    rel_dx += v;
+                }
+                b'Y' => {
+                    if first_y.is_none() {
+                        first_y = Some(v);
+                    }
+                    y_words_count += 1;
+                    last_y = v;
+                    rel_dy += v;
+                }
+                b'I' => i_val = Some(v),
+                b'J' => j_val = Some(v),
+                b'R' => r_val = Some(v),
                 _ => {}
             }
+        });
+        if !any_word {
+            continue;
         }
-        if ws.iter().any(|&(l, v)| l == 'G' && v.round() == 92.0) {
-            if let Some(v) = ws.iter().find(|(l, _)| *l == 'X').map(|(_, v)| *v) {
+        if has_g92 {
+            if let Some(v) = first_x {
                 ox = x - v;
             }
-            if let Some(v) = ws.iter().find(|(l, _)| *l == 'Y').map(|(_, v)| *v) {
+            if let Some(v) = first_y {
                 oy = y - v;
             }
             continue;
         }
         let px = x;
         let py = y;
-        for &(l, v) in &ws {
-            if l == 'X' {
-                x = if absolute { v + ox } else { x + v };
-            }
-            if l == 'Y' {
-                y = if absolute { v + oy } else { y + v };
-            }
+        if x_words_count > 0 {
+            x = if absolute { last_x + ox } else { x + rel_dx };
         }
-        if ws.iter().any(|&(l, v)| l == 'G' && v.round() == 4.0) {
-            let pause = ws
-                .iter()
-                .rev()
-                .find(|(l, _)| *l == 'P' || *l == 'S')
-                .map_or(0.0, |(_, v)| *v);
+        if y_words_count > 0 {
+            y = if absolute { last_y + oy } else { y + rel_dy };
+        }
+        if has_g4 {
             out.push(MotionSegment {
-                start: (x, y),
-                arc: false,
                 dx: 0.0,
                 dy: 0.0,
                 length: 0.0,
                 rate: 0.0,
                 laser: false,
                 stop_before: true,
-                dwell: pause,
+                dwell: dwell_val.unwrap_or(0.0),
             });
             pending_stop = true;
             continue;
         }
         let mut distance = (x - px).hypot(y - py);
         if motion == 2 || motion == 3 {
-            if let (Some(i), Some(j)) = (
-                ws.iter().rev().find(|(l, _)| *l == 'I').map(|(_, v)| *v),
-                ws.iter().rev().find(|(l, _)| *l == 'J').map(|(_, v)| *v),
-            ) {
+            if let (Some(i), Some(j)) = (i_val, j_val) {
                 let radius = (px - (px + i)).hypot(py - (py + j));
                 let start = (py - (py + j)).atan2(px - (px + i));
                 let end = (y - (py + j)).atan2(x - (px + i));
@@ -371,7 +508,7 @@ pub(super) fn motion_segments(text: &str, rapid_rate: f64) -> Vec<MotionSegment>
                 if radius > 0.0 && sweep > 0.0 {
                     distance = radius * sweep;
                 }
-            } else if let Some(r) = ws.iter().rev().find(|(l, _)| *l == 'R').map(|(_, v)| *v) {
+            } else if let Some(r) = r_val {
                 let radius = r.abs();
                 let chord = (x - px).hypot(y - py);
                 if radius > 0.0 && chord <= 2.0 * radius {
@@ -397,8 +534,6 @@ pub(super) fn motion_segments(text: &str, rapid_rate: f64) -> Vec<MotionSegment>
             continue;
         }
         out.push(MotionSegment {
-            start: (px, py),
-            arc: motion == 2 || motion == 3,
             dx: x - px,
             dy: y - py,
             length: distance,

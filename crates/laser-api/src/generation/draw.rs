@@ -158,10 +158,7 @@ pub(crate) fn generate_draw_artifacts(
         .decode(data_part.trim())
         .map_err(|e| format!("Base64 解码失败: {e}"))?;
 
-    let mut hasher = sha2::Sha256::new();
-    use sha2::Digest;
-    hasher.update(&image_bytes);
-    let fingerprint = hex::encode(hasher.finalize());
+    let fingerprint = crate::sha256_hex(&image_bytes);
 
     let root = generated_root.ok_or("生成目录未配置")?;
     std::fs::create_dir_all(root).map_err(|error| error.to_string())?;
@@ -276,6 +273,11 @@ pub(crate) fn generate_draw_artifacts(
     let mut vector_details = None;
     let mut raster_details = None;
     let mut cut_json = None;
+    let mut raster_analysis: Option<(
+        laser_core::gcode::TimeEstimate,
+        Option<Vec<(f64, f64)>>,
+        usize,
+    )> = None;
     let gcode_str = if let (Some(sketch), "vector") = (&sketch, mode) {
         let (fill_request, fill_from_material) = merge_layer_options(
             object.get("fill_options"),
@@ -370,9 +372,6 @@ pub(crate) fn generate_draw_artifacts(
     } else if mode == "outline" {
         // 轮廓雕刻：深色区域描边（与 Python 版相同的灰度描摹、简化与点数预算），按成品尺寸缩放
         let luma_img = luma_img.as_ref().expect("非矢量模式已解码并合成灰度图");
-        let gray: Vec<Vec<u8>> = (0..img_h)
-            .map(|y| (0..img_w).map(|x| luma_img.get_pixel(x, y).0[0]).collect())
-            .collect();
         let simplify_factor = parse_float(
             object.get("vector_simplify_factor"),
             "vector_simplify_factor",
@@ -381,8 +380,10 @@ pub(crate) fn generate_draw_artifacts(
         if !(0.25..=8.0).contains(&simplify_factor) {
             return Err("vector_simplify_factor 必须在 0.25 ~ 8 之间".into());
         }
-        let traced = laser_core::trace::trace_grayscale(
-            &gray,
+        let traced = laser_core::trace::trace_grayscale_flat(
+            luma_img.as_raw(),
+            img_w as usize,
+            img_h as usize,
             &laser_core::trace::TraceOptions {
                 size_mm: width_mm.max(height_mm),
                 width_mm: Some(width_mm),
@@ -461,25 +462,44 @@ pub(crate) fn generate_draw_artifacts(
         };
         let luma_img = luma_img.as_ref().expect("光栅模式已解码并合成灰度图");
         let prepared = laser_core::image_job::prepare_raster(luma_img, &raster_options)?;
-        save_fast_gray_png(&prepared.preview(), &root.join(&path_preview_name))?;
-        let (gcode, gray_power) = super::image_upload::write_prepared_raster(
+        let preview_png = prepared.encode_preview_png()?;
+        std::fs::write(root.join(&path_preview_name), preview_png)
+            .map_err(|error| error.to_string())?;
+        let (bundle, gray_power) = super::image_upload::write_prepared_raster_with_analysis(
             &prepared,
             &extras,
             scan,
             material,
             power,
             feed_rate,
+            params.passes,
             (area_w, area_h),
+            &motion.profile,
         )?;
         raster_details = Some((prepared, extras, gray_power, interval_scale));
-        gcode
+        raster_analysis = Some((bundle.time_estimate, bundle.burn_hull, bundle.gcode_lines));
+        bundle.gcode
     };
 
     let gcode_str = feedback::repeat_generated(&gcode_str, params.passes);
     let gcode_path = root.join(format!("{id}.gcode"));
     std::fs::write(&gcode_path, gcode_str.as_bytes()).map_err(|error| error.to_string())?;
 
-    let estimate = laser_core::gcode::estimate_time_with(&gcode_str, &motion.profile);
+    let (estimate, frame_hull_val, gcode_lines) = match raster_analysis {
+        Some((est, hull, single_pass_lines)) => {
+            let lines = if params.passes <= 1 {
+                single_pass_lines
+            } else {
+                gcode_line_count(&gcode_str)
+            };
+            (est, frame_hull_points_json(hull.as_deref()), lines)
+        }
+        None => (
+            laser_core::gcode::estimate_time_with(&gcode_str, &motion.profile),
+            frame_hull_json(&gcode_str),
+            gcode_line_count(&gcode_str),
+        ),
+    };
 
     let img_name = format!("{id}.png");
     let gcode_name = format!("{id}.gcode");
@@ -490,12 +510,9 @@ pub(crate) fn generate_draw_artifacts(
     res_map.insert("gcode_file".into(), serde_json::Value::String(gcode_name));
     res_map.insert(
         "gcode_sha256".into(),
-        serde_json::Value::String(hex::encode(sha2::Sha256::digest(gcode_str.as_bytes()))),
+        serde_json::Value::String(crate::sha256_hex(gcode_str.as_bytes())),
     );
-    res_map.insert(
-        "gcode_lines".into(),
-        serde_json::json!(gcode_line_count(&gcode_str)),
-    );
+    res_map.insert("gcode_lines".into(), serde_json::json!(gcode_lines));
     res_map.insert("gcode_bytes".into(), serde_json::json!(gcode_str.len()));
     res_map.insert("scene_file".into(), serde_json::Value::String(scene_name));
     res_map.insert(
@@ -600,7 +617,7 @@ pub(crate) fn generate_draw_artifacts(
             "max_y": height_mm,
         }),
     );
-    res_map.insert("frame_hull_mm".into(), frame_hull_json(&gcode_str));
+    res_map.insert("frame_hull_mm".into(), frame_hull_val);
     res_map.insert(
         "time_estimate".into(),
         time_estimate_json(&estimate, &motion),

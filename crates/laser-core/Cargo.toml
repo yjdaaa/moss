@@ -13,6 +13,8 @@ laser-contracts = { path = "../laser-contracts" }
 ttf-parser = "0.25"
 num-bigint = "0.4"
 chrono = { workspace = true, features = ["std", "clock"] }
+png.workspace = true
+rayon.workspace = true
 ryu = "1"
 
 [dev-dependencies]

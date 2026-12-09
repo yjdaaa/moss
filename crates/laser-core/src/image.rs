@@ -1,6 +1,7 @@
 use std::path::Path;
 
 use image::{GrayImage, ImageReader, Luma, imageops::FilterType};
+use rayon::prelude::*;
 
 pub fn decode_grayscale(path: impl AsRef<Path>) -> image::ImageResult<GrayImage> {
     Ok(ImageReader::open(path)?.decode()?.to_luma8())
@@ -17,31 +18,65 @@ pub fn resize(image: &GrayImage, width: u32, height: u32) -> GrayImage {
 }
 
 pub fn resize_area(image: &GrayImage, width: u32, height: u32) -> GrayImage {
-    if width == 0 || height == 0 || image.width() == 0 || image.height() == 0 {
+    let (src_w, src_h) = image.dimensions();
+    if width == 0 || height == 0 || src_w == 0 || src_h == 0 {
         return GrayImage::new(width, height);
     }
-    GrayImage::from_fn(width, height, |x, y| {
-        let x0 = x as f64 * image.width() as f64 / width as f64;
-        let x1 = (x + 1) as f64 * image.width() as f64 / width as f64;
-        let y0 = y as f64 * image.height() as f64 / height as f64;
-        let y1 = (y + 1) as f64 * image.height() as f64 / height as f64;
-        let ix0 = x0.floor() as u32;
-        let ix1 = (x1.ceil() as u32).min(image.width());
-        let iy0 = y0.floor() as u32;
-        let iy1 = (y1.ceil() as u32).min(image.height());
-        let mut total = 0.0;
-        let mut weight = 0.0;
-        for sy in iy0..iy1 {
-            let wy = (y1.min((sy + 1) as f64) - y0.max(sy as f64)).max(0.0);
-            for sx in ix0..ix1 {
-                let wx = (x1.min((sx + 1) as f64) - x0.max(sx as f64)).max(0.0);
-                let area = wx * wy;
-                total += f64::from(image.get_pixel(sx, sy).0[0]) * area;
-                weight += area;
+    if width == src_w && height == src_h {
+        return image.clone();
+    }
+    let src_raw = image.as_raw();
+    let src_w_usize = src_w as usize;
+    let src_w_f = f64::from(src_w);
+    let src_h_f = f64::from(src_h);
+    let dst_w_f = f64::from(width);
+    let dst_h_f = f64::from(height);
+    let dst_w_usize = width as usize;
+
+    // 预计算每列的源 X 区间，避免内层循环重复除法
+    let x_ranges: Vec<(f64, f64, usize, usize)> = (0..width)
+        .map(|x| {
+            let x0 = f64::from(x) * src_w_f / dst_w_f;
+            let x1 = f64::from(x + 1) * src_w_f / dst_w_f;
+            let ix0 = x0.floor() as usize;
+            let ix1 = (x1.ceil() as usize).min(src_w_usize);
+            (x0, x1, ix0, ix1)
+        })
+        .collect();
+
+    let mut out = vec![0_u8; dst_w_usize * height as usize];
+    let compute_row = |y: usize, dst_row: &mut [u8]| {
+        let y0 = y as f64 * src_h_f / dst_h_f;
+        let y1 = (y + 1) as f64 * src_h_f / dst_h_f;
+        let iy0 = y0.floor() as usize;
+        let iy1 = (y1.ceil() as usize).min(src_h as usize);
+        for (x, &(x0, x1, ix0, ix1)) in x_ranges.iter().enumerate() {
+            let mut total = 0.0;
+            let mut weight = 0.0;
+            for sy in iy0..iy1 {
+                let wy = (y1.min((sy + 1) as f64) - y0.max(sy as f64)).max(0.0);
+                let row_off = sy * src_w_usize;
+                for sx in ix0..ix1 {
+                    let wx = (x1.min((sx + 1) as f64) - x0.max(sx as f64)).max(0.0);
+                    let area = wx * wy;
+                    total += f64::from(src_raw[row_off + sx]) * area;
+                    weight += area;
+                }
             }
+            dst_row[x] = ((total / weight.max(f64::EPSILON)).round() as u32).min(255) as u8;
         }
-        Luma([((total / weight.max(f64::EPSILON)).round() as u32).min(255) as u8])
-    })
+    };
+
+    if out.len() >= 16_384 {
+        out.par_chunks_exact_mut(dst_w_usize)
+            .enumerate()
+            .for_each(|(y, row)| compute_row(y, row));
+    } else {
+        for (y, row) in out.chunks_exact_mut(dst_w_usize).enumerate() {
+            compute_row(y, row);
+        }
+    }
+    GrayImage::from_raw(width, height, out).expect("resize_area buffer matches dimensions")
 }
 
 pub fn resize_nearest(image: &GrayImage, grid_width: u32, grid_height: u32) -> GrayImage {
@@ -137,8 +172,8 @@ pub fn crop(image: &GrayImage, x: u32, y: u32, width: u32, height: u32) -> GrayI
 
 pub fn otsu_threshold(image: &GrayImage) -> u8 {
     let mut histogram = [0_u64; 256];
-    for pixel in image.pixels() {
-        histogram[pixel.0[0] as usize] += 1;
+    for &px in image.as_raw() {
+        histogram[usize::from(px)] += 1;
     }
     let total = image.width() as f64 * image.height() as f64;
     let total_sum: f64 = histogram

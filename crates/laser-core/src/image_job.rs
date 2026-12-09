@@ -12,11 +12,13 @@
 //! Ordered 有序抖动、Newsprint / Halftone 网点、Sketch 边缘、Grayscale 变功率，以及反相与直通（不重采样）。
 //! 全部需显式选择，默认行为不变。
 
-use image::{DynamicImage, GrayImage, Luma};
+use image::{DynamicImage, GrayImage};
+use rayon::prelude::*;
 
 use crate::image::{otsu_threshold, resize, resize_area};
 use crate::raster::{
-    DitherAlgorithm, dither_f64, halftone_screen, ordered_dither, quantize_levels, sketch_edges,
+    DitherAlgorithm, FlatGrid, dither_u8_flat, halftone_screen_u8_flat, ordered_dither_u8_flat,
+    quantize_levels_u8_flat, sketch_edges_u8_flat,
 };
 
 /// 像素间距允许范围（mm）。小于 0.05 mm 超出 5 W 二极管光斑能力，大于 1 mm 已无图像意义。
@@ -163,8 +165,8 @@ impl ImageRasterOptions {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct PreparedRaster {
-    /// 0 = 出光，255 = 空白；行优先（灰度模式为“任一级出光”的位图）
-    pub bitmap: Vec<Vec<u8>>,
+    /// 0 = 出光，255 = 空白；行优先扁平网格（灰度模式为“任一级出光”的位图）
+    pub bitmap: FlatGrid,
     pub grid_width: u32,
     pub grid_height: u32,
     pub width_mm: f64,
@@ -177,7 +179,7 @@ pub struct PreparedRaster {
     pub mode: ToneMode,
     pub threshold: Option<u8>,
     /// 仅 grayscale：每像素灰度级（0 = 不出光，`gray_levels - 1` 最黑）
-    pub levels: Option<Vec<Vec<u8>>>,
+    pub levels: Option<FlatGrid>,
     pub gray_levels: Option<u8>,
     /// 仅 halftone：实际网格边长与角度
     pub halftone_cell_mm: Option<f64>,
@@ -192,29 +194,194 @@ impl PreparedRaster {
         match (&self.levels, self.gray_levels) {
             (Some(levels), Some(count)) => {
                 let top = f64::from(count.max(2) - 1);
-                GrayImage::from_fn(self.grid_width, self.grid_height, |x, y| {
-                    let level = f64::from(levels[y as usize][x as usize]);
-                    Luma([(255.0 - level * 255.0 / top).round().clamp(0.0, 255.0) as u8])
-                })
+                let mut lut = [0_u8; 256];
+                for (lv, slot) in lut.iter_mut().enumerate().take(usize::from(count.max(2))) {
+                    *slot = (255.0 - f64::from(lv as u8) * 255.0 / top)
+                        .round()
+                        .clamp(0.0, 255.0) as u8;
+                }
+                let data: Vec<u8> = levels.data.iter().map(|&lv| lut[usize::from(lv)]).collect();
+                GrayImage::from_raw(self.grid_width, self.grid_height, data)
+                    .expect("prepared grayscale levels match grid dimensions")
             }
-            _ => GrayImage::from_fn(self.grid_width, self.grid_height, |x, y| {
-                Luma([self.bitmap[y as usize][x as usize]])
-            }),
+            _ => GrayImage::from_raw(self.grid_width, self.grid_height, self.bitmap.data.clone())
+                .expect("prepared binary bitmap matches grid dimensions"),
         }
+    }
+
+    /// 直接编码快速无损 PNG 预览字节：二值光栅输出 1-bit Gray1 PNG（体积缩小 ~6×、编码快 ~12×），
+    /// 灰度模式输出快速 8-bit 灰度 PNG，省去中间 `GrayImage` 分配。
+    pub fn encode_preview_png(&self) -> Result<Vec<u8>, String> {
+        let w = self.grid_width as usize;
+        let h = self.grid_height as usize;
+        let Some(pixels) = w.checked_mul(h) else {
+            return Err("invalid preview dimensions".into());
+        };
+        if w == 0 || h == 0 {
+            return Err("preview dimensions must be positive".into());
+        }
+        let mut out = Vec::with_capacity(pixels / 16 + 256);
+        let mut encoder = png::Encoder::new(&mut out, self.grid_width, self.grid_height);
+        encoder.set_color(png::ColorType::Grayscale);
+        encoder.set_compression(png::Compression::Fast);
+        encoder.set_filter(png::Filter::NoFilter);
+        match (&self.levels, self.gray_levels) {
+            (Some(levels), Some(count)) => {
+                if levels.width != w || levels.height != h || levels.data.len() != pixels {
+                    return Err("grayscale levels dimensions do not match preview grid".into());
+                }
+                encoder.set_depth(png::BitDepth::Eight);
+                let top = f64::from(count.max(2) - 1);
+                let mut lut = [0_u8; 256];
+                for (lv, slot) in lut.iter_mut().enumerate().take(usize::from(count.max(2))) {
+                    *slot = (255.0 - f64::from(lv as u8) * 255.0 / top)
+                        .round()
+                        .clamp(0.0, 255.0) as u8;
+                }
+                let buf: Vec<u8> = levels.data.iter().map(|&lv| lut[usize::from(lv)]).collect();
+                let mut writer = encoder.write_header().map_err(|e| e.to_string())?;
+                writer.write_image_data(&buf).map_err(|e| e.to_string())?;
+            }
+            _ => {
+                if self.bitmap.width != w
+                    || self.bitmap.height != h
+                    || self.bitmap.data.len() != pixels
+                {
+                    return Err("bitmap dimensions do not match preview grid".into());
+                }
+                encoder.set_depth(png::BitDepth::One);
+                let row_bytes = w.div_ceil(8);
+                let mut packed = vec![0_u8; row_bytes * h];
+                let pack_row = |y: usize, dst: &mut [u8]| {
+                    let src_row = self.bitmap.row(y);
+                    for (byte_idx, dst_byte) in dst.iter_mut().enumerate() {
+                        let base = byte_idx * 8;
+                        let mut acc = 0_u8;
+                        let rem = (w - base).min(8);
+                        for bit in 0..rem {
+                            if src_row[base + bit] != 0 {
+                                acc |= 0x80 >> bit;
+                            }
+                        }
+                        *dst_byte = acc;
+                    }
+                };
+                if h >= 128 && pixels >= 65_536 {
+                    packed
+                        .par_chunks_exact_mut(row_bytes)
+                        .enumerate()
+                        .for_each(|(y, dst)| pack_row(y, dst));
+                } else {
+                    for (y, dst) in packed.chunks_exact_mut(row_bytes).enumerate() {
+                        pack_row(y, dst);
+                    }
+                }
+                let mut writer = encoder.write_header().map_err(|e| e.to_string())?;
+                writer
+                    .write_image_data(&packed)
+                    .map_err(|e| e.to_string())?;
+            }
+        }
+        Ok(out)
     }
 }
 
 /// 透明像素按白色（不出光）合成后转灰度。
 pub fn flatten_on_white(image: &DynamicImage) -> GrayImage {
-    let rgba = image.to_rgba8();
-    GrayImage::from_fn(rgba.width(), rgba.height(), |x, y| {
-        let [r, g, b, a] = rgba.get_pixel(x, y).0;
-        let alpha = f64::from(a) / 255.0;
-        let luma = 0.299 * f64::from(r) + 0.587 * f64::from(g) + 0.114 * f64::from(b);
-        Luma([(luma * alpha + 255.0 * (1.0 - alpha))
-            .round()
-            .clamp(0.0, 255.0) as u8])
-    })
+    match image {
+        DynamicImage::ImageLuma8(gray) => gray.clone(),
+        DynamicImage::ImageRgb8(rgb) => {
+            let (w, h) = rgb.dimensions();
+            let raw = rgb.as_raw();
+            let pixels = (w as usize) * (h as usize);
+            let mut out = vec![0_u8; pixels];
+            let convert = |dst: &mut [u8], src: &[u8]| {
+                let (chunks, _) = src.as_chunks::<3>();
+                for (slot, px) in dst.iter_mut().zip(chunks) {
+                    let luma = 0.299 * f64::from(px[0])
+                        + 0.587 * f64::from(px[1])
+                        + 0.114 * f64::from(px[2]);
+                    *slot = luma.round().clamp(0.0, 255.0) as u8;
+                }
+            };
+            if pixels >= 32_768 {
+                let row_px = w as usize;
+                out.par_chunks_exact_mut(row_px)
+                    .zip(raw.par_chunks_exact(row_px * 3))
+                    .for_each(|(dst, src)| convert(dst, src));
+            } else {
+                convert(&mut out, raw);
+            }
+            GrayImage::from_raw(w, h, out).expect("rgb flatten buffer matches dimensions")
+        }
+        DynamicImage::ImageLumaA8(la) => {
+            let (w, h) = la.dimensions();
+            let raw = la.as_raw();
+            let pixels = (w as usize) * (h as usize);
+            let mut out = vec![0_u8; pixels];
+            let (chunks, _) = raw.as_chunks::<2>();
+            for (slot, px) in out.iter_mut().zip(chunks) {
+                let (l, a) = (px[0], px[1]);
+                *slot = if a == 255 {
+                    l
+                } else if a == 0 {
+                    255
+                } else {
+                    let alpha = f64::from(a) / 255.0;
+                    (f64::from(l) * alpha + 255.0 * (1.0 - alpha))
+                        .round()
+                        .clamp(0.0, 255.0) as u8
+                };
+            }
+            GrayImage::from_raw(w, h, out).expect("luma_a flatten buffer matches dimensions")
+        }
+        other => {
+            let owned;
+            let rgba = match other {
+                DynamicImage::ImageRgba8(img) => img,
+                _ => {
+                    owned = other.to_rgba8();
+                    &owned
+                }
+            };
+            let (w, h) = rgba.dimensions();
+            let raw = rgba.as_raw();
+            let pixels = (w as usize) * (h as usize);
+            let mut out = vec![0_u8; pixels];
+            let convert = |dst: &mut [u8], src: &[u8]| {
+                let (chunks, _) = src.as_chunks::<4>();
+                for (slot, px) in dst.iter_mut().zip(chunks) {
+                    let a = px[3];
+                    *slot = if a == 0 {
+                        255
+                    } else if a == 255 {
+                        (0.299 * f64::from(px[0])
+                            + 0.587 * f64::from(px[1])
+                            + 0.114 * f64::from(px[2]))
+                        .round()
+                        .clamp(0.0, 255.0) as u8
+                    } else {
+                        let alpha = f64::from(a) / 255.0;
+                        let luma = 0.299 * f64::from(px[0])
+                            + 0.587 * f64::from(px[1])
+                            + 0.114 * f64::from(px[2]);
+                        (luma * alpha + 255.0 * (1.0 - alpha))
+                            .round()
+                            .clamp(0.0, 255.0) as u8
+                    };
+                }
+            };
+            if pixels >= 32_768 {
+                let row_px = w as usize;
+                out.par_chunks_exact_mut(row_px)
+                    .zip(raw.par_chunks_exact(row_px * 4))
+                    .for_each(|(dst, src)| convert(dst, src));
+            } else {
+                convert(&mut out, raw);
+            }
+            GrayImage::from_raw(w, h, out).expect("rgba flatten buffer matches dimensions")
+        }
+    }
 }
 
 fn positive(value: Option<f64>, name: &str) -> Result<Option<f64>, String> {
@@ -281,15 +448,12 @@ fn target_size(
 }
 
 fn midtone_ratio(image: &GrayImage) -> f64 {
-    let total = u64::from(image.width()) * u64::from(image.height());
-    if total == 0 {
+    let raw = image.as_raw();
+    if raw.is_empty() {
         return 0.0;
     }
-    let mid = image
-        .pixels()
-        .filter(|p| (40..=215).contains(&p.0[0]))
-        .count() as f64;
-    mid / total as f64
+    let mid = raw.iter().filter(|&&px| (40..=215).contains(&px)).count() as f64;
+    mid / raw.len() as f64
 }
 
 /// 仅校验参数并计算成品物理尺寸与是否自动缩放（不做缩放重采样与抖动，供轮廓描边等只需尺寸的管线复用）。
@@ -369,38 +533,31 @@ pub fn prepare_raster(
     } else {
         None
     };
-    let rows: Vec<Vec<f64>> = (0..grid_h)
-        .map(|y| {
-            (0..grid_w)
-                .map(|x| f64::from(resampled.get_pixel(x, y).0[0]))
-                .collect()
-        })
-        .collect();
+    let raw = resampled.as_raw();
+    let (w, h) = (grid_w as usize, grid_h as usize);
     let mut threshold = None;
     let mut levels = None;
-    let diffuse = |algorithm| dither_f64(&rows, algorithm, 128.0);
+    let diffuse = |algorithm| dither_u8_flat(raw, w, h, algorithm, 128.0);
     let bitmap = match mode {
         ToneMode::Dither => diffuse(DitherAlgorithm::FloydSteinberg),
         ToneMode::Atkinson => diffuse(DitherAlgorithm::Atkinson),
         ToneMode::Jarvis => diffuse(DitherAlgorithm::JarvisJudiceNinke),
         ToneMode::Stucki => diffuse(DitherAlgorithm::Stucki),
-        ToneMode::Ordered => ordered_dither(&rows),
+        ToneMode::Ordered => ordered_dither_u8_flat(raw, w, h),
         ToneMode::Newsprint => {
-            halftone_screen(&rows, NEWSPRINT_CELL_PX, NEWSPRINT_ANGLE_DEG, false)
+            halftone_screen_u8_flat(raw, w, h, NEWSPRINT_CELL_PX, NEWSPRINT_ANGLE_DEG, false)
         }
-        ToneMode::Halftone => halftone_screen(
-            &rows,
+        ToneMode::Halftone => halftone_screen_u8_flat(
+            raw,
+            w,
+            h,
             halftone_cell_mm.unwrap_or(4.0 * pixel) / pixel,
             angle,
             true,
         ),
-        ToneMode::Sketch => sketch_edges(&rows),
+        ToneMode::Sketch => sketch_edges_u8_flat(raw, w, h),
         ToneMode::Grayscale => {
-            let quantized = quantize_levels(&rows, options.gray_levels);
-            let bitmap = quantized
-                .iter()
-                .map(|row| row.iter().map(|l| if *l > 0 { 0 } else { 255 }).collect())
-                .collect();
+            let (quantized, bitmap) = quantize_levels_u8_flat(raw, w, h, options.gray_levels);
             levels = Some(quantized);
             bitmap
         }
@@ -409,13 +566,7 @@ pub fn prepare_raster(
                 .threshold
                 .unwrap_or_else(|| otsu_threshold(&resampled));
             threshold = Some(value);
-            rows.iter()
-                .map(|row| {
-                    row.iter()
-                        .map(|v| if *v <= f64::from(value) { 0 } else { 255 })
-                        .collect()
-                })
-                .collect()
+            dither_u8_flat(raw, w, h, DitherAlgorithm::Threshold, f64::from(value))
         }
     };
     Ok(PreparedRaster {
@@ -440,14 +591,14 @@ pub fn prepare_raster(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use image::{Rgba, RgbaImage};
+    use image::{Luma, Rgba, RgbaImage};
 
     fn options() -> ImageRasterOptions {
         ImageRasterOptions::new(0.1, 100.0, 100.0)
     }
 
     fn burned(raster: &PreparedRaster) -> usize {
-        raster.bitmap.iter().flatten().filter(|v| **v == 0).count()
+        raster.bitmap.data.iter().filter(|&&v| v == 0).count()
     }
 
     fn gradient_image() -> GrayImage {
@@ -462,7 +613,7 @@ mod tests {
             let raster =
                 prepare_raster(&gradient_image(), &ImageRasterOptions { mode, ..options() })
                     .unwrap();
-            assert!(raster.bitmap.iter().flatten().all(|v| *v == 0 || *v == 255));
+            assert!(raster.bitmap.data.iter().all(|&v| v == 0 || v == 255));
             assert_eq!(
                 raster,
                 prepare_raster(&gradient_image(), &ImageRasterOptions { mode, ..options() })
@@ -488,12 +639,7 @@ mod tests {
         .unwrap();
         assert!(negative.negative);
         assert_eq!(burned(&normal) + burned(&negative), 100 * 100);
-        for (a, b) in normal
-            .bitmap
-            .iter()
-            .flatten()
-            .zip(negative.bitmap.iter().flatten())
-        {
+        for (a, b) in normal.bitmap.data.iter().zip(negative.bitmap.data.iter()) {
             assert_ne!(a, b, "反相后每个像素出光与否对调");
         }
     }
@@ -514,8 +660,8 @@ mod tests {
         assert_eq!(raster.halftone_angle_deg, Some(30.0));
         let dark = |r: &PreparedRaster, cols: std::ops::Range<usize>| {
             r.bitmap
-                .iter()
-                .map(|row| row[cols.clone()].iter().filter(|v| **v == 0).count())
+                .rows()
+                .map(|row| row[cols.clone()].iter().filter(|&&v| v == 0).count())
                 .sum::<usize>()
         };
         assert!(dark(&raster, 0..100) > dark(&raster, 100..200) * 2);
@@ -567,7 +713,7 @@ mod tests {
         .unwrap();
         let levels = raster.levels.as_ref().unwrap();
         assert_eq!(raster.gray_levels, Some(8));
-        assert!(levels.iter().flatten().all(|l| *l < 8));
+        assert!(levels.data.iter().all(|&l| l < 8));
         assert_eq!(levels[0][0], 7);
         assert_eq!(levels[0][199], 0);
         let preview = raster.preview();
@@ -766,7 +912,7 @@ mod tests {
         assert_eq!(gray.get_pixel(0, 0).0[0], 255);
         assert_eq!(gray.get_pixel(25, 25).0[0], 0);
         let raster = prepare_raster(&gray, &options()).unwrap();
-        let burned: usize = raster.bitmap.iter().flatten().filter(|v| **v == 0).count();
+        let burned: usize = raster.bitmap.data.iter().filter(|&&v| v == 0).count();
         assert_eq!(burned, 100);
     }
 
@@ -779,8 +925,8 @@ mod tests {
         let dark = |range: std::ops::Range<usize>| {
             photo
                 .bitmap
-                .iter()
-                .map(|row| row[range.clone()].iter().filter(|v| **v == 0).count())
+                .rows()
+                .map(|row| row[range.clone()].iter().filter(|&&v| v == 0).count())
                 .sum::<usize>()
         };
         assert!(dark(0..100) > dark(100..200) * 3);
@@ -803,5 +949,108 @@ mod tests {
         // 2026-11-16 起 sketch 等 LightBurn 模式合法，未知值仍拒绝
         assert!(ToneMode::parse(Some("sketch")).is_ok());
         assert!(ToneMode::parse(Some("pencil")).is_err());
+    }
+
+    #[test]
+    fn encode_preview_png_roundtrips_pixel_for_pixel_for_binary_and_grayscale() {
+        // 覆盖非 8 倍数宽度（13、257）与 8 倍数宽度（64），检验 1-bit PNG 位打包无偏移
+        for &(w, h) in &[(13_u32, 19_u32), (64, 32), (257, 31)] {
+            let img = GrayImage::from_fn(w, h, |x, y| Luma([((x * 13 + y * 29) % 256) as u8]));
+            for mode in [ToneMode::Dither, ToneMode::Threshold, ToneMode::Grayscale] {
+                let mut opts = ImageRasterOptions::new(0.2, 100.0, 100.0);
+                opts.width_mm = Some(f64::from(w) * 0.2);
+                opts.height_mm = Some(f64::from(h) * 0.2);
+                opts.mode = mode;
+                opts.pass_through = true;
+                let prepared = prepare_raster(&img, &opts).unwrap();
+                let encoded = prepared.encode_preview_png().unwrap();
+                let decoded = image::load_from_memory(&encoded).unwrap().into_luma8();
+                let expected = prepared.preview();
+                assert_eq!(
+                    decoded.dimensions(),
+                    expected.dimensions(),
+                    "dims mismatch for {w}x{h} {mode:?}"
+                );
+                assert_eq!(
+                    decoded.as_raw(),
+                    expected.as_raw(),
+                    "1-bit/8-bit PNG 预览解码必须与 preview() 逐像素完全一致 ({w}x{h} {mode:?})"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn flatten_on_white_matches_reference_across_color_types_and_parallel_path() {
+        // 256×200 = 51200 >= 32768 触发 rayon 并行路径
+        let (w, h) = (256_u32, 200_u32);
+        let rgb = image::RgbImage::from_fn(w, h, |x, y| {
+            image::Rgb([(x % 256) as u8, (y % 256) as u8, ((x + y) % 256) as u8])
+        });
+        let got_rgb = flatten_on_white(&DynamicImage::ImageRgb8(rgb.clone()));
+        for y in 0..h {
+            for x in 0..w {
+                let p = rgb.get_pixel(x, y).0;
+                let exp =
+                    (0.299 * f64::from(p[0]) + 0.587 * f64::from(p[1]) + 0.114 * f64::from(p[2]))
+                        .round()
+                        .clamp(0.0, 255.0) as u8;
+                assert_eq!(got_rgb.get_pixel(x, y).0[0], exp);
+            }
+        }
+
+        let rgba = RgbaImage::from_fn(w, h, |x, y| {
+            let a = match (x + y) % 4 {
+                0 => 0,
+                1 => 255,
+                2 => 128,
+                _ => 63,
+            };
+            Rgba([
+                ((x * 3) % 256) as u8,
+                ((y * 5) % 256) as u8,
+                ((x ^ y) % 256) as u8,
+                a,
+            ])
+        });
+        let got_rgba = flatten_on_white(&DynamicImage::ImageRgba8(rgba.clone()));
+        for y in 0..h {
+            for x in 0..w {
+                let p = rgba.get_pixel(x, y).0;
+                let alpha = f64::from(p[3]) / 255.0;
+                let luma =
+                    0.299 * f64::from(p[0]) + 0.587 * f64::from(p[1]) + 0.114 * f64::from(p[2]);
+                let exp = (luma * alpha + 255.0 * (1.0 - alpha))
+                    .round()
+                    .clamp(0.0, 255.0) as u8;
+                assert_eq!(got_rgba.get_pixel(x, y).0[0], exp);
+            }
+        }
+
+        let la = image::GrayAlphaImage::from_fn(64, 64, |x, y| {
+            image::LumaA([((x * 7) % 256) as u8, ((y * 4) % 256) as u8])
+        });
+        let got_la = flatten_on_white(&DynamicImage::ImageLumaA8(la.clone()));
+        for y in 0..64 {
+            for x in 0..64 {
+                let p = la.get_pixel(x, y).0;
+                let alpha = f64::from(p[1]) / 255.0;
+                let exp = (f64::from(p[0]) * alpha + 255.0 * (1.0 - alpha))
+                    .round()
+                    .clamp(0.0, 255.0) as u8;
+                assert_eq!(got_la.get_pixel(x, y).0[0], exp);
+            }
+        }
+    }
+
+    #[test]
+    fn encode_preview_png_returns_err_on_zero_or_mismatched_dimensions() {
+        let mut prepared = prepare_raster(&black_square_on_white(16), &options()).unwrap();
+        prepared.grid_width = 0;
+        assert!(prepared.encode_preview_png().is_err());
+
+        let mut mismatch = prepare_raster(&black_square_on_white(16), &options()).unwrap();
+        mismatch.bitmap = FlatGrid::new(1, 1, 255);
+        assert!(mismatch.encode_preview_png().is_err());
     }
 }

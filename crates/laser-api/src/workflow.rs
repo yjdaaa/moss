@@ -854,10 +854,10 @@ pub(crate) fn handle_workflow_store_request(
                         failure("预览刀路文件不存在或不在允许目录内，无法冻结 SHA-256", None),
                     );
                 };
-                let Ok(bytes) = std::fs::read(&gcode_path) else {
+                let Ok(computed_sha) = crate::sha256_file_hex(&gcode_path) else {
                     return http_json(400, failure("读取预览刀路文件失败，无法冻结 SHA-256", None));
                 };
-                gcode_sha = hex::encode(Sha256::digest(&bytes));
+                gcode_sha = computed_sha;
                 if let Some(art_map) = artifacts.as_object_mut() {
                     art_map.insert(
                         "gcode_sha256".into(),

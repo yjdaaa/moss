@@ -727,3 +727,388 @@ fn raster_scan_offset_shifts_alternate_rows_against_travel() {
     assert_eq!(shifted, ["G1 X4.800 S500", "G1 X1.200 S500"]);
     assert!(write_raster(&plan, 4, 2, &options(2.2)).is_err());
 }
+
+#[test]
+fn p1_fast_f64_3_and_fast_writers_match_format_reference_byte_for_byte() {
+    let cases = [
+        0.0_f64,
+        -0.0,
+        -0.0001,
+        -0.00049,
+        -0.00051,
+        0.0005,
+        0.0015,
+        0.0025,
+        0.1235,
+        12.3455,
+        999.9999,
+        1_000_000.125,
+        1e7 + 0.125,
+        -123.4567,
+        -999.9996,
+    ];
+    for v in cases {
+        let mut buf = Vec::new();
+        super::raster::push_f64_3(&mut buf, v);
+        let got = String::from_utf8(buf).unwrap();
+        let expected = format!("{v:.3}");
+        assert_eq!(
+            got, expected,
+            "push_f64_3 必须与 format!(\"{{v:.3}}\") 逐字节一致 (v={v})"
+        );
+    }
+
+    // 灰度 flat 写出必须与旧 Vec<Vec<u8>> 写出逐字节 100% 相同
+    let w = 64;
+    let h = 48;
+    let mut flat = Vec::with_capacity(w * h);
+    let mut rows = Vec::with_capacity(h);
+    for y in 0..h {
+        let mut r = Vec::with_capacity(w);
+        for x in 0..w {
+            let lv = if (x + y * 3) % 7 == 0 {
+                0_u8
+            } else {
+                ((x * 5 + y * 3) % 16) as u8
+            };
+            r.push(lv);
+            flat.push(lv);
+        }
+        rows.push(r);
+    }
+    let grid = crate::raster::FlatGrid::from_raw(w, h, flat).unwrap();
+    let table: Vec<i32> = (0..16).map(|i| i * 60).collect();
+    let opts = RasterWriterOptions {
+        pixel_size_mm: 0.125,
+        overscan_mm: 1.5,
+        work_area_width_mm: 100.0,
+        work_area_height_mm: 100.0,
+        power: 900,
+        feed_rate: 2400,
+        laser_mode: "M4",
+        snake_scan: true,
+        material: Some("basswood".into()),
+        safety_note: Some("check".into()),
+        power_scale: Some(1000),
+        dot_width_mm: 0.04,
+        scan_offset_mm: 0.2,
+        origin_offset_mm: (3.25, 4.75),
+    };
+    let g_rows = write_grayscale_raster(&rows, &table, &opts).unwrap();
+    let g_flat = write_grayscale_raster_flat(&grid, &table, &opts).unwrap();
+    assert_eq!(g_flat, g_rows);
+    let b_rows = write_grayscale_raster_body(&rows, &table, &opts).unwrap();
+    let b_flat = write_grayscale_raster_body_flat(&grid, &table, &opts).unwrap();
+    assert_eq!(b_flat, b_rows);
+}
+
+#[test]
+fn p1_direct_ir_analysis_matches_text_reparse_across_modes_and_overscan() {
+    let repeat_like_api = |program: &str, passes: u32| -> String {
+        if passes <= 1 {
+            return program.to_owned();
+        }
+        let mut out = String::new();
+        for pass in 0..passes {
+            if pass > 0 {
+                out.push_str("M5\nG90\nG0 X0 Y0\n");
+            }
+            for line in program.lines() {
+                if line.trim() == "M2" || (pass > 0 && line.trim().starts_with("G92 ")) {
+                    continue;
+                }
+                out.push_str(line);
+                out.push('\n');
+            }
+        }
+        out.push_str("M5\nM2\n");
+        out
+    };
+
+    let assert_bundle_matches =
+        |bundle: &RasterGcodeBundle, passes: u32, profile: &MotionProfile, label: &str| {
+            let repeated = repeat_like_api(&bundle.gcode, passes);
+            let ref_est = estimate_time_with(&repeated, profile);
+            let ref_hull = burn_hull(&bundle.gcode);
+            let ref_ext = motion_extents(&bundle.gcode).unwrap();
+            let ref_lines = bundle
+                .gcode
+                .lines()
+                .filter(|l| !l.trim().is_empty())
+                .count();
+
+            assert_eq!(
+                bundle.gcode_lines, ref_lines,
+                "{label}: gcode_lines mismatch"
+            );
+            assert!(
+                (bundle.time_estimate.estimated_seconds - ref_est.estimated_seconds).abs()
+                    <= 0.1 + 1e-9,
+                "{label}: estimated_seconds got={} ref={}",
+                bundle.time_estimate.estimated_seconds,
+                ref_est.estimated_seconds
+            );
+            assert!(
+                (bundle.time_estimate.laser_seconds - ref_est.laser_seconds).abs() <= 0.1 + 1e-9,
+                "{label}: laser_seconds got={} ref={}",
+                bundle.time_estimate.laser_seconds,
+                ref_est.laser_seconds
+            );
+            assert!(
+                (bundle.time_estimate.non_laser_seconds - ref_est.non_laser_seconds).abs()
+                    <= 0.1 + 1e-9,
+                "{label}: non_laser_seconds got={} ref={}",
+                bundle.time_estimate.non_laser_seconds,
+                ref_est.non_laser_seconds
+            );
+            assert!(
+                (bundle.time_estimate.laser_distance_mm - ref_est.laser_distance_mm).abs() <= 0.01,
+                "{label}: laser_distance_mm got={} ref={}",
+                bundle.time_estimate.laser_distance_mm,
+                ref_est.laser_distance_mm
+            );
+            assert!(
+                (bundle.time_estimate.non_laser_distance_mm - ref_est.non_laser_distance_mm).abs()
+                    <= 0.01,
+                "{label}: non_laser_distance_mm got={} ref={}",
+                bundle.time_estimate.non_laser_distance_mm,
+                ref_est.non_laser_distance_mm
+            );
+            match (&bundle.burn_hull, &ref_hull) {
+                (None, None) => {}
+                (Some(a), Some(b)) => {
+                    assert_eq!(a.len(), b.len(), "{label}: hull len mismatch");
+                    for (pa, pb) in a.iter().zip(b.iter()) {
+                        assert!(
+                            (pa.0 - pb.0).abs() <= 1e-6 && (pa.1 - pb.1).abs() <= 1e-6,
+                            "{label}: hull vertex mismatch got={pa:?} ref={pb:?}"
+                        );
+                    }
+                }
+                (a, b) => panic!("{label}: hull presence mismatch got={a:?} ref={b:?}"),
+            }
+            match (bundle.extents, ref_ext) {
+                (None, None) => {}
+                (Some(a), Some(b)) => {
+                    assert!((a.min_x - b.min_x).abs() <= 1e-6, "{label}: min_x");
+                    assert!((a.max_x - b.max_x).abs() <= 1e-6, "{label}: max_x");
+                    assert!((a.min_y - b.min_y).abs() <= 1e-6, "{label}: min_y");
+                    assert!((a.max_y - b.max_y).abs() <= 1e-6, "{label}: max_y");
+                }
+                (a, b) => panic!("{label}: extents mismatch got={a:?} ref={b:?}"),
+            }
+        };
+
+    let profile = MotionProfile {
+        rapid_mm_per_min: 3000.0,
+        accel_x_mm_s2: 500.0,
+        accel_y_mm_s2: 400.0,
+        max_rate_x_mm_per_min: Some(4000.0),
+        max_rate_y_mm_per_min: Some(3000.0),
+        junction_deviation_mm: 0.01,
+    };
+
+    // 构造 80×50 非对称噪声图案
+    let (w, h) = (80, 50);
+    let mut bin_data = vec![255_u8; w * h];
+    let mut gray_data = vec![0_u8; w * h];
+    for y in 4..46 {
+        for x in 5..72 {
+            if ((x * 17 + y * 31) ^ (x * y)) % 5 < 2 {
+                bin_data[y * w + x] = 0;
+                gray_data[y * w + x] = ((x + y) % 15 + 1) as u8;
+            }
+        }
+    }
+    let bin_grid = crate::raster::FlatGrid::from_raw(w, h, bin_data).unwrap();
+    let gray_grid = crate::raster::FlatGrid::from_raw(w, h, gray_data).unwrap();
+    let plan_h = crate::raster::raster_plan_flat(&bin_grid, "horizontal", "scanline").unwrap();
+    let plan_v = crate::raster::raster_plan_flat(&bin_grid, "vertical", "scanline").unwrap();
+
+    let base_opts = RasterWriterOptions {
+        pixel_size_mm: 0.25,
+        overscan_mm: 2.0,
+        work_area_width_mm: 100.0,
+        work_area_height_mm: 100.0,
+        power: 500,
+        feed_rate: 1800,
+        laser_mode: "M4",
+        snake_scan: true,
+        material: Some("basswood".into()),
+        safety_note: Some("line1\n; line2".into()),
+        power_scale: Some(1000),
+        dot_width_mm: 0.05,
+        scan_offset_mm: 0.1,
+        origin_offset_mm: (2.5, 1.5),
+    };
+
+    // 1. 标准水平蛇形 + 多行 safety_note
+    let b1 = write_raster_with_analysis(&plan_h, w, h, &base_opts, 1, &profile).unwrap();
+    assert_bundle_matches(&b1, 1, &profile, "binary-h-overscan2-p1");
+
+    // 2. overscan_mm = 0（加速/减速段伸入出光工作区）+ 2 遍雕刻
+    let opts_zero_os = RasterWriterOptions {
+        overscan_mm: 0.0,
+        scan_offset_mm: 0.0,
+        origin_offset_mm: (0.0, 0.0),
+        feed_rate: 3000,
+        ..base_opts.clone()
+    };
+    let b2 = write_raster_with_analysis(&plan_h, w, h, &opts_zero_os, 2, &profile).unwrap();
+    assert_bundle_matches(&b2, 2, &profile, "binary-h-overscan0-p2");
+
+    // 3. 垂直轴 + 非整数步长 0.083333
+    let opts_v = RasterWriterOptions {
+        pixel_size_mm: 1.0 / 12.0,
+        overscan_mm: 0.5,
+        dot_width_mm: 0.0,
+        scan_offset_mm: 0.0,
+        origin_offset_mm: (1.111, 2.222),
+        ..base_opts.clone()
+    };
+    let b3 = write_raster_with_analysis(&plan_v, w, h, &opts_v, 1, &profile).unwrap();
+    assert_bundle_matches(&b3, 1, &profile, "binary-v-noninteger-p1");
+
+    // 4. power == 0 边界：必须无出光凸包且 laser_seconds == 0
+    let opts_zero_power = RasterWriterOptions {
+        power: 0,
+        ..opts_zero_os.clone()
+    };
+    let b4 = write_raster_with_analysis(&plan_h, w, h, &opts_zero_power, 1, &profile).unwrap();
+    assert_eq!(b4.burn_hull, None);
+    assert_eq!(b4.time_estimate.laser_seconds, 0.0);
+    assert_eq!(b4.time_estimate.laser_distance_mm, 0.0);
+    assert_bundle_matches(&b4, 1, &profile, "binary-zero-power");
+
+    // 5. 灰度变功率：overscan = 0 + 2 遍 & overscan = 2 + 1 遍
+    let power_table: Vec<i32> = (0..16).map(|i| i * 30).collect();
+    let g1 = write_grayscale_raster_flat_with_analysis(
+        &gray_grid,
+        &power_table,
+        &base_opts,
+        1,
+        &profile,
+    )
+    .unwrap();
+    assert_bundle_matches(&g1, 1, &profile, "grayscale-overscan2-p1");
+
+    let g2 = write_grayscale_raster_flat_with_analysis(
+        &gray_grid,
+        &power_table,
+        &opts_zero_os,
+        2,
+        &profile,
+    )
+    .unwrap();
+    assert_bundle_matches(&g2, 2, &profile, "grayscale-overscan0-p2");
+
+    // 6. 审查回归：scan_end 被 work_area 截断触发 180° 折返时，extents 与工时必须精确反映真实出界坐标与折返停顿
+    let full_row = crate::raster::FlatGrid::new(100, 2, 0);
+    let plan_clamp = crate::raster::raster_plan_flat(&full_row, "horizontal", "scanline").unwrap();
+    let opts_clamp = RasterWriterOptions {
+        pixel_size_mm: 1.0,
+        overscan_mm: 3.0,
+        work_area_width_mm: 100.0,
+        work_area_height_mm: 100.0,
+        power: 500,
+        feed_rate: 1800,
+        laser_mode: "M4",
+        snake_scan: true,
+        material: None,
+        safety_note: None,
+        power_scale: Some(1000),
+        dot_width_mm: 0.0,
+        scan_offset_mm: 0.0,
+        origin_offset_mm: (0.0, 0.0),
+    };
+    let b_clamp =
+        write_raster_with_analysis(&plan_clamp, 100, 2, &opts_clamp, 1, &profile).unwrap();
+    assert!((b_clamp.extents.unwrap().max_x - 103.0).abs() < 1e-6);
+    assert_bundle_matches(&b_clamp, 1, &profile, "binary-clamped-reversal");
+
+    // 7. 审查回归：dot_width 接近 pixel_size 使 3 位小数舍入后起终点重合时，burn_hull 必须为 None；
+    //    以及 .xxx5 半偶数坐标（dot_width = 0.025 -> trim = 0.0125）必须与文本解析完全一致
+    let single_dot = crate::raster::FlatGrid::new(1, 1, 0);
+    let plan_dot = crate::raster::raster_plan_flat(&single_dot, "horizontal", "scanline").unwrap();
+    let opts_zero_len = RasterWriterOptions {
+        pixel_size_mm: 0.05,
+        dot_width_mm: 0.0496,
+        overscan_mm: 1.0,
+        ..opts_clamp.clone()
+    };
+    let b_zero_len =
+        write_raster_with_analysis(&plan_dot, 1, 1, &opts_zero_len, 1, &profile).unwrap();
+    assert_eq!(b_zero_len.burn_hull, None);
+    assert_bundle_matches(&b_zero_len, 1, &profile, "binary-zero-len-run");
+
+    let opts_half_even = RasterWriterOptions {
+        pixel_size_mm: 0.125,
+        dot_width_mm: 0.025,
+        overscan_mm: 0.5,
+        ..opts_clamp
+    };
+    let b_half = write_raster_with_analysis(&plan_dot, 1, 1, &opts_half_even, 1, &profile).unwrap();
+    assert_bundle_matches(&b_half, 1, &profile, "binary-ties-to-even");
+}
+
+#[test]
+fn p1_burn_hull_arc_detection_handles_lowercase_full_circle_and_comments() {
+    // 小写 i/j 整圆必须返回 None（退回外接矩形走边框）
+    let lowercase_circle = "G21 G90 M4 F1000\nG0 X10 Y10\nG2 X10 Y10 i5 j0 S500\nM5\n";
+    assert_eq!(burn_hull(lowercase_circle), None);
+
+    // 零位移圆弧带含 I/J/R 的注释或零半径 I0 J0，不得误杀正常直线凸包
+    let commented_degenerate = "G21 G90 M4 F1000\n\
+                                G0 X0 Y0\n\
+                                G1 X10 Y0 S500\n\
+                                G1 X10 Y10 S500\n\
+                                G1 X0 Y10 S500\n\
+                                G2 X0 Y10 ; INCH RETURN\n\
+                                G2 X0 Y10 I0 J0\n\
+                                M5\n";
+    let hull = burn_hull(commented_degenerate).expect("注释与零半径退化圆弧不应触发 None");
+    assert_eq!(hull.len(), 4);
+}
+
+#[test]
+fn p1_zero_alloc_parser_handles_signs_exponents_leading_dot_and_comments() {
+    let gcode = "G21 G90 M4 S500 F1200\n\
+                 G0 X+1.5 Y-.25 ; trailing comment X999\n\
+                 (inline X-500) G1 X.5 Y1e1 S250\n\
+                 G1 X12.3456789012345 Y-2.5e-1\n\
+                 M5\n";
+    let moves = parse_moves(gcode);
+    assert_eq!(moves.len(), 3);
+    assert!((moves[0].x.unwrap() - 1.5).abs() < 1e-12);
+    assert!((moves[0].y.unwrap() + 0.25).abs() < 1e-12);
+    assert!((moves[1].x.unwrap() - 0.5).abs() < 1e-12);
+    assert!((moves[1].y.unwrap() - 10.0).abs() < 1e-12);
+    assert!((moves[2].x.unwrap() - 12.345_678_901_234_5).abs() < 1e-12);
+    assert!((moves[2].y.unwrap() + 0.25).abs() < 1e-12);
+
+    let ext = motion_extents(gcode).unwrap().unwrap();
+    assert!((ext.min_x - 0.0).abs() < 1e-9);
+    assert!((ext.max_x - 12.345_678_901_234_5).abs() < 1e-9);
+    assert!((ext.min_y + 0.25).abs() < 1e-9);
+    assert!((ext.max_y - 10.0).abs() < 1e-9);
+}
+
+#[test]
+fn p1_parallel_preview_outline_rgba_renders_clean_background_and_dark_stroke() {
+    // 触发 rayon 并行路径（w * h = 320 * 240 = 76800 >= 65536）
+    let square = vec![vec![
+        (10.0, 10.0),
+        (90.0, 10.0),
+        (90.0, 90.0),
+        (10.0, 90.0),
+        (10.0, 10.0),
+    ]];
+    let img = preview_outline_rgba(&square, 320, 240, 100.0, 100.0).unwrap();
+    assert_eq!(img.dimensions(), (320, 240));
+    // 远离开路径的角落必须是纯透明背景
+    assert_eq!(img.get_pixel(0, 0).0[3], 0);
+    assert_eq!(img.get_pixel(160, 120).0[3], 0);
+    // 路径覆盖区应存在明显深色不透明像素
+    let opaque_count = img.pixels().filter(|p| p.0[3] >= 200).count();
+    assert!(opaque_count > 500, "并行轮廓预览应渲染出完整轮廓线条");
+}

@@ -752,9 +752,8 @@ impl ApiService {
             if self.auth.is_some() {
                 lan_static_pin_update = Some((!trimmed.is_empty()).then(|| trimmed.to_owned()));
             } else {
-                let hash = (!trimmed.is_empty()).then(|| {
-                    serde_json::Value::String(hex::encode(Sha256::digest(trimmed.as_bytes())))
-                });
+                let hash = (!trimmed.is_empty())
+                    .then(|| serde_json::Value::String(crate::sha256_hex(trimmed.as_bytes())));
                 file_changes.push(("lan_static_pin_hash", hash));
             }
         }

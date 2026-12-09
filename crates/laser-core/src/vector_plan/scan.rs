@@ -139,42 +139,20 @@ impl FillOptions {
     }
 }
 
-/// 一条扫描线 `v` 与（已转到局部坐标的）轮廓的交段，从小到大。
-fn scanline_spans(contours: &[Vec<Point>], v: f64, rule: FillRule) -> Vec<(f64, f64)> {
-    let mut crossings: Vec<(f64, i32)> = Vec::new();
-    for path in contours {
-        for pair in path.windows(2) {
-            let (a, b) = (pair[0], pair[1]);
-            if (a.1 <= v && b.1 > v) || (b.1 <= v && a.1 > v) {
-                let t = (v - a.1) / (b.1 - a.1);
-                crossings.push((a.0 + t * (b.0 - a.0), if b.1 > a.1 { 1 } else { -1 }));
-            }
-        }
-    }
-    crossings.sort_by(|a, b| a.0.total_cmp(&b.0));
-    let inside = |winding: i32| match rule {
-        FillRule::NonZero => winding != 0,
-        FillRule::EvenOdd => winding % 2 != 0,
-    };
-    let mut spans = Vec::new();
-    let mut winding = 0;
-    let mut start = 0.0;
-    for (u, dir) in crossings {
-        let was_inside = inside(winding);
-        winding += match rule {
-            FillRule::NonZero => dir,
-            FillRule::EvenOdd => 1,
-        };
-        if !was_inside && inside(winding) {
-            start = u;
-        } else if was_inside && !inside(winding) && u > start + EPS {
-            spans.push((start, u));
-        }
-    }
-    spans
+/// AET 活动边表的一条非水平局部边（保留原始端点、精确 dy 与边序，保证 0 ULP 与 NonZero 同 u 稳定等价）。
+#[derive(Clone, Copy)]
+struct ScanEdge {
+    y_min: f64,
+    y_max: f64,
+    ax: f64,
+    ay: f64,
+    dx: f64,
+    dy: f64,
+    dir: i32,
+    order: usize,
 }
 
-/// 一个扫描角度下的所有行（局部坐标）。
+/// 一个扫描角度下的所有行（局部坐标），使用 AET 活动边表避免每行遍历全部轮廓边。
 fn scan_rows(
     contours: &[Vec<Point>],
     options: &FillOptions,
@@ -182,20 +160,51 @@ fn scan_rows(
     sin: f64,
 ) -> Result<Vec<ScanRow>, SafetyError> {
     // 转到扫描方向为 +u 的局部坐标：u = x·cos + y·sin，v = −x·sin + y·cos
-    let local: Vec<Vec<Point>> = contours
-        .iter()
-        .map(|path| {
-            path.iter()
-                .map(|&(x, y)| (x * cos + y * sin, -x * sin + y * cos))
-                .collect()
-        })
-        .collect();
-    let (low, high) = local
-        .iter()
-        .flatten()
-        .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), p| {
-            (lo.min(p.1), hi.max(p.1))
-        });
+    let mut edges: Vec<ScanEdge> = Vec::with_capacity(contours.iter().map(Vec::len).sum());
+    let mut low = f64::INFINITY;
+    let mut high = f64::NEG_INFINITY;
+    let mut edge_order = 0usize;
+    for path in contours {
+        if path.len() < 2 {
+            for &(x, y) in path {
+                let v = -x * sin + y * cos;
+                low = low.min(v);
+                high = high.max(v);
+            }
+            continue;
+        }
+        let mut prev_u = path[0].0 * cos + path[0].1 * sin;
+        let mut prev_v = -path[0].0 * sin + path[0].1 * cos;
+        low = low.min(prev_v);
+        high = high.max(prev_v);
+        for &(x, y) in &path[1..] {
+            let u = x * cos + y * sin;
+            let v = -x * sin + y * cos;
+            low = low.min(v);
+            high = high.max(v);
+            let dy = v - prev_v;
+            if dy != 0.0 {
+                let (y_min, y_max, dir) = if v > prev_v {
+                    (prev_v, v, 1)
+                } else {
+                    (v, prev_v, -1)
+                };
+                edges.push(ScanEdge {
+                    y_min,
+                    y_max,
+                    ax: prev_u,
+                    ay: prev_v,
+                    dx: u - prev_u,
+                    dy,
+                    dir,
+                    order: edge_order,
+                });
+                edge_order += 1;
+            }
+            prev_u = u;
+            prev_v = v;
+        }
+    }
     if !low.is_finite() || !high.is_finite() || high - low <= EPS {
         return Ok(Vec::new());
     }
@@ -203,14 +212,54 @@ fn scan_rows(
     if count > MAX_FILL_SEGMENTS {
         return Err(SafetyError("填充行数过多，请加大线距或缩小尺寸"));
     }
-    let mut rows = Vec::new();
+
+    edges.sort_unstable_by(|a, b| a.y_min.total_cmp(&b.y_min));
+    let inside = |winding: i32| match options.rule {
+        FillRule::NonZero => winding != 0,
+        FillRule::EvenOdd => winding % 2 != 0,
+    };
+
+    let mut rows = Vec::with_capacity(count);
+    let mut active: Vec<ScanEdge> = Vec::with_capacity(128);
+    let mut crossings: Vec<(f64, i32, usize)> = Vec::with_capacity(128);
+    let mut edge_idx = 0usize;
     let mut total = 0usize;
+
     for row in 0..count {
         let v = low + options.spacing * (row as f64 + 0.5);
         if v >= high {
             break;
         }
-        let spans = scanline_spans(&local, v, options.rule);
+        while edge_idx < edges.len() && edges[edge_idx].y_min <= v {
+            let e = edges[edge_idx];
+            edge_idx += 1;
+            if e.y_max > v {
+                active.push(e);
+            }
+        }
+        active.retain(|e| e.y_max > v);
+        crossings.clear();
+        for e in &active {
+            let u = e.ax + ((v - e.ay) / e.dy) * e.dx;
+            crossings.push((u, e.dir, e.order));
+        }
+        crossings.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.2.cmp(&b.2)));
+
+        let mut spans = Vec::new();
+        let mut winding = 0;
+        let mut start = 0.0;
+        for &(u, dir, _) in &crossings {
+            let was_inside = inside(winding);
+            winding += match options.rule {
+                FillRule::NonZero => dir,
+                FillRule::EvenOdd => 1,
+            };
+            if !was_inside && inside(winding) {
+                start = u;
+            } else if was_inside && !inside(winding) && u > start + EPS {
+                spans.push((start, u));
+            }
+        }
         total += spans.len();
         if total > MAX_FILL_SEGMENTS {
             return Err(SafetyError("填充线段过多，请加大线距或缩小尺寸"));
@@ -327,4 +376,158 @@ pub fn scan_fill(contours: &[Vec<Point>], options: &FillOptions) -> Result<Vec<U
         }));
     }
     Ok(units)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn aet_scan_fill_matches_naive_reference_on_complex_polygons() {
+        // 含外框、内孔、凹多边形与重叠区域的复合轮廓
+        let contours = vec![
+            vec![
+                (0.0, 0.0),
+                (40.0, 0.0),
+                (40.0, 30.0),
+                (20.0, 18.0),
+                (0.0, 30.0),
+                (0.0, 0.0),
+            ],
+            vec![
+                (8.0, 4.0),
+                (16.0, 4.0),
+                (16.0, 14.0),
+                (8.0, 14.0),
+                (8.0, 4.0),
+            ],
+            vec![
+                (22.0, 3.0),
+                (34.0, 3.0),
+                (34.0, 15.0),
+                (22.0, 15.0),
+                (22.0, 3.0),
+            ],
+        ];
+
+        // 朴素全边扫描参考实现（与改造前一致）
+        let naive_scan_rows =
+            |closed: &[Vec<Point>], options: &FillOptions, cos: f64, sin: f64| -> Vec<ScanRow> {
+                let to_local = |p: Point| (p.0 * cos + p.1 * sin, -p.0 * sin + p.1 * cos);
+                let rotated: Vec<Vec<Point>> = closed
+                    .iter()
+                    .map(|p| p.iter().map(|&pt| to_local(pt)).collect())
+                    .collect();
+                let mut low = f64::INFINITY;
+                let mut high = f64::NEG_INFINITY;
+                for pt in rotated.iter().flatten() {
+                    low = low.min(pt.1);
+                    high = high.max(pt.1);
+                }
+                let count = ((high - low) / options.spacing).ceil() as usize;
+                let inside = |winding: i32| match options.rule {
+                    FillRule::NonZero => winding != 0,
+                    FillRule::EvenOdd => winding % 2 != 0,
+                };
+                let mut rows = Vec::new();
+                for row in 0..count {
+                    let v = low + options.spacing * (row as f64 + 0.5);
+                    if v >= high {
+                        break;
+                    }
+                    let mut hits = Vec::new();
+                    for poly in &rotated {
+                        for pair in poly.windows(2) {
+                            let (a, b) = (pair[0], pair[1]);
+                            let (lo, hi) = if a.1 <= b.1 { (a.1, b.1) } else { (b.1, a.1) };
+                            if v >= lo && v < hi {
+                                let t = (v - a.1) / (b.1 - a.1);
+                                let u = a.0 + t * (b.0 - a.0);
+                                let dir = if b.1 > a.1 { 1 } else { -1 };
+                                hits.push((u, dir));
+                            }
+                        }
+                    }
+                    hits.sort_by(|a, b| a.0.total_cmp(&b.0));
+                    let mut spans = Vec::new();
+                    let mut winding = 0;
+                    let mut start = 0.0;
+                    for &(u, dir) in &hits {
+                        let was_inside = inside(winding);
+                        winding += match options.rule {
+                            FillRule::NonZero => dir,
+                            FillRule::EvenOdd => 1,
+                        };
+                        if !was_inside && inside(winding) {
+                            start = u;
+                        } else if was_inside && !inside(winding) && u > start + EPS {
+                            spans.push((start, u));
+                        }
+                    }
+                    if !spans.is_empty() {
+                        rows.push(ScanRow { v, spans });
+                    }
+                }
+                rows
+            };
+
+        for rule in [FillRule::EvenOdd, FillRule::NonZero] {
+            for &angle in &[0.0_f64, 37.0, 90.0, 135.0] {
+                let options = FillOptions {
+                    spacing: 0.75,
+                    rule,
+                    angle_deg: angle,
+                    ..FillOptions::new(0.75, rule)
+                };
+                let (sin, cos) = angle.to_radians().sin_cos();
+                let got: Vec<ScanRow> = scan_rows(&contours, &options, cos, sin)
+                    .unwrap()
+                    .into_iter()
+                    .filter(|r| !r.spans.is_empty())
+                    .collect();
+                let expected = naive_scan_rows(&contours, &options, cos, sin);
+                assert_eq!(
+                    got.len(),
+                    expected.len(),
+                    "row count mismatch rule={rule:?} angle={angle}"
+                );
+                for (gr, er) in got.iter().zip(expected.iter()) {
+                    assert!((gr.v - er.v).abs() <= 1e-12);
+                    assert_eq!(gr.spans.len(), er.spans.len());
+                    for (gs, es) in gr.spans.iter().zip(er.spans.iter()) {
+                        assert!(
+                            (gs.0 - es.0).abs() <= 1e-9 && (gs.1 - es.1).abs() <= 1e-9,
+                            "span mismatch rule={rule:?} angle={angle} got={gs:?} ref={es:?}"
+                        );
+                    }
+                }
+            }
+        }
+
+        // 审查回归：NonZero 下内孔下顶点恰好落在扫描线 v = 0.5 上，必须保持原边序不裂段
+        let v_on_tip = vec![
+            vec![
+                (0.0, 0.0),
+                (20.0, 0.0),
+                (20.0, 10.0),
+                (0.0, 10.0),
+                (0.0, 0.0),
+            ],
+            vec![(10.0, 0.5), (14.0, 5.0), (6.0, 5.0), (10.0, 0.5)],
+        ];
+        let opts = FillOptions::new(1.0, FillRule::NonZero);
+        let got_tip: Vec<ScanRow> = scan_rows(&v_on_tip, &opts, 1.0, 0.0)
+            .unwrap()
+            .into_iter()
+            .filter(|r| !r.spans.is_empty())
+            .collect();
+        let ref_tip = naive_scan_rows(&v_on_tip, &opts, 1.0, 0.0);
+        assert_eq!(got_tip.len(), ref_tip.len());
+        for (gr, er) in got_tip.iter().zip(ref_tip.iter()) {
+            assert_eq!(gr.spans.len(), er.spans.len());
+            for (gs, es) in gr.spans.iter().zip(er.spans.iter()) {
+                assert!((gs.0 - es.0).abs() <= 1e-12 && (gs.1 - es.1).abs() <= 1e-12);
+            }
+        }
+    }
 }

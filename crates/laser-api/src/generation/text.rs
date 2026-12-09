@@ -415,7 +415,7 @@ pub(crate) fn generate_text_artifacts(
     std::fs::write(&gcode_path, gcode.as_bytes()).map_err(|error| error.to_string())?;
     save_fast_rgba_png(&artifacts.preview, &preview_path)?;
 
-    let gcode_sha = hex::encode(sha2::Sha256::digest(gcode.as_bytes()));
+    let gcode_sha = crate::sha256_hex(gcode.as_bytes());
     let mut speed_warnings = Vec::new();
     let main_warning = if is_cut {
         cut_feed_exceeds_max_rate_warning(params.feed, &motion)

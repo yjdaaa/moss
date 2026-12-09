@@ -4,6 +4,13 @@
 
 ## [Unreleased]
 
+### 完成 P1 核心引擎多核扁平化、零文本重解析与硬件 SHA-256 加速（2026-12-09）
+
+- **现象**：大图光栅与复杂矢量链路存在单核串行、锯齿二维数组分配、百万行 `format!` 堆拼接后重复解析 3 遍（工时/凸包/行程）、软件 SHA-256 限速，以及描摹 `HashSet`、全边扫描填充和无剪枝路径排序瓶颈，导致 2000×2000 光栅后端耗 ~702 ms、12 并发吞吐仅 30 req/s。
+- **根因与修复**：`laser-core` 引入 `FlatGrid` 扁平网格与 `rayon` 数据并行，实现零 `unsafe`/无自旋数学无死锁斜切块波前并行抖动、`raster_plan_flat` 跳过无用正交扫描、定点字节并行逐字节等价 G-code 写出、1-bit Gray1 PNG 预览编码，以及直连 `PreparedScanline` 的精确工时/O(H) 凸包/行程包络分析（免 3 次文本重解析）；文本解析/凸包/多图层与轮廓预览改零分配与并行，描摹改为扁平整数边环并行简化，扫描填充改稳定 AET，路径优化改保守 AABB+`hypot` 剪枝；`laser-device`/`laser-api` 复用工作区 `ring` 硬件指令与流式分块计算 SHA-256（零新增构建依赖）。G-code 逐字节格式与安全门禁不变。
+- **验证**：新增逐字节定点写出、直连 IR 分析（含 `overscan=0`、多遍、折返截断、零位移段、半偶数舍入）、1-bit PNG 往返、12 线程无死锁波前抖动、AET、AABB 剪枝、扁平描摹与 `ring` 流式 SHA-256 差分单测；实测 2000² 光栅 702.4→48.4 ms（14.5×，写出+分析 601.9→11.3 ms 提 53.4×）、1000² API 预览 218.8→26.0 ms、12 并发 30.1→191.2 req/s、BMP 描摹 18.7×、扫描填充 14.0×、路径优化 14.4×；`node scripts/verify.mjs --finish` 全工作区验证通过。未接实体激光机实测。
+- **关联**：`Cargo.toml`、`crates/laser-core/src/{raster,image,image_job,trace,path_opt,vector_plan/scan,gcode/{mod,raster,writer,parse,framing,job,preview,tests}}.rs`、`crates/laser-device/src/preflight.rs`、`crates/laser-api/src/{lib,auth,send,workflow,routes/system,material_lab/preview,material_lab_patterns,generation/{mod,options,image_upload,draw,draw_layers,text}}.rs`。
+
 ### 固化核心链路性能基准并完成 P0 冗余消除：字体缓存、零多余解码、工作台 G-code 按需懒加载与孪生防双解析/防 OOM（2026-12-09）
 
 - **现象**：文字生成每次重复读盘 20~40 MB 系统 CJK 字体；画板纯矢量/多图层预览重复解析大请求并无用解码 PNG、回传并落库数 MB `scene_json`；图片描边空跑光栅抖动、原图快照重复 PNG 编码、过程记录在 HTTP 线程同步读盘几十 MB 附件；工作台每次预览静默拉取整份 `.gcode` 多次拆行，数字孪生切任务触发双解析且大幅面（>384 mm）烧灼画布突破 1536 px 封顶暴涨内存。

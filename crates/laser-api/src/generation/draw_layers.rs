@@ -9,7 +9,6 @@ use crate::sketch::{SketchGeometry, VectorStyle, partition_explicit_layers};
 use laser_contracts::{AirAssistCapability, AirAssistCommand};
 use laser_core::gcode::{LayerBody, LayerKind};
 use serde_json::{Map, Value, json};
-use sha2::Digest;
 
 const CONFLICTING_TOP_KEYS: &[&str] = &[
     "mode",
@@ -404,7 +403,7 @@ pub(super) fn generate_draw_layers_artifacts(
     };
 
     let image_bytes = decode_data_url_bytes(image_data_url, "image_data_url")?;
-    let fingerprint = hex::encode(sha2::Sha256::digest(&image_bytes));
+    let fingerprint = crate::sha256_hex(&image_bytes);
     // 多图层只用整图宽高做排版比例，不解码像素也不做 flatten_on_white（P0）
     let (img_w, img_h) = decode_image_dimensions(&image_bytes)?;
     if img_w == 0 || img_h == 0 {
@@ -909,7 +908,7 @@ pub(super) fn generate_draw_layers_artifacts(
     // 合并后的 G-code 文件只落盘一次、只计算一次 SHA-256，算完不再修改
     let gcode_name = format!("{id}.gcode");
     std::fs::write(root.join(&gcode_name), gcode_str.as_bytes()).map_err(|e| e.to_string())?;
-    let gcode_sha = hex::encode(sha2::Sha256::digest(gcode_str.as_bytes()));
+    let gcode_sha = crate::sha256_hex(gcode_str.as_bytes());
 
     let estimate = laser_core::gcode::estimate_time_with(&gcode_str, &motion.profile);
 

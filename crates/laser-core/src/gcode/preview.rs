@@ -1,7 +1,8 @@
 //! 预览：轮廓栅格化成图片，G-code 文件解析成可画的轨迹（圆弧拆成折线）。
 
-use super::parse::words;
+use super::parse::for_each_word;
 use laser_contracts::geometry::Paths;
+use rayon::prelude::*;
 use std::f64::consts::TAU;
 
 /// 把像素坐标系中的线段裁剪到 `[min, max]` 矩形内（Liang–Barsky），返回可见部分的参数区间 `(t0, t1)`；
@@ -142,8 +143,6 @@ pub fn preview_outline_rgba_with_options(
         return Err("invalid preview dimensions");
     }
 
-    let mut image = image::RgbaImage::from_pixel(width, height, image::Rgba([0, 0, 0, 0]));
-
     let mut min_x = f64::INFINITY;
     let mut min_y = f64::INFINITY;
     let mut max_x = f64::NEG_INFINITY;
@@ -179,27 +178,31 @@ pub fn preview_outline_rgba_with_options(
     let offset_x = margin_x + (draw_w - content_w * scale) * 0.5 - min_x * scale;
     let offset_y = margin_y + (draw_h - content_h * scale) * 0.5 - min_y * scale;
 
+    let w_usize = width as usize;
+    let h_usize = height as usize;
     let w_i32 = width as i32;
     let h_i32 = height as i32;
+    // 先将线芯栅格化到带 2px 外边距的单字节掩码（消除每步 25 次重叠像素写），
+    // 再按行并行扫描 5×5 邻域一次性写入三层激光等离子光晕（与原 25 邻域叠画 100% 逐像素等价）。
+    let pad = 2usize;
+    let mw = w_usize + pad * 2;
+    let mh = h_usize + pad * 2;
+    let mut mask = vec![0_u8; mw * mh];
+    let mut row_has_core = vec![false; mh];
 
     for path in paths {
         if path.len() < 2 {
             continue;
         }
-        let mut pairs: Vec<(
-            laser_contracts::geometry::Point,
-            laser_contracts::geometry::Point,
-        )> = path.windows(2).map(|w| (w[0], w[1])).collect();
-        if close_paths && path.len() > 2 {
+        let close_seg = if close_paths && path.len() > 2 {
             let first = path[0];
             let last = *path.last().unwrap();
-            if (first.0 - last.0).hypot(first.1 - last.1) > 0.01 {
-                pairs.push((last, first));
-            }
-        }
-        for (p0, p1) in pairs {
-            let (x0, y0) = p0;
-            let (x1, y1) = p1;
+            ((first.0 - last.0).hypot(first.1 - last.1) > 0.01).then_some((last, first))
+        } else {
+            None
+        };
+        let iter = path.windows(2).map(|w| (w[0], w[1])).chain(close_seg);
+        for ((x0, y0), (x1, y1)) in iter {
             if !x0.is_finite() || !y0.is_finite() || !x1.is_finite() || !y1.is_finite() {
                 return Err("path contains non-finite coordinates");
             }
@@ -220,43 +223,78 @@ pub fn preview_outline_rgba_with_options(
             let (sx0, sy0) = (px0 + (px1 - px0) * t0, py0 + (py1 - py0) * t0);
             let (sx1, sy1) = (px0 + (px1 - px0) * t1, py0 + (py1 - py0) * t1);
             let dist_px = (sx1 - sx0).hypot(sy1 - sy0);
-            let steps = (dist_px * 2.0).ceil() as u32;
-            let steps = steps.max(1);
+            let steps = ((dist_px * 2.0).ceil() as u32).max(1);
+            let inv_steps = 1.0 / f64::from(steps);
+            let dx_s = (sx1 - sx0) * inv_steps;
+            let dy_s = (sy1 - sy0) * inv_steps;
 
             for step in 0..=steps {
-                let t = f64::from(step) / f64::from(steps);
-                let cx = (sx0 + (sx1 - sx0) * t).round() as i32;
-                let cy = (sy0 + (sy1 - sy0) * t).round() as i32;
-
-                // 绘制高对比度多层激光等离子发光线条 (3px 线宽 + 高光白芯)
-                for dy in -2..=2 {
-                    for dx in -2..=2 {
-                        let nx = cx + dx;
-                        let ny = cy + dy;
-                        if nx >= 0 && ny >= 0 && nx < w_i32 && ny < h_i32 {
-                            let d2 = dx * dx + dy * dy;
-                            let target_pixel = image.get_pixel_mut(nx as u32, ny as u32);
-                            if d2 == 0 {
-                                // 白炽线芯
-                                *target_pixel = image::Rgba([240, 252, 255, 255]);
-                            } else if d2 <= 2 {
-                                // 激光青高能主光束
-                                if target_pixel.0[3] < 220 {
-                                    *target_pixel = image::Rgba([0, 229, 255, 220]);
-                                }
-                            } else if d2 <= 4 {
-                                // 柔和外围等离子光晕
-                                if target_pixel.0[3] < 90 {
-                                    *target_pixel = image::Rgba([0, 229, 255, 90]);
-                                }
-                            }
-                        }
-                    }
+                let s = f64::from(step);
+                let cx = (sx0 + dx_s * s).round() as i32;
+                let cy = (sy0 + dy_s * s).round() as i32;
+                if cx >= -2 && cy >= -2 && cx < w_i32 + 2 && cy < h_i32 + 2 {
+                    let my = (cy + 2) as usize;
+                    let mx = (cx + 2) as usize;
+                    mask[my * mw + mx] = 1;
+                    row_has_core[my] = true;
                 }
             }
         }
     }
 
+    let mut rgba = vec![0_u8; w_usize * h_usize * 4];
+    let shade_row = |y: usize, dst_row: &mut [u8]| {
+        let my = y + pad;
+        if !(row_has_core[my - 2]
+            || row_has_core[my - 1]
+            || row_has_core[my]
+            || row_has_core[my + 1]
+            || row_has_core[my + 2])
+        {
+            return;
+        }
+        let r_m2 = &mask[(my - 2) * mw..(my - 1) * mw];
+        let r_m1 = &mask[(my - 1) * mw..my * mw];
+        let r_0 = &mask[my * mw..(my + 1) * mw];
+        let r_p1 = &mask[(my + 1) * mw..(my + 2) * mw];
+        let r_p2 = &mask[(my + 2) * mw..(my + 3) * mw];
+        for x in 0..w_usize {
+            let mx = x + pad;
+            let px: [u8; 4] = if r_0[mx] != 0 {
+                // d2 == 0: 白炽线芯
+                [240, 252, 255, 255]
+            } else if r_0[mx - 1] != 0
+                || r_0[mx + 1] != 0
+                || r_m1[mx - 1] != 0
+                || r_m1[mx] != 0
+                || r_m1[mx + 1] != 0
+                || r_p1[mx - 1] != 0
+                || r_p1[mx] != 0
+                || r_p1[mx + 1] != 0
+            {
+                // d2 <= 2: 激光青高能主光束
+                [0, 229, 255, 220]
+            } else if r_0[mx - 2] != 0 || r_0[mx + 2] != 0 || r_m2[mx] != 0 || r_p2[mx] != 0 {
+                // d2 == 4: 柔和外围等离子光晕
+                [0, 229, 255, 90]
+            } else {
+                continue;
+            };
+            let off = x * 4;
+            dst_row[off..off + 4].copy_from_slice(&px);
+        }
+    };
+    if w_usize * h_usize >= 32_768 {
+        rgba.par_chunks_exact_mut(w_usize * 4)
+            .enumerate()
+            .for_each(|(y, row)| shade_row(y, row));
+    } else {
+        for (y, row) in rgba.chunks_exact_mut(w_usize * 4).enumerate() {
+            shade_row(y, row);
+        }
+    }
+    let image = image::RgbaImage::from_raw(width, height, rgba)
+        .expect("preview rgba buffer matches dimensions");
     Ok(image)
 }
 
@@ -496,32 +534,72 @@ pub fn preview_toolpath(text: &str) -> PreviewToolpath {
         bounds.3 = bounds.3.max(y);
     };
     for line in text.lines() {
-        let ws = words(line);
-        if ws.is_empty() {
+        let mut any_word = false;
+        let mut has_g20 = false;
+        let mut has_g21 = false;
+        let mut has_g90 = false;
+        let mut has_g91 = false;
+        let mut has_g17 = false;
+        let mut has_g18_19 = false;
+        let mut has_g92 = false;
+        let mut has_skip_g = false;
+        let mut line_motion: Option<i32> = None;
+        let mut x: Option<f64> = None;
+        let mut y: Option<f64> = None;
+        let mut r_val: Option<f64> = None;
+        let mut i_val: Option<f64> = None;
+        let mut j_val: Option<f64> = None;
+
+        for_each_word(line, |letter, value| {
+            any_word = true;
+            match letter {
+                b'G' => {
+                    let rounded = value.round();
+                    if (value - rounded).abs() < 1e-9 {
+                        match rounded as i32 {
+                            0..=3 => line_motion = Some(rounded as i32),
+                            20 => has_g20 = true,
+                            21 => has_g21 = true,
+                            90 => has_g90 = true,
+                            91 => has_g91 = true,
+                            17 => has_g17 = true,
+                            18 | 19 => has_g18_19 = true,
+                            92 => has_g92 = true,
+                            53 | 28 | 30 | 10 => has_skip_g = true,
+                            _ => {}
+                        }
+                    }
+                }
+                b'X' => x = Some(value),
+                b'Y' => y = Some(value),
+                b'R' => r_val = Some(value),
+                b'I' => i_val = Some(value),
+                b'J' => j_val = Some(value),
+                _ => {}
+            }
+        });
+        if !any_word {
             continue;
         }
-        let has = |code: f64| ws.iter().any(|&(l, v)| l == 'G' && (v - code).abs() < 1e-9);
-        let word = |letter: char| ws.iter().rev().find(|(l, _)| *l == letter).map(|(_, v)| *v);
-        if has(20.0) {
+        if has_g20 {
             unit = 25.4;
         }
-        if has(21.0) {
+        if has_g21 {
             unit = 1.0;
         }
-        if has(90.0) {
+        if has_g90 {
             absolute = true;
         }
-        if has(91.0) {
+        if has_g91 {
             absolute = false;
         }
-        if has(17.0) {
+        if has_g17 {
             xy_plane = true;
         }
-        if has(18.0) || has(19.0) {
+        if has_g18_19 {
             xy_plane = false;
         }
-        let (x, y) = (word('X'), word('Y'));
-        if has(92.0) {
+        if has_g92 {
             if let Some(v) = x {
                 ox = px - v * unit;
             }
@@ -534,17 +612,11 @@ pub fn preview_toolpath(text: &str) -> PreviewToolpath {
             }
             continue;
         }
-        for &(letter, value) in &ws {
-            if letter == 'G' {
-                for code in [0, 1, 2, 3] {
-                    if (value - f64::from(code)).abs() < 1e-9 {
-                        motion = code;
-                    }
-                }
-            }
+        if let Some(m) = line_motion {
+            motion = m;
         }
         // 机床坐标 / 回参考点之类的行无法知道终点：预览里跳过（发送前的范围复核会拒绝这类文件）
-        if [53.0, 28.0, 30.0, 10.0].iter().any(|code| has(*code)) {
+        if has_skip_g {
             continue;
         }
         if x.is_none() && y.is_none() {
@@ -573,11 +645,8 @@ pub fn preview_toolpath(text: &str) -> PreviewToolpath {
                 include(px, py);
             }
             let arc = if (motion == 2 || motion == 3) && xy_plane {
-                let r = word('R').map(|r| r * unit);
-                let ij = (
-                    word('I').unwrap_or(0.0) * unit,
-                    word('J').unwrap_or(0.0) * unit,
-                );
+                let r = r_val.map(|r| r * unit);
+                let ij = (i_val.unwrap_or(0.0) * unit, j_val.unwrap_or(0.0) * unit);
                 let points = tessellate_arc((px, py), (tx, ty), motion == 3, r, ij, &mut budget);
                 if points.is_none() {
                     out.arcs_simplified += 1;

@@ -259,7 +259,7 @@ impl ApiService {
         let gcode_name = format!("{calibration_id}.gcode");
         std::fs::write(root.join(&gcode_name), gcode.as_bytes())
             .map_err(|e| (500, failure(format!("写入测试 G-code 失败: {e}"), None)))?;
-        let gcode_sha = hex::encode(Sha256::digest(gcode.as_bytes()));
+        let gcode_sha = crate::sha256_hex(gcode.as_bytes());
         let estimate = laser_core::gcode::estimate_time_with(&gcode, &motion.profile);
         let round_mm = |v: f64| (v * 1000.0).round() / 1000.0;
         let now = unix_seconds();

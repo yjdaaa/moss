@@ -524,10 +524,9 @@ pub(crate) fn time_estimate_json(
     })
 }
 
-/// 走边框“橡皮筋”轮廓（2026-11-16）：出光点的凸包，以激光头起点为原点，`[[x, y], …]`；
-/// 含圆弧或出光点不足时为 null，前端退回外接矩形。
-pub(crate) fn frame_hull_json(gcode: &str) -> serde_json::Value {
-    laser_core::gcode::burn_hull(gcode).map_or(serde_json::Value::Null, |hull| {
+/// 将已算好的凸包顶点列表格式化为 API JSON（`[[x, y], …]`，精确到 0.001 mm）。
+pub(crate) fn frame_hull_points_json(hull: Option<&[(f64, f64)]>) -> serde_json::Value {
+    hull.map_or(serde_json::Value::Null, |hull| {
         let round = |v: f64| (v * 1000.0).round() / 1000.0;
         serde_json::json!(
             hull.iter()
@@ -535,6 +534,12 @@ pub(crate) fn frame_hull_json(gcode: &str) -> serde_json::Value {
                 .collect::<Vec<_>>()
         )
     })
+}
+
+/// 走边框“橡皮筋”轮廓（2026-11-16）：出光点的凸包，以激光头起点为原点，`[[x, y], …]`；
+/// 含圆弧或出光点不足时为 null，前端退回外接矩形。
+pub(crate) fn frame_hull_json(gcode: &str) -> serde_json::Value {
+    frame_hull_points_json(laser_core::gcode::burn_hull(gcode).as_deref())
 }
 
 /// 请求里的 `fill_options` 解析结果；`auto` 表示过扫描按速度与加速度自动算；

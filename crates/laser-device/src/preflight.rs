@@ -1,4 +1,4 @@
-use sha2::{Digest, Sha256};
+use std::io::Read;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SendPreflight {
@@ -8,6 +8,23 @@ pub struct SendPreflight {
     pub gcode_path: Option<std::path::PathBuf>,
     pub workflow_snapshot_valid: bool,
     pub calibration_sha_valid: bool,
+}
+
+/// 复用工作区 `ring` 硬件加速指令流式计算物理文件 SHA-256（避免整文件读入内存）。
+fn sha256_file_hex(path: &std::path::Path) -> Result<String, String> {
+    let mut file = std::fs::File::open(path).map_err(|e| format!("读取 G-code 文件失败: {e}"))?;
+    let mut ctx = ring::digest::Context::new(&ring::digest::SHA256);
+    let mut buf = [0_u8; 65536];
+    loop {
+        let n = match file.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => n,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(format!("读取 G-code 文件失败: {e}")),
+        };
+        ctx.update(&buf[..n]);
+    }
+    Ok(hex::encode(ctx.finish().as_ref()))
 }
 
 pub fn authorize_send(preflight: &SendPreflight) -> Result<(), String> {
@@ -27,8 +44,7 @@ pub fn authorize_send(preflight: &SendPreflight) -> Result<(), String> {
         if !path.is_file() {
             return Err("G-code 文件不存在，拒绝发送".into());
         }
-        let bytes = std::fs::read(path).map_err(|e| format!("读取 G-code 文件失败: {e}"))?;
-        hex::encode(Sha256::digest(&bytes))
+        sha256_file_hex(path)?
     } else if let Some(sha) = &preflight.actual_sha256 {
         sha.clone()
     } else {
@@ -47,6 +63,7 @@ pub fn authorize_send(preflight: &SendPreflight) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use sha2::{Digest, Sha256};
 
     #[test]
     fn send_preflight_verifies_three_gates_strictly() {
@@ -80,5 +97,23 @@ mod tests {
         bad_auth.workflow_snapshot_valid = false;
         bad_auth.calibration_sha_valid = false;
         assert!(authorize_send(&bad_auth).is_err());
+    }
+
+    #[test]
+    fn ring_streaming_sha256_matches_sha2_across_chunk_boundaries() {
+        let temp = tempfile::tempdir().unwrap();
+        for &(name, size) in &[
+            ("empty.gcode", 0usize),
+            ("one.gcode", 1),
+            ("exact_chunk.gcode", 65536),
+            ("multi_chunk.gcode", 65536 * 2 + 137),
+        ] {
+            let data: Vec<u8> = (0..size).map(|i| ((i * 31 + 7) & 255) as u8).collect();
+            let path = temp.path().join(name);
+            std::fs::write(&path, &data).unwrap();
+            let expected = hex::encode(Sha256::digest(&data));
+            let got = sha256_file_hex(&path).unwrap();
+            assert_eq!(got, expected, "ring 流式 SHA-256 必须与 sha2 一致 ({name})");
+        }
     }
 }

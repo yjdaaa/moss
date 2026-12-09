@@ -18,8 +18,7 @@ pub(crate) fn sd_offline_upload_payload(
             text.push_str(&line);
             text.push('\n');
         }
-        use sha2::Digest;
-        let sha = hex::encode(sha2::Sha256::digest(text.as_bytes()));
+        let sha = crate::sha256_hex(text.as_bytes());
         return (text.into_bytes(), sha);
     }
     if !scale_factor.is_finite() || scale_factor <= 0.0 || (scale_factor - 1.0).abs() < 1e-6 {
@@ -30,8 +29,7 @@ pub(crate) fn sd_offline_upload_payload(
         text.push_str(&laser_device::rescale_gcode_line_s(line, scale_factor));
         text.push('\n');
     }
-    use sha2::Digest;
-    let sha = hex::encode(sha2::Sha256::digest(text.as_bytes()));
+    let sha = crate::sha256_hex(text.as_bytes());
     (text.into_bytes(), sha)
 }
 
@@ -183,8 +181,7 @@ fn read_and_verify_gcode(
     let text = std::fs::read_to_string(gcode_path)
         .map_err(|e| (500, failure(format!("读取 G-code 文件失败: {e}"), None)))?;
     let bytes = text.as_bytes().to_vec();
-    use sha2::Digest;
-    let sha256 = hex::encode(sha2::Sha256::digest(&bytes));
+    let sha256 = crate::sha256_hex(&bytes);
     if !sha256.eq_ignore_ascii_case(expected_sha) {
         return Err((
             400,

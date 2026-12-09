@@ -102,7 +102,7 @@ impl AuthManager {
                 if raw.len() != 6 || !raw.bytes().all(|b| b.is_ascii_digit()) {
                     return Err("自定义配对码必须是 6 位数字".to_owned());
                 }
-                Some(hex::encode(Sha256::digest(raw.as_bytes())))
+                Some(crate::sha256_hex(raw.as_bytes()))
             }
         };
         let mut state = self
@@ -178,7 +178,7 @@ impl AuthManager {
             && state
                 .static_pin_hash
                 .as_deref()
-                .is_some_and(|expected| expected == hex::encode(Sha256::digest(code.as_bytes())));
+                .is_some_and(|expected| expected == crate::sha256_hex(code.as_bytes()));
         if !dynamic_valid && !static_valid {
             let entry = state
                 .failures
@@ -193,7 +193,7 @@ impl AuthManager {
         let mut bytes = [0u8; 32];
         getrandom::fill(&mut bytes).map_err(|_| AuthError::Internal)?;
         let token = base64::engine::general_purpose::STANDARD.encode(bytes);
-        let token_hash = hex::encode(Sha256::digest(bytes));
+        let token_hash = crate::sha256_hex(&bytes);
         let pairing_id = format!("pair-{}", &token_hash[..12]);
         let mut next_tokens = state.tokens.clone();
         if next_tokens.len() >= 64
@@ -229,7 +229,7 @@ impl AuthManager {
         let raw = base64::engine::general_purpose::STANDARD
             .decode(bearer)
             .map_err(|_| AuthError::Unauthorized)?;
-        let hash = hex::encode(Sha256::digest(raw));
+        let hash = crate::sha256_hex(&raw);
         self.state
             .lock()
             .map_err(|_| AuthError::Internal)?

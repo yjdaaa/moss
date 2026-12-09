@@ -457,7 +457,7 @@ impl ApiService {
         let gcode_path = root.join(&gcode_name);
         std::fs::write(&gcode_path, gcode.as_bytes())
             .map_err(|e| (500, failure(format!("写入标定 G-code 失败: {e}"), None)))?;
-        let gcode_sha = hex::encode(Sha256::digest(gcode.as_bytes()));
+        let gcode_sha = crate::sha256_hex(gcode.as_bytes());
         let estimate = laser_core::gcode::estimate_time_with(&gcode, &motion.profile);
         let cells_json = cells
             .iter()

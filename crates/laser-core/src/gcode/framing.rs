@@ -1,6 +1,6 @@
 //! 走边框（Framing）：外接矩形、路径外框与出光段凸包轮廓。
 
-use super::parse::motion_segments;
+use super::parse::for_each_word;
 use laser_contracts::geometry::Paths;
 
 /// 生成红光轮廓预览 (Framing) G-code：
@@ -68,47 +68,34 @@ pub fn generate_paths_framing_gcode(
     generate_framing_gcode(min_x, min_y, max_x, max_y, feed_rate, power)
 }
 
-/// 走边框“橡皮筋”轮廓（2026-11-16，对齐 LightBurn Rubber Band Framing）：所有出光段端点的凸包，
-/// 坐标以开始时激光头位置为原点（已计入 `G92`），关光的过扫描与空走不算。
-/// 含圆弧（G2/G3，只知道端点、凸包会漏掉弧的外凸）或出光点不足 3 个时返回 `None`，由调用方退回外接矩形。
-/// 点太多时按 0.1 mm 容差简化，最多 [`MAX_FRAMING_OUTLINE_POINTS`] 个点。
-pub fn burn_hull(text: &str) -> Option<Vec<(f64, f64)>> {
-    let segments = motion_segments(text, 3000.0);
-    if segments.iter().any(|seg| seg.laser && seg.arc) {
-        return None;
-    }
-    let mut points: Vec<(f64, f64)> = segments
-        .iter()
-        .filter(|seg| seg.laser && seg.length > 0.0)
-        .flat_map(|seg| [seg.start, (seg.start.0 + seg.dx, seg.start.1 + seg.dy)])
-        .collect();
+/// 从候选点集合计算逆时针单调链凸包（与旧 `burn_hull` 精度、去重与简化上限完全一致）。
+pub(super) fn convex_hull_from_points(mut points: Vec<(f64, f64)>) -> Option<Vec<(f64, f64)>> {
     points.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)));
     points.dedup_by(|a, b| (a.0 - b.0).abs() < 1e-6 && (a.1 - b.1).abs() < 1e-6);
     if points.len() < 3 {
         return None;
     }
-    // 单调链凸包（逆时针，不含共线点）
     let cross = |o: (f64, f64), a: (f64, f64), b: (f64, f64)| {
         (a.0 - o.0) * (b.1 - o.1) - (a.1 - o.1) * (b.0 - o.0)
     };
-    let mut hull: Vec<(f64, f64)> = Vec::with_capacity(points.len() * 2);
-    for pass in 0..2 {
-        let start = hull.len();
-        let iter: Box<dyn Iterator<Item = &(f64, f64)>> = if pass == 0 {
-            Box::new(points.iter())
-        } else {
-            Box::new(points.iter().rev())
-        };
-        for &p in iter {
-            while hull.len() >= start + 2
-                && cross(hull[hull.len() - 2], hull[hull.len() - 1], p) <= 1e-12
-            {
-                hull.pop();
-            }
-            hull.push(p);
+    let mut hull: Vec<(f64, f64)> = Vec::with_capacity(points.len().min(512) * 2);
+    for &p in &points {
+        while hull.len() >= 2 && cross(hull[hull.len() - 2], hull[hull.len() - 1], p) <= 1e-12 {
+            hull.pop();
         }
-        hull.pop();
+        hull.push(p);
     }
+    hull.pop();
+    let upper_start = hull.len();
+    for &p in points.iter().rev() {
+        while hull.len() >= upper_start + 2
+            && cross(hull[hull.len() - 2], hull[hull.len() - 1], p) <= 1e-12
+        {
+            hull.pop();
+        }
+        hull.push(p);
+    }
+    hull.pop();
     if hull.len() < 3 {
         return None;
     }
@@ -122,6 +109,169 @@ pub fn burn_hull(text: &str) -> Option<Vec<(f64, f64)>> {
         }
     }
     Some(hull)
+}
+
+/// 走边框“橡皮筋”轮廓（2026-11-16，对齐 LightBurn Rubber Band Framing）：所有出光段端点的凸包，
+/// 坐标以开始时激光头位置为原点（已计入 `G92`），关光的过扫描与空走不算。
+/// 含圆弧（G2/G3，只知道端点、凸包会漏掉弧的外凸）或出光点不足 3 个时返回 `None`，由调用方退回外接矩形。
+/// 点太多时按 0.1 mm 容差简化，最多 [`MAX_FRAMING_OUTLINE_POINTS`] 个点。
+pub fn burn_hull(text: &str) -> Option<Vec<(f64, f64)>> {
+    let mut x = 0.0_f64;
+    let mut y = 0.0_f64;
+    let mut feed = 0.0_f64;
+    let mut power = 0.0_f64;
+    let mut motion = 0_i32;
+    let mut spindle = 5_i32;
+    let mut absolute = true;
+    let mut ox = 0.0_f64;
+    let mut oy = 0.0_f64;
+    let mut points: Vec<(f64, f64)> = Vec::new();
+    // 在线水平行极值压缩：同一水平扫描行 Y 仅需保留最左与最右出光端点即可数学等价地决定凸包，
+    // 将 229 万行光栅的 458 万个候选点在线压为 ~4000 个。
+    let mut row_y: Option<f64> = None;
+    let mut row_min_x = f64::INFINITY;
+    let mut row_max_x = f64::NEG_INFINITY;
+    let flush_row =
+        |pts: &mut Vec<(f64, f64)>, ry: &mut Option<f64>, min_x: &mut f64, max_x: &mut f64| {
+            if let Some(y_val) = ry.take() {
+                pts.push((*min_x, y_val));
+                if (*max_x - *min_x).abs() >= 1e-9 {
+                    pts.push((*max_x, y_val));
+                }
+                *min_x = f64::INFINITY;
+                *max_x = f64::NEG_INFINITY;
+            }
+        };
+
+    for line in text.lines() {
+        let mut any_word = false;
+        let mut has_g92 = false;
+        let mut has_g4 = false;
+        let mut first_x: Option<f64> = None;
+        let mut first_y: Option<f64> = None;
+        let mut i_val: Option<f64> = None;
+        let mut j_val: Option<f64> = None;
+        let mut r_val: Option<f64> = None;
+        let mut x_cnt = 0usize;
+        let mut y_cnt = 0usize;
+        let mut last_x = 0.0_f64;
+        let mut last_y = 0.0_f64;
+        let mut rel_dx = 0.0_f64;
+        let mut rel_dy = 0.0_f64;
+
+        for_each_word(line, |l, v| {
+            any_word = true;
+            match l {
+                b'G' => {
+                    let r = v.round();
+                    if r == 0.0 || r == 1.0 || r == 2.0 || r == 3.0 {
+                        motion = v as i32;
+                    } else if r == 90.0 {
+                        absolute = true;
+                    } else if r == 91.0 {
+                        absolute = false;
+                    } else if r == 92.0 {
+                        has_g92 = true;
+                    } else if r == 4.0 {
+                        has_g4 = true;
+                    }
+                }
+                b'M' if (3.0..=5.0).contains(&v) => spindle = v as i32,
+                b'F' => feed = v,
+                b'S' => power = v,
+                b'I' => i_val = Some(v),
+                b'J' => j_val = Some(v),
+                b'R' => r_val = Some(v),
+                b'X' => {
+                    if first_x.is_none() {
+                        first_x = Some(v);
+                    }
+                    x_cnt += 1;
+                    last_x = v;
+                    rel_dx += v;
+                }
+                b'Y' => {
+                    if first_y.is_none() {
+                        first_y = Some(v);
+                    }
+                    y_cnt += 1;
+                    last_y = v;
+                    rel_dy += v;
+                }
+                _ => {}
+            }
+        });
+        if !any_word {
+            continue;
+        }
+        if has_g92 {
+            if let Some(v) = first_x {
+                ox = x - v;
+            }
+            if let Some(v) = first_y {
+                oy = y - v;
+            }
+            continue;
+        }
+        let px = x;
+        let py = y;
+        if x_cnt > 0 {
+            x = if absolute { last_x + ox } else { x + rel_dx };
+        }
+        if y_cnt > 0 {
+            y = if absolute { last_y + oy } else { y + rel_dy };
+        }
+        if has_g4 {
+            continue;
+        }
+        let laser = power > 0.0 && (spindle == 3 || (spindle == 4 && motion != 0));
+        if !laser {
+            continue;
+        }
+        let rate = if motion == 0 {
+            3000.0
+        } else {
+            feed.min(3000.0)
+        };
+        if rate <= 0.0 {
+            continue;
+        }
+        if motion == 2 || motion == 3 {
+            // 仅按解析出的实际圆弧词判断是否有真实出光圆弧（大小写不敏感且忽略注释，兼容 I/J 正半径整圆）
+            let chord = (x - px).hypot(y - py);
+            let has_ij_full = matches!((i_val, j_val), (Some(i), Some(j)) if i.hypot(j) > 0.0);
+            let has_r_arc = matches!(
+                r_val,
+                Some(r) if r.abs() > 0.0 && chord <= 2.0 * r.abs() && (chord > 0.0 || r < 0.0)
+            );
+            if chord > 0.0 || has_ij_full || has_r_arc {
+                return None;
+            }
+            continue;
+        }
+        if (x - px) == 0.0 && (y - py) == 0.0 {
+            continue;
+        }
+        if (y - py).abs() < 1e-12 {
+            if let Some(cur_ry) = row_y
+                && (cur_ry - y).abs() < 1e-12
+            {
+                row_min_x = row_min_x.min(px).min(x);
+                row_max_x = row_max_x.max(px).max(x);
+            } else {
+                flush_row(&mut points, &mut row_y, &mut row_min_x, &mut row_max_x);
+                row_y = Some(y);
+                row_min_x = px.min(x);
+                row_max_x = px.max(x);
+            }
+        } else {
+            flush_row(&mut points, &mut row_y, &mut row_min_x, &mut row_max_x);
+            points.push((px, py));
+            points.push((x, y));
+        }
+    }
+    flush_row(&mut points, &mut row_y, &mut row_min_x, &mut row_max_x);
+    convex_hull_from_points(points)
 }
 
 /// 走边框轮廓最多几个点。

@@ -12,12 +12,12 @@ use laser_core::font::{find_system_font_for_text, system_font_candidates};
 use laser_core::gcode::{
     LayerBody, LayerKind, MotionProfile, RasterWriterOptions, WriterOptions, burn_hull,
     estimate_time_with, last_body_xy, motion_extents, preview_outline_rgba_with_options,
-    write_layered_job, write_outline, write_raster, write_steps_body,
+    write_layered_job, write_outline, write_raster, write_raster_with_analysis, write_steps_body,
 };
 use laser_core::image_job::{ImageRasterOptions, ToneMode, flatten_on_white, prepare_raster};
 use laser_core::path_opt::optimize_with_threshold;
-use laser_core::raster::raster_plan_with_direction;
-use laser_core::trace::{TraceOptions, trace_grayscale};
+use laser_core::raster::raster_plan_flat;
+use laser_core::trace::{TraceOptions, trace_grayscale_flat};
 use laser_core::vector_plan::{
     FillGrouping, FillOptions, FillRule, PlanOptions, Unit, plan, scan_fill,
 };
@@ -83,8 +83,7 @@ fn bench_raster(label: &str, size: u32, target_mm: f64, mode: ToneMode) {
     let t_prep = ms(t);
 
     let t = Instant::now();
-    let plan = raster_plan_with_direction(&prepared.bitmap, "horizontal", "scanline")
-        .expect("raster_plan");
+    let plan = raster_plan_flat(&prepared.bitmap, "horizontal", "scanline").expect("raster_plan");
     let t_plan = ms(t);
 
     let wopts = RasterWriterOptions {
@@ -125,22 +124,45 @@ fn bench_raster(label: &str, size: u32, target_mm: f64, mode: ToneMode) {
     let ext = motion_extents(&gcode).expect("motion_extents");
     let t_ext = ms(t);
 
+    let t_ir = Instant::now();
+    let bundle = write_raster_with_analysis(
+        &plan,
+        prepared.grid_width as usize,
+        prepared.grid_height as usize,
+        &wopts,
+        1,
+        &MotionProfile::default(),
+    )
+    .expect("write_raster_with_analysis");
+    let t_bundle = ms(t_ir);
+    assert_eq!(bundle.gcode.len(), gcode.len());
+
+    let t_png = Instant::now();
+    let png_bytes = prepared.encode_preview_png().expect("encode_preview_png");
+    let t_png = ms(t_png);
+
     println!(
-        "[{label}] total={:.2}ms | dec={:.2} flat={:.2} prep={:.2} plan={:.2} write={:.2} est={:.2} hull={:.2} ext={:.2} | lines={} bytes={:.2}MB est={:.1}s hull_pts={} ext_ok={}",
+        "[{label}] total_old_path={:.2}ms ir_e2e={:.2}ms | dec={:.2} flat={:.2} prep={:.2} plan={:.2} write={:.2} ir_w+an={:.2} png1b={:.2}({:.1}KB) | text_est={:.2} text_hull={:.2} text_ext={:.2} | lines={} bytes={:.2}MB est={:.1}s(ir={:.1}s) hull={}(ir={}) ext_ok={}",
         ms(t_total),
+        t_dec + t_flat + t_prep + t_plan + t_bundle + t_png,
         t_dec,
         t_flat,
         t_prep,
         t_plan,
         t_write,
+        t_bundle,
+        t_png,
+        png_bytes.len() as f64 / 1e3,
         t_est,
         t_hull,
         t_ext,
-        gcode.lines().count(),
+        bundle.gcode_lines,
         gcode.len() as f64 / 1e6,
         est.estimated_seconds,
-        hull.map_or(0, |h| h.len()),
-        ext.is_some(),
+        bundle.time_estimate.estimated_seconds,
+        hull.as_ref().map_or(0, Vec::len),
+        bundle.burn_hull.as_ref().map_or(0, Vec::len),
+        ext.is_some() && bundle.extents.is_some(),
     );
 }
 
@@ -157,11 +179,10 @@ fn bench_outline_fixture() {
 
     let (w, h) = luma.dimensions();
     let t = Instant::now();
-    let gray: Vec<Vec<u8>> = (0..h)
-        .map(|y| (0..w).map(|x| luma.get_pixel(x, y).0[0]).collect())
-        .collect();
-    let traced = trace_grayscale(
-        &gray,
+    let traced = trace_grayscale_flat(
+        luma.as_raw(),
+        w as usize,
+        h as usize,
         &TraceOptions {
             size_mm: 100.0,
             width_mm: Some(100.0),
