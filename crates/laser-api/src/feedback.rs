@@ -991,6 +991,31 @@ impl ApiService {
                         base64::engine::general_purpose::STANDARD.encode(bytes)
                     )),
                 );
+                if !input.contains_key("scene_json")
+                    && let Some(scene_name) = workflow["artifacts"]["scene_file"]
+                        .as_str()
+                        .filter(|s| !s.is_empty())
+                {
+                    let mut scene_roots = vec![root.clone()];
+                    if let Some(up) = self.upload_root.as_ref()
+                        && !scene_roots.contains(up)
+                    {
+                        scene_roots.push(up.clone());
+                    }
+                    let scene_path =
+                        resolve_preview_file(std::path::Path::new(scene_name), &scene_roots)
+                            .map_err(|_| {
+                                "画板场景文件缺失或损坏，无法按原矢量重新生成，请回画板重新预览"
+                                    .to_owned()
+                            })?;
+                    let scene_bytes = std::fs::read(scene_path).map_err(|_| {
+                        "画板场景文件缺失或损坏，无法按原矢量重新生成，请回画板重新预览".to_owned()
+                    })?;
+                    let scene_val: Value = serde_json::from_slice(&scene_bytes).map_err(|_| {
+                        "画板场景文件缺失或损坏，无法按原矢量重新生成，请回画板重新预览".to_owned()
+                    })?;
+                    input.insert("scene_json".into(), scene_val);
+                }
                 for key in ["material", "thickness_mm"] {
                     if !input.contains_key(key) {
                         input.insert(key.into(), workflow["artifacts"][key].clone());
@@ -1051,7 +1076,11 @@ impl ApiService {
             .and_then(Value::as_str)
             .ok_or("缺少新 SHA")?;
         input.remove("image_data_url");
+        input.remove("scene_json");
         input.remove("feedback_params");
+        if let Some(layers_map) = input.get_mut("layers").and_then(Value::as_object_mut) {
+            layers_map.remove("raster_image_data_url");
+        }
         let mut new_workflow = json!({
             "workflow_id": new_id, "source_type": workflow["source_type"], "status": "preview_ready",
             "input": input, "artifacts": artifacts,

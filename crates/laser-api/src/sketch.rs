@@ -645,7 +645,8 @@ pub(crate) fn sketch_from_scene(
                     .filter(|size| *size > 0.0)
                     .unwrap_or(20.0);
                 let font = font_for(text).ok_or("找不到能显示画板文字的字体")?;
-                let data = std::fs::read(&font).map_err(|_| "画板文字的字体读不出来")?;
+                let data = laser_core::font::load_font_bytes(&font)
+                    .map_err(|_| "画板文字的字体读不出来")?;
                 let layout = laser_core::font::layout_text_advanced(
                     &data,
                     0,

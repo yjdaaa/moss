@@ -316,12 +316,13 @@ test("VoiceAgentCard 5 秒轮询保脏、VoicePage 链路提示、HomePage 预�
 test("工作台预览：不伪造 SHA-256、不跳过 HTTP 状态检查，统一走 fetchPreviewText", () => {
   const home = readPageSource("pages/HomePage.jsx");
   assert.doesNotMatch(home, /d8f2b1a9/, "不得用假摘要兜底");
-  assert.doesNotMatch(home, /preview\?path=\$\{encodeURIComponent\(artifacts\.gcode_file\)\}/, "G-code 预览统一走 fetchPreviewText");
-  assert.match(home, /fetchPreviewText\(artifacts\.gcode_file\)/);
+  assert.doesNotMatch(home, /preview\?path=\$\{encodeURIComponent\([^)]*gcode/i, "G-code 预览统一走 fetchPreviewText");
+  assert.match(home, /fetchPreviewText\(/, "按需加载 G-code 必须统一走 fetchPreviewText");
   assert.match(home, /摘要不可用/);
   const twin = readFileSync(path.join(srcRoot, "pages/TwinPage.jsx"), "utf8");
   assert.match(twin, /fetchPreviewText\(gcodeFile\)/);
   assert.match(twin, /seq !== workflowLoadSeqRef\.current/, "旧任务刀路响应不得覆盖新选中的任务");
+  assert.match(twin, /setLoadedSource\(\{\s*workflow:\s*wf,\s*gcodeText:\s*text\s*\}\)/, "切换任务时 workflow 与 gcodeText 原子提交，避免旧刀路被重复解析");
 });
 
 test("四个页面共用 usePageEmergencyStop 两段式急停；走边框与标定矩阵发送先确认，急停路径不加确认", () => {

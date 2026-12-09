@@ -327,10 +327,11 @@ impl TextTaskEngine {
         if !has_text && spec.shapes.is_empty() && spec.border.is_none() {
             return Err("要刻的文字和图形不能都为空".into());
         }
-        let data = if has_text {
-            std::fs::read(spec.font_path).map_err(|_| "font file cannot be read".to_owned())?
+        let data: std::sync::Arc<[u8]> = if has_text {
+            crate::font::load_font_bytes(std::path::Path::new(spec.font_path))
+                .map_err(|_| "font file cannot be read".to_owned())?
         } else {
-            Vec::new()
+            Vec::new().into()
         };
         let positive = |v: Option<f64>, name: &str| -> Result<Option<f64>, String> {
             match v {

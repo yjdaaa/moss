@@ -757,8 +757,8 @@ export function TwinStage3D({
           completed: completedIdx,
           activeFraction: Number(pose?.activeSegmentFraction) || 0,
           key,
-          mapX: (x) => (relX + x * toolpathScaleX) * burn.pxPerMm,
-          mapY: (y) => burn.canvas.height - (relY + y * toolpathScaleY) * burn.pxPerMm,
+          mapX: (x) => (relX + x * toolpathScaleX) * (burn.pxPerMmX ?? burn.pxPerMm),
+          mapY: (y) => burn.canvas.height - (relY + y * toolpathScaleY) * (burn.pxPerMmY ?? burn.pxPerMm),
         });
       }
 

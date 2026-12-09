@@ -25,5 +25,9 @@ reqwest = { workspace = true, features = ["blocking", "json", "rustls"] }
 laser-runtime = { path = "../laser-runtime", features = ["test-sql-access"] }
 tempfile.workspace = true
 
+[[bench]]
+name = "api_pipeline_bench"
+harness = false
+
 [lints]
 workspace = true

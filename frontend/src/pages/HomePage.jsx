@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef, useMemo, useCallback } from "react";
+import React, { useState, useEffect, useRef, useCallback } from "react";
 import {
   Type,
   FileCode,
@@ -152,6 +152,7 @@ export function HomePage({
   // 对刀起点（r48）：后端全局设置，工作台与语音共用；手机连电脑时只改本次
   const { origin: textOrigin, setOrigin: setTextOrigin } = useTextOrigin();
   const sendInFlightRef = useRef(false);
+  const exportInFlightRef = useRef(false);
   const currentConnectionTarget = {
     connection_mode: connectionMode,
     port: serialPort,
@@ -220,6 +221,9 @@ export function HomePage({
     mcpStatus,
     previewUrl,
     gcodeText,
+    gcodeLineCount,
+    gcodeLoading,
+    ensureGcodeText,
     timeEstimate,
     dimensions,
     fitNote,
@@ -370,7 +374,6 @@ export function HomePage({
   const [showMaterialModal, setShowMaterialModal] = useState(false);
   const [materialModalData, setMaterialModalData] = useState(null);
 
-  const gcodeLineCount = useMemo(() => (gcodeText ? gcodeText.split("\n").length : 0), [gcodeText]);
   const effectiveMcpStatus = externalMcpStatus || mcpStatus;
   const lastLoggedPctRef = useRef(-1);
 
@@ -837,13 +840,16 @@ export function HomePage({
     }
   };
 
-  // 导出当前 G-code 刀路（统一走 saveFile.js::exportFile，不用 <a download>）
+  // 导出当前 G-code 刀路（统一走 saveFile.js::exportFile，不用 <a download>；未加载文本时按需拉取并防连点重入）
   const handleExportGcode = async () => {
-    if (!gcodeText) return;
-    const rawName = currentWorkflow?.artifacts?.gcode_file || `${currentWorkflow?.workflow_id || "toolpath"}.gcode`;
-    const filename = String(rawName).split(/[\\/]/).pop() || "toolpath.gcode";
+    if (exportInFlightRef.current) return;
+    exportInFlightRef.current = true;
     try {
-      const blob = new Blob([gcodeText], { type: "text/plain;charset=utf-8" });
+      const text = gcodeText || (await ensureGcodeText());
+      if (!text) return;
+      const rawName = currentWorkflow?.artifacts?.gcode_file || `${currentWorkflow?.workflow_id || "toolpath"}.gcode`;
+      const filename = String(rawName).split(/[\\/]/).pop() || "toolpath.gcode";
+      const blob = new Blob([text], { type: "text/plain;charset=utf-8" });
       const saved = await exportFile(blob, filename, "G-code 刀路");
       if (!saved?.cancelled) {
         addLog("EXPORT", `已导出 G-code 刀路文件: ${saved?.path || filename}`, "ok");
@@ -851,6 +857,8 @@ export function HomePage({
     } catch (e) {
       addLog("EXPORT", `导出 G-code 失败: ${e.message}`, "error");
       showAlert(`导出失败：${e.message}`, { title: "导出失败", tone: "error" });
+    } finally {
+      exportInFlightRef.current = false;
     }
   };
 
@@ -1386,6 +1394,8 @@ export function HomePage({
           dimensions={dimensions}
           sendProgress={sendProgress}
           gcodeText={gcodeText}
+          canExportGcode={Boolean(gcodeText || currentWorkflow?.artifacts?.gcode_file)}
+          gcodeLoading={gcodeLoading}
           timeEstimate={timeEstimate}
           fitNote={fitNote}
           routeNote={routeNote}
@@ -1444,6 +1454,14 @@ export function HomePage({
         logs={logs}
         onClear={() => setLogs([])}
         gcodeText={gcodeText}
+        gcodeLineCount={gcodeLineCount}
+        gcodeLoading={gcodeLoading}
+        gcodeFileKey={
+          currentWorkflow?.artifacts?.gcode_file
+            ? `${currentWorkflow.workflow_id || ""}:${currentWorkflow.artifacts.gcode_file}`
+            : ""
+        }
+        onRequestGcode={ensureGcodeText}
         currentLine={sendProgress?.sent || 0}
         totalLines={sendProgress?.total || 0}
         mcpStatus={effectiveMcpStatus}

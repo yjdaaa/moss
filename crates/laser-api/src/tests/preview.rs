@@ -5679,3 +5679,259 @@ fn true_m3_per_axis_overspeed_blocked_while_moss_m4_engrave_and_cut_only_warn() 
         );
     }
 }
+
+#[test]
+fn p0_preview_artifacts_emit_gcode_metrics_immutable_cache_and_draw_feedback_reloads_scene() {
+    use base64::Engine as _;
+
+    let temp = tempfile::tempdir().unwrap();
+    let gen_dir = temp.path().join("generated");
+    let up_dir = temp.path().join("uploads");
+    std::fs::create_dir_all(&gen_dir).unwrap();
+    std::fs::create_dir_all(&up_dir).unwrap();
+    let service = ApiService::new(
+        test_loopback_settings(),
+        laser_contracts::builtin_material_library(),
+    )
+    .with_generated_root(gen_dir.clone())
+    .with_upload_root(up_dir.clone())
+    .with_preview_roots(vec![gen_dir.clone(), up_dir.clone()]);
+
+    // 1. 不透明 PNG 图片走 outline 描边模式（跳过无用光栅抖动）：
+    //    - source_image_file 与原图逐字节一致
+    //    - artifacts 附带 gcode_lines / gcode_bytes 且与物理文件一致
+    //    - /preview 返回 immutable 缓存头，download=1 时保持 no-store
+    let mut img = image::GrayImage::from_pixel(48, 48, image::Luma([255]));
+    for y in 12..36 {
+        for x in 12..36 {
+            img.put_pixel(x, y, image::Luma([0]));
+        }
+    }
+    let mut png_bytes = Vec::new();
+    image::DynamicImage::ImageLuma8(img)
+        .write_to(
+            &mut std::io::Cursor::new(&mut png_bytes),
+            image::ImageFormat::Png,
+        )
+        .unwrap();
+    std::fs::write(up_dir.join("square.png"), &png_bytes).unwrap();
+
+    let outline_resp = post_json(
+        &service,
+        "/api/workflow",
+        &serde_json::json!({
+            "action": "preview",
+            "source_type": "image",
+            "image_file": "square.png",
+            "engraving_mode": "outline",
+            "material": "椴木",
+            "thickness_mm": 3,
+            "width_mm": 40.0
+        }),
+    );
+    assert_eq!(outline_resp["success"], true, "{outline_resp}");
+    let artifacts = &outline_resp["result"]["artifacts"];
+    let gcode_file = artifacts["gcode_file"].as_str().unwrap();
+    let gcode_disk = std::fs::read_to_string(gen_dir.join(gcode_file)).unwrap();
+    let expected_lines = gcode_disk.lines().filter(|l| !l.trim().is_empty()).count() as u64;
+    assert_eq!(artifacts["gcode_lines"].as_u64(), Some(expected_lines));
+    assert_eq!(
+        artifacts["gcode_bytes"].as_u64(),
+        Some(gcode_disk.len() as u64)
+    );
+    assert!(expected_lines > 5);
+    let source_file = artifacts["source_image_file"].as_str().unwrap();
+    assert_eq!(
+        std::fs::read(gen_dir.join(source_file)).unwrap(),
+        png_bytes,
+        "不透明 PNG 原图快照应直接硬链/写入原始字节，不做二次重编码"
+    );
+
+    let preview_req = format!("GET /preview?path={gcode_file} HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n");
+    let preview_raw = service.handle_http(preview_req.as_bytes());
+    let preview_head = String::from_utf8_lossy(
+        &preview_raw[..preview_raw
+            .windows(4)
+            .position(|w| w == b"\r\n\r\n")
+            .unwrap()],
+    );
+    assert!(
+        preview_head.contains("Cache-Control: private, max-age=3600, immutable"),
+        "不可变预览产物应携带长缓存头: {preview_head}"
+    );
+    let download_req =
+        format!("GET /preview?path={gcode_file}&download=1 HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n");
+    let download_raw = service.handle_http(download_req.as_bytes());
+    let download_head = String::from_utf8_lossy(
+        &download_raw[..download_raw
+            .windows(4)
+            .position(|w| w == b"\r\n\r\n")
+            .unwrap()],
+    );
+    assert!(
+        download_head.contains("Cache-Control: no-store"),
+        "下载请求仍应使用 no-store: {download_head}"
+    );
+
+    // 2. 画板矢量预览剥离 input 中的笨重 image_data_url/scene_json，但反馈采纳仍能从 scene_file 回载重生成
+    let data_url = format!(
+        "data:image/png;base64,{}",
+        base64::engine::general_purpose::STANDARD.encode(&png_bytes)
+    );
+    let scene_json = serde_json::json!({
+        "type": "excalidraw",
+        "version": 2,
+        "elements": [
+            {
+                "id": "r1",
+                "type": "rectangle",
+                "x": 10.0,
+                "y": 10.0,
+                "width": 20.0,
+                "height": 20.0,
+                "strokeColor": "#000000",
+                "isDeleted": false
+            }
+        ]
+    });
+    let draw_resp = post_json(
+        &service,
+        "/api/draw/preview",
+        &serde_json::json!({
+            "image_data_url": data_url,
+            "scene_json": scene_json,
+            "mode": "vector",
+            "material": "椴木",
+            "thickness_mm": 3,
+            "width_mm": 40.0
+        }),
+    );
+    assert_eq!(draw_resp["success"], true, "{draw_resp}");
+    let draw_wf = &draw_resp["result"];
+    assert!(
+        draw_wf["input"].get("image_data_url").is_none()
+            && draw_wf["input"].get("scene_json").is_none(),
+        "画板 workflow.input 应剥离笨重内联载荷避免膨胀 SQLite 与响应: {}",
+        draw_wf["input"]
+    );
+    assert!(
+        draw_wf["artifacts"]["gcode_lines"].as_u64().unwrap_or(0) > 0,
+        "画板预览应返回 gcode_lines"
+    );
+
+    let wf_id = draw_wf["workflow_id"].as_str().unwrap();
+    let fb = post_json(
+        &service,
+        "/api/feedback",
+        &serde_json::json!({"workflow_id": wf_id, "feedback_text": "太焦了"}),
+    );
+    assert_eq!(fb["success"], true, "{fb}");
+    let fb_id = fb["result"]["feedback_id"].as_str().unwrap();
+    let adopted = post_json(
+        &service,
+        "/api/feedback/accept",
+        &serde_json::json!({
+            "workflow_id": wf_id,
+            "feedback_id": fb_id,
+            "confirmed": true
+        }),
+    );
+    assert_eq!(adopted["success"], true, "{adopted}");
+    let new_id = adopted["result"]["adopted_workflow_id"].as_str().unwrap();
+    let regen_resp = post_json(
+        &service,
+        "/api/workflow",
+        &serde_json::json!({"action": "status", "workflow_id": new_id}),
+    );
+    assert_eq!(regen_resp["success"], true, "{regen_resp}");
+    let regen = &regen_resp["result"];
+    assert_eq!(regen["source_type"], "draw");
+    assert!(regen["artifacts"]["gcode_lines"].as_u64().unwrap_or(0) > 0);
+    assert!(
+        regen["input"].get("scene_json").is_none(),
+        "采纳反馈后的画板 workflow.input 也必须剥离 scene_json"
+    );
+
+    // 3. 场景文件缺失时采纳画板反馈必须明确失败，不得静默降级为光栅
+    let regen_scene = regen["artifacts"]["scene_file"].as_str().unwrap();
+    std::fs::remove_file(gen_dir.join(regen_scene)).unwrap();
+    let fb2 = post_json(
+        &service,
+        "/api/feedback",
+        &serde_json::json!({"workflow_id": new_id, "feedback_text": "再浅一点"}),
+    );
+    let fb2_id = fb2["result"]["feedback_id"].as_str().unwrap();
+    let broken_adopt = post_json(
+        &service,
+        "/api/feedback/accept",
+        &serde_json::json!({
+            "workflow_id": new_id,
+            "feedback_id": fb2_id,
+            "confirmed": true
+        }),
+    );
+    assert_eq!(
+        broken_adopt["success"], false,
+        "画板场景文件缺失时必须拒绝重生成: {broken_adopt}"
+    );
+
+    // 4. uploads 目录下以 img- 开头的可变文件不得误发 immutable 缓存头
+    std::fs::write(up_dir.join("img-user-mutable.png"), &png_bytes).unwrap();
+    let up_req = "GET /preview?path=img-user-mutable.png HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n";
+    let up_raw = service.handle_http(up_req.as_bytes());
+    let up_head = String::from_utf8_lossy(
+        &up_raw[..up_raw.windows(4).position(|w| w == b"\r\n\r\n").unwrap()],
+    );
+    assert!(
+        up_head.contains("Cache-Control: no-store"),
+        "uploads 下用户文件不得带 immutable: {up_head}"
+    );
+
+    // 5. Unicode 转义的 \u0066eedback_params 同样必须被 400 拦截，不可绕过门禁
+    let escaped_body = r#"{"\u0066eedback_params":{"laser_max_power":900,"feed_rate":300,"passes":5,"power_scale":1000},"action":"preview","source_type":"image","image_file":"square.png","material":"椴木","thickness_mm":3}"#;
+    let escaped_http = format!(
+        "POST /api/workflow HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: {}\r\n\r\n{escaped_body}",
+        escaped_body.len(),
+    );
+    let escaped_resp = service.handle_http(escaped_http.as_bytes());
+    assert!(
+        escaped_resp.starts_with(b"HTTP/1.1 400 "),
+        "Unicode 转义 feedback_params 必须返回 400: {}",
+        String::from_utf8_lossy(&escaped_resp)
+    );
+    let escaped_draw_body = format!(
+        "{{\"\\u0066eedback_params\":{{\"laser_max_power\":900,\"feed_rate\":300,\"passes\":5,\"power_scale\":1000}},\"image_data_url\":\"{data_url}\",\"material\":\"椴木\",\"thickness_mm\":3}}"
+    );
+    let escaped_draw_http = format!(
+        "POST /api/draw/preview HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: {}\r\n\r\n{escaped_draw_body}",
+        escaped_draw_body.len()
+    );
+    let escaped_draw_resp = service.handle_http(escaped_draw_http.as_bytes());
+    assert!(
+        escaped_draw_resp.starts_with(b"HTTP/1.1 400 "),
+        "画板 Unicode 转义 feedback_params 必须返回 400: {}",
+        String::from_utf8_lossy(&escaped_draw_resp)
+    );
+
+    // 6. apply_remembered_work_area 识别 host 别名，不得将机器 A 的幅面污染进机器 B 的预览
+    service.remember_verified_connection_with_limits(
+        &laser_device::ConnectionSpec::Tcp {
+            host: "192.0.2.10".into(),
+            port: 23,
+        },
+        Some(&serde_json::json!({"x_travel_mm": 350.0, "y_travel_mm": 250.0})),
+    );
+    let mut req_other_host = serde_json::json!({
+        "connection_mode": "network",
+        "host": "192.0.2.99",
+        "telnet_port": 23
+    })
+    .as_object()
+    .unwrap()
+    .clone();
+    service.apply_remembered_work_area(&mut req_other_host);
+    assert!(
+        req_other_host.get("work_area_width_mm").is_none(),
+        "host 别名指向另一台设备时不得补入旧机器的幅面: {req_other_host:?}"
+    );
+}

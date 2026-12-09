@@ -292,11 +292,12 @@ fn midtone_ratio(image: &GrayImage) -> f64 {
     mid / total as f64
 }
 
-pub fn prepare_raster(
-    source: &GrayImage,
+/// 仅校验参数并计算成品物理尺寸与是否自动缩放（不做缩放重采样与抖动，供轮廓描边等只需尺寸的管线复用）。
+pub fn compute_target_size(
+    source_w: u32,
+    source_h: u32,
     options: &ImageRasterOptions,
-) -> Result<PreparedRaster, String> {
-    let (source_w, source_h) = source.dimensions();
+) -> Result<(f64, f64, bool), String> {
     if source_w == 0 || source_h == 0 {
         return Err("图片尺寸为 0".into());
     }
@@ -315,7 +316,17 @@ pub fn prepare_raster(
     if !(angle.is_finite() && (-90.0..=90.0).contains(&angle)) {
         return Err("halftone_angle_deg 必须在 -90 ~ 90 度之间".into());
     }
-    let (width_mm, height_mm, auto_fitted) = target_size(source_w, source_h, options)?;
+    target_size(source_w, source_h, options)
+}
+
+pub fn prepare_raster(
+    source: &GrayImage,
+    options: &ImageRasterOptions,
+) -> Result<PreparedRaster, String> {
+    let (source_w, source_h) = source.dimensions();
+    let pixel = options.pixel_size_mm;
+    let angle = options.halftone_angle_deg;
+    let (width_mm, height_mm, auto_fitted) = compute_target_size(source_w, source_h, options)?;
     let (pixel, grid_w, grid_h, resampled) = if options.pass_through {
         // 直通：网格就是原图像素，行间距由成品宽度推出
         let pixel = width_mm / f64::from(source_w);

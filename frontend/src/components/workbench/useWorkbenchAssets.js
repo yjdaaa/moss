@@ -14,6 +14,31 @@ import { pickThicknessForMaterial, subscribeMaterialsUpdated } from "../../mater
 import { extractWorkflowInfo } from "../../state/statusNormalize.js";
 import { materialRecommendationModes } from "../../workbenchParams.js";
 
+export function countNonEmptyLines(text) {
+  if (!text) return 0;
+  let count = 0;
+  let lineHasNonSpace = false;
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text.charCodeAt(i);
+    if (ch === 10) {
+      if (lineHasNonSpace) count += 1;
+      lineHasNonSpace = false;
+    } else if (ch !== 13 && ch !== 32 && ch !== 9) {
+      lineHasNonSpace = true;
+    }
+  }
+  if (lineHasNonSpace) count += 1;
+  return count;
+}
+
+export function resolveArtifactGcodeLines(artifacts) {
+  const reported = Number(artifacts?.gcode_lines);
+  if (Number.isFinite(reported) && reported > 0) {
+    return Math.trunc(reported);
+  }
+  return 0;
+}
+
 export async function loadWorkbenchPreviewUrl(imageFile, { remote, fetchBlobUrl, resolveUrl }) {
   if (!imageFile) return "";
   if (remote) {
@@ -59,7 +84,9 @@ export function useWorkbenchAssets({
   selectedThicknessRef.current = selectedThickness;
 
   const [previewUrl, setPreviewUrl] = useState("");
-  const [gcodeText, setGcodeText] = useState("");
+  const [gcodeText, setGcodeTextState] = useState("");
+  const [gcodeLineCount, setGcodeLineCount] = useState(0);
+  const [gcodeLoading, setGcodeLoading] = useState(false);
   const [timeEstimate, setTimeEstimate] = useState(null);
   const [dimensions, setDimensions] = useState(null);
   const [fitNote, setFitNote] = useState("");
@@ -69,6 +96,59 @@ export function useWorkbenchAssets({
   const mountedRef = useRef(true);
   const previewBlobUrlRef = useRef("");
   const workflowAssetSeqRef = useRef(0);
+  const gcodeFileRef = useRef("");
+  const gcodeLabelRef = useRef("");
+  const gcodeTextRef = useRef("");
+  const gcodePromiseRef = useRef(null);
+
+  const setGcodeText = useCallback((nextText) => {
+    const text = typeof nextText === "string" ? nextText : "";
+    gcodeTextRef.current = text;
+    setGcodeTextState(text);
+    if (text) {
+      setGcodeLineCount((prev) => (prev > 0 ? prev : countNonEmptyLines(text)));
+    }
+  }, []);
+
+  const ensureGcodeText = useCallback(async ({ silent = false } = {}) => {
+    if (gcodeTextRef.current) return gcodeTextRef.current;
+    const file = gcodeFileRef.current;
+    if (!file) return "";
+    if (gcodePromiseRef.current) return gcodePromiseRef.current;
+
+    const assetSeq = workflowAssetSeqRef.current;
+    const label = gcodeLabelRef.current;
+    setGcodeLoading(true);
+    const pending = fetchPreviewText(file)
+      .then((preview) => {
+        if (!mountedRef.current || workflowAssetSeqRef.current !== assetSeq) return "";
+        if (!preview.ok) {
+          gcodeTextRef.current = "";
+          setGcodeTextState("");
+          if (!silent) {
+            addLog("PREVIEW", `G-code 刀路读取失败：${preview.error}。请重新生成预览后再试。`, "error");
+            void showAlert(`${preview.error}。工作流 ${label || file} 的刀路文件无法读取，请重新生成预览。`, {
+              title: "刀路读取失败",
+              tone: "error",
+            });
+          }
+          return "";
+        }
+        const text = preview.text || "";
+        gcodeTextRef.current = text;
+        setGcodeTextState(text);
+        setGcodeLineCount((prev) => (prev > 0 ? prev : countNonEmptyLines(text)));
+        return text;
+      })
+      .finally(() => {
+        if (workflowAssetSeqRef.current === assetSeq) {
+          gcodePromiseRef.current = null;
+          if (mountedRef.current) setGcodeLoading(false);
+        }
+      });
+    gcodePromiseRef.current = pending;
+    return pending;
+  }, [addLog]);
 
   const applyPreviewUrl = useCallback((nextUrl) => {
     const prev = previewBlobUrlRef.current;
@@ -208,6 +288,15 @@ export function useWorkbenchAssets({
     const info = extractWorkflowInfo(wf);
     const artifacts = wf.artifacts || {};
     const assetSeq = ++workflowAssetSeqRef.current;
+    gcodeFileRef.current = artifacts.gcode_file || "";
+    gcodeLabelRef.current = info.jobId || wf.workflow_id || "";
+    gcodeTextRef.current = "";
+    gcodePromiseRef.current = null;
+    setGcodeTextState("");
+    setGcodeLoading(false);
+    const reportedLines = resolveArtifactGcodeLines(artifacts);
+    setGcodeLineCount(reportedLines);
+
     if (artifacts.image_file) {
       const nextUrl = await loadWorkbenchPreviewUrl(artifacts.image_file, {
         remote: isRemoteMode() || Boolean(readAuthToken()),
@@ -221,29 +310,17 @@ export function useWorkbenchAssets({
       }
     }
     if (artifacts.gcode_file) {
-      void fetchPreviewText(artifacts.gcode_file).then((preview) => {
-        if (!mountedRef.current || workflowAssetSeqRef.current !== assetSeq) return;
-        if (!preview.ok) {
-          setGcodeText("");
-          addLog("PREVIEW", `加工预览已生成，但 G-code 刀路读取失败：${preview.error}。请重新生成预览后再发送。`, "error");
-          void showAlert(`${preview.error}。工作流 ${info.jobId || wf.workflow_id} 的刀路文件无法读取，请重新生成预览。`, {
-            title: "刀路读取失败",
-            tone: "error",
-          });
-          return;
-        }
-        const t = preview.text;
-        setGcodeText(t);
-        const lineCount = t.split("\n").filter((l) => l.trim().length > 0).length;
-        const sha = wf.confirmation_snapshot?.gcode_sha256 || artifacts.gcode_sha256 || "";
-        if (sha) {
-          addLog("PREVIEW", `刀路解算完成: ${lineCount.toLocaleString()} 行 G-code, 物理 SHA-256: ${String(sha).slice(0, 8)}... 已就绪`, "ok");
-          addLog("HOST", `任务 [${info.jobId || wf.workflow_id}] 预览已就绪，可先走边框对位，确认后点击【开始雕刻】`, "info");
-        } else {
-          addLog("PREVIEW", `刀路解算完成: ${lineCount.toLocaleString()} 行 G-code；后端未返回物理 SHA-256，摘要不可用`, "warn");
-          addLog("HOST", `任务 [${info.jobId || wf.workflow_id}] 未确认刀路门禁，发送时由后端重新计算物理文件 SHA-256 校验`, "warn");
-        }
-      });
+      // 预览完成不再静默下载整份几十 MB 的 G-code 文本；行数由后端 artifacts.gcode_lines 直给，
+      // 完整文本仅在用户打开「G 码行视图」或点击「导出 G-code」时按需拉取。
+      const lineSummary = reportedLines > 0 ? `${reportedLines.toLocaleString()} 行 G-code, ` : "";
+      const sha = wf.confirmation_snapshot?.gcode_sha256 || artifacts.gcode_sha256 || "";
+      if (sha) {
+        addLog("PREVIEW", `刀路解算完成: ${lineSummary}物理 SHA-256: ${String(sha).slice(0, 8)}... 已就绪`, "ok");
+        addLog("HOST", `任务 [${info.jobId || wf.workflow_id}] 预览已就绪，可先走边框对位，确认后点击【开始雕刻】`, "info");
+      } else {
+        addLog("PREVIEW", `刀路解算完成: ${lineSummary}后端未返回物理 SHA-256，摘要不可用`, "warn");
+        addLog("HOST", `任务 [${info.jobId || wf.workflow_id}] 未确认刀路门禁，发送时由后端重新计算物理文件 SHA-256 校验`, "warn");
+      }
     } else {
       addLog("PREVIEW", `加工预览已生成，工作流就绪: ${info.jobId || wf.workflow_id}`, "ok");
     }
@@ -267,6 +344,14 @@ export function useWorkbenchAssets({
   const hydrateDerivedWorkflowAssets = async (workflow, label) => {
     const assetSeq = ++workflowAssetSeqRef.current;
     const artifacts = workflow.artifacts || {};
+    gcodeFileRef.current = artifacts.gcode_file || "";
+    gcodeLabelRef.current = workflow.workflow_id || label || "";
+    gcodeTextRef.current = "";
+    gcodePromiseRef.current = null;
+    setGcodeTextState("");
+    setGcodeLoading(false);
+    setGcodeLineCount(resolveArtifactGcodeLines(artifacts));
+
     const nextUrl = await loadWorkbenchPreviewUrl(artifacts.image_file, {
       remote: isRemoteMode() || Boolean(readAuthToken()),
       fetchBlobUrl: fetchPreviewBlobUrl,
@@ -277,16 +362,6 @@ export function useWorkbenchAssets({
       return;
     }
     applyPreviewUrl(nextUrl);
-    setGcodeText("");
-    if (artifacts.gcode_file) {
-      const preview = await fetchPreviewText(artifacts.gcode_file);
-      if (!mountedRef.current || workflowAssetSeqRef.current !== assetSeq) return;
-      if (preview.ok) {
-        setGcodeText(preview.text);
-      } else {
-        addLog("PREVIEW", `${label}已生成，但刀路资源加载失败（${preview.error}），请重新打开任务`, "error");
-      }
-    }
     setTimeEstimate(artifacts.time_estimate || null);
     setFitNote(typeof artifacts.fit_note === "string" ? artifacts.fit_note : "");
     setRouteNote(typeof artifacts.route_note === "string" ? artifacts.route_note : "");
@@ -319,6 +394,9 @@ export function useWorkbenchAssets({
     mcpStatus,
     previewUrl,
     gcodeText,
+    gcodeLineCount,
+    gcodeLoading,
+    ensureGcodeText,
     setGcodeText,
     timeEstimate,
     dimensions,

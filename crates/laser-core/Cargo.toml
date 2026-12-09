@@ -23,5 +23,9 @@ serde_json.workspace = true
 name = "raster_2000"
 harness = false
 
+[[bench]]
+name = "pipeline_bench"
+harness = false
+
 [lints]
 workspace = true

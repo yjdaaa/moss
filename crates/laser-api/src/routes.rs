@@ -306,20 +306,6 @@ impl ApiService {
             let query = path.split_once('?').map(|(_, query)| query).unwrap_or("");
             return self.handle_approval_route(method, route, query, body, ctx);
         }
-        if method == "POST"
-            && matches!(
-                route,
-                "/api/text-task/generate" | "/api/draw/preview" | "/api/workflow"
-            )
-            && serde_json::from_slice::<serde_json::Value>(body)
-                .ok()
-                .is_some_and(|value| value.get("feedback_params").is_some())
-        {
-            return http_json(
-                400,
-                failure("feedback_params 为内部字段，请通过已保存反馈确认采用", None),
-            );
-        }
         if let Some(reply) = self.route_system(method, path, route, body, ctx) {
             return reply;
         }

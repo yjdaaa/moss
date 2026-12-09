@@ -132,7 +132,10 @@ pub(crate) fn http_json_with_headers(
         "Content-Length: {}\r\nConnection: close\r\n\r\n",
         bytes.len()
     ));
-    headers.into_bytes().into_iter().chain(bytes).collect()
+    let mut out = Vec::with_capacity(headers.len() + bytes.len());
+    out.extend_from_slice(headers.as_bytes());
+    out.extend_from_slice(&bytes);
+    out
 }
 
 pub(crate) fn http_bytes_with_disposition(
@@ -141,15 +144,29 @@ pub(crate) fn http_bytes_with_disposition(
     disposition: Option<&str>,
     bytes: Vec<u8>,
 ) -> Vec<u8> {
+    http_bytes_with_cache(status, content_type, disposition, "no-store", bytes)
+}
+
+pub(crate) fn http_bytes_with_cache(
+    status: u16,
+    content_type: &str,
+    disposition: Option<&str>,
+    cache_control: &str,
+    bytes: Vec<u8>,
+) -> Vec<u8> {
     let reason = if status == 200 { "OK" } else { "Not Found" };
     let disp_header = match disposition {
         Some(d) => format!("Content-Disposition: {d}\r\n"),
         None => String::new(),
     };
-    format!(
-        "HTTP/1.1 {status} {reason}\r\nContent-Type: {content_type}\r\n{disp_header}Cache-Control: no-store\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+    let head = format!(
+        "HTTP/1.1 {status} {reason}\r\nContent-Type: {content_type}\r\n{disp_header}Cache-Control: {cache_control}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
         bytes.len()
-    ).into_bytes().into_iter().chain(bytes).collect()
+    );
+    let mut out = Vec::with_capacity(head.len() + bytes.len());
+    out.extend_from_slice(head.as_bytes());
+    out.extend_from_slice(&bytes);
+    out
 }
 
 pub(crate) fn http_bytes(status: u16, content_type: &str, bytes: Vec<u8>) -> Vec<u8> {
@@ -158,10 +175,14 @@ pub(crate) fn http_bytes(status: u16, content_type: &str, bytes: Vec<u8>) -> Vec
 
 pub(crate) fn http_sse(body: String) -> Vec<u8> {
     let bytes = body.into_bytes();
-    format!(
+    let head = format!(
         "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream; charset=utf-8\r\nCache-Control: no-cache\r\nConnection: keep-alive\r\nContent-Length: {}\r\n\r\n",
         bytes.len()
-    ).into_bytes().into_iter().chain(bytes).collect()
+    );
+    let mut out = Vec::with_capacity(head.len() + bytes.len());
+    out.extend_from_slice(head.as_bytes());
+    out.extend_from_slice(&bytes);
+    out
 }
 
 pub(crate) fn query_param(query: &str, wanted: &str) -> Option<String> {
@@ -227,10 +248,10 @@ pub fn parse_json_object(
     }
     let value: serde_json::Value =
         serde_json::from_slice(body).map_err(|error| format!("JSON 解析失败: {error}"))?;
-    value
-        .as_object()
-        .cloned()
-        .ok_or_else(|| "JSON 顶层必须是对象".into())
+    match value {
+        serde_json::Value::Object(map) => Ok(map),
+        _ => Err("JSON 顶层必须是对象".into()),
+    }
 }
 
 pub fn parse_bool(value: Option<&serde_json::Value>, default: bool) -> bool {

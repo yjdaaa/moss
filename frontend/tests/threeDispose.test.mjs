@@ -61,3 +61,28 @@ test("TwinStage3D：每次重建前释放显存，偏置变化不重建机台，
   const machineDeps = source.match(/\}, \[xMax, yMax, zMax, matWidth, matHeight, matThick, matName\]\);/);
   assert.ok(machineDeps, "机台重建依赖不得包含 offsetX/offsetY/toolpathOffset");
 });
+
+test("computeBurnCanvasSpec 长边封顶 1536px 且 pxPerMm 与画布尺寸一致，杜绝大幅面 OOM", async () => {
+  const { computeBurnCanvasSpec } = await import("../src/twin/buildMachineScene.js");
+  const small = computeBurnCanvasSpec(100, 100);
+  assert.equal(small.pxPerMm, 12);
+  assert.equal(small.width, 1200);
+  assert.equal(small.height, 1200);
+
+  const large = computeBurnCanvasSpec(2000, 2000);
+  assert.equal(large.width, 1536);
+  assert.equal(large.height, 1536);
+  assert.ok(Math.abs(large.pxPerMm - 1536 / 2000) < 1e-9);
+
+  const wide = computeBurnCanvasSpec(4000, 1000);
+  assert.equal(wide.width, 1536);
+  assert.equal(wide.height, 384);
+  assert.ok(wide.width <= 1536 && wide.height <= 1536);
+
+  // 窄长条工件：高度被钳制到最小 16px 时，pxPerMmX / pxPerMmY 各自与真实画布像素对齐
+  const strip = computeBurnCanvasSpec(2000, 10);
+  assert.equal(strip.width, 1536);
+  assert.equal(strip.height, 16);
+  assert.ok(Math.abs(strip.pxPerMmX * 2000 - strip.width) < 1e-9);
+  assert.ok(Math.abs(strip.pxPerMmY * 10 - strip.height) < 1e-9);
+});

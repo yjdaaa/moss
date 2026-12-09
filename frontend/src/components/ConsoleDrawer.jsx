@@ -24,6 +24,10 @@ export function ConsoleDrawer({
   logs = [],
   onClear,
   gcodeText = "",
+  gcodeLineCount = 0,
+  gcodeLoading = false,
+  gcodeFileKey = "",
+  onRequestGcode = null,
   currentLine = 0,
   totalLines = 0,
   mcpStatus = null,
@@ -36,6 +40,7 @@ export function ConsoleDrawer({
   const consoleFeedRef = useRef(null);
   const gcodeViewerRef = useRef(null);
   const isAutoScrollRef = useRef(true);
+  const lastRequestedGcodeKeyRef = useRef("");
 
   const selectTab = (nextTab) => {
     setActiveTab(nextTab);
@@ -66,11 +71,25 @@ export function ConsoleDrawer({
     ? "MOSS 内置语音服务（本机直连）"
     : mcpStatus?.endpoint || (onOpenVoice ? "未配置（在语音中心填写官方接入点）" : "未配置（在偏好设置填写接入点）");
 
-  // 拆分 G-code 行
+  // 仅当 G 码标签页实际展开时才拆分 G-code 行，避免在终端视图下拆分几十 MB 的长文本
+  const isGcodeViewOpen = open && activeTab === "gcode";
   const gcodeLines = React.useMemo(() => {
-    if (!gcodeText) return [];
+    if (!isGcodeViewOpen || !gcodeText) return [];
     return gcodeText.split("\n");
-  }, [gcodeText]);
+  }, [isGcodeViewOpen, gcodeText]);
+  const displayGcodeLineCount = gcodeLines.length || gcodeLineCount || 0;
+
+  // 切到「G 码行视图」或重算新刀路时按需懒加载完整 G-code 文本（同一文件只自动请求一次，防异常死循环）
+  useEffect(() => {
+    if (!isGcodeViewOpen) {
+      lastRequestedGcodeKeyRef.current = "";
+      return;
+    }
+    if (gcodeText || !gcodeFileKey || !onRequestGcode || gcodeLoading) return;
+    if (lastRequestedGcodeKeyRef.current === gcodeFileKey) return;
+    lastRequestedGcodeKeyRef.current = gcodeFileKey;
+    void onRequestGcode();
+  }, [isGcodeViewOpen, gcodeText, gcodeFileKey, gcodeLoading, onRequestGcode]);
 
   useEffect(() => {
     setGcodeScrollTop(0);
@@ -172,9 +191,9 @@ export function ConsoleDrawer({
           >
             <FileCode size={13} className="drawer-icon" aria-hidden="true" />
             <span title="G-CODE 实时行视图">G 码行视图</span>
-            {gcodeLines.length > 0 && (
+            {displayGcodeLineCount > 0 && (
               <span className="drawer-text">
-                [{currentLine}/{gcodeLines.length} 行]
+                [{currentLine}/{displayGcodeLineCount} 行]
               </span>
             )}
           </button>
@@ -395,7 +414,22 @@ export function ConsoleDrawer({
         >
           {gcodeLines.length === 0 ? (
             <div className="console-empty">
-              暂无 G-code 刀路数据，请先计算加工轨迹
+              {gcodeLoading ? (
+                "正在按需加载 G-code 刀路..."
+              ) : gcodeFileKey && onRequestGcode ? (
+                <button
+                  type="button"
+                  className="btn btn-ghost drawer-btn"
+                  onClick={() => {
+                    lastRequestedGcodeKeyRef.current = gcodeFileKey;
+                    void onRequestGcode();
+                  }}
+                >
+                  重新加载 G-code 刀路
+                </button>
+              ) : (
+                "暂无 G-code 刀路数据，请先计算加工轨迹"
+              )}
             </div>
           ) : (
             <div className="gcode-lines-list">

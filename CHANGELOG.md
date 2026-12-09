@@ -4,6 +4,13 @@
 
 ## [Unreleased]
 
+### 固化核心链路性能基准并完成 P0 冗余消除：字体缓存、零多余解码、工作台 G-code 按需懒加载与孪生防双解析/防 OOM（2026-12-09）
+
+- **现象**：文字生成每次重复读盘 20~40 MB 系统 CJK 字体；画板纯矢量/多图层预览重复解析大请求并无用解码 PNG、回传并落库数 MB `scene_json`；图片描边空跑光栅抖动、原图快照重复 PNG 编码、过程记录在 HTTP 线程同步读盘几十 MB 附件；工作台每次预览静默拉取整份 `.gcode` 多次拆行，数字孪生切任务触发双解析且大幅面（>384 mm）烧灼画布突破 1536 px 封顶暴涨内存。
+- **根因与修复**：固化 `pipeline_bench`、`api_pipeline_bench` 与 `bench-twin.mjs` 三套标准基准；后端新增受 128 MiB/16 项预算约束的合法字体缓存、消除 HTTP 与工作区参数大请求体重复解析/克隆（补齐连接别名、`try_reserve` 256 KiB 预留封顶与 `TCP_NODELAY`）、画板矢量与多图层仅读 PNG 头尺寸并剥离 `workflow.input` 内联大字段（采纳反馈从 `artifacts.scene_file` 严格回载）、图片描边跳过光栅抖动与原图 PNG 重编码、产物补 `gcode_lines`/`gcode_bytes`、`/preview` 仅对 `generated_assets/` 产物发 `immutable` 缓存头、`ProcessTrace::copy_file` 改后台流式拷贝；前端工作台按需懒加载 G-code 文本，`TwinPage` 原子提交消灭切任务双解析，`computeBurnCanvasSpec` 封顶 1536 px 并分离 `pxPerMmX/Y`。默认同步落盘、G-code 逐字节格式及安全门禁不变。
+- **验证**：新增字体缓存、`ProcessTrace::copy_file`、预览产物字段/缓存头/`\u0066eedback_params` 转义拦截/画板反馈回载/跨机隔离及前端懒加载与窄条画布单测；基准实测 CJK 找字 5.05→0.03 ms（168×）、画板多图层 17.72→11.12 ms 且响应缩小 7.3×、矢量响应缩小 11.8×、文字+外框 20.26→12.41 ms；`node scripts/verify.mjs --finish` 全工作区验证通过。未接实体激光机实测。
+- **关联**：`crates/laser-core/{benches/pipeline_bench.rs,src/{font,engine,image_job}.rs}`、`crates/laser-runtime/src/process_trace{,.rs,/directory.rs}`、`crates/laser-api/{benches/api_pipeline_bench.rs,src/{http,server,routes,routes/workflow,connection,feedback,process_trace,sketch,generation/{mod,image_upload,draw,draw_layers,text}}.rs}`、`frontend/src/{components/{ConsoleDrawer.jsx,TwinStage3D.jsx,workbench/{useWorkbenchAssets.js,WorkbenchMonitorCard.jsx}},pages/{HomePage.jsx,TwinPage.jsx},twin/buildMachineScene.js}`、`scripts/bench-twin.mjs`、`docs/developer/api-contracts.md`。
+
 ### 支持多设备同时保持长连接并实时同步单台激光机运行状态（2026-12-08）
 
 - **现象**：多台电脑（如 1 台 USB 串口 + 多台 Wi-Fi）接入同一台 FluidNC 激光机时，工作台点完连接即断开通道、后台巡检也不透传控制器实时状态，导致一台设备开刻时其余旁观设备仍只显示静态已连接、看不见激光机正在干什么，且雕刻中途新设备接入下发 `$$`/`$CD` 会干扰运行或超出连接上限无明确提示。

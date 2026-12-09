@@ -82,6 +82,60 @@ pub(crate) fn parse_work_area_mm_or(
     }
 }
 
+/// 统计 G-code 非空行数（单遍零分配扫描，供前端工作台直接展示总行数而无需静默拉取数十 MB 全文）。
+pub(super) fn gcode_line_count(text: &str) -> usize {
+    text.lines().filter(|line| !line.trim().is_empty()).count()
+}
+
+/// 仅解析图片头读取宽高像素（不解压缩整图与不转 RGBA8，供纯矢量 / 多图层画板排版使用）。
+pub(super) fn decode_image_dimensions(bytes: &[u8]) -> Result<(u32, u32), String> {
+    image::ImageReader::new(std::io::Cursor::new(bytes))
+        .with_guessed_format()
+        .map_err(|e| format!("图像加载失败: {e}"))?
+        .into_dimensions()
+        .map_err(|e| format!("图像加载失败: {e}"))
+}
+
+/// 快速写灰度 PNG（关闭 5 种自适应行滤波搜索，缩短预览图与原图快照写盘耗时）。
+pub(super) fn save_fast_gray_png(
+    img: &image::GrayImage,
+    path: &std::path::Path,
+) -> Result<(), String> {
+    use image::ImageEncoder;
+    use image::codecs::png::{CompressionType, FilterType, PngEncoder};
+    let file = std::fs::File::create(path).map_err(|e| e.to_string())?;
+    let writer = std::io::BufWriter::new(file);
+    let encoder = PngEncoder::new_with_quality(writer, CompressionType::Fast, FilterType::NoFilter);
+    encoder
+        .write_image(
+            img.as_raw(),
+            img.width(),
+            img.height(),
+            image::ExtendedColorType::L8,
+        )
+        .map_err(|e| e.to_string())
+}
+
+/// 快速写 RGBA PNG（跳过逐行自适应滤波评估，视觉完全一致）。
+pub(super) fn save_fast_rgba_png(
+    img: &image::RgbaImage,
+    path: &std::path::Path,
+) -> Result<(), String> {
+    use image::ImageEncoder;
+    use image::codecs::png::{CompressionType, FilterType, PngEncoder};
+    let file = std::fs::File::create(path).map_err(|e| e.to_string())?;
+    let writer = std::io::BufWriter::new(file);
+    let encoder = PngEncoder::new_with_quality(writer, CompressionType::Fast, FilterType::NoFilter);
+    encoder
+        .write_image(
+            img.as_raw(),
+            img.width(),
+            img.height(),
+            image::ExtendedColorType::Rgba8,
+        )
+        .map_err(|e| e.to_string())
+}
+
 /// 图片横向扫描每侧过扫描（mm），尺寸换算会为它留出余量
 const IMAGE_OVERSCAN_MM: f64 = 1.0;
 

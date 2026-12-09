@@ -708,46 +708,122 @@ impl ApiService {
             return std::borrow::Cow::Borrowed(object);
         }
         let mut cloned = object.clone();
-        cloned.remove("_max_rate_origin");
-        cloned.remove("_firmware_x_max_rate_mm_per_min");
-        cloned.remove("_firmware_y_max_rate_mm_per_min");
+        Self::apply_work_area_fields(
+            &mut cloned,
+            fill_w,
+            fill_h,
+            merged_motion,
+            merged_fill,
+            accel_origin,
+            max_rate_origin,
+            remembered_fw_x_max_rate,
+            remembered_fw_y_max_rate,
+        );
+        std::borrow::Cow::Owned(cloned)
+    }
+
+    /// 原地补入记住的幅面、运动参数与扫描偏移（供画板大请求体调用，避免整份克隆数 MB `image_data_url` / `scene_json`）。
+    pub(crate) fn apply_remembered_work_area(
+        &self,
+        object: &mut serde_json::Map<String, serde_json::Value>,
+    ) {
+        // 先只借用小字段（不含大块字段），覆盖全部连接目标别名，再原地写入补全结果
+        let mut light = serde_json::Map::with_capacity(20);
+        for key in [
+            "work_area_width_mm",
+            "work_area_height_mm",
+            "machine_motion",
+            "fill_options",
+            "connection_mode",
+            "preferred_mode",
+            "port",
+            "serial_port",
+            "baudrate",
+            "baud",
+            "network_host",
+            "host",
+            "network_telnet_port",
+            "telnet_port",
+            "connection",
+            "_max_rate_origin",
+            "_firmware_x_max_rate_mm_per_min",
+            "_firmware_y_max_rate_mm_per_min",
+        ] {
+            if let Some(val) = object.get(key) {
+                light.insert(key.into(), val.clone());
+            }
+        }
+        if let std::borrow::Cow::Owned(patched) = self.with_remembered_work_area(&light) {
+            object.remove("_max_rate_origin");
+            object.remove("_firmware_x_max_rate_mm_per_min");
+            object.remove("_firmware_y_max_rate_mm_per_min");
+            for key in [
+                "work_area_width_mm",
+                "work_area_height_mm",
+                "machine_motion",
+                "fill_options",
+                "_acceleration_origin",
+                "_max_rate_origin",
+                "_firmware_x_max_rate_mm_per_min",
+                "_firmware_y_max_rate_mm_per_min",
+            ] {
+                if let Some(val) = patched.get(key) {
+                    object.insert(key.into(), val.clone());
+                }
+            }
+        }
+    }
+
+    fn apply_work_area_fields(
+        target: &mut serde_json::Map<String, serde_json::Value>,
+        fill_w: Option<f64>,
+        fill_h: Option<f64>,
+        merged_motion: Option<serde_json::Map<String, serde_json::Value>>,
+        merged_fill: Option<serde_json::Map<String, serde_json::Value>>,
+        accel_origin: Option<&'static str>,
+        max_rate_origin: Option<&'static str>,
+        remembered_fw_x_max_rate: Option<f64>,
+        remembered_fw_y_max_rate: Option<f64>,
+    ) {
+        target.remove("_max_rate_origin");
+        target.remove("_firmware_x_max_rate_mm_per_min");
+        target.remove("_firmware_y_max_rate_mm_per_min");
         if let Some(w) = fill_w {
-            cloned.insert("work_area_width_mm".into(), serde_json::json!(w));
+            target.insert("work_area_width_mm".into(), serde_json::json!(w));
         }
         if let Some(h) = fill_h {
-            cloned.insert("work_area_height_mm".into(), serde_json::json!(h));
+            target.insert("work_area_height_mm".into(), serde_json::json!(h));
         }
         if let Some(motion) = merged_motion {
-            cloned.insert("machine_motion".into(), serde_json::Value::Object(motion));
+            target.insert("machine_motion".into(), serde_json::Value::Object(motion));
         }
         if let Some(origin) = accel_origin {
-            cloned.insert(
+            target.insert(
                 "_acceleration_origin".into(),
                 serde_json::Value::String(origin.into()),
             );
         }
         if let Some(origin) = max_rate_origin {
-            cloned.insert(
+            target.insert(
                 "_max_rate_origin".into(),
                 serde_json::Value::String(origin.into()),
             );
         }
         if let Some(fw_rx) = remembered_fw_x_max_rate {
-            cloned.insert(
+            target.insert(
                 "_firmware_x_max_rate_mm_per_min".into(),
                 serde_json::json!(fw_rx),
             );
         }
         if let Some(fw_ry) = remembered_fw_y_max_rate {
-            cloned.insert(
+            target.insert(
                 "_firmware_y_max_rate_mm_per_min".into(),
                 serde_json::json!(fw_ry),
             );
         }
         if let Some(fill) = merged_fill {
-            cloned.insert("fill_options".into(), serde_json::Value::Object(fill));
+            target.insert("fill_options".into(), serde_json::Value::Object(fill));
         }
-        std::borrow::Cow::Owned(cloned)
     }
 
     /// 局域网扫描（2026-11-09 用户要求）：收集候选后逐台只读识别（`?` + `$I`），只返回按 GRBL / FluidNC

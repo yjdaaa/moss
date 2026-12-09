@@ -127,6 +127,14 @@ enum WriteOp {
         rel: String,
         bytes: Vec<u8>,
     },
+    CopyFile {
+        directory: Arc<TraceDirectory>,
+        at: DateTime<Local>,
+        domain: String,
+        rel: String,
+        source: PathBuf,
+        size: u64,
+    },
     Sweep {
         directory: Arc<TraceDirectory>,
         today: NaiveDate,
@@ -576,7 +584,8 @@ impl ProcessTrace {
         Some(rel)
     }
 
-    /// 复制一个已有文件作为附件（激光生成的预览图等），返回相对路径。
+    /// 复制一个已有文件作为附件（激光生成的预览图、G-code 等），返回相对路径。
+    /// 调用线程仅校验元数据与入队，实际流式拷贝在后台写线程完成，避免阻塞 HTTP 请求并节省整文件内存拷贝。
     pub fn copy_file(&self, domain: &str, stem: &str, source: &Path) -> Option<String> {
         if !self.enabled() {
             return None;
@@ -586,8 +595,21 @@ impl ProcessTrace {
             .and_then(|e| e.to_str())
             .unwrap_or("bin")
             .to_owned();
-        match fs::read(source) {
-            Ok(bytes) => self.save_file(domain, stem, &ext, &bytes),
+        if is_audio_ext(&ext) && self.audio_paused_for_low_disk(domain) {
+            return None;
+        }
+        let size = match fs::metadata(source) {
+            Ok(meta) if meta.is_file() => meta.len(),
+            Ok(_) => {
+                self.record(
+                    domain,
+                    "诊断·过程记录",
+                    "attachment_failed",
+                    &format!("附件没保存：{} 不是普通文件", source.display()),
+                    serde_json::json!({"source": source.display().to_string(), "error": "not a file"}),
+                );
+                return None;
+            }
             Err(error) => {
                 self.record(
                     domain,
@@ -596,9 +618,66 @@ impl ProcessTrace {
                     &format!("附件没保存：读不到 {}（{error}）", source.display()),
                     serde_json::json!({"source": source.display().to_string(), "error": error.to_string()}),
                 );
-                None
+                return None;
             }
+        };
+        let queued = self
+            .inner
+            .queued_file_bytes
+            .fetch_add(size, Ordering::AcqRel);
+        if queued.saturating_add(size) > self.inner.max_queued_file_bytes && queued > 0 {
+            self.inner
+                .queued_file_bytes
+                .fetch_sub(size, Ordering::AcqRel);
+            self.record(
+                domain,
+                "诊断·过程记录",
+                "attachment_failed",
+                &format!(
+                    "附件「{stem}.{ext}」没保存：硬盘写得太慢，内存里还有 {} MB 附件没写完（{} 字节）",
+                    queued / 1024 / 1024,
+                    size
+                ),
+                serde_json::json!({"stem": stem, "ext": ext, "bytes": size, "queued_bytes": queued}),
+            );
+            return None;
         }
+        let mut slot = lock(&self.inner.writer);
+        let Some(tx) = self.writer_in(&mut slot) else {
+            self.inner
+                .queued_file_bytes
+                .fetch_sub(size, Ordering::AcqRel);
+            self.inner.dropped.fetch_add(1, Ordering::AcqRel);
+            return None;
+        };
+        let at = Local::now();
+        let seq = self.inner.file_seq.fetch_add(1, Ordering::Relaxed) + 1;
+        let rel = format!(
+            "{}/{}-files/{}-{seq:06}-{}.{}",
+            at.format("%Y-%m-%d"),
+            safe_name(domain),
+            at.format("%H%M%S%.3f").to_string().replace('.', ""),
+            safe_name(stem),
+            safe_name(&ext)
+        );
+        let op = WriteOp::CopyFile {
+            directory: self.directory(),
+            at,
+            domain: domain.to_owned(),
+            rel: rel.clone(),
+            source: source.to_path_buf(),
+            size,
+        };
+        if tx.send(op).is_err() {
+            *slot = None;
+            self.inner
+                .queued_file_bytes
+                .fetch_sub(size, Ordering::AcqRel);
+            self.inner.dropped.fetch_add(1, Ordering::AcqRel);
+            return None;
+        }
+        self.bump_usage_gen();
+        Some(rel)
     }
 
     /// 当前占用：总字节数与含 MOSS 记录的日期数（忽略归属标记与用户无关文件）。
@@ -886,7 +965,10 @@ fn writer_loop(
 
     while let Ok(op) = rx.recv() {
         // 只自动维护当前配置目录；旧 scoped 记录的收尾不会重新接管旧目录的保留期。
-        if matches!(&op, WriteOp::Record { .. } | WriteOp::SaveFile { .. }) {
+        if matches!(
+            &op,
+            WriteOp::Record { .. } | WriteOp::SaveFile { .. } | WriteOp::CopyFile { .. }
+        ) {
             let directory = lock(&current_directory).clone();
             let today = Local::now().date_naive();
             if last_sweep.is_none_or(|at| at.elapsed() >= SWEEP_INTERVAL)
@@ -935,6 +1017,24 @@ fn writer_loop(
                         &directory, at, &domain, "诊断·过程记录", "attachment_failed",
                         &format!("附件没写成：{rel}（{} 字节，{error}）", bytes.len()),
                         serde_json::json!({"file": rel, "bytes": bytes.len(), "error": error.to_string()}), 0,
+                    );
+                }
+            }
+            WriteOp::CopyFile {
+                directory,
+                at,
+                domain,
+                rel,
+                source,
+                size,
+            } => {
+                let result = directory.copy_attachment(&rel, &source);
+                queued.fetch_sub(size, Ordering::AcqRel);
+                if let Err(error) = &result {
+                    writer.write(
+                        &directory, at, &domain, "诊断·过程记录", "attachment_failed",
+                        &format!("附件没写成：{rel}（{size} 字节，{error}）"),
+                        serde_json::json!({"file": rel, "source": source.display().to_string(), "bytes": size, "error": error.to_string()}), 0,
                     );
                 }
             }
@@ -1872,5 +1972,36 @@ mod tests {
         let next_parent = tempfile::tempdir().unwrap();
         trace.set_directory(Some(next_parent.path())).unwrap();
         assert_eq!(trace.usage(), TraceUsage::default());
+    }
+
+    #[test]
+    fn copy_file_streams_on_background_thread_and_reports_missing_source() {
+        let tmp = tempfile::tempdir().unwrap();
+        let trace = ProcessTrace::new(tmp.path());
+        let src = tmp.path().join("job.gcode");
+        let payload = b"G21\nG90\nG1 X10 Y10 F1200 S300\nM5\n".repeat(256);
+        fs::write(&src, &payload).unwrap();
+
+        let rel = trace
+            .copy_file("laser", "job-gcode", &src)
+            .expect("存在的普通文件应排队复制");
+        trace.flush();
+        let copied = fs::read(trace.dir().join(&rel)).unwrap();
+        assert_eq!(copied, payload, "后台流式拷贝后的附件字节必须与源文件一致");
+
+        // 缺失源文件应直接返回 None 并记录 attachment_failed
+        let missing = tmp.path().join("does-not-exist.gcode");
+        assert!(trace.copy_file("laser", "missing", &missing).is_none());
+        trace.flush();
+        let days = day_files(&trace);
+        let timeline = fs::read_to_string(days[0].join(TIMELINE_JSONL)).unwrap();
+        let events: Vec<Value> = timeline
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        assert!(
+            events.iter().any(|e| e["kind"] == "attachment_failed"),
+            "缺失文件应记录 attachment_failed: {events:?}"
+        );
     }
 }

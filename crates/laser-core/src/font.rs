@@ -1,7 +1,100 @@
-use std::path::Path;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, OnceLock, RwLock};
+use std::time::SystemTime;
 
 use laser_contracts::geometry::{Paths, Point};
 use ttf_parser::{Face, OutlineBuilder};
+
+const FONT_CACHE_MAX_ENTRIES: usize = 16;
+const FONT_CACHE_MAX_ENTRY_BYTES: usize = 64 * 1024 * 1024;
+const FONT_CACHE_MAX_TOTAL_BYTES: usize = 128 * 1024 * 1024;
+
+struct FontCacheEntry {
+    len: u64,
+    modified: Option<SystemTime>,
+    bytes: Arc<[u8]>,
+    last_used: u64,
+}
+
+#[derive(Default)]
+struct FontCache {
+    entries: HashMap<PathBuf, FontCacheEntry>,
+    total_bytes: usize,
+}
+
+fn font_cache_clock() -> u64 {
+    static CLOCK: AtomicU64 = AtomicU64::new(1);
+    CLOCK.fetch_add(1, Ordering::Relaxed)
+}
+
+fn font_bytes_cache() -> &'static RwLock<FontCache> {
+    static CACHE: OnceLock<RwLock<FontCache>> = OnceLock::new();
+    CACHE.get_or_init(|| RwLock::new(FontCache::default()))
+}
+
+/// 读取并缓存合法字体文件字节：按路径索引并以 `(字节数, 修改时间)` 校验新鲜度，
+/// 受单条目 64 MiB、总量 128 MiB / 16 项 LRU 预算约束，避免重复从磁盘读取 20~40 MB CJK 字体，
+/// 同时防止损坏/超大文件常驻内存。
+pub fn load_font_bytes(path: &Path) -> std::io::Result<Arc<[u8]>> {
+    let meta = std::fs::metadata(path)?;
+    if !meta.is_file() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            "font path is not a file",
+        ));
+    }
+    let meta_len = meta.len();
+    let modified = meta.modified().ok();
+    if let Ok(guard) = font_bytes_cache().read()
+        && let Some(entry) = guard.entries.get(path)
+        && entry.len == meta_len
+        && entry.modified == modified
+    {
+        return Ok(Arc::clone(&entry.bytes));
+    }
+    let raw = std::fs::read(path)?;
+    let bytes_len = raw.len();
+    let bytes: Arc<[u8]> = raw.into();
+    // 仅缓存大小一致、未超过单文件上限且能通过 ttf_parser 基础校验的合法字体
+    if bytes_len as u64 == meta_len
+        && bytes_len <= FONT_CACHE_MAX_ENTRY_BYTES
+        && Face::parse(&bytes, 0).is_ok()
+        && let Ok(mut guard) = font_bytes_cache().write()
+    {
+        if let Some(old) = guard.entries.remove(path) {
+            guard.total_bytes = guard.total_bytes.saturating_sub(old.bytes.len());
+        }
+        while !guard.entries.is_empty()
+            && (guard.entries.len() >= FONT_CACHE_MAX_ENTRIES
+                || guard.total_bytes.saturating_add(bytes_len) > FONT_CACHE_MAX_TOTAL_BYTES)
+        {
+            let Some(evict_key) = guard
+                .entries
+                .iter()
+                .min_by_key(|(_, entry)| entry.last_used)
+                .map(|(k, _)| k.clone())
+            else {
+                break;
+            };
+            if let Some(evicted) = guard.entries.remove(&evict_key) {
+                guard.total_bytes = guard.total_bytes.saturating_sub(evicted.bytes.len());
+            }
+        }
+        guard.total_bytes = guard.total_bytes.saturating_add(bytes_len);
+        guard.entries.insert(
+            path.to_path_buf(),
+            FontCacheEntry {
+                len: meta_len,
+                modified,
+                bytes: Arc::clone(&bytes),
+                last_used: font_cache_clock(),
+            },
+        );
+    }
+    Ok(bytes)
+}
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct GlyphOutline {
@@ -178,7 +271,12 @@ pub fn system_font_candidates() -> Vec<std::path::PathBuf> {
     }
     #[cfg(target_os = "macos")]
     {
-        macos_font_candidates_with_assets(Path::new("/System/Library/AssetsV2"))
+        static MACOS_CANDIDATES: OnceLock<Vec<PathBuf>> = OnceLock::new();
+        MACOS_CANDIDATES
+            .get_or_init(|| {
+                macos_font_candidates_with_assets(Path::new("/System/Library/AssetsV2"))
+            })
+            .clone()
     }
     #[cfg(not(any(target_os = "windows", target_os = "macos")))]
     {
@@ -201,10 +299,7 @@ pub(crate) fn select_font_from_candidates(
     let mut first_valid: Option<std::path::PathBuf> = None;
 
     for path in candidates {
-        if !path.is_file() {
-            continue;
-        }
-        let Ok(bytes) = std::fs::read(path) else {
+        let Ok(bytes) = load_font_bytes(path) else {
             continue;
         };
         let Ok(face) = Face::parse(&bytes, 0) else {
@@ -394,7 +489,7 @@ pub fn layout_text_file(
     height_mm: f64,
     spacing_mm: f64,
 ) -> Result<TextLayout, &'static str> {
-    let data = std::fs::read(path).map_err(|_| "font file cannot be read")?;
+    let data = load_font_bytes(path.as_ref()).map_err(|_| "font file cannot be read")?;
     layout_text(&data, 0, text, height_mm, spacing_mm)
 }
 
@@ -681,6 +776,43 @@ mod tests {
             Some(&valid_font),
             "没有任何字体完整覆盖时仍应回退首个合法字体文件"
         );
+
+        let _ = std::fs::remove_dir_all(&temp);
+    }
+
+    #[test]
+    fn load_font_bytes_caches_same_file_and_invalidates_on_change() {
+        let mut stamp = [0u8; 8];
+        getrandom::fill(&mut stamp).unwrap();
+        let hex: String = stamp.iter().map(|b| format!("{b:02x}")).collect();
+        let temp = std::env::temp_dir().join(format!("moss-font-cache-{hex}"));
+        std::fs::create_dir_all(&temp).unwrap();
+        let path = temp.join("sample.ttf");
+        let original = include_bytes!("../../../tests/fixtures/fonts/geometry.ttf");
+        std::fs::write(&path, original).unwrap();
+
+        let first = load_font_bytes(&path).unwrap();
+        let second = load_font_bytes(&path).unwrap();
+        assert!(
+            Arc::ptr_eq(&first, &second),
+            "同合法字体未变化时应复用缓存 Arc 避免重复读盘"
+        );
+        assert_eq!(&*first, original);
+
+        // 文件长度变化时必须自动失效、释放旧项并读取新字节
+        let mut updated = original.to_vec();
+        updated.extend_from_slice(&[0u8; 16]);
+        std::fs::write(&path, &updated).unwrap();
+        let third = load_font_bytes(&path).unwrap();
+        assert!(!Arc::ptr_eq(&first, &third));
+        assert_eq!(&*third, updated.as_slice());
+
+        // 损坏/非字体文件不得常驻缓存
+        let invalid = temp.join("broken.ttf");
+        std::fs::write(&invalid, b"not-a-valid-ttf").unwrap();
+        let bad1 = load_font_bytes(&invalid).unwrap();
+        let bad2 = load_font_bytes(&invalid).unwrap();
+        assert!(!Arc::ptr_eq(&bad1, &bad2), "非法字体不得驻留缓存");
 
         let _ = std::fs::remove_dir_all(&temp);
     }

@@ -168,6 +168,8 @@ export function WorkbenchMonitorCard({
   dimensions,
   sendProgress,
   gcodeText,
+  canExportGcode = false,
+  gcodeLoading = false,
   timeEstimate,
   fitNote,
   routeNote,
@@ -458,7 +460,7 @@ export function WorkbenchMonitorCard({
                 id="wb-btn-export-gcode"
                 className="btn btn-ghost wb-sec-btn"
                 onClick={handleExportGcode}
-                disabled={!gcodeText}
+                disabled={gcodeLoading || (!canExportGcode && !gcodeText && !currentWorkflow?.artifacts?.gcode_file)}
                 title="将当前生成的 G-code 刀路保存到本地"
               >
                 <Download size={13} aria-hidden="true" />

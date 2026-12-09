@@ -150,6 +150,40 @@ impl TraceDirectory {
             .write_all(bytes)
     }
 
+    pub fn copy_attachment(&self, rel: &str, source: &Path) -> io::Result<u64> {
+        let rel = Path::new(rel);
+        let mut components = rel.iter();
+        let day = components
+            .next()
+            .and_then(|part| part.to_str())
+            .ok_or_else(|| io::Error::other("附件路径缺少日期"))?;
+        let day_path = self.prepare_day(day)?;
+        let folder = components
+            .next()
+            .ok_or_else(|| io::Error::other("附件路径缺少目录"))?;
+        create_plain_dir(&day_path.join(folder))?;
+        let path = self.path.join(rel);
+        let mut src = fs::File::open(source)?;
+        if !src.metadata()?.is_file() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "源文件不是普通文件",
+            ));
+        }
+        let mut dst = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)?;
+        match io::copy(&mut src, &mut dst) {
+            Ok(copied) => Ok(copied),
+            Err(error) => {
+                drop(dst);
+                let _ = fs::remove_file(&path);
+                Err(error)
+            }
+        }
+    }
+
     pub fn days(&self) -> Vec<(NaiveDate, PathBuf)> {
         if self.check_root().is_err() {
             return Vec::new();

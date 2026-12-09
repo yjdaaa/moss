@@ -13,6 +13,25 @@ import {
 } from "./stageVisuals.js";
 
 /**
+ * 计算板材上表面烧灼贴图画布规格：长边严格封顶 1536px，同时保持 pxPerMm 与画布宽高严格一致，
+ * 避免大幅面机台（>384mm）按旧下限 4px/mm 乘出数千万像素导致爆内存。
+ */
+export function computeBurnCanvasSpec(matWidth, matHeight) {
+  const safeW = Math.max(1, Number(matWidth) || 1);
+  const safeH = Math.max(1, Number(matHeight) || 1);
+  const pxPerMm = Math.min(12, 1536 / Math.max(safeW, safeH));
+  const width = Math.max(16, Math.round(safeW * pxPerMm));
+  const height = Math.max(16, Math.round(safeH * pxPerMm));
+  return {
+    pxPerMm,
+    pxPerMmX: width / safeW,
+    pxPerMmY: height / safeH,
+    width,
+    height,
+  };
+}
+
+/**
  * 按《翼宿 V1.0 图纸包》构建真实三维机台、导轨、电机、外壳、板材烧灼画布与激光头打印件总成（纯 Three.js，无 React 耦合）。
  */
 export function rebuildMachineScene(
@@ -509,10 +528,16 @@ export function rebuildMachineScene(
   ctx.slabMesh = slabMesh;
 
   // 板材上表面：材料底纹 + 逐段累积的烧灼痕迹（画在同一张画布上，雕刻时能看到逐渐刻出来的样子）
-  const pxPerMm = Math.max(4, Math.min(12, 1536 / Math.max(matWidth, matHeight)));
+  const {
+    pxPerMm,
+    pxPerMmX,
+    pxPerMmY,
+    width: burnWidth,
+    height: burnHeight,
+  } = computeBurnCanvasSpec(matWidth, matHeight);
   const burnCanvas = document.createElement("canvas");
-  burnCanvas.width = Math.max(16, Math.round(matWidth * pxPerMm));
-  burnCanvas.height = Math.max(16, Math.round(matHeight * pxPerMm));
+  burnCanvas.width = burnWidth;
+  burnCanvas.height = burnHeight;
   const burnCtx = burnCanvas.getContext("2d");
   const baseCanvas = document.createElement("canvas");
   baseCanvas.width = burnCanvas.width;
@@ -537,6 +562,8 @@ export function rebuildMachineScene(
       base: baseCanvas,
       texture: burnTexture,
       pxPerMm,
+      pxPerMmX,
+      pxPerMmY,
       style: burnStyleFor(matName),
       key: "",
       drawnSeg: 0,

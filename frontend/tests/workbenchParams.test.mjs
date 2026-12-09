@@ -638,6 +638,37 @@ test("工作台发送确认框与监视舱：超速提示、软限位风险预�
         }),
       );
       assert.match(drawDialogHtml, /控制器当前功率倍率为 120%/);
+
+      // P0 懒加载回归：未提前下载 G-code 文本时，凭 artifacts.gcode_file 与 gcode_lines 仍可导出并显示总行数
+      const { countNonEmptyLines, resolveArtifactGcodeLines } = await ssrServer.ssrLoadModule(
+        "/src/components/workbench/useWorkbenchAssets.js",
+      );
+      assert.equal(countNonEmptyLines("G21\n\n  \nG1 X10\r\nM5"), 3);
+      assert.equal(resolveArtifactGcodeLines({ gcode_lines: 720155 }), 720155);
+      assert.equal(resolveArtifactGcodeLines({}), 0);
+
+      const lazyExportHtml = renderToStaticMarkup(
+        React.createElement(WorkbenchMonitorCard, {
+          ...commonProps,
+          gcodeText: "",
+          currentWorkflow: { ...baseWorkflow, artifacts: { gcode_file: "img-1.gcode", gcode_lines: 720155 } },
+          sendProgress: null,
+        }),
+      );
+      assert.match(lazyExportHtml, /id="wb-btn-export-gcode"/);
+      assert.doesNotMatch(lazyExportHtml, /id="wb-btn-export-gcode"[^>]*disabled/, "未拉取完整文本时只要有 gcode_file 仍应允许导出");
+
+      const { ConsoleDrawer } = await ssrServer.ssrLoadModule("/src/components/ConsoleDrawer.jsx");
+      const lazyDrawerHtml = renderToStaticMarkup(
+        React.createElement(ConsoleDrawer, {
+          logs: [],
+          gcodeText: "",
+          gcodeLineCount: 720155,
+          gcodeFileKey: "img-1.gcode",
+          currentLine: 12,
+        }),
+      );
+      assert.match(lazyDrawerHtml, /\[12\/720155 行\]/, "未拉取 35MB 文本时抽屉标签仍显示后端总行数");
     } finally {
       clearControllerOverridesForTest();
     }

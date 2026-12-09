@@ -184,12 +184,17 @@ pub(crate) fn generate_draw_artifacts(
         String::new()
     };
 
-    // 透明背景按白色（不出光）合成，与工作台图片一致
-    let luma_img = laser_core::image_job::flatten_on_white(
-        &image::load_from_memory(&image_bytes).map_err(|e| format!("图像加载失败: {e}"))?,
-    );
-    let img_w = luma_img.width();
-    let img_h = luma_img.height();
+    // 纯矢量模式只需读图头宽高做比例换算，不解压缩整图也不跑 flatten_on_white（P0）
+    let (img_w, img_h, luma_img) = if mode == "vector" {
+        let (w, h) = decode_image_dimensions(&image_bytes)?;
+        (w, h, None)
+    } else {
+        // 透明背景按白色（不出光）合成，与工作台图片一致
+        let luma = laser_core::image_job::flatten_on_white(
+            &image::load_from_memory(&image_bytes).map_err(|e| format!("图像加载失败: {e}"))?,
+        );
+        (luma.width(), luma.height(), Some(luma))
+    };
     if img_w == 0 || img_h == 0 {
         return Err("图像尺寸为 0".into());
     }
@@ -341,16 +346,15 @@ pub(crate) fn generate_draw_artifacts(
             planned.removed_duplicates,
         ));
         let preview_scale = (1024.0 / width_mm.max(height_mm)).max(1.0);
-        laser_core::gcode::preview_outline_rgba_with_options(
+        let preview_rgba = laser_core::gcode::preview_outline_rgba_with_options(
             &planned.paths,
             (width_mm * preview_scale).ceil() as u32,
             (height_mm * preview_scale).ceil() as u32,
             width_mm,
             height_mm,
             false,
-        )?
-        .save(root.join(&path_preview_name))
-        .map_err(|e| e.to_string())?;
+        )?;
+        save_fast_rgba_png(&preview_rgba, &root.join(&path_preview_name))?;
         laser_core::gcode::write_steps(
             &planned.steps,
             &laser_core::gcode::WriterOptions {
@@ -365,6 +369,7 @@ pub(crate) fn generate_draw_artifacts(
         )?
     } else if mode == "outline" {
         // 轮廓雕刻：深色区域描边（与 Python 版相同的灰度描摹、简化与点数预算），按成品尺寸缩放
+        let luma_img = luma_img.as_ref().expect("非矢量模式已解码并合成灰度图");
         let gray: Vec<Vec<u8>> = (0..img_h)
             .map(|y| (0..img_w).map(|x| luma_img.get_pixel(x, y).0[0]).collect())
             .collect();
@@ -396,15 +401,14 @@ pub(crate) fn generate_draw_artifacts(
             laser_core::path_opt::optimize_with_threshold(&traced.paths, width_mm.max(height_mm))
                 .map_err(|e| e.to_string())?;
         let preview_scale = (1024.0 / width_mm.max(height_mm)).max(1.0);
-        laser_core::gcode::preview_outline_rgba(
+        let outline_rgba = laser_core::gcode::preview_outline_rgba(
             &optimized.paths,
             (width_mm * preview_scale).ceil() as u32,
             (height_mm * preview_scale).ceil() as u32,
             width_mm,
             height_mm,
-        )?
-        .save(root.join(&path_preview_name))
-        .map_err(|e| e.to_string())?;
+        )?;
+        save_fast_rgba_png(&outline_rgba, &root.join(&path_preview_name))?;
         laser_core::gcode::write_outline(
             &optimized.paths,
             &laser_core::gcode::WriterOptions {
@@ -455,11 +459,9 @@ pub(crate) fn generate_draw_artifacts(
             gray_levels: extras.gray_levels,
             pass_through: false,
         };
-        let prepared = laser_core::image_job::prepare_raster(&luma_img, &raster_options)?;
-        prepared
-            .preview()
-            .save(root.join(&path_preview_name))
-            .map_err(|e| e.to_string())?;
+        let luma_img = luma_img.as_ref().expect("光栅模式已解码并合成灰度图");
+        let prepared = laser_core::image_job::prepare_raster(luma_img, &raster_options)?;
+        save_fast_gray_png(&prepared.preview(), &root.join(&path_preview_name))?;
         let (gcode, gray_power) = super::image_upload::write_prepared_raster(
             &prepared,
             &extras,
@@ -490,6 +492,11 @@ pub(crate) fn generate_draw_artifacts(
         "gcode_sha256".into(),
         serde_json::Value::String(hex::encode(sha2::Sha256::digest(gcode_str.as_bytes()))),
     );
+    res_map.insert(
+        "gcode_lines".into(),
+        serde_json::json!(gcode_line_count(&gcode_str)),
+    );
+    res_map.insert("gcode_bytes".into(), serde_json::json!(gcode_str.len()));
     res_map.insert("scene_file".into(), serde_json::Value::String(scene_name));
     res_map.insert(
         "path_preview_file".into(),

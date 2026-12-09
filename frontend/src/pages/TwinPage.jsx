@@ -156,11 +156,15 @@ export function TwinPage({ onNavigate, connectionStatus, setConnectionStatus, on
   // 驱动模式：sim (离线刀路推演) | job (加工下发同步) | telemetry (实机坐标映射)
   const [driveMode, setDriveMode] = useState("sim");
 
-  // 工作流与刀路数据
+  // 工作流与刀路数据（workflow 与 gcodeText 原子成对更新，杜绝切任务时旧 G-code 被重复解析）
   const [recentWorkflows, setRecentWorkflows] = useState([]);
   const [selectedWorkflowId, setSelectedWorkflowId] = useState("");
-  const [activeWorkflow, setActiveWorkflow] = useState(null);
-  const [gcodeText, setGcodeText] = useState(DEMO_GCODE);
+  const [loadedSource, setLoadedSource] = useState(() => ({
+    workflow: null,
+    gcodeText: DEMO_GCODE,
+  }));
+  const activeWorkflow = loadedSource.workflow;
+  const gcodeText = loadedSource.gcodeText;
   const [gcodeSourceLabel, setGcodeSourceLabel] = useState("内置演示刀路 (60×60mm)");
   const [loadingWorkflow, setLoadingWorkflow] = useState(false);
 
@@ -440,11 +444,10 @@ export function TwinPage({ onNavigate, connectionStatus, setConnectionStatus, on
     if (!canResetTwinToDemo({ jobStatus, jobSendResult })) return false;
     workflowLoadSeqRef.current += 1;
     setLoadingWorkflow(false);
-    setActiveWorkflow(null);
     setSelectedWorkflowId("");
     setJobStatus("preview_ready");
     setJobSendResult(null);
-    setGcodeText(DEMO_GCODE);
+    setLoadedSource({ workflow: null, gcodeText: DEMO_GCODE });
     setGcodeSourceLabel("内置演示刀路 (60×60mm)");
     setSimProgress(0);
     setSimPlaying(true);
@@ -458,24 +461,6 @@ export function TwinPage({ onNavigate, connectionStatus, setConnectionStatus, on
   const loadWorkflowToolpath = useCallback(async (wf) => {
     if (!wf) return;
     const seq = ++workflowLoadSeqRef.current;
-    setActiveWorkflow(wf);
-    setSelectedWorkflowId(wf.workflow_id || "");
-    setJobStatus(wf.status || "preview_ready");
-    setMaterialConfig((prev) => ({
-      ...prev,
-      thicknessMm: Number(wf.artifacts?.thickness_mm || wf.thickness_mm) || prev.thicknessMm || 3,
-    }));
-    if (wf.send_result) {
-      setJobSendResult(wf.send_result);
-      if (wf.send_result.last_status_report) {
-        const parsed = parseGrblStatusReport(wf.send_result.last_status_report);
-        recordControllerOverride(wf.send_result.target || readUnifiedConnection(), parsed);
-        if (parsed.online) {
-          setTelemetry(parsed);
-          setLastTelemetryAt(new Date().toLocaleTimeString());
-        }
-      }
-    }
     const gcodeFile = wf.artifacts?.gcode_file || wf.gcode_file;
     if (!gcodeFile) {
       setLoadingWorkflow(false);
@@ -488,12 +473,31 @@ export function TwinPage({ onNavigate, connectionStatus, setConnectionStatus, on
       if (seq !== workflowLoadSeqRef.current) return;
       const text = res.ok ? res.text : "";
       if (text && text.trim().length > 0) {
-        setGcodeText(text);
+        setSelectedWorkflowId(wf.workflow_id || "");
+        setJobStatus(wf.status || "preview_ready");
+        setMaterialConfig((prev) => ({
+          ...prev,
+          thicknessMm: Number(wf.artifacts?.thickness_mm || wf.thickness_mm) || prev.thicknessMm || 3,
+        }));
+        if (wf.send_result) {
+          setJobSendResult(wf.send_result);
+          if (wf.send_result.last_status_report) {
+            const parsed = parseGrblStatusReport(wf.send_result.last_status_report);
+            recordControllerOverride(wf.send_result.target || readUnifiedConnection(), parsed);
+            if (parsed.online) {
+              setTelemetry(parsed);
+              setLastTelemetryAt(new Date().toLocaleTimeString());
+            }
+          }
+        } else {
+          setJobSendResult(null);
+        }
+        setLoadedSource({ workflow: wf, gcodeText: text });
         setGcodeSourceLabel(formatTwinWorkflowLabel(wf));
         setSimProgress(0);
         setSimPlaying(true);
       }
-      // 读取失败时保留当前刀路
+      // 读取失败时完整保留当前刀路、选中任务与状态一致，不把新任务进度错配到旧刀路上
     } finally {
       if (seq === workflowLoadSeqRef.current) setLoadingWorkflow(false);
     }
@@ -832,9 +836,8 @@ export function TwinPage({ onNavigate, connectionStatus, setConnectionStatus, on
       // 作废仍在途的任务刀路请求，避免其晚到后覆盖本地文件
       workflowLoadSeqRef.current += 1;
       setLoadingWorkflow(false);
-      setActiveWorkflow(null);
       setSelectedWorkflowId("");
-      setGcodeText(content);
+      setLoadedSource({ workflow: null, gcodeText: content });
       setGcodeSourceLabel(`本地文件 · ${file.name}`);
       updateMaterialConfig({ autoSize: true });
       setSimProgress(0);

@@ -405,10 +405,8 @@ pub(super) fn generate_draw_layers_artifacts(
 
     let image_bytes = decode_data_url_bytes(image_data_url, "image_data_url")?;
     let fingerprint = hex::encode(sha2::Sha256::digest(&image_bytes));
-    let full_luma = laser_core::image_job::flatten_on_white(
-        &image::load_from_memory(&image_bytes).map_err(|e| format!("图像加载失败: {e}"))?,
-    );
-    let (img_w, img_h) = (full_luma.width(), full_luma.height());
+    // 多图层只用整图宽高做排版比例，不解码像素也不做 flatten_on_white（P0）
+    let (img_w, img_h) = decode_image_dimensions(&image_bytes)?;
     if img_w == 0 || img_h == 0 {
         return Err("图像尺寸为 0".into());
     }
@@ -894,7 +892,7 @@ pub(super) fn generate_draw_layers_artifacts(
 
     let path_preview_name = format!("{id}.path.png");
     let preview_scale = (1024.0 / width_mm.max(height_mm)).max(1.0);
-    laser_core::gcode::preview_layered_rgba(
+    let layered_rgba = laser_core::gcode::preview_layered_rgba(
         raster_preview_layer
             .as_ref()
             .map(|(gray, rect)| (gray, *rect)),
@@ -905,9 +903,8 @@ pub(super) fn generate_draw_layers_artifacts(
         width_mm,
         height_mm,
     )
-    .map_err(str::to_owned)?
-    .save(root.join(&path_preview_name))
-    .map_err(|e| e.to_string())?;
+    .map_err(str::to_owned)?;
+    save_fast_rgba_png(&layered_rgba, &root.join(&path_preview_name))?;
 
     // 合并后的 G-code 文件只落盘一次、只计算一次 SHA-256，算完不再修改
     let gcode_name = format!("{id}.gcode");
@@ -937,6 +934,8 @@ pub(super) fn generate_draw_layers_artifacts(
     }
     res_map.insert("gcode_file".into(), Value::String(gcode_name));
     res_map.insert("gcode_sha256".into(), Value::String(gcode_sha));
+    res_map.insert("gcode_lines".into(), json!(gcode_line_count(&gcode_str)));
+    res_map.insert("gcode_bytes".into(), json!(gcode_str.len()));
     res_map.insert("scene_file".into(), Value::String(scene_name));
     res_map.insert("path_preview_file".into(), Value::String(path_preview_name));
     res_map.insert("material".into(), Value::String(material.to_string()));

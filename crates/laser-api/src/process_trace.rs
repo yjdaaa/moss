@@ -589,6 +589,50 @@ fn redact_secret_values(value: &mut serde_json::Value, skip_bulky: bool) {
     }
 }
 
+fn omitted_bulky_placeholder(value: &serde_json::Value) -> Option<serde_json::Value> {
+    match value {
+        serde_json::Value::String(s) => Some(serde_json::Value::String(format!(
+            "[已省略，{} 字节]",
+            s.len()
+        ))),
+        serde_json::Value::Array(items) => Some(serde_json::Value::String(format!(
+            "[已省略，{} 项]",
+            items.len()
+        ))),
+        serde_json::Value::Object(map) => Some(serde_json::Value::String(format!(
+            "[已省略，{} 个字段]",
+            map.len()
+        ))),
+        _ => None,
+    }
+}
+
+/// 构造用于过程记录的轻量副本：直接省略 `_artifacts` 与大块字段字符串/数组/对象，避免克隆数 MB 画板场景或 data URL。
+fn clone_value_without_bulky(value: &serde_json::Value) -> serde_json::Value {
+    match value {
+        serde_json::Value::Object(map) => {
+            let mut out = serde_json::Map::with_capacity(map.len());
+            for (key, child) in map {
+                if key == "_artifacts" {
+                    continue;
+                }
+                if BULKY_KEYS.contains(&key.as_str())
+                    && let Some(placeholder) = omitted_bulky_placeholder(child)
+                {
+                    out.insert(key.clone(), placeholder);
+                } else {
+                    out.insert(key.clone(), clone_value_without_bulky(child));
+                }
+            }
+            serde_json::Value::Object(out)
+        }
+        serde_json::Value::Array(items) => {
+            serde_json::Value::Array(items.iter().map(clone_value_without_bulky).collect())
+        }
+        other => other.clone(),
+    }
+}
+
 fn omit_bulky_strings(value: &mut serde_json::Value) {
     match value {
         serde_json::Value::Object(map) => {
@@ -1217,13 +1261,23 @@ impl ApiService {
             }
             files.push(serde_json::json!({"field": key, "name": name, "saved": saved}));
         }
-        // 截图、画板场景等大块字段在这次接口调用的 `api_begin` 里已另存成附件，这里只留字节数；
-        // 内部产物清单 `_artifacts` 与下面的 `artifacts` 重复，不再记
-        let mut input = serde_json::Value::Object(object.clone());
-        if let Some(map) = input.as_object_mut() {
-            map.remove("_artifacts");
+        // 截图、画板场景等大块字段在这次接口调用的 `api_begin` 里已另存成附件，这里直接跳过大块字符串与 `_artifacts`，
+        // 避免整份克隆数 MB 请求体
+        let mut input_map = serde_json::Map::with_capacity(object.len());
+        for (key, child) in object {
+            if key == "_artifacts" {
+                continue;
+            }
+            if BULKY_KEYS.contains(&key.as_str())
+                && let Some(placeholder) = omitted_bulky_placeholder(child)
+            {
+                input_map.insert(key.clone(), placeholder);
+            } else {
+                input_map.insert(key.clone(), clone_value_without_bulky(child));
+            }
         }
-        scrub_trace_value(&mut input);
+        let mut input = serde_json::Value::Object(input_map);
+        redact_secret_values(&mut input, false);
         let mut clean_artifacts = artifacts.clone();
         scrub_trace_value(&mut clean_artifacts);
         let what = match object.get("source_type").and_then(|v| v.as_str()) {

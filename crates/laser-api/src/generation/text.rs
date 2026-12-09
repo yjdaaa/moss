@@ -352,6 +352,8 @@ pub(crate) fn generate_text_artifacts(
             border: Some(outer_border),
             power: cut_power,
             feed_rate: cut_feed,
+            preview_width_px: 1,
+            preview_height_px: 1,
             fill: laser_core::engine::TextFill::Outline,
             plan: laser_core::vector_plan::PlanOptions {
                 inside_first: true,
@@ -368,6 +370,8 @@ pub(crate) fn generate_text_artifacts(
             let inner_spec = laser_core::TextTaskSpec {
                 font_size_mm: artifacts.font_size_mm,
                 auto_size: false,
+                preview_width_px: 1,
+                preview_height_px: 1,
                 shapes: &inner_shapes,
                 border: None,
                 cut: Default::default(),
@@ -409,10 +413,7 @@ pub(crate) fn generate_text_artifacts(
     let gcode_path = root.join(format!("{id}.gcode"));
     let preview_path = root.join(format!("{id}.png"));
     std::fs::write(&gcode_path, gcode.as_bytes()).map_err(|error| error.to_string())?;
-    artifacts
-        .preview
-        .save(&preview_path)
-        .map_err(|error| error.to_string())?;
+    save_fast_rgba_png(&artifacts.preview, &preview_path)?;
 
     let gcode_sha = hex::encode(sha2::Sha256::digest(gcode.as_bytes()));
     let mut speed_warnings = Vec::new();
@@ -434,6 +435,8 @@ pub(crate) fn generate_text_artifacts(
     let mut map = serde_json::json!({
         "gcode_file": gcode_path.file_name().and_then(|value| value.to_str()).unwrap_or(""),
         "gcode_sha256": gcode_sha,
+        "gcode_lines": gcode_line_count(&gcode),
+        "gcode_bytes": gcode.len(),
         "actual_params": params.json(),
         "image_file": preview_path.file_name().and_then(|value| value.to_str()).unwrap_or(""),
         "font_path": std::path::Path::new(font_path).file_name().and_then(|value| value.to_str()).unwrap_or(""),

@@ -71,7 +71,36 @@ impl ApiService {
         } else {
             None
         };
-        http_bytes_with_disposition(200, content_type(&resolved), disposition.as_deref(), bytes)
+        let in_generated_root = self
+            .generated_root
+            .as_ref()
+            .and_then(|root| std::fs::canonicalize(root).ok())
+            .is_some_and(|gen_root| resolved.starts_with(&gen_root));
+        let is_immutable_generated = !is_download
+            && in_generated_root
+            && resolved
+                .file_name()
+                .and_then(|v| v.to_str())
+                .is_some_and(|name| {
+                    name.starts_with("img-")
+                        || name.starts_with("draw-")
+                        || name.starts_with("text-")
+                        || name.starts_with("gc-")
+                        || name.starts_with("cal-")
+                        || name.starts_with("reg-")
+                });
+        let cache_control = if is_immutable_generated {
+            "private, max-age=3600, immutable"
+        } else {
+            "no-store"
+        };
+        http_bytes_with_cache(
+            200,
+            content_type(&resolved),
+            disposition.as_deref(),
+            cache_control,
+            bytes,
+        )
     }
 
     pub(super) fn route_workflow_and_draw(
@@ -100,11 +129,18 @@ impl ApiService {
         ctx: &laser_contracts::CallerContext,
         short_job_watch: Option<&std::sync::Arc<ShortJobWatch>>,
     ) -> Vec<u8> {
-        let object = match parse_json_object(body, 64 * 1024) {
+        let mut object = match parse_json_object(body, 64 * 1024) {
             Ok(value) => value,
             Err(error) => return http_json(400, failure(error, None)),
         };
-        let mut object = object;
+        if matches!(route, "/api/text-task/generate" | "/api/workflow")
+            && object.contains_key("feedback_params")
+        {
+            return http_json(
+                400,
+                failure("feedback_params 为内部字段，请通过已保存反馈确认采用", None),
+            );
+        }
         strip_identity_fields(&mut object);
         // 新预览记下发起方（服务端按调用身份填写，客户端自带的值一律丢弃）；
         // 桌面端据此把 AI（语音 / 小智 / 网关）生成的任务弹出预览窗（2026-11-06）
@@ -418,6 +454,12 @@ impl ApiService {
             Ok(value) => value,
             Err(error) => return http_json(400, failure(error, None)),
         };
+        if object.contains_key("feedback_params") {
+            return http_json(
+                400,
+                failure("feedback_params 为内部字段，请通过已保存反馈确认采用", None),
+            );
+        }
         object.remove("_acceleration_origin");
         if let Some(fill) = object
             .get_mut("fill_options")
@@ -437,10 +479,31 @@ impl ApiService {
                 );
             }
         };
-        let generation_input = self.with_remembered_work_area(&object);
+        // 先构造不含大块载荷（image_data_url / scene_json / raster_image_data_url）的轻量 input 快照，
+        // 避免克隆数 MB 画板场景存入 SQLite 与回传响应（scene_json 已独立落盘为 artifacts.scene_file）
+        let mut input = serde_json::Map::with_capacity(object.len());
+        for (key, val) in &object {
+            if matches!(key.as_str(), "image_data_url" | "scene_json") {
+                continue;
+            }
+            if key == "layers"
+                && let Some(layers_map) = val.as_object()
+            {
+                let mut clean_layers = serde_json::Map::with_capacity(layers_map.len());
+                for (lk, lv) in layers_map {
+                    if lk != "raster_image_data_url" {
+                        clean_layers.insert(lk.clone(), lv.clone());
+                    }
+                }
+                input.insert(key.clone(), serde_json::Value::Object(clean_layers));
+            } else {
+                input.insert(key.clone(), val.clone());
+            }
+        }
+        self.apply_remembered_work_area(&mut object);
         let known_air = self.remembered_air_assist(&object);
         let mut artifacts = match generate_draw_artifacts(
-            &generation_input,
+            &object,
             self.generated_root
                 .as_deref()
                 .or(self.upload_root.as_deref()),
@@ -501,15 +564,6 @@ impl ApiService {
             .get("gcode_sha256")
             .and_then(|v| v.as_str())
             .unwrap_or("");
-
-        let mut input = object.clone();
-        input.remove("image_data_url");
-        if let Some(layers_map) = input
-            .get_mut("layers")
-            .and_then(serde_json::Value::as_object_mut)
-        {
-            layers_map.remove("raster_image_data_url");
-        }
         let mut record = serde_json::json!({
             "workflow_id": workflow_id,
             "status": "preview_ready",

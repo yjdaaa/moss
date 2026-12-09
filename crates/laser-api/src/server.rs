@@ -36,6 +36,7 @@ impl ApiService {
                 let _ = stream.flush();
                 continue;
             }
+            let _ = stream.set_nodelay(true);
             let _ = stream.set_write_timeout(Some(std::time::Duration::from_secs(15)));
             let permit = ConnPermit(active_conns.clone());
             let service = service.clone();
@@ -66,10 +67,13 @@ impl ApiService {
                             .unwrap_or_else(|| {
                                 service.handle_http_from(&request, loopback, &source, None)
                             });
-                        let (response, kept) = apply_response_keep_alive(raw_response, keep_alive);
-                        if stream.write_all(&response).is_err() || stream.flush().is_err() {
+                        let Ok(kept) = write_http_response_with_keep_alive(
+                            &mut stream,
+                            &raw_response,
+                            keep_alive,
+                        ) else {
                             break;
-                        }
+                        };
                         if !kept {
                             break;
                         }
@@ -152,26 +156,43 @@ fn request_allows_keep_alive(request: &[u8], loopback: bool, served_count: usize
     true
 }
 
-fn apply_response_keep_alive(response: Vec<u8>, want_keep_alive: bool) -> (Vec<u8>, bool) {
-    if !want_keep_alive {
-        return (response, false);
+/// 分段写出 HTTP 响应头与体，避免为改写 `Connection: keep-alive` 而整包拷贝数十 MB 刀路响应体。
+fn write_http_response_with_keep_alive(
+    stream: &mut std::net::TcpStream,
+    response: &[u8],
+    want_keep_alive: bool,
+) -> std::io::Result<bool> {
+    if want_keep_alive && let Some(head_end) = response.windows(4).position(|w| w == b"\r\n\r\n") {
+        let needle = b"\r\nConnection: close\r\n";
+        if let Some(pos) = response[..head_end + 2]
+            .windows(needle.len())
+            .position(|w| w == needle)
+        {
+            let replacement = b"\r\nConnection: keep-alive\r\nKeep-Alive: timeout=5, max=64\r\n";
+            let body = &response[head_end + 4..];
+            let head_len = head_end + 4 + replacement.len() - needle.len();
+            if body.len() <= 64 * 1024 {
+                let mut combined = Vec::with_capacity(head_len + body.len());
+                combined.extend_from_slice(&response[..pos]);
+                combined.extend_from_slice(replacement);
+                combined.extend_from_slice(&response[pos + needle.len()..head_end + 4]);
+                combined.extend_from_slice(body);
+                stream.write_all(&combined)?;
+            } else {
+                let mut head = Vec::with_capacity(head_len);
+                head.extend_from_slice(&response[..pos]);
+                head.extend_from_slice(replacement);
+                head.extend_from_slice(&response[pos + needle.len()..head_end + 4]);
+                stream.write_all(&head)?;
+                stream.write_all(body)?;
+            }
+            stream.flush()?;
+            return Ok(true);
+        }
     }
-    let Some(head_end) = response.windows(4).position(|w| w == b"\r\n\r\n") else {
-        return (response, false);
-    };
-    let needle = b"\r\nConnection: close\r\n";
-    let Some(pos) = response[..head_end + 2]
-        .windows(needle.len())
-        .position(|w| w == needle)
-    else {
-        return (response, false);
-    };
-    let replacement = b"\r\nConnection: keep-alive\r\nKeep-Alive: timeout=5, max=64\r\n";
-    let mut out = Vec::with_capacity(response.len() + replacement.len() - needle.len());
-    out.extend_from_slice(&response[..pos]);
-    out.extend_from_slice(replacement);
-    out.extend_from_slice(&response[pos + needle.len()..]);
-    (out, true)
+    stream.write_all(response)?;
+    stream.flush()?;
+    Ok(false)
 }
 
 fn read_http_request_buffered(
@@ -183,10 +204,12 @@ fn read_http_request_buffered(
     const TOTAL_DEADLINE: std::time::Duration = std::time::Duration::from_secs(30);
     const MAX_HEADER_SIZE: usize = 64 * 1024;
     const MAX_BODY_SIZE: usize = 20 * 1024 * 1024;
+    // 鉴权尚未完成且 body 未到达前限制单次预留上限，防恶意 Content-Length 放大内存或 OOM abort
+    const MAX_INITIAL_RESERVE: usize = 256 * 1024;
 
     let mut started: Option<std::time::Instant> =
         (!buffer.is_empty()).then(std::time::Instant::now);
-    let mut chunk = [0u8; 4096];
+    let mut chunk = [0u8; 65536];
     let mut content_length: Option<Result<usize, BodyFramingError>> = None;
     let mut header_end: Option<usize> = None;
 
@@ -196,6 +219,18 @@ fn read_http_request_buffered(
                 header_end = Some(pos + 4);
                 let head = String::from_utf8_lossy(&buffer[..pos]);
                 content_length = Some(parse_content_length(&head));
+                if let Some(Ok(len)) = content_length
+                    && len <= MAX_BODY_SIZE
+                {
+                    let needed = pos + 4 + len;
+                    let prealloc = needed.saturating_sub(buffer.len()).min(MAX_INITIAL_RESERVE);
+                    if buffer.try_reserve(prealloc).is_err() {
+                        return Err(std::io::Error::new(
+                            std::io::ErrorKind::OutOfMemory,
+                            "HTTP 请求体内存预留失败",
+                        ));
+                    }
+                }
             } else if buffer.len() > MAX_HEADER_SIZE {
                 return Err(std::io::Error::new(
                     std::io::ErrorKind::InvalidData,
