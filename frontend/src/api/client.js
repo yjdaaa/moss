@@ -208,6 +208,129 @@ export async function fetchPreviewText(path, options = {}) {
 }
 
 /**
+ * 获取规范二进制数字孪生刀路包（`GET /api/twin/bundle?workflow_id=...`，MTPB v1）。
+ * 非 2xx 或响应不是 MTPB 二进制时返回 `{ ok: false }`，供调用方平滑回退 `/preview`。
+ *
+ * @param {string} workflowId
+ * @param {import("./types.js").RequestOptions=} options
+ * @returns {Promise<{ ok: boolean, status: number, buffer: ArrayBuffer | null, error: string }>}
+ */
+export async function fetchTwinBundle(workflowId, options = {}) {
+  const id = String(workflowId || "").trim();
+  if (!id) return { ok: false, status: 0, buffer: null, error: "缺少 workflow_id" };
+  const request = requestSignal(options);
+  try {
+    const response = await apiFetch(`/api/twin/bundle?workflow_id=${encodeURIComponent(id)}`, {
+      method: "GET",
+      headers: { Accept: "application/octet-stream" },
+      signal: request.signal,
+    });
+    if (!response.ok) {
+      return { ok: false, status: response.status, buffer: null, error: `二进制刀路读取失败（HTTP ${response.status}）` };
+    }
+    const contentType = String(response.headers?.get?.("content-type") || "").toLowerCase();
+    if (contentType && !contentType.includes("octet-stream")) {
+      return { ok: false, status: response.status, buffer: null, error: "响应不是二进制刀路包" };
+    }
+    const buffer = await response.arrayBuffer();
+    if (!buffer || buffer.byteLength < 96) {
+      return { ok: false, status: response.status, buffer: null, error: "二进制刀路包长度不足" };
+    }
+    const magic = new Uint8Array(buffer, 0, 4);
+    if (magic[0] !== 0x4d || magic[1] !== 0x54 || magic[2] !== 0x50 || magic[3] !== 0x42) {
+      return { ok: false, status: response.status, buffer: null, error: "二进制刀路包魔数不匹配" };
+    }
+    return { ok: true, status: response.status, buffer, error: "" };
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    return { ok: false, status: 0, buffer: null, error: `二进制刀路读取失败：${message}` };
+  } finally {
+    request.done();
+  }
+}
+
+/**
+ * 打开流式 SSE 实时事件订阅（`GET /v1/events?stream=1&workflow_id=...`），
+ * 复用 `apiFetch` 自动携带桌面会话头与 Bearer Token，支持随时 `close()` 断开。
+ *
+ * @param {string} workflowId
+ * @param {{ onReady?: (data: any) => void, onUpdate?: (data: any) => void, onDone?: (data: any) => void, onError?: (err: any) => void }} handlers
+ * @returns {{ close: () => void }}
+ */
+export function openTwinEventStream(workflowId, handlers = {}) {
+  const controller = typeof AbortController !== "undefined" ? new AbortController() : null;
+  let closed = false;
+  const close = () => {
+    closed = true;
+    try {
+      controller?.abort();
+    } catch {
+      // ignore abort errors
+    }
+  };
+  const id = String(workflowId || "").trim();
+  const url = `/v1/events?stream=1&workflow_id=${encodeURIComponent(id)}`;
+
+  (async () => {
+    try {
+      const response = await apiFetch(url, {
+        method: "GET",
+        headers: { Accept: "text/event-stream" },
+        signal: controller?.signal,
+      });
+      const contentType = String(response.headers?.get?.("content-type") || "").toLowerCase();
+      if (!response.ok || !contentType.includes("text/event-stream") || !response.body?.getReader) {
+        if (!closed) handlers.onError?.(new Error(`SSE 不可用（HTTP ${response.status}）`));
+        return;
+      }
+      const reader = response.body.getReader();
+      const decoder = new TextDecoder("utf-8");
+      let buf = "";
+      while (!closed) {
+        const { done, value } = await reader.read();
+        if (done || closed) break;
+        buf += decoder.decode(value, { stream: true });
+        let sep = buf.indexOf("\n\n");
+        while (sep !== -1) {
+          const frame = buf.slice(0, sep);
+          buf = buf.slice(sep + 2);
+          let eventName = "message";
+          const dataLines = [];
+          for (const rawLine of frame.split(/\r?\n/)) {
+            if (!rawLine || rawLine.startsWith(":")) continue;
+            if (rawLine.startsWith("event:")) eventName = rawLine.slice(6).trim();
+            else if (rawLine.startsWith("data:")) dataLines.push(rawLine.slice(5).trimStart());
+          }
+          if (dataLines.length > 0) {
+            let parsed = null;
+            try {
+              parsed = JSON.parse(dataLines.join("\n"));
+            } catch {
+              parsed = null;
+            }
+            if (parsed !== null) {
+              if (eventName === "ready") handlers.onReady?.(parsed);
+              else if (eventName === "update") handlers.onUpdate?.(parsed);
+              else if (eventName === "done") {
+                handlers.onDone?.(parsed);
+                close();
+                return;
+              }
+            }
+          }
+          sep = buf.indexOf("\n\n");
+        }
+      }
+      if (!closed) handlers.onError?.(new Error("SSE 连接已关闭"));
+    } catch (err) {
+      if (!closed) handlers.onError?.(err);
+    }
+  })();
+
+  return { close };
+}
+
+/**
  * 获取预览资源 Blob URL (用于鉴权模式下的图片预览)
  *
  * @param {string} path

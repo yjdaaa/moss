@@ -320,9 +320,19 @@ test("工作台预览：不伪造 SHA-256、不跳过 HTTP 状态检查，统一
   assert.match(home, /fetchPreviewText\(/, "按需加载 G-code 必须统一走 fetchPreviewText");
   assert.match(home, /摘要不可用/);
   const twin = readFileSync(path.join(srcRoot, "pages/TwinPage.jsx"), "utf8");
-  assert.match(twin, /fetchPreviewText\(gcodeFile\)/);
+  assert.match(twin, /fetchTwinBundle\(wf\.workflow_id/, "任务加载应优先走规范二进制刀路包 /api/twin/bundle");
+  assert.match(twin, /fetchPreviewText\(gcodeFile\)/, "二进制包不可用时平滑回退 fetchPreviewText");
   assert.match(twin, /seq !== workflowLoadSeqRef\.current/, "旧任务刀路响应不得覆盖新选中的任务");
-  assert.match(twin, /setLoadedSource\(\{\s*workflow:\s*wf,\s*gcodeText:\s*text\s*\}\)/, "切换任务时 workflow 与 gcodeText 原子提交，避免旧刀路被重复解析");
+  assert.match(
+    twin,
+    /commitLoaded\(\{\s*workflow:\s*wf,\s*gcodeText:\s*"",\s*prebuiltToolpath:\s*decoded\s*\}\)/,
+    "二进制刀路加载须与 workflow 原子提交",
+  );
+  assert.match(
+    twin,
+    /commitLoaded\(\{\s*workflow:\s*wf,\s*gcodeText:\s*text,\s*prebuiltToolpath:\s*parsed\s*\}\)/,
+    "文本回退路径须与 workflow 原子提交，避免旧刀路被重复解析",
+  );
 });
 
 test("四个页面共用 usePageEmergencyStop 两段式急停；走边框与标定矩阵发送先确认，急停路径不加确认", () => {

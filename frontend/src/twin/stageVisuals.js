@@ -20,9 +20,13 @@ export function rbox(w, h, d, r = 1.2) {
 /** 材料烧灼颜色：木材 / 皮革 / 纸为深褐碳化，亚克力为雾白，金属为浅灰白。 */
 export function burnStyleFor(name = "") {
   const s = String(name);
-  if (s.includes("亚克力") || s.toLowerCase().includes("acrylic")) return { rgb: "236, 240, 255", base: 0.35, gain: 0.45 };
-  if (s.includes("金属") || s.includes("钢") || s.includes("铝")) return { rgb: "226, 232, 240", base: 0.4, gain: 0.5 };
-  return { rgb: "46, 24, 10", base: 0.5, gain: 0.45 };
+  if (s.includes("亚克力") || s.toLowerCase().includes("acrylic")) {
+    return { rgb: "236, 240, 255", vec: [236 / 255, 240 / 255, 255 / 255], base: 0.35, gain: 0.45 };
+  }
+  if (s.includes("金属") || s.includes("钢") || s.includes("铝")) {
+    return { rgb: "226, 232, 240", vec: [226 / 255, 232 / 255, 240 / 255], base: 0.4, gain: 0.5 };
+  }
+  return { rgb: "46, 24, 10", vec: [46 / 255, 24 / 255, 10 / 255], base: 0.5, gain: 0.45 };
 }
 
 /** 生成板材表面底纹：木材画年轮纹理，其他材料为均匀底色加轻微噪点。 */

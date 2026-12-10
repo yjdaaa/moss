@@ -7,6 +7,12 @@ function materialTextures(material) {
   for (const value of Object.values(material || {})) {
     if (value && value.isTexture && typeof value.dispose === "function") textures.push(value);
   }
+  if (material?.uniforms && typeof material.uniforms === "object") {
+    for (const uniform of Object.values(material.uniforms)) {
+      const val = uniform?.value;
+      if (val && val.isTexture && typeof val.dispose === "function") textures.push(val);
+    }
+  }
   return textures;
 }
 
@@ -18,8 +24,12 @@ export function disposeObjectResources(root) {
   const geometries = new Set();
   const materials = new Set();
   const textures = new Set();
+  const instancedMeshes = new Set();
   const visit = (object) => {
     if (!object) return;
+    if (object.isInstancedMesh && typeof object.dispose === "function") {
+      instancedMeshes.add(object);
+    }
     if (object.geometry && typeof object.geometry.dispose === "function") geometries.add(object.geometry);
     const list = Array.isArray(object.material) ? object.material : object.material ? [object.material] : [];
     for (const material of list) {
@@ -33,6 +43,7 @@ export function disposeObjectResources(root) {
   } else {
     visit(root);
   }
+  instancedMeshes.forEach((inst) => inst.dispose());
   geometries.forEach((geometry) => geometry.dispose());
   materials.forEach((material) => material.dispose());
   textures.forEach((texture) => texture.dispose());

@@ -37,7 +37,172 @@ impl ApiService {
         if route == "/preview" {
             return Some(self.handle_preview_file(path));
         }
+        if route == "/api/twin/bundle" {
+            return Some(self.handle_twin_bundle(path));
+        }
         None
+    }
+
+    /// 返回指定工作流的规范二进制数字孪生刀路包（`MTPB` v1，`application/octet-stream`）。
+    /// 优先零磁盘读取直出进程内存 LRU 缓存，未命中时从受控目录流式读盘单遍编译并缓存。
+    fn handle_twin_bundle(&self, path: &str) -> RawHttpResponse {
+        const MAX_GCODE_BUNDLE_SOURCE_BYTES: u64 = 128 * 1024 * 1024;
+        let query = path.split_once('?').map(|(_, value)| value).unwrap_or("");
+        let workflow_id = query_param(query, "workflow_id")
+            .map(|v| v.trim().to_owned())
+            .filter(|v| !v.is_empty());
+        let Some(workflow_id) = workflow_id else {
+            return RawHttpResponse::from_combined(http_json(
+                400,
+                failure("缺少 workflow_id 参数", None),
+            ));
+        };
+        let Some(record) =
+            self.load_record_payload(laser_runtime::RecordKind::Workflow, &workflow_id)
+        else {
+            return RawHttpResponse::from_combined(http_json(
+                404,
+                failure("找不到对应的 workflow 记录", None),
+            ));
+        };
+        let gcode_file = record
+            .get("artifacts")
+            .and_then(|a| a.get("gcode_file"))
+            .and_then(|v| v.as_str())
+            .or_else(|| {
+                record
+                    .get("confirmation_snapshot")
+                    .and_then(|c| c.get("gcode_file"))
+                    .and_then(|v| v.as_str())
+            })
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+        let Some(gcode_file) = gcode_file else {
+            return RawHttpResponse::from_combined(http_json(
+                404,
+                failure("该 workflow 没有关联的 G-code 刀路文件", None),
+            ));
+        };
+        let gcode_sha = record
+            .get("artifacts")
+            .and_then(|a| a.get("gcode_sha256"))
+            .and_then(|v| v.as_str())
+            .or_else(|| {
+                record
+                    .get("confirmation_snapshot")
+                    .and_then(|c| c.get("gcode_sha256"))
+                    .and_then(|v| v.as_str())
+            })
+            .map(str::trim)
+            .unwrap_or("")
+            .to_owned();
+
+        if let Some((cached, immutable)) = self.twin_bundle_cache.get(&gcode_file, &gcode_sha) {
+            let cache_control = if immutable {
+                "private, max-age=3600, immutable"
+            } else {
+                "no-store"
+            };
+            return http_bytes_wire_with_cache(
+                200,
+                "application/octet-stream",
+                None,
+                cache_control,
+                cached.as_ref().clone(),
+            );
+        }
+
+        let resolved =
+            match resolve_preview_file(std::path::Path::new(&gcode_file), &self.preview_roots) {
+                Ok(p) => p,
+                Err(error) => {
+                    return RawHttpResponse::from_combined(http_json(404, failure(error, None)));
+                }
+            };
+        let meta = match std::fs::metadata(&resolved) {
+            Ok(m) => m,
+            Err(_) => {
+                return RawHttpResponse::from_combined(http_json(
+                    404,
+                    failure("G-code 刀路文件不存在", None),
+                ));
+            }
+        };
+        if meta.len() > MAX_GCODE_BUNDLE_SOURCE_BYTES {
+            return RawHttpResponse::from_combined(http_json(
+                400,
+                failure("G-code 刀路文件过大，超出孪生解析上限", None),
+            ));
+        }
+        let gcode_text = match std::fs::read_to_string(&resolved) {
+            Ok(text) => text,
+            Err(_) => {
+                return RawHttpResponse::from_combined(http_json(
+                    404,
+                    failure("无法读取 G-code 刀路文件", None),
+                ));
+            }
+        };
+
+        let power_scale = record
+            .get("artifacts")
+            .and_then(|a| a.get("actual_params"))
+            .and_then(|p| p.get("power_scale"))
+            .or_else(|| {
+                record
+                    .get("confirmation_snapshot")
+                    .and_then(|c| c.get("params"))
+                    .and_then(|p| p.get("power_scale"))
+            })
+            .or_else(|| record.get("artifacts").and_then(|a| a.get("power_scale")))
+            .or_else(|| record.get("input").and_then(|i| i.get("power_scale")))
+            .and_then(|v| v.as_f64())
+            .filter(|v| v.is_finite() && *v > 0.0)
+            .unwrap_or(1000.0);
+        let layer_spans: Vec<(usize, usize)> = record
+            .get("artifacts")
+            .and_then(|a| a.get("layers"))
+            .and_then(|v| v.as_array())
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|item| {
+                        if let Some(pair) = item.get("lines").and_then(|v| v.as_array())
+                            && pair.len() >= 2
+                        {
+                            let s = pair[0].as_u64()? as usize;
+                            let e = pair[1].as_u64()? as usize;
+                            return Some((s, e));
+                        }
+                        let s = item.get("start_line")?.as_u64()? as usize;
+                        let e = item.get("end_line")?.as_u64()? as usize;
+                        Some((s, e))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        let bundle = laser_core::gcode::encode_twin_bundle_from_gcode(
+            &gcode_text,
+            power_scale,
+            &layer_spans,
+        );
+        let in_generated_root = self
+            .generated_root
+            .as_ref()
+            .and_then(|root| std::fs::canonicalize(root).ok())
+            .is_some_and(|gen_root| resolved.starts_with(&gen_root));
+        let immutable = !gcode_sha.is_empty() && in_generated_root;
+        if !gcode_sha.is_empty() {
+            self.twin_bundle_cache
+                .insert(gcode_file, gcode_sha.clone(), bundle.clone(), immutable);
+        }
+        let cache_control = if immutable {
+            "private, max-age=3600, immutable"
+        } else {
+            "no-store"
+        };
+        http_bytes_wire_with_cache(200, "application/octet-stream", None, cache_control, bundle)
     }
 
     fn handle_preview_file(&self, path: &str) -> RawHttpResponse {
@@ -367,13 +532,14 @@ impl ApiService {
                     let generation_input = self.with_remembered_work_area(&object);
                     let uploaded_gcode_known_air =
                         (source_type == "gcode").then(|| self.remembered_air_assist(&object));
-                    match generate_image_or_gcode_artifacts(
+                    match generate_image_or_gcode_artifacts_with_twin_cache(
                         &generation_input,
                         self.upload_root.as_deref(),
                         self.generated_root.as_deref(),
                         &self.preview_roots,
                         &effective_library,
                         uploaded_gcode_known_air,
+                        Some(&self.twin_bundle_cache),
                     ) {
                         Ok(Some(mut artifacts)) => {
                             self.apply_time_calibration(
@@ -520,7 +686,7 @@ impl ApiService {
         }
         self.apply_remembered_work_area(&mut object);
         let known_air = self.remembered_air_assist(&object);
-        let mut artifacts = match generate_draw_artifacts(
+        let mut artifacts = match generate_draw_artifacts_with_twin_cache(
             &object,
             self.generated_root
                 .as_deref()
@@ -528,6 +694,7 @@ impl ApiService {
             &effective_library,
             self.engrave_route(),
             known_air,
+            Some(&self.twin_bundle_cache),
         ) {
             Ok(a) => a,
             Err(error) => {

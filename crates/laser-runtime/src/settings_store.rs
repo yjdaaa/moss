@@ -12,7 +12,17 @@
 //! 写入是原子替换，读取方不需要持锁也不会读到半截文件。
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard};
+
+static SETTINGS_WRITE_GEN: AtomicU64 = AtomicU64::new(1);
+
+/// 进程内经由 [`SettingsLock::write`] 落盘 `settings.json` 的单调写代数。
+/// 供只读缓存（如 `/api/system/info`）与文件元数据合并做跨平台失效校验，
+/// 避免 Windows 粗粒度 mtime（~15.6 ms）下等长改写命中旧缓存。
+pub fn write_generation() -> u64 {
+    SETTINGS_WRITE_GEN.load(Ordering::Acquire)
+}
 
 /// 设置文件名。
 pub const SETTINGS_FILE_NAME: &str = "settings.json";
@@ -91,7 +101,11 @@ impl SettingsLock<'_> {
 
     /// 锁内原子写回整张设置表。
     pub fn write(&self, root: &SettingsMap) -> Result<(), String> {
-        write_atomic(self.settings_file, root)
+        let res = write_atomic(self.settings_file, root);
+        if res.is_ok() {
+            SETTINGS_WRITE_GEN.fetch_add(1, Ordering::Release);
+        }
+        res
     }
 }
 

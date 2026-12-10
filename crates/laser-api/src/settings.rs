@@ -42,6 +42,78 @@ pub(crate) fn voice_status_json(
     })
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct SettingsFileStamp {
+    write_gen: u64,
+    len: u64,
+    mtime: Option<std::time::SystemTime>,
+    #[cfg(unix)]
+    dev: u64,
+    #[cfg(unix)]
+    ino: u64,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct CachedRuntimeSettings {
+    path: std::path::PathBuf,
+    stamp: Option<SettingsFileStamp>,
+    values: std::sync::Arc<serde_json::Map<String, serde_json::Value>>,
+}
+
+fn settings_file_stamp(path: &std::path::Path, write_gen: u64) -> Option<SettingsFileStamp> {
+    let meta = std::fs::metadata(path).ok()?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        Some(SettingsFileStamp {
+            write_gen,
+            len: meta.len(),
+            mtime: meta.modified().ok(),
+            dev: meta.dev(),
+            ino: meta.ino(),
+        })
+    }
+    #[cfg(not(unix))]
+    {
+        Some(SettingsFileStamp {
+            write_gen,
+            len: meta.len(),
+            mtime: meta.modified().ok(),
+        })
+    }
+}
+
+pub(crate) fn read_runtime_settings_cached(
+    runtime_path: Option<&std::path::Path>,
+    cache: &std::sync::RwLock<Option<CachedRuntimeSettings>>,
+) -> std::sync::Arc<serde_json::Map<String, serde_json::Value>> {
+    let Some(dir) = runtime_path else {
+        return std::sync::Arc::new(serde_json::Map::new());
+    };
+    let path = laser_runtime::settings_store::settings_path(dir);
+    let gen_before = laser_runtime::settings_store::write_generation();
+    let stamp = settings_file_stamp(&path, gen_before);
+    if let Ok(guard) = cache.read()
+        && let Some(entry) = guard.as_ref()
+        && entry.path == path
+        && entry.stamp == stamp
+    {
+        return std::sync::Arc::clone(&entry.values);
+    }
+    let values = std::sync::Arc::new(laser_runtime::settings_store::read(&path));
+    // 仅当读盘期间未发生并发写盘时写入缓存，杜绝新戳记配旧内容竞态
+    if laser_runtime::settings_store::write_generation() == gen_before
+        && let Ok(mut guard) = cache.write()
+    {
+        *guard = Some(CachedRuntimeSettings {
+            path,
+            stamp,
+            values: std::sync::Arc::clone(&values),
+        });
+    }
+    values
+}
+
 pub(crate) fn read_runtime_settings(
     runtime_path: Option<&std::path::Path>,
 ) -> serde_json::Map<String, serde_json::Value> {

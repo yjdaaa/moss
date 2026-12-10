@@ -61,6 +61,7 @@ mod service;
 mod settings;
 mod sketch;
 mod time_calibration;
+mod twin_bundle_cache;
 mod update;
 mod workflow;
 
@@ -185,6 +186,13 @@ pub struct ApiService {
     live_machine_status: service::LiveMachineStatusSlot,
     /// 过程记录目录低磁盘空间缓存（由 `moss-bg-guardian` 低频刷新，避免高频 `/api/system/info` 每次查盘）。
     low_disk_cached: std::sync::atomic::AtomicBool,
+    /// 数字孪生二进制刀路包（`MTPB` v1）有界 32 MiB 内存 LRU 缓存。
+    twin_bundle_cache: twin_bundle_cache::TwinBundleCache,
+    /// `settings.json` 元数据校验缓存，避免高频 `/api/system/info` 反复读盘与 JSON 反序列化。
+    runtime_settings_cache: std::sync::RwLock<Option<settings::CachedRuntimeSettings>>,
+    /// 数字孪生流式 SSE（`/v1/events?stream=1`）唤醒器与独立并发流计数（与 HTTP 紧急停机槽隔离）。
+    twin_event_wake: std::sync::Arc<guardian::GuardianWake>,
+    active_sse_streams: std::sync::Arc<std::sync::atomic::AtomicUsize>,
     guardian_wake: std::sync::Arc<guardian::GuardianWake>,
     guardian_started: std::sync::atomic::AtomicBool,
     guardian_config: guardian::GuardianConfig,
@@ -195,6 +203,7 @@ pub struct ApiService {
 impl Drop for ApiService {
     fn drop(&mut self) {
         self.guardian_wake.notify();
+        self.twin_event_wake.notify();
     }
 }
 

@@ -422,13 +422,14 @@ impl ApiService {
         let uploaded_gcode_known_air = (crate::send::workflow_air_gate_policy(Some(&source))
             == crate::send::AirGatePolicy::AllowWithNotice)
             .then(|| self.remembered_air_assist(&generate));
-        let mut artifacts = match generate_image_or_gcode_artifacts(
+        let mut artifacts = match generate_image_or_gcode_artifacts_with_twin_cache(
             &generate_with_defaults,
             self.upload_root.as_deref(),
             self.generated_root.as_deref(),
             &self.send_gcode_roots(),
             &library,
             uploaded_gcode_known_air,
+            Some(&self.twin_bundle_cache),
         ) {
             Ok(Some(artifacts)) => artifacts,
             Ok(None) => return http_json(500, failure("对位预览生成失败", None)),

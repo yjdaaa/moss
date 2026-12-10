@@ -370,7 +370,7 @@ impl ApiService {
 
     fn handle_system_info(&self, ctx: &laser_contracts::CallerContext) -> Vec<u8> {
         let actual = self.get_actual_port();
-        let saved_settings = read_runtime_settings(self.runtime_path.as_deref());
+        let saved_settings = self.read_runtime_settings_cached();
         let preferred_from_file = saved_settings
             .get("web_port")
             .and_then(|p| p.as_u64())
@@ -944,6 +944,7 @@ impl ApiService {
             if process_trace_changed && let Some(trace) = self.process_trace() {
                 trace.invalidate();
             }
+            self.invalidate_runtime_settings_cache();
         }
         if let Some(api_key) = jev_api_key_update
             && let Some(db) = self.runtime_db.as_ref()
@@ -1110,6 +1111,82 @@ impl ApiService {
                 "laser_framing_shape": self.framing_shape().as_str(),
             })),
         )
+    }
+
+    pub(crate) fn build_twin_sse_snapshot(
+        &self,
+        workflow_id: &str,
+        include_details: bool,
+    ) -> (serde_json::Value, String, bool, bool) {
+        let live_status = self.current_laser_live_status_json(!include_details);
+        let live_updated = live_status
+            .get("updated_at_ms")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0);
+        if workflow_id.is_empty() {
+            let sig = format!(
+                "connected:{live_updated}:{}",
+                live_status
+                    .get("raw")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+            );
+            let payload = serde_json::json!({
+                "workflow_id": "",
+                "status": "connected",
+                "live_status": live_status,
+            });
+            return (payload, sig, false, false);
+        }
+        let active_job = self
+            .active_jobs
+            .lock()
+            .ok()
+            .and_then(|jobs| jobs.get(workflow_id).cloned());
+        if let Some(job) = active_job {
+            let sr = job.live_send_result();
+            let lines_sent = sr.get("lines_sent").and_then(|v| v.as_u64()).unwrap_or(0);
+            let phase = sr.get("phase").and_then(|v| v.as_str()).unwrap_or("");
+            let paused = sr.get("paused").and_then(|v| v.as_bool()).unwrap_or(false);
+            let raw_report = sr
+                .get("last_status_report")
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            let sig = format!("sending:{lines_sent}:{phase}:{paused}:{raw_report}:{live_updated}");
+            let payload = serde_json::json!({
+                "workflow_id": workflow_id,
+                "status": "sending",
+                "send_result": sr,
+                "live_status": live_status,
+            });
+            return (payload, sig, true, false);
+        }
+        let record = self.load_record_payload(laser_runtime::RecordKind::Workflow, workflow_id);
+        let status = record
+            .as_ref()
+            .and_then(|r| r.get("status"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("connected")
+            .to_owned();
+        let send_result = record
+            .as_ref()
+            .and_then(|r| r.get("send_result"))
+            .cloned()
+            .unwrap_or(serde_json::Value::Null);
+        let is_terminal = matches!(status.as_str(), "completed" | "cancelled" | "failed");
+        let lines_done = send_result
+            .get("lines_completed")
+            .or_else(|| send_result.get("lines_sent"))
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0);
+        let sig = format!("{status}:{lines_done}:{live_updated}");
+        let payload = serde_json::json!({
+            "workflow_id": workflow_id,
+            "status": status,
+            "send_result": send_result,
+            "live_status": live_status,
+        });
+        (payload, sig, false, is_terminal)
     }
 
     fn handle_events_sse(&self, path: &str) -> Vec<u8> {

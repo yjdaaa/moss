@@ -4,6 +4,13 @@
 
 ## [Unreleased]
 
+### 完成 P2 数字孪生规范二进制刀路协议、GPU Shader 渲染管线、零高频重渲回放与流式 SSE（2026-12-10）
+
+- **现象**：2000×2000 光栅任务在 3D 数字孪生打开时需拉取 35.4 MB ASCII G-code，JS 主线程 3 遍正则拆出 229 万段对象（耗时 ~1.32 s、RSS 飙升至 2.14 GB、113.4 MB VBO），离线回放以 60 Hz 整页重渲 React 并每秒 30 次重绘上传 Canvas2D 烧灼贴图（倒拖 ~80 ms），静态机台达 ~236 Draw Calls，下发同步仍依赖 1 Hz HTTP 轮询。
+- **根因与修复**：后端新增 4 字节对齐 `MTPB` v1 二进制刀路包（32 MiB 真 LRU 缓存与鉴权 `GET /api/twin/bundle`；光栅预览直写缓存，其余单遍编译且支持 300 DPI 无裂纹自底向上折叠，`uploads/` 严格 `no-store`，外部上传注释不写 `artifacts.layers`），新增独立 8 槽流式 SSE（`GET /v1/events?stream=1`，预留 4 回环槽、非法 `Origin` 403、1 s 空闲 FIN 回收）与 `runtime_settings_cache`；前端新增零正则 `parseGcodeCompact` + Web Worker、光栅 2 三角形 GPU 掩码与单缓冲矢量着色器、机台合批与 `InstancedMesh`（补 `dispose()` 与护罩棱线继承）、按需阴影、Ref 驱动 60 fps 回放与单调单步。默认同步落盘、G-code 逐字节格式与安全门禁不变。
+- **验证**：补齐 `MTPB` 编码/300 DPI/自顶向下/G0 拆段、`/api/twin/bundle` 鉴权与 `no-store`、SSE 非法 `Origin` 与死连接回收、外部上传注释隔离、`InstancedMesh` 释放、护罩合并棱线与三态单步单测，三轮双轴审查清零；实测 2000² 孪生传输 35.4→0.56 MB（0.65 ms），解码+建图 1,323→3.94 ms（336×），端到端打开 291×，VBO 113.4→0.02 MB，RSS 2,140→69.6 MB（30.7×），100 次拖拽 0.06 ms，WebGL2 帧绘制调用降至 ~49.5 次；`node scripts/verify.mjs --finish` 全工作区验证、浏览器交互测试、回环 E2E 与本机桌面快更全部通过。未接实体激光机实测。
+- **关联**：`crates/laser-core/src/gcode/{mod,raster,twin_bundle}.rs`、`crates/laser-runtime/src/settings_store.rs`、`crates/laser-api/{benches/api_pipeline_bench.rs,src/{lib,service,settings,server,send,twin_bundle_cache,routes/{workflow,system},generation/{draw,image_upload},tests/web}.rs}`、`frontend/{src/{api/client,threeDispose,twinState,twin/{twinBundle,gcodeWorker*,buildToolpathLines,buildMachineScene}}.js,src/{components/TwinStage3D,pages/TwinPage}.jsx,tests/{twinBundle,threeDispose,targetedFixes}.test.mjs}`、`scripts/bench-twin.mjs`、`docs/developer/api-contracts.md`。
+
 ### 收口 P0/P1 深度审查缺陷并补齐多图层直连 IR、上传单遍扫描、单次排版复用与 HTTP 零拷贝（2026-12-09）
 
 - **现象**：P0/P1 合并审查检出 4 处规范安全隐患（单轴 `I`/`J` 整圆漏判、`TwinPage` 加载失败或抢占后仍切 `job`、`font` 缓存退化 FIFO 且损坏覆写残留旧项、HTTP 头跨块读绕过 64 KiB 上限），以及矢量规划 400 ms 挂钟非确定性截断、多图层与上传 G-code 重复文本扫描、文字外框切割 3 次排版、`ProcessTrace` 开启时双 JSON 解析、CORS 整包拷贝大响应体等遗留缺口。

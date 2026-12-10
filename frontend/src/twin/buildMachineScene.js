@@ -1,4 +1,5 @@
 import * as THREE from "three";
+import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
 import { clearAndDispose } from "../threeDispose.js";
 import {
   addMeshWithEdges,
@@ -11,6 +12,174 @@ import {
   rbox,
   releaseCanvas,
 } from "./stageVisuals.js";
+
+/**
+ * 将静态同材质子网格与棱线按材质桶合并，大幅削减静态机架/龙门/激光头的 WebGL Draw Calls（~236 → <45），
+ * 同时保持外观、阴影、`userData.cover` 显隐与 `disposeObjectResources` 释放语义完全不变。
+ */
+export function mergeGroupStaticMeshes(group, excludeSet = new Set()) {
+  if (!group) return;
+  group.updateMatrixWorld(true);
+  const invGroup = new THREE.Matrix4().copy(group.matrixWorld).invert();
+  const relMat = new THREE.Matrix4();
+
+  const meshBuckets = new Map();
+  const edgeBuckets = new Map();
+  const toRemove = [];
+  const edgeMatsToDispose = new Set();
+
+  const walk = (node, inheritedCover) => {
+    if (excludeSet.has(node)) return;
+    const isCover = inheritedCover || Boolean(node.userData?.cover);
+    if (node !== group) {
+      if (node.isMesh && !node.isInstancedMesh && !Array.isArray(node.material) && node.geometry) {
+        const mat = node.material;
+        // 只合并无贴图、非线框的静态实体/半透网格
+        if (!mat.map && !mat.wireframe) {
+          const key = `${mat.uuid}|${isCover ? 1 : 0}|${node.castShadow ? 1 : 0}|${node.receiveShadow ? 1 : 0}`;
+          let bucket = meshBuckets.get(key);
+          if (!bucket) {
+            bucket = {
+              material: mat,
+              cover: isCover,
+              castShadow: node.castShadow,
+              receiveShadow: node.receiveShadow,
+              items: [],
+            };
+            meshBuckets.set(key, bucket);
+          }
+          bucket.items.push(node);
+        }
+      } else if (
+        node.isLineSegments &&
+        node.geometry &&
+        node.material &&
+        !node.material.vertexColors &&
+        !node.material.isLineDashedMaterial
+      ) {
+        const mat = node.material;
+        const colorHex = mat.color ? mat.color.getHex() : 0xffffff;
+        const opKey = Math.round((mat.opacity ?? 1) * 100);
+        const key = `${colorHex}|${opKey}|${mat.transparent ? 1 : 0}|${isCover ? 1 : 0}`;
+        let bucket = edgeBuckets.get(key);
+        if (!bucket) {
+          bucket = {
+            colorHex,
+            opacity: mat.opacity ?? 1,
+            transparent: Boolean(mat.transparent),
+            depthWrite: mat.depthWrite !== false,
+            cover: isCover,
+            items: [],
+          };
+          edgeBuckets.set(key, bucket);
+        }
+        bucket.items.push(node);
+      }
+    }
+    const children = [...node.children];
+    for (const child of children) {
+      walk(child, isCover);
+    }
+  };
+  walk(group, false);
+
+  for (const bucket of meshBuckets.values()) {
+    if (bucket.items.length < 2) continue;
+    const prepared = [];
+    for (const mesh of bucket.items) {
+      const g = mesh.geometry.index ? mesh.geometry.toNonIndexed() : mesh.geometry.clone();
+      // 统一只保留 position 与 normal，确保 RoundedBox / Cylinder / Cone 100% 可合并
+      for (const attrName of Object.keys(g.attributes)) {
+        if (attrName !== "position" && attrName !== "normal") {
+          g.deleteAttribute(attrName);
+        }
+      }
+      if (!g.getAttribute("normal")) g.computeVertexNormals();
+      relMat.multiplyMatrices(invGroup, mesh.matrixWorld);
+      g.applyMatrix4(relMat);
+      prepared.push(g);
+    }
+    const mergedGeo = mergeGeometries(prepared, false);
+    for (const g of prepared) g.dispose();
+    if (!mergedGeo) continue;
+    const mergedMesh = new THREE.Mesh(mergedGeo, bucket.material);
+    mergedMesh.castShadow = bucket.castShadow;
+    mergedMesh.receiveShadow = bucket.receiveShadow;
+    if (bucket.cover) mergedMesh.userData.cover = true;
+    group.add(mergedMesh);
+    for (const mesh of bucket.items) {
+      toRemove.push(mesh);
+    }
+  }
+
+  for (const bucket of edgeBuckets.values()) {
+    if (bucket.items.length < 2) continue;
+    const prepared = [];
+    for (const line of bucket.items) {
+      const g = line.geometry.index ? line.geometry.toNonIndexed() : line.geometry.clone();
+      for (const attrName of Object.keys(g.attributes)) {
+        if (attrName !== "position") g.deleteAttribute(attrName);
+      }
+      relMat.multiplyMatrices(invGroup, line.matrixWorld);
+      g.applyMatrix4(relMat);
+      prepared.push(g);
+    }
+    const mergedGeo = mergeGeometries(prepared, false);
+    for (const g of prepared) g.dispose();
+    if (!mergedGeo) continue;
+    const mergedMat = new THREE.LineBasicMaterial({
+      color: bucket.colorHex,
+      transparent: bucket.transparent,
+      opacity: bucket.opacity,
+      depthWrite: bucket.depthWrite,
+    });
+    const mergedLines = new THREE.LineSegments(mergedGeo, mergedMat);
+    if (bucket.cover) mergedLines.userData.cover = true;
+    group.add(mergedLines);
+    for (const line of bucket.items) {
+      toRemove.push(line);
+      if (line.material) edgeMatsToDispose.add(line.material);
+    }
+  }
+
+  // 从原父节点摘除已合并节点，并将未合并的子节点保序提升至 group（若被合并父节点属于护罩，则把 userData.cover 继承给提升后的子节点）
+  const removedSet = new Set(toRemove);
+  const coverNodes = new Set();
+  for (const node of toRemove) {
+    let cur = node;
+    while (cur && cur !== group) {
+      if (cur.userData?.cover) {
+        coverNodes.add(node);
+        break;
+      }
+      cur = cur.parent;
+    }
+  }
+  for (const node of toRemove) {
+    const nodeIsCover = coverNodes.has(node);
+    if (node.children.length > 0) {
+      const survivors = [...node.children];
+      for (const child of survivors) {
+        if (removedSet.has(child)) continue;
+        relMat.multiplyMatrices(invGroup, child.matrixWorld);
+        child.removeFromParent();
+        child.position.set(0, 0, 0);
+        child.rotation.set(0, 0, 0);
+        child.scale.set(1, 1, 1);
+        child.applyMatrix4(relMat);
+        if (nodeIsCover) {
+          child.userData.cover = true;
+        }
+        group.add(child);
+      }
+    }
+    node.removeFromParent();
+    node.geometry?.dispose?.();
+  }
+  for (const mat of edgeMatsToDispose) {
+    mat.dispose?.();
+  }
+}
 
 /**
  * 计算板材上表面烧灼贴图画布规格：长边严格封顶 1536px，同时保持 pxPerMm 与画布宽高严格一致，
@@ -190,14 +359,25 @@ export function rebuildMachineScene(
   );
   padMesh.position.set(cx, -2.3, cz);
 
-  // 切割垫板条形防反光排烟格栅槽 (还原 切割垫板.STEP 表面平行凹槽)
+  // 切割垫板条形防反光排烟格栅槽 (InstancedMesh 合批：11 次绘制与材质 → 1 次绘制)
+  const slatOffsets = [];
   for (let sx = -cuttingMatW / 2 + 8; sx <= cuttingMatW / 2 - 8; sx += 10) {
-    const slat = new THREE.Mesh(
+    slatOffsets.push(sx);
+  }
+  if (slatOffsets.length > 0) {
+    const slatMat = new THREE.MeshStandardMaterial({ color: 0x0b0d11, roughness: 0.9, metalness: 0.2 });
+    const slatInst = new THREE.InstancedMesh(
       rbox(2.2, 0.3, cuttingMatD - 14),
-      new THREE.MeshStandardMaterial({ color: 0x0b0d11, roughness: 0.9, metalness: 0.2 }),
+      slatMat,
+      slatOffsets.length,
     );
-    slat.position.set(cx + sx, 0.01, cz);
-    frameGroup.add(slat);
+    const dummy = new THREE.Matrix4();
+    slatOffsets.forEach((sx, idx) => {
+      dummy.makeTranslation(cx + sx, 0.01, cz);
+      slatInst.setMatrixAt(idx, dummy);
+    });
+    slatInst.instanceMatrix.needsUpdate = true;
+    frameGroup.add(slatInst);
   }
 
   // 2. 100×100mm 可调有效雕刻工作区网格 (10mm 细网格 + 50mm 亮色主刻度线)
@@ -713,26 +893,26 @@ export function rebuildMachineScene(
   );
   adapterPlate.position.set(0, headMountY + 1, 22);
 
-  // 转接板左右竖向调焦长圆滑槽 + 4 颗 M3 圆头内六角固定螺丝 (还原 激光头转接板_5W.STEP 标志特征)
-  [-13.5, 13.5].forEach((sx) => {
-    // 竖向调焦滑槽深色凹槽
-    const slotGroove = new THREE.Mesh(
-      rbox(3.4, 24, 1.2),
-      new THREE.MeshBasicMaterial({ color: 0x0f172a }),
-    );
-    slotGroove.position.set(sx, headMountY + 1, 24.6);
-    headGroup.add(slotGroove);
-
-    // 上下两颗 M3 不锈钢锁紧螺丝 + 垫片
+  // 转接板左右竖向调焦长圆滑槽 + 4 颗 M3 圆头内六角固定螺丝 (InstancedMesh 合批)
+  const grooveInst = new THREE.InstancedMesh(
+    rbox(3.4, 24, 1.2),
+    new THREE.MeshBasicMaterial({ color: 0x0f172a }),
+    2,
+  );
+  const screwInst = new THREE.InstancedMesh(
+    new THREE.CylinderGeometry(2.6, 2.6, 2.5, 14).rotateX(Math.PI / 2),
+    mgnRailMat,
+    4,
+  );
+  const instMat4 = new THREE.Matrix4();
+  let screwIdx = 0;
+  [-13.5, 13.5].forEach((sx, gi) => {
+    instMat4.makeTranslation(sx, headMountY + 1, 24.6);
+    grooveInst.setMatrixAt(gi, instMat4);
     [-7, 9].forEach((sy) => {
-      const m3Screw = new THREE.Mesh(
-        new THREE.CylinderGeometry(2.6, 2.6, 2.5, 14).rotateX(Math.PI / 2),
-        mgnRailMat,
-      );
-      m3Screw.position.set(sx, headMountY + sy, 25.5);
-      headGroup.add(m3Screw);
+      instMat4.makeTranslation(sx, headMountY + sy, 25.5);
+      screwInst.setMatrixAt(screwIdx++, instMat4);
     });
-
     // 转接板前伸抱夹侧翼 (夹持 5W 激光器两侧)
     const sideClampEar = addMeshWithEdges(
       headGroup,
@@ -743,6 +923,10 @@ export function rebuildMachineScene(
     );
     sideClampEar.position.set(sx > 0 ? 16.5 : -16.5, headMountY - 1, 31);
   });
+  grooveInst.instanceMatrix.needsUpdate = true;
+  screwInst.instanceMatrix.needsUpdate = true;
+  headGroup.add(grooveInst);
+  headGroup.add(screwInst);
 
   // (d) 线束固定器.STEP + 线束固定压块.STEP (位于转接板右上方，夹持激光头 24V/TTL 线束)
   const wireHolder = addMeshWithEdges(
@@ -809,10 +993,23 @@ export function rebuildMachineScene(
   laserBody.position.set(0, headMountY + 1, laserCenterZ);
 
   const finMat = new THREE.MeshStandardMaterial({ color: 0x23272f, metalness: 0.7, roughness: 0.32 });
+  const finYs = [];
   for (let fy = -16; fy <= 16; fy += 3.2) {
-    const fin = new THREE.Mesh(rbox(29.5, 1.3, 29.5, 0.5), finMat);
-    fin.position.set(0, headMountY + 1 + fy, laserCenterZ);
-    headGroup.add(fin);
+    finYs.push(fy);
+  }
+  if (finYs.length > 0) {
+    const finInst = new THREE.InstancedMesh(
+      rbox(29.5, 1.3, 29.5, 0.5),
+      finMat,
+      finYs.length,
+    );
+    const finM4 = new THREE.Matrix4();
+    finYs.forEach((fy, idx) => {
+      finM4.makeTranslation(0, headMountY + 1 + fy, laserCenterZ);
+      finInst.setMatrixAt(idx, finM4);
+    });
+    finInst.instanceMatrix.needsUpdate = true;
+    headGroup.add(finInst);
   }
 
   // 激光器顶部 3010 轴流冷却风扇 + 24V/TTL 3P 白色接线端子座
@@ -887,6 +1084,13 @@ export function rebuildMachineScene(
       obj.receiveShadow = !obj.material?.isMeshBasicMaterial;
     });
   });
+
+  // 按同材质合批静态机架、外壳、龙门与激光头网格及棱线，把静态 Draw Calls 从 ~236 压至 <45
+  mergeGroupStaticMeshes(frameGroup, new Set([homeRing]));
+  mergeGroupStaticMeshes(enclosureGroup, new Set([fanHub]));
+  mergeGroupStaticMeshes(gantryGroup, new Set([headGroup]));
+  mergeGroupStaticMeshes(headGroup, new Set([headLed]));
+
   applyCoverVisibility(ctx, showEnclosure);
 
   // 龙门与激光头改用独立材质副本（原材质与机架共用），以便单独调透明度。
@@ -919,5 +1123,6 @@ export function rebuildMachineScene(
 
   const { offsetX: ox, offsetY: oy, toolpathOffsetX: tx, toolpathOffsetY: ty } = offsets;
   placeOffsetObjects(ctx, { offsetX: ox, offsetY: oy, toolpathOffsetX: tx, toolpathOffsetY: ty, matWidth, matHeight, matThick });
+  ctx.shadowDirty = true;
   // 偏置不在依赖里：只改板材 / 雕刻起点时由下一个 effect 平移对象，不重建机台
 }

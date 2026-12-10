@@ -171,6 +171,7 @@ struct SendWorkerParams {
     short_io_targets: ShortIoTargets,
     target_open_locks: TargetOpenLocks,
     guardian_wake: std::sync::Arc<crate::guardian::GuardianWake>,
+    twin_event_wake: std::sync::Arc<crate::guardian::GuardianWake>,
 }
 
 fn read_and_verify_gcode(
@@ -1196,6 +1197,7 @@ fn run_send_worker(mut device: SharedDeviceConnection, mut params: SendWorkerPar
         status,
         send_result,
     );
+    let twin_event_wake = params.twin_event_wake.clone();
     finish_active_send_job(
         params,
         status,
@@ -1203,6 +1205,7 @@ fn run_send_worker(mut device: SharedDeviceConnection, mut params: SendWorkerPar
         result_unknown,
         fallback_estop_failed,
     );
+    twin_event_wake.notify();
 }
 
 impl ApiService {
@@ -2086,6 +2089,7 @@ impl ApiService {
             short_io_targets: self.short_io_targets.clone(),
             target_open_locks: self.target_open_locks.clone(),
             guardian_wake: self.guardian_wake.clone(),
+            twin_event_wake: self.twin_event_wake.clone(),
         };
         std::thread::Builder::new()
             .name(format!("laser-send-{workflow_id}"))
@@ -2096,6 +2100,7 @@ impl ApiService {
                 }
                 (500, failure(format!("无法启动发送线程: {e}"), None))
             })?;
+        self.notify_twin_events();
         if mark_connected {
             self.set_laser_connected_spec(&plan.spec);
         }

@@ -19,6 +19,57 @@ import {
 } from "../twin/stageVisuals.js";
 import { rebuildMachineScene } from "../twin/buildMachineScene.js";
 import { rebuildToolpathLines } from "../twin/buildToolpathLines.js";
+import { resolvePoseAtProgress } from "../twinState.js";
+
+function resetBurnCanvasToBase(burn, key) {
+  if (!burn?.g2d || !burn.base) return;
+  if (burn.key === key && burn.drawnSeg === 0 && !burn.partial) return;
+  burn.g2d.globalCompositeOperation = "source-over";
+  burn.g2d.drawImage(burn.base, 0, 0);
+  burn.key = key;
+  burn.drawnSeg = 0;
+  burn.partial = null;
+  burn.partialFrac = 0;
+  burn.texture.needsUpdate = true;
+}
+
+function updatePackedCometLine(cometLine, packed, activeLimit, pose, surfaceY, laserOn) {
+  const posAttr = cometLine.geometry.getAttribute("position");
+  const arr = posAttr.array;
+  let remain = laserOn ? 12 : 0;
+  let ptr = 0;
+  let headX = Number(pose?.x) || 0;
+  let headY = Number(pose?.y) || 0;
+  const { endpoints, flagsU8 } = packed;
+  for (let i = activeLimit - 1; i >= 0 && remain > 0 && ptr + 5 < arr.length; i--) {
+    if ((flagsU8[i] & 1) === 0) break;
+    const b6 = i * 6;
+    const fx = endpoints[b6];
+    const fy = endpoints[b6 + 1];
+    const endX = i === activeLimit - 1 ? headX : endpoints[b6 + 3];
+    const endY = i === activeLimit - 1 ? headY : endpoints[b6 + 4];
+    const tz = endpoints[b6 + 5] || 0;
+    const dx = endX - fx;
+    const dy = endY - fy;
+    const len = Math.hypot(dx, dy);
+    if (len < 1e-6) continue;
+    const k = Math.min(1, remain / len);
+    const sx = endX - dx * k;
+    const sy = endY - dy * k;
+    const yy = surfaceY + tz + 0.2;
+    arr[ptr++] = sx;
+    arr[ptr++] = yy;
+    arr[ptr++] = -sy;
+    arr[ptr++] = endX;
+    arr[ptr++] = yy;
+    arr[ptr++] = -endY;
+    remain -= len * k;
+    headX = fx;
+    headY = fy;
+  }
+  posAttr.needsUpdate = true;
+  cometLine.geometry.setDrawRange(0, ptr / 3);
+}
 
 /**
  * 大鱼 DIY 翼宿 V1.0 (Yisu V1.0) 真实三维数字孪生视口
@@ -34,6 +85,7 @@ export function TwinStage3D({
   workspace,
   toolpath,
   pose,
+  playback = null,
   showZAxis = false,
   showRapid = true,
   followHead = false,
@@ -189,6 +241,11 @@ export function TwinStage3D({
       span: Math.max(xMax, yMax, 100),
     };
   }, [toolpath, matWidth, matHeight, xMax, yMax, offsetX, offsetY]);
+  const latestRef = useRef(null);
+  const playbackRef = useRef(playback);
+  const toolpathRef = useRef(toolpath);
+  const applyPoseToSceneRef = useRef(null);
+
   // 相机轨道参数 ref
   const orbitRef = useRef({
     theta: CAMERA_PRESETS[DEFAULT_PRESET].theta,
@@ -278,6 +335,8 @@ export function TwinStage3D({
     renderer.toneMappingExposure = 1.05;
     renderer.shadowMap.enabled = true;
     renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    renderer.shadowMap.autoUpdate = false;
+    renderer.shadowMap.needsUpdate = true;
 
     container.innerHTML = "";
     container.appendChild(renderer.domElement);
@@ -303,7 +362,7 @@ export function TwinStage3D({
     const keyLight = new THREE.DirectionalLight(0xfff4e6, 2.2);
     keyLight.position.set(170, 320, 200);
     keyLight.castShadow = true;
-    keyLight.shadow.mapSize.set(2048, 2048);
+    keyLight.shadow.mapSize.set(1024, 1024);
     keyLight.shadow.camera.left = -190;
     keyLight.shadow.camera.right = 190;
     keyLight.shadow.camera.top = 190;
@@ -312,7 +371,7 @@ export function TwinStage3D({
     keyLight.shadow.camera.far = 900;
     keyLight.shadow.bias = -0.0004;
     keyLight.shadow.normalBias = 0.6;
-    keyLight.shadow.radius = 4;
+    keyLight.shadow.radius = 3;
     scene.add(keyLight);
     scene.add(keyLight.target);
 
@@ -462,6 +521,9 @@ export function TwinStage3D({
       ghostMats: null,
       ghostLevel: 0,
       ghostTarget: 0,
+      rasterMesh: null,
+      vectorCutLine: null,
+      useCanvasBurnForVector: false,
       doneCutLine: null,
       todoCutLine: null,
       rapidLine: null,
@@ -471,18 +533,58 @@ export function TwinStage3D({
       cursorYLine: null,
       headLedMat: null,
       fanHubMesh: null,
+      shadowDirty: true,
+      lastShadowHeadX: NaN,
+      lastShadowHeadY: NaN,
       animId: 0,
     };
 
-    // 按需渲染（2026-11-08）：场景有变化（推演进度、设备位置、拖动视角、窗口尺寸）时排一帧；只有视角过渡、
-    // 护罩淡入淡出进行中才连续出帧，推演暂停或播完后不再重画（此前 60 fps 常驻）。
-    // 帧内 animId 非零，期间的 requestRender 不会重复排帧。
+    // 按需渲染 + 60fps Ref 驱动零 React 重渲染离线推演：
+    // - 推演播放时在单条 rAF 内直接更新 Three.js 位姿与 GPU Shader Uniform（60 fps），仅 5 Hz 同步 React 进度条/读数；
+    // - 暂停/播完且无相机过渡/护罩淡入淡出时立即停帧（0 clear 空载）。
     let pulsePhase = 0;
-    const renderFrame = () => {
+    let lastSimTime = 0;
+    let lastHudSyncAt = 0;
+    const renderFrame = (now = performance.now()) => {
       const ctx = sceneRef.current;
       if (!ctx) return;
       let animating = false;
       pulsePhase += 0.12;
+
+      const pb = playbackRef.current;
+      if (pb?.active && !document.hidden) {
+        const tp = toolpathRef.current;
+        const totalDur = Math.max(0.05, Number(tp?.estimatedSeconds) || 0.05);
+        const dt = lastSimTime > 0 ? Math.min(0.1, Math.max(0, (now - lastSimTime) / 1000)) : 0;
+        lastSimTime = now;
+        let nextProgress = (pb.progressRef?.current ?? 0) + dt / totalDur;
+        let finished = false;
+        if (nextProgress >= 1) {
+          if (pb.loop) {
+            nextProgress = 0;
+          } else {
+            nextProgress = 1;
+            finished = true;
+          }
+        }
+        if (pb.progressRef) pb.progressRef.current = nextProgress;
+        const livePose = resolvePoseAtProgress(tp, nextProgress);
+        applyPoseToSceneRef.current?.(ctx, livePose);
+        if (finished) {
+          lastHudSyncAt = now;
+          pb.onProgressSync?.(1);
+          pb.onFinished?.();
+        } else {
+          if (now - lastHudSyncAt >= 200) {
+            lastHudSyncAt = now;
+            pb.onProgressSync?.(nextProgress);
+          }
+          animating = true;
+        }
+      } else {
+        lastSimTime = 0;
+      }
+
       // 视角切换平滑过渡
       const orb = orbitRef.current;
       if (orb.goal && !orb.dragging) {
@@ -504,7 +606,7 @@ export function TwinStage3D({
           orb.goal = null;
         }
         applyCameraOrbit();
-        animating = Boolean(orb.goal);
+        animating = animating || Boolean(orb.goal);
       }
       if (ctx.laserOn) {
         // 出光时落点辉光轻微闪烁、散热风扇转动：随推演 / 实时位置更新逐帧推进，暂停时保持静止
@@ -517,7 +619,12 @@ export function TwinStage3D({
         ctx.ghostLevel += (ctx.ghostTarget - ctx.ghostLevel) * 0.15;
         if (Math.abs(ctx.ghostTarget - ctx.ghostLevel) < 0.01) ctx.ghostLevel = ctx.ghostTarget;
         applyGhost(ctx, ctx.ghostLevel);
+        ctx.shadowDirty = true;
         animating = animating || ctx.ghostLevel !== ctx.ghostTarget;
+      }
+      if (ctx.shadowDirty) {
+        ctx.renderer.shadowMap.needsUpdate = true;
+        ctx.shadowDirty = false;
       }
       ctx.renderer.render(ctx.scene, ctx.camera);
       ctx.animId = animating ? requestAnimationFrame(renderFrame) : 0;
@@ -527,6 +634,14 @@ export function TwinStage3D({
       if (ctx && !ctx.animId) ctx.animId = requestAnimationFrame(renderFrame);
     };
     renderFrame();
+
+    const handleVisibility = () => {
+      if (!document.hidden && playbackRef.current?.active) {
+        lastSimTime = 0;
+        sceneRef.current?.requestRender?.();
+      }
+    };
+    document.addEventListener("visibilitychange", handleVisibility);
 
     const handleResize = () => {
       syncStageViewport();
@@ -546,6 +661,7 @@ export function TwinStage3D({
     window.addEventListener("resize", handleResize);
 
     return () => {
+      document.removeEventListener("visibilitychange", handleVisibility);
       window.removeEventListener("resize", handleResize);
       container.removeEventListener("wheel", handleNativeWheel);
       resizeObserver?.disconnect();
@@ -597,15 +713,89 @@ export function TwinStage3D({
   useEffect(() => {
     showEnclosureRef.current = showEnclosure;
     applyCoverVisibility(sceneRef.current, showEnclosure);
+    if (sceneRef.current) sceneRef.current.shadowDirty = true;
     sceneRef.current?.requestRender?.();
   }, [showEnclosure]);
 
   // 下面几个 effect 只在各自的触发条件变化时运行（换刀路、重建机台、重建刀路），运行时读这里的最新值，
   // 不因这些值变化而重跑（换视角、平移板材、切换空移线显示各有自己的 effect）
-  const latestRef = useRef(null);
   useEffect(() => {
-    latestRef.current = { selectPreset, activePreset, offsetX, offsetY, toolpathOffsetX, toolpathOffsetY, showRapid };
+    latestRef.current = {
+      selectPreset,
+      activePreset,
+      offsetX,
+      offsetY,
+      toolpathOffsetX,
+      toolpathOffsetY,
+      toolpathScaleX,
+      toolpathScaleY,
+      xMax,
+      yMax,
+      matThick,
+      followHead,
+      showRapid,
+    };
+    playbackRef.current = playback;
+    toolpathRef.current = toolpath;
   });
+
+  // 播放状态切为激活时立即启动 60fps 渲染循环；暂停时停帧并把当前进度精确落位
+  const playbackActive = Boolean(playback?.active);
+  useEffect(() => {
+    if (playbackActive) {
+      sceneRef.current?.requestRender?.();
+    }
+  }, [playbackActive, toolpath]);
+
+  // WebGL 不可用降级为 2D SVG 时，补一条轻量 rAF 播放循环（~10Hz 同步进给位姿），避免离线推演卡死不动
+  useEffect(() => {
+    if (!webglError || !playbackActive) return undefined;
+    let rafId = 0;
+    let lastTime = 0;
+    let lastSyncAt = 0;
+    const tick = (now) => {
+      const pb = playbackRef.current;
+      if (!pb?.active) return;
+      if (!document.hidden) {
+        const tp = toolpathRef.current;
+        const totalDur = Math.max(0.05, Number(tp?.estimatedSeconds) || 0.05);
+        const dt = lastTime > 0 ? Math.min(0.1, Math.max(0, (now - lastTime) / 1000)) : 0;
+        lastTime = now;
+        let nextProgress = (pb.progressRef?.current ?? 0) + dt / totalDur;
+        let finished = false;
+        if (nextProgress >= 1) {
+          if (pb.loop) {
+            nextProgress = 0;
+          } else {
+            nextProgress = 1;
+            finished = true;
+          }
+        }
+        if (pb.progressRef) pb.progressRef.current = nextProgress;
+        if (finished) {
+          pb.onProgressSync?.(1);
+          pb.onFinished?.();
+          return;
+        }
+        if (now - lastSyncAt >= 100) {
+          lastSyncAt = now;
+          pb.onProgressSync?.(nextProgress);
+        }
+      } else {
+        lastTime = 0;
+      }
+      rafId = requestAnimationFrame(tick);
+    };
+    const onVis = () => {
+      if (!document.hidden) lastTime = 0;
+    };
+    document.addEventListener("visibilitychange", onVis);
+    rafId = requestAnimationFrame(tick);
+    return () => {
+      document.removeEventListener("visibilitychange", onVis);
+      if (rafId) cancelAnimationFrame(rafId);
+    };
+  }, [webglError, playbackActive, toolpath]);
 
   // 当切换/上传新刀路时，若处于 fit 视角则自动对焦到刀路区域（调整材料坐标时保持机台视角稳定，直观看到材料与激光头在台面上移动）
   const cameraPlacedRef = useRef(false);
@@ -640,18 +830,19 @@ export function TwinStage3D({
   // 板材起点与雕刻起点变化：只平移相关对象（2026-11-05）
   useEffect(() => {
     placeOffsetObjects(sceneRef.current, { offsetX, offsetY, toolpathOffsetX, toolpathOffsetY, matWidth, matHeight, matThick });
+    if (sceneRef.current) sceneRef.current.shadowDirty = true;
     sceneRef.current?.requestRender?.();
   }, [offsetX, offsetY, toolpathOffsetX, toolpathOffsetY, matWidth, matHeight, matThick]);
-  // 构建三维刀路轨迹（2026-11-07 视口改版）：待雕刻为半透青色细线，已雕刻由板面烧灼痕迹表现
-  // （无烧灼画布时回退为按功率着色的线），G0 空移为紫色虚线 + 方向箭头，当前位置带一段亮色尾迹
+  // 构建三维刀路轨迹：光栅走 2 三角形 GPU 掩码 Shader，矢量走单缓冲 Shader
   useEffect(() => {
     rebuildToolpathLines(sceneRef.current, {
       toolpath,
       matThick,
+      matName,
       showRapid: latestRef.current.showRapid,
     });
     sceneRef.current?.requestRender?.();
-  }, [toolpath, matThick]);
+  }, [toolpath, matThick, matName]);
 
   // 同步 G0 空移线与方向箭头显隐
   useEffect(() => {
@@ -661,35 +852,53 @@ export function TwinStage3D({
     ctx?.requestRender?.();
   }, [showRapid]);
 
-  // 实时更新龙门架、激光头位置、刀路偏置、激光束与落点、十字游标、尾迹与板面烧灼痕迹
-  useEffect(() => {
-    const ctx = sceneRef.current;
+  // 同步更新龙门架、激光头位置、刀路偏置、激光束与落点、十字游标、尾迹与 GPU/画布烧灼进度
+  const applyPoseToScene = useCallback((ctx, targetPose) => {
     if (!ctx) return;
+    const tp = toolpathRef.current;
+    const p = latestRef.current || {};
+    const curXMax = p.xMax ?? xMax;
+    const curYMax = p.yMax ?? yMax;
+    const curMatThick = p.matThick ?? matThick;
+    const curOffsetX = p.offsetX ?? offsetX;
+    const curOffsetY = p.offsetY ?? offsetY;
+    const curTpOffX = p.toolpathOffsetX ?? toolpathOffsetX;
+    const curTpOffY = p.toolpathOffsetY ?? toolpathOffsetY;
+    const curTpScaleX = p.toolpathScaleX ?? toolpathScaleX;
+    const curTpScaleY = p.toolpathScaleY ?? toolpathScaleY;
+    const curFollow = p.followHead ?? followHead;
 
     // 实机遥测回传的 MPos/WPos 已是机台真实物理坐标，不再二次乘虚拟缩放或叠加虚拟木牌偏置；
     // 离线推演与纯断点行号映射才是相对木牌左下角的刀路局部坐标。
-    const isDirectHardwareCoord = Boolean(pose?.isLiveHardware && String(pose?.sourceLabel || "").includes("坐标"));
-    const localX = isDirectHardwareCoord ? (Number(pose?.x) || 0) : (Number(pose?.x) || 0) * toolpathScaleX;
-    const localY = isDirectHardwareCoord ? (Number(pose?.y) || 0) : (Number(pose?.y) || 0) * toolpathScaleY;
-    const pz = Number(pose?.z) || 0;
-    const px = clampCoord(isDirectHardwareCoord ? localX : localX + toolpathOffsetX, -10, xMax + 10);
-    const py = clampCoord(isDirectHardwareCoord ? localY : localY + toolpathOffsetY, -10, yMax + 10);
-    const laserOn = Boolean(pose?.laserOn);
-    const powerRatio = Math.min(1, Math.max(0, Number(pose?.powerRatio) || 0));
+    const isDirectHardwareCoord = Boolean(targetPose?.isLiveHardware && String(targetPose?.sourceLabel || "").includes("坐标"));
+    const localX = isDirectHardwareCoord ? (Number(targetPose?.x) || 0) : (Number(targetPose?.x) || 0) * curTpScaleX;
+    const localY = isDirectHardwareCoord ? (Number(targetPose?.y) || 0) : (Number(targetPose?.y) || 0) * curTpScaleY;
+    const pz = Number(targetPose?.z) || 0;
+    const px = clampCoord(isDirectHardwareCoord ? localX : localX + curTpOffX, -10, curXMax + 10);
+    const py = clampCoord(isDirectHardwareCoord ? localY : localY + curTpOffY, -10, curYMax + 10);
+    const laserOn = Boolean(targetPose?.laserOn);
+    const powerRatio = Math.min(1, Math.max(0, Number(targetPose?.powerRatio) || 0));
     ctx.laserOn = laserOn;
     ctx.powerRatio = powerRatio;
 
-    // 3D 刀路轨迹组与雕刻合成起点 (toolpathOffsetX, toolpathOffsetY) 及材料宽高比例同步，始终在材料内部
     if (ctx.toolpathGroup) {
-      ctx.toolpathGroup.position.set(toolpathOffsetX, 0, -toolpathOffsetY);
-      ctx.toolpathGroup.scale.set(toolpathScaleX, 1, toolpathScaleY);
+      ctx.toolpathGroup.position.set(curTpOffX, 0, -curTpOffY);
+      ctx.toolpathGroup.scale.set(curTpScaleX, 1, curTpScaleY);
     }
 
-    // Y 轴龙门沿 MGN9H 导轨前后移动，X 轴激光头打印件总成沿横梁 MGN9H 导轨左右移动
     ctx.gantryGroup.position.set(0, 0, -py);
     ctx.headGroup.position.set(px, pz, 0);
+    if (
+      ctx.ghostLevel < 0.99 &&
+      (!Number.isFinite(ctx.lastShadowHeadX) ||
+        Math.abs(px - ctx.lastShadowHeadX) > 1.2 ||
+        Math.abs(py - ctx.lastShadowHeadY) > 1.2)
+    ) {
+      ctx.lastShadowHeadX = px;
+      ctx.lastShadowHeadY = py;
+      ctx.shadowDirty = true;
+    }
 
-    // 台面 X/Y 十字游标线
     if (ctx.cursorXLine && ctx.cursorYLine) {
       ctx.cursorXLine.position.z = -py;
       ctx.cursorYLine.position.x = px;
@@ -700,8 +909,7 @@ export function TwinStage3D({
       ctx.headLedMat.color.setHex(laserOn ? 0xa78bfa : 0x34d399);
     }
 
-    // 激光束（喷嘴到板面）与落点
-    const surfaceY = matThick + 0.45;
+    const surfaceY = curMatThick + 0.45;
     const tipY = (ctx.nozzleTipY || 12) + pz;
     const beamLen = Math.max(1.5, tipY - surfaceY);
     const midY = surfaceY + beamLen / 2;
@@ -716,7 +924,6 @@ export function TwinStage3D({
     ctx.spotCenterMesh.position.set(px, surfaceY + 0.18, -py);
 
     if (laserOn) {
-      // 24V 5W 450nm 蓝紫激光：功率越高光束越粗越亮
       const beamScale = 0.8 + powerRatio * 0.9;
       ctx.beamCoreMesh.position.set(px, midY, -py);
       ctx.beamCoreMesh.scale.set(beamScale, beamLen, beamScale);
@@ -730,78 +937,135 @@ export function TwinStage3D({
       ctx.spotPointLight.intensity = 0;
     }
 
-    // 已雕刻进度：烧灼画布 + （回退时）已完成线段 drawRange + 尾迹
-    if (toolpath?.segments) {
-      const segs = toolpath.segments;
-      const completedIdx = Math.min(segs.length, pose?.completedSegmentCount ?? 0);
-      const activeLimit = Math.min(segs.length, completedIdx + (pose?.activeSegmentFraction > 0 ? 1 : 0));
-
-      if (ctx.doneCutLine) {
-        const prefix = ctx.cutVertexPrefix;
-        ctx.doneCutLine.geometry.setDrawRange(0, prefix ? prefix[activeLimit] : 0);
-        if (ctx.todoCutLine && prefix) {
-          // 待雕刻线只画尚未完成的部分，不盖住已烧灼的痕迹
-          const doneVerts = prefix[completedIdx];
-          ctx.todoCutLine.geometry.setDrawRange(doneVerts, prefix[segs.length] - doneVerts);
-        }
-        ctx.doneCutLine.visible = !ctx.burn;
-      }
-
+    // 1. 光栅 GPU 着色器路径（O(1) 4 个标量 Uniform，零 Canvas2D 重绘）
+    if (ctx.rasterMesh && tp?.raster) {
+      const u = ctx.rasterMesh.material.uniforms;
+      u.uCurrentRow.value = targetPose?.rasterGridRow ?? -1;
+      u.uHeadU.value = targetPose?.rasterHeadU ?? 0;
+      u.uRowReversed.value = targetPose?.rasterRowReversed ? 1.0 : 0.0;
+      u.uAllDone.value = targetPose?.rasterAllDone ? 1.0 : 0.0;
       if (ctx.burn) {
-        const burn = ctx.burn;
-        const relX = toolpathOffsetX - offsetX;
-        const relY = toolpathOffsetY - offsetY;
-        const key = `${ctx.toolpathVersion || 0}|${relX}|${relY}|${toolpathScaleX}|${toolpathScaleY}`;
-        updateBurnSurface(burn, {
-          segs,
-          completed: completedIdx,
-          activeFraction: Number(pose?.activeSegmentFraction) || 0,
-          key,
-          mapX: (x) => (relX + x * toolpathScaleX) * (burn.pxPerMmX ?? burn.pxPerMm),
-          mapY: (y) => burn.canvas.height - (relY + y * toolpathScaleY) * (burn.pxPerMmY ?? burn.pxPerMm),
-        });
+        resetBurnCanvasToBase(ctx.burn, `raster|${ctx.toolpathVersion || 0}`);
       }
-
       if (ctx.cometLine) {
-        // 尾迹只取激光头身后约 12mm 的出光路径（按长度截取，长线段不会整段发白）
         const posAttr = ctx.cometLine.geometry.getAttribute("position");
         const arr = posAttr.array;
-        let remain = laserOn ? 12 : 0;
-        let ptr = 0;
-        let headPt = { x: Number(pose?.x) || 0, y: Number(pose?.y) || 0 };
-        for (let i = activeLimit - 1; i >= 0 && remain > 0 && ptr + 5 < arr.length; i--) {
-          const s = segs[i];
-          if (!s.laserOn) break;
-          const end = i === activeLimit - 1 ? headPt : s.to;
-          const dx = end.x - s.from.x;
-          const dy = end.y - s.from.y;
-          const len = Math.hypot(dx, dy);
-          if (len < 1e-6) continue;
-          const k = Math.min(1, remain / len);
-          const start = { x: end.x - dx * k, y: end.y - dy * k };
-          const yy = surfaceY + (s.to.z || 0) + 0.2;
-          arr[ptr++] = start.x;
-          arr[ptr++] = yy;
-          arr[ptr++] = -start.y;
-          arr[ptr++] = end.x;
-          arr[ptr++] = yy;
-          arr[ptr++] = -end.y;
-          remain -= len * k;
-          headPt = s.from;
+        const rIdx = targetPose?.rasterRowIndex ?? -1;
+        if (laserOn && rIdx >= 0 && rIdx < tp.raster.rows.count) {
+          const curX = Number(targetPose?.x) || 0;
+          const curY = Number(targetPose?.y) || 0;
+          const rowStart = tp.raster.rows.xStartMm[rIdx];
+          const rev = Boolean(tp.raster.rows.reverse[rIdx]);
+          const tailX = rev ? Math.min(rowStart, curX + 12) : Math.max(rowStart, curX - 12);
+          const yy = surfaceY + 0.2;
+          arr[0] = tailX;
+          arr[1] = yy;
+          arr[2] = -curY;
+          arr[3] = curX;
+          arr[4] = yy;
+          arr[5] = -curY;
+          posAttr.needsUpdate = true;
+          ctx.cometLine.geometry.setDrawRange(0, 2);
+        } else {
+          ctx.cometLine.geometry.setDrawRange(0, 0);
         }
-        posAttr.needsUpdate = true;
-        ctx.cometLine.geometry.setDrawRange(0, ptr / 3);
       }
+    } else if (ctx.vectorCutLine) {
+      // 2. 矢量单缓冲 GPU Shader 路径（小型矢量叠加板面 Canvas2D，大矢量纯 GPU 着色）
+      const u = ctx.vectorCutLine.material.uniforms;
+      u.uCurrentSec.value = (targetPose?.progressRatio ?? 0) <= 0
+        ? -1.0
+        : (Number(targetPose?.elapsedSeconds) || 0) + 1e-4;
+      u.uUseBurnCanvas.value = ctx.useCanvasBurnForVector ? 1.0 : 0.0;
+
+      if (tp?.packed?.count > 0) {
+        if (ctx.burn) {
+          resetBurnCanvasToBase(ctx.burn, `packed|${ctx.toolpathVersion || 0}`);
+        }
+        if (ctx.cometLine) {
+          const completedIdx = Math.min(tp.packed.count, targetPose?.completedSegmentCount ?? 0);
+          const activeLimit = Math.min(
+            tp.packed.count,
+            completedIdx + ((targetPose?.activeSegmentFraction || 0) > 0 ? 1 : 0),
+          );
+          updatePackedCometLine(ctx.cometLine, tp.packed, activeLimit, targetPose, surfaceY, laserOn);
+        }
+      } else if (tp?.segments?.length > 0) {
+        const segs = tp.segments;
+        const completedIdx = Math.min(segs.length, targetPose?.completedSegmentCount ?? 0);
+        const activeLimit = Math.min(
+          segs.length,
+          completedIdx + ((targetPose?.activeSegmentFraction || 0) > 0 ? 1 : 0),
+        );
+        if (ctx.burn && ctx.useCanvasBurnForVector) {
+          const burn = ctx.burn;
+          const relX = curTpOffX - curOffsetX;
+          const relY = curTpOffY - curOffsetY;
+          const key = `${ctx.toolpathVersion || 0}|${relX}|${relY}|${curTpScaleX}|${curTpScaleY}`;
+          updateBurnSurface(burn, {
+            segs,
+            completed: completedIdx,
+            activeFraction: Number(targetPose?.activeSegmentFraction) || 0,
+            key,
+            mapX: (x) => (relX + x * curTpScaleX) * (burn.pxPerMmX ?? burn.pxPerMm),
+            mapY: (y) => burn.canvas.height - (relY + y * curTpScaleY) * (burn.pxPerMmY ?? burn.pxPerMm),
+          });
+        } else if (ctx.burn) {
+          resetBurnCanvasToBase(ctx.burn, `gpu-vec|${ctx.toolpathVersion || 0}`);
+        }
+        if (ctx.cometLine) {
+          const posAttr = ctx.cometLine.geometry.getAttribute("position");
+          const arr = posAttr.array;
+          let remain = laserOn ? 12 : 0;
+          let ptr = 0;
+          let headPt = { x: Number(targetPose?.x) || 0, y: Number(targetPose?.y) || 0 };
+          for (let i = activeLimit - 1; i >= 0 && remain > 0 && ptr + 5 < arr.length; i--) {
+            const s = segs[i];
+            if (!s.laserOn) break;
+            const end = i === activeLimit - 1 ? headPt : s.to;
+            const dx = end.x - s.from.x;
+            const dy = end.y - s.from.y;
+            const len = Math.hypot(dx, dy);
+            if (len < 1e-6) continue;
+            const k = Math.min(1, remain / len);
+            const start = { x: end.x - dx * k, y: end.y - dy * k };
+            const yy = surfaceY + (s.to.z || 0) + 0.2;
+            arr[ptr++] = start.x;
+            arr[ptr++] = yy;
+            arr[ptr++] = -start.y;
+            arr[ptr++] = end.x;
+            arr[ptr++] = yy;
+            arr[ptr++] = -end.y;
+            remain -= len * k;
+            headPt = s.from;
+          }
+          posAttr.needsUpdate = true;
+          ctx.cometLine.geometry.setDrawRange(0, ptr / 3);
+        }
+      }
+    } else if (ctx.burn) {
+      resetBurnCanvasToBase(ctx.burn, `empty|${ctx.toolpathVersion || 0}`);
     }
 
-    if (followHead) {
+    if (curFollow) {
       orbitRef.current.goal = null;
       orbitRef.current.target.set(px, surfaceY, -py);
       applyCameraOrbit();
-    } else {
-      ctx.requestRender?.();
     }
-  }, [pose, toolpath, xMax, yMax, matWidth, matHeight, matThick, matName, offsetX, offsetY, toolpathOffsetX, toolpathOffsetY, toolpathScaleX, toolpathScaleY, followHead, applyCameraOrbit]);
+  }, [xMax, yMax, matThick, offsetX, offsetY, toolpathOffsetX, toolpathOffsetY, toolpathScaleX, toolpathScaleY, followHead, applyCameraOrbit]);
+
+  useEffect(() => {
+    applyPoseToSceneRef.current = applyPoseToScene;
+  }, [applyPoseToScene]);
+
+  // 非连续推演态（暂停、拖拽进度条、单步、下发同步、实机遥测）或几何参数变更时即时同步位姿并排一帧
+  useEffect(() => {
+    const ctx = sceneRef.current;
+    if (!ctx) return;
+    if (playbackRef.current?.active) return;
+    applyPoseToScene(ctx, pose);
+    ctx.requestRender?.();
+  }, [pose, toolpath, xMax, yMax, matWidth, matHeight, matThick, matName, offsetX, offsetY, toolpathOffsetX, toolpathOffsetY, toolpathScaleX, toolpathScaleY, followHead, applyPoseToScene]);
 
   // 鼠标拖拽旋转 / 平移（用 Pointer Capture 防止掠过浮层或离开视口边缘时断触）
   const handlePointerDown = (e) => {
@@ -853,18 +1117,61 @@ export function TwinStage3D({
 
   const fallbackSegmentLines = useMemo(() => {
     if (!webglError) return null;
-    return (toolpath?.segments || []).map((seg) => (
-      <line
-        key={seg.index}
-        x1={toolpathOffsetX + seg.from.x * toolpathScaleX}
-        y1={yMax - (toolpathOffsetY + seg.from.y * toolpathScaleY)}
-        x2={toolpathOffsetX + seg.to.x * toolpathScaleX}
-        y2={yMax - (toolpathOffsetY + seg.to.y * toolpathScaleY)}
-        stroke={seg.laserOn ? "#38bdf8" : "rgba(167,139,250,0.45)"}
-        strokeWidth={seg.laserOn ? "1.1" : "0.5"}
-      />
-    ));
-  }, [webglError, toolpath?.segments, toolpathOffsetX, toolpathOffsetY, toolpathScaleX, toolpathScaleY, yMax]);
+    if (toolpath?.raster) {
+      const r = toolpath.raster;
+      return (
+        <rect
+          x={toolpathOffsetX + r.originXMm * toolpathScaleX}
+          y={yMax - (toolpathOffsetY + (r.originYMm + r.heightMm) * toolpathScaleY)}
+          width={Math.max(0.5, r.widthMm * toolpathScaleX)}
+          height={Math.max(0.5, r.heightMm * toolpathScaleY)}
+          fill="rgba(56,189,248,0.22)"
+          stroke="#38bdf8"
+          strokeWidth="0.9"
+        />
+      );
+    }
+    const MAX_SVG_LINES = 4000;
+    if (toolpath?.packed?.count > 0) {
+      const p = toolpath.packed;
+      const stride = Math.max(1, Math.ceil(p.count / MAX_SVG_LINES));
+      const nodes = [];
+      for (let i = 0; i < p.count; i += stride) {
+        const b6 = i * 6;
+        const cut = (p.flagsU8[i] & 1) !== 0;
+        nodes.push(
+          <line
+            key={i}
+            x1={toolpathOffsetX + p.endpoints[b6] * toolpathScaleX}
+            y1={yMax - (toolpathOffsetY + p.endpoints[b6 + 1] * toolpathScaleY)}
+            x2={toolpathOffsetX + p.endpoints[b6 + 3] * toolpathScaleX}
+            y2={yMax - (toolpathOffsetY + p.endpoints[b6 + 4] * toolpathScaleY)}
+            stroke={cut ? "#38bdf8" : "rgba(167,139,250,0.45)"}
+            strokeWidth={cut ? "1.1" : "0.5"}
+          />,
+        );
+      }
+      return nodes;
+    }
+    const segs = toolpath?.segments || [];
+    const stride = Math.max(1, Math.ceil(segs.length / MAX_SVG_LINES));
+    const nodes = [];
+    for (let i = 0; i < segs.length; i += stride) {
+      const seg = segs[i];
+      nodes.push(
+        <line
+          key={seg.index}
+          x1={toolpathOffsetX + seg.from.x * toolpathScaleX}
+          y1={yMax - (toolpathOffsetY + seg.from.y * toolpathScaleY)}
+          x2={toolpathOffsetX + seg.to.x * toolpathScaleX}
+          y2={yMax - (toolpathOffsetY + seg.to.y * toolpathScaleY)}
+          stroke={seg.laserOn ? "#38bdf8" : "rgba(167,139,250,0.45)"}
+          strokeWidth={seg.laserOn ? "1.1" : "0.5"}
+        />,
+      );
+    }
+    return nodes;
+  }, [webglError, toolpath, toolpathOffsetX, toolpathOffsetY, toolpathScaleX, toolpathScaleY, yMax]);
 
   const isDirectHardwareCoord = Boolean(
     pose?.isLiveHardware && String(pose?.sourceLabel || "").includes("坐标"),

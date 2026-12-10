@@ -6,6 +6,7 @@ mod job;
 mod parse;
 mod preview;
 mod raster;
+mod twin_bundle;
 mod writer;
 
 pub use estimate::{
@@ -36,6 +37,12 @@ pub use raster::{
     write_grayscale_raster_flat_with_analysis,
     write_grayscale_raster_layer_body_flat_with_analysis, write_raster, write_raster_body,
     write_raster_layer_body_with_analysis, write_raster_with_analysis,
+};
+pub use twin_bundle::{
+    MTPB_FLAG_HAS_RASTER, MTPB_FLAG_HAS_VECTOR, MTPB_FLAG_USES_AIR_ASSIST, MTPB_HEADER_BYTES,
+    MTPB_MAGIC, MTPB_MASK_1BIT, MTPB_MASK_NONE, MTPB_MASK_U8, MTPB_VERSION, TwinBundleHeader,
+    TwinRasterPayload, TwinRasterRow, TwinVectorPayload, encode_twin_bundle_from_gcode,
+    serialize_twin_bundle,
 };
 pub use writer::{
     Step, VectorGcodeBundle, VectorLayerBodyBundle, write_outline, write_outline_body,

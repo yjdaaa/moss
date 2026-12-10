@@ -2,13 +2,32 @@
 
 use super::*;
 
+#[cfg(test)]
 pub(crate) fn generate_draw_artifacts(
+    object: &serde_json::Map<String, serde_json::Value>,
+    generated_root: Option<&std::path::Path>,
+    library: &laser_contracts::MaterialLibrary,
+    default_route: crate::engrave_route::EngraveRoute,
+    known_air: laser_contracts::AirAssistCapability,
+) -> Result<serde_json::Map<String, serde_json::Value>, String> {
+    generate_draw_artifacts_with_twin_cache(
+        object,
+        generated_root,
+        library,
+        default_route,
+        known_air,
+        None,
+    )
+}
+
+pub(crate) fn generate_draw_artifacts_with_twin_cache(
     object: &serde_json::Map<String, serde_json::Value>,
     generated_root: Option<&std::path::Path>,
     library: &laser_contracts::MaterialLibrary,
     // 全局雕刻路线（r45）：请求没写 `mode` 时，矢量 → vector，转图片 → raster
     default_route: crate::engrave_route::EngraveRoute,
     known_air: laser_contracts::AirAssistCapability,
+    twin_cache: Option<&crate::twin_bundle_cache::TwinBundleCache>,
 ) -> Result<serde_json::Map<String, serde_json::Value>, String> {
     if object.get("layers").is_some_and(|v| !v.is_null()) {
         return super::draw_layers::generate_draw_layers_artifacts(
@@ -273,6 +292,7 @@ pub(crate) fn generate_draw_artifacts(
     let mut vector_details = None;
     let mut raster_details = None;
     let mut cut_json = None;
+    let mut precomputed_twin_bundle: Option<Vec<u8>> = None;
     let (gcode_str, estimate, burn_hull, single_pass_lines) = if let (Some(sketch), "vector") =
         (&sketch, mode)
     {
@@ -490,6 +510,7 @@ pub(crate) fn generate_draw_artifacts(
             &motion.profile,
         )?;
         raster_details = Some((prepared, extras, gray_power, interval_scale));
+        precomputed_twin_bundle = bundle.twin_bundle;
         (
             bundle.gcode,
             bundle.time_estimate,
@@ -511,15 +532,16 @@ pub(crate) fn generate_draw_artifacts(
 
     let img_name = format!("{id}.png");
     let gcode_name = format!("{id}.gcode");
+    let gcode_sha = crate::sha256_hex(gcode_str.as_bytes());
+    if let (Some(cache), Some(twin_bytes)) = (twin_cache, precomputed_twin_bundle) {
+        cache.insert(gcode_name.clone(), gcode_sha.clone(), twin_bytes, true);
+    }
 
     let mut res_map = serde_json::Map::new();
     res_map.insert("actual_params".into(), params.json());
     res_map.insert("image_file".into(), serde_json::Value::String(img_name));
     res_map.insert("gcode_file".into(), serde_json::Value::String(gcode_name));
-    res_map.insert(
-        "gcode_sha256".into(),
-        serde_json::Value::String(crate::sha256_hex(gcode_str.as_bytes())),
-    );
+    res_map.insert("gcode_sha256".into(), serde_json::Value::String(gcode_sha));
     res_map.insert("gcode_lines".into(), serde_json::json!(gcode_lines));
     res_map.insert("gcode_bytes".into(), serde_json::json!(gcode_str.len()));
     res_map.insert("scene_file".into(), serde_json::Value::String(scene_name));

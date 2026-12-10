@@ -24,8 +24,27 @@ test("递归释放几何体、材质与贴图；共享材质只释放一次", ()
   const mesh = node({ geometry: resource("geo-a", log), material: shared }, [edges]);
   const mesh2 = node({ geometry: resource("geo-b", log), material: [shared, matWithMap] });
   const counts = disposeObjectResources(node({}, [mesh, mesh2]));
-  assert.deepEqual(counts, { geometries: 3, materials: 3, textures: 1 });
+  assert.equal(counts.geometries, 3);
+  assert.equal(counts.materials, 3);
+  assert.equal(counts.textures, 1);
   assert.deepEqual(log.sort(), ["geo-a", "geo-b", "geo-edges", "mat-edges", "mat-map", "mat-shared", "tex"].sort());
+});
+
+test("ShaderMaterial uniforms 内的 DataTexture 也随材质一并释放，杜绝光栅掩码显存泄漏", () => {
+  const log = [];
+  const maskTex = { isTexture: true, ...resource("u-mask-tex", log) };
+  const shaderMat = {
+    ...resource("shader-mat", log),
+    uniforms: {
+      uMaskTex: { value: maskTex },
+      uCurrentRow: { value: 10 },
+    },
+  };
+  const rasterMesh = node({ geometry: resource("plane-geo", log), material: shaderMat });
+  const group = node({}, [rasterMesh]);
+  const counts = clearAndDispose(group);
+  assert.deepEqual(counts, { geometries: 1, materials: 1, textures: 1 });
+  assert.deepEqual(log.sort(), ["plane-geo", "shader-mat", "u-mask-tex"].sort());
 });
 
 test("clearAndDispose 先释放再清空，组本身保留可复用", () => {
@@ -85,4 +104,64 @@ test("computeBurnCanvasSpec 长边封顶 1536px 且 pxPerMm 与画布尺寸一�
   assert.equal(strip.height, 16);
   assert.ok(Math.abs(strip.pxPerMmX * 2000 - strip.width) < 1e-9);
   assert.ok(Math.abs(strip.pxPerMmY * 10 - strip.height) < 1e-9);
+});
+
+test("disposeObjectResources 调用 InstancedMesh.dispose() 释放 instanceMatrix 缓冲", () => {
+  const log = [];
+  const inst = node({
+    isInstancedMesh: true,
+    geometry: resource("inst-geo", log),
+    material: resource("inst-mat", log),
+    dispose: () => log.push("inst-mesh-dispose"),
+  });
+  const group = node({}, [inst]);
+  const counts = clearAndDispose(group);
+  assert.deepEqual(counts, { geometries: 1, materials: 1, textures: 0 });
+  assert.ok(log.includes("inst-mesh-dispose"), "必须调用 InstancedMesh.dispose()");
+  assert.ok(log.includes("inst-geo"));
+  assert.ok(log.includes("inst-mat"));
+});
+
+test("mergeGroupStaticMeshes 合并护罩网格时，提升到父级的未合并棱线继承 userData.cover 并随护罩隐藏", async () => {
+  const THREE = await import("three");
+  const { mergeGroupStaticMeshes } = await import("../src/twin/buildMachineScene.js");
+  const { applyCoverVisibility } = await import("../src/twin/stageVisuals.js");
+
+  const enclosureGroup = new THREE.Group();
+  const sharedAcrylicMat = new THREE.MeshPhysicalMaterial({ color: 0xf97316, transparent: true, opacity: 0.25 });
+
+  // 两个同材质护罩板，分别挂一条不同透明度的独立棱线（桶内仅 1 条不会被合并，必须随父板提升）
+  const topAcrylic = new THREE.Mesh(new THREE.BoxGeometry(10, 2, 10), sharedAcrylicMat);
+  topAcrylic.userData.cover = true;
+  const topEdge = new THREE.LineSegments(
+    new THREE.EdgesGeometry(topAcrylic.geometry),
+    new THREE.LineBasicMaterial({ color: 0xfb923c, transparent: true, opacity: 0.33 }),
+  );
+  topAcrylic.add(topEdge);
+
+  const frontAcrylic = new THREE.Mesh(new THREE.BoxGeometry(10, 8, 2), sharedAcrylicMat);
+  frontAcrylic.userData.cover = true;
+  const frontEdge = new THREE.LineSegments(
+    new THREE.EdgesGeometry(frontAcrylic.geometry),
+    new THREE.LineBasicMaterial({ color: 0xfb923c, transparent: true, opacity: 0.30 }),
+  );
+  frontAcrylic.add(frontEdge);
+
+  enclosureGroup.add(topAcrylic, frontAcrylic);
+  mergeGroupStaticMeshes(enclosureGroup);
+
+  applyCoverVisibility({ enclosureGroup }, false);
+  const visibleChildren = [];
+  enclosureGroup.traverse((obj) => {
+    if (obj !== enclosureGroup && obj.visible) visibleChildren.push(obj);
+  });
+  assert.equal(visibleChildren.length, 0, "关闭护罩后不得残留悬浮可见的亚克力棱线");
+
+  applyCoverVisibility({ enclosureGroup }, true);
+  assert.equal(topEdge.userData.cover, true);
+  assert.equal(frontEdge.userData.cover, true);
+  assert.equal(topEdge.visible, true);
+  assert.equal(frontEdge.visible, true);
+
+  clearAndDispose(enclosureGroup);
 });

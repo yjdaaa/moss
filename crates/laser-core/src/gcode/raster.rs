@@ -1012,13 +1012,14 @@ pub fn write_grayscale_raster(
     Ok(String::from_utf8(out).expect("grayscale raster gcode is valid UTF-8"))
 }
 
-/// 光栅直连 IR 生成产物（一次完成并行 G-code 写出、精准工时估算、O(H) 出光凸包与运动行程包络，免 3 遍文本重解析）。
+/// 光栅直连 IR 生成产物（一次完成并行 G-code 写出、精准工时估算、O(H) 出光凸包、行程包络与规范二进制孪生刀路包）。
 pub struct RasterGcodeBundle {
     pub gcode: String,
     pub gcode_lines: usize,
     pub time_estimate: super::TimeEstimate,
     pub burn_hull: Option<Vec<(f64, f64)>>,
     pub extents: Option<super::MotionExtents>,
+    pub twin_bundle: Option<Vec<u8>>,
 }
 
 /// 光栅层体直连 IR 产物（供多图层画板直接拼装，免百万 `Vec<String>`、免 `last_body_xy` 与文本重解析）。
@@ -1633,6 +1634,7 @@ pub fn write_raster_with_analysis(
             time_estimate,
             burn_hull,
             extents,
+            twin_bundle: None,
         });
     }
     let scanlines = build_raster_scanlines(plan, grid_height, options);
@@ -1650,13 +1652,33 @@ pub fn write_raster_with_analysis(
     );
     out.extend_from_slice(&body_bytes);
     out.extend_from_slice(b"M5\nM2\n");
+    let single_pass_lines = header_lines + body_lines + 2;
+    let total_repeated_lines = if passes <= 1 {
+        single_pass_lines
+    } else {
+        let p = passes as usize;
+        p * (header_lines + body_lines + 1) + (p - 1) * 2 + 2
+    };
+    let twin_bundle = super::twin_bundle::encode_binary_raster_bundle_from_plan(
+        plan,
+        grid_width,
+        grid_height,
+        &super::twin_bundle::RasterBundleContext {
+            scanlines: &scanlines,
+            options,
+            passes,
+            header_lines,
+            total_gcode_lines: total_repeated_lines,
+        },
+    );
     let gcode = String::from_utf8(out).expect("raster gcode is valid UTF-8");
     Ok(RasterGcodeBundle {
         gcode,
-        gcode_lines: header_lines + body_lines + 2,
+        gcode_lines: single_pass_lines,
         time_estimate,
         burn_hull,
         extents,
+        twin_bundle,
     })
 }
 
@@ -1683,12 +1705,31 @@ pub fn write_grayscale_raster_flat_with_analysis(
     let header_lines = append_raster_header_bytes(&mut out, scale, options, &mode_comment);
     out.extend_from_slice(&body_bytes);
     out.extend_from_slice(b"M5\nM2\n");
+    let single_pass_lines = header_lines + body_lines + 2;
+    let total_repeated_lines = if passes <= 1 {
+        single_pass_lines
+    } else {
+        let p = passes as usize;
+        p * (header_lines + body_lines + 1) + (p - 1) * 2 + 2
+    };
+    let twin_bundle = super::twin_bundle::encode_grayscale_raster_bundle_from_grid(
+        levels,
+        power_table,
+        &super::twin_bundle::RasterBundleContext {
+            scanlines: &scanlines,
+            options,
+            passes,
+            header_lines,
+            total_gcode_lines: total_repeated_lines,
+        },
+    );
     let gcode = String::from_utf8(out).expect("grayscale raster gcode is valid UTF-8");
     Ok(RasterGcodeBundle {
         gcode,
-        gcode_lines: header_lines + body_lines + 2,
+        gcode_lines: single_pass_lines,
         time_estimate,
         burn_hull,
         extents,
+        twin_bundle,
     })
 }

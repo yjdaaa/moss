@@ -239,6 +239,10 @@ fn main() {
         .as_str()
         .expect("gcode_file r2")
         .to_owned();
+    let wf2_id = wf2_json["result"]["workflow_id"]
+        .as_str()
+        .expect("workflow_id r2")
+        .to_owned();
 
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
     let addr = listener.local_addr().expect("local_addr");
@@ -256,10 +260,24 @@ fn main() {
     tcp.write_all(tcp_req.as_bytes()).expect("tcp write");
     let tcp_resp = read_http_response_from_tcp(&mut tcp);
     let t_tcp_get2 = ms(t);
+
+    let mut tcp_bundle = TcpStream::connect(addr).expect("connect loopback bundle");
+    let bundle_req = format!(
+        "GET /api/twin/bundle?workflow_id={wf2_id} HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nOrigin: http://127.0.0.1:{}\r\nConnection: close\r\n\r\n",
+        addr.port(),
+        addr.port(),
+    );
+    let t = Instant::now();
+    tcp_bundle
+        .write_all(bundle_req.as_bytes())
+        .expect("tcp write bundle");
+    let bundle_resp = read_http_response_from_tcp(&mut tcp_bundle);
+    let t_tcp_bundle2 = ms(t);
     let rss_after_r2 = current_rss_mb().unwrap_or(0.0);
     println!(
-        "[API R2 2000x2000] upload={t_upload2:.2}ms workflow_preview={t_wf2:.2}ms tcp_cors_get_gcode={t_tcp_get2:.2}ms({:.2}MB) rss={rss_after_r2:.1}MB",
+        "[API R2 2000x2000] upload={t_upload2:.2}ms workflow_preview={t_wf2:.2}ms tcp_cors_get_gcode={t_tcp_get2:.2}ms({:.2}MB) tcp_cors_twin_bundle={t_tcp_bundle2:.2}ms({:.2}MB) rss={rss_after_r2:.1}MB",
         tcp_resp.len() as f64 / 1e6,
+        bundle_resp.len() as f64 / 1e6,
     );
 
     // 1c. 外部上传 G-code 单遍扫描预览（复用 1000x1000 生成的 ~10.7MB .gcode）

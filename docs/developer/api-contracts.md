@@ -22,6 +22,7 @@
 | GET | `/api/material-lab/export` | 材料库导出 | §2 |
 | GET / POST | `/api/material-lab/recent` | 最近一条含完整参数的 workflow | §3.11 |
 | GET | `/preview` | 受控文件服务 | §2.1 |
+| GET | `/api/twin/bundle` | 数字孪生规范二进制刀路包（`MTPB` v1） | §2.4 |
 | GET | `/`、`/draw`、`/draw/*`、`/material-lab`、`/twin`、`/voice`、`/camera`、`/assets/*`、`/vendor/*` | 嵌入的前端 | §2.2 |
 | POST | `/api/upload` | 上传图片或 G-code | §3.1 |
 | POST | `/api/draw/preview` | 画板预览 | §3.2 |
@@ -292,6 +293,12 @@ Rust 实现复刻这些规则（`parse_bool` / `parse_float` / `parse_int`），
 - 材料库文件缺失或未配置时返回内置 4 种材料，`error` 为 `null`。
 - 前端 `/material-lab` 挂载时只调用本接口一次；后续增删改仍走现有 `/api/material-lab/*` 路由，成功后重新拉取 bootstrap 或局部刷新。
 - 认证规则同 §5：回环地址免认证，非回环要求 bearer。只读接口，不涉及设备。
+
+### 2.4 `/api/twin/bundle` 数字孪生二进制刀路包（`MTPB` v1）
+
+参数：`workflow_id` 必填（缺失返回 400；找不到工作流或无关联刀路返回 404）。非回环访问需与 `/preview` 相同的 Bearer 鉴权与来源/主机白名单。
+
+响应：`200 OK`，`Content-Type: application/octet-stream`，载荷为 4 字节对齐小端序 `MTPB` v1 二进制流（96 B 固定头 + 可选光栅 1-bit/8-bit 掩码与逐行时间/行号表 + 可选矢量 SoA 数组）。后端以 `(gcode_file, gcode_sha256)` 维护 32 MiB 有界进程内存 LRU 缓存（光栅预览生成阶段直接写入，其余任务首次访问按需单遍编译）；有冻结 `gcode_sha256` 且位于 `generated_assets/` 时（含缓存命中）返回 `Cache-Control: private, max-age=3600, immutable`，其余（如 `uploads/`）一律返回 `no-store`。安全发送门禁（`confirm_send`）仍始终直接读取物理 `.gcode` 文件并重算 SHA-256，不依赖本接口。
 
 ## 3. POST 路由
 
@@ -661,7 +668,7 @@ Jev 是可选的加工反馈判断服务，只接入 OpenRouter。固定模型 `
 | 路径 | 方法 | 用途 | 认证 |
 |---|---|---|---|
 | `/v1/capabilities` | GET | `{http:true, serial:true, network:true, shell:false, tray:<桌面平台>, command_execution:<MOSS_ENABLE_DEVELOPER_COMMANDS=true>}` | 公开 |
-| `/v1/events` | GET SSE | 一次性事件：返回单条 `event: ready`，`data` 为 `{workflow_id, status}`（按 `?workflow_id=` 查库，缺省 `connected`），随后关闭连接。不是持续推送；前端不使用 | 同旧路由规则 |
+| `/v1/events` | GET SSE | 缺省保持一次性事件：返回单条 `event: ready`（`data` 为 `{workflow_id, status}`）后关闭；带 `?stream=1` 时升级为长连接流式 SSE（独立并发槽上限 8，其中 4 个专留给回环来源，显式携带非法 `Origin` 在占槽前一律 403 `origin_not_allowed`；升级后立即归还 HTTP 连接槽，绝不挤占本机急停预留名额；空闲时每秒探测对端 FIN 及时释放断连名额），依次推送 `event: ready`、实时状态/进度变更 `event: update`（15 秒空闲保活 `: keepalive`）与终态 `event: done`，前端数字孪生通过鉴权 `fetch` 流式订阅 | 同旧路由规则 |
 | `/v1/material-lab/bootstrap` | GET | 材料实验室首屏一次性初始化数据，字段按 §2.3；只读，不触设备 | 同旧路由规则 |
 | `/v1/auth/challenge` | POST | 生成 6 位数字配对码，`result:{pairing_code, expires_at, valid_seconds}`，5 分钟过期；**仅回环地址允许**，启用桌面会话时须带有效 `X-Moss-Desktop-Session`（否则 403 `desktop_session_required`） | 回环（桌面版须桌面会话） |
 | `/v1/auth/pair` | POST | `{pairing_code}` → `result:{token, pairing_id}` | 非回环时唯一免 Bearer 的数据接口 |

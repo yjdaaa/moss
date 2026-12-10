@@ -9,8 +9,10 @@ mod options;
 mod shapes;
 mod text;
 
+#[cfg(test)]
 pub(crate) use draw::generate_draw_artifacts;
-pub(crate) use image_upload::generate_image_or_gcode_artifacts;
+pub(crate) use draw::generate_draw_artifacts_with_twin_cache;
+pub(crate) use image_upload::generate_image_or_gcode_artifacts_with_twin_cache;
 use options::{MachineMotion, ParsedFill, cut_options_json, fill_options_json, parse_path_options};
 pub(crate) use options::{
     cut_feed_exceeds_max_rate_warning, effective_max_rate_mm_per_min,

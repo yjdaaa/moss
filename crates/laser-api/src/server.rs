@@ -8,14 +8,21 @@ impl ApiService {
                 self.0.fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
             }
         }
-        struct ServeExitWake(std::sync::Arc<guardian::GuardianWake>);
+        struct ServeExitWake(
+            std::sync::Arc<guardian::GuardianWake>,
+            std::sync::Arc<guardian::GuardianWake>,
+        );
         impl Drop for ServeExitWake {
             fn drop(&mut self) {
                 self.0.notify();
+                self.1.notify();
             }
         }
         Self::spawn_background_guardian(&service);
-        let _exit_wake = ServeExitWake(service.guardian_wake.clone());
+        let _exit_wake = ServeExitWake(
+            service.guardian_wake.clone(),
+            service.twin_event_wake.clone(),
+        );
         let active_conns = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
         for stream in listener.incoming() {
             let mut stream = match stream {
@@ -43,7 +50,7 @@ impl ApiService {
             let _ = std::thread::Builder::new()
                 .name("moss-http".into())
                 .spawn(move || {
-                    let _permit = permit;
+                    let mut permit = Some(permit);
                     let source = peer.ip().to_string();
                     let mut carry = Vec::with_capacity(4096);
                     let mut served = 0usize;
@@ -62,6 +69,22 @@ impl ApiService {
                             break;
                         }
                         served += 1;
+                        if let Some(sse_outcome) =
+                            service.try_prepare_sse_stream(&request, loopback)
+                        {
+                            match sse_outcome {
+                                Ok(sse_plan) => {
+                                    // 升级为独立 SSE 槽后立即归还 HTTP 并发槽，绝不挤占本机急停预留名额
+                                    drop(permit.take());
+                                    service.run_sse_stream(&mut stream, sse_plan);
+                                }
+                                Err(reject) => {
+                                    let _ =
+                                        write_http_response_vectored(&mut stream, &reject, false);
+                                }
+                            }
+                            break;
+                        }
                         let keep_alive = request_allows_keep_alive(&request, loopback, served);
                         let raw_response = missing_host_rejection(&request, loopback)
                             .map(RawHttpResponse::from_combined)
@@ -87,6 +110,269 @@ impl ApiService {
 pub(crate) const MAX_CONCURRENT_HTTP: usize = 64;
 /// 只留给回环来源的名额：非回环连接最多占 `MAX_CONCURRENT_HTTP - LOOPBACK_RESERVED_HTTP` 个。
 pub(crate) const LOOPBACK_RESERVED_HTTP: usize = 8;
+/// 独立长连接 SSE 流上限（与 HTTP 连接槽隔离，永不阻塞本机急停）。
+pub(crate) const MAX_SSE_STREAMS: usize = 8;
+/// 为回环界面预留的 SSE 流名额：非回环来源最多占 `MAX_SSE_STREAMS - LOOPBACK_RESERVED_SSE` 条。
+pub(crate) const LOOPBACK_RESERVED_SSE: usize = 4;
+
+struct SsePermit(std::sync::Arc<std::sync::atomic::AtomicUsize>);
+impl Drop for SsePermit {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
+    }
+}
+
+struct SseStreamPlan {
+    _permit: SsePermit,
+    workflow_id: String,
+    allowed_origin: Option<String>,
+    include_details: bool,
+}
+
+impl ApiService {
+    /// 检测并鉴权流式 SSE 升级请求（`GET /v1/events?...&stream=1`）。
+    /// 非流式请求返回 `None` 交由常规 HTTP 处理；鉴权/主机校验失败或超并发返回 `Some(Err(...))`。
+    fn try_prepare_sse_stream(
+        &self,
+        request: &[u8],
+        loopback: bool,
+    ) -> Option<Result<SseStreamPlan, RawHttpResponse>> {
+        let head = request_head(request);
+        let first_line = head.lines().next()?;
+        let mut parts = first_line.split_whitespace();
+        let method = parts.next().unwrap_or("");
+        let path = parts.next().unwrap_or("");
+        if method != "GET" {
+            return None;
+        }
+        let (route, query) = path.split_once('?')?;
+        if route != "/v1/events" {
+            return None;
+        }
+        let wants_stream = query_param(query, "stream")
+            .is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
+        if !wants_stream {
+            return None;
+        }
+
+        if let Some(reject) = missing_host_rejection(request, loopback) {
+            return Some(Err(RawHttpResponse::from_combined(reject)));
+        }
+        let host = header_value(&head, "host");
+        if loopback
+            && host
+                .as_deref()
+                .is_some_and(|h| !is_allowed_loopback_host(h, &self.extra_allowed_origins))
+        {
+            return Some(Err(RawHttpResponse::from_combined(http_json(
+                403,
+                failure(
+                    "请求的主机名不在允许范围内，请用 127.0.0.1 或 localhost 访问",
+                    Some(serde_json::json!({"error_code": "host_not_allowed"})),
+                ),
+            ))));
+        }
+        // 显式携带非法 Origin 时立即 403 拒绝（阻断跨站 `no-cors` / EventSource 占槽 DoS）
+        let allowed_origin = if let Some(origin) = header_value(&head, "origin") {
+            if !is_allowed_origin(
+                &origin,
+                host.as_deref(),
+                loopback,
+                &self.extra_allowed_origins,
+            ) {
+                return Some(Err(RawHttpResponse::from_combined(http_json(
+                    403,
+                    failure(
+                        "请求来源不在允许范围内",
+                        Some(serde_json::json!({"error_code": "origin_not_allowed"})),
+                    ),
+                ))));
+            }
+            Some(origin)
+        } else {
+            None
+        };
+        let authorization = header_value(&head, "authorization")
+            .and_then(|v| v.strip_prefix("Bearer ").map(str::to_owned));
+        let mut pairing_id = None;
+        if !loopback {
+            if let Some(auth) = self.auth.as_ref()
+                && let Some(token) = authorization.as_deref()
+                && let Ok(id) = auth.authorize(token)
+            {
+                pairing_id = Some(id);
+            } else {
+                let msg = if self.auth.is_none() || authorization.is_none() {
+                    "需要 Bearer 鉴权"
+                } else {
+                    "Bearer 鉴权失败"
+                };
+                let resp = RawHttpResponse::from_combined(http_json(401, failure(msg, None)));
+                return Some(Err(match allowed_origin.as_deref() {
+                    Some(origin) => resp.with_cors_headers(origin),
+                    None => resp,
+                }));
+            }
+        }
+        let desktop = match self.check_desktop_session(&head, loopback) {
+            Ok(v) => v,
+            Err(resp) => {
+                let raw = RawHttpResponse::from_combined(resp);
+                return Some(Err(match allowed_origin.as_deref() {
+                    Some(origin) => raw.with_cors_headers(origin),
+                    None => raw,
+                }));
+            }
+        };
+        let ctx = if desktop {
+            laser_contracts::CallerContext::Desktop
+        } else {
+            caller_context_for(None, loopback, pairing_id)
+        };
+        if !self.voice_caller_allowed(&ctx) {
+            let raw = RawHttpResponse::from_combined(http_json(
+                403,
+                failure(
+                    "语音设备授权已失效，请重新连接",
+                    Some(serde_json::json!({"error_code": "voice_session_revoked"})),
+                ),
+            ));
+            return Some(Err(match allowed_origin.as_deref() {
+                Some(origin) => raw.with_cors_headers(origin),
+                None => raw,
+            }));
+        }
+
+        let sse_limit = if loopback {
+            MAX_SSE_STREAMS
+        } else {
+            MAX_SSE_STREAMS.saturating_sub(LOOPBACK_RESERVED_SSE)
+        };
+        let admitted = self
+            .active_sse_streams
+            .try_update(
+                std::sync::atomic::Ordering::AcqRel,
+                std::sync::atomic::Ordering::Acquire,
+                |n| (n < sse_limit).then_some(n + 1),
+            )
+            .is_ok();
+        if !admitted {
+            let raw = RawHttpResponse::from_combined(http_json(
+                503,
+                failure("实时事件订阅连接过多，请稍后重试", None),
+            ));
+            return Some(Err(match allowed_origin.as_deref() {
+                Some(origin) => raw.with_cors_headers(origin),
+                None => raw,
+            }));
+        }
+
+        let workflow_id = query_param(query, "workflow_id")
+            .map(|v| v.trim().to_owned())
+            .unwrap_or_default();
+        let include_details = !matches!(
+            ctx,
+            laser_contracts::CallerContext::Lan { pairing_id } if pairing_id.is_empty()
+        );
+        Some(Ok(SseStreamPlan {
+            _permit: SsePermit(self.active_sse_streams.clone()),
+            workflow_id,
+            allowed_origin,
+            include_details,
+        }))
+    }
+
+    fn run_sse_stream(&self, stream: &mut std::net::TcpStream, plan: SseStreamPlan) {
+        let _ = stream.set_write_timeout(Some(std::time::Duration::from_secs(5)));
+        let mut head = String::from("HTTP/1.1 200 OK\r\n");
+        if let Some(ref origin) = plan.allowed_origin {
+            head.push_str(&format!(
+                "Access-Control-Allow-Origin: {origin}\r\nVary: Origin\r\nAccess-Control-Allow-Methods: GET, POST, PUT, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type, Authorization, Accept, X-Moss-Desktop-Session\r\n"
+            ));
+        }
+        head.push_str(
+            "Content-Type: text/event-stream; charset=utf-8\r\nCache-Control: no-cache\r\nConnection: close\r\nX-Accel-Buffering: no\r\n\r\n",
+        );
+        if stream.write_all(head.as_bytes()).is_err() {
+            return;
+        }
+        let (initial_payload, mut last_sig, mut is_active_job, is_terminal) =
+            self.build_twin_sse_snapshot(&plan.workflow_id, plan.include_details);
+        let ready_frame = format!("event: ready\ndata: {initial_payload}\n\n");
+        if stream.write_all(ready_frame.as_bytes()).is_err() || stream.flush().is_err() {
+            return;
+        }
+        if !plan.workflow_id.is_empty() && is_terminal {
+            let done_frame = format!("event: done\ndata: {initial_payload}\n\n");
+            let _ = stream.write_all(done_frame.as_bytes());
+            let _ = stream.flush();
+            return;
+        }
+
+        let mut last_write = std::time::Instant::now();
+        let keepalive_interval = std::time::Duration::from_secs(15);
+        let idle_peer_probe_interval = std::time::Duration::from_secs(1);
+        while !self.is_shutdown_requested() {
+            let seen_seq = self.twin_event_wake.current_seq();
+            let wait_for = if is_active_job {
+                std::time::Duration::from_millis(200)
+            } else {
+                idle_peer_probe_interval
+            };
+            self.twin_event_wake
+                .wait_timeout_since(seen_seq, Some(wait_for));
+            if self.is_shutdown_requested() || is_tcp_peer_closed(stream) {
+                break;
+            }
+            let (payload, sig, active_now, terminal_now) =
+                self.build_twin_sse_snapshot(&plan.workflow_id, plan.include_details);
+            is_active_job = active_now;
+            if sig != last_sig {
+                last_sig = sig;
+                let frame = format!("event: update\ndata: {payload}\n\n");
+                if stream.write_all(frame.as_bytes()).is_err() || stream.flush().is_err() {
+                    break;
+                }
+                last_write = std::time::Instant::now();
+                if !plan.workflow_id.is_empty() && terminal_now {
+                    let done_frame = format!("event: done\ndata: {payload}\n\n");
+                    let _ = stream.write_all(done_frame.as_bytes());
+                    let _ = stream.flush();
+                    break;
+                }
+            } else if last_write.elapsed() >= keepalive_interval {
+                if stream.write_all(b": keepalive\n\n").is_err() || stream.flush().is_err() {
+                    break;
+                }
+                last_write = std::time::Instant::now();
+            }
+        }
+    }
+}
+
+/// 非阻塞 1 字节 `peek` 探测对端是否已关闭连接（FIN / RST），及时释放空闲 SSE 名额；
+/// 调用后无条件恢复阻塞模式，保证后续 `write_all` 仍遵守写超时。
+fn is_tcp_peer_closed(stream: &std::net::TcpStream) -> bool {
+    if stream.set_nonblocking(true).is_err() {
+        return false;
+    }
+    let mut byte = [0_u8; 1];
+    let closed = match stream.peek(&mut byte) {
+        Ok(0) => true,
+        Ok(_) => false,
+        Err(e)
+            if matches!(
+                e.kind(),
+                std::io::ErrorKind::WouldBlock | std::io::ErrorKind::Interrupted
+            ) =>
+        {
+            false
+        }
+        Err(_) => true,
+    };
+    let _ = stream.set_nonblocking(false);
+    closed
+}
 
 /// 接入一条 HTTP 连接并占用名额；名额不足返回 `false`（调用方回 503）。
 /// 非回环来源只能用到 `MAX - RESERVED`，回环来源可用满 `MAX`，保证本机界面的急停等请求总有余量。

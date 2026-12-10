@@ -324,13 +324,14 @@ pub(super) fn insert_raster_fields(
     );
 }
 
-pub(crate) fn generate_image_or_gcode_artifacts(
+pub(crate) fn generate_image_or_gcode_artifacts_with_twin_cache(
     object: &serde_json::Map<String, serde_json::Value>,
     upload_root: Option<&std::path::Path>,
     generated_root: Option<&std::path::Path>,
     preview_roots: &[std::path::PathBuf],
     library: &laser_contracts::MaterialLibrary,
     uploaded_gcode_known_air: Option<laser_contracts::AirAssistCapability>,
+    twin_cache: Option<&crate::twin_bundle_cache::TwinBundleCache>,
 ) -> Result<Option<serde_json::Map<String, serde_json::Value>>, String> {
     // 2026-11-16：工时按机器加速度估算（请求 `machine_motion`，缺省按默认值）
     let motion = parse_machine_motion(object)?;
@@ -504,6 +505,7 @@ pub(crate) fn generate_image_or_gcode_artifacts(
             auto_fitted,
             prepared_raster,
             precomputed_analysis,
+            precomputed_twin_bundle,
         ) = if is_outline {
             // 轮廓描边仅需目标物理尺寸，跳过光栅缩放与抖动（P0）
             let (width_mm, height_mm, auto_fitted) = laser_core::image_job::compute_target_size(
@@ -580,6 +582,7 @@ pub(crate) fn generate_image_or_gcode_artifacts(
                 auto_fitted,
                 None,
                 Some((bundle.time_estimate, bundle.burn_hull, bundle.gcode_lines)),
+                None,
             )
         } else {
             let prepared = laser_core::image_job::prepare_raster(&luma_img, &raster_options)?;
@@ -609,6 +612,7 @@ pub(crate) fn generate_image_or_gcode_artifacts(
                 fit,
                 Some(prepared),
                 Some((bundle.time_estimate, bundle.burn_hull, bundle.gcode_lines)),
+                bundle.twin_bundle,
             )
         };
 
@@ -646,6 +650,9 @@ pub(crate) fn generate_image_or_gcode_artifacts(
         let img_name = format!("{id}.png");
         let gcode_name = format!("{id}.gcode");
         let gcode_sha = crate::sha256_hex(gcode_str.as_bytes());
+        if let (Some(cache), Some(twin_bytes)) = (twin_cache, precomputed_twin_bundle) {
+            cache.insert(gcode_name.clone(), gcode_sha.clone(), twin_bytes, true);
+        }
 
         let mut res = serde_json::Map::new();
         res.insert("actual_params".into(), params.json());

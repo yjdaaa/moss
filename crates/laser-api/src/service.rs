@@ -233,6 +233,10 @@ impl ApiService {
             persistent_session: std::sync::Arc::new(std::sync::Mutex::new(None)),
             live_machine_status: std::sync::Arc::new(std::sync::RwLock::new(None)),
             low_disk_cached: std::sync::atomic::AtomicBool::new(false),
+            twin_bundle_cache: twin_bundle_cache::TwinBundleCache::new(),
+            runtime_settings_cache: std::sync::RwLock::new(None),
+            twin_event_wake: std::sync::Arc::new(guardian::GuardianWake::new()),
+            active_sse_streams: std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             guardian_wake: std::sync::Arc::new(guardian::GuardianWake::new()),
             guardian_started: std::sync::atomic::AtomicBool::new(false),
             guardian_config: guardian::GuardianConfig::default(),
@@ -318,6 +322,7 @@ impl ApiService {
         if let Ok(mut live) = self.live_machine_status.write() {
             *live = None;
         }
+        self.notify_twin_events();
     }
 
     pub(crate) fn clear_persistent_session_for_target(&self, expected_target_key: &str) {
@@ -332,12 +337,17 @@ impl ApiService {
             }
         });
         drop(dropped);
+        let mut changed = false;
         if let Ok(mut live) = self.live_machine_status.write()
             && live
                 .as_ref()
                 .is_some_and(|cur| cur.target_key == expected_target_key)
         {
             *live = None;
+            changed = true;
+        }
+        if changed {
+            self.notify_twin_events();
         }
     }
 
@@ -359,12 +369,17 @@ impl ApiService {
     }
 
     pub(crate) fn clear_live_machine_status_for_target(&self, expected_target_key: &str) {
+        let mut changed = false;
         if let Ok(mut live) = self.live_machine_status.write()
             && live
                 .as_ref()
                 .is_some_and(|cur| cur.target_key == expected_target_key)
         {
             *live = None;
+            changed = true;
+        }
+        if changed {
+            self.notify_twin_events();
         }
     }
 
@@ -416,6 +431,26 @@ impl ApiService {
                 updated_at_ms: unix_millis().max(1),
                 deferred_handshake,
             });
+        }
+        self.notify_twin_events();
+    }
+
+    pub(crate) fn notify_twin_events(&self) {
+        self.twin_event_wake.notify();
+    }
+
+    pub(crate) fn read_runtime_settings_cached(
+        &self,
+    ) -> std::sync::Arc<serde_json::Map<String, serde_json::Value>> {
+        crate::settings::read_runtime_settings_cached(
+            self.runtime_path.as_deref(),
+            &self.runtime_settings_cache,
+        )
+    }
+
+    pub(crate) fn invalidate_runtime_settings_cache(&self) {
+        if let Ok(mut guard) = self.runtime_settings_cache.write() {
+            *guard = None;
         }
     }
 
@@ -835,6 +870,7 @@ impl ApiService {
         self.shutdown_requested
             .store(true, std::sync::atomic::Ordering::SeqCst);
         self.notify_background_guardian();
+        self.notify_twin_events();
     }
 
     pub fn is_shutdown_requested(&self) -> bool {

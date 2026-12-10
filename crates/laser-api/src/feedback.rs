@@ -1021,12 +1021,13 @@ impl ApiService {
                         input.insert(key.into(), workflow["artifacts"][key].clone());
                     }
                 }
-                generate_draw_artifacts(
+                generate_draw_artifacts_with_twin_cache(
                     &input,
                     Some(root),
                     &effective_library,
                     self.engrave_route(),
                     self.remembered_air_assist(&input),
+                    Some(&self.twin_bundle_cache),
                 )?
             }
             Some("image") => {
@@ -1053,13 +1054,14 @@ impl ApiService {
                         roots.push(extra.clone());
                     }
                 }
-                generate_image_or_gcode_artifacts(
+                generate_image_or_gcode_artifacts_with_twin_cache(
                     &input,
                     self.upload_root.as_deref(),
                     self.generated_root.as_deref(),
                     &roots,
                     &effective_library,
                     None,
+                    Some(&self.twin_bundle_cache),
                 )?
                 .ok_or_else(|| "图片预览生成失败".to_owned())?
             }

@@ -1197,3 +1197,439 @@ fn write_http_response_vectored_handles_partial_writes_eintr_cors_and_keep_alive
     assert!(!kept_close);
     assert_eq!(w_close.buf, resp.into_bytes());
 }
+
+#[test]
+fn twin_bundle_route_serves_mtpb_binary_and_enforces_auth_and_cache() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let generated = dir.path().join("generated_assets");
+    std::fs::create_dir_all(&generated).unwrap();
+    let gcode_text = "G21\nG90\nM4 S0\nG0 X0 Y0\nG1 X20 Y0 S500 F1200\nG1 X20 Y10 S500\nM5\nM2\n";
+    let gcode_file = "img-twin-test.gcode";
+    std::fs::write(generated.join(gcode_file), gcode_text).unwrap();
+    let gcode_sha = crate::sha256_hex(gcode_text.as_bytes());
+
+    let auth = std::sync::Arc::new(AuthManager::new());
+    let service = ApiService::new(
+        test_loopback_settings(),
+        laser_contracts::builtin_material_library(),
+    )
+    .with_auth(auth)
+    .with_generated_root(generated.clone())
+    .with_preview_roots(vec![generated]);
+
+    let record = serde_json::json!({
+        "workflow_id": "wf-twin-1",
+        "status": "preview_ready",
+        "artifacts": {
+            "gcode_file": gcode_file,
+            "gcode_sha256": gcode_sha,
+            "power_scale": 1000,
+        }
+    });
+    service.with_effective_store(|store| {
+        store
+            .put(&laser_runtime::StoredRecord {
+                kind: laser_runtime::RecordKind::Workflow,
+                id: "wf-twin-1".into(),
+                status: Some("preview_ready".into()),
+                payload: record,
+            })
+            .unwrap();
+    });
+
+    // 非回环未鉴权必须 401
+    let denied = service.handle_http_from(
+        b"GET /api/twin/bundle?workflow_id=wf-twin-1 HTTP/1.1\r\nHost: remote\r\n\r\n",
+        false,
+        "10.0.0.9",
+        None,
+    );
+    assert!(String::from_utf8_lossy(&denied).starts_with("HTTP/1.1 401 Unauthorized"));
+
+    // 缺少参数 -> 400；未知任务 -> 404
+    let bad = service.handle_http(b"GET /api/twin/bundle HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n");
+    assert!(String::from_utf8_lossy(&bad).starts_with("HTTP/1.1 400 Bad Request"));
+    let missing = service.handle_http(
+        b"GET /api/twin/bundle?workflow_id=does-not-exist HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n",
+    );
+    assert!(String::from_utf8_lossy(&missing).starts_with("HTTP/1.1 404 Not Found"));
+
+    // 首次命中触发编译并填充 LRU 缓存；二次请求命中缓存返回完全一致的 MTPB 负载
+    let resp1 = service.handle_http(
+        b"GET /api/twin/bundle?workflow_id=wf-twin-1 HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n",
+    );
+    let sep = resp1.windows(4).position(|w| w == b"\r\n\r\n").unwrap();
+    let head1 = String::from_utf8_lossy(&resp1[..sep]);
+    assert!(head1.starts_with("HTTP/1.1 200 OK"));
+    assert!(head1.contains("Content-Type: application/octet-stream"));
+    assert!(head1.contains("Cache-Control: private, max-age=3600, immutable"));
+    let body1 = &resp1[sep + 4..];
+    assert!(body1.len() >= laser_core::gcode::MTPB_HEADER_BYTES);
+    assert_eq!(&body1[0..4], laser_core::gcode::MTPB_MAGIC);
+    assert_eq!(
+        u32::from_le_bytes(body1[72..76].try_into().unwrap()),
+        2,
+        "expected 2 vector cut segments"
+    );
+
+    // 删掉磁盘原文件后二次请求应直接命中进程内存 LRU 缓存
+    std::fs::remove_file(service.generated_root.as_ref().unwrap().join(gcode_file)).unwrap();
+    let resp2 = service.handle_http(
+        b"GET /api/twin/bundle?workflow_id=wf-twin-1 HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n",
+    );
+    let sep2 = resp2.windows(4).position(|w| w == b"\r\n\r\n").unwrap();
+    assert_eq!(&resp2[sep2 + 4..], body1);
+}
+
+#[test]
+fn streaming_sse_pushes_live_updates_and_closes_on_shutdown() {
+    use std::io::{BufRead, BufReader, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let service = std::sync::Arc::new(ApiService::new(
+        test_loopback_settings(),
+        laser_contracts::builtin_material_library(),
+    ));
+    let srv = service.clone();
+    std::thread::spawn(move || {
+        let _ = ApiService::serve(listener, srv);
+    });
+
+    let mut client = std::net::TcpStream::connect(addr).unwrap();
+    client
+        .set_read_timeout(Some(std::time::Duration::from_secs(3)))
+        .unwrap();
+    let req = format!(
+        "GET /v1/events?workflow_id=&stream=1 HTTP/1.1\r\nHost: 127.0.0.1:{}\r\n\r\n",
+        addr.port()
+    );
+    client.write_all(req.as_bytes()).unwrap();
+    let mut reader = BufReader::new(client);
+
+    // 1. 读响应头
+    let mut status_line = String::new();
+    reader.read_line(&mut status_line).unwrap();
+    assert!(status_line.starts_with("HTTP/1.1 200 OK"), "{status_line}");
+    let mut saw_sse_ct = false;
+    loop {
+        let mut line = String::new();
+        reader.read_line(&mut line).unwrap();
+        if line == "\r\n" || line.is_empty() {
+            break;
+        }
+        if line.to_ascii_lowercase().contains("text/event-stream") {
+            saw_sse_ct = true;
+        }
+    }
+    assert!(saw_sse_ct);
+
+    // 2. 读 event: ready
+    let mut ev1 = String::new();
+    let mut data1 = String::new();
+    let mut blank1 = String::new();
+    reader.read_line(&mut ev1).unwrap();
+    reader.read_line(&mut data1).unwrap();
+    reader.read_line(&mut blank1).unwrap();
+    assert_eq!(ev1.trim(), "event: ready");
+    assert!(data1.starts_with("data: "));
+
+    // 3. 触发一次实时状态更新，流式 SSE 应立即推送 event: update（无需 1 Hz 轮询）
+    let spec = laser_device::ConnectionSpec::Tcp {
+        host: "127.0.0.1".into(),
+        port: 23,
+    };
+    service.set_laser_connected_spec(&spec);
+    let target_key = crate::machine_profiles::connection_target_key(&spec);
+    let report = laser_device::parse_status_report("<Run|MPos:12.5,8.0,0.0|FS:1200,400>")
+        .expect("parse report");
+    service.update_live_machine_status(&target_key, "network", report, false);
+
+    let mut ev2 = String::new();
+    let mut data2 = String::new();
+    let mut blank2 = String::new();
+    reader.read_line(&mut ev2).unwrap();
+    reader.read_line(&mut data2).unwrap();
+    reader.read_line(&mut blank2).unwrap();
+    assert_eq!(ev2.trim(), "event: update");
+    assert!(
+        data2.contains("12.5"),
+        "expected live MPos in SSE update: {data2}"
+    );
+
+    // 4. 关停服务应立即结束 SSE 线程
+    service.request_shutdown();
+    drop(reader);
+}
+
+#[test]
+fn runtime_settings_cache_tracks_disk_changes_and_invalidates() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("settings.json");
+    std::fs::write(&path, r#"{"auto_check_update":false,"web_port":9100}"#).unwrap();
+
+    let service = ApiService::new(
+        test_loopback_settings(),
+        laser_contracts::builtin_material_library(),
+    )
+    .with_runtime_path(dir.path().to_path_buf());
+
+    let first = service.read_runtime_settings_cached();
+    assert_eq!(first.get("web_port").and_then(|v| v.as_u64()), Some(9100));
+    let second = service.read_runtime_settings_cached();
+    // 命中缓存应复用同一个 Arc 实例
+    assert!(std::sync::Arc::ptr_eq(&first, &second));
+
+    // 磁盘变更后（长度或原子替换 inode/mtime 变更）自动刷新
+    laser_runtime::settings_store::update(&path, |map| {
+        map.insert("web_port".into(), serde_json::json!(9200));
+        Ok(())
+    })
+    .unwrap();
+    let third = service.read_runtime_settings_cached();
+    assert_eq!(third.get("web_port").and_then(|v| v.as_u64()), Some(9200));
+    assert!(!std::sync::Arc::ptr_eq(&first, &third));
+}
+
+#[test]
+fn streaming_sse_rejects_disallowed_origin_and_releases_dead_peer_slot() {
+    use std::io::{BufRead, BufReader, Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let service = std::sync::Arc::new(ApiService::new(
+        test_loopback_settings(),
+        laser_contracts::builtin_material_library(),
+    ));
+    let srv = service.clone();
+    std::thread::spawn(move || {
+        let _ = ApiService::serve(listener, srv);
+    });
+
+    // 1. 非法 Origin（跨站 no-cors / EventSource）必须 403 且不消耗 SSE 名额
+    let mut bad_client = std::net::TcpStream::connect(addr).unwrap();
+    bad_client
+        .set_read_timeout(Some(std::time::Duration::from_secs(2)))
+        .unwrap();
+    let bad_req = format!(
+        "GET /v1/events?workflow_id=&stream=1 HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nOrigin: https://evil.example\r\n\r\n",
+        addr.port()
+    );
+    bad_client.write_all(bad_req.as_bytes()).unwrap();
+    let mut bad_resp = String::new();
+    let _ = bad_client.read_to_string(&mut bad_resp);
+    assert!(bad_resp.starts_with("HTTP/1.1 403"), "{bad_resp}");
+    assert!(bad_resp.contains("origin_not_allowed"), "{bad_resp}");
+    assert_eq!(
+        service
+            .active_sse_streams
+            .load(std::sync::atomic::Ordering::Acquire),
+        0
+    );
+
+    // 2. 空闲连接被对端关闭后，应在约 1 秒内通过 FIN 探测自动释放名额（不拖到 15s keepalive）
+    let mut client = std::net::TcpStream::connect(addr).unwrap();
+    client
+        .set_read_timeout(Some(std::time::Duration::from_secs(2)))
+        .unwrap();
+    let ok_req = format!(
+        "GET /v1/events?workflow_id=&stream=1 HTTP/1.1\r\nHost: 127.0.0.1:{}\r\n\r\n",
+        addr.port()
+    );
+    client.write_all(ok_req.as_bytes()).unwrap();
+    let mut reader = BufReader::new(client);
+    let mut line = String::new();
+    loop {
+        line.clear();
+        reader.read_line(&mut line).unwrap();
+        if line == "\r\n" || line.is_empty() {
+            break;
+        }
+    }
+    line.clear();
+    reader.read_line(&mut line).unwrap(); // event: ready
+    assert_eq!(line.trim(), "event: ready");
+    assert_eq!(
+        service
+            .active_sse_streams
+            .load(std::sync::atomic::Ordering::Acquire),
+        1
+    );
+    drop(reader);
+
+    let start = std::time::Instant::now();
+    while start.elapsed() < std::time::Duration::from_secs(3) {
+        if service
+            .active_sse_streams
+            .load(std::sync::atomic::Ordering::Acquire)
+            == 0
+        {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    assert_eq!(
+        service
+            .active_sse_streams
+            .load(std::sync::atomic::Ordering::Acquire),
+        0,
+        "dead idle SSE peer should release slot within ~1s"
+    );
+    service.request_shutdown();
+}
+
+#[test]
+fn twin_bundle_uploads_stays_no_store_on_cache_hit_and_honors_actual_params_and_layer_lines() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let gen_root = dir.path().join("generated_assets");
+    let upload_root = dir.path().join("uploads");
+    std::fs::create_dir_all(&gen_root).unwrap();
+    std::fs::create_dir_all(&upload_root).unwrap();
+
+    let gcode = "G21\nG90\nM4 S0\nG0 X0 Y0\nG1 X10 Y0 S255 F1000\nG1 X10 Y10 S255 F300\nM5\nM2\n";
+    let gcode_path = upload_root.join("custom-upload.gcode");
+    std::fs::write(&gcode_path, gcode).unwrap();
+    let gcode_sha = crate::sha256_hex(gcode.as_bytes());
+
+    let service = ApiService::new(
+        test_loopback_settings(),
+        laser_contracts::builtin_material_library(),
+    )
+    .with_preview_roots(vec![gen_root.clone(), upload_root.clone()])
+    .with_generated_root(gen_root);
+
+    let record = serde_json::json!({
+        "workflow_id": "wf-upload-1",
+        "status": "preview_ready",
+        "artifacts": {
+            "gcode_file": "custom-upload.gcode",
+            "gcode_sha256": gcode_sha,
+            "actual_params": { "power_scale": 255 },
+            "layers": [
+                { "index": 1, "kind": "engrave", "lines": [3, 5] },
+                { "index": 2, "kind": "cut", "lines": [5, 6] }
+            ]
+        }
+    });
+    service.with_effective_store(|store| {
+        store
+            .put(&laser_runtime::StoredRecord {
+                kind: laser_runtime::RecordKind::Workflow,
+                id: "wf-upload-1".into(),
+                status: Some("preview_ready".into()),
+                payload: record,
+            })
+            .unwrap();
+    });
+
+    // 首次编译（miss）与二次命中缓存（hit）对 uploads/ 都必须保持 Cache-Control: no-store
+    for attempt in 0..2 {
+        let resp = service.handle_http(
+            b"GET /api/twin/bundle?workflow_id=wf-upload-1 HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n",
+        );
+        let sep = resp.windows(4).position(|w| w == b"\r\n\r\n").unwrap();
+        let head = String::from_utf8_lossy(&resp[..sep]);
+        assert!(head.starts_with("HTTP/1.1 200 OK"), "attempt={attempt}");
+        assert!(
+            head.contains("Cache-Control: no-store"),
+            "uploads bundle must never be cached immutable (attempt={attempt}): {head}"
+        );
+        let body = &resp[sep + 4..];
+        let power_scale = f32::from_le_bytes(body[20..24].try_into().unwrap());
+        assert_eq!(power_scale, 255.0);
+        // 核对两条段按 layers[].lines 分别落入 layer 0 与 layer 1
+        let seg_count = u32::from_le_bytes(body[72..76].try_into().unwrap()) as usize;
+        assert_eq!(seg_count, 2);
+        let flags_off = laser_core::gcode::MTPB_HEADER_BYTES
+            + seg_count * (6 * 4 + 4 + 4 + 4 + 4)
+            + seg_count.div_ceil(4) * 4;
+        assert_eq!((body[flags_off] >> 4) & 0xf, 0);
+        assert_eq!((body[flags_off + 1] >> 4) & 0xf, 1);
+    }
+}
+
+#[test]
+fn uploaded_gcode_layer_comments_do_not_pollute_artifacts_or_approval_digest() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let gen_root = dir.path().join("generated_assets");
+    let upload_root = dir.path().join("uploads");
+    std::fs::create_dir_all(&gen_root).unwrap();
+    std::fs::create_dir_all(&upload_root).unwrap();
+
+    // 模拟外部上传含伪造 `; LAYER` 注释（声称低功率/气泵关）但实际全功率 + M8 的 G-code
+    let gcode = "\
+; LAYER 1/2 engrave power=10/1000 feed=6000 passes=1 air=off
+G21
+G90
+M3 S1000
+M8
+G0 X0 Y0
+G1 X10 Y0 S1000 F100
+; LAYER 2/2 cut power=20/1000 feed=5000 passes=1 air=off
+G1 X10 Y10 S1000 F100
+M9
+M5
+M2
+";
+    let gcode_path = upload_root.join("layered-upload.gcode");
+    std::fs::write(&gcode_path, gcode).unwrap();
+
+    let service = ApiService::new(
+        test_loopback_settings(),
+        laser_contracts::builtin_material_library(),
+    )
+    .with_upload_root(upload_root.clone())
+    .with_preview_roots(vec![gen_root.clone(), upload_root])
+    .with_generated_root(gen_root);
+
+    let body = serde_json::json!({
+        "action": "preview",
+        "source_type": "gcode",
+        "gcode_file": "layered-upload.gcode",
+        "material": "椴木",
+        "thickness_mm": 3.0
+    })
+    .to_string();
+    let req = format!(
+        "POST /api/workflow HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
+        body.len(),
+        body
+    );
+    let raw = service.handle_http(req.as_bytes());
+    assert!(
+        String::from_utf8_lossy(&raw).starts_with("HTTP/1.1 200 OK"),
+        "{}",
+        String::from_utf8_lossy(&raw)
+    );
+    let resp = parse_json_response(&raw);
+    let record = &resp["result"];
+    // 不可信注释绝不写入权威字段 artifacts.layers，避免误导严格模式桌面审批卡或导致大文件 JSON 膨胀
+    assert!(
+        record["artifacts"].get("layers").is_none(),
+        "untrusted uploaded gcode comments must not populate artifacts.layers: {record}"
+    );
+    let facts = crate::approval::record_digest_facts(record, &serde_json::Map::new());
+    assert!(
+        facts.get("layers").is_none(),
+        "approval digest facts must not trust uploaded gcode layer comments: {facts:?}"
+    );
+
+    // 同时 /api/twin/bundle 保留 packed 段内 layer nibble (0, 1)，让孪生页按需在后台 Worker 恢复图层徽章
+    let wf_id = record["workflow_id"].as_str().unwrap();
+    let bundle_req =
+        format!("GET /api/twin/bundle?workflow_id={wf_id} HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n");
+    let bundle_raw = service.handle_http(bundle_req.as_bytes());
+    let sep = bundle_raw
+        .windows(4)
+        .position(|w| w == b"\r\n\r\n")
+        .unwrap();
+    let head = String::from_utf8_lossy(&bundle_raw[..sep]);
+    assert!(head.starts_with("HTTP/1.1 200 OK"));
+    assert!(head.contains("Cache-Control: no-store"));
+    let body_bytes = &bundle_raw[sep + 4..];
+    let seg_count = u32::from_le_bytes(body_bytes[72..76].try_into().unwrap()) as usize;
+    assert_eq!(seg_count, 2);
+    let flags_off = laser_core::gcode::MTPB_HEADER_BYTES
+        + seg_count * (6 * 4 + 4 + 4 + 4 + 4)
+        + seg_count.div_ceil(4) * 4;
+    assert_eq!((body_bytes[flags_off] >> 4) & 0xf, 0);
+    assert_eq!((body_bytes[flags_off + 1] >> 4) & 0xf, 1);
+}
