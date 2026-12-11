@@ -1846,11 +1846,16 @@ fn powered_off_mqtt_device_fails_app_control_and_drops_stale_online_session() {
     wait_until("静默断电设备自动探测下线", || {
         server.active_device_sessions().is_empty()
     });
-    assert!(
-        server.status().events.iter().any(|e| {
-            e.level == crate::state::EventLevel::Warn && e.text.contains("心跳超时")
-        }),
-        "静默断电超时应记心跳超时警告，不再误记为设备主动关闭连接"
+    // 会话先从在线表移除、随后才写断线警告（`session::connect` 收尾顺序），所以等警告落地而不是立刻断言
+    wait_until(
+        "静默断电超时应记心跳超时警告，不再误记为设备主动关闭连接",
+        || {
+            server
+                .status()
+                .events
+                .iter()
+                .any(|e| e.level == crate::state::EventLevel::Warn && e.text.contains("心跳超时"))
+        },
     );
     drop(passive_dead_device);
     server.stop();
@@ -1894,11 +1899,16 @@ fn powered_off_websocket_device_drops_stale_online_session_via_ws_ping() {
     wait_until("WebSocket 断电设备经 Ping 超时自动下线", || {
         server.active_device_sessions().is_empty()
     });
-    assert!(
-        server.status().events.iter().any(|e| {
-            e.level == crate::state::EventLevel::Warn && e.text.contains("心跳超时")
-        }),
-        "WebSocket 静默断电同样应记心跳超时警告"
+    // 会话先从在线表移除、随后才写断线警告（`session::connect` 收尾顺序），所以等警告落地而不是立刻断言
+    wait_until(
+        "WebSocket 静默断电同样应记心跳超时警告",
+        || {
+            server
+                .status()
+                .events
+                .iter()
+                .any(|e| e.level == crate::state::EventLevel::Warn && e.text.contains("心跳超时"))
+        },
     );
     drop(_dead_ws_device);
     server.stop();

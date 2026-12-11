@@ -16,8 +16,8 @@
 // 执行顺序：pre（静态门禁、rustfmt，串行快速失败）→ Rust 线 ∥ 前端线（并行，输出写 target/verify-logs/）
 //          → post（前端生产构建、release moss-host、E2E、快更，串行）。前端生产构建放在 post：
 //          laser-api 编译期内嵌 frontend/dist，与 cargo 并行重写 dist 会产生竞争。
-// 设 MOSS_VERIFY_NEXTEST=1 且装有 cargo-nextest 时 Rust 测试改用 nextest（跨测试二进制并行，约快 35%）；默认仍用 cargo test：
-// 2026-12-11 全量 nextest 下 moss-voice-server 有 2 个依赖同进程时序的测试稳定失败，修好前不默认开启。
+// 装有 cargo-nextest 时 Rust 测试默认改用 nextest（跨测试二进制并行，与浏览器测试同时跑时全量约 63 s，cargo test 约 130 s）；
+// 设 MOSS_VERIFY_NEXTEST=0 或没装 nextest 时退回 cargo test。2026-12-11 修好满载下的 4 处测试时序问题后改为默认。
 // 工作区目前没有可运行的 doctest，nextest 不跑 doctest 由 CI 的 cargo test --workspace 兜底。
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { chmodSync, createWriteStream, existsSync, mkdirSync, readdirSync, readFileSync } from "node:fs";
@@ -406,8 +406,13 @@ function main() {
   });
 }
 
+/** 是否想用 nextest：默认要，`MOSS_VERIFY_NEXTEST=0` 显式退回 cargo test。 */
+export function wantsNextest(env = process.env) {
+  return env.MOSS_VERIFY_NEXTEST !== "0";
+}
+
 function hasNextest() {
-  if (process.env.MOSS_VERIFY_NEXTEST !== "1") return false;
+  if (!wantsNextest()) return false;
   try {
     return spawnSync("cargo", ["nextest", "--version"], { stdio: "ignore" }).status === 0;
   } catch {

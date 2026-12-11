@@ -1407,15 +1407,17 @@ mod http_tests {
 
     #[test]
     fn revocation_then_reallow_cannot_resurrect_inflight_response() {
-        let (server, registry, factory) = start_server(300);
+        // 模型调用要在撤销时仍在途：模型耗时留足 1 秒、等待调用开始最多 5 秒，满载并行跑测试时调度延迟
+        // 不会让请求还没进模型（或已经返回）就去撤销（2026-12-11 全量 nextest 下曾按 300 ms / 500 ms 失败）
+        let (server, registry, factory) = start_server(1000);
         let port = server.http_port();
         let t = token();
         let body = multipart(&png(), "image/png", false);
         let worker = std::thread::spawn(move || post(port, Some(&t), body).status().as_u16());
-        for _ in 0..100 {
-            if factory.provider.calls.load(Ordering::SeqCst) > 0 {
-                break;
-            }
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while factory.provider.calls.load(Ordering::SeqCst) == 0
+            && std::time::Instant::now() < deadline
+        {
             std::thread::sleep(Duration::from_millis(5));
         }
         assert_eq!(factory.provider.calls.load(Ordering::SeqCst), 1);

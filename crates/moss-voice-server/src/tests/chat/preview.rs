@@ -263,6 +263,10 @@ fn lichuang_szpi_320x240_pushes_1to1_preview_holds_until_speech_streams_live_hud
         r#"{"type":"listen","state":"start","mode":"manual"}"#,
     );
     send_json(&mut szpi, r#"{"type":"abort","reason":"user_button"}"#);
+    // 静置 5 个续期周期再进入加工：续期若没停会在这段时间里连发约 5 次。服务端处理开口之前已经发出的续期
+    // （满载并行跑测试时可能有 1~2 次在途）照常应答后跳过，但不能更多（2026-12-11 全量 nextest 下曾把在途续期
+    // 误当成 HUD 而失败）
+    std::thread::sleep(Duration::from_millis(350));
 
     // 优化 3：进入激光加工 sending 阶段 → 屏幕自动变身 MOSS 太空舱实时进度副屏 HUD，完成后语音播报
     *workflows.lock().unwrap() = serde_json::json!([{
@@ -271,7 +275,23 @@ fn lichuang_szpi_320x240_pushes_1to1_preview_holds_until_speech_streams_live_hud
         "confirmation_snapshot": { "power": 600, "feed_rate": 1200 },
         "live_progress": { "lines_sent": 680, "total_lines": 1000, "elapsed_ms": 17_000 }
     }]);
-    let hud_mcp = read_mcp(&mut szpi);
+    let mut late_refreshes = 0;
+    let hud_mcp = loop {
+        let msg = read_mcp(&mut szpi);
+        if msg["params"]["arguments"]["url"] != preview_url.as_str() {
+            break msg;
+        }
+        late_refreshes += 1;
+        reply_mcp(
+            &mut szpi,
+            &msg["id"],
+            serde_json::json!({"content": [{"type": "text", "text": "true"}]}),
+        );
+    };
+    assert!(
+        late_refreshes <= 2,
+        "按键开口后确认续期应立即停止，却又收到 {late_refreshes} 次续期"
+    );
     assert_eq!(hud_mcp["params"]["name"], "self.screen.preview_image");
     let hud_url = hud_mcp["params"]["arguments"]["url"]
         .as_str()

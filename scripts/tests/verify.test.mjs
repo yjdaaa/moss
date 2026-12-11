@@ -3,7 +3,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { LOCAL_RELEASE_ENV, REPO_ROOT, affectedCrates, buildSpawnSpec, detectActiveBuildProcesses, groupStages, loadWorkspaceCrates, planFinish, planVerification, quickUpdateStep, resolveStep } from "../verify.mjs";
+import { LOCAL_RELEASE_ENV, REPO_ROOT, affectedCrates, buildSpawnSpec, detectActiveBuildProcesses, groupStages, loadWorkspaceCrates, planFinish, planVerification, quickUpdateStep, resolveStep, wantsNextest } from "../verify.mjs";
 
 test("仅改动前端时只跑静态门禁与前端检查测试构建", () => {
   const ids = planVerification(["frontend/src/pages/HomePage.jsx"]).map((s) => s.id);
@@ -202,7 +202,13 @@ test("快更命令按平台与参数生成，无需快更或不支持的平台�
   assert.equal(quickUpdateStep({ ...finish, quickUpdate: false }, "darwin"), null);
 });
 
-test("开启 nextest 时 Rust 测试改用 nextest，范围与 cargo test 一致；默认仍用 cargo test", () => {
+test("nextest 默认开启，MOSS_VERIFY_NEXTEST=0 退回 cargo test", () => {
+  assert.equal(wantsNextest({}), true);
+  assert.equal(wantsNextest({ MOSS_VERIFY_NEXTEST: "1" }), true);
+  assert.equal(wantsNextest({ MOSS_VERIFY_NEXTEST: "0" }), false);
+});
+
+test("开启 nextest 时 Rust 测试改用 nextest，范围与 cargo test 一致；关闭时用 cargo test", () => {
   const crates = [{ dir: "crates/laser-core", name: "laser-core" }];
   const scoped = planVerification(["crates/laser-core/src/lib.rs"], { affected: true, crates, nextest: true });
   const test = scoped.find((s) => s.id === "root-test");

@@ -178,7 +178,7 @@ Use the unified verification runner `scripts/verify.mjs` from the repository roo
 node scripts/verify.mjs --affected --fmt-write
 
 # Pre-commit finish check: full workspace clippy/tests, frontend lint/tests/build, and path-triggered browser/E2E suites
-# (Rust and frontend lanes run in parallel; set MOSS_VERIFY_NEXTEST=1 with cargo-nextest installed to run Rust tests via nextest)
+# (Rust and frontend lanes run in parallel; Rust tests use cargo-nextest when installed, MOSS_VERIFY_NEXTEST=0 falls back to cargo test)
 node scripts/verify.mjs --finish --no-update
 
 # Direct workspace, offline-voice helper, Playwright browser, and loopback FakeGrbl E2E suites

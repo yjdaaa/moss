@@ -223,10 +223,12 @@ fn exchange(provider: Provider, reply: Reply) -> (Result<Value, FetchError>, Vec
         .no_proxy()
         .resolve(HOST, addr)
         .add_root_certificate(reqwest::Certificate::from_der(&der).unwrap())
+        // 非超时用例的总时限只是防挂死的兜底，断言不涉及耗时：满载并行跑测试（每个用例单独进程、各自加载根证书）
+        // 时 3 秒曾被握手与证书加载吃光而误报失败（2026-12-11），放宽到与固件读超时相同的 10 秒
         .timeout(if deadline_test {
             DEADLINE_TEST_TIMEOUT
         } else {
-            Duration::from_secs(3)
+            Duration::from_secs(10)
         })
         .build()
         .unwrap();

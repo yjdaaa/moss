@@ -47,7 +47,7 @@ MOSS 是小智 AI 生态中枢与激光数控雕刻上位机（Rust），面向 
 | 交付 | 阶段收尾、发版 | `node scripts/verify.mjs --full --e2e`，本机构建 macOS 安装包；Windows / Android 安装包以 CI（`ci.yml` / `release.yml`）结果为准。命令与产物见 [`packaging-install.md`](docs/developer/packaging-install.md) §0 |
 
 - `--finish` 的自动规则在 `planFinish`（`scripts/verify.mjs`）：改 `frontend/src` 追加浏览器测试；改 `crates/laser-*`、`apps/moss-host`、前端 API / 急停 / 发送相关模块追加 E2E；改运行时代码才快更（文档、测试、脚本不快更），按路径自动带 `--with-host` / `--with-voice-helper`。你判断还需要更多时，手动加 `--browser` / `--e2e`。
-- `verify.mjs` 先串行跑静态门禁，再让 Rust 线与前端线并行（输出在 `target/verify-logs/`），最后串行跑前端生产构建、E2E 与快更；排查并发问题时加 `--serial`。设 `MOSS_VERIFY_NEXTEST=1` 且装有 `cargo-nextest` 时 Rust 测试改走 nextest；默认仍是 `cargo test`，因为全量 nextest 下 `moss-voice-server` 有 2 个时序测试会失败（2026-12-11 用户确认提速）。
+- `verify.mjs` 先串行跑静态门禁，再让 Rust 线与前端线并行（输出在 `target/verify-logs/`），最后串行跑前端生产构建、E2E 与快更；排查并发问题时加 `--serial`。装有 `cargo-nextest` 时 Rust 测试默认走 nextest，设 `MOSS_VERIFY_NEXTEST=0` 退回 `cargo test`（2026-12-11 用户确认提速）。
 - 收尾某项失败、修好后，只重跑失败项（直接跑对应命令）和 `--affected`；修复本身改到了新的触发路径时再跑 `--finish`。
 - 只想验证不想更新本机程序时加 `--no-update`。`--debug` 构建只用于临时调试，不算验证证据。
 
