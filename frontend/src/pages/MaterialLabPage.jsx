@@ -23,7 +23,7 @@ import {
   wizardPatternMatchesSelection,
   writeWizardState,
 } from "../calibrationWizard.js";
-import { estopTargetArgs, visibleEstopContext } from "../globalEstop.js";
+import { estopTargetArgs, visibleEstopContext, withConnectedEstopTarget } from "../globalEstop.js";
 import { externalMachineBusyReason, isExternalMachineBusy } from "../state/hardwareStatus.js";
 import { usePageEmergencyStop } from "../usePageEstop.js";
 import { notifyMaterialsUpdated, subscribeMaterialsUpdated } from "../materialSelectState.js";
@@ -282,16 +282,19 @@ export function MaterialLabPage({
     || matrixSendState?.status === "sending"
     || matrixSendState?.status === "running";
   const handleStopMatrix = usePageEmergencyStop(
-    () => visibleEstopContext(
-      isMatrixRunning ? matrixId : "",
-      estopTargetArgs({
-        connection_mode: connectionMode,
-        port: serialPort,
-        baudrate,
-        network_host: matrixHost,
-        network_telnet_port: telnetPort,
-      }),
-      matrixSendState?.target,
+    () => withConnectedEstopTarget(
+      visibleEstopContext(
+        isMatrixRunning ? matrixId : "",
+        estopTargetArgs({
+          connection_mode: connectionMode,
+          port: serialPort,
+          baudrate,
+          network_host: matrixHost,
+          network_telnet_port: telnetPort,
+        }),
+        matrixSendState?.target,
+      ),
+      connectionStatus,
     ),
     (outcome) => {
       const msg = outcome.kind === "sent"

@@ -1307,9 +1307,11 @@ impl ApiService {
                 Active(String),
                 Uncertain(String),
                 Busy,
+                /// 第三项：是否借用了工作台已有的长连接（而非本次新开）
                 Opened(
                     std::sync::Arc<dyn laser_device::DeviceTransport>,
                     ShortIoGuard,
+                    bool,
                 ),
                 OpenFailed(String),
             }
@@ -1354,7 +1356,7 @@ impl ApiService {
                             &target,
                             transport_arc.clone(),
                         );
-                        ProbeOpenOutcome::Opened(transport_arc, guard)
+                        ProbeOpenOutcome::Opened(transport_arc, guard, true)
                     } else {
                         #[cfg(test)]
                         let open_res = if self.use_factory_in_probe {
@@ -1374,7 +1376,7 @@ impl ApiService {
                                     &target,
                                     transport_arc.clone(),
                                 );
-                                ProbeOpenOutcome::Opened(transport_arc, guard)
+                                ProbeOpenOutcome::Opened(transport_arc, guard, false)
                             }
                             Err(e) => ProbeOpenOutcome::OpenFailed(e),
                         }
@@ -1463,7 +1465,7 @@ impl ApiService {
                         None,
                     )
                 }
-                ProbeOpenOutcome::Opened(transport_arc, short_io_guard) => {
+                ProbeOpenOutcome::Opened(transport_arc, short_io_guard, reused_session) => {
                     let outcome = laser_device::probe_opened_session_device(
                         &spec,
                         Box::new(transport_arc.clone()) as Box<dyn laser_device::DeviceTransport>,
@@ -1478,8 +1480,12 @@ impl ApiService {
                     } = outcome;
                     let channel_clean = reusable_transport.is_some();
                     drop(reusable_transport);
-                    let can_keep =
-                        retain_session && channel_clean && report.connected && report.laser_mode_ok;
+                    // 非工作台探测（语音 / MCP 的“检查连接”）借用了工作台长连接时，探测成功也要保留并在收尾时归还，
+                    // 不能顺手关掉——否则串口目标的掉线检测与实时状态会一直失效到下次重连（r101）
+                    let can_keep = (retain_session || reused_session)
+                        && channel_clean
+                        && report.connected
+                        && report.laser_mode_ok;
                     // 若保留长连接，释放 short_io_guard 占位并将底层裸句柄移交给 verified_session；
                     // 否则先释放本地 Arc，再由 short_io_guard 在锁内释放最后一个引用关闭 fd。
                     let kept_raw = if can_keep {
@@ -1702,6 +1708,16 @@ impl ApiService {
         {
             map.insert("error_code".into(), serde_json::json!(code));
         }
+        // 不保留会话的调用方只可能拿到借来的工作台长连接：原样放回槽位（目标已不是本进程连接目标时由
+        // `store_persistent_session` 拒收并随参数析构关闭）
+        let verified_session = if retain_session {
+            verified_session
+        } else {
+            if let Some(session) = verified_session {
+                self.store_persistent_session(session);
+            }
+            None
+        };
         let verdict = if let Some(spec) = verified {
             ConnectionProbeVerdict::Connected {
                 spec,

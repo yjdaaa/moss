@@ -138,6 +138,39 @@ export function resolveConnectedFallbackEstopTarget(connectionStatus, fallbackFo
 }
 
 /**
+ * 实际已连接设备的急停目标：只认后端报告的 `target_key`，不读表单；未明确连接时返回 null。
+ */
+export function connectedEstopTarget(connectionStatus) {
+  if (connectionStatus?.connected !== true) return null;
+  return (
+    estopTargetFromDescription(connectionStatus.targetKey || "")
+    || estopTargetFromDescription(connectionStatus.liveStatus?.target_key || "")
+  );
+}
+
+/**
+ * 页面急停目标再加上实际已连接设备（2026-12-11）：双通道界面允许只点另一张通道卡而不断开当前连接，
+ * 表单选中的通道可能不是实际连接的通道。两者不同时都发 0x18——重复写到同一台设备无害，漏发才危险。
+ */
+export function withConnectedEstopTarget(context, connectionStatus) {
+  const contexts = [context].flat().filter(Boolean);
+  const live = connectedEstopTarget(connectionStatus);
+  if (live && !contexts.some((item) => item.target && estopAddressKey(item.target) === estopAddressKey(live))) {
+    contexts.push({ target: live });
+  }
+  return contexts;
+}
+
+/** 合并多个页面急停结果：任一目标未写出即按失败报告，提示用户使用实体急停。 */
+export function mergePageEstopOutcomes(outcomes) {
+  const list = outcomes.filter(Boolean);
+  if (list.length === 0) return { kind: "no_target" };
+  if (list.length === 1) return list[0];
+  const message = list.map((item) => item.message).filter(Boolean).join("；");
+  return { kind: list.every((item) => item.kind === "sent") ? "sent" : "failed", message };
+}
+
+/**
  * 进度坞急停目标：后端实时 `target_key` 优先，表单仅在读不到实时目标时兜底。
  * 双通道界面下表单选中的通道可能不是当前真实连接的通道，表单优先会把 0x18 发到错误设备。
  */
@@ -211,18 +244,40 @@ const DEADLINE = Symbol("estop-page-deadline");
  * 2026-11-05：页面补发不再无限排在任务查询之后——后端任务通道在 `pageDeadlineMs` 内没有结果
  * （查询或写出挂起）就立刻通知页面（不带 stoppedJob），页面按本页目标补发；后续结果不再重复通知。
  * 0x18 重复写到同一台设备无害，漏发才危险。
+ *
+ * 2026-12-11：`options.connectedTarget`（实际已连接设备，见 `connectedEstopTarget`）在通知页面的同一时刻复核——
+ * 页面认领的目标与后端停下的 running 任务都没覆盖它时，顶栏直接向它补发 0x18，结果放在 `connectedFallback`。
+ * 页面表单选中的通道可能不是实际连接的通道，页面接手不能代表已连接设备收到了急停。
  */
 export async function triggerTopbarEmergencyStop(getTargets, sendStop, notifyPage, options = {}) {
   const pageDeadlineMs = Number(options.pageDeadlineMs ?? ESTOP_PAGE_DEADLINE_MS);
   const setTimer = options.setTimer || setTimeout;
   const clearTimer = options.clearTimer || clearTimeout;
+  const connectedTarget = options.connectedTarget || null;
   let notified = false;
   let pageHandled = false;
   let pageNotifiedEarly = false;
+  let connectedFallback = null;
   const notify = (stoppedJob) => {
-    if (notified || typeof notifyPage !== "function") return;
+    if (notified) return;
     notified = true;
-    pageHandled = Boolean(notifyPage({ stoppedJob }));
+    const claimedTargets = new Set();
+    if (typeof notifyPage === "function") {
+      pageHandled = Boolean(notifyPage({ stoppedJob, claimedTargets }));
+    }
+    if (
+      connectedTarget
+      && !claimedTargets.has(estopAddressKey(connectedTarget))
+      && !isJobCoveringPageTarget(stoppedJob, { target: connectedTarget })
+    ) {
+      connectedFallback = Promise.resolve()
+        .then(() => sendStop("/api/safe-action", { action: "emergency_stop", confirmed: true, ...connectedTarget }))
+        .then((response) => ({
+          kind: response?.ok && response?.data?.success ? "sent" : "failed",
+          message: typeof response?.data?.result === "string" ? response.data.result : "",
+        }))
+        .catch((error) => ({ kind: "failed", message: error instanceof Error ? error.message : String(error) }));
+    }
   };
 
   const known = Promise.resolve()
@@ -240,6 +295,11 @@ export async function triggerTopbarEmergencyStop(getTargets, sendStop, notifyPag
   }
   const outcome = await known;
   notify(outcome.kind === "sent" ? outcome.job : null);
-  return { ...outcome, pageHandled, pageNotifiedEarly };
+  return {
+    ...outcome,
+    pageHandled,
+    pageNotifiedEarly,
+    connectedFallback: connectedFallback ? await connectedFallback : null,
+  };
 }
 

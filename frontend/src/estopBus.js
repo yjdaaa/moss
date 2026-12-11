@@ -13,7 +13,8 @@ export function requestEmergencyStop(targetOrOptions = globalThis.window, maybeO
     targetOrOptions && typeof targetOrOptions.dispatchEvent === "function";
   const target = isEventTarget ? targetOrOptions : globalThis.window;
   const options = isEventTarget ? maybeOptions : targetOrOptions || {};
-  const claimedTargets = new Set();
+  // 调用方可传入自己的集合，事后查看各页面认领了哪些设备目标（顶栏据此判断已连接设备是否已被覆盖）
+  const claimedTargets = options?.claimedTargets instanceof Set ? options.claimedTargets : new Set();
   const detail = {
     handled: false,
     stoppedJob: options?.stoppedJob || null,

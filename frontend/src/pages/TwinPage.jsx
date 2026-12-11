@@ -47,6 +47,7 @@ import {
   twinEstopContext,
 } from "../twinState.js";
 import { recordControllerOverride } from "../workbenchParams.js";
+import { withConnectedEstopTarget } from "../globalEstop.js";
 import { TERMINAL_STATUSES, normalizeWorkflowStatus } from "../state/statusNormalize.js";
 import { workflowDetails } from "../approvalState.js";
 import { showAlert } from "../appDialog.js";
@@ -912,12 +913,15 @@ export function TwinPage({ onNavigate, connectionStatus, setConnectionStatus, on
   // 页面内急停按钮与顶栏急停（2026-11-05）：与工作台 / 画板共用 `usePageEmergencyStop` 两段式机制——
   // 运行中先按任务编号走原设备通道，失败或超时再按页面连接目标写 0x18；无运行任务时直接按连接目标急停。
   const handleTwinEmergencyStop = usePageEmergencyStop(
-    () => twinEstopContext({
-      isJobRunning,
-      selectedWorkflowId,
-      connectionPayload: getConnectionPayload(),
-      recordedTarget: jobSendResult?.target || "",
-    }),
+    () => withConnectedEstopTarget(
+      twinEstopContext({
+        isJobRunning,
+        selectedWorkflowId,
+        connectionPayload: getConnectionPayload(),
+        recordedTarget: jobSendResult?.target || "",
+      }),
+      connectionStatus,
+    ),
     async (outcome) => {
       const sent = outcome.kind === "sent";
       const msg = sent

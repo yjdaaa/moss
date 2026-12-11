@@ -77,47 +77,92 @@ fn parse_fast_f64(bytes: &[u8]) -> Option<f64> {
     std::str::from_utf8(bytes).ok()?.parse::<f64>().ok()
 }
 
-/// 零堆分配逐词扫描单行 G-code（括号外 `;` 结束整行，非嵌套 `(...)` 在首个 `)` 结束注释，对齐 FluidNC/GRBL 固件），
-/// 对每个合法 `(大写字母字节, 数值)` 调用回调。
+/// 零堆分配逐词扫描单行 G-code，与固件同口径（等价于 [`for_each_firmware_word`]）。
+///
+/// 常见的“字母紧跟数字、词间只有空白”的行走单遍快速路径；遇到字母后有空白、括号注释、`$` 系统命令、
+/// 数字后紧跟符号等固件会另行解读的写法，整行改用 [`for_each_firmware_word`]，保证门禁、预览与固件读到同一组词
+/// （`G1 X 500` 固件读作 X500，严格词法曾漏读，导致行程门禁放行越界刀路）。
 #[inline]
 pub fn for_each_word(line: &str, mut visit: impl FnMut(u8, f64)) {
+    const CAP: usize = 16;
+    let mut letters = [0_u8; CAP];
+    let mut values = [0.0_f64; CAP];
+    match simple_line_words(line, &mut letters, &mut values) {
+        Some(count) => {
+            for k in 0..count {
+                visit(letters[k], values[k]);
+            }
+        }
+        None => for_each_firmware_word(line, visit),
+    }
+}
+
+/// 快速路径：只接受 `字母[+-]数字[.数字]` 词与空白分隔、可选 `;` 行尾注释的行；任何固件可能另行解读的写法返回
+/// `None` 交由固件同口径扫描。返回写入的词数。
+#[inline]
+fn simple_line_words(line: &str, letters: &mut [u8], values: &mut [f64]) -> Option<usize> {
     let bytes = line.as_bytes();
     let len = bytes.len();
+    let mut count = 0usize;
     let mut i = 0usize;
+    while i < len && bytes[i] <= b' ' {
+        i += 1;
+    }
+    if i < len && bytes[i] == b'$' {
+        return None;
+    }
     while i < len {
         let b = bytes[i];
         if b == b';' {
             break;
         }
-        if b == b'(' {
+        if b <= b' ' {
             i += 1;
-            while i < len && bytes[i] != b')' {
-                i += 1;
-            }
-            if i < len {
-                i += 1;
-            }
             continue;
         }
-        if b.is_ascii_alphabetic() {
-            let letter = b.to_ascii_uppercase();
-            let start = i + 1;
-            i = start;
-            while i < len
-                && (bytes[i].is_ascii_digit()
-                    || matches!(bytes[i], b'+' | b'-' | b'.' | b'e' | b'E'))
-            {
-                i += 1;
-            }
-            if i > start
-                && let Some(value) = parse_fast_f64(&bytes[start..i])
-            {
-                visit(letter, value);
-            }
-        } else {
+        if !b.is_ascii_alphabetic() {
+            return None;
+        }
+        let letter = b.to_ascii_uppercase();
+        i += 1;
+        let start = i;
+        if i < len && (bytes[i] == b'+' || bytes[i] == b'-') {
             i += 1;
         }
+        let mut digits = 0usize;
+        let mut saw_dot = false;
+        while i < len {
+            let c = bytes[i];
+            if c.is_ascii_digit() {
+                digits += 1;
+            } else if c == b'.' && !saw_dot {
+                saw_dot = true;
+            } else {
+                break;
+            }
+            i += 1;
+        }
+        if digits == 0 || digits > 15 {
+            return None;
+        }
+        // 数字之后只能是行尾、`;`、下一个字母，或空白后再接这三者；否则（如 `X1 0`、`X1(c)0`、`X1-2`）交给固件口径
+        let mut next = i;
+        while next < len && bytes[next] <= b' ' {
+            next += 1;
+        }
+        if next < len && bytes[next] != b';' && !bytes[next].is_ascii_alphabetic() {
+            return None;
+        }
+        let value = parse_fast_f64(&bytes[start..i]).filter(|v| v.is_finite())?;
+        if count == letters.len() {
+            return None;
+        }
+        letters[count] = letter;
+        values[count] = value;
+        count += 1;
+        i = next;
     }
+    Some(count)
 }
 
 /// 零堆分配固件同口径词法扫描（严格对齐 `strip_gcode_comments` + `resume::parse_gcode_words`：
@@ -277,6 +322,22 @@ pub fn for_each_firmware_word(line: &str, mut visit: impl FnMut(u8, f64)) {
     }
 }
 
+/// 把用户提供的文字（材料名、备注等）收成可安全写进 `;` 注释行的单行文本：控制字符（含 `\r` `\n`）与
+/// Unicode 行 / 段分隔符一律换成空格。否则材料名里的换行会在注释之后起新行，被固件当作 G-code 执行，
+/// 而按内存中间表示计算的预览、走边框与孪生都看不到它。
+pub fn gcode_comment_text(text: &str) -> std::borrow::Cow<'_, str> {
+    let unsafe_char = |c: char| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}');
+    if text.chars().any(unsafe_char) {
+        std::borrow::Cow::Owned(
+            text.chars()
+                .map(|c| if unsafe_char(c) { ' ' } else { c })
+                .collect(),
+        )
+    } else {
+        std::borrow::Cow::Borrowed(text)
+    }
+}
+
 #[allow(dead_code)]
 pub(super) fn words(line: &str) -> Vec<(char, f64)> {
     let mut out = Vec::new();
@@ -367,7 +428,11 @@ impl MotionExtents {
 /// - 跟踪 G90/G91、G20/G21；`G92` 只改坐标原点不移动（生成的任务以 `G92 X0 Y0` 把当前位置设为原点）；
 /// - 快速移动也计入（激光头同样会走到）；G2/G3 圆弧计入经过的最左 / 右 / 上 / 下点，`R` 写法按以弦中点为心、
 ///   半径 |R| 的圆保守计入；
-/// - `G53` / `G28` / `G30` 等以机床坐标或回参考点移动的行无法从文件本身得知终点，返回 `Err` 让调用方拒绝。
+/// - `G53` / `G28` / `G30` 等以机床坐标或回参考点移动的行无法从文件本身得知终点，返回 `Err` 让调用方拒绝；
+/// - `$J=` 点动与 `$H` 回零同样会移动，返回 `Err`；
+/// - 切换工件坐标系（`G54`~`G59`、`G59.1`~`G59.3`）或清除 / 暂停 / 恢复 `G92` 偏移（`G92.1`~`G92.3`）会把原点
+///   挪到文件里看不到的位置：只在第一次移动和第一个 `G92` 之前出现时按“原点即开始点”照常计算（如 LightBurn
+///   文件头的 `G54`），之后出现返回 `Err`。
 ///
 /// 没有任何 X/Y 移动时返回 `Ok(None)`。
 pub fn motion_extents(text: &str) -> Result<Option<MotionExtents>, String> {
@@ -383,8 +448,22 @@ pub fn motion_extents(text: &str) -> Result<Option<MotionExtents>, String> {
         max_y: 0.0,
     };
     let mut moved = false;
+    let mut origin_set = false;
     for (index, line) in text.lines().enumerate() {
+        // 分词按固件口径整行忽略 `$` 系统命令，但 `$J=` 点动与 `$H` 回零会真实移动，终点同样无法从文件得知
+        let system = line.trim_start();
+        if system.len() >= 2
+            && system.as_bytes()[0] == b'$'
+            && matches!(system.as_bytes()[1].to_ascii_uppercase(), b'J' | b'H')
+        {
+            return Err(format!(
+                "第 {} 行是点动或回零系统命令（{}），无法从文件计算加工范围",
+                index + 1,
+                line.trim()
+            ));
+        }
         let mut any_word = false;
+        let mut has_wcs_change = false;
         let mut has_g20 = false;
         let mut has_g21 = false;
         let mut has_g90 = false;
@@ -414,7 +493,15 @@ pub fn motion_extents(text: &str) -> Result<Option<MotionExtents>, String> {
                             92 => has_g92 = true,
                             53 | 10 => has_g53_10 = true,
                             28 | 30 => has_g28_30 = true,
+                            54..=59 => has_wcs_change = true,
                             _ => {}
+                        }
+                    } else {
+                        let tenths = (value * 10.0).round();
+                        if (value * 10.0 - tenths).abs() < 1e-6
+                            && matches!(tenths as i32, 591..=593 | 921..=923)
+                        {
+                            has_wcs_change = true;
                         }
                     }
                 }
@@ -429,6 +516,13 @@ pub fn motion_extents(text: &str) -> Result<Option<MotionExtents>, String> {
         if !any_word {
             continue;
         }
+        if has_wcs_change && (moved || origin_set) {
+            return Err(format!(
+                "第 {} 行在移动或 G92 之后切换坐标系 / 清除 G92 偏移（{}），无法从文件计算加工范围",
+                index + 1,
+                line.trim()
+            ));
+        }
         if has_g20 {
             unit = 25.4;
         }
@@ -442,6 +536,7 @@ pub fn motion_extents(text: &str) -> Result<Option<MotionExtents>, String> {
             absolute = false;
         }
         if has_g92 {
+            origin_set = true;
             // G92 Xa：当前位置在新坐标系里记为 a
             if let Some(v) = x {
                 ox = px - v * unit;

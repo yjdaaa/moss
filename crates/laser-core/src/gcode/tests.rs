@@ -47,6 +47,98 @@ fn motion_extents_follow_modes_offsets_units_and_arcs() {
     assert!(motion_extents("G53 G0 X0 Y0").is_err());
     assert!(motion_extents("G28").is_err());
 }
+
+#[test]
+fn word_lexer_matches_firmware_for_spaced_words_so_travel_gate_sees_real_moves() {
+    // 固件去掉空白后再解析：`G1 X 500 Y 400` 走到 X500 Y400，`M 3 S1000` 照样开激光
+    let collect = |line: &str| {
+        let (mut a, mut b) = (Vec::new(), Vec::new());
+        for_each_word(line, |l, v| a.push((l, v)));
+        for_each_firmware_word(line, |l, v| b.push((l, v)));
+        assert_eq!(a, b, "{line:?}");
+        a
+    };
+    assert_eq!(
+        collect("G1 X 500 Y 400"),
+        vec![(b'G', 1.0), (b'X', 500.0), (b'Y', 400.0)]
+    );
+    assert_eq!(collect("M 3 S1000"), vec![(b'M', 3.0), (b'S', 1000.0)]);
+    assert_eq!(collect("G1 X1 0"), vec![(b'G', 1.0), (b'X', 10.0)]);
+    assert_eq!(
+        collect("G1 X1(c)0 Y2"),
+        vec![(b'G', 1.0), (b'X', 10.0), (b'Y', 2.0)]
+    );
+    assert_eq!(
+        collect("G1X10Y-.5 ; X999"),
+        vec![(b'G', 1.0), (b'X', 10.0), (b'Y', -0.5)]
+    );
+    assert!(collect("$J=G91 X10").is_empty());
+    for line in [
+        "G1 X1e5",
+        "/G1 X5",
+        "G1 X10-5 Y3",
+        "%",
+        "\u{3000}G1 X2",
+        "G1 X-",
+        "N10 G1 X5\r",
+    ] {
+        collect(line);
+    }
+
+    let e = motion_extents("G92 X0 Y0\nG1 X 500 Y 400\n")
+        .unwrap()
+        .unwrap();
+    assert_eq!((e.width(), e.height()), (500.0, 400.0));
+}
+
+#[test]
+fn motion_extents_rejects_coordinate_system_changes_after_origin_is_known() {
+    // 文件头（第一次移动和 G92 之前）选坐标系按“原点即开始点”照常计算，如 LightBurn 的 `G54`
+    let e = motion_extents("G00 G17 G40 G21 G54\nG1 X30 Y10")
+        .unwrap()
+        .unwrap();
+    assert_eq!((e.width(), e.height()), (30.0, 10.0));
+    for text in [
+        "G1 X10\nG55\nG1 X10",
+        "G92 X0 Y0\nG54\nG1 X10",
+        "G92 X5\nG1 X10\nG92.1\nG1 X10",
+        "G1 X10\nG92.2\nG1 X10",
+        "G1 X10\nG59.1 X0",
+    ] {
+        assert!(motion_extents(text).is_err(), "{text:?}");
+    }
+    // G92.1 不得被当成 G92 设原点
+    assert!(motion_extents("G1 X10\nG92.1 X0\nG1 X5").is_err());
+    // 分词忽略 `$` 行，但点动与回零会真实移动
+    assert!(motion_extents("G1 X10\n$J=G91 X500 F1000").is_err());
+    assert!(motion_extents("  $h\nG1 X10").is_err());
+    assert!(motion_extents("$32=1\nG1 X10").is_ok());
+}
+
+#[test]
+fn raster_header_keeps_user_material_and_note_on_one_comment_line() {
+    let bitmap = vec![vec![255, 0, 0, 255]];
+    let plan = crate::raster::raster_plan(&bitmap, "scanline").unwrap();
+    let mut options = raster_options_for_tests();
+    options.material = Some("椴木\nG0 X900 Y900\rM3 S1000\u{2028}G1 X1".to_owned());
+    options.safety_note = Some("ok\nM8".to_owned());
+    let gcode = write_raster(&plan, 4, 1, &options).unwrap();
+    assert!(gcode.contains("; Material: 椴木 G0 X900 Y900 M3 S1000 G1 X1; note: ok M8\n"));
+    let e = motion_extents(&gcode).unwrap().unwrap();
+    assert!(
+        e.max_x < 100.0 && e.max_y < 100.0,
+        "注释里的坐标不得变成运动"
+    );
+    assert!(
+        !gcode
+            .lines()
+            .any(|line| line.starts_with("M8") || line.starts_with("G0 X900"))
+    );
+    assert_eq!(
+        gcode_comment_text("普通材料"),
+        std::borrow::Cow::Borrowed("普通材料")
+    );
+}
 #[test]
 fn modal_parser_and_estimator_cover_compact_words_arcs_and_pauses() {
     let text = "G21 G90 G94 M4 S100 F600\nG0X0Y0\nG1X10Y0\nG2 X0 Y10 I-5 J5 G4 P2\nM5";
@@ -146,7 +238,9 @@ fn outline_writer_flips_y_and_preview_is_nonblank() {
 #[test]
 fn preview_with_huge_coordinates_finishes_quickly_and_stays_bounded() {
     // X1e12 让旧实现的单段步数饱和到 u32::MAX（约 43 亿次循环），预览接口会被拖死
-    let moves = parse_moves("G0 X0 Y2\nG1 X1e12 Y2 S500\nG1 X1e12 Y-1e12\n");
+    // （固件不认科学计数法，这里写成整数字面量）
+    let moves =
+        parse_moves("G0 X0 Y2\nG1 X1000000000000 Y2 S500\nG1 X1000000000000 Y-1000000000000\n");
     let path: Vec<_> = moves
         .iter()
         .map(|m| (m.x.unwrap_or(0.0), m.y.unwrap_or(0.0)))
@@ -262,7 +356,7 @@ fn preview_toolpath_bounds_arc_work() {
         text.push_str("G2 X1000000 Y0 I-1000000 J0\n");
     }
     // 超大半径与非 XY 平面的圆弧同样退回连线
-    text.push_str("G2 X0 Y0 I-1e9 J0\nG18\nG2 X5 Y0 I1 J0\n");
+    text.push_str("G2 X0 Y0 I-1000000000 J0\nG18\nG2 X5 Y0 I1 J0\n");
     let started = std::time::Instant::now();
     let tp = preview_toolpath(&text);
     assert!(started.elapsed() < std::time::Duration::from_secs(2));
@@ -1090,15 +1184,16 @@ fn p1_zero_alloc_parser_handles_signs_exponents_leading_dot_and_comments() {
     assert!((moves[0].x.unwrap() - 1.5).abs() < 1e-12);
     assert!((moves[0].y.unwrap() + 0.25).abs() < 1e-12);
     assert!((moves[1].x.unwrap() - 0.5).abs() < 1e-12);
-    assert!((moves[1].y.unwrap() - 10.0).abs() < 1e-12);
+    // 与固件同口径：数字里没有科学计数法，`Y1e1` 是 Y1 加一个 E1 词，`Y-2.5e-1` 是 Y-2.5 加 E-1
+    assert!((moves[1].y.unwrap() - 1.0).abs() < 1e-12);
     assert!((moves[2].x.unwrap() - 12.345_678_901_234_5).abs() < 1e-12);
-    assert!((moves[2].y.unwrap() + 0.25).abs() < 1e-12);
+    assert!((moves[2].y.unwrap() + 2.5).abs() < 1e-12);
 
     let ext = motion_extents(gcode).unwrap().unwrap();
     assert!((ext.min_x - 0.0).abs() < 1e-9);
     assert!((ext.max_x - 12.345_678_901_234_5).abs() < 1e-9);
-    assert!((ext.min_y + 0.25).abs() < 1e-9);
-    assert!((ext.max_y - 10.0).abs() < 1e-9);
+    assert!((ext.min_y + 2.5).abs() < 1e-9);
+    assert!((ext.max_y - 1.0).abs() < 1e-9);
 }
 
 #[test]

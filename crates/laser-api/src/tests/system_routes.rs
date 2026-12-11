@@ -6207,6 +6207,23 @@ fn multi_device_persistent_sessions_sync_live_status_handle_busy_join_and_connec
     );
     assert_eq!(serial_check["result"]["connected"], true, "{serial_check}");
     assert_eq!(serial_open_count.load(Ordering::Acquire), 1);
+    // 语音 / MCP 的“检查连接”借用工作台串口长连接探测，探测成功后必须原样归还，不能关掉（r101）
+    let (_, mcp_check) = serial_client.dispatch_json(
+        "POST",
+        "/api/connection/check",
+        &serde_json::json!({
+            "connection_mode": "serial",
+            "port": "COM3",
+            "baudrate": 115200,
+        }),
+        laser_contracts::CallerContext::McpBridge,
+    );
+    assert_eq!(mcp_check["result"]["connected"], true, "{mcp_check}");
+    assert!(
+        serial_client.has_persistent_session(),
+        "非工作台检查连接后工作台串口长连接必须仍在"
+    );
+    assert_eq!(serial_open_count.load(Ordering::Acquire), 1);
 
     *serial_status.lock().unwrap() = "<Run|MPos:12.000,6.500,0.000|FS:1200,750>".to_owned();
     let pres_serial =

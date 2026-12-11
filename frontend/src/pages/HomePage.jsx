@@ -39,7 +39,7 @@ import { framingRequest, framingShapeText } from "../aiPreviewState.js";
 import { drawConnectionPayload, drawTargetLabel, drawTargetReady } from "../drawConnection.js";
 import { exportFile } from "../saveFile.js";
 import { showAlert, showConfirm } from "../appDialog.js";
-import { estopTargetArgs, visibleEstopContext } from "../globalEstop.js";
+import { estopTargetArgs, visibleEstopContext, withConnectedEstopTarget } from "../globalEstop.js";
 import { usePageEmergencyStop } from "../usePageEstop.js";
 import { applyJobPoll, startJobPolling } from "../approvalJobMonitor.js";
 import { canResumeJob, getResumeStartLine, sendProgressFromResult } from "../estopResumeState.js";
@@ -1306,7 +1306,10 @@ export function HomePage({
   // 改按本页设备目标新开连接写 0x18，不再只提示失败。顶栏常驻急停若未停掉本页同一 running 设备任务
   // （如后端仅停了 unknown 旧记录或其他设备），同样由 `usePageEmergencyStop` 向本页设备目标补发。
   const handleEStop = usePageEmergencyStop(
-    () => visibleEstopContext(currentWorkflow?.workflow_id, estopTarget(), sendProgress?.target),
+    () => withConnectedEstopTarget(
+      visibleEstopContext(currentWorkflow?.workflow_id, estopTarget(), sendProgress?.target),
+      connectionStatusRef.current,
+    ),
     (outcome) => {
       const sent = outcome.kind === "sent";
       const message = sent

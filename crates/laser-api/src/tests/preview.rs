@@ -954,6 +954,9 @@ fn job_travel_check_compares_extents_with_firmware_travel() {
     // 固件没报告行程、或文件无法计算范围时交给固件软限位
     assert!(check_job_fits_machine("G1 X500", &laser_device::MachineLimits::default()).is_ok());
     assert!(check_job_fits_machine("G28\nG1 X500", &limits).is_ok());
+    // 固件去掉空白再解析：字母与数字之间有空格的越界移动同样拦下
+    assert!(check_job_fits_machine("G92 X0 Y0\nG1 X 500 Y 40 S300", &limits).is_err());
+    assert!(check_job_fits_machine("G92 X0 Y0\nG 1 X5(c)00", &limits).is_err());
     // 只知道 X 行程时仍检查 X
     let x_only = laser_device::MachineLimits {
         x_travel_mm: Some(50.0),

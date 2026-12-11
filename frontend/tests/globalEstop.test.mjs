@@ -10,12 +10,14 @@ import {
   estopTargetArgs,
   isJobCoveringPageTarget,
   isSameEstopTarget,
+  mergePageEstopOutcomes,
   resolveConnectedFallbackEstopTarget,
   resolveLiveFirstEstopTarget,
   stopKnownJob,
   stopPageTarget,
   triggerTopbarEmergencyStop,
   visibleEstopContext,
+  withConnectedEstopTarget,
 } from "../src/globalEstop.js";
 
 test("顶栏独立于页面，使用后端唯一任务的原 job_id 发实时急停", async () => {
@@ -678,4 +680,104 @@ test("进度坞急停目标：实时 target_key 优先于表单，读不到时�
   assert.equal(resolveLiveFirstEstopTarget("", null), null);
   const source = readFileSync(new URL("../src/components/JobProgressDock.jsx", import.meta.url), "utf8");
   assert.match(source, /resolveLiveFirstEstopTarget\(liveMachineStatus\?\.target_key, connectionForm\)/);
+});
+
+test("顶栏急停：页面按表单通道接手、实际已连接的是另一通道时，顶栏仍向已连接设备补发 0x18（2026-12-11）", async () => {
+  const bus = new EventTarget();
+  const calls = [];
+  const sendStop = async (path, data) => {
+    calls.push(data);
+    return { ok: true, data: { success: true, result: "0x18 已写出" } };
+  };
+  // 页面表单选的是 Wi-Fi，实际连着的是串口
+  const formTarget = estopTargetArgs({ connection_mode: "network", network_host: "192.0.2.10", network_telnet_port: "23" });
+  const connectedTarget = estopTargetFromDescription("serial:COM3:115200");
+  const off = onEmergencyStop(
+    createPageEstopResponder(() => ({ jobId: "", target: formTarget }), (context) => stopPageTarget(sendStop, context)),
+    bus,
+    { byTarget: true },
+  );
+  const outcome = await triggerTopbarEmergencyStop(
+    async () => ({ ok: true, data: { success: true, result: { jobs: [] } } }),
+    sendStop,
+    (opts) => requestEmergencyStop(bus, opts),
+    { connectedTarget },
+  );
+  off();
+  assert.equal(outcome.kind, "none");
+  assert.equal(outcome.pageHandled, true);
+  assert.deepEqual(outcome.connectedFallback, { kind: "sent", message: "0x18 已写出" });
+  assert.ok(calls.some((body) => body.connection_mode === "serial" && body.port === "COM3" && !body.job_id));
+  assert.ok(calls.some((body) => body.connection_mode === "network" && body.host === "192.0.2.10"));
+});
+
+test("顶栏急停：页面已认领或后端已停下同一已连接设备时不重复补发；查询失败时照样补发", async () => {
+  const connectedTarget = estopTargetFromDescription("serial:COM3:115200");
+  const sendCalls = [];
+  const sendStop = async (path, data) => {
+    sendCalls.push(data);
+    return { ok: true, data: { success: true, result: "0x18 已写出" } };
+  };
+  // 页面认领了同一台设备
+  const bus = new EventTarget();
+  const off = onEmergencyStop(
+    createPageEstopResponder(() => ({ jobId: "", target: connectedTarget }), () => {}),
+    bus,
+    { byTarget: true },
+  );
+  let outcome = await triggerTopbarEmergencyStop(
+    async () => ({ ok: true, data: { success: true, result: { jobs: [] } } }),
+    sendStop,
+    (opts) => requestEmergencyStop(bus, opts),
+    { connectedTarget },
+  );
+  off();
+  assert.equal(outcome.connectedFallback, null);
+  assert.equal(sendCalls.length, 0);
+
+  // 后端已按任务停下同一台 running 设备
+  outcome = await triggerTopbarEmergencyStop(
+    async () => ({ ok: true, data: { success: true, result: { jobs: [{ job_id: "wf-1", target: "serial:COM3:115200", state: "running" }] } } }),
+    sendStop,
+    () => false,
+    { connectedTarget },
+  );
+  assert.equal(outcome.kind, "sent");
+  assert.equal(outcome.connectedFallback, null);
+  assert.equal(sendCalls.length, 1);
+
+  // 查询失败：不只提示，按已连接设备补发
+  sendCalls.length = 0;
+  outcome = await triggerTopbarEmergencyStop(
+    async () => ({ ok: false, status: 0, data: { success: false } }),
+    sendStop,
+    () => false,
+    { connectedTarget },
+  );
+  assert.equal(outcome.kind, "lookup_failed");
+  assert.equal(outcome.connectedFallback.kind, "sent");
+  assert.deepEqual(sendCalls, [{ action: "emergency_stop", confirmed: true, connection_mode: "serial", port: "COM3", baudrate: 115200 }]);
+});
+
+test("页面急停目标补上实际已连接设备，同一设备不重复；多目标结果任一失败按失败报告", () => {
+  const formTarget = estopTargetArgs({ connection_mode: "network", network_host: "192.0.2.10", network_telnet_port: "23" });
+  const status = { connected: true, targetKey: "serial:COM3:115200" };
+  assert.deepEqual(withConnectedEstopTarget({ jobId: "wf-1", target: formTarget }, status), [
+    { jobId: "wf-1", target: formTarget },
+    { target: { connection_mode: "serial", port: "COM3", baudrate: 115200 } },
+  ]);
+  assert.deepEqual(
+    withConnectedEstopTarget({ jobId: "", target: formTarget }, { connected: true, targetKey: "network:192.0.2.10:23" }),
+    [{ jobId: "", target: formTarget }],
+  );
+  // 未明确连接时绝不按表单以外的东西猜设备
+  assert.deepEqual(withConnectedEstopTarget({ jobId: "", target: formTarget }, { connected: null, targetKey: "serial:COM3:115200" }), [
+    { jobId: "", target: formTarget },
+  ]);
+  assert.deepEqual(mergePageEstopOutcomes([{ kind: "sent", message: "a" }, { kind: "failed", message: "b" }]), { kind: "failed", message: "a；b" });
+  assert.deepEqual(mergePageEstopOutcomes([{ kind: "sent", message: "a" }]), { kind: "sent", message: "a" });
+  for (const page of ["HomePage", "MaterialLabPage", "TwinPage"]) {
+    const source = readFileSync(new URL(`../src/pages/${page}.jsx`, import.meta.url), "utf8");
+    assert.match(source, /usePageEmergencyStop\(\s*\(\) => withConnectedEstopTarget\(/, page);
+  }
 });

@@ -634,6 +634,8 @@ function App() {
   // 顶栏急停先读后端全局任务（含执行结果未知的作业），跨页面也可停止原目标；
   // 若后端仅有 unknown 待确认旧记录、停止失败、多任务无法确定或停的是其他设备，同时向当前页面的设备发送 0x18。
   // 2026-11-05：查询与写出都带短时限；后端任务通道 800ms 内没有结果就先让页面按本页目标补发，不再无限等待。
+  // 2026-12-11：实际已连接设备（后端 target_key）只要没被页面认领、也不是后端刚停下的 running 任务设备，顶栏就直接补发 0x18；
+  // 页面表单选中的通道可能不是实际连接的通道，查询失败、停止失败时也同样补发，不只弹提示。
   const estopBusy = useRef(false);
   const handleGlobalEmergencyStop = useCallback(async () => {
     if (estopBusy.current) return;
@@ -644,58 +646,48 @@ function App() {
         (path) => getJson(path, { timeoutMs: ESTOP_LOOKUP_TIMEOUT_MS }),
         (path, body) => postJson(path, body, { timeoutMs: ESTOP_SEND_TIMEOUT_MS }),
         (opts) => requestEmergencyStop(opts),
+        {
+          connectedTarget: resolveConnectedFallbackEstopTarget(
+            connectionStatusRef.current,
+            readUnifiedConnection(),
+          ),
+        },
       );
     } finally {
       // 请求结束即释放，提示框打开期间再次按急停也能立即重发
       estopBusy.current = false;
     }
+    const fallback = outcome.connectedFallback;
+    const fallbackSent = fallback?.kind === "sent";
+    const fallbackMessage = fallback?.message || (fallbackSent ? "急停 0x18 已写出" : "急停发送失败");
+    if (fallback && !fallbackSent) {
+      await showAlert(`当前已连接设备：${fallbackMessage}。请立即使用实体急停，并检查设备连接。`, { title: "急停未确认", tone: "error" });
+    }
     if (outcome.kind === "ambiguous") {
       // 本页即便已按自己的设备目标补发，其他任务仍未停止，必须提示
       await showAlert(
-        outcome.pageHandled
-          ? `已由当前页面按本页设备目标补发急停 0x18（结果见页面提示）；另检测到 ${outcome.jobs.length} 个可能仍在运行的任务，无法安全地猜测其设备，请在对应任务中按急停；紧急情况使用实体急停。`
+        outcome.pageHandled || fallbackSent
+          ? `已按当前页面 / 已连接设备补发急停 0x18；另检测到 ${outcome.jobs.length} 个可能仍在运行的任务，无法安全地猜测其设备，请在对应任务中按急停；紧急情况使用实体急停。`
           : `检测到 ${outcome.jobs.length} 个可能仍在运行的任务。无法安全地猜测要停止哪台设备，请在对应任务中按急停；紧急情况使用实体急停。`,
         { title: "多个停止目标", tone: "warning" },
       );
       return;
     }
     if (outcome.pageHandled) {
+      // 页面自己报告结果；已连接设备补发失败已在上面提示
       return;
     }
+    const alsoConnected = fallbackSent ? `；另已向当前已连接设备补发：${fallbackMessage}` : "";
     if (outcome.kind === "sent") {
-      await showAlert(`${outcome.message || "急停 0x18 已写出"}。停止尚未确认，请现场检查机床状态；必要时按实体急停。`, { title: "已发送急停", tone: "warning" });
+      await showAlert(`${outcome.message || "急停 0x18 已写出"}${alsoConnected}。停止尚未确认，请现场检查机床状态；必要时按实体急停。`, { title: "已发送急停", tone: "warning" });
     } else if (outcome.kind === "failed") {
-      await showAlert(`${outcome.message || "急停发送失败"}。请立即使用实体急停，并检查设备连接。`, { title: "急停未确认", tone: "error" });
+      await showAlert(`${outcome.message || "急停发送失败"}${alsoConnected}。请立即使用实体急停，并检查设备连接。`, { title: "急停未确认", tone: "error" });
+    } else if (fallbackSent) {
+      const prefix = outcome.kind === "none" ? "" : "无法查询后端当前任务，已按当前已连接设备补发：";
+      await showAlert(`${prefix}${fallbackMessage}。停止尚未确认，请现场检查机床状态；必要时按实体急停。`, { title: "已发送急停", tone: "warning" });
+    } else if (fallback) {
+      // 补发失败已提示
     } else if (outcome.kind === "none") {
-      const connectedFallback = resolveConnectedFallbackEstopTarget(
-        connectionStatusRef.current,
-        readUnifiedConnection(),
-      );
-      if (connectedFallback) {
-        estopBusy.current = true;
-        let fallbackRes;
-        try {
-          fallbackRes = await postJson(
-            "/api/safe-action",
-            { action: "emergency_stop", confirmed: true, ...connectedFallback },
-            { timeoutMs: ESTOP_SEND_TIMEOUT_MS },
-          );
-        } finally {
-          estopBusy.current = false;
-        }
-        if (fallbackRes?.ok && fallbackRes?.data?.success) {
-          const msg = typeof fallbackRes.data.result === "string" && fallbackRes.data.result
-            ? fallbackRes.data.result
-            : "急停 0x18 已写出";
-          await showAlert(`${msg}。停止尚未确认，请现场检查机床状态；必要时按实体急停。`, { title: "已发送急停", tone: "warning" });
-        } else {
-          const msg = typeof fallbackRes?.data?.result === "string" && fallbackRes.data.result
-            ? fallbackRes.data.result
-            : "急停发送失败";
-          await showAlert(`${msg}。请立即使用实体急停，并检查设备连接。`, { title: "急停未确认", tone: "error" });
-        }
-        return;
-      }
       await showAlert("没有找到正在下发的任务。如设备仍在运动或出光，请立即使用实体急停。", {
         title: "停止状态未知",
         tone: "warning",

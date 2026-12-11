@@ -24,7 +24,7 @@ pub use job::{
 pub use laser_contracts::{AirAssistCapability, AirAssistCommand};
 pub use parse::{
     MotionExtents, MotionSegment, detect_gcode_power_scale, for_each_firmware_word, for_each_word,
-    motion_extents, parse_moves, rescale_gcode_power, write_move,
+    gcode_comment_text, motion_extents, parse_moves, rescale_gcode_power, write_move,
 };
 pub use preview::{
     MAX_PREVIEW_ARC_POINTS, MAX_PREVIEW_ARC_SEGMENTS, PREVIEW_ARC_TOLERANCE_MM, PreviewToolpath,
