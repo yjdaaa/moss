@@ -551,13 +551,13 @@ export function HomePage({
   };
 
   // 已连接的是另一通道（只点了另一张通道卡）：所选通道没握手过，不能拿原通道的“已连接”去发送，拦下并说明
-  const blockIfConnectedElsewhere = (title) => {
+  const blockIfConnectedElsewhere = (title, action = "发送") => {
     const elsewhereKey = connectedTargetMismatch(connectionStatusRef.current, connectionForm);
     if (!elsewhereKey) return false;
     const { modeLabel, targetText } = describeConnectedTargetKey(elsewhereKey);
     const selected = drawTargetReady(connectionForm) ? drawTargetLabel(connectionForm) : "未填写完整的通道";
     const msg = `当前连着的是${modeLabel} ${targetText}，但所选通道是 ${selected}。请在连接面板切回已连接的通道，或先连接所选通道后再试。`;
-    addLog("GATE", `发送被安全门禁拦截：${msg}`, "warn");
+    addLog("GATE", `${action}被安全门禁拦截：${msg}`, "warn");
     showAlert(msg, { title, tone: "warning" });
     return true;
   };
@@ -826,6 +826,7 @@ export function HomePage({
       );
       return;
     }
+    if (blockIfConnectedElsewhere("走边框失败 · 所选通道未连接", "走边框")) return;
     const req = framingRequest(currentWorkflow, drawConnectionPayload(connectionForm), { shape: framingShape });
     if (!req) {
       showAlert("当前刀路没有相对起点的边框范围（外部导入刀路起点由文件自身决定），无法直接走边框。", {
@@ -852,6 +853,8 @@ export function HomePage({
       showAlert("确认期间左侧参数或预览已变化，请先重新生成轨迹后再走边框。", { title: "预览已变更 · 拦截走边框", tone: "warning" });
       return;
     }
+    // 确认期间可能又点了另一张通道卡：确认后再拦一次
+    if (blockIfConnectedElsewhere("走边框失败 · 所选通道未连接", "走边框")) return;
     if (isExternalMachineBusy(connectionStatusRef.current, false)) {
       const reason = externalMachineBusyReason(connectionStatusRef.current);
       addLog("FRAMING", reason, "warn");

@@ -313,11 +313,19 @@ impl<T: DeviceTransport> DeviceConnection<T> {
                         }
                         continue;
                     }
-                    if line.starts_with("error:") || line.starts_with("ALARM:") {
+                    if line.starts_with("ALARM:") {
+                        // 异步插入的 `ALARM:` 不终止 `$$`：不论它先于还是夹在设置行之间到达，`$$` 的输出与终止 `ok`
+                        // 都还在后面，信道一律标脏，后续确认要先跳过那个 `ok`（2026-12-11）
+                        self.sequential_channel_dirty = true;
+                        self.handshake_settings_ok_pending = true;
+                        self.state = DeviceState::Alarm;
+                        return Err(self.explain(&line));
+                    }
+                    if line.starts_with("error:") {
                         if got_settings {
+                            // `error:` 本身就是 `$$` 的终止应答，不再欠 `ok`，但已读的半截设置输出让信道不可复用
                             self.sequential_channel_dirty = true;
-                            // 异步插入的 `ALARM:` 不终止 `$$` 输出，其终止 `ok` 稍后才到；`error:` 本身就是终止应答
-                            self.handshake_settings_ok_pending = line.starts_with("ALARM:");
+                            self.handshake_settings_ok_pending = false;
                         }
                         self.state = DeviceState::Alarm;
                         return Err(self.explain(&line));

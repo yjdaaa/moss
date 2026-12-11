@@ -6,14 +6,14 @@
 
 | 路径 | 页面 | 主要调用 |
 | --- | --- | --- |
-| `/` | `HomePage` | `/api/ui/runtime-config`、`/api/ui/serial-ports`、`POST /api/ui/discover-controllers`、`/api/ui/material-options`、`/api/material-lab/export`（调整库内参数时读取各厚度既有配置）、`/api/connection/check`、`/api/text-task/generate`、`/api/upload`、`/api/workflow`、`/api/safe-action`（急停 `emergency_stop`、现场移头 `relative_move`、设为工作原点 `set_origin`、解锁 `unlock`）、`/api/system/info` |
-| `/draw` | `DrawPage` | `/api/draw/preview`、`/api/connection/check`、`/api/device/framing`、`/api/workflow` |
+| `/` | `HomePage` | `/api/ui/runtime-config`、`/api/ui/serial-ports`、`POST /api/ui/discover-controllers`、`/api/ui/material-options`、`/api/material-lab/export`（调整库内参数时读取各厚度既有配置）、`/api/connection/check`、`/api/text-task/generate`、`/api/upload`、`/api/upload/raw`（图片与 G-code 原始二进制上传）、`/api/workflow`、`/api/safe-action`（急停 `emergency_stop`、现场移头 `relative_move`、设为工作原点 `set_origin`、解锁 `unlock`）、`/api/system/info` |
+| `/draw` | `DrawPage` | `/api/draw/preview`、`/api/upload/raw`（≥ 128 KiB 的导图，`purpose=draw`）、`/api/connection/check`、`/api/device/framing`、`/api/workflow` |
 | `/material-lab` | `MaterialLabPage` | `/v1/material-lab/bootstrap`（首屏一次）、`/api/material-lab/manage` / `recent` / `export` / `preview` / `send` / `status` / `select-cell` |
 | `/twin` | `TwinPage` | `/api/workflow`（`recent` / `status`）、`/preview`、`/api/connection/check`、`/api/safe-action`（`status` / `emergency_stop`） |
 | `/camera` | `CameraPage`（仅桌面端） | 不走 HTTP，经 Tauri 命令 `voice_builtin_status`、`voice_builtin_start`、`voice_device_request`（`capture_photo` / `camera_frame` / `clear_camera_frame`）；进入页面不自动拍照；无设备空态「去 USB 一键配网」与待允许横幅「去允许设备」经 `requestVoiceGoto` 直达 `/voice` 对应分组，设备禁用/不支持拍照警告 `#camera-disabled-reason` 仅在内置服务运行且当前已有画面时显示（浏览器测试 `tests/camera.browser.mjs`，纯逻辑 `cameraState.js`） |
 | `/voice` | `VoicePage`（仅桌面端） | 见第 9 节 |
 
-路由在 `main.jsx` 按 `pathname` 前缀切换，`popstate` 同步；`/camera` 与 `/voice` 只在桌面端（`isVoiceCenterAvailable`）可进，其他环境回到工作台。应用渲染前，Tauri 内嵌页通过 `get_backend_origin` 获取实际回环端口；获取失败显示错误与重试入口，不猜测 9666。`authSession.getApiBaseUrl` 在 `127.0.0.1` 或 `localhost` 且非 Vite 端口（5173/5177/5178）时同源；独立 Vite 开发页使用默认 `http://127.0.0.1:9666`。所有请求经 `apiFetch` 附加 Bearer token，收到 401 时派发 `laser-auth-required` 事件弹出配对窗口。桌面端在渲染前还通过 `get_desktop_session` 取得桌面会话（`authSession.refreshDesktopSession`，只存内存，取不到不影响启动），`apiFetch` 与画板的请求只对本机相对路径附加 `X-Moss-Desktop-Session`；收到 403 `desktop_session_invalid` 时重新取会话并只重试一次，其他 403 不重试。浏览器与 Android 没有桌面会话。
+路由在 `main.jsx` 按 `pathname` 前缀切换，`popstate` 同步；`/camera` 与 `/voice` 只在桌面端（`isVoiceCenterAvailable`）可进，其他环境回到工作台。应用渲染前，Tauri 内嵌页通过 `get_backend_origin` 获取实际回环端口；获取失败显示错误与重试入口，不猜测 9666。`authSession.getApiBaseUrl` 先用 Tauri 宿主或连接电脑模式给出的后端地址（`backendOrigin`，与页面端口无关）；没有时，在 `127.0.0.1` 或 `localhost` 且非 Vite 端口（5173/5177/5178）时同源；独立 Vite 开发页使用默认 `http://127.0.0.1:9666`。所有请求经 `apiFetch` 附加 Bearer token，收到 401 时派发 `laser-auth-required` 事件弹出配对窗口。桌面端在渲染前还通过 `get_desktop_session` 取得桌面会话（`authSession.refreshDesktopSession`，只存内存，取不到不影响启动），`apiFetch` 与画板的请求只对本机相对路径附加 `X-Moss-Desktop-Session`；收到 403 `desktop_session_invalid` 时重新取会话并只重试一次，其他 403 不重试。浏览器与 Android 没有桌面会话。
 
 ## 2. 状态词表与归一化
 

@@ -3,6 +3,7 @@
 // 实测点是状态查询读到的机器坐标（MPos，固件只报 WPos 时用 WPos，两点必须同一种）。
 
 import { approvalPendingMessage, isApprovalRequiredResponse } from "./approvalState.js";
+import { connectedTargetMismatch, describeConnectedTargetKey } from "./deviceConnection.js";
 import { drawTargetLabel } from "./drawConnection.js";
 import { estopTargetArgs, estopTargetFromDescription } from "./globalEstop.js";
 
@@ -475,6 +476,21 @@ export function resolveHeadJogGuard({
       code: "disconnected",
       reason: `设备未连接${detail}，请检查连接后重新点击「连接」`,
       shortSummary: "设备未连接",
+      stopTarget,
+      targetLabel,
+      homingDisabled,
+      homingReason,
+    };
+  }
+  // 已连接的是另一通道（只点了另一张通道卡）：所选通道从没握手过，不能拿原通道的“已连接”去点动 / 回零 / 解锁（2026-12-11）
+  const elsewhereKey = connectedTargetMismatch(connectionStatus, connectionForm);
+  if (elsewhereKey) {
+    const elsewhere = describeConnectedTargetKey(elsewhereKey);
+    return {
+      disabled: true,
+      code: "connected_elsewhere",
+      reason: `当前连着的是${elsewhere.modeLabel} ${elsewhere.targetText}，所选通道还没连接；请切回已连接的通道，或先连接所选通道`,
+      shortSummary: "所选通道未连接",
       stopTarget,
       targetLabel,
       homingDisabled,

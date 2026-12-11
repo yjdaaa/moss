@@ -215,6 +215,20 @@ test("B3 工作台现场移头：未配地址、未探测、未连接、正在�
   assert.equal(inFlight.code, "in_flight");
   assert.match(inFlight.reason, /不排队连续移动/);
 
+  // 已连接的是另一通道（只点了另一张通道卡）：所选通道没握手过，移头 / 回零 / 解锁全部禁用（2026-12-11）
+  const elsewhere = resolveHeadJogGuard({
+    connectionForm: netForm,
+    connectionStatus: { ...okStatus, targetKey: "serial:COM3:115200" },
+  });
+  assert.equal(elsewhere.disabled, true);
+  assert.equal(elsewhere.code, "connected_elsewhere");
+  assert.match(elsewhere.reason, /串口 COM3 · 115200.*所选通道还没连接/);
+  const sameTarget = resolveHeadJogGuard({
+    connectionForm: netForm,
+    connectionStatus: { ...okStatus, targetKey: "network:127.0.0.1:2302" },
+  });
+  assert.equal(sameTarget.disabled, false);
+
   const ready = resolveHeadJogGuard({ connectionForm: netForm, connectionStatus: okStatus });
   assert.equal(ready.disabled, false);
   assert.equal(ready.code, "ready");

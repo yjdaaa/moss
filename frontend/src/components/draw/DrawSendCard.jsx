@@ -324,6 +324,7 @@ export function DrawSendCard({
         <RegistrationPanel
           workflow={result?.result}
           connectionForm={form}
+          connectionStatus={connectionStatus}
           machineMotion={motionPayload.machine_motion}
           disabled={busy || previewStale || jobActive || externalBusy}
           onLog={(_tag, text) => setStatus(text)}

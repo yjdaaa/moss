@@ -877,6 +877,25 @@ test("只点另一张通道卡：连接摘要如实显示后端仍连着的原�
   const sendGate = home.indexOf('if (blockIfConnectedElsewhere("发送失败 · 所选通道未连接")) {');
   const sendConnected = home.indexOf("let isConnected = connectionStatusRef.current?.connected;");
   assert.ok(sendGate > 0 && sendGate < sendConnected, "确认后的拦截要在复用“已连接”跳过握手之前");
+
+  // 走边框同样会驱动机器：确认前、确认后各拦一次（2026-12-11）
+  const frameGates = home.match(/blockIfConnectedElsewhere\("走边框失败 · 所选通道未连接", "走边框"\)/g) || [];
+  assert.equal(frameGates.length, 2, "走边框在确认前、确认后各拦一次");
+  const frameStart = home.indexOf("const handleFraming = async () => {");
+  const framePost = home.indexOf('postJson("/api/device/framing"', frameStart);
+  const lastFrameGate = home.lastIndexOf('blockIfConnectedElsewhere("走边框失败', framePost);
+  assert.ok(frameStart > 0 && lastFrameGate > frameStart && lastFrameGate < framePost, "走边框的拦截要在发请求之前");
+
+  // 两点对位面板（点射、读坐标）与 AI 预览窗的开刻 / 走边框也按同一判断拦下
+  const registration = readPageSource("components/RegistrationPanel.jsx");
+  assert.match(registration, /const blocked = disabled \|\| Boolean\(working\) \|\| Boolean\(elsewhereKey\);/);
+  for (const caller of ["components/workbench/WorkbenchMonitorCard.jsx", "components/draw/DrawSendCard.jsx"]) {
+    const src = readPageSource(caller);
+    const panel = src.slice(src.indexOf("<RegistrationPanel"), src.indexOf("/>", src.indexOf("<RegistrationPanel")));
+    assert.match(panel, /connectionStatus=\{connectionStatus\}/, `${caller} 要把连接状态交给对位面板`);
+  }
+  const aiPreview = readPageSource("components/AiPreviewCenter.jsx");
+  assert.equal((aiPreview.match(/= connectedElsewhereMessage\(liveConn\.label\);/g) || []).length, 3, "AI 预览开刻一次、走边框确认前后各一次");
 });
 
 test("main.jsx 自动断开：忙碌或失败时恢复原连接状态，不再丢弃断开结果", async () => {

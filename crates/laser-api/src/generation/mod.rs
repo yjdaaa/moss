@@ -185,8 +185,9 @@ const TEXT_BOARD_MARGIN_MM: f64 = 2.0;
 /// 发送前按固件报告的机器行程复核任务范围（2026-11-06）。
 /// 任务以开始时激光头所在位置为原点（生成的 G-code 以 `G92 X0 Y0` 开头），因此只比较刀路走过的
 /// 宽、高是否超过 X/Y 行程——超过时无论从哪里开始都会撞到行程尽头，直接拒绝、不连接后续发送。
-/// 固件没报告行程（`$130/$131` 与 `$CD` 都没有）或文件含机床坐标 / 回参考点移动、无法从文件得知
-/// 范围时跳过本项，交给固件软限位。
+/// 固件没报告行程（`$130/$131` 与 `$CD` 都没有）时跳过本项，由 `soft_limit_preflight_warning` 提示风险。
+/// 行程已知但文件含机床坐标、回参考点、点动 / 回零或中途切换坐标系、无法从文件得知范围时，只有固件
+/// 软限位确认开启（`$20=1`）才交给软限位，未开启或状态未知一律拒发（2026-12-11）。
 pub(crate) fn check_job_fits_machine(
     gcode: &str,
     limits: &laser_device::MachineLimits,
@@ -194,8 +195,20 @@ pub(crate) fn check_job_fits_machine(
     if limits.x_travel_mm.is_none() && limits.y_travel_mm.is_none() {
         return Ok(());
     }
-    let Ok(Some(extents)) = laser_core::gcode::motion_extents(gcode) else {
-        return Ok(());
+    let extents = match laser_core::gcode::motion_extents(gcode) {
+        Ok(Some(extents)) => extents,
+        Ok(None) => return Ok(()),
+        Err(_) if limits.soft_limits_enabled == Some(true) => return Ok(()),
+        Err(reason) => {
+            let soft = if limits.soft_limits_enabled == Some(false) {
+                "固件软限位未开启"
+            } else {
+                "固件软限位状态未知"
+            };
+            return Err(format!(
+                "{reason}，且{soft}，越界无法被拦截，已拒绝发送；请去掉这类指令后重新生成预览，或在固件开启软限位（$20=1）"
+            ));
+        }
     };
     const TOLERANCE_MM: f64 = 0.01;
     let over = |size: f64, travel: Option<f64>| travel.is_some_and(|t| size > t + TOLERANCE_MM);

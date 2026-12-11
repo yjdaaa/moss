@@ -957,6 +957,35 @@ fn cd_alarm_and_error3_are_distinguished_in_load_features_and_probe() {
     assert!(report.summary.contains("报警"), "{}", report.summary);
 }
 
+/// 2026-12-11：`$$` 发出后最先到达的是 ALARM:，设置输出与终止 ok 还在后面——信道必须标脏并记下欠一个 ok，
+/// 否则 laser_off / unlock 会把 `$$` 的 ok 当成自己的回执，句柄还会被放回长连接槽。
+#[test]
+fn handshake_marks_channel_dirty_when_alarm_arrives_before_settings() {
+    let fake = FakeGrbl::new(["ALARM:1", "$30=1000", "$32=1", "ok"].map(str::to_owned));
+    let mut device = DeviceConnection::new(fake);
+    let error = device.handshake().unwrap_err();
+    assert!(
+        error.contains("ALARM:1") || error.contains("报警"),
+        "{error}"
+    );
+    assert_eq!(device.state(), DeviceState::Alarm);
+    assert!(!device.is_channel_clean_for_reuse());
+    assert!(device.handshake_settings_ok_pending());
+
+    // 对照：设置行之后插入 ALARM: 同样标脏并欠一个 ok；`$$` 直接回 error: 则是终止应答，不欠 ok
+    let fake = FakeGrbl::new(["$32=1", "ALARM:1", "ok"].map(str::to_owned));
+    let mut device = DeviceConnection::new(fake);
+    assert!(device.handshake().is_err());
+    assert!(!device.is_channel_clean_for_reuse());
+    assert!(device.handshake_settings_ok_pending());
+
+    let fake = FakeGrbl::new(["$32=1", "error:9"].map(str::to_owned));
+    let mut device = DeviceConnection::new(fake);
+    assert!(device.handshake().is_err());
+    assert!(!device.is_channel_clean_for_reuse());
+    assert!(!device.handshake_settings_ok_pending());
+}
+
 #[test]
 fn stream_cancel_reports_eof_as_disconnect_while_sending_estop() {
     let fake = FakeGrbl::new(Vec::<String>::new());

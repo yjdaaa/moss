@@ -291,6 +291,7 @@ export function WorkbenchMonitorCard({
           <RegistrationPanel
             workflow={currentWorkflow}
             connectionForm={connectionForm}
+            connectionStatus={connectionStatus}
             machineMotion={motionPayload.machine_motion}
             disabled={
               busy

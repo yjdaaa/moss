@@ -28,7 +28,12 @@ import {
   strictHintText,
 } from "../aiPreviewState.js";
 import { createSigGatedPoller } from "../pollGuard.js";
-import { DEVICE_CONNECTION_EVENT, resolveSoftLimitSendWarning } from "../deviceConnection.js";
+import {
+  DEVICE_CONNECTION_EVENT,
+  connectedTargetMismatch,
+  describeConnectedTargetKey,
+  resolveSoftLimitSendWarning,
+} from "../deviceConnection.js";
 import { externalMachineBusyReason, isExternalMachineBusy } from "../state/hardwareStatus.js";
 import { OriginBadge, inferOriginKind } from "./OriginBadge.jsx";
 import { SendOverlay } from "./SendOverlay.jsx";
@@ -311,6 +316,14 @@ export function AiPreviewCenter({
     setPending((list) => list.filter((item) => item.workflow_id !== workflowId));
   }, []);
 
+  // 已连接的是另一通道（工作台只点了另一张通道卡）：所选通道没握手过，开刻与走边框都不能发过去（2026-12-11）
+  const connectedElsewhereMessage = (label) => {
+    const elsewhereKey = connectedTargetMismatch(connectionStatus, savedConnectionForm());
+    if (!elsewhereKey) return "";
+    const elsewhere = describeConnectedTargetKey(elsewhereKey);
+    return `当前连着的是${elsewhere.modeLabel} ${elsewhere.targetText}，但所选通道是 ${label}；请在工作台切回已连接的通道，或先连接所选通道`;
+  };
+
   const handleStart = async () => {
     if (isExternalMachineBusy(connectionStatus, Boolean(job))) {
       setFailure(externalMachineBusyReason(connectionStatus));
@@ -324,6 +337,11 @@ export function AiPreviewCenter({
         setFailure(liveConn.ready ? `目标设备已变更为 ${liveConn.label}，请重新核对并勾选确认后再开刻` : liveConn.label);
         return;
       }
+    }
+    const elsewhereStart = connectedElsewhereMessage(liveConn.label);
+    if (elsewhereStart) {
+      setFailure(elsewhereStart);
+      return;
     }
     if (!shown || !canStartAiPreview({ checked, busy, targetReady: liveConn.ready })) return;
     const record = shown;
@@ -388,11 +406,21 @@ export function AiPreviewCenter({
     const targetWorkflowId = shown?.workflow_id || "";
     const request = shown ? framingRequest(shown, liveConn.payload, { shape: readFramingShape() }) : null;
     if (!request || busy) return;
+    const elsewhereFrame = connectedElsewhereMessage(liveConn.label);
+    if (elsewhereFrame) {
+      setFailure(elsewhereFrame);
+      return;
+    }
     const ok = await showConfirm(
       `目标设备：${liveConn.label}\n激光头会从当前位置出发，${framingShapeText(request)}绕一圈再回到原处，不出光。请确认机器周围没有障碍。`,
       { title: "先走边框", confirmText: "开始走边框", cancelText: "取消" },
     );
     if (!ok || shownIdRef.current !== targetWorkflowId) return;
+    const elsewhereAfterConfirm = connectedElsewhereMessage(liveConn.label);
+    if (elsewhereAfterConfirm) {
+      setFailure(elsewhereAfterConfirm);
+      return;
+    }
     setBusy(true);
     setFailure("");
     setFramingStatus("正在走边框（不出光）…顶栏急停可随时停止");

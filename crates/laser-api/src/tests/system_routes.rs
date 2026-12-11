@@ -6761,6 +6761,15 @@ fn safe_action_does_not_recycle_dirty_persistent_session() {
         "脏信道句柄被归还长连接槽"
     );
 
+    // ALARM: 先于 `$$` 设置行到达：`$$` 的输出与 ok 仍在后面，同样标脏、不归还（2026-12-11）
+    let (service, fake, result) = run(&["ALARM:1", "$32=1", "ok", "ok", "ok"]);
+    assert!(result.success, "{result:?}");
+    assert_eq!(fake.lines(), vec!["$$", "M5", "S0"]);
+    assert!(
+        !service.has_persistent_session(),
+        "ALARM 先到的握手句柄被归还长连接槽"
+    );
+
     // 对照：握手收齐终止 ok，信道干净，照常归还
     let (service, fake, result) = run(&["$32=1", "ok", "ok", "ok"]);
     assert!(result.success, "{result:?}");

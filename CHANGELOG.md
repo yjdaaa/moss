@@ -4,6 +4,13 @@
 
 ## [Unreleased]
 
+### 行程门禁算不出范围且软限位未开启时拒发，握手先收到 ALARM 时信道标脏，切换通道卡后移头、对位与走边框按所选通道拦截（2026-12-11）
+
+- **现象**：固件行程已知时，刀路含 `G28`、`$J=`、`$H` 或移动后再切 `G54` 等写法会让行程复核静默放行，软限位没开就可能撞机；`$$` 后最先收到 `ALARM:` 时信道仍算干净，关光会把 `$$` 的 `ok` 当成 `M5` 的确认，句柄还会放回长连接；已连接时点另一张通道卡后，移头、两点对位点射和走边框仍把原通道的“已连接”当成所选通道已握手。
+- **根因与修复**：`check_job_fits_machine` 在 `motion_extents` 返回 `Err` 时只在软限位确认开启（`$20=1`）才放行，否则返回 400 `job_exceeds_travel`。行为变更：这类刀路在软限位未开启或状态未知的机器上不再能发送，走边框同样生效（融合技术书 r102）。握手收到 `ALARM:` 一律标脏并记下欠 `$$` 的 `ok`。前端 `resolveHeadJogGuard`、`RegistrationPanel`、工作台与 AI 预览窗的走边框和开刻都改用 `connectedTargetMismatch` 拦截。另修正 `api-contracts.md`、`safety.md`、`frontend-behavior.md` 与前几条变更记录里和代码不符的描述。
+- **验证**：新增与修改 `job_travel_check_compares_extents_with_firmware_travel`、`handshake_marks_channel_dirty_when_alarm_arrives_before_settings`、`safe_action_does_not_recycle_dirty_persistent_session`、laser-tools 安全动作 ALARM 先到用例与前端移头 / 走边框 / 对位 / AI 预览门禁用例；`--finish` 全部通过（Rust 2030 项、前端单测 662 项、浏览器 24/24、E2E 全部通过、快更完成）。未接实体激光机实测。
+- **关联**：`crates/laser-api/src/generation/mod.rs`、`crates/laser-device/src/connection.rs`（`handshake_with_deadline_cancellable`）、`crates/laser-tools/src/lib.rs`、`frontend/src/registrationState.js`、`frontend/src/components/RegistrationPanel.jsx`、`frontend/src/components/AiPreviewCenter.jsx`、`frontend/src/pages/HomePage.jsx`。
+
 ### 收尾验证由约 11 分钟缩短到约 4 分钟，浏览器测试可并发运行（2026-12-11）
 
 - **现象**：`verify.mjs --finish` 全串行，同一场景（laser-core 与前端各改一处）实测 646 s，其中 24 个浏览器测试串行 380 s；前端每构建一次都让 debug 下的 `laser-api` 及其上层重编，快更又重跑一遍 `npm run build`；浏览器测试一并发就有 7 项失败。
@@ -14,7 +21,7 @@
 ### 修复审查检出的长连接残留、补握手覆盖记住的连接、掉线误判、脏信道回收与后台落盘附件缺失（2026-12-11）
 
 - **现象**：发送或安全动作直接切到另一台目标时旧串口一直被占；后台补握手期间若已切换机器，会把上一台写回记住的连接；Wi-Fi 掉线复核被守护线程唤醒打断，约 5 ms 就判掉线；安全动作把信道不干净的句柄归还长连接，关光确认还把 `$$` 残留的 `ok` 算作回执；后台落盘预览的过程记录缺 G-code 附件；新预览按入队先后、且跨机器互相取消；同长度同 mtime 的覆盖写会命中旧光栅缓存；物化队列不限内存。
-- **根因与修复**：切换连接目标时释放槽里旧目标长连接；补握手持目标读锁复核仍是当前目标才写记住的连接；复核等待等满间隔，只在停机或切换目标时提前结束；安全动作只在顺序信道干净时回收句柄，`$$` 欠终止 `ok` 时关光确认跳过它；附件在落盘冻结后按冻结 SHA-256 校验补存（`generate_attachment`），失败记 `attachment_failed`；取代键改为“发起方 + 目标机器 + 素材”并按生成序号判新旧，较早生成的后到预览返回 409；`FileStamp` 加文件头尾 4 KiB 摘要（Windows 另加创建时间）；排队内存超 128 MiB 时同步落盘。
+- **根因与修复**：切换连接目标时释放槽里旧目标长连接；补握手持目标读锁复核仍是当前目标才写记住的连接；复核等待等满间隔，只在停机或切换目标时提前结束；安全动作只在顺序信道干净时回收句柄，`$$` 欠终止 `ok` 时关光确认跳过它；附件在落盘冻结后按冻结 SHA-256 校验补存（`generate_attachment`），失败记 `attachment_failed`；取代键改为“发起方 + 目标机器 + 素材”并按生成序号判新旧，较早生成的后到预览照常返回 200，但后台落盘被取消，发送、审批或下载时返回 409 `gcode_materialization_cancelled`；`FileStamp` 加文件头尾 4 KiB 摘要（Windows 另加创建时间），降低同长度覆盖写命中旧缓存的概率，只改中间字节的覆盖写仍可能命中；排队内存超 128 MiB 时同步落盘。
 - **验证**：新增长连接释放、补握手竞态、复核等满、脏信道不回收、`$$` 残留 `ok`、附件补存与失败、取代按生成序号与跨机器、同长度覆盖写、队列内存预算等单测，多数回退修复后实跑失败；`--finish` 在隔离 worktree 通过。忙时柔和接入未读 `$32` 即报 `laser_mode_ok` 未改：所有出光路径发送前另行强制 `$32=1`。未接实体激光机实测。
 - **关联**：`crates/laser-api/src/{service,connection,safe_action,process_trace,gcode_materializer,raster_dag_cache,routes/workflow}.rs`、`crates/laser-tools/src/lib.rs`、`crates/laser-device/src/connection.rs`。
 
@@ -35,14 +42,14 @@
 ### 收口审查遗留缺陷：孪生 bundle 内容校验、会话残留、审计附件、G20 与圆弧建模和程序控制绕过（2026-12-11）
 
 - **现象**：孪生 bundle 按记录 SHA 缓存却不校验文件内容，预览后文件被改仍会以 `immutable` 缓存新几何，且每次未命中可并发读 128 MiB；并发断开时持久会话可残留在槽位；过程记录的 G-code 附件延后拷贝，源文件被改后附件不再是当时那份；桌面运行时本机任意进程可调用 `/api/connection/check`、`disconnect`、`presence`；上传 G-code 的孪生预览忽略 G20、把 G2/G3 当弦线、单独的 `S` 或 `M5` 之后的 `S` 也点亮激光；`G 92`、`M 2` 等带空格写法可绕过分层 body 的程序控制检查。
-- **根因与修复**：`/api/twin/bundle` 未命中时先对文件文本算 SHA-256，与记录不符返回 409 `no-store` 且不入缓存，并以 2 个并发编译槽限流（超时 503 `Retry-After`）；持久会话在槽位锁内复核连接目标；G-code 附件按冻结的 `gcode_sha256` 边拷贝边校验，其余附件入队记指纹并在拷贝前后核对，不符记 `attachment_failed`；连接检查、断开、在线探测改用 `is_manual_workbench_caller`（有桌面会话时不再信任回环，无桌面会话的 `moss-host serve` 与 E2E 不受影响）；孪生编码支持 G20 与圆弧细分，激光只由 `M3`/`M4` 点亮并与 `motion_segments` 同口径；`CompactLayerBody` 字段私有化，改由 `untrusted` / `trusted_from_writer` 构造，程序控制检查改用固件同口径词法；`api-contracts.md` 同步 §2.4、§3.2、§3.3。行为变更：上述三个连接路由对本机无桌面会话头的回环调用返回 403。
+- **根因与修复**：`/api/twin/bundle` 未命中时先对文件文本算 SHA-256，与记录不符返回 409 `no-store` 且不入缓存，并以 2 个并发编译槽限流（超时 503 `Retry-After`）；持久会话在槽位锁内复核连接目标；G-code 附件按冻结的 `gcode_sha256` 边拷贝边校验，其余附件入队记指纹并在拷贝前后核对，不符记 `attachment_failed`；连接检查、断开、在线探测改用 `is_manual_workbench_caller`（有桌面会话时不再信任回环，无桌面会话的 `moss-host serve` 与 E2E 不受影响）；孪生编码支持 G20 与圆弧细分，激光只由 `M3`/`M4` 点亮并与 `motion_segments` 同口径；`CompactLayerBody` 字段私有化，改由 `untrusted` / `trusted_from_writer` 构造，程序控制检查改用固件同口径词法；`api-contracts.md` 同步 §2.4、§3.2、§3.3。行为变更：本机无桌面会话头的回环调用 `disconnect`、`presence` 返回 403 `connection_control_not_allowed`；`/api/connection/check` 仍返回 200，但降为只读探测，不记下连接、不改连通态。
 - **验证**：新增 bundle 文件变更 409 与编译槽 503、持久会话竞态、桌面会话门禁、附件重写与 SHA 校验、仅读头解码、G20 / 圆弧 / M5 后 `S` / 与 `motion_segments` 一致性、13 种程序控制绕过写法等单测；`node scripts/verify.mjs --finish` 在隔离 worktree 内验证。未接实体激光机实测，未对运行中的桌面程序跑 `scripts/laser-bench`。
 - **关联**：`crates/laser-core/src/gcode/{twin_bundle,job,preview}.rs`、`crates/laser-api/src/{service,twin_bundle_cache,process_trace,routes/{workflow,device},generation/{mod,draw_layers}}.rs`、`crates/laser-runtime/src/process_trace{,/directory}.rs`、`docs/developer/api-contracts.md`。
 
 ### 完成 P3 光栅三级内容寻址缓存、原始二进制上传与可选后台刀路落盘（2026-12-11）
 
 - **现象**：光栅预览每次调功率、速度、过扫描都要重新读盘、解码、重采样、抖动并同步写出整份 `.gcode`；图片上传走 Base64 JSON，约膨胀 33%，接近 20 MiB 的图传不上来；全局状态转移锁让不同任务的预览互相阻塞，材料库每次预览都读 SQLite。
-- **根因与修复**：新增 `raster_dag_cache`，按原图 SHA-256 → 网格与反相 → 色调参数分三级缓存，统一 224 MiB 字节预算真 LRU；新增 `POST /api/upload/raw`（强制 `application/octet-stream`，鉴权、后缀白名单与 20 MiB 上限同 `/api/upload`），`/api/draw/preview` 可传 `image_file`；新增 `defer_gcode`（默认 `false`）后台落盘，落盘前记录不含冻结 SHA，发送、审批、走边框、对位与下载都先等落盘再走原有全部门禁；状态锁改 64 路分片，材料库按写入代数缓存；可选 `compact_modal`（默认关，待实机评估）。默认请求的 G-code 逐字节不变。
+- **根因与修复**：新增 `raster_dag_cache`，按原图 SHA-256 → 网格与反相 → 色调参数分三级缓存，统一 224 MiB 字节预算真 LRU；新增 `POST /api/upload/raw`（强制 `application/octet-stream`，鉴权、后缀白名单与 20 MiB 上限同 `/api/upload`），`/api/draw/preview` 可传 `image_file`；新增 `defer_gcode` 后台落盘（API 默认 `false`；工作台图片预览除轮廓模式外固定传 `true`），落盘前记录不含冻结 SHA，发送、审批、走边框、对位与下载都先等落盘再走原有全部门禁；状态锁改 64 路分片，材料库按写入代数缓存；可选 `compact_modal`（默认关，待实机评估）。默认请求的 G-code 逐字节不变。
 - **验证**：`node scripts/verify.mjs --finish` 通过（Rust 2000 项、P3 专项 10 项含 `p3_defer_gcode_opt_in_and_all_safety_gates`，E2E 41/41，浏览器测试与快更）；基准 1000² 调参命中 `defer_gcode` 2.86 ms、同步 8.67 ms，2000² 为 9.72 / 30.25 ms，未达“< 5 ms”目标；12 并发 954 req/s。未接实体激光机实测。
 - **关联**：`crates/laser-api/src/{raster_dag_cache,gcode_materializer,workflow,routes/workflow,generation/{image_upload,draw,draw_layers},materials}.rs`、`crates/laser-core/src/{image_job,gcode/{raster,job}}.rs`、`crates/laser-runtime/src/db/{mod,materials}.rs`、`frontend/src/{api/client.js,pages/{HomePage,DrawPage}.jsx}`、`docs/developer/api-contracts.md`。
 

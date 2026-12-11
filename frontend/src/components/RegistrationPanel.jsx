@@ -4,6 +4,7 @@ import { showAlert, showConfirm } from "../appDialog.js";
 import { estopTargetArgs } from "../globalEstop.js";
 import { approvalPendingMessage, isApprovalRequiredResponse } from "../approvalState.js";
 import { drawConnectionPayload, drawTargetLabel, drawTargetReady } from "../drawConnection.js";
+import { connectedTargetMismatch, describeConnectedTargetKey } from "../deviceConnection.js";
 import {
   JOG_STEPS_MM,
   POINTER_DURATION_OPTIONS,
@@ -36,6 +37,7 @@ const DEFAULT_ANCHORS = ["lower_left", "lower_right"];
 export default function RegistrationPanel({
   workflow,
   connectionForm,
+  connectionStatus = null,
   disabled,
   machineMotion,
   onLog,
@@ -81,7 +83,10 @@ export default function RegistrationPanel({
   const design = anchors.map((anchor, index) => designPoint(bounds, anchor, custom[index]));
   const target = drawTargetReady(connectionForm) ? drawConnectionPayload(connectionForm) : null;
   const stopTarget = estopTargetArgs(connectionForm);
-  const blocked = disabled || Boolean(working);
+  // 已连接的是另一通道（只点了另一张通道卡）：所选通道没握手过，点动、读坐标与点射都不能发过去（2026-12-11）
+  const elsewhereKey = connectedTargetMismatch(connectionStatus, connectionForm);
+  const elsewhere = elsewhereKey ? describeConnectedTargetKey(elsewhereKey) : null;
+  const blocked = disabled || Boolean(working) || Boolean(elsewhereKey);
   const log = (text, level = "info") => onLog?.("REGISTER", text, level);
 
   const requireTarget = () => {
@@ -264,6 +269,11 @@ export default function RegistrationPanel({
         </span>
       </summary>
       <div className="fill-options-body">
+        {elsewhere ? (
+          <p className="ob-sub fill-options-wide" id={`${idPrefix}-connected-elsewhere`}>
+            当前连着的是{elsewhere.modeLabel} {elsewhere.targetText}，所选通道还没连接；请切回已连接的通道，或先连接所选通道。
+          </p>
+        ) : null}
         {!bounds ? (
           <p className="ob-sub fill-options-wide">先生成加工轨迹；外部导入、没有相对起点范围的刀路不能选角点，可选“自定义”。</p>
         ) : null}

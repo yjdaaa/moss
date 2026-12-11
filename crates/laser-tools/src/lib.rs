@@ -1684,16 +1684,41 @@ mod tests {
         assert!(!failed.success);
         assert_eq!(fake.realtime(), vec![0x18]);
 
-        // Alarm 态下：laser_off 不依赖 $CD 直接关光，unlock 容忍 $CD 的 error:9/ALARM 继续发 $X 恢复
-        let (opener, _, fake) = fake_opener(vec!["ALARM:1", "ok", "ok"]);
+        // Alarm 态下：laser_off 不依赖 $CD 直接关光，unlock 容忍 $CD 的 error:9 继续发 $X 恢复
+        // ALARM: 先于 `$$` 设置行到达时 `$$` 的输出与终止 ok 仍在后面（2026-12-11）：
+        // 第一个 ok 归 `$$`，其后两个才是 M5 / S0 的回执
+        let (opener, _, fake) = fake_opener(vec!["ALARM:1", "$32=1", "ok", "ok", "ok"]);
         let off = execute_laser_safe_action_with(&host_args("laser_off", true), &opener);
         assert!(off.success, "{off:?}");
         assert_eq!(fake.lines(), vec!["$$", "M5", "S0"]);
 
-        let (opener, _, fake) = fake_opener(vec!["ALARM:1", "error:9", "ok", "<Idle|MPos:0,0,0>"]);
+        // 只等到 `$$` 的 ok 与一个回执：不能把 `$$` 的 ok 当成关光确认，如实失败并急停兜底
+        let (opener, _, fake) = fake_opener(vec!["ALARM:1", "ok", "ok"]);
+        let off_short = execute_laser_safe_action_with(&host_args("laser_off", true), &opener);
+        assert!(
+            !off_short.success,
+            "ALARM 先到时 $$ 的 ok 被当成关光确认: {off_short:?}"
+        );
+        assert_eq!(fake.lines(), vec!["$$", "M5", "S0"]);
+        assert_eq!(fake.realtime(), vec![0x18]);
+
+        // 握手干净、机器处于 Alarm 态（$CD 回 error:9）：照常发 $X 解锁
+        let (opener, _, fake) =
+            fake_opener(vec!["$32=1", "ok", "error:9", "ok", "<Idle|MPos:0,0,0>"]);
         let unlocked = execute_laser_safe_action_with(&host_args("unlock", true), &opener);
         assert!(unlocked.success, "{unlocked:?}");
         assert_eq!(fake.lines(), vec!["$$", "$CD", "$X"]);
+
+        // ALARM: 先于设置行到达：信道未排空，unlock 拒绝，不写 `$X`（否则 `$$` 的 ok 会被当成解锁回执）
+        let (opener, _, fake) = fake_opener(vec!["ALARM:1", "error:9", "ok", "<Idle|MPos:0,0,0>"]);
+        let unlock_alarm_first =
+            execute_laser_safe_action_with(&host_args("unlock", true), &opener);
+        assert!(!unlock_alarm_first.success, "{unlock_alarm_first:?}");
+        assert!(
+            unlock_alarm_first.result.contains("信道未排空"),
+            "{unlock_alarm_first:?}"
+        );
+        assert_eq!(fake.lines(), vec!["$$"]);
 
         // 握手在 `$$` 设置行之后收到 ALARM: 会把顺序信道标脏：
         // laser_off 仍要发出 M5 S0（安全方向），unlock 则因信道未排空拒绝，不写 `$X`。
