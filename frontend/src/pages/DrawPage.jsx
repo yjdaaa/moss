@@ -289,6 +289,8 @@ export function DrawPage({
   const registrationSourceRef = useRef("");
   // #23 / #24：保护挂载恢复期，不清空上次预览指针、不被旧响应覆写，并同步到后端应用数据目录
   const previewActionSeqRef = useRef(0);
+  // busy 归哪次生成预览所有：对位 / 反馈调参采纳会递增 previewActionSeqRef 丢弃进行中预览的结果，但不能因此让 busy 永远不复位
+  const previewBusySeqRef = useRef(0);
   const [lastPreviewHydrated, setLastPreviewHydrated] = useState(false);
   const appliedSceneRef = useRef(null);
   if (!appliedSceneRef.current) {
@@ -1045,6 +1047,7 @@ export function DrawPage({
       return;
     }
     const actionSeq = ++previewActionSeqRef.current;
+    previewBusySeqRef.current = actionSeq;
     setBusy(true);
     setStatus("导出画板中...");
     try {
@@ -1149,7 +1152,9 @@ export function DrawPage({
       setStatus(`失败：${error.message || error}`);
       setResult({ success: false, result: String(error.message || error) });
     } finally {
-      if (previewActionSeqRef.current === actionSeq) {
+      // 结果可能已被采纳的对位 / 调参任务作废（序号不符），busy 仍由本次复位；只有更新的预览接手时才留给它
+      if (previewBusySeqRef.current === actionSeq) {
+        previewBusySeqRef.current = 0;
         setBusy(false);
       }
     }

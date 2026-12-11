@@ -17,6 +17,12 @@ pub fn resize(image: &GrayImage, width: u32, height: u32) -> GrayImage {
     image::imageops::resize(image, width, height, FilterType::Triangle)
 }
 
+/// 可分离路径的值距 k+0.5 小于该阈值时按 2D 参考顺序重算。两种求和顺序的差异上界约为
+/// 255 × (源宽 + 源高) × 机器精度（十万像素边长时约 1e-8），阈值留足余量。
+const HALF_TIE_EPSILON: f64 = 1e-5;
+
+/// 面积加权缩放（每个目标像素取其覆盖源像素按重叠面积加权的平均值，四舍五入）。
+/// 先水平后垂直的可分离实现，结果与逐像素 2D 加权实现逐字节一致。
 pub fn resize_area(image: &GrayImage, width: u32, height: u32) -> GrayImage {
     let (src_w, src_h) = image.dimensions();
     if width == 0 || height == 0 || src_w == 0 || src_h == 0 {
@@ -91,7 +97,25 @@ pub fn resize_area(image: &GrayImage, width: u32, height: u32) -> GrayImage {
             for &(sy, wy) in &row_weights {
                 sum += horiz[sy * dst_w_usize + x] * wy;
             }
-            *slot = ((sum / denom).round() as u32).min(255) as u8;
+            let mut value = sum / denom;
+            // 可分离与 2D 逐像素加权只是浮点求和顺序不同（误差远小于 1e-6 灰阶），只在恰好落在
+            // k+0.5 附近时会舍入到相邻灰阶；这类像素按原 2D 实现的运算顺序重算，保证与之逐字节一致。
+            if (value - value.floor() - 0.5).abs() < HALF_TIE_EPSILON {
+                let (x0, x1, ix0, ix1) = x_ranges[x];
+                let mut total = 0.0_f64;
+                let mut weight = 0.0_f64;
+                for &(sy, wy) in &row_weights {
+                    let src_row = &src_raw[sy * src_w_usize..(sy + 1) * src_w_usize];
+                    for (sx, &px) in src_row.iter().enumerate().take(ix1).skip(ix0) {
+                        let wx = (x1.min((sx + 1) as f64) - x0.max(sx as f64)).max(0.0);
+                        let area = wx * wy;
+                        total += f64::from(px) * area;
+                        weight += area;
+                    }
+                }
+                value = total / weight.max(f64::EPSILON);
+            }
+            *slot = (value.round() as u32).min(255) as u8;
         }
     };
     if out.len() >= 16_384 {
@@ -271,49 +295,79 @@ mod tests {
         assert_eq!(otsu_threshold(&image), 128);
     }
 
+    /// P1 之前的逐像素 2D 面积加权实现（原样保留运算顺序），作为 `resize_area` 的逐字节参考。
+    fn reference_resize_area_2d(image: &GrayImage, width: u32, height: u32) -> GrayImage {
+        GrayImage::from_fn(width, height, |x, y| {
+            let x0 = x as f64 * image.width() as f64 / width as f64;
+            let x1 = (x + 1) as f64 * image.width() as f64 / width as f64;
+            let y0 = y as f64 * image.height() as f64 / height as f64;
+            let y1 = (y + 1) as f64 * image.height() as f64 / height as f64;
+            let ix0 = x0.floor() as u32;
+            let ix1 = (x1.ceil() as u32).min(image.width());
+            let iy0 = y0.floor() as u32;
+            let iy1 = (y1.ceil() as u32).min(image.height());
+            let mut total = 0.0;
+            let mut weight = 0.0;
+            for sy in iy0..iy1 {
+                let wy = (y1.min((sy + 1) as f64) - y0.max(sy as f64)).max(0.0);
+                for sx in ix0..ix1 {
+                    let wx = (x1.min((sx + 1) as f64) - x0.max(sx as f64)).max(0.0);
+                    let area = wx * wy;
+                    total += f64::from(image.get_pixel(sx, sy).0[0]) * area;
+                    weight += area;
+                }
+            }
+            Luma([(total / weight.max(f64::EPSILON)).round().clamp(0.0, 255.0) as u8])
+        })
+    }
+
     #[test]
-    fn separable_resize_area_matches_naive_2d_reference() {
-        let src = GrayImage::from_fn(137, 93, |x, y| {
+    fn separable_resize_area_is_byte_identical_to_2d_reference() {
+        let mut seed = 0x9e37_79b9_7f4a_7c15_u64;
+        let mut next = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+        let pattern = GrayImage::from_fn(137, 93, |x, y| {
             Luma([((x * 19 + y * 37 + (x ^ y) * 7) % 256) as u8])
         });
-        let naive_2d = |img: &GrayImage, dst_w: u32, dst_h: u32| -> GrayImage {
-            let (sw, sh) = img.dimensions();
-            let raw = img.as_raw();
-            let sx = f64::from(sw) / f64::from(dst_w);
-            let sy = f64::from(sh) / f64::from(dst_h);
-            GrayImage::from_fn(dst_w, dst_h, |dx, dy| {
-                let x0 = f64::from(dx) * sx;
-                let x1 = f64::from(dx + 1) * sx;
-                let y0 = f64::from(dy) * sy;
-                let y1 = f64::from(dy + 1) * sy;
-                let ix0 = (x0.floor() as u32).min(sw - 1);
-                let ix1 = (x1.ceil() as u32).min(sw);
-                let iy0 = (y0.floor() as u32).min(sh - 1);
-                let iy1 = (y1.ceil() as u32).min(sh);
-                let mut sum = 0.0;
-                let mut area = 0.0;
-                for iy in iy0..iy1 {
-                    let wy = (y1.min(f64::from(iy + 1)) - y0.max(f64::from(iy))).max(0.0);
-                    let row = iy as usize * sw as usize;
-                    for ix in ix0..ix1 {
-                        let wx = (x1.min(f64::from(ix + 1)) - x0.max(f64::from(ix))).max(0.0);
-                        let w = wx * wy;
-                        sum += f64::from(raw[row + ix as usize]) * w;
-                        area += w;
+        let mut cases = vec![
+            (pattern.clone(), 17, 13),
+            (pattern.clone(), 64, 48),
+            (pattern.clone(), 137, 93),
+            (pattern, 210, 140),
+        ];
+        // 随机尺寸 × 三类内容：随机灰度、0/255 二值、127/128（大量恰为 k+0.5 的平均值，最易暴露舍入差异）
+        for case in 0..60 {
+            let (sw, sh) = ((next() % 160 + 1) as u32, (next() % 160 + 1) as u32);
+            let (dw, dh) = ((next() % 70 + 1) as u32, (next() % 70 + 1) as u32);
+            let src = GrayImage::from_fn(sw, sh, |_, _| {
+                let r = next();
+                Luma([match case % 3 {
+                    0 => (r % 256) as u8,
+                    1 => {
+                        if r % 2 == 0 {
+                            0
+                        } else {
+                            255
+                        }
                     }
-                }
-                Luma([(sum / area).round().clamp(0.0, 255.0) as u8])
-            })
-        };
-        for (dw, dh) in [(17, 13), (64, 48), (137, 93), (210, 140)] {
-            let got = resize_area(&src, dw, dh);
-            let expected = naive_2d(&src, dw, dh);
-            for (g, e) in got.as_raw().iter().zip(expected.as_raw().iter()) {
-                assert!(
-                    g.abs_diff(*e) <= 1,
-                    "resize_area ({dw}x{dh}) 可分离路径与 2D 参考偏差超过 1 灰阶: {g} vs {e}"
-                );
-            }
+                    _ => 127 + (r % 2) as u8,
+                }])
+            });
+            cases.push((src, dw, dh));
+        }
+        for (src, dw, dh) in &cases {
+            let got = resize_area(src, *dw, *dh);
+            let expected = reference_resize_area_2d(src, *dw, *dh);
+            assert_eq!(
+                got.as_raw(),
+                expected.as_raw(),
+                "resize_area {:?} -> {dw}x{dh} 与 2D 参考不一致",
+                src.dimensions()
+            );
         }
     }
 }

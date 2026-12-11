@@ -1959,11 +1959,26 @@ impl ApiService {
                             });
                         }
                         if !tcp_retry_delay.is_zero() {
-                            let seq = self.guardian_wake.current_seq();
-                            self.guardian_wake.wait_timeout_since(
-                                seq,
-                                Some(tcp_retry_delay.min(std::time::Duration::from_secs(3))),
-                            );
+                            // 复核间隔必须等满：守护线程唤醒很频繁（连接态变化、句柄归还等都会 notify），
+                            // 被唤醒只用来及时响应停机或目标切换，其余情况继续等完剩余时长，避免没等够就判定掉线
+                            let deadline = std::time::Instant::now()
+                                + tcp_retry_delay.min(std::time::Duration::from_secs(3));
+                            loop {
+                                let seq = self.guardian_wake.current_seq();
+                                if self.is_shutdown_requested()
+                                    || self
+                                        .connected_target_snapshot()
+                                        .is_none_or(|cur| cur.target_key != target_key)
+                                {
+                                    break;
+                                }
+                                let remaining =
+                                    deadline.saturating_duration_since(std::time::Instant::now());
+                                if remaining.is_zero() {
+                                    break;
+                                }
+                                self.guardian_wake.wait_timeout_since(seq, Some(remaining));
+                            }
                         }
                         if self.is_shutdown_requested() {
                             return serde_json::json!({
@@ -2027,7 +2042,7 @@ impl ApiService {
 
     /// 机器忙碌期柔和接入后首次观测到 `<Idle>` 时，在已持有的持久连接上自动补做一次完整 `$$` / `$CD` / `$I` 握手并记下能力。
     /// 返回 `Ok(channel_clean)`；若检出 `$32!=1` 非激光模式门禁失败则返回 `Err(summary)` 供上层断开告警。
-    fn finish_deferred_handshake_on_idle(
+    pub(crate) fn finish_deferred_handshake_on_idle(
         &self,
         spec: &laser_device::ConnectionSpec,
         target_key: &str,
@@ -2055,11 +2070,30 @@ impl ApiService {
                 })
             });
             let air_json = air_assist_capability_json(full_report.air_assist_capability());
-            self.remember_verified_connection_with_capabilities(
-                spec,
-                limits_json.as_ref(),
-                Some(&air_json),
-            );
+            // 补握手要读约 2 秒；期间工作台可能已切到另一台机器并记下了它的连接。持连接目标读锁复核“仍是这台”
+            // 再写记住的连接：工作台切换先写目标再记连接，读锁保证两者不会交错成“目标是 B、记住的是 A”。
+            let still_current = {
+                let target = self
+                    .laser_connected_target
+                    .read()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                let matches = self.is_laser_connected()
+                    && target
+                        .as_ref()
+                        .is_some_and(|cur| cur.target_key == target_key);
+                if matches {
+                    self.remember_verified_connection_with_capabilities(
+                        spec,
+                        limits_json.as_ref(),
+                        Some(&air_json),
+                    );
+                }
+                matches
+            };
+            if !still_current {
+                // 已不是当前连接目标：不覆盖记住的连接，句柄交回上层后也会因目标不符被槽拒收关闭
+                return Ok(false);
+            }
             session.deferred_handshake = false;
             self.clear_live_deferred_handshake_flag(target_key);
             return Ok(channel_clean);

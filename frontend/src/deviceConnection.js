@@ -1104,6 +1104,32 @@ export function connectedChannelTargetChanged({ prev, next, statusTargetKey = ""
     : prev.networkKey !== next.networkKey;
 }
 
+/**
+ * 已连接、但连着的不是表单当前所选目标时，返回实际已连接的后端 `targetKey`；否则返回空串。
+ * 双通道界面里点另一张通道卡只改查看对象（`connectedChannelTargetChanged`），后端仍连着原通道：
+ * 界面要如实显示原通道，开刻 / 续雕也不能把“已连接”当成所选新通道已握手。状态缺 `targetKey` 时按同一目标处理。
+ */
+export function connectedTargetMismatch(status, form) {
+  if (status?.connected !== true) return "";
+  const statusKey = String(status.targetKey || "").trim();
+  if (!statusKey) return "";
+  const formKey = connectionTargetKey(form);
+  return formKey && backendTargetMatchesLocal(statusKey, formKey) ? "" : statusKey;
+}
+
+/** 后端 `targetKey` → 连接摘要里的通道名与地址（串口 `COM3 · 115200`，网络 `主机:端口`）。 */
+export function describeConnectedTargetKey(targetKey) {
+  const key = String(targetKey || "").trim();
+  if (key.startsWith("serial:")) {
+    const rest = key.slice("serial:".length);
+    const colonIdx = rest.lastIndexOf(":");
+    const port = colonIdx > 0 ? rest.slice(0, colonIdx) : rest;
+    const baud = colonIdx > 0 ? rest.slice(colonIdx + 1) : "";
+    return { modeLabel: "串口", targetText: baud ? `${port} · ${baud}` : port };
+  }
+  return { modeLabel: "网络", targetText: formatTargetAddressFromKey(key) };
+}
+
 /** 主动断开当前激光机连接（同步清除后端本进程连通态；存在运行中或待确认任务时返回 busy）。 */
 export async function disconnectControllerConnection(postJsonFn) {
   try {
@@ -1260,6 +1286,19 @@ export function connectionSummaryView(form, status) {
     return { modeLabel, targetReady, targetText, statusText: "未连接", statusTone: "off" };
   }
   if (status.connected) {
+    // 已连接的是另一通道（只点了另一张通道卡）：摘要仍显示接下来操作要用的所选通道，状态如实写“未连接”
+    // 并注明实际连着哪条，不能把所选通道显示成“已连接”，也不能让人以为操作会发往已连接的那条
+    const elsewhereKey = connectedTargetMismatch(status, form);
+    if (elsewhereKey) {
+      const elsewhere = describeConnectedTargetKey(elsewhereKey);
+      return {
+        modeLabel,
+        targetReady,
+        targetText,
+        statusText: `未连接（当前连着${elsewhere.modeLabel} ${elsewhere.targetText}）`,
+        statusTone: "warn",
+      };
+    }
     const live = status.liveStatus;
     if (live?.non_idle) {
       const tone = live.state === "Alarm" ? "bad" : live.busy ? "ok" : "warn";

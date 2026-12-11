@@ -585,9 +585,15 @@ test("P3：uploadRawFile 优先走 /api/upload/raw 二进制直传并仅在 404 
   );
   const imgToolSrc = readFileSync(path.join(srcRoot, "components/workbench/WorkbenchImageTool.jsx"), "utf8");
   assert.doesNotMatch(imgToolSrc, /revokeObjectURL/, "WorkbenchImageTool 卸载时不得吊销由 HomePage 持有的缩略图 blob URL");
-  assert.match(imgToolSrc, /if \(!mountedRef\.current \|\| seq !== uploadSeqRef\.current\) return;/, "WorkbenchImageTool 须在异步上传返回后校验挂载状态与序号");
   const gcToolSrc = readFileSync(path.join(srcRoot, "components/workbench/WorkbenchGcodeTool.jsx"), "utf8");
-  assert.match(gcToolSrc, /if \(!mountedRef\.current \|\| seq !== uploadSeqRef\.current\) return;/, "WorkbenchGcodeTool 须在异步上传返回后校验挂载状态与序号");
+  for (const [name, src] of [["WorkbenchImageTool", imgToolSrc], ["WorkbenchGcodeTool", gcToolSrc]]) {
+    // 异步上传返回后仍要校验“拥有者存活 + 序号未被作废”，只是序号与存活标志改由状态拥有者 HomePage 持有
+    assert.match(src, /const stillCurrent = beginOwnedUpload\(uploadSeqRef, liveRef\);/, `${name} 须按拥有者序号开始上传`);
+    assert.equal((src.match(/if \(!stillCurrent\(\)\) return;/g) || []).length, 2, `${name} 成功与异常分支都须校验序号与存活`);
+    assert.match(src, /const uploadSeqRef = ownerUploadSeqRef \|\| localSeqRef;/, `${name} 优先用拥有者传下来的上传序号`);
+    assert.match(src, /const liveRef = ownerMountedRef \|\| localMountedRef;/, `${name} 优先用拥有者的存活标志`);
+    assert.doesNotMatch(src, /mountedRef\.current \|\| seq/, `${name} 不得再按自身挂载状态丢弃切标签期间完成的上传`);
+  }
   const drawSrc = readFileSync(path.join(srcRoot, "pages/DrawPage.jsx"), "utf8");
   assert.match(drawSrc, /uploadRawFile\(srcBlob,\s*filename,\s*\{\s*purpose:\s*"draw"\s*\}\)/, "画板大导图直传须携带 purpose: draw 避免顶替语音最近上传");
 });

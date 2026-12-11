@@ -645,6 +645,7 @@ impl ApiService {
                     let generation_input = self.with_remembered_work_area(&object);
                     let uploaded_gcode_known_air =
                         (source_type == "gcode").then(|| self.remembered_air_assist(&object));
+                    let generation_seq = self.gcode_materializer.next_generation_seq();
                     match generate_image_or_gcode_artifacts_with_caches(
                         &generation_input,
                         self.upload_root.as_deref(),
@@ -660,7 +661,14 @@ impl ApiService {
                     ) {
                         Ok(Some(generated)) => {
                             let mut artifacts = generated.artifacts;
-                            pending_gcode_job = generated.pending_gcode;
+                            pending_gcode_job = generated.pending_gcode.map(|job| {
+                                self.scope_pending_gcode_job(
+                                    job,
+                                    &object,
+                                    ctx.label(),
+                                    generation_seq,
+                                )
+                            });
                             self.apply_time_calibration(
                                 artifacts.get_mut("time_estimate"),
                                 &object,
@@ -776,6 +784,25 @@ impl ApiService {
         response
     }
 
+    /// 给延迟物化任务补上取代作用域与生成序号：只有同一发起方、同一目标机器、同一素材的较新预览才取代旧预览，
+    /// 另一台机器（或另一发起方）的预览互不取消；新旧按生成开始的先后判断。
+    fn scope_pending_gcode_job(
+        &self,
+        mut job: crate::gcode_materializer::PendingGcodeJob,
+        object: &serde_json::Map<String, serde_json::Value>,
+        origin: &str,
+        generation_seq: u64,
+    ) -> crate::gcode_materializer::PendingGcodeJob {
+        if !job.source_key.is_empty() {
+            let target = self
+                .resolve_target_key_for_request(object)
+                .unwrap_or_default();
+            job.source_key = format!("{origin}|{target}|{}", job.source_key);
+        }
+        job.generation_seq = generation_seq;
+        job
+    }
+
     fn handle_draw_preview(
         &self,
         body: &[u8],
@@ -842,6 +869,7 @@ impl ApiService {
                 draw_image_roots.push(extra.clone());
             }
         }
+        let generation_seq = self.gcode_materializer.next_generation_seq();
         let generated = match generate_draw_artifacts_with_caches(
             &object,
             self.generated_root
@@ -892,7 +920,9 @@ impl ApiService {
             }
         };
         let mut artifacts = generated.artifacts;
-        let pending_gcode = generated.pending_gcode;
+        let pending_gcode = generated
+            .pending_gcode
+            .map(|job| self.scope_pending_gcode_job(job, &object, "draw", generation_seq));
         self.apply_time_calibration(artifacts.get_mut("time_estimate"), &object);
         let workflow_id = format!("draw-{}", next_workflow_id());
         let material = artifacts

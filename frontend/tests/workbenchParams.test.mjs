@@ -11,6 +11,8 @@ import {
   manualParamsPayload,
   materialRecommendationModes,
   resolveTextStyle,
+  beginOwnedUpload,
+  runExclusive,
   workbenchConfirmSendPrompt,
   workbenchFeedbackInputs,
   workbenchInputSignature,
@@ -174,6 +176,82 @@ test("左侧输入或参数修改后，预览签名立即判定为已过期以�
     true,
     "修改材料库预设功率/速度/遍数后旧预览立即判定为过期",
   );
+});
+
+test("后台落盘刀路 SHA 未冻结时开刻确认框明说无法比对重复，不静默跳过防重刻提醒", () => {
+  const base = {
+    artifacts: { gcode_materializing: true, actual_params: { laser_max_power: 500, feed_rate: 1200, passes: 1, power_scale: 1000 } },
+    input: {},
+  };
+  const pending = workbenchConfirmSendPrompt({ workflow: base, material: "椴木", thickness: "3", lastSentSha256: "a".repeat(64) });
+  assert.equal(pending.sha256, "");
+  assert.equal(pending.repeatUnknown, true);
+  assert.match(pending.message.split("\n")[0], /仍在后台生成.*无法比对/);
+  assert.match(pending.message, /挪动材料/);
+
+  // 从没下发过：没有可比对的对象，不加这句
+  const firstEver = workbenchConfirmSendPrompt({ workflow: base, material: "椴木", thickness: "3", lastSentSha256: "" });
+  assert.equal(firstEver.repeatUnknown, false);
+  assert.doesNotMatch(firstEver.message, /无法比对/);
+
+  // 已冻结且不同：正常确认；已冻结且相同：仍走相同刀路提醒
+  const frozen = { ...base, artifacts: { ...base.artifacts, gcode_materializing: false, gcode_sha256: "b".repeat(64) } };
+  const different = workbenchConfirmSendPrompt({ workflow: frozen, lastSentSha256: "a".repeat(64) });
+  assert.equal(different.repeatUnknown, false);
+  assert.doesNotMatch(different.message, /无法比对/);
+  const same = workbenchConfirmSendPrompt({ workflow: frozen, lastSentSha256: "b".repeat(64) });
+  assert.equal(same.danger, true);
+  assert.doesNotMatch(same.message, /无法比对/);
+});
+
+test("工作台上传结果归 HomePage：切换工具标签卸载上传组件后仍写回，移除 / 新上传 / 回填 / 离开工作台才作废", () => {
+  // 拥有者的 ref 跨工具标签存活；组件自己的 ref 随卸载丢失，旧实现在这里直接丢弃结果
+  const seqRef = { current: 0 };
+  const ownerMounted = { current: true };
+  const first = beginOwnedUpload(seqRef, ownerMounted);
+  assert.equal(first(), true, "只切了工具标签（拥有者仍在），上传结果照样写回");
+  const second = beginOwnedUpload(seqRef, ownerMounted);
+  assert.equal(first(), false, "之后又发起的上传使旧结果作废");
+  assert.equal(second(), true);
+  seqRef.current += 1; // 点“移除”或回填最近任务
+  assert.equal(second(), false);
+  const third = beginOwnedUpload(seqRef, ownerMounted);
+  ownerMounted.current = false; // 离开工作台
+  assert.equal(third(), false);
+  assert.equal(beginOwnedUpload({ current: 0 }, null)(), false, "没有存活标志时不写回");
+
+  const home = readPageSource("pages/HomePage.jsx");
+  assert.match(home, /uploadSeqRef=\{imageUploadSeqRef\}\s*ownerMountedRef=\{workbenchMountedRef\}/);
+  assert.match(home, /uploadSeqRef=\{gcodeUploadSeqRef\}\s*ownerMountedRef=\{workbenchMountedRef\}/);
+  assert.match(home, /imageUploadSeqRef\.current \+= 1;\s*setUploadedImagePath\(recall\.imagePath\)/, "回填最近任务作废迟到的图片上传");
+  assert.match(home, /gcodeUploadSeqRef\.current \+= 1;\s*setUploadedGcodePath\(recall\.gcodePath\)/, "回填最近任务作废迟到的 G-code 上传");
+});
+
+test("开刻流程防重入：等刀路落盘 / 确认框期间再点只跑一条流程，结束或抛错后可再次触发", async () => {
+  const flag = { current: false };
+  let runs = 0;
+  let release;
+  const gate = new Promise((resolve) => { release = resolve; });
+  const task = async () => {
+    runs += 1;
+    await gate;
+    return "done";
+  };
+  const first = runExclusive(flag, task);
+  const second = runExclusive(flag, task);
+  assert.equal(await second, undefined);
+  assert.equal(runs, 1);
+  release();
+  assert.equal(await first, "done");
+  assert.equal(flag.current, false);
+
+  await assert.rejects(runExclusive(flag, async () => { throw new Error("boom"); }), /boom/);
+  assert.equal(flag.current, false, "抛错后必须复位，否则按钮永久失效");
+  assert.equal(await runExclusive(flag, async () => 7), 7);
+
+  const home = readPageSource("pages/HomePage.jsx");
+  assert.match(home, /return runExclusive\(confirmSendFlowRef, confirmSendFlow\);/, "工作台开刻按钮须经 runExclusive 防重入");
+  assert.doesNotMatch(home, /const handleConfirmSend = async \(\) => \{\s*if \(!currentWorkflow/, "开刻按钮不得直接进入无防重入的流程");
 });
 
 test("开刻二次确认与相同刀路 SHA-256 重发防烧穿提醒、状态大白话文案", () => {

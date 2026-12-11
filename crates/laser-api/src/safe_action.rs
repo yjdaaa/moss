@@ -1103,7 +1103,9 @@ impl ApiService {
             dispatched: dispatched.clone(),
             succeeded: false,
         };
-        let result = laser_tools::execute_laser_safe_action_with_gate_cancel_and_dispatch(
+        // 动作成功后顺序信道是否干净：脏信道（如 `$$` 还欠终止 `ok`）的句柄不得归还长连接槽复用
+        let channel_clean = std::sync::atomic::AtomicBool::new(false);
+        let result = laser_tools::execute_laser_safe_action_reporting_channel(
             args,
             &opener,
             &|| {
@@ -1121,8 +1123,13 @@ impl ApiService {
             },
             is_mutating_sequential.then_some(&cancel),
             is_mutating_sequential.then_some(dispatched.as_ref()),
+            Some(&channel_clean),
         );
+        let channel_clean = channel_clean.load(std::sync::atomic::Ordering::Acquire);
         cleanup.succeeded = result.success;
+        if !channel_clean {
+            cleanup.allow_recycle = false;
+        }
         if alters_alarm {
             let exclusive_taken = exclusive_bystander_session_slot
                 .lock()
@@ -1131,7 +1138,8 @@ impl ApiService {
             if let Some((bystander_spec, bystander_raw)) = exclusive_taken {
                 let target_key = crate::machine_profiles::connection_target_key(&bystander_spec);
                 let saw_eof = result.detail.as_deref().is_some_and(|d| d.contains("=eof"));
-                if result.success && !saw_eof && !bystander_raw.is_estop_latched() {
+                if result.success && channel_clean && !saw_eof && !bystander_raw.is_estop_latched()
+                {
                     match laser_device::query_realtime_status_once(
                         bystander_raw.as_ref(),
                         std::time::Duration::from_millis(160),

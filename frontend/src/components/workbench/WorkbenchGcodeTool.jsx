@@ -2,6 +2,7 @@ import React, { useEffect, useRef } from "react";
 import { Upload, X } from "lucide-react";
 import { uploadRawFile } from "../../api/client.js";
 import { showAlert } from "../../appDialog.js";
+import { beginOwnedUpload } from "../../workbenchParams.js";
 
 /** 雕刻工作台 ② 加工内容 · 已有 G 码：导入现有 .gcode / .nc 刀路文件。原样搬自 pages/HomePage.jsx（2026-11-16 按职责拆分） */
 export function WorkbenchGcodeTool({
@@ -10,15 +11,21 @@ export function WorkbenchGcodeTool({
   setUploadedGcodePath,
   uploadedGcodeName,
   setUploadedGcodeName,
+  uploadSeqRef: ownerUploadSeqRef = null,
+  ownerMountedRef = null,
 }) {
-  const uploadSeqRef = useRef(0);
-  const mountedRef = useRef(true);
+  // 上传序号与存活标志优先用状态拥有者（HomePage）传下来的：切换工具标签卸载本组件时，已发出的上传返回后
+  // 仍写回拥有者状态；未传时（单独渲染）退回组件自己的
+  const localSeqRef = useRef(0);
+  const localMountedRef = useRef(true);
   useEffect(() => {
-    mountedRef.current = true;
+    localMountedRef.current = true;
     return () => {
-      mountedRef.current = false;
+      localMountedRef.current = false;
     };
   }, []);
+  const uploadSeqRef = ownerUploadSeqRef || localSeqRef;
+  const liveRef = ownerMountedRef || localMountedRef;
   return (
     <div className="tool-body wb-spacer">
       <div className="wb-spacer-2">
@@ -44,11 +51,11 @@ export function WorkbenchGcodeTool({
                   });
                   return;
                 }
-                const seq = ++uploadSeqRef.current;
+                const stillCurrent = beginOwnedUpload(uploadSeqRef, liveRef);
                 addLog("FILE", `正在上传刀路文件: ${file.name}...`, "info");
                 try {
                   const res = await uploadRawFile(file, file.name);
-                  if (!mountedRef.current || seq !== uploadSeqRef.current) return;
+                  if (!stillCurrent()) return;
                   if (res.ok && res.data?.success) {
                     setUploadedGcodePath(res.data.result?.file_path || file.name);
                     setUploadedGcodeName(file.name);
@@ -59,7 +66,7 @@ export function WorkbenchGcodeTool({
                     showAlert(err, { title: "G-code 载入失败", tone: "error" });
                   }
                 } catch (err) {
-                  if (!mountedRef.current || seq !== uploadSeqRef.current) return;
+                  if (!stillCurrent()) return;
                   addLog("FILE", `网络或系统异常: ${err.message}`, "error");
                   showAlert(err.message, { title: "载入异常", tone: "error" });
                 }

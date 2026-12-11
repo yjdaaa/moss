@@ -830,6 +830,55 @@ test("切换通道卡只是查看动作：已连接通道自身的目标没变�
   );
 });
 
+test("只点另一张通道卡：连接摘要如实显示后端仍连着的原通道，工作台不再自行把状态置成未连接，开刻 / 续雕前拦截所选通道", async () => {
+  const { connectedTargetMismatch, describeConnectedTargetKey } = await import("../src/deviceConnection.js");
+  const { readPageSource } = await import("./pageSource.mjs");
+  const serialStatus = { connected: true, checkedAt: 1000, targetKey: "serial:COM3:115200", summary: "Idle" };
+  const networkForm = { connection_mode: "network", network_host: "<device-ip>", network_telnet_port: "23" };
+  const serialForm = { connection_mode: "serial", port: "COM3", baudrate: "115200", network_host: "<device-ip>" };
+
+  assert.equal(connectedTargetMismatch(serialStatus, networkForm), "serial:COM3:115200");
+  assert.equal(connectedTargetMismatch(serialStatus, serialForm), "");
+  assert.equal(connectedTargetMismatch({ ...serialStatus, connected: false }, networkForm), "");
+  assert.equal(connectedTargetMismatch({ connected: true, checkedAt: 1 }, networkForm), "", "状态缺 targetKey 按同一目标处理");
+  assert.equal(
+    connectedTargetMismatch({ connected: true, targetKey: "network:<DEVICE-IP>:23" }, networkForm),
+    "",
+    "主机大小写按后端同口径比较",
+  );
+  assert.equal(
+    connectedTargetMismatch(serialStatus, { connection_mode: "network", network_host: "" }),
+    "serial:COM3:115200",
+    "所选通道没填地址时也如实指出已连的是另一通道",
+  );
+  assert.deepEqual(describeConnectedTargetKey("serial:COM3:115200"), { modeLabel: "串口", targetText: "COM3 · 115200" });
+  assert.deepEqual(describeConnectedTargetKey("network:<device-ip>:23"), { modeLabel: "网络", targetText: "<device-ip>:23" });
+
+  // 串口已连、表单切到网络卡：摘要显示所选网络通道但标“未连接”并注明实际连着的串口，而不是“网络 <device-ip>:23 · 已连接”
+  assert.deepEqual(connectionSummaryView(networkForm, serialStatus), {
+    modeLabel: "网络",
+    targetReady: true,
+    targetText: `${networkForm.network_host}:23`,
+    statusText: "未连接（当前连着串口 COM3 · 115200）",
+    statusTone: "warn",
+  });
+  assert.deepEqual(connectionSummaryView(serialForm, serialStatus), {
+    modeLabel: "串口",
+    targetReady: true,
+    targetText: "COM3 · 115200",
+    statusText: "已连接",
+    statusTone: "ok",
+  });
+
+  const home = readPageSource("pages/HomePage.jsx");
+  assert.doesNotMatch(home, /连接参数已更改，请点击「连接」重新连接设备/, "工作台不得绕过 main.jsx 的通道判断自行清掉连接状态");
+  const gates = home.match(/blockIfConnectedElsewhere\("(?:发送|断点续雕)失败 · 所选通道未连接"\)/g) || [];
+  assert.equal(gates.length, 4, "开刻与续雕在确认前、确认后各拦一次");
+  const sendGate = home.indexOf('if (blockIfConnectedElsewhere("发送失败 · 所选通道未连接")) {');
+  const sendConnected = home.indexOf("let isConnected = connectionStatusRef.current?.connected;");
+  assert.ok(sendGate > 0 && sendGate < sendConnected, "确认后的拦截要在复用“已连接”跳过握手之前");
+});
+
 test("main.jsx 自动断开：忙碌或失败时恢复原连接状态，不再丢弃断开结果", async () => {
   const { readFileSync } = await import("node:fs");
   const source = readFileSync(new URL("../src/main.jsx", import.meta.url), "utf8");

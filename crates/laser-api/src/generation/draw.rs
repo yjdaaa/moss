@@ -644,6 +644,7 @@ pub(crate) fn generate_draw_artifacts_with_caches(
                 gcode_path,
                 gcode_file: gcode_name.clone(),
                 source_key: format!("draw:{}", &fingerprint[..24]),
+                generation_seq: 0,
                 material: material.to_owned(),
                 thickness_mm: thickness,
                 air_assist_notice: None,

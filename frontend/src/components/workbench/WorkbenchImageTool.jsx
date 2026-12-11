@@ -8,6 +8,7 @@ import {
   IMAGE_ENGRAVING_MODE_OPTIONS,
   IMAGE_INTERVAL_SCALE_LIMITS,
   IMAGE_MODE_OPTIONS,
+  beginOwnedUpload,
   imageAdvancedSummary,
 } from "../../workbenchParams.js";
 import QualityPresetBar from "../QualityPresetBar.jsx";
@@ -40,18 +41,24 @@ export function WorkbenchImageTool({
   updateFillSettings,
   maxWidthMm = 1000,
   maxHeightMm = 1000,
+  uploadSeqRef: ownerUploadSeqRef = null,
+  ownerMountedRef = null,
 }) {
   const limitW = Number(maxWidthMm) > 0 ? Number(maxWidthMm) : 1000;
   const limitH = Number(maxHeightMm) > 0 ? Number(maxHeightMm) : 1000;
   const isOutline = imageEngravingMode === "outline";
-  const uploadSeqRef = useRef(0);
-  const mountedRef = useRef(true);
+  // 上传序号与存活标志优先用状态拥有者（HomePage）传下来的：切换工具标签卸载本组件时，已发出的上传返回后
+  // 仍写回拥有者状态；未传时（单独渲染）退回组件自己的
+  const localSeqRef = useRef(0);
+  const localMountedRef = useRef(true);
   useEffect(() => {
-    mountedRef.current = true;
+    localMountedRef.current = true;
     return () => {
-      mountedRef.current = false;
+      localMountedRef.current = false;
     };
   }, []);
+  const uploadSeqRef = ownerUploadSeqRef || localSeqRef;
+  const liveRef = ownerMountedRef || localMountedRef;
   return (
     <div className="tool-body wb-spacer">
       <div className="wb-spacer-2">
@@ -86,11 +93,11 @@ export function WorkbenchImageTool({
                   });
                   return;
                 }
-                const seq = ++uploadSeqRef.current;
+                const stillCurrent = beginOwnedUpload(uploadSeqRef, liveRef);
                 addLog("FILE", `正在上传素材: ${file.name}...`, "info");
                 try {
                   const res = await uploadRawFile(file, file.name);
-                  if (!mountedRef.current || seq !== uploadSeqRef.current) return;
+                  if (!stillCurrent()) return;
                   if (res.ok && res.data?.success) {
                     const savedPath = res.data.result?.file_path || file.name;
                     setUploadedImagePath(savedPath);
@@ -107,7 +114,7 @@ export function WorkbenchImageTool({
                     showAlert(err, { title: "图片上传失败", tone: "error" });
                   }
                 } catch (err) {
-                  if (!mountedRef.current || seq !== uploadSeqRef.current) return;
+                  if (!stillCurrent()) return;
                   addLog("FILE", `网络或系统异常: ${err.message}`, "error");
                   showAlert(err.message, { title: "上传异常", tone: "error" });
                 }

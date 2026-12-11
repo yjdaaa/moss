@@ -1,8 +1,11 @@
 //! 交互预览可选后台异步 `.gcode` 物化引擎（仅在请求显式 `defer_gcode=true` 时启用，默认关闭）。
 //!
 //! 设计不变量：
-//! - 有界懒启动后台池（2 线程，队列上限 16；满队时同步内联回落，不丢任务、不无限堆内存）；
-//! - 同一 `source_key` 新预览到达或显式 `cancel` 时置位 `AtomicBool` 取消旧未完成物化，零残留 `.tmp`/`.gcode` 孤儿文件；
+//! - 有界懒启动后台池（2 线程，队列上限 16 项且排队扫描线 IR 估算合计不超过 [`MAX_QUEUED_IR_BYTES`]；
+//!   满队或超预算时同步内联回落，不丢任务、不无限堆内存）；
+//! - 同一取代键（发起方 + 目标机器 + 素材，见 `source_key`）按生成先后（`generation_seq`）新取代旧：
+//!   较新的预览到达或显式 `cancel` 时置位 `AtomicBool` 取消旧未完成物化，生成较早却后入队的预览不会反杀较新的预览；
+//!   零残留 `.tmp`/`.gcode` 孤儿文件；
 //! - 落盘严格经同目录临时文件 → 显式关闭句柄 → 原子改名（Windows 兼容）→ `ring` 硬件 SHA-256 →
 //!   在 `record_transition_guard_for(&workflow_id)` 下原子回写冻结 `gcode_sha256` 与 `confirmation_snapshot`；
 //! - 发送、严格模式审批、走边框、对位预览与 `/preview` 下载全部经 `ensure_gcode_materialized` 阻塞等待冻结，
@@ -11,7 +14,7 @@
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Condvar, Mutex, RwLock};
+use std::sync::{Arc, Condvar, Mutex, OnceLock, RwLock};
 use std::time::{Duration, Instant};
 
 use laser_core::gcode::DeferredRasterGcode;
@@ -26,12 +29,21 @@ const WORKER_COUNT: usize = 2;
 const MAX_QUEUE_LEN: usize = 16;
 const MAX_RETAINED_TERMINAL_SLOTS: usize = 256;
 const WAIT_TIMEOUT: Duration = Duration::from_secs(60);
+/// 排队中（尚未被工作线程取走）的扫描线 IR 估算内存合计上限：超出时新任务改在请求线程同步落盘。
+/// 单项不受此限（队列为空时照常入队），与同步路径单次生成占用的内存同级。
+const MAX_QUEUED_IR_BYTES: usize = 128 * 1024 * 1024;
+/// 每行 G-code 对应的扫描线 IR 内存上界估算：每段 `(f64, f64, i32)` 24 B 至少产出 1 行、
+/// 每条扫描行约 64 B 至少产出 2 行，另留 `Vec` 扩容余量；回退路径整份文本每行也在此量级内。
+const ESTIMATED_IR_BYTES_PER_LINE: usize = 48;
 
 pub(crate) struct PendingGcodeJob {
     pub(crate) deferred: DeferredRasterGcode,
     pub(crate) gcode_path: PathBuf,
     pub(crate) gcode_file: String,
+    /// 取代键：同一键内新预览取代旧预览。生成函数只填素材部分，路由再补上发起方与目标机器作用域。
     pub(crate) source_key: String,
+    /// 生成开始时领取的序号（[`GcodeMaterializer::next_generation_seq`]）；0 表示未领取，入队时补领。
+    pub(crate) generation_seq: u64,
     pub(crate) material: String,
     pub(crate) thickness_mm: f64,
     pub(crate) air_assist_notice: Option<String>,
@@ -70,6 +82,8 @@ pub(crate) struct MaterializationSlot {
     state: Mutex<SlotState>,
     cv: Condvar,
     finished_seq: AtomicU64,
+    /// 落盘并冻结后的 G-code SHA-256（`Ready` 之前写入），供过程记录按冻结值校验复制附件。
+    frozen_sha256: OnceLock<String>,
 }
 
 impl MaterializationSlot {
@@ -82,6 +96,7 @@ impl MaterializationSlot {
             state: Mutex::new(SlotState::Pending),
             cv: Condvar::new(),
             finished_seq: AtomicU64::new(0),
+            frozen_sha256: OnceLock::new(),
         }
     }
 
@@ -117,22 +132,87 @@ struct MaterializeTask {
     slot: Arc<MaterializationSlot>,
     job: PendingGcodeJob,
     target: MaterializeStoreTarget,
+    /// 入队时的 IR 内存估算，出队时从 `pending_bytes` 扣回。
+    queued_bytes: usize,
 }
 
 struct MaterializerQueue {
     pending: VecDeque<MaterializeTask>,
+    /// 排队任务的 IR 估算内存合计。
+    pending_bytes: usize,
     shutdown: bool,
     active_workers: usize,
+}
+
+impl MaterializerQueue {
+    fn take_at(&mut self, index: usize) -> Option<MaterializeTask> {
+        let task = self.pending.remove(index)?;
+        self.pending_bytes = self.pending_bytes.saturating_sub(task.queued_bytes);
+        Some(task)
+    }
+}
+
+/// 估算一项延迟物化任务排队期间持有的内存（扫描线 IR 或回退路径的整份文本）。
+fn estimated_job_bytes(job: &PendingGcodeJob) -> usize {
+    job.deferred
+        .single_pass_lines
+        .saturating_mul(ESTIMATED_IR_BYTES_PER_LINE)
+}
+
+/// 新任务是否改在请求线程同步落盘：无存活工作线程、队列已满，或加入后排队内存超预算
+/// （队列为空时总允许入队一项，避免大图永远走同步路径）。
+fn should_materialize_inline(
+    active_workers: usize,
+    pending_len: usize,
+    pending_bytes: usize,
+    job_bytes: usize,
+) -> bool {
+    active_workers == 0
+        || pending_len >= MAX_QUEUE_LEN
+        || (pending_len > 0 && pending_bytes.saturating_add(job_bytes) > MAX_QUEUED_IR_BYTES)
+}
+
+/// 同一取代键上新预览与已登记预览的先后判定结果。
+enum SupersedeDecision {
+    /// 没有更早的在册预览，或旧预览已不在册：照常入队。
+    Fresh,
+    /// 本预览较新，取代这个旧预览。
+    Supersedes(Arc<MaterializationSlot>),
+    /// 同键已有生成更晚的预览在册：本预览已过时。
+    Stale,
 }
 
 #[derive(Default)]
 struct SlotRegistry {
     by_workflow: HashMap<String, Arc<MaterializationSlot>>,
     by_file: HashMap<String, Arc<MaterializationSlot>>,
-    by_source_latest: HashMap<String, String>,
+    /// 取代键 → （生成序号, workflow_id）：该键下生成最晚的预览。
+    by_source_latest: HashMap<String, (u64, String)>,
 }
 
 impl SlotRegistry {
+    /// 按生成序号（而非入队先后）判定新旧并登记最新者。
+    fn claim_latest(&mut self, key: &str, seq: u64, workflow_id: &str) -> SupersedeDecision {
+        if let Some((latest_seq, latest_id)) = self.by_source_latest.get(key)
+            && latest_id != workflow_id
+            && *latest_seq > seq
+            && self.by_workflow.contains_key(latest_id)
+        {
+            return SupersedeDecision::Stale;
+        }
+        match self
+            .by_source_latest
+            .insert(key.to_owned(), (seq, workflow_id.to_owned()))
+        {
+            Some((_, prev_id)) if prev_id != workflow_id => self
+                .by_workflow
+                .get(&prev_id)
+                .cloned()
+                .map_or(SupersedeDecision::Fresh, SupersedeDecision::Supersedes),
+            _ => SupersedeDecision::Fresh,
+        }
+    }
+
     fn prune_terminal_slots(&mut self) {
         let mut terminal: Vec<(u64, String, String)> = self
             .by_workflow
@@ -156,7 +236,7 @@ impl SlotRegistry {
             self.by_file.remove(&file);
         }
         self.by_source_latest
-            .retain(|_, wf_id| self.by_workflow.contains_key(wf_id));
+            .retain(|_, (_, wf_id)| self.by_workflow.contains_key(wf_id));
     }
 }
 
@@ -166,6 +246,7 @@ struct MaterializerShared {
     slots: RwLock<SlotRegistry>,
     workers: Mutex<Vec<std::thread::JoinHandle<()>>>,
     finish_seq: AtomicU64,
+    generation_seq: AtomicU64,
 }
 
 pub(crate) struct GcodeMaterializer {
@@ -184,6 +265,7 @@ impl GcodeMaterializer {
             shared: Arc::new(MaterializerShared {
                 queue: Mutex::new(MaterializerQueue {
                     pending: VecDeque::new(),
+                    pending_bytes: 0,
                     shutdown: false,
                     active_workers: 0,
                 }),
@@ -191,8 +273,14 @@ impl GcodeMaterializer {
                 slots: RwLock::new(SlotRegistry::default()),
                 workers: Mutex::new(Vec::new()),
                 finish_seq: AtomicU64::new(1),
+                generation_seq: AtomicU64::new(1),
             }),
         }
+    }
+
+    /// 预览生成开始时领取序号：同一取代键内按它判断新旧，生成较早却后入队的预览不会取代较新的预览。
+    pub(crate) fn next_generation_seq(&self) -> u64 {
+        self.shared.generation_seq.fetch_add(1, Ordering::Relaxed)
     }
 
     /// 严格按 `workers -> queue` 锁序懒启动后台工作线程，杜绝与 `shutdown()` 并发产生孤儿线程，
@@ -264,7 +352,7 @@ impl GcodeMaterializer {
             reg.by_workflow.remove(&slot.workflow_id);
             reg.by_file.remove(&slot.gcode_file);
             reg.by_source_latest
-                .retain(|_, wf_id| wf_id != &slot.workflow_id);
+                .retain(|_, (_, wf_id)| wf_id != &slot.workflow_id);
         }
         let seq = self.shared.finish_seq.fetch_add(1, Ordering::Relaxed);
         slot.finish(SlotState::Cancelled(reason.to_owned()), seq);
@@ -276,7 +364,7 @@ impl GcodeMaterializer {
     pub(crate) fn enqueue_reserved(
         &self,
         slot: Arc<MaterializationSlot>,
-        job: PendingGcodeJob,
+        mut job: PendingGcodeJob,
         target: MaterializeStoreTarget,
     ) {
         if slot.cancel.load(Ordering::Acquire) || target.shutdown_requested.load(Ordering::Acquire)
@@ -286,31 +374,43 @@ impl GcodeMaterializer {
             slot.finish(SlotState::Cancelled(slot.resolved_cancel_reason()), seq);
             return;
         }
+        if job.generation_seq == 0 {
+            job.generation_seq = self.next_generation_seq();
+        }
         if !job.source_key.is_empty() {
-            let superseded_slot = {
-                let mut reg = self
-                    .shared
-                    .slots
-                    .write()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner());
-                reg.by_source_latest
-                    .insert(job.source_key.clone(), slot.workflow_id.clone())
-                    .filter(|prev_id| prev_id != &slot.workflow_id)
-                    .and_then(|prev_id| reg.by_workflow.get(&prev_id).cloned())
-            };
-            if let Some(prev) = superseded_slot {
-                let reason = "该预览已被新预览取代，未落盘刀路，请使用最新预览或重新生成";
-                prev.request_cancel(reason);
-                target.twin_bundle_cache.remove_pending(&prev.gcode_file);
-                self.evict_queued_task(&prev.workflow_id, reason);
+            let decision = self
+                .shared
+                .slots
+                .write()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .claim_latest(&job.source_key, job.generation_seq, &slot.workflow_id);
+            match decision {
+                SupersedeDecision::Fresh => {}
+                SupersedeDecision::Supersedes(prev) => {
+                    let reason = "该预览已被新预览取代，未落盘刀路，请使用最新预览或重新生成";
+                    prev.request_cancel(reason);
+                    target.twin_bundle_cache.remove_pending(&prev.gcode_file);
+                    self.evict_queued_task(&prev.workflow_id, reason);
+                }
+                SupersedeDecision::Stale => {
+                    let reason =
+                        "该预览生成期间已有更新的预览，未落盘刀路，请使用最新预览或重新生成";
+                    slot.request_cancel(reason);
+                    target.twin_bundle_cache.remove_pending(&job.gcode_file);
+                    let seq = self.shared.finish_seq.fetch_add(1, Ordering::Relaxed);
+                    slot.finish(SlotState::Cancelled(reason.to_owned()), seq);
+                    return;
+                }
             }
         }
         self.ensure_workers_started();
 
+        let queued_bytes = estimated_job_bytes(&job);
         let task = MaterializeTask {
             slot: Arc::clone(&slot),
             job,
             target,
+            queued_bytes,
         };
 
         enum Dispatch {
@@ -327,9 +427,15 @@ impl GcodeMaterializer {
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
             if queue.shutdown {
                 Dispatch::ShutdownCancel(task)
-            } else if queue.active_workers == 0 || queue.pending.len() >= MAX_QUEUE_LEN {
+            } else if should_materialize_inline(
+                queue.active_workers,
+                queue.pending.len(),
+                queue.pending_bytes,
+                queued_bytes,
+            ) {
                 Dispatch::InlineFallback(task)
             } else {
+                queue.pending_bytes = queue.pending_bytes.saturating_add(queued_bytes);
                 queue.pending.push_back(task);
                 self.shared.queue_cv.notify_one();
                 Dispatch::Queued
@@ -365,7 +471,7 @@ impl GcodeMaterializer {
                 .iter()
                 .position(|t| t.slot.workflow_id == workflow_id)
             {
-                queue.pending.remove(pos)
+                queue.take_at(pos)
             } else {
                 None
             }
@@ -424,6 +530,15 @@ impl GcodeMaterializer {
         wait_for_slot(&slot)
     }
 
+    /// 取按 `.gcode` 文件名登记的后台物化槽位（非延迟物化或已被清出登记表时返回 `None`）。
+    pub(crate) fn file_slot(&self, filename: &str) -> Option<Arc<MaterializationSlot>> {
+        self.shared
+            .slots
+            .read()
+            .ok()
+            .and_then(|reg| reg.by_file.get(filename).cloned())
+    }
+
     /// 停机清理：按 `workers -> queue` 严格锁序置停机并摘取全部线程句柄，取消未开始任务并 join 等待退出。
     pub(crate) fn shutdown(&self) {
         let (handles, drained_tasks) = {
@@ -440,7 +555,7 @@ impl GcodeMaterializer {
                     .unwrap_or_else(|poisoned| poisoned.into_inner());
                 queue.shutdown = true;
                 let mut out = Vec::with_capacity(queue.pending.len());
-                while let Some(task) = queue.pending.pop_front() {
+                while let Some(task) = queue.take_at(0) {
                     out.push(task);
                 }
                 self.shared.queue_cv.notify_all();
@@ -465,6 +580,22 @@ impl GcodeMaterializer {
         for handle in handles {
             let _ = handle.join();
         }
+    }
+}
+
+/// 阻塞等待槽位落盘冻结并返回冻结的 SHA-256；取消、失败或超时返回原因文字。
+pub(crate) fn wait_frozen_sha256(slot: &MaterializationSlot) -> Result<String, String> {
+    match wait_for_slot(slot) {
+        Ok(()) => slot
+            .frozen_sha256
+            .get()
+            .cloned()
+            .ok_or_else(|| "后台刀路已落盘但未记下冻结的 SHA-256".to_owned()),
+        Err((_, body)) => Err(body
+            .get("result")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("后台刀路物化未完成")
+            .to_owned()),
     }
 }
 
@@ -547,7 +678,7 @@ fn worker_loop(shared: Arc<MaterializerShared>) {
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
             loop {
-                if let Some(task) = queue.pending.pop_front() {
+                if let Some(task) = queue.take_at(0) {
                     break Some(task);
                 }
                 if queue.shutdown {
@@ -567,7 +698,9 @@ fn worker_loop(shared: Arc<MaterializerShared>) {
 }
 
 fn run_materialize_task(shared: &MaterializerShared, task: MaterializeTask) {
-    let MaterializeTask { slot, job, target } = task;
+    let MaterializeTask {
+        slot, job, target, ..
+    } = task;
     let next_seq = || shared.finish_seq.fetch_add(1, Ordering::Relaxed);
 
     if slot.cancel.load(Ordering::Acquire) || target.shutdown_requested.load(Ordering::Acquire) {
@@ -647,6 +780,7 @@ fn run_materialize_task(shared: &MaterializerShared, task: MaterializeTask) {
 
     match commit_result {
         Ok(CommitOutcome::Frozen) => {
+            let _ = slot.frozen_sha256.set(gcode_sha.clone());
             target
                 .twin_bundle_cache
                 .promote_pending(&job.gcode_file, gcode_sha, true);
@@ -760,4 +894,217 @@ fn commit_frozen_gcode_to_store(
         return Ok(CommitOutcome::WorkflowCancelledOrMissing);
     };
     Ok(apply(payload))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tiny_deferred() -> DeferredRasterGcode {
+        let (w, h) = (24usize, 12usize);
+        let mut bmp = laser_core::raster::FlatGrid::new(w, h, 255);
+        for y in 2..h - 2 {
+            for x in 2..w - 2 {
+                if (x * 7 + y * 11) % 3 == 0 {
+                    bmp.data[y * w + x] = 0;
+                }
+            }
+        }
+        let plan = laser_core::raster::raster_plan_flat(&bmp, "horizontal", "scanline").unwrap();
+        let opts = laser_core::gcode::RasterWriterOptions {
+            pixel_size_mm: 0.1,
+            overscan_mm: 1.0,
+            work_area_width_mm: 100.0,
+            work_area_height_mm: 100.0,
+            power: 500,
+            feed_rate: 1800,
+            laser_mode: "M4",
+            snake_scan: true,
+            material: None,
+            safety_note: None,
+            power_scale: Some(1000),
+            dot_width_mm: 0.0,
+            scan_offset_mm: 0.0,
+            origin_offset_mm: (0.0, 0.0),
+            compact_modal: false,
+        };
+        laser_core::gcode::prepare_raster_deferred(
+            &plan,
+            w,
+            h,
+            &opts,
+            1,
+            &laser_core::gcode::MotionProfile::default(),
+        )
+        .unwrap()
+    }
+
+    struct Fixture {
+        dir: tempfile::TempDir,
+        materializer: GcodeMaterializer,
+        target: MaterializeStoreTarget,
+    }
+
+    impl Fixture {
+        fn new() -> Self {
+            Self {
+                dir: tempfile::tempdir().unwrap(),
+                materializer: GcodeMaterializer::new(),
+                target: MaterializeStoreTarget {
+                    store: None,
+                    workflows: Arc::new(Mutex::new(BTreeMap::new())),
+                    twin_bundle_cache: Arc::new(TwinBundleCache::new()),
+                    twin_event_wake: Arc::new(GuardianWake::new()),
+                    shutdown_requested: Arc::new(AtomicBool::new(false)),
+                },
+            }
+        }
+
+        /// 走真实两阶段：登记内存 workflow → 预占槽位 → 入队。
+        fn submit(&self, workflow_id: &str, source_key: &str, generation_seq: u64) -> PathBuf {
+            let gcode_file = format!("{workflow_id}.gcode");
+            let gcode_path = self.dir.path().join(&gcode_file);
+            self.target.workflows.lock().unwrap().insert(
+                workflow_id.to_owned(),
+                serde_json::json!({"status": "preview_ready", "artifacts": {"gcode_file": gcode_file}}),
+            );
+            let slot = self
+                .materializer
+                .reserve_slot(workflow_id.to_owned(), gcode_file.clone());
+            self.materializer.enqueue_reserved(
+                slot,
+                PendingGcodeJob {
+                    deferred: tiny_deferred(),
+                    gcode_path: gcode_path.clone(),
+                    gcode_file,
+                    source_key: source_key.to_owned(),
+                    generation_seq,
+                    material: "椴木".into(),
+                    thickness_mm: 3.0,
+                    air_assist_notice: None,
+                    air_assist: None,
+                    is_draw: false,
+                },
+                self.target.clone(),
+            );
+            gcode_path
+        }
+    }
+
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            self.materializer.shutdown();
+        }
+    }
+
+    #[test]
+    fn supersede_decision_follows_generation_order_within_one_scope_key() {
+        let mut reg = SlotRegistry::default();
+        for wf in ["wf-old", "wf-new", "wf-newer", "wf-other"] {
+            reg.by_workflow.insert(
+                wf.to_owned(),
+                Arc::new(MaterializationSlot::new(
+                    wf.to_owned(),
+                    format!("{wf}.gcode"),
+                )),
+            );
+        }
+        let key = "loopback|tcp:a|img:x";
+        // 生成较晚（seq 2）的先入队
+        assert!(matches!(
+            reg.claim_latest(key, 2, "wf-new"),
+            SupersedeDecision::Fresh
+        ));
+        // 生成较早（seq 1）的后入队：过时，不能反杀较新的
+        assert!(matches!(
+            reg.claim_latest(key, 1, "wf-old"),
+            SupersedeDecision::Stale
+        ));
+        assert_eq!(reg.by_source_latest[key], (2, "wf-new".to_owned()));
+        // 另一台机器（另一取代键）的预览互不影响
+        assert!(matches!(
+            reg.claim_latest("loopback|tcp:b|img:x", 1, "wf-other"),
+            SupersedeDecision::Fresh
+        ));
+        // 生成更晚的预览取代在册的较新者
+        match reg.claim_latest(key, 3, "wf-newer") {
+            SupersedeDecision::Supersedes(prev) => assert_eq!(prev.workflow_id, "wf-new"),
+            _ => panic!("seq 3 应取代 seq 2"),
+        }
+    }
+
+    #[test]
+    fn stale_preview_enqueued_late_is_cancelled_and_newer_one_materializes() {
+        let fx = Fixture::new();
+        let old_seq = fx.materializer.next_generation_seq();
+        let new_seq = fx.materializer.next_generation_seq();
+        let key = "loopback|tcp:a|img:x";
+        let new_path = fx.submit("wf-new", key, new_seq);
+        let old_path = fx.submit("wf-old", key, old_seq);
+
+        assert!(fx.materializer.ensure_workflow_ready("wf-new").is_ok());
+        assert!(new_path.is_file(), "较新的预览必须落盘");
+        let (status, body) = fx
+            .materializer
+            .ensure_workflow_ready("wf-old")
+            .expect_err("过时预览应被取消");
+        assert_eq!(status, 409, "{body}");
+        assert!(!old_path.exists(), "过时预览不得留下刀路文件");
+
+        // 冻结 SHA-256 可供过程记录按值校验
+        let slot = fx.materializer.file_slot("wf-new.gcode").unwrap();
+        let sha = wait_frozen_sha256(&slot).unwrap();
+        assert_eq!(sha, crate::sha256_hex(&std::fs::read(&new_path).unwrap()));
+        let old_slot = fx.materializer.file_slot("wf-old.gcode").unwrap();
+        assert!(wait_frozen_sha256(&old_slot).is_err());
+    }
+
+    #[test]
+    fn previews_for_different_machines_do_not_cancel_each_other() {
+        let fx = Fixture::new();
+        let seq_a = fx.materializer.next_generation_seq();
+        let seq_b = fx.materializer.next_generation_seq();
+        let path_a = fx.submit("wf-a", "loopback|tcp:a|img:x", seq_a);
+        let path_b = fx.submit("wf-b", "loopback|tcp:b|img:x", seq_b);
+        assert!(fx.materializer.ensure_workflow_ready("wf-a").is_ok());
+        assert!(fx.materializer.ensure_workflow_ready("wf-b").is_ok());
+        assert!(path_a.is_file() && path_b.is_file());
+    }
+
+    #[test]
+    fn queued_ir_memory_is_capped_by_byte_budget() {
+        // 无工作线程或队列已满：同步落盘
+        assert!(should_materialize_inline(0, 0, 0, 1));
+        assert!(should_materialize_inline(2, MAX_QUEUE_LEN, 0, 1));
+        // 队列为空时单项总允许入队，即便超过预算
+        assert!(!should_materialize_inline(2, 0, 0, MAX_QUEUED_IR_BYTES * 4));
+        // 加入后不超预算：入队
+        assert!(!should_materialize_inline(
+            2,
+            3,
+            MAX_QUEUED_IR_BYTES / 2,
+            MAX_QUEUED_IR_BYTES / 2
+        ));
+        // 加入后超预算：改同步落盘，不再堆内存
+        assert!(should_materialize_inline(
+            2,
+            1,
+            MAX_QUEUED_IR_BYTES / 2,
+            MAX_QUEUED_IR_BYTES / 2 + 1
+        ));
+        // 估算随刀路行数增长且不为零
+        let job_bytes = estimated_job_bytes(&PendingGcodeJob {
+            deferred: tiny_deferred(),
+            gcode_path: PathBuf::new(),
+            gcode_file: String::new(),
+            source_key: String::new(),
+            generation_seq: 0,
+            material: String::new(),
+            thickness_mm: 3.0,
+            air_assist_notice: None,
+            air_assist: None,
+            is_draw: false,
+        });
+        assert!(job_bytes >= ESTIMATED_IR_BYTES_PER_LINE);
+    }
 }

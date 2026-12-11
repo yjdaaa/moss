@@ -6547,6 +6547,227 @@ fn persistent_session_not_parked_when_disconnect_races_before_slot_replace() {
     assert!(service.has_persistent_session());
 }
 
+/// 复审：发送 / 安全动作直接切到另一台目标并标记已连接时，槽里旧目标的长连接必须释放（不再占着旧串口），
+/// 且新目标随后的干净句柄能停进槽；同一目标重复标记不得误关现有长连接。
+#[test]
+fn switching_connected_target_releases_previous_persistent_session() {
+    use std::sync::Arc;
+
+    let spec_a = laser_device::ConnectionSpec::Serial {
+        port: "COM7".into(),
+        baud_rate: 115_200,
+    };
+    let spec_b = laser_device::ConnectionSpec::Serial {
+        port: "COM8".into(),
+        baud_rate: 115_200,
+    };
+    let service = ApiService::new(
+        test_loopback_settings(),
+        laser_contracts::builtin_material_library(),
+    );
+    service.set_laser_connected_spec(&spec_a);
+    let raw_a: Arc<dyn laser_device::DeviceTransport> =
+        Arc::new(laser_device::FakeGrbl::new(Vec::<String>::new()));
+    let weak_a = Arc::downgrade(&raw_a);
+    service.store_persistent_session(crate::service::PersistentTargetSession {
+        target_key: crate::machine_profiles::connection_target_key(&spec_a),
+        canonical_target: spec_a.canonical_target_key(),
+        raw_transport: raw_a,
+        deferred_handshake: false,
+    });
+    assert!(service.has_persistent_session());
+
+    // 同一目标重复标记：长连接保留
+    service.set_laser_connected_spec(&spec_a);
+    assert!(service.has_persistent_session(), "同一目标不得释放长连接");
+    assert!(weak_a.upgrade().is_some());
+
+    // 切到 B：A 的长连接释放并关闭
+    service.set_laser_connected_spec(&spec_b);
+    assert!(
+        !service.has_persistent_session(),
+        "切换目标后旧目标长连接仍占着槽"
+    );
+    assert!(weak_a.upgrade().is_none(), "旧目标句柄未关闭，串口仍被占用");
+
+    // B 的干净句柄可以停进槽
+    crate::service::recycle_clean_raw_transport(
+        &service.persistent_session,
+        &service.laser_connected,
+        &service.laser_connected_target,
+        &service.shutdown_requested,
+        &service.active_jobs,
+        &service.uncertain_jobs,
+        &service.short_io_targets,
+        &service.target_open_locks,
+        &service.guardian_wake,
+        &spec_b,
+        Arc::new(laser_device::FakeGrbl::new(Vec::<String>::new())),
+    );
+    assert!(service.has_persistent_session(), "新目标句柄应能停进槽");
+}
+
+/// 复审：忙碌接入的机器回到空闲后补握手约需 2 秒；补完时连接目标已切到另一台，不得把上一台写进记住的连接。
+#[test]
+fn deferred_handshake_completion_after_target_switch_keeps_remembered_connection() {
+    use std::sync::Arc;
+
+    let spec_a = laser_device::ConnectionSpec::Tcp {
+        host: "127.0.0.1".into(),
+        port: 2471,
+    };
+    let spec_b = laser_device::ConnectionSpec::Tcp {
+        host: "127.0.0.1".into(),
+        port: 2472,
+    };
+    let key_a = crate::machine_profiles::connection_target_key(&spec_a);
+    let key_b = crate::machine_profiles::connection_target_key(&spec_b);
+    // `$$` 设置 + 终止 ok；`$CD` 回 error:3（非 FluidNC，跳过）
+    let session_a = || crate::service::PersistentTargetSession {
+        target_key: key_a.clone(),
+        canonical_target: spec_a.canonical_target_key(),
+        raw_transport: Arc::new(laser_device::FakeGrbl::new(
+            ["$32=1", "ok", "error:3"].map(str::to_owned),
+        )),
+        deferred_handshake: true,
+    };
+
+    // 对照：仍连着 A，补握手通过后记住 A 并清掉待补握手标记
+    let service = ApiService::new(
+        test_loopback_settings(),
+        laser_contracts::builtin_material_library(),
+    );
+    service.set_laser_connected_spec_with_deferred(&spec_a, true);
+    let mut session = session_a();
+    assert!(
+        service
+            .finish_deferred_handshake_on_idle(&spec_a, &key_a, &mut session)
+            .is_ok()
+    );
+    assert_eq!(
+        service.verified_connection_target_key().as_deref(),
+        Some(key_a.as_str())
+    );
+    assert!(!session.deferred_handshake);
+
+    // 补握手期间已切到 B 并记住 B：A 的补握手结果不得覆盖
+    let service = ApiService::new(
+        test_loopback_settings(),
+        laser_contracts::builtin_material_library(),
+    );
+    service.set_laser_connected_spec(&spec_b);
+    service.remember_verified_connection_with_capabilities(&spec_b, None, None);
+    let mut session = session_a();
+    assert_eq!(
+        service.finish_deferred_handshake_on_idle(&spec_a, &key_a, &mut session),
+        Ok(false),
+        "已不是当前目标的句柄不应被当成可归还"
+    );
+    assert_eq!(
+        service.verified_connection_target_key().as_deref(),
+        Some(key_b.as_str()),
+        "上一台机器的补握手覆盖了当前记住的连接"
+    );
+}
+
+/// 复审：Wi-Fi 单次探活失败后的复核间隔必须等满，守护线程的频繁唤醒不能把它提前打断。
+#[test]
+fn tcp_presence_retry_waits_full_delay_despite_guardian_wakeups() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    // 绑定后立即释放：连接被拒，每轮探活都失败
+    let port = {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.local_addr().unwrap().port()
+    };
+    let service = Arc::new(ApiService::new(
+        test_loopback_settings(),
+        laser_contracts::builtin_material_library(),
+    ));
+    let spec = laser_device::ConnectionSpec::Tcp {
+        host: "127.0.0.1".into(),
+        port,
+    };
+    service.set_laser_connected_spec(&spec);
+    let stop = Arc::new(AtomicBool::new(false));
+    let waker = {
+        let service = service.clone();
+        let stop = stop.clone();
+        std::thread::spawn(move || {
+            while !stop.load(Ordering::Acquire) {
+                service.notify_background_guardian();
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+        })
+    };
+    let delay = std::time::Duration::from_millis(400);
+    let started = std::time::Instant::now();
+    let presence = service.check_connected_target_presence_with_retry(delay);
+    let elapsed = started.elapsed();
+    stop.store(true, Ordering::Release);
+    waker.join().unwrap();
+    assert_eq!(presence["lost"], true, "{presence}");
+    assert!(
+        elapsed >= delay,
+        "复核间隔被唤醒提前打断：只等了 {elapsed:?}（应至少 {delay:?}）"
+    );
+}
+
+/// 复审：安全动作借用长连接后，动作成功但顺序信道脏（`$$` 还欠终止 `ok`）时不得把句柄归还长连接槽；
+/// 信道干净时照常归还。
+#[test]
+fn safe_action_does_not_recycle_dirty_persistent_session() {
+    use std::sync::Arc;
+
+    let spec = laser_device::ConnectionSpec::Tcp {
+        host: "127.0.0.1".into(),
+        port: 2473,
+    };
+    let run = |script: &[&str]| {
+        let service = ApiService::new(
+            test_loopback_settings(),
+            laser_contracts::builtin_material_library(),
+        );
+        service.set_laser_connected_spec(&spec);
+        let fake = laser_device::FakeGrbl::new(script.iter().map(|s| (*s).to_owned()));
+        service.store_persistent_session(crate::service::PersistentTargetSession {
+            target_key: crate::machine_profiles::connection_target_key(&spec),
+            canonical_target: spec.canonical_target_key(),
+            raw_transport: Arc::new(fake.clone()),
+            deferred_handshake: false,
+        });
+        assert!(service.has_persistent_session());
+        let result = service.handle_safe_action(
+            &laser_contracts::LaserSafeActionArgs {
+                action: "laser_off".into(),
+                confirmed: Some(true),
+                connection_mode: Some("network".into()),
+                host: Some("127.0.0.1".into()),
+                telnet_port: Some(2473),
+                ..Default::default()
+            },
+            &laser_contracts::CallerContext::Loopback,
+        );
+        (service, fake, result)
+    };
+
+    // `$$` 设置行后插入 ALARM:，`$$` 的终止 ok 晚到：关光成功，但信道脏，不归还
+    let (service, fake, result) = run(&["$32=1", "ALARM:1", "ok", "ok", "ok"]);
+    assert!(result.success, "{result:?}");
+    assert_eq!(fake.lines(), vec!["$$", "M5", "S0"]);
+    assert!(
+        !service.has_persistent_session(),
+        "脏信道句柄被归还长连接槽"
+    );
+
+    // 对照：握手收齐终止 ok，信道干净，照常归还
+    let (service, fake, result) = run(&["$32=1", "ok", "ok", "ok"]);
+    assert!(result.success, "{result:?}");
+    assert_eq!(fake.lines(), vec!["$$", "M5", "S0"]);
+    assert!(service.has_persistent_session(), "干净句柄应归还长连接槽");
+}
+
 /// 复审 #4：持久串口句柄探活读到 EOF / 写失败时，即使端口仍在枚举表里、或连接时未枚举，也必须判定掉线；
 /// 正常应答则保持在线并把句柄放回。
 #[test]

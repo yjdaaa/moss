@@ -968,6 +968,7 @@ pub(crate) fn generate_image_or_gcode_artifacts_with_caches(
                     gcode_path,
                     gcode_file: gcode_name.clone(),
                     source_key: format!("img:{image_file}"),
+                    generation_seq: 0,
                     material: material.to_owned(),
                     thickness_mm: thickness,
                     air_assist_notice: None,

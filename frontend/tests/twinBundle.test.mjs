@@ -10,6 +10,7 @@ import {
   MTPB_MASK_U8,
   MTPB_MAX_RASTER_SIDE,
   MTPB_VERSION,
+  align4,
   decodeTwinBundle,
   isMtpbBuffer,
   parseGcodeCompact,
@@ -385,4 +386,20 @@ test("decodeTwinBundle 在分配掩码前拒绝超大光栅尺寸，且 1-bit �
   const ok = decodeTwinBundle(patch(base(), { maskLen: 10 }));
   assert.equal(ok.raster.maskU8.length, 78);
   assert.equal(ok.raster.maskU8[0], Math.round(0.6 * 255));
+});
+
+test("align4 对超过 2^31 的 u32 偏移不溢出，畸形掩码长度由越界校验拒绝而非抛原生 RangeError", () => {
+  assert.equal(align4(0), 0);
+  assert.equal(align4(1), 4);
+  assert.equal(align4(4), 4);
+  assert.equal(align4(5), 8);
+  assert.equal(align4(0x7ffffffd), 0x80000000);
+  assert.equal(align4(0x80000001), 0x80000004);
+  assert.equal(align4(0xfffffffd), 0x100000000);
+  assert.equal(align4(0xffffffff), 0x100000000);
+
+  // 头里声明 0xFFFFFFFD 字节掩码：旧实现 align4 得 0，光栅段长度校验被绕过，随后 new Uint8Array 抛原生 RangeError
+  const buf = buildRasterMtpbBuffer({ width: 13, height: 6, encoding: MTPB_MASK_1BIT });
+  new DataView(buf).setUint32(92, 0xfffffffd, true);
+  assert.throws(() => decodeTwinBundle(buf), /光栅段长度越界/);
 });

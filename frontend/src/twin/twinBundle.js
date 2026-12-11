@@ -24,8 +24,9 @@ const MAX_AUTO_RASTER_DIM = 4096;
 export const MTPB_MAX_RASTER_SIDE = 16384;
 export const MTPB_MAX_RASTER_PIXELS = 1 << 27;
 
-function align4(n) {
-  return (n + 3) & ~3;
+/** 向上取整到 4 的倍数。头部字段是 u32，不能用 `(n + 3) & ~3`：32 位位运算在 n ≥ 2^31 - 3 时溢出成负数或 0，会让越界校验失效。 */
+export function align4(n) {
+  return Math.ceil(n / 4) * 4;
 }
 
 function clamp(v, min, max) {

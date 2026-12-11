@@ -1090,3 +1090,125 @@ fn p3_materializer_shutdown_cancels_instead_of_inline_writing() {
         "关停期被取消的任务不得落盘写入 .gcode 文件"
     );
 }
+
+/// `defer_gcode=true` 预览的 G-code 附件在后台落盘后按冻结 SHA-256 校验补存（过程记录），内容与冻结值一致。
+#[test]
+fn p3_deferred_gcode_trace_attachment_is_copied_after_materialization_with_frozen_sha() {
+    let (temp, service) = p3_test_service();
+    laser_runtime::settings_store::update(
+        &laser_runtime::settings_store::settings_path(temp.path()),
+        |map| {
+            map.insert(
+                laser_runtime::process_trace::SETTING_KEY.into(),
+                serde_json::json!(true),
+            );
+            Ok(())
+        },
+    )
+    .unwrap();
+    service.process_trace().unwrap().invalidate();
+
+    let png = sample_photo_png(80, 80);
+    let up = http_post_raw_upload(Some("trace.png"), "application/octet-stream", &png, "");
+    let up_json = parse_json_response(&service.handle_http(&up));
+    let image_file = up_json["result"]["file_path"].as_str().unwrap().to_owned();
+    let (st, resp) = service.dispatch_json(
+        "POST",
+        "/api/workflow",
+        &serde_json::json!({
+            "action": "preview",
+            "source_type": "image",
+            "image_file": image_file,
+            "material": "椴木",
+            "thickness_mm": 3.0,
+            "width_mm": 16.0,
+            "height_mm": 16.0,
+            "pixel_size_mm": 0.2,
+            "image_mode": "dither",
+            "defer_gcode": true
+        }),
+        laser_contracts::CallerContext::Loopback,
+    );
+    assert_eq!(st, 200, "{resp}");
+    let wf_id = resp["result"]["workflow_id"].as_str().unwrap().to_owned();
+    let gcode_file = resp["result"]["artifacts"]["gcode_file"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    service
+        .ensure_gcode_materialized(&wf_id)
+        .expect("materialized");
+    let (_, status) = service.dispatch_json(
+        "POST",
+        "/api/workflow",
+        &serde_json::json!({"action": "status", "workflow_id": wf_id}),
+        laser_contracts::CallerContext::Loopback,
+    );
+    let frozen = status["result"]["artifacts"]["gcode_sha256"]
+        .as_str()
+        .expect("frozen sha")
+        .to_owned();
+
+    let trace = service.process_trace().unwrap();
+    let rows = |trace: &laser_runtime::ProcessTrace| -> Vec<serde_json::Value> {
+        trace.flush();
+        let Ok(mut days) = std::fs::read_dir(trace.dir()) else {
+            return Vec::new();
+        };
+        let Some(Ok(day)) = days.next() else {
+            return Vec::new();
+        };
+        std::fs::read_to_string(
+            day.path()
+                .join(laser_runtime::process_trace::TIMELINE_JSONL),
+        )
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|l| serde_json::from_str(l).ok())
+        .collect()
+    };
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let attachment = loop {
+        if let Some(row) = rows(trace)
+            .into_iter()
+            .find(|row| row["kind"] == "generate_attachment" && row["name"] == gcode_file)
+        {
+            break row;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "后台落盘后应补存 G-code 附件：{:?}",
+            rows(trace)
+        );
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    };
+    assert_eq!(attachment["gcode_sha256"], frozen.as_str());
+    trace.flush();
+    let saved = trace.dir().join(attachment["saved"].as_str().unwrap());
+    assert_eq!(
+        crate::sha256_hex(&std::fs::read(&saved).unwrap()),
+        frozen,
+        "附件内容必须与冻结 SHA-256 一致"
+    );
+    let generate = rows(trace)
+        .into_iter()
+        .find(|row| row["kind"] == "generate" && row["workflow_id"] == wf_id.as_str())
+        .expect("generate row");
+    let entry = generate["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["field"] == "gcode_file")
+        .cloned()
+        .unwrap();
+    assert!(
+        entry["saved"].is_null(),
+        "生成时尚未落盘，不得记成已保存: {entry}"
+    );
+    assert!(
+        rows(trace)
+            .iter()
+            .all(|row| !(row["kind"] == "attachment_failed" && row["name"] == gcode_file)),
+        "成功补存不应再记失败"
+    );
+}

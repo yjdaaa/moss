@@ -1354,12 +1354,13 @@ impl ApiService {
         };
         let mut files = Vec::new();
         let mut saved_names = Vec::new();
+        let gcode_materializing = artifacts
+            .get("gcode_materializing")
+            .and_then(serde_json::Value::as_bool)
+            == Some(true);
+        let mut gcode_deferred = false;
         for key in ARTIFACT_FILE_KEYS {
             let Some(name) = artifacts.get(*key).and_then(|v| v.as_str()) else {
-                continue;
-            };
-            let Some(source) = self.find_artifact_file(name) else {
-                files.push(serde_json::json!({"field": key, "name": name, "saved": null}));
                 continue;
             };
             let stem = format!("{}-{key}", workflow_id.unwrap_or("preview"));
@@ -1369,6 +1370,23 @@ impl ApiService {
                 .flatten()
                 .map(str::trim)
                 .filter(|sha| !sha.is_empty());
+            if *key == "gcode_file" && frozen_sha.is_none() && gcode_materializing {
+                // `defer_gcode=true`：刀路文件此刻可能还没落盘、SHA-256 也还没冻结；等后台落盘冻结后
+                // 按冻结值校验复制并另记一步，失败如实记 `attachment_failed`，这里不冒充已保存
+                self.trace_materialized_gcode_later(&trace, workflow_id, name, stem);
+                gcode_deferred = true;
+                files.push(serde_json::json!({
+                    "field": key,
+                    "name": name,
+                    "saved": null,
+                    "pending": "gcode_materializing",
+                }));
+                continue;
+            }
+            let Some(source) = self.find_artifact_file(name) else {
+                files.push(serde_json::json!({"field": key, "name": name, "saved": null}));
+                continue;
+            };
             let saved = match frozen_sha {
                 Some(sha) => trace.copy_file_verified("laser", &stem, &source, sha),
                 None => trace.copy_file("laser", &stem, &source),
@@ -1419,7 +1437,7 @@ impl ApiService {
         .collect::<Vec<_>>()
         .join(" ");
         let step = format!(
-            "生成预览完成（{}）：{what}{}，产物已存 {} 个文件{}",
+            "生成预览完成（{}）：{what}{}，产物已存 {} 个文件{}{}",
             origin_label(origin),
             if material.is_empty() {
                 String::new()
@@ -1431,6 +1449,11 @@ impl ApiService {
                 String::new()
             } else {
                 format!("：{}", saved_names.join("、"))
+            },
+            if gcode_deferred {
+                "；G-code 后台落盘后校验补存"
+            } else {
+                ""
             }
         );
         let mut fields = serde_json::json!({
@@ -1490,16 +1513,133 @@ impl ApiService {
 
     /// 只在生成目录、上传目录与预览目录里按文件名找（不接受路径，防止越界）。
     fn find_artifact_file(&self, name: &str) -> Option<std::path::PathBuf> {
-        if name.is_empty() || name.contains(['/', '\\']) || name == "." || name == ".." {
-            return None;
-        }
+        find_artifact_in(&self.artifact_roots(), name)
+    }
+
+    fn artifact_roots(&self) -> Vec<std::path::PathBuf> {
         self.generated_root
             .iter()
             .chain(self.upload_root.iter())
             .chain(self.preview_roots.iter())
-            .map(|root| root.join(name))
-            .find(|path| path.is_file())
+            .cloned()
+            .collect()
     }
+
+    /// `defer_gcode=true` 预览的 G-code 附件：在后台线程等该文件落盘并冻结 SHA-256，再按冻结值校验复制
+    /// （`copy_file_verified`，内容不符时由记录器删除附件并记 `attachment_failed`），成功另记一步 `generate_attachment`；
+    /// 物化被取消、失败、超时或找不到文件时记 `attachment_failed`，不记成已保存。不阻塞预览请求本身。
+    fn trace_materialized_gcode_later(
+        &self,
+        trace: &laser_runtime::ProcessTrace,
+        workflow_id: Option<&str>,
+        name: &str,
+        stem: String,
+    ) {
+        let flow = laser_flow(workflow_id);
+        let workflow_id = workflow_id.map(str::to_owned);
+        let name = name.to_owned();
+        let Some(slot) = self.gcode_materializer.file_slot(&name) else {
+            record_gcode_attachment_failed(
+                trace,
+                &flow,
+                workflow_id.as_deref(),
+                &name,
+                "找不到后台刀路物化任务，无法按冻结 SHA-256 校验",
+            );
+            return;
+        };
+        let roots = self.artifact_roots();
+        let task_trace = trace.clone();
+        let task_flow = flow.clone();
+        let task_workflow_id = workflow_id.clone();
+        let task_name = name.clone();
+        let spawned = std::thread::Builder::new()
+            .name("moss-trace-gcode".into())
+            .spawn(move || {
+                let (trace, flow, workflow_id, name) =
+                    (task_trace, task_flow, task_workflow_id, task_name);
+                let sha = match crate::gcode_materializer::wait_frozen_sha256(&slot) {
+                    Ok(sha) => sha,
+                    Err(reason) => {
+                        record_gcode_attachment_failed(
+                            &trace,
+                            &flow,
+                            workflow_id.as_deref(),
+                            &name,
+                            &reason,
+                        );
+                        return;
+                    }
+                };
+                let Some(source) = find_artifact_in(&roots, &name) else {
+                    record_gcode_attachment_failed(
+                        &trace,
+                        &flow,
+                        workflow_id.as_deref(),
+                        &name,
+                        "刀路已落盘，但在生成目录里找不到该文件",
+                    );
+                    return;
+                };
+                // 复制失败（读不到、超出待写预算等）时记录器自己会记 `attachment_failed`
+                if let Some(rel) = trace.copy_file_verified("laser", &stem, &source, &sha) {
+                    trace.record(
+                        "laser",
+                        &flow,
+                        "generate_attachment",
+                        &format!("后台刀路已落盘，G-code 附件按冻结 SHA-256 校验后补存：{rel}"),
+                        serde_json::json!({
+                            "workflow_id": workflow_id,
+                            "field": "gcode_file",
+                            "name": name,
+                            "saved": rel,
+                            "gcode_sha256": sha,
+                        }),
+                    );
+                }
+            });
+        if let Err(error) = spawned {
+            record_gcode_attachment_failed(
+                trace,
+                &flow,
+                workflow_id.as_deref(),
+                &name,
+                &format!("无法启动附件补存线程：{error}"),
+            );
+        }
+    }
+}
+
+/// 只在给定目录里按文件名找（不接受路径，防止越界）。
+fn find_artifact_in(roots: &[std::path::PathBuf], name: &str) -> Option<std::path::PathBuf> {
+    if name.is_empty() || name.contains(['/', '\\']) || name == "." || name == ".." {
+        return None;
+    }
+    roots
+        .iter()
+        .map(|root| root.join(name))
+        .find(|path| path.is_file())
+}
+
+fn record_gcode_attachment_failed(
+    trace: &laser_runtime::ProcessTrace,
+    flow: &str,
+    workflow_id: Option<&str>,
+    name: &str,
+    error: &str,
+) {
+    trace.record(
+        "laser",
+        flow,
+        "attachment_failed",
+        &format!("G-code 附件「{name}」没保存：{error}"),
+        serde_json::json!({
+            "workflow_id": workflow_id,
+            "field": "gcode_file",
+            "name": name,
+            "error": error,
+        }),
+    );
 }
 
 #[cfg(test)]
@@ -2031,6 +2171,73 @@ mod tests {
             .lines()
             .map(|l| serde_json::from_str(l).unwrap())
             .collect()
+    }
+
+    /// 轮询时间线直到出现满足条件的一行（后台线程补记），最多等 5 秒。
+    fn wait_timeline_row(
+        service: &ApiService,
+        tmp: &std::path::Path,
+        pred: impl Fn(&serde_json::Value) -> bool,
+    ) -> Option<serde_json::Value> {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            service.process_trace().unwrap().flush();
+            if let Some(row) = timeline_rows(tmp).into_iter().find(|row| pred(row)) {
+                return Some(row);
+            }
+            if std::time::Instant::now() >= deadline {
+                return None;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    }
+
+    /// `defer_gcode=true` 的预览生成时刀路还没落盘：不得记成已保存，也不能绕过冻结 SHA-256 复制；
+    /// 后台物化被撤销时如实记 `attachment_failed`。
+    #[test]
+    fn deferred_gcode_attachment_waits_for_materialization_and_records_failure() {
+        let tmp = tempfile::tempdir().unwrap();
+        let generated = tmp.path().join("generated_assets");
+        std::fs::create_dir_all(&generated).unwrap();
+        let service = enabled_service(tmp.path()).with_generated_root(generated.clone());
+        let slot = service
+            .gcode_materializer
+            .reserve_slot("wf-defer".into(), "img-defer.gcode".into());
+        service.trace_generation(
+            "/api/workflow",
+            "desktop",
+            Some("wf-defer"),
+            &serde_json::Map::new(),
+            &serde_json::json!({"gcode_file": "img-defer.gcode", "gcode_materializing": true}),
+        );
+        service.process_trace().unwrap().flush();
+        let generate = timeline_rows(tmp.path())
+            .into_iter()
+            .find(|row| row["kind"] == "generate")
+            .expect("generate row");
+        let gcode = generate["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|f| f["field"] == "gcode_file")
+            .expect("gcode entry");
+        assert!(gcode["saved"].is_null(), "{gcode}");
+        assert_eq!(gcode["pending"], "gcode_materializing", "{gcode}");
+
+        // 物化被撤销：补记线程如实记失败，不留成功记录
+        service
+            .gcode_materializer
+            .abort_reserved(&slot, &service.twin_bundle_cache);
+        let failed = wait_timeline_row(&service, tmp.path(), |row| {
+            row["kind"] == "attachment_failed" && row["name"] == "img-defer.gcode"
+        })
+        .expect("物化撤销后应记 attachment_failed");
+        assert_eq!(failed["workflow_id"], "wf-defer");
+        assert!(
+            timeline_rows(tmp.path())
+                .iter()
+                .all(|row| row["kind"] != "generate_attachment")
+        );
     }
 
     #[test]

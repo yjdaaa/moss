@@ -161,6 +161,10 @@ struct CachedItem<T> {
     last_used: AtomicU64,
 }
 
+/// 文件指纹采样的头、尾字节数：长度与 mtime 相同的原地覆盖写（mtime 粒度内、或 Windows 上无 inode 可比）
+/// 仍能被头尾内容区分；只读最多 8 KiB，远低于整文件读盘重算 SHA-256 的成本。
+const STAMP_SAMPLE_BYTES: u64 = 4096;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct FileStamp {
     len: u64,
@@ -169,6 +173,11 @@ struct FileStamp {
     dev: u64,
     #[cfg(unix)]
     ino: u64,
+    /// 非 Unix（Windows）没有 inode：创建时间可区分“删除后重建 / 原子改名替换”的新文件。
+    #[cfg(not(unix))]
+    created: Option<SystemTime>,
+    /// 头尾采样内容的 SHA-256。
+    sample: [u8; 32],
 }
 
 fn file_stamp(path: &Path) -> Option<FileStamp> {
@@ -176,6 +185,7 @@ fn file_stamp(path: &Path) -> Option<FileStamp> {
     if !meta.is_file() {
         return None;
     }
+    let sample = sample_digest(path, meta.len())?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
@@ -184,6 +194,7 @@ fn file_stamp(path: &Path) -> Option<FileStamp> {
             mtime: meta.modified().ok(),
             dev: meta.dev(),
             ino: meta.ino(),
+            sample,
         })
     }
     #[cfg(not(unix))]
@@ -191,8 +202,25 @@ fn file_stamp(path: &Path) -> Option<FileStamp> {
         Some(FileStamp {
             len: meta.len(),
             mtime: meta.modified().ok(),
+            created: meta.created().ok(),
+            sample,
         })
     }
+}
+
+/// 读文件头尾各至多 [`STAMP_SAMPLE_BYTES`] 字节求 SHA-256（短文件即整文件）；读失败返回 `None`（按未命中处理）。
+fn sample_digest(path: &Path, len: u64) -> Option<[u8; 32]> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut file = std::fs::File::open(path).ok()?;
+    let head_len = len.min(STAMP_SAMPLE_BYTES);
+    let tail_start = len.saturating_sub(STAMP_SAMPLE_BYTES).max(head_len);
+    let mut buf = Vec::with_capacity((head_len + (len - tail_start)) as usize);
+    (&mut file).take(head_len).read_to_end(&mut buf).ok()?;
+    if tail_start < len {
+        file.seek(SeekFrom::Start(tail_start)).ok()?;
+        file.take(len - tail_start).read_to_end(&mut buf).ok()?;
+    }
+    Some(crate::sha256_bytes(&buf))
 }
 
 struct FileDigestRecord {
@@ -598,5 +626,42 @@ mod tests {
             None,
             "文件长度变更后必须失效并退回读盘重算 SHA-256"
         );
+    }
+
+    /// 同长度、同 mtime 的原地覆盖写（mtime 粒度内连续写，或 Windows 上无 inode 可比）也必须失效，不得串图。
+    #[test]
+    fn immutable_file_digest_invalidates_on_same_length_rewrite_with_same_mtime() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = RasterDagCache::new();
+        for (len, flip_at) in [(64usize, 0usize), (64, 63), (20_000, 100), (20_000, 19_999)] {
+            let file = dir
+                .path()
+                .join(format!("1700000000_0123456789_{len}_{flip_at}.png"));
+            let original: Vec<u8> = (0..len).map(|i| (i % 251) as u8).collect();
+            std::fs::write(&file, &original).unwrap();
+            let sha = [0x5A; 32];
+            cache.register_immutable_file(&file, sha);
+            let canonical = std::fs::canonicalize(&file).unwrap();
+            assert_eq!(cache.lookup_immutable_file_digest(&canonical), Some(sha));
+            let mtime = std::fs::metadata(&file).unwrap().modified().unwrap();
+
+            let mut rewritten = original.clone();
+            rewritten[flip_at] ^= 0xFF;
+            std::fs::write(&file, &rewritten).unwrap();
+            std::fs::File::options()
+                .write(true)
+                .open(&file)
+                .unwrap()
+                .set_modified(mtime)
+                .unwrap();
+            let meta = std::fs::metadata(&file).unwrap();
+            assert_eq!(meta.len(), len as u64);
+            assert_eq!(meta.modified().unwrap(), mtime);
+            assert_eq!(
+                cache.lookup_immutable_file_digest(&canonical),
+                None,
+                "len={len} flip_at={flip_at}：同长度同 mtime 覆盖写后命中了旧摘要"
+            );
+        }
     }
 }

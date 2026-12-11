@@ -23,6 +23,7 @@ import {
   recordControllerOverride,
   resolveTextStyle,
   textBorderCutAllowed,
+  runExclusive,
   workbenchConfirmSendPrompt,
   workbenchFeedbackInputs,
   workbenchInputSignature,
@@ -66,6 +67,8 @@ import { loadWorkbenchPreviewUrl, useWorkbenchAssets } from "../components/workb
 import { pickThicknessForMaterial } from "../materialSelectState.js";
 import {
   DEVICE_LOG_EVENT,
+  connectedTargetMismatch,
+  describeConnectedTargetKey,
   disconnectControllerConnection,
   probeControllerConnection,
   readBufferedDeviceLogs,
@@ -286,6 +289,17 @@ export function HomePage({
     }
   }, [activeJobs, connectionMode, serialPort, baudrate, networkHost, telnetPort]);
 
+  // 图片 / G-code 上传的序号与存活标志归状态拥有者：切换工具标签卸载上传组件时，已发出的上传返回后仍写回这里，
+  // 回到标签能看到、不用重传；离开工作台（本页卸载）才丢弃。移除、换文件、回填最近任务都递增序号作废迟到结果
+  const imageUploadSeqRef = useRef(0);
+  const gcodeUploadSeqRef = useRef(0);
+  const workbenchMountedRef = useRef(true);
+  useEffect(() => {
+    workbenchMountedRef.current = true;
+    return () => {
+      workbenchMountedRef.current = false;
+    };
+  }, []);
   const [uploadedImagePath, setUploadedImagePath] = useState("");
   const [uploadedImageName, setUploadedImageName] = useState("");
   const [uploadedImageThumb, setUploadedImageThumb] = useState("");
@@ -402,6 +416,7 @@ export function HomePage({
     if (recall.textOrigin) setTextOrigin(recall.textOrigin);
     if (recall.textBorder) setTextBorder(recall.textBorder);
     if (recall.imagePath != null) {
+      imageUploadSeqRef.current += 1;
       setUploadedImagePath(recall.imagePath);
       setUploadedImageName(recall.imageName || recall.imagePath);
       setUploadedImageThumb("");
@@ -412,6 +427,7 @@ export function HomePage({
     if (recall.imageMode) setImageMode(recall.imageMode);
     if (recall.imageExtras) setImageExtras(recall.imageExtras);
     if (recall.gcodePath != null) {
+      gcodeUploadSeqRef.current += 1;
       setUploadedGcodePath(recall.gcodePath);
       setUploadedGcodeName(recall.gcodeName || recall.gcodePath);
     }
@@ -442,7 +458,9 @@ export function HomePage({
     );
   };
 
-  // 切换连接方式、串口、波特率或网络控制器地址时复位旧连接状态，避免界面误显绿灯或跳过新目标握手探测
+  // 切换连接方式、串口、波特率或网络控制器地址时作废进行中的握手探测（旧目标的结果不再回写）。
+  // 连接状态的复位与断开统一由 main.jsx 按 connectedChannelTargetChanged 判断：只点另一张通道卡时后端仍连着原通道，
+  // 这里不能再把状态置成未连接；所选通道没握手过的问题由开刻 / 续雕前的 connectedTargetMismatch 门禁拦截。
   const connectionTargetKey =
     connectionMode === "serial"
       ? `serial:${serialPort}:${baudrate}`
@@ -453,12 +471,8 @@ export function HomePage({
     if (prevConnectionKeyRef.current !== connectionTargetKey) {
       prevConnectionKeyRef.current = connectionTargetKey;
       probeEpochRef.current += 1;
-      setConnectionStatus?.({
-        connected: false,
-        summary: "连接参数已更改，请点击「连接」重新连接设备",
-      });
     }
-  }, [connectionTargetKey, setConnectionStatus]);
+  }, [connectionTargetKey]);
 
   // Save to local storage only for keys whose value actually changed
   const persistedRef = useRef({});
@@ -534,6 +548,18 @@ export function HomePage({
       addLog("DEVICE", outcome.text, outcome.logLevel || "ok");
     }
     return outcome.connected;
+  };
+
+  // 已连接的是另一通道（只点了另一张通道卡）：所选通道没握手过，不能拿原通道的“已连接”去发送，拦下并说明
+  const blockIfConnectedElsewhere = (title) => {
+    const elsewhereKey = connectedTargetMismatch(connectionStatusRef.current, connectionForm);
+    if (!elsewhereKey) return false;
+    const { modeLabel, targetText } = describeConnectedTargetKey(elsewhereKey);
+    const selected = drawTargetReady(connectionForm) ? drawTargetLabel(connectionForm) : "未填写完整的通道";
+    const msg = `当前连着的是${modeLabel} ${targetText}，但所选通道是 ${selected}。请在连接面板切回已连接的通道，或先连接所选通道后再试。`;
+    addLog("GATE", `发送被安全门禁拦截：${msg}`, "warn");
+    showAlert(msg, { title, tone: "warning" });
+    return true;
   };
 
   const handleQuickConnect = async () => {
@@ -908,8 +934,13 @@ export function HomePage({
     }
   };
 
-  // Confirm Send
-  const handleConfirmSend = async () => {
+  // Confirm Send：等刀路落盘与等确认框期间连点按钮只跑一条流程（runExclusive 防重入）
+  const confirmSendFlowRef = useRef(false);
+  const handleConfirmSend = () => {
+    if (sendInFlightRef.current) return undefined;
+    return runExclusive(confirmSendFlowRef, confirmSendFlow);
+  };
+  const confirmSendFlow = async () => {
     if (!currentWorkflow?.workflow_id) {
       showAlert("请先点击【计算加工轨迹】，预览并确认加工参数后方可发送", { title: "尚未生成预览", tone: "warning" });
       return;
@@ -975,6 +1006,7 @@ export function HomePage({
       }
     }
 
+    if (blockIfConnectedElsewhere("发送失败 · 所选通道未连接")) return;
     const targetName = drawTargetReady(connectionForm) ? drawTargetLabel(connectionForm) : "";
     const safetyWarning = resolveSoftLimitSendWarning(connectionForm, undefined, connectionStatus);
     const prompt = workbenchConfirmSendPrompt({
@@ -1011,6 +1043,10 @@ export function HomePage({
     // 确认后立刻锁入 preparing，消除自动握手期间按钮仍可重复点击导致的双发窗口
     setOverlayStatus("preparing");
     try {
+      if (blockIfConnectedElsewhere("发送失败 · 所选通道未连接")) {
+        setOverlayStatus(prevOverlayStatus);
+        return;
+      }
       // 优化 2: 点击确认开刻后自动兜底校验握手（读取最新 connectionStatusRef 防止确认框悬停期间掉线）
       let isConnected = connectionStatusRef.current?.connected;
       if (!isConnected) {
@@ -1118,6 +1154,7 @@ export function HomePage({
     }
     if (!canResumeJob(sendProgress, overlayStatus)) return;
 
+    if (blockIfConnectedElsewhere("断点续雕失败 · 所选通道未连接")) return;
     const startLine = getResumeStartLine(sendProgress);
     const totalLines = sendProgress?.total || 0;
     const targetName = drawTargetReady(connectionForm) ? drawTargetLabel(connectionForm) : "";
@@ -1159,6 +1196,10 @@ export function HomePage({
     const prevOverlayStatus = overlayStatus;
     setOverlayStatus("preparing");
     try {
+      if (blockIfConnectedElsewhere("断点续雕失败 · 所选通道未连接")) {
+        setOverlayStatus(prevOverlayStatus);
+        return;
+      }
       let isConnected = connectionStatusRef.current?.connected;
       if (!isConnected) {
         addLog("GATE", "正在自动执行快速握手校验...", "info");
@@ -1422,6 +1463,8 @@ export function HomePage({
                 updateFillSettings={updateFillSettings}
                 maxWidthMm={maxWidthMm}
                 maxHeightMm={maxHeightMm}
+                uploadSeqRef={imageUploadSeqRef}
+                ownerMountedRef={workbenchMountedRef}
               />
             )}
 
@@ -1432,6 +1475,8 @@ export function HomePage({
                 setUploadedGcodePath={setUploadedGcodePath}
                 uploadedGcodeName={uploadedGcodeName}
                 setUploadedGcodeName={setUploadedGcodeName}
+                uploadSeqRef={gcodeUploadSeqRef}
+                ownerMountedRef={workbenchMountedRef}
               />
             )}
         </WbCard>

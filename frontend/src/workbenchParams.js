@@ -563,7 +563,7 @@ export function clearControllerOverridesForTest() {
   controllerOverridesByTarget.clear();
 }
 
-/** 构造点击「开始雕刻」时的二次确认弹窗内容；相同物理 SHA-256 再次下发时追加防重刻烧穿提醒，并透出超速、倍率非 100% 与软限位风险提示（不新增拦截）。 */
+/** 构造点击「开始雕刻」时的二次确认弹窗内容；相同物理 SHA-256 再次下发时追加防重刻烧穿提醒（有上次记录但本次 SHA 尚未冻结时明说无法比对），并透出超速、倍率非 100% 与软限位风险提示（不新增拦截）。 */
 export function workbenchConfirmSendPrompt({
   workflow,
   material,
@@ -579,6 +579,8 @@ export function workbenchConfirmSendPrompt({
     workflow?.confirmation_snapshot?.gcode_sha256 || workflow?.artifacts?.gcode_sha256 || "",
   ).trim();
   const isRepeat = Boolean(sha256 && lastSentSha256 && sha256 === lastSentSha256);
+  // 后台落盘（defer_gcode）等待超时仍拿不到 SHA-256 时无法比对，必须明说，不能静默跳过防重刻提醒
+  const repeatUnknown = Boolean(!sha256 && lastSentSha256);
   const sizeLine =
     dimensions && Number.isFinite(Number(dimensions.width)) && Number.isFinite(Number(dimensions.height))
       ? `轮廓尺寸：${Number(dimensions.width).toFixed(1)} × ${Number(dimensions.height).toFixed(1)} mm`
@@ -613,6 +615,12 @@ export function workbenchConfirmSendPrompt({
   ].filter(Boolean);
   if (isRepeat) {
     lines.unshift("⚠️ 注意：这份刀路与上次已下发内容完全相同！请确认已挪动材料或更换木牌，防止在原位置重复烧穿。");
+  } else if (repeatUnknown) {
+    lines.unshift(
+      workflow?.artifacts?.gcode_materializing
+        ? "⚠️ 注意：刀路仍在后台生成，还拿不到 SHA-256，无法比对是否与上次已下发的刀路相同。若刚刻过同一图案，请先确认已挪动材料或更换木牌。"
+        : "⚠️ 注意：这份刀路缺少 SHA-256，无法比对是否与上次已下发的刀路相同。若刚刻过同一图案，请先确认已挪动材料或更换木牌。",
+    );
   }
   return {
     title: isRepeat ? "相同刀路再次雕刻确认" : "确认开始雕刻",
@@ -620,9 +628,34 @@ export function workbenchConfirmSendPrompt({
     confirmText: isRepeat ? "已挪动材料，确认开刻" : "确认开刻",
     danger: isRepeat,
     sha256,
+    repeatUnknown,
     origin,
     warnings: riskWarnings,
   };
+}
+
+/**
+ * 用 ref 标志防重入：标志已置位时直接返回 `undefined`、不执行 `task`；`task` 结束（含抛错）后复位。
+ * 开刻流程里等刀路落盘、等确认框都是 await，期间连点按钮不能并发跑出第二条发送流程。
+ */
+export async function runExclusive(flagRef, task) {
+  if (flagRef.current) return undefined;
+  flagRef.current = true;
+  try {
+    return await task();
+  } finally {
+    flagRef.current = false;
+  }
+}
+
+/**
+ * 开始一次归状态拥有者管理的上传：递增拥有者的序号，返回“结果仍可写回”的判定。
+ * 拥有者（HomePage）已卸载，或之后又有新上传 / 移除 / 回填最近任务递增了序号时为 false；
+ * 只是切换工具标签卸载了上传组件不影响，结果照样写回拥有者状态，回到标签能看到。
+ */
+export function beginOwnedUpload(seqRef, ownerMountedRef) {
+  const seq = ++seqRef.current;
+  return () => Boolean(ownerMountedRef?.current) && seqRef.current === seq;
 }
 
 /** 工作台连接参数 → 请求里的连接字段（波特率、Telnet 端口按数字）。握手、开刻、续雕共用。 */

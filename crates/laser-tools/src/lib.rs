@@ -340,6 +340,9 @@ fn send_laser_off_on_dirty_channel<T: DeviceTransport>(
     }
     let start = Instant::now();
     let mut acks = 0usize;
+    // 信道脏通常是 `$$` 输出没读完：残留的设置行之后那个 `ok` 属于 `$$`，固件按序处理，
+    // 它必然先于 M5 / S0 的回执到达，不能算作关光确认。复位横幅意味着 `$$` 已被打断、不会再有它的 `ok`。
+    let mut settings_dump_open = device.handshake_settings_ok_pending();
     while acks < lines.len() {
         if cancel.is_some_and(laser_device::CancellationToken::is_cancelled) {
             return Err("用户取消，停止等待关光确认".into());
@@ -348,12 +351,24 @@ fn send_laser_off_on_dirty_channel<T: DeviceTransport>(
             return Err("信道未排空，M5 S0 已写出但未在限时内收到确认".into());
         }
         match device.transport.read_line() {
-            Ok(Some(line)) if line.eq_ignore_ascii_case("ok") => acks += 1,
+            Ok(Some(line)) if line.trim().eq_ignore_ascii_case("ok") => {
+                if settings_dump_open {
+                    settings_dump_open = false;
+                } else {
+                    acks += 1;
+                }
+            }
             Ok(Some(line))
                 if line.to_ascii_lowercase().starts_with("error:")
                     || line.starts_with("ALARM:") =>
             {
                 return Err(format!("关光被控制器拒绝: {line}"));
+            }
+            Ok(Some(line)) if line.starts_with('$') && line.contains('=') => {
+                settings_dump_open = true;
+            }
+            Ok(Some(line)) if laser_device::is_reset_banner(&line) => {
+                settings_dump_open = false;
             }
             Ok(Some(_)) => {}
             Ok(None) => {
@@ -492,6 +507,20 @@ pub fn execute_laser_safe_action_with_gate_cancel_and_dispatch(
     cancel: Option<&laser_device::CancellationToken>,
     dispatched: Option<&std::sync::atomic::AtomicBool>,
 ) -> ToolCallResult {
+    execute_laser_safe_action_reporting_channel(args, opener, allowed, cancel, dispatched, None)
+}
+
+/// 同 [`execute_laser_safe_action_with_gate_cancel_and_dispatch`]，另在动作成功时把顺序信道是否干净
+/// （`DeviceConnection::is_channel_clean_for_reuse`）写进 `channel_clean`；失败或未执行时保持调用方给的初值。
+/// 宿主据此决定能否把借来的长连接句柄归还复用：信道脏（如 `$$` 还欠终止 `ok`）时归还会让下一位使用者错位消费回执。
+pub fn execute_laser_safe_action_reporting_channel(
+    args: &LaserSafeActionArgs,
+    opener: &TransportOpener,
+    allowed: &dyn Fn() -> bool,
+    cancel: Option<&laser_device::CancellationToken>,
+    dispatched: Option<&std::sync::atomic::AtomicBool>,
+    channel_clean: Option<&std::sync::atomic::AtomicBool>,
+) -> ToolCallResult {
     let action = args.action.trim().to_ascii_lowercase();
     let confirmed = args.confirmed.unwrap_or(false);
     let dry_run = args.dry_run.unwrap_or(false);
@@ -619,7 +648,9 @@ pub fn execute_laser_safe_action_with_gate_cancel_and_dispatch(
         );
     }
     let mut device = DeviceConnection::new(transport);
-    match plan {
+    // 只有顺序指令（握手 + 行）会在信道上留下待确认应答；状态查询与实时单字节不涉及顺序信道
+    let uses_sequential_channel = matches!(plan, Plan::Lines(..));
+    let result = match plan {
         Plan::Status => {
             if let Err(error) = device
                 .transport
@@ -798,7 +829,16 @@ pub fn execute_laser_safe_action_with_gate_cancel_and_dispatch(
                 }
             }
         }
+    };
+    if result.success
+        && let Some(flag) = channel_clean
+    {
+        flag.store(
+            !uses_sequential_channel || device.is_channel_clean_for_reuse(),
+            std::sync::atomic::Ordering::Release,
+        );
     }
+    result
 }
 
 fn write_fallback_estop_and_await_reset(
@@ -1656,11 +1696,31 @@ mod tests {
         assert_eq!(fake.lines(), vec!["$$", "$CD", "$X"]);
 
         // 握手在 `$$` 设置行之后收到 ALARM: 会把顺序信道标脏：
-        // laser_off 仍要发出 M5 S0（安全方向），unlock 则因信道未排空拒绝，不写 `$X`
-        let (opener, _, fake) = fake_opener(vec!["$32=1", "ALARM:1", "ok", "ok"]);
+        // laser_off 仍要发出 M5 S0（安全方向），unlock 则因信道未排空拒绝，不写 `$X`。
+        // 异步 ALARM: 不终止 `$$` 输出：第一个 `ok` 是 `$$` 的终止应答，其后两个才是 M5 / S0 的回执
+        let (opener, _, fake) = fake_opener(vec!["$32=1", "ALARM:1", "ok", "ok", "ok"]);
         let off = execute_laser_safe_action_with(&host_args("laser_off", true), &opener);
         assert!(off.success, "dirty channel laser_off: {off:?}");
         assert_eq!(fake.lines(), vec!["$$", "M5", "S0"]);
+
+        // 只收到 `$$` 的残留 `ok` 与一个回执：不能把 `$$` 的 `ok` 算作关光确认，如实失败并急停兜底
+        let (opener, _, fake) = fake_opener(vec!["$32=1", "ALARM:1", "ok", "ok"]);
+        let off_short = execute_laser_safe_action_with(&host_args("laser_off", true), &opener);
+        assert!(
+            !off_short.success,
+            "$$ 的残留 ok 被当成关光确认: {off_short:?}"
+        );
+        assert_eq!(fake.lines(), vec!["$$", "M5", "S0"]);
+        assert_eq!(fake.realtime(), vec![0x18]);
+
+        // 残留的 `$$` 设置行在关光等待期间才到：其后的 `ok` 同样归 `$$`
+        let (opener, _, fake) = fake_opener(vec![
+            "$32=1", "ALARM:1", "$100=80", "$101=80", "ok", "ok", "ok",
+        ]);
+        let off_tail = execute_laser_safe_action_with(&host_args("laser_off", true), &opener);
+        assert!(off_tail.success, "{off_tail:?}");
+        assert_eq!(fake.lines(), vec!["$$", "M5", "S0"]);
+        assert!(fake.realtime().is_empty());
 
         let (opener, _, fake) = fake_opener(vec!["$32=1", "ALARM:1", "ok", "ok"]);
         let unlock_dirty = execute_laser_safe_action_with(&host_args("unlock", true), &opener);

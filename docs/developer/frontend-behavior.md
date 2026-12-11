@@ -78,6 +78,7 @@
 - 预览成功后记录响应中的 64 位十六进制 `content_fingerprint`。
 - 当前指纹与上次已接受指纹相同时，确认发送必须勾选"已移动材料/原点"确认框，否则 `canSubmitConfirmSend` 返回 false。
 - 上次已接受指纹保存在 `localStorage` 键 `laserLab.repeatSend.v1.lastAcceptedFingerprint`。这只是浏览器侧提醒，不替代后端 `confirmed=true`、材料冻结与 SHA 门禁。
+- 工作台开刻与通道（2026-12-11）：有上次下发记录而本次刀路 SHA 尚未冻结（`defer_gcode` 后台仍在落盘）时，确认框首行明说“无法比对是否与上次相同”，不再静默省略防重刻提醒；等落盘与等确认框期间连点开刻只跑一条流程（`runExclusive`）。只点另一张通道卡时工作台不再自行把状态置成未连接，复位与断开统一由 `main.jsx` 的 `connectedChannelTargetChanged` 判断，连接摘要（`connectionSummaryView`）仍显示所选通道，但状态标“未连接（当前连着…）”并注明后端实际连着的通道；开刻 / 续雕时所选通道与已连接通道不一致则在确认框前后拦截。切换工具标签期间完成的图片 / G-code 上传仍写回工作台（序号归 `HomePage`），离开工作台页面不保留；画板采纳对位或调参作废进行中的预览时，忙碌状态仍由那次预览复位。
 
 ## 5. `localStorage` 键
 

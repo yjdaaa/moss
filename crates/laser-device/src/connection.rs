@@ -92,6 +92,9 @@ pub struct DeviceConnection<T: DeviceTransport> {
     pub last_post_reset_banner: Option<PostResetBannerOutcome>,
     /// `$CD` / `$RI` 超时且未能排空终止应答后置位，阻止后续顺序发送消费迟到的 `ok`。
     sequential_channel_dirty: bool,
+    /// 最近一次 `$$` 握手已收到设置行、却没读到它的终止 `ok`（超时或中途插入 `ALARM:`）：
+    /// 固件随后还会补发这条 `ok`，脏信道上按 `ok` 计数确认时不能把它当成后续指令的回执。
+    handshake_settings_ok_pending: bool,
 }
 
 impl<T: DeviceTransport> DeviceConnection<T> {
@@ -113,6 +116,7 @@ impl<T: DeviceTransport> DeviceConnection<T> {
             last_cancel_report: None,
             last_post_reset_banner: None,
             sequential_channel_dirty: false,
+            handshake_settings_ok_pending: false,
         }
     }
 
@@ -126,6 +130,11 @@ impl<T: DeviceTransport> DeviceConnection<T> {
             && self.auto_report_ms == 0
             && !self.transport.is_estop_latched()
             && !matches!(self.state, DeviceState::Disconnected | DeviceState::Lost)
+    }
+
+    /// 最近一次 `$$` 握手的设置输出是否还欠一个终止 `ok`（见 `handshake_settings_ok_pending` 字段说明）。
+    pub fn handshake_settings_ok_pending(&self) -> bool {
+        self.handshake_settings_ok_pending
     }
 
     pub fn set_progress_sink(&mut self, sink: Option<Arc<JobProgress>>) {
@@ -243,6 +252,7 @@ impl<T: DeviceTransport> DeviceConnection<T> {
         self.last_mpos = None;
         self.last_cancel_report = None;
         self.sequential_channel_dirty = false;
+        self.handshake_settings_ok_pending = false;
         self.transport.write_line("$$")?;
         let start = Instant::now();
         let mut laser_mode = None;
@@ -306,6 +316,8 @@ impl<T: DeviceTransport> DeviceConnection<T> {
                     if line.starts_with("error:") || line.starts_with("ALARM:") {
                         if got_settings {
                             self.sequential_channel_dirty = true;
+                            // 异步插入的 `ALARM:` 不终止 `$$` 输出，其终止 `ok` 稍后才到；`error:` 本身就是终止应答
+                            self.handshake_settings_ok_pending = line.starts_with("ALARM:");
                         }
                         self.state = DeviceState::Alarm;
                         return Err(self.explain(&line));
@@ -326,6 +338,7 @@ impl<T: DeviceTransport> DeviceConnection<T> {
         }
         if saw_eof || !terminated {
             self.sequential_channel_dirty = true;
+            self.handshake_settings_ok_pending = got_settings && !saw_eof;
         }
         if laser_mode != Some(true) {
             if got_settings {

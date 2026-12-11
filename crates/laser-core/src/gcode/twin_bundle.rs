@@ -560,9 +560,11 @@ pub fn encode_twin_bundle_from_gcode(
     let mut uses_air_assist = false;
     let mut cur_power = 0.0_f64;
     let mut cur_feed = DEFAULT_FEED_RATE_MM_MIN;
+    // 物理位置（相对开始点）；`G92` 只改工件原点偏移 (ox, oy, oz)，不改位置，与 `preview_toolpath` / `motion_extents` 同口径
     let mut x = 0.0_f64;
     let mut y = 0.0_f64;
     let mut z = 0.0_f64;
+    let (mut ox, mut oy, mut oz) = (0.0_f64, 0.0_f64, 0.0_f64);
 
     let mut min_x = f64::INFINITY;
     let mut max_x = f64::NEG_INFINITY;
@@ -715,28 +717,31 @@ pub fn encode_twin_bundle_from_gcode(
         let is_arc = matches!(motion, 2 | 3);
         let motion_g1 = motion != 0;
 
-        let end_x = match word_x {
-            Some(v) if is_g92 || distance_abs => v * unit,
-            Some(v) => x + v * unit,
-            None => x,
-        };
-        let end_y = match word_y {
-            Some(v) if is_g92 || distance_abs => v * unit,
-            Some(v) => y + v * unit,
-            None => y,
-        };
-        let end_z = match word_z {
-            Some(v) if is_g92 || distance_abs => v * unit,
-            Some(v) => z + v * unit,
-            None => z,
-        };
-
         if is_g92 {
-            x = end_x;
-            y = end_y;
-            z = end_z;
+            // G92 Xa：当前位置在新坐标系里记为 a（不论 G90/G91）；不带轴字时按预览口径把当前位置设为原点
+            if let Some(v) = word_x {
+                ox = x - v * unit;
+            }
+            if let Some(v) = word_y {
+                oy = y - v * unit;
+            }
+            if let Some(v) = word_z {
+                oz = z - v * unit;
+            }
+            if word_x.is_none() && word_y.is_none() && word_z.is_none() {
+                (ox, oy, oz) = (x, y, z);
+            }
             continue;
         }
+
+        let target = |current: f64, origin: f64, value: Option<f64>| match value {
+            Some(v) if distance_abs => origin + v * unit,
+            Some(v) => current + v * unit,
+            None => current,
+        };
+        let end_x = target(x, ox, word_x);
+        let end_y = target(y, oy, word_y);
+        let end_z = target(z, oz, word_z);
 
         // 仅给 I/J 的圆弧（终点省略）是固件接受的整圆写法，同样要画出来
         let arc_without_end = is_arc && (word_i.is_some() || word_j.is_some());
@@ -1641,5 +1646,53 @@ M2
                 "孪生出光长度 {cut} 与工时估算口径 {burn_from_segments} 不一致：{program:?}"
             );
         }
+    }
+
+    #[test]
+    fn mid_file_g92_shifts_origin_like_preview_instead_of_teleporting() {
+        use crate::gcode::parse::motion_segments;
+        use crate::gcode::preview_toolpath;
+        // 中途 G92 只改原点不移动：G92 X0 后 X5 是“当前位置 + 5”；G91 下的 G92 Y1 同样按绝对语义记当前位置
+        let program = "G21 G90\nM4 S0\nG0 X10 Y2\nG92 X0\nG1 X5 S500 F600\nG91\nG92 Y1\nG1 Y3\nG90\nG1 X0 Y0\nM5\n";
+        let bytes = encode_twin_bundle_from_gcode(program, 1000.0, &[]);
+        let count = read_u32(&bytes, 72) as usize;
+        let flags_off = MTPB_HEADER_BYTES + count * (6 * 4 + 4 * 4) + align4(count);
+        let mut burn_points: Vec<(f64, f64)> = Vec::new();
+        for seg in 0..count {
+            if bytes[flags_off + seg] & 1 == 0 {
+                continue;
+            }
+            let base = MTPB_HEADER_BYTES + seg * 24;
+            let start = (
+                f64::from(read_f32(&bytes, base)),
+                f64::from(read_f32(&bytes, base + 4)),
+            );
+            let end = (
+                f64::from(read_f32(&bytes, base + 12)),
+                f64::from(read_f32(&bytes, base + 16)),
+            );
+            if burn_points.is_empty() {
+                burn_points.push(start);
+            }
+            burn_points.push(end);
+        }
+        let expected = [(10.0, 2.0), (15.0, 2.0), (15.0, 5.0), (10.0, 1.0)];
+        assert_eq!(burn_points, expected, "孪生几何必须与固件 G92 语义一致");
+
+        let preview = preview_toolpath(program);
+        assert_eq!(preview.paths, vec![expected.to_vec()], "孪生与预览同口径");
+
+        let burn_from_segments: f64 = motion_segments(program, 3000.0)
+            .iter()
+            .filter(|seg| seg.laser)
+            .map(|seg| seg.length)
+            .sum();
+        let cut = f64::from(read_f32(&bytes, 56));
+        assert!(
+            (cut - burn_from_segments).abs() < 1e-3,
+            "孪生出光长度 {cut} 与工时估算口径 {burn_from_segments} 不一致"
+        );
+        let b = header_bounds(&bytes);
+        assert_eq!((b[0], b[1], b[2], b[3]), (0.0, 15.0, 0.0, 5.0));
     }
 }

@@ -680,9 +680,14 @@ impl ApiService {
             laser_device::ConnectionSpec::Tcp { .. } => false,
         };
         self.clear_last_laser_disconnect();
+        let mut previous_target = None;
         if let Ok(mut target) = self.laser_connected_target.write() {
+            previous_target = target
+                .as_ref()
+                .map(|prev| prev.target_key.clone())
+                .filter(|prev| *prev != target_key);
             *target = Some(ConnectedTargetState {
-                target_key,
+                target_key: target_key.clone(),
                 spec: Some(spec.clone()),
                 serial_enumerated_at_connect,
                 deferred_handshake,
@@ -693,7 +698,28 @@ impl ApiService {
             self.laser_connected
                 .store(true, std::sync::atomic::Ordering::Release);
         }
+        // 发送 / 安全动作直接切到另一台目标时，槽里旧目标的长连接已不会再被借用或巡检（槽只存本进程已连接目标），
+        // 必须在此释放，否则旧串口一直被占、新目标的干净句柄也停不进槽。锁序：目标写锁已释放后再取槽锁。
+        if let Some(previous) = previous_target {
+            self.drop_persistent_session_unless_target(&target_key);
+            self.clear_live_machine_status_for_target(&previous);
+        }
         self.notify_background_guardian();
+    }
+
+    /// 释放槽里不属于 `keep_target_key` 的长连接会话（会话在锁外析构关闭）。
+    fn drop_persistent_session_unless_target(&self, keep_target_key: &str) {
+        let dropped = self.persistent_session.lock().ok().and_then(|mut slot| {
+            if slot
+                .as_ref()
+                .is_some_and(|cur| cur.target_key != keep_target_key)
+            {
+                slot.take()
+            } else {
+                None
+            }
+        });
+        drop(dropped);
     }
 
     /// 工作台切换到另一连接目标时清空旧目标的连通标记，避免拿上一台机器的连通态给新目标放行空跑。

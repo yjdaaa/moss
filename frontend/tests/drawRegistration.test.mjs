@@ -205,3 +205,17 @@ test("点射默认关闭、先确认再请求；画板复用对位面板并单�
   assert.match(adopt, /applyPreviewFingerprintSuccess/, "对位结果换指纹，重复发送防呆照常");
   assert.doesNotMatch(adopt, /confirm_send/, "采用对位结果不得顺带发送");
 });
+
+test("采纳对位 / 调参结果作废进行中的画板预览时，busy 仍由那次预览复位，按钮不会一直忙", () => {
+  const draw = readPageSource("pages/DrawPage.jsx");
+  const adoptBumps = draw.match(/previewActionSeqRef\.current \+= 1;/g) || [];
+  assert.ok(adoptBumps.length >= 2, "对位与反馈调参采纳都会作废进行中的预览结果");
+  assert.match(draw, /const actionSeq = \+\+previewActionSeqRef\.current;\s*previewBusySeqRef\.current = actionSeq;\s*setBusy\(true\);/);
+  // busy 的复位按“谁占用谁复位”判，不能再用会被采纳动作递增的结果序号
+  assert.match(
+    draw,
+    /finally \{[^}]*?if \(previewBusySeqRef\.current === actionSeq\) \{\s*previewBusySeqRef\.current = 0;\s*setBusy\(false\);/,
+  );
+  assert.doesNotMatch(draw, /if \(previewActionSeqRef\.current === actionSeq\) \{\s*setBusy\(false\);/);
+  assert.doesNotMatch(draw, /previewBusySeqRef\.current \+= 1/, "采纳动作不得抢走预览的 busy 所有权");
+});
