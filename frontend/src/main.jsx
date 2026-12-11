@@ -18,6 +18,8 @@ import { DeviceConnectionModal } from "./components/DeviceConnectionModal.jsx";
 import { SettingsModal } from "./components/SettingsModal.jsx";
 import {
   backendTargetMatchesLocal,
+  channelTargetKeys,
+  connectedChannelTargetChanged,
   disconnectControllerConnection,
   emitDeviceLog,
   probeControllerConnection,
@@ -207,25 +209,63 @@ function App() {
       : `network:${globalNetworkHost.trim()}:${globalTelnetPort}`;
   const globalTargetKeyRef = useRef(globalTargetKey);
   globalTargetKeyRef.current = globalTargetKey;
-  const prevGlobalTargetKeyRef = useRef(globalTargetKey);
+  const prevGlobalChannelKeysRef = useRef(null);
+  if (prevGlobalChannelKeysRef.current === null) {
+    prevGlobalChannelKeysRef.current = channelTargetKeys({
+      mode: globalConnMode,
+      serialPort: globalSerialPort,
+      baudrate: globalBaudrate,
+      networkHost: globalNetworkHost,
+      telnetPort: globalTelnetPort,
+    });
+  }
   const canEditOperatorSettingsRef = useRef(true);
   useEffect(() => {
-    if (prevGlobalTargetKeyRef.current !== globalTargetKey) {
-      prevGlobalTargetKeyRef.current = globalTargetKey;
-      const curStatus = connectionStatusRef.current;
-      const wasConnected = Boolean(curStatus?.connected);
-      const sessionOwnedConnection = Boolean(
-        curStatus?.ownedBySession && canEditOperatorSettingsRef.current,
-      );
-      setConnectionStatus({
-        connected: false,
-        summary: "连接参数已更改，请点击「连接设备」生效",
-      });
-      if (shouldAutoDisconnectOnFormChange({ wasConnected, sessionOwnedConnection })) {
-        void disconnectControllerConnection(postJson);
-      }
+    const prev = prevGlobalChannelKeysRef.current;
+    const next = channelTargetKeys({
+      mode: globalConnMode,
+      serialPort: globalSerialPort,
+      baudrate: globalBaudrate,
+      networkHost: globalNetworkHost,
+      telnetPort: globalTelnetPort,
+    });
+    if (
+      prev.mode === next.mode
+      && prev.serialKey === next.serialKey
+      && prev.networkKey === next.networkKey
+    ) {
+      return;
     }
-  }, [globalTargetKey]);
+    prevGlobalChannelKeysRef.current = next;
+    const curStatus = connectionStatusRef.current;
+    const wasConnected = Boolean(curStatus?.connected);
+    // 已连接时，仅切换通道卡（纯查看）或改了另一通道的地址，不动连接状态也不断开后端
+    if (wasConnected && !connectedChannelTargetChanged({ prev, next, statusTargetKey: curStatus?.targetKey })) {
+      return;
+    }
+    const sessionOwnedConnection = Boolean(
+      curStatus?.ownedBySession && canEditOperatorSettingsRef.current,
+    );
+    const resetStatus = {
+      connected: false,
+      summary: "连接参数已更改，请点击「连接设备」生效",
+    };
+    setConnectionStatus(resetStatus);
+    if (shouldAutoDisconnectOnFormChange({ wasConnected, sessionOwnedConnection })) {
+      void disconnectControllerConnection(postJson).then((result) => {
+        if (result?.ok) return;
+        // 后端忙碌或断开失败：设备实际仍连着，恢复原连接状态，避免界面显示未连接而后端仍占用
+        setConnectionStatus((cur) => (cur === resetStatus ? curStatus : cur));
+        emitDeviceLog(
+          "DEVICE",
+          result?.busy
+            ? "连接参数已更改，但设备有运行中或待确认的任务，未断开当前连接"
+            : `连接参数已更改，但断开当前连接失败：${result?.message || "未知错误"}`,
+          "warn",
+        );
+      });
+    }
+  }, [globalConnMode, globalSerialPort, globalBaudrate, globalNetworkHost, globalTelnetPort]);
   const [startupUpdate, setStartupUpdate] = useState(null);
   const [dismissedUpdateVersion, setDismissedUpdateVersion] = useState("");
   const [focusUpdateSection, setFocusUpdateSection] = useState(false);

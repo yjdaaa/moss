@@ -326,6 +326,46 @@ fn send_gcode_lines_cancellable<T: DeviceTransport>(
     Ok(())
 }
 
+/// 顺序信道已脏（握手后收到 ALARM:/error: 等，残留应答可能错配）时的关光：
+/// 绕过 `send_line` 的脏信道拒绝，直接写出各行并在限时内数够 `ok`；`error:` / 断线 / 超时都按失败返回，
+/// 由调用方走急停兜底。只用于 `laser_off`（M5 S0，朝安全方向），绝不用于运动或解锁。
+fn send_laser_off_on_dirty_channel<T: DeviceTransport>(
+    device: &mut DeviceConnection<T>,
+    lines: &[String],
+    cancel: Option<&laser_device::CancellationToken>,
+) -> Result<(), String> {
+    const CONFIRM_BUDGET: Duration = Duration::from_millis(1500);
+    for line in lines {
+        device.transport.write_line(line)?;
+    }
+    let start = Instant::now();
+    let mut acks = 0usize;
+    while acks < lines.len() {
+        if cancel.is_some_and(laser_device::CancellationToken::is_cancelled) {
+            return Err("用户取消，停止等待关光确认".into());
+        }
+        if start.elapsed() > CONFIRM_BUDGET {
+            return Err("信道未排空，M5 S0 已写出但未在限时内收到确认".into());
+        }
+        match device.transport.read_line() {
+            Ok(Some(line)) if line.eq_ignore_ascii_case("ok") => acks += 1,
+            Ok(Some(line))
+                if line.to_ascii_lowercase().starts_with("error:")
+                    || line.starts_with("ALARM:") =>
+            {
+                return Err(format!("关光被控制器拒绝: {line}"));
+            }
+            Ok(Some(_)) => {}
+            Ok(None) => {
+                device.state = laser_device::DeviceState::Disconnected;
+                return Err("设备连接在收到关光确认前断开".into());
+            }
+            Err(_) => {}
+        }
+    }
+    Ok(())
+}
+
 pub fn execute_laser_safe_action_with(
     args: &LaserSafeActionArgs,
     opener: &TransportOpener,
@@ -651,8 +691,20 @@ pub fn execute_laser_safe_action_with_gate_cancel_and_dispatch(
                     return ToolCallResult::err(format!("{label} 拒绝执行：{error}"));
                 }
                 Err(_) => {
-                    // 解锁/关光允许在 Alarm 态下发；设备须至少有完整响应且顺序信道未脏/未断连
-                    if !device.is_channel_clean_for_reuse() {
+                    // 解锁/关光允许在 Alarm 态下发。
+                    // `unlock` 要求顺序信道干净（握手收齐终止 ok、未断连），否则残留应答会被误当作 `$X` 的确认；
+                    // `laser_off`（M5 S0，朝安全方向）只要连接仍在就必须尝试发出，信道脏（如 `$$` 之后收到
+                    // ALARM:/error:）不能成为不关光的理由，仅在断连/丢失时拒绝。
+                    let channel_ok = if action == "laser_off" {
+                        !matches!(
+                            device.state(),
+                            laser_device::DeviceState::Disconnected
+                                | laser_device::DeviceState::Lost
+                        )
+                    } else {
+                        device.is_channel_clean_for_reuse()
+                    };
+                    if !channel_ok {
                         return ToolCallResult::err(format!(
                             "{label} 拒绝执行：{target} 无 GRBL 响应或信道未排空"
                         ));
@@ -707,6 +759,9 @@ pub fn execute_laser_safe_action_with_gate_cancel_and_dispatch(
                 // 解锁 / 回零：等 ok 后继续等到 Idle（FluidNC 会在其后执行自动宏，Home 状态视为忙碌）
                 "unlock" => device.unlock_cancellable(cancel),
                 "home" => device.home_cancellable(cancel),
+                "laser_off" if !device.is_channel_clean_for_reuse() => {
+                    send_laser_off_on_dirty_channel(&mut device, &lines, cancel)
+                }
                 _ => send_gcode_lines_cancellable(&mut device, &lines, cancel),
             };
             match outcome {
@@ -1599,6 +1654,36 @@ mod tests {
         let unlocked = execute_laser_safe_action_with(&host_args("unlock", true), &opener);
         assert!(unlocked.success, "{unlocked:?}");
         assert_eq!(fake.lines(), vec!["$$", "$CD", "$X"]);
+
+        // 握手在 `$$` 设置行之后收到 ALARM: 会把顺序信道标脏：
+        // laser_off 仍要发出 M5 S0（安全方向），unlock 则因信道未排空拒绝，不写 `$X`
+        let (opener, _, fake) = fake_opener(vec!["$32=1", "ALARM:1", "ok", "ok"]);
+        let off = execute_laser_safe_action_with(&host_args("laser_off", true), &opener);
+        assert!(off.success, "dirty channel laser_off: {off:?}");
+        assert_eq!(fake.lines(), vec!["$$", "M5", "S0"]);
+
+        let (opener, _, fake) = fake_opener(vec!["$32=1", "ALARM:1", "ok", "ok"]);
+        let unlock_dirty = execute_laser_safe_action_with(&host_args("unlock", true), &opener);
+        assert!(!unlock_dirty.success, "{unlock_dirty:?}");
+        assert!(
+            unlock_dirty.result.contains("信道未排空"),
+            "{unlock_dirty:?}"
+        );
+        assert_eq!(fake.lines(), vec!["$$"]);
+
+        // 脏信道上 M5 S0 已写出却得不到确认：如实失败并走急停兜底，不谎报已关光
+        let (opener, _, fake) = fake_opener(vec!["$32=1", "ALARM:1"]);
+        let off_unconfirmed =
+            execute_laser_safe_action_with(&host_args("laser_off", true), &opener);
+        assert!(!off_unconfirmed.success, "{off_unconfirmed:?}");
+        assert_eq!(fake.lines(), vec!["$$", "M5", "S0"]);
+        assert_eq!(fake.realtime(), vec![0x18]);
+
+        // 完全无响应（断连态）时 laser_off 仍拒绝，不盲写
+        let (opener, _, fake) = fake_opener(vec![]);
+        let off_dead = execute_laser_safe_action_with(&host_args("laser_off", true), &opener);
+        assert!(!off_dead.success, "{off_dead:?}");
+        assert_eq!(fake.lines(), vec!["$$"]);
 
         // dry_run：描述将发送的内容，不打开设备
         let (opener, targets, _) = fake_opener(vec![]);

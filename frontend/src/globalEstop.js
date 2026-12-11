@@ -109,11 +109,13 @@ export function estopTargetFromDescription(value) {
   const trimmed = value.trim();
   if (/^serial:/i.test(trimmed)) {
     const rest = trimmed.replace(/^serial:(?:\/\/)?/i, "").trim();
+    // 空串口（如前端未选串口时的 `serial::115200`）不是有效目标，必须返回 null 才不会截断后续兜底
+    if (!rest || /^[:@]/.test(rest)) return null;
     const match = rest.match(/^(.+)[:@](\d+)$/);
     if (match) {
       return estopTargetArgs({ connection_mode: "serial", port: match[1], baudrate: match[2] });
     }
-    return rest ? estopTargetArgs({ connection_mode: "serial", port: rest, baudrate: 115200 }) : null;
+    return estopTargetArgs({ connection_mode: "serial", port: rest, baudrate: 115200 });
   }
   const raw = trimmed.replace(/^(?:tcp:\/\/|network:)/i, "");
   const serial = raw.match(/^(.+)@(\d+)$/);
@@ -133,6 +135,14 @@ export function resolveConnectedFallbackEstopTarget(connectionStatus, fallbackFo
     || estopTargetFromDescription(connectionStatus.liveStatus?.target_key || "")
     || estopTargetArgs(fallbackForm)
   );
+}
+
+/**
+ * 进度坞急停目标：后端实时 `target_key` 优先，表单仅在读不到实时目标时兜底。
+ * 双通道界面下表单选中的通道可能不是当前真实连接的通道，表单优先会把 0x18 发到错误设备。
+ */
+export function resolveLiveFirstEstopTarget(liveTargetKey, form = null) {
+  return estopTargetFromDescription(liveTargetKey || "") || estopTargetArgs(form);
 }
 
 export function isSameEstopTarget(target, jobTarget) {

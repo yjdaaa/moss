@@ -8,6 +8,7 @@ import {
   MTPB_HEADER_BYTES,
   MTPB_MASK_1BIT,
   MTPB_MASK_U8,
+  MTPB_MAX_RASTER_SIDE,
   MTPB_VERSION,
   decodeTwinBundle,
   isMtpbBuffer,
@@ -354,4 +355,34 @@ test("computeStepTargetProgress 在光栅、紧凑矢量与 segments 三种形�
     }
     assert.equal(p, 0, `${label} should rewind cleanly back to 0`);
   }
+});
+
+test("decodeTwinBundle 在分配掩码前拒绝超大光栅尺寸，且 1-bit 掩码字节数不足时报错而非解出空白", () => {
+  const patch = (buf, { width, height, maskLen }) => {
+    const dv = new DataView(buf);
+    if (width !== undefined) dv.setUint32(76, width, true);
+    if (height !== undefined) dv.setUint32(80, height, true);
+    if (maskLen !== undefined) dv.setUint32(92, maskLen, true);
+    return buf;
+  };
+  const base = () => buildRasterMtpbBuffer({ width: 13, height: 6, encoding: MTPB_MASK_1BIT });
+
+  // 单边超限：头里声明 0xFFFFFFFF 宽，若不先校验会直接 new Uint8Array(巨大)
+  assert.throws(() => decodeTwinBundle(patch(base(), { width: 0xffffffff })), /单边上限/);
+  assert.throws(() => decodeTwinBundle(patch(base(), { height: MTPB_MAX_RASTER_SIDE + 1 })), /单边上限/);
+  // 单边合法但乘积过大
+  assert.throws(
+    () => decodeTwinBundle(patch(base(), { width: MTPB_MAX_RASTER_SIDE, height: MTPB_MAX_RASTER_SIDE })),
+    /像素数/,
+  );
+  // 上限内的尺寸仍可通过尺寸校验（此处缓冲区远小于声明尺寸，由后续字节数校验拒绝，而不是分配）
+  assert.throws(() => decodeTwinBundle(patch(base(), { width: 4096, height: 4096 })), /掩码字节数不足/);
+
+  // 1-bit 掩码字节数小于 ceil(w*h/8)：13*6=78 像素需要 10 字节
+  assert.throws(() => decodeTwinBundle(patch(base(), { maskLen: 9 })), /掩码字节数不足/);
+  assert.throws(() => decodeTwinBundle(patch(base(), { maskLen: 0 })), /掩码字节数不足/);
+  // 恰好 10 字节合法
+  const ok = decodeTwinBundle(patch(base(), { maskLen: 10 }));
+  assert.equal(ok.raster.maskU8.length, 78);
+  assert.equal(ok.raster.maskU8[0], Math.round(0.6 * 255));
 });

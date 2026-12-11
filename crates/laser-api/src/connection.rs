@@ -455,15 +455,32 @@ impl ApiService {
         self.verified_connection_target_key()
     }
 
+    /// 取与本次请求对应机器的已记住握手记录（固件行程 / 气泵能力）。
+    /// 在 `request_matches_verified_connection` 之外再加一道：请求未点名目标、而当前已连接目标与记录目标不是同一台时
+    /// （忙碌柔和接入 `deferred_handshake` 切到 B 机，记录仍是 A 机的握手），记录视为过期，不把 A 机行程 / 气泵套给 B 机；
+    /// 机器能力以当前连接固件读回为准，读不到按未知处理。
+    fn verified_record_for_request(
+        &self,
+        object: &serde_json::Map<String, serde_json::Value>,
+    ) -> Option<serde_json::Value> {
+        let record = self
+            .verified_connection()
+            .filter(|rec| self.request_matches_verified_connection(object, rec))?;
+        if self.explicit_target_key_for_request(object).is_none()
+            && let Some(connected) = self.laser_connected_target_key()
+            && self.verified_connection_target_key().as_deref() != Some(connected.as_str())
+        {
+            return None;
+        }
+        Some(record)
+    }
+
     /// 仅读取最近一次工作台握手记下的**固件** X/Y 行程（不含手填；供能力摘要忙态回退区分来源）。
     pub(crate) fn remembered_firmware_work_area(
         &self,
         object: &serde_json::Map<String, serde_json::Value>,
     ) -> (Option<f64>, Option<f64>) {
-        let Some(record) = self
-            .verified_connection()
-            .filter(|rec| self.request_matches_verified_connection(object, rec))
-        else {
+        let Some(record) = self.verified_record_for_request(object) else {
             return (None, None);
         };
         let lim = &record["machine_limits"];
@@ -478,10 +495,7 @@ impl ApiService {
         &self,
         object: &serde_json::Map<String, serde_json::Value>,
     ) -> laser_contracts::AirAssistCapability {
-        let Some(record) = self
-            .verified_connection()
-            .filter(|rec| self.request_matches_verified_connection(object, rec))
-        else {
+        let Some(record) = self.verified_record_for_request(object) else {
             return laser_contracts::AirAssistCapability::Unknown;
         };
         parse_air_assist_capability_json(record.get("air_assist"))
@@ -514,8 +528,7 @@ impl ApiService {
             .resolve_target_key_for_request(object)
             .and_then(|key| self.machine_profile_for_key(&key));
         let verified_limits = self
-            .verified_connection()
-            .filter(|rec| self.request_matches_verified_connection(object, rec))
+            .verified_record_for_request(object)
             .map(|rec| rec["machine_limits"].clone());
         if profile.is_none() && verified_limits.is_none() {
             if has_spoofed_internal {
@@ -1865,16 +1878,28 @@ impl ApiService {
                         });
                     }
                 }
-                if let Err(fatal_summary) =
+                if let Err(fault) =
                     self.poll_persistent_serial_presence_once(spec, &canonical, &target_key)
                 {
+                    let (fatal_summary, text, hint) = match fault {
+                        SerialPresenceFault::Gate(summary) => (
+                            summary.clone(),
+                            format!("激光雕刻机门禁未通过，已断开连接：{summary}"),
+                            "请确认控制器固件已开启 $32=1 激光模式后重新连接",
+                        ),
+                        SerialPresenceFault::LinkLost(summary) => (
+                            summary.clone(),
+                            format!("激光雕刻机连接已断开：{summary}"),
+                            "重新插好 USB 线并开机后，在设备连接面板点击“连接设备”",
+                        ),
+                    };
                     if !self.record_laser_connection_lost(&target_key, fatal_summary.clone()) {
                         return self.current_connected_presence_json();
                     }
                     self.emit_event(LaserEvent {
                         level: LaserEventLevel::Warn,
-                        text: format!("激光雕刻机门禁未通过，已断开连接：{fatal_summary}"),
-                        hint: Some("请确认控制器固件已开启 $32=1 激光模式后重新连接".to_owned()),
+                        text,
+                        hint: Some(hint.to_owned()),
                         detail: None,
                     });
                     return serde_json::json!({
@@ -2036,7 +2061,7 @@ impl ApiService {
         spec: &laser_device::ConnectionSpec,
         canonical: &str,
         target_key: &str,
-    ) -> Result<(), String> {
+    ) -> Result<(), SerialPresenceFault> {
         let open_mutex = target_open_mutex(&self.target_open_locks, canonical);
         let Ok(_open_guard) = open_mutex.try_lock() else {
             return Ok(());
@@ -2081,7 +2106,7 @@ impl ApiService {
                             drop(session);
                             self.clear_live_machine_status_for_target(target_key);
                             drop(short_io);
-                            return Err(fatal);
+                            return Err(SerialPresenceFault::Gate(fatal));
                         }
                     }
                 }
@@ -2100,10 +2125,23 @@ impl ApiService {
                     self.clear_live_machine_status_for_target(target_key);
                 }
             }
-            laser_device::RealtimePollOutcome::Eof { .. }
-            | laser_device::RealtimePollOutcome::WriteError(_) => {
+            // 已持有的串口句柄读到 EOF / 写失败即链路已断（端口仍在枚举表里、或连接时未枚举也一样），
+            // 不能只丢会话了事而继续报在线；与 TCP 分支一致按掉线处理。
+            laser_device::RealtimePollOutcome::Eof { .. } => {
                 drop(session);
                 self.clear_live_machine_status_for_target(target_key);
+                drop(short_io);
+                return Err(SerialPresenceFault::LinkLost(
+                    "串口被控制器端关闭（读取到 EOF）".to_owned(),
+                ));
+            }
+            laser_device::RealtimePollOutcome::WriteError(err) => {
+                drop(session);
+                self.clear_live_machine_status_for_target(target_key);
+                drop(short_io);
+                return Err(SerialPresenceFault::LinkLost(format!(
+                    "串口写入失败：{err}"
+                )));
             }
         }
         drop(short_io);
@@ -2128,7 +2166,9 @@ impl ApiService {
         {
             return TcpPresenceAttempt::Busy;
         }
+        let mut had_persistent_session = false;
         if let Some(mut session) = self.take_persistent_session_matching(canonical) {
+            had_persistent_session = true;
             session.deferred_handshake |= self.is_target_deferred_handshake(target_key);
             let short_io = register_short_io_target(
                 &self.short_io_targets,
@@ -2235,6 +2275,17 @@ impl ApiService {
                 drop(short_io);
                 return TcpPresenceAttempt::Online;
             }
+            // 新开连接尚未收到任何 GRBL 输出就被挂断，是 FluidNC Telnet 槽位已满（最多 4 路）的典型表现
+            // （probe.rs 同样据此报 `controller_connection_limit`）：控制器仍在线只是暂时进不去，
+            // 按忙碌/未知处理，不能累计成“连续两次失败 → 掉线”。
+            // 若本轮刚丢掉了原持久会话（它自己已被对端关闭），无法区分槽位满与掉线，仍按失败走原重试判定。
+            laser_device::RealtimePollOutcome::Eof {
+                before_grbl_output: true,
+            } if !had_persistent_session => {
+                drop(transport);
+                drop(short_io);
+                return TcpPresenceAttempt::Busy;
+            }
             laser_device::RealtimePollOutcome::Eof { .. }
             | laser_device::RealtimePollOutcome::WriteError(_) => {
                 drop(transport);
@@ -2318,6 +2369,12 @@ impl ApiService {
             TcpPresenceAttempt::Failed("控制器未响应状态查询".to_owned())
         }
     }
+}
+
+/// 串口持久句柄探活失败的两类原因：固件门禁不过，或链路本身已断。
+enum SerialPresenceFault {
+    Gate(String),
+    LinkLost(String),
 }
 
 enum TcpPresenceAttempt {

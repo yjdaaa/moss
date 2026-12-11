@@ -1077,6 +1077,33 @@ export function shouldAutoDisconnectOnFormChange({
   return Boolean(desktopMain || sessionOwnedConnection);
 }
 
+/** 连接表单按通道拆分的目标键，格式与后端 `target_key` 一致（空串口为 `serial::<波特率>`）。 */
+export function channelTargetKeys({ mode, serialPort, baudrate, networkHost, telnetPort }) {
+  return {
+    mode,
+    serialKey: `serial:${serialPort}:${baudrate}`,
+    networkKey: `network:${String(networkHost ?? "").trim()}:${telnetPort}`,
+  };
+}
+
+/**
+ * 表单变化是否改到了“当前已连接通道自己的”主机 / 串口 / 波特率。
+ * 双通道界面里点另一张通道卡只改 `mode`（查看动作），在另一通道上编辑地址也不影响已连接通道，
+ * 这两类都不应清掉连接状态或向后端发断开。已连接通道取后端 `targetKey` 的前缀，缺失时按变化前的模式。
+ */
+export function connectedChannelTargetChanged({ prev, next, statusTargetKey = "" }) {
+  if (!prev || !next) return true;
+  const key = String(statusTargetKey || "").trim().toLowerCase();
+  const channel = key.startsWith("serial:")
+    ? "serial"
+    : key.startsWith("network:")
+      ? "network"
+      : prev.mode === "serial" ? "serial" : "network";
+  return channel === "serial"
+    ? prev.serialKey !== next.serialKey
+    : prev.networkKey !== next.networkKey;
+}
+
 /** 主动断开当前激光机连接（同步清除后端本进程连通态；存在运行中或待确认任务时返回 busy）。 */
 export async function disconnectControllerConnection(postJsonFn) {
   try {

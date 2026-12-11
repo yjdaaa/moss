@@ -20,6 +20,9 @@ const DEFAULT_TRAVEL_RATE_MM_MIN = 3000;
 const DEFAULT_FEED_RATE_MM_MIN = 1200;
 const DEFAULT_POWER_SCALE = 1000;
 const MAX_AUTO_RASTER_DIM = 4096;
+/** 头部光栅尺寸上限：单边与总像素，防止畸形 / 恶意包让 `new Uint8Array(w * h)` 吃光内存（u8 掩码每像素 1 字节）。 */
+export const MTPB_MAX_RASTER_SIDE = 16384;
+export const MTPB_MAX_RASTER_PIXELS = 1 << 27;
 
 function align4(n) {
   return (n + 3) & ~3;
@@ -108,6 +111,15 @@ export function decodeTwinBundle(input, options = {}) {
   let offset = MTPB_HEADER_BYTES;
   let raster = null;
   if (hasRaster && rasterWidth > 0 && rasterHeight > 0 && rasterRowCount > 0) {
+    if (rasterWidth > MTPB_MAX_RASTER_SIDE || rasterHeight > MTPB_MAX_RASTER_SIDE) {
+      throw new Error(`MTPB 光栅尺寸 ${rasterWidth}x${rasterHeight} 超过单边上限 ${MTPB_MAX_RASTER_SIDE}`);
+    }
+    if (rasterWidth * rasterHeight > MTPB_MAX_RASTER_PIXELS) {
+      throw new Error(`MTPB 光栅像素数 ${rasterWidth * rasterHeight} 超过上限 ${MTPB_MAX_RASTER_PIXELS}`);
+    }
+    if (rasterMaskEncoding === MTPB_MASK_1BIT && rasterMaskByteLen < Math.ceil((rasterWidth * rasterHeight) / 8)) {
+      throw new Error("MTPB 1-bit 光栅掩码字节数不足");
+    }
     const needRasterBytes = 32 + rasterRowCount * 32 + align4(rasterMaskByteLen);
     if (offset + needRasterBytes > byteLength) {
       throw new Error("MTPB 光栅段长度越界");

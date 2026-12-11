@@ -11,6 +11,7 @@ import {
   isJobCoveringPageTarget,
   isSameEstopTarget,
   resolveConnectedFallbackEstopTarget,
+  resolveLiveFirstEstopTarget,
   stopKnownJob,
   stopPageTarget,
   triggerTopbarEmergencyStop,
@@ -630,4 +631,51 @@ test("后端已连接 target_key 解析急停参数与无任务页已连接兜�
     ),
     { connection_mode: "serial", port: "COM3", baudrate: 115200 },
   );
+});
+
+test("serial:: 空串口目标解析为 null，不截断已连接兜底链", () => {
+  assert.equal(estopTargetFromDescription("serial::115200"), null);
+  assert.equal(estopTargetFromDescription("serial:"), null);
+  assert.equal(estopTargetFromDescription("serial://:115200"), null);
+  assert.equal(estopTargetFromDescription("serial:@115200"), null);
+  // 后端 target_key 空串口时，兜底链继续落到 liveStatus / 表单
+  assert.deepEqual(
+    resolveConnectedFallbackEstopTarget(
+      { connected: true, targetKey: "serial::115200", liveStatus: { target_key: "serial:COM3:115200" } },
+      null,
+    ),
+    { connection_mode: "serial", port: "COM3", baudrate: 115200 },
+  );
+  assert.deepEqual(
+    resolveConnectedFallbackEstopTarget(
+      { connected: true, targetKey: "serial::115200" },
+      { connection_mode: "network", network_host: "<device-ip>", network_telnet_port: "23" },
+    ),
+    { connection_mode: "network", host: "<device-ip>", telnet_port: 23 },
+  );
+});
+
+test("进度坞急停目标：实时 target_key 优先于表单，读不到时才用表单", () => {
+  const wifiForm = { connection_mode: "network", network_host: "<device-ip>", network_telnet_port: "23" };
+  assert.deepEqual(
+    resolveLiveFirstEstopTarget("serial:COM3:115200", wifiForm),
+    { connection_mode: "serial", port: "COM3", baudrate: 115200 },
+    "串口已连接而表单显示保存的 Wi-Fi 主机时，必须发往串口",
+  );
+  assert.deepEqual(
+    resolveLiveFirstEstopTarget("", wifiForm),
+    { connection_mode: "network", host: "<device-ip>", telnet_port: 23 },
+  );
+  assert.deepEqual(
+    resolveLiveFirstEstopTarget(undefined, wifiForm),
+    { connection_mode: "network", host: "<device-ip>", telnet_port: 23 },
+  );
+  assert.deepEqual(
+    resolveLiveFirstEstopTarget("serial::115200", wifiForm),
+    { connection_mode: "network", host: "<device-ip>", telnet_port: 23 },
+    "实时目标无效时回退表单",
+  );
+  assert.equal(resolveLiveFirstEstopTarget("", null), null);
+  const source = readFileSync(new URL("../src/components/JobProgressDock.jsx", import.meta.url), "utf8");
+  assert.match(source, /resolveLiveFirstEstopTarget\(liveMachineStatus\?\.target_key, connectionForm\)/);
 });

@@ -9,6 +9,7 @@ import {
   GHOST_PRESETS,
   MAX_PIXEL_RATIO,
   acquireTwinRenderer,
+  bindContextLossRecovery,
   applyCoverVisibility,
   applyGhost,
   clampCoord,
@@ -642,6 +643,15 @@ export function TwinStage3D({
       }
     };
     document.addEventListener("visibilitychange", handleVisibility);
+    // GPU 重置后按需渲染不会自己重画：恢复时标脏阴影并请求一帧
+    const unbindContextLoss = bindContextLossRecovery(renderer.domElement, {
+      onRestored: () => {
+        const ctx = sceneRef.current;
+        if (!ctx) return;
+        ctx.shadowDirty = true;
+        ctx.requestRender?.();
+      },
+    });
 
     const handleResize = () => {
       syncStageViewport();
@@ -662,6 +672,7 @@ export function TwinStage3D({
 
     return () => {
       document.removeEventListener("visibilitychange", handleVisibility);
+      unbindContextLoss();
       window.removeEventListener("resize", handleResize);
       container.removeEventListener("wheel", handleNativeWheel);
       resizeObserver?.disconnect();

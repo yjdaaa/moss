@@ -769,3 +769,86 @@ test("双通道并列视图（串口优先 + 单活连接标记）、主动断�
   assert.equal(limitOut.errorCode, "controller_connection_limit");
   assert.match(limitOut.text, /控制器连接数已满/);
 });
+
+test("切换通道卡只是查看动作：已连接通道自身的目标没变就不清状态、不断开", async () => {
+  const { channelTargetKeys, connectedChannelTargetChanged } = await import("../src/deviceConnection.js");
+  const keys = (over) => channelTargetKeys({
+    mode: "serial",
+    serialPort: "COM3",
+    baudrate: 115200,
+    networkHost: "<device-ip>",
+    telnetPort: 23,
+    ...over,
+  });
+  const serialMode = keys({});
+  const networkMode = keys({ mode: "network" });
+  assert.equal(serialMode.serialKey, "serial:COM3:115200");
+  assert.equal(serialMode.networkKey, "network:<device-ip>:23");
+  assert.equal(keys({ networkHost: "  <device-ip> " }).networkKey, serialMode.networkKey, "主机首尾空白不算变化");
+
+  // 串口已连接，点 Wi-Fi 通道卡：只改 mode
+  assert.equal(
+    connectedChannelTargetChanged({ prev: serialMode, next: networkMode, statusTargetKey: "serial:COM3:115200" }),
+    false,
+  );
+  // 反过来：Wi-Fi 已连接，点串口卡
+  assert.equal(
+    connectedChannelTargetChanged({ prev: networkMode, next: serialMode, statusTargetKey: "network:<device-ip>:23" }),
+    false,
+  );
+  // 串口已连接时在另一通道（Wi-Fi）改主机，不影响已连接通道
+  assert.equal(
+    connectedChannelTargetChanged({
+      prev: networkMode,
+      next: keys({ mode: "network", networkHost: "<other-ip>" }),
+      statusTargetKey: "serial:COM3:115200",
+    }),
+    false,
+  );
+  // 改了已连接通道自己的串口 / 波特率 / 主机 / 端口才算变化
+  assert.equal(
+    connectedChannelTargetChanged({ prev: serialMode, next: keys({ serialPort: "COM4" }), statusTargetKey: "serial:COM3:115200" }),
+    true,
+  );
+  assert.equal(
+    connectedChannelTargetChanged({ prev: serialMode, next: keys({ baudrate: 250000 }), statusTargetKey: "serial:COM3:115200" }),
+    true,
+  );
+  assert.equal(
+    connectedChannelTargetChanged({
+      prev: networkMode,
+      next: keys({ mode: "network", telnetPort: 2323 }),
+      statusTargetKey: "network:<device-ip>:23",
+    }),
+    true,
+  );
+  // 状态没带 targetKey 时按变化前的模式判定
+  assert.equal(connectedChannelTargetChanged({ prev: serialMode, next: networkMode, statusTargetKey: "" }), false);
+  assert.equal(
+    connectedChannelTargetChanged({ prev: serialMode, next: keys({ serialPort: "COM4", mode: "network" }), statusTargetKey: "" }),
+    true,
+  );
+});
+
+test("main.jsx 自动断开：忙碌或失败时恢复原连接状态，不再丢弃断开结果", async () => {
+  const { readFileSync } = await import("node:fs");
+  const source = readFileSync(new URL("../src/main.jsx", import.meta.url), "utf8");
+  assert.match(source, /connectedChannelTargetChanged\(\{ prev, next, statusTargetKey: curStatus\?\.targetKey \}\)/);
+  assert.doesNotMatch(source, /void disconnectControllerConnection\(postJson\);/);
+  assert.match(source, /disconnectControllerConnection\(postJson\)\.then\(\(result\) => \{\s*if \(result\?\.ok\) return;/);
+  assert.match(source, /setConnectionStatus\(\(cur\) => \(cur === resetStatus \? curStatus : cur\)\)/);
+
+  // 忙碌（409）与失败都不是 ok，调用方据此恢复状态
+  const { disconnectControllerConnection } = await import("../src/deviceConnection.js");
+  const busy = await disconnectControllerConnection(async () => ({
+    ok: false,
+    status: 409,
+    data: { success: false, result: "有运行中任务", detail: { error_code: "device_busy" } },
+  }));
+  assert.equal(busy.ok, false);
+  assert.equal(busy.busy, true);
+  const failed = await disconnectControllerConnection(async () => {
+    throw new Error("boom");
+  });
+  assert.equal(failed.ok, false);
+});

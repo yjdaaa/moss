@@ -4,6 +4,13 @@
 
 ## [Unreleased]
 
+### 修复审查检出的关光门禁、跨机能力残留、掉线误判与前端急停通道缺陷（2026-12-11）
+
+- **现象**：握手在 `$$` 之后收到 `ALARM:` 时 `laser_off` 被拒、M5 不发；连接 B 机（延迟握手）后未指定目标的预览仍用 A 机的行程与气泵；FluidNC Telnet 槽位占满或串口持久会话 EOF / 写失败时在线检测误判或漏判；前端表单选中的通道与真实连接不同时急停发错通道，点另一张通道卡会断开真实连接且失败后界面仍显示未连接；孪生页 WebGL 上下文丢失后空白、`MTPB` 栅格尺寸无上限、SSE `done` 后任务未结束时状态冻结。
+- **根因与修复**：`laser_off` 仅在断连 / 丢失时拒绝，脏信道上改用 `send_laser_off_on_dirty_channel` 直写 `M5` / `S0` 并限时数够 `ok`，失败走 0x18 兜底，`unlock` 仍要求信道干净；`remembered_*` 只认当前连接目标的记录；Telnet 新开连接 EOF 视为占满（Busy）；串口持久会话 EOF / 写失败标记掉线；急停改为实时 `target_key` 优先、空串口返回 null；纯切换通道卡不再断开，失败或忙碌时恢复原连接状态；补 WebGL 上下文恢复、`MTPB` 栅格边长 / 像素数上限与 1-bit 掩码长度校验、SSE 兜底轮询。
+- **验证**：新增 `laser_off` / `unlock` 脏信道、跨机记录隔离、Telnet 占满、串口 EOF / 写失败与前端急停目标、通道变化判定、`MTPB` 上限、上下文恢复、SSE 兜底单测；`node scripts/verify.mjs --finish` 在隔离 worktree 内验证。未接实体激光机实测。
+- **关联**：`crates/laser-tools/src/lib.rs`（`send_laser_off_on_dirty_channel`）、`crates/laser-api/src/{connection,tests/system_routes}.rs`、`frontend/src/{main.jsx,globalEstop.js,deviceConnection.js,components/{JobProgressDock,TwinStage3D}.jsx,pages/TwinPage.jsx,twin/{stageVisuals,twinBundle}.js}`。
+
 ### 完成 P2 数字孪生规范二进制刀路协议、GPU Shader 渲染管线、零高频重渲回放与流式 SSE（2026-12-10）
 
 - **现象**：2000×2000 光栅任务在 3D 数字孪生打开时需拉取 35.4 MB ASCII G-code，JS 主线程 3 遍正则拆出 229 万段对象（耗时 ~1.32 s、RSS 飙升至 2.14 GB、113.4 MB VBO），离线回放以 60 Hz 整页重渲 React 并每秒 30 次重绘上传 Canvas2D 烧灼贴图（倒拖 ~80 ms），静态机台达 ~236 Draw Calls，下发同步仍依赖 1 Hz HTTP 轮询。

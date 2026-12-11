@@ -205,6 +205,29 @@ export function acquireTwinRenderer() {
   return sharedTwinRenderer;
 }
 
+/**
+ * WebGL 上下文丢失 / 恢复（GPU 重置、系统回收）：丢失时必须 preventDefault 才允许浏览器恢复；
+ * 孪生按需渲染（无持续动画循环），恢复后若不主动请求一帧，画布会一直空白。
+ * three.js 在 `webglcontextrestored` 里自行重置状态并重传资源；这里只负责标脏阴影并请求重绘。
+ * 返回解绑函数，卸载时调用。
+ */
+export function bindContextLossRecovery(canvas, { onLost, onRestored } = {}) {
+  if (!canvas || typeof canvas.addEventListener !== "function") return () => {};
+  const handleLost = (event) => {
+    event.preventDefault();
+    onLost?.();
+  };
+  const handleRestored = () => {
+    onRestored?.();
+  };
+  canvas.addEventListener("webglcontextlost", handleLost, false);
+  canvas.addEventListener("webglcontextrestored", handleRestored, false);
+  return () => {
+    canvas.removeEventListener("webglcontextlost", handleLost, false);
+    canvas.removeEventListener("webglcontextrestored", handleRestored, false);
+  };
+}
+
 /** 高分屏最多按 1.5 倍渲染：比 2 倍少约 44% 像素，配合抗锯齿肉眼几乎看不出差别（2026-11-08）。 */
 export const MAX_PIXEL_RATIO = 1.5;
 

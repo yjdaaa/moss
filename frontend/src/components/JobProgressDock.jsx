@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from "react";
 import { ChevronDown, Download, OctagonX, Pause, Play, Square } from "lucide-react";
 import { apiFetch, DEFAULT_READ_TIMEOUT_MS, getJson, JOB_WAKEUP_EVENT, postJson } from "../api/client.js";
 import { showAlert, showConfirm } from "../appDialog.js";
-import { ESTOP_SEND_TIMEOUT_MS, estopTargetArgs, estopTargetFromDescription } from "../globalEstop.js";
+import { ESTOP_SEND_TIMEOUT_MS, resolveLiveFirstEstopTarget } from "../globalEstop.js";
 import { exportFile, savedMessage } from "../saveFile.js";
 import { formatLiveMachineMetrics } from "../state/hardwareStatus.js";
 import {
@@ -344,9 +344,8 @@ export function JobProgressDock({
   }, []);
 
   const estopExternal = useCallback(async () => {
-    const targetArgs =
-      estopTargetArgs(connectionForm)
-      || estopTargetFromDescription(liveMachineStatus?.target_key || "");
+    // 实时连接目标优先：表单选中的通道可能与当前真实连接的通道不同
+    const targetArgs = resolveLiveFirstEstopTarget(liveMachineStatus?.target_key, connectionForm);
     if (!targetArgs) {
       await showAlert("当前未获取到设备连接地址，请立即使用机器上的实体急停。", { title: "无法急停", tone: "error" });
       return;

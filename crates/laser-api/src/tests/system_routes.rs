@@ -5572,6 +5572,17 @@ fn presence_retry_unknown_busy_lost_and_unbound_launch_busy_semantics() {
                             )
                             .is_ok()
                     {
+                        // 模拟已接入、吐出 GRBL 横幅后链路被掐断的真实失败。
+                        // 注意：连接后零输出就被挂断是 FluidNC 槽位已满，presence 按忙碌处理而非掉线（见
+                        // `presence_treats_telnet_slot_full_eof_as_busy_not_lost`）。
+                        use std::io::Read;
+                        let mut stream = stream;
+                        let _ = stream.set_nonblocking(false);
+                        let _ =
+                            stream.set_read_timeout(Some(std::time::Duration::from_millis(300)));
+                        let mut byte = [0u8; 1];
+                        let _ = stream.read(&mut byte);
+                        let _ = write!(stream, "Grbl 1.1h ['$' for help]\r\n");
                         drop(stream);
                         continue;
                     }
@@ -6233,4 +6244,229 @@ fn multi_device_persistent_sessions_sync_live_status_handle_busy_join_and_connec
     drop(client_limit);
     alive.store(false, Ordering::Release);
     let _ = srv_handle.join();
+}
+
+/// 复审 #2：先连 A 机、再用忙碌柔和接入（deferred）切到 B 机后，`verified_connection` 仍是 A 机的握手记录；
+/// 未点名目标的请求不得把 A 机的固件行程 / 气泵能力套给 B 机（能力以当前连接固件读回为准，读不到按未知）。
+#[test]
+fn remembered_firmware_capabilities_ignore_stale_record_of_previous_machine() {
+    let service = ApiService::new(
+        test_loopback_settings(),
+        laser_contracts::builtin_material_library(),
+    )
+    .with_serial_port_lister(std::sync::Arc::new(Vec::new));
+    let machine_a = laser_device::ConnectionSpec::Tcp {
+        host: "10.0.0.31".into(),
+        port: 23,
+    };
+    let machine_b = laser_device::ConnectionSpec::Tcp {
+        host: "10.0.0.32".into(),
+        port: 23,
+    };
+    service.set_laser_connected_spec(&machine_a);
+    service.remember_verified_connection_with_capabilities(
+        &machine_a,
+        Some(&serde_json::json!({"x_travel_mm": 410.0, "y_travel_mm": 400.0})),
+        Some(&serde_json::json!({"state": "present", "command": "M8"})),
+    );
+    let implicit = serde_json::Map::new();
+    assert_eq!(
+        service.remembered_firmware_work_area(&implicit),
+        (Some(410.0), Some(400.0)),
+        "A 机已连接时应取 A 机握手行程"
+    );
+    assert!(
+        matches!(
+            service.remembered_air_assist(&implicit),
+            laser_contracts::AirAssistCapability::Present { .. }
+        ),
+        "A 机已连接时应取 A 机握手气泵能力"
+    );
+
+    // 柔和接入 B 机：不会改写 verified_connection（仍是 A 机记录）
+    service.set_laser_connected_spec_with_deferred(&machine_b, true);
+    assert_eq!(
+        service.remembered_firmware_work_area(&implicit),
+        (None, None),
+        "当前连接是 B 机，不得沿用 A 机行程"
+    );
+    assert_eq!(
+        service.remembered_air_assist(&implicit),
+        laser_contracts::AirAssistCapability::Unknown,
+        "当前连接是 B 机，不得沿用 A 机气泵能力"
+    );
+    assert_eq!(service.remembered_work_area(&implicit), (None, None));
+    let generated = service.with_remembered_work_area(&implicit);
+    assert!(
+        generated
+            .get("work_area_width_mm")
+            .is_none_or(serde_json::Value::is_null),
+        "不得把 A 机行程补进 B 机的生成请求: {generated:?}"
+    );
+
+    // 显式点名 A 机时记录仍然是 A 机自己的握手结果，照常可用
+    let explicit_a = serde_json::json!({"network_host": "10.0.0.31", "network_telnet_port": 23});
+    assert_eq!(
+        service.remembered_firmware_work_area(explicit_a.as_object().unwrap()),
+        (Some(410.0), Some(400.0))
+    );
+    // 显式点名 B 机与记录不符：不用 A 机记录
+    let explicit_b = serde_json::json!({"network_host": "10.0.0.32", "network_telnet_port": 23});
+    assert_eq!(
+        service.remembered_firmware_work_area(explicit_b.as_object().unwrap()),
+        (None, None)
+    );
+}
+
+/// 复审 #3：FluidNC Telnet 槽位已满时新连接被立即挂断（未回任何 GRBL 输出）。
+/// 这属于“暂时进不去”，presence 必须报忙碌未知而不是连续两次失败后误判掉线。
+#[test]
+fn presence_treats_telnet_slot_full_eof_as_busy_not_lost() {
+    use std::io::Read;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let alive = Arc::new(AtomicBool::new(true));
+    let alive_srv = alive.clone();
+    let srv = std::thread::spawn(move || {
+        while alive_srv.load(Ordering::Acquire) {
+            match listener.accept() {
+                Ok((mut stream, _)) => {
+                    // 读走客户端的 `?` 再关闭，避免未读数据触发 RST 干扰 EOF 判定
+                    let _ = stream.set_nonblocking(false);
+                    let _ = stream.set_read_timeout(Some(std::time::Duration::from_millis(300)));
+                    let mut byte = [0u8; 1];
+                    let _ = stream.read(&mut byte);
+                    drop(stream);
+                }
+                Err(_) => std::thread::sleep(std::time::Duration::from_millis(5)),
+            }
+        }
+    });
+
+    let service = ApiService::new(
+        test_loopback_settings(),
+        laser_contracts::builtin_material_library(),
+    );
+    let spec = laser_device::ConnectionSpec::Tcp {
+        host: "127.0.0.1".into(),
+        port,
+    };
+    service.set_laser_connected_spec(&spec);
+    for round in 0..2 {
+        let presence = service
+            .check_connected_target_presence_with_retry(std::time::Duration::from_millis(10));
+        assert_eq!(presence["lost"], false, "round {round}: {presence}");
+        assert_eq!(presence["busy"], true, "round {round}: {presence}");
+        assert!(presence["connected"].is_null(), "round {round}: {presence}");
+        assert!(
+            service.is_laser_connected(),
+            "槽位已满不得清零 laser_connected (round {round})"
+        );
+    }
+    alive.store(false, Ordering::Release);
+    let _ = srv.join();
+}
+
+/// 传输层写 `?` 就失败（如串口句柄已失效），读不到任何字节。
+struct BrokenWriteTransport;
+impl laser_device::DeviceTransport for BrokenWriteTransport {
+    fn write_line(&self, _line: &str) -> Result<(), String> {
+        Err("broken pipe".into())
+    }
+    fn write_realtime(&self, _command: laser_device::RealtimeCommand) -> Result<(), String> {
+        Err("broken pipe".into())
+    }
+    fn read_line(&self) -> Result<Option<String>, String> {
+        Ok(None)
+    }
+}
+
+/// 复审 #4：持久串口句柄探活读到 EOF / 写失败时，即使端口仍在枚举表里、或连接时未枚举，也必须判定掉线；
+/// 正常应答则保持在线并把句柄放回。
+#[test]
+fn persistent_serial_presence_marks_eof_and_write_error_as_lost() {
+    use std::sync::Arc;
+
+    let spec = laser_device::ConnectionSpec::Serial {
+        port: "COM7".into(),
+        baud_rate: 115_200,
+    };
+    let target_key = crate::machine_profiles::connection_target_key(&spec);
+    let canonical = spec.canonical_target_key();
+    // 两种枚举情形：连接时未枚举到（不做拔线判定）与仍在枚举表里
+    for listed in [false, true] {
+        let make_service = || {
+            ApiService::new(
+                test_loopback_settings(),
+                laser_contracts::builtin_material_library(),
+            )
+            .with_serial_port_lister(Arc::new(move || {
+                if listed {
+                    vec!["COM7".to_owned()]
+                } else {
+                    Vec::new()
+                }
+            }))
+        };
+        let session_with = |transport: Arc<dyn laser_device::DeviceTransport>| {
+            crate::service::PersistentTargetSession {
+                target_key: target_key.clone(),
+                canonical_target: canonical.clone(),
+                raw_transport: transport,
+                deferred_handshake: false,
+            }
+        };
+
+        // EOF：空 FakeGrbl 读不到任何字节
+        let service = make_service();
+        service.set_laser_connected_spec(&spec);
+        service.store_persistent_session(session_with(Arc::new(laser_device::FakeGrbl::new(
+            Vec::<String>::new(),
+        ))));
+        assert!(service.has_persistent_session());
+        let presence =
+            service.check_connected_target_presence_with_retry(std::time::Duration::ZERO);
+        assert_eq!(
+            presence["connected"], false,
+            "listed={listed} eof: {presence}"
+        );
+        assert_eq!(presence["lost"], true, "listed={listed} eof: {presence}");
+        assert!(!service.is_laser_connected(), "listed={listed} eof");
+        assert!(!service.has_persistent_session());
+
+        // 写失败
+        let service = make_service();
+        service.set_laser_connected_spec(&spec);
+        service.store_persistent_session(session_with(Arc::new(BrokenWriteTransport)));
+        let presence =
+            service.check_connected_target_presence_with_retry(std::time::Duration::ZERO);
+        assert_eq!(presence["lost"], true, "listed={listed} write: {presence}");
+        assert!(
+            presence["summary"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("写入失败"),
+            "listed={listed} write: {presence}"
+        );
+        assert!(!service.is_laser_connected(), "listed={listed} write");
+
+        // 对照：控制器正常回状态报告 → 保持在线并放回句柄
+        let service = make_service();
+        service.set_laser_connected_spec(&spec);
+        service.store_persistent_session(session_with(Arc::new(laser_device::FakeGrbl::new([
+            "<Idle|MPos:0.000,0.000,0.000|FS:0,0>".to_owned(),
+        ]))));
+        let presence =
+            service.check_connected_target_presence_with_retry(std::time::Duration::ZERO);
+        assert_eq!(
+            presence["connected"], true,
+            "listed={listed} ok: {presence}"
+        );
+        assert_eq!(presence["lost"], false, "listed={listed} ok: {presence}");
+        assert!(service.has_persistent_session());
+    }
 }

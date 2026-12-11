@@ -684,7 +684,8 @@ export function TwinPage({ onNavigate, connectionStatus, setConnectionStatus, on
         applyJobUpdate(data);
       },
       onDone: (data) => {
-        applyJobUpdate(data);
+        // done 之后流即关闭；若此刻作业仍未终态（如 send_result.running 仍为 true），转轮询避免状态冻结
+        if (!applyJobUpdate(data)) startFallbackPoll();
       },
       onError: () => {
         startFallbackPoll();
