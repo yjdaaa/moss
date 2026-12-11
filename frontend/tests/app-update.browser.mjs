@@ -411,8 +411,8 @@ try {
         const { initializeBackendOrigin } = await import("/src/authSession.js");
         await initializeBackendOrigin({ readRemote: () => "http://moss-test.invalid:9666", probe: async () => {} });
         const [{ default: { createRoot } }, { default: React }, { ProcessTraceSection }] = await Promise.all([
-          import("/node_modules/.vite/deps/react-dom_client.js"),
-          import("/node_modules/.vite/deps/react.js"),
+          import("/@id/react-dom/client"),
+          import("/@id/react"),
           import("/src/components/ProcessTraceSection.jsx"),
         ]);
         const mount = document.createElement("div");

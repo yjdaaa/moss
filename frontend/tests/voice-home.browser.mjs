@@ -9,7 +9,7 @@ import { randomUUID } from 'node:crypto';
 const server = await createServer({
   cacheDir: path.join(os.tmpdir(), 'moss-home-render-' + randomUUID()),
   optimizeDeps: { entries: [], include: ['react', 'react-dom/client'] },
-  server: { host: '127.0.0.1', port: 0 },
+  server: { host: '127.0.0.1', port: 0, strictPort: false },
   logLevel: 'error',
   plugins: [{
     name: 'home-fixture',

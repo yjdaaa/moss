@@ -199,8 +199,15 @@ try {
 
   // 8. 窄窗口（761–1200px）自动两栏并排，不再整页竖排；手机宽度才单列；拉宽后回到自由布局（2026-11-07 用户决定）
   const sideBySide = async (leftId, rightId, label) => {
-    const left = await card(leftId).boundingBox();
-    const right = await card(rightId).boundingBox();
+    // 卡片内容异步加载时布局还会变：最多等 5 秒到两栏稳定（阈值不变），机器负载高时不在半渲染帧上取样
+    let left;
+    let right;
+    for (const deadline = Date.now() + 5_000; ;) {
+      left = await card(leftId).boundingBox();
+      right = await card(rightId).boundingBox();
+      if ((right.x >= left.x + left.width && Math.abs(right.y - left.y) <= 2) || Date.now() > deadline) break;
+      await page.waitForTimeout(100);
+    }
     assert.ok(right.x >= left.x + left.width, `${label}：${rightId} 应在 ${leftId} 右侧`);
     assert.ok(Math.abs(right.y - left.y) <= 2, `${label}：两栏顶部对齐`);
   };

@@ -55,6 +55,9 @@ function stubUnusedExcalidrawModules() {
 
 // 2026-11-07（n67）：独立的语音隐私安全窗口页面已取消，只剩主入口。
 export default defineConfig({
+  // 浏览器测试并发时每条执行线各用一份依赖预构建缓存（scripts/test-frontend-browser.mjs 设置），
+  // 避免多个 Vite 同时改写 node_modules/.vite 导致页面取到已被删除的依赖分片；未设置时沿用默认目录。
+  cacheDir: process.env.MOSS_VITE_CACHE_DIR || undefined,
   plugins: [react(), stubUnusedExcalidrawModules()],
   define: {
     __MOSS_FRONTEND_VERSION__: JSON.stringify(frontendVersion),

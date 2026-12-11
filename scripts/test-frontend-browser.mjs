@@ -1,12 +1,13 @@
 #!/usr/bin/env node
 // 统一运行 frontend/tests/ 下的全部 Playwright 浏览器交互测试（*.browser.mjs 与 *.smoke.mjs）。
 // 用法：
-//   node scripts/test-frontend-browser.mjs [--filter <子串>] [测试文件名...]
+//   node scripts/test-frontend-browser.mjs [--jobs N] [--filter <子串>] [测试文件名...]
 // 环境变量：
+//   MOSS_BROWSER_JOBS=N               并发数（默认 4；--jobs 优先）
 //   PLAYWRIGHT_CHANNEL=chrome|msedge  显式指定浏览器通道；未设置时 Windows 用 msedge，
 //                                     macOS 若未安装 Playwright 内置 Chromium 则自动回退本机 Chrome。
 import { execFile, spawnSync } from "node:child_process";
-import { existsSync, readdirSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -15,6 +16,12 @@ const FRONTEND_DIR = join(REPO_ROOT, "frontend");
 const TESTS_DIR = join(FRONTEND_DIR, "tests");
 const BROWSER_TEST_TIMEOUT_MS = 300_000;
 const BROWSER_CLEANUP_GRACE_MS = 2000;
+const DEFAULT_BROWSER_JOBS = 4;
+// 上次各测试耗时，用来让慢测试先起跑（最长任务优先），避免最慢的一项排在末尾拖长总时长。
+const DURATIONS_FILE = join(REPO_ROOT, "target", "verify-logs", "browser-durations.json");
+// 每条执行线独占一份 Vite 依赖缓存（frontend/vite.config.mjs 读 MOSS_VITE_CACHE_DIR）：线内串行不争用，跨次运行保持预热，
+// 也不与共用 node_modules 的其他工作区 / 会话互相改写。
+const VITE_CACHE_ROOT = join(REPO_ROOT, "target", "vite-cache");
 
 /** 发现 frontend/tests 下按字母序排列的全部浏览器交互测试文件（返回相对 frontend/ 的路径）。 */
 export function discoverBrowserTests(testsDir = TESTS_DIR, filters = []) {
@@ -61,26 +68,78 @@ function checkBundledChromium(env) {
   }
 }
 
+/** 并发数：--jobs 优先，其次 MOSS_BROWSER_JOBS，默认 4（每个测试各起独立 Vite 端口 0 与浏览器上下文，互不共享状态）。 */
+export function resolveJobs(cliJobs, env = process.env) {
+  const raw = cliJobs ?? env.MOSS_BROWSER_JOBS;
+  if (raw === undefined || raw === "") return DEFAULT_BROWSER_JOBS;
+  const n = Number(raw);
+  if (!Number.isInteger(n) || n < 1) throw new Error(`并发数必须是正整数: ${raw}`);
+  return n;
+}
+
 export function parseArgs(argv) {
   const filters = [];
   let listOnly = false;
+  let jobs;
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
     if (arg === "--filter") {
       const val = argv[++i];
       if (!val) throw new Error("--filter 需要提供匹配子串");
       filters.push(val);
+    } else if (arg === "--jobs" || arg === "-j") {
+      const val = argv[++i];
+      if (!val) throw new Error("--jobs 需要提供并发数");
+      jobs = val;
     } else if (arg === "--list") {
       listOnly = true;
     } else if (arg === "-h" || arg === "--help") {
-      return { help: true, filters, listOnly };
+      return { help: true, filters, listOnly, jobs };
     } else if (arg.startsWith("-")) {
       throw new Error(`未知参数: ${arg}`);
     } else {
       filters.push(arg);
     }
   }
-  return { help: false, filters, listOnly };
+  return { help: false, filters, listOnly, jobs };
+}
+
+/** 按上次耗时降序排列（无记录的排最前，保证新测试不被饿着），耗时相同保持原顺序。 */
+export function orderByDuration(files, durations = {}) {
+  const cost = (f) => durations[f] ?? Number.POSITIVE_INFINITY;
+  return files.map((f, i) => [f, i]).sort((a, b) => cost(b[0]) - cost(a[0]) || a[1] - b[1]).map(([f]) => f);
+}
+
+function loadDurations() {
+  try {
+    return JSON.parse(readFileSync(DURATIONS_FILE, "utf8"));
+  } catch {
+    return {};
+  }
+}
+
+function saveDurations(durations) {
+  try {
+    mkdirSync(dirname(DURATIONS_FILE), { recursive: true });
+    writeFileSync(DURATIONS_FILE, `${JSON.stringify(durations, null, 2)}\n`);
+  } catch {
+    // 记录失败只影响下次排序
+  }
+}
+
+/** 以最多 limit 个并发执行 worker(item, idx, lane)，结果按输入顺序返回；同一 lane 内任务串行。 */
+export async function runPool(items, limit, worker) {
+  const results = new Array(items.length);
+  let next = 0;
+  const lanes = Array.from({ length: Math.min(limit, items.length) }, async (_, lane) => {
+    while (next < items.length) {
+      const idx = next;
+      next += 1;
+      results[idx] = await worker(items[idx], idx, lane);
+    }
+  });
+  await Promise.all(lanes);
+  return results;
 }
 
 export function runBrowserTest(file, env, timeoutMs = BROWSER_TEST_TIMEOUT_MS) {
@@ -111,7 +170,15 @@ async function main() {
     return;
   }
   if (opts.help) {
-    console.log("用法：node scripts/test-frontend-browser.mjs [--list] [--filter <子串>] [文件名...]");
+    console.log("用法：node scripts/test-frontend-browser.mjs [--list] [--jobs N] [--filter <子串>] [文件名...]");
+    return;
+  }
+  let jobs;
+  try {
+    jobs = resolveJobs(opts.jobs);
+  } catch (err) {
+    console.error(err.message);
+    process.exitCode = 2;
     return;
   }
 
@@ -131,14 +198,16 @@ async function main() {
   if (channel) {
     childEnv.PLAYWRIGHT_CHANNEL = channel;
   }
-  console.log(`==> 前端浏览器测试（${files.length} 项${channel ? `，channel=${channel}` : ""}）`);
+  console.log(`==> 前端浏览器测试（${files.length} 项，并发 ${jobs}${channel ? `，channel=${channel}` : ""}）`);
 
   const failures = [];
+  const durations = loadDurations();
   const startedAll = Date.now();
-  for (const rel of files) {
+  await runPool(orderByDuration(files, durations), jobs, async (rel, _idx, lane) => {
     const t0 = Date.now();
-    const res = await runBrowserTest(rel, childEnv);
+    const res = await runBrowserTest(rel, { ...childEnv, MOSS_VITE_CACHE_DIR: join(VITE_CACHE_ROOT, `lane-${lane}`) });
     const elapsedMs = Date.now() - t0;
+    durations[rel] = elapsedMs;
     if (!res.timedOut && !res.error) {
       console.log(`  PASS ${rel} (${elapsedMs} ms)`);
     } else {
@@ -151,8 +220,9 @@ async function main() {
       else if (res.error) console.error(res.error.message);
       failures.push(rel);
     }
-  }
+  });
 
+  saveDurations(durations);
   const totalSec = ((Date.now() - startedAll) / 1000).toFixed(1);
   if (failures.length > 0) {
     console.error(`\n前端浏览器测试失败 ${failures.length}/${files.length}（${totalSec}s）：${failures.join(", ")}`);

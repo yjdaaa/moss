@@ -3736,6 +3736,8 @@ mod tests {
         )
         .unwrap()
         .unwrap();
+        // 同上：先建好共享客户端，计时只量流式提前结束
+        client().unwrap();
         let result = test_section(&resolved);
         assert!(result.ok, "{result:?}");
         assert!(
@@ -3966,6 +3968,9 @@ mod tests {
         let resolved = resolve(Section::Llm, &input(&base, "", "chatty"))
             .unwrap()
             .unwrap();
+        // 计时只量流式提前结束：先建好共享客户端。nextest 每个测试独立进程，首次建客户端要读系统根证书，
+        // 多进程并发时可达数秒，会被算进 elapsed_ms。
+        client().unwrap();
         let result = test_section(&resolved);
         assert!(!result.ok);
         assert!(

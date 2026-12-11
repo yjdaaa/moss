@@ -13,7 +13,7 @@ const root=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'..');
 const temp=await fs.mkdtemp(path.join(os.tmpdir(),'moss-nv9-ui-'));
 const output=path.resolve(root,'../target/nv9-ui');
 await fs.mkdir(output,{recursive:true});
-const vite=await createServer({root,configFile:false,plugins:[react()],cacheDir:path.join(temp,'vite'),server:{host:'127.0.0.1',port:0},logLevel:'error'});
+const vite=await createServer({root,configFile:false,plugins:[react()],cacheDir:path.join(temp,'vite'),server:{host:'127.0.0.1',port:0,strictPort:false},logLevel:'error'});
 let browser;
 try {
   await vite.listen();

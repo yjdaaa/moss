@@ -64,6 +64,25 @@ test("Tauri assets wait for the actual backend port and never guess on failure",
   }
 });
 
+test("Tauri 给出的后端地址优先于页面端口：Vite 顺延到非默认端口时仍发往该地址", async () => {
+  const previousWindow = globalThis.window;
+  try {
+    globalThis.window = {
+      location: { hostname: "127.0.0.1", protocol: "http:", port: "5174" },
+      __TAURI__: { core: { invoke: async () => "http://127.0.0.1:9666" } },
+    };
+    await initializeBackendOrigin();
+    assert.equal(resolveApiUrl("/api/health"), "http://127.0.0.1:9666/api/health");
+
+    // 没有 Tauri 宿主时，非开发端口的回环页面仍视为后端同源托管
+    globalThis.window = { location: { hostname: "127.0.0.1", protocol: "http:", port: "9666" } };
+    await initializeBackendOrigin();
+    assert.equal(resolveApiUrl("/api/health"), "/api/health");
+  } finally {
+    globalThis.window = previousWindow;
+  }
+});
+
 test("Vite development retains the default port without Tauri", async () => {
   const previousWindow = globalThis.window;
   try {

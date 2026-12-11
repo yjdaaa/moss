@@ -4,6 +4,13 @@
 
 ## [Unreleased]
 
+### 收尾验证由约 11 分钟缩短到约 4 分钟，浏览器测试可并发运行（2026-12-11）
+
+- **现象**：`verify.mjs --finish` 全串行，同一场景（laser-core 与前端各改一处）实测 646 s，其中 24 个浏览器测试串行 380 s；前端每构建一次都让 debug 下的 `laser-api` 及其上层重编，快更又重跑一遍 `npm run build`；浏览器测试一并发就有 7 项失败。
+- **根因与修复**：verify 改为“静态门禁 → Rust 线 ∥ 前端线（日志写 `target/verify-logs/`）→ 前端生产构建 / E2E / 快更”，新增 `--serial`；浏览器测试默认 4 路并发、慢的先跑，每路独占 `target/vite-cache/lane-N` 依赖缓存；`getApiBaseUrl` 先用 Tauri 给出的后端地址（Vite 顺延到 5174 等端口时不再改走同源），5 个测试补 `strictPort: false`，2 个测试改用 `/@id/` 导入；`laser-api/build.rs` 只在 release 监视 `frontend/dist`；快更的 release 构建开增量编译（只影响本机，安装包与 CI 不变），`dist` 比源码新时跳过前端构建；第三方依赖 dev 构建不带调试信息。nextest 可用 `MOSS_VERIFY_NEXTEST=1` 开启（Rust 测试 111 s→72 s），但全量运行时 `moss-voice-server` 有 2 个时序测试稳定失败，默认不开。
+- **验证**：同一隔离 worktree 前后对比：646 s → 237 s / 223 s（浏览器 380→131 s，快更构建 92→48 s），两次全部通过；浏览器测试 4 路并发连续 2 次 24/24；脚本单测 + 新增并发分组、执行线缓存、端口顺延、后端地址优先等用例；主仓库 `--finish` 247 s 全部通过并完成快更。负载下取样过早的 `workbench-layout` 改为等两栏稳定再断言（阈值不变）。未在 Windows 上验证 `.ps1` 快更（未改）。
+- **关联**：`scripts/verify.mjs`（`groupStages`、`runPlan`）、`scripts/test-frontend-browser.mjs`（`runPool`、`orderByDuration`）、`scripts/quick-update-desktop.sh`、`frontend/src/authSession.js`、`frontend/vite.config.mjs`、`crates/laser-api/build.rs`、`Cargo.toml`。
+
 ### 修复审查检出的长连接残留、补握手覆盖记住的连接、掉线误判、脏信道回收与后台落盘附件缺失（2026-12-11）
 
 - **现象**：发送或安全动作直接切到另一台目标时旧串口一直被占；后台补握手期间若已切换机器，会把上一台写回记住的连接；Wi-Fi 掉线复核被守护线程唤醒打断，约 5 ms 就判掉线；安全动作把信道不干净的句柄归还长连接，关光确认还把 `$$` 残留的 `ok` 算作回执；后台落盘预览的过程记录缺 G-code 附件；新预览按入队先后、且跨机器互相取消；同长度同 mtime 的覆盖写会命中旧光栅缓存；物化队列不限内存。

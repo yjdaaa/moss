@@ -1,7 +1,9 @@
 // verify.mjs 计划生成与并发构建进程识别测试。
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { affectedCrates, buildSpawnSpec, detectActiveBuildProcesses, loadWorkspaceCrates, planFinish, planVerification, quickUpdateStep, resolveStep } from "../verify.mjs";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { LOCAL_RELEASE_ENV, REPO_ROOT, affectedCrates, buildSpawnSpec, detectActiveBuildProcesses, groupStages, loadWorkspaceCrates, planFinish, planVerification, quickUpdateStep, resolveStep } from "../verify.mjs";
 
 test("仅改动前端时只跑静态门禁与前端检查测试构建", () => {
   const ids = planVerification(["frontend/src/pages/HomePage.jsx"]).map((s) => s.id);
@@ -198,4 +200,39 @@ test("快更命令按平台与参数生成，无需快更或不支持的平台�
   assert.deepEqual(win.args.slice(-3), ["scripts/quick-update-desktop.ps1", "-WithVoiceHelper", "-WithHost"]);
   assert.equal(quickUpdateStep(finish, "linux"), null);
   assert.equal(quickUpdateStep({ ...finish, quickUpdate: false }, "darwin"), null);
+});
+
+test("开启 nextest 时 Rust 测试改用 nextest，范围与 cargo test 一致；默认仍用 cargo test", () => {
+  const crates = [{ dir: "crates/laser-core", name: "laser-core" }];
+  const scoped = planVerification(["crates/laser-core/src/lib.rs"], { affected: true, crates, nextest: true });
+  const test = scoped.find((s) => s.id === "root-test");
+  assert.deepEqual(test.args.slice(0, 4), ["nextest", "run", "-p", "laser-core"]);
+  assert.ok(test.args.includes("--no-tests=pass"), "只选中无测试的 crate 时 nextest 不能报错退出");
+  const plain = planVerification(["crates/laser-core/src/lib.rs"], {});
+  assert.deepEqual(plain.find((s) => s.id === "root-test").args, ["test", "--workspace"]);
+});
+
+test("分阶段执行：静态门禁先行，Rust 与前端两条线并行，前端生产构建与 E2E 在其后串行", () => {
+  const steps = planVerification(["crates/laser-core/src/lib.rs", "frontend/src/App.jsx"], { e2e: true, nextest: true });
+  steps.push(quickUpdateStep({ quickUpdate: true, withVoiceHelper: false, withHost: true }, "darwin"));
+  const groups = groupStages(steps).map((group) => group.map((lane) => lane.map((s) => s.id)));
+  assert.equal(groups.length, 3);
+  assert.ok(groups[0][0].includes("check-repo-hygiene"));
+  assert.deepEqual(groups[1], [
+    ["root-clippy", "root-test"],
+    ["frontend-lint", "frontend-test", "frontend-browser"],
+  ]);
+  // laser-api 编译期内嵌 frontend/dist：生产构建不得与 cargo 并行
+  assert.deepEqual(groups[2], [["frontend-build", "host-release-build", "e2e", "quick-update"]]);
+  const serial = groupStages(steps, { serial: true });
+  assert.ok(serial.every((group) => group.length === 1), "--serial 时每组只有一条线");
+  assert.equal(serial.length, 4);
+});
+
+test("E2E 用的 release moss-host 带本机增量编译变量，与快更脚本复用同一份产物", () => {
+  const steps = planVerification(["crates/laser-core/src/lib.rs"], { e2e: true });
+  assert.deepEqual(steps.find((s) => s.id === "host-release-build").env, LOCAL_RELEASE_ENV);
+  assert.deepEqual(LOCAL_RELEASE_ENV, { CARGO_PROFILE_RELEASE_INCREMENTAL: "true" });
+  const quick = readFileSync(join(REPO_ROOT, "scripts", "quick-update-desktop.sh"), "utf8");
+  assert.match(quick, /CARGO_PROFILE_RELEASE_INCREMENTAL="\$\{CARGO_PROFILE_RELEASE_INCREMENTAL:-true\}"/);
 });

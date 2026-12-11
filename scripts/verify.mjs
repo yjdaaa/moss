@@ -12,8 +12,15 @@
 //   node scripts/verify.mjs --install-hooks  # 启用仓库 .githooks（core.hooksPath）
 //   node scripts/verify.mjs --dry-run    # 只打印执行计划
 //   node scripts/verify.mjs --force      # 忽略并发构建进程检查
-import { execFileSync, spawnSync } from "node:child_process";
-import { chmodSync, existsSync, readdirSync, readFileSync } from "node:fs";
+//   node scripts/verify.mjs --serial     # 不并行 Rust / 前端两条线（排查并发问题时用）
+// 执行顺序：pre（静态门禁、rustfmt，串行快速失败）→ Rust 线 ∥ 前端线（并行，输出写 target/verify-logs/）
+//          → post（前端生产构建、release moss-host、E2E、快更，串行）。前端生产构建放在 post：
+//          laser-api 编译期内嵌 frontend/dist，与 cargo 并行重写 dist 会产生竞争。
+// 设 MOSS_VERIFY_NEXTEST=1 且装有 cargo-nextest 时 Rust 测试改用 nextest（跨测试二进制并行，约快 35%）；默认仍用 cargo test：
+// 2026-12-11 全量 nextest 下 moss-voice-server 有 2 个依赖同进程时序的测试稳定失败，修好前不默认开启。
+// 工作区目前没有可运行的 doctest，nextest 不跑 doctest 由 CI 的 cargo test --workspace 兜底。
+import { execFileSync, spawn, spawnSync } from "node:child_process";
+import { chmodSync, createWriteStream, existsSync, mkdirSync, readdirSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -34,6 +41,9 @@ function isRootRustPath(p) {
 function isHelperPath(p) {
   return HELPER_TRIGGER_PREFIXES.some((prefix) => p.startsWith(prefix));
 }
+
+// 本机快更与 E2E 用的 release 构建开启增量编译：只影响本机产物，安装包与 CI 不设此变量、仍按默认 release 配置构建。
+export const LOCAL_RELEASE_ENV = { CARGO_PROFILE_RELEASE_INCREMENTAL: "true" };
 
 // 收尾级自动追加规则：命中即必跑，模型仍可手动再加 --browser / --e2e。
 const BROWSER_TRIGGER_RE = /^(frontend\/src\/|frontend\/index\.html$|frontend\/tests\/[^/]+\.browser\.mjs$|scripts\/test-frontend-browser\.mjs$)/;
@@ -60,13 +70,13 @@ export function quickUpdateStep(finish, platform = process.platform) {
     const args = ["scripts/quick-update-desktop.sh"];
     if (finish.withVoiceHelper) args.push("--with-voice-helper");
     if (finish.withHost) args.push("--with-host");
-    return { id: "quick-update", label: "快更本机正式版桌面程序", cmd: "bash", args, cwd: ".", locksBuild: true };
+    return { id: "quick-update", label: "快更本机正式版桌面程序", cmd: "bash", args, cwd: ".", locksBuild: true, stage: "post" };
   }
   if (platform === "win32") {
     const args = ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "scripts/quick-update-desktop.ps1"];
     if (finish.withVoiceHelper) args.push("-WithVoiceHelper");
     if (finish.withHost) args.push("-WithHost");
-    return { id: "quick-update", label: "快更本机正式版桌面程序", cmd: "powershell.exe", args, cwd: ".", locksBuild: true };
+    return { id: "quick-update", label: "快更本机正式版桌面程序", cmd: "powershell.exe", args, cwd: ".", locksBuild: true, stage: "post" };
   }
   return null;
 }
@@ -99,7 +109,7 @@ export function affectedCrates(files, crates) {
 
 /** 解析命令行参数。 */
 export function parseArgs(argv) {
-  const known = new Set(["--quick", "--affected", "--finish", "--no-update", "--full", "--browser", "--e2e", "--fmt-write", "--install-hooks", "--dry-run", "--force", "--help", "-h"]);
+  const known = new Set(["--quick", "--affected", "--finish", "--no-update", "--full", "--browser", "--e2e", "--fmt-write", "--install-hooks", "--dry-run", "--force", "--serial", "--help", "-h"]);
   for (const arg of argv) {
     if (!known.has(arg)) {
       throw new Error(`未知参数: ${arg}`);
@@ -117,18 +127,19 @@ export function parseArgs(argv) {
     installHooks: argv.includes("--install-hooks"),
     dryRun: argv.includes("--dry-run"),
     force: argv.includes("--force"),
+    serial: argv.includes("--serial"),
     help: argv.includes("--help") || argv.includes("-h"),
   };
 }
 
 /** 按改动路径列表与运行选项生成验证步骤计划（纯函数）。 */
 export function planVerification(changedFiles, options = {}) {
-  const { quick = false, affected = false, full = false, browser = false, e2e = false, fmtWrite = false, crates = [] } = options;
+  const { quick = false, affected = false, full = false, browser = false, e2e = false, fmtWrite = false, crates = [], nextest = false } = options;
   const files = [...new Set(changedFiles.map(normalizeRelPath).filter(Boolean))];
   const steps = [
-    { id: "check-crate-layers", label: "crate 分层与清单检查", cmd: process.execPath, args: ["scripts/check-crate-layers.mjs"], cwd: ".", locksBuild: false },
-    { id: "check-repo-hygiene", label: "仓库静态规范检查", cmd: process.execPath, args: ["scripts/check-repo-hygiene.mjs"], cwd: ".", locksBuild: false },
-    { id: "scripts-tests", label: "脚本单测", cmd: process.execPath, args: ["--test", "scripts/tests/crate-layers.test.mjs", "scripts/tests/repo-hygiene.test.mjs", "scripts/tests/speaker-calibration.test.mjs", "scripts/tests/verify.test.mjs"], cwd: ".", locksBuild: false },
+    { id: "check-crate-layers", label: "crate 分层与清单检查", cmd: process.execPath, args: ["scripts/check-crate-layers.mjs"], cwd: ".", locksBuild: false, stage: "pre" },
+    { id: "check-repo-hygiene", label: "仓库静态规范检查", cmd: process.execPath, args: ["scripts/check-repo-hygiene.mjs"], cwd: ".", locksBuild: false, stage: "pre" },
+    { id: "scripts-tests", label: "脚本单测", cmd: process.execPath, args: ["--test", "scripts/tests/crate-layers.test.mjs", "scripts/tests/repo-hygiene.test.mjs", "scripts/tests/speaker-calibration.test.mjs", "scripts/tests/verify.test.mjs"], cwd: ".", locksBuild: false, stage: "pre" },
   ];
 
   const changedRootRs = files.filter((p) => p.endsWith(".rs") && !p.startsWith("apps/moss-voice-local/") && !p.startsWith("apps/desktop/src-tauri/gen/"));
@@ -145,59 +156,73 @@ export function planVerification(changedFiles, options = {}) {
   if (fmtWrite) {
     const rsFiles = files.filter((p) => p.endsWith(".rs") && !p.startsWith("apps/desktop/src-tauri/gen/"));
     if (rsFiles.length > 0) {
-      steps.push({ id: "rustfmt-write", label: "格式化改动的 .rs 文件", cmd: "rustfmt", args: ["--edition", "2024", ...rsFiles], cwd: ".", locksBuild: false });
+      steps.push({ id: "rustfmt-write", label: "格式化改动的 .rs 文件", cmd: "rustfmt", args: ["--edition", "2024", ...rsFiles], cwd: ".", locksBuild: false, stage: "pre" });
     }
   }
 
   if (touchRootRust || fallbackQuickRoot) {
     if (!full && changedRootRs.length > 0) {
-      steps.push({ id: "root-fmt", label: "根工作区 rustfmt 检查（仅改动文件）", cmd: "rustfmt", args: ["--edition", "2024", "--check", ...changedRootRs], cwd: ".", locksBuild: false });
+      steps.push({ id: "root-fmt", label: "根工作区 rustfmt 检查（仅改动文件）", cmd: "rustfmt", args: ["--edition", "2024", "--check", ...changedRootRs], cwd: ".", locksBuild: false, stage: "pre" });
     } else {
-      steps.push({ id: "root-fmt", label: "根工作区 rustfmt 检查", cmd: "cargo", args: ["fmt", "--all", "--", "--check"], cwd: ".", locksBuild: false });
+      steps.push({ id: "root-fmt", label: "根工作区 rustfmt 检查", cmd: "cargo", args: ["fmt", "--all", "--", "--check"], cwd: ".", locksBuild: false, stage: "pre" });
     }
-    steps.push({ id: "root-clippy", label: `${scopeLabel} clippy 检查`, cmd: "cargo", args: ["clippy", ...cargoScope, "--all-targets", "--", "-D", "warnings"], cwd: ".", locksBuild: true });
+    steps.push({ id: "root-clippy", label: `${scopeLabel} clippy 检查`, cmd: "cargo", args: ["clippy", ...cargoScope, "--all-targets", "--", "-D", "warnings"], cwd: ".", locksBuild: true, stage: "rust" });
     if (!quick && touchRootRust) {
-      steps.push({ id: "root-test", label: `${scopeLabel} Rust 测试`, cmd: "cargo", args: ["test", ...cargoScope], cwd: ".", locksBuild: true });
+      if (nextest) {
+        steps.push({ id: "root-test", label: `${scopeLabel} Rust 测试（nextest）`, cmd: "cargo", args: ["nextest", "run", ...cargoScope, "--no-tests=pass", "--status-level=fail", "--final-status-level=slow"], cwd: ".", locksBuild: true, stage: "rust" });
+      } else {
+        steps.push({ id: "root-test", label: `${scopeLabel} Rust 测试`, cmd: "cargo", args: ["test", ...cargoScope], cwd: ".", locksBuild: true, stage: "rust" });
+      }
     }
   }
 
   if (touchHelper) {
     if (!full && changedHelperRs.length > 0) {
       const relHelperRs = changedHelperRs.map((p) => p.slice(`${HELPER_DIR}/`.length));
-      steps.push({ id: "helper-fmt", label: "moss-voice-local rustfmt 检查（仅改动文件）", cmd: "rustfmt", args: ["--edition", "2024", "--check", ...relHelperRs], cwd: HELPER_DIR, locksBuild: false });
+      steps.push({ id: "helper-fmt", label: "moss-voice-local rustfmt 检查（仅改动文件）", cmd: "rustfmt", args: ["--edition", "2024", "--check", ...relHelperRs], cwd: HELPER_DIR, locksBuild: false, stage: "pre" });
     } else {
-      steps.push({ id: "helper-fmt", label: "moss-voice-local rustfmt 检查", cmd: "cargo", args: ["fmt", "--all", "--", "--check"], cwd: HELPER_DIR, locksBuild: false });
+      steps.push({ id: "helper-fmt", label: "moss-voice-local rustfmt 检查", cmd: "cargo", args: ["fmt", "--all", "--", "--check"], cwd: HELPER_DIR, locksBuild: false, stage: "pre" });
     }
-    steps.push({ id: "helper-clippy", label: "moss-voice-local clippy 检查", cmd: "cargo", args: ["clippy", "--all-targets", "--", "-D", "warnings"], cwd: HELPER_DIR, locksBuild: true });
+    steps.push({ id: "helper-clippy", label: "moss-voice-local clippy 检查", cmd: "cargo", args: ["clippy", "--all-targets", "--", "-D", "warnings"], cwd: HELPER_DIR, locksBuild: true, stage: "rust" });
     if (!quick) {
-      steps.push({ id: "helper-test", label: "moss-voice-local 测试", cmd: "cargo", args: ["test"], cwd: HELPER_DIR, locksBuild: true });
+      steps.push({ id: "helper-test", label: "moss-voice-local 测试", cmd: "cargo", args: ["test"], cwd: HELPER_DIR, locksBuild: true, stage: "rust" });
     }
   }
 
   const npmCmd = process.platform === "win32" ? "npm.cmd" : "npm";
   if (touchFrontend || fallbackQuickRoot) {
-    steps.push({ id: "frontend-lint", label: "前端 ESLint 检查", cmd: npmCmd, args: ["--prefix", "frontend", "run", "lint"], cwd: ".", locksBuild: false });
+    steps.push({ id: "frontend-lint", label: "前端 ESLint 检查", cmd: npmCmd, args: ["--prefix", "frontend", "run", "lint"], cwd: ".", locksBuild: false, stage: "frontend" });
     if (!quick && touchFrontend) {
-      steps.push({ id: "frontend-test", label: "前端单元测试", cmd: npmCmd, args: ["--prefix", "frontend", "test"], cwd: ".", locksBuild: false });
+      steps.push({ id: "frontend-test", label: "前端单元测试", cmd: npmCmd, args: ["--prefix", "frontend", "test"], cwd: ".", locksBuild: false, stage: "frontend" });
       if (!affected || full) {
-        steps.push({ id: "frontend-build", label: "前端生产构建", cmd: npmCmd, args: ["--prefix", "frontend", "run", "build"], cwd: ".", locksBuild: true });
+        steps.push({ id: "frontend-build", label: "前端生产构建", cmd: npmCmd, args: ["--prefix", "frontend", "run", "build"], cwd: ".", locksBuild: true, stage: "post" });
       }
     }
   }
 
   if (browser || e2e) {
-    steps.push({ id: "frontend-browser", label: "前端 Playwright 浏览器交互测试", cmd: process.execPath, args: ["scripts/test-frontend-browser.mjs"], cwd: ".", locksBuild: true });
+    steps.push({ id: "frontend-browser", label: "前端 Playwright 浏览器交互测试", cmd: process.execPath, args: ["scripts/test-frontend-browser.mjs"], cwd: ".", locksBuild: true, stage: "frontend" });
   }
 
   if (e2e) {
     if (!steps.some((s) => s.id === "frontend-build")) {
-      steps.push({ id: "frontend-build", label: "前端生产构建", cmd: npmCmd, args: ["--prefix", "frontend", "run", "build"], cwd: ".", locksBuild: true });
+      steps.push({ id: "frontend-build", label: "前端生产构建", cmd: npmCmd, args: ["--prefix", "frontend", "run", "build"], cwd: ".", locksBuild: true, stage: "post" });
     }
-    steps.push({ id: "host-release-build", label: "构建 release moss-host（E2E 依赖）", cmd: "cargo", args: ["build", "--release", "-p", "moss-host"], cwd: ".", locksBuild: true });
-    steps.push({ id: "e2e", label: "回环 E2E 测试", cmd: process.execPath, args: ["scripts/test_e2e.mjs"], cwd: ".", locksBuild: true });
+    steps.push({ id: "host-release-build", label: "构建 release moss-host（E2E 依赖）", cmd: "cargo", args: ["build", "--release", "-p", "moss-host"], cwd: ".", locksBuild: true, stage: "post", env: LOCAL_RELEASE_ENV });
+    steps.push({ id: "e2e", label: "回环 E2E 测试", cmd: process.execPath, args: ["scripts/test_e2e.mjs"], cwd: ".", locksBuild: true, stage: "post" });
   }
 
   return steps;
+}
+
+/** 把步骤按执行阶段分组：pre 串行 → rust ∥ frontend 并行 → post 串行；serial 时两条线依次执行。 */
+export function groupStages(steps, { serial = false } = {}) {
+  const of = (stage) => steps.filter((s) => (s.stage ?? "pre") === stage);
+  const lanes = [of("rust"), of("frontend")].filter((lane) => lane.length > 0);
+  const parallel = serial ? lanes.map((lane) => [lane]) : [lanes];
+  return [[of("pre")], ...parallel, [of("post")]]
+    .map((group) => group.filter((lane) => lane.length > 0))
+    .filter((group) => group.length > 0);
 }
 
 /** 解析 ps 输出中的并发构建/测试进程，排除当前进程及常见父级 shell/检测命令。 */
@@ -328,7 +353,7 @@ function main() {
   }
 
   if (opts.help) {
-    console.log("用法：node scripts/verify.mjs [--quick|--affected|--finish [--no-update]|--full|--browser|--e2e|--fmt-write|--install-hooks|--dry-run|--force]");
+    console.log("用法：node scripts/verify.mjs [--quick|--affected|--finish [--no-update]|--full|--browser|--e2e|--fmt-write|--install-hooks|--dry-run|--force|--serial]");
     return;
   }
   if (opts.installHooks) {
@@ -339,7 +364,7 @@ function main() {
   const gitChanged = readChangedFiles(REPO_ROOT);
   const changedFiles = opts.full ? [] : gitChanged;
   const crates = opts.affected && !opts.full ? loadWorkspaceCrates(REPO_ROOT) : [];
-  let planOpts = { ...opts, crates };
+  let planOpts = { ...opts, crates, nextest: hasNextest() };
   let finish = null;
   if (opts.finish) {
     finish = planFinish(gitChanged);
@@ -358,7 +383,7 @@ function main() {
       console.log(`收尾级自动追加：浏览器测试=${planOpts.browser ? "是" : "否"}，E2E=${planOpts.e2e ? "是" : "否"}，快更=${finish.quickUpdate && !opts.noUpdate ? "是" : "否"}`);
     }
     for (const step of steps) {
-      console.log(`- [${step.cwd}] ${step.cmd} ${step.args.join(" ")}  # ${step.label}`);
+      console.log(`- {${step.stage ?? "pre"}} [${step.cwd}] ${step.cmd} ${step.args.join(" ")}  # ${step.label}`);
     }
     return;
   }
@@ -376,28 +401,107 @@ function main() {
     }
   }
 
-  const passed = [];
-  for (const step of steps) {
-    const spec = buildSpawnSpec(step.cmd, step.args);
-    console.log(`\n==> ${step.label}`);
-    const res = spawnSync(spec.cmd, spec.args, {
-      cwd: join(REPO_ROOT, step.cwd),
-      stdio: "inherit",
-    });
-    if (res.error) {
-      console.error(`执行失败（${step.cmd}）：${res.error.message}`);
-      process.exitCode = 1;
-      return;
-    }
-    if (res.status !== 0) {
-      console.error(`\n✗ 失败：${step.label}${passed.length ? `（此前已通过：${passed.join("、")}）` : ""}`);
-      process.exitCode = res.status ?? 1;
-      return;
-    }
-    passed.push(step.label);
+  runPlan(steps, { serial: opts.serial }).then((ok) => {
+    if (!ok) process.exitCode = 1;
+  });
+}
+
+function hasNextest() {
+  if (process.env.MOSS_VERIFY_NEXTEST !== "1") return false;
+  try {
+    return spawnSync("cargo", ["nextest", "--version"], { stdio: "ignore" }).status === 0;
+  } catch {
+    return false;
   }
+}
+
+function fmtSec(ms) {
+  return `${(ms / 1000).toFixed(1)}s`;
+}
+
+/** 运行单步；logPath 为空时直接继承终端输出，否则写入日志文件。 */
+function runStep(step, logPath) {
+  return new Promise((resolveStep) => {
+    const spec = buildSpawnSpec(step.cmd, step.args);
+    const started = Date.now();
+    const out = logPath ? createWriteStream(logPath) : null;
+    let child;
+    try {
+      child = spawn(spec.cmd, spec.args, {
+        cwd: join(REPO_ROOT, step.cwd),
+        env: { ...process.env, ...(step.env ?? {}) },
+        stdio: out ? ["ignore", "pipe", "pipe"] : "inherit",
+      });
+    } catch (err) {
+      resolveStep({ ok: false, ms: 0, reason: err.message });
+      return;
+    }
+    if (out) {
+      child.stdout.pipe(out, { end: false });
+      child.stderr.pipe(out, { end: false });
+    }
+    let settled = false;
+    const finish = (result) => {
+      if (settled) return;
+      settled = true;
+      const done = () => resolveStep({ ...result, ms: Date.now() - started });
+      if (out) out.end(done);
+      else done();
+    };
+    child.on("error", (err) => finish({ ok: false, reason: `执行失败（${step.cmd}）：${err.message}` }));
+    child.on("close", (code, signal) => finish({ ok: code === 0, reason: code === 0 ? null : `exit=${code ?? signal}` }));
+  });
+}
+
+function tailFile(path, lines = 150) {
+  try {
+    const all = readFileSync(path, "utf8").split(/\r?\n/);
+    return all.slice(-lines).join("\n");
+  } catch {
+    return "";
+  }
+}
+
+/** 按阶段执行：并行组里每条线串行跑、输出写日志；一条线失败不打断另一条，但不再进入后续阶段。 */
+async function runPlan(steps, { serial = false } = {}) {
+  const passed = [];
+  const timings = [];
+  const startedAll = Date.now();
+  const logDir = join(REPO_ROOT, "target", "verify-logs");
+  for (const group of groupStages(steps, { serial })) {
+    const captured = group.length > 1;
+    if (captured) {
+      mkdirSync(logDir, { recursive: true });
+      const names = group.map((lane) => lane.map((s) => s.label).join(" → "));
+      console.log(`\n==> 并行执行 ${group.length} 条线（输出写入 ${join("target", "verify-logs")}/）：\n  - ${names.join("\n  - ")}`);
+    }
+    const laneResults = await Promise.all(group.map(async (lane) => {
+      for (const step of lane) {
+        const logPath = captured ? join(logDir, `${step.id}.log`) : null;
+        if (!captured) console.log(`\n==> ${step.label}`);
+        const res = await runStep(step, logPath);
+        timings.push(`${step.label} ${fmtSec(res.ms)}`);
+        if (!res.ok) {
+          if (captured) {
+            console.error(`\n✗ ${step.label}（${fmtSec(res.ms)}，${res.reason}），日志 ${logPath} 末尾：\n${tailFile(logPath)}`);
+          }
+          console.error(`\n✗ 失败：${step.label}${passed.length ? `（此前已通过：${passed.join("、")}）` : ""}`);
+          return false;
+        }
+        if (captured) console.log(`  ✓ ${step.label}（${fmtSec(res.ms)}）`);
+        passed.push(step.label);
+      }
+      return true;
+    }));
+    if (laneResults.some((ok) => !ok)) {
+      console.error(`\n各步耗时：${timings.join("、")}`);
+      return false;
+    }
+  }
+  console.log(`\n各步耗时：${timings.join("、")}；总计 ${fmtSec(Date.now() - startedAll)}`);
   // 摘要可直接用于 CHANGELOG “验证”一项
   console.log(`\n验证全部通过：${passed.join("、")}`);
+  return true;
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

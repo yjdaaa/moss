@@ -74,3 +74,7 @@ result_large_err = "allow"
 [profile.dev]
 debug = "line-tables-only"
 
+# 第三方依赖不带调试信息：测试二进制更小、链接更快；本仓库 crate 仍保留行号表供回溯定位。
+[profile.dev.package."*"]
+debug = false
+

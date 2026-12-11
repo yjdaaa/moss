@@ -9,6 +9,9 @@
 #       [--with-voice-helper] [--with-host] [--launch] [--skip-cache-sweep] [--dry-run]
 #       [--version X.Y.Z]
 # Pure ASCII. Does not touch ~/Library/Application Support/moss, hardware, or the network.
+# Speed (2026-12-11): release builds here are incremental (CARGO_PROFILE_RELEASE_INCREMENTAL=true, local
+# only; installers and CI keep the default release profile), and the frontend build is skipped when
+# frontend/dist is newer than every frontend source (set MOSS_FORCE_FRONTEND_BUILD=1 to always rebuild).
 set -euo pipefail
 
 if [[ "$(uname -s)" != "Darwin" ]]; then
@@ -162,6 +165,21 @@ if [[ -n "$EFFECTIVE_VERSION" ]]; then
   log "Embedding release version $EFFECTIVE_VERSION ..."
 fi
 
+# Local-only incremental release: shares artifacts with verify.mjs's E2E moss-host build (same env).
+export CARGO_PROFILE_RELEASE_INCREMENTAL="${CARGO_PROFILE_RELEASE_INCREMENTAL:-true}"
+
+# frontend/dist counts as fresh when its index.html is newer than every input Vite reads.
+frontend_dist_fresh() {
+  local stamp="$REPO/frontend/dist/index.html"
+  [[ -f "$stamp" ]] || return 1
+  [[ "${MOSS_FORCE_FRONTEND_BUILD:-0}" != "1" ]] || return 1
+  local inputs=("$REPO/frontend/src" "$REPO/frontend/index.html" "$REPO/frontend/package.json" "$REPO/frontend/package-lock.json")
+  [[ -d "$REPO/frontend/public" ]] && inputs+=("$REPO/frontend/public")
+  local cfg
+  for cfg in "$REPO"/frontend/vite.config.*; do [[ -e "$cfg" ]] && inputs+=("$cfg"); done
+  [[ -z "$(find "${inputs[@]}" -newer "$stamp" -print -quit 2>/dev/null)" ]]
+}
+
 EXPECTED_PROTO="$(expected_protocol)"
 [[ -n "$EXPECTED_PROTO" ]] || { echo "Unable to parse PROTOCOL_VERSION from $PROTO_SOURCE" >&2; exit 1; }
 
@@ -184,15 +202,29 @@ fi
 
 STARTED_AT="$(date +%s)"
 log "Running cargo tauri build --no-bundle (frontend/dist + release moss-desktop, skips .app/.dmg packaging) ..."
+DIST_FRESH=0
+if frontend_dist_fresh; then
+  DIST_FRESH=1
+  log "frontend/dist is newer than all frontend sources; skipping npm run build"
+fi
 if cargo tauri --version >/dev/null 2>&1; then
+  # One --config merge patch: optional version override, and null drops beforeBuildCommand when dist is fresh.
+  TAURI_PATCH=()
   if [[ -n "$EFFECTIVE_VERSION" && "$EFFECTIVE_VERSION" != "$CONF_VERSION" ]]; then
-    (cd "$TAURI_DIR" && run cargo tauri build --no-bundle --config "{\"version\":\"$EFFECTIVE_VERSION\"}")
+    TAURI_PATCH+=("\"version\":\"$EFFECTIVE_VERSION\"")
+  fi
+  if [[ "$DIST_FRESH" -eq 1 ]]; then
+    TAURI_PATCH+=("\"build\":{\"beforeBuildCommand\":null}")
+  fi
+  if [[ "${#TAURI_PATCH[@]}" -gt 0 ]]; then
+    PATCH_JSON="{$(IFS=,; echo "${TAURI_PATCH[*]}")}"
+    (cd "$TAURI_DIR" && run cargo tauri build --no-bundle --config "$PATCH_JSON")
   else
     (cd "$TAURI_DIR" && run cargo tauri build --no-bundle)
   fi
 else
   log "cargo-tauri not found; falling back to npm run build + cargo build --features tauri/custom-protocol"
-  (cd "$REPO/frontend" && run npm run build)
+  if [[ "$DIST_FRESH" -eq 0 ]]; then (cd "$REPO/frontend" && run npm run build); fi
   if [[ -n "$EFFECTIVE_VERSION" && "$EFFECTIVE_VERSION" != "$CONF_VERSION" ]]; then
     (cd "$REPO" && TAURI_CONFIG="{\"version\":\"$EFFECTIVE_VERSION\"}" run cargo build --release -p moss-desktop --features tauri/custom-protocol)
   else

@@ -5,7 +5,7 @@ import { chromium } from "playwright";
 import os from 'node:os';
 import path from 'node:path';
 import {randomUUID} from 'node:crypto';
-const server=await createServer({cacheDir:path.join(os.tmpdir(),'moss-nv16-render-'+randomUUID()),optimizeDeps:{entries:[],include:['react','react-dom/client']},server:{host:"127.0.0.1",port:0},logLevel:"error",plugins:[{name:'nv16-fixture',configureServer(vite){vite.middlewares.use(async(req,res,next)=>{
+const server=await createServer({cacheDir:path.join(os.tmpdir(),'moss-nv16-render-'+randomUUID()),optimizeDeps:{entries:[],include:['react','react-dom/client']},server:{host:"127.0.0.1",port:0,strictPort:false},logLevel:"error",plugins:[{name:'nv16-fixture',configureServer(vite){vite.middlewares.use(async(req,res,next)=>{
   if(req.url!=='/__nv16_fixture.html'){next();return;}
   res.setHeader('Content-Type','text/html');
   res.end(await vite.transformIndexHtml('/__nv16_fixture.html','<html><meta charset="utf-8"><div id="root"></div><script type="module">import React from "react";import {createRoot} from "react-dom/client";import Card from "/src/components/VoiceSpeakerCard.jsx";import "/src/styles.css";createRoot(document.getElementById("root")).render(React.createElement(Card));</script></html>'));

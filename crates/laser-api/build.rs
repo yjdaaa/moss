@@ -5,18 +5,21 @@ fn main() {
         PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").expect("Cargo manifest directory"));
     let dist = manifest.join("../../frontend/dist");
 
+    println!("cargo:rerun-if-env-changed=MOSS_RELEASE_VERSION");
+
+    // Debug / test builds: rust-embed reads dist/ from disk at runtime, so a Vite
+    // rebuild must not invalidate laser-api and every crate above it.
+    if env::var("PROFILE").as_deref() != Ok("release") {
+        return;
+    }
+
     // rust-embed snapshots dist/ at compile time in release mode. Without this
     // dependency Cargo can reuse a stale laser-api even after Vite is rebuilt.
-    println!("cargo:rerun-if-env-changed=MOSS_RELEASE_VERSION");
     println!("cargo:rerun-if-changed={}", dist.display());
     println!(
         "cargo:rerun-if-changed={}",
         dist.join("index.html").display()
     );
-
-    if env::var("PROFILE").as_deref() != Ok("release") {
-        return;
-    }
 
     // A successful Rust/NSIS build with an empty embedded frontend causes a
     // white page with {"result":"未找到路径"} at the desktop / route.

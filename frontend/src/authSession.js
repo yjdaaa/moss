@@ -87,6 +87,9 @@ export function backendStartupErrorText(error) {
 export function getApiBaseUrl() {
   if (typeof window !== "undefined") {
     const loc = window.location;
+    // Tauri 宿主或连接电脑模式已给出后端地址时以它为准，与页面所在端口无关
+    // （并发浏览器测试的 Vite 会顺延到 5174 等端口，不能因此改走同源）。
+    if (backendOrigin) return backendOrigin;
     // 如果已经在 127.0.0.1 或 localhost 端口下运行，并且不是 vite 本地开发热更端口，说明已经同源
     if (
       (loc?.hostname === "127.0.0.1" || loc?.hostname === "localhost") &&
@@ -96,7 +99,6 @@ export function getApiBaseUrl() {
     ) {
       return "";
     }
-    if (backendOrigin) return backendOrigin;
     if (loc?.hostname === "tauri.localhost" || loc?.protocol === "tauri:") {
       throw new Error("本机后端服务尚未就绪");
     }
