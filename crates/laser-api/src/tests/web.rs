@@ -1458,11 +1458,24 @@ fn runtime_settings_cache_tracks_disk_changes_and_invalidates() {
     )
     .with_runtime_path(dir.path().to_path_buf());
 
-    let first = service.read_runtime_settings_cached();
+    // 缓存戳含进程级写入代数：并行测试里别的测试写设置会让两次读之间的缓存合法失效，
+    // 所以只在两次读之间无任何写入的窗口里断言命中缓存（同一个 Arc 实例）。
+    let mut first = None;
+    for _ in 0..200 {
+        let gen_before = laser_runtime::settings_store::write_generation();
+        let a = service.read_runtime_settings_cached();
+        let b = service.read_runtime_settings_cached();
+        if laser_runtime::settings_store::write_generation() == gen_before {
+            assert!(
+                std::sync::Arc::ptr_eq(&a, &b),
+                "无写入时第二次读取必须命中缓存"
+            );
+            first = Some(a);
+            break;
+        }
+    }
+    let first = first.expect("200 次尝试内都被并发写入打断，无法验证缓存命中");
     assert_eq!(first.get("web_port").and_then(|v| v.as_u64()), Some(9100));
-    let second = service.read_runtime_settings_cached();
-    // 命中缓存应复用同一个 Arc 实例
-    assert!(std::sync::Arc::ptr_eq(&first, &second));
 
     // 磁盘变更后（长度或原子替换 inode/mtime 变更）自动刷新
     laser_runtime::settings_store::update(&path, |map| {
