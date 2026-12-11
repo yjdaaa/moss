@@ -142,17 +142,62 @@ pub(crate) fn freeze_confirmation_snapshot(
     }
 }
 
-/// 后台发送线程收尾：把终态与 send_result 写回存储（SQLite/内存）。
-/// 串行化任务记录的两次“读 → 改 → 写”（2026-11-08）：启动方在任务启动后补写 `sending`，
-/// 发送线程收尾写终态。二者都对同一条记录先读后写；不加锁时启动方读完、写回前被挂起，
-/// 线程恰好在这个空档写入 `completed`，随后会被启动方的 `sending` 覆盖，任务永远显示“发送中”
-/// （全工作区并行测试负载下复现）。只在任务启动与结束时各持有一次，开销可以忽略。
-static RECORD_TRANSITION_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+/// 后台发送线程收尾与工作流状态转移并发控制：
+/// - 常规单任务状态转移（预览保存、发送中写回、取消、终态收尾、延迟物化冻结）走 64 路 `workflow_id`
+///   分片锁（`record_transition_guard_for`），先持共享读屏障再取对应分片锁，不同 `workflow_id`
+///   完全并发，同一 `workflow_id` 严格串行；
+/// - 宿主关停协调器（`record_transition_guard`）获取独占写屏障，保证停机清零不会与任何在途
+///   终态写回并发竞争（锁序恒为 `barrier -> shard`，零死锁）。
+const RECORD_TRANSITION_SHARDS: usize = 64;
+static RECORD_TRANSITION_BARRIER: std::sync::RwLock<()> = std::sync::RwLock::new(());
+static RECORD_TRANSITION_STRIPES: std::sync::OnceLock<
+    [std::sync::Mutex<()>; RECORD_TRANSITION_SHARDS],
+> = std::sync::OnceLock::new();
 
-pub fn record_transition_guard() -> std::sync::MutexGuard<'static, ()> {
-    RECORD_TRANSITION_LOCK
+fn transition_stripes() -> &'static [std::sync::Mutex<()>; RECORD_TRANSITION_SHARDS] {
+    RECORD_TRANSITION_STRIPES.get_or_init(|| std::array::from_fn(|_| std::sync::Mutex::new(())))
+}
+
+#[inline]
+fn transition_shard_index(workflow_id: &str) -> usize {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for &b in workflow_id.as_bytes() {
+        hash ^= u64::from(b);
+        hash = hash.wrapping_mul(0x0100_0000_01b3);
+    }
+    (hash as usize) & (RECORD_TRANSITION_SHARDS - 1)
+}
+
+/// 全局排他状态转移屏障（供 `laser_host::ShutdownCoordinator` 停机收尾使用）。
+pub struct RecordTransitionGuard {
+    _barrier: std::sync::RwLockWriteGuard<'static, ()>,
+}
+
+/// 单 `workflow_id` 分片状态转移守卫：字段按声明顺序释放（先释放分片互斥锁，再释放读屏障）。
+pub(crate) struct WorkflowTransitionGuard {
+    _stripe: std::sync::MutexGuard<'static, ()>,
+    _barrier: std::sync::RwLockReadGuard<'static, ()>,
+}
+
+pub fn record_transition_guard() -> RecordTransitionGuard {
+    RecordTransitionGuard {
+        _barrier: RECORD_TRANSITION_BARRIER
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()),
+    }
+}
+
+pub(crate) fn record_transition_guard_for(workflow_id: &str) -> WorkflowTransitionGuard {
+    let barrier = RECORD_TRANSITION_BARRIER
+        .read()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let stripe = transition_stripes()[transition_shard_index(workflow_id)]
         .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    WorkflowTransitionGuard {
+        _stripe: stripe,
+        _barrier: barrier,
+    }
 }
 
 /// 无持久化 `RuntimeStore` 时的内存兼容适配器，将 `workflows` / `calibrations` 内存表统一纳入
@@ -338,7 +383,7 @@ pub(crate) fn finalize_workflow_record(
     send_result: serde_json::Value,
 ) {
     let now = unix_seconds();
-    let _transition = record_transition_guard();
+    let _transition = record_transition_guard_for(workflow_id);
     let fallback = LegacyMapStore {
         workflows,
         calibrations,
@@ -424,7 +469,7 @@ pub(crate) fn persist_launched_sending_record(
     jobs: &ActiveJobs,
     reservations: &LaunchReservations,
 ) -> Result<(), (u16, serde_json::Value)> {
-    let transition = record_transition_guard();
+    let transition = record_transition_guard_for(record_id);
     if current_cancel_epoch(reservations, record_id) != cancel_epoch_before {
         return Ok(());
     }
@@ -690,16 +735,42 @@ fn summarize_recent_workflows(workflows: &[serde_json::Value]) -> String {
     )
 }
 
+pub(crate) struct PendingMaterializationCommit<'a> {
+    pub(crate) materializer: &'a crate::gcode_materializer::GcodeMaterializer,
+    pub(crate) job: Option<crate::gcode_materializer::PendingGcodeJob>,
+    pub(crate) target: crate::gcode_materializer::MaterializeStoreTarget,
+}
+
+impl Drop for PendingMaterializationCommit<'_> {
+    fn drop(&mut self) {
+        if let Some(job) = self.job.take() {
+            self.target
+                .twin_bundle_cache
+                .remove_pending(&job.gcode_file);
+        }
+    }
+}
+
+pub(crate) struct WorkflowStoreRequestContext<'a> {
+    pub(crate) send_roots: &'a [std::path::PathBuf],
+    pub(crate) jobs: &'a ActiveJobs,
+    pub(crate) reservations: &'a LaunchReservations,
+    pub(crate) requested_spec: &'a Result<laser_device::ConnectionSpec, (u16, serde_json::Value)>,
+    pub(crate) launch: SendLauncher<'a>,
+    pub(crate) pending_commit: Option<PendingMaterializationCommit<'a>>,
+}
+
 pub(crate) fn handle_workflow_store_request(
     store: &dyn laser_runtime::RuntimeStore,
     route: &str,
     object: &serde_json::Map<String, serde_json::Value>,
-    send_roots: &[std::path::PathBuf],
-    jobs: &ActiveJobs,
-    reservations: &LaunchReservations,
-    requested_spec: &Result<laser_device::ConnectionSpec, (u16, serde_json::Value)>,
-    launch: SendLauncher<'_>,
+    mut ctx: WorkflowStoreRequestContext<'_>,
 ) -> Vec<u8> {
+    let send_roots = ctx.send_roots;
+    let jobs = ctx.jobs;
+    let reservations = ctx.reservations;
+    let requested_spec = ctx.requested_spec;
+    let launch = ctx.launch;
     let action = if route == "/api/text-task/generate" {
         "preview"
     } else if route == "/api/text-task/send" {
@@ -798,21 +869,6 @@ pub(crate) fn handle_workflow_store_request(
     }
     match action {
         "preview" | "plan" | "create" => {
-            let _transition = record_transition_guard();
-            let workflow_id = match requested_id {
-                Some(id) => {
-                    if let Some((status, msg, code)) =
-                        preview_workflow_id_conflict(store, jobs, reservations, &id)
-                    {
-                        return http_json(
-                            status,
-                            failure(msg, Some(serde_json::json!({"error_code": code}))),
-                        );
-                    }
-                    id
-                }
-                None => next_workflow_id(),
-            };
             let mut artifacts = object
                 .get("_artifacts")
                 .cloned()
@@ -832,6 +888,10 @@ pub(crate) fn handle_workflow_store_request(
                 );
             }
 
+            let gcode_materializing = artifacts
+                .get("gcode_materializing")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
             let gcode_name = artifacts
                 .get("gcode_file")
                 .and_then(|v| v.as_str())
@@ -845,7 +905,7 @@ pub(crate) fn handle_workflow_store_request(
                 .filter(|sha| sha.len() == 64 && sha.bytes().all(|b| b.is_ascii_hexdigit()))
                 .map(|sha| sha.to_ascii_lowercase())
                 .unwrap_or_default();
-            if !gcode_name.is_empty() && gcode_sha.is_empty() {
+            if !gcode_materializing && !gcode_name.is_empty() && gcode_sha.is_empty() {
                 let Ok(gcode_path) =
                     resolve_gcode_file(std::path::Path::new(&gcode_name), send_roots)
                 else {
@@ -873,20 +933,34 @@ pub(crate) fn handle_workflow_store_request(
                 .and_then(|v| v.as_str())
                 .filter(|s| !s.is_empty())
                 .map(str::to_owned);
-            let mut confirmation_snapshot = if !gcode_name.is_empty() && !gcode_sha.is_empty() {
-                serde_json::json!({
-                    "gcode_file": gcode_name,
-                    "gcode_sha256": gcode_sha,
-                    "material": material,
-                    "thickness_mm": thickness,
-                })
-            } else {
-                serde_json::Value::Null
-            };
+            let mut confirmation_snapshot =
+                if !gcode_materializing && !gcode_name.is_empty() && !gcode_sha.is_empty() {
+                    serde_json::json!({
+                        "gcode_file": gcode_name,
+                        "gcode_sha256": gcode_sha,
+                        "material": material,
+                        "thickness_mm": thickness,
+                    })
+                } else {
+                    serde_json::Value::Null
+                };
             if let (Some(notice), Some(snap)) =
                 (air_notice.as_ref(), confirmation_snapshot.as_object_mut())
             {
                 snap.insert("air_assist_notice".into(), serde_json::json!(notice));
+            }
+
+            let explicit_id = requested_id.is_some();
+            let workflow_id = requested_id.unwrap_or_else(next_workflow_id);
+            let _transition = record_transition_guard_for(&workflow_id);
+            if explicit_id
+                && let Some((status, msg, code)) =
+                    preview_workflow_id_conflict(store, jobs, reservations, &workflow_id)
+            {
+                return http_json(
+                    status,
+                    failure(msg, Some(serde_json::json!({"error_code": code}))),
+                );
             }
 
             let mut record = serde_json::json!({
@@ -908,12 +982,31 @@ pub(crate) fn handle_workflow_store_request(
             }
             let stored = laser_runtime::StoredRecord {
                 kind: laser_runtime::RecordKind::Workflow,
-                id: workflow_id,
+                id: workflow_id.clone(),
                 status: Some("preview_ready".into()),
                 payload: record.clone(),
             };
+            // 两阶段提交：在持有单 workflow 分片锁时先于 `store.put` 预占物化槽位，
+            // 彻底消除“已落库但 SlotRegistry 尚未登记”的 TOCTOU 窗口
+            let reserved = if let Some(commit) = ctx.pending_commit.as_mut()
+                && let Some(job) = commit.job.take()
+            {
+                let slot = commit
+                    .materializer
+                    .reserve_slot(workflow_id, job.gcode_file.clone());
+                Some((commit.materializer, slot, job, commit.target.clone()))
+            } else {
+                None
+            };
             if store.put(&stored).is_err() {
+                if let Some((materializer, slot, _job, target)) = reserved {
+                    materializer.abort_reserved(&slot, &target.twin_bundle_cache);
+                }
                 return http_json(500, failure("保存 workflow 失败", None));
+            }
+            drop(_transition);
+            if let Some((materializer, slot, job, target)) = reserved {
+                materializer.enqueue_reserved(slot, job, target);
             }
             http_json(200, success(record))
         }
@@ -954,7 +1047,7 @@ pub(crate) fn handle_workflow_store_request(
             let Some(workflow_id) = requested_id else {
                 return http_json(400, failure("workflow_id 不能为空", None));
             };
-            let transition = record_transition_guard();
+            let transition = record_transition_guard_for(&workflow_id);
             // 发送线程在 G4 P0 同步 ACK + Idle 双确认后持同一把 transition 锁写入 completed；
             // 只要记录已是 completed（即便 active_jobs 移除尚未执行完），绝不将其篡改为 cancelled。
             let existing = [

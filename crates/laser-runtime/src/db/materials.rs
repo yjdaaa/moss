@@ -1,6 +1,7 @@
 //! 材料库：删除、导出、整库替换与 JSON 导入（含冲突策略）。
 
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
@@ -9,6 +10,18 @@ use serde_json::Value;
 use laser_contracts::{EngraveModes, MaterialEntry, MaterialLibrary, ParamCell, ThicknessEntry};
 
 use super::{RuntimeDb, SchemaError};
+
+static MATERIAL_WRITE_GEN: AtomicU64 = AtomicU64::new(1);
+
+/// 进程内材料库 SQLite 写入单调代数（供 `ApiService::effective_material_library` 零 I/O 缓存失效校验）。
+pub fn material_write_generation() -> u64 {
+    MATERIAL_WRITE_GEN.load(Ordering::Acquire)
+}
+
+#[inline]
+fn bump_material_write_generation() {
+    MATERIAL_WRITE_GEN.fetch_add(1, Ordering::Release);
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MaterialConflictPolicy {
@@ -105,6 +118,7 @@ impl RuntimeDb {
             params![material_name],
         )?;
         tx.commit()?;
+        bump_material_write_generation();
         Ok(())
     }
 
@@ -125,6 +139,7 @@ impl RuntimeDb {
             )?;
         }
         tx.commit()?;
+        bump_material_write_generation();
         Ok(())
     }
 
@@ -392,6 +407,7 @@ impl RuntimeDb {
             }
         }
         tx.commit()?;
+        bump_material_write_generation();
         Ok(counts)
     }
 

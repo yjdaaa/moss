@@ -5,6 +5,7 @@ mod engrave_route;
 mod golden;
 mod material_routes;
 mod material_test_routes;
+mod p3_pipeline;
 mod preview;
 mod registration;
 mod send_gate;

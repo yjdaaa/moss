@@ -260,6 +260,9 @@ impl ApiService {
                 );
             }
         };
+        if let Err((status, body)) = self.ensure_gcode_materialized(source_id) {
+            return http_json(status, body);
+        }
         let Some(source) = self.load_record_payload(laser_runtime::RecordKind::Workflow, source_id)
         else {
             return http_json(404, failure("未找到 workflow", None));
@@ -422,16 +425,21 @@ impl ApiService {
         let uploaded_gcode_known_air = (crate::send::workflow_air_gate_policy(Some(&source))
             == crate::send::AirGatePolicy::AllowWithNotice)
             .then(|| self.remembered_air_assist(&generate));
-        let mut artifacts = match generate_image_or_gcode_artifacts_with_twin_cache(
+        let send_roots = self.send_gcode_roots();
+        let mut artifacts = match generate_image_or_gcode_artifacts_with_caches(
             &generate_with_defaults,
             self.upload_root.as_deref(),
             self.generated_root.as_deref(),
-            &self.send_gcode_roots(),
+            &send_roots,
             &library,
             uploaded_gcode_known_air,
-            Some(&self.twin_bundle_cache),
+            GenerationCaches {
+                twin_bundle: Some(&self.twin_bundle_cache),
+                raster_dag: Some(&self.raster_dag_cache),
+                image_roots: &send_roots,
+            },
         ) {
-            Ok(Some(artifacts)) => artifacts,
+            Ok(Some(generated)) => generated.artifacts,
             Ok(None) => return http_json(500, failure("对位预览生成失败", None)),
             Err(error) => {
                 if let Some((_, body)) =

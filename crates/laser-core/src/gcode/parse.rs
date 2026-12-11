@@ -286,17 +286,33 @@ pub(super) fn words(line: &str) -> Vec<(char, f64)> {
 
 pub fn parse_moves(text: &str) -> Vec<Move> {
     let mut motion = 0;
+    let mut motion_set = false;
     let mut feed = None;
     let mut power = None;
     let mut out = Vec::new();
     for line in text.lines() {
-        let mut has_g01 = false;
+        let mut has_non_motion_g = false;
         let mut x = None;
         let mut y = None;
         for_each_word(line, |letter, value| match letter {
-            b'G' if matches!(value as i32, 0 | 1) && (value - value.round()).abs() < 1e-9 => {
-                motion = value as i32;
-                has_g01 = true;
+            b'G' => {
+                let r = value.round();
+                if (value - r).abs() < 1e-9 {
+                    match r as i32 {
+                        0 | 1 => {
+                            motion = r as i32;
+                            motion_set = true;
+                        }
+                        2 | 3 => {
+                            motion = r as i32;
+                            motion_set = true;
+                        }
+                        4 | 10 | 28 | 30 | 53 | 92 => {
+                            has_non_motion_g = true;
+                        }
+                        _ => {}
+                    }
+                }
             }
             b'F' => feed = Some(value),
             b'S' => power = Some(value),
@@ -304,7 +320,11 @@ pub fn parse_moves(text: &str) -> Vec<Move> {
             b'Y' => y = Some(value),
             _ => {}
         });
-        if has_g01 && (x.is_some() || y.is_some()) {
+        if motion_set
+            && matches!(motion, 0 | 1)
+            && !has_non_motion_g
+            && (x.is_some() || y.is_some())
+        {
             out.push(Move {
                 x,
                 y,

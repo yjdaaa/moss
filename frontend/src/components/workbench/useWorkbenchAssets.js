@@ -318,6 +318,9 @@ export function useWorkbenchAssets({
       if (sha) {
         addLog("PREVIEW", `刀路解算完成: ${lineSummary}物理 SHA-256: ${String(sha).slice(0, 8)}... 已就绪`, "ok");
         addLog("HOST", `任务 [${info.jobId || wf.workflow_id}] 预览已就绪，可先走边框对位，确认后点击【开始雕刻】`, "info");
+      } else if (artifacts.gcode_materializing) {
+        addLog("PREVIEW", `预览与 3D 刀路已就绪: ${lineSummary}完整 .gcode 后台落盘中，发送或下载前将自动冻结并校验物理 SHA-256`, "ok");
+        addLog("HOST", `任务 [${info.jobId || wf.workflow_id}] 预览已就绪，可继续调参或走边框；确认【开始雕刻】时后端自动完成落盘并校验物理 SHA-256`, "info");
       } else {
         addLog("PREVIEW", `刀路解算完成: ${lineSummary}后端未返回物理 SHA-256，摘要不可用`, "warn");
         addLog("HOST", `任务 [${info.jobId || wf.workflow_id}] 未确认刀路门禁，发送时由后端重新计算物理文件 SHA-256 校验`, "warn");

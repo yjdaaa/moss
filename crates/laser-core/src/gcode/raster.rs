@@ -1,6 +1,7 @@
 //! 光栅（逐行扫描）与灰度可变功率写出（并行定点字节格式化，与历史写出逐字节一致）。
 
 use std::io::Write as _;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use rayon::prelude::*;
 
@@ -30,6 +31,35 @@ pub(super) fn push_f64_3(buf: &mut Vec<u8>, v: f64) {
         }
     }
     let _ = write!(buf, "{v:.3}");
+}
+
+/// 紧缩模态 v2 数值格式化：按与 `push_f64_3` 相同的 3 位小数舍入后剥离尾随零与多余小数点。
+#[inline]
+pub(super) fn push_f64_3_compact(buf: &mut Vec<u8>, v: f64) {
+    let start = buf.len();
+    push_f64_3(buf, v);
+    if let Some(dot_rel) = buf[start..].iter().position(|&b| b == b'.') {
+        let dot_idx = start + dot_rel;
+        while buf.len() > dot_idx + 1 && buf.last() == Some(&b'0') {
+            buf.pop();
+        }
+        if buf.len() == dot_idx + 1 {
+            buf.pop();
+        }
+    }
+    if &buf[start..] == b"-0" {
+        buf.truncate(start);
+        buf.push(b'0');
+    }
+}
+
+#[inline]
+fn push_coord(buf: &mut Vec<u8>, v: f64, compact: bool) {
+    if compact {
+        push_f64_3_compact(buf, v);
+    } else {
+        push_f64_3(buf, v);
+    }
 }
 
 #[inline]
@@ -80,6 +110,9 @@ pub struct RasterWriterOptions {
     pub scan_offset_mm: f64,
     /// 图层排版偏移（mm，`(ox, oy)`，默认 `(0.0, 0.0)`）：所有写出的机器 X / Y 坐标平移该偏移量。
     pub origin_offset_mm: (f64, f64),
+    /// 紧缩模态 G-code v2（实验开关，默认 `false`，留待真机实测评估）：
+    /// 扫描行内首个 `G1` 之后省略重复 `G1` 前缀并剥离坐标小数尾随零；关闭时与历史输出逐字节一致。
+    pub compact_modal: bool,
 }
 
 fn valid_dot_width(options: &RasterWriterOptions) -> bool {
@@ -207,6 +240,72 @@ pub(super) fn build_raster_scanlines(
                     i += 1;
                 }
                 row_ranges.push((begin, i));
+            }
+            // 若所有行 y_mm 严格递增（相邻差 >= 1e-6，常规光栅恒成立），直接单次分配并行构建 PreparedScanline
+            let no_y_collision = row_ranges.len() <= 1
+                || row_ranges.windows(2).all(|w| {
+                    let y_hi = (height_mm
+                        - options.pixel_size_mm
+                        - segments[w[0].0].line as f64 * options.pixel_size_mm)
+                        .max(0.0);
+                    let y_lo = (height_mm
+                        - options.pixel_size_mm
+                        - segments[w[1].0].line as f64 * options.pixel_size_mm)
+                        .max(0.0);
+                    (y_hi - y_lo).abs() >= 1e-6
+                });
+            if no_y_collision {
+                let build_row = |line_index: usize, begin: usize, end: usize| {
+                    let line = segments[begin].line;
+                    let y_mm =
+                        (height_mm - options.pixel_size_mm - line as f64 * options.pixel_size_mm)
+                            .max(0.0);
+                    let reverse = options.snake_scan && line_index % 2 == 1;
+                    let shift = row_shift(options, reverse);
+                    let min_start =
+                        segments[begin].start as f64 * options.pixel_size_mm + options.overscan_mm;
+                    let mut max_end = f64::NEG_INFINITY;
+                    let mut shifted = Vec::with_capacity(end - begin);
+                    for seg in &segments[begin..end] {
+                        let s = seg.start as f64 * options.pixel_size_mm + options.overscan_mm;
+                        let e = seg.end as f64 * options.pixel_size_mm + options.overscan_mm;
+                        if e > max_end {
+                            max_end = e;
+                        }
+                        shifted.push((
+                            add_sweep(s + trim + shift),
+                            add_sweep(e - trim + shift),
+                            options.power,
+                        ));
+                    }
+                    let scan_start = add_sweep((min_start - options.overscan_mm).max(0.0) + shift);
+                    let scan_end =
+                        add_sweep((max_end + options.overscan_mm).min(max_sweep_mm) + shift);
+                    PreparedScanline {
+                        is_vertical: false,
+                        fixed_coord: add_fixed(y_mm),
+                        scan_start,
+                        scan_end,
+                        reverse,
+                        runs: shifted,
+                    }
+                };
+                if row_ranges.len() >= 64 && segments.len() >= 8_192 {
+                    let total_rows = row_ranges.len();
+                    return (0..total_rows)
+                        .into_par_iter()
+                        .map(|line_index| {
+                            let (begin, end) = row_ranges[total_rows - 1 - line_index];
+                            build_row(line_index, begin, end)
+                        })
+                        .collect();
+                }
+                return row_ranges
+                    .iter()
+                    .rev()
+                    .enumerate()
+                    .map(|(line_index, &(begin, end))| build_row(line_index, begin, end))
+                    .collect();
             }
             // y_mm 升序对应 image line 降序；如果相邻两行因 (height_mm - pixel - orig_y).max(0.0) 钳制到同一 y_mm，需合并
             let mut groups: Vec<(f64, Vec<(f64, f64)>)> = Vec::with_capacity(row_ranges.len());
@@ -398,27 +497,35 @@ fn append_binary_scanline_bytes(
     row: &PreparedScanline,
     feed_rate: i32,
     emit_first_feed: bool,
+    compact_modal: bool,
 ) -> usize {
     let sweep_axis = if row.is_vertical { b'Y' } else { b'X' };
     let mut lines = 0usize;
     let mut need_feed = emit_first_feed;
+    let mut emitted_g1 = false;
+    let push_g1 = |buf: &mut Vec<u8>, emitted: &mut bool| {
+        if !compact_modal || !*emitted {
+            buf.extend_from_slice(b"G1 ");
+            *emitted = true;
+        }
+    };
     if row.reverse {
         buf.extend_from_slice(b"G0 X");
         if row.is_vertical {
-            push_f64_3(buf, row.fixed_coord);
+            push_coord(buf, row.fixed_coord, compact_modal);
             buf.extend_from_slice(b" Y");
-            push_f64_3(buf, row.scan_end);
+            push_coord(buf, row.scan_end, compact_modal);
         } else {
-            push_f64_3(buf, row.scan_end);
+            push_coord(buf, row.scan_end, compact_modal);
             buf.extend_from_slice(b" Y");
-            push_f64_3(buf, row.fixed_coord);
+            push_coord(buf, row.fixed_coord, compact_modal);
         }
         buf.push(b'\n');
         lines += 1;
         for &(start_pos, end_pos, power) in row.runs.iter().rev() {
-            buf.extend_from_slice(b"G1 ");
+            push_g1(buf, &mut emitted_g1);
             buf.push(sweep_axis);
-            push_f64_3(buf, end_pos);
+            push_coord(buf, end_pos, compact_modal);
             buf.extend_from_slice(b" S0");
             if need_feed {
                 buf.extend_from_slice(b" F");
@@ -427,36 +534,36 @@ fn append_binary_scanline_bytes(
             }
             buf.push(b'\n');
 
-            buf.extend_from_slice(b"G1 ");
+            push_g1(buf, &mut emitted_g1);
             buf.push(sweep_axis);
-            push_f64_3(buf, start_pos);
+            push_coord(buf, start_pos, compact_modal);
             buf.extend_from_slice(b" S");
             push_i32(buf, power);
             buf.push(b'\n');
             lines += 2;
         }
-        buf.extend_from_slice(b"G1 ");
+        push_g1(buf, &mut emitted_g1);
         buf.push(sweep_axis);
-        push_f64_3(buf, row.scan_start);
+        push_coord(buf, row.scan_start, compact_modal);
         buf.extend_from_slice(b" S0\n");
         lines += 1;
     } else {
         buf.extend_from_slice(b"G0 X");
         if row.is_vertical {
-            push_f64_3(buf, row.fixed_coord);
+            push_coord(buf, row.fixed_coord, compact_modal);
             buf.extend_from_slice(b" Y");
-            push_f64_3(buf, row.scan_start);
+            push_coord(buf, row.scan_start, compact_modal);
         } else {
-            push_f64_3(buf, row.scan_start);
+            push_coord(buf, row.scan_start, compact_modal);
             buf.extend_from_slice(b" Y");
-            push_f64_3(buf, row.fixed_coord);
+            push_coord(buf, row.fixed_coord, compact_modal);
         }
         buf.push(b'\n');
         lines += 1;
         for &(start_pos, end_pos, power) in &row.runs {
-            buf.extend_from_slice(b"G1 ");
+            push_g1(buf, &mut emitted_g1);
             buf.push(sweep_axis);
-            push_f64_3(buf, start_pos);
+            push_coord(buf, start_pos, compact_modal);
             buf.extend_from_slice(b" S0");
             if need_feed {
                 buf.extend_from_slice(b" F");
@@ -465,17 +572,17 @@ fn append_binary_scanline_bytes(
             }
             buf.push(b'\n');
 
-            buf.extend_from_slice(b"G1 ");
+            push_g1(buf, &mut emitted_g1);
             buf.push(sweep_axis);
-            push_f64_3(buf, end_pos);
+            push_coord(buf, end_pos, compact_modal);
             buf.extend_from_slice(b" S");
             push_i32(buf, power);
             buf.push(b'\n');
             lines += 2;
         }
-        buf.extend_from_slice(b"G1 ");
+        push_g1(buf, &mut emitted_g1);
         buf.push(sweep_axis);
-        push_f64_3(buf, row.scan_end);
+        push_coord(buf, row.scan_end, compact_modal);
         buf.extend_from_slice(b" S0\n");
         lines += 1;
     }
@@ -487,21 +594,31 @@ fn append_grayscale_scanline_bytes(
     row: &PreparedScanline,
     feed_rate: i32,
     emit_first_feed: bool,
+    compact_modal: bool,
 ) -> usize {
     let mut lines = 0usize;
     let mut need_feed = emit_first_feed;
+    let mut emitted_g1 = false;
+    let push_g1_x = |buf: &mut Vec<u8>, emitted: &mut bool| {
+        if !compact_modal || !*emitted {
+            buf.extend_from_slice(b"G1 X");
+            *emitted = true;
+        } else {
+            buf.push(b'X');
+        }
+    };
     if row.reverse {
         buf.extend_from_slice(b"G0 X");
-        push_f64_3(buf, row.scan_end);
+        push_coord(buf, row.scan_end, compact_modal);
         buf.extend_from_slice(b" Y");
-        push_f64_3(buf, row.fixed_coord);
+        push_coord(buf, row.fixed_coord, compact_modal);
         buf.push(b'\n');
         lines += 1;
         let mut cursor = row.scan_end;
         for &(start, end, power) in row.runs.iter().rev() {
             if (cursor - end).abs() > 1e-9 {
-                buf.extend_from_slice(b"G1 X");
-                push_f64_3(buf, end);
+                push_g1_x(buf, &mut emitted_g1);
+                push_coord(buf, end, compact_modal);
                 buf.extend_from_slice(b" S0");
                 if need_feed {
                     buf.extend_from_slice(b" F");
@@ -511,8 +628,8 @@ fn append_grayscale_scanline_bytes(
                 buf.push(b'\n');
                 lines += 1;
             }
-            buf.extend_from_slice(b"G1 X");
-            push_f64_3(buf, start);
+            push_g1_x(buf, &mut emitted_g1);
+            push_coord(buf, start, compact_modal);
             buf.extend_from_slice(b" S");
             push_i32(buf, power);
             if need_feed {
@@ -524,22 +641,22 @@ fn append_grayscale_scanline_bytes(
             lines += 1;
             cursor = start;
         }
-        buf.extend_from_slice(b"G1 X");
-        push_f64_3(buf, row.scan_start);
+        push_g1_x(buf, &mut emitted_g1);
+        push_coord(buf, row.scan_start, compact_modal);
         buf.extend_from_slice(b" S0\n");
         lines += 1;
     } else {
         buf.extend_from_slice(b"G0 X");
-        push_f64_3(buf, row.scan_start);
+        push_coord(buf, row.scan_start, compact_modal);
         buf.extend_from_slice(b" Y");
-        push_f64_3(buf, row.fixed_coord);
+        push_coord(buf, row.fixed_coord, compact_modal);
         buf.push(b'\n');
         lines += 1;
         let mut cursor = row.scan_start;
         for &(start, end, power) in &row.runs {
             if (cursor - start).abs() > 1e-9 {
-                buf.extend_from_slice(b"G1 X");
-                push_f64_3(buf, start);
+                push_g1_x(buf, &mut emitted_g1);
+                push_coord(buf, start, compact_modal);
                 buf.extend_from_slice(b" S0");
                 if need_feed {
                     buf.extend_from_slice(b" F");
@@ -549,8 +666,8 @@ fn append_grayscale_scanline_bytes(
                 buf.push(b'\n');
                 lines += 1;
             }
-            buf.extend_from_slice(b"G1 X");
-            push_f64_3(buf, end);
+            push_g1_x(buf, &mut emitted_g1);
+            push_coord(buf, end, compact_modal);
             buf.extend_from_slice(b" S");
             push_i32(buf, power);
             if need_feed {
@@ -562,62 +679,142 @@ fn append_grayscale_scanline_bytes(
             lines += 1;
             cursor = end;
         }
-        buf.extend_from_slice(b"G1 X");
-        push_f64_3(buf, row.scan_end);
+        push_g1_x(buf, &mut emitted_g1);
+        push_coord(buf, row.scan_end, compact_modal);
         buf.extend_from_slice(b" S0\n");
         lines += 1;
     }
     lines
 }
 
+fn count_scanline_body_lines(scanlines: &[PreparedScanline], grayscale: bool) -> usize {
+    if !grayscale {
+        return scanlines.iter().map(|r| r.runs.len() * 2 + 2).sum();
+    }
+    let mut total = 0usize;
+    for row in scanlines {
+        total += 2; // G0 + 尾段 S0
+        if row.reverse {
+            let mut cursor = row.scan_end;
+            for &(start, end, _) in row.runs.iter().rev() {
+                if (cursor - end).abs() > 1e-9 {
+                    total += 1;
+                }
+                total += 1;
+                cursor = start;
+            }
+        } else {
+            let mut cursor = row.scan_start;
+            for &(start, end, _) in &row.runs {
+                if (cursor - start).abs() > 1e-9 {
+                    total += 1;
+                }
+                total += 1;
+                cursor = end;
+            }
+        }
+    }
+    total
+}
+
+fn serialize_scanlines_parallel_cancellable(
+    scanlines: &[PreparedScanline],
+    feed_rate: i32,
+    grayscale: bool,
+    compact_modal: bool,
+    cancel: Option<&AtomicBool>,
+) -> Option<(Vec<u8>, usize)> {
+    if cancel.is_some_and(|c| c.load(Ordering::Acquire)) {
+        return None;
+    }
+    if scanlines.is_empty() {
+        return Some((Vec::new(), 0));
+    }
+    let total_runs: usize = scanlines.iter().map(|r| r.runs.len()).sum();
+    let per_run_cap = if compact_modal { 22 } else { 34 };
+    if scanlines.len() >= 64 && total_runs >= 4_096 {
+        let chunk_rows = (scanlines.len() / (rayon::current_num_threads() * 4)).clamp(8, 64);
+        let chunks: Vec<Option<(Vec<u8>, usize)>> = scanlines
+            .par_chunks(chunk_rows)
+            .enumerate()
+            .map(|(chunk_idx, chunk)| {
+                if cancel.is_some_and(|c| c.load(Ordering::Acquire)) {
+                    return None;
+                }
+                let est_runs: usize = chunk.iter().map(|r| r.runs.len()).sum();
+                let mut local = Vec::with_capacity(est_runs * per_run_cap + chunk.len() * 48);
+                let mut local_lines = 0usize;
+                for (offset, row) in chunk.iter().enumerate() {
+                    if offset.is_multiple_of(8) && cancel.is_some_and(|c| c.load(Ordering::Acquire))
+                    {
+                        return None;
+                    }
+                    let is_first = chunk_idx == 0 && offset == 0;
+                    local_lines += if grayscale {
+                        append_grayscale_scanline_bytes(
+                            &mut local,
+                            row,
+                            feed_rate,
+                            is_first,
+                            compact_modal,
+                        )
+                    } else {
+                        append_binary_scanline_bytes(
+                            &mut local,
+                            row,
+                            feed_rate,
+                            is_first,
+                            compact_modal,
+                        )
+                    };
+                }
+                Some((local, local_lines))
+            })
+            .collect();
+        if cancel.is_some_and(|c| c.load(Ordering::Acquire)) || chunks.iter().any(Option::is_none) {
+            return None;
+        }
+        let total_bytes: usize = chunks
+            .iter()
+            .filter_map(|c| c.as_ref().map(|(b, _)| b.len()))
+            .sum();
+        let total_lines: usize = chunks
+            .iter()
+            .filter_map(|c| c.as_ref().map(|(_, n)| *n))
+            .sum();
+        let mut out = Vec::with_capacity(total_bytes);
+        for chunk in chunks.into_iter().flatten() {
+            if cancel.is_some_and(|c| c.load(Ordering::Acquire)) {
+                return None;
+            }
+            out.extend_from_slice(&chunk.0);
+        }
+        return Some((out, total_lines));
+    }
+
+    let mut out = Vec::with_capacity(total_runs * per_run_cap + scanlines.len() * 48);
+    let mut lines = 0usize;
+    for (idx, row) in scanlines.iter().enumerate() {
+        if idx.is_multiple_of(16) && cancel.is_some_and(|c| c.load(Ordering::Acquire)) {
+            return None;
+        }
+        lines += if grayscale {
+            append_grayscale_scanline_bytes(&mut out, row, feed_rate, idx == 0, compact_modal)
+        } else {
+            append_binary_scanline_bytes(&mut out, row, feed_rate, idx == 0, compact_modal)
+        };
+    }
+    Some((out, lines))
+}
+
 fn serialize_scanlines_parallel(
     scanlines: &[PreparedScanline],
     feed_rate: i32,
     grayscale: bool,
+    compact_modal: bool,
 ) -> (Vec<u8>, usize) {
-    if scanlines.is_empty() {
-        return (Vec::new(), 0);
-    }
-    let total_runs: usize = scanlines.iter().map(|r| r.runs.len()).sum();
-    if scanlines.len() >= 64 && total_runs >= 4_096 {
-        let chunk_rows = (scanlines.len() / (rayon::current_num_threads() * 4)).clamp(8, 64);
-        let chunks: Vec<(Vec<u8>, usize)> = scanlines
-            .par_chunks(chunk_rows)
-            .enumerate()
-            .map(|(chunk_idx, chunk)| {
-                let est_runs: usize = chunk.iter().map(|r| r.runs.len()).sum();
-                let mut local = Vec::with_capacity(est_runs * 34 + chunk.len() * 48);
-                let mut local_lines = 0usize;
-                for (offset, row) in chunk.iter().enumerate() {
-                    let is_first = chunk_idx == 0 && offset == 0;
-                    local_lines += if grayscale {
-                        append_grayscale_scanline_bytes(&mut local, row, feed_rate, is_first)
-                    } else {
-                        append_binary_scanline_bytes(&mut local, row, feed_rate, is_first)
-                    };
-                }
-                (local, local_lines)
-            })
-            .collect();
-        let total_bytes: usize = chunks.iter().map(|(b, _)| b.len()).sum();
-        let total_lines: usize = chunks.iter().map(|(_, n)| *n).sum();
-        let mut out = Vec::with_capacity(total_bytes);
-        for (chunk, _) in chunks {
-            out.extend_from_slice(&chunk);
-        }
-        return (out, total_lines);
-    }
-
-    let mut out = Vec::with_capacity(total_runs * 34 + scanlines.len() * 48);
-    let mut lines = 0usize;
-    for (idx, row) in scanlines.iter().enumerate() {
-        lines += if grayscale {
-            append_grayscale_scanline_bytes(&mut out, row, feed_rate, idx == 0)
-        } else {
-            append_binary_scanline_bytes(&mut out, row, feed_rate, idx == 0)
-        };
-    }
-    (out, lines)
+    serialize_scanlines_parallel_cancellable(scanlines, feed_rate, grayscale, compact_modal, None)
+        .expect("uncancellable serialization cannot return None")
 }
 
 fn write_raster_segment_bytes(
@@ -734,7 +931,7 @@ pub fn write_raster_body(
     validate_raster_options(grid_width, grid_height, options)?;
     let (body_bytes, _) = if plan.output_strategy == "scanline" {
         let scanlines = build_raster_scanlines(plan, grid_height, options);
-        serialize_scanlines_parallel(&scanlines, options.feed_rate, false)
+        serialize_scanlines_parallel(&scanlines, options.feed_rate, false, options.compact_modal)
     } else {
         write_raster_segment_bytes(plan, grid_height, options)
     };
@@ -746,6 +943,7 @@ fn append_raster_header_bytes(
     scale: i32,
     options: &RasterWriterOptions,
     mode_comment: &str,
+    include_g92: bool,
 ) -> usize {
     let start = buf.len();
     let material_str = options.material.as_deref().unwrap_or("generic");
@@ -755,16 +953,16 @@ fn append_raster_header_bytes(
         "; Generated by ai-laser-gcode-nc\n\
          ; GRBL laser mode expected: $30={scale}, $32=1\n\
          ; Material: {material_str}; note: {note_str}\n\
-         {mode_comment}\n\
-         G21\n\
-         G90\n\
-         G94\n\
-         G17\n\
-         G92 X0 Y0 Z0\n\
-         {} S0\n\
-         G0 F3000\n",
-        options.laser_mode
+         {mode_comment}\n"
     );
+    if options.compact_modal {
+        buf.extend_from_slice(b"; Format: compact-modal-v2 (experimental)\n");
+    }
+    buf.extend_from_slice(b"G21\nG90\nG94\nG17\n");
+    if include_g92 {
+        buf.extend_from_slice(b"G92 X0 Y0 Z0\n");
+    }
+    let _ = write!(buf, "{} S0\nG0 F3000\n", options.laser_mode);
     std::str::from_utf8(&buf[start..])
         .expect("raster header is valid UTF-8")
         .lines()
@@ -781,16 +979,17 @@ pub fn write_raster(
     let scale = validate_raster_options(grid_width, grid_height, options)?;
     let (body_bytes, _) = if plan.output_strategy == "scanline" {
         let scanlines = build_raster_scanlines(plan, grid_height, options);
-        serialize_scanlines_parallel(&scanlines, options.feed_rate, false)
+        serialize_scanlines_parallel(&scanlines, options.feed_rate, false, options.compact_modal)
     } else {
         write_raster_segment_bytes(plan, grid_height, options)
     };
-    let mut out = Vec::with_capacity(body_bytes.len() + 320);
+    let mut out = Vec::with_capacity(body_bytes.len() + 360);
     append_raster_header_bytes(
         &mut out,
         scale,
         options,
         "; Raster mode: black/white dithered scan",
+        true,
     );
     out.extend_from_slice(&body_bytes);
     out.extend_from_slice(b"M5\nM2\n");
@@ -941,7 +1140,8 @@ pub fn write_grayscale_raster_body_flat(
 ) -> Result<Vec<String>, &'static str> {
     validate_grayscale_flat_options(levels, power_table, options)?;
     let scanlines = build_grayscale_scanlines_flat(levels, power_table, options);
-    let (bytes, _) = serialize_scanlines_parallel(&scanlines, options.feed_rate, true);
+    let (bytes, _) =
+        serialize_scanlines_parallel(&scanlines, options.feed_rate, true, options.compact_modal);
     Ok(split_body_bytes(bytes))
 }
 
@@ -953,13 +1153,14 @@ pub fn write_grayscale_raster_flat(
 ) -> Result<String, &'static str> {
     let scale = validate_grayscale_flat_options(levels, power_table, options)?;
     let scanlines = build_grayscale_scanlines_flat(levels, power_table, options);
-    let (body_bytes, _) = serialize_scanlines_parallel(&scanlines, options.feed_rate, true);
-    let mut out = Vec::with_capacity(body_bytes.len() + 340);
+    let (body_bytes, _) =
+        serialize_scanlines_parallel(&scanlines, options.feed_rate, true, options.compact_modal);
+    let mut out = Vec::with_capacity(body_bytes.len() + 380);
     let mode_comment = format!(
         "; Raster mode: grayscale variable power ({} levels)",
         power_table.len()
     );
-    append_raster_header_bytes(&mut out, scale, options, &mode_comment);
+    append_raster_header_bytes(&mut out, scale, options, &mode_comment, true);
     out.extend_from_slice(&body_bytes);
     out.extend_from_slice(b"M5\nM2\n");
     Ok(String::from_utf8(out).expect("grayscale raster gcode is valid UTF-8"))
@@ -979,7 +1180,8 @@ pub fn write_grayscale_raster_body(
         .map(|(line, row)| (line, row.as_slice()));
     let scanlines =
         build_grayscale_scanlines_from_rows(rows, grid_width, levels.len(), power_table, options);
-    let (bytes, _) = serialize_scanlines_parallel(&scanlines, options.feed_rate, true);
+    let (bytes, _) =
+        serialize_scanlines_parallel(&scanlines, options.feed_rate, true, options.compact_modal);
     Ok(split_body_bytes(bytes))
 }
 
@@ -1000,13 +1202,14 @@ pub fn write_grayscale_raster(
         .map(|(line, row)| (line, row.as_slice()));
     let scanlines =
         build_grayscale_scanlines_from_rows(rows, grid_width, levels.len(), power_table, options);
-    let (body_bytes, _) = serialize_scanlines_parallel(&scanlines, options.feed_rate, true);
-    let mut out = Vec::with_capacity(body_bytes.len() + 340);
+    let (body_bytes, _) =
+        serialize_scanlines_parallel(&scanlines, options.feed_rate, true, options.compact_modal);
+    let mut out = Vec::with_capacity(body_bytes.len() + 380);
     let mode_comment = format!(
         "; Raster mode: grayscale variable power ({} levels)",
         power_table.len()
     );
-    append_raster_header_bytes(&mut out, scale, options, &mode_comment);
+    append_raster_header_bytes(&mut out, scale, options, &mode_comment, true);
     out.extend_from_slice(&body_bytes);
     out.extend_from_slice(b"M5\nM2\n");
     Ok(String::from_utf8(out).expect("grayscale raster gcode is valid UTF-8"))
@@ -1557,7 +1760,7 @@ pub fn write_raster_layer_body_with_analysis(
     }
     let scanlines = build_raster_scanlines(plan, grid_height, options);
     let (body_bytes, code_lines) =
-        serialize_scanlines_parallel(&scanlines, options.feed_rate, false);
+        serialize_scanlines_parallel(&scanlines, options.feed_rate, false, options.compact_modal);
     let analysis = analyze_scanlines(&scanlines, options.feed_rate, passes, false, profile);
     Ok(RasterLayerBodyBundle {
         body_bytes,
@@ -1581,7 +1784,7 @@ pub fn write_grayscale_raster_layer_body_flat_with_analysis(
     validate_grayscale_flat_options(levels, power_table, options)?;
     let scanlines = build_grayscale_scanlines_flat(levels, power_table, options);
     let (body_bytes, code_lines) =
-        serialize_scanlines_parallel(&scanlines, options.feed_rate, true);
+        serialize_scanlines_parallel(&scanlines, options.feed_rate, true, options.compact_modal);
     let analysis = analyze_scanlines(&scanlines, options.feed_rate, passes, false, profile);
     Ok(RasterLayerBodyBundle {
         body_bytes,
@@ -1591,6 +1794,259 @@ pub fn write_grayscale_raster_layer_body_flat_with_analysis(
         time_estimate: analysis.time_estimate,
         raw_timing: analysis.raw_timing,
         burn_hull_points: analysis.hull_points,
+    })
+}
+
+/// 延迟物化光栅 IR 句柄（P3 `defer_gcode=true`）：
+/// 请求线程只完成扫描线构建、精准工时、O(H) 凸包、行程包络与 `MTPB` v1 二进制孪生包，
+/// 将数十 MB ASCII G-code 序列化推迟到可取消的后台物化池执行，且输出与同步路径逐字节一致。
+pub struct DeferredRasterGcode {
+    scanlines: Vec<PreparedScanline>,
+    options: RasterWriterOptions,
+    scale: i32,
+    grayscale: bool,
+    gray_levels_count: usize,
+    passes: u32,
+    fallback_single_pass: Option<String>,
+    pub single_pass_lines: usize,
+    pub total_lines: usize,
+    pub time_estimate: super::TimeEstimate,
+    pub burn_hull: Option<Vec<(f64, f64)>>,
+    pub extents: Option<super::MotionExtents>,
+    pub twin_bundle: Option<Vec<u8>>,
+}
+
+impl DeferredRasterGcode {
+    /// 将 IR 序列化为完整 G-code 字节流（含多遍重复，与同步路径 + `repeat_generated` 逐字节一致）；
+    /// 若期间 `cancel` 置位则尽早中止并返回 `None`。
+    pub fn materialize_gcode_bytes(&self, cancel: &AtomicBool) -> Option<Vec<u8>> {
+        if cancel.load(Ordering::Acquire) {
+            return None;
+        }
+        if let Some(ref single) = self.fallback_single_pass {
+            if self.passes <= 1 {
+                return Some(single.as_bytes().to_vec());
+            }
+            let mut out = Vec::with_capacity(single.len() * self.passes as usize + 64);
+            for pass in 0..self.passes {
+                if cancel.load(Ordering::Acquire) {
+                    return None;
+                }
+                if pass > 0 {
+                    out.extend_from_slice(b"M5\nG90\nG0 X0 Y0\n");
+                }
+                for line in single.lines() {
+                    if line.trim() == "M2" || (pass > 0 && line.trim().starts_with("G92 ")) {
+                        continue;
+                    }
+                    out.extend_from_slice(line.as_bytes());
+                    out.push(b'\n');
+                }
+            }
+            out.extend_from_slice(b"M5\nM2\n");
+            return Some(out);
+        }
+        let (body_bytes, _) = serialize_scanlines_parallel_cancellable(
+            &self.scanlines,
+            self.options.feed_rate,
+            self.grayscale,
+            self.options.compact_modal,
+            Some(cancel),
+        )?;
+        let mode_comment = if self.grayscale {
+            format!(
+                "; Raster mode: grayscale variable power ({} levels)",
+                self.gray_levels_count
+            )
+        } else {
+            "; Raster mode: black/white dithered scan".to_owned()
+        };
+        let mut header_pass0 = Vec::with_capacity(380);
+        append_raster_header_bytes(
+            &mut header_pass0,
+            self.scale,
+            &self.options,
+            &mode_comment,
+            true,
+        );
+        if self.passes <= 1 {
+            let mut out = Vec::with_capacity(header_pass0.len() + body_bytes.len() + 8);
+            out.extend_from_slice(&header_pass0);
+            out.extend_from_slice(&body_bytes);
+            out.extend_from_slice(b"M5\nM2\n");
+            return Some(out);
+        }
+        let mut header_next = Vec::with_capacity(header_pass0.len());
+        append_raster_header_bytes(
+            &mut header_next,
+            self.scale,
+            &self.options,
+            &mode_comment,
+            false,
+        );
+        let p = self.passes as usize;
+        let cap = header_pass0.len()
+            + (p - 1) * (header_next.len() + 18)
+            + p * (body_bytes.len() + 3)
+            + 8;
+        let mut out = Vec::with_capacity(cap);
+        for pass in 0..self.passes {
+            if cancel.load(Ordering::Acquire) {
+                return None;
+            }
+            if pass == 0 {
+                out.extend_from_slice(&header_pass0);
+            } else {
+                out.extend_from_slice(b"M5\nG90\nG0 X0 Y0\n");
+                out.extend_from_slice(&header_next);
+            }
+            out.extend_from_slice(&body_bytes);
+            out.extend_from_slice(b"M5\n");
+        }
+        out.extend_from_slice(b"M5\nM2\n");
+        Some(out)
+    }
+}
+
+/// 仅构建二值光栅 IR、工时、O(H) 凸包、行程与 `MTPB` v1 孪生包，不立即序列化大体积 G-code 文本。
+pub fn prepare_raster_deferred(
+    plan: &RasterPlan,
+    grid_width: usize,
+    grid_height: usize,
+    options: &RasterWriterOptions,
+    passes: u32,
+    profile: &super::MotionProfile,
+) -> Result<DeferredRasterGcode, &'static str> {
+    let scale = validate_raster_options(grid_width, grid_height, options)?;
+    let passes = passes.max(1);
+    if plan.output_strategy != "scanline" {
+        let bundle =
+            write_raster_with_analysis(plan, grid_width, grid_height, options, passes, profile)?;
+        let total_lines = if passes <= 1 {
+            bundle.gcode_lines
+        } else {
+            let p = passes as usize;
+            p * (bundle.gcode_lines.saturating_sub(1)) + (p - 1) * 2 + 2
+        };
+        return Ok(DeferredRasterGcode {
+            scanlines: Vec::new(),
+            options: options.clone(),
+            scale,
+            grayscale: false,
+            gray_levels_count: 0,
+            passes,
+            fallback_single_pass: Some(bundle.gcode),
+            single_pass_lines: bundle.gcode_lines,
+            total_lines,
+            time_estimate: bundle.time_estimate,
+            burn_hull: bundle.burn_hull,
+            extents: bundle.extents,
+            twin_bundle: bundle.twin_bundle,
+        });
+    }
+    let scanlines = build_raster_scanlines(plan, grid_height, options);
+    let body_lines = count_scanline_body_lines(&scanlines, false);
+    let analysis = analyze_scanlines(&scanlines, options.feed_rate, passes, true, profile);
+    let burn_hull = super::framing::convex_hull_from_points(analysis.hull_points);
+    let (time_estimate, extents) = (analysis.time_estimate, analysis.extents);
+    let mut header_probe = Vec::with_capacity(380);
+    let header_lines = append_raster_header_bytes(
+        &mut header_probe,
+        scale,
+        options,
+        "; Raster mode: black/white dithered scan",
+        true,
+    );
+    let single_pass_lines = header_lines + body_lines + 2;
+    let total_lines = if passes <= 1 {
+        single_pass_lines
+    } else {
+        let p = passes as usize;
+        p * (header_lines + body_lines + 1) + (p - 1) * 2 + 2
+    };
+    let twin_bundle = super::twin_bundle::encode_binary_raster_bundle_from_plan(
+        plan,
+        grid_width,
+        grid_height,
+        &super::twin_bundle::RasterBundleContext {
+            scanlines: &scanlines,
+            options,
+            passes,
+            header_lines,
+            total_gcode_lines: total_lines,
+        },
+    );
+    Ok(DeferredRasterGcode {
+        scanlines,
+        options: options.clone(),
+        scale,
+        grayscale: false,
+        gray_levels_count: 0,
+        passes,
+        fallback_single_pass: None,
+        single_pass_lines,
+        total_lines,
+        time_estimate,
+        burn_hull,
+        extents,
+        twin_bundle,
+    })
+}
+
+/// 仅构建灰度光栅 IR、工时、O(H) 凸包、行程与 `MTPB` v1 孪生包，不立即序列化大体积 G-code 文本。
+pub fn prepare_grayscale_raster_deferred(
+    levels: &FlatGrid,
+    power_table: &[i32],
+    options: &RasterWriterOptions,
+    passes: u32,
+    profile: &super::MotionProfile,
+) -> Result<DeferredRasterGcode, &'static str> {
+    let scale = validate_grayscale_flat_options(levels, power_table, options)?;
+    let passes = passes.max(1);
+    let scanlines = build_grayscale_scanlines_flat(levels, power_table, options);
+    let body_lines = count_scanline_body_lines(&scanlines, true);
+    let analysis = analyze_scanlines(&scanlines, options.feed_rate, passes, true, profile);
+    let burn_hull = super::framing::convex_hull_from_points(analysis.hull_points);
+    let (time_estimate, extents) = (analysis.time_estimate, analysis.extents);
+    let mut header_probe = Vec::with_capacity(380);
+    let mode_comment = format!(
+        "; Raster mode: grayscale variable power ({} levels)",
+        power_table.len()
+    );
+    let header_lines =
+        append_raster_header_bytes(&mut header_probe, scale, options, &mode_comment, true);
+    let single_pass_lines = header_lines + body_lines + 2;
+    let total_lines = if passes <= 1 {
+        single_pass_lines
+    } else {
+        let p = passes as usize;
+        p * (header_lines + body_lines + 1) + (p - 1) * 2 + 2
+    };
+    let twin_bundle = super::twin_bundle::encode_grayscale_raster_bundle_from_grid(
+        levels,
+        power_table,
+        &super::twin_bundle::RasterBundleContext {
+            scanlines: &scanlines,
+            options,
+            passes,
+            header_lines,
+            total_gcode_lines: total_lines,
+        },
+    );
+    Ok(DeferredRasterGcode {
+        scanlines,
+        options: options.clone(),
+        scale,
+        grayscale: true,
+        gray_levels_count: power_table.len(),
+        passes,
+        fallback_single_pass: None,
+        single_pass_lines,
+        total_lines,
+        time_estimate,
+        burn_hull,
+        extents,
+        twin_bundle,
     })
 }
 
@@ -1639,16 +2095,17 @@ pub fn write_raster_with_analysis(
     }
     let scanlines = build_raster_scanlines(plan, grid_height, options);
     let (body_bytes, body_lines) =
-        serialize_scanlines_parallel(&scanlines, options.feed_rate, false);
+        serialize_scanlines_parallel(&scanlines, options.feed_rate, false, options.compact_modal);
     let analysis = analyze_scanlines(&scanlines, options.feed_rate, passes, true, profile);
     let burn_hull = super::framing::convex_hull_from_points(analysis.hull_points);
     let (time_estimate, extents) = (analysis.time_estimate, analysis.extents);
-    let mut out = Vec::with_capacity(body_bytes.len() + 320);
+    let mut out = Vec::with_capacity(body_bytes.len() + 360);
     let header_lines = append_raster_header_bytes(
         &mut out,
         scale,
         options,
         "; Raster mode: black/white dithered scan",
+        true,
     );
     out.extend_from_slice(&body_bytes);
     out.extend_from_slice(b"M5\nM2\n");
@@ -1693,16 +2150,16 @@ pub fn write_grayscale_raster_flat_with_analysis(
     let scale = validate_grayscale_flat_options(levels, power_table, options)?;
     let scanlines = build_grayscale_scanlines_flat(levels, power_table, options);
     let (body_bytes, body_lines) =
-        serialize_scanlines_parallel(&scanlines, options.feed_rate, true);
+        serialize_scanlines_parallel(&scanlines, options.feed_rate, true, options.compact_modal);
     let analysis = analyze_scanlines(&scanlines, options.feed_rate, passes, true, profile);
     let burn_hull = super::framing::convex_hull_from_points(analysis.hull_points);
     let (time_estimate, extents) = (analysis.time_estimate, analysis.extents);
-    let mut out = Vec::with_capacity(body_bytes.len() + 340);
+    let mut out = Vec::with_capacity(body_bytes.len() + 380);
     let mode_comment = format!(
         "; Raster mode: grayscale variable power ({} levels)",
         power_table.len()
     );
-    let header_lines = append_raster_header_bytes(&mut out, scale, options, &mode_comment);
+    let header_lines = append_raster_header_bytes(&mut out, scale, options, &mode_comment, true);
     out.extend_from_slice(&body_bytes);
     out.extend_from_slice(b"M5\nM2\n");
     let single_pass_lines = header_lines + body_lines + 2;

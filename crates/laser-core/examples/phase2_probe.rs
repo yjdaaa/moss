@@ -150,6 +150,7 @@ fn main() {
                     dot_width_mm: 0.0,
                     scan_offset_mm: 0.0,
                     origin_offset_mm: (0.0, 0.0),
+                    compact_modal: false,
                 },
             )
             .unwrap();

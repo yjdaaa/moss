@@ -332,3 +332,46 @@ test("参数范围即时校验、删除元素同步移出图层、随画布序�
   const parsedNoLayers = JSON.parse(rawWithoutLayers);
   assert.equal("layers" in parsedNoLayers, false, "无图层配置时画布存档不写多余 layers 字段");
 });
+
+test("P3：buildDrawPreviewRequest 支持二进制上传后的 imageFile / rasterImageFile 资源引用并保持内联兼容", () => {
+  const form = {
+    material: "椴木",
+    thickness_mm: "3",
+    width_mm: "60",
+    height_mm: "60",
+    vector_style: "outline",
+  };
+  const single = buildDrawPreviewRequest({
+    form,
+    mode: "raster",
+    effectiveVectorStyle: "outline",
+    imageDataUrl: null,
+    imageFile: "1700000000_abcdef0123_draw-canvas.png",
+    scene: { type: "excalidraw", version: 2, elements: SAMPLE_ELEMENTS },
+    elements: SAMPLE_ELEMENTS,
+  });
+  assert.equal(single.layered, false);
+  assert.equal(single.payload.image_file, "1700000000_abcdef0123_draw-canvas.png");
+  assert.equal("image_data_url" in single.payload, false, "传 imageFile 时不再携带大 Base64 image_data_url");
+
+  let state = createEmptyDrawLayersState();
+  state = assignElementsToDrawLayer(state, SAMPLE_ELEMENTS, ["bmp-1"], "image").state;
+  const layered = buildDrawPreviewRequest({
+    form,
+    mode: "vector",
+    effectiveVectorStyle: "outline",
+    imageDataUrl: null,
+    imageFile: "1700000000_abcdef0123_draw-canvas.png",
+    rasterImageDataUrl: null,
+    rasterImageFile: "1700000000_9876543210_draw-raster-layer.png",
+    rasterFrame: { x: 0, y: 0, width: 100, height: 80 },
+    scene: { type: "excalidraw", version: 2, elements: SAMPLE_ELEMENTS },
+    elements: SAMPLE_ELEMENTS,
+    layersState: state,
+    layerRecs: SAMPLE_RECS,
+  });
+  assert.equal(layered.layered, true);
+  assert.equal(layered.payload.image_file, "1700000000_abcdef0123_draw-canvas.png");
+  assert.equal(layered.payload.layers.raster_image_file, "1700000000_9876543210_draw-raster-layer.png");
+  assert.equal("raster_image_data_url" in layered.payload.layers, false);
+});

@@ -10,42 +10,123 @@ pub(crate) fn generate_draw_artifacts(
     default_route: crate::engrave_route::EngraveRoute,
     known_air: laser_contracts::AirAssistCapability,
 ) -> Result<serde_json::Map<String, serde_json::Value>, String> {
-    generate_draw_artifacts_with_twin_cache(
+    generate_draw_artifacts_with_caches(
         object,
         generated_root,
         library,
         default_route,
         known_air,
-        None,
+        GenerationCaches::default(),
     )
+    .map(|generated| generated.artifacts)
 }
 
-pub(crate) fn generate_draw_artifacts_with_twin_cache(
+/// 解析画板图像输入：兼容内联 `*_data_url`（Base64）与经 `/api/upload/raw` 上传后的受控文件引用 `*_file`。
+/// 文件引用严格限制在允许目录内、白名单位图后缀（拒 `.svg`）且上限 20 MiB。
+pub(super) fn resolve_draw_image_bytes(
+    object: &serde_json::Map<String, serde_json::Value>,
+    data_url_key: &str,
+    file_key: &str,
+    generated_root: Option<&std::path::Path>,
+    allowed_roots: &[std::path::PathBuf],
+) -> Result<Vec<u8>, String> {
+    let data_url = object
+        .get(data_url_key)
+        .and_then(|value| value.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let file_ref = object
+        .get(file_key)
+        .and_then(|value| value.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    match (data_url, file_ref) {
+        (Some(_), Some(_)) => Err(format!("{data_url_key} 与 {file_key} 不能同时提供")),
+        (Some(raw), None) => {
+            let data_part = raw.split_once(',').map_or(raw, |(_, b64)| b64);
+            base64::engine::general_purpose::STANDARD
+                .decode(data_part.trim())
+                .map_err(|e| format!("Base64 解码失败: {e}"))
+        }
+        (None, Some(file)) => {
+            read_draw_image_file_ref(file, file_key, generated_root, allowed_roots)
+        }
+        (None, None) => Err(format!("{data_url_key} 不能为空")),
+    }
+}
+
+pub(super) fn read_draw_image_file_ref(
+    file: &str,
+    field: &str,
+    generated_root: Option<&std::path::Path>,
+    allowed_roots: &[std::path::PathBuf],
+) -> Result<Vec<u8>, String> {
+    let req_path = std::path::Path::new(file);
+    let suffix = req_path
+        .extension()
+        .and_then(|v| v.to_str())
+        .map(|v| format!(".{}", v.to_ascii_lowercase()))
+        .unwrap_or_default();
+    if !crate::files::IMAGE_UPLOAD_SUFFIXES.contains(&suffix.as_str()) {
+        return Err(format!("{field} 仅支持已上传位图文件（不支持 {suffix}）"));
+    }
+    let mut roots = allowed_roots.to_vec();
+    if let Some(gen_root) = generated_root
+        && !roots.iter().any(|r| r == gen_root)
+    {
+        roots.push(gen_root.to_path_buf());
+    }
+    let resolved = resolve_preview_file(req_path, &roots)
+        .map_err(|_| format!("{field} 指向的图片文件不存在或不在允许目录内"))?;
+    let meta =
+        std::fs::metadata(&resolved).map_err(|_| format!("{field} 指向的图片文件不可读取"))?;
+    if !meta.is_file() || meta.len() == 0 {
+        return Err(format!("{field} 指向的图片文件为空"));
+    }
+    if meta.len() > 20 * 1024 * 1024 {
+        return Err(format!("{field} 指向的图片文件超出 20MB 限制"));
+    }
+    std::fs::read(&resolved).map_err(|e| format!("读取 {field} 失败: {e}"))
+}
+
+pub(crate) fn generate_draw_artifacts_with_caches(
     object: &serde_json::Map<String, serde_json::Value>,
     generated_root: Option<&std::path::Path>,
     library: &laser_contracts::MaterialLibrary,
     // 全局雕刻路线（r45）：请求没写 `mode` 时，矢量 → vector，转图片 → raster
     default_route: crate::engrave_route::EngraveRoute,
     known_air: laser_contracts::AirAssistCapability,
-    twin_cache: Option<&crate::twin_bundle_cache::TwinBundleCache>,
-) -> Result<serde_json::Map<String, serde_json::Value>, String> {
+    caches: GenerationCaches<'_>,
+) -> Result<GeneratedArtifacts, String> {
+    let defer_gcode = parse_defer_gcode(object)?;
     if object.get("layers").is_some_and(|v| !v.is_null()) {
         return super::draw_layers::generate_draw_layers_artifacts(
             object,
             generated_root,
             library,
             known_air,
-        );
+            caches,
+        )
+        .map(|artifacts| GeneratedArtifacts {
+            artifacts,
+            pending_gcode: None,
+        });
     }
     // 2026-11-16：工时按机器加速度估算（请求 `machine_motion`，缺省按默认值）
     let motion = parse_machine_motion(object)?;
-    let image_data_url = object
+    let has_image_data_url = object
         .get("image_data_url")
         .and_then(|value| value.as_str())
-        .unwrap_or("")
-        .trim();
-    if image_data_url.is_empty() {
+        .is_some_and(|s| !s.trim().is_empty());
+    let has_image_file = object
+        .get("image_file")
+        .and_then(|value| value.as_str())
+        .is_some_and(|s| !s.trim().is_empty());
+    if !has_image_data_url && !has_image_file {
         return Err("image_data_url 不能为空".into());
+    }
+    if has_image_data_url && has_image_file {
+        return Err("image_data_url 与 image_file 不能同时提供".into());
     }
     let material = object
         .get("material")
@@ -168,28 +249,25 @@ pub(crate) fn generate_draw_artifacts_with_twin_cache(
         other => other,
     };
 
-    let data_part = if let Some((_, b64)) = image_data_url.split_once(',') {
-        b64
-    } else {
-        image_data_url
-    };
-    let image_bytes = base64::engine::general_purpose::STANDARD
-        .decode(data_part.trim())
-        .map_err(|e| format!("Base64 解码失败: {e}"))?;
+    let image_bytes = resolve_draw_image_bytes(
+        object,
+        "image_data_url",
+        "image_file",
+        generated_root,
+        caches.image_roots,
+    )?;
 
-    let fingerprint = crate::sha256_hex(&image_bytes);
+    let raw_sha256 = crate::sha256_bytes(&image_bytes);
+    let fingerprint = hex::encode(raw_sha256);
 
     let root = generated_root.ok_or("生成目录未配置")?;
     std::fs::create_dir_all(root).map_err(|error| error.to_string())?;
 
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.subsec_nanos())
-        .unwrap_or(0);
-    let id = format!("draw-{}-{}-{}", unix_seconds(), nanos, std::process::id());
+    let id = next_artifact_id("draw");
 
-    let image_path = root.join(format!("{id}.png"));
-    std::fs::write(&image_path, &image_bytes).map_err(|error| error.to_string())?;
+    let img_name = format!("draw-src-{}.png", &fingerprint[..24]);
+    let image_path = root.join(&img_name);
+    crate::files::write_content_addressed_file(&image_path, &image_bytes)?;
 
     let scene_name = if let Some(scene) = object.get("scene_json") {
         let scene_path = root.join(format!("{id}.scene.json"));
@@ -200,16 +278,19 @@ pub(crate) fn generate_draw_artifacts_with_twin_cache(
         String::new()
     };
 
-    // 纯矢量模式只需读图头宽高做比例换算，不解压缩整图也不跑 flatten_on_white（P0）
-    let (img_w, img_h, luma_img) = if mode == "vector" {
+    // 纯矢量模式只需读图头宽高做比例换算，不解压缩整图也不跑 flatten_on_white（P0）；
+    // 光栅与轮廓模式走 Stage 0 DAG 缓存，重复调参免重解码
+    let (img_w, img_h, stage0) = if mode == "vector" {
         let (w, h) = decode_image_dimensions(&image_bytes)?;
         (w, h, None)
     } else {
-        // 透明背景按白色（不出光）合成，与工作台图片一致
-        let luma = laser_core::image_job::flatten_on_white(
-            &image::load_from_memory(&image_bytes).map_err(|e| format!("图像加载失败: {e}"))?,
-        );
-        (luma.width(), luma.height(), Some(luma))
+        let (_, entry) =
+            super::image_upload::resolve_stage0_for_bytes(&image_bytes, caches.raster_dag)?;
+        (
+            entry.flat_luma.width as u32,
+            entry.flat_luma.height as u32,
+            Some(entry),
+        )
     };
     if img_w == 0 || img_h == 0 {
         return Err("图像尺寸为 0".into());
@@ -282,7 +363,7 @@ pub(crate) fn generate_draw_artifacts_with_twin_cache(
     )?;
     // 原尺寸排版结果（r70）：None = 没用；Some(false) = 1:1；Some(true) = 超出幅面已等比缩小
     let mut native_layout: Option<bool> = None;
-    let path_preview_name = format!("{id}.path.png");
+    let mut path_preview_name = format!("{id}.path.png");
     let fill_spacing = recommendation
         .as_ref()
         .map(|r| r.params.pixel_size_mm)
@@ -293,7 +374,8 @@ pub(crate) fn generate_draw_artifacts_with_twin_cache(
     let mut raster_details = None;
     let mut cut_json = None;
     let mut precomputed_twin_bundle: Option<Vec<u8>> = None;
-    let (gcode_str, estimate, burn_hull, single_pass_lines) = if let (Some(sketch), "vector") =
+    let mut deferred_gcode: Option<laser_core::gcode::DeferredRasterGcode> = None;
+    let (sync_gcode, estimate, burn_hull, reported_lines) = if let (Some(sketch), "vector") =
         (&sketch, mode)
     {
         let (fill_request, fill_from_material) = merge_layer_options(
@@ -389,14 +471,14 @@ pub(crate) fn generate_draw_artifacts_with_twin_cache(
             &motion.profile,
         )?;
         (
-            bundle.gcode,
+            Some(bundle.gcode),
             bundle.time_estimate,
             bundle.burn_hull,
             bundle.gcode_lines,
         )
     } else if mode == "outline" {
         // 轮廓雕刻：深色区域描边（与 Python 版相同的灰度描摹、简化与点数预算），按成品尺寸缩放
-        let luma_img = luma_img.as_ref().expect("非矢量模式已解码并合成灰度图");
+        let stage0 = stage0.as_ref().expect("非矢量模式已解码并合成灰度图");
         let simplify_factor = parse_float(
             object.get("vector_simplify_factor"),
             "vector_simplify_factor",
@@ -406,7 +488,7 @@ pub(crate) fn generate_draw_artifacts_with_twin_cache(
             return Err("vector_simplify_factor 必须在 0.25 ~ 8 之间".into());
         }
         let traced = laser_core::trace::trace_grayscale_flat(
-            luma_img.as_raw(),
+            &stage0.flat_luma.data,
             img_w as usize,
             img_h as usize,
             &laser_core::trace::TraceOptions {
@@ -450,7 +532,7 @@ pub(crate) fn generate_draw_artifacts_with_twin_cache(
             &motion.profile,
         )?;
         (
-            bundle.gcode,
+            Some(bundle.gcode),
             bundle.time_estimate,
             bundle.burn_hull,
             bundle.gcode_lines,
@@ -493,57 +575,113 @@ pub(crate) fn generate_draw_artifacts_with_twin_cache(
             gray_levels: extras.gray_levels,
             pass_through: false,
         };
-        let luma_img = luma_img.as_ref().expect("光栅模式已解码并合成灰度图");
-        let prepared = laser_core::image_job::prepare_raster(luma_img, &raster_options)?;
-        let preview_png = prepared.encode_preview_png()?;
-        std::fs::write(root.join(&path_preview_name), preview_png)
-            .map_err(|error| error.to_string())?;
-        let (bundle, gray_power) = super::image_upload::write_prepared_raster_with_analysis(
-            &prepared,
-            &extras,
+        let stage0 = stage0.as_ref().expect("光栅模式已解码并合成灰度图");
+        let (spec, stage2) = super::image_upload::resolve_stage2_raster(
+            raw_sha256,
+            stage0,
+            &raster_options,
+            caches.raster_dag,
+        )?;
+        path_preview_name = stage2.preview_png_name.clone();
+        crate::files::write_content_addressed_file(
+            &root.join(&path_preview_name),
+            &stage2.preview_png,
+        )?;
+        let write_params = super::image_upload::RasterWriteParams {
+            extras: &extras,
             scan,
             material,
             power,
             feed_rate,
-            params.passes,
-            (area_w, area_h),
-            &motion.profile,
-        )?;
-        raster_details = Some((prepared, extras, gray_power, interval_scale));
-        precomputed_twin_bundle = bundle.twin_bundle;
-        (
-            bundle.gcode,
-            bundle.time_estimate,
-            bundle.burn_hull,
-            bundle.gcode_lines,
-        )
+            passes: params.passes,
+            work_area: (area_w, area_h),
+            origin_offset_mm: (0.0, 0.0),
+        };
+        if defer_gcode {
+            let (mut deferred, gray_power) = super::image_upload::prepare_stage2_raster_deferred(
+                &spec,
+                &stage2,
+                &write_params,
+                &motion.profile,
+            )?;
+            let meta = super::image_upload::RasterFieldMeta::from_stage2(&spec, &stage2, &extras);
+            raster_details = Some((meta, extras, gray_power, interval_scale));
+            precomputed_twin_bundle = deferred.twin_bundle.take();
+            let est = deferred.time_estimate.clone();
+            let hull = deferred.burn_hull.clone();
+            let total_lines = deferred.total_lines;
+            deferred_gcode = Some(deferred);
+            (None, est, hull, total_lines)
+        } else {
+            let (bundle, gray_power) = super::image_upload::write_stage2_raster_with_analysis(
+                &spec,
+                &stage2,
+                &write_params,
+                &motion.profile,
+            )?;
+            let meta = super::image_upload::RasterFieldMeta::from_stage2(&spec, &stage2, &extras);
+            raster_details = Some((meta, extras, gray_power, interval_scale));
+            precomputed_twin_bundle = bundle.twin_bundle;
+            (
+                Some(bundle.gcode),
+                bundle.time_estimate,
+                bundle.burn_hull,
+                bundle.gcode_lines,
+            )
+        }
     };
 
-    let gcode_str = feedback::repeat_generated(&gcode_str, params.passes);
-    let gcode_path = root.join(format!("{id}.gcode"));
-    std::fs::write(&gcode_path, gcode_str.as_bytes()).map_err(|error| error.to_string())?;
-
-    let frame_hull_val = frame_hull_points_json(burn_hull.as_deref());
-    let gcode_lines = if params.passes <= 1 {
-        single_pass_lines
-    } else {
-        gcode_line_count(&gcode_str)
-    };
-
-    let img_name = format!("{id}.png");
     let gcode_name = format!("{id}.gcode");
-    let gcode_sha = crate::sha256_hex(gcode_str.as_bytes());
-    if let (Some(cache), Some(twin_bytes)) = (twin_cache, precomputed_twin_bundle) {
-        cache.insert(gcode_name.clone(), gcode_sha.clone(), twin_bytes, true);
-    }
+    let gcode_path = root.join(&gcode_name);
+    let frame_hull_val = frame_hull_points_json(burn_hull.as_deref());
+    let (gcode_lines, gcode_bytes_len, gcode_sha, pending_gcode) =
+        if let Some(deferred) = deferred_gcode {
+            if let (Some(cache), Some(twin_bytes)) = (caches.twin_bundle, precomputed_twin_bundle) {
+                cache.insert_pending(gcode_name.clone(), twin_bytes);
+            }
+            let pending = crate::gcode_materializer::PendingGcodeJob {
+                deferred,
+                gcode_path,
+                gcode_file: gcode_name.clone(),
+                source_key: format!("draw:{}", &fingerprint[..24]),
+                material: material.to_owned(),
+                thickness_mm: thickness,
+                air_assist_notice: None,
+                air_assist: None,
+                is_draw: true,
+            };
+            (reported_lines, None, None, Some(pending))
+        } else {
+            let gcode_str = feedback::repeat_generated(
+                &sync_gcode.expect("同步画板路径已产出 G-code"),
+                params.passes,
+            );
+            crate::files::write_file_atomic(&gcode_path, gcode_str.as_bytes())?;
+            let gcode_lines = if params.passes <= 1 {
+                reported_lines
+            } else {
+                gcode_line_count(&gcode_str)
+            };
+            let gcode_sha = crate::sha256_hex(gcode_str.as_bytes());
+            if let (Some(cache), Some(twin_bytes)) = (caches.twin_bundle, precomputed_twin_bundle) {
+                cache.insert(gcode_name.clone(), gcode_sha.clone(), twin_bytes, true);
+            }
+            (gcode_lines, Some(gcode_str.len()), Some(gcode_sha), None)
+        };
 
     let mut res_map = serde_json::Map::new();
     res_map.insert("actual_params".into(), params.json());
     res_map.insert("image_file".into(), serde_json::Value::String(img_name));
     res_map.insert("gcode_file".into(), serde_json::Value::String(gcode_name));
-    res_map.insert("gcode_sha256".into(), serde_json::Value::String(gcode_sha));
+    if let Some(sha) = gcode_sha {
+        res_map.insert("gcode_sha256".into(), serde_json::Value::String(sha));
+    } else {
+        res_map.insert("gcode_materializing".into(), serde_json::json!(true));
+    }
     res_map.insert("gcode_lines".into(), serde_json::json!(gcode_lines));
-    res_map.insert("gcode_bytes".into(), serde_json::json!(gcode_str.len()));
+    if let Some(bytes_len) = gcode_bytes_len {
+        res_map.insert("gcode_bytes".into(), serde_json::json!(bytes_len));
+    }
     res_map.insert("scene_file".into(), serde_json::Value::String(scene_name));
     res_map.insert(
         "path_preview_file".into(),
@@ -597,15 +735,15 @@ pub(crate) fn generate_draw_artifacts_with_twin_cache(
         res_map.insert("fill_options".into(), serde_json::json!(fill));
         res_map.insert("removed_duplicates".into(), serde_json::json!(removed));
     }
-    if let (Some((prepared, extras, gray_power, interval_scale)), Some(scan)) =
+    if let (Some((meta, extras, gray_power, interval_scale)), Some(scan)) =
         (&raster_details, &raster_scan)
     {
         if let Some(scale) = interval_scale {
             res_map.insert("line_interval_scale".into(), serde_json::json!(scale));
         }
-        super::image_upload::insert_raster_fields(
+        super::image_upload::insert_raster_fields_meta(
             &mut res_map,
-            prepared,
+            meta,
             extras,
             scan,
             *gray_power,
@@ -662,7 +800,10 @@ pub(crate) fn generate_draw_artifacts_with_twin_cache(
     }
     res_map.insert("fingerprint".into(), serde_json::Value::String(fingerprint));
 
-    Ok(res_map)
+    Ok(GeneratedArtifacts {
+        artifacts: res_map,
+        pending_gcode,
+    })
 }
 
 /// 画板矢量几何换算到成品尺寸（毫米，y 向下、左下角为激光头起点）并规划路线：

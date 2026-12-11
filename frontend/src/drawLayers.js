@@ -595,12 +595,14 @@ export function buildDrawPreviewRequest({
   maxWidthMm = 100,
   maxHeightMm = 100,
   imageDataUrl,
+  imageFile = null,
   scene,
   elements = [],
   layersState = null,
   layerRecs = {},
   airCapability = null,
   rasterImageDataUrl = null,
+  rasterImageFile = null,
   rasterFrame = null,
   imagePayload = {},
   fillPayload = {},
@@ -610,9 +612,12 @@ export function buildDrawPreviewRequest({
   manualParams = null,
 }) {
   const membership = resolveDrawLayersMembership(layersState, elements);
+  const imageSourceField = (typeof imageFile === "string" && imageFile.trim())
+    ? { image_file: imageFile.trim() }
+    : { image_data_url: imageDataUrl };
   if (!membership.hasAssignedLayers) {
     const payload = {
-      image_data_url: imageDataUrl,
+      ...imageSourceField,
       scene_json: scene,
       material: form.material,
       thickness_mm: Number(form.thickness_mm) || 3.0,
@@ -669,8 +674,10 @@ export function buildDrawPreviewRequest({
   const hasEngraveLayer = membership.members.engrave.length > 0;
   const hasCutLayer = membership.members.cut.length > 0;
 
+  const hasRasterFile = typeof rasterImageFile === "string" && rasterImageFile.trim().length > 0;
+  const hasRasterDataUrl = typeof rasterImageDataUrl === "string" && rasterImageDataUrl.length > 0;
   if (hasImageLayer) {
-    if (!rasterImageDataUrl || typeof rasterImageDataUrl !== "string") {
+    if (!hasRasterFile && !hasRasterDataUrl) {
       return { error: "图片雕刻层缺少导出的位图数据" };
     }
     if (
@@ -702,7 +709,9 @@ export function buildDrawPreviewRequest({
     version: 1,
     ...(hasImageLayer
       ? {
-          raster_image_data_url: rasterImageDataUrl,
+          ...(hasRasterFile
+            ? { raster_image_file: rasterImageFile.trim() }
+            : { raster_image_data_url: rasterImageDataUrl }),
           raster_frame: rasterFrame,
         }
       : {}),
@@ -710,7 +719,7 @@ export function buildDrawPreviewRequest({
   };
 
   const payload = {
-    image_data_url: imageDataUrl,
+    ...imageSourceField,
     scene_json: scene,
     material: form.material,
     thickness_mm: Number(form.thickness_mm) || 3.0,

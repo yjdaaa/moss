@@ -5,6 +5,19 @@ mod workflow;
 
 use super::*;
 
+#[derive(Debug, Default)]
+pub(crate) struct RawUploadHeaders {
+    pub(crate) content_type: Option<String>,
+    pub(crate) filename: Option<String>,
+}
+
+#[derive(Default)]
+pub(super) struct DispatchMeta<'a> {
+    pub(super) short_job_watch: Option<&'a std::sync::Arc<ShortJobWatch>>,
+    pub(super) bench_source: Option<crate::process_trace::BenchTraceSource>,
+    pub(super) raw_upload_headers: Option<&'a RawUploadHeaders>,
+}
+
 fn parse_http_json_reply(raw: &[u8]) -> (u16, serde_json::Value) {
     let Some(separator) = raw.windows(4).position(|window| window == b"\r\n\r\n") else {
         return (500, failure("后端响应缺少头部分隔符", None));
@@ -227,13 +240,24 @@ impl ApiService {
         } else {
             caller_context_for(ctx_override, loopback, pairing_id)
         };
-        self.dispatch_authenticated_with_bench_wire(
+        let raw_upload_headers = if method == "POST" && route == "/api/upload/raw" {
+            Some(RawUploadHeaders {
+                content_type: header_value(&head, "content-type"),
+                filename: header_value(&head, "x-upload-filename"),
+            })
+        } else {
+            None
+        };
+        self.dispatch_authenticated_with_meta_wire(
             method,
             path,
             &body[..content_length],
             &ctx,
-            None,
-            bench_source,
+            DispatchMeta {
+                short_job_watch: None,
+                bench_source,
+                raw_upload_headers: raw_upload_headers.as_ref(),
+            },
         )
     }
 
@@ -247,33 +271,36 @@ impl ApiService {
         ctx: &laser_contracts::CallerContext,
         short_job_watch: Option<&std::sync::Arc<ShortJobWatch>>,
     ) -> Vec<u8> {
-        self.dispatch_authenticated_with_bench_wire(method, path, body, ctx, short_job_watch, None)
-            .into_bytes()
+        self.dispatch_authenticated_with_meta_wire(
+            method,
+            path,
+            body,
+            ctx,
+            DispatchMeta {
+                short_job_watch,
+                bench_source: None,
+                raw_upload_headers: None,
+            },
+        )
+        .into_bytes()
     }
 
-    fn dispatch_authenticated_with_bench_wire(
+    fn dispatch_authenticated_with_meta_wire(
         &self,
         method: &str,
         path: &str,
         body: &[u8],
         ctx: &laser_contracts::CallerContext,
-        short_job_watch: Option<&std::sync::Arc<ShortJobWatch>>,
-        bench_source: Option<crate::process_trace::BenchTraceSource>,
+        meta: DispatchMeta<'_>,
     ) -> RawHttpResponse {
-        let _bench_scope = crate::process_trace::enter_bench_trace_scope(bench_source);
+        let _bench_scope = crate::process_trace::enter_bench_trace_scope(meta.bench_source);
         let route = path.split('?').next().unwrap_or(path);
         let began = std::time::Instant::now();
         if crate::process_trace::must_run_before_trace(route, body) {
             // 急停、取消这类动作先执行：执行前不读记录开关、不抢记录锁，处理完再补记开始与结束两步
             let received_at = laser_runtime::process_trace::now_timestamp();
-            let response = self.dispatch_authenticated_inner_wire(
-                method,
-                path,
-                body,
-                ctx,
-                short_job_watch,
-                None,
-            );
+            let response =
+                self.dispatch_authenticated_inner_wire(method, path, body, ctx, &meta, None);
             let elapsed_ms = began.elapsed().as_millis() as u64;
             let begun = self.trace_api_begin(method, route, body, ctx, Some(received_at));
             self.trace_api_end_wire(begun, method, route, &response, elapsed_ms);
@@ -311,7 +338,7 @@ impl ApiService {
             path,
             body,
             ctx,
-            short_job_watch,
+            &meta,
             pre_parsed.flatten(),
         );
         if begun.is_none() && route == "/api/settings" {
@@ -334,7 +361,7 @@ impl ApiService {
         path: &str,
         body: &[u8],
         ctx: &laser_contracts::CallerContext,
-        short_job_watch: Option<&std::sync::Arc<ShortJobWatch>>,
+        meta: &DispatchMeta<'_>,
         pre_parsed_body: Option<serde_json::Value>,
     ) -> RawHttpResponse {
         let route = path.split('?').next().unwrap_or(path);
@@ -375,11 +402,11 @@ impl ApiService {
             return RawHttpResponse::from_combined(reply);
         }
         if let Some(reply) =
-            self.route_workflow_and_draw(method, route, body, ctx, short_job_watch, pre_parsed_body)
+            self.route_workflow_and_draw(method, path, route, body, ctx, meta, pre_parsed_body)
         {
             return RawHttpResponse::from_combined(reply);
         }
-        if let Some(reply) = self.route_device(method, route, body, ctx, short_job_watch) {
+        if let Some(reply) = self.route_device(method, route, body, ctx, meta.short_job_watch) {
             return RawHttpResponse::from_combined(reply);
         }
         let response = self.handle(method, route, body);

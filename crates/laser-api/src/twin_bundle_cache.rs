@@ -20,7 +20,48 @@ struct CacheEntry {
 
 struct CacheState {
     entries: HashMap<(String, String), CacheEntry>,
+    /// 供 `defer_gcode=true` 在 `.gcode` 后台落盘冻结 `gcode_sha256` 之前直出预计算的 `MTPB` v1。
+    pending: HashMap<String, CacheEntry>,
     total_bytes: usize,
+}
+
+impl CacheState {
+    fn total_entries(&self) -> usize {
+        self.entries.len() + self.pending.len()
+    }
+
+    fn evict_to_fit(&mut self, incoming_len: usize) {
+        while self.total_entries() > 0
+            && (self.total_bytes + incoming_len > MAX_CACHE_BYTES
+                || self.total_entries() >= MAX_CACHE_ENTRIES)
+        {
+            enum Oldest {
+                Frozen((String, String)),
+                Pending(String),
+            }
+            let mut oldest: Option<(u64, Oldest)> = None;
+            for (k, e) in &self.entries {
+                let ts = e.last_used.load(Ordering::Relaxed);
+                if oldest.as_ref().is_none_or(|(best, _)| ts < *best) {
+                    oldest = Some((ts, Oldest::Frozen(k.clone())));
+                }
+            }
+            for (k, e) in &self.pending {
+                let ts = e.last_used.load(Ordering::Relaxed);
+                if oldest.as_ref().is_none_or(|(best, _)| ts < *best) {
+                    oldest = Some((ts, Oldest::Pending(k.clone())));
+                }
+            }
+            let Some((_, target)) = oldest else {
+                break;
+            };
+            let removed = match target {
+                Oldest::Frozen(k) => self.entries.remove(&k).map(|e| e.bytes.len()).unwrap_or(0),
+                Oldest::Pending(k) => self.pending.remove(&k).map(|e| e.bytes.len()).unwrap_or(0),
+            };
+            self.total_bytes = self.total_bytes.saturating_sub(removed);
+        }
+    }
 }
 
 pub(crate) struct TwinBundleCache {
@@ -40,6 +81,7 @@ impl TwinBundleCache {
             tick: AtomicU64::new(1),
             state: RwLock::new(CacheState {
                 entries: HashMap::new(),
+                pending: HashMap::new(),
                 total_bytes: 0,
             }),
         }
@@ -55,6 +97,76 @@ impl TwinBundleCache {
         let now = self.tick.fetch_add(1, Ordering::Relaxed);
         entry.last_used.store(now, Ordering::Relaxed);
         Some((Arc::clone(&entry.bytes), entry.immutable))
+    }
+
+    /// 读取尚在后台物化中的预计算 `MTPB` 刀路包（响应必须配 `Cache-Control: no-store`）。
+    pub(crate) fn get_pending(&self, gcode_file: &str) -> Option<Arc<Vec<u8>>> {
+        if gcode_file.is_empty() {
+            return None;
+        }
+        let guard = self.state.read().ok()?;
+        let entry = guard.pending.get(gcode_file)?;
+        let now = self.tick.fetch_add(1, Ordering::Relaxed);
+        entry.last_used.store(now, Ordering::Relaxed);
+        Some(Arc::clone(&entry.bytes))
+    }
+
+    /// 登记 `defer_gcode=true` 阶段尚未冻结 SHA 的预计算 `MTPB` 刀路包（受同一 32 MiB 真 LRU 预算管控）。
+    pub(crate) fn insert_pending(&self, gcode_file: String, bytes: Vec<u8>) {
+        if gcode_file.is_empty() || bytes.is_empty() || bytes.len() > MAX_SINGLE_ENTRY_BYTES {
+            return;
+        }
+        let Ok(mut guard) = self.state.write() else {
+            return;
+        };
+        if let Some(old) = guard.pending.remove(&gcode_file) {
+            guard.total_bytes = guard.total_bytes.saturating_sub(old.bytes.len());
+        }
+        let entry_len = bytes.len();
+        guard.evict_to_fit(entry_len);
+        let now = self.tick.fetch_add(1, Ordering::Relaxed);
+        guard.total_bytes += entry_len;
+        guard.pending.insert(
+            gcode_file,
+            CacheEntry {
+                bytes: Arc::new(bytes),
+                immutable: false,
+                last_used: AtomicU64::new(now),
+            },
+        );
+    }
+
+    /// 后台落盘并冻结 `gcode_sha256` 后，将待冻结槽原子晋升为 `(gcode_file, gcode_sha256)` 不可变缓存项。
+    pub(crate) fn promote_pending(&self, gcode_file: &str, gcode_sha256: String, immutable: bool) {
+        if gcode_file.is_empty() || gcode_sha256.is_empty() {
+            return;
+        }
+        let Ok(mut guard) = self.state.write() else {
+            return;
+        };
+        let Some(mut entry) = guard.pending.remove(gcode_file) else {
+            return;
+        };
+        let key = (gcode_file.to_owned(), gcode_sha256);
+        if let Some(old) = guard.entries.remove(&key) {
+            guard.total_bytes = guard.total_bytes.saturating_sub(old.bytes.len());
+        }
+        entry.immutable = immutable;
+        entry
+            .last_used
+            .store(self.tick.fetch_add(1, Ordering::Relaxed), Ordering::Relaxed);
+        guard.entries.insert(key, entry);
+    }
+
+    pub(crate) fn remove_pending(&self, gcode_file: &str) {
+        if gcode_file.is_empty() {
+            return;
+        }
+        if let Ok(mut guard) = self.state.write()
+            && let Some(old) = guard.pending.remove(gcode_file)
+        {
+            guard.total_bytes = guard.total_bytes.saturating_sub(old.bytes.len());
+        }
     }
 
     pub(crate) fn insert(
@@ -79,22 +191,7 @@ impl TwinBundleCache {
             guard.total_bytes = guard.total_bytes.saturating_sub(old.bytes.len());
         }
         let entry_len = bytes.len();
-        while !guard.entries.is_empty()
-            && (guard.total_bytes + entry_len > MAX_CACHE_BYTES
-                || guard.entries.len() >= MAX_CACHE_ENTRIES)
-        {
-            let oldest_key = guard
-                .entries
-                .iter()
-                .min_by_key(|(_, e)| e.last_used.load(Ordering::Relaxed))
-                .map(|(k, _)| k.clone());
-            let Some(evict) = oldest_key else {
-                break;
-            };
-            if let Some(removed) = guard.entries.remove(&evict) {
-                guard.total_bytes = guard.total_bytes.saturating_sub(removed.bytes.len());
-            }
-        }
+        guard.evict_to_fit(entry_len);
         let now = self.tick.fetch_add(1, Ordering::Relaxed);
         guard.total_bytes += entry_len;
         guard.entries.insert(

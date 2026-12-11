@@ -84,7 +84,7 @@ impl ApiService {
                 failure("该 workflow 没有关联的 G-code 刀路文件", None),
             ));
         };
-        let gcode_sha = record
+        let mut gcode_sha = record
             .get("artifacts")
             .and_then(|a| a.get("gcode_sha256"))
             .and_then(|v| v.as_str())
@@ -111,6 +111,54 @@ impl ApiService {
                 cache_control,
                 cached.as_ref().clone(),
             );
+        }
+        if gcode_sha.is_empty()
+            && let Some(pending_bytes) = self.twin_bundle_cache.get_pending(&gcode_file)
+        {
+            return http_bytes_wire_with_cache(
+                200,
+                "application/octet-stream",
+                None,
+                "no-store",
+                pending_bytes.as_ref().clone(),
+            );
+        }
+
+        // 缓存未命中才需要读取磁盘 `.gcode`：若该任务处于 `defer_gcode=true` 后台物化中，先等待其落盘冻结
+        if let Err((status, body)) = self.ensure_gcode_materialized(&workflow_id) {
+            return RawHttpResponse::from_combined(http_json(status, body));
+        }
+        if gcode_sha.is_empty()
+            && let Some(refreshed) =
+                self.load_record_payload(laser_runtime::RecordKind::Workflow, &workflow_id)
+        {
+            gcode_sha = refreshed
+                .get("artifacts")
+                .and_then(|a| a.get("gcode_sha256"))
+                .and_then(|v| v.as_str())
+                .or_else(|| {
+                    refreshed
+                        .get("confirmation_snapshot")
+                        .and_then(|c| c.get("gcode_sha256"))
+                        .and_then(|v| v.as_str())
+                })
+                .map(str::trim)
+                .unwrap_or("")
+                .to_owned();
+            if let Some((cached, immutable)) = self.twin_bundle_cache.get(&gcode_file, &gcode_sha) {
+                let cache_control = if immutable {
+                    "private, max-age=3600, immutable"
+                } else {
+                    "no-store"
+                };
+                return http_bytes_wire_with_cache(
+                    200,
+                    "application/octet-stream",
+                    None,
+                    cache_control,
+                    cached.as_ref().clone(),
+                );
+            }
         }
 
         let resolved =
@@ -211,6 +259,13 @@ impl ApiService {
         let Some(requested) = requested else {
             return RawHttpResponse::from_combined(http_json(404, failure("缺少 path", None)));
         };
+        if let Some(ext) = requested.extension().and_then(|v| v.to_str())
+            && (ext.eq_ignore_ascii_case("gcode") || ext.eq_ignore_ascii_case("nc"))
+            && let Some(file_name) = requested.file_name().and_then(|v| v.to_str())
+            && let Err((status, body)) = self.ensure_gcode_materialized_by_file(file_name)
+        {
+            return RawHttpResponse::from_combined(http_json(status, body));
+        }
         let resolved = match resolve_preview_file(&requested, &self.preview_roots) {
             Ok(path) => path,
             Err(error) => {
@@ -277,10 +332,11 @@ impl ApiService {
     pub(super) fn route_workflow_and_draw(
         &self,
         method: &str,
+        path: &str,
         route: &str,
         body: &[u8],
         ctx: &laser_contracts::CallerContext,
-        short_job_watch: Option<&std::sync::Arc<ShortJobWatch>>,
+        meta: &crate::routes::DispatchMeta<'_>,
         pre_parsed_body: Option<serde_json::Value>,
     ) -> Option<Vec<u8>> {
         match (method, route) {
@@ -289,12 +345,15 @@ impl ApiService {
                     route,
                     body,
                     ctx,
-                    short_job_watch,
+                    meta.short_job_watch,
                     pre_parsed_body,
                 ))
             }
             ("POST", "/api/draw/preview") => Some(self.handle_draw_preview(body, pre_parsed_body)),
             ("POST", "/api/upload") => Some(self.handle_upload(body, pre_parsed_body)),
+            ("POST", "/api/upload/raw") => {
+                Some(self.handle_upload_raw(path, body, meta.raw_upload_headers))
+            }
             ("GET" | "POST", "/api/draw/state") => Some(self.handle_draw_state(method, body, ctx)),
             _ => None,
         }
@@ -354,7 +413,7 @@ impl ApiService {
                 .filter(|s| !s.is_empty())
                 .map(str::to_owned)
         {
-            let _transition = crate::workflow::record_transition_guard();
+            let _transition = crate::workflow::record_transition_guard_for(&req_wf_id);
             if let Some((status, msg, code)) = self.with_effective_store(|store| {
                 crate::workflow::preview_workflow_id_conflict(
                     store,
@@ -369,6 +428,7 @@ impl ApiService {
                 );
             }
         }
+        let mut pending_gcode_job: Option<crate::gcode_materializer::PendingGcodeJob> = None;
         if route == "/api/text-task/generate" {
             let effective_library = match self.effective_material_library() {
                 Ok(lib) => lib,
@@ -438,6 +498,16 @@ impl ApiService {
                         "detail": {"framing_stopped": framing_id},
                     }),
                 );
+            }
+            if action == "cancel"
+                && let Some(wf_id) = object
+                    .get("workflow_id")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+            {
+                self.gcode_materializer
+                    .cancel_workflow(wf_id, &self.twin_bundle_cache);
             }
             if action == "preview" || action == "create" || action == "plan" {
                 let mut latest_upload_meta: Option<crate::files::LatestUploadedImage> = None;
@@ -532,16 +602,22 @@ impl ApiService {
                     let generation_input = self.with_remembered_work_area(&object);
                     let uploaded_gcode_known_air =
                         (source_type == "gcode").then(|| self.remembered_air_assist(&object));
-                    match generate_image_or_gcode_artifacts_with_twin_cache(
+                    match generate_image_or_gcode_artifacts_with_caches(
                         &generation_input,
                         self.upload_root.as_deref(),
                         self.generated_root.as_deref(),
                         &self.preview_roots,
                         &effective_library,
                         uploaded_gcode_known_air,
-                        Some(&self.twin_bundle_cache),
+                        GenerationCaches {
+                            twin_bundle: Some(&self.twin_bundle_cache),
+                            raster_dag: Some(&self.raster_dag_cache),
+                            image_roots: &self.preview_roots,
+                        },
                     ) {
-                        Ok(Some(mut artifacts)) => {
+                        Ok(Some(generated)) => {
+                            let mut artifacts = generated.artifacts;
+                            pending_gcode_job = generated.pending_gcode;
                             self.apply_time_calibration(
                                 artifacts.get_mut("time_estimate"),
                                 &object,
@@ -576,6 +652,25 @@ impl ApiService {
                 }
             }
         }
+        // 发送/续雕门禁前置：若目标 workflow 仍在 `defer_gcode=true` 后台物化中，先阻塞等待原子落盘并冻结 SHA-256，
+        // 随后由既有 `build_send_preflight` + `authorize_send` 重读物理文件重算 SHA-256 执行全部发送门禁
+        let requires_materialized_gcode = route == "/api/text-task/send"
+            || (route == "/api/workflow"
+                && matches!(
+                    object.get("action").and_then(|v| v.as_str()),
+                    Some("confirm_send" | "send" | "resume")
+                ));
+        if requires_materialized_gcode
+            && let Some(target_wf_id) = object
+                .get("workflow_id")
+                .or_else(|| object.get("task_id"))
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            && let Err((status, body)) = self.ensure_gcode_materialized(target_wf_id)
+        {
+            return http_json(status, body);
+        }
         let send_roots = self.send_gcode_roots();
         let requested_spec =
             if let Some(rejected) = self.reject_disconnected_non_workbench(&object, ctx) {
@@ -598,16 +693,25 @@ impl ApiService {
              request: &serde_json::Map<String, serde_json::Value>| {
                 self.launch_send_job(workflow_id, gcode_path, expected_sha, request, ctx)
             };
+        let pending_commit =
+            pending_gcode_job.map(|job| crate::workflow::PendingMaterializationCommit {
+                materializer: &self.gcode_materializer,
+                job: Some(job),
+                target: self.materialize_store_target(),
+            });
         let response = self.with_effective_store(|store| {
             handle_workflow_store_request(
                 store,
                 route,
                 &object,
-                &send_roots,
-                &self.active_jobs,
-                &self.launching_workflows,
-                &requested_spec,
-                &launcher,
+                crate::workflow::WorkflowStoreRequestContext {
+                    send_roots: &send_roots,
+                    jobs: &self.active_jobs,
+                    reservations: &self.launching_workflows,
+                    requested_spec: &requested_spec,
+                    launch: &launcher,
+                    pending_commit,
+                },
             )
         });
         // 完整过程记录（默认关）：生成了预览产物的请求记下参数、发起方与产物
@@ -686,7 +790,16 @@ impl ApiService {
         }
         self.apply_remembered_work_area(&mut object);
         let known_air = self.remembered_air_assist(&object);
-        let mut artifacts = match generate_draw_artifacts_with_twin_cache(
+        let mut draw_image_roots = self.preview_roots.clone();
+        for extra in [self.generated_root.as_ref(), self.upload_root.as_ref()]
+            .into_iter()
+            .flatten()
+        {
+            if !draw_image_roots.contains(extra) {
+                draw_image_roots.push(extra.clone());
+            }
+        }
+        let generated = match generate_draw_artifacts_with_caches(
             &object,
             self.generated_root
                 .as_deref()
@@ -694,7 +807,11 @@ impl ApiService {
             &effective_library,
             self.engrave_route(),
             known_air,
-            Some(&self.twin_bundle_cache),
+            GenerationCaches {
+                twin_bundle: Some(&self.twin_bundle_cache),
+                raster_dag: Some(&self.raster_dag_cache),
+                image_roots: &draw_image_roots,
+            },
         ) {
             Ok(a) => a,
             Err(error) => {
@@ -731,6 +848,8 @@ impl ApiService {
                 return http_json(400, failure(error, None));
             }
         };
+        let mut artifacts = generated.artifacts;
+        let pending_gcode = generated.pending_gcode;
         self.apply_time_calibration(artifacts.get_mut("time_estimate"), &object);
         let workflow_id = format!("draw-{}", next_workflow_id());
         let material = artifacts
@@ -749,6 +868,21 @@ impl ApiService {
             .get("gcode_sha256")
             .and_then(|v| v.as_str())
             .unwrap_or("");
+        let gcode_materializing = artifacts
+            .get("gcode_materializing")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        let confirmation_snapshot = if !gcode_materializing && !gcode_sha.is_empty() {
+            serde_json::json!({
+                "gcode_file": gcode_name,
+                "gcode_sha256": gcode_sha,
+                "material": material,
+                "thickness_mm": thickness_mm,
+                "air_assist": artifacts.get("air_assist").cloned().unwrap_or(serde_json::Value::Null),
+            })
+        } else {
+            serde_json::Value::Null
+        };
         let mut record = serde_json::json!({
             "workflow_id": workflow_id,
             "status": "preview_ready",
@@ -757,13 +891,7 @@ impl ApiService {
             "material": material,
             "thickness_mm": thickness_mm,
             "artifacts": artifacts,
-            "confirmation_snapshot": {
-                "gcode_file": gcode_name,
-                "gcode_sha256": gcode_sha,
-                "material": material,
-                "thickness_mm": thickness_mm,
-                "air_assist": artifacts.get("air_assist").cloned().unwrap_or(serde_json::Value::Null),
-            },
+            "confirmation_snapshot": confirmation_snapshot,
             "next_actions": ["status", "cancel", "confirm_send"],
             "created_at": unix_seconds(),
             "updated_at": unix_seconds()
@@ -775,11 +903,33 @@ impl ApiService {
             status: Some("preview_ready".into()),
             payload: record.clone(),
         };
+        let transition = crate::workflow::record_transition_guard_for(&workflow_id);
+        let reserved = if let Some(mut job) = pending_gcode {
+            job.air_assist = record
+                .get("artifacts")
+                .and_then(|a| a.get("air_assist"))
+                .cloned();
+            let target = self.materialize_store_target();
+            let slot = self
+                .gcode_materializer
+                .reserve_slot(workflow_id.clone(), job.gcode_file.clone());
+            Some((slot, job, target))
+        } else {
+            None
+        };
         if self
             .with_effective_store(|store| store.put(&stored))
             .is_err()
         {
+            if let Some((slot, _job, target)) = reserved {
+                self.gcode_materializer
+                    .abort_reserved(&slot, &target.twin_bundle_cache);
+            }
             return http_json(500, failure("画板预览保存失败", None));
+        }
+        drop(transition);
+        if let Some((slot, job, target)) = reserved {
+            self.gcode_materializer.enqueue_reserved(slot, job, target);
         }
         self.trace_generation(
             "/api/draw/preview",
@@ -791,33 +941,26 @@ impl ApiService {
         http_json(200, success(record))
     }
 
-    fn handle_upload(&self, body: &[u8], pre_parsed_body: Option<serde_json::Value>) -> Vec<u8> {
-        let object = match take_or_parse_json_object(body, 20 * 1024 * 1024, pre_parsed_body) {
-            Ok(value) => value,
-            Err(error) => return http_json(400, failure(error, None)),
-        };
-        let Some(root) = self.upload_root.as_ref() else {
-            return http_json(500, failure("上传目录未配置", None));
-        };
-        let filename = object
-            .get("filename")
-            .and_then(|value| value.as_str())
-            .unwrap_or("");
-        let encoded = object
-            .get("content_base64")
-            .and_then(|value| value.as_str())
-            .unwrap_or("");
-        match save_upload(filename, encoded, root, unix_seconds()) {
-            Ok(upload) => http_json(
-                200,
-                success(serde_json::json!({
-                    "file_path": upload.filename.clone(),
-                    "preview_url": format!("/preview?path={}", upload.filename),
-                    "filename": upload.filename,
-                    "size": upload.size,
-                    "suffix": upload.suffix,
-                })),
-            ),
+    fn upload_result_http_response(
+        &self,
+        filename: &str,
+        result: Result<(UploadResult, [u8; 32]), String>,
+    ) -> Vec<u8> {
+        match result {
+            Ok((upload, raw_sha256)) => {
+                self.raster_dag_cache
+                    .register_immutable_file(&upload.path, raw_sha256);
+                http_json(
+                    200,
+                    success(serde_json::json!({
+                        "file_path": upload.filename.clone(),
+                        "preview_url": format!("/preview?path={}", upload.filename),
+                        "filename": upload.filename,
+                        "size": upload.size,
+                        "suffix": upload.suffix,
+                    })),
+                )
+            }
             Err(error) => {
                 let detail = if error == "不支持上传该文件类型" {
                     let basename = filename.rsplit(['\\', '/']).next().unwrap_or(filename);
@@ -838,6 +981,129 @@ impl ApiService {
                 http_json(400, failure(error, detail))
             }
         }
+    }
+
+    fn handle_upload(&self, body: &[u8], pre_parsed_body: Option<serde_json::Value>) -> Vec<u8> {
+        let object = match take_or_parse_json_object(body, 20 * 1024 * 1024, pre_parsed_body) {
+            Ok(value) => value,
+            Err(error) => return http_json(400, failure(error, None)),
+        };
+        let Some(root) = self.upload_root.as_ref() else {
+            return http_json(500, failure("上传目录未配置", None));
+        };
+        let filename = object
+            .get("filename")
+            .and_then(|value| value.as_str())
+            .unwrap_or("");
+        let encoded = object
+            .get("content_base64")
+            .and_then(|value| value.as_str())
+            .unwrap_or("");
+        self.upload_result_http_response(
+            filename,
+            save_upload_with_sha(filename, encoded, root, unix_seconds()),
+        )
+    }
+
+    /// 原始二进制上传（`POST /api/upload/raw`）：免 Base64 膨胀与大 JSON 解析，
+    /// 强制 `Content-Type: application/octet-stream`（防简单跨站请求）并沿用与 `/api/upload` 相同的后缀白名单、20 MiB 上限与鉴权门禁。
+    fn handle_upload_raw(
+        &self,
+        path: &str,
+        body: &[u8],
+        raw_headers: Option<&crate::routes::RawUploadHeaders>,
+    ) -> Vec<u8> {
+        let content_type = raw_headers
+            .and_then(|h| h.content_type.as_deref())
+            .unwrap_or("")
+            .trim();
+        let media_type = content_type.split(';').next().unwrap_or("").trim();
+        if !media_type.eq_ignore_ascii_case("application/octet-stream") {
+            return http_json(
+                400,
+                failure(
+                    "二进制上传必须使用 Content-Type: application/octet-stream",
+                    None,
+                ),
+            );
+        }
+        let query = path.split_once('?').map(|(_, q)| q).unwrap_or("");
+        let purpose = query_param(query, "purpose")
+            .map(|s| s.trim().to_ascii_lowercase())
+            .unwrap_or_default();
+        if !purpose.is_empty() && purpose != "draw" {
+            return http_json(
+                400,
+                failure(format!("不支持的上传用途 purpose={purpose}"), None),
+            );
+        }
+        let is_draw_purpose = purpose == "draw";
+        // 画板内部导图（?purpose=draw）落入 generated_assets/ 并加 draw-up- 前缀，
+        // 避免顶替 uploads/ 里用户主动上传的语音“最近图片（latest_upload）”。
+        let (root, name_prefix) = if is_draw_purpose {
+            let Some(root) = self.generated_root.as_ref().or(self.upload_root.as_ref()) else {
+                return http_json(500, failure("上传目录未配置", None));
+            };
+            (root, "draw-up-")
+        } else {
+            let Some(root) = self.upload_root.as_ref() else {
+                return http_json(500, failure("上传目录未配置", None));
+            };
+            (root, "")
+        };
+        let header_filename = raw_headers
+            .and_then(|h| h.filename.as_deref())
+            .map(crate::http::percent_decode)
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty());
+        let filename = header_filename
+            .or_else(|| {
+                query_param(query, "filename")
+                    .map(|s| s.trim().to_owned())
+                    .filter(|s| !s.is_empty())
+            })
+            .unwrap_or_default();
+        if filename.is_empty() {
+            return http_json(
+                400,
+                failure(
+                    "缺少上传文件名（请通过 X-Upload-Filename 请求头传递）",
+                    None,
+                ),
+            );
+        }
+        if is_draw_purpose {
+            let basename = filename.rsplit(['\\', '/']).next().unwrap_or(&filename);
+            let cleaned: String = basename
+                .replace(['<', '>', ':', '"', '|', '?', '*'], "_")
+                .chars()
+                .filter(|c| !c.is_control())
+                .collect();
+            let ext = std::path::Path::new(&cleaned)
+                .extension()
+                .and_then(|v| v.to_str())
+                .map(|v| format!(".{}", v.to_ascii_lowercase()))
+                .unwrap_or_default();
+            if !IMAGE_UPLOAD_SUFFIXES.contains(&ext.as_str()) {
+                return http_json(
+                    400,
+                    failure(
+                        "画板素材上传仅支持位图格式",
+                        Some(serde_json::json!({ "allowed": IMAGE_UPLOAD_SUFFIXES })),
+                    ),
+                );
+            }
+        }
+        self.upload_result_http_response(
+            &filename,
+            save_upload_bytes_with_sha_and_prefix(
+                &filename,
+                body,
+                root,
+                unix_seconds(),
+                name_prefix,
+            ),
+        )
     }
 
     fn handle_draw_state(

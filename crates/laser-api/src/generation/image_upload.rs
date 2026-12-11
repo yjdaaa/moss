@@ -16,6 +16,8 @@ pub(super) struct ImageModeExtras {
     pub(super) gray_levels: u8,
     pub(super) gray_min_power_percent: f64,
     pub(super) dot_width_mm: f64,
+    /// 可选实验性紧缩模态 G-code v2 开关（默认 false，不影响默认逐字节输出；待真机实测评估）。
+    pub(super) compact_modal: bool,
 }
 
 impl ImageModeExtras {
@@ -75,6 +77,7 @@ impl ImageModeExtras {
             gray_levels,
             gray_min_power_percent,
             dot_width_mm,
+            compact_modal: flag("compact_modal")?,
         })
     }
 }
@@ -109,106 +112,324 @@ pub(super) fn raster_scan_options(
     Ok(parsed)
 }
 
-fn prepare_raster_writer(
-    prepared: &laser_core::image_job::PreparedRaster,
-    extras: &ImageModeExtras,
-    scan: &ParsedFill,
-    material: &str,
-    power: i32,
-    feed_rate: i32,
-    work_area: (f64, f64),
-    origin_offset_mm: (f64, f64),
+pub(super) struct RasterFieldMeta {
+    pub(super) pixel_size_mm: f64,
+    pub(super) mode: laser_core::image_job::ToneMode,
+    pub(super) threshold: Option<u8>,
+    pub(super) negative: bool,
+    pub(super) pass_through: bool,
+    pub(super) halftone_cell_mm: Option<f64>,
+    pub(super) halftone_angle_deg: Option<f64>,
+    pub(super) gray_levels: Option<u8>,
+}
+
+impl RasterFieldMeta {
+    pub(super) fn from_stage2(
+        spec: &laser_core::image_job::RasterGridSpec,
+        stage2: &crate::raster_dag_cache::Stage2Entry,
+        extras: &ImageModeExtras,
+    ) -> Self {
+        Self {
+            pixel_size_mm: spec.pixel_size_mm,
+            mode: stage2.resolved_mode,
+            threshold: stage2.resolved_threshold,
+            negative: extras.negative,
+            pass_through: extras.pass_through,
+            halftone_cell_mm: stage2.resolved_halftone_cell_mm,
+            halftone_angle_deg: stage2.resolved_halftone_angle_deg,
+            gray_levels: stage2.resolved_gray_levels,
+        }
+    }
+}
+
+pub(super) fn resolve_stage0_for_bytes(
+    image_bytes: &[u8],
+    dag_cache: Option<&crate::raster_dag_cache::RasterDagCache>,
+) -> Result<([u8; 32], crate::raster_dag_cache::Stage0Entry), String> {
+    use std::sync::Arc;
+    use std::sync::atomic::AtomicU64;
+    let raw_sha256 = crate::sha256_bytes(image_bytes);
+    let key = crate::raster_dag_cache::Stage0Key { raw_sha256 };
+    if let Some(entry) = dag_cache.and_then(|c| c.get_stage0(&key)) {
+        return Ok((raw_sha256, entry));
+    }
+    let decoded =
+        image::load_from_memory(image_bytes).map_err(|e| format!("解析图片格式失败: {e}"))?;
+    let has_alpha = decoded.color().has_alpha();
+    let is_png = image_bytes.starts_with(b"\x89PNG\r\n\x1a\n");
+    let luma_img = laser_core::image_job::flatten_on_white(&decoded);
+    let (w, h) = (luma_img.width() as usize, luma_img.height() as usize);
+    let flat_luma = Arc::new(laser_core::raster::FlatGrid {
+        width: w,
+        height: h,
+        data: luma_img.into_raw(),
+    });
+    let sha_hex = hex::encode(raw_sha256);
+    let entry = crate::raster_dag_cache::Stage0Entry {
+        flat_luma,
+        has_alpha,
+        is_png,
+        source_png_name: format!("img-src-{}-source.png", &sha_hex[..24]),
+        source_png_len: Arc::new(AtomicU64::new(0)),
+    };
+    if let Some(cache) = dag_cache {
+        cache.insert_stage0(key, entry.clone());
+    }
+    Ok((raw_sha256, entry))
+}
+
+fn resolve_stage0_for_path(
+    image_path: &std::path::Path,
+    dag_cache: Option<&crate::raster_dag_cache::RasterDagCache>,
+) -> Result<
+    (
+        [u8; 32],
+        crate::raster_dag_cache::Stage0Entry,
+        Option<Vec<u8>>,
+    ),
+    String,
+> {
+    if let Some(cache) = dag_cache
+        && let Some(raw_sha256) = cache.lookup_immutable_file_digest(image_path)
+        && let Some(entry) = cache.get_stage0(&crate::raster_dag_cache::Stage0Key { raw_sha256 })
+    {
+        return Ok((raw_sha256, entry, None));
+    }
+    let image_bytes = std::fs::read(image_path).map_err(|e| format!("读取素材失败: {e}"))?;
+    let (raw_sha256, entry) = resolve_stage0_for_bytes(&image_bytes, dag_cache)?;
+    // 对进程重启前已存在于 uploads/ 或 generated/ 的内容哈希托管文件，在首次读盘后回填不可变摘要索引，
+    // 后续调参即可经 FileStamp 核验免读盘直命中 Stage 0/1/2
+    if let Some(cache) = dag_cache
+        && image_path
+            .file_name()
+            .and_then(|v| v.to_str())
+            .is_some_and(crate::files::is_immutable_managed_image_name)
+    {
+        cache.register_immutable_file(image_path, raw_sha256);
+    }
+    Ok((raw_sha256, entry, Some(image_bytes)))
+}
+
+pub(super) fn resolve_stage2_raster(
+    raw_sha256: [u8; 32],
+    stage0: &crate::raster_dag_cache::Stage0Entry,
+    raster_options: &laser_core::image_job::ImageRasterOptions,
+    dag_cache: Option<&crate::raster_dag_cache::RasterDagCache>,
+) -> Result<
+    (
+        laser_core::image_job::RasterGridSpec,
+        crate::raster_dag_cache::Stage2Entry,
+    ),
+    String,
+> {
+    use std::sync::Arc;
+    let src_w = stage0.flat_luma.width as u32;
+    let src_h = stage0.flat_luma.height as u32;
+    let spec = laser_core::image_job::resolve_raster_grid_spec(src_w, src_h, raster_options)?;
+    let stage1_key = crate::raster_dag_cache::Stage1Key {
+        raw_sha256,
+        grid_w: spec.grid_width,
+        grid_h: spec.grid_height,
+        negative: raster_options.negative,
+    };
+    let stage2_key = crate::raster_dag_cache::Stage2Key::from_options(
+        stage1_key,
+        raster_options,
+        spec.pixel_size_mm,
+    );
+    if let Some(hit) = dag_cache.and_then(|c| c.get_stage2(&stage2_key)) {
+        return Ok((spec, hit));
+    }
+
+    let resampled = if let Some(hit) = dag_cache.and_then(|c| c.get_stage1(&stage1_key)) {
+        hit.resampled
+    } else {
+        let grid =
+            if spec.grid_width == src_w && spec.grid_height == src_h && !raster_options.negative {
+                Arc::clone(&stage0.flat_luma)
+            } else {
+                Arc::new(laser_core::image_job::resample_raster_stage1(
+                    &stage0.flat_luma,
+                    spec.grid_width,
+                    spec.grid_height,
+                    raster_options.negative,
+                ))
+            };
+        if let Some(cache) = dag_cache {
+            cache.insert_stage1(
+                stage1_key,
+                crate::raster_dag_cache::Stage1Entry {
+                    resampled: Arc::clone(&grid),
+                },
+            );
+        }
+        grid
+    };
+
+    let prepared =
+        laser_core::image_job::prepare_raster_from_stage1(&resampled, &spec, raster_options)?;
+    let raster_plan = if prepared.levels.is_none() {
+        Some(Arc::new(
+            laser_core::raster::raster_plan_flat(&prepared.bitmap, "horizontal", "scanline")
+                .map_err(|e| e.to_string())?,
+        ))
+    } else {
+        None
+    };
+    let preview_png = Arc::new(prepared.encode_preview_png()?);
+    let preview_sha = crate::sha256_hex(&preview_png);
+    let preview_png_name = format!("img-pv-{}.png", &preview_sha[..24]);
+    let entry = crate::raster_dag_cache::Stage2Entry {
+        bitmap: Arc::new(prepared.bitmap),
+        levels: prepared.levels.map(Arc::new),
+        resolved_mode: prepared.mode,
+        resolved_threshold: prepared.threshold,
+        resolved_gray_levels: prepared.gray_levels,
+        resolved_halftone_cell_mm: prepared.halftone_cell_mm,
+        resolved_halftone_angle_deg: prepared.halftone_angle_deg,
+        raster_plan,
+        preview_png,
+        preview_png_name,
+    };
+    if let Some(cache) = dag_cache {
+        cache.insert_stage2(stage2_key, entry.clone());
+    }
+    Ok((spec, entry))
+}
+
+pub(super) struct RasterWriteParams<'a> {
+    pub(super) extras: &'a ImageModeExtras,
+    pub(super) scan: &'a ParsedFill,
+    pub(super) material: &'a str,
+    pub(super) power: i32,
+    pub(super) feed_rate: i32,
+    pub(super) passes: u32,
+    pub(super) work_area: (f64, f64),
+    pub(super) origin_offset_mm: (f64, f64),
+}
+
+pub(super) fn prepare_raster_writer_from_spec(
+    pixel_size_mm: f64,
+    has_levels: bool,
+    gray_levels: Option<u8>,
+    params: &RasterWriteParams<'_>,
 ) -> Result<(laser_core::gcode::RasterWriterOptions, Option<(i32, i32)>), String> {
-    let pixel_size_mm = prepared.pixel_size_mm;
-    if extras.dot_width_mm >= pixel_size_mm {
+    if params.extras.dot_width_mm >= pixel_size_mm {
         return Err(format!(
             "dot_width_mm（点宽补偿）必须小于行间距 {pixel_size_mm:.3} mm，收到 {:.3} mm",
-            extras.dot_width_mm
+            params.extras.dot_width_mm
         ));
     }
-    let bidirectional = scan.options.bidirectional;
+    let bidirectional = params.scan.options.bidirectional;
     let writer_options = laser_core::gcode::RasterWriterOptions {
         pixel_size_mm,
-        overscan_mm: scan.options.overscan_mm,
-        work_area_width_mm: work_area.0,
-        work_area_height_mm: work_area.1,
-        power,
-        feed_rate,
+        overscan_mm: params.scan.options.overscan_mm,
+        work_area_width_mm: params.work_area.0,
+        work_area_height_mm: params.work_area.1,
+        power: params.power,
+        feed_rate: params.feed_rate,
         laser_mode: "M4",
         snake_scan: bidirectional,
-        material: Some(material.to_string()),
+        material: Some(params.material.to_string()),
         safety_note: None,
         power_scale: None,
-        dot_width_mm: extras.dot_width_mm,
+        dot_width_mm: params.extras.dot_width_mm,
         scan_offset_mm: if bidirectional {
-            scan.options.scan_offset_mm
+            params.scan.options.scan_offset_mm
         } else {
             0.0
         },
-        origin_offset_mm,
+        origin_offset_mm: params.origin_offset_mm,
+        compact_modal: params.extras.compact_modal,
     };
-    let gray_power = if prepared.levels.is_some() && prepared.gray_levels.is_some() {
-        let min_power = (extras.gray_min_power_percent * 10.0).round() as i32;
-        if min_power >= power {
+    let gray_power = if has_levels && gray_levels.is_some() {
+        let min_power = (params.extras.gray_min_power_percent * 10.0).round() as i32;
+        if min_power >= params.power {
             return Err(format!(
                 "gray_min_power_percent（灰度最小功率）{}% 必须小于本次最大功率 {:.1}%",
-                extras.gray_min_power_percent,
-                f64::from(power) / 10.0
+                params.extras.gray_min_power_percent,
+                f64::from(params.power) / 10.0
             ));
         }
-        Some((min_power, power))
+        Some((min_power, params.power))
     } else {
         None
     };
     Ok((writer_options, gray_power))
 }
 
-/// 写出紧凑位图层程序体并直连 IR 分析（供多图层任务合并，支持 `origin_offset_mm` 偏移，
-/// 免百万 `Vec<String>` 分配、`last_body_xy` 与文本重解析）。
-pub(super) fn write_prepared_raster_layer_body_with_analysis(
-    prepared: &laser_core::image_job::PreparedRaster,
-    extras: &ImageModeExtras,
-    scan: &ParsedFill,
-    material: &str,
-    power: i32,
-    feed_rate: i32,
-    passes: u32,
-    work_area: (f64, f64),
-    origin_offset_mm: (f64, f64),
+/// 从 Stage 2 DAG 缓存条目构建多图层合成所需的灰度预览图（复用缓存二值/分级网格）。
+pub(super) fn stage2_preview_gray_image(
+    spec: &laser_core::image_job::RasterGridSpec,
+    stage2: &crate::raster_dag_cache::Stage2Entry,
+) -> image::GrayImage {
+    match (stage2.levels.as_deref(), stage2.resolved_gray_levels) {
+        (Some(levels), Some(count)) => {
+            let top = f64::from(count.max(2) - 1);
+            let mut lut = [0_u8; 256];
+            for (lv, slot) in lut.iter_mut().enumerate().take(usize::from(count.max(2))) {
+                *slot = (255.0 - f64::from(lv as u8) * 255.0 / top)
+                    .round()
+                    .clamp(0.0, 255.0) as u8;
+            }
+            let data: Vec<u8> = levels.data.iter().map(|&lv| lut[usize::from(lv)]).collect();
+            image::GrayImage::from_raw(spec.grid_width, spec.grid_height, data)
+                .expect("stage2 grayscale levels match grid dimensions")
+        }
+        _ => image::GrayImage::from_raw(
+            spec.grid_width,
+            spec.grid_height,
+            stage2.bitmap.data.clone(),
+        )
+        .expect("stage2 binary bitmap matches grid dimensions"),
+    }
+}
+
+/// 从 Stage 2 DAG 缓存条目写出紧凑位图层程序体并直连 IR 分析（供多图层画板任务复用 Stage 1/2 缓存与 `RasterPlan`）。
+pub(super) fn write_stage2_raster_layer_body_with_analysis(
+    spec: &laser_core::image_job::RasterGridSpec,
+    stage2: &crate::raster_dag_cache::Stage2Entry,
+    write_params: &RasterWriteParams<'_>,
     profile: &laser_core::gcode::MotionProfile,
 ) -> Result<(laser_core::gcode::RasterLayerBodyBundle, Option<(i32, i32)>), String> {
-    let (writer_options, gray_power) = prepare_raster_writer(
-        prepared,
-        extras,
-        scan,
-        material,
-        power,
-        feed_rate,
-        work_area,
-        origin_offset_mm,
+    let (writer_options, gray_power) = prepare_raster_writer_from_spec(
+        spec.pixel_size_mm,
+        stage2.levels.is_some(),
+        stage2.resolved_gray_levels,
+        write_params,
     )?;
-    if let (Some(levels), Some(count), Some((min_power, _))) =
-        (&prepared.levels, prepared.gray_levels, gray_power)
-    {
-        let table = laser_core::raster::grayscale_power_table(count, min_power, power);
+    if let (Some(levels), Some(count), Some((min_power, _))) = (
+        stage2.levels.as_deref(),
+        stage2.resolved_gray_levels,
+        gray_power,
+    ) {
+        let table = laser_core::raster::grayscale_power_table(count, min_power, write_params.power);
         let bundle = laser_core::gcode::write_grayscale_raster_layer_body_flat_with_analysis(
             levels,
             &table,
             &writer_options,
-            passes,
+            write_params.passes,
             profile,
         )
         .map_err(|e| e.to_string())?;
         Ok((bundle, gray_power))
     } else {
-        let plan = laser_core::raster::raster_plan_flat(&prepared.bitmap, "horizontal", "scanline")
-            .map_err(|e| e.to_string())?;
+        let owned_plan;
+        let plan = match stage2.raster_plan.as_deref() {
+            Some(cached) => cached,
+            None => {
+                owned_plan =
+                    laser_core::raster::raster_plan_flat(&stage2.bitmap, "horizontal", "scanline")
+                        .map_err(|e| e.to_string())?;
+                &owned_plan
+            }
+        };
         let bundle = laser_core::gcode::write_raster_layer_body_with_analysis(
-            &plan,
-            prepared.grid_width as usize,
-            prepared.grid_height as usize,
+            plan,
+            spec.grid_width as usize,
+            spec.grid_height as usize,
             &writer_options,
-            passes,
+            write_params.passes,
             profile,
         )
         .map_err(|e| e.to_string())?;
@@ -216,51 +437,51 @@ pub(super) fn write_prepared_raster_layer_body_with_analysis(
     }
 }
 
-/// 按 [`raster_scan_options`] 的结果并行写位图 G-code 并同步产出直连 IR 分析（工时、O(H) 凸包、行数），
-/// 免去写完几十 MB 文本再重复解析 3 遍。
-pub(super) fn write_prepared_raster_with_analysis(
-    prepared: &laser_core::image_job::PreparedRaster,
-    extras: &ImageModeExtras,
-    scan: &ParsedFill,
-    material: &str,
-    power: i32,
-    feed_rate: i32,
-    passes: u32,
-    work_area: (f64, f64),
+/// 从 Stage 2 DAG 缓存条目并行写位图 G-code 并直连 IR 分析（复用缓存 `RasterPlan` / `levels`，零重复规划）。
+pub(super) fn write_stage2_raster_with_analysis(
+    spec: &laser_core::image_job::RasterGridSpec,
+    stage2: &crate::raster_dag_cache::Stage2Entry,
+    write_params: &RasterWriteParams<'_>,
     profile: &laser_core::gcode::MotionProfile,
 ) -> Result<(laser_core::gcode::RasterGcodeBundle, Option<(i32, i32)>), String> {
-    let (writer_options, gray_power) = prepare_raster_writer(
-        prepared,
-        extras,
-        scan,
-        material,
-        power,
-        feed_rate,
-        work_area,
-        (0.0, 0.0),
+    let (writer_options, gray_power) = prepare_raster_writer_from_spec(
+        spec.pixel_size_mm,
+        stage2.levels.is_some(),
+        stage2.resolved_gray_levels,
+        write_params,
     )?;
-    if let (Some(levels), Some(count), Some((min_power, _))) =
-        (&prepared.levels, prepared.gray_levels, gray_power)
-    {
-        let table = laser_core::raster::grayscale_power_table(count, min_power, power);
+    if let (Some(levels), Some(count), Some((min_power, _))) = (
+        stage2.levels.as_deref(),
+        stage2.resolved_gray_levels,
+        gray_power,
+    ) {
+        let table = laser_core::raster::grayscale_power_table(count, min_power, write_params.power);
         let bundle = laser_core::gcode::write_grayscale_raster_flat_with_analysis(
             levels,
             &table,
             &writer_options,
-            passes,
+            write_params.passes,
             profile,
         )
         .map_err(|e| e.to_string())?;
         Ok((bundle, gray_power))
     } else {
-        let plan = laser_core::raster::raster_plan_flat(&prepared.bitmap, "horizontal", "scanline")
-            .map_err(|e| e.to_string())?;
+        let owned_plan;
+        let plan = match stage2.raster_plan.as_deref() {
+            Some(cached) => cached,
+            None => {
+                owned_plan =
+                    laser_core::raster::raster_plan_flat(&stage2.bitmap, "horizontal", "scanline")
+                        .map_err(|e| e.to_string())?;
+                &owned_plan
+            }
+        };
         let bundle = laser_core::gcode::write_raster_with_analysis(
-            &plan,
-            prepared.grid_width as usize,
-            prepared.grid_height as usize,
+            plan,
+            spec.grid_width as usize,
+            spec.grid_height as usize,
             &writer_options,
-            passes,
+            write_params.passes,
             profile,
         )
         .map_err(|e| e.to_string())?;
@@ -268,40 +489,89 @@ pub(super) fn write_prepared_raster_with_analysis(
     }
 }
 
+/// 从 Stage 2 DAG 缓存条目仅构建延迟物化句柄（跳过几十 MB 文本序列化，同步产出工时、凸包与 `MTPB` v1）。
+pub(super) fn prepare_stage2_raster_deferred(
+    spec: &laser_core::image_job::RasterGridSpec,
+    stage2: &crate::raster_dag_cache::Stage2Entry,
+    write_params: &RasterWriteParams<'_>,
+    profile: &laser_core::gcode::MotionProfile,
+) -> Result<(laser_core::gcode::DeferredRasterGcode, Option<(i32, i32)>), String> {
+    let (writer_options, gray_power) = prepare_raster_writer_from_spec(
+        spec.pixel_size_mm,
+        stage2.levels.is_some(),
+        stage2.resolved_gray_levels,
+        write_params,
+    )?;
+    if let (Some(levels), Some(count), Some((min_power, _))) = (
+        stage2.levels.as_deref(),
+        stage2.resolved_gray_levels,
+        gray_power,
+    ) {
+        let table = laser_core::raster::grayscale_power_table(count, min_power, write_params.power);
+        let deferred = laser_core::gcode::prepare_grayscale_raster_deferred(
+            levels,
+            &table,
+            &writer_options,
+            write_params.passes,
+            profile,
+        )
+        .map_err(|e| e.to_string())?;
+        Ok((deferred, gray_power))
+    } else {
+        let owned_plan;
+        let plan = match stage2.raster_plan.as_deref() {
+            Some(cached) => cached,
+            None => {
+                owned_plan =
+                    laser_core::raster::raster_plan_flat(&stage2.bitmap, "horizontal", "scanline")
+                        .map_err(|e| e.to_string())?;
+                &owned_plan
+            }
+        };
+        let deferred = laser_core::gcode::prepare_raster_deferred(
+            plan,
+            spec.grid_width as usize,
+            spec.grid_height as usize,
+            &writer_options,
+            write_params.passes,
+            profile,
+        )
+        .map_err(|e| e.to_string())?;
+        Ok((deferred, None))
+    }
+}
+
 /// 回显位图的转换方式与扫描设置（工作台图片与画板转图片共用）。
-pub(super) fn insert_raster_fields(
+pub(super) fn insert_raster_fields_meta(
     res: &mut serde_json::Map<String, serde_json::Value>,
-    prepared: &laser_core::image_job::PreparedRaster,
+    meta: &RasterFieldMeta,
     extras: &ImageModeExtras,
     scan: &ParsedFill,
     gray_power: Option<(i32, i32)>,
 ) {
     res.insert(
         "pixel_size_mm".into(),
-        serde_json::json!(prepared.pixel_size_mm),
+        serde_json::json!(meta.pixel_size_mm),
     );
-    res.insert(
-        "image_mode".into(),
-        serde_json::json!(prepared.mode.as_str()),
-    );
-    if let Some(value) = prepared.threshold {
+    res.insert("image_mode".into(), serde_json::json!(meta.mode.as_str()));
+    if let Some(value) = meta.threshold {
         res.insert("threshold".into(), serde_json::json!(value));
     }
-    res.insert("negative".into(), serde_json::json!(prepared.negative));
-    res.insert(
-        "pass_through".into(),
-        serde_json::json!(prepared.pass_through),
-    );
+    res.insert("negative".into(), serde_json::json!(meta.negative));
+    res.insert("pass_through".into(), serde_json::json!(meta.pass_through));
     res.insert(
         "dot_width_mm".into(),
         serde_json::json!(extras.dot_width_mm),
     );
-    if let (Some(cell), Some(angle)) = (prepared.halftone_cell_mm, prepared.halftone_angle_deg) {
+    if extras.compact_modal {
+        res.insert("compact_modal".into(), serde_json::json!(true));
+    }
+    if let (Some(cell), Some(angle)) = (meta.halftone_cell_mm, meta.halftone_angle_deg) {
         res.insert("halftone_cell_mm".into(), serde_json::json!(cell));
         res.insert("halftone_lpi".into(), serde_json::json!(25.4 / cell));
         res.insert("halftone_angle_deg".into(), serde_json::json!(angle));
     }
-    if let (Some(count), Some((min_power, max_power))) = (prepared.gray_levels, gray_power) {
+    if let (Some(count), Some((min_power, max_power))) = (meta.gray_levels, gray_power) {
         res.insert("gray_levels".into(), serde_json::json!(count));
         res.insert("gray_min_power".into(), serde_json::json!(min_power));
         res.insert("gray_max_power".into(), serde_json::json!(max_power));
@@ -324,17 +594,18 @@ pub(super) fn insert_raster_fields(
     );
 }
 
-pub(crate) fn generate_image_or_gcode_artifacts_with_twin_cache(
+pub(crate) fn generate_image_or_gcode_artifacts_with_caches(
     object: &serde_json::Map<String, serde_json::Value>,
     upload_root: Option<&std::path::Path>,
     generated_root: Option<&std::path::Path>,
     preview_roots: &[std::path::PathBuf],
     library: &laser_contracts::MaterialLibrary,
     uploaded_gcode_known_air: Option<laser_contracts::AirAssistCapability>,
-    twin_cache: Option<&crate::twin_bundle_cache::TwinBundleCache>,
-) -> Result<Option<serde_json::Map<String, serde_json::Value>>, String> {
+    caches: GenerationCaches<'_>,
+) -> Result<Option<GeneratedArtifacts>, String> {
     // 2026-11-16：工时按机器加速度估算（请求 `machine_motion`，缺省按默认值）
     let motion = parse_machine_motion(object)?;
+    let defer_gcode = parse_defer_gcode(object)?;
     let source_type = object
         .get("source_type")
         .and_then(|v| v.as_str())
@@ -349,11 +620,6 @@ pub(crate) fn generate_image_or_gcode_artifacts_with_twin_cache(
         .or(upload_root)
         .ok_or("生成与上传目录未配置")?;
     std::fs::create_dir_all(root).map_err(|e| e.to_string())?;
-
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.subsec_nanos())
-        .unwrap_or(0);
 
     if source_type == "image" {
         let image_file = object
@@ -374,13 +640,12 @@ pub(crate) fn generate_image_or_gcode_artifacts_with_twin_cache(
         let image_path = resolve_preview_file(std::path::Path::new(image_file), &allowed_roots)
             .map_err(|_| "找不到指定的素材图片文件".to_string())?;
 
-        let image_bytes = std::fs::read(&image_path).map_err(|e| format!("读取素材失败: {e}"))?;
-
-        let decoded =
-            image::load_from_memory(&image_bytes).map_err(|e| format!("解析图片格式失败: {e}"))?;
-        // 透明背景按白色（不出光）处理，避免透明 PNG 整片出光
-        let luma_img = laser_core::image_job::flatten_on_white(&decoded);
-        if luma_img.width() == 0 || luma_img.height() == 0 {
+        // Stage 0：命中不可变上传摘要与 Stage 0 DAG 缓存时零读盘、零 PNG 解码与展平
+        let (raw_sha256, stage0, raw_image_bytes) =
+            resolve_stage0_for_path(&image_path, caches.raster_dag)?;
+        let src_w = stage0.flat_luma.width as u32;
+        let src_h = stage0.flat_luma.height as u32;
+        if src_w == 0 || src_h == 0 {
             return Err("图片尺寸为 0".into());
         }
 
@@ -495,36 +760,37 @@ pub(crate) fn generate_image_or_gcode_artifacts_with_twin_cache(
             gray_levels: extras.gray_levels,
             pass_through: extras.pass_through,
         };
-        let id = format!("img-{}-{}-{}", unix_seconds(), nanos, std::process::id());
-        let preview_path = root.join(format!("{id}.png"));
+        let id = next_artifact_id("img");
+        let gcode_name = format!("{id}.gcode");
+        let gcode_path = root.join(&gcode_name);
         let (
-            gcode_str,
+            sync_gcode,
+            deferred_gcode,
+            img_name,
             gray_power,
             width_mm,
             height_mm,
             auto_fitted,
-            prepared_raster,
+            raster_meta,
             precomputed_analysis,
             precomputed_twin_bundle,
         ) = if is_outline {
             // 轮廓描边仅需目标物理尺寸，跳过光栅缩放与抖动（P0）
-            let (width_mm, height_mm, auto_fitted) = laser_core::image_job::compute_target_size(
-                luma_img.width(),
-                luma_img.height(),
-                &raster_options,
-            )?;
-            let img_w = luma_img.width() as usize;
-            let img_h = luma_img.height() as usize;
+            let (width_mm, height_mm, auto_fitted) =
+                laser_core::image_job::compute_target_size(src_w, src_h, &raster_options)?;
+            let img_w = stage0.flat_luma.width;
+            let img_h = stage0.flat_luma.height;
             let inverted;
             let trace_raw: &[u8] = if extras.negative {
-                inverted = luma_img
-                    .as_raw()
+                inverted = stage0
+                    .flat_luma
+                    .data
                     .iter()
                     .map(|&p| 255 - p)
                     .collect::<Vec<_>>();
                 &inverted
             } else {
-                luma_img.as_raw()
+                &stage0.flat_luma.data
             };
             let traced = laser_core::trace::trace_grayscale_flat(
                 trace_raw,
@@ -558,7 +824,8 @@ pub(crate) fn generate_image_or_gcode_artifacts_with_twin_cache(
                 height_mm,
             )
             .map_err(|e| e.to_string())?;
-            save_fast_rgba_png(&outline_img, &preview_path)?;
+            let outline_img_name = format!("{id}.png");
+            save_fast_rgba_png(&outline_img, &root.join(&outline_img_name))?;
             let bundle = laser_core::gcode::write_outline_with_analysis(
                 &optimized.paths,
                 &laser_core::gcode::WriterOptions {
@@ -575,7 +842,9 @@ pub(crate) fn generate_image_or_gcode_artifacts_with_twin_cache(
             )
             .map_err(|e| e.to_string())?;
             (
-                bundle.gcode,
+                Some(bundle.gcode),
+                None,
+                outline_img_name,
                 None,
                 width_mm,
                 height_mm,
@@ -585,74 +854,163 @@ pub(crate) fn generate_image_or_gcode_artifacts_with_twin_cache(
                 None,
             )
         } else {
-            let prepared = laser_core::image_job::prepare_raster(&luma_img, &raster_options)?;
-            let (bundle, gray) = write_prepared_raster_with_analysis(
-                &prepared,
-                &extras,
-                &scan,
+            // Stage 1 + Stage 2 内容寻址 DAG 缓存：调功率/速度/遍数/过扫描/双向偏移直命中 Stage 2
+            let (spec, stage2) =
+                resolve_stage2_raster(raw_sha256, &stage0, &raster_options, caches.raster_dag)?;
+            let write_params = RasterWriteParams {
+                extras: &extras,
+                scan: &scan,
                 material,
                 power,
                 feed_rate,
-                params.passes,
-                (
+                passes: params.passes,
+                work_area: (
                     raster_options.work_area_width_mm,
                     raster_options.work_area_height_mm,
                 ),
-                &motion.profile,
+                origin_offset_mm: (0.0, 0.0),
+            };
+            // 预览图按内容寻址原子落盘（已存在且字节数一致则零磁盘写入，并获浏览器长缓存）
+            let preview_name = stage2.preview_png_name.clone();
+            crate::files::write_content_addressed_file(
+                &root.join(&preview_name),
+                &stage2.preview_png,
             )?;
-            // 预览图就是实际要雕刻的黑白网格（二值走 1-bit Gray1 PNG，快 ~12×）
-            let preview_png = prepared.encode_preview_png()?;
-            std::fs::write(&preview_path, preview_png).map_err(|e| e.to_string())?;
-            let (w, h, fit) = (prepared.width_mm, prepared.height_mm, prepared.auto_fitted);
-            (
-                bundle.gcode,
-                gray,
-                w,
-                h,
-                fit,
-                Some(prepared),
-                Some((bundle.time_estimate, bundle.burn_hull, bundle.gcode_lines)),
-                bundle.twin_bundle,
-            )
-        };
-
-        let gcode_str = feedback::repeat_generated(&gcode_str, params.passes);
-        let gcode_path = root.join(format!("{id}.gcode"));
-        std::fs::write(&gcode_path, gcode_str.as_bytes()).map_err(|e| e.to_string())?;
-
-        // 原图快照供“采用反馈建议重新生成”使用：输入已是无透明通道 PNG 时直接写入内存原始字节，
-        // 既跳过整图 PNG 重编码，又保持独立文件副本避免共享 inode 被外部改写污染历史快照
-        let source_name = format!("{id}-source.png");
-        let source_path = root.join(&source_name);
-        if !decoded.color().has_alpha() && image_bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
-            std::fs::write(&source_path, &image_bytes).map_err(|e| e.to_string())?;
-        } else {
-            save_fast_gray_png(&luma_img, &source_path)?;
-        }
-
-        let (estimate, frame_hull_val, gcode_lines) = match precomputed_analysis {
-            Some((est, hull, single_pass_lines)) => {
-                let lines = if params.passes <= 1 {
-                    single_pass_lines
-                } else {
-                    gcode_line_count(&gcode_str)
-                };
-                (est, frame_hull_points_json(hull.as_deref()), lines)
+            let meta = RasterFieldMeta::from_stage2(&spec, &stage2, &extras);
+            if defer_gcode {
+                let (mut deferred, gray) =
+                    prepare_stage2_raster_deferred(&spec, &stage2, &write_params, &motion.profile)?;
+                let twin_bundle = deferred.twin_bundle.take();
+                let est = deferred.time_estimate.clone();
+                let hull = deferred.burn_hull.clone();
+                let total_lines = deferred.total_lines;
+                (
+                    None,
+                    Some(deferred),
+                    preview_name,
+                    gray,
+                    spec.width_mm,
+                    spec.height_mm,
+                    spec.auto_fitted,
+                    Some(meta),
+                    Some((est, hull, total_lines)),
+                    twin_bundle,
+                )
+            } else {
+                let (bundle, gray) = write_stage2_raster_with_analysis(
+                    &spec,
+                    &stage2,
+                    &write_params,
+                    &motion.profile,
+                )?;
+                (
+                    Some(bundle.gcode),
+                    None,
+                    preview_name,
+                    gray,
+                    spec.width_mm,
+                    spec.height_mm,
+                    spec.auto_fitted,
+                    Some(meta),
+                    Some((bundle.time_estimate, bundle.burn_hull, bundle.gcode_lines)),
+                    bundle.twin_bundle,
+                )
             }
-            None => (
-                laser_core::gcode::estimate_time_with(&gcode_str, &motion.profile),
-                frame_hull_json(&gcode_str),
-                gcode_line_count(&gcode_str),
-            ),
         };
-        let gcode_bytes_len = gcode_str.len();
 
-        let img_name = format!("{id}.png");
-        let gcode_name = format!("{id}.gcode");
-        let gcode_sha = crate::sha256_hex(gcode_str.as_bytes());
-        if let (Some(cache), Some(twin_bytes)) = (twin_cache, precomputed_twin_bundle) {
-            cache.insert(gcode_name.clone(), gcode_sha.clone(), twin_bytes, true);
+        // 原图快照按内容寻址命名（`img-src-<sha24>-source.png`），供“采用反馈建议重新生成”使用：
+        // 首次写入无透明 PNG 时保持原始字节逐字节一致；再次预览同一素材且目标已落盘时跳过重复写盘
+        let source_name = stage0.source_png_name.clone();
+        let source_path = root.join(&source_name);
+        let known_src_len = stage0
+            .source_png_len
+            .load(std::sync::atomic::Ordering::Relaxed);
+        let source_exists = known_src_len > 0
+            && std::fs::metadata(&source_path)
+                .is_ok_and(|meta| meta.is_file() && meta.len() == known_src_len);
+        if !source_exists {
+            if !stage0.has_alpha && stage0.is_png {
+                let bytes = match raw_image_bytes {
+                    Some(b) => b,
+                    None => std::fs::read(&image_path).map_err(|e| format!("读取素材失败: {e}"))?,
+                };
+                crate::files::write_content_addressed_file(&source_path, &bytes)?;
+                stage0
+                    .source_png_len
+                    .store(bytes.len() as u64, std::sync::atomic::Ordering::Relaxed);
+                if let Some(cache) = caches.raster_dag {
+                    cache.register_immutable_file(&source_path, raw_sha256);
+                }
+            } else {
+                let encoded_png = encode_fast_gray_png_bytes(&stage0.flat_luma)?;
+                crate::files::write_content_addressed_file(&source_path, &encoded_png)?;
+                stage0.source_png_len.store(
+                    encoded_png.len() as u64,
+                    std::sync::atomic::Ordering::Relaxed,
+                );
+                if let Some(cache) = caches.raster_dag {
+                    cache.register_immutable_file(&source_path, crate::sha256_bytes(&encoded_png));
+                }
+            }
         }
+
+        let (estimate, frame_hull_val, gcode_lines, gcode_bytes_len, gcode_sha, pending_gcode) =
+            if let Some(deferred) = deferred_gcode {
+                let (est, hull, total_lines) =
+                    precomputed_analysis.expect("延迟物化路径已预计算工时、凸包与总行数");
+                if let (Some(cache), Some(twin_bytes)) =
+                    (caches.twin_bundle, precomputed_twin_bundle)
+                {
+                    cache.insert_pending(gcode_name.clone(), twin_bytes);
+                }
+                let pending = crate::gcode_materializer::PendingGcodeJob {
+                    deferred,
+                    gcode_path,
+                    gcode_file: gcode_name.clone(),
+                    source_key: format!("img:{image_file}"),
+                    material: material.to_owned(),
+                    thickness_mm: thickness,
+                    air_assist_notice: None,
+                    air_assist: None,
+                    is_draw: false,
+                };
+                (
+                    est,
+                    frame_hull_points_json(hull.as_deref()),
+                    total_lines,
+                    None,
+                    None,
+                    Some(pending),
+                )
+            } else {
+                let gcode_str = feedback::repeat_generated(
+                    &sync_gcode.expect("同步路径已产出 G-code"),
+                    params.passes,
+                );
+                crate::files::write_file_atomic(&gcode_path, gcode_str.as_bytes())?;
+                let (est, hull_val, lines) = match precomputed_analysis {
+                    Some((est, hull, single_pass_lines)) => {
+                        let lines = if params.passes <= 1 {
+                            single_pass_lines
+                        } else {
+                            gcode_line_count(&gcode_str)
+                        };
+                        (est, frame_hull_points_json(hull.as_deref()), lines)
+                    }
+                    None => (
+                        laser_core::gcode::estimate_time_with(&gcode_str, &motion.profile),
+                        frame_hull_json(&gcode_str),
+                        gcode_line_count(&gcode_str),
+                    ),
+                };
+                let sha = crate::sha256_hex(gcode_str.as_bytes());
+                if let (Some(cache), Some(twin_bytes)) =
+                    (caches.twin_bundle, precomputed_twin_bundle)
+                {
+                    cache.insert(gcode_name.clone(), sha.clone(), twin_bytes, true);
+                }
+                (est, hull_val, lines, Some(gcode_str.len()), Some(sha), None)
+            };
 
         let mut res = serde_json::Map::new();
         res.insert("actual_params".into(), params.json());
@@ -671,9 +1029,15 @@ pub(crate) fn generate_image_or_gcode_artifacts_with_twin_cache(
         );
         res.insert("image_file".into(), serde_json::Value::String(img_name));
         res.insert("gcode_file".into(), serde_json::Value::String(gcode_name));
-        res.insert("gcode_sha256".into(), serde_json::Value::String(gcode_sha));
+        if let Some(sha) = gcode_sha {
+            res.insert("gcode_sha256".into(), serde_json::Value::String(sha));
+        } else {
+            res.insert("gcode_materializing".into(), serde_json::json!(true));
+        }
         res.insert("gcode_lines".into(), serde_json::json!(gcode_lines));
-        res.insert("gcode_bytes".into(), serde_json::json!(gcode_bytes_len));
+        if let Some(bytes_len) = gcode_bytes_len {
+            res.insert("gcode_bytes".into(), serde_json::json!(bytes_len));
+        }
         res.insert(
             "material".into(),
             serde_json::Value::String(material.to_string()),
@@ -685,11 +1049,11 @@ pub(crate) fn generate_image_or_gcode_artifacts_with_twin_cache(
             "source_image_file".into(),
             serde_json::Value::String(source_name),
         );
-        if let Some(ref prepared) = prepared_raster {
+        if let Some(ref meta) = raster_meta {
             if let Some(scale) = interval_scale {
                 res.insert("line_interval_scale".into(), serde_json::json!(scale));
             }
-            insert_raster_fields(&mut res, prepared, &extras, &scan, gray_power);
+            insert_raster_fields_meta(&mut res, meta, &extras, &scan, gray_power);
         } else {
             res.insert("negative".into(), serde_json::json!(extras.negative));
         }
@@ -722,7 +1086,10 @@ pub(crate) fn generate_image_or_gcode_artifacts_with_twin_cache(
         if let Some(warning) = speed_warning {
             res.insert("warnings".into(), serde_json::json!([warning]));
         }
-        return Ok(Some(res));
+        return Ok(Some(GeneratedArtifacts {
+            artifacts: res,
+            pending_gcode,
+        }));
     } else if source_type == "gcode" {
         let gcode_file = object
             .get("gcode_file")
@@ -778,7 +1145,7 @@ pub(crate) fn generate_image_or_gcode_artifacts_with_twin_cache(
             }
         }
 
-        let id = format!("gc-{}-{}-{}", unix_seconds(), nanos, std::process::id());
+        let id = next_artifact_id("gc");
         let preview_path = root.join(format!("{id}.png"));
         let preview_img = laser_core::gcode::preview_outline_rgba_with_options(
             &paths, 800, 600, width_mm, height_mm, false,
@@ -839,7 +1206,10 @@ pub(crate) fn generate_image_or_gcode_artifacts_with_twin_cache(
                 serde_json::Value::String(notice),
             );
         }
-        return Ok(Some(res));
+        return Ok(Some(GeneratedArtifacts {
+            artifacts: res,
+            pending_gcode: None,
+        }));
     }
 
     Ok(None)

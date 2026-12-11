@@ -20,7 +20,10 @@ mod migrate;
 mod secrets;
 mod voice;
 
-pub use materials::{MaterialConflictPolicy, MaterialImportCounts, parse_param_cell_from_value};
+pub use materials::{
+    MaterialConflictPolicy, MaterialImportCounts, material_write_generation,
+    parse_param_cell_from_value,
+};
 pub use voice::DeleteVoiceDeviceOutcome;
 
 /// 当前 schema 版本（v4：桌面审批 `approvals` 表与审计索引；v5：`approvals.request` 执行参数列，技术书 §7；
@@ -227,6 +230,8 @@ impl RuntimeDb {
         connection.pragma_update(None, "journal_mode", "WAL")?;
         connection.busy_timeout(std::time::Duration::from_secs(5))?;
         connection.pragma_update(None, "synchronous", "NORMAL")?;
+        connection.pragma_update(None, "temp_store", "MEMORY")?;
+        connection.pragma_update(None, "cache_size", -16_000)?;
         // Attempt to wipe superseded credentials from freed SQLite cells.
         // Backups and historical WAL copies require separate secure handling.
         connection.pragma_update(None, "secure_delete", "ON")?;

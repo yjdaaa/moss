@@ -62,6 +62,16 @@ fn http_post(path: &str, body: &[u8]) -> Vec<u8> {
     req
 }
 
+fn http_post_raw_upload(filename: &str, body: &[u8]) -> Vec<u8> {
+    let mut req = format!(
+        "POST /api/upload/raw HTTP/1.1\r\nHost: 127.0.0.1:9666\r\nContent-Type: application/octet-stream\r\nX-Upload-Filename: {filename}\r\nContent-Length: {}\r\n\r\n",
+        body.len()
+    )
+    .into_bytes();
+    req.extend_from_slice(body);
+    req
+}
+
 fn http_get(path: &str) -> Vec<u8> {
     format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1:9666\r\n\r\n").into_bytes()
 }
@@ -505,7 +515,7 @@ fn main() {
         t_text10 / 10.0
     );
 
-    // 6. 12 线程并发吞吐（1000x1000 图片工作流预览）
+    // 6. 12 线程并发吞吐（1000x1000 图片工作流预览，命中 Stage 2 DAG 缓存）
     let t = Instant::now();
     let ok: usize = std::thread::scope(|scope| {
         let handles: Vec<_> = (0..12)
@@ -525,6 +535,174 @@ fn main() {
         "[API Concurrency 12x R1] ok={ok}/12 total={t_12:.2}ms throughput={:.1} req/s (avg {:.1}ms/req)",
         12_000.0 / t_12,
         t_12 / 12.0,
+    );
+
+    // 7. P3 专项基准：原始二进制上传（/api/upload/raw）+ DAG Key2 调参命中（同步与 defer_gcode=true）+ 并发吞吐
+    let raw_up1_req = http_post_raw_upload("photo_1000_raw.png", &png1000);
+    let t = Instant::now();
+    let raw_up1_resp = service.handle_http(&raw_up1_req);
+    let t_raw_up1 = ms(t);
+    let raw_file1 = json_body(&raw_up1_resp)["result"]["file_path"]
+        .as_str()
+        .expect("raw file_path r1")
+        .to_owned();
+
+    let raw_up2_req = http_post_raw_upload("photo_2000_raw.png", &png2000);
+    let t = Instant::now();
+    let raw_up2_resp = service.handle_http(&raw_up2_req);
+    let t_raw_up2 = ms(t);
+    let raw_file2 = json_body(&raw_up2_resp)["result"]["file_path"]
+        .as_str()
+        .expect("raw file_path r2")
+        .to_owned();
+    println!(
+        "[API P3 RawUpload] R1_1000={t_raw_up1:.2}ms({:.2}MB) R2_2000={t_raw_up2:.2}ms({:.2}MB)",
+        png1000.len() as f64 / 1e6,
+        png2000.len() as f64 / 1e6,
+    );
+
+    // 调功率/速度/过扫描命中 Stage 2：同步落盘 vs defer_gcode=true（交互调参）
+    let r1_tweak_sync = http_post(
+        "/api/workflow",
+        &serde_json::to_vec(&serde_json::json!({
+            "action": "preview",
+            "source_type": "image",
+            "image_file": raw_file1,
+            "material": "椴木",
+            "thickness_mm": 3.0,
+            "width_mm": 100.0,
+            "height_mm": 100.0,
+            "work_area_width_mm": 140.0,
+            "work_area_height_mm": 140.0,
+            "pixel_size_mm": 0.1,
+            "image_mode": "dither",
+            "manual_params": { "power_percent": 65, "feed_rate": 2100, "passes": 1 }
+        }))
+        .expect("r1 tweak sync"),
+    );
+    let t = Instant::now();
+    let r1_sync_resp = service.handle_http(&r1_tweak_sync);
+    let t_r1_hit_sync = ms(t);
+    assert_eq!(json_body(&r1_sync_resp)["success"], true);
+
+    let r1_tweak_defer = http_post(
+        "/api/workflow",
+        &serde_json::to_vec(&serde_json::json!({
+            "action": "preview",
+            "source_type": "image",
+            "image_file": raw_file1,
+            "material": "椴木",
+            "thickness_mm": 3.0,
+            "width_mm": 100.0,
+            "height_mm": 100.0,
+            "work_area_width_mm": 140.0,
+            "work_area_height_mm": 140.0,
+            "pixel_size_mm": 0.1,
+            "image_mode": "dither",
+            "manual_params": { "power_percent": 70, "feed_rate": 2200, "passes": 1 },
+            "defer_gcode": true
+        }))
+        .expect("r1 tweak defer"),
+    );
+    let t = Instant::now();
+    let r1_defer_resp = service.handle_http(&r1_tweak_defer);
+    let t_r1_hit_defer = ms(t);
+    let r1_defer_json = json_body(&r1_defer_resp);
+    assert_eq!(r1_defer_json["success"], true);
+    let r1_defer_wf = r1_defer_json["result"]["workflow_id"]
+        .as_str()
+        .expect("r1 defer wf");
+    let t = Instant::now();
+    let r1_bundle_resp = service.handle_http(&http_get(&format!(
+        "/api/twin/bundle?workflow_id={r1_defer_wf}"
+    )));
+    let t_r1_defer_bundle = ms(t);
+    assert!(r1_bundle_resp.windows(4).any(|w| w == b"MTPB"));
+
+    let r2_tweak_sync = http_post(
+        "/api/workflow",
+        &serde_json::to_vec(&serde_json::json!({
+            "action": "preview",
+            "source_type": "image",
+            "image_file": raw_file2,
+            "material": "椴木",
+            "thickness_mm": 3.0,
+            "width_mm": 200.0,
+            "height_mm": 200.0,
+            "work_area_width_mm": 240.0,
+            "work_area_height_mm": 240.0,
+            "pixel_size_mm": 0.1,
+            "image_mode": "jarvis",
+            "manual_params": { "power_percent": 65, "feed_rate": 2100, "passes": 1 }
+        }))
+        .expect("r2 tweak sync"),
+    );
+    let t = Instant::now();
+    let r2_sync_resp = service.handle_http(&r2_tweak_sync);
+    let t_r2_hit_sync = ms(t);
+    assert_eq!(json_body(&r2_sync_resp)["success"], true);
+
+    let r2_tweak_defer = http_post(
+        "/api/workflow",
+        &serde_json::to_vec(&serde_json::json!({
+            "action": "preview",
+            "source_type": "image",
+            "image_file": raw_file2,
+            "material": "椴木",
+            "thickness_mm": 3.0,
+            "width_mm": 200.0,
+            "height_mm": 200.0,
+            "work_area_width_mm": 240.0,
+            "work_area_height_mm": 240.0,
+            "pixel_size_mm": 0.1,
+            "image_mode": "jarvis",
+            "manual_params": { "power_percent": 70, "feed_rate": 2200, "passes": 1 },
+            "defer_gcode": true
+        }))
+        .expect("r2 tweak defer"),
+    );
+    let t = Instant::now();
+    let r2_defer_resp = service.handle_http(&r2_tweak_defer);
+    let t_r2_hit_defer = ms(t);
+    let r2_defer_json = json_body(&r2_defer_resp);
+    assert_eq!(r2_defer_json["success"], true);
+    let r2_defer_wf = r2_defer_json["result"]["workflow_id"]
+        .as_str()
+        .expect("r2 defer wf");
+    let t = Instant::now();
+    let r2_bundle_resp = service.handle_http(&http_get(&format!(
+        "/api/twin/bundle?workflow_id={r2_defer_wf}"
+    )));
+    let t_r2_defer_bundle = ms(t);
+    assert!(r2_bundle_resp.windows(4).any(|w| w == b"MTPB"));
+
+    println!(
+        "[API P3 DAG-Hit R1 1000x1000] sync={t_r1_hit_sync:.2}ms defer_gcode={t_r1_hit_defer:.2}ms twin_bundle={t_r1_defer_bundle:.2}ms"
+    );
+    println!(
+        "[API P3 DAG-Hit R2 2000x2000] sync={t_r2_hit_sync:.2}ms defer_gcode={t_r2_hit_defer:.2}ms twin_bundle={t_r2_defer_bundle:.2}ms"
+    );
+
+    // 7b. P3 12 线程并发 defer_gcode=true（命中 Stage 2 DAG 缓存）
+    let t = Instant::now();
+    let ok_defer: usize = std::thread::scope(|scope| {
+        let handles: Vec<_> = (0..12)
+            .map(|_| {
+                let svc = Arc::clone(&service);
+                let req = &r1_tweak_defer;
+                scope.spawn(move || {
+                    let resp = svc.handle_http(req);
+                    usize::from(json_body(&resp)["success"] == true)
+                })
+            })
+            .collect();
+        handles.into_iter().map(|h| h.join().expect("join")).sum()
+    });
+    let t_12_defer = ms(t);
+    println!(
+        "[API P3 Concurrency 12x R1 defer_gcode] ok={ok_defer}/12 total={t_12_defer:.2}ms throughput={:.1} req/s (avg {:.1}ms/req)",
+        12_000.0 / t_12_defer,
+        t_12_defer / 12.0,
     );
     if let Some(rss) = current_rss_mb() {
         println!("[API Bench RSS] final={rss:.1}MB");

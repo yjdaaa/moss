@@ -307,6 +307,15 @@ pub fn write_layered_job_compact(
     layers: &[CompactLayerBody],
     power_scale: Option<i32>,
 ) -> Result<(String, Vec<LayerSpan>, usize), &'static str> {
+    write_layered_job_compact_with_modal(layers, power_scale, false)
+}
+
+/// 同 [`write_layered_job_compact`]，可选在文件头写入实验性紧缩模态 v2 格式标记（`compact_modal=true` 时生效，默认 `false` 与旧输出逐字节一致）。
+pub fn write_layered_job_compact_with_modal(
+    layers: &[CompactLayerBody],
+    power_scale: Option<i32>,
+    compact_modal: bool,
+) -> Result<(String, Vec<LayerSpan>, usize), &'static str> {
     let scale = power_scale.unwrap_or(1000);
     if scale < 1 || layers.is_empty() || layers.len() > 3 {
         return Err("invalid layered job options");
@@ -377,6 +386,10 @@ pub fn write_layered_job_compact(
     let _ = writeln!(out, "; GRBL laser mode expected: $30={scale}, $32=1");
     let _ = writeln!(out, "; MOSS layers: {} ({order_desc})", ordered.len());
     total_non_empty_lines += 3;
+    if compact_modal {
+        out.push_str("; Format: compact-modal-v2 (experimental)\n");
+        total_non_empty_lines += 1;
+    }
     let any_air = ordered.iter().any(|layer| layer.air.is_some());
     for header in ["G21", "G90", "G94", "G17", "G92 X0 Y0 Z0"] {
         append_gcode_line(&mut out, &mut prepared_index, header);
@@ -516,6 +529,7 @@ mod tests {
                 dot_width_mm: 0.0,
                 scan_offset_mm: 0.0,
                 origin_offset_mm: (2.0, 4.0),
+                compact_modal: false,
             },
         )
         .unwrap();
@@ -679,6 +693,7 @@ mod tests {
             dot_width_mm: 0.0,
             scan_offset_mm: 0.0,
             origin_offset_mm: (0.0, 0.0),
+            compact_modal: false,
         };
         let raster = write_raster(&plan, 3, 2, &raster_opts).unwrap();
         assert_eq!(
@@ -912,6 +927,7 @@ mod tests {
             dot_width_mm: 0.0,
             scan_offset_mm: 0.0,
             origin_offset_mm: (0.0, 0.0),
+            compact_modal: false,
         };
         let shifted_opts = RasterWriterOptions {
             origin_offset_mm: (12.5, 7.25),

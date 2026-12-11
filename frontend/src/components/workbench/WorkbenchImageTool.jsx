@@ -1,6 +1,6 @@
-import React, { useRef } from "react";
+import React, { useEffect, useRef } from "react";
 import { Upload, X } from "lucide-react";
-import { postJson } from "../../api/client.js";
+import { uploadRawFile } from "../../api/client.js";
 import { showAlert } from "../../appDialog.js";
 import { IMAGE_PRESET_HINTS, detectImagePreset } from "../../qualityPresets.js";
 import { handleWorkbenchSvgFile, isSvgFile } from "../../svgImport.js";
@@ -45,6 +45,13 @@ export function WorkbenchImageTool({
   const limitH = Number(maxHeightMm) > 0 ? Number(maxHeightMm) : 1000;
   const isOutline = imageEngravingMode === "outline";
   const uploadSeqRef = useRef(0);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
   return (
     <div className="tool-body wb-spacer">
       <div className="wb-spacer-2">
@@ -72,46 +79,38 @@ export function WorkbenchImageTool({
                   });
                   return;
                 }
-                if (file.size > 14 * 1024 * 1024) {
-                  showAlert("图片文件过大（上限 14 MB，Base64 传输请求体限 20 MB），请先压缩分辨率后再上传。", {
+                if (file.size > 20 * 1024 * 1024) {
+                  showAlert("图片文件过大（上限 20 MB），请先压缩分辨率后再上传。", {
                     title: "图片超出大小限制",
                     tone: "warning",
                   });
                   return;
                 }
                 const seq = ++uploadSeqRef.current;
-                addLog("FILE", `正在读取素材: ${file.name}...`, "info");
-                const reader = new FileReader();
-                reader.onload = async () => {
-                  if (seq !== uploadSeqRef.current) return;
-                  const dataUrl = typeof reader.result === "string" ? reader.result : "";
-                  try {
-                    const res = await postJson("/api/upload", {
-                      filename: file.name,
-                      content_base64: dataUrl,
-                    });
-                    if (seq !== uploadSeqRef.current) return;
-                    if (res.ok && res.data?.success) {
-                      setUploadedImagePath(res.data.result?.file_path || file.name);
-                      setUploadedImageName(file.name);
-                      setUploadedImageThumb(dataUrl);
-                      addLog("FILE", `已保存至工作区: ${file.name}`, "ok");
+                addLog("FILE", `正在上传素材: ${file.name}...`, "info");
+                try {
+                  const res = await uploadRawFile(file, file.name);
+                  if (!mountedRef.current || seq !== uploadSeqRef.current) return;
+                  if (res.ok && res.data?.success) {
+                    const savedPath = res.data.result?.file_path || file.name;
+                    setUploadedImagePath(savedPath);
+                    setUploadedImageName(file.name);
+                    if (typeof URL !== "undefined" && typeof URL.createObjectURL === "function") {
+                      setUploadedImageThumb(URL.createObjectURL(file));
                     } else {
-                      const err = res.data?.result || "上传失败";
-                      addLog("FILE", `图片上传失败: ${err}`, "error");
-                      showAlert(err, { title: "图片上传失败", tone: "error" });
+                      setUploadedImageThumb(res.data.result?.preview_url || "");
                     }
-                  } catch (err) {
-                    if (seq !== uploadSeqRef.current) return;
-                    addLog("FILE", `网络或系统异常: ${err.message}`, "error");
-                    showAlert(err.message, { title: "上传异常", tone: "error" });
+                    addLog("FILE", `已保存至工作区: ${file.name}`, "ok");
+                  } else {
+                    const err = res.data?.result || "上传失败";
+                    addLog("FILE", `图片上传失败: ${err}`, "error");
+                    showAlert(err, { title: "图片上传失败", tone: "error" });
                   }
-                };
-                reader.onerror = () => {
-                  if (seq !== uploadSeqRef.current) return;
-                  addLog("FILE", "本地文件读取失败", "error");
-                };
-                reader.readAsDataURL(file);
+                } catch (err) {
+                  if (!mountedRef.current || seq !== uploadSeqRef.current) return;
+                  addLog("FILE", `网络或系统异常: ${err.message}`, "error");
+                  showAlert(err.message, { title: "上传异常", tone: "error" });
+                }
               }}
               className="sr-only-file file-input wb-field-6"
             />

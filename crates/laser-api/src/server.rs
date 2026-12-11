@@ -287,7 +287,7 @@ impl ApiService {
         let mut head = String::from("HTTP/1.1 200 OK\r\n");
         if let Some(ref origin) = plan.allowed_origin {
             head.push_str(&format!(
-                "Access-Control-Allow-Origin: {origin}\r\nVary: Origin\r\nAccess-Control-Allow-Methods: GET, POST, PUT, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type, Authorization, Accept, X-Moss-Desktop-Session\r\n"
+                "Access-Control-Allow-Origin: {origin}\r\nVary: Origin\r\nAccess-Control-Allow-Methods: GET, POST, PUT, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type, Authorization, Accept, X-Moss-Desktop-Session, X-Upload-Filename\r\n"
             ));
         }
         head.push_str(
@@ -772,11 +772,7 @@ impl ApiService {
                     "upload": {"gcode_suffixes": [".gcode", ".nc"]}
                 })),
             ),
-            ("GET", "/api/ui/material-options") => match load_effective_material_library(
-                &self.settings,
-                self.read_db.as_ref().or(self.runtime_db.as_ref()),
-                &self.materials,
-            ) {
+            ("GET", "/api/ui/material-options") => match self.effective_material_library() {
                 Ok(library) => {
                     let materials = library
                         .materials
@@ -811,11 +807,7 @@ impl ApiService {
                     ),
                 ),
             },
-            ("GET", "/api/material-lab/export") => match load_effective_material_library(
-                &self.settings,
-                self.read_db.as_ref().or(self.runtime_db.as_ref()),
-                &self.materials,
-            ) {
+            ("GET", "/api/material-lab/export") => match self.effective_material_library() {
                 Ok(library) => (
                     200,
                     success(serde_json::json!({
@@ -848,16 +840,12 @@ impl ApiService {
                     .and_then(|value| std::path::Path::new(value).file_name())
                     .and_then(|value| value.to_str())
                     .unwrap_or("");
-                match load_effective_material_library(
-                    &self.settings,
-                    self.read_db.as_ref().or(self.runtime_db.as_ref()),
-                    &self.materials,
-                ) {
+                match self.effective_material_library() {
                     Ok(materials) => (
                         200,
                         success(serde_json::json!({
                             "version": 1,
-                            "materials": materials,
+                            "materials": materials.as_ref(),
                             "error": serde_json::Value::Null,
                             "prototype": false,
                             "defaults": {"network_host": "", "network_telnet_port": 23},

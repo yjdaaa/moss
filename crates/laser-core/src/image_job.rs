@@ -15,7 +15,7 @@
 use image::{DynamicImage, GrayImage};
 use rayon::prelude::*;
 
-use crate::image::{otsu_threshold, resize, resize_area};
+use crate::image::{resize, resize_area};
 use crate::raster::{
     DitherAlgorithm, FlatGrid, dither_u8_flat, halftone_screen_u8_flat, ordered_dither_u8_flat,
     quantize_levels_u8_flat, sketch_edges_u8_flat,
@@ -28,7 +28,7 @@ pub const MAX_PIXEL_SIZE_MM: f64 = 1.0;
 const PHOTO_MIDTONE_RATIO: f64 = 0.2;
 
 /// 图片处理方式（2026-11-16 起对齐 LightBurn Image Mode；`auto` / `dither` / `threshold` 行为不变）。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ToneMode {
     Auto,
     /// Floyd–Steinberg 误差扩散（LightBurn Dither）
@@ -212,78 +212,92 @@ impl PreparedRaster {
     /// 直接编码快速无损 PNG 预览字节：二值光栅输出 1-bit Gray1 PNG（体积缩小 ~6×、编码快 ~12×），
     /// 灰度模式输出快速 8-bit 灰度 PNG，省去中间 `GrayImage` 分配。
     pub fn encode_preview_png(&self) -> Result<Vec<u8>, String> {
-        let w = self.grid_width as usize;
-        let h = self.grid_height as usize;
-        let Some(pixels) = w.checked_mul(h) else {
-            return Err("invalid preview dimensions".into());
-        };
-        if w == 0 || h == 0 {
-            return Err("preview dimensions must be positive".into());
-        }
-        let mut out = Vec::with_capacity(pixels / 16 + 256);
-        let mut encoder = png::Encoder::new(&mut out, self.grid_width, self.grid_height);
-        encoder.set_color(png::ColorType::Grayscale);
-        encoder.set_compression(png::Compression::Fast);
-        encoder.set_filter(png::Filter::NoFilter);
-        match (&self.levels, self.gray_levels) {
-            (Some(levels), Some(count)) => {
-                if levels.width != w || levels.height != h || levels.data.len() != pixels {
-                    return Err("grayscale levels dimensions do not match preview grid".into());
-                }
-                encoder.set_depth(png::BitDepth::Eight);
-                let top = f64::from(count.max(2) - 1);
-                let mut lut = [0_u8; 256];
-                for (lv, slot) in lut.iter_mut().enumerate().take(usize::from(count.max(2))) {
-                    *slot = (255.0 - f64::from(lv as u8) * 255.0 / top)
-                        .round()
-                        .clamp(0.0, 255.0) as u8;
-                }
-                let buf: Vec<u8> = levels.data.iter().map(|&lv| lut[usize::from(lv)]).collect();
-                let mut writer = encoder.write_header().map_err(|e| e.to_string())?;
-                writer.write_image_data(&buf).map_err(|e| e.to_string())?;
-            }
-            _ => {
-                if self.bitmap.width != w
-                    || self.bitmap.height != h
-                    || self.bitmap.data.len() != pixels
-                {
-                    return Err("bitmap dimensions do not match preview grid".into());
-                }
-                encoder.set_depth(png::BitDepth::One);
-                let row_bytes = w.div_ceil(8);
-                let mut packed = vec![0_u8; row_bytes * h];
-                let pack_row = |y: usize, dst: &mut [u8]| {
-                    let src_row = self.bitmap.row(y);
-                    for (byte_idx, dst_byte) in dst.iter_mut().enumerate() {
-                        let base = byte_idx * 8;
-                        let mut acc = 0_u8;
-                        let rem = (w - base).min(8);
-                        for bit in 0..rem {
-                            if src_row[base + bit] != 0 {
-                                acc |= 0x80 >> bit;
-                            }
-                        }
-                        *dst_byte = acc;
-                    }
-                };
-                if h >= 128 && pixels >= 65_536 {
-                    packed
-                        .par_chunks_exact_mut(row_bytes)
-                        .enumerate()
-                        .for_each(|(y, dst)| pack_row(y, dst));
-                } else {
-                    for (y, dst) in packed.chunks_exact_mut(row_bytes).enumerate() {
-                        pack_row(y, dst);
-                    }
-                }
-                let mut writer = encoder.write_header().map_err(|e| e.to_string())?;
-                writer
-                    .write_image_data(&packed)
-                    .map_err(|e| e.to_string())?;
-            }
-        }
-        Ok(out)
+        encode_preview_png_from_grids(
+            &self.bitmap,
+            self.levels.as_ref(),
+            self.gray_levels,
+            self.grid_width,
+            self.grid_height,
+        )
     }
+}
+
+/// 从已准备好的二值/灰度 `FlatGrid` 直接编码快速无损预览 PNG 字节（供 DAG 缓存 Stage 2 复用）。
+pub fn encode_preview_png_from_grids(
+    bitmap: &FlatGrid,
+    levels: Option<&FlatGrid>,
+    gray_levels: Option<u8>,
+    grid_width: u32,
+    grid_height: u32,
+) -> Result<Vec<u8>, String> {
+    let w = grid_width as usize;
+    let h = grid_height as usize;
+    let Some(pixels) = w.checked_mul(h) else {
+        return Err("invalid preview dimensions".into());
+    };
+    if w == 0 || h == 0 {
+        return Err("preview dimensions must be positive".into());
+    }
+    let mut out = Vec::with_capacity(pixels / 16 + 256);
+    let mut encoder = png::Encoder::new(&mut out, grid_width, grid_height);
+    encoder.set_color(png::ColorType::Grayscale);
+    encoder.set_compression(png::Compression::Fast);
+    encoder.set_filter(png::Filter::NoFilter);
+    match (levels, gray_levels) {
+        (Some(levels), Some(count)) => {
+            if levels.width != w || levels.height != h || levels.data.len() != pixels {
+                return Err("grayscale levels dimensions do not match preview grid".into());
+            }
+            encoder.set_depth(png::BitDepth::Eight);
+            let top = f64::from(count.max(2) - 1);
+            let mut lut = [0_u8; 256];
+            for (lv, slot) in lut.iter_mut().enumerate().take(usize::from(count.max(2))) {
+                *slot = (255.0 - f64::from(lv as u8) * 255.0 / top)
+                    .round()
+                    .clamp(0.0, 255.0) as u8;
+            }
+            let buf: Vec<u8> = levels.data.iter().map(|&lv| lut[usize::from(lv)]).collect();
+            let mut writer = encoder.write_header().map_err(|e| e.to_string())?;
+            writer.write_image_data(&buf).map_err(|e| e.to_string())?;
+        }
+        _ => {
+            if bitmap.width != w || bitmap.height != h || bitmap.data.len() != pixels {
+                return Err("bitmap dimensions do not match preview grid".into());
+            }
+            encoder.set_depth(png::BitDepth::One);
+            let row_bytes = w.div_ceil(8);
+            let mut packed = vec![0_u8; row_bytes * h];
+            let pack_row = |y: usize, dst: &mut [u8]| {
+                let src_row = bitmap.row(y);
+                for (byte_idx, dst_byte) in dst.iter_mut().enumerate() {
+                    let base = byte_idx * 8;
+                    let mut acc = 0_u8;
+                    let rem = (w - base).min(8);
+                    for bit in 0..rem {
+                        if src_row[base + bit] != 0 {
+                            acc |= 0x80 >> bit;
+                        }
+                    }
+                    *dst_byte = acc;
+                }
+            };
+            if h >= 128 && pixels >= 65_536 {
+                packed
+                    .par_chunks_exact_mut(row_bytes)
+                    .enumerate()
+                    .for_each(|(y, dst)| pack_row(y, dst));
+            } else {
+                for (y, dst) in packed.chunks_exact_mut(row_bytes).enumerate() {
+                    pack_row(y, dst);
+                }
+            }
+            let mut writer = encoder.write_header().map_err(|e| e.to_string())?;
+            writer
+                .write_image_data(&packed)
+                .map_err(|e| e.to_string())?;
+        }
+    }
+    Ok(out)
 }
 
 /// 透明像素按白色（不出光）合成后转灰度。
@@ -447,15 +461,6 @@ fn target_size(
     }
 }
 
-fn midtone_ratio(image: &GrayImage) -> f64 {
-    let raw = image.as_raw();
-    if raw.is_empty() {
-        return 0.0;
-    }
-    let mid = raw.iter().filter(|&&px| (40..=215).contains(&px)).count() as f64;
-    mid / raw.len() as f64
-}
-
 /// 仅校验参数并计算成品物理尺寸与是否自动缩放（不做缩放重采样与抖动，供轮廓描边等只需尺寸的管线复用）。
 pub fn compute_target_size(
     source_w: u32,
@@ -483,39 +488,144 @@ pub fn compute_target_size(
     target_size(source_w, source_h, options)
 }
 
-pub fn prepare_raster(
-    source: &GrayImage,
+/// 光栅网格规格（Stage 0 → Stage 1 的 O(1) 纯数学尺寸解算结果）。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RasterGridSpec {
+    pub pixel_size_mm: f64,
+    pub grid_width: u32,
+    pub grid_height: u32,
+    pub width_mm: f64,
+    pub height_mm: f64,
+    pub auto_fitted: bool,
+}
+
+/// 仅校验参数并解算出目标雕刻网格尺寸与实际行间距（供内容寻址 DAG 缓存构造 `Stage1Key`）。
+pub fn resolve_raster_grid_spec(
+    source_w: u32,
+    source_h: u32,
     options: &ImageRasterOptions,
-) -> Result<PreparedRaster, String> {
-    let (source_w, source_h) = source.dimensions();
-    let pixel = options.pixel_size_mm;
-    let angle = options.halftone_angle_deg;
+) -> Result<RasterGridSpec, String> {
     let (width_mm, height_mm, auto_fitted) = compute_target_size(source_w, source_h, options)?;
-    let (pixel, grid_w, grid_h, resampled) = if options.pass_through {
-        // 直通：网格就是原图像素，行间距由成品宽度推出
+    if options.pass_through {
         let pixel = width_mm / f64::from(source_w);
         if !(pixel.is_finite() && (MIN_PIXEL_SIZE_MM..=MAX_PIXEL_SIZE_MM).contains(&pixel)) {
             return Err(format!(
                 "直通模式的行间距 = 成品宽度 {width_mm:.1} mm ÷ 图片 {source_w} 像素 = {pixel:.3} mm，须在 {MIN_PIXEL_SIZE_MM} ~ {MAX_PIXEL_SIZE_MM} mm 之间；请调整成品尺寸或先缩放图片"
             ));
         }
-        (pixel, source_w, source_h, source.clone())
+        Ok(RasterGridSpec {
+            pixel_size_mm: pixel,
+            grid_width: source_w,
+            grid_height: source_h,
+            width_mm: f64::from(source_w) * pixel,
+            height_mm: f64::from(source_h) * pixel,
+            auto_fitted,
+        })
     } else {
-        let grid_w = ((width_mm / pixel).round() as u32).max(1);
-        let grid_h = ((height_mm / pixel).round() as u32).max(1);
-        let resampled = if grid_w <= source_w && grid_h <= source_h {
-            resize_area(source, grid_w, grid_h)
-        } else {
-            resize(source, grid_w, grid_h)
-        };
-        (pixel, grid_w, grid_h, resampled)
-    };
-    let mut resampled = resampled;
-    if options.negative {
-        image::imageops::invert(&mut resampled);
+        let pixel = options.pixel_size_mm;
+        let grid_width = ((width_mm / pixel).round() as u32).max(1);
+        let grid_height = ((height_mm / pixel).round() as u32).max(1);
+        Ok(RasterGridSpec {
+            pixel_size_mm: pixel,
+            grid_width,
+            grid_height,
+            width_mm: f64::from(grid_width) * pixel,
+            height_mm: f64::from(grid_height) * pixel,
+            auto_fitted,
+        })
     }
+}
+
+/// Stage 1：将已展平灰度源图重采样至 `(grid_w, grid_h)` 并按需反相，输出行优先 `FlatGrid`。
+pub fn resample_raster_stage1(
+    source: &FlatGrid,
+    grid_w: u32,
+    grid_h: u32,
+    negative: bool,
+) -> FlatGrid {
+    let source_w = source.width as u32;
+    let source_h = source.height as u32;
+    let mut out = if grid_w == source_w && grid_h == source_h {
+        source.data.clone()
+    } else {
+        let gray = GrayImage::from_raw(source_w, source_h, source.data.clone())
+            .expect("stage0 FlatGrid matches dimensions");
+        let resampled = if grid_w <= source_w && grid_h <= source_h {
+            resize_area(&gray, grid_w, grid_h)
+        } else {
+            resize(&gray, grid_w, grid_h)
+        };
+        resampled.into_raw()
+    };
+    if negative {
+        if out.len() >= 32_768 {
+            out.par_iter_mut().for_each(|p| *p = 255 - *p);
+        } else {
+            for p in &mut out {
+                *p = 255 - *p;
+            }
+        }
+    }
+    FlatGrid {
+        width: grid_w as usize,
+        height: grid_h as usize,
+        data: out,
+    }
+}
+
+fn midtone_ratio_raw(raw: &[u8]) -> f64 {
+    if raw.is_empty() {
+        return 0.0;
+    }
+    let mid = raw.iter().filter(|&&px| (40..=215).contains(&px)).count() as f64;
+    mid / raw.len() as f64
+}
+
+fn otsu_threshold_raw(raw: &[u8]) -> u8 {
+    let mut histogram = [0_u64; 256];
+    for &px in raw {
+        histogram[usize::from(px)] += 1;
+    }
+    let total = raw.len() as f64;
+    let total_sum: f64 = histogram
+        .iter()
+        .enumerate()
+        .map(|(value, count)| value as f64 * *count as f64)
+        .sum();
+    let mut background_count = 0.0;
+    let mut background_sum = 0.0;
+    let mut best = (-1.0, 128_u8);
+    for (threshold, &bin) in histogram.iter().enumerate() {
+        background_count += bin as f64;
+        if background_count == 0.0 || background_count == total {
+            continue;
+        }
+        background_sum += threshold as f64 * bin as f64;
+        let foreground_count = total - background_count;
+        let mean_background = background_sum / background_count;
+        let mean_foreground = (total_sum - background_sum) / foreground_count;
+        let between =
+            background_count * foreground_count * (mean_background - mean_foreground).powi(2);
+        if between > best.0 {
+            best = (between, threshold as u8);
+        }
+    }
+    best.1
+}
+
+/// Stage 2：在已重采样/反相的 `FlatGrid` 上执行色调转换（抖动 / 阈值 / 网点 / 边缘 / 灰度分级）。
+pub fn prepare_raster_from_stage1(
+    resampled: &FlatGrid,
+    spec: &RasterGridSpec,
+    options: &ImageRasterOptions,
+) -> Result<PreparedRaster, String> {
+    let pixel = spec.pixel_size_mm;
+    let angle = options.halftone_angle_deg;
+    let grid_w = spec.grid_width;
+    let grid_h = spec.grid_height;
+    let raw = resampled.data.as_slice();
     let mode = match options.mode {
-        ToneMode::Auto if midtone_ratio(&resampled) > PHOTO_MIDTONE_RATIO => ToneMode::Dither,
+        ToneMode::Auto if midtone_ratio_raw(raw) > PHOTO_MIDTONE_RATIO => ToneMode::Dither,
         ToneMode::Auto => ToneMode::Threshold,
         explicit => explicit,
     };
@@ -533,7 +643,6 @@ pub fn prepare_raster(
     } else {
         None
     };
-    let raw = resampled.as_raw();
     let (w, h) = (grid_w as usize, grid_h as usize);
     let mut threshold = None;
     let mut levels = None;
@@ -562,9 +671,7 @@ pub fn prepare_raster(
             bitmap
         }
         ToneMode::Threshold | ToneMode::Auto => {
-            let value = options
-                .threshold
-                .unwrap_or_else(|| otsu_threshold(&resampled));
+            let value = options.threshold.unwrap_or_else(|| otsu_threshold_raw(raw));
             threshold = Some(value);
             dither_u8_flat(raw, w, h, DitherAlgorithm::Threshold, f64::from(value))
         }
@@ -573,10 +680,10 @@ pub fn prepare_raster(
         bitmap,
         grid_width: grid_w,
         grid_height: grid_h,
-        width_mm: f64::from(grid_w) * pixel,
-        height_mm: f64::from(grid_h) * pixel,
+        width_mm: spec.width_mm,
+        height_mm: spec.height_mm,
         pixel_size_mm: pixel,
-        auto_fitted,
+        auto_fitted: spec.auto_fitted,
         mode,
         threshold,
         gray_levels: levels.as_ref().map(|_| options.gray_levels),
@@ -586,6 +693,22 @@ pub fn prepare_raster(
         negative: options.negative,
         pass_through: options.pass_through,
     })
+}
+
+pub fn prepare_raster(
+    source: &GrayImage,
+    options: &ImageRasterOptions,
+) -> Result<PreparedRaster, String> {
+    let (source_w, source_h) = source.dimensions();
+    let spec = resolve_raster_grid_spec(source_w, source_h, options)?;
+    let stage0 = FlatGrid {
+        width: source_w as usize,
+        height: source_h as usize,
+        data: source.as_raw().to_vec(),
+    };
+    let stage1 =
+        resample_raster_stage1(&stage0, spec.grid_width, spec.grid_height, options.negative);
+    prepare_raster_from_stage1(&stage1, &spec, options)
 }
 
 #[cfg(test)]
@@ -1052,5 +1175,48 @@ mod tests {
         let mut mismatch = prepare_raster(&black_square_on_white(16), &options()).unwrap();
         mismatch.bitmap = FlatGrid::new(1, 1, 255);
         assert!(mismatch.encode_preview_png().is_err());
+    }
+
+    #[test]
+    fn staged_stage1_stage2_matches_prepare_raster_across_modes() {
+        let src = gradient_image();
+        let stage0 = FlatGrid {
+            width: src.width() as usize,
+            height: src.height() as usize,
+            data: src.as_raw().to_vec(),
+        };
+        for negative in [false, true] {
+            for mode in [
+                ToneMode::Auto,
+                ToneMode::Dither,
+                ToneMode::Threshold,
+                ToneMode::Ordered,
+                ToneMode::Jarvis,
+                ToneMode::Halftone,
+                ToneMode::Sketch,
+                ToneMode::Grayscale,
+            ] {
+                let opts = ImageRasterOptions {
+                    mode,
+                    negative,
+                    width_mm: Some(25.0),
+                    height_mm: Some(12.5),
+                    ..options()
+                };
+                let direct = prepare_raster(&src, &opts).unwrap();
+                let spec = resolve_raster_grid_spec(src.width(), src.height(), &opts).unwrap();
+                let s1 = resample_raster_stage1(
+                    &stage0,
+                    spec.grid_width,
+                    spec.grid_height,
+                    opts.negative,
+                );
+                let staged = prepare_raster_from_stage1(&s1, &spec, &opts).unwrap();
+                assert_eq!(
+                    staged, direct,
+                    "staged pipeline mismatch for mode={mode:?}, negative={negative}"
+                );
+            }
+        }
     }
 }

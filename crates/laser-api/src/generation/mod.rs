@@ -9,10 +9,33 @@ mod options;
 mod shapes;
 mod text;
 
+#[derive(Default, Clone, Copy)]
+pub(crate) struct GenerationCaches<'a> {
+    pub(crate) twin_bundle: Option<&'a crate::twin_bundle_cache::TwinBundleCache>,
+    pub(crate) raster_dag: Option<&'a crate::raster_dag_cache::RasterDagCache>,
+    pub(crate) image_roots: &'a [std::path::PathBuf],
+}
+
+pub(crate) struct GeneratedArtifacts {
+    pub(crate) artifacts: serde_json::Map<String, serde_json::Value>,
+    pub(crate) pending_gcode: Option<crate::gcode_materializer::PendingGcodeJob>,
+}
+
+/// 解析可选的后台延迟物化开关（`defer_gcode`，默认 `false`，非布尔报错 400）。
+pub(super) fn parse_defer_gcode(
+    object: &serde_json::Map<String, serde_json::Value>,
+) -> Result<bool, String> {
+    match object.get("defer_gcode") {
+        None | Some(serde_json::Value::Null) => Ok(false),
+        Some(serde_json::Value::Bool(flag)) => Ok(*flag),
+        Some(_) => Err("defer_gcode 必须是 true 或 false".into()),
+    }
+}
+
 #[cfg(test)]
 pub(crate) use draw::generate_draw_artifacts;
-pub(crate) use draw::generate_draw_artifacts_with_twin_cache;
-pub(crate) use image_upload::generate_image_or_gcode_artifacts_with_twin_cache;
+pub(crate) use draw::generate_draw_artifacts_with_caches;
+pub(crate) use image_upload::generate_image_or_gcode_artifacts_with_caches;
 use options::{MachineMotion, ParsedFill, cut_options_json, fill_options_json, parse_path_options};
 pub(crate) use options::{
     cut_feed_exceeds_max_rate_warning, effective_max_rate_mm_per_min,
@@ -98,24 +121,39 @@ pub(super) fn decode_image_dimensions(bytes: &[u8]) -> Result<(u32, u32), String
         .map_err(|e| format!("图像加载失败: {e}"))
 }
 
-/// 快速写灰度 PNG（关闭 5 种自适应行滤波搜索，缩短预览图与原图快照写盘耗时）。
-pub(super) fn save_fast_gray_png(
-    img: &image::GrayImage,
-    path: &std::path::Path,
-) -> Result<(), String> {
+/// 为生成产物分配进程内唯一 ID（时间戳 + 纳秒 + PID + 单调序号，避免高并发或 Windows 粗粒度时钟文件名碰撞）。
+pub(super) fn next_artifact_id(prefix: &str) -> String {
+    static ARTIFACT_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.subsec_nanos())
+        .unwrap_or(0);
+    let seq = ARTIFACT_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    format!(
+        "{prefix}-{}-{nanos}-{}-{seq}",
+        unix_seconds(),
+        std::process::id()
+    )
+}
+
+/// 快速编码灰度 `FlatGrid` 为无滤波 PNG 字节（供内容寻址原图快照原子落盘）。
+pub(super) fn encode_fast_gray_png_bytes(
+    grid: &laser_core::raster::FlatGrid,
+) -> Result<Vec<u8>, String> {
     use image::ImageEncoder;
     use image::codecs::png::{CompressionType, FilterType, PngEncoder};
-    let file = std::fs::File::create(path).map_err(|e| e.to_string())?;
-    let writer = std::io::BufWriter::new(file);
-    let encoder = PngEncoder::new_with_quality(writer, CompressionType::Fast, FilterType::NoFilter);
+    let mut out = Vec::with_capacity(grid.data.len() / 2 + 256);
+    let encoder =
+        PngEncoder::new_with_quality(&mut out, CompressionType::Fast, FilterType::NoFilter);
     encoder
         .write_image(
-            img.as_raw(),
-            img.width(),
-            img.height(),
+            &grid.data,
+            grid.width as u32,
+            grid.height as u32,
             image::ExtendedColorType::L8,
         )
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.to_string())?;
+    Ok(out)
 }
 
 /// 快速写 RGBA PNG（跳过逐行自适应滤波评估，视觉完全一致）。

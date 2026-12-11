@@ -397,6 +397,8 @@ impl crate::ApiService {
                 let kind = if record.kind == ApprovalKind::CalibrationSend {
                     laser_runtime::RecordKind::Calibration
                 } else {
+                    self.ensure_gcode_materialized(&record.target_record)
+                        .map_err(|_| ApprovalError::Mismatch)?;
                     laser_runtime::RecordKind::Workflow
                 };
                 let payload = self

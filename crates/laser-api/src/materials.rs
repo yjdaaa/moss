@@ -1,14 +1,89 @@
+use std::sync::atomic::{AtomicU64, Ordering};
+
 use super::*;
+
+static MATERIAL_FILE_WRITE_GEN: AtomicU64 = AtomicU64::new(1);
+
+fn material_file_write_generation() -> u64 {
+    MATERIAL_FILE_WRITE_GEN.load(Ordering::Acquire)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct MaterialFileStamp {
+    len: u64,
+    mtime: Option<std::time::SystemTime>,
+    #[cfg(unix)]
+    dev: u64,
+    #[cfg(unix)]
+    ino: u64,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct CachedMaterialLibrary {
+    db_gen: u64,
+    file_gen: u64,
+    file_path: Option<std::path::PathBuf>,
+    file_stamp: Option<MaterialFileStamp>,
+    library: std::sync::Arc<laser_contracts::MaterialLibrary>,
+}
+
+fn material_file_stamp(path: &std::path::Path) -> Option<MaterialFileStamp> {
+    let meta = std::fs::metadata(path).ok()?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        Some(MaterialFileStamp {
+            len: meta.len(),
+            mtime: meta.modified().ok(),
+            dev: meta.dev(),
+            ino: meta.ino(),
+        })
+    }
+    #[cfg(not(unix))]
+    {
+        Some(MaterialFileStamp {
+            len: meta.len(),
+            mtime: meta.modified().ok(),
+        })
+    }
+}
 
 impl ApiService {
     pub(crate) fn effective_material_library(
         &self,
-    ) -> Result<laser_contracts::MaterialLibrary, String> {
-        load_effective_material_library(
+    ) -> Result<std::sync::Arc<laser_contracts::MaterialLibrary>, String> {
+        let db_gen = laser_runtime::material_write_generation();
+        let file_gen = material_file_write_generation();
+        let file_path = material_library_path(&self.settings);
+        let file_stamp = file_path.as_deref().and_then(material_file_stamp);
+        if let Ok(guard) = self.material_library_cache.read()
+            && let Some(entry) = guard.as_ref()
+            && entry.db_gen == db_gen
+            && entry.file_gen == file_gen
+            && entry.file_path == file_path
+            && entry.file_stamp == file_stamp
+        {
+            return Ok(std::sync::Arc::clone(&entry.library));
+        }
+        let loaded = std::sync::Arc::new(load_effective_material_library(
             &self.settings,
             self.read_db.as_ref().or(self.runtime_db.as_ref()),
             &self.materials,
-        )
+        )?);
+        // 仅当加载期间未发生并发材料库写入时回填缓存，杜绝新版本号配旧快照竞态
+        if laser_runtime::material_write_generation() == db_gen
+            && material_file_write_generation() == file_gen
+            && let Ok(mut guard) = self.material_library_cache.write()
+        {
+            *guard = Some(CachedMaterialLibrary {
+                db_gen,
+                file_gen,
+                file_path,
+                file_stamp,
+                library: std::sync::Arc::clone(&loaded),
+            });
+        }
+        Ok(loaded)
     }
 }
 
@@ -493,10 +568,14 @@ fn persist_material_library(
         }
         return Err(error);
     }
-    match staged {
+    let result = match staged {
         Some((path, temp)) => finalize_material_library_mirror(&path, &temp),
         None => Ok(String::new()),
+    };
+    if result.is_ok() {
+        MATERIAL_FILE_WRITE_GEN.fetch_add(1, Ordering::Release);
     }
+    result
 }
 
 pub(crate) fn handle_material_manage(

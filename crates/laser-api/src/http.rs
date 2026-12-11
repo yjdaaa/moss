@@ -10,7 +10,8 @@ pub fn success(result: serde_json::Value) -> serde_json::Value {
 }
 
 const CORS_ALLOW_METHODS: &str = "GET, POST, PUT, DELETE, OPTIONS";
-const CORS_ALLOW_HEADERS: &str = "Content-Type, Authorization, Accept, X-Moss-Desktop-Session";
+const CORS_ALLOW_HEADERS: &str =
+    "Content-Type, Authorization, Accept, X-Moss-Desktop-Session, X-Upload-Filename";
 
 pub(crate) fn request_head(request: &[u8]) -> std::borrow::Cow<'_, str> {
     let end = request

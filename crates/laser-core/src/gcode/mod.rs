@@ -19,7 +19,7 @@ pub use framing::{
 };
 pub use job::{
     CompactLayerBody, LayerBody, LayerKind, LayerSpan, last_body_xy, write_layered_job,
-    write_layered_job_compact,
+    write_layered_job_compact, write_layered_job_compact_with_modal,
 };
 pub use laser_contracts::{AirAssistCapability, AirAssistCommand};
 pub use parse::{
@@ -32,7 +32,8 @@ pub use preview::{
     preview_outline, preview_outline_rgba, preview_outline_rgba_with_options, preview_toolpath,
 };
 pub use raster::{
-    RasterGcodeBundle, RasterLayerBodyBundle, RasterWriterOptions, write_grayscale_raster,
+    DeferredRasterGcode, RasterGcodeBundle, RasterLayerBodyBundle, RasterWriterOptions,
+    prepare_grayscale_raster_deferred, prepare_raster_deferred, write_grayscale_raster,
     write_grayscale_raster_body, write_grayscale_raster_body_flat, write_grayscale_raster_flat,
     write_grayscale_raster_flat_with_analysis,
     write_grayscale_raster_layer_body_flat_with_analysis, write_raster, write_raster_body,

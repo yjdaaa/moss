@@ -500,3 +500,94 @@ test("前端安全与状态止血回归护栏（发送未知结果、拖拽不�
     assert.match(s, /InFlightRef\.current|inFlightRef\.current/, `${rel} 须有单飞守卫防慢轮询堆积`);
   }
 });
+
+test("P3：uploadRawFile 优先走 /api/upload/raw 二进制直传并仅在 404 时回退 /api/upload，工作台按需开启 defer_gcode", async () => {
+  const { uploadRawFile } = await import("../src/api/client.js");
+  const prevFetch = globalThis.fetch;
+  const prevWindow = globalThis.window;
+  try {
+    globalThis.window = {
+      location: { origin: "http://127.0.0.1:8766" },
+      dispatchEvent() {},
+    };
+    const calls = [];
+    globalThis.fetch = async (url, init) => {
+      calls.push({ url: String(url), init });
+      return new Response(
+        JSON.stringify({ success: true, result: { file_path: "1_abc_photo.png", size: 4 } }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    };
+    const blob = new Blob([new Uint8Array([0x89, 0x50, 0x4e, 0x47])]);
+    const okRes = await uploadRawFile(blob, "测试图.png");
+    assert.equal(okRes.ok, true);
+    assert.equal(calls.length, 1);
+    assert.match(calls[0].url, /\/api\/upload\/raw$/);
+    const sentHeaders = new Headers(calls[0].init.headers);
+    assert.equal(sentHeaders.get("content-type"), "application/octet-stream");
+    assert.equal(sentHeaders.get("x-upload-filename"), encodeURIComponent("测试图.png"));
+
+    // 404 时平滑回退 /api/upload Base64
+    const fallbackCalls = [];
+    globalThis.fetch = async (url, init) => {
+      fallbackCalls.push({ url: String(url), init });
+      if (String(url).endsWith("/api/upload/raw")) {
+        return new Response(JSON.stringify({ success: false, result: "未找到路径" }), {
+          status: 404,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      return new Response(
+        JSON.stringify({ success: true, result: { file_path: "fallback.png", size: 4 } }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    };
+    const fbRes = await uploadRawFile(blob, "legacy.png");
+    assert.equal(fbRes.ok, true);
+    assert.equal(fallbackCalls.length, 2);
+    assert.match(fallbackCalls[0].url, /\/api\/upload\/raw$/);
+    assert.match(fallbackCalls[1].url, /\/api\/upload$/);
+    const parsedFb = JSON.parse(fallbackCalls[1].init.body);
+    assert.equal(parsedFb.filename, "legacy.png");
+    assert.equal(typeof parsedFb.content_base64, "string");
+
+    // purpose=draw 时附带 ?purpose=draw 且 404 时绝不回退到用户 /api/upload
+    const drawCalls = [];
+    globalThis.fetch = async (url, init) => {
+      drawCalls.push({ url: String(url), init });
+      return new Response(JSON.stringify({ success: false, result: "未找到路径" }), {
+        status: 404,
+        headers: { "Content-Type": "application/json" },
+      });
+    };
+    const drawRes = await uploadRawFile(blob, "draw-canvas.png", { purpose: "draw" });
+    assert.equal(drawRes.status, 404);
+    assert.equal(drawCalls.length, 1);
+    assert.match(drawCalls[0].url, /\/api\/upload\/raw\?purpose=draw$/);
+  } finally {
+    globalThis.fetch = prevFetch;
+    globalThis.window = prevWindow;
+  }
+
+  const assetsSrc = readFileSync(path.join(srcRoot, "components/workbench/useWorkbenchAssets.js"), "utf8");
+  assert.match(assetsSrc, /else if \(artifacts\.gcode_materializing\)/, "后台物化中分支不得误报摘要不可用");
+  const homeSrc = readFileSync(path.join(srcRoot, "pages/HomePage.jsx"), "utf8");
+  assert.match(homeSrc, /defer_gcode:\s*true/, "工作台交互光栅预览可显式 opt-in 后台物化");
+  assert.match(
+    homeSrc,
+    /URL\.revokeObjectURL\(url\);\s*\}\s*\};\s*\}, \[uploadedImageThumb\]\)/,
+    "HomePage 应统一回收本地 blob: 缩略图，避免切换工具标签时被提前吊销",
+  );
+  assert.match(
+    homeSrc,
+    /if \(previewStaleRef\.current \|\| currentWorkflowRef\.current\?\.workflow_id !== expectedWorkflowId\)/,
+    "handleConfirmSend 等待后台物化期间必须用 ref 核对防过期覆盖与旧刀路发送",
+  );
+  const imgToolSrc = readFileSync(path.join(srcRoot, "components/workbench/WorkbenchImageTool.jsx"), "utf8");
+  assert.doesNotMatch(imgToolSrc, /revokeObjectURL/, "WorkbenchImageTool 卸载时不得吊销由 HomePage 持有的缩略图 blob URL");
+  assert.match(imgToolSrc, /if \(!mountedRef\.current \|\| seq !== uploadSeqRef\.current\) return;/, "WorkbenchImageTool 须在异步上传返回后校验挂载状态与序号");
+  const gcToolSrc = readFileSync(path.join(srcRoot, "components/workbench/WorkbenchGcodeTool.jsx"), "utf8");
+  assert.match(gcToolSrc, /if \(!mountedRef\.current \|\| seq !== uploadSeqRef\.current\) return;/, "WorkbenchGcodeTool 须在异步上传返回后校验挂载状态与序号");
+  const drawSrc = readFileSync(path.join(srcRoot, "pages/DrawPage.jsx"), "utf8");
+  assert.match(drawSrc, /uploadRawFile\(srcBlob,\s*filename,\s*\{\s*purpose:\s*"draw"\s*\}\)/, "画板大导图直传须携带 purpose: draw 避免顶替语音最近上传");
+});

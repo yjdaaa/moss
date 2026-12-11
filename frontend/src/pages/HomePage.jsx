@@ -289,6 +289,21 @@ export function HomePage({
   const [uploadedImagePath, setUploadedImagePath] = useState("");
   const [uploadedImageName, setUploadedImageName] = useState("");
   const [uploadedImageThumb, setUploadedImageThumb] = useState("");
+  // 由状态拥有者 HomePage 统一负责本地 blob: 缩略图 URL 回收：切换工具标签卸载 WorkbenchImageTool
+  // 时不提前 revoke，更换图片、清空或离开工作台时自动释放。
+  useEffect(() => {
+    const url = uploadedImageThumb;
+    return () => {
+      if (
+        typeof url === "string"
+        && url.startsWith("blob:")
+        && typeof URL !== "undefined"
+        && typeof URL.revokeObjectURL === "function"
+      ) {
+        URL.revokeObjectURL(url);
+      }
+    };
+  }, [uploadedImageThumb]);
   const [imageWidthMm, setImageWidthMm] = useState("");
   const [imageHeightMm, setImageHeightMm] = useState("");
   const [imageMode, setImageMode] = useState("auto");
@@ -693,6 +708,7 @@ export function HomePage({
           image_file: uploadedImagePath,
           laser_mode: "engrave",
           engraving_mode: imageEngravingMode === "outline" ? "outline" : "raster",
+          ...(imageEngravingMode === "outline" ? {} : { defer_gcode: true }),
           work_area_width_mm: maxWidthMm,
           work_area_height_mm: maxHeightMm,
           ...workbenchConnectionFields(deviceConnection),
@@ -906,10 +922,63 @@ export function HomePage({
       return;
     }
 
+    const expectedWorkflowId = currentWorkflow.workflow_id;
+    let workflowForPrompt = currentWorkflow;
+    if (
+      currentWorkflow?.artifacts?.gcode_materializing
+      && !(currentWorkflow.confirmation_snapshot?.gcode_sha256 || currentWorkflow.artifacts?.gcode_sha256)
+    ) {
+      try {
+        for (let attempt = 0; attempt < 20; attempt += 1) {
+          const statusRes = await postJson("/api/workflow", {
+            action: "status",
+            workflow_id: expectedWorkflowId,
+          });
+          if (previewStaleRef.current || currentWorkflowRef.current?.workflow_id !== expectedWorkflowId) {
+            addLog("GATE", "等待刀路准备期间参数或预览已变更，已拦截旧刀路发送", "warn");
+            showAlert("等待刀路准备期间左侧内容或工艺参数已修改，已拦截旧刀路发送！请先重新生成轨迹。", {
+              title: "预览已过期 · 已拦截旧刀路",
+              tone: "warning",
+            });
+            return;
+          }
+          if (statusRes?.ok && statusRes.data?.success && statusRes.data.result?.workflow_id === expectedWorkflowId) {
+            workflowForPrompt = statusRes.data.result;
+            setCurrentWorkflow(workflowForPrompt);
+            const readySha = workflowForPrompt.confirmation_snapshot?.gcode_sha256 || workflowForPrompt.artifacts?.gcode_sha256;
+            if (!workflowForPrompt.artifacts?.gcode_materializing || readySha) {
+              break;
+            }
+          } else {
+            break;
+          }
+          await new Promise((resolve) => setTimeout(resolve, 50));
+          if (previewStaleRef.current || currentWorkflowRef.current?.workflow_id !== expectedWorkflowId) {
+            addLog("GATE", "等待刀路准备期间参数或预览已变更，已拦截旧刀路发送", "warn");
+            showAlert("等待刀路准备期间左侧内容或工艺参数已修改，已拦截旧刀路发送！请先重新生成轨迹。", {
+              title: "预览已过期 · 已拦截旧刀路",
+              tone: "warning",
+            });
+            return;
+          }
+        }
+      } catch {
+        // 状态刷新失败不阻断，后续 confirm_send 仍由后端阻塞等待落盘并复核物理 SHA-256
+      }
+      if (previewStaleRef.current || currentWorkflowRef.current?.workflow_id !== expectedWorkflowId) {
+        addLog("GATE", "确认前参数或预览已变更，已拦截旧刀路发送", "warn");
+        showAlert("确认前左侧内容或工艺参数已修改，已拦截旧刀路发送！请先重新生成轨迹。", {
+          title: "预览已过期 · 已拦截旧刀路",
+          tone: "warning",
+        });
+        return;
+      }
+    }
+
     const targetName = drawTargetReady(connectionForm) ? drawTargetLabel(connectionForm) : "";
     const safetyWarning = resolveSoftLimitSendWarning(connectionForm, undefined, connectionStatus);
     const prompt = workbenchConfirmSendPrompt({
-      workflow: currentWorkflow,
+      workflow: workflowForPrompt,
       material: selectedMaterial,
       thickness: selectedThickness,
       targetLabel: targetName || (connectionMode === "serial" ? serialPort || "未选串口" : `${networkHost || "未填 IP"}:${telnetPort}`),
@@ -984,9 +1053,13 @@ export function HomePage({
         addLog("DISPATCH", msg, "warn");
         showAlert(msg, { title: "等待桌面审批", tone: "info" });
       } else if (res.ok && res.data?.success) {
-        if (prompt.sha256) {
-          setLastSentSha256(prompt.sha256);
-          writeLocal("laser-forge-last-sent-sha256", prompt.sha256);
+        const confirmedSha = prompt.sha256
+          || res.data.result?.confirmation_snapshot?.gcode_sha256
+          || res.data.result?.artifacts?.gcode_sha256
+          || "";
+        if (confirmedSha) {
+          setLastSentSha256(confirmedSha);
+          writeLocal("laser-forge-last-sent-sha256", confirmedSha);
         }
         const sr = res.data.result?.send_result || {};
         const total = sr.total_lines || gcodeLineCount;

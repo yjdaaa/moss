@@ -164,6 +164,59 @@ export async function postJson(path, body = {}, options = {}) {
   }
 }
 
+async function blobToBase64Payload(blobOrFile) {
+  if (typeof FileReader !== "undefined") {
+    return await new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(typeof reader.result === "string" ? reader.result : "");
+      reader.onerror = () => reject(new Error("本地文件读取失败"));
+      reader.readAsDataURL(blobOrFile);
+    });
+  }
+  const buf = await blobOrFile.arrayBuffer();
+  const bytes = new Uint8Array(buf);
+  let binary = "";
+  for (let i = 0; i < bytes.length; i += 0x8000) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  }
+  return btoa(binary);
+}
+
+/**
+ * 原始二进制上传（`POST /api/upload/raw`），免 Base64 膨胀与大 JSON 解析；
+ * 仅在未指定 `purpose` 且后端返回 404（旧服务/未映射新路由）时回退至 `/api/upload` Base64 接口。
+ *
+ * @param {Blob | File} blobOrFile
+ * @param {string} filename
+ * @param {import("./types.js").RequestOptions & { purpose?: string }=} options
+ * @returns {Promise<import("./types.js").JsonResult>}
+ */
+export async function uploadRawFile(blobOrFile, filename, options = {}) {
+  const safeName = String(filename || (blobOrFile && "name" in blobOrFile ? blobOrFile.name : "") || "upload.bin").trim();
+  const purpose = typeof options.purpose === "string" ? options.purpose.trim() : "";
+  const url = purpose
+    ? `/api/upload/raw?purpose=${encodeURIComponent(purpose)}`
+    : "/api/upload/raw";
+  const res = await requestJson(url, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/octet-stream",
+      "X-Upload-Filename": encodeURIComponent(safeName),
+      Accept: "application/json",
+    },
+    body: blobOrFile,
+  }, options);
+  // 带 purpose（如画板内部导图）绝不回退到用户 uploads/，由调用方平滑回退内联 data URL
+  if (res.status !== 404 || purpose) {
+    return res;
+  }
+  const contentBase64 = await blobToBase64Payload(blobOrFile);
+  return postJson("/api/upload", {
+    filename: safeName,
+    content_base64: contentBase64,
+  }, options);
+}
+
 /**
  * 后端产物预览地址：已是绝对路径（`/preview?...`）则原样使用，否则按文件名拼 `/preview?path=`
  *

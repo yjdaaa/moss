@@ -984,6 +984,7 @@ impl ApiService {
                 let file =
                     resolve_preview_file(std::path::Path::new(file), std::slice::from_ref(root))?;
                 let bytes = std::fs::read(file).map_err(|_| "任务素材读取失败")?;
+                input.remove("image_file");
                 input.insert(
                     "image_data_url".into(),
                     json!(format!(
@@ -1021,14 +1022,29 @@ impl ApiService {
                         input.insert(key.into(), workflow["artifacts"][key].clone());
                     }
                 }
-                generate_draw_artifacts_with_twin_cache(
+                input.remove("defer_gcode");
+                let mut draw_roots = self.preview_roots.clone();
+                for extra in [self.generated_root.as_ref(), self.upload_root.as_ref()]
+                    .into_iter()
+                    .flatten()
+                {
+                    if !draw_roots.contains(extra) {
+                        draw_roots.push(extra.clone());
+                    }
+                }
+                generate_draw_artifacts_with_caches(
                     &input,
                     Some(root),
                     &effective_library,
                     self.engrave_route(),
                     self.remembered_air_assist(&input),
-                    Some(&self.twin_bundle_cache),
+                    GenerationCaches {
+                        twin_bundle: Some(&self.twin_bundle_cache),
+                        raster_dag: Some(&self.raster_dag_cache),
+                        image_roots: &draw_roots,
+                    },
                 )?
+                .artifacts
             }
             Some("image") => {
                 // 图片任务的预览是抖动后的黑白网格，优先用另存的原图按原抖动/阈值与像素间距重新处理
@@ -1054,15 +1070,21 @@ impl ApiService {
                         roots.push(extra.clone());
                     }
                 }
-                generate_image_or_gcode_artifacts_with_twin_cache(
+                input.remove("defer_gcode");
+                generate_image_or_gcode_artifacts_with_caches(
                     &input,
                     self.upload_root.as_deref(),
                     self.generated_root.as_deref(),
                     &roots,
                     &effective_library,
                     None,
-                    Some(&self.twin_bundle_cache),
+                    GenerationCaches {
+                        twin_bundle: Some(&self.twin_bundle_cache),
+                        raster_dag: Some(&self.raster_dag_cache),
+                        image_roots: &roots,
+                    },
                 )?
+                .map(|g| g.artifacts)
                 .ok_or_else(|| "图片预览生成失败".to_owned())?
             }
             _ => return Err("已有 G-code 不能自动改写，请重新生成素材任务".into()),

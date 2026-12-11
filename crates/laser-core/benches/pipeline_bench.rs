@@ -113,6 +113,7 @@ fn bench_raster(label: &str, size: u32, target_mm: f64, mode: ToneMode) {
         dot_width_mm: 0.0,
         scan_offset_mm: 0.0,
         origin_offset_mm: (0.0, 0.0),
+        compact_modal: false,
     };
     let t = Instant::now();
     let gcode = write_raster(

@@ -1028,14 +1028,17 @@ fn material_lab_send_reserves_launch_exclusively_and_cancel_never_overwrites_com
         serde_json::json!({ "action": "cancel", "workflow_id": "wf-done-race" })
             .as_object()
             .unwrap(),
-        &[],
-        &jobs,
-        &reservations,
-        &Ok(laser_device::ConnectionSpec::Tcp {
-            host: "127.0.0.1".into(),
-            port: 23,
-        }),
-        &|_, _, _, _| unreachable!(),
+        crate::workflow::WorkflowStoreRequestContext {
+            send_roots: &[],
+            jobs: &jobs,
+            reservations: &reservations,
+            requested_spec: &Ok(laser_device::ConnectionSpec::Tcp {
+                host: "127.0.0.1".into(),
+                port: 23,
+            }),
+            launch: &|_, _, _, _| unreachable!(),
+            pending_commit: None,
+        },
     );
     let cancel_str = String::from_utf8_lossy(&cancel_bytes);
     assert!(
@@ -1123,14 +1126,17 @@ fn material_lab_send_reserves_launch_exclusively_and_cancel_never_overwrites_com
         serde_json::json!({ "action": "cancel", "workflow_id": "wf-store-err" })
             .as_object()
             .unwrap(),
-        &[],
-        &err_jobs,
-        &err_reservations,
-        &Ok(laser_device::ConnectionSpec::Tcp {
-            host: "127.0.0.1".into(),
-            port: 23,
-        }),
-        &|_, _, _, _| unreachable!(),
+        crate::workflow::WorkflowStoreRequestContext {
+            send_roots: &[],
+            jobs: &err_jobs,
+            reservations: &err_reservations,
+            requested_spec: &Ok(laser_device::ConnectionSpec::Tcp {
+                host: "127.0.0.1".into(),
+                port: 23,
+            }),
+            launch: &|_, _, _, _| unreachable!(),
+            pending_commit: None,
+        },
     );
     assert!(String::from_utf8_lossy(&err_bytes).starts_with("HTTP/1.1 500"));
     assert!(

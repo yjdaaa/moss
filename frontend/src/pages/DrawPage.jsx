@@ -42,7 +42,7 @@ import {
   requiresMovedMaterialAcknowledgement,
   setMovedMaterialAcknowledged,
 } from "../repeatSendGuard.js";
-import { apiFetch, getJson, postJson } from "../api/client.js";
+import { apiFetch, getJson, postJson, uploadRawFile } from "../api/client.js";
 import { approvalPendingMessage, isApprovalRequiredResponse } from "../approvalState.js";
 import { showAlert, showConfirm } from "../appDialog.js";
 import { drawEstopContexts, estopTargetArgs } from "../globalEstop.js";
@@ -1044,7 +1044,7 @@ export function DrawPage({
       void showAlert(fillPayload.error, { title: "填充设置不对", tone: "warning" });
       return;
     }
-    previewActionSeqRef.current += 1;
+    const actionSeq = ++previewActionSeqRef.current;
     setBusy(true);
     setStatus("导出画板中...");
     try {
@@ -1060,21 +1060,45 @@ export function DrawPage({
           : {}),
       });
       const revSnapshot = computeSceneRevision(activeElements);
-      const imageDataUrl = await blobToDataUrl(blob);
-      const rasterImageDataUrl = rasterBlob ? await blobToDataUrl(rasterBlob) : null;
+      // 大体积画板导图（>= 128 KiB）优先走原始二进制直传 `/api/upload/raw?purpose=draw`
+      // （落入 generated_assets/ 并加 draw-up- 前缀，绝不顶替用户 uploads/ 的语音“最近图片”）；
+      // 小图或直传不可用时自动保持内联 `image_data_url` 兼容
+      const RAW_UPLOAD_THRESHOLD_BYTES = 128 * 1024;
+      const prepareImageInput = async (srcBlob, filename) => {
+        if (!srcBlob) return { dataUrl: null, file: null };
+        if (srcBlob.size >= RAW_UPLOAD_THRESHOLD_BYTES) {
+          try {
+            const uploaded = await uploadRawFile(srcBlob, filename, { purpose: "draw" });
+            const savedPath = uploaded.ok && uploaded.data?.success ? uploaded.data.result?.file_path : "";
+            if (savedPath) {
+              return { dataUrl: null, file: savedPath };
+            }
+          } catch {
+            // 直传异常时回退为内联 Base64，不阻断预览
+          }
+        }
+        return { dataUrl: await blobToDataUrl(srcBlob), file: null };
+      };
+      const [mainImageInput, rasterImageInput] = await Promise.all([
+        prepareImageInput(blob, "draw-canvas.png"),
+        prepareImageInput(rasterBlob, "draw-raster-layer.png"),
+      ]);
+      if (previewActionSeqRef.current !== actionSeq) return;
       const built = buildDrawPreviewRequest({
         form,
         mode: modeSnapshot,
         effectiveVectorStyle,
         maxWidthMm,
         maxHeightMm,
-        imageDataUrl,
+        imageDataUrl: mainImageInput.dataUrl,
+        imageFile: mainImageInput.file,
         scene,
         elements: activeElements,
         layersState: layersStateRef.current,
         layerRecs,
         airCapability,
-        rasterImageDataUrl,
+        rasterImageDataUrl: rasterImageInput.dataUrl,
+        rasterImageFile: rasterImageInput.file,
         rasterFrame,
         imagePayload,
         fillPayload,
@@ -1090,6 +1114,7 @@ export function DrawPage({
       }
       setStatus("上传并生成预览中...");
       const res = await postJson("/api/draw/preview", built.payload);
+      if (previewActionSeqRef.current !== actionSeq) return;
       const data = res.data || { success: false, result: `HTTP ${res.status}` };
       setJobStatusUnknown(false);
       setResult(data);
@@ -1120,10 +1145,13 @@ export function DrawPage({
         setStatus((typeof data.result === "string" && data.result) || "预览失败");
       }
     } catch (error) {
+      if (previewActionSeqRef.current !== actionSeq) return;
       setStatus(`失败：${error.message || error}`);
       setResult({ success: false, result: String(error.message || error) });
     } finally {
-      setBusy(false);
+      if (previewActionSeqRef.current === actionSeq) {
+        setBusy(false);
+      }
     }
   }
 

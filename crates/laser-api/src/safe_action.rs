@@ -1721,6 +1721,9 @@ impl ApiService {
                 ),
             );
         }
+        if let Err((status, body)) = self.ensure_gcode_materialized(&workflow_id) {
+            return http_json(status, body);
+        }
         let stored = match self.with_effective_store(|store| {
             store.get(laser_runtime::RecordKind::Workflow, &workflow_id)
         }) {

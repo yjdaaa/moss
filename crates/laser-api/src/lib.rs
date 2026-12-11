@@ -6,10 +6,19 @@ use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::net::TcpListener;
 
+/// 复用工作区 `ring`（支持 Apple Silicon ARMv8 / x86 SHA-NI 硬件汇编加速）计算标准 SHA-256 原始 32 字节摘要。
+#[inline]
+pub(crate) fn sha256_bytes(bytes: &[u8]) -> [u8; 32] {
+    let digest = ring::digest::digest(&ring::digest::SHA256, bytes);
+    let mut out = [0_u8; 32];
+    out.copy_from_slice(digest.as_ref());
+    out
+}
+
 /// 复用工作区 `ring`（支持 Apple Silicon ARMv8 / x86 SHA-NI 硬件汇编加速）计算标准 SHA-256 十六进制摘要。
 #[inline]
 pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
-    hex::encode(ring::digest::digest(&ring::digest::SHA256, bytes).as_ref())
+    hex::encode(sha256_bytes(bytes))
 }
 
 /// 流式计算物理文件 SHA-256 十六进制摘要（64 KiB 分块 + 硬件指令，避免大文件整包读入内存）。
@@ -42,6 +51,7 @@ mod draw_state;
 mod engrave_route;
 mod events;
 mod files;
+mod gcode_materializer;
 mod generation;
 mod guardian;
 mod http;
@@ -51,6 +61,7 @@ mod material_lab;
 mod material_lab_patterns;
 mod materials;
 mod process_trace;
+mod raster_dag_cache;
 mod registration;
 mod resume;
 mod routes;
@@ -187,9 +198,15 @@ pub struct ApiService {
     /// 过程记录目录低磁盘空间缓存（由 `moss-bg-guardian` 低频刷新，避免高频 `/api/system/info` 每次查盘）。
     low_disk_cached: std::sync::atomic::AtomicBool,
     /// 数字孪生二进制刀路包（`MTPB` v1）有界 32 MiB 内存 LRU 缓存。
-    twin_bundle_cache: twin_bundle_cache::TwinBundleCache,
+    twin_bundle_cache: std::sync::Arc<twin_bundle_cache::TwinBundleCache>,
+    /// 光栅图片三级内容寻址 DAG 内存 LRU 缓存（224 MiB 严格字节预算）。
+    raster_dag_cache: raster_dag_cache::RasterDagCache,
+    /// 可选后台 `.gcode` 延迟物化引擎（仅 `defer_gcode=true` 显式 opt-in 启用，默认同步落盘）。
+    gcode_materializer: gcode_materializer::GcodeMaterializer,
     /// `settings.json` 元数据校验缓存，避免高频 `/api/system/info` 反复读盘与 JSON 反序列化。
     runtime_settings_cache: std::sync::RwLock<Option<settings::CachedRuntimeSettings>>,
+    /// 材料库 `Arc` 版本缓存（按 SQLite/文件单调写代数即时失效，热路径零磁盘与 SQLite I/O）。
+    material_library_cache: std::sync::RwLock<Option<materials::CachedMaterialLibrary>>,
     /// 数字孪生流式 SSE（`/v1/events?stream=1`）唤醒器与独立并发流计数（与 HTTP 紧急停机槽隔离）。
     twin_event_wake: std::sync::Arc<guardian::GuardianWake>,
     active_sse_streams: std::sync::Arc<std::sync::atomic::AtomicUsize>,
@@ -204,6 +221,35 @@ impl Drop for ApiService {
     fn drop(&mut self) {
         self.guardian_wake.notify();
         self.twin_event_wake.notify();
+        self.gcode_materializer.shutdown();
+    }
+}
+
+impl ApiService {
+    pub(crate) fn materialize_store_target(&self) -> gcode_materializer::MaterializeStoreTarget {
+        gcode_materializer::MaterializeStoreTarget {
+            store: self.store.clone(),
+            workflows: std::sync::Arc::clone(&self.workflows),
+            twin_bundle_cache: std::sync::Arc::clone(&self.twin_bundle_cache),
+            twin_event_wake: std::sync::Arc::clone(&self.twin_event_wake),
+            shutdown_requested: std::sync::Arc::clone(&self.shutdown_requested),
+        }
+    }
+
+    /// 统一发送/审批/走边框/对位门禁：若该 `workflow_id` 正在后台物化 `.gcode`，阻塞等待其原子落盘并冻结 `gcode_sha256`。
+    pub(crate) fn ensure_gcode_materialized(
+        &self,
+        workflow_id: &str,
+    ) -> Result<(), (u16, serde_json::Value)> {
+        self.gcode_materializer.ensure_workflow_ready(workflow_id)
+    }
+
+    /// 按 `.gcode` 文件名等待后台物化完成（供 `/preview?path=*.gcode` 与 `&download=1` 使用）。
+    pub(crate) fn ensure_gcode_materialized_by_file(
+        &self,
+        filename: &str,
+    ) -> Result<(), (u16, serde_json::Value)> {
+        self.gcode_materializer.ensure_file_ready(filename)
     }
 }
 

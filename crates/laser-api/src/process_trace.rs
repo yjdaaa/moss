@@ -217,7 +217,7 @@ const READ_ONLY_ACTIONS: &[&str] = &[
 ];
 /// 画板编辑时高频自动同步的接口：每步只记一句摘要与字节数，不逐次另存整包画板
 /// （作品在生成预览时整份复制进记录）。
-const SUMMARY_ONLY_ROUTES: &[&str] = &["/api/draw/state"];
+const SUMMARY_ONLY_ROUTES: &[&str] = &["/api/draw/state", "/api/upload/raw"];
 
 const HIDDEN: &str = "[已隐藏]";
 
@@ -700,7 +700,7 @@ pub(crate) fn api_step_label(method: &str, route: &str, body: &serde_json::Value
         "/api/connection/disconnect" => "断开激光机连接".into(),
         "/api/text-task/generate" => "请求生成文字刻图预览".into(),
         "/api/draw/preview" => "创作画板请求生成预览".into(),
-        "/api/upload" => "上传文件".into(),
+        "/api/upload" | "/api/upload/raw" => "上传文件".into(),
         "/api/workflow" => match action {
             "preview" | "plan" | "create" => "请求生成图片 / G-code 预览".into(),
             "confirm_send" | "send" => "确认发送到激光机".into(),
@@ -1080,13 +1080,18 @@ impl ApiService {
             let late = received_at
                 .map(|at| format!("，先执行后补记，收到于 {}", at.format("%H:%M:%S%.3f")))
                 .unwrap_or_default();
+            let summary_note = if route == "/api/upload/raw" {
+                "原始二进制上传：只记字节数，不落盘日志体"
+            } else {
+                "画板自动同步：只记大小，作品在生成预览时整份另存"
+            };
             let mut fields = serde_json::json!({
                 "call": call,
                 "method": method,
                 "route": route,
                 "origin": origin,
                 "received_at": received_at.map(laser_runtime::process_trace::format_timestamp),
-                "request": {"body_bytes": body.len(), "note": "画板自动同步：只记大小，作品在生成预览时整份另存"},
+                "request": {"body_bytes": body.len(), "note": summary_note},
             });
             let step = apply_laser_trace_tags(
                 &format!(

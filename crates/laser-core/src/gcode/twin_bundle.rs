@@ -1187,6 +1187,7 @@ mod tests {
             dot_width_mm: 0.0,
             scan_offset_mm: 0.0,
             origin_offset_mm: (0.0, 0.0),
+            compact_modal: false,
         };
         let bundle = write_raster_with_analysis(&plan, 16, 8, &opts, 1, &MotionProfile::default())
             .expect("write raster");
@@ -1249,6 +1250,7 @@ mod tests {
             dot_width_mm: 0.0,
             scan_offset_mm: 0.0,
             origin_offset_mm: (0.0, 0.0),
+            compact_modal: false,
         };
         let bundle = write_grayscale_raster_flat_with_analysis(
             &levels,

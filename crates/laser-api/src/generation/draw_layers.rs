@@ -2,8 +2,9 @@
 
 use super::draw::{LayoutTransform, plan_cut, plan_engrave};
 use super::image_upload::{
-    ImageModeExtras, insert_raster_fields, raster_scan_options,
-    write_prepared_raster_layer_body_with_analysis,
+    ImageModeExtras, RasterFieldMeta, RasterWriteParams, insert_raster_fields_meta,
+    raster_scan_options, resolve_stage2_raster, stage2_preview_gray_image,
+    write_stage2_raster_layer_body_with_analysis,
 };
 use super::*;
 use crate::sketch::{SketchGeometry, VectorStyle, partition_explicit_layers};
@@ -206,6 +207,7 @@ pub(super) fn generate_draw_layers_artifacts(
     generated_root: Option<&std::path::Path>,
     library: &laser_contracts::MaterialLibrary,
     known_air: AirAssistCapability,
+    caches: GenerationCaches<'_>,
 ) -> Result<Map<String, Value>, String> {
     if ["air_assist_override", "air_override", "air_command"]
         .iter()
@@ -227,13 +229,19 @@ pub(super) fn generate_draw_layers_artifacts(
     }
 
     let motion = parse_machine_motion(object)?;
-    let image_data_url = object
+    let has_image_data_url = object
         .get("image_data_url")
         .and_then(Value::as_str)
-        .unwrap_or("")
-        .trim();
-    if image_data_url.is_empty() {
+        .is_some_and(|s| !s.trim().is_empty());
+    let has_image_file = object
+        .get("image_file")
+        .and_then(Value::as_str)
+        .is_some_and(|s| !s.trim().is_empty());
+    if !has_image_data_url && !has_image_file {
         return Err("image_data_url 不能为空".into());
+    }
+    if has_image_data_url && has_image_file {
+        return Err("image_data_url 与 image_file 不能同时提供".into());
     }
     let material = object.get("material").and_then(Value::as_str).unwrap_or("");
     validate_material_safety(material)?;
@@ -267,7 +275,7 @@ pub(super) fn generate_draw_layers_artifacts(
     if let Some(unknown) = layers_obj.keys().find(|k| {
         !matches!(
             k.as_str(),
-            "version" | "items" | "raster_image_data_url" | "raster_frame"
+            "version" | "items" | "raster_image_data_url" | "raster_image_file" | "raster_frame"
         )
     }) {
         return Err(format!("layers 不支持字段 {unknown}"));
@@ -283,11 +291,20 @@ pub(super) fn generate_draw_layers_artifacts(
         Some(Value::String(s)) if !s.trim().is_empty() => Some(s.as_str()),
         Some(_) => return Err("layers.raster_image_data_url 必须是非空字符串".into()),
     };
+    let raster_file = match layers_obj.get("raster_image_file") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(s)) if !s.trim().is_empty() => Some(s.trim()),
+        Some(_) => return Err("layers.raster_image_file 必须是非空字符串".into()),
+    };
+    if raster_url.is_some() && raster_file.is_some() {
+        return Err("layers.raster_image_data_url 与 layers.raster_image_file 不能同时提供".into());
+    }
+    let has_raster_source = raster_url.is_some() || raster_file.is_some();
     let raster_frame = match layers_obj.get("raster_frame") {
         None | Some(Value::Null) => None,
         Some(frame) => Some(parse_raster_frame(frame)?),
     };
-    if raster_url.is_some() != raster_frame.is_some() {
+    if has_raster_source != raster_frame.is_some() {
         return Err("layers.raster_image_data_url 与 layers.raster_frame 必须同时提供".into());
     }
 
@@ -368,23 +385,42 @@ pub(super) fn generate_draw_layers_artifacts(
     }
 
     let raster_decoded = if active_image.is_some() {
-        let url = raster_url.ok_or(
+        let frame = raster_frame.ok_or(
             "图片雕刻层非空时必须同时提供 layers.raster_image_data_url 与 layers.raster_frame",
         )?;
-        let frame = raster_frame.expect("raster_url 与 raster_frame 已成对校验");
-        let bytes = decode_data_url_bytes(url, "layers.raster_image_data_url")?;
-        let luma = laser_core::image_job::flatten_on_white(
-            &image::load_from_memory(&bytes).map_err(|e| format!("图片雕刻层图像加载失败: {e}"))?,
-        );
-        if luma.width() == 0 || luma.height() == 0 {
+        let bytes = if let Some(url) = raster_url {
+            decode_data_url_bytes(url, "layers.raster_image_data_url")?
+        } else if let Some(file) = raster_file {
+            super::draw::read_draw_image_file_ref(
+                file,
+                "layers.raster_image_file",
+                generated_root,
+                caches.image_roots,
+            )?
+        } else {
+            return Err(
+                "图片雕刻层非空时必须同时提供 layers.raster_image_data_url 与 layers.raster_frame"
+                    .into(),
+            );
+        };
+        let (raster_raw_sha256, stage0) =
+            super::image_upload::resolve_stage0_for_bytes(&bytes, caches.raster_dag)
+                .map_err(|e| format!("图片雕刻层{e}"))?;
+        if stage0.flat_luma.width == 0 || stage0.flat_luma.height == 0 {
             return Err("图片雕刻层图像尺寸为 0".into());
         }
-        Some((bytes, luma, frame))
+        Some((bytes, raster_raw_sha256, stage0, frame))
     } else {
         None
     };
 
-    let image_bytes = decode_data_url_bytes(image_data_url, "image_data_url")?;
+    let image_bytes = super::draw::resolve_draw_image_bytes(
+        object,
+        "image_data_url",
+        "image_file",
+        generated_root,
+        caches.image_roots,
+    )?;
     let fingerprint = crate::sha256_hex(&image_bytes);
     // 多图层只用整图宽高做排版比例，不解码像素也不做 flatten_on_white（P0）
     let (img_w, img_h) = decode_image_dimensions(&image_bytes)?;
@@ -537,7 +573,7 @@ pub(super) fn generate_draw_layers_artifacts(
     };
 
     let mut bounds: Option<(f64, f64, f64, f64)> = None;
-    if let Some((_, _, (fx, fy, fw, fh))) = &raster_decoded {
+    if let Some((_, _, _, (fx, fy, fw, fh))) = &raster_decoded {
         bounds = union_bounds(bounds, Some((*fx, *fy, fx + fw, fy + fh)));
     }
     if let Some((_, _, sketch, _, _, _)) = &engrave_setup {
@@ -598,7 +634,7 @@ pub(super) fn generate_draw_layers_artifacts(
 
     let mut raster_preview_layer: Option<(image::GrayImage, (f64, f64, f64, f64))> = None;
     let mut raster_artifacts: Option<(
-        laser_core::image_job::PreparedRaster,
+        RasterFieldMeta,
         ImageModeExtras,
         Option<(i32, i32)>,
         Option<f64>,
@@ -616,7 +652,7 @@ pub(super) fn generate_draw_layers_artifacts(
             base_spacing,
             tone_mode,
         )),
-        Some((_, raster_luma, frame)),
+        Some((_, raster_raw_sha256, stage0, frame)),
     ) = (image_setup, &raster_decoded)
     {
         let (rx_mm, ry_down_mm, rw_mm, rh_mm) = layout.rect(*frame);
@@ -635,7 +671,13 @@ pub(super) fn generate_draw_layers_artifacts(
             gray_levels: extras.gray_levels,
             pass_through: false,
         };
-        let prepared = laser_core::image_job::prepare_raster(raster_luma, &raster_options)?;
+        // 复用三级内容寻址 DAG 缓存（Stage 0/1/2 + RasterPlan），调功率/速度/遍数或矢量层参数免重算位图
+        let (spec, stage2) = resolve_stage2_raster(
+            *raster_raw_sha256,
+            stage0,
+            &raster_options,
+            caches.raster_dag,
+        )?;
         let power = params.power as i32;
         let feed_rate = params.feed as i32;
         let rect_machine_x = rx_mm;
@@ -644,16 +686,20 @@ pub(super) fn generate_draw_layers_artifacts(
             (rect_machine_x - scan.options.overscan_mm).max(0.0),
             rect_machine_y,
         );
-        let (bundle, gray_power) = write_prepared_raster_layer_body_with_analysis(
-            &prepared,
-            &extras,
-            &scan,
+        let write_params = RasterWriteParams {
+            extras: &extras,
+            scan: &scan,
             material,
             power,
             feed_rate,
-            params.passes,
-            (area_w, area_h),
+            passes: params.passes,
+            work_area: (area_w, area_h),
             origin_offset_mm,
+        };
+        let (bundle, gray_power) = write_stage2_raster_layer_body_with_analysis(
+            &spec,
+            &stage2,
+            &write_params,
             &motion.profile,
         )?;
         if bundle.code_lines == 0 {
@@ -673,16 +719,17 @@ pub(super) fn generate_draw_layers_artifacts(
         {
             warnings.push(w);
         }
+        let meta = RasterFieldMeta::from_stage2(&spec, &stage2, &extras);
         raster_preview_layer = Some((
-            prepared.preview(),
+            stage2_preview_gray_image(&spec, &stage2),
             (
                 rx_mm,
-                (height_mm - rect_machine_y - prepared.height_mm).max(0.0),
-                prepared.width_mm,
-                prepared.height_mm,
+                (height_mm - rect_machine_y - spec.height_mm).max(0.0),
+                spec.width_mm,
+                spec.height_mm,
             ),
         ));
-        raster_artifacts = Some((prepared, extras, gray_power, interval_scale, scan));
+        raster_artifacts = Some((meta, extras, gray_power, interval_scale, scan));
 
         let image_air = active_image.as_ref().and_then(|(s, _)| s.air);
         let mut meta = Map::new();
@@ -875,9 +922,15 @@ pub(super) fn generate_draw_layers_artifacts(
         });
     }
 
-    let (gcode_str, spans, gcode_lines) =
-        laser_core::gcode::write_layered_job_compact(&layer_bodies, Some(1000))
-            .map_err(str::to_owned)?;
+    let has_compact_modal = raster_artifacts
+        .as_ref()
+        .is_some_and(|(_, extras, _, _, _)| extras.compact_modal);
+    let (gcode_str, spans, gcode_lines) = laser_core::gcode::write_layered_job_compact_with_modal(
+        &layer_bodies,
+        Some(1000),
+        has_compact_modal,
+    )
+    .map_err(str::to_owned)?;
     for (index, (meta, span)) in layer_meta.iter_mut().zip(spans.iter()).enumerate() {
         debug_assert_eq!(
             meta.get("kind").and_then(Value::as_str),
@@ -889,16 +942,12 @@ pub(super) fn generate_draw_layers_artifacts(
 
     let root = generated_root.ok_or("生成目录未配置")?;
     std::fs::create_dir_all(root).map_err(|e| e.to_string())?;
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.subsec_nanos())
-        .unwrap_or(0);
-    let id = format!("draw-{}-{}-{}", unix_seconds(), nanos, std::process::id());
+    let id = next_artifact_id("draw");
 
     let img_name = format!("{id}.png");
     std::fs::write(root.join(&img_name), &image_bytes).map_err(|e| e.to_string())?;
 
-    let raster_img_name = if let Some((raster_bytes, _, _)) = &raster_decoded {
+    let raster_img_name = if let Some((raster_bytes, _, _, _)) = &raster_decoded {
         let name = format!("{id}.raster.png");
         std::fs::write(root.join(&name), raster_bytes).map_err(|e| e.to_string())?;
         Some(name)
@@ -1002,11 +1051,11 @@ pub(super) fn generate_draw_layers_artifacts(
         res_map.insert("fill_options".into(), json!(fill_val));
         res_map.insert("removed_duplicates".into(), json!(removed));
     }
-    if let Some((prepared, extras, gray_power, interval_scale, scan)) = &raster_artifacts {
+    if let Some((meta, extras, gray_power, interval_scale, scan)) = &raster_artifacts {
         if let Some(scale) = interval_scale {
             res_map.insert("line_interval_scale".into(), json!(scale));
         }
-        insert_raster_fields(&mut res_map, prepared, extras, scan, *gray_power);
+        insert_raster_fields_meta(&mut res_map, meta, extras, scan, *gray_power);
     }
     res_map.insert(
         "laser_mode".into(),

@@ -97,6 +97,7 @@ fn raster_writer_supports_scanline_and_segment() {
         dot_width_mm: 0.0,
         scan_offset_mm: 0.0,
         origin_offset_mm: (0.0, 0.0),
+        compact_modal: false,
     };
     let gcode = write_raster(&plan, 10, 2, &options).unwrap();
     assert!(gcode.contains("; Raster mode: black/white dithered scan"));
@@ -336,6 +337,7 @@ fn raster_writer_omits_redundant_m5_and_inherits_modal_feed_rate() {
         dot_width_mm: 0.0,
         scan_offset_mm: 0.0,
         origin_offset_mm: (0.0, 0.0),
+        compact_modal: false,
     };
     let gcode = write_raster(&plan, 4, 2, &options).unwrap();
     // 验证：中间各行换向处不含 M5，整个 G-code 仅在结束时出现一次 M5
@@ -387,6 +389,7 @@ fn raster_options_for_tests() -> RasterWriterOptions {
         dot_width_mm: 0.0,
         scan_offset_mm: 0.0,
         origin_offset_mm: (0.0, 0.0),
+        compact_modal: false,
     }
 }
 
@@ -529,6 +532,7 @@ fn write_raster_vertical_and_nan_options_never_panic() {
         dot_width_mm: 0.0,
         scan_offset_mm: 0.0,
         origin_offset_mm: (0.0, 0.0),
+        compact_modal: false,
     };
     let gcode = write_raster(&plan, 2, 4, &options).unwrap();
     assert!(gcode.contains("G0 X0.000 Y"), "{gcode}");
@@ -712,6 +716,7 @@ fn raster_scan_offset_shifts_alternate_rows_against_travel() {
         dot_width_mm: 0.0,
         scan_offset_mm: offset,
         origin_offset_mm: (0.0, 0.0),
+        compact_modal: false,
     };
     let burns = |gcode: &str| -> Vec<String> {
         gcode
@@ -793,6 +798,7 @@ fn p1_fast_f64_3_and_fast_writers_match_format_reference_byte_for_byte() {
         dot_width_mm: 0.04,
         scan_offset_mm: 0.2,
         origin_offset_mm: (3.25, 4.75),
+        compact_modal: false,
     };
     let g_rows = write_grayscale_raster(&rows, &table, &opts).unwrap();
     let g_flat = write_grayscale_raster_flat(&grid, &table, &opts).unwrap();
@@ -940,6 +946,7 @@ fn p1_direct_ir_analysis_matches_text_reparse_across_modes_and_overscan() {
         dot_width_mm: 0.05,
         scan_offset_mm: 0.1,
         origin_offset_mm: (2.5, 1.5),
+        compact_modal: false,
     };
 
     // 1. 标准水平蛇形 + 多行 safety_note
@@ -1020,6 +1027,7 @@ fn p1_direct_ir_analysis_matches_text_reparse_across_modes_and_overscan() {
         dot_width_mm: 0.0,
         scan_offset_mm: 0.0,
         origin_offset_mm: (0.0, 0.0),
+        compact_modal: false,
     };
     let b_clamp =
         write_raster_with_analysis(&plan_clamp, 100, 2, &opts_clamp, 1, &profile).unwrap();
@@ -1525,4 +1533,218 @@ fn option_a_layered_collinear_and_large_hull_layers_preserve_exact_combined_hull
         burn_hull(&circle_gc),
         "超 256 顶点图层合并后的最终凸包/退回结果必须与 burn_hull 完全一致"
     );
+}
+
+#[test]
+fn compact_modal_v2_roundtrips_extents_time_hull_moves_and_shrinks_payload() {
+    use crate::raster::{FlatGrid, grayscale_power_table, raster_plan_flat};
+    let (w, h) = (80usize, 40usize);
+    let mut bmp = FlatGrid::new(w, h, 255);
+    let mut levels = FlatGrid::new(w, h, 0);
+    for y in 4..h - 4 {
+        for x in 4..w - 4 {
+            if (x + y) % 3 == 0 || (x % 5 == 0 && y % 2 == 0) {
+                bmp.data[y * w + x] = 0;
+            }
+            levels.data[y * w + x] = ((x * 3 + y * 5) % 8) as u8;
+        }
+    }
+    let plan = raster_plan_flat(&bmp, "horizontal", "scanline").unwrap();
+    let profile = MotionProfile::default();
+    let base_opts = RasterWriterOptions {
+        pixel_size_mm: 0.1,
+        overscan_mm: 1.5,
+        work_area_width_mm: 100.0,
+        work_area_height_mm: 100.0,
+        power: 650,
+        feed_rate: 2400,
+        laser_mode: "M4",
+        snake_scan: true,
+        material: Some("椴木".into()),
+        safety_note: None,
+        power_scale: Some(1000),
+        dot_width_mm: 0.02,
+        scan_offset_mm: 0.1,
+        origin_offset_mm: (1.0, 2.0),
+        compact_modal: false,
+    };
+    let compact_opts = RasterWriterOptions {
+        compact_modal: true,
+        ..base_opts.clone()
+    };
+
+    // 1. 二值光栅标准模式 vs 紧缩模态 v2
+    let std_bin = write_raster_with_analysis(&plan, w, h, &base_opts, 1, &profile).unwrap();
+    let cmp_bin = write_raster_with_analysis(&plan, w, h, &compact_opts, 1, &profile).unwrap();
+    assert!(
+        cmp_bin.gcode.len() < std_bin.gcode.len() * 80 / 100,
+        "紧缩模态 v2 体积应显著小于标准输出: {} vs {}",
+        cmp_bin.gcode.len(),
+        std_bin.gcode.len()
+    );
+    assert!(cmp_bin.gcode.contains("; Format: compact-modal-v2"));
+    assert!(!std_bin.gcode.contains("compact-modal-v2"));
+    assert!(
+        cmp_bin
+            .gcode
+            .lines()
+            .filter(|l| !l.trim_start().starts_with(';'))
+            .all(|l| l.is_ascii() && l.len() <= 254),
+        "紧缩模态每条可执行指令行必须满足 ASCII 且 <= 254 字节"
+    );
+    assert_eq!(
+        motion_extents(&cmp_bin.gcode).unwrap(),
+        motion_extents(&std_bin.gcode).unwrap(),
+        "紧缩模态运动范围必须与标准输出完全一致"
+    );
+    assert_eq!(
+        burn_hull(&cmp_bin.gcode),
+        burn_hull(&std_bin.gcode),
+        "紧缩模态出光凸包必须与标准输出完全一致"
+    );
+    assert_eq!(
+        estimate_time_with(&cmp_bin.gcode, &profile),
+        estimate_time_with(&std_bin.gcode, &profile),
+        "紧缩模态工时估算必须与标准输出完全一致"
+    );
+    assert_eq!(
+        parse_moves(&cmp_bin.gcode),
+        parse_moves(&std_bin.gcode),
+        "parse_moves 对紧缩模态与标准输出必须产出完全一致的运动序列"
+    );
+    let cmp_twin = encode_twin_bundle_from_gcode(&cmp_bin.gcode, 1000.0, &[]);
+    assert_eq!(&cmp_twin[0..4], MTPB_MAGIC);
+
+    // 2. 灰度光栅标准模式 vs 紧缩模态 v2
+    let table = grayscale_power_table(8, 100, 650);
+    let std_gray =
+        write_grayscale_raster_flat_with_analysis(&levels, &table, &base_opts, 1, &profile)
+            .unwrap();
+    let cmp_gray =
+        write_grayscale_raster_flat_with_analysis(&levels, &table, &compact_opts, 1, &profile)
+            .unwrap();
+    assert!(cmp_gray.gcode.len() < std_gray.gcode.len() * 80 / 100);
+    assert_eq!(
+        motion_extents(&cmp_gray.gcode).unwrap(),
+        motion_extents(&std_gray.gcode).unwrap()
+    );
+    assert_eq!(burn_hull(&cmp_gray.gcode), burn_hull(&std_gray.gcode));
+    assert_eq!(
+        estimate_time_with(&cmp_gray.gcode, &profile),
+        estimate_time_with(&std_gray.gcode, &profile)
+    );
+    assert_eq!(parse_moves(&cmp_gray.gcode), parse_moves(&std_gray.gcode));
+}
+
+#[test]
+fn deferred_raster_gcode_matches_sync_output_byte_for_byte_and_honors_cancel() {
+    use crate::raster::{FlatGrid, grayscale_power_table, raster_plan_flat};
+    use std::sync::atomic::AtomicBool;
+
+    let repeat_ref = |program: &str, passes: u32| -> String {
+        if passes <= 1 {
+            return program.to_owned();
+        }
+        let mut out = String::new();
+        for pass in 0..passes {
+            if pass > 0 {
+                out.push_str("M5\nG90\nG0 X0 Y0\n");
+            }
+            for line in program.lines() {
+                if line.trim() == "M2" || (pass > 0 && line.trim().starts_with("G92 ")) {
+                    continue;
+                }
+                out.push_str(line);
+                out.push('\n');
+            }
+        }
+        out.push_str("M5\nM2\n");
+        out
+    };
+
+    let (w, h) = (32usize, 20usize);
+    let mut bmp = FlatGrid::new(w, h, 255);
+    let mut levels = FlatGrid::new(w, h, 0);
+    for y in 2..h - 2 {
+        for x in 2..w - 2 {
+            if (x * 7 + y * 11) % 3 == 0 {
+                bmp.data[y * w + x] = 0;
+            }
+            levels.data[y * w + x] = ((x + y) % 6) as u8;
+        }
+    }
+    let plan = raster_plan_flat(&bmp, "horizontal", "scanline").unwrap();
+    let table = grayscale_power_table(6, 80, 500);
+    let profile = MotionProfile::default();
+    let no_cancel = AtomicBool::new(false);
+    let cancelled = AtomicBool::new(true);
+
+    for compact_modal in [false, true] {
+        let opts = RasterWriterOptions {
+            pixel_size_mm: 0.1,
+            overscan_mm: 1.0,
+            work_area_width_mm: 100.0,
+            work_area_height_mm: 100.0,
+            power: 500,
+            feed_rate: 1800,
+            laser_mode: "M4",
+            snake_scan: true,
+            material: Some("椴木".into()),
+            safety_note: None,
+            power_scale: Some(1000),
+            dot_width_mm: 0.0,
+            scan_offset_mm: 0.0,
+            origin_offset_mm: (0.0, 0.0),
+            compact_modal,
+        };
+        for passes in [1_u32, 2, 3] {
+            let sync_bin =
+                write_raster_with_analysis(&plan, w, h, &opts, passes, &profile).unwrap();
+            let def_bin = prepare_raster_deferred(&plan, w, h, &opts, passes, &profile).unwrap();
+            assert_eq!(def_bin.time_estimate, sync_bin.time_estimate);
+            assert_eq!(def_bin.burn_hull, sync_bin.burn_hull);
+            assert_eq!(def_bin.extents, sync_bin.extents);
+            assert_eq!(def_bin.twin_bundle, sync_bin.twin_bundle);
+            let mat_bin =
+                String::from_utf8(def_bin.materialize_gcode_bytes(&no_cancel).unwrap()).unwrap();
+            let expected_bin = repeat_ref(&sync_bin.gcode, passes);
+            assert_eq!(
+                mat_bin, expected_bin,
+                "二值延迟物化必须与同步路径逐字节一致 (passes={passes}, compact={compact_modal})"
+            );
+            assert_eq!(
+                def_bin.total_lines,
+                expected_bin
+                    .lines()
+                    .filter(|l| !l.trim().is_empty())
+                    .count()
+            );
+            assert!(def_bin.materialize_gcode_bytes(&cancelled).is_none());
+
+            let sync_gray =
+                write_grayscale_raster_flat_with_analysis(&levels, &table, &opts, passes, &profile)
+                    .unwrap();
+            let def_gray =
+                prepare_grayscale_raster_deferred(&levels, &table, &opts, passes, &profile)
+                    .unwrap();
+            assert_eq!(def_gray.time_estimate, sync_gray.time_estimate);
+            assert_eq!(def_gray.burn_hull, sync_gray.burn_hull);
+            assert_eq!(def_gray.twin_bundle, sync_gray.twin_bundle);
+            let mat_gray =
+                String::from_utf8(def_gray.materialize_gcode_bytes(&no_cancel).unwrap()).unwrap();
+            let expected_gray = repeat_ref(&sync_gray.gcode, passes);
+            assert_eq!(
+                mat_gray, expected_gray,
+                "灰度延迟物化必须与同步路径逐字节一致 (passes={passes}, compact={compact_modal})"
+            );
+            assert_eq!(
+                def_gray.total_lines,
+                expected_gray
+                    .lines()
+                    .filter(|l| !l.trim().is_empty())
+                    .count()
+            );
+            assert!(def_gray.materialize_gcode_bytes(&cancelled).is_none());
+        }
+    }
 }

@@ -643,7 +643,6 @@ pub(crate) fn put_record(
         ));
     }
     let payload = &record.payload;
-    let (table, key) = record.kind.table();
     let text = |pointer: &str| {
         payload
             .pointer(pointer)
@@ -663,70 +662,95 @@ pub(crate) fn put_record(
             .unwrap_or(SqlValue::Null)
     };
     let stale = payload.get("stale").is_some_and(|v| v == true || v == 1);
-    let mut columns = vec![key, "status", "created_at", "updated_at", "payload"];
-    let mut values = vec![
-        SqlValue::Text(record.id.clone()),
-        SqlValue::Text(record.status.clone().unwrap_or_default()),
-        SqlValue::Real(numeric(payload.get("created_at")).unwrap_or(0.0)),
-        SqlValue::Real(updated_at(payload)),
-        SqlValue::Text(serde_json::to_string(payload)?),
-    ];
-    let mut push = |column, value| {
-        columns.push(column);
-        values.push(value);
-    };
-    match record.kind {
-        RecordKind::Workflow => {
-            for (column, pointer) in [
-                ("source_type", "/source_type"),
-                ("material", "/input/material"),
-                ("laser_mode", "/input/laser_mode"),
-                ("connection_mode", "/input/connection_mode"),
-                ("gcode_path", "/artifacts/gcode_file"),
-                ("gcode_sha256", "/artifacts/gcode_sha256"),
-            ] {
-                push(column, text(pointer));
-            }
-            push("thickness_mm", real("/input/thickness_mm"));
-            push(
-                "has_snapshot",
+    let id_val = SqlValue::Text(record.id.clone());
+    let status_val = SqlValue::Text(record.status.clone().unwrap_or_default());
+    let created_val = SqlValue::Real(numeric(payload.get("created_at")).unwrap_or(0.0));
+    let updated_val = SqlValue::Real(updated_at(payload));
+    let payload_val = SqlValue::Text(serde_json::to_string(payload)?);
+    let (sql, values): (&'static str, Vec<SqlValue>) = match record.kind {
+        RecordKind::Workflow => (
+            "INSERT INTO workflows(workflow_id,status,created_at,updated_at,payload,source_type,material,laser_mode,connection_mode,gcode_path,gcode_sha256,thickness_mm,has_snapshot,stale) \
+             VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14) \
+             ON CONFLICT(workflow_id) DO UPDATE SET \
+             status=excluded.status,created_at=excluded.created_at,updated_at=excluded.updated_at,\
+             payload=CASE WHEN json_type(workflows.payload,'$.feedback_history')='array' \
+             THEN json_set(excluded.payload,'$.feedback_history',json_extract(workflows.payload,'$.feedback_history')) \
+             ELSE excluded.payload END,\
+             source_type=excluded.source_type,material=excluded.material,laser_mode=excluded.laser_mode,\
+             connection_mode=excluded.connection_mode,gcode_path=excluded.gcode_path,gcode_sha256=excluded.gcode_sha256,\
+             thickness_mm=excluded.thickness_mm,has_snapshot=excluded.has_snapshot,stale=excluded.stale",
+            vec![
+                id_val,
+                status_val,
+                created_val,
+                updated_val,
+                payload_val,
+                text("/source_type"),
+                text("/input/material"),
+                text("/input/laser_mode"),
+                text("/input/connection_mode"),
+                text("/artifacts/gcode_file"),
+                text("/artifacts/gcode_sha256"),
+                real("/input/thickness_mm"),
                 SqlValue::Integer(i64::from(
                     payload
                         .get("confirmation_snapshot")
                         .and_then(Value::as_object)
                         .is_some_and(|v| !v.is_empty()),
                 )),
-            );
-            push("stale", SqlValue::Integer(i64::from(stale)));
-        }
-        RecordKind::TextTask => {
-            for name in ["text", "material", "laser_mode", "task_dir"] {
-                push(name, text(&format!("/{name}")));
-            }
-            push("thickness_mm", real("/thickness_mm"));
-            push(
-                "attempt_count",
+                SqlValue::Integer(i64::from(stale)),
+            ],
+        ),
+        RecordKind::TextTask => (
+            "INSERT INTO text_tasks(task_id,status,created_at,updated_at,payload,text,material,laser_mode,task_dir,thickness_mm,attempt_count,stale) \
+             VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12) \
+             ON CONFLICT(task_id) DO UPDATE SET \
+             status=excluded.status,created_at=excluded.created_at,updated_at=excluded.updated_at,\
+             payload=excluded.payload,text=excluded.text,material=excluded.material,\
+             laser_mode=excluded.laser_mode,task_dir=excluded.task_dir,thickness_mm=excluded.thickness_mm,\
+             attempt_count=excluded.attempt_count,stale=excluded.stale",
+            vec![
+                id_val,
+                status_val,
+                created_val,
+                updated_val,
+                payload_val,
+                text("/text"),
+                text("/material"),
+                text("/laser_mode"),
+                text("/task_dir"),
+                real("/thickness_mm"),
                 SqlValue::Integer(
                     payload
                         .get("attempts")
                         .and_then(Value::as_array)
                         .map_or(0, |v| v.len()) as i64,
                 ),
-            );
-            push("stale", SqlValue::Integer(i64::from(stale)));
-        }
-        RecordKind::Job => {
-            for name in [
-                "workflow_id",
-                "port",
-                "host",
-                "expected_gcode_sha256",
-                "calibration_id",
-            ] {
-                push(name, text(&format!("/{name}")));
-            }
-            push(
-                "transport",
+                SqlValue::Integer(i64::from(stale)),
+            ],
+        ),
+        RecordKind::Job => (
+            "INSERT INTO jobs(job_id,status,created_at,updated_at,payload,workflow_id,port,host,expected_gcode_sha256,calibration_id,transport,gcode_path,baudrate,http_port,telnet_port,process_id,progress_lines,timeout,started_at,finished_at,progress_updated_at) \
+             VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21) \
+             ON CONFLICT(job_id) DO UPDATE SET \
+             status=excluded.status,created_at=excluded.created_at,updated_at=excluded.updated_at,\
+             payload=excluded.payload,workflow_id=excluded.workflow_id,port=excluded.port,host=excluded.host,\
+             expected_gcode_sha256=excluded.expected_gcode_sha256,calibration_id=excluded.calibration_id,\
+             transport=excluded.transport,gcode_path=excluded.gcode_path,baudrate=excluded.baudrate,\
+             http_port=excluded.http_port,telnet_port=excluded.telnet_port,process_id=excluded.process_id,\
+             progress_lines=excluded.progress_lines,timeout=excluded.timeout,started_at=excluded.started_at,\
+             finished_at=excluded.finished_at,progress_updated_at=excluded.progress_updated_at",
+            vec![
+                id_val,
+                status_val,
+                created_val,
+                updated_val,
+                payload_val,
+                text("/workflow_id"),
+                text("/port"),
+                text("/host"),
+                text("/expected_gcode_sha256"),
+                text("/calibration_id"),
                 SqlValue::Text(
                     payload
                         .get("transport")
@@ -734,60 +758,44 @@ pub(crate) fn put_record(
                         .unwrap_or("")
                         .into(),
                 ),
-            );
-            push("gcode_path", text("/prepared/gcode_file"));
-            for name in [
-                "baudrate",
-                "http_port",
-                "telnet_port",
-                "process_id",
-                "progress_lines",
-            ] {
-                push(name, integer(&format!("/{name}")));
-            }
-            for name in [
-                "timeout",
-                "started_at",
-                "finished_at",
-                "progress_updated_at",
-            ] {
-                push(name, real(&format!("/{name}")));
-            }
-        }
-        RecordKind::Calibration => {
-            for name in [
-                "material",
-                "laser_mode",
-                "engraving_mode",
-                "matrix_kind",
-                "job_id",
-            ] {
-                push(name, text(&format!("/{name}")));
-            }
-            push("thickness_mm", real("/thickness_mm"));
-            push("gcode_path", text("/gcode_file"));
-            push(
-                "selected_cell_number",
+                text("/prepared/gcode_file"),
+                integer("/baudrate"),
+                integer("/http_port"),
+                integer("/telnet_port"),
+                integer("/process_id"),
+                integer("/progress_lines"),
+                real("/timeout"),
+                real("/started_at"),
+                real("/finished_at"),
+                real("/progress_updated_at"),
+            ],
+        ),
+        RecordKind::Calibration => (
+            "INSERT INTO calibrations(calibration_id,status,created_at,updated_at,payload,material,laser_mode,engraving_mode,matrix_kind,job_id,thickness_mm,gcode_path,selected_cell_number) \
+             VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13) \
+             ON CONFLICT(calibration_id) DO UPDATE SET \
+             status=excluded.status,created_at=excluded.created_at,updated_at=excluded.updated_at,\
+             payload=excluded.payload,material=excluded.material,laser_mode=excluded.laser_mode,\
+             engraving_mode=excluded.engraving_mode,matrix_kind=excluded.matrix_kind,job_id=excluded.job_id,\
+             thickness_mm=excluded.thickness_mm,gcode_path=excluded.gcode_path,selected_cell_number=excluded.selected_cell_number",
+            vec![
+                id_val,
+                status_val,
+                created_val,
+                updated_val,
+                payload_val,
+                text("/material"),
+                text("/laser_mode"),
+                text("/engraving_mode"),
+                text("/matrix_kind"),
+                text("/job_id"),
+                real("/thickness_mm"),
+                text("/gcode_file"),
                 integer("/selected_cell/cell_number"),
-            );
-        }
-    }
-    let placeholders = (1..=values.len())
-        .map(|i| format!("?{i}"))
-        .collect::<Vec<_>>()
-        .join(",");
-    let updates = columns.iter().skip(1).map(|c| {
-        if record.kind == RecordKind::Workflow && *c == "payload" {
-            "payload=CASE WHEN json_type(workflows.payload,'$.feedback_history')='array'
-             THEN json_set(excluded.payload,'$.feedback_history',json_extract(workflows.payload,'$.feedback_history'))
-             ELSE excluded.payload END".to_owned()
-        } else { format!("{c}=excluded.{c}") }
-    }).collect::<Vec<_>>().join(",");
-    let sql = format!(
-        "INSERT INTO {table}({}) VALUES({placeholders}) ON CONFLICT({key}) DO UPDATE SET {updates}",
-        columns.join(",")
-    );
-    let mut stmt = connection.prepare_cached(&sql)?;
+            ],
+        ),
+    };
+    let mut stmt = connection.prepare_cached(sql)?;
     stmt.execute(rusqlite::params_from_iter(values))?;
     Ok(())
 }

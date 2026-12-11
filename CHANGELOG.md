@@ -4,6 +4,13 @@
 
 ## [Unreleased]
 
+### 完成 P3 光栅三级内容寻址缓存、原始二进制上传与可选后台刀路落盘（2026-12-11）
+
+- **现象**：光栅预览每次调功率、速度、过扫描都要重新读盘、解码、重采样、抖动并同步写出整份 `.gcode`；图片上传走 Base64 JSON，约膨胀 33%，接近 20 MiB 的图传不上来；全局状态转移锁让不同任务的预览互相阻塞，材料库每次预览都读 SQLite。
+- **根因与修复**：新增 `raster_dag_cache`，按原图 SHA-256 → 网格与反相 → 色调参数分三级缓存，统一 224 MiB 字节预算真 LRU；新增 `POST /api/upload/raw`（强制 `application/octet-stream`，鉴权、后缀白名单与 20 MiB 上限同 `/api/upload`），`/api/draw/preview` 可传 `image_file`；新增 `defer_gcode`（默认 `false`）后台落盘，落盘前记录不含冻结 SHA，发送、审批、走边框、对位与下载都先等落盘再走原有全部门禁；状态锁改 64 路分片，材料库按写入代数缓存；可选 `compact_modal`（默认关，待实机评估）。默认请求的 G-code 逐字节不变。
+- **验证**：`node scripts/verify.mjs --finish` 通过（Rust 2000 项、P3 专项 10 项含 `p3_defer_gcode_opt_in_and_all_safety_gates`，E2E 41/41，浏览器测试与快更）；基准 1000² 调参命中 `defer_gcode` 2.86 ms、同步 8.67 ms，2000² 为 9.72 / 30.25 ms，未达“< 5 ms”目标；12 并发 954 req/s。未接实体激光机实测。
+- **关联**：`crates/laser-api/src/{raster_dag_cache,gcode_materializer,workflow,routes/workflow,generation/{image_upload,draw,draw_layers},materials}.rs`、`crates/laser-core/src/{image_job,gcode/{raster,job}}.rs`、`crates/laser-runtime/src/db/{mod,materials}.rs`、`frontend/src/{api/client.js,pages/{HomePage,DrawPage}.jsx}`、`docs/developer/api-contracts.md`。
+
 ### 修复审查检出的关光门禁、跨机能力残留、掉线误判与前端急停通道缺陷（2026-12-11）
 
 - **现象**：握手在 `$$` 之后收到 `ALARM:` 时 `laser_off` 被拒、M5 不发；连接 B 机（延迟握手）后未指定目标的预览仍用 A 机的行程与气泵；FluidNC Telnet 槽位占满或串口持久会话 EOF / 写失败时在线检测误判或漏判；前端表单选中的通道与真实连接不同时急停发错通道，点另一张通道卡会断开真实连接且失败后界面仍显示未连接；孪生页 WebGL 上下文丢失后空白、`MTPB` 栅格尺寸无上限、SSE `done` 后任务未结束时状态冻结。
