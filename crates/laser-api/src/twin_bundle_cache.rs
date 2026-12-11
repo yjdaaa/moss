@@ -6,7 +6,8 @@
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, Condvar, Mutex, RwLock};
+use std::time::{Duration, Instant};
 
 const MAX_CACHE_BYTES: usize = 32 * 1024 * 1024;
 const MAX_SINGLE_ENTRY_BYTES: usize = 16 * 1024 * 1024;
@@ -64,9 +65,32 @@ impl CacheState {
     }
 }
 
+/// 同时进行的缓存未命中编译上限：每次未命中最多读入 128 MiB 源文本，
+/// 不设限时 64 个 HTTP 线程可瞬间占用数 GiB 内存。
+const MAX_CONCURRENT_COMPILES: usize = 2;
+
 pub(crate) struct TwinBundleCache {
     tick: AtomicU64,
     state: RwLock<CacheState>,
+    compiling: Mutex<usize>,
+    compile_released: Condvar,
+}
+
+/// 持有期间占用一个编译名额，析构时归还并唤醒等待者。
+pub(crate) struct CompileSlot<'a> {
+    cache: &'a TwinBundleCache,
+}
+
+impl Drop for CompileSlot<'_> {
+    fn drop(&mut self) {
+        let mut active = self
+            .cache
+            .compiling
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        *active = active.saturating_sub(1);
+        self.cache.compile_released.notify_one();
+    }
 }
 
 impl Default for TwinBundleCache {
@@ -84,7 +108,28 @@ impl TwinBundleCache {
                 pending: HashMap::new(),
                 total_bytes: 0,
             }),
+            compiling: Mutex::new(0),
+            compile_released: Condvar::new(),
         }
+    }
+
+    /// 在 `wait` 内等待一个编译名额；超时返回 `None`（调用方应回 503 + `Retry-After`）。
+    pub(crate) fn acquire_compile_slot(&self, wait: Duration) -> Option<CompileSlot<'_>> {
+        let deadline = Instant::now() + wait;
+        let mut active = self.compiling.lock().unwrap_or_else(|e| e.into_inner());
+        while *active >= MAX_CONCURRENT_COMPILES {
+            let remaining = deadline.checked_duration_since(Instant::now())?;
+            let (guard, timeout) = self
+                .compile_released
+                .wait_timeout(active, remaining)
+                .unwrap_or_else(|e| e.into_inner());
+            active = guard;
+            if timeout.timed_out() && *active >= MAX_CONCURRENT_COMPILES {
+                return None;
+            }
+        }
+        *active += 1;
+        Some(CompileSlot { cache: self })
     }
 
     pub(crate) fn get(&self, gcode_file: &str, gcode_sha256: &str) -> Option<(Arc<Vec<u8>>, bool)> {
@@ -229,6 +274,17 @@ mod tests {
             cache.get("c.gcode", "sha-c").map(|(_, imm)| imm),
             Some(false)
         );
+    }
+
+    #[test]
+    fn compile_slots_are_bounded_and_released_on_drop() {
+        let cache = TwinBundleCache::new();
+        let wait = Duration::from_millis(20);
+        let a = cache.acquire_compile_slot(wait).expect("slot 1");
+        let _b = cache.acquire_compile_slot(wait).expect("slot 2");
+        assert!(cache.acquire_compile_slot(wait).is_none());
+        drop(a);
+        assert!(cache.acquire_compile_slot(wait).is_some());
     }
 
     #[test]

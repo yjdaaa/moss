@@ -95,6 +95,25 @@ pub(crate) fn status_report_to_live_json(
     })
 }
 
+/// 在调用方已持有 `persistent_session` 槽锁时复核“仍已连接且目标一致”，返回权威的 `deferred_handshake`。
+/// `set_laser_connected(false)` 等先清连通标记 / 目标、再取槽锁清会话；因此持槽锁时读到“已连接”，
+/// 随后的清理必然排在本次写入之后，不会出现断开后槽里残留打开的串口 / Telnet 会话。
+/// 锁序固定为 槽锁 → 目标读锁；目标写锁持有期间从不再取槽锁，无死锁。
+fn connected_deferred_handshake_under_slot_lock(
+    laser_connected: &std::sync::atomic::AtomicBool,
+    laser_connected_target: &std::sync::RwLock<Option<ConnectedTargetState>>,
+    target_key: &str,
+) -> Option<bool> {
+    if !laser_connected.load(std::sync::atomic::Ordering::Acquire) {
+        return None;
+    }
+    laser_connected_target.read().ok().and_then(|slot| {
+        slot.as_ref()
+            .filter(|cur| cur.target_key == target_key)
+            .map(|cur| cur.deferred_handshake)
+    })
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn recycle_clean_raw_transport(
     persistent_session: &PersistentSessionSlot,
@@ -116,13 +135,12 @@ pub(crate) fn recycle_clean_raw_transport(
         return;
     }
     let target_key = crate::machine_profiles::connection_target_key(spec);
-    let Some(deferred_handshake) = laser_connected_target.read().ok().and_then(|slot| {
+    if !laser_connected_target.read().ok().is_some_and(|slot| {
         slot.as_ref()
-            .filter(|cur| cur.target_key == target_key)
-            .map(|cur| cur.deferred_handshake)
-    }) else {
+            .is_some_and(|cur| cur.target_key == target_key)
+    }) {
         return;
-    };
+    }
     let canonical = spec.canonical_target_key();
     let open_mutex = crate::jobs::target_open_mutex(open_locks, &canonical);
     let Ok(_open_guard) = open_mutex.try_lock() else {
@@ -153,6 +171,17 @@ pub(crate) fn recycle_clean_raw_transport(
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         if slot.is_some() || raw_transport.is_estop_latched() {
+            return;
+        }
+        // 持槽锁复核：前面的检查与此处之间若已完整执行过断开，不得再把会话停进槽里
+        let Some(deferred_handshake) = connected_deferred_handshake_under_slot_lock(
+            laser_connected,
+            laser_connected_target,
+            &target_key,
+        ) else {
+            return;
+        };
+        if shutdown_requested.load(std::sync::atomic::Ordering::Acquire) {
             return;
         }
         slot.replace(PersistentTargetSession {
@@ -393,21 +422,24 @@ impl ApiService {
         {
             return;
         }
-        let Some(authoritative_deferred) =
-            self.laser_connected_target.read().ok().and_then(|slot| {
-                slot.as_ref()
-                    .filter(|cur| cur.target_key == session.target_key)
-                    .map(|cur| cur.deferred_handshake)
-            })
-        else {
-            return;
-        };
-        session.deferred_handshake = authoritative_deferred;
         let replaced = {
             let mut slot = self
                 .persistent_session
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
+            // 持槽锁复核：上面的检查与此处之间若已完整执行过 `set_laser_connected(false)`，
+            // 不得再把打开的会话停进槽里（会话随参数在锁外析构关闭）。
+            let Some(deferred_handshake) = connected_deferred_handshake_under_slot_lock(
+                &self.laser_connected,
+                &self.laser_connected_target,
+                &session.target_key,
+            ) else {
+                return;
+            };
+            if self.is_shutdown_requested() || session.raw_transport.is_estop_latched() {
+                return;
+            }
+            session.deferred_handshake = deferred_handshake;
             slot.replace(session)
         };
         drop(replaced);

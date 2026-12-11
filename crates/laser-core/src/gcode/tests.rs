@@ -1262,30 +1262,26 @@ fn option_a_layered_compact_and_direct_ir_vector_outline_match_text_reference() 
         },
     ];
     let compact_layers = vec![
-        CompactLayerBody {
-            kind: LayerKind::Engrave,
-            power: 650,
-            feed_rate: 1800,
-            passes: 2,
-            laser_mode: "M4",
-            air: Some(AirAssistCommand::M8),
-            body_bytes: body_a.body_bytes,
-            code_lines: body_a.code_lines,
-            ends_with_s0: body_a.ends_with_s0,
-            trusted_generated: true,
-        },
-        CompactLayerBody {
-            kind: LayerKind::Cut,
-            power: 900,
-            feed_rate: 500,
-            passes: 1,
-            laser_mode: "M4",
-            air: Some(AirAssistCommand::M7),
-            body_bytes: body_b.body_bytes,
-            code_lines: body_b.code_lines,
-            ends_with_s0: body_b.ends_with_s0,
-            trusted_generated: true,
-        },
+        CompactLayerBody::untrusted(
+            LayerKind::Engrave,
+            650,
+            1800,
+            2,
+            "M4",
+            Some(AirAssistCommand::M8),
+            body_a.body_bytes,
+        )
+        .trusted_from_writer(body_a.code_lines, body_a.ends_with_s0),
+        CompactLayerBody::untrusted(
+            LayerKind::Cut,
+            900,
+            500,
+            1,
+            "M4",
+            Some(AirAssistCommand::M7),
+            body_b.body_bytes,
+        )
+        .trusted_from_writer(body_b.code_lines, body_b.ends_with_s0),
     ];
     let (legacy_gc, legacy_meta) = write_layered_job(&legacy_layers, Some(1000)).unwrap();
     let (compact_gc, compact_meta, compact_lines) =
@@ -1424,30 +1420,26 @@ fn option_a_layered_collinear_and_large_hull_layers_preserve_exact_combined_hull
 
     let (layered_gc, _, _) = write_layered_job_compact(
         &[
-            CompactLayerBody {
-                kind: LayerKind::Cut,
-                power: 600,
-                feed_rate: 1500,
-                passes: 1,
-                laser_mode: "M4",
-                air: Some(AirAssistCommand::M8),
-                body_bytes: b_line.body_bytes,
-                code_lines: b_line.code_lines,
-                ends_with_s0: b_line.ends_with_s0,
-                trusted_generated: true,
-            },
-            CompactLayerBody {
-                kind: LayerKind::Engrave,
-                power: 600,
-                feed_rate: 1500,
-                passes: 1,
-                laser_mode: "M4",
-                air: None,
-                body_bytes: b_box.body_bytes.clone(),
-                code_lines: b_box.code_lines,
-                ends_with_s0: b_box.ends_with_s0,
-                trusted_generated: true,
-            },
+            CompactLayerBody::untrusted(
+                LayerKind::Cut,
+                600,
+                1500,
+                1,
+                "M4",
+                Some(AirAssistCommand::M8),
+                b_line.body_bytes,
+            )
+            .trusted_from_writer(b_line.code_lines, b_line.ends_with_s0),
+            CompactLayerBody::untrusted(
+                LayerKind::Engrave,
+                600,
+                1500,
+                1,
+                "M4",
+                None,
+                b_box.body_bytes.clone(),
+            )
+            .trusted_from_writer(b_box.code_lines, b_box.ends_with_s0),
         ],
         Some(1000),
     )
@@ -1500,30 +1492,26 @@ fn option_a_layered_collinear_and_large_hull_layers_preserve_exact_combined_hull
     let combined_circle = convex_hull(c2);
     let (circle_gc, _, _) = write_layered_job_compact(
         &[
-            CompactLayerBody {
-                kind: LayerKind::Cut,
-                power: 600,
-                feed_rate: 1500,
-                passes: 1,
-                laser_mode: "M4",
-                air: None,
-                body_bytes: b_circle.body_bytes,
-                code_lines: b_circle.code_lines,
-                ends_with_s0: b_circle.ends_with_s0,
-                trusted_generated: true,
-            },
-            CompactLayerBody {
-                kind: LayerKind::Engrave,
-                power: 600,
-                feed_rate: 1500,
-                passes: 1,
-                laser_mode: "M4",
-                air: None,
-                body_bytes: b_box.body_bytes.clone(),
-                code_lines: b_box.code_lines,
-                ends_with_s0: b_box.ends_with_s0,
-                trusted_generated: true,
-            },
+            CompactLayerBody::untrusted(
+                LayerKind::Cut,
+                600,
+                1500,
+                1,
+                "M4",
+                None,
+                b_circle.body_bytes,
+            )
+            .trusted_from_writer(b_circle.code_lines, b_circle.ends_with_s0),
+            CompactLayerBody::untrusted(
+                LayerKind::Engrave,
+                600,
+                1500,
+                1,
+                "M4",
+                None,
+                b_box.body_bytes.clone(),
+            )
+            .trusted_from_writer(b_box.code_lines, b_box.ends_with_s0),
         ],
         Some(1000),
     )

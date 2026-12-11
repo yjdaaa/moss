@@ -4,6 +4,13 @@
 
 ## [Unreleased]
 
+### 收口审查遗留缺陷：孪生 bundle 内容校验、会话残留、审计附件、G20 与圆弧建模和程序控制绕过（2026-12-11）
+
+- **现象**：孪生 bundle 按记录 SHA 缓存却不校验文件内容，预览后文件被改仍会以 `immutable` 缓存新几何，且每次未命中可并发读 128 MiB；并发断开时持久会话可残留在槽位；过程记录的 G-code 附件延后拷贝，源文件被改后附件不再是当时那份；桌面运行时本机任意进程可调用 `/api/connection/check`、`disconnect`、`presence`；上传 G-code 的孪生预览忽略 G20、把 G2/G3 当弦线、单独的 `S` 或 `M5` 之后的 `S` 也点亮激光；`G 92`、`M 2` 等带空格写法可绕过分层 body 的程序控制检查。
+- **根因与修复**：`/api/twin/bundle` 未命中时先对文件文本算 SHA-256，与记录不符返回 409 `no-store` 且不入缓存，并以 2 个并发编译槽限流（超时 503 `Retry-After`）；持久会话在槽位锁内复核连接目标；G-code 附件按冻结的 `gcode_sha256` 边拷贝边校验，其余附件入队记指纹并在拷贝前后核对，不符记 `attachment_failed`；连接检查、断开、在线探测改用 `is_manual_workbench_caller`（有桌面会话时不再信任回环，无桌面会话的 `moss-host serve` 与 E2E 不受影响）；孪生编码支持 G20 与圆弧细分，激光只由 `M3`/`M4` 点亮并与 `motion_segments` 同口径；`CompactLayerBody` 字段私有化，改由 `untrusted` / `trusted_from_writer` 构造，程序控制检查改用固件同口径词法；`api-contracts.md` 同步 §2.4、§3.2、§3.3。行为变更：上述三个连接路由对本机无桌面会话头的回环调用返回 403。
+- **验证**：新增 bundle 文件变更 409 与编译槽 503、持久会话竞态、桌面会话门禁、附件重写与 SHA 校验、仅读头解码、G20 / 圆弧 / M5 后 `S` / 与 `motion_segments` 一致性、13 种程序控制绕过写法等单测；`node scripts/verify.mjs --finish` 在隔离 worktree 内验证。未接实体激光机实测，未对运行中的桌面程序跑 `scripts/laser-bench`。
+- **关联**：`crates/laser-core/src/gcode/{twin_bundle,job,preview}.rs`、`crates/laser-api/src/{service,twin_bundle_cache,process_trace,routes/{workflow,device},generation/{mod,draw_layers}}.rs`、`crates/laser-runtime/src/process_trace{,/directory}.rs`、`docs/developer/api-contracts.md`。
+
 ### 完成 P3 光栅三级内容寻址缓存、原始二进制上传与可选后台刀路落盘（2026-12-11）
 
 - **现象**：光栅预览每次调功率、速度、过扫描都要重新读盘、解码、重采样、抖动并同步写出整份 `.gcode`；图片上传走 Base64 JSON，约膨胀 33%，接近 20 MiB 的图传不上来；全局状态转移锁让不同任务的预览互相阻塞，材料库每次预览都读 SQLite。

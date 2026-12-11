@@ -3,6 +3,7 @@
 //! 浏览器 `ArrayBuffer` 零拷贝直建 `Float32Array` / `DataTexture` / WebGL VBO，免去数十 MB 文本解析与 GB 级堆分配。
 
 use super::parse::for_each_word;
+use super::preview::tessellate_arc;
 use super::raster::{PreparedScanline, RasterWriterOptions};
 use crate::raster::{FlatGrid, RasterPlan};
 
@@ -21,6 +22,8 @@ pub const MTPB_MASK_U8: u32 = 2;
 const DEFAULT_TRAVEL_RATE_MM_MIN: f64 = 3000.0;
 const DEFAULT_FEED_RATE_MM_MIN: f64 = 1200.0;
 const MAX_AUTO_RASTER_DIM: usize = 4096;
+/// 单份 G-code 中圆弧拆分点预算；耗尽后余下的圆弧退化为首尾弦（与预览预算语义一致，但上限放宽以免漏掉大文件的圆弧范围）。
+const TWIN_ARC_POINT_BUDGET: usize = 4_000_000;
 
 #[inline]
 const fn align4(n: usize) -> usize {
@@ -545,9 +548,14 @@ pub fn encode_twin_bundle_from_gcode(
     };
 
     let mut distance_abs = true;
-    let mut motion_g1 = false;
-    let mut spindle_armed = false;
-    let mut explicit_m5 = false;
+    // 单位换算到 mm（G20 = 25.4）；与 `motion_extents` / `preview_toolpath` 一致，随 G20/G21 模态切换
+    let mut unit = 1.0_f64;
+    // 模态运动码 0..=3（G0/G1/G2/G3）；G2/G3 在 G17（XY）平面按弦高容差拆成折线
+    let mut motion: u8 = 0;
+    let mut xy_plane = true;
+    let mut arc_budget = TWIN_ARC_POINT_BUDGET;
+    // 主轴模式只由 M3/M4 开启；M5/M2/M30 关闭。单独的 `S>0` 绝不点亮激光（对齐 GRBL 与 `motion_segments`）
+    let mut spindle: u8 = 0;
     let mut coolant: u8 = 0; // 0=none, 1=M7, 2=M8
     let mut uses_air_assist = false;
     let mut cur_power = 0.0_f64;
@@ -611,11 +619,15 @@ pub fn encode_twin_bundle_from_gcode(
 
         let mut has_any_word = false;
         let mut is_g92 = false;
-        let mut saw_s = false;
+        let mut has_g20 = false;
+        let mut has_g21 = false;
         let mut word_x: Option<f64> = None;
         let mut word_y: Option<f64> = None;
         let mut word_z: Option<f64> = None;
-        let mut is_arc = false;
+        let mut word_i: Option<f64> = None;
+        let mut word_j: Option<f64> = None;
+        let mut word_r: Option<f64> = None;
+        let mut word_f: Option<f64> = None;
 
         if !trimmed.starts_with('$') && !trimmed.starts_with('%') {
             for_each_word(raw_line, |letter, value| {
@@ -625,34 +637,35 @@ pub fn encode_twin_bundle_from_gcode(
                 has_any_word = true;
                 match letter {
                     b'G' => {
-                        let code = value.round() as i32;
-                        match code {
-                            0 => motion_g1 = false,
-                            1 => motion_g1 = true,
-                            2 | 3 => {
-                                motion_g1 = true;
-                                is_arc = true;
+                        let rounded = value.round();
+                        if (value - rounded).abs() < 1e-9 {
+                            match rounded as i32 {
+                                0 => motion = 0,
+                                1 => motion = 1,
+                                2 => motion = 2,
+                                3 => motion = 3,
+                                17 => xy_plane = true,
+                                18 | 19 => xy_plane = false,
+                                20 => has_g20 = true,
+                                21 => has_g21 = true,
+                                90 => distance_abs = true,
+                                91 => distance_abs = false,
+                                92 => is_g92 = true,
+                                _ => {}
                             }
-                            90 => distance_abs = true,
-                            91 => distance_abs = false,
-                            92 => is_g92 = true,
-                            _ => {}
                         }
                     }
                     b'M' => {
                         let code = value.round() as i32;
                         match code {
-                            3 | 4 => {
-                                spindle_armed = true;
-                                explicit_m5 = false;
-                            }
-                            5 | 2 | 30 => {
-                                spindle_armed = false;
-                                explicit_m5 = true;
+                            3 => spindle = 3,
+                            4 => spindle = 4,
+                            // M5 只关主轴；已编程的 S 值保留（GRBL 里之后再 M3/M4 会恢复它）
+                            5 => spindle = 0,
+                            2 | 30 => {
+                                spindle = 0;
                                 cur_power = 0.0;
-                                if code == 2 || code == 30 {
-                                    coolant = 0;
-                                }
+                                coolant = 0;
                             }
                             7 => {
                                 coolant = 1;
@@ -666,17 +679,14 @@ pub fn encode_twin_bundle_from_gcode(
                             _ => {}
                         }
                     }
-                    b'S' => {
-                        cur_power = value.max(0.0);
-                        saw_s = true;
-                        if cur_power > 0.0 && !explicit_m5 {
-                            spindle_armed = true;
-                        }
-                    }
-                    b'F' if value > 0.0 => cur_feed = value,
+                    b'S' => cur_power = value.max(0.0),
+                    b'F' if value > 0.0 => word_f = Some(value),
                     b'X' => word_x = Some(value),
                     b'Y' => word_y = Some(value),
                     b'Z' => word_z = Some(value),
+                    b'I' => word_i = Some(value),
+                    b'J' => word_j = Some(value),
+                    b'R' => word_r = Some(value),
                     _ => {}
                 }
             });
@@ -692,142 +702,180 @@ pub fn encode_twin_bundle_from_gcode(
         if !has_any_word {
             continue;
         }
-        if saw_s && cur_power > 0.0 && motion_g1 {
-            spindle_armed = true;
-            explicit_m5 = false;
+        // 单位模式作用于整行（含同行的 F / 坐标 / I J R），所以在读完整行后再换算
+        if has_g20 {
+            unit = 25.4;
         }
+        if has_g21 {
+            unit = 1.0;
+        }
+        if let Some(f) = word_f {
+            cur_feed = f * unit;
+        }
+        let is_arc = matches!(motion, 2 | 3);
+        let motion_g1 = motion != 0;
 
-        let next_x = match word_x {
-            Some(v) if is_g92 || distance_abs => v,
-            Some(v) => x + v,
+        let end_x = match word_x {
+            Some(v) if is_g92 || distance_abs => v * unit,
+            Some(v) => x + v * unit,
             None => x,
         };
-        let next_y = match word_y {
-            Some(v) if is_g92 || distance_abs => v,
-            Some(v) => y + v,
+        let end_y = match word_y {
+            Some(v) if is_g92 || distance_abs => v * unit,
+            Some(v) => y + v * unit,
             None => y,
         };
-        let next_z = match word_z {
-            Some(v) if is_g92 || distance_abs => v,
-            Some(v) => z + v,
+        let end_z = match word_z {
+            Some(v) if is_g92 || distance_abs => v * unit,
+            Some(v) => z + v * unit,
             None => z,
         };
 
         if is_g92 {
-            x = next_x;
-            y = next_y;
-            z = next_z;
+            x = end_x;
+            y = end_y;
+            z = end_z;
             continue;
         }
 
-        if word_x.is_some() || word_y.is_some() || word_z.is_some() {
-            let dx = next_x - x;
-            let dy = next_y - y;
-            let dz = next_z - z;
-            let len = (dx * dx + dy * dy + dz * dz).sqrt();
-            if len > 1e-6 {
-                let is_cut = motion_g1 && spindle_armed && cur_power > 0.0;
-                let power_ratio = if is_cut {
-                    (cur_power / scale).clamp(0.0, 1.0)
-                } else {
-                    0.0
+        // 仅给 I/J 的圆弧（终点省略）是固件接受的整圆写法，同样要画出来
+        let arc_without_end = is_arc && (word_i.is_some() || word_j.is_some());
+        if word_x.is_some() || word_y.is_some() || word_z.is_some() || arc_without_end {
+            // G2/G3 在 G17 平面按预览同一套弦高容差拆成折线；半径无效 / 预算耗尽 / G18、G19 平面退化为首尾弦
+            let waypoints = if is_arc && xy_plane {
+                tessellate_arc(
+                    (x, y),
+                    (end_x, end_y),
+                    motion == 3,
+                    word_r.map(|r| r * unit),
+                    (word_i.unwrap_or(0.0) * unit, word_j.unwrap_or(0.0) * unit),
+                    &mut arc_budget,
+                )
+            } else {
+                None
+            };
+            let seg_count = waypoints.as_ref().map_or(1, Vec::len);
+            let start_z = z;
+            for k in 0..seg_count {
+                let (next_x, next_y) = match &waypoints {
+                    Some(points) => points[k],
+                    None => (end_x, end_y),
                 };
-                let eff_feed = if motion_g1 {
-                    cur_feed
+                let next_z = if k + 1 == seg_count {
+                    end_z
                 } else {
-                    DEFAULT_TRAVEL_RATE_MM_MIN
+                    start_z + (end_z - start_z) * (k + 1) as f64 / seg_count as f64
                 };
-                let dt = len / (eff_feed.max(1.0) / 60.0);
+                let dx = next_x - x;
+                let dy = next_y - y;
+                let dz = next_z - z;
+                let len = (dx * dx + dy * dy + dz * dz).sqrt();
+                if len > 1e-6 {
+                    let is_cut = cur_power > 0.0 && (spindle == 3 || (spindle == 4 && motion_g1));
+                    let power_ratio = if is_cut {
+                        (cur_power / scale).clamp(0.0, 1.0)
+                    } else {
+                        0.0
+                    };
+                    let eff_feed = if motion_g1 {
+                        cur_feed
+                    } else {
+                        DEFAULT_TRAVEL_RATE_MM_MIN
+                    };
+                    let dt = len / (eff_feed.max(1.0) / 60.0);
 
-                min_x = min_x.min(x).min(next_x);
-                max_x = max_x.max(x).max(next_x);
-                min_y = min_y.min(y).min(next_y);
-                max_y = max_y.max(y).max(next_y);
-                min_z = min_z.min(z).min(next_z);
-                max_z = max_z.max(z).max(next_z);
+                    min_x = min_x.min(x).min(next_x);
+                    max_x = max_x.max(x).max(next_x);
+                    min_y = min_y.min(y).min(next_y);
+                    max_y = max_y.max(y).max(next_y);
+                    min_z = min_z.min(z).min(next_z);
+                    max_z = max_z.max(z).max(next_z);
 
-                total_len += len;
-                if is_cut {
-                    cut_len += len;
-                    cut_sec += dt;
-                    laser_line_count = laser_line_count.saturating_add(1);
-                    if is_arc || dy.abs() > 1e-4 || dz.abs() > 1e-4 || z.abs() > 1e-4 {
-                        raster_eligible = false;
-                    } else if raster_eligible {
-                        burn_min_x = burn_min_x.min(x).min(next_x);
-                        burn_max_x = burn_max_x.max(x).max(next_x);
-                        burn_min_y = burn_min_y.min(y);
-                        burn_max_y = burn_max_y.max(y);
-                    }
-                } else {
-                    rapid_len += len;
-                    rapid_sec += dt;
-                    if dz.abs() > 1e-4 {
-                        raster_eligible = false;
-                    }
-                }
-                total_sec += dt;
-
-                let pwr_u8 = if is_cut {
-                    let q = (power_ratio * 255.0).round().clamp(1.0, 255.0) as u8;
-                    if let Some(prev) = first_burn_power_u8 {
-                        if prev != q {
-                            uniform_burn_power = false;
+                    total_len += len;
+                    if is_cut {
+                        cut_len += len;
+                        cut_sec += dt;
+                        if k == 0 {
+                            laser_line_count = laser_line_count.saturating_add(1);
+                        }
+                        if is_arc || dy.abs() > 1e-4 || dz.abs() > 1e-4 || z.abs() > 1e-4 {
+                            raster_eligible = false;
+                        } else if raster_eligible {
+                            burn_min_x = burn_min_x.min(x).min(next_x);
+                            burn_max_x = burn_max_x.max(x).max(next_x);
+                            burn_min_y = burn_min_y.min(y);
+                            burn_max_y = burn_max_y.max(y);
                         }
                     } else {
-                        first_burn_power_u8 = Some(q);
+                        rapid_len += len;
+                        rapid_sec += dt;
+                        if dz.abs() > 1e-4 {
+                            raster_eligible = false;
+                        }
                     }
-                    q
-                } else {
-                    0
-                };
+                    total_sec += dt;
 
-                let layer_idx_nibble: u8 = if !layer_spans.is_empty() {
-                    if let Some(p_idx) = current_prepared {
-                        layer_spans
-                            .iter()
-                            .position(|&(s, e)| p_idx >= s && p_idx < e)
-                            .unwrap_or_else(|| {
-                                if p_idx < layer_spans[0].0 {
-                                    0
-                                } else {
-                                    layer_spans.len() - 1
-                                }
-                            })
-                            .min(14) as u8
+                    let pwr_u8 = if is_cut {
+                        let q = (power_ratio * 255.0).round().clamp(1.0, 255.0) as u8;
+                        if let Some(prev) = first_burn_power_u8 {
+                            if prev != q {
+                                uniform_burn_power = false;
+                            }
+                        } else {
+                            first_burn_power_u8 = Some(q);
+                        }
+                        q
+                    } else {
+                        0
+                    };
+
+                    let layer_idx_nibble: u8 = if !layer_spans.is_empty() {
+                        if let Some(p_idx) = current_prepared {
+                            layer_spans
+                                .iter()
+                                .position(|&(s, e)| p_idx >= s && p_idx < e)
+                                .unwrap_or_else(|| {
+                                    if p_idx < layer_spans[0].0 {
+                                        0
+                                    } else {
+                                        layer_spans.len() - 1
+                                    }
+                                })
+                                .min(14) as u8
+                        } else {
+                            15
+                        }
+                    } else if let Some(c_idx) = active_comment_layer {
+                        c_idx.min(14) as u8
                     } else {
                         15
-                    }
-                } else if let Some(c_idx) = active_comment_layer {
-                    c_idx.min(14) as u8
-                } else {
-                    15
-                };
+                    };
 
-                let seg_flags = u8::from(is_cut)
-                    | (u8::from(motion_g1) << 1)
-                    | ((coolant & 0x03) << 2)
-                    | ((layer_idx_nibble & 0x0f) << 4);
+                    let seg_flags = u8::from(is_cut)
+                        | (u8::from(motion_g1) << 1)
+                        | ((coolant & 0x03) << 2)
+                        | ((layer_idx_nibble & 0x0f) << 4);
 
-                vec_payload.endpoints.extend_from_slice(&[
-                    x as f32,
-                    y as f32,
-                    z as f32,
-                    next_x as f32,
-                    next_y as f32,
-                    next_z as f32,
-                ]);
-                vec_payload.cum_sec.push(total_sec as f32);
-                vec_payload.cum_len.push(total_len as f32);
-                vec_payload.line_num.push(total_lines);
-                vec_payload.feed_rate.push(eff_feed as f32);
-                vec_payload.power_u8.push(pwr_u8);
-                vec_payload.flags_u8.push(seg_flags);
-                vec_payload.count += 1;
+                    vec_payload.endpoints.extend_from_slice(&[
+                        x as f32,
+                        y as f32,
+                        z as f32,
+                        next_x as f32,
+                        next_y as f32,
+                        next_z as f32,
+                    ]);
+                    vec_payload.cum_sec.push(total_sec as f32);
+                    vec_payload.cum_len.push(total_len as f32);
+                    vec_payload.line_num.push(total_lines);
+                    vec_payload.feed_rate.push(eff_feed as f32);
+                    vec_payload.power_u8.push(pwr_u8);
+                    vec_payload.flags_u8.push(seg_flags);
+                    vec_payload.count += 1;
+                }
+                x = next_x;
+                y = next_y;
+                z = next_z;
             }
-            x = next_x;
-            y = next_y;
-            z = next_z;
         }
     }
 
@@ -1437,5 +1485,161 @@ M2
         assert_eq!(tp_flags & MTPB_FLAG_HAS_RASTER, MTPB_FLAG_HAS_RASTER);
         assert_eq!(read_u32(&tp_bytes, 84), 80);
         assert_eq!(read_f32(&tp_bytes, MTPB_HEADER_BYTES + 28), 2.0);
+    }
+
+    // 头部字段偏移（见 `serialize_twin_bundle`）：bounds = [min_x, max_x, min_y, max_y, min_z, max_z]
+    fn header_bounds(bytes: &[u8]) -> [f32; 6] {
+        std::array::from_fn(|i| read_f32(bytes, 24 + i * 4))
+    }
+
+    #[test]
+    fn inch_gcode_is_scaled_to_mm_for_bounds_length_and_time() {
+        // F60 英寸/分 = 1524 mm/min = 25.4 mm/s：走 1 英寸应为 25.4 mm、1 秒
+        let bytes = encode_twin_bundle_from_gcode(
+            "G20 G90\nM4 S0\nG0 X0 Y0\nG1 X1 Y0 S500 F60\nM5\n",
+            1000.0,
+            &[],
+        );
+        let bounds = header_bounds(&bytes);
+        assert!((bounds[1] - 25.4).abs() < 1e-3, "max_x={}", bounds[1]);
+        assert!((read_f32(&bytes, 56) - 25.4).abs() < 1e-3, "cut_length");
+        assert!((read_f32(&bytes, 64) - 1.0).abs() < 1e-3, "cut_seconds");
+
+        // 相对模式 + G21 切回毫米：单位随模态切换，G20 在行内晚于坐标字也作用于整行
+        let mixed = encode_twin_bundle_from_gcode(
+            "G91\nM4 S0\nG1 X1 S500 F600 G20\nG21\nG1 X2\nM5\n",
+            1000.0,
+            &[],
+        );
+        assert!((read_f32(&mixed, 56) - 27.4).abs() < 1e-3, "25.4 + 2");
+    }
+
+    #[test]
+    fn arcs_are_tessellated_instead_of_chords_and_full_circles_are_kept() {
+        // 四分之一圆（G3，圆心 (0,0)，半径 10）：弧长 5π ≈ 15.708，包围盒 0..10
+        let quarter = encode_twin_bundle_from_gcode(
+            "G21 G90\nM4 S0\nG0 X10 Y0\nG3 X0 Y10 I-10 J0 S500 F600\nM5\n",
+            1000.0,
+            &[],
+        );
+        assert!(read_u32(&quarter, 72) > 4, "圆弧必须拆成多段而不是一条弦");
+        let cut = read_f32(&quarter, 56);
+        assert!((cut - 15.708).abs() < 0.05, "cut_length={cut}");
+        let b = header_bounds(&quarter);
+        assert!(b[0] > -0.05 && b[1] < 10.05 && b[2] > -0.05 && b[3] < 10.05);
+
+        // 起终点重合的 G2 整圆：长度 20π，旧实现 len==0 被整段丢弃
+        let circle = encode_twin_bundle_from_gcode(
+            "G21 G90\nM4 S0\nG0 X10 Y0\nG2 X10 Y0 I-10 J0 S500 F600\nM5\n",
+            1000.0,
+            &[],
+        );
+        let cut = read_f32(&circle, 56);
+        assert!((cut - 62.832).abs() < 0.1, "full circle cut_length={cut}");
+        let b = header_bounds(&circle);
+        assert!(
+            b[0] < -9.95 && b[1] > 9.95 && b[2] < -9.95 && b[3] > 9.95,
+            "{b:?}"
+        );
+
+        // 省略终点、只给 I 的整圆（固件接受）
+        let i_only = encode_twin_bundle_from_gcode(
+            "G21 G90\nM4 S0\nG0 X10 Y0\nG3 I-5 S500 F600\nM5\n",
+            1000.0,
+            &[],
+        );
+        let cut = read_f32(&i_only, 56);
+        assert!(
+            (cut - 31.416).abs() < 0.05,
+            "I-only circle cut_length={cut}"
+        );
+
+        // R 写法半圆（R5，弦长 10）：弧长 5π
+        let r_form = encode_twin_bundle_from_gcode(
+            "G21 G90\nM4 S0\nG0 X0 Y0\nG2 X10 Y0 R5 S500 F600\nM5\n",
+            1000.0,
+            &[],
+        );
+        let cut = read_f32(&r_form, 56);
+        assert!((cut - 15.708).abs() < 0.05, "R arc cut_length={cut}");
+
+        // 英制圆弧：I/J/R 与终点同样换算（半径 1 英寸整圆 = 2π×25.4）
+        let inch_circle = encode_twin_bundle_from_gcode(
+            "G20 G90\nM4 S0\nG0 X1 Y0\nG2 X1 Y0 I-1 J0 S500 F60\nM5\n",
+            1000.0,
+            &[],
+        );
+        let cut = read_f32(&inch_circle, 56);
+        assert!((cut - 159.57).abs() < 0.5, "inch circle cut_length={cut}");
+
+        // 圆弧模态延续到后续只带坐标的行
+        let modal = encode_twin_bundle_from_gcode(
+            "G21 G90\nM4 S0\nG0 X10 Y0\nG3 X0 Y10 I-10 J0 S500 F600\nX-10 Y0 I0 J-10\nM5\n",
+            1000.0,
+            &[],
+        );
+        let cut = read_f32(&modal, 56);
+        assert!((cut - 31.416).abs() < 0.1, "modal arc cut_length={cut}");
+    }
+
+    #[test]
+    fn laser_arms_only_via_m3_m4_and_stays_off_after_m5() {
+        // 没有 M3/M4：单独的 S>0 不点亮激光（GRBL 主轴默认关闭）
+        let no_spindle =
+            encode_twin_bundle_from_gcode("G21 G90\nG1 X10 Y0 S500 F600\n", 1000.0, &[]);
+        assert_eq!(read_f32(&no_spindle, 56), 0.0, "cut_length");
+        assert_eq!(read_u32(&no_spindle, 16), 0, "laser_line_count");
+        assert_eq!(read_u32(&no_spindle, 72), 1);
+
+        // M5 之后再写 `G1 ... S500` 不得重新点亮
+        let after_m5 = encode_twin_bundle_from_gcode(
+            "G21 G90\nM4 S0\nG1 X10 Y0 S500 F600\nM5\nG1 X20 Y0 S500\nG1 X30 Y0\n",
+            1000.0,
+            &[],
+        );
+        assert!(
+            (read_f32(&after_m5, 56) - 10.0).abs() < 1e-3,
+            "仅 M5 前的 10 mm 出光"
+        );
+        assert!(
+            (read_f32(&after_m5, 52) - 20.0).abs() < 1e-3,
+            "M5 后 20 mm 不出光"
+        );
+        assert_eq!(read_u32(&after_m5, 16), 1);
+
+        // 再次 M4 才重新武装
+        let rearm = encode_twin_bundle_from_gcode(
+            "G21 G90\nM4 S0\nG1 X10 Y0 S500 F600\nM5\nG1 X20 Y0\nM4\nG1 X30 Y0\n",
+            1000.0,
+            &[],
+        );
+        assert!(
+            (read_f32(&rearm, 56) - 20.0).abs() < 1e-3,
+            "M4 重新武装后再出光 10 mm"
+        );
+    }
+
+    #[test]
+    fn twin_burn_length_agrees_with_motion_segments_for_straight_programs() {
+        use crate::gcode::parse::motion_segments;
+        let programs = [
+            "G21 G90\nM4 S0\nG1 X10 Y0 S500 F600\nM5\nG1 X20 Y0 S500\nG0 X0 Y0\n",
+            "G21 G90\nG1 X10 Y0 S500 F600\nG1 X10 Y10\n",
+            "G21 G90\nM3 S400\nG0 X5 Y0\nG1 X5 Y5 F600\nM5\nG0 X0 Y0\n",
+            "G21 G90\nM4 S0\nG0 X5 Y0\nG1 X10 Y0 S300 F600\nG0 X0 Y0 S0\nM4 S250\nG1 X0 Y10\n",
+        ];
+        for program in programs {
+            let burn_from_segments: f64 = motion_segments(program, 3000.0)
+                .iter()
+                .filter(|seg| seg.laser)
+                .map(|seg| seg.length)
+                .sum();
+            let bytes = encode_twin_bundle_from_gcode(program, 1000.0, &[]);
+            let cut = f64::from(read_f32(&bytes, 56));
+            assert!(
+                (cut - burn_from_segments).abs() < 1e-3,
+                "孪生出光长度 {cut} 与工时估算口径 {burn_from_segments} 不一致：{program:?}"
+            );
+        }
     }
 }

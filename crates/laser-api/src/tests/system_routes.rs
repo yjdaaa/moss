@@ -269,6 +269,59 @@ fn check_connection(service: &ApiService, port: u16, ctx: Option<laser_contracts
     };
 }
 
+/// 桌面版里工作台总带桌面会话：不带会话的本机回环进程不能改连通态，
+/// 否则任何本机进程都能 check / disconnect 翻转 `laser_connected`，绕过“未连接 → 语音 / MCP 拦截”门禁。
+#[test]
+fn desktop_session_required_for_connection_check_disconnect_and_presence() {
+    let temp = tempfile::tempdir().unwrap();
+    let service = cors_test_service().with_runtime_path(temp.path().to_path_buf());
+    let session = service.enable_desktop_session().unwrap();
+
+    // 回环无会话的握手探测不得记下连接 / 翻转连通态
+    check_connection(&service, fake_grbl_handshake(1), None);
+    assert!(!service.is_laser_connected());
+    assert!(service.verified_connection().is_none());
+
+    // 带会话的桌面端握手成功后才翻成已连接
+    let port = fake_grbl_handshake(1);
+    let body = serde_json::json!({
+        "connection_mode": "network", "network_host": "127.0.0.1",
+        "network_telnet_port": port, "network_timeout": 2
+    });
+    let (status, _) = desktop_request(
+        &service,
+        "POST",
+        "/api/connection/check",
+        Some(&body),
+        Some(&session),
+    );
+    assert_eq!(status, 200);
+    assert!(service.is_laser_connected());
+
+    // 回环无会话：disconnect / presence 一律 403，连通态不变
+    for route in ["/api/connection/disconnect", "/api/connection/presence"] {
+        let (status, json) =
+            desktop_request(&service, "POST", route, Some(&serde_json::json!({})), None);
+        assert_eq!(status, 403, "{route}: {json}");
+        assert_eq!(
+            json["detail"]["error_code"],
+            "connection_control_not_allowed"
+        );
+        assert!(service.is_laser_connected(), "{route} must not flip state");
+    }
+
+    // 带会话的桌面端可以断开
+    let (status, _) = desktop_request(
+        &service,
+        "POST",
+        "/api/connection/disconnect",
+        Some(&serde_json::json!({})),
+        Some(&session),
+    );
+    assert_eq!(status, 200);
+    assert!(!service.is_laser_connected());
+}
+
 /// n73：工作台握手成功的连接被记下并写进设置（重启后还在）；握手失败、或语音 / 接入点调用的检查不记。
 #[test]
 fn workbench_handshake_success_is_remembered_for_ai_tools() {
@@ -6383,6 +6436,98 @@ impl laser_device::DeviceTransport for BrokenWriteTransport {
     fn read_line(&self) -> Result<Option<String>, String> {
         Ok(None)
     }
+}
+
+/// 复审：`store_persistent_session` / `recycle_clean_raw_transport` 通过连通检查后、取槽锁前若已完整执行过断开，
+/// 不得把打开的会话停进槽里（持槽锁复核）。测试持有槽锁卡住两个写入者，再在其背后断开。
+#[test]
+fn persistent_session_not_parked_when_disconnect_races_before_slot_replace() {
+    use std::sync::Arc;
+
+    let spec = laser_device::ConnectionSpec::Serial {
+        port: "COM7".into(),
+        baud_rate: 115_200,
+    };
+    let target_key = crate::machine_profiles::connection_target_key(&spec);
+    let canonical = spec.canonical_target_key();
+    let make_session = || crate::service::PersistentTargetSession {
+        target_key: target_key.clone(),
+        canonical_target: canonical.clone(),
+        raw_transport: Arc::new(laser_device::FakeGrbl::new(Vec::<String>::new())),
+        deferred_handshake: false,
+    };
+    let disconnect_behind_the_back = |service: &ApiService| {
+        // 等同 `set_laser_connected(false)` 的前半段（清标记与目标）；槽清理排在后面，会被被测写入者抢先
+        *service.laser_connected_target.write().unwrap() = None;
+        service
+            .laser_connected
+            .store(false, std::sync::atomic::Ordering::Release);
+    };
+
+    // store_persistent_session
+    let service = Arc::new(ApiService::new(
+        test_loopback_settings(),
+        laser_contracts::builtin_material_library(),
+    ));
+    service.set_laser_connected_spec(&spec);
+    let slot_guard = service.persistent_session.lock().unwrap();
+    let worker = {
+        let service = service.clone();
+        let session = make_session();
+        std::thread::spawn(move || service.store_persistent_session(session))
+    };
+    std::thread::sleep(std::time::Duration::from_millis(100));
+    disconnect_behind_the_back(&service);
+    drop(slot_guard);
+    worker.join().unwrap();
+    assert!(
+        !service.has_persistent_session(),
+        "store_persistent_session parked a session after disconnect"
+    );
+
+    // recycle_clean_raw_transport
+    let service = Arc::new(ApiService::new(
+        test_loopback_settings(),
+        laser_contracts::builtin_material_library(),
+    ));
+    service.set_laser_connected_spec(&spec);
+    let slot_guard = service.persistent_session.lock().unwrap();
+    let worker = {
+        let service = service.clone();
+        let spec = spec.clone();
+        std::thread::spawn(move || {
+            crate::service::recycle_clean_raw_transport(
+                &service.persistent_session,
+                &service.laser_connected,
+                &service.laser_connected_target,
+                &service.shutdown_requested,
+                &service.active_jobs,
+                &service.uncertain_jobs,
+                &service.short_io_targets,
+                &service.target_open_locks,
+                &service.guardian_wake,
+                &spec,
+                Arc::new(laser_device::FakeGrbl::new(Vec::<String>::new())),
+            )
+        })
+    };
+    std::thread::sleep(std::time::Duration::from_millis(100));
+    disconnect_behind_the_back(&service);
+    drop(slot_guard);
+    worker.join().unwrap();
+    assert!(
+        !service.has_persistent_session(),
+        "recycle_clean_raw_transport parked a session after disconnect"
+    );
+
+    // 对照：仍连接时两条路径都应正常停进槽
+    let service = ApiService::new(
+        test_loopback_settings(),
+        laser_contracts::builtin_material_library(),
+    );
+    service.set_laser_connected_spec(&spec);
+    service.store_persistent_session(make_session());
+    assert!(service.has_persistent_session());
 }
 
 /// 复审 #4：持久串口句柄探活读到 EOF / 写失败时，即使端口仍在枚举表里、或连接时未枚举，也必须判定掉线；

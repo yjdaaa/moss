@@ -1363,7 +1363,16 @@ impl ApiService {
                 continue;
             };
             let stem = format!("{}-{key}", workflow_id.unwrap_or("preview"));
-            let saved = trace.copy_file("laser", &stem, &source);
+            // G-code 已冻结 SHA-256：后台复制时按内容校验，排队期间被改写的文件不会被当成同一份刀路留档
+            let frozen_sha = (*key == "gcode_file")
+                .then(|| artifacts.get("gcode_sha256").and_then(|v| v.as_str()))
+                .flatten()
+                .map(str::trim)
+                .filter(|sha| !sha.is_empty());
+            let saved = match frozen_sha {
+                Some(sha) => trace.copy_file_verified("laser", &stem, &source, sha),
+                None => trace.copy_file("laser", &stem, &source),
+            };
             if let Some(path) = &saved {
                 saved_names.push(path.clone());
             }

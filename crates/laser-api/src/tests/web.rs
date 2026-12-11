@@ -1281,6 +1281,91 @@ fn twin_bundle_route_serves_mtpb_binary_and_enforces_auth_and_cache() {
     assert_eq!(&resp2[sep2 + 4..], body1);
 }
 
+fn twin_bundle_service_with_record(
+    dir: &std::path::Path,
+    gcode_text: &str,
+) -> (ApiService, std::path::PathBuf) {
+    let generated = dir.join("generated_assets");
+    std::fs::create_dir_all(&generated).unwrap();
+    let gcode_path = generated.join("img-twin-sha.gcode");
+    std::fs::write(&gcode_path, gcode_text).unwrap();
+    let service = ApiService::new(
+        test_loopback_settings(),
+        laser_contracts::builtin_material_library(),
+    )
+    .with_generated_root(generated.clone())
+    .with_preview_roots(vec![generated]);
+    service.with_effective_store(|store| {
+        store
+            .put(&laser_runtime::StoredRecord {
+                kind: laser_runtime::RecordKind::Workflow,
+                id: "wf-twin-sha".into(),
+                status: Some("preview_ready".into()),
+                payload: serde_json::json!({
+                    "workflow_id": "wf-twin-sha",
+                    "status": "preview_ready",
+                    "artifacts": {
+                        "gcode_file": "img-twin-sha.gcode",
+                        "gcode_sha256": crate::sha256_hex(gcode_text.as_bytes()),
+                        "power_scale": 1000,
+                    }
+                }),
+            })
+            .unwrap();
+    });
+    (service, gcode_path)
+}
+
+#[test]
+fn twin_bundle_rejects_file_changed_after_preview_and_never_caches_it() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let original = "G21\nG90\nM4 S0\nG0 X0 Y0\nG1 X20 Y0 S500 F1200\nM5\nM2\n";
+    let (service, gcode_path) = twin_bundle_service_with_record(dir.path(), original);
+    // 预览之后文件被改动（SHA-256 与记录不再一致）
+    std::fs::write(
+        &gcode_path,
+        "G21\nG90\nM4 S0\nG0 X0 Y0\nG1 X90 Y90 S900 F1200\nM5\nM2\n",
+    )
+    .unwrap();
+    let req = b"GET /api/twin/bundle?workflow_id=wf-twin-sha HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n";
+    let resp = service.handle_http(req);
+    let text = String::from_utf8_lossy(&resp);
+    assert!(text.starts_with("HTTP/1.1 409 Conflict"), "{text}");
+    assert!(text.contains("Cache-Control: no-store"), "{text}");
+    assert!(!text.contains("immutable"));
+    // 不得写入缓存：把文件改回原样前再请求仍然 409；改回后才能编译成功
+    let again = service.handle_http(req);
+    assert!(String::from_utf8_lossy(&again).starts_with("HTTP/1.1 409 Conflict"));
+    std::fs::write(&gcode_path, original).unwrap();
+    let ok = service.handle_http(req);
+    assert!(String::from_utf8_lossy(&ok).starts_with("HTTP/1.1 200 OK"));
+}
+
+#[test]
+fn twin_bundle_returns_503_with_retry_after_when_compile_slots_exhausted() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let original = "G21\nG90\nM4 S0\nG0 X0 Y0\nG1 X20 Y0 S500 F1200\nM5\nM2\n";
+    let (service, _) = twin_bundle_service_with_record(dir.path(), original);
+    let wait = std::time::Duration::from_millis(10);
+    let _a = service
+        .twin_bundle_cache
+        .acquire_compile_slot(wait)
+        .unwrap();
+    let _b = service
+        .twin_bundle_cache
+        .acquire_compile_slot(wait)
+        .unwrap();
+    let resp = service.handle_http(
+        b"GET /api/twin/bundle?workflow_id=wf-twin-sha HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n",
+    );
+    let text = String::from_utf8_lossy(&resp);
+    assert!(
+        text.starts_with("HTTP/1.1 503 Service Unavailable"),
+        "{text}"
+    );
+    assert!(text.contains("Retry-After: 2"), "{text}");
+}
+
 #[test]
 fn streaming_sse_pushes_live_updates_and_closes_on_shutdown() {
     use std::io::{BufRead, BufReader, Write};

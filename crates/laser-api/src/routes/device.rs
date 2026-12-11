@@ -1,15 +1,5 @@
 use super::super::*;
 
-pub(crate) fn is_authenticated_workbench_caller(ctx: &laser_contracts::CallerContext) -> bool {
-    matches!(
-        ctx,
-        laser_contracts::CallerContext::Desktop | laser_contracts::CallerContext::Loopback
-    ) || matches!(
-        ctx,
-        laser_contracts::CallerContext::Lan { pairing_id } if !pairing_id.is_empty()
-    )
-}
-
 impl ApiService {
     pub(super) fn route_device(
         &self,
@@ -228,7 +218,7 @@ impl ApiService {
             Ok(value) => value,
             Err(error) => return http_json(400, failure(error, None)),
         };
-        let is_workbench = is_authenticated_workbench_caller(ctx);
+        let is_workbench = self.is_manual_workbench_caller(ctx);
         if self.should_block_disconnected_non_workbench(&object, ctx) {
             return http_json(
                 200,
@@ -318,7 +308,7 @@ impl ApiService {
         body: &[u8],
         ctx: &laser_contracts::CallerContext,
     ) -> Vec<u8> {
-        if !is_authenticated_workbench_caller(ctx) {
+        if !self.is_manual_workbench_caller(ctx) {
             return http_json(
                 403,
                 failure(
@@ -392,7 +382,7 @@ impl ApiService {
         body: &[u8],
         ctx: &laser_contracts::CallerContext,
     ) -> Vec<u8> {
-        if !is_authenticated_workbench_caller(ctx) {
+        if !self.is_manual_workbench_caller(ctx) {
             return http_json(
                 403,
                 failure(

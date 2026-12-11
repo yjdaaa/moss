@@ -382,3 +382,31 @@ pub(crate) fn next_workflow_id() -> String {
     let seq = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     format!("wf-{}-{seq}", unix_seconds())
 }
+
+#[cfg(test)]
+mod decode_dimensions_tests {
+    use super::decode_image_dimensions;
+
+    fn valid_png() -> Vec<u8> {
+        let img = image::RgbaImage::from_pixel(8, 4, image::Rgba([10, 20, 30, 255]));
+        let mut out = Vec::new();
+        image::DynamicImage::ImageRgba8(img)
+            .write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Png)
+            .unwrap();
+        out
+    }
+
+    /// 仅读图头：头部合法但像素数据损坏时仍能取到宽高（文档 §3.2 如实声明不校验像素数据）；
+    /// 完整解码才会暴露损坏，无法识别的字节则在头部阶段就被拒绝。
+    #[test]
+    fn header_only_decode_accepts_corrupt_body_but_full_decode_rejects_it() {
+        let png = valid_png();
+        // 头部（含 IDAT 块头）完好，压缩的像素数据只留 1 字节、IEND 缺失
+        let idat = png.windows(4).position(|w| w == b"IDAT").unwrap();
+        let truncated = &png[..idat + 5];
+        assert_eq!(decode_image_dimensions(truncated).unwrap(), (8, 4));
+        assert!(image::load_from_memory(truncated).is_err());
+        assert!(decode_image_dimensions(b"definitely not an image").is_err());
+        assert_eq!(decode_image_dimensions(&png).unwrap(), (8, 4));
+    }
+}

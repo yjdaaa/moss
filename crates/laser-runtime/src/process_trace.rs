@@ -35,7 +35,7 @@ use serde_json::{Map, Value};
 mod directory;
 #[cfg(test)]
 use directory::day_dirs;
-use directory::{TraceDirectory, append_line, day_record_size};
+use directory::{SourceFingerprint, TraceDirectory, append_line, day_record_size};
 
 /// 过程记录时间戳类型（调用方可在请求开始时采样，与记录本身的 `at` 格式完全一致）。
 pub type TraceTimestamp = DateTime<Local>;
@@ -134,6 +134,8 @@ enum WriteOp {
         rel: String,
         source: PathBuf,
         size: u64,
+        fingerprint: SourceFingerprint,
+        expected_sha256: Option<String>,
     },
     Sweep {
         directory: Arc<TraceDirectory>,
@@ -586,7 +588,39 @@ impl ProcessTrace {
 
     /// 复制一个已有文件作为附件（激光生成的预览图、G-code 等），返回相对路径。
     /// 调用线程仅校验元数据与入队，实际流式拷贝在后台写线程完成，避免阻塞 HTTP 请求并节省整文件内存拷贝。
+    ///
+    /// 入队时记录源文件指纹，后台复制前后会核对；源文件在排队期间被改写或替换时附件改记 `attachment_failed`，
+    /// 不会静默附上不同内容。
     pub fn copy_file(&self, domain: &str, stem: &str, source: &Path) -> Option<String> {
+        self.copy_file_inner(domain, stem, source, None)
+    }
+
+    /// 同 [`copy_file`](Self::copy_file)，但调用方已有冻结的 SHA-256（如 G-code 的 `gcode_sha256`）：
+    /// 后台流式复制时计算摘要并比对，不一致则删除已写出的附件并改记 `attachment_failed`。
+    pub fn copy_file_verified(
+        &self,
+        domain: &str,
+        stem: &str,
+        source: &Path,
+        expected_sha256: &str,
+    ) -> Option<String> {
+        let expected = expected_sha256.trim();
+        let valid = expected.len() == 64 && expected.bytes().all(|b| b.is_ascii_hexdigit());
+        self.copy_file_inner(
+            domain,
+            stem,
+            source,
+            valid.then(|| expected.to_ascii_lowercase()),
+        )
+    }
+
+    fn copy_file_inner(
+        &self,
+        domain: &str,
+        stem: &str,
+        source: &Path,
+        expected_sha256: Option<String>,
+    ) -> Option<String> {
         if !self.enabled() {
             return None;
         }
@@ -598,8 +632,8 @@ impl ProcessTrace {
         if is_audio_ext(&ext) && self.audio_paused_for_low_disk(domain) {
             return None;
         }
-        let size = match fs::metadata(source) {
-            Ok(meta) if meta.is_file() => meta.len(),
+        let (size, fingerprint) = match fs::metadata(source) {
+            Ok(meta) if meta.is_file() => (meta.len(), SourceFingerprint::of(&meta)),
             Ok(_) => {
                 self.record(
                     domain,
@@ -667,6 +701,8 @@ impl ProcessTrace {
             rel: rel.clone(),
             source: source.to_path_buf(),
             size,
+            fingerprint,
+            expected_sha256,
         };
         if tx.send(op).is_err() {
             *slot = None;
@@ -1027,8 +1063,15 @@ fn writer_loop(
                 rel,
                 source,
                 size,
+                fingerprint,
+                expected_sha256,
             } => {
-                let result = directory.copy_attachment(&rel, &source);
+                let result = directory.copy_attachment(
+                    &rel,
+                    &source,
+                    &fingerprint,
+                    expected_sha256.as_deref(),
+                );
                 queued.fetch_sub(size, Ordering::AcqRel);
                 if let Err(error) = &result {
                     writer.write(
@@ -2003,5 +2046,80 @@ mod tests {
             events.iter().any(|e| e["kind"] == "attachment_failed"),
             "缺失文件应记录 attachment_failed: {events:?}"
         );
+    }
+
+    fn failed_attachment_events(trace: &ProcessTrace) -> Vec<Value> {
+        let timeline: String = day_files(trace)
+            .iter()
+            .filter_map(|day| fs::read_to_string(day.join(TIMELINE_JSONL)).ok())
+            .collect();
+        timeline
+            .lines()
+            .map(|l| serde_json::from_str::<Value>(l).unwrap())
+            .filter(|e| e["kind"] == "attachment_failed")
+            .collect()
+    }
+
+    fn attachment_files(trace: &ProcessTrace) -> Vec<std::path::PathBuf> {
+        let mut out = Vec::new();
+        for day in day_files(trace) {
+            for entry in fs::read_dir(day.join("laser-files")).into_iter().flatten() {
+                out.push(entry.unwrap().path());
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn copy_file_rejects_source_rewritten_while_queued() {
+        let tmp = tempfile::tempdir().unwrap();
+        let trace = ProcessTrace::new(tmp.path());
+        let src = tmp.path().join("job.gcode");
+        fs::write(&src, b"G1 X1 S100\n").unwrap();
+        let resume = trace.pause_writer_for_test();
+        // 写线程被挂起：入队后、复制前改写源文件（长度也变）
+        trace.copy_file("laser", "job-gcode", &src).unwrap();
+        fs::write(&src, b"G1 X99 S1000 F9999\nG1 X0\n").unwrap();
+        resume.send(()).unwrap();
+        trace.flush();
+        assert!(
+            attachment_files(&trace).is_empty(),
+            "不一致的内容不得留作附件"
+        );
+        let failed = failed_attachment_events(&trace);
+        assert_eq!(failed.len(), 1, "{failed:?}");
+        assert!(failed[0]["error"].as_str().unwrap().contains("改动或替换"));
+    }
+
+    #[test]
+    fn copy_file_verified_checks_content_against_frozen_sha256() {
+        let tmp = tempfile::tempdir().unwrap();
+        let trace = ProcessTrace::new(tmp.path());
+        let src = tmp.path().join("job.gcode");
+        let original = b"G21\nG1 X10 S300\nM5\n";
+        fs::write(&src, original).unwrap();
+        let sha = hex::encode(<sha2::Sha256 as sha2::Digest>::digest(original));
+
+        // 内容一致：正常附上
+        let rel = trace
+            .copy_file_verified("laser", "ok", &src, &sha)
+            .expect("入队");
+        trace.flush();
+        assert_eq!(fs::read(trace.dir().join(&rel)).unwrap(), original);
+        assert!(failed_attachment_events(&trace).is_empty());
+
+        // 同长度改写（指纹里长度相同），按 SHA 仍能发现
+        fs::write(&src, b"G21\nG1 X99 S900\nM5\n").unwrap();
+        let rel_bad = trace
+            .copy_file_verified("laser", "bad", &src, &sha)
+            .expect("入队");
+        trace.flush();
+        assert!(
+            !trace.dir().join(&rel_bad).exists(),
+            "SHA 不符的附件必须删除"
+        );
+        let failed = failed_attachment_events(&trace);
+        assert_eq!(failed.len(), 1, "{failed:?}");
+        assert!(failed[0]["error"].as_str().unwrap().contains("SHA-256"));
     }
 }

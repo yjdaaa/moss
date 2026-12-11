@@ -339,18 +339,16 @@ fn bench_vector_scene() {
     )
     .expect("write_steps_body_with_analysis");
     let (gcode_compact, _, compact_lines) = write_layered_job_compact(
-        &[CompactLayerBody {
-            kind: LayerKind::Engrave,
-            power: 600,
-            feed_rate: 2400,
-            passes: 1,
-            laser_mode: "M4",
-            air: None,
-            body_bytes: body_ir.body_bytes,
-            code_lines: body_ir.code_lines,
-            ends_with_s0: body_ir.ends_with_s0,
-            trusted_generated: true,
-        }],
+        &[CompactLayerBody::untrusted(
+            LayerKind::Engrave,
+            600,
+            2400,
+            1,
+            "M4",
+            None,
+            body_ir.body_bytes,
+        )
+        .trusted_from_writer(body_ir.code_lines, body_ir.ends_with_s0)],
         Some(1000),
     )
     .expect("write_layered_job_compact");

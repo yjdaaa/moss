@@ -1,5 +1,5 @@
 use std::fs::{self, Metadata, OpenOptions};
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -150,7 +150,17 @@ impl TraceDirectory {
             .write_all(bytes)
     }
 
-    pub fn copy_attachment(&self, rel: &str, source: &Path) -> io::Result<u64> {
+    /// 复制源文件为附件。入队时记下源文件指纹（长度、修改时间、unix 下 inode）；复制线程打开文件后先比对，
+    /// 复制结束再比对一次，不一致（排队期间被改写、替换或复制途中被改动）则删除已写出的附件并报错，
+    /// 绝不静默附上与入队时不同的内容。调用方持有冻结的 SHA-256 时（如 G-code）改为复制过程中流式计算摘要并比对，
+    /// 以内容为准。
+    pub fn copy_attachment(
+        &self,
+        rel: &str,
+        source: &Path,
+        enqueued: &SourceFingerprint,
+        expected_sha256: Option<&str>,
+    ) -> io::Result<u64> {
         let rel = Path::new(rel);
         let mut components = rel.iter();
         let day = components
@@ -164,17 +174,22 @@ impl TraceDirectory {
         create_plain_dir(&day_path.join(folder))?;
         let path = self.path.join(rel);
         let mut src = fs::File::open(source)?;
-        if !src.metadata()?.is_file() {
+        let opened = src.metadata()?;
+        if !opened.is_file() {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "源文件不是普通文件",
             ));
         }
+        if expected_sha256.is_none() && &SourceFingerprint::of(&opened) != enqueued {
+            return Err(source_changed_error());
+        }
         let mut dst = OpenOptions::new()
             .write(true)
             .create_new(true)
             .open(&path)?;
-        match io::copy(&mut src, &mut dst) {
+        let copied = copy_and_verify(&mut src, &mut dst, enqueued, expected_sha256);
+        match copied {
             Ok(copied) => Ok(copied),
             Err(error) => {
                 drop(dst);
@@ -462,4 +477,73 @@ fn dir_size(path: &Path) -> u64 {
             _ => 0,
         })
         .sum()
+}
+
+/// 附件源文件在入队时刻的指纹，用来发现“排队期间源文件被改写、替换或删除重建”。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SourceFingerprint {
+    len: u64,
+    modified: Option<std::time::SystemTime>,
+    #[cfg(unix)]
+    inode: u64,
+}
+
+impl SourceFingerprint {
+    pub fn of(metadata: &Metadata) -> Self {
+        #[cfg(unix)]
+        use std::os::unix::fs::MetadataExt;
+        Self {
+            len: metadata.len(),
+            modified: metadata.modified().ok(),
+            #[cfg(unix)]
+            inode: metadata.ino(),
+        }
+    }
+}
+
+fn source_changed_error() -> io::Error {
+    io::Error::new(
+        io::ErrorKind::InvalidData,
+        "源文件在入队后已被改动或替换，已放弃附件以免附上不同内容",
+    )
+}
+
+fn copy_and_verify(
+    src: &mut fs::File,
+    dst: &mut fs::File,
+    enqueued: &SourceFingerprint,
+    expected_sha256: Option<&str>,
+) -> io::Result<u64> {
+    let Some(expected) = expected_sha256 else {
+        let copied = io::copy(src, dst)?;
+        if &SourceFingerprint::of(&src.metadata()?) != enqueued {
+            return Err(source_changed_error());
+        }
+        return Ok(copied);
+    };
+    let mut ctx = <sha2::Sha256 as sha2::Digest>::new();
+    let mut buf = vec![0_u8; 64 * 1024];
+    let mut copied = 0_u64;
+    loop {
+        let n = match src.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => n,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(error) => return Err(error),
+        };
+        sha2::Digest::update(&mut ctx, &buf[..n]);
+        dst.write_all(&buf[..n])?;
+        copied += n as u64;
+    }
+    let actual = hex::encode(sha2::Digest::finalize(ctx));
+    if !actual.eq_ignore_ascii_case(expected.trim()) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!(
+                "源文件内容与冻结的 SHA-256 不一致（期望 {}，实际 {actual}），已放弃附件",
+                expected.trim()
+            ),
+        ));
+    }
+    Ok(copied)
 }

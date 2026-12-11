@@ -1,6 +1,6 @@
 //! 多图层单任务 G-code 合成：共享单一 `G92` 原点与结尾 `M2`，固定按“图片雕刻 → 矢量雕刻 → 切割”顺序写出。
 
-use super::parse::for_each_word;
+use super::parse::{for_each_firmware_word, for_each_word};
 use laser_contracts::AirAssistCommand;
 use std::fmt::Write as _;
 
@@ -97,7 +97,8 @@ fn stripped_eq_s0(line: &str) -> bool {
 
 fn body_contains_forbidden_program_control(line: &str) -> bool {
     let mut forbidden = false;
-    for_each_word(line, |letter, value| {
+    // 必须与固件同口径分词：`G 92` / `M 2` / `M (c) 8` 固件读作 G92 / M2 / M8，严格词法 `for_each_word` 会漏过
+    for_each_firmware_word(line, |letter, value| {
         if forbidden {
             return;
         }
@@ -286,6 +287,10 @@ pub fn write_layered_job(
 }
 
 /// 零 `Vec<String>` 紧凑多图层程序体（由写出器直接产出单块字节流、代码行数与校验标志，免百万行二次扫描）。
+///
+/// `code_lines` / `ends_with_s0` / 受信标志为私有字段：只能经 [`CompactLayerBody::untrusted`]（全文本词法校验）
+/// 或在其上显式调用 [`CompactLayerBody::trusted_from_writer`]（跳过 `G92`/`M2`/`M30`/`M7`/`M8`/`M9` 扫描）构造，
+/// 外部无法通过结构体字面量悄悄绕过程序控制门禁。
 #[derive(Debug, Clone, PartialEq)]
 pub struct CompactLayerBody {
     pub kind: LayerKind,
@@ -295,10 +300,47 @@ pub struct CompactLayerBody {
     pub laser_mode: &'static str,
     pub air: Option<AirAssistCommand>,
     pub body_bytes: Vec<u8>,
-    pub code_lines: usize,
-    pub ends_with_s0: bool,
-    /// `true` 表示由 `laser-core` 内部受信任写出器直接生成（保证不含 `G92`/`M2`），跳过全文本词法校验。
-    pub trusted_generated: bool,
+    code_lines: usize,
+    ends_with_s0: bool,
+    /// `true` 表示由 `laser-core` 写出器直接生成（保证不含程序控制指令），跳过全文本词法校验。
+    trusted_generated: bool,
+}
+
+impl CompactLayerBody {
+    /// 任意来源的程序体：写出时逐行用固件同口径分词扫描，含 `G92`/`M2`/`M30`/`M7`/`M8`/`M9` 即拒绝，行数与 `S0` 结尾由扫描得出。
+    pub fn untrusted(
+        kind: LayerKind,
+        power: i32,
+        feed_rate: i32,
+        passes: u32,
+        laser_mode: &'static str,
+        air: Option<AirAssistCommand>,
+        body_bytes: Vec<u8>,
+    ) -> Self {
+        Self {
+            kind,
+            power,
+            feed_rate,
+            passes,
+            laser_mode,
+            air,
+            body_bytes,
+            code_lines: 0,
+            ends_with_s0: false,
+            trusted_generated: false,
+        }
+    }
+
+    /// 声明程序体是 `laser-core` 写出器（`write_steps_body_with_analysis` / 光栅层体写出器）的原始输出，
+    /// 并沿用写出器同时产出的 `code_lines` / `ends_with_s0`。**只能传写出器自己返回的值**：
+    /// 受信路径不再扫描程序控制指令，也不核对这两个统计量（调试构建仍会断言不含程序控制指令）。
+    #[must_use]
+    pub fn trusted_from_writer(mut self, code_lines: usize, ends_with_s0: bool) -> Self {
+        self.code_lines = code_lines;
+        self.ends_with_s0 = ends_with_s0;
+        self.trusted_generated = true;
+        self
+    }
 }
 
 /// 合并 1~3 个紧凑非空图层为单份 G-code 程序，产出文本与 [`write_layered_job`] 逐字节一致，
@@ -344,6 +386,12 @@ pub fn write_layered_job_compact_with_modal(
             if layer.code_lines == 0 {
                 return Err("layer body is empty");
             }
+            debug_assert!(
+                !body_str
+                    .lines()
+                    .any(body_contains_forbidden_program_control),
+                "受信写出器输出不应含程序控制指令"
+            );
             (layer.code_lines, layer.ends_with_s0, layer.code_lines)
         } else {
             let mut code = 0usize;
@@ -1086,5 +1134,66 @@ mod tests {
             assert_eq!(s.first().map(String::as_str), Some("M7"));
             assert_eq!(s.last().map(String::as_str), Some("M9"));
         }
+    }
+
+    #[test]
+    fn forbidden_program_control_uses_firmware_tokenization() {
+        // 固件读作 G92 / M2 / M30 / M7 / M8 / M9 的写法，严格词法读不到，必须同样拒绝
+        for evil in [
+            "G92 X0 Y0",
+            "G 92 X0",
+            "g\t92 X0",
+            "G (c) 92 X0",
+            "M2",
+            "M 2",
+            "M (c) 2",
+            "M 30",
+            "M7",
+            "M 8",
+            "M (c) 8",
+            "M\t9",
+            "G1 X1 M 8",
+        ] {
+            assert!(
+                body_contains_forbidden_program_control(evil),
+                "应拒绝 {evil:?}"
+            );
+            let layer = CompactLayerBody::untrusted(
+                LayerKind::Engrave,
+                500,
+                1000,
+                1,
+                "M4",
+                None,
+                format!("G1 X1 S500\n{evil}\nS0\n").into_bytes(),
+            );
+            assert!(
+                write_layered_job_compact(&[layer], Some(1000)).is_err(),
+                "紧凑路径应拒绝 {evil:?}"
+            );
+        }
+        // 注释里的字样与普通运动行照常放行（M 后无合法数字、Mx 等）
+        for fine in ["G1 X1 Y2 S500", "(M2) G1 X1", "; M2", "G1 X92", "G0 X2 Y30"] {
+            assert!(
+                !body_contains_forbidden_program_control(fine),
+                "不应拒绝 {fine:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn compact_layer_defaults_to_untrusted_scan() {
+        let clean = CompactLayerBody::untrusted(
+            LayerKind::Engrave,
+            500,
+            1000,
+            1,
+            "M4",
+            None,
+            b"G1 X1 S500\nS0\n".to_vec(),
+        );
+        let (gcode, spans, lines) = write_layered_job_compact(&[clean], Some(1000)).unwrap();
+        assert_eq!(spans.len(), 1);
+        assert!(lines > 0 && gcode.contains("G1 X1 S500"));
     }
 }

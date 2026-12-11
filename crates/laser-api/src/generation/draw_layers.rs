@@ -750,18 +750,18 @@ pub(super) fn generate_draw_layers_artifacts(
         meta.insert("laser_mode".into(), json!("M4"));
         meta.insert("estimated_seconds".into(), json!(est_secs));
         layer_meta.push(meta);
-        layer_bodies.push(CompactLayerBody {
-            kind: LayerKind::Image,
-            power,
-            feed_rate,
-            passes: params.passes,
-            laser_mode: "M4",
-            air: image_air,
-            body_bytes: bundle.body_bytes,
-            code_lines: bundle.code_lines,
-            ends_with_s0: bundle.ends_with_s0,
-            trusted_generated: true,
-        });
+        layer_bodies.push(
+            CompactLayerBody::untrusted(
+                LayerKind::Image,
+                power,
+                feed_rate,
+                params.passes,
+                "M4",
+                image_air,
+                bundle.body_bytes,
+            )
+            .trusted_from_writer(bundle.code_lines, bundle.ends_with_s0),
+        );
     }
 
     let mut engrave_preview_paths = Vec::new();
@@ -834,18 +834,18 @@ pub(super) fn generate_draw_layers_artifacts(
         meta.insert("laser_mode".into(), json!("M4"));
         meta.insert("estimated_seconds".into(), json!(est_secs));
         layer_meta.push(meta);
-        layer_bodies.push(CompactLayerBody {
-            kind: LayerKind::Engrave,
-            power,
-            feed_rate,
-            passes: params.passes,
-            laser_mode: "M4",
-            air: engrave_air,
-            body_bytes: bundle.body_bytes,
-            code_lines: bundle.code_lines,
-            ends_with_s0: bundle.ends_with_s0,
-            trusted_generated: true,
-        });
+        layer_bodies.push(
+            CompactLayerBody::untrusted(
+                LayerKind::Engrave,
+                power,
+                feed_rate,
+                params.passes,
+                "M4",
+                engrave_air,
+                bundle.body_bytes,
+            )
+            .trusted_from_writer(bundle.code_lines, bundle.ends_with_s0),
+        );
     }
 
     let mut cut_preview_paths = Vec::new();
@@ -908,18 +908,18 @@ pub(super) fn generate_draw_layers_artifacts(
         meta.insert("cut_options".into(), cut_val.clone());
         cut_json = Some(cut_val);
         layer_meta.push(meta);
-        layer_bodies.push(CompactLayerBody {
-            kind: LayerKind::Cut,
-            power,
-            feed_rate,
-            passes: params.passes,
-            laser_mode: "M4",
-            air: cut_air,
-            body_bytes: bundle.body_bytes,
-            code_lines: bundle.code_lines,
-            ends_with_s0: bundle.ends_with_s0,
-            trusted_generated: true,
-        });
+        layer_bodies.push(
+            CompactLayerBody::untrusted(
+                LayerKind::Cut,
+                power,
+                feed_rate,
+                params.passes,
+                "M4",
+                cut_air,
+                bundle.body_bytes,
+            )
+            .trusted_from_writer(bundle.code_lines, bundle.ends_with_s0),
+        );
     }
 
     let has_compact_modal = raster_artifacts

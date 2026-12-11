@@ -47,6 +47,8 @@ impl ApiService {
     /// 优先零磁盘读取直出进程内存 LRU 缓存，未命中时从受控目录流式读盘单遍编译并缓存。
     fn handle_twin_bundle(&self, path: &str) -> RawHttpResponse {
         const MAX_GCODE_BUNDLE_SOURCE_BYTES: u64 = 128 * 1024 * 1024;
+        const TWIN_COMPILE_WAIT: std::time::Duration =
+            std::time::Duration::from_millis(if cfg!(test) { 50 } else { 3000 });
         let query = path.split_once('?').map(|(_, value)| value).unwrap_or("");
         let workflow_id = query_param(query, "workflow_id")
             .map(|v| v.trim().to_owned())
@@ -161,6 +163,33 @@ impl ApiService {
             }
         }
 
+        // 未命中：每次最多读入 128 MiB，限制同时编译数，避免多线程并发撑爆内存。
+        let Some(_compile_slot) = self
+            .twin_bundle_cache
+            .acquire_compile_slot(TWIN_COMPILE_WAIT)
+        else {
+            return RawHttpResponse::from_combined(http_json_with_headers(
+                503,
+                failure("孪生刀路正在编译，请稍后重试", None),
+                &[("Retry-After", "2".to_owned())],
+            ));
+        };
+        // 等待名额期间可能已有其他请求完成编译
+        if let Some((cached, immutable)) = self.twin_bundle_cache.get(&gcode_file, &gcode_sha) {
+            let cache_control = if immutable {
+                "private, max-age=3600, immutable"
+            } else {
+                "no-store"
+            };
+            return http_bytes_wire_with_cache(
+                200,
+                "application/octet-stream",
+                None,
+                cache_control,
+                cached.as_ref().clone(),
+            );
+        }
+
         let resolved =
             match resolve_preview_file(std::path::Path::new(&gcode_file), &self.preview_roots) {
                 Ok(p) => p,
@@ -192,6 +221,20 @@ impl ApiService {
                 ));
             }
         };
+
+        // 强一致：冻结了 SHA-256 的任务必须与当前文件内容一致，否则文件在预览后被改动，
+        // 绝不能以旧 SHA 为键缓存新内容（发送门禁会重算 SHA 并拒绝这份刀路）。
+        if !gcode_sha.is_empty()
+            && !crate::sha256_hex(gcode_text.as_bytes()).eq_ignore_ascii_case(&gcode_sha)
+        {
+            return RawHttpResponse::from_combined(http_json(
+                409,
+                failure(
+                    "G-code 刀路文件已在预览后被改动，与冻结的 SHA-256 不一致，请重新生成预览",
+                    None,
+                ),
+            ));
+        }
 
         let power_scale = record
             .get("artifacts")

@@ -507,7 +507,7 @@ pub struct PreviewToolpath {
 
 /// 圆弧拆成折线（不含起点、含终点）。`ccw=true` 为 G3；`r` 为 `R` 写法的半径（负值取大于 180° 的弧），
 /// 否则 `ij` 为圆心相对起点的偏移。半径无效或拆分预算用完时返回 `None`，由调用方画首尾连线。
-fn tessellate_arc(
+pub(super) fn tessellate_arc(
     start: (f64, f64),
     end: (f64, f64),
     ccw: bool,
