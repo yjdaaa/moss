@@ -426,8 +426,9 @@ impl MotionExtents {
 
 /// 计算激光头在整份 G-code 中走过的 X/Y 范围，用于发送前与机器行程比对（2026-11-06）。
 /// - 跟踪 G90/G91、G20/G21；`G92` 只改坐标原点不移动（生成的任务以 `G92 X0 Y0` 把当前位置设为原点）；
-/// - 快速移动也计入（激光头同样会走到）；G2/G3 圆弧计入经过的最左 / 右 / 上 / 下点，`R` 写法按以弦中点为心、
-///   半径 |R| 的圆保守计入；
+/// - 快速移动也计入（激光头同样会走到）；G2/G3 圆弧计入经过的最左 / 右 / 上 / 下点，`R` 写法按固件同样的公式
+///   求圆心（负 `R` 是大于 180° 的弧）后同样处理（2026-12-11 前按弦中点为心估算，负 `R` 会少算近一倍）；
+/// - `G18` / `G19`（XZ / YZ 平面）的圆弧会在 X 或 Y 方向鼓出端点之外，返回 `Err`；
 /// - `G53` / `G28` / `G30` 等以机床坐标或回参考点移动的行无法从文件本身得知终点，返回 `Err` 让调用方拒绝；
 /// - `$J=` 点动与 `$H` 回零同样会移动，返回 `Err`；
 /// - 切换工件坐标系（`G54`~`G59`、`G59.1`~`G59.3`）或清除 / 暂停 / 恢复 `G92` 偏移（`G92.1`~`G92.3`）会把原点
@@ -449,6 +450,7 @@ pub fn motion_extents(text: &str) -> Result<Option<MotionExtents>, String> {
     };
     let mut moved = false;
     let mut origin_set = false;
+    let mut plane = 17;
     for (index, line) in text.lines().enumerate() {
         // 分词按固件口径整行忽略 `$` 系统命令，但 `$J=` 点动与 `$H` 回零会真实移动，终点同样无法从文件得知
         let system = line.trim_start();
@@ -472,8 +474,10 @@ pub fn motion_extents(text: &str) -> Result<Option<MotionExtents>, String> {
         let mut has_g53_10 = false;
         let mut has_g28_30 = false;
         let mut line_motion: Option<i32> = None;
+        let mut line_plane: Option<i32> = None;
         let mut x: Option<f64> = None;
         let mut y: Option<f64> = None;
+        let mut has_z = false;
         let mut r_val: Option<f64> = None;
         let mut i_val: Option<f64> = None;
         let mut j_val: Option<f64> = None;
@@ -486,6 +490,7 @@ pub fn motion_extents(text: &str) -> Result<Option<MotionExtents>, String> {
                     if (value - rounded).abs() < 1e-9 {
                         match rounded as i32 {
                             0..=3 => line_motion = Some(rounded as i32),
+                            17..=19 => line_plane = Some(rounded as i32),
                             20 => has_g20 = true,
                             21 => has_g21 = true,
                             90 => has_g90 = true,
@@ -507,6 +512,7 @@ pub fn motion_extents(text: &str) -> Result<Option<MotionExtents>, String> {
                 }
                 b'X' => x = Some(value),
                 b'Y' => y = Some(value),
+                b'Z' => has_z = true,
                 b'R' => r_val = Some(value),
                 b'I' => i_val = Some(value),
                 b'J' => j_val = Some(value),
@@ -560,6 +566,15 @@ pub fn motion_extents(text: &str) -> Result<Option<MotionExtents>, String> {
         if let Some(m) = line_motion {
             motion = m;
         }
+        if let Some(p) = line_plane {
+            plane = p;
+        }
+        if (motion == 2 || motion == 3) && plane != 17 && (x.is_some() || y.is_some() || has_z) {
+            return Err(format!(
+                "第 {} 行是 XZ / YZ 平面的圆弧（G{plane}），会在 X 或 Y 方向鼓出端点之外，无法从文件计算加工范围",
+                index + 1
+            ));
+        }
         if x.is_none() && y.is_none() {
             continue;
         }
@@ -576,19 +591,41 @@ pub fn motion_extents(text: &str) -> Result<Option<MotionExtents>, String> {
         moved = true;
         extents.include(tx, ty);
         if motion == 2 || motion == 3 {
-            if let Some(r) = r_val {
-                let (cx, cy, radius) = ((sx + tx) / 2.0, (sy + ty) / 2.0, r.abs() * unit);
-                extents.include(cx - radius, cy - radius);
-                extents.include(cx + radius, cy + radius);
-            } else {
-                let (cx, cy) = (
+            let (dx, dy) = (tx - sx, ty - sy);
+            let center = match r_val {
+                Some(r) => {
+                    // 与 GRBL `gc_execute_line` 相同：h = ∓√(4r² − d²) / d，逆时针取反，负 R（大于 180° 的弧）再取反，
+                    // 圆心偏移 i = (dx − dy·h) / 2、j = (dy + dx·h) / 2。r 小于半弦长时固件会报错，这里按半圆保守计算
+                    let radius = r.abs() * unit;
+                    let chord = dx.hypot(dy);
+                    if chord < 1e-9 {
+                        // 起止同点的 R 弧固件拒绝执行；保守按以起点为心、半径 2|R| 的圆计入
+                        extents.include(sx - 2.0 * radius, sy - 2.0 * radius);
+                        extents.include(sx + 2.0 * radius, sy + 2.0 * radius);
+                        None
+                    } else {
+                        let mut h =
+                            -(4.0 * radius * radius - chord * chord).max(0.0).sqrt() / chord;
+                        if motion == 3 {
+                            h = -h;
+                        }
+                        if r < 0.0 {
+                            h = -h;
+                        }
+                        Some((sx + 0.5 * (dx - dy * h), sy + 0.5 * (dy + dx * h)))
+                    }
+                }
+                None => Some((
                     sx + i_val.unwrap_or(0.0) * unit,
                     sy + j_val.unwrap_or(0.0) * unit,
-                );
+                )),
+            };
+            if let Some((cx, cy)) = center {
                 let radius = (sx - cx).hypot(sy - cy);
                 let start = (sy - cy).atan2(sx - cx);
                 let end = (ty - cy).atan2(tx - cx);
-                let full = (sx - tx).abs() < 1e-9 && (sy - ty).abs() < 1e-9;
+                // R 写法不能画整圆；I/J 写法起止同点即整圆
+                let full = r_val.is_none() && dx.abs() < 1e-9 && dy.abs() < 1e-9;
                 let tau = std::f64::consts::TAU;
                 // 逆时针（G3）从 start 扫到 end；顺时针（G2）反向
                 let (from, sweep) = if motion == 3 {

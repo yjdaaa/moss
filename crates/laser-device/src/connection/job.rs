@@ -75,7 +75,8 @@ impl JobProgress {
 /// 根据目标功率标尺对 G-code 行中的 S 参数进行动态等比缩放。
 /// 例如当设备标尺为 255（标准 1000）时，scale_factor = 255.0 / 1000.0 = 0.255。
 /// "M4 S1000" -> "M4 S255", "G1 X10 Y10 S500" -> "G1 X10 Y10 S128"。
-/// 紧凑写法 "G1X10S500" 同样识别（S 紧跟在上一个字的数值之后）；`$` 开头的系统指令原样保留。
+/// 按固件口径找字：括号与 `;` 注释之外的每个字母都是字地址（紧凑写法 `G1X10S500`、注释之后的 `)S500` 同样识别），
+/// 数值按固件剥掉空白与括号注释后的读法换算（`S2 00` 是 S200，2026-12-11）；`$` 开头的系统指令原样保留。
 pub fn rescale_gcode_line_s(line: &str, scale_factor: f64) -> String {
     if (scale_factor - 1.0).abs() < 1e-6
         || scale_factor <= 0.0
@@ -83,47 +84,33 @@ pub fn rescale_gcode_line_s(line: &str, scale_factor: f64) -> String {
     {
         return line.to_string();
     }
+    let bytes = line.as_bytes();
     let mut result = String::with_capacity(line.len());
-    let mut chars = line.chars().peekable();
-    while let Some(c) = chars.next() {
-        // S 是 G-code 字地址：位于行首、空白之后或上一个字的数值之后（紧凑写法）
-        let at_word_start = result
-            .chars()
-            .next_back()
-            .is_none_or(|prev| prev.is_whitespace() || prev.is_ascii_digit() || prev == '.');
-        if (c == 'S' || c == 's') && at_word_start {
-            // GRBL / FluidNC 解析前会剥空白并允许前导 `+`（如 `M4 S 500`、`G1 X10 S+500`）
-            let mut lookahead = chars.clone();
-            while let Some(&nc) = lookahead.peek() {
-                if nc == ' ' || nc == '\t' {
-                    lookahead.next();
-                } else {
-                    break;
-                }
-            }
-            if matches!(lookahead.peek(), Some('+')) {
-                lookahead.next();
-            }
-            let mut num_str = String::new();
-            while let Some(&nc) = lookahead.peek() {
-                if nc.is_ascii_digit() || nc == '.' {
-                    num_str.push(lookahead.next().unwrap());
-                } else {
-                    break;
-                }
-            }
-            if !num_str.is_empty()
-                && let Ok(val) = num_str.parse::<f64>()
-                && val.is_finite()
-            {
-                chars = lookahead;
-                let rescaled = (val * scale_factor).round() as i64;
-                result.push(c);
-                result.push_str(&rescaled.to_string());
-                continue;
-            }
+    let mut i = 0usize;
+    let mut in_paren = false;
+    while i < bytes.len() {
+        let c = line[i..].chars().next().unwrap_or_default();
+        let width = c.len_utf8().max(1);
+        if in_paren {
+            in_paren = c != ')';
+        } else if c == '(' {
+            in_paren = true;
+        } else if c == ';' {
+            result.push_str(&line[i..]);
+            break;
+        } else if (c == 'S' || c == 's')
+            && let Some((number, end)) = crate::dry_run::scan_word_value(line, i + 1)
+            && let Ok(val) = number.parse::<f64>()
+            && val.is_finite()
+        {
+            let rescaled = (val * scale_factor).round() as i64;
+            result.push(c);
+            result.push_str(&rescaled.to_string());
+            i = end;
+            continue;
         }
         result.push(c);
+        i += width;
     }
     result
 }

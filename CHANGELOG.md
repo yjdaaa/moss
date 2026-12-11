@@ -4,6 +4,13 @@
 
 ## [Unreleased]
 
+### 负 R 圆弧不再少算行程范围，数字中间夹空格时空跑拦截、空跑改写与功率换算按固件读法（2026-12-11）
+
+- **现象**：`R` 写法的圆弧按弦中点为心估算范围，负 `R`（大于 180° 的弧）少算近一倍，`G18`/`G19` 平面的圆弧也当 XY 弧算，都能绕过发送前行程复核；`G2 8`、`F1 0000`、`S2 00` 这类数字中间夹空格或括号注释的写法，空跑拦截、空跑改写与功率换算读成 `G2`、`F1`、`S2`，固件却执行成 `G28`、`F10000`、`S200`（`M4 S2 00` 在 255 标尺上换算后功率翻倍）。
+- **根因与修复**：`motion_extents` 改用 GRBL 同一公式求 `R` 弧圆心后按经过的象限点计入，跟踪 `G17`~`G19`，非 XY 平面的圆弧返回“无法计算”，交由行程门禁按软限位状态处理。laser-device 新增 `scan_word_value`，按固件口径跳过数字中间的空白与括号注释；`detect_gcode_segment_blocked`、`rewrite_gcode_segment_inner`、`rescale_gcode_line_s` 共用它，功率换算还改为括号与 `;` 注释之外的每个字母都算字地址，注释后紧跟的 `S` 不再漏换算。MOSS 自己生成的 G-code 输出不变。
+- **验证**：新增 `motion_extents_finds_true_center_for_r_arcs_and_rejects_other_planes`、`dry_run_reads_numbers_split_by_spaces_or_comments_like_firmware`、`rescale_gcode_line_s_reads_numbers_like_firmware`，原有圆弧、空跑与换算用例不变全部通过；`--finish` 全部通过（Rust 2033 项、前端单测 662 项、浏览器测试、E2E 与快更）。未接实体激光机实测。
+- **关联**：`crates/laser-core/src/gcode/parse.rs`（`motion_extents`）、`crates/laser-device/src/dry_run.rs`（`scan_word_value`）、`crates/laser-device/src/connection/job.rs`（`rescale_gcode_line_s`）、`docs/developer/safety.md`。
+
 ### 行程门禁算不出范围且软限位未开启时拒发，握手先收到 ALARM 时信道标脏，切换通道卡后移头、对位与走边框按所选通道拦截（2026-12-11）
 
 - **现象**：固件行程已知时，刀路含 `G28`、`$J=`、`$H` 或移动后再切 `G54` 等写法会让行程复核静默放行，软限位没开就可能撞机；`$$` 后最先收到 `ALARM:` 时信道仍算干净，关光会把 `$$` 的 `ok` 当成 `M5` 的确认，句柄还会放回长连接；已连接时点另一张通道卡后，移头、两点对位点射和走边框仍把原通道的“已连接”当成所选通道已握手。

@@ -48,6 +48,45 @@ fn motion_extents_follow_modes_offsets_units_and_arcs() {
     assert!(motion_extents("G28").is_err());
 }
 
+/// 2026-12-11：R 写法按固件公式求圆心。负 R（大于 180° 的弧）以前按弦中点为心估算，少算近一倍，可绕过行程复核。
+#[test]
+fn motion_extents_finds_true_center_for_r_arcs_and_rejects_other_planes() {
+    let close = |a: f64, b: f64| (a - b).abs() < 1e-6;
+    // R 等于半弦长：顺时针半圆从 (0,0) 经 (5,5) 到 (10,0)，与同一段 I/J 写法一致
+    let r = motion_extents("G0 X0 Y0\nG2 X10 Y0 R5").unwrap().unwrap();
+    let ij = motion_extents("G0 X0 Y0\nG2 X10 Y0 I5 J0")
+        .unwrap()
+        .unwrap();
+    assert!(
+        close(r.max_y, 5.0) && close(r.min_y, 0.0) && close(r.max_y, ij.max_y),
+        "{r:?}"
+    );
+    // 逆时针同一半圆走下方
+    let e = motion_extents("G0 X0 Y0\nG3 X10 Y0 R5").unwrap().unwrap();
+    assert!(close(e.min_y, -5.0) && close(e.max_y, 0.0), "{e:?}");
+    // 负 R 大弧：圆心 (5, 8.66)，顺时针绕远路经过最左、最上、最右点
+    let e = motion_extents("G0 X0 Y0\nG2 X10 Y0 R-10").unwrap().unwrap();
+    let cy = 75.0_f64.sqrt();
+    assert!(close(e.min_x, -5.0) && close(e.max_x, 15.0), "{e:?}");
+    assert!(close(e.max_y, cy + 10.0) && close(e.min_y, 0.0), "{e:?}");
+    // 正 R 小弧：圆心 (5, -8.66)，只经过最上点附近的短弧，不再按弦中点 ±R 放大
+    let e = motion_extents("G0 X0 Y0\nG2 X10 Y0 R10").unwrap().unwrap();
+    assert!(close(e.min_x, 0.0) && close(e.max_x, 10.0), "{e:?}");
+    assert!(close(e.max_y, 10.0 - cy) && close(e.min_y, 0.0), "{e:?}");
+    // 英制单位同样换算
+    let e = motion_extents("G20\nG0 X0 Y0\nG2 X1 Y0 R-1")
+        .unwrap()
+        .unwrap();
+    assert!(close(e.max_y, (cy + 10.0) * 2.54), "{e:?}");
+    // XZ / YZ 平面的圆弧会在 X 或 Y 方向鼓出端点之外：无法从文件计算
+    assert!(motion_extents("G18\nG2 X10 Z0 I5 K0").is_err());
+    assert!(motion_extents("G19 G3 Z5 J2 K0").is_err());
+    assert!(motion_extents("G18\nG1 X10\nG17\nG2 X20 Y0 I5 J0").is_ok());
+    // 非 XY 平面下的直线照常计算
+    let e = motion_extents("G18\nG1 X12 Y3").unwrap().unwrap();
+    assert_eq!((e.max_x, e.max_y), (12.0, 3.0));
+}
+
 #[test]
 fn word_lexer_matches_firmware_for_spaced_words_so_travel_gate_sees_real_moves() {
     // 固件去掉空白后再解析：`G1 X 500 Y 400` 走到 X500 Y400，`M 3 S1000` 照样开激光

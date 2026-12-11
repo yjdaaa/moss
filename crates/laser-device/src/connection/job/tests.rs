@@ -235,6 +235,27 @@ fn rescale_gcode_line_s_handles_compact_words_and_keeps_system_commands() {
     );
 }
 
+/// 2026-12-11：固件剥掉空白与括号注释后再读数，`S2 00` 是 S200。只换算 `S2` 会留下 ` 00`，固件拼成 S100，
+/// 与应换算的 S51 相差一倍；注释之后紧跟的 `S` 也要换算，括号与 `;` 注释里的 `S` 不动。
+#[test]
+fn rescale_gcode_line_s_reads_numbers_like_firmware() {
+    let factor = 255.0 / 1000.0;
+    assert_eq!(rescale_gcode_line_s("M4 S2 00", factor), "M4 S51");
+    assert_eq!(rescale_gcode_line_s("M4 S 1 000", factor), "M4 S255");
+    assert_eq!(
+        rescale_gcode_line_s("M4 S5(c)00 F100", factor),
+        "M4 S128 F100"
+    );
+    assert_eq!(
+        rescale_gcode_line_s("G1 X10(note)S500", factor),
+        "G1 X10(note)S128"
+    );
+    assert_eq!(
+        rescale_gcode_line_s("G1 X10 (S500) S500 ; S500", factor),
+        "G1 X10 (S500) S128 ; S500"
+    );
+}
+
 #[test]
 fn stream_lines_dynamically_adapts_to_reported_rx_buffer() {
     let responses = [

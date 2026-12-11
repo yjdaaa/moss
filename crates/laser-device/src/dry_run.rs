@@ -571,6 +571,60 @@ fn split_semi_comment(segment: &str) -> (&str, Option<&str>) {
     (segment, None)
 }
 
+/// 按固件口径读一个字地址后的数值（2026-12-11）：GRBL / FluidNC 解析前会剥掉全部空白与 `(...)` 注释，
+/// 所以 `G2 8`、`S2 00`、`F1(c)0000` 在固件眼里是 `G28`、`S200`、`F10000`。从 `start`（字母之后）起跳过空白与
+/// 括号注释，读可选正负号、数字与至多一个小数点，数字之间同样允许夹空白与注释；返回去掉夹杂内容的数值文本，
+/// 以及数值最后一个字符之后的位置（不吞掉数值后面的空白，保持改写后的分隔不变）。没有数字时返回 `None`。
+pub(crate) fn scan_word_value(text: &str, start: usize) -> Option<(String, usize)> {
+    let bytes = text.as_bytes();
+    let len = bytes.len();
+    let skip = |mut idx: usize| -> usize {
+        while idx < len {
+            let b = bytes[idx];
+            if b <= b' ' {
+                idx += 1;
+            } else if b == b'(' {
+                idx += 1;
+                while idx < len && bytes[idx] != b')' {
+                    idx += 1;
+                }
+                if idx < len {
+                    idx += 1;
+                }
+            } else {
+                break;
+            }
+        }
+        idx
+    };
+    let mut i = skip(start);
+    let mut number = String::new();
+    let mut end = start;
+    if i < len && matches!(bytes[i], b'+' | b'-') {
+        number.push(char::from(bytes[i]));
+        i += 1;
+        end = i;
+        i = skip(i);
+    }
+    let mut saw_digit = false;
+    let mut saw_dot = false;
+    while i < len {
+        let b = bytes[i];
+        if b.is_ascii_digit() {
+            saw_digit = true;
+        } else if b == b'.' && !saw_dot {
+            saw_dot = true;
+        } else {
+            break;
+        }
+        number.push(char::from(b));
+        i += 1;
+        end = i;
+        i = skip(i);
+    }
+    saw_digit.then_some((number, end))
+}
+
 fn detect_gcode_segment_blocked(segment: &str, original: &str) -> Option<DryRunBlockedCommand> {
     let (code_part, _) = split_semi_comment(segment);
     let bytes = code_part.as_bytes();
@@ -597,36 +651,15 @@ fn detect_gcode_segment_blocked(segment: &str, original: &str) -> Option<DryRunB
 
         let letter = ch.to_ascii_uppercase();
         i += 1;
-        let num_ws_start = i;
-        while i < len && matches!(bytes[i], b' ' | b'\t') {
-            i += 1;
-        }
-        let num_start = i;
-        if i < len && matches!(bytes[i], b'+' | b'-') {
-            i += 1;
-        }
-        let mut saw_digit = false;
-        let mut saw_dot = false;
-        while i < len {
-            let b = bytes[i];
-            if b.is_ascii_digit() {
-                saw_digit = true;
-                i += 1;
-            } else if b == b'.' && !saw_dot {
-                saw_dot = true;
-                i += 1;
-            } else {
-                break;
-            }
-        }
-        if !saw_digit {
-            i = num_ws_start;
+        // 固件剥掉空白与括号注释后再读数：`G2 8`、`G2(c)8` 都是 G28
+        let Some((number, end)) = scan_word_value(code_part, i) else {
             continue;
-        }
+        };
+        i = end;
         if letter != 'G' {
             continue;
         }
-        let Ok(val) = code_part[num_start..i].parse::<f64>() else {
+        let Ok(val) = number.parse::<f64>() else {
             continue;
         };
         if !val.is_finite() {
@@ -742,37 +775,15 @@ fn rewrite_gcode_segment_inner(
         let letter = ch.to_ascii_uppercase();
         let word_start = i;
         i += 1;
-        // GRBL/FluidNC 允许字地址与数值间有空白和前导正负号
-        let num_ws_start = i;
-        while i < len && matches!(bytes[i], b' ' | b'\t') {
-            i += 1;
-        }
-        let num_start = i;
-        if i < len && matches!(bytes[i], b'+' | b'-') {
-            i += 1;
-        }
-        let mut saw_digit = false;
-        let mut saw_dot = false;
-        while i < len {
-            let b = bytes[i];
-            if b.is_ascii_digit() {
-                saw_digit = true;
-                i += 1;
-            } else if b == b'.' && !saw_dot {
-                saw_dot = true;
-                i += 1;
-            } else {
-                break;
-            }
-        }
-        if !saw_digit {
+        // GRBL/FluidNC 剥掉空白与括号注释后再读数（允许前导正负号）：`F1 0000` 是 F10000、`S2 00` 是 S200，
+        // 被替换的字连同夹在数字中间的空白与注释一起换掉，原样保留的字照抄原文
+        let Some((number, end)) = scan_word_value(code_part, i) else {
             // 非合法字地址（回退到紧跟字母处原样输出）
             out.push(ch);
-            i = num_ws_start;
             continue;
-        }
-        let num_str = &code_part[num_start..i];
-        let parsed = num_str.parse::<f64>();
+        };
+        i = end;
+        let parsed = number.parse::<f64>();
 
         match letter {
             'S' => {
@@ -964,6 +975,31 @@ mod tests {
             p.rewrite_line("G1 X10 S500 F3000 ; keep S500 F3000"),
             "G1 X10 S0 F1000 ; keep S500 F3000"
         );
+    }
+
+    /// 2026-12-11：固件剥掉空白与括号注释后再读数。数字中间夹空格或注释时，空跑拦截与改写必须按同一读法，
+    /// 否则 `G2 8` 当 G2 放过却被固件执行成 G28，`F1 0000` 当 F1 放过却被固件读成 F10000。
+    #[test]
+    fn dry_run_reads_numbers_split_by_spaces_or_comments_like_firmware() {
+        let p = DryRunPolicy::new(2000); // effective = 1000
+        for line in ["G2 8", "G2(c)8 X0", "G 3 0", "g2 8.0"] {
+            let hit =
+                detect_dry_run_blocked_line(line).unwrap_or_else(|| panic!("{line} 应被拦截"));
+            assert_eq!(hit.kind, DryRunBlockedKind::RapidHome, "{line}");
+            assert!(
+                p.rewrite_line(line).starts_with("; dry-run blocked"),
+                "{line}"
+            );
+        }
+        assert!(detect_dry_run_blocked_line("G9 3").is_some());
+        assert!(detect_dry_run_blocked_line("G2 0").is_some());
+        // G28.1 拆开写仍放行
+        assert!(detect_dry_run_blocked_line("G2 8.1").is_none());
+        assert_eq!(p.rewrite_line("G1 X10 F1 0000"), "G1 X10 F1000");
+        assert_eq!(p.rewrite_line("G1 X10 F5(c)000 S1 00"), "G1 X10 F1000 S0");
+        assert_eq!(p.rewrite_line("M4 S2 00"), "M4 S0");
+        assert_eq!(p.rewrite_line("G1 X1 0 F600"), "G1 X1 0 F600");
+        assert_eq!(p.rewrite_line("G 0 X10"), "G1 X10 F1000 S0");
     }
 
     #[test]
