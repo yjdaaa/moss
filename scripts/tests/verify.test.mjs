@@ -3,7 +3,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { LOCAL_RELEASE_ENV, REPO_ROOT, affectedCrates, buildSpawnSpec, detectActiveBuildProcesses, groupStages, loadWorkspaceCrates, planFinish, planVerification, quickUpdateStep, resolveStep, wantsNextest } from "../verify.mjs";
+import { LOCAL_RELEASE_ENV, REPO_ROOT, affectedCrates, buildSpawnSpec, detectActiveBuildProcesses, groupStages, loadWorkspaceCrates, planFinish, planVerification, platformBranchHints, platformsInLine, quickUpdateStep, resolveStep, wantsNextest } from "../verify.mjs";
 
 test("仅改动前端时只跑静态门禁与前端检查测试构建", () => {
   const ids = planVerification(["frontend/src/pages/HomePage.jsx"]).map((s) => s.id);
@@ -241,4 +241,50 @@ test("E2E 用的 release moss-host 带本机增量编译变量，与快更脚本
   assert.deepEqual(LOCAL_RELEASE_ENV, { CARGO_PROFILE_RELEASE_INCREMENTAL: "true" });
   const quick = readFileSync(join(REPO_ROOT, "scripts", "quick-update-desktop.sh"), "utf8");
   assert.match(quick, /CARGO_PROFILE_RELEASE_INCREMENTAL="\$\{CARGO_PROFILE_RELEASE_INCREMENTAL:-true\}"/);
+});
+
+test("平台分支识别：Rust cfg 行与脚本里的 platform 比较", () => {
+  assert.deepEqual([...platformsInLine("#[cfg(windows)]")], ["windows"]);
+  assert.deepEqual([...platformsInLine('#[cfg(target_os = "windows")]')], ["windows"]);
+  assert.deepEqual([...platformsInLine("#[cfg(not(unix))]")], ["windows"]);
+  assert.deepEqual([...platformsInLine("if cfg!(unix) {")], ["macos"]);
+  assert.deepEqual([...platformsInLine('#[cfg(any(target_os = "macos", target_os = "android"))]')], ["macos", "android"]);
+  assert.deepEqual([...platformsInLine('if (process.platform === "win32") {')], ["windows"]);
+  assert.deepEqual([...platformsInLine("#[cfg(test)]")], []);
+  assert.deepEqual([...platformsInLine('const label = "windows";')], [], "不含 cfg 也不含 platform 的行不算");
+  assert.deepEqual([...platformsInLine('#[cfg(target_os = "linux")]')], [], "Linux 不是交付平台");
+});
+
+test("跨平台提示：只列本机不编译的分支，宿主平台本身不提示", () => {
+  const files = {
+    "crates/a/src/win.rs": "#[cfg(windows)]\nfn a() {}\n#[cfg(unix)]\nfn b() {}\n",
+    "crates/a/src/plain.rs": "fn c() {}\n",
+    "crates/a/src/droid.rs": '#[cfg(target_os = "android")]\nfn d() {}\n',
+  };
+  const opts = { readFile: (p) => files[p] };
+  const mac = platformBranchHints(Object.keys(files), { ...opts, platform: "darwin" });
+  assert.match(mac[0], /本机（macOS）/);
+  assert.ok(mac.some((l) => l.includes("Windows 分支：crates/a/src/win.rs")));
+  assert.ok(mac.some((l) => l.includes("Android 分支：crates/a/src/droid.rs")));
+  assert.ok(!mac.some((l) => l.includes("macOS 分支")));
+  assert.ok(!mac.join("\n").includes("plain.rs"));
+  const win = platformBranchHints(Object.keys(files), { ...opts, platform: "win32" });
+  assert.ok(win.some((l) => l.includes("macOS 分支：crates/a/src/win.rs")));
+  assert.ok(!win.some((l) => l.includes("Windows 分支")));
+  assert.deepEqual(platformBranchHints(["crates/a/src/plain.rs"], { ...opts, platform: "darwin" }), []);
+});
+
+test("跨平台提示：成对脚本只改一边、平台脚本、Tauri 平台 schema 未更新", () => {
+  const exists = new Set(["scripts/quick-update-desktop.sh", "scripts/quick-update-desktop.ps1", "scripts/dev-desktop.ps1"]);
+  const opts = { platform: "darwin", readFile: () => "", fileExists: (p) => exists.has(p) };
+  const one = platformBranchHints(["scripts/quick-update-desktop.sh"], opts);
+  assert.ok(one.some((l) => l.includes("scripts/quick-update-desktop.sh 已改，scripts/quick-update-desktop.ps1 未同步")));
+  assert.deepEqual(platformBranchHints(["scripts/quick-update-desktop.sh", "scripts/quick-update-desktop.ps1"], opts).filter((l) => l.includes("成对脚本")), []);
+  const ps1 = platformBranchHints(["scripts/dev-desktop.ps1"], opts);
+  assert.ok(ps1.some((l) => l.includes("Windows 分支：scripts/dev-desktop.ps1")), "没有对应 .sh 的 .ps1 不算成对，但仍是本机不运行的 Windows 脚本");
+  assert.ok(!ps1.some((l) => l.includes("成对脚本")));
+  const schema = platformBranchHints(["apps/desktop/src-tauri/gen/schemas/macOS-schema.json"], opts);
+  assert.ok(schema.some((l) => l.includes("windows-schema.json 只在 Windows 上构建时重新生成")));
+  const both = platformBranchHints(["apps/desktop/src-tauri/capabilities/default.json", "apps/desktop/src-tauri/gen/schemas/windows-schema.json"], opts);
+  assert.deepEqual(both, []);
 });

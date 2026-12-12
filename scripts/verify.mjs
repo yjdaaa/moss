@@ -19,6 +19,7 @@
 // 装有 cargo-nextest 时 Rust 测试默认改用 nextest（跨测试二进制并行，与浏览器测试同时跑时全量约 63 s，cargo test 约 130 s）；
 // 设 MOSS_VERIFY_NEXTEST=0 或没装 nextest 时退回 cargo test。2026-12-11 修好满载下的 4 处测试时序问题后改为默认。
 // 工作区目前没有可运行的 doctest，nextest 不跑 doctest 由 CI 的 cargo test --workspace 兜底。
+// 结尾另打印跨平台提示：改动里本机不编译的平台分支、只改了一边的 .sh / .ps1、没跟着更新的 Tauri 平台 schema。
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { chmodSync, createWriteStream, existsSync, mkdirSync, readdirSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
@@ -79,6 +80,96 @@ export function quickUpdateStep(finish, platform = process.platform) {
     return { id: "quick-update", label: "快更本机正式版桌面程序", cmd: "powershell.exe", args, cwd: ".", locksBuild: true, stage: "post" };
   }
   return null;
+}
+
+// 跨平台提示：本机编译 / 运行不到的平台分支只能靠 CI 对应平台任务验证。
+// 交付平台只算 Windows / macOS / Android；Linux 不是桌面交付目标，不提示。
+const HOST_PLATFORM = { darwin: "macos", win32: "windows" };
+const PLATFORM_LABEL = { windows: "Windows", macos: "macOS", android: "Android" };
+const PLATFORM_CODE_RE = /\.(rs|mjs|cjs|js|jsx)$/;
+const TAURI_SCHEMA_DIR = "apps/desktop/src-tauri/gen/schemas/";
+const TAURI_HOST_SCHEMA = { macos: "macOS-schema.json", windows: "windows-schema.json" };
+
+/** 一行代码涉及的交付平台：Rust 的 cfg / cfg_attr / cfg! 行，或脚本里与 platform 比较的行。 */
+export function platformsInLine(line) {
+  const found = new Set();
+  if (/\bcfg(?:_attr)?!?\s*\(/.test(line)) {
+    const rest = line.replace(/not\s*\(\s*unix\s*\)/g, "windows");
+    if (/\bwindows\b/.test(rest)) found.add("windows");
+    if (/target_os\s*=\s*"macos"|\bunix\b/.test(rest)) found.add("macos");
+    if (/target_os\s*=\s*"android"/.test(rest)) found.add("android");
+  } else if (/platform/i.test(line)) {
+    if (/["'](win32|windows)["']/.test(line)) found.add("windows");
+    if (/["'](darwin|macos)["']/.test(line)) found.add("macos");
+    if (/["']android["']/.test(line)) found.add("android");
+  }
+  return found;
+}
+
+/**
+ * 改动里本机没有编译或运行的平台分支，返回给人看的提示行（纯函数）。
+ * 按文件粗判：文件里出现其他平台分支就列出，是否真改到了该分支由人判断。
+ */
+export function platformBranchHints(changedFiles, { platform = process.platform, readFile, fileExists = () => true } = {}) {
+  const host = HOST_PLATFORM[platform] ?? null;
+  const files = [...new Set(changedFiles.map(normalizeRelPath))];
+  const changed = new Set(files);
+  const byPlatform = new Map();
+  const add = (p, file) => {
+    if (p === host) return;
+    if (!byPlatform.has(p)) byPlatform.set(p, []);
+    byPlatform.get(p).push(file);
+  };
+  const hints = [];
+  for (const file of files) {
+    if (/\.(ps1|bat|cmd)$/i.test(file)) add("windows", file);
+    else if (/\.sh$/.test(file)) add("macos", file);
+    const pair = file.match(/^(scripts\/.+)\.(sh|ps1)$/);
+    if (pair) {
+      const other = `${pair[1]}.${pair[2] === "sh" ? "ps1" : "sh"}`;
+      if (!changed.has(other) && fileExists(other)) hints.push(`成对脚本只改了一边：${file} 已改，${other} 未同步`);
+    }
+    // scripts/tests/ 把平台名当测试数据写，不是平台分支
+    if (!PLATFORM_CODE_RE.test(file) || file.startsWith("scripts/tests/") || !fileExists(file)) continue;
+    let text;
+    try {
+      text = readFile(file);
+    } catch {
+      continue;
+    }
+    const seen = new Set();
+    for (const line of text.split("\n")) for (const p of platformsInLine(line)) seen.add(p);
+    for (const p of seen) add(p, file);
+  }
+  const branchLines = [...byPlatform].map(([p, list]) => {
+    const shown = list.slice(0, 5).join("、");
+    return `${PLATFORM_LABEL[p]} 分支：${shown}${list.length > 5 ? ` 等 ${list.length} 个文件` : ""}`;
+  });
+  const schemaTouched = files.some((f) => f.startsWith(TAURI_SCHEMA_DIR) || f.startsWith("apps/desktop/src-tauri/capabilities/"));
+  if (schemaTouched && host) {
+    for (const [p, name] of Object.entries(TAURI_HOST_SCHEMA)) {
+      if (p !== host && !changed.has(`${TAURI_SCHEMA_DIR}${name}`)) {
+        hints.push(`Tauri 权限有变化，${TAURI_SCHEMA_DIR}${name} 只在 ${PLATFORM_LABEL[p]} 上构建时重新生成，本次没有更新`);
+      }
+    }
+  }
+  if (branchLines.length === 0) return hints;
+  const where = PLATFORM_LABEL[host] ?? platform;
+  return [
+    `改动文件含本机（${where}）不编译或不运行的平台分支；改到这些分支时以 CI 对应平台任务为准，报告写 partial 并注明：`,
+    ...branchLines.map((l) => `  ${l}`),
+    ...hints,
+  ];
+}
+
+/** 在结尾打印跨平台提示（不影响通过与否）。 */
+function printPlatformHints(changedFiles) {
+  const hints = platformBranchHints(changedFiles, {
+    readFile: (p) => readFileSync(join(REPO_ROOT, p), "utf8"),
+    fileExists: (p) => existsSync(join(REPO_ROOT, p)),
+  });
+  if (hints.length === 0) return;
+  console.log(`\n跨平台提示：\n${hints.map((l) => (l.startsWith("  ") ? l : `- ${l}`)).join("\n")}`);
 }
 
 /** 读取根工作区成员目录与包名，返回 [{ dir, name }]（按目录长度降序，便于最长前缀匹配）。 */
@@ -385,6 +476,7 @@ function main() {
     for (const step of steps) {
       console.log(`- {${step.stage ?? "pre"}} [${step.cwd}] ${step.cmd} ${step.args.join(" ")}  # ${step.label}`);
     }
+    printPlatformHints(gitChanged);
     return;
   }
 
@@ -402,6 +494,7 @@ function main() {
   }
 
   runPlan(steps, { serial: opts.serial }).then((ok) => {
+    printPlatformHints(gitChanged);
     if (!ok) process.exitCode = 1;
   });
 }

@@ -4,6 +4,13 @@
 
 ## [Unreleased]
 
+### 收尾验证结尾提示本机没编译的平台分支与只改了一边的成对脚本，规范补上跨平台规则（2026-12-12）
+
+- **现象**：在 macOS 上改了 `cfg(windows)` 代码或只改了 `.sh`，本机验证全绿，问题要到 Windows CI 或 Windows 本机才暴露（曾 5 次在 Windows 上才报 clippy 警告，`windows-schema.json` 多次漏同步）；规范里也没有跨平台总则。
+- **根因与修复**：`verify.mjs` 结尾新增「跨平台提示」，列出改动里本机不编译的 Windows / macOS / Android 分支、只改了一边的 `.sh` / `.ps1`、没跟着更新的 Tauri 平台 schema，只提示、不拦截。`AGENTS.md` 新增「跨平台」，交付级改为本机构建当前平台安装包，`partial` 补“改到的其他平台分支尚待 CI”；`standards.md` 新增「平台差异」与测试等待规则；`CONTRIBUTING.md` 补 macOS 开发环境。
+- **验证**：`verify.test.mjs` 新增 3 项（平台行识别、宿主平台过滤、成对脚本与 schema 提示）；`node scripts/verify.mjs --finish --no-update` 全部通过（crate 分层、仓库规范、脚本单测）。Windows 主机上的提示输出只有单测覆盖，未在 Windows 上实跑。
+- **关联**：`scripts/verify.mjs`（`platformsInLine`、`platformBranchHints`）、`scripts/tests/verify.test.mjs`、`AGENTS.md`、`docs/developer/standards.md`、`CONTRIBUTING.md`。
+
 ### 负 R 圆弧不再少算行程范围，数字中间夹空格时空跑拦截、空跑改写与功率换算按固件读法（2026-12-11）
 
 - **现象**：`R` 写法的圆弧按弦中点为心估算范围，负 `R`（大于 180° 的弧）少算近一倍，`G18`/`G19` 平面的圆弧也当 XY 弧算，都能绕过发送前行程复核；`G2 8`、`F1 0000`、`S2 00` 这类数字中间夹空格或括号注释的写法，空跑拦截、空跑改写与功率换算读成 `G2`、`F1`、`S2`，固件却执行成 `G28`、`F10000`、`S200`（`M4 S2 00` 在 255 标尺上换算后功率翻倍）。

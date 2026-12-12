@@ -36,6 +36,15 @@ MOSS 是小智 AI 生态中枢与激光数控雕刻上位机（Rust），面向 
 - 改契约、默认值、工具注册、提示词或用户可见行为时，同一次改动里同步实现、测试和 `docs/`。
 - 用户在对话中确认的设计决定，写入对应技术书的修订记录（[`docs/integration/revisions/`](docs/integration/revisions/)）并注明日期，后续以此为准。
 
+## 跨平台
+
+开发机可能是 macOS 或 Windows，交付面向 Windows / macOS / Android。本机通过不代表其他平台通过（2026-12-12 用户确认）：
+
+- 平台差异显式分支，不支持的平台返回明确原因；改了一个平台的分支，检查其他平台要不要同改。
+- `verify.mjs` 结尾的「跨平台提示」列出改动里本机不编译的平台分支：改到了这些分支，以 CI 对应平台任务为准，结果状态写 `partial` 并注明。
+- 成对脚本（`.sh` / `.ps1`）同批同步；暂不同步时在报告和 CHANGELOG 里写明。
+- 路径、换行、大小写、子进程、Tauri 平台 schema 等具体坑见 [`standards.md`](docs/developer/standards.md)「平台差异」。
+
 ## 验证
 
 统一入口 `node scripts/verify.mjs`，按 git 改动自动决定跑什么。分三级，重的检查只在收尾跑一次（2026-11-23 用户确认）：
@@ -44,7 +53,7 @@ MOSS 是小智 AI 生态中枢与激光数控雕刻上位机（Rust），面向 
 | --- | --- | --- |
 | 迭代 | 任务中途每改完一处 | `node scripts/verify.mjs --affected --fmt-write`：静态门禁、格式化改动 `.rs`、改动 crate 的 clippy 与单测、前端 lint 与单测。要更快用 `--quick --fmt-write`（不跑测试） |
 | 收尾 | 一组改动全部完成、报告完成前，跑一次 | `node scripts/verify.mjs --finish`：全工作区 clippy / test、前端 lint / test / build，按改动路径自动追加浏览器测试与 E2E，通过后自动快更本机桌面程序 |
-| 交付 | 阶段收尾、发版 | `node scripts/verify.mjs --full --e2e`，本机构建 macOS 安装包；Windows / Android 安装包以 CI（`ci.yml` / `release.yml`）结果为准。命令与产物见 [`packaging-install.md`](docs/developer/packaging-install.md) §0 |
+| 交付 | 阶段收尾、发版 | `node scripts/verify.mjs --full --e2e`，本机构建当前平台（macOS 或 Windows）的安装包；其余平台的安装包以 CI（`ci.yml` / `release.yml`）结果为准。命令与产物见 [`packaging-install.md`](docs/developer/packaging-install.md) §0 |
 
 - `--finish` 的自动规则在 `planFinish`（`scripts/verify.mjs`）：改 `frontend/src` 追加浏览器测试；改 `crates/laser-*`、`apps/moss-host`、前端 API / 急停 / 发送相关模块追加 E2E；改运行时代码才快更（文档、测试、脚本不快更），按路径自动带 `--with-host` / `--with-voice-helper`。你判断还需要更多时，手动加 `--browser` / `--e2e`。
 - `verify.mjs` 先串行跑静态门禁，再让 Rust 线与前端线并行（输出在 `target/verify-logs/`），最后串行跑前端生产构建、E2E 与快更；排查并发问题时加 `--serial`。装有 `cargo-nextest` 时 Rust 测试默认走 nextest，设 `MOSS_VERIFY_NEXTEST=0` 退回 `cargo test`（2026-12-11 用户确认提速）。
@@ -56,7 +65,7 @@ MOSS 是小智 AI 生态中枢与激光数控雕刻上位机（Rust），面向 
 | 状态 | 含义 |
 | --- | --- |
 | `PASS` | 要求的测试与构建在本次改动后实际通过，且不依赖未做的实机验证 |
-| `partial` | 部分检查通过；有构建失败、环境阻塞或未执行项（写明原因） |
+| `partial` | 部分检查通过；有构建失败、环境阻塞或未执行项，或改到的其他平台分支尚待 CI（写明原因） |
 | `unverified` | 软件检查通过，但未连接硬件、未实机出光、未用真实账号或设备 |
 
 不用旧产物充当本次结果。构建成功不等于实机通过；安装、发布、设备操作另需授权。

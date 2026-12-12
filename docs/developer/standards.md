@@ -58,13 +58,27 @@
 - 前端渲染预算（2026-11-29 加门禁，融合技术书 r84 / r85）：`backdrop-filter` 只给吸顶顶栏、弹窗、下拉菜单、固定浮层这类窄条或静态覆盖层（规则总数上限 19），随页面滚动的大卡片（`.hud-card`、`.bottom-drawer`、画板侧卡等）、全高侧栏（`.ob-side`）以及按钮、标签、表头格、列表项等成批元素均不得挂 `backdrop-filter`；卡片聚光等高频写入的 CSS 自定义属性必须声明 `@property { inherits: false; }` 并在滚动期暂停重绘；无限循环动画只动 `transform` / `opacity`（发光呼吸用伪元素静态 `box-shadow` + `opacity`）；全屏装饰层不用实时 SVG 滤镜与混合模式；`window` / `document` 上的滚轮与触摸监听必须 `passive: true`；Windows 桌面主窗口在 `tauri.conf.json` 保持 `--force-high-performance-gpu` 并显式保留 wry 默认禁用的三项特性。由 `frontend/tests/renderBudget.test.mjs` 检查，确需超预算时调高上限并写明原因。
 - `.ps1` 纯 ASCII（兼容 PowerShell 5.1）、禁整文件 `#![allow(clippy::...)]`、敏感路径与提示词字数上限由 `scripts/check-repo-hygiene.mjs` 检查；`[lints] workspace = true` 与 `test-memory-secret-store` 仅限 `[dev-dependencies]` 由 `scripts/check-crate-layers.mjs` 检查。
 - 桌面热重载（`scripts/dev-desktop.ps1`）：仅 debug 构建读取 `MOSS_DEV_UI_ORIGIN`（固定白名单 `http://127.0.0.1:5177` / `5173`）让主窗口连接 Vite 热更新；release 构建恒忽略该变量。
-- 平台差异显式分支，不支持时返回明确原因。
+- 平台差异显式分支，不支持时返回明确原因；各平台的坑见下文[平台差异](#平台差异)。
 - 工具名、HTTP 路由、错误码、响应字段和用户可见文案都是契约：改动前更新 [Web API 契约](api-contracts.md) 与测试断言。
 - Web 服务默认只绑回环；非回环依赖配对鉴权。
 - 格式与静态检查（2026-11-07 加门禁）：Rust 用 `rustfmt` 默认规则（无 `rustfmt.toml`），`cargo clippy --workspace --all-targets -- -D warnings` 零警告（结构提示放行项见根 `Cargo.toml`，参数上限 10 见 `clippy.toml`，局部例外用带 `reason` 的 `#[expect(...)]`）。前端 `npm run lint` 零 error：Hooks 只能在组件顶层调用，“关闭即重置”的弹窗写外层判断 `visible`、内层组件放 Hooks；`react-hooks/exhaustive-deps` 暂为 warning，逐步清理。
 - 纯格式化的大提交记入 `.git-blame-ignore-revs`，本机执行一次 `git config blame.ignoreRevsFile .git-blame-ignore-revs`。
 - 测试里按源码文本断言时，正则要容忍 rustfmt 可能加的空白（如 `,\s*`），不要依赖紧凑写法。
+- 测试等异步结果（事件写入、后台任务、超时触发）时，带截止时间轮询到条件成立再断言，不要固定 sleep 后直接断言；超时窗口按满载留足。nextest 下各测试并行跑，固定等待在满载时会偶发失败（2026-12-11 修过 4 处）。
 - FakeGrbl 端到端调度器只探测本轮启动的宿主报告的回环端口。宿主提前退出、启动超时或进程收到中断时，按失败收尾，等待所启动的子进程退出后再清理临时目录。
+
+## 平台差异
+
+开发机可能是 macOS 或 Windows，交付面向 Windows / macOS / Android。本机全绿只说明本机平台的分支编得过、跑得通；总则见 [`AGENTS.md`](../../AGENTS.md)「跨平台」。
+
+- **本机编译不到的分支**：`verify.mjs` 结尾的「跨平台提示」会列出改动里本机不编译的平台分支。多数含 Windows 专属代码的 crate 依赖 ring、aws-lc、SQLite 等 C 库，macOS 上交叉编译不了 Windows 目标，只能以 CI 的 Windows 任务（clippy 零警告、测试、E2E）为准，曾 5 次在 Windows 上才报 clippy 警告。纯 Rust 的 `moss-process`、`laser-core` 可以先在 macOS 上查：`cargo clippy -p <crate> --target x86_64-pc-windows-msvc --all-targets -- -D warnings`（需 `rustup target add x86_64-pc-windows-msvc`）。Android 只在 CI 构建。
+- **路径**：Windows 上 `std::fs::canonicalize` 返回带 `\\?\` 前缀的路径，要显示给用户或交给资源管理器时先过 `laser_runtime::paths::without_verbatim_prefix`。脚本比较相对路径前把 `\` 换成 `/`；测试不硬编码分隔符。macOS 和 Windows 的文件系统默认不区分大小写，CI 的 Linux 区分：import 路径要与文件名大小写一致。
+- **换行**：`.gitattributes` 统一检出为 LF，按源码文本断言的测试依赖它；不要改本机 `core.autocrlf` 绕过。
+- **子进程**：Windows 上子进程树交给 `moss-process`（Job Object）托管，宿主退出时一并结束。Node 脚本在 Windows 上启动 `npm` 这类 `.cmd` 要经 `cmd.exe /d /c`（见 `verify.mjs` 的 `buildSpawnSpec`），直接 spawn 会报 `EINVAL`。
+- **成对脚本**：`quick-update-desktop`、`clean-build-cache` 同时有 `.sh` 与 `.ps1`，改一边就同批改另一边；暂不同步时在报告和 CHANGELOG 里写明，`verify.mjs` 也会提示。`.ps1` 保持纯 ASCII（兼容 PowerShell 5.1）。
+- **Tauri 权限 schema**：`apps/desktop/src-tauri/gen/schemas/` 下的 `macOS-schema.json` / `windows-schema.json` 只在对应平台构建时重新生成，只给编辑器校验用，运行时权限读 `acl-manifests.json`。在一个平台上改了命令或 capability，另一平台的 schema 等它在那边构建后补提交。
+- **串口名**：Windows 是 `COM3` 这种形式，macOS 是 `/dev/cu.*`，解析、比较与显示都要两种都能处理；文档里写 `<serial-port>`。
+- 其余单平台约定写在上文：Windows 建窗口的 Tauri 命令必须 async、Windows 主窗口独显参数（渲染预算），以及 macOS 测试不碰登录钥匙串（PR 清单）。
 
 ## 文档
 
@@ -79,4 +93,5 @@
 - [ ] 工具增删已同步 `ToolCatalog`、分发分支、`tool_risk`、`mcp_tools.json` 与 `jev.rs` 粗筛归组（不按单工具平铺 `noul`）。
 - [ ] 外部效果使用 mock / `FakeGrbl`，未连接真实设备。
 - [ ] 会经过 `laser-runtime` 家居令牌封存的测试只在 `[dev-dependencies]` 开启 `test-memory-secret-store`（macOS 上改用进程内主密钥，不碰登录钥匙串）。
+- [ ] `verify.mjs`「跨平台提示」列出的分支已在 CI 对应平台通过，或报告里写明待验证；成对脚本已同步或写明未同步。
 - [ ] 收尾级 `node scripts/verify.mjs --finish`（分层、规范、格式化、clippy、eslint、受影响测试，按改动自动追加浏览器测试 / E2E 与桌面快更）已通过，跳过项写明原因；CHANGELOG 与相关 `docs/` 已更新。
