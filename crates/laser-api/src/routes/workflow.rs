@@ -415,11 +415,15 @@ impl ApiService {
             Err(error) => return http_json(400, failure(error, None)),
         };
         if matches!(route, "/api/text-task/generate" | "/api/workflow")
-            && object.contains_key("feedback_params")
+            && (object.contains_key("feedback_params")
+                || object.contains_key("feedback_border_cut_params"))
         {
             return http_json(
                 400,
-                failure("feedback_params 为内部字段，请通过已保存反馈确认采用", None),
+                failure(
+                    "feedback_params / feedback_border_cut_params 为内部字段，请通过已保存反馈确认采用",
+                    None,
+                ),
             );
         }
         strip_identity_fields(&mut object);
@@ -428,6 +432,7 @@ impl ApiService {
         object.remove("_origin");
         object.remove("_origin_mpos");
         object.remove("_air_gate_policy");
+        object.remove("_require_dry_run");
         object.remove("_artifacts");
         object.remove("_acceleration_origin");
         if let Some(fill) = object
@@ -771,6 +776,7 @@ impl ApiService {
                 job: Some(job),
                 target: self.materialize_store_target(),
             });
+        let dry_run_active = self.is_dry_run_active();
         let response = self.with_effective_store(|store| {
             handle_workflow_store_request(
                 store,
@@ -783,6 +789,7 @@ impl ApiService {
                     requested_spec: &requested_spec,
                     launch: &launcher,
                     pending_commit,
+                    dry_run_active,
                 },
             )
         });
@@ -833,10 +840,15 @@ impl ApiService {
             Ok(value) => value,
             Err(error) => return http_json(400, failure(error, None)),
         };
-        if object.contains_key("feedback_params") {
+        if object.contains_key("feedback_params")
+            || object.contains_key("feedback_border_cut_params")
+        {
             return http_json(
                 400,
-                failure("feedback_params 为内部字段，请通过已保存反馈确认采用", None),
+                failure(
+                    "feedback_params / feedback_border_cut_params 为内部字段，请通过已保存反馈确认采用",
+                    None,
+                ),
             );
         }
         object.remove("_acceleration_origin");

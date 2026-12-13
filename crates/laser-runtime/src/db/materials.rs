@@ -77,6 +77,7 @@ pub fn parse_param_cell_from_value(val: &Value) -> Option<ParamCell> {
                 | "threshold"
                 | "passes"
                 | "pixel_size_mm"
+                | "power_scale"
                 | "source"
                 | "notes"
                 | "updated_at"
@@ -207,7 +208,13 @@ impl RuntimeDb {
                         source: row.get(11)?,
                         updated_at: row.get(12)?,
                         notes: row.get(13)?,
-                        extra: serde_json::from_str(&row.get::<_, String>(14)?).unwrap_or_default(),
+                        extra: {
+                            let mut map: BTreeMap<String, Value> =
+                                serde_json::from_str(&row.get::<_, String>(14)?)
+                                    .unwrap_or_default();
+                            map.remove("power_scale");
+                            map
+                        },
                     },
                 ))
             })?;
@@ -423,20 +430,39 @@ impl RuntimeDb {
         now: f64,
         counts: &mut MaterialImportCounts,
     ) -> Result<(), SchemaError> {
-        let existing: Option<(i64, i32, i32, i32, i32, i32, i32, f64, Option<String>, Option<String>)> = tx
+        struct ExistingMaterialRow {
+            id: i64,
+            min_p: i32,
+            max_p: i32,
+            feed: i32,
+            travel: i32,
+            thresh: i32,
+            passes: i32,
+            px_size: f64,
+            src: Option<String>,
+            nts: Option<String>,
+            extra: Option<String>,
+        }
+        let existing: Option<ExistingMaterialRow> = tx
             .prepare_cached(
-                "SELECT id, laser_min_power, laser_max_power, feed_rate, travel_rate, threshold, passes, pixel_size_mm, source, notes
+                "SELECT id, laser_min_power, laser_max_power, feed_rate, travel_rate, threshold, passes, pixel_size_mm, source, notes, extra
                  FROM material_params WHERE material_name=?1 AND thickness_key=?2 AND laser_mode=?3 AND engraving_mode=?4",
             )?
-            .query_row(
-                params![material, thickness, mode, engraving],
-                |row| {
-                    Ok((
-                        row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?,
-                        row.get(5)?, row.get(6)?, row.get(7)?, row.get(8)?, row.get(9)?,
-                    ))
-                },
-            )
+            .query_row(params![material, thickness, mode, engraving], |row| {
+                Ok(ExistingMaterialRow {
+                    id: row.get(0)?,
+                    min_p: row.get(1)?,
+                    max_p: row.get(2)?,
+                    feed: row.get(3)?,
+                    travel: row.get(4)?,
+                    thresh: row.get(5)?,
+                    passes: row.get(6)?,
+                    px_size: row.get(7)?,
+                    src: row.get(8)?,
+                    nts: row.get(9)?,
+                    extra: row.get(10)?,
+                })
+            })
             .optional()?;
 
         match existing {
@@ -470,16 +496,23 @@ impl RuntimeDb {
                     .execute(params![material, now])?;
                 counts.added += 1;
             }
-            Some((id, min_p, max_p, feed, travel, thresh, passes, px_size, src, nts)) => {
-                let matches = min_p == cell.laser_min_power
-                    && max_p == cell.laser_max_power
-                    && feed == cell.feed_rate
-                    && travel == cell.travel_rate
-                    && thresh == cell.threshold
-                    && passes == cell.passes
-                    && (px_size - cell.pixel_size_mm).abs() < 1e-6
-                    && src.as_deref() == cell.source.as_deref()
-                    && nts.as_deref() == cell.notes.as_deref();
+            Some(row) => {
+                let id = row.id;
+                let existing_extra: BTreeMap<String, Value> = row
+                    .extra
+                    .as_deref()
+                    .and_then(|s| serde_json::from_str(s).ok())
+                    .unwrap_or_default();
+                let matches = row.min_p == cell.laser_min_power
+                    && row.max_p == cell.laser_max_power
+                    && row.feed == cell.feed_rate
+                    && row.travel == cell.travel_rate
+                    && row.thresh == cell.threshold
+                    && row.passes == cell.passes
+                    && (row.px_size - cell.pixel_size_mm).abs() < 1e-6
+                    && row.src.as_deref() == cell.source.as_deref()
+                    && row.nts.as_deref() == cell.notes.as_deref()
+                    && extra_maps_equivalent(&existing_extra, &cell.extra);
 
                 if matches {
                     counts.skipped += 1;
@@ -523,5 +556,51 @@ impl RuntimeDb {
             }
         }
         Ok(())
+    }
+}
+
+/// 比较材料格扩展字段（`extra`）的 JSON 语义是否等价：忽略键顺序与历史遗留的顶层 `power_scale` 冗余键。
+fn extra_maps_equivalent(a: &BTreeMap<String, Value>, b: &BTreeMap<String, Value>) -> bool {
+    let a_filtered: BTreeMap<&str, &Value> = a
+        .iter()
+        .filter(|(k, _)| k.as_str() != "power_scale")
+        .map(|(k, v)| (k.as_str(), v))
+        .collect();
+    let b_filtered: BTreeMap<&str, &Value> = b
+        .iter()
+        .filter(|(k, _)| k.as_str() != "power_scale")
+        .map(|(k, v)| (k.as_str(), v))
+        .collect();
+    a_filtered.len() == b_filtered.len()
+        && a_filtered.iter().all(|(k, av)| {
+            b_filtered
+                .get(k)
+                .is_some_and(|bv| json_values_equivalent(av, bv))
+        })
+}
+
+fn json_values_equivalent(a: &Value, b: &Value) -> bool {
+    match (a, b) {
+        (Value::Object(am), Value::Object(bm)) => {
+            am.len() == bm.len()
+                && am
+                    .iter()
+                    .all(|(k, av)| bm.get(k).is_some_and(|bv| json_values_equivalent(av, bv)))
+        }
+        (Value::Array(aa), Value::Array(ba)) => {
+            aa.len() == ba.len()
+                && aa
+                    .iter()
+                    .zip(ba.iter())
+                    .all(|(av, bv)| json_values_equivalent(av, bv))
+        }
+        (Value::Number(an), Value::Number(bn)) => {
+            an == bn
+                || match (an.as_f64(), bn.as_f64()) {
+                    (Some(af), Some(bf)) => (af - bf).abs() < 1e-9,
+                    _ => false,
+                }
+        }
+        _ => a == b,
     }
 }

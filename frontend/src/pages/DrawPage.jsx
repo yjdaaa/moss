@@ -152,6 +152,7 @@ export function DrawPage({
   setConnectionStatus = null,
   onOpenConnection = null,
   activeJobs = [],
+  dryRunStatus = null,
 }) {
   // r49：关掉 MOSS 再打开也接着画——上次的画布（含插入的图片，超量时只存图形）从本机存储恢复
   const [initialScene] = useState(() => parseDrawScene(readStored(safeBrowserStorage(), DRAW_SCENE_KEY)));
@@ -1318,7 +1319,7 @@ export function DrawPage({
       return;
     }
     const sendProgress = sendProgressFromResult(result?.result?.send_result);
-    if (!canResumeJob(sendProgress, result?.result?.status)) return;
+    if (!canResumeJob(sendProgress, result?.result?.status, dryRunStatus ? Boolean(dryRunStatus.enabled) : undefined)) return;
     if (inFlightJobsRef.current.has(workflowId)) return;
     if (blockIfDrawDeviceUnavailable("断点续雕失败 · 所选通道未连接")) return;
     const expectedTargetKey = connectionTargetKey(formRef.current);
@@ -2061,6 +2062,7 @@ export function DrawPage({
           framingShape={framingShape}
           setFramingShape={handleFramingShapeChange}
           motionPayload={motionPayload}
+          workArea={{ width_mm: maxWidthMm, height_mm: maxHeightMm }}
           setStatus={setStatus}
           generatePreview={generatePreview}
           openSendConfirmation={openSendConfirmation}
@@ -2074,6 +2076,7 @@ export function DrawPage({
           activeJobs={activeJobs}
           framingNote={canActOnWorkflow && !previewStale ? framingNote : ""}
           connectionStatus={connectionStatus}
+          dryRunEnabled={dryRunStatus ? Boolean(dryRunStatus.enabled) : undefined}
         />
         </WorkbenchCanvas>
       </section>

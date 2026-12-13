@@ -589,6 +589,46 @@ pub(crate) fn preview_workflow_id_conflict(
     None
 }
 
+/// r112：空跑断点在关闭空跑或到期后禁止转为真出光续雕。
+pub(crate) const DRY_RUN_RESUME_BLOCKED_CODE: &str = "resume_from_dry_run_blocked";
+pub(crate) const DRY_RUN_RESUME_BLOCKED_MSG: &str = "这个断点是空跑时记的，请从头重新发送";
+
+/// 对外透出 `send_result` 时按当前空跑状态校正空跑断点的续雕资格：
+/// 原断点为空跑且当前不在空跑时，将对外 `can_resume` 设为 `false` 并附带阻断码与中文原因。
+pub(crate) fn apply_dry_run_resume_visibility_to_send_result(
+    send_result: &mut serde_json::Value,
+    dry_run_active: bool,
+) {
+    if dry_run_active {
+        return;
+    }
+    let Some(map) = send_result.as_object_mut() else {
+        return;
+    };
+    let is_dry_run = map.get("dry_run").and_then(|v| v.as_bool()) == Some(true);
+    let was_resumable = map.get("can_resume").and_then(|v| v.as_bool()) == Some(true);
+    if is_dry_run && was_resumable {
+        map.insert("can_resume".into(), serde_json::json!(false));
+        map.insert(
+            "resume_blocked_code".into(),
+            serde_json::json!(DRY_RUN_RESUME_BLOCKED_CODE),
+        );
+        map.insert(
+            "resume_blocked_reason".into(),
+            serde_json::json!(DRY_RUN_RESUME_BLOCKED_MSG),
+        );
+    }
+}
+
+pub(crate) fn apply_dry_run_resume_visibility(
+    payload: &mut serde_json::Value,
+    dry_run_active: bool,
+) {
+    if let Some(send_result) = payload.get_mut("send_result") {
+        apply_dry_run_resume_visibility_to_send_result(send_result, dry_run_active);
+    }
+}
+
 fn is_workflow_resumable(wf: &serde_json::Value) -> bool {
     wf.get("status").and_then(|v| v.as_str()) == Some("cancelled")
         && wf.pointer("/send_result/mode").and_then(|v| v.as_str()) != Some("sd_offline")
@@ -615,6 +655,12 @@ fn describe_workflow_status(wf: &serde_json::Value) -> &str {
         "cancelled" => {
             if is_workflow_resumable(wf) {
                 "cancelled（已取消，可以从断点继续（resume））"
+            } else if wf
+                .pointer("/send_result/resume_blocked_code")
+                .and_then(|v| v.as_str())
+                == Some(DRY_RUN_RESUME_BLOCKED_CODE)
+            {
+                "cancelled（已取消，这个断点是空跑时记的，请从头重新发送）"
             } else {
                 "cancelled（已取消，不可继续走边框或发送）"
             }
@@ -758,6 +804,7 @@ pub(crate) struct WorkflowStoreRequestContext<'a> {
     pub(crate) requested_spec: &'a Result<laser_device::ConnectionSpec, (u16, serde_json::Value)>,
     pub(crate) launch: SendLauncher<'a>,
     pub(crate) pending_commit: Option<PendingMaterializationCommit<'a>>,
+    pub(crate) dry_run_active: bool,
 }
 
 pub(crate) fn handle_workflow_store_request(
@@ -795,6 +842,7 @@ pub(crate) fn handle_workflow_store_request(
             .into_iter()
             .map(|mut record| {
                 overlay_live_progress(&mut record.payload, jobs, &record.id);
+                apply_dry_run_resume_visibility(&mut record.payload, ctx.dry_run_active);
                 record.payload
             })
             .collect::<Vec<_>>();
@@ -1017,11 +1065,13 @@ pub(crate) fn handle_workflow_store_request(
             match store.get(laser_runtime::RecordKind::Workflow, &workflow_id) {
                 Ok(Some(mut stored)) => {
                     overlay_live_progress(&mut stored.payload, jobs, &workflow_id);
+                    apply_dry_run_resume_visibility(&mut stored.payload, ctx.dry_run_active);
                     http_json(200, success(stored.payload))
                 }
                 Ok(None) => match store.get(laser_runtime::RecordKind::Calibration, &workflow_id) {
                     Ok(Some(mut stored)) => {
                         overlay_live_progress(&mut stored.payload, jobs, &workflow_id);
+                        apply_dry_run_resume_visibility(&mut stored.payload, ctx.dry_run_active);
                         http_json(200, success(stored.payload))
                     }
                     Ok(None) => {
@@ -1076,7 +1126,10 @@ pub(crate) fn handle_workflow_store_request(
                 now,
             ) {
                 Ok(true) => match store.get(laser_runtime::RecordKind::Workflow, &workflow_id) {
-                    Ok(Some(stored)) => http_json(200, success(stored.payload)),
+                    Ok(Some(mut stored)) => {
+                        apply_dry_run_resume_visibility(&mut stored.payload, ctx.dry_run_active);
+                        http_json(200, success(stored.payload))
+                    }
                     _ => http_json(500, failure("读取 workflow 失败", None)),
                 },
                 Ok(false) => match store.set_status(
@@ -1187,6 +1240,19 @@ pub(crate) fn handle_workflow_store_request(
                             failure(
                                 "该任务不支持按行断点续雕（如 SD 脱机整文件作业或未产生可恢复断点），请重新发起确认发送",
                                 Some(serde_json::json!({"error_code": "workflow_not_resumable"})),
+                            ),
+                        ));
+                    }
+                    if send_result.get("dry_run").and_then(|v| v.as_bool()) == Some(true)
+                        && !ctx.dry_run_active
+                    {
+                        return Err((
+                            400,
+                            failure(
+                                DRY_RUN_RESUME_BLOCKED_MSG,
+                                Some(serde_json::json!({
+                                    "error_code": DRY_RUN_RESUME_BLOCKED_CODE
+                                })),
                             ),
                         ));
                     }
@@ -1327,6 +1393,15 @@ pub(crate) fn handle_workflow_store_request(
             let gcode_path = preflight.gcode_path.clone().unwrap_or_default();
             let mut resume_object = object.clone();
             resume_object.remove("_origin_mpos");
+            resume_object.remove("_require_dry_run");
+            if stored
+                .payload
+                .pointer("/send_result/dry_run")
+                .and_then(|v| v.as_bool())
+                == Some(true)
+            {
+                resume_object.insert("_require_dry_run".into(), serde_json::json!(true));
+            }
             if let Some(origin_mpos) = stored
                 .payload
                 .get("send_result")

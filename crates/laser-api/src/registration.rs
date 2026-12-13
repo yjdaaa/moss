@@ -338,26 +338,14 @@ impl ApiService {
                     );
                 }
             };
-        let Some(root) = self.generated_root.as_ref() else {
-            return http_json(500, failure("生成目录未配置", None));
-        };
-        if let Err(error) = std::fs::create_dir_all(root) {
-            return http_json(500, failure(format!("创建生成目录失败：{error}"), None));
-        }
-        let nanos = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.subsec_nanos())
-            .unwrap_or(0);
-        let gcode_name = format!(
-            "reg-{}-{nanos}-{}.gcode",
-            unix_seconds(),
-            std::process::id()
-        );
-        if let Err(error) = std::fs::write(root.join(&gcode_name), transformed.gcode.as_bytes()) {
-            return http_json(500, failure(format!("保存对位刀路失败：{error}"), None));
-        }
 
         let source_artifacts = source.get("artifacts").cloned().unwrap_or_default();
+        let origin_source_type = source
+            .get("registered_source_type")
+            .and_then(|v| v.as_str())
+            .or_else(|| source.get("source_type").and_then(|v| v.as_str()))
+            .unwrap_or("gcode")
+            .to_owned();
         let material = material_from_payload(&source)
             .or_else(|| source_artifacts.get("material").and_then(|v| v.as_str()))
             .unwrap_or("")
@@ -373,7 +361,6 @@ impl ApiService {
             .unwrap_or(3.0);
         let mut generate = serde_json::Map::new();
         generate.insert("source_type".into(), serde_json::json!("gcode"));
-        generate.insert("gcode_file".into(), serde_json::json!(gcode_name));
         generate.insert("material".into(), serde_json::json!(material));
         generate.insert("thickness_mm".into(), serde_json::json!(thickness));
         const REG_CONNECTION_FIELDS: &[&str] = &[
@@ -403,10 +390,67 @@ impl ApiService {
                 }
             }
         }
+        for area_key in ["work_area_width_mm", "work_area_height_mm"] {
+            if let Some(val) = object.get(area_key).filter(|v| !v.is_null()) {
+                generate.insert(area_key.into(), val.clone());
+            }
+        }
         if let Some(motion) = object.get("machine_motion") {
             generate.insert("machine_motion".into(), motion.clone());
         }
-        let generate_with_defaults = self.with_remembered_work_area(&generate);
+        let mut generate_with_defaults = self.with_remembered_work_area(&generate).into_owned();
+        // 非外部裸上传任务：按与生成一致的有效幅面规则（请求手填 → 机器档案手填 → 固件行程 → 默认 100mm）
+        // 校验对位旋转/缩放后的运动包络，超限直接 400 拒绝（不落盘残余文件）。
+        if origin_source_type != "gcode" {
+            let area_w = match crate::generation::parse_work_area_mm(
+                generate_with_defaults.get("work_area_width_mm"),
+                "work_area_width_mm",
+            ) {
+                Ok(v) => v,
+                Err(error) => return http_json(400, failure(error, None)),
+            };
+            let area_h = match crate::generation::parse_work_area_mm(
+                generate_with_defaults.get("work_area_height_mm"),
+                "work_area_height_mm",
+            ) {
+                Ok(v) => v,
+                Err(error) => return http_json(400, failure(error, None)),
+            };
+            if let Ok(Some(extents)) = laser_core::gcode::motion_extents(&transformed.gcode)
+                && (extents.width() > area_w + 0.01 || extents.height() > area_h + 0.01)
+            {
+                return registration_error(
+                    400,
+                    format!(
+                        "对位变换后刀路约 {:.1} × {:.1} mm，超出机器幅面 {area_w:.0} × {area_h:.0} mm，请调整摆放角度或缩小原图后再对位",
+                        extents.width(),
+                        extents.height()
+                    ),
+                    "job_exceeds_travel",
+                );
+            }
+        }
+
+        let Some(root) = self.generated_root.as_ref() else {
+            return http_json(500, failure("生成目录未配置", None));
+        };
+        if let Err(error) = std::fs::create_dir_all(root) {
+            return http_json(500, failure(format!("创建生成目录失败：{error}"), None));
+        }
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.subsec_nanos())
+            .unwrap_or(0);
+        let gcode_name = format!(
+            "reg-{}-{nanos}-{}.gcode",
+            unix_seconds(),
+            std::process::id()
+        );
+        if let Err(error) = std::fs::write(root.join(&gcode_name), transformed.gcode.as_bytes()) {
+            return http_json(500, failure(format!("保存对位刀路失败：{error}"), None));
+        }
+        generate.insert("gcode_file".into(), serde_json::json!(gcode_name));
+        generate_with_defaults.insert("gcode_file".into(), serde_json::json!(gcode_name));
         let library = match self.material_library_for_request(&generate, MaterialPurpose::General) {
             Ok(library) => library,
             Err(error) => {
@@ -416,12 +460,6 @@ impl ApiService {
                 );
             }
         };
-        let origin_source_type = source
-            .get("registered_source_type")
-            .and_then(|v| v.as_str())
-            .or_else(|| source.get("source_type").and_then(|v| v.as_str()))
-            .unwrap_or("gcode")
-            .to_owned();
         let uploaded_gcode_known_air = (crate::send::workflow_air_gate_policy(Some(&source))
             == crate::send::AirGatePolicy::AllowWithNotice)
             .then(|| self.remembered_air_assist(&generate));
@@ -494,8 +532,22 @@ impl ApiService {
             "frame_hull_mm".into(),
             frame_hull_points_json(hull.as_deref()),
         );
-        if let Some(params) = source_artifacts.get("actual_params") {
-            artifacts.insert("actual_params".into(), params.clone());
+        for inherited_key in [
+            "actual_params",
+            "layers",
+            "mode",
+            "border_cut",
+            "border_cut_params",
+            "laser_mode",
+        ] {
+            if let Some(val) = source_artifacts.get(inherited_key).filter(|v| !v.is_null()) {
+                artifacts.insert(inherited_key.into(), val.clone());
+            }
+        }
+        if !artifacts.contains_key("laser_mode")
+            && let Some(lm) = source.pointer("/input/laser_mode").filter(|v| !v.is_null())
+        {
+            artifacts.insert("laser_mode".into(), lm.clone());
         }
         artifacts.insert("origin".into(), serde_json::json!("registration_mark_2"));
         artifacts.insert(
@@ -545,30 +597,37 @@ impl ApiService {
             "gcode_download_url": format!("/preview?path={gcode_name}&download=1"),
         });
         // 画板任务对位（2026-11-16）：带上画板视图，画板页沿用自己的作业摘要、重复发送防呆与确认框
-        let draw_lab =
-            (source.get("source_type").and_then(|v| v.as_str()) == Some("draw")).then(|| {
-                if let Some(url) = source.pointer("/web/scene_download_url") {
-                    web["scene_download_url"] = url.clone();
-                }
-                registered_draw_view(&source, source_id, &artifacts, frame, &new_sha)
-            });
+        let draw_lab = (origin_source_type == "draw").then(|| {
+            if let Some(url) = source.pointer("/web/scene_download_url") {
+                web["scene_download_url"] = url.clone();
+            }
+            registered_draw_view(&source, source_id, &artifacts, frame, &new_sha)
+        });
         let air_notice = artifacts
             .get("air_assist_notice")
             .and_then(|v| v.as_str())
             .filter(|s| !s.is_empty())
             .map(str::to_owned);
+        let mut derived_input = serde_json::json!({
+            "source_type": "gcode",
+            "gcode_file": gcode_name,
+            "material": material,
+            "thickness_mm": thickness,
+            "registration": true,
+        });
+        if let Some(lm) = source
+            .pointer("/input/laser_mode")
+            .or_else(|| artifacts.get("laser_mode"))
+            .filter(|v| !v.is_null())
+        {
+            derived_input["laser_mode"] = lm.clone();
+        }
         let mut record = serde_json::json!({
             "workflow_id": workflow_id,
             "status": "preview_ready",
             "source_type": "gcode",
             "registered_source_type": origin_source_type,
-            "input": {
-                "source_type": "gcode",
-                "gcode_file": gcode_name,
-                "material": material,
-                "thickness_mm": thickness,
-                "registration": true,
-            },
+            "input": derived_input,
             "artifacts": artifacts,
             "confirmation_snapshot": {
                 "gcode_file": gcode_name,

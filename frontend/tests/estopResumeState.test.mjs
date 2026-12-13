@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   canResumeJob,
+  getDryRunResumeBlockedMessage,
   getResumeStartLine,
   formatResumeActionLabel,
   formatResumePrompt,
@@ -63,4 +64,46 @@ test("急停断点续雕门禁对齐后端: failed、can_resume=false、sd_offli
   );
   assert.equal(canResumeJob(null, "cancelled"), false);
   assert.equal(canResumeJob(undefined, "cancelled"), false);
+});
+
+test("空跑断点在关闭空跑后不可续雕并展示提示，空跑开启时允许按空跑续雕", () => {
+  const blockedFromBackend = sendProgressFromResult({
+    can_resume: false,
+    dry_run: true,
+    resume_blocked_code: "resume_from_dry_run_blocked",
+    resume_blocked_reason: "这个断点是空跑时记的，请从头重新发送",
+    resumable_from_line: 3,
+    lines_completed: 3,
+    lines_sent: 4,
+    total_lines: 6,
+    resume_boundary_source: "device_hold_ln",
+    mode: "network",
+  });
+  assert.equal(blockedFromBackend.dry_run, true);
+  assert.equal(canResumeJob(blockedFromBackend, "cancelled", false), false);
+  assert.equal(
+    getDryRunResumeBlockedMessage(blockedFromBackend, "cancelled", false),
+    "这个断点是空跑时记的，请从头重新发送",
+  );
+
+  // 即使前端暂存了旧的 can_resume: true，一旦系统空跑状态变为关闭也立刻禁续雕并提示
+  const staleDryRunBreakpoint = sendProgressFromResult({
+    can_resume: true,
+    dry_run: true,
+    resumable_from_line: 3,
+    lines_completed: 3,
+    lines_sent: 4,
+    total_lines: 6,
+    resume_boundary_source: "device_hold_ln",
+    mode: "network",
+  });
+  assert.equal(canResumeJob(staleDryRunBreakpoint, "cancelled", false), false);
+  assert.equal(
+    getDryRunResumeBlockedMessage(staleDryRunBreakpoint, "cancelled", false),
+    "这个断点是空跑时记的，请从头重新发送",
+  );
+
+  // 空跑仍开启时允许按空跑续雕且不显示阻断提示
+  assert.equal(canResumeJob(staleDryRunBreakpoint, "cancelled", true), true);
+  assert.equal(getDryRunResumeBlockedMessage(staleDryRunBreakpoint, "cancelled", true), "");
 });

@@ -78,7 +78,11 @@ export function FeedbackPanel({ workflowId, origin = null, disabled = false, sho
     setBusy(true);
     setError("");
     try {
-      const confirmed = await showConfirm(`新预览参数：${paramsText(entry.suggested_params)}`, {
+      const isBorderCut = entry.target_stage === "border_cut";
+      const confirmBody = isBorderCut
+        ? `新预览外框切割参数（内文雕刻不变）：${paramsText(entry.suggested_params)}`
+        : `新预览参数：${paramsText(entry.suggested_params)}`;
+      const confirmed = await showConfirm(confirmBody, {
         title: "采用建议并生成新预览", confirmText: "生成预览",
       });
       if (!confirmed || token !== generation.current) return;
@@ -137,8 +141,8 @@ export function FeedbackPanel({ workflowId, origin = null, disabled = false, sho
             <p>{entry.feedback_text}</p>
             {entry.fallback_reason && <p className="feedback-muted">{entry.fallback_reason}</p>}
             <dl>
-              <dt>原参数</dt><dd>{paramsText(entry.original_params)}</dd>
-              <dt>建议参数</dt><dd>{entry.suggested_params ? paramsText(entry.suggested_params) : "不调整"}</dd>
+              <dt>{entry.target_stage === "border_cut" ? "原参数（外框切割）" : "原参数"}</dt><dd>{paramsText(entry.original_params)}</dd>
+              <dt>{entry.target_stage === "border_cut" ? "建议参数（外框切割）" : "建议参数"}</dt><dd>{entry.suggested_params ? paramsText(entry.suggested_params) : "不调整"}</dd>
               {entry.adopted_params ? <><dt>已采用</dt><dd>{paramsText(entry.adopted_params)}</dd></> : null}
             </dl>
             {entry.decision?.confidence != null && <p className="feedback-muted">判断置信度 {Math.round(entry.decision.confidence * 100)}%</p>}

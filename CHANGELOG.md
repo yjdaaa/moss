@@ -4,6 +4,13 @@
 
 ## [Unreleased]
 
+### 修复空跑断点关空跑后续雕会真出光、材料库扩展设置在数据库模式下丢写等 6 处前后端不同步（2026-12-13）
+
+- **现象**：空跑中取消记的断点，关空跑后点续雕会从图案中间真实出光；存到材料库的填充 / 切割 / 切缝补偿设置在默认数据库模式下提示成功却没存上；USB 配网没认出激光正在用的串口；预览会跨通道套用已连机器的参数；铭牌外框“没切透”反馈调到了内文；两点对位不查幅面且丢外框信息。
+- **根因与修复**：断点记录 `dry_run`，未开空跑时续雕返回 400 `resume_from_dry_run_blocked`，建连后再确认空跑已锁存（r112）；材料库导入比较 `extra` 并更新；USB 配网按实时连接与在途任务取占用串口；请求显式给了通道却没地址时只回退同通道目标；外框没切透改调外框切割参数；对位预览带连接与幅面、超幅面 400 `job_exceeds_travel` 并继承外框与图层信息。安全行为变更已写入 `safety.md`。
+- **验证**：每项先写修前失败的测试再修（`dry_run_breakpoint_cannot_resume_after_dry_run_disabled…`、`sqlite_only_mode_persists_layer_options_and_title_edits`、`active_laser_serial_port_*`、`preview_explicit_connection_mode_with_empty_port_never_borrows_other_channel_machine`、`border_cut_not_cut_through_feedback_adjusts_border_cut_not_inner_text`、`registered_preview_checks_work_area_and_inherits_metadata` 等）；`node scripts/verify.mjs --finish` 全部通过（2114 项 Rust 测试、691 项前端单测、浏览器测试、回环 E2E 与本机快更）。`connection.rs` 有 Windows 分支待 CI（partial）。未实机验证。
+- **关联**：`crates/laser-api/src/{send,workflow,feedback,registration,connection,time_calibration}.rs`、`crates/laser-api/src/generation/text.rs`、`crates/laser-runtime/src/db/materials.rs`、`crates/moss-voice-host/src/builtin/usb_provision.rs`、`frontend/src/{estopResumeState,registrationState,workbenchParams}.js`、`docs/developer/{safety,api-contracts,frontend-behavior}.md`。
+
 ### AI 中心新增拍照读卡：手机或电脑上传测试卡照片，看推荐格与深浅表，可人工改选，确认后存到这台机器（2026-12-13）
 
 - **现象**：读卡算法只有接口，用户没有地方上传照片、看结果和确认保存；电脑上烧的卡在手机上也选不到。

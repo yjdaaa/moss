@@ -110,6 +110,7 @@ export function HomePage({
   voiceStatus = null,
   onOpenVoice = null,
   activeJobs = [],
+  dryRunStatus = null,
 }) {
   // Connection state（连接参数读写收口在 useDeviceConnection，全站共用同一份存储）
   const {
@@ -1248,7 +1249,7 @@ export function HomePage({
       );
       return;
     }
-    if (!canResumeJob(sendProgress, overlayStatus)) return;
+    if (!canResumeJob(sendProgress, overlayStatus, dryRunStatus ? Boolean(dryRunStatus.enabled) : undefined)) return;
 
     if (blockIfConnectedElsewhere("断点续雕失败 · 所选通道未连接")) return;
     if (isExternalMachineBusy(connectionStatusRef.current, false)) {
@@ -1659,9 +1660,11 @@ export function HomePage({
           setFramingShape={handleFramingShapeChange}
           connectionForm={connectionForm}
           connectionStatus={connectionStatus}
+          dryRunEnabled={dryRunStatus ? Boolean(dryRunStatus.enabled) : undefined}
           activeJobs={activeJobs}
           controllerOverride={controllerOverride}
           motionPayload={motionPayload}
+          workArea={{ width_mm: maxWidthMm, height_mm: maxHeightMm }}
           addLog={addLog}
           adoptDerivedWorkflow={adoptDerivedWorkflow}
           handleGeneratePreview={handleGeneratePreview}

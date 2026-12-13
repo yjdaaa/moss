@@ -295,8 +295,10 @@ pub(crate) fn record_raw_estimate(payload: &serde_json::Value) -> Option<f64> {
 }
 
 impl ApiService {
-    /// 预览针对哪台机器（连接描述）：请求里给了连接就用它，否则用当前连着的，再否则用记住的连接。
-    /// 工时自校准与通信上限（r108）共用。
+    /// 预览针对哪台机器（连接描述）：请求里给了连接就用它，否则回退到当前连着的或记住的连接；
+    /// 请求显式给了 `connection_mode` / `preferred_mode` 而对应字段为空时，只允许回退到**同一模式**的目标，
+    /// 模式不同视为未知机器（返回 `None`），防止跨通道借用材料实测值、工时校准或通信上限。
+    /// 工时自校准、通信上限（r108）与机器材料库（r111）共用。
     pub(crate) fn machine_target_for_preview(
         &self,
         request: &serde_json::Map<String, serde_json::Value>,
@@ -309,27 +311,57 @@ impl ApiService {
                     .is_some_and(|v| !v.trim().is_empty())
             })
         };
-        let serial = request
-            .get("connection_mode")
-            .or_else(|| request.get("preferred_mode"))
-            .and_then(|v| v.as_str())
-            .is_some_and(|m| m.trim().eq_ignore_ascii_case("serial"));
+        let requested_mode = crate::connection::requested_connection_mode(request);
+        let has_serial = has(&["port", "serial_port"]);
+        let has_network = has(&["network_host", "host"]);
         // 串口必须给了端口（不去枚举系统串口），网络必须给了主机
-        let explicit = if serial {
-            has(&["port", "serial_port"])
-        } else {
-            has(&["network_host", "host"])
+        let explicit_mode = match requested_mode {
+            Some("serial") => has_serial.then_some("serial"),
+            Some(_) => has_network.then_some("network"),
+            None => match (has_serial, has_network) {
+                (true, false) => Some("serial"),
+                (false, true) => Some("network"),
+                (true, true) => Some(
+                    if self
+                        .settings
+                        .default_connection_mode
+                        .eq_ignore_ascii_case("serial")
+                    {
+                        "serial"
+                    } else {
+                        "network"
+                    },
+                ),
+                (false, false) => None,
+            },
         };
-        if explicit && let Ok(spec) = self.connection_spec_from_request(request) {
-            return Some(spec.describe());
+        if let Some(mode) = explicit_mode {
+            let mut normalized = request.clone();
+            normalized.insert(
+                "connection_mode".into(),
+                serde_json::Value::String(mode.to_owned()),
+            );
+            if let Ok(spec) = self.connection_spec_from_request(&normalized) {
+                return Some(spec.describe());
+            }
         }
-        if let Some(spec) = self.connected_target_snapshot().and_then(|s| s.spec) {
+        let matches_mode = |spec: &laser_device::ConnectionSpec| match requested_mode {
+            None => true,
+            Some("serial") => matches!(spec, laser_device::ConnectionSpec::Serial { .. }),
+            Some(_) => matches!(spec, laser_device::ConnectionSpec::Tcp { .. }),
+        };
+        if let Some(spec) = self
+            .connected_target_snapshot()
+            .and_then(|s| s.spec)
+            .filter(matches_mode)
+        {
             return Some(spec.describe());
         }
         if let Some(fields) = self
             .verified_connection()
             .and_then(|v| v.get("fields").and_then(|f| f.as_object()).cloned())
             && let Ok(spec) = self.connection_spec_from_request(&fields)
+            && matches_mode(&spec)
         {
             return Some(spec.describe());
         }
@@ -356,6 +388,9 @@ impl ApiService {
         }
         let resolved = if let Some(target) = self.machine_target_for_preview(request) {
             calibration_for(&settings, &target)
+        } else if crate::connection::requested_connection_mode(request).is_some() {
+            // 显式指定连接模式但未匹配到同模式机器：视为未知机器，不借用其他通道的工时校准
+            None
         } else {
             let legacy_latest = latest_target(&settings).and_then(|target| {
                 let updated = settings

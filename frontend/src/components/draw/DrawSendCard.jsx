@@ -1,7 +1,12 @@
 import React from "react";
 import { Eye, Flame, Save, Send, Square, UploadCloud } from "lucide-react";
 import { drawTargetMissingText } from "../../drawConnection.js";
-import { canResumeJob, formatResumeActionLabel, sendProgressFromResult } from "../../estopResumeState.js";
+import {
+  canResumeJob,
+  formatResumeActionLabel,
+  getDryRunResumeBlockedMessage,
+  sendProgressFromResult,
+} from "../../estopResumeState.js";
 import { REGISTRATION_DRAW_SESSION_KEY, drawOriginNote, resolveLiveOverrideTarget } from "../../registrationState.js";
 import { externalMachineBusyReason, isExternalMachineBusy } from "../../state/hardwareStatus.js";
 import { FeedbackPanel } from "../FeedbackPanel.jsx";
@@ -100,6 +105,7 @@ export function DrawSendCard({
   framingShape,
   setFramingShape,
   motionPayload,
+  workArea = null,
   setStatus,
   generatePreview,
   openSendConfirmation,
@@ -113,6 +119,7 @@ export function DrawSendCard({
   activeJobs = [],
   framingNote = "",
   connectionStatus = null,
+  dryRunEnabled = undefined,
 }) {
   const status = result?.result?.status;
   const jobActive = isDrawJobActive({ result, workflowId, jobStatusUnknown, activeJobs });
@@ -144,8 +151,14 @@ export function DrawSendCard({
   const externalBusy = isExternalMachineBusy(connectionStatus, jobActive || framingBusy);
   const externalReason = externalBusy ? externalMachineBusyReason(connectionStatus) : "";
   const canResume = Boolean(
-    canActOnWorkflow && !previewStale && hostReady && !jobActive && !externalBusy && canResumeJob(sendProgress, status),
+    canActOnWorkflow
+      && !previewStale
+      && hostReady
+      && !jobActive
+      && !externalBusy
+      && canResumeJob(sendProgress, status, dryRunEnabled),
   );
+  const dryRunResumeBlocked = getDryRunResumeBlockedMessage(sendProgress, status, dryRunEnabled);
   const notice = drawSendNotice({ canActOnWorkflow, previewStale, hostReady, summaryAllowsSend, form, externalReason });
   const pathUrl = web.gcode_preview_url || web.image_preview_url;
   const showProgress = Boolean(
@@ -233,6 +246,11 @@ export function DrawSendCard({
       {notice ? (
         <div className={`draw-send-notice is-${notice.tone}`} id={notice.id} role="status">
           {notice.text}
+        </div>
+      ) : null}
+      {dryRunResumeBlocked ? (
+        <div className="draw-send-notice is-warn" id="draw-dry-run-resume-notice" role="status">
+          {dryRunResumeBlocked}
         </div>
       ) : null}
       {canActOnWorkflow && !previewStale ? (
@@ -326,6 +344,7 @@ export function DrawSendCard({
           connectionForm={form}
           connectionStatus={connectionStatus}
           machineMotion={motionPayload.machine_motion}
+          workArea={workArea}
           disabled={busy || previewStale || jobActive || externalBusy}
           onLog={(_tag, text) => setStatus(text)}
           onRegistered={adoptRegistered}

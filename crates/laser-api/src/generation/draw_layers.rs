@@ -18,6 +18,7 @@ const CONFLICTING_TOP_KEYS: &[&str] = &[
     "laser_mode",
     "manual_params",
     "feedback_params",
+    "feedback_border_cut_params",
     "selected_element_ids",
 ];
 

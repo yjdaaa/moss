@@ -407,6 +407,15 @@ test("采用调参按 actual_params 回填功率、速度、遍数，签名与�
   assert.equal(isWorkbenchPreviewStale(signature, workbenchInputSignature({ ...inputs, ...adopted })), false);
   assert.equal(isWorkbenchPreviewStale(signature, workbenchInputSignature({ ...inputs, ...adopted, customFeed: "911" })), true);
   assert.equal(workbenchFeedbackInputs({ registered_from: "source" }, inputs), null);
+  assert.equal(
+    workbenchFeedbackInputs({
+      regenerated_from: "source",
+      feedback_origin: { target_stage: "border_cut" },
+      artifacts: { actual_params: { laser_max_power: 420, power_scale: 1000, feed_rate: 1800, passes: 1 } },
+    }, inputs),
+    null,
+    "外框切割反馈调参不改内文雕刻参数，不应反向打开左侧内文自定义参数",
+  );
 });
 
 test("旧调参预览的低功率如实回填，后续生成走手动范围校验", () => {

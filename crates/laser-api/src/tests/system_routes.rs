@@ -3881,27 +3881,35 @@ fn r81_resolve_target_key_never_guesses_serial_port() {
         assert_eq!(service.remembered_work_area(obj), (None, None));
     }
 
-    // 2. 已有握手目标 network:10.0.0.20:23：只给 connection_mode=serial（未点名 port）仍优先用已握手目标
+    // 2. 已有握手目标 network:10.0.0.20:23：未给 connection_mode 或同为 network 时回退到已握手目标；
+    //    显式切到不同模式（connection_mode=serial 且未点名 port）则视为未知机器，绝不跨通道借用 Wi-Fi 机档案
     service.remember_verified_connection(&laser_device::ConnectionSpec::Tcp {
         host: "10.0.0.20".into(),
         port: 23,
     });
     for payload in [
         serde_json::json!({}),
-        serde_json::json!({ "connection_mode": "serial" }),
         serde_json::json!({ "connection_mode": "network" }),
     ] {
         let obj = payload.as_object().unwrap();
         assert_eq!(
             service.resolve_target_key_for_request(obj).as_deref(),
             Some("network:10.0.0.20:23"),
-            "未点名目标时应优先用已握手目标: {payload}"
+            "未点名目标且未跨通道时应优先用已握手目标: {payload}"
         );
         assert_eq!(
             service.remembered_work_area(obj),
             (Some(260.0), Some(180.0))
         );
     }
+    let cross_channel = serde_json::json!({ "connection_mode": "serial" });
+    let cross_obj = cross_channel.as_object().unwrap();
+    assert_eq!(
+        service.resolve_target_key_for_request(cross_obj),
+        None,
+        "显式 serial 且未填串口时不得跨通道借用已握手 Wi-Fi 机"
+    );
+    assert_eq!(service.remembered_work_area(cross_obj), (None, None));
 
     // 3. 显式点名具体目标（即使未传 connection_mode）按点名目标取值，不猜测系统串口
     let net_only = serde_json::json!({ "network_host": "10.0.0.20", "network_telnet_port": 23 });
@@ -7480,5 +7488,136 @@ fn machine_registry_merges_ip_and_serial_preserves_link_capacity_and_reassigns_a
             .iter()
             .any(|a| a["target"] == "127.0.0.1:2491"),
         "{m_b}"
+    );
+}
+
+#[test]
+fn active_laser_serial_port_covers_deferred_handshake_inflight_jobs_and_explicit_disconnect() {
+    let temp = tempfile::tempdir().unwrap();
+    let busy_serial_port = "/dev/cu.usbserial-BUSY";
+    let idle_serial_port = "/dev/cu.usbserial-IDLE";
+    let busy_spec = laser_device::ConnectionSpec::Serial {
+        port: busy_serial_port.into(),
+        baud_rate: 115200,
+    };
+    let idle_spec = laser_device::ConnectionSpec::Serial {
+        port: idle_serial_port.into(),
+        baud_rate: 115200,
+    };
+
+    let service = ApiService::new(
+        test_loopback_settings(),
+        laser_contracts::builtin_material_library(),
+    )
+    .with_runtime_path(temp.path().to_path_buf());
+
+    // 先写入一个历史 Wi-Fi verified_connection，验证柔和接入串口不会被旧 Wi-Fi 记录掩盖
+    service.remember_verified_connection(&laser_device::ConnectionSpec::Tcp {
+        host: "10.0.0.9".into(),
+        port: 23,
+    });
+    assert_eq!(
+        service.active_laser_serial_port(),
+        None,
+        "未连接且无在途任务时不应报告占用串口"
+    );
+
+    // 1. 忙碌柔和接入（deferred_handshake=true）串口激光机：不在 verified_connection 中，但必须返回真实占用串口
+    service.set_laser_connected_spec_with_deferred(&busy_spec, true);
+    assert_eq!(
+        service.active_laser_serial_port().as_deref(),
+        Some(busy_serial_port),
+        "忙碌柔和接入的串口激光机必须被保护，不能放行 espflash 探测"
+    );
+
+    // 2. 正常串口握手写进 verified_connection 后，主动断开（无在途任务）必须立即解除串口保护
+    service.set_laser_connected_spec(&idle_spec);
+    service.remember_verified_connection(&idle_spec);
+    assert_eq!(
+        service.active_laser_serial_port().as_deref(),
+        Some(idle_serial_port)
+    );
+
+    let (st_disc, res_disc) = service.dispatch_json(
+        "POST",
+        "/api/connection/disconnect",
+        &serde_json::json!({}),
+        laser_contracts::CallerContext::Desktop,
+    );
+    assert_eq!(st_disc, 200, "{res_disc}");
+    assert!(
+        service.verified_connection().is_some(),
+        "断开后历史 verified_connection 仍保留"
+    );
+    assert_eq!(
+        service.active_laser_serial_port(),
+        None,
+        "主动断开且无在途任务后，历史 verified_connection 串口不得再被误拦"
+    );
+
+    // 3. 即使已断开（laser_connected=false），只要存在串口在途任务（active_jobs）或待确认停机任务（uncertain_jobs），仍必须保护该串口
+    let active_spec = laser_device::ConnectionSpec::Serial {
+        port: "/dev/cu.usbserial-ACTIVE".into(),
+        baud_rate: 115200,
+    };
+    let fake_transport: std::sync::Arc<dyn laser_device::DeviceTransport> =
+        std::sync::Arc::new(laser_device::FakeGrbl::new(Vec::<String>::new()));
+    let active_job = std::sync::Arc::new(ActiveJob {
+        workflow_id: "wf-active-serial".into(),
+        mode: "serial",
+        target: active_spec.canonical_target_key(),
+        cancel: laser_device::CancellationToken::default(),
+        progress: std::sync::Arc::new(laser_device::JobProgress::default()),
+        transport: fake_transport.clone(),
+        started_at: std::time::Instant::now(),
+        spec: Some(active_spec),
+    });
+    service
+        .active_jobs
+        .lock()
+        .unwrap()
+        .insert("wf-active-serial".into(), active_job);
+    assert_eq!(
+        service.active_laser_serial_port().as_deref(),
+        Some("/dev/cu.usbserial-ACTIVE"),
+        "存在在途串口作业时必须保护该串口"
+    );
+    service.active_jobs.lock().unwrap().clear();
+
+    let uncertain_spec = laser_device::ConnectionSpec::Serial {
+        port: "/dev/cu.usbserial-UNCERTAIN".into(),
+        baud_rate: 115200,
+    };
+    let active_for_uncertain = std::sync::Arc::new(ActiveJob {
+        workflow_id: "wf-uncertain-serial".into(),
+        mode: "serial",
+        target: uncertain_spec.canonical_target_key(),
+        cancel: laser_device::CancellationToken::default(),
+        progress: std::sync::Arc::new(laser_device::JobProgress::default()),
+        transport: fake_transport,
+        started_at: std::time::Instant::now(),
+        spec: Some(uncertain_spec.clone()),
+    });
+    service.uncertain_jobs.lock().unwrap().insert(
+        "wf-uncertain-serial".into(),
+        UncertainJob::from_active(&active_for_uncertain, Some(uncertain_spec)),
+    );
+    assert_eq!(
+        service.active_laser_serial_port().as_deref(),
+        Some("/dev/cu.usbserial-UNCERTAIN"),
+        "存在待确认停机串口任务时必须保护该串口"
+    );
+    service.uncertain_jobs.lock().unwrap().clear();
+    assert_eq!(service.active_laser_serial_port(), None);
+
+    // 4. 连着 Wi-Fi 激光机且无串口在途任务时，即使历史 verified_connection 是串口也必须返回 None
+    service.set_laser_connected_spec(&laser_device::ConnectionSpec::Tcp {
+        host: "10.0.0.10".into(),
+        port: 23,
+    });
+    assert_eq!(
+        service.active_laser_serial_port(),
+        None,
+        "当前连接的是 Wi-Fi 激光机时不应封锁历史串口"
     );
 }

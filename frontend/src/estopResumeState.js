@@ -3,8 +3,12 @@
  * 对齐后端 `workflow.rs::validate_resume_record` 与 `send.rs`：
  * - 只有状态为 `cancelled`、非 `sd_offline`、`can_resume === true`、`resume_boundary_source === "device_hold_ln"`
  *   且设备证实已完成行数 `resumable_from_line > 0`（小于总行数、不超过 `lines_sent`）时才可断点续雕；
+ * - r112：空跑模式下记录的断点（`dry_run === true`）在关闭空跑或空跑到期后禁止转为真出光续雕；
  * - 续雕起始行为 `resumable_from_line + 1`（而非已发送入队的 `lines_sent + 1`）。
  */
+
+export const DRY_RUN_RESUME_BLOCKED_CODE = "resume_from_dry_run_blocked";
+export const DRY_RUN_RESUME_BLOCKED_MESSAGE = "这个断点是空跑时记的，请从头重新发送";
 
 export function sendProgressFromResult(sendResult) {
   if (!sendResult || typeof sendResult !== "object") return null;
@@ -24,10 +28,17 @@ export function sendProgressFromResult(sendResult) {
   const lastStatusReport = typeof sendResult.last_status_report === "string"
     ? sendResult.last_status_report.trim()
     : "";
+  const resumeBlockedCode = typeof sendResult.resume_blocked_code === "string"
+    ? sendResult.resume_blocked_code.trim()
+    : "";
+  const resumeBlockedReason = typeof sendResult.resume_blocked_reason === "string"
+    ? sendResult.resume_blocked_reason.trim()
+    : "";
   return {
     sent,
     total,
     can_resume: sendResult.can_resume === true,
+    dry_run: sendResult.dry_run === true,
     resumable_from_line: resumable,
     resume_boundary_source: typeof sendResult.resume_boundary_source === "string" ? sendResult.resume_boundary_source : "",
     mode: typeof sendResult.mode === "string" ? sendResult.mode : "",
@@ -35,14 +46,17 @@ export function sendProgressFromResult(sendResult) {
     target: typeof sendResult.target === "string" ? sendResult.target : "",
     ...(typeof sendResult.phase === "string" ? { phase: sendResult.phase } : {}),
     ...(lastStatusReport ? { last_status_report: lastStatusReport } : {}),
+    ...(resumeBlockedCode ? { resume_blocked_code: resumeBlockedCode } : {}),
+    ...(resumeBlockedReason ? { resume_blocked_reason: resumeBlockedReason } : {}),
     ...(warnings.length > 0 ? { warnings } : {}),
   };
 }
 
-export function canResumeJob(sendProgress, overlayStatus) {
+export function canResumeJob(sendProgress, overlayStatus, dryRunEnabled = undefined) {
   if (!sendProgress || typeof sendProgress !== "object") return false;
   if (overlayStatus !== "cancelled") return false;
   if (sendProgress.can_resume !== true) return false;
+  if (sendProgress.dry_run === true && dryRunEnabled === false) return false;
   if (sendProgress.mode === "sd_offline") return false;
   if (sendProgress.resume_boundary_source !== "device_hold_ln") return false;
   const resumable = Math.trunc(Number(sendProgress.resumable_from_line));
@@ -61,6 +75,24 @@ export function canResumeJob(sendProgress, overlayStatus) {
     if (resumable > Number(ackedRaw)) return false;
   }
   return true;
+}
+
+export function getDryRunResumeBlockedMessage(sendProgress, overlayStatus, dryRunEnabled = undefined) {
+  if (!sendProgress || typeof sendProgress !== "object") return "";
+  if (overlayStatus !== "cancelled") return "";
+  if (sendProgress.resume_blocked_code === DRY_RUN_RESUME_BLOCKED_CODE) {
+    return sendProgress.resume_blocked_reason || DRY_RUN_RESUME_BLOCKED_MESSAGE;
+  }
+  if (
+    sendProgress.dry_run === true
+    && dryRunEnabled === false
+    && sendProgress.mode !== "sd_offline"
+    && sendProgress.resume_boundary_source === "device_hold_ln"
+    && Math.trunc(Number(sendProgress.resumable_from_line)) > 0
+  ) {
+    return DRY_RUN_RESUME_BLOCKED_MESSAGE;
+  }
+  return "";
 }
 
 export function getResumeStartLine(sendProgress) {

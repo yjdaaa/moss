@@ -780,3 +780,245 @@ fn time_calibration_follows_registered_machine_across_ip_change_and_resets_clean
         "{after_reset}"
     );
 }
+
+#[test]
+fn sqlite_only_mode_persists_layer_options_and_title_edits() {
+    let temp = tempfile::tempdir().unwrap();
+    let gen_dir = temp.path().join("gen");
+    let runtime = temp.path().join("runtime");
+    std::fs::create_dir_all(&gen_dir).unwrap();
+    std::fs::create_dir_all(&runtime).unwrap();
+    let mut settings = test_loopback_settings();
+    // 桌面默认不设 LASER_MATERIAL_PARAMS_FILE，纯走 SQLite
+    settings.material_params_file = None;
+    let db = std::sync::Arc::new(std::sync::Mutex::new(
+        laser_runtime::RuntimeDb::open_memory().unwrap(),
+    ));
+    let service = ApiService::new(settings, laser_contracts::builtin_material_library())
+        .with_runtime_path(runtime)
+        .with_runtime_db(db)
+        .with_generated_root(gen_dir.clone())
+        .with_preview_roots(vec![gen_dir]);
+
+    // 1. 纯 SQLite 下 save_layer_options 保存过扫描等 fill_options 后重读必须能读到
+    let saved_fill = post_json(
+        &service,
+        "/api/material-lab/manage",
+        &serde_json::json!({
+            "action": "save_layer_options",
+            "material": "椴木",
+            "thickness_mm": 3,
+            "laser_mode": "engrave",
+            "engraving_mode": "raster",
+            "fill_options": {"overscan_mm": 3.5, "angle_deg": 45}
+        }),
+    );
+    assert_eq!(saved_fill["success"], true, "{saved_fill}");
+    let rec_fill = get(&service, RASTER_REC);
+    assert_eq!(
+        rec_fill["result"]["fill_options"]["overscan_mm"], 3.5,
+        "SQLite 模式下 fill_options.overscan_mm 不得静默丢写: {rec_fill}"
+    );
+    assert_eq!(
+        rec_fill["result"]["fill_options"]["angle_deg"], 45,
+        "{rec_fill}"
+    );
+
+    // 2. 纯 SQLite 下向导保存切缝补偿 cut_options 后重读必须能读到
+    let saved_cut = post_json(
+        &service,
+        "/api/material-lab/manage",
+        &serde_json::json!({
+            "action": "save_layer_options",
+            "material": "椴木",
+            "thickness_mm": 3,
+            "laser_mode": "cut",
+            "merge": true,
+            "cut_options": {"kerf_mm": 0.15}
+        }),
+    );
+    assert_eq!(saved_cut["success"], true, "{saved_cut}");
+    let rec_cut = get(&service, CUT_REC);
+    assert_eq!(
+        rec_cut["result"]["cut_options"]["kerf_mm"], 0.15,
+        "SQLite 模式下 cut_options.kerf_mm 不得静默丢写: {rec_cut}"
+    );
+
+    // 3. 仅修改条目标题（功率/速度不变）同样必须写入 SQLite 并能重读
+    let cut_power = rec_cut["result"]["laser_max_power"].as_i64().unwrap();
+    let cut_feed = rec_cut["result"]["feed_rate"].as_i64().unwrap();
+    let cut_passes = rec_cut["result"]["passes"].as_i64().unwrap();
+    let saved_title = post_json(
+        &service,
+        "/api/material-lab/manage",
+        &serde_json::json!({
+            "action": "save",
+            "material": "椴木",
+            "thickness_mm": 3,
+            "laser_mode": "cut",
+            "laser_max_power": cut_power,
+            "feed_rate": cut_feed,
+            "passes": cut_passes,
+            "title": "精切模板"
+        }),
+    );
+    assert_eq!(saved_title["success"], true, "{saved_title}");
+    let mat_list = post_json(
+        &service,
+        "/api/material-lab/manage",
+        &serde_json::json!({"action": "export"}),
+    );
+    assert_eq!(
+        mat_list["result"]["library"]["materials"]["椴木"]["thicknesses"]["3"]["cut"]["title"],
+        "精切模板",
+        "SQLite 模式下仅改 title 不得静默丢写: {mat_list}"
+    );
+    assert_eq!(
+        mat_list["result"]["library"]["materials"]["椴木"]["thicknesses"]["3"]["cut"]["cut_options"]
+            ["kerf_mm"],
+        0.15,
+        "仅改 title 后原有 cut_options 必须保留: {mat_list}"
+    );
+}
+
+#[test]
+fn preview_explicit_connection_mode_with_empty_port_never_borrows_other_channel_machine() {
+    let temp = tempfile::tempdir().unwrap();
+    let service = wizard_service(&temp);
+    let net_spec = laser_device::ConnectionSpec::Tcp {
+        host: "10.0.0.10".into(),
+        port: 23,
+    };
+    let identity = laser_device::DeviceIdentity {
+        firmware: Some("FluidNC".into()),
+        version: Some("v4.1.1".into()),
+        machine_name: Some("Wifi-Laser-A".into()),
+    };
+    let _machine = service
+        .register_machine_on_handshake(&net_spec, &identity)
+        .expect("register Wi-Fi machine");
+    service.set_laser_connected_spec(&net_spec);
+    service.remember_verified_connection(&net_spec);
+
+    // 给已连的 Wi-Fi 机写入：1) 机器材料实测值；2) 机器档案（加速度 / 扫描偏移 / 手填行程）；3) 工时自校准样本
+    let (st_mat, mat_res) = post_status(
+        &service,
+        "/api/machines",
+        &serde_json::json!({
+            "action": "set_material_params",
+            "target": "10.0.0.10:23",
+            "material": "椴木",
+            "thickness_mm": 3,
+            "mode": "raster",
+            "params": {
+                "laser_max_power": 777,
+                "feed_rate": 1234,
+                "passes": 2
+            },
+            "source": "test_card"
+        }),
+    );
+    assert_eq!(st_mat, 200, "{mat_res}");
+
+    let (st_prof, prof_res) = service.dispatch_json(
+        "POST",
+        "/api/settings",
+        &serde_json::json!({
+            "machine_profile_patch": {
+                "target_key": "network:10.0.0.10:23",
+                "manual_travel": { "x_travel_mm": 260, "y_travel_mm": 180 },
+                "motion": { "acceleration_mm_s2": 350.0 },
+                "scan_offset_mm": 0.25
+            }
+        }),
+        laser_contracts::CallerContext::Desktop,
+    );
+    assert_eq!(st_prof, 200, "{prof_res}");
+
+    crate::update_runtime_settings(service.runtime_path.as_deref(), |s| {
+        record_ratio(s, "10.0.0.10:23", 1.6, 1000);
+        record_ratio(s, "10.0.0.10:23", 1.6, 1001);
+    })
+    .unwrap();
+    service.invalidate_runtime_settings_cache();
+
+    // 1. 显式切到 connection_mode="serial" 但 port=""：绝不能借用 Wi-Fi 机的材料实测值、工时校准、加速度与扫描偏移
+    let serial_empty_req = text_body(serde_json::json!({
+        "connection_mode": "serial",
+        "port": ""
+    }));
+    let serial_empty_obj = serial_empty_req.as_object().unwrap();
+    assert_eq!(
+        service.resolve_target_key_for_request(serial_empty_obj),
+        None,
+        "显式 serial 且 port 为空时不得回退到已连 Wi-Fi 机 target_key"
+    );
+    assert_eq!(
+        service.machine_target_for_preview(serial_empty_obj),
+        None,
+        "显式 serial 且 port 为空时不得回退到已连 Wi-Fi 机 machine_target"
+    );
+    let enriched_serial = service.with_remembered_work_area(serial_empty_obj);
+    assert!(
+        enriched_serial.get("machine_motion").is_none(),
+        "显式 serial 且 port 为空时不得套用 Wi-Fi 机加速度: {enriched_serial:?}"
+    );
+    assert!(
+        enriched_serial.get("fill_options").is_none(),
+        "显式 serial 且 port 为空时不得套用 Wi-Fi 机扫描偏移: {enriched_serial:?}"
+    );
+
+    let serial_preview = post_json(&service, "/api/text-task/generate", &serial_empty_req);
+    assert_eq!(serial_preview["success"], true, "{serial_preview}");
+    let serial_art = &serial_preview["result"]["artifacts"];
+    assert_ne!(
+        serial_art["param_source"]["kind"], "machine",
+        "显式 serial 且 port 为空时 param_source 不得是 machine: {serial_art}"
+    );
+    assert_ne!(
+        serial_art["actual_params"]["laser_max_power"], 777.0,
+        "显式 serial 且 port 为空时不得套用 Wi-Fi 机材料实测功率: {serial_art}"
+    );
+    assert!(
+        serial_art["time_estimate"].get("calibration").is_none(),
+        "显式 serial 且 port 为空时不得套用 Wi-Fi 机工时校准: {serial_art}"
+    );
+
+    let serial_rec = get(
+        &service,
+        &format!("{RASTER_REC}&connection_mode=serial&port="),
+    );
+    assert_ne!(
+        serial_rec["result"]["param_source"]["kind"], "machine",
+        "材料推荐在显式 serial 且 port 为空时不得套用 Wi-Fi 机参数: {serial_rec}"
+    );
+    assert_ne!(serial_rec["result"]["laser_max_power"], 777, "{serial_rec}");
+
+    // 2. 不带 connection_mode（语音 / MCP 老调用方）：仍回退到当前已连 Wi-Fi 机
+    let legacy_req = text_body(serde_json::json!({}));
+    let legacy_preview = post_json(&service, "/api/text-task/generate", &legacy_req);
+    assert_eq!(legacy_preview["success"], true, "{legacy_preview}");
+    let legacy_art = &legacy_preview["result"]["artifacts"];
+    assert_eq!(
+        legacy_art["param_source"]["kind"], "machine",
+        "不带 connection_mode 仍应使用已连 Wi-Fi 机实测值: {legacy_art}"
+    );
+    assert_eq!(legacy_art["actual_params"]["laser_max_power"], 777.0);
+    assert_eq!(legacy_art["time_estimate"]["calibration"]["factor"], 1.6);
+
+    // 3. 带同一模式 connection_mode="network" 且 host=""：允许回退到同模式已连 Wi-Fi 机
+    let same_mode_req = text_body(serde_json::json!({
+        "connection_mode": "network",
+        "network_host": ""
+    }));
+    let same_mode_preview = post_json(&service, "/api/text-task/generate", &same_mode_req);
+    assert_eq!(same_mode_preview["success"], true, "{same_mode_preview}");
+    assert_eq!(
+        same_mode_preview["result"]["artifacts"]["param_source"]["kind"],
+        "machine"
+    );
+    assert_eq!(
+        same_mode_preview["result"]["artifacts"]["time_estimate"]["calibration"]["factor"],
+        1.6
+    );
+}

@@ -322,6 +322,135 @@ impl ApiService {
             .and_then(|record| record["fields"].as_object().cloned())
     }
 
+    /// 激光雕刻机当前真实占用的串口（供小智 USB 配网防止 `espflash` 误探/复位激光机）：
+    /// 1. 存在在途活动作业、待确认停机任务、启动预约、短 I/O 占用或保持中的串口长会话时，返回该真实占用的串口；
+    /// 2. 激光已连接（`is_laser_connected()`，含忙碌柔和接入 `deferred_handshake`）时，从实时连接目标
+    ///    （`connected_target_snapshot` / `active_default_connection_fields`）提取串口；当前连着 Wi-Fi 时返回 `None`；
+    /// 3. 激光已明确断开且无在途 / 待确认任务时返回 `None`，不封锁历史 `verified_connection` 串口。
+    pub fn active_laser_serial_port(&self) -> Option<String> {
+        let serial_from_spec = |spec: &laser_device::ConnectionSpec| -> Option<String> {
+            match spec {
+                laser_device::ConnectionSpec::Serial { port, .. } => {
+                    let trimmed = port.trim();
+                    (!trimmed.is_empty()).then(|| trimmed.to_owned())
+                }
+                laser_device::ConnectionSpec::Tcp { .. } => None,
+            }
+        };
+        let serial_from_target = |target: &str| -> Option<String> {
+            let trimmed = target.trim();
+            if let Some(rest) = trimmed.strip_prefix("serial:") {
+                let port = rest.split('@').next().unwrap_or(rest).trim();
+                let port = port
+                    .rsplit_once(':')
+                    .filter(|(_, tail)| {
+                        !tail.is_empty() && tail.bytes().all(|b| b.is_ascii_digit())
+                    })
+                    .map(|(head, _)| head.trim())
+                    .unwrap_or(port);
+                return (!port.is_empty()).then(|| port.to_owned());
+            }
+            if let Some((port, baud)) = trimmed.rsplit_once('@')
+                && !baud.is_empty()
+                && baud.bytes().all(|b| b.is_ascii_digit())
+            {
+                let port = port.trim();
+                return (!port.is_empty()).then(|| port.to_owned());
+            }
+            None
+        };
+
+        {
+            let jobs = self
+                .active_jobs
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            for job in jobs.values() {
+                if let Some(port) = job.spec.as_ref().and_then(serial_from_spec).or_else(|| {
+                    (job.mode == "serial")
+                        .then(|| serial_from_target(&job.target))
+                        .flatten()
+                }) {
+                    return Some(port);
+                }
+            }
+        }
+        {
+            let uncertain = self
+                .uncertain_jobs
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            for job in uncertain.values() {
+                if let Some(port) = job.spec.as_ref().and_then(serial_from_spec).or_else(|| {
+                    (job.mode == "serial")
+                        .then(|| serial_from_target(&job.target))
+                        .flatten()
+                }) {
+                    return Some(port);
+                }
+            }
+        }
+        {
+            let launching = self
+                .launching_workflows
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            for target in launching.active_targets.values() {
+                if let Some(port) = serial_from_target(target) {
+                    return Some(port);
+                }
+            }
+        }
+        {
+            let short_io = self
+                .short_io_targets
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            for target in short_io.keys() {
+                if let Some(port) = serial_from_target(target) {
+                    return Some(port);
+                }
+            }
+        }
+        {
+            let slot = self
+                .persistent_session
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if let Some(session) = slot.as_ref()
+                && let Some(port) = serial_from_target(&session.target_key)
+                    .or_else(|| serial_from_target(&session.canonical_target))
+            {
+                return Some(port);
+            }
+        }
+
+        if !self.is_laser_connected() {
+            return None;
+        }
+        if let Some(snapshot) = self.connected_target_snapshot() {
+            if let Some(spec) = snapshot.spec.as_ref() {
+                return serial_from_spec(spec);
+            }
+            if let Some(port) = serial_from_target(&snapshot.target_key) {
+                return Some(port);
+            }
+            if snapshot.target_key.starts_with("network:") {
+                return None;
+            }
+        }
+        let fields = self.active_default_connection_fields()?;
+        if fields.get("connection_mode").and_then(|v| v.as_str()) != Some("serial") {
+            return None;
+        }
+        fields
+            .get("port")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+    }
+
     /// 当前是否已有可用的激光机连接目标（工作台当前已连接或握手记住的连接，或严格模式审批下 `.env` 合法默认连接）。
     /// 与 `require_r3_authority` 共用 `resolve_approval_target` 同源校验（过滤 `<...>` 占位符与越界端口/波特率），
     /// 绝不枚举系统串口，仅作零副作用只读判定，供 AI 预览提示词决定是否提醒用户先去电脑工作台连机器。
@@ -458,11 +587,41 @@ impl ApiService {
             .ok()
             .map(|spec| crate::machine_profiles::connection_target_key(&spec))
     }
+}
 
-    /// r78 / r81 解析本次请求对应的连接目标键：
+/// 提取请求显式声明的连接模式（`connection_mode` / `preferred_mode`）：
+/// 显式给出时只返回 `"serial"` 或 `"network"`；未给出返回 `None`。
+pub(crate) fn requested_connection_mode(
+    request: &serde_json::Map<String, serde_json::Value>,
+) -> Option<&'static str> {
+    let raw = request
+        .get("connection_mode")
+        .or_else(|| request.get("preferred_mode"))
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|v| !v.is_empty())?;
+    if raw.eq_ignore_ascii_case("serial") {
+        Some("serial")
+    } else {
+        Some("network")
+    }
+}
+
+fn target_key_matches_mode(key: &str, mode: Option<&str>) -> bool {
+    match mode {
+        None => true,
+        Some("serial") => key.starts_with("serial:"),
+        Some(_) => key.starts_with("network:"),
+    }
+}
+
+impl ApiService {
+    /// r78 / r81 / r112 解析本次请求对应的连接目标键：
     /// 1. 请求显式点名了串口 / 网络地址 → 按该目标；
-    /// 2. 请求未点名具体目标（无论是否传 `connection_mode`）→ 优先用最近一次握手记住的目标（`laser_verified_connection`）；
-    /// 3. 既未点名目标又没有已握手目标 → 返回 `None`（绝不枚举系统串口猜测其他机器档案）。
+    /// 2. 请求未点名具体目标但显式给了 `connection_mode` / `preferred_mode` → 仅允许回退到**同一模式**的已连 / 已记住目标，
+    ///    模式不同视为未知机器（返回 `None`，防止跨通道借用另一台机器的行程、加速度、扫描偏移与材料参数）；
+    /// 3. 请求未给 `connection_mode` 也未点名目标（语音 / MCP 老调用方）→ 优先已连目标，再回退已记住握手目标；
+    /// 4. 既未点名目标又没有匹配的已连 / 已握手目标 → 返回 `None`（绝不枚举系统串口猜测其他机器档案）。
     pub(crate) fn resolve_target_key_for_request(
         &self,
         request: &serde_json::Map<String, serde_json::Value>,
@@ -470,10 +629,15 @@ impl ApiService {
         if let Some(key) = self.explicit_target_key_for_request(request) {
             return Some(key);
         }
-        if let Some(key) = self.laser_connected_target_key() {
+        let mode = requested_connection_mode(request);
+        if let Some(key) = self
+            .laser_connected_target_key()
+            .filter(|k| target_key_matches_mode(k, mode))
+        {
             return Some(key);
         }
         self.verified_connection_target_key()
+            .filter(|k| target_key_matches_mode(k, mode))
     }
 
     /// 取与本次请求对应机器的已记住握手记录（固件行程 / 气泵能力）。

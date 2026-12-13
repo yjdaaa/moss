@@ -4,7 +4,7 @@ import { postJson, resolveApiUrl } from "../../api/client.js";
 import { showAlert } from "../../appDialog.js";
 import { isRemoteMode, readAuthToken } from "../../authSession.js";
 import { approvalPendingMessage, isApprovalRequiredResponse } from "../../approvalState.js";
-import { canResumeJob, formatResumeActionLabel } from "../../estopResumeState.js";
+import { canResumeJob, formatResumeActionLabel, getDryRunResumeBlockedMessage } from "../../estopResumeState.js";
 import { timeEstimateNote } from "../../fillOptions.js";
 import { LIVE_OVERRIDE_ACTIONS, liveOverrideRequest, resolveLiveOverrideTarget } from "../../registrationState.js";
 import { externalMachineBusyReason, isExternalMachineBusy } from "../../state/hardwareStatus.js";
@@ -184,9 +184,11 @@ export function WorkbenchMonitorCard({
   setFramingShape,
   connectionForm,
   connectionStatus = null,
+  dryRunEnabled = undefined,
   activeJobs = [],
   controllerOverride = null,
   motionPayload,
+  workArea = null,
   addLog,
   adoptDerivedWorkflow,
   handleGeneratePreview,
@@ -298,6 +300,7 @@ export function WorkbenchMonitorCard({
             connectionForm={connectionForm}
             connectionStatus={connectionStatus}
             machineMotion={motionPayload.machine_motion}
+            workArea={workArea}
             disabled={
               busy
               || framingBusy
@@ -400,7 +403,7 @@ export function WorkbenchMonitorCard({
             </button>
             {(() => {
               const isSendBusy = overlayStatus === "running" || overlayStatus === "sending" || overlayStatus === "preparing";
-              const canResume = !previewStale && !externalBusy && canResumeJob(sendProgress, overlayStatus);
+              const canResume = !previewStale && !externalBusy && canResumeJob(sendProgress, overlayStatus, dryRunEnabled);
               const canFire = Boolean(currentWorkflow) && !previewStale && !isSendBusy && !externalBusy;
               return (
                 <button
@@ -508,6 +511,15 @@ export function WorkbenchMonitorCard({
             </div>
           )}
 
+          {(() => {
+            const dryRunResumeBlocked = getDryRunResumeBlockedMessage(sendProgress, overlayStatus, dryRunEnabled);
+            return dryRunResumeBlocked ? (
+              <div className="wb-stale-notice" id="wb-dry-run-resume-notice" role="status">
+                {dryRunResumeBlocked}
+              </div>
+            ) : null;
+          })()}
+
           {pollSafetyNotice ? (
             <div className="wb-poll-safety-alert" id="wb-poll-safety-notice" role="alert">
               <AlertTriangle size={14} aria-hidden="true" />
@@ -566,7 +578,12 @@ export function WorkbenchMonitorCard({
                       : "0 / 0 行"}
                   </span>
                   <span id="wb-progress-status">
-                    {workbenchStatusLabel(overlayStatus, sendProgress?.phase, Boolean(currentWorkflow?.workflow_id))}
+                    {workbenchStatusLabel(
+                      overlayStatus,
+                      sendProgress?.phase,
+                      Boolean(currentWorkflow?.workflow_id),
+                      canResumeJob(sendProgress, overlayStatus, dryRunEnabled),
+                    )}
                   </span>
                 </div>
               </>

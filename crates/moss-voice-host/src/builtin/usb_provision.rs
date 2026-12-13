@@ -4,32 +4,10 @@
 use super::devices::ensure_device_token_secret;
 use super::*;
 
-/// 激光雕刻机当前（或默认）使用的串口；网络连接时为空。
+/// 激光雕刻机当前真实占用的串口（已连接含忙碌柔和接入，或存在在途 / 待确认任务）；
+/// 已明确断开且无在途任务，或当前连着 Wi-Fi 时为空。
 fn active_laser_serial_port(host: &laser_host::HostApplication) -> Option<String> {
-    if let Some(conn) = host.api_service.verified_connection() {
-        let fields = conn.get("fields")?;
-        let mode = fields.get("connection_mode").and_then(Value::as_str)?;
-        if mode != "serial" {
-            return None;
-        }
-        return fields
-            .get("port")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_string);
-    }
-    let default_mode = std::env::var("LASER_DEFAULT_CONNECTION_MODE").ok();
-    if default_mode
-        .as_deref()
-        .is_some_and(|m| m.trim().eq_ignore_ascii_case("network"))
-    {
-        return None;
-    }
-    std::env::var("GRBL_DEFAULT_PORT")
-        .ok()
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty() && !s.starts_with('<') && !s.eq_ignore_ascii_case("COMX"))
+    host.api_service.active_laser_serial_port()
 }
 
 impl BuiltinVoice {
@@ -121,5 +99,40 @@ mod tests {
             .expect_err("持有配网锁时读取板子仍须返回 usb_provision_busy");
         assert_eq!(inspect_err.code, "usb_provision_busy");
         assert_eq!(inspect_err.status, 409);
+    }
+
+    #[test]
+    fn active_laser_serial_port_ignores_disconnected_historical_verified_connection() {
+        let temp = tempfile::tempdir().unwrap();
+        let settings_path = temp.path().join("settings.json");
+        std::fs::write(
+            &settings_path,
+            serde_json::json!({
+                "laser_verified_connection": {
+                    "target": "/dev/cu.usbserial-OLD@115200",
+                    "fields": {
+                        "connection_mode": "serial",
+                        "port": "/dev/cu.usbserial-OLD",
+                        "baudrate": 115200
+                    }
+                }
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let host = laser_host::HostApplication::init_with_runtime_dir(Some(temp.path())).unwrap();
+        assert!(
+            host.api_service.verified_connection().is_some(),
+            "应已从 settings.json 载入历史 verified_connection"
+        );
+        assert!(
+            !host.api_service.is_laser_connected(),
+            "未连接或已断开时 laser_connected 必须为 false"
+        );
+        assert_eq!(
+            active_laser_serial_port(&host),
+            None,
+            "激光已明确断开且无在途任务时不得封锁历史 verified_connection 串口"
+        );
     }
 }

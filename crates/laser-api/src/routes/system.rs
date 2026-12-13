@@ -1173,11 +1173,15 @@ impl ApiService {
             .and_then(|v| v.as_str())
             .unwrap_or("connected")
             .to_owned();
-        let send_result = record
+        let mut send_result = record
             .as_ref()
             .and_then(|r| r.get("send_result"))
             .cloned()
             .unwrap_or(serde_json::Value::Null);
+        crate::workflow::apply_dry_run_resume_visibility_to_send_result(
+            &mut send_result,
+            self.is_dry_run_active(),
+        );
         let is_terminal = matches!(status.as_str(), "completed" | "cancelled" | "failed");
         let lines_done = send_result
             .get("lines_completed")

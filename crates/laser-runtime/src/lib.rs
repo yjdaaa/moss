@@ -304,6 +304,151 @@ mod tests {
         assert_eq!(raster_remaining, 0);
     }
 
+    #[test]
+    fn material_import_detects_extra_changes_and_updates_extra_in_sqlite() {
+        let db = RuntimeDb::open_memory().unwrap();
+        let initial = db.export_material_library().unwrap();
+        let basswood_raster = initial.materials["椴木"].thicknesses["3"]
+            .engrave
+            .as_ref()
+            .unwrap()
+            .raster
+            .as_ref()
+            .unwrap()
+            .clone();
+
+        // 1. 仅改动 extra（fill_options），9 个标量列完全一致：Keep 必须报 conflict，Overwrite 必须落库
+        let with_fill = serde_json::json!({
+            "version": 1,
+            "materials": {
+                "椴木": {
+                    "thicknesses": {
+                        "3": {
+                            "engrave": {
+                                "raster": {
+                                    "laser_min_power": basswood_raster.laser_min_power,
+                                    "laser_max_power": basswood_raster.laser_max_power,
+                                    "feed_rate": basswood_raster.feed_rate,
+                                    "travel_rate": basswood_raster.travel_rate,
+                                    "threshold": basswood_raster.threshold,
+                                    "passes": basswood_raster.passes,
+                                    "pixel_size_mm": basswood_raster.pixel_size_mm,
+                                    "fill_options": {"overscan_mm": 3.0, "angle_deg": 45}
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        });
+        let keep_counts = db
+            .import_material_json(&with_fill, crate::db::MaterialConflictPolicy::Keep, 100.0)
+            .unwrap();
+        assert_eq!(
+            keep_counts.conflicts, 1,
+            "仅变更 extra 时 Keep 不得当成未变跳过: {keep_counts:?}"
+        );
+        let overwrite_counts = db
+            .import_material_json(
+                &with_fill,
+                crate::db::MaterialConflictPolicy::Overwrite,
+                200.0,
+            )
+            .unwrap();
+        assert_eq!(overwrite_counts.conflicts, 1, "{overwrite_counts:?}");
+        let exported = db.export_material_library().unwrap();
+        let cell = exported.materials["椴木"].thicknesses["3"]
+            .engrave
+            .as_ref()
+            .unwrap()
+            .raster
+            .as_ref()
+            .unwrap();
+        assert_eq!(
+            cell.extra.get("fill_options"),
+            Some(&serde_json::json!({"angle_deg": 45, "overscan_mm": 3.0})),
+            "Overwrite 后必须能从 SQLite 读回 fill_options: {:?}",
+            cell.extra
+        );
+
+        // 2. 相同语义、不同键顺序的 extra 导入必须判为未变（skipped=1, conflicts=0）
+        let same_extra_reordered = serde_json::json!({
+            "version": 1,
+            "materials": {
+                "椴木": {
+                    "thicknesses": {
+                        "3": {
+                            "engrave": {
+                                "raster": {
+                                    "laser_min_power": basswood_raster.laser_min_power,
+                                    "laser_max_power": basswood_raster.laser_max_power,
+                                    "feed_rate": basswood_raster.feed_rate,
+                                    "travel_rate": basswood_raster.travel_rate,
+                                    "threshold": basswood_raster.threshold,
+                                    "passes": basswood_raster.passes,
+                                    "pixel_size_mm": basswood_raster.pixel_size_mm,
+                                    "fill_options": {"angle_deg": 45, "overscan_mm": 3.0}
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        });
+        let reordered_counts = db
+            .import_material_json(
+                &same_extra_reordered,
+                crate::db::MaterialConflictPolicy::Overwrite,
+                300.0,
+            )
+            .unwrap();
+        assert_eq!(reordered_counts.skipped, 1, "{reordered_counts:?}");
+        assert_eq!(reordered_counts.conflicts, 0, "{reordered_counts:?}");
+
+        // 3. 仅改 title 同样能写入并读回
+        let with_title = serde_json::json!({
+            "version": 1,
+            "materials": {
+                "椴木": {
+                    "thicknesses": {
+                        "3": {
+                            "engrave": {
+                                "raster": {
+                                    "laser_min_power": basswood_raster.laser_min_power,
+                                    "laser_max_power": basswood_raster.laser_max_power,
+                                    "feed_rate": basswood_raster.feed_rate,
+                                    "travel_rate": basswood_raster.travel_rate,
+                                    "threshold": basswood_raster.threshold,
+                                    "passes": basswood_raster.passes,
+                                    "pixel_size_mm": basswood_raster.pixel_size_mm,
+                                    "fill_options": {"angle_deg": 45, "overscan_mm": 3.0},
+                                    "title": "深色精雕"
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        });
+        let title_counts = db
+            .import_material_json(
+                &with_title,
+                crate::db::MaterialConflictPolicy::Overwrite,
+                400.0,
+            )
+            .unwrap();
+        assert_eq!(title_counts.conflicts, 1, "{title_counts:?}");
+        let exported2 = db.export_material_library().unwrap();
+        let cell2 = exported2.materials["椴木"].thicknesses["3"]
+            .engrave
+            .as_ref()
+            .unwrap()
+            .raster
+            .as_ref()
+            .unwrap();
+        assert_eq!(cell2.title(), Some("深色精雕"));
+    }
+
     fn table_columns(db: &RuntimeDb, table: &str) -> Vec<String> {
         db.connection
             .prepare(&format!("PRAGMA table_info({table})"))

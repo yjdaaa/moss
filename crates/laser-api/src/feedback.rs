@@ -83,6 +83,34 @@ pub(super) fn generation_params(
     Ok(params)
 }
 
+/// 解析铭牌“切下外框”阶段的参数：存在内部 `feedback_border_cut_params` 时优先采用该调参覆盖，
+/// 否则沿用材料库推荐切割参数。返回 `(参数, 是否来自反馈调参)`。
+pub(super) fn border_cut_params(
+    object: &Map<String, Value>,
+    power: f64,
+    feed: f64,
+    recommended_passes: u32,
+) -> Result<(Params, bool), String> {
+    match object.get("feedback_border_cut_params") {
+        Some(value) => {
+            let params = Params::parse(value)?;
+            if params.scale != 1000.0 || params.power.fract() != 0.0 || params.feed.fract() != 0.0 {
+                return Err("外框切割生成使用 1000 功率标尺，功率和速度必须为整数".into());
+            }
+            Ok((params, true))
+        }
+        None => Ok((
+            Params {
+                power,
+                feed,
+                passes: recommended_passes.clamp(1, 5),
+                scale: 1000.0,
+            },
+            false,
+        )),
+    }
+}
+
 pub(crate) fn apply_layer_param_overrides(
     params: &mut Params,
     object: &Map<String, Value>,
@@ -866,21 +894,38 @@ impl ApiService {
                 ),
             };
             let class = answer["feedback_type"].as_str().unwrap_or("unknown");
-            let suggestion = recommendation(class, params);
+            // 铭牌“先雕内文、后切外框”反馈“没切透”时，调参对象应是外框切割参数而非内文雕刻参数
+            let border_cut_actual = workflow
+                .pointer("/artifacts/border_cut_params")
+                .filter(|v| !v.is_null())
+                .and_then(|v| Params::parse(v).ok());
+            let targets_border_cut = class == "not_cut_through" && border_cut_actual.is_some();
+            let base_params = if targets_border_cut {
+                border_cut_actual.unwrap()
+            } else {
+                params
+            };
+            let suggestion = recommendation(class, base_params);
             let speech = match class {
                 "unknown" => "反馈不明确，请补充具体问题；暂不调整参数",
                 "acceptable" => "效果正常，无需调整参数",
+                _ if targets_border_cut => {
+                    "已针对外框切割生成调参建议（内文雕刻参数不变），采用后需重新预览并单独确认加工"
+                }
                 _ => "已生成调参建议，采用后需重新预览并单独确认加工",
             };
-            let entry = json!({
+            let mut entry = json!({
                 "feedback_id": format!("fb-{}", next_workflow_id()), "workflow_id": id,
                 "feedback_text": text, "created_at": unix_seconds(), "source": source,
                 "fallback_reason": fallback, "feedback_type": class, "decision": answer,
-                "original_params": params.json(), "suggested_params": suggestion,
+                "original_params": base_params.json(), "suggested_params": suggestion,
                 "adopted_params": null, "adopted_workflow_id": null, "speech": speech,
                 "can_adopt": actual.is_some() && !suggestion.is_null()
                     && matches!(workflow["source_type"].as_str(), Some("text" | "draw" | "image")),
             });
+            if targets_border_cut && let Some(map) = entry.as_object_mut() {
+                map.insert("target_stage".into(), json!("border_cut"));
+            }
             self.save_feedback(id, &entry).map_err(|e| (500, e))?;
             // 完整过程记录（默认关）：发给 Jev 的内容（不含密钥）、原始返回与最终结论
             if let Some(trace) = self.process_trace().filter(|t| t.enabled()) {
@@ -958,11 +1003,36 @@ impl ApiService {
             return Err("该反馈无法自动采用，请先补全任务或反馈信息".into());
         }
         let params = Params::parse(&entry["suggested_params"])?;
+        let targets_border_cut =
+            entry.get("target_stage").and_then(Value::as_str) == Some("border_cut");
         let mut input = workflow["input"].as_object().cloned().unwrap_or_default();
         input.remove("workflow_id");
         input.remove("_artifacts");
         input.remove("manual_params");
-        input.insert("feedback_params".into(), params.json());
+        input.remove("feedback_params");
+        input.remove("feedback_border_cut_params");
+        if targets_border_cut {
+            // 仅调整外框切割参数，保留原内文雕刻参数不变
+            if let Some(inner_actual) = workflow
+                .pointer("/artifacts/actual_params")
+                .and_then(|v| Params::parse(v).ok())
+                .filter(|p| p.scale == 1000.0 && p.power.fract() == 0.0 && p.feed.fract() == 0.0)
+            {
+                input.insert("feedback_params".into(), inner_actual.json());
+            }
+            input.insert("feedback_border_cut_params".into(), params.json());
+        } else {
+            input.insert("feedback_params".into(), params.json());
+            // 若原双工序任务已调过外框切割参数，调内文时保留原外框切割参数不回退
+            if let Some(prev_border) = workflow
+                .pointer("/artifacts/border_cut_params")
+                .filter(|v| !v.is_null())
+                .and_then(|v| Params::parse(v).ok())
+                .filter(|p| p.scale == 1000.0 && p.power.fract() == 0.0 && p.feed.fract() == 0.0)
+            {
+                input.insert("feedback_border_cut_params".into(), prev_border.json());
+            }
+        }
         if let std::borrow::Cow::Owned(with_limits) = self.with_remembered_work_area(&input) {
             input = with_limits;
         }
@@ -1129,15 +1199,24 @@ impl ApiService {
         input.remove("image_data_url");
         input.remove("scene_json");
         input.remove("feedback_params");
+        input.remove("feedback_border_cut_params");
         if let Some(layers_map) = input.get_mut("layers").and_then(Value::as_object_mut) {
             layers_map.remove("raster_image_data_url");
+        }
+        let mut snapshot = json!({
+            "gcode_file": name, "gcode_sha256": hash,
+            "material": artifacts.get("material"), "thickness_mm": artifacts.get("thickness_mm"),
+            "params": artifacts.get("actual_params").cloned().unwrap_or_else(|| params.json())
+        });
+        if let Some(border_cut) = artifacts.get("border_cut_params").filter(|v| !v.is_null())
+            && let Some(snap_map) = snapshot.as_object_mut()
+        {
+            snap_map.insert("border_cut_params".into(), border_cut.clone());
         }
         let mut new_workflow = json!({
             "workflow_id": new_id, "source_type": workflow["source_type"], "status": "preview_ready",
             "input": input, "artifacts": artifacts,
-            "confirmation_snapshot": {"gcode_file": name, "gcode_sha256": hash,
-                "material": artifacts.get("material"), "thickness_mm": artifacts.get("thickness_mm"),
-                "params": params.json()},
+            "confirmation_snapshot": snapshot,
             "regenerated_from": id, "feedback_id": feedback_id, "origin": origin,
             "next_actions": ["status", "cancel", "confirm_send"],
             "created_at": unix_seconds(), "updated_at": unix_seconds()
@@ -1145,7 +1224,14 @@ impl ApiService {
         if workflow["source_type"] == "draw" {
             add_draw_view(&mut new_workflow);
         }
-        entry["adopted_params"] = artifacts["actual_params"].clone();
+        entry["adopted_params"] = if targets_border_cut {
+            artifacts
+                .get("border_cut_params")
+                .cloned()
+                .unwrap_or_else(|| params.json())
+        } else {
+            artifacts["actual_params"].clone()
+        };
         entry["adopted_workflow_id"] = json!(new_id);
         entry["adopted_at"] = json!(unix_seconds());
         new_workflow["feedback_origin"] = entry.clone();
@@ -2001,5 +2087,156 @@ mod tests {
             ),
             JEV_MODEL
         );
+    }
+
+    #[test]
+    fn border_cut_not_cut_through_feedback_adjusts_border_cut_not_inner_text() {
+        let temp = tempfile::tempdir().unwrap();
+        let svc = service(temp.path(), false);
+        let font = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../tests/fixtures/fonts/geometry.ttf"
+        );
+        let (st, preview) = post(
+            &svc,
+            "/api/text-task/generate",
+            json!({
+                "text": "AB",
+                "font_path": font,
+                "material": "椴木",
+                "thickness_mm": 3,
+                "board_width_mm": 60,
+                "board_height_mm": 30,
+                "border": { "shape": "rect" },
+                "border_cut": true
+            }),
+        );
+        assert_eq!(st, 200, "{preview}");
+        let wf = &preview["result"];
+        let wf_id = wf["workflow_id"].as_str().unwrap();
+        let orig_inner = wf["artifacts"]["actual_params"].clone();
+        let orig_border = wf["artifacts"]["border_cut_params"].clone();
+        assert_eq!(wf["artifacts"]["border_cut"], true, "{wf}");
+        assert!(orig_border["laser_max_power"].as_f64().is_some(), "{wf}");
+
+        // 1. 提交“没切透”反馈：调参对象必须是外框切割参数，不是内文雕刻参数；建议文案说明针对外框切割
+        let (st_fb, fb) = post(
+            &svc,
+            "/api/feedback",
+            json!({"workflow_id": wf_id, "feedback_text": "外框没切透"}),
+        );
+        assert_eq!(st_fb, 200, "{fb}");
+        let entry = &fb["result"];
+        assert_eq!(entry["feedback_type"], "not_cut_through", "{entry}");
+        assert_eq!(entry["target_stage"], "border_cut", "{entry}");
+        assert_eq!(
+            entry["original_params"]["laser_max_power"].as_f64(),
+            orig_border["laser_max_power"].as_f64(),
+            "原参数应为外框切割参数而非内文雕刻参数: {entry}"
+        );
+        assert_eq!(
+            entry["original_params"]["feed_rate"].as_f64(),
+            orig_border["feed_rate"].as_f64(),
+            "{entry}"
+        );
+        assert!(
+            entry["speech"].as_str().unwrap_or("").contains("外框切割"),
+            "建议文案应说明针对外框切割: {entry}"
+        );
+        let expected_cut_power = (orig_border["laser_max_power"].as_f64().unwrap() * 1.1)
+            .round()
+            .clamp(1.0, 1000.0);
+        let expected_cut_feed = (orig_border["feed_rate"].as_f64().unwrap() * 0.85)
+            .round()
+            .clamp(100.0, 6000.0);
+        let expected_cut_passes = (orig_border["passes"].as_u64().unwrap() + 1).min(5);
+        assert_eq!(
+            entry["suggested_params"]["laser_max_power"].as_f64(),
+            Some(expected_cut_power),
+            "{entry}"
+        );
+        assert_eq!(
+            entry["suggested_params"]["feed_rate"].as_f64(),
+            Some(expected_cut_feed),
+            "{entry}"
+        );
+        assert_eq!(
+            entry["suggested_params"]["passes"].as_u64(),
+            Some(expected_cut_passes),
+            "{entry}"
+        );
+
+        // 2. 采用建议生成新预览：内文雕刻参数完全不变，外框切割参数与生成的 G-code 实际切外框段按新参数生成
+        let (st_acc, adopted) = post(
+            &svc,
+            "/api/feedback/accept",
+            json!({
+                "workflow_id": wf_id,
+                "feedback_id": entry["feedback_id"],
+                "confirmed": true
+            }),
+        );
+        assert_eq!(st_acc, 200, "{adopted}");
+        let new_id = adopted["result"]["adopted_workflow_id"].as_str().unwrap();
+        let new_wf = svc.feedback_workflow(new_id).unwrap();
+        assert_eq!(
+            new_wf["artifacts"]["actual_params"], orig_inner,
+            "采用外框没切透建议后内文雕刻参数必须保持不变: {new_wf}"
+        );
+        assert_eq!(
+            new_wf["artifacts"]["border_cut_params"]["laser_max_power"].as_f64(),
+            Some(expected_cut_power),
+            "{new_wf}"
+        );
+        assert_eq!(
+            new_wf["artifacts"]["border_cut_params"]["feed_rate"].as_f64(),
+            Some(expected_cut_feed),
+            "{new_wf}"
+        );
+        assert_eq!(
+            new_wf["artifacts"]["border_cut_params"]["passes"].as_u64(),
+            Some(expected_cut_passes),
+            "{new_wf}"
+        );
+        assert_eq!(
+            adopted["result"]["adopted_params"]["laser_max_power"].as_f64(),
+            Some(expected_cut_power),
+            "{adopted}"
+        );
+
+        let gcode_name = new_wf["artifacts"]["gcode_file"].as_str().unwrap();
+        let gcode =
+            std::fs::read_to_string(svc.generated_root.as_ref().unwrap().join(gcode_name)).unwrap();
+        assert!(
+            gcode.contains(&format!("S{}", expected_cut_power as i32)),
+            "新 G-code 外框段必须使用调大后的切割功率 S{}: {gcode}",
+            expected_cut_power as i32
+        );
+        assert!(
+            gcode.contains(&format!("F{}", expected_cut_feed as i32)),
+            "新 G-code 外框段必须使用降低后的切割速度 F{}: {gcode}",
+            expected_cut_feed as i32
+        );
+
+        // 3. 外部直接传入内部字段 feedback_border_cut_params 必须返回 400 拒绝
+        let (st_spoof, spoof_res) = post(
+            &svc,
+            "/api/text-task/generate",
+            json!({
+                "text": "AB",
+                "font_path": font,
+                "material": "椴木",
+                "thickness_mm": 3,
+                "border": { "shape": "rect" },
+                "border_cut": true,
+                "feedback_border_cut_params": {
+                    "laser_max_power": 990,
+                    "feed_rate": 200,
+                    "passes": 3,
+                    "power_scale": 1000
+                }
+            }),
+        );
+        assert_eq!(st_spoof, 400, "{spoof_res}");
     }
 }

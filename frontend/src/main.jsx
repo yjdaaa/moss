@@ -878,6 +878,7 @@ function App() {
                 setConnectionStatus={setConnectionStatus}
                 onOpenConnection={openConnectionModal}
                 activeJobs={activeJobs}
+                dryRunStatus={dryRunStatus}
               />
             </Suspense>
           </div>
@@ -948,6 +949,7 @@ function App() {
                 onNavigate={navigateTo}
                 connectionStatus={connectionStatus}
                 setConnectionStatus={setConnectionStatus}
+                dryRunStatus={dryRunStatus}
                 onOpenConnection={openConnectionModal}
                 mcpStatus={mcpStatus}
                 voiceStatus={voiceStatus}

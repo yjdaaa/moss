@@ -152,6 +152,8 @@ struct SendWorkerParams {
     /// LB4 过程记录来源标签与空跑模式标记（在启动发送时锁存，跨后台线程保持一致）
     trace_bench_source: Option<crate::process_trace::BenchTraceSource>,
     trace_dry_run: bool,
+    /// r112：记录该次发送是否处于空跑模式（锁存传输层策略，禁止空跑断点在关闭空跑后转真出光续雕）
+    dry_run: bool,
     workflows:
         std::sync::Arc<std::sync::Mutex<std::collections::BTreeMap<String, serde_json::Value>>>,
     calibrations:
@@ -799,9 +801,13 @@ fn build_terminal_send_outcome(
         }
     };
     let uses_air_assist = params.progress.uses_air_assist.load(Ordering::Acquire);
+    let is_dry_run = params.dry_run || params.job.transport.dry_run_policy().is_some();
     let result_unknown =
         send_result.get("phase").and_then(|v| v.as_str()) == Some("result_unknown");
     if let Some(map) = send_result.as_object_mut() {
+        if is_dry_run {
+            map.insert("dry_run".into(), serde_json::json!(true));
+        }
         if let Some(ref notice) = params.air_assist_notice {
             map.insert("air_assist_notice".into(), serde_json::json!(notice));
         }
@@ -1953,6 +1959,19 @@ impl ApiService {
                 ),
             ));
         }
+        let require_dry_run =
+            object.get("_require_dry_run").and_then(|v| v.as_bool()) == Some(true);
+        if require_dry_run && !self.is_dry_run_active() {
+            return Err((
+                400,
+                failure(
+                    crate::workflow::DRY_RUN_RESUME_BLOCKED_MSG,
+                    Some(serde_json::json!({
+                        "error_code": crate::workflow::DRY_RUN_RESUME_BLOCKED_CODE
+                    })),
+                ),
+            ));
+        }
         // 开连接前先做一轮 G-code 读取、SHA-256 校验与行准备，避免不合格/已篡改任务触发设备打开与解锁
         let initial_verified =
             read_and_verify_gcode(&gcode_path, expected_sha, plan.start_from_line)?;
@@ -1967,6 +1986,19 @@ impl ApiService {
                 &cancel,
                 estop_epoch,
             )?;
+        // r112 防 TOCTOU：空跑续雕必须在建连并锁存 DryRunTransport 后再次确认传输层已锁存空跑策略，
+        // 避免校验到建连间隙空跑过期/关闭导致真出光续雕。
+        if require_dry_run && transport.dry_run_policy().is_none() {
+            return Err((
+                400,
+                failure(
+                    crate::workflow::DRY_RUN_RESUME_BLOCKED_MSG,
+                    Some(serde_json::json!({
+                        "error_code": crate::workflow::DRY_RUN_RESUME_BLOCKED_CODE
+                    })),
+                ),
+            ));
+        }
         let mut device = laser_device::DeviceConnection::new(transport.clone());
         device.set_progress_sink(Some(progress.clone()));
         let preflight = Self::run_send_preflight(
@@ -2076,6 +2108,7 @@ impl ApiService {
             process_trace: self.process_trace().cloned(),
             trace_bench_source: crate::process_trace::current_bench_source(),
             trace_dry_run: dry_run_policy.is_some() || self.is_dry_run_active(),
+            dry_run: dry_run_policy.is_some(),
             workflows: self.workflows.clone(),
             calibrations: self.calibrations.clone(),
             active_jobs: self.active_jobs.clone(),
@@ -2141,6 +2174,11 @@ impl ApiService {
             "resumed": plan.start_from_line > 0,
             "elapsed_ms": 0,
         });
+        if dry_run_policy.is_some()
+            && let Some(map) = initial_result.as_object_mut()
+        {
+            map.insert("dry_run".into(), serde_json::json!(true));
+        }
         if plan.start_from_line > 0
             && let Some(map) = initial_result.as_object_mut()
         {

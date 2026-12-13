@@ -965,3 +965,275 @@ fn pointer_fire_is_desktop_only_in_strict_mode_and_unreachable_from_voice_or_mcp
     .unwrap();
     assert!(!tools.contains("pointer"), "MCP 工具清单不得出现点射");
 }
+
+#[test]
+fn registered_preview_checks_work_area_and_inherits_metadata() {
+    let temp = tempfile::tempdir().unwrap();
+    let gen_dir = temp.path().join("gen");
+    let runtime = temp.path().join("runtime");
+    std::fs::create_dir_all(&gen_dir).unwrap();
+    std::fs::create_dir_all(&runtime).unwrap();
+    let service = ApiService::new(
+        test_loopback_settings(),
+        laser_contracts::builtin_material_library(),
+    )
+    .with_runtime_path(runtime)
+    .with_generated_root(gen_dir.clone())
+    .with_preview_roots(vec![gen_dir.clone()])
+    .with_transport_factory(fake_transport_factory(200_000));
+
+    // 1. 100×100 默认幅面下，85×85 刀路旋转 45° 后包络约 120.2×120.2 mm：必须 400 拒绝并给中文原因
+    let font = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../tests/fixtures/fonts/geometry.ttf"
+    );
+    let square85 = post_json(
+        &service,
+        "/api/text-task/generate",
+        &serde_json::json!({
+            "text": "AB",
+            "font_path": font,
+            "material": "椴木",
+            "thickness_mm": 3.0,
+            "board_width_mm": 91,
+            "board_height_mm": 91,
+            "border": { "shape": "rect" },
+            "border_cut": true
+        }),
+    );
+    assert_eq!(square85["success"], true, "{square85}");
+    let wf85_id = square85["result"]["workflow_id"].as_str().unwrap();
+    let frame = &square85["result"]["artifacts"]["frame_mm"];
+    let min_x = frame["min_x"].as_f64().unwrap();
+    let max_x = frame["max_x"].as_f64().unwrap();
+    let min_y = frame["min_y"].as_f64().unwrap();
+    let max_y = frame["max_y"].as_f64().unwrap();
+    assert!(
+        (max_x - min_x) >= 84.0 && (max_y - min_y) >= 84.0,
+        "原刀路必须是约 85×85 mm: {frame}"
+    );
+    let span = max_x - min_x;
+    let diag = span * std::f64::consts::FRAC_1_SQRT_2;
+
+    let (st_rot, rot_res) = post_with_ctx(
+        &service,
+        "/api/registration/preview",
+        &serde_json::json!({
+            "workflow_id": wf85_id,
+            "design_points": [{"x": min_x, "y": min_y}, {"x": max_x, "y": min_y}],
+            "measured_points": [{"x": 0.0, "y": 0.0}, {"x": diag, "y": diag}],
+        }),
+        laser_contracts::CallerContext::Desktop,
+    );
+    assert_eq!(
+        st_rot, 400,
+        "100×100 幅面下 85×85 刀路旋转 45° 必须被拒: {rot_res}"
+    );
+    assert_eq!(rot_res["success"], false, "{rot_res}");
+    assert_eq!(
+        rot_res["detail"]["error_code"], "job_exceeds_travel",
+        "{rot_res}"
+    );
+    assert!(
+        rot_res["result"].as_str().unwrap_or("").contains("超出"),
+        "超幅面应返回中文原因: {rot_res}"
+    );
+
+    // 显式提供足够幅面（150×150）时，同一 45° 旋转放行，且继承 border_cut / border_cut_params / actual_params
+    let (st_wide, wide_res) = post_with_ctx(
+        &service,
+        "/api/registration/preview",
+        &serde_json::json!({
+            "workflow_id": wf85_id,
+            "design_points": [{"x": min_x, "y": min_y}, {"x": max_x, "y": min_y}],
+            "measured_points": [{"x": 0.0, "y": 0.0}, {"x": diag, "y": diag}],
+            "work_area_width_mm": 150,
+            "work_area_height_mm": 150,
+        }),
+        laser_contracts::CallerContext::Desktop,
+    );
+    assert_eq!(st_wide, 200, "{wide_res}");
+    assert_eq!(wide_res["success"], true, "{wide_res}");
+    assert_eq!(
+        wide_res["result"]["artifacts"]["border_cut"], true,
+        "派生工作流必须继承 border_cut: {wide_res}"
+    );
+    assert_eq!(
+        wide_res["result"]["artifacts"]["border_cut_params"],
+        square85["result"]["artifacts"]["border_cut_params"],
+        "派生工作流必须继承 border_cut_params: {wide_res}"
+    );
+    assert_eq!(
+        wide_res["result"]["artifacts"]["actual_params"],
+        square85["result"]["artifacts"]["actual_params"],
+        "{wide_res}"
+    );
+
+    // 2. 单图层画板（mode=vector, laser_mode=engrave）对位：必须继承 mode 与 laser_mode
+    let vector_scene = serde_json::json!({"elements": [
+        {"id": "rect-1", "type": "rectangle", "x": 0, "y": 0, "width": 40, "height": 30, "strokeColor": "#1e1e1e", "backgroundColor": "transparent", "strokeWidth": 2},
+    ]});
+    let draw_vec = post_json(
+        &service,
+        "/api/draw/preview",
+        &serde_json::json!({
+            "image_data_url": super::preview::draw_test_png(),
+            "material": "椴木",
+            "thickness_mm": 3.0,
+            "mode": "vector",
+            "laser_mode": "engrave",
+            "width_mm": 40,
+            "scene_json": vector_scene
+        }),
+    );
+    assert_eq!(draw_vec["success"], true, "{draw_vec}");
+    let dv_id = draw_vec["result"]["workflow_id"].as_str().unwrap();
+    let dv_frame = &draw_vec["result"]["artifacts"]["frame_mm"];
+    let (vx0, vx1, vy0) = (
+        dv_frame["min_x"].as_f64().unwrap(),
+        dv_frame["max_x"].as_f64().unwrap(),
+        dv_frame["min_y"].as_f64().unwrap(),
+    );
+    let reg_vec = post_json(
+        &service,
+        "/api/registration/preview",
+        &serde_json::json!({
+            "workflow_id": dv_id,
+            "design_points": [{"x": vx0, "y": vy0}, {"x": vx1, "y": vy0}],
+            "measured_points": [{"x": 10.0, "y": 10.0}, {"x": 10.0 + (vx1 - vx0), "y": 10.0}],
+        }),
+    );
+    assert_eq!(reg_vec["success"], true, "{reg_vec}");
+    assert_eq!(
+        reg_vec["result"]["artifacts"]["mode"], "vector",
+        "{reg_vec}"
+    );
+    assert_eq!(
+        reg_vec["result"]["artifacts"]["laser_mode"], "engrave",
+        "{reg_vec}"
+    );
+
+    // 3. 多图层画板对位：必须继承 layers、mode="layers" 与 laser_mode
+    let layered_scene = serde_json::json!({"elements": [
+        {"id": "v1", "type": "rectangle", "x": 10, "y": 10, "width": 20, "height": 20, "strokeColor": "#1e1e1e", "backgroundColor": "transparent", "strokeWidth": 2},
+        {"id": "c1", "type": "rectangle", "x": 0, "y": 0, "width": 40, "height": 40, "strokeColor": "#e03131", "backgroundColor": "transparent", "strokeWidth": 2},
+    ]});
+    let draw_layers = post_json(
+        &service,
+        "/api/draw/preview",
+        &serde_json::json!({
+            "image_data_url": super::preview::draw_test_png(),
+            "material": "椴木",
+            "thickness_mm": 3.0,
+            "width_mm": 40,
+            "scene_json": layered_scene,
+            "layers": {
+                "version": 1,
+                "items": [
+                    {"kind": "engrave", "element_ids": ["v1"], "vector_style": "canvas", "power_percent": 45, "feed_rate": 1800, "passes": 1, "air": false},
+                    {"kind": "cut", "element_ids": ["c1"], "power_percent": 85, "feed_rate": 300, "passes": 1, "air": false}
+                ]
+            }
+        }),
+    );
+    assert_eq!(draw_layers["success"], true, "{draw_layers}");
+    let dl_id = draw_layers["result"]["workflow_id"].as_str().unwrap();
+    let dl_frame = &draw_layers["result"]["artifacts"]["frame_mm"];
+    let (lx0, lx1, ly0) = (
+        dl_frame["min_x"].as_f64().unwrap(),
+        dl_frame["max_x"].as_f64().unwrap(),
+        dl_frame["min_y"].as_f64().unwrap(),
+    );
+    let reg_layers = post_json(
+        &service,
+        "/api/registration/preview",
+        &serde_json::json!({
+            "workflow_id": dl_id,
+            "design_points": [{"x": lx0, "y": ly0}, {"x": lx1, "y": ly0}],
+            "measured_points": [{"x": 5.0, "y": 5.0}, {"x": 5.0 + (lx1 - lx0), "y": 5.0}],
+        }),
+    );
+    assert_eq!(reg_layers["success"], true, "{reg_layers}");
+    assert_eq!(
+        reg_layers["result"]["artifacts"]["mode"], "layers",
+        "多图层画板对位必须继承 mode=layers: {reg_layers}"
+    );
+    assert_eq!(
+        reg_layers["result"]["artifacts"]["layers"], draw_layers["result"]["artifacts"]["layers"],
+        "多图层画板对位必须继承 layers: {reg_layers}"
+    );
+    assert_eq!(
+        reg_layers["result"]["artifacts"]["laser_mode"],
+        draw_layers["result"]["artifacts"]["laser_mode"],
+        "{reg_layers}"
+    );
+
+    // 3b. 请求自带连接目标时，按该连接目标的机器档案手填幅面放行（不再回退到无档案默认 100×100）
+    let (st_prof, prof_res) = service.dispatch_json(
+        "POST",
+        "/api/settings",
+        &serde_json::json!({
+            "machine_profile_patch": {
+                "target_key": "network:10.0.9.9:23",
+                "manual_travel": { "x_travel_mm": 160, "y_travel_mm": 160 }
+            }
+        }),
+        laser_contracts::CallerContext::Desktop,
+    );
+    assert_eq!(st_prof, 200, "{prof_res}");
+    let (st_by_target, by_target_res) = post_with_ctx(
+        &service,
+        "/api/registration/preview",
+        &serde_json::json!({
+            "workflow_id": wf85_id,
+            "design_points": [{"x": min_x, "y": min_y}, {"x": max_x, "y": min_y}],
+            "measured_points": [{"x": 0.0, "y": 0.0}, {"x": diag, "y": diag}],
+            "connection_mode": "network",
+            "network_host": "10.0.9.9",
+            "network_telnet_port": 23
+        }),
+        laser_contracts::CallerContext::Desktop,
+    );
+    assert_eq!(
+        st_by_target, 200,
+        "带连接目标应取该机器档案 160×160 幅面放行 85×85 旋转 45°: {by_target_res}"
+    );
+
+    // 4. 外部裸上传 G-code（source_type="gcode"）不做默认 100×100 幅面拒发（留给发送前固件实时行程复核）
+    let big_gcode =
+        "G21\nG90\nG0 X0 Y0\nM4 S200\nG1 X90 Y0 F1000\nG1 X90 Y90\nG1 X0 Y90\nG1 X0 Y0\nM5 S0\n";
+    let big_file = gen_dir.join("external_big.gcode");
+    std::fs::write(&big_file, big_gcode).unwrap();
+    let big_sha = sha256_file(&big_file);
+    service.workflows.lock().unwrap().insert(
+        "wf-ext-gcode".into(),
+        serde_json::json!({
+            "workflow_id": "wf-ext-gcode",
+            "status": "preview_ready",
+            "source_type": "gcode",
+            "artifacts": {
+                "gcode_file": "external_big.gcode",
+                "gcode_sha256": big_sha,
+            },
+            "confirmation_snapshot": {
+                "gcode_file": "external_big.gcode",
+                "gcode_sha256": big_sha,
+            }
+        }),
+    );
+    let diag90 = 90.0 * std::f64::consts::FRAC_1_SQRT_2;
+    let (st_ext, ext_res) = post_with_ctx(
+        &service,
+        "/api/registration/preview",
+        &serde_json::json!({
+            "workflow_id": "wf-ext-gcode",
+            "design_points": [{"x": 0.0, "y": 0.0}, {"x": 90.0, "y": 0.0}],
+            "measured_points": [{"x": 0.0, "y": 0.0}, {"x": diag90, "y": diag90}],
+        }),
+        laser_contracts::CallerContext::Desktop,
+    );
+    assert_eq!(
+        st_ext, 200,
+        "外部裸上传 G-code 对位预览不受默认 100×100 幅面拦截: {ext_res}"
+    );
+}

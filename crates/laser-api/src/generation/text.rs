@@ -310,44 +310,51 @@ pub(crate) fn generate_text_artifacts(
     // 2026-11-26（r65）：work_area_* 校验 (0, 2000] 有限数字，非法值直接返回 400
     let area_w = parse_work_area_mm(object.get("work_area_width_mm"), "work_area_width_mm")?;
     let area_h = parse_work_area_mm(object.get("work_area_height_mm"), "work_area_height_mm")?;
-    let (artifacts, gcode, border_cut_params, effective_cut_report) = if let Some(ref cut_rec) =
-        border_cut_rec
-    {
-        let cut_power = cut_rec.params.laser_max_power;
-        let cut_feed = cut_rec.params.feed_rate;
-        let cut_passes = cut_rec.params.passes.clamp(1, 5) as u32;
-        let pair =
-            laser_core::TextTaskEngine::generate_with_border_cut(&spec, cut_power, cut_feed, cut)?;
-        let outer_origin = parse_g92_origin(&pair.outer_gcode);
-        let stage2 = feedback::repeat_generated(&pair.outer_gcode, cut_passes);
-        let combined = if let Some(inner_gcode) = pair.inner_gcode {
-            let shifted_inner = shift_program_origin(&inner_gcode, outer_origin);
-            let stage1 = feedback::repeat_generated(&shifted_inner, params.passes);
-            append_stage_program(&stage1, &stage2)
+    let (artifacts, gcode, border_cut_params, effective_cut_report, effective_border_cut_feed) =
+        if let Some(ref cut_rec) = border_cut_rec {
+            let (resolved_cut, cut_from_feedback) = feedback::border_cut_params(
+                object,
+                cut_rec.params.laser_max_power as f64,
+                cut_rec.params.feed_rate as f64,
+                cut_rec.params.passes.clamp(1, 5) as u32,
+            )?;
+            let cut_power = resolved_cut.power as i32;
+            let cut_feed = resolved_cut.feed as i32;
+            let cut_passes = resolved_cut.passes;
+            let pair = laser_core::TextTaskEngine::generate_with_border_cut(
+                &spec, cut_power, cut_feed, cut,
+            )?;
+            let outer_origin = parse_g92_origin(&pair.outer_gcode);
+            let stage2 = feedback::repeat_generated(&pair.outer_gcode, cut_passes);
+            let combined = if let Some(inner_gcode) = pair.inner_gcode {
+                let shifted_inner = shift_program_origin(&inner_gcode, outer_origin);
+                let stage1 = feedback::repeat_generated(&shifted_inner, params.passes);
+                append_stage_program(&stage1, &stage2)
+            } else {
+                stage2
+            };
+            let mut cut_params_json = serde_json::json!({
+                "laser_max_power": cut_power,
+                "feed_rate": cut_feed,
+                "passes": cut_passes,
+                "power_scale": 1000.0
+            });
+            if !cut_from_feedback && let Some(ps) = materials.param_source_json(border_cut_origin) {
+                cut_params_json["param_source"] = ps;
+            }
+            (
+                pair.summary,
+                combined,
+                Some(cut_params_json),
+                pair.outer_cut_report,
+                Some(resolved_cut.feed),
+            )
         } else {
-            stage2
+            let artifacts = laser_core::TextTaskEngine::generate(&spec)?;
+            let gcode = feedback::repeat_generated(&artifacts.gcode, params.passes);
+            let cut_report = artifacts.cut_report.clone();
+            (artifacts, gcode, None, cut_report, None)
         };
-        let mut cut_params_json = serde_json::json!({
-            "laser_max_power": cut_power,
-            "feed_rate": cut_feed,
-            "passes": cut_passes,
-            "power_scale": 1000.0
-        });
-        if let Some(ps) = materials.param_source_json(border_cut_origin) {
-            cut_params_json["param_source"] = ps;
-        }
-        (
-            pair.summary,
-            combined,
-            Some(cut_params_json),
-            pair.outer_cut_report,
-        )
-    } else {
-        let artifacts = laser_core::TextTaskEngine::generate(&spec)?;
-        let gcode = feedback::repeat_generated(&artifacts.gcode, params.passes);
-        let cut_report = artifacts.cut_report.clone();
-        (artifacts, gcode, None, cut_report)
-    };
     if let Ok(Some(extents)) = laser_core::gcode::motion_extents(&gcode)
         && (extents.width() > area_w + 0.01 || extents.height() > area_h + 0.01)
     {
@@ -382,8 +389,8 @@ pub(crate) fn generate_text_artifacts(
     if let Some(w) = main_warning {
         speed_warnings.push(w);
     }
-    if let Some(ref cut_rec) = border_cut_rec
-        && let Some(w) = cut_feed_exceeds_max_rate_warning(cut_rec.params.feed_rate as f64, &motion)
+    if let Some(cut_feed) = effective_border_cut_feed
+        && let Some(w) = cut_feed_exceeds_max_rate_warning(cut_feed, &motion)
         && !speed_warnings.contains(&w)
     {
         speed_warnings.push(w);

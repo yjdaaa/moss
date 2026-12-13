@@ -76,6 +76,19 @@ test("对位预览请求体：校验顺序、距离与坐标类型，数值保�
     /标记点至少/,
   );
   assert.equal(registrationPreviewPayload({ workflowId: "wf", design, measured }).allow_scale, false);
+
+  const withTargetAndArea = registrationPreviewPayload({
+    workflowId: "wf-2",
+    design,
+    measured,
+    target: { connection_mode: "network", network_host: "<device-ip>", network_telnet_port: 23 },
+    workArea: { width_mm: 240, height_mm: 180 },
+  });
+  assert.equal(withTargetAndArea.connection_mode, "network");
+  assert.equal(withTargetAndArea.network_host, "<device-ip>");
+  assert.equal(withTargetAndArea.network_telnet_port, 23);
+  assert.equal(withTargetAndArea.work_area_width_mm, 240);
+  assert.equal(withTargetAndArea.work_area_height_mm, 180);
 });
 
 test("点动只生成带 confirmed 的 relative_move，零位移不发", () => {

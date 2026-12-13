@@ -597,6 +597,7 @@ export function isWorkbenchPreviewStale(previewSignature, currentSignature) {
 /** 按反馈实际采用的参数回填自定义表单，并按这些输入保存预览签名。 */
 export function workbenchFeedbackInputs(workflow, inputs) {
   if (!workflow?.regenerated_from || inputs.activeTool === "gcode") return null;
+  if (workflow.feedback_origin?.target_stage === "border_cut") return null;
   const actual = workflow.artifacts?.actual_params;
   const scale = Number(actual?.power_scale) > 0 ? Number(actual.power_scale) : 1000;
   const power = Number(actual?.laser_max_power) * 100 / scale;
@@ -638,14 +639,14 @@ export function checkDerivedWorkbenchAdoption({
 }
 
 /** 加工监视舱进度栏右侧的大白话状态文案（替代原先裸露的英文大写）。 */
-export function workbenchStatusLabel(overlayStatus, phase, hasWorkflow = false) {
+export function workbenchStatusLabel(overlayStatus, phase, hasWorkflow = false, canResume = true) {
   if (overlayStatus === "preparing") return "握手与安全预检中…";
   if (overlayStatus === "running" || overlayStatus === "sending") {
     return phase === "awaiting_completion" ? "等待机器执行完成" : "正在雕刻下发";
   }
   if (overlayStatus === "completed") return "雕刻已完成";
   if (overlayStatus === "failed") return "下发未完成";
-  if (overlayStatus === "cancelled") return "已暂停取消（可续雕）";
+  if (overlayStatus === "cancelled") return canResume ? "已暂停取消（可续雕）" : "已取消（不可续雕）";
   return hasWorkflow ? "就绪 · 等待开刻" : "等待计算轨迹";
 }
 

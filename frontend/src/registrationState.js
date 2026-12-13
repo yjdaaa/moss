@@ -91,7 +91,15 @@ export function recordedPoint(result) {
 /**
  * 生成对位预览的请求体；客户端先做与后端相同的基本校验，失败返回 `{error}`。
  */
-export function registrationPreviewPayload({ workflowId, design, measured, allowScale = false, machineMotion } = {}) {
+export function registrationPreviewPayload({
+  workflowId,
+  design,
+  measured,
+  allowScale = false,
+  machineMotion,
+  target = null,
+  workArea = null,
+} = {}) {
   if (!workflowId) return { error: "请先生成加工轨迹" };
   if (!Array.isArray(design) || design.length !== 2 || design.some((p) => !p)) {
     return { error: "请选好两个设计参考点" };
@@ -109,12 +117,17 @@ export function registrationPreviewPayload({ workflowId, design, measured, allow
     return { error: `两个标记点至少要相距 ${MIN_POINT_DISTANCE_MM} mm，请确认记录的是两个不同的点` };
   }
   const point = (p) => ({ x: Math.round(Number(p.x) * 1000) / 1000, y: Math.round(Number(p.y) * 1000) / 1000 });
+  const areaW = finite(workArea?.width_mm ?? workArea?.work_area_width_mm);
+  const areaH = finite(workArea?.height_mm ?? workArea?.work_area_height_mm);
   return {
     workflow_id: workflowId,
     design_points: design.map(point),
     measured_points: measured.map(point),
     position_frame: measured[0].frame,
     allow_scale: Boolean(allowScale),
+    ...(target && typeof target === "object" ? target : {}),
+    ...(areaW !== null && areaW > 0 ? { work_area_width_mm: areaW } : {}),
+    ...(areaH !== null && areaH > 0 ? { work_area_height_mm: areaH } : {}),
     ...(machineMotion && typeof machineMotion === "object" ? { machine_motion: machineMotion } : {}),
   };
 }

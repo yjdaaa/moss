@@ -6039,3 +6039,410 @@ fn estop_only_takes_idle_persistent_session_when_target_open_mutex_is_acquired()
         "空闲长连接完成急停横幅确认与实时状态刷新后应归还 persistent_session"
     );
 }
+
+#[test]
+fn dry_run_breakpoint_cannot_resume_after_dry_run_disabled_but_resumes_in_dry_run_with_s0() {
+    use std::collections::VecDeque;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex};
+    use std::time::{Duration, Instant};
+
+    struct HoldLnDryRunGrbl {
+        responses: Mutex<VecDeque<String>>,
+        written: Arc<Mutex<Vec<String>>>,
+        hold_at_numbered_line: Option<usize>,
+        gate_reached: Arc<AtomicBool>,
+        held_seen: AtomicBool,
+        is_resume: bool,
+    }
+
+    impl laser_device::DeviceTransport for HoldLnDryRunGrbl {
+        fn write_line(&self, line: &str) -> Result<(), String> {
+            self.written.lock().unwrap().push(line.to_owned());
+            let mut responses = self.responses.lock().unwrap();
+            if line == "$$" {
+                responses.extend(
+                    ["$10=3", "$30=1000", "$32=1", "$130=200", "$131=200", "ok"].map(str::to_owned),
+                );
+            } else if line == "$CD" {
+                responses.extend(["use_line_numbers: true", "ok"].map(str::to_owned));
+            } else if line == "$X" {
+                responses.push_back("ok".into());
+            } else if let Some(hold_line) = self.hold_at_numbered_line
+                && line.starts_with(&format!("N{hold_line} "))
+            {
+                // 收到第 hold_line 行时返回 ok，但后续在 G4 P0 / 下一行前挂起等待 cancel，模拟中途停机
+                responses.push_back("ok".into());
+                self.gate_reached.store(true, Ordering::Release);
+            } else if self.hold_at_numbered_line.is_some()
+                && self.gate_reached.load(Ordering::Acquire)
+            {
+                // 保持在途等待取消，不提前回 ok
+            } else {
+                responses.push_back("ok".into());
+            }
+            Ok(())
+        }
+
+        fn write_realtime(&self, command: laser_device::RealtimeCommand) -> Result<(), String> {
+            let mut responses = self.responses.lock().unwrap();
+            match command {
+                laser_device::RealtimeCommand::FeedHold => {
+                    self.held_seen.store(true, Ordering::Release);
+                }
+                laser_device::RealtimeCommand::EmergencyStop => {
+                    self.held_seen.store(false, Ordering::Release);
+                    responses.push_back("Grbl 1.1h ['$' for help]".into());
+                }
+                laser_device::RealtimeCommand::StatusQuery => {
+                    if self.held_seen.load(Ordering::Acquire) {
+                        let ln = self.hold_at_numbered_line.unwrap_or(3);
+                        responses.push_back(format!("<Hold:0|MPos:5.000,5.000,0.000|Ln:{ln}>"));
+                    } else if self.is_resume
+                        && self.written.lock().unwrap().iter().all(|l| l != "$X")
+                    {
+                        responses.push_back("<Alarm|MPos:5.000,5.000,0.000>".into());
+                    } else {
+                        responses.push_back("<Idle|MPos:0.000,0.000,0.000>".into());
+                    }
+                }
+                _ => {}
+            }
+            Ok(())
+        }
+
+        fn read_line(&self) -> Result<Option<String>, String> {
+            let mut responses = self.responses.lock().unwrap();
+            if let Some(line) = responses.pop_front() {
+                return Ok(Some(line));
+            }
+            drop(responses);
+            std::thread::sleep(Duration::from_millis(5));
+            Err("timeout".into())
+        }
+    }
+
+    let temp = tempfile::tempdir().unwrap();
+    let gen_dir = temp.path().join("generated");
+    std::fs::create_dir_all(&gen_dir).unwrap();
+    let gcode_content = "G21\nG90\nM4 S0\nG1 X10 Y0 F1200 S800\nG1 X10 Y10 F1200 S800\nM5 S0\n";
+    let gcode_path = gen_dir.join("dry_run_resume.gcode");
+    std::fs::write(&gcode_path, gcode_content).unwrap();
+    let expected_sha = hex::encode(sha2::Sha256::digest(gcode_content.as_bytes()));
+
+    let connect_count = Arc::new(AtomicUsize::new(0));
+    let all_written: Arc<Mutex<Vec<Vec<String>>>> = Arc::new(Mutex::new(Vec::new()));
+    let next_hold_line: Arc<Mutex<Option<usize>>> = Arc::new(Mutex::new(Some(4)));
+    let next_gate_reached: Arc<Mutex<Arc<AtomicBool>>> =
+        Arc::new(Mutex::new(Arc::new(AtomicBool::new(false))));
+    let next_is_resume = Arc::new(AtomicBool::new(false));
+
+    let factory_connects = connect_count.clone();
+    let factory_written = all_written.clone();
+    let factory_hold = next_hold_line.clone();
+    let factory_gate = next_gate_reached.clone();
+    let factory_resume = next_is_resume.clone();
+
+    let service = ApiService::new(
+        test_loopback_settings(),
+        laser_contracts::builtin_material_library(),
+    )
+    .with_runtime_path(temp.path().to_path_buf())
+    .with_generated_root(gen_dir.clone())
+    .with_preview_roots(vec![gen_dir.clone()])
+    .with_transport_factory(Arc::new(move |_| {
+        factory_connects.fetch_add(1, Ordering::AcqRel);
+        let written = Arc::new(Mutex::new(Vec::new()));
+        factory_written.lock().unwrap().push(Vec::new());
+        let slot_idx = factory_written.lock().unwrap().len() - 1;
+        let written_sink = factory_written.clone();
+
+        struct MirrorTransport {
+            inner: HoldLnDryRunGrbl,
+            written: Arc<Mutex<Vec<String>>>,
+            sink: Arc<Mutex<Vec<Vec<String>>>>,
+            slot_idx: usize,
+        }
+        impl laser_device::DeviceTransport for MirrorTransport {
+            fn write_line(&self, line: &str) -> Result<(), String> {
+                let res = self.inner.write_line(line);
+                let snap = self.written.lock().unwrap().clone();
+                self.sink.lock().unwrap()[self.slot_idx] = snap;
+                res
+            }
+            fn write_realtime(&self, cmd: laser_device::RealtimeCommand) -> Result<(), String> {
+                self.inner.write_realtime(cmd)
+            }
+            fn read_line(&self) -> Result<Option<String>, String> {
+                self.inner.read_line()
+            }
+        }
+
+        let inner = HoldLnDryRunGrbl {
+            responses: Mutex::new(VecDeque::new()),
+            written: written.clone(),
+            hold_at_numbered_line: *factory_hold.lock().unwrap(),
+            gate_reached: factory_gate.lock().unwrap().clone(),
+            held_seen: AtomicBool::new(false),
+            is_resume: factory_resume.load(Ordering::Acquire),
+        };
+        Ok(Box::new(MirrorTransport {
+            inner,
+            written,
+            sink: written_sink,
+            slot_idx,
+        }))
+    }));
+
+    // 先标记已连接以允许通过 /api/settings 打开空跑开关
+    service.set_laser_connected_spec(&laser_device::ConnectionSpec::Tcp {
+        host: "127.0.0.1".into(),
+        port: 23,
+    });
+
+    let make_preview_workflow = |wf_id: &str| {
+        service.workflows.lock().unwrap().insert(
+            wf_id.into(),
+            serde_json::json!({
+                "workflow_id": wf_id,
+                "status": "preview_ready",
+                "artifacts": {
+                    "gcode_file": "dry_run_resume.gcode",
+                    "gcode_sha256": expected_sha,
+                },
+                "confirmation_snapshot": {
+                    "gcode_file": "dry_run_resume.gcode",
+                    "gcode_sha256": expected_sha,
+                }
+            }),
+        );
+    };
+
+    // ===== 场景 1：空跑发送 -> 取消记断点 -> 关闭空跑 -> 对外 can_resume=false 且 resume 被拒且未写出任何行 =====
+    let dry_on = post_json(
+        &service,
+        "/api/settings",
+        &serde_json::json!({"laser_dry_run_enabled": true, "dry_run_max_feed_mm_min": 2000}),
+    );
+    assert_eq!(dry_on["success"], true, "{dry_on}");
+
+    let wf1 = "wf-dry-run-cancel-blocked";
+    make_preview_workflow(wf1);
+    let gate1 = Arc::new(AtomicBool::new(false));
+    *next_hold_line.lock().unwrap() = Some(4);
+    *next_gate_reached.lock().unwrap() = gate1.clone();
+    next_is_resume.store(false, Ordering::Release);
+
+    let send1 = post_json(
+        &service,
+        "/api/workflow",
+        &serde_json::json!({
+            "action": "confirm_send",
+            "workflow_id": wf1,
+            "confirmed": true,
+            "connection_mode": "network",
+            "network_host": "127.0.0.1",
+            "network_telnet_port": 23
+        }),
+    );
+    assert_eq!(send1["success"], true, "{send1}");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !gate1.load(Ordering::Acquire) && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(gate1.load(Ordering::Acquire), "空跑发送未到达第 4 行");
+
+    let cancel1 = post_json(
+        &service,
+        "/api/workflow",
+        &serde_json::json!({"action": "cancel", "workflow_id": wf1}),
+    );
+    assert_eq!(cancel1["success"], true, "{cancel1}");
+    let terminal1 = wait_for_status(&service, wf1, "cancelled");
+    assert_eq!(
+        terminal1["result"]["send_result"]["dry_run"], true,
+        "{terminal1}"
+    );
+    assert_eq!(
+        terminal1["result"]["send_result"]["can_resume"], true,
+        "{terminal1}"
+    );
+    assert_eq!(
+        terminal1["result"]["send_result"]["resumable_from_line"], 3,
+        "{terminal1}"
+    );
+
+    // 关闭空跑后：查询状态与列表必须将 can_resume 置 false 并附带阻断提示；发起 resume 必须被拒且不建连/不写任何行
+    let dry_off = post_json(
+        &service,
+        "/api/settings",
+        &serde_json::json!({"laser_dry_run_enabled": false}),
+    );
+    assert_eq!(dry_off["success"], true, "{dry_off}");
+
+    let status_after_off = post_json(
+        &service,
+        "/api/workflow",
+        &serde_json::json!({"action": "status", "workflow_id": wf1}),
+    );
+    assert_eq!(
+        status_after_off["result"]["send_result"]["dry_run"], true,
+        "{status_after_off}"
+    );
+    assert_eq!(
+        status_after_off["result"]["send_result"]["can_resume"], false,
+        "关空跑后对外状态 can_resume 必须为 false: {status_after_off}"
+    );
+    assert_eq!(
+        status_after_off["result"]["send_result"]["resume_blocked_code"],
+        "resume_from_dry_run_blocked",
+        "{status_after_off}"
+    );
+    assert!(
+        status_after_off["result"]["send_result"]["resume_blocked_reason"]
+            .as_str()
+            .unwrap_or("")
+            .contains("这个断点是空跑时记的，请从头重新发送"),
+        "{status_after_off}"
+    );
+
+    let recent_after_off = post_json(
+        &service,
+        "/api/workflow",
+        &serde_json::json!({"action": "recent"}),
+    );
+    let recent_wf1 = recent_after_off["result"]["workflows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|w| w["workflow_id"] == wf1)
+        .unwrap();
+    assert_eq!(
+        recent_wf1["send_result"]["can_resume"], false,
+        "{recent_after_off}"
+    );
+    assert!(
+        !recent_after_off["result"]["speech"]
+            .as_str()
+            .unwrap_or("")
+            .contains("可以从断点继续"),
+        "关空跑后 recent 摘要不得宣称可从断点继续: {recent_after_off}"
+    );
+
+    let connects_before_blocked_resume = connect_count.load(Ordering::Acquire);
+    let blocked_resume = post_json(
+        &service,
+        "/api/workflow",
+        &serde_json::json!({
+            "action": "resume",
+            "workflow_id": wf1,
+            "confirmed": true,
+            "connection_mode": "network",
+            "network_host": "127.0.0.1",
+            "network_telnet_port": 23
+        }),
+    );
+    assert_eq!(
+        blocked_resume["success"], false,
+        "关空跑后续雕空跑断点必须被拒绝: {blocked_resume}"
+    );
+    assert_eq!(
+        blocked_resume["detail"]["error_code"], "resume_from_dry_run_blocked",
+        "{blocked_resume}"
+    );
+    assert!(
+        blocked_resume["result"]
+            .as_str()
+            .unwrap_or("")
+            .contains("这个断点是空跑时记的，请从头重新发送"),
+        "{blocked_resume}"
+    );
+    assert_eq!(
+        connect_count.load(Ordering::Acquire),
+        connects_before_blocked_resume,
+        "被拒绝的空跑断点续雕不得连接设备或写出任何行"
+    );
+
+    // ===== 场景 2：空跑保持开启时，续雕空跑断点允许继续，且下发全部为 S0（绝无 S800） =====
+    let dry_on_again = post_json(
+        &service,
+        "/api/settings",
+        &serde_json::json!({"laser_dry_run_enabled": true, "dry_run_max_feed_mm_min": 2000}),
+    );
+    assert_eq!(dry_on_again["success"], true, "{dry_on_again}");
+
+    let wf2 = "wf-dry-run-resume-ok";
+    make_preview_workflow(wf2);
+    let gate2 = Arc::new(AtomicBool::new(false));
+    *next_hold_line.lock().unwrap() = Some(4);
+    *next_gate_reached.lock().unwrap() = gate2.clone();
+    next_is_resume.store(false, Ordering::Release);
+
+    let send2 = post_json(
+        &service,
+        "/api/workflow",
+        &serde_json::json!({
+            "action": "confirm_send",
+            "workflow_id": wf2,
+            "confirmed": true,
+            "connection_mode": "network",
+            "network_host": "127.0.0.1",
+            "network_telnet_port": 23
+        }),
+    );
+    assert_eq!(send2["success"], true, "{send2}");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !gate2.load(Ordering::Acquire) && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(gate2.load(Ordering::Acquire), "第二次空跑发送未到达第 4 行");
+    let _ = post_json(
+        &service,
+        "/api/workflow",
+        &serde_json::json!({"action": "cancel", "workflow_id": wf2}),
+    );
+    let terminal2 = wait_for_status(&service, wf2, "cancelled");
+    assert_eq!(
+        terminal2["result"]["send_result"]["dry_run"], true,
+        "{terminal2}"
+    );
+    assert_eq!(
+        terminal2["result"]["send_result"]["can_resume"], true,
+        "{terminal2}"
+    );
+
+    *next_hold_line.lock().unwrap() = None;
+    next_is_resume.store(true, Ordering::Release);
+    let resume2 = post_json(
+        &service,
+        "/api/workflow",
+        &serde_json::json!({
+            "action": "resume",
+            "workflow_id": wf2,
+            "confirmed": true,
+            "connection_mode": "network",
+            "network_host": "127.0.0.1",
+            "network_telnet_port": 23
+        }),
+    );
+    assert_eq!(
+        resume2["success"], true,
+        "空跑开着续雕空跑断点应允许: {resume2}"
+    );
+    let done2 = wait_for_status(&service, wf2, "completed");
+    assert_eq!(done2["result"]["status"], "completed", "{done2}");
+    assert_eq!(done2["result"]["send_result"]["dry_run"], true, "{done2}");
+
+    let resumed_wire = all_written.lock().unwrap().last().unwrap().clone();
+    assert!(
+        resumed_wire.iter().any(|l| l.contains("X10")),
+        "续雕应实际下发剩余刀路: {resumed_wire:?}"
+    );
+    assert!(
+        resumed_wire
+            .iter()
+            .filter(|l| !l.starts_with('$'))
+            .all(|l| !l.contains("S800")),
+        "空跑续雕下发的所有行功率必须为 S0，不得包含 S800: {resumed_wire:?}"
+    );
+}

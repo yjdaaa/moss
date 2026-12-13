@@ -42,6 +42,7 @@ export default function RegistrationPanel({
   connectionStatus = null,
   disabled,
   machineMotion,
+  workArea = null,
   onLog,
   onRegistered,
   idPrefix = "wb-reg",
@@ -275,6 +276,8 @@ export default function RegistrationPanel({
       measured: points,
       allowScale,
       machineMotion,
+      target,
+      workArea,
     });
     if (payload.error) {
       showAlert(payload.error, { title: "还不能生成对位预览", tone: "warning" });
