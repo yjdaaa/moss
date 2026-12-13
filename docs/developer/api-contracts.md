@@ -477,25 +477,28 @@ r44 起成功 `result.artifacts` 另含 `shapes`（实际使用的图形，尺�
 | network_transport | string | 否 | `telnet` |
 | network_http_port、network_telnet_port、network_timeout | int、int、float | 否 | 设置默认 |
 | wait_for_response、run_in_background | bool | 否 | true |
-| test_type | string | 否 | `matrix`（默认，对齐 LightBurn Material Test）/ `interval`（对齐 Interval Test）；r40 起另有首次标定向导的测试图案 `scan_offset` / `overscan` / `kerf`（见下文）；其他值 400 `invalid_test_type`。2026-11-16 起 |
+| test_type | string | 否 | `matrix`（默认，对齐 LightBurn Material Test）/ `interval`（对齐 Interval Test）/ `card`（综合测试卡，r108）；r40 起另有首次标定向导的测试图案 `scan_offset` / `overscan` / `kerf`（见下文）；其他值 400 `invalid_test_type`。2026-11-16 起 |
+| laser_class | string | 否 | 仅 `test_type=card`：`diode_low`（默认，二极管 5–10W，功率/速度同 matrix 推荐值 ±40%）/ `diode_high`（20W+ 二极管，功率 0.4–1.0×、速度 1.0–2.5×）/ `co2`（CO2 激光管，功率 0.2–0.7×、速度 1.5–4.0×）；显式传 `power_min/max`、`speed_min/max` 时以请求为准，速度上限不超过固件 / 机器档案读到的两轴最大速度，功率夹到 `[1, 1000]`；非法值 400 `invalid_laser_class` |
 | speeds | int[] | 否 | 仅 `scan_offset`：1～6 个速度（mm/min，1～100000）；缺省为推荐速度的 0.5 / 1 / 1.5 倍（取 100 整） |
 | square_mm | float | 否 | 向导测试方块边长，5～50；`scan_offset` 10、`overscan` 15、`kerf` 20 |
 | fill_options | object | 否 | 仅 `overscan`：同生成请求的 `fill_options`（没写的键取材料库条目），决定右块的过扫描与两块共用的双向扫描偏移 |
-| x_axis、y_axis | string | 否 | 列 / 行参数：`power`（默认列）、`speed`（默认行）、`interval`、`passes`；两轴相同或非法值 400 `invalid_axis`；`interval` 只用于光栅填充（`laser_mode=engrave` 且 `engraving_mode=raster`），否则 400 `axis_not_supported`。`test_type=interval` 时忽略 |
+| x_axis、y_axis | string | 否 | 列 / 行参数：`power`（默认列）、`speed`（默认行）、`interval`、`passes`；两轴相同或非法值 400 `invalid_axis`；`interval` 只用于光栅填充（`laser_mode=engrave` 且 `engraving_mode=raster`），否则 400 `axis_not_supported`。`test_type=interval` / `card` 时忽略 |
 | interval_min_mm、interval_max_mm | float | 否 | 0.08、0.16；线距轴或线距测试使用，须在 0.01..2 且 min ≤ max |
 | passes_min、passes_max | int | 否 | `passes`、`passes`+2（不超过 10）；遍数轴使用，须在 1..10 且 min ≤ max |
 | power、speed | int | 否 | 不在轴上时的固定功率（0..1000）/ 速度（>0）；默认材料推荐值（无推荐 400 / 1500） |
 | line_interval_mm | float | 否 | 不在轴上时的填充线距（0.01..2）；光栅填充默认取材料推荐的 `pixel_size_mm`，轮廓 / 切割不用 |
 | run_order | string | 否 | `risk`（默认，从烧蚀风险最低到最高）/ `grid`（旧的网格顺序）；其他值 400 |
 | labels | bool | 否 | true：用内置单线字体刻行列参数值与轴标题 |
-| label_power、label_speed、label_height_mm | int、int、float | 否 | 默认风险最低那格的功率（不超过 300）、该格速度（不低于 1500 mm/min）、3 mm（线距测试 2.5 mm）；功率 0..1000、速度 >0、字高 1..10，否则 400 |
-| cell_size_mm、cell_gap_mm | float | 否 | 12、4（线距测试 8、4）；1..50、0..50（上表 Python 时代的 `cell_size_mm/gap_mm` 默认值已不适用） |
+| label_power、label_speed、label_height_mm | int、int、float | 否 | 默认风险最低那格的功率（不超过 300）、该格速度（不低于 1500 mm/min，`card` 同时不超过机器最大速度）、3 mm（线距测试与综合测试卡 2.5 mm）；功率 0..1000、速度 >0、字高 1..10，否则 400 |
+| cell_size_mm、cell_gap_mm | float | 否 | 12、4（线距测试 8、4；综合测试卡 8、3）；1..50、0..50（上表 Python 时代的 `cell_size_mm/gap_mm` 默认值已不适用） |
 | work_area_width_mm、work_area_height_mm | float | 否 | 2026-11-28（技术书 r65 / r68 / r78）：可选机器有效幅面；缺省或 `null` 时按“后端机器档案手填行程 → 最近一次握手固件行程 → 默认 100 mm”取值；提供或取自记忆记录时均须为 `(0, 2000]` 有限数字（越界或非有限数 400），矩阵或向导测试图案整体外框超出时返回 400 `矩阵约 W×H mm，超出当前行程 X×Y mm…` / `测试图案约 W×H mm，超出当前行程 X×Y mm` |
 | surface | bool | 否 | 为“表面通用”条目标定（只允许雕刻，切割 400）；记录 `surface_entry=true`，选格时写回 `surface` 条目 |
 
 Rust 实现：只生成不出光。区间字段缺省或为 -1 时以材料推荐参数为中心取 ±40%；`rows/columns` 限 1..25（线距测试固定 `rows=1`，`columns` 为方块数 2..20、默认 9，传其他 `rows` 400）。成功 `result` 为完整 calibration 记录：`calibration_id`（`cal-<ts>-<seq>`）、`status=prepared`、`cells[]`（`cell_number/id/row/column/x_mm/y_mm/size_mm/power/speed/passes/pixel_size_mm/line_interval_mm`，2026-11-16 起另有 `run_index`（第几个加工）、`x_label`/`y_label`（刻在样板上的值，功率为百分比））、`cell_count`、`width_mm`/`height_mm`（含标注的整体外框）、`gcode_file`、`gcode_sha256`、`confirmation_snapshot`、`time_estimate`、`web.gcode_download_url`，以及 `test_type`、`x_axis`、`y_axis`、`axes{x,y:{param,count,min,max,unit}}`、`fixed{power,speed,passes,line_interval_mm}`、`interval_min_mm/max`、`passes_min/max`、`cell_size_mm`、`cell_gap_mm`、`run_order`、`run_sequence`（按加工顺序的 `cell_number`）、`labels{enabled,height_mm,power,speed}`、`surface_entry`。`power_min/max`、`speed_min/max` 在该参数不在轴上时等于固定值。记录写入 `calibrations` 表（无 SQLite 时写内存表）。
 
 **材料测试 / 线距测试（2026-11-16，用户决定对齐 LightBurn，“直接一起修改完在git推送”）**：`laser_core::material::material_test_cells` 按 `MaterialTestSpec` 生成单元格（`cell_number` 仍按行优先，`select-cell` 不变），`risk_order` 按单位面积能量 功率 × 遍数 ÷（速度 × 线距）从低到高排加工顺序（高速、低功率、宽线距、少遍数先刻），`layout_material_test` 在网格上方刻列值与列标题、左侧刻行值与竖排行标题（只标多于 1 格的方向），整体以激光头位置为左下角、坐标全 ≥ 0；`build_material_test_gcode` 先刻标注再逐格加工，单元格刀路写法与旧版相同，刀路超过 200 万行 400。`run_order=grid, labels=false` 时切割 / 轮廓矩阵的 G-code 与旧版逐字节相同；光栅矩阵的填充线距改为材料推荐值（旧版固定 0.2 mm）。线距测试是一排 8 mm 填充方块（默认 0.08 ~ 0.16 mm、9 块），每块上方刻线距值，目标是相邻扫描线刚好相接。确认、存储、发送门禁与普通矩阵完全相同。
+
+**综合测试卡（r108，`test_type=card`，`laser_core::test_card`）**：只用于光栅 / 填充雕刻（`laser_mode=engrave` 且 `engraving_mode=raster`，否则 400 `axis_not_supported`），默认 5×5（可用 `rows`/`columns` 1..25 覆盖，默认单格 8 mm、间距 3 mm、字高 2.5 mm，便于在常见 100×100 mm 小幅面一次烧出）。整张卡以左下角为原点、坐标全部 ≥ 0，由下至上依次排布四角 4×4 mm 实心定位标记（左下角右侧间隔 1 mm 附 1.5×1.5 mm 方向标记，离格子、标注与灰阶条均 ≥ 3 mm）、10 级 6×6 mm 抖动灰阶条（从左到右由白 255 到黑 0，第 0 级纯白不出光，按材料推荐线距或 0.1 mm 经 `dither_u8_flat_serpentine` Floyd–Steinberg 抖动并复用光栅扫描行写出器，自动过扫描已计入左右留白与返回尺寸）、≥ 4 mm 空隙、以及带单线标注的功率 × 速度格子。灰阶条与定位标记功率 / 速度取本卡实际功率 / 速度区间中点（`diode_low` 缺省时即材料推荐雕刻参数，高功率二极管 / CO2 / 显式区间下仍落在当前区间与机器速度上限内）。响应在 `matrix` 已有字段基础上增加 `laser_class` 与 `card_layout{width_mm, height_mm, fiducials[{corner, x_mm, y_mm, size_mm}], orientation_mark{x_mm, y_mm, size_mm}, cells[{cell_number, x_mm, y_mm, size_mm, power, speed}], gray_strip{x_mm, y_mm, step_width_mm, height_mm, power, speed, pixel_size_mm, overscan_mm, steps[{index, gray, x_mm}]}}`（顶层 `cells` 与 `card_layout.cells` 同序同编号，`select-cell` 照常写回材料库）。刀路约束：全文件仅开头一条 `G92 X0 Y0 Z0`，中途不再出现 `G92`；加工顺序固定为定位标记 → 标注 → 灰阶条 → 格子（沿用风险排序）；`laser_core::gcode::motion_extents` 范围不超过 `width_mm × height_mm`（含灰阶条过扫描）；通过 `laser_device::prepare_gcode_lines` 门禁且 S 值不超过本卡最大功率；落盘、冻结物理 SHA-256、存标定记录，沿用 `/api/material-lab/send` 发送，超出机器幅面 400。
 
 **首次标定向导的测试图案（r40，2026-11-16，`laser_core::wizard_patterns`）**：与矩阵一样只生成、落盘、冻结 SHA-256、存为 calibration 记录（`wizard_pattern:true`、`next_actions:["send"]`、`rows=1`、`cells[]` 带 `overscan_mm` / `scan_offset_mm` / `x_label`、`square_mm`、`pattern{…, hint}`、`labels.enabled=false`），发送照常走 §3.8 的确认与完整门禁；`select-cell` 对这三种记录返回 400 `pattern_not_selectable`（结果由用户量好后在向导里填写）。记录另含 `matched_thickness_mm` 与如实的 `surface_entry`（2026-11-17 技术书 r43）：标明测试参数取自哪个材料库条目（雕刻在所选厚度没有光栅参数时回退到“表面通用”或最近厚度；切缝只认同厚度），向导的 `save_layer_options` 写回同一条目。
 

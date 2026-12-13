@@ -3624,11 +3624,12 @@ mod tests {
             })
         })));
 
-        let start_began = Instant::now();
+        // 假加载在测试后面 `release_tx.send` 之前一直卡住：start() 能返回、且返回时状态仍是 loading、
+        // 加载线程还没被放行，就确定地证明 start() 没被冷加载阻塞（不用挂钟计时，满载并行时不误报）
         let started_status = builtin.start().unwrap();
-        assert!(
-            start_began.elapsed() < Duration::from_secs(2),
-            "start() 不得被受管克隆模型冷加载阻塞"
+        assert_eq!(
+            started_status["local"]["managed_clone_state"], "loading",
+            "start() 不得被受管克隆模型冷加载阻塞：返回时后台加载必须尚未完成"
         );
         assert!(builtin.running());
         assert_eq!(started_status["local"]["managed_clone_state"], "loading");

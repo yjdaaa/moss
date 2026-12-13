@@ -4,6 +4,13 @@
 
 ## [Unreleased]
 
+### 材料实验室新增综合测试卡：功率×速度格子、抖动灰阶条与四角定位标记一次烧出（2026-12-13）
+
+- **现象**：按机器定制参数要分别烧矩阵、再凭感觉调中间调，且没有给拍照读卡用的定位与位置数据。
+- **根因与修复**：`/api/material-lab/preview` 新增 `test_type=card`（只用于光栅填充）：沿用矩阵格子、标注与选格编号，下方加 10 级蛇形抖动灰阶条，四角 4 mm 定位块与左下方向小块；`laser_class`（`diode_low` / `diode_high` / `co2`）定缺省区间，显式区间优先，速度不超过机器最大速度；整份刀路只在文件头一个 `G92`，返回 `card_layout` 各部分毫米位置。发送与选格沿用现有接口（融合技术书 r108 第 2 步）。
+- **验证**：新增 `laser_core::test_card` 单测与 3 个接口测试（字段与间距、单一 `G92`、出光范围不超卡片、过刀路门禁、S 不超上限、三种激光器区间、发送与选格写回）；另从生成刀路实测 10 级出光比例 0%→100% 线性；顺带把满载下偶发的受管克隆计时断言改为确定性判断；`node scripts/verify.mjs --finish` 全部通过（2072 项 Rust 测试、浏览器测试、回环 E2E 与本机快更）。未实机烧制。
+- **关联**：`crates/laser-core/src/test_card.rs`、`crates/laser-api/src/material_lab/{preview,dispatch}.rs`、`crates/laser-api/src/tests/material_test_routes.rs`、`crates/moss-voice-host/src/builtin/managed_clone.rs`（测试）、`docs/developer/api-contracts.md`。
+
 ### 左侧导航新增「AI 中心」，机器体检与 AI 联调测试集中到这里（2026-12-13）
 
 - **现象**：AI 相关功能分散：激光的 AI 测试与空跑开关放在语音中心「记录与诊断」里，官方链路与网页端用户不容易找到；机器体检挤在设备连接面板里。

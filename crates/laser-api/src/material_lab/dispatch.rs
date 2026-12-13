@@ -305,11 +305,12 @@ impl ApiService {
                 ),
             ));
         }
-        let is_interval_test = record.get("test_type").and_then(|v| v.as_str()) == Some("interval");
-        let test_label = if is_interval_test {
-            "线距测试"
-        } else {
-            "标定矩阵"
+        let test_type = record.get("test_type").and_then(|v| v.as_str());
+        let is_interval_test = test_type == Some("interval");
+        let test_label = match test_type {
+            Some("interval") => "线距测试",
+            Some("card") => "综合测试卡",
+            _ => "标定矩阵",
         };
         let notes = object
             .get("notes")

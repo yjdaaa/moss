@@ -61,8 +61,8 @@ impl ApiService {
                 .unwrap_or("raster")
                 .to_ascii_lowercase()
         };
-        // 测试类型（2026-11-16 对齐 LightBurn）：matrix = Material Test 参数网格（默认），
-        // interval = Interval Test 一排不同线距的小填充方块
+        // 测试类型（2026-11-16 对齐 LightBurn；r108 新增综合测试卡 card）：
+        // matrix = Material Test 参数网格（默认），interval = 线距测试，card = 综合测试卡
         let test_type = object
             .get("test_type")
             .and_then(|v| v.as_str())
@@ -74,14 +74,15 @@ impl ApiService {
         if crate::material_lab_patterns::WIZARD_PATTERN_TEST_TYPES.contains(&test_type.as_str()) {
             return self.material_lab_pattern_preview(object, material, thickness_mm, &test_type);
         }
-        let is_interval_test = match test_type.as_str() {
-            "matrix" => false,
-            "interval" => true,
+        let (is_interval_test, is_card_test) = match test_type.as_str() {
+            "matrix" => (false, false),
+            "interval" => (true, false),
+            "card" => (false, true),
             _ => {
                 return Err((
                     400,
                     failure(
-                        "test_type 只能是 matrix、interval、scan_offset、overscan 或 kerf",
+                        "test_type 只能是 matrix、interval、card、scan_offset、overscan 或 kerf",
                         Some(serde_json::json!({"error_code": "invalid_test_type"})),
                     ),
                 ));
@@ -96,6 +97,49 @@ impl ApiService {
                 ),
             ));
         }
+        if is_card_test && (laser_mode != "engrave" || engraving_mode != "raster") {
+            return Err((
+                400,
+                failure(
+                    "综合测试卡只用于光栅 / 填充雕刻（laser_mode=engrave、engraving_mode=raster）",
+                    Some(serde_json::json!({"error_code": "axis_not_supported"})),
+                ),
+            ));
+        }
+        let laser_class = if is_card_test {
+            match object.get("laser_class") {
+                None | Some(serde_json::Value::Null) => {
+                    Some(laser_core::test_card::LaserClass::DiodeLow)
+                }
+                Some(serde_json::Value::String(raw)) if raw.trim().is_empty() => {
+                    Some(laser_core::test_card::LaserClass::DiodeLow)
+                }
+                Some(serde_json::Value::String(raw)) => {
+                    let parsed =
+                        laser_core::test_card::LaserClass::parse(raw).ok_or_else(|| {
+                            (
+                                400,
+                                failure(
+                                    "laser_class 只能是 diode_low、diode_high 或 co2",
+                                    Some(serde_json::json!({"error_code": "invalid_laser_class"})),
+                                ),
+                            )
+                        })?;
+                    Some(parsed)
+                }
+                Some(_) => {
+                    return Err((
+                        400,
+                        failure(
+                            "laser_class 只能是 diode_low、diode_high 或 co2",
+                            Some(serde_json::json!({"error_code": "invalid_laser_class"})),
+                        ),
+                    ));
+                }
+            }
+        } else {
+            None
+        };
         let surface_entry = crate::materials::is_surface_request(object);
         if surface_entry && laser_mode == "cut" {
             return Err((
@@ -173,21 +217,66 @@ impl ApiService {
                 )
             })
             .unwrap_or((400, 1500, 1));
+        let motion =
+            crate::generation::parse_machine_motion(object).map_err(|e| (400, failure(e, None)))?;
+        let machine_max_rate = crate::generation::effective_max_rate_mm_per_min(
+            motion
+                .firmware_max_rate_x_mm_per_min
+                .or(motion.profile.max_rate_x_mm_per_min),
+            motion
+                .firmware_max_rate_y_mm_per_min
+                .or(motion.profile.max_rate_y_mm_per_min),
+        );
+        let machine_max_rate_i32 = machine_max_rate.map(|v| v.floor().max(1.0) as i32);
         let bound = |key: &str, fallback: i32| -> Result<i32, (u16, serde_json::Value)> {
             let value = parse_int(object.get(key), key, -1)
                 .map_err(|e| (400, failure(e.to_string(), None)))?;
             Ok(if value < 0 { fallback } else { value as i32 })
         };
-        let power_min = bound("power_min", (base_power as f64 * 0.6).round() as i32)?;
-        let power_max = bound(
-            "power_max",
-            (base_power as f64 * 1.4).round().min(1000.0) as i32,
-        )?;
-        let speed_min = bound(
-            "speed_min",
-            (base_speed as f64 * 0.6).round().max(100.0) as i32,
-        )?;
-        let speed_max = bound("speed_max", (base_speed as f64 * 1.4).round() as i32)?;
+        let (power_min, power_max, speed_min, speed_max) = if let Some(class) = laser_class {
+            let ((def_p_min, def_p_max), (def_s_min, def_s_max)) =
+                class.default_ranges(base_power, base_speed, machine_max_rate);
+            let power_min = bound("power_min", def_p_min)?;
+            let power_max = bound("power_max", def_p_max)?;
+            let speed_min = bound("speed_min", def_s_min)?;
+            let mut speed_max = bound("speed_max", def_s_max)?;
+            if let Some(cap) = machine_max_rate_i32 {
+                speed_max = speed_max.min(cap);
+            }
+            if !(1..=1000).contains(&power_min)
+                || !(1..=1000).contains(&power_max)
+                || power_min > power_max
+                || speed_min <= 0
+                || speed_min > speed_max
+            {
+                return Err((
+                    400,
+                    failure(
+                        "功率/速度区间无效：功率须在 1..1000 且 min ≤ max，速度须为正数且不超过机器最大速度",
+                        None,
+                    ),
+                ));
+            }
+            (power_min, power_max, speed_min, speed_max)
+        } else {
+            let power_min = bound("power_min", (base_power as f64 * 0.6).round() as i32)?;
+            let power_max = bound(
+                "power_max",
+                (base_power as f64 * 1.4).round().min(1000.0) as i32,
+            )?;
+            let speed_min = bound(
+                "speed_min",
+                (base_speed as f64 * 0.6).round().max(100.0) as i32,
+            )?;
+            let speed_max = bound("speed_max", (base_speed as f64 * 1.4).round() as i32)?;
+            if power_min > power_max || speed_min > speed_max || power_min < 0 || speed_min <= 0 {
+                return Err((
+                    400,
+                    failure("功率/速度区间无效：min 必须 ≤ max 且为正数", None),
+                ));
+            }
+            (power_min, power_max, speed_min, speed_max)
+        };
         let passes = {
             let value = parse_int(object.get("passes"), "passes", 0)
                 .map_err(|e| (400, failure(e.to_string(), None)))?;
@@ -197,14 +286,6 @@ impl ApiService {
                 value as i32
             }
         };
-        if power_min > power_max || speed_min > speed_max || power_min < 0 || speed_min <= 0 {
-            return Err((
-                400,
-                failure("功率/速度区间无效：min 必须 ≤ max 且为正数", None),
-            ));
-        }
-        let motion =
-            crate::generation::parse_machine_motion(object).map_err(|e| (400, failure(e, None)))?;
         let task_type = if laser_mode == "cut" {
             "cut_contour"
         } else if engraving_mode == "outline" {
@@ -237,13 +318,15 @@ impl ApiService {
         use laser_core::material::TestAxis;
         let (x_axis, y_axis) = if is_interval_test {
             (TestAxis::Interval, TestAxis::Speed)
+        } else if is_card_test {
+            (TestAxis::Power, TestAxis::Speed)
         } else {
             (
                 axis_field("x_axis", TestAxis::Power)?,
                 axis_field("y_axis", TestAxis::Speed)?,
             )
         };
-        if !is_interval_test && x_axis == y_axis {
+        if !is_interval_test && !is_card_test && x_axis == y_axis {
             return Err((
                 400,
                 failure(
@@ -301,13 +384,18 @@ impl ApiService {
                 passes,
             )
         } else {
-            laser_core::material::MaterialTestSpec::power_speed(
+            let mut base = laser_core::material::MaterialTestSpec::power_speed(
                 rows as usize,
                 columns as usize,
                 (power_min, power_max),
                 (speed_min, speed_max),
                 passes,
-            )
+            );
+            if is_card_test {
+                base.cell_size_mm = laser_core::test_card::CARD_DEFAULT_CELL_SIZE_MM;
+                base.gap_mm = laser_core::test_card::CARD_DEFAULT_CELL_GAP_MM;
+            }
+            base
         };
         let spec = laser_core::material::MaterialTestSpec {
             x_axis,
@@ -354,10 +442,24 @@ impl ApiService {
         // 行列标注（默认开）：单线字体，默认用风险最低那格的功率（不超过 30%）与不低于 1500 mm/min 的速度
         let labels_enabled = parse_bool(object.get("labels"), true);
         let lowest = &cells[order[0]];
+        let default_label_speed = if is_card_test {
+            match machine_max_rate_i32 {
+                Some(cap) => lowest.speed.max(1500).min(cap),
+                None => lowest.speed.max(1500),
+            }
+        } else {
+            lowest.speed.max(1500)
+        };
         let label_power = int_field("label_power", lowest.power.min(300) as i64)? as i32;
-        let label_speed = int_field("label_speed", lowest.speed.max(1500) as i64)? as i32;
-        let label_height_mm =
-            float_field("label_height_mm", if is_interval_test { 2.5 } else { 3.0 })?;
+        let label_speed = int_field("label_speed", default_label_speed as i64)? as i32;
+        let label_height_mm = float_field(
+            "label_height_mm",
+            if is_interval_test || is_card_test {
+                laser_core::test_card::CARD_DEFAULT_LABEL_HEIGHT_MM
+            } else {
+                3.0
+            },
+        )?;
         if labels_enabled && (!(0..=1000).contains(&label_power) || label_speed <= 0) {
             return Err(invalid(
                 "label_power 必须在 0..1000，label_speed 必须为正数".to_owned(),
@@ -375,25 +477,86 @@ impl ApiService {
             labels_enabled.then_some(&label_spec),
         )
         .map_err(|e| invalid(format!("标定标注参数无效: {e}")))?;
-        if layout.width_mm > max_work_area_w + 0.01 || layout.height_mm > max_work_area_h + 0.01 {
-            return Err(invalid(format!(
-                "矩阵约 {:.1}×{:.1} mm，超出当前行程 {:.0}×{:.0} mm，请减少行列或缩小单元",
-                layout.width_mm, layout.height_mm, max_work_area_w, max_work_area_h
-            )));
-        }
-        let cells = layout.cells;
-        let gcode = laser_core::material::build_material_test_gcode(
-            material,
-            task_type,
-            &cells,
-            &order,
-            labels_enabled.then_some(laser_core::material::LabelBurn {
-                paths: &layout.labels,
-                power: label_power,
-                speed: label_speed,
-            }),
-        )
-        .map_err(|e| invalid(format!("标定 G-code 生成失败: {e}")))?;
+        let (cells, has_labels, width_raw, height_raw, gcode, card_layout_json) = if is_card_test {
+            // 灰阶条与定位标记参数取本卡实际功率 / 速度区间中点：
+            // diode_low 缺省时与材料推荐雕刻参数一致，diode_high / co2 / 显式区间下仍安全落在当前区间与机器速度上限内
+            let gray_power = ((f64::from(power_min) + f64::from(power_max)) / 2.0)
+                .round()
+                .clamp(1.0, 1000.0) as i32;
+            let gray_speed = ((f64::from(speed_min) + f64::from(speed_max)) / 2.0)
+                .round()
+                .max(1.0) as i32;
+            let gray_pixel_size_mm =
+                fixed_interval_mm.unwrap_or(laser_core::test_card::DEFAULT_GRAY_STRIP_INTERVAL_MM);
+            let gray_overscan_mm = laser_core::vector_plan::auto_overscan_mm(
+                f64::from(gray_speed),
+                motion.overscan_accel(),
+            );
+            let card = laser_core::test_card::layout_test_card(
+                layout,
+                gray_power,
+                gray_speed,
+                gray_pixel_size_mm,
+                gray_overscan_mm,
+            )
+            .map_err(|e| invalid(format!("综合测试卡排版无效: {e}")))?;
+            if card.width_mm > max_work_area_w + 0.01 || card.height_mm > max_work_area_h + 0.01 {
+                return Err(invalid(format!(
+                    "综合测试卡约 {:.1}×{:.1} mm，超出当前行程 {:.0}×{:.0} mm，请减少行列或缩小单元",
+                    card.width_mm, card.height_mm, max_work_area_w, max_work_area_h
+                )));
+            }
+            let gcode = laser_core::test_card::build_test_card_gcode(
+                material,
+                &card,
+                &order,
+                labels_enabled.then_some(laser_core::material::LabelBurn {
+                    paths: &card.labels,
+                    power: label_power,
+                    speed: label_speed,
+                }),
+            )
+            .map_err(|e| invalid(format!("综合测试卡 G-code 生成失败: {e}")))?;
+            let card_json = card_layout_to_json(&card);
+            let has_labels = !card.labels.is_empty();
+            (
+                card.cells,
+                has_labels,
+                card.width_mm,
+                card.height_mm,
+                gcode,
+                Some(card_json),
+            )
+        } else {
+            if layout.width_mm > max_work_area_w + 0.01 || layout.height_mm > max_work_area_h + 0.01
+            {
+                return Err(invalid(format!(
+                    "矩阵约 {:.1}×{:.1} mm，超出当前行程 {:.0}×{:.0} mm，请减少行列或缩小单元",
+                    layout.width_mm, layout.height_mm, max_work_area_w, max_work_area_h
+                )));
+            }
+            let gcode = laser_core::material::build_material_test_gcode(
+                material,
+                task_type,
+                &layout.cells,
+                &order,
+                labels_enabled.then_some(laser_core::material::LabelBurn {
+                    paths: &layout.labels,
+                    power: label_power,
+                    speed: label_speed,
+                }),
+            )
+            .map_err(|e| invalid(format!("标定 G-code 生成失败: {e}")))?;
+            let has_labels = !layout.labels.is_empty();
+            (
+                layout.cells,
+                has_labels,
+                layout.width_mm,
+                layout.height_mm,
+                gcode,
+                None,
+            )
+        };
         let mut run_index = vec![0usize; cells.len()];
         for (position, &index) in order.iter().enumerate() {
             run_index[index] = position + 1;
@@ -484,8 +647,8 @@ impl ApiService {
             .collect::<Vec<_>>();
         let run_sequence: Vec<usize> = order.iter().map(|&index| index + 1).collect();
         let round_mm = |v: f64| (v * 1000.0).round() / 1000.0;
-        let width_mm = round_mm(layout.width_mm);
-        let height_mm = round_mm(layout.height_mm);
+        let width_mm = round_mm(width_raw);
+        let height_mm = round_mm(height_raw);
         let now = unix_seconds();
         // 2026-11-16 新增的测试描述字段（分开构造，避免单个 json! 宏递归过深）
         let test_meta = serde_json::json!({
@@ -508,7 +671,7 @@ impl ApiService {
             "run_order": run_order,
             "run_sequence": run_sequence,
             "labels": {
-                "enabled": labels_enabled && !layout.labels.is_empty(),
+                "enabled": labels_enabled && has_labels,
                 "height_mm": label_height_mm,
                 "power": label_power,
                 "speed": label_speed,
@@ -547,6 +710,12 @@ impl ApiService {
         });
         if let (Some(map), serde_json::Value::Object(meta)) = (record.as_object_mut(), test_meta) {
             map.extend(meta);
+            if let Some(class) = laser_class {
+                map.insert("laser_class".into(), serde_json::json!(class.as_str()));
+            }
+            if let Some(card_json) = card_layout_json {
+                map.insert("card_layout".into(), card_json);
+            }
             let speed_warning = if laser_mode == "cut" {
                 crate::generation::cut_feed_exceeds_max_rate_warning(speed_max as f64, &motion)
             } else {
@@ -564,4 +733,68 @@ impl ApiService {
             .map_err(|e| (500, failure(format!("保存标定矩阵失败: {e}"), None)))?;
         Ok(record)
     }
+}
+
+fn card_layout_to_json(card: &laser_core::test_card::TestCardLayout) -> serde_json::Value {
+    let fiducials: Vec<serde_json::Value> = card
+        .fiducials
+        .iter()
+        .map(|f| {
+            serde_json::json!({
+                "corner": f.corner.as_str(),
+                "x_mm": f.x_mm,
+                "y_mm": f.y_mm,
+                "size_mm": f.size_mm,
+            })
+        })
+        .collect();
+    let cells: Vec<serde_json::Value> = card
+        .cells
+        .iter()
+        .enumerate()
+        .map(|(index, cell)| {
+            serde_json::json!({
+                "cell_number": index + 1,
+                "x_mm": cell.x_mm,
+                "y_mm": cell.y_mm,
+                "size_mm": cell.size_mm,
+                "power": cell.power,
+                "speed": cell.speed,
+            })
+        })
+        .collect();
+    let steps: Vec<serde_json::Value> = card
+        .gray_strip
+        .steps
+        .iter()
+        .map(|s| {
+            serde_json::json!({
+                "index": s.index,
+                "gray": s.gray,
+                "x_mm": s.x_mm,
+            })
+        })
+        .collect();
+    serde_json::json!({
+        "width_mm": card.width_mm,
+        "height_mm": card.height_mm,
+        "fiducials": fiducials,
+        "orientation_mark": {
+            "x_mm": card.orientation_mark.x_mm,
+            "y_mm": card.orientation_mark.y_mm,
+            "size_mm": card.orientation_mark.size_mm,
+        },
+        "cells": cells,
+        "gray_strip": {
+            "x_mm": card.gray_strip.x_mm,
+            "y_mm": card.gray_strip.y_mm,
+            "step_width_mm": card.gray_strip.step_width_mm,
+            "height_mm": card.gray_strip.height_mm,
+            "power": card.gray_strip.power,
+            "speed": card.gray_strip.speed,
+            "pixel_size_mm": card.gray_strip.pixel_size_mm,
+            "overscan_mm": card.gray_strip.overscan_mm,
+            "steps": steps,
+        },
+    })
 }

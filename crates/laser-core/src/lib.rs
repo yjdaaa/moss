@@ -13,6 +13,7 @@ pub mod registration;
 pub mod safety;
 pub mod shapes;
 pub mod stroke_font;
+pub mod test_card;
 pub mod trace;
 pub mod vector_plan;
 pub mod wizard_patterns;

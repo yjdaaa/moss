@@ -401,3 +401,543 @@ fn surface_entries_and_titles_round_trip_through_save_recommend_and_delete() {
     assert!(basswood["thicknesses"]["surface"].is_null());
     assert!(basswood["thicknesses"]["3"].is_object());
 }
+
+fn rects_overlap(a: (f64, f64, f64, f64), b: (f64, f64, f64, f64)) -> bool {
+    let eps = 1e-6;
+    a.0 < b.2 - eps && a.2 > b.0 + eps && a.1 < b.3 - eps && a.3 > b.1 + eps
+}
+
+fn rect_gap(a: (f64, f64, f64, f64), b: (f64, f64, f64, f64)) -> f64 {
+    let dx = (a.0 - b.2).max(b.0 - a.2).max(0.0);
+    let dy = (a.1 - b.3).max(b.1 - a.3).max(0.0);
+    dx.hypot(dy)
+}
+
+#[test]
+fn test_card_preview_generates_complete_layout_valid_gcode_and_supports_send_and_select_cell() {
+    let temp = tempfile::tempdir().unwrap();
+    let service = lab_service(&temp).with_transport_factory(fake_transport_factory(200_000));
+
+    let res = post_json(
+        &service,
+        "/api/material-lab/preview",
+        &serde_json::json!({
+            "material": "椴木",
+            "thickness_mm": 3,
+            "test_type": "card"
+        }),
+    );
+    assert_eq!(res["success"], true, "{res}");
+    let record = &res["result"];
+    assert_eq!(record["test_type"], "card");
+    assert_eq!(record["laser_class"], "diode_low");
+    assert_eq!(record["rows"], 5);
+    assert_eq!(record["columns"], 5);
+    assert_eq!(record["cell_count"], 25);
+    // 椴木 3mm 推荐 (420, 1800)，diode_low 缺省 ±40%
+    assert_eq!(record["power_min"], 252);
+    assert_eq!(record["power_max"], 588);
+    assert_eq!(record["speed_min"], 1080);
+    assert_eq!(record["speed_max"], 2520);
+
+    let card = &record["card_layout"];
+    let width_mm = card["width_mm"].as_f64().unwrap();
+    let height_mm = card["height_mm"].as_f64().unwrap();
+    assert_eq!(record["width_mm"].as_f64().unwrap(), width_mm);
+    assert_eq!(record["height_mm"].as_f64().unwrap(), height_mm);
+    assert!(width_mm > 0.0 && width_mm <= 100.0, "width={width_mm}");
+    assert!(height_mm > 0.0 && height_mm <= 100.0, "height={height_mm}");
+
+    // 4 个四角定位标记 + 左下角方向标记：字段齐全、互不重叠、全在外框内
+    let fiducials = card["fiducials"].as_array().unwrap();
+    assert_eq!(fiducials.len(), 4);
+    let corners: Vec<&str> = fiducials
+        .iter()
+        .map(|f| f["corner"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        corners,
+        vec!["bottom_left", "bottom_right", "top_left", "top_right"]
+    );
+    let mut mark_rects: Vec<(f64, f64, f64, f64)> = fiducials
+        .iter()
+        .map(|f| {
+            let x = f["x_mm"].as_f64().unwrap();
+            let y = f["y_mm"].as_f64().unwrap();
+            let s = f["size_mm"].as_f64().unwrap();
+            assert!((s - 4.0).abs() < 1e-9);
+            assert!(x >= -1e-9 && y >= -1e-9);
+            assert!(x + s <= width_mm + 1e-9 && y + s <= height_mm + 1e-9);
+            (x, y, x + s, y + s)
+        })
+        .collect();
+    let orient = &card["orientation_mark"];
+    let ox = orient["x_mm"].as_f64().unwrap();
+    let oy = orient["y_mm"].as_f64().unwrap();
+    let os = orient["size_mm"].as_f64().unwrap();
+    assert!((os - 1.5).abs() < 1e-9);
+    let bl = fiducials[0].clone();
+    assert!(
+        (ox - (bl["x_mm"].as_f64().unwrap() + bl["size_mm"].as_f64().unwrap() + 1.0)).abs() < 1e-9,
+        "方向标记应在左下角定位标记右侧间隔 1 mm: {orient}"
+    );
+    assert!(
+        ox >= -1e-9 && oy >= -1e-9 && ox + os <= width_mm + 1e-9 && oy + os <= height_mm + 1e-9
+    );
+    mark_rects.push((ox, oy, ox + os, oy + os));
+    for i in 0..mark_rects.len() {
+        for j in (i + 1)..mark_rects.len() {
+            assert!(
+                !rects_overlap(mark_rects[i], mark_rects[j]),
+                "定位标记与方向标记重叠: {:?} vs {:?}",
+                mark_rects[i],
+                mark_rects[j]
+            );
+        }
+    }
+
+    // 灰阶条：10 级、每级 6×6 mm、从白到黑单调递减、第 0 级 255、第 9 级 0
+    let gray = &card["gray_strip"];
+    let gx = gray["x_mm"].as_f64().unwrap();
+    let gy = gray["y_mm"].as_f64().unwrap();
+    let gw = gray["step_width_mm"].as_f64().unwrap();
+    let gh = gray["height_mm"].as_f64().unwrap();
+    assert!((gw - 6.0).abs() < 1e-9 && (gh - 6.0).abs() < 1e-9);
+    assert_eq!(gray["power"].as_i64(), Some(420));
+    assert_eq!(gray["speed"].as_i64(), Some(1800));
+    assert!((gray["pixel_size_mm"].as_f64().unwrap() - 0.1).abs() < 1e-9);
+    let gray_steps = gray["steps"].as_array().unwrap();
+    assert_eq!(gray_steps.len(), 10);
+    let grays: Vec<u64> = gray_steps
+        .iter()
+        .enumerate()
+        .map(|(i, s)| {
+            assert_eq!(s["index"].as_u64(), Some(i as u64));
+            assert!((s["x_mm"].as_f64().unwrap() - (gx + i as f64 * 6.0)).abs() < 1e-3);
+            s["gray"].as_u64().unwrap()
+        })
+        .collect();
+    assert_eq!(grays[0], 255);
+    assert_eq!(grays[9], 0);
+    assert!(
+        grays.windows(2).all(|w| w[0] > w[1]),
+        "灰阶值必须严格由白到黑单调递减: {grays:?}"
+    );
+    let gray_rect = (gx, gy, gx + 10.0 * gw, gy + gh);
+    assert!(gray_rect.0 >= -1e-9 && gray_rect.1 >= -1e-9);
+    assert!(gray_rect.2 <= width_mm + 1e-9 && gray_rect.3 <= height_mm + 1e-9);
+
+    // 单元格与 matrix cells 同序同编号，且灰阶条在格子下方留 ≥ 4 mm，四角定位标记离格子与灰阶条 ≥ 3 mm
+    let card_cells = card["cells"].as_array().unwrap();
+    let top_cells = record["cells"].as_array().unwrap();
+    assert_eq!(card_cells.len(), 25);
+    assert_eq!(card_cells.len(), top_cells.len());
+    for (cc, tc) in card_cells.iter().zip(top_cells) {
+        assert_eq!(cc["cell_number"], tc["cell_number"]);
+        assert_eq!(cc["x_mm"], tc["x_mm"]);
+        assert_eq!(cc["y_mm"], tc["y_mm"]);
+        assert_eq!(cc["size_mm"], tc["size_mm"]);
+        assert_eq!(cc["power"], tc["power"]);
+        assert_eq!(cc["speed"], tc["speed"]);
+        let cx = cc["x_mm"].as_f64().unwrap();
+        let cy = cc["y_mm"].as_f64().unwrap();
+        let cs = cc["size_mm"].as_f64().unwrap();
+        assert!(
+            cy - (gy + gh) >= 4.0 - 1e-6,
+            "灰阶条与格子之间至少留 4 mm 空隙: gray_top={}, cell_y={cy}",
+            gy + gh
+        );
+        let cell_rect = (cx, cy, cx + cs, cy + cs);
+        for &fid in &mark_rects[..4] {
+            assert!(
+                rect_gap(fid, cell_rect) >= 3.0 - 1e-6,
+                "定位标记 {fid:?} 离格子 {cell_rect:?} 不足 3 mm"
+            );
+        }
+    }
+    for &fid in &mark_rects[..4] {
+        assert!(
+            rect_gap(fid, gray_rect) >= 3.0 - 1e-6,
+            "定位标记 {fid:?} 离灰阶条 {gray_rect:?} 不足 3 mm"
+        );
+    }
+
+    // 刀路检查：物理 SHA 一致、通过 prepare_gcode_lines、单一 G92、motion_extents <= 返回尺寸、S <= 本卡最大功率
+    let gcode = gcode_of(&temp, record);
+    assert_eq!(
+        hex::encode(Sha256::digest(gcode.as_bytes())),
+        record["gcode_sha256"].as_str().unwrap()
+    );
+    let prepared =
+        laser_device::prepare_gcode_lines(&gcode).expect("刀路必须通过 prepare_gcode_lines");
+    assert!(!prepared.lines.is_empty());
+
+    let ext = laser_core::gcode::motion_extents(&gcode).unwrap().unwrap();
+    assert!(ext.min_x >= -1e-9 && ext.min_y >= -1e-9, "{ext:?}");
+    assert!(
+        ext.max_x <= width_mm + 1e-9 && ext.max_y <= height_mm + 1e-9,
+        "motion_extents {ext:?} 超出卡片尺寸 {width_mm}×{height_mm}"
+    );
+
+    let max_card_power = [
+        record["power_max"].as_f64().unwrap(),
+        gray["power"].as_f64().unwrap(),
+        record["labels"]["power"].as_f64().unwrap_or(0.0),
+    ]
+    .into_iter()
+    .fold(0.0_f64, f64::max);
+    let mut g92_count = 0usize;
+    let mut max_s = 0.0_f64;
+    for line in &prepared.lines {
+        laser_core::gcode::for_each_firmware_word(line, |letter, value| {
+            if letter == b'G' && (value - 92.0).abs() < 1e-9 {
+                g92_count += 1;
+            }
+            if letter == b'S' {
+                max_s = max_s.max(value);
+            }
+        });
+    }
+    assert_eq!(g92_count, 1, "不得出现第二个改变原点的 G92");
+    assert!(
+        max_s <= max_card_power + 1e-9,
+        "S={max_s} 超过本卡最大功率 {max_card_power}"
+    );
+
+    // 确认灰阶条第 0 级（纯白）区域内无任何出光段
+    let gray_sec_start = gcode.find("; Gray strip:").unwrap();
+    let gray_sec_end = gcode[gray_sec_start..]
+        .find("; Run order:")
+        .or_else(|| gcode[gray_sec_start..].find("; Cell "))
+        .unwrap()
+        + gray_sec_start;
+    let mut cur_x = 0.0_f64;
+    for line in gcode[gray_sec_start..gray_sec_end].lines() {
+        let mut next_x = cur_x;
+        let mut s_val = None;
+        let mut is_g1 = false;
+        laser_core::gcode::for_each_firmware_word(line, |letter, value| match letter {
+            b'G' if (value - 1.0).abs() < 1e-9 => is_g1 = true,
+            b'X' => next_x = value,
+            b'S' => s_val = Some(value),
+            _ => {}
+        });
+        if is_g1 && s_val.is_some_and(|s| s > 0.0) {
+            let burn_lo = cur_x.min(next_x);
+            assert!(
+                burn_lo >= gx + 6.0 - 1e-3,
+                "灰阶条第 0 级纯白区出现出光: {line} (cur_x={cur_x}, gx={gx})"
+            );
+        }
+        cur_x = next_x;
+    }
+
+    // 加工顺序：先定位标记与标注，再灰阶条，再格子（低风险先刻）
+    let p_fid = gcode.find("; Fiducials:").unwrap();
+    let p_lbl = gcode.find("; Labels:").unwrap();
+    let p_gray = gcode.find("; Gray strip:").unwrap();
+    let p_cell = gcode.find("; Cell ").unwrap();
+    assert!(p_fid < p_lbl && p_lbl < p_gray && p_gray < p_cell);
+
+    // 可经现有 /api/material-lab/send 发送并完成
+    let cal_id = record["calibration_id"].as_str().unwrap().to_owned();
+    let sent = post_json(
+        &service,
+        "/api/material-lab/send",
+        &serde_json::json!({
+            "calibration_id": cal_id,
+            "confirmed": true,
+            "network_host": "127.0.0.1",
+            "network_telnet_port": 23
+        }),
+    );
+    assert_eq!(sent["success"], true, "{sent}");
+    let start = std::time::Instant::now();
+    let finished = loop {
+        let status = post_json(
+            &service,
+            "/api/material-lab/status",
+            &serde_json::json!({"calibration_id": cal_id}),
+        );
+        if status["result"]["status"] == "completed"
+            || start.elapsed() > std::time::Duration::from_secs(5)
+        {
+            break status;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    };
+    assert_eq!(finished["result"]["status"], "completed", "{finished}");
+
+    // select-cell 选中卡片内格子 #13（5×5 中间格）照常写回材料库
+    let cell_13 = &card_cells[12];
+    let expected_power = cell_13["power"].as_i64().unwrap();
+    let expected_speed = cell_13["speed"].as_i64().unwrap();
+    let selected = post_json(
+        &service,
+        "/api/material-lab/select-cell",
+        &serde_json::json!({
+            "calibration_id": cal_id,
+            "cell_number": 13
+        }),
+    );
+    assert_eq!(selected["success"], true, "{selected}");
+    assert_eq!(selected["result"]["selected_cell"]["power"], expected_power);
+    assert_eq!(selected["result"]["selected_cell"]["speed"], expected_speed);
+    let saved_raster = &selected["result"]["materials"]["materials"]["椴木"]["thicknesses"]["3"]["engrave"]
+        ["raster"];
+    assert_eq!(saved_raster["laser_max_power"], expected_power);
+    assert_eq!(saved_raster["feed_rate"], expected_speed);
+    assert_eq!(saved_raster["source"], "calibration");
+    assert!(
+        saved_raster["notes"]
+            .as_str()
+            .unwrap()
+            .contains("综合测试卡")
+    );
+}
+
+#[test]
+fn test_card_laser_class_ranges_explicit_overrides_max_rate_cap_and_validation() {
+    let temp = tempfile::tempdir().unwrap();
+    let service = lab_service(&temp);
+
+    // 1. 三种 laser_class 缺省区间按推荐值 (椴木 420 / 1800) 倍率变化
+    let low = post_json(
+        &service,
+        "/api/material-lab/preview",
+        &serde_json::json!({"material": "椴木", "thickness_mm": 3, "test_type": "card", "laser_class": "diode_low"}),
+    );
+    assert_eq!(low["success"], true, "{low}");
+    assert_eq!(low["result"]["laser_class"], "diode_low");
+    assert_eq!(
+        (
+            low["result"]["power_min"].as_i64(),
+            low["result"]["power_max"].as_i64(),
+            low["result"]["speed_min"].as_i64(),
+            low["result"]["speed_max"].as_i64(),
+        ),
+        (Some(252), Some(588), Some(1080), Some(2520))
+    );
+
+    let high = post_json(
+        &service,
+        "/api/material-lab/preview",
+        &serde_json::json!({"material": "椴木", "thickness_mm": 3, "test_type": "card", "laser_class": "diode_high"}),
+    );
+    assert_eq!(high["success"], true, "{high}");
+    assert_eq!(high["result"]["laser_class"], "diode_high");
+    assert_eq!(
+        (
+            high["result"]["power_min"].as_i64(),
+            high["result"]["power_max"].as_i64(),
+            high["result"]["speed_min"].as_i64(),
+            high["result"]["speed_max"].as_i64(),
+        ),
+        (Some(168), Some(420), Some(1800), Some(4500))
+    );
+
+    let co2 = post_json(
+        &service,
+        "/api/material-lab/preview",
+        &serde_json::json!({"material": "椴木", "thickness_mm": 3, "test_type": "card", "laser_class": "co2"}),
+    );
+    assert_eq!(co2["success"], true, "{co2}");
+    assert_eq!(co2["result"]["laser_class"], "co2");
+    assert_eq!(
+        (
+            co2["result"]["power_min"].as_i64(),
+            co2["result"]["power_max"].as_i64(),
+            co2["result"]["speed_min"].as_i64(),
+            co2["result"]["speed_max"].as_i64(),
+        ),
+        (Some(84), Some(294), Some(2700), Some(7200))
+    );
+    // CO2 刀路 S 值也不超过本卡最大功率且过扫描计入尺寸
+    let co2_gcode = gcode_of(&temp, &co2["result"]);
+    assert!(laser_device::prepare_gcode_lines(&co2_gcode).is_ok());
+    let co2_ext = laser_core::gcode::motion_extents(&co2_gcode)
+        .unwrap()
+        .unwrap();
+    assert!(co2_ext.min_x >= -1e-9 && co2_ext.min_y >= -1e-9);
+    assert!(co2_ext.max_x <= co2["result"]["width_mm"].as_f64().unwrap() + 1e-9);
+    assert!(co2_ext.max_y <= co2["result"]["height_mm"].as_f64().unwrap() + 1e-9);
+
+    // 2. 显式区间优先于 laser_class 缺省，并支持自定义 rows / columns
+    let explicit = post_json(
+        &service,
+        "/api/material-lab/preview",
+        &serde_json::json!({
+            "material": "椴木",
+            "thickness_mm": 3,
+            "test_type": "card",
+            "laser_class": "co2",
+            "rows": 3,
+            "columns": 4,
+            "power_min": 120,
+            "power_max": 360,
+            "speed_min": 900,
+            "speed_max": 2100
+        }),
+    );
+    assert_eq!(explicit["success"], true, "{explicit}");
+    assert_eq!(explicit["result"]["rows"], 3);
+    assert_eq!(explicit["result"]["columns"], 4);
+    assert_eq!(explicit["result"]["cell_count"], 12);
+    assert_eq!(
+        (
+            explicit["result"]["power_min"].as_i64(),
+            explicit["result"]["power_max"].as_i64(),
+            explicit["result"]["speed_min"].as_i64(),
+            explicit["result"]["speed_max"].as_i64(),
+        ),
+        (Some(120), Some(360), Some(900), Some(2100))
+    );
+
+    // 3. 速度上限不超过机器两轴最大速度中的较小值
+    let capped = post_json(
+        &service,
+        "/api/material-lab/preview",
+        &serde_json::json!({
+            "material": "椴木",
+            "thickness_mm": 3,
+            "test_type": "card",
+            "laser_class": "co2",
+            "machine_motion": {
+                "x_max_rate_mm_per_min": 4000,
+                "y_max_rate_mm_per_min": 3200
+            }
+        }),
+    );
+    assert_eq!(capped["success"], true, "{capped}");
+    assert_eq!(capped["result"]["speed_max"], 3200);
+    assert_eq!(capped["result"]["speed_min"], 2700);
+    assert!(
+        capped["result"]["card_layout"]["gray_strip"]["speed"]
+            .as_i64()
+            .unwrap()
+            <= 3200
+    );
+
+    // 4. 非法 laser_class、超出机器幅面、非光栅模式均返回 400
+    let (status, bad_class) = post_status(
+        &service,
+        "/api/material-lab/preview",
+        &serde_json::json!({"material": "椴木", "thickness_mm": 3, "test_type": "card", "laser_class": "fiber"}),
+    );
+    assert_eq!(status, 400);
+    assert_eq!(bad_class["detail"]["error_code"], "invalid_laser_class");
+
+    let (status, non_str_class) = post_status(
+        &service,
+        "/api/material-lab/preview",
+        &serde_json::json!({"material": "椴木", "thickness_mm": 3, "test_type": "card", "laser_class": 20}),
+    );
+    assert_eq!(status, 400);
+    assert_eq!(non_str_class["detail"]["error_code"], "invalid_laser_class");
+
+    let (status, too_small) = post_status(
+        &service,
+        "/api/material-lab/preview",
+        &serde_json::json!({
+            "material": "椴木",
+            "thickness_mm": 3,
+            "test_type": "card",
+            "work_area_width_mm": 50,
+            "work_area_height_mm": 50
+        }),
+    );
+    assert_eq!(status, 400);
+    assert_eq!(too_small["success"], false);
+
+    let (status, cut_card) = post_status(
+        &service,
+        "/api/material-lab/preview",
+        &serde_json::json!({
+            "material": "椴木",
+            "thickness_mm": 3,
+            "test_type": "card",
+            "laser_mode": "cut"
+        }),
+    );
+    assert_eq!(status, 400);
+    assert_eq!(cut_card["detail"]["error_code"], "axis_not_supported");
+
+    // 5. 现有 matrix 响应不带 laser_class / card_layout（输出保持不变）
+    let matrix = post_json(
+        &service,
+        "/api/material-lab/preview",
+        &serde_json::json!({"material": "椴木", "thickness_mm": 3, "rows": 2, "columns": 2}),
+    );
+    assert_eq!(matrix["success"], true, "{matrix}");
+    assert!(matrix["result"].get("laser_class").is_none());
+    assert!(matrix["result"].get("card_layout").is_none());
+
+    // 6. 关闭标注与最小 1×1 格子也保持完整布局与合法刀路
+    let minimal = post_json(
+        &service,
+        "/api/material-lab/preview",
+        &serde_json::json!({
+            "material": "椴木",
+            "thickness_mm": 3,
+            "test_type": "card",
+            "rows": 1,
+            "columns": 1,
+            "labels": false
+        }),
+    );
+    assert_eq!(minimal["success"], true, "{minimal}");
+    assert_eq!(minimal["result"]["cell_count"], 1);
+    assert_eq!(minimal["result"]["labels"]["enabled"], false);
+    let min_gcode = gcode_of(&temp, &minimal["result"]);
+    assert!(laser_device::prepare_gcode_lines(&min_gcode).is_ok());
+    let min_ext = laser_core::gcode::motion_extents(&min_gcode)
+        .unwrap()
+        .unwrap();
+    assert!(min_ext.min_x >= -1e-9 && min_ext.min_y >= -1e-9);
+    assert!(min_ext.max_x <= minimal["result"]["width_mm"].as_f64().unwrap() + 1e-9);
+    assert!(min_ext.max_y <= minimal["result"]["height_mm"].as_f64().unwrap() + 1e-9);
+}
+
+#[test]
+fn test_card_respects_saved_machine_profile_max_rate_automatically() {
+    let temp = tempfile::tempdir().unwrap();
+    let runtime_dir = temp.path().join("runtime");
+    std::fs::create_dir_all(&runtime_dir).unwrap();
+    let service = lab_service(&temp).with_runtime_path(runtime_dir);
+    let save_profile = post_json(
+        &service,
+        "/api/settings",
+        &serde_json::json!({
+            "machine_profile_patch": {
+                "target_key": "network:10.0.0.20:23",
+                "manual_motion": {
+                    "x_max_rate_mm_per_min": 3500,
+                    "y_max_rate_mm_per_min": 2800
+                }
+            }
+        }),
+    );
+    assert_eq!(save_profile["success"], true, "{save_profile}");
+    let res = post_json(
+        &service,
+        "/api/material-lab/preview",
+        &serde_json::json!({
+            "material": "椴木",
+            "thickness_mm": 3,
+            "test_type": "card",
+            "laser_class": "co2",
+            "connection_mode": "network",
+            "network_host": "10.0.0.20",
+            "network_telnet_port": 23
+        }),
+    );
+    assert_eq!(res["success"], true, "{res}");
+    assert_eq!(res["result"]["speed_max"], 2800);
+    assert_eq!(res["result"]["speed_min"], 2700);
+    assert!(
+        res["result"]["card_layout"]["gray_strip"]["speed"]
+            .as_i64()
+            .unwrap()
+            <= 2800
+    );
+}
