@@ -1,20 +1,26 @@
-//! 创作画板 AI 生图的确定性后处理（设计文档 `docs/integration/draw-ai-design.md` §1.2 / §2.2 / §2.6，DA-03a）。
+//! 创作画板 AI 生图的确定性后处理（设计文档 `docs/integration/draw-ai-design.md` §1.2 / §2.2 / §2.3 / §2.6，DA-03a / DA-03b）。
 //!
-//! 只做纯算法：限尺寸解码、白边裁切、按落画布尺寸重采样、Otsu 二值化、去小孤岛与小针孔。
+//! 只做纯算法：限尺寸解码、白边裁切、按落画布尺寸重采样、Otsu 二值化、去小孤岛与小针孔、
+//! 镂空掉块统计、形态学加粗 / 变细 / 补断线、外扩切割框（可选顶部挂孔）。
 //! 不联网、不读写文件；图片编码成数据 URL 由 `laser-api` 负责。
 //! 二值结果约定 0 = 黑（出光 / 前景），255 = 白（不出光 / 背景），与现有光栅链路一致。
 
 use std::fmt;
 use std::io::Cursor;
 
-use image::{GrayImage, ImageReader, Luma};
+use image::{GrayImage, ImageBuffer, ImageReader, Luma};
+use imageproc::distance_transform::{Norm, euclidean_squared_distance_transform};
+use imageproc::morphology::{dilate, erode, open};
 use imageproc::region_labelling::{Connectivity, connected_components};
 use laser_contracts::draw_ai::{
-    CraftPostStats, DRAW_AI_MAX_INPUT_LONG_SIDE_PX, DRAW_AI_MAX_OUTPUT_LONG_SIDE_PX,
+    CraftPostStats, DRAW_AI_CUT_FRAME_OFFSET_MM, DRAW_AI_HANG_HOLE_DIAMETER_MM,
+    DRAW_AI_MAX_INPUT_LONG_SIDE_PX, DRAW_AI_MAX_MORPH_RADIUS_PX, DRAW_AI_MAX_OUTPUT_LONG_SIDE_PX,
 };
+use laser_contracts::geometry::{Paths, Point};
 
-use crate::image::{crop, otsu_threshold, resize_area, threshold};
+use crate::image::{crop, otsu_threshold, resize_area, resize_darkest, threshold};
 use crate::image_job::flatten_on_white;
+use crate::trace::{downsample_closed_path, trace_binary};
 
 /// 非二值预设裁白边时视为“白”的灰度下限（AI 图的底色常是 245～254 的米白）。
 pub const NEAR_WHITE_LEVEL: u8 = 245;
@@ -28,6 +34,22 @@ const TRIM_SPECK_MAX_PX: u32 = 4;
 const TRIM_DETECT_MAX_LONG_PX: u32 = 1024;
 /// 裁白边后四周保留的白边占长边比例（至少 2 像素），避免描边贴着图片边缘。
 const TRIM_MARGIN_RATIO: f64 = 0.02;
+/// 形态学操作前把输入当二值图读的分界：灰度大于此值算白。
+const BINARY_MID_LEVEL: u8 = 127;
+/// 切割外框工作栅格（含外扩与挂孔余量）的最大长边；外框不需要高分辨率，控制内存与耗时。
+const CUT_FRAME_WORK_MAX_LONG_PX: u32 = 1024;
+/// 工作栅格四周在外扩与挂孔之外再留的余量（mm）。
+const CUT_FRAME_MARGIN_MM: f64 = 1.0;
+/// 外框轮廓简化容差（mm，至少半个工作像素）。
+const CUT_FRAME_SIMPLIFY_MM: f64 = 0.05;
+/// 每条外框路径的节点上限（简化后仍超出时均匀抽稀）。
+pub const CUT_FRAME_POINT_BUDGET: usize = 800;
+/// 挂孔边缘离雕刻内容的最小距离（mm；外扩距离更大时取外扩距离）。
+const HANG_HOLE_MIN_CLEARANCE_MM: f64 = 1.0;
+/// 挂孔外侧的最小壁厚（mm；外扩距离更大时取外扩距离），太薄挂绳会拉断。
+const HANG_HOLE_MIN_WALL_MM: f64 = 1.5;
+/// 挂孔圆用多边形逼近时允许的弦高误差（mm）。
+const HANG_HOLE_CHORD_TOLERANCE_MM: f64 = 0.02;
 
 /// 后处理失败原因；`Display` 是给用户看的简短中文。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -40,6 +62,8 @@ pub enum CraftPostError {
     ImageTooLarge { width: u32, height: u32 },
     /// 整张图是空白，没有可雕刻的内容。
     Blank,
+    /// 变细后线条全部消失。
+    NothingLeft,
 }
 
 impl fmt::Display for CraftPostError {
@@ -52,6 +76,7 @@ impl fmt::Display for CraftPostError {
                 "图片太大（{width}×{height}），长边不能超过 {DRAW_AI_MAX_INPUT_LONG_SIDE_PX} 像素"
             ),
             Self::Blank => f.write_str("图片是空白的，没有可雕刻的内容"),
+            Self::NothingLeft => f.write_str("处理后线条全部消失了，请把变细程度调小"),
         }
     }
 }
@@ -186,6 +211,7 @@ pub fn clean(gray: &GrayImage, options: CleanOptions) -> Result<CleanOutput, Cra
     if island_count == 0 {
         return Err(CraftPostError::Blank);
     }
+    let dropout_count = count_dropouts(&binary);
     Ok(CleanOutput {
         image: binary,
         threshold_used: Some(level),
@@ -195,7 +221,7 @@ pub fn clean(gray: &GrayImage, options: CleanOptions) -> Result<CleanOutput, Cra
         stats: CraftPostStats {
             island_count,
             removed_island_count: removed_black + removed_white,
-            dropout_count: 0,
+            dropout_count,
         },
     })
 }
@@ -265,22 +291,20 @@ pub fn count_components(binary: &GrayImage, ink: Ink) -> u32 {
     labels.as_raw().iter().copied().max().unwrap_or(0)
 }
 
-/// 把面积小于 `min_area_px` 的某色连通块涂成另一色，返回去掉的块数。
-/// 白色时跳过接触图片边缘的块（那是背景，不是针孔）。
-pub fn remove_small_components(binary: &mut GrayImage, ink: Ink, min_area_px: u32) -> u32 {
-    if min_area_px <= 1 {
-        return 0;
-    }
+/// 某色连通块的标签图与每块的面积、是否接触图片边缘（下标即标签，0 是另一色）。
+struct Components {
+    labels: ImageBuffer<Luma<u32>, Vec<u32>>,
+    area: Vec<u32>,
+    touches_edge: Vec<bool>,
+}
+
+fn components(binary: &GrayImage, ink: Ink) -> Components {
     let (w, h) = binary.dimensions();
-    let labels = connected_components(&*binary, ink.connectivity(), Luma([ink.other()]));
-    let label_raw = labels.as_raw();
-    let max_label = label_raw.iter().copied().max().unwrap_or(0) as usize;
-    if max_label == 0 {
-        return 0;
-    }
+    let labels = connected_components(binary, ink.connectivity(), Luma([ink.other()]));
+    let max_label = labels.as_raw().iter().copied().max().unwrap_or(0) as usize;
     let mut area = vec![0_u32; max_label + 1];
     let mut touches_edge = vec![false; max_label + 1];
-    for (index, &label) in label_raw.iter().enumerate() {
+    for (index, &label) in labels.as_raw().iter().enumerate() {
         if label == 0 {
             continue;
         }
@@ -292,21 +316,372 @@ pub fn remove_small_components(binary: &mut GrayImage, ink: Ink, min_area_px: u3
             touches_edge[label] = true;
         }
     }
-    let drop: Vec<bool> = (0..=max_label)
+    Components {
+        labels,
+        area,
+        touches_edge,
+    }
+}
+
+/// 把面积小于 `min_area_px` 的某色连通块涂成另一色，返回去掉的块数。
+/// 白色时跳过接触图片边缘的块（那是背景，不是针孔）。
+pub fn remove_small_components(binary: &mut GrayImage, ink: Ink, min_area_px: u32) -> u32 {
+    if min_area_px <= 1 {
+        return 0;
+    }
+    let found = components(binary, ink);
+    let drop: Vec<bool> = (0..found.area.len())
         .map(|label| {
-            label != 0 && area[label] < min_area_px && !(ink == Ink::White && touches_edge[label])
+            label != 0
+                && found.area[label] < min_area_px
+                && !(ink == Ink::White && found.touches_edge[label])
         })
         .collect();
     let removed = drop.iter().filter(|&&d| d).count() as u32;
     if removed > 0 {
         let fill = ink.other();
-        for (pixel, &label) in binary.iter_mut().zip(label_raw) {
+        for (pixel, &label) in binary.iter_mut().zip(found.labels.as_raw()) {
             if drop[label as usize] {
                 *pixel = fill;
             }
         }
     }
     removed
+}
+
+/// 沿剪影切割时会掉出来的内部块数：不接触图片边缘的白色 4 连通块（内孔，如字母 O 的中间）。
+/// 每个内孔（连同其中再包着的前景）切下后都会掉出来。与 `trace_binary` 的 `is_hole` 轮廓一一对应，
+/// 但用连通域标记，不受描摹的像素上限约束。
+pub fn count_dropouts(binary: &GrayImage) -> u32 {
+    let found = components(binary, Ink::White);
+    found
+        .touches_edge
+        .iter()
+        .skip(1)
+        .filter(|&&edge| !edge)
+        .count() as u32
+}
+
+/// 位图形态学操作（§2.3 A 路）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MorphOp {
+    /// 加粗线条：黑色膨胀。
+    Thicken,
+    /// 变细线条：黑色腐蚀。
+    Thin,
+    /// 补小断线：黑色闭运算（先膨胀再腐蚀）。
+    CloseGaps,
+}
+
+/// 形态学操作结果。
+#[derive(Debug, Clone, PartialEq)]
+pub struct MorphOutput {
+    /// 只含 0 / 255 的二值图。
+    pub image: GrayImage,
+    /// 加粗时内容离边缘不足半径，四周各补了这么多白边，避免被图片边缘截断；
+    /// 调用方按新旧像素比例放大元素并保持中心不动。
+    pub pad_px: u32,
+    /// `removed_island_count` 是整块消失的原有线条数（只会在变细时出现）。
+    pub stats: CraftPostStats,
+}
+
+/// 加粗 / 变细 / 补断线。输入先按中灰分界当二值图读，半径 1～[`DRAW_AI_MAX_MORPH_RADIUS_PX`] 像素，
+/// 用欧氏距离，转角是圆的。
+pub fn morph(gray: &GrayImage, op: MorphOp, radius_px: u8) -> Result<MorphOutput, CraftPostError> {
+    if radius_px == 0 || radius_px > DRAW_AI_MAX_MORPH_RADIUS_PX {
+        return Err(CraftPostError::InvalidOptions("radius_px 超出范围"));
+    }
+    let binary = threshold(gray, BINARY_MID_LEVEL);
+    let Some(ink) = ink_bounds(&binary) else {
+        return Err(CraftPostError::Blank);
+    };
+    let pad_px = if op == MorphOp::Thicken {
+        let (w, h) = binary.dimensions();
+        let room = ink
+            .x
+            .min(ink.y)
+            .min(w - ink.x - ink.width)
+            .min(h - ink.y - ink.height);
+        u32::from(radius_px).saturating_sub(room)
+    } else {
+        0
+    };
+    let source = if pad_px > 0 {
+        let mut padded = GrayImage::from_pixel(
+            binary.width() + 2 * pad_px,
+            binary.height() + 2 * pad_px,
+            Luma([255]),
+        );
+        image::imageops::replace(&mut padded, &binary, i64::from(pad_px), i64::from(pad_px));
+        padded
+    } else {
+        binary.clone()
+    };
+    // imageproc 以非零（白）为前景；本模块黑色是前景，所以对白色做相反的操作。
+    let image = match op {
+        MorphOp::Thicken => erode(&source, Norm::L2, radius_px),
+        MorphOp::Thin => dilate(&source, Norm::L2, radius_px),
+        MorphOp::CloseGaps => open(&source, Norm::L2, radius_px),
+    };
+    let island_count = count_components(&image, Ink::Black);
+    if island_count == 0 {
+        return Err(CraftPostError::NothingLeft);
+    }
+    let removed_island_count = lost_islands(&binary, &image, pad_px);
+    Ok(MorphOutput {
+        stats: CraftPostStats {
+            island_count,
+            removed_island_count,
+            dropout_count: count_dropouts(&image),
+        },
+        image,
+        pad_px,
+    })
+}
+
+/// 原图里一个黑像素都没留下的黑色连通块数。
+fn lost_islands(before: &GrayImage, after: &GrayImage, pad_px: u32) -> u32 {
+    let found = components(before, Ink::Black);
+    let mut survived = vec![false; found.area.len()];
+    for (x, y, label) in found.labels.enumerate_pixels() {
+        let label = label.0[0] as usize;
+        if label != 0 && after.get_pixel(x + pad_px, y + pad_px).0[0] == 0 {
+            survived[label] = true;
+        }
+    }
+    survived.iter().skip(1).filter(|&&kept| !kept).count() as u32
+}
+
+/// 黑色像素的外接矩形；没有黑色返回 `None`。
+fn ink_bounds(binary: &GrayImage) -> Option<Bounds> {
+    let (mut min_x, mut min_y, mut max_x, mut max_y) = (u32::MAX, u32::MAX, 0, 0);
+    for (x, y, pixel) in binary.enumerate_pixels() {
+        if pixel.0[0] == 0 {
+            min_x = min_x.min(x);
+            min_y = min_y.min(y);
+            max_x = max_x.max(x);
+            max_y = max_y.max(y);
+        }
+    }
+    (min_x != u32::MAX).then(|| Bounds {
+        x: min_x,
+        y: min_y,
+        width: max_x - min_x + 1,
+        height: max_y - min_y + 1,
+    })
+}
+
+/// 切割外框参数；尺寸是元素在画布上的物理大小。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CutFrameOptions {
+    pub width_mm: f64,
+    pub height_mm: f64,
+    /// 外框离内容的距离。
+    pub offset_mm: f64,
+    /// 顶部挂孔直径；`None` 不开孔。
+    pub hang_hole_diameter_mm: Option<f64>,
+}
+
+impl CutFrameOptions {
+    fn validate(&self) -> Result<(), CraftPostError> {
+        let positive = |v: f64| v.is_finite() && v > 0.0;
+        if !positive(self.width_mm) || !positive(self.height_mm) {
+            return Err(CraftPostError::InvalidOptions("元素尺寸必须是正数"));
+        }
+        let (lo, hi) = DRAW_AI_CUT_FRAME_OFFSET_MM;
+        if !self.offset_mm.is_finite() || !(lo..=hi).contains(&self.offset_mm) {
+            return Err(CraftPostError::InvalidOptions("offset_mm 超出范围"));
+        }
+        if let Some(d) = self.hang_hole_diameter_mm {
+            let (lo, hi) = DRAW_AI_HANG_HOLE_DIAMETER_MM;
+            if !d.is_finite() || !(lo..=hi).contains(&d) {
+                return Err(CraftPostError::InvalidOptions(
+                    "hang_hole_diameter_mm 超出范围",
+                ));
+            }
+        }
+        Ok(())
+    }
+}
+
+/// 切割外框结果。
+#[derive(Debug, Clone, PartialEq)]
+pub struct CutFrameOutput {
+    /// 闭合路径（mm，元素左上角为原点，y 向下，可以超出元素范围）：
+    /// 先是各块外框（面积从大到小），有挂孔时最后一条是挂孔圆。
+    pub paths: Paths,
+    /// 外框分成几块：内容彼此离得比两倍外扩距离还远时会分开切。
+    pub piece_count: u32,
+    /// 挂孔圆心（mm，同上坐标系）。
+    pub hang_hole_center_mm: Option<Point>,
+}
+
+/// 挂孔尺寸：孔边离内容至少 `clearance_mm`，孔外壁厚至少 `wall_mm`。
+#[derive(Debug, Clone, Copy)]
+struct HangHole {
+    radius_mm: f64,
+    clearance_mm: f64,
+    wall_mm: f64,
+}
+
+impl HangHole {
+    fn new(diameter_mm: f64, offset_mm: f64) -> Self {
+        Self {
+            radius_mm: diameter_mm / 2.0,
+            clearance_mm: offset_mm.max(HANG_HOLE_MIN_CLEARANCE_MM),
+            wall_mm: offset_mm.max(HANG_HOLE_MIN_WALL_MM),
+        }
+    }
+
+    /// 挂耳最高点在内容最高点之上多远。
+    fn top_reach_mm(self) -> f64 {
+        self.clearance_mm + 2.0 * self.radius_mm + self.wall_mm
+    }
+}
+
+/// 外扩切割框（§2.3）：内容（灰度 ≤ [`NEAR_WHITE_LEVEL`]）按欧氏距离外扩 `offset_mm`，
+/// 用 `trace_binary` 取最外层轮廓（内部镂空不切），天然闭合。
+/// 挂孔放在内容最高点正上方：孔边离内容 ≥ max(外扩, 1 mm)，挂耳圆把孔包住、壁厚 ≥ max(外扩, 1.5 mm)，
+/// 且一定与外扩区域相连，不会多出一块。
+pub fn cut_frame(
+    gray: &GrayImage,
+    options: CutFrameOptions,
+) -> Result<CutFrameOutput, CraftPostError> {
+    options.validate()?;
+    let (w, h) = gray.dimensions();
+    if w == 0 || h == 0 {
+        return Err(CraftPostError::Blank);
+    }
+    let hole = options
+        .hang_hole_diameter_mm
+        .map(|d| HangHole::new(d, options.offset_mm));
+    let reach_mm = options
+        .offset_mm
+        .max(hole.map_or(0.0, HangHole::top_reach_mm))
+        + CUT_FRAME_MARGIN_MM;
+    let source_ppm = (f64::from(w) / options.width_mm).max(f64::from(h) / options.height_mm);
+    let long_mm = options.width_mm.max(options.height_mm) + 2.0 * reach_mm;
+    let ppm = source_ppm.min(f64::from(CUT_FRAME_WORK_MAX_LONG_PX) / long_mm);
+    let gw = ((options.width_mm * ppm).round() as u32).max(1);
+    let gh = ((options.height_mm * ppm).round() as u32).max(1);
+    // 缩小时区域里任一像素有内容就算有内容，外框只会更保守地包住内容。
+    let grid = resize_darkest(&threshold(gray, NEAR_WHITE_LEVEL), gw, gh);
+    let Some(ink) = ink_bounds(&grid) else {
+        return Err(CraftPostError::Blank);
+    };
+    let pad = (reach_mm * ppm).ceil() as u32 + 1;
+    let (fw, fh) = (gw + 2 * pad, gh + 2 * pad);
+    let mut foreground = GrayImage::new(fw, fh);
+    for (x, y, pixel) in grid.enumerate_pixels() {
+        if pixel.0[0] == 0 {
+            foreground.put_pixel(x + pad, y + pad, Luma([255]));
+        }
+    }
+    let distance2 = euclidean_squared_distance_transform(&foreground);
+    let offset_px = options.offset_mm * ppm;
+    let mut region: Vec<Vec<u8>> = (0..fh)
+        .map(|y| {
+            (0..fw)
+                .map(|x| {
+                    if distance2.get_pixel(x, y).0[0] <= offset_px * offset_px {
+                        255
+                    } else {
+                        0
+                    }
+                })
+                .collect()
+        })
+        .collect();
+
+    let hole_center_px = hole.map(|hole| {
+        let top = topmost_ink(&grid, ink);
+        let center = (
+            f64::from(top.0 + pad),
+            f64::from(top.1 + pad) - (hole.clearance_mm + hole.radius_mm) * ppm,
+        );
+        paint_disc(&mut region, center, (hole.radius_mm + hole.wall_mm) * ppm);
+        center
+    });
+
+    let tolerance_px = (CUT_FRAME_SIMPLIFY_MM * ppm).max(0.5);
+    let contours = trace_binary(&region, tolerance_px)
+        .map_err(|_| CraftPostError::InvalidOptions("切割外框描摹失败"))?;
+    let mut outers: Vec<_> = contours
+        .into_iter()
+        .filter(|c| c.parent.is_none() && !c.is_hole)
+        .collect();
+    outers.sort_by(|a, b| b.area.abs().total_cmp(&a.area.abs()));
+
+    // 工作栅格像素中心 → 元素坐标（mm）；宽高分别换算，兼容元素被非等比拉伸。
+    let sx = f64::from(gw) / options.width_mm;
+    let sy = f64::from(gh) / options.height_mm;
+    let pad_f = f64::from(pad);
+    let to_mm = |(x, y): Point| ((x - pad_f + 0.5) / sx, (y - pad_f + 0.5) / sy);
+    let mut paths: Paths = Vec::with_capacity(outers.len() + 1);
+    for contour in &outers {
+        let points = downsample_closed_path(&contour.points, CUT_FRAME_POINT_BUDGET)
+            .map_err(|_| CraftPostError::InvalidOptions("切割外框抽稀失败"))?;
+        paths.push(points.into_iter().map(to_mm).collect());
+    }
+    let hang_hole_center_mm = hole.zip(hole_center_px).map(|(hole, center)| {
+        let center_mm = to_mm(center);
+        paths.push(circle(center_mm, hole.radius_mm));
+        center_mm
+    });
+    Ok(CutFrameOutput {
+        piece_count: outers.len() as u32,
+        paths,
+        hang_hole_center_mm,
+    })
+}
+
+/// 最高一行内容里离内容水平中心最近的像素。
+fn topmost_ink(grid: &GrayImage, ink: Bounds) -> (u32, u32) {
+    let center2 = 2 * ink.x + ink.width - 1;
+    let x = (ink.x..ink.x + ink.width)
+        .filter(|&x| grid.get_pixel(x, ink.y).0[0] == 0)
+        .min_by_key(|&x| (2 * x).abs_diff(center2))
+        .unwrap_or(ink.x);
+    (x, ink.y)
+}
+
+fn paint_disc(region: &mut [Vec<u8>], center: Point, radius: f64) {
+    let r2 = radius * radius;
+    let y0 = (center.1 - radius).floor().max(0.0) as usize;
+    let x0 = (center.0 - radius).floor().max(0.0) as usize;
+    let y1 = ((center.1 + radius).ceil().max(0.0) as usize).min(region.len().saturating_sub(1));
+    for (y, row) in region.iter_mut().enumerate().take(y1 + 1).skip(y0) {
+        let x1 = ((center.0 + radius).ceil().max(0.0) as usize).min(row.len().saturating_sub(1));
+        for (x, value) in row.iter_mut().enumerate().take(x1 + 1).skip(x0) {
+            let dx = x as f64 - center.0;
+            let dy = y as f64 - center.1;
+            if dx * dx + dy * dy <= r2 {
+                *value = 255;
+            }
+        }
+    }
+}
+
+/// 闭合圆形路径（首尾相同），节点数按弦高误差取 16～96。
+fn circle(center: Point, radius: f64) -> Vec<Point> {
+    let step = 2.0
+        * (1.0 - HANG_HOLE_CHORD_TOLERANCE_MM / radius)
+            .clamp(-1.0, 1.0)
+            .acos();
+    let n = if step > 0.0 {
+        (std::f64::consts::TAU / step).ceil() as usize
+    } else {
+        96
+    }
+    .clamp(16, 96);
+    let mut points: Vec<Point> = (0..n)
+        .map(|i| {
+            let a = std::f64::consts::TAU * i as f64 / n as f64;
+            (center.0 + radius * a.cos(), center.1 + radius * a.sin())
+        })
+        .collect();
+    points.push(points[0]);
+    points
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -352,32 +727,16 @@ fn content_bounds(gray: &GrayImage, level: u8) -> Option<Bounds> {
     let mut mask = threshold(detect, level);
     remove_small_components(&mut mask, Ink::Black, TRIM_SPECK_MAX_PX + 1);
     let (dw, dh) = mask.dimensions();
-    let (mut min_x, mut min_y, mut max_x, mut max_y) = (u32::MAX, u32::MAX, 0, 0);
-    for (x, y, pixel) in mask.enumerate_pixels() {
-        if pixel.0[0] == 0 {
-            min_x = min_x.min(x);
-            min_y = min_y.min(y);
-            max_x = max_x.max(x);
-            max_y = max_y.max(y);
-        }
-    }
-    if min_x == u32::MAX {
-        return None;
-    }
+    let found = ink_bounds(&mask)?;
     if (dw, dh) == (w, h) {
-        return Some(Bounds {
-            x: min_x,
-            y: min_y,
-            width: max_x - min_x + 1,
-            height: max_y - min_y + 1,
-        });
+        return Some(found);
     }
     let sx = f64::from(w) / f64::from(dw);
     let sy = f64::from(h) / f64::from(dh);
-    let x0 = (f64::from(min_x) * sx).floor() as u32;
-    let y0 = (f64::from(min_y) * sy).floor() as u32;
-    let x1 = ((f64::from(max_x + 1) * sx).ceil() as u32).min(w);
-    let y1 = ((f64::from(max_y + 1) * sy).ceil() as u32).min(h);
+    let x0 = (f64::from(found.x) * sx).floor() as u32;
+    let y0 = (f64::from(found.y) * sy).floor() as u32;
+    let x1 = ((f64::from(found.x + found.width) * sx).ceil() as u32).min(w);
+    let y1 = ((f64::from(found.y + found.height) * sy).ceil() as u32).min(h);
     Some(Bounds {
         x: x0,
         y: y0,
@@ -727,5 +1086,293 @@ mod tests {
         let a = clean(&img, binary_opts()).unwrap();
         let b = clean(&img, binary_opts()).unwrap();
         assert_eq!(a, b);
+    }
+
+    fn black_count(img: &GrayImage) -> usize {
+        img.as_raw().iter().filter(|&&p| p == 0).count()
+    }
+
+    /// 圆环（字母 O）：外半径 `outer`、内半径 `inner`，像素中心落在环内涂黑。
+    fn ring(img: &mut GrayImage, cx: f64, cy: f64, outer: f64, inner: f64) {
+        for (x, y, p) in img.enumerate_pixels_mut() {
+            let d = ((f64::from(x) + 0.5 - cx).powi(2) + (f64::from(y) + 0.5 - cy).powi(2)).sqrt();
+            if d <= outer && d >= inner {
+                *p = Luma([0]);
+            }
+        }
+    }
+
+    fn inside(polygon: &[Point], p: Point) -> bool {
+        let mut hit = false;
+        for edge in polygon.windows(2) {
+            let (a, b) = (edge[0], edge[1]);
+            if (a.1 > p.1) != (b.1 > p.1) && p.0 < (b.0 - a.0) * (p.1 - a.1) / (b.1 - a.1) + a.0 {
+                hit = !hit;
+            }
+        }
+        hit
+    }
+
+    fn bbox(points: &[Point]) -> (f64, f64, f64, f64) {
+        points.iter().fold(
+            (f64::MAX, f64::MAX, f64::MIN, f64::MIN),
+            |(x0, y0, x1, y1), &(x, y)| (x0.min(x), y0.min(y), x1.max(x), y1.max(y)),
+        )
+    }
+
+    /// 图片里每个黑像素中心在元素坐标里的位置（mm）。
+    fn ink_points_mm(img: &GrayImage, width_mm: f64, height_mm: f64) -> Vec<Point> {
+        let sx = width_mm / f64::from(img.width());
+        let sy = height_mm / f64::from(img.height());
+        img.enumerate_pixels()
+            .filter(|(_, _, p)| p.0[0] == 0)
+            .map(|(x, y, _)| ((f64::from(x) + 0.5) * sx, (f64::from(y) + 0.5) * sy))
+            .collect()
+    }
+
+    fn frame_opts(width_mm: f64, height_mm: f64, offset_mm: f64) -> CutFrameOptions {
+        CutFrameOptions {
+            width_mm,
+            height_mm,
+            offset_mm,
+            hang_hole_diameter_mm: None,
+        }
+    }
+
+    #[test]
+    fn letter_o_reports_one_dropout_matching_trace_holes() {
+        let mut img = white(80, 80);
+        ring(&mut img, 40.0, 40.0, 30.0, 18.0);
+        assert_eq!(count_dropouts(&img), 1);
+        let bitmap: Vec<Vec<u8>> = (0..img.height())
+            .map(|y| {
+                (0..img.width())
+                    .map(|x| 255 - img.get_pixel(x, y).0[0])
+                    .collect()
+            })
+            .collect();
+        let holes = trace_binary(&bitmap, 0.5)
+            .unwrap()
+            .iter()
+            .filter(|c| c.is_hole)
+            .count();
+        assert_eq!(holes, 1, "与 trace_binary 的 is_hole 计数一致");
+        let out = clean(&img, binary_opts()).unwrap();
+        assert_eq!(out.stats.dropout_count, 1, "清理结果也带上掉块数");
+
+        let mut eight = white(60, 100);
+        ring(&mut eight, 30.0, 28.0, 22.0, 12.0);
+        ring(&mut eight, 30.0, 70.0, 22.0, 12.0);
+        assert_eq!(count_dropouts(&eight), 2);
+
+        let mut c_shape = img.clone();
+        fill_rect(&mut c_shape, 55, 34, 25, 12, 255);
+        assert_eq!(count_dropouts(&c_shape), 0, "开口的 C 中间连着背景，不会掉");
+    }
+
+    #[test]
+    fn thicken_grows_a_hairline_with_round_radius() {
+        let mut img = white(60, 60);
+        fill_rect(&mut img, 30, 10, 1, 40, 0);
+        let out = morph(&img, MorphOp::Thicken, 3).unwrap();
+        assert_eq!(out.pad_px, 0, "离边缘够远不补边");
+        assert_eq!(out.image.dimensions(), (60, 60));
+        assert_eq!(out.image.get_pixel(33, 30).0[0], 0);
+        assert_eq!(out.image.get_pixel(34, 30).0[0], 255);
+        assert_eq!(out.image.get_pixel(27, 30).0[0], 0);
+        assert_eq!(out.image.get_pixel(26, 30).0[0], 255);
+        assert_eq!(out.stats.island_count, 1);
+        assert_eq!(out.stats.removed_island_count, 0);
+    }
+
+    #[test]
+    fn thicken_pads_instead_of_clipping_at_the_edge() {
+        let mut img = white(40, 40);
+        fill_rect(&mut img, 1, 10, 10, 10, 0);
+        let out = morph(&img, MorphOp::Thicken, 4).unwrap();
+        assert_eq!(out.pad_px, 3, "内容离左边 1 像素，半径 4，四周各补 3");
+        assert_eq!(out.image.dimensions(), (46, 46));
+        assert_eq!(out.image.get_pixel(0, 18).0[0], 0, "加粗部分没被截断");
+        assert_eq!(out.image.get_pixel(0, 0).0[0], 255);
+    }
+
+    #[test]
+    fn thin_drops_hairlines_and_reports_them() {
+        let mut img = white(80, 80);
+        fill_rect(&mut img, 10, 10, 30, 30, 0);
+        fill_rect(&mut img, 60, 10, 2, 50, 0);
+        let out = morph(&img, MorphOp::Thin, 2).unwrap();
+        assert_eq!(out.stats.island_count, 1);
+        assert_eq!(out.stats.removed_island_count, 1, "2 像素细线整条消失");
+        assert_eq!(out.pad_px, 0);
+        assert!(black_count(&out.image) < 30 * 30);
+
+        let mut only_hairline = white(40, 40);
+        fill_rect(&mut only_hairline, 10, 5, 2, 30, 0);
+        assert_eq!(
+            morph(&only_hairline, MorphOp::Thin, 2),
+            Err(CraftPostError::NothingLeft)
+        );
+    }
+
+    #[test]
+    fn close_gaps_joins_a_small_break_without_growing_strokes() {
+        let mut img = white(80, 40);
+        fill_rect(&mut img, 10, 15, 28, 6, 0);
+        fill_rect(&mut img, 41, 15, 28, 6, 0);
+        assert_eq!(count_components(&img, Ink::Black), 2);
+        let out = morph(&img, MorphOp::CloseGaps, 2).unwrap();
+        assert_eq!(out.stats.island_count, 1, "3 像素断口被补上");
+        assert_eq!(out.image.get_pixel(39, 18).0[0], 0);
+        assert_eq!(out.image.get_pixel(20, 14).0[0], 255, "线条本身没变粗");
+        assert_eq!(out.image.get_pixel(20, 21).0[0], 255);
+    }
+
+    #[test]
+    fn morph_rejects_bad_radius_and_blank_and_binarizes_gray_input() {
+        let mut img = white(20, 20);
+        fill_rect(&mut img, 5, 5, 10, 10, 0);
+        for bad in [0, DRAW_AI_MAX_MORPH_RADIUS_PX + 1] {
+            assert!(matches!(
+                morph(&img, MorphOp::Thicken, bad),
+                Err(CraftPostError::InvalidOptions(_))
+            ));
+        }
+        assert_eq!(
+            morph(&white(20, 20), MorphOp::Thin, 1),
+            Err(CraftPostError::Blank)
+        );
+        let mut gray = GrayImage::from_pixel(20, 20, Luma([200]));
+        fill_rect(&mut gray, 5, 5, 10, 10, 60);
+        let out = morph(&gray, MorphOp::Thicken, 1).unwrap();
+        assert!(out.image.as_raw().iter().all(|&p| p == 0 || p == 255));
+    }
+
+    #[test]
+    fn cut_frame_is_closed_encloses_content_at_offset_and_fits_budget() {
+        let mut img = white(400, 400);
+        ring(&mut img, 200.0, 200.0, 150.0, 90.0);
+        let (wmm, hmm, offset) = (40.0, 40.0, 2.0);
+        let out = cut_frame(&img, frame_opts(wmm, hmm, offset)).unwrap();
+        assert_eq!(out.piece_count, 1);
+        assert_eq!(out.paths.len(), 1, "只切外框，内孔不切");
+        assert_eq!(out.hang_hole_center_mm, None);
+        let frame = &out.paths[0];
+        assert_eq!(frame.first(), frame.last(), "闭合");
+        assert!(frame.len() >= 8 && frame.len() <= CUT_FRAME_POINT_BUDGET);
+        for p in ink_points_mm(&img, wmm, hmm) {
+            assert!(inside(frame, p), "内容点 {p:?} 在外框外");
+        }
+        // 圆环外径 15 mm，外框半径应约 17 mm（误差在工作栅格一两个像素内）
+        for &(x, y) in frame {
+            let r = ((x - 20.0).powi(2) + (y - 20.0).powi(2)).sqrt();
+            assert!((r - 17.0).abs() < 0.3, "外框半径 {r}");
+        }
+    }
+
+    #[test]
+    fn cut_frame_hang_hole_sits_above_content_inside_one_piece() {
+        let mut img = white(300, 200);
+        fill_rect(&mut img, 50, 60, 200, 100, 0);
+        let (wmm, hmm) = (30.0, 20.0);
+        let out = cut_frame(
+            &img,
+            CutFrameOptions {
+                hang_hole_diameter_mm: Some(4.0),
+                ..frame_opts(wmm, hmm, 1.0)
+            },
+        )
+        .unwrap();
+        assert_eq!(out.piece_count, 1, "挂耳与外框连成一块");
+        assert_eq!(out.paths.len(), 2);
+        let (frame, hole) = (&out.paths[0], &out.paths[1]);
+        assert_eq!(hole.first(), hole.last());
+        let (cx, cy) = out.hang_hole_center_mm.unwrap();
+        // 内容顶边 6 mm、水平中心 15 mm；孔边离内容 1 mm → 圆心 y = 6 - 1 - 2 = 3
+        assert!((cx - 15.0).abs() < 0.2, "圆心 x {cx}");
+        assert!((cy - 3.0).abs() < 0.2, "圆心 y {cy}");
+        for &p in hole {
+            assert!(inside(frame, p), "挂孔点 {p:?} 不在外框内");
+        }
+        let (_, hole_top, _, hole_bottom) = bbox(hole);
+        assert!(hole_bottom <= 6.0 - 0.9, "孔不压内容");
+        let (_, frame_top, _, _) = bbox(frame);
+        assert!(
+            hole_top - frame_top >= 1.4,
+            "孔上方壁厚 ≥ 1.5 mm（容差一像素）"
+        );
+        for p in ink_points_mm(&img, wmm, hmm) {
+            assert!(inside(frame, p));
+        }
+    }
+
+    #[test]
+    fn cut_frame_splits_far_apart_content_into_pieces() {
+        let mut img = white(400, 100);
+        fill_rect(&mut img, 10, 30, 40, 40, 0);
+        fill_rect(&mut img, 330, 30, 40, 40, 0);
+        let out = cut_frame(&img, frame_opts(40.0, 10.0, 1.0)).unwrap();
+        assert_eq!(out.piece_count, 2);
+        assert_eq!(out.paths.len(), 2);
+        let near = cut_frame(&img, frame_opts(40.0, 10.0, 15.0)).unwrap();
+        assert_eq!(near.piece_count, 1, "外扩够大时连成一块");
+    }
+
+    #[test]
+    fn cut_frame_follows_non_uniform_element_stretch() {
+        let mut img = white(100, 100);
+        fill_rect(&mut img, 25, 25, 50, 50, 0);
+        let out = cut_frame(&img, frame_opts(60.0, 20.0, 1.0)).unwrap();
+        let (x0, y0, x1, y1) = bbox(&out.paths[0]);
+        // 内容在元素里占 15～45 mm × 5～15 mm，外扩 1 mm
+        assert!(
+            (x0 - 14.0).abs() < 0.3 && (x1 - 46.0).abs() < 0.3,
+            "{x0} {x1}"
+        );
+        assert!(
+            (y0 - 4.0).abs() < 0.3 && (y1 - 16.0).abs() < 0.3,
+            "{y0} {y1}"
+        );
+    }
+
+    #[test]
+    fn cut_frame_rejects_bad_options_and_blank() {
+        let mut img = white(50, 50);
+        fill_rect(&mut img, 10, 10, 30, 30, 0);
+        for bad in [
+            frame_opts(0.0, 10.0, 1.0),
+            frame_opts(10.0, f64::NAN, 1.0),
+            frame_opts(10.0, 10.0, DRAW_AI_CUT_FRAME_OFFSET_MM.0 / 2.0),
+            frame_opts(10.0, 10.0, DRAW_AI_CUT_FRAME_OFFSET_MM.1 + 1.0),
+            CutFrameOptions {
+                hang_hole_diameter_mm: Some(DRAW_AI_HANG_HOLE_DIAMETER_MM.0 / 2.0),
+                ..frame_opts(10.0, 10.0, 1.0)
+            },
+        ] {
+            assert!(matches!(
+                cut_frame(&img, bad),
+                Err(CraftPostError::InvalidOptions(_))
+            ));
+        }
+        assert_eq!(
+            cut_frame(&white(50, 50), frame_opts(10.0, 10.0, 1.0)),
+            Err(CraftPostError::Blank)
+        );
+    }
+
+    #[test]
+    fn large_cut_frame_stays_within_the_work_grid() {
+        let mut img = white(2048, 2048);
+        fill_rect(&mut img, 0, 0, 2048, 2048, 0);
+        let out = cut_frame(
+            &img,
+            CutFrameOptions {
+                hang_hole_diameter_mm: Some(10.0),
+                ..frame_opts(5.0, 5.0, 20.0)
+            },
+        )
+        .unwrap();
+        assert_eq!(out.piece_count, 1);
+        assert!(out.paths[0].len() <= CUT_FRAME_POINT_BUDGET);
     }
 }

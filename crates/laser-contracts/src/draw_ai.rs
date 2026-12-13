@@ -379,7 +379,8 @@ pub struct CraftPostStats {
     pub island_count: u32,
     /// 去掉的小孤岛数。
     pub removed_island_count: u32,
-    /// 切割时会掉出来的内部块数（`trace_binary` 的内孔里再包着的前景）。
+    /// 沿剪影切割时会掉出来的内部块数：每个内孔（如字母 O 的中间，连同其中再包着的前景）算一块，
+    /// 与 `trace_binary` 的 `is_hole` 一一对应。
     pub dropout_count: u32,
 }
 

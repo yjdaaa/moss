@@ -55,7 +55,7 @@
 | 加粗 / 变细、补断线、去毛刺 | `laser-core` 已依赖 `imageproc 0.25`：`morphology::{dilate, erode, open, close}`（L2 范数即圆形结构元） |
 | 去杂点、孤岛统计 | `imageproc::region_labelling::connected_components`（`card_reader.rs` 已在用） |
 | 加切割外框 | 不引入多边形偏置库：按外扩距离把前景 `dilate`（或 `distance_transform` 后取阈值），再用 `trace_binary` 取最外层轮廓、`simplify_closed` 简化，天然闭合 |
-| 镂空掉块提示 | `trace_binary` 已返回 `is_hole` 与 `parent` / `child`，可直接数出“切下来会掉的内部块” |
+| 镂空掉块提示 | `trace_binary` 已返回 `is_hole` 与 `parent` / `child`，可直接数出“切下来会掉的内部块”（实现用等价的“不接触边缘的白色 4 连通块”计数，免受描摹像素上限约束，见 DA-03b） |
 | 线稿 / 中心线排序 | `laser_core::path_opt` 现有空程优化 |
 | 位图抖动、中间调 | 预览链路已做（`dither` / `jarvis`、`midtone_gamma`），`craft_post` 不重复做 |
 | 落 SVG 到画布 | `useDrawBoardIO.js` 的 `handleImportSvgFile`：拆出 `insertSvgText(svgText, name)`，导入文件与 AI 生成共用 |
@@ -206,9 +206,14 @@
     - 重采样只缩不放：长边取“落画布长边 × 每毫米像素数 × 2”，封顶 2048；原图不够时标 `low_resolution`，由界面提示。
     - 默认去杂点面积按 0.2 mm² 换算成像素（至少 2 像素）；`reprocess` 可传入阈值与面积覆盖默认值。
   - 检查：`craft_post` 单测 18 个（空白 / 米白底 / 全黑 / 角落噪点 / 远处小细节 / 针孔 / 环内大白洞 / 手动阈值 / 缩放与封顶 / 分辨率不足 / 灰阶保留 / 大图缩小检测 / 斜角连通 / 确定性 / 解码格式与超限）；clippy 零警告（含 Windows 目标），`type_boundary` 通过。
-- [ ] **DA-03b `craft_post.rs` 形态学与切割框**
-  - 做：`imageproc::morphology` 膨胀 / 腐蚀 / 闭运算（位图加粗 / 变细 / 补断线，带像素上限）；切割框 = 前景膨胀 + `trace_binary` 最外层轮廓 + `simplify_closed`（可选顶部挂孔）；用 `trace_binary` 的 `is_hole` 统计镂空掉块。
-  - 检查：单测验证切割框闭合、包住原图、节点数在预算内；“字母 O”合成图报告 1 个会掉的内部块。
+- [x] **DA-03b `craft_post.rs` 形态学与切割框**（2026-12-13 完成）
+  - 做：在 `craft_post.rs` 新增：
+    - `morph(gray, MorphOp, radius_px)`：加粗 / 变细 / 补断线，半径 1～20 像素，欧氏距离（转角是圆的）。输入先按中灰分界当二值图读；`imageproc` 以白为前景，所以黑色加粗 = 白色 `erode`、变细 = `dilate`、补断线 = `open`。变细后整条消失的原有线条计入 `removed_island_count`，全部消失返回 `NothingLeft`。
+    - `count_dropouts`：沿剪影切割时会掉出来的内部块数 = 不接触边缘的白色 4 连通块，与 `trace_binary` 的 `is_hole` 一一对应（单测交叉核对），但不受描摹 400 万像素上限约束（2048×2048 输出会超）。`clean` 的二值结果同时带上该数。
+    - `cut_frame(gray, CutFrameOptions)`：内容（≤ 245 灰度）用 `resize_darkest` 保守缩到工作栅格（含余量长边 ≤ 1024），`euclidean_squared_distance_transform` 外扩 `offset_mm`，`trace_binary` 只取顶层外轮廓（内部镂空不切），超过 800 节点均匀抽稀；路径单位 mm、以元素左上角为原点，宽高分别换算，兼容非等比拉伸。内容离得比两倍外扩还远时分成多块，返回 `piece_count`。
+    - 挂孔：放在内容最高一行里离水平中心最近的像素正上方；孔边离内容 ≥ max(外扩, 1 mm)，挂耳圆壁厚 ≥ max(外扩, 1.5 mm)，且必与外扩区域相连，不会多出一块；挂孔圆作为最后一条闭合路径。
+  - 取舍：加粗时内容离边缘不足半径就四周等量补白边（`pad_px`），不截断；DA-04 返回新宽高，前端按新旧像素比例放大元素并保持中心不动。外框不用多边形偏置库，栅格误差约一个工作像素。
+  - 检查：`craft_post` 单测共 30 个，新增 12 个（字母 O / 8 / C 掉块数与 `is_hole` 一致、加粗半径与补边、变细丢细线与全消失、补断线不变粗、参数与空白拦截、灰度输入二值化、圆环外框闭合包住全部内容且半径误差 < 0.3 mm、挂孔位置与壁厚、远近两块分块、非等比拉伸、大外扩工作栅格与节点预算）；clippy 零警告（含 Windows 目标），`type_boundary` 通过。
 - [ ] **DA-04 后端本地微调路由 `POST /api/draw/local-op`**
   - 做：接通去杂点、加粗 / 变细、外扩切割框，返回处理后 PNG 或路径与孤岛提示；完成 §2.5 登记清单（分发、请求体上限、局域网放行、过程记录摘要、契约文档）。
   - 检查：路由单测覆盖正常转换、超限输入拦截、非法动作返回 400、过程记录不含图片正文。
