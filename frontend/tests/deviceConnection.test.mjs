@@ -1038,3 +1038,205 @@ test("A2-5：前后端 target_key 规范化一致（剥 \\\\.\\ 与大写 COMn�
   assert.equal(loaded.targets["serial:COM5:115200"].hardware.y, 180);
   assert.equal(loaded.targets["serial:COM5:115200"].manual.y, 250);
 });
+
+test("C1-2：resolveAirAssistCapability 刷新后回退本地缓存、跨通道不串台，且 system/info 补握手回传刷新本地能力缓存", async () => {
+  const dc = await import("../src/deviceConnection.js");
+  const mem = {};
+  const storage = {
+    getItem: (k) => (k in mem ? mem[k] : null),
+    setItem: (k, v) => { mem[k] = String(v); },
+  };
+  const netForm = {
+    connection_mode: "network",
+    network_host: "10.0.5.8",
+    network_telnet_port: "23",
+    port: "COM3",
+    baudrate: "115200",
+  };
+  const serialForm = { ...netForm, connection_mode: "serial" };
+
+  dc.syncHardwareMachineFeatures(
+    { axes: ["x", "y"], speed_map: "0=0% 1000=100%", has_air_assist: true, air_assist: { state: "present", command: "M8" } },
+    netForm,
+    storage,
+  );
+  dc.syncHardwareMachineFeatures(
+    { has_air_assist: false, air_assist: { state: "absent", command: null } },
+    serialForm,
+    storage,
+  );
+
+  // 1. 刷新页面后 liveStatus.connected=true 但尚未带 airAssist/features -> 必须回退本地缓存，不能变灰 unknown
+  assert.deepEqual(
+    dc.resolveAirAssistCapability(
+      netForm,
+      { connected: true, targetKey: "network:10.0.5.8:23", summary: "已连接" },
+      storage,
+    ),
+    { state: "present", command: "M8" },
+  );
+
+  // 2. 跨通道不匹配：连着网口（M8），当前表单选串口（absent）-> 不能串用网口 liveStatus，应回退串口自身缓存
+  assert.deepEqual(
+    dc.resolveAirAssistCapability(
+      serialForm,
+      {
+        connected: true,
+        targetKey: "network:10.0.5.8:23",
+        airAssist: { state: "present", command: "M8" },
+      },
+      storage,
+    ),
+    { state: "absent", command: null },
+  );
+
+  // 3. 通道一致且有实时数据 -> 优先实时值（即使缓存仍是旧值）
+  assert.deepEqual(
+    dc.resolveAirAssistCapability(
+      netForm,
+      {
+        connected: true,
+        targetKey: "network:10.0.5.8:23",
+        airAssist: { state: "absent", command: null },
+      },
+      storage,
+    ),
+    { state: "absent", command: null },
+  );
+
+  // 4. 补握手完成后通过 /api/system/info 回传 verified_connection_capabilities 刷新本地能力与行程缓存（保留已有 axes/speed_map）
+  assert.equal(typeof dc.syncVerifiedCapabilitiesFromSystemInfo, "function");
+  const synced = dc.syncVerifiedCapabilitiesFromSystemInfo(
+    {
+      target_key: "network:10.0.5.8:23",
+      verified_at: 1700000123,
+      air_assist: { state: "present", command: "M7" },
+      machine_limits: { x_travel_mm: 320, y_travel_mm: 240, x_accel_mm_s2: 1800 },
+    },
+    storage,
+  );
+  assert.equal(synced.updated, true);
+  const featAfter = dc.resolveMachineFeaturesForTarget(storage, netForm);
+  assert.deepEqual(featAfter.air_assist, { state: "present", command: "M7" });
+  assert.deepEqual(featAfter.axes, ["x", "y"], "增量更新气泵时应保留既有 axes 特征");
+  assert.equal(featAfter.speed_map, "0=0% 1000=100%");
+  const limitsAfter = dc.readWorkspaceLimits(storage, netForm);
+  assert.equal(limitsAfter.hardware.x, 320);
+  assert.equal(limitsAfter.hardware.y, 240);
+
+  // main.jsx 接线检查
+  const { readFileSync } = await import("node:fs");
+  const mainSrc = readFileSync(new URL("../src/main.jsx", import.meta.url), "utf8");
+  assert.match(mainSrc, /verified_connection_capabilities/);
+  assert.match(mainSrc, /syncVerifiedCapabilitiesFromSystemInfo/);
+});
+
+test("C1-7：同址换机清运动参数广播时叠加后端手填运动参数，且 probeControllerConnection 透出后端换机清档案信号", async () => {
+  const dc = await import("../src/deviceConnection.js");
+  const { resetRuntimeMachineState } = await import("../src/machineProfileSync.js");
+
+  const mem = {};
+  const fakeLocalStorage = {
+    getItem: (k) => (k in mem ? mem[k] : null),
+    setItem: (k, v) => { mem[k] = String(v); },
+    removeItem: (k) => { delete mem[k]; },
+  };
+  const dispatched = [];
+  const prevWindow = globalThis.window;
+  const prevStorage = globalThis.localStorage;
+  const prevCustomEvent = globalThis.CustomEvent;
+  try {
+    globalThis.localStorage = fakeLocalStorage;
+    if (typeof globalThis.CustomEvent !== "function") {
+      globalThis.CustomEvent = class CustomEvent {
+        constructor(type, init = {}) {
+          this.type = type;
+          this.detail = init.detail;
+        }
+      };
+    }
+    globalThis.window = {
+      dispatchEvent: (ev) => {
+        dispatched.push(ev);
+        return true;
+      },
+    };
+    resetRuntimeMachineState();
+
+    const formA = { connection_mode: "network", network_host: "10.0.0.1", network_telnet_port: "23" };
+    // 先登记机器 A 身份，并在本地存 A/B 两台机器的固件运动参数
+    dc.syncHardwareWorkspaceLimits(
+      { x_travel_mm: 200, y_travel_mm: 200 },
+      formA,
+      undefined,
+      { identity: { firmware: "FluidNC", version: "3.9", machine_name: "Bench-A" } },
+    );
+    fakeLocalStorage.setItem(
+      dc.MACHINE_MOTION_KEY,
+      JSON.stringify({
+        targets: {
+          "network:10.0.0.1:23": { motion: { x_accel_mm_s2: 1000, y_accel_mm_s2: 1000 }, updated_at: 100 },
+          "network:10.0.0.2:23": { motion: { x_accel_mm_s2: 1200, y_accel_mm_s2: 1200 }, updated_at: 200 },
+        },
+      }),
+    );
+    // 后端档案里机器 B 有手填加速度 2400，机器 A 换机清零时不得把广播里的机器 B 2400 冲成 1200
+    dc.registerBackendWorkspaceManualReader(() => ({
+      targets: {
+        "network:10.0.0.2:23": {
+          manual_motion: { x_accel_mm_s2: 2400, y_accel_mm_s2: 2400 },
+          updated_at: 300,
+        },
+      },
+    }));
+
+    dispatched.length = 0;
+    dc.syncHardwareWorkspaceLimits(
+      { x_travel_mm: 300, y_travel_mm: 200 },
+      formA,
+      undefined,
+      { identity: { firmware: "FluidNC", version: "3.9", machine_name: "Bench-B" } },
+    );
+    const motionEvent = dispatched.find((ev) => ev?.type === dc.MACHINE_MOTION_EVENT);
+    assert.ok(motionEvent, "换机清旧运动参数时应广播 MACHINE_MOTION_EVENT");
+    assert.equal(motionEvent.detail?.targets?.["network:10.0.0.1:23"], undefined, "换机目标的旧运动参数应被清除");
+    assert.equal(
+      motionEvent.detail?.targets?.["network:10.0.0.2:23"]?.motion?.x_accel_mm_s2,
+      2400,
+      "广播 MACHINE_MOTION_EVENT 时必须叠加后端手填运动参数，不得丢失其他目标的后端加速度",
+    );
+
+    // probeControllerConnection 消费后端返回的换机清档案信号（即使本地无旧身份缓存，如手机端）
+    const outcome = await dc.probeControllerConnection(
+      async () => ({
+        ok: true,
+        data: {
+          success: true,
+          result: {
+            network_connected: true,
+            summary: "FluidNC 就绪",
+            identity: { firmware: "FluidNC", version: "3.9", machine_name: "Bench-B" },
+            machine_swapped: true,
+            profile_cleared: true,
+            machine_swap_notice: "检测到同地址换了机器，已清旧档案（原 Bench-A → 新 Bench-B）",
+            machine_profiles: { targets: {} },
+          },
+        },
+      }),
+      { connection_mode: "network", network_host: "10.0.0.9", network_telnet_port: "23" },
+    );
+    assert.equal(outcome.connected, true);
+    assert.equal(outcome.machineSwapped, true);
+    assert.equal(outcome.profileClearedByBackend, true);
+    assert.match(outcome.identityChangedNotice, /换了机器，已清旧档案/);
+    assert.match(outcome.text, /换了机器，已清旧档案/);
+    assert.equal(outcome.bannerTone, "warn");
+    assert.deepEqual(outcome.machineProfiles, { targets: {} });
+  } finally {
+    dc.registerBackendWorkspaceManualReader(null);
+    resetRuntimeMachineState();
+    globalThis.window = prevWindow;
+    globalThis.localStorage = prevStorage;
+    globalThis.CustomEvent = prevCustomEvent;
+  }
+});

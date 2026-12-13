@@ -1006,8 +1006,8 @@ impl ApiService {
         let targets_border_cut =
             entry.get("target_stage").and_then(Value::as_str) == Some("border_cut");
         let mut input = workflow["input"].as_object().cloned().unwrap_or_default();
+        input.retain(|key, _| !key.starts_with('_'));
         input.remove("workflow_id");
-        input.remove("_artifacts");
         input.remove("manual_params");
         input.remove("feedback_params");
         input.remove("feedback_border_cut_params");
@@ -1048,17 +1048,44 @@ impl ApiService {
         let use_object_target = CONN_HINT_KEYS
             .iter()
             .any(|k| object.get(*k).is_some_and(|v| !v.is_null()));
+        let target_req_snapshot = if use_object_target {
+            object.clone()
+        } else {
+            input.clone()
+        };
+        self.inject_link_capacity_for_request(&target_req_snapshot, &mut input);
+        // 反馈重生成沿用原任务生成时的路线与对刀起点，不被后来改动的新全局开关偷换（C1-4）
+        let inherited_route = workflow
+            .pointer("/artifacts/engrave_route")
+            .and_then(Value::as_str)
+            .or_else(|| input.get("engrave_route").and_then(Value::as_str))
+            .or_else(|| input.get("mode").and_then(Value::as_str))
+            .and_then(|s| match s.trim().to_ascii_lowercase().as_str() {
+                "image" | "raster" => Some(crate::engrave_route::EngraveRoute::Image),
+                "vector" | "outline" => Some(crate::engrave_route::EngraveRoute::Vector),
+                _ => None,
+            })
+            .unwrap_or_else(|| self.engrave_route());
+        let inherited_origin = workflow
+            .pointer("/artifacts/origin")
+            .and_then(Value::as_str)
+            .or_else(|| input.get("origin").and_then(Value::as_str))
+            .and_then(|s| match s.trim().to_ascii_lowercase().as_str() {
+                "center" => Some(laser_core::engine::TextOrigin::Center),
+                "lower_left" => Some(laser_core::engine::TextOrigin::LowerLeft),
+                _ => None,
+            })
+            .unwrap_or_else(|| self.text_origin());
         let mut artifacts = match workflow["source_type"].as_str() {
             Some("text") => {
-                let target_req = if use_object_target { object } else { &input };
-                let general_library =
-                    self.material_library_for_request(target_req, MaterialPurpose::General)?;
+                let general_library = self
+                    .material_library_for_request(&target_req_snapshot, MaterialPurpose::General)?;
                 generate_text_artifacts(
                     &input,
                     self.generated_root.as_deref(),
                     &general_library,
-                    self.engrave_route(),
-                    self.text_origin(),
+                    inherited_route,
+                    inherited_origin,
                 )?
             }
             Some("draw") => {
@@ -1118,11 +1145,10 @@ impl ApiService {
                         draw_roots.push(extra.clone());
                     }
                 }
-                let target_req = if use_object_target { object } else { &input };
-                let general_library =
-                    self.material_library_for_request(target_req, MaterialPurpose::General)?;
-                let photo_library =
-                    self.material_library_for_request(target_req, MaterialPurpose::Photo)?;
+                let general_library = self
+                    .material_library_for_request(&target_req_snapshot, MaterialPurpose::General)?;
+                let photo_library = self
+                    .material_library_for_request(&target_req_snapshot, MaterialPurpose::Photo)?;
                 generate_draw_artifacts_with_caches(
                     &input,
                     Some(root),
@@ -1130,7 +1156,7 @@ impl ApiService {
                         general: &general_library,
                         photo: &photo_library,
                     },
-                    self.engrave_route(),
+                    inherited_route,
                     self.remembered_air_assist(&input),
                     GenerationCaches {
                         twin_bundle: Some(&self.twin_bundle_cache),
@@ -1165,9 +1191,8 @@ impl ApiService {
                     }
                 }
                 input.remove("defer_gcode");
-                let target_req = if use_object_target { object } else { &input };
-                let photo_library =
-                    self.material_library_for_request(target_req, MaterialPurpose::Photo)?;
+                let photo_library = self
+                    .material_library_for_request(&target_req_snapshot, MaterialPurpose::Photo)?;
                 generate_image_or_gcode_artifacts_with_caches(
                     &input,
                     self.upload_root.as_deref(),
@@ -1196,6 +1221,7 @@ impl ApiService {
             .get("gcode_sha256")
             .and_then(Value::as_str)
             .ok_or("缺少新 SHA")?;
+        input.retain(|key, _| !key.starts_with('_'));
         input.remove("image_data_url");
         input.remove("scene_json");
         input.remove("feedback_params");

@@ -29,10 +29,15 @@ import {
   shouldAutoDisconnectOnFormChange,
   syncHardwareMachineFeatures,
   syncHardwareWorkspaceLimits,
+  syncVerifiedCapabilitiesFromSystemInfo,
 } from "./deviceConnection.js";
 import { drawTargetReady } from "./drawConnection.js";
 import { writeMachineMotion } from "./fillOptions.js";
-import { clearTargetMachineProfile, hydrateMachineProfilesFromSystemInfo } from "./machineProfileSync.js";
+import {
+  applyAuthoritativeMachineProfilesSnapshot,
+  clearTargetMachineProfile,
+  hydrateMachineProfilesFromSystemInfo,
+} from "./machineProfileSync.js";
 import { advanceMaterialWriteGeneration, notifyMaterialsUpdated } from "./materialSelectState.js";
 import { useDeviceConnection } from "./useDeviceConnection.js";
 import { CyberBackground } from "./components/CyberBackground.jsx";
@@ -146,6 +151,7 @@ function App() {
   const [showSettingsModal, setShowSettingsModal] = useState(false);
   const [showCloseModal, setShowCloseModal] = useState(false);
   const startupProbeRef = useRef({ done: false, cancelled: false, timer: null });
+  const lastVerifiedCapsSigRef = useRef("");
   const connectionStatusRef = useRef(connectionStatus);
   connectionStatusRef.current = connectionStatus;
 
@@ -183,8 +189,11 @@ function App() {
       setConnectionStatus(outcome.status);
       if (outcome.connected) {
         if (!outcome.deferredHandshake) {
+          if (outcome.machineProfiles) {
+            applyAuthoritativeMachineProfilesSnapshot(outcome.machineProfiles);
+          }
           const synced = syncHardwareWorkspaceLimits(outcome.machineLimits, saved, undefined, outcome.handshakeMeta);
-          if (synced?.identity_changed_notice) {
+          if (!outcome.profileClearedByBackend && synced?.identity_changed_notice) {
             void clearTargetMachineProfile(saved);
           }
           syncHardwareMachineFeatures(outcome.status?.features ?? null, saved);
@@ -433,6 +442,33 @@ function App() {
       });
       if (!cancelled && isCurrent() && res.ok && res.data?.success && res.data?.result?.mcp) {
         const result = res.data.result;
+        const verifiedCaps = result.verified_connection_capabilities;
+        if (verifiedCaps && typeof verifiedCaps === "object" && verifiedCaps.target_key) {
+          const capsSig = JSON.stringify({
+            target_key: verifiedCaps.target_key,
+            verified_at: verifiedCaps.verified_at || 0,
+            air_assist: verifiedCaps.air_assist || null,
+            machine_limits: verifiedCaps.machine_limits || null,
+          });
+          if (capsSig !== lastVerifiedCapsSigRef.current) {
+            lastVerifiedCapsSigRef.current = capsSig;
+            const syncedVerified = syncVerifiedCapabilitiesFromSystemInfo(verifiedCaps);
+            if (syncedVerified.machineLimits && syncedVerified.targetKey) {
+              writeMachineMotion(syncedVerified.machineLimits, syncedVerified.targetKey);
+            }
+          }
+        }
+        const verifiedAirForTarget = (targetKey) => {
+          if (!verifiedCaps?.target_key || !verifiedCaps?.air_assist || !targetKey) return undefined;
+          if (
+            !backendTargetMatchesLocal(verifiedCaps.target_key, targetKey, {
+              allowEmptyLocalTarget: false,
+            })
+          ) {
+            return undefined;
+          }
+          return verifiedCaps.air_assist;
+        };
         if (result.laser_connected === false) {
           const cur = connectionStatusRef.current;
           const newerThanLocalCheck = !cur?.checkedAt || reqStartedAt > Number(cur.checkedAt);
@@ -493,6 +529,9 @@ function App() {
               && a.deferred_handshake === b.deferred_handshake
             );
           };
+          const matchedVerifiedAir = !nextLive?.deferred_handshake
+            ? verifiedAirForTarget(connectedTargetKey)
+            : undefined;
           if (
             !cur?.connected
             && newerThanLocalCheck
@@ -510,6 +549,7 @@ function App() {
               summary: "已连接",
               syncedOffline: false,
               liveStatus: nextLive,
+              ...(matchedVerifiedAir ? { airAssist: matchedVerifiedAir } : {}),
             }));
           } else if (
             cur?.connected
@@ -520,13 +560,19 @@ function App() {
           ) {
             setConnectionStatus((prev) => {
               if (!prev?.connected) return prev;
-              if (sameLiveStatus(prev.liveStatus || null, nextLive)) return prev;
+              const liveUnchanged = sameLiveStatus(prev.liveStatus || null, nextLive);
+              const airChanged = Boolean(
+                matchedVerifiedAir
+                && (prev.airAssist?.state !== matchedVerifiedAir.state
+                  || prev.airAssist?.command !== matchedVerifiedAir.command),
+              );
+              const clearedDeferred = Boolean(prev.deferredHandshake && nextLive && !nextLive.deferred_handshake);
+              if (liveUnchanged && !airChanged && !clearedDeferred) return prev;
               return {
                 ...prev,
                 liveStatus: nextLive,
-                ...(prev.deferredHandshake && nextLive && !nextLive.deferred_handshake
-                  ? { deferredHandshake: false }
-                  : {}),
+                ...(clearedDeferred ? { deferredHandshake: false } : {}),
+                ...(airChanged ? { airAssist: matchedVerifiedAir } : {}),
               };
             });
           }
@@ -914,6 +960,7 @@ function App() {
                 connectionStatus={connectionStatus}
                 setConnectionStatus={setConnectionStatus}
                 onOpenConnection={openConnectionModal}
+                dryRunStatus={dryRunStatus}
               />
             )}
             {currentPath === "/twin" && (
@@ -1023,6 +1070,7 @@ function App() {
         onPendingCountChange={setApprovalCount}
         onPendingTargetsChange={setPendingApprovalTargets}
         pendingApprovalSig={uiPollHints.pendingApprovalSig}
+        dryRunStatus={dryRunStatus}
       />
 
       <AiPreviewCenter
@@ -1032,6 +1080,7 @@ function App() {
         onOpenConnection={openConnectionModal}
         aiPreviewSig={uiPollHints.aiPreviewSig}
         connectionStatus={connectionStatus}
+        dryRunStatus={dryRunStatus}
       />
 
       <VoiceDeviceAllowModal

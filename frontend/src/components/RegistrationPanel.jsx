@@ -221,7 +221,13 @@ export default function RegistrationPanel({
     try {
       const res = await postJson("/api/device/pointer-fire", req);
       if (res.ok && res.data?.success) {
-        log(`点射完成（S${req.power}，${req.duration_ms} ms），激光已关闭`, "ok");
+        if (res.data?.result?.dry_run || res.data?.result?.laser_on === false) {
+          const msg = "空跑模式已拦截出光（强制 S0），未产生激光光斑";
+          log(`点射完成：${msg}`, "warn");
+          showAlert(msg, { title: "空跑模式已拦截出光", tone: "warning" });
+        } else {
+          log(`点射完成（S${req.power}，${req.duration_ms} ms），激光已关闭`, "ok");
+        }
       } else {
         const reason = (typeof res.data?.result === "string" && res.data.result) || "点射没有完成";
         log(`点射没有完成：${reason}`, "error");

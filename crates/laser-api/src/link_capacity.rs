@@ -92,6 +92,32 @@ pub(crate) fn link_rate_warning(feed: f64, lines_per_sec: f64, advice: LinkAdvic
     )
 }
 
+/// 统一的光栅位图通信上限评估：读取后端注入的 `_link_lines_per_sec`，
+/// 超出安全裕度时返回中文警告文案与 `artifacts.link_feed_limit` 结构化信息，不改动本次速度。
+pub(crate) fn evaluate_raster_link_warning(
+    object: &serde_json::Map<String, serde_json::Value>,
+    feed_mm_per_min: f64,
+    gcode_lines: usize,
+    estimated_seconds: f64,
+) -> Option<(String, serde_json::Value)> {
+    let lines_per_sec = object
+        .get(INTERNAL_KEY)
+        .and_then(serde_json::Value::as_f64)?;
+    let advice = link_feed_advice(
+        feed_mm_per_min,
+        gcode_lines,
+        estimated_seconds,
+        lines_per_sec,
+    )?;
+    let warning = link_rate_warning(feed_mm_per_min, lines_per_sec, advice);
+    let meta = serde_json::json!({
+        "suggested_feed_rate": advice.suggested_feed,
+        "needed_lines_per_sec": (advice.needed_lines_per_sec * 10.0).round() / 10.0,
+        "link_lines_per_sec": lines_per_sec,
+    });
+    Some((warning, meta))
+}
+
 fn now_secs() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -352,6 +378,18 @@ pub(crate) fn link_capacity_status_from_settings(
 }
 
 impl ApiService {
+    /// 先剔除客户端传入的 `_link_lines_per_sec`，再按目标机器注入后端实测通信上限（行 / 秒）。
+    pub(crate) fn inject_link_capacity_for_request(
+        &self,
+        target_req: &serde_json::Map<String, serde_json::Value>,
+        generation_input: &mut serde_json::Map<String, serde_json::Value>,
+    ) {
+        generation_input.remove(INTERNAL_KEY);
+        if let Some(lines_per_sec) = self.link_capacity_for_request(target_req) {
+            generation_input.insert(INTERNAL_KEY.into(), serde_json::json!(lines_per_sec));
+        }
+    }
+
     /// 生成预览时这台机器的通信上限（行 / 秒）：目标按工时自校准同样的规则确定，没测过为 `None`。
     pub(crate) fn link_capacity_for_request(
         &self,
@@ -462,7 +500,7 @@ impl ApiService {
             None,
             self.is_manual_workbench_caller(ctx),
         ) {
-            Ok(job_id) => job_id,
+            Ok(outcome) => outcome.job_id,
             Err(response) => return response,
         };
         let seconds = elapsed

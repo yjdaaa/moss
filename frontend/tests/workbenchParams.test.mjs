@@ -778,7 +778,9 @@ test("中间调（r107）：为 1 不提交，越界报错，摘要与回填一�
   assert.deepEqual(payload("1"), { image_mode: "jarvis" });
   assert.deepEqual(payload("1.25"), { image_mode: "jarvis", midtone_gamma: 1.25 });
   assert.deepEqual(payload("0.7"), { image_mode: "jarvis", midtone_gamma: 0.7 });
-  for (const bad of ["0.3", "2.5", "abc"]) assert.match(payload(bad).error, /中间调/, bad);
+  assert.deepEqual(payload("0.4"), { image_mode: "jarvis", midtone_gamma: 0.4 });
+  assert.deepEqual(payload("2.5"), { image_mode: "jarvis", midtone_gamma: 2.5 });
+  for (const bad of ["0.3", "2.6", "abc"]) assert.match(payload(bad).error, /中间调/, bad);
   assert.equal(midtoneLabel(""), "1.00 · 不调整");
   assert.equal(midtoneLabel("1.3"), "1.30 · 更深");
   assert.equal(midtoneLabel("0.8"), "0.80 · 更浅");
@@ -947,4 +949,131 @@ test("A2-3：工作台预览签名纳入材料库推荐线距 pixelSizeMm（含�
     pixelSizeMm: 0.15,
   });
   assert.notEqual(custom010, custom015, "自定义功率速度时线距仍来自材料库，线距变化也必须标过期");
+});
+
+test("C1-6：最近任务仅在手动或反馈调参时开启自定义、补回填充/切割/走刀/雕刻路线，中间调区间对齐 0.4~2.5", async () => {
+  const fs = await import("node:fs");
+  const path = (await import("node:path")).default;
+  const { fileURLToPath } = await import("node:url");
+  const { recentTaskRecall, resolveImageMidtone } = await import("../src/workbenchParams.js");
+
+  // 1) 普通材料库参数任务（无 manual_params / regenerated_from）：即使有 actual_params 也不强开自定义
+  const libraryText = {
+    workflow_id: "wf-lib-text",
+    source_type: "text",
+    input: {
+      text: "铭牌",
+      font_size_mm: 10,
+      laser_mode: "engrave",
+      text_fill: "fill",
+      material: "椴木",
+      thickness_mm: 3,
+      fill_options: { grouping: "individual", angle_deg: 45, cross_hatch: true, bidirectional: false, overscan_mm: 3.5 },
+      cut_options: { kerf_mm: 0.12, overcut_mm: 0.4, lead_in_mm: 1.2, lead_out_mm: 0, lead_angle_deg: 60 },
+      path_options: { prefer_corners: false, remove_overlaps: false },
+    },
+    artifacts: {
+      engrave_route: "image",
+      actual_params: { laser_max_power: 420, power_scale: 1000, feed_rate: 1800, passes: 1 },
+    },
+  };
+  const recLib = recentTaskRecall(libraryText);
+  assert.equal(recLib.custom, undefined, "普通材料库任务回填不得强开自定义参数");
+  assert.equal(recLib.engraveRoute, "image", "文字任务回填必须保留原雕刻路线");
+  assert.deepEqual(recLib.fillSettingsPatch, {
+    grouping: "individual",
+    angleDeg: "45",
+    crossHatch: true,
+    bidirectional: false,
+    overscanAuto: false,
+    overscanMm: "3.5",
+    kerfMm: "0.12",
+    tabMode: "off",
+    overcutMm: "0.4",
+    leadInMm: "1.2",
+    leadOutMm: "0",
+    leadAngleDeg: "60",
+    preferCorners: false,
+    removeOverlaps: false,
+  });
+
+  // 2) 含 input.manual_params 或 regenerated_from 时才打开自定义参数
+  const manualText = {
+    ...libraryText,
+    workflow_id: "wf-manual-text",
+    input: {
+      ...libraryText.input,
+      manual_params: { power_percent: 65, feed_rate: 1200, passes: 2 },
+    },
+    artifacts: {
+      ...libraryText.artifacts,
+      actual_params: { laser_max_power: 650, power_scale: 1000, feed_rate: 1200, passes: 2 },
+    },
+  };
+  assert.deepEqual(recentTaskRecall(manualText).custom, { power: "65", feed: "1200", passes: "2" });
+
+  const regenText = {
+    ...libraryText,
+    workflow_id: "wf-regen-text",
+    regenerated_from: "wf-lib-text",
+    artifacts: {
+      ...libraryText.artifacts,
+      actual_params: { laser_max_power: 520, power_scale: 1000, feed_rate: 1500, passes: 1 },
+    },
+  };
+  assert.deepEqual(recentTaskRecall(regenText).custom, { power: "52", feed: "1500", passes: "1" });
+
+  // 3) G-code 任务不打开自定义，且 HomePage.handleRecallTask 无 recall.custom 时必须显式关闭 customParams
+  const gcodeWf = {
+    workflow_id: "wf-gcode",
+    source_type: "gcode",
+    input: { material: "椴木", thickness_mm: 3, gcode_file: "uploads/demo.gcode" },
+    artifacts: { actual_params: { laser_max_power: 500, power_scale: 1000, feed_rate: 1200, passes: 1 } },
+  };
+  assert.equal(recentTaskRecall(gcodeWf).custom, undefined);
+
+  const frontendRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+  const homeSrc = fs.readFileSync(path.join(frontendRoot, "src/pages/HomePage.jsx"), "utf8");
+  const recallStart = homeSrc.indexOf("const handleRecallTask =");
+  const recallBlock = homeSrc.slice(recallStart, homeSrc.indexOf("addLog(", recallStart) + 120);
+  assert.match(recallBlock, /setCustomParams\(false\)/, "回填非自定义/G-code 任务时必须显式关闭自定义参数");
+  assert.match(recallBlock, /fillSettingsPatch/, "回填时必须恢复填充/切割/走刀设置");
+  assert.match(recallBlock, /engraveRoute/, "回填文字任务时必须恢复雕刻路线");
+
+  // 4) 中间调区间对齐后端 0.4 ~ 2.5，滑块夹紧在 0.5 ~ 2.0，超出滑块范围仍显示并提交实际值，且不破坏 r111 未动过不提交逻辑
+  for (const okVal of ["0.4", "0.45", "2.3", "2.5"]) {
+    const resolved = resolveImageMidtone({ midtoneGamma: okVal, midtoneTouched: true, machineMidtoneGamma: 1.2 });
+    assert.equal(resolved.error, undefined, `中间调 ${okVal} 应通过前端校验`);
+    assert.equal(resolved.displayValue, Number(okVal));
+    assert.equal(resolved.shouldSubmit, true);
+    assert.equal(resolved.submitValue, Number(okVal));
+    assert.ok(resolved.sliderValue >= 0.5 && resolved.sliderValue <= 2, `滑块位置应夹紧在 0.5~2（${okVal}）`);
+    assert.deepEqual(
+      imageParamsPayload({
+        imageMode: "jarvis",
+        extras: { ...DEFAULT_IMAGE_EXTRAS, midtoneGamma: okVal },
+        midtoneTouched: true,
+      }),
+      { image_mode: "jarvis", midtone_gamma: Number(okVal) },
+    );
+  }
+  assert.equal(midtoneLabel("0.4", { midtoneTouched: true }), "0.40 · 更浅");
+  assert.equal(midtoneLabel("2.45", { midtoneTouched: true }), "2.45 · 更深");
+  for (const badVal of ["0.39", "2.51"]) {
+    assert.match(
+      imageParamsPayload({
+        imageMode: "jarvis",
+        extras: { ...DEFAULT_IMAGE_EXTRAS, midtoneGamma: badVal },
+        midtoneTouched: true,
+      }).error,
+      /0\.4 ~ 2\.5/,
+    );
+  }
+  // r111 保护：未动过时仍不提交，且使用机器值（含 0.4 / 2.4）
+  const untouched = resolveImageMidtone({ midtoneGamma: "", midtoneTouched: false, machineMidtoneGamma: 2.4 });
+  assert.equal(untouched.source, "machine");
+  assert.equal(untouched.displayValue, 2.4);
+  assert.equal(untouched.sliderValue, 2);
+  assert.equal(untouched.shouldSubmit, false);
+  assert.equal(untouched.submitValue, null);
 });

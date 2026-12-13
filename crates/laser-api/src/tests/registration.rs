@@ -1237,3 +1237,77 @@ fn registered_preview_checks_work_area_and_inherits_metadata() {
         "外部裸上传 G-code 对位预览不受默认 100×100 幅面拦截: {ext_res}"
     );
 }
+
+#[test]
+fn dry_run_pointer_fire_and_framing_report_laser_off_and_dry_run_receipt() {
+    let (service, lines, _) = pointer_service("Idle", "1000", None);
+    service.dry_run.enable(Some(2000)).unwrap();
+
+    // 1. 空跑期点射：回执必须诚实返回 dry_run:true、laser_on:false、power:0 及拦截文案，线上全 S0
+    let pf = post_json(
+        &service,
+        "/api/device/pointer-fire",
+        &fire_body(serde_json::json!({ "power": 10, "duration_ms": 100 })),
+    );
+    assert_eq!(pf["success"], true, "{pf}");
+    assert_eq!(pf["result"]["dry_run"], true, "{pf}");
+    assert_eq!(pf["result"]["laser_on"], false, "{pf}");
+    assert_eq!(pf["result"]["power"], 0, "{pf}");
+    assert!(
+        pf["result"]["message"]
+            .as_str()
+            .unwrap_or("")
+            .contains("空跑"),
+        "{pf}"
+    );
+    assert!(
+        !lines.lock().unwrap().iter().any(|l| l.contains("S10")),
+        "空跑期点射线上不得含 S10: {:?}",
+        lines.lock().unwrap()
+    );
+
+    // 2. 空跑期带功率走边框：回执必须返回 dry_run:true、laser_on:false，线上全 S0
+    lines.lock().unwrap().clear();
+    let fr = post_json(
+        &service,
+        "/api/device/framing",
+        &serde_json::json!({
+            "min_x": 0,
+            "min_y": 0,
+            "max_x": 20,
+            "max_y": 20,
+            "power": 50,
+            "feed_rate": 2000,
+            "connection_mode": "network",
+            "network_host": "127.0.0.1",
+            "network_telnet_port": 23
+        }),
+    );
+    assert_eq!(fr["success"], true, "{fr}");
+    assert_eq!(fr["result"]["dry_run"], true, "{fr}");
+    assert_eq!(fr["result"]["laser_on"], false, "{fr}");
+    assert!(
+        fr["result"]["message"]
+            .as_str()
+            .unwrap_or("")
+            .contains("空跑"),
+        "{fr}"
+    );
+    assert!(
+        !lines.lock().unwrap().iter().any(|l| l.contains("S50")),
+        "空跑期走边框线上不得含 S50: {:?}",
+        lines.lock().unwrap()
+    );
+
+    // 3. 关闭空跑后恢复真实回执：laser_on:true、power:10、不带 dry_run
+    service.dry_run.disable();
+    let pf_real = post_json(
+        &service,
+        "/api/device/pointer-fire",
+        &fire_body(serde_json::json!({ "power": 10, "duration_ms": 100 })),
+    );
+    assert_eq!(pf_real["success"], true, "{pf_real}");
+    assert_eq!(pf_real["result"]["laser_on"], true, "{pf_real}");
+    assert_eq!(pf_real["result"]["power"], 10, "{pf_real}");
+    assert!(pf_real["result"].get("dry_run").is_none(), "{pf_real}");
+}

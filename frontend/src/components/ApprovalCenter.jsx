@@ -33,6 +33,7 @@ import {
 } from "../approvalState.js";
 import { createSigGatedPoller } from "../pollGuard.js";
 import { resolveSoftLimitSendWarning } from "../deviceConnection.js";
+import { formatDryRunConfirmNotice } from "../laserBenchPrompt.js";
 import { SendOverlay } from "./SendOverlay.jsx";
 import { voiceApi } from "../voiceApi.js";
 import { applyJobPoll, markStopRequested, jobSafetyNotice, startJobPolling } from "../approvalJobMonitor.js";
@@ -98,6 +99,7 @@ export function ApprovalCenter({
   onPendingCountChange,
   onPendingTargetsChange = null,
   pendingApprovalSig = null,
+  dryRunStatus = null,
 }) {
   const [pending, setPending] = useState([]);
   const [offset, setOffset] = useState(0);
@@ -408,6 +410,7 @@ export function ApprovalCenter({
   const isWorkflow = shown?.kind === "workflow_confirm_send";
   const approvalWarnings = resolveApprovalWarnings(shown, details, resolveSoftLimitSendWarning);
   const privateOnly = approvedInPrivateWindow(shown?.kind);
+  const dryRunNotice = !privateOnly && shown?.kind !== "agent_run" ? formatDryRunConfirmNotice(dryRunStatus) : "";
   // n67：独立安全窗口已取消，改为跳到语音中心“隐私与家居 → 家居 → 家居审批”
   const openPrivateApproval = () => {
     requestVoiceFocus(HOME_APPROVALS);
@@ -457,6 +460,11 @@ export function ApprovalCenter({
           </div>
         </div>
             <div className="mat-modal-body">
+              {dryRunNotice && (
+                <div className="wb-stale-notice" id="approval-dry-run-notice" role="status">
+                  {dryRunNotice}
+                </div>
+              )}
               {pending.length > 1 && (
                 <div className="approval-queue">还有 {pending.length - 1} 个请求等待处理</div>
               )}

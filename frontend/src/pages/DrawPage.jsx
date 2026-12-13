@@ -97,6 +97,7 @@ import {
   normalizeDrawLayersState,
   pruneDeletedLayerElements,
   removeElementsFromDrawLayers,
+  resetDrawLayerParams,
   resolveDrawLayersMembership,
   resolveEngraveLayerVectorStyle,
   resolveLayerAssignmentButtons,
@@ -106,6 +107,7 @@ import {
 import {
   buildDrawFramingPayload,
   checkDerivedDrawAdoption,
+  drawFeedbackInputs,
   drawFramingOutlineError,
   selectedElementIds,
   computeSceneRevision,
@@ -278,7 +280,6 @@ export function DrawPage({
     prevHasAssignedRef.current = hasAssignedLayers;
   }, [hasAssignedLayers]);
   const selectedIdsList = selectionKey ? selectionKey.split(",").filter(Boolean) : [];
-  const layerAssignButtons = resolveLayerAssignmentButtons(canvasElements, selectedIdsList, layersState);
   void featuresTick;
   const airCapability = resolveAirAssistCapability(form, connectionStatus);
   const formRef = useRef(form);
@@ -355,6 +356,9 @@ export function DrawPage({
     layersCounts: layersMembership.counts,
     engraveLayerStyle,
     connectionStatus,
+  });
+  const layerAssignButtons = resolveLayerAssignmentButtons(canvasElements, selectedIdsList, layersState, {
+    surfaceOnlyMaterial: isSurfaceOnlyLibMat,
   });
 
   const {
@@ -768,35 +772,42 @@ export function DrawPage({
     airCapability,
     engraveVectorStyle: engraveLayerStyle,
   });
-  const currentFormSig = drawGenerationSignature({ ...form, vector_style: effectiveVectorStyle }, {
-    enabled: !hasAssignedLayers && customParams,
-    power: customPower,
-    feed: customFeed,
-    passes: customPasses,
-    presetParams: !hasAssignedLayers && hasRec
-      ? `${recPowerPct}/${recFeedMpm}/${recPasses}${recPixelSizeMm != null ? `/${recPixelSizeMm}` : ""}`
-      : "",
-    pixelSizeMm: !hasAssignedLayers && hasRec ? recPixelSizeMm : null,
-    vectorRasterFallback,
-    workArea: `${maxWidthMm}x${maxHeightMm}`,
-    ...(layersSig ? { layersSig } : {}),
-    // 矢量看填充设置与选区，光栅扫描（含插入图片触发光栅回退）看过扫描 / 双向 / 扫描偏移（自动过扫描随机器加速度变）
-    fill: hasAssignedLayers
-      ? (() => {
-          const sig = drawLayersFillSignature(fillSettings, {
-            hasImageLayer: layersMembership.counts.image > 0,
-            hasEngraveLayer: layersMembership.counts.engrave > 0,
-            hasCutLayer: layersMembership.counts.cut > 0,
-            engraveStyle: engraveLayerStyle,
-          });
-          return sig ? sig + JSON.stringify(motionPayload) : "";
-        })()
-      : drawMode === "vector" && !vectorRasterFallback
-        ? fillSettingsSignature(fillSettings, drawVectorLayerFlags(effectiveVectorStyle)) + JSON.stringify(motionPayload) + (selectedOnly ? `|sel:${selectionKey}` : "")
-        : drawMode === "raster" || vectorRasterFallback
-          ? rasterScanSignature(fillSettings) + JSON.stringify(motionPayload)
-          : "",
-  }, hasAssignedLayers && layersMembership.counts.image > 0 ? "image" : engraveRoute);
+  const buildDrawFormSig = (customOverride = null) => {
+    const useCustom = customOverride ? Boolean(customOverride.customParams) : customParams;
+    const effPower = customOverride ? customOverride.customPower : customPower;
+    const effFeed = customOverride ? customOverride.customFeed : customFeed;
+    const effPasses = customOverride ? customOverride.customPasses : customPasses;
+    return drawGenerationSignature({ ...form, vector_style: effectiveVectorStyle }, {
+      enabled: !hasAssignedLayers && useCustom,
+      power: effPower,
+      feed: effFeed,
+      passes: effPasses,
+      presetParams: !hasAssignedLayers && hasRec
+        ? `${recPowerPct}/${recFeedMpm}/${recPasses}${recPixelSizeMm != null ? `/${recPixelSizeMm}` : ""}`
+        : "",
+      pixelSizeMm: !hasAssignedLayers && hasRec ? recPixelSizeMm : null,
+      vectorRasterFallback,
+      workArea: `${maxWidthMm}x${maxHeightMm}`,
+      ...(layersSig ? { layersSig } : {}),
+      // 矢量看填充设置与选区，光栅扫描（含插入图片触发光栅回退）看过扫描 / 双向 / 扫描偏移（自动过扫描随机器加速度变）
+      fill: hasAssignedLayers
+        ? (() => {
+            const sig = drawLayersFillSignature(fillSettings, {
+              hasImageLayer: layersMembership.counts.image > 0,
+              hasEngraveLayer: layersMembership.counts.engrave > 0,
+              hasCutLayer: layersMembership.counts.cut > 0,
+              engraveStyle: engraveLayerStyle,
+            });
+            return sig ? sig + JSON.stringify(motionPayload) : "";
+          })()
+        : drawMode === "vector" && !vectorRasterFallback
+          ? fillSettingsSignature(fillSettings, drawVectorLayerFlags(effectiveVectorStyle)) + JSON.stringify(motionPayload) + (selectedOnly ? `|sel:${selectionKey}` : "")
+          : drawMode === "raster" || vectorRasterFallback
+            ? rasterScanSignature(fillSettings) + JSON.stringify(motionPayload)
+            : "",
+    }, hasAssignedLayers && layersMembership.counts.image > 0 ? "image" : engraveRoute);
+  };
+  const currentFormSig = buildDrawFormSig();
   const previewStale = Boolean(workflowId) && isDrawPreviewStale(previewSnap, {
     sceneRev,
     formSig: currentFormSig,
@@ -1344,6 +1355,7 @@ export function DrawPage({
       totalLines: sendProgress.total,
       safetyWarning,
       sendWarnings: sendProgress?.warnings,
+      dryRunStatus,
     });
     const confirmed = await showConfirm(resumePrompt.message, {
       title: resumePrompt.title,
@@ -1491,7 +1503,11 @@ export function DrawPage({
       if (isApprovalRequiredResponse(res)) {
         setFramingNote("边框对位请求已提交，正在等待桌面端批准");
       } else if (res?.ok && res?.data?.success) {
-        setFramingNote("边框对位移动已完成，可核对位置后点「确认发送」");
+        setFramingNote(
+          res?.data?.result?.dry_run
+            ? "走边框已完成（空跑模式已拦截出光），可核对位置后点「确认发送」"
+            : "边框对位移动已完成，可核对位置后点「确认发送」",
+        );
       } else {
         setFramingNote("边框对位未完成，请核对上方提示与设备连接");
       }
@@ -1643,9 +1659,19 @@ export function DrawPage({
       return;
     }
     previewActionSeqRef.current += 1;
+    const fbInputs = !hasAssignedLayers ? drawFeedbackInputs(workflow) : null;
+    if (fbInputs) {
+      setCustomParams(true);
+      setCustomPower(fbInputs.customPower);
+      setCustomFeed(fbInputs.customFeed);
+      setCustomPasses(fbInputs.customPasses);
+    }
+    const nextSnap = fbInputs
+      ? { ...guard.inheritedSnap, formSig: buildDrawFormSig(fbInputs) }
+      : guard.inheritedSnap;
     setWorkflowId(workflow.workflow_id);
     setResult({ success: true, result: workflow });
-    setPreviewSnap(guard.inheritedSnap);
+    setPreviewSnap(nextSnap);
     setConfirmOpen(false);
     setRepeatSend((current) => applyPreviewFingerprintSuccess(current, workflow.draw_lab?.content_fingerprint || ""));
     setStatus("调参预览已生成，尚未发送");
@@ -2017,6 +2043,7 @@ export function DrawPage({
               liveEls,
               liveSelected,
               targetKind,
+              { surfaceOnlyMaterial: isSurfaceOnlyLibMat },
             );
             if (outcome.error) {
               setStatus(outcome.error);
@@ -2051,6 +2078,12 @@ export function DrawPage({
               },
             };
             persistLayersWithScene(nextLayers);
+          }}
+          onResetLayerParams={(kind) => {
+            const nextLayers = resetDrawLayerParams(layersStateRef.current, kind);
+            persistLayersWithScene(nextLayers);
+            const labelMap = { image: "图片雕刻", engrave: "矢量雕刻", cut: "切割" };
+            setStatus(`已恢复「${labelMap[kind] || kind}」图层推荐参数`);
           }}
         />
 
@@ -2100,6 +2133,7 @@ export function DrawPage({
           sendAllowed={summaryAllowsSend}
           onCancel={() => setConfirmOpen(false)}
           onConfirm={confirmSend}
+          dryRunStatus={dryRunStatus}
           requireMovedAck={requiresMovedMaterialAcknowledgement(repeatSend)}
           movedAcknowledged={Boolean(repeatSend.movedMaterialAcknowledged)}
           onMovedAckChange={(value) =>

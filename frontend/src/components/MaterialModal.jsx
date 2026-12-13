@@ -60,8 +60,9 @@ export function buildMaterialSavePayload({
   targetThickness,
   paramsChanged = true,
   pruneMissingThicknesses = false,
+  surfaceOnly = false,
 }) {
-  const normalizedLaserMode = laserMode === "cut" || engravingMode === "cut" ? "cut" : "engrave";
+  const normalizedLaserMode = !surfaceOnly && (laserMode === "cut" || engravingMode === "cut") ? "cut" : "engrave";
   const normalizedEngravingMode = engravingMode === "outline" ? "outline" : "raster";
   const laserMaxPower = Math.round((Number(power) / 100) * 1000);
   const feedRate = Number.isFinite(Number(feedRateOverride)) && Number(feedRateOverride) > 0
@@ -82,6 +83,41 @@ export function buildMaterialSavePayload({
     passes: defaultPasses,
     pixel_size_mm: 0.1,
   };
+  if (surfaceOnly) {
+    const prev = existingThicknesses?.surface?.engrave?.[normalizedEngravingMode] || null;
+    const nextCell = prev
+      ? {
+          ...prev,
+          laser_min_power: prev.laser_min_power ?? 0,
+          laser_max_power: paramsChanged ? laserMaxPower : (prev.laser_max_power ?? laserMaxPower),
+          feed_rate: paramsChanged ? feedRate : (prev.feed_rate ?? feedRate),
+          travel_rate: prev.travel_rate ?? 3000,
+          threshold: prev.threshold ?? -1,
+          passes: prev.passes ?? defaultPasses,
+          pixel_size_mm: prev.pixel_size_mm ?? 0.1,
+        }
+      : { ...baseCell };
+    const payload = {
+      action: "save",
+      material,
+      surface: true,
+      thicknesses: {
+        surface: {
+          engrave: { [normalizedEngravingMode]: nextCell },
+        },
+      },
+      power_percent: Number(power),
+      speed_mms: speedMms,
+      laser_mode: "engrave",
+      engraving_mode: normalizedEngravingMode,
+      laser_max_power: laserMaxPower,
+      feed_rate: feedRate,
+    };
+    if (pruneMissingThicknesses) {
+      payload.prune_missing_thicknesses = true;
+    }
+    return payload;
+  }
   const thicknesses = {};
   for (const th of thickList) {
     const { matchedKey, cell: prev } = findExistingThickness(
@@ -160,6 +196,29 @@ function resolveInitialFeedRate(initialData) {
   return 1500;
 }
 
+/** 判断材料编辑弹窗初始数据是否对应仅含 `surface`（表面通用）条目的材料（C1-5）。 */
+export function isSurfaceOnlyModalData(initialData) {
+  if (!initialData || typeof initialData !== "object") return false;
+  const numericList = Array.isArray(initialData.thicknesses)
+    ? initialData.thicknesses.filter((t) => Number.isFinite(Number(t)) && Number(t) > 0)
+    : [];
+  if (numericList.length > 0) return false;
+  if (initialData.surface === true) return true;
+  if (String(initialData.target_thickness ?? "").trim() === "surface") return true;
+  if (
+    Array.isArray(initialData.thicknesses)
+    && initialData.thicknesses.some((t) => String(t ?? "").trim() === "surface")
+  ) {
+    return true;
+  }
+  const existing = initialData.existing_thicknesses;
+  if (existing && typeof existing === "object" && Object.prototype.hasOwnProperty.call(existing, "surface")) {
+    const hasNumericExisting = Object.keys(existing).some((k) => Number.isFinite(Number(k)) && Number(k) > 0);
+    if (!hasNumericExisting) return true;
+  }
+  return false;
+}
+
 function resolveInitialModalForm(initialData) {
   if (!initialData) {
     return {
@@ -167,6 +226,16 @@ function resolveInitialModalForm(initialData) {
       thicknessStr: "3",
       power: 50,
       feedRate: 1500,
+      isSurfaceOnly: false,
+    };
+  }
+  if (isSurfaceOnlyModalData(initialData)) {
+    return {
+      name: initialData.name || "",
+      thicknessStr: "表面通用（不分厚度）",
+      power: Number(initialData.power_percent || 50),
+      feedRate: resolveInitialFeedRate(initialData),
+      isSurfaceOnly: true,
     };
   }
   // 过滤“表面通用”非数字键（"surface"），避免把字面量塞进数字厚度输入框导致校验失败
@@ -183,6 +252,7 @@ function resolveInitialModalForm(initialData) {
     thicknessStr,
     power: Number(initialData.power_percent || 50),
     feedRate: resolveInitialFeedRate(initialData),
+    isSurfaceOnly: false,
   };
 }
 
@@ -192,6 +262,7 @@ function MaterialModalDialog({ initialData, connectedMachine = null, onClose, on
   const needsSaveTargetChoice = isEditing && hasConnectedMachine;
   const machineDisplayName = String(connectedMachine?.display_name || connectedMachine?.target || "").trim();
   const initialForm = resolveInitialModalForm(initialData);
+  const isSurfaceOnly = initialForm.isSurfaceOnly;
   const [name, setName] = useState(initialForm.name);
   const [thicknessStr, setThicknessStr] = useState(initialForm.thicknessStr);
   const [power, setPower] = useState(initialForm.power);
@@ -264,9 +335,10 @@ function MaterialModalDialog({ initialData, connectedMachine = null, onClose, on
 
     // r111：选“只改这台机器”时写入机器名册（source: "manual"），保留既有线距 / 照片中间调，不动通用库
     if (needsSaveTargetChoice && saveTarget === "machine") {
-      const parsedList = parseThicknessList(thicknessStr);
-      const rawTargetThick =
-        initialData?.target_thickness != null && String(initialData.target_thickness).trim() !== ""
+      const parsedList = isSurfaceOnly ? [] : parseThicknessList(thicknessStr);
+      const rawTargetThick = isSurfaceOnly
+        ? "surface"
+        : initialData?.target_thickness != null && String(initialData.target_thickness).trim() !== ""
           ? String(initialData.target_thickness).trim()
           : parsedList[0] != null
             ? String(parsedList[0])
@@ -333,8 +405,8 @@ function MaterialModalDialog({ initialData, connectedMachine = null, onClose, on
       return;
     }
 
-    const thickList = parseThicknessList(thicknessStr);
-    if (thickList.length === 0) {
+    const thickList = isSurfaceOnly ? [] : parseThicknessList(thicknessStr);
+    if (!isSurfaceOnly && thickList.length === 0) {
       setError("请至少输入一个有效的厚度（大于0的数字）");
       return;
     }
@@ -364,10 +436,11 @@ function MaterialModalDialog({ initialData, connectedMachine = null, onClose, on
       }
     }
 
-    // D9: 原子批量保存所有厚度，单次提交
+    // D9: 原子批量保存所有厚度，单次提交（surfaceOnly 原位更新表面通用条目，绝不新建数字厚度档）
     const payload = buildMaterialSavePayload({
       material: trimmedName,
       thickList,
+      surfaceOnly: isSurfaceOnly,
       power: powerNum,
       feedRate: roundedFeed,
       laserMode: initialData?.laser_mode,
@@ -486,7 +559,9 @@ function MaterialModalDialog({ initialData, connectedMachine = null, onClose, on
           </div>
 
           <div className="mat-field">
-            <label htmlFor="mat-f-thick">厚度规格（mm，多个厚度用逗号分隔）</label>
+            <label htmlFor="mat-f-thick">
+              {isSurfaceOnly ? "厚度规格（表面通用）" : "厚度规格（mm，多个厚度用逗号分隔）"}
+            </label>
             <input
               ref={thickInputRef}
               id="mat-f-thick"
@@ -494,10 +569,15 @@ function MaterialModalDialog({ initialData, connectedMachine = null, onClose, on
               type="text"
               placeholder="例如：2, 3, 5"
               value={thicknessStr}
-              disabled={busy || (needsSaveTargetChoice && saveTarget === "machine")}
+              disabled={busy || isSurfaceOnly || (needsSaveTargetChoice && saveTarget === "machine")}
               onChange={(e) => setThicknessStr(e.target.value)}
               autoComplete="off"
             />
+            {isSurfaceOnly ? (
+              <small className="lab-s-hint" id="mat-f-surface-hint">
+                表面通用雕刻条目不分厚度，保存时原位更新表面参数（不会新建 3 mm 厚度档）。
+              </small>
+            ) : null}
           </div>
 
           <div className="mat-field-row">

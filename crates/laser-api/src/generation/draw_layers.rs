@@ -655,6 +655,7 @@ pub(super) fn generate_draw_layers_artifacts(
     let mut combined_hull_points: Vec<(f64, f64)> = Vec::new();
 
     let mut raster_preview_layer: Option<(image::GrayImage, (f64, f64, f64, f64))> = None;
+    let mut raster_link_limit: Option<Value> = None;
     let mut raster_artifacts: Option<(
         RasterFieldMeta,
         ImageModeExtras,
@@ -758,6 +759,17 @@ pub(super) fn generate_draw_layers_artifacts(
             && !warnings.contains(&w)
         {
             warnings.push(w);
+        }
+        if let Some((warning, limit_meta)) = crate::link_capacity::evaluate_raster_link_warning(
+            object,
+            params.feed,
+            bundle.code_lines,
+            bundle.time_estimate.estimated_seconds,
+        ) {
+            if !warnings.contains(&warning) {
+                warnings.push(warning);
+            }
+            raster_link_limit = Some(limit_meta);
         }
         let meta = RasterFieldMeta::from_stage2(&spec, &stage2, &extras);
         raster_preview_layer = Some((
@@ -1136,6 +1148,9 @@ pub(super) fn generate_draw_layers_artifacts(
         "time_estimate".into(),
         time_estimate_json(&estimate, &motion),
     );
+    if let Some(limit_meta) = raster_link_limit {
+        res_map.insert("link_feed_limit".into(), limit_meta);
+    }
     if !warnings.is_empty() {
         res_map.insert("warnings".into(), json!(warnings));
     }

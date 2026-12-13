@@ -427,6 +427,11 @@ impl ApiService {
         } else {
             None
         };
+        let verified_capabilities = if include_mcp_details {
+            self.verified_connection_capabilities_json()
+        } else {
+            None
+        };
         if include_mcp_details
             && self.is_laser_connected()
             && let Some(state) = self.connected_target_snapshot()
@@ -501,6 +506,7 @@ impl ApiService {
                 "machine_profiles": machine_profiles,
                 "laser_framing_shape": self.framing_shape().as_str(),
                 "verified_connection_target_key": verified_target_key,
+                "verified_connection_capabilities": verified_capabilities,
                 "laser_connected": laser_connected,
                 "laser_connected_target_key": laser_connected_target_key,
                 "laser_live_status": laser_live_status,

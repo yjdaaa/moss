@@ -309,10 +309,34 @@ impl ApiService {
                             result.get("capabilities").and_then(|c| c.get("air_assist")),
                         );
                         if let Some(ref id) = identity
-                            && let Some(machine) = self.register_machine_on_handshake(&spec, id)
+                            && let Some(reg) =
+                                self.register_machine_on_handshake_detailed(&spec, id)
                             && let Some(map) = result.as_object_mut()
                         {
-                            map.insert("machine".into(), machine.to_json());
+                            map.insert("machine".into(), reg.machine.to_json());
+                            if reg.machine_swapped {
+                                map.insert("machine_swapped".into(), serde_json::json!(true));
+                                map.insert(
+                                    "profile_cleared".into(),
+                                    serde_json::json!(reg.profile_cleared),
+                                );
+                                map.insert("machine_profiles".into(), self.machine_profiles_json());
+                                if let Some(notice) = reg.swap_notice() {
+                                    self.emit_event(LaserEvent {
+                                        level: LaserEventLevel::Warn,
+                                        text: notice.clone(),
+                                        hint: Some(
+                                            "手填行程、加速度与扫描偏移已清零，请按新机器固件行程与实测重新校准"
+                                                .to_owned(),
+                                        ),
+                                        detail: None,
+                                    });
+                                    map.insert(
+                                        "machine_swap_notice".into(),
+                                        serde_json::json!(notice),
+                                    );
+                                }
+                            }
                         }
                     } else if let Some(machine) = self.machine_summary_for_target(&spec.describe())
                         && let Some(map) = result.as_object_mut()

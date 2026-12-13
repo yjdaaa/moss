@@ -100,7 +100,27 @@ impl ApiService {
             .unwrap_or("")
             .to_owned();
 
-        if let Some((cached, immutable)) = self.twin_bundle_cache.get(&gcode_file, &gcode_sha) {
+        let resolve_power_scale = |rec: &serde_json::Value| {
+            rec.get("artifacts")
+                .and_then(|a| a.get("actual_params"))
+                .and_then(|p| p.get("power_scale"))
+                .or_else(|| {
+                    rec.get("confirmation_snapshot")
+                        .and_then(|c| c.get("params"))
+                        .and_then(|p| p.get("power_scale"))
+                })
+                .or_else(|| rec.get("artifacts").and_then(|a| a.get("power_scale")))
+                .or_else(|| rec.get("input").and_then(|i| i.get("power_scale")))
+                .and_then(|v| v.as_f64())
+                .filter(|v| v.is_finite() && *v > 0.0)
+                .unwrap_or(1000.0)
+        };
+        let mut power_scale = resolve_power_scale(&record);
+
+        if let Some((cached, immutable)) =
+            self.twin_bundle_cache
+                .get(&gcode_file, &gcode_sha, power_scale)
+        {
             let cache_control = if immutable {
                 "private, max-age=3600, immutable"
             } else {
@@ -115,7 +135,8 @@ impl ApiService {
             );
         }
         if gcode_sha.is_empty()
-            && let Some(pending_bytes) = self.twin_bundle_cache.get_pending(&gcode_file)
+            && let Some(pending_bytes) =
+                self.twin_bundle_cache.get_pending(&gcode_file, power_scale)
         {
             return http_bytes_wire_with_cache(
                 200,
@@ -134,6 +155,7 @@ impl ApiService {
             && let Some(refreshed) =
                 self.load_record_payload(laser_runtime::RecordKind::Workflow, &workflow_id)
         {
+            power_scale = resolve_power_scale(&refreshed);
             gcode_sha = refreshed
                 .get("artifacts")
                 .and_then(|a| a.get("gcode_sha256"))
@@ -147,7 +169,10 @@ impl ApiService {
                 .map(str::trim)
                 .unwrap_or("")
                 .to_owned();
-            if let Some((cached, immutable)) = self.twin_bundle_cache.get(&gcode_file, &gcode_sha) {
+            if let Some((cached, immutable)) =
+                self.twin_bundle_cache
+                    .get(&gcode_file, &gcode_sha, power_scale)
+            {
                 let cache_control = if immutable {
                     "private, max-age=3600, immutable"
                 } else {
@@ -175,7 +200,10 @@ impl ApiService {
             ));
         };
         // 等待名额期间可能已有其他请求完成编译
-        if let Some((cached, immutable)) = self.twin_bundle_cache.get(&gcode_file, &gcode_sha) {
+        if let Some((cached, immutable)) =
+            self.twin_bundle_cache
+                .get(&gcode_file, &gcode_sha, power_scale)
+        {
             let cache_control = if immutable {
                 "private, max-age=3600, immutable"
             } else {
@@ -236,21 +264,6 @@ impl ApiService {
             ));
         }
 
-        let power_scale = record
-            .get("artifacts")
-            .and_then(|a| a.get("actual_params"))
-            .and_then(|p| p.get("power_scale"))
-            .or_else(|| {
-                record
-                    .get("confirmation_snapshot")
-                    .and_then(|c| c.get("params"))
-                    .and_then(|p| p.get("power_scale"))
-            })
-            .or_else(|| record.get("artifacts").and_then(|a| a.get("power_scale")))
-            .or_else(|| record.get("input").and_then(|i| i.get("power_scale")))
-            .and_then(|v| v.as_f64())
-            .filter(|v| v.is_finite() && *v > 0.0)
-            .unwrap_or(1000.0);
         let layer_spans: Vec<(usize, usize)> = record
             .get("artifacts")
             .and_then(|a| a.get("layers"))
@@ -285,8 +298,13 @@ impl ApiService {
             .is_some_and(|gen_root| resolved.starts_with(&gen_root));
         let immutable = !gcode_sha.is_empty() && in_generated_root;
         if !gcode_sha.is_empty() {
-            self.twin_bundle_cache
-                .insert(gcode_file, gcode_sha.clone(), bundle.clone(), immutable);
+            self.twin_bundle_cache.insert(
+                gcode_file,
+                gcode_sha.clone(),
+                power_scale,
+                bundle.clone(),
+                immutable,
+            );
         }
         let cache_control = if immutable {
             "private, max-age=3600, immutable"
@@ -491,7 +509,12 @@ impl ApiService {
                         );
                     }
                 };
-            let generation_input = self.with_remembered_work_area(&object);
+            let mut generation_input = self.with_remembered_work_area(&object);
+            if self.link_capacity_for_request(&object).is_some()
+                || generation_input.contains_key(crate::link_capacity::INTERNAL_KEY)
+            {
+                self.inject_link_capacity_for_request(&object, generation_input.to_mut());
+            }
             match generate_text_artifacts(
                 &generation_input,
                 self.generated_root
@@ -656,18 +679,10 @@ impl ApiService {
                         };
                     let mut generation_input = self.with_remembered_work_area(&object);
                     // r108：这台机器实测的通信上限只由后端注入，客户端带来的同名内部字段一律丢弃
-                    let link_capacity = self.link_capacity_for_request(&object);
-                    if link_capacity.is_some()
+                    if self.link_capacity_for_request(&object).is_some()
                         || generation_input.contains_key(crate::link_capacity::INTERNAL_KEY)
                     {
-                        let input = generation_input.to_mut();
-                        input.remove(crate::link_capacity::INTERNAL_KEY);
-                        if let Some(lines_per_sec) = link_capacity {
-                            input.insert(
-                                crate::link_capacity::INTERNAL_KEY.into(),
-                                serde_json::json!(lines_per_sec),
-                            );
-                        }
+                        self.inject_link_capacity_for_request(&object, generation_input.to_mut());
                     }
                     let uploaded_gcode_known_air =
                         (source_type == "gcode").then(|| self.remembered_air_assist(&object));
@@ -906,6 +921,7 @@ impl ApiService {
             }
         }
         self.apply_remembered_work_area(&mut object);
+        self.inject_link_capacity_for_request(&object.clone(), &mut object);
         let known_air = self.remembered_air_assist(&object);
         let mut draw_image_roots = self.preview_roots.clone();
         for extra in [self.generated_root.as_ref(), self.upload_root.as_ref()]

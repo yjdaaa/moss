@@ -264,20 +264,57 @@ function normalizeSafetyMeta(raw) {
   return Object.keys(out).length ? out : null;
 }
 
-function clearMachineMotionForTargetKey(targetKey, storage) {
-  if (!targetKey) return;
+/** 将后端 `laser_machine_profiles` 里的手填运动参数叠加到本地固件运动参数缓存上（C1-7 供广播与读取共用）。 */
+export function overlayBackendManualMotion(localStore, backendProfiles) {
+  const localTargets = localStore?.targets && typeof localStore.targets === "object" ? localStore.targets : {};
+  const profTargets = backendProfiles?.targets && typeof backendProfiles.targets === "object" ? backendProfiles.targets : {};
+  const allKeys = new Set([...Object.keys(localTargets), ...Object.keys(profTargets)]);
+  const merged = {};
+  for (const key of allKeys) {
+    const local = localTargets[key];
+    const prof = profTargets[key];
+    const motion = {
+      ...(local?.motion && typeof local.motion === "object" ? local.motion : {}),
+      ...(prof?.manual_motion && typeof prof.manual_motion === "object" ? prof.manual_motion : {}),
+    };
+    if (!Object.keys(motion).length) continue;
+    merged[key] = {
+      motion,
+      updated_at: Math.max(Number(local?.updated_at) || 0, Number(prof?.updated_at) || 0),
+    };
+  }
+  return { targets: merged };
+}
+
+function clearMachineMotionForTargetKey(targetKey, storage, { isDefaultStorage = false } = {}) {
+  const canonicalKey = normalizeTargetKey(targetKey);
+  if (!canonicalKey) return;
   try {
     const raw = storage?.getItem?.(MACHINE_MOTION_KEY);
     if (!raw) return;
     const parsed = JSON.parse(raw);
     if (!parsed?.targets || typeof parsed.targets !== "object" || Array.isArray(parsed.targets)) return;
-    if (!(targetKey in parsed.targets)) return;
-    const nextTargets = { ...parsed.targets };
-    delete nextTargets[targetKey];
+    let removed = false;
+    const nextTargets = {};
+    for (const [k, v] of Object.entries(parsed.targets)) {
+      if (normalizeTargetKey(k) === canonicalKey) {
+        removed = true;
+        continue;
+      }
+      nextTargets[k] = v;
+    }
+    if (!removed) return;
     const nextStore = { targets: nextTargets };
     storage?.setItem?.(MACHINE_MOTION_KEY, JSON.stringify(nextStore));
+    let broadcast = nextStore;
+    if (isDefaultStorage && backendWorkspaceManualReader) {
+      const backendProfiles = backendWorkspaceManualReader();
+      if (backendProfiles) {
+        broadcast = overlayBackendManualMotion(nextStore, backendProfiles);
+      }
+    }
     if (typeof window !== "undefined" && typeof window.dispatchEvent === "function") {
-      window.dispatchEvent(new CustomEvent(MACHINE_MOTION_EVENT, { detail: nextStore }));
+      window.dispatchEvent(new CustomEvent(MACHINE_MOTION_EVENT, { detail: broadcast }));
     }
   } catch (_error) {
     // ignore storage errors
@@ -618,12 +655,21 @@ export function syncHardwareWorkspaceLimits(
 
   const incomingIdentity = normalizeDeviceIdentity(metaSource?.identity ?? machineLimits?.identity);
   const prevIdentity = normalizeDeviceIdentity(prev.identity);
-  const machineSwapped = Boolean(prevIdentity && incomingIdentity && !isSameDeviceIdentity(prevIdentity, incomingIdentity));
+  const backendSwapped = metaSource?.machineSwapped === true;
+  const backendSwapNotice = typeof metaSource?.machineSwapNotice === "string" ? metaSource.machineSwapNotice.trim() : "";
+  const localSwapped = Boolean(prevIdentity && incomingIdentity && !isSameDeviceIdentity(prevIdentity, incomingIdentity));
+  const machineSwapped = backendSwapped || localSwapped;
   let identityChangedNotice = "";
   if (machineSwapped) {
-    clearMachineMotionForTargetKey(targetKey, resolvedStorage);
-    const addr = formatTargetAddressFromKey(targetKey);
-    identityChangedNotice = `检测到 ${addr} 上的机器已更换（原 ${formatDeviceIdentity(prevIdentity)} → 新 ${formatDeviceIdentity(incomingIdentity)}），已重置行程与运动参数`;
+    clearMachineMotionForTargetKey(targetKey, resolvedStorage, { isDefaultStorage });
+    if (backendSwapNotice) {
+      identityChangedNotice = backendSwapNotice;
+    } else if (prevIdentity && incomingIdentity) {
+      const addr = formatTargetAddressFromKey(targetKey);
+      identityChangedNotice = `检测到 ${addr} 上的机器已更换（原 ${formatDeviceIdentity(prevIdentity)} → 新 ${formatDeviceIdentity(incomingIdentity)}），已重置行程与运动参数`;
+    } else {
+      identityChangedNotice = "检测到同地址换了机器，已清旧档案";
+    }
   }
 
   const nextHardware = {};
@@ -779,16 +825,19 @@ function normalizeStoredFeatures(raw) {
 
 /**
  * 读取当前连接目标已知的固件气泵三态能力：
- * 优先取当次会话已连通的 `liveStatus`（`capabilities.air_assist` / `features.air_assist`），
- * 尚未重探测时回退读取该连接目标本地握手缓存 `moss.machineFeatures.v1`，都没有则为 `unknown`（绝不猜测）。
+ * 只有当 `liveStatus` 已连接、通道与 `form` 一致且带有明确实时气泵数据时才优先取实时值；
+ * 刷新页面恢复连接状态或跨通道查看时，回退读取 `form` 自身在 `moss.machineFeatures.v1` 中的握手缓存，
+ * 都没有则为 `unknown`（绝不猜测、绝不串用另一通道）。
  */
 export function resolveAirAssistCapability(form, liveStatus = null, storage = undefined) {
-  if (liveStatus?.connected) {
+  if (liveStatus?.connected && !connectedTargetMismatch(liveStatus, form)) {
     const rawLive =
       liveStatus.airAssist
       ?? liveStatus.capabilities?.air_assist
       ?? liveStatus.features?.air_assist;
-    return normalizeAirAssistCapability(rawLive);
+    if (rawLive && typeof rawLive === "object") {
+      return normalizeAirAssistCapability(rawLive);
+    }
   }
   const resolvedStorage = storage === undefined ? defaultStorage() : storage;
   const cached = resolveMachineFeaturesForTarget(resolvedStorage, form);
@@ -862,6 +911,44 @@ export function syncHardwareMachineFeatures(features, targetOrStorage = undefine
     // ignore
   }
   return clean;
+}
+
+/**
+ * 消费 `/api/system/info` 透出的 `verified_connection_capabilities`（C1-2）：
+ * 增量合并该目标的气泵三态到 `moss.machineFeatures.v1`（保留既有 `axes` / `speed_map` 等特征），
+ * 并按固件行程刷新 `moss.workspaceLimits.v1`，供浏览器刷新与忙碌补握手完成后即时恢复真实能力。
+ */
+export function syncVerifiedCapabilitiesFromSystemInfo(verifiedCaps, storage = defaultStorage()) {
+  const empty = { targetKey: "", airAssist: null, machineLimits: null, updated: false };
+  if (!verifiedCaps || typeof verifiedCaps !== "object") return empty;
+  const targetKey = connectionTargetKey(verifiedCaps.target_key);
+  if (!targetKey) return empty;
+  let updated = false;
+  let airAssist = null;
+  if (verifiedCaps.air_assist && typeof verifiedCaps.air_assist === "object") {
+    airAssist = normalizeAirAssistCapability(verifiedCaps.air_assist);
+    const existing = resolveMachineFeaturesForTarget(storage, targetKey) || {};
+    const prevAir = existing.air_assist ? normalizeAirAssistCapability(existing.air_assist) : null;
+    if (!prevAir || prevAir.state !== airAssist.state || prevAir.command !== airAssist.command) {
+      syncHardwareMachineFeatures(
+        {
+          ...existing,
+          air_assist: airAssist,
+          has_air_assist: airAssist.state === "present",
+        },
+        targetKey,
+        storage,
+      );
+      updated = true;
+    }
+  }
+  let machineLimits = null;
+  if (verifiedCaps.machine_limits && typeof verifiedCaps.machine_limits === "object") {
+    machineLimits = verifiedCaps.machine_limits;
+    syncHardwareWorkspaceLimits(machineLimits, targetKey, storage);
+    updated = true;
+  }
+  return { targetKey, airAssist, machineLimits, updated };
 }
 
 function defaultStorage() {
@@ -1017,11 +1104,19 @@ export async function probeControllerConnection(postJsonFn, form, now) {
       const identity = normalizeDeviceIdentity(result.identity);
       const softLimitsEnabled = typeof result.soft_limits_enabled === "boolean" ? result.soft_limits_enabled : null;
       const homingEnabled = typeof result.homing_enabled === "boolean" ? result.homing_enabled : null;
+      const backendMachineSwapped = Boolean(result.machine_swapped);
+      const profileClearedByBackend = Boolean(result.profile_cleared);
+      const backendSwapNotice = typeof result.machine_swap_notice === "string" ? result.machine_swap_notice.trim() : "";
+      const machineProfiles = result.machine_profiles && typeof result.machine_profiles === "object"
+        ? result.machine_profiles
+        : null;
       const handshakeMeta = {
         probed: connected,
         identity,
         softLimitsEnabled,
         homingEnabled,
+        machineSwapped: backendMachineSwapped,
+        machineSwapNotice: backendSwapNotice,
       };
       const rawLimits = result.machine_limits || null;
       if (connected && rawLimits && typeof rawLimits === "object") {
@@ -1033,7 +1128,9 @@ export async function probeControllerConnection(postJsonFn, form, now) {
       }
       const targetKey = connectionTargetKey(form);
       let swapPreviewNotice = "";
-      if (connected && identity) {
+      if (connected && backendMachineSwapped) {
+        swapPreviewNotice = backendSwapNotice || "检测到同地址换了机器，已清旧档案";
+      } else if (connected && identity) {
         const prevIdentity = readWorkspaceLimitsStore()?.targets?.[targetKey]?.identity;
         if (prevIdentity && !isSameDeviceIdentity(prevIdentity, identity)) {
           const addr = formatTargetAddressFromKey(targetKey);
@@ -1094,6 +1191,9 @@ export async function probeControllerConnection(postJsonFn, form, now) {
         homingEnabled,
         handshakeMeta,
         identityChangedNotice: swapPreviewNotice,
+        machineSwapped: backendMachineSwapped || Boolean(swapPreviewNotice),
+        profileClearedByBackend,
+        machineProfiles,
       };
     }
     const errMsg = res?.data?.result || "探测失败：未检测到控制器连接";

@@ -259,6 +259,9 @@ export function formatFramingStatus(res, width, height) {
     return approvalPendingMessage(res, "走边框");
   }
   if (res?.ok && res?.data?.success) {
+    if (res?.data?.result?.dry_run) {
+      return `走边框完成 (${width.toFixed(1)} x ${height.toFixed(1)} mm，空跑模式已拦截出光)`;
+    }
     return `走边框完成 (${width.toFixed(1)} x ${height.toFixed(1)} mm，未出光)`;
   }
   const errMsg = typeof res?.data?.result === "string" && res.data.result ? res.data.result : "未知错误";
@@ -415,6 +418,29 @@ export function checkDerivedDrawAdoption({ workflow, currentWorkflowId, previewS
     };
   }
   return { ok: true, inheritedSnap: previewSnap };
+}
+
+/**
+ * 画板采用加工反馈调参建议时，按新工作流 `artifacts.actual_params` 提取左侧自定义参数（C1-4）。
+ * 多图层任务无单一 `actual_params` 时返回 `null`。
+ */
+export function drawFeedbackInputs(workflow) {
+  if (!workflow?.regenerated_from) return null;
+  const actual = workflow?.artifacts?.actual_params;
+  if (!actual || typeof actual !== "object") return null;
+  const scale = Number(actual.power_scale) > 0 ? Number(actual.power_scale) : 1000;
+  const power = (Number(actual.laser_max_power) * 100) / scale;
+  const feed = Number(actual.feed_rate);
+  const passes = Number(actual.passes ?? 1);
+  if (![power, feed, passes].every(Number.isFinite) || power <= 0 || feed <= 0 || passes <= 0) {
+    return null;
+  }
+  return {
+    customParams: true,
+    customPower: String(power),
+    customFeed: String(feed),
+    customPasses: String(passes),
+  };
 }
 
 /** 校验并提取导入的 `.excalidraw` / `.json` 场景数据。 */

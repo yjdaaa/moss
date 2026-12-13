@@ -2,6 +2,7 @@ import React from "react";
 import {
   DRAW_LAYER_SPECS,
   effectiveLayerAir,
+  hasLayerManualOverride,
   layerModeReadonlyLabel,
   resolveAirAssistToggleView,
   resolveLayerRecommendation,
@@ -24,10 +25,12 @@ export function DrawLayersPanel({
   layerRecs = {},
   airCapability = null,
   engraveVectorStyle = "outline",
+  surfaceOnlyMaterial = false,
   onAssignLayer,
   onUnassignSelected,
   onClearLayer,
   onUpdateLayerParam,
+  onResetLayerParams,
 }) {
   const airView = resolveAirAssistToggleView(airCapability);
   const summaryParts = DRAW_LAYER_SPECS
@@ -106,6 +109,7 @@ export function DrawLayersPanel({
             const count = membership?.counts?.[spec.kind] || 0;
             const entry = layersState?.[spec.kind];
             const rec = resolveLayerRecommendation(spec.kind, layerRecs);
+            const isManual = hasLayerManualOverride(entry);
             const validation = validateLayerParams(entry, rec);
             const airChecked = effectiveLayerAir(spec.kind, entry?.air, airCapability);
             const modeDesc = layerModeReadonlyLabel(spec.kind, { engraveVectorStyle });
@@ -124,6 +128,21 @@ export function DrawLayersPanel({
                   <span className="draw-layer-mode" id={`draw-layer-mode-${spec.kind}`}>
                     {modeDesc}
                   </span>
+                  {isManual ? (
+                    <span className="ob-pill ob-pill--warn draw-layer-manual-tag" id={`draw-layer-manual-${spec.kind}`}>
+                      已手动改
+                    </span>
+                  ) : null}
+                  {isManual ? (
+                    <button
+                      type="button"
+                      id={`draw-layer-reset-${spec.kind}`}
+                      className="btn btn-ghost draw-layer-clear-btn"
+                      onClick={() => onResetLayerParams?.(spec.kind)}
+                    >
+                      恢复推荐值
+                    </button>
+                  ) : null}
                   {count > 0 ? (
                     <button
                       type="button"
@@ -192,7 +211,15 @@ export function DrawLayersPanel({
                   </label>
                 </div>
 
-                {!validation.valid ? (
+                {!rec.hasRec && !isManual ? (
+                  <div className="draw-layers-hint is-warn" id={`draw-layer-no-rec-${spec.kind}`}>
+                    {spec.kind === "cut" && surfaceOnlyMaterial
+                      ? "表面通用材料不支持切割，没有推荐参数"
+                      : "没有推荐参数，请手动填写功率、速度与遍数"}
+                  </div>
+                ) : null}
+
+                {!validation.valid && (count > 0 || isManual) ? (
                   <div className="draw-layer-error" id={`draw-layer-error-${spec.kind}`} role="alert">
                     {validation.firstError}
                   </div>

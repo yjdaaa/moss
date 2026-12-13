@@ -306,6 +306,32 @@ impl ApiService {
         Some(crate::machine_profiles::connection_target_key(&spec))
     }
 
+    /// C1-2：供 `/api/system/info` 透出当前已验证目标的只读能力摘要（气泵三态 + 固件行程/运动参数），
+    /// 供浏览器刷新或忙碌柔和接入后台补握手完成后即时刷新前端本地能力缓存。
+    pub(crate) fn verified_connection_capabilities_json(&self) -> Option<serde_json::Value> {
+        let record = self.verified_connection()?;
+        let fields = record.get("fields")?.as_object()?;
+        let spec = self.connection_spec_from_request(fields).ok()?;
+        let target_key = crate::machine_profiles::connection_target_key(&spec);
+        let air_assist =
+            air_assist_capability_json(parse_air_assist_capability_json(record.get("air_assist")));
+        let machine_limits = record
+            .get("machine_limits")
+            .filter(|v| v.is_object())
+            .cloned()
+            .unwrap_or(serde_json::Value::Null);
+        let verified_at = record
+            .get("verified_at")
+            .and_then(serde_json::Value::as_u64)
+            .unwrap_or(0);
+        Some(serde_json::json!({
+            "target_key": target_key,
+            "verified_at": verified_at,
+            "air_assist": air_assist,
+            "machine_limits": machine_limits,
+        }))
+    }
+
     /// 当前进程已连通目标的默认工具连接字段（供语音 / MCP 在 `laser_connected=true` 且调用方未显式传目标时补全）：
     /// 优先取当前权威已连接目标 `ConnectedTargetState.spec`（保证忙碌柔和接入 `deferred_handshake` 切换机器期间语音急停也命中当前正在运行的机器，绝不误发到上一台旧 `verified_connection`），
     /// 无 `spec` 快照时再回退 `verified_connection.fields`。
@@ -1782,9 +1808,18 @@ impl ApiService {
                 .map(crate::machine_profiles::connection_target_key)
                 .or_else(|| indeterminate_target.clone())
                 .or_else(|| self.resolve_target_key_for_request(object));
-            let profile = profile_target
-                .as_deref()
-                .and_then(|key| self.machine_profile_for_key(key));
+            let swap_detected = probed_live
+                && verified
+                    .as_ref()
+                    .zip(device_identity.as_ref())
+                    .is_some_and(|(spec, id)| self.is_machine_swap_for_target(spec, id));
+            let profile = if swap_detected {
+                None
+            } else {
+                profile_target
+                    .as_deref()
+                    .and_then(|key| self.machine_profile_for_key(key))
+            };
             let manual_x =
                 explicit_x.or_else(|| profile.as_ref().and_then(|p| p.manual_travel.x_travel_mm));
             let manual_y =

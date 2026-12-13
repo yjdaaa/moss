@@ -99,6 +99,7 @@ export function MaterialLabPage({
   connectionStatus = null,
   setConnectionStatus = null,
   onOpenConnection = null,
+  dryRunStatus = null,
 }) {
   const [materials, setMaterials] = useState({});
   const [sourcePath, setSourcePath] = useState("");
@@ -1127,6 +1128,7 @@ export function MaterialLabPage({
       targetLabel: built.targetLabel,
       safetyWarning,
       sendWarnings: matrixSendState?.warnings,
+      dryRunStatus,
     });
     const confirmed = await showConfirm(prompt.message, {
       title: prompt.title,

@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import * as twinMod from "../src/twinState.js";
 import {
   parseGcodeWords,
   parseGcodeToolpath,
@@ -530,4 +531,101 @@ test("数字孪生运行态禁止切回演示刀路，且更新行程不在 setM
   assert.equal("textOffsetY" in savedRaw, false);
 
   assert.doesNotMatch(twinSource, /\bnextTX\b|\bnextTY\b|\btextOffsetX\b|\btextOffsetY\b/, "TwinPage 不再读写材料内偏移");
+});
+
+test("C1-1：数字孪生在未连接或跨通道不匹配时不串台、不显示外设并禁用刷新与自动轮询", async () => {
+  assert.equal(typeof twinMod.resolveTwinChannelSyncState, "function");
+
+  const serialForm = {
+    connection_mode: "serial",
+    port: "COM3",
+    baudrate: "115200",
+    network_host: "192.168.1.50",
+    network_telnet_port: "23",
+  };
+  const netStatus = {
+    connected: true,
+    targetKey: "network:192.168.1.50:23",
+    features: { axes: ["x", "y", "z"], has_air_assist: true, speed_map: "0=0% 1000=100%" },
+    liveStatus: { raw: "<Idle|MPos:42.000,18.000,0.000>" },
+  };
+
+  // 1. 跨通道不匹配：连着 Wi-Fi，当前表单选了串口 -> 不同步 features / liveStatus，禁止轮询
+  const mismatch = twinMod.resolveTwinChannelSyncState(netStatus, serialForm);
+  assert.equal(mismatch.channelConnected, false);
+  assert.equal(mismatch.canSampleTelemetry, false);
+  assert.equal(mismatch.showPeripherals, false);
+  assert.equal(mismatch.liveFeatures, null);
+  assert.equal(mismatch.liveStatusRaw, "");
+  assert.match(mismatch.reason, /所选通道未连接/);
+
+  // 2. 未连接 -> 同样禁止轮询、不显示外设与实时坐标
+  const disconnected = twinMod.resolveTwinChannelSyncState(
+    { connected: false, features: netStatus.features, liveStatus: netStatus.liveStatus },
+    serialForm,
+  );
+  assert.equal(disconnected.channelConnected, false);
+  assert.equal(disconnected.canSampleTelemetry, false);
+  assert.equal(disconnected.showPeripherals, false);
+  assert.equal(disconnected.liveFeatures, null);
+  assert.equal(disconnected.liveStatusRaw, "");
+  assert.match(disconnected.reason, /所选通道未连接/);
+
+  // 3. 通道一致且已连接 -> 正常放行同步与采样
+  const matched = twinMod.resolveTwinChannelSyncState(netStatus, {
+    ...serialForm,
+    connection_mode: "network",
+  });
+  assert.equal(matched.channelConnected, true);
+  assert.equal(matched.canSampleTelemetry, true);
+  assert.equal(matched.showPeripherals, true);
+  assert.deepEqual(matched.liveFeatures, netStatus.features);
+  assert.equal(matched.liveStatusRaw, "<Idle|MPos:42.000,18.000,0.000>");
+
+  // 4. SSR 验证 TwinPage 在跨通道不匹配时不渲染外设、禁用刷新/自动刷新并提示「所选通道未连接」
+  const React = (await import("react")).default;
+  const { renderToStaticMarkup } = await import("react-dom/server");
+  const { createServer } = await import("vite");
+  const server = await createServer({
+    configFile: false,
+    appType: "custom",
+    logLevel: "silent",
+    server: { middlewareMode: true },
+  });
+  try {
+    const { TwinPage } = await server.ssrLoadModule("/src/pages/TwinPage.jsx");
+    const mismatchHtml = renderToStaticMarkup(
+      React.createElement(TwinPage, {
+        onNavigate: () => {},
+        connectionStatus: {
+          connected: true,
+          targetKey: "serial:COM9:115200",
+          checkedAt: 1700000000000,
+          features: { axes: ["x", "y", "z"], has_air_assist: true, speed_map: "0=0% 500=30% 1000=100%" },
+          liveStatus: { raw: "<Idle|MPos:12.000,34.000,0.000>" },
+        },
+        setConnectionStatus: () => {},
+        onOpenConnection: () => {},
+      }),
+    );
+    assert.match(mismatchHtml, /id="twin-channel-unconnected-notice"[\s\S]*?所选通道未连接/);
+    assert.match(mismatchHtml, /id="btn-twin-sample-status"[^>]*disabled/);
+    assert.match(mismatchHtml, /id="btn-twin-toggle-poll"[^>]*disabled/);
+    assert.doesNotMatch(mismatchHtml, /id="twin-machine-peripherals"/, "跨通道不匹配时不得展示另一通道的外设");
+    assert.doesNotMatch(mismatchHtml, /Z 轴/, "跨通道不匹配时不得串用另一通道的 Z 轴");
+  } finally {
+    await server.close();
+  }
+
+  // 5. 源码防呆：sampleControllerStatus 发请求前必先复核 resolveTwinChannelSyncState，避免打开未连接串口触发 DTR
+  const twinSource = readFileSync(
+    path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../src/pages/TwinPage.jsx"),
+    "utf8",
+  );
+  const sampleBlock = twinSource.slice(
+    twinSource.indexOf("const sampleControllerStatus"),
+    twinSource.indexOf("// 周期只读遥测采样"),
+  );
+  assert.match(sampleBlock, /resolveTwinChannelSyncState/);
+  assert.match(sampleBlock, /if \(!sync\.canSampleTelemetry\)/);
 });

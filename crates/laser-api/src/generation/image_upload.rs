@@ -1010,7 +1010,7 @@ pub(crate) fn generate_image_or_gcode_artifacts_with_caches(
                 if let (Some(cache), Some(twin_bytes)) =
                     (caches.twin_bundle, precomputed_twin_bundle)
                 {
-                    cache.insert_pending(gcode_name.clone(), twin_bytes);
+                    cache.insert_pending(gcode_name.clone(), 1000.0, twin_bytes);
                 }
                 let pending = crate::gcode_materializer::PendingGcodeJob {
                     deferred,
@@ -1057,7 +1057,7 @@ pub(crate) fn generate_image_or_gcode_artifacts_with_caches(
                 if let (Some(cache), Some(twin_bytes)) =
                     (caches.twin_bundle, precomputed_twin_bundle)
                 {
-                    cache.insert(gcode_name.clone(), sha.clone(), twin_bytes, true);
+                    cache.insert(gcode_name.clone(), sha.clone(), 1000.0, twin_bytes, true);
                 }
                 (est, hull_val, lines, Some(gcode_str.len()), Some(sha), None)
             };
@@ -1136,29 +1136,15 @@ pub(crate) fn generate_image_or_gcode_artifacts_with_caches(
         let mut warnings: Vec<String> = speed_warning.into_iter().collect();
         // r108：位图扫描每段像素一行，这台机器通信送不过来时提示并给建议速度（不改本次速度）
         if raster_meta.is_some()
-            && let Some(lines_per_sec) = object
-                .get(crate::link_capacity::INTERNAL_KEY)
-                .and_then(serde_json::Value::as_f64)
-            && let Some(advice) = crate::link_capacity::link_feed_advice(
+            && let Some((warning, limit_meta)) = crate::link_capacity::evaluate_raster_link_warning(
+                object,
                 params.feed,
                 gcode_lines,
                 estimate.estimated_seconds,
-                lines_per_sec,
             )
         {
-            warnings.push(crate::link_capacity::link_rate_warning(
-                params.feed,
-                lines_per_sec,
-                advice,
-            ));
-            res.insert(
-                "link_feed_limit".into(),
-                serde_json::json!({
-                    "suggested_feed_rate": advice.suggested_feed,
-                    "needed_lines_per_sec": (advice.needed_lines_per_sec * 10.0).round() / 10.0,
-                    "link_lines_per_sec": lines_per_sec,
-                }),
-            );
+            warnings.push(warning);
+            res.insert("link_feed_limit".into(), limit_meta);
         }
         if !warnings.is_empty() {
             res.insert("warnings".into(), serde_json::json!(warnings));

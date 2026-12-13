@@ -20,6 +20,38 @@ pub(crate) struct MachineSummary {
     pub kind: String,
 }
 
+/// 同地址换机检测结果（双方固件身份均有效且明确不同时返回）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct MachineSwapInfo {
+    pub previous_label: String,
+    pub new_label: String,
+}
+
+/// 握手后登记机器名册的完整结果（含同地址换机与旧档案清理状态）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct MachineHandshakeRegistration {
+    pub machine: MachineSummary,
+    pub machine_swapped: bool,
+    pub profile_cleared: bool,
+    pub previous_label: Option<String>,
+    pub new_label: Option<String>,
+}
+
+impl MachineHandshakeRegistration {
+    pub(crate) fn swap_notice(&self) -> Option<String> {
+        if !self.machine_swapped {
+            return None;
+        }
+        let detail = match (self.previous_label.as_deref(), self.new_label.as_deref()) {
+            (Some(prev), Some(next)) if !prev.is_empty() && !next.is_empty() => {
+                format!("（原 {prev} → 新 {next}）")
+            }
+            _ => String::new(),
+        };
+        Some(format!("检测到同地址换了机器，已清旧档案{detail}"))
+    }
+}
+
 impl MachineSummary {
     pub(crate) fn to_json(&self) -> serde_json::Value {
         serde_json::json!({
@@ -859,6 +891,107 @@ pub(crate) fn find_machine_for_target(
     })
 }
 
+fn format_identity_label(
+    name: Option<&str>,
+    firmware: Option<&str>,
+    version: Option<&str>,
+    fallback: &str,
+) -> String {
+    if let Some(n) = name.map(str::trim).filter(|s| !s.is_empty()) {
+        return n.to_owned();
+    }
+    let fw = firmware.map(str::trim).filter(|s| !s.is_empty());
+    let ver = version.map(str::trim).filter(|s| !s.is_empty());
+    match (fw, ver) {
+        (Some(f), Some(v)) if !v.contains(f) => format!("{f} {v}"),
+        (Some(_), Some(v)) => v.to_owned(),
+        (Some(f), None) => f.to_owned(),
+        (None, Some(v)) => v.to_owned(),
+        (None, None) => fallback.to_owned(),
+    }
+}
+
+/// 检测某地址在握手时是否换了另一台机器（C1-7）：
+/// - 仅当机器名册里该地址已有登记、且原记录与本次握手的固件身份均有效并明确不同时才判定为换机；
+/// - 双方都有有效机器名时比较规范化机器名；否则仅当双方都有非空固件名且固件族不同（如 GRBL ↔ FluidNC）才判换机；
+/// - 同机升级版本、偶发未报 `Machine:` 行、或任一侧无有效身份一律不判换机，防止误清手填档案。
+pub(crate) fn detect_same_address_machine_swap(
+    settings: &serde_json::Map<String, serde_json::Value>,
+    target: &str,
+    identity: &laser_device::DeviceIdentity,
+) -> Option<MachineSwapInfo> {
+    if identity.is_empty() {
+        return None;
+    }
+    let machines = settings.get(SETTINGS_KEY)?.get("machines")?.as_object()?;
+    let (prev_id, _) = find_id_and_kind_by_address(machines, target)?;
+    let prev_entry = machines.get(&prev_id)?;
+    let prev_id_obj = prev_entry.get("identity")?.as_object()?;
+
+    let non_empty_val = |key: &str| {
+        prev_id_obj
+            .get(key)
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+    };
+    let prev_fw = non_empty_val("firmware");
+    let prev_ver = non_empty_val("version");
+    let prev_valid_name = non_empty_val("machine_name").filter(|n| is_valid_machine_name(Some(n)));
+
+    let inc_fw = identity
+        .firmware
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let inc_ver = identity
+        .version
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let inc_valid_name = identity
+        .machine_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|n| is_valid_machine_name(Some(n)));
+
+    let prev_has_valid = prev_fw.is_some() || prev_ver.is_some() || prev_valid_name.is_some();
+    let inc_has_valid = inc_fw.is_some() || inc_ver.is_some() || inc_valid_name.is_some();
+    if !prev_has_valid || !inc_has_valid {
+        return None;
+    }
+
+    let swapped = match (prev_valid_name, inc_valid_name) {
+        (Some(prev_n), Some(inc_n)) => {
+            normalized_machine_name(prev_n) != normalized_machine_name(inc_n)
+        }
+        _ => match (prev_fw, inc_fw) {
+            (Some(pf), Some(inf)) => !pf.eq_ignore_ascii_case(inf),
+            _ => false,
+        },
+    };
+    if !swapped {
+        return None;
+    }
+
+    let prev_display = prev_entry
+        .get("display_name")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let previous_label = format_identity_label(
+        prev_valid_name.or(prev_display),
+        prev_fw,
+        prev_ver,
+        &prev_id,
+    );
+    let new_label = format_identity_label(inc_valid_name, inc_fw, inc_ver, target);
+    Some(MachineSwapInfo {
+        previous_label,
+        new_label,
+    })
+}
+
 /// 握手读到身份后把该地址登记或归并到机器名册（就地修改 `settings` 映射）。
 pub(crate) fn register_machine(
     settings: &mut serde_json::Map<String, serde_json::Value>,
@@ -868,6 +1001,7 @@ pub(crate) fn register_machine(
     now: u64,
     in_use_targets: &[String],
 ) -> MachineSummary {
+    let is_swapped = detect_same_address_machine_swap(settings, target, identity).is_some();
     let mut root = settings
         .get(SETTINGS_KEY)
         .and_then(|v| v.as_object())
@@ -920,7 +1054,11 @@ pub(crate) fn register_machine(
         }
         (id, display)
     } else {
-        let existing_id = find_id_and_kind_by_address(&machines, target).map(|(id, _)| id);
+        let existing_id = if is_swapped {
+            None
+        } else {
+            find_id_and_kind_by_address(&machines, target).map(|(id, _)| id)
+        };
         let id = match existing_id {
             Some(id) => id,
             None => {
@@ -938,6 +1076,9 @@ pub(crate) fn register_machine(
                 new_id
             }
         };
+        if is_swapped {
+            remove_address_from_other_machines(&mut machines, &id, target);
+        }
         let mut display = target.to_owned();
         if let Some(entry) = machines.get_mut(&id).and_then(|v| v.as_object_mut()) {
             display = entry
@@ -1107,34 +1248,84 @@ impl ApiService {
         find_machine_for_target(&settings, target_describe)
     }
 
-    /// 握手成功且读到身份后登记进机器名册，返回登记后的机器摘要（无运行目录或写盘失败时返回 `None`）。
-    pub(crate) fn register_machine_on_handshake(
+    /// 只读判断某地址读到的固件身份是否与机器名册里上次登记的属于另一台机器。
+    pub(crate) fn is_machine_swap_for_target(
         &self,
         spec: &laser_device::ConnectionSpec,
         identity: &laser_device::DeviceIdentity,
-    ) -> Option<MachineSummary> {
+    ) -> bool {
+        if identity.is_empty() || self.runtime_path.is_none() {
+            return false;
+        }
+        let settings = read_runtime_settings(self.runtime_path.as_deref());
+        detect_same_address_machine_swap(&settings, &spec.describe(), identity).is_some()
+    }
+
+    /// 握手成功且读到身份后登记进机器名册；若同地址换了另一台机器（双方身份有效且不同），
+    /// 同时由后端清理该 `target_key` 的 `laser_machine_profiles`（手填行程 / 加速度 / 扫描偏移）并持久化墓碑。
+    pub(crate) fn register_machine_on_handshake_detailed(
+        &self,
+        spec: &laser_device::ConnectionSpec,
+        identity: &laser_device::DeviceIdentity,
+    ) -> Option<MachineHandshakeRegistration> {
         if identity.is_empty() || self.runtime_path.is_none() {
             return None;
         }
         let target = spec.describe();
+        let target_key = crate::machine_profiles::connection_target_key(spec);
         let kind = spec.mode();
         let now = unix_seconds();
         let in_use = self.active_machine_targets();
-        let mut registered = None;
+        let mut outcome: Option<MachineHandshakeRegistration> = None;
         match update_runtime_settings(self.runtime_path.as_deref(), |settings| {
-            registered = Some(register_machine(
-                settings, &target, kind, identity, now, &in_use,
-            ));
+            let swap = detect_same_address_machine_swap(settings, &target, identity);
+            let machine = register_machine(settings, &target, kind, identity, now, &in_use);
+            let mut profile_cleared = false;
+            if swap.is_some() {
+                let mut profiles =
+                    crate::machine_profiles::MachineProfileStore::from_settings_value(
+                        settings.get(crate::machine_profiles::MACHINE_PROFILES_KEY),
+                    );
+                profiles.clear_target(&target_key);
+                settings.insert(
+                    crate::machine_profiles::MACHINE_PROFILES_KEY.into(),
+                    profiles.to_storage_json(),
+                );
+                profile_cleared = true;
+            }
+            outcome = Some(MachineHandshakeRegistration {
+                machine,
+                machine_swapped: swap.is_some(),
+                profile_cleared,
+                previous_label: swap.as_ref().map(|s| s.previous_label.clone()),
+                new_label: swap.as_ref().map(|s| s.new_label.clone()),
+            });
         }) {
             Ok(()) => {
+                if let Some(ref reg) = outcome
+                    && reg.profile_cleared
+                    && let Ok(mut slot) = self.machine_profiles.write()
+                {
+                    slot.clear_target(&target_key);
+                }
                 self.invalidate_runtime_settings_cache();
-                registered
+                outcome
             }
             Err(err) => {
                 eprintln!("[laser-api] 机器名册登记写入失败 ({target}): {err}");
                 None
             }
         }
+    }
+
+    /// 握手成功且读到身份后登记进机器名册，返回登记后的机器摘要（无运行目录或写盘失败时返回 `None`）。
+    pub(crate) fn register_machine_on_handshake(
+        &self,
+        spec: &laser_device::ConnectionSpec,
+        identity: &laser_device::DeviceIdentity,
+    ) -> Option<MachineSummary> {
+        self.register_machine_on_handshake_detailed(spec, identity)
+            .map(|reg| reg.machine)
     }
 
     /// 发送或短作业完整握手成功后查询固件身份（`$I`）并登记进机器名册。

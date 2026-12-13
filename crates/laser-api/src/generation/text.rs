@@ -395,11 +395,28 @@ pub(crate) fn generate_text_artifacts(
     {
         speed_warnings.push(w);
     }
+    let gcode_lines = gcode_line_count(&gcode);
+    let link_feed_limit = if image {
+        crate::link_capacity::evaluate_raster_link_warning(
+            object,
+            params.feed,
+            gcode_lines,
+            estimate.estimated_seconds,
+        )
+        .map(|(warning, meta)| {
+            if !speed_warnings.contains(&warning) {
+                speed_warnings.push(warning);
+            }
+            meta
+        })
+    } else {
+        None
+    };
 
     let mut map = serde_json::json!({
         "gcode_file": gcode_path.file_name().and_then(|value| value.to_str()).unwrap_or(""),
         "gcode_sha256": gcode_sha,
-        "gcode_lines": gcode_line_count(&gcode),
+        "gcode_lines": gcode_lines,
         "gcode_bytes": gcode.len(),
         "actual_params": params.json(),
         "image_file": preview_path.file_name().and_then(|value| value.to_str()).unwrap_or(""),
@@ -449,6 +466,9 @@ pub(crate) fn generate_text_artifacts(
         "weld": artifacts.weld.map(|w| serde_json::json!({"contours_before": w.before, "contours_after": w.after})),
         "time_estimate": time_estimate_json(&estimate, &motion)
     }).as_object().cloned().unwrap_or_default();
+    if let Some(limit_meta) = link_feed_limit {
+        map.insert("link_feed_limit".into(), limit_meta);
+    }
     if !speed_warnings.is_empty() {
         map.insert("warnings".into(), serde_json::json!(speed_warnings));
     }

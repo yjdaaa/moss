@@ -36,6 +36,7 @@ import {
   resolveSoftLimitSendWarning,
 } from "../deviceConnection.js";
 import { externalMachineBusyReason, isExternalMachineBusy } from "../state/hardwareStatus.js";
+import { formatDryRunConfirmNotice } from "../laserBenchPrompt.js";
 import { OriginBadge, inferOriginKind } from "./OriginBadge.jsx";
 import { SendOverlay } from "./SendOverlay.jsx";
 import { voiceApi } from "../voiceApi.js";
@@ -159,6 +160,7 @@ export function AiPreviewCenter({
   onOpenConnection = null,
   aiPreviewSig = null,
   connectionStatus = null,
+  dryRunStatus = null,
 } = {}) {
   const [pending, setPending] = useState([]);
   const [shown, setShown] = useState(null);
@@ -467,7 +469,11 @@ export function AiPreviewCenter({
       if (isApprovalRequiredResponse(res)) {
         setFramingStatus(approvalPendingMessage(res, "走边框"));
       } else if (res.ok && res.data?.success) {
-        setFramingStatus("走边框完成：确认范围在木牌上后再开刻");
+        setFramingStatus(
+          res.data?.result?.dry_run
+            ? "走边框完成（空跑模式已拦截出光）：确认范围在木牌上后再开刻"
+            : "走边框完成：确认范围在木牌上后再开刻",
+        );
       } else {
         setFramingStatus("");
         setFailure(typeof res.data?.result === "string" && res.data.result ? `走边框未完成：${res.data.result}` : "走边框未完成");
@@ -586,6 +592,7 @@ export function AiPreviewCenter({
   const canFrame = Boolean(shown && framingRequest(shown, connection.payload));
   const externalBusy = isExternalMachineBusy(connectionStatus, Boolean(job));
   const externalReason = externalBusy ? externalMachineBusyReason(connectionStatus) : "";
+  const dryRunNotice = formatDryRunConfirmNotice(dryRunStatus);
 
   const content = visible ? (
     <div
@@ -626,6 +633,11 @@ export function AiPreviewCenter({
           </div>
         </div>
             <div className="mat-modal-body">
+              {dryRunNotice && (
+                <div className="wb-stale-notice" id="ai-preview-dry-run-notice" role="status">
+                  {dryRunNotice}
+                </div>
+              )}
               {pending.length > 1 && <div className="approval-queue">还有 {pending.length - 1} 个 AI 预览等待处理</div>}
               <div className="approval-grid">
                 <div className={`approval-preview${details?.previewInvert ? " is-invert" : ""}`} aria-label="刀路预览">

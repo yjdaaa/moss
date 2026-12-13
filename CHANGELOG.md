@@ -4,6 +4,13 @@
 
 ## [Unreleased]
 
+### 修复空跑时确认框不提示、点射回执谎报出光，数字孪生跨通道串台并轮询未连串口等 7 处显示一套用另一套（2026-12-13）
+
+- **现象**：空跑时 5 类开刻确认框没有提示、点射 / 走边框回执仍说出光、限速显示是实际下发的 2 倍；数字孪生选中未连通道时画另一台机器的坐标并每 2 秒打开未连串口；画板气泵刷新后永久变灰；反馈重生成偷换雕刻路线、漏通信警告；表面通用材料跨页报 400 或被 3mm 档遮蔽；最近任务回填强开自定义；同 G-code 换标尺命中旧 3D 包；手机握手换机不清旧档案。
+- **根因与修复**：确认框统一空跑提示，点射 / 走边框空跑回 `laser_on:false, dry_run:true`，顶栏显示实际最快速度；孪生通道不匹配时停轮询不画实时数据；气泵只在通道匹配且有实时数据时直用，否则回退缓存，`/api/system/info` 透出已验证目标能力；反馈沿用原任务路线与起点并补通信警告；surface 规整与原位编辑；回填只在手动 / 反馈调参时开自定义；孪生缓存键加标尺；后端握手确认双方身份不同才清该地址档案。
+- **验证**：每项先写修前失败的测试（`dry_run_pointer_fire_and_framing_report_laser_off_and_dry_run_receipt`、`connection_check_clears_machine_profile_on_verified_machine_swap…`、`twin_bundle_cache_distinguishes_power_scale…`、`feedback_accept_inherits_original_route_and_origin…` 及 C1-1～C1-7 前端单测）；`node scripts/verify.mjs --finish` 全部通过（2157 项 Rust 测试、709 项前端单测、浏览器测试、回环 E2E 与本机快更）。`connection.rs` Windows 分支待 CI（partial）。未实机验证。
+- **关联**：`crates/laser-api/src/{safe_action,feedback,link_capacity,twin_bundle_cache,machine_profiles,machine_registry,connection}.rs`、`frontend/src/{laserBenchPrompt,twinState,deviceConnection,drawLayers,workbenchParams}.js`、`frontend/src/pages/{TwinPage,DrawPage,HomePage}.jsx`、`docs/developer/{safety,api-contracts,frontend-behavior}.md`。
+
 ### 修复换 IP 后工时校准状态显示为空、空跑耗时污染校准、只经发送连上的机器不进名册与「套用最近」读错线距（2026-12-13）
 
 - **现象**：同一台机器换 IP 后向导显示“暂无工时校准”，预览却已按校准系数估时；空跑限速拉长的耗时被记成校准样本；只经发送或走边框握手的机器不出现在机器名册；材料实验室「套用最近」总把线距填 0.1、阈值 -1 并残留上一个条目标题。

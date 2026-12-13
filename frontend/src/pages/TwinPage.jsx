@@ -38,6 +38,7 @@ import {
   resolveTwinLayerStatus,
   resolveTwinHasZAxis,
   resolveTwinSafetySwitchStatus,
+  resolveTwinChannelSyncState,
   describeMachinePeripherals,
   MAX_XY_TRAVEL_MM,
   buildTwinConnectionPayload,
@@ -72,6 +73,7 @@ import {
 import { writeMachineMotion } from "../fillOptions.js";
 import {
   MACHINE_PROFILE_EVENT,
+  applyAuthoritativeMachineProfilesSnapshot,
   canEditMachineProfiles,
   clearTargetMachineProfile,
   resetManualWorkspaceLimits,
@@ -252,7 +254,13 @@ export function TwinPage({ onNavigate, connectionStatus, setConnectionStatus, on
     () => resolveMachineFeaturesForTarget(featuresStore, currentConnForm),
     [featuresStore, currentConnForm],
   );
-  const [liveFeatures, setLiveFeatures] = useState(() => connectionStatus?.features || null);
+  const connectionStatusRef = useRef(connectionStatus);
+  connectionStatusRef.current = connectionStatus;
+  const channelSync = useMemo(
+    () => resolveTwinChannelSyncState(connectionStatus, currentConnForm),
+    [connectionStatus, currentConnForm],
+  );
+  const [liveFeatures, setLiveFeatures] = useState(() => channelSync.liveFeatures);
   const connTargetKey = connectionTargetKey(currentConnForm);
   const prevConnTargetRef = useRef(connTargetKey);
   useEffect(() => {
@@ -262,11 +270,15 @@ export function TwinPage({ onNavigate, connectionStatus, setConnectionStatus, on
     }
   }, [connTargetKey]);
   useEffect(() => {
+    if (!channelSync.channelConnected) {
+      setLiveFeatures(null);
+      return;
+    }
     if (connectionStatus && "features" in connectionStatus) {
       setLiveFeatures(connectionStatus.features || null);
     }
-  }, [connectionStatus]);
-  const machineFeatures = liveFeatures || storedFeatures;
+  }, [channelSync.channelConnected, connectionStatus]);
+  const machineFeatures = channelSync.channelConnected ? (liveFeatures || storedFeatures) : null;
 
   // 材料外框尺寸与台面摆放起点 (offsetX, offsetY)；材料内偏移恒为 0，与真实刀路一致（N6）
   const [materialConfig, setMaterialConfig] = useState(() => loadTwinMaterialConfig());
@@ -353,15 +365,24 @@ export function TwinPage({ onNavigate, connectionStatus, setConnectionStatus, on
   const [probingDevice, setProbingDevice] = useState(false);
   const [lastTelemetryAt, setLastTelemetryAt] = useState(null);
 
-  // 多设备同连单台激光机时，自动将后台单字节 `?` 同步到的实时 `<...>` 报文喂入 3D 实机遥测状态
+  // 多设备同连单台激光机时，仅在所选通道与已连接目标一致时同步后台单字节 `?` 的实时 `<...>` 报文；
+  // 切到未连接通道或断开连接时清空实时坐标与外设并停掉自动刷新，避免跨通道串台。
   useEffect(() => {
-    const raw = connectionStatus?.connected ? connectionStatus?.liveStatus?.raw : "";
-    if (!raw || typeof raw !== "string") return;
+    if (!channelSync.channelConnected) {
+      setPollingTelemetry(false);
+      telemetryAbortRef.current?.abort();
+      telemetryAbortRef.current = null;
+      setTelemetry((prev) => (prev?.online || prev?.raw ? parseGrblStatusReport("") : prev));
+      setLastTelemetryAt(null);
+      return;
+    }
+    const raw = channelSync.liveStatusRaw;
+    if (!raw) return;
     const parsed = parseGrblStatusReport(raw);
     if (!parsed?.valid) return;
     setTelemetry((prev) => (prev?.raw === parsed.raw ? prev : parsed));
     setLastTelemetryAt(new Date().toLocaleTimeString());
-  }, [connectionStatus?.connected, connectionStatus?.liveStatus?.raw]);
+  }, [channelSync.channelConnected, channelSync.liveStatusRaw]);
 
   // 读取工作台保存的连接参数
   // 存储被禁用时读取会抛错；急停路径也会调用这里，必须退回空目标而不是中断（2026-11-05）
@@ -405,6 +426,11 @@ export function TwinPage({ onNavigate, connectionStatus, setConnectionStatus, on
 
   const isJobRunning = jobStatus === "sending" || jobStatus === "running" || Boolean(jobSendResult?.running);
 
+  const effectiveTelemetry = useMemo(
+    () => (channelSync.channelConnected ? telemetry : parseGrblStatusReport("")),
+    [channelSync.channelConnected, telemetry],
+  );
+
   // 融合最终三维激光头位姿
   const activePose = useMemo(
     () =>
@@ -412,10 +438,10 @@ export function TwinPage({ onNavigate, connectionStatus, setConnectionStatus, on
         driveMode,
         simPose,
         jobPose,
-        telemetry,
+        telemetry: effectiveTelemetry,
         jobRunning: isJobRunning,
       }),
-    [driveMode, simPose, jobPose, telemetry, isJobRunning],
+    [driveMode, simPose, jobPose, effectiveTelemetry, isJobRunning],
   );
 
   // 当前所处图层、刻法与气泵状态（多图层任务在离线仿真与实时下发同步中均实时显示）
@@ -632,13 +658,19 @@ export function TwinPage({ onNavigate, connectionStatus, setConnectionStatus, on
         if (wf.send_result.last_status_report) {
           const parsed = parseGrblStatusReport(wf.send_result.last_status_report);
           recordControllerOverride(wf.send_result.target || readUnifiedConnection(), parsed);
-          if (parsed.online) {
+          if (
+            parsed.online
+            && resolveTwinChannelSyncState(connectionStatusRef.current, readUnifiedConnection()).channelConnected
+          ) {
             setTelemetry(parsed);
             setLastTelemetryAt(new Date().toLocaleTimeString());
           }
         }
       }
-      if (wf.live_status?.raw) {
+      if (
+        wf.live_status?.raw
+        && resolveTwinChannelSyncState(connectionStatusRef.current, readUnifiedConnection()).channelConnected
+      ) {
         const parsed = parseGrblStatusReport(wf.live_status.raw);
         if (parsed.online) {
           setTelemetry((prev) => (prev?.raw === parsed.raw ? prev : parsed));
@@ -735,6 +767,9 @@ export function TwinPage({ onNavigate, connectionStatus, setConnectionStatus, on
       if (outcome.connected) {
         let syncedSwapNotice = "";
         if (!outcome.deferredHandshake) {
+          if (outcome.machineProfiles) {
+            applyAuthoritativeMachineProfilesSnapshot(outcome.machineProfiles);
+          }
           const synced = syncHardwareWorkspaceLimits(outcome.machineLimits, conn, undefined, outcome.handshakeMeta);
           syncedSwapNotice = synced?.identity_changed_notice || "";
           syncHardwareMachineFeatures(outcome.status?.features ?? null, conn);
@@ -742,7 +777,9 @@ export function TwinPage({ onNavigate, connectionStatus, setConnectionStatus, on
           setWorkspaceLimitsStore(readWorkspaceLimitsStore());
           setFeaturesStore(readMachineFeaturesStore());
           if (syncedSwapNotice) {
-            void clearTargetMachineProfile(conn);
+            if (!outcome.profileClearedByBackend) {
+              void clearTargetMachineProfile(conn);
+            }
             emitDeviceLog("DEVICE", syncedSwapNotice, "warn");
           }
           setLiveFeatures(outcome.status?.features || null);
@@ -774,8 +811,19 @@ export function TwinPage({ onNavigate, connectionStatus, setConnectionStatus, on
   };
 
   // 单次采样控制器 GRBL 实时状态 (/api/safe-action { action: "status" })
-  // 带 AbortController、超时上限、单调序号与卸载守卫，防止慢回包卸载后污染全局 connectionStatus
+  // safety.md：仅在所选通道已连接且与全局已连接目标一致时才请求，禁止向未握手串口发 status 触发 DTR 复位；
+  // 带 AbortController、超时上限、单调序号与卸载守卫，防止慢回包卸载或切通道后污染全局 connectionStatus。
   const sampleControllerStatus = useCallback(async (silent = false) => {
+    const liveForm = readUnifiedConnection();
+    const sync = resolveTwinChannelSyncState(connectionStatusRef.current, liveForm);
+    if (!sync.canSampleTelemetry) {
+      setPollingTelemetry(false);
+      if (!silent) {
+        setTelemetry(parseGrblStatusReport("", sync.reason));
+      }
+      return null;
+    }
+    const queriedTargetKey = connectionTargetKey(liveForm);
     const seq = ++telemetrySeqRef.current;
     telemetryAbortRef.current?.abort();
     const controller = new AbortController();
@@ -790,16 +838,25 @@ export function TwinPage({ onNavigate, connectionStatus, setConnectionStatus, on
         signal: controller.signal,
         timeoutMs: DEFAULT_READ_TIMEOUT_MS,
       });
-      if (!mountedRef.current || telemetrySeqRef.current !== seq) return null;
+      const postForm = readUnifiedConnection();
+      const postSync = resolveTwinChannelSyncState(connectionStatusRef.current, postForm);
+      if (
+        !mountedRef.current
+        || telemetrySeqRef.current !== seq
+        || !postSync.canSampleTelemetry
+        || connectionTargetKey(postForm) !== queriedTargetKey
+      ) {
+        return null;
+      }
       if (res.ok && res.data?.success) {
         const detail = res.data.detail ?? res.data.result;
         const parsed = parseGrblStatusReport(detail, String(res.data.result || ""));
-        recordControllerOverride(readUnifiedConnection(), parsed);
+        recordControllerOverride(postForm, parsed);
         setTelemetry(parsed);
         setLastTelemetryAt(new Date().toLocaleTimeString());
         if (parsed.online) {
           setConnectionStatus?.((prev) =>
-            prev?.connected
+            resolveTwinChannelSyncState(prev, postForm).channelConnected
               ? {
                   ...prev,
                   summary: `状态 ${parsed.state}`,
@@ -830,9 +887,9 @@ export function TwinPage({ onNavigate, connectionStatus, setConnectionStatus, on
     return null;
   }, [getConnectionPayload, setConnectionStatus]);
 
-  // 周期只读遥测采样 (每 2 秒一次)
+  // 周期只读遥测采样 (每 2 秒一次，仅当所选通道已连接时运行)
   useEffect(() => {
-    if (!pollingTelemetry) return undefined;
+    if (!pollingTelemetry || !channelSync.canSampleTelemetry) return undefined;
     let cancelled = false;
     let timer = null;
     let pollGen = 0;
@@ -870,7 +927,7 @@ export function TwinPage({ onNavigate, connectionStatus, setConnectionStatus, on
       if (timer) clearTimeout(timer);
       document.removeEventListener("visibilitychange", onVisibility);
     };
-  }, [pollingTelemetry, sampleControllerStatus]);
+  }, [pollingTelemetry, channelSync.canSampleTelemetry, sampleControllerStatus]);
 
   // 导入本地 G-code 文件用于三维仿真推演（大文件自动交由 Web Worker 后台解析，主线程零卡顿）
   const handleLocalGcodeImport = (e) => {
@@ -944,12 +1001,13 @@ export function TwinPage({ onNavigate, connectionStatus, setConnectionStatus, on
     setSimProgressImmediate(ratio);
   };
 
-  const hasZAxis = resolveTwinHasZAxis({ workspace, machineLimits, machineFeatures, telemetry });
-  const safetySwitchStatus = resolveTwinSafetySwitchStatus({ telemetry, machineFeatures });
-  const peripherals = describeMachinePeripherals(machineFeatures);
+  const hasZAxis = resolveTwinHasZAxis({ workspace, machineLimits, machineFeatures, telemetry: effectiveTelemetry });
+  const safetySwitchStatus = resolveTwinSafetySwitchStatus({ telemetry: effectiveTelemetry, machineFeatures });
+  const peripherals = channelSync.showPeripherals ? describeMachinePeripherals(machineFeatures) : null;
   const limitsSourceLabel = formatWorkspaceLimitsLabel(machineLimits);
   const limitsExceedWarning = workspaceLimitsExceedsHardwareWarning(machineLimits);
-  const hasBufferTelemetry = telemetry.bf?.plannerFree != null || telemetry.bf?.rxBufferFree != null;
+  const hasBufferTelemetry =
+    effectiveTelemetry.bf?.plannerFree != null || effectiveTelemetry.bf?.rxBufferFree != null;
 
   return (
     <div className="twin-page ob-page">
@@ -1111,17 +1169,26 @@ export function TwinPage({ onNavigate, connectionStatus, setConnectionStatus, on
                       {driveMode === "telemetry" ? (
                         <>
                           <span
-                            className={`ob-pill ob-pill--${telemetry.tone || "off"}`}
+                            className={`ob-pill ob-pill--${effectiveTelemetry.tone || "off"}`}
                             style={{ fontSize: "11.5px" }}
-                            title="实机遥测映射：显示控制器当前回报的物理位置"
+                            title={channelSync.canSampleTelemetry ? "实机遥测映射：显示控制器当前回报的物理位置" : channelSync.reason}
                           >
-                            <span>{telemetry.stateLabel}{lastTelemetryAt ? ` · ${lastTelemetryAt}` : ""}</span>
+                            <span>
+                              {channelSync.canSampleTelemetry
+                                ? `${effectiveTelemetry.stateLabel}${lastTelemetryAt ? ` · ${lastTelemetryAt}` : ""}`
+                                : "所选通道未连接"}
+                            </span>
                           </span>
                           <button
                             type="button"
                             className={`btn ${pollingTelemetry ? "btn-hud-primary" : "btn-ghost"} twin-speed-btn`}
                             onClick={() => setPollingTelemetry((v) => !v)}
-                            title="切换每 2 秒自动向控制器查询一次实时坐标"
+                            disabled={!channelSync.canSampleTelemetry}
+                            title={
+                              channelSync.canSampleTelemetry
+                                ? "切换每 2 秒自动向控制器查询一次实时坐标"
+                                : channelSync.reason
+                            }
                           >
                             <Radio size={12} />
                             <span>{pollingTelemetry ? "停止自动刷新" : "每 2 秒自动刷新"}</span>
@@ -1615,13 +1682,20 @@ export function TwinPage({ onNavigate, connectionStatus, setConnectionStatus, on
                 </button>
               </div>
               <div className="twin-telemetry-head">
-                <span className={`ob-pill ob-pill--${telemetry.tone || "off"}`}>
-                  <span>{telemetry.stateLabel}</span>
+                <span className={`ob-pill ob-pill--${effectiveTelemetry.tone || "off"}`}>
+                  <span>{channelSync.canSampleTelemetry ? effectiveTelemetry.stateLabel : "所选通道未连接"}</span>
                 </span>
                 <span className="twin-telemetry-time">
-                  {lastTelemetryAt ? `采样于 ${lastTelemetryAt}` : "尚未采样"}
+                  {channelSync.canSampleTelemetry && lastTelemetryAt ? `采样于 ${lastTelemetryAt}` : "尚未采样"}
                 </span>
               </div>
+
+              {!channelSync.channelConnected && (
+                <div className="twin-bounds-alert" id="twin-channel-unconnected-notice" role="status">
+                  <AlertTriangle size={13} />
+                  <span>{channelSync.reason}</span>
+                </div>
+              )}
 
               <div className="twin-row-actions">
                 <button
@@ -1629,7 +1703,8 @@ export function TwinPage({ onNavigate, connectionStatus, setConnectionStatus, on
                   className="btn btn-ghost"
                   onClick={() => sampleControllerStatus(false)}
                   id="btn-twin-sample-status"
-                  title="向控制器查询一次当前位置与状态"
+                  disabled={!channelSync.canSampleTelemetry}
+                  title={channelSync.canSampleTelemetry ? "向控制器查询一次当前位置与状态" : channelSync.reason}
                 >
                   <Activity size={13} />
                   <span>刷新状态</span>
@@ -1640,6 +1715,8 @@ export function TwinPage({ onNavigate, connectionStatus, setConnectionStatus, on
                   className={`btn ${pollingTelemetry ? "btn-hud-primary" : "btn-ghost"}`}
                   onClick={() => setPollingTelemetry((v) => !v)}
                   id="btn-twin-toggle-poll"
+                  disabled={!channelSync.canSampleTelemetry}
+                  title={channelSync.canSampleTelemetry ? "切换每 2 秒自动向控制器查询一次实时坐标" : channelSync.reason}
                 >
                   <Radio size={13} />
                   <span>{pollingTelemetry ? "停止自动刷新" : "每 2 秒自动刷新"}</span>
@@ -1656,8 +1733,8 @@ export function TwinPage({ onNavigate, connectionStatus, setConnectionStatus, on
                 {(hasZAxis ? ["x", "y", "z"] : ["x", "y"]).map((axis) => (
                   <div key={axis} className="twin-pos-row">
                     <span className="twin-axis-tag">{axis.toUpperCase()} 轴</span>
-                    <b>{telemetry.wpos ? `${telemetry.wpos[axis].toFixed(3)} mm` : "—"}</b>
-                    <span>{telemetry.mpos ? `${telemetry.mpos[axis].toFixed(3)} mm` : "—"}</span>
+                    <b>{effectiveTelemetry.wpos ? `${effectiveTelemetry.wpos[axis].toFixed(3)} mm` : "—"}</b>
+                    <span>{effectiveTelemetry.mpos ? `${effectiveTelemetry.mpos[axis].toFixed(3)} mm` : "—"}</span>
                   </div>
                 ))}
               </div>
@@ -1667,11 +1744,11 @@ export function TwinPage({ onNavigate, connectionStatus, setConnectionStatus, on
                 <div className="twin-metrics-grid">
                   <div className="twin-metric-box" title="控制器规划器空闲缓冲块数 (Bf)">
                     <span>运动队列余量</span>
-                    <b>{telemetry.bf?.plannerFree != null ? `${telemetry.bf.plannerFree} 块` : "—"}</b>
+                    <b>{effectiveTelemetry.bf?.plannerFree != null ? `${effectiveTelemetry.bf.plannerFree} 块` : "—"}</b>
                   </div>
                   <div className="twin-metric-box" title="控制器串口 / 网络接收缓冲余量 (RX)">
                     <span>指令接收余量</span>
-                    <b>{telemetry.bf?.rxBufferFree != null ? `${telemetry.bf.rxBufferFree} B` : "—"}</b>
+                    <b>{effectiveTelemetry.bf?.rxBufferFree != null ? `${effectiveTelemetry.bf.rxBufferFree} B` : "—"}</b>
                   </div>
                 </div>
               )}
@@ -1679,9 +1756,9 @@ export function TwinPage({ onNavigate, connectionStatus, setConnectionStatus, on
               {/* 限位与安全开关状态 */}
               <div className="twin-pins-box">
                 <span className="twin-field-label">限位与安全开关</span>
-                {telemetry.pins?.active?.length > 0 ? (
+                {effectiveTelemetry.pins?.active?.length > 0 ? (
                   <div className="twin-pin-list">
-                    {telemetry.pins.active.map((pin) => (
+                    {effectiveTelemetry.pins.active.map((pin) => (
                       <span
                         key={pin.code}
                         className={`ob-pill ${pin.blocking ? "ob-pill--bad" : "ob-pill--warn"}`}
@@ -1722,9 +1799,9 @@ export function TwinPage({ onNavigate, connectionStatus, setConnectionStatus, on
                 </div>
               )}
 
-              {telemetry.raw && (
+              {effectiveTelemetry.raw && (
                 <code className="twin-raw-status" title="控制器原始状态报告">
-                  {telemetry.raw}
+                  {effectiveTelemetry.raw}
                 </code>
               )}
             </div>

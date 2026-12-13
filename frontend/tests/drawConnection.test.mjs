@@ -381,3 +381,45 @@ test("A2-3：画板单模式预览签名纳入材料库推荐线距 pixelSizeMm"
   );
   assert.notEqual(manualA, manualB, "自定义功率速度时材料库线距变化也必须令预览过期");
 });
+
+test("C1-4：画板采用反馈回填左侧自定义参数，工作台派生资产水合同步刷新 fillNote", async () => {
+  const dc = await import("../src/drawConnection.js");
+  assert.equal(typeof dc.drawFeedbackInputs, "function");
+
+  const mapped = dc.drawFeedbackInputs({
+    workflow_id: "wf-new",
+    regenerated_from: "wf-old",
+    artifacts: {
+      actual_params: { laser_max_power: 680, power_scale: 1000, feed_rate: 1200, passes: 2 },
+    },
+  });
+  assert.deepEqual(mapped, {
+    customParams: true,
+    customPower: "68",
+    customFeed: "1200",
+    customPasses: "2",
+  });
+  assert.equal(
+    dc.drawFeedbackInputs({ workflow_id: "wf-layered", regenerated_from: "wf-old", artifacts: { actual_params: null } }),
+    null,
+  );
+
+  const { readPageSource } = await import("./pageSource.mjs");
+  const drawSrc = readPageSource("pages/DrawPage.jsx");
+  const adoptBlock = drawSrc.slice(
+    drawSrc.indexOf("const adoptFeedbackWorkflow"),
+    drawSrc.indexOf("const hasReferenceBackdrop"),
+  );
+  assert.match(adoptBlock, /drawFeedbackInputs/);
+  assert.match(adoptBlock, /setCustomParams\(true\)/);
+  assert.match(adoptBlock, /setCustomPower\(/);
+  assert.match(adoptBlock, /setCustomFeed\(/);
+  assert.match(adoptBlock, /setCustomPasses\(/);
+
+  const assetsSrc = readPageSource("components/workbench/useWorkbenchAssets.js");
+  const derivedBlock = assetsSrc.slice(
+    assetsSrc.indexOf("const hydrateDerivedWorkflowAssets"),
+    assetsSrc.indexOf("return {", assetsSrc.indexOf("const hydrateDerivedWorkflowAssets")),
+  );
+  assert.match(derivedBlock, /setFillNote\(fillResultNote\(/, "工作台派生资产水合必须补刷 fillNote");
+});

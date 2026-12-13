@@ -1229,7 +1229,7 @@ try {
   await confirmDialog("开启空跑");
   await page.waitForFunction(() => document.querySelector("#voice-laser-dry-run-toggle")?.checked === true);
   await page.locator("#nav-dry-run-badge").waitFor();
-  assert.match(await page.locator("#nav-dry-run-badge").innerText(), /空跑模式（不出光 · 限速 2000 mm\/min/);
+  assert.match(await page.locator("#nav-dry-run-badge").innerText(), /空跑模式（不出光 · 最快 1000 mm\/min/);
   if (process.env.VOICE_QA_DIR) {
     await page.locator("#voice-group-ai-bench-hub").screenshot({
       path: path.join(process.env.VOICE_QA_DIR, "voice-ai-bench-hub-official-on.png"),

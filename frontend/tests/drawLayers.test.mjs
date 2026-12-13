@@ -638,3 +638,84 @@ test("A2-3：多图层签名纳入各层推荐线距 pixelSizeMm", () => {
   assert.notEqual(sigA, sigB, "图片层线距变化必须使多图层签名变化");
   assert.notEqual(sigA, sigC, "矢量填充层线距变化必须使多图层签名变化");
 });
+
+test("C1-5：表面通用材料禁止放入切割层，无推荐时不捏造兜底 80/400，手改图层可标已手动改并恢复推荐值", async () => {
+  const layersMod = await import("../src/drawLayers.js");
+  assert.equal(typeof layersMod.hasLayerManualOverride, "function");
+  assert.equal(typeof layersMod.resetDrawLayerParams, "function");
+
+  let state = createEmptyDrawLayersState();
+
+  // 1. 表面通用材料禁止放入切割层
+  const btnsSurface = resolveLayerAssignmentButtons(SAMPLE_ELEMENTS, ["rect-1"], state, {
+    surfaceOnlyMaterial: true,
+  });
+  assert.equal(btnsSurface.engrave.disabled, false);
+  assert.equal(btnsSurface.cut.disabled, true);
+  assert.match(btnsSurface.cut.reason, /表面/);
+
+  const assignCutRefused = assignElementsToDrawLayer(state, SAMPLE_ELEMENTS, ["rect-1"], "cut", {
+    surfaceOnlyMaterial: true,
+  });
+  assert.match(assignCutRefused.error || "", /表面/);
+  assert.deepEqual(assignCutRefused.state.cut.elementIds, []);
+
+  // 2. 推荐查询失败（hasRec:false）时不显示兜底 80% / 400
+  const noRec = layersMod.resolveLayerRecommendation("cut", {
+    cut: { powerPct: null, feedMpm: null, passes: null, hasRec: false },
+  });
+  assert.equal(noRec.hasRec, false);
+  const noRecValidation = validateLayerParams({ power: null, feed: null, passes: null }, noRec);
+  assert.equal(noRecValidation.inputs.power, "");
+  assert.equal(noRecValidation.inputs.feed, "");
+  assert.equal(noRecValidation.valid, false);
+  assert.match(noRecValidation.firstError, /没有推荐参数/);
+
+  // 3. 手改图层参数标记「已手动改」，点击恢复推荐值清空手动覆盖并保留成员与气泵
+  state = assignElementsToDrawLayer(state, SAMPLE_ELEMENTS, ["rect-1"], "engrave").state;
+  state = {
+    ...state,
+    engrave: { ...state.engrave, power: "72", feed: "900", air: true },
+  };
+  assert.equal(layersMod.hasLayerManualOverride(state.engrave), true);
+  const reset = layersMod.resetDrawLayerParams(state, "engrave");
+  assert.equal(layersMod.hasLayerManualOverride(reset.engrave), false);
+  assert.deepEqual(reset.engrave.elementIds, ["rect-1"]);
+  assert.equal(reset.engrave.air, true);
+
+  // 4. SSR 验证 DrawLayersPanel 渲染无推荐提示、表面禁切提示、已手动改徽标与恢复推荐按钮
+  const server = await createServer({
+    configFile: false,
+    appType: "custom",
+    logLevel: "silent",
+    server: { middlewareMode: true },
+  });
+  try {
+    const { DrawLayersPanel } = await server.ssrLoadModule("/src/components/draw/DrawLayersPanel.jsx");
+    const membership = resolveDrawLayersMembership(state, SAMPLE_ELEMENTS);
+    const html = renderToStaticMarkup(
+      React.createElement(DrawLayersPanel, {
+        open: true,
+        layersState: state,
+        membership,
+        assignButtons: btnsSurface,
+        layerRecs: {
+          image: SAMPLE_RECS.image,
+          engrave: SAMPLE_RECS.engrave,
+          cut: { powerPct: null, feedMpm: null, passes: null, hasRec: false },
+        },
+        airCapability: { state: "present", command: "M8" },
+        engraveVectorStyle: "outline",
+        surfaceOnlyMaterial: true,
+      }),
+    );
+    assert.match(html, /id="draw-layer-assign-cut"[^>]*disabled/);
+    assert.match(html, /id="draw-layer-no-rec-cut"[\s\S]*?没有推荐参数/);
+    assert.doesNotMatch(html, /id="draw-layer-power-cut"[^>]*value="80"/, "无推荐时不得显示兜底 80%");
+    assert.doesNotMatch(html, /id="draw-layer-feed-cut"[^>]*value="400"/, "无推荐时不得显示兜底 400");
+    assert.match(html, /id="draw-layer-manual-engrave"[\s\S]*?已手动改/);
+    assert.match(html, /id="draw-layer-reset-engrave"[\s\S]*?恢复推荐值/);
+  } finally {
+    await server.close();
+  }
+});

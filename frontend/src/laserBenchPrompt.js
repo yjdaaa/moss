@@ -11,6 +11,58 @@ export const DRY_RUN_MAX_FEED = 5000;
 export const DRY_RUN_CONFIRM_MESSAGE =
   "开启真机空跑模式后：不出光，所有移动限速，气泵照常开关（便于检查接线），急停照常可用，60 分钟后自动关闭。可随时手动关闭。确定开启吗？";
 
+/**
+ * 折算 200% 最大进给倍率后的实际下发 G-code `F` 上限（mm/min），与后端 `DryRunPolicy::effective_max_feed_mm_min` 一致。
+ */
+export function effectiveDryRunFeed(dryRunOrFeed) {
+  if (dryRunOrFeed && typeof dryRunOrFeed === "object") {
+    const explicit = Number(dryRunOrFeed.effective_max_feed_mm_min);
+    if (Number.isFinite(explicit) && explicit > 0) return Math.round(explicit);
+    const maxFeed = Number(dryRunOrFeed.max_feed_mm_min) || DRY_RUN_DEFAULT_MAX_FEED;
+    return Math.max(1, Math.floor(maxFeed / 2));
+  }
+  const maxFeed = Number(dryRunOrFeed) || DRY_RUN_DEFAULT_MAX_FEED;
+  return Math.max(1, Math.floor(maxFeed / 2));
+}
+
+/** 格式化空跑限速说明（同时给出实际下发 F 值与 200% 倍率上限）。 */
+export function formatDryRunFeedSummary(dryRunOrFeed) {
+  const maxFeed =
+    dryRunOrFeed && typeof dryRunOrFeed === "object"
+      ? Number(dryRunOrFeed.max_feed_mm_min) || DRY_RUN_DEFAULT_MAX_FEED
+      : Number(dryRunOrFeed) || DRY_RUN_DEFAULT_MAX_FEED;
+  const effFeed = effectiveDryRunFeed(dryRunOrFeed);
+  return `实际下发 F${effFeed}（200% 倍率下不超过 ${maxFeed} mm/min）`;
+}
+
+/**
+ * 各页面开刻 / 审批确认框顶部共用的空跑提示；关闭时返回空串（C1-3）。
+ */
+export function formatDryRunConfirmNotice(dryRun) {
+  if (!dryRun?.enabled) return "";
+  return `空跑模式：本次强制 S0 不出光（${formatDryRunFeedSummary(dryRun)}）`;
+}
+
+/**
+ * 远端限速同步纯判定：输入框处于聚焦态时只跳过写回而不推进 `lastSyncedFeed`，
+ * 避免失焦后下一次刷新因“已同步过”把远端新值吞掉（C1-3）。
+ */
+export function resolveDryRunFeedSync({ serverFeed, lastSyncedFeed, isFocused = false } = {}) {
+  const normalized = Number(serverFeed) || DRY_RUN_DEFAULT_MAX_FEED;
+  const prev = Number(lastSyncedFeed) || DRY_RUN_DEFAULT_MAX_FEED;
+  if (normalized === prev) {
+    return { shouldUpdateInput: false, nextFeedInput: null, nextLastSyncedFeed: prev };
+  }
+  if (isFocused) {
+    return { shouldUpdateInput: false, nextFeedInput: null, nextLastSyncedFeed: prev };
+  }
+  return {
+    shouldUpdateInput: true,
+    nextFeedInput: String(normalized),
+    nextLastSyncedFeed: normalized,
+  };
+}
+
 /** 格式化空跑剩余时长（秒 → 中文短语）。 */
 export function formatDryRunRemaining(remainingSeconds) {
   const secs = Math.max(0, Math.floor(Number(remainingSeconds) || 0));
@@ -19,12 +71,13 @@ export function formatDryRunRemaining(remainingSeconds) {
   return `${Math.ceil(secs / 60)} 分钟`;
 }
 
-/** 生成卡片顶部的单行状态，例如“已连接 · 空跑关闭”或“已连接 · 空跑开启（限速 2000 mm/min · 剩余 58 分钟）”。 */
+/** 生成卡片顶部的单行状态，例如“已连接 · 空跑关闭”或“已连接 · 空跑开启（实际下发 F900，200% 倍率下不超过 1800 mm/min · 剩余 58 分钟）”。 */
 export function formatLaserBenchStatusLine({ connected = false, dryRun = null } = {}) {
   const connText = connected ? "已连接" : "未连接";
   if (dryRun?.enabled) {
     const feed = Number(dryRun.max_feed_mm_min) || DRY_RUN_DEFAULT_MAX_FEED;
-    return `${connText} · 空跑开启（限速 ${feed} mm/min · 剩余 ${formatDryRunRemaining(dryRun.remaining_seconds)}）`;
+    const effFeed = effectiveDryRunFeed(dryRun);
+    return `${connText} · 空跑开启（实际下发 F${effFeed}，200% 倍率下不超过 ${feed} mm/min · 剩余 ${formatDryRunRemaining(dryRun.remaining_seconds)}）`;
   }
   return `${connText} · 空跑关闭`;
 }
@@ -32,8 +85,9 @@ export function formatLaserBenchStatusLine({ connected = false, dryRun = null } 
 /** 顶栏醒目空跑标记文案；关闭时返回空串。 */
 export function formatDryRunBannerText(dryRun) {
   if (!dryRun?.enabled) return "";
-  const feed = Number(dryRun.max_feed_mm_min) || DRY_RUN_DEFAULT_MAX_FEED;
-  return `空跑模式（不出光 · 限速 ${feed} mm/min · 剩余 ${formatDryRunRemaining(dryRun.remaining_seconds)}）`;
+  const effFeed = effectiveDryRunFeed(dryRun);
+  // 顶栏只放实际下发的最快速度；设定值与 200% 倍率说明在 AI 中心的空跑开关处
+  return `空跑模式（不出光 · 最快 ${effFeed} mm/min · 剩余 ${formatDryRunRemaining(dryRun.remaining_seconds)}）`;
 }
 
 function stripSecretsPathsAndAddrs(text) {

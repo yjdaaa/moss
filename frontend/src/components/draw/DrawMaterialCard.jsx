@@ -93,6 +93,7 @@ export function DrawMaterialCard({
   onUnassignSelected = null,
   onClearLayer = null,
   onUpdateLayerParam = null,
+  onResetLayerParams = null,
 }) {
   const limitW = Number(maxWidthMm) > 0 ? Number(maxWidthMm) : 100;
   const limitH = Number(maxHeightMm) > 0 ? Number(maxHeightMm) : 100;
@@ -271,10 +272,12 @@ export function DrawMaterialCard({
         layerRecs={layerRecs}
         airCapability={airCapability}
         engraveVectorStyle={engraveLayerStyle}
+        surfaceOnlyMaterial={isSurfaceOnly}
         onAssignLayer={onAssignLayer}
         onUnassignSelected={onUnassignSelected}
         onClearLayer={onClearLayer}
         onUpdateLayerParam={onUpdateLayerParam}
+        onResetLayerParams={onResetLayerParams}
       />
 
       {!hasAssignedLayers ? (

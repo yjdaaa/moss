@@ -870,6 +870,12 @@ export async function resetManualWorkspaceLimits(target = undefined, options = {
   return submitMachineProfilePatch({ target_key: targetKey, manual_travel: null }, options);
 }
 
+/** 消费 `/api/connection/check` 换机清旧档案后随响应回传的最新权威 `machine_profiles` 快照（手机只读端也立即可见）。 */
+export function applyAuthoritativeMachineProfilesSnapshot(nextProfilesRaw) {
+  if (!nextProfilesRaw || typeof nextProfilesRaw !== "object") return;
+  applyAuthoritativeValues(nextProfilesRaw, runtimeState.framingShape);
+}
+
 /** 换机检测到身份变化时清空该连接目标在后端的手填档案。 */
 export async function clearTargetMachineProfile(target = undefined, options = {}) {
   const targetKey = connectionTargetKey(target ?? readUnifiedConnection());

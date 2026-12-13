@@ -12,6 +12,7 @@ import {
   MAX_SAVED_TARGETS,
   connectionTargetKey,
   normalizeTargetKey,
+  overlayBackendManualMotion,
 } from "./deviceConnection.js";
 export { MACHINE_MOTION_KEY };
 
@@ -506,27 +507,6 @@ export function readRawLocalMachineMotionStore(storage = globalThis.localStorage
   }
 }
 
-function overlayBackendManualMotion(localStore, backendProfiles) {
-  const localTargets = localStore?.targets && typeof localStore.targets === "object" ? localStore.targets : {};
-  const profTargets = backendProfiles?.targets && typeof backendProfiles.targets === "object" ? backendProfiles.targets : {};
-  const allKeys = new Set([...Object.keys(localTargets), ...Object.keys(profTargets)]);
-  const merged = {};
-  for (const key of allKeys) {
-    const local = localTargets[key];
-    const prof = profTargets[key];
-    const motion = {
-      ...(local?.motion && typeof local.motion === "object" ? local.motion : {}),
-      ...(prof?.manual_motion && typeof prof.manual_motion === "object" ? prof.manual_motion : {}),
-    };
-    if (!Object.keys(motion).length) continue;
-    merged[key] = {
-      motion,
-      updated_at: Math.max(Number(local?.updated_at) || 0, Number(prof?.updated_at) || 0),
-    };
-  }
-  return { targets: merged };
-}
-
 export function readMachineMotionStore(storage = USE_DEFAULT_MOTION_STORAGE) {
   const isDefault = storage === USE_DEFAULT_MOTION_STORAGE;
   const localStore = readRawLocalMachineMotionStore(isDefault ? globalThis.localStorage : storage);
@@ -698,6 +678,25 @@ export function settingsFromMaterialLayer(layer) {
     if (finite(cut.lead_out_mm)) out.leadOutMm = String(cut.lead_out_mm);
     if (finite(cut.lead_angle_deg)) out.leadAngleDeg = String(cut.lead_angle_deg);
     if (finite(cut.overcut_mm)) out.overcutMm = String(cut.overcut_mm);
+  }
+  return out;
+}
+
+/**
+ * 历史任务 `workflow.input` 里的 `fill_options` / `cut_options` / `path_options` → 面板设置补丁（C1-6）：
+ * 仅回填任务级填充、切割与走刀参数，不覆盖当前机器的扫描偏移与加速度校准。
+ */
+export function settingsFromWorkflowInput(input) {
+  if (!isObj(input)) return {};
+  const out = settingsFromMaterialLayer(input);
+  const cut = isObj(input.cut_options) ? input.cut_options : null;
+  if (cut && !("tabMode" in out)) {
+    out.tabMode = "off";
+  }
+  const path = isObj(input.path_options) ? input.path_options : null;
+  if (path) {
+    if (typeof path.prefer_corners === "boolean") out.preferCorners = path.prefer_corners;
+    if (typeof path.remove_overlaps === "boolean") out.removeOverlaps = path.remove_overlaps;
   }
   return out;
 }

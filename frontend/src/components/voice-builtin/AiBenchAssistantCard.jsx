@@ -4,7 +4,7 @@ import { showAlert, showConfirm } from "../../appDialog.js";
 import { voiceApi } from "../../voiceApi.js";
 import { VoiceGroup, gotoVoiceGroup, setVoiceGroupOpen } from "../VoiceLayout.jsx";
 import { LaserBenchSection } from "../LaserBenchSection.jsx";
-import { DRY_RUN_DEFAULT_MAX_FEED, formatLaserBenchStatusLine } from "../../laserBenchPrompt.js";
+import { formatDryRunFeedSummary, formatLaserBenchStatusLine } from "../../laserBenchPrompt.js";
 import {
   DEBUG_TEXT_INJECT_CONFIRM_OPTIONS,
   DEBUG_TEXT_INJECT_CONFIRM_TEXT,
@@ -58,7 +58,7 @@ export function AiBenchAssistantCard({
     ? hasBenchWindow
       ? "整体测试中（物理动作已锁定）"
       : dryRunStatus?.enabled
-        ? `小智语音联调 · 激光空跑开启（限速 ${Number(dryRunStatus.max_feed_mm_min) || DRY_RUN_DEFAULT_MAX_FEED} mm/min）`
+        ? `小智语音联调 · 激光空跑开启（${formatDryRunFeedSummary(dryRunStatus)}）`
         : checklist.regression.totalCases > 0
           ? `小智语音联调 · ${checklist.regression.statusText}`
           : "小智语音联调与激光雕刻机测试（空跑开关、一键复制提示词）"

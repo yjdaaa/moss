@@ -51,6 +51,7 @@ import { useTextOrigin } from "../useTextOrigin.js";
 import {
   fillSettingsPayload,
   fillSettingsSignature,
+  normalizeFillSettings,
   rasterScanPayload,
   rasterScanSignature,
   writeMachineMotion,
@@ -64,7 +65,7 @@ import { WorkbenchGcodeTool } from "../components/workbench/WorkbenchGcodeTool.j
 import { WorkbenchMaterialCard } from "../components/workbench/WorkbenchMaterialCard.jsx";
 import { WorkbenchMonitorCard } from "../components/workbench/WorkbenchMonitorCard.jsx";
 import { loadWorkbenchPreviewUrl, useWorkbenchAssets } from "../components/workbench/useWorkbenchAssets.js";
-import { pickThicknessForMaterial } from "../materialSelectState.js";
+import { normalizeNumericThickness, pickThicknessForMaterial } from "../materialSelectState.js";
 import {
   DEVICE_LOG_EVENT,
   connectedTargetMismatch,
@@ -79,7 +80,10 @@ import {
   syncHardwareMachineFeatures,
   syncHardwareWorkspaceLimits,
 } from "../deviceConnection.js";
-import { clearTargetMachineProfile } from "../machineProfileSync.js";
+import {
+  applyAuthoritativeMachineProfilesSnapshot,
+  clearTargetMachineProfile,
+} from "../machineProfileSync.js";
 import { externalMachineBusyReason, isExternalMachineBusy } from "../state/hardwareStatus.js";
 import { useDeviceConnection } from "../useDeviceConnection.js";
 import { useLaserMachineCalibration } from "../useLaserMachineCalibration.js";
@@ -171,6 +175,7 @@ export function HomePage({
   currentConnectionTargetRef.current = currentConnectionTarget;
   const {
     fillSettings,
+    setFillSettings,
     updateFillSettings,
     materialLayer,
     materialApplied,
@@ -183,12 +188,33 @@ export function HomePage({
     framingShape,
     handleFramingShapeChange,
   } = useLaserMachineCalibration(currentConnectionTarget);
+  const pendingRecallFillPatchRef = useRef(null);
+  const applyRecommendationWithRecall = useCallback((rec) => {
+    applyRecommendationLayer(rec);
+    const patch = pendingRecallFillPatchRef.current;
+    if (patch) {
+      pendingRecallFillPatchRef.current = null;
+      setFillSettings((prev) => normalizeFillSettings({ ...prev, ...patch }));
+    }
+  }, [applyRecommendationLayer, setFillSettings]);
+  const clearRecommendationWithRecall = useCallback(() => {
+    clearRecommendationLayer();
+    const patch = pendingRecallFillPatchRef.current;
+    if (patch) {
+      pendingRecallFillPatchRef.current = null;
+      setFillSettings((prev) => normalizeFillSettings({ ...prev, ...patch }));
+    }
+  }, [clearRecommendationLayer, setFillSettings]);
+  const handleFillSettingsChange = useCallback((next) => {
+    pendingRecallFillPatchRef.current = null;
+    updateFillSettings(next);
+  }, [updateFillSettings]);
 
   const [selectedMaterial, setSelectedMaterial] = useState(
     () => readLocal("laser-forge-mat", "椴木") || "椴木"
   );
   const [selectedThickness, setSelectedThickness] = useState(
-    () => readLocal("laser-forge-thick", "3") || "3"
+    () => normalizeNumericThickness(readLocal("laser-forge-thick", "3"), "3")
   );
   const [imageEngravingMode, setImageEngravingMode] = useState("raster");
   const {
@@ -256,8 +282,8 @@ export function HomePage({
     connectionForm: currentConnectionTarget,
     connectionStatus,
     externalMcpStatus,
-    applyRecommendationLayer,
-    clearRecommendationLayer,
+    applyRecommendationLayer: applyRecommendationWithRecall,
+    clearRecommendationLayer: clearRecommendationWithRecall,
     addLog,
   });
 
@@ -430,15 +456,24 @@ export function HomePage({
   const effectiveMcpStatus = externalMcpStatus || mcpStatus;
   const lastLoggedPctRef = useRef(-1);
 
-  // 最近任务回填（2026-11-26）：只改左侧表单，不碰当前预览；签名变了旧预览自动作废，要重新计算轨迹
+  // 最近任务回填（2026-11-26 / C1-6）：只改左侧表单，不碰当前预览；签名变了旧预览自动作废，要重新计算轨迹
   const handleRecallTask = (recall, workflow) => {
     if (!recall) return;
+    pendingRecallFillPatchRef.current = null;
+    const notes = [];
     if (recall.tool) setActiveTool(recall.tool);
     if (recall.text != null) setTextContent(recall.text);
     if (recall.fontSizeMm) setFontSizeMm(recall.fontSizeMm);
     if (recall.textStyle) setTextStyle(recall.textStyle);
     if (recall.textOrigin) setTextOrigin(recall.textOrigin);
     if (recall.textBorder) setTextBorder(recall.textBorder);
+    if (recall.engraveRoute && recall.engraveRoute !== engraveRoute) {
+      if (engraveRouteReadOnly) {
+        notes.push("只读终端不能切换雕刻路线，保持当前路线");
+      } else {
+        void setEngraveRoute(recall.engraveRoute);
+      }
+    }
     if (recall.imagePath != null) {
       imageUploadSeqRef.current += 1;
       setUploadedImagePath(recall.imagePath);
@@ -467,13 +502,18 @@ export function HomePage({
       setUploadedGcodePath(recall.gcodePath);
       setUploadedGcodeName(recall.gcodeName || recall.gcodePath);
     }
-    const notes = [];
+    let nextMaterial = selectedMaterial;
+    let nextThickness = selectedThickness;
     if (recall.material) {
       const hit = materials.find((m) => m.name === recall.material);
       if (hit) {
+        nextMaterial = hit.name;
         setSelectedMaterial(hit.name);
         const thick = pickThicknessForMaterial(hit, recall.thickness || selectedThickness);
-        if (thick) setSelectedThickness(thick);
+        if (thick) {
+          nextThickness = thick;
+          setSelectedThickness(thick);
+        }
         if (recall.thickness && thick && String(thick) !== String(recall.thickness)) {
           notes.push(`材料库里没有 ${recall.thickness} mm，已选 ${thick} mm`);
         }
@@ -481,11 +521,25 @@ export function HomePage({
         notes.push(`材料库里已没有“${recall.material}”，材料保持不变`);
       }
     }
+    if (recall.fillSettingsPatch && Object.keys(recall.fillSettingsPatch).length > 0) {
+      const recQueryChanged =
+        (recall.tool && recall.tool !== activeTool)
+        || nextMaterial !== selectedMaterial
+        || String(nextThickness) !== String(selectedThickness)
+        || (recall.textStyle && recall.textStyle !== textStyle)
+        || (recall.imageEngravingMode && recall.imageEngravingMode !== imageEngravingMode);
+      if (recQueryChanged) {
+        pendingRecallFillPatchRef.current = recall.fillSettingsPatch;
+      }
+      updateFillSettings({ ...fillSettings, ...recall.fillSettingsPatch });
+    }
     if (recall.custom) {
       setCustomParams(true);
       setCustomPower(recall.custom.power);
       setCustomFeed(recall.custom.feed);
       setCustomPasses(recall.custom.passes);
+    } else {
+      setCustomParams(false);
     }
     addLog(
       "PREVIEW",
@@ -579,8 +633,11 @@ export function HomePage({
     setConnectionStatus(outcome.status);
     if (outcome.connected) {
       if (!outcome.deferredHandshake) {
+        if (outcome.machineProfiles) {
+          applyAuthoritativeMachineProfilesSnapshot(outcome.machineProfiles);
+        }
         const synced = syncHardwareWorkspaceLimits(outcome.machineLimits, liveForm, undefined, outcome.handshakeMeta);
-        if (synced?.identity_changed_notice) {
+        if (!outcome.profileClearedByBackend && synced?.identity_changed_notice) {
           void clearTargetMachineProfile(liveForm);
         }
         syncHardwareMachineFeatures(outcome.status?.features ?? null, liveForm);
@@ -616,8 +673,11 @@ export function HomePage({
       setConnectionStatus(outcome.status);
       if (outcome.connected) {
         if (!outcome.deferredHandshake) {
+          if (outcome.machineProfiles) {
+            applyAuthoritativeMachineProfilesSnapshot(outcome.machineProfiles);
+          }
           const synced = syncHardwareWorkspaceLimits(outcome.machineLimits, connectionForm, undefined, outcome.handshakeMeta);
-          if (synced?.identity_changed_notice) {
+          if (!outcome.profileClearedByBackend && synced?.identity_changed_notice) {
             void clearTargetMachineProfile(connectionForm);
           }
           syncHardwareMachineFeatures(outcome.status?.features ?? null, connectionForm);
@@ -931,7 +991,8 @@ export function HomePage({
         addLog("FRAMING", msg, "warn");
         showAlert(msg, { title: "等待桌面审批", tone: "info" });
       } else if (res.ok && res.data?.success) {
-        addLog("FRAMING", `走边框完成（${w} × ${h} mm，未出光），确认木牌位置无误后可点击【开始雕刻】`, "ok");
+        const dryNote = res.data?.result?.dry_run ? "空跑模式已拦截出光" : "未出光";
+        addLog("FRAMING", `走边框完成（${w} × ${h} mm，${dryNote}），确认木牌位置无误后可点击【开始雕刻】`, "ok");
       } else {
         const reason = (typeof res.data?.result === "string" && res.data.result) || "走边框未完成";
         addLog("FRAMING", `走边框未完成：${reason}`, "error");
@@ -1094,6 +1155,7 @@ export function HomePage({
       lastSentSha256,
       safetyWarning,
       controllerOverride,
+      dryRunStatus,
     });
     const confirmed = await showConfirm(prompt.message, {
       title: prompt.title,
@@ -1283,6 +1345,7 @@ export function HomePage({
       safetyWarning,
       sendWarnings: sendProgress?.warnings,
       controllerOverride,
+      dryRunStatus,
     });
     const confirmed = await showConfirm(resumePrompt.message, {
       title: resumePrompt.title,
@@ -1558,7 +1621,7 @@ export function HomePage({
                 textOrigin={textOrigin}
                 setTextOrigin={setTextOrigin}
                 fillSettings={fillSettings}
-                updateFillSettings={updateFillSettings}
+                updateFillSettings={handleFillSettingsChange}
                 textUsesFill={textUsesFill}
                 textIsCut={textIsCut}
                 surfaceOnly={surfaceOnlyMaterial}
@@ -1595,7 +1658,7 @@ export function HomePage({
                 imageHeightMm={imageHeightMm}
                 setImageHeightMm={setImageHeightMm}
                 fillSettings={fillSettings}
-                updateFillSettings={updateFillSettings}
+                updateFillSettings={handleFillSettingsChange}
                 maxWidthMm={maxWidthMm}
                 maxHeightMm={maxHeightMm}
                 uploadSeqRef={imageUploadSeqRef}

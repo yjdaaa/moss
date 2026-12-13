@@ -419,6 +419,7 @@ export function useWorkbenchAssets({
     applyPreviewUrl(nextUrl);
     setTimeEstimate(artifacts.time_estimate || null);
     setFitNote(typeof artifacts.fit_note === "string" ? artifacts.fit_note : "");
+    setFillNote(fillResultNote(artifacts.fill_options, artifacts.removed_duplicates, artifacts.cut_options));
     setRouteNote(typeof artifacts.route_note === "string" ? artifacts.route_note : "");
     setDimensions(
       artifacts.width_mm && artifacts.height_mm

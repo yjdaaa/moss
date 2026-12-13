@@ -79,7 +79,7 @@ test("外框 / 铭牌：无外框不带字段，有外框要木牌尺寸并校�
   assert.match(textBorderPayload({ shape: "star", boardWidthMm: 1, boardHeightMm: 1 }).error, /不认识/);
 });
 
-test("最近任务：文字任务回填文字、刻法、外框与实际参数，图片任务只回填材料与参数", async () => {
+test("最近任务：文字任务回填文字、刻法、外框；仅含手动或反馈调参时回填自定义参数", async () => {
   const { recentTaskLabel, recentTaskRecall, recentTextStyle } = await import("../src/workbenchParams.js");
   const text = {
     workflow_id: "wf-1",
@@ -96,6 +96,7 @@ test("最近任务：文字任务回填文字、刻法、外框与实际参数�
       border: { shape: "rounded", style: "double" },
       width_mm: 80,
       height_mm: 40,
+      manual_params: { power_percent: 42, feed_rate: 1800, passes: 2 },
     },
     artifacts: { actual_params: { laser_max_power: 420, power_scale: 1000, feed_rate: 1800, passes: 2 } },
   };
@@ -154,7 +155,6 @@ test("最近任务：文字任务回填文字、刻法、外框与实际参数�
       intervalScale: "1.5",
       midtoneGamma: "1.3",
     },
-    custom: { power: "50", feed: "2000", passes: "1" },
   });
   assert.match(recentTaskLabel(fullImage, Date.UTC(2026, 10, 26)), /^11\/25 \d\d:05 · 图片 · “logo\.png” · 椴木 3mm$/);
   const outlineImage = recentTaskRecall({

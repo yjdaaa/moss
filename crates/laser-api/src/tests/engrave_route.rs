@@ -413,3 +413,234 @@ fn text_origin_is_one_shared_setting_used_when_the_request_omits_it() {
         "lower_left"
     );
 }
+
+#[test]
+fn feedback_accept_inherits_original_route_and_origin_strips_internal_keys_and_checks_link_capacity()
+ {
+    let temp = tempfile::tempdir().unwrap();
+    let gen_dir = temp.path().join("generated");
+    std::fs::create_dir_all(&gen_dir).unwrap();
+    let img_path = gen_dir.join("c1_4_link.png");
+    image::GrayImage::from_fn(200, 100, |x, _| image::Luma([(x * 255 / 199) as u8]))
+        .save(&img_path)
+        .unwrap();
+    let svc = ApiService::new(
+        test_loopback_settings(),
+        laser_contracts::builtin_material_library(),
+    )
+    .with_runtime_path(temp.path().to_path_buf())
+    .with_generated_root(gen_dir.clone())
+    .with_preview_roots(vec![gen_dir]);
+
+    let net_spec = laser_device::ConnectionSpec::Tcp {
+        host: "10.0.8.8".into(),
+        port: 23,
+    };
+    svc.set_laser_connected_spec(&net_spec);
+    svc.remember_verified_connection_with_limits(
+        &net_spec,
+        Some(&serde_json::json!({ "x_travel_mm": 200.0, "y_travel_mm": 200.0 })),
+    );
+    update_runtime_settings(Some(temp.path()), |settings| {
+        crate::link_capacity::record(
+            settings,
+            "10.0.8.8:23",
+            serde_json::json!({"lines_per_sec": 15.0, "measured_at": 100}),
+        );
+    })
+    .unwrap();
+    svc.invalidate_runtime_settings_cache();
+
+    // 1. 原文字任务按全局默认（vector + center）生成，随后改全局开关为 image + lower_left -> 反馈重生成必须沿用原 vector + center 且剥离 _* 内部键
+    let orig_text = post_json(
+        &svc,
+        "/api/text-task/generate",
+        &serde_json::json!({
+            "text": "MOSS",
+            "material": "椴木",
+            "thickness_mm": 3.0,
+            "board_width_mm": 50.0,
+            "board_height_mm": 30.0
+        }),
+    );
+    assert_eq!(orig_text["success"], true, "{orig_text}");
+    assert_eq!(orig_text["result"]["artifacts"]["engrave_route"], "vector");
+    assert_eq!(orig_text["result"]["artifacts"]["origin"], "center");
+    let text_wf_id = orig_text["result"]["workflow_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    assert_eq!(
+        post_json(
+            &svc,
+            "/api/engrave-route",
+            &serde_json::json!({"route": "image"})
+        )["success"],
+        true
+    );
+    assert_eq!(
+        post_json(
+            &svc,
+            "/api/text-origin",
+            &serde_json::json!({"origin": "lower_left"})
+        )["success"],
+        true
+    );
+    let fb_text = post_json(
+        &svc,
+        "/api/feedback",
+        &serde_json::json!({"workflow_id": text_wf_id, "feedback_text": "刻太浅了"}),
+    );
+    assert_eq!(fb_text["success"], true, "{fb_text}");
+    let fb_id = fb_text["result"]["feedback_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let acc_text = post_json(
+        &svc,
+        "/api/feedback/accept",
+        &serde_json::json!({"workflow_id": text_wf_id, "feedback_id": fb_id, "confirmed": true}),
+    );
+    assert_eq!(acc_text["success"], true, "{acc_text}");
+    let adopted_id = acc_text["result"]["adopted_workflow_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let adopted = post_json(
+        &svc,
+        "/api/workflow",
+        &serde_json::json!({"action": "status", "workflow_id": adopted_id}),
+    );
+    assert_eq!(adopted["success"], true, "{adopted}");
+    assert_eq!(
+        adopted["result"]["artifacts"]["engrave_route"], "vector",
+        "反馈重生成不得被后来改动的新全局路线偷换成 image: {adopted}"
+    );
+    assert_eq!(
+        adopted["result"]["artifacts"]["origin"], "center",
+        "反馈重生成不得被后来改动的新全局起点偷换成 lower_left: {adopted}"
+    );
+    let saved_input = adopted["result"]["input"].as_object().unwrap();
+    let leaked: Vec<&String> = saved_input.keys().filter(|k| k.starts_with('_')).collect();
+    assert!(
+        leaked.is_empty(),
+        "反馈重生成落盘的 new_workflow.input 不得残留 _* 内部键: {leaked:?}"
+    );
+
+    // 2. 反馈图片重生成补通信上限警告
+    let orig_img = post_json(
+        &svc,
+        "/api/workflow",
+        &serde_json::json!({
+            "action": "preview",
+            "source_type": "image",
+            "image_file": "c1_4_link.png",
+            "material": "椴木",
+            "thickness_mm": 3.0,
+            "manual_params": {"power_percent": 50, "feed_rate": 3000, "passes": 1}
+        }),
+    );
+    assert_eq!(orig_img["success"], true, "{orig_img}");
+    let img_wf_id = orig_img["result"]["workflow_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let fb_img = post_json(
+        &svc,
+        "/api/feedback",
+        &serde_json::json!({"workflow_id": img_wf_id, "feedback_text": "刻太浅了"}),
+    );
+    assert_eq!(fb_img["success"], true, "{fb_img}");
+    let acc_img = post_json(
+        &svc,
+        "/api/feedback/accept",
+        &serde_json::json!({
+            "workflow_id": img_wf_id,
+            "feedback_id": fb_img["result"]["feedback_id"],
+            "confirmed": true
+        }),
+    );
+    assert_eq!(acc_img["success"], true, "{acc_img}");
+    let adopted_img = post_json(
+        &svc,
+        "/api/workflow",
+        &serde_json::json!({"action": "status", "workflow_id": acc_img["result"]["adopted_workflow_id"]}),
+    );
+    assert_eq!(
+        adopted_img["result"]["artifacts"]["link_feed_limit"]["link_lines_per_sec"], 15.0,
+        "反馈图片重生成应输出通信上限提示: {adopted_img}"
+    );
+
+    // 3. 文字转图片路线补通信上限警告
+    let text_img = post_json(
+        &svc,
+        "/api/text-task/generate",
+        &serde_json::json!({
+            "text": "激光测试",
+            "material": "椴木",
+            "thickness_mm": 3.0,
+            "engrave_route": "image",
+            "width_mm": 60.0,
+            "manual_params": {"power_percent": 60, "feed_rate": 3000, "passes": 1}
+        }),
+    );
+    assert_eq!(text_img["success"], true, "{text_img}");
+    assert_eq!(
+        text_img["result"]["artifacts"]["link_feed_limit"]["link_lines_per_sec"], 15.0,
+        "文字转图片路线应输出通信上限提示: {text_img}"
+    );
+
+    // 4. 画板光栅单模式与多图层图片层补通信上限警告
+    let png_bytes = std::fs::read(&img_path).unwrap();
+    let data_url = format!(
+        "data:image/png;base64,{}",
+        base64::engine::general_purpose::STANDARD.encode(&png_bytes)
+    );
+    let draw_raster = post_json(
+        &svc,
+        "/api/draw/preview",
+        &serde_json::json!({
+            "image_data_url": data_url,
+            "mode": "raster",
+            "material": "椴木",
+            "thickness_mm": 3.0,
+            "width_mm": 60.0,
+            "manual_params": {"power_percent": 60, "feed_rate": 3000, "passes": 1}
+        }),
+    );
+    assert_eq!(draw_raster["success"], true, "{draw_raster}");
+    assert_eq!(
+        draw_raster["result"]["artifacts"]["link_feed_limit"]["link_lines_per_sec"], 15.0,
+        "画板光栅预览应输出通信上限提示: {draw_raster}"
+    );
+
+    let draw_layers = post_json(
+        &svc,
+        "/api/draw/preview",
+        &serde_json::json!({
+            "image_data_url": data_url,
+            "scene_json": {
+                "elements": [
+                    {"id": "img1", "type": "image", "x": 0, "y": 0, "width": 200, "height": 100}
+                ]
+            },
+            "material": "椴木",
+            "thickness_mm": 3.0,
+            "width_mm": 60.0,
+            "layers": {
+                "version": 1,
+                "raster_image_data_url": data_url,
+                "raster_frame": {"x": 0, "y": 0, "width": 200, "height": 100},
+                "items": [
+                    {"kind": "image", "element_ids": ["img1"], "power_percent": 60, "feed_rate": 3000, "passes": 1}
+                ]
+            }
+        }),
+    );
+    assert_eq!(draw_layers["success"], true, "{draw_layers}");
+    assert_eq!(
+        draw_layers["result"]["artifacts"]["link_feed_limit"]["link_lines_per_sec"], 15.0,
+        "画板多图层图片层预览应输出通信上限提示: {draw_layers}"
+    );
+}

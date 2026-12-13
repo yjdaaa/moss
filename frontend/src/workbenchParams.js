@@ -5,10 +5,13 @@
 // 2026-11-17（技术书 r45）：雕刻路线（矢量 / 转图片）进文字签名，图片扫描设置进图片签名。
 
 import { normalizeEngraveRoute } from "./engraveRoute.js";
+import { settingsFromWorkflowInput } from "./fillOptions.js";
 import { estopTargetArgs, estopTargetFromDescription } from "./globalEstop.js";
 import { extractUploadedAirAssistNotice } from "./jobSummaryView.js";
+import { formatDryRunConfirmNotice } from "./laserBenchPrompt.js";
 import { linkCheckTarget } from "./linkCheck.js";
 import { formatParamSourceLabel } from "./machineMaterials.js";
+import { normalizeNumericThickness } from "./materialSelectState.js";
 import { intervalScaleValue } from "./qualityPresets.js";
 import { parseGrblStatusReport } from "./twinState.js";
 
@@ -69,9 +72,9 @@ export const DEFAULT_IMAGE_EXTRAS = {
 /** 行间距倍数范围，与后端 `line_interval_scale` 一致。 */
 export const IMAGE_INTERVAL_SCALE_LIMITS = { min: 0.5, max: 3 };
 
-/** 界面“中间调”滑块范围（后端 `midtone_gamma` 允许 0.4 ~ 2.5，界面取常用的一段）。 */
+/** 界面“中间调”滑块常用范围（0.5 ~ 2），校验与提交区间对齐后端与 MCP（0.4 ~ 2.5，C1-6）。 */
 export const IMAGE_MIDTONE_LIMITS = { min: 0.5, max: 2, step: 0.05 };
-const BACKEND_MIDTONE_LIMITS = { min: 0.4, max: 2.5 };
+export const IMAGE_MIDTONE_VALID_LIMITS = { min: 0.4, max: 2.5 };
 
 /** 中间调输入框原始值 → 数值；留空为 1（不改）。 */
 export function midtoneGammaValue(raw) {
@@ -81,17 +84,22 @@ export function midtoneGammaValue(raw) {
   return Number.isFinite(val) ? Math.round(val * 1000) / 1000 : NaN;
 }
 
+function clampMidtoneSliderValue(val) {
+  return Math.min(IMAGE_MIDTONE_LIMITS.max, Math.max(IMAGE_MIDTONE_LIMITS.min, val));
+}
+
 function normalizeMachineMidtoneGamma(raw) {
   if (raw === "" || raw === null || raw === undefined || typeof raw === "boolean") return null;
   const val = Number(raw);
-  if (!Number.isFinite(val) || val < BACKEND_MIDTONE_LIMITS.min || val > BACKEND_MIDTONE_LIMITS.max) {
+  if (!Number.isFinite(val) || val < IMAGE_MIDTONE_VALID_LIMITS.min || val > IMAGE_MIDTONE_VALID_LIMITS.max) {
     return null;
   }
   return Math.round(val * 1000) / 1000;
 }
 
 /**
- * 解析图片「中间调」滑块的显示值、来源、是否提交 `midtone_gamma` 及预览签名片段（r111）：
+ * 解析图片「中间调」滑块的显示值、来源、是否提交 `midtone_gamma` 及预览签名片段（r111 / C1-6）：
+ * - 校验区间与后端 / MCP 一致（0.4 ~ 2.5），滑块位置夹紧在 0.5 ~ 2.0，超出滑块范围时仍显示并提交实际值；
  * - 用户没动过滑块（`midtoneTouched=false` 且未传非 1 显式值）：不提交 `midtone_gamma`（让机器 `photo` 中间调生效），
  *   显示位置与说明按 `machineMidtoneGamma`（无则 1）；无机器值时签名片段为空，保持旧签名不变。
  * - 用户动过滑块（`midtoneTouched=true`，包括拖回 1）：始终提交显式 `midtone_gamma`，签名随之变化。
@@ -104,11 +112,11 @@ export function resolveImageMidtone({
   const machineVal = normalizeMachineMidtoneGamma(machineMidtoneGamma);
   const rawTrimmed = String(midtoneGamma ?? "").trim();
   const touched = Boolean(midtoneTouched);
-  const rangeError = `中间调要在 ${IMAGE_MIDTONE_LIMITS.min} ~ ${IMAGE_MIDTONE_LIMITS.max} 之间（留空为 1，不调整）`;
+  const rangeError = `中间调要在 ${IMAGE_MIDTONE_VALID_LIMITS.min} ~ ${IMAGE_MIDTONE_VALID_LIMITS.max} 之间（留空为 1，不调整）`;
 
   if (touched) {
     const val = midtoneGammaValue(rawTrimmed);
-    if (!Number.isFinite(val) || val < IMAGE_MIDTONE_LIMITS.min || val > IMAGE_MIDTONE_LIMITS.max) {
+    if (!Number.isFinite(val) || val < IMAGE_MIDTONE_VALID_LIMITS.min || val > IMAGE_MIDTONE_VALID_LIMITS.max) {
       return {
         error: rangeError,
         source: "user",
@@ -122,7 +130,7 @@ export function resolveImageMidtone({
     return {
       source: "user",
       displayValue: val,
-      sliderValue: val,
+      sliderValue: clampMidtoneSliderValue(val),
       shouldSubmit: true,
       submitValue: val,
       signatureToken: `g${val}`,
@@ -131,7 +139,7 @@ export function resolveImageMidtone({
 
   if (rawTrimmed !== "") {
     const val = midtoneGammaValue(rawTrimmed);
-    if (!Number.isFinite(val) || val < IMAGE_MIDTONE_LIMITS.min || val > IMAGE_MIDTONE_LIMITS.max) {
+    if (!Number.isFinite(val) || val < IMAGE_MIDTONE_VALID_LIMITS.min || val > IMAGE_MIDTONE_VALID_LIMITS.max) {
       return {
         error: rangeError,
         source: "user",
@@ -146,7 +154,7 @@ export function resolveImageMidtone({
       return {
         source: "user",
         displayValue: val,
-        sliderValue: val,
+        sliderValue: clampMidtoneSliderValue(val),
         shouldSubmit: true,
         submitValue: val,
         signatureToken: `g${val}`,
@@ -155,11 +163,10 @@ export function resolveImageMidtone({
   }
 
   if (machineVal !== null) {
-    const sliderValue = Math.min(IMAGE_MIDTONE_LIMITS.max, Math.max(IMAGE_MIDTONE_LIMITS.min, machineVal));
     return {
       source: "machine",
       displayValue: machineVal,
-      sliderValue,
+      sliderValue: clampMidtoneSliderValue(machineVal),
       shouldSubmit: false,
       submitValue: null,
       signatureToken: `mg${machineVal}`,
@@ -329,9 +336,10 @@ export function buildMaterialRecommendationQuery({
   connectionForm = null,
 } = {}) {
   const recMode = materialRecommendationModes({ activeTool, textStyle, imageEngravingMode });
+  const numericThickness = normalizeNumericThickness(thickness, "3");
   const query = new URLSearchParams({
     material: String(material ?? ""),
-    thickness_mm: String(thickness ?? ""),
+    thickness_mm: numericThickness,
     laser_mode: recMode.laserMode,
   });
   if (recMode.engravingMode) {
@@ -818,6 +826,7 @@ export function workbenchConfirmSendPrompt({
   safetyWarning = "",
   sendWarnings = [],
   controllerOverride = null,
+  dryRunStatus = null,
 } = {}) {
   const sha256 = String(
     workflow?.confirmation_snapshot?.gcode_sha256 || workflow?.artifacts?.gcode_sha256 || "",
@@ -848,7 +857,9 @@ export function workbenchConfirmSendPrompt({
     controllerOverrideWarning(controllerOverride),
     safetyWarning,
   ]);
+  const dryRunNotice = formatDryRunConfirmNotice(dryRunStatus);
   const lines = [
+    dryRunNotice,
     `目标设备：${targetLabel || "当前连接设备"}`,
     `加工材质：${material || "—"} ${thickness ? `${thickness} mm` : ""}`.trim(),
     sizeLine,
@@ -946,6 +957,7 @@ export function workbenchResumeSendPrompt({
   safetyWarning = "",
   sendWarnings = [],
   controllerOverride = null,
+  dryRunStatus = null,
 } = {}) {
   const safeStart = Math.max(1, Number(startLine) || 1);
   const safeTotal = Number(totalLines) || 0;
@@ -956,7 +968,9 @@ export function workbenchResumeSendPrompt({
     controllerOverrideWarning(controllerOverride),
     safetyWarning,
   ]);
+  const dryRunNotice = formatDryRunConfirmNotice(dryRunStatus);
   const lines = [
+    dryRunNotice,
     `目标设备：${targetLabel || "当前连接设备"}`,
     `加工材质：${material || "—"} ${thickness ? `${thickness} mm` : ""}`.trim(),
     `续雕位置：从第 ${safeStart}${safeTotal > 0 ? ` / ${safeTotal}` : ""} 行继续下发（自动先发 $X 解锁）`,
@@ -1100,11 +1114,48 @@ export function recentTaskLabel(workflow, now = Date.now()) {
   return [when, source, content, materialText].filter(Boolean).join(" · ");
 }
 
+function extractRecallCustomParams(workflow) {
+  if (!workflow || workflow.source_type === "gcode") return null;
+  const input = workflow.input || {};
+  const manual =
+    input.manual_params && typeof input.manual_params === "object" && !Array.isArray(input.manual_params)
+      ? input.manual_params
+      : null;
+  const isRegenerated = typeof workflow.regenerated_from === "string" && workflow.regenerated_from.trim() !== "";
+  if (!manual && !isRegenerated) return null;
+
+  const actual = workflow.artifacts?.actual_params;
+  const scale = Number(actual?.power_scale) > 0 ? Number(actual.power_scale) : 1000;
+  const power = (Number(actual?.laser_max_power) * 100) / scale;
+  const feed = Number(actual?.feed_rate);
+  const passes = Number(actual?.passes ?? 1);
+  if ([power, feed, passes].every(Number.isFinite) && power > 0 && feed > 0 && passes > 0) {
+    return {
+      power: String(Math.round(power * 10) / 10),
+      feed: String(Math.round(feed)),
+      passes: String(Math.round(passes)),
+    };
+  }
+  if (manual) {
+    const mPower = Number(manual.power_percent);
+    const mFeed = Number(manual.feed_rate);
+    const mPasses = Number(manual.passes ?? 1);
+    if ([mPower, mFeed, mPasses].every(Number.isFinite) && mPower > 0 && mFeed > 0 && mPasses > 0) {
+      return {
+        power: String(Math.round(mPower * 10) / 10),
+        feed: String(Math.round(mFeed)),
+        passes: String(Math.round(mPasses)),
+      };
+    }
+  }
+  return null;
+}
+
 /**
  * 历史任务可回填的字段；拿不出任何可用参数时返回 null。
- * 文字任务回填文字、字高、刻法、对刀起点与外框；图片任务回填原图路径、尺寸、转换模式与高级项；
- * G-code 任务回填刀路文件路径；所有任务回填材料、厚度，
- * 记录里有实际功率 / 速度 / 遍数时改成“自定义参数”并填上（这次实际用的值）。
+ * 文字任务回填文字、字高、刻法、雕刻路线、对刀起点与外框；图片任务回填原图路径、尺寸、转换模式与高级项；
+ * G-code 任务回填刀路文件路径；所有任务回填材料、厚度与填充/切割/走刀设置，
+ * 仅原任务含 `input.manual_params` 或 `regenerated_from` 时才回填自定义功率 / 速度 / 遍数（C1-6）。
  */
 export function recentTaskRecall(workflow) {
   if (!workflow || typeof workflow !== "object") return null;
@@ -1121,6 +1172,10 @@ export function recentTaskRecall(workflow) {
     if (Number.isFinite(size) && size > 0) out.fontSizeMm = size;
     out.textStyle = recentTextStyle(input);
     out.textOrigin = input.origin === "lower_left" ? "lower_left" : "center";
+    const rawRoute = input.engrave_route ?? workflow.artifacts?.engrave_route;
+    if (rawRoute === "vector" || rawRoute === "image") {
+      out.engraveRoute = rawRoute;
+    }
     const shape = input.border && typeof input.border === "object" ? String(input.border.shape || "rect") : "none";
     out.textBorder = TEXT_BORDER_OPTIONS.some((opt) => opt.value === shape)
       ? {
@@ -1170,17 +1225,13 @@ export function recentTaskRecall(workflow) {
       out.gcodeName = gcodeFile.split(/[\\/]/).pop() || gcodeFile;
     }
   }
-  const actual = workflow.artifacts?.actual_params;
-  const scale = Number(actual?.power_scale) > 0 ? Number(actual.power_scale) : 1000;
-  const power = (Number(actual?.laser_max_power) * 100) / scale;
-  const feed = Number(actual?.feed_rate);
-  const passes = Number(actual?.passes ?? 1);
-  if ([power, feed, passes].every(Number.isFinite) && power > 0 && feed > 0 && passes > 0) {
-    out.custom = {
-      power: String(Math.round(power * 10) / 10),
-      feed: String(Math.round(feed)),
-      passes: String(Math.round(passes)),
-    };
+  const fillPatch = settingsFromWorkflowInput(input);
+  if (Object.keys(fillPatch).length > 0) {
+    out.fillSettingsPatch = fillPatch;
+  }
+  const custom = extractRecallCustomParams(workflow);
+  if (custom) {
+    out.custom = custom;
   }
   return Object.keys(out).length > 0 ? out : null;
 }

@@ -651,7 +651,7 @@ pub(crate) fn generate_draw_artifacts_with_caches(
     let (gcode_lines, gcode_bytes_len, gcode_sha, pending_gcode) =
         if let Some(deferred) = deferred_gcode {
             if let (Some(cache), Some(twin_bytes)) = (caches.twin_bundle, precomputed_twin_bundle) {
-                cache.insert_pending(gcode_name.clone(), twin_bytes);
+                cache.insert_pending(gcode_name.clone(), 1000.0, twin_bytes);
             }
             let pending = crate::gcode_materializer::PendingGcodeJob {
                 deferred,
@@ -679,7 +679,13 @@ pub(crate) fn generate_draw_artifacts_with_caches(
             };
             let gcode_sha = crate::sha256_hex(gcode_str.as_bytes());
             if let (Some(cache), Some(twin_bytes)) = (caches.twin_bundle, precomputed_twin_bundle) {
-                cache.insert(gcode_name.clone(), gcode_sha.clone(), twin_bytes, true);
+                cache.insert(
+                    gcode_name.clone(),
+                    gcode_sha.clone(),
+                    1000.0,
+                    twin_bytes,
+                    true,
+                );
             }
             (gcode_lines, Some(gcode_str.len()), Some(gcode_sha), None)
         };
@@ -810,8 +816,20 @@ pub(crate) fn generate_draw_artifacts_with_caches(
     } else {
         feed_exceeds_max_rate_warning(params.feed, &motion)
     };
-    if let Some(warning) = speed_warning {
-        res_map.insert("warnings".into(), serde_json::json!([warning]));
+    let mut warnings: Vec<String> = speed_warning.into_iter().collect();
+    if raster_details.is_some()
+        && let Some((warning, limit_meta)) = crate::link_capacity::evaluate_raster_link_warning(
+            object,
+            params.feed,
+            gcode_lines,
+            estimate.estimated_seconds,
+        )
+    {
+        warnings.push(warning);
+        res_map.insert("link_feed_limit".into(), limit_meta);
+    }
+    if !warnings.is_empty() {
+        res_map.insert("warnings".into(), serde_json::json!(warnings));
     }
     if let Some(param_source) = active_materials.param_source_json(rec_origin) {
         res_map.insert("param_source".into(), param_source);

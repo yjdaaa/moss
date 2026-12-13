@@ -55,9 +55,9 @@ export function useDrawMaterials({
   const [recParamSource, setRecParamSource] = useState(null);
   const [singleRec, setSingleRec] = useState(null);
   const [layerRecs, setLayerRecs] = useState({
-    image: { powerPct: 40, feedMpm: 1500, passes: 1, pixelSizeMm: null, hasRec: false, rawRec: null },
-    engrave: { powerPct: 40, feedMpm: 1500, passes: 1, pixelSizeMm: null, hasRec: false, rawRec: null },
-    cut: { powerPct: 80, feedMpm: 400, passes: 1, pixelSizeMm: null, hasRec: false, rawRec: null },
+    image: { powerPct: null, feedMpm: null, passes: null, pixelSizeMm: null, hasRec: false, rawRec: null },
+    engrave: { powerPct: null, feedMpm: null, passes: null, pixelSizeMm: null, hasRec: false, rawRec: null },
+    cut: { powerPct: null, feedMpm: null, passes: null, pixelSizeMm: null, hasRec: false, rawRec: null },
   });
   const [recRefreshTick, setRecRefreshTick] = useState(0);
   const currentTarget = linkCheckTarget(form);
@@ -222,43 +222,59 @@ export function useDrawMaterials({
     let cancelled = false;
     const mat = String(form.material || "").trim();
     const thick = String(form.thickness_mm || "").trim();
+    const emptyLayerRec = () => ({
+      powerPct: null,
+      feedMpm: null,
+      passes: null,
+      pixelSizeMm: null,
+      hasRec: false,
+      fill_options: null,
+      cut_options: null,
+      rawRec: null,
+    });
     if (!mat || !thick || !(Number(thick) > 0)) {
-      setLayerRecs((prev) => ({
-        image: { ...prev.image, pixelSizeMm: null, hasRec: false, rawRec: null },
-        engrave: { ...prev.engrave, pixelSizeMm: null, hasRec: false, rawRec: null },
-        cut: { ...prev.cut, pixelSizeMm: null, hasRec: false, rawRec: null },
-      }));
+      setLayerRecs({
+        image: emptyLayerRec(),
+        engrave: emptyLayerRec(),
+        cut: emptyLayerRec(),
+      });
       return undefined;
     }
     const engraveMode = engraveLayerStyle === "fill" ? "raster" : "outline";
-    const fetchRec = async (params, fallback) => {
+    const fetchRec = async (params) => {
       try {
         const search = new URLSearchParams(params);
         if (currentTarget) search.set("target", currentTarget);
         const res = await getJson(`/api/ui/material-recommendation?${search.toString()}`);
         if (res.ok && res.data?.success && res.data.result) {
           const rec = res.data.result;
+          const powerPct = rec.laser_max_power != null ? Math.round(rec.laser_max_power / 10) : null;
+          const feedMpm = rec.feed_rate != null ? Math.round(rec.feed_rate) : null;
           const px = Number(rec.pixel_size_mm);
-          return {
-            powerPct: rec.laser_max_power != null ? Math.round(rec.laser_max_power / 10) : fallback.powerPct,
-            feedMpm: rec.feed_rate != null ? Math.round(rec.feed_rate) : fallback.feedMpm,
-            passes: Math.max(1, Math.round(rec.passes || 1)),
-            pixelSizeMm: rec.pixel_size_mm != null && Number.isFinite(px) && px > 0 ? px : null,
-            hasRec: true,
-            fill_options: rec.fill_options ?? null,
-            cut_options: rec.cut_options ?? null,
-            rawRec: rec,
-          };
+          if (powerPct != null && powerPct > 0 && feedMpm != null && feedMpm > 0) {
+            return {
+              powerPct,
+              feedMpm,
+              passes: Math.max(1, Math.round(rec.passes || 1)),
+              pixelSizeMm: rec.pixel_size_mm != null && Number.isFinite(px) && px > 0 ? px : null,
+              hasRec: true,
+              fill_options: rec.fill_options ?? null,
+              cut_options: rec.cut_options ?? null,
+              rawRec: rec,
+            };
+          }
         }
       } catch {
-        // 忽略推荐查询失败，保留默认回退值
+        // 推荐查询失败时不捏造兜底数值，交由界面明确提示“没有推荐参数”
       }
-      return { ...fallback, pixelSizeMm: null, hasRec: false, fill_options: null, cut_options: null, rawRec: null };
+      return emptyLayerRec();
     };
     Promise.all([
-      fetchRec({ material: mat, thickness_mm: thick, laser_mode: "engrave", engraving_mode: "raster", purpose: "photo" }, { powerPct: 40, feedMpm: 1500, passes: 1 }),
-      fetchRec({ material: mat, thickness_mm: thick, laser_mode: "engrave", engraving_mode: engraveMode }, { powerPct: 40, feedMpm: 1500, passes: 1 }),
-      fetchRec({ material: mat, thickness_mm: thick, laser_mode: "cut" }, { powerPct: 80, feedMpm: 400, passes: 1 }),
+      fetchRec({ material: mat, thickness_mm: thick, laser_mode: "engrave", engraving_mode: "raster", purpose: "photo" }),
+      fetchRec({ material: mat, thickness_mm: thick, laser_mode: "engrave", engraving_mode: engraveMode }),
+      isSurfaceOnlyLibMat
+        ? Promise.resolve(emptyLayerRec())
+        : fetchRec({ material: mat, thickness_mm: thick, laser_mode: "cut" }),
     ]).then(([imageRec, engraveRec, cutRec]) => {
       if (cancelled) return;
       setLayerRecs({ image: imageRec, engrave: engraveRec, cut: cutRec });
@@ -266,7 +282,7 @@ export function useDrawMaterials({
     return () => {
       cancelled = true;
     };
-  }, [layersActive, form.material, form.thickness_mm, engraveLayerStyle, currentTarget, connectionStatus?.connected, connectionStatus?.targetKey, recRefreshTick]);
+  }, [layersActive, form.material, form.thickness_mm, engraveLayerStyle, isSurfaceOnlyLibMat, currentTarget, connectionStatus?.connected, connectionStatus?.targetKey, recRefreshTick]);
 
   // 只依赖三个计数值，避免父组件每次重建 layersCounts 对象时重复套用推荐
   const imageLayerCount = layersCounts?.image;

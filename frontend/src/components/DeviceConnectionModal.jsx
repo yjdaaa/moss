@@ -22,7 +22,10 @@ import {
 } from "../deviceConnection.js";
 import { writeMachineMotion } from "../fillOptions.js";
 import { findLinkCapacity, linkCapacityText, linkCheckTarget } from "../linkCheck.js";
-import { clearTargetMachineProfile } from "../machineProfileSync.js";
+import {
+  applyAuthoritativeMachineProfilesSnapshot,
+  clearTargetMachineProfile,
+} from "../machineProfileSync.js";
 import { defaultSerialPortHint } from "../platform.js";
 import { formatLiveMachineMetrics } from "../state/hardwareStatus.js";
 import { describeMachinePeripherals } from "../twinState.js";
@@ -227,8 +230,11 @@ function DeviceConnectionModalBody({
       if (!mountedRef.current || probeEpochRef.current !== epoch) return;
       setConnectionStatus?.(outcome.status);
       if (outcome.connected && !outcome.deferredHandshake) {
+        if (outcome.machineProfiles) {
+          applyAuthoritativeMachineProfilesSnapshot(outcome.machineProfiles);
+        }
         const synced = syncHardwareWorkspaceLimits(outcome.machineLimits, probeForm, undefined, outcome.handshakeMeta);
-        if (synced?.identity_changed_notice) {
+        if (!outcome.profileClearedByBackend && synced?.identity_changed_notice) {
           void clearTargetMachineProfile(probeForm);
         }
         syncHardwareMachineFeatures(outcome.status?.features ?? null, probeForm);

@@ -5,6 +5,7 @@
 
 import { approvalPendingMessage, isApprovalRequiredResponse } from "./approvalState.js";
 import { wizardPatternMatchesSelection } from "./calibrationWizard.js";
+import { formatDryRunConfirmNotice } from "./laserBenchPrompt.js";
 import { findRegisteredMachine } from "./linkCheck.js";
 import { thicknessesEqual } from "./materialSelectState.js";
 
@@ -984,6 +985,7 @@ export function buildMatrixConfirmPrompt({
   targetLabel,
   safetyWarning = "",
   sendWarnings = [],
+  dryRunStatus = null,
 } = {}) {
   const modeInfo = resolveMatrixModeParams(mode);
   const mat = preview?.material || material || "当前材料";
@@ -1032,11 +1034,13 @@ export function buildMatrixConfirmPrompt({
     safetyWarning,
   ];
   const riskWarnings = [...new Set(rawWarnings.map((w) => (typeof w === "string" ? w.trim() : "")).filter(Boolean))];
+  const dryRunNotice = formatDryRunConfirmNotice(dryRunStatus);
   return {
     title: isCard ? "确认下发综合测试卡出光测试" : "确认下发标定矩阵出光测试",
     confirmText: "确认开刻测试",
     warnings: riskWarnings,
     message: [
+      ...(dryRunNotice ? [dryRunNotice, ""] : []),
       `目标设备：${targetLabel || "未指定"}`,
       `标定对象：${mat} · ${preview?.surface_entry ? "表面通用" : `${thick} mm`}（${modeInfo.label}）`,
       `矩阵规格：${cellCount} 格 · 外框尺寸 ${sizeText}`,

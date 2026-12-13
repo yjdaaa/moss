@@ -1963,7 +1963,7 @@ impl ApiService {
         };
         let mark_connected = self.is_manual_workbench_caller(ctx)
             || matches!(ctx, laser_contracts::CallerContext::Approval { .. });
-        let job_id = match self.run_short_device_job(
+        let outcome = match self.run_short_device_job(
             object,
             permit,
             lines,
@@ -1971,20 +1971,29 @@ impl ApiService {
             short_job_watch,
             mark_connected,
         ) {
-            Ok(job_id) => job_id,
+            Ok(outcome) => outcome,
             Err(response) => return response,
         };
         let bounds =
             serde_json::json!({ "min_x": min_x, "min_y": min_y, "max_x": max_x, "max_y": max_y });
-        http_json(
-            200,
-            success(serde_json::json!({
-                "message": "走边框完成",
-                "job_id": job_id,
-                "laser_on": power > 0,
-                "bounds": bounds,
-            })),
-        )
+        let dry_run = outcome.dry_run;
+        let effective_laser_on = !dry_run && power > 0;
+        let mut body = serde_json::json!({
+            "message": if dry_run && power > 0 {
+                "走边框完成（空跑模式已拦截出光）"
+            } else if dry_run {
+                "走边框完成（空跑模式）"
+            } else {
+                "走边框完成"
+            },
+            "job_id": outcome.job_id,
+            "laser_on": effective_laser_on,
+            "bounds": bounds,
+        });
+        if dry_run {
+            body["dry_run"] = serde_json::json!(true);
+        }
+        http_json(200, success(body))
     }
 
     /// 低功率点射（2026-11-16，对齐 LightBurn “Fire”）：没有红光指示的机器在两点对位时，
@@ -2078,15 +2087,24 @@ impl ApiService {
             None,
             self.is_manual_workbench_caller(ctx),
         ) {
-            Ok(job_id) => http_json(
-                200,
-                success(serde_json::json!({
-                    "message": "点射完成，激光已关闭",
-                    "job_id": job_id,
-                    "power": power,
+            Ok(outcome) => {
+                let dry_run = outcome.dry_run;
+                let mut body = serde_json::json!({
+                    "message": if dry_run {
+                        "点射完成（空跑模式已拦截出光）"
+                    } else {
+                        "点射完成，激光已关闭"
+                    },
+                    "job_id": outcome.job_id,
+                    "power": if dry_run { 0 } else { power },
+                    "laser_on": !dry_run,
                     "duration_ms": duration_ms,
-                })),
-            ),
+                });
+                if dry_run {
+                    body["dry_run"] = serde_json::json!(true);
+                }
+                http_json(200, success(body))
+            }
             Err(response) => response,
         }
     }
@@ -2109,7 +2127,7 @@ impl ApiService {
 
     /// 走边框与点射共用的短作业执行：同设备占用检查、打开传输、有界握手、Idle 预检、
     /// （可选）行程复核，登记为活动作业后流式发送；完成后解除占用，失败或取消时补发 0x18
-    /// 并原子转为“待确认停止”。成功返回作业编号，失败返回完整 HTTP 响应。
+    /// 并原子转为“待确认停止”。成功返回作业结果（含实际传输是否锁存空跑策略），失败返回完整 HTTP 响应。
     pub(crate) fn run_short_device_job(
         &self,
         object: &serde_json::Map<String, serde_json::Value>,
@@ -2118,7 +2136,7 @@ impl ApiService {
         job_spec: &ShortDeviceJob<'_>,
         short_job_watch: Option<&std::sync::Arc<crate::jobs::ShortJobWatch>>,
         mark_connected: bool,
-    ) -> Result<String, Vec<u8>> {
+    ) -> Result<ShortJobOutcome, Vec<u8>> {
         use std::sync::atomic::Ordering;
         let label = job_spec.label;
         let failed = |status: u16, message: String, code: &str| {
@@ -2300,6 +2318,7 @@ impl ApiService {
             }
             (transport, recyclable_raw, job)
         };
+        let is_dry_run = transport.dry_run_policy().is_some();
         struct ActivePreflightCleanup {
             active_jobs: ActiveJobs,
             uncertain_jobs: UncertainJobs,
@@ -2555,7 +2574,10 @@ impl ApiService {
                         raw,
                     );
                 }
-                Ok(job_id)
+                Ok(ShortJobOutcome {
+                    job_id,
+                    dry_run: is_dry_run,
+                })
             }
             result => {
                 // 取消或失败都不能证明机器已停：在同锁对内原子完成 active -> uncertain 交接；
@@ -2646,6 +2668,11 @@ pub(crate) struct ShortDeviceJob<'a> {
     pub travel_check: Option<&'a str>,
     /// 需要时记下逐行发送（不含握手与预检）用了多久：测通信速度（r108）用
     pub send_elapsed: Option<&'a std::sync::Mutex<Option<std::time::Duration>>>,
+}
+
+pub(crate) struct ShortJobOutcome {
+    pub job_id: String,
+    pub dry_run: bool,
 }
 
 /// 点射功率上限：S10，即 0~1000 标尺的 1%（下发时按设备 `$30` 等比换算）。

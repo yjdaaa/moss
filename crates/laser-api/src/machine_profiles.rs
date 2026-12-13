@@ -593,6 +593,27 @@ impl MachineProfileStore {
             })
     }
 
+    /// 清空指定连接目标的手填档案（含规范等价键）并记录清空墓碑，防止旧客户端迁移复活；返回是否清掉了既有档案。
+    pub(crate) fn clear_target(&mut self, raw_key: &str) -> bool {
+        let Ok(key) = validate_target_key(raw_key) else {
+            return false;
+        };
+        let mut removed = self.targets.remove(&key).is_some();
+        let equiv_keys: Vec<String> = self
+            .targets
+            .keys()
+            .filter(|k| laser_device::targets_match_canonical(k, &key))
+            .cloned()
+            .collect();
+        for old_key in equiv_keys {
+            if self.targets.remove(&old_key).is_some() {
+                removed = true;
+            }
+        }
+        self.mark_cleared(&key);
+        removed
+    }
+
     /// 严格校验并增量更新单个目标的档案；某目标所有字段都清空时自动删除该目标条目并记录已清空。
     pub(crate) fn apply_patch(&mut self, patch: &Map<String, Value>) -> Result<(), String> {
         let Some(raw_key) = patch.get("target_key").and_then(Value::as_str) else {

@@ -1,3 +1,4 @@
+import { connectedTargetMismatch, describeConnectedTargetKey } from "./deviceConnection.js";
 import { estopTargetArgs, visibleEstopContext } from "./globalEstop.js";
 import { formatLayerSummaryRows, resolveActiveLayerAtPreparedLine } from "./jobSummaryView.js";
 import {
@@ -1890,4 +1891,47 @@ export function saveTwinMaterialConfig(prev, patch, storage = globalThis.localSt
     // ignore
   }
   return { ...cleaned, textOffsetX: 0, textOffsetY: 0 };
+}
+
+/**
+ * 判定数字孪生当前所选通道是否与实际已连接设备一致（C1-1，safety.md）：
+ * - 未连接或所选通道与已连接目标不一致时，`channelConnected` 为 `false`：
+ *   不将另一通道的 `features` / `liveStatus.raw` 喂入实时坐标与外设，
+ *   并禁止向未握手通道发 `/api/safe-action {action:"status"}`（防止反复打开未连接串口触发 DTR 复位）。
+ */
+export function resolveTwinChannelSyncState(connectionStatus, form) {
+  const connected = connectionStatus?.connected === true;
+  if (!connected) {
+    return {
+      channelConnected: false,
+      mismatchTargetKey: "",
+      canSampleTelemetry: false,
+      showPeripherals: false,
+      liveFeatures: null,
+      liveStatusRaw: "",
+      reason: "所选通道未连接",
+    };
+  }
+  const mismatchKey = connectedTargetMismatch(connectionStatus, form);
+  if (mismatchKey) {
+    const elsewhere = describeConnectedTargetKey(mismatchKey);
+    return {
+      channelConnected: false,
+      mismatchTargetKey: mismatchKey,
+      canSampleTelemetry: false,
+      showPeripherals: false,
+      liveFeatures: null,
+      liveStatusRaw: "",
+      reason: `所选通道未连接（当前连着的是${elsewhere.modeLabel} ${elsewhere.targetText}）`,
+    };
+  }
+  return {
+    channelConnected: true,
+    mismatchTargetKey: "",
+    canSampleTelemetry: true,
+    showPeripherals: true,
+    liveFeatures: connectionStatus?.features || null,
+    liveStatusRaw: typeof connectionStatus?.liveStatus?.raw === "string" ? connectionStatus.liveStatus.raw : "",
+    reason: "",
+  };
 }

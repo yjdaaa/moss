@@ -7827,3 +7827,255 @@ fn send_and_short_job_handshakes_register_machine_without_blocking_on_identity_f
         "未返回固件身份的旧固件不应写入空记录: {machines}"
     );
 }
+
+#[test]
+fn system_info_exposes_verified_connection_capabilities_for_authenticated_clients() {
+    let temp = tempfile::tempdir().unwrap();
+    let service = ApiService::new(
+        test_loopback_settings(),
+        laser_contracts::builtin_material_library(),
+    )
+    .with_runtime_path(temp.path().to_path_buf());
+
+    let spec = laser_device::ConnectionSpec::Tcp {
+        host: "10.0.5.8".into(),
+        port: 23,
+    };
+    service.set_laser_connected_spec(&spec);
+    service.remember_verified_connection_with_capabilities(
+        &spec,
+        Some(&serde_json::json!({
+            "x_travel_mm": 300.0,
+            "y_travel_mm": 200.0,
+            "x_accel_mm_s2": 1500.0
+        })),
+        Some(&serde_json::json!({ "state": "present", "command": "M8" })),
+    );
+
+    let (st, info) = service.dispatch_json(
+        "GET",
+        "/api/system/info",
+        &serde_json::json!({}),
+        laser_contracts::CallerContext::Desktop,
+    );
+    assert_eq!(st, 200, "{info}");
+    let caps = &info["result"]["verified_connection_capabilities"];
+    assert_eq!(caps["target_key"], "network:10.0.5.8:23", "{info}");
+    assert_eq!(caps["air_assist"]["state"], "present", "{info}");
+    assert_eq!(caps["air_assist"]["command"], "M8", "{info}");
+    assert_eq!(caps["machine_limits"]["x_travel_mm"], 300.0, "{info}");
+    assert_eq!(caps["machine_limits"]["y_travel_mm"], 200.0, "{info}");
+
+    // 未鉴权局域网客户端不得泄露已验证连接能力
+    let (lan_st, lan_info) = service.dispatch_json(
+        "GET",
+        "/api/system/info",
+        &serde_json::json!({}),
+        laser_contracts::CallerContext::Lan {
+            pairing_id: String::new(),
+        },
+    );
+    assert_eq!(lan_st, 200, "{lan_info}");
+    assert!(
+        lan_info["result"]["verified_connection_capabilities"].is_null(),
+        "未鉴权局域网响应不得泄露 verified_connection_capabilities: {lan_info}"
+    );
+}
+
+#[test]
+fn connection_check_clears_machine_profile_on_verified_machine_swap_even_from_lan_and_preserves_otherwise()
+ {
+    use std::io::{BufRead, BufReader, Write};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, Mutex};
+
+    #[derive(Clone)]
+    struct SwappableIdentity {
+        firmware: Option<String>,
+        machine_name: Option<String>,
+    }
+
+    let current_id = Arc::new(Mutex::new(Some(SwappableIdentity {
+        firmware: Some("FluidNC".into()),
+        machine_name: Some("Bench-A".into()),
+    })));
+    let stop = Arc::new(AtomicBool::new(false));
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let id_for_server = Arc::clone(&current_id);
+    let stop_for_server = Arc::clone(&stop);
+    let server_thread = std::thread::spawn(move || {
+        while let Ok((stream, _)) = listener.accept() {
+            if stop_for_server.load(Ordering::Relaxed) {
+                break;
+            }
+            let id_ref = Arc::clone(&id_for_server);
+            std::thread::spawn(move || {
+                let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(2)));
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut writer = stream;
+                let mut line = String::new();
+                while reader.read_line(&mut line).is_ok() && !line.is_empty() {
+                    match line.trim().trim_start_matches('?') {
+                        "$$" => {
+                            let _ = write!(
+                                writer,
+                                "$20=1\r\n$22=1\r\n$30=1000\r\n$32=1\r\n$130=300.000\r\n$131=200.000\r\nok\r\n"
+                            );
+                        }
+                        "$CD" => {
+                            let _ = write!(writer, "error:3\r\n");
+                        }
+                        "$I" => match id_ref.lock().unwrap().clone() {
+                            Some(id) => {
+                                if let Some(fw) = &id.firmware {
+                                    let _ = write!(writer, "[VER:4.1 {fw} v4.1.1 (esp32) :g1]\r\n");
+                                }
+                                if let Some(name) = &id.machine_name {
+                                    let _ = write!(writer, "[MSG:Machine: {name}]\r\n");
+                                }
+                                let _ = write!(writer, "ok\r\n");
+                            }
+                            None => {
+                                let _ = write!(writer, "error:3\r\n");
+                            }
+                        },
+                        _ => {
+                            let _ = write!(writer, "ok\r\n");
+                        }
+                    }
+                    let _ = writer.flush();
+                    line.clear();
+                }
+            });
+        }
+    });
+
+    let temp = tempfile::tempdir().unwrap();
+    let service = ApiService::new(
+        test_loopback_settings(),
+        laser_contracts::builtin_material_library(),
+    )
+    .with_runtime_path(temp.path().to_path_buf());
+
+    let target_key = format!("network:127.0.0.1:{port}");
+    let check_payload = serde_json::json!({
+        "connection_mode": "network",
+        "network_host": "127.0.0.1",
+        "network_telnet_port": port,
+        "auto_fallback": false
+    });
+
+    // 1. 桌面首次握手 Bench-A 并保存手填行程 / 加速度 / 扫描偏移档案
+    let (st1, res1) = service.dispatch_json(
+        "POST",
+        "/api/connection/check",
+        &check_payload,
+        laser_contracts::CallerContext::Desktop,
+    );
+    assert_eq!(st1, 200, "{res1}");
+    assert_eq!(res1["result"]["connected"], true, "{res1}");
+    assert_ne!(res1["result"]["machine_swapped"], true);
+
+    let (st_save, saved) = service.dispatch_json(
+        "POST",
+        "/api/settings",
+        &serde_json::json!({
+            "machine_profile_patch": {
+                "target_key": target_key,
+                "manual_travel": { "x_travel_mm": 320, "y_travel_mm": 210 },
+                "manual_motion": { "acceleration_mm_s2": 1600 },
+                "scan_offset_mm": 0.16
+            }
+        }),
+        laser_contracts::CallerContext::Desktop,
+    );
+    assert_eq!(st_save, 200, "{saved}");
+    assert!(service.machine_profile_for_key(&target_key).is_some());
+
+    // 2. 同机再次握手、$I 失败、同固件偶发缺 Machine 名均不得误清旧档案
+    for (label, next_id) in [
+        (
+            "same machine",
+            Some(SwappableIdentity {
+                firmware: Some("FluidNC".into()),
+                machine_name: Some("Bench-A".into()),
+            }),
+        ),
+        ("missing identity", None),
+        (
+            "same firmware missing machine_name",
+            Some(SwappableIdentity {
+                firmware: Some("FluidNC".into()),
+                machine_name: None,
+            }),
+        ),
+    ] {
+        *current_id.lock().unwrap() = next_id;
+        let (st, res) = service.dispatch_json(
+            "POST",
+            "/api/connection/check",
+            &check_payload,
+            laser_contracts::CallerContext::Lan {
+                pairing_id: "phone-1".into(),
+            },
+        );
+        assert_eq!(st, 200, "{label}: {res}");
+        assert_ne!(res["result"]["machine_swapped"], true, "{label}: {res}");
+        assert!(
+            service.machine_profile_for_key(&target_key).is_some(),
+            "{label} 不得误清手填机器档案"
+        );
+    }
+
+    // 3. 手机（已配对只读局域网）在同地址握手新机器 Bench-B：后端必须自行清旧档案并在返回里标明
+    *current_id.lock().unwrap() = Some(SwappableIdentity {
+        firmware: Some("FluidNC".into()),
+        machine_name: Some("Bench-B".into()),
+    });
+    let (st_swap, swap_res) = service.dispatch_json(
+        "POST",
+        "/api/connection/check",
+        &check_payload,
+        laser_contracts::CallerContext::Lan {
+            pairing_id: "phone-1".into(),
+        },
+    );
+    stop.store(true, Ordering::Relaxed);
+    let _ = std::net::TcpStream::connect(("127.0.0.1", port));
+    let _ = server_thread.join();
+
+    assert_eq!(st_swap, 200, "{swap_res}");
+    assert_eq!(swap_res["result"]["connected"], true, "{swap_res}");
+    assert_eq!(swap_res["result"]["machine_swapped"], true, "{swap_res}");
+    assert_eq!(swap_res["result"]["profile_cleared"], true, "{swap_res}");
+    assert_eq!(
+        swap_res["result"]["capabilities"]["effective_travel_mm"]["x"], 300.0,
+        "换机当次握手返回的有效行程应已放弃旧机手填 320 并回到新机固件 300: {swap_res}"
+    );
+    assert_eq!(
+        swap_res["result"]["capabilities"]["effective_travel_mm"]["x_source"], "firmware",
+        "{swap_res}"
+    );
+    assert!(
+        swap_res["result"]["machine_swap_notice"]
+            .as_str()
+            .is_some_and(|s| s.contains("换了机器") && s.contains("已清旧档案")),
+        "换机返回必须标明“换了机器，已清旧档案”: {swap_res}"
+    );
+    assert!(
+        service.machine_profile_for_key(&target_key).is_none(),
+        "后端换机后必须已清理内存中的该目标档案"
+    );
+
+    // 4. 重启后从 settings.json 重载仍为空，且已登记清零墓碑防止旧客户端迁移复活
+    let reloaded = ApiService::new(
+        test_loopback_settings(),
+        laser_contracts::builtin_material_library(),
+    )
+    .with_runtime_path(temp.path().to_path_buf());
+    assert!(
+        reloaded.machine_profile_for_key(&target_key).is_none(),
+        "持久化到 settings.json 的该目标档案必须已清理"
+    );
+}

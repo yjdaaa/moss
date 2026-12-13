@@ -489,3 +489,96 @@ test("A2-4：轮询 material_write_generation 首轮记基线不触发，代数�
   assert.match(mainSrc, /advanceMaterialWriteGeneration/, "main.jsx 应追踪 material_write_generation");
   assert.match(mainSrc, /notifyMaterialsUpdated/, "main.jsx 在代数变化时应调用 notifyMaterialsUpdated()");
 });
+
+test("C1-5：工作台非数字厚度（surface）规整后再请求推荐，MaterialModal 原位编辑 surface 条目不新建 3mm 档", async () => {
+  assert.equal(typeof materialSelectMod.normalizeNumericThickness, "function");
+  assert.equal(materialSelectMod.normalizeNumericThickness("surface", "3"), "3");
+  assert.equal(materialSelectMod.normalizeNumericThickness("", "3"), "3");
+  assert.equal(materialSelectMod.normalizeNumericThickness("4.5", "3"), "4.5");
+
+  const { buildMaterialRecommendationQuery } = await import("../src/workbenchParams.js");
+  const q = buildMaterialRecommendationQuery({
+    material: "阳极铝",
+    thickness: "surface",
+    activeTool: "text",
+    textStyle: "fill",
+  });
+  assert.equal(q.get("thickness_mm"), "3", "surface 厚度规整为正数后再发推荐接口，不再触发 400");
+
+  const homeSrc = readPageSource("pages/HomePage.jsx");
+  assert.match(homeSrc, /normalizeNumericThickness\(readLocal\("laser-forge-thick"/);
+
+  const React = (await import("react")).default;
+  const { renderToStaticMarkup } = await import("react-dom/server");
+  const { createServer } = await import("vite");
+  const server = await createServer({
+    configFile: false,
+    appType: "custom",
+    logLevel: "silent",
+    server: { middlewareMode: true },
+  });
+  try {
+    const {
+      MaterialModal,
+      buildMaterialSavePayload,
+      isSurfaceOnlyModalData,
+    } = await server.ssrLoadModule("/src/components/MaterialModal.jsx");
+
+    assert.equal(typeof isSurfaceOnlyModalData, "function");
+    const surfaceInitial = {
+      name: "阳极铝",
+      thicknesses: ["surface"],
+      power_percent: 60,
+      feed_rate: 1500,
+      laser_mode: "engrave",
+      engraving_mode: "raster",
+      existing_thicknesses: {
+        surface: {
+          engrave: {
+            raster: {
+              laser_min_power: 0,
+              laser_max_power: 600,
+              feed_rate: 1500,
+              travel_rate: 3000,
+              threshold: -1,
+              passes: 1,
+              pixel_size_mm: 0.08,
+            },
+          },
+        },
+      },
+      target_thickness: "surface",
+    };
+    assert.equal(isSurfaceOnlyModalData(surfaceInitial), true);
+
+    const payload = buildMaterialSavePayload({
+      material: "阳极铝",
+      surfaceOnly: true,
+      power: 65,
+      feedRate: 1800,
+      laserMode: "engrave",
+      engravingMode: "raster",
+      existingThicknesses: surfaceInitial.existing_thicknesses,
+      targetThickness: "surface",
+      paramsChanged: true,
+      pruneMissingThicknesses: true,
+    });
+    assert.equal(payload.surface, true);
+    assert.deepEqual(Object.keys(payload.thicknesses), ["surface"], "表面通用材料保存不得新建 3mm 厚度档");
+    assert.equal(payload.thicknesses.surface.engrave.raster.laser_max_power, 650);
+    assert.equal(payload.thicknesses.surface.engrave.raster.pixel_size_mm, 0.08, "保留既有线距");
+
+    const html = renderToStaticMarkup(
+      React.createElement(MaterialModal, {
+        visible: true,
+        initialData: surfaceInitial,
+        onClose: () => {},
+      }),
+    );
+    assert.match(html, /id="mat-f-surface-hint"/);
+    assert.match(html, /表面通用/);
+    assert.doesNotMatch(html, /id="mat-f-thick"[^>]*value="3"/, "表面通用材料不得把厚度输入框默认填成 3");
+  } finally {
+    await server.close();
+  }
+});

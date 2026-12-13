@@ -95,6 +95,19 @@ export function thicknessesEqual(a, b) {
   return keyA !== null && keyA === keyB;
 }
 
+/**
+ * 将本地存储或材料实验室传入的厚度规整为正数字符串（C1-5）：
+ * `"surface"` 等非数字厚度在工作台/画板请求推荐接口前先规整为正数默认值，避免首轮发出 400 请求。
+ */
+export function normalizeNumericThickness(raw, fallback = "3") {
+  const trimmed = String(raw ?? "").trim();
+  const num = Number(trimmed);
+  if (trimmed !== "" && Number.isFinite(num) && num > 0) {
+    return trimmed;
+  }
+  return String(fallback);
+}
+
 export function normalizeMaterialOptions(rawMaterials) {
   if (!Array.isArray(rawMaterials)) {
     return [];

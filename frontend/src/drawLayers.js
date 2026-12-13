@@ -33,7 +33,6 @@ export const DRAW_LAYER_SPECS = Object.freeze([
     shortLabel: "图片",
     assignLabel: "放入图片雕刻",
     defaultAir: false,
-    fallbackRec: { powerPct: 40, feedMpm: 1500, passes: 1, hasRec: false },
   },
   {
     kind: "engrave",
@@ -41,7 +40,6 @@ export const DRAW_LAYER_SPECS = Object.freeze([
     shortLabel: "雕刻",
     assignLabel: "放入矢量雕刻",
     defaultAir: false,
-    fallbackRec: { powerPct: 40, feedMpm: 1500, passes: 1, hasRec: false },
   },
   {
     kind: "cut",
@@ -49,11 +47,11 @@ export const DRAW_LAYER_SPECS = Object.freeze([
     shortLabel: "切割",
     assignLabel: "放入切割",
     defaultAir: true,
-    fallbackRec: { powerPct: 80, feedMpm: 400, passes: 1, hasRec: false },
   },
 ]);
 
 export const UNASSIGNED_ELEMENTS_NOTICE = "这些元素没放进任何图层，不会雕刻";
+export const SURFACE_CUT_DISABLED_REASON = "表面通用材料只支持雕刻，不支持切割";
 
 function createEmptyLayerEntry() {
   return {
@@ -199,7 +197,12 @@ export function effectiveLayerAir(kind, explicitAir, rawCapability) {
 }
 
 /** 根据当前画布选区计算三个“放入…”按钮与“移出图层”按钮的可用性及禁用原因。 */
-export function resolveLayerAssignmentButtons(elements, selectedIds, layersState = null) {
+export function resolveLayerAssignmentButtons(
+  elements,
+  selectedIds,
+  layersState = null,
+  { surfaceOnlyMaterial = false } = {},
+) {
   const activeMap = new Map();
   for (const el of Array.isArray(elements) ? elements : []) {
     if (isLaserCanvasElement(el)) activeMap.set(el.id, el);
@@ -225,27 +228,41 @@ export function resolveLayerAssignmentButtons(elements, selectedIds, layersState
       selectedCount: 0,
       hasBitmap: false,
       hasAssignedInSelection: false,
-      disableNotice: "",
+      disableNotice: surfaceOnlyMaterial ? SURFACE_CUT_DISABLED_REASON : "",
       image: { disabled: true, reason: emptyReason },
       engrave: { disabled: true, reason: emptyReason },
-      cut: { disabled: true, reason: emptyReason },
+      cut: { disabled: true, reason: surfaceOnlyMaterial ? SURFACE_CUT_DISABLED_REASON : emptyReason },
       unassign: { disabled: true, reason: emptyReason },
     };
   }
+
+  const disableNotice = hasBitmap && surfaceOnlyMaterial
+    ? `选中的元素包含位图图片（只能放入图片雕刻层）；${SURFACE_CUT_DISABLED_REASON}`
+    : hasBitmap
+      ? "选中的元素包含位图图片：位图只能放入图片雕刻层"
+      : surfaceOnlyMaterial
+        ? SURFACE_CUT_DISABLED_REASON
+        : "";
+  const cutDisabled = hasBitmap || surfaceOnlyMaterial;
+  const cutReason = hasBitmap
+    ? "切割层只接受矢量图形，位图只能放入图片雕刻层"
+    : surfaceOnlyMaterial
+      ? SURFACE_CUT_DISABLED_REASON
+      : "";
 
   return {
     selectedCount,
     hasBitmap,
     hasAssignedInSelection,
-    disableNotice: hasBitmap ? "选中的元素包含位图图片：位图只能放入图片雕刻层" : "",
+    disableNotice,
     image: { disabled: false, reason: "" },
     engrave: {
       disabled: hasBitmap,
       reason: hasBitmap ? "位图只能放入图片雕刻层" : "",
     },
     cut: {
-      disabled: hasBitmap,
-      reason: hasBitmap ? "切割层只接受矢量图形，位图只能放入图片雕刻层" : "",
+      disabled: cutDisabled,
+      reason: cutReason,
     },
     unassign: {
       disabled: !hasAssignedInSelection,
@@ -254,10 +271,19 @@ export function resolveLayerAssignmentButtons(elements, selectedIds, layersState
   };
 }
 
-/** 把选中的有效画布元素归入目标图层（自动从其他层移出；位图禁入 `engrave` / `cut`）。 */
-export function assignElementsToDrawLayer(layersState, elements, selectedIds, targetKind) {
+/** 把选中的有效画布元素归入目标图层（自动从其他层移出；位图禁入 `engrave` / `cut`，纯表面材料禁入 `cut`）。 */
+export function assignElementsToDrawLayer(
+  layersState,
+  elements,
+  selectedIds,
+  targetKind,
+  { surfaceOnlyMaterial = false } = {},
+) {
   if (!DRAW_LAYER_KINDS.includes(targetKind)) {
     return { state: normalizeDrawLayersState(layersState), error: `未知图层类型 ${targetKind}` };
+  }
+  if (targetKind === "cut" && surfaceOnlyMaterial) {
+    return { state: normalizeDrawLayersState(layersState), error: SURFACE_CUT_DISABLED_REASON };
   }
   const activeMap = new Map();
   for (const el of Array.isArray(elements) ? elements : []) {
@@ -408,37 +434,70 @@ export function resolveDrawLayersMembership(layersState, elements) {
   };
 }
 
-export function resolveLayerRecommendation(kind, layerRecs = {}) {
-  const spec = DRAW_LAYER_SPECS.find((s) => s.kind === kind) || DRAW_LAYER_SPECS[1];
-  const rec = layerRecs?.[kind];
-  const powerPct = Number.isFinite(Number(rec?.powerPct)) && Number(rec.powerPct) > 0
-    ? Number(rec.powerPct)
-    : spec.fallbackRec.powerPct;
-  const feedMpm = Number.isFinite(Number(rec?.feedMpm)) && Number(rec.feedMpm) > 0
-    ? Math.round(Number(rec.feedMpm))
-    : spec.fallbackRec.feedMpm;
-  const passes = Number.isFinite(Number(rec?.passes)) && Number(rec.passes) >= 1
-    ? Math.max(1, Math.min(MANUAL_LIMITS.passes.max, Math.round(Number(rec.passes))))
-    : spec.fallbackRec.passes;
+export function hasLayerManualOverride(layerEntry) {
+  if (!layerEntry || typeof layerEntry !== "object") return false;
+  return (
+    (layerEntry.power !== null && layerEntry.power !== undefined)
+    || (layerEntry.feed !== null && layerEntry.feed !== undefined)
+    || (layerEntry.passes !== null && layerEntry.passes !== undefined)
+  );
+}
+
+/** 清空指定图层的手动功率 / 速度 / 遍数覆盖，恢复跟随材料推荐（保留成员列表与气泵设置）。 */
+export function resetDrawLayerParams(layersState, kind) {
+  const norm = normalizeDrawLayersState(layersState);
+  if (!DRAW_LAYER_KINDS.includes(kind) || !hasLayerManualOverride(norm[kind])) return norm;
   return {
-    powerPct,
-    feedMpm,
-    passes,
-    hasRec: Boolean(rec?.hasRec),
+    ...norm,
+    [kind]: {
+      ...norm[kind],
+      power: null,
+      feed: null,
+      passes: null,
+    },
   };
 }
 
-/** 计算单行输入框当前显示值（`null` 跟随材料推荐，用户改动后保留输入原文以便即时越界提示）。 */
+export function resolveLayerRecommendation(kind, layerRecs = {}) {
+  const rec = layerRecs?.[kind];
+  if (!rec?.hasRec) {
+    return {
+      powerPct: null,
+      feedMpm: null,
+      passes: null,
+      hasRec: false,
+    };
+  }
+  const powerPct = Number.isFinite(Number(rec.powerPct)) && Number(rec.powerPct) > 0
+    ? Number(rec.powerPct)
+    : null;
+  const feedMpm = Number.isFinite(Number(rec.feedMpm)) && Number(rec.feedMpm) > 0
+    ? Math.round(Number(rec.feedMpm))
+    : null;
+  const passes = Number.isFinite(Number(rec.passes)) && Number(rec.passes) >= 1
+    ? Math.max(1, Math.min(MANUAL_LIMITS.passes.max, Math.round(Number(rec.passes))))
+    : 1;
+  const complete = powerPct != null && feedMpm != null;
+  return {
+    powerPct,
+    feedMpm,
+    passes: complete ? passes : null,
+    hasRec: complete,
+  };
+}
+
+/** 计算单行输入框当前显示值（`null` 跟随材料推荐，无推荐时留空不捏造兜底值，用户改动后保留输入原文以便即时越界提示）。 */
 export function resolveLayerParamInputs(layerEntry, rec) {
+  const hasRec = Boolean(rec?.hasRec);
   return {
     power: layerEntry?.power === null || layerEntry?.power === undefined
-      ? String(rec.powerPct)
+      ? (hasRec && rec.powerPct != null ? String(rec.powerPct) : "")
       : String(layerEntry.power),
     feed: layerEntry?.feed === null || layerEntry?.feed === undefined
-      ? String(rec.feedMpm)
+      ? (hasRec && rec.feedMpm != null ? String(rec.feedMpm) : "")
       : String(layerEntry.feed),
     passes: layerEntry?.passes === null || layerEntry?.passes === undefined
-      ? String(rec.passes)
+      ? (hasRec && rec.passes != null ? String(rec.passes) : "")
       : String(layerEntry.passes),
   };
 }
@@ -446,6 +505,17 @@ export function resolveLayerParamInputs(layerEntry, rec) {
 /** 校验单层参数范围（功率 1–100%、速度 100–6000 整数、遍数 1–5 整数），供输入即时提示与提交门禁共用。 */
 export function validateLayerParams(layerEntry, rec) {
   const inputs = resolveLayerParamInputs(layerEntry, rec);
+  if (!rec?.hasRec && !hasLayerManualOverride(layerEntry)) {
+    return {
+      valid: false,
+      inputs,
+      power: null,
+      feed: null,
+      passes: null,
+      errors: { power: "", feed: "", passes: "" },
+      firstError: "没有推荐参数，请先手动填写功率、速度与遍数",
+    };
+  }
   const errors = { power: "", feed: "", passes: "" };
 
   const powerRaw = inputs.power.trim();

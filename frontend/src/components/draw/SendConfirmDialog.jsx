@@ -7,6 +7,7 @@ import { controllerOverrideWarning, readControllerOverride } from "../../workben
 import { OriginBadge, inferOriginKind } from "../OriginBadge.jsx";
 import { useModalFocusTrap } from "../useModalFocusTrap.js";
 import { extractUploadedAirAssistNotice } from "../../jobSummaryView.js";
+import { formatDryRunConfirmNotice } from "../../laserBenchPrompt.js";
 import { JobSummaryCard } from "./JobSummaryCard.jsx";
 
 // 创意画板发送确认框。原样搬自 pages/DrawPage.jsx（2026-11-16 按职责拆分）
@@ -27,6 +28,7 @@ export function SendConfirmDialog({
   sendWarnings = [],
   controllerOverride,
   airAssistNotice = "",
+  dryRunStatus = null,
 }) {
   // 默认走在线流式发送（与雕刻工作台一致），避免未插 SD 卡或固件未开脱机文件支持时默认脱机直接报错失败
   const [offlineSdChoice, setOfflineSd] = React.useState(false);
@@ -51,6 +53,7 @@ export function SendConfirmDialog({
   const summaryAlreadyHasAirNotice = Boolean(
     resolvedAirNotice && extractUploadedAirAssistNotice(summary) === resolvedAirNotice,
   );
+  const dryRunNotice = formatDryRunConfirmNotice(dryRunStatus);
   const effectiveSafetyWarning = [
     ...new Set([baseSafetyWarning, overrideNotice, ...extraSendWarnings].filter(Boolean)),
   ].join("；");
@@ -113,6 +116,11 @@ export function SendConfirmDialog({
           </button>
         </div>
         <div className="send-confirm-body">
+          {dryRunNotice ? (
+            <div className="wb-stale-notice" id="draw-confirm-dry-run-notice" role="status">
+              {dryRunNotice}
+            </div>
+          ) : null}
           <JobSummaryCard summary={summary} compact />
           <div className="wb-origin-note wb-origin-inline" id="draw-confirm-origin">
             <OriginBadge origin={inferOriginKind(originNote)} />

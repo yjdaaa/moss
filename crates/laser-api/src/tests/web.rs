@@ -1646,6 +1646,67 @@ fn twin_bundle_uploads_stays_no_store_on_cache_hit_and_honors_actual_params_and_
 }
 
 #[test]
+fn twin_bundle_cache_distinguishes_power_scale_for_same_gcode_file_and_sha() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let gen_root = dir.path().join("generated_assets");
+    let upload_root = dir.path().join("uploads");
+    std::fs::create_dir_all(&gen_root).unwrap();
+    std::fs::create_dir_all(&upload_root).unwrap();
+
+    let gcode = "G21\nG90\nM4 S0\nG0 X0 Y0\nG1 X10 Y0 S200 F1000\nM5\nM2\n";
+    let gcode_path = upload_root.join("shared-upload.gcode");
+    std::fs::write(&gcode_path, gcode).unwrap();
+    let gcode_sha = crate::sha256_hex(gcode.as_bytes());
+
+    let service = ApiService::new(
+        test_loopback_settings(),
+        laser_contracts::builtin_material_library(),
+    )
+    .with_preview_roots(vec![gen_root.clone(), upload_root.clone()])
+    .with_generated_root(gen_root);
+
+    for (wf_id, scale) in [("wf-scale-255", 255), ("wf-scale-1000", 1000)] {
+        let record = serde_json::json!({
+            "workflow_id": wf_id,
+            "status": "preview_ready",
+            "artifacts": {
+                "gcode_file": "shared-upload.gcode",
+                "gcode_sha256": gcode_sha,
+                "actual_params": { "power_scale": scale }
+            }
+        });
+        service.with_effective_store(|store| {
+            store
+                .put(&laser_runtime::StoredRecord {
+                    kind: laser_runtime::RecordKind::Workflow,
+                    id: wf_id.into(),
+                    status: Some("preview_ready".into()),
+                    payload: record,
+                })
+                .unwrap();
+        });
+    }
+
+    let fetch_scale = |wf_id: &str| {
+        let req =
+            format!("GET /api/twin/bundle?workflow_id={wf_id} HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n");
+        let resp = service.handle_http(req.as_bytes());
+        let sep = resp.windows(4).position(|w| w == b"\r\n\r\n").unwrap();
+        let head = String::from_utf8_lossy(&resp[..sep]);
+        assert!(head.starts_with("HTTP/1.1 200 OK"), "{wf_id}: {head}");
+        let body = &resp[sep + 4..];
+        f32::from_le_bytes(body[20..24].try_into().unwrap())
+    };
+
+    assert_eq!(fetch_scale("wf-scale-255"), 255.0);
+    assert_eq!(
+        fetch_scale("wf-scale-1000"),
+        1000.0,
+        "相同 gcode_file 与 gcode_sha256 但不同 power_scale 不得命中错误标尺的缓存"
+    );
+}
+
+#[test]
 fn uploaded_gcode_layer_comments_do_not_pollute_artifacts_or_approval_digest() {
     let dir = tempfile::tempdir().expect("tempdir");
     let gen_root = dir.path().join("generated_assets");

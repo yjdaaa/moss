@@ -10,8 +10,10 @@ import {
   DRY_RUN_MAX_FEED,
   DRY_RUN_MIN_FEED,
   buildLaserBenchPrompt,
+  effectiveDryRunFeed,
   formatDryRunRemaining,
   formatLaserBenchStatusLine,
+  resolveDryRunFeedSync,
 } from "../laserBenchPrompt.js";
 
 export function extractDryRun(info) {
@@ -93,14 +95,20 @@ function LaserBenchPanel({
   const feedInputRef = useRef(null);
   const lastSyncedFeedRef = useRef(Number(initialDryRun?.max_feed_mm_min) || DRY_RUN_DEFAULT_MAX_FEED);
 
-  const syncFeedFromServer = (nextMaxFeed) => {
-    const normalized = Number(nextMaxFeed) || DRY_RUN_DEFAULT_MAX_FEED;
-    if (normalized === lastSyncedFeedRef.current) return;
-    lastSyncedFeedRef.current = normalized;
-    if (typeof document !== "undefined" && feedInputRef.current && document.activeElement === feedInputRef.current) {
-      return;
+  const syncFeedFromServer = (nextMaxFeed, { force = false } = {}) => {
+    const isFocused = !force
+      && typeof document !== "undefined"
+      && Boolean(feedInputRef.current)
+      && document.activeElement === feedInputRef.current;
+    const plan = resolveDryRunFeedSync({
+      serverFeed: nextMaxFeed,
+      lastSyncedFeed: lastSyncedFeedRef.current,
+      isFocused,
+    });
+    lastSyncedFeedRef.current = plan.nextLastSyncedFeed;
+    if (plan.shouldUpdateInput && plan.nextFeedInput !== null) {
+      setFeedInput(plan.nextFeedInput);
     }
-    setFeedInput(String(normalized));
   };
 
   useEffect(() => () => {
@@ -245,10 +253,18 @@ function LaserBenchPanel({
     if (!editable) return;
     const feed = parseFeed();
     if (feed === null) {
-      setFeedInput(String(dryRun.max_feed_mm_min || DRY_RUN_DEFAULT_MAX_FEED));
+      syncFeedFromServer(dryRun.max_feed_mm_min || DRY_RUN_DEFAULT_MAX_FEED, { force: true });
       return;
     }
-    if (feed === dryRun.max_feed_mm_min) return;
+    if (feed === lastSyncedFeedRef.current && dryRun.max_feed_mm_min && dryRun.max_feed_mm_min !== feed) {
+      // 用户聚焦期间未修改输入框但远端限速发生了更新：失焦时立刻补齐远端值，不覆盖远端新值
+      syncFeedFromServer(dryRun.max_feed_mm_min, { force: true });
+      return;
+    }
+    if (feed === dryRun.max_feed_mm_min) {
+      lastSyncedFeedRef.current = feed;
+      return;
+    }
     setBusy(true);
     try {
       const res = await postJson("/api/settings", { dry_run_max_feed_mm_min: feed });
@@ -288,6 +304,7 @@ function LaserBenchPanel({
     : "模拟机与只读核对不用开开关；跑真机空跑再勾选（不出光、气泵照常开关、60 分钟自动关）。";
 
   const previewFeed = parseFeed() ?? (Number(dryRun.max_feed_mm_min) || DRY_RUN_DEFAULT_MAX_FEED);
+  const effectivePreviewFeed = effectiveDryRunFeed(previewFeed);
   const approxMmPerSec = Math.max(1, Math.round(previewFeed / 60));
 
   const toggleId = embedded ? "voice-laser-dry-run-toggle" : "settings-laser-dry-run-toggle";
@@ -336,7 +353,9 @@ function LaserBenchPanel({
           aria-label="空跑速度上限（mm/min）"
         />
         <span>mm/min</span>
-        <span className="voice-muted ai-bench-laser-speed-equiv">（约 {approxMmPerSec} mm/s）</span>
+        <span className="voice-muted ai-bench-laser-speed-equiv">
+          （实际下发 F{effectivePreviewFeed}，200% 倍率下不超过 {previewFeed} mm/min，约 {approxMmPerSec} mm/s）
+        </span>
       </label>
       {dryRun.enabled && (
         <span className="ob-pill ob-pill--warn" id={remainingId}>

@@ -91,12 +91,12 @@ test("LB5: 空跑状态行、顶栏标记文案与开启前确认提示符合约
       connected: true,
       dryRun: { enabled: true, max_feed_mm_min: 1800, remaining_seconds: 3480 },
     }),
-    "已连接 · 空跑开启（限速 1800 mm/min · 剩余 58 分钟）",
+    "已连接 · 空跑开启（实际下发 F900，200% 倍率下不超过 1800 mm/min · 剩余 58 分钟）",
   );
   assert.equal(formatDryRunBannerText({ enabled: false }), "");
   assert.equal(
     formatDryRunBannerText({ enabled: true, max_feed_mm_min: 1800, remaining_seconds: 3480 }),
-    "空跑模式（不出光 · 限速 1800 mm/min · 剩余 58 分钟）",
+    "空跑模式（不出光 · 最快 900 mm/min · 剩余 58 分钟）",
   );
 });
 
@@ -145,7 +145,7 @@ test("LD: 激光测试卡片挪入语音中心 AI 联调与测试分组（全链
       }),
     );
     assert.match(onHtml, /id="voice-laser-dry-run-remaining"[^>]*>剩余 40 分钟</);
-    assert.match(onHtml, /已连接 · 空跑开启（限速 1500 mm\/min · 剩余 40 分钟）/);
+    assert.match(onHtml, /已连接 · 空跑开启（实际下发 F750，200% 倍率下不超过 1500 mm\/min · 剩余 40 分钟）/);
 
     // 2b) 未连接激光机：关闭态禁用空跑开关、呈现 is-disabled 灰态并在传 onOpenConnection 时渲染就地「连接设备」按钮；已开启态即使中途断连仍允许随时关闭
     const disconnectedOffHtml = renderToStaticMarkup(
@@ -261,7 +261,7 @@ test("LD: 激光测试卡片挪入语音中心 AI 联调与测试分组（全链
       }),
     );
     assert.match(navOn, /id="nav-dry-run-badge"/);
-    assert.match(navOn, /空跑模式（不出光 · 限速 1800 mm\/min · 剩余 50 分钟）/);
+    assert.match(navOn, /空跑模式（不出光 · 最快 900 mm\/min · 剩余 50 分钟）/);
 
     const navOff = renderToStaticMarkup(
       React.createElement(Navbar, {
@@ -275,4 +275,112 @@ test("LD: 激光测试卡片挪入语音中心 AI 联调与测试分组（全链
   } finally {
     await server.close();
   }
+});
+
+test("C1-3：空跑提示覆盖 5 处确认框、限速显示实际下发 F 值、聚焦不吞远端同步、点射/走边框空跑回执", async () => {
+  const promptMod = await import("../src/laserBenchPrompt.js");
+  const { workbenchConfirmSendPrompt } = await import("../src/workbenchParams.js");
+  const { buildMatrixConfirmPrompt } = await import("../src/materialLabState.js");
+
+  assert.equal(typeof promptMod.effectiveDryRunFeed, "function");
+  assert.equal(typeof promptMod.formatDryRunConfirmNotice, "function");
+  assert.equal(typeof promptMod.resolveDryRunFeedSync, "function");
+
+  // 1. 有效限速为设置值折半（200% 倍率保护），确认提示明确写“空跑模式：本次强制 S0 不出光”
+  assert.equal(promptMod.effectiveDryRunFeed({ max_feed_mm_min: 2000 }), 1000);
+  assert.equal(promptMod.effectiveDryRunFeed({ max_feed_mm_min: 1800, effective_max_feed_mm_min: 900 }), 900);
+  const dryRunOn = { enabled: true, max_feed_mm_min: 2000, effective_max_feed_mm_min: 1000, remaining_seconds: 1800 };
+  const notice = promptMod.formatDryRunConfirmNotice(dryRunOn);
+  assert.match(notice, /空跑模式：本次强制 S0 不出光/);
+  assert.match(notice, /实际下发 F1000/);
+  assert.match(notice, /2000 mm\/min/);
+  assert.equal(promptMod.formatDryRunConfirmNotice({ enabled: false }), "");
+
+  // 2. 聚焦时不推进 lastSyncedFeed，失焦后远端值照常同步（不吞同步）
+  const whileFocused = promptMod.resolveDryRunFeedSync({
+    serverFeed: 1400,
+    lastSyncedFeed: 2000,
+    isFocused: true,
+  });
+  assert.equal(whileFocused.shouldUpdateInput, false);
+  assert.equal(whileFocused.nextLastSyncedFeed, 2000, "聚焦期间跳过同步不得改写 lastSyncedFeed");
+  const afterBlur = promptMod.resolveDryRunFeedSync({
+    serverFeed: 1400,
+    lastSyncedFeed: whileFocused.nextLastSyncedFeed,
+    isFocused: false,
+  });
+  assert.equal(afterBlur.shouldUpdateInput, true);
+  assert.equal(afterBlur.nextFeedInput, "1400");
+  assert.equal(afterBlur.nextLastSyncedFeed, 1400);
+
+  // 3. 工作台与材料实验室开刻确认文案顶部醒目提示空跑
+  const wbPrompt = workbenchConfirmSendPrompt({
+    workflow: { artifacts: { gcode_sha256: "abc" } },
+    material: "椴木",
+    thickness: "3",
+    targetLabel: "网络 10.0.0.1:23",
+    dryRunStatus: dryRunOn,
+  });
+  assert.ok(
+    wbPrompt.message.startsWith("空跑模式：本次强制 S0 不出光"),
+    `工作台确认框首行应提示空跑：${wbPrompt.message}`,
+  );
+  const labPrompt = buildMatrixConfirmPrompt({
+    preview: { material: "椴木", thickness_mm: 3, width_mm: 40, height_mm: 30, cell_count: 9, power_min: 100, power_max: 600, speed_min: 500, speed_max: 2000 },
+    material: "椴木",
+    thickness: "3",
+    mode: "raster",
+    targetLabel: "网络 10.0.0.1:23",
+    dryRunStatus: dryRunOn,
+  });
+  assert.ok(
+    labPrompt.message.startsWith("空跑模式：本次强制 S0 不出光"),
+    `材料实验室确认框首行应提示空跑：${labPrompt.message}`,
+  );
+
+  // 4. 画板 SendConfirmDialog、AiPreviewCenter、ApprovalCenter、LaserBenchSection 渲染与接线检查
+  const server = await createServer({
+    root: FRONTEND_ROOT,
+    logLevel: "error",
+    server: { middlewareMode: true, hmr: false, watch: null },
+  });
+  try {
+    const { SendConfirmDialog } = await server.ssrLoadModule("/src/components/draw/SendConfirmDialog.jsx");
+    const { LaserBenchSection } = await server.ssrLoadModule("/src/components/LaserBenchSection.jsx");
+    const drawConfirmHtml = renderToStaticMarkup(
+      React.createElement(SendConfirmDialog, {
+        summary: { actual_width_mm: 40, actual_height_mm: 20, can_send: true, material: "椴木" },
+        target: "网络 10.0.0.1:23",
+        busy: false,
+        sendAllowed: true,
+        dryRunStatus: dryRunOn,
+      }),
+    );
+    assert.match(drawConfirmHtml, /id="draw-confirm-dry-run-notice"[\s\S]*?空跑模式：本次强制 S0 不出光/);
+
+    const benchHtml = renderToStaticMarkup(
+      React.createElement(LaserBenchSection, {
+        embedded: true,
+        canEdit: true,
+        connectionStatus: { connected: true },
+        initialDryRun: dryRunOn,
+      }),
+    );
+    assert.match(benchHtml, /实际下发 F1000/);
+    assert.match(benchHtml, /200% 倍率下不超过 2000 mm\/min/);
+  } finally {
+    await server.close();
+  }
+
+  // 5. 全站接线与点射/走边框空跑回执提示检查
+  const mainSrc = readFileSync(path.join(FRONTEND_ROOT, "src/main.jsx"), "utf8");
+  assert.match(mainSrc, /<MaterialLabPage[\s\S]*?dryRunStatus=\{dryRunStatus\}/);
+  assert.match(mainSrc, /<ApprovalCenter[\s\S]*?dryRunStatus=\{dryRunStatus\}/);
+  assert.match(mainSrc, /<AiPreviewCenter[\s\S]*?dryRunStatus=\{dryRunStatus\}/);
+  const aiPreviewSrc = readFileSync(path.join(FRONTEND_ROOT, "src/components/AiPreviewCenter.jsx"), "utf8");
+  assert.match(aiPreviewSrc, /id="ai-preview-dry-run-notice"/);
+  const approvalSrc = readFileSync(path.join(FRONTEND_ROOT, "src/components/ApprovalCenter.jsx"), "utf8");
+  assert.match(approvalSrc, /id="approval-dry-run-notice"/);
+  const regSrc = readFileSync(path.join(FRONTEND_ROOT, "src/components/RegistrationPanel.jsx"), "utf8");
+  assert.match(regSrc, /空跑模式已拦截出光/);
 });
