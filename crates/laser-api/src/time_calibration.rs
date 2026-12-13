@@ -205,6 +205,16 @@ impl ApiService {
         request: &serde_json::Map<String, serde_json::Value>,
         settings: &serde_json::Map<String, serde_json::Value>,
     ) -> Option<String> {
+        self.machine_target_for_preview(request)
+            .or_else(|| latest_target(settings))
+    }
+
+    /// 预览针对哪台机器（连接描述）：请求里给了连接就用它，否则用当前连着的，再否则用记住的连接。
+    /// 工时自校准与通信上限（r108）共用。
+    pub(crate) fn machine_target_for_preview(
+        &self,
+        request: &serde_json::Map<String, serde_json::Value>,
+    ) -> Option<String> {
         let has = |keys: &[&str]| {
             keys.iter().any(|key| {
                 request
@@ -237,7 +247,7 @@ impl ApiService {
         {
             return Some(spec.describe());
         }
-        latest_target(settings)
+        None
     }
 
     /// 给新生成结果里的 `time_estimate` 套上该机器的工时校准（没有足够样本时不改动）。

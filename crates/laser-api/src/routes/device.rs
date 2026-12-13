@@ -22,8 +22,27 @@ impl ApiService {
             "/api/connection/disconnect" => Some(self.handle_connection_disconnect(body, ctx)),
             "/api/connection/presence" => Some(self.handle_connection_presence(body, ctx)),
             "/api/device/framing" => Some(self.handle_device_framing(body, ctx, short_job_watch)),
+            "/api/device/link-check" => Some(self.handle_link_check(body, ctx)),
             _ => None,
         }
+    }
+
+    fn handle_link_check(&self, body: &[u8], ctx: &laser_contracts::CallerContext) -> Vec<u8> {
+        if self.is_shutdown_requested() {
+            return http_json(
+                503,
+                failure(
+                    "服务正在关闭，已拒绝测通信速度",
+                    Some(serde_json::json!({"error_code": "host_shutting_down"})),
+                ),
+            );
+        }
+        let mut object = match parse_json_object(body, 64 * 1024) {
+            Ok(value) => value,
+            Err(error) => return http_json(400, failure(error, None)),
+        };
+        strip_identity_fields(&mut object);
+        self.run_link_check(&object, ctx)
     }
 
     fn handle_pointer_fire(&self, body: &[u8], ctx: &laser_contracts::CallerContext) -> Vec<u8> {

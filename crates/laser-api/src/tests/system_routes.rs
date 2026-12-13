@@ -7024,3 +7024,196 @@ fn manual_framing_reconnect_refreshes_verified_capabilities_and_clears_deferred_
     );
     assert_eq!(service.verified_connection_target_key(), Some(other_key));
 }
+
+/// 融合技术书 r108：测通信速度只发 `G4 P0`（不运动、不出光），结果按连接目标记下；图片位图预览在
+/// 需要的每秒行数超过上限时给提示与建议速度、不改本次速度；客户端伪造的内部字段不起作用；只给界面的人手动用。
+#[test]
+fn link_check_measures_with_g4_only_and_raster_preview_warns_with_suggested_feed() {
+    use std::collections::VecDeque;
+    use std::sync::{Arc, Mutex};
+
+    struct RecordingFluidNc {
+        rx: Mutex<VecDeque<String>>,
+        written: Arc<Mutex<Vec<String>>>,
+    }
+    impl laser_device::DeviceTransport for RecordingFluidNc {
+        fn write_line(&self, line: &str) -> Result<(), String> {
+            self.written.lock().unwrap().push(line.trim().to_owned());
+            let mut q = self.rx.lock().unwrap();
+            match line.trim() {
+                "$$" => {
+                    for s in ["$30=1000", "$32=1", "$130=300.0", "$131=200.0", "ok"] {
+                        q.push_back(s.to_owned());
+                    }
+                }
+                _ => q.push_back("ok".to_owned()),
+            }
+            Ok(())
+        }
+        fn write_realtime(&self, cmd: laser_device::RealtimeCommand) -> Result<(), String> {
+            if cmd == laser_device::RealtimeCommand::StatusQuery {
+                self.rx
+                    .lock()
+                    .unwrap()
+                    .push_back("<Idle|MPos:0.000,0.000,0.000|Bf:15,128>".to_owned());
+            }
+            Ok(())
+        }
+        fn read_line(&self) -> Result<Option<String>, String> {
+            self.rx
+                .lock()
+                .unwrap()
+                .pop_front()
+                .map(Some)
+                .ok_or_else(|| "timeout".into())
+        }
+    }
+
+    let temp = tempfile::tempdir().unwrap();
+    let gen_dir = temp.path().join("generated");
+    std::fs::create_dir_all(&gen_dir).unwrap();
+    image::GrayImage::from_fn(200, 100, |x, _| image::Luma([(x * 255 / 199) as u8]))
+        .save(gen_dir.join("ramp.png"))
+        .unwrap();
+    let written = Arc::new(Mutex::new(Vec::new()));
+    let written_bg = written.clone();
+    let service = ApiService::new(
+        test_loopback_settings(),
+        laser_contracts::builtin_material_library(),
+    )
+    .with_runtime_path(temp.path().to_path_buf())
+    .with_generated_root(gen_dir.clone())
+    .with_preview_roots(vec![gen_dir.clone()])
+    .with_transport_factory(Arc::new(move |_| {
+        Ok(Box::new(RecordingFluidNc {
+            rx: Mutex::new(VecDeque::new()),
+            written: written_bg.clone(),
+        }) as Box<dyn laser_device::DeviceTransport>)
+    }));
+    let connection = serde_json::json!({
+        "connection_mode": "network", "network_host": "127.0.0.1", "network_telnet_port": 2488
+    });
+    let target = laser_device::ConnectionSpec::Tcp {
+        host: "127.0.0.1".into(),
+        port: 2488,
+    }
+    .describe();
+    let with_connection = |extra: serde_json::Value| {
+        let mut body = connection.clone();
+        body.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        body
+    };
+    let preview = |extra: serde_json::Value| {
+        let mut body = serde_json::json!({
+            "action": "preview", "source_type": "image", "image_file": "ramp.png",
+            "material": "椴木", "thickness_mm": 3,
+            "manual_params": {"power_percent": 60, "feed_rate": 3000, "passes": 1}
+        });
+        body.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        post_json(&service, "/api/workflow", &body)
+    };
+
+    // 没测过：没有提示；客户端伪造的内部字段被丢弃
+    let spoofed = preview(with_connection(
+        serde_json::json!({"_link_lines_per_sec": 1}),
+    ));
+    assert_eq!(spoofed["success"], true, "{spoofed}");
+    assert!(
+        spoofed["result"]["artifacts"]
+            .get("link_feed_limit")
+            .is_none(),
+        "{spoofed}"
+    );
+
+    // 必须确认；语音来访不能用
+    let (st, res) = service.dispatch_json(
+        "POST",
+        "/api/device/link-check",
+        &with_connection(serde_json::json!({})),
+        laser_contracts::CallerContext::Desktop,
+    );
+    assert_eq!(st, 400, "{res}");
+    assert_eq!(res["detail"]["error_code"], "confirmation_required");
+    assert!(written.lock().unwrap().is_empty(), "未确认不得打开设备");
+    let (st, res) = service.dispatch_json(
+        "POST",
+        "/api/device/link-check",
+        &with_connection(serde_json::json!({"confirmed": true})),
+        laser_contracts::CallerContext::Voice {
+            device_id: "dev-1".into(),
+            session_id: "s-1".into(),
+        },
+    );
+    assert_eq!(st, 403, "{res}");
+    assert!(written.lock().unwrap().is_empty(), "语音来访不得打开设备");
+
+    // 测一次：除握手查询外只发 300 行 G4 P0，没有任何运动或出光指令
+    let (st, res) = service.dispatch_json(
+        "POST",
+        "/api/device/link-check",
+        &with_connection(serde_json::json!({"confirmed": true})),
+        laser_contracts::CallerContext::Desktop,
+    );
+    assert_eq!(st, 200, "{res}");
+    let result = &res["result"];
+    assert_eq!(result["probe_lines"], 300);
+    assert_eq!(result["target"], target.as_str());
+    assert!(result["lines_per_sec"].as_f64().unwrap() > 0.0, "{result}");
+    assert!(
+        result.get("serial_lines_limit").is_none(),
+        "网络连接没有串口字节上限"
+    );
+    let sent = written.lock().unwrap().clone();
+    // 300 行测量 + 发送线程结束时自己补的一行同步
+    let g4 = sent.iter().filter(|l| *l == "G4 P0").count();
+    assert!((300..=301).contains(&g4), "{g4}: {sent:?}");
+    assert!(
+        sent.iter().all(|l| l == "G4 P0" || l.starts_with('$')),
+        "只允许握手查询与 G4 P0：{sent:?}"
+    );
+    let status = service.link_capacity_status();
+    assert_eq!(status["targets"][0]["target"], target.as_str(), "{status}");
+
+    // 把记下的上限改成很小的值：同一台机器的位图预览给提示与建议速度，本次速度不变
+    update_runtime_settings(Some(temp.path()), |settings| {
+        crate::link_capacity::record(
+            settings,
+            &target,
+            serde_json::json!({"lines_per_sec": 20.0, "measured_at": 1}),
+        )
+    })
+    .unwrap();
+    service.invalidate_runtime_settings_cache();
+    let warned = preview(connection.clone());
+    assert_eq!(warned["success"], true, "{warned}");
+    let artifacts = &warned["result"]["artifacts"];
+    let limit = &artifacts["link_feed_limit"];
+    let suggested = limit["suggested_feed_rate"].as_f64().unwrap();
+    assert!((100.0..3000.0).contains(&suggested), "{limit}");
+    assert_eq!(limit["link_lines_per_sec"], 20.0);
+    assert_eq!(
+        artifacts["actual_params"]["feed_rate"], 3000.0,
+        "不得改动本次速度"
+    );
+    let warnings = artifacts["warnings"].as_array().unwrap();
+    assert!(
+        warnings
+            .iter()
+            .any(|w| w.as_str().unwrap().contains("走走停停")),
+        "{warnings:?}"
+    );
+    // 矢量描边不受影响
+    let outline = preview(with_connection(
+        serde_json::json!({"engraving_mode": "outline"}),
+    ));
+    assert_eq!(outline["success"], true, "{outline}");
+    assert!(
+        outline["result"]["artifacts"]
+            .get("link_feed_limit")
+            .is_none()
+    );
+}

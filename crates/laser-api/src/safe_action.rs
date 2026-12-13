@@ -1959,6 +1959,7 @@ impl ApiService {
             failed_code: "framing_failed",
             cancelled_code: "framing_cancelled",
             travel_check: Some(&framing_gcode),
+            send_elapsed: None,
         };
         let mark_connected = self.is_manual_workbench_caller(ctx)
             || matches!(ctx, laser_contracts::CallerContext::Approval { .. });
@@ -2067,6 +2068,7 @@ impl ApiService {
             failed_code: "pointer_fire_failed",
             cancelled_code: "pointer_fire_cancelled",
             travel_check: None,
+            send_elapsed: None,
         };
         match self.run_short_device_job(
             object,
@@ -2520,7 +2522,12 @@ impl ApiService {
             let mut worker =
                 laser_device::JobWorker::with_progress(device, cancel.clone(), progress)
                     .with_scale_factor(device_scale / 1000.0);
+            let started = std::time::Instant::now();
             let res = worker.send_lines(lines);
+            if let Some(slot) = job_spec.send_elapsed {
+                *slot.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) =
+                    Some(started.elapsed());
+            }
             let clean = worker.device.is_channel_clean_for_reuse();
             (res, clean)
         };
@@ -2635,6 +2642,8 @@ pub(crate) struct ShortDeviceJob<'a> {
     pub cancelled_code: &'a str,
     /// 需要按固件行程复核范围的 G-code（点射不运动，不复核）
     pub travel_check: Option<&'a str>,
+    /// 需要时记下逐行发送（不含握手与预检）用了多久：测通信速度（r108）用
+    pub send_elapsed: Option<&'a std::sync::Mutex<Option<std::time::Duration>>>,
 }
 
 /// 点射功率上限：S10，即 0~1000 标尺的 1%（下发时按设备 `$30` 等比换算）。

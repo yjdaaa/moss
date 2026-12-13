@@ -1109,8 +1109,35 @@ pub(crate) fn generate_image_or_gcode_artifacts_with_caches(
         } else {
             feed_exceeds_max_rate_warning(params.feed, &motion)
         };
-        if let Some(warning) = speed_warning {
-            res.insert("warnings".into(), serde_json::json!([warning]));
+        let mut warnings: Vec<String> = speed_warning.into_iter().collect();
+        // r108：位图扫描每段像素一行，这台机器通信送不过来时提示并给建议速度（不改本次速度）
+        if raster_meta.is_some()
+            && let Some(lines_per_sec) = object
+                .get(crate::link_capacity::INTERNAL_KEY)
+                .and_then(serde_json::Value::as_f64)
+            && let Some(advice) = crate::link_capacity::link_feed_advice(
+                params.feed,
+                gcode_lines,
+                estimate.estimated_seconds,
+                lines_per_sec,
+            )
+        {
+            warnings.push(crate::link_capacity::link_rate_warning(
+                params.feed,
+                lines_per_sec,
+                advice,
+            ));
+            res.insert(
+                "link_feed_limit".into(),
+                serde_json::json!({
+                    "suggested_feed_rate": advice.suggested_feed,
+                    "needed_lines_per_sec": (advice.needed_lines_per_sec * 10.0).round() / 10.0,
+                    "link_lines_per_sec": lines_per_sec,
+                }),
+            );
+        }
+        if !warnings.is_empty() {
+            res.insert("warnings".into(), serde_json::json!(warnings));
         }
         return Ok(Some(GeneratedArtifacts {
             artifacts: res,

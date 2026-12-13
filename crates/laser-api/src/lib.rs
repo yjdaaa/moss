@@ -56,6 +56,7 @@ mod generation;
 mod guardian;
 mod http;
 mod jobs;
+mod link_capacity;
 mod machine_profiles;
 mod material_lab;
 mod material_lab_patterns;

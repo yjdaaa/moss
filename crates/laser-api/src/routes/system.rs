@@ -94,6 +94,9 @@ impl ApiService {
                 Some(http_json(200, success(self.time_calibration_status())))
             }
             ("POST", "/api/time-calibration") => Some(self.handle_reset_time_calibration(body)),
+            ("GET", "/api/device/link-check") => {
+                Some(http_json(200, success(self.link_capacity_status())))
+            }
             _ => None,
         }
     }

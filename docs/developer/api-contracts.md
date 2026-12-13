@@ -42,6 +42,7 @@
 | POST | `/api/safe-action` | 受控安全动作 | §3.13 |
 | POST | `/api/registration/read-position`、`/api/registration/preview` | 两点对位：只读当前位置（状态查询）、按两对参考点生成旋转平移后的新预览 | §3.13a |
 | POST | `/api/device/pointer-fire` | 低功率点射（≤ S10、≤ 200 ms，`M3` 原地出光后关光），只给界面上的人用 | §3.13b |
+| POST / GET | `/api/device/link-check` | 机器体检 · 测通信速度（只发 `G4 P0`，不运动、不出光）/ 读各台记下的结果，只给界面上的人用 | §3.13c |
 | POST | `/api/settings` | 保存监听端口等设置 | §3.15 |
 | POST | `/api/process-trace` | 完整过程记录的状态与清空（n105，仅桌面；局域网拒绝） | §3.15 |
 | GET | `/api/jev/status` | Jev 配置状态（Key 只给掩码） | §3.14 |
@@ -642,6 +643,19 @@ G0
 `G1 F100` 不带坐标、不运动，只把模态切到直线：GRBL / FluidNC 激光模式（`$32=1`，握手要求）只在 G1/G2/G3 模态下让激光输出，G0 模态下 `M3` 不出光。必须用 **`M3` 恒定功率**：`M4` 动态功率按实际速度折算，原地不动时输出为 0，打不出点。`G4` 停留后 `M5 S0` 关光，最后 `G0` 把模态切回快速移动。这几行不到 50 字节，字符计数流控会在 `M3` 生效前把关光行一并写进控制器接收缓冲区，所以主机在点射中途断线也不会让激光一直亮着；之后照常 `G4 P0` 同步并等 Idle。
 
 流程与 §3.12 走边框相同（共用 `run_short_device_job`）：同设备在途作业 409 `device_busy` → 打开传输 → 握手 → `$CD` → Idle 预检（Alarm / Run / Jog / Hold / Door 等 400 `device_preflight_failed`，不出光）→ 登记为活动作业 `pointer-…`（`/api/jobs/stop-targets` 可见，顶栏急停、`/api/safe-action` 带 `job_id` 可停）→ `JobWorker::send_lines`。成功 `result`：`{message:"点射完成，激光已关闭", job_id, power, duration_ms}`；500 `pointer_fire_failed`（执行中出错，已补发实时 0x18）、409 `pointer_fire_cancelled`（被急停或取消）；后两种保留为“待确认停止”目标。0x18 软复位会关掉激光输出，但软件急停不代表物理停机，界面提示必要时按实体急停。未用真实机器验证点射的可见度与 M3 原地出光行为。
+
+### 3.13c 机器体检 · 测通信速度 `POST /api/device/link-check`（2026-12-13，融合技术书 r108）
+
+照片抖动刀路每段像素一行，串口或 Wi-Fi 送不过来时机器会走走停停、停顿处烧深。本接口连发 300 行 `G4 P0`（项目已用作缓冲区同步，不运动、不出光），按“行数 / 逐行发送用时”算出每秒能送多少行；串口另按 `波特率 / 10 / 16` 字节折算上限，两者取小。8 位 GRBL 的瓶颈可能在主板规划，这种测法会估高。
+
+| 字段 | 类型 | 规则 |
+|---|---|---|
+| confirmed | bool | 必须是 JSON `true`，否则 400 `confirmation_required`，不连接设备 |
+| 连接字段 | — | §1.5 |
+
+调用方与点射相同：只接受工作台身份（桌面会话、本机回环、局域网配对），其余 403 `link_check_not_allowed`（语音来访在语音授权关口即 403）；桌面版里不带会话的本机回环 403 `desktop_session_required`；严格模式下只有桌面会话可用。设备占用、握手、Idle 预检、急停与失败补发 `0x18` 沿用走边框的短作业执行器（作业编号前缀 `linkcheck-`）。成功返回 `{target, lines_per_sec, measured_lines_per_sec, serial_lines_limit?, probe_lines, probe_seconds, photo_feed_hint_mm_per_min, measured_at, job_id}`，并按 `target`（网络 `主机:端口`、串口 `端口@波特率`）写入运行目录 `settings.json` 的 `laser_link_capacity`（最多 8 台）。`GET /api/device/link-check` 返回 `{targets: [...]}`。
+
+图片位图预览（`source_type=image` 且不是描边 / 切割）：后端按工时自校准同样的规则确定机器（请求连接 → 当前连着的 → 记住的连接），把记下的上限作为内部字段 `_link_lines_per_sec` 注入生成请求（客户端带来的同名字段一律丢弃）；`总行数 / 预估用时` 超过上限的 85% 时在 `artifacts.warnings` 追加中文提示，并返回 `artifacts.link_feed_limit = {suggested_feed_rate, needed_lines_per_sec, link_lines_per_sec}`。**不改动本次速度**（与 r66 超过固件最大速度只提示同口径）。
 
 ### 3.14 `/api/jev/status`、`/api/jev/reveal`、`/api/jev/test`、`/api/jev/feedback`
 

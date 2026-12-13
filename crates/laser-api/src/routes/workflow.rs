@@ -642,7 +642,21 @@ impl ApiService {
                             );
                         }
                     };
-                    let generation_input = self.with_remembered_work_area(&object);
+                    let mut generation_input = self.with_remembered_work_area(&object);
+                    // r108：这台机器实测的通信上限只由后端注入，客户端带来的同名内部字段一律丢弃
+                    let link_capacity = self.link_capacity_for_request(&object);
+                    if link_capacity.is_some()
+                        || generation_input.contains_key(crate::link_capacity::INTERNAL_KEY)
+                    {
+                        let input = generation_input.to_mut();
+                        input.remove(crate::link_capacity::INTERNAL_KEY);
+                        if let Some(lines_per_sec) = link_capacity {
+                            input.insert(
+                                crate::link_capacity::INTERNAL_KEY.into(),
+                                serde_json::json!(lines_per_sec),
+                            );
+                        }
+                    }
                     let uploaded_gcode_known_air =
                         (source_type == "gcode").then(|| self.remembered_air_assist(&object));
                     let generation_seq = self.gcode_materializer.next_generation_seq();

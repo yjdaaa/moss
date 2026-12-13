@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { AlertTriangle, CheckCircle2, Link2, RefreshCw, Unlink, Usb, Wifi, X, Zap } from "lucide-react";
+import { Activity, AlertTriangle, CheckCircle2, Link2, RefreshCw, Unlink, Usb, Wifi, X, Zap } from "lucide-react";
 import { DEFAULT_READ_TIMEOUT_MS, getJson, postJson } from "../api/client.js";
 import { showPrompt } from "../appDialog.js";
 import { controllerLabel, discoveryOutcome } from "../controllerDiscovery.js";
@@ -19,6 +19,7 @@ import {
   syncHardwareWorkspaceLimits,
 } from "../deviceConnection.js";
 import { writeMachineMotion } from "../fillOptions.js";
+import { findLinkCapacity, linkCapacityText, linkCheckBody, linkCheckTarget } from "../linkCheck.js";
 import { clearTargetMachineProfile } from "../machineProfileSync.js";
 import { defaultSerialPortHint } from "../platform.js";
 import { formatLiveMachineMetrics } from "../state/hardwareStatus.js";
@@ -95,7 +96,9 @@ function DeviceConnectionModalBody({
   const hostInputRef = useRef(null);
   const backdropPressRef = useRef(false);
   const mountedRef = useRef(true);
-  const modalBusy = discovering || probing || disconnecting;
+  const [linkChecking, setLinkChecking] = useState(false);
+  const [linkStatus, setLinkStatus] = useState(null);
+  const modalBusy = discovering || probing || disconnecting || linkChecking;
   const editLocked = modalBusy || Boolean(hasActiveJob);
 
   useModalFocusTrap({
@@ -295,6 +298,48 @@ function DeviceConnectionModalBody({
   const channelCards = dualChannelCardsView(currentModalTarget, connectionStatus, {
     serialAvailable,
   });
+
+  // 机器体检 · 通信速度（r108）：连上这台机器时读一次记下的结果
+  const linkTarget = linkCheckTarget(currentModalTarget);
+  useEffect(() => {
+    if (!isCurrentTargetConnected) return undefined;
+    let alive = true;
+    getJson("/api/device/link-check", { timeoutMs: DEFAULT_READ_TIMEOUT_MS }).then((res) => {
+      if (alive && res.ok && res.data?.success) setLinkStatus(res.data.result);
+    });
+    return () => {
+      alive = false;
+    };
+  }, [isCurrentTargetConnected]);
+  const linkEntry = findLinkCapacity(linkStatus, linkTarget);
+  const linkText = linkCapacityText(linkEntry);
+  const handleLinkCheck = async () => {
+    if (modalBusy || hasActiveJob || !linkTarget) return;
+    setLinkChecking(true);
+    setNotice({ tone: "info", text: "正在测通信速度（只发不运动、不出光的同步指令，几秒钟）…" });
+    try {
+      const res = await postJson("/api/device/link-check", linkCheckBody(currentModalTarget));
+      if (!mountedRef.current) return;
+      if (res.ok && res.data?.success) {
+        const entry = res.data.result;
+        setLinkStatus((prev) => ({
+          targets: [
+            ...(Array.isArray(prev?.targets) ? prev.targets.filter((item) => item?.target !== entry.target) : []),
+            entry,
+          ],
+        }));
+        const text = `通信速度已测好：${linkCapacityText(entry) || "结果无效"}`;
+        setNotice({ tone: "ok", text });
+        onLog?.("DEVICE", text, "ok");
+      } else {
+        const text = `测通信速度没有完成：${res.data?.result || "未知原因"}`;
+        setNotice({ tone: "bad", text });
+        onLog?.("DEVICE", text, "error");
+      }
+    } finally {
+      if (mountedRef.current) setLinkChecking(false);
+    }
+  };
 
   const statusBanner = notice
     ? notice
@@ -680,6 +725,28 @@ function DeviceConnectionModalBody({
                   {modalPeripherals.speedMapWarning}
                 </div>
               ) : null}
+            </div>
+          ) : null}
+
+          {isCurrentTargetConnected && linkTarget ? (
+            <div className="device-conn-checkup" id="conn-link-check">
+              <div className="device-conn-checkup-text">
+                <strong>机器体检 · 通信速度</strong>
+                <span id="conn-link-check-result">
+                  {linkText || "还没测过。测一下，生成照片时会按这台机器的通信能力提示合适的速度。"}
+                </span>
+              </div>
+              <button
+                type="button"
+                id="conn-link-check-btn"
+                className="btn btn-ghost"
+                onClick={handleLinkCheck}
+                disabled={editLocked}
+                title="只发停顿 0 秒的同步指令（G4 P0），激光头不动、不出光，几秒钟测完"
+              >
+                <Activity size={13} className={`wb-icon${linkChecking ? " spin" : ""}`} />
+                <span>{linkChecking ? "测量中…" : linkText ? "重新测" : "测通信速度"}</span>
+              </button>
             </div>
           ) : null}
         </div>

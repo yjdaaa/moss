@@ -422,6 +422,20 @@ button.conn-pill:hover {
 .device-conn-status.is-ok { color: var(--ob-green); background: var(--ob-green-bg); border-color: rgba(52, 211, 153, 0.3); }
 .device-conn-status.is-warn { color: var(--ob-amber); background: var(--ob-amber-bg); border-color: var(--ob-amber-bd); }
 .device-conn-status.is-bad { color: var(--ob-red-2); background: var(--ob-red-bg); border-color: rgba(255, 59, 92, 0.35); }
+/* 机器体检 · 通信速度（r108）：说明在左、按钮在右，窄屏换行 */
+.device-conn-checkup {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  padding: 9px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--ob-line);
+  background: rgba(255, 255, 255, 0.03);
+}
+.device-conn-checkup-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1 1 220px; font-size: 12px; color: var(--ob-ink-2); line-height: 1.45; }
+.device-conn-checkup-text strong { color: var(--ob-ink); font-size: 12.5px; font-weight: 600; }
 
 /* 工作台与创作画板共用的紧凑连接摘要卡 */
 .conn-summary-card {

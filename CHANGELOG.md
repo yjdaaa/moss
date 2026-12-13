@@ -4,6 +4,13 @@
 
 ## [Unreleased]
 
+### 设备连接面板新增机器体检：实测通信速度，照片雕刻会走走停停时提示建议速度（2026-12-13）
+
+- **现象**：抖动照片每段像素一行 G-code，串口或 Wi-Fi 送不过来时机器走走停停、停顿处烧深；每台机器、每种连接方式的上限不同，生成时没有据此提醒。
+- **根因与修复**：新增 `POST/GET /api/device/link-check`，经走边框同一短作业执行器连发 300 行 `G4 P0`（不运动、不出光）测每秒行数，串口按波特率折算取小，按连接目标存入 `laser_link_capacity`；图片位图预览由后端注入上限，超过 85% 时加中文提示与 `artifacts.link_feed_limit`，不改本次速度；设备连接面板加「机器体检 · 通信速度」。行为变更：新增设备接口，只给界面上的人用（融合技术书 r108）。
+- **验证**：新增只发 `G4 P0`、未确认与语音来访不开设备、按目标记下、位图预览提示且速度不变、伪造内部字段被丢弃、描边不受影响等接口测试（伪造字段一项经去掉防护验证会失败），以及换算、建议速度、记录淘汰、前端标识与文案单测；浏览器截图确认面板显示；`node scripts/verify.mjs --finish` 全部通过（2065 项 Rust 测试、674 项前端单测、浏览器测试、回环 E2E 与本机快更）。未接实体雕刻机实测。
+- **关联**：`crates/laser-api/src/{link_capacity.rs,safe_action.rs,time_calibration.rs,routes/{device,system,workflow}.rs,generation/image_upload.rs}`、`frontend/src/{linkCheck.js,components/DeviceConnectionModal.jsx}`、`docs/developer/{api-contracts,safety,frontend-behavior}.md`。
+
 ### 照片抖动改为蛇形扫描减轻斜纹，图片高级设置新增中间调滑块（2026-12-13）
 
 - **现象**：照片用 Floyd–Steinberg、Jarvis 等误差扩散时每行都从左往右扫，大片中间调里会拉出成串的斜纹与竖纹；灰度到功率、像素到出光都是直线映射，材料烧出来中间调偏深或偏浅时没有办法调。
