@@ -1,0 +1,317 @@
+import React, { useCallback, useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
+import { Sparkles, X } from "lucide-react";
+import { getJson, postJson } from "../../api/client.js";
+import {
+  buildDrawAiGenerateRequest,
+  DRAW_AI_DEFAULT_LONG_SIDE_MM,
+  DRAW_AI_LAYER_LABELS,
+  DRAW_AI_MAX_RESULTS,
+  DRAW_AI_PRESETS,
+  DRAW_AI_PROMPT_MAX,
+  drawAiErrorMessage,
+  drawAiPreset,
+  drawAiReadiness,
+} from "../../drawAiGenerate.js";
+import { extractSvgVectors, svgDataUrl } from "../../svgImport.js";
+import { isTopmostModalBackdrop } from "../AppDialog.jsx";
+import { useModalFocusTrap } from "../useModalFocusTrap.js";
+import { DrawAiSettingsPanel } from "./DrawAiSettingsPanel.jsx";
+
+let resultSeq = 0;
+
+/** 结果卡片的预览图：位图直接显示，SVG 先走「导入 SVG」同一套清洗再显示。 */
+function resultPreview(result) {
+  const output = result?.output || {};
+  if (output.kind === "bitmap") return { src: output.image_data_url, error: "" };
+  try {
+    return { src: svgDataUrl(extractSvgVectors(output.svg).svg), error: "" };
+  } catch (error) {
+    return { src: "", error: error?.message || String(error) };
+  }
+}
+
+/**
+ * 创作画板「AI 生图」弹窗（DA-09b，设计 §2.1 / §2.2 / §2.6）：选预设 → 写描述 → 生成 1 张，可「再来一张」并排比较；
+ * 黑白预设可拖阈值滑块用原图在本地重新处理（调 /api/draw/local-op，不再调用模型）；点「放到画布」由画板落图与归层。
+ */
+export function AiGenerateModal({ open, onClose, workArea, onPlace }) {
+  const [tab, setTab] = useState("generate");
+  const [status, setStatus] = useState(null);
+  const [presetId, setPresetId] = useState(DRAW_AI_PRESETS[0].id);
+  const [prompt, setPrompt] = useState("");
+  const [longSide, setLongSide] = useState(String(DRAW_AI_DEFAULT_LONG_SIDE_MM));
+  const [running, setRunning] = useState(false);
+  const [message, setMessage] = useState("");
+  const [results, setResults] = useState([]);
+  const [placing, setPlacing] = useState("");
+  const requestSeqRef = useRef(0);
+  const reprocessTimersRef = useRef(new Map());
+  const backdropRef = useRef(null);
+  const dialogRef = useRef(null);
+  const closeBtnRef = useRef(null);
+
+  useModalFocusTrap({ backdropRef, dialogRef, initialFocusRef: closeBtnRef, enabled: open });
+
+  const loadStatus = useCallback(async () => {
+    const res = await getJson("/api/draw/ai-settings");
+    if (res.ok && res.data?.success) {
+      setStatus(res.data.result);
+      return res.data.result;
+    }
+    setMessage(`读取模型设置失败：${drawAiErrorMessage(res)}`);
+    return null;
+  }, []);
+
+  useEffect(() => {
+    if (!open) return;
+    let cancelled = false;
+    void loadStatus().then((loaded) => {
+      if (cancelled || !loaded) return;
+      if (drawAiReadiness(loaded, presetId).openSettings) setTab("settings");
+    });
+    return () => {
+      cancelled = true;
+    };
+    // 只在打开时读一次
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open]);
+
+  useEffect(() => () => {
+    for (const timer of reprocessTimersRef.current.values()) clearTimeout(timer);
+  }, []);
+
+  if (!open) return null;
+
+  const readiness = drawAiReadiness(status, presetId);
+  const preset = drawAiPreset(presetId);
+
+  const generate = async () => {
+    if (!readiness.ready) {
+      setMessage(readiness.reason);
+      if (readiness.openSettings) setTab("settings");
+      return;
+    }
+    if (!prompt.trim()) {
+      setMessage("先写一句想要的图案");
+      return;
+    }
+    const seq = ++requestSeqRef.current;
+    setRunning(true);
+    setMessage(`正在生成「${preset.label}」，一般要 10～60 秒…`);
+    const res = await postJson(
+      "/api/draw/ai-generate",
+      buildDrawAiGenerateRequest({ preset: presetId, prompt, longSideMm: longSide, workArea }),
+      { timeoutMs: 120_000 },
+    );
+    if (seq !== requestSeqRef.current) return;
+    setRunning(false);
+    if (!res.ok || !res.data?.success) {
+      setMessage(`生成失败：${drawAiErrorMessage(res)}`);
+      return;
+    }
+    const result = res.data.result;
+    const id = `r${++resultSeq}`;
+    setResults((prev) => [{ id, result, threshold: 128, preview: resultPreview(result) }, ...prev].slice(0, DRAW_AI_MAX_RESULTS));
+    setMessage((result.warnings || []).join("；") || "生成好了，满意就点「放到画布」");
+  };
+
+  const cancel = () => {
+    requestSeqRef.current += 1;
+    setRunning(false);
+    setMessage("已取消：这一张的结果会被丢弃（模型那边可能已经计费）");
+  };
+
+  const reprocess = (item, threshold) => {
+    setResults((prev) => prev.map((r) => (r.id === item.id ? { ...r, threshold } : r)));
+    const timers = reprocessTimersRef.current;
+    clearTimeout(timers.get(item.id));
+    timers.set(
+      item.id,
+      setTimeout(async () => {
+        const res = await postJson("/api/draw/local-op", {
+          image_data_url: item.result.output.original_data_url,
+          size: item.result.size,
+          action: "reprocess",
+          threshold,
+        });
+        if (!res.ok || !res.data?.success) {
+          setMessage(`重新处理失败：${drawAiErrorMessage(res)}`);
+          return;
+        }
+        const bitmap = res.data.result.bitmap;
+        setResults((prev) =>
+          prev.map((r) => {
+            if (r.id !== item.id) return r;
+            const output = { ...r.result.output, ...bitmap };
+            return { ...r, result: { ...r.result, output, stats: res.data.result.stats }, preview: { src: bitmap.image_data_url, error: "" } };
+          }),
+        );
+      }, 300),
+    );
+  };
+
+  const place = async (item) => {
+    setPlacing(item.id);
+    try {
+      const text = await onPlace(item.result);
+      setMessage(text || "已放到画布");
+    } catch (error) {
+      setMessage(`放到画布失败：${error?.message || error}`);
+    } finally {
+      setPlacing("");
+    }
+  };
+
+  return createPortal(
+    <div
+      ref={backdropRef}
+      className="modal-backdrop"
+      onMouseDown={(e) => {
+        if (e.target === e.currentTarget && !running) onClose();
+      }}
+    >
+      <div
+        ref={dialogRef}
+        className="send-confirm-dialog draw-ai-modal"
+        id="draw-ai-modal"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="draw-ai-modal-title"
+        onKeyDown={(e) => {
+          if (e.key === "Escape" && isTopmostModalBackdrop(backdropRef.current) && !running) onClose();
+        }}
+      >
+        <div className="confirm-heading">
+          <h3 id="draw-ai-modal-title">
+            <Sparkles size={16} aria-hidden="true" /> AI 生图
+          </h3>
+          <button ref={closeBtnRef} type="button" className="icon-button" onClick={onClose} aria-label="关闭 AI 生图" disabled={running}>
+            <X size={16} />
+          </button>
+        </div>
+        <div className="draw-ai-tabs" role="tablist">
+          <button type="button" role="tab" id="draw-ai-tab-generate" aria-selected={tab === "generate"} className={`btn btn-ghost${tab === "generate" ? " is-active" : ""}`} onClick={() => setTab("generate")}>
+            生成
+          </button>
+          <button type="button" role="tab" id="draw-ai-tab-settings" aria-selected={tab === "settings"} className={`btn btn-ghost${tab === "settings" ? " is-active" : ""}`} onClick={() => setTab("settings")}>
+            模型设置
+          </button>
+        </div>
+        <div className="send-confirm-body draw-ai-body">
+          {tab === "settings" ? (
+            <DrawAiSettingsPanel
+              status={status}
+              onSaved={(next) => {
+                setStatus(next);
+                if (drawAiReadiness(next, presetId).ready) setMessage("模型已配好，可以回「生成」页开始了");
+              }}
+            />
+          ) : (
+            <>
+              <div className="draw-ai-presets" role="radiogroup" aria-label="工艺预设">
+                {DRAW_AI_PRESETS.map((p) => (
+                  <button
+                    key={p.id}
+                    type="button"
+                    role="radio"
+                    aria-checked={p.id === presetId}
+                    id={`draw-ai-preset-${p.id}`}
+                    className={`draw-ai-preset${p.id === presetId ? " is-active" : ""}`}
+                    onClick={() => setPresetId(p.id)}
+                    disabled={running}
+                  >
+                    <strong>{p.label}</strong>
+                    <span>{p.hint}</span>
+                    <em>{DRAW_AI_LAYER_LABELS[p.layer]}层</em>
+                  </button>
+                ))}
+              </div>
+              <label className="draw-ai-field">
+                <span>想要什么图案</span>
+                <textarea
+                  id="draw-ai-prompt"
+                  rows={2}
+                  maxLength={DRAW_AI_PROMPT_MAX}
+                  value={prompt}
+                  placeholder="例如：一只坐着的柴犬，侧面"
+                  onChange={(e) => setPrompt(e.target.value)}
+                  disabled={running}
+                />
+              </label>
+              <label className="draw-ai-field draw-ai-field-inline">
+                <span>落画布长边（mm）</span>
+                <input
+                  type="number"
+                  id="draw-ai-long-side"
+                  min="5"
+                  max="1000"
+                  value={longSide}
+                  onChange={(e) => setLongSide(e.target.value)}
+                  disabled={running}
+                />
+                <em>不超过幅面短边的 80%</em>
+              </label>
+              {!readiness.ready && status ? (
+                <p className="wb-stale-notice" id="draw-ai-not-ready" role="note">{readiness.reason}</p>
+              ) : null}
+              <div className="draw-ai-actions">
+                <button type="button" id="draw-ai-generate" className="primary-button" onClick={generate} disabled={running || !status}>
+                  {running ? "生成中…" : results.length ? "再来一张" : "生成"}
+                </button>
+                {running ? (
+                  <button type="button" id="draw-ai-cancel" className="btn btn-ghost" onClick={cancel}>
+                    取消
+                  </button>
+                ) : null}
+              </div>
+              {results.length ? (
+                <div className="draw-ai-results" id="draw-ai-results">
+                  {results.map((item) => {
+                    const p = drawAiPreset(item.result.preset);
+                    const canReprocess = item.result.output.kind === "bitmap" && Boolean(item.result.output.original_data_url);
+                    return (
+                      <figure key={item.id} className="draw-ai-result" data-result-id={item.id}>
+                        {item.preview.src ? (
+                          <img src={item.preview.src} alt={`${p.label} 生成结果`} />
+                        ) : (
+                          <p className="draw-ai-muted">SVG 无法使用：{item.preview.error}</p>
+                        )}
+                        <figcaption>
+                          {p.label} · {DRAW_AI_LAYER_LABELS[item.result.layer]}层 · {Number(item.result.size.width_mm).toFixed(0)}×{Number(item.result.size.height_mm).toFixed(0)} mm
+                        </figcaption>
+                        {canReprocess ? (
+                          <label className="draw-ai-field draw-ai-field-inline">
+                            <span>黑白阈值</span>
+                            <input
+                              type="range"
+                              className="draw-ai-threshold"
+                              min="1"
+                              max="254"
+                              value={item.threshold}
+                              onChange={(e) => reprocess(item, Number(e.target.value))}
+                            />
+                          </label>
+                        ) : null}
+                        <button
+                          type="button"
+                          className="btn btn-ghost draw-ai-place"
+                          disabled={Boolean(placing) || !item.preview.src}
+                          onClick={() => void place(item)}
+                        >
+                          {placing === item.id ? "放置中…" : "放到画布"}
+                        </button>
+                      </figure>
+                    );
+                  })}
+                </div>
+              ) : null}
+            </>
+          )}
+          {message ? <p className="draw-ai-message" id="draw-ai-message" role="status">{message}</p> : null}
+        </div>
+      </div>
+    </div>,
+    document.body,
+  );
+}

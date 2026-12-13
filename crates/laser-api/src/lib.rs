@@ -48,6 +48,7 @@ mod access;
 mod auth;
 mod connection;
 mod draw_ai;
+mod draw_ai_cloud;
 mod draw_state;
 mod engrave_route;
 mod events;
@@ -216,8 +217,12 @@ pub struct ApiService {
     guardian_wake: std::sync::Arc<guardian::GuardianWake>,
     guardian_started: std::sync::atomic::AtomicBool,
     guardian_config: guardian::GuardianConfig,
+    /// 创作画板 AI 生图同一时刻只允许一个上游请求（第二个返回 409 `draw_ai_busy`，DA-08a）。
+    draw_ai_busy: std::sync::Arc<std::sync::atomic::AtomicBool>,
     #[cfg(test)]
     pub(crate) jev_endpoint_override: Option<String>,
+    #[cfg(test)]
+    pub(crate) draw_ai_timeout_override: Option<u64>,
 }
 
 impl Drop for ApiService {

@@ -272,8 +272,11 @@ impl ApiService {
             guardian_wake: std::sync::Arc::new(guardian::GuardianWake::new()),
             guardian_started: std::sync::atomic::AtomicBool::new(false),
             guardian_config: guardian::GuardianConfig::default(),
+            draw_ai_busy: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
             #[cfg(test)]
             jev_endpoint_override: None,
+            #[cfg(test)]
+            draw_ai_timeout_override: None,
         }
     }
 

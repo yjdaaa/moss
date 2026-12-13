@@ -187,7 +187,7 @@ export function useDrawBoardIO({
       } else {
         setStatus(formatSvgImportStatus({ name, sizeMm, ignored, report, fromWorkbench }));
       }
-      return true;
+      return element;
     },
     [excalidrawApiRef, sceneDirtyRef, setHasSceneImages, setSceneRev, setStatus],
   );
@@ -363,6 +363,7 @@ export function useDrawBoardIO({
   return {
     handleImportSceneFile,
     handleImportSvgFile,
+    placeImportedVector,
     clearReferenceElements,
     exportScene,
     downloadPng,

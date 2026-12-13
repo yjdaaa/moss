@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
-import { Excalidraw, newElementWith } from "@excalidraw/excalidraw";
+import { convertToExcalidrawElements, Excalidraw, newElementWith } from "@excalidraw/excalidraw";
 import "@excalidraw/excalidraw/index.css";
 import {
   Download,
@@ -8,6 +8,7 @@ import {
   ImageOff,
   Layers,
   Send,
+  Sparkles,
   Trash2,
   Undo2,
   Upload,
@@ -91,11 +92,21 @@ import { SendConfirmDialog } from "../components/draw/SendConfirmDialog.jsx";
 import { blobToDataUrl, useDrawBoardIO } from "../components/draw/useDrawBoardIO.js";
 import { useDrawMaterials } from "../components/draw/useDrawMaterials.js";
 import { DrawSelectionAiBar } from "../components/draw/DrawSelectionAiBar.jsx";
+import { AiGenerateModal } from "../components/draw/AiGenerateModal.jsx";
+import {
+  canvasSizeFromMm,
+  DRAW_AI_LAYER_LABELS,
+  drawAiPlacementOrigin,
+  drawAiPreset,
+  shouldAssignDrawAiLayer,
+} from "../drawAiGenerate.js";
+import { extractSvgVectors } from "../svgImport.js";
 import { useDrawSelectionAiEdit } from "../components/draw/useDrawSelectionAiEdit.js";
 import { DRAW_DEFAULT_LAYOUT, DRAW_STORAGE_KEY } from "../workbenchLayout.js";
 import {
   assignElementsToDrawLayer,
   buildDrawPreviewRequest,
+  isLaserCanvasElement,
   clearDrawLayerElements,
   drawLayersFillSignature,
   drawLayersSignature,
@@ -403,6 +414,7 @@ export function DrawPage({
   const {
     handleImportSceneFile,
     handleImportSvgFile,
+    placeImportedVector,
     clearReferenceElements,
     exportScene,
     downloadPng,
@@ -564,6 +576,74 @@ export function DrawPage({
     setStatus,
     surfaceOnlyMaterial: isSurfaceOnlyLibMat,
   });
+  // 顶栏「AI 生图」弹窗（DA-09，设计 §2.1 / §2.2 / §2.6）：结果按预设落对图层、按建议尺寸落画布，进撤销
+  const [aiGenerateOpen, setAiGenerateOpen] = useState(false);
+  const placeAiResult = async (result) => {
+    const api = excalidrawAPI;
+    if (!api) throw new Error("画板还没有加载完成");
+    const preset = drawAiPreset(result.preset);
+    const before = api.getSceneElements();
+    const layersBefore = layersStateRef.current;
+    const layered = resolveDrawLayersMembership(layersBefore, before).hasAssignedLayers;
+    const hasOtherLaserElements = before.some(isLaserCanvasElement);
+    let element;
+    if (result.output?.kind === "svg") {
+      const parsed = extractSvgVectors(result.output.svg);
+      element = placeImportedVector({
+        name: `AI ${preset.label}.svg`,
+        kind: "SVG",
+        data: parsed.data,
+        sizeMm: { width: result.size.width_mm, height: result.size.height_mm },
+        ignored: parsed.ignored,
+        report: parsed.report || null,
+        svg: parsed.svg,
+        api,
+      });
+      if (!element) throw new Error("矢量没能放到画布上");
+    } else {
+      const fileId = `moss-ai-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+      api.addFiles([{ id: fileId, dataURL: result.output.image_data_url, mimeType: "image/png", created: Date.now() }]);
+      const at = drawAiPlacementOrigin(before);
+      [element] = convertToExcalidrawElements([
+        {
+          type: "image",
+          x: at.x,
+          y: at.y,
+          ...canvasSizeFromMm(result.size),
+          fileId,
+          status: "saved",
+          customData: { moss_ai: { preset: result.preset } },
+        },
+      ]);
+    }
+    const next = result.output?.kind === "svg" ? api.getSceneElements() : [...before, element];
+    let layers = layersBefore;
+    const notes = [];
+    if (shouldAssignDrawAiLayer({ layered, hasOtherLaserElements, layer: result.layer })) {
+      const outcome = assignElementsToDrawLayer(layers, next, [element.id], result.layer, {
+        surfaceOnlyMaterial: isSurfaceOnlyLibMat,
+      });
+      if (outcome.error) notes.push(`没放进图层：${outcome.error}`);
+      else {
+        layers = outcome.state;
+        notes.push(`放入「${DRAW_AI_LAYER_LABELS[result.layer]}」图层`);
+      }
+    }
+    selectionAi.commitWithUndo(next, { before: [], addedIds: [element.id], layersBefore, label: "AI 生图" });
+    if (layers !== layersBefore) {
+      persistLayersWithScene(layers);
+      setLayersPanelOpen(true);
+    }
+    setHasSceneImages(hasSceneImageElements(next));
+    setTimeout(() => api.scrollToContent?.([element], { fitToContent: true }), 40);
+    const text = [
+      `已放到画布：${preset.label}（${Number(result.size.width_mm).toFixed(0)}×${Number(result.size.height_mm).toFixed(0)} mm）`,
+      ...notes,
+      "不满意可点「撤回本次修改」",
+    ].join("；");
+    setStatus(text);
+    return text;
+  };
   useEffect(() => {
     const onHide = () => flushSceneRef.current({ keepalive: true });
     window.addEventListener("pagehide", onHide);
@@ -1801,6 +1881,17 @@ export function DrawPage({
                   onChange={handleImportSvgFile}
                   aria-label="导入 SVG / DXF 文件"
                 />
+                <button
+                  type="button"
+                  id="draw-ai-generate-btn"
+                  className="btn btn-ghost"
+                  onClick={() => setAiGenerateOpen(true)}
+                  disabled={busy || !excalidrawAPI}
+                  title="用 AI 按描述生成线稿、剪影、印章等图案，按工艺放进对应图层（需要先在弹窗里配好 OpenRouter）"
+                >
+                  <Sparkles size={14} aria-hidden="true" />
+                  AI 生图
+                </button>
                 <button type="button" className="btn btn-ghost" onClick={downloadScene} disabled={busy || !excalidrawAPI} title="将当前画布保存为 .excalidraw.json 场景文件">
                   <FileJson size={14} aria-hidden="true" />
                   保存场景
@@ -1915,6 +2006,12 @@ export function DrawPage({
               }}
             />
           </div>
+          <AiGenerateModal
+            open={aiGenerateOpen}
+            onClose={() => setAiGenerateOpen(false)}
+            workArea={{ width_mm: maxWidthMm, height_mm: maxHeightMm }}
+            onPlace={placeAiResult}
+          />
           <DrawSelectionAiBar
             selection={selectionAi.selection}
             working={selectionAi.working}

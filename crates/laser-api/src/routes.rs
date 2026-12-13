@@ -313,6 +313,7 @@ impl ApiService {
             ("POST", "/api/workflow" | "/api/text-task/generate" | "/api/text-task/send") => {
                 Some(64 * 1024)
             }
+            ("POST", "/api/draw/ai-generate") => Some(64 * 1024),
             _ => None,
         };
         let pre_parsed: Option<Option<serde_json::Value>> = if let Some(limit) = pre_parsed_limit

@@ -414,6 +414,12 @@ impl ApiService {
             ("POST", "/api/draw/local-op") => {
                 Some(crate::draw_ai::handle_local_op(body, pre_parsed_body))
             }
+            ("GET", "/api/draw/ai-settings") => Some(self.handle_draw_ai_settings_get(ctx)),
+            ("POST", "/api/draw/ai-settings") => Some(self.handle_draw_ai_settings_post(body, ctx)),
+            ("POST", "/api/draw/ai-test") => Some(self.handle_draw_ai_test(body, ctx)),
+            ("POST", "/api/draw/ai-generate") => {
+                Some(self.handle_draw_ai_generate(body, pre_parsed_body))
+            }
             ("POST", "/api/upload") => Some(self.handle_upload(body, pre_parsed_body)),
             ("POST", "/api/upload/raw") => {
                 Some(self.handle_upload_raw(path, body, meta.raw_upload_headers))

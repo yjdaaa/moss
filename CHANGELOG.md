@@ -4,6 +4,13 @@
 
 ## [Unreleased]
 
+### 新增创作画板「AI 生图」：6 个激光工艺预设按描述生成并落对图层，模型在画板里配置（2026-12-13）
+
+- **现象**：AI 生图设计（`docs/integration/draw-ai-design.md`）阶段 2。此前画板只能手画或导入现成图片，想要一张适合激光的线稿、剪影或印章得去外部生成再反复处理。
+- **根因与修复**：新增 `/api/draw/ai-settings`（默认关闭；开关、模型与 OpenRouter 密钥只能在桌面主窗口改，密钥只存 `app_secrets` 的 `draw_ai_api_key`）、`/api/draw/ai-test`（查密钥、读图片模型列表，不计费）与 `/api/draw/ai-generate`（只接 OpenRouter Images / chat；不跟随重定向、90 秒超时、同时只处理一个、错误不回显上游正文；按预设清理，剪影 / 印章描成闭合轮廓 SVG）。画板顶栏「AI 生图」弹窗：6 张预设卡、生成 / 再来一张并排比较、黑白阈值滑块本地重调、放到画布并按工艺放进图片雕刻 / 矢量雕刻 / 切割层，可撤回。新契约与默认值见 `api-contracts.md` §3.2b、`safety.md` §4.11。
+- **验证**：路由测试 9 个（本机回环 HTTP 桩：请求体与 Bearer、剪影描边与掉块提示、`simple_svg`、401 / 402 / 500 / 302 不跟随 / 只给 URL / 超大图、超时 504、并发 409 且其他路由即时响应、局域网与 MCP 桥门禁、持久化重启且密钥不进 `settings.json`）与 5 个预设产物经 `/api/draw/preview` 出 G-code；前端单测 `tests/drawAiGenerate.test.mjs` 6 个、浏览器测试 `tests/draw-ai-generate.browser.mjs`；`node scripts/verify.mjs --finish` 全部通过。未用真实 OpenRouter 密钥联调（会产生费用，需用户同意），状态 unverified。
+- **关联**：`crates/laser-api/src/{draw_ai_cloud,access,process_trace,routes}.rs`、`crates/laser-api/src/routes/workflow.rs`、`frontend/src/drawAiGenerate.js`、`frontend/src/components/draw/{AiGenerateModal,DrawAiSettingsPanel}.jsx`、`frontend/src/pages/DrawPage.jsx`、`docs/developer/{api-contracts,frontend-behavior,safety}.md`。
+
 ### 新增创作画板选中浮条：一键加粗线条、去杂点、加切割外框并可撤回（2026-12-13）
 
 - **现象**：AI 生图设计（`docs/integration/draw-ai-design.md`）阶段 1。此前画板里的图片想加粗线条、去掉杂点或加一圈切割外框，只能回到外部软件重做；交给图像模型重画又慢又花钱，还会让主体走形。

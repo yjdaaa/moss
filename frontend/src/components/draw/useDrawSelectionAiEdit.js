@@ -240,5 +240,5 @@ export function useDrawSelectionAiEdit({
     setStatus(`已撤回「${snapshot.label}」`);
   }, [excalidrawAPI, sceneRev, sceneDirtyRef, setCanvasElements, setSceneRev, layersStateRef, persistLayersWithScene, setStatus]);
 
-  return { selection, working, canUndo, undoLabel: canUndo ? undo.label : "", runAction, undoLast };
+  return { selection, working, canUndo, undoLabel: canUndo ? undo.label : "", runAction, undoLast, commitWithUndo: commit };
 }

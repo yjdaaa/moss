@@ -242,21 +242,28 @@
 ### 阶段 2：顶栏「AI 生图」弹窗 + 6 工艺预设 + 模型配置
 §2.7 各项决定已确认，按其实现。
 
-- [ ] **DA-07 配置与密钥存储**
+- [x] **DA-07 配置与密钥存储**（2026-12-13 完成）
+  - 实现：`crates/laser-api/src/draw_ai_cloud.rs`。配置直接用 `laser_runtime::settings_store` 读写 `settings.json` 的 `draw_ai` 段（不另在 `laser-runtime` 建模块，读不到按默认关闭）；`GET / POST /api/draw/ai-settings` 与 `POST /api/draw/ai-test`（`test` 查 `GET /key`，`models` 读 `GET /images/models`，均已对照 OpenRouter 官方 API 参考核实，不产生费用）。默认模型名不写死，由「读取可用模型」给出下拉（DA-01 备注的待定项）。门禁复用 `require_operator_settings_access`，`ai-settings` / `ai-test` 的 `POST` 加入 `is_reference_data_write`；`safety.md` §4.11 写明边界。
+  - 检查完成：持久化重启、`settings.json` 不含密钥、接口不回密钥、局域网 403 `lan_read_only`、MCP 桥 403 `settings_read_only`、6 类非法设置 400、测试连接与模型列表（含局域网 403）。
   - 做：`laser-runtime` 与 `crates/laser-api/src/settings.rs` 接入 `draw_ai`（字段与默认值见 §2.4）；配置接口带「测试连接」（参照 `/api/jev/test`，只回“可用 / 不可用 + 简短原因”）；密钥存 `app_secrets` 的 `draw_ai_api_key`，接口只回传 `has_key`；配置接口只在桌面主窗口可写、局域网只读模式拒绝写入；三个 AI 路由不进写入名单（§2.7 ① ②）；不读取其他功能的密钥（§2.7 ④）。
   - 检查：持久化重启单测、`settings.json` 不含密钥的断言、局域网只读模式改配置 403 但调用生图放行的单测、未开启时三个 AI 路由返回 `draw_ai_disabled`。
-- [ ] **DA-08a 生图适配层：OpenRouter Images + `simple_svg`**
+- [x] **DA-08a 生图适配层：OpenRouter Images + `simple_svg`**（2026-12-13 完成）
+  - 实现：`POST /api/draw/ai-generate` 在 `draw_ai_cloud.rs`；`post_process` 按预设清理后，线稿 / 木刻 / 写实出位图（黑白预设附长边 ≤ 1024 的灰度原图供本地重调），剪影 / 印章用 `trace_binary` 描成 mm 单位的闭合 `evenodd` SVG（剪影落切割层、印章落雕刻层，矢量层不能放位图），`simple_svg` 取回复里的 `<svg>`。单并发用 `ApiService::draw_ai_busy`（离开作用域自动释放）；登记清单：分发、`pre_parsed_limit` 64 KiB、不进局域网写入名单、过程记录 `SUMMARY_ONLY_ROUTES`、契约文档。
+  - 检查完成：本机回环 HTTP 桩覆盖成功（校验请求体与 Bearer）、剪影描边与掉块提示、`simple_svg`、401 / 402 / 500 / 302 不跟随 / 只给 URL / 超大图、超时 504、并发 409 且其他路由 0.5 秒内照常响应、未开启 / 未配置、局域网可调用。
   - 做：`laser-api/src/draw_ai.rs` 只接 OpenRouter：`POST /api/v1/images`（`n: 1`、`response_format: "b64_json"`）生图，`/api/v1/chat/completions` 直出 SVG；内置 6 类预设的正 / 负向提示词模板；返回图经 `craft_post` 清理并重采样，同时返回原图供本地重调（§2.2）；超时、单并发（409 `draw_ai_busy`）、错误脱敏；新增 `POST /api/draw/ai-generate` 并完成 §2.5 登记清单。
   - 检查：本地 mock HTTP 桩覆盖成功、超时、4xx / 5xx 脱敏、重定向不跟随、超大图拒绝；急停等路由在 AI 请求进行中仍即时响应。
 - [-] **DA-08b 其他协议（暂不做，以后按需）**
   - 做：需要时再接 OpenAI 兼容与 DashScope（异步轮询、结果 URL 下载按 §2.5 策略），接入前先核实 §1.5 对应行。
-- [ ] **DA-09a 创作画板内的模型设置**
+- [x] **DA-09a 创作画板内的模型设置**（2026-12-13 完成：`DrawAiSettingsPanel.jsx`，SSR 单测覆盖未配置 / 已配置 / 只读）
   - 做：新增 `DrawAiSettingsPanel.jsx`，作为「AI 生图」弹窗里的「模型设置」页：开关、密钥（只显示是否已填，参照 `JevSettingsSection.jsx`）、生图与 SVG 模型名（给默认值）、「测试连接」；接口地址收在“高级”；非桌面主窗口只读显示是否已配置。弹窗未配置时直接停在这一页。
   - 检查：前端单测覆盖未配置、已配置、无权限修改三种显示。
-- [ ] **DA-09b 顶栏「AI 生图」弹窗**
+- [x] **DA-09b 顶栏「AI 生图」弹窗**（2026-12-13 完成）
+  - 实现：`AiGenerateModal.jsx` + 纯逻辑 `drawAiGenerate.js`；落画布在 `DrawPage.jsx::placeAiResult`：位图按建议尺寸（1 mm = 4 单位）放在现有内容右侧，SVG 复用 `useDrawBoardIO.placeImportedVector`（导入 SVG 同一清洗链）；经浮条的 `commitWithUndo` 进原生撤销与「撤回本次修改（AI 生图）」。归层规则：画布已分层、画布为空、或结果是切割 / 矢量雕刻层时放进对应图层；画布没分层且已有别的图形、结果是图片雕刻时不归层（单一刻法照常刻，不让别的图形变成“未归层”）。原图只保存在弹窗里用于阈值滑块重调，不随元素存进画布（避免撑爆 `MAX_FILES_CHARS`）；关掉页面后要重调需重新生成。
+  - 检查完成：浏览器测试 `tests/draw-ai-generate.browser.mjs`（未配置进设置页、保存后不回显密钥、生成请求带幅面、滑块只调 `local-op`、空画布线稿进图片层且尺寸正确、剪影 SVG 进切割层、「再来一张」并排、撤回）。刷新后图片仍在由既有画布保存机制保证（位图为黑白 PNG，体积远低于上限）。
   - 做：`DrawPage.jsx` 顶栏紧挨「导入 SVG/DXF」加按钮与 `AiGenerateModal.jsx`（6 预设卡 + 提示词 + 生成 1 张 / 「再来一张」并排比较 + 黑白阈值与去杂点滑块本地重调 + 取消 + 一键落画布）；按 §2.2 归入图层、按 §2.6 定尺寸并提示分辨率；落画布进撤销（§1.6）；未开启或未配置时直接切到弹窗内「模型设置」页（桌面），网页 / 手机提示“请在电脑端的创作画板里配置”。
   - 检查：浏览器测试覆盖未配置时进入模型设置页、mock 生图落画布、6 个预设各自落对图层、尺寸不超幅面、滑块重调不发网络请求、落画布后刷新页面图片仍在（未超 `MAX_FILES_CHARS`）、撤回。
-- [ ] **DA-10 阶段 2 收尾与定锚**
+- [x] **DA-10 阶段 2 收尾与定锚**（2026-12-13 软件部分完成，结果状态 `unverified`：未用真实密钥联调）
+  - 检查完成：`every_image_preset_output_generates_gcode_through_draw_preview` 把 5 个图片预设的后处理产物送进 `/api/draw/preview`，剪影（切割）、印章（轮廓）走导入矢量链、位图走光栅链都能出 G-code，刀路落在建议尺寸内；`simple_svg` 的 SVG→矢量由前端「导入 SVG」测试覆盖。文档与 `CHANGELOG.md` 已同步。
   - 做：每个预设的 mock 产物都走一遍 `/api/draw/preview` 能出 G-code（剪影、印章描出闭合轮廓，位图走光栅）；同步文档与 `CHANGELOG.md`，跑 `node scripts/verify.mjs --finish`。
   - 真模型联调要用真实密钥、会产生费用，**每次先征得用户同意**；没联调前结果状态写 `unverified`。
 
