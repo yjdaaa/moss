@@ -268,11 +268,15 @@ export function useDrawMaterials({
     };
   }, [layersActive, form.material, form.thickness_mm, engraveLayerStyle, currentTarget, connectionStatus?.connected, connectionStatus?.targetKey, recRefreshTick]);
 
+  // 只依赖三个计数值，避免父组件每次重建 layersCounts 对象时重复套用推荐
+  const imageLayerCount = layersCounts?.image;
+  const engraveLayerCount = layersCounts?.engrave;
+  const cutLayerCount = layersCounts?.cut;
   useEffect(() => {
     if (hasAssignedLayers) {
       const combined = composeLayeredMaterialRecommendation({
         layerRecs,
-        counts: layersCounts,
+        counts: { image: imageLayerCount, engrave: engraveLayerCount, cut: cutLayerCount },
         engraveLayerStyle,
       });
       if (combined) applyRecommendationLayer(combined);
@@ -288,9 +292,9 @@ export function useDrawMaterials({
     hasAssignedLayers,
     singleRec,
     layerRecs,
-    layersCounts?.image,
-    layersCounts?.engrave,
-    layersCounts?.cut,
+    imageLayerCount,
+    engraveLayerCount,
+    cutLayerCount,
     engraveLayerStyle,
     applyRecommendationLayer,
     clearRecommendationLayer,
