@@ -2018,6 +2018,7 @@ export function DrawPage({
             canUndo={selectionAi.canUndo}
             undoLabel={selectionAi.undoLabel}
             onAction={(action) => void selectionAi.runAction(action)}
+            onInstruction={(text) => void selectionAi.runInstruction(text)}
             onUndo={selectionAi.undoLast}
           />
           <div className="draw-board-action-bar" id="draw-board-action-bar" role="toolbar" aria-label="画布底部快捷操作">

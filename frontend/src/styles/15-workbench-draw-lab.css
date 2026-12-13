@@ -593,6 +593,16 @@ button.conn-pill:hover {
   font-size: 12px;
   color: var(--text-secondary, #b8b8c8);
 }
+.draw-ai-bar-form {
+  display: flex;
+  flex: 1 1 260px;
+  gap: 6px;
+  min-width: 0;
+}
+.draw-ai-bar-input {
+  flex: 1 1 auto;
+  min-width: 0;
+}
 /* 「AI 生图」弹窗（DA-09） */
 .send-confirm-dialog.draw-ai-modal {
   width: min(760px, 100%);

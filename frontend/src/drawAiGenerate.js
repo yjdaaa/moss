@@ -54,8 +54,9 @@ export function drawAiErrorMessage(res) {
 }
 
 /** 生成请求体（§2.6：长边默认 50 mm，后端再按幅面 80% 封顶）。 */
-export function buildDrawAiGenerateRequest({ preset, prompt, longSideMm, workArea, rasterPxPerMm }) {
+export function buildDrawAiGenerateRequest({ preset, prompt, longSideMm, workArea, rasterPxPerMm, centerline = false }) {
   const body = { preset, prompt: String(prompt || "").trim() };
+  if (centerline && preset === "line_art") body.centerline = true;
   const longSide = Number(longSideMm);
   if (Number.isFinite(longSide) && longSide > 0) body.target_long_side_mm = longSide;
   const w = Number(workArea?.width_mm);

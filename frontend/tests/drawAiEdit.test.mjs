@@ -17,6 +17,9 @@ import {
   resolveDrawAiSelection,
   restoreFromAiEditUndo,
   thickerStrokeWidth,
+  thinnerStrokeWidth,
+  parseDrawAiInstruction,
+  fitInsideBox,
 } from "../src/drawAiEdit.js";
 
 const rect = (id, extra = {}) => ({ id, type: "rectangle", x: 0, y: 0, width: 40, height: 20, strokeWidth: 2, ...extra });
@@ -40,11 +43,13 @@ test("selection: none hides, multi hints, single enables per kind with reasons",
 
   const bmp = resolveDrawAiSelection(elements, ["bmp"]);
   assert.equal(bmp.mode, "single");
-  assert.deepEqual(bmp.actions, { thicken: "", denoise: "", cut_frame: "" });
+  assert.deepEqual(bmp.actions, { thicken: "", thin: "", denoise: "", cut_frame: "", ai_edit: "" });
 
   const vec = resolveDrawAiSelection(elements, ["vec"]);
   assert.equal(vec.actions.thicken, "");
   assert.match(vec.actions.denoise, /只用于位图/);
+  assert.match(vec.actions.ai_edit, /只能用在图片/);
+  assert.match(resolveDrawAiSelection([rect("thin", { strokeWidth: 1 })], ["thin"]).actions.thin, /最细/);
   assert.equal(vec.actions.cut_frame, "");
 
   const svg = resolveDrawAiSelection(elements, ["svg"]);
@@ -147,4 +152,22 @@ test("selection bar renders by mode", async () => {
   } finally {
     await server.close();
   }
+});
+
+test("one-line instructions: local rules first, everything else goes to AI edit", () => {
+  assert.equal(parseDrawAiInstruction("   "), null);
+  assert.equal(parseDrawAiInstruction("线条加粗一点").action, "thicken");
+  assert.equal(parseDrawAiInstruction("太细了").action, "thicken");
+  assert.equal(parseDrawAiInstruction("太粗了，细一点").action, "thin");
+  assert.equal(parseDrawAiInstruction("去掉杂点").action, "denoise");
+  assert.equal(parseDrawAiInstruction("加个外框，要能挂起来").action, "cut_frame");
+  assert.deepEqual(parseDrawAiInstruction(" 给它戴顶帽子 "), { action: "ai_edit", instruction: "给它戴顶帽子" });
+  assert.equal(thinnerStrokeWidth(3), 2);
+  assert.equal(thinnerStrokeWidth(6), 4);
+  assert.equal(thinnerStrokeWidth(1), 1);
+});
+
+test("AI edit result fits inside the original box, centred", () => {
+  assert.deepEqual(fitInsideBox({ x: 0, y: 0, width: 200, height: 100 }, 50, 50), { x: 50, y: 0, width: 100, height: 100 });
+  assert.deepEqual(fitInsideBox({ x: 10, y: 10, width: 100, height: 100 }, 0, 5), { x: 10, y: 10, width: 100, height: 100 });
 });

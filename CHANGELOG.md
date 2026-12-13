@@ -4,6 +4,13 @@
 
 ## [Unreleased]
 
+### 新增创作画板选中图片一句话 AI 改图与线稿单线矢量，粗线稿不再刻成双线（2026-12-13）
+
+- **现象**：AI 生图设计（`docs/integration/draw-ai-design.md`）阶段 3。画板里的图片只能用固定按钮微调，想“给它戴顶帽子”只能重新生成；黑白线稿按矢量轮廓刻时，每条粗线会沿两侧边缘刻成双线。
+- **根因与修复**：新增 `/api/draw/ai-edit`（选中位图转灰度 PNG 作为 OpenRouter `input_references` 图生图，比例取最接近原图的枚举值，只接受图片雕刻层预设，超限在外发前拦下，失败不回半成品，与生图共用单并发）；选中浮条加一句话输入，“加粗 / 变细 / 去杂点 / 外框”类走本地规则不外发，其余对位图走 AI 改图，第一次外发前弹确认，结果原位替换可撤回。新增 `craft_post::centerline`（Zhang-Suen 细化 + 交叉数判断端点 / 分叉 + 剪毛刺 + 折线简化），生图请求加 `centerline`（只对 `line_art`），弹窗线稿预设可勾“转成单线矢量”，结果落矢量雕刻层沿线条中间刻一遍。契约见 `api-contracts.md` §3.2b、边界见 `safety.md` §4.11。
+- **验证**：`craft_post` 中心线单测 4 个（粗横线 / 斜线 / L 形各 1 条、毛刺剪除、T 形 3 段、圆环闭环、空白拦截）；路由测试新增改图（`input_references`、比例、矢量预设 400、超大图 413 不外发、失败可重试）与中心线经 `/api/draw/preview` 出 G-code；前端单测 `tests/drawAiEdit.test.mjs` 10 个、浏览器测试 `tests/draw-ai-bar.browser.mjs` 新增一句话输入段；`node scripts/verify.mjs --finish` 全部通过。未用真实 OpenRouter 密钥联调、未实机出光，状态 unverified。
+- **关联**：`crates/laser-core/src/craft_post.rs`、`crates/laser-contracts/src/draw_ai.rs`、`crates/laser-api/src/{draw_ai_cloud,process_trace,routes}.rs`、`frontend/src/{drawAiEdit,drawAiGenerate}.js`、`frontend/src/components/draw/{DrawSelectionAiBar.jsx,useDrawSelectionAiEdit.js,AiGenerateModal.jsx}`、`docs/developer/{api-contracts,frontend-behavior,safety}.md`。
+
 ### 新增创作画板「AI 生图」：6 个激光工艺预设按描述生成并落对图层，模型在画板里配置（2026-12-13）
 
 - **现象**：AI 生图设计（`docs/integration/draw-ai-design.md`）阶段 2。此前画板只能手画或导入现成图片，想要一张适合激光的线稿、剪影或印章得去外部生成再反复处理。

@@ -41,6 +41,7 @@ export function AiGenerateModal({ open, onClose, workArea, onPlace }) {
   const [presetId, setPresetId] = useState(DRAW_AI_PRESETS[0].id);
   const [prompt, setPrompt] = useState("");
   const [longSide, setLongSide] = useState(String(DRAW_AI_DEFAULT_LONG_SIDE_MM));
+  const [centerline, setCenterline] = useState(false);
   const [running, setRunning] = useState(false);
   const [message, setMessage] = useState("");
   const [results, setResults] = useState([]);
@@ -101,7 +102,7 @@ export function AiGenerateModal({ open, onClose, workArea, onPlace }) {
     setMessage(`正在生成「${preset.label}」，一般要 10～60 秒…`);
     const res = await postJson(
       "/api/draw/ai-generate",
-      buildDrawAiGenerateRequest({ preset: presetId, prompt, longSideMm: longSide, workArea }),
+      buildDrawAiGenerateRequest({ preset: presetId, prompt, longSideMm: longSide, workArea, centerline }),
       { timeoutMs: 120_000 },
     );
     if (seq !== requestSeqRef.current) return;
@@ -252,6 +253,18 @@ export function AiGenerateModal({ open, onClose, workArea, onPlace }) {
                 />
                 <em>不超过幅面短边的 80%</em>
               </label>
+              {presetId === "line_art" ? (
+                <label className="checkbox-row draw-label">
+                  <input
+                    type="checkbox"
+                    id="draw-ai-centerline"
+                    checked={centerline}
+                    onChange={(e) => setCenterline(e.target.checked)}
+                    disabled={running}
+                  />
+                  转成单线矢量（放矢量雕刻层，沿线条中间刻一遍，不会刻成双线）
+                </label>
+              ) : null}
               {!readiness.ready && status ? (
                 <p className="wb-stale-notice" id="draw-ai-not-ready" role="note">{readiness.reason}</p>
               ) : null}

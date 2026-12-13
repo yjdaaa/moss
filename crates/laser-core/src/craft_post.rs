@@ -20,7 +20,7 @@ use laser_contracts::geometry::{Paths, Point};
 
 use crate::image::{crop, otsu_threshold, resize_area, resize_darkest, threshold};
 use crate::image_job::flatten_on_white;
-use crate::trace::{downsample_closed_path, trace_binary};
+use crate::trace::{douglas_peucker, downsample_closed_path, trace_binary};
 
 /// 非二值预设裁白边时视为“白”的灰度下限（AI 图的底色常是 245～254 的米白）。
 pub const NEAR_WHITE_LEVEL: u8 = 245;
@@ -362,6 +362,290 @@ pub fn count_dropouts(binary: &GrayImage) -> u32 {
         .skip(1)
         .filter(|&&edge| !edge)
         .count() as u32
+}
+
+/// 中心线骨架：短于此长度（mm）、一端悬空一端接在分叉上的小枝视为毛刺剪掉（参考 KDRAW 的剪枝）。
+pub const CENTERLINE_SPUR_MM: f64 = 0.6;
+/// 中心线折线简化容差（mm，至少 0.7 像素）。
+const CENTERLINE_SIMPLIFY_MM: f64 = 0.05;
+/// 中心线短于此长度（mm）的孤立小段视为噪点丢掉。
+const CENTERLINE_MIN_PATH_MM: f64 = 0.3;
+/// 中心线总节点上限，防止极端图片生成超大矢量。
+pub const CENTERLINE_POINT_BUDGET: usize = 40_000;
+
+/// 线稿中心线（DA-13，消除“粗线描边变双线”）：Zhang-Suen 细化成单像素骨架（思路同 LingDong-/skeleton-tracing，MIT），
+/// 剪掉短毛刺，再按端点 / 分叉点把骨架拆成折线并简化。坐标为像素中心（与 `trace_binary` 一致），
+/// 调用方按 `px_per_mm` 换成毫米。输入先按中灰分界当二值图读，黑色是线条。
+pub fn centerline(gray: &GrayImage, px_per_mm: f64) -> Result<Paths, CraftPostError> {
+    if !px_per_mm.is_finite() || px_per_mm <= 0.0 {
+        return Err(CraftPostError::InvalidOptions("px_per_mm 必须是正数"));
+    }
+    let binary = threshold(gray, BINARY_MID_LEVEL);
+    let (w, h) = binary.dimensions();
+    if ink_bounds(&binary).is_none() {
+        return Err(CraftPostError::Blank);
+    }
+    // 四周补 1 像素空白，邻域查询不越界
+    let (gw, gh) = (w as usize + 2, h as usize + 2);
+    let mut grid = vec![false; gw * gh];
+    for (x, y, p) in binary.enumerate_pixels() {
+        grid[(y as usize + 1) * gw + x as usize + 1] = p.0[0] == 0;
+    }
+    zhang_suen(&mut grid, gw, gh);
+    let spur_px = (CENTERLINE_SPUR_MM * px_per_mm).max(2.0);
+    prune_spurs(&mut grid, gw, gh, spur_px);
+    let raw = skeleton_paths(&grid, gw, gh);
+    let tolerance = (CENTERLINE_SIMPLIFY_MM * px_per_mm).max(0.7);
+    let min_len = CENTERLINE_MIN_PATH_MM * px_per_mm;
+    let mut paths = Vec::with_capacity(raw.len());
+    let mut total = 0;
+    for path in raw {
+        let length: f64 = path
+            .windows(2)
+            .map(|p| (p[1].0 - p[0].0).hypot(p[1].1 - p[0].1))
+            .sum();
+        if path.len() < 2 || length < min_len {
+            continue;
+        }
+        // 去掉补边的 1 像素偏移
+        let shifted: Vec<Point> = path.iter().map(|&(x, y)| (x - 1.0, y - 1.0)).collect();
+        let simplified = douglas_peucker(&shifted, tolerance)
+            .map_err(|_| CraftPostError::InvalidOptions("中心线简化失败"))?;
+        total += simplified.len();
+        if total > CENTERLINE_POINT_BUDGET {
+            return Err(CraftPostError::InvalidOptions(
+                "线条太多太碎，转成单线矢量会过大，请保留为图片",
+            ));
+        }
+        paths.push(simplified);
+    }
+    if paths.is_empty() {
+        return Err(CraftPostError::NothingLeft);
+    }
+    Ok(paths)
+}
+
+const NEIGHBORS: [(isize, isize); 8] = [
+    (0, -1),
+    (1, -1),
+    (1, 0),
+    (1, 1),
+    (0, 1),
+    (-1, 1),
+    (-1, 0),
+    (-1, -1),
+];
+
+fn neighbor_index(i: usize, gw: usize, (dx, dy): (isize, isize)) -> usize {
+    (i as isize + dy * gw as isize + dx) as usize
+}
+
+/// Zhang-Suen 细化（两个子迭代交替，直到没有像素再被删）。`grid` 四周已有 1 像素空白。
+fn zhang_suen(grid: &mut [bool], gw: usize, gh: usize) {
+    loop {
+        let mut changed = false;
+        for step in 0..2 {
+            let mut remove = Vec::new();
+            for y in 1..gh - 1 {
+                for x in 1..gw - 1 {
+                    let i = y * gw + x;
+                    if !grid[i] {
+                        continue;
+                    }
+                    // P2..P9：上、右上、右、右下、下、左下、左、左上
+                    let p: [bool; 8] =
+                        std::array::from_fn(|k| grid[neighbor_index(i, gw, NEIGHBORS[k])]);
+                    let b = p.iter().filter(|&&v| v).count();
+                    if !(2..=6).contains(&b) {
+                        continue;
+                    }
+                    let a = (0..8).filter(|&k| !p[k] && p[(k + 1) % 8]).count();
+                    if a != 1 {
+                        continue;
+                    }
+                    let (p2, p4, p6, p8) = (p[0], p[2], p[4], p[6]);
+                    let ok = if step == 0 {
+                        !(p2 && p4 && p6) && !(p4 && p6 && p8)
+                    } else {
+                        !(p2 && p4 && p8) && !(p2 && p6 && p8)
+                    };
+                    if ok {
+                        remove.push(i);
+                    }
+                }
+            }
+            changed |= !remove.is_empty();
+            for i in remove {
+                grid[i] = false;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+}
+
+/// 骨架像素的类别：按 8 邻域里 0→1 的跳变次数（交叉数）判断，楼梯形斜线上的拐角不会被误当成分叉。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SkelKind {
+    Isolated,
+    End,
+    Line,
+    Junction,
+}
+
+fn skel_kind(grid: &[bool], gw: usize, i: usize) -> SkelKind {
+    let p: [bool; 8] = std::array::from_fn(|k| grid[neighbor_index(i, gw, NEIGHBORS[k])]);
+    if !p.iter().any(|&v| v) {
+        return SkelKind::Isolated;
+    }
+    let crossings = (0..8).filter(|&k| !p[k] && p[(k + 1) % 8]).count();
+    match crossings {
+        0 | 1 => SkelKind::End,
+        2 => SkelKind::Line,
+        _ => SkelKind::Junction,
+    }
+}
+
+/// 邻居遍历顺序：先上下左右再斜角，沿楼梯形斜线走时不跳过像素。
+const WALK_ORDER: [(isize, isize); 8] = [
+    (0, -1),
+    (1, 0),
+    (0, 1),
+    (-1, 0),
+    (1, -1),
+    (1, 1),
+    (-1, 1),
+    (-1, -1),
+];
+
+fn step_length(a: usize, b: usize, gw: usize) -> f64 {
+    let d = (a as isize - b as isize).unsigned_abs();
+    if d == 1 || d == gw {
+        1.0
+    } else {
+        std::f64::consts::SQRT_2
+    }
+}
+
+/// 剪毛刺：从每个端点沿骨架走，不到 `spur_px` 就挨到分叉点时删掉走过的这段（分叉点保留）。
+/// 走到头没碰到分叉的是一整条短线（真实笔画），不剪。只剪一轮，避免把主干一点点啃短。
+fn prune_spurs(grid: &mut [bool], gw: usize, gh: usize, spur_px: f64) {
+    let endpoints: Vec<usize> = (gw..gw * (gh - 1))
+        .filter(|&i| grid[i] && skel_kind(grid, gw, i) == SkelKind::End)
+        .collect();
+    let mut to_remove = Vec::new();
+    for start in endpoints {
+        let mut chain = vec![start];
+        let mut current = start;
+        let mut length = 0.0;
+        loop {
+            let candidates: Vec<usize> = WALK_ORDER
+                .iter()
+                .map(|&d| neighbor_index(current, gw, d))
+                .filter(|&n| grid[n] && !chain.contains(&n))
+                .collect();
+            if candidates.is_empty() {
+                break;
+            }
+            if candidates
+                .iter()
+                .any(|&n| skel_kind(grid, gw, n) == SkelKind::Junction)
+            {
+                if length < spur_px {
+                    to_remove.extend(chain);
+                }
+                break;
+            }
+            let next = candidates[0];
+            length += step_length(current, next, gw);
+            if length >= spur_px {
+                break;
+            }
+            chain.push(next);
+            current = next;
+        }
+    }
+    for i in to_remove {
+        grid[i] = false;
+    }
+}
+
+/// 骨架拆成折线：从端点与分叉点出发沿未走过的像素走到下一个端点 / 分叉点；剩下的闭环单独成条。
+fn skeleton_paths(grid: &[bool], gw: usize, gh: usize) -> Vec<Vec<Point>> {
+    let point = |i: usize| ((i % gw) as f64, (i / gw) as f64);
+    let kinds: Vec<Option<SkelKind>> = (0..gw * gh)
+        .map(|i| (grid[i] && i >= gw && i < gw * (gh - 1)).then(|| skel_kind(grid, gw, i)))
+        .collect();
+    let is_node = |i: usize| {
+        matches!(
+            kinds[i],
+            Some(SkelKind::End | SkelKind::Junction | SkelKind::Isolated)
+        )
+    };
+    let mut visited = vec![false; gw * gh];
+    let mut used_links = std::collections::HashSet::new();
+    let mut paths = Vec::new();
+    let pixels: Vec<usize> = (0..gw * gh).filter(|&i| kinds[i].is_some()).collect();
+    for &start in pixels.iter().filter(|&&i| is_node(i)) {
+        if kinds[start] == Some(SkelKind::Isolated) {
+            let (x, y) = point(start);
+            paths.push(vec![(x, y), (x + 0.5, y)]);
+            continue;
+        }
+        for d in WALK_ORDER {
+            let first = neighbor_index(start, gw, d);
+            if kinds[first].is_none()
+                || used_links.contains(&(start, first))
+                || (!is_node(first) && visited[first])
+            {
+                continue;
+            }
+            let mut path = vec![point(start)];
+            let mut prev = start;
+            let mut current = first;
+            loop {
+                path.push(point(current));
+                if is_node(current) {
+                    used_links.insert((current, prev));
+                    break;
+                }
+                visited[current] = true;
+                let next = WALK_ORDER
+                    .iter()
+                    .map(|&d| neighbor_index(current, gw, d))
+                    .filter(|&n| kinds[n].is_some() && n != prev)
+                    .filter(|&n| !(n == start && path.len() <= 3))
+                    .find(|&n| !visited[n] || is_node(n));
+                let Some(n) = next else { break };
+                prev = current;
+                current = n;
+            }
+            used_links.insert((start, first));
+            paths.push(path);
+        }
+    }
+    // 没有端点和分叉点的闭环（如字母 O 的骨架）
+    for &start in &pixels {
+        if visited[start] || is_node(start) {
+            continue;
+        }
+        let mut path = vec![point(start)];
+        visited[start] = true;
+        let mut current = start;
+        while let Some(n) = WALK_ORDER
+            .iter()
+            .map(|&d| neighbor_index(current, gw, d))
+            .find(|&n| kinds[n].is_some() && !visited[n])
+        {
+            visited[n] = true;
+            path.push(point(n));
+            current = n;
+        }
+        path.push(point(start));
+        paths.push(path);
+    }
+    paths
 }
 
 /// 是否已是黑白二值图（只含 0 / 255）。不是时本地微调会先按中灰分界转成黑白，调用方据此提示。
@@ -1491,6 +1775,92 @@ mod tests {
         assert_eq!(denoise(&white(20, 20), 4), Err(CraftPostError::Blank));
         let gray = GrayImage::from_pixel(4, 4, Luma([100]));
         assert!(!is_binary(&gray));
+    }
+
+    fn total_points(paths: &Paths) -> usize {
+        paths.iter().map(Vec::len).sum()
+    }
+
+    #[test]
+    fn centerline_of_a_thick_stroke_is_one_path_through_its_middle() {
+        let mut img = white(120, 60);
+        fill_rect(&mut img, 10, 26, 100, 7, 0);
+        let paths = centerline(&img, 10.0).unwrap();
+        assert_eq!(
+            paths.len(),
+            1,
+            "粗线只出一条中心线，不是两条描边：{paths:?}"
+        );
+        let path = &paths[0];
+        assert!(path.len() <= 4, "直线简化后节点很少：{path:?}");
+        for &(_, y) in path {
+            assert!((y - 29.0).abs() <= 1.0, "沿线条中间走：{y}");
+        }
+        let xs: Vec<f64> = path.iter().map(|p| p.0).collect();
+        let span = xs.iter().copied().fold(f64::MIN, f64::max)
+            - xs.iter().copied().fold(f64::MAX, f64::min);
+        assert!(span > 85.0, "几乎贯穿整条线：{span}");
+    }
+
+    #[test]
+    fn centerline_prunes_short_spurs_but_keeps_real_branches() {
+        let mut img = white(140, 80);
+        fill_rect(&mut img, 10, 36, 120, 7, 0);
+        // 3 像素的小凸起：骨架会长出一根短毛刺
+        fill_rect(&mut img, 60, 33, 3, 3, 0);
+        let paths = centerline(&img, 10.0).unwrap();
+        assert_eq!(paths.len(), 1, "毛刺剪掉后仍是一条：{paths:?}");
+        // 30 像素长的真实分叉（T 形）：保留，拆成 3 段
+        let mut tee = white(140, 80);
+        fill_rect(&mut tee, 10, 36, 120, 7, 0);
+        fill_rect(&mut tee, 66, 5, 7, 34, 0);
+        let paths = centerline(&tee, 10.0).unwrap();
+        assert_eq!(paths.len(), 3, "T 形分成横的两段和竖的一段：{paths:?}");
+        assert!(total_points(&paths) < 20);
+    }
+
+    #[test]
+    fn centerline_keeps_diagonals_and_corners_as_single_strokes() {
+        // 粗斜线：细化后是楼梯形，拐角像素不能被当成分叉
+        let mut diag = white(120, 120);
+        for (x, y, p) in diag.enumerate_pixels_mut() {
+            let d = (f64::from(x) - f64::from(y)).abs() / std::f64::consts::SQRT_2;
+            if d <= 3.0 && (10..110).contains(&x) {
+                *p = Luma([0]);
+            }
+        }
+        let paths = centerline(&diag, 10.0).unwrap();
+        assert_eq!(paths.len(), 1, "粗斜线一条：{paths:?}");
+        assert!(paths[0].len() <= 4, "斜直线简化后节点很少：{:?}", paths[0]);
+        // L 形拐角
+        let mut ell = white(100, 100);
+        fill_rect(&mut ell, 20, 10, 7, 70, 0);
+        fill_rect(&mut ell, 20, 73, 70, 7, 0);
+        let paths = centerline(&ell, 10.0).unwrap();
+        assert_eq!(paths.len(), 1, "L 形一笔：{paths:?}");
+    }
+
+    #[test]
+    fn centerline_closes_rings_and_rejects_blank() {
+        let mut img = white(100, 100);
+        for (x, y, p) in img.enumerate_pixels_mut() {
+            let d = ((f64::from(x) - 50.0).powi(2) + (f64::from(y) - 50.0).powi(2)).sqrt();
+            if (30.0..=36.0).contains(&d) {
+                *p = Luma([0]);
+            }
+        }
+        let paths = centerline(&img, 10.0).unwrap();
+        assert_eq!(paths.len(), 1, "圆环骨架是一个闭环：{}", paths.len());
+        assert_eq!(paths[0].first(), paths[0].last(), "闭合");
+        for &(x, y) in &paths[0] {
+            let r = ((x - 49.5).powi(2) + (y - 49.5).powi(2)).sqrt();
+            assert!((r - 33.0).abs() < 2.0, "沿环中线：{r}");
+        }
+        assert_eq!(centerline(&white(10, 10), 10.0), Err(CraftPostError::Blank));
+        assert!(matches!(
+            centerline(&img, 0.0),
+            Err(CraftPostError::InvalidOptions(_))
+        ));
     }
 
     #[test]

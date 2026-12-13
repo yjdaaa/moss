@@ -310,6 +310,7 @@ impl ApiService {
         let pre_parsed_limit = match (method, route) {
             ("POST", "/api/draw/preview" | "/api/upload") => Some(20 * 1024 * 1024),
             ("POST", "/api/draw/local-op") => Some(crate::draw_ai::LOCAL_OP_BODY_LIMIT),
+            ("POST", "/api/draw/ai-edit") => Some(crate::draw_ai_cloud::EDIT_BODY_LIMIT),
             ("POST", "/api/workflow" | "/api/text-task/generate" | "/api/text-task/send") => {
                 Some(64 * 1024)
             }

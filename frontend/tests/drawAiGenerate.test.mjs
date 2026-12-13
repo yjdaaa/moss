@@ -55,6 +55,8 @@ test("request body trims prompt and only carries valid sizes", () => {
     buildDrawAiGenerateRequest({ preset: "woodcut", prompt: "山", longSideMm: "", workArea: { width_mm: 0 }, rasterPxPerMm: 99 }),
     { preset: "woodcut", prompt: "山" },
   );
+  assert.equal(buildDrawAiGenerateRequest({ preset: "line_art", prompt: "猫", centerline: true }).centerline, true);
+  assert.equal("centerline" in buildDrawAiGenerateRequest({ preset: "woodcut", prompt: "山", centerline: true }), false, "只对线稿");
 });
 
 test("placement helpers: size, origin and when to assign a layer", () => {

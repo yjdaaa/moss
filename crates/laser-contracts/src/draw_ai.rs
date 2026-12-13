@@ -443,6 +443,9 @@ pub struct DrawAiGenerateRequest {
     /// `image` 层每毫米像素数（由当前行距换算），用于重采样；不传按 10 px/mm。
     #[serde(default)]
     pub raster_px_per_mm: Option<f64>,
+    /// 只对 `line_art`：把线稿提取成单线中心线矢量，落 `engrave` 层（DA-13，消除双线）。
+    #[serde(default)]
+    pub centerline: bool,
 }
 
 /// 计算落画布长边：请求值（默认 50 mm）与幅面短边 × 80% 取小。
@@ -461,6 +464,12 @@ pub fn draw_ai_target_long_side_mm(requested: Option<f64>, work_area: Option<Dra
 impl DrawAiGenerateRequest {
     pub fn validate(&self) -> Result<(), DrawAiError> {
         validate_text("prompt", &self.prompt, DRAW_AI_PROMPT_MAX_CHARS)?;
+        if self.centerline && self.preset != CraftStylePreset::LineArt {
+            return Err(DrawAiError::new(
+                DrawAiErrorCode::InvalidRequest,
+                "只有黑白线稿可以转成单线矢量",
+            ));
+        }
         if let Some(v) = self.target_long_side_mm
             && (!v.is_finite() || v <= 0.0)
         {
@@ -842,8 +851,27 @@ mod tests {
             target_long_side_mm: None,
             work_area: None,
             raster_px_per_mm: None,
+            centerline: false,
         };
         assert!(base.validate().is_ok());
+        let centerline_on_silhouette = DrawAiGenerateRequest {
+            centerline: true,
+            ..base.clone()
+        };
+        assert_eq!(
+            centerline_on_silhouette.validate().unwrap_err().code,
+            DrawAiErrorCode::InvalidRequest,
+            "只有线稿能转单线"
+        );
+        assert!(
+            DrawAiGenerateRequest {
+                preset: CraftStylePreset::LineArt,
+                centerline: true,
+                ..base.clone()
+            }
+            .validate()
+            .is_ok()
+        );
         let empty = DrawAiGenerateRequest {
             prompt: "   ".into(),
             ..base.clone()

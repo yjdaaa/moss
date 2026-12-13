@@ -11,22 +11,51 @@ import {
   newElementWith,
 } from "@excalidraw/excalidraw";
 import { postJson } from "../../api/client.js";
+import { showConfirm } from "../../appDialog.js";
 import { computeSceneRevision, selectedElementIds } from "../../drawConnection.js";
 import { assignElementsToDrawLayer, resolveDrawLayersMembership } from "../../drawLayers.js";
 import {
+  AI_EDIT_CONSENT_KEY,
   aiEditUndoValid,
   bitmapThickenRadiusPx,
   createAiEditUndo,
   cutFrameSkeletons,
   DEFAULT_CUT_FRAME_OFFSET_MM,
   elementSizeMm,
+  fitInsideBox,
+  parseDrawAiInstruction,
   resizedBitmapGeometry,
   resolveDrawAiSelection,
   restoreFromAiEditUndo,
   thickerStrokeWidth,
+  thinnerStrokeWidth,
 } from "../../drawAiEdit.js";
 
-const ACTION_LABELS = { thicken: "加粗线条", denoise: "去杂点", cut_frame: "加切割外框" };
+const ACTION_LABELS = {
+  thicken: "加粗线条",
+  thin: "变细线条",
+  denoise: "去杂点",
+  cut_frame: "加切割外框",
+  ai_edit: "AI 改图",
+};
+/** 本地规则能直接做的动作（一句话没命中这些才走 AI 改图）。 */
+const LOCAL_ACTION_HINT = "加粗、变细、去杂点、加切割外框";
+
+function readConsent() {
+  try {
+    return globalThis.localStorage?.getItem(AI_EDIT_CONSENT_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
+function writeConsent() {
+  try {
+    globalThis.localStorage?.setItem(AI_EDIT_CONSENT_KEY, "1");
+  } catch {
+    // 存不下就下次再问
+  }
+}
 /** 矢量元素导出成位图求外框时的放大倍数（画布 4 单位 / mm × 3 ≈ 12 px/mm）。 */
 const VECTOR_EXPORT_SCALE = 3;
 
@@ -52,8 +81,8 @@ function newFileId() {
   return `moss-ai-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
 }
 
-async function callLocalOp(body) {
-  const res = await postJson("/api/draw/local-op", body, { timeoutMs: 60_000 });
+async function callLocalOp(body, route = "/api/draw/local-op", timeoutMs = 60_000) {
+  const res = await postJson(route, body, { timeoutMs });
   const data = res.data || {};
   if (!res.ok || !data.success) {
     throw new Error((typeof data.result === "string" && data.result) || `HTTP ${res.status}`);
@@ -104,14 +133,15 @@ export function useDrawSelectionAiEdit({
     [excalidrawAPI, sceneDirtyRef, setCanvasElements, setSceneRev],
   );
 
-  const runThickenVector = useCallback(
-    (element) => {
+  const runStrokeVector = useCallback(
+    (element, action) => {
       const current = excalidrawAPI.getSceneElements();
+      const width = action === "thin" ? thinnerStrokeWidth : thickerStrokeWidth;
       const next = current.map((el) =>
-        el.id === element.id ? newElementWith(el, { strokeWidth: thickerStrokeWidth(el.strokeWidth) }) : el,
+        el.id === element.id ? newElementWith(el, { strokeWidth: width(el.strokeWidth) }) : el,
       );
-      commit(next, { before: [element], layersBefore: layersStateRef.current, label: "加粗线条" });
-      return "线条已加粗";
+      commit(next, { before: [element], layersBefore: layersStateRef.current, label: ACTION_LABELS[action] });
+      return action === "thin" ? "线条已变细" : "线条已加粗";
     },
     [excalidrawAPI, commit, layersStateRef],
   );
@@ -124,7 +154,7 @@ export function useDrawSelectionAiEdit({
       const oldPx = await loadImageSize(file.dataURL);
       const size = elementSizeMm(element);
       const body = { image_data_url: file.dataURL, size, action };
-      if (action === "thicken") body.radius_px = bitmapThickenRadiusPx(oldPx.width, size.width_mm);
+      if (action === "thicken" || action === "thin") body.radius_px = bitmapThickenRadiusPx(oldPx.width, size.width_mm);
       const result = await callLocalOp(body);
       const bitmap = result.bitmap;
       if (!bitmap?.image_data_url) throw new Error("后端没有返回处理后的图片");
@@ -137,7 +167,8 @@ export function useDrawSelectionAiEdit({
       );
       commit(next, { before: [element], layersBefore: layersStateRef.current, label: ACTION_LABELS[action] });
       const stats = result.stats || {};
-      const parts = [action === "thicken" ? "线条已加粗" : `已去掉 ${stats.removed_island_count || 0} 处杂点`];
+      const done = { thicken: "线条已加粗", thin: "线条已变细" };
+      const parts = [done[action] || `已去掉 ${stats.removed_island_count || 0} 处杂点`];
       return [...parts, ...(result.warnings || [])].join("；");
     },
     [excalidrawAPI, commit, layersStateRef],
@@ -201,12 +232,51 @@ export function useDrawSelectionAiEdit({
     [excalidrawAPI, commit, layersStateRef, persistLayersWithScene, surfaceOnlyMaterial],
   );
 
+  /** B 路：把选中位图和一句话发给模型改图，结果按原包围盒原位替换（§2.3）。第一次外发前确认（§2.5）。 */
+  const runAiEdit = useCallback(
+    async (element, instruction) => {
+      if (!readConsent()) {
+        const ok = await showConfirm(
+          `会把选中的图片和“${instruction}”发给 OpenRouter 上你选的模型修改，按模型计费。以后不再询问。继续吗？`,
+          { title: "把图片发给 AI 修改", tone: "warning", confirmText: "发送并修改", cancelText: "取消" },
+        );
+        if (!ok) return "";
+        writeConsent();
+      }
+      const file = (excalidrawAPI.getFiles?.() || {})[element.fileId];
+      if (!file?.dataURL) throw new Error("找不到这张图片的数据，请重新导入后再试");
+      const preset = element.customData?.moss_ai?.preset;
+      const body = { image_data_url: file.dataURL, instruction, size: elementSizeMm(element) };
+      if (["line_art", "woodcut", "photo_engrave"].includes(preset)) body.preset = preset;
+      const result = await callLocalOp(body, "/api/draw/ai-edit", 120_000);
+      const output = result.output || {};
+      if (output.kind !== "bitmap" || !output.image_data_url) throw new Error("模型没有返回图片");
+      const fileId = newFileId();
+      excalidrawAPI.addFiles([{ id: fileId, dataURL: output.image_data_url, mimeType: "image/png", created: Date.now() }]);
+      const geometry = fitInsideBox(element, output.width_px, output.height_px);
+      const current = excalidrawAPI.getSceneElements();
+      const next = current.map((el) =>
+        el.id === element.id
+          ? newElementWith(el, {
+            fileId,
+            status: "saved",
+            ...geometry,
+            customData: { ...(el.customData || {}), moss_ai: { preset: result.preset } },
+          })
+          : el,
+      );
+      commit(next, { before: [element], layersBefore: layersStateRef.current, label: "AI 改图" });
+      return ["已按“" + instruction + "”改好并原位替换", ...(result.warnings || [])].join("；");
+    },
+    [excalidrawAPI, commit, layersStateRef],
+  );
+
   const runAction = useCallback(
-    async (action) => {
+    async (action, instruction = "") => {
       if (!excalidrawAPI || working || selection.mode !== "single") return;
       const reason = selection.actions[action];
       if (reason) {
-        setStatus(reason);
+        setStatus(action === "ai_edit" ? `${reason}；能直接做的有：${LOCAL_ACTION_HINT}` : reason);
         return;
       }
       const { element, kind } = selection;
@@ -215,16 +285,29 @@ export function useDrawSelectionAiEdit({
       try {
         let message;
         if (action === "cut_frame") message = await runCutFrame(element, kind);
-        else if (kind === "vector") message = runThickenVector(element);
+        else if (action === "ai_edit") message = await runAiEdit(element, instruction);
+        else if (kind === "vector") message = runStrokeVector(element, action);
         else message = await runBitmapOp(element, action);
-        setStatus(`${message}。不满意可点「撤回本次修改」或按 Ctrl/⌘+Z`);
+        if (message) setStatus(`${message}。不满意可点「撤回本次修改」或按 Ctrl/⌘+Z`);
+        else setStatus("已取消，没有发送图片");
       } catch (error) {
-        setStatus(`${ACTION_LABELS[action]}失败：${error?.message || error}`);
+        const hint = action === "ai_edit" ? "（在顶栏「AI 生图」弹窗的「模型设置」里配置）" : "";
+        setStatus(`${ACTION_LABELS[action]}失败：${error?.message || error}${hint}`);
       } finally {
         setWorking("");
       }
     },
-    [excalidrawAPI, working, selection, setStatus, runCutFrame, runThickenVector, runBitmapOp],
+    [excalidrawAPI, working, selection, setStatus, runCutFrame, runAiEdit, runStrokeVector, runBitmapOp],
+  );
+
+  /** 浮条一句话输入：本地规则命中就直接做，否则走 AI 改图。 */
+  const runInstruction = useCallback(
+    async (text) => {
+      const parsed = parseDrawAiInstruction(text);
+      if (!parsed) return;
+      await runAction(parsed.action, parsed.instruction);
+    },
+    [runAction],
   );
 
   const undoLast = useCallback(() => {
@@ -240,5 +323,14 @@ export function useDrawSelectionAiEdit({
     setStatus(`已撤回「${snapshot.label}」`);
   }, [excalidrawAPI, sceneRev, sceneDirtyRef, setCanvasElements, setSceneRev, layersStateRef, persistLayersWithScene, setStatus]);
 
-  return { selection, working, canUndo, undoLabel: canUndo ? undo.label : "", runAction, undoLast, commitWithUndo: commit };
+  return {
+    selection,
+    working,
+    canUndo,
+    undoLabel: canUndo ? undo.label : "",
+    runAction,
+    runInstruction,
+    undoLast,
+    commitWithUndo: commit,
+  };
 }

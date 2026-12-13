@@ -222,6 +222,7 @@ const SUMMARY_ONLY_ROUTES: &[&str] = &[
     "/api/upload/raw",
     "/api/draw/local-op",
     "/api/draw/ai-generate",
+    "/api/draw/ai-edit",
 ];
 
 const HIDDEN: &str = "[已隐藏]";
@@ -741,6 +742,7 @@ pub(crate) fn api_step_label(method: &str, route: &str, body: &serde_json::Value
         "/api/draw/state" => "画板自动同步编辑内容".into(),
         "/api/draw/local-op" => "画板本地微调图片（去杂点 / 加粗变细 / 切割外框）".into(),
         "/api/draw/ai-generate" => "创作画板 AI 生图（调用云端模型）".into(),
+        "/api/draw/ai-edit" => "创作画板 AI 改图（把选中图片发给云端模型）".into(),
         "/api/draw/ai-settings" => "修改创作画板 AI 生图的模型设置".into(),
         "/api/draw/ai-test" => "测试创作画板 AI 生图的模型连接".into(),
         "/api/device/pointer-fire" => "低功率点射".into(),
@@ -1104,6 +1106,8 @@ impl ApiService {
                 "画板本地微调：请求与结果都是图片，只记大小，不另存图片"
             } else if route == "/api/draw/ai-generate" {
                 "AI 生图：不记提示词全文与生成的图片，只记大小"
+            } else if route == "/api/draw/ai-edit" {
+                "AI 改图：不记指令全文、上传的图片与结果图片，只记大小"
             } else {
                 "画板自动同步：只记大小，作品在生成预览时整份另存"
             };

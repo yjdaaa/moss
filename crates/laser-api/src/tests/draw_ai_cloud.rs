@@ -650,7 +650,7 @@ fn every_image_preset_output_generates_gcode_through_draw_preview() {
         laser_contracts::draw_ai::CraftStylePreset::Woodcut,
         laser_contracts::draw_ai::CraftStylePreset::PhotoEngrave,
     ] {
-        let result = crate::draw_ai_cloud::post_process(preset, &ring, 40.0, 10.0).unwrap();
+        let result = crate::draw_ai_cloud::post_process(preset, &ring, 40.0, 10.0, false).unwrap();
         let (w, h) = (result.size.width_mm, result.size.height_mm);
         let body = match &result.output {
             laser_contracts::draw_ai::DrawAiOutput::Bitmap { bitmap, .. } => serde_json::json!({
@@ -722,4 +722,196 @@ fn every_image_preset_output_generates_gcode_through_draw_preview() {
 
 fn draw_png_placeholder() -> String {
     super::preview::draw_test_png()
+}
+
+/// DA-11：改图把选中位图作为 `input_references` 发出（灰度 PNG、按原图比例选 `aspect_ratio`、用改图模型），
+/// 结果按预设清理；只改位图、超大图拦截、失败不返回半成品。
+#[test]
+fn edit_sends_selected_bitmap_as_reference_and_rejects_non_bitmap_presets() {
+    let temp = tempfile::tempdir().unwrap();
+    let fail = Arc::new(Mutex::new(false));
+    let failing = fail.clone();
+    let mock = MockUpstream::start(move |_| {
+        if *failing.lock().unwrap() {
+            (500, "{\"error\":\"boom\"}".into(), 0)
+        } else {
+            (200, images_reply(&ring_image()), 0)
+        }
+    });
+    let service = service_with_db(&temp);
+    configure(&service, &mock.base_url);
+    let (status, _) = service.dispatch_json(
+        "POST",
+        "/api/draw/ai-settings",
+        &serde_json::json!({"settings": {
+            "enabled": true, "provider": "openrouter", "base_url": mock.base_url,
+            "image_model": "vendor/image-model", "edit_model": "vendor/edit-model", "svg_model": ""
+        }}),
+        DESKTOP,
+    );
+    assert_eq!(status, 200);
+    let source = format!("data:image/png;base64,{}", png_b64(&ring_image()));
+    let request = |preset: Option<&str>| {
+        let mut body = serde_json::json!({
+            "image_data_url": source, "instruction": "加一顶帽子",
+            "size": {"width_mm": 60.0, "height_mm": 40.0},
+        });
+        if let Some(preset) = preset {
+            body["preset"] = serde_json::json!(preset);
+        }
+        body
+    };
+    let (status, body) = service.dispatch_json(
+        "POST",
+        "/api/draw/ai-edit",
+        &request(Some("line_art")),
+        lan(),
+    );
+    assert_eq!(status, 200, "局域网也能改图：{body}");
+    assert_eq!(body["result"]["layer"], "image");
+    assert_eq!(body["result"]["model"], "vendor/edit-model");
+    assert_eq!(body["result"]["output"]["kind"], "bitmap");
+    let sent = mock.requests().pop().unwrap();
+    assert_eq!(sent.path, "/api/v1/images");
+    assert_eq!(sent.body["model"], "vendor/edit-model");
+    assert_eq!(sent.body["aspect_ratio"], "3:2", "60×40 mm 选 3:2");
+    assert!(sent.body["prompt"].as_str().unwrap().contains("加一顶帽子"));
+    let reference = &sent.body["input_references"][0];
+    assert_eq!(reference["type"], "image_url");
+    assert!(
+        reference["image_url"]["url"]
+            .as_str()
+            .unwrap()
+            .starts_with("data:image/png;base64,")
+    );
+
+    let (status, body) = service.dispatch_json(
+        "POST",
+        "/api/draw/ai-edit",
+        &request(Some("cut_silhouette")),
+        DESKTOP,
+    );
+    assert_eq!(status, 400, "{body}");
+    assert!(body["result"].as_str().unwrap().contains("只能改图片"));
+    let (status, body) =
+        service.dispatch_json("POST", "/api/draw/ai-edit", &request(None), DESKTOP);
+    assert_eq!(status, 200, "不传预设按写实处理：{body}");
+    assert_eq!(body["result"]["preset"], "photo_engrave");
+
+    let mut huge = request(None);
+    huge["image_data_url"] = serde_json::json!(format!(
+        "data:image/png;base64,{}",
+        png_b64(&GrayImage::from_pixel(4097, 2, Luma([0])))
+    ));
+    let before = mock.requests().len();
+    let (status, body) = service.dispatch_json("POST", "/api/draw/ai-edit", &huge, DESKTOP);
+    assert_eq!(status, 413, "{body}");
+    assert_eq!(body["detail"]["error_code"], "image_too_large");
+    assert_eq!(mock.requests().len(), before, "超大图不外发");
+
+    *fail.lock().unwrap() = true;
+    let (status, body) =
+        service.dispatch_json("POST", "/api/draw/ai-edit", &request(None), DESKTOP);
+    assert_eq!(status, 502, "{body}");
+    assert!(
+        body["result"].is_string() && body["result"]["output"].is_null(),
+        "失败不返回半成品"
+    );
+    let (status, _) = service.dispatch_json("POST", "/api/draw/ai-edit", &request(None), DESKTOP);
+    assert_eq!(status, 502, "失败后释放占用，可以再试");
+}
+
+/// DA-13：线稿勾选“转成单线矢量”后出开放中心线 SVG、落矢量雕刻层，并能经 `/api/draw/preview` 出 G-code；
+/// 别的预设带这个开关 400。
+#[test]
+fn line_art_centerline_becomes_single_stroke_vector_and_generates_gcode() {
+    let temp = tempfile::tempdir().unwrap();
+    let mock = MockUpstream::start(|_| {
+        // 白底上一笔 8 像素粗的 L 形
+        let image = GrayImage::from_fn(200, 200, |x, y| {
+            let vertical = (20..28).contains(&x) && (20..180).contains(&y);
+            let horizontal = (20..180).contains(&x) && (172..180).contains(&y);
+            Luma([if vertical || horizontal { 0 } else { 255 }])
+        });
+        (200, images_reply(&image), 0)
+    });
+    let service = service_with_db(&temp).with_generated_root(temp.path().to_path_buf());
+    configure(&service, &mock.base_url);
+    let (status, body) = generate(
+        &service,
+        serde_json::json!({"preset": "woodcut", "prompt": "x", "centerline": true}),
+        DESKTOP,
+    );
+    assert_eq!(status, 400, "{body}");
+    let (status, body) = generate(
+        &service,
+        serde_json::json!({"preset": "line_art", "prompt": "一条线", "centerline": true, "target_long_side_mm": 40}),
+        DESKTOP,
+    );
+    assert_eq!(status, 200, "{body}");
+    let result = &body["result"];
+    assert_eq!(result["layer"], "engrave");
+    let svg = result["output"]["svg"].as_str().unwrap();
+    assert!(svg.contains("fill=\"none\"") && svg.contains("stroke=\"#000000\""));
+    assert_eq!(
+        svg.matches('M').count(),
+        1,
+        "一条中心线，不是两条描边：{svg}"
+    );
+    assert!(!svg.contains('Z'), "开放折线");
+
+    let d = svg
+        .split(" d=\"")
+        .nth(1)
+        .unwrap()
+        .split('"')
+        .next()
+        .unwrap();
+    let nums: Vec<f64> = d
+        .split(|c: char| c == 'M' || c == 'L' || c.is_whitespace())
+        .filter(|s| !s.is_empty())
+        .map(|s| s.parse().unwrap())
+        .collect();
+    let line: Vec<[f64; 2]> = nums.chunks(2).map(|p| [p[0], p[1]]).collect();
+    let (w, h) = (
+        result["size"]["width_mm"].as_f64().unwrap(),
+        result["size"]["height_mm"].as_f64().unwrap(),
+    );
+    let preview = post_json(
+        &service,
+        "/api/draw/preview",
+        &serde_json::json!({
+            "image_data_url": draw_png_placeholder(), "material": "椴木", "thickness_mm": 3.0,
+            "mode": "vector", "vector_style": "outline",
+            "scene_json": {"elements": [{
+                "type": "image", "x": 0, "y": 0, "width": w * 4.0, "height": h * 4.0, "fileId": "ai",
+                "customData": {"moss_vector": {
+                    "version": 1, "size": [w, h], "canvas_mm_per_unit": 0.25,
+                    "paths": [{"rings": [], "open": [line], "fill": false, "stroke": true}],
+                }},
+            }]},
+        }),
+    );
+    assert_eq!(preview["success"], true, "{preview}");
+    let gcode = std::fs::read_to_string(
+        temp.path().join(
+            preview["result"]["artifacts"]["gcode_file"]
+                .as_str()
+                .unwrap(),
+        ),
+    )
+    .unwrap();
+    let e = laser_core::gcode::motion_extents(&gcode).unwrap().unwrap();
+    assert!(
+        e.width() <= w + 0.5
+            && e.height() <= h + 0.5
+            && e.width() > w * 0.7
+            && e.height() > h * 0.7,
+        "中心线刀路落在建议尺寸内：{e:?} vs {w}×{h}"
+    );
+    let burns = gcode
+        .lines()
+        .filter(|l| l.starts_with("G1") && l.contains('S') && !l.contains("S0"))
+        .count();
+    assert!(burns >= 2, "L 形至少两段出光移动：{burns}");
 }

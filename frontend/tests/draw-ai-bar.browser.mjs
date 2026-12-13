@@ -4,6 +4,8 @@
 // 3. 「撤回本次修改」还原元素；之后又改了画布（方向键挪一下）按钮立即作废。
 // 4. 位图「加粗线条」走 /api/draw/local-op（带按图片分辨率算的半径与 mm 尺寸），换成新图且按补边比例放大、中心不动；撤回换回原图。
 // 5. 位图「加切割外框」：外框作为闭合红线落画布；原来没分层时原图进图片雕刻层、外框进切割层；撤回后外框删除、图层还原。
+// 6. 一句话输入（DA-12）：“加粗一点”走本地规则不调改图；对位图说“给它戴顶帽子”第一次先弹确认，确认后调 /api/draw/ai-edit，
+//    结果按宽高比放进原包围盒原位替换，可撤回；第二次不再询问。
 // Run: node scripts/test-frontend-browser.mjs tests/draw-ai-bar.browser.mjs (from repo root)
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
@@ -84,6 +86,7 @@ try {
   if (!local) throw new Error("Vite loopback server URL unavailable");
 
   const localOps = [];
+  const aiEdits = [];
   browser = await chromium.launch({
     headless: true,
     channel: process.env.PLAYWRIGHT_CHANNEL || (process.platform === "win32" ? "msedge" : undefined),
@@ -124,6 +127,22 @@ try {
           action: body.action,
           bitmap: { image_data_url: PNG_8, width_px: 10, height_px: 10 },
           stats: { island_count: 1, removed_island_count: 0, dropout_count: 0 },
+          warnings: [],
+        },
+      });
+    }
+    if (url.pathname === "/api/draw/ai-edit") {
+      const body = JSON.parse(req.postData() || "{}");
+      aiEdits.push(body);
+      return json({
+        success: true,
+        result: {
+          preset: "photo_engrave",
+          layer: "image",
+          size: body.size,
+          output: { kind: "bitmap", image_data_url: PNG_8, width_px: 16, height_px: 8 },
+          stats: { island_count: 0, removed_island_count: 0, dropout_count: 0 },
+          model: "vendor/edit",
           warnings: [],
         },
       });
@@ -251,6 +270,44 @@ try {
     "撤回删外框",
   );
   assert.ok(!scene.layers || (!scene.layers.cut?.elementIds?.length && !scene.layers.image?.elementIds?.length), `图层还原：${JSON.stringify(scene.layers)}`);
+
+  // 6. 一句话输入
+  await clickAt(800, 200);
+  await page.locator("#draw-ai-bar-input").fill("线条加粗一点");
+  await page.locator("#draw-ai-bar-run").click();
+  await waitScene((s) => byId(s, "vec-1")?.strokeWidth === 5, "一句话加粗矢量 3 → 5（约 1.5 倍）");
+  assert.equal(aiEdits.length, 0, "本地规则命中不调 AI 改图");
+
+  await clickAt(800, 200);
+  await page.locator("#draw-ai-bar-input").fill("给它戴顶帽子");
+  await page.locator("#draw-ai-bar-run").click();
+  await page.waitForFunction(() => /只能用在图片/.test(document.body.innerText));
+  assert.equal(aiEdits.length, 0, "矢量不走 AI 改图");
+
+  const lastOps = localOps.length;
+  await clickAt(640, 200);
+  await page.locator("#draw-ai-bar-input").fill("给它戴顶帽子");
+  await page.locator("#draw-ai-bar-run").click();
+  const confirmBtn = page.getByRole("button", { name: "发送并修改" });
+  await confirmBtn.waitFor({ state: "visible" });
+  assert.equal(aiEdits.length, 0, "确认前不外发图片");
+  await confirmBtn.click();
+  scene = await waitScene((s) => byId(s, "bmp-1")?.fileId !== "file-bmp-1", "AI 改图原位替换");
+  assert.equal(aiEdits.length, 1);
+  assert.equal(aiEdits[0].instruction, "给它戴顶帽子");
+  assert.deepEqual(aiEdits[0].size, { width_mm: 20, height_mm: 20 });
+  assert.match(aiEdits[0].image_data_url, /^data:image\/png;base64,/);
+  assert.equal(localOps.length, lastOps, "AI 改图不经本地微调");
+  const edited = byId(scene, "bmp-1");
+  assert.deepEqual([edited.x, edited.y, edited.width, edited.height], [600, 180, 80, 40], "2:1 新图放进原 80×80 框、居中");
+  await page.locator("#draw-ai-bar-undo").click();
+  await waitScene((s) => byId(s, "bmp-1")?.fileId === "file-bmp-1", "撤回 AI 改图");
+
+  await clickAt(640, 200);
+  await page.locator("#draw-ai-bar-input").fill("再画个领结");
+  await page.locator("#draw-ai-bar-run").click();
+  await waitScene((s) => byId(s, "bmp-1")?.fileId !== "file-bmp-1", "第二次直接改图");
+  assert.equal(aiEdits.length, 2, "第二次不再询问");
 
   assert.deepEqual(pageErrors, [], `页面不应抛错：${pageErrors.join(" | ")}`);
   console.log("draw-ai-bar browser test passed");

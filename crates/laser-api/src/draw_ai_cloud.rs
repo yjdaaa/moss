@@ -11,8 +11,8 @@ use base64::Engine as _;
 use image::GrayImage;
 use laser_contracts::draw_ai::{
     CraftPostStats, CraftStylePreset, DRAW_AI_DEFAULT_RASTER_PX_PER_MM, DRAW_AI_MAX_IMAGE_BYTES,
-    DRAW_AI_UPSTREAM_TIMEOUT_SECS, DrawAiBitmap, DrawAiChannel, DrawAiError, DrawAiErrorCode,
-    DrawAiGenerateRequest, DrawAiGenerateResult, DrawAiOutput, DrawAiSettings,
+    DRAW_AI_UPSTREAM_TIMEOUT_SECS, DrawAiBitmap, DrawAiChannel, DrawAiEditRequest, DrawAiError,
+    DrawAiErrorCode, DrawAiGenerateRequest, DrawAiGenerateResult, DrawAiOutput, DrawAiSettings,
     DrawAiSettingsStatus, DrawAiSizeMm, DrawLayerTarget, draw_ai_target_long_side_mm,
 };
 use laser_core::craft_post::{self, CleanOptions};
@@ -39,6 +39,57 @@ const ORIGINAL_KEEP_LONG_PX: u32 = 1024;
 const TRACE_SIMPLIFY_MM: f64 = 0.05;
 /// 模型列表最多返回的条数。
 const MAX_MODEL_LIST: usize = 300;
+/// 改图请求体上限（带一张图片，与 `/api/draw/local-op` 同档）。
+pub(crate) const EDIT_BODY_LIMIT: usize = 20 * 1024 * 1024;
+/// 改图时上传给模型的参考图长边（灰度 PNG，控制外发体积）。
+const EDIT_UPLOAD_LONG_PX: u32 = 2048;
+/// OpenRouter Images `aspect_ratio` 中可用的比例（官方 API 参考的枚举子集），改图时选最接近原图的一个。
+const ASPECT_RATIOS: &[(&str, f64)] = &[
+    ("1:1", 1.0),
+    ("2:3", 2.0 / 3.0),
+    ("3:2", 1.5),
+    ("3:4", 0.75),
+    ("4:3", 4.0 / 3.0),
+    ("4:5", 0.8),
+    ("5:4", 1.25),
+    ("9:16", 9.0 / 16.0),
+    ("16:9", 16.0 / 9.0),
+    ("1:2", 0.5),
+    ("2:1", 2.0),
+    ("9:21", 9.0 / 21.0),
+    ("21:9", 21.0 / 9.0),
+];
+
+/// 最接近 `width / height` 的出图比例（按对数距离比）。
+fn nearest_aspect_ratio(width: f64, height: f64) -> &'static str {
+    let ratio = (width / height).ln();
+    if !ratio.is_finite() {
+        return "1:1";
+    }
+    ASPECT_RATIOS
+        .iter()
+        .min_by(|a, b| {
+            (a.1.ln() - ratio)
+                .abs()
+                .total_cmp(&(b.1.ln() - ratio).abs())
+        })
+        .map_or("1:1", |(name, _)| name)
+}
+
+/// 改图提示词（B 路，§2.3）：按用户一句话改，其余保持不变，并守住预设的工艺约束。
+fn edit_prompt(preset: CraftStylePreset, instruction: &str) -> String {
+    let keep = match preset {
+        CraftStylePreset::LineArt => {
+            "Keep it pure black line art on a white background with no gray tones."
+        }
+        CraftStylePreset::Woodcut => "Keep the black and white woodcut print style.",
+        _ => "Keep it a grayscale image suitable for laser engraving.",
+    };
+    format!(
+        "Edit the reference image: {}. Keep the same subject, composition and framing and change only what is asked. {keep}",
+        instruction.trim()
+    )
+}
 
 /// 发给图片模型的提示词：用户描述 + 预设约束（§2.2）。
 fn image_prompt(preset: CraftStylePreset, user: &str) -> String {
@@ -464,6 +515,110 @@ impl ApiService {
         }
     }
 
+    /// `POST /api/draw/ai-edit`（DA-11，B 路）：选中位图 + 一句话指令，经 OpenRouter Images 的
+    /// `input_references` 图生图，结果按预设清理后原位替换。只改位图；失败不返回半成品。
+    pub(crate) fn handle_draw_ai_edit(
+        &self,
+        body: &[u8],
+        pre_parsed: Option<serde_json::Value>,
+    ) -> Vec<u8> {
+        if body.len() > EDIT_BODY_LIMIT {
+            return error_response(&DrawAiError::new(
+                DrawAiErrorCode::ImageTooLarge,
+                "请求体超过 20 MiB",
+            ));
+        }
+        let object = match take_or_parse_json_object(body, EDIT_BODY_LIMIT, pre_parsed) {
+            Ok(object) => object,
+            Err(error) => return error_response(&invalid(error)),
+        };
+        let request: DrawAiEditRequest =
+            match serde_json::from_value(serde_json::Value::Object(object)) {
+                Ok(request) => request,
+                Err(error) => {
+                    return error_response(&invalid(format!("请求字段不合法：{error}")));
+                }
+            };
+        match self.draw_ai_edit(&request) {
+            Ok(result) => http_json(
+                200,
+                success(serde_json::to_value(result).unwrap_or_default()),
+            ),
+            Err(error) => error_response(&error),
+        }
+    }
+
+    fn draw_ai_edit(
+        &self,
+        request: &DrawAiEditRequest,
+    ) -> Result<DrawAiGenerateResult, DrawAiError> {
+        request.validate()?;
+        let preset = request.preset.unwrap_or(CraftStylePreset::PhotoEngrave);
+        if preset.default_layer() != DrawLayerTarget::Image {
+            return Err(invalid(
+                "只能改图片（位图）；剪影、印章、几何标牌请重新生成",
+            ));
+        }
+        let settings = read_draw_ai_settings(&read_runtime_settings(self.runtime_path.as_deref()));
+        if !settings.enabled {
+            return Err(DrawAiError::new(
+                DrawAiErrorCode::DrawAiDisabled,
+                "AI 生图还没开启，请在「AI 生图」弹窗的「模型设置」里打开",
+            ));
+        }
+        settings.validate()?;
+        let model = settings.effective_edit_model().to_owned();
+        let (Some(api_key), false) = (self.draw_ai_api_key()?, model.is_empty()) else {
+            return Err(DrawAiError::new(
+                DrawAiErrorCode::DrawAiNotConfigured,
+                "还没填密钥或没选生图模型",
+            ));
+        };
+        let source = crate::draw_ai::decode_image_data_url(&request.image_data_url)?;
+        let Some(_busy) = BusyGuard::acquire(&self.draw_ai_busy) else {
+            return Err(DrawAiError::new(
+                DrawAiErrorCode::DrawAiBusy,
+                "上一张还在处理，请等它完成",
+            ));
+        };
+        let (w, h) = source.dimensions();
+        let long = w.max(h);
+        let upload = if long > EDIT_UPLOAD_LONG_PX {
+            let scale = f64::from(EDIT_UPLOAD_LONG_PX) / f64::from(long);
+            laser_core::image::resize_area(
+                &source,
+                ((f64::from(w) * scale).round() as u32).max(1),
+                ((f64::from(h) * scale).round() as u32).max(1),
+            )
+        } else {
+            source
+        };
+        let payload = serde_json::json!({
+            "model": model,
+            "prompt": edit_prompt(preset, &request.instruction),
+            "n": 1,
+            "response_format": "b64_json",
+            "aspect_ratio": nearest_aspect_ratio(request.size.width_mm, request.size.height_mm),
+            "input_references": [{"type": "image_url", "image_url": {"url": encode_png(&upload)?}}],
+        });
+        let upstream = Upstream {
+            base_url: &settings.base_url,
+            api_key: &api_key,
+            timeout_secs: self.draw_ai_timeout_secs(),
+        };
+        let value = upstream.post_json("images", &payload)?;
+        let gray = image_from_response(&value)?;
+        let mut result = post_process(
+            preset,
+            &gray,
+            request.size.width_mm.max(request.size.height_mm),
+            DRAW_AI_DEFAULT_RASTER_PX_PER_MM,
+            false,
+        )?;
+        result.model = model;
+        Ok(result)
+    }
+
     /// `POST /api/draw/ai-generate`（DA-08a）。
     pub(crate) fn handle_draw_ai_generate(
         &self,
@@ -542,8 +697,13 @@ impl ApiService {
                 });
                 let value = upstream.post_json("images", &payload)?;
                 let gray = image_from_response(&value)?;
-                let mut result =
-                    post_process(request.preset, &gray, target_long_side_mm, px_per_mm)?;
+                let mut result = post_process(
+                    request.preset,
+                    &gray,
+                    target_long_side_mm,
+                    px_per_mm,
+                    request.centerline,
+                )?;
                 result.model = model;
                 Ok(result)
             }
@@ -600,12 +760,13 @@ fn image_from_response(value: &serde_json::Value) -> Result<GrayImage, DrawAiErr
         .map_err(|error| DrawAiError::new(DrawAiErrorCode::DrawAiInvalidOutput, error.to_string()))
 }
 
-/// 按预设后处理（§2.2），供生图与改图共用。
+/// 按预设后处理（§2.2），供生图与改图共用。`centerline` 只对线稿生效：提取单线中心线落矢量雕刻层（DA-13）。
 pub(crate) fn post_process(
     preset: CraftStylePreset,
     gray: &GrayImage,
     target_long_side_mm: f64,
     px_per_mm: f64,
+    centerline: bool,
 ) -> Result<DrawAiGenerateResult, DrawAiError> {
     let binary = preset.is_binary();
     let cleaned = craft_post::clean(
@@ -635,7 +796,12 @@ pub(crate) fn post_process(
             cleaned.stats.removed_island_count
         ));
     }
-    let layer = preset.default_layer();
+    let centerline = centerline && preset == CraftStylePreset::LineArt;
+    let layer = if centerline {
+        DrawLayerTarget::Engrave
+    } else {
+        preset.default_layer()
+    };
     if preset == CraftStylePreset::CutSilhouette && cleaned.stats.dropout_count > 0 {
         warnings.push(format!(
             "沿剪影切割时会掉出 {} 块内部（如字母 O 的中间），需要保留的话请改用雕刻",
@@ -649,6 +815,9 @@ pub(crate) fn post_process(
         ));
     }
     let output = match layer {
+        _ if centerline => DrawAiOutput::Svg {
+            svg: centerline_svg(&cleaned.image, size)?,
+        },
         DrawLayerTarget::Image => DrawAiOutput::Bitmap {
             bitmap: png_bitmap(&cleaned.image)?,
             original_data_url: if binary {
@@ -744,6 +913,32 @@ fn trace_to_svg(binary: &GrayImage, size: DrawAiSizeMm) -> Result<String, DrawAi
     ))
 }
 
+/// 线稿提取单线中心线，写成开放折线 SVG（mm 单位、只描边），落矢量雕刻层刻一遍（DA-13）。
+fn centerline_svg(binary: &GrayImage, size: DrawAiSizeMm) -> Result<String, DrawAiError> {
+    let px_per_mm = f64::from(binary.width()) / size.width_mm;
+    let paths = craft_post::centerline(binary, px_per_mm).map_err(|error| {
+        DrawAiError::new(DrawAiErrorCode::DrawAiInvalidOutput, error.to_string())
+    })?;
+    let mut d = String::new();
+    for path in &paths {
+        for (i, (x, y)) in path.iter().enumerate() {
+            let (mx, my) = ((x + 0.5) / px_per_mm, (y + 0.5) / px_per_mm);
+            d.push_str(&format!(
+                "{}{:.3} {:.3} ",
+                if i == 0 { "M" } else { "L" },
+                mx,
+                my
+            ));
+        }
+    }
+    Ok(format!(
+        r##"<svg xmlns="http://www.w3.org/2000/svg" width="{w:.3}mm" height="{h:.3}mm" viewBox="0 0 {w:.3} {h:.3}"><path fill="none" stroke="#000000" stroke-width="0.2" stroke-linecap="round" stroke-linejoin="round" d="{d}"/></svg>"##,
+        w = size.width_mm,
+        h = size.height_mm,
+        d = d.trim_end()
+    ))
+}
+
 /// 从模型回复里取出唯一一段 `<svg …</svg>`；前端仍会走「导入 SVG」同一套清洗（§2.5）。
 fn extract_svg(content: &str) -> Result<String, DrawAiError> {
     let invalid_output =
@@ -806,6 +1001,17 @@ mod tests {
         );
         assert!(image_prompt(CraftStylePreset::LineArt, "猫").contains("no gray tones"));
         assert_eq!(image_prompt(CraftStylePreset::SimpleSvg, " x "), "x");
+        let edit = edit_prompt(CraftStylePreset::LineArt, " 戴上帽子 ");
+        assert!(edit.contains("戴上帽子.") && edit.contains("no gray tones"));
+    }
+
+    #[test]
+    fn aspect_ratio_picks_the_nearest_supported_value() {
+        assert_eq!(nearest_aspect_ratio(40.0, 40.0), "1:1");
+        assert_eq!(nearest_aspect_ratio(60.0, 40.0), "3:2");
+        assert_eq!(nearest_aspect_ratio(20.0, 36.0), "9:16");
+        assert_eq!(nearest_aspect_ratio(100.0, 10.0), "21:9");
+        assert_eq!(nearest_aspect_ratio(1.0, 0.0), "1:1");
     }
 
     #[test]

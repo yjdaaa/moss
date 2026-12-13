@@ -39,7 +39,7 @@ export function drawAiElementKind(el) {
 export function resolveDrawAiSelection(elements, selectedIds) {
   const ids = new Set(Array.isArray(selectedIds) ? selectedIds : []);
   const chosen = (Array.isArray(elements) ? elements : []).filter((el) => el && !el.isDeleted && ids.has(el.id));
-  const none = { thicken: "", denoise: "", cut_frame: "" };
+  const none = { thicken: "", thin: "", denoise: "", cut_frame: "", ai_edit: "" };
   if (chosen.length === 0) return { mode: "none", element: null, kind: "other", actions: none };
   // 带文字的图形：文字元素与容器同属一个选中，按容器算一个
   const roots = chosen.filter((el) => !(el.containerId && ids.has(el.containerId)));
@@ -48,14 +48,24 @@ export function resolveDrawAiSelection(elements, selectedIds) {
   const kind = drawAiElementKind(element);
   const actions = {
     thicken: "",
+    thin: "",
     denoise: kind === "bitmap" ? "" : "去杂点只用于位图（AI 生成或导入的图片）",
     cut_frame: kind === "other" ? "这个元素不能加切割外框" : "",
+    ai_edit: kind === "bitmap" ? "" : "AI 改图只能用在图片（位图）上",
   };
-  if (kind === "vector_image") actions.thicken = "导入的 SVG / DXF 线宽由原文件决定，不能在这里加粗";
-  else if (kind === "text") actions.thicken = "文字请改字号或换粗体，不能在这里加粗";
-  else if (kind === "other") actions.thicken = "这个元素不能加粗";
-  else if (kind === "vector" && (Number(element.strokeWidth) || 0) >= MAX_VECTOR_STROKE_WIDTH) {
-    actions.thicken = "线条已经最粗了";
+  const strokeWidth = Number(element.strokeWidth) || 0;
+  if (kind === "vector_image") {
+    actions.thicken = "导入的 SVG / DXF 线宽由原文件决定，不能在这里加粗";
+    actions.thin = "导入的 SVG / DXF 线宽由原文件决定，不能在这里变细";
+  } else if (kind === "text") {
+    actions.thicken = "文字请改字号或换粗体，不能在这里加粗";
+    actions.thin = "文字请改字号，不能在这里变细";
+  } else if (kind === "other") {
+    actions.thicken = "这个元素不能加粗";
+    actions.thin = "这个元素不能变细";
+  } else if (kind === "vector") {
+    if (strokeWidth >= MAX_VECTOR_STROKE_WIDTH) actions.thicken = "线条已经最粗了";
+    if (strokeWidth <= 1) actions.thin = "线条已经最细了";
   }
   return { mode: "single", element, kind, actions };
 }
@@ -79,6 +89,42 @@ export function bitmapThickenRadiusPx(naturalWidth, widthMm) {
 export function thickerStrokeWidth(strokeWidth) {
   const current = Math.max(Number(strokeWidth) || 1, 0.5);
   return Math.min(MAX_VECTOR_STROKE_WIDTH, Math.max(current + 1, Math.round(current * 1.5)));
+}
+
+/** 矢量变细后的线宽：约 2/3、至少 -1，不低于 1。 */
+export function thinnerStrokeWidth(strokeWidth) {
+  const current = Math.max(Number(strokeWidth) || 1, 1);
+  return Math.max(1, Math.min(current - 1, Math.round(current / 1.5)));
+}
+
+/** 浮条一句话输入的本地规则（§2.3 A 路优先）：能直接做的不调模型，其余才走 AI 改图。 */
+const INSTRUCTION_RULES = [
+  { action: "cut_frame", pattern: /外框|切割框|加框|边框|挂孔|切下来/ },
+  { action: "denoise", pattern: /杂点|噪点|去噪|脏点|干净/ },
+  { action: "thin", pattern: /变细|细一点|细一些|细些|太粗|减细/ },
+  { action: "thicken", pattern: /加粗|粗一点|粗一些|粗些|变粗|太细/ },
+];
+
+/** 一句话 → 本地动作或 `ai_edit`（空串返回 null）。 */
+export function parseDrawAiInstruction(text) {
+  const trimmed = String(text || "").trim();
+  if (!trimmed) return null;
+  const rule = INSTRUCTION_RULES.find((r) => r.pattern.test(trimmed));
+  return rule ? { action: rule.action, instruction: trimmed } : { action: "ai_edit", instruction: trimmed };
+}
+
+/** 第一次把图片发给模型前的确认已做过（本机记住，§2.5）。 */
+export const AI_EDIT_CONSENT_KEY = "moss.draw.aiEditConsent.v1";
+
+/** 新图按宽高比放进原包围盒（居中、不超出），用于 AI 改图原位替换。 */
+export function fitInsideBox(box, widthPx, heightPx) {
+  if (!(widthPx > 0) || !(heightPx > 0) || !(box.width > 0) || !(box.height > 0)) {
+    return { x: box.x, y: box.y, width: box.width, height: box.height };
+  }
+  const scale = Math.min(box.width / widthPx, box.height / heightPx);
+  const width = widthPx * scale;
+  const height = heightPx * scale;
+  return { x: box.x + (box.width - width) / 2, y: box.y + (box.height - height) / 2, width, height };
 }
 
 /**

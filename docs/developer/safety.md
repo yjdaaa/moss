@@ -166,9 +166,9 @@
 
 ### 4.11 创作画板 AI 生图（联网生图，r113，2026-12-13）
 
-- **只改画布，不出光**：`/api/draw/local-op`、`/api/draw/ai-generate` 只产生画布素材，不接触 `laser-device`、不创建发送任务；生成结果落画布后仍走 `/api/draw/preview` → 材料安全校验 → 确认发送链。
+- **只改画布，不出光**：`/api/draw/local-op`、`/api/draw/ai-generate`、`/api/draw/ai-edit` 只产生画布素材，不接触 `laser-device`、不创建发送任务；生成结果落画布后仍走 `/api/draw/preview` → 材料安全校验 → 确认发送链。
 - **默认关闭与改配置门禁**：`settings.json::draw_ai.enabled` 默认 `false`；开关、接口地址、模型名与密钥只能经 `/api/draw/ai-settings` 的 `POST` 修改，门禁同 `/api/settings`（`require_operator_settings_access`：桌面会话启用时只认桌面主窗口；局域网先被 `is_reference_data_write` 403 `lan_read_only`；语音、MCP 桥、审批、网关 403）。`/api/draw/ai-test` 带着密钥访问外网，门禁同上。生成本身局域网与配对手机可调（只产生素材）。
-- **密钥与外发内容**：密钥只存 SQLite `app_secrets` 的 `draw_ai_api_key`，不进 `settings.json`、接口与过程记录，不读取其他功能的密钥。发给模型服务的只有用户写的描述加预设约束（B 路改图上线后还会有选中图片，首次上传前另弹确认）；过程记录对 `ai-generate` 只记字节数，不记提示词全文与图片。
+- **密钥与外发内容**：密钥只存 SQLite `app_secrets` 的 `draw_ai_api_key`，不进 `settings.json`、接口与过程记录，不读取其他功能的密钥。生图只发用户写的描述加预设约束；改图（`ai-edit`）另发选中图片的灰度 PNG，前端第一次外发前弹确认（写明发给 OpenRouter、按模型计费），确认记在本机 `moss.draw.aiEditConsent.v1`；浮条一句话输入先走本地规则，“加粗 / 变细 / 去杂点 / 外框”类不外发。过程记录对 `ai-generate` / `ai-edit` 只记字节数，不记提示词、指令全文与图片。
 - **网络边界**：接口地址只接受 `https://`（本机测试另允许 `http://127.0.0.1` / `localhost`），不带账号密码、查询参数；不跟随重定向；上游超时 90 秒，同一时刻只处理一个请求；只收 `b64_json` 图片、不下载 URL；返回图片解码前 ≤ 20 MiB、长边 ≤ 4096；错误只回简短中文，不回显上游正文、密钥或完整地址。SVG 结果在前端走「导入 SVG」同一套清洗（见上文 SVG 不可信输入边界）。
 
 ## 5. 测试要求
