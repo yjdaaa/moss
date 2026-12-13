@@ -6,6 +6,7 @@ import { FoldHeader } from "./FoldHeader.jsx";
 import { VoiceGroup } from "./VoiceLayout.jsx";
 import {
   DEFAULT_JEV_DECISIONS_URL,
+  DEFAULT_JEV_MODEL,
   canonicalLocalJevModel,
   formatCloudProfileLabel,
   isOpenRouterHttpsUrl,
@@ -34,7 +35,9 @@ function ClearOnUnmount({ onUnmount, children }) {
 export function JevSettingsSection({ frame = "settings", onBusyChange = null, onDraftChange = null, builtin = null }) {
   const [jevEnabled, setJevEnabled] = useState(false);
   const [savedJevEnabled, setSavedJevEnabled] = useState(false);
-  const [jevModel, setJevModel] = useState("typesafe/jev-1.13");
+  const [jevModel, setJevModel] = useState(DEFAULT_JEV_MODEL);
+  const [jevSource, setJevSource] = useState("");
+  const [jevReason, setJevReason] = useState("");
   const [jevApiKeyInput, setJevApiKeyInput] = useState("");
   const [jevMaskedKey, setJevMaskedKey] = useState("");
   const [jevRevealedKey, setJevRevealedKey] = useState("");
@@ -43,6 +46,15 @@ export function JevSettingsSection({ frame = "settings", onBusyChange = null, on
   const [testingJev, setTestingJev] = useState(false);
   const [jevSaveStatus, setJevSaveStatus] = useState("");
   const settingsFoldRef = useRef(null);
+
+  const applyJevStatus = useCallback((jev) => {
+    setJevMaskedKey(jev.masked_key || "");
+    if (typeof jev.model === "string" && jev.model.trim()) {
+      setJevModel(jev.model.trim());
+    }
+    setJevSource(typeof jev.source === "string" ? jev.source : "");
+    setJevReason(typeof jev.reason === "string" ? jev.reason : "");
+  }, []);
 
   useEffect(() => {
     let alive = true;
@@ -53,14 +65,11 @@ export function JevSettingsSection({ frame = "settings", onBusyChange = null, on
         const enabled = Boolean(jev.enabled);
         setJevEnabled(enabled);
         setSavedJevEnabled(enabled);
-        setJevMaskedKey(jev.masked_key || "");
-        if (typeof jev.model === "string" && jev.model.trim()) {
-          setJevModel(jev.model.trim());
-        }
+        applyJevStatus(jev);
       }
     });
     return () => { alive = false; };
-  }, []);
+  }, [applyJevStatus]);
 
   const busy = savingJev || testingJev;
   useEffect(() => {
@@ -115,7 +124,7 @@ export function JevSettingsSection({ frame = "settings", onBusyChange = null, on
         setJevKeyVisible(false);
         setJevRevealedKey("");
         const status = await getJson("/api/jev/status");
-        if (status.ok && status.data?.success) setJevMaskedKey(status.data.result?.masked_key || "");
+        if (status.ok && status.data?.success) applyJevStatus(status.data.result || {});
         if (!silentSuccess) {
           setJevSaveStatus("已保存");
           setTimeout(() => setJevSaveStatus(""), 4000);
@@ -164,6 +173,8 @@ export function JevSettingsSection({ frame = "settings", onBusyChange = null, on
         setJevMaskedKey("");
         setJevKeyVisible(false);
         setJevRevealedKey("");
+        const status = await getJson("/api/jev/status");
+        if (status.ok && status.data?.success) applyJevStatus(status.data.result || {});
         setJevSaveStatus("密钥已删除");
       } else {
         showAlert(res.data?.result || "删除失败", { title: "Jev API Key 删除失败", tone: "error" });
@@ -225,7 +236,10 @@ export function JevSettingsSection({ frame = "settings", onBusyChange = null, on
     return () => observer.disconnect();
   }, [frame]);
 
-  const summary = jevSettingsSummary({ enabled: jevEnabled, maskedKey: jevMaskedKey });
+  const summary = jevSettingsSummary({
+    enabled: jevEnabled,
+    maskedKey: jevMaskedKey || (jevSource === "local_jev" ? "本地模型" : ""),
+  });
   const prefix = frame === "voice" ? "voice-official-jev" : "settings-jev";
 
   const handleSwitchSavedJevProfile = async (profileId) => {
@@ -242,7 +256,7 @@ export function JevSettingsSection({ frame = "settings", onBusyChange = null, on
       builtin.setStatus?.(next);
       const status = await getJson("/api/jev/status");
       if (status.ok && status.data?.success) {
-        setJevMaskedKey(status.data.result?.masked_key || "");
+        applyJevStatus(status.data.result || {});
       }
       setJevKeyVisible(false);
       setJevRevealedKey("");
@@ -287,7 +301,13 @@ export function JevSettingsSection({ frame = "settings", onBusyChange = null, on
       </label>
       <div className="settings-box-8">
         模型：{jevModel}
+        {jevSource === "local_jev"
+          ? "（本地 Jev）"
+          : jevSource === "openrouter_llm_reuse"
+            ? "（复用大模型 OpenRouter 密钥）"
+            : ""}
       </div>
+      {jevEnabled && jevReason && <div className="voice-hint voice-hint--warn">{jevReason}</div>}
       <div className="settings-row-4">
         <input
           type={jevKeyVisible ? "text" : "password"}

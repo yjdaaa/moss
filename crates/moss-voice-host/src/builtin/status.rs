@@ -138,21 +138,13 @@ impl BuiltinVoice {
             .collect();
         let colab_key_configured = key_set(moss_voice::colab::COLAB_SECRET_NAME);
         let colab_active = settings.builtin_colab.active(colab_key_configured);
-        let llm_active_id = settings.builtin_models.active_id(Section::Llm);
-        let openrouter_llm_key_set =
-            settings
-                .builtin_models
-                .profiles(Section::Llm)
-                .iter()
-                .any(|prof| {
-                    prof.provider.kind == ProviderKind::Openai
-                        && moss_voice::models::is_openrouter_https_url(&prof.provider.url)
-                        && (key_set(&moss_voice::settings::builtin_profile_secret_name(
-                            Section::Llm,
-                            &prof.id,
-                        )) || (llm_active_id == Some(prof.id.as_str())
-                            && key_set(builtin_secret_name(Section::Llm))))
-                });
+        let raw_settings = laser_runtime::settings_store::read(&self.settings_file());
+        let feedback_cfg =
+            laser_runtime::jev_feedback::resolve_jev_feedback_config(&raw_settings, db.as_deref())
+                .ok();
+        let openrouter_llm_key_set = feedback_cfg
+            .as_ref()
+            .is_some_and(|cfg| cfg.reusable_openrouter_llm_key_available);
         let models = builtin::status_view(&settings.builtin_models, key_set);
         drop(db);
         let (ws_port, http_port) = view
@@ -184,6 +176,27 @@ impl BuiltinVoice {
             any_local_jev_installed
         };
         let is_local_jev = active_local_jev_id.is_some();
+        let (feedback_ready, feedback_model, feedback_source, feedback_reason) =
+            match feedback_cfg.as_ref() {
+                Some(cfg) if cfg.is_local() => (
+                    active_local_jev_installed,
+                    cfg.model.clone(),
+                    cfg.source.as_str(),
+                    (!active_local_jev_installed).then_some("本地 Jev 模型尚未下载"),
+                ),
+                Some(cfg) => (
+                    cfg.configured,
+                    cfg.model.clone(),
+                    cfg.source.as_str(),
+                    cfg.unavailable_message(),
+                ),
+                None => (
+                    false,
+                    moss_voice::settings::default_jev_model(),
+                    "unconfigured",
+                    Some("无法读取加工反馈配置"),
+                ),
+            };
         let models_dir_ref = active_local_jev_id.unwrap_or("laya_multilingual");
         let onejev_probe_id = active_local_jev_id
             .filter(|id| moss_voice::settings::is_local_onejev_model(id))
@@ -317,6 +330,10 @@ impl BuiltinVoice {
                 "local_installed": local_jev_installed,
                 "voice_enabled": settings.builtin_local.jev_filter_enabled,
                 "feedback_enabled": jev_feedback_enabled,
+                "feedback_ready": feedback_ready,
+                "feedback_model": feedback_model,
+                "feedback_source": feedback_source,
+                "feedback_reason": feedback_reason,
             },
             "last_error": self.last_error.lock().ok().and_then(|last| last.clone()),
             "local": {

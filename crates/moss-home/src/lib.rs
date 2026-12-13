@@ -191,10 +191,14 @@ impl HomeControlCoordinator {
             let mut nonce = [0u8; 32];
             getrandom::fill(&mut nonce).map_err(|_| "home_unavailable")?;
             let nonce = nonce.iter().map(|v| format!("{v:02x}")).collect::<String>();
-            db.set_secret(GRANT, &format!("{policy}:{credential}:{nonce}"), now())
-                .map_err(|_| "home_unavailable")?;
+            db.set_home_control_consent_and_expire_approvals(
+                &format!("{policy}:{credential}:{nonce}"),
+                now(),
+            )
+            .map_err(|_| "home_unavailable")?;
         } else {
-            db.delete_secret(GRANT).map_err(|_| "home_unavailable")?;
+            db.revoke_home_control_consent_and_expire_approvals(now())
+                .map_err(|_| "home_unavailable")?;
         }
         Ok(())
     }
@@ -1171,5 +1175,73 @@ mod tests {
         assert_eq!(outcome["outcome"]["phase"], "completed");
         let c = calls.lock().unwrap();
         assert_eq!((c.sends, c.reads), (1, 2));
+    }
+
+    #[test]
+    fn consent_disable_expires_open_home_control_approvals_in_sqlite_without_touching_others() {
+        let f = integrated(false);
+        let read_grant_key = "voice.homeassistant.voice_read_consent";
+        {
+            let db = f.host.db.lock().unwrap();
+            db.set_secret(read_grant_key, "1:1", now()).unwrap();
+        }
+        let (home_id, _digest) = request(&f);
+        let service = ApprovalService::new(f.host.db.clone());
+        let framing = service
+            .create(NewApproval {
+                owner: None,
+                voice_permit: None,
+                kind: ApprovalKind::Framing,
+                target_record: "framing".into(),
+                source: ApprovalSource::Lan,
+                session_id: Some("lan-session".into()),
+                request_id: None,
+                summary: "无关走边框待批单".into(),
+                facts: serde_json::Map::new(),
+                connection: ApprovalConnection::Network {
+                    host: "192.0.2.10".into(),
+                    port: 23,
+                },
+                request: serde_json::Map::new(),
+                client: "lan:test".into(),
+                removed_fields: vec![],
+            })
+            .unwrap();
+
+        f.coordinator.consent(false, 1, 1, true).unwrap();
+
+        assert!(!f.coordinator.enabled());
+        assert!(!f.coordinator.can_approve(&home_id));
+        assert_eq!(
+            service.get(&home_id).unwrap().status,
+            ApprovalStatus::Expired,
+            "关闭语音控制后，SQLite 里未结的 home_control 待批单必须同步置为 expired"
+        );
+        let pending_home = service
+            .list_active_readonly(Some(ApprovalStatus::Pending), 50)
+            .unwrap()
+            .into_iter()
+            .filter(|r| r.kind == ApprovalKind::HomeControl)
+            .count();
+        assert_eq!(
+            pending_home, 0,
+            "关闭语音控制后待批列表不得残留 home_control"
+        );
+        assert_eq!(
+            service.get(&framing.approval_id).unwrap().status,
+            ApprovalStatus::Pending,
+            "关闭家居控制不得误伤其他类别审批"
+        );
+        assert_eq!(
+            f.host
+                .db
+                .lock()
+                .unwrap()
+                .get_secret(read_grant_key)
+                .unwrap()
+                .as_deref(),
+            Some("1:1"),
+            "关闭家居语音控制不得误删只读查询授权"
+        );
     }
 }

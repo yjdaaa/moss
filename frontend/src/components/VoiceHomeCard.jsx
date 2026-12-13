@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useState } from "react";
 import { voiceApi } from "../voiceApi.js";
 import { showConfirm } from "../appDialog.js";
-import { homeBaseUrlError, pickHomeAlias } from "../homeSettingsRules.js";
+import { homeBaseUrlError, homeSavePermissionState, pickHomeAlias } from "../homeSettingsRules.js";
 import { useVoiceDirty } from "./VoiceLayout.jsx";
 
 // NV15 stores inert settings and a separate local token, never connecting to
@@ -300,8 +300,9 @@ export default function VoiceHomeCard({ active = true }) {
         setRevision(saved.revision);
         const savedForm = asForm(saved.settings);
         setBaselineForm(savedForm);
-        setVoiceReadEnabled(false);
-        setVoiceControlEnabled(false);
+        const perms = homeSavePermissionState(saved);
+        setVoiceReadEnabled(perms.voiceReadEnabled);
+        setVoiceControlEnabled(perms.voiceControlEnabled);
       }
       const listed = await voiceApi.homeListEntities();
       if (!Array.isArray(listed?.entities)) throw new Error("设备列表格式无效");
@@ -453,6 +454,9 @@ export default function VoiceHomeCard({ active = true }) {
       const savedForm = asForm(result.settings);
       setForm(savedForm);
       setBaselineForm(savedForm);
+      const perms = homeSavePermissionState(result);
+      setVoiceReadEnabled(perms.voiceReadEnabled);
+      setVoiceControlEnabled(perms.voiceControlEnabled);
       setDiscovery(null);
       setSyncEnabled(false);
       setMessage("白名单已保存。白名单或令牌变化会撤销旧授权；继续使用前请重新确认。");

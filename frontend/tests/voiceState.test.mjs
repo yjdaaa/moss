@@ -881,7 +881,7 @@ test("内置模型自由混搭视图与一键切换云端/本地载荷（云端�
     jev: { key_set: true, model: "typesafe/jev-1.14", voice_enabled: false, feedback_enabled: true },
     local: { ...status.local, jev_key_configured: true },
   };
-  assert.equal(builtinJevSummary(readyJevStatus), "加工反馈开（固定 1.13） · 语音待用 typesafe/jev-1.14");
+  assert.equal(builtinJevSummary(readyJevStatus), "加工反馈开（typesafe/jev-1.14） · 语音待用 typesafe/jev-1.14");
   const switchTo113 = builtinSourceSwitchPayload(readyJevStatus, "jev", "jev:typesafe/jev-1.13");
   assert.equal(switchTo113.jev_filter_enabled, true);
   assert.equal(switchTo113.jev_model, "typesafe/jev-1.13");
@@ -4791,4 +4791,64 @@ test("设备标签提前 USB 一键配网：只在状态已读到且没有任何
   assert.equal(shouldPromoteUsbProvision({ devices: [{ device_id: "d1", status: "revoked" }] }), false, "已撤销的设备也说明连过");
   assert.equal(shouldPromoteUsbProvision(null), false, "状态还没读到时不当作没连过");
   assert.equal(shouldPromoteUsbProvision({ error: "读取失败" }), false, "读取出错时不当作没连过");
+});
+
+test("C2-1：Jev 加工反馈文案显示实际模型名，自定义中转无官方 OpenRouter 密钥时不显示就绪", async () => {
+  const { readFileSync } = await import("node:fs");
+  const path = await import("node:path");
+  const { fileURLToPath } = await import("node:url");
+  const { builtinJevSummary, jevFeedbackView } = await import("../src/voiceState.js");
+
+  assert.equal(typeof jevFeedbackView, "function", "须提供统一的加工反馈视图解析函数");
+
+  // 1) 官方 OpenRouter + typesafe/jev-1.14：显示实际模型名，不得写死“固定 1.13”
+  const or114 = {
+    jev: {
+      url: "https://openrouter.ai/api/alpha/decisions",
+      model: "typesafe/jev-1.14",
+      key_set: true,
+      openrouter_llm_key_set: false,
+      voice_enabled: false,
+      feedback_enabled: true,
+      feedback_ready: true,
+      feedback_model: "typesafe/jev-1.14",
+      feedback_source: "openrouter",
+      feedback_reason: null,
+    },
+    local: { settings: { jev_model: "typesafe/jev-1.14", jev_filter_enabled: false }, jev_key_configured: true },
+  };
+  const orSummary = builtinJevSummary(or114);
+  assert.doesNotMatch(orSummary, /固定\s*1\.13/, `不得写死 1.13：${orSummary}`);
+  assert.match(orSummary, /typesafe\/jev-1\.14/, `须显示实际模型名：${orSummary}`);
+
+  // 2) 仅配自定义中转且无官方 OpenRouter 密钥：开启加工反馈时不得显示就绪，须明确提示只支持官方 OpenRouter / 本地 Jev
+  const relayOnly = {
+    jev: {
+      active_id: "relay",
+      url: "https://jev-relay.example.test/v1/decisions",
+      model: "typesafe/jev-1.14",
+      key_set: true,
+      openrouter_llm_key_set: false,
+      voice_enabled: true,
+      feedback_enabled: true,
+      feedback_ready: false,
+      feedback_model: "typesafe/jev-1.14",
+      feedback_source: "unconfigured",
+      feedback_reason: "加工反馈只支持官方 OpenRouter / 本地 Jev",
+      profiles: [
+        { id: "relay", name: "自建中转", url: "https://jev-relay.example.test/v1/decisions", model: "typesafe/jev-1.14", key_set: true },
+      ],
+    },
+    local: { settings: { jev_model: "typesafe/jev-1.14", jev_filter_enabled: true }, jev_key_configured: true },
+  };
+  const relaySummary = builtinJevSummary(relayOnly);
+  assert.match(relaySummary, /只支持官方 OpenRouter \/ 本地 Jev/, `自定义中转必须明确提示不支持加工反馈：${relaySummary}`);
+  assert.doesNotMatch(relaySummary, /加工反馈开/, `自定义中转不可用时不得报“加工反馈开”：${relaySummary}`);
+
+  // 3) 源码护栏：BuiltinJevGroup 与 JevSettingsSection 不得写死“固定 1.13”或硬编码初始 1.13
+  const dir = path.dirname(fileURLToPath(import.meta.url));
+  const jevGroupSrc = readFileSync(path.join(dir, "../src/components/voice-builtin/BuiltinJevGroup.jsx"), "utf8");
+  const jevSectionSrc = readFileSync(path.join(dir, "../src/components/JevSettingsSection.jsx"), "utf8");
+  assert.match(jevGroupSrc, /只支持官方 OpenRouter/, "BuiltinJevGroup 须明确提示自定义中转不支持加工反馈");
+  assert.doesNotMatch(jevSectionSrc, /useState\("typesafe\/jev-1\.13"\)/, "JevSettingsSection 不得写死初始 1.13 模型");
 });

@@ -1,6 +1,9 @@
 // Home Assistant 客户端预校验：规则对照 crates/moss-voice/src/settings.rs 的 BuiltinHomeAssistant 校验。
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import path from "node:path";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
 import {
   HOME_ALIAS_MAX_CHARS,
   HOME_BASE_URL_MAX_BYTES,
@@ -8,6 +11,8 @@ import {
   homeBaseUrlError,
   pickHomeAlias,
 } from "../src/homeSettingsRules.js";
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 test("地址只接受无账号、参数、片段、子路径、512 字节以内且无控制字符的 HTTPS", () => {
   // 恰好 512 字节（ASCII 单字节标签）可通过
@@ -92,4 +97,29 @@ test("别名：控制字符被清掉，超长实体 ID 的兜底别名不像实�
   const alias = pickHomeAlias({ entity_id: entityId, name: "x".repeat(70) }, new Set(["x".repeat(64)]));
   assert.ok(Array.from(alias).length <= HOME_ALIAS_MAX_CHARS);
   assert.equal(aliasLooksLikeEntityId(alias), false);
+});
+
+test("VoiceHomeCard 保存白名单后须按后端返回值同步只读与控制开关状态", async () => {
+  const rules = await import("../src/homeSettingsRules.js");
+  assert.equal(typeof rules.homeSavePermissionState, "function", "须提供统一的保存回执开关状态解析函数");
+  assert.deepEqual(
+    rules.homeSavePermissionState({ voice_read_enabled: false, voice_control_enabled: false }),
+    { voiceReadEnabled: false, voiceControlEnabled: false },
+  );
+  assert.deepEqual(
+    rules.homeSavePermissionState({ voice_read_enabled: true, voice_control_enabled: true }),
+    { voiceReadEnabled: true, voiceControlEnabled: true },
+  );
+  assert.deepEqual(
+    rules.homeSavePermissionState({ revision: 2, settings: {} }),
+    { voiceReadEnabled: false, voiceControlEnabled: false },
+    "旧模拟回执未带开关字段时按未开启处理",
+  );
+
+  const src = readFileSync(path.join(__dirname, "../src/components/VoiceHomeCard.jsx"), "utf8");
+  const saveStart = src.indexOf("const save = async () => {");
+  assert.ok(saveStart >= 0, "未找到 VoiceHomeCard.save()");
+  const saveBlock = src.slice(saveStart, saveStart + 1200);
+  assert.match(saveBlock, /setVoiceReadEnabled\(/, "save() 必须同步更新 voiceReadEnabled");
+  assert.match(saveBlock, /setVoiceControlEnabled\(/, "save() 必须同步更新 voiceControlEnabled");
 });

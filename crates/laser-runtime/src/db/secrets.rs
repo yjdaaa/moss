@@ -4,6 +4,30 @@ use rusqlite::{OptionalExtension, params};
 
 use super::{RuntimeDb, SchemaError};
 
+const HOME_READ_CONSENT_SECRET: &str = "voice.homeassistant.voice_read_consent";
+const HOME_CONTROL_CONSENT_SECRET: &str = "voice.homeassistant.voice_control_consent";
+
+fn expire_open_home_control_approvals_tx(
+    tx: &rusqlite::Transaction<'_>,
+    now: f64,
+) -> Result<usize, SchemaError> {
+    Ok(tx.execute(
+        "UPDATE approvals SET status='expired',updated_at=?1 WHERE kind='home_control' AND status IN ('pending','approved')",
+        params![now],
+    )?)
+}
+
+fn revoke_all_home_consents_and_expire_approvals_tx(
+    tx: &rusqlite::Transaction<'_>,
+    now: f64,
+) -> Result<usize, SchemaError> {
+    tx.execute(
+        "DELETE FROM app_secrets WHERE name IN (?1,?2)",
+        params![HOME_READ_CONSENT_SECRET, HOME_CONTROL_CONSENT_SECRET],
+    )?;
+    expire_open_home_control_approvals_tx(tx, now)
+}
+
 impl RuntimeDb {
     /// NV15 desktop-owned HA token store, separate from voice JSON settings.
     /// The caller never receives the bearer token, only its presence and
@@ -116,12 +140,72 @@ impl RuntimeDb {
         // Both voice-read and HomeControl grants were bound to the old
         // credential revision. Delete them in the same transaction as the
         // token rotation; re-entering the old value never restores authority.
-        tx.execute("DELETE FROM app_secrets WHERE name IN ('voice.homeassistant.voice_read_consent','voice.homeassistant.voice_control_consent')", [])?;
         // A token can be replaced without changing the entity policy, but all
         // outstanding HomeControl approvals must be made stale immediately.
-        tx.execute("UPDATE approvals SET status='expired',updated_at=?1 WHERE kind='home_control' AND status IN ('pending','approved')",params![now])?;
+        revoke_all_home_consents_and_expire_approvals_tx(&tx, now)?;
         tx.commit()?;
         Ok(Some(next))
+    }
+
+    /// 白名单配置更新成功后同步撤销旧版语音只读/控制授权，并把 SQLite 中未结的 `home_control` 审批置为 `expired`。
+    pub fn revoke_home_policy_grants_and_expire_approvals(
+        &self,
+        now: f64,
+    ) -> Result<usize, SchemaError> {
+        if !now.is_finite() || now < 0.0 {
+            return Err(SchemaError::InvalidRecord("家居授权撤销时间无效".into()));
+        }
+        let tx = rusqlite::Transaction::new_unchecked(
+            &self.connection,
+            rusqlite::TransactionBehavior::Immediate,
+        )?;
+        let expired = revoke_all_home_consents_and_expire_approvals_tx(&tx, now)?;
+        tx.commit()?;
+        Ok(expired)
+    }
+
+    /// 关闭家居语音控制授权时同事务删除控制授权并把 SQLite 中未结的 `home_control` 审批置为 `expired`（保留语音只读授权）。
+    pub fn revoke_home_control_consent_and_expire_approvals(
+        &self,
+        now: f64,
+    ) -> Result<usize, SchemaError> {
+        if !now.is_finite() || now < 0.0 {
+            return Err(SchemaError::InvalidRecord("家居控制撤销时间无效".into()));
+        }
+        let tx = rusqlite::Transaction::new_unchecked(
+            &self.connection,
+            rusqlite::TransactionBehavior::Immediate,
+        )?;
+        tx.execute(
+            "DELETE FROM app_secrets WHERE name=?1",
+            params![HOME_CONTROL_CONSENT_SECRET],
+        )?;
+        let expired = expire_open_home_control_approvals_tx(&tx, now)?;
+        tx.commit()?;
+        Ok(expired)
+    }
+
+    /// 写入新的家居语音控制授权并同事务过期任何残留的旧未结 `home_control` 审批（新 nonce 会令旧指纹失效）。
+    pub fn set_home_control_consent_and_expire_approvals(
+        &self,
+        grant: &str,
+        now: f64,
+    ) -> Result<usize, SchemaError> {
+        if !now.is_finite() || now < 0.0 {
+            return Err(SchemaError::InvalidRecord("家居控制授权时间无效".into()));
+        }
+        let tx = rusqlite::Transaction::new_unchecked(
+            &self.connection,
+            rusqlite::TransactionBehavior::Immediate,
+        )?;
+        tx.execute(
+            "INSERT INTO app_secrets(name,value,updated_at) VALUES(?1,?2,?3)
+             ON CONFLICT(name) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at",
+            params![HOME_CONTROL_CONSENT_SECRET, grant, now],
+        )?;
+        let expired = expire_open_home_control_approvals_tx(&tx, now)?;
+        tx.commit()?;
+        Ok(expired)
     }
 
     /// Only the trusted internal HA connector may request decrypted credentials.
@@ -197,8 +281,7 @@ impl RuntimeDb {
             params![cipher, now],
         )?;
         tx.execute("INSERT INTO app_secrets(name,value,updated_at) VALUES('voice.homeassistant.token_revision',?1,?2) ON CONFLICT(name) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at",params![(current+1).to_string(),now])?;
-        tx.execute("DELETE FROM app_secrets WHERE name IN ('voice.homeassistant.voice_read_consent','voice.homeassistant.voice_control_consent')", [])?;
-        tx.execute("UPDATE approvals SET status='expired',updated_at=?1 WHERE kind='home_control' AND status IN ('pending','approved')",params![now])?;
+        revoke_all_home_consents_and_expire_approvals_tx(&tx, now)?;
         tx.commit()?;
         Ok(true)
     }

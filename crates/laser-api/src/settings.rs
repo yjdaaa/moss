@@ -1,6 +1,6 @@
-pub(crate) const JEV_API_KEY_SECRET: &str = "jev_api_key";
-pub(crate) const DEFAULT_JEV_ENDPOINT: &str = laser_contracts::OPENROUTER_DECISIONS_URL;
-pub(crate) const JEV_MODEL: &str = "typesafe/jev-1.13";
+pub(crate) const JEV_API_KEY_SECRET: &str = laser_runtime::jev_feedback::JEV_API_KEY_SECRET;
+pub(crate) const DEFAULT_JEV_ENDPOINT: &str = laser_runtime::jev_feedback::DEFAULT_JEV_ENDPOINT;
+pub(crate) const JEV_MODEL: &str = laser_runtime::jev_feedback::DEFAULT_JEV_MODEL;
 
 pub(crate) fn normalize_mcp_endpoint(value: &str) -> Option<String> {
     laser_contracts::parse_mcp_endpoint_url(value)

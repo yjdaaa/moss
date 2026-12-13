@@ -4,6 +4,13 @@
 
 ## [Unreleased]
 
+### 修复 Jev 加工反馈界面显示就绪而后端用不上、家居保存白名单后残留无法批准的待批单（2026-12-13）
+
+- **现象**：语音中心切到 DeepSeek 对话或只配了自定义中转时仍显示“加工反馈已就绪”，实际 `/api/feedback` 拿不到密钥静默退回本地规则，多处写死“固定 1.13”；家居保存所选设备或关闭语音控制后，顶栏与审批中心一直挂着一条批准按钮置灰的待批单，家居卡开关状态显示反了。
+- **根因与修复**：新增 `laser_runtime::jev_feedback::resolve_jev_feedback_config`，`/api/feedback`、`/api/jev/status`、`/api/jev/test` 与语音中心状态共用同一规则（本地 Jev 优先，云端只连官方 OpenRouter，按同口径复用 OpenRouter 密钥，自定义中转明确提示不支持），显示实际模型名，调试输出遮密钥；家居保存白名单、关闭或重新授权控制时在同一事务里把 SQLite 未结的 home_control 待批单置为过期，前端按返回值同步开关。
+- **验证**：新增 `c2_1_feedback_status_and_test_reuse_non_active_openrouter_llm_key…`、`c2_1_jev_feedback_status_matches_laser_api_across_relay_edit_and_deepseek_switch`、`consent_disable_expires_open_home_control_approvals_in_sqlite…`、`home_save_and_control_disable_expire_sqlite_home_control_approvals` 与前端单测，修前均失败；`node scripts/verify.mjs --finish` 全部通过（2165 项 Rust 测试、711 项前端单测、浏览器测试、回环 E2E 与本机快更）。未用真实 OpenRouter 账号与 Home Assistant 实测。
+- **关联**：`crates/laser-runtime/src/{jev_feedback,db/secrets}.rs`、`crates/laser-api/src/{feedback,settings}.rs`、`crates/laser-api/src/routes/system.rs`、`crates/moss-voice-host/src/builtin/{laya_jev,status,home}.rs`、`crates/moss-home/src/lib.rs`、`frontend/src/{voiceState/jev,homeSettingsRules}.js`、`docs/developer/{safety,api-contracts}.md`。
+
 ### 修复空跑时确认框不提示、点射回执谎报出光，数字孪生跨通道串台并轮询未连串口等 7 处显示一套用另一套（2026-12-13）
 
 - **现象**：空跑时 5 类开刻确认框没有提示、点射 / 走边框回执仍说出光、限速显示是实际下发的 2 倍；数字孪生选中未连通道时画另一台机器的坐标并每 2 秒打开未连串口；画板气泵刷新后永久变灰；反馈重生成偷换雕刻路线、漏通信警告；表面通用材料跨页报 400 或被 3mm 档遮蔽；最近任务回填强开自定义；同 G-code 换标尺命中旧 3D 包；手机握手换机不清旧档案。

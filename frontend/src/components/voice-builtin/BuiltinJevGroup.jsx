@@ -24,6 +24,7 @@ import {
   isOpenRouterHttpsUrl,
   isSpecificLocalJevInstalled,
   jevCloudProfiles,
+  jevFeedbackView,
   jevFingerprint,
   jevModelError,
   jevUrlError,
@@ -111,6 +112,7 @@ function BuiltinJevGroup({ builtin }) {
 
   const sourceView = builtinSectionSourceView("jev", status);
   const localOn = sourceView.localOn;
+  const feedbackView = jevFeedbackView(status);
   const rawJevModel = status?.local?.settings?.jev_model || status?.jev?.model || DEFAULT_JEV_MODEL;
   const activeLocalId = canonicalLocalJevModel(rawJevModel);
   const isCurrentLocal = Boolean(activeLocalId);
@@ -622,8 +624,22 @@ function BuiltinJevGroup({ builtin }) {
             onChange={(e) => update("feedback_enabled", e.target.checked)}
             id="voice-builtin-jev-feedback-enabled"
           />
-          <span>加工反馈判断（用同把密钥与当前 Jev 模型判断“太焦、太浅、切不透”并给调参建议）</span>
+          <span>
+            {!localOn && !isOpenRouterOrigin
+              ? "加工反馈判断（只支持官方 OpenRouter / 本地 Jev；自定义中转仅用于语音筛选）"
+              : "加工反馈判断（用同把密钥与当前 Jev 模型判断“太焦、太浅、切不透”并给调参建议）"}
+          </span>
         </label>
+        {!localOn && !isOpenRouterOrigin && form.feedback_enabled && (
+          <div
+            className={feedbackView.ready ? "voice-muted voice-wide" : "voice-hint voice-hint--warn voice-wide"}
+            id="voice-builtin-jev-feedback-note"
+          >
+            {feedbackView.ready
+              ? `当前自定义中转仅用于语音筛选；加工反馈将使用已配置的官方 OpenRouter（${feedbackView.model}）。`
+              : "加工反馈只支持官方 OpenRouter / 本地 Jev，当前自定义中转不用于加工反馈，触发时将退回本地规则。"}
+          </div>
+        )}
       </div>
       {/* n213 ⑤：选好预设只要填密钥；备注名、接口地址、模型名放进“高级”，改过默认或测试出错时自动展开 */}
       <AdvancedFold

@@ -4,6 +4,7 @@ pub mod context_store;
 pub mod db;
 pub mod firmware_store;
 mod home_secret;
+pub mod jev_feedback;
 pub mod knowledge_store;
 pub mod paths;
 pub mod process_trace;

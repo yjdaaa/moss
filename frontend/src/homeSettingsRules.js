@@ -63,3 +63,11 @@ export function pickHomeAlias(item, taken) {
   // 实体 ID 本身也放不下：把“.”换成空格再截断，避开“像实体 ID”的限制；仍冲突就交给保存时的后端校验报错
   return clip(entityId.replace(".", " "), HOME_ALIAS_MAX_CHARS);
 }
+
+/** 根据后端 `voice_home_save` 回执同步只读与控制开关状态（缺失字段时按已撤销 `false` 处理）。 */
+export function homeSavePermissionState(result) {
+  return {
+    voiceReadEnabled: Boolean(result?.voice_read_enabled),
+    voiceControlEnabled: Boolean(result?.voice_control_enabled),
+  };
+}

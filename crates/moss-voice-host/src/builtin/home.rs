@@ -185,23 +185,27 @@ impl BuiltinVoice {
         let next: BuiltinHomeAssistant = serde_json::from_value(object["settings"].clone())
             .map_err(|_| invalid("实体白名单格式无效或有禁止字段"))?;
         self.home_control
-            .fence_sensitive_change(|| {
+            .fence_sensitive_change(|| -> Result<(), CenterError> {
                 moss_voice::settings::save_home_offline(&self.settings_file(), &next, revision)
+                    .map_err(|error| match error {
+                        HomeOfflineError::Invalid(message) => invalid(message),
+                        HomeOfflineError::Conflict => CenterError::new(
+                            "home_conflict",
+                            409,
+                            "白名单已在其他窗口修改，请重新加载后再保存",
+                        ),
+                        HomeOfflineError::Storage(_) => CenterError::new(
+                            "home_save_failed",
+                            500,
+                            "Home Assistant 配置保存失败；原设置未被覆盖",
+                        ),
+                    })?;
+                let db = self.host.db.lock().map_err(|_| internal("数据库锁失败"))?;
+                db.revoke_home_policy_grants_and_expire_approvals(now())
+                    .map_err(|_| internal("白名单已保存，但清理旧家居待审批失败"))?;
+                Ok(())
             })
-            .map_err(|_| internal("无法安全撤销在途家居授权"))?
-            .map_err(|error| match error {
-                HomeOfflineError::Invalid(message) => invalid(message),
-                HomeOfflineError::Conflict => CenterError::new(
-                    "home_conflict",
-                    409,
-                    "白名单已在其他窗口修改，请重新加载后再保存",
-                ),
-                HomeOfflineError::Storage(_) => CenterError::new(
-                    "home_save_failed",
-                    500,
-                    "Home Assistant 配置保存失败；原设置未被覆盖",
-                ),
-            })?;
+            .map_err(|_| internal("无法安全撤销在途家居授权"))??;
         Ok(self.home_status())
     }
 
@@ -792,5 +796,230 @@ mod tests {
             let error = discover_scope(Some(&bad)).unwrap_err();
             assert_eq!(error.code, "home_invalid", "{bad}");
         }
+    }
+
+    #[test]
+    fn home_save_and_control_disable_expire_sqlite_home_control_approvals() {
+        use laser_api::approval::{ApprovalService, NewApproval};
+        use laser_contracts::{ApprovalConnection, ApprovalKind, ApprovalSource, ApprovalStatus};
+
+        let temp = tempfile::tempdir().unwrap();
+        let host = Arc::new(
+            laser_host::HostApplication::init_with_runtime_dir(Some(temp.path())).unwrap(),
+        );
+        let builtin = init(Some(host.clone())).0.unwrap();
+
+        let saved1 = builtin
+            .home_save(&serde_json::json!({
+                "expected_revision": 0,
+                "settings": {
+                    "enabled": false,
+                    "base_url": "https://ha.example.test/",
+                    "entities": [{
+                        "entity_id": "light.desk",
+                        "alias": "书桌灯",
+                        "enabled": true,
+                        "policy": "ask",
+                        "media": []
+                    }]
+                }
+            }))
+            .unwrap();
+        let rev1 = saved1["revision"].as_u64().unwrap();
+        let tok1 = builtin
+            .home_token_save(&serde_json::json!({
+                "action": "set",
+                "expected_revision": 0,
+                "value": "synthetic-home-token-not-real-credentials"
+            }))
+            .unwrap();
+        let cred1 = tok1["credential_revision"].as_u64().unwrap();
+        let read_on = builtin
+            .home_voice_consent(&serde_json::json!({
+                "enabled": true,
+                "policy_revision": rev1,
+                "credential_revision": cred1
+            }))
+            .unwrap();
+        assert_eq!(read_on["voice_read_enabled"], true);
+        let ctrl_on = builtin
+            .home_control_consent(&serde_json::json!({
+                "enabled": true,
+                "confirmed": true,
+                "policy_revision": rev1,
+                "credential_revision": cred1
+            }))
+            .unwrap();
+        assert_eq!(ctrl_on["voice_control_enabled"], true);
+
+        let service = ApprovalService::new(host.db.clone());
+        {
+            let db = host.db.lock().unwrap();
+            db.voice_device_seen("synthetic-device", "synthetic-client", "", "", "", now())
+                .unwrap();
+        }
+        host.api_service
+            .set_voice_device_status(
+                "synthetic-device",
+                laser_runtime::VOICE_DEVICE_ALLOWED,
+                now(),
+            )
+            .unwrap();
+        host.api_service
+            .register_voice_session("synthetic-device", "synthetic-client", "synthetic-session")
+            .unwrap();
+        let voice_permit = host
+            .api_service
+            .external_voice_permit(&laser_contracts::CallerContext::Voice {
+                device_id: "synthetic-device".into(),
+                session_id: "synthetic-session".into(),
+            })
+            .unwrap();
+        let create_pending_home = |policy: u64, credential: u64| {
+            let facts = serde_json::json!({
+                "path": "/api/services/light/turn_on",
+                "body": {"entity_id": "light.desk"},
+                "policy": policy,
+                "credential": credential
+            })
+            .as_object()
+            .unwrap()
+            .clone();
+            service
+                .create(NewApproval {
+                    owner: Some("synthetic-session".into()),
+                    voice_permit: Some(voice_permit.clone()),
+                    kind: ApprovalKind::HomeControl,
+                    target_record: "light.desk".into(),
+                    source: ApprovalSource::Voice,
+                    session_id: Some("synthetic-device".into()),
+                    request_id: None,
+                    summary: "打开书桌灯".into(),
+                    facts: facts.clone(),
+                    connection: ApprovalConnection::Home {
+                        fingerprint: "f".repeat(64),
+                    },
+                    request: facts,
+                    client: "voice:synthetic-device".into(),
+                    removed_fields: vec![],
+                })
+                .unwrap()
+                .approval_id
+        };
+        let home_approval_1 = create_pending_home(rev1, cred1);
+        let framing_approval = service
+            .create(NewApproval {
+                owner: None,
+                voice_permit: None,
+                kind: ApprovalKind::Framing,
+                target_record: "framing".into(),
+                source: ApprovalSource::Lan,
+                session_id: Some("lan-1".into()),
+                request_id: None,
+                summary: "无关走边框".into(),
+                facts: serde_json::Map::new(),
+                connection: ApprovalConnection::Network {
+                    host: "192.0.2.10".into(),
+                    port: 23,
+                },
+                request: serde_json::Map::new(),
+                client: "lan:test".into(),
+                removed_fields: vec![],
+            })
+            .unwrap()
+            .approval_id;
+
+        // 版本冲突失败时不得误过期 SQLite 里的现有待批单
+        let conflict = builtin.home_save(&serde_json::json!({
+            "expected_revision": rev1 + 9,
+            "settings": {
+                "enabled": false,
+                "base_url": "https://ha.example.test/",
+                "entities": []
+            }
+        }));
+        assert!(conflict.is_err());
+        assert_eq!(
+            service.get(&home_approval_1).unwrap().status,
+            ApprovalStatus::Pending
+        );
+
+        // 保存新白名单：返回 voice_read_enabled=false / voice_control_enabled=false，且 SQLite 未结 home_control 单全部置为 expired
+        let saved2 = builtin
+            .home_save(&serde_json::json!({
+                "expected_revision": rev1,
+                "settings": {
+                    "enabled": false,
+                    "base_url": "https://ha.example.test/",
+                    "entities": [{
+                        "entity_id": "light.desk",
+                        "alias": "主桌灯",
+                        "enabled": true,
+                        "policy": "ask",
+                        "media": []
+                    }]
+                }
+            }))
+            .unwrap();
+        let rev2 = saved2["revision"].as_u64().unwrap();
+        assert_eq!(saved2["voice_read_enabled"], false);
+        assert_eq!(saved2["voice_control_enabled"], false);
+        assert_eq!(
+            service.get(&home_approval_1).unwrap().status,
+            ApprovalStatus::Expired,
+            "保存白名单后 SQLite 里的 home_control 待批单必须同步置为 expired"
+        );
+        let pending_home_count = service
+            .list_active_readonly(Some(ApprovalStatus::Pending), 50)
+            .unwrap()
+            .into_iter()
+            .filter(|r| r.kind == ApprovalKind::HomeControl)
+            .count();
+        assert_eq!(pending_home_count, 0, "保存白名单后待批单数应为 0");
+        assert_eq!(
+            service.get(&framing_approval).unwrap().status,
+            ApprovalStatus::Pending,
+            "保存家居白名单不得影响其他类别待批单"
+        );
+
+        // 重新开启只读与控制后再关闭语音控制：SQLite 未结 home_control 单置为 expired，且保留只读授权
+        builtin
+            .home_voice_consent(&serde_json::json!({
+                "enabled": true,
+                "policy_revision": rev2,
+                "credential_revision": cred1
+            }))
+            .unwrap();
+        builtin
+            .home_control_consent(&serde_json::json!({
+                "enabled": true,
+                "confirmed": true,
+                "policy_revision": rev2,
+                "credential_revision": cred1
+            }))
+            .unwrap();
+        let home_approval_2 = create_pending_home(rev2, cred1);
+        let disabled = builtin
+            .home_control_consent(&serde_json::json!({
+                "enabled": false,
+                "confirmed": true,
+                "policy_revision": rev2,
+                "credential_revision": cred1
+            }))
+            .unwrap();
+        assert_eq!(disabled["voice_control_enabled"], false);
+        assert_eq!(disabled["voice_read_enabled"], true);
+        assert_eq!(
+            service.get(&home_approval_2).unwrap().status,
+            ApprovalStatus::Expired,
+            "关闭语音控制后 SQLite 里的 home_control 待批单必须同步置为 expired"
+        );
+        let pending_home_after = service
+            .list_active_readonly(Some(ApprovalStatus::Pending), 50)
+            .unwrap()
+            .into_iter()
+            .filter(|r| r.kind == ApprovalKind::HomeControl)
+            .count();
+        assert_eq!(pending_home_after, 0);
     }
 }

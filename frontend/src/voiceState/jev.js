@@ -180,6 +180,64 @@ export function builtinJevKeyPlaceholder(status, selectedProfile = null, current
   return isOpenRouterHttpsUrl(effectiveUrl) ? "未设置（请输入 OpenRouter API Key）" : "未设置（请输入该服务 API Key）";
 }
 
+/** 加工反馈的生效视图：优先采用后端统一解析器返回的 feedback_* 字段，兼容未带该字段的旧状态对象。 */
+export function jevFeedbackView(status) {
+  const jev = status?.jev || {};
+  const rawModel = jev.model || status?.local?.settings?.jev_model || DEFAULT_JEV_MODEL;
+  const localId = canonicalLocalJevModel(rawModel);
+  const isLocal = Boolean(localId);
+  const profiles = jevCloudProfiles(status);
+  const activeProfile = profiles.find((p) => p.id === jev.active_id) || profiles[0] || null;
+  const activeUrl = activeProfile?.url || jev.url || DEFAULT_JEV_DECISIONS_URL;
+  const isOfficialOr = isOpenRouterHttpsUrl(activeUrl);
+
+  if (typeof jev.feedback_ready === "boolean") {
+    const fallbackModel = isLocal ? localId : DEFAULT_JEV_MODEL;
+    return {
+      ready: jev.feedback_ready,
+      model: String(jev.feedback_model || fallbackModel).trim() || fallbackModel,
+      source: String(jev.feedback_source || ""),
+      reason: String(jev.feedback_reason || ""),
+      isLocal,
+      isOfficialOr,
+    };
+  }
+  if (isLocal) {
+    const installed = isSpecificLocalJevInstalled(status, localId);
+    return {
+      ready: installed,
+      model: localId,
+      source: "local_jev",
+      reason: installed ? "" : "本地 Jev 模型尚未下载",
+      isLocal: true,
+      isOfficialOr: false,
+    };
+  }
+  if (isOfficialOr) {
+    const ready = Boolean(jev.key_set || jev.openrouter_llm_key_set || status?.local?.jev_key_configured);
+    return {
+      ready,
+      model: rawModel || DEFAULT_JEV_MODEL,
+      source: jev.key_set ? "openrouter" : jev.openrouter_llm_key_set ? "openrouter_llm_reuse" : "unconfigured",
+      reason: ready ? "" : "未配置官方 OpenRouter API Key",
+      isLocal: false,
+      isOfficialOr: true,
+    };
+  }
+  const hasSavedOrProfile = profiles.some(
+    (p) => isOpenRouterHttpsUrl(p.url || DEFAULT_JEV_DECISIONS_URL) && Boolean(p.key_set),
+  );
+  const ready = Boolean(hasSavedOrProfile || jev.openrouter_llm_key_set);
+  return {
+    ready,
+    model: DEFAULT_JEV_MODEL,
+    source: hasSavedOrProfile ? "openrouter_fallback" : jev.openrouter_llm_key_set ? "openrouter_llm_reuse" : "unconfigured",
+    reason: ready ? "" : "加工反馈只支持官方 OpenRouter / 本地 Jev，当前自定义中转不用于加工反馈",
+    isLocal: false,
+    isOfficialOr: false,
+  };
+}
+
 export function builtinJevSummary(status) {
   const rawModel = status?.jev?.model || status?.local?.settings?.jev_model || DEFAULT_JEV_MODEL;
   const isLocal = isLocalJevModel(rawModel);
@@ -201,19 +259,31 @@ export function builtinJevSummary(status) {
   if (!voiceOn && feedbackOn && isLocal) {
     return cloudKeyReady ? `加工反馈开（本地模型） · 云端设置作备用${multiSuffix}` : "加工反馈开（本地模型）";
   }
-  if (!cloudKeyReady) return "未配置";
+  const fb = jevFeedbackView(status);
+  if (!cloudKeyReady && !(feedbackOn && fb.ready)) {
+    if (feedbackOn && !fb.ready && !isOfficialOr) {
+      return "加工反馈未就绪（只支持官方 OpenRouter / 本地 Jev）";
+    }
+    return "未配置";
+  }
   const model = isLocal ? DEFAULT_JEV_MODEL : rawModel;
   const displayTarget =
     activeProfile && (activeProfile.name || profiles.length > 1)
       ? `${formatCloudProfileLabel(activeProfile, "jev")}${multiSuffix}`
       : model;
-  const scopes = [
-    voiceOn ? "语音筛选开" : "",
-    feedbackOn ? "加工反馈开（固定 1.13）" : "",
-  ].filter(Boolean);
+  const feedbackScope = !feedbackOn
+    ? ""
+    : !fb.ready
+      ? !isOfficialOr
+        ? "加工反馈未就绪（只支持官方 OpenRouter / 本地 Jev）"
+        : "加工反馈未就绪（缺官方 OpenRouter 密钥）"
+      : !isOfficialOr
+        ? `加工反馈开（官方 OpenRouter · ${fb.model}）`
+        : `加工反馈开（${fb.model}）`;
   if (!voiceOn && feedbackOn) {
-    return `加工反馈开（固定 1.13） · 语音待用 ${displayTarget}`;
+    return `${feedbackScope} · 语音待用 ${displayTarget}`;
   }
+  const scopes = [voiceOn ? "语音筛选开" : "", feedbackScope].filter(Boolean);
   return scopes.length ? `${scopes.join(" + ")} · ${displayTarget}` : `已配密钥（未启用） · ${displayTarget}`;
 }
 

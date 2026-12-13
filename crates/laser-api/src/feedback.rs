@@ -250,6 +250,7 @@ fn parse_answer(value: &Value) -> Result<Value, String> {
     }))
 }
 
+#[cfg(test)]
 pub(super) fn call_jev(endpoint: &str, api_key: &str, state: &Value) -> Result<Value, String> {
     call_jev_with_model(endpoint, api_key, JEV_MODEL, state)
 }
@@ -320,34 +321,33 @@ fn decision_source(used_local_jev: bool) -> &'static str {
     }
 }
 
-fn local_jev_upstream_model(raw: &str) -> Option<&'static str> {
-    let m = raw.trim();
-    if m.eq_ignore_ascii_case("laya_multilingual")
-        || m.eq_ignore_ascii_case("laya/multilingual")
-        || m.eq_ignore_ascii_case("convaiinnovations/laya-multilingual")
-        || m.eq_ignore_ascii_case("local/laya-multilingual")
-    {
-        return Some("multilingual");
+#[cfg(test)]
+use laser_runtime::jev_feedback::{
+    has_reusable_openrouter_llm_profile as can_reuse_openrouter_llm_key,
+    is_valid_openrouter_jev_model, local_jev_upstream_model,
+};
+pub(crate) use laser_runtime::jev_feedback::{is_openrouter_https_url, parsed_voice_jev_profiles};
+
+#[cfg(test)]
+fn openrouter_feedback_jev_model<'a>(
+    settings: &Map<String, Value>,
+    raw_jev_model: Option<&'a str>,
+) -> &'a str {
+    let (profiles, active_id) = parsed_voice_jev_profiles(settings);
+    let active_cloud_is_openrouter = match active_id.as_deref() {
+        Some(aid) => profiles
+            .iter()
+            .find(|p| p.id == aid)
+            .is_none_or(|p| is_openrouter_https_url(&p.url)),
+        None => true,
+    };
+    if !active_cloud_is_openrouter {
+        return JEV_MODEL;
     }
-    if m.eq_ignore_ascii_case("onejev_1_6_0_8b")
-        || m.eq_ignore_ascii_case("OmniJev/OneJev1.6-0.8B")
-        || m.eq_ignore_ascii_case("onejev1.6-0.8b")
-        || m.eq_ignore_ascii_case("onejev-1.6-0.8b")
-        || m.eq_ignore_ascii_case("local/onejev-1.6-0.8b")
-        || m.eq_ignore_ascii_case("onejev_1_6_4b")
-        || m.eq_ignore_ascii_case("OmniJev/OneJev1.6-4B")
-        || m.eq_ignore_ascii_case("onejev1.6-4b")
-        || m.eq_ignore_ascii_case("onejev-1.6-4b")
-        || m.eq_ignore_ascii_case("local/onejev-1.6-4b")
-        || m.eq_ignore_ascii_case("onejev_1_6_9b")
-        || m.eq_ignore_ascii_case("OmniJev/OneJev1.6-9B")
-        || m.eq_ignore_ascii_case("onejev1.6-9b")
-        || m.eq_ignore_ascii_case("onejev-1.6-9b")
-        || m.eq_ignore_ascii_case("local/onejev-1.6-9b")
-    {
-        return Some("jev-latest");
+    match raw_jev_model {
+        Some(m) if is_valid_openrouter_jev_model(m) => m,
+        _ => JEV_MODEL,
     }
-    None
 }
 
 /// 过程记录里反馈类别的中文说法（n110：原先直接写代码值）。
@@ -522,149 +522,6 @@ fn recommendation(class: &str, params: Params) -> Value {
     .json()
 }
 
-pub(crate) fn is_openrouter_https_url(raw: &str) -> bool {
-    let trimmed = raw.trim();
-    if trimmed.chars().any(char::is_whitespace) {
-        return false;
-    }
-    let Some(after_scheme) = trimmed
-        .get(..8)
-        .filter(|prefix| prefix.eq_ignore_ascii_case("https://"))
-        .and_then(|_| trimmed.get(8..))
-    else {
-        return false;
-    };
-    let authority_end = after_scheme
-        .find(['/', '?', '#'])
-        .unwrap_or(after_scheme.len());
-    let authority = &after_scheme[..authority_end];
-    if authority.is_empty() || authority.contains('@') || authority.contains('\\') {
-        return false;
-    }
-    let (host, port_ok) = match authority.split_once(':') {
-        None => (authority, true),
-        Some((h, "443")) => (h, true),
-        Some(_) => ("", false),
-    };
-    port_ok && host.eq_ignore_ascii_case("openrouter.ai")
-}
-
-pub(crate) fn is_valid_openrouter_jev_model(raw: &str) -> bool {
-    let trimmed = raw.trim();
-    let Some(suffix) = trimmed.strip_prefix("typesafe/jev-") else {
-        return false;
-    };
-    !suffix.is_empty()
-        && trimmed.len() <= 64
-        && !suffix.contains("..")
-        && suffix
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
-}
-
-/// 解析 `settings.json` 中 `voice.builtin_jev` 的有效云端供应商列表 `(id, url)` 与当前激活项 `active_id`
-/// （规则与 `moss_voice::settings::BuiltinJevCloud::sync_profiles` 保持一致）。
-pub(crate) fn parsed_voice_jev_profiles(
-    settings: &Map<String, Value>,
-) -> (Vec<(String, String)>, Option<String>) {
-    let Some(jev_obj) = settings
-        .get("voice")
-        .and_then(|v| v.get("builtin_jev"))
-        .and_then(Value::as_object)
-    else {
-        return (Vec::new(), None);
-    };
-    let mut profiles: Vec<(String, String)> = Vec::new();
-    if let Some(items) = jev_obj.get("profiles").and_then(Value::as_array) {
-        for item in items {
-            let Some(obj) = item.as_object() else {
-                continue;
-            };
-            let id = obj
-                .get("id")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .unwrap_or("");
-            let valid_id = !id.is_empty()
-                && id.len() <= 48
-                && id
-                    .chars()
-                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'));
-            if !valid_id || profiles.iter().any(|(seen, _)| seen == id) || profiles.len() >= 16 {
-                continue;
-            }
-            let raw_url = obj
-                .get("url")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .unwrap_or("");
-            let url = if raw_url.is_empty() {
-                DEFAULT_JEV_ENDPOINT.to_owned()
-            } else {
-                raw_url.to_owned()
-            };
-            profiles.push((id.to_owned(), url));
-        }
-    }
-    let active_id = if profiles.is_empty() {
-        None
-    } else {
-        jev_obj
-            .get("active_profile")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|aid| profiles.iter().any(|(id, _)| id == *aid))
-            .map(str::to_owned)
-            .or_else(|| profiles.first().map(|(id, _)| id.clone()))
-    };
-    (profiles, active_id)
-}
-
-fn openrouter_feedback_jev_model<'a>(
-    settings: &Map<String, Value>,
-    raw_jev_model: Option<&'a str>,
-) -> &'a str {
-    let (profiles, active_id) = parsed_voice_jev_profiles(settings);
-    let active_cloud_is_openrouter = match active_id.as_deref() {
-        Some(aid) => profiles
-            .iter()
-            .find(|(id, _)| id == aid)
-            .is_none_or(|(_, url)| is_openrouter_https_url(url)),
-        None => true,
-    };
-    if !active_cloud_is_openrouter {
-        return JEV_MODEL;
-    }
-    match raw_jev_model {
-        Some(m) if is_valid_openrouter_jev_model(m) => m,
-        _ => JEV_MODEL,
-    }
-}
-
-fn can_reuse_openrouter_llm_key(settings: &Map<String, Value>) -> bool {
-    let Some(llm) = settings
-        .get("voice")
-        .and_then(|v| v.pointer("/builtin_models/llm"))
-        .and_then(Value::as_object)
-    else {
-        return false;
-    };
-    let kind_ok = match llm.get("kind") {
-        None | Some(Value::Null) => true,
-        Some(Value::String(s)) => {
-            let trimmed = s.trim();
-            trimmed.is_empty() || trimmed.eq_ignore_ascii_case("openai")
-        }
-        _ => false,
-    };
-    if !kind_ok {
-        return false;
-    }
-    llm.get("url")
-        .and_then(Value::as_str)
-        .is_some_and(is_openrouter_https_url)
-}
-
 impl ApiService {
     fn feedback_workflow(&self, id: &str) -> Result<Value, String> {
         if let Some(store) = &self.store {
@@ -799,30 +656,17 @@ impl ApiService {
                 }
             }
             let settings = read_runtime_settings(self.runtime_path.as_deref());
-            let enabled = settings
-                .get("jev_enabled")
-                .and_then(Value::as_bool)
-                .unwrap_or(false);
-            let allow_llm_fallback = can_reuse_openrouter_llm_key(&settings);
-            let effective_key = match &self.runtime_db {
+            let resolved = match &self.runtime_db {
                 Some(db) => {
                     let guard = db.lock().map_err(|_| (500, "数据库锁失败".into()))?;
-                    let primary = guard
-                        .get_secret(JEV_API_KEY_SECRET)
-                        .map_err(|_| (500, "密钥读取失败".into()))?
-                        .map(|k| k.trim().to_owned())
-                        .filter(|k| !k.is_empty());
-                    match primary {
-                        Some(k) => Some(k),
-                        None if allow_llm_fallback => guard
-                            .get_secret("voice.llm.main")
-                            .map_err(|_| (500, "密钥读取失败".into()))?
-                            .map(|k| k.trim().to_owned())
-                            .filter(|k| !k.is_empty()),
-                        None => None,
-                    }
+                    laser_runtime::jev_feedback::resolve_jev_feedback_config(
+                        &settings,
+                        Some(&guard),
+                    )
+                    .map_err(|_| (500, "密钥读取失败".into()))?
                 }
-                None => None,
+                None => laser_runtime::jev_feedback::resolve_jev_feedback_config(&settings, None)
+                    .map_err(|_| (500, "密钥读取失败".into()))?,
             };
             let mut state = json!({"feedback_text": text, "original_params": params.json()});
             for key in ["material", "thickness_mm", "laser_mode", "engraving_mode"] {
@@ -834,59 +678,51 @@ impl ApiService {
                     state[key] = value.clone();
                 }
             }
-            let jev_model = settings
-                .get("voice")
-                .and_then(|v| v.pointer("/builtin_local/jev_model"))
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty());
-            let local_upstream = jev_model.and_then(local_jev_upstream_model);
             let mut raw_response = None;
             let mut request_model = None;
-            let decision = if enabled {
-                if let Some(upstream_model) = local_upstream {
-                    request_model = Some(upstream_model);
+            let is_local_jev = resolved.is_local();
+            let decision = if resolved.enabled {
+                if is_local_jev {
+                    request_model = Some(resolved.upstream_model.as_str());
                     call_jev_capture(
-                        "http://127.0.0.1:18090/v1/systemone",
+                        &resolved.endpoint,
                         "moss-local-laya",
-                        upstream_model,
+                        &resolved.upstream_model,
                         &state,
                         &mut raw_response,
                     )
                 } else {
-                    let model_to_use = openrouter_feedback_jev_model(&settings, jev_model);
                     #[cfg(test)]
                     let openrouter_endpoint = self
                         .jev_endpoint_override
                         .as_deref()
-                        .unwrap_or(DEFAULT_JEV_ENDPOINT);
+                        .unwrap_or(resolved.endpoint.as_str());
                     #[cfg(not(test))]
-                    let openrouter_endpoint = DEFAULT_JEV_ENDPOINT;
-                    match effective_key.as_deref() {
+                    let openrouter_endpoint = resolved.endpoint.as_str();
+                    match resolved.api_key() {
                         Some(key) => {
-                            request_model = Some(model_to_use);
+                            request_model = Some(resolved.upstream_model.as_str());
                             call_jev_capture(
                                 openrouter_endpoint,
                                 key,
-                                model_to_use,
+                                &resolved.upstream_model,
                                 &state,
                                 &mut raw_response,
                             )
                         }
-                        None => Err("未配置 OpenRouter API Key".into()),
+                        None => Err(resolved
+                            .unavailable_message()
+                            .unwrap_or("未配置 OpenRouter API Key")
+                            .into()),
                     }
                 }
-            } else if local_upstream.is_some() {
+            } else if is_local_jev {
                 Err("未启用本机 Jev 加工反馈".into())
             } else {
                 Err("未启用 OpenRouter Jev".into())
             };
             let (answer, source, fallback) = match decision {
-                Ok(value) => (
-                    value,
-                    decision_source(local_upstream.is_some()),
-                    Value::Null,
-                ),
+                Ok(value) => (value, decision_source(is_local_jev), Value::Null),
                 Err(error) => (
                     json!({"feedback_type": local_class(text)}),
                     "local_rules",
@@ -2264,5 +2100,259 @@ mod tests {
             }),
         );
         assert_eq!(st_spoof, 400, "{spoof_res}");
+    }
+
+    fn get_json(service: &ApiService, path: &str) -> (u16, Value) {
+        let req = format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n");
+        let raw = service.handle_http(req.as_bytes());
+        let text = String::from_utf8_lossy(&raw);
+        let code = text
+            .lines()
+            .next()
+            .and_then(|l| l.split_whitespace().nth(1))
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(0);
+        let body = text.split_once("\r\n\r\n").map(|(_, b)| b).unwrap_or("");
+        (code, serde_json::from_str(body).unwrap_or(Value::Null))
+    }
+
+    #[test]
+    fn c2_1_feedback_status_and_test_reuse_non_active_openrouter_llm_key_and_report_actual_model() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let endpoint = format!(
+            "http://{}/api/alpha/decisions",
+            listener.local_addr().unwrap()
+        );
+        // 接收 2 次请求：一次 /api/jev/test，一次 /api/feedback
+        let server = std::thread::spawn(move || {
+            for _ in 0..2 {
+                let (mut stream, _) = listener.accept().unwrap();
+                stream
+                    .set_read_timeout(Some(std::time::Duration::from_secs(3)))
+                    .unwrap();
+                let bytes = read_http_request(&mut stream).unwrap();
+                let split = bytes.windows(4).position(|w| w == b"\r\n\r\n").unwrap() + 4;
+                let headers = String::from_utf8_lossy(&bytes[..split]).to_lowercase();
+                assert!(
+                    headers.contains("authorization: bearer sk-or-llm-backup-secret"),
+                    "必须复用 llm_profiles 中已保存的 OpenRouter 密钥：{headers}"
+                );
+                assert!(
+                    !headers.contains("sk-deepseek-active"),
+                    "绝不能把当前激活的 DeepSeek 密钥发给 OpenRouter：{headers}"
+                );
+                let payload: Value = serde_json::from_slice(&bytes[split..]).unwrap();
+                assert_eq!(
+                    payload["model"], "typesafe/jev-1.14",
+                    "请求模型须为实际生效的 typesafe/jev-1.14，不能写死 1.13：{payload}"
+                );
+                let body = json!({
+                    "id": "decision-114",
+                    "model": "typesafe/jev-1.14",
+                    "answers": {
+                        "feedback_type": {
+                            "type": "choice",
+                            "choice": "too_dark",
+                            "confidence": 0.95
+                        }
+                    }
+                })
+                .to_string();
+                write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                )
+                .unwrap();
+            }
+        });
+
+        let temp = tempfile::tempdir().unwrap();
+        std::fs::write(
+            temp.path().join("settings.json"),
+            json!({
+                "jev_enabled": true,
+                "voice": {
+                    "builtin_local": {"jev_model": "typesafe/jev-1.14"},
+                    "builtin_models": {
+                        "llm": {
+                            "kind": "openai",
+                            "url": "https://api.deepseek.com/v1",
+                            "model": "deepseek-chat"
+                        },
+                        "llm_active": "deepseek",
+                        "llm_profiles": [
+                            {
+                                "id": "deepseek",
+                                "name": "DeepSeek",
+                                "kind": "openai",
+                                "url": "https://api.deepseek.com/v1",
+                                "model": "deepseek-chat"
+                            },
+                            {
+                                "id": "or-backup",
+                                "name": "OpenRouter",
+                                "kind": "openai",
+                                "url": "https://openrouter.ai/api/v1",
+                                "model": "openai/gpt-4o-mini"
+                            }
+                        ]
+                    }
+                }
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        let mut svc = service(temp.path(), true);
+        svc.jev_endpoint_override = Some(endpoint);
+        {
+            let db = svc.runtime_db.as_ref().unwrap().lock().unwrap();
+            db.set_secret("voice.llm.main", "sk-deepseek-active", 1.0)
+                .unwrap();
+            db.set_secret("voice.llm.profile.deepseek", "sk-deepseek-active", 1.0)
+                .unwrap();
+            db.set_secret(
+                "voice.llm.profile.or-backup",
+                "sk-or-llm-backup-secret",
+                1.0,
+            )
+            .unwrap();
+        }
+
+        // 1. /api/jev/status 必须报告实际模型 1.14、configured=true、复用来源，且绝不泄露明文密钥
+        let (st_status, jev_status) = get_json(&svc, "/api/jev/status");
+        assert_eq!(st_status, 200, "{jev_status}");
+        assert_eq!(jev_status["result"]["configured"], true, "{jev_status}");
+        assert_eq!(
+            jev_status["result"]["model"], "typesafe/jev-1.14",
+            "{jev_status}"
+        );
+        assert_eq!(
+            jev_status["result"]["source"], "openrouter_llm_reuse",
+            "{jev_status}"
+        );
+        assert!(!jev_status.to_string().contains("sk-or-llm-backup-secret"));
+        assert!(!jev_status.to_string().contains("sk-deepseek-active"));
+
+        // 2. /api/jev/test 使用同一解析器发 typesafe/jev-1.14 与 OpenRouter LLM 密钥
+        let (st_test, test_res) = post(&svc, "/api/jev/test", json!({}));
+        assert_eq!(st_test, 200, "{test_res}");
+
+        // 3. /api/feedback 切到 DeepSeek 后仍成功走 OpenRouter，不静默退回 local_rules
+        let (st_prev, preview) = post(&svc, "/api/draw/preview", draw_input());
+        assert_eq!(st_prev, 200, "{preview}");
+        let wf_id = preview["result"]["workflow_id"].as_str().unwrap();
+        let (st_fb, fb) = post(
+            &svc,
+            "/api/feedback",
+            json!({"workflow_id": wf_id, "feedback_text": "表面发黑了"}),
+        );
+        server.join().unwrap();
+        assert_eq!(st_fb, 200, "{fb}");
+        assert_eq!(fb["result"]["source"], "openrouter", "{fb}");
+        assert_eq!(fb["result"]["feedback_type"], "too_dark", "{fb}");
+        assert!(!fb.to_string().contains("sk-or-llm-backup-secret"));
+    }
+
+    #[test]
+    fn c2_1_custom_relay_only_is_unconfigured_for_feedback_and_local_jev_reports_real_model() {
+        let temp = tempfile::tempdir().unwrap();
+        std::fs::write(
+            temp.path().join("settings.json"),
+            json!({
+                "jev_enabled": true,
+                "voice": {
+                    "builtin_local": {"jev_model": "typesafe/jev-1.14"},
+                    "builtin_jev": {
+                        "active_profile": "relay",
+                        "profiles": [{
+                            "id": "relay",
+                            "name": "自建中转",
+                            "url": "https://jev-relay.example.test/v1/decisions",
+                            "model": "typesafe/jev-1.14"
+                        }]
+                    }
+                }
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        let svc = service(temp.path(), true);
+        {
+            let db = svc.runtime_db.as_ref().unwrap().lock().unwrap();
+            db.set_secret("voice.jev.profile.relay", "sk-relay-secret", 1.0)
+                .unwrap();
+        }
+
+        let (st_status, jev_status) = get_json(&svc, "/api/jev/status");
+        assert_eq!(st_status, 200, "{jev_status}");
+        assert_eq!(jev_status["result"]["configured"], false, "{jev_status}");
+        assert_eq!(
+            jev_status["result"]["source"], "unconfigured",
+            "{jev_status}"
+        );
+        assert_eq!(
+            jev_status["result"]["model"], "typesafe/jev-1.14",
+            "{jev_status}"
+        );
+        assert!(
+            jev_status["result"]["reason"]
+                .as_str()
+                .unwrap_or("")
+                .contains("官方 OpenRouter"),
+            "{jev_status}"
+        );
+
+        let (st_test, test_res) = post(&svc, "/api/jev/test", json!({}));
+        assert_eq!(st_test, 404, "{test_res}");
+
+        let (st_prev, preview) = post(&svc, "/api/draw/preview", draw_input());
+        assert_eq!(st_prev, 200);
+        let wf_id = preview["result"]["workflow_id"].as_str().unwrap();
+        let (st_fb, fb) = post(
+            &svc,
+            "/api/feedback",
+            json!({"workflow_id": wf_id, "feedback_text": "表面发黑了"}),
+        );
+        assert_eq!(st_fb, 200, "{fb}");
+        assert_eq!(fb["result"]["source"], "local_rules", "{fb}");
+        assert!(
+            fb["result"]["fallback_reason"]
+                .as_str()
+                .unwrap_or("")
+                .contains("官方 OpenRouter"),
+            "自定义中转无法用于加工反馈时应给出明确原因：{fb}"
+        );
+
+        // 切为本地 Jev 模型：/api/jev/status 必须如实报告本地模型与端点，而不是写死 OpenRouter 1.13
+        std::fs::write(
+            temp.path().join("settings.json"),
+            json!({
+                "jev_enabled": true,
+                "voice": {
+                    "builtin_local": {"jev_model": "onejev_1_6_4b"}
+                }
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let (st_local, local_status) = get_json(&svc, "/api/jev/status");
+        assert_eq!(st_local, 200, "{local_status}");
+        assert_eq!(local_status["result"]["configured"], true, "{local_status}");
+        assert_eq!(
+            local_status["result"]["provider"], "Local Jev",
+            "{local_status}"
+        );
+        assert_eq!(
+            local_status["result"]["model"], "onejev_1_6_4b",
+            "{local_status}"
+        );
+        assert_eq!(
+            local_status["result"]["source"], "local_jev",
+            "{local_status}"
+        );
+        assert_eq!(local_status["result"]["masked_key"], "", "{local_status}");
     }
 }

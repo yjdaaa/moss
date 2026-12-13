@@ -4883,3 +4883,167 @@ fn device_control_does_not_resurrect_prefs_when_removed_mid_flight() {
     drop(stream);
     let _ = builtin.stop();
 }
+
+#[test]
+fn c2_1_jev_feedback_status_matches_laser_api_across_relay_edit_and_deepseek_switch() {
+    use moss_voice::models::{ProviderKind, SectionInput};
+
+    let temp = tempfile::tempdir().unwrap();
+    let host =
+        Arc::new(laser_host::HostApplication::init_with_runtime_dir(Some(temp.path())).unwrap());
+    let builtin = init(Some(Arc::clone(&host))).0.unwrap();
+
+    let get_jev_status = || -> serde_json::Value {
+        let raw = host
+            .api_service
+            .handle_http(b"GET /api/jev/status HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n");
+        let text = String::from_utf8_lossy(&raw);
+        let body = text.split_once("\r\n\r\n").map(|(_, b)| b).unwrap_or("");
+        serde_json::from_str::<serde_json::Value>(body).unwrap()["result"].clone()
+    };
+
+    // 1) 配置官方 OpenRouter Jev（1.14）并开启加工反馈
+    let st_or = builtin
+        .jev_save(
+            Some(&serde_json::json!({
+                "profile_id": "default",
+                "name": "OpenRouter 官方",
+                "url": "https://openrouter.ai/api/alpha/decisions",
+                "api_key": "sk-or-initial-secret",
+                "model": "typesafe/jev-1.14",
+                "voice_enabled": true,
+                "feedback_enabled": true
+            })),
+            false,
+        )
+        .unwrap();
+    assert_eq!(st_or["jev"]["feedback_ready"], true, "{}", st_or["jev"]);
+    assert_eq!(
+        st_or["jev"]["feedback_model"], "typesafe/jev-1.14",
+        "{}",
+        st_or["jev"]
+    );
+    let api_or = get_jev_status();
+    assert_eq!(api_or["configured"], true, "{api_or}");
+    assert_eq!(api_or["model"], "typesafe/jev-1.14", "{api_or}");
+
+    // 2) 把这唯一一套官方 OpenRouter 条目直接改址为自定义中转：必须清理残留的旧 jev_api_key，且两端同步报未就绪
+    let st_relay = builtin
+        .jev_save(
+            Some(&serde_json::json!({
+                "profile_id": "default",
+                "name": "改为中转",
+                "url": "https://jev-relay.example.test/v1/decisions",
+                "api_key": "sk-relay-only-secret",
+                "model": "typesafe/jev-1.14",
+                "voice_enabled": true,
+                "feedback_enabled": true
+            })),
+            false,
+        )
+        .unwrap();
+    assert_eq!(
+        host.db.lock().unwrap().get_secret("jev_api_key").unwrap(),
+        None,
+        "将唯一官方 OpenRouter 条目改为自定义中转后，不得残留旧 jev_api_key"
+    );
+    assert_eq!(
+        st_relay["jev"]["feedback_ready"], false,
+        "{}",
+        st_relay["jev"]
+    );
+    assert!(
+        st_relay["jev"]["feedback_reason"]
+            .as_str()
+            .unwrap_or("")
+            .contains("官方 OpenRouter"),
+        "{}",
+        st_relay["jev"]
+    );
+    assert!(!st_relay.to_string().contains("sk-or-initial-secret"));
+    assert!(!st_relay.to_string().contains("sk-relay-only-secret"));
+    let api_relay = get_jev_status();
+    assert_eq!(api_relay["configured"], false, "{api_relay}");
+
+    // 3) 在大模型里先存 OpenRouter，再新增并切到 DeepSeek 作为激活大模型：两端统一按同一解析器复用 OpenRouter LLM 密钥
+    builtin
+        .models_save(
+            &moss_voice::models::ModelsInput {
+                llm: Some(SectionInput {
+                    profile_id: "or-llm".into(),
+                    name: "OpenRouter LLM".into(),
+                    kind: ProviderKind::Openai,
+                    url: "https://openrouter.ai/api/v1".into(),
+                    api_key: "sk-or-llm-shared-secret".into(),
+                    model: "openai/gpt-4o-mini".into(),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+            &[],
+        )
+        .unwrap();
+    builtin
+        .models_save(
+            &moss_voice::models::ModelsInput {
+                llm: Some(SectionInput {
+                    profile_id: "deepseek".into(),
+                    active_profile: "deepseek".into(),
+                    name: "DeepSeek".into(),
+                    kind: ProviderKind::Openai,
+                    url: "https://api.deepseek.com/v1".into(),
+                    api_key: "sk-deepseek-secret".into(),
+                    model: "deepseek-chat".into(),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+            &[],
+        )
+        .unwrap();
+    let st_ds = builtin.status();
+    assert_eq!(
+        st_ds["jev"]["openrouter_llm_key_set"], true,
+        "{}",
+        st_ds["jev"]
+    );
+    assert_eq!(st_ds["jev"]["feedback_ready"], true, "{}", st_ds["jev"]);
+    assert_eq!(
+        st_ds["jev"]["feedback_source"], "openrouter_llm_reuse",
+        "{}",
+        st_ds["jev"]
+    );
+    assert!(!st_ds.to_string().contains("sk-or-llm-shared-secret"));
+    assert!(!st_ds.to_string().contains("sk-deepseek-secret"));
+    let api_ds = get_jev_status();
+    assert_eq!(api_ds["configured"], true, "{api_ds}");
+    assert_eq!(api_ds["source"], "openrouter_llm_reuse", "{api_ds}");
+    assert!(!api_ds.to_string().contains("sk-or-llm-shared-secret"));
+
+    // 4) 删除 OpenRouter LLM 条目（只剩 DeepSeek）：两端同步变为未就绪
+    builtin
+        .models_save(
+            &moss_voice::models::ModelsInput {
+                llm: Some(SectionInput {
+                    delete_profile_id: "or-llm".into(),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+            &[],
+        )
+        .unwrap();
+    let st_only_ds = builtin.status();
+    assert_eq!(
+        st_only_ds["jev"]["openrouter_llm_key_set"], false,
+        "{}",
+        st_only_ds["jev"]
+    );
+    assert_eq!(
+        st_only_ds["jev"]["feedback_ready"], false,
+        "{}",
+        st_only_ds["jev"]
+    );
+    let api_only_ds = get_jev_status();
+    assert_eq!(api_only_ds["configured"], false, "{api_only_ds}");
+}

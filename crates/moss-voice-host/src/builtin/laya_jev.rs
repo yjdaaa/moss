@@ -1635,6 +1635,12 @@ impl BuiltinVoice {
                             )?
                             .ok_or_else(|| invalid("请填写 OpenRouter API Key"))?
                         };
+                        let target_was_openrouter = jev_profiles
+                            .iter()
+                            .find(|p| p.id == target_id)
+                            .is_some_and(|p| moss_voice::models::is_openrouter_https_url(&p.url));
+                        let target_now_openrouter =
+                            moss_voice::models::is_openrouter_https_url(&decisions_url);
                         if let Some(slot) = jev_profiles.iter_mut().find(|p| p.id == target_id) {
                             slot.name = name;
                             slot.url = decisions_url;
@@ -1685,6 +1691,21 @@ impl BuiltinVoice {
                                 )?
                             };
                             changes.push(("jev_api_key".into(), active_secret));
+                        } else if target_was_openrouter && !target_now_openrouter {
+                            // 原官方 OpenRouter 条目被改址为自定义中转：改用剩余官方 OpenRouter 条目的密钥，或清空遗留的旧 jev_api_key
+                            let fallback_or_secret = match jev_profiles
+                                .iter()
+                                .find(|p| moss_voice::models::is_openrouter_https_url(&p.url))
+                            {
+                                Some(or_prof) => super::settings::jev_profile_secret_locked(
+                                    &db,
+                                    &or_prof.id,
+                                    &or_prof.url,
+                                    active_jev_id.as_deref(),
+                                )?,
+                                None => None,
+                            };
+                            changes.push(("jev_api_key".into(), fallback_or_secret));
                         }
                         let mut cloud = moss_voice::settings::BuiltinJevCloud {
                             profiles: jev_profiles,
