@@ -1,9 +1,11 @@
 import React from "react";
 import {
-  TEST_TYPE_OPTIONS,
+  DEFAULT_LASER_CLASS,
+  LASER_CLASS_OPTIONS,
   axisOptionsForMode,
   modeOptionsForThickness,
   swapMatrixAxis,
+  testTypeOptionsForMode,
   thicknessChipLabel,
 } from "../../materialLabState.js";
 import { DraftNumberInput } from "../DraftNumberInput.jsx";
@@ -47,6 +49,8 @@ export function LabMatrixSettings({
   setMatrixPassesMax,
   matrixLabels,
   setMatrixLabels,
+  matrixLaserClass = DEFAULT_LASER_CLASS,
+  onChangeLaserClass = null,
 }) {
   return (
     <>
@@ -70,7 +74,7 @@ export function LabMatrixSettings({
       )}
 
       {/* Matrix Parameters（仅在参数网格模式下按实际选用的坐标轴展示） */}
-      {matrixTestType !== "interval" && (
+      {matrixTestType === "matrix" && (
         <div className="lab-grid-2">
           {(matrixXAxis === "power" || matrixYAxis === "power") && (
             <div>
@@ -154,7 +158,7 @@ export function LabMatrixSettings({
             className="select-input lab-axis-select"
             aria-label="测试类型"
           >
-            {TEST_TYPE_OPTIONS.filter((t) => t.id !== "interval" || matrixMode === "raster").map((t) => (
+            {testTypeOptionsForMode(matrixMode).map((t) => (
               <option key={t.id} value={t.id}>{t.label}</option>
             ))}
           </select>
@@ -193,6 +197,44 @@ export function LabMatrixSettings({
                 className="text-input lab-field-4"
                 aria-label="线距测试方块数"
               />
+            </div>
+          </>
+        ) : matrixTestType === "card" ? (
+          <>
+            <div className="lab-axis-field">
+              <label className="lab-label-3" htmlFor="lab-laser-class">激光器类型</label>
+              <select
+                id="lab-laser-class"
+                value={matrixLaserClass}
+                onChange={(e) => onChangeLaserClass?.(e.target.value)}
+                className="select-input lab-axis-select"
+                aria-label="激光器类型"
+              >
+                {LASER_CLASS_OPTIONS.map((opt) => (
+                  <option key={opt.id} value={opt.id}>{opt.label}</option>
+                ))}
+              </select>
+            </div>
+            <div className="lab-axis-field">
+              <label className="lab-label-3">矩阵行列 ({Number.isFinite(matrixRows) ? matrixRows : "—"}x{Number.isFinite(matrixCols) ? matrixCols : "—"})</label>
+              <div className="lab-row-10">
+                <DraftNumberInput
+                  min={1}
+                  max={25}
+                  value={matrixRows}
+                  onChangeValue={setMatrixRows}
+                  className="text-input lab-field-4"
+                  aria-label="矩阵行数"
+                />
+                <DraftNumberInput
+                  min={1}
+                  max={25}
+                  value={matrixCols}
+                  onChangeValue={setMatrixCols}
+                  className="text-input lab-field-4"
+                  aria-label="矩阵列数"
+                />
+              </div>
             </div>
           </>
         ) : (
@@ -293,7 +335,11 @@ export function LabMatrixSettings({
       <div className="lab-test-hint">
         {matrixTestType === "interval"
           ? "线距测试：一排填充小方块，每块线距不同、旁边刻数值；选扫描线刚好相接、没有缝也不重叠的那块（建议从 0.08~0.16 mm 起）。"
-          : "按烧蚀风险从低到高加工：高速、低功率、宽线距、少遍数的格子先刻。"}
+          : matrixTestType === "card"
+            ? "综合测试卡（只用于光栅雕刻）：一次烧出功率×速度格子、10 级抖动灰阶条和四角定位标记；功率与速度区间按所选激光器类型与当前材料推荐值自动计算，默认 5×5 可放进 100×100 mm 幅面。"
+            : matrixMode !== "raster"
+              ? "按烧蚀风险从低到高加工：高速、低功率、少遍数的格子先刻。线距测试与综合测试卡只用于光栅雕刻。"
+              : "按烧蚀风险从低到高加工：高速、低功率、宽线距、少遍数的格子先刻。"}
       </div>
     </>
   );

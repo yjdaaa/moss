@@ -893,6 +893,9 @@
 .ai-checkup-card {
   padding: 2px 0;
 }
+.ai-checkup-card + .ai-checkup-card {
+  padding-top: 12px;
+}
 .ai-checkup-row {
   display: flex;
   flex-wrap: wrap;
@@ -905,6 +908,23 @@
   flex-wrap: wrap;
   align-items: center;
   gap: 8px;
+}
+.ai-test-card-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 8px 10px;
+}
+.ai-test-card-field {
+  display: flex;
+  flex-direction: column;
+  min-width: 152px;
+}
+.ai-laser-class-select {
+  width: 100%;
+  min-width: 0;
+  padding: 6px 24px 6px 8px;
+  font-size: 12px;
 }
 .ai-bench-moved-bar {
   display: flex;

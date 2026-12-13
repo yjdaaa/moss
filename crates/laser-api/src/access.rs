@@ -147,6 +147,7 @@ pub fn is_reference_data_write(method: &str, route: &str, body: &[u8]) -> bool {
     match route {
         // select-cell 会把校准单元格保存为材料推荐参数
         // time-calibration 只有清除（reset）一种写操作（r40）
+        // machines 写入（设置激光器类型）属于参考数据修改
         "/api/settings"
         // 完整过程记录的状态（含本机目录）与清空（n105）
         | "/api/process-trace"
@@ -154,6 +155,7 @@ pub fn is_reference_data_write(method: &str, route: &str, body: &[u8]) -> bool {
         | "/api/jev/reveal"
         | "/api/material-lab/select-cell"
         | "/api/time-calibration"
+        | "/api/machines"
         // 雕刻路线全局开关（r45）与文字对刀起点（r48）、画板状态持久化（#24）
         | "/api/engrave-route"
         | "/api/text-origin"

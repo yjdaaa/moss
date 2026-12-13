@@ -98,6 +98,7 @@ impl ApiService {
                 Some(http_json(200, success(self.link_capacity_status())))
             }
             ("GET", "/api/machines") => Some(http_json(200, success(self.machines_status()))),
+            ("POST", "/api/machines") => Some(self.handle_machines_update(body, ctx)),
             _ => None,
         }
     }
@@ -1280,6 +1281,77 @@ impl ApiService {
         match self.reset_time_calibration(target) {
             Ok(()) => http_json(200, success(self.time_calibration_status())),
             Err(error) => http_json(500, failure(format!("清除工时校准失败：{error}"), None)),
+        }
+    }
+
+    fn handle_machines_update(&self, body: &[u8], ctx: &laser_contracts::CallerContext) -> Vec<u8> {
+        if !matches!(
+            ctx,
+            laser_contracts::CallerContext::Desktop | laser_contracts::CallerContext::Loopback
+        ) && !matches!(
+            ctx,
+            laser_contracts::CallerContext::Lan { pairing_id } if !pairing_id.is_empty()
+        ) {
+            return http_json(
+                403,
+                failure(
+                    "修改机器名册只能在 MOSS 工作台操作",
+                    Some(serde_json::json!({"error_code": "machine_update_not_allowed"})),
+                ),
+            );
+        }
+        if self.desktop_session.get().is_some()
+            && matches!(ctx, laser_contracts::CallerContext::Loopback)
+        {
+            return http_json(
+                403,
+                failure(
+                    "修改机器名册只能在 MOSS 桌面端操作",
+                    Some(serde_json::json!({"error_code": "desktop_session_required"})),
+                ),
+            );
+        }
+        let mut object = match parse_json_object(body, 4 * 1024) {
+            Ok(value) => value,
+            Err(error) => return http_json(400, failure(error, None)),
+        };
+        strip_identity_fields(&mut object);
+        if object.get("action").and_then(|v| v.as_str()) != Some("set_laser_class") {
+            return http_json(400, failure("action 只能是 set_laser_class", None));
+        }
+        let Some(target) = object
+            .get("target")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+        else {
+            return http_json(400, failure("target 不能为空", None));
+        };
+        let Some(laser_class) = object
+            .get("laser_class")
+            .and_then(|v| v.as_str())
+            .and_then(laser_core::test_card::LaserClass::parse)
+        else {
+            return http_json(
+                400,
+                failure(
+                    "laser_class 只能是 diode_low、diode_high 或 co2",
+                    Some(serde_json::json!({"error_code": "invalid_laser_class"})),
+                ),
+            );
+        };
+        match self.set_machine_laser_class(target, laser_class) {
+            Ok(result) => http_json(200, success(result)),
+            Err(crate::machine_registry::SetLaserClassError::NotRegistered) => http_json(
+                404,
+                failure(
+                    "未找到已登记的机器，请先连接一次雕刻机",
+                    Some(serde_json::json!({"error_code": "machine_not_registered"})),
+                ),
+            ),
+            Err(crate::machine_registry::SetLaserClassError::Storage(error)) => {
+                http_json(500, failure(format!("保存激光器类型失败：{error}"), None))
+            }
         }
     }
 }

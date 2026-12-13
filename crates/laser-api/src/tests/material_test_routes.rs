@@ -870,6 +870,7 @@ fn test_card_laser_class_ranges_explicit_overrides_max_rate_cap_and_validation()
     );
     assert_eq!(matrix["success"], true, "{matrix}");
     assert!(matrix["result"].get("laser_class").is_none());
+    assert!(matrix["result"].get("laser_class_source").is_none());
     assert!(matrix["result"].get("card_layout").is_none());
 
     // 6. 关闭标注与最小 1×1 格子也保持完整布局与合法刀路
@@ -940,4 +941,246 @@ fn test_card_respects_saved_machine_profile_max_rate_automatically() {
             .unwrap()
             <= 2800
     );
+    assert_eq!(res["result"]["laser_class"], "co2");
+    assert_eq!(res["result"]["laser_class_source"], "request");
+}
+
+#[test]
+fn machines_set_laser_class_validation_auth_and_test_card_resolution() {
+    let temp = tempfile::tempdir().unwrap();
+    let runtime_dir = temp.path().join("runtime");
+    std::fs::create_dir_all(&runtime_dir).unwrap();
+    let service = lab_service(&temp).with_runtime_path(runtime_dir);
+
+    // 1. 局域网只读客户端被拒（is_reference_data_write + dispatch）
+    assert!(is_reference_data_write(
+        "POST",
+        "/api/machines",
+        br#"{"action":"set_laser_class","target":"10.0.5.10:23","laser_class":"co2"}"#
+    ));
+    assert!(!is_reference_data_write("GET", "/api/machines", b""));
+    let (lan_status, lan_body) = service.dispatch_json(
+        "POST",
+        "/api/machines",
+        &serde_json::json!({
+            "action": "set_laser_class",
+            "target": "10.0.5.10:23",
+            "laser_class": "co2"
+        }),
+        laser_contracts::CallerContext::Lan {
+            pairing_id: "pair-readonly".to_owned(),
+        },
+    );
+    assert_eq!(lan_status, 403, "{lan_body}");
+    assert_eq!(lan_body["detail"]["error_code"], "lan_read_only");
+
+    // 非工作台身份（MCP 桥 / 网关）同样被拒
+    for ctx in [
+        laser_contracts::CallerContext::McpBridge,
+        laser_contracts::CallerContext::Gateway {
+            session_id: "gw-1".to_owned(),
+        },
+    ] {
+        let (st, body) = service.dispatch_json(
+            "POST",
+            "/api/machines",
+            &serde_json::json!({
+                "action": "set_laser_class",
+                "target": "10.0.5.10:23",
+                "laser_class": "co2"
+            }),
+            ctx,
+        );
+        assert_eq!(st, 403, "{body}");
+        assert_eq!(body["detail"]["error_code"], "machine_update_not_allowed");
+    }
+
+    // 2. 非法 action / 空 target / 非法 laser_class 返回 400
+    let (st, bad_action) = post_status(
+        &service,
+        "/api/machines",
+        &serde_json::json!({"action": "delete", "target": "10.0.5.10:23", "laser_class": "co2"}),
+    );
+    assert_eq!(st, 400, "{bad_action}");
+    let (st, empty_target) = post_status(
+        &service,
+        "/api/machines",
+        &serde_json::json!({"action": "set_laser_class", "target": "  ", "laser_class": "co2"}),
+    );
+    assert_eq!(st, 400, "{empty_target}");
+    for bad_value in [
+        serde_json::json!("fiber"),
+        serde_json::json!(""),
+        serde_json::json!(20),
+        serde_json::Value::Null,
+    ] {
+        let (st, bad_class) = post_status(
+            &service,
+            "/api/machines",
+            &serde_json::json!({
+                "action": "set_laser_class",
+                "target": "10.0.5.10:23",
+                "laser_class": bad_value
+            }),
+        );
+        assert_eq!(st, 400, "{bad_class}");
+        assert_eq!(bad_class["detail"]["error_code"], "invalid_laser_class");
+    }
+
+    // 3. 未登记的地址返回 404 machine_not_registered
+    let (st, missing) = post_status(
+        &service,
+        "/api/machines",
+        &serde_json::json!({
+            "action": "set_laser_class",
+            "target": "10.0.5.99:23",
+            "laser_class": "co2"
+        }),
+    );
+    assert_eq!(st, 404, "{missing}");
+    assert_eq!(missing["detail"]["error_code"], "machine_not_registered");
+
+    // 4. 登记机器后写入并由 GET /api/machines 读回
+    let spec = laser_device::ConnectionSpec::Tcp {
+        host: "10.0.5.10".into(),
+        port: 23,
+    };
+    let identity = laser_device::DeviceIdentity {
+        firmware: Some("FluidNC".into()),
+        version: Some("v4.1.1".into()),
+        machine_name: Some("Bench-Card-A".into()),
+    };
+    let registered = service
+        .register_machine_on_handshake(&spec, &identity)
+        .expect("register machine");
+    let (st, saved) = service.dispatch_json(
+        "POST",
+        "/api/machines",
+        &serde_json::json!({
+            "action": "set_laser_class",
+            "target": "10.0.5.10:23",
+            "laser_class": "co2"
+        }),
+        laser_contracts::CallerContext::Desktop,
+    );
+    assert_eq!(st, 200, "{saved}");
+    assert_eq!(saved["result"]["machine"]["id"], registered.id);
+    assert_eq!(saved["result"]["machine"]["laser_class"], "co2");
+
+    let (st, list) = service.dispatch_json(
+        "GET",
+        "/api/machines",
+        &serde_json::Value::Null,
+        laser_contracts::CallerContext::Desktop,
+    );
+    assert_eq!(st, 200, "{list}");
+    assert_eq!(list["result"]["machines"][0]["id"], registered.id);
+    assert_eq!(list["result"]["machines"][0]["laser_class"], "co2");
+
+    // 5. 综合测试卡预览：未登记地址且未传 laser_class -> default (diode_low)
+    let fallback_card = post_json(
+        &service,
+        "/api/material-lab/preview",
+        &serde_json::json!({
+            "material": "椴木",
+            "thickness_mm": 3,
+            "test_type": "card",
+            "connection_mode": "network",
+            "network_host": "10.0.5.99",
+            "network_telnet_port": 23
+        }),
+    );
+    assert_eq!(fallback_card["success"], true, "{fallback_card}");
+    assert_eq!(fallback_card["result"]["laser_class"], "diode_low");
+    assert_eq!(fallback_card["result"]["laser_class_source"], "default");
+    assert_eq!(fallback_card["result"]["power_min"], 252);
+    assert_eq!(fallback_card["result"]["power_max"], 588);
+
+    // 6. 综合测试卡预览：未传 laser_class，按目标命中已登记机器 -> machine (co2)
+    let machine_card = post_json(
+        &service,
+        "/api/material-lab/preview",
+        &serde_json::json!({
+            "material": "椴木",
+            "thickness_mm": 3,
+            "test_type": "card",
+            "connection_mode": "network",
+            "network_host": "10.0.5.10",
+            "network_telnet_port": 23
+        }),
+    );
+    assert_eq!(machine_card["success"], true, "{machine_card}");
+    assert_eq!(machine_card["result"]["laser_class"], "co2");
+    assert_eq!(machine_card["result"]["laser_class_source"], "machine");
+    assert_eq!(machine_card["result"]["power_min"], 84);
+    assert_eq!(machine_card["result"]["power_max"], 294);
+    assert_eq!(machine_card["result"]["speed_min"], 2700);
+    assert_eq!(machine_card["result"]["speed_max"], 7200);
+
+    // 7. 请求没给连接字段时，按当前已连接目标仍命中机器名册里的 laser_class
+    service.set_laser_connected_spec_with_deferred(&spec, false);
+    let connected_card = post_json(
+        &service,
+        "/api/material-lab/preview",
+        &serde_json::json!({
+            "material": "椴木",
+            "thickness_mm": 3,
+            "test_type": "card"
+        }),
+    );
+    assert_eq!(connected_card["success"], true, "{connected_card}");
+    assert_eq!(connected_card["result"]["laser_class"], "co2");
+    assert_eq!(connected_card["result"]["laser_class_source"], "machine");
+
+    // 8. 显式传入 laser_class 优先于机器名册，来源为 request
+    let override_card = post_json(
+        &service,
+        "/api/material-lab/preview",
+        &serde_json::json!({
+            "material": "椴木",
+            "thickness_mm": 3,
+            "test_type": "card",
+            "laser_class": "diode_high"
+        }),
+    );
+    assert_eq!(override_card["success"], true, "{override_card}");
+    assert_eq!(override_card["result"]["laser_class"], "diode_high");
+    assert_eq!(override_card["result"]["laser_class_source"], "request");
+    assert_eq!(override_card["result"]["power_min"], 168);
+    assert_eq!(override_card["result"]["power_max"], 420);
+    assert_eq!(override_card["result"]["speed_min"], 1800);
+    assert_eq!(override_card["result"]["speed_max"], 4500);
+
+    // 9. 桌面会话启用时，不带会话的本机回环被拒，桌面会话放行
+    let _ = service
+        .desktop_session
+        .set("secret-session-token".to_owned());
+    let (loop_st, loop_body) = service.dispatch_json(
+        "POST",
+        "/api/machines",
+        &serde_json::json!({
+            "action": "set_laser_class",
+            "target": "10.0.5.10:23",
+            "laser_class": "diode_low"
+        }),
+        laser_contracts::CallerContext::Loopback,
+    );
+    assert_eq!(loop_st, 403, "{loop_body}");
+    assert_eq!(
+        loop_body["detail"]["error_code"],
+        "desktop_session_required"
+    );
+
+    let (desk_st, desk_body) = service.dispatch_json(
+        "POST",
+        "/api/machines",
+        &serde_json::json!({
+            "action": "set_laser_class",
+            "target": "10.0.5.10:23",
+            "laser_class": "diode_low"
+        }),
+        laser_contracts::CallerContext::Desktop,
+    );
+    assert_eq!(desk_st, 200, "{desk_body}");
+    assert_eq!(desk_body["result"]["machine"]["laser_class"], "diode_low");
 }

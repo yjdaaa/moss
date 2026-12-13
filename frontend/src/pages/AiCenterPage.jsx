@@ -11,6 +11,7 @@ import {
 } from "../components/VoiceLayout.jsx";
 import { AiBenchAssistantCard, useBuiltinStatus } from "../components/VoiceBuiltinCard.jsx";
 import { MachineCheckupCard } from "../components/ai/MachineCheckupCard.jsx";
+import { TestCardCard } from "../components/ai/TestCardCard.jsx";
 
 const NOOP_DIRTY_REPORT = () => {};
 
@@ -49,7 +50,7 @@ function BuiltinAiTestingPanel({
 
 /**
  * AI 中心（/ai）：所有环境都显示，集中放 AI 调机与测试相关功能（激光与语音都在这里）。
- * - 「AI 调机」：机器体检 · 通信速度；
+ * - 「AI 调机」：机器体检 · 通信速度、综合测试卡；
  * - 「AI 测试与验收」：原语音中心「AI 联调与测试」（桌面内置语音显示语音与激光两块；非桌面或官方链路仅显示激光雕刻机测试）。
  */
 export function AiCenterPage({
@@ -133,7 +134,7 @@ export function AiCenterPage({
             <VoiceGroup
               id="ai-tuning"
               title="AI 调机"
-              summary="机器体检 · 通信速度"
+              summary="机器体检 · 综合测试卡"
               defaultOpen
             >
               <MachineCheckupCard
@@ -141,6 +142,11 @@ export function AiCenterPage({
                 hasActiveJob={hasActiveJob}
                 onOpenConnection={onOpenConnection}
                 onLog={onLog}
+              />
+              <TestCardCard
+                connectionStatus={connectionStatus}
+                onOpenConnection={onOpenConnection}
+                onNavigate={onNavigate}
               />
             </VoiceGroup>
             <VoiceGroup

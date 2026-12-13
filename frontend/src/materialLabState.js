@@ -4,6 +4,7 @@
  */
 
 import { approvalPendingMessage, isApprovalRequiredResponse } from "./approvalState.js";
+import { findRegisteredMachine } from "./linkCheck.js";
 import { thicknessesEqual } from "./materialSelectState.js";
 
 export const MATRIX_MODE_OPTIONS = [
@@ -267,11 +268,85 @@ export function thicknessChipLabel(key) {
   return isSurfaceKey(key) ? "表面通用" : `${key} mm`;
 }
 
-/** 测试类型（2026-11-16 对齐 LightBurn Material Test / Interval Test）。 */
+/** 测试类型（2026-11-16 对齐 LightBurn Material Test / Interval Test；r108 新增综合测试卡 card）。 */
 export const TEST_TYPE_OPTIONS = [
   { id: "matrix", label: "参数网格" },
   { id: "interval", label: "线距测试" },
+  { id: "card", label: "综合测试卡（功率×速度 + 灰阶条 + 定位标记）" },
 ];
+
+/** 线距测试与综合测试卡只用于光栅雕刻（填充）；轮廓描边与边缘切割仅提供参数网格。 */
+export function testTypeOptionsForMode(mode = "raster") {
+  return TEST_TYPE_OPTIONS.filter((item) => item.id === "matrix" || mode === "raster");
+}
+
+/** 综合测试卡激光器类型（与后端 `laser_core::test_card::LaserClass` 一致）。 */
+export const DEFAULT_LASER_CLASS = "diode_low";
+
+export const LASER_CLASS_OPTIONS = [
+  { id: "diode_low", label: "二极管 5–10W" },
+  { id: "diode_high", label: "二极管 20W 以上" },
+  { id: "co2", label: "CO2 激光管" },
+];
+
+export function normalizeLaserClass(value, fallback = DEFAULT_LASER_CLASS) {
+  const raw = String(value ?? "").trim().toLowerCase();
+  if (LASER_CLASS_OPTIONS.some((item) => item.id === raw)) return raw;
+  return fallback;
+}
+
+export function laserClassLabel(value) {
+  const id = normalizeLaserClass(value);
+  return LASER_CLASS_OPTIONS.find((item) => item.id === id)?.label || LASER_CLASS_OPTIONS[0].label;
+}
+
+/** 按当前机器连接描述从 `GET /api/machines` 名册取激光器类型；未登记或未设置时回落二极管 5–10W。 */
+export function defaultLaserClassForMachine(machinesStatus, target) {
+  const machine = findRegisteredMachine(machinesStatus, target);
+  return normalizeLaserClass(machine?.laser_class, DEFAULT_LASER_CLASS);
+}
+
+// 从材料实验室以外的地方（如 AI 中心「综合测试卡」卡片）跳进来并预设测试类型。
+// 只是一次性导航意图：先写入 sessionStorage（未挂载时由页面挂载读出并清除），再广播事件（已打开时立即响应），
+// 绝不自动生成或自动发送。
+const LAB_INTENT_KEY = "moss_material_lab_intent";
+export const MATERIAL_LAB_INTENT_EVENT = "moss:material-lab-intent";
+
+export function requestMaterialLabIntent(
+  { testType = "", laserClass = "" } = {},
+  storage = globalThis.sessionStorage,
+) {
+  const normTestType = TEST_TYPE_OPTIONS.some((item) => item.id === testType) ? testType : "";
+  if (!normTestType) return;
+  const normLaserClass = laserClass ? normalizeLaserClass(laserClass, "") : "";
+  const detail = normLaserClass
+    ? { testType: normTestType, laserClass: normLaserClass }
+    : { testType: normTestType };
+  try {
+    storage?.setItem(LAB_INTENT_KEY, JSON.stringify(detail));
+  } catch {
+    // 存储不可用时只靠事件
+  }
+  globalThis.dispatchEvent?.(new CustomEvent(MATERIAL_LAB_INTENT_EVENT, { detail }));
+}
+
+/** 读出并清除一次性跳转意图；没有或无效时返回 null。 */
+export function takeMaterialLabIntent(storage = globalThis.sessionStorage) {
+  try {
+    const raw = storage?.getItem(LAB_INTENT_KEY);
+    if (!raw) return null;
+    storage.removeItem(LAB_INTENT_KEY);
+    const value = JSON.parse(raw);
+    const normTestType = TEST_TYPE_OPTIONS.some((item) => item.id === value?.testType) ? value.testType : "";
+    if (!normTestType) return null;
+    const normLaserClass = value?.laserClass ? normalizeLaserClass(value.laserClass, "") : "";
+    return normLaserClass
+      ? { testType: normTestType, laserClass: normLaserClass }
+      : { testType: normTestType };
+  } catch {
+    return null;
+  }
+}
 
 /** 网格轴可选参数；线距只对光栅 / 填充雕刻有意义。 */
 export const TEST_AXIS_OPTIONS = [
@@ -344,6 +419,7 @@ export function buildMatrixPreviewPayload({
   passesMin = 1,
   passesMax = 3,
   labels = true,
+  laserClass = DEFAULT_LASER_CLASS,
 } = {}) {
   const modeInfo = resolveMatrixModeParams(mode);
   const surface = isSurfaceKey(thickness);
@@ -381,6 +457,25 @@ export function buildMatrixPreviewPayload({
         columns: countNum,
         interval_min_mm: min,
         interval_max_mm: max,
+      },
+    };
+  }
+  if (testType === "card") {
+    if (modeInfo.mode !== "raster") {
+      return { error: "综合测试卡只用于光栅雕刻（填充）" };
+    }
+    const rowsNum = Number(rows);
+    const colsNum = Number(cols);
+    if (!Number.isInteger(rowsNum) || rowsNum < 1 || rowsNum > 25 || !Number.isInteger(colsNum) || colsNum < 1 || colsNum > 25) {
+      return { error: "矩阵行数与列数须为 1 ~ 25 的整数" };
+    }
+    return {
+      payload: {
+        ...payload,
+        test_type: "card",
+        laser_class: normalizeLaserClass(laserClass),
+        rows: rowsNum,
+        columns: colsNum,
       },
     };
   }
@@ -470,12 +565,30 @@ export function estimateMatrixDimensionsMm({
   gapMm = undefined,
 } = {}) {
   const isInterval = testType === "interval";
+  const isCard = testType === "card";
   const r = isInterval ? 1 : Math.max(1, Math.round(Number(rows) || 5));
   const c = Math.max(1, Math.round(Number(isInterval ? intervalCount : cols) || (isInterval ? 9 : 5)));
-  const size = Number(cellSizeMm) > 0 ? Number(cellSizeMm) : (isInterval ? 8 : 12);
-  const gap = Number(gapMm) >= 0 ? Number(gapMm) : 4;
+  const size = Number(cellSizeMm) > 0 ? Number(cellSizeMm) : (isInterval || isCard ? 8 : 12);
+  const gap = Number(gapMm) >= 0 ? Number(gapMm) : (isCard ? 3 : 4);
   const gridWidth = c * size + Math.max(0, c - 1) * gap;
   const gridHeight = r * size + Math.max(0, r - 1) * gap;
+  if (isCard) {
+    const labelH = 2.5;
+    const labelGap = 1.5;
+    const rowSample = String(Math.max(100, Math.round(Number(speedMax) || 2500)));
+    const leftOffset = labels && r > 1 ? labelH + labelGap + strokeLabelWidthMm(rowSample, labelH) + labelGap : 0;
+    const topOffset = labels && c > 1 ? 2 * (labelGap + labelH) : 0;
+    const matW = gridWidth + leftOffset;
+    const matH = gridHeight + topOffset;
+    const grayW = 60;
+    const grayH = 6;
+    const grayGap = 4;
+    const sideMargin = 7; // 4 mm 定位标记 + 3 mm 留白（对齐 laser_core::test_card）
+    return {
+      widthMm: Number((Math.max(matW, grayW) + 2 * sideMargin).toFixed(1)),
+      heightMm: Number((matH + grayH + grayGap + 2 * sideMargin).toFixed(1)),
+    };
+  }
   if (!labels) {
     return {
       widthMm: Number(gridWidth.toFixed(1)),
@@ -509,17 +622,18 @@ function formatMatrixMm(v) {
 }
 
 /** 生成矩阵前校验估算外框是否超出当前连接目标的有效行程。 */
-export function checkMatrixFitsWorkspace(dimensions, workspaceLimits) {
+export function checkMatrixFitsWorkspace(dimensions, workspaceLimits, { testType = "matrix" } = {}) {
   const widthMm = Number(dimensions?.widthMm) || 0;
   const heightMm = Number(dimensions?.heightMm) || 0;
   const maxW = Number(workspaceLimits?.x_travel_mm) > 0 ? Number(workspaceLimits.x_travel_mm) : 100;
   const maxH = Number(workspaceLimits?.y_travel_mm) > 0 ? Number(workspaceLimits.y_travel_mm) : 100;
+  const subject = testType === "card" ? "综合测试卡" : "矩阵";
   if (widthMm > maxW + 0.01 || heightMm > maxH + 0.01) {
     return {
       ok: false,
       widthMm,
       heightMm,
-      error: `矩阵约 ${formatMatrixMm(widthMm)}×${formatMatrixMm(heightMm)} mm，超出当前行程 ${formatMatrixMm(maxW)}×${formatMatrixMm(maxH)} mm，请减少行列或缩小单元`,
+      error: `${subject}约 ${formatMatrixMm(widthMm)}×${formatMatrixMm(heightMm)} mm，超出当前行程 ${formatMatrixMm(maxW)}×${formatMatrixMm(maxH)} mm，请减少行列或缩小单元`,
     };
   }
   return { ok: true, widthMm, heightMm };
@@ -545,6 +659,7 @@ export function matrixInputSignature({
   passesMin = 1,
   passesMax = 3,
   labels = true,
+  laserClass = DEFAULT_LASER_CLASS,
 } = {}) {
   const normMode = mode === "cut" ? "cut" : mode === "outline" ? "outline" : "raster";
   if (testType === "interval") {
@@ -556,6 +671,18 @@ export function matrixInputSignature({
       Number(intervalMin),
       Number(intervalMax),
       Number(intervalCount),
+      Boolean(labels),
+    ]);
+  }
+  if (testType === "card") {
+    return JSON.stringify([
+      String(material).trim(),
+      String(thickness).trim(),
+      normMode,
+      "card",
+      normalizeLaserClass(laserClass),
+      Number(rows),
+      Number(cols),
       Boolean(labels),
     ]);
   }
@@ -751,6 +878,22 @@ export function wizardPatternLine(preview) {
   return "";
 }
 
+/** 综合测试卡预览说明：写清卡片尺寸、激光器类型以及卡上的三部分内容。 */
+export function formatTestCardPreviewSummary(preview) {
+  if (!preview || preview.test_type !== "card") return "";
+  const width = Number(preview.card_layout?.width_mm ?? preview.width_mm);
+  const height = Number(preview.card_layout?.height_mm ?? preview.height_mm);
+  const sizeText = Number.isFinite(width) && Number.isFinite(height)
+    ? `${width.toFixed(1)} × ${height.toFixed(1)} mm`
+    : "尺寸按当前参数生成";
+  const cellCount = preview.cell_count || preview.cells?.length || 0;
+  const graySteps = Array.isArray(preview.card_layout?.gray_strip?.steps)
+    ? preview.card_layout.gray_strip.steps.length
+    : 10;
+  const classText = laserClassLabel(preview.laser_class);
+  return `综合测试卡（${sizeText} · ${classText}）：含功率×速度格子（${cellCount} 格）、${graySteps} 级抖动灰阶条与四角定位标记（含左下方向标记）`;
+}
+
 /** 构造发送标定矩阵前的二次安全确认文案。 */
 export function buildMatrixConfirmPrompt({
   preview,
@@ -779,11 +922,17 @@ export function buildMatrixConfirmPrompt({
   const sMin = preview?.speed_min ?? "-";
   const sMax = preview?.speed_max ?? "-";
   const isInterval = preview?.test_type === "interval";
+  const isCard = preview?.test_type === "card";
+  const graySteps = Array.isArray(preview?.card_layout?.gray_strip?.steps)
+    ? preview.card_layout.gray_strip.steps.length
+    : 10;
   const patternLine = wizardPatternLine(preview);
   const axisLine = patternLine
     ? patternLine
     : isInterval
     ? `线距测试：${preview?.interval_min_mm ?? "-"} ~ ${preview?.interval_max_mm ?? "-"} mm，目标是相邻扫描线刚好相接`
+    : isCard
+      ? `综合测试卡（${laserClassLabel(preview?.laser_class)}）：功率×速度格子（${cellCount} 格）+ ${graySteps} 级抖动灰阶条 + 四角定位标记`
     : preview?.x_axis
       ? `网格轴：列 = ${axisInfo(preview.x_axis).label}，行 = ${axisInfo(preview.y_axis).label}`
       : "";
@@ -803,7 +952,7 @@ export function buildMatrixConfirmPrompt({
   ];
   const riskWarnings = [...new Set(rawWarnings.map((w) => (typeof w === "string" ? w.trim() : "")).filter(Boolean))];
   return {
-    title: "确认下发标定矩阵出光测试",
+    title: isCard ? "确认下发综合测试卡出光测试" : "确认下发标定矩阵出光测试",
     confirmText: "确认开刻测试",
     warnings: riskWarnings,
     message: [

@@ -107,13 +107,9 @@ impl ApiService {
             ));
         }
         let laser_class = if is_card_test {
-            match object.get("laser_class") {
-                None | Some(serde_json::Value::Null) => {
-                    Some(laser_core::test_card::LaserClass::DiodeLow)
-                }
-                Some(serde_json::Value::String(raw)) if raw.trim().is_empty() => {
-                    Some(laser_core::test_card::LaserClass::DiodeLow)
-                }
+            let explicit = match object.get("laser_class") {
+                None | Some(serde_json::Value::Null) => None,
+                Some(serde_json::Value::String(raw)) if raw.trim().is_empty() => None,
                 Some(serde_json::Value::String(raw)) => {
                     let parsed =
                         laser_core::test_card::LaserClass::parse(raw).ok_or_else(|| {
@@ -135,6 +131,17 @@ impl ApiService {
                             Some(serde_json::json!({"error_code": "invalid_laser_class"})),
                         ),
                     ));
+                }
+            };
+            if let Some(parsed) = explicit {
+                Some((parsed, "request"))
+            } else {
+                let from_machine = self
+                    .machine_target_for_preview(object)
+                    .and_then(|target| self.machine_laser_class_for_target(&target));
+                match from_machine {
+                    Some(class) => Some((class, "machine")),
+                    None => Some((laser_core::test_card::LaserClass::DiodeLow, "default")),
                 }
             }
         } else {
@@ -233,7 +240,7 @@ impl ApiService {
                 .map_err(|e| (400, failure(e.to_string(), None)))?;
             Ok(if value < 0 { fallback } else { value as i32 })
         };
-        let (power_min, power_max, speed_min, speed_max) = if let Some(class) = laser_class {
+        let (power_min, power_max, speed_min, speed_max) = if let Some((class, _)) = laser_class {
             let ((def_p_min, def_p_max), (def_s_min, def_s_max)) =
                 class.default_ranges(base_power, base_speed, machine_max_rate);
             let power_min = bound("power_min", def_p_min)?;
@@ -710,8 +717,9 @@ impl ApiService {
         });
         if let (Some(map), serde_json::Value::Object(meta)) = (record.as_object_mut(), test_meta) {
             map.extend(meta);
-            if let Some(class) = laser_class {
+            if let Some((class, source)) = laser_class {
                 map.insert("laser_class".into(), serde_json::json!(class.as_str()));
+                map.insert("laser_class_source".into(), serde_json::json!(source));
             }
             if let Some(card_json) = card_layout_json {
                 map.insert("card_layout".into(), card_json);

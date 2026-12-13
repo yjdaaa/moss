@@ -295,6 +295,62 @@ fn evict_overflow_machines(
     }
 }
 
+/// 写入激光器类型到机器名册时的错误分类。
+#[derive(Debug)]
+pub(crate) enum SetLaserClassError {
+    NotRegistered,
+    Storage(String),
+}
+
+/// 按地址查询已登记机器保存的激光器类型（未登记或未设置时返回 `None`）。
+pub(crate) fn find_machine_laser_class(
+    settings: &serde_json::Map<String, serde_json::Value>,
+    target_describe: &str,
+) -> Option<laser_core::test_card::LaserClass> {
+    let machines = settings.get(SETTINGS_KEY)?.get("machines")?.as_object()?;
+    let (id, _) = find_id_and_kind_by_address(machines, target_describe)?;
+    let raw = machines.get(&id)?.get("laser_class")?.as_str()?;
+    laser_core::test_card::LaserClass::parse(raw)
+}
+
+/// 按地址给已登记的机器写入激光器类型（就地修改 `settings` 映射；地址未登记返回 `None`）。
+pub(crate) fn set_machine_laser_class(
+    settings: &mut serde_json::Map<String, serde_json::Value>,
+    target_describe: &str,
+    laser_class: laser_core::test_card::LaserClass,
+    now: u64,
+) -> Option<MachineSummary> {
+    let machines = settings
+        .get_mut(SETTINGS_KEY)?
+        .get_mut("machines")?
+        .as_object_mut()?;
+    let (id, kind) = find_id_and_kind_by_address(machines, target_describe)?;
+    let entry = machines.get_mut(&id)?.as_object_mut()?;
+    entry.insert(
+        "laser_class".into(),
+        serde_json::json!(laser_class.as_str()),
+    );
+    let prev_updated = entry
+        .get("updated_at")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(0);
+    if now > prev_updated {
+        entry.insert("updated_at".into(), serde_json::json!(now));
+    }
+    let display_name = entry
+        .get("display_name")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(target_describe)
+        .to_owned();
+    Some(MachineSummary {
+        id,
+        display_name,
+        kind,
+    })
+}
+
 /// 按地址查找已登记的机器摘要（大小写与端口规范化复用 `targets_match_canonical`）。
 pub(crate) fn find_machine_for_target(
     settings: &serde_json::Map<String, serde_json::Value>,
@@ -479,6 +535,16 @@ pub(crate) fn list_machines_json(
                     if let Some(tc) = entry.get("time_calibration") {
                         obj.insert("time_calibration".into(), tc.clone());
                     }
+                    if let Some(laser_class) = entry
+                        .get("laser_class")
+                        .and_then(|v| v.as_str())
+                        .and_then(laser_core::test_card::LaserClass::parse)
+                    {
+                        obj.insert(
+                            "laser_class".into(),
+                            serde_json::json!(laser_class.as_str()),
+                        );
+                    }
                     obj.insert(
                         "created_at".into(),
                         entry
@@ -573,6 +639,47 @@ impl ApiService {
         } else {
             None
         }
+    }
+
+    /// 按连接描述查询已登记机器保存的激光器类型（未登记或未设置返回 `None`）。
+    pub(crate) fn machine_laser_class_for_target(
+        &self,
+        target_describe: &str,
+    ) -> Option<laser_core::test_card::LaserClass> {
+        self.runtime_path.as_ref()?;
+        let settings = read_runtime_settings(self.runtime_path.as_deref());
+        find_machine_laser_class(&settings, target_describe)
+    }
+
+    /// `POST /api/machines {action:"set_laser_class", target, laser_class}`：给已登记机器写入激光器类型。
+    pub(crate) fn set_machine_laser_class(
+        &self,
+        target_describe: &str,
+        laser_class: laser_core::test_card::LaserClass,
+    ) -> Result<serde_json::Value, SetLaserClassError> {
+        let Some(runtime_path) = self.runtime_path.as_deref() else {
+            return Err(SetLaserClassError::NotRegistered);
+        };
+        let settings_file = laser_runtime::settings_store::settings_path(runtime_path);
+        let lock = laser_runtime::settings_store::lock(&settings_file);
+        let mut root = lock.read_checked().map_err(SetLaserClassError::Storage)?;
+        let now = unix_seconds();
+        let Some(summary) = set_machine_laser_class(&mut root, target_describe, laser_class, now)
+        else {
+            return Err(SetLaserClassError::NotRegistered);
+        };
+        lock.write(&root).map_err(SetLaserClassError::Storage)?;
+        self.invalidate_runtime_settings_cache();
+        let list = list_machines_json(&root);
+        Ok(serde_json::json!({
+            "machine": {
+                "id": summary.id,
+                "display_name": summary.display_name,
+                "kind": summary.kind,
+                "laser_class": laser_class.as_str(),
+            },
+            "machines": list["machines"],
+        }))
     }
 
     /// `GET /api/machines`：列出已登记的雕刻机名册（只读）。
@@ -792,5 +899,61 @@ mod tests {
             !machines.contains_key(&second.id),
             "应淘汰最旧且不在用的机器"
         );
+    }
+
+    #[test]
+    fn laser_class_roundtrips_and_survives_machine_remerge() {
+        let mut settings = serde_json::Map::new();
+        // 未登记地址返回 None
+        assert!(
+            set_machine_laser_class(
+                &mut settings,
+                "10.0.2.1:23",
+                laser_core::test_card::LaserClass::Co2,
+                100
+            )
+            .is_none()
+        );
+        assert_eq!(find_machine_laser_class(&settings, "10.0.2.1:23"), None);
+
+        let m1 = register_machine(
+            &mut settings,
+            "10.0.2.1:23",
+            "network",
+            &id_with_name(Some("Bench-Laser")),
+            100,
+            &[],
+        );
+        let updated = set_machine_laser_class(
+            &mut settings,
+            "10.0.2.1:23",
+            laser_core::test_card::LaserClass::DiodeHigh,
+            150,
+        )
+        .expect("registered machine should accept laser_class");
+        assert_eq!(updated.id, m1.id);
+        assert_eq!(
+            find_machine_laser_class(&settings, "10.0.2.1:23"),
+            Some(laser_core::test_card::LaserClass::DiodeHigh)
+        );
+
+        // 同一台机器换 IP 重新握手归并后，laser_class 跟随机器保留，且 GET 列表带出该字段
+        let merged = register_machine(
+            &mut settings,
+            "10.0.2.9:23",
+            "network",
+            &id_with_name(Some("Bench-Laser")),
+            200,
+            &[],
+        );
+        assert_eq!(merged.id, m1.id);
+        assert_eq!(
+            find_machine_laser_class(&settings, "10.0.2.9:23"),
+            Some(laser_core::test_card::LaserClass::DiodeHigh)
+        );
+        let listed = list_machines_json(&settings);
+        let first_machine = &listed["machines"][0];
+        assert_eq!(first_machine["id"], m1.id);
+        assert_eq!(first_machine["laser_class"], "diode_high");
     }
 }

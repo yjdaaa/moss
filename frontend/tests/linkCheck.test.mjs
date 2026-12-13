@@ -77,6 +77,22 @@ test("机器体检（r109）：取机器名优先名册 display_name、无则回
   });
   assert.equal(findRegisteredMachine(registry, "10.0.0.99:23"), null);
 
+  const registryWithClass = {
+    machines: [
+      {
+        id: "m-3",
+        display_name: "Studio-CO2",
+        laser_class: "co2",
+        addresses: [{ target: "10.0.0.15:23", kind: "network", last_seen_at: 300 }],
+      },
+    ],
+  };
+  assert.deepEqual(findRegisteredMachine(registryWithClass, "10.0.0.15:23"), {
+    id: "m-3",
+    display_name: "Studio-CO2",
+    laser_class: "co2",
+  });
+
   // 本地时间格式化：用本地构造器确保任意时区稳定断言
   const ts = (month, day, hour, minute) => Math.floor(new Date(2026, month - 1, day, hour, minute, 0).getTime() / 1000);
   assert.equal(formatLinkHistoryTime(ts(3, 5, 9, 4)), "3/5 09:04");
@@ -128,7 +144,11 @@ test("AI 中心：机器体检卡片、设备连接面板入口与 AI 中心页�
   });
   try {
     const { MachineCheckupCard } = await server.ssrLoadModule("/src/components/ai/MachineCheckupCard.jsx");
+    const { TestCardCard } = await server.ssrLoadModule("/src/components/ai/TestCardCard.jsx");
     const { AiCenterPage } = await server.ssrLoadModule("/src/pages/AiCenterPage.jsx");
+    const { MaterialLabPage } = await server.ssrLoadModule("/src/pages/MaterialLabPage.jsx");
+    const { LabMatrixGrid } = await server.ssrLoadModule("/src/components/material-lab/LabMatrixGrid.jsx");
+    const { requestMaterialLabIntent, takeMaterialLabIntent } = await server.ssrLoadModule("/src/materialLabState.js");
     const { DeviceConnectionModal } = await server.ssrLoadModule("/src/components/DeviceConnectionModal.jsx");
     const { Navbar } = await server.ssrLoadModule("/src/components/Navbar.jsx");
 
@@ -195,9 +215,112 @@ test("AI 中心：机器体检卡片、设备连接面板入口与 AI 中心页�
     assert.match(webAiPageHtml, /id="voice-group-ai-tuning"/);
     assert.match(webAiPageHtml, /id="voice-group-ai-testing"/);
     assert.match(webAiPageHtml, /id="ai-link-check"/);
+    assert.match(webAiPageHtml, /id="ai-test-card"/);
+    assert.match(webAiPageHtml, /id="ai-laser-class"/);
+    assert.match(webAiPageHtml, /id="ai-test-card-open"[\s\S]*?去材料实验室生成并烧制/);
+    assert.ok(
+      webAiPageHtml.indexOf('id="ai-link-check"') < webAiPageHtml.indexOf('id="ai-test-card"'),
+      "综合测试卡卡片必须排在机器体检卡下面（同一分组）",
+    );
     assert.match(webAiPageHtml, /id="voice-group-ai-bench-hub"/);
     assert.match(webAiPageHtml, /id="voice-laser-bench-box"/);
     assert.doesNotMatch(webAiPageHtml, /voice-ai-bench-checklist|voice-debug-inject-switch/);
+
+    // 3b) 综合测试卡卡片未连接 / 已连接形态及不直接发预览/出光源码守卫
+    const cardDisconnectedHtml = renderToStaticMarkup(
+      React.createElement(TestCardCard, {
+        connectionStatus: { connected: false },
+        onOpenConnection: () => {},
+        onNavigate: () => {},
+      }),
+    );
+    assert.match(cardDisconnectedHtml, /id="ai-test-card-machine"[^>]*>未连接</);
+    assert.match(cardDisconnectedHtml, /id="ai-test-card-connect"[\s\S]*?连接设备/);
+    assert.match(cardDisconnectedHtml, /id="ai-laser-class"/);
+    assert.match(cardDisconnectedHtml, /id="ai-test-card-open"/);
+
+    const cardConnectedHtml = renderToStaticMarkup(
+      React.createElement(TestCardCard, {
+        connectionStatus: {
+          connected: true,
+          targetKey: "network:192.168.1.10:23",
+          machine: { id: "m-1", display_name: "Studio-3020", kind: "network" },
+        },
+        onOpenConnection: () => {},
+        onNavigate: () => {},
+      }),
+    );
+    assert.match(cardConnectedHtml, /id="ai-test-card-machine"[^>]*title="192\.168\.1\.10:23"[^>]*>Studio-3020</);
+    assert.doesNotMatch(cardConnectedHtml, /id="ai-test-card-connect"/);
+
+    const testCardSrc = readFileSync(path.join(FRONTEND_ROOT, "src/components/ai/TestCardCard.jsx"), "utf8");
+    assert.doesNotMatch(testCardSrc, /\/api\/material-lab\/(?:send|preview)/, "AI 中心综合测试卡卡片不得直接生成或发送出光");
+    assert.doesNotMatch(testCardSrc, /\/api\/workflow/, "AI 中心综合测试卡卡片不得直接触发工作流发送");
+
+    // 3c) 跳转意图被材料实验室挂载读取一次后立即清除，下次进入恢复默认参数网格
+    const prevSession = globalThis.sessionStorage;
+    const sessionMem = new Map();
+    globalThis.sessionStorage = {
+      getItem: (k) => (sessionMem.has(k) ? sessionMem.get(k) : null),
+      setItem: (k, v) => sessionMem.set(k, String(v)),
+      removeItem: (k) => sessionMem.delete(k),
+    };
+    try {
+      requestMaterialLabIntent({ testType: "card", laserClass: "co2" });
+      const firstLabHtml = renderToStaticMarkup(
+        React.createElement(MaterialLabPage, {
+          onNavigate: () => {},
+          connectionStatus: { connected: false },
+        }),
+      );
+      assert.match(firstLabHtml, /<option value="card" selected="">综合测试卡（功率×速度 \+ 灰阶条 \+ 定位标记）<\/option>/);
+      assert.match(firstLabHtml, /id="lab-laser-class"/);
+      assert.match(firstLabHtml, /<option value="co2" selected="">CO2 激光管<\/option>/);
+      assert.equal(takeMaterialLabIntent(), null, "材料实验室读取一次后跳转意图必须清除");
+
+      const secondLabHtml = renderToStaticMarkup(
+        React.createElement(MaterialLabPage, {
+          onNavigate: () => {},
+          connectionStatus: { connected: false },
+        }),
+      );
+      assert.match(secondLabHtml, /<option value="matrix" selected="">参数网格<\/option>/);
+      assert.doesNotMatch(secondLabHtml, /id="lab-laser-class"/);
+    } finally {
+      globalThis.sessionStorage = prevSession;
+    }
+
+    // 3d) 综合测试卡预览说明写清尺寸与三部分内容
+    const cardGridHtml = renderToStaticMarkup(
+      React.createElement(LabMatrixGrid, {
+        matrixPreview: {
+          test_type: "card",
+          laser_class: "diode_high",
+          material: "椴木",
+          thickness_mm: 3,
+          width_mm: 81,
+          height_mm: 84,
+          columns: 5,
+          cell_count: 25,
+          x_axis: "power",
+          y_axis: "speed",
+          cells: [],
+          card_layout: { width_mm: 81, height_mm: 84, gray_strip: { steps: new Array(10).fill(0) } },
+        },
+        matrixCols: 5,
+        readOnly: false,
+        selectedMaterial: "椴木",
+        selectedThickness: "3",
+        selectedCellNum: null,
+        handleSaveBestCell: () => {},
+        matrixSendState: null,
+      }),
+    );
+    assert.match(cardGridHtml, /id="lab-card-preview-summary"/);
+    assert.match(cardGridHtml, /81\.0 × 84\.0 mm/);
+    assert.match(cardGridHtml, /二极管 20W 以上/);
+    assert.match(cardGridHtml, /10 级抖动灰阶条/);
+    assert.match(cardGridHtml, /四角定位标记/);
 
     // 4) 设备连接面板只保留结果与「去 AI 中心体检」入口，不再内置测量逻辑
     const modalHtml = renderToStaticMarkup(

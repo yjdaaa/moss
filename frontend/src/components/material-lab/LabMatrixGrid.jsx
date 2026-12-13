@@ -1,6 +1,11 @@
 import React from "react";
 import { Grid } from "lucide-react";
-import { TEST_AXIS_OPTIONS, cellAxisText, powerScaleToPercent } from "../../materialLabState.js";
+import {
+  TEST_AXIS_OPTIONS,
+  cellAxisText,
+  formatTestCardPreviewSummary,
+  powerScaleToPercent,
+} from "../../materialLabState.js";
 import { normalizeWorkflowStatus } from "../../state/statusNormalize.js";
 
 const TEST_AXIS_LABELS = Object.fromEntries(TEST_AXIS_OPTIONS.map((a) => [a.id, `${a.label} ${a.unit}`]));
@@ -33,6 +38,7 @@ export function LabMatrixGrid({
   handleSaveBestCell,
   matrixSendState,
   savingCell = false,
+  testType = "matrix",
 }) {
   return (
     <div className="lab-row-12">
@@ -47,6 +53,11 @@ export function LabMatrixGrid({
                 matrixPreview.surface_entry ? "表面通用" : `${matrixPreview.thickness_mm ?? selectedThickness}mm`
               }」推荐参数：`}
           </div>
+          {matrixPreview.test_type === "card" ? (
+            <div className="lab-test-legend" id="lab-card-preview-summary">
+              {formatTestCardPreviewSummary(matrixPreview)}
+            </div>
+          ) : null}
           {matrixPreview.test_type !== "interval" && !matrixPreview.wizard_pattern && matrixPreview.x_axis ? (
             <div className="lab-test-legend">
               列：{TEST_AXIS_LABELS[matrixPreview.x_axis] || matrixPreview.x_axis} · 行：
@@ -95,7 +106,11 @@ export function LabMatrixGrid({
       ) : (
         <div className="lab-box-7">
           <Grid size={28} className="lab-icon-3" />
-          <div>配置区间并点击【生成矩阵】预览校准网格</div>
+          <div>
+            {testType === "card"
+              ? "选好激光器类型后点击【生成测试卡】预览综合测试卡"
+              : "配置区间并点击【生成矩阵】预览校准网格"}
+          </div>
         </div>
       )}
     </div>

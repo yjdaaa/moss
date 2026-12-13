@@ -49,9 +49,11 @@ export function findRegisteredMachine(machinesStatus, target) {
     const addresses = Array.isArray(machine?.addresses) ? machine.addresses : [];
     const hit = addresses.some((addr) => normalizeTargetCompare(addr?.target) === norm);
     if (hit) {
+      const laserClass = typeof machine?.laser_class === "string" ? machine.laser_class.trim().toLowerCase() : "";
       return {
         id: String(machine?.id ?? ""),
         display_name: String(machine?.display_name ?? "").trim(),
+        ...(laserClass ? { laser_class: laserClass } : {}),
       };
     }
   }

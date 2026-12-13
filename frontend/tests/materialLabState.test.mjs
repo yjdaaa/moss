@@ -21,6 +21,15 @@ import {
   powerScaleToPercent,
   percentToPowerScale,
   formatPowerScaleHint,
+  DEFAULT_LASER_CLASS,
+  LASER_CLASS_OPTIONS,
+  testTypeOptionsForMode,
+  normalizeLaserClass,
+  laserClassLabel,
+  defaultLaserClassForMachine,
+  formatTestCardPreviewSummary,
+  requestMaterialLabIntent,
+  takeMaterialLabIntent,
 } from "../src/materialLabState.js";
 import {
   MATERIAL_LIBRARY_CHANNEL,
@@ -490,4 +499,164 @@ test("校准矩阵生成前按当前连接目标有效行程估算宽高并拦�
   );
   assert.equal(sendingWithWarn.sendState.warnings.length, 1);
   assert.match(sendingWithWarn.status, /⚠️ 按当前机械坐标估算/);
+});
+
+test("综合测试卡（r108 2b）：激光器类型选项与默认值、请求构造、尺寸估算、确认文案与一次性跳转意图", async () => {
+  const { checkMatrixFitsWorkspace, estimateMatrixDimensionsMm } = await import("../src/materialLabState.js");
+
+  // 1. 激光器类型选项与名册默认值
+  assert.equal(DEFAULT_LASER_CLASS, "diode_low");
+  assert.deepEqual(
+    LASER_CLASS_OPTIONS.map((o) => [o.id, o.label]),
+    [
+      ["diode_low", "二极管 5–10W"],
+      ["diode_high", "二极管 20W 以上"],
+      ["co2", "CO2 激光管"],
+    ],
+  );
+  assert.equal(normalizeLaserClass(" CO2 "), "co2");
+  assert.equal(normalizeLaserClass("fiber"), "diode_low");
+  assert.equal(laserClassLabel("diode_high"), "二极管 20W 以上");
+
+  const registry = {
+    machines: [
+      {
+        id: "m-1",
+        display_name: "Bench-CO2",
+        laser_class: "co2",
+        addresses: [{ target: "10.0.0.12:23", kind: "network", last_seen_at: 100 }],
+      },
+      {
+        id: "m-2",
+        display_name: "Bench-Plain",
+        addresses: [{ target: "COM4@115200", kind: "serial", last_seen_at: 200 }],
+      },
+    ],
+  };
+  assert.equal(defaultLaserClassForMachine(registry, "10.0.0.12:23"), "co2");
+  assert.equal(defaultLaserClassForMachine(registry, "com4@115200"), "diode_low");
+  assert.equal(defaultLaserClassForMachine(registry, "10.0.0.99:23"), "diode_low");
+  assert.equal(defaultLaserClassForMachine(null, "10.0.0.12:23"), "diode_low");
+
+  // 2. 测试类型按模式过滤：综合测试卡与线距测试只用于光栅雕刻
+  assert.deepEqual(testTypeOptionsForMode("raster").map((t) => t.id), ["matrix", "interval", "card"]);
+  assert.deepEqual(testTypeOptionsForMode("outline").map((t) => t.id), ["matrix"]);
+  assert.deepEqual(testTypeOptionsForMode("cut").map((t) => t.id), ["matrix"]);
+
+  // 3. 请求体构造：带 test_type=card 与 laser_class，不带固定功率/速度区间以让后端按激光器类型自动算区间
+  const built = buildMatrixPreviewPayload({
+    material: "椴木",
+    thickness: "3",
+    mode: "raster",
+    testType: "card",
+    laserClass: "diode_high",
+    rows: 5,
+    cols: 5,
+    labels: true,
+  });
+  assert.deepEqual(built.payload, {
+    material: "椴木",
+    thickness_mm: 3,
+    laser_mode: "engrave",
+    engraving_mode: "raster",
+    matrix_kind: "engrave",
+    labels: true,
+    test_type: "card",
+    laser_class: "diode_high",
+    rows: 5,
+    columns: 5,
+  });
+  assert.equal("power_min" in built.payload, false);
+  assert.equal("speed_max" in built.payload, false);
+
+  // 表面通用条目支持综合测试卡；非光栅模式被拦截；行列越界被拦截
+  const surfaceCard = buildMatrixPreviewPayload({
+    material: "椴木",
+    thickness: "surface",
+    fallbackThickness: 3,
+    mode: "raster",
+    testType: "card",
+    laserClass: "co2",
+  });
+  assert.equal(surfaceCard.payload.surface, true);
+  assert.equal(surfaceCard.payload.laser_class, "co2");
+  assert.match(
+    buildMatrixPreviewPayload({ material: "椴木", mode: "cut", testType: "card" }).error,
+    /光栅/,
+  );
+  assert.match(
+    buildMatrixPreviewPayload({ material: "椴木", mode: "outline", testType: "card" }).error,
+    /光栅/,
+  );
+  assert.match(
+    buildMatrixPreviewPayload({ material: "椴木", mode: "raster", testType: "card", rows: 0 }).error,
+    /行数与列数/,
+  );
+
+  // 4. 过期签名：改激光器类型或行列令综合测试卡过期，改未用的线距/功率输入框不误过期
+  const cardSigA = matrixInputSignature({ material: "椴木", thickness: "3", testType: "card", laserClass: "diode_low", rows: 5, cols: 5 });
+  const cardSigB = matrixInputSignature({ material: "椴木", thickness: "3", testType: "card", laserClass: "co2", rows: 5, cols: 5 });
+  const cardSigSame = matrixInputSignature({ material: "椴木", thickness: "3", testType: "card", laserClass: "diode_low", rows: 5, cols: 5, powerMin: 300, intervalMin: 0.2 });
+  assert.equal(isMatrixStale(cardSigA, cardSigB), true);
+  assert.equal(isMatrixStale(cardSigA, cardSigSame), false);
+
+  // 5. 尺寸估算与超限提示：默认 5×5 卡落在 100×100 mm 内，8×8 触发综合测试卡超限提示
+  const card5x5 = estimateMatrixDimensionsMm({ testType: "card", rows: 5, cols: 5, labels: true });
+  assert.equal(checkMatrixFitsWorkspace(card5x5, { x_travel_mm: 100, y_travel_mm: 100 }, { testType: "card" }).ok, true);
+  const card8x8 = estimateMatrixDimensionsMm({ testType: "card", rows: 8, cols: 8, labels: true });
+  const overCard = checkMatrixFitsWorkspace(card8x8, { x_travel_mm: 100, y_travel_mm: 100 }, { testType: "card" });
+  assert.equal(overCard.ok, false);
+  assert.match(overCard.error, /^综合测试卡约 /);
+
+  // 6. 预览说明与确认框文案写明综合测试卡与三部分内容
+  const cardPreview = {
+    material: "椴木",
+    thickness_mm: 3,
+    test_type: "card",
+    laser_class: "co2",
+    width_mm: 81,
+    height_mm: 84,
+    cell_count: 25,
+    power_min: 84,
+    power_max: 294,
+    speed_min: 2700,
+    speed_max: 7200,
+    run_order: "risk",
+    labels: { enabled: true, power: 84, speed: 4000 },
+    card_layout: {
+      width_mm: 81,
+      height_mm: 84,
+      gray_strip: { steps: Array.from({ length: 10 }, (_, i) => ({ index: i })) },
+    },
+  };
+  const summary = formatTestCardPreviewSummary(cardPreview);
+  assert.match(summary, /综合测试卡/);
+  assert.match(summary, /81\.0 × 84\.0 mm/);
+  assert.match(summary, /CO2 激光管/);
+  assert.match(summary, /功率×速度格子（25 格）/);
+  assert.match(summary, /10 级抖动灰阶条/);
+  assert.match(summary, /四角定位标记/);
+
+  const confirm = buildMatrixConfirmPrompt({
+    preview: cardPreview,
+    mode: "raster",
+    targetLabel: "<device-ip>:23",
+  });
+  assert.match(confirm.title, /综合测试卡/);
+  assert.match(confirm.message, /综合测试卡（CO2 激光管）/);
+  assert.match(confirm.message, /10 级抖动灰阶条/);
+  assert.match(confirm.message, /四角定位标记/);
+
+  // 7. 一次性跨页跳转意图：写入后读一次返回意图并立即清除，第二次读为 null
+  const storeMap = new Map();
+  const fakeStorage = {
+    getItem: (k) => (storeMap.has(k) ? storeMap.get(k) : null),
+    setItem: (k, v) => storeMap.set(k, String(v)),
+    removeItem: (k) => storeMap.delete(k),
+  };
+  requestMaterialLabIntent({ testType: "card", laserClass: "diode_high" }, fakeStorage);
+  assert.deepEqual(takeMaterialLabIntent(fakeStorage), { testType: "card", laserClass: "diode_high" });
+  assert.equal(takeMaterialLabIntent(fakeStorage), null, "跳转意图读取一次后必须清除");
+  requestMaterialLabIntent({ testType: "unknown" }, fakeStorage);
+  assert.equal(takeMaterialLabIntent(fakeStorage), null);
 });

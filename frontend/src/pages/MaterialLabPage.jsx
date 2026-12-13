@@ -28,6 +28,8 @@ import { externalMachineBusyReason, isExternalMachineBusy } from "../state/hardw
 import { usePageEmergencyStop } from "../usePageEstop.js";
 import { notifyMaterialsUpdated, subscribeMaterialsUpdated } from "../materialSelectState.js";
 import {
+  DEFAULT_LASER_CLASS,
+  MATERIAL_LAB_INTENT_EVENT,
   resolveMaterialLabSelection,
   resolveCellEditorValues,
   isCellEditorDirty,
@@ -45,7 +47,11 @@ import {
   isSurfaceKey,
   thicknessChipLabel,
   powerScaleToPercent,
+  defaultLaserClassForMachine,
+  normalizeLaserClass,
+  takeMaterialLabIntent,
 } from "../materialLabState.js";
+import { linkCheckTarget } from "../linkCheck.js";
 import {
   WORKSPACE_LIMITS_EVENT,
   connectedTargetMismatch,
@@ -129,8 +135,14 @@ export function MaterialLabPage({
   const [matrixPowerMax, setMatrixPowerMax] = useState(600);
   const [matrixSpeedMin, setMatrixSpeedMin] = useState(500);
   const [matrixSpeedMax, setMatrixSpeedMax] = useState(2500);
-  // 2026-11-16 对齐 LightBurn：测试类型、两个轴的参数、线距 / 遍数区间与行列标注
-  const [matrixTestType, setMatrixTestType] = useState("matrix");
+  // 一次性跳转意图（如 AI 中心「综合测试卡」入口）：挂载时读取一次并清除，只预设测试类型，绝不自动生成或发送
+  const [pendingLabIntent] = useState(() => takeMaterialLabIntent());
+  // 2026-11-16 对齐 LightBurn：测试类型、两个轴的参数、线距 / 遍数区间与行列标注；r108 增加综合测试卡与激光器类型
+  const [matrixTestType, setMatrixTestType] = useState(() => pendingLabIntent?.testType || "matrix");
+  const [matrixLaserClass, setMatrixLaserClass] = useState(() =>
+    pendingLabIntent?.laserClass ? normalizeLaserClass(pendingLabIntent.laserClass) : DEFAULT_LASER_CLASS,
+  );
+  const laserClassEditedRef = useRef(Boolean(pendingLabIntent?.laserClass));
   const [matrixXAxis, setMatrixXAxis] = useState("power");
   const [matrixYAxis, setMatrixYAxis] = useState("speed");
   const [matrixIntervalMin, setMatrixIntervalMin] = useState(0.08);
@@ -153,6 +165,8 @@ export function MaterialLabPage({
     network_host: matrixHost,
     network_telnet_port: String(telnetPort),
   };
+  const currentLabTarget = linkCheckTarget(labConnectionForm);
+  const prevLabTargetRef = useRef(currentLabTarget);
   const labConnectionFormRef = useRef(labConnectionForm);
   labConnectionFormRef.current = labConnectionForm;
   const connectionStatusRef = useRef(connectionStatus);
@@ -203,6 +217,7 @@ export function MaterialLabPage({
     passesMin: matrixPassesMin,
     passesMax: matrixPassesMax,
     labels: matrixLabels,
+    laserClass: matrixLaserClass,
   });
   // 向导测试图案不受矩阵功率/速度输入框影响，但仍须与当前选中的材料和厚度严格一致（防止换料后误发旧高功率切割刀路）
   const wizardPatternStale =
@@ -317,8 +332,76 @@ export function MaterialLabPage({
     },
   );
 
+  // 读取当前连接机器在机器名册里的激光器类型（切换连接目标时重新同步，未登记回落二极管 5–10W）
+  useEffect(() => {
+    if (prevLabTargetRef.current !== currentLabTarget) {
+      prevLabTargetRef.current = currentLabTarget;
+      laserClassEditedRef.current = false;
+    }
+    let alive = true;
+    getJson("/api/machines", { timeoutMs: DEFAULT_READ_TIMEOUT_MS })
+      .then((res) => {
+        if (!alive || !res.ok || !res.data?.success) return;
+        if (!laserClassEditedRef.current) {
+          setMatrixLaserClass(defaultLaserClassForMachine(res.data.result, currentLabTarget));
+        }
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, [currentLabTarget, connectionStatus?.connected, connectionStatus?.targetKey]);
+
+  // 页面已在材料实验室时，响应跨页一次性跳转意图；挂载携带意图时顺带滚动到校准矩阵卡
+  useEffect(() => {
+    if (pendingLabIntent?.testType === "card") {
+      try {
+        document.getElementById("lab-matrix-card")?.scrollIntoView({ behavior: "smooth", block: "start" });
+      } catch {
+        // 滚动失败不影响选中
+      }
+    }
+    const onLabIntent = (event) => {
+      const fromStorage = takeMaterialLabIntent();
+      const intent = event?.detail?.testType ? event.detail : fromStorage;
+      if (!intent?.testType) return;
+      if (intent.testType === "card" || intent.testType === "interval") {
+        setActiveMode("raster");
+        setMatrixMode("raster");
+      }
+      setMatrixTestType(intent.testType);
+      if (intent.laserClass) {
+        laserClassEditedRef.current = true;
+        setMatrixLaserClass(normalizeLaserClass(intent.laserClass));
+      }
+      if (intent.testType === "card") {
+        try {
+          document.getElementById("lab-matrix-card")?.scrollIntoView({ behavior: "smooth", block: "start" });
+        } catch {
+          // 滚动失败不影响选中
+        }
+      }
+    };
+    window.addEventListener(MATERIAL_LAB_INTENT_EVENT, onLabIntent);
+    return () => window.removeEventListener(MATERIAL_LAB_INTENT_EVENT, onLabIntent);
+  }, [pendingLabIntent]);
+
   // 手机连接电脑或局域网浏览器访问时材料与校准结果只读（后端同样拒绝）：修改类按钮不显示，参数只能查看
   const readOnly = isReadOnlyReferenceClient();
+
+  const handleChangeLaserClass = (nextValue) => {
+    const nextClass = normalizeLaserClass(nextValue);
+    laserClassEditedRef.current = true;
+    setMatrixLaserClass(nextClass);
+    if (readOnly || !currentLabTarget) return;
+    postJson("/api/machines", {
+      action: "set_laser_class",
+      target: currentLabTarget,
+      laser_class: nextClass,
+    }).catch(() => {
+      // 机器尚未登记（404 machine_not_registered）等情况仅用于本次请求，不报错打扰
+    });
+  };
 
   const isParamsDirty = isCellEditorDirty(materials, selectedMaterial, selectedThickness, activeMode, {
     maxPower,
@@ -639,6 +722,7 @@ export function MaterialLabPage({
       passesMin: matrixPassesMin,
       passesMax: matrixPassesMax,
       labels: matrixLabels,
+      laserClass: matrixLaserClass,
     });
     if (built.error) {
       setMatrixStatus(`生成失败: ${built.error}`);
@@ -656,10 +740,15 @@ export function MaterialLabPage({
       passesMax: matrixPassesMax,
       labels: matrixLabels,
     });
-    const fitCheck = checkMatrixFitsWorkspace(estimatedDims, effectiveWorkspaceLimits);
+    const fitCheck = checkMatrixFitsWorkspace(estimatedDims, effectiveWorkspaceLimits, {
+      testType: matrixTestType,
+    });
     if (!fitCheck.ok) {
       setMatrixStatus(`生成失败: ${fitCheck.error}`);
-      void showAlert(fitCheck.error, { title: "矩阵超出当前行程", tone: "warning" });
+      void showAlert(fitCheck.error, {
+        title: matrixTestType === "card" ? "综合测试卡超出当前行程" : "矩阵超出当前行程",
+        tone: "warning",
+      });
       return;
     }
     const payload = {
@@ -672,7 +761,12 @@ export function MaterialLabPage({
         readMachineMotion(labConnectionForm),
       ),
     };
-    const testLabel = matrixTestType === "interval" ? "线距测试" : `「${modeInfo.label}」标定矩阵`;
+    const testLabel =
+      matrixTestType === "interval"
+        ? "线距测试"
+        : matrixTestType === "card"
+          ? "综合测试卡"
+          : `「${modeInfo.label}」标定矩阵`;
     setMatrixBusy(true);
     setMatrixStatus(`正在生成${testLabel} G-code 与预览...`);
 
@@ -696,8 +790,14 @@ export function MaterialLabPage({
           ? resData.warnings.filter((w) => typeof w === "string" && w.trim())
           : [];
         const warnStr = warnList.length > 0 ? `；⚠️ ${warnList.join("；")}` : "";
+        const generatedLabel =
+          resData.test_type === "interval"
+            ? "线距测试"
+            : resData.test_type === "card"
+              ? "综合测试卡"
+              : `${modeInfo.label}矩阵`;
         setMatrixStatus(
-          `${resData.test_type === "interval" ? "线距测试" : `${modeInfo.label}矩阵`}已生成（${resData.cell_count || 0} 格${sizeStr}${typeof est === "number" ? `，约 ${est.toFixed(1)} 分钟` : ""}）；发送实机测试后点选最佳格${warnStr}`,
+          `${generatedLabel}已生成（${resData.cell_count || 0} 格${sizeStr}${typeof est === "number" ? `，约 ${est.toFixed(1)} 分钟` : ""}）；发送实机测试后点选最佳格${warnStr}`,
         );
       } else if (res.ok && res.data?.success) {
         setMatrixStatus("生成失败：服务端未返回标定编号，请重启或更新 MOSS");
@@ -1147,6 +1247,8 @@ export function MaterialLabPage({
             setMatrixPassesMax={setMatrixPassesMax}
             matrixLabels={matrixLabels}
             setMatrixLabels={setMatrixLabels}
+            matrixLaserClass={matrixLaserClass}
+            onChangeLaserClass={handleChangeLaserClass}
           />
 
           {/* Device Connection Summary（与全站共用统一设备连接弹窗） */}
@@ -1171,7 +1273,9 @@ export function MaterialLabPage({
               disabled={matrixBusy || isMatrixRunning || !selectedMaterial}
             >
               <Grid size={13} className="lab-icon" />
-              {matrixId && matrixStale ? "重新生成矩阵" : "生成矩阵"}
+              {matrixTestType === "card"
+                ? matrixId && matrixStale ? "重新生成测试卡" : "生成测试卡"
+                : matrixId && matrixStale ? "重新生成矩阵" : "生成矩阵"}
             </button>
             {matrixPreview && !matrixStale && (
               <button
@@ -1198,9 +1302,13 @@ export function MaterialLabPage({
                     externalBusy
                       ? externalReason
                       : !matrixId
-                        ? "请先点击「生成矩阵」生成标定刀路"
+                        ? matrixTestType === "card"
+                          ? "请先点击「生成测试卡」生成综合测试卡刀路"
+                          : "请先点击「生成矩阵」生成标定刀路"
                         : matrixStale
-                          ? "标定条件已修改，请先点击「重新生成矩阵」"
+                          ? matrixTestType === "card"
+                            ? "标定条件已修改，请先点击「重新生成测试卡」"
+                            : "标定条件已修改，请先点击「重新生成矩阵」"
                           : undefined
                   }
                 >
@@ -1223,7 +1331,7 @@ export function MaterialLabPage({
 
           {matrixStale && (
             <div className="lab-stale-note" role="status">
-              标定条件已修改，当前网格仍是上一版预览；请先点击「重新生成矩阵」后再发送测试。
+              标定条件已修改，当前网格仍是上一版预览；请先点击「{matrixTestType === "card" ? "重新生成测试卡" : "重新生成矩阵"}」后再发送测试。
             </div>
           )}
 
@@ -1238,6 +1346,7 @@ export function MaterialLabPage({
             handleSaveBestCell={handleSaveBestCell}
             matrixSendState={matrixSendState}
             savingCell={savingCell}
+            testType={matrixTestType}
           />
         </div>
       </div>

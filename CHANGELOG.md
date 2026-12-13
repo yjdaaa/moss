@@ -4,6 +4,13 @@
 
 ## [Unreleased]
 
+### 材料实验室可选综合测试卡，AI 中心可设每台机器的激光器类型并一键跳去烧卡（2026-12-13）
+
+- **现象**：综合测试卡只有后端接口，界面上选不到；激光器类型每次要自己记，换了机器不会自动带上。
+- **根因与修复**：材料实验室测试类型加「综合测试卡」（只用于光栅雕刻）与激光器类型下拉，生成、确认、发送、轮询与选格全部沿用矩阵流程；机器名册加 `laser_class`，新增 `POST /api/machines`（只给工作台身份，局域网只读客户端被拒），预览没给类型时用这台机器保存的并回显 `laser_class_source`；AI 中心「AI 调机」加综合测试卡卡片，跳转意图只预选测试类型，不自动生成或发送（融合技术书 r108 第 2 步）。
+- **验证**：新增名册写入与鉴权、预览按机器取类型与显式优先、请求构造与跳转意图单测；浏览器截图确认 AI 中心卡片与跳到材料实验室后自动选中测试卡和类型；`node scripts/verify.mjs --finish` 全部通过（2082 项 Rust 测试、677 项前端单测、浏览器测试、回环 E2E 与本机快更），其后只改了一句空状态提示并过了 `--affected`。实现由 agy（Gemini 4 Neon XHigh）完成、Claude 审查。未实机烧制。
+- **关联**：`crates/laser-api/src/{machine_registry,access}.rs`、`crates/laser-api/src/{material_lab/preview.rs,routes/system.rs}`、`frontend/src/{materialLabState.js,pages/MaterialLabPage.jsx,components/material-lab/*,components/ai/TestCardCard.jsx,pages/AiCenterPage.jsx}`、`docs/developer/{api-contracts,frontend-behavior}.md`。
+
 ### 按固件机器名认机器：同一台换 IP 或换 USB / Wi-Fi 后通信速度与工时校准照常接上（2026-12-13）
 
 - **现象**：通信速度与工时校准按连接地址保存，路由器换了 IP、或同一台改用 USB 连接，就被当成新机器，之前测的数据接不上；通信速度只留最近一次，看不出变化。
