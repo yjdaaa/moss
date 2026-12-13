@@ -14,6 +14,9 @@ impl ApiService {
                 Some(self.handle_material_recommendation(path))
             }
             ("POST", "/api/material-lab/preview") => Some(self.handle_material_lab_preview(body)),
+            ("POST", "/api/material-lab/read-card") => {
+                Some(self.handle_material_lab_read_card(body))
+            }
             ("POST", "/api/material-lab/send") => Some(self.handle_material_lab_send(body, ctx)),
             ("POST", "/api/material-lab/select-cell") => {
                 Some(self.handle_material_lab_select_cell(body))
@@ -166,6 +169,18 @@ impl ApiService {
         }
         match self.material_lab_preview(&object) {
             Ok(record) => http_json(200, success(record)),
+            Err((status, body)) => http_json(status, body),
+        }
+    }
+
+    fn handle_material_lab_read_card(&self, body: &[u8]) -> Vec<u8> {
+        let mut object = match parse_json_object(body, 64 * 1024) {
+            Ok(value) => value,
+            Err(error) => return http_json(400, failure(error, None)),
+        };
+        strip_identity_fields(&mut object);
+        match self.material_lab_read_card(&object) {
+            Ok(result) => http_json(200, success(result)),
             Err((status, body)) => http_json(status, body),
         }
     }

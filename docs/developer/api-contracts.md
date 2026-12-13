@@ -34,7 +34,7 @@
 | POST | `/api/text-task/generate` | 文字任务预览 | §3.4 |
 | POST | `/api/text-task/send` | 文字任务确认发送 | §3.5 |
 | POST | `/api/workflow` | workflow 状态机 | §3.6 |
-| POST | `/api/material-lab/preview` / `send` / `status` / `select-cell` / `manage` | 材料实验室 | §3.7～3.10 |
+| POST | `/api/material-lab/preview` / `read-card` / `send` / `status` / `select-cell` / `manage` | 材料实验室 | §3.7～3.10 |
 | GET / POST | `/api/text-origin` | 文字对刀起点全局设置（r48）：GET 读，POST `{origin:"center"\|"lower_left"}` 改；工作台与语音生成文字任务共用（局域网只读） | §3.10c |
 | GET / POST | `/api/engrave-route` | 雕刻路线全局开关（矢量 / 转图片，r45）：GET 读，POST `{route:"vector"\|"image"}` 改；工作台、画板与语音生成共用（局域网只读） | §3.10c |
 | GET / POST | `/api/time-calibration` | 工时自校准：GET 查看各台机器的校准系数与样本数；POST `{action:"reset", target?}` 清除（局域网只读，r40） | §3.10b |
@@ -529,6 +529,41 @@ Rust 实现：与 `/api/workflow confirm_send` 同一套门禁——记录不存
 Rust 实现：`cell_number` 必须在 1..cell_count；缺省的 material/thickness/laser_mode/engraving_mode 从 calibration 记录回填；非法 `save_to` 返回 400 `invalid_save_to`。
 - `save_to="library"`（默认，与既有行为完全一致）：把单元格的 `power→laser_max_power`、`speed→feed_rate`、`passes`（及线距 `line_interval_mm`→`pixel_size_mm`，材料库里 `pixel_size_mm` 即填充扫描线距 / 光栅点距）以 `source=calibration`（线距测试为 `interval_test`）经 `manage(save)` 写入材料库文件与 SQLite，并在记录上写 `selected_cell`（2026-11-16 起含 `line_interval_mm`、`surface`）。2026-11-16 起可选 `title`（条目标题，同 `manage(save)`）与 `surface`（写回表面通用条目；缺省时跟随记录的 `surface_entry`，切割 400）；默认 `notes` 写明测试类型与该格功率、速度、遍数、线距。成功 `result`：`{calibration_id, cell_number, selected_cell, materials, speech}`。
 - `save_to="machine"` 或 `"both"`（r111）：按测试卡 / 矩阵对应的材料、厚度与模式写入该台机器名册 `materials`（`source:"select_cell"`，附 `calibration_id`）；目标未登记返回 404 `machine_not_registered`（且 `"both"` 不会留下通用库半截写入）；`"both"` 同时按现有 `manage(save)` 逻辑同步写入通用材料库（`mode="photo"` 映射到通用库 `engrave.raster`，不写 `midtone_gamma`）。成功 `result`：`{calibration_id, cell_number, selected_cell, save_to, machine:{id, display_name, kind, key, entry, materials}, materials（save_to="both" 时为更新后的通用库快照，"machine" 时为 null）, speech}`。
+
+### 3.9a `/api/material-lab/read-card`（综合测试卡拍照读卡，r108 第 3 步）
+
+| 字段 | 类型 | 必填 | 规则 |
+|---|---|---|---|
+| calibration_id | string | 是 | 已有标定记录 ID；不存在 404 `calibration_missing`，记录不是 `test_type=card` 400 `not_a_test_card` |
+| image_file | string | 是 | 经 `/api/upload` 或 `/api/upload/raw` 上传后的上传目录内相对路径；严格限制在上传目录内，拒绝 `..`、绝对路径、盘符前缀与指向目录外的符号链接（400 `invalid_image_path`），不存在 404 `image_not_found`，非位图或 HEIC/HEIF 400 `card_image_unsupported`（HEIC 提示“请把照片存成 JPG 再传”） |
+
+**安全与调用方边界**：只读照片与标定记录，**不连接设备、不发送指令、不修改通用材料库或机器参数**（写回参数由界面经 `POST /api/machines` `set_material_params` 或 `/api/material-lab/select-cell` 完成）。调用方与 `/api/material-lab/preview` 相同（工作台身份，不要求 `confirmed=true`）；因不改动材料库或机器参考参数，不计入 `is_reference_data_write`，局域网已配对手机客户端可上传照片并读卡，写回参数仍受 `lan_read_only` 约束。
+
+**算法与产物**：`laser_core::card_reader::read_test_card` 将输入缩放至长边 ≤ 2000 px 后转灰度，通过多策略二值化（局部自适应 + Otsu）与连通域二阶矩筛选四个 4 mm 实心定位块，借助左下角右侧 1 mm 处的 1.5 mm 方向小方块分辨全部 8 种旋转 / 镜像姿态，以 `Projection::from_control_points` 透视摆正并生成摆正 PNG（默认 10 px/mm、长边封顶 1600 px），落盘到生成目录（命名 `{calibration_id}-rectified-{sha10}.png`，可经 `/preview?path=...` 获取）。在未出光区域（灰阶条第 0 级、四边定位块边距、灰阶条与格子空隙、格间空隙）采样并稳健拟合二维光照平面，对每格与灰阶条每级取中间 60% 区域计算深浅 `d = clamp((局部背景 − 均值) / 局部背景, 0, 1)`、反光过曝比例（像素 ≥ 252）与亮度标准差（`std_dev / 局部背景 > 0.14` 标为 `uneven:true`“可能烧焦或不均匀”）。最新一次读卡结果追加保存进该标定记录的 `card_reading` 字段（不改 `status` 与 `gcode_sha256`）。
+
+**推荐与中间调规则**：
+- **雕刻（`raster`）**：在 `darkness ≥ 0.70` 且 `uneven == false` 的格子里选 `power / speed` 最小者（平局取 `speed` 更高）；无达标格时回退选最深一格并警告“整体偏浅，建议加大功率或降低速度重烧”（若存在达标深浅格但全部标为 `uneven`，另附烧焦不均匀提示）。
+- **照片（`photo`）**：同一规则，深浅门槛 `darkness ≥ 0.85`。
+- **中间调（`midtone_gamma`）**：灰阶条第 `i` 级设定深浅 `t_i = 1 − gray_i / 255`，实测深浅 `m_i` 除以第 9 级归一化后做分段线性插值 `m(t)`，在 `0.50..=2.00` 以 `0.01` 步长最小化 `Σ (m(1 − (1 − t_i)^g) − t_i)^2`（与 `laser_core::raster::apply_tone_gamma` 同向：`out = 255 × (v / 255)^g`，`g > 1` 中间调更深），结果夹到 `MIN_MIDTONE_GAMMA..=MAX_MIDTONE_GAMMA`（`0.4..=2.5`）。灰阶条动态范围 `< 0.20`、第 0 级过深（`> 0.25`）或非单调回落过大（最大回落 `> 0.05` 或显著回落超过 2 处）时不返回 `midtone_gamma` 并在 `warnings` 说明原因；`quality.midtone_note` 始终注明“中间调按灰阶条的功率 / 速度标定”。
+
+**成功响应 `result`**：
+`{calibration_id, material, thickness_mm, rectified_image_file, rectified_image_url, source_image_file, read_at, cells:[{cell_number, power, speed, darkness, uneven}], gray_strip:[{index, gray, darkness}], recommendations:{raster:{cell_number, laser_max_power, feed_rate, passes, darkness}, photo:{cell_number, laser_max_power, feed_rate, passes, darkness, midtone_gamma?}}, warnings:[], quality:{confidence("high"|"medium"|"low"), summary, orientation_mark_error_mm, max_angle_deviation_deg, min_px_per_mm, background_mean, background_uniformity, glare_detected, midtone_fit_rmse?, midtone_note}}`。
+
+**错误码（`detail.error_code`）**：
+
+| HTTP | `error_code` | 原因 |
+|---|---|---|
+| 404 | `calibration_missing` | 未找到对应标定记录 |
+| 400 | `not_a_test_card` | 标定记录不是 `test_type=card` |
+| 400 | `card_layout_invalid` | 标定记录缺少或损坏 `card_layout` |
+| 400 | `invalid_image_path` | `image_file` 越出上传目录或为非法路径 / 越界符号链接 |
+| 404 | `image_not_found` | 上传目录内找不到指定照片 |
+| 400 | `card_image_unsupported` | 不支持的格式（含 HEIC/HEIF 提示存成 JPG）或文件过大 |
+| 400 | `card_fiducials_not_found` | 未找到完整四个定位块 |
+| 400 | `card_orientation_unknown` | 找到四定位块但未检出或无法唯一分辨左下角方向标记 |
+| 400 | `card_mirrored` | 照片被镜像拍摄 |
+| 400 | `card_too_skewed` | 透视变形过大（四角偏离 90° > 25°、对边比 > 1.65 或长宽比畸变 > 1.55） |
+| 400 | `card_low_resolution` | 卡片在照片中过小（缩放后有效分辨率 < 3 px/mm） |
 
 ### 3.10 `/api/material-lab/manage`
 

@@ -1,7 +1,8 @@
-//! 材料实验室：标定矩阵的存取与最近材料任务查询；预览见 `preview`，发送与选格回填见 `dispatch`。
+//! 材料实验室：标定矩阵的存取与最近材料任务查询；预览见 `preview`，发送与选格回填见 `dispatch`，综合测试卡读卡见 `card_read`。
 
 use super::*;
 
+mod card_read;
 mod dispatch;
 mod preview;
 

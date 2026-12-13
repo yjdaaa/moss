@@ -2357,3 +2357,488 @@ fn machine_materials_draw_single_and_multilayer_use_photo_and_general_overlays()
     assert_eq!(items[2]["passes"], 2);
     assert_eq!(items[2]["param_source"]["kind"], "machine");
 }
+
+/// 按 `card_layout` JSON 合成一张用于接口集成测试的 JPEG 照片（可指定旋转 90°、镜像或裁掉右下定位块）。
+fn synthesize_card_jpeg_from_layout(
+    card_layout: &serde_json::Value,
+    rotate_90: bool,
+    mirror_x: bool,
+    drop_br_fiducial: bool,
+) -> (Vec<u8>, Vec<f64>) {
+    let px_per_mm = 8.0_f64;
+    let margin = 48_u32;
+    let width_mm = card_layout["width_mm"].as_f64().unwrap();
+    let height_mm = card_layout["height_mm"].as_f64().unwrap();
+    let base_bg = 232.0_f64;
+    let w = (width_mm * px_per_mm).round() as u32 + margin * 2;
+    let h = (height_mm * px_per_mm).round() as u32 + margin * 2;
+    let mut img = image::GrayImage::from_pixel(w, h, image::Luma([base_bg as u8]));
+
+    let mut fill = |x_mm: f64, y_mm: f64, w_mm: f64, h_mm: f64, darkness: f64| {
+        let val = (base_bg * (1.0 - darkness.clamp(0.0, 1.0)))
+            .round()
+            .clamp(0.0, 255.0) as u8;
+        let x0 = (f64::from(margin) + x_mm * px_per_mm).round().max(0.0) as u32;
+        let x1 = (f64::from(margin) + (x_mm + w_mm) * px_per_mm)
+            .round()
+            .min(f64::from(w)) as u32;
+        let y0 = (f64::from(margin) + (height_mm - (y_mm + h_mm)) * px_per_mm)
+            .round()
+            .max(0.0) as u32;
+        let y1 = (f64::from(margin) + (height_mm - y_mm) * px_per_mm)
+            .round()
+            .min(f64::from(h)) as u32;
+        for y in y0..y1 {
+            for x in x0..x1 {
+                img.put_pixel(x, y, image::Luma([val]));
+            }
+        }
+    };
+
+    for fid in card_layout["fiducials"].as_array().unwrap() {
+        if drop_br_fiducial && fid["corner"].as_str() == Some("bottom_right") {
+            continue;
+        }
+        fill(
+            fid["x_mm"].as_f64().unwrap(),
+            fid["y_mm"].as_f64().unwrap(),
+            fid["size_mm"].as_f64().unwrap(),
+            fid["size_mm"].as_f64().unwrap(),
+            0.86,
+        );
+    }
+    let om = &card_layout["orientation_mark"];
+    fill(
+        om["x_mm"].as_f64().unwrap(),
+        om["y_mm"].as_f64().unwrap(),
+        om["size_mm"].as_f64().unwrap(),
+        om["size_mm"].as_f64().unwrap(),
+        0.86,
+    );
+
+    let gs = &card_layout["gray_strip"];
+    let gs_y = gs["y_mm"].as_f64().unwrap();
+    let gs_sw = gs["step_width_mm"].as_f64().unwrap();
+    let gs_h = gs["height_mm"].as_f64().unwrap();
+    for step in gs["steps"].as_array().unwrap() {
+        let gray = step["gray"].as_u64().unwrap() as f64;
+        let t = 1.0 - gray / 255.0;
+        let d = 0.88 * t.powf(0.7);
+        fill(step["x_mm"].as_f64().unwrap(), gs_y, gs_sw, gs_h, d);
+    }
+
+    let cells = card_layout["cells"].as_array().unwrap();
+    let energies: Vec<f64> = cells
+        .iter()
+        .map(|c| c["power"].as_f64().unwrap() / c["speed"].as_f64().unwrap())
+        .collect();
+    let e_min = energies.iter().copied().fold(f64::INFINITY, f64::min);
+    let e_max = energies.iter().copied().fold(0.0_f64, f64::max);
+    let mut true_darkness = Vec::with_capacity(cells.len());
+    for (cell, e) in cells.iter().zip(energies.iter()) {
+        let norm = ((e - e_min) / (e_max - e_min).max(1e-9)).clamp(0.0, 1.0);
+        let d = 0.18 + 0.77 * norm.powf(0.75);
+        true_darkness.push(d);
+        let sz = cell["size_mm"].as_f64().unwrap();
+        fill(
+            cell["x_mm"].as_f64().unwrap(),
+            cell["y_mm"].as_f64().unwrap(),
+            sz,
+            sz,
+            d,
+        );
+    }
+
+    if rotate_90 {
+        img = image::imageops::rotate90(&img);
+    }
+    if mirror_x {
+        img = image::imageops::flip_horizontal(&img);
+    }
+
+    let rgb = image::DynamicImage::ImageLuma8(img).to_rgb8();
+    let mut bytes = Vec::new();
+    let mut enc = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut bytes, 88);
+    enc.encode_image(&rgb).unwrap();
+    (bytes, true_darkness)
+}
+
+#[test]
+fn test_card_read_api_rejects_path_traversal_non_card_and_heic() {
+    let temp = tempfile::tempdir().unwrap();
+    let runtime_dir = temp.path().join("runtime");
+    let uploads_dir = temp.path().join("uploads");
+    let gen_dir = temp.path().join("gen");
+    std::fs::create_dir_all(&runtime_dir).unwrap();
+    std::fs::create_dir_all(&uploads_dir).unwrap();
+    std::fs::create_dir_all(&gen_dir).unwrap();
+
+    let mut settings = test_loopback_settings();
+    settings.material_params_file = Some(temp.path().join("materials.json").display().to_string());
+    let service = ApiService::new(settings, laser_contracts::builtin_material_library())
+        .with_runtime_path(runtime_dir)
+        .with_upload_root(uploads_dir.clone())
+        .with_generated_root(gen_dir.clone())
+        .with_preview_roots(vec![uploads_dir.clone(), gen_dir]);
+
+    // 1. 分别生成普通矩阵与综合测试卡
+    let matrix_rec = post_json(
+        &service,
+        "/api/material-lab/preview",
+        &serde_json::json!({
+            "material": "椴木",
+            "thickness_mm": 3,
+            "test_type": "matrix",
+            "rows": 3,
+            "columns": 3
+        }),
+    );
+    assert_eq!(matrix_rec["success"], true, "{matrix_rec}");
+    let matrix_id = matrix_rec["result"]["calibration_id"].as_str().unwrap();
+
+    let card_rec = post_json(
+        &service,
+        "/api/material-lab/preview",
+        &serde_json::json!({
+            "material": "椴木",
+            "thickness_mm": 3,
+            "test_type": "card"
+        }),
+    );
+    assert_eq!(card_rec["success"], true, "{card_rec}");
+    let card_id = card_rec["result"]["calibration_id"].as_str().unwrap();
+    let card_layout = &card_rec["result"]["card_layout"];
+
+    let (valid_jpg, _) = synthesize_card_jpeg_from_layout(card_layout, false, false, false);
+    let outside_jpg = temp.path().join("outside.jpg");
+    std::fs::write(&outside_jpg, &valid_jpg).unwrap();
+    std::fs::write(uploads_dir.join("inside.jpg"), &valid_jpg).unwrap();
+    std::fs::write(uploads_dir.join("note.gcode"), b"G0 X0 Y0\n").unwrap();
+    std::fs::write(
+        uploads_dir.join("phone.heic"),
+        b"\x00\x00\x00\x18ftypheic\x00\x00\x00\x00mif1heic",
+    )
+    .unwrap();
+    std::fs::write(
+        uploads_dir.join("disguised_heic.jpg"),
+        b"\x00\x00\x00\x18ftypheic\x00\x00\x00\x00mif1heic",
+    )
+    .unwrap();
+
+    // 2. 缺参、不存在与非 card 标定记录
+    let (st, _) = post_status(
+        &service,
+        "/api/material-lab/read-card",
+        &serde_json::json!({}),
+    );
+    assert_eq!(st, 400);
+
+    let (st, missing) = post_status(
+        &service,
+        "/api/material-lab/read-card",
+        &serde_json::json!({"calibration_id": "cal-nonexistent", "image_file": "inside.jpg"}),
+    );
+    assert_eq!(st, 404, "{missing}");
+    assert_eq!(missing["detail"]["error_code"], "calibration_missing");
+
+    let (st, non_card) = post_status(
+        &service,
+        "/api/material-lab/read-card",
+        &serde_json::json!({"calibration_id": matrix_id, "image_file": "inside.jpg"}),
+    );
+    assert_eq!(st, 400, "{non_card}");
+    assert_eq!(non_card["detail"]["error_code"], "not_a_test_card");
+
+    // 3. 路径越界（..、反斜杠、绝对路径、盘符、符号链接越界）一律 400 invalid_image_path
+    let abs_outside = outside_jpg.to_string_lossy().into_owned();
+    let abs_inside = uploads_dir
+        .join("inside.jpg")
+        .to_string_lossy()
+        .into_owned();
+    for bad_path in [
+        "../outside.jpg",
+        "..\\outside.jpg",
+        "sub/../../outside.jpg",
+        "/etc/passwd",
+        abs_outside.as_str(),
+        abs_inside.as_str(),
+        "C:\\outside.jpg",
+    ] {
+        let (st, res) = post_status(
+            &service,
+            "/api/material-lab/read-card",
+            &serde_json::json!({"calibration_id": card_id, "image_file": bad_path}),
+        );
+        assert_eq!(st, 400, "path={bad_path} res={res}");
+        assert_eq!(
+            res["detail"]["error_code"], "invalid_image_path",
+            "path={bad_path} res={res}"
+        );
+    }
+
+    #[cfg(unix)]
+    {
+        let escape_link = uploads_dir.join("escape_link.jpg");
+        std::os::unix::fs::symlink(&outside_jpg, &escape_link).unwrap();
+        let (st, res) = post_status(
+            &service,
+            "/api/material-lab/read-card",
+            &serde_json::json!({"calibration_id": card_id, "image_file": "escape_link.jpg"}),
+        );
+        assert_eq!(st, 400, "{res}");
+        assert_eq!(res["detail"]["error_code"], "invalid_image_path");
+    }
+
+    // 4. 不存在文件 404、非图片与 HEIC 400 card_image_unsupported
+    let (st, not_found) = post_status(
+        &service,
+        "/api/material-lab/read-card",
+        &serde_json::json!({"calibration_id": card_id, "image_file": "missing.jpg"}),
+    );
+    assert_eq!(st, 404, "{not_found}");
+    assert_eq!(not_found["detail"]["error_code"], "image_not_found");
+
+    for heic_name in ["phone.heic", "disguised_heic.jpg"] {
+        let (st, res) = post_status(
+            &service,
+            "/api/material-lab/read-card",
+            &serde_json::json!({"calibration_id": card_id, "image_file": heic_name}),
+        );
+        assert_eq!(st, 400, "{heic_name}: {res}");
+        assert_eq!(res["detail"]["error_code"], "card_image_unsupported");
+        assert!(
+            res["result"].as_str().unwrap().contains("JPG"),
+            "{heic_name}: {res}"
+        );
+    }
+    let (st, gcode_img) = post_status(
+        &service,
+        "/api/material-lab/read-card",
+        &serde_json::json!({"calibration_id": card_id, "image_file": "note.gcode"}),
+    );
+    assert_eq!(st, 400, "{gcode_img}");
+    assert_eq!(gcode_img["detail"]["error_code"], "card_image_unsupported");
+
+    // 5. 镜像与裁掉定位块的错误码透传
+    let (mirrored_jpg, _) = synthesize_card_jpeg_from_layout(card_layout, false, true, false);
+    std::fs::write(uploads_dir.join("mirrored.jpg"), &mirrored_jpg).unwrap();
+    let (st, mirrored_res) = post_status(
+        &service,
+        "/api/material-lab/read-card",
+        &serde_json::json!({"calibration_id": card_id, "image_file": "mirrored.jpg"}),
+    );
+    assert_eq!(st, 400, "{mirrored_res}");
+    assert_eq!(mirrored_res["detail"]["error_code"], "card_mirrored");
+
+    let (cropped_jpg, _) = synthesize_card_jpeg_from_layout(card_layout, false, false, true);
+    std::fs::write(uploads_dir.join("cropped.jpg"), &cropped_jpg).unwrap();
+    let (st, cropped_res) = post_status(
+        &service,
+        "/api/material-lab/read-card",
+        &serde_json::json!({"calibration_id": card_id, "image_file": "cropped.jpg"}),
+    );
+    assert_eq!(st, 400, "{cropped_res}");
+    assert_eq!(
+        cropped_res["detail"]["error_code"],
+        "card_fiducials_not_found"
+    );
+}
+
+#[test]
+fn test_card_read_api_succeeds_writes_rectified_png_and_card_reading_without_mutating_materials_or_machines()
+ {
+    let temp = tempfile::tempdir().unwrap();
+    let runtime_dir = temp.path().join("runtime");
+    let uploads_dir = temp.path().join("uploads");
+    let gen_dir = temp.path().join("gen");
+    std::fs::create_dir_all(&runtime_dir).unwrap();
+    std::fs::create_dir_all(&uploads_dir).unwrap();
+    std::fs::create_dir_all(&gen_dir).unwrap();
+
+    let mut settings = test_loopback_settings();
+    settings.material_params_file = Some(temp.path().join("materials.json").display().to_string());
+    let service = ApiService::new(settings, laser_contracts::builtin_material_library())
+        .with_runtime_path(runtime_dir)
+        .with_upload_root(uploads_dir.clone())
+        .with_generated_root(gen_dir.clone())
+        .with_preview_roots(vec![uploads_dir, gen_dir.clone()]);
+
+    register_test_machine(&service, "10.0.12.10", 23, "Bench-CardRead");
+
+    // 读卡前快照通用材料库与机器名册
+    let (_, lib_before) = get_json_status(&service, "/api/material-lab/export");
+    let (_, machines_before) = get_json_status(&service, "/api/machines");
+
+    // 1. 生成综合测试卡
+    let card_rec = post_json(
+        &service,
+        "/api/material-lab/preview",
+        &serde_json::json!({
+            "material": "椴木",
+            "thickness_mm": 3,
+            "test_type": "card"
+        }),
+    );
+    assert_eq!(card_rec["success"], true, "{card_rec}");
+    let cal_id = card_rec["result"]["calibration_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let orig_sha = card_rec["result"]["gcode_sha256"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let card_layout = &card_rec["result"]["card_layout"];
+
+    // 2. 合成旋转 90° 的照片并经现有 /api/upload 上传
+    let (photo_bytes, true_darkness) =
+        synthesize_card_jpeg_from_layout(card_layout, true, false, false);
+    let uploaded = post_json(
+        &service,
+        "/api/upload",
+        &serde_json::json!({
+            "filename": "card_photo.jpg",
+            "content_base64": base64::engine::general_purpose::STANDARD.encode(&photo_bytes)
+        }),
+    );
+    assert_eq!(uploaded["success"], true, "{uploaded}");
+    let image_file = uploaded["result"]["file_path"].as_str().unwrap().to_owned();
+
+    // 3. 经 POST /api/material-lab/read-card 读卡（并验证局域网已配对客户端允许读卡）
+    assert!(!is_reference_data_write(
+        "POST",
+        "/api/material-lab/read-card",
+        b"{}"
+    ));
+    let (st, read_res) = service.dispatch_json(
+        "POST",
+        "/api/material-lab/read-card",
+        &serde_json::json!({
+            "calibration_id": cal_id,
+            "image_file": image_file
+        }),
+        laser_contracts::CallerContext::Lan {
+            pairing_id: "phone-pair-1".to_owned(),
+        },
+    );
+    assert_eq!(st, 200, "{read_res}");
+    assert_eq!(read_res["success"], true, "{read_res}");
+    let r = &read_res["result"];
+    assert_eq!(r["calibration_id"], cal_id);
+    assert_eq!(r["material"], "椴木");
+    assert_eq!(r["thickness_mm"], 3.0);
+
+    // 摆正图已落盘到生成目录且可经 /preview 取回有效 PNG
+    let rect_file = r["rectified_image_file"].as_str().unwrap();
+    assert!(rect_file.starts_with(&cal_id), "{rect_file}");
+    assert!(rect_file.ends_with(".png"), "{rect_file}");
+    let rect_path = gen_dir.join(rect_file);
+    assert!(rect_path.is_file(), "摆正图未落盘: {}", rect_path.display());
+    let rect_png = std::fs::read(&rect_path).unwrap();
+    assert!(rect_png.starts_with(b"\x89PNG\r\n\x1a\n"));
+    let preview_req = format!("GET /preview?path={rect_file} HTTP/1.1\r\nHost: localhost\r\n\r\n");
+    let preview_resp = service.handle_http(preview_req.as_bytes());
+    let preview_head = String::from_utf8_lossy(&preview_resp[..preview_resp.len().min(200)]);
+    assert!(
+        preview_head.starts_with("HTTP/1.1 200 OK"),
+        "{preview_head}"
+    );
+    assert!(
+        preview_head.contains("Content-Type: image/png"),
+        "{preview_head}"
+    );
+
+    // 每格深浅误差 ≤ 0.05、灰阶条 10 级、推荐与中间调齐全
+    let cells = r["cells"].as_array().unwrap();
+    assert_eq!(cells.len(), true_darkness.len());
+    for (cell, &truth) in cells.iter().zip(true_darkness.iter()) {
+        let got = cell["darkness"].as_f64().unwrap();
+        assert!(
+            (got - truth).abs() <= 0.05,
+            "cell #{} got={got:.4} truth={truth:.4}",
+            cell["cell_number"]
+        );
+        assert_eq!(cell["uneven"], false);
+    }
+    assert_eq!(r["gray_strip"].as_array().unwrap().len(), 10);
+    assert!(
+        r["recommendations"]["raster"]["laser_max_power"]
+            .as_i64()
+            .unwrap()
+            > 0
+    );
+    assert!(
+        r["recommendations"]["raster"]["feed_rate"]
+            .as_i64()
+            .unwrap()
+            > 0
+    );
+    assert_eq!(r["recommendations"]["raster"]["passes"], 1);
+    let gamma = r["recommendations"]["photo"]["midtone_gamma"]
+        .as_f64()
+        .expect("应返回 midtone_gamma");
+    assert!((0.65..=0.75).contains(&gamma), "gamma={gamma}");
+    assert!(
+        r["quality"]["midtone_note"]
+            .as_str()
+            .unwrap()
+            .contains("灰阶条的功率 / 速度")
+    );
+
+    // 4. card_reading 已写回标定记录，原有 status 与 gcode_sha256 不变
+    let status = post_json(
+        &service,
+        "/api/material-lab/status",
+        &serde_json::json!({"calibration_id": cal_id}),
+    );
+    assert_eq!(status["success"], true, "{status}");
+    assert_eq!(status["result"]["status"], "prepared");
+    assert_eq!(status["result"]["gcode_sha256"], orig_sha);
+    assert_eq!(
+        status["result"]["card_reading"]["rectified_image_file"],
+        rect_file
+    );
+
+    // 4b. 用另一张照片重读同一标定记录时，card_reading 更新为最新一次结果
+    let (photo_upright, _) = synthesize_card_jpeg_from_layout(card_layout, false, false, false);
+    let uploaded2 = post_json(
+        &service,
+        "/api/upload",
+        &serde_json::json!({
+            "filename": "card_photo_2.jpg",
+            "content_base64": base64::engine::general_purpose::STANDARD.encode(&photo_upright)
+        }),
+    );
+    assert_eq!(uploaded2["success"], true, "{uploaded2}");
+    let image_file2 = uploaded2["result"]["file_path"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let (st2, read_res2) = post_status(
+        &service,
+        "/api/material-lab/read-card",
+        &serde_json::json!({
+            "calibration_id": cal_id,
+            "image_file": image_file2
+        }),
+    );
+    assert_eq!(st2, 200, "{read_res2}");
+    let status2 = post_json(
+        &service,
+        "/api/material-lab/status",
+        &serde_json::json!({"calibration_id": cal_id}),
+    );
+    assert_eq!(
+        status2["result"]["card_reading"]["source_image_file"],
+        image_file2
+    );
+
+    // 5. 读卡绝不修改通用材料库与机器名册参数
+    let (_, lib_after) = get_json_status(&service, "/api/material-lab/export");
+    let (_, machines_after) = get_json_status(&service, "/api/machines");
+    assert_eq!(lib_after, lib_before, "读卡不得修改通用材料库");
+    assert_eq!(
+        machines_after, machines_before,
+        "读卡不得修改机器名册或机器材料参数"
+    );
+}

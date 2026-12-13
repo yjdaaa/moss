@@ -855,6 +855,7 @@ fn reference_data_writes_are_classified() {
         "/api/device/framing",
         "/api/connection/check",
         "/api/material-lab/preview",
+        "/api/material-lab/read-card",
         "/api/material-lab/send",
         "/api/upload",
     ] {

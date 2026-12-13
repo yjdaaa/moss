@@ -1,3 +1,4 @@
+pub mod card_reader;
 pub mod cut;
 pub mod engine;
 pub mod fill;
