@@ -127,7 +127,7 @@ fn lichuang_szpi_320x240_pushes_1to1_preview_holds_until_speech_streams_live_hud
             conversation: Some(Arc::new(conversation)),
             job_poll_interval: Duration::from_millis(60),
             preview_hold_interval: Duration::from_millis(70),
-            preview_hold_duration: Duration::from_millis(600),
+            preview_hold_duration: Duration::from_secs(10),
             ..ServerConfig::default()
         },
         registry.clone(),
@@ -263,10 +263,70 @@ fn lichuang_szpi_320x240_pushes_1to1_preview_holds_until_speech_streams_live_hud
         r#"{"type":"listen","state":"start","mode":"manual"}"#,
     );
     send_json(&mut szpi, r#"{"type":"abort","reason":"user_button"}"#);
-    // 静置 5 个续期周期再进入加工：续期若没停会在这段时间里连发约 5 次。服务端处理开口之前已经发出的续期
-    // （满载并行跑测试时可能有 1~2 次在途）照常应答后跳过，但不能更多（2026-12-11 全量 nextest 下曾把在途续期
-    // 误当成 HUD 而失败）
+    // 用同连接 ping/pong 在有序 WebSocket 流上建立因果分界：
+    // 服务端单循环按序处理完 listen start 与 abort 后才会回 pong；
+    // 分界前到达的在途续期（含拉取预览图或满载调度延迟期间已发出的帧）照常应答、不计入，
+    // 分界后服务端已退出拾音并清空 preview_hold，不得再发出任何旧预览续期。
+    send_json(&mut szpi, r#"{"type":"ping"}"#);
+    loop {
+        let msg = read_json(&mut szpi);
+        if msg["type"] == "pong" {
+            break;
+        }
+        assert_eq!(
+            msg["type"], "mcp",
+            "分界 pong 前只应收到在途预览续期，却收到: {msg:?}"
+        );
+        assert_eq!(
+            msg["payload"]["params"]["name"],
+            "self.screen.preview_image"
+        );
+        assert_eq!(msg["payload"]["params"]["arguments"]["url"], preview_url);
+        reply_mcp(
+            &mut szpi,
+            &msg["payload"]["id"],
+            serde_json::json!({"content": [{"type": "text", "text": "true"}]}),
+        );
+    }
+    let status_after_abort = server.status();
+    assert_eq!(status_after_abort.sessions[0].state, "idle");
+    assert!(
+        status_after_abort
+            .events
+            .iter()
+            .any(|e| e.text.contains("拾音已取消（user_button）")),
+        "分界 pong 到达时服务端应已完成 listen start 与 abort 处理"
+    );
+    // 分界后再观察 5 个续期周期并用 ping/pong 刷清：若续期未停止必定在此暴露，正常停止后必须为 0
     std::thread::sleep(Duration::from_millis(350));
+    send_json(&mut szpi, r#"{"type":"ping"}"#);
+    let mut post_boundary_refreshes = 0;
+    loop {
+        let msg = read_json(&mut szpi);
+        if msg["type"] == "pong" {
+            break;
+        }
+        assert_eq!(
+            msg["type"], "mcp",
+            "分界 pong 后静置窗口内收到意外消息: {msg:?}"
+        );
+        if msg["payload"]["params"]["name"] == "self.screen.preview_image"
+            && msg["payload"]["params"]["arguments"]["url"] == preview_url.as_str()
+        {
+            post_boundary_refreshes += 1;
+        } else {
+            panic!("分界 pong 后静置窗口内收到意外 MCP 调用: {msg:?}");
+        }
+        reply_mcp(
+            &mut szpi,
+            &msg["payload"]["id"],
+            serde_json::json!({"content": [{"type": "text", "text": "true"}]}),
+        );
+    }
+    assert_eq!(
+        post_boundary_refreshes, 0,
+        "服务端处理按键开口/打断之后不应再发出任何确认续期，却又收到 {post_boundary_refreshes} 次"
+    );
 
     // 优化 3：进入激光加工 sending 阶段 → 屏幕自动变身 MOSS 太空舱实时进度副屏 HUD，完成后语音播报
     *workflows.lock().unwrap() = serde_json::json!([{
@@ -275,22 +335,21 @@ fn lichuang_szpi_320x240_pushes_1to1_preview_holds_until_speech_streams_live_hud
         "confirmation_snapshot": { "power": 600, "feed_rate": 1200 },
         "live_progress": { "lines_sent": 680, "total_lines": 1000, "elapsed_ms": 17_000 }
     }]);
-    let mut late_refreshes = 0;
     let hud_mcp = loop {
         let msg = read_mcp(&mut szpi);
         if msg["params"]["arguments"]["url"] != preview_url.as_str() {
             break msg;
         }
-        late_refreshes += 1;
+        post_boundary_refreshes += 1;
         reply_mcp(
             &mut szpi,
             &msg["id"],
             serde_json::json!({"content": [{"type": "text", "text": "true"}]}),
         );
     };
-    assert!(
-        late_refreshes <= 2,
-        "按键开口后确认续期应立即停止，却又收到 {late_refreshes} 次续期"
+    assert_eq!(
+        post_boundary_refreshes, 0,
+        "服务端处理按键开口/打断之后不应再发出任何确认续期，却又收到 {post_boundary_refreshes} 次"
     );
     assert_eq!(hud_mcp["params"]["name"], "self.screen.preview_image");
     let hud_url = hud_mcp["params"]["arguments"]["url"]
