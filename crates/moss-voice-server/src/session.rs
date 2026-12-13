@@ -483,6 +483,8 @@ struct ActiveTurn {
     quiet_dropped: bool,
     /// VA3 本轮全部工具调用明细（含耗时与模拟门禁拒绝信息，不受 chat_log_enabled 开关影响）
     detail_tools: Vec<crate::TurnToolDetail>,
+    /// 自动拾音起音暂存的彩屏预览续期句柄：若本轮最终判为杂音（Ignored）或旁人话（NotForMe）且未过期则无感恢复。
+    stashed_preview_hold: Option<PreviewHold>,
     /// VA3 当前播放欠载窗口起始时刻
     underrun_started_at: Option<Instant>,
     /// VA3 播放已发帧数与欠载次数/总卡顿时长（毫秒）
@@ -1007,8 +1009,12 @@ async fn next_turn_event(turn: &mut Option<ActiveTurn>) -> Option<TurnEvent> {
 }
 struct PreviewHold {
     url: String,
+    subtitle: Option<String>,
     until: Instant,
     next_refresh: Instant,
+    paused_by_speech: bool,
+    /// 暂存进对话轮次时的 `preview_epoch`；恢复前比对，期间预览被替换或清空过就不再恢复
+    stash_epoch: u64,
 }
 
 struct MusicHud {
@@ -1033,8 +1039,11 @@ struct SessionScreenState {
     glyph_gaps_reported: std::collections::BTreeSet<char>,
     /// 对话播报期间暂存的雕刻预览底部摘要（播完 `tts:stop` 后无声刷到 `bottom_bar_` 供用户核对）
     pending_oled_preview: Option<String>,
-    /// 彩屏预览确认窗口内的 4 秒无声续期句柄（克服官方固件 5 秒自动隐藏预览计时器；用户开口即停）
+    /// 彩屏预览确认窗口内的 4 秒无声续期句柄（克服官方固件 5 秒自动隐藏预览计时器；用户开口即停）。
+    /// 只经 `set_preview_hold` 改写，以便同步推进 `preview_epoch`
     preview_hold: Option<PreviewHold>,
+    /// 预览续期每被设置或清空一次加一：轮次暂存的旧预览据此判断恢复时是否已被取代
+    preview_epoch: u64,
     /// 当前加工发送期间最近一次刷新的实时副屏 HUD 任务与百分比
     last_hud_workflow: Option<(String, u8)>,
     /// 副屏动态帧序号（用于驱动护目镜小机器人火花、光学红核与黑胶旋转）
@@ -1059,6 +1068,14 @@ struct SessionScreenState {
     text_font_cap: Option<TextFontCapability>,
     /// 当前小智屏幕底栏最近一次发出的 `stt` 文本（最终识别文字未变化时免重复下发，避免重置固件跑马灯滚动）
     last_screen_stt: Option<String>,
+}
+
+impl SessionScreenState {
+    /// 设置或清空预览续期并推进 `preview_epoch`（暂存进轮次的旧预览凭此判断是否已被取代）。
+    fn set_preview_hold(&mut self, hold: Option<PreviewHold>) {
+        self.preview_hold = hold;
+        self.preview_epoch = self.preview_epoch.wrapping_add(1);
+    }
 }
 
 /// 后台慢查询队列与空闲播报状态（n100）。

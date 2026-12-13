@@ -147,7 +147,7 @@ fn check_gcode_parentheses(line: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// 剥离 G-code 行内注释：括号外 `;` 之后的内容与不嵌套的 `( ... )` 括号注释，返回去除首尾空白的指令部分。
+/// 剥离 G-code 行内注释：括号外 `;` 之后的内容与不嵌套的 `( ... )` 括号注释，返回去除首尾空白与控制字符（`<= 0x20`）的指令部分。
 pub fn strip_gcode_comments(line: &str) -> String {
     let mut out = String::with_capacity(line.len());
     let mut in_paren = false;
@@ -162,7 +162,8 @@ pub fn strip_gcode_comments(line: &str) -> String {
             in_paren = false;
         }
     }
-    out.trim().to_string()
+    out.trim_matches(|c: char| c <= ' ' || c.is_whitespace())
+        .to_string()
 }
 
 /// 发送前规整结果。
@@ -177,7 +178,8 @@ pub struct PreparedGcode {
 }
 
 /// 单行发送前校验：行长、ASCII 与括号配对。FluidNC 把所有 ≥0x80 的字节当实时字符走 UTF-8 解码而不进入行缓冲，
-/// 因此非 ASCII 内容既不会被固件当作 G-code，也会让上位机字符计数与固件实际占用不一致。
+/// 因此非 ASCII 内容既不会被固件当作 G-code，也会让上位机字符计数与固件实际占用不一致；`0x7F`（DEL）与
+/// `0x08` 在开启行编辑的 FluidNC 串口上会执行退格，能把改写后的 `S0` 擦回原值，一并拒绝（2026-12-12）。
 pub fn validate_gcode_line(line: &str) -> Result<(), String> {
     if line.len() > MAX_GCODE_LINE_BYTES {
         return Err(format!(
@@ -187,7 +189,7 @@ pub fn validate_gcode_line(line: &str) -> Result<(), String> {
     }
     if let Some(pos) = line
         .bytes()
-        .position(|b| b >= 0x80 || (b < 0x20 && b != b'\t'))
+        .position(|b| b >= 0x7f || (b < 0x20 && b != b'\t'))
     {
         return Err(format!(
             "第 {} 列含非 ASCII 或控制字符，固件不会将其当作 G-code",
@@ -198,11 +200,111 @@ pub fn validate_gcode_line(line: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// 去注释后的行里出现块删除符 `/`，或在单独一行的 `%` 之外出现 `%`：GRBL 组行时直接丢掉 `/`（不支持块删除），
+/// 把前后内容拼在一起，`/$20=0` 会以 `$20=0` 执行、`X5/00` 会按 `X500` 走；FluidNC 对两者的处理未经核实，
+/// MOSS 生成的刀路与主机指令都不含这两个字符，一律拒绝（2026-12-12）。
+pub fn block_delete_or_percent_reason(stripped_line: &str) -> Option<&'static str> {
+    if stripped_line.contains('/') {
+        return Some("含块删除符 `/`（固件会忽略它并把前后内容拼在一起）");
+    }
+    if stripped_line.contains('%') && stripped_line.trim() != "%" {
+        return Some("行内含 `%`（只允许单独一行的程序起止符 `%`）");
+    }
+    None
+}
+
+/// 检测剥离注释后的 G-code 行是否内嵌了固件系统指令：刀路文件里以 `$` 或 `[` 开头的行一律拒绝（默认拒绝，2026-12-12）。
+/// 已知的高危指令返回具体名称便于提示，其余（如 FluidNC 无 `=` 的 `$Settings/Erase`、`$WiFi/Disconnect`、
+/// `$Alarm/Send`、刀路内嵌的 `$I`）统一按“$ 系统指令”拒绝，不再靠前缀黑名单逐个枚举。
+fn detect_forbidden_embedded_system_command(stripped_line: &str) -> Option<&'static str> {
+    let trimmed = stripped_line.trim_start_matches(|c: char| c <= ' ' || c.is_whitespace());
+    if trimmed.starts_with('[') {
+        return Some("[ESP...]");
+    }
+    if !trimmed.starts_with('$') {
+        return None;
+    }
+    let mut compact = String::with_capacity(trimmed.len());
+    for ch in trimmed.chars() {
+        if !(ch <= ' ' || ch.is_whitespace()) {
+            compact.push(ch.to_ascii_lowercase());
+        }
+    }
+    let body = compact.strip_prefix('$')?.trim_start_matches('/');
+    let is_startup_write = body.starts_with("n=")
+        || (body.starts_with('n')
+            && body.as_bytes().get(1).is_some_and(u8::is_ascii_digit)
+            && body.contains('='));
+    let is_rm_macro = body == "rm"
+        || body.starts_with("rm=")
+        || (body.starts_with("rm") && body.as_bytes().get(2).is_some_and(u8::is_ascii_digit));
+    if body.starts_with("sd/run") {
+        Some("$SD/Run")
+    } else if body.starts_with("localfs/run") {
+        Some("$LocalFS/Run")
+    } else if body.starts_with("macro") {
+        Some("$Macro")
+    } else if is_rm_macro {
+        Some("$RM")
+    } else if is_startup_write {
+        Some("$N")
+    } else if body.starts_with('j') {
+        Some("$J")
+    } else if body.starts_with('h') {
+        Some("$H")
+    } else if body == "x" || body.starts_with("x=") {
+        Some("$X")
+    } else if body == "c" || body.starts_with("check") {
+        Some("$C")
+    } else if body == "slp" || body.starts_with("system/sleep") || body.starts_with("sleep") {
+        Some("$SLP")
+    } else if body == "md" || body.starts_with("motor/") || body.starts_with("motors/") {
+        Some("$MD")
+    } else if body.starts_with("nvx") || body.starts_with("nvs/") {
+        Some("$NVX")
+    } else if body.starts_with("esp") {
+        Some("$ESP")
+    } else if body.contains('=')
+        || body.starts_with("axes/")
+        || body.starts_with("stepping/")
+        || body.starts_with("limits/")
+        || body.starts_with("config/")
+        || body.starts_with("control/")
+        || body.starts_with("localfs/")
+        || body.starts_with("sd/")
+        || body.starts_with("file/")
+        || body.starts_with("mcu/")
+        || body.starts_with("system/")
+        || body.starts_with("startup/")
+        || body.starts_with("start/")
+        || body.starts_with("rst")
+        || body.starts_with("bye")
+    {
+        Some("固件安全设置/复位指令")
+    } else {
+        Some("$ 系统指令")
+    }
+}
+
 /// 把 G-code 文本整理为可发送的行：校验括号配对、剥离注释、丢弃空行、校验每行长度与字符集。
 /// 出错时报告原文件行号（从 1 起）。不修改磁盘文件，SHA 门禁仍针对原文件。
 pub fn prepare_gcode_lines(text: &str) -> Result<PreparedGcode, String> {
     let mut prepared = PreparedGcode::default();
     for (index, raw) in text.lines().enumerate() {
+        // 控制字符整行检查（含注释内）：SD 脱机原样上传文件字节，注释里的单独 `\r` 会被固件当换行执行后半截，
+        // `0x7F` / `0x08` 在行编辑串口上会退格；只容许行尾一个 `\r`（`\r\n` 换行已由 `lines()` 去掉）
+        let body = raw.strip_suffix('\r').unwrap_or(raw);
+        if let Some(pos) = body
+            .bytes()
+            .position(|b| b == 0x7f || (b < 0x20 && b != b'\t'))
+        {
+            return Err(format!(
+                "G-code 第 {} 行：第 {} 列含控制字符（0x{:02X}），固件可能把它当换行或退格，拒绝发送",
+                index + 1,
+                pos + 1,
+                body.as_bytes()[pos]
+            ));
+        }
         check_gcode_parentheses(raw).map_err(|e| format!("G-code 第 {} 行：{e}", index + 1))?;
         let stripped = strip_gcode_comments(raw);
         if stripped.len() != raw.trim().len() {
@@ -213,6 +315,15 @@ pub fn prepare_gcode_lines(text: &str) -> Result<PreparedGcode, String> {
             continue;
         }
         validate_gcode_line(&stripped).map_err(|e| format!("G-code 第 {} 行：{e}", index + 1))?;
+        if let Some(cmd) = detect_forbidden_embedded_system_command(&stripped) {
+            return Err(format!(
+                "G-code 第 {} 行：禁止在刀路文件中内嵌系统执行指令 {cmd}",
+                index + 1
+            ));
+        }
+        if let Some(reason) = block_delete_or_percent_reason(&stripped) {
+            return Err(format!("G-code 第 {} 行：{reason}，拒绝发送", index + 1));
+        }
         prepared.lines.push(stripped);
     }
     Ok(prepared)

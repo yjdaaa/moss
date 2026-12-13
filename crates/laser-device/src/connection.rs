@@ -149,6 +149,14 @@ impl<T: DeviceTransport> DeviceConnection<T> {
             .map_or(crate::AirAssistCapability::Unknown, |f| f.air_assist)
     }
 
+    /// 底层顺序写出失败时标记通道已脏，并在未锁存急停时置为断连（防止半截写失败句柄被误判可复用归还长连接）。
+    fn mark_write_failed(&mut self) {
+        if !self.transport.is_estop_latched() {
+            self.state = DeviceState::Disconnected;
+        }
+        self.sequential_channel_dirty = true;
+    }
+
     /// 记录固件说明行；返回是否为说明行。
     fn note_line(&mut self, line: &str) -> bool {
         if let Some(text) = extract_device_explanation(line) {
@@ -306,29 +314,29 @@ impl<T: DeviceTransport> DeviceConnection<T> {
                     if let Some(value) = line.strip_prefix("$10=") {
                         self.report_status_mask = value.trim().parse::<u32>().ok();
                     }
-                    if line.eq_ignore_ascii_case("ok") {
+                    if line.trim().eq_ignore_ascii_case("ok") {
                         if got_settings {
                             terminated = true;
                             break;
                         }
                         continue;
                     }
-                    if line.starts_with("ALARM:") {
+                    if line.trim().starts_with("ALARM:") {
                         // 异步插入的 `ALARM:` 不终止 `$$`：不论它先于还是夹在设置行之间到达，`$$` 的输出与终止 `ok`
                         // 都还在后面，信道一律标脏，后续确认要先跳过那个 `ok`（2026-12-11）
                         self.sequential_channel_dirty = true;
                         self.handshake_settings_ok_pending = true;
                         self.state = DeviceState::Alarm;
-                        return Err(self.explain(&line));
+                        return Err(self.explain(line.trim()));
                     }
-                    if line.starts_with("error:") {
+                    if line.trim().to_ascii_lowercase().starts_with("error:") {
                         if got_settings {
                             // `error:` 本身就是 `$$` 的终止应答，不再欠 `ok`，但已读的半截设置输出让信道不可复用
                             self.sequential_channel_dirty = true;
                             self.handshake_settings_ok_pending = false;
                         }
                         self.state = DeviceState::Alarm;
-                        return Err(self.explain(&line));
+                        return Err(self.explain(line.trim()));
                     }
                 }
                 Ok(None) => {
@@ -377,7 +385,7 @@ impl<T: DeviceTransport> DeviceConnection<T> {
     /// 或 `Disconnected`，避免未排空通道被复用到持久连接。
     pub fn query_identity(&mut self, timeout: Duration) -> Option<crate::DeviceIdentity> {
         if self.transport.write_line("$I").is_err() {
-            self.state = DeviceState::Disconnected;
+            self.mark_write_failed();
             return None;
         }
         let deadline = Instant::now() + timeout.min(Duration::from_millis(800));
@@ -396,9 +404,17 @@ impl<T: DeviceTransport> DeviceConnection<T> {
                         continue;
                     }
                     crate::parse_device_identity_line(trimmed, &mut identity);
+                    if is_reset_banner(trimmed) && !trimmed.starts_with("[VER:") {
+                        self.state = DeviceState::Lost;
+                        self.sequential_channel_dirty = true;
+                        break;
+                    }
+                    if trimmed.starts_with("ALARM:") {
+                        self.state = DeviceState::Alarm;
+                        continue;
+                    }
                     if trimmed.eq_ignore_ascii_case("ok")
                         || trimmed.to_ascii_lowercase().starts_with("error:")
-                        || trimmed.starts_with("ALARM:")
                     {
                         terminated = true;
                         break;
@@ -413,11 +429,13 @@ impl<T: DeviceTransport> DeviceConnection<T> {
         }
         if saw_eof {
             self.state = DeviceState::Disconnected;
-        } else if !terminated {
-            match self.drain_until_terminator(Duration::from_millis(120)) {
+            self.sequential_channel_dirty = true;
+        } else if !terminated && self.state != DeviceState::Lost {
+            match self.drain_until_terminator(Duration::from_millis(120), Some(&mut identity)) {
                 DrainResult::Terminated => {}
                 DrainResult::Disconnected => {
                     self.state = DeviceState::Disconnected;
+                    self.sequential_channel_dirty = true;
                 }
                 DrainResult::TimedOut => {
                     self.sequential_channel_dirty = true;
@@ -475,7 +493,11 @@ impl<T: DeviceTransport> DeviceConnection<T> {
             return Ok(false);
         }
         let interval_ms = interval_ms.max(50);
-        self.transport.write_line(&format!("$RI={interval_ms}"))?;
+        self.transport
+            .write_line(&format!("$RI={interval_ms}"))
+            .inspect_err(|_| self.mark_write_failed())?;
+        // 顺序信道已写出 `$RI=...`，收齐全部应答前先置脏（取消/异常退出时 fail-closed 不归还长连接）
+        self.sequential_channel_dirty = true;
         if cancel.is_some_and(CancellationToken::is_cancelled) {
             return Err("用户取消，停止开启自动上报".into());
         }
@@ -485,7 +507,9 @@ impl<T: DeviceTransport> DeviceConnection<T> {
             if cancel.is_some_and(CancellationToken::is_cancelled) {
                 return Err("用户取消，停止同步自动上报".into());
             }
-            self.transport.write_line("G4 P0")?;
+            self.transport
+                .write_line("G4 P0")
+                .inspect_err(|_| self.mark_write_failed())?;
             if cancel.is_some_and(CancellationToken::is_cancelled) {
                 return Err("用户取消，停止等待自动上报同步".into());
             }
@@ -505,6 +529,7 @@ impl<T: DeviceTransport> DeviceConnection<T> {
                 ));
             }
         }
+        self.sequential_channel_dirty = false;
         if cancel.is_some_and(CancellationToken::is_cancelled) {
             return Err("用户取消，停止开启自动上报".into());
         }
@@ -535,13 +560,15 @@ impl<T: DeviceTransport> DeviceConnection<T> {
             match self.transport.read_line() {
                 Ok(Some(line)) => {
                     self.last_response_at = Instant::now();
-                    if line.eq_ignore_ascii_case("ok") {
+                    let trimmed = line.trim();
+                    if trimmed.eq_ignore_ascii_case("ok") {
                         acks.push(Ok(()));
-                    } else if line.to_ascii_lowercase().starts_with("error:") {
-                        let message = self.explain(&line);
+                    } else if trimmed.to_ascii_lowercase().starts_with("error:") {
+                        let message = self.explain(trimmed);
                         acks.push(Err(message));
-                    } else {
-                        self.classify_line(&line, "设置自动上报")?;
+                    } else if let Err(err) = self.classify_line(&line, "设置自动上报") {
+                        self.sequential_channel_dirty = true;
+                        return Err(err);
                     }
                 }
                 Ok(None) => {
@@ -575,16 +602,28 @@ impl<T: DeviceTransport> DeviceConnection<T> {
             let mut saw_eof = false;
             while start.elapsed() < Duration::from_millis(800) {
                 if cancel.is_some_and(CancellationToken::is_cancelled) {
+                    self.sequential_channel_dirty = true;
                     return false;
                 }
                 match self.transport.read_line() {
-                    Ok(Some(line))
-                        if line.eq_ignore_ascii_case("ok") || line.starts_with("error:") =>
-                    {
-                        got_term = true;
-                        break;
+                    Ok(Some(line)) => {
+                        let trimmed = line.trim();
+                        if trimmed.eq_ignore_ascii_case("ok")
+                            || trimmed.to_ascii_lowercase().starts_with("error:")
+                        {
+                            got_term = true;
+                            break;
+                        }
+                        if trimmed.starts_with("ALARM:") {
+                            self.state = DeviceState::Alarm;
+                            continue;
+                        }
+                        if is_reset_banner(trimmed) {
+                            self.state = DeviceState::Lost;
+                            self.sequential_channel_dirty = true;
+                            break;
+                        }
                     }
-                    Ok(Some(_)) => continue,
                     Ok(None) => {
                         saw_eof = true;
                         break;
@@ -592,9 +631,14 @@ impl<T: DeviceTransport> DeviceConnection<T> {
                     Err(_) => continue,
                 }
             }
-            if !got_term && !saw_eof {
+            if saw_eof {
+                self.state = DeviceState::Disconnected;
+                self.sequential_channel_dirty = true;
+            } else if !got_term {
                 self.sequential_channel_dirty = true;
             }
+        } else {
+            self.mark_write_failed();
         }
         !cancel.is_some_and(CancellationToken::is_cancelled)
     }
@@ -614,19 +658,30 @@ impl<T: DeviceTransport> DeviceConnection<T> {
             return Ok(true);
         }
         self.auto_report_ms = 0;
-        self.transport.write_line("$RI=0")?;
+        self.transport
+            .write_line("$RI=0")
+            .inspect_err(|_| self.mark_write_failed())?;
         let start = Instant::now();
         while start.elapsed() < AUTO_REPORT_ACK_TIMEOUT {
             if cancel.is_some_and(CancellationToken::is_cancelled) {
                 return Ok(false);
             }
             match self.transport.read_line() {
-                Ok(Some(line)) if line.eq_ignore_ascii_case("ok") => {
+                Ok(Some(line)) if line.trim().eq_ignore_ascii_case("ok") => {
                     self.last_response_at = Instant::now();
                     return Ok(true);
                 }
                 Ok(Some(line)) => {
-                    if let Some(report) = self.classify_line(&line, "关闭自动上报")? {
+                    let report = match self.classify_line(&line, "关闭自动上报") {
+                        Ok(rep) => rep,
+                        Err(err) => {
+                            if !line.trim().to_ascii_lowercase().starts_with("error:") {
+                                self.sequential_channel_dirty = true;
+                            }
+                            return Err(err);
+                        }
+                    };
+                    if let Some(report) = report {
                         let blocking = report.blocking_pins();
                         if !blocking.is_empty() {
                             self.state = DeviceState::Alarm;
@@ -696,22 +751,40 @@ enum DrainResult {
 }
 
 impl<T: DeviceTransport> DeviceConnection<T> {
-    fn drain_until_terminator(&mut self, timeout: Duration) -> DrainResult {
+    fn drain_until_terminator(
+        &mut self,
+        timeout: Duration,
+        mut identity_out: Option<&mut crate::DeviceIdentity>,
+    ) -> DrainResult {
         let start = Instant::now();
         while start.elapsed() < timeout {
             match self.transport.read_line() {
                 Ok(Some(line)) => {
                     self.last_response_at = Instant::now();
-                    if let Some(report) = parse_status_report(&line) {
+                    let trimmed = line.trim();
+                    if let Some(ref mut id) = identity_out {
+                        crate::parse_device_identity_line(trimmed, id);
+                    }
+                    if let Some(report) = parse_status_report(trimmed) {
                         self.sd_job_active = report.has_sd_job();
                         if let Some(mpos) = report.mpos {
                             self.last_mpos = Some(mpos);
                         }
                         continue;
                     }
-                    if line.eq_ignore_ascii_case("ok")
-                        || line.to_ascii_lowercase().starts_with("error:")
-                        || line.starts_with("ALARM:")
+                    if is_reset_banner(trimmed)
+                        && !(identity_out.is_some() && trimmed.starts_with("[VER:"))
+                    {
+                        self.state = DeviceState::Lost;
+                        self.sequential_channel_dirty = true;
+                        return DrainResult::TimedOut;
+                    }
+                    if trimmed.starts_with("ALARM:") {
+                        self.state = DeviceState::Alarm;
+                        continue;
+                    }
+                    if trimmed.eq_ignore_ascii_case("ok")
+                        || trimmed.to_ascii_lowercase().starts_with("error:")
                     {
                         return DrainResult::Terminated;
                     }
@@ -782,7 +855,9 @@ impl<T: DeviceTransport> DeviceConnection<T> {
         if self.sequential_channel_dirty {
             return Err("控制器顺序信道此前未排空，拒绝读取 $CD，请重连设备".into());
         }
-        self.transport.write_line("$CD")?;
+        self.transport
+            .write_line("$CD")
+            .inspect_err(|_| self.mark_write_failed())?;
         let start = Instant::now();
         let mut yaml_lines = Vec::new();
         let mut terminated = false;
@@ -791,7 +866,7 @@ impl<T: DeviceTransport> DeviceConnection<T> {
             match self.transport.read_line() {
                 Ok(Some(line)) => {
                     self.last_response_at = Instant::now();
-                    if line.eq_ignore_ascii_case("ok") {
+                    if line.trim().eq_ignore_ascii_case("ok") {
                         terminated = true;
                         break;
                     }
@@ -808,9 +883,10 @@ impl<T: DeviceTransport> DeviceConnection<T> {
                         self.state = DeviceState::Lost;
                         return Err(format!("读取 $CD 时控制器复位（{}）", line.trim()));
                     }
-                    if line.starts_with("ALARM:") {
+                    if line.trim().starts_with("ALARM:") {
+                        self.sequential_channel_dirty = true;
                         self.state = DeviceState::Alarm;
-                        return Err(self.explain(&line));
+                        return Err(self.explain(line.trim()));
                     }
                     if let Some(report) = parse_status_report(&line) {
                         self.sd_job_active = report.has_sd_job();
@@ -837,7 +913,7 @@ impl<T: DeviceTransport> DeviceConnection<T> {
                     "读取 $CD 响应不完整（连接断开，缺少终止 ok）".into()
                 });
             }
-            match self.drain_until_terminator(Duration::from_millis(150)) {
+            match self.drain_until_terminator(Duration::from_millis(150), None) {
                 DrainResult::Terminated => {
                     return Err("读取 $CD 超时（响应延迟已排空并丢弃，未使用半截配置）".into());
                 }
@@ -873,14 +949,14 @@ impl<T: DeviceTransport> DeviceConnection<T> {
                 line.trim()
             ));
         }
-        if line.starts_with("ALARM:") {
+        if line.trim().starts_with("ALARM:") {
             self.state = DeviceState::Alarm;
             self.sd_job_active = false;
             // 保持以 ALARM:N 开头，便于 diagnose_device_message 继续按码翻译
-            return Err(self.explain(line));
+            return Err(self.explain(line.trim()));
         }
-        if line.to_ascii_lowercase().starts_with("error:") {
-            return Err(self.explain(line));
+        if line.trim().to_ascii_lowercase().starts_with("error:") {
+            return Err(self.explain(line.trim()));
         }
         if let Some(report) = parse_status_report(line) {
             self.sd_job_active = report.has_sd_job();
@@ -1155,8 +1231,12 @@ impl<T: DeviceTransport> DeviceConnection<T> {
         expected_sha256: &str,
         timeout: Duration,
     ) -> Result<bool, String> {
+        if self.sequential_channel_dirty {
+            return Err("控制器顺序信道此前未排空，拒绝读取固件文件哈希，请重连设备".into());
+        }
         self.transport
-            .write_line(&format!("$File/ShowHash={file_path}"))?;
+            .write_line(&format!("$File/ShowHash={file_path}"))
+            .inspect_err(|_| self.mark_write_failed())?;
         let start = Instant::now();
         let mut got_hash: Option<String> = None;
         let mut terminated = false;
@@ -1171,11 +1251,12 @@ impl<T: DeviceTransport> DeviceConnection<T> {
                     if self.note_line(&line) {
                         continue;
                     }
-                    if !line.eq_ignore_ascii_case("ok")
-                        && !line.starts_with("error:")
-                        && !line.starts_with("ALARM:")
-                        && !line.starts_with("[MSG:")
-                        && !line.starts_with('<')
+                    let trimmed = line.trim();
+                    if !trimmed.eq_ignore_ascii_case("ok")
+                        && !trimmed.to_ascii_lowercase().starts_with("error:")
+                        && !trimmed.starts_with("ALARM:")
+                        && !trimmed.starts_with("[MSG:")
+                        && !trimmed.starts_with('<')
                     {
                         json.push_str(
                             line.strip_prefix("[JSON:")
@@ -1183,7 +1264,7 @@ impl<T: DeviceTransport> DeviceConnection<T> {
                                 .trim_end_matches(['\r', '\n']),
                         );
                     }
-                    if line.eq_ignore_ascii_case("ok") {
+                    if trimmed.eq_ignore_ascii_case("ok") {
                         terminated = true;
                         break;
                     }
@@ -1191,16 +1272,17 @@ impl<T: DeviceTransport> DeviceConnection<T> {
                         self.state = DeviceState::Lost;
                         return Err(format!(
                             "校验 SD 文件哈希时控制器复位（{}），拒绝执行",
-                            line.trim()
+                            trimmed
                         ));
                     }
-                    if line.starts_with("ALARM:") {
+                    if trimmed.starts_with("ALARM:") {
+                        self.sequential_channel_dirty = true;
                         self.state = DeviceState::Alarm;
-                        let msg = self.explain(&line);
+                        let msg = self.explain(trimmed);
                         return Err(format!("固件计算文件哈希期间触发报警: {msg}"));
                     }
-                    if line.starts_with("error:") {
-                        let msg = self.explain(&line);
+                    if trimmed.to_ascii_lowercase().starts_with("error:") {
+                        let msg = self.explain(trimmed);
                         return Err(format!("固件计算文件哈希失败: {msg}"));
                     }
                     if let Some(val_idx) = line.find("\"value\"")
@@ -1229,7 +1311,7 @@ impl<T: DeviceTransport> DeviceConnection<T> {
             got_hash = sha256_from_hash_json(&json);
         }
         if !terminated {
-            match self.drain_until_terminator(Duration::from_millis(150)) {
+            match self.drain_until_terminator(Duration::from_millis(150), None) {
                 DrainResult::Terminated => {
                     return Err("读取固件文件哈希超时（已排空迟到终止符），拒绝执行".into());
                 }
@@ -1505,7 +1587,7 @@ impl<T: DeviceTransport> DeviceConnection<T> {
                 self.last_response_at = Instant::now();
             }
             match self.transport.read_line() {
-                Ok(Some(response)) if response.eq_ignore_ascii_case("ok") => {
+                Ok(Some(response)) if response.trim().eq_ignore_ascii_case("ok") => {
                     self.last_response_at = Instant::now();
                     return Ok(true);
                 }
@@ -1514,7 +1596,12 @@ impl<T: DeviceTransport> DeviceConnection<T> {
                         heartbeat_sent = false;
                         continue;
                     }
-                    Err(e) => return Err(e),
+                    Err(e) => {
+                        if !response.trim().to_ascii_lowercase().starts_with("error:") {
+                            self.sequential_channel_dirty = true;
+                        }
+                        return Err(e);
+                    }
                 },
                 Ok(None) => {
                     self.state = DeviceState::Disconnected;

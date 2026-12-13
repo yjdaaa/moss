@@ -359,8 +359,8 @@ fn send_laser_off_on_dirty_channel<T: DeviceTransport>(
                 }
             }
             Ok(Some(line))
-                if line.to_ascii_lowercase().starts_with("error:")
-                    || line.starts_with("ALARM:") =>
+                if line.trim().to_ascii_lowercase().starts_with("error:")
+                    || line.trim().starts_with("ALARM:") =>
             {
                 return Err(format!("关光被控制器拒绝: {line}"));
             }
@@ -521,6 +521,9 @@ pub fn execute_laser_safe_action_reporting_channel(
     dispatched: Option<&std::sync::atomic::AtomicBool>,
     channel_clean: Option<&std::sync::atomic::AtomicBool>,
 ) -> ToolCallResult {
+    if let Some(flag) = channel_clean {
+        flag.store(false, std::sync::atomic::Ordering::Release);
+    }
     let action = args.action.trim().to_ascii_lowercase();
     let confirmed = args.confirmed.unwrap_or(false);
     let dry_run = args.dry_run.unwrap_or(false);
@@ -755,13 +758,20 @@ pub fn execute_laser_safe_action_reporting_channel(
             if action != "laser_off"
                 && let Err(error) = device.load_features(timeout)
             {
-                if needs_laser_mode
-                    || matches!(
-                        device.state(),
-                        laser_device::DeviceState::Disconnected | laser_device::DeviceState::Lost
-                    )
-                {
-                    return ToolCallResult::err(format!("{label} 拒绝执行：{target} {error}"));
+                if needs_laser_mode || !device.is_channel_clean_for_reuse() {
+                    let dirty_note = if !needs_laser_mode
+                        && !matches!(
+                            device.state(),
+                            laser_device::DeviceState::Disconnected
+                                | laser_device::DeviceState::Lost
+                        ) {
+                        "（信道未排空）"
+                    } else {
+                        ""
+                    };
+                    return ToolCallResult::err(format!(
+                        "{label} 拒绝执行：{target} {error}{dirty_note}"
+                    ));
                 }
                 device.state = laser_device::DeviceState::Ready;
             }
@@ -1990,5 +2000,45 @@ mod tests {
         );
         assert!(!unlock_res.success, "非急停动作在许可失效时必须拒绝");
         assert!(fake_unlock.lines().is_empty());
+    }
+
+    #[test]
+    fn unlock_refuses_to_write_dollar_x_when_cd_leaves_channel_dirty() {
+        let fake = laser_device::FakeGrbl::new(
+            ["$30=1000", "$32=1", "ok", "axes:", "ALARM:1"].map(str::to_owned),
+        );
+        let fake_bg = fake.clone();
+        let opener: TransportOpener =
+            Arc::new(move |_spec, _timeout| Ok(Box::new(fake_bg.clone())));
+        let channel_clean = std::sync::atomic::AtomicBool::new(true);
+        let res = execute_laser_safe_action_reporting_channel(
+            &LaserSafeActionArgs {
+                action: "unlock".into(),
+                confirmed: Some(true),
+                connection_mode: Some("network".into()),
+                host: Some("127.0.0.1".into()),
+                telnet_port: Some(23),
+                ..Default::default()
+            },
+            &opener,
+            &|| true,
+            None,
+            None,
+            Some(&channel_clean),
+        );
+        assert!(
+            !res.success,
+            "$CD 收到异步 ALARM 未收齐 ok 时 unlock 必须拒绝下发 $X: {res:?}"
+        );
+        assert!(
+            res.result.contains("信道未排空"),
+            "错误文案应写明信道未排空: {}",
+            res.result
+        );
+        assert!(
+            !channel_clean.load(std::sync::atomic::Ordering::Acquire),
+            "脏信道不得报告为可复用"
+        );
+        assert_eq!(fake.lines(), vec!["$$", "$CD"], "脏信道上严禁继续写入 $X");
     }
 }

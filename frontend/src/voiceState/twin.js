@@ -9,6 +9,7 @@ const THINKING_SCAN_BARS = [22, 34, 48, 62, 48, 34, 34, 48, 62, 48, 34, 22];
 const PULSE_EVENT_BARS = [18, 30, 52, 74, 88, 64, 64, 88, 74, 52, 30, 18];
 const ALERT_BARS = [42, 68, 42, 78, 42, 86, 86, 42, 78, 42, 68, 42];
 const IDLE_BARS = [10, 12, 14, 16, 18, 20, 20, 18, 16, 14, 12, 10];
+const WAITING_BARS = [8, 8, 12, 8, 8, 14, 14, 8, 8, 12, 8, 8];
 const OFFLINE_BARS = [6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6];
 
 function finiteNonNegativeInt(value, fallback = null) {
@@ -44,6 +45,12 @@ const MOSS_EYE_PALETTES = {
     glowStops: ["rgba(148, 163, 184, 0.14)", "rgba(71, 85, 105, 0.06)", "rgba(15, 23, 42, 0)"],
     accent: "#64748b",
     tempo: "dormant",
+  },
+  waiting: {
+    coreStops: ["#ffffff", "#fef3c7", "#fbbf24", "#b45309", "#1c1004"],
+    glowStops: ["rgba(251, 191, 36, 0.34)", "rgba(245, 158, 11, 0.14)", "rgba(251, 191, 36, 0)"],
+    accent: "#fbbf24",
+    tempo: "standby",
   },
   idle: {
     coreStops: ["#ffffff", "#ffc2cd", "#ff3b5c", "#990a1e", "#1e0005"],
@@ -114,6 +121,7 @@ export function buildTwinWaveBars(visualState, level = 0) {
   if (visualState === "pulse") return [...PULSE_EVENT_BARS];
   if (visualState === "alert") return [...ALERT_BARS];
   if (visualState === "idle") return [...IDLE_BARS];
+  if (visualState === "waiting") return [...WAITING_BARS];
   return [...OFFLINE_BARS];
 }
 
@@ -171,16 +179,17 @@ export function mossEyeTwinView({
 
     let visualState = "offline";
     if (running) {
-      if (rawState === "speaking") visualState = "speaking";
-      else if (rawState === "thinking") visualState = "thinking";
-      else if (rawState === "listening") visualState = "listening";
+      if (sessions.length > 0 && rawState === "speaking") visualState = "speaking";
+      else if (sessions.length > 0 && rawState === "thinking") visualState = "thinking";
+      else if (sessions.length > 0 && rawState === "listening") visualState = "listening";
       else if (approvalAlert) visualState = "alert";
+      else if (sessions.length === 0) visualState = "waiting";
       else visualState = "idle";
     } else if (approvalAlert) {
       visualState = "alert";
     }
 
-    let headline = "内置语音未启动";
+    let headline = "内置服务未启动 · 小智未连接";
     if (running) {
       if (sessions.length === 0) {
         headline = "内置服务运行中 · 等待小智连接";
@@ -193,7 +202,7 @@ export function mossEyeTwinView({
       } else if (approvalAlert) {
         headline = `等待电脑批准 (${approvals} 项)`;
       } else {
-        headline = `小智在线 (${sessions.length} 台) · 随时唤醒`;
+        headline = `小智已连接 (${sessions.length} 台) · 随时唤醒`;
       }
     }
 
@@ -209,9 +218,11 @@ export function mossEyeTwinView({
         ? activeTool
         : emotion
           ? `情绪 ${emotion}`
-          : running
-            ? "待命"
-            : "未运行";
+          : !running
+            ? "未运行"
+            : sessions.length === 0
+              ? "等待连接"
+              : "待命";
 
     return {
       mode: "builtin",
@@ -226,7 +237,7 @@ export function mossEyeTwinView({
       subline,
       bars: buildTwinWaveBars(visualState, level),
       metrics: [
-        { label: "在线会话", value: `${sessions.length} 台` },
+        { label: "在线小智", value: `${sessions.length} 台` },
         { label: "实时振幅", value: activeAudio ? `${level}%` : "0% (静音)" },
         { label: "本轮识别", value: utteranceChars > 0 ? `${utteranceChars} 字` : "—" },
         { label: "播报/路由", value: progressValue },
@@ -323,16 +334,16 @@ export function globalEyeSensorView({
   let hwLabel = "";
   if (hasUncertainJob) {
     hardwareState = "fault";
-    hwLabel = "激光任务连接状态未知（请现场确认）";
+    hwLabel = "雕刻机任务连接状态未知（请现场确认）";
   } else if (activeJobCount > 0) {
     hardwareState = "engraving";
-    hwLabel = jobProgress !== null ? `激光加工中 ${jobProgress}%` : `激光加工进行中（${activeJobCount} 项）`;
+    hwLabel = jobProgress !== null ? `雕刻机加工中 ${jobProgress}%` : `雕刻机加工进行中（${activeJobCount} 项）`;
   } else if (connectionStatus?.connected) {
     hardwareState = "online";
-    hwLabel = "硬件握手已通";
+    hwLabel = "雕刻机已连接";
   } else if (connectionStatus?.checkedAt) {
     hardwareState = "fault";
-    hwLabel = "硬件未连接";
+    hwLabel = "雕刻机未连接";
   }
 
   const withHwSuffix = (baseLabel) => (hwLabel ? `${baseLabel} · ${hwLabel}` : baseLabel);
@@ -354,8 +365,8 @@ export function globalEyeSensorView({
       hardwareState,
       jobProgress,
       level: 0,
-      shortBadge: "加工连接异常",
-      label: "MOSS 警戒：激光任务连接异常，请在机器旁确认停稳",
+      shortBadge: "雕刻机连接异常",
+      label: "MOSS 警戒：雕刻机任务连接异常，请在机器旁确认停稳",
     };
   }
 
@@ -395,13 +406,19 @@ export function globalEyeSensorView({
       };
     }
     if (activeJobCount > 0) {
+      const voiceNote =
+        sessions !== null && sessions > 0
+          ? ` · 内置服务运行中 · 小智已连接（${sessions} 台）`
+          : sessions === 0
+            ? " · 内置服务已启动（小智未连接）"
+            : " · 内置服务未启动";
       return {
         visualState: "engraving",
         hardwareState,
         jobProgress,
         level: jobProgress !== null ? Math.max(25, jobProgress) : 60,
         shortBadge: engravingBadge,
-        label: `${hwLabel}${sessions !== null && sessions > 0 ? ` · 内置语音在线（${sessions} 台）` : ""}`,
+        label: `${hwLabel}${voiceNote}`,
       };
     }
     if (sessions !== null && sessions > 0) {
@@ -410,18 +427,24 @@ export function globalEyeSensorView({
         hardwareState,
         jobProgress,
         level: 0,
-        shortBadge: hardwareState === "online" ? "硬件·语音已连" : `语音已连 (${sessions}台)`,
-        label: withHwSuffix(`MOSS 内置语音在线（${sessions} 台设备）`),
+        shortBadge: hardwareState === "online" ? "雕刻机·小智已连" : sessions > 1 ? `小智已连 (${sessions}台)` : "小智已连",
+        label:
+          hardwareState === "online"
+            ? `雕刻机已连接 · 内置服务运行中 · 小智已连接（${sessions} 台）`
+            : withHwSuffix(`内置服务运行中 · 小智已连接（${sessions} 台）`),
       };
     }
     if (sessions === 0) {
       return {
-        visualState: "idle",
+        visualState: hardwareState === "online" ? "idle" : "waiting",
         hardwareState,
         jobProgress,
         level: 0,
-        shortBadge: hardwareState === "online" ? "硬件已连·待唤醒" : "语音就绪·待设备",
-        label: withHwSuffix("MOSS 内置语音运行中（等待设备连接）"),
+        shortBadge: hardwareState === "online" ? "雕刻机·服务已启" : "内置服务已启",
+        label:
+          hardwareState === "online"
+            ? "雕刻机已连接 · 内置服务已启动 · 小智未连接"
+            : withHwSuffix("内置服务已启动 · 小智未连接"),
       };
     }
     if (hardwareState === "online") {
@@ -430,8 +453,8 @@ export function globalEyeSensorView({
         hardwareState,
         jobProgress,
         level: 0,
-        shortBadge: "硬件已连接",
-        label: "激光硬件已就绪 · 内置语音未启动",
+        shortBadge: "雕刻机已连",
+        label: "雕刻机已连接 · 内置服务未启动 · 小智未连接",
       };
     }
     return {
@@ -439,8 +462,8 @@ export function globalEyeSensorView({
       hardwareState,
       jobProgress,
       level: 0,
-      shortBadge: hardwareState === "fault" ? "硬件未连接" : "未连接 · 待机",
-      label: withHwSuffix("MOSS 内置语音未启动"),
+      shortBadge: hardwareState === "fault" ? "雕刻机未连接" : "未连接 · 待机",
+      label: withHwSuffix("内置服务未启动 · 小智未连接"),
     };
   }
 
@@ -463,7 +486,7 @@ export function globalEyeSensorView({
       jobProgress,
       level: jobProgress !== null ? Math.max(25, jobProgress) : 60,
       shortBadge: engravingBadge,
-      label: `${hwLabel} · ${connected ? "小智 MCP 已连接" : "小智 MCP 未连接"}`,
+      label: `${hwLabel} · ${connected ? "官方小智已连接" : "官方小智未连接"}`,
     };
   }
   if (!connected) {
@@ -473,8 +496,8 @@ export function globalEyeSensorView({
         hardwareState,
         jobProgress,
         level: 0,
-        shortBadge: "硬件已连接",
-        label: "激光硬件已就绪 · 小智 MCP 桥未连接",
+        shortBadge: "雕刻机已连",
+        label: "雕刻机已连接 · 官方小智未连接",
       };
     }
     return {
@@ -482,8 +505,8 @@ export function globalEyeSensorView({
       hardwareState,
       jobProgress,
       level: 0,
-      shortBadge: hardwareState === "fault" ? "硬件未连接" : "未连接 · 待机",
-      label: withHwSuffix("小智 MCP 桥未连接"),
+      shortBadge: hardwareState === "fault" ? "雕刻机未连接" : "未连接 · 待机",
+      label: withHwSuffix("官方小智未连接"),
     };
   }
   return {
@@ -491,7 +514,7 @@ export function globalEyeSensorView({
     hardwareState,
     jobProgress,
     level: 0,
-    shortBadge: hardwareState === "online" ? "硬件·小智已连" : "小智已连接",
+    shortBadge: hardwareState === "online" ? "雕刻机·官方小智" : "官方小智已连",
     label: withHwSuffix("官方小智 MCP 桥已连接"),
   };
 }

@@ -621,6 +621,7 @@ pub fn encode_twin_bundle_from_gcode(
 
         let mut has_any_word = false;
         let mut is_g92 = false;
+        let mut is_g92_reset = false;
         let mut has_g20 = false;
         let mut has_g21 = false;
         let mut word_x: Option<f64> = None;
@@ -655,10 +656,21 @@ pub fn encode_twin_bundle_from_gcode(
                                 92 => is_g92 = true,
                                 _ => {}
                             }
+                        } else {
+                            let tenths = (value * 10.0).round();
+                            if (value * 10.0 - tenths).abs() < 1e-6
+                                && matches!(tenths as i32, 921 | 922)
+                            {
+                                is_g92_reset = true;
+                            }
                         }
                     }
                     b'M' => {
-                        let code = value.round() as i32;
+                        let rounded = value.round();
+                        if (value - rounded).abs() >= 1e-9 {
+                            return;
+                        }
+                        let code = rounded as i32;
                         match code {
                             3 => spindle = 3,
                             4 => spindle = 4,
@@ -717,6 +729,10 @@ pub fn encode_twin_bundle_from_gcode(
         let is_arc = matches!(motion, 2 | 3);
         let motion_g1 = motion != 0;
 
+        if is_g92_reset {
+            (ox, oy, oz) = (0.0, 0.0, 0.0);
+            continue;
+        }
         if is_g92 {
             // G92 Xa：当前位置在新坐标系里记为 a（不论 G90/G91）；不带轴字时按预览口径把当前位置设为原点
             if let Some(v) = word_x {
@@ -761,6 +777,7 @@ pub fn encode_twin_bundle_from_gcode(
             };
             let seg_count = waypoints.as_ref().map_or(1, Vec::len);
             let start_z = z;
+            let mut counted_line = false;
             for k in 0..seg_count {
                 let (next_x, next_y) = match &waypoints {
                     Some(points) => points[k],
@@ -800,8 +817,9 @@ pub fn encode_twin_bundle_from_gcode(
                     if is_cut {
                         cut_len += len;
                         cut_sec += dt;
-                        if k == 0 {
+                        if !counted_line {
                             laser_line_count = laser_line_count.saturating_add(1);
+                            counted_line = true;
                         }
                         if is_arc || dy.abs() > 1e-4 || dz.abs() > 1e-4 || z.abs() > 1e-4 {
                             raster_eligible = false;

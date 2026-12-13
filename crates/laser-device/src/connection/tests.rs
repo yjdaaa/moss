@@ -1384,3 +1384,363 @@ fn post_reset_banner_wait_enforces_silent_deadline_min_hold_and_eof_connection_l
         );
     }
 }
+
+#[test]
+fn async_alarm_during_identity_cd_hash_and_auto_report_tracks_channel_cleanliness() {
+    use std::time::Duration;
+
+    // 1) $I 期间夹杂异步 ALARM:1 后仍收齐 [VER:...] 与 ok：不误截断身份读取，且顺序信道已收齐 ok
+    let fake_id_ok = FakeGrbl::new(
+        [
+            "ALARM:1",
+            "[VER:3.7 FluidNC v3.7.17:]",
+            "[OPT:V,15,128]",
+            "ok",
+        ]
+        .map(str::to_owned),
+    );
+    let mut dev_id_ok = DeviceConnection::new(fake_id_ok);
+    let id = dev_id_ok
+        .query_identity(Duration::from_millis(300))
+        .expect("ALARM:1 不得提前终止 $I 导致漏读后续 [VER:...]");
+    assert_eq!(dev_id_ok.state(), DeviceState::Alarm);
+    assert!(id.version.as_deref().unwrap_or_default().contains("3.7"));
+    assert!(dev_id_ok.is_channel_clean_for_reuse());
+
+    // 2) $I 仅收到 ALARM:1 未收到终止 ok（控制器静默超时而非断连 EOF）：保持 Alarm 态且顺序信道必须标脏，禁止放入长连接复用
+    struct TimeoutAfterQueue(FakeGrbl);
+    impl DeviceTransport for TimeoutAfterQueue {
+        fn write_line(&self, line: &str) -> Result<(), String> {
+            self.0.write_line(line)
+        }
+        fn write_realtime(&self, cmd: RealtimeCommand) -> Result<(), String> {
+            self.0.write_realtime(cmd)
+        }
+        fn read_line(&self) -> Result<Option<String>, String> {
+            match self.0.read_line()? {
+                Some(line) => Ok(Some(line)),
+                None => {
+                    std::thread::sleep(Duration::from_millis(15));
+                    Err("timeout".into())
+                }
+            }
+        }
+    }
+    let fake_id_dirty = TimeoutAfterQueue(FakeGrbl::new(["ALARM:1"].map(str::to_owned)));
+    let mut dev_id_dirty = DeviceConnection::new(fake_id_dirty);
+    assert!(
+        dev_id_dirty
+            .query_identity(Duration::from_millis(60))
+            .is_none()
+    );
+    assert_eq!(dev_id_dirty.state(), DeviceState::Alarm);
+    assert!(
+        !dev_id_dirty.is_channel_clean_for_reuse(),
+        "$I 未收齐 ok 时必须标记顺序信道为脏"
+    );
+
+    // 3) $CD 读取期间触发 ALARM:2：必须标脏
+    let fake_cd_alarm =
+        FakeGrbl::new(["$30=1000", "$32=1", "ok", "axes:", "ALARM:2"].map(str::to_owned));
+    let mut dev_cd = DeviceConnection::new(fake_cd_alarm);
+    dev_cd.handshake().unwrap();
+    assert!(dev_cd.load_features(Duration::from_millis(200)).is_err());
+    assert_eq!(dev_cd.state(), DeviceState::Alarm);
+    assert!(!dev_cd.is_channel_clean_for_reuse());
+
+    // 4) $File/ShowHash 期间触发 ALARM:1：标脏且后续拒绝在脏信道上再次读取文件哈希
+    let fake_hash_alarm = FakeGrbl::new(["$30=1000", "$32=1", "ok", "ALARM:1"].map(str::to_owned));
+    let mut dev_hash = DeviceConnection::new(fake_hash_alarm.clone());
+    dev_hash.handshake().unwrap();
+    let err = dev_hash
+        .verify_sd_file_hash(
+            "/sd/a.nc",
+            "0000000000000000000000000000000000000000000000000000000000000000",
+            Duration::from_millis(200),
+        )
+        .unwrap_err();
+    assert!(err.contains("报警"), "{err}");
+    assert!(!dev_hash.is_channel_clean_for_reuse());
+    let second_err = dev_hash
+        .verify_sd_file_hash(
+            "/sd/b.nc",
+            "0000000000000000000000000000000000000000000000000000000000000000",
+            Duration::from_millis(200),
+        )
+        .unwrap_err();
+    assert!(second_err.contains("未排空"), "{second_err}");
+    assert_eq!(
+        fake_hash_alarm.lines(),
+        vec!["$$", "$File/ShowHash=/sd/a.nc"]
+    );
+
+    // 5) FluidNC 设置自动上报（$RI=50）期间收到异步 ALARM:1：必须标脏
+    let fake_ri = FakeGrbl::new(
+        ["$30=1000", "$32=1", "ok", "axes:", "  x:", "ok", "ALARM:1"].map(str::to_owned),
+    );
+    let mut dev_ri = DeviceConnection::new(fake_ri);
+    dev_ri.handshake().unwrap();
+    assert_eq!(dev_ri.load_features(Duration::from_millis(200)), Ok(true));
+    assert!(dev_ri.enable_auto_report(50).is_err());
+    assert!(!dev_ri.is_channel_clean_for_reuse());
+
+    // 6) disable_auto_report_cancellable 期间遇到 EOF 或 write_line("$RI=0") 失败：必须置 Disconnected 且禁归还长连接
+    let fake_ri_eof =
+        FakeGrbl::new(["$30=1000", "$32=1", "ok", "axes:", "  x:", "ok", "ok"].map(str::to_owned));
+    let mut dev_ri_eof = DeviceConnection::new(fake_ri_eof);
+    dev_ri_eof.handshake().unwrap();
+    assert_eq!(
+        dev_ri_eof.load_features(Duration::from_millis(200)),
+        Ok(true)
+    );
+    assert_eq!(dev_ri_eof.enable_auto_report(50), Ok(true));
+    assert!(dev_ri_eof.disable_auto_report_cancellable(None));
+    assert_eq!(dev_ri_eof.state(), DeviceState::Disconnected);
+    assert!(
+        !dev_ri_eof.is_channel_clean_for_reuse(),
+        "$RI=0 等待期间遇 EOF 必须标 Disconnected 并拒绝复用长连接"
+    );
+
+    struct FailWriteRi0(FakeGrbl);
+    impl DeviceTransport for FailWriteRi0 {
+        fn write_line(&self, line: &str) -> Result<(), String> {
+            if line == "$RI=0" {
+                return Err("broken pipe".into());
+            }
+            self.0.write_line(line)
+        }
+        fn write_realtime(&self, cmd: RealtimeCommand) -> Result<(), String> {
+            self.0.write_realtime(cmd)
+        }
+        fn read_line(&self) -> Result<Option<String>, String> {
+            self.0.read_line()
+        }
+    }
+    let fake_ri_werr = FailWriteRi0(FakeGrbl::new(
+        ["$30=1000", "$32=1", "ok", "axes:", "  x:", "ok", "ok"].map(str::to_owned),
+    ));
+    let mut dev_ri_werr = DeviceConnection::new(fake_ri_werr);
+    dev_ri_werr.handshake().unwrap();
+    assert_eq!(
+        dev_ri_werr.load_features(Duration::from_millis(200)),
+        Ok(true)
+    );
+    assert_eq!(dev_ri_werr.enable_auto_report(50), Ok(true));
+    assert!(dev_ri_werr.disable_auto_report_cancellable(None));
+    assert_eq!(dev_ri_werr.state(), DeviceState::Disconnected);
+    assert!(
+        !dev_ri_werr.is_channel_clean_for_reuse(),
+        "$RI=0 写出失败必须标 Disconnected 并拒绝复用长连接"
+    );
+
+    // 6b) disable_auto_report_checked 写出 $RI=0 失败（及 $CD / $RI 开启 / $File/ShowHash 写失败）：同样必须置 Disconnected 且禁归还长连接
+    let fake_ri_checked_werr = FailWriteRi0(FakeGrbl::new(
+        ["$30=1000", "$32=1", "ok", "axes:", "  x:", "ok", "ok"].map(str::to_owned),
+    ));
+    let mut dev_ri_checked_werr = DeviceConnection::new(fake_ri_checked_werr);
+    dev_ri_checked_werr.handshake().unwrap();
+    assert_eq!(
+        dev_ri_checked_werr.load_features(Duration::from_millis(200)),
+        Ok(true)
+    );
+    assert_eq!(dev_ri_checked_werr.enable_auto_report(50), Ok(true));
+    assert!(
+        dev_ri_checked_werr
+            .disable_auto_report_checked(None)
+            .is_err()
+    );
+    assert_eq!(dev_ri_checked_werr.state(), DeviceState::Disconnected);
+    assert!(
+        !dev_ri_checked_werr.is_channel_clean_for_reuse(),
+        "disable_auto_report_checked 在清零 auto_report_ms 后若 write_line($RI=0) 失败，严禁把未关 $RI / 已断连句柄判为可复用"
+    );
+
+    struct FailWriteAfterHandshake(FakeGrbl);
+    impl DeviceTransport for FailWriteAfterHandshake {
+        fn write_line(&self, line: &str) -> Result<(), String> {
+            if line != "$$" {
+                return Err("broken pipe".into());
+            }
+            self.0.write_line(line)
+        }
+        fn write_realtime(&self, cmd: RealtimeCommand) -> Result<(), String> {
+            self.0.write_realtime(cmd)
+        }
+        fn read_line(&self) -> Result<Option<String>, String> {
+            self.0.read_line()
+        }
+    }
+    let mut dev_cd_werr = DeviceConnection::new(FailWriteAfterHandshake(FakeGrbl::new(
+        ["$30=1000", "$32=1", "ok"].map(str::to_owned),
+    )));
+    dev_cd_werr.handshake().unwrap();
+    assert!(
+        dev_cd_werr
+            .load_features(Duration::from_millis(200))
+            .is_err()
+    );
+    assert_eq!(dev_cd_werr.state(), DeviceState::Disconnected);
+    assert!(!dev_cd_werr.is_channel_clean_for_reuse());
+
+    // 带前导空白/CR 的 `  error:20\r` 在 send_line_wait_ack / classify_line 中必须立即按固件报错返回而非静默吞掉超时
+    let mut dev_ws_err = DeviceConnection::new(FakeGrbl::new(
+        ["$30=1000", "$32=1", " ok\r", "  error:20\r"].map(str::to_owned),
+    ));
+    dev_ws_err.handshake().unwrap();
+    let ws_err = dev_ws_err.send_line_wait_ack("G1 X10 F600").unwrap_err();
+    assert!(ws_err.to_ascii_lowercase().contains("error:20"), "{ws_err}");
+
+    // 7) 带前导空白/CR 的异步 `  ALARM:2\r` 在 $CD 与 $File/ShowHash 中同样识别为 Alarm 并标脏
+    let fake_cd_ws_alarm =
+        FakeGrbl::new(["$30=1000", "$32=1", "ok", "axes:", "  ALARM:2\r"].map(str::to_owned));
+    let mut dev_cd_ws = DeviceConnection::new(fake_cd_ws_alarm);
+    dev_cd_ws.handshake().unwrap();
+    assert!(dev_cd_ws.load_features(Duration::from_millis(200)).is_err());
+    assert_eq!(dev_cd_ws.state(), DeviceState::Alarm);
+    assert!(!dev_cd_ws.is_channel_clean_for_reuse());
+
+    let fake_hash_ws_alarm =
+        FakeGrbl::new(["$30=1000", "$32=1", "ok", "  ALARM:1\r"].map(str::to_owned));
+    let mut dev_hash_ws = DeviceConnection::new(fake_hash_ws_alarm);
+    dev_hash_ws.handshake().unwrap();
+    assert!(
+        dev_hash_ws
+            .verify_sd_file_hash(
+                "/sd/a.nc",
+                "0000000000000000000000000000000000000000000000000000000000000000",
+                Duration::from_millis(200),
+            )
+            .is_err()
+    );
+    assert_eq!(dev_hash_ws.state(), DeviceState::Alarm);
+    assert!(!dev_hash_ws.is_channel_clean_for_reuse());
+}
+
+#[test]
+fn prepare_gcode_lines_rejects_embedded_system_execution_and_safety_overrides() {
+    for forbidden in [
+        "$SD/Run=/sd/evil.gcode",
+        "$/SD/Run=/sd/evil.gcode",
+        "$//SD/Run=/sd/evil.gcode",
+        "$///LocalFS/Run=/littlefs/boot.gcode",
+        "(header; bypass) $ S D / R u n = /sd/evil.gcode",
+        "$LocalFS/Run=/littlefs/boot.gcode",
+        "$LocalFS/Format",
+        "$Macro0",
+        "$RM=1",
+        "$ RM 1",
+        "$RM\t1",
+        "$ R M 1",
+        "$N0=G0 X500",
+        "$N=G0 X500",
+        "$J=G91 X10 F1000",
+        "$/J=G20 G91 X10 F9000 S800",
+        "$//J=G28 X0",
+        "$H",
+        "$//HX",
+        "$X",
+        "$/X",
+        "$C",
+        "$/C",
+        "$SLP",
+        "$/SLP",
+        "$NVX",
+        "$//NVX",
+        "$MD",
+        "$/MD",
+        "$//Motor/Disable",
+        "$ESP444RESTART",
+        "$//ESP710FORMAT",
+        "$20=0",
+        "$020=0",
+        "$+20=0",
+        "$20.0=0",
+        "$-236=0",
+        "$032=0",
+        "$030=1",
+        "$100=1",
+        "$101=1",
+        "$102=1",
+        "$110=99999",
+        "$130=99999",
+        "$30=1",
+        "$32=0",
+        "$axes/x/soft_limits=false",
+        "$/axes/x/soft_limits=false",
+        "$//axes/x/soft_limits=false",
+        "$Control/SafetyDoorPin=NO_PIN",
+        "$PWM/Hz=1000",
+        "$Stepping/Engine=RMT",
+        "$Limits/Soft=false",
+        "$/Limits/Soft=false",
+        "$Config/Filename=other.yaml",
+        "$RST=*",
+        "$Bye",
+        "[ESP220]/sd/evil.gcode",
+        "[ESP700]/sd/evil.gcode",
+        "[ESP401]P=20 T=I V=0",
+        "[ESP444]RESTART",
+        "[ESP215]",
+        "[ESP710]FORMAT",
+        "(note; bypass) [ESP700]/sd/evil.gcode",
+        // 默认拒绝（2026-12-12）：无 `=` 的 FluidNC 长命令、单轴脱机与刀路内嵌查询同样拒绝
+        "$Settings/Erase",
+        "$GCode/Check",
+        "$WiFi/Disconnect",
+        "$Alarm/Disable",
+        "$Alarm/Send",
+        "$ME",
+        "$MD=X",
+        "$I",
+        "$$",
+        "$ (c) Settings / Erase",
+    ] {
+        let err = prepare_gcode_lines(&format!("G21\n{forbidden}\nM2\n")).unwrap_err();
+        assert!(
+            err.contains("第 2 行") && err.contains("禁止在刀路文件中内嵌系统执行指令"),
+            "{forbidden} -> {err}"
+        );
+    }
+    assert_eq!(
+        strip_gcode_comments("\x01(c) [ESP700]/sd/evil.gcode\x07"),
+        "[ESP700]/sd/evil.gcode"
+    );
+    assert_eq!(strip_gcode_comments("\x0b$NVX"), "$NVX");
+}
+
+#[test]
+fn prepare_and_validate_reject_control_bytes_even_inside_comments() {
+    // SD 脱机原样上传文件字节：注释里的单独 `\r` 会被固件当换行，执行后半截
+    for bad in [
+        "G1 X10 ; c\rM3 S1000\n",
+        "G1 X10 (c\rM3 S1000)\n",
+        "M3 S500\u{7f}999\n",
+        "G1 X10 ; \u{8}\n",
+    ] {
+        let err = prepare_gcode_lines(bad).unwrap_err();
+        assert!(err.contains("控制字符"), "{bad:?} -> {err}");
+    }
+    // Windows 换行与行内 Tab 照常
+    let ok = prepare_gcode_lines("G21\r\nG1\tX10 ; tab ok\r\nM5\r").unwrap();
+    assert_eq!(ok.lines, vec!["G21", "G1\tX10", "M5"]);
+    assert!(validate_gcode_line("M3 S500\u{7f}999").is_err());
+    assert!(validate_gcode_line("M3 S500\u{7f}").is_err());
+}
+
+#[test]
+fn prepare_rejects_block_delete_slash_and_inline_percent() {
+    // GRBL 不支持块删除，组行时直接丢掉 `/`：`/$20=0` 会以 `$20=0` 执行（关软限位），`X5/00` 会按 X500 走
+    for bad in [
+        "/$20=0",
+        "/ $H",
+        "G1 X5/00 S800",
+        "G1 X10 F9/000",
+        "G1 X5%00",
+    ] {
+        let err = prepare_gcode_lines(&format!("G21\n{bad}\nM2\n")).unwrap_err();
+        assert!(err.contains("第 2 行"), "{bad} -> {err}");
+    }
+    // 单独一行的程序起止符 `%`、注释里的 `/` 照常
+    let ok = prepare_gcode_lines("%\nG1 X10 ; 1/2 power\n(a/b) G1 Y5\n%\n").unwrap();
+    assert_eq!(ok.lines, vec!["%", "G1 X10", "G1 Y5", "%"]);
+}

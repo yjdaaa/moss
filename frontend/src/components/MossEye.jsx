@@ -17,6 +17,7 @@ function bitmap(rows) {
 
 const SMILE = bitmap(".......  .#...#.  .#...#.  .......  #.....#  .#####.  .......");
 const SMILE_BLINK = bitmap(".......  .......  ##...##  .......  #.....#  .#####.  .......");
+const WAITING_DOTS = [[3, 1], [3, 3], [3, 5]];
 /** 思考转圈：外环 8 个点顺时针轮流点亮，前一个点留半亮拖尾。 */
 const SPINNER_RING = [[0, 3], [1, 5], [3, 6], [5, 5], [6, 3], [5, 1], [3, 0], [1, 1]];
 /** 播报声波柱：7 列对称高度，按帧切换。 */
@@ -37,6 +38,15 @@ const spinner = {
  */
 const PIXEL_ANIMS = {
   idle: { seconds: 3.6, blinkPair: true, frames: [{ on: SMILE }, { on: SMILE_BLINK }] },
+  waiting: {
+    seconds: 2.1,
+    base: WAITING_DOTS,
+    frames: [
+      { on: [[3, 1]] },
+      { on: [[3, 1], [3, 3]] },
+      { on: WAITING_DOTS },
+    ],
+  },
   listening: {
     seconds: 0.8,
     frames: [

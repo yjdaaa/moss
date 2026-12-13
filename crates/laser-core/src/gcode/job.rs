@@ -48,18 +48,20 @@ pub struct LayerSpan {
     pub end_line: usize,
 }
 
-/// 零分配判断剥除注释（`;` 后与 `(...)`）后是否还有非空白代码字符。
+/// 零分配判断剥除注释（括号外 `;` 后与非嵌套 `(...)`）后是否还有非空白代码字符。
 #[inline]
 fn has_non_empty_code(line: &str) -> bool {
-    let bytes = line.as_bytes();
-    let len = bytes.iter().position(|&b| b == b';').unwrap_or(bytes.len());
-    let mut depth = 0usize;
-    for &b in &bytes[..len] {
-        match b {
-            b'(' => depth += 1,
-            b')' if depth > 0 => depth -= 1,
-            _ if depth == 0 && !b.is_ascii_whitespace() => return true,
-            _ => {}
+    let mut in_paren = false;
+    for &b in line.as_bytes() {
+        if !in_paren {
+            match b {
+                b';' => break,
+                b'(' => in_paren = true,
+                _ if !b.is_ascii_whitespace() => return true,
+                _ => {}
+            }
+        } else if b == b')' {
+            in_paren = false;
         }
     }
     false
@@ -68,28 +70,26 @@ fn has_non_empty_code(line: &str) -> bool {
 /// 零分配判断剥除注释并裁剪空白后是否恰好等于 `"S0"`。
 #[inline]
 fn stripped_eq_s0(line: &str) -> bool {
-    let bytes = line.as_bytes();
-    let len = bytes.iter().position(|&b| b == b';').unwrap_or(bytes.len());
-    let mut depth = 0usize;
+    let mut in_paren = false;
     let mut matched = 0u8;
-    for &b in &bytes[..len] {
-        match b {
-            b'(' => depth += 1,
-            b')' if depth > 0 => depth -= 1,
-            _ if depth == 0 => {
-                if b.is_ascii_whitespace() {
+    for &b in line.as_bytes() {
+        if !in_paren {
+            match b {
+                b';' => break,
+                b'(' => in_paren = true,
+                _ if b.is_ascii_whitespace() => {
                     if matched == 1 {
                         return false;
                     }
-                    continue;
                 }
-                match (matched, b) {
+                _ => match (matched, b) {
                     (0, b'S') => matched = 1,
                     (1, b'0') => matched = 2,
                     _ => return false,
-                }
+                },
             }
-            _ => {}
+        } else if b == b')' {
+            in_paren = false;
         }
     }
     matched == 2
@@ -534,21 +534,16 @@ mod tests {
 
     fn strip_comment(line: &str) -> String {
         let mut out = String::new();
-        let mut depth = 0usize;
+        let mut in_paren = false;
         for ch in line.chars() {
-            if ch == ';' {
-                break;
-            }
-            if ch == '(' {
-                depth += 1;
-                continue;
-            }
-            if ch == ')' {
-                depth = depth.saturating_sub(1);
-                continue;
-            }
-            if depth == 0 {
-                out.push(ch);
+            if !in_paren {
+                match ch {
+                    ';' => break,
+                    '(' => in_paren = true,
+                    _ => out.push(ch),
+                }
+            } else if ch == ')' {
+                in_paren = false;
             }
         }
         out.trim().to_string()
@@ -1190,10 +1185,15 @@ mod tests {
             1,
             "M4",
             None,
-            b"G1 X1 S500\nS0\n".to_vec(),
+            b"(Layer 1; cut) G1 X1 S500\n(end; off) S0\n".to_vec(),
         );
         let (gcode, spans, lines) = write_layered_job_compact(&[clean], Some(1000)).unwrap();
         assert_eq!(spans.len(), 1);
+        assert_eq!(
+            spans[0].end_line - spans[0].start_line,
+            2,
+            "括号注释内含 `;` 时代码行计数与结尾 S0 识别不得截断失真: {gcode}"
+        );
         assert!(lines > 0 && gcode.contains("G1 X1 S500"));
     }
 }

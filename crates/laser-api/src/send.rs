@@ -1734,7 +1734,10 @@ impl ApiService {
         progress
             .total_lines
             .store(verified.lines.len(), Ordering::Relaxed);
-        if let Err(error) = check_job_fits_machine(&verified.text, &device.travel_limits) {
+        let stripped_joined = verified.lines.join("\n");
+        if let Err(error) = check_job_fits_machine(&verified.text, &device.travel_limits)
+            .and_then(|()| check_job_fits_machine(&stripped_joined, &device.travel_limits))
+        {
             return Err((
                 400,
                 failure(
@@ -2091,6 +2094,33 @@ impl ApiService {
             guardian_wake: self.guardian_wake.clone(),
             twin_event_wake: self.twin_event_wake.clone(),
         };
+        let verified_limits_json = mark_connected
+            .then(|| crate::connection::machine_limits_to_json(&device.travel_limits))
+            .flatten();
+        let verified_air_json = mark_connected
+            .then(|| crate::connection::air_assist_capability_json(device.air_assist_capability()));
+        // 握手与预检期间工作台可能已连上另一台机器：那时不覆盖它的连通态与记住的连接
+        let other_target_connected = mark_connected && {
+            let our_key = crate::machine_profiles::connection_target_key(&plan.spec);
+            self.is_laser_connected()
+                && self
+                    .laser_connected_target
+                    .read()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .as_ref()
+                    .is_some_and(|cur| cur.target_key != our_key)
+        };
+        if mark_connected && !other_target_connected {
+            // 预检已完整通过，必须在启动后台发送线程前写入连通态与记住的能力：
+            // 防止极快完结的 worker 在 `recycle_clean_raw_transport` 时读到旧的未连通/旧目标而丢弃持久句柄，
+            // 也防止 worker 启动后立即失联却被父线程稍后反向覆写回已连接。
+            self.set_laser_connected_spec(&plan.spec);
+            self.remember_verified_connection_with_capabilities(
+                &plan.spec,
+                verified_limits_json.as_ref(),
+                verified_air_json.as_ref(),
+            );
+        }
         std::thread::Builder::new()
             .name(format!("laser-send-{workflow_id}"))
             .spawn(move || run_send_worker(device, worker_params))
@@ -2101,9 +2131,6 @@ impl ApiService {
                 (500, failure(format!("无法启动发送线程: {e}"), None))
             })?;
         self.notify_twin_events();
-        if mark_connected {
-            self.set_laser_connected_spec(&plan.spec);
-        }
         let mut initial_result = serde_json::json!({
             "success": true,
             "running": true,

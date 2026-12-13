@@ -9,9 +9,9 @@ import {
 } from "../src/state/hardwareStatus.js";
 import { resolveHeadJogGuard } from "../src/registrationState.js";
 
-test("顶栏硬件胶囊：显示已连接/未连接状态与时间，尚未连接为中性灰 off 不误用故障红", () => {
+test("顶栏雕刻机胶囊：显示已连接/未连接状态与时间，尚未连接为中性灰 off 不误用故障红", () => {
   const unprobed = hardwarePillView({ connected: false, summary: "未连接" });
-  assert.equal(unprobed.text, "硬件 · 未连接");
+  assert.equal(unprobed.text, "雕刻机 · 未连接");
   assert.equal(unprobed.tone, "off", "尚未连接应使用中性 off 色调而非红色故障态");
   assert.equal(hardwarePillView(null).online, false);
   assert.equal(hardwarePillView(null).tone, "off");
@@ -19,21 +19,21 @@ test("顶栏硬件胶囊：显示已连接/未连接状态与时间，尚未连�
   const ok = hardwarePillView({ connected: true, mode: "serial", summary: "x", checkedAt: at });
   assert.equal(ok.online, true);
   assert.equal(ok.tone, "ok");
-  assert.equal(ok.text, "硬件 · 已连接");
+  assert.equal(ok.text, "雕刻机 · 已连接");
   assert.match(ok.title, /09:05:07/);
   assert.match(ok.title, /USB 串口/);
   const bad = hardwarePillView({ connected: false, summary: "连接超时", checkedAt: at });
   assert.equal(bad.tone, "bad", "连接失败或掉线才显示红色告警态");
-  assert.equal(bad.text, "硬件 · 未连接");
+  assert.equal(bad.text, "雕刻机 · 未连接");
   assert.match(bad.title, /连接超时/);
   const unknown = hardwarePillView({ connected: null, summary: "任务进行中", checkedAt: at });
   assert.equal(unknown.online, false);
   assert.equal(unknown.tone, "warn");
-  assert.equal(unknown.text, "硬件 · 状态未知");
+  assert.equal(unknown.text, "雕刻机 · 状态未知");
   assert.match(unknown.title, /任务进行中/);
 });
 
-test("多设备同连实时动态：空闲保持“硬件 · 已连接”，运行/移头/SD/暂停/报警实时同步并锁定旁观设备误发", () => {
+test("多设备同连实时动态：空闲保持“雕刻机 · 已连接”，运行/移头/SD/暂停/报警实时同步并锁定旁观设备误发", () => {
   const at = new Date(2026, 11, 8, 10, 0, 0).getTime();
   const idleLive = normalizeLiveMachineStatus({
     state: "Idle",
@@ -53,7 +53,7 @@ test("多设备同连实时动态：空闲保持“硬件 · 已连接”，运�
     checkedAt: at,
     liveStatus: idleLive,
   });
-  assert.equal(idlePill.text, "硬件 · 已连接");
+  assert.equal(idlePill.text, "雕刻机 · 已连接");
   assert.equal(isExternalMachineBusy({ connected: true, liveStatus: idleLive }, false), false);
 
   const runLive = normalizeLiveMachineStatus({
@@ -75,7 +75,7 @@ test("多设备同连实时动态：空闲保持“硬件 · 已连接”，运�
     checkedAt: at,
     liveStatus: runLive,
   });
-  assert.equal(runPill.text, "硬件 · 加工中");
+  assert.equal(runPill.text, "雕刻机 · 加工中");
   assert.equal(runPill.tone, "ok");
   assert.match(runPill.title, /X 35\.2 \/ Y 18\.4 mm/);
   assert.match(runPill.title, /功率 S900/);
@@ -100,7 +100,7 @@ test("多设备同连实时动态：空闲保持“硬件 · 已连接”，运�
   });
   assert.equal(
     hardwarePillView({ connected: true, mode: "serial", checkedAt: at, liveStatus: sdLive }).text,
-    "硬件 · SD 加工 48%",
+    "雕刻机 · SD 加工 48%",
   );
 
   const alarmLive = normalizeLiveMachineStatus({
@@ -112,7 +112,7 @@ test("多设备同连实时动态：空闲保持“硬件 · 已连接”，运�
     label_zh: "处于报警锁定",
   });
   const alarmPill = hardwarePillView({ connected: true, mode: "serial", checkedAt: at, liveStatus: alarmLive });
-  assert.equal(alarmPill.text, "硬件 · 报警");
+  assert.equal(alarmPill.text, "雕刻机 · 报警");
   assert.equal(alarmPill.tone, "bad");
   assert.equal(
     isExternalMachineBusy({ connected: true, liveStatus: alarmLive }, false),

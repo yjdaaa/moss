@@ -83,6 +83,31 @@ export function activeLaserTool(builtinStatus) {
   return best ? best.label : "";
 }
 
+/**
+ * 多设备在线时找出当前正在对话的那台小智显示名：依次取设备备注名、型号，都没有时退回设备 ID（绝不读对话内容）。
+ * 全部空闲或找不到匹配名称时返回空字符串。
+ */
+export function activeVoiceDeviceTitle(builtinStatus) {
+  const sessions = Array.isArray(builtinStatus?.sessions) ? builtinStatus.sessions : [];
+  let best = null;
+  for (const session of sessions) {
+    const phase = voicePhase(session?.state);
+    if (phase === "idle") continue;
+    const priority = PHASE_PRIORITY[phase] || 0;
+    if (!best || priority > best.priority) {
+      best = { deviceId: typeof session?.device_id === "string" ? session.device_id.trim() : "", priority };
+    }
+  }
+  if (!best || !best.deviceId) return "";
+  const devices = Array.isArray(builtinStatus?.devices) ? builtinStatus.devices : [];
+  const matched = devices.find((d) => d?.device_id === best.deviceId);
+  const name = typeof matched?.name === "string" ? matched.name.trim() : "";
+  if (name) return name;
+  const model = typeof matched?.model === "string" ? matched.model.trim() : "";
+  if (model) return model;
+  return best.deviceId;
+}
+
 /** 记住最近一次看到的激光工具，供一轮结束后显示“刚才调用”。 */
 export function nextRecentTool(previous, label, now) {
   if (label) return { label, at: Number(now) || 0 };
@@ -121,6 +146,7 @@ export function voiceDockView({
   voiceEnabled = false,
   voiceStatus = null,
   currentTool = "",
+  activeDeviceTitle = "",
   recentTool = null,
   jobs = [],
   previewWaiting = 0,
@@ -138,6 +164,11 @@ export function voiceDockView({
 
   const previewText = previews > 0 ? (previews > 1 ? `${previews} 个预览待确认` : "有待确认的预览") : "";
   const approvalText = approvals > 0 ? `${approvals} 个请求待批准` : "";
+  const cleanActiveDev = typeof activeDeviceTitle === "string" ? activeDeviceTitle.trim() : "";
+  const devicesText =
+    devices > 1 && phase !== "idle" && cleanActiveDev
+      ? `${cleanActiveDev} · ${devices} 台小智在线`
+      : `${devices} 台小智在线`;
 
   const pillParts = [];
   if (voiceOn) pillParts.push(`小智${PHASE_TEXT[phase]}`);
@@ -152,7 +183,7 @@ export function voiceDockView({
       ? {
           phase,
           phaseText: PHASE_TEXT[phase],
-          devicesText: `${devices} 台小智在线`,
+          devicesText,
         }
       : null,
     tool,

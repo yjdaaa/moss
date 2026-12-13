@@ -11,6 +11,10 @@ use image::codecs::gif::{GifEncoder, Repeat};
 use image::{Delay, Frame, Rgb, RgbImage, Rgba, RgbaImage};
 use serde::Serialize;
 
+/// `goggle_bot` 丝滑精修版的每场景帧数（12 帧）与每帧时长（90 ms = 9 厘秒，约 11.1 fps）。
+pub const GOGGLE_BOT_FRAMES: u8 = 12;
+pub const GOGGLE_BOT_FRAME_MS: u32 = 90;
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ScreenCardStyle {
@@ -506,16 +510,399 @@ pub fn draw_cute_frame(img: &mut RgbImage, accent: Rgb<u8>, secondary: Rgb<u8>) 
     }
 }
 
-/// 生成单姿态 4 帧无限循环 GIF89a 动图（96×96 像素，零外部文件依赖）。
+/// 在 `(ox, oy)` 左上角按 `26×26 * scale` 绘制 12 帧丝滑精修版「小 MOSS · 护目镜小机器人」（`frame: 0..12`）。
+///
+/// 严格遵守 `n188` 整数像素块与中间动画区几何约束：
+/// - 所有图元仅使用整数 `s×s` 块且位于 `0..26` 网格内；
+/// - `dx, dy ∈ -1..=1`，且 `IdleBlink` 第 0 帧满足 `dx = 0, dy = 0`、像素高度精确 `26×scale`；
+/// - 升级三段平滑眨眼（睁眼 → 半阖眼睑 → 闭眼 → 半阖 → 睁眼）、12 级余弦呼吸红天线与胸口 MOSS 红核、
+///   防激光护目镜连续斜向扫光，以及 12 拍自然音节嘴型与平滑道具节拍。
+pub fn draw_goggle_bot_12(
+    img: &mut RgbImage,
+    ox: i32,
+    oy: i32,
+    scale: i32,
+    pose: BotPose,
+    frame: u8,
+) {
+    let s = scale.max(1);
+    let f = usize::from(frame % GOGGLE_BOT_FRAMES);
+    let dx = match pose {
+        BotPose::MusicGroove => [-1, -1, 0, 1, 1, 1, 0, -1, -1, 0, 1, 0][f],
+        _ => 0,
+    };
+    let dy = match pose {
+        BotPose::IdleBlink => [0, 0, 0, 1, 1, 1, 1, 1, 1, 0, 0, 0][f],
+        BotPose::ApprovalWave | BotPose::Listening => [0, 0, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0][f],
+        BotPose::MusicGroove => [0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1, 0][f],
+        BotPose::CelebrateDone | BotPose::Happy => [0, -1, -1, 0, 0, -1, -1, 0, 0, -1, 0, 0][f],
+        BotPose::Surprised => [-1, -1, 0, 0, 0, 0, -1, 0, 0, 0, 0, 0][f],
+        _ => 0,
+    };
+    let bx = ox + dx * s;
+    let by = oy + dy * s;
+
+    let shell = Rgb([34, 46, 68]);
+    let shell_hi = Rgb([74, 98, 136]);
+    let shell_dark = Rgb([20, 28, 42]);
+    let visor = Rgb([10, 15, 24]);
+    let moss_red = Rgb([255, 64, 54]);
+    let goggle_rim = Rgb([255, 84, 64]);
+    let goggle_lens = Rgb([255, 146, 56]);
+    let goggle_glint = Rgb([255, 246, 230]);
+    let cyan_eye = Rgb([72, 250, 210]);
+    let cyan_lid = Rgb([34, 142, 132]);
+    let cheek_pink = Rgb([255, 108, 148]);
+    let gold = Rgb([255, 208, 68]);
+    let neon_cyan = Rgb([0, 226, 255]);
+
+    // 12 级平滑余弦呼吸色阶（驱动天线信号球与胸口 MOSS 光学红核）
+    const RED_BREATH: [Rgb<u8>; 12] = [
+        Rgb([242, 56, 48]),
+        Rgb([255, 72, 62]),
+        Rgb([255, 98, 86]),
+        Rgb([255, 128, 116]),
+        Rgb([255, 156, 144]),
+        Rgb([255, 176, 164]),
+        Rgb([255, 156, 144]),
+        Rgb([255, 128, 116]),
+        Rgb([255, 98, 86]),
+        Rgb([255, 72, 62]),
+        Rgb([242, 56, 48]),
+        Rgb([228, 48, 42]),
+    ];
+    let breath_red = RED_BREATH[f];
+    let breath_hi = RED_BREATH[(f + 3) % 12];
+
+    // 1. 头顶小天线 + 12 级平滑呼吸信号球
+    fill_rect(img, 12, 2, 2, 3, s, bx, by, Rgb([120, 142, 174]));
+    fill_rect(img, 11, 0, 4, 2, s, bx, by, breath_red);
+    dot(img, 12, 0, s, bx, by, Rgb([255, 242, 242]));
+
+    // 2. 圆角头部外壳 (x: 4..22, y: 5..19)
+    fill_rect(img, 6, 5, 14, 14, s, bx, by, shell);
+    fill_rect(img, 5, 6, 16, 12, s, bx, by, shell);
+    fill_rect(img, 4, 7, 18, 10, s, bx, by, shell);
+    fill_rect(img, 6, 5, 14, 1, s, bx, by, shell_hi);
+    fill_rect(img, 5, 6, 2, 1, s, bx, by, shell_hi);
+    fill_rect(img, 6, 18, 14, 1, s, bx, by, shell_dark);
+
+    // 两侧小耳罩
+    if pose == BotPose::MusicGroove {
+        fill_rect(img, 2, 9, 2, 7, s, bx, by, neon_cyan);
+        fill_rect(img, 22, 9, 2, 7, s, bx, by, neon_cyan);
+        let hi_y = if f % 4 < 2 { 10 } else { 11 };
+        dot(img, 2, hi_y, s, bx, by, Rgb([220, 255, 255]));
+        dot(img, 22, hi_y, s, bx, by, Rgb([220, 255, 255]));
+    } else if pose == BotPose::Listening {
+        const EAR_PULSE: [Rgb<u8>; 12] = [
+            Rgb([0, 226, 255]),
+            Rgb([36, 238, 236]),
+            Rgb([72, 250, 210]),
+            Rgb([130, 255, 230]),
+            Rgb([72, 250, 210]),
+            Rgb([36, 238, 236]),
+            Rgb([0, 226, 255]),
+            Rgb([24, 204, 238]),
+            Rgb([48, 232, 226]),
+            Rgb([92, 252, 218]),
+            Rgb([56, 240, 224]),
+            Rgb([18, 228, 246]),
+        ];
+        fill_rect(img, 2, 10, 2, 5, s, bx, by, EAR_PULSE[f]);
+        fill_rect(img, 22, 10, 2, 5, s, bx, by, EAR_PULSE[f]);
+    } else {
+        fill_rect(img, 3, 10, 1, 5, s, bx, by, shell_hi);
+        fill_rect(img, 22, 10, 1, 5, s, bx, by, shell_hi);
+    }
+
+    // 3. 面部深色显示屏面罩 (x: 6..20, y: 9..17)
+    fill_rect(img, 6, 9, 14, 8, s, bx, by, visor);
+
+    let goggles_down = matches!(pose, BotPose::GogglesEngrave | BotPose::HaltedShield);
+    if goggles_down {
+        fill_rect(img, 4, 11, 2, 2, s, bx, by, Rgb([62, 76, 102]));
+        fill_rect(img, 20, 11, 2, 2, s, bx, by, Rgb([62, 76, 102]));
+        fill_rect(img, 6, 10, 6, 5, s, bx, by, goggle_rim);
+        fill_rect(img, 14, 10, 6, 5, s, bx, by, goggle_rim);
+        fill_rect(img, 12, 11, 2, 2, s, bx, by, goggle_rim);
+        fill_rect(img, 7, 11, 4, 3, s, bx, by, goggle_lens);
+        fill_rect(img, 15, 11, 4, 3, s, bx, by, goggle_lens);
+
+        // 12 帧连续斜向护目镜反光扫掠（先掠过左镜片，再掠过右镜片，停留微光）
+        let sweep = f as i32;
+        if sweep < 4 {
+            dot(img, 7 + sweep, 11, s, bx, by, goggle_glint);
+            if sweep < 3 {
+                dot(img, 8 + sweep, 12, s, bx, by, goggle_glint);
+            }
+            dot(img, 15, 11, s, bx, by, Rgb([255, 198, 132]));
+        } else if sweep < 8 {
+            let rs = sweep - 4;
+            dot(img, 7, 11, s, bx, by, Rgb([255, 198, 132]));
+            dot(img, 15 + rs, 11, s, bx, by, goggle_glint);
+            if rs < 3 {
+                dot(img, 16 + rs, 12, s, bx, by, goggle_glint);
+            }
+        } else {
+            let gx = (sweep - 8) % 3;
+            dot(img, 7 + gx, 11, s, bx, by, goggle_glint);
+            dot(img, 15 + gx, 11, s, bx, by, goggle_glint);
+        }
+        fill_rect(img, 12, 16, 2, 1, s, bx, by, cyan_eye);
+    } else {
+        // 护目镜架在额头 + 柔和微光流转
+        fill_rect(img, 5, 7, 16, 1, s, bx, by, Rgb([52, 66, 92]));
+        fill_rect(img, 6, 5, 6, 4, s, bx, by, goggle_rim);
+        fill_rect(img, 14, 5, 6, 4, s, bx, by, goggle_rim);
+        fill_rect(img, 12, 6, 2, 2, s, bx, by, goggle_rim);
+        fill_rect(img, 7, 6, 4, 2, s, bx, by, goggle_lens);
+        fill_rect(img, 15, 6, 4, 2, s, bx, by, goggle_lens);
+        let head_glint = (f as i32 / 3) % 3;
+        dot(img, 7 + head_glint, 6, s, bx, by, goggle_glint);
+        dot(img, 15 + head_glint, 6, s, bx, by, goggle_glint);
+
+        match pose {
+            BotPose::CelebrateDone => {
+                dot(img, 8, 13, s, bx, by, cyan_eye);
+                dot(img, 9, 12, s, bx, by, cyan_eye);
+                dot(img, 10, 13, s, bx, by, cyan_eye);
+                dot(img, 15, 13, s, bx, by, cyan_eye);
+                dot(img, 16, 12, s, bx, by, cyan_eye);
+                dot(img, 17, 13, s, bx, by, cyan_eye);
+                fill_rect(img, 11, 15, 4, 1, s, bx, by, cyan_eye);
+            }
+            BotPose::MusicGroove if matches!(f, 2..=4 | 8..=10) => {
+                dot(img, 8, 13, s, bx, by, cyan_eye);
+                dot(img, 9, 12, s, bx, by, cyan_eye);
+                dot(img, 10, 13, s, bx, by, cyan_eye);
+                dot(img, 15, 13, s, bx, by, cyan_eye);
+                dot(img, 16, 12, s, bx, by, cyan_eye);
+                dot(img, 17, 13, s, bx, by, cyan_eye);
+                fill_rect(img, 12, 15, 2, 1, s, bx, by, cyan_eye);
+            }
+            BotPose::IdleBlink if f == 5 || f == 8 => {
+                // 三段平滑眨眼过渡帧：半阖上眼睑
+                fill_rect(img, 8, 11, 3, 1, s, bx, by, cyan_lid);
+                fill_rect(img, 15, 11, 3, 1, s, bx, by, cyan_lid);
+                fill_rect(img, 8, 12, 3, 2, s, bx, by, cyan_eye);
+                fill_rect(img, 15, 12, 3, 2, s, bx, by, cyan_eye);
+                fill_rect(img, 12, 15, 2, 1, s, bx, by, cyan_eye);
+            }
+            BotPose::IdleBlink if f == 6 || f == 7 => {
+                // 闭眼帧 - -
+                fill_rect(img, 8, 13, 3, 1, s, bx, by, cyan_eye);
+                fill_rect(img, 15, 13, 3, 1, s, bx, by, cyan_eye);
+                fill_rect(img, 12, 15, 2, 1, s, bx, by, cyan_eye);
+            }
+            BotPose::Happy => {
+                dot(img, 8, 13, s, bx, by, cyan_eye);
+                dot(img, 9, 12, s, bx, by, cyan_eye);
+                dot(img, 10, 13, s, bx, by, cyan_eye);
+                dot(img, 15, 13, s, bx, by, cyan_eye);
+                dot(img, 16, 12, s, bx, by, cyan_eye);
+                dot(img, 17, 13, s, bx, by, cyan_eye);
+                fill_rect(img, 11, 15, 4, 1, s, bx, by, cyan_eye);
+                dot(img, 10, 14, s, bx, by, cyan_eye);
+                dot(img, 15, 14, s, bx, by, cyan_eye);
+            }
+            BotPose::Sad => {
+                fill_rect(img, 8, 13, 3, 1, s, bx, by, cyan_eye);
+                dot(img, 10, 12, s, bx, by, cyan_eye);
+                fill_rect(img, 15, 13, 3, 1, s, bx, by, cyan_eye);
+                dot(img, 15, 12, s, bx, by, cyan_eye);
+                fill_rect(img, 12, 15, 2, 1, s, bx, by, cyan_eye);
+                dot(img, 11, 16, s, bx, by, cyan_eye);
+                dot(img, 14, 16, s, bx, by, cyan_eye);
+                let tear_y = 14 + (f as i32 % 6);
+                dot(img, 8, tear_y, s, bx, by, Rgb([110, 170, 255]));
+            }
+            BotPose::Surprised => {
+                fill_rect(img, 8, 11, 3, 3, s, bx, by, cyan_eye);
+                fill_rect(img, 15, 11, 3, 3, s, bx, by, cyan_eye);
+                dot(img, 9, 12, s, bx, by, visor);
+                dot(img, 16, 12, s, bx, by, visor);
+                let mouth_h = if f % 4 == 2 { 1 } else { 2 };
+                fill_rect(img, 12, 15, 2, mouth_h, s, bx, by, cyan_eye);
+            }
+            BotPose::Thinking => {
+                // 眼珠在右上与正上之间平滑凝视思考
+                let look_x = if matches!(f, 3..=8) { 9 } else { 8 };
+                let look_r = if matches!(f, 3..=8) { 16 } else { 15 };
+                fill_rect(img, look_x, 11, 2, 2, s, bx, by, cyan_eye);
+                fill_rect(img, look_r, 11, 2, 2, s, bx, by, cyan_eye);
+                dot(img, look_x + 1, 11, s, bx, by, Rgb([255, 255, 255]));
+                dot(img, look_r + 1, 11, s, bx, by, Rgb([255, 255, 255]));
+                fill_rect(img, 13, 15, 2, 1, s, bx, by, cyan_eye);
+            }
+            BotPose::Talking => {
+                // 说话中在 f == 9 带一帧极自然的轻眨眼 + 12 拍真实音节嘴型
+                if f == 9 {
+                    fill_rect(img, 8, 12, 3, 2, s, bx, by, cyan_eye);
+                    fill_rect(img, 15, 12, 3, 2, s, bx, by, cyan_eye);
+                } else {
+                    fill_rect(img, 8, 11, 3, 3, s, bx, by, cyan_eye);
+                    fill_rect(img, 15, 11, 3, 3, s, bx, by, cyan_eye);
+                    dot(img, 8, 11, s, bx, by, Rgb([255, 255, 255]));
+                    dot(img, 15, 11, s, bx, by, Rgb([255, 255, 255]));
+                }
+                // 0=合唇, 1=半张, 2=大张口, 3=圆唇O
+                const MOUTH_SEQ: [u8; 12] = [0, 1, 2, 2, 1, 3, 1, 2, 3, 1, 2, 0];
+                match MOUTH_SEQ[f] {
+                    2 => {
+                        fill_rect(img, 11, 15, 4, 2, s, bx, by, cyan_eye);
+                        fill_rect(img, 12, 15, 2, 1, s, bx, by, visor);
+                    }
+                    3 => {
+                        fill_rect(img, 12, 15, 2, 2, s, bx, by, cyan_eye);
+                    }
+                    1 => {
+                        fill_rect(img, 11, 15, 3, 1, s, bx, by, cyan_eye);
+                    }
+                    _ => {
+                        fill_rect(img, 12, 15, 2, 1, s, bx, by, cyan_eye);
+                    }
+                }
+            }
+            _ => {
+                fill_rect(img, 8, 11, 3, 3, s, bx, by, cyan_eye);
+                fill_rect(img, 15, 11, 3, 3, s, bx, by, cyan_eye);
+                let hi_off = i32::from(matches!(f, 4..=7));
+                dot(img, 8 + hi_off, 11, s, bx, by, Rgb([255, 255, 255]));
+                dot(img, 15 + hi_off, 11, s, bx, by, Rgb([255, 255, 255]));
+                fill_rect(img, 12, 15, 2, 1, s, bx, by, cyan_eye);
+            }
+        }
+        fill_rect(img, 6, 15, 2, 1, s, bx, by, cheek_pink);
+        fill_rect(img, 18, 15, 2, 1, s, bx, by, cheek_pink);
+    }
+
+    // 4. 圆润小身体 + 胸口 12 级呼吸 MOSS 红核 (x: 7..19, y: 19..24)
+    fill_rect(img, 7, 19, 12, 5, s, bx, by, Rgb([42, 56, 82]));
+    fill_rect(img, 8, 19, 10, 1, s, bx, by, shell_hi);
+    fill_rect(img, 12, 20, 2, 2, s, bx, by, moss_red);
+    dot(img, 12, 20, s, bx, by, breath_hi);
+    fill_rect(img, 8, 24, 3, 2, s, bx, by, shell_dark);
+    fill_rect(img, 15, 24, 3, 2, s, bx, by, shell_dark);
+
+    // 5. 12 帧丝滑手臂与道具动效（严格限制在 0..26 整数格内）
+    match pose {
+        BotPose::IdleBlink => {
+            fill_rect(img, 5, 20, 2, 3, s, bx, by, shell_hi);
+            fill_rect(img, 19, 20, 2, 3, s, bx, by, shell_hi);
+        }
+        BotPose::GogglesEngrave => {
+            fill_rect(img, 5, 20, 2, 3, s, bx, by, shell_hi);
+            fill_rect(img, 19, 19, 3, 2, s, bx, by, shell_hi);
+            fill_rect(img, 22, 19, 2, 2, s, bx, by, neon_cyan);
+            for step in 0..3 {
+                dot(img, 23 + step, 21 + step, s, bx, by, cyan_eye);
+            }
+            match f % 4 {
+                0 => {
+                    dot(img, 24, 20, s, bx, by, gold);
+                    dot(img, 22, 23, s, bx, by, gold);
+                }
+                1 => {
+                    dot(img, 25, 21, s, bx, by, Rgb([255, 255, 255]));
+                    dot(img, 23, 24, s, bx, by, gold);
+                }
+                2 => {
+                    dot(img, 24, 22, s, bx, by, gold);
+                    dot(img, 22, 24, s, bx, by, Rgb([255, 255, 255]));
+                }
+                _ => {
+                    dot(img, 25, 20, s, bx, by, gold);
+                    dot(img, 23, 23, s, bx, by, neon_cyan);
+                }
+            }
+        }
+        BotPose::ApprovalWave => {
+            fill_rect(img, 5, 20, 2, 3, s, bx, by, shell_hi);
+            let wave_y = [14, 14, 13, 12, 12, 13, 14, 14, 13, 12, 13, 14][f];
+            fill_rect(img, 19, wave_y + 3, 2, 3, s, bx, by, shell_hi);
+            fill_rect(img, 20, wave_y - 2, 6, 5, s, bx, by, gold);
+            fill_rect(img, 21, wave_y - 1, 4, 3, s, bx, by, Rgb([30, 22, 12]));
+            dot(img, 22, wave_y, s, bx, by, gold);
+            dot(img, 23, wave_y, s, bx, by, breath_red);
+        }
+        BotPose::MusicGroove => {
+            let arm_y = [18, 18, 19, 20, 20, 19, 18, 18, 19, 20, 20, 19][f];
+            fill_rect(img, 5, arm_y, 2, 3, s, bx, by, shell_hi);
+            fill_rect(img, 19, 38 - arm_y, 2, 3, s, bx, by, shell_hi);
+            let ny = [4, 4, 3, 3, 2, 2, 1, 2, 3, 3, 4, 4][f];
+            fill_rect(img, 0, ny + 2, 2, 2, s, bx, by, neon_cyan);
+            fill_rect(img, 1, ny - 1, 1, 3, s, bx, by, neon_cyan);
+            dot(img, 2, ny - 1, s, bx, by, neon_cyan);
+            let ny2 = [3, 2, 2, 1, 2, 3, 3, 4, 4, 3, 2, 3][f];
+            fill_rect(img, 24, ny2 + 2, 2, 2, s, bx, by, cheek_pink);
+            fill_rect(img, 25, ny2 - 1, 1, 3, s, bx, by, cheek_pink);
+        }
+        BotPose::CelebrateDone => {
+            fill_rect(img, 5, 18, 2, 3, s, bx, by, shell_hi);
+            fill_rect(img, 19, 17, 3, 3, s, bx, by, shell_hi);
+            fill_rect(img, 20, 15, 2, 2, s, bx, by, gold);
+            let star_c = if f % 3 == 0 {
+                gold
+            } else if f % 3 == 1 {
+                cyan_eye
+            } else {
+                Rgb([255, 255, 255])
+            };
+            dot(img, 2, 4, s, bx, by, star_c);
+            dot(img, 1, 5, s, bx, by, star_c);
+            dot(img, 3, 5, s, bx, by, star_c);
+            dot(img, 2, 6, s, bx, by, star_c);
+            dot(img, 23, 3, s, bx, by, cyan_eye);
+            dot(img, 24, 4, s, bx, by, gold);
+        }
+        BotPose::HaltedShield => {
+            fill_rect(img, 5, 20, 2, 3, s, bx, by, shell_hi);
+            fill_rect(img, 19, 16, 6, 6, s, bx, by, moss_red);
+            fill_rect(img, 20, 17, 4, 4, s, bx, by, gold);
+            fill_rect(img, 21, 18, 2, 2, s, bx, by, breath_red);
+        }
+        BotPose::Listening => {
+            fill_rect(img, 5, 20, 2, 3, s, bx, by, shell_hi);
+            fill_rect(img, 19, 17, 2, 3, s, bx, by, shell_hi);
+            fill_rect(img, 21, 14, 2, 4, s, bx, by, shell_hi);
+        }
+        BotPose::Thinking => {
+            fill_rect(img, 5, 20, 2, 3, s, bx, by, shell_hi);
+            fill_rect(img, 18, 19, 2, 2, s, bx, by, shell_hi);
+            fill_rect(img, 15, 17, 4, 2, s, bx, by, shell_hi);
+        }
+        BotPose::Talking => {
+            let left_y = [19, 19, 20, 20, 19, 18, 19, 20, 20, 19, 18, 19][f];
+            fill_rect(img, 5, left_y, 2, 3, s, bx, by, shell_hi);
+            fill_rect(img, 19, 38 - left_y, 2, 3, s, bx, by, shell_hi);
+        }
+        BotPose::Happy => {
+            let arm_y = [15, 14, 14, 15, 16, 15, 14, 15, 16, 15, 14, 15][f];
+            fill_rect(img, 4, arm_y, 2, 4, s, bx, by, shell_hi);
+            fill_rect(img, 20, arm_y, 2, 4, s, bx, by, shell_hi);
+        }
+        BotPose::Sad => {
+            fill_rect(img, 5, 21, 2, 3, s, bx, by, shell_dark);
+            fill_rect(img, 19, 21, 2, 3, s, bx, by, shell_dark);
+        }
+        BotPose::Surprised => {
+            fill_rect(img, 3, 18, 3, 2, s, bx, by, shell_hi);
+            fill_rect(img, 20, 18, 3, 2, s, bx, by, shell_hi);
+        }
+    }
+}
+
+/// 生成单姿态 12 帧丝滑无限循环 GIF89a 动图（96×96 像素，90ms/帧，零外部文件依赖）。
 pub fn encode_goggle_bot_gif(pose: BotPose) -> Result<Vec<u8>, String> {
     let size = 96u32;
-    let mut out = Vec::with_capacity(4096);
+    let mut out = Vec::with_capacity(8192);
     {
         let mut encoder = GifEncoder::new_with_speed(&mut out, 10);
         encoder
             .set_repeat(Repeat::Infinite)
             .map_err(|e| format!("设置 GIF 循环失败：{e}"))?;
-        for f in 0..4u8 {
+        for f in 0..GOGGLE_BOT_FRAMES {
             let mut rgb = RgbImage::from_pixel(size, size, Rgb([13, 17, 26]));
             draw_cute_frame(&mut rgb, Rgb([72, 250, 210]), Rgb([255, 118, 98]));
             // 脚下柔和投影椭圆
@@ -523,12 +910,17 @@ pub fn encode_goggle_bot_gif(pose: BotPose) -> Result<Vec<u8>, String> {
                 rgb.put_pixel(sx, 86, Rgb([22, 30, 46]));
                 rgb.put_pixel(sx, 87, Rgb([18, 24, 38]));
             }
-            draw_goggle_bot(&mut rgb, 9, 8, 3, pose, f);
+            draw_goggle_bot_12(&mut rgb, 9, 8, 3, pose, f);
             let mut rgba = RgbaImage::new(size, size);
             for (x, y, p) in rgb.enumerate_pixels() {
                 rgba.put_pixel(x, y, Rgba([p[0], p[1], p[2], 255]));
             }
-            let frame = Frame::from_parts(rgba, 0, 0, Delay::from_numer_denom_ms(240, 1));
+            let frame = Frame::from_parts(
+                rgba,
+                0,
+                0,
+                Delay::from_numer_denom_ms(GOGGLE_BOT_FRAME_MS, 1),
+            );
             encoder
                 .encode_frame(frame)
                 .map_err(|e| format!("编码 GIF 帧失败：{e}"))?;

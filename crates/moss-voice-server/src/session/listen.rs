@@ -29,6 +29,16 @@ impl<'a> Session<'a> {
         self.listen.utterance_keyword = None;
         self.listen.kws_tail_until = None;
         self.listen.listen_manual = manual;
+        // 起音时暂停的预览续期正常会在下一轮开始时暂存进轮次；拾音被重新开始时它没被任何一轮接住，
+        // 卡片早已因停止续期被固件收起，作废而不是之后再弹回
+        if self
+            .screen
+            .preview_hold
+            .as_ref()
+            .is_some_and(|hold| hold.paused_by_speech)
+        {
+            self.screen.set_preview_hold(None);
+        }
         // 自动拾音（非按键说话）且本次连接尚未写入过 `vad_engine`（纯能量判停，或本地判停已上报后中途刚开启过程记录）：补写一次实际判停方式
         if !manual
             && !self.vad_engine_traced
@@ -225,7 +235,13 @@ impl<'a> Session<'a> {
             self.trace_record("speech_end", serde_json::json!({"engine": self.vad_engine}));
         }
         if began {
-            self.screen.preview_hold = None;
+            let is_manual = matches!(&self.phase, Phase::Listening(l) if l.manual);
+            if is_manual {
+                self.screen.set_preview_hold(None);
+            } else if let Some(hold) = self.screen.preview_hold.as_mut() {
+                // 自动拾音先暂停预览续期而非直接销毁：若随后判为咳嗽杂音或旁人话则无感恢复
+                hold.paused_by_speech = true;
+            }
             // VAD 刚确认开始说话：建立流式识别，先补送保留的开头与这一帧
             let stream = self.open_stream();
             if let Phase::Listening(listening) = &mut self.phase {

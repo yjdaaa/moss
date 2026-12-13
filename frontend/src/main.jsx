@@ -795,6 +795,7 @@ function App() {
           onNavigate={navigateTo}
           onHardwareClick={openConnectionModal}
           onMcpClick={() => (voiceEnabled ? navigateTo("/voice") : setShowSettingsModal(true))}
+          mcpClickHint={voiceEnabled ? "点击打开语音中心" : "点击打开偏好设置"}
           connectionStatus={topbarConnectionStatus}
           mcpStatus={mcpStatus}
           voiceStatus={voiceStatus}
@@ -921,6 +922,7 @@ function App() {
                   mcpStatus={mcpStatus}
                   approvalCount={approvalCount}
                   connectionStatus={connectionStatus}
+                  laserPillStatus={topbarConnectionStatus}
                   dryRunStatus={dryRunStatus}
                   onDryRunChange={setDryRunStatus}
                   onOpenConnection={openConnectionModal}

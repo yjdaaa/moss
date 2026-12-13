@@ -33,6 +33,8 @@ import { USB_PROVISION_GROUP_ID, useUsbProvisionPlacement } from "../components/
 import { SaveBar, VOICE_GOTO_EVENT, VoiceDirtyProvider, VoiceGroup, VoiceTabPanel, focusVoiceGroup, gotoVoiceGroup, setVoiceGroupOpen } from "../components/VoiceLayout.jsx";
 import { HOME_APPROVALS, LASER_BENCH, VOICE_FOCUS_EVENT, clearVoiceFocus, peekVoiceFocus, takeVoiceGoto } from "../voiceFocus.js";
 import { MossVoiceTwin } from "../components/MossVoiceTwin.jsx";
+import { hardwarePillView } from "../state/hardwareStatus.js";
+import { voiceServicePillView } from "../state/mcpStatus.js";
 import {
   SETTINGS_GROUPS,
   VOICE_MODE_LABEL,
@@ -289,7 +291,6 @@ function DevicesTabContent({ mode, builtin, active }) {
       title="USB 一键配网写地址"
       summary="插线直写小智 Wi-Fi、本机地址与设备密钥（免手机热点）"
       lazy
-      unmountOnClose
     >
       <XiaozhiUsbProvisionCard serviceStatus={builtin.status} onSetStatus={builtin.setStatus} />
     </VoiceGroup>
@@ -319,6 +320,7 @@ export function VoicePage({
   mcpStatus = null,
   approvalCount = 0,
   connectionStatus = null,
+  laserPillStatus = null,
   dryRunStatus = null,
   onDryRunChange = null,
   onOpenConnection = null,
@@ -624,11 +626,28 @@ export function VoicePage({
     activeTab === "records"
       ? approvalCount || approvals.filter((item) => item?.status === "pending").length
       : approvalCount || 0;
-  const serviceView = {
-    builtin: builtinStatus?.running ? { text: "内置服务运行中", tone: "ok" } : { text: "内置服务未运行", tone: "off" },
-    official: status.bridge?.connected ? { text: "小智桥已连接", tone: "ok" } : { text: "小智桥未连接", tone: "bad" },
-  }[mode];
-  const deviceLine = mode === "builtin" ? { text: `${builtinSessions} 台设备在线`, tone: builtinSessions ? "ok" : "warn" } : { text: `设备：${device.text}`, tone: device.tone };
+  const officialConfigured = Boolean(status.mcp_endpoint || status.settings?.official_mcp_endpoint_set);
+  const serviceView = voiceServicePillView({
+    mode,
+    builtinStatus,
+    builtinError: Boolean(builtin.status?.error),
+    bridgeConnected: Boolean(status.bridge?.connected),
+    officialConfigured,
+  });
+  const deviceLine =
+    mode === "builtin"
+      ? !builtinStatus?.running
+        ? { text: "小智 · 未连接", tone: "off", title: "内置语音服务未启动，小智无法连接" }
+        : builtinSessions > 0
+          ? {
+              text: builtinSessions > 1 ? `小智 · 已连接 (${builtinSessions}台)` : "小智 · 已连接",
+              tone: "ok",
+              title: `已连接 ${builtinSessions} 台小智设备`,
+            }
+          : { text: "小智 · 未连接", tone: "warn", title: "内置语音服务已启动，等待小智连接" }
+      : { text: `小智硬件 · ${device.text}`, tone: device.tone, title: device.hint };
+  // 与顶栏同一份状态：有在途或待确认停机任务时显示“状态未知”，不能一处“已连接”一处“未知”
+  const laserView = hardwarePillView(laserPillStatus ?? connectionStatus);
 
   const groupProps = { status, form, baseline, onChange: changeSetting, onSaved: settingsSaved, busy, setBusy };
 
@@ -638,8 +657,21 @@ export function VoicePage({
   const ActiveModeIcon = mode === "builtin" ? Cpu : Cloud;
   const statusPills = (
     <div className="voice-statusline" id="voice-statusline">
-      <Pill tone={serviceView.tone}>{serviceView.text}</Pill>
-      <Pill tone={deviceLine.tone}>{deviceLine.text}</Pill>
+      <Pill id="voice-status-service" tone={serviceView.tone}>{serviceView.text}</Pill>
+      <Pill id="voice-status-xiaozhi" tone={deviceLine.tone} title={deviceLine.title}>{deviceLine.text}</Pill>
+      {onOpenConnection ? (
+        <button
+          type="button"
+          className={`ob-pill voice-strict-toggle ${TONE_CLASS[laserView.tone] || TONE_CLASS.off}`}
+          id="voice-status-laser"
+          onClick={onOpenConnection}
+          title={laserView.title}
+        >
+          {laserView.text}
+        </button>
+      ) : (
+        <Pill id="voice-status-laser" tone={laserView.tone} title={laserView.title}>{laserView.text}</Pill>
+      )}
       <button
         type="button"
         className={`ob-pill voice-strict-toggle ${TONE_CLASS[status.strict?.enabled ? "ok" : "warn"] || TONE_CLASS.off}`}

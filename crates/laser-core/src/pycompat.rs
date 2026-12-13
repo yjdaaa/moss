@@ -137,7 +137,19 @@ pub fn iso8601_from_micros(micros: i64) -> Option<String> {
 }
 
 pub fn strip_inline_comment(line: &str) -> &str {
-    line.split_once(';').map_or(line, |(code, _)| code).trim()
+    let mut in_paren = false;
+    for (idx, ch) in line.char_indices() {
+        if !in_paren {
+            match ch {
+                ';' => return line[..idx].trim(),
+                '(' => in_paren = true,
+                _ => {}
+            }
+        } else if ch == ')' {
+            in_paren = false;
+        }
+    }
+    line.trim()
 }
 
 pub fn strip_windows_extended_prefix(path: &str) -> &str {
@@ -178,6 +190,10 @@ mod tests {
     #[test]
     fn strips_comments_and_extended_windows_prefix() {
         assert_eq!(strip_inline_comment("G1 X1 ; note"), "G1 X1");
+        assert_eq!(
+            strip_inline_comment("(layer 1; cut) G1 X1 ; note"),
+            "(layer 1; cut) G1 X1"
+        );
         assert_eq!(strip_windows_extended_prefix(r"\\?\C:\tmp\a"), r"C:\tmp\a");
     }
 

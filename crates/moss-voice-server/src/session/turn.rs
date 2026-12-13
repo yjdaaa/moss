@@ -2,18 +2,60 @@
 
 use super::*;
 
+fn tool_screen_progress_subtitle(name: &str) -> Option<&'static str> {
+    match name.trim() {
+        "laser_workflow_tool" => Some("[执行中] 正在处理雕刻任务…"),
+        "regenerate_text_laser_task_tool" => Some("[执行中] 正在生成雕刻预览…"),
+        "material_params_tool" | "refine_laser_params_from_feedback_tool" => {
+            Some("[执行中] 正在计算雕刻参数…")
+        }
+        "check_laser_connection_tool" => Some("[执行中] 正在检查雕刻机连接…"),
+        "run_calibration_grid_tool" | "select_calibration_cell_tool" => {
+            Some("[执行中] 正在处理测试矩阵…")
+        }
+        // 快路径急停与瞬时本地计时器不额外刷中间字幕
+        "" | "laser_safe_action_tool" | "voice_timer_tool" => None,
+        _ => Some("[执行中] 正在调用工具…"),
+    }
+}
+
 impl<'a> Session<'a> {
     pub(super) fn start_turn(&mut self, input: TurnInput, kind: TurnKind) {
         let Some(conversation) = self.conversation.clone() else {
             return;
         };
         self.screen.turn_scene = None;
+        let can_stash_preview_hold = kind == TurnKind::Answer
+            && !self.listen.listen_manual
+            && matches!(&input, TurnInput::Utterance { .. });
+        let stashed_preview_hold = if can_stash_preview_hold {
+            let now = Instant::now();
+            let epoch = self.screen.preview_epoch;
+            self.screen
+                .preview_hold
+                .take()
+                .or_else(|| {
+                    // 上一轮暂存的预览只有在此后没被替换或清空过时才接着传下去
+                    self.turn
+                        .as_mut()
+                        .and_then(|t| t.stashed_preview_hold.take())
+                        .filter(|h| h.stash_epoch == epoch)
+                })
+                .filter(|h| now < h.until)
+        } else {
+            None
+        };
         if matches!(kind, TurnKind::Answer | TurnKind::Goodbye) {
-            self.screen.preview_hold = None;
+            self.screen.set_preview_hold(None);
             self.screen.pending_oled_preview = None;
             self.screen.one_shot_badge_url = None;
             self.screen.music_hud = None;
         }
+        // 在本轮自己的清空之后再记版本号：之后任何设置或清空都会让暂存作废
+        let stashed_preview_hold = stashed_preview_hold.map(|mut hold| {
+            hold.stash_epoch = self.screen.preview_epoch;
+            hold
+        });
         self.listen.barge.reset();
         self.listen.follow.reset();
         self.listen.last_loud = None;
@@ -443,6 +485,7 @@ impl<'a> Session<'a> {
             utterance_peak,
             quiet_dropped: false,
             detail_tools: Vec::new(),
+            stashed_preview_hold,
             underrun_started_at: None,
             playback_frames: 0,
             playback_underruns: 0,
@@ -586,7 +629,7 @@ impl<'a> Session<'a> {
         self.event(format!("开始播放本地歌曲：{title}"));
         self.listen.playback_started = None;
         self.listen.barge.reset();
-        self.screen.preview_hold = None;
+        self.screen.set_preview_hold(None);
         let want_hud = self
             .conversation
             .as_ref()
@@ -780,9 +823,25 @@ impl<'a> Session<'a> {
                 }
             }
             TurnEvent::ToolsStarted(calls) => {
+                let first_tool = calls.first().map(|call| call.function.name.clone());
+                if let Some(name) = &first_tool {
+                    self.shared
+                        .state
+                        .set_active_tool(self.session_id, Some(name.clone()));
+                }
                 if let Some(turn) = self.turn.as_mut() {
                     turn.tools_started = true;
                     turn.tool_rounds.push((calls, Vec::new()));
+                }
+                if let Some(progress_text) = first_tool
+                    .as_deref()
+                    .and_then(tool_screen_progress_subtitle)
+                    && self.pack_active()
+                    && !self.current_turn_silent()
+                    && self.listen.paused.is_none()
+                    && self.sticky_while_talking().is_none()
+                {
+                    let _ = self.send_stt(socket, progress_text.to_owned()).await;
                 }
             }
             TurnEvent::SpeechSoon => {
@@ -1021,9 +1080,11 @@ impl<'a> Session<'a> {
                 self.finish_timing("not_for_me");
                 let mut silent = false;
                 let mut quiet_dropped = false;
+                let mut restored_hold = None;
                 if let Some(mut turn) = self.turn.take() {
                     silent = turn.device_silent;
                     quiet_dropped = turn.quiet_dropped;
+                    restored_hold = turn.stashed_preview_hold.take();
                     let effective_simulated = turn.simulated
                         || self
                             .shared
@@ -1057,13 +1118,20 @@ impl<'a> Session<'a> {
                 } else {
                     self.start_listening(false);
                 }
+                if !silent {
+                    self.restore_ambient_after_silent_turn(socket).await?;
+                    self.restore_stashed_preview_hold(socket, restored_hold)
+                        .await?;
+                }
                 self.flush_pending_oled_preview(socket).await?;
             }
             TurnEvent::Ignored => {
                 self.finish_timing("ignored");
                 let mut silent = false;
+                let mut restored_hold = None;
                 if let Some(mut turn) = self.turn.take() {
                     silent = turn.device_silent;
+                    restored_hold = turn.stashed_preview_hold.take();
                     self.stash_uncommitted_photo(&mut turn);
                 }
                 self.screen.last_screen_stt = None;
@@ -1074,6 +1142,11 @@ impl<'a> Session<'a> {
                 } else {
                     // 自动模式下设备仍在拾音（还没收到 tts start）
                     self.start_listening(false);
+                }
+                if !silent {
+                    self.restore_ambient_after_silent_turn(socket).await?;
+                    self.restore_stashed_preview_hold(socket, restored_hold)
+                        .await?;
                 }
                 self.flush_pending_oled_preview(socket).await?;
             }
@@ -1375,11 +1448,15 @@ impl<'a> Session<'a> {
                 } else {
                     // 提前发了 `tts start` 却没出声（合成都失败了）：补发 `tts stop`，设备回到聆听（n115）
                     let early_start = turn.tts_started_at.is_some();
+                    let silent = turn.device_silent;
                     let should_flush_preview = !turn.close;
                     if early_start {
                         self.tts(socket, TtsState::Stop, None).await?;
                     }
                     self.end_turn(early_start).await?;
+                    if !early_start && !silent && self.pending_goodbye.is_none() {
+                        self.restore_ambient_after_silent_turn(socket).await?;
+                    }
                     if should_flush_preview && self.pending_goodbye.is_none() {
                         self.flush_pending_oled_preview(socket).await?;
                     }
@@ -1923,7 +2000,7 @@ impl<'a> Session<'a> {
             .as_ref()
             .is_some_and(|turn| turn.tts_started_at.is_some() && !turn.audio_started);
         self.finish_timing("interrupted");
-        self.screen.preview_hold = None;
+        self.screen.set_preview_hold(None);
         self.screen.pending_oled_preview = None;
         self.screen.one_shot_badge_url = None;
         self.screen.music_hud = None;

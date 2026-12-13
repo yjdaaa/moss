@@ -528,7 +528,7 @@ impl<'a> Session<'a> {
                 let manual = mode.as_deref() == Some("manual");
                 let realtime = mode.as_deref() == Some("realtime");
                 if manual {
-                    self.screen.preview_hold = None;
+                    self.screen.set_preview_hold(None);
                 }
                 self.record_listen_mode(manual, realtime);
                 // 插话后某些固件会补发一次 listen start：只在还没开口（聆听 / 思考）时吞掉这一次；
@@ -610,7 +610,7 @@ impl<'a> Session<'a> {
             Ok(ClientMessage::Abort { reason }) => {
                 let reason = reason.unwrap_or_else(|| "设备打断".into());
                 self.cancel_digital_feed("数字音频注入因设备打断而取消");
-                self.screen.preview_hold = None;
+                self.screen.set_preview_hold(None);
                 self.screen.pending_oled_preview = None;
                 self.screen.one_shot_badge_url = None;
                 self.screen.music_hud = None;

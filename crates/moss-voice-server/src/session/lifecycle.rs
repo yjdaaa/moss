@@ -708,6 +708,7 @@ impl<'a> Session<'a> {
             return Ok(());
         }
         let starting = matches!(state, TtsState::Start);
+        let stopping = matches!(state, TtsState::Stop);
         let glyph_push = match (&state, text.as_deref()) {
             (TtsState::SentenceStart, Some(s)) => {
                 self.screen.last_screen_stt = None;
@@ -723,6 +724,10 @@ impl<'a> Session<'a> {
         };
         if !send_json(socket, &message).await {
             return Err("发送失败".into());
+        }
+        if stopping {
+            // 固件收到 tts stop 会把屏幕表情重置回 neutral，清空去重缓存确保后续场景切换必定下发
+            self.screen.last_screen_emotion = None;
         }
         if starting {
             // n70 开口说话：全屏画风切到“说话”（听歌、完工、急停画面说话时保持）

@@ -807,7 +807,7 @@ try {
   });
   apiCalls.connectionCheck = 0;
   await page.goto(new URL("index.html", local).href, { waitUntil: "domcontentloaded" });
-  await page.locator("#nav-hardware-status").filter({ hasText: "硬件 · 已连接" }).waitFor({ timeout: 5_000 });
+  await page.locator("#nav-hardware-status").filter({ hasText: "雕刻机 · 已连接" }).waitFor({ timeout: 5_000 });
   assert.equal(apiCalls.connectionCheck, 1, "已有已保存目标时，应用启动 600ms 后自动静默握手且只握手一次");
   await page.locator("nav.ob-nav button", { hasText: "创作画板" }).click();
   await page.locator("#draw-board-action-bar").waitFor({ timeout: 10_000 });

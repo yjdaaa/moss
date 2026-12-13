@@ -1,6 +1,6 @@
 import React, { useLayoutEffect, useRef } from "react";
-import { Zap, Radio, OctagonAlert, ShieldCheck, ChevronsUp, ChevronsDown, FlaskConical } from "lucide-react";
-import { mcpPillState } from "../state/mcpStatus.js";
+import { Zap, Cpu, Radio, OctagonAlert, ShieldCheck, ChevronsUp, ChevronsDown, FlaskConical } from "lucide-react";
+import { topVoicePills } from "../state/mcpStatus.js";
 import { hardwarePillView } from "../state/hardwareStatus.js";
 import { formatDryRunBannerText } from "../laserBenchPrompt.js";
 
@@ -15,11 +15,12 @@ const PAGE_TITLES = {
   "/voice": "语音中心",
 };
 
-const MCP_PILL_CLASS = {
-  unconfigured: "ob-pill--off",
-  disconnected: "ob-pill--bad",
-  waiting_device: "ob-pill--warn",
-  connected: "ob-pill--info",
+const PILL_TONE_CLASS = {
+  ok: "ob-pill--ok",
+  info: "ob-pill--info",
+  warn: "ob-pill--warn",
+  bad: "ob-pill--bad",
+  off: "ob-pill--off",
 };
 
 export function Navbar({
@@ -27,6 +28,7 @@ export function Navbar({
   onNavigate,
   onHardwareClick = null,
   onMcpClick = null,
+  mcpClickHint = "点击打开语音中心",
   connectionStatus,
   mcpStatus,
   voiceStatus,
@@ -42,8 +44,7 @@ export function Navbar({
   onToggleCompact,
 }) {
   const pageTitle = PAGE_TITLES[currentPath] || PAGE_TITLES["/"];
-  const mcpPill = mcpPillState(mcpStatus, voiceStatus);
-  const pillClass = MCP_PILL_CLASS[mcpPill.key];
+  const voicePills = topVoicePills(mcpStatus, voiceStatus);
   const hardware = hardwarePillView(connectionStatus);
   const dryRunBannerText = formatDryRunBannerText(dryRunStatus);
   const headerRef = useRef(null);
@@ -147,7 +148,7 @@ export function Navbar({
       <div className="ob-top-page-actions" id="ob-top-page-actions" />
 
       {!hideStatusPills && (
-        <div className="ob-top-status-cluster" role="group" aria-label="系统与硬件状态">
+        <div className="ob-top-status-cluster" role="group" aria-label="雕刻机、内置服务与小智状态">
           <button
             type="button"
             onClick={() => (onHardwareClick ? onHardwareClick() : onNavigate("/"))}
@@ -160,37 +161,42 @@ export function Navbar({
             <span>{hardware.text}</span>
           </button>
 
-          {onMcpClick ? (
-            <button
-              type="button"
-              onClick={onMcpClick}
-              className={`ob-pill conn-pill mcp-pill--${mcpPill.key} ${pillClass}`}
-              title={
-                mcpPill.key === "unconfigured"
-                  ? "点击配置小智语音与 MCP 接入点"
-                  : `小智 MCP 网关：${mcpPill.label}${mcpStatus?.client_info ? ` · ${mcpStatus.client_info}` : ""}${mcpStatus?.endpoint ? ` · ${mcpStatus.endpoint}` : ""}（点击查看设置）`
-              }
-              id="nav-mcp-status"
-              data-state={mcpPill.key}
-            >
-              <Radio size={13} aria-hidden="true" />
-              <span>{mcpPill.text}</span>
-            </button>
-          ) : (
-            <div
-              className={`ob-pill conn-pill mcp-pill--${mcpPill.key} ${pillClass}`}
-              title={
-                mcpPill.key === "unconfigured"
-                  ? "小智 MCP 网关未配置（桌面端在语音中心填写接入点，独立服务端在偏好设置填写）"
-                  : `小智 MCP 网关：${mcpPill.label}${mcpStatus?.client_info ? ` · ${mcpStatus.client_info}` : ""}${mcpStatus?.endpoint ? ` · ${mcpStatus.endpoint}` : ""}`
-              }
-              id="nav-mcp-status"
-              data-state={mcpPill.key}
-            >
-              <Radio size={13} aria-hidden="true" />
-              <span>{mcpPill.text}</span>
-            </div>
-          )}
+          {voicePills.map((pill) => {
+            const Icon = pill.kind === "service" ? Cpu : Radio;
+            const toneClass = PILL_TONE_CLASS[pill.tone] || "ob-pill--off";
+            const pillTitle = onMcpClick
+              ? pill.key === "unconfigured"
+                ? "点击配置官方小智与 MCP 接入点"
+                : `${pill.title}（${mcpClickHint}）`
+              : pill.key === "unconfigured"
+                ? "官方小智 MCP 接入点未配置（桌面端在语音中心填写，独立服务端在偏好设置填写）"
+                : pill.title;
+            return onMcpClick ? (
+              <button
+                key={pill.id}
+                type="button"
+                onClick={() => onMcpClick(pill.kind)}
+                className={`ob-pill conn-pill mcp-pill--${pill.key} ${toneClass}`}
+                title={pillTitle}
+                id={pill.id}
+                data-state={pill.key}
+              >
+                <Icon size={13} aria-hidden="true" />
+                <span>{pill.text}</span>
+              </button>
+            ) : (
+              <div
+                key={pill.id}
+                className={`ob-pill conn-pill mcp-pill--${pill.key} ${toneClass}`}
+                title={pillTitle}
+                id={pill.id}
+                data-state={pill.key}
+              >
+                <Icon size={13} aria-hidden="true" />
+                <span>{pill.text}</span>
+              </div>
+            );
+          })}
 
           {showApprovals && (
             <button

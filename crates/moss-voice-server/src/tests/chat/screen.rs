@@ -516,3 +516,532 @@ fn glyph_gap_diagnostic_reports_count_without_leaking_user_or_reply_characters()
         }
     }
 }
+
+struct BlockingWorkflowTool {
+    entered: Arc<tokio::sync::Notify>,
+    release: Arc<tokio::sync::Notify>,
+    payload: Arc<Mutex<Value>>,
+}
+
+impl ToolExecutor for BlockingWorkflowTool {
+    fn tools(&self) -> Vec<ToolSpec> {
+        vec![ToolSpec {
+            name: "laser_workflow_tool".into(),
+            description: "雕刻预览与发送".into(),
+            parameters: serde_json::json!({"type": "object", "properties": {}}),
+        }]
+    }
+
+    fn call<'a>(
+        &'a self,
+        _: &'a ToolContext,
+        name: &'a str,
+        _: &'a str,
+    ) -> BoxFuture<'a, ToolOutcome> {
+        assert_eq!(name, "laser_workflow_tool");
+        let entered = self.entered.clone();
+        let release = self.release.clone();
+        Box::pin(async move {
+            entered.notify_one();
+            release.notified().await;
+            ToolOutcome::Reply(r#"{"ok":true}"#.into())
+        })
+    }
+
+    fn recent_workflows<'a>(&'a self, _: &'a ToolContext) -> BoxFuture<'a, Option<Value>> {
+        let snap = self.payload.lock().unwrap().clone();
+        Box::pin(async move { Some(snap) })
+    }
+}
+
+#[test]
+fn screen_pack_recovers_from_not_for_me_reports_live_tools_started_and_restores_sticky_subtitle() {
+    let entered = Arc::new(tokio::sync::Notify::new());
+    let release = Arc::new(tokio::sync::Notify::new());
+    let payload = Arc::new(Mutex::new(serde_json::json!({ "workflows": [] })));
+    let tools = Arc::new(BlockingWorkflowTool {
+        entered: entered.clone(),
+        release: release.clone(),
+        payload: payload.clone(),
+    });
+    let llm = Arc::new(FakeLlm {
+        rounds: Mutex::new(VecDeque::from([
+            // 第 1 轮：自动拾音听到旁人话“晚上吃啥”，模型调 stay_silent → NotForMe
+            call("stay_silent"),
+            // 第 2 轮：调慢工具 laser_workflow_tool → 回答
+            call("laser_workflow_tool"),
+            say(&["预览已生成。"]),
+            // 第 3 轮：雕刻进行中旁人插话“喝水吗” → NotForMe，验证恢复雕刻常驻画面与 [雕刻中] 字幕
+            call("stay_silent"),
+        ])),
+        ..Default::default()
+    });
+    let asr = Arc::new(FakeAsr {
+        replies: Mutex::new(VecDeque::from([
+            Ok("晚上吃啥".to_owned()),
+            Ok("生成小猫预览".to_owned()),
+            Ok("喝水吗".to_owned()),
+        ])),
+        ..Default::default()
+    });
+    let conversation = Conversation::new(
+        asr,
+        llm,
+        Arc::new(FakeTts::default()),
+        tools,
+        ConversationSettings::default(),
+    );
+    let registry = Arc::new(FakeRegistry::default());
+    *registry.hardware_prefs.lock().unwrap() = Some(HardwarePrefs {
+        screen_pack: Some(crate::screen_pack::pack_marker(
+            crate::ScreenCardStyle::GoggleBot,
+        )),
+        ..HardwarePrefs::default()
+    });
+    let server = VoiceServer::start(
+        ServerConfig {
+            bind: IpAddr::V4(Ipv4Addr::LOCALHOST),
+            ws_port: 0,
+            http_port: 0,
+            mode: ServerMode::Chat,
+            conversation: Some(Arc::new(conversation)),
+            playback_start_ms: 80,
+            job_poll_interval: Duration::from_millis(60),
+            screen_card_style: crate::ScreenCardStyle::GoggleBot,
+            ..ServerConfig::default()
+        },
+        registry.clone(),
+    )
+    .unwrap();
+
+    let mut device = allowed_device_with(&server, &registry, 1, true);
+    let init = read_mcp(&mut device);
+    reply_mcp(
+        &mut device,
+        &init["id"],
+        serde_json::json!({"protocolVersion": "2024-11-05", "capabilities": {"tools": {}}}),
+    );
+    assert_eq!(read_mcp(&mut device)["method"], "notifications/initialized");
+    let list = read_mcp(&mut device);
+    reply_mcp(
+        &mut device,
+        &list["id"],
+        serde_json::json!({"tools": [
+            {"name": "self.screen.get_info", "description": "屏幕信息", "inputSchema": {"type": "object", "properties": {}}},
+            {"name": "self.screen.preview_image", "description": "图片预览", "inputSchema": {"type": "object", "properties": {"url": {"type": "string"}}}}
+        ]}),
+    );
+    let info = read_mcp(&mut device);
+    reply_mcp(
+        &mut device,
+        &info["id"],
+        serde_json::json!({"content": [{"type": "text", "text": "{\"width\":320,\"height\":240,\"monochrome\":false}"}], "isError": false}),
+    );
+    wait_until("设备画风包激活", || {
+        server.status().sessions[0].screen_pack
+    });
+
+    // 1. 自动拾音模式下，Heard 切到 bot_think 后判为 NotForMe，必须自动回落到 bot_listen（绝不卡死在 bot_think）
+    send_json(
+        &mut device,
+        r#"{"type":"listen","state":"start","mode":"auto"}"#,
+    );
+    let _ = read_until(&mut device, |v| {
+        v["type"] == "llm" && v["emotion"] == "bot_listen"
+    });
+    send_audio(&mut device, 1, &uplink(&tone(UP, 300.0, 320, 8000.0)));
+    send_audio(
+        &mut device,
+        1,
+        &uplink(&vec![0i16; (UP * 400 / 1000) as usize]),
+    );
+    let seen_not_for_me = read_until(&mut device, |v| {
+        v["type"] == "llm" && v["emotion"] == "bot_listen"
+    });
+    assert!(
+        seen_not_for_me
+            .iter()
+            .any(|v| v["type"] == "llm" && v["emotion"] == "bot_think"),
+        "识别完成后先切过 bot_think: {seen_not_for_me:?}"
+    );
+    assert_eq!(
+        seen_not_for_me.last().unwrap()["emotion"],
+        "bot_listen",
+        "NotForMe 后必须自动回落到 bot_listen"
+    );
+
+    // 2. 长耗时工具执行期间（尚未返回前）：SessionView.active_tool 已即时置位，且屏幕收到 [执行中] 提示
+    send_audio(&mut device, 1, &uplink(&tone(UP, 300.0, 320, 8000.0)));
+    send_audio(
+        &mut device,
+        1,
+        &uplink(&vec![0i16; (UP * 400 / 1000) as usize]),
+    );
+    let seen_tool_start = read_until(&mut device, |v| {
+        v["type"] == "stt"
+            && v["text"]
+                .as_str()
+                .is_some_and(|s| s.starts_with("[执行中]"))
+    });
+    assert_eq!(
+        seen_tool_start.last().unwrap()["text"],
+        "[执行中] 正在处理雕刻任务…"
+    );
+    wait_until("工具进行中 active_tool 即时可见", || {
+        server.status().sessions[0].active_tool.as_deref() == Some("laser_workflow_tool")
+    });
+    release.notify_one();
+    let _ = read_until(&mut device, |v| v["type"] == "tts" && v["state"] == "stop");
+
+    // 3. 雕刻 50% 常驻期间，实时拾音（realtime）旁人话冲掉底栏字幕并判为 NotForMe 后，百分比不变也立即补回 [雕刻中] 50%
+    *payload.lock().unwrap() = serde_json::json!({
+        "workflows": [{
+            "workflow_id": "wf-sticky-recover",
+            "status": "sending",
+            "confirmation_snapshot": { "power": 500, "feed_rate": 1500 },
+            "live_progress": { "lines_sent": 500, "total_lines": 1000, "elapsed_ms": 12_000 }
+        }]
+    });
+    let _ = read_until(&mut device, |v| {
+        v["type"] == "stt"
+            && v["text"]
+                .as_str()
+                .is_some_and(|s| s.starts_with("[雕刻中] 50%"))
+    });
+    send_json(
+        &mut device,
+        r#"{"type":"listen","state":"start","mode":"realtime"}"#,
+    );
+    let _ = read_until(&mut device, |v| {
+        v["type"] == "stt"
+            && v["text"]
+                .as_str()
+                .is_some_and(|s| s.starts_with("[雕刻中] 50%"))
+    });
+    send_audio(&mut device, 1, &uplink(&tone(UP, 300.0, 320, 8000.0)));
+    send_audio(
+        &mut device,
+        1,
+        &uplink(&vec![0i16; (UP * 400 / 1000) as usize]),
+    );
+    let _ = read_until(&mut device, |v| v["type"] == "stt" && v["text"] == "喝水吗");
+    let recovered = read_until(&mut device, |v| {
+        v["type"] == "stt"
+            && v["text"]
+                .as_str()
+                .is_some_and(|s| s.starts_with("[雕刻中] 50%"))
+    });
+    assert!(
+        recovered
+            .iter()
+            .any(|v| v["type"] == "llm" && v["emotion"] == "bot_engrave"),
+        "NotForMe 后同步恢复 bot_engrave 常驻画面: {recovered:?}"
+    );
+
+    // 4. 不经过对话轮次的字幕（如不带图的预览文字）冲掉底栏、百分比不变时，下一次任务轮询经 set_sticky 比对补回
+    server
+        .push_preview_adaptive_with_ruler(None, "旁路字幕", None, Some(DEVICE))
+        .unwrap();
+    let _ = read_until(&mut device, |v| {
+        v["type"] == "stt" && v["text"] == "[预览] 旁路字幕"
+    });
+    let refreshed = read_until(&mut device, |v| {
+        v["type"] == "stt"
+            && v["text"]
+                .as_str()
+                .is_some_and(|s| s.starts_with("[雕刻中] 50%"))
+    });
+    assert!(!refreshed.is_empty(), "底栏被冲掉后应自动补回 [雕刻中] 50%");
+}
+
+#[test]
+fn auto_listen_transient_noise_ignored_preserves_and_restores_color_preview_hold() {
+    let tools = Arc::new(ScreenTools {
+        payload: Arc::new(Mutex::new(serde_json::json!({ "workflows": [] }))),
+        preview_reads: Arc::new(Mutex::new(Vec::new())),
+    });
+    let llm = Arc::new(FakeLlm::default());
+    // 咳嗽/杂音识别为空串 → TurnEvent::Ignored
+    let asr = Arc::new(FakeAsr {
+        replies: Mutex::new(VecDeque::from([Ok(String::new())])),
+        ..Default::default()
+    });
+    let conversation = Conversation::new(
+        asr,
+        llm,
+        Arc::new(FakeTts::default()),
+        tools,
+        ConversationSettings::default(),
+    );
+    let registry = Arc::new(FakeRegistry::default());
+    let server = VoiceServer::start(
+        ServerConfig {
+            bind: IpAddr::V4(Ipv4Addr::LOCALHOST),
+            ws_port: 0,
+            http_port: 0,
+            mode: ServerMode::Chat,
+            conversation: Some(Arc::new(conversation)),
+            preview_hold_interval: Duration::from_millis(90),
+            preview_hold_duration: Duration::from_millis(900),
+            ..ServerConfig::default()
+        },
+        registry.clone(),
+    )
+    .unwrap();
+
+    let rig_wrap = Rig {
+        server,
+        registry,
+        payload: Arc::new(Mutex::new(Value::Null)),
+        preview_reads: Arc::new(Mutex::new(Vec::new())),
+    };
+    let mut device = color_device(&rig_wrap);
+
+    // 推一张待确认预览图进入 preview_hold
+    let mut img = image::RgbImage::from_pixel(160, 120, image::Rgb([255, 255, 255]));
+    img.put_pixel(80, 60, image::Rgb([0, 0, 0]));
+    let mut png = Vec::new();
+    img.write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+        .unwrap();
+    rig_wrap
+        .server
+        .push_preview_adaptive_with_ruler(Some(&png), "宇航猫 50×48mm", None, Some(DEVICE))
+        .unwrap();
+
+    let first_push = read_until(&mut device, |v| {
+        v["type"] == "stt" && v["text"] == "[预览] 宇航猫 50×48mm"
+    });
+    let preview_url = first_push.iter().find(|v| v["type"] == "mcp").unwrap()["payload"]["params"]
+        ["arguments"]["url"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    // 进入自动拾音并送入一段短暂杂音（触发 VAD 起音与静音判停，但 ASR 返回空 → Ignored）
+    send_json(
+        &mut device,
+        r#"{"type":"listen","state":"start","mode":"auto"}"#,
+    );
+    send_audio(&mut device, 1, &uplink(&tone(UP, 300.0, 280, 8000.0)));
+    send_audio(
+        &mut device,
+        1,
+        &uplink(&vec![0i16; (UP * 360 / 1000) as usize]),
+    );
+
+    // 杂音判为 Ignored 后，预览图与 [预览] 字幕均无感恢复，且后续 4s 周期续期照常继续！
+    let restored = read_until(&mut device, |v| {
+        v["type"] == "stt" && v["text"] == "[预览] 宇航猫 50×48mm"
+    });
+    assert!(
+        restored.iter().any(|v| {
+            v["type"] == "mcp"
+                && v["payload"]["params"]["name"] == "self.screen.preview_image"
+                && v["payload"]["params"]["arguments"]["url"] == preview_url
+        }),
+        "杂音被忽略后应立即补推预览图: {restored:?}"
+    );
+    let follow_refresh = read_until(&mut device, |v| {
+        v["type"] == "mcp"
+            && v["payload"]["params"]["name"] == "self.screen.preview_image"
+            && v["payload"]["params"]["arguments"]["url"] == preview_url
+    });
+    assert!(!follow_refresh.is_empty(), "恢复后周期续期继续生效");
+}
+
+/// 识别结果延迟返回，给“本轮进行中推来新预览”留出时间窗。
+struct SlowEmptyAsr {
+    delay: Duration,
+}
+
+impl Asr for SlowEmptyAsr {
+    fn transcribe<'a>(
+        &'a self,
+        _pcm: &'a [i16],
+        _sample_rate: u32,
+    ) -> BoxFuture<'a, Result<String, ProviderError>> {
+        Box::pin(async move {
+            tokio::time::sleep(self.delay).await;
+            Ok(String::new())
+        })
+    }
+}
+
+/// 在 `window` 时长内收下全部消息（顺手应答设备 MCP 调用），用于断言“这段时间里没发生某事”。
+fn read_for(device: &mut Device, window: Duration) -> Vec<Value> {
+    let mut seen = Vec::new();
+    let deadline = std::time::Instant::now() + window;
+    while let Some(left) = deadline.checked_duration_since(std::time::Instant::now()) {
+        device
+            .get_mut()
+            .set_read_timeout(Some(left.max(Duration::from_millis(1))))
+            .unwrap();
+        let message = match device.read() {
+            Ok(message) => message,
+            Err(tungstenite::Error::Io(e))
+                if matches!(
+                    e.kind(),
+                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                ) =>
+            {
+                break;
+            }
+            Err(e) => panic!("读取失败: {e}"),
+        };
+        if let Message::Text(text) = message {
+            let v: Value = serde_json::from_str(text.as_str()).unwrap();
+            if v["type"] == "mcp" && v["payload"]["id"].is_number() {
+                reply_mcp(
+                    device,
+                    &v["payload"]["id"],
+                    serde_json::json!({"content": [{"type": "text", "text": "true"}]}),
+                );
+            }
+            seen.push(v);
+        }
+    }
+    device
+        .get_mut()
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    seen
+}
+
+fn png_bytes() -> Vec<u8> {
+    let mut img = image::RgbImage::from_pixel(160, 120, image::Rgb([255, 255, 255]));
+    img.put_pixel(80, 60, image::Rgb([0, 0, 0]));
+    let mut png = Vec::new();
+    img.write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+        .unwrap();
+    png
+}
+
+fn preview_rig(asr: Arc<dyn Asr>) -> Rig {
+    let tools = Arc::new(ScreenTools {
+        payload: Arc::new(Mutex::new(serde_json::json!({ "workflows": [] }))),
+        preview_reads: Arc::new(Mutex::new(Vec::new())),
+    });
+    let conversation = Conversation::new(
+        asr,
+        Arc::new(FakeLlm::default()),
+        Arc::new(FakeTts::default()),
+        tools,
+        ConversationSettings::default(),
+    );
+    let registry = Arc::new(FakeRegistry::default());
+    let server = VoiceServer::start(
+        ServerConfig {
+            bind: IpAddr::V4(Ipv4Addr::LOCALHOST),
+            ws_port: 0,
+            http_port: 0,
+            mode: ServerMode::Chat,
+            conversation: Some(Arc::new(conversation)),
+            preview_hold_interval: Duration::from_millis(90),
+            preview_hold_duration: Duration::from_millis(3000),
+            ..ServerConfig::default()
+        },
+        registry.clone(),
+    )
+    .unwrap();
+    Rig {
+        server,
+        registry,
+        payload: Arc::new(Mutex::new(Value::Null)),
+        preview_reads: Arc::new(Mutex::new(Vec::new())),
+    }
+}
+
+fn shows_image(messages: &[Value], url: &str) -> bool {
+    messages.iter().any(|v| {
+        v["type"] == "mcp"
+            && v["payload"]["params"]["name"] == "self.screen.preview_image"
+            && v["payload"]["params"]["arguments"]["url"] == url
+    })
+}
+
+#[test]
+fn preview_superseded_during_ignored_turn_is_not_restored() {
+    let rig = preview_rig(Arc::new(SlowEmptyAsr {
+        delay: Duration::from_millis(600),
+    }));
+    let mut device = color_device(&rig);
+    rig.server
+        .push_preview_adaptive_with_ruler(Some(&png_bytes()), "旧预览 A", None, Some(DEVICE))
+        .unwrap();
+    let first = read_until(&mut device, |v| {
+        v["type"] == "stt" && v["text"] == "[预览] 旧预览 A"
+    });
+    let url_a =
+        first.iter().find(|v| v["type"] == "mcp").unwrap()["payload"]["params"]["arguments"]["url"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+
+    // 自动拾音听到一段杂音：起音暂停续期，判停后预览 A 暂存进本轮（识别要 600 ms 才返回）
+    send_json(
+        &mut device,
+        r#"{"type":"listen","state":"start","mode":"auto"}"#,
+    );
+    send_audio(&mut device, 1, &uplink(&tone(UP, 300.0, 280, 8000.0)));
+    send_audio(
+        &mut device,
+        1,
+        &uplink(&vec![0i16; (UP * 360 / 1000) as usize]),
+    );
+    std::thread::sleep(Duration::from_millis(250));
+    // 本轮进行中桌面推来不带图的新预览 B：A 已被取代
+    rig.server
+        .push_preview_adaptive_with_ruler(None, "新预览 B", None, Some(DEVICE))
+        .unwrap();
+
+    // 判为杂音（Ignored）后不得把 A 的图弹回来
+    let after = read_for(&mut device, Duration::from_millis(1500));
+    assert!(
+        !shows_image(&after, &url_a),
+        "预览已被 B 取代，不得恢复旧预览 A 的图: {after:?}"
+    );
+}
+
+#[test]
+fn orphan_paused_preview_hold_is_dropped_when_listening_restarts() {
+    let rig = preview_rig(Arc::new(FakeAsr {
+        replies: Mutex::new(VecDeque::from([Ok(String::new())])),
+        ..Default::default()
+    }));
+    let mut device = color_device(&rig);
+    rig.server
+        .push_preview_adaptive_with_ruler(Some(&png_bytes()), "旧预览 A", None, Some(DEVICE))
+        .unwrap();
+    let first = read_until(&mut device, |v| {
+        v["type"] == "stt" && v["text"] == "[预览] 旧预览 A"
+    });
+    let url_a =
+        first.iter().find(|v| v["type"] == "mcp").unwrap()["payload"]["params"]["arguments"]["url"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+
+    // 起音（续期暂停）后还没判停，设备又发了一次自动 listen start：这段录音被丢弃，没有任何轮次接住预览
+    send_json(
+        &mut device,
+        r#"{"type":"listen","state":"start","mode":"auto"}"#,
+    );
+    send_audio(&mut device, 1, &uplink(&tone(UP, 300.0, 280, 8000.0)));
+    std::thread::sleep(Duration::from_millis(150));
+    send_json(
+        &mut device,
+        r#"{"type":"listen","state":"start","mode":"auto"}"#,
+    );
+    // 之后的杂音轮次判为 Ignored，也不得把早已停止续期的旧卡片弹回
+    send_audio(&mut device, 1, &uplink(&tone(UP, 300.0, 280, 8000.0)));
+    send_audio(
+        &mut device,
+        1,
+        &uplink(&vec![0i16; (UP * 360 / 1000) as usize]),
+    );
+    let after = read_for(&mut device, Duration::from_millis(1200));
+    assert!(
+        !shows_image(&after, &url_a),
+        "拾音重新开始后孤儿暂停的预览必须作废，不得续期或弹回: {after:?}"
+    );
+}

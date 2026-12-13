@@ -651,3 +651,12 @@ test("多网卡快捷填入、纯 WPA3 预警、分阶段提示与写后报到�
     "timeout",
   );
 });
+
+test("VoicePage USB 一键配网分组折叠时不卸载卡片，避免烧录或等待设备报到中途丢失状态", async () => {
+  const { readFileSync } = await import("node:fs");
+  const voicePageSrc = readFileSync(new URL("../src/pages/VoicePage.jsx", import.meta.url), "utf8");
+  const groupIdx = voicePageSrc.indexOf("id={USB_PROVISION_GROUP_ID}");
+  assert.ok(groupIdx > 0, "应包含 USB_PROVISION_GROUP_ID 分组");
+  const groupTag = voicePageSrc.slice(groupIdx, voicePageSrc.indexOf(">", groupIdx) + 1);
+  assert.doesNotMatch(groupTag, /\bunmountOnClose\b/, "USB 一键配网分组不得挂 unmountOnClose");
+});

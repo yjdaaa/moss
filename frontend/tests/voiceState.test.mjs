@@ -1105,6 +1105,16 @@ test("MOSS 全息语音孪生与全局机械眼：三链路自适应且绝不伪
   assert.equal(builtinIdle.level, 0);
   assert.equal(builtinIdle.bars.length, 12);
 
+  const builtinWaiting = mossEyeTwinView({
+    mode: "builtin",
+    builtinStatus: { running: true, mode: "chat", sessions: [], events: [] },
+  });
+  assert.equal(builtinWaiting.visualState, "waiting", "内置服务已启动但无设备连接时显示待设备态而非已连待命");
+  assert.equal(isMossTwinConversing(builtinWaiting.visualState), false);
+  assert.equal(builtinWaiting.headline, "内置服务运行中 · 等待小智连接");
+  assert.equal(builtinWaiting.metrics.find((m) => m.label === "播报/路由").value, "等待连接");
+  assert.notDeepEqual(builtinWaiting.bars, builtinIdle.bars);
+
   const builtinSpeaking = mossEyeTwinView({
     mode: "builtin",
     builtinStatus: {
@@ -1181,10 +1191,10 @@ test("MOSS 全息语音孪生与全局机械眼：三链路自适应且绝不伪
     mcpStatus: { connected: false },
     connectionStatus: { connected: true, checkedAt: 1700000000000 },
   });
-  assert.equal(hwOnlineEye.hardwareState, "online", "硬件握手通过后外环点亮 online");
-  assert.equal(hwOnlineEye.visualState, "idle", "即使语音未连接，硬件就绪时也不显示死寂 offline");
-  assert.equal(hwOnlineEye.shortBadge, "硬件已连接");
-  assert.match(hwOnlineEye.label, /激光硬件已就绪/);
+  assert.equal(hwOnlineEye.hardwareState, "online", "雕刻机握手通过后外环点亮 online");
+  assert.equal(hwOnlineEye.visualState, "idle", "即使语音未连接，雕刻机就绪时也不显示死寂 offline");
+  assert.equal(hwOnlineEye.shortBadge, "雕刻机已连");
+  assert.match(hwOnlineEye.label, /雕刻机已连接/);
 
   const offlineEye = globalEyeSensorView({
     voiceStatus: { mode: "official" },
@@ -1192,6 +1202,66 @@ test("MOSS 全息语音孪生与全局机械眼：三链路自适应且绝不伪
   });
   assert.equal(offlineEye.visualState, "offline");
   assert.equal(offlineEye.shortBadge, "未连接 · 待机");
+
+  const officialCloudEye = globalEyeSensorView({
+    voiceStatus: { mode: "official" },
+    mcpStatus: { connected: true },
+  });
+  assert.equal(officialCloudEye.visualState, "idle");
+  assert.equal(officialCloudEye.shortBadge, "官方小智已连");
+
+  const officialBothEye = globalEyeSensorView({
+    voiceStatus: { mode: "official" },
+    mcpStatus: { connected: true },
+    connectionStatus: { connected: true, checkedAt: 1700000000000 },
+  });
+  assert.equal(officialBothEye.shortBadge, "雕刻机·官方小智");
+
+  const builtinStoppedLaserEye = globalEyeSensorView({
+    voiceStatus: { mode: "builtin", device_sessions: null },
+    connectionStatus: { connected: true, checkedAt: 1700000000000 },
+  });
+  assert.equal(builtinStoppedLaserEye.shortBadge, "雕刻机已连");
+
+  const builtinStoppedFaultEye = globalEyeSensorView({
+    voiceStatus: { mode: "builtin", device_sessions: null },
+    connectionStatus: { connected: false, checkedAt: 1700000000000 },
+  });
+  assert.equal(builtinStoppedFaultEye.shortBadge, "雕刻机未连接");
+
+  const builtinWaitingEye = globalEyeSensorView({
+    voiceStatus: { mode: "builtin", device_sessions: 0 },
+  });
+  assert.equal(builtinWaitingEye.visualState, "waiting", "仅内置服务启动、小智与雕刻机未连时为 waiting 态");
+  assert.equal(builtinWaitingEye.shortBadge, "内置服务已启");
+  assert.match(builtinWaitingEye.label, /内置服务已启动 · 小智未连接/);
+
+  const builtinWaitingWithLaserEye = globalEyeSensorView({
+    voiceStatus: { mode: "builtin", device_sessions: 0 },
+    connectionStatus: { connected: true, checkedAt: 1700000000000 },
+  });
+  assert.equal(builtinWaitingWithLaserEye.visualState, "idle");
+  assert.equal(builtinWaitingWithLaserEye.hardwareState, "online");
+  assert.equal(builtinWaitingWithLaserEye.shortBadge, "雕刻机·服务已启");
+
+  const builtinOneXiaozhiEye = globalEyeSensorView({
+    voiceStatus: { mode: "builtin", device_sessions: 1 },
+  });
+  assert.equal(builtinOneXiaozhiEye.visualState, "idle");
+  assert.equal(builtinOneXiaozhiEye.shortBadge, "小智已连");
+
+  const builtinConnectedEye = globalEyeSensorView({
+    voiceStatus: { mode: "builtin", device_sessions: 2 },
+  });
+  assert.equal(builtinConnectedEye.visualState, "idle");
+  assert.equal(builtinConnectedEye.shortBadge, "小智已连 (2台)");
+
+  const builtinBothConnectedEye = globalEyeSensorView({
+    voiceStatus: { mode: "builtin", device_sessions: 1 },
+    connectionStatus: { connected: true, checkedAt: 1700000000000 },
+  });
+  assert.equal(builtinBothConnectedEye.visualState, "idle");
+  assert.equal(builtinBothConnectedEye.shortBadge, "雕刻机·小智已连");
 
   const engravingEye = globalEyeSensorView({
     voiceStatus: { mode: "builtin", device_sessions: 1 },
@@ -1202,7 +1272,7 @@ test("MOSS 全息语音孪生与全局机械眼：三链路自适应且绝不伪
   assert.equal(engravingEye.hardwareState, "engraving");
   assert.equal(engravingEye.jobProgress, 62);
   assert.equal(engravingEye.shortBadge, "正在发送 62%");
-  assert.match(engravingEye.label, /激光加工中 62%/);
+  assert.match(engravingEye.label, /雕刻机加工中 62%/);
 
   const engravingWhileSpeaking = globalEyeSensorView({
     voiceStatus: { mode: "builtin", phase: "speaking", level: 74, device_sessions: 1 },
@@ -1218,7 +1288,31 @@ test("MOSS 全息语音孪生与全局机械眼：三链路自适应且绝不伪
   });
   assert.equal(uncertainJobEye.visualState, "alert", "连接异常的未知状态加工任务触发 alert 警戒");
   assert.equal(uncertainJobEye.hardwareState, "fault");
-  assert.equal(uncertainJobEye.shortBadge, "加工连接异常");
+  assert.equal(uncertainJobEye.shortBadge, "雕刻机连接异常");
+
+  // 在线小智设备行：区分 MQTT 常连待唤醒 vs 已开麦在听 / 思考 / 调工具 / 正在回答
+  const { builtinDeviceLivePhaseView } = await import("../src/voiceState/devices.js");
+  assert.equal(builtinDeviceLivePhaseView(null), null);
+  assert.deepEqual(builtinDeviceLivePhaseView({ state: "idle", transport: "mqtt" }), {
+    text: "常连在线 · 待唤醒",
+    active: false,
+  });
+  assert.deepEqual(builtinDeviceLivePhaseView({ state: "idle", transport: "ws" }), {
+    text: "在线 · 待命",
+    active: false,
+  });
+  assert.deepEqual(builtinDeviceLivePhaseView({ state: "listening", transport: "mqtt" }), {
+    text: "在听你说",
+    active: true,
+  });
+  assert.deepEqual(builtinDeviceLivePhaseView({ state: "thinking", active_tool: "laser_workflow_tool" }), {
+    text: "正在调用工具",
+    active: true,
+  });
+  assert.deepEqual(builtinDeviceLivePhaseView({ state: "speaking" }), {
+    text: "正在回答",
+    active: true,
+  });
 
   // 5. 异常数值（Infinity / NaN / 负数）与急停事件短语脱敏边界
   const edgeBuiltin = mossEyeTwinView({
@@ -1240,6 +1334,8 @@ test("MOSS 全息语音孪生与全局机械眼：三链路自适应且绝不伪
   assert.equal(mossEyeCorePalette("listening").accent, "#38bdf8");
   assert.equal(mossEyeCorePalette("thinking").tempo, "neural");
   assert.equal(mossEyeCorePalette("alert").tempo, "alert");
+  assert.equal(mossEyeCorePalette("waiting").tempo, "standby");
+  assert.equal(mossEyeCorePalette("waiting").accent, "#fbbf24");
   assert.equal(mossEyeCorePalette("offline").tempo, "dormant");
   assert.equal(mossEyeCorePalette("unknown_state").tempo, "cruise");
   assert.equal(mossEyeCorePalette("speaking").coreStops.length, 5);

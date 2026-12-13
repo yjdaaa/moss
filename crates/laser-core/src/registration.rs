@@ -234,20 +234,36 @@ pub struct TransformedGcode {
     pub arcs: usize,
 }
 
-/// 去掉 `;` 行尾注释与 `( … )` 注释。
-fn strip_comments(line: &str) -> String {
-    let line = line.split(';').next().unwrap_or("");
+/// 按固件与发送门禁同口径单遍剥离 `;` 行尾注释与非嵌套 `( … )` 括号注释：
+/// 仅在括号外遇到 `;` 时截断行尾，非嵌套 `(` 在首个 `)` 闭合；`;` 之前的未闭合、多余或嵌套括号返回 `Err`。
+fn strip_comments(line: &str) -> Result<String, String> {
     let mut out = String::with_capacity(line.len());
-    let mut depth = 0usize;
+    let mut in_paren = false;
     for ch in line.chars() {
-        match ch {
-            '(' => depth += 1,
-            ')' if depth > 0 => depth -= 1,
-            _ if depth == 0 => out.push(ch),
-            _ => {}
+        if !in_paren {
+            match ch {
+                ';' => break,
+                '(' => in_paren = true,
+                ')' => return Err("括号注释未配对：出现多余的右括号 ')'".into()),
+                _ => out.push(ch),
+            }
+        } else {
+            match ch {
+                '(' => {
+                    return Err(
+                        "不支持嵌套括号注释 '('（固件在首个 ')' 即结束注释，请去掉内层括号）"
+                            .into(),
+                    );
+                }
+                ')' => in_paren = false,
+                _ => {}
+            }
         }
     }
-    out
+    if in_paren {
+        return Err("括号注释未闭合：缺少右括号 ')'".into());
+    }
+    Ok(out)
 }
 
 /// 把一行拆成（字母，数值原文，数值）；遇到无法识别的字符（变量 `#`、表达式 `[`、`$` 系统命令等）返回 `Err`。
@@ -346,13 +362,25 @@ pub fn transform_gcode(
             out.push(raw_line.to_owned());
             continue;
         }
-        if trimmed.starts_with('$') {
+        if trimmed
+            .trim_start_matches(|c: char| c <= ' ' || c.is_whitespace())
+            .starts_with('$')
+        {
             return Err(fail(
                 line_no,
                 format!("是系统命令（{trimmed}），对位刀路里不能带"),
             ));
         }
-        let code = strip_comments(trimmed);
+        let code = strip_comments(trimmed).map_err(|e| fail(line_no, e))?;
+        if code
+            .trim_start_matches(|c: char| c <= ' ' || c.is_whitespace())
+            .starts_with('$')
+        {
+            return Err(fail(
+                line_no,
+                format!("是系统命令（{trimmed}），对位刀路里不能带"),
+            ));
+        }
         let tokens = tokenize(&code).map_err(|e| fail(line_no, e))?;
         if tokens.is_empty() {
             out.push(raw_line.to_owned());
@@ -698,5 +726,55 @@ mod tests {
         assert!(out.gcode.contains("M4 S0 ; laser"));
         assert!(out.gcode.lines().any(|l| l == "G0 X1 Y0"), "{}", out.gcode);
         assert!(out.gcode.starts_with("; MOSS two-point registration"));
+    }
+
+    #[test]
+    fn semicolon_inside_paren_comment_does_not_bypass_transform_or_gates() {
+        // 括号内含 `;` 时必须按固件口径在 `)` 结束注释并对后续运动执行旋转平移，绝不能原样透传未变换刀路
+        let out = transform_gcode(
+            "(Layer 1; cut) G1 X50 Y50 S800 F1000\n(a;b)G1X10Y20S600\nG1 X0 Y10 ; ((note\nM5 ; trailing ((unpaired after semi ok)\n",
+            &rot90(),
+        )
+        .unwrap();
+        assert_eq!(out.moves, 3);
+        assert!(
+            out.gcode.contains("G1 X-50 Y50 S800 F1000"),
+            "括号含分号后的 G1 必须被旋转变换: {}",
+            out.gcode
+        );
+        assert!(
+            out.gcode.contains("G1 X-20 Y10 S600"),
+            "括号闭合后紧跟无空白紧凑 G1X10Y20 同样必须被旋转变换: {}",
+            out.gcode
+        );
+        assert!(
+            out.gcode.contains("G1 X-10 Y0"),
+            "行尾分号后含未配对左括号的运动行必须正常旋转变换: {}",
+            out.gcode
+        );
+        assert!(
+            !out.gcode.contains("(Layer 1; cut) G1 X50 Y50"),
+            "严禁将未变换原始行拷入对位新刀路: {}",
+            out.gcode
+        );
+
+        // 括号含分号后的 G20、$ 系统命令、未闭合/多余/嵌套括号一律拒绝
+        for (bad_source, needle) in [
+            ("(Units; in) G20\nG1 X10 Y10\n", "G20"),
+            ("(note; bypass) $J=G91 X10 F1000\nG1 X10 Y10\n", "系统命令"),
+            ("(a;b)$J=G91X10F1000\nG1 X10 Y10\n", "系统命令"),
+            ("\x01$J=G91X10F1000\nG1 X10 Y10\n", "系统命令"),
+            ("(note; bypass) [ESP220]/sd/a.nc\nG1 X10 Y10\n", "无法识别"),
+            ("(unclosed G1 X10 Y10\n", "未闭合"),
+            ("extra ) G1 X10 Y10\n", "未配对"),
+            ("((nested) G1 X10 Y10\n", "嵌套"),
+        ] {
+            let err = transform_gcode(bad_source, &rot90()).unwrap_err();
+            assert!(
+                err.to_string().contains(needle),
+                "{bad_source} -> {err} (expected {needle})"
+            );
+            assert_eq!(err.line, 1, "{bad_source}: {err:?}");
+        }
     }
 }

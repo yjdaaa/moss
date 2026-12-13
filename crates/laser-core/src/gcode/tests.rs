@@ -152,6 +152,27 @@ fn motion_extents_rejects_coordinate_system_changes_after_origin_is_known() {
     assert!(motion_extents("G1 X10\n$J=G91 X500 F1000").is_err());
     assert!(motion_extents("  $h\nG1 X10").is_err());
     assert!(motion_extents("$32=1\nG1 X10").is_ok());
+    // 默认拒绝（2026-12-12）：除不影响范围的纯数字设置外，其余 `$` 指令都算不出范围
+    for text in [
+        "$Settings/Erase\nG1 X10",
+        "$WiFi/Disconnect\nG1 X10",
+        "$Alarm/Send\nG1 X10",
+        "$I\nG1 X10",
+        "$MD=X\nG1 X10",
+        "$ME\nG1 X10",
+        "$+30=1\nG1 X10",
+        "$30.0=1\nG1 X10",
+        "$256=1\nG1 X10",
+        "$022=0\nG1 X10",
+    ] {
+        assert!(motion_extents(text).is_err(), "{text:?}");
+    }
+    assert!(motion_extents("$30=1000\n$032=1\nG1 X10").is_ok());
+    // 行中间的全角空格不当空白：`X\u{3000}20` 里的 X 读不到数字而作废（前端两个孪生解析器同口径）
+    let e = motion_extents("G0 X10 Y5\nG1 X\u{3000}20 Y5")
+        .unwrap()
+        .unwrap();
+    assert_eq!((e.max_x, e.max_y), (10.0, 5.0));
 }
 
 #[test]
@@ -1869,4 +1890,199 @@ fn deferred_raster_gcode_matches_sync_output_byte_for_byte_and_honors_cancel() {
             assert!(def_gray.materialize_gcode_bytes(&cancelled).is_none());
         }
     }
+}
+
+#[test]
+fn omitted_xy_full_circle_g18_k_arc_comment_dollar_and_g20_g92_reset_consistency() {
+    use super::framing::burn_hull;
+    use super::twin_bundle::encode_twin_bundle_from_gcode;
+
+    // 1) G17 省略 X/Y 的整圆（起点 (20,20)，圆心偏移 I10 -> 圆心 (30,20)，范围 X:[20,40] Y:[10,30]）
+    let full_circle = "G21 G90 G17 M3 S800 F600\nG0 X20 Y20\nG2 I10\nM5\n";
+    let ext = motion_extents(full_circle)
+        .expect("G17 省略 X/Y 的 I/J 整圆应能精确计算包络")
+        .expect("non-empty extents");
+    assert!((ext.min_x - 0.0).abs() < 1e-6);
+    assert!((ext.max_x - 40.0).abs() < 1e-6);
+    let circle_only = "G92 X20 Y20\nG17 G2 I10 F600\n";
+    let ext_only = motion_extents(circle_only).unwrap().unwrap();
+    assert!((ext_only.min_x - 0.0).abs() < 1e-6);
+    assert!((ext_only.max_x - 20.0).abs() < 1e-6);
+    assert!((ext_only.min_y - -10.0).abs() < 1e-6);
+    assert!((ext_only.max_y - 10.0).abs() < 1e-6);
+    assert!(
+        burn_hull(full_circle).is_none(),
+        "出光圆弧在 burn_hull 中必须返回 None 退回安全矩形包络"
+    );
+
+    // 2) G18 / G19 仅带 K 偏移的整圆：motion_extents 必须拒绝，burn_hull 返回 None
+    let g18_k_only = "G21 G90 G18 M3 S800 F600\nG2 K10\nM5\n";
+    let g18_err = motion_extents(g18_k_only).unwrap_err();
+    assert!(g18_err.contains("G18"), "{g18_err}");
+    assert!(burn_hull(g18_k_only).is_none());
+
+    // 3) 带前导括号注释（含分号）、多斜杠、GRBL 浮点设置号混淆及 [ESP...] 系统执行/限位/脉冲当量修改指令均须在 motion_extents 拒算
+    for sys_line in [
+        "(note; ok) $ J = G91 X500 F1000",
+        "$/J=G91 X500 F1000",
+        "$//J=G91 X500 F1000",
+        "(c) $H",
+        "$//HX",
+        "$X",
+        "$C",
+        "$SLP",
+        "$NVX",
+        "$MD",
+        "$/MD",
+        "$//Motor/Disable",
+        "$ESP220/sd/other.gcode",
+        "(c) $SD/Run=/sd/other.gcode",
+        "(c) $/SD/Run=/sd/other.gcode",
+        "$//SD/Run=/sd/other.gcode",
+        "$///LocalFS/Run=/a.gcode",
+        "$RM 1",
+        "$RM\t1",
+        "(c) $ R M 1",
+        "(c) $20=0",
+        "$020=0",
+        "$+20=0",
+        "$20.0=0",
+        "$20.9=0",
+        "$-236=0",
+        "$276=0",
+        "$356=1",
+        "$386=99999",
+        "$100=1",
+        "$101=1",
+        "$102=1",
+        "$130=99999",
+        "$+130.0=99999",
+        "$axes/x/soft_limits=false",
+        "$/axes/x/soft_limits=false",
+        "$//axes/x/soft_limits=false",
+        "$Stepping/Engine=RMT",
+        "$Control/SafetyDoorPin=NO_PIN",
+        "$Config/Filename=other.yaml",
+        "(c) $Limits/Soft=false",
+        "[ESP220]/sd/other.gcode",
+        "[ESP700]/sd/X500.gcode",
+        "(note; ok) [ESP401]P=130 T=F V=99999",
+        "[ESP444]RESTART",
+        "[ESP710]FORMAT",
+    ] {
+        let err = motion_extents(&format!("G21\n{sys_line}\nG1 X10 Y10\n")).unwrap_err();
+        assert!(err.contains("第 2 行"), "{sys_line} -> {err}");
+    }
+    assert!(motion_extents("$32=1\n$032=1\n$30=1000\nG1 X10 Y10\n").is_ok());
+
+    // 4) G20 英制单位 + G92 偏移 + G92.1 复位 + 省略终点整圆在 preview / analyze / estimate / burn_hull / twin_bundle 全链路一致
+    let g20_square = "G20 G90 M4 F10\n\
+                      G0 X1 Y1\n\
+                      G92 X0 Y0\n\
+                      G1 X1 Y0 S600\n\
+                      G1 X1 Y1 S600\n\
+                      G1 X0 Y1 S600\n\
+                      G1 X0 Y0 S600\n\
+                      M5\n";
+    let hull = burn_hull(g20_square).expect("G20 直线方块凸包");
+    let hull_min_x = hull.iter().map(|p| p.0).fold(f64::INFINITY, f64::min);
+    let hull_max_x = hull.iter().map(|p| p.0).fold(f64::NEG_INFINITY, f64::max);
+    let hull_min_y = hull.iter().map(|p| p.1).fold(f64::INFINITY, f64::min);
+    let hull_max_y = hull.iter().map(|p| p.1).fold(f64::NEG_INFINITY, f64::max);
+    assert!((hull_min_x - 25.4).abs() < 1e-6, "{hull:?}");
+    assert!((hull_max_x - 50.8).abs() < 1e-6, "{hull:?}");
+    assert!((hull_min_y - 25.4).abs() < 1e-6, "{hull:?}");
+    assert!((hull_max_y - 50.8).abs() < 1e-6, "{hull:?}");
+
+    let g20_with_reset_and_arc = "G20 G90 M4 S800 F20\n\
+                                  G0 X1 Y0\n\
+                                  G92 X0 Y0\n\
+                                  G1 X1 Y0\n\
+                                  G92.1\n\
+                                  G1 X1 Y0\n\
+                                  G2 I0.5\n\
+                                  M5\n";
+    let profile = MotionProfile::default();
+    let analyzed = analyze_uploaded_gcode_toolpath(g20_with_reset_and_arc, &profile);
+    let ref_tp = preview_toolpath(g20_with_reset_and_arc);
+    let ref_est = estimate_time_with(g20_with_reset_and_arc, &profile);
+    assert_eq!(analyzed.toolpath.paths, ref_tp.paths);
+    assert_eq!(analyzed.toolpath.bounds, ref_tp.bounds);
+    assert_eq!(
+        analyzed.time_estimate.estimated_seconds,
+        ref_est.estimated_seconds
+    );
+    assert!(
+        (analyzed.time_estimate.laser_distance_mm - (25.4 + 25.4 + std::f64::consts::TAU * 12.7))
+            .abs()
+            < 0.5,
+        "G20 出光总路程应为两段 1 英寸直线加半径 0.5 英寸整圆周长: {}",
+        analyzed.time_estimate.laser_distance_mm
+    );
+    let bundle = encode_twin_bundle_from_gcode(g20_with_reset_and_arc, 1000.0, &[]);
+    assert_eq!(&bundle[..4], b"MTPB");
+    let bundle_rapid_mm = f32::from_le_bytes(bundle[52..56].try_into().unwrap()) as f64;
+    let bundle_cut_mm = f32::from_le_bytes(bundle[56..60].try_into().unwrap()) as f64;
+    assert!(
+        (bundle_rapid_mm - 25.4).abs() < 0.05,
+        "M4 下的 G0 X1 Y0 应计为 25.4mm 空移: {bundle_rapid_mm}"
+    );
+    assert!(
+        (bundle_cut_mm - analyzed.time_estimate.laser_distance_mm).abs() < 0.5,
+        "twin_bundle 出光距离应与 analyze_uploaded_gcode_toolpath 一致: bundle={bundle_cut_mm}, analyzed={}",
+        analyzed.time_estimate.laser_distance_mm
+    );
+}
+
+#[test]
+fn g92_with_only_z_keeps_xy_origin_across_extents_preview_hull_and_segments() {
+    // 只带 Z 的 `G92 Z0` 不动 XY 原点：先走到 X-100，再 `G92 Z0`，最后 X300 仍是相对开始点的 300
+    let job = "G21 G90\nG0 X-100\nG92 Z0\nG0 X300\n";
+    let e = motion_extents(job).unwrap().unwrap();
+    assert_eq!(
+        (e.min_x, e.max_x),
+        (-100.0, 300.0),
+        "范围必须是 400 宽，不得少算"
+    );
+    let preview = super::preview::preview_toolpath(job);
+    let (min_x, _, max_x, _) = preview.bounds.unwrap();
+    assert_eq!((min_x, max_x), (-100.0, 300.0), "预览与范围同口径");
+
+    // 走边框外包：出光区域在 (50..60, 50..60)，不得因 `G92 Z0` 被平移到 (100..110, 100..110)
+    let burn =
+        "G21 G90\nG0 X50 Y50\nG92 Z0\nM4 S500 F600\nG1 X60 Y50\nG1 X60 Y60\nG1 X50 Y60\nM5\n";
+    let hull = super::framing::burn_hull(burn).expect("出光直线有外包");
+    for (x, y) in &hull {
+        assert!(
+            (50.0..=60.0).contains(x) && (50.0..=60.0).contains(y),
+            "外包点 ({x}, {y}) 越出实际出光区域"
+        );
+    }
+
+    // 工时估算：`G92 Z0` 后 G1 X60 只走 10 mm
+    let segs =
+        super::parse::motion_segments("G21 G90\nG0 X50 Y50\nG92 Z0\nG1 X60 Y50 F600\n", 3000.0);
+    let last = segs.last().unwrap();
+    assert!(
+        (last.length - 10.0).abs() < 1e-9,
+        "G92 Z0 后的段长应为 10: {}",
+        last.length
+    );
+
+    // X、Y、Z 都没给的 `G92` 仍按“当前位置为原点”处理（与孪生同口径）
+    let e = motion_extents("G21 G90\nG0 X50\nG92\nG0 X10\n")
+        .unwrap()
+        .unwrap();
+    assert_eq!(e.max_x, 60.0);
+}
+
+#[test]
+fn block_delete_slash_and_inline_percent_make_extents_unknown() {
+    // GRBL 组行时丢掉 `/`：`X5/00` 实为 X500，分词无法同口径还原，必须算不出范围而不是少算成 X5
+    for text in ["G1 X5/00", "/G1 X500", "G1 X5%00", "/$20=0\nG1 X10"] {
+        assert!(motion_extents(text).is_err(), "{text:?}");
+    }
+    // 单独一行的程序起止符 `%` 照常
+    let e = motion_extents("%\nG1 X10 Y5\n%\n").unwrap().unwrap();
+    assert_eq!((e.max_x, e.max_y), (10.0, 5.0));
 }

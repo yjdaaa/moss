@@ -588,6 +588,96 @@ function tryFoldCompactVectorToRaster(packed, burnBounds, uniformPower, firstPow
   };
 }
 
+const TWIN_ARC_TOLERANCE_MM = 0.02;
+const MAX_TWIN_ARC_SEGMENTS = 360;
+const MAX_TWIN_ARC_RAD = (10 * Math.PI) / 180;
+export const TWIN_ARC_POINT_BUDGET = 4_000_000;
+
+/**
+ * G17（XY 平面）圆弧按弦高容差拆分为折线终点序列（不含起点、含终点），与后端 `preview::tessellate_arc` / `twin_bundle.rs` 完全同口径。
+ */
+export function tessellateTwinArc(sx, sy, ex, ey, ccw, rOpt, iMm, jMm, budgetState) {
+  const dx = ex - sx;
+  const dy = ey - sy;
+  const samePoint = Math.abs(dx) < 1e-9 && Math.abs(dy) < 1e-9;
+  let cx;
+  let cy;
+  if (rOpt !== null && rOpt !== undefined) {
+    const chord = Math.hypot(dx, dy);
+    if (samePoint || !Number.isFinite(rOpt) || rOpt === 0 || chord > 2 * Math.abs(rOpt) + 1e-6) {
+      return null;
+    }
+    let h = -Math.sqrt(Math.max(0, 4 * rOpt * rOpt - chord * chord)) / chord;
+    if (ccw) h = -h;
+    if (rOpt < 0) h = -h;
+    cx = sx + 0.5 * (dx - dy * h);
+    cy = sy + 0.5 * (dy + dx * h);
+  } else {
+    cx = sx + iMm;
+    cy = sy + jMm;
+  }
+  const radius = Math.hypot(sx - cx, sy - cy);
+  if (!Number.isFinite(radius) || radius < 1e-9 || radius > 1e7) {
+    return null;
+  }
+  const tau = Math.PI * 2;
+  const a0 = Math.atan2(sy - cy, sx - cx);
+  const a1 = Math.atan2(ey - cy, ex - cx);
+  const remEuclid = (val, mod) => ((val % mod) + mod) % mod;
+  const sweep = samePoint
+    ? tau
+    : ccw
+      ? remEuclid(a1 - a0, tau)
+      : remEuclid(a0 - a1, tau);
+  const maxStep = radius > TWIN_ARC_TOLERANCE_MM
+    ? Math.min(2 * Math.acos(1 - TWIN_ARC_TOLERANCE_MM / radius), MAX_TWIN_ARC_RAD)
+    : MAX_TWIN_ARC_RAD;
+  const segments = clamp(Math.ceil(sweep / maxStep), 1, MAX_TWIN_ARC_SEGMENTS);
+  if (segments > budgetState.remaining) {
+    return null;
+  }
+  budgetState.remaining -= segments;
+  const direction = ccw ? 1 : -1;
+  const points = new Array(segments);
+  for (let step = 1; step < segments; step++) {
+    const angle = a0 + (direction * sweep * step) / segments;
+    points[step - 1] = [cx + radius * Math.cos(angle), cy + radius * Math.sin(angle)];
+  }
+  points[segments - 1] = [ex, ey];
+  return points;
+}
+
+/**
+ * 行首允许跳过的字符：`<= 0x20` 的空白与控制字节，以及全角空格（U+3000）等非 ASCII 空白。
+ * 只用于行首（与后端 `for_each_firmware_word` 及小文件解析器 `twinState.js` 同口径），否则行首 `\u3000$J=...`
+ * 在大文件里会漏过 `$` 判断、被当成普通 G-code 画出虚假轨迹；行中间的非 ASCII 空白不跳过（2026-12-12）。
+ */
+function isLeadingSkippable(text, idx, code) {
+  return code <= 32 || (code >= 128 && /\s/.test(text[idx]));
+}
+
+/**
+ * 跳过单行内 `[idx, limit)` 区间的 `<= 0x20` 空白/控制字节与非嵌套 `(...)` 括号注释；
+ * 括号外遇到 `;` 或括号未闭合时直接跳到 `limit`，与固件及后端 `for_each_firmware_word` 同口径。
+ */
+function skipFirmwareWsAndParen(text, idx, limit) {
+  let k = idx;
+  while (k < limit) {
+    const b = text.charCodeAt(k);
+    if (b === 59) return limit; // ';'
+    if (b <= 32) {
+      k += 1;
+    } else if (b === 40) {
+      const close = text.indexOf(")", k + 1);
+      if (close === -1 || close >= limit) return limit;
+      k = close + 1;
+    } else {
+      break;
+    }
+  }
+  return k;
+}
+
 /**
  * 零正则单遍紧缩解析 G-code 文本，输出统一 `{ kind: "bundle", raster, packed, ... }` 结构。
  * 不调用 `split("\n")`、不分配每段 JS 对象，适合任意规模 G-code（229 万行 ~50 ms / <35 MB）。
@@ -599,9 +689,11 @@ export function parseGcodeCompact(gcodeText, options = {}) {
   const len = text.length;
 
   let distanceAbs = true;
-  let motionG1 = false;
-  let spindleArmed = false;
-  let explicitM5 = false;
+  let unit = 1;
+  let motion = 0; // 0=G0, 1=G1, 2=G2, 3=G3
+  let xyPlane = true;
+  const arcBudget = { remaining: TWIN_ARC_POINT_BUDGET };
+  let spindle = 0; // 0=M5 off, 3=M3, 4=M4
   let coolant = 0; // 0=none, 1=M7, 2=M8
   let usesAirAssist = false;
   let curPower = 0;
@@ -609,6 +701,9 @@ export function parseGcodeCompact(gcodeText, options = {}) {
   let x = 0;
   let y = 0;
   let z = 0;
+  let ox = 0;
+  let oy = 0;
+  let oz = 0;
 
   let minX = Infinity;
   let maxX = -Infinity;
@@ -654,37 +749,60 @@ export function parseGcodeCompact(gcodeText, options = {}) {
     const lineEnd = end > pos && text.charCodeAt(end - 1) === 13 ? end - 1 : end;
     totalLines += 1;
 
-    // 跳过前导空白
+    // 跳过前导空白与前导括号注释（避免 `(c) $J=...` 被误当普通 G-code 解析）
     let p = pos;
+    let firstRawSemi = -1;
     while (p < lineEnd) {
       const c = text.charCodeAt(p);
-      if (c === 32 || c === 9) p += 1;
-      else break;
+      if (isLeadingSkippable(text, p, c)) {
+        p += 1;
+      } else if (c === 59) {
+        firstRawSemi = p;
+        break;
+      } else if (c === 40) {
+        const close = text.indexOf(")", p + 1);
+        if (close === -1 || close >= lineEnd) {
+          p = lineEnd;
+          break;
+        }
+        p = close + 1;
+      } else {
+        break;
+      }
     }
 
-    if (p < lineEnd) {
-      const firstCh = text.charCodeAt(p);
-      if (firstCh === 59) {
-        // ';' 注释行：仅检测 `; LAYER ...`（上限 15 层，与 MTPB 4-bit 槽位对齐，防恶意大文件刷爆元数据）
-        if (lineEnd - p > 7 && commentLayersRaw.length < 15) {
-          const parsedLayer = parseLayerCommentHeader(text.slice(p, lineEnd), powerScale);
-          if (parsedLayer) {
-            commentLayersRaw.push(parsedLayer);
-            activeCommentLayerIdx = commentLayersRaw.length - 1;
-          }
+    if (firstRawSemi !== -1) {
+      // ';' 注释行：仅检测 `; LAYER ...`（上限 15 层，与 MTPB 4-bit 槽位对齐，防恶意大文件刷爆元数据）
+      if (lineEnd - firstRawSemi > 7 && commentLayersRaw.length < 15) {
+        const parsedLayer = parseLayerCommentHeader(text.slice(firstRawSemi, lineEnd), powerScale);
+        if (parsedLayer) {
+          commentLayersRaw.push(parsedLayer);
+          activeCommentLayerIdx = commentLayersRaw.length - 1;
         }
-      } else if (firstCh !== 36 && firstCh !== 37) {
-        // 非 '$' / '%'：单遍扫描词法字地址
+      }
+    } else if (p < lineEnd) {
+      const firstCh = text.charCodeAt(p);
+      if (firstCh !== 36 && firstCh !== 37 && firstCh !== 91) {
+        // 非 '$' / '%' / '['：单遍扫描词法字地址
         let hasAnyWord = false;
         let isG92 = false;
-        let sawS = false;
-        let isArc = false;
+        let isG92Reset = false;
+        let hasG20 = false;
+        let hasG21 = false;
+        let hasF = false;
         let hasX = false;
         let hasY = false;
         let hasZ = false;
+        let hasI = false;
+        let hasJ = false;
+        let hasR = false;
+        let valF = 0;
         let valX = 0;
         let valY = 0;
         let valZ = 0;
+        let valI = 0;
+        let valJ = 0;
+        let valR = 0;
 
         while (p < lineEnd) {
           const ch = text.charCodeAt(p);
@@ -700,80 +818,41 @@ export function parseGcodeCompact(gcodeText, options = {}) {
             p += 1;
             continue;
           }
-          // A-Z / a-z
+          // A-Z / a-z（与固件及后端 `for_each_firmware_word` 同口径：词内跳过空白与括号注释，不支持科学计数法，`e` 作新字母词）
           const upper = ch >= 97 && ch <= 122 ? ch - 32 : ch;
           if (upper >= 65 && upper <= 90) {
-            p += 1;
-            while (p < lineEnd && (text.charCodeAt(p) === 32 || text.charCodeAt(p) === 9)) p += 1;
-            // 内联快速十进制浮点解析（零 substring 分配）
+            p = skipFirmwareWsAndParen(text, p + 1, lineEnd);
             let sign = 1;
             if (p < lineEnd) {
               const sc = text.charCodeAt(p);
               if (sc === 45) {
                 sign = -1;
-                p += 1;
+                p = skipFirmwareWsAndParen(text, p + 1, lineEnd);
               } else if (sc === 43) {
-                p += 1;
+                p = skipFirmwareWsAndParen(text, p + 1, lineEnd);
               }
             }
             let num = 0;
             let digits = 0;
+            let sawDot = false;
+            let scale = 0.1;
             while (p < lineEnd) {
-              const dc = text.charCodeAt(p) - 48;
+              const c = text.charCodeAt(p);
+              const dc = c - 48;
               if (dc >= 0 && dc <= 9) {
-                num = num * 10 + dc;
-                digits += 1;
-                p += 1;
-              } else {
-                break;
-              }
-            }
-            if (p < lineEnd && text.charCodeAt(p) === 46) {
-              p += 1;
-              let scale = 0.1;
-              while (p < lineEnd) {
-                const dc = text.charCodeAt(p) - 48;
-                if (dc >= 0 && dc <= 9) {
+                if (!sawDot) {
+                  num = num * 10 + dc;
+                } else {
                   num += dc * scale;
                   scale *= 0.1;
-                  digits += 1;
-                  p += 1;
-                } else {
-                  break;
                 }
-              }
-            }
-            if (digits > 0 && p < lineEnd) {
-              const ec = text.charCodeAt(p);
-              if (ec === 101 || ec === 69) {
-                // 科学计数法指数（如 1e-3）
-                let ep = p + 1;
-                let esign = 1;
-                if (ep < lineEnd) {
-                  const sc = text.charCodeAt(ep);
-                  if (sc === 45) {
-                    esign = -1;
-                    ep += 1;
-                  } else if (sc === 43) {
-                    ep += 1;
-                  }
-                }
-                let exp = 0;
-                let edigits = 0;
-                while (ep < lineEnd) {
-                  const dc = text.charCodeAt(ep) - 48;
-                  if (dc >= 0 && dc <= 9) {
-                    exp = exp * 10 + dc;
-                    edigits += 1;
-                    ep += 1;
-                  } else {
-                    break;
-                  }
-                }
-                if (edigits > 0) {
-                  num *= Math.pow(10, esign * exp);
-                  p = ep;
-                }
+                digits += 1;
+                p = skipFirmwareWsAndParen(text, p + 1, lineEnd);
+              } else if (c === 46 && !sawDot) {
+                sawDot = true;
+                p = skipFirmwareWsAndParen(text, p + 1, lineEnd);
+              } else {
+                break;
               }
             }
             if (digits === 0 || !Number.isFinite(num)) continue;
@@ -782,42 +861,67 @@ export function parseGcodeCompact(gcodeText, options = {}) {
             if (upper === 71) {
               // 'G'
               const code = Math.round(value);
-              if (code === 0) motionG1 = false;
-              else if (code === 1) motionG1 = true;
-              else if (code === 2 || code === 3) {
-                motionG1 = true;
-                isArc = true;
-              } else if (code === 90) distanceAbs = true;
-              else if (code === 91) distanceAbs = false;
-              else if (code === 92) isG92 = true;
+              if (Math.abs(value - code) < 1e-9) {
+                if (code >= 0 && code <= 3) motion = code;
+                else if (code === 17) xyPlane = true;
+                else if (code === 18 || code === 19) xyPlane = false;
+                else if (code === 20) hasG20 = true;
+                else if (code === 21) hasG21 = true;
+                else if (code === 90) distanceAbs = true;
+                else if (code === 91) distanceAbs = false;
+                else if (code === 92) isG92 = true;
+              } else {
+                const tenths = Math.round(value * 10);
+                if (Math.abs(value * 10 - tenths) < 1e-6 && (tenths === 921 || tenths === 922)) {
+                  isG92Reset = true;
+                }
+              }
             } else if (upper === 77) {
               // 'M'
               const code = Math.round(value);
-              if (code === 3 || code === 4) {
-                spindleArmed = true;
-                explicitM5 = false;
-              } else if (code === 5 || code === 2 || code === 30) {
-                spindleArmed = false;
-                explicitM5 = true;
-                curPower = 0;
-                if (code === 2 || code === 30) coolant = 0;
-              } else if (code === 7) {
-                coolant = 1;
-                usesAirAssist = true;
-              } else if (code === 8) {
-                coolant = 2;
-                usesAirAssist = true;
-              } else if (code === 9) {
-                coolant = 0;
+              if (Math.abs(value - code) < 1e-9) {
+                if (code === 3) {
+                  spindle = 3;
+                } else if (code === 4) {
+                  spindle = 4;
+                } else if (code === 5) {
+                  // M5 只关主轴，已编程 S 值保留（再次 M3/M4 会恢复）
+                  spindle = 0;
+                } else if (code === 2 || code === 30) {
+                  spindle = 0;
+                  curPower = 0;
+                  coolant = 0;
+                } else if (code === 7) {
+                  coolant = 1;
+                  usesAirAssist = true;
+                } else if (code === 8) {
+                  coolant = 2;
+                  usesAirAssist = true;
+                } else if (code === 9) {
+                  coolant = 0;
+                }
               }
             } else if (upper === 83) {
-              // 'S'
+              // 'S'：仅更新已编程功率，不自动解除 M5 或开启主轴
               curPower = value > 0 ? value : 0;
-              sawS = true;
-              if (curPower > 0 && !explicitM5) spindleArmed = true;
             } else if (upper === 70) {
               // 'F'
-              if (value > 0) curFeed = value;
+              if (value > 0) {
+                hasF = true;
+                valF = value;
+              }
+            } else if (upper === 73) {
+              // 'I'
+              hasI = true;
+              valI = value;
+            } else if (upper === 74) {
+              // 'J'
+              hasJ = true;
+              valJ = value;
+            } else if (upper === 82) {
+              // 'R'
+              hasR = true;
+              valR = value;
             } else if (upper === 88) {
               // 'X'
               hasX = true;
@@ -839,66 +943,48 @@ export function parseGcodeCompact(gcodeText, options = {}) {
         if (hasAnyWord) {
           const curPrepared = preparedIdx;
           preparedIdx += 1;
-          if (sawS && curPower > 0 && motionG1) {
-            spindleArmed = true;
-            explicitM5 = false;
-          }
-          const nextX = hasX ? (isG92 || distanceAbs ? valX : x + valX) : x;
-          const nextY = hasY ? (isG92 || distanceAbs ? valY : y + valY) : y;
-          const nextZ = hasZ ? (isG92 || distanceAbs ? valZ : z + valZ) : z;
-          if (isG92) {
-            x = nextX;
-            y = nextY;
-            z = nextZ;
-          } else if (hasX || hasY || hasZ) {
-            const dx = nextX - x;
-            const dy = nextY - y;
-            const dz = nextZ - z;
-            const segLen = Math.sqrt(dx * dx + dy * dy + dz * dz);
-            if (segLen > 1e-6) {
-              const isCut = motionG1 && spindleArmed && curPower > 0;
-              const effFeed = motionG1 ? curFeed : DEFAULT_TRAVEL_RATE_MM_MIN;
-              const dt = segLen / (Math.max(1, effFeed) / 60);
+          if (hasG20) unit = 25.4;
+          if (hasG21) unit = 1;
+          if (hasF) curFeed = valF * unit;
 
-              if (x < minX) minX = x;
-              if (nextX < minX) minX = nextX;
-              if (x > maxX) maxX = x;
-              if (nextX > maxX) maxX = nextX;
-              if (y < minY) minY = y;
-              if (nextY < minY) minY = nextY;
-              if (y > maxY) maxY = y;
-              if (nextY > maxY) maxY = nextY;
-              if (z < minZ) minZ = z;
-              if (nextZ < minZ) minZ = nextZ;
-              if (z > maxZ) maxZ = z;
-              if (nextZ > maxZ) maxZ = nextZ;
+          if (isG92Reset) {
+            ox = 0;
+            oy = 0;
+            oz = 0;
+          } else if (isG92) {
+            if (hasX) ox = x - valX * unit;
+            if (hasY) oy = y - valY * unit;
+            if (hasZ) oz = z - valZ * unit;
+            if (!hasX && !hasY && !hasZ) {
+              ox = x;
+              oy = y;
+              oz = z;
+            }
+          } else {
+            const endX = hasX ? (distanceAbs ? ox + valX * unit : x + valX * unit) : x;
+            const endY = hasY ? (distanceAbs ? oy + valY * unit : y + valY * unit) : y;
+            const endZ = hasZ ? (distanceAbs ? oz + valZ * unit : z + valZ * unit) : z;
+            const isArc = motion === 2 || motion === 3;
+            const motionG1 = motion !== 0;
+            const arcWithoutEnd = isArc && (hasI || hasJ);
 
-              totalLengthMm += segLen;
-              let pU8 = 0;
-              if (isCut) {
-                cutLengthMm += segLen;
-                cutSeconds += dt;
-                laserLineCount += 1;
-                const pr = clamp(curPower / powerScale, 0, 1);
-                pU8 = clamp(Math.round(pr * 255), 1, 255);
-                if (firstBurnPowerU8 === 0) firstBurnPowerU8 = pU8;
-                else if (firstBurnPowerU8 !== pU8) uniformBurnPower = false;
-                if (isArc || Math.abs(dy) > 1e-4 || Math.abs(dz) > 1e-4 || Math.abs(z) > 1e-4) {
-                  rasterEligible = false;
-                } else if (rasterEligible) {
-                  const lx = x < nextX ? x : nextX;
-                  const rx = x > nextX ? x : nextX;
-                  if (lx < burnMinX) burnMinX = lx;
-                  if (rx > burnMaxX) burnMaxX = rx;
-                  if (y < burnMinY) burnMinY = y;
-                  if (y > burnMaxY) burnMaxY = y;
-                }
-              } else {
-                rapidLengthMm += segLen;
-                rapidSeconds += dt;
-                if (Math.abs(dz) > 1e-4) rasterEligible = false;
-              }
-              totalSeconds += dt;
+            if (hasX || hasY || hasZ || arcWithoutEnd) {
+              const waypoints = isArc && xyPlane
+                ? tessellateTwinArc(
+                    x,
+                    y,
+                    endX,
+                    endY,
+                    motion === 3,
+                    hasR ? valR * unit : null,
+                    (hasI ? valI : 0) * unit,
+                    (hasJ ? valJ : 0) * unit,
+                    arcBudget,
+                  )
+                : null;
+              const segCount = waypoints ? waypoints.length : 1;
+              const startZ = z;
+              let countedLine = false;
 
               let layerNibble = 15;
               if (metaLayers.length > 0) {
@@ -917,38 +1003,101 @@ export function parseGcodeCompact(gcodeText, options = {}) {
                 layerNibble = Math.min(14, activeCommentLayerIdx);
               }
 
-              if (count >= cap) {
-                cap *= 2;
-                endpoints = growF32(endpoints, cap * 6);
-                cumSec = growF32(cumSec, cap);
-                cumLen = growF32(cumLen, cap);
-                lineNum = growU32(lineNum, cap);
-                feedRate = growF32(feedRate, cap);
-                powerU8 = growU8(powerU8, cap);
-                flagsU8 = growU8(flagsU8, cap);
+              for (let k = 0; k < segCount; k++) {
+                const nextX = waypoints ? waypoints[k][0] : endX;
+                const nextY = waypoints ? waypoints[k][1] : endY;
+                const nextZ = k + 1 === segCount
+                  ? endZ
+                  : startZ + ((endZ - startZ) * (k + 1)) / segCount;
+                const dx = nextX - x;
+                const dy = nextY - y;
+                const dz = nextZ - z;
+                const segLen = Math.sqrt(dx * dx + dy * dy + dz * dz);
+                if (segLen > 1e-6) {
+                  const isCut = curPower > 0 && (spindle === 3 || (spindle === 4 && motionG1));
+                  const effFeed = motionG1 ? curFeed : DEFAULT_TRAVEL_RATE_MM_MIN;
+                  const dt = segLen / (Math.max(1, effFeed) / 60);
+
+                  if (x < minX) minX = x;
+                  if (nextX < minX) minX = nextX;
+                  if (x > maxX) maxX = x;
+                  if (nextX > maxX) maxX = nextX;
+                  if (y < minY) minY = y;
+                  if (nextY < minY) minY = nextY;
+                  if (y > maxY) maxY = y;
+                  if (nextY > maxY) maxY = nextY;
+                  if (z < minZ) minZ = z;
+                  if (nextZ < minZ) minZ = nextZ;
+                  if (z > maxZ) maxZ = z;
+                  if (nextZ > maxZ) maxZ = nextZ;
+
+                  totalLengthMm += segLen;
+                  let pU8 = 0;
+                  if (isCut) {
+                    cutLengthMm += segLen;
+                    cutSeconds += dt;
+                    if (!countedLine) {
+                      laserLineCount += 1;
+                      countedLine = true;
+                    }
+                    const pr = clamp(curPower / powerScale, 0, 1);
+                    pU8 = clamp(Math.round(pr * 255), 1, 255);
+                    if (firstBurnPowerU8 === 0) firstBurnPowerU8 = pU8;
+                    else if (firstBurnPowerU8 !== pU8) uniformBurnPower = false;
+                    if (isArc || Math.abs(dy) > 1e-4 || Math.abs(dz) > 1e-4 || Math.abs(z) > 1e-4) {
+                      rasterEligible = false;
+                    } else if (rasterEligible) {
+                      const lx = x < nextX ? x : nextX;
+                      const rx = x > nextX ? x : nextX;
+                      if (lx < burnMinX) burnMinX = lx;
+                      if (rx > burnMaxX) burnMaxX = rx;
+                      if (y < burnMinY) burnMinY = y;
+                      if (y > burnMaxY) burnMaxY = y;
+                    }
+                  } else {
+                    rapidLengthMm += segLen;
+                    rapidSeconds += dt;
+                    if (Math.abs(dz) > 1e-4) rasterEligible = false;
+                  }
+                  totalSeconds += dt;
+
+                  if (count >= cap) {
+                    cap *= 2;
+                    endpoints = growF32(endpoints, cap * 6);
+                    cumSec = growF32(cumSec, cap);
+                    cumLen = growF32(cumLen, cap);
+                    lineNum = growU32(lineNum, cap);
+                    feedRate = growF32(feedRate, cap);
+                    powerU8 = growU8(powerU8, cap);
+                    flagsU8 = growU8(flagsU8, cap);
+                  }
+                  const b6 = count * 6;
+                  endpoints[b6] = x;
+                  endpoints[b6 + 1] = y;
+                  endpoints[b6 + 2] = z;
+                  endpoints[b6 + 3] = nextX;
+                  endpoints[b6 + 4] = nextY;
+                  endpoints[b6 + 5] = nextZ;
+                  cumSec[count] = totalSeconds;
+                  cumLen[count] = totalLengthMm;
+                  lineNum[count] = totalLines;
+                  feedRate[count] = effFeed;
+                  powerU8[count] = pU8;
+                  flagsU8[count] =
+                    (isCut ? 1 : 0) |
+                    (motionG1 ? 2 : 0) |
+                    ((coolant & 3) << 2) |
+                    ((layerNibble & 15) << 4);
+                  count += 1;
+                }
+                x = nextX;
+                y = nextY;
+                z = nextZ;
               }
-              const b6 = count * 6;
-              endpoints[b6] = x;
-              endpoints[b6 + 1] = y;
-              endpoints[b6 + 2] = z;
-              endpoints[b6 + 3] = nextX;
-              endpoints[b6 + 4] = nextY;
-              endpoints[b6 + 5] = nextZ;
-              cumSec[count] = totalSeconds;
-              cumLen[count] = totalLengthMm;
-              lineNum[count] = totalLines;
-              feedRate[count] = effFeed;
-              powerU8[count] = pU8;
-              flagsU8[count] =
-                (isCut ? 1 : 0) |
-                (motionG1 ? 2 : 0) |
-                ((coolant & 3) << 2) |
-                ((layerNibble & 15) << 4);
-              count += 1;
+              x = endX;
+              y = endY;
+              z = endZ;
             }
-            x = nextX;
-            y = nextY;
-            z = nextZ;
           }
         }
       }

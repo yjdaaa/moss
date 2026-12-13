@@ -698,6 +698,13 @@ impl ApiService {
             self.laser_connected
                 .store(true, std::sync::atomic::Ordering::Release);
         }
+        if !deferred_handshake
+            && let Ok(mut live) = self.live_machine_status.write()
+            && let Some(cur) = live.as_mut()
+            && cur.target_key == target_key
+        {
+            cur.deferred_handshake = false;
+        }
         // 发送 / 安全动作直接切到另一台目标时，槽里旧目标的长连接已不会再被借用或巡检（槽只存本进程已连接目标），
         // 必须在此释放，否则旧串口一直被占、新目标的干净句柄也停不进槽。锁序：目标写锁已释放后再取槽锁。
         if let Some(previous) = previous_target {

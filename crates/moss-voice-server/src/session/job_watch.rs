@@ -102,7 +102,7 @@ impl<'a> Session<'a> {
                 if !self.shared.job_announcements.claim(&job.workflow_id) {
                     continue;
                 }
-                self.screen.preview_hold = None;
+                self.screen.set_preview_hold(None);
                 self.screen.last_hud_workflow = None;
                 self.screen.last_approval_summary = None;
                 self.screen.engrave_preview = None;
@@ -168,13 +168,13 @@ impl<'a> Session<'a> {
                 );
                 return Ok(());
             } else if want_hud && self.pack_active() {
-                self.screen.preview_hold = None;
+                self.screen.set_preview_hold(None);
                 self.screen.last_hud_workflow = None;
                 self.screen.engrave_preview = None;
                 self.show_finished_scene(socket, &job).await?;
                 return Ok(());
             } else if want_hud && can_color_hud {
-                self.screen.preview_hold = None;
+                self.screen.set_preview_hold(None);
                 self.screen.last_hud_workflow = None;
                 if let Some(badge_url) = self.stage_terminal_badge_url(&job).await {
                     self.send_quiet_device_call(
@@ -237,7 +237,7 @@ impl<'a> Session<'a> {
         }
 
         if let Some(progress) = snap.active_job.filter(|_| want_hud) {
-            self.screen.preview_hold = None;
+            self.screen.set_preview_hold(None);
             self.screen.last_approval_summary = None;
             let frame = self.screen.hud_frame;
             self.screen.hud_frame = self.screen.hud_frame.wrapping_add(1);
@@ -346,7 +346,7 @@ impl<'a> Session<'a> {
             .await?;
 
         if let Some(pending) = snap.pending_approval.filter(|_| want_hud) {
-            self.screen.preview_hold = None;
+            self.screen.set_preview_hold(None);
             let frame = self.screen.hud_frame;
             self.screen.hud_frame = self.screen.hud_frame.wrapping_add(1);
             let first_for_approval =

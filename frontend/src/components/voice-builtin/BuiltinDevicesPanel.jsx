@@ -9,6 +9,7 @@ import {
   allowDeviceConfirmText,
   builtinDeviceControlsView,
   builtinDeviceInfoView,
+  builtinDeviceLivePhaseView,
   builtinDeviceView,
   debugInjectStateView,
   hasBuiltinDeviceHistory,
@@ -237,6 +238,7 @@ export function BuiltinDevicesPanel({ builtin }) {
     const view = builtinDeviceView(device);
     const session = sessions.find((item) => item.device_id === device.device_id) || null;
     const online = Boolean(session);
+    const livePhase = builtinDeviceLivePhaseView(session);
     const benchWindowActive = Boolean(session?.bench_window?.active);
     const details = builtinDeviceInfoView(device);
     const controls = builtinDeviceControlsView(device, session, status.device_prefs);
@@ -308,9 +310,9 @@ export function BuiltinDevicesPanel({ builtin }) {
                   </button>
                 </span>
                 {device.name && <div className="voice-muted mono">{device.device_id}</div>}
-                {online && (
-                  <div className="voice-ok">
-                    {session?.transport === "mqtt" ? "常连在线" : "在线"}
+                {livePhase && (
+                  <div className="voice-ok" data-device-live-phase={session?.state || "idle"}>
+                    {livePhase.text}
                   </div>
                 )}
                 {benchWindowActive && (

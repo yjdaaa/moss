@@ -41,6 +41,18 @@ export function WorkbenchHeadJogPanel({
   const logRef = useRef(onLog);
   logRef.current = onLog;
 
+  const preWorkGuard = resolveHeadJogGuard({
+    connectionForm,
+    connectionStatus,
+    busy,
+    framingBusy,
+    overlayStatus,
+    activeJobs,
+    workingAction: "",
+  });
+  const latestGuardRef = useRef(preWorkGuard);
+  latestGuardRef.current = preWorkGuard;
+
   const runnerRef = useRef(null);
   if (!runnerRef.current) {
     runnerRef.current = createHeadSafeActionRunner({
@@ -49,6 +61,7 @@ export function WorkbenchHeadJogPanel({
       alertFn: showAlert,
       onLog: (text, level) => logRef.current?.("SAFE", text, level),
       onWorkingChange: setWorkingAction,
+      getLatestGuard: () => latestGuardRef.current,
     });
   }
 

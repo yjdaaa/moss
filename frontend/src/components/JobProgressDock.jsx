@@ -5,6 +5,7 @@ import { showAlert, showConfirm } from "../appDialog.js";
 import { ESTOP_SEND_TIMEOUT_MS, resolveLiveFirstEstopTarget } from "../globalEstop.js";
 import { exportFile, savedMessage } from "../saveFile.js";
 import { formatLiveMachineMetrics } from "../state/hardwareStatus.js";
+import { runExclusive } from "../workbenchParams.js";
 import {
   JOB_LINGER_MS,
   JOB_POLL_MS,
@@ -84,6 +85,9 @@ export function JobProgressDock({
   const lastPayloadRef = useRef(null);
   const layersByWfRef = useRef(new Map());
   const fetchingLayersRef = useRef(new Set());
+  const resumeFramingFlowRef = useRef(false);
+  const busyRef = useRef(busy);
+  busyRef.current = busy;
 
   const ensureWorkflowLayers = useCallback((jobViews) => {
     for (const view of jobViews) {
@@ -244,21 +248,36 @@ export function JobProgressDock({
     setNote(res?.ok && res?.data?.success ? "已请求取消，正在停止下发" : `取消失败：${res?.data?.result || "请重试"}`);
   }, []);
 
-  // 走边框（2026-11-18）：暂停 / 停止不用确认（只会让机器停下）；继续会让机器再动，先确认
+  // 走边框（2026-11-18）：暂停 / 停止不用确认（只会让机器停下，不走互斥锁）；继续会让机器再动，先确认并防连点重入
   const controlFraming = useCallback(async (view, action) => {
     if (action === "resume") {
-      const ok = await showConfirm("激光头会从停下的地方接着沿边框走，走完回到起点（不出光）。请确认机器周围没有障碍。", {
-        title: "继续走边框？",
-        tone: "warning",
-        confirmText: "继续",
+      if (busyRef.current) return undefined;
+      return runExclusive(resumeFramingFlowRef, async () => {
+        if (busyRef.current) return;
+        const ok = await showConfirm("激光头会从停下的地方接着沿边框走，走完回到起点（不出光）。请确认机器周围没有障碍。", {
+          title: "继续走边框？",
+          tone: "warning",
+          confirmText: "继续",
+        });
+        if (!ok || busyRef.current) return;
+        setBusy(true);
+        setNote("");
+        try {
+          const res = await postJson("/api/safe-action", framingControlPayload(view, action));
+          setNote(framingControlNote(action, res));
+        } finally {
+          setBusy(false);
+        }
       });
-      if (!ok) return;
     }
     setBusy(true);
     setNote("");
-    const res = await postJson("/api/safe-action", framingControlPayload(view, action));
-    setBusy(false);
-    setNote(framingControlNote(action, res));
+    try {
+      const res = await postJson("/api/safe-action", framingControlPayload(view, action));
+      setNote(framingControlNote(action, res));
+    } finally {
+      setBusy(false);
+    }
   }, []);
 
   const estop = useCallback(async (view) => {

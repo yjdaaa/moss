@@ -3,15 +3,17 @@ import { ChevronDown, ChevronUp } from "lucide-react";
 import { isMossTwinConversing, mossEyeCorePalette, mossEyeTwinView } from "../voiceState.js";
 import { MossEye } from "./MossEye.jsx";
 
-const STATE_BADGE = {
-  offline: { label: "未连接" },
-  idle: { label: "待命" },
-  listening: { label: "正在听" },
-  thinking: { label: "思考中" },
-  speaking: { label: "播报中" },
-  pulse: { label: "执行指令" },
-  alert: { label: "待批准" },
-};
+function resolveStateBadgeLabel(visualState, mode) {
+  if (visualState === "offline") return mode === "builtin" ? "服务未启" : "未连接";
+  if (visualState === "waiting") return "待连小智";
+  if (visualState === "idle") return mode === "builtin" ? "小智待命" : "云端已连";
+  if (visualState === "listening") return "正在听";
+  if (visualState === "thinking") return "思考中";
+  if (visualState === "speaking") return "播报中";
+  if (visualState === "pulse") return "执行指令";
+  if (visualState === "alert") return "待批准";
+  return "待命";
+}
 
 /**
  * 语音中心状态卡（非对话时压缩为单行状态条，点击或正在对话时展开完整声波与指标）：
@@ -32,7 +34,7 @@ export function MossVoiceTwin({
     mcpStatus,
     approvalCount,
   });
-  const stateMeta = STATE_BADGE[twin.visualState] || STATE_BADGE.idle;
+  const stateBadgeLabel = resolveStateBadgeLabel(twin.visualState, twin.mode);
   const palette = mossEyeCorePalette(twin.visualState);
   const levelRatio = Math.max(0, Math.min(1, (Number(twin.level) || 0) / 100));
   const conversing = isMossTwinConversing(twin.visualState);
@@ -112,7 +114,7 @@ export function MossVoiceTwin({
           </span>
           <span className="moss-twin-state-pill" id="voice-moss-twin-state">
             <span className="moss-twin-dot" aria-hidden="true" />
-            <b>{stateMeta.label}</b>
+            <b>{stateBadgeLabel}</b>
           </span>
           <span className="moss-twin-compact-headline" id="voice-moss-twin-headline">
             {twin.headline}
@@ -185,7 +187,7 @@ export function MossVoiceTwin({
         <div className="moss-twin-head">
           <span className="moss-twin-state-pill" id="voice-moss-twin-state">
             <span className="moss-twin-dot" aria-hidden="true" />
-            <b>{stateMeta.label}</b>
+            <b>{stateBadgeLabel}</b>
           </span>
           <span className="moss-twin-head-end">
             <span className="moss-twin-source" id="voice-moss-twin-source">

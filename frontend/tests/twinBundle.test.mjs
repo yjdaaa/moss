@@ -130,7 +130,7 @@ test("decodeTwinBundle 正确解包 1-bit 与 8-bit 光栅 MTPB 并支持 O(log 
   assert.equal(tp8.raster.maskU8[1], 0);
 });
 
-test("parseGcodeCompact 与 parseGcodeToolpath 数值一致，支持科学计数法、多图层气泵及高密度光栅自动折叠", () => {
+test("parseGcodeCompact 与 parseGcodeToolpath 数值一致，对齐固件词法（e 作新词）、多图层气泵及高密度光栅自动折叠", () => {
   const sample = [
     "; LAYER 1/2 engrave power=400/1000 feed=1200 passes=1 air=off",
     "G21",
@@ -402,4 +402,55 @@ test("align4 对超过 2^31 的 u32 偏移不溢出，畸形掩码长度由越�
   const buf = buildRasterMtpbBuffer({ width: 13, height: 6, encoding: MTPB_MASK_1BIT });
   new DataView(buf).setUint32(92, 0xfffffffd, true);
   assert.throws(() => decodeTwinBundle(buf), /光栅段长度越界/);
+});
+
+test("parseGcodeCompact 与 parseGcodeToolpath 在 G20 英制、G92/G92.1 偏移、省略终点整圆、M5-S 不误点亮、词内注释/空白及非科学计数法 e 字地址上完全对齐", () => {
+  const gcode = [
+    "(header; with semicolon) $J=G91 X500 F9000",
+    "[ESP700]/sd/X500Y400.gcode",
+    "(note; esp) [ESP401]P=130 T=F V=999 X800",
+    "G20 G90 F10",
+    "G0 X1e2 Y0 (固件把 e 当新字母词 E2，X 仅走 1 英寸=25.4mm 而非 100 英寸)",
+    "G92 X0 Y0",
+    "M (c) 3 S 8 0 0",
+    "G1 X 0(c)1 . 0 Y0",
+    "M5",
+    "S900",
+    "G1 X2 Y0 (M5 之后单独 S>0 绝不点亮激光)",
+    "M4",
+    "G0 X2 Y1 (M4 在 G0 空移绝不出光)",
+    "G92.1",
+    "G2 I0.5 (省略 X/Y 终点的英制整圆，半径 12.7mm)",
+    "(note; keep command) G1 X1 Y0 S500",
+    "M5",
+  ].join("\n");
+
+  const compact = parseGcodeCompact(gcode, { powerScale: 1000 });
+  const legacy = parseGcodeToolpath(gcode, { powerScale: 1000 });
+
+  assert.equal(compact.laserLineCount, 3, "只有 M3 G1、M4 G2 整圆与末尾 M4 G1 三行真正出光");
+  assert.equal(legacy.laserLineCount, 3);
+  assert.ok(Math.abs(compact.cutLengthMm - legacy.cutLengthMm) < 0.05, `cutLength: ${compact.cutLengthMm} vs ${legacy.cutLengthMm}`);
+  assert.ok(Math.abs(compact.rapidLengthMm - legacy.rapidLengthMm) < 0.05, `rapidLength: ${compact.rapidLengthMm} vs ${legacy.rapidLengthMm}`);
+  assert.ok(Math.abs(compact.cutSeconds - legacy.cutSeconds) < 0.05, `cutSeconds: ${compact.cutSeconds} vs ${legacy.cutSeconds}`);
+  assert.ok(Math.abs(compact.bounds.maxX - legacy.bounds.maxX) < 0.05);
+  assert.ok(Math.abs(compact.bounds.maxX - 101.6) < 0.05, `G92(25.4) + 2in(50.8) + 整圆直径(25.4) 应精确为 101.6mm，且 $J= X500 已被忽略: ${compact.bounds.maxX}`);
+});
+
+test("parseGcodeCompact 与 parseGcodeToolpath 与后端同口径：只在行首跳过全角空格等非 ASCII 空白，行中间的让紧挨的字地址作废", () => {
+  const gcode = [
+    "G21 G90",
+    "\u3000$J=G91 X500 F9000",
+    "\u3000(c)\u3000[ESP700]/sd/X400Y300.gcode",
+    "G0 X10 Y5",
+    "M3 S500",
+    "G1 X\u300020 Y5",
+    "M5",
+  ].join("\n");
+  const compact = parseGcodeCompact(gcode, { powerScale: 1000 });
+  const legacy = parseGcodeToolpath(gcode, { powerScale: 1000 });
+  // 行首全角空格后的 $J= 与 [ESP700] 整行忽略；`X\u300020` 里的 X 读不到数字而作废（后端 for_each_firmware_word 同样如此），X 停在 10
+  assert.ok(Math.abs(compact.bounds.maxX - 10) < 1e-6, `X 只到 10: ${compact.bounds.maxX}`);
+  assert.ok(Math.abs(compact.bounds.maxX - legacy.bounds.maxX) < 1e-6, `大小文件解析器必须一致: ${compact.bounds.maxX} vs ${legacy.bounds.maxX}`);
+  assert.ok(Math.abs(compact.bounds.maxY - 5) < 1e-6, `Y 只到 5: ${compact.bounds.maxY}`);
 });

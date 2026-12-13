@@ -67,9 +67,9 @@ export function ConsoleDrawer({
   const mcpPill = mcpPillState(mcpStatus, voiceStatus);
   const isMcpConfigured = isBuiltinVoice ? true : Boolean(mcpStatus?.configured);
   const isMcpOnline = mcpPill.key === "connected" || mcpPill.key === "waiting_device";
-  const mcpEndpoint = isBuiltinVoice
-    ? "MOSS 内置语音服务（本机直连）"
-    : mcpStatus?.endpoint || (onOpenVoice ? "未配置（在语音中心填写官方接入点）" : "未配置（在偏好设置填写接入点）");
+  const hasVoiceDevices = Number(voiceStatus?.device_sessions) > 0;
+  const mcpEndpoint =
+    mcpStatus?.endpoint || (onOpenVoice ? "未配置（在语音中心填写官方接入点）" : "未配置（在偏好设置填写接入点）");
 
   // 仅当 G 码标签页实际展开时才拆分 G-code 行，避免在终端视图下拆分几十 MB 的长文本
   const isGcodeViewOpen = open && activeTab === "gcode";
@@ -273,25 +273,35 @@ export function ConsoleDrawer({
                   ) : (
                     <WifiOff size={16} className="drawer-icon-4" />
                   )}
-                  <span className="drawer-text-2">{isBuiltinVoice ? "内置语音服务" : "WebSocket 协议网关"}</span>
+                  <span className="drawer-text-2">{isBuiltinVoice ? "内置服务与小智" : "官方小智协议网关"}</span>
                 </div>
                 <span className={`ob-pill ${PILL_TONE_CLASS[mcpPill.key] || "ob-pill--off"}`}>
-                  {mcpPill.label}
+                  {isBuiltinVoice
+                    ? hasVoiceDevices
+                      ? "小智已连接"
+                      : voiceStatus?.device_sessions === 0
+                        ? "服务运行 · 待小智"
+                        : "服务未启动"
+                    : mcpPill.label}
                 </span>
               </div>
               <div className="mcp-card-body">
                 {isBuiltinVoice ? (
                   <>
                     <div className="mcp-row">
-                      <span className="mcp-label">当前链路</span>
-                      <span className="mcp-val">{mcpEndpoint}</span>
+                      <span className="mcp-label">内置服务</span>
+                      <span className={`mcp-val ${isMcpOnline ? "mcp-val--online" : "mcp-val--offline"}`}>
+                        {isMcpOnline ? "运行中（本机直连）" : "未启动"}
+                      </span>
                     </div>
                     <div className="mcp-row">
-                      <span className="mcp-label">在线小智</span>
-                      <span className={`mcp-val ${isMcpOnline ? "mcp-val--online" : "mcp-val--offline"}`}>
-                        {voiceStatus?.device_sessions != null
-                          ? `${voiceStatus.device_sessions} 台设备在线`
-                          : "内置语音服务未运行"}
+                      <span className="mcp-label">小智连接</span>
+                      <span className={`mcp-val ${hasVoiceDevices ? "mcp-val--online" : "mcp-val--offline"}`}>
+                        {voiceStatus?.device_sessions == null
+                          ? "未连接（内置服务未启动）"
+                          : hasVoiceDevices
+                            ? `已连接（${voiceStatus.device_sessions} 台在线）`
+                            : "未连接（等待小智接入）"}
                       </span>
                     </div>
                     {onOpenVoice && (

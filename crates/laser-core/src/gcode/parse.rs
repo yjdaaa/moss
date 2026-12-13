@@ -207,7 +207,7 @@ pub fn for_each_firmware_word(line: &str, mut visit: impl FnMut(u8, f64)) {
             break;
         }
     }
-    if i >= len || bytes[i] == b'$' {
+    if i >= len || bytes[i] == b'$' || bytes[i] == b'[' {
         return;
     }
 
@@ -424,13 +424,74 @@ impl MotionExtents {
     }
 }
 
+/// 剥离单行中的 `;` 行尾注释与 `(...)` 括号注释，若有效首字符为 `$` 或 `[`，返回去掉全部空白并转小写的系统命令串（如 `"$j=g91x500"`、`"[esp220]/sd/a.nc"`）。
+fn compact_system_command(line: &str) -> Option<String> {
+    let mut stripped = String::new();
+    let mut in_paren = false;
+    for ch in line.chars() {
+        if !in_paren {
+            match ch {
+                ';' => break,
+                '(' => in_paren = true,
+                _ => stripped.push(ch),
+            }
+        } else if ch == ')' {
+            in_paren = false;
+        }
+    }
+    let trimmed = stripped.trim_start_matches(|c: char| c <= ' ' || c.is_whitespace());
+    if !trimmed.starts_with('$') && !trimmed.starts_with('[') {
+        return None;
+    }
+    let mut compact = String::with_capacity(trimmed.len());
+    for ch in trimmed.chars() {
+        if !(ch <= ' ' || ch.is_whitespace()) {
+            compact.push(ch.to_ascii_lowercase());
+        }
+    }
+    Some(compact)
+}
+
+/// 去掉 `;` 行尾注释与 `(...)` 括号注释后，行里是否有块删除符 `/`，或在单独一行的 `%` 之外出现 `%`。
+fn has_block_delete_or_inline_percent(line: &str) -> bool {
+    let mut compact = String::new();
+    let mut in_paren = false;
+    for ch in line.chars() {
+        if in_paren {
+            in_paren = ch != ')';
+            continue;
+        }
+        match ch {
+            ';' => break,
+            '(' => in_paren = true,
+            c if c <= ' ' || c.is_whitespace() => {}
+            c => compact.push(c),
+        }
+    }
+    compact.contains('/') || (compact.contains('%') && compact != "%")
+}
+
+/// `$<号>=<值>` 纯数字设置且不是限位、回零与脉冲当量类（GRBL `$20`~`$27`、`$100`~`$102`、`$130`~`$132`），
+/// 号必须是不带符号与小数点的十进制整数且小于 256；这类设置不移动激光头，也不让文件算出的范围失效。
+fn is_harmless_numeric_setting(body: &str) -> bool {
+    let Some((lhs, _)) = body.split_once('=') else {
+        return false;
+    };
+    if lhs.is_empty() || !lhs.bytes().all(|b| b.is_ascii_digit()) {
+        return false;
+    }
+    lhs.parse::<u32>()
+        .is_ok_and(|n| n < 256 && !matches!(n, 20..=27 | 100..=102 | 130..=132))
+}
+
 /// 计算激光头在整份 G-code 中走过的 X/Y 范围，用于发送前与机器行程比对（2026-11-06）。
 /// - 跟踪 G90/G91、G20/G21；`G92` 只改坐标原点不移动（生成的任务以 `G92 X0 Y0` 把当前位置设为原点）；
 /// - 快速移动也计入（激光头同样会走到）；G2/G3 圆弧计入经过的最左 / 右 / 上 / 下点，`R` 写法按固件同样的公式
 ///   求圆心（负 `R` 是大于 180° 的弧）后同样处理（2026-12-11 前按弦中点为心估算，负 `R` 会少算近一倍）；
 /// - `G18` / `G19`（XZ / YZ 平面）的圆弧会在 X 或 Y 方向鼓出端点之外，返回 `Err`；
 /// - `G53` / `G28` / `G30` 等以机床坐标或回参考点移动的行无法从文件本身得知终点，返回 `Err` 让调用方拒绝；
-/// - `$J=` 点动与 `$H` 回零同样会移动，返回 `Err`；
+/// - `$J=` 点动与 `$H` 回零同样会移动，返回 `Err`；其他 `$` / `[` 系统指令除不影响范围的纯数字设置（如 `$32=1`）外
+///   一律返回 `Err`（默认拒绝，2026-12-12）；
 /// - 切换工件坐标系（`G54`~`G59`、`G59.1`~`G59.3`）或清除 / 暂停 / 恢复 `G92` 偏移（`G92.1`~`G92.3`）会把原点
 ///   挪到文件里看不到的位置：只在第一次移动和第一个 `G92` 之前出现时按“原点即开始点”照常计算（如 LightBurn
 ///   文件头的 `G54`），之后出现返回 `Err`。
@@ -452,14 +513,40 @@ pub fn motion_extents(text: &str) -> Result<Option<MotionExtents>, String> {
     let mut origin_set = false;
     let mut plane = 17;
     for (index, line) in text.lines().enumerate() {
-        // 分词按固件口径整行忽略 `$` 系统命令，但 `$J=` 点动与 `$H` 回零会真实移动，终点同样无法从文件得知
-        let system = line.trim_start();
-        if system.len() >= 2
-            && system.as_bytes()[0] == b'$'
-            && matches!(system.as_bytes()[1].to_ascii_uppercase(), b'J' | b'H')
-        {
+        // 分词按固件口径整行忽略 `$` / `[` 系统命令；其中只有不影响范围的纯数字设置可以忽略，其余会移动、执行文件或改限位，无法从文件得知终点
+        if let Some(cmd) = compact_system_command(line) {
+            if cmd.starts_with('[') {
+                return Err(format!(
+                    "第 {} 行包含固件系统执行指令（{}），无法从文件计算加工范围",
+                    index + 1,
+                    line.trim()
+                ));
+            }
+            let body = cmd
+                .strip_prefix('$')
+                .unwrap_or(&cmd)
+                .trim_start_matches('/');
+            if body.starts_with('j') || body.starts_with('h') {
+                return Err(format!(
+                    "第 {} 行是点动或回零系统命令（{}），无法从文件计算加工范围",
+                    index + 1,
+                    line.trim()
+                ));
+            }
+            // 默认拒绝（2026-12-12）：只放行不移动、也不改限位与脉冲当量的纯数字设置 `$<号>=<值>`
+            // （如 `$32=1`、`$30=1000`）；FluidNC 无 `=` 长命令、`$I`、`$MD=X` 等一律算不出范围
+            if !is_harmless_numeric_setting(body) {
+                return Err(format!(
+                    "第 {} 行包含固件系统指令（{}），无法从文件计算加工范围",
+                    index + 1,
+                    line.trim()
+                ));
+            }
+        }
+        // 块删除符 `/` 与行内 `%`：GRBL 会丢掉 `/` 把前后内容拼起来（`X5/00` 实为 `X500`），分词无法同口径还原
+        if has_block_delete_or_inline_percent(line) {
             return Err(format!(
-                "第 {} 行是点动或回零系统命令（{}），无法从文件计算加工范围",
+                "第 {} 行含块删除符 `/` 或行内 `%`（{}），无法从文件计算加工范围",
                 index + 1,
                 line.trim()
             ));
@@ -481,6 +568,7 @@ pub fn motion_extents(text: &str) -> Result<Option<MotionExtents>, String> {
         let mut r_val: Option<f64> = None;
         let mut i_val: Option<f64> = None;
         let mut j_val: Option<f64> = None;
+        let mut k_val: Option<f64> = None;
 
         for_each_word(line, |letter, value| {
             any_word = true;
@@ -516,6 +604,7 @@ pub fn motion_extents(text: &str) -> Result<Option<MotionExtents>, String> {
                 b'R' => r_val = Some(value),
                 b'I' => i_val = Some(value),
                 b'J' => j_val = Some(value),
+                b'K' => k_val = Some(value),
                 _ => {}
             }
         });
@@ -550,7 +639,8 @@ pub fn motion_extents(text: &str) -> Result<Option<MotionExtents>, String> {
             if let Some(v) = y {
                 oy = py - v * unit;
             }
-            if x.is_none() && y.is_none() {
+            // 只带 Z 的 `G92 Z0` 不动 XY 原点；X、Y、Z 都没给时才按“当前位置为原点”处理（与孪生 twin_bundle 同口径，2026-12-12）
+            if x.is_none() && y.is_none() && !has_z {
                 ox = px;
                 oy = py;
             }
@@ -569,13 +659,22 @@ pub fn motion_extents(text: &str) -> Result<Option<MotionExtents>, String> {
         if let Some(p) = line_plane {
             plane = p;
         }
-        if (motion == 2 || motion == 3) && plane != 17 && (x.is_some() || y.is_some() || has_z) {
+        let has_arc_offset =
+            i_val.is_some() || j_val.is_some() || k_val.is_some() || r_val.is_some();
+        if (motion == 2 || motion == 3)
+            && plane != 17
+            && (x.is_some() || y.is_some() || has_z || has_arc_offset)
+        {
             return Err(format!(
                 "第 {} 行是 XZ / YZ 平面的圆弧（G{plane}），会在 X 或 Y 方向鼓出端点之外，无法从文件计算加工范围",
                 index + 1
             ));
         }
-        if x.is_none() && y.is_none() {
+        let is_xy_arc_without_end = (motion == 2 || motion == 3)
+            && plane == 17
+            && (r_val.is_some_and(|r| r.abs() > 0.0)
+                || i_val.unwrap_or(0.0).hypot(j_val.unwrap_or(0.0)) > 0.0);
+        if x.is_none() && y.is_none() && !is_xy_arc_without_end {
             continue;
         }
         let (sx, sy) = (px, py);
@@ -693,12 +792,13 @@ pub struct MotionSegment {
     pub dwell: f64,
 }
 
-/// 逐行零分配解析出运动段（模态 G0/G1/G2/G3、G90/G91、G92、M3/M4/M5、F、S、G4）。
+/// 逐行零分配解析出运动段（模态 G0/G1/G2/G3、G20/G21、G90/G91、G92、M3/M4/M5、F、S、G4）。
 pub(super) fn motion_segments(text: &str, rapid_rate: f64) -> Vec<MotionSegment> {
     let mut x = 0.0;
     let mut y = 0.0;
     let mut feed = 0.0;
     let mut power = 0.0;
+    let mut unit = 1.0;
     let mut motion = 0;
     let mut spindle = 5;
     let mut absolute = true;
@@ -708,10 +808,12 @@ pub(super) fn motion_segments(text: &str, rapid_rate: f64) -> Vec<MotionSegment>
     let mut out = Vec::with_capacity(text.len() / 24);
     for line in text.lines() {
         let mut any_word = false;
+        let mut has_g20 = false;
+        let mut has_g21 = false;
         let mut has_g92 = false;
+        let mut has_g92_reset = false;
         let mut has_g4 = false;
-        let mut first_x: Option<f64> = None;
-        let mut first_y: Option<f64> = None;
+        let mut block_f: Option<f64> = None;
         let mut dwell_val: Option<f64> = None;
         let mut i_val: Option<f64> = None;
         let mut j_val: Option<f64> = None;
@@ -719,6 +821,7 @@ pub(super) fn motion_segments(text: &str, rapid_rate: f64) -> Vec<MotionSegment>
         let mut x_words_count = 0usize;
         let mut last_x = 0.0_f64;
         let mut y_words_count = 0usize;
+        let mut has_z_word = false;
         let mut last_y = 0.0_f64;
         let mut rel_dx = 0.0_f64;
         let mut rel_dy = 0.0_f64;
@@ -728,16 +831,22 @@ pub(super) fn motion_segments(text: &str, rapid_rate: f64) -> Vec<MotionSegment>
             match l {
                 b'G' => {
                     let r = v.round();
-                    if r == 0.0 || r == 1.0 || r == 2.0 || r == 3.0 {
-                        motion = v as i32;
-                    } else if r == 90.0 {
-                        absolute = true;
-                    } else if r == 91.0 {
-                        absolute = false;
-                    } else if r == 92.0 {
-                        has_g92 = true;
-                    } else if r == 4.0 {
-                        has_g4 = true;
+                    if (v - r).abs() < 1e-9 {
+                        match r as i32 {
+                            0..=3 => motion = r as i32,
+                            4 => has_g4 = true,
+                            20 => has_g20 = true,
+                            21 => has_g21 = true,
+                            90 => absolute = true,
+                            91 => absolute = false,
+                            92 => has_g92 = true,
+                            _ => {}
+                        }
+                    } else {
+                        let tenths = (v * 10.0).round();
+                        if (v * 10.0 - tenths).abs() < 1e-6 && matches!(tenths as i32, 921 | 922) {
+                            has_g92_reset = true;
+                        }
                     }
                 }
                 b'M' if (3.0..=5.0).contains(&v) => {
@@ -746,28 +855,23 @@ pub(super) fn motion_segments(text: &str, rapid_rate: f64) -> Vec<MotionSegment>
                     }
                     spindle = v as i32;
                 }
-                b'F' => feed = v,
+                b'F' => block_f = Some(v),
                 b'S' => {
                     power = v;
                     dwell_val = Some(v);
                 }
                 b'P' => dwell_val = Some(v),
                 b'X' => {
-                    if first_x.is_none() {
-                        first_x = Some(v);
-                    }
                     x_words_count += 1;
                     last_x = v;
                     rel_dx += v;
                 }
                 b'Y' => {
-                    if first_y.is_none() {
-                        first_y = Some(v);
-                    }
                     y_words_count += 1;
                     last_y = v;
                     rel_dy += v;
                 }
+                b'Z' => has_z_word = true,
                 b'I' => i_val = Some(v),
                 b'J' => j_val = Some(v),
                 b'R' => r_val = Some(v),
@@ -777,22 +881,49 @@ pub(super) fn motion_segments(text: &str, rapid_rate: f64) -> Vec<MotionSegment>
         if !any_word {
             continue;
         }
+        if has_g20 {
+            unit = 25.4;
+        }
+        if has_g21 {
+            unit = 1.0;
+        }
+        if let Some(f) = block_f {
+            feed = f * unit;
+        }
+        if has_g92_reset {
+            ox = 0.0;
+            oy = 0.0;
+            continue;
+        }
         if has_g92 {
-            if let Some(v) = first_x {
-                ox = x - v;
+            if x_words_count > 0 {
+                ox = x - last_x * unit;
             }
-            if let Some(v) = first_y {
-                oy = y - v;
+            if y_words_count > 0 {
+                oy = y - last_y * unit;
+            }
+            // 只带 Z 的 `G92 Z0` 不动 XY 原点；X、Y、Z 都没给时才按“当前位置为原点”处理（与孪生 twin_bundle 同口径，2026-12-12）
+            if x_words_count == 0 && y_words_count == 0 && !has_z_word {
+                ox = x;
+                oy = y;
             }
             continue;
         }
         let px = x;
         let py = y;
         if x_words_count > 0 {
-            x = if absolute { last_x + ox } else { x + rel_dx };
+            x = if absolute {
+                ox + last_x * unit
+            } else {
+                x + rel_dx * unit
+            };
         }
         if y_words_count > 0 {
-            y = if absolute { last_y + oy } else { y + rel_dy };
+            y = if absolute {
+                oy + last_y * unit
+            } else {
+                y + rel_dy * unit
+            };
         }
         if has_g4 {
             out.push(MotionSegment {
@@ -810,8 +941,8 @@ pub(super) fn motion_segments(text: &str, rapid_rate: f64) -> Vec<MotionSegment>
         let mut distance = (x - px).hypot(y - py);
         if motion == 2 || motion == 3 {
             if i_val.is_some() || j_val.is_some() {
-                let i = i_val.unwrap_or(0.0);
-                let j = j_val.unwrap_or(0.0);
+                let i = i_val.unwrap_or(0.0) * unit;
+                let j = j_val.unwrap_or(0.0) * unit;
                 let radius = i.hypot(j);
                 let start = (-j).atan2(-i);
                 let end = (y - (py + j)).atan2(x - (px + i));
@@ -827,7 +958,7 @@ pub(super) fn motion_segments(text: &str, rapid_rate: f64) -> Vec<MotionSegment>
                     distance = radius * sweep;
                 }
             } else if let Some(r) = r_val {
-                let radius = r.abs();
+                let radius = r.abs() * unit;
                 let chord = (x - px).hypot(y - py);
                 if radius > 0.0 && chord <= 2.0 * radius {
                     let mut sweep = 2.0 * (chord / (2.0 * radius)).asin();

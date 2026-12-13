@@ -780,4 +780,17 @@ test("页面急停目标补上实际已连接设备，同一设备不重复；�
     const source = readFileSync(new URL(`../src/pages/${page}.jsx`, import.meta.url), "utf8");
     assert.match(source, /usePageEmergencyStop\(\s*\(\) => withConnectedEstopTarget\(/, page);
   }
+  // DrawPage 可见时同样补上实际已连接的通道，隐藏时只向本页在途提交目标发急停而不抢占当前页
+  const drawFormTarget = estopTargetArgs({ connection_mode: "network", network_host: "192.0.2.10", network_telnet_port: "23" });
+  assert.deepEqual(
+    drawEstopContexts({ active: true, target: drawFormTarget, connectionStatus: status, inFlight: [] }),
+    [
+      { target: drawFormTarget },
+      { target: { connection_mode: "serial", port: "COM3", baudrate: 115200 } },
+    ],
+  );
+  assert.deepEqual(
+    drawEstopContexts({ active: false, target: drawFormTarget, connectionStatus: status, inFlight: [] }),
+    [],
+  );
 });

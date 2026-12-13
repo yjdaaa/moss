@@ -17,6 +17,26 @@ pub(crate) fn air_assist_capability_json(
     })
 }
 
+pub(crate) fn machine_limits_to_json(
+    lim: &laser_device::MachineLimits,
+) -> Option<serde_json::Value> {
+    (*lim != laser_device::MachineLimits::default()).then(|| {
+        serde_json::json!({
+            "x_travel_mm": lim.x_travel_mm,
+            "y_travel_mm": lim.y_travel_mm,
+            "z_travel_mm": lim.z_travel_mm,
+            "x_max_rate_mm_per_min": lim.x_max_rate_mm_per_min,
+            "y_max_rate_mm_per_min": lim.y_max_rate_mm_per_min,
+            "x_accel_mm_s2": lim.x_accel_mm_s2,
+            "y_accel_mm_s2": lim.y_accel_mm_s2,
+            "junction_deviation_mm": lim.junction_deviation_mm,
+            "soft_limits_enabled": lim.soft_limits_enabled,
+            "homing_enabled": lim.homing_enabled,
+            "homing_dir_mask": lim.homing_dir_mask,
+        })
+    })
+}
+
 pub(crate) fn parse_air_assist_capability_json(
     value: Option<&serde_json::Value>,
 ) -> laser_contracts::AirAssistCapability {
@@ -2054,21 +2074,10 @@ impl ApiService {
             std::time::Duration::from_millis(1800),
         );
         if full_report.connected && full_report.laser_mode_ok {
-            let limits_json = full_report.machine_limits.as_ref().map(|lim| {
-                serde_json::json!({
-                    "x_travel_mm": lim.x_travel_mm,
-                    "y_travel_mm": lim.y_travel_mm,
-                    "z_travel_mm": lim.z_travel_mm,
-                    "x_max_rate_mm_per_min": lim.x_max_rate_mm_per_min,
-                    "y_max_rate_mm_per_min": lim.y_max_rate_mm_per_min,
-                    "x_accel_mm_s2": lim.x_accel_mm_s2,
-                    "y_accel_mm_s2": lim.y_accel_mm_s2,
-                    "junction_deviation_mm": lim.junction_deviation_mm,
-                    "soft_limits_enabled": lim.soft_limits_enabled,
-                    "homing_enabled": lim.homing_enabled,
-                    "homing_dir_mask": lim.homing_dir_mask,
-                })
-            });
+            let limits_json = full_report
+                .machine_limits
+                .as_ref()
+                .and_then(machine_limits_to_json);
             let air_json = air_assist_capability_json(full_report.air_assist_capability());
             // 补握手要读约 2 秒；期间工作台可能已切到另一台机器并记下了它的连接。持连接目标读锁复核“仍是这台”
             // 再写记住的连接：工作台切换先写目标再记连接，读锁保证两者不会交错成“目标是 B、记住的是 A”。
@@ -2373,9 +2382,12 @@ impl ApiService {
                         saw_status_or_banner = true;
                     }
                     laser_device::parse_device_identity_line(trimmed, &mut identity);
+                    if trimmed.starts_with("ALARM:") {
+                        saw_status_or_banner = true;
+                        continue;
+                    }
                     if trimmed.eq_ignore_ascii_case("ok")
                         || trimmed.to_ascii_lowercase().starts_with("error:")
-                        || trimmed.starts_with("ALARM:")
                     {
                         terminated = true;
                         break;

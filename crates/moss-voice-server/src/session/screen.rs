@@ -144,7 +144,55 @@ impl<'a> Session<'a> {
         Ok(())
     }
 
-    /// n70 设定常驻场景；画面或那行字变了才发给设备。
+    /// 对话轮次未出声即结束（NotForMe / Ignored / 无音频收尾）时，把全屏画风切回常驻场景或当前拾音/待命画面。
+    pub(super) async fn restore_ambient_after_silent_turn(
+        &mut self,
+        socket: &mut crate::link::Link,
+    ) -> Result<(), String> {
+        let fallback = if matches!(self.phase, Phase::Listening(_)) {
+            crate::BotPose::Listening
+        } else {
+            crate::BotPose::IdleBlink
+        };
+        self.show_ambient(socket, fallback).await
+    }
+
+    /// 自动拾音轮次最终判为杂音（Ignored）或旁人话（NotForMe）后，恢复此前暂停且尚未过期的彩屏预览卡续期与摘要字幕。
+    pub(super) async fn restore_stashed_preview_hold(
+        &mut self,
+        socket: &mut crate::link::Link,
+        stashed: Option<PreviewHold>,
+    ) -> Result<(), String> {
+        if self.screen.preview_hold.is_some() {
+            return Ok(());
+        }
+        let Some(mut hold) = stashed else {
+            return Ok(());
+        };
+        // 本轮期间预览被替换（新预览、文字预览卡）或清空（开工、打断、播报）过：旧预览已过时，不再弹回
+        if hold.stash_epoch != self.screen.preview_epoch {
+            return Ok(());
+        }
+        let now = Instant::now();
+        if now >= hold.until {
+            return Ok(());
+        }
+        hold.paused_by_speech = false;
+        hold.next_refresh = now + self.shared.config.preview_hold_interval;
+        let url = hold.url.clone();
+        let subtitle = hold.subtitle.clone();
+        self.screen.set_preview_hold(Some(hold));
+        self.send_quiet_device_call(socket, "self.screen.preview_image", json!({ "url": url }))
+            .await?;
+        if self.sticky_scene().is_none()
+            && let Some(sub) = subtitle
+        {
+            let _ = self.send_stt(socket, sub).await;
+        }
+        Ok(())
+    }
+
+    /// n70 设定常驻场景；画面或那行字变了（或底栏刚被流式识别/对话字幕冲掉）才发给设备。
     pub(super) async fn set_sticky(
         &mut self,
         socket: &mut crate::link::Link,
@@ -152,11 +200,16 @@ impl<'a> Session<'a> {
         text: Option<String>,
         ttl: Option<Duration>,
     ) -> Result<(), String> {
-        let text_changed = self
-            .screen
-            .screen_scene
-            .as_ref()
-            .is_none_or(|old| old.scene != scene || old.text != text);
+        let stt_overwritten = !self.busy()
+            && !self.actively_speaking_user()
+            && text.is_some()
+            && self.screen.last_screen_stt != text;
+        let text_changed = stt_overwritten
+            || self
+                .screen
+                .screen_scene
+                .as_ref()
+                .is_none_or(|old| old.scene != scene || old.text != text);
         self.screen.screen_scene = Some(ScreenSceneState {
             scene,
             text: text.clone(),
@@ -219,26 +272,29 @@ impl<'a> Session<'a> {
             .unwrap_or_else(|| "127.0.0.1".into())
     }
 
-    /// 彩屏预览确认窗口内的 4 秒无声续期：重置官方固件 5000ms `preview_timer_`，用户一旦开口或到期立即停止。
+    /// 彩屏预览确认窗口内的 4 秒无声续期：重置官方固件 5000ms `preview_timer_`，到期即停；自动拾音遇短暂起音先挂起待确认。
     pub(super) async fn on_preview_hold_tick(
         &mut self,
         socket: &mut crate::link::Link,
     ) -> Result<(), String> {
         let now = Instant::now();
         let speaking = self.actively_speaking_user();
+        let busy = self.busy();
         let Some(hold) = self.screen.preview_hold.as_mut() else {
             return Ok(());
         };
-        if now >= hold.until || speaking {
-            self.screen.preview_hold = None;
+        if now >= hold.until {
+            self.screen.set_preview_hold(None);
+            return Ok(());
+        }
+        if hold.paused_by_speech || speaking || busy {
+            hold.next_refresh = (now + Duration::from_millis(250)).min(hold.until);
             return Ok(());
         }
         let url = hold.url.clone();
         hold.next_refresh = now + self.shared.config.preview_hold_interval;
-        if !self.busy() {
-            self.send_quiet_device_call(socket, "self.screen.preview_image", json!({ "url": url }))
-                .await?;
-        }
+        self.send_quiet_device_call(socket, "self.screen.preview_image", json!({ "url": url }))
+            .await?;
         Ok(())
     }
 

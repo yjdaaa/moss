@@ -6,6 +6,7 @@ import {
   VOICE_DOCK_POLL_MS,
   VOICE_DOCK_TOOL_LINGER_MS,
   activeLaserTool,
+  activeVoiceDeviceTitle,
   nextRecentTool,
   readVoiceDockCollapsed,
   shouldPollVoiceSessions,
@@ -30,6 +31,7 @@ export function VoiceActivityDock({
 } = {}) {
   const [collapsed, setCollapsed] = useState(readVoiceDockCollapsed);
   const [currentTool, setCurrentTool] = useState("");
+  const [activeDeviceTitle, setActiveDeviceTitle] = useState("");
   const [recentTool, setRecentTool] = useState(null);
   const [, setClock] = useState(0);
   const polling = shouldPollVoiceSessions({ voiceEnabled, voiceStatus });
@@ -40,6 +42,7 @@ export function VoiceActivityDock({
     if (!status || typeof status !== "object") return;
     const label = activeLaserTool(status);
     setCurrentTool(label);
+    setActiveDeviceTitle(activeVoiceDeviceTitle(status));
     if (label) setRecentTool((prev) => nextRecentTool(prev, label, Date.now()));
   }, []);
 
@@ -59,6 +62,7 @@ export function VoiceActivityDock({
   useEffect(() => {
     if (!polling) {
       setCurrentTool("");
+      setActiveDeviceTitle("");
       return undefined;
     }
     if (currentPath === "/voice") {
@@ -106,6 +110,7 @@ export function VoiceActivityDock({
     voiceEnabled,
     voiceStatus,
     currentTool,
+    activeDeviceTitle,
     recentTool,
     jobs,
     previewWaiting,

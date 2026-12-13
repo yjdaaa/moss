@@ -48,11 +48,15 @@ import {
 } from "../materialLabState.js";
 import {
   WORKSPACE_LIMITS_EVENT,
+  connectedTargetMismatch,
+  connectionTargetKey,
+  describeConnectedTargetKey,
   readWorkspaceLimitsStore,
   resolveSoftLimitSendWarning,
   resolveWorkspaceLimitsForTarget,
 } from "../deviceConnection.js";
-import { drawConnectionPayload } from "../drawConnection.js";
+import { drawConnectionPayload, drawTargetLabel, drawTargetReady } from "../drawConnection.js";
+import { runExclusive } from "../workbenchParams.js";
 import { machineMotionPayload, readFillSettings, readMachineMotion } from "../fillOptions.js";
 import { readFillSettingsWithMachineCalibration } from "../machineProfileSync.js";
 import { readLocalSafe, writeLocalSafe } from "../components/material-lab/labStorage.js";
@@ -149,6 +153,11 @@ export function MaterialLabPage({
     network_host: matrixHost,
     network_telnet_port: String(telnetPort),
   };
+  const labConnectionFormRef = useRef(labConnectionForm);
+  labConnectionFormRef.current = labConnectionForm;
+  const connectionStatusRef = useRef(connectionStatus);
+  connectionStatusRef.current = connectionStatus;
+  const sendMatrixFlowRef = useRef(false);
   const [workspaceLimitsStore, setWorkspaceLimitsStore] = useState(() => readWorkspaceLimitsStore());
   useEffect(() => {
     const onLimits = (e) => {
@@ -719,8 +728,32 @@ export function MaterialLabPage({
     }
   };
 
-  // Send Matrix to Controller
+  // Send Matrix to Controller（runExclusive 防双击重入，确认前后校验通道失配与外部设备忙碌）
+  const blockIfMatrixDeviceUnavailable = () => {
+    const liveForm = labConnectionFormRef.current;
+    const liveStatus = connectionStatusRef.current;
+    const elsewhereKey = connectedTargetMismatch(liveStatus, liveForm);
+    if (elsewhereKey) {
+      const { modeLabel, targetText } = describeConnectedTargetKey(elsewhereKey);
+      const selected = drawTargetReady(liveForm) ? drawTargetLabel(liveForm) : "未填写完整的通道";
+      const msg = `当前连着的是${modeLabel} ${targetText}，但所选通道是 ${selected}。请在连接面板切回已连接的通道，或先连接所选通道后再试。`;
+      setMatrixStatus(msg);
+      showAlert(msg, { title: "发送失败 · 所选通道未连接", tone: "warning" });
+      return true;
+    }
+    if (isExternalMachineBusy(liveStatus, Boolean(matrixPollRef.current))) {
+      const reason = externalMachineBusyReason(liveStatus);
+      setMatrixStatus(reason);
+      showAlert(reason, { title: "激光机正在运行", tone: "warning" });
+      return true;
+    }
+    return false;
+  };
+
   const handleSendMatrix = async () => {
+    if (matrixBusy) return undefined;
+    return runExclusive(sendMatrixFlowRef, async () => {
+    if (matrixBusy) return;
     if (matrixStale) {
       showAlert("矩阵参数或目标材料已修改，请先点击【生成矩阵】更新刀路后再发送。", {
         title: "标定矩阵已过期",
@@ -740,6 +773,8 @@ export function MaterialLabPage({
       showAlert(built.error, { title: "缺少发送条件", tone: "warning" });
       return;
     }
+    if (blockIfMatrixDeviceUnavailable()) return;
+    const expectedTargetKey = connectionTargetKey(labConnectionFormRef.current);
 
     const safetyWarning = resolveSoftLimitSendWarning(labConnectionForm, undefined, connectionStatus);
     const prompt = buildMatrixConfirmPrompt({
@@ -767,6 +802,13 @@ export function MaterialLabPage({
       });
       return;
     }
+    if (blockIfMatrixDeviceUnavailable()) return;
+    if (connectionTargetKey(labConnectionFormRef.current) !== expectedTargetKey) {
+      const msg = "确认期间目标设备已变更，已拦截发送，请核对设备后再重新发送。";
+      setMatrixStatus(msg);
+      showAlert(msg, { title: "目标设备已变更 · 拦截发送", tone: "warning" });
+      return;
+    }
 
     setMatrixBusy(true);
     setMatrixStatus(`正在握手并向 ${built.targetLabel} 下发标定矩阵...`);
@@ -781,6 +823,7 @@ export function MaterialLabPage({
       setMatrixBusy(false);
       setMatrixStatus(`发送网络异常: ${e.message}`);
     }
+    });
   };
 
   // One bounded request at a time; loss of contact is not a completed/failed job.

@@ -1,6 +1,10 @@
 import { estopTargetArgs, visibleEstopContext } from "./globalEstop.js";
 import { formatLayerSummaryRows, resolveActiveLayerAtPreparedLine } from "./jobSummaryView.js";
-import { parseGcodeCompact } from "./twin/twinBundle.js";
+import {
+  TWIN_ARC_POINT_BUDGET,
+  parseGcodeCompact,
+  tessellateTwinArc,
+} from "./twin/twinBundle.js";
 // 数字孪生核心纯逻辑：
 // 1. G-code 刀路解析（模态跟踪 G0/G1/G90/G91/M3/M4/M5/F/S、三维线段、包络、行号索引与连续进度插值）
 // 2. GRBL / FluidNC <State|MPos|WPos|Bf|FS|Pn|Ov|SD> 实时遥测报文解析
@@ -41,25 +45,48 @@ function clamp(val, min, max) {
 
 function stripGcodeComment(line) {
   if (!line) return "";
-  let out = String(line);
-  const semi = out.indexOf(";");
-  if (semi !== -1) out = out.slice(0, semi);
-  out = out.replace(/\([^)]*\)/g, "");
+  const src = String(line);
+  let out = "";
+  let inParen = false;
+  for (let i = 0; i < src.length; i++) {
+    const ch = src.charCodeAt(i);
+    if (!inParen) {
+      if (ch === 59) break; // ';'
+      if (ch === 40) {
+        inParen = true;
+      } else {
+        out += src[i];
+      }
+    } else if (ch === 41) {
+      inParen = false;
+    }
+  }
   return out.trim();
 }
 
 /**
- * 解析单行 G-code 中的字母-数值对，如 G1 X12.5 Y-3 F1200 S800
+ * 按固件同口径解析单行 G-code 中的字母-数值对（去括号/分号注释、去空白，不支持科学计数法，数字里的 `e` 按新字母词处理）。
  */
 export function parseGcodeWords(rawLine) {
   const cleaned = stripGcodeComment(rawLine);
-  if (!cleaned || cleaned.startsWith("$") || cleaned.startsWith("%")) {
+  if (!cleaned) {
+    return [];
+  }
+  // 行首的非 ASCII 空白已被 stripGcodeComment 的 trim() 去掉；行中间的（如全角空格）与后端 for_each_firmware_word
+  // 同口径不当空白，留在原处让紧挨的字地址读不到数字而作废（`X\u300020` 里的 X 作废）
+  let compact = "";
+  for (let i = 0; i < cleaned.length; i++) {
+    if (cleaned.charCodeAt(i) > 32) {
+      compact += cleaned[i];
+    }
+  }
+  if (!compact || compact.startsWith("$") || compact.startsWith("%") || compact.startsWith("[")) {
     return [];
   }
   const words = [];
-  const regex = /([A-Za-z])\s*([+-]?(?:\d+\.?\d*|\.\d+))/g;
+  const regex = /([A-Za-z])([+-]?(?:\d+\.?\d*|\.\d+))/g;
   let match;
-  while ((match = regex.exec(cleaned)) !== null) {
+  while ((match = regex.exec(compact)) !== null) {
     const letter = match[1].toUpperCase();
     const value = Number(match[2]);
     if (Number.isFinite(value)) {
@@ -190,10 +217,12 @@ export function parseGcodeToolpath(gcodeText, options = {}) {
     ? gcodeText.replace(/\r\n/g, "\n").split("\n")
     : [];
 
-  let distanceMode = "G90"; // G90 absolute | G91 relative
-  let motionMode = "G0"; // G0 rapid | G1 linear cut
-  let spindleArmed = false; // M3/M4 enabled
-  let explicitM5 = false; // M5 explicitly active until next M3/M4 or S>0
+  let distanceAbs = true; // G90 absolute | G91 relative
+  let unit = 1; // G21=1.0, G20=25.4
+  let motion = 0; // 0=G0, 1=G1, 2=G2, 3=G3
+  let xyPlane = true; // G17=true, G18/G19=false
+  const arcBudget = { remaining: TWIN_ARC_POINT_BUDGET };
+  let spindle = 0; // 0=M5 off, 3=M3, 4=M4
   let coolantCommand = null; // "M7" | "M8" | null
   let usesAirAssist = false;
   let currentPower = 0;
@@ -201,6 +230,9 @@ export function parseGcodeToolpath(gcodeText, options = {}) {
   let x = 0;
   let y = 0;
   let z = 0;
+  let ox = 0;
+  let oy = 0;
+  let oz = 0;
 
   const metaLayers = formatLayerSummaryRows(options.layers);
   const commentLayersRaw = [];
@@ -282,131 +314,192 @@ export function parseGcodeToolpath(gcodeText, options = {}) {
       continue;
     }
 
-    let nextX = x;
-    let nextY = y;
-    let nextZ = z;
-    let hasCoord = false;
-    let sawS = false;
+    let isG92 = false;
+    let isG92Reset = false;
+    let hasG20 = false;
+    let hasG21 = false;
+    let wordF = null;
+    let wordX = null;
+    let wordY = null;
+    let wordZ = null;
+    let wordI = null;
+    let wordJ = null;
+    let wordR = null;
 
     for (const { letter, value } of words) {
       if (letter === "G") {
         const code = Math.round(value);
-        if (code === 0) motionMode = "G0";
-        else if (code === 1 || code === 2 || code === 3) motionMode = "G1";
-        else if (code === 90) distanceMode = "G90";
-        else if (code === 91) distanceMode = "G91";
-        else if (code === 92) {
-          // G92 设定当前坐标，不产生轨迹段
-          hasCoord = false;
+        if (Math.abs(value - code) < 1e-9) {
+          if (code >= 0 && code <= 3) motion = code;
+          else if (code === 17) xyPlane = true;
+          else if (code === 18 || code === 19) xyPlane = false;
+          else if (code === 20) hasG20 = true;
+          else if (code === 21) hasG21 = true;
+          else if (code === 90) distanceAbs = true;
+          else if (code === 91) distanceAbs = false;
+          else if (code === 92) isG92 = true;
+        } else {
+          const tenths = Math.round(value * 10);
+          if (Math.abs(value * 10 - tenths) < 1e-6 && (tenths === 921 || tenths === 922)) {
+            isG92Reset = true;
+          }
         }
       } else if (letter === "M") {
         const code = Math.round(value);
-        if (code === 3 || code === 4) {
-          spindleArmed = true;
-          explicitM5 = false;
-        } else if (code === 5 || code === 2 || code === 30) {
-          spindleArmed = false;
-          explicitM5 = true;
-          currentPower = 0;
-          if (code === 2 || code === 30) coolantCommand = null;
-        } else if (code === 7) {
-          coolantCommand = "M7";
-          usesAirAssist = true;
-        } else if (code === 8) {
-          coolantCommand = "M8";
-          usesAirAssist = true;
-        } else if (code === 9) {
-          coolantCommand = null;
+        if (Math.abs(value - code) < 1e-9) {
+          if (code === 3) {
+            spindle = 3;
+          } else if (code === 4) {
+            spindle = 4;
+          } else if (code === 5) {
+            spindle = 0;
+          } else if (code === 2 || code === 30) {
+            spindle = 0;
+            currentPower = 0;
+            coolantCommand = null;
+          } else if (code === 7) {
+            coolantCommand = "M7";
+            usesAirAssist = true;
+          } else if (code === 8) {
+            coolantCommand = "M8";
+            usesAirAssist = true;
+          } else if (code === 9) {
+            coolantCommand = null;
+          }
         }
       } else if (letter === "S") {
         currentPower = Math.max(0, value);
-        sawS = true;
-        if (currentPower > 0 && !explicitM5) {
-          spindleArmed = true;
-        }
       } else if (letter === "F") {
-        if (value > 0) currentFeed = value;
-      }
-    }
-
-    // 如果同内既有 S>0 又有 G1 且未在同行 M5，则允许出光
-    if (sawS && currentPower > 0 && motionMode === "G1") {
-      spindleArmed = true;
-      explicitM5 = false;
-    }
-
-    const isG92 = words.some((w) => w.letter === "G" && Math.round(w.value) === 92);
-    for (const { letter, value } of words) {
-      if (letter === "X") {
-        nextX = isG92 ? value : distanceMode === "G90" ? value : x + value;
-        hasCoord = !isG92;
+        if (value > 0) wordF = value;
+      } else if (letter === "X") {
+        wordX = value;
       } else if (letter === "Y") {
-        nextY = isG92 ? value : distanceMode === "G90" ? value : y + value;
-        hasCoord = !isG92;
+        wordY = value;
       } else if (letter === "Z") {
-        nextZ = isG92 ? value : distanceMode === "G90" ? value : z + value;
-        hasCoord = !isG92;
+        wordZ = value;
+      } else if (letter === "I") {
+        wordI = value;
+      } else if (letter === "J") {
+        wordJ = value;
+      } else if (letter === "R") {
+        wordR = value;
       }
     }
 
-    if (isG92) {
-      x = nextX;
-      y = nextY;
-      z = nextZ;
+    if (hasG20) unit = 25.4;
+    if (hasG21) unit = 1;
+    if (wordF !== null) currentFeed = wordF * unit;
+
+    if (isG92Reset) {
+      ox = 0;
+      oy = 0;
+      oz = 0;
       lineCoolant[lineNumber] = coolantCommand;
       lineToSegmentIndex[lineNumber] = segments.length - 1;
       continue;
     }
 
-    if (hasCoord) {
-      const dx = nextX - x;
-      const dy = nextY - y;
-      const dz = nextZ - z;
-      const lengthMm = Math.hypot(dx, dy, dz);
-      if (lengthMm > 1e-6) {
-        const isCut = motionMode === "G1" && spindleArmed && currentPower > 0;
-        const effectivePower = isCut ? currentPower : 0;
-        const powerRatio = isCut ? clamp(effectivePower / powerScale, 0, 1) : 0;
-        const effectiveFeed = motionMode === "G0" ? DEFAULT_TRAVEL_RATE_MM_MIN : currentFeed;
-        const durationSeconds = lengthMm / (Math.max(1, effectiveFeed) / 60);
-
-        touchPoint(x, y, z);
-        touchPoint(nextX, nextY, nextZ);
-
-        totalLengthMm += lengthMm;
-        if (isCut) {
-          cutLengthMm += lengthMm;
-          cutSeconds += durationSeconds;
-          laserLineCount += 1;
-        } else {
-          rapidLengthMm += lengthMm;
-          rapidSeconds += durationSeconds;
-        }
-        totalSeconds += durationSeconds;
-
-        segments.push({
-          index: segments.length,
-          lineNumber,
-          mode: motionMode,
-          from: { x, y, z },
-          to: { x, y, z: nextZ },
-          lengthMm,
-          durationSeconds,
-          laserOn: isCut,
-          power: effectivePower,
-          powerRatio,
-          feedRate: effectiveFeed,
-          layerIndex: lineLayerIndex[lineNumber],
-          coolantCommand,
-          cumulativeLengthMm: totalLengthMm,
-          cumulativeSeconds: totalSeconds,
-          rawLine: stripGcodeComment(rawLines[i]),
-        });
-        segments[segments.length - 1].to = { x: nextX, y: nextY, z: nextZ };
+    if (isG92) {
+      if (wordX !== null) ox = x - wordX * unit;
+      if (wordY !== null) oy = y - wordY * unit;
+      if (wordZ !== null) oz = z - wordZ * unit;
+      if (wordX === null && wordY === null && wordZ === null) {
+        ox = x;
+        oy = y;
+        oz = z;
       }
-      x = nextX;
-      y = nextY;
-      z = nextZ;
+      lineCoolant[lineNumber] = coolantCommand;
+      lineToSegmentIndex[lineNumber] = segments.length - 1;
+      continue;
+    }
+
+    const endX = wordX !== null ? (distanceAbs ? ox + wordX * unit : x + wordX * unit) : x;
+    const endY = wordY !== null ? (distanceAbs ? oy + wordY * unit : y + wordY * unit) : y;
+    const endZ = wordZ !== null ? (distanceAbs ? oz + wordZ * unit : z + wordZ * unit) : z;
+    const isArc = motion === 2 || motion === 3;
+    const motionG1 = motion !== 0;
+    const arcWithoutEnd = isArc && (wordI !== null || wordJ !== null);
+
+    if (wordX !== null || wordY !== null || wordZ !== null || arcWithoutEnd) {
+      const waypoints = isArc && xyPlane
+        ? tessellateTwinArc(
+            x,
+            y,
+            endX,
+            endY,
+            motion === 3,
+            wordR !== null ? wordR * unit : null,
+            (wordI !== null ? wordI : 0) * unit,
+            (wordJ !== null ? wordJ : 0) * unit,
+            arcBudget,
+          )
+        : null;
+      const segCount = waypoints ? waypoints.length : 1;
+      const startZ = z;
+      const rawStripped = stripGcodeComment(rawLines[i]);
+      const modeLabel = motionG1 ? "G1" : "G0";
+      let countedLine = false;
+
+      for (let k = 0; k < segCount; k++) {
+        const nextX = waypoints ? waypoints[k][0] : endX;
+        const nextY = waypoints ? waypoints[k][1] : endY;
+        const nextZ = k + 1 === segCount
+          ? endZ
+          : startZ + ((endZ - startZ) * (k + 1)) / segCount;
+        const dx = nextX - x;
+        const dy = nextY - y;
+        const dz = nextZ - z;
+        const lengthMm = Math.hypot(dx, dy, dz);
+        if (lengthMm > 1e-6) {
+          const isCut = currentPower > 0 && (spindle === 3 || (spindle === 4 && motionG1));
+          const effectivePower = isCut ? currentPower : 0;
+          const powerRatio = isCut ? clamp(effectivePower / powerScale, 0, 1) : 0;
+          const effectiveFeed = motionG1 ? currentFeed : DEFAULT_TRAVEL_RATE_MM_MIN;
+          const durationSeconds = lengthMm / (Math.max(1, effectiveFeed) / 60);
+
+          touchPoint(x, y, z);
+          touchPoint(nextX, nextY, nextZ);
+
+          totalLengthMm += lengthMm;
+          if (isCut) {
+            cutLengthMm += lengthMm;
+            cutSeconds += durationSeconds;
+            if (!countedLine) {
+              laserLineCount += 1;
+              countedLine = true;
+            }
+          } else {
+            rapidLengthMm += lengthMm;
+            rapidSeconds += durationSeconds;
+          }
+          totalSeconds += durationSeconds;
+
+          segments.push({
+            index: segments.length,
+            lineNumber,
+            mode: modeLabel,
+            from: { x, y, z },
+            to: { x: nextX, y: nextY, z: nextZ },
+            lengthMm,
+            durationSeconds,
+            laserOn: isCut,
+            power: effectivePower,
+            powerRatio,
+            feedRate: effectiveFeed,
+            layerIndex: lineLayerIndex[lineNumber],
+            coolantCommand,
+            cumulativeLengthMm: totalLengthMm,
+            cumulativeSeconds: totalSeconds,
+            rawLine: rawStripped,
+          });
+        }
+        x = nextX;
+        y = nextY;
+        z = nextZ;
+      }
+      x = endX;
+      y = endY;
+      z = endZ;
     }
 
     lineCoolant[lineNumber] = coolantCommand;

@@ -599,7 +599,14 @@ export function planHeadSafeAction({
  * - 每次动作必先经 `confirmFn` 二次确认，取消则零请求；
  * - 响应照 `RegistrationPanel` 复用 `isApprovalRequiredResponse` / `approvalPendingMessage` 处理严格模式 R3 审批与错误提示。
  */
-export function createHeadSafeActionRunner({ confirmFn, postFn, alertFn, onLog, onWorkingChange } = {}) {
+export function createHeadSafeActionRunner({
+  confirmFn,
+  postFn,
+  alertFn,
+  onLog,
+  onWorkingChange,
+  getLatestGuard,
+} = {}) {
   let inFlight = false;
   return async function runAction(spec, guard) {
     if (inFlight || guard?.disabled) {
@@ -626,6 +633,21 @@ export function createHeadSafeActionRunner({ confirmFn, postFn, alertFn, onLog, 
       if (!confirmed) {
         onLog?.(`已取消${plan.actionLabel}，未向设备发送指令`, "info");
         return { status: "cancelled" };
+      }
+      if (typeof getLatestGuard === "function") {
+        const latestGuard = getLatestGuard();
+        if (latestGuard?.disabled) {
+          const reason = latestGuard.reason || "确认期间设备状态已变化，已取消执行";
+          onLog?.(`${plan.actionLabel}被安全门禁拦截：${reason}`, "warn");
+          await alertFn?.(reason, { title: `${plan.actionLabel}已拦截`, tone: "warning" });
+          return { status: "blocked", message: reason };
+        }
+        if (latestGuard?.targetLabel && guard?.targetLabel && latestGuard.targetLabel !== guard.targetLabel) {
+          const reason = `确认期间目标设备已变更为 ${latestGuard.targetLabel}，已取消执行`;
+          onLog?.(`${plan.actionLabel}被安全门禁拦截：${reason}`, "warn");
+          await alertFn?.(reason, { title: `${plan.actionLabel}已拦截`, tone: "warning" });
+          return { status: "blocked", message: reason };
+        }
       }
       const payload = plan.buildConfirmedPayload();
       if (!payload) {

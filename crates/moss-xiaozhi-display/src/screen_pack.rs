@@ -23,16 +23,29 @@ use image::codecs::gif::{GifEncoder, Repeat};
 use image::{Delay, Frame, Rgb, RgbImage, Rgba, RgbaImage};
 use serde_json::json;
 
-use crate::goggle_bot::{BotPose, ScreenCardStyle, base64_encode, draw_goggle_bot};
+use crate::goggle_bot::{
+    BotPose, GOGGLE_BOT_FRAME_MS, GOGGLE_BOT_FRAMES, ScreenCardStyle, base64_encode,
+    draw_goggle_bot, draw_goggle_bot_12,
+};
 use crate::render::{draw_moss_optical_eye, draw_text_5x7, put_px, text_width_px};
 use crate::wake_pack::{AssetEntry, ScreenExtras};
 
 /// 画风包版本前缀，记在设备偏好 `screen_pack` 里（`moss-screen-2:<style>:<16hex>`，n81 起内置 `noto-v1` 中文字库，n84 起附带内容指纹）。
 pub const PACK_VERSION: &str = "moss-screen-2";
-/// 每个场景的帧数与帧间隔（毫秒）。
+/// `MossHud` 与矮屏整屏回退画风的默认帧数与帧间隔（毫秒）。
 pub const FRAMES: u8 = 4;
 const FRAME_MS: u32 = 300;
 const BACKDROP_FILE: &str = "moss_backdrop.raw";
+
+/// 按画风与屏幕裁剪模式返回 `(帧数, 每帧毫秒)`：
+/// - `GoggleBot` 在常规屏幕（`cropped_band = true`）下升级为 `12 帧 × 90 ms` 丝滑缓动；
+/// - `MossHud` 及 `<75%` 矮屏回退（`96×80`、`160×80`）保持 `4 帧 × 300 ms` 原版产物。
+pub const fn style_timing(style: ScreenCardStyle, cropped_band: bool) -> (u8, u32) {
+    match (style, cropped_band) {
+        (ScreenCardStyle::GoggleBot, true) => (GOGGLE_BOT_FRAMES, GOGGLE_BOT_FRAME_MS),
+        _ => (FRAMES, FRAME_MS),
+    }
+}
 
 /// 画风包里的 12 个场景（复用 [`BotPose`] 作场景名）。
 pub const SCENES: [BotPose; 12] = [
@@ -545,25 +558,48 @@ fn star_at(i: i32, w: i32, h: i32) -> (i32, i32) {
     ((a % w.max(1) as u32) as i32, (b % h.max(1) as u32) as i32)
 }
 
-fn bot_background_with_band(img: &mut RgbImage, frame: u8, margin_y: i32) {
+fn bot_background_with_band(img: &mut RgbImage, frame: u8, margin_y: i32, total_frames: u8) {
     let (w, h) = (img.width() as i32, img.height() as i32);
     for p in img.pixels_mut() {
         *p = Rgb([11, 15, 25]);
     }
+    let smooth12 = total_frames >= 12;
     for i in 0..22 {
         let (x, y) = star_at(i, w, h);
-        // 上下静止条带固定按第 0 帧星点亮度绘制（与整屏背景逐像素一致），仅中间动画区闪烁
-        let eff_frame = if y < margin_y || y >= h - margin_y {
-            0
+        // 上下静止条带固定按第 0 帧星点亮度绘制（与整屏背景逐像素一致），仅中间动画区柔和呼吸闪烁
+        if y < margin_y || y >= h - margin_y {
+            let c = if i % 4 == 0 {
+                Rgb([150, 190, 230])
+            } else {
+                Rgb([36, 48, 72])
+            };
+            put_px(img, x, y, c);
+        } else if smooth12 {
+            // 12 帧多级星光呼吸，消除 4 帧硬跳闪烁
+            const TWINKLE: [Rgb<u8>; 12] = [
+                Rgb([150, 190, 230]),
+                Rgb([118, 154, 196]),
+                Rgb([78, 106, 146]),
+                Rgb([46, 62, 92]),
+                Rgb([36, 48, 72]),
+                Rgb([36, 48, 72]),
+                Rgb([46, 62, 92]),
+                Rgb([78, 106, 146]),
+                Rgb([118, 154, 196]),
+                Rgb([164, 206, 244]),
+                Rgb([132, 170, 212]),
+                Rgb([86, 114, 154]),
+            ];
+            let idx = ((i * 3 + i32::from(frame)).rem_euclid(12)) as usize;
+            put_px(img, x, y, TWINKLE[idx]);
         } else {
-            i32::from(frame)
-        };
-        let c = if (i + eff_frame) % 4 == 0 {
-            Rgb([150, 190, 230])
-        } else {
-            Rgb([36, 48, 72])
-        };
-        put_px(img, x, y, c);
+            let c = if (i + i32::from(frame)) % 4 == 0 {
+                Rgb([150, 190, 230])
+            } else {
+                Rgb([36, 48, 72])
+            };
+            put_px(img, x, y, c);
+        }
     }
 }
 
@@ -839,15 +875,16 @@ fn render_bot_decorations(
     };
     let m = m_u32 as i32;
     let band_h = (l.h - m * 2).max(16);
-    let f = i32::from(frame % FRAMES);
+    let (total_frames, _) = style_timing(ScreenCardStyle::GoggleBot, use_crop);
+    let f = i32::from(frame % total_frames);
     let static_base = if use_crop {
         let mut base = RgbImage::new(img.width(), img.height());
-        bot_background_with_band(&mut base, 0, m);
+        bot_background_with_band(&mut base, 0, m, total_frames);
         Some(base)
     } else {
         None
     };
-    bot_background_with_band(img, frame, m);
+    bot_background_with_band(img, frame % total_frames, m, total_frames);
     // 脚下投影（半分辨率下 1 单位对应全屏 2 px，4..22 格折算为 2*s_full..11*s_full）
     let floor = if use_crop {
         (oy + size).min(l.h - m - 2)
@@ -859,122 +896,229 @@ fn render_bot_decorations(
         put_px(img, x, floor + 1, Rgb([18, 24, 38]));
     }
     let right = ox + size + 3;
+    if !use_crop {
+        // 矮屏整屏回退：保持 n188 前 4 帧装饰逐像素一致
+        match scene {
+            BotPose::Listening => {
+                let (ex, ey) = (ox + 12 * s_full, oy + 6 * s_full);
+                for k in 0..=(f % 4) {
+                    let rad = 5 + k * 5;
+                    for dy in -rad..=rad {
+                        let dx = ((rad * rad - dy * dy) as f32).sqrt() as i32;
+                        if dy.abs() < rad * 3 / 4 {
+                            put_px(img, ex + dx, ey + dy, scale_rgb(MINT, 255 - k as u32 * 50));
+                        }
+                    }
+                }
+            }
+            BotPose::Thinking => {
+                let bx = right.min(l.w - 30);
+                let by = oy + s_full;
+                disc(img, bx - 4, by + 18, 1, DIM);
+                disc(img, bx, by + 13, 2, DIM);
+                fill(img, bx + 2, by, 24, 10, Rgb([28, 38, 58]));
+                for d in 0..(f % 4) {
+                    fill(img, bx + 6 + d * 6, by + 4, 2, 2, AMBER);
+                }
+            }
+            BotPose::Talking => {
+                let lens = [[10, 6, 8], [6, 10, 4], [8, 4, 10], [4, 8, 6]][(f % 4) as usize];
+                for (i, len) in lens.iter().enumerate() {
+                    let y = oy + 4 * s_full + i as i32 * 5;
+                    fill(img, right, y, *len, 2, CYAN);
+                }
+            }
+            BotPose::Happy => {
+                for i in 0..6 {
+                    let (x, y) = star_at(i + 40, l.w, l.avail());
+                    sparkle(
+                        img,
+                        x,
+                        l.top + y,
+                        (i + f) % 3 == 0,
+                        if i % 2 == 0 { AMBER } else { PINK },
+                    );
+                }
+            }
+            BotPose::Sad => {
+                let cx = (ox - 18).max(10);
+                let cy = oy + 6;
+                disc(img, cx, cy, 5, Rgb([60, 72, 96]));
+                disc(img, cx + 6, cy + 1, 4, Rgb([60, 72, 96]));
+                disc(img, cx - 6, cy + 2, 3, Rgb([60, 72, 96]));
+                for k in 0..3 {
+                    let y = cy + 6 + (f * 4 + k * 7) % 20;
+                    fill(img, cx - 4 + k * 4, y, 1, 3, Rgb([110, 170, 255]));
+                }
+            }
+            BotPose::Surprised => {
+                if f % 2 == 0 {
+                    draw_text_5x7(img, right, oy + s_full, 3, "!", AMBER);
+                }
+            }
+            BotPose::GogglesEngrave => {
+                let px = right.min(l.w - 26);
+                let py = floor - 8;
+                fill(img, px, py, 24, 6, Rgb([150, 108, 60]));
+                fill(img, px, py, 24, 1, Rgb([190, 140, 84]));
+                let burn = 4 + f * 5;
+                fill(img, px + 2, py + 3, burn, 1, Rgb([60, 30, 14]));
+                put_px(img, px + 2 + burn, py + 3, AMBER);
+            }
+            BotPose::ApprovalWave => {
+                border_in_band(
+                    img,
+                    0,
+                    2,
+                    if f % 2 == 0 { AMBER } else { Rgb([90, 68, 20]) },
+                );
+            }
+            BotPose::MusicGroove => {
+                for k in 0..2 {
+                    let y = oy + size / 2 - ((f * 6 + k * 12) % 24);
+                    note(img, (ox - 14).max(2), y, CYAN);
+                    note(img, right, y + 6, PINK);
+                }
+            }
+            BotPose::CelebrateDone => {
+                for i in 0..16 {
+                    let (x, y0) = star_at(i + 80, l.w, l.h);
+                    let y = (y0 + f * 5).rem_euclid(l.h);
+                    let c = [AMBER, MINT, PINK, CYAN][(i % 4) as usize];
+                    fill(img, x, y, 2, 1, c);
+                }
+            }
+            BotPose::HaltedShield => {
+                hazard_corners_in_band(img, 0, 14, frame);
+                border_in_band(img, 0, 2, if f % 2 == 0 { RED } else { Rgb([90, 20, 18]) });
+            }
+            BotPose::IdleBlink => {}
+        }
+        return None;
+    }
+
+    // 12 帧丝滑精修版（常规彩屏与语音中心预览）：连续扩散波纹、12 拍声波条与平滑飘落特效
     match scene {
         BotPose::Listening => {
             let (ex, ey) = (ox + 12 * s_full, oy + 6 * s_full);
-            for k in 0..=(f % 4) {
-                let rad = 5 + k * 5;
+            for k in 0..3 {
+                let phase = (f + k * 4) % 12;
+                let rad = 4 + phase * 2;
+                let fade = (255 - phase as u32 * 18).max(40);
                 for dy in -rad..=rad {
                     let dx = ((rad * rad - dy * dy) as f32).sqrt() as i32;
                     if dy.abs() < rad * 3 / 4 {
-                        put_px(img, ex + dx, ey + dy, scale_rgb(MINT, 255 - k as u32 * 50));
+                        put_px(img, ex + dx, ey + dy, scale_rgb(MINT, fade));
                     }
                 }
             }
         }
         BotPose::Thinking => {
             let bx = right.min(l.w - 30);
-            let by = if use_crop {
-                (oy + s_full).max(m)
-            } else {
-                oy + s_full
-            };
-            disc(img, bx - 4, by + 18, 1, DIM);
-            disc(img, bx, by + 13, 2, DIM);
+            let by = (oy + s_full).max(m);
+            if f >= 1 {
+                disc(img, bx - 4, by + 18, 1, scale_rgb(CYAN, 150));
+            }
+            if f >= 2 {
+                disc(img, bx, by + 13, 2, scale_rgb(CYAN, 190));
+            }
             fill(img, bx + 2, by, 24, 10, Rgb([28, 38, 58]));
-            for d in 0..(f % 4) {
-                fill(img, bx + 6 + d * 6, by + 4, 2, 2, AMBER);
+            for d in 0..3 {
+                let lit = ((f - d * 3).rem_euclid(12)) < 7;
+                let c = if lit { AMBER } else { Rgb([68, 58, 36]) };
+                fill(img, bx + 6 + d * 6, by + 4, 2, 2, c);
             }
         }
         BotPose::Talking => {
-            let lens = [[10, 6, 8], [6, 10, 4], [8, 4, 10], [4, 8, 6]][f as usize];
-            for (i, len) in lens.iter().enumerate() {
+            const BARS_12: [[i32; 3]; 12] = [
+                [4, 7, 5],
+                [7, 10, 6],
+                [10, 12, 8],
+                [11, 8, 11],
+                [8, 5, 9],
+                [5, 9, 6],
+                [9, 12, 10],
+                [12, 9, 7],
+                [7, 6, 11],
+                [5, 10, 8],
+                [8, 11, 5],
+                [6, 8, 4],
+            ];
+            for (i, len) in BARS_12[f as usize].iter().enumerate() {
                 let y = oy + 4 * s_full + i as i32 * 5;
-                fill(img, right, y, *len, 2, CYAN);
+                fill(img, right, y, *len, 2, if i == 1 { MINT } else { CYAN });
             }
         }
         BotPose::Happy => {
-            let (sparkle_y0, sparkle_span) = if use_crop {
-                (m + 2, (band_h - 4).max(1))
-            } else {
-                (l.top, l.avail())
-            };
+            let (sparkle_y0, sparkle_span) = (m + 2, (band_h - 4).max(1));
             for i in 0..6 {
                 let (x, y) = star_at(i + 40, l.w, sparkle_span);
-                sparkle(
-                    img,
-                    x,
-                    sparkle_y0 + y,
-                    (i + f) % 3 == 0,
-                    if i % 2 == 0 { AMBER } else { PINK },
-                );
+                let phase = (i * 2 + f) % 6;
+                if phase < 4 {
+                    sparkle(
+                        img,
+                        x,
+                        sparkle_y0 + y,
+                        phase == 1 || phase == 2,
+                        if i % 2 == 0 { AMBER } else { PINK },
+                    );
+                }
             }
         }
         BotPose::Sad => {
             let cx = (ox - 18).max(10);
-            let cy = if use_crop {
-                (oy + 6).max(m + 5)
-            } else {
-                oy + 6
-            };
+            let cy = (oy + 6).max(m + 5);
             disc(img, cx, cy, 5, Rgb([60, 72, 96]));
             disc(img, cx + 6, cy + 1, 4, Rgb([60, 72, 96]));
             disc(img, cx - 6, cy + 2, 3, Rgb([60, 72, 96]));
             for k in 0..3 {
-                let y = cy + 6 + (f * 4 + k * 7) % 20;
+                let y = cy + 6 + (f * 2 + k * 7) % 20;
                 fill(img, cx - 4 + k * 4, y, 1, 3, Rgb([110, 170, 255]));
             }
         }
         BotPose::Surprised => {
-            if f % 2 == 0 {
-                let y = if use_crop {
-                    (oy + s_full).max(m + 1)
-                } else {
-                    oy + s_full
-                };
-                draw_text_5x7(img, right, y, 3, "!", AMBER);
-            }
+            const PULSE: [u32; 12] = [255, 240, 200, 150, 190, 240, 255, 230, 180, 140, 185, 235];
+            let y = (oy + s_full).max(m + 1);
+            draw_text_5x7(img, right, y, 3, "!", scale_rgb(AMBER, PULSE[f as usize]));
         }
         BotPose::GogglesEngrave => {
             let px = right.min(l.w - 26);
-            let py = if use_crop {
-                (floor - 8).max(m)
-            } else {
-                floor - 8
-            };
+            let py = (floor - 8).max(m);
             fill(img, px, py, 24, 6, Rgb([150, 108, 60]));
             fill(img, px, py, 24, 1, Rgb([190, 140, 84]));
-            let burn = 4 + f * 5;
+            let burn = 2 + (f * 17) / 11;
             fill(img, px + 2, py + 3, burn, 1, Rgb([60, 30, 14]));
-            put_px(img, px + 2 + burn, py + 3, AMBER);
+            put_px(
+                img,
+                px + 2 + burn,
+                py + 3,
+                if f % 2 == 0 { WHITE } else { AMBER },
+            );
         }
         BotPose::ApprovalWave => {
-            border_in_band(
-                img,
-                m,
-                2,
-                if f % 2 == 0 { AMBER } else { Rgb([90, 68, 20]) },
-            );
+            const PULSE: [u32; 12] = [255, 230, 195, 155, 125, 110, 125, 155, 195, 230, 250, 255];
+            border_in_band(img, m, 2, scale_rgb(AMBER, PULSE[f as usize]));
         }
         BotPose::MusicGroove => {
             for k in 0..2 {
-                let y = oy + size / 2 - ((f * 6 + k * 12) % 24);
+                let y = oy + size / 2 - ((f * 2 + k * 12) % 24);
                 note(img, (ox - 14).max(2), y, CYAN);
                 note(img, right, y + 6, PINK);
             }
         }
         BotPose::CelebrateDone => {
-            let (conf_y0, conf_span) = if use_crop { (m, band_h) } else { (0, l.h) };
+            let (conf_y0, conf_span) = (m, band_h);
             for i in 0..16 {
                 let (x, y0) = star_at(i + 80, l.w, conf_span);
-                let y = conf_y0 + (y0 + f * 5).rem_euclid(conf_span);
+                let y = conf_y0 + (y0 + f * 2).rem_euclid(conf_span);
                 let c = [AMBER, MINT, PINK, CYAN][(i % 4) as usize];
                 fill(img, x, y, 2, 1, c);
             }
         }
         BotPose::HaltedShield => {
-            hazard_corners_in_band(img, m, 14, frame);
-            border_in_band(img, m, 2, if f % 2 == 0 { RED } else { Rgb([90, 20, 18]) });
+            hazard_corners_in_band(img, m, 14, (frame / 3) % 2);
+            const PULSE: [u32; 12] = [255, 225, 185, 140, 105, 140, 185, 225, 255, 220, 165, 210];
+            border_in_band(img, m, 2, scale_rgb(RED, PULSE[f as usize]));
         }
         BotPose::IdleBlink => {}
     }
@@ -1004,7 +1148,7 @@ fn render_bot(img: &mut RgbImage, scene: BotPose, frame: u8) {
     let ox = (img.width() as i32 - size) / 2;
     let oy = m + (band_h - size) / 2;
     let static_base = render_bot_decorations(img, scene, frame, ox, oy, size, s * 2, true);
-    draw_goggle_bot(img, ox, oy, s, scene, frame);
+    draw_goggle_bot_12(img, ox, oy, s, scene, frame);
     if let Some(base) = &static_base {
         restore_static_bands(img, base, m_u32);
     }
@@ -1054,7 +1198,7 @@ pub fn render_scene_full(
         true,
     );
     let mut full_img = upscale2(&half_img);
-    draw_goggle_bot(&mut full_img, ox_full, oy_full, s_full, scene, frame);
+    draw_goggle_bot_12(&mut full_img, ox_full, oy_full, s_full, scene, frame);
     if full_band_h < 28
         && let Some(base) = &static_half
     {
@@ -1069,7 +1213,7 @@ pub fn upscale2(img: &RgbImage) -> RgbImage {
     RgbImage::from_fn(w * 2, h * 2, |x, y| *img.get_pixel(x / 2, y / 2))
 }
 
-fn encode_gif(frames: &[RgbImage]) -> Result<Vec<u8>, String> {
+fn encode_gif_with_delay(frames: &[RgbImage], delay_ms: u32) -> Result<Vec<u8>, String> {
     let mut out = Vec::with_capacity(16 * 1024);
     {
         let mut encoder = GifEncoder::new_with_speed(&mut out, 10);
@@ -1086,12 +1230,17 @@ fn encode_gif(frames: &[RgbImage]) -> Result<Vec<u8>, String> {
                     rgba,
                     0,
                     0,
-                    Delay::from_numer_denom_ms(FRAME_MS, 1),
+                    Delay::from_numer_denom_ms(delay_ms, 1),
                 ))
                 .map_err(|e| format!("编码画风 GIF 帧失败：{e}"))?;
         }
     }
     Ok(out)
+}
+
+#[cfg(test)]
+fn encode_gif(frames: &[RgbImage]) -> Result<Vec<u8>, String> {
+    encode_gif_with_delay(frames, FRAME_MS)
 }
 
 /// 裁出半分辨率画布垂直居中的中间动画区（去掉顶部与底部各 `static_band_margin_logical(h)` 行，n188）。
@@ -1117,7 +1266,8 @@ pub fn scene_gif(
     logical: (u32, u32),
     full: bool,
 ) -> Result<Vec<u8>, String> {
-    let frames: Vec<RgbImage> = (0..FRAMES)
+    let (frame_count, delay_ms) = style_timing(style, logical_uses_cropped_band(logical));
+    let frames: Vec<RgbImage> = (0..frame_count)
         .map(|f| {
             if full {
                 render_scene_full(style, scene, f, logical)
@@ -1126,7 +1276,7 @@ pub fn scene_gif(
             }
         })
         .collect();
-    encode_gif(&frames)
+    encode_gif_with_delay(&frames, delay_ms)
 }
 
 /// 刷入设备画风包的裁剪版全屏宽场景 GIF（n188）：只保留垂直居中的中间动画区（高度 = `屏高 - 2×m`），
@@ -1136,11 +1286,12 @@ pub fn cropped_scene_gif(
     scene: BotPose,
     logical: (u32, u32),
 ) -> Result<Vec<u8>, String> {
+    let (frame_count, delay_ms) = style_timing(style, logical_uses_cropped_band(logical));
     let m_full = static_band_margin_logical(logical.1) * 2;
-    let frames: Vec<RgbImage> = (0..FRAMES)
+    let frames: Vec<RgbImage> = (0..frame_count)
         .map(|f| crop_middle_band_full(&render_scene_full(style, scene, f, logical), m_full))
         .collect();
-    encode_gif(&frames)
+    encode_gif_with_delay(&frames, delay_ms)
 }
 
 /// 雕刻时刀路预览卡（屏幕中央半屏）四周的全屏框，半分辨率画。
@@ -1187,7 +1338,8 @@ pub fn render_backdrop(style: ScreenCardStyle, w: u32, h: u32) -> RgbImage {
             }
         }
         ScreenCardStyle::GoggleBot => {
-            bot_background_with_band(&mut img, 0, m);
+            let (total_frames, _) = style_timing(ScreenCardStyle::GoggleBot, use_crop);
+            bot_background_with_band(&mut img, 0, m, total_frames);
             let static_base = if use_crop { Some(img.clone()) } else { None };
             for x in wx - 2..wx + ww + 2 {
                 put_px(&mut img, x, wy - 2, MINT);
@@ -1199,14 +1351,25 @@ pub fn render_backdrop(style: ScreenCardStyle, w: u32, h: u32) -> RgbImage {
             }
             let s = ((wx - 6) / 26).clamp(1, 2);
             if !use_crop || (ih / 2 - 13 * s >= m && ih / 2 + 13 * s <= ih - m) {
-                draw_goggle_bot(
-                    &mut img,
-                    (wx - 26 * s) / 2,
-                    ih / 2 - 13 * s,
-                    s,
-                    BotPose::GogglesEngrave,
-                    0,
-                );
+                if use_crop {
+                    draw_goggle_bot_12(
+                        &mut img,
+                        (wx - 26 * s) / 2,
+                        ih / 2 - 13 * s,
+                        s,
+                        BotPose::GogglesEngrave,
+                        0,
+                    );
+                } else {
+                    draw_goggle_bot(
+                        &mut img,
+                        (wx - 26 * s) / 2,
+                        ih / 2 - 13 * s,
+                        s,
+                        BotPose::GogglesEngrave,
+                        0,
+                    );
+                }
             }
             if use_crop {
                 if wy - 9 >= m {

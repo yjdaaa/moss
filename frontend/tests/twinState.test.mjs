@@ -107,7 +107,7 @@ test("parseGcodeToolpath 正确区分 G0 空移与 G1 出光段并计算包络�
   );
 });
 
-test("parseGcodeToolpath 支持 G91 相对坐标与 G92 坐标偏置", () => {
+test("parseGcodeToolpath 支持 G91 相对坐标与 G92 原点偏移（不瞬移物理位置）", () => {
   const gcode = [
     "G90",
     "G0 X10 Y10",
@@ -122,8 +122,8 @@ test("parseGcodeToolpath 支持 G91 相对坐标与 G92 坐标偏置", () => {
   const tp = parseGcodeToolpath(gcode);
   assert.equal(tp.segments.length, 3);
   assert.deepEqual(tp.segments[1].to, { x: 15, y: 5, z: 0 });
-  assert.deepEqual(tp.segments[2].from, { x: 0, y: 0, z: 0 });
-  assert.deepEqual(tp.segments[2].to, { x: 20, y: 10, z: 0 });
+  assert.deepEqual(tp.segments[2].from, { x: 15, y: 5, z: 0 });
+  assert.deepEqual(tp.segments[2].to, { x: 35, y: 15, z: 0 });
 });
 
 test("parseGrblStatusReport 解析 MPos、WCO 换算 WPos、缓冲 Bf、转速功率 FS 与阻塞引脚 Pn", () => {

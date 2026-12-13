@@ -39,10 +39,10 @@ pub use probe::{
 };
 pub use protocol::{
     AxisHoming, MAX_GCODE_LINE_BYTES, MachineActivity, MachineFeatures, MachineLimits,
-    PreparedGcode, SdProgress, StatusReport, extract_device_explanation, is_reset_banner,
-    laser_off_on_alarm_warning, parse_fluidnc_yaml, parse_grbl_laser_mode,
-    parse_grbl_settings_limits, parse_grbl_spindle_max, parse_status_report, prepare_gcode_lines,
-    strip_gcode_comments, validate_gcode_line,
+    PreparedGcode, SdProgress, StatusReport, block_delete_or_percent_reason,
+    extract_device_explanation, is_reset_banner, laser_off_on_alarm_warning, parse_fluidnc_yaml,
+    parse_grbl_laser_mode, parse_grbl_settings_limits, parse_grbl_spindle_max, parse_status_report,
+    prepare_gcode_lines, strip_gcode_comments, validate_gcode_line,
 };
 pub use transport::{
     ConnectionSpec, DEFAULT_TCP_CONNECT_TIMEOUT, DeviceTransport, FLUIDNC_CHANNEL_RX_WINDOW,

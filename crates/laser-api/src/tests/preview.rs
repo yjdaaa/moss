@@ -6132,6 +6132,9 @@ fn option_a_traced_single_parse_and_mixed_three_layer_direct_ir_match_reference(
         "(a (b) M8",
         "M (c) 3 F 3 0 0 0 ; M7",
         "  \u{3000}$110=3000 M8",
+        "[ESP700]/sd/M8_X500.gcode",
+        "(note ; ok) [ESP401]P=130 T=F V=999 M8",
+        "\x01[ESP220]/sd/M7_X100.gcode",
         long_m8.as_str(),
         long_m3.as_str(),
     ] {
@@ -6140,4 +6143,34 @@ fn option_a_traced_single_parse_and_mixed_three_layer_direct_ir_match_reference(
         let legacy = crate::resume::parse_gcode_words(line);
         assert_eq!(fast, legacy, "固件词法器与 parse_gcode_words 分歧: {line}");
     }
+}
+
+#[test]
+fn m3_feed_scan_catches_g18_g19_k_arcs_and_ignores_axis_free_g1_f_setup() {
+    // 1) G18 (XZ 平面) M3 仅带 K 偏移的整圆：X 轴最高切向速度等于 F=4000，高于固件上限 3000 时必须拦截
+    let g18_k_arc = "G21 G90 G18 M3 S800 F4000\nG2 K10\nM5\n";
+    let scan_g18 =
+        crate::scan_gcode_active_laser_feeds(g18_k_arc.lines(), Some(3000.0), Some(3000.0));
+    assert!(
+        scan_g18.m3_overspeed.is_some(),
+        "G18 K 整圆在 X 轴速度达 4000 > 3000 时必须触发真 M3 超速拦截"
+    );
+
+    // 2) G19 (YZ 平面) M3 仅带 K 偏移的整圆：Y 轴最高切向速度等于 F=4000，高于 Y 上限 3000 时必须拦截
+    let g19_k_arc = "G21 G90 G19 M3 S800 F4000\nG3 K10\nM5\n";
+    let scan_g19 =
+        crate::scan_gcode_active_laser_feeds(g19_k_arc.lines(), Some(6000.0), Some(3000.0));
+    assert!(
+        scan_g19.m3_overspeed.is_some(),
+        "G19 K 整圆在 Y 轴速度达 4000 > 3000 时必须触发真 M3 超速拦截"
+    );
+
+    // 3) `M3 S800` 后单独设置 `G1 F5000`（无任何坐标移动字），实际切割行前已降为 `F2000`：不得误报超速
+    let setup_only = "G21 G90\nM3 S800\nG1 F5000\nG1 X20 Y0 F2000\nM5\n";
+    let scan_setup =
+        crate::scan_gcode_active_laser_feeds(setup_only.lines(), Some(3000.0), Some(3000.0));
+    assert!(
+        scan_setup.m3_overspeed.is_none(),
+        "无移动坐标字的 G1 F 预设行不得误触发 M3 超速拒发"
+    );
 }

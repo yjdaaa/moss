@@ -49,13 +49,16 @@ import { drawEstopContexts, estopTargetArgs } from "../globalEstop.js";
 import { usePageEmergencyStop } from "../usePageEstop.js";
 import { applyJobPoll, startJobPolling } from "../approvalJobMonitor.js";
 import { TERMINAL_STATUSES } from "../state/statusNormalize.js";
-import { manualParamsPayload, workbenchResumeSendPrompt } from "../workbenchParams.js";
+import { manualParamsPayload, runExclusive, workbenchResumeSendPrompt } from "../workbenchParams.js";
 import { canResumeJob, getResumeStartLine, sendProgressFromResult } from "../estopResumeState.js";
 import { applyImagePreset } from "../qualityPresets.js";
 import { useEngraveRoute } from "../useEngraveRoute.js";
 import {
   MACHINE_FEATURES_EVENT,
+  connectedTargetMismatch,
   connectionSummaryView,
+  connectionTargetKey,
+  describeConnectedTargetKey,
   resolveAirAssistCapability,
   resolveSoftLimitSendWarning,
 } from "../deviceConnection.js";
@@ -277,6 +280,11 @@ export function DrawPage({
   void featuresTick;
   const airCapability = resolveAirAssistCapability(form, connectionStatus);
   const formRef = useRef(form);
+  formRef.current = form;
+  const connectionStatusRef = useRef(connectionStatus);
+  connectionStatusRef.current = connectionStatus;
+  const resumeFlowRef = useRef(false);
+  const framingFlowRef = useRef(false);
   const persistedRef = useRef({});
   const inFlightJobsRef = useRef(new Map());
   const workflowIdRef = useRef(workflowId);
@@ -1160,6 +1168,27 @@ export function DrawPage({
     }
   }
 
+  function blockIfDrawDeviceUnavailable(title) {
+    const liveForm = formRef.current;
+    const liveStatus = connectionStatusRef.current;
+    const elsewhereKey = connectedTargetMismatch(liveStatus, liveForm);
+    if (elsewhereKey) {
+      const { modeLabel, targetText } = describeConnectedTargetKey(elsewhereKey);
+      const selected = drawTargetReady(liveForm) ? drawTargetLabel(liveForm) : "未填写完整的通道";
+      const msg = `当前连着的是${modeLabel} ${targetText}，但所选通道是 ${selected}。请在连接面板切回已连接的通道，或先连接所选通道后再试。`;
+      setStatus(msg);
+      void showAlert(msg, { title, tone: "warning" });
+      return true;
+    }
+    if (isExternalMachineBusy(liveStatus, inFlightJobsRef.current.size > 0)) {
+      const reason = externalMachineBusyReason(liveStatus);
+      setStatus(reason);
+      void showAlert(reason, { title: "激光机正在运行", tone: "warning" });
+      return true;
+    }
+    return false;
+  }
+
   function openSendConfirmation() {
     if (!workflowId) return;
     if (previewStale) {
@@ -1178,6 +1207,7 @@ export function DrawPage({
       setStatus("当前预览不可发送：材料参数未验证或服务端未提供 confirm_send");
       return;
     }
+    if (blockIfDrawDeviceUnavailable("发送失败 · 所选通道未连接")) return;
     if (!canSubmitConfirmSend(repeatSend)) {
       setStatus("相同图案再次发送前，请勾选“已移动材料或原点”");
     }
@@ -1185,7 +1215,8 @@ export function DrawPage({
   }
 
   async function confirmSend(offlineSd = false) {
-    if (!workflowId || !hostReady) {
+    const form = formRef.current;
+    if (!workflowId || !drawTargetReady(form)) {
       setStatus(workflowId ? drawTargetMissingText(form) : "请先生成预览");
       return;
     }
@@ -1203,6 +1234,10 @@ export function DrawPage({
       return;
     }
     if (inFlightJobsRef.current.has(workflowId)) return;
+    if (blockIfDrawDeviceUnavailable("发送失败 · 所选通道未连接")) {
+      setConfirmOpen(false);
+      return;
+    }
     setFramingNote("");
     setBusy(true);
     setStatus(offlineSd ? "提交脱机离线加工..." : "提交确认发送...");
@@ -1266,6 +1301,8 @@ export function DrawPage({
   }
 
   async function resumeWorkflow() {
+    if (inFlightJobsRef.current.has(workflowId)) return undefined;
+    return runExclusive(resumeFlowRef, async () => {
     if (!workflowId || !hostReady) {
       setStatus(workflowId ? drawTargetMissingText(form) : "请先生成预览");
       return;
@@ -1281,6 +1318,8 @@ export function DrawPage({
     const sendProgress = sendProgressFromResult(result?.result?.send_result);
     if (!canResumeJob(sendProgress, result?.result?.status)) return;
     if (inFlightJobsRef.current.has(workflowId)) return;
+    if (blockIfDrawDeviceUnavailable("断点续雕失败 · 所选通道未连接")) return;
+    const expectedTargetKey = connectionTargetKey(formRef.current);
 
     const startLine = getResumeStartLine(sendProgress);
     const safetyWarning = resolveSoftLimitSendWarning(form, undefined, connectionStatus);
@@ -1309,18 +1348,27 @@ export function DrawPage({
       setStatus("确认期间画布或参数已变更，已拦截断点续雕，请先重新生成预览");
       return;
     }
+    if (inFlightJobsRef.current.has(workflowId)) return;
+    if (blockIfDrawDeviceUnavailable("断点续雕失败 · 所选通道未连接")) return;
+    const liveForm = formRef.current;
+    if (connectionTargetKey(liveForm) !== expectedTargetKey || !drawTargetReady(liveForm)) {
+      const msg = "确认期间目标设备已变更，已拦截断点续雕，请核对设备后再试";
+      setStatus(msg);
+      void showAlert(msg, { title: "目标设备已变更 · 拦截续雕", tone: "warning" });
+      return;
+    }
 
     setFramingNote("");
     setBusy(true);
     setStatus(`正在从第 ${startLine} 行发起断点续雕...`);
-    const inFlight = { jobId: workflowId, target: estopTargetArgs(form) };
+    const inFlight = { jobId: workflowId, target: estopTargetArgs(liveForm) };
     inFlightJobsRef.current.set(workflowId, inFlight);
     try {
       const res = await postJson("/api/workflow", {
         action: "resume",
         workflow_id: workflowId,
         confirmed: true,
-        ...drawConnectionPayload(form),
+        ...drawConnectionPayload(liveForm),
         run_in_background: true,
         wait_for_response: true,
       });
@@ -1361,10 +1409,13 @@ export function DrawPage({
       if (!inFlight.stop) inFlightJobsRef.current.delete(workflowId);
       setBusy(false);
     }
+    });
   }
 
   async function runFraming() {
-    if (busy) return;
+    if (busy || framingBusy) return undefined;
+    return runExclusive(framingFlowRef, async () => {
+      if (busy || framingBusy) return;
     if (previewStale) {
       setStatus("画布或参数已改动，请先重新生成预览后再走边框");
       return;
@@ -1373,6 +1424,8 @@ export function DrawPage({
       setStatus(drawTargetMissingText(form));
       return;
     }
+    if (blockIfDrawDeviceUnavailable("走边框失败 · 所选通道未连接")) return;
+    const expectedTargetKey = connectionTargetKey(formRef.current);
     // 两点对位结果的范围相对第 2 个标记点（frame_mm，可为负）；普通画板任务以激光头为左下角
     const extent = drawFramingExtent(result?.result);
     if (!extent) {
@@ -1408,6 +1461,13 @@ export function DrawPage({
       setStatus("确认期间画布或参数已变更，已拦截走边框，请先重新生成预览");
       return;
     }
+    if (blockIfDrawDeviceUnavailable("走边框失败 · 所选通道未连接")) return;
+    if (connectionTargetKey(formRef.current) !== expectedTargetKey || !drawTargetReady(formRef.current)) {
+      const msg = "确认期间目标设备已变更，已拦截走边框，请核对设备后再试";
+      setStatus(msg);
+      void showAlert(msg, { title: "目标设备已变更 · 拦截走边框", tone: "warning" });
+      return;
+    }
     setBusy(true);
     setFramingBusy(true);
     setFramingNote("正在沿作品外框移动激光头对位（激光关闭）…");
@@ -1430,6 +1490,7 @@ export function DrawPage({
       setFramingBusy(false);
       setBusy(false);
     }
+    });
   }
 
   // 顶栏常驻急停（2026-11-05）：只走 `/api/safe-action` 实时 0x18，绝不退化为 workflow cancel。
@@ -1437,7 +1498,7 @@ export function DrawPage({
   // 或任务通道挂起，此时按任务编号失败后改用本页设备目标新开连接写 0x18（`usePageEmergencyStop`）。
   // 隐藏画板只补发给尚在提交或跟踪中的原设备，当前页面仍可同时处理自己的设备。
   usePageEmergencyStop(
-    () => drawEstopContexts({ active, target: estopTargetArgs(form), inFlight: inFlightJobsRef.current.values() }),
+    () => drawEstopContexts({ active, target: estopTargetArgs(form), connectionStatus, inFlight: inFlightJobsRef.current.values() }),
     (outcome) => {
       const message = outcome.kind === "sent"
         ? `${outcome.message || "急停 0x18 已发送"}。软件急停不代表物理停机，请到设备旁确认；必要时按实体急停。`

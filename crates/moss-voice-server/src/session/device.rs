@@ -424,11 +424,19 @@ impl<'a> Session<'a> {
                         && guard.can_write_now()
                     {
                         let now = Instant::now();
-                        self.screen.preview_hold = Some(PreviewHold {
+                        let subtitle = busy_card
+                            .as_deref()
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(|card| format!("[预览] {card}"));
+                        self.screen.set_preview_hold(Some(PreviewHold {
                             url: hold_url,
+                            subtitle,
                             until: now + self.shared.config.preview_hold_duration,
                             next_refresh: now + self.shared.config.preview_hold_interval,
-                        });
+                            paused_by_speech: false,
+                            stash_epoch: 0,
+                        }));
                         if let Some(card) = busy_card {
                             if self.busy() {
                                 self.screen.pending_oled_preview = Some(card);
@@ -802,7 +810,7 @@ impl<'a> Session<'a> {
         card: String,
         guard: &crate::ConfirmedWriteGuard,
     ) -> Result<bool, String> {
-        self.screen.preview_hold = None;
+        self.screen.set_preview_hold(None);
         if matches!(self.phase, Phase::Listening(_)) {
             self.event("向小智 OLED 屏幕静默刷新雕刻预览参数字幕");
             self.send_stt_guarded(socket, format!("[预览] {card}"), guard, true)
@@ -852,7 +860,7 @@ impl<'a> Session<'a> {
                 return Ok(());
             }
             if ack.send(Ok(crate::DeviceDelivery::Queued)).is_ok() {
-                self.screen.preview_hold = None;
+                self.screen.set_preview_hold(None);
                 self.screen.pending_oled_preview = Some(card);
                 self.event("已暂存小智 OLED 雕刻预览文字卡（本轮语音播完后自动上屏）");
             }
@@ -2580,11 +2588,15 @@ impl<'a> Session<'a> {
                         self.shared.http_port
                     );
                     let now = Instant::now();
-                    self.screen.preview_hold = Some(PreviewHold {
+                    let subtitle = (!clean_card.is_empty()).then(|| format!("[预览] {clean_card}"));
+                    self.screen.set_preview_hold(Some(PreviewHold {
                         url: url.clone(),
+                        subtitle,
                         until: now + self.shared.config.preview_hold_duration,
                         next_refresh: now + self.shared.config.preview_hold_interval,
-                    });
+                        paused_by_speech: false,
+                        stash_epoch: 0,
+                    }));
                     self.event("向小智彩屏推送激光预览缩略图");
                     self.send_quiet_device_call(
                         socket,
@@ -2601,7 +2613,7 @@ impl<'a> Session<'a> {
                     }
                     return Ok(());
                 }
-                self.screen.preview_hold = None;
+                self.screen.set_preview_hold(None);
                 // 普通单色 OLED（`monochrome: true`）或未启用彩屏图片工具的官方固件：自动降级为滚动文字预览卡
                 let card = if clean_card.is_empty() {
                     "激光雕刻预览已就绪".to_owned()

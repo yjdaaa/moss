@@ -223,7 +223,7 @@ impl<'a> Session<'a> {
         }
         if let Some(reason) = interrupted {
             self.screen.pending_oled_preview = None;
-            self.screen.preview_hold = None;
+            self.screen.set_preview_hold(None);
             self.pump.clear();
             self.event(format!("播放被打断（{reason}）：已播 {} 帧", stats.frames));
         } else {

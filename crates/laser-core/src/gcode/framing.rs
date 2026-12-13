@@ -133,6 +133,7 @@ pub fn burn_hull(text: &str) -> Option<Vec<(f64, f64)>> {
     let mut y = 0.0_f64;
     let mut feed = 0.0_f64;
     let mut power = 0.0_f64;
+    let mut unit = 1.0_f64;
     let mut motion = 0_i32;
     let mut spindle = 5_i32;
     let mut absolute = true;
@@ -158,15 +159,19 @@ pub fn burn_hull(text: &str) -> Option<Vec<(f64, f64)>> {
 
     for line in text.lines() {
         let mut any_word = false;
+        let mut has_g20 = false;
+        let mut has_g21 = false;
         let mut has_g92 = false;
+        let mut has_g92_reset = false;
         let mut has_g4 = false;
-        let mut first_x: Option<f64> = None;
-        let mut first_y: Option<f64> = None;
+        let mut block_f: Option<f64> = None;
         let mut i_val: Option<f64> = None;
         let mut j_val: Option<f64> = None;
+        let mut k_val: Option<f64> = None;
         let mut r_val: Option<f64> = None;
         let mut x_cnt = 0usize;
         let mut y_cnt = 0usize;
+        let mut has_z = false;
         let mut last_x = 0.0_f64;
         let mut last_y = 0.0_f64;
         let mut rel_dx = 0.0_f64;
@@ -177,36 +182,38 @@ pub fn burn_hull(text: &str) -> Option<Vec<(f64, f64)>> {
             match l {
                 b'G' => {
                     let r = v.round();
-                    if r == 0.0 || r == 1.0 || r == 2.0 || r == 3.0 {
-                        motion = v as i32;
-                    } else if r == 90.0 {
-                        absolute = true;
-                    } else if r == 91.0 {
-                        absolute = false;
-                    } else if r == 92.0 {
-                        has_g92 = true;
-                    } else if r == 4.0 {
-                        has_g4 = true;
+                    if (v - r).abs() < 1e-9 {
+                        match r as i32 {
+                            0..=3 => motion = r as i32,
+                            4 => has_g4 = true,
+                            20 => has_g20 = true,
+                            21 => has_g21 = true,
+                            90 => absolute = true,
+                            91 => absolute = false,
+                            92 => has_g92 = true,
+                            _ => {}
+                        }
+                    } else {
+                        let tenths = (v * 10.0).round();
+                        if (v * 10.0 - tenths).abs() < 1e-6 && matches!(tenths as i32, 921 | 922) {
+                            has_g92_reset = true;
+                        }
                     }
                 }
                 b'M' if (3.0..=5.0).contains(&v) => spindle = v as i32,
-                b'F' => feed = v,
+                b'F' => block_f = Some(v),
                 b'S' => power = v,
                 b'I' => i_val = Some(v),
                 b'J' => j_val = Some(v),
+                b'K' => k_val = Some(v),
                 b'R' => r_val = Some(v),
+                b'Z' => has_z = true,
                 b'X' => {
-                    if first_x.is_none() {
-                        first_x = Some(v);
-                    }
                     x_cnt += 1;
                     last_x = v;
                     rel_dx += v;
                 }
                 b'Y' => {
-                    if first_y.is_none() {
-                        first_y = Some(v);
-                    }
                     y_cnt += 1;
                     last_y = v;
                     rel_dy += v;
@@ -217,22 +224,49 @@ pub fn burn_hull(text: &str) -> Option<Vec<(f64, f64)>> {
         if !any_word {
             continue;
         }
+        if has_g20 {
+            unit = 25.4;
+        }
+        if has_g21 {
+            unit = 1.0;
+        }
+        if let Some(f) = block_f {
+            feed = f * unit;
+        }
+        if has_g92_reset {
+            ox = 0.0;
+            oy = 0.0;
+            continue;
+        }
         if has_g92 {
-            if let Some(v) = first_x {
-                ox = x - v;
+            if x_cnt > 0 {
+                ox = x - last_x * unit;
             }
-            if let Some(v) = first_y {
-                oy = y - v;
+            if y_cnt > 0 {
+                oy = y - last_y * unit;
+            }
+            // 只带 Z 的 `G92 Z0` 不动 XY 原点；X、Y、Z 都没给时才按“当前位置为原点”处理（与孪生 twin_bundle 同口径，2026-12-12）
+            if x_cnt == 0 && y_cnt == 0 && !has_z {
+                ox = x;
+                oy = y;
             }
             continue;
         }
         let px = x;
         let py = y;
         if x_cnt > 0 {
-            x = if absolute { last_x + ox } else { x + rel_dx };
+            x = if absolute {
+                ox + last_x * unit
+            } else {
+                x + rel_dx * unit
+            };
         }
         if y_cnt > 0 {
-            y = if absolute { last_y + oy } else { y + rel_dy };
+            y = if absolute {
+                oy + last_y * unit
+            } else {
+                y + rel_dy * unit
+            };
         }
         if has_g4 {
             continue;
@@ -250,17 +284,21 @@ pub fn burn_hull(text: &str) -> Option<Vec<(f64, f64)>> {
             continue;
         }
         if motion == 2 || motion == 3 {
-            // 仅按解析出的实际圆弧词判断是否有真实出光圆弧（大小写不敏感、忽略注释，支持单轴 I/J 省略零轴的整圆）
+            // 仅按解析出的实际圆弧词判断是否有真实出光圆弧（大小写不敏感、忽略注释，支持单轴 I/J/K 省略零轴的整圆）
             let chord = (x - px).hypot(y - py);
-            let has_ij_full = (i_val.is_some() || j_val.is_some())
-                && i_val.unwrap_or(0.0).is_finite()
-                && j_val.unwrap_or(0.0).is_finite()
-                && i_val.unwrap_or(0.0).hypot(j_val.unwrap_or(0.0)) > 0.0;
+            let i = i_val.unwrap_or(0.0);
+            let j = j_val.unwrap_or(0.0);
+            let k = k_val.unwrap_or(0.0);
+            let has_ijk_full = (i_val.is_some() || j_val.is_some() || k_val.is_some())
+                && i.is_finite()
+                && j.is_finite()
+                && k.is_finite()
+                && (i * i + j * j + k * k) > 0.0;
             let has_r_arc = matches!(
                 r_val,
-                Some(r) if r.abs() > 0.0 && chord <= 2.0 * r.abs() && (chord > 0.0 || r < 0.0)
+                Some(r) if r.abs() > 0.0 && chord <= 2.0 * (r.abs() * unit) && (chord > 0.0 || r < 0.0)
             );
-            if chord > 0.0 || has_ij_full || has_r_arc {
+            if chord > 0.0 || has_ijk_full || has_r_arc {
                 return None;
             }
             continue;

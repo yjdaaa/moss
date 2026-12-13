@@ -78,10 +78,11 @@ impl JobProgress {
 /// 按固件口径找字：括号与 `;` 注释之外的每个字母都是字地址（紧凑写法 `G1X10S500`、注释之后的 `)S500` 同样识别），
 /// 数值按固件剥掉空白与括号注释后的读法换算（`S2 00` 是 S200，2026-12-11）；`$` 开头的系统指令原样保留。
 pub fn rescale_gcode_line_s(line: &str, scale_factor: f64) -> String {
-    if (scale_factor - 1.0).abs() < 1e-6
-        || scale_factor <= 0.0
-        || line.trim_start().starts_with('$')
-    {
+    if (scale_factor - 1.0).abs() < 1e-6 || scale_factor <= 0.0 {
+        return line.to_string();
+    }
+    let stripped = crate::strip_gcode_comments(line);
+    if stripped.starts_with(['$', '[']) {
         return line.to_string();
     }
     let bytes = line.as_bytes();
@@ -306,11 +307,13 @@ impl<T: DeviceTransport> JobWorker<T> {
             .is_some_and(|f| f.use_line_numbers)
             && !prepared_lines.is_empty()
             && prepared_lines.iter().enumerate().all(|(idx, line)| {
-                let trimmed = line.trim_start();
+                let trimmed = line.trim_start_matches(|c: char| c <= ' ' || c.is_whitespace());
+                let stripped = crate::strip_gcode_comments(line);
                 !trimmed.is_empty()
-                    && !trimmed.starts_with('$')
-                    && !trimmed.starts_with(';')
-                    && !trimmed.starts_with(['N', 'n'])
+                    && !trimmed.starts_with(['$', '[', ';', 'N', 'n'])
+                    && !stripped.starts_with(['$', '['])
+                    && (dry_run.is_none()
+                        || crate::detect_dry_run_blocked_line_for_transport(line).is_none())
                     && format!("N{} {line}", idx + 1).len() <= crate::MAX_GCODE_LINE_BYTES
             });
 

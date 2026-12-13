@@ -710,7 +710,7 @@ function SettingsModalBody({
                     checked={hideTopPills}
                     onChange={(e) => handleHideTopPillsChange(e.target.checked)}
                   />
-                  <span>{hasDesktopSession() ? "隐藏右上角状态胶囊（硬件 / 小智 / 审批）" : "隐藏右上角状态胶囊（硬件 / 小智）"}</span>
+                  <span>{hasDesktopSession() ? "隐藏右上角状态胶囊（雕刻机 / 内置服务 / 小智 / 审批）" : "隐藏右上角状态胶囊（雕刻机 / 小智）"}</span>
                 </label>
                 <div className="settings-box-4" style={{ marginTop: "6px", marginBottom: 0 }}>
                   {hasDesktopSession() ? "不影响常驻急停按钮与新审批弹窗。" : "不影响常驻急停按钮。"}

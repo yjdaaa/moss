@@ -526,173 +526,63 @@ impl ApiService {
                         &launching_for_opener,
                         &target_desc,
                     );
-                    let try_borrow_existing =
-                        || -> Option<Box<dyn laser_device::DeviceTransport>> {
-                            let active_hit = active_for_opener
+                    let try_borrow_existing = |allow_idle_persistent: bool| -> Option<
+                        Box<dyn laser_device::DeviceTransport>,
+                    > {
+                        let active_hit = active_for_opener
+                            .lock()
+                            .unwrap_or_else(|poisoned| poisoned.into_inner())
+                            .values()
+                            .find(|j| {
+                                laser_device::targets_match_canonical(&j.target, &target_desc)
+                            })
+                            .cloned();
+                        if let Some(busy) = active_hit {
+                            let _ = mark_job_cancelled_in_memory(
+                                &active_for_opener,
+                                &launching_for_opener,
+                                &busy.workflow_id,
+                            );
+                            busy.cancel.cancel();
+                            return Some(Box::new(crate::jobs::SharedRealtimeOnlyTransport::new(
+                                busy.transport.clone(),
+                            ))
+                                as Box<dyn laser_device::DeviceTransport>);
+                        }
+                        let short_io_hit =
+                            crate::jobs::short_io_get(&short_io_for_opener, &target_desc);
+                        if let Some(entry) = short_io_hit {
+                            if let Some(uncertain) = uncertain_for_opener
                                 .lock()
                                 .unwrap_or_else(|poisoned| poisoned.into_inner())
                                 .values()
                                 .find(|j| {
                                     laser_device::targets_match_canonical(&j.target, &target_desc)
                                 })
-                                .cloned();
-                            if let Some(busy) = active_hit {
-                                let _ = mark_job_cancelled_in_memory(
-                                    &active_for_opener,
-                                    &launching_for_opener,
-                                    &busy.workflow_id,
-                                );
-                                busy.cancel.cancel();
-                                return Some(
-                                    Box::new(crate::jobs::SharedRealtimeOnlyTransport::new(
-                                        busy.transport.clone(),
-                                    ))
-                                        as Box<dyn laser_device::DeviceTransport>,
-                                );
-                            }
-                            let short_io_hit =
-                                crate::jobs::short_io_get(&short_io_for_opener, &target_desc);
-                            if let Some(entry) = short_io_hit {
-                                if let Some(uncertain) = uncertain_for_opener
-                                    .lock()
-                                    .unwrap_or_else(|poisoned| poisoned.into_inner())
-                                    .values()
-                                    .find(|j| {
-                                        laser_device::targets_match_canonical(
-                                            &j.target,
-                                            &target_desc,
-                                        )
-                                    })
-                                    .cloned()
-                                {
-                                    uncertain.cancel.cancel();
-                                }
-                                return Some(Box::new(
-                                    crate::jobs::SharedRealtimeOnlyTransport::with_short_io_stamp(
-                                        entry.transport,
-                                        entry.estop_written_at,
-                                    ),
-                                )
-                                    as Box<dyn laser_device::DeviceTransport>);
-                            }
-                            let uncertain_hit = uncertain_for_opener
-                                .lock()
-                                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                                .values()
-                                .find(|j| {
-                                    laser_device::targets_match_canonical(&j.target, &target_desc)
-                                })
-                                .cloned();
-                            if let Some(uncertain) = uncertain_hit {
+                                .cloned()
+                            {
                                 uncertain.cancel.cancel();
-                                if let Some(existing) = uncertain.current_handle() {
-                                    if let Some(wait_guard) = uncertain.try_claim_banner_wait() {
-                                        if let Some(guard) =
-                                            crate::jobs::register_short_io_target_if_vacant(
-                                                &short_io_for_opener,
-                                                &target_desc,
-                                                existing.clone(),
-                                            )
-                                        {
-                                            *short_io_guard_for_opener
-                                                .lock()
-                                                .unwrap_or_else(|poisoned| poisoned.into_inner()) =
-                                                Some(guard);
-                                            return Some(Box::new(
-                                                crate::jobs::UncertainBannerTrackingTransport {
-                                                    inner: existing,
-                                                    uncertain: uncertain.clone(),
-                                                    alerts: manual_air_off_alerts_for_opener
-                                                        .clone(),
-                                                    _wait_guard: wait_guard,
-                                                },
-                                            )
-                                                as Box<dyn laser_device::DeviceTransport>);
-                                        }
-                                        drop(wait_guard);
-                                    }
-                                    return Some(Box::new(
-                                        crate::jobs::SharedRealtimeOnlyTransport::new(existing),
-                                    )
-                                        as Box<dyn laser_device::DeviceTransport>);
-                                }
                             }
-                            if !has_custom_factory {
-                                let taken = {
-                                    let mut p_guard = persistent_for_opener
-                                        .lock()
-                                        .unwrap_or_else(|poisoned| poisoned.into_inner());
-                                    if p_guard.as_ref().is_some_and(|cur| {
-                                        laser_device::targets_match_canonical(
-                                            &cur.canonical_target,
-                                            &target_desc,
-                                        )
-                                    }) {
-                                        p_guard.take()
-                                    } else {
-                                        None
-                                    }
-                                };
-                                if let Some(session) = taken {
-                                    // 从 `persistent_session` 独占取出的长连接句柄（本机无任何并发活动任务或顺序写线程）：
-                                    // 急停直接走底层实时裸通道写 `0x18` 并等待复位横幅，不永久锁存顺序写端，
-                                    // 使旁观 USB 串口按急停后仍能刷新实时状态并保留已打开串口（无需重新开关串口触发 DTR）。
-                                    struct ExclusivePersistentRealtimeTransport(
-                                        std::sync::Arc<dyn laser_device::DeviceTransport>,
-                                    );
-                                    impl laser_device::DeviceTransport for ExclusivePersistentRealtimeTransport {
-                                        fn write_line(&self, line: &str) -> Result<(), String> {
-                                            self.0.write_line(line)
-                                        }
-                                        fn write_realtime(
-                                            &self,
-                                            command: laser_device::RealtimeCommand,
-                                        ) -> Result<(), String>
-                                        {
-                                            self.0.write_realtime(command)
-                                        }
-                                        fn send_latched_emergency_stop(
-                                            &self,
-                                        ) -> Result<(), String>
-                                        {
-                                            self.0.write_realtime(
-                                                laser_device::RealtimeCommand::EmergencyStop,
-                                            )
-                                        }
-                                        fn read_line(&self) -> Result<Option<String>, String> {
-                                            self.0.read_line()
-                                        }
-                                        fn read_line_timeout(
-                                            &self,
-                                            timeout: std::time::Duration,
-                                        ) -> Result<Option<String>, String>
-                                        {
-                                            self.0.read_line_timeout(timeout)
-                                        }
-                                        fn raw_abort_handle(
-                                            &self,
-                                        ) -> Option<Box<dyn Fn() -> Result<(), String> + Send + Sync>>
-                                        {
-                                            self.0.raw_abort_handle()
-                                        }
-                                        fn default_rx_buffer_size(&self) -> usize {
-                                            self.0.default_rx_buffer_size()
-                                        }
-                                        fn dry_run_policy(
-                                            &self,
-                                        ) -> Option<laser_device::DryRunPolicy>
-                                        {
-                                            self.0.dry_run_policy()
-                                        }
-                                        fn is_shared_realtime_only(&self) -> bool {
-                                            self.0.is_shared_realtime_only()
-                                        }
-                                        fn is_estop_latched(&self) -> bool {
-                                            self.0.is_estop_latched()
-                                        }
-                                    }
-
-                                    let existing = session.raw_transport;
+                            return Some(Box::new(
+                                crate::jobs::SharedRealtimeOnlyTransport::with_short_io_stamp(
+                                    entry.transport,
+                                    entry.estop_written_at,
+                                ),
+                            )
+                                as Box<dyn laser_device::DeviceTransport>);
+                        }
+                        let uncertain_hit = uncertain_for_opener
+                            .lock()
+                            .unwrap_or_else(|poisoned| poisoned.into_inner())
+                            .values()
+                            .find(|j| {
+                                laser_device::targets_match_canonical(&j.target, &target_desc)
+                            })
+                            .cloned();
+                        if let Some(uncertain) = uncertain_hit {
+                            uncertain.cancel.cancel();
+                            if let Some(existing) = uncertain.current_handle() {
+                                if let Some(wait_guard) = uncertain.try_claim_banner_wait() {
                                     if let Some(guard) =
                                         crate::jobs::register_short_io_target_if_vacant(
                                             &short_io_for_opener,
@@ -704,21 +594,118 @@ impl ApiService {
                                             .lock()
                                             .unwrap_or_else(|poisoned| poisoned.into_inner()) =
                                             Some(guard);
+                                        return Some(Box::new(
+                                            crate::jobs::UncertainBannerTrackingTransport {
+                                                inner: existing,
+                                                uncertain: uncertain.clone(),
+                                                alerts: manual_air_off_alerts_for_opener.clone(),
+                                                _wait_guard: wait_guard,
+                                            },
+                                        )
+                                            as Box<dyn laser_device::DeviceTransport>);
                                     }
-                                    *exclusive_bystander_for_opener
-                                        .lock()
-                                        .unwrap_or_else(|poisoned| poisoned.into_inner()) =
-                                        Some((spec.clone(), existing.clone()));
-                                    return Some(Box::new(ExclusivePersistentRealtimeTransport(
+                                    drop(wait_guard);
+                                }
+                                return Some(
+                                    Box::new(crate::jobs::SharedRealtimeOnlyTransport::new(
                                         existing,
                                     ))
-                                        as Box<dyn laser_device::DeviceTransport>);
-                                }
+                                        as Box<dyn laser_device::DeviceTransport>,
+                                );
                             }
-                            None
-                        };
+                        }
+                        if allow_idle_persistent && !has_custom_factory {
+                            let taken = {
+                                let mut p_guard = persistent_for_opener
+                                    .lock()
+                                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                                if p_guard.as_ref().is_some_and(|cur| {
+                                    laser_device::targets_match_canonical(
+                                        &cur.canonical_target,
+                                        &target_desc,
+                                    )
+                                }) {
+                                    p_guard.take()
+                                } else {
+                                    None
+                                }
+                            };
+                            if let Some(session) = taken {
+                                // 从 `persistent_session` 独占取出的长连接句柄（仅在持有 `target_open_mutex` 时取出，
+                                // 本机无任何并发建连、活动任务或顺序写线程）：
+                                // 急停直接走底层实时裸通道写 `0x18` 并等待复位横幅，不永久锁存顺序写端，
+                                // 使旁观 USB 串口按急停后仍能刷新实时状态并保留已打开串口（无需重新开关串口触发 DTR）。
+                                struct ExclusivePersistentRealtimeTransport(
+                                    std::sync::Arc<dyn laser_device::DeviceTransport>,
+                                );
+                                impl laser_device::DeviceTransport for ExclusivePersistentRealtimeTransport {
+                                    fn write_line(&self, line: &str) -> Result<(), String> {
+                                        self.0.write_line(line)
+                                    }
+                                    fn write_realtime(
+                                        &self,
+                                        command: laser_device::RealtimeCommand,
+                                    ) -> Result<(), String> {
+                                        self.0.write_realtime(command)
+                                    }
+                                    fn send_latched_emergency_stop(&self) -> Result<(), String> {
+                                        self.0.write_realtime(
+                                            laser_device::RealtimeCommand::EmergencyStop,
+                                        )
+                                    }
+                                    fn read_line(&self) -> Result<Option<String>, String> {
+                                        self.0.read_line()
+                                    }
+                                    fn read_line_timeout(
+                                        &self,
+                                        timeout: std::time::Duration,
+                                    ) -> Result<Option<String>, String>
+                                    {
+                                        self.0.read_line_timeout(timeout)
+                                    }
+                                    fn raw_abort_handle(
+                                        &self,
+                                    ) -> Option<Box<dyn Fn() -> Result<(), String> + Send + Sync>>
+                                    {
+                                        self.0.raw_abort_handle()
+                                    }
+                                    fn default_rx_buffer_size(&self) -> usize {
+                                        self.0.default_rx_buffer_size()
+                                    }
+                                    fn dry_run_policy(&self) -> Option<laser_device::DryRunPolicy> {
+                                        self.0.dry_run_policy()
+                                    }
+                                    fn is_shared_realtime_only(&self) -> bool {
+                                        self.0.is_shared_realtime_only()
+                                    }
+                                    fn is_estop_latched(&self) -> bool {
+                                        self.0.is_estop_latched()
+                                    }
+                                }
 
-                    if let Some(borrowed) = try_borrow_existing() {
+                                let existing = session.raw_transport;
+                                let guard = crate::jobs::register_short_io_target(
+                                    &short_io_for_opener,
+                                    &target_desc,
+                                    existing.clone(),
+                                );
+                                *short_io_guard_for_opener
+                                    .lock()
+                                    .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(guard);
+                                *exclusive_bystander_for_opener
+                                    .lock()
+                                    .unwrap_or_else(|poisoned| poisoned.into_inner()) =
+                                    Some((spec.clone(), existing.clone()));
+                                return Some(
+                                    Box::new(ExclusivePersistentRealtimeTransport(existing))
+                                        as Box<dyn laser_device::DeviceTransport>,
+                                );
+                            }
+                        }
+                        None
+                    };
+
+                    if let Some(borrowed) = try_borrow_existing(false) {
                         return Ok(borrowed);
                     }
                     let mut try_open_guard = match mutex.try_lock() {
@@ -728,7 +715,7 @@ impl ApiService {
                         }
                         Err(std::sync::TryLockError::WouldBlock) => None,
                     };
-                    if let Some(borrowed) = try_borrow_existing() {
+                    if let Some(borrowed) = try_borrow_existing(try_open_guard.is_some()) {
                         return Ok(borrowed);
                     }
                     if try_open_guard.is_none()
@@ -739,7 +726,7 @@ impl ApiService {
                             .max(std::time::Duration::from_millis(50));
                         let deadline = std::time::Instant::now() + poll_budget;
                         loop {
-                            if let Some(borrowed) = try_borrow_existing() {
+                            if let Some(borrowed) = try_borrow_existing(false) {
                                 return Ok(borrowed);
                             }
                             match mutex.try_lock() {
@@ -760,7 +747,7 @@ impl ApiService {
                             }
                             std::thread::sleep(std::time::Duration::from_millis(5));
                         }
-                        if let Some(borrowed) = try_borrow_existing() {
+                        if let Some(borrowed) = try_borrow_existing(try_open_guard.is_some()) {
                             return Ok(borrowed);
                         }
                     }
@@ -2506,6 +2493,29 @@ impl ApiService {
         };
         preflight_cleanup.armed = false;
         drop(cleared_uncertain);
+        // 预检已全部通过、开始运动之前写入连通态与记住的能力（与 send.rs 同一时机）：走边框可能持续数十秒，
+        // 完结时再写会把期间用户在工作台切到的另一台机器覆盖掉；此刻已连着别的目标时不写
+        if mark_connected {
+            let our_key = crate::machine_profiles::connection_target_key(&spec);
+            let other_target_connected = self.is_laser_connected()
+                && self
+                    .laser_connected_target
+                    .read()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .as_ref()
+                    .is_some_and(|cur| cur.target_key != our_key);
+            if !other_target_connected {
+                let limits = crate::connection::machine_limits_to_json(&device.travel_limits);
+                let air =
+                    crate::connection::air_assist_capability_json(device.air_assist_capability());
+                self.set_laser_connected_spec(&spec);
+                self.remember_verified_connection_with_capabilities(
+                    &spec,
+                    limits.as_ref(),
+                    Some(&air),
+                );
+            }
+        }
         let (outcome, channel_clean) = {
             let mut worker =
                 laser_device::JobWorker::with_progress(device, cancel.clone(), progress)
@@ -2518,9 +2528,6 @@ impl ApiService {
             Ok(_) if !cancel.is_cancelled() => {
                 if let Ok(mut jobs) = self.active_jobs.lock() {
                     jobs.remove(&job_id);
-                }
-                if mark_connected {
-                    self.set_laser_connected_spec(&spec);
                 }
                 drop(job);
                 drop(transport);

@@ -7,6 +7,7 @@ import { controllerLabel, discoveryOutcome } from "../controllerDiscovery.js";
 import {
   MACHINE_FEATURES_EVENT,
   SERIAL_BAUDRATES,
+  backendTargetMatchesLocal,
   connectionTargetKey,
   disconnectControllerConnection,
   dualChannelCardsView,
@@ -286,7 +287,10 @@ function DeviceConnectionModalBody({
   const currentTargetKey = connectionTargetKey(currentModalTarget);
   const isCurrentTargetConnected = Boolean(
     connectionStatus?.connected
-    && (!connectionStatus.targetKey || connectionStatus.targetKey === currentTargetKey),
+    && (
+      !connectionStatus.targetKey
+      || (Boolean(currentTargetKey) && backendTargetMatchesLocal(connectionStatus.targetKey, currentTargetKey))
+    ),
   );
   const channelCards = dualChannelCardsView(currentModalTarget, connectionStatus, {
     serialAvailable,

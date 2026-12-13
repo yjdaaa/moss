@@ -77,21 +77,21 @@ export function externalMachineBusyReason(connectionStatus) {
 function livePillDescriptor(live) {
   if (!live?.non_idle) return null;
   if (typeof live.sd_percent === "number") {
-    return { text: `硬件 · SD 加工 ${Math.round(live.sd_percent)}%`, tone: "ok" };
+    return { text: `雕刻机 · SD 加工 ${Math.round(live.sd_percent)}%`, tone: "ok" };
   }
   const st = String(live.state || "");
-  if (st === "Run" || st === "Starting") return { text: "硬件 · 加工中", tone: "ok" };
-  if (st === "Jog") return { text: "硬件 · 移头中", tone: "ok" };
-  if (st === "Home") return { text: "硬件 · 回零中", tone: "ok" };
-  if (st.startsWith("Hold")) return { text: "硬件 · 暂停中", tone: "warn" };
-  if (st.startsWith("Door")) return { text: "硬件 · 门已开", tone: "warn" };
-  if (st === "Alarm") return { text: "硬件 · 报警", tone: "bad" };
-  return { text: `硬件 · ${live.label_zh || st}`, tone: "warn" };
+  if (st === "Run" || st === "Starting") return { text: "雕刻机 · 加工中", tone: "ok" };
+  if (st === "Jog") return { text: "雕刻机 · 移头中", tone: "ok" };
+  if (st === "Home") return { text: "雕刻机 · 回零中", tone: "ok" };
+  if (st.startsWith("Hold")) return { text: "雕刻机 · 暂停中", tone: "warn" };
+  if (st.startsWith("Door")) return { text: "雕刻机 · 门已开", tone: "warn" };
+  if (st === "Alarm") return { text: "雕刻机 · 报警", tone: "bad" };
+  return { text: `雕刻机 · ${live.label_zh || st}`, tone: "warn" };
 }
 
 /**
- * 顶栏“硬件”胶囊：显示当前激光机连接状态、多设备同步的实时工作动态与最近连接时间。
- * 空闲时显示“硬件 · 已连接”；另一台设备或 SD 卡正在加工/移头/回零/暂停/报警时实时切换文案并在悬停提示展示实时坐标与功率。
+ * 顶栏与语音中心“雕刻机”胶囊：显示当前激光雕刻机连接状态、多设备同步的实时工作动态与最近连接时间。
+ * 空闲时显示“雕刻机 · 已连接”；另一台设备或 SD 卡正在加工/移头/回零/暂停/报警时实时切换文案并在悬停提示展示实时坐标与功率。
  */
 export function hardwarePillView(status) {
   if (status?.connected === null) {
@@ -101,7 +101,7 @@ export function hardwarePillView(status) {
     return {
       online: false,
       tone: "warn",
-      text: "硬件 · 状态未知",
+      text: "雕刻机 · 状态未知",
       title: `${timePrefix}${status.summary || "任务进行中或待确认停机，暂停空闲在线检测"}；点击打开设备连接面板查看`,
     };
   }
@@ -109,7 +109,7 @@ export function hardwarePillView(status) {
     return {
       online: false,
       tone: "off",
-      text: "硬件 · 未连接",
+      text: "雕刻机 · 未连接",
       title: "尚未连接激光雕刻机；点击打开设备连接面板",
     };
   }
@@ -132,14 +132,14 @@ export function hardwarePillView(status) {
     return {
       online: true,
       tone: "ok",
-      text: "硬件 · 已连接",
+      text: "雕刻机 · 已连接",
       title: `${time} ${via}（持久在线并自动同步激光机状态）；点击打开设备连接面板查看、切换或断开`,
     };
   }
   return {
     online: false,
     tone: "bad",
-    text: "硬件 · 未连接",
+    text: "雕刻机 · 未连接",
     title: `${time}：${status.summary || "未连接"}。点击打开设备连接面板重新连接`,
   };
 }

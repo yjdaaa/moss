@@ -383,6 +383,48 @@ fn run_full_handshake_on_device<T: DeviceTransport>(
         }
     };
     let identity = device.query_identity(timeout);
+    match device.state() {
+        DeviceState::Ready => {}
+        DeviceState::Alarm => {
+            return Ok(ProbeReport {
+                mode,
+                target: target.clone(),
+                connected: true,
+                laser_mode_ok: false,
+                firmware_settings: Vec::new(),
+                machine_limits: None,
+                features: None,
+                identity,
+                summary: format!("已连接 {target}，但读取 $I 时触发报警，请先排查并解锁"),
+            });
+        }
+        DeviceState::Lost => {
+            return Ok(ProbeReport {
+                mode,
+                target: target.clone(),
+                connected: false,
+                laser_mode_ok: false,
+                firmware_settings: Vec::new(),
+                machine_limits: None,
+                features: None,
+                identity: None,
+                summary: format!("{target} 读取 $I 时控制器复位，握手未完成"),
+            });
+        }
+        DeviceState::Disconnected | DeviceState::Hold => {
+            return Ok(ProbeReport {
+                mode,
+                target: target.clone(),
+                connected: false,
+                laser_mode_ok: false,
+                firmware_settings: Vec::new(),
+                machine_limits: None,
+                features: None,
+                identity: None,
+                summary: format!("{target} 读取 $I 时连接断开，握手未完成"),
+            });
+        }
+    }
     let mut merged_limits = fallback_limits;
     if let Some(l) = yaml_limits {
         merged_limits.merge_prefer(&l);
@@ -551,11 +593,14 @@ pub fn probe_opened_session_device(
     let mut device = DeviceConnection::new(transport);
     match run_full_handshake_on_device(spec, &mut device, timeout) {
         Ok(report) => {
+            let live_status = (device.state() == DeviceState::Ready)
+                .then_some(initial_status)
+                .flatten();
             let reusable = (report.connected && device.is_channel_clean_for_reuse())
                 .then_some(device.transport);
             SessionProbeOutcome {
                 report,
-                live_status: initial_status,
+                live_status,
                 deferred_handshake: false,
                 error_code: None,
                 reusable_transport: reusable,
@@ -585,7 +630,9 @@ pub fn probe_opened_session_device(
                         live_status: Some(status),
                         deferred_handshake: true,
                         error_code: None,
-                        reusable_transport: Some(device.transport),
+                        reusable_transport: device
+                            .is_channel_clean_for_reuse()
+                            .then_some(device.transport),
                     };
                 }
                 if status.activity == MachineActivity::Alarm {
@@ -604,7 +651,9 @@ pub fn probe_opened_session_device(
                         live_status: Some(status),
                         deferred_handshake: false,
                         error_code: None,
-                        reusable_transport: Some(device.transport),
+                        reusable_transport: device
+                            .is_channel_clean_for_reuse()
+                            .then_some(device.transport),
                     };
                 }
             }
@@ -681,14 +730,20 @@ mod tests {
                     let mut reader = BufReader::new(stream.try_clone().unwrap());
                     let mut writer = stream;
                     let mut line = String::new();
-                    if reader.read_line(&mut line).is_ok() && line.trim() == "$$" {
-                        let _ = write!(writer, "$0=10\r\n$32={laser_mode}\r\nok\r\n");
-                        line.clear();
-                        if reader.read_line(&mut line).is_ok() && line.trim() == "$CD" {
-                            let _ = write!(writer, "error:3\r\n");
+                    while reader.read_line(&mut line).is_ok() && !line.is_empty() {
+                        match line.trim() {
+                            "$$" => {
+                                let _ = write!(writer, "$0=10\r\n$32={laser_mode}\r\nok\r\n");
+                            }
+                            "$CD" | "$I" => {
+                                let _ = write!(writer, "error:3\r\n");
+                            }
+                            _ => {
+                                let _ = write!(writer, "ok\r\n");
+                            }
                         }
+                        line.clear();
                     }
-                    std::thread::sleep(Duration::from_millis(200));
                 }
             });
             let report = probe_device(
@@ -1007,5 +1062,242 @@ mod tests {
             limit_out.report.summary
         );
         assert!(limit_out.reusable_transport.is_none());
+
+        // 3) 首次 `?` 超时进入 `$$` 握手，握手收到 ALARM:1 + error:8（无终止 ok，信道变脏）且复查 `?` 为 Alarm：
+        // 报告 connected=true 提示报警，但绝不把脏顺序信道作为 reusable_transport 交回长连接槽位
+        struct InitialPollTimeoutThenDirtyError8 {
+            inner: FakeGrbl,
+            polls: std::sync::atomic::AtomicUsize,
+        }
+        impl crate::DeviceTransport for InitialPollTimeoutThenDirtyError8 {
+            fn write_line(&self, line: &str) -> Result<(), String> {
+                self.inner.write_line(line)
+            }
+            fn write_realtime(&self, cmd: crate::RealtimeCommand) -> Result<(), String> {
+                if cmd == crate::RealtimeCommand::StatusQuery {
+                    self.polls.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+                }
+                self.inner.write_realtime(cmd)
+            }
+            fn read_line(&self) -> Result<Option<String>, String> {
+                self.inner.read_line()
+            }
+            fn read_line_timeout(&self, _timeout: Duration) -> Result<Option<String>, String> {
+                let poll_count = self.polls.load(std::sync::atomic::Ordering::Acquire);
+                if poll_count == 1 && self.inner.lines().is_empty() {
+                    return Err("timeout".into());
+                }
+                if poll_count >= 2 {
+                    return Ok(Some("<Alarm|MPos:0.000,0.000,0.000|FS:0,0>".to_owned()));
+                }
+                self.inner.read_line()
+            }
+        }
+        let dirty_fake = FakeGrbl::new(["$30=1000", "ALARM:1", "error:8"].map(str::to_owned));
+        let dirty_out = probe_opened_session_device(
+            &spec,
+            Box::new(InitialPollTimeoutThenDirtyError8 {
+                inner: dirty_fake,
+                polls: std::sync::atomic::AtomicUsize::new(0),
+            }),
+            Duration::from_millis(500),
+        );
+        assert!(dirty_out.report.connected);
+        assert!(!dirty_out.report.laser_mode_ok);
+        assert!(
+            dirty_out.reusable_transport.is_none(),
+            "error:8 分支若顺序信道已脏（曾收到 ALARM 且缺终止 ok），严禁交回 reusable_transport"
+        );
+    }
+
+    #[test]
+    fn probe_fails_handshake_when_dollar_i_encounters_eof_reset_or_async_alarm() {
+        use crate::FakeGrbl;
+
+        let spec = ConnectionSpec::Tcp {
+            host: "127.0.0.1".into(),
+            port: 23,
+        };
+
+        // 1) $$ 与 $CD 成功，但 $I 阶段对端关闭连接（EOF）：必须报 connected=false、laser_mode_ok=false、不可复用
+        let eof_during_id =
+            FakeGrbl::new(["$30=1000", "$32=1", "ok", "error:3"].map(str::to_owned));
+        let (eof_rep, eof_clean) =
+            complete_deferred_handshake(&spec, Box::new(eof_during_id), Duration::from_millis(300));
+        assert!(!eof_rep.connected, "{}", eof_rep.summary);
+        assert!(!eof_rep.laser_mode_ok, "{}", eof_rep.summary);
+        assert!(!eof_clean);
+
+        // 2) $$ 与 $CD 成功，但 $I 阶段收到复位横幅（Lost）：必须报 connected=false、laser_mode_ok=false、不可复用
+        let reset_during_id = FakeGrbl::new(
+            [
+                "$30=1000",
+                "$32=1",
+                "ok",
+                "error:3",
+                "Grbl 3.7 [FluidNC v3.7.8 '$' for help]",
+            ]
+            .map(str::to_owned),
+        );
+        let (reset_rep, reset_clean) = complete_deferred_handshake(
+            &spec,
+            Box::new(reset_during_id),
+            Duration::from_millis(300),
+        );
+        assert!(!reset_rep.connected, "{}", reset_rep.summary);
+        assert!(!reset_rep.laser_mode_ok, "{}", reset_rep.summary);
+        assert!(!reset_clean);
+
+        // 3) $$ 与 $CD 成功，但 $I 阶段收到异步 ALARM:1（即使随后带 [VER:...] 与 ok）：connected=true 但 laser_mode_ok=false
+        struct IdleFirstThenQueue {
+            inner: FakeGrbl,
+            polled: std::sync::atomic::AtomicBool,
+        }
+        impl crate::DeviceTransport for IdleFirstThenQueue {
+            fn write_line(&self, line: &str) -> Result<(), String> {
+                self.inner.write_line(line)
+            }
+            fn write_realtime(&self, cmd: crate::RealtimeCommand) -> Result<(), String> {
+                self.inner.write_realtime(cmd)
+            }
+            fn read_line(&self) -> Result<Option<String>, String> {
+                match self.inner.read_line()? {
+                    Some(line) => Ok(Some(line)),
+                    None => {
+                        std::thread::sleep(Duration::from_millis(15));
+                        Err("timeout".into())
+                    }
+                }
+            }
+            fn read_line_timeout(&self, _timeout: Duration) -> Result<Option<String>, String> {
+                if !self.polled.swap(true, std::sync::atomic::Ordering::AcqRel) {
+                    return Ok(Some("<Idle|MPos:0,0,0>".to_owned()));
+                }
+                self.read_line()
+            }
+        }
+        let alarm_ok_out = probe_opened_session_device(
+            &spec,
+            Box::new(IdleFirstThenQueue {
+                inner: FakeGrbl::new(
+                    [
+                        "$30=1000",
+                        "$32=1",
+                        "ok",
+                        "error:3",
+                        "ALARM:1",
+                        "[VER:3.7 FluidNC v3.7.17:]",
+                        "ok",
+                    ]
+                    .map(str::to_owned),
+                ),
+                polled: std::sync::atomic::AtomicBool::new(false),
+            }),
+            Duration::from_millis(200),
+        );
+        assert!(alarm_ok_out.report.connected);
+        assert!(
+            !alarm_ok_out.report.laser_mode_ok,
+            "$I 期间触发异步 ALARM 时不得报告 laser_mode_ok=true: {}",
+            alarm_ok_out.report.summary
+        );
+        assert!(alarm_ok_out.report.identity.is_some());
+        assert!(
+            alarm_ok_out.live_status.is_none(),
+            "$I 期间触发 ALARM 后不得保留握手前过期的 <Idle> 实时状态快照"
+        );
+
+        // 4) $I 阶段收到 ALARM:1 且未收到终止 ok（超时未排空）：laser_mode_ok=false 且严禁交回 reusable_transport
+        let alarm_dirty_out = probe_opened_session_device(
+            &spec,
+            Box::new(IdleFirstThenQueue {
+                inner: FakeGrbl::new(
+                    ["$30=1000", "$32=1", "ok", "error:3", "ALARM:1"].map(str::to_owned),
+                ),
+                polled: std::sync::atomic::AtomicBool::new(false),
+            }),
+            Duration::from_millis(120),
+        );
+        assert!(alarm_dirty_out.report.connected);
+        assert!(!alarm_dirty_out.report.laser_mode_ok);
+        assert!(alarm_dirty_out.reusable_transport.is_none());
+
+        // 5) 旧固件对 $I 仅静默超时（未断连、无复位、无报警）：握手仍成功，但因顺序信道未排空不交回 reusable_transport
+        let silent_id_out = probe_opened_session_device(
+            &spec,
+            Box::new(IdleFirstThenQueue {
+                inner: FakeGrbl::new(["$30=1000", "$32=1", "ok", "error:3"].map(str::to_owned)),
+                polled: std::sync::atomic::AtomicBool::new(false),
+            }),
+            Duration::from_millis(120),
+        );
+        assert!(silent_id_out.report.connected);
+        assert!(silent_id_out.report.laser_mode_ok);
+        assert!(silent_id_out.reusable_transport.is_none());
+
+        // 6) $I 主窗口刚超时后，迟到的正常 `[VER:...]` + `ok` 在 120ms 排空窗口内到达：不得误判为控制器复位（Lost），且排空后通道干净可复用
+        struct LateDollarIdentityDrain {
+            inner: FakeGrbl,
+            saw_dollar_i: std::sync::atomic::AtomicBool,
+            drain_phase: std::sync::atomic::AtomicBool,
+        }
+        impl crate::DeviceTransport for LateDollarIdentityDrain {
+            fn write_line(&self, line: &str) -> Result<(), String> {
+                if line == "$I" {
+                    self.saw_dollar_i
+                        .store(true, std::sync::atomic::Ordering::Release);
+                }
+                self.inner.write_line(line)
+            }
+            fn write_realtime(&self, cmd: crate::RealtimeCommand) -> Result<(), String> {
+                self.inner.write_realtime(cmd)
+            }
+            fn read_line(&self) -> Result<Option<String>, String> {
+                // drain_until_terminator 调用 read_line()：此时才吐出迟到的 `[VER:...]` 与终止 `ok`
+                if self.saw_dollar_i.load(std::sync::atomic::Ordering::Acquire) {
+                    self.drain_phase
+                        .store(true, std::sync::atomic::Ordering::Release);
+                }
+                self.inner.read_line()
+            }
+            fn read_line_timeout(&self, wait: Duration) -> Result<Option<String>, String> {
+                if self.saw_dollar_i.load(std::sync::atomic::Ordering::Acquire)
+                    && !self.drain_phase.load(std::sync::atomic::Ordering::Acquire)
+                {
+                    std::thread::sleep(wait.min(Duration::from_millis(45)));
+                    return Err("timeout".into());
+                }
+                self.inner.read_line()
+            }
+        }
+        let (late_ver_rep, late_ver_clean) = complete_deferred_handshake(
+            &spec,
+            Box::new(LateDollarIdentityDrain {
+                inner: FakeGrbl::new(
+                    [
+                        "$30=1000",
+                        "$32=1",
+                        "ok",
+                        "error:3",
+                        "[VER:3.7 FluidNC v3.7.17:]",
+                        "ok",
+                    ]
+                    .map(str::to_owned),
+                ),
+                saw_dollar_i: std::sync::atomic::AtomicBool::new(false),
+                drain_phase: std::sync::atomic::AtomicBool::new(false),
+            }),
+            Duration::from_millis(40),
+        );
+        assert!(
+            late_ver_rep.connected && late_ver_rep.laser_mode_ok,
+            "排空窗口内收到的 $I `[VER:...]` 应视为正常身份响应而非控制器复位: {}",
+            late_ver_rep.summary
+        );
+        assert!(late_ver_rep.identity.is_some());
+        assert!(
+            late_ver_clean,
+            "排空窗口内已收齐 $I 的终止 ok 时顺序信道应保持干净可复用"
+        );
     }
 }

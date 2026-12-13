@@ -23,7 +23,7 @@ pub(crate) fn parse_mpos_value(val: Option<&serde_json::Value>) -> Option<(f64, 
 pub(crate) fn parse_gcode_words(line: &str) -> Vec<(char, f64)> {
     let cleaned = laser_device::strip_gcode_comments(line);
     let trimmed = cleaned.trim();
-    if trimmed.is_empty() || trimmed.starts_with('$') {
+    if trimmed.is_empty() || trimmed.starts_with(['$', '[']) {
         return Vec::new();
     }
     let mut compact = Vec::with_capacity(trimmed.len());
@@ -335,14 +335,14 @@ pub(crate) fn build_resume_plan(
 }
 
 fn append_before_semicolon_comment(line: &mut String, suffix: &str) {
-    let mut paren_depth: usize = 0;
+    let mut in_paren = false;
     let mut semi_byte = None;
     for (idx, ch) in line.char_indices() {
         if ch == '(' {
-            paren_depth = paren_depth.saturating_add(1);
+            in_paren = true;
         } else if ch == ')' {
-            paren_depth = paren_depth.saturating_sub(1);
-        } else if ch == ';' && paren_depth == 0 {
+            in_paren = false;
+        } else if ch == ';' && !in_paren {
             semi_byte = Some(idx);
             break;
         }

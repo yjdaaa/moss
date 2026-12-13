@@ -28,6 +28,7 @@ import {
   strictHintText,
 } from "../aiPreviewState.js";
 import { createSigGatedPoller } from "../pollGuard.js";
+import { runExclusive } from "../workbenchParams.js";
 import {
   DEVICE_CONNECTION_EVENT,
   connectedTargetMismatch,
@@ -180,6 +181,12 @@ export function AiPreviewCenter({
   const backdropPressRef = useRef(false);
   const jobRef = useRef(null);
   jobRef.current = job;
+  const connectionStatusRef = useRef(connectionStatus);
+  connectionStatusRef.current = connectionStatus;
+  const busyRef = useRef(busy);
+  busyRef.current = busy;
+  const actionFlowRef = useRef(false);
+  const framingFlowRef = useRef(false);
   const sigRef = useRef(aiPreviewSig);
   sigRef.current = aiPreviewSig;
   const pendingLenRef = useRef(0);
@@ -318,85 +325,98 @@ export function AiPreviewCenter({
 
   // 已连接的是另一通道（工作台只点了另一张通道卡）：所选通道没握手过，开刻与走边框都不能发过去（2026-12-11）
   const connectedElsewhereMessage = (label) => {
-    const elsewhereKey = connectedTargetMismatch(connectionStatus, savedConnectionForm());
+    const elsewhereKey = connectedTargetMismatch(connectionStatusRef.current, savedConnectionForm());
     if (!elsewhereKey) return "";
     const elsewhere = describeConnectedTargetKey(elsewhereKey);
     return `当前连着的是${elsewhere.modeLabel} ${elsewhere.targetText}，但所选通道是 ${label}；请在工作台切回已连接的通道，或先连接所选通道`;
   };
 
   const handleStart = async () => {
-    if (isExternalMachineBusy(connectionStatus, Boolean(job))) {
-      setFailure(externalMachineBusyReason(connectionStatus));
-      return;
-    }
-    const liveConn = connectionView(savedConnectionForm());
-    if (liveConn.label !== connection.label || liveConn.ready !== connection.ready) {
-      setConnection(liveConn);
-      if (!liveConn.ready || liveConn.label !== connection.label) {
-        setChecked(false);
-        setFailure(liveConn.ready ? `目标设备已变更为 ${liveConn.label}，请重新核对并勾选确认后再开刻` : liveConn.label);
+    if (busyRef.current) return undefined;
+    return runExclusive(actionFlowRef, async () => {
+      if (isExternalMachineBusy(connectionStatusRef.current, Boolean(jobRef.current))) {
+        setFailure(externalMachineBusyReason(connectionStatusRef.current));
         return;
       }
-    }
-    const elsewhereStart = connectedElsewhereMessage(liveConn.label);
-    if (elsewhereStart) {
-      setFailure(elsewhereStart);
-      return;
-    }
-    if (!shown || !canStartAiPreview({ checked, busy, targetReady: liveConn.ready })) return;
-    const record = shown;
-    setBusy(true);
-    setFailure("");
-    const res = await postJson("/api/workflow", {
-      action: "confirm_send",
-      workflow_id: record.workflow_id,
-      confirmed: true,
-      ...liveConn.payload,
-    });
-    setBusy(false);
-    if (isApprovalRequiredResponse(res)) {
-      setFailure(approvalPendingMessage(res, "开始加工"));
-      return;
-    }
-    if (res.status === 0) {
+      const liveConn = connectionView(savedConnectionForm());
+      if (liveConn.label !== connection.label || liveConn.ready !== connection.ready) {
+        setConnection(liveConn);
+        if (!liveConn.ready || liveConn.label !== connection.label) {
+          setChecked(false);
+          setFailure(liveConn.ready ? `目标设备已变更为 ${liveConn.label}，请重新核对并勾选确认后再开刻` : liveConn.label);
+          return;
+        }
+      }
+      const elsewhereStart = connectedElsewhereMessage(liveConn.label);
+      if (elsewhereStart) {
+        setFailure(elsewhereStart);
+        return;
+      }
+      if (!shown || !canStartAiPreview({ checked, busy: busyRef.current, targetReady: liveConn.ready })) return;
+      const record = shown;
+      busyRef.current = true;
+      setBusy(true);
+      setFailure("");
+      let res;
+      try {
+        res = await postJson("/api/workflow", {
+          action: "confirm_send",
+          workflow_id: record.workflow_id,
+          confirmed: true,
+          ...liveConn.payload,
+        });
+      } finally {
+        busyRef.current = false;
+        setBusy(false);
+      }
+      if (isApprovalRequiredResponse(res)) {
+        setFailure(approvalPendingMessage(res, "开始加工"));
+        return;
+      }
+      if (res.status === 0) {
+        watchedRef.current.delete(record.workflow_id);
+        forget(record.workflow_id);
+        const canonicalTarget =
+          liveConn.payload?.connection_mode === "serial"
+            ? `${liveConn.payload.port}@${Number(liveConn.payload.baudrate) || 115200}`
+            : liveConn.label;
+        setJob({
+          kind: "workflow",
+          id: record.workflow_id,
+          status: "sending",
+          progress: null,
+          target: canonicalTarget,
+          connectionLost: true,
+        });
+        return;
+      }
+      if (!(res.ok && res.data?.success)) {
+        setFailure(typeof res.data?.result === "string" && res.data.result ? res.data.result : "没有开始加工，请检查设备连接后重试");
+        return;
+      }
       watchedRef.current.delete(record.workflow_id);
       forget(record.workflow_id);
-      const canonicalTarget =
-        liveConn.payload?.connection_mode === "serial"
-          ? `${liveConn.payload.port}@${Number(liveConn.payload.baudrate) || 115200}`
-          : liveConn.label;
+      const info = extractWorkflowInfo(res.data.result);
+      const sendWarnings = res.data.result?.send_result?.warnings;
       setJob({
         kind: "workflow",
         id: record.workflow_id,
-        status: "sending",
+        status: info.status || "sending",
         progress: null,
-        target: canonicalTarget,
-        connectionLost: true,
+        target: res.data.result?.send_result?.target,
+        ...(Array.isArray(sendWarnings) && sendWarnings.length > 0 ? { warnings: sendWarnings } : {}),
       });
-      return;
-    }
-    if (!(res.ok && res.data?.success)) {
-      setFailure(typeof res.data?.result === "string" && res.data.result ? res.data.result : "没有开始加工，请检查设备连接后重试");
-      return;
-    }
-    watchedRef.current.delete(record.workflow_id);
-    forget(record.workflow_id);
-    const info = extractWorkflowInfo(res.data.result);
-    const sendWarnings = res.data.result?.send_result?.warnings;
-    setJob({
-      kind: "workflow",
-      id: record.workflow_id,
-      status: info.status || "sending",
-      progress: null,
-      target: res.data.result?.send_result?.target,
-      ...(Array.isArray(sendWarnings) && sendWarnings.length > 0 ? { warnings: sendWarnings } : {}),
     });
   };
 
-  // 先走边框（2026-11-06）：激光头从当前位置沿刀路范围绕一圈再回到起点，默认不出光；会移动机器，先确认
-  const handleFraming = async () => {
-    if (isExternalMachineBusy(connectionStatus, Boolean(job))) {
-      setFailure(externalMachineBusyReason(connectionStatus));
+  // 先走边框（2026-11-06）：激光头从当前位置沿刀路范围绕一圈再回到起点，默认不出光；会移动机器，先确认（runExclusive 防连点重入）
+  const handleFraming = () => {
+    if (busyRef.current || actionFlowRef.current) return undefined;
+    return runExclusive(framingFlowRef, framingFlow);
+  };
+  const framingFlow = async () => {
+    if (isExternalMachineBusy(connectionStatusRef.current, Boolean(jobRef.current))) {
+      setFailure(externalMachineBusyReason(connectionStatusRef.current));
       return;
     }
     const liveConn = connectionView(savedConnectionForm());
@@ -405,7 +425,7 @@ export function AiPreviewCenter({
     }
     const targetWorkflowId = shown?.workflow_id || "";
     const request = shown ? framingRequest(shown, liveConn.payload, { shape: readFramingShape() }) : null;
-    if (!request || busy) return;
+    if (!request || busyRef.current || actionFlowRef.current) return;
     const elsewhereFrame = connectedElsewhereMessage(liveConn.label);
     if (elsewhereFrame) {
       setFailure(elsewhereFrame);
@@ -415,40 +435,68 @@ export function AiPreviewCenter({
       `目标设备：${liveConn.label}\n激光头会从当前位置出发，${framingShapeText(request)}绕一圈再回到原处，不出光。请确认机器周围没有障碍。`,
       { title: "先走边框", confirmText: "开始走边框", cancelText: "取消" },
     );
-    if (!ok || shownIdRef.current !== targetWorkflowId) return;
+    if (!ok || shownIdRef.current !== targetWorkflowId || busyRef.current || actionFlowRef.current) return;
+    const latestConn = connectionView(savedConnectionForm());
+    if (!latestConn.ready || latestConn.label !== liveConn.label) {
+      setConnection(latestConn);
+      setFailure(latestConn.ready ? `确认期间目标设备已变更为 ${latestConn.label}，请核对后再走边框` : latestConn.label);
+      return;
+    }
     const elsewhereAfterConfirm = connectedElsewhereMessage(liveConn.label);
     if (elsewhereAfterConfirm) {
       setFailure(elsewhereAfterConfirm);
       return;
     }
-    setBusy(true);
-    setFailure("");
-    setFramingStatus("正在走边框（不出光）…顶栏急停可随时停止");
-    const res = await postJson("/api/device/framing", request);
-    setBusy(false);
-    if (isApprovalRequiredResponse(res)) {
-      setFramingStatus(approvalPendingMessage(res, "走边框"));
-    } else if (res.ok && res.data?.success) {
-      setFramingStatus("走边框完成：确认范围在木牌上后再开刻");
-    } else {
-      setFramingStatus("");
-      setFailure(typeof res.data?.result === "string" && res.data.result ? `走边框未完成：${res.data.result}` : "走边框未完成");
+    if (isExternalMachineBusy(connectionStatusRef.current, Boolean(jobRef.current))) {
+      setFailure(externalMachineBusyReason(connectionStatusRef.current));
+      return;
     }
+    return runExclusive(actionFlowRef, async () => {
+      if (busyRef.current) return;
+      busyRef.current = true;
+      setBusy(true);
+      setFailure("");
+      setFramingStatus("正在走边框（不出光）…顶栏急停可随时停止");
+      let res;
+      try {
+        res = await postJson("/api/device/framing", request);
+      } finally {
+        busyRef.current = false;
+        setBusy(false);
+      }
+      if (isApprovalRequiredResponse(res)) {
+        setFramingStatus(approvalPendingMessage(res, "走边框"));
+      } else if (res.ok && res.data?.success) {
+        setFramingStatus("走边框完成：确认范围在木牌上后再开刻");
+      } else {
+        setFramingStatus("");
+        setFailure(typeof res.data?.result === "string" && res.data.result ? `走边框未完成：${res.data.result}` : "走边框未完成");
+      }
+    });
   };
 
   const handleDiscard = async () => {
-    if (!shown || busy) return;
-    const record = shown;
-    setBusy(true);
-    setFailure("");
-    const res = await postJson("/api/workflow", { action: "cancel", workflow_id: record.workflow_id });
-    setBusy(false);
-    if (!(res.ok && res.data?.success)) {
-      setFailure(typeof res.data?.result === "string" && res.data.result ? res.data.result : "取消失败");
-      return;
-    }
-    watchedRef.current.delete(record.workflow_id);
-    forget(record.workflow_id);
+    if (!shown || busyRef.current) return undefined;
+    return runExclusive(actionFlowRef, async () => {
+      if (!shown || busyRef.current) return;
+      const record = shown;
+      busyRef.current = true;
+      setBusy(true);
+      setFailure("");
+      let res;
+      try {
+        res = await postJson("/api/workflow", { action: "cancel", workflow_id: record.workflow_id });
+      } finally {
+        busyRef.current = false;
+        setBusy(false);
+      }
+      if (!(res.ok && res.data?.success)) {
+        setFailure(typeof res.data?.result === "string" && res.data.result ? res.data.result : "取消失败");
+        return;
+      }
+      watchedRef.current.delete(record.workflow_id);
+      forget(record.workflow_id);
+    });
   };
 
   // 发送进度轮询（与审批卡同一套：查询失败不等于任务失败）

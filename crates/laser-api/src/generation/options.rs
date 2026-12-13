@@ -171,6 +171,7 @@ pub(crate) fn scan_gcode_active_laser_feeds<'a>(
     let fw_x_max = fw_x_max_rate_mm_per_min.filter(|v| v.is_finite() && *v > 0.0);
     let fw_y_max = fw_y_max_rate_mm_per_min.filter(|v| v.is_finite() && *v > 0.0);
     let mut motion_mode = 0i32;
+    let mut plane = 17i32;
     let mut spindle_mode = 5i32;
     let mut power_s = 0.0f64;
     let mut feed_mm_per_min = 0.0f64;
@@ -188,7 +189,7 @@ pub(crate) fn scan_gcode_active_laser_feeds<'a>(
         let mut has_move_target = false;
         let mut block_f: Option<f64> = None;
         let (mut word_x, mut word_y, mut word_z) = (None, None, None);
-        let (mut word_i, mut word_j, mut word_r) = (None, None, None);
+        let (mut word_i, mut word_j, mut word_k, mut word_r) = (None, None, None, None);
         laser_core::gcode::for_each_firmware_word(raw_line, |letter, value| {
             any_word = true;
             match letter {
@@ -199,6 +200,9 @@ pub(crate) fn scan_gcode_active_laser_feeds<'a>(
                         10 => motion_mode = 1,
                         20 => motion_mode = 2,
                         30 => motion_mode = 3,
+                        170 => plane = 17,
+                        180 => plane = 18,
+                        190 => plane = 19,
                         40 | 100 | 280 | 281 | 300 | 301 | 530 => {
                             non_cutting_block = true;
                         }
@@ -250,6 +254,10 @@ pub(crate) fn scan_gcode_active_laser_feeds<'a>(
                 }
                 b'J' => {
                     word_j = Some(value);
+                    has_move_target = true;
+                }
+                b'K' => {
+                    word_k = Some(value);
                     has_move_target = true;
                 }
                 b'R' => {
@@ -310,8 +318,13 @@ pub(crate) fn scan_gcode_active_laser_feeds<'a>(
         py = ty;
         pz = tz;
 
+        let has_effective_move = if motion_mode == 1 {
+            word_x.is_some() || word_y.is_some() || word_z.is_some()
+        } else {
+            has_move_target
+        };
         if !matches!(motion_mode, 1..=3)
-            || !has_move_target
+            || !has_effective_move
             || power_s <= 0.0
             || feed_mm_per_min <= 0.0
         {
@@ -331,22 +344,33 @@ pub(crate) fn scan_gcode_active_laser_feeds<'a>(
                     (0.0, 0.0)
                 }
             } else if word_r.is_some() {
-                (1.0, 1.0)
+                match plane {
+                    18 => (1.0, if (ty - sy).abs() > 1e-9 { 1.0 } else { 0.0 }),
+                    19 => (if (tx - sx).abs() > 1e-9 { 1.0 } else { 0.0 }, 1.0),
+                    _ => (1.0, 1.0),
+                }
             } else {
-                let cx = sx + word_i.unwrap_or(0.0) * unit_scale;
-                let cy = sy + word_j.unwrap_or(0.0) * unit_scale;
-                let radius = (sx - cx).hypot(sy - cy);
+                // G17: (u,v)=(X,Y), linear=Z; G18: (u,v)=(Z,X), linear=Y; G19: (u,v)=(Y,Z), linear=X
+                let (u0, v0, u1, v1, iu, iv, dw) = match plane {
+                    18 => (sz, sx, tz, tx, word_k, word_i, ty - sy),
+                    19 => (sy, sz, ty, tz, word_j, word_k, tx - sx),
+                    _ => (sx, sy, tx, ty, word_i, word_j, tz - sz),
+                };
+                let cu = u0 + iu.unwrap_or(0.0) * unit_scale;
+                let cv = v0 + iv.unwrap_or(0.0) * unit_scale;
+                let radius = (u0 - cu).hypot(v0 - cv);
                 if radius <= 1e-9 {
-                    let chord = (tx - sx).hypot(ty - sy);
-                    if chord > 1e-9 {
-                        ((tx - sx).abs() / chord, (ty - sy).abs() / chord)
+                    let (dx, dy, dz) = (tx - sx, ty - sy, tz - sz);
+                    let len3 = (dx * dx + dy * dy + dz * dz).sqrt();
+                    if len3 > 1e-9 {
+                        (dx.abs() / len3, dy.abs() / len3)
                     } else {
                         (0.0, 0.0)
                     }
                 } else {
-                    let start = (sy - cy).atan2(sx - cx);
-                    let end = (ty - cy).atan2(tx - cx);
-                    let full = (sx - tx).abs() < 1e-9 && (sy - ty).abs() < 1e-9;
+                    let start = (v0 - cv).atan2(u0 - cu);
+                    let end = (v1 - cv).atan2(u1 - cu);
+                    let full = (u0 - u1).abs() < 1e-9 && (v0 - v1).abs() < 1e-9;
                     let tau = std::f64::consts::TAU;
                     let (from, sweep) = if motion_mode == 3 {
                         (
@@ -367,16 +391,27 @@ pub(crate) fn scan_gcode_active_laser_feeds<'a>(
                             },
                         )
                     };
-                    let mut ux = start.sin().abs().max(end.sin().abs());
-                    let mut uy = start.cos().abs().max(end.cos().abs());
+                    let mut uu = start.sin().abs().max(end.sin().abs());
+                    let mut uv = start.cos().abs().max(end.cos().abs());
                     for quadrant in 0..4 {
                         let angle = f64::from(quadrant) * std::f64::consts::FRAC_PI_2;
                         if (angle - from).rem_euclid(tau) <= sweep + 1e-12 {
-                            ux = ux.max(angle.sin().abs());
-                            uy = uy.max(angle.cos().abs());
+                            uu = uu.max(angle.sin().abs());
+                            uv = uv.max(angle.cos().abs());
                         }
                     }
-                    (ux, uy)
+                    let arc_len_2d = radius * sweep;
+                    let total_len = arc_len_2d.hypot(dw);
+                    let (scale_2d, uw) = if total_len > 1e-9 {
+                        (arc_len_2d / total_len, dw.abs() / total_len)
+                    } else {
+                        (1.0, 0.0)
+                    };
+                    match plane {
+                        18 => (uv * scale_2d, uw),
+                        19 => (uw, uu * scale_2d),
+                        _ => (uu * scale_2d, uv * scale_2d),
+                    }
                 }
             };
             let limit_x = fw_x_max.and_then(|mx| (max_ux > 1e-9).then(|| mx / max_ux));

@@ -920,3 +920,58 @@ test("main.jsx 自动断开：忙碌或失败时恢复原连接状态，不再�
   });
   assert.equal(failed.ok, false);
 });
+
+test("dualChannelCardsView 与 connectedChannelTargetChanged 对大小写等价的 COM 口与主机名不误判脱敏或断连", async () => {
+  const { connectedChannelTargetChanged, dualChannelCardsView } = await import("../src/deviceConnection.js");
+  const cards = dualChannelCardsView(
+    {
+      connection_mode: "network",
+      port: "com3",
+      baudrate: "115200",
+      network_host: "Laser.LOCAL",
+      network_telnet_port: "23",
+    },
+    {
+      connected: true,
+      mode: "serial",
+      targetKey: "serial:COM3:115200",
+    },
+  );
+  const serialCard = cards.find((c) => c.mode === "serial");
+  const netCard = cards.find((c) => c.mode === "network");
+  assert.equal(serialCard.connected, true, "com3 与后端标准键 COM3 必须识别为同一已连接通道");
+  assert.equal(netCard.connected, false);
+
+  assert.equal(
+    connectedChannelTargetChanged({
+      prev: { mode: "serial", serialKey: "serial:com3:115200", networkKey: "network:laser.local:23" },
+      next: { mode: "serial", serialKey: "serial:COM3:115200", networkKey: "network:laser.local:23" },
+      statusTargetKey: "serial:COM3:115200",
+    }),
+    false,
+    "仅大小写规范化变化不得误判为切换了已连接设备导致断开串口",
+  );
+  assert.equal(
+    connectedChannelTargetChanged({
+      prev: { mode: "network", serialKey: "serial:COM3:115200", networkKey: "network:Laser.LOCAL:23" },
+      next: { mode: "network", serialKey: "serial:COM3:115200", networkKey: "network:laser.local:23" },
+      statusTargetKey: "network:laser.local:23",
+    }),
+    false,
+  );
+});
+
+test("开刻确认框的目标与确认后复核取自同一时刻；点动解锁绑定确认过的目标，换目标即重新上锁", async () => {
+  const { readPageSource } = await import("./pageSource.mjs");
+  const home = readPageSource("pages/HomePage.jsx");
+  // 等刀路落盘之后再取目标：确认框文字、软限位提示与 expectedTargetKey 都来自同一份 liveForm
+  assert.match(
+    home,
+    /const liveForm = connectionFormRef\.current;\s*const expectedTargetKey = connectionTargetKey\(liveForm\);\s*const targetName = drawTargetReady\(liveForm\) \? drawTargetLabel\(liveForm\) : "";\s*const safetyWarning = resolveSoftLimitSendWarning\(liveForm, undefined, connectionStatusRef\.current\);/,
+  );
+
+  const panel = readPageSource("components/RegistrationPanel.jsx");
+  assert.match(panel, /const jogArmed = Boolean\(jogArmedKey\) && jogArmedKey === currentTargetKey;/);
+  assert.match(panel, /if \(jogArmedKey && jogArmedKey !== currentTargetKey\) setJogArmedKey\(""\);/);
+  assert.doesNotMatch(panel, /useState\(false\);\s*\n\s*const \[step/, "不得退回与目标无关的布尔解锁状态");
+});

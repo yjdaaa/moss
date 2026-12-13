@@ -264,6 +264,16 @@ test("B1/B2/B4/B5/B6/B7/B8：界面组件 SSR 渲染与状态交互契约全覆�
     assert.doesNotMatch(idleHtml, /id="voice-moss-twin-metrics"/);
     assert.doesNotMatch(idleHtml, /OPTIC|CLOUD MCP TELEMETRY|REALTIME AUDIO TWIN/);
 
+    const waitingHtml = renderToStaticMarkup(
+      React.createElement(MossVoiceTwin, {
+        mode: "builtin",
+        builtinStatus: { running: true, mode: "chat", sessions: [], events: [] },
+      }),
+    );
+    assert.match(waitingHtml, /data-visual-state="waiting"/);
+    assert.match(waitingHtml, /<b>待连小智<\/b>/);
+    assert.match(waitingHtml, /内置服务运行中 · 等待小智连接/);
+
     const speakingHtml = renderToStaticMarkup(
       React.createElement(MossVoiceTwin, {
         mode: "builtin",

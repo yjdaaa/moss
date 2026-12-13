@@ -445,4 +445,30 @@ test("B3 工作台现场移头：每次动作先二次确认、在途防连点�
   assert.equal(drawFramingGuard.disabled, true);
   assert.equal(drawFramingGuard.code, "job_active");
   assert.match(drawFramingGuard.reason, /正在加工或发送指令中/);
+
+  // 确认弹窗悬停期间若设备变为忙碌或目标切换，getLatestGuard 必须在发请求前二次拦截
+  let liveGuard = {
+    disabled: false,
+    reason: "",
+    stopTarget: { connection_mode: "network", host: "127.0.0.1", telnet_port: 2302 },
+    targetLabel: "127.0.0.1:2302",
+  };
+  const postCalls = [];
+  const guardAlerts = [];
+  const recheckRunner = createHeadSafeActionRunner({
+    confirmFn: async () => {
+      liveGuard = { ...liveGuard, disabled: true, reason: "另一台终端已启动雕刻" };
+      return true;
+    },
+    postFn: async (url, body) => {
+      postCalls.push({ url, body });
+      return { ok: true, status: 200, data: { success: true } };
+    },
+    alertFn: async (msg) => guardAlerts.push(msg),
+    getLatestGuard: () => liveGuard,
+  });
+  const blockedDuringConfirm = await recheckRunner({ kind: "set_origin" }, { ...liveGuard });
+  assert.equal(blockedDuringConfirm.status, "blocked");
+  assert.equal(postCalls.length, 0, "确认期间机器变忙必须拦截 /api/safe-action");
+  assert.match(guardAlerts[0] || "", /另一台终端已启动雕刻/);
 });

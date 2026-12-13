@@ -82,11 +82,34 @@ export const SCREEN_CARD_STYLE_OPTIONS = [
   },
   {
     id: "goggle_bot",
-    label: "可爱像素小机器人（Goggle Bot）",
+    label: "可爱像素小机器人（Goggle Bot · 12帧丝滑版）",
     shortLabel: "可爱像素小机器人",
-    hint: "星空暗底、小 MOSS 护目镜像素小机器人陪你聊天、雕刻、审批、听歌",
+    hint: "星空暗底、12帧×90ms 丝滑三段眨眼、护目镜扫光与音节嘴型，陪你聊天、雕刻、审批、听歌",
   },
 ];
+
+/**
+ * 单台在线小智设备的实时会话状态文案（区分 MQTT 常连待唤醒 vs 已开麦在听 / 思考 / 调工具 / 正在回答）。
+ * 未在线时返回 null。
+ */
+export function builtinDeviceLivePhaseView(session) {
+  if (!session || typeof session !== "object") return null;
+  const state = session.state;
+  const activeTool = typeof session.active_tool === "string" ? session.active_tool.trim() : "";
+  if (state === "listening") {
+    return { text: "在听你说", active: true };
+  }
+  if (state === "thinking") {
+    return { text: activeTool ? "正在调用工具" : "思考中", active: true };
+  }
+  if (state === "speaking") {
+    return { text: "正在回答", active: true };
+  }
+  return {
+    text: session.transport === "mqtt" ? "常连在线 · 待唤醒" : "在线 · 待命",
+    active: false,
+  };
+}
 
 // n70（2026-11-08）：小智全屏画风 12 个场景，顺序与 `moss-voice-server::screen_pack::SCENES` 一致。
 export const GOGGLE_BOT_POSES = [

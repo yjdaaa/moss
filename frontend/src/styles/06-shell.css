@@ -103,6 +103,13 @@
   background: #475569;
   box-shadow: none;
 }
+.ob-logo-sub--waiting {
+  color: #fde68a;
+}
+.ob-logo-sub--waiting .ob-logo-dot {
+  background: #fbbf24;
+  box-shadow: 0 0 8px rgba(251, 191, 36, 0.55);
+}
 .ob-logo-hw--online {
   color: #6ee7b7;
 }

@@ -4,12 +4,40 @@
 
 ## [Unreleased]
 
+### 刀路 `$` 系统指令改为默认拒绝，`/`、行内 `%` 与控制字符拒发，`G92 Z0` 不再挪 XY 原点，并修复复审查出的确认目标、点动解锁、预览恢复与状态胶囊问题（2026-12-12）
+
+- **现象**：FluidNC 无 `=` 长命令（`$Settings/Erase`、`$WiFi/Disconnect` 等）、刀路内嵌 `$I` 与单轴 `$MD=X` 能穿过前缀黑名单；`/$20=0`、`X5/00` 在 GRBL 上丢掉 `/` 后执行，范围少算；注释里的单独 `\r` 在 SD 脱机原样上传时会被当换行；`G92 Z0` 让范围、预览、走边框与工时挪了 XY 原点；开刻确认框等刀路落盘后仍显示旧目标；点动解锁后换目标方向键不再确认；本轮中途被取代的预览会被弹回；语音中心雕刻机胶囊在有在途任务时仍显示已连接。
+- **根因与修复**：发送门禁、空跑传输层与 `motion_extents` 对 `$` 改白名单（只放行主机自身指令与不改限位的纯数字设置），整行拒控制字符、`/` 与行内 `%`；四处 `G92` 只在 X/Y/Z 都缺省时重设原点；确认框与复核共用同一份最新表单；点动解锁绑定确认时的目标键；预览续期加 `preview_epoch`，拾音重启作废孤儿暂停；走边框与完整发送在运动前写连通态并复核未连别的目标、失败不回滚（r106）；前端孪生只在行首跳过非 ASCII 空白；空跑拦截后写给固件的注释只留 ASCII（中文代号的 UTF-8 尾字节在经典 GRBL 上是快移倍率指令）。行为变更：上述刀路返回 `gcode_line_invalid` 拒发（融合技术书 r105）。
+- **验证**：新增空跑白名单与控制字符、`/`/`%` 拒发、`G92 Z0` 跨范围/预览/外包/工时一致性、预览被取代与孤儿暂停不弹回、`set_sticky` 底栏补回、眨眼眼部像素比较、480×480 整包不超 8 MB、语音中心胶囊与确认目标源码守卫等测试，新增的语音与眨眼测试均先确认关掉修复后会失败；补完整发送与走边框“已连别的目标不覆盖”、串口急停轮询等到登记句柄或放锁两条出口的测试；满载下偶发的 `cancel_path_error_reports_failed_with_fallback_0x18_and_safe_home_registers_active` 改为等首行运动写出后再取消；`node scripts/verify.mjs --finish` 全部通过（141 项脚本单测、2057 项 Rust 测试、671 项前端单测、24 项浏览器测试、回环 E2E 与本机桌面快更）。未接实体激光机与小智；FluidNC 对 `/`、`%` 的处理与 ESP32 播 12 帧 GIF 的负载未实机核实；Windows 分支待 CI。
+- **关联**：`crates/laser-device/src/{protocol,dry_run}.rs`、`crates/laser-core/src/gcode/{parse,preview,framing}.rs`、`crates/laser-api/src/{safe_action,send}.rs`、`crates/moss-voice-server/src/session{.rs,/*.rs}`、`frontend/src/pages/{HomePage,VoicePage}.jsx`、`frontend/src/components/{RegistrationPanel,Navbar}.jsx`、`frontend/src/{twinState,twin/twinBundle,state/mcpStatus}.js`、`docs/developer/{api-contracts,safety,architecture}.md`。
+
+### 升级小智 `goggle_bot` 为 12 帧丝滑动画、修复屏幕状态机 4 项暗病并补齐多设备对话状态同步（2026-12-12）
+
+- **现象**：`goggle_bot` 小智全屏画风与 `96×96` 试看 GIF 仅 `4 帧 × 300ms`（3.3fps），眨眼、嘴型与道具跳变偏顿挫；全屏画风设备在模型判为旁人话（`stay_silent` 触发 `NotForMe`）或无音频静默结束时漏回落环境场景，画面卡在思考态；长耗时工具执行期 `ToolsStarted` 未即时上报 `active_tool` 与屏幕执行字幕；自动拾音遇轻微咳嗽或杂音即清空 `preview_hold` 刀路预览且忽略后不恢复；流式或旁人识别字幕冲掉 `[雕刻中]`/`[待电脑批准]` 常驻字幕后若进度百分比未变则不弹回；多台小智在线时设备列表与右下角悬浮窗未区分哪台处于常连待唤醒或正在对话。
+- **根因与修复**：`goggle_bot` 升级为 `12 帧 × 90ms`（三段平滑眨眼、护目镜斜向扫光、12 拍音节嘴型与红核余弦呼吸，严守 `n188` 顶底 ≥18% 静止安全区、RGB565 背景对齐及 `<75%` 矮屏 `4 帧 × 300ms` 回退，最大 `480×480` 整包约 `4.1 MB`，低于 `8 MB` 上限，`pack_fingerprint` 自动更新）；`NotForMe`/`Ignored`/静默 `Done` 调用 `restore_ambient_after_silent_turn` 且 `tts: stop` 清零 `last_screen_emotion`；`ToolsStarted` 即时写入 `SessionView.active_tool` 并推 `[执行中]` 字幕；自动拾音暂存 `PreviewHold` 并在 `Ignored`/`NotForMe` 时恢复（按键/打断照常即清；`preview_epoch` 变过即不恢复，拾音重启作废孤儿暂停）；空闲期 `set_sticky` 额外比对 `last_screen_stt != text` 自动恢复常驻字幕；`BuiltinDevicesPanel` 与 `VoiceActivityDock` 补齐单台实时阶段胶囊与多设备活跃点名。默认值与安全门禁不变。
+- **验证**：新增 `goggle_bot_12_frame_silky_pack_encodes_90ms_three_stage_blink_and_distinct_frames`、`screen_pack_recovers_from_not_for_me_reports_live_tools_started_and_restores_sticky_subtitle`、`auto_listen_transient_noise_ignored_preserves_and_restores_color_preview_hold` 及 `builtinDeviceLivePhaseView` / `activeVoiceDeviceTitle` 前后端单测；`node scripts/verify.mjs --finish` 全部通过（141 项脚本单测、2044 项 Rust 单测、667 项前端单测、24 项浏览器测试、41 项回环 E2E 与本机桌面快更）。未连接实体小智彩屏重刷资源包与激光机实测。
+- **关联**：`crates/moss-xiaozhi-display/src/{goggle_bot,screen_pack}.rs`、`crates/moss-voice-server/src/{session.rs,session/{device,lifecycle,listen,screen,turn}.rs,tests/chat/screen.rs}`、`frontend/src/{voiceDockState.js,voiceState/devices.js}`、`frontend/src/components/{VoiceActivityDock.jsx,voice-builtin/BuiltinDevicesPanel.jsx}`、`docs/integration/revisions/{native-voice-spec,fusion-technical-spec}.md`（n226 / r104）。
+
+### 修复异步报警脏信道复用、省略终点圆弧与混淆系统指令门禁、对位括号分号注释绕过、英制工时凸包、急停长连接锁及双通道二次校验（2026-12-12）
+
+- **现象**：`$I`/`$CD`/文件哈希/自动上报期间收到异步 `ALARM:`、EOF 或写失败会误报就绪或将未排空/断连信道归还长连接，`unlock` 也可能在脏信道下发 `$X`；省略 `X`/`Y` 的整圆、`G18`/`G19` 仅带 `K` 的圆弧、括号内含 `;` 的对位刀路及带前导注释/多斜杠/浮点设置号的 `$` 与 `[ESP...]` 系统指令可能绕过对位变换、范围复核或空跑改写；`G20` 英制工时与 `burn_hull` 未换算；急停无锁抢取长连接，手动重连未刷新记住的能力；前端各页确认前后通道二次门禁、防重入、孪生词法及 USB 配网折叠保态不一致。
+- **根因与修复**：异步 `ALARM:` 改为非终止行并在缺 `ok`、`$I` 报警/断连/复位及 `$CD`/`$I`/`$File/ShowHash`/`$RI` 写失败或 EOF 时标脏置断连（`$I` 排空豁免 `[VER:`），`probe` 与 `unlock` 拒绝就绪复用或在脏信道写 `$X`；`prepare_gcode_lines`、空跑（含 `use_line_numbers` 编号流）与 `motion_extents` 剥净控制字节与 `$` 后 `/` 并拦截 `[ESP...]`、`$MD`、GRBL 浮点/回绕设置号及系统执行/限位改写（传输层仅豁免主机规范 `$SD/Run`、`$File/ShowHash` 与 `$RI`），对位与分层对齐固件单遍括号注释剥离；范围、预览、M3 轴速、`burn_hull`、工时与前后端孪生支持整圆、`K` 弧、`G20` 与 `G92.1`；急停持锁取长连接，手动发送同步刷新能力，前端补齐防重入、最新 ref 复核与配网折叠保态（USB 配网收起保留草稿，n227）。行为变更：刀路内嵌 `$` 系统执行/设置改写与 `[ESP...]` 返回 `gcode_line_invalid` 拒发。
+- **验证**：新增 `$I` 报警/断连/复位与 `$RI=0` 断连脏信道、多斜杠/浮点设置号/`[ESP...]` 内嵌系统指令与空跑豁免、两点对位括号内分号防透传、省略终点整圆与 `G18`/`G19` `K` 弧、`G20`/`G92.1` 全链路一致性、急停持锁取长连接及前端孪生词法、画板急停、移头确认后复核与 USB 配网折叠保态等单测与浏览器回归验证；`node scripts/verify.mjs --affected --fmt-write` 通过。未接实体激光机与小智硬件实测。
+- **关联**：`crates/laser-device/src/{connection,dry_run,probe,protocol}.rs`、`crates/laser-tools/src/lib.rs`、`crates/laser-core/src/{registration.rs,gcode/{job,parse,framing,preview,twin_bundle}.rs}`、`crates/laser-api/src/{connection,resume,send,safe_action,service}.rs`、`frontend/src/{deviceConnection,globalEstop,registrationState,twinState,twin/twinBundle}.js`、`frontend/src/pages/{HomePage,DrawPage,MaterialLabPage,VoicePage}.jsx`、`frontend/src/components/{AiPreviewCenter,JobProgressDock,RegistrationPanel}.jsx`、`docs/developer/{safety,architecture,frontend-behavior}.md`。
+
 ### 收尾验证结尾提示本机没编译的平台分支与只改了一边的成对脚本，规范补上跨平台规则（2026-12-12）
 
 - **现象**：在 macOS 上改了 `cfg(windows)` 代码或只改了 `.sh`，本机验证全绿，问题要到 Windows CI 或 Windows 本机才暴露（曾 5 次在 Windows 上才报 clippy 警告，`windows-schema.json` 多次漏同步）；规范里也没有跨平台总则。
 - **根因与修复**：`verify.mjs` 结尾新增「跨平台提示」，列出改动里本机不编译的 Windows / macOS / Android 分支、只改了一边的 `.sh` / `.ps1`、没跟着更新的 Tauri 平台 schema，只提示、不拦截。`AGENTS.md` 新增「跨平台」，交付级改为本机构建当前平台安装包，`partial` 补“改到的其他平台分支尚待 CI”；`standards.md` 新增「平台差异」与测试等待规则；`CONTRIBUTING.md` 补 macOS 开发环境。
 - **验证**：`verify.test.mjs` 新增 3 项（平台行识别、宿主平台过滤、成对脚本与 schema 提示）；`node scripts/verify.mjs --finish --no-update` 全部通过（crate 分层、仓库规范、脚本单测）。Windows 主机上的提示输出只有单测覆盖，未在 Windows 上实跑。
 - **关联**：`scripts/verify.mjs`（`platformsInLine`、`platformBranchHints`）、`scripts/tests/verify.test.mjs`、`AGENTS.md`、`docs/developer/standards.md`、`CONTRIBUTING.md`。
+
+### 左上角与顶栏、语音中心状态条明确拆分“内置服务”“小智”“雕刻机”三方连接状态（2026-12-12）
+
+- **现象**：内置语音服务启动但未连小智（`device_sessions = 0`）时，左上角机械眼与语音状态条直接亮起红灯笑脸并写“语音就绪·待设备 / 硬件已连·待唤醒”，顶栏也把激光机笼统叫“硬件”、把内置服务与小智挤在一颗“小智 · 内置 · …”胶囊里，无法一眼分清连上的是内置服务、小智还是激光雕刻机。
+- **根因与修复**：按融合技术书 r103 将三方状态拆开：① `globalEyeSensorView` 与 `mossEyeTwinView` 新增琥珀色 `waiting` 态（`MossEye` 三点递进等待点阵），左上角单行文案按真实连通组合改为“内置服务已启 / 雕刻机已连 / 雕刻机·服务已启 / 小智已连 (N台) / 雕刻机·小智已连”（官方链路为“官方小智已连 / 雕刻机·官方小智”），不再混称“硬件 / 语音”；② `hardwarePillView` 正名为“雕刻机 · 未连接 / 已连接 / 加工中 …”，新增 `topVoicePills` 将顶栏内置链路拆为 `#nav-builtin-service-status`（“内置服务 · 运行中 / 未启动”）与 `#nav-mcp-status`（“小智 · 未连接 / 已连接”）两颗独立胶囊（官方链路为“官方小智 · 未配置 / 未连接 / 已连接”），语音中心 `#voice-statusline`、语音孪生状态条与底部抽屉同步对齐三方命名。默认值、后端契约与安全门禁不变，无破坏性变更。
+- **验证**：更新与新增 `voiceState.test.mjs`、`mcpStatus.test.mjs`（`topVoicePills`）、`hardwareStatus.test.mjs`、`uiPolishB.test.mjs` 及 `usability-layout.browser.mjs`；`node scripts/verify.mjs --finish` 全部通过（静态门禁、脚本单测、前端 ESLint、663 项前端单测、24 项 Playwright 浏览器测试、前端生产构建与本机桌面快更）。未接实体小智与激光机实测。
+- **关联**：`frontend/src/voiceState/twin.js`、`frontend/src/state/{hardwareStatus,mcpStatus}.js`、`frontend/src/components/{Navbar,MossEye,MossVoiceTwin,ConsoleDrawer,SettingsModal}.jsx`、`frontend/src/pages/VoicePage.jsx`、`frontend/src/styles/{06-shell,12-job-dock-moss-eye}.css`、`docs/integration/revisions/fusion-technical-spec.md`（r103）。
 
 ### 负 R 圆弧不再少算行程范围，数字中间夹空格时空跑拦截、空跑改写与功率换算按固件读法（2026-12-11）
 

@@ -201,6 +201,7 @@
 .moss-eye-z-layer { animation: moss-eye-snooze 2.8s ease-in-out infinite; }
 
 .moss-eye--offline .moss-eye-halo { opacity: 0.25; }
+.moss-eye--waiting .moss-eye-halo { opacity: 0.36; }
 .moss-eye--idle .moss-eye-halo { animation: moss-eye-breathe 3.2s ease-in-out infinite; }
 .moss-eye--listening .moss-eye-halo { animation: moss-eye-breathe 1.4s ease-in-out infinite; }
 .moss-eye--speaking .moss-eye-halo { animation: moss-eye-breathe 0.8s ease-in-out infinite; }
@@ -267,6 +268,12 @@
   background:
     radial-gradient(260px circle at 84px 50%, rgba(245, 158, 11, 0.2), transparent 72%),
     linear-gradient(180deg, rgba(30, 20, 14, 0.9), rgba(15, 11, 10, 0.95));
+}
+.moss-twin--waiting {
+  border-color: rgba(251, 191, 36, 0.24);
+  background:
+    radial-gradient(240px circle at 84px 50%, rgba(251, 191, 36, 0.10), transparent 72%),
+    linear-gradient(180deg, rgba(20, 20, 28, 0.36), rgba(12, 12, 18, 0.28));
 }
 
 .moss-twin-ocular {
@@ -347,6 +354,11 @@
   background: rgba(251, 113, 133, 0.26);
   animation: mossTwinBarDormant 4.2s ease-in-out infinite;
   animation-delay: calc(var(--bar-idx, 0) * -0.22s);
+}
+.moss-twin--waiting .moss-twin-bar {
+  background: rgba(251, 191, 36, 0.36);
+  animation: mossTwinBarDormant 3.4s ease-in-out infinite;
+  animation-delay: calc(var(--bar-idx, 0) * -0.18s);
 }
 
 @keyframes mossTwinBarIdle {
@@ -440,6 +452,15 @@
 .moss-twin--offline .moss-twin-dot {
   background: rgba(251, 113, 133, 0.55);
   box-shadow: 0 0 6px rgba(251, 113, 133, 0.4);
+}
+.moss-twin--waiting .moss-twin-state-pill {
+  background: rgba(251, 191, 36, 0.12);
+  border-color: rgba(251, 191, 36, 0.36);
+  color: #fde68a;
+}
+.moss-twin--waiting .moss-twin-dot {
+  background: #fbbf24;
+  box-shadow: 0 0 7px rgba(251, 191, 36, 0.55);
 }
 
 .moss-twin-source {

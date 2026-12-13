@@ -1,10 +1,12 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { postJson } from "../api/client.js";
 import { showAlert, showConfirm } from "../appDialog.js";
 import { estopTargetArgs } from "../globalEstop.js";
 import { approvalPendingMessage, isApprovalRequiredResponse } from "../approvalState.js";
 import { drawConnectionPayload, drawTargetLabel, drawTargetReady } from "../drawConnection.js";
-import { connectedTargetMismatch, describeConnectedTargetKey } from "../deviceConnection.js";
+import { connectedTargetMismatch, connectionTargetKey, describeConnectedTargetKey } from "../deviceConnection.js";
+import { externalMachineBusyReason, isExternalMachineBusy } from "../state/hardwareStatus.js";
+import { runExclusive } from "../workbenchParams.js";
 import {
   JOG_STEPS_MM,
   POINTER_DURATION_OPTIONS,
@@ -56,7 +58,8 @@ export default function RegistrationPanel({
   const [custom, setCustom] = useState(() => saved?.custom || [{ x: "", y: "" }, { x: "", y: "" }]);
   const [points, setPoints] = useState(() => saved?.points || [null, null]);
   const [allowScale, setAllowScale] = useState(() => Boolean(saved?.allowScale));
-  const [jogArmed, setJogArmed] = useState(false);
+  // 点动解锁时确认过的目标键：目标一变就重新上锁，方向键不能不经确认去驱动另一台机器
+  const [jogArmedKey, setJogArmedKey] = useState("");
   const [step, setStep] = useState(1);
   const [working, setWorking] = useState("");
   // 低功率点射：默认关闭、不记忆；本页第一次点射弹完整安全提醒
@@ -83,11 +86,28 @@ export default function RegistrationPanel({
   const design = anchors.map((anchor, index) => designPoint(bounds, anchor, custom[index]));
   const target = drawTargetReady(connectionForm) ? drawConnectionPayload(connectionForm) : null;
   const stopTarget = estopTargetArgs(connectionForm);
+  const currentTargetKey = connectionTargetKey(connectionForm);
+  const jogArmed = Boolean(jogArmedKey) && jogArmedKey === currentTargetKey;
+  const setJogArmed = (armed) => setJogArmedKey(armed ? connectionTargetKey(connectionFormRef.current) : "");
   // 已连接的是另一通道（只点了另一张通道卡）：所选通道没握手过，点动、读坐标与点射都不能发过去（2026-12-11）
   const elsewhereKey = connectedTargetMismatch(connectionStatus, connectionForm);
   const elsewhere = elsewhereKey ? describeConnectedTargetKey(elsewhereKey) : null;
+  const externalBusy = isExternalMachineBusy(connectionStatus, false);
   const blocked = disabled || Boolean(working) || Boolean(elsewhereKey);
   const log = (text, level = "info") => onLog?.("REGISTER", text, level);
+  const connectionFormRef = useRef(connectionForm);
+  connectionFormRef.current = connectionForm;
+  const connectionStatusRef = useRef(connectionStatus);
+  connectionStatusRef.current = connectionStatus;
+  const disabledRef = useRef(disabled);
+  disabledRef.current = disabled;
+  const workingRef = useRef(working);
+  workingRef.current = working;
+  const armJogFlowRef = useRef(false);
+  useEffect(() => {
+    if (jogArmedKey && jogArmedKey !== currentTargetKey) setJogArmedKey("");
+  }, [jogArmedKey, currentTargetKey]);
+  const firePointerFlowRef = useRef(false);
 
   const requireTarget = () => {
     if (target) return true;
@@ -95,17 +115,30 @@ export default function RegistrationPanel({
     return false;
   };
 
-  const armJog = async () => {
-    if (!requireTarget()) return;
+  const armJog = async () => runExclusive(armJogFlowRef, async () => {
+    if (blocked || externalBusy || !requireTarget()) return;
+    const expectedTargetKey = connectionTargetKey(connectionFormRef.current);
     const ok = await showConfirm(
       `目标设备：${drawTargetLabel(connectionForm)}\n开启后，每点一次方向按钮激光头就按所选步长立即移动（激光关闭）。\n请确认机器周围无障碍物；顶栏急停随时可用。`,
       { title: "开启点动（机器将移动）", tone: "warning", confirmText: "开启点动", cancelText: "取消" },
     );
-    if (ok) setJogArmed(true);
-  };
+    if (!ok) return;
+    const latestForm = connectionFormRef.current;
+    const latestStatus = connectionStatusRef.current;
+    if (
+      disabledRef.current
+      || workingRef.current
+      || connectionTargetKey(latestForm) !== expectedTargetKey
+      || Boolean(connectedTargetMismatch(latestStatus, latestForm))
+      || isExternalMachineBusy(latestStatus, false)
+    ) {
+      return;
+    }
+    setJogArmed(true);
+  });
 
   const jog = async (dx, dy) => {
-    if (!jogArmed || blocked || !stopTarget) return;
+    if (!jogArmed || blocked || externalBusy || !stopTarget) return;
     const req = jogRequest(stopTarget, dx * step, dy * step);
     if (!req) return;
     setWorking("jog");
@@ -129,14 +162,21 @@ export default function RegistrationPanel({
     }
   };
 
-  // 低功率点射：每次都先确认（第一次带护目镜等安全提醒），后端再卡功率 / 时长上限、要求 Idle
-  const firePointer = async () => {
+  // 低功率点射：每次都先确认（第一次带护目镜等安全提醒），runExclusive 防连点重入，确认后按最新 ref 复查通道与忙碌态
+  const firePointer = async () => runExclusive(firePointerFlowRef, async () => {
     if (!pointerEnabled || blocked || !requireTarget()) return;
+    if (isExternalMachineBusy(connectionStatusRef.current, false)) {
+      const reason = externalMachineBusyReason(connectionStatusRef.current);
+      log(`点射被安全门禁拦截：${reason}`, "warn");
+      showAlert(reason, { title: "没有点射 · 激光机正在运行", tone: "warning" });
+      return;
+    }
     const req = pointerFireRequest(target, pointerPower, pointerDuration);
     if (!req) {
       showAlert("点射功率或时长超出允许范围", { title: "没有点射", tone: "warning" });
       return;
     }
+    const expectedTargetKey = connectionTargetKey(connectionFormRef.current);
     const dialog = pointerFireConfirm({
       targetLabel: drawTargetLabel(connectionForm),
       power: req.power,
@@ -152,6 +192,30 @@ export default function RegistrationPanel({
     });
     if (!confirmed) return;
     setPointerWarned(true);
+    if (disabledRef.current || workingRef.current) return;
+    const latestForm = connectionFormRef.current;
+    const latestStatus = connectionStatusRef.current;
+    const latestElsewhere = connectedTargetMismatch(latestStatus, latestForm);
+    if (latestElsewhere) {
+      const info = describeConnectedTargetKey(latestElsewhere);
+      const selected = drawTargetReady(latestForm) ? drawTargetLabel(latestForm) : "未填写完整的通道";
+      const msg = `当前连着的是${info.modeLabel} ${info.targetText}，但所选通道是 ${selected}。请在连接面板切回已连接的通道，或先连接所选通道后再试。`;
+      log(`点射被安全门禁拦截：${msg}`, "warn");
+      showAlert(msg, { title: "没有点射 · 所选通道未连接", tone: "warning" });
+      return;
+    }
+    if (connectionTargetKey(latestForm) !== expectedTargetKey || !drawTargetReady(latestForm)) {
+      const msg = "确认期间目标设备已变更，已取消本次点射，请核对设备后再试。";
+      log(`点射被安全门禁拦截：${msg}`, "warn");
+      showAlert(msg, { title: "目标设备已变更 · 没有点射", tone: "warning" });
+      return;
+    }
+    if (isExternalMachineBusy(latestStatus, false)) {
+      const reason = externalMachineBusyReason(latestStatus);
+      log(`点射被安全门禁拦截：${reason}`, "warn");
+      showAlert(reason, { title: "没有点射 · 激光机正在运行", tone: "warning" });
+      return;
+    }
     setWorking("fire");
     try {
       const res = await postJson("/api/device/pointer-fire", req);
@@ -168,7 +232,7 @@ export default function RegistrationPanel({
     } finally {
       setWorking("");
     }
-  };
+  });
 
   const readPosition = async () => {
     const res = await postJson("/api/registration/read-position", target);

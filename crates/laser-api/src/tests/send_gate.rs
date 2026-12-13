@@ -103,6 +103,103 @@ fn job_launcher_accepts_255_scale_and_adapts_dynamically() {
     assert_eq!(res["success"], true);
 }
 
+/// 融合技术书 r106：工作台完整发送在预检通过、启动发送线程前标记连通并记住读回的行程；
+/// 此刻已连着另一台机器时（握手与预检期间用户切了连接）不覆盖它的连通态与记住的连接。
+#[test]
+fn manual_send_marks_and_remembers_connection_unless_another_target_is_connected() {
+    fn wait_idle(service: &ApiService) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while service.active_job_count() > 0 {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "发送线程未在 10 秒内结束"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    }
+    fn launch(service: &ApiService, workflow_id: &str, dir: &std::path::Path) {
+        let file = dir.join(format!("{workflow_id}.gcode"));
+        std::fs::write(&file, "M4 S100\nG1 X1 F100\nM5\n").unwrap();
+        let object = serde_json::json!({"connection_mode": "network", "network_host": "127.0.0.1", "network_telnet_port": 23});
+        let sha = hex::encode(Sha256::digest(std::fs::read(&file).unwrap()));
+        let res = service
+            .launch_send_job(
+                workflow_id,
+                file,
+                &sha,
+                object.as_object().unwrap(),
+                &laser_contracts::CallerContext::Desktop,
+            )
+            .unwrap();
+        assert_eq!(res["success"], true, "{res}");
+    }
+    let new_service = || {
+        let fake = laser_device::FakeGrbl::new([
+            "$30=1000".into(),
+            "$32=1".into(),
+            "$130=300.0".into(),
+            "$131=200.0".into(),
+            "ok".into(),
+            "<Idle>".into(),
+            "ok".into(),
+            "ok".into(),
+            "ok".into(),
+            "ok".into(),
+            "<Idle>".into(),
+        ]);
+        ApiService::new(
+            test_loopback_settings(),
+            laser_contracts::builtin_material_library(),
+        )
+        .with_transport_factory(std::sync::Arc::new(move |_| Ok(Box::new(fake.clone()))))
+    };
+    let ours = laser_device::ConnectionSpec::Tcp {
+        host: "127.0.0.1".into(),
+        port: 23,
+    };
+    let our_key = crate::machine_profiles::connection_target_key(&ours);
+    let temp = tempfile::tempdir().unwrap();
+
+    // 1. 未连着别的机器：发送线程启动前就写入连通态与记住的连接（含读回的行程）
+    let service = new_service();
+    assert!(!service.is_laser_connected());
+    assert!(service.verified_connection().is_none());
+    launch(&service, "send-remember", temp.path());
+    assert_eq!(service.laser_connected_target_key(), Some(our_key.clone()));
+    assert_eq!(
+        service.verified_connection_target_key(),
+        Some(our_key.clone())
+    );
+    let remembered = service.verified_connection().unwrap();
+    assert_eq!(
+        remembered["machine_limits"]["x_travel_mm"], 300.0,
+        "{remembered}"
+    );
+    assert_eq!(
+        remembered["machine_limits"]["y_travel_mm"], 200.0,
+        "{remembered}"
+    );
+    wait_idle(&service);
+
+    // 2. 已连着另一台机器：发送照常进行，但不改写那台的连通态与记住的连接
+    let service = new_service();
+    let other = laser_device::ConnectionSpec::Tcp {
+        host: "127.0.0.1".into(),
+        port: 2499,
+    };
+    let other_key = crate::machine_profiles::connection_target_key(&other);
+    assert_ne!(other_key, our_key);
+    service.set_laser_connected_target(other_key.clone());
+    service.remember_verified_connection(&other);
+    launch(&service, "send-other-connected", temp.path());
+    wait_idle(&service);
+    assert_eq!(
+        service.laser_connected_target_key(),
+        Some(other_key.clone())
+    );
+    assert_eq!(service.verified_connection_target_key(), Some(other_key));
+}
+
 fn run_confirm_send_gate_scenario(service: &ApiService, root: &std::path::Path) {
     use std::io::Write;
     let body = serde_json::json!({

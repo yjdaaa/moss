@@ -5,6 +5,7 @@ import {
   VOICE_DOCK_POLL_MS,
   VOICE_DOCK_TOOL_LINGER_MS,
   activeLaserTool,
+  activeVoiceDeviceTitle,
   jobLine,
   laserToolLabel,
   nextRecentTool,
@@ -179,4 +180,30 @@ test("小智雕刻同步：折叠状态记在本机，存储不可用时不抛�
   assert.equal(readVoiceDockCollapsed(broken), false);
   assert.doesNotThrow(() => writeVoiceDockCollapsed(true, broken));
   assert.equal(readVoiceDockCollapsed(undefined), false);
+});
+
+test("小智雕刻同步：多设备在线时明确标出当前正在对话的小智名称", () => {
+  const snap = {
+    devices: [
+      { device_id: "dev-1", name: "立创实战派彩屏", model: "ESP32-S3" },
+      { device_id: "dev-2", name: "", model: "书房副机OLED" },
+    ],
+    sessions: [
+      { device_id: "dev-2", state: "idle", transport: "mqtt" },
+      { device_id: "dev-1", state: "listening", transport: "mqtt" },
+    ],
+  };
+  assert.equal(activeVoiceDeviceTitle(snap), "立创实战派彩屏");
+  const view = voiceDockView({
+    voiceEnabled: true,
+    voiceStatus: { mode: "builtin", device_sessions: 2, phase: "listening" },
+    activeDeviceTitle: activeVoiceDeviceTitle(snap),
+  });
+  assert.equal(view.voice.devicesText, "立创实战派彩屏 · 2 台小智在线");
+
+  const allIdle = {
+    ...snap,
+    sessions: snap.sessions.map((s) => ({ ...s, state: "idle" })),
+  };
+  assert.equal(activeVoiceDeviceTitle(allIdle), "");
 });

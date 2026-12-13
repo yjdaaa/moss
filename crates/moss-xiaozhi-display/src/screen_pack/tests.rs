@@ -336,13 +336,14 @@ fn n84_pack_marker_combines_version_prefix_and_content_fingerprint() {
     );
 }
 
-/// 统计给定画风与屏幕尺寸下，全部 12 个场景 × 4 帧在整屏高度上的顶部连续静止行数、底部连续静止行数与总静止行数。
+/// 统计给定画风与屏幕尺寸下，全部 12 个场景 × 全部帧在整屏高度上的顶部连续静止行数、底部连续静止行数与总静止行数。
 fn measure_static_rows(style: ScreenCardStyle, screen: (u32, u32)) -> (u32, u32, u32) {
     let (lw, lh) = logical_size(screen);
     let (fw, fh) = (lw * 2, lh * 2);
-    let mut frames_all = Vec::with_capacity(SCENES.len() * usize::from(FRAMES));
+    let (frame_count, _) = style_timing(style, logical_uses_cropped_band((lw, lh)));
+    let mut frames_all = Vec::with_capacity(SCENES.len() * usize::from(frame_count));
     for scene in SCENES {
-        for f in 0..FRAMES {
+        for f in 0..frame_count {
             frames_all.push(render_scene_full(style, scene, f, (lw, lh)));
         }
     }
@@ -661,13 +662,15 @@ fn n188_cropped_gif_composited_over_backdrop_matches_full_scene_and_explicit_leg
             );
 
             for style in [ScreenCardStyle::MossHud, ScreenCardStyle::GoggleBot] {
+                let (exp_frames, exp_delay_ms) =
+                    style_timing(style, logical_uses_cropped_band(logical));
                 for scene in SCENES {
                     let file = format!("{}.gif", emotion_name(style, scene));
                     let entry = extras.entries.iter().find(|e| e.name == file).unwrap();
                     let decoded = decode_gif_frames_rgb(&entry.data);
-                    assert_eq!(decoded.len(), usize::from(FRAMES), "{file}");
+                    assert_eq!(decoded.len(), usize::from(exp_frames), "{file}");
                     for (_, delay_ms) in &decoded {
-                        assert_eq!(*delay_ms, FRAME_MS, "{file} 帧间隔保持 300 ms");
+                        assert_eq!(*delay_ms, exp_delay_ms, "{file} 帧间隔须对齐画风节拍");
                     }
 
                     if style != default_style {
@@ -938,7 +941,7 @@ fn n188_goggle_bot_full_res_integer_scale_fits_middle_band_and_stays_crisp_acros
 
         // 静止帧（IdleBlink f=0，dy=0）本体高度精确为 26*scale，且在中间区内上下留白完全对称
         let mut idle0 = RgbImage::new(fw, fh);
-        draw_goggle_bot(&mut idle0, ox_full, oy_full, s_i32, BotPose::IdleBlink, 0);
+        draw_goggle_bot_12(&mut idle0, ox_full, oy_full, s_i32, BotPose::IdleBlink, 0);
         let min_y = (0..fh)
             .find(|&y| (0..fw).any(|x| *idle0.get_pixel(x, y) != Rgb([0, 0, 0])))
             .expect("有机器人像素");
@@ -953,11 +956,11 @@ fn n188_goggle_bot_full_res_integer_scale_fits_middle_band_and_stays_crisp_acros
             "{screen:?} 在中间动画区内垂直居中"
         );
 
-        // 全部 12 姿态 × 4 帧（含 dy = -1 天线跳起与 dy = +1 双脚下蹲）绝不越出中间区，且每个 s×s 像素块内部纯色无插值
+        // 全部 12 姿态 × 12 帧（含 dy = -1 天线跳起与 dy = +1 双脚下蹲）绝不越出中间区，且每个 s×s 像素块内部纯色无插值
         for pose in SCENES {
-            for f in 0..FRAMES {
+            for f in 0..GOGGLE_BOT_FRAMES {
                 let mut canvas = RgbImage::new(fw, fh);
-                draw_goggle_bot(&mut canvas, ox_full, oy_full, s_i32, pose, f);
+                draw_goggle_bot_12(&mut canvas, ox_full, oy_full, s_i32, pose, f);
                 for y in (0..m).chain((fh - m)..fh) {
                     for x in 0..fw {
                         assert_eq!(
@@ -1253,6 +1256,70 @@ fn n188_short_screens_below_75_percent_bot_height_revert_byte_for_byte_to_pre_n1
             assert_eq!(
                 backdrop_entry.data, legacy_backdrop_raw,
                 "{screen:?} {default_style:?} moss_backdrop.raw 须与 n188 前产物逐字节一致"
+            );
+        }
+    }
+}
+
+#[test]
+fn goggle_bot_12_frame_silky_pack_encodes_90ms_three_stage_blink_and_distinct_frames() {
+    let extras = build_screen_extras(ScreenCardStyle::GoggleBot, (320, 240)).unwrap();
+    let bot_idle = extras
+        .entries
+        .iter()
+        .find(|e| e.name == "bot_idle.gif")
+        .unwrap();
+    let idle_frames = decode_gif_frames_rgb(&bot_idle.data);
+    assert_eq!(
+        idle_frames.len(),
+        12,
+        "320×240 goggle_bot 待命场景须为 12 帧"
+    );
+    assert!(
+        idle_frames.iter().all(|(_, ms)| *ms == 90),
+        "每帧间隔须为 90ms (11.1fps)"
+    );
+    // 三段眨眼验证：只比较眼部像素（整帧比较会被每帧不同的星光闪烁与上下浮动带过，删掉眨眼也照样“不同”）。
+    // 在纯黑画布上画睁眼 (f=0)、半阖眼睑 (f=5)、闭眼 (f=6)，按各帧上下浮动 dy 对齐后截取眼部 x 8..18、y 11..14
+    let eyes = |frame: u8, dy: i32| -> Vec<u8> {
+        const S: i32 = 4;
+        let (ox, oy) = (8, 8);
+        let mut img = image::RgbImage::new(26 * 4 + 16, 26 * 4 + 16);
+        crate::goggle_bot::draw_goggle_bot_12(&mut img, ox, oy, S, BotPose::IdleBlink, frame);
+        let by = oy + dy * S;
+        let mut px = Vec::new();
+        for y in (by + 11 * S)..(by + 14 * S) {
+            for x in (ox + 8 * S)..(ox + 18 * S) {
+                px.extend_from_slice(&img.get_pixel(x as u32, y as u32).0);
+            }
+        }
+        px
+    };
+    let (open, half, shut) = (eyes(0, 0), eyes(5, 1), eyes(6, 1));
+    assert_ne!(open, half, "半阖眼睑帧的眼部须与睁眼帧不同");
+    assert_ne!(half, shut, "闭眼帧的眼部须与半阖帧不同");
+    assert_ne!(open, shut, "闭眼帧的眼部须与睁眼帧不同");
+
+    // 96×96 独立展示 GIF 同样升级为 12 帧 × 90ms
+    let showcase = crate::goggle_bot::encode_goggle_bot_gif(BotPose::Talking).unwrap();
+    let talk_frames = decode_gif_frames_rgb(&showcase);
+    assert_eq!(talk_frames.len(), 12);
+    assert!(talk_frames.iter().all(|(_, ms)| *ms == 90));
+}
+
+#[test]
+fn largest_screens_fit_assets_partition_with_both_default_styles() {
+    // 两种默认画风都会把 GoggleBot 12 帧场景一起打包；取已知最大的 480×480（2026-12-12 实测约 4.1 MB，
+    // 480×320 / 360×360 约 2.4 MB），整包不得超过 8 MB 分区，否则大屏设备刷包会失败
+    for size in [(480, 480)] {
+        for style in [ScreenCardStyle::MossHud, ScreenCardStyle::GoggleBot] {
+            let extras = build_screen_extras(style, size).unwrap();
+            let package = build_package_with_screen(None, &WakeTarget::Default, Some(&extras))
+                .unwrap_or_else(|e| panic!("{size:?} {style:?} 打包失败: {e}"));
+            assert!(
+                package.len() <= ASSETS_MAX_BYTES,
+                "{size:?} {style:?} 整包 {} 字节超过 {ASSETS_MAX_BYTES}",
+                package.len()
             );
         }
     }

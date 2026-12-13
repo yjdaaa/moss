@@ -88,6 +88,18 @@ impl DryRunBlockedCommand {
                 "空跑模式下不支持 G20 英制单位（会按 25.4 倍放大进给速度），请改用 G21 毫米单位后重试"
                     .to_owned()
             }
+            DryRunBlockedKind::FirmwareExecBypass if self.code == "CTRL" => {
+                "空跑模式下不支持含控制字符（换行、退格等）的行，会让固件把一行拆开或擦掉改写结果，请去掉后重试"
+                    .to_owned()
+            }
+            DryRunBlockedKind::FirmwareExecBypass if self.code == "BLOCK_DELETE" => {
+                "空跑模式下不支持含块删除符 `/` 或行内 `%` 的行（固件会忽略它并把前后内容拼在一起），请去掉后重试"
+                    .to_owned()
+            }
+            DryRunBlockedKind::FirmwareExecBypass if self.code == "$SYS" => {
+                "空跑模式下不支持在 G-code 中调用 `$` 系统指令（会绕过主机侧不出光与限速改写），请去掉后重试"
+                    .to_owned()
+            }
             DryRunBlockedKind::FirmwareExecBypass => {
                 format!(
                     "空跑模式下不支持在 G-code 中调用 {}（会绕过主机侧不出光与限速改写），请去掉后重试",
@@ -103,7 +115,14 @@ impl DryRunBlockedCommand {
 
     /// 传输层兜底替换后的无运动注释行（GRBL / FluidNC 会忽略注释并回复 `ok`）。
     pub fn blocked_comment(&self) -> String {
-        format!("; dry-run blocked {}", self.code)
+        // 这行直接写给固件、不经过 `validate_gcode_line`：只留可打印 ASCII。经典 GRBL 把 ≥0x80 的字节当扩展实时
+        // 指令（`0x96` / `0x97` 是快移倍率 50% / 25%），中文代号的 UTF-8 尾字节会悄悄改掉倍率（2026-12-12）
+        let code: String = self
+            .code
+            .chars()
+            .filter(|c| c.is_ascii_graphic() || *c == ' ')
+            .collect();
+        format!("; dry-run blocked {code}")
     }
 }
 
@@ -149,16 +168,17 @@ impl DryRunPolicy {
         require_explicit_g1_on_axes: bool,
     ) -> (String, bool) {
         let max_f = self.effective_max_feed_mm_min().max(1);
-        let trimmed_start = line.trim_start();
-        if trimmed_start.starts_with('$') {
-            if trimmed_start.len() >= 3 && trimmed_start[..3].eq_ignore_ascii_case("$J=") {
-                let lead_len = line.len() - trimmed_start.len();
-                let prefix = &line[..lead_len + 3];
-                let body = &trimmed_start[3..];
+        match classify_dollar_system_line(line) {
+            Some(DollarSystemLine::Jog { eq_idx }) => {
+                let prefix = &line[..=eq_idx];
+                let body = &line[eq_idx + 1..];
                 let (rewritten, _) = rewrite_gcode_segment_inner(body, max_f, false, false);
                 return (format!("{prefix}{rewritten}"), false);
             }
-            return (line.to_owned(), false);
+            Some(DollarSystemLine::Other) => {
+                return (line.to_owned(), false);
+            }
+            None => {}
         }
         rewrite_gcode_segment_inner(line, max_f, true, require_explicit_g1_on_axes)
     }
@@ -477,10 +497,9 @@ impl<T: DeviceTransport> DeviceTransport for DryRunTransport<T> {
 /// 检测单行待发送 G-code（含文件预检场景）是否包含空跑模式禁止的指令：
 /// - `G28` / `G30`（回预存位置，按快速速度移动；`G28.1`/`G30.1` 仅存位置不运动，放行）；
 /// - `G93`（反时间进给模式）与 `G20`（英制单位）；
-/// - 外部 G-code 中的固件文件/宏执行指令（`$SD/Run`、`$LocalFS/Run`、`$Macro`、`$RM`、`$N0=`/`$N1=`）；
-/// - `$J=` 点动正文内的上述禁止 G 指令。
-///
-/// `$H` / `$HX` / `$HY` / `$HZ` 回零按固件自设回零速度执行，放行。
+/// - `$` 系统指令默认拒绝，只放行 `$$`、`$CD`、`$I`、`$X` 与 `$H` / `$HX` / `$HY` / `$HZ` 回零（按固件自设回零速度执行）；
+/// - `$J=` 点动正文内的上述禁止 G 指令；
+/// - 正文含控制字符（内嵌换行、`0x7F`、`0x08` 等）的行。
 pub fn detect_dry_run_blocked_line(line: &str) -> Option<DryRunBlockedCommand> {
     detect_dry_run_blocked_inner(line, false)
 }
@@ -502,67 +521,241 @@ pub fn check_gcode_lines_for_dry_run(lines: &[String]) -> Result<(), DryRunBlock
     Ok(())
 }
 
+enum DollarSystemLine {
+    Jog { eq_idx: usize },
+    Other,
+}
+
+/// 按固件去括号注释、去空白口径判断一行是否以 `$` 系统指令开头，并区分 `$J=` 点动与其他 `$` 系统指令。
+fn classify_dollar_system_line(line: &str) -> Option<DollarSystemLine> {
+    let bytes = line.as_bytes();
+    let len = bytes.len();
+    let skip_ws_and_comments = |mut idx: usize| -> usize {
+        while idx < len {
+            let b = bytes[idx];
+            if b == b';' {
+                return len;
+            }
+            if b <= b' ' {
+                idx += 1;
+            } else if b == b'(' {
+                idx += 1;
+                while idx < len && bytes[idx] != b')' {
+                    idx += 1;
+                }
+                if idx < len {
+                    idx += 1;
+                }
+            } else if b >= 0x80
+                && let Some(ch) = line[idx..].chars().next()
+                && ch.is_whitespace()
+            {
+                idx += ch.len_utf8();
+            } else {
+                break;
+            }
+        }
+        idx
+    };
+
+    let dollar_idx = skip_ws_and_comments(0);
+    if dollar_idx >= len || bytes[dollar_idx] != b'$' {
+        return None;
+    }
+    let mut after_dollar = skip_ws_and_comments(dollar_idx + 1);
+    while after_dollar < len && bytes[after_dollar] == b'/' {
+        after_dollar = skip_ws_and_comments(after_dollar + 1);
+    }
+    if after_dollar < len && matches!(bytes[after_dollar], b'j' | b'J') {
+        let after_j = skip_ws_and_comments(after_dollar + 1);
+        if after_j < len && bytes[after_j] == b'=' {
+            return Some(DollarSystemLine::Jog { eq_idx: after_j });
+        }
+    }
+    Some(DollarSystemLine::Other)
+}
+
+fn is_canonical_host_moss_sd_path(path: &str) -> bool {
+    let Some(name) = path.strip_prefix("/sd/moss_") else {
+        return false;
+    };
+    !name.is_empty()
+        && !name.contains("..")
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
+}
+
 fn detect_dry_run_blocked_inner(
     line: &str,
     allow_moss_rewritten_sd_run: bool,
 ) -> Option<DryRunBlockedCommand> {
     let trimmed = line.trim();
-    if trimmed.is_empty() || trimmed.starts_with(';') {
+    // 控制字符：正文内嵌的 `\n` / `\r` 会让固件把一行拆成两行（第二行躲过下面按首字符的判断），
+    // `0x7F` / `0x08` 在行编辑串口上会退格擦掉改写结果；只容许行尾换行（2026-12-12）
+    if line
+        .trim_end_matches(['\r', '\n'])
+        .bytes()
+        .any(|b| b == 0x7f || (b < 0x20 && b != b'\t'))
+    {
+        return Some(DryRunBlockedCommand {
+            kind: DryRunBlockedKind::FirmwareExecBypass,
+            code: "CTRL",
+            line_number: None,
+            original_line: trimmed.to_owned(),
+        });
+    }
+    let fw_trimmed = line.trim_matches(|c: char| c <= ' ' || c.is_whitespace());
+    if fw_trimmed.is_empty() || fw_trimmed.starts_with(';') {
         return None;
     }
-    if trimmed.starts_with('$') {
-        if trimmed.len() >= 3 && trimmed[..3].eq_ignore_ascii_case("$J=") {
-            return detect_gcode_segment_blocked(&trimmed[3..], trimmed);
+    match classify_dollar_system_line(line) {
+        Some(DollarSystemLine::Jog { eq_idx }) => {
+            return detect_gcode_segment_blocked(&line[eq_idx + 1..], trimmed);
         }
-        return detect_dollar_exec_blocked(trimmed, allow_moss_rewritten_sd_run);
+        Some(DollarSystemLine::Other) => {
+            let stripped = crate::strip_gcode_comments(line);
+            let canonical_exact = line.trim_matches(['\r', '\n']);
+            return detect_dollar_exec_blocked(
+                &stripped,
+                trimmed,
+                canonical_exact,
+                allow_moss_rewritten_sd_run,
+            );
+        }
+        None => {}
     }
-    detect_gcode_segment_blocked(trimmed, trimmed)
+    let stripped = crate::strip_gcode_comments(line);
+    if stripped.starts_with('[') {
+        return Some(DryRunBlockedCommand {
+            kind: DryRunBlockedKind::FirmwareExecBypass,
+            code: "[ESP]",
+            line_number: None,
+            original_line: trimmed.to_owned(),
+        });
+    }
+    if crate::block_delete_or_percent_reason(&stripped).is_some() {
+        return Some(DryRunBlockedCommand {
+            kind: DryRunBlockedKind::FirmwareExecBypass,
+            code: "BLOCK_DELETE",
+            line_number: None,
+            original_line: trimmed.to_owned(),
+        });
+    }
+    detect_gcode_segment_blocked(fw_trimmed, trimmed)
 }
 
 fn detect_dollar_exec_blocked(
-    trimmed: &str,
+    stripped: &str,
+    original_trimmed: &str,
+    canonical_exact: &str,
     allow_moss_rewritten_sd_run: bool,
 ) -> Option<DryRunBlockedCommand> {
-    let lower = trimmed.to_ascii_lowercase();
-    let hit_code = if let Some(rest) = lower.strip_prefix("$sd/run")
-        && (rest.is_empty() || rest.starts_with('=') || rest.starts_with(' '))
+    // 传输层仅豁免主机自身下发的规范无注释无空白 `$SD/Run=/sd/moss_...`、`$File/ShowHash=/sd/moss_...` 与 `$RI=<digits>`
+    if allow_moss_rewritten_sd_run && let Some((raw_lhs, raw_rhs)) = canonical_exact.split_once('=')
     {
-        let target = rest.trim_start_matches(['=', ' ', '\t']);
-        if allow_moss_rewritten_sd_run && target.starts_with("/sd/moss_") {
+        if raw_lhs.eq_ignore_ascii_case("$sd/run") && is_canonical_host_moss_sd_path(raw_rhs) {
             return None;
         }
+        if raw_lhs.eq_ignore_ascii_case("$file/showhash") && is_canonical_host_moss_sd_path(raw_rhs)
+        {
+            return None;
+        }
+        if raw_lhs.eq_ignore_ascii_case("$ri")
+            && !raw_rhs.is_empty()
+            && raw_rhs.bytes().all(|b| b.is_ascii_digit())
+        {
+            return None;
+        }
+    }
+
+    let mut compact = String::with_capacity(stripped.len());
+    for ch in stripped.chars() {
+        if !(ch <= ' ' || ch.is_whitespace()) {
+            compact.push(ch.to_ascii_lowercase());
+        }
+    }
+    let body = compact
+        .strip_prefix('$')
+        .unwrap_or(&compact)
+        .trim_start_matches('/');
+    let hit_code = if body.starts_with("sd/run") {
         Some("$SD/Run")
-    } else if let Some(rest) = lower.strip_prefix("$localfs/run")
-        && (rest.is_empty() || rest.starts_with('=') || rest.starts_with(' '))
-    {
+    } else if body.starts_with("localfs/run") {
         Some("$LocalFS/Run")
-    } else if lower.starts_with("$macros/run") || lower.starts_with("$macro") {
+    } else if body.starts_with("macro") {
         Some("$Macro")
-    } else if let Some(rest) = lower.strip_prefix("$rm")
-        && (rest.is_empty() || rest.starts_with('=') || rest.starts_with(' '))
+    } else if body == "rm"
+        || body.starts_with("rm=")
+        || (body.starts_with("rm") && body.as_bytes().get(2).is_some_and(u8::is_ascii_digit))
     {
         Some("$RM")
-    } else if lower.starts_with("$n0=") || lower.starts_with("$n1=") {
+    } else if body.starts_with("n=")
+        || (body.starts_with('n')
+            && body.as_bytes().get(1).is_some_and(u8::is_ascii_digit)
+            && body.contains('='))
+    {
         Some("$N")
-    } else {
+    } else if body.starts_with("esp") {
+        Some("$ESP")
+    } else if body == "c" || body.starts_with("check") {
+        Some("$C")
+    } else if body == "slp" || body.starts_with("system/sleep") || body.starts_with("sleep") {
+        Some("$SLP")
+    } else if body == "md" || body.starts_with("motor/") || body.starts_with("motors/") {
+        Some("$MD")
+    } else if body.starts_with("nvx") || body.starts_with("nvs/") {
+        Some("$NVX")
+    } else if body.starts_with("rst") || body.starts_with("bye") || body.starts_with("mcu/") {
+        Some("$RST/$Bye")
+    } else if body.contains('=')
+        || body.starts_with("axes/")
+        || body.starts_with("stepping/")
+        || body.starts_with("limits/")
+        || body.starts_with("config/")
+        || body.starts_with("control/")
+        || body.starts_with("system/")
+        || body.starts_with("startup/")
+        || body.starts_with("start/")
+        || body.starts_with("localfs/")
+        || body.starts_with("sd/")
+        || body.starts_with("file/")
+    {
+        Some("$Setting")
+    } else if is_host_readonly_or_home_command(body) {
         None
+    } else {
+        // 默认拒绝（2026-12-12）：FluidNC 还有大量无 `=` 的长命令（`$Settings/Erase`、`$WiFi/Disconnect`、
+        // `$Alarm/Send`、`$ME` 等），前缀黑名单枚举不全
+        Some("$SYS")
     };
 
     hit_code.map(|code| DryRunBlockedCommand {
         kind: DryRunBlockedKind::FirmwareExecBypass,
         code,
         line_number: None,
-        original_line: trimmed.to_owned(),
+        original_line: original_trimmed.to_owned(),
     })
 }
 
+/// 空跑期间放行的 `$` 指令白名单（`body` 为去注释、去空白、转小写、去掉 `$` 与前导 `/` 后的正文）：
+/// 主机自己会发的 `$$` 设置查询、`$CD` 配置读取、`$I` 版本查询、`$X` 解锁，以及按固件回零速度执行的
+/// `$H` / `$HX` / `$HY` 等回零。`$J=` 点动在上层单独改写；`$SD/Run` 等规范传输指令在上面按原文精确豁免。
+fn is_host_readonly_or_home_command(body: &str) -> bool {
+    matches!(body, "$" | "cd" | "i" | "x")
+        || body.strip_prefix('h').is_some_and(|axes| {
+            axes.bytes()
+                .all(|b| matches!(b, b'x' | b'y' | b'z' | b'a' | b'b' | b'c'))
+        })
+}
+
 fn split_semi_comment(segment: &str) -> (&str, Option<&str>) {
-    let mut paren_depth: usize = 0;
+    let mut in_paren = false;
     for (idx, ch) in segment.char_indices() {
         match ch {
-            '(' => paren_depth += 1,
-            ')' => paren_depth = paren_depth.saturating_sub(1),
-            ';' if paren_depth == 0 => {
+            '(' => in_paren = true,
+            ')' => in_paren = false,
+            ';' if !in_paren => {
                 return (&segment[..idx], Some(&segment[idx..]));
             }
             _ => {}
@@ -630,21 +823,21 @@ fn detect_gcode_segment_blocked(segment: &str, original: &str) -> Option<DryRunB
     let bytes = code_part.as_bytes();
     let len = bytes.len();
     let mut i = 0usize;
-    let mut paren: usize = 0;
+    let mut in_paren = false;
 
     while i < len {
         let ch = code_part[i..].chars().next().unwrap();
         if ch == '(' {
-            paren += 1;
+            in_paren = true;
             i += 1;
             continue;
         }
         if ch == ')' {
-            paren = paren.saturating_sub(1);
+            in_paren = false;
             i += 1;
             continue;
         }
-        if paren > 0 || !ch.is_ascii_alphabetic() {
+        if in_paren || !ch.is_ascii_alphabetic() {
             i += ch.len_utf8();
             continue;
         }
@@ -715,16 +908,17 @@ pub fn rewrite_gcode_line_for_dry_run(line: &str, effective_max_feed: u32) -> St
         return hit.blocked_comment();
     }
     let max_f = effective_max_feed.max(1);
-    let trimmed_start = line.trim_start();
-    if trimmed_start.starts_with('$') {
-        if trimmed_start.len() >= 3 && trimmed_start[..3].eq_ignore_ascii_case("$J=") {
-            let lead_len = line.len() - trimmed_start.len();
-            let prefix = &line[..lead_len + 3];
-            let body = &trimmed_start[3..];
+    match classify_dollar_system_line(line) {
+        Some(DollarSystemLine::Jog { eq_idx }) => {
+            let prefix = &line[..=eq_idx];
+            let body = &line[eq_idx + 1..];
             let (rewritten, _) = rewrite_gcode_segment_inner(body, max_f, false, false);
             return format!("{prefix}{rewritten}");
         }
-        return line.to_owned();
+        Some(DollarSystemLine::Other) => {
+            return line.to_owned();
+        }
+        None => {}
     }
     rewrite_gcode_segment_inner(line, max_f, true, false).0
 }
@@ -742,7 +936,7 @@ fn rewrite_gcode_segment_inner(
     let len = bytes.len();
     let mut i = 0usize;
     let mut out = String::with_capacity(code_part.len() + 24);
-    let mut paren: usize = 0;
+    let mut in_paren = false;
     let mut saw_s = false;
     let mut saw_f = false;
     let mut rewrote_g0 = false;
@@ -755,18 +949,18 @@ fn rewrite_gcode_segment_inner(
     while i < len {
         let ch = code_part[i..].chars().next().unwrap();
         if ch == '(' {
-            paren += 1;
+            in_paren = true;
             out.push(ch);
             i += 1;
             continue;
         }
         if ch == ')' {
-            paren = paren.saturating_sub(1);
+            in_paren = false;
             out.push(ch);
             i += 1;
             continue;
         }
-        if paren > 0 || !ch.is_ascii_alphabetic() {
+        if in_paren || !ch.is_ascii_alphabetic() {
             out.push(ch);
             i += ch.len_utf8();
             continue;
@@ -1290,5 +1484,337 @@ mod tests {
             "传输层先一步结算到期不得吞掉守护线程的单次到期提醒"
         );
         assert!(!state.expire_if_due_at(2000 + DRY_RUN_TTL_SECS + 2).1);
+    }
+
+    #[test]
+    fn dry_run_dollar_commands_are_whitelisted_and_control_bytes_blocked() {
+        // 默认拒绝：FluidNC 无 `=` 长命令与刀路内嵌 `$I` 之外的未知 `$` 指令都拦截
+        for line in [
+            "$Settings/Erase",
+            "$GCode/Check",
+            "$WiFi/Disconnect",
+            "$Alarm/Disable",
+            "$Alarm/Send",
+            "$ME",
+            "$MD=X",
+            "$ (c) Settings / Erase",
+            "$G",
+            "$#",
+        ] {
+            let hit = detect_dry_run_blocked_line_for_transport(line)
+                .unwrap_or_else(|| panic!("{line} 必须在空跑传输层被拦截"));
+            assert_eq!(hit.kind, DryRunBlockedKind::FirmwareExecBypass, "{line}");
+            assert!(
+                detect_dry_run_blocked_line(line).is_some(),
+                "{line} 必须在空跑文件预检被拦截"
+            );
+        }
+        // 主机自己会发的指令照常放行
+        for line in ["$$", "$CD", "$I", "$X", "$H", "$HX", "$HXY", "$ / I", "$cd"] {
+            assert!(
+                detect_dry_run_blocked_line_for_transport(line).is_none(),
+                "{line} 是主机自身指令，不得拦截"
+            );
+        }
+        for line in [
+            "$SD/Run=/sd/moss_a.gcode",
+            "$File/ShowHash=/sd/moss_a.gcode",
+            "$RI=200",
+        ] {
+            assert!(
+                detect_dry_run_blocked_line_for_transport(line).is_none(),
+                "{line} 是传输层规范指令，不得拦截"
+            );
+            assert!(
+                detect_dry_run_blocked_line(line).is_some(),
+                "{line} 出现在刀路文件里仍须拦截"
+            );
+        }
+        // 控制字符：内嵌换行会让第二行躲过检查，DEL / 退格会擦掉改写后的 S0
+        for line in [
+            "G1 X10 ; ok\nM3 S1000",
+            "G1 X10\rM3 S1000",
+            "M3 S500\u{7f}999",
+            "M3 S500\u{8}9",
+        ] {
+            let hit = detect_dry_run_blocked_line_for_transport(line)
+                .unwrap_or_else(|| panic!("{line:?} 含控制字符必须拦截"));
+            assert_eq!(hit.code, "CTRL", "{line:?}");
+        }
+        // 块删除符 `/` 与行内 `%`：固件丢掉 `/` 后 `/$20=0`、`F9/000` 会绕过空跑改写
+        for line in [
+            "/$20=0",
+            "/$J=G91 X500 F9000",
+            "G1 X10 F9/000 S0",
+            "G1 X5%00",
+        ] {
+            let hit = detect_dry_run_blocked_line_for_transport(line)
+                .unwrap_or_else(|| panic!("{line} 含 / 或行内 % 必须拦截"));
+            assert_eq!(hit.code, "BLOCK_DELETE", "{line}");
+        }
+        // 工作台带机械坐标保护的移头点动 `$J=G53 G91 ...` 不拦截，只改写限速
+        assert!(detect_dry_run_blocked_line_for_transport("$J=G53 G91 X5 F4000").is_none());
+        assert!(detect_dry_run_blocked_line("$J=G53 G91 X5 F4000").is_none());
+        // 拦截后写给固件的注释必须是纯 ASCII（经典 GRBL 把 ≥0x80 字节当实时倍率指令）
+        for line in [
+            "G1 X10\rM3 S1",
+            "/$20=0",
+            "$Settings/Erase",
+            "(c) [ESP700]/sd/a.nc",
+        ] {
+            let hit = detect_dry_run_blocked_line_for_transport(line).unwrap();
+            assert!(
+                hit.blocked_comment().is_ascii(),
+                "{line} -> {}",
+                hit.blocked_comment()
+            );
+            assert!(!hit.user_message().is_empty());
+        }
+        assert!(detect_dry_run_blocked_line_for_transport("G1 X10 F500\r\n").is_none());
+        assert!(detect_dry_run_blocked_line_for_transport("G1\tX10").is_none());
+    }
+
+    #[test]
+    fn dry_run_handles_comment_prefixed_jog_and_blocks_obfuscated_dollar_exec() {
+        let rewritten =
+            rewrite_gcode_line_for_dry_run("(lead; note) $ J = G91 X10 F9000 S800", 500);
+        assert_eq!(rewritten, "(lead; note) $ J = G91 X10 F500 S0");
+        assert_eq!(
+            rewrite_gcode_line_for_dry_run("$/J=G91 X10 F9000 S800", 500),
+            "$/J=G91 X10 F500 S0"
+        );
+        assert_eq!(
+            rewrite_gcode_line_for_dry_run("$//J=G91 X10 F9000 S800", 500),
+            "$//J=G91 X10 F500 S0"
+        );
+        assert_eq!(
+            rewrite_gcode_line_for_dry_run("(lead; ok) $ / (c) / J = G91 X10 F9000 S800", 500),
+            "(lead; ok) $ / (c) / J = G91 X10 F500 S0"
+        );
+        // 首个 `)` 即闭合括号注释（对齐固件非嵌套规则）
+        assert_eq!(
+            rewrite_gcode_line_for_dry_run("(a (b) G1 X10 F9000 S800", 500),
+            "(a (b) G1 X10 F500 S0"
+        );
+        assert_eq!(
+            detect_dry_run_blocked_line("(a (b) G28 X0")
+                .expect("非嵌套括号后的 G28 必须被空跑拦截")
+                .code,
+            "G28"
+        );
+
+        for (jog_line, expected_code) in [
+            ("(c) $J=G20 X1 F1000", "G20"),
+            ("(c) $ J = G28 X0", "G28"),
+            ("$/J=G20 G91 X10 F9000 S800", "G20"),
+            ("$//J=G20 G91 X10 F9000 S800", "G20"),
+            ("$/J=G28 X0", "G28"),
+            ("$///J=G30 X0", "G30"),
+        ] {
+            let hit = detect_dry_run_blocked_line(jog_line)
+                .unwrap_or_else(|| panic!("{jog_line} 必须被空跑预检拦截"));
+            assert_eq!(hit.code, expected_code, "{jog_line}");
+            let tr_hit = detect_dry_run_blocked_line_for_transport(jog_line)
+                .unwrap_or_else(|| panic!("{jog_line} 必须被传输层拦截"));
+            assert_eq!(tr_hit.code, expected_code, "{jog_line}");
+        }
+
+        for obfuscated in [
+            "(c) $SD/Run=/sd/evil.nc",
+            "$/SD/Run=/sd/evil.nc",
+            "$//SD/Run=/sd/evil.nc",
+            "(c) $SD/Run=(c)/sd/moss_spoof.nc",
+            "$ S D / R u n = /sd/moss_spoof.nc",
+            "$SD/Run=/sd/moss_../evil.nc",
+            "$File/ShowHash=/sd/moss_../evil.nc",
+            "$/RI=200",
+            "(c) $RI=200",
+            "(c) $LocalFS/Run=/a.nc",
+            "$//LocalFS/Format",
+            "(c) $Macro1",
+            "(c) $ RM = 2",
+            "(c) $ R M 1",
+            "(c) $RM\t1",
+            "(c) $ N 2 = G1 X50 S1000",
+            "$020=0",
+            "$+20=0",
+            "$20.0=0",
+            "$032=0",
+            "$030=1",
+            "$100=800",
+            "$//axes/x/soft_limits=false",
+            "$Control/SafetyDoorPin=NO_PIN",
+            "$PWM/Hz=1000",
+            "$Stepping/Engine=RMT",
+            "$NVX",
+            "$C",
+            "$SLP",
+            "$MD",
+            "$/MD",
+            "$//Motor/Disable",
+            "$\x0bNVX",
+            "$\x0bSLP",
+            "$\x01LocalFS/Format",
+            "$\u{3000}NVX",
+            "\x01$RI=200",
+            "  $RI=200",
+            "$File/ShowHash=/sd/moss_a.gcode ; trailing",
+            "$ESP220/sd/evil.nc",
+            "[ESP220]/sd/evil.nc",
+            "[ESP700]/sd/evil.nc",
+            "\x01[ESP700]/sd/evil.nc",
+            "\x07[ESP444]RESTART",
+            "[ESP401]P=20 T=I V=0",
+            "[ESP444]RESTART",
+            "[ESP215]",
+            "[ESP710]FORMAT",
+            "(note; ok) [ESP700]/sd/evil.nc",
+        ] {
+            assert!(
+                detect_dry_run_blocked_line(obfuscated).is_some(),
+                "预检必须拦截混淆系统指令: {obfuscated:?}"
+            );
+            assert!(
+                detect_dry_run_blocked_line_for_transport(obfuscated).is_some(),
+                "传输层同样必须拦截混淆系统指令（含伪装 /sd/moss_ 与控制字节前缀）: {obfuscated:?}"
+            );
+        }
+
+        // 文件预检（allow_moss_rewritten_sd_run=false）严禁放行内嵌 $SD/Run / $File/ShowHash / $RI
+        for host_only_cmd in [
+            "$SD/Run=/sd/moss_dryrun.gcode",
+            "$File/ShowHash=/sd/moss_dryrun.gcode",
+            "$RI=200",
+            "$RI=0",
+        ] {
+            assert!(
+                detect_dry_run_blocked_line(host_only_cmd).is_some(),
+                "文件预检不得放行主机内部指令: {host_only_cmd}"
+            );
+            assert!(
+                detect_dry_run_blocked_line_for_transport(host_only_cmd).is_none(),
+                "传输层必须豁免主机自身下发的规范无注释指令: {host_only_cmd}"
+            );
+        }
+    }
+
+    #[test]
+    fn dry_run_transport_allows_end_to_end_fluidnc_sd_sequence_and_blocks_under_numbered_wire() {
+        use std::time::Duration;
+
+        let blocked_hits: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let hits_sink = blocked_hits.clone();
+        let expected_sha = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+        let fake = FakeGrbl::new(
+            [
+                "$30=1000",
+                "$32=1",
+                "ok",
+                "axes:",
+                "  x:",
+                "use_line_numbers: true",
+                "ok",
+                "[VER:3.7 FluidNC v3.7.17:]",
+                "ok",
+                "ok", // $RI=200
+                &format!(
+                    "{{\"signature\":{{\"algorithm\":\"SHA2-256\",\"value\":\"{expected_sha}\"}}}}"
+                ),
+                "ok", // $File/ShowHash
+                "<Run|MPos:1,0,0|SD:50.00,/sd/moss_wf1_01234567.gcode>",
+                "ok", // deferred $SD/Run ok
+                "<Idle|MPos:10,0,0>",
+                "ok", // $RI=0
+            ]
+            .map(str::to_owned),
+        );
+        let transport = DryRunTransport::with_policy(fake.clone(), DryRunPolicy::new(1600))
+            .with_block_handler(Arc::new(move |hit| {
+                hits_sink.lock().unwrap().push(hit.code.to_owned());
+            }));
+        let mut dev = DeviceConnection::new(transport);
+        dev.handshake().expect("handshake under DryRunTransport");
+        assert_eq!(dev.load_features(Duration::from_millis(200)), Ok(true));
+        assert!(dev.query_identity(Duration::from_millis(200)).is_some());
+        assert_eq!(dev.enable_auto_report(200), Ok(true));
+        assert_eq!(
+            dev.verify_sd_file_hash(
+                "/sd/moss_wf1_01234567.gcode",
+                expected_sha,
+                Duration::from_millis(300),
+            ),
+            Ok(true)
+        );
+        assert_eq!(
+            dev.run_sd_file_or_cancel(
+                "/sd/moss_wf1_01234567.gcode",
+                Duration::from_secs(2),
+                None,
+                None,
+            ),
+            Ok(true)
+        );
+        assert_eq!(dev.disable_auto_report_checked(None), Ok(true));
+        assert!(
+            blocked_hits.lock().unwrap().is_empty(),
+            "主机自身下发的 $$ / $CD / $I / $RI / $File/ShowHash / $SD/Run 严禁被空跑传输层误拦"
+        );
+
+        // use_line_numbers: true + scale_factor != 1.0 下，漏进 JobWorker 的 [ESP...] 与 (c) $... 严禁被包上 `N1 ` 绕过 DryRunTransport
+        let blocked_worker_hits: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let worker_sink = blocked_worker_hits.clone();
+        let fake_stream = FakeGrbl::new(
+            [
+                "ok", // $RI=200
+                "ok", // preamble
+                "ok", // blocked [ESP]
+                "ok", // blocked $SD/Run
+                "ok", // rewritten G1
+                "ok", // G4 P0
+                "<Idle|MPos:10,10,0>",
+                "ok", // $RI=0
+            ]
+            .map(str::to_owned),
+        );
+        let tr_stream = DryRunTransport::with_policy(fake_stream.clone(), DryRunPolicy::new(1000))
+            .with_block_handler(Arc::new(move |hit| {
+                worker_sink.lock().unwrap().push(hit.code.to_owned());
+            }));
+        let mut dev_stream = DeviceConnection::new(tr_stream);
+        dev_stream.state = crate::DeviceState::Ready;
+        dev_stream.features = Some(crate::MachineFeatures {
+            use_line_numbers: true,
+            ..Default::default()
+        });
+        let mut worker = JobWorker::new(dev_stream, crate::CancellationToken::default())
+            .with_scale_factor(0.255);
+        let sent = worker
+            .send_lines(vec![
+                "[ESP700]/sd/S1000.nc".to_owned(),
+                "(c) $SD/Run=/sd/evil.nc".to_owned(),
+                "G1 X10 Y10 F3000 S800".to_owned(),
+            ])
+            .expect("dry-run fallback replaces blocked lines with harmless comments");
+        assert_eq!(sent, 3);
+        assert_eq!(
+            *blocked_worker_hits.lock().unwrap(),
+            vec!["[ESP]".to_owned(), "$SD/Run".to_owned()],
+            "use_line_numbers=true 时不得给系统命令前插 N 行号掩盖传输层兜底拦截"
+        );
+        let wire = fake_stream.lines();
+        assert!(
+            wire.iter().any(|l| l == "; dry-run blocked [ESP]"),
+            "{wire:?}"
+        );
+        assert!(
+            wire.iter().any(|l| l == "; dry-run blocked $SD/Run"),
+            "{wire:?}"
+        );
+        assert!(
+            !wire
+                .iter()
+                .any(|l| l.contains("[ESP700]") || l.contains("evil.nc")),
+            "被拦截的系统命令原文绝不能落到物理传输层: {wire:?}"
+        );
     }
 }

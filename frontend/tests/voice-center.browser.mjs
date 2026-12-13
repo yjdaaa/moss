@@ -2980,9 +2980,10 @@ try {
   assert.equal(writeArgs.expected_mac, "dc:da:0c:11:22:33");
   assert.equal(writeArgs.patch.new_wifi.ssid, "StudioNet5G");
   assert.equal(await page.locator('[role="dialog"], [role="alertdialog"], .modal-backdrop').count(), 0, "整个 USB 配网写入过程零弹窗");
-  // 收起后再直接点开 USB 折叠栏标题，同样原地展开、自动选中串口，并可一键复用上次刚配过的 Wi-Fi（内存会话）
+  // 收起后再直接点开 USB 折叠栏标题：收起只隐藏不卸载（保留在途烧录与报到跟踪），重开保持串口并可一键复用上次刚配过的 Wi-Fi（内存会话）
   await page.locator("#voice-group-device-usb-provision > .voice-group-h").click();
-  await page.locator("#xiaozhi-usb-card").waitFor({ state: "detached" });
+  await page.locator("#xiaozhi-usb-card").waitFor({ state: "hidden" });
+  assert.equal(await page.locator("#xiaozhi-usb-card").count(), 1, "收起折叠栏只隐藏不卸载，避免烧录或等待报到中途丢失状态");
   await page.locator("#voice-group-device-usb-provision > .voice-group-h").click();
   await page.locator("#xiaozhi-usb-card").waitFor();
   await page.waitForFunction(() => document.querySelector("#xiaozhi-usb-port-select")?.value === "/dev/cu.usbmodem14201");

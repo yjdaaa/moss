@@ -1,6 +1,6 @@
 import React from "react";
 import { Link2, Settings2, Unlink } from "lucide-react";
-import { connectionSummaryView } from "../../deviceConnection.js";
+import { connectedTargetMismatch, connectionSummaryView } from "../../deviceConnection.js";
 import { FoldHeader } from "../FoldHeader.jsx";
 import { WbCard } from "../WorkbenchCanvas.jsx";
 
@@ -19,6 +19,8 @@ export function WorkbenchLinkCard({
 }) {
   const view = connectionSummaryView(connectionForm, connectionStatus);
   const connected = Boolean(connectionStatus?.connected);
+  const mismatch = Boolean(connectedTargetMismatch(connectionStatus, connectionForm));
+  const selectedConnected = connected && !mismatch;
   return (
     <WbCard id="link" className="hud-card ob-card" label="通信链路">
       <FoldHeader id="wb-link" title="通信链路" />
@@ -32,6 +34,19 @@ export function WorkbenchLinkCard({
           <span className={`conn-summary-status is-${view.statusTone}`}>{view.statusText}</span>
         </div>
         <div className="conn-summary-actions">
+          {!selectedConnected && view.targetReady && onConnect ? (
+            <button
+              type="button"
+              id="wb-quick-connect"
+              className="btn btn-hud-primary wb-btn conn-summary-btn"
+              onClick={onConnect}
+              disabled={busy || hasActiveJob}
+              title="连接当前配置的激光雕刻机"
+            >
+              <Link2 size={13} className="wb-icon" aria-hidden="true" />
+              <span>{busy ? "连接中…" : "连接"}</span>
+            </button>
+          ) : null}
           {connected && onDisconnect ? (
             <button
               type="button"
@@ -43,18 +58,6 @@ export function WorkbenchLinkCard({
             >
               <Unlink size={13} className="wb-icon" aria-hidden="true" />
               <span>{busy ? "断开中…" : "断开"}</span>
-            </button>
-          ) : !connected && view.targetReady && onConnect ? (
-            <button
-              type="button"
-              id="wb-quick-connect"
-              className="btn btn-hud-primary wb-btn conn-summary-btn"
-              onClick={onConnect}
-              disabled={busy || hasActiveJob}
-              title="连接当前配置的激光雕刻机"
-            >
-              <Link2 size={13} className="wb-icon" aria-hidden="true" />
-              <span>{busy ? "连接中…" : "连接"}</span>
             </button>
           ) : null}
           <button

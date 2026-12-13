@@ -68,6 +68,7 @@ import { pickThicknessForMaterial } from "../materialSelectState.js";
 import {
   DEVICE_LOG_EVENT,
   connectedTargetMismatch,
+  connectionTargetKey,
   describeConnectedTargetKey,
   disconnectControllerConnection,
   probeControllerConnection,
@@ -461,18 +462,18 @@ export function HomePage({
   // 切换连接方式、串口、波特率或网络控制器地址时作废进行中的握手探测（旧目标的结果不再回写）。
   // 连接状态的复位与断开统一由 main.jsx 按 connectedChannelTargetChanged 判断：只点另一张通道卡时后端仍连着原通道，
   // 这里不能再把状态置成未连接；所选通道没握手过的问题由开刻 / 续雕前的 connectedTargetMismatch 门禁拦截。
-  const connectionTargetKey =
+  const currentConnectionKey =
     connectionMode === "serial"
       ? `serial:${serialPort}:${baudrate}`
       : `network:${networkHost.trim()}:${telnetPort}`;
-  const prevConnectionKeyRef = useRef(connectionTargetKey);
+  const prevConnectionKeyRef = useRef(currentConnectionKey);
   const probeEpochRef = useRef(0);
   useEffect(() => {
-    if (prevConnectionKeyRef.current !== connectionTargetKey) {
-      prevConnectionKeyRef.current = connectionTargetKey;
+    if (prevConnectionKeyRef.current !== currentConnectionKey) {
+      prevConnectionKeyRef.current = currentConnectionKey;
       probeEpochRef.current += 1;
     }
-  }, [connectionTargetKey]);
+  }, [currentConnectionKey]);
 
   // Save to local storage only for keys whose value actually changed
   const persistedRef = useRef({});
@@ -526,24 +527,29 @@ export function HomePage({
     network_host: networkHost,
     network_telnet_port: String(telnetPort),
   };
+  const connectionFormRef = useRef(connectionForm);
+  connectionFormRef.current = connectionForm;
+  const deviceConnectionRef = useRef(deviceConnection);
+  deviceConnectionRef.current = deviceConnection;
 
   const [linkActionBusy, setLinkActionBusy] = useState(false);
 
-  // 开刻/续雕前的快速连通性核验（复用全局共享 probeControllerConnection）
+  // 开刻/续雕前的快速连通性核验（复用全局共享 probeControllerConnection，始终读取最新 connectionFormRef）
   const verifyConnectionBeforeSend = async () => {
+    const liveForm = connectionFormRef.current;
     const epoch = ++probeEpochRef.current;
-    const outcome = await probeControllerConnection(postJson, connectionForm);
+    const outcome = await probeControllerConnection(postJson, liveForm);
     if (probeEpochRef.current !== epoch) return false;
     connectionStatusRef.current = outcome.status;
     setConnectionStatus(outcome.status);
     if (outcome.connected) {
       if (!outcome.deferredHandshake) {
-        const synced = syncHardwareWorkspaceLimits(outcome.machineLimits, connectionForm, undefined, outcome.handshakeMeta);
+        const synced = syncHardwareWorkspaceLimits(outcome.machineLimits, liveForm, undefined, outcome.handshakeMeta);
         if (synced?.identity_changed_notice) {
-          void clearTargetMachineProfile(connectionForm);
+          void clearTargetMachineProfile(liveForm);
         }
-        syncHardwareMachineFeatures(outcome.status?.features ?? null, connectionForm);
-        writeMachineMotion(outcome.machineLimits, connectionForm);
+        syncHardwareMachineFeatures(outcome.status?.features ?? null, liveForm);
+        writeMachineMotion(outcome.machineLimits, liveForm);
       }
       addLog("DEVICE", outcome.text, outcome.logLevel || "ok");
     }
@@ -552,10 +558,11 @@ export function HomePage({
 
   // 已连接的是另一通道（只点了另一张通道卡）：所选通道没握手过，不能拿原通道的“已连接”去发送，拦下并说明
   const blockIfConnectedElsewhere = (title, action = "发送") => {
-    const elsewhereKey = connectedTargetMismatch(connectionStatusRef.current, connectionForm);
+    const liveForm = connectionFormRef.current;
+    const elsewhereKey = connectedTargetMismatch(connectionStatusRef.current, liveForm);
     if (!elsewhereKey) return false;
     const { modeLabel, targetText } = describeConnectedTargetKey(elsewhereKey);
-    const selected = drawTargetReady(connectionForm) ? drawTargetLabel(connectionForm) : "未填写完整的通道";
+    const selected = drawTargetReady(liveForm) ? drawTargetLabel(liveForm) : "未填写完整的通道";
     const msg = `当前连着的是${modeLabel} ${targetText}，但所选通道是 ${selected}。请在连接面板切回已连接的通道，或先连接所选通道后再试。`;
     addLog("GATE", `${action}被安全门禁拦截：${msg}`, "warn");
     showAlert(msg, { title, tone: "warning" });
@@ -812,8 +819,13 @@ export function HomePage({
     await hydrateDerivedWorkflowAssets(workflow, label);
   };
 
-  // 先走边框（会真实驱动激光头移动，单击不得直接执行，须先经 showConfirm 二次确认）
+  // 先走边框（会真实驱动激光头移动，单击不得直接执行，须先经 showConfirm 二次确认，runExclusive 防连点重入）
+  const framingFlowRef = useRef(false);
   const handleFraming = async () => {
+    if (busy || framingBusy) return undefined;
+    return runExclusive(framingFlowRef, framingFlow);
+  };
+  const framingFlow = async () => {
     if (busy || framingBusy || !currentWorkflow?.workflow_id) return;
     if (previewStale) {
       showAlert("左侧参数已改动，请先点击【重新生成轨迹】再走边框。", { title: "预览已过期", tone: "warning" });
@@ -827,6 +839,13 @@ export function HomePage({
       return;
     }
     if (blockIfConnectedElsewhere("走边框失败 · 所选通道未连接", "走边框")) return;
+    if (isExternalMachineBusy(connectionStatusRef.current, false)) {
+      const reason = externalMachineBusyReason(connectionStatusRef.current);
+      addLog("FRAMING", reason, "warn");
+      showAlert(reason, { title: "激光机正在运行", tone: "warning" });
+      return;
+    }
+    const expectedTargetKey = connectionTargetKey(connectionFormRef.current);
     const req = framingRequest(currentWorkflow, drawConnectionPayload(connectionForm), { shape: framingShape });
     if (!req) {
       showAlert("当前刀路没有相对起点的边框范围（外部导入刀路起点由文件自身决定），无法直接走边框。", {
@@ -853,8 +872,13 @@ export function HomePage({
       showAlert("确认期间左侧参数或预览已变化，请先重新生成轨迹后再走边框。", { title: "预览已变更 · 拦截走边框", tone: "warning" });
       return;
     }
-    // 确认期间可能又点了另一张通道卡：确认后再拦一次
+    // 确认期间可能又点了另一张通道卡或改了目标：按最新 ref 再拦一次
     if (blockIfConnectedElsewhere("走边框失败 · 所选通道未连接", "走边框")) return;
+    if (connectionTargetKey(connectionFormRef.current) !== expectedTargetKey) {
+      addLog("FRAMING", "确认期间连接目标已变更，已拦截走边框", "warn");
+      showAlert("确认期间目标设备已变更，请核对设备后再重新走边框。", { title: "目标设备已变更 · 拦截走边框", tone: "warning" });
+      return;
+    }
     if (isExternalMachineBusy(connectionStatusRef.current, false)) {
       const reason = externalMachineBusyReason(connectionStatusRef.current);
       addLog("FRAMING", reason, "warn");
@@ -1010,13 +1034,26 @@ export function HomePage({
     }
 
     if (blockIfConnectedElsewhere("发送失败 · 所选通道未连接")) return;
-    const targetName = drawTargetReady(connectionForm) ? drawTargetLabel(connectionForm) : "";
-    const safetyWarning = resolveSoftLimitSendWarning(connectionForm, undefined, connectionStatus);
+    if (isExternalMachineBusy(connectionStatusRef.current, false)) {
+      const reason = externalMachineBusyReason(connectionStatusRef.current);
+      addLog("GATE", `发送被安全门禁拦截：${reason}`, "warn");
+      showAlert(reason, { title: "发送失败 · 激光机正在运行", tone: "warning", confirmText: "知道了" });
+      return;
+    }
+    // 上面可能等过刀路落盘：确认框显示的目标、软限位提示与确认后复核用的目标必须取自同一时刻的最新值，
+    // 不能框里写的是点击时的旧目标、实际却发到等待期间切换的新目标
+    const liveForm = connectionFormRef.current;
+    const expectedTargetKey = connectionTargetKey(liveForm);
+    const targetName = drawTargetReady(liveForm) ? drawTargetLabel(liveForm) : "";
+    const safetyWarning = resolveSoftLimitSendWarning(liveForm, undefined, connectionStatusRef.current);
     const prompt = workbenchConfirmSendPrompt({
       workflow: workflowForPrompt,
       material: selectedMaterial,
       thickness: selectedThickness,
-      targetLabel: targetName || (connectionMode === "serial" ? serialPort || "未选串口" : `${networkHost || "未填 IP"}:${telnetPort}`),
+      targetLabel: targetName
+        || (liveForm.connection_mode === "serial"
+          ? liveForm.port || "未选串口"
+          : `${liveForm.network_host || "未填 IP"}:${liveForm.network_telnet_port}`),
       dimensions,
       lastSentSha256,
       safetyWarning,
@@ -1046,8 +1083,15 @@ export function HomePage({
     // 确认后立刻锁入 preparing，消除自动握手期间按钮仍可重复点击导致的双发窗口
     setOverlayStatus("preparing");
     try {
+      const deviceConnection = deviceConnectionRef.current;
       if (blockIfConnectedElsewhere("发送失败 · 所选通道未连接")) {
         setOverlayStatus(prevOverlayStatus);
+        return;
+      }
+      if (connectionTargetKey(connectionFormRef.current) !== expectedTargetKey) {
+        setOverlayStatus(prevOverlayStatus);
+        addLog("GATE", "确认期间连接目标已变更，已拦截发送", "warn");
+        showAlert("确认期间目标设备已变更，请核对设备后再重新点击开始雕刻。", { title: "目标设备已变更 · 拦截发送", tone: "warning" });
         return;
       }
       // 优化 2: 点击确认开刻后自动兜底校验握手（读取最新 connectionStatusRef 防止确认框悬停期间掉线）
@@ -1055,14 +1099,27 @@ export function HomePage({
       if (!isConnected) {
         addLog("GATE", "检测到硬件尚未握手，正在自动执行快速握手校验...", "info");
         isConnected = await verifyConnectionBeforeSend();
+        if (previewStaleRef.current || currentWorkflowRef.current?.workflow_id !== currentWorkflow.workflow_id) {
+          setOverlayStatus(prevOverlayStatus);
+          addLog("GATE", "自动握手期间参数或预览已变更，已拦截旧刀路发送", "warn");
+          showAlert("自动握手期间左侧内容或工艺参数已修改，已拦截旧刀路发送！请先重新生成轨迹。", { title: "预览已过期 · 已拦截旧刀路", tone: "warning" });
+          return;
+        }
+        if (connectionTargetKey(connectionFormRef.current) !== expectedTargetKey) {
+          setOverlayStatus(prevOverlayStatus);
+          addLog("GATE", "自动握手期间连接目标已变更，已拦截发送", "warn");
+          showAlert("握手校验期间目标设备已变更，请核对设备后再重新点击开始雕刻。", { title: "目标设备已变更 · 拦截发送", tone: "warning" });
+          return;
+        }
       }
 
       // 强连通性前置硬门禁：如果设备确实未连接，严禁下发伪发送，坚决报错拦截
       if (!isConnected) {
         setOverlayStatus(prevOverlayStatus);
-        const hint = connectionMode === "serial"
-          ? `未检测到有效串口连接（当前串口: ${serialPort || "未选择"}）。请确保 USB 数据线已插入且驱动正常！`
-          : `未检测到网络控制器连接（当前设备: ${networkHost || "未填写 IP"}:${telnetPort}）。请确保控制器已开机且局域网可达！`;
+        const liveForm = connectionFormRef.current;
+        const hint = liveForm.connection_mode === "serial"
+          ? `未检测到有效串口连接（当前串口: ${liveForm.port || "未选择"}）。请确保 USB 数据线已插入且驱动正常！`
+          : `未检测到网络控制器连接（当前设备: ${liveForm.network_host || "未填写 IP"}:${liveForm.network_telnet_port}）。请确保控制器已开机且局域网可达！`;
         addLog("GATE", `发送被安全门禁拦截：${hint}`, "error");
         showAlert(hint, { title: "发送失败 · 设备未连接", tone: "error", confirmText: "知道了" });
         return;
@@ -1078,11 +1135,12 @@ export function HomePage({
       lastLoggedPctRef.current = -1;
       addLog("DISPATCH", "安全门禁校验通过，开始逐行下发加工指令...", "info");
 
+      const liveDeviceConnection = deviceConnectionRef.current;
       const payload = {
         action: "confirm_send",
         workflow_id: currentWorkflow.workflow_id,
         confirmed: true,
-        ...workbenchConnectionFields(deviceConnection),
+        ...workbenchConnectionFields(liveDeviceConnection),
       };
 
       const res = await postJson("/api/workflow", payload);
@@ -1132,6 +1190,7 @@ export function HomePage({
         showAlert(reason, { title: "发送失败", tone: "error" });
       }
     } catch (e) {
+      const deviceConnection = deviceConnectionRef.current;
       const canonicalTarget = workbenchCanonicalTarget(deviceConnection);
       setSendProgress((prev) => sendProgressForUnknownResult(prev, gcodeLineCount, canonicalTarget));
       const warn = `发送网络异常（${e.message}），后端可能已启动任务，正在查询原任务状态，请勿重复发送。`;
@@ -1144,8 +1203,13 @@ export function HomePage({
     }
   };
 
-  // Resume Send (断点续雕：从设备证实完成的断点行之后继续下发剩余 G-code)
+  // Resume Send (断点续雕：从设备证实完成的断点行之后继续下发剩余 G-code；runExclusive 防连点重入)
+  const resumeSendFlowRef = useRef(false);
   const handleResumeSend = async () => {
+    if (sendInFlightRef.current) return undefined;
+    return runExclusive(resumeSendFlowRef, resumeSendFlow);
+  };
+  const resumeSendFlow = async () => {
     if (!currentWorkflow?.workflow_id) return;
     if (previewStale) {
       addLog("GATE", "左侧参数已改动，当前中断任务已过期，禁止带新参数续雕旧刀路", "warn");
@@ -1158,6 +1222,13 @@ export function HomePage({
     if (!canResumeJob(sendProgress, overlayStatus)) return;
 
     if (blockIfConnectedElsewhere("断点续雕失败 · 所选通道未连接")) return;
+    if (isExternalMachineBusy(connectionStatusRef.current, false)) {
+      const reason = externalMachineBusyReason(connectionStatusRef.current);
+      addLog("GATE", `续雕被安全门禁拦截：${reason}`, "warn");
+      showAlert(reason, { title: "断点续雕失败 · 激光机正在运行", tone: "warning" });
+      return;
+    }
+    const expectedTargetKey = connectionTargetKey(connectionFormRef.current);
     const startLine = getResumeStartLine(sendProgress);
     const totalLines = sendProgress?.total || 0;
     const targetName = drawTargetReady(connectionForm) ? drawTargetLabel(connectionForm) : "";
@@ -1199,14 +1270,33 @@ export function HomePage({
     const prevOverlayStatus = overlayStatus;
     setOverlayStatus("preparing");
     try {
+      const deviceConnection = deviceConnectionRef.current;
       if (blockIfConnectedElsewhere("断点续雕失败 · 所选通道未连接")) {
         setOverlayStatus(prevOverlayStatus);
+        return;
+      }
+      if (connectionTargetKey(connectionFormRef.current) !== expectedTargetKey) {
+        setOverlayStatus(prevOverlayStatus);
+        addLog("GATE", "确认期间连接目标已变更，已拦截续雕", "warn");
+        showAlert("确认期间目标设备已变更，请核对设备后再重试断点续雕。", { title: "目标设备已变更 · 拦截续雕", tone: "warning" });
         return;
       }
       let isConnected = connectionStatusRef.current?.connected;
       if (!isConnected) {
         addLog("GATE", "正在自动执行快速握手校验...", "info");
         isConnected = await verifyConnectionBeforeSend();
+        if (previewStaleRef.current || currentWorkflowRef.current?.workflow_id !== currentWorkflow.workflow_id) {
+          setOverlayStatus(prevOverlayStatus);
+          addLog("GATE", "自动握手期间参数已改动，已拦截旧刀路续雕", "warn");
+          showAlert("自动握手期间左侧参数已修改，已拦截旧刀路断点续雕！", { title: "参数已变更 · 拦截续雕", tone: "warning" });
+          return;
+        }
+        if (connectionTargetKey(connectionFormRef.current) !== expectedTargetKey) {
+          setOverlayStatus(prevOverlayStatus);
+          addLog("GATE", "自动握手期间连接目标已变更，已拦截续雕", "warn");
+          showAlert("握手校验期间目标设备已变更，请核对设备后再重试断点续雕。", { title: "目标设备已变更 · 拦截续雕", tone: "warning" });
+          return;
+        }
       }
       if (!isConnected) {
         setOverlayStatus(prevOverlayStatus);
@@ -1223,11 +1313,12 @@ export function HomePage({
 
       addLog("DISPATCH", `正在从第 ${startLine} 行发起断点续雕，剩余代码即将继续流式下发...`, "info");
 
+      const liveDeviceConnection = deviceConnectionRef.current;
       const payload = {
         action: "resume",
         workflow_id: currentWorkflow.workflow_id,
         confirmed: true,
-        ...workbenchConnectionFields(deviceConnection),
+        ...workbenchConnectionFields(liveDeviceConnection),
       };
 
       const res = await postJson("/api/workflow", payload);
@@ -1266,6 +1357,7 @@ export function HomePage({
         showAlert(reason, { title: "断点恢复失败", tone: "error" });
       }
     } catch (e) {
+      const deviceConnection = deviceConnectionRef.current;
       const canonicalTarget = workbenchCanonicalTarget(deviceConnection);
       setSendProgress((prev) => sendProgressForUnknownResult(prev, gcodeLineCount, canonicalTarget));
       const warn = `恢复发送网络异常（${e.message}），后端可能已启动续雕，正在查询原任务状态，请勿重复续雕。`;

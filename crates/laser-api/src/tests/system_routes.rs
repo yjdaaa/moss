@@ -241,14 +241,20 @@ fn fake_grbl_handshake(laser_mode: u8) -> u16 {
             let mut reader = BufReader::new(stream.try_clone().unwrap());
             let mut writer = stream;
             let mut line = String::new();
-            if reader.read_line(&mut line).is_ok() && line.trim().trim_start_matches('?') == "$$" {
-                let _ = write!(writer, "$0=10\r\n$32={laser_mode}\r\nok\r\n");
-                line.clear();
-                if reader.read_line(&mut line).is_ok() && line.trim() == "$CD" {
-                    let _ = write!(writer, "error:3\r\n");
+            while reader.read_line(&mut line).is_ok() && !line.is_empty() {
+                match line.trim().trim_start_matches('?') {
+                    "$$" => {
+                        let _ = write!(writer, "$0=10\r\n$32={laser_mode}\r\nok\r\n");
+                    }
+                    "$CD" | "$I" => {
+                        let _ = write!(writer, "error:3\r\n");
+                    }
+                    _ => {
+                        let _ = write!(writer, "ok\r\n");
+                    }
                 }
+                line.clear();
             }
-            std::thread::sleep(std::time::Duration::from_millis(200));
         }
     });
     port
@@ -405,19 +411,23 @@ fn connection_check_exposes_fluidnc_has_estop_or_fault_pin_and_null_features_for
                 let mut reader = BufReader::new(stream.try_clone().unwrap());
                 let mut writer = stream;
                 let mut line = String::new();
-                if reader.read_line(&mut line).is_ok()
-                    && line.trim().trim_start_matches('?') == "$$"
-                {
-                    let _ = write!(writer, "$0=10\r\n$32=1\r\nok\r\n");
-                    line.clear();
-                    if reader.read_line(&mut line).is_ok() && line.trim() == "$CD" {
-                        let _ = write!(
-                            writer,
-                            "axes:\r\n  x:\r\n    max_travel_mm: 220\r\n  y:\r\n    max_travel_mm: 180\r\ncontrol:\r\n  estop_pin: gpio.4:low\r\n  safety_door_pin: NO_PIN\r\nLaser:\r\n  speed_map: 0=0% 1000=100%\r\n  off_on_alarm: true\r\nok\r\n"
-                        );
+                while reader.read_line(&mut line).is_ok() && !line.is_empty() {
+                    match line.trim().trim_start_matches('?') {
+                        "$$" => {
+                            let _ = write!(writer, "$0=10\r\n$32=1\r\nok\r\n");
+                        }
+                        "$CD" => {
+                            let _ = write!(
+                                writer,
+                                "axes:\r\n  x:\r\n    max_travel_mm: 220\r\n  y:\r\n    max_travel_mm: 180\r\ncontrol:\r\n  estop_pin: gpio.4:low\r\n  safety_door_pin: NO_PIN\r\nLaser:\r\n  speed_map: 0=0% 1000=100%\r\n  off_on_alarm: true\r\nok\r\n"
+                            );
+                        }
+                        _ => {
+                            let _ = write!(writer, "ok\r\n");
+                        }
                     }
+                    line.clear();
                 }
-                std::thread::sleep(std::time::Duration::from_millis(200));
             }
         });
         port
@@ -6622,12 +6632,12 @@ fn deferred_handshake_completion_after_target_switch_keeps_remembered_connection
     };
     let key_a = crate::machine_profiles::connection_target_key(&spec_a);
     let key_b = crate::machine_profiles::connection_target_key(&spec_b);
-    // `$$` 设置 + 终止 ok；`$CD` 回 error:3（非 FluidNC，跳过）
+    // `$$` 设置 + 终止 ok；`$CD` 与 `$I` 回 error:3（非 FluidNC，跳过）
     let session_a = || crate::service::PersistentTargetSession {
         target_key: key_a.clone(),
         canonical_target: spec_a.canonical_target_key(),
         raw_transport: Arc::new(laser_device::FakeGrbl::new(
-            ["$32=1", "ok", "error:3"].map(str::to_owned),
+            ["$32=1", "ok", "error:3", "error:3"].map(str::to_owned),
         )),
         deferred_handshake: true,
     };
@@ -6861,4 +6871,156 @@ fn persistent_serial_presence_marks_eof_and_write_error_as_lost() {
         assert_eq!(presence["lost"], false, "listed={listed} ok: {presence}");
         assert!(service.has_persistent_session());
     }
+}
+
+#[test]
+fn manual_framing_reconnect_refreshes_verified_capabilities_and_clears_deferred_handshake() {
+    use std::collections::VecDeque;
+    use std::sync::{Arc, Mutex};
+
+    struct InteractiveFluidNcTransport {
+        rx: Mutex<VecDeque<String>>,
+    }
+    impl laser_device::DeviceTransport for InteractiveFluidNcTransport {
+        fn write_line(&self, line: &str) -> Result<(), String> {
+            let mut q = self.rx.lock().unwrap();
+            match line.trim() {
+                "$$" => {
+                    for s in [
+                        "$10=3",
+                        "$20=1",
+                        "$30=1000",
+                        "$32=1",
+                        "$130=320.0",
+                        "$131=220.0",
+                        "ok",
+                    ] {
+                        q.push_back(s.to_owned());
+                    }
+                }
+                "$CD" => {
+                    for s in ["coolant:", "  flood_pin: gpio.22", "ok"] {
+                        q.push_back(s.to_owned());
+                    }
+                }
+                _ => q.push_back("ok".to_owned()),
+            }
+            Ok(())
+        }
+        fn write_realtime(&self, cmd: laser_device::RealtimeCommand) -> Result<(), String> {
+            if cmd == laser_device::RealtimeCommand::StatusQuery {
+                self.rx
+                    .lock()
+                    .unwrap()
+                    .push_back("<Idle|MPos:0.000,0.000,0.000|Bf:15,128>".to_owned());
+            }
+            Ok(())
+        }
+        fn read_line(&self) -> Result<Option<String>, String> {
+            self.rx
+                .lock()
+                .unwrap()
+                .pop_front()
+                .map(Some)
+                .ok_or_else(|| "timeout".into())
+        }
+    }
+
+    let temp = tempfile::tempdir().unwrap();
+    let spec = laser_device::ConnectionSpec::Tcp {
+        host: "127.0.0.1".into(),
+        port: 2488,
+    };
+
+    let service = ApiService::new(
+        test_loopback_settings(),
+        laser_contracts::builtin_material_library(),
+    )
+    .with_runtime_path(temp.path().to_path_buf())
+    .with_transport_factory(Arc::new(move |_| {
+        Ok(Box::new(InteractiveFluidNcTransport {
+            rx: Mutex::new(VecDeque::new()),
+        }) as Box<dyn laser_device::DeviceTransport>)
+    }));
+
+    // 先模拟此前忙碌接入残留 deferred_handshake=true，且此时未连通、无记住能力
+    let target_key = crate::machine_profiles::connection_target_key(&spec);
+    {
+        let mut live = service.live_machine_status.write().unwrap();
+        *live = Some(crate::service::LiveMachineStatus {
+            target_key: target_key.clone(),
+            mode: "network",
+            report: laser_device::parse_status_report("<Idle|MPos:0.000,0.000,0.000|FS:0,0>")
+                .unwrap(),
+            updated_at_ms: 1,
+            deferred_handshake: true,
+        });
+    }
+    assert!(!service.is_laser_connected());
+    assert!(service.verified_connection().is_none());
+
+    // 桌面手动走边框真实完成 $$ + $CD 握手与预检：必须重新标记连接、刷新记住的行程与气泵能力，并清除 deferred_handshake
+    let (st_frame, frame_res) = service.dispatch_json(
+        "POST",
+        "/api/device/framing",
+        &serde_json::json!({
+            "confirmed": true,
+            "connection_mode": "network",
+            "network_host": "127.0.0.1",
+            "network_telnet_port": 2488,
+            "min_x": 0.0,
+            "min_y": 0.0,
+            "max_x": 40.0,
+            "max_y": 30.0,
+            "power": 0
+        }),
+        laser_contracts::CallerContext::Desktop,
+    );
+    assert_eq!(st_frame, 200, "{frame_res}");
+    assert_eq!(frame_res["success"], true, "{frame_res}");
+    assert!(service.is_laser_connected());
+    let live_after = service.live_machine_status.read().unwrap().clone().unwrap();
+    assert!(
+        !live_after.deferred_handshake,
+        "完整握手通过后必须清除残留的 deferred_handshake"
+    );
+    let remembered = service
+        .verified_connection()
+        .expect("手动短作业真实握手后应持久化 verified_connection");
+    assert_eq!(remembered["machine_limits"]["x_travel_mm"], 320.0);
+    assert_eq!(remembered["machine_limits"]["y_travel_mm"], 220.0);
+    assert_eq!(remembered["air_assist"]["state"], "present");
+    assert_eq!(remembered["air_assist"]["command"], "M8");
+
+    // 融合技术书 r106：走边框期间用户已切到另一台机器时，走边框照常完成，但不覆盖那台的连通态与记住的连接
+    let other = laser_device::ConnectionSpec::Tcp {
+        host: "127.0.0.1".into(),
+        port: 2499,
+    };
+    let other_key = crate::machine_profiles::connection_target_key(&other);
+    service.set_laser_connected_target(other_key.clone());
+    service.remember_verified_connection(&other);
+    let (st_again, again_res) = service.dispatch_json(
+        "POST",
+        "/api/device/framing",
+        &serde_json::json!({
+            "confirmed": true,
+            "connection_mode": "network",
+            "network_host": "127.0.0.1",
+            "network_telnet_port": 2488,
+            "min_x": 0.0,
+            "min_y": 0.0,
+            "max_x": 40.0,
+            "max_y": 30.0,
+            "power": 0
+        }),
+        laser_contracts::CallerContext::Desktop,
+    );
+    assert_eq!(st_again, 200, "{again_res}");
+    assert_eq!(again_res["success"], true, "{again_res}");
+    assert_eq!(
+        service.laser_connected_target_key(),
+        Some(other_key.clone())
+    );
+    assert_eq!(service.verified_connection_target_key(), Some(other_key));
 }

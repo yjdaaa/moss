@@ -213,10 +213,10 @@ export function visibleEstopContext(jobId, target, recordedTarget) {
   return { jobId: !target || isSameEstopTarget(target, recordedTarget) ? jobId : "", target };
 }
 
-export function drawEstopContexts({ active, target, inFlight = [] }) {
+export function drawEstopContexts({ active, target, inFlight = [], connectionStatus = null }) {
   const contexts = Array.from(inFlight, ({ jobId, target }) => ({ jobId, target, consume: active }));
   if (active && target) contexts.push({ target });
-  return contexts;
+  return active ? withConnectedEstopTarget(contexts, connectionStatus) : contexts;
 }
 
 /** 逐个认领并向页面已知设备发急停，同一次操作中每个设备只请求一次。 */

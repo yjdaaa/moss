@@ -608,10 +608,12 @@ pub fn preview_toolpath(text: &str) -> PreviewToolpath {
         let mut has_g17 = false;
         let mut has_g18_19 = false;
         let mut has_g92 = false;
+        let mut has_g92_reset = false;
         let mut has_skip_g = false;
         let mut line_motion: Option<i32> = None;
         let mut x: Option<f64> = None;
         let mut y: Option<f64> = None;
+        let mut has_z = false;
         let mut r_val: Option<f64> = None;
         let mut i_val: Option<f64> = None;
         let mut j_val: Option<f64> = None;
@@ -634,10 +636,18 @@ pub fn preview_toolpath(text: &str) -> PreviewToolpath {
                             53 | 28 | 30 | 10 => has_skip_g = true,
                             _ => {}
                         }
+                    } else {
+                        let tenths = (value * 10.0).round();
+                        if (value * 10.0 - tenths).abs() < 1e-6
+                            && matches!(tenths as i32, 921 | 922)
+                        {
+                            has_g92_reset = true;
+                        }
                     }
                 }
                 b'X' => x = Some(value),
                 b'Y' => y = Some(value),
+                b'Z' => has_z = true,
                 b'R' => r_val = Some(value),
                 b'I' => i_val = Some(value),
                 b'J' => j_val = Some(value),
@@ -665,6 +675,11 @@ pub fn preview_toolpath(text: &str) -> PreviewToolpath {
         if has_g18_19 {
             xy_plane = false;
         }
+        if has_g92_reset {
+            ox = 0.0;
+            oy = 0.0;
+            continue;
+        }
         if has_g92 {
             if let Some(v) = x {
                 ox = px - v * unit;
@@ -672,7 +687,8 @@ pub fn preview_toolpath(text: &str) -> PreviewToolpath {
             if let Some(v) = y {
                 oy = py - v * unit;
             }
-            if x.is_none() && y.is_none() {
+            // 只带 Z 的 `G92 Z0` 不动 XY 原点；X、Y、Z 都没给时才按“当前位置为原点”处理（与孪生 twin_bundle 同口径，2026-12-12）
+            if x.is_none() && y.is_none() && !has_z {
                 ox = px;
                 oy = py;
             }
@@ -685,7 +701,10 @@ pub fn preview_toolpath(text: &str) -> PreviewToolpath {
         if has_skip_g {
             continue;
         }
-        if x.is_none() && y.is_none() {
+        let arc_without_end = (motion == 2 || motion == 3)
+            && xy_plane
+            && i_val.unwrap_or(0.0).hypot(j_val.unwrap_or(0.0)) > 0.0;
+        if x.is_none() && y.is_none() && !arc_without_end {
             continue;
         }
         let target = |current: f64, origin: f64, value: Option<f64>| match value {
@@ -814,12 +833,11 @@ pub fn analyze_uploaded_gcode_toolpath(
         let mut has_g17 = false;
         let mut has_g18_19 = false;
         let mut has_g92_exact = false;
-        let mut has_g92_round = false;
+        let mut has_g92_reset = false;
         let mut has_g4 = false;
         let mut has_skip_g = false;
         let mut line_motion_exact: Option<i32> = None;
-        let mut first_x: Option<f64> = None;
-        let mut first_y: Option<f64> = None;
+        let mut block_f: Option<f64> = None;
         let mut last_x_opt: Option<f64> = None;
         let mut last_y_opt: Option<f64> = None;
         let mut rel_dx = 0.0_f64;
@@ -836,28 +854,34 @@ pub fn analyze_uploaded_gcode_toolpath(
                     let rounded = value.round();
                     if (value - rounded).abs() < 1e-9 {
                         match rounded as i32 {
-                            0..=3 => line_motion_exact = Some(rounded as i32),
+                            0..=3 => {
+                                line_motion_exact = Some(rounded as i32);
+                                m_motion = rounded as i32;
+                            }
+                            4 => has_g4 = true,
                             20 => has_g20 = true,
                             21 => has_g21 = true,
-                            90 => has_g90 = true,
-                            91 => has_g91 = true,
+                            90 => {
+                                has_g90 = true;
+                                m_abs = true;
+                            }
+                            91 => {
+                                has_g91 = true;
+                                m_abs = false;
+                            }
                             17 => has_g17 = true,
                             18 | 19 => has_g18_19 = true,
                             92 => has_g92_exact = true,
                             53 | 28 | 30 | 10 => has_skip_g = true,
                             _ => {}
                         }
-                    }
-                    if rounded == 0.0 || rounded == 1.0 || rounded == 2.0 || rounded == 3.0 {
-                        m_motion = value as i32;
-                    } else if rounded == 90.0 {
-                        m_abs = true;
-                    } else if rounded == 91.0 {
-                        m_abs = false;
-                    } else if rounded == 92.0 {
-                        has_g92_round = true;
-                    } else if rounded == 4.0 {
-                        has_g4 = true;
+                    } else {
+                        let tenths = (value * 10.0).round();
+                        if (value * 10.0 - tenths).abs() < 1e-6
+                            && matches!(tenths as i32, 921 | 922)
+                        {
+                            has_g92_reset = true;
+                        }
                     }
                 }
                 b'M' if (3.0..=5.0).contains(&value) => {
@@ -867,23 +891,17 @@ pub fn analyze_uploaded_gcode_toolpath(
                     }
                     m_spindle = next;
                 }
-                b'F' => m_feed = value,
+                b'F' => block_f = Some(value),
                 b'S' => {
                     m_power = value;
                     dwell_val = Some(value);
                 }
                 b'P' => dwell_val = Some(value),
                 b'X' => {
-                    if first_x.is_none() {
-                        first_x = Some(value);
-                    }
                     last_x_opt = Some(value);
                     rel_dx += value;
                 }
                 b'Y' => {
-                    if first_y.is_none() {
-                        first_y = Some(value);
-                    }
                     last_y_opt = Some(value);
                     rel_dy += value;
                 }
@@ -904,6 +922,9 @@ pub fn analyze_uploaded_gcode_toolpath(
         if has_g21 {
             p_unit = 1.0;
         }
+        if let Some(f) = block_f {
+            m_feed = f * p_unit;
+        }
         if has_g90 {
             p_abs = true;
         }
@@ -916,7 +937,10 @@ pub fn analyze_uploaded_gcode_toolpath(
         if has_g18_19 {
             xy_plane = false;
         }
-        if has_g92_exact {
+        if has_g92_reset {
+            p_ox = 0.0;
+            p_oy = 0.0;
+        } else if has_g92_exact {
             if let Some(v) = last_x_opt {
                 p_ox = p_px - v * p_unit;
             }
@@ -931,7 +955,10 @@ pub fn analyze_uploaded_gcode_toolpath(
             if let Some(m) = line_motion_exact {
                 p_motion = m;
             }
-            if !has_skip_g && (last_x_opt.is_some() || last_y_opt.is_some()) {
+            let p_arc_without_end = (p_motion == 2 || p_motion == 3)
+                && xy_plane
+                && i_val.unwrap_or(0.0).hypot(j_val.unwrap_or(0.0)) > 0.0;
+            if !has_skip_g && (last_x_opt.is_some() || last_y_opt.is_some() || p_arc_without_end) {
                 let target = |cur: f64, orig: f64, val: Option<f64>| match val {
                     None => cur,
                     Some(v) if p_abs => orig + v * p_unit,
@@ -996,22 +1023,39 @@ pub fn analyze_uploaded_gcode_toolpath(
         }
 
         // --- 2. 更新运动段状态（与 parse::motion_segments 完全一致） ---
-        if has_g92_round {
-            if let Some(v) = first_x {
-                m_ox = m_x - v;
+        if has_g92_reset {
+            m_ox = 0.0;
+            m_oy = 0.0;
+            continue;
+        }
+        if has_g92_exact {
+            if let Some(v) = last_x_opt {
+                m_ox = m_x - v * p_unit;
             }
-            if let Some(v) = first_y {
-                m_oy = m_y - v;
+            if let Some(v) = last_y_opt {
+                m_oy = m_y - v * p_unit;
+            }
+            if last_x_opt.is_none() && last_y_opt.is_none() {
+                m_ox = m_x;
+                m_oy = m_y;
             }
             continue;
         }
         let prev_x = m_x;
         let prev_y = m_y;
         if let Some(lx) = last_x_opt {
-            m_x = if m_abs { lx + m_ox } else { m_x + rel_dx };
+            m_x = if m_abs {
+                m_ox + lx * p_unit
+            } else {
+                m_x + rel_dx * p_unit
+            };
         }
         if let Some(ly) = last_y_opt {
-            m_y = if m_abs { ly + m_oy } else { m_y + rel_dy };
+            m_y = if m_abs {
+                m_oy + ly * p_unit
+            } else {
+                m_y + rel_dy * p_unit
+            };
         }
         if has_g4 {
             segments.push(super::parse::MotionSegment {
@@ -1029,8 +1073,8 @@ pub fn analyze_uploaded_gcode_toolpath(
         let mut distance = (m_x - prev_x).hypot(m_y - prev_y);
         if m_motion == 2 || m_motion == 3 {
             if i_val.is_some() || j_val.is_some() {
-                let i = i_val.unwrap_or(0.0);
-                let j = j_val.unwrap_or(0.0);
+                let i = i_val.unwrap_or(0.0) * p_unit;
+                let j = j_val.unwrap_or(0.0) * p_unit;
                 let radius = i.hypot(j);
                 let start = (-j).atan2(-i);
                 let end = (m_y - (prev_y + j)).atan2(m_x - (prev_x + i));
@@ -1046,7 +1090,7 @@ pub fn analyze_uploaded_gcode_toolpath(
                     distance = radius * sweep;
                 }
             } else if let Some(r) = r_val {
-                let radius = r.abs();
+                let radius = r.abs() * p_unit;
                 let chord = (m_x - prev_x).hypot(m_y - prev_y);
                 if radius > 0.0 && chord <= 2.0 * radius {
                     let mut sweep = 2.0 * (chord / (2.0 * radius)).asin();

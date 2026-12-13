@@ -1100,8 +1100,8 @@ export function connectedChannelTargetChanged({ prev, next, statusTargetKey = ""
       ? "network"
       : prev.mode === "serial" ? "serial" : "network";
   return channel === "serial"
-    ? prev.serialKey !== next.serialKey
-    : prev.networkKey !== next.networkKey;
+    ? prev.serialKey !== next.serialKey && !backendTargetMatchesLocal(prev.serialKey, next.serialKey)
+    : prev.networkKey !== next.networkKey && !backendTargetMatchesLocal(prev.networkKey, next.networkKey);
 }
 
 /**
@@ -1197,12 +1197,12 @@ export function dualChannelCardsView(form, status, { serialAvailable = true } = 
   const statusTargetKey = String(status?.targetKey || "").trim();
   const serialConnected = isConnected && (
     statusTargetKey
-      ? statusTargetKey === serialKey && Boolean(serialKey)
+      ? Boolean(serialKey) && backendTargetMatchesLocal(statusTargetKey, serialKey)
       : status?.mode === "serial" || (!status?.mode && effectiveMode === "serial")
   );
   const networkConnected = isConnected && (
     statusTargetKey
-      ? statusTargetKey === networkKey && Boolean(networkKey)
+      ? Boolean(networkKey) && backendTargetMatchesLocal(statusTargetKey, networkKey)
       : status?.mode === "network" || (!status?.mode && effectiveMode === "network")
   );
   const cards = [];
