@@ -916,3 +916,35 @@ test("中间调与推荐查询（r111）：没动过滑块不提交、按机器�
     "中间调 1.00（手动调整）",
   );
 });
+
+test("A2-3：工作台预览签名纳入材料库推荐线距 pixelSizeMm（含自定义功率速度场景）", () => {
+  const base = {
+    activeTool: "image",
+    uploadedImagePath: "photo.png",
+    selectedMaterial: "椴木",
+    selectedThickness: "3",
+    presetParams: "45/1800/1",
+    pixelSizeMm: 0.1,
+  };
+  const sig010 = workbenchInputSignature(base);
+  const sig015 = workbenchInputSignature({ ...base, pixelSizeMm: 0.15 });
+  assert.notEqual(sig010, sig015, "材料库线距变化必须令工作台预览过期");
+
+  const custom010 = workbenchInputSignature({
+    ...base,
+    customParams: true,
+    customPower: "50",
+    customFeed: "1500",
+    customPasses: "1",
+    pixelSizeMm: 0.1,
+  });
+  const custom015 = workbenchInputSignature({
+    ...base,
+    customParams: true,
+    customPower: "50",
+    customFeed: "1500",
+    customPasses: "1",
+    pixelSizeMm: 0.15,
+  });
+  assert.notEqual(custom010, custom015, "自定义功率速度时线距仍来自材料库，线距变化也必须标过期");
+});

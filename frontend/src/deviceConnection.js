@@ -111,20 +111,61 @@ function isStorageLike(candidate) {
 }
 
 /**
+ * 规范化串口名（与后端 `laser_device::normalize_serial_port` 一致）：
+ * 仅剥离 Windows `\\.\` 前缀并将 `comN` 转为大写 `COMN`；macOS / Linux 串口路径区分大小写，原样保留。
+ */
+export function normalizeSerialPort(port) {
+  const trimmed = String(port ?? "").trim();
+  if (!trimmed) return "";
+  const stripped = trimmed.startsWith("\\\\.\\") ? trimmed.slice(4) : trimmed;
+  if (/^com\d+$/i.test(stripped)) {
+    return `COM${stripped.slice(3)}`;
+  }
+  return trimmed;
+}
+
+/** 规范化网络主机（与后端一致）：去首尾空白与 IPv6 方括号并转小写。 */
+export function normalizeNetworkHost(host) {
+  return String(host ?? "").trim().replace(/^\[+/, "").replace(/\]+$/, "").toLowerCase();
+}
+
+/** 规范化 `serial:<port>:<baud>` / `network:<host>:<port>` 目标键字符串。 */
+export function normalizeTargetKey(raw) {
+  const trimmed = String(raw ?? "").trim();
+  if (!trimmed) return "";
+  const firstColon = trimmed.indexOf(":");
+  const lastColon = trimmed.lastIndexOf(":");
+  if (firstColon <= 0 || lastColon <= firstColon) return trimmed;
+  const mode = trimmed.slice(0, firstColon).toLowerCase();
+  const addr = trimmed.slice(firstColon + 1, lastColon);
+  const num = Number(trimmed.slice(lastColon + 1).trim());
+  if (!Number.isFinite(num) || num <= 0) return trimmed;
+  if (mode === "serial") {
+    const port = normalizeSerialPort(addr);
+    return `serial:${port}:${Math.round(num)}`;
+  }
+  if (mode === "network") {
+    const host = normalizeNetworkHost(addr);
+    return host ? `network:${host}:${Math.round(num)}` : "";
+  }
+  return trimmed;
+}
+
+/**
  * 规范化当前连接目标键（串口 `serial:<port>:<baud>`，网络 `network:<host>:<telnetPort>`；未填目标返回 `""`）。
- * 用于将探测或手动填写的机器行程严格绑定到对应设备，切换设备后自动回退默认 100 mm。
+ * 与后端 `machine_profiles::validate_target_key` 规则一致，用于将探测或手填机器档案严格绑定到同一设备。
  */
 export function connectionTargetKey(form) {
-  if (typeof form === "string") return form.trim();
+  if (typeof form === "string") return normalizeTargetKey(form);
   if (!form || typeof form !== "object") return "";
   const mode = form.connection_mode === "serial" ? "serial" : "network";
   if (mode === "serial") {
-    const port = String(form.port ?? "").trim();
+    const port = normalizeSerialPort(form.port);
     if (!port) return "";
     const baud = Number(form.baudrate) || Number(DEFAULT_BAUDRATE);
     return `serial:${port}:${baud}`;
   }
-  const host = String(form.network_host ?? "").trim();
+  const host = normalizeNetworkHost(form.network_host);
   if (!host) return "";
   const telnet = Number(form.network_telnet_port) || Number(DEFAULT_TELNET_PORT);
   return `network:${host}:${telnet}`;
@@ -267,23 +308,46 @@ function parseWorkspaceLimitsStoreObject(parsed) {
     return { targets: {} };
   }
   if (parsed.targets && typeof parsed.targets === "object" && !Array.isArray(parsed.targets)) {
-    const normalized = {};
+    const rawEntries = [];
     for (const [rawKey, item] of Object.entries(parsed.targets)) {
-      const key = String(rawKey || "").trim();
+      const key = normalizeTargetKey(rawKey);
       if (!key || !item || typeof item !== "object") continue;
       const hardware = normalizeAxisTriple(item.hardware);
       const manual = normalizeAxisTriple(item.manual);
       const identity = normalizeDeviceIdentity(item.identity);
       const safety = normalizeSafetyMeta(item.safety);
       if (!Object.keys(hardware).length && !Object.keys(manual).length && !identity && !safety) continue;
-      const entry = {
-        hardware,
-        manual,
-        updated_at: Number.isFinite(Number(item.updated_at)) ? Number(item.updated_at) : 0,
-      };
+      const updatedAt = Number.isFinite(Number(item.updated_at)) ? Number(item.updated_at) : 0;
+      const entry = { hardware, manual, updated_at: updatedAt };
       if (identity) entry.identity = identity;
       if (safety) entry.safety = safety;
-      normalized[key] = entry;
+      rawEntries.push({
+        rawKey: String(rawKey || "").trim(),
+        key,
+        isCanonical: String(rawKey || "").trim() === key,
+        entry,
+      });
+    }
+    rawEntries.sort((a, b) =>
+      (a.entry.updated_at - b.entry.updated_at)
+      || (Number(a.isCanonical) - Number(b.isCanonical))
+      || a.rawKey.localeCompare(b.rawKey),
+    );
+    const normalized = {};
+    for (const { key, entry } of rawEntries) {
+      const prev = normalized[key];
+      if (!prev) {
+        normalized[key] = entry;
+      } else {
+        const merged = {
+          hardware: { ...prev.hardware, ...entry.hardware },
+          manual: { ...prev.manual, ...entry.manual },
+          updated_at: Math.max(prev.updated_at || 0, entry.updated_at || 0),
+        };
+        if (entry.identity || prev.identity) merged.identity = entry.identity || prev.identity;
+        if (entry.safety || prev.safety) merged.safety = entry.safety || prev.safety;
+        normalized[key] = merged;
+      }
     }
     return { targets: pruneTargetMap(normalized) };
   }
@@ -1089,8 +1153,8 @@ export function shouldAutoDisconnectOnFormChange({
 export function channelTargetKeys({ mode, serialPort, baudrate, networkHost, telnetPort }) {
   return {
     mode,
-    serialKey: `serial:${serialPort}:${baudrate}`,
-    networkKey: `network:${String(networkHost ?? "").trim()}:${telnetPort}`,
+    serialKey: `serial:${normalizeSerialPort(serialPort)}:${baudrate}`,
+    networkKey: `network:${normalizeNetworkHost(networkHost)}:${telnetPort}`,
   };
 }
 
@@ -1199,8 +1263,8 @@ export function dualChannelCardsView(form, status, { serialAvailable = true } = 
   const baud = Number(form?.baudrate) || Number(DEFAULT_BAUDRATE);
   const host = String(form?.network_host ?? "").trim();
   const telnetPort = Number(form?.network_telnet_port) || Number(DEFAULT_TELNET_PORT);
-  const serialKey = port ? `serial:${port}:${baud}` : "";
-  const networkKey = host ? `network:${host}:${telnetPort}` : "";
+  const serialKey = port ? `serial:${normalizeSerialPort(port)}:${baud}` : "";
+  const networkKey = host ? `network:${normalizeNetworkHost(host)}:${telnetPort}` : "";
   const isConnected = Boolean(status?.connected);
   const statusTargetKey = String(status?.targetKey || "").trim();
   const serialConnected = isConnected && (
@@ -1261,12 +1325,9 @@ export function backendTargetMatchesLocal(
     const num = Number(raw.slice(lastColon + 1).trim());
     if (!Number.isFinite(num) || num <= 0) return null;
     if (mode === "serial") {
-      const stripped = addr.replace(/^\\\\\.\\/i, "");
-      const normAddr = /^com\d+$/i.test(stripped) ? stripped.toUpperCase() : stripped;
-      return { mode, addr: normAddr, num };
+      return { mode, addr: normalizeSerialPort(addr), num };
     }
-    const normHost = addr.replace(/^\[(.*)\]$/, "$1").toLowerCase();
-    return { mode, addr: normHost, num };
+    return { mode, addr: normalizeNetworkHost(addr), num };
   };
   const b = parseKey(bRaw);
   const l = parseKey(lRaw);

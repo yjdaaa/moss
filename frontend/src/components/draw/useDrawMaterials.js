@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { apiFetch, getJson } from "../../api/client.js";
 import { drawRecommendEngravingMode, effectiveDrawVectorStyle } from "../../drawConnection.js";
+import { composeLayeredMaterialRecommendation } from "../../drawLayers.js";
 import { linkCheckTarget } from "../../linkCheck.js";
 import {
   applyMaterialLibraryRefresh,
@@ -27,6 +28,8 @@ export function useDrawMaterials({
   applyRecommendationLayer,
   clearRecommendationLayer,
   layersActive = false,
+  hasAssignedLayers = false,
+  layersCounts = null,
   engraveLayerStyle = "outline",
   connectionStatus = null,
 }) {
@@ -47,12 +50,14 @@ export function useDrawMaterials({
   const [recPowerPct, setRecPowerPct] = useState(40);
   const [recFeedMpm, setRecFeedMpm] = useState(1500);
   const [recPasses, setRecPasses] = useState(1);
+  const [recPixelSizeMm, setRecPixelSizeMm] = useState(null);
   const [hasRec, setHasRec] = useState(true);
   const [recParamSource, setRecParamSource] = useState(null);
+  const [singleRec, setSingleRec] = useState(null);
   const [layerRecs, setLayerRecs] = useState({
-    image: { powerPct: 40, feedMpm: 1500, passes: 1, hasRec: false },
-    engrave: { powerPct: 40, feedMpm: 1500, passes: 1, hasRec: false },
-    cut: { powerPct: 80, feedMpm: 400, passes: 1, hasRec: false },
+    image: { powerPct: 40, feedMpm: 1500, passes: 1, pixelSizeMm: null, hasRec: false, rawRec: null },
+    engrave: { powerPct: 40, feedMpm: 1500, passes: 1, pixelSizeMm: null, hasRec: false, rawRec: null },
+    cut: { powerPct: 80, feedMpm: 400, passes: 1, pixelSizeMm: null, hasRec: false, rawRec: null },
   });
   const [recRefreshTick, setRecRefreshTick] = useState(0);
   const currentTarget = linkCheckTarget(form);
@@ -162,6 +167,8 @@ export function useDrawMaterials({
     if (!mat || !thick || !(Number(thick) > 0)) {
       setHasRec(false);
       setRecParamSource(null);
+      setRecPixelSizeMm(null);
+      setSingleRec(null);
       return undefined;
     }
     const recMode = vectorRasterFallback ? "raster" : drawRecommendEngravingMode(drawMode, effectiveVectorStyle);
@@ -181,16 +188,19 @@ export function useDrawMaterials({
       if (!res.ok || !res.data?.success || !res.data.result) {
         setHasRec(false);
         setRecParamSource(null);
-        clearRecommendationLayer();
+        setRecPixelSizeMm(null);
+        setSingleRec(null);
         return;
       }
       const rec = res.data.result;
       if (rec.laser_max_power != null) setRecPowerPct(Math.round(rec.laser_max_power / 10));
       if (rec.feed_rate != null) setRecFeedMpm(Math.round(rec.feed_rate));
       setRecPasses(Math.max(1, Math.round(rec.passes || 1)));
+      const px = Number(rec.pixel_size_mm);
+      setRecPixelSizeMm(rec.pixel_size_mm != null && Number.isFinite(px) && px > 0 ? px : null);
       setRecParamSource(rec.param_source && typeof rec.param_source === "object" ? rec.param_source : null);
       setHasRec(true);
-      applyRecommendationLayer(rec);
+      setSingleRec(rec);
     });
     return () => {
       cancelled = true;
@@ -205,8 +215,6 @@ export function useDrawMaterials({
     connectionStatus?.connected,
     connectionStatus?.targetKey,
     recRefreshTick,
-    applyRecommendationLayer,
-    clearRecommendationLayer,
   ]);
 
   useEffect(() => {
@@ -216,9 +224,9 @@ export function useDrawMaterials({
     const thick = String(form.thickness_mm || "").trim();
     if (!mat || !thick || !(Number(thick) > 0)) {
       setLayerRecs((prev) => ({
-        image: { ...prev.image, hasRec: false },
-        engrave: { ...prev.engrave, hasRec: false },
-        cut: { ...prev.cut, hasRec: false },
+        image: { ...prev.image, pixelSizeMm: null, hasRec: false, rawRec: null },
+        engrave: { ...prev.engrave, pixelSizeMm: null, hasRec: false, rawRec: null },
+        cut: { ...prev.cut, pixelSizeMm: null, hasRec: false, rawRec: null },
       }));
       return undefined;
     }
@@ -230,17 +238,22 @@ export function useDrawMaterials({
         const res = await getJson(`/api/ui/material-recommendation?${search.toString()}`);
         if (res.ok && res.data?.success && res.data.result) {
           const rec = res.data.result;
+          const px = Number(rec.pixel_size_mm);
           return {
             powerPct: rec.laser_max_power != null ? Math.round(rec.laser_max_power / 10) : fallback.powerPct,
             feedMpm: rec.feed_rate != null ? Math.round(rec.feed_rate) : fallback.feedMpm,
             passes: Math.max(1, Math.round(rec.passes || 1)),
+            pixelSizeMm: rec.pixel_size_mm != null && Number.isFinite(px) && px > 0 ? px : null,
             hasRec: true,
+            fill_options: rec.fill_options ?? null,
+            cut_options: rec.cut_options ?? null,
+            rawRec: rec,
           };
         }
       } catch {
         // 忽略推荐查询失败，保留默认回退值
       }
-      return { ...fallback, hasRec: false };
+      return { ...fallback, pixelSizeMm: null, hasRec: false, fill_options: null, cut_options: null, rawRec: null };
     };
     Promise.all([
       fetchRec({ material: mat, thickness_mm: thick, laser_mode: "engrave", engraving_mode: "raster", purpose: "photo" }, { powerPct: 40, feedMpm: 1500, passes: 1 }),
@@ -254,6 +267,34 @@ export function useDrawMaterials({
       cancelled = true;
     };
   }, [layersActive, form.material, form.thickness_mm, engraveLayerStyle, currentTarget, connectionStatus?.connected, connectionStatus?.targetKey, recRefreshTick]);
+
+  useEffect(() => {
+    if (hasAssignedLayers) {
+      const combined = composeLayeredMaterialRecommendation({
+        layerRecs,
+        counts: layersCounts,
+        engraveLayerStyle,
+      });
+      if (combined) applyRecommendationLayer(combined);
+      else clearRecommendationLayer();
+      return;
+    }
+    if (singleRec) {
+      applyRecommendationLayer(singleRec);
+    } else {
+      clearRecommendationLayer();
+    }
+  }, [
+    hasAssignedLayers,
+    singleRec,
+    layerRecs,
+    layersCounts?.image,
+    layersCounts?.engrave,
+    layersCounts?.cut,
+    engraveLayerStyle,
+    applyRecommendationLayer,
+    clearRecommendationLayer,
+  ]);
 
   const handleMaterialSelectChange = (selectValue) => {
     dirtyFormKeysRef.current.add("material");
@@ -301,6 +342,7 @@ export function useDrawMaterials({
     recPowerPct,
     recFeedMpm,
     recPasses,
+    recPixelSizeMm,
     hasRec,
     recParamSource,
     layerRecs,

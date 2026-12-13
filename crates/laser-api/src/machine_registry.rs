@@ -1308,6 +1308,7 @@ impl ApiService {
             return Err(MachineMaterialError::Storage(err));
         }
         self.invalidate_runtime_settings_cache();
+        crate::materials::bump_material_file_write_generation();
         let list = list_machines_json(&root);
         Ok(SetMachineMaterialOutcome {
             summary,
@@ -1373,6 +1374,7 @@ impl ApiService {
         if removed {
             lock.write(&root).map_err(MachineMaterialError::Storage)?;
             self.invalidate_runtime_settings_cache();
+            crate::materials::bump_material_file_write_generation();
         }
         let list = list_machines_json(&root);
         Ok(serde_json::json!({

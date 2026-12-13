@@ -11,10 +11,12 @@ import {
   MACHINE_MOTION_KEY,
   MAX_SAVED_TARGETS,
   connectionTargetKey,
+  normalizeTargetKey,
 } from "./deviceConnection.js";
 export { MACHINE_MOTION_KEY };
 
 export const FILL_SETTINGS_KEY = "moss.fillSettings.v1";
+export const FILL_SETTINGS_EVENT = "moss:fill-settings-updated";
 
 const USE_DEFAULT_MOTION_STORAGE = Symbol("defaultMotionStorage");
 let backendMotionManualReader = null;
@@ -113,12 +115,72 @@ export function readFillSettings(storage = globalThis.localStorage) {
   }
 }
 
-export function writeFillSettings(settings, storage = globalThis.localStorage) {
+function dispatchFillSettingsUpdated(settings, target = globalThis.window) {
   try {
-    storage?.setItem(FILL_SETTINGS_KEY, JSON.stringify(normalizeFillSettings(settings)));
+    if (target && typeof target.dispatchEvent === "function") {
+      target.dispatchEvent(new CustomEvent(FILL_SETTINGS_EVENT, { detail: settings }));
+    }
+  } catch {
+    // 非浏览器环境忽略广播
+  }
+}
+
+/** 计算两次填充设置之间真正发生变化的键（用于增量合并写回，避免旧 state 整包覆盖）。 */
+export function diffFillSettingsPatch(prev, next) {
+  const before = normalizeFillSettings(prev);
+  const after = normalizeFillSettings(next);
+  const patch = {};
+  for (const key of Object.keys(DEFAULT_FILL_SETTINGS)) {
+    if (key === "scanOffsetTable") {
+      if (JSON.stringify(before.scanOffsetTable) !== JSON.stringify(after.scanOffsetTable)) {
+        patch.scanOffsetTable = after.scanOffsetTable;
+      }
+    } else if (before[key] !== after[key]) {
+      patch[key] = after[key];
+    }
+  }
+  return patch;
+}
+
+export function writeFillSettings(settings, storage = globalThis.localStorage, { target = globalThis.window } = {}) {
+  const normalized = normalizeFillSettings(settings);
+  try {
+    storage?.setItem(FILL_SETTINGS_KEY, JSON.stringify(normalized));
   } catch {
     // 存储被禁用时只是不记住，不影响本次生成
   }
+  dispatchFillSettingsUpdated(normalized, target);
+  return normalized;
+}
+
+/** 读最新 localStorage → 只合并本次改动键 → 写回并广播，避免常驻页面拿着旧 state 反向覆盖。 */
+export function mergeWriteFillSettings(patch, storage = globalThis.localStorage, { target = globalThis.window } = {}) {
+  const latest = readFillSettings(storage);
+  const next = patch && typeof patch === "object" ? { ...latest, ...patch } : latest;
+  return writeFillSettings(next, storage, { target });
+}
+
+/** 订阅同窗口 `moss:fill-settings-updated` 与跨标签 `storage` 变更，返回取消订阅函数。 */
+export function subscribeFillSettingsUpdated(
+  listener,
+  { storage = globalThis.localStorage, target = globalThis.window } = {},
+) {
+  if (typeof listener !== "function" || !target || typeof target.addEventListener !== "function") {
+    return () => {};
+  }
+  const onCustom = (e) => {
+    listener(e?.detail ? normalizeFillSettings(e.detail) : readFillSettings(storage));
+  };
+  const onStorage = (e) => {
+    if (e && e.key !== null && e.key !== FILL_SETTINGS_KEY) return;
+    listener(readFillSettings(storage));
+  };
+  target.addEventListener(FILL_SETTINGS_EVENT, onCustom);
+  target.addEventListener("storage", onStorage);
+  return () => {
+    target.removeEventListener(FILL_SETTINGS_EVENT, onCustom);
+    target.removeEventListener("storage", onStorage);
+  };
 }
 
 function numberField(value, label, { min, max, allowEmpty = false } = {}) {
@@ -393,20 +455,40 @@ function parseMotionStoreObject(parsed) {
     // 旧格式未绑定连接目标，丢弃以免切设备时沿用上一台机器的加速度
     return { targets: {} };
   }
-  const entries = [];
+  const rawEntries = [];
   for (const [rawKey, entry] of Object.entries(parsed.targets)) {
-    const key = String(rawKey || "").trim();
+    const key = normalizeTargetKey(rawKey);
     const motion = machineMotionFromLimits(entry?.motion ?? entry);
     if (key && motion) {
-      entries.push([
+      const updatedAt = Number.isFinite(Number(entry?.updated_at)) ? Number(entry.updated_at) : 0;
+      const trimmedRaw = String(rawKey || "").trim();
+      rawEntries.push({
+        rawKey: trimmedRaw,
         key,
-        {
-          motion,
-          updated_at: Number.isFinite(Number(entry?.updated_at)) ? Number(entry.updated_at) : 0,
-        },
-      ]);
+        isCanonical: trimmedRaw === key,
+        motion,
+        updated_at: updatedAt,
+      });
     }
   }
+  rawEntries.sort((a, b) =>
+    (a.updated_at - b.updated_at)
+    || (Number(a.isCanonical) - Number(b.isCanonical))
+    || a.rawKey.localeCompare(b.rawKey),
+  );
+  const mergedMap = {};
+  for (const item of rawEntries) {
+    const prev = mergedMap[item.key];
+    if (!prev) {
+      mergedMap[item.key] = { motion: item.motion, updated_at: item.updated_at };
+    } else {
+      mergedMap[item.key] = {
+        motion: { ...prev.motion, ...item.motion },
+        updated_at: Math.max(prev.updated_at, item.updated_at),
+      };
+    }
+  }
+  const entries = Object.entries(mergedMap);
   if (entries.length > MAX_SAVED_TARGETS) {
     entries.sort((a, b) => a[1].updated_at - b[1].updated_at);
     entries.splice(0, entries.length - MAX_SAVED_TARGETS);
@@ -718,4 +800,14 @@ export function localSettingsToStore(next, stored, applied) {
     if (key in base) out[key] = base[key];
   }
   return out;
+}
+
+/** 计算需要持久化到本机的增量改动键：排除取自材料库的键（那些改动只影响本次生成）。 */
+export function localSettingsPatchToStore(prev, next, applied) {
+  const patch = diffFillSettingsPatch(prev, next);
+  const keep = Array.isArray(applied) ? applied : [];
+  for (const key of keep) {
+    delete patch[key];
+  }
+  return patch;
 }

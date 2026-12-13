@@ -14,7 +14,13 @@ import {
   normalizeDrawVectorStyle,
 } from "./drawConnection.js";
 import { isDrawReferenceElement } from "./drawReference.js";
-import { fillSettingsPayload, rasterScanPayload } from "./fillOptions.js";
+import {
+  fillSettingsPayload,
+  fillSettingsSignature,
+  normalizeFillSettings,
+  rasterScanPayload,
+  rasterScanSignature,
+} from "./fillOptions.js";
 import { isVectorImageElement } from "./svgImport.js";
 import { MANUAL_LIMITS } from "./workbenchParams.js";
 
@@ -568,6 +574,10 @@ export function drawLayersSignature(
     const rec = resolveLayerRecommendation(kind, layerRecs);
     const inputs = resolveLayerParamInputs(norm[kind], rec);
     const air = effectiveLayerAir(kind, norm[kind].air, airCapability);
+    const rawPixel = layerRecs?.[kind]?.pixelSizeMm ?? rec?.pixelSizeMm;
+    const pixelSizeMm = rawPixel != null && Number.isFinite(Number(rawPixel)) && Number(rawPixel) > 0
+      ? Number(rawPixel)
+      : null;
     items.push({
       kind,
       ids: members.map((el) => el.id),
@@ -575,10 +585,131 @@ export function drawLayersSignature(
       power: inputs.power.trim(),
       feed: inputs.feed.trim(),
       passes: inputs.passes.trim(),
+      ...(pixelSizeMm != null ? { pixelSizeMm } : {}),
       air,
     });
   }
   return JSON.stringify(items);
+}
+
+export const CUT_MATERIAL_SETTING_KEYS = Object.freeze([
+  "kerfMm",
+  "tabMode",
+  "tabCount",
+  "tabSpacingMm",
+  "tabWidthMm",
+  "tabsSkipInner",
+  "leadInMm",
+  "leadOutMm",
+  "leadAngleDeg",
+  "overcutMm",
+]);
+
+export const SCAN_MATERIAL_SETTING_KEYS = Object.freeze([
+  "bidirectional",
+  "overscanAuto",
+  "overscanMm",
+]);
+
+function isUntouchedDefaultCutSettings(fillSettings, materialApplied) {
+  if (Array.isArray(materialApplied) && materialApplied.some((k) => CUT_MATERIAL_SETTING_KEYS.includes(k))) {
+    return false;
+  }
+  const s = normalizeFillSettings(fillSettings);
+  return (
+    (Number(s.kerfMm) || 0) === 0
+    && s.tabMode === "off"
+    && (Number(s.leadInMm) || 0) === 0
+    && (Number(s.leadOutMm) || 0) === 0
+    && (Number(s.overcutMm) || 0) === 0
+  );
+}
+
+/**
+ * 多图层场景组装 `fill_options` / `path_options` / `cut_options`：
+ * - 有矢量填充层时走完整填充；仅有图片层 + 切割 / 矢量轮廓层时并入 `rasterScanPayload`，避免图片层丢失双向偏移与过扫描；
+ * - 用户未改默认切割设置且当前未套用材料库切割项时省略 `cut_options`，交由后端回退材料库切缝补偿等值，不写死 0 覆盖。
+ */
+export function drawLayersFillPayload(
+  fillSettings,
+  { hasImageLayer = false, hasEngraveLayer = false, hasCutLayer = false, engraveStyle = "outline", materialApplied = null } = {},
+) {
+  const hasVectorFill = hasEngraveLayer && engraveStyle === "fill";
+  if (hasEngraveLayer || hasCutLayer) {
+    const base = fillSettingsPayload(fillSettings, {
+      withFill: hasVectorFill,
+      withCut: hasCutLayer,
+    });
+    if (base.error) return base;
+    if (hasCutLayer && isUntouchedDefaultCutSettings(fillSettings, materialApplied)) {
+      delete base.cut_options;
+    }
+    if (hasImageLayer && !hasVectorFill) {
+      const scan = rasterScanPayload(fillSettings);
+      if (scan.error) return scan;
+      return { ...base, ...scan };
+    }
+    return base;
+  }
+  if (hasImageLayer) {
+    return rasterScanPayload(fillSettings);
+  }
+  return {};
+}
+
+/** 多图层场景下影响刀路的填充 / 扫描 / 切割设置签名（与 `drawLayersFillPayload` 口径一致）。 */
+export function drawLayersFillSignature(
+  fillSettings,
+  { hasImageLayer = false, hasEngraveLayer = false, hasCutLayer = false, engraveStyle = "outline" } = {},
+) {
+  const hasVectorFill = hasEngraveLayer && engraveStyle === "fill";
+  if (hasEngraveLayer || hasCutLayer) {
+    const base = fillSettingsSignature(fillSettings, {
+      withFill: hasVectorFill,
+      withCut: hasCutLayer,
+    });
+    return hasImageLayer && !hasVectorFill ? `${base}|${rasterScanSignature(fillSettings)}` : base;
+  }
+  if (hasImageLayer) {
+    return rasterScanSignature(fillSettings);
+  }
+  return "";
+}
+
+/**
+ * 把多图层各层推荐结果合并成单一推荐条目交给 `applyRecommendationLayer`：
+ * 保留图片 / 矢量填充层的 `fill_options` 与切割层的 `cut_options`，避免多图层丢失材料库切缝与过扫描。
+ */
+export function composeLayeredMaterialRecommendation({ layerRecs = {}, counts = {}, engraveLayerStyle = "outline" } = {}) {
+  const hasImage = (counts?.image || 0) > 0;
+  const hasEngrave = (counts?.engrave || 0) > 0;
+  const hasCut = (counts?.cut || 0) > 0;
+  if (!hasImage && !hasEngrave && !hasCut) return null;
+  const hasVectorFill = hasEngrave && engraveLayerStyle === "fill";
+  const isObj = (v) => Boolean(v) && typeof v === "object" && !Array.isArray(v);
+  const imageRaw = isObj(layerRecs?.image?.rawRec) ? layerRecs.image.rawRec : null;
+  const engraveRaw = isObj(layerRecs?.engrave?.rawRec) ? layerRecs.engrave.rawRec : null;
+  const cutRaw = isObj(layerRecs?.cut?.rawRec) ? layerRecs.cut.rawRec : null;
+  const imageFill = hasImage && isObj(imageRaw?.fill_options) ? imageRaw.fill_options : null;
+  const engraveFill = hasVectorFill && isObj(engraveRaw?.fill_options) ? engraveRaw.fill_options : null;
+  const fill_options = engraveFill && imageFill
+    ? { ...imageFill, ...engraveFill }
+    : (engraveFill || imageFill || null);
+  const cut_options = hasCut && isObj(cutRaw?.cut_options) ? cutRaw.cut_options : null;
+  const primary =
+    (cut_options && !fill_options && cutRaw)
+    || (hasCut && !hasVectorFill && !hasImage && cutRaw)
+    || (hasVectorFill && engraveRaw)
+    || (hasImage && imageRaw)
+    || (hasEngrave && engraveRaw)
+    || (hasCut && cutRaw)
+    || null;
+  if (!primary || !primary.material) return null;
+  return {
+    ...primary,
+    fill_options,
+    cut_options,
+  };
 }
 
 /**
@@ -607,6 +738,7 @@ export function buildDrawPreviewRequest({
   imagePayload = {},
   fillPayload = {},
   fillSettings = null,
+  materialApplied = null,
   motionPayload = {},
   selection = [],
   manualParams = null,
@@ -692,14 +824,13 @@ export function buildDrawPreviewRequest({
   }
 
   const resolvedLayerFill = fillSettings
-    ? (hasEngraveLayer || hasCutLayer
-      ? fillSettingsPayload(fillSettings, {
-          withFill: hasEngraveLayer && engraveStyle === "fill",
-          withCut: hasCutLayer,
-        })
-      : hasImageLayer
-        ? rasterScanPayload(fillSettings)
-        : {})
+    ? drawLayersFillPayload(fillSettings, {
+        hasImageLayer,
+        hasEngraveLayer,
+        hasCutLayer,
+        engraveStyle,
+        materialApplied,
+      })
     : fillPayload;
   if (resolvedLayerFill?.error) {
     return { error: resolvedLayerFill.error };

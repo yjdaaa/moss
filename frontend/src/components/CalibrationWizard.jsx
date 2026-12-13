@@ -26,9 +26,9 @@ import {
 import {
   fillSettingsPayload,
   machineMotionPayload,
+  mergeWriteFillSettings,
   readFillSettings,
   readMachineMotion,
-  writeFillSettings,
 } from "../fillOptions.js";
 import { readUnifiedConnection } from "../deviceConnection.js";
 import {
@@ -36,7 +36,6 @@ import {
   isMachineProfilesHydrated,
   readFillSettingsWithMachineCalibration,
   saveTargetMachineCalibration,
-  stripMachineCalibrationFromFillSettings,
 } from "../machineProfileSync.js";
 
 /**
@@ -188,10 +187,10 @@ export function CalibrationWizard({
         return;
       }
       if (isMachineProfilesHydrated()) {
-        writeFillSettings(stripMachineCalibrationFromFillSettings(settings));
+        mergeWriteFillSettings({ accelerationMmS2: "", scanOffsetMm: "0", scanOffsetTable: [] });
       }
     } else if (!isMachineProfilesHydrated()) {
-      writeFillSettings(nextSettings);
+      mergeWriteFillSettings({ scanOffsetTable: table });
     }
     mark("scan_offset", "done", `偏移表 ${parsed.rows.map((r) => `${r.speed}→${r.offset}`).join("，")}`);
   };

@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import * as fillOptionsMod from "../src/fillOptions.js";
 import {
   DEFAULT_FILL_SETTINGS,
   cutOptionsPayload,
@@ -290,4 +291,53 @@ test("位图扫描子集：只带过扫描 / 双向 / 扫描偏移（含速度�
   assert.notEqual(rasterScanSignature({ ...DEFAULT_FILL_SETTINGS, bidirectional: false }), base);
   assert.notEqual(rasterScanSignature({ ...DEFAULT_FILL_SETTINGS, scanOffsetTable: [{ speed: "1000", offset: "0.1" }] }), base);
   assert.notEqual(rasterScanSignature({ ...DEFAULT_FILL_SETTINGS, overscanAuto: false }), base);
+});
+
+test("A2-2：fillSettings 写入广播同窗口事件、监听跨标签 storage 且按最新存储增量合并不反向覆盖", () => {
+  assert.equal(fillOptionsMod.FILL_SETTINGS_EVENT, "moss:fill-settings-updated");
+  assert.equal(typeof fillOptionsMod.mergeWriteFillSettings, "function");
+  assert.equal(typeof fillOptionsMod.diffFillSettingsPatch, "function");
+  assert.equal(typeof fillOptionsMod.subscribeFillSettingsUpdated, "function");
+
+  const store = memoryStore();
+  const bus = new EventTarget();
+  const received = [];
+  const unsubscribe = fillOptionsMod.subscribeFillSettingsUpdated(
+    (latest) => received.push(latest),
+    { storage: store, target: bus },
+  );
+
+  // 模拟工作台改了 crossHatch: true
+  writeFillSettings({ ...DEFAULT_FILL_SETTINGS, crossHatch: true }, store, { target: bus });
+  assert.equal(received.length, 1, "writeFillSettings 必须派发同窗口广播");
+  assert.equal(received[0].crossHatch, true);
+
+  // 模拟常驻画板拿着旧 state（crossHatch: false），只改了 kerfMm: "0.2"
+  const stalePrev = normalizeFillSettings(DEFAULT_FILL_SETTINGS);
+  const staleNext = { ...stalePrev, kerfMm: "0.2" };
+  const patch = fillOptionsMod.diffFillSettingsPatch(stalePrev, staleNext);
+  assert.deepEqual(patch, { kerfMm: "0.2" });
+  const merged = fillOptionsMod.mergeWriteFillSettings(patch, store, { target: bus });
+  assert.equal(merged.crossHatch, true, "增量合并不得反向覆盖工作台刚改的 crossHatch");
+  assert.equal(merged.kerfMm, "0.2");
+  assert.equal(readFillSettings(store).crossHatch, true);
+  assert.equal(readFillSettings(store).kerfMm, "0.2");
+  assert.equal(received.length, 2);
+
+  // 模拟跨标签 storage 事件（先派发无关 key 应忽略，再派发 FILL_SETTINGS_KEY 应同步）
+  const unrelatedEvt = new Event("storage");
+  unrelatedEvt.key = "other.key";
+  bus.dispatchEvent(unrelatedEvt);
+  assert.equal(received.length, 2, "无关 localStorage 键不触发刷新");
+
+  store.setItem(FILL_SETTINGS_KEY, JSON.stringify({ ...merged, angleDeg: "45" }));
+  const storageEvt = new Event("storage");
+  storageEvt.key = FILL_SETTINGS_KEY;
+  bus.dispatchEvent(storageEvt);
+  assert.equal(received.length, 3, "跨标签修改 moss.fillSettings.v1 应触发订阅回调");
+  assert.equal(received[2].angleDeg, "45");
+
+  unsubscribe();
+  writeFillSettings({ ...DEFAULT_FILL_SETTINGS, angleDeg: "90" }, store, { target: bus });
+  assert.equal(received.length, 3, "取消订阅后不再收到更新");
 });

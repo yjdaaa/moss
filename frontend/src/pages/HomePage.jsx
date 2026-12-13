@@ -71,6 +71,8 @@ import {
   connectionTargetKey,
   describeConnectedTargetKey,
   disconnectControllerConnection,
+  normalizeNetworkHost,
+  normalizeSerialPort,
   probeControllerConnection,
   readBufferedDeviceLogs,
   resolveSoftLimitSendWarning,
@@ -220,6 +222,7 @@ export function HomePage({
     powerPercent,
     recommendedFeedRate,
     recommendedPasses,
+    recommendedPixelSizeMm,
     hasRecommendation,
     paramSource,
     recommendedMidtoneGamma,
@@ -395,7 +398,10 @@ export function HomePage({
     customPower,
     customFeed,
     customPasses,
-    presetParams: hasRecommendation ? `${powerPercent}/${recommendedFeedRate}/${recommendedPasses}` : "",
+    presetParams: hasRecommendation
+      ? `${powerPercent}/${recommendedFeedRate}/${recommendedPasses}${recommendedPixelSizeMm != null ? `/${recommendedPixelSizeMm}` : ""}`
+      : "",
+    pixelSizeMm: hasRecommendation ? recommendedPixelSizeMm : null,
     workArea: `${maxWidthMm}x${maxHeightMm}`,
   };
   const currentSignature = workbenchInputSignature(signatureInputs);
@@ -493,8 +499,8 @@ export function HomePage({
   // 这里不能再把状态置成未连接；所选通道没握手过的问题由开刻 / 续雕前的 connectedTargetMismatch 门禁拦截。
   const currentConnectionKey =
     connectionMode === "serial"
-      ? `serial:${serialPort}:${baudrate}`
-      : `network:${networkHost.trim()}:${telnetPort}`;
+      ? `serial:${normalizeSerialPort(serialPort)}:${baudrate}`
+      : `network:${normalizeNetworkHost(networkHost)}:${telnetPort}`;
   const prevConnectionKeyRef = useRef(currentConnectionKey);
   const probeEpochRef = useRef(0);
   useEffect(() => {

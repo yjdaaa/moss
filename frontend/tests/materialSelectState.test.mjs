@@ -1,5 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import * as materialSelectMod from "../src/materialSelectState.js";
+import { readPageSource } from "./pageSource.mjs";
 import {
   CUSTOM_OPTION_VALUE,
   applyMaterialLibraryRefresh,
@@ -461,4 +463,29 @@ test("surface-only material is preserved by normalizeMaterialOptions and keeps p
   ]);
   assert.equal(pickThicknessForMaterial(materials[1], ""), "3");
   assert.equal(pickThicknessForMaterial(materials[1], "5"), "5");
+});
+
+test("A2-4：轮询 material_write_generation 首轮记基线不触发，代数变化时通知刷新材料库", () => {
+  assert.equal(typeof materialSelectMod.advanceMaterialWriteGeneration, "function");
+  const { advanceMaterialWriteGeneration } = materialSelectMod;
+
+  // 首轮仅记基线，不触发刷新
+  const s1 = advanceMaterialWriteGeneration(null, 5);
+  assert.deepEqual(s1, { next: 5, changed: false });
+
+  // 代数未变不触发
+  const s2 = advanceMaterialWriteGeneration(s1.next, 5);
+  assert.deepEqual(s2, { next: 5, changed: false });
+
+  // 语音 / MCP 写库后代数递增，触发刷新
+  const s3 = advanceMaterialWriteGeneration(s2.next, 6);
+  assert.deepEqual(s3, { next: 6, changed: true });
+
+  // 旧后端缺省或未鉴权 null 保持基线不变且不误触发
+  const s4 = advanceMaterialWriteGeneration(s3.next, null);
+  assert.deepEqual(s4, { next: 6, changed: false });
+
+  const mainSrc = readPageSource("main.jsx");
+  assert.match(mainSrc, /advanceMaterialWriteGeneration/, "main.jsx 应追踪 material_write_generation");
+  assert.match(mainSrc, /notifyMaterialsUpdated/, "main.jsx 在代数变化时应调用 notifyMaterialsUpdated()");
 });

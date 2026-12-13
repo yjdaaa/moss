@@ -4,6 +4,13 @@
 
 ## [Unreleased]
 
+### 修复画板图片 + 切割层漏传扫描参数并清零切缝补偿、填充设置跨页不同步、机器档案键不统一等 6 处显示与实际下发不一致（2026-12-13）
+
+- **现象**：画板“图片层 + 切割层”时双向扫描偏移失效、材料库切缝补偿被 0 覆盖；工作台改的填充设置常驻画板与材料实验室看不到，还会被反向覆盖；改线距或用语音改材料库后旧预览不标过期；同一串口 / 主机写法不同时机器档案裂成两份；材料实验室换机器或改行程后旧标定矩阵不标过期。
+- **根因与修复**：有图片层时并入光栅扫描参数、多图层推荐交出 `fill_options` / `cut_options`，没手改就不上送默认切缝；填充设置写入改为读最新再合并并广播 `moss:fill-settings-updated`；推荐接口补 `pixel_size_mm` 并进预览签名；`/api/system/info` 增 `material_write_generation`，前端轮询到变化即刷新；前后端统一目标键规范化（剥 `\\.\`、`COMn` 大写、主机小写去 IPv6 方括号，macOS / Linux 串口保留大小写），旧档案等价键合并；标定矩阵与向导签名纳入幅面、运动参数、填充设置与连接目标。
+- **验证**：每项先写修前失败的测试（`material_recommendation_returns_pixel_size_mm`、`system_info_reports_material_write_generation_on_db_and_file_writes`、`target_key_normalization_matches_transport_and_merges_legacy_equivalent…` 及 A2-1～A2-6 前端单测）；黄金样本补 `pixel_size_mm`；`node scripts/verify.mjs --finish` 全部通过（2130 项 Rust 测试、700 项前端单测、浏览器测试、回环 E2E 与本机快更）。Windows 串口分支待 CI（partial）。未实机验证。
+- **关联**：`frontend/src/{drawLayers,fillOptions,deviceConnection,linkCheck,materialLabState,materialSelectState,useLaserMachineCalibration}.js`、`frontend/src/pages/{DrawPage,HomePage,MaterialLabPage}.jsx`、`crates/laser-api/src/{machine_profiles,materials}.rs`、`crates/laser-api/src/routes/{material,system}.rs`。
+
 ### 修复空跑断点关空跑后续雕会真出光、材料库扩展设置在数据库模式下丢写等 6 处前后端不同步（2026-12-13）
 
 - **现象**：空跑中取消记的断点，关空跑后点续雕会从图案中间真实出光；存到材料库的填充 / 切割 / 切缝补偿设置在默认数据库模式下提示成功却没存上；USB 配网没认出激光正在用的串口；预览会跨通道套用已连机器的参数；铭牌外框“没切透”反馈调到了内文；两点对位不查幅面且丢外框信息。

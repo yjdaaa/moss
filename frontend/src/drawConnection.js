@@ -371,6 +371,9 @@ export function drawGenerationSignature(form, custom = {}, route = "vector") {
       : custom?.presetParams
         ? `preset:${custom.presetParams}`
         : "preset",
+    ...(custom?.pixelSizeMm != null && Number.isFinite(Number(custom.pixelSizeMm)) && Number(custom.pixelSizeMm) > 0
+      ? { pixel_size_mm: Number(custom.pixelSizeMm) }
+      : {}),
     ...(custom?.workArea && custom.workArea !== "100x100" ? { work_area: String(custom.workArea) } : {}),
     ...(custom?.layersSig ? { layers: String(custom.layersSig) } : {}),
   });

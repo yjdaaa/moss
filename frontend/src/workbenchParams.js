@@ -503,10 +503,16 @@ export function workbenchInputSignature({
   customFeed = "",
   customPasses = "",
   presetParams = "",
+  pixelSizeMm = null,
   workArea = "",
   textBorder = null,
 } = {}) {
   const effectiveWorkArea = workArea && workArea !== "100x100" ? { workArea } : {};
+  const parsedPixelSize = Number(pixelSizeMm);
+  const effectivePixelSize =
+    activeTool !== "gcode" && pixelSizeMm != null && Number.isFinite(parsedPixelSize) && parsedPixelSize > 0
+      ? { pixelSizeMm: parsedPixelSize }
+      : {};
   const base = {
     tool: activeTool,
     material: String(selectedMaterial || ""),
@@ -517,6 +523,7 @@ export function workbenchInputSignature({
         : activeTool !== "gcode" && presetParams
           ? `preset:${presetParams}`
           : "preset",
+    ...effectivePixelSize,
   };
   if (activeTool === "text") {
     return JSON.stringify({

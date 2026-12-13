@@ -28,7 +28,11 @@ import QualityPresetBar from "../QualityPresetBar.jsx";
 import { FoldHeader } from "../FoldHeader.jsx";
 import { WbCard } from "../WorkbenchCanvas.jsx";
 import { DrawLayersPanel } from "./DrawLayersPanel.jsx";
-import { resolveEngraveLayerVectorStyle } from "../../drawLayers.js";
+import {
+  CUT_MATERIAL_SETTING_KEYS,
+  SCAN_MATERIAL_SETTING_KEYS,
+  resolveEngraveLayerVectorStyle,
+} from "../../drawLayers.js";
 
 /**
  * 创意画板 ① 材料与尺寸卡：材料库 / 自定义材料、厚度、尺寸、雕刻路线、填充设置与这次自定义功率速度。原样搬自 pages/DrawPage.jsx（2026-11-16 按职责拆分）。
@@ -380,6 +384,17 @@ export function DrawMaterialCard({
               onChange={updateFillSettings}
               withFill={(layersMembership?.counts?.engrave || 0) > 0 && engraveLayerStyle === "fill"}
               withCut={(layersMembership?.counts?.cut || 0) > 0}
+              materialHint={
+                (() => {
+                  const hasVecFill = (layersMembership?.counts?.engrave || 0) > 0 && engraveLayerStyle === "fill";
+                  const hasCut = (layersMembership?.counts?.cut || 0) > 0;
+                  if (!hasVecFill && !hasCut) return "";
+                  const shown = Array.isArray(materialApplied)
+                    ? materialApplied.filter((k) => hasVecFill || CUT_MATERIAL_SETTING_KEYS.includes(k))
+                    : [];
+                  return materialLayerHint(shown, materialLayer?.label);
+                })()
+              }
             />
           ) : null}
         </>
@@ -466,8 +481,21 @@ export function DrawMaterialCard({
               />
             </label>
           ) : null}
-          {(!hasAssignedLayers || ((layersMembership?.counts?.engrave || 0) === 0 && (layersMembership?.counts?.cut || 0) === 0)) ? (
-            <FillOptionsPanel idPrefix="draw-scan" settings={fillSettings} onChange={updateFillSettings} scanOnly />
+          {(!hasAssignedLayers || !((layersMembership?.counts?.engrave || 0) > 0 && engraveLayerStyle === "fill")) ? (
+            <FillOptionsPanel
+              idPrefix="draw-scan"
+              settings={fillSettings}
+              onChange={updateFillSettings}
+              scanOnly
+              materialHint={
+                hasAssignedLayers && Array.isArray(materialApplied)
+                  ? materialLayerHint(
+                      materialApplied.filter((k) => SCAN_MATERIAL_SETTING_KEYS.includes(k)),
+                      materialLayer?.label,
+                    )
+                  : ""
+              }
+            />
           ) : null}
         </>
       ) : null}

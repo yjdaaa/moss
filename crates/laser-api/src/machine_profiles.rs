@@ -25,21 +25,31 @@ const MAX_RATE_MM_PER_MIN: f64 = 1_000_000.0;
 const MAX_JUNCTION_DEVIATION_MM: f64 = 10.0;
 const MAX_SCAN_OFFSET_MM: f64 = 2.0;
 
+fn normalize_network_host(host: &str) -> String {
+    host.trim()
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .to_ascii_lowercase()
+}
+
 /// 连接规范 → 与前端 `connectionTargetKey` 一致的目标键：
-/// - 串口：`serial:<port>:<baud>`
-/// - 网络：`network:<host>:<port>`
+/// - 串口：`serial:<port>:<baud>`（Windows `\\.\comN` / `comN` 规范为 `COMN`，macOS / Linux 路径保留大小写）
+/// - 网络：`network:<host>:<port>`（主机名小写并剥除 IPv6 首尾方括号）
 pub(crate) fn connection_target_key(spec: &laser_device::ConnectionSpec) -> String {
     match spec {
         laser_device::ConnectionSpec::Serial { port, baud_rate } => {
-            format!("serial:{}:{baud_rate}", port.trim())
+            format!(
+                "serial:{}:{baud_rate}",
+                laser_device::normalize_serial_port(port)
+            )
         }
         laser_device::ConnectionSpec::Tcp { host, port } => {
-            format!("network:{}:{port}", host.trim())
+            format!("network:{}:{port}", normalize_network_host(host))
         }
     }
 }
 
-/// 校验客户端提交的 `target_key`（只接受 `serial:<port>:<baud>` 或 `network:<host>:<port>`）。
+/// 校验并规范化客户端提交的 `target_key`（只接受 `serial:<port>:<baud>` 或 `network:<host>:<port>`）。
 pub(crate) fn validate_target_key(raw: &str) -> Result<String, String> {
     let key = raw.trim();
     if key.is_empty() || key.len() > 256 || key.chars().any(char::is_control) {
@@ -49,27 +59,27 @@ pub(crate) fn validate_target_key(raw: &str) -> Result<String, String> {
         let Some((port, baud)) = rest.rsplit_once(':') else {
             return Err("serial target_key 格式须为 serial:<port>:<baud>".into());
         };
-        if port.trim().is_empty() || baud.parse::<u32>().ok().filter(|&b| b > 0).is_none() {
+        let norm_port = laser_device::normalize_serial_port(port);
+        let Some(parsed_baud) = baud.parse::<u32>().ok().filter(|&b| b > 0) else {
+            return Err("serial target_key 格式须为 serial:<port>:<baud>".into());
+        };
+        if norm_port.is_empty() {
             return Err("serial target_key 格式须为 serial:<port>:<baud>".into());
         }
-        return Ok(format!(
-            "serial:{}:{}",
-            port.trim(),
-            baud.parse::<u32>().unwrap()
-        ));
+        return Ok(format!("serial:{norm_port}:{parsed_baud}"));
     }
     if let Some(rest) = key.strip_prefix("network:") {
         let Some((host, port)) = rest.rsplit_once(':') else {
             return Err("network target_key 格式须为 network:<host>:<port>".into());
         };
-        if host.trim().is_empty() || port.parse::<u16>().ok().filter(|&p| p > 0).is_none() {
+        let norm_host = normalize_network_host(host);
+        let Some(parsed_port) = port.parse::<u16>().ok().filter(|&p| p > 0) else {
+            return Err("network target_key 格式须为 network:<host>:<port>".into());
+        };
+        if norm_host.is_empty() {
             return Err("network target_key 格式须为 network:<host>:<port>".into());
         }
-        return Ok(format!(
-            "network:{}:{}",
-            host.trim(),
-            port.parse::<u16>().unwrap()
-        ));
+        return Ok(format!("network:{norm_host}:{parsed_port}"));
     }
     Err("target_key 必须以 serial: 或 network: 开头".into())
 }
@@ -409,6 +419,94 @@ fn parse_profile_lenient(raw: &Value) -> Option<MachineProfile> {
     (!profile.is_empty()).then_some(profile)
 }
 
+/// 合并等价键下的两份档案：按字段覆盖（`newer` 同字段优先，仅 `older` 有的字段保留），`updated_at` 取较大值。
+fn merge_profiles(older: MachineProfile, newer: MachineProfile) -> MachineProfile {
+    MachineProfile {
+        manual_travel: ManualTravel {
+            x_travel_mm: newer
+                .manual_travel
+                .x_travel_mm
+                .or(older.manual_travel.x_travel_mm),
+            y_travel_mm: newer
+                .manual_travel
+                .y_travel_mm
+                .or(older.manual_travel.y_travel_mm),
+            z_travel_mm: newer
+                .manual_travel
+                .z_travel_mm
+                .or(older.manual_travel.z_travel_mm),
+        },
+        manual_motion: ManualMotion {
+            x_accel_mm_s2: newer
+                .manual_motion
+                .x_accel_mm_s2
+                .or(older.manual_motion.x_accel_mm_s2),
+            y_accel_mm_s2: newer
+                .manual_motion
+                .y_accel_mm_s2
+                .or(older.manual_motion.y_accel_mm_s2),
+            x_max_rate_mm_per_min: newer
+                .manual_motion
+                .x_max_rate_mm_per_min
+                .or(older.manual_motion.x_max_rate_mm_per_min),
+            y_max_rate_mm_per_min: newer
+                .manual_motion
+                .y_max_rate_mm_per_min
+                .or(older.manual_motion.y_max_rate_mm_per_min),
+            junction_deviation_mm: newer
+                .manual_motion
+                .junction_deviation_mm
+                .or(older.manual_motion.junction_deviation_mm),
+        },
+        scan_offset_mm: newer.scan_offset_mm.or(older.scan_offset_mm),
+        scan_offset_table: if !newer.scan_offset_table.is_empty() {
+            newer.scan_offset_table
+        } else {
+            older.scan_offset_table
+        },
+        updated_at: newer.updated_at.max(older.updated_at),
+    }
+}
+
+/// 将任意含未规范化等价键的 `targets` JSON 对象折合为规范键映射：
+/// 按 `(updated_at 升序, 是否已规范键, 原始键字典序)` 顺序逐条折合，确保较新者（同时间戳时规范键优先）在同字段胜出且结果与遍历顺序无关。
+fn collect_merged_targets(targets_obj: &Map<String, Value>) -> BTreeMap<String, MachineProfile> {
+    let mut parsed: Vec<(u64, bool, String, String, MachineProfile)> = Vec::new();
+    for (raw_key, raw_entry) in targets_obj {
+        let Ok(canonical_key) = validate_target_key(raw_key) else {
+            continue;
+        };
+        let Some(profile) = parse_profile_lenient(raw_entry) else {
+            continue;
+        };
+        let is_canonical = raw_key.trim() == canonical_key;
+        parsed.push((
+            profile.updated_at,
+            is_canonical,
+            raw_key.clone(),
+            canonical_key,
+            profile,
+        ));
+    }
+    parsed.sort_by(|a, b| {
+        a.0.cmp(&b.0)
+            .then_with(|| a.1.cmp(&b.1))
+            .then_with(|| a.2.cmp(&b.2))
+    });
+    let mut merged = BTreeMap::new();
+    for (_, _, _, key, profile) in parsed {
+        match merged.remove(&key) {
+            Some(existing) => {
+                merged.insert(key, merge_profiles(existing, profile));
+            }
+            None => {
+                merged.insert(key, profile);
+            }
+        }
+    }
+    merged
+}
+
 impl MachineProfileStore {
     fn mark_cleared(&mut self, key: &str) {
         self.cleared_targets.retain(|k| k != key);
@@ -423,22 +521,16 @@ impl MachineProfileStore {
         self.cleared_targets.retain(|k| k != key);
     }
 
-    /// 从 `settings.json` 的 `laser_machine_profiles` 加载（旧文件无该键或损坏项时静默跳过）。
+    /// 从 `settings.json` 的 `laser_machine_profiles` 加载（旧文件无该键或损坏项时静默跳过；等价键按较新者优先逐字段合并）。
     pub(crate) fn from_settings_value(value: Option<&Value>) -> Self {
         let Some(root) = value.and_then(Value::as_object) else {
             return Self::default();
         };
-        let mut targets = BTreeMap::new();
-        if let Some(targets_obj) = root.get("targets").and_then(Value::as_object) {
-            for (raw_key, raw_entry) in targets_obj {
-                let Ok(key) = validate_target_key(raw_key) else {
-                    continue;
-                };
-                if let Some(profile) = parse_profile_lenient(raw_entry) {
-                    targets.insert(key, profile);
-                }
-            }
-        }
+        let mut targets = root
+            .get("targets")
+            .and_then(Value::as_object)
+            .map(collect_merged_targets)
+            .unwrap_or_default();
         prune_targets(&mut targets);
         let mut cleared_targets = Vec::new();
         if let Some(cleared_arr) = root.get("cleared_targets").and_then(Value::as_array) {
@@ -489,12 +581,16 @@ impl MachineProfileStore {
     }
 
     pub(crate) fn get(&self, target_key: &str) -> Option<&MachineProfile> {
-        self.targets.get(target_key).or_else(|| {
-            self.targets
-                .iter()
-                .find(|(k, _)| laser_device::targets_match_canonical(k, target_key))
-                .map(|(_, v)| v)
-        })
+        validate_target_key(target_key)
+            .ok()
+            .and_then(|canonical| self.targets.get(&canonical))
+            .or_else(|| self.targets.get(target_key))
+            .or_else(|| {
+                self.targets
+                    .iter()
+                    .find(|(k, _)| laser_device::targets_match_canonical(k, target_key))
+                    .map(|(_, v)| v)
+            })
     }
 
     /// 严格校验并增量更新单个目标的档案；某目标所有字段都清空时自动删除该目标条目并记录已清空。
@@ -548,15 +644,8 @@ impl MachineProfileStore {
         let Some(targets_obj) = targets_val.as_object() else {
             return Err("machine_profiles_migrate.targets 必须是对象".into());
         };
-        let mut incoming: Vec<(String, MachineProfile)> = Vec::new();
-        for (raw_key, raw_entry) in targets_obj {
-            let Ok(key) = validate_target_key(raw_key) else {
-                continue;
-            };
-            if let Some(profile) = parse_profile_lenient(raw_entry) {
-                incoming.push((key, profile));
-            }
-        }
+        let mut incoming: Vec<(String, MachineProfile)> =
+            collect_merged_targets(targets_obj).into_iter().collect();
         // 新近更新的旧目标优先迁入（满 16 个时不淘汰后端已有目标）
         incoming.sort_by(|a, b| {
             b.1.updated_at
@@ -609,5 +698,127 @@ impl crate::ApiService {
             .read()
             .ok()
             .is_some_and(|slot| slot.is_some())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn target_key_normalization_matches_transport_and_merges_legacy_equivalent_keys() {
+        // Windows 风格 comN / \\.\comN 统一大写并剥前缀；macOS/Linux 路径保留大小写；网络主机小写并剥 IPv6 方括号
+        assert_eq!(
+            validate_target_key(r"serial:\\.\com10:115200").unwrap(),
+            "serial:COM10:115200"
+        );
+        assert_eq!(
+            validate_target_key("serial:com3:115200").unwrap(),
+            "serial:COM3:115200"
+        );
+        assert_eq!(
+            validate_target_key("serial:/dev/cu.usbserial-AbC:115200").unwrap(),
+            "serial:/dev/cu.usbserial-AbC:115200"
+        );
+        assert_eq!(
+            validate_target_key("network:[FE80::1]:23").unwrap(),
+            "network:fe80::1:23"
+        );
+        assert_eq!(
+            validate_target_key("network:FluidNC.LOCAL:23").unwrap(),
+            "network:fluidnc.local:23"
+        );
+
+        assert_eq!(
+            connection_target_key(&laser_device::ConnectionSpec::Serial {
+                port: r"\\.\com5".into(),
+                baud_rate: 115200,
+            }),
+            "serial:COM5:115200"
+        );
+        assert_eq!(
+            connection_target_key(&laser_device::ConnectionSpec::Tcp {
+                host: "[FE80::1]".into(),
+                port: 23,
+            }),
+            "network:fe80::1:23"
+        );
+
+        // apply_patch 用等价但未规范化键写入时合并到同一个规范键，不裂变出多条档案
+        let mut store = MachineProfileStore::default();
+        store
+            .apply_patch(
+                json!({
+                    "target_key": r"serial:\\.\com5:115200",
+                    "manual_travel": { "x_travel_mm": 300, "y_travel_mm": 200 }
+                })
+                .as_object()
+                .unwrap(),
+            )
+            .unwrap();
+        store
+            .apply_patch(
+                json!({
+                    "target_key": "serial:com5:115200",
+                    "scan_offset_mm": 0.12
+                })
+                .as_object()
+                .unwrap(),
+            )
+            .unwrap();
+        assert_eq!(store.targets.len(), 1, "等价键不得裂变出两条档案");
+        let prof = store.targets.get("serial:COM5:115200").unwrap();
+        assert_eq!(prof.manual_travel.x_travel_mm, Some(300.0));
+        assert_eq!(prof.manual_travel.y_travel_mm, Some(200.0));
+        assert_eq!(prof.scan_offset_mm, Some(0.12));
+
+        // 加载旧 settings.json 时等价键按字段合并：同字段较新者胜出，仅旧键有的字段保留
+        let legacy = json!({
+            "targets": {
+                "serial:com5:115200": {
+                    "manual_travel": { "x_travel_mm": 220, "y_travel_mm": 180 },
+                    "scan_offset_mm": 0.08,
+                    "updated_at": 100
+                },
+                r"serial:\\.\COM5:115200": {
+                    "manual_travel": { "x_travel_mm": 320 },
+                    "manual_motion": { "x_accel_mm_s2": 1500, "y_accel_mm_s2": 1500 },
+                    "updated_at": 200
+                },
+                "network:[FE80::1]:23": {
+                    "scan_offset_mm": 0.05,
+                    "updated_at": 150
+                },
+                "network:fe80::1:23": {
+                    "manual_travel": { "x_travel_mm": 400 },
+                    "updated_at": 50
+                }
+            }
+        });
+        let loaded = MachineProfileStore::from_settings_value(Some(&legacy));
+        assert_eq!(
+            loaded.targets.len(),
+            2,
+            "旧 settings 的等价键加载时必须合并"
+        );
+        let com5 = loaded.targets.get("serial:COM5:115200").unwrap();
+        assert_eq!(
+            com5.manual_travel.x_travel_mm,
+            Some(320.0),
+            "同字段以 updated_at 较新者为准"
+        );
+        assert_eq!(
+            com5.manual_travel.y_travel_mm,
+            Some(180.0),
+            "仅旧键有的字段应保留"
+        );
+        assert_eq!(com5.manual_motion.x_accel_mm_s2, Some(1500.0));
+        assert_eq!(com5.scan_offset_mm, Some(0.08));
+        assert_eq!(com5.updated_at, 200);
+
+        let ipv6 = loaded.targets.get("network:fe80::1:23").unwrap();
+        assert_eq!(ipv6.scan_offset_mm, Some(0.05));
+        assert_eq!(ipv6.manual_travel.x_travel_mm, Some(400.0));
+        assert_eq!(ipv6.updated_at, 150);
     }
 }

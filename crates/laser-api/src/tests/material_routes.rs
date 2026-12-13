@@ -1150,3 +1150,172 @@ fn material_lab_send_reserves_launch_exclusively_and_cancel_never_overwrites_com
         "存储报错时仍必须向硬件写出实时 FeedHold (!)"
     );
 }
+
+#[test]
+fn material_recommendation_returns_pixel_size_mm() {
+    let temp = tempfile::tempdir().unwrap();
+    let db = std::sync::Arc::new(std::sync::Mutex::new(
+        laser_runtime::RuntimeDb::open(temp.path().join("moss.db")).unwrap(),
+    ));
+    let service = ApiService::new(
+        laser_runtime::LaserSettings {
+            material_params_file: None,
+            ..test_loopback_settings()
+        },
+        laser_contracts::builtin_material_library(),
+    )
+    .with_runtime_db(db);
+
+    let initial_raw = service.handle_http(
+        b"GET /api/ui/material-recommendation?material=%E6%A4%B4%E6%9C%A8&thickness_mm=3&laser_mode=engrave&engraving_mode=raster HTTP/1.1\r\nHost: localhost\r\n\r\n",
+    );
+    assert!(String::from_utf8_lossy(&initial_raw).starts_with("HTTP/1.1 200 OK"));
+    let initial = parse_json_response(&initial_raw);
+    let initial_pixel = initial["result"]["pixel_size_mm"]
+        .as_f64()
+        .expect("推荐接口必须返回有效数字 pixel_size_mm");
+    assert!(initial_pixel > 0.0);
+
+    // 修改材料库线距后，推荐接口必须返回新线距
+    let updated_pixel = if (initial_pixel - 0.15).abs() > 1e-6 {
+        0.15
+    } else {
+        0.08
+    };
+    let save_body = serde_json::json!({
+        "action": "save",
+        "material": "椴木",
+        "thickness_mm": 3.0,
+        "laser_mode": "engrave",
+        "engraving_mode": "raster",
+        "laser_max_power": initial["result"]["laser_max_power"],
+        "feed_rate": initial["result"]["feed_rate"],
+        "passes": initial["result"]["passes"],
+        "pixel_size_mm": updated_pixel,
+    })
+    .to_string();
+    let save_raw = service.handle_http(
+        format!(
+            "POST /api/material-lab/manage HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
+            save_body.len(),
+            save_body
+        )
+        .as_bytes(),
+    );
+    assert!(String::from_utf8_lossy(&save_raw).starts_with("HTTP/1.1 200 OK"));
+
+    let after_raw = service.handle_http(
+        b"GET /api/ui/material-recommendation?material=%E6%A4%B4%E6%9C%A8&thickness_mm=3&laser_mode=engrave&engraving_mode=raster HTTP/1.1\r\nHost: localhost\r\n\r\n",
+    );
+    assert!(String::from_utf8_lossy(&after_raw).starts_with("HTTP/1.1 200 OK"));
+    let after = parse_json_response(&after_raw);
+    assert!(
+        (after["result"]["pixel_size_mm"].as_f64().unwrap() - updated_pixel).abs() < 1e-9,
+        "修改线距后推荐接口应返回更新后的 pixel_size_mm"
+    );
+}
+
+#[test]
+fn system_info_reports_material_write_generation_on_db_and_file_writes() {
+    let temp = tempfile::tempdir().unwrap();
+    let db = std::sync::Arc::new(std::sync::Mutex::new(
+        laser_runtime::RuntimeDb::open(temp.path().join("moss.db")).unwrap(),
+    ));
+    let db_service = ApiService::new(
+        laser_runtime::LaserSettings {
+            material_params_file: None,
+            ..test_loopback_settings()
+        },
+        laser_contracts::builtin_material_library(),
+    )
+    .with_runtime_db(db);
+
+    let (st0, info0) = db_service.dispatch_json(
+        "GET",
+        "/api/system/info",
+        &serde_json::json!({}),
+        laser_contracts::CallerContext::Desktop,
+    );
+    assert_eq!(st0, 200);
+    let gen0 = info0["result"]["material_write_generation"]
+        .as_u64()
+        .expect("/api/system/info 必须返回整型 material_write_generation");
+
+    // 模拟语音 / MCP 直接写入 SQLite 材料库
+    let (save_st, _) = db_service.dispatch_json(
+        "POST",
+        "/api/material-lab/manage",
+        &serde_json::json!({
+            "action": "save",
+            "material": "A2测试木板",
+            "thickness_mm": 3.0,
+            "laser_mode": "engrave",
+            "engraving_mode": "raster",
+            "laser_max_power": 450,
+            "feed_rate": 1600,
+            "passes": 1,
+            "pixel_size_mm": 0.1,
+        }),
+        laser_contracts::CallerContext::McpBridge,
+    );
+    assert_eq!(save_st, 200);
+
+    let (_, info1) = db_service.dispatch_json(
+        "GET",
+        "/api/system/info",
+        &serde_json::json!({}),
+        laser_contracts::CallerContext::Desktop,
+    );
+    let gen1 = info1["result"]["material_write_generation"]
+        .as_u64()
+        .unwrap();
+    assert!(gen1 > gen0, "SQLite 材料库写入后写代数必须递增");
+
+    // 文件模式写入同样递增写代数
+    let file_path = temp.path().join("materials.json");
+    let file_service = ApiService::new(
+        laser_runtime::LaserSettings {
+            material_params_file: Some(file_path.to_string_lossy().into_owned()),
+            ..test_loopback_settings()
+        },
+        laser_contracts::builtin_material_library(),
+    );
+    let (file_save_st, _) = file_service.dispatch_json(
+        "POST",
+        "/api/material-lab/manage",
+        &serde_json::json!({
+            "action": "save",
+            "material": "A2文件木板",
+            "thickness_mm": 4.0,
+            "laser_mode": "cut",
+            "laser_max_power": 900,
+            "feed_rate": 350,
+            "passes": 2,
+            "pixel_size_mm": 0.1,
+        }),
+        laser_contracts::CallerContext::Desktop,
+    );
+    assert_eq!(file_save_st, 200);
+
+    let (_, info2) = file_service.dispatch_json(
+        "GET",
+        "/api/system/info",
+        &serde_json::json!({}),
+        laser_contracts::CallerContext::Desktop,
+    );
+    let gen2 = info2["result"]["material_write_generation"]
+        .as_u64()
+        .unwrap();
+    assert!(gen2 > gen1, "文件模式材料库写入后写代数也必须递增");
+
+    // 未鉴权局域网客户端不返回写代数
+    let (_, lan_info) = db_service.dispatch_json(
+        "GET",
+        "/api/system/info",
+        &serde_json::json!({}),
+        laser_contracts::CallerContext::Lan {
+            pairing_id: String::new(),
+        },
+    );
+    assert!(lan_info["result"]["material_write_generation"].is_null());
+}

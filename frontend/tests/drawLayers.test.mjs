@@ -1,11 +1,15 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import React from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { createServer } from "vite";
 import {
   normalizeAirAssistCapability,
   probeControllerConnection,
   resolveAirAssistCapability,
   syncHardwareMachineFeatures,
 } from "../src/deviceConnection.js";
+import * as drawLayersMod from "../src/drawLayers.js";
 import {
   DRAW_LAYER_KINDS,
   UNASSIGNED_ELEMENTS_NOTICE,
@@ -24,6 +28,7 @@ import {
   resolveLayerAssignmentButtons,
   validateLayerParams,
 } from "../src/drawLayers.js";
+import { DEFAULT_FILL_SETTINGS, applyMaterialLayer } from "../src/fillOptions.js";
 import { parseDrawScene, serializeDrawScene } from "../src/drawScenePersist.js";
 import { DRY_RUN_CONFIRM_MESSAGE } from "../src/laserBenchPrompt.js";
 
@@ -374,4 +379,262 @@ test("P3：buildDrawPreviewRequest 支持二进制上传后的 imageFile / raste
   assert.equal(layered.payload.image_file, "1700000000_abcdef0123_draw-canvas.png");
   assert.equal(layered.payload.layers.raster_image_file, "1700000000_9876543210_draw-raster-layer.png");
   assert.equal("raster_image_data_url" in layered.payload.layers, false);
+});
+
+test("A2-1：多图层图片+切割层透传光栅扫描参数、默认切缝不覆盖材料库、组合材料推荐并渲染扫描面板", async () => {
+  let state = createEmptyDrawLayersState();
+  state = assignElementsToDrawLayer(state, SAMPLE_ELEMENTS, ["bmp-1"], "image").state;
+  state = assignElementsToDrawLayer(state, SAMPLE_ELEMENTS, ["rect-1"], "cut").state;
+  const membership = resolveDrawLayersMembership(state, SAMPLE_ELEMENTS);
+  const rasterFrame = computeDrawElementsBounds(membership.members.image);
+
+  const scanFillSettings = {
+    ...DEFAULT_FILL_SETTINGS,
+    bidirectional: true,
+    scanOffsetMm: "0.18",
+    scanOffsetTable: [{ speed: "2000", offset: "0.22" }],
+    overscanAuto: false,
+    overscanMm: "3.5",
+  };
+
+  // 1) 图片层 + 切割层（无矢量填充层）：必须带 fill_options（光栅扫描子集），且未改动默认切割项时不上送全零 cut_options 覆盖材料库
+  const imagePlusCut = buildDrawPreviewRequest({
+    form: { ...BASE_FORM, vector_style: "outline" },
+    drawMode: "vector",
+    effectiveVectorStyle: "outline",
+    imageDataUrl: "data:image/png;base64,MAIN",
+    scene: { type: "excalidraw", version: 2, elements: SAMPLE_ELEMENTS },
+    elements: SAMPLE_ELEMENTS,
+    layersState: state,
+    layerRecs: SAMPLE_RECS,
+    rasterImageDataUrl: "data:image/png;base64,RASTER",
+    rasterFrame,
+    fillSettings: scanFillSettings,
+  });
+  assert.equal(imagePlusCut.error, undefined);
+  assert.deepEqual(imagePlusCut.payload.fill_options, {
+    bidirectional: true,
+    scan_offset_mm: 0.18,
+    scan_offset_table: [[2000, 0.22]],
+    overscan_mm: 3.5,
+  });
+  assert.equal(
+    imagePlusCut.payload.cut_options,
+    undefined,
+    "用户未改默认切割项且材料库尚未套用时，不得上送 kerf_mm: 0 覆盖后端材料库",
+  );
+
+  // 2) 材料库已套用切缝补偿 0.15 时如实上送；用户显式把材料库 0.15 改回 0 时应上送 0 覆盖
+  const withMaterialKerf = buildDrawPreviewRequest({
+    form: { ...BASE_FORM, vector_style: "outline" },
+    drawMode: "vector",
+    effectiveVectorStyle: "outline",
+    imageDataUrl: "data:image/png;base64,MAIN",
+    scene: { type: "excalidraw", version: 2, elements: SAMPLE_ELEMENTS },
+    elements: SAMPLE_ELEMENTS,
+    layersState: state,
+    layerRecs: SAMPLE_RECS,
+    rasterImageDataUrl: "data:image/png;base64,RASTER",
+    rasterFrame,
+    fillSettings: { ...scanFillSettings, kerfMm: "0.15" },
+    materialApplied: ["kerfMm"],
+  });
+  assert.equal(withMaterialKerf.payload.cut_options?.kerf_mm, 0.15);
+
+  const userZeroedKerf = buildDrawPreviewRequest({
+    form: { ...BASE_FORM, vector_style: "outline" },
+    drawMode: "vector",
+    effectiveVectorStyle: "outline",
+    imageDataUrl: "data:image/png;base64,MAIN",
+    scene: { type: "excalidraw", version: 2, elements: SAMPLE_ELEMENTS },
+    elements: SAMPLE_ELEMENTS,
+    layersState: state,
+    layerRecs: SAMPLE_RECS,
+    rasterImageDataUrl: "data:image/png;base64,RASTER",
+    rasterFrame,
+    fillSettings: { ...scanFillSettings, kerfMm: "0" },
+    materialApplied: ["kerfMm"],
+  });
+  assert.equal(userZeroedKerf.payload.cut_options?.kerf_mm, 0, "用户显式把材料库切缝改为 0 时应生效");
+
+  // 3) 多图层扫描签名：图片 + 切割层改双向/扫描偏移/过扫描必须令预览签名变化
+  assert.equal(typeof drawLayersMod.drawLayersFillSignature, "function");
+  const sigA = drawLayersMod.drawLayersFillSignature(scanFillSettings, {
+    hasImageLayer: true,
+    hasEngraveLayer: false,
+    hasCutLayer: true,
+    engraveStyle: "outline",
+  });
+  const sigB = drawLayersMod.drawLayersFillSignature(
+    { ...scanFillSettings, bidirectional: false },
+    { hasImageLayer: true, hasEngraveLayer: false, hasCutLayer: true, engraveStyle: "outline" },
+  );
+  assert.notEqual(sigA, sigB, "图片+切割层切换双向扫描必须使签名变化");
+
+  // 4) 多图层材料推荐组合：同时保留图片层 fill_options 与切割层 cut_options
+  assert.equal(typeof drawLayersMod.composeLayeredMaterialRecommendation, "function");
+  const combined = drawLayersMod.composeLayeredMaterialRecommendation({
+    layerRecs: {
+      image: {
+        hasRec: true,
+        rawRec: {
+          material: "椴木",
+          thickness_mm: 3,
+          matched_thickness_mm: 3,
+          match: "exact",
+          laser_mode: "engrave",
+          engraving_mode: "raster",
+          fill_options: { overscan_mm: 3, bidirectional: false },
+        },
+      },
+      engrave: { hasRec: false, rawRec: null },
+      cut: {
+        hasRec: true,
+        rawRec: {
+          material: "椴木",
+          thickness_mm: 3,
+          matched_thickness_mm: 3,
+          match: "exact",
+          laser_mode: "cut",
+          cut_options: { kerf_mm: 0.15, overcut_mm: 0.4 },
+        },
+      },
+    },
+    counts: membership.counts,
+    engraveLayerStyle: "outline",
+  });
+  assert.ok(combined);
+  const applied = applyMaterialLayer(DEFAULT_FILL_SETTINGS, combined);
+  assert.equal(applied.settings.kerfMm, "0.15");
+  assert.equal(applied.settings.overcutMm, "0.4");
+  assert.equal(applied.settings.overscanAuto, false);
+  assert.equal(applied.settings.overscanMm, "3");
+  assert.equal(applied.settings.bidirectional, false);
+
+  // 5) DrawMaterialCard SSR：图片 + 切割层必须同时显示切割设置与光栅扫描设置
+  const server = await createServer({
+    configFile: false,
+    appType: "custom",
+    logLevel: "silent",
+    server: { middlewareMode: true },
+  });
+  try {
+    const { DrawMaterialCard } = await server.ssrLoadModule("/src/components/draw/DrawMaterialCard.jsx");
+    const renderCard = (extra = {}) =>
+      renderToStaticMarkup(
+        React.createElement(DrawMaterialCard, {
+          form: {
+            ...BASE_FORM,
+            vector_style: "outline",
+            image_strategy: "raster",
+            image_mode: "dither",
+            line_interval_scale: "1",
+            halftone_cell_mm: "0.8",
+            halftone_angle_deg: "45",
+            gray_min_power_percent: "0",
+            vector_simplify_factor: "3",
+          },
+          updateForm: () => {},
+          drawMode: "vector",
+          engraveRoute: "vector",
+          setEngraveRoute: () => {},
+          engraveRouteSaving: false,
+          engraveRouteReadOnly: false,
+          applyImageQualityPreset: () => {},
+          materialLibrary: [{ name: "椴木", thicknesses: [3], surface: false }],
+          materialMode: "library",
+          materialSelectValue: "椴木",
+          handleMaterialSelectChange: () => {},
+          handleThicknessSelectChange: () => {},
+          handleReturnToLibrary: () => {},
+          materialRefreshBusy: false,
+          refreshMaterialLibrary: () => {},
+          selectedOnly: false,
+          setSelectedOnly: () => {},
+          selectionKey: "",
+          hasSceneImages: true,
+          fillSettings: scanFillSettings,
+          updateFillSettings: () => {},
+          materialApplied: ["kerfMm"],
+          materialLayer: { key: "k", label: "椴木 3mm 切割" },
+          saveFillToMaterial: () => {},
+          hasRec: true,
+          recPowerPct: 40,
+          recFeedMpm: 1500,
+          recPasses: 1,
+          customParams: false,
+          setCustomParams: () => {},
+          customPower: "40",
+          setCustomPower: "40",
+          customFeed: "1500",
+          setCustomFeed: () => {},
+          customPasses: "1",
+          setCustomPasses: () => {},
+          layersPanelOpen: true,
+          layersState: state,
+          layersMembership: membership,
+          layerRecs: SAMPLE_RECS,
+          ...extra,
+        }),
+      );
+    const htmlImageCut = renderCard();
+    assert.match(htmlImageCut, /id="draw-cut-kerf"/, "图片+切割层应显示切割设置");
+    assert.match(htmlImageCut, /id="draw-scan-fill-options"/, "图片+切割层应显示光栅扫描设置");
+    assert.match(htmlImageCut, /id="draw-scan-fill-offset"/, "图片+切割层应显示双向扫描偏移");
+
+    let fillState = assignElementsToDrawLayer(state, SAMPLE_ELEMENTS, ["svg-1"], "engrave").state;
+    const fillMembership = resolveDrawLayersMembership(fillState, SAMPLE_ELEMENTS);
+    const htmlImageFillCut = renderCard({
+      form: {
+        ...BASE_FORM,
+        vector_style: "fill",
+        image_strategy: "raster",
+        image_mode: "dither",
+        line_interval_scale: "1",
+        halftone_cell_mm: "0.8",
+        halftone_angle_deg: "45",
+        gray_min_power_percent: "0",
+        vector_simplify_factor: "3",
+      },
+      layersState: fillState,
+      layersMembership: fillMembership,
+    });
+    assert.match(htmlImageFillCut, /id="draw-fill-offset"/, "含矢量填充层时由主面板展示扫描设置");
+    assert.doesNotMatch(htmlImageFillCut, /id="draw-scan-fill-options"/, "含矢量填充层时不重复渲染独立扫描面板");
+  } finally {
+    await server.close();
+  }
+});
+
+test("A2-3：多图层签名纳入各层推荐线距 pixelSizeMm", () => {
+  let state = createEmptyDrawLayersState();
+  state = assignElementsToDrawLayer(state, SAMPLE_ELEMENTS, ["bmp-1"], "image").state;
+  state = assignElementsToDrawLayer(state, SAMPLE_ELEMENTS, ["svg-1"], "engrave").state;
+
+  const sigA = drawLayersSignature(state, SAMPLE_ELEMENTS, {
+    layerRecs: {
+      ...SAMPLE_RECS,
+      image: { ...SAMPLE_RECS.image, pixelSizeMm: 0.1 },
+      engrave: { ...SAMPLE_RECS.engrave, pixelSizeMm: 0.1 },
+    },
+    engraveVectorStyle: "fill",
+  });
+  const sigB = drawLayersSignature(state, SAMPLE_ELEMENTS, {
+    layerRecs: {
+      ...SAMPLE_RECS,
+      image: { ...SAMPLE_RECS.image, pixelSizeMm: 0.15 },
+      engrave: { ...SAMPLE_RECS.engrave, pixelSizeMm: 0.1 },
+    },
+    engraveVectorStyle: "fill",
+  });
+  const sigC = drawLayersSignature(state, SAMPLE_ELEMENTS, {
+    layerRecs: {
+      ...SAMPLE_RECS,
+      image: { ...SAMPLE_RECS.image, pixelSizeMm: 0.1 },
+      engrave: { ...SAMPLE_RECS.engrave, pixelSizeMm: 0.08 },
+    },
+    engraveVectorStyle: "fill",
+  });
+  assert.notEqual(sigA, sigB, "图片层线距变化必须使多图层签名变化");
+  assert.notEqual(sigA, sigC, "矢量填充层线距变化必须使多图层签名变化");
 });

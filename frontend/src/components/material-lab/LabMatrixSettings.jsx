@@ -1,4 +1,5 @@
 import React from "react";
+import { formatWorkspaceLimitsLabel } from "../../deviceConnection.js";
 import {
   DEFAULT_LASER_CLASS,
   LASER_CLASS_OPTIONS,
@@ -51,6 +52,7 @@ export function LabMatrixSettings({
   setMatrixLabels,
   matrixLaserClass = DEFAULT_LASER_CLASS,
   onChangeLaserClass = null,
+  workspaceLimits = null,
 }) {
   return (
     <>
@@ -331,6 +333,9 @@ export function LabMatrixSettings({
           />
           刻行列标注
         </label>
+      </div>
+      <div className="lab-test-hint" id="lab-matrix-work-area">
+        当前生效幅面：{workspaceLimits ? formatWorkspaceLimitsLabel(workspaceLimits) : "默认 100"} mm
       </div>
       <div className="lab-test-hint">
         {matrixTestType === "interval"

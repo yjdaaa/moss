@@ -11,6 +11,7 @@
       "laser_max_power": 220,
       "feed_rate": 2500,
       "passes": 1,
+      "pixel_size_mm": 0.1,
       "engraving_mode": "outline"
     }
   }

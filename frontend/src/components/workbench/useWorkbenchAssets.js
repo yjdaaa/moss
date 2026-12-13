@@ -78,6 +78,7 @@ export function useWorkbenchAssets({
   const [powerPercent, setPowerPercent] = useState(50);
   const [recommendedFeedRate, setRecommendedFeedRate] = useState(1800);
   const [recommendedPasses, setRecommendedPasses] = useState(1);
+  const [recommendedPixelSizeMm, setRecommendedPixelSizeMm] = useState(null);
   const [hasRecommendation, setHasRecommendation] = useState(true);
   const [paramSource, setParamSource] = useState(null);
   const [recommendedMidtoneGamma, setRecommendedMidtoneGamma] = useState(null);
@@ -277,6 +278,7 @@ export function useWorkbenchAssets({
         setHasRecommendation(false);
         setParamSource(null);
         setRecommendedMidtoneGamma(null);
+        setRecommendedPixelSizeMm(null);
         return;
       }
       const query = buildMaterialRecommendationQuery({
@@ -297,6 +299,8 @@ export function useWorkbenchAssets({
         if (rec.laser_max_power != null) setPowerPercent(Math.round(rec.laser_max_power / 10));
         if (rec.feed_rate != null) setRecommendedFeedRate(Math.round(rec.feed_rate));
         setRecommendedPasses(Math.max(1, Math.round(rec.passes || 1)));
+        const px = Number(rec.pixel_size_mm);
+        setRecommendedPixelSizeMm(rec.pixel_size_mm != null && Number.isFinite(px) && px > 0 ? px : null);
         setParamSource(rec.param_source && typeof rec.param_source === "object" ? rec.param_source : null);
         const gamma = Number(rec.midtone_gamma);
         setRecommendedMidtoneGamma(
@@ -308,6 +312,7 @@ export function useWorkbenchAssets({
         setHasRecommendation(false);
         setParamSource(null);
         setRecommendedMidtoneGamma(null);
+        setRecommendedPixelSizeMm(null);
         clearRecommendationLayer();
       }
     }
@@ -438,6 +443,7 @@ export function useWorkbenchAssets({
     powerPercent,
     recommendedFeedRate,
     recommendedPasses,
+    recommendedPixelSizeMm,
     hasRecommendation,
     paramSource,
     recommendedMidtoneGamma,

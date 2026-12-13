@@ -1,5 +1,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import React from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { createServer } from "vite";
+import * as materialLabMod from "../src/materialLabState.js";
+import { readPageSource } from "./pageSource.mjs";
 import {
   resolveMaterialLabSelection,
   resolveCellEditorValues,
@@ -659,4 +664,146 @@ test("综合测试卡（r108 2b）：激光器类型选项与默认值、请求�
   assert.equal(takeMaterialLabIntent(fakeStorage), null, "跳转意图读取一次后必须清除");
   requestMaterialLabIntent({ testType: "unknown" }, fakeStorage);
   assert.equal(takeMaterialLabIntent(fakeStorage), null);
+});
+
+test("A2-6：标定矩阵与向导图案签名纳入有效幅面、运动参数、填充设置与连接目标，矩阵设置区显示当前生效幅面", async () => {
+  const baseCtx = {
+    workArea: "100x100",
+    motionSig: '{"machine_motion":{"x_accel_mm_s2":1000}}',
+    fillSig: "fill:default",
+    targetKey: "network:10.0.0.10:23",
+  };
+  for (const testType of ["matrix", "interval", "card"]) {
+    const base = matrixInputSignature({ material: "椴木", thickness: "3", testType, ...baseCtx });
+    assert.equal(
+      isMatrixStale(base, matrixInputSignature({ material: "椴木", thickness: "3", testType, ...baseCtx, workArea: "300x200" })),
+      true,
+      `${testType}: 有效幅面变化必须标过期`,
+    );
+    assert.equal(
+      isMatrixStale(
+        base,
+        matrixInputSignature({
+          material: "椴木",
+          thickness: "3",
+          testType,
+          ...baseCtx,
+          motionSig: '{"machine_motion":{"x_accel_mm_s2":2500}}',
+        }),
+      ),
+      true,
+      `${testType}: 运动参数 / 加速度变化必须标过期`,
+    );
+    assert.equal(
+      isMatrixStale(base, matrixInputSignature({ material: "椴木", thickness: "3", testType, ...baseCtx, fillSig: "fill:changed" })),
+      true,
+      `${testType}: 填充 / 扫描设置变化必须标过期`,
+    );
+    assert.equal(
+      isMatrixStale(
+        base,
+        matrixInputSignature({ material: "椴木", thickness: "3", testType, ...baseCtx, targetKey: "serial:COM3:115200" }),
+      ),
+      true,
+      `${testType}: 切换连接目标必须标过期`,
+    );
+  }
+
+  assert.equal(typeof materialLabMod.wizardPatternContextSignature, "function");
+  assert.equal(typeof materialLabMod.isWizardPatternStale, "function");
+  const { wizardPatternContextSignature, isWizardPatternStale } = materialLabMod;
+  const pat = { wizard_pattern: true, material: "椴木", thickness_mm: 3 };
+  const ctxA = wizardPatternContextSignature(baseCtx);
+  assert.equal(
+    isWizardPatternStale({ pattern: pat, material: "椴木", thickness: "3", savedContextSig: ctxA, currentContextSig: ctxA }),
+    false,
+  );
+  for (const [label, patch] of [
+    ["幅面", { workArea: "300x200" }],
+    ["运动参数", { motionSig: '{"machine_motion":{"x_accel_mm_s2":2500}}' }],
+    ["填充设置", { fillSig: "fill:changed" }],
+    ["连接目标", { targetKey: "serial:COM3:115200" }],
+  ]) {
+    const ctxB = wizardPatternContextSignature({ ...baseCtx, ...patch });
+    assert.equal(
+      isWizardPatternStale({ pattern: pat, material: "椴木", thickness: "3", savedContextSig: ctxA, currentContextSig: ctxB }),
+      true,
+      `向导图案在${label}变化后必须标过期`,
+    );
+  }
+
+  // 矩阵设置区 SSR 显示当前生效幅面一行
+  const server = await createServer({
+    configFile: false,
+    appType: "custom",
+    logLevel: "silent",
+    server: { middlewareMode: true },
+  });
+  try {
+    const { LabMatrixSettings } = await server.ssrLoadModule("/src/components/material-lab/LabMatrixSettings.jsx");
+    const render = (workspaceLimits) =>
+      renderToStaticMarkup(
+        React.createElement(LabMatrixSettings, {
+          selectedMaterial: "椴木",
+          selectedThickness: "3",
+          matrixMode: "raster",
+          matrixModeInfo: { id: "raster", label: "光栅雕刻" },
+          changeMatrixMode: () => {},
+          matrixStatus: "",
+          matrixPowerMin: 100,
+          setMatrixPowerMin: () => {},
+          matrixPowerMax: 600,
+          setMatrixPowerMax: () => {},
+          matrixSpeedMin: 500,
+          setMatrixSpeedMin: () => {},
+          matrixSpeedMax: 2500,
+          setMatrixSpeedMax: () => {},
+          matrixRows: 5,
+          setMatrixRows: () => {},
+          matrixCols: 5,
+          setMatrixCols: () => {},
+          matrixTestType: "matrix",
+          setMatrixTestType: () => {},
+          matrixIntervalMin: 0.08,
+          setMatrixIntervalMin: () => {},
+          matrixIntervalMax: 0.16,
+          setMatrixIntervalMax: () => {},
+          matrixIntervalCount: 9,
+          setMatrixIntervalCount: () => {},
+          matrixXAxis: "power",
+          setMatrixXAxis: () => {},
+          matrixYAxis: "speed",
+          setMatrixYAxis: () => {},
+          matrixPassesMin: 1,
+          setMatrixPassesMin: () => {},
+          matrixPassesMax: 3,
+          setMatrixPassesMax: () => {},
+          matrixLabels: true,
+          setMatrixLabels: () => {},
+          workspaceLimits,
+        }),
+      );
+    const hwHtml = render({
+      x_travel_mm: 300,
+      y_travel_mm: 200,
+      sources: { x: "hardware", y: "hardware", z: "default" },
+    });
+    assert.match(hwHtml, /id="lab-matrix-work-area"/);
+    assert.match(hwHtml, /当前生效幅面：固件 300×200 mm/);
+
+    const manualHtml = render({
+      x_travel_mm: 250,
+      y_travel_mm: 180,
+      sources: { x: "manual", y: "manual", z: "default" },
+    });
+    assert.match(manualHtml, /当前生效幅面：手填 250×180 mm/);
+  } finally {
+    await server.close();
+  }
+
+  // 页面接线检查
+  const pageSrc = readPageSource("pages/MaterialLabPage.jsx");
+  assert.match(pageSrc, /wizardPatternContextSignature/);
+  assert.match(pageSrc, /isWizardPatternStale/);
+  assert.match(pageSrc, /workspaceLimits=\{effectiveWorkspaceLimits\}/);
 });

@@ -20,7 +20,6 @@ import {
   markWizardStep,
   readWizardState,
   wizardMaterialKey,
-  wizardPatternMatchesSelection,
   writeWizardState,
 } from "../calibrationWizard.js";
 import { estopTargetArgs, visibleEstopContext, withConnectedEstopTarget } from "../globalEstop.js";
@@ -36,6 +35,8 @@ import {
   resolveMatrixModeParams,
   matrixInputSignature,
   isMatrixStale,
+  wizardPatternContextSignature,
+  isWizardPatternStale,
   buildMatrixSendRequest,
   buildMatrixConfirmPrompt,
   buildMatrixPreviewPayload,
@@ -59,6 +60,7 @@ import {
   machineMaterialModeLabel,
 } from "../machineMaterials.js";
 import {
+  MACHINE_MOTION_EVENT,
   WORKSPACE_LIMITS_EVENT,
   backendTargetMatchesLocal,
   connectedTargetMismatch,
@@ -70,8 +72,18 @@ import {
 } from "../deviceConnection.js";
 import { drawConnectionPayload, drawTargetLabel, drawTargetReady } from "../drawConnection.js";
 import { runExclusive } from "../workbenchParams.js";
-import { machineMotionPayload, readFillSettings, readMachineMotion } from "../fillOptions.js";
-import { readFillSettingsWithMachineCalibration } from "../machineProfileSync.js";
+import {
+  fillSettingsSignature,
+  machineMotionPayload,
+  readFillSettings,
+  readMachineMotionStore,
+  resolveMachineMotionForTarget,
+  subscribeFillSettingsUpdated,
+} from "../fillOptions.js";
+import {
+  MACHINE_PROFILE_EVENT,
+  readFillSettingsWithMachineCalibration,
+} from "../machineProfileSync.js";
 import { readLocalSafe, writeLocalSafe } from "../components/material-lab/labStorage.js";
 import { LabLibraryPanel } from "../components/material-lab/LabLibraryPanel.jsx";
 import { LabParamsPanel } from "../components/material-lab/LabParamsPanel.jsx";
@@ -219,16 +231,46 @@ export function MaterialLabPage({
   connectionStatusRef.current = connectionStatus;
   const sendMatrixFlowRef = useRef(false);
   const [workspaceLimitsStore, setWorkspaceLimitsStore] = useState(() => readWorkspaceLimitsStore());
+  const [machineMotionStore, setMachineMotionStore] = useState(() => readMachineMotionStore());
+  const [fillSettings, setFillSettings] = useState(() =>
+    readFillSettingsWithMachineCalibration(readFillSettings, labConnectionForm),
+  );
   useEffect(() => {
     const onLimits = (e) => {
       if (e?.detail) setWorkspaceLimitsStore(e.detail);
     };
+    const onMotion = (e) => {
+      if (e?.detail) setMachineMotionStore(e.detail);
+      else setMachineMotionStore(readMachineMotionStore());
+    };
+    const refreshFill = () => {
+      setFillSettings(readFillSettingsWithMachineCalibration(readFillSettings, labConnectionFormRef.current));
+    };
+    const onProfile = () => {
+      setWorkspaceLimitsStore(readWorkspaceLimitsStore());
+      setMachineMotionStore(readMachineMotionStore());
+      refreshFill();
+    };
+    const unsubscribeFill = subscribeFillSettingsUpdated(refreshFill);
     window.addEventListener(WORKSPACE_LIMITS_EVENT, onLimits);
-    return () => window.removeEventListener(WORKSPACE_LIMITS_EVENT, onLimits);
+    window.addEventListener(MACHINE_MOTION_EVENT, onMotion);
+    window.addEventListener(MACHINE_PROFILE_EVENT, onProfile);
+    return () => {
+      unsubscribeFill();
+      window.removeEventListener(WORKSPACE_LIMITS_EVENT, onLimits);
+      window.removeEventListener(MACHINE_MOTION_EVENT, onMotion);
+      window.removeEventListener(MACHINE_PROFILE_EVENT, onProfile);
+    };
   }, []);
+  useEffect(() => {
+    setFillSettings(readFillSettingsWithMachineCalibration(readFillSettings, labConnectionFormRef.current));
+  }, [currentTargetKey]);
   const effectiveWorkspaceLimits = resolveWorkspaceLimitsForTarget(workspaceLimitsStore, labConnectionForm);
+  const labMachineMotion = resolveMachineMotionForTarget(machineMotionStore, labConnectionForm);
+  const labMotionPayload = machineMotionPayload(fillSettings, labMachineMotion);
   const [matrixPreview, setMatrixPreview] = useState(null);
   const [matrixSignature, setMatrixSignature] = useState("");
+  const [wizardContextSig, setWizardContextSig] = useState("");
   const [matrixId, setMatrixId] = useState("");
   const [selectedCellNum, setSelectedCellNum] = useState(null);
   const [matrixStatus, setMatrixStatus] = useState("");
@@ -244,6 +286,15 @@ export function MaterialLabPage({
     writeWizardState(next);
   };
 
+  const labWorkAreaSig = `${effectiveWorkspaceLimits.x_travel_mm}x${effectiveWorkspaceLimits.y_travel_mm}`;
+  const labMotionSig = JSON.stringify(labMotionPayload);
+  const labFillSig = fillSettingsSignature(fillSettings);
+  const currentWizardContextSig = wizardPatternContextSignature({
+    workArea: labWorkAreaSig,
+    motionSig: labMotionSig,
+    fillSig: labFillSig,
+    targetKey: currentTargetKey,
+  });
   const currentMatrixSig = matrixInputSignature({
     material: selectedMaterial,
     thickness: selectedThickness,
@@ -264,11 +315,19 @@ export function MaterialLabPage({
     passesMax: matrixPassesMax,
     labels: matrixLabels,
     laserClass: matrixLaserClass,
+    workArea: labWorkAreaSig,
+    motionSig: labMotionSig,
+    fillSig: labFillSig,
+    targetKey: currentTargetKey,
   });
-  // 向导测试图案不受矩阵功率/速度输入框影响，但仍须与当前选中的材料和厚度严格一致（防止换料后误发旧高功率切割刀路）
-  const wizardPatternStale =
-    Boolean(matrixPreview?.wizard_pattern) &&
-    !wizardPatternMatchesSelection(matrixPreview, selectedMaterial, selectedThickness);
+  // 向导测试图案不受矩阵功率/速度输入框影响，但须与材料、厚度及当前机器幅面 / 运动 / 填充 / 目标严格一致
+  const wizardPatternStale = isWizardPatternStale({
+    pattern: matrixPreview,
+    material: selectedMaterial,
+    thickness: selectedThickness,
+    savedContextSig: wizardContextSig,
+    currentContextSig: currentWizardContextSig,
+  });
   const matrixStale =
     Boolean(matrixId) &&
     (matrixPreview?.wizard_pattern ? wizardPatternStale : isMatrixStale(matrixSignature, currentMatrixSig));
@@ -937,10 +996,7 @@ export function MaterialLabPage({
       work_area_width_mm: effectiveWorkspaceLimits.x_travel_mm,
       work_area_height_mm: effectiveWorkspaceLimits.y_travel_mm,
       ...drawConnectionPayload(labConnectionForm),
-      ...machineMotionPayload(
-        readFillSettingsWithMachineCalibration(readFillSettings, labConnectionForm),
-        readMachineMotion(labConnectionForm),
-      ),
+      ...labMotionPayload,
     };
     const testLabel =
       matrixTestType === "interval"
@@ -961,6 +1017,7 @@ export function MaterialLabPage({
         setMatrixId(resData.calibration_id);
         setMatrixPreview(resData);
         setMatrixSignature(sigSnapshot);
+        setWizardContextSig("");
         setSelectedCellNum(null);
         setMatrixSendState(null);
         const est = resData.time_estimate?.estimated_minutes;
@@ -1270,6 +1327,7 @@ export function MaterialLabPage({
 
   // 向导测试图案（双向扫描偏移 / 过扫描 / 切缝）：只生成并显示在矩阵面板，发送仍走【发送测试】的确认框
   const generateWizardPattern = async (payload) => {
+    const wizardCtxSnapshot = currentWizardContextSig;
     setMatrixBusy(true);
     setMatrixStatus("正在生成向导测试刀路...");
     try {
@@ -1278,10 +1336,7 @@ export function MaterialLabPage({
         work_area_width_mm: effectiveWorkspaceLimits.x_travel_mm,
         work_area_height_mm: effectiveWorkspaceLimits.y_travel_mm,
         ...drawConnectionPayload(labConnectionForm),
-        ...machineMotionPayload(
-          readFillSettingsWithMachineCalibration(readFillSettings, labConnectionForm),
-          readMachineMotion(labConnectionForm),
-        ),
+        ...labMotionPayload,
       });
       if (res.ok && res.data?.success && res.data.result?.calibration_id) {
         const record = res.data.result;
@@ -1289,6 +1344,7 @@ export function MaterialLabPage({
         setMatrixId(record.calibration_id);
         setMatrixPreview(record);
         setMatrixSignature(currentMatrixSig);
+        setWizardContextSig(wizardCtxSnapshot);
         setSelectedCellNum(null);
         setMatrixSendState(null);
         const est = record.time_estimate?.estimated_minutes;
@@ -1484,6 +1540,7 @@ export function MaterialLabPage({
             setMatrixLabels={setMatrixLabels}
             matrixLaserClass={matrixLaserClass}
             onChangeLaserClass={handleChangeLaserClass}
+            workspaceLimits={effectiveWorkspaceLimits}
           />
 
           {/* Device Connection Summary（与全站共用统一设备连接弹窗） */}

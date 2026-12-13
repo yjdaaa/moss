@@ -92,6 +92,7 @@ import {
   assignElementsToDrawLayer,
   buildDrawPreviewRequest,
   clearDrawLayerElements,
+  drawLayersFillSignature,
   drawLayersSignature,
   normalizeDrawLayersState,
   pruneDeletedLayerElements,
@@ -330,6 +331,7 @@ export function DrawPage({
     recPowerPct,
     recFeedMpm,
     recPasses,
+    recPixelSizeMm,
     hasRec,
     recParamSource,
     layerRecs,
@@ -349,6 +351,8 @@ export function DrawPage({
     applyRecommendationLayer,
     clearRecommendationLayer,
     layersActive: layersPanelOpen || hasAssignedLayers,
+    hasAssignedLayers,
+    layersCounts: layersMembership.counts,
     engraveLayerStyle,
     connectionStatus,
   });
@@ -769,20 +773,24 @@ export function DrawPage({
     power: customPower,
     feed: customFeed,
     passes: customPasses,
-    presetParams: !hasAssignedLayers && hasRec ? `${recPowerPct}/${recFeedMpm}/${recPasses}` : "",
+    presetParams: !hasAssignedLayers && hasRec
+      ? `${recPowerPct}/${recFeedMpm}/${recPasses}${recPixelSizeMm != null ? `/${recPixelSizeMm}` : ""}`
+      : "",
+    pixelSizeMm: !hasAssignedLayers && hasRec ? recPixelSizeMm : null,
     vectorRasterFallback,
     workArea: `${maxWidthMm}x${maxHeightMm}`,
     ...(layersSig ? { layersSig } : {}),
     // 矢量看填充设置与选区，光栅扫描（含插入图片触发光栅回退）看过扫描 / 双向 / 扫描偏移（自动过扫描随机器加速度变）
     fill: hasAssignedLayers
-      ? ((layersMembership.counts.engrave > 0 || layersMembership.counts.cut > 0)
-        ? fillSettingsSignature(fillSettings, {
-            withFill: layersMembership.counts.engrave > 0 && engraveLayerStyle === "fill",
-            withCut: layersMembership.counts.cut > 0,
-          }) + JSON.stringify(motionPayload)
-        : layersMembership.counts.image > 0
-          ? rasterScanSignature(fillSettings) + JSON.stringify(motionPayload)
-          : "")
+      ? (() => {
+          const sig = drawLayersFillSignature(fillSettings, {
+            hasImageLayer: layersMembership.counts.image > 0,
+            hasEngraveLayer: layersMembership.counts.engrave > 0,
+            hasCutLayer: layersMembership.counts.cut > 0,
+            engraveStyle: engraveLayerStyle,
+          });
+          return sig ? sig + JSON.stringify(motionPayload) : "";
+        })()
       : drawMode === "vector" && !vectorRasterFallback
         ? fillSettingsSignature(fillSettings, drawVectorLayerFlags(effectiveVectorStyle)) + JSON.stringify(motionPayload) + (selectedOnly ? `|sel:${selectionKey}` : "")
         : drawMode === "raster" || vectorRasterFallback
@@ -1117,6 +1125,7 @@ export function DrawPage({
         imagePayload,
         fillPayload,
         fillSettings,
+        materialApplied,
         motionPayload,
         selection,
         manualParams: manual,

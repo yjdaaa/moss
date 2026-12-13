@@ -3,14 +3,16 @@
  * 后端按连接描述（网络 `主机:端口` / 串口 `端口@波特率`）记下，生成照片位图时据此提示会不会走走停停。
  */
 
-/** 与后端 `ConnectionSpec::describe` 相同格式的机器标识。 */
+import { normalizeNetworkHost, normalizeSerialPort } from "./deviceConnection.js";
+
+/** 与后端 `ConnectionSpec::canonical_target_key` 相同格式的机器标识。 */
 export function linkCheckTarget(form = {}) {
   if (form.connection_mode === "serial") {
-    const port = String(form.port ?? "").trim();
+    const port = normalizeSerialPort(form.port);
     const baud = Number(form.baudrate);
     return port && Number.isFinite(baud) && baud > 0 ? `${port}@${Math.round(baud)}` : "";
   }
-  const host = String(form.network_host ?? "").trim().replace(/^\[/, "").replace(/\]$/, "");
+  const host = normalizeNetworkHost(form.network_host);
   const port = Number(form.network_telnet_port);
   if (!host || !Number.isFinite(port) || port < 1) return "";
   return host.includes(":") ? `[${host}]:${Math.round(port)}` : `${host}:${Math.round(port)}`;
@@ -28,8 +30,25 @@ export function linkCheckBody(form = {}) {
       };
 }
 
+/** 规范化机器标识用于比较：串口只对 Windows `\\.\` / `COMn` 规范化，macOS/Linux 路径保留大小写；网络主机小写。 */
 function normalizeTargetCompare(raw) {
-  return String(raw ?? "").trim().toLowerCase();
+  const trimmed = String(raw ?? "").trim();
+  if (!trimmed) return "";
+  const atIdx = trimmed.lastIndexOf("@");
+  if (atIdx > 0) {
+    const port = normalizeSerialPort(trimmed.slice(0, atIdx));
+    const baud = trimmed.slice(atIdx + 1).trim();
+    return `${port}@${baud}`;
+  }
+  const colonIdx = trimmed.lastIndexOf(":");
+  if (colonIdx > 0) {
+    const host = normalizeNetworkHost(trimmed.slice(0, colonIdx));
+    const port = trimmed.slice(colonIdx + 1).trim();
+    if (host && /^\d+$/.test(port)) {
+      return host.includes(":") ? `[${host}]:${port}` : `${host}:${port}`;
+    }
+  }
+  return trimmed.toLowerCase();
 }
 
 /** 从 `GET /api/device/link-check` 的结果里找这台机器的记录。 */

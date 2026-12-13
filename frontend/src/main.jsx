@@ -22,6 +22,8 @@ import {
   connectedChannelTargetChanged,
   disconnectControllerConnection,
   emitDeviceLog,
+  normalizeNetworkHost,
+  normalizeSerialPort,
   probeControllerConnection,
   readUnifiedConnection,
   shouldAutoDisconnectOnFormChange,
@@ -31,6 +33,7 @@ import {
 import { drawTargetReady } from "./drawConnection.js";
 import { writeMachineMotion } from "./fillOptions.js";
 import { clearTargetMachineProfile, hydrateMachineProfilesFromSystemInfo } from "./machineProfileSync.js";
+import { advanceMaterialWriteGeneration, notifyMaterialsUpdated } from "./materialSelectState.js";
 import { useDeviceConnection } from "./useDeviceConnection.js";
 import { CyberBackground } from "./components/CyberBackground.jsx";
 import { AppDialogHost } from "./components/AppDialog.jsx";
@@ -209,8 +212,8 @@ function App() {
   } = useDeviceConnection({ numeric: true });
   const globalTargetKey =
     globalConnMode === "serial"
-      ? `serial:${globalSerialPort}:${globalBaudrate}`
-      : `network:${globalNetworkHost.trim()}:${globalTelnetPort}`;
+      ? `serial:${normalizeSerialPort(globalSerialPort)}:${globalBaudrate}`
+      : `network:${normalizeNetworkHost(globalNetworkHost)}:${globalTelnetPort}`;
   const globalTargetKeyRef = useRef(globalTargetKey);
   globalTargetKeyRef.current = globalTargetKey;
   const prevGlobalChannelKeysRef = useRef(null);
@@ -417,6 +420,7 @@ function App() {
   const autoUpdateCheckedRef = useRef(false);
   const initialSystemSyncRef = useRef(false);
   const lastDisconnectAtRef = useRef(0);
+  const materialWriteGenRef = useRef(null);
   // 2026-11-05：上一次请求未返回时跳过本节拍（240ms 高频时不叠加请求），切换间隔或卸载后丢弃旧响应
   useEffect(() => {
     let cancelled = false;
@@ -560,6 +564,14 @@ function App() {
             : nextHints,
         );
         void hydrateMachineProfilesFromSystemInfo(result, { post: postJson });
+        const matGen = advanceMaterialWriteGeneration(
+          materialWriteGenRef.current,
+          result.material_write_generation,
+        );
+        materialWriteGenRef.current = matGen.next;
+        if (matGen.changed) {
+          notifyMaterialsUpdated();
+        }
         if (!autoUpdateCheckedRef.current) {
           autoUpdateCheckedRef.current = true;
           if (result.auto_check_update && !isRemoteMode()) {

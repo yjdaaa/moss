@@ -27,6 +27,7 @@ import {
   WORKSPACE_LIMITS_EVENT,
   WORKSPACE_LIMITS_KEY,
   connectionTargetKey,
+  normalizeTargetKey,
   readRawLocalWorkspaceLimitsStore,
   readUnifiedConnection,
   registerBackendWorkspaceManualReader,
@@ -35,6 +36,7 @@ import {
   DEFAULT_FILL_SETTINGS,
   FILL_SETTINGS_KEY,
   MAX_SCAN_OFFSET_ROWS,
+  mergeWriteFillSettings,
   normalizeFillSettings,
   offsetTablePayload,
   readRawLocalMachineMotionStore,
@@ -164,13 +166,49 @@ export function normalizeBackendProfilesStore(raw) {
   if (!targetsObj || typeof targetsObj !== "object" || Array.isArray(targetsObj)) {
     return { targets: {} };
   }
-  const entries = [];
+  const rawEntries = [];
   for (const [rawKey, rawEntry] of Object.entries(targetsObj)) {
-    const key = String(rawKey || "").trim();
+    const key = normalizeTargetKey(rawKey);
     if (!key) continue;
     const clean = normalizeBackendProfileEntry(rawEntry);
-    if (clean) entries.push([key, clean]);
+    if (!clean) continue;
+    const trimmedRaw = String(rawKey || "").trim();
+    rawEntries.push({
+      rawKey: trimmedRaw,
+      key,
+      isCanonical: trimmedRaw === key,
+      entry: clean,
+    });
   }
+  rawEntries.sort((a, b) =>
+    ((a.entry.updated_at || 0) - (b.entry.updated_at || 0))
+    || (Number(a.isCanonical) - Number(b.isCanonical))
+    || a.rawKey.localeCompare(b.rawKey),
+  );
+  const mergedMap = {};
+  for (const { key, entry } of rawEntries) {
+    const prev = mergedMap[key];
+    if (!prev) {
+      mergedMap[key] = entry;
+      continue;
+    }
+    const merged = {
+      updated_at: Math.max(prev.updated_at || 0, entry.updated_at || 0),
+    };
+    const travel = { ...(prev.manual_travel || {}), ...(entry.manual_travel || {}) };
+    if (Object.keys(travel).length > 0) merged.manual_travel = travel;
+    const motion = { ...(prev.manual_motion || {}), ...(entry.manual_motion || {}) };
+    if (Object.keys(motion).length > 0) merged.manual_motion = motion;
+    if (entry.scan_offset_mm !== undefined) merged.scan_offset_mm = entry.scan_offset_mm;
+    else if (prev.scan_offset_mm !== undefined) merged.scan_offset_mm = prev.scan_offset_mm;
+    if (entry.scan_offset_table && entry.scan_offset_table.length > 0) {
+      merged.scan_offset_table = entry.scan_offset_table;
+    } else if (prev.scan_offset_table && prev.scan_offset_table.length > 0) {
+      merged.scan_offset_table = prev.scan_offset_table;
+    }
+    mergedMap[key] = merged;
+  }
+  const entries = Object.entries(mergedMap);
   if (entries.length > MAX_MACHINE_PROFILES) {
     entries.sort((a, b) => (a[1].updated_at || 0) - (b[1].updated_at || 0));
     entries.splice(0, entries.length - MAX_MACHINE_PROFILES);
@@ -519,8 +557,7 @@ export function stripMigratedLegacyLocalStorage(storage, plan) {
     try {
       const raw = storage.getItem?.(FILL_SETTINGS_KEY);
       if (raw) {
-        const stripped = stripMachineCalibrationFromFillSettings(JSON.parse(raw));
-        storage.setItem?.(FILL_SETTINGS_KEY, JSON.stringify(stripped));
+        mergeWriteFillSettings({ accelerationMmS2: "", scanOffsetMm: "0", scanOffsetTable: [] }, storage);
       }
     } catch {
       // ignore

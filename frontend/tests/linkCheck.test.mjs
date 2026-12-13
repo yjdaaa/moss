@@ -376,3 +376,58 @@ test("AI 中心：机器体检卡片、设备连接面板入口与 AI 中心页�
     await server.close();
   }
 });
+
+test("A2-5：linkCheckTarget 与记录匹配遵循统一规范化规则（剥 \\\\.\\、大写 COMn、保留 Unix 大小写、网络小写）", () => {
+  assert.equal(
+    linkCheckTarget({ connection_mode: "serial", port: "\\\\.\\com10", baudrate: 115200 }),
+    "COM10@115200",
+  );
+  assert.equal(
+    linkCheckTarget({ connection_mode: "serial", port: "com3", baudrate: 115200 }),
+    "COM3@115200",
+  );
+  assert.equal(
+    linkCheckTarget({ connection_mode: "serial", port: "/dev/cu.usbserial-AbC", baudrate: 115200 }),
+    "/dev/cu.usbserial-AbC@115200",
+  );
+  assert.equal(
+    linkCheckTarget({ connection_mode: "network", network_host: "[FE80::1]", network_telnet_port: 23 }),
+    "[fe80::1]:23",
+  );
+  assert.equal(
+    linkCheckTarget({ connection_mode: "network", network_host: "FluidNC.LOCAL", network_telnet_port: 23 }),
+    "fluidnc.local:23",
+  );
+
+  const linkStatus = {
+    targets: [
+      { target: "COM10@115200", lines_per_sec: 700 },
+      { target: "/dev/ttyA@115200", lines_per_sec: 500 },
+      { target: "fluidnc.local:23", lines_per_sec: 900 },
+    ],
+  };
+  assert.equal(findLinkCapacity(linkStatus, "\\\\.\\com10@115200")?.lines_per_sec, 700);
+  assert.equal(findLinkCapacity(linkStatus, "FluidNC.LOCAL:23")?.lines_per_sec, 900);
+  assert.equal(
+    findLinkCapacity(linkStatus, "/dev/ttya@115200"),
+    null,
+    "Unix 串口路径区分大小写，不得把 /dev/ttya 误匹配到 /dev/ttyA",
+  );
+
+  const machines = {
+    machines: [
+      {
+        id: "m-win",
+        display_name: "Win-COM10",
+        addresses: [{ target: "COM10@115200", kind: "serial", last_seen_at: 100 }],
+      },
+      {
+        id: "m-unix",
+        display_name: "Unix-ttyA",
+        addresses: [{ target: "/dev/ttyA@115200", kind: "serial", last_seen_at: 100 }],
+      },
+    ],
+  };
+  assert.equal(findRegisteredMachine(machines, "\\\\.\\com10@115200")?.id, "m-win");
+  assert.equal(findRegisteredMachine(machines, "/dev/ttya@115200"), null);
+});

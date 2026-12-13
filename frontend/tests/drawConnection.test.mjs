@@ -362,3 +362,22 @@ test("画板尺寸按雕刻机最大行程校验，且行程变化使旧预览�
   const sig220 = drawGenerationSignature(form, { workArea: "220x180" }, "vector");
   assert.notEqual(sig220, sig100, "雕刻机最大行程改变后旧预览签名应变化");
 });
+
+test("A2-3：画板单模式预览签名纳入材料库推荐线距 pixelSizeMm", () => {
+  const form = { material: "椴木", thickness_mm: "3", vector_style: "fill", image_strategy: "raster" };
+  const sigA = drawGenerationSignature(form, { enabled: false, presetParams: "40/1500/1", pixelSizeMm: 0.1 }, "image");
+  const sigB = drawGenerationSignature(form, { enabled: false, presetParams: "40/1500/1", pixelSizeMm: 0.15 }, "image");
+  assert.notEqual(sigA, sigB, "材料库线距变化必须令画板单模式预览过期");
+
+  const manualA = drawGenerationSignature(
+    form,
+    { enabled: true, power: "45", feed: "1600", passes: "1", pixelSizeMm: 0.1 },
+    "vector",
+  );
+  const manualB = drawGenerationSignature(
+    form,
+    { enabled: true, power: "45", feed: "1600", passes: "1", pixelSizeMm: 0.2 },
+    "vector",
+  );
+  assert.notEqual(manualA, manualB, "自定义功率速度时材料库线距变化也必须令预览过期");
+});

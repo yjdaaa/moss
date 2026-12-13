@@ -8,6 +8,16 @@ fn material_file_write_generation() -> u64 {
     MATERIAL_FILE_WRITE_GEN.load(Ordering::Acquire)
 }
 
+pub(crate) fn bump_material_file_write_generation() {
+    MATERIAL_FILE_WRITE_GEN.fetch_add(1, Ordering::Release);
+}
+
+/// 组合 SQLite 材料表与 JSON 文件 / 机器材料表的单调写代数（零 I/O），
+/// 供 `/api/system/info` 暴露给前端轮询感知语音 / MCP 或他端对材料库的改动。
+pub(crate) fn combined_material_write_generation() -> u64 {
+    laser_runtime::material_write_generation().wrapping_add(material_file_write_generation())
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct MaterialFileStamp {
     len: u64,

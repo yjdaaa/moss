@@ -975,3 +975,66 @@ test("开刻确认框的目标与确认后复核取自同一时刻；点动解�
   assert.match(panel, /if \(jogArmedKey && jogArmedKey !== currentTargetKey\) setJogArmedKey\(""\);/);
   assert.doesNotMatch(panel, /useState\(false\);\s*\n\s*const \[step/, "不得退回与目标无关的布尔解锁状态");
 });
+
+test("A2-5：前后端 target_key 规范化一致（剥 \\\\.\\ 与大写 COMn，保留 Unix 大小写，主机小写去括号，并合并旧等价键）", async () => {
+  const {
+    WORKSPACE_LIMITS_KEY,
+    channelTargetKeys,
+    connectionTargetKey,
+    readRawLocalWorkspaceLimitsStore,
+  } = await import("../src/deviceConnection.js");
+
+  assert.equal(
+    connectionTargetKey({ connection_mode: "serial", port: "\\\\.\\com10", baudrate: "115200" }),
+    "serial:COM10:115200",
+  );
+  assert.equal(
+    connectionTargetKey({ connection_mode: "serial", port: "com3", baudrate: "115200" }),
+    "serial:COM3:115200",
+  );
+  assert.equal(
+    connectionTargetKey({ connection_mode: "serial", port: "/dev/cu.usbserial-AbC", baudrate: "115200" }),
+    "serial:/dev/cu.usbserial-AbC:115200",
+    "macOS / Linux 串口路径区分大小写，不得转大小写",
+  );
+  assert.equal(
+    connectionTargetKey({ connection_mode: "network", network_host: "[FE80::1]", network_telnet_port: "23" }),
+    "network:fe80::1:23",
+  );
+  assert.equal(
+    connectionTargetKey({ connection_mode: "network", network_host: "FluidNC.LOCAL", network_telnet_port: "23" }),
+    "network:fluidnc.local:23",
+  );
+  assert.equal(connectionTargetKey("serial:\\\\.\\com7:115200"), "serial:COM7:115200");
+  assert.equal(connectionTargetKey("network:[FE80::1]:23"), "network:fe80::1:23");
+
+  const ch = channelTargetKeys({
+    mode: "serial",
+    serialPort: "\\\\.\\com4",
+    baudrate: 115200,
+    networkHost: "Laser.LOCAL",
+    telnetPort: 23,
+  });
+  assert.equal(ch.serialKey, "serial:COM4:115200");
+  assert.equal(ch.networkKey, "network:laser.local:23");
+
+  const mem = {};
+  const storage = {
+    getItem: (k) => (k in mem ? mem[k] : null),
+    setItem: (k, v) => { mem[k] = String(v); },
+  };
+  storage.setItem(
+    WORKSPACE_LIMITS_KEY,
+    JSON.stringify({
+      targets: {
+        "serial:com5:115200": { hardware: { x: 200, y: 180 }, manual: {}, updated_at: 100 },
+        "serial:\\\\.\\COM5:115200": { hardware: { x: 300 }, manual: { y: 250 }, updated_at: 200 },
+      },
+    }),
+  );
+  const loaded = readRawLocalWorkspaceLimitsStore(storage);
+  assert.deepEqual(Object.keys(loaded.targets), ["serial:COM5:115200"]);
+  assert.equal(loaded.targets["serial:COM5:115200"].hardware.x, 300);
+  assert.equal(loaded.targets["serial:COM5:115200"].hardware.y, 180);
+  assert.equal(loaded.targets["serial:COM5:115200"].manual.y, 250);
+});

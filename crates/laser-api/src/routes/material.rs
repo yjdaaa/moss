@@ -131,6 +131,7 @@ impl ApiService {
             "laser_max_power": recommendation.params.laser_max_power,
             "feed_rate": recommendation.params.feed_rate,
             "passes": recommendation.params.passes,
+            "pixel_size_mm": recommendation.params.pixel_size_mm,
         });
         if let Some(title) = recommendation.params.title() {
             result["title"] = serde_json::Value::String(title.to_owned());

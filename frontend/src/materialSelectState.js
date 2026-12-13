@@ -7,6 +7,22 @@ export const CUSTOM_OPTION_VALUE = "__custom__";
 export const CUSTOM_OPTION_LABEL = "自定义…";
 export const MATERIAL_LIBRARY_CHANNEL = "laser-material-library-v1";
 
+/**
+ * 跟踪 `/api/system/info` 的 `material_write_generation`：
+ * - 首轮只记录基线，不触发刷新；
+ * - 后续仅当有效数字代数变化时返回 `{ next, changed: true }`；
+ * - 缺省或非数字（旧后端 / 未鉴权局域网）保持基线不变。
+ */
+export function advanceMaterialWriteGeneration(prevGen, rawNextGen) {
+  if (typeof rawNextGen !== "number" || !Number.isFinite(rawNextGen)) {
+    return { next: prevGen, changed: false };
+  }
+  if (prevGen === null || prevGen === undefined) {
+    return { next: rawNextGen, changed: false };
+  }
+  return { next: rawNextGen, changed: rawNextGen !== prevGen };
+}
+
 export function notifyMaterialsUpdated(ChannelImpl = globalThis.BroadcastChannel) {
   try {
     if (typeof ChannelImpl === "function") {

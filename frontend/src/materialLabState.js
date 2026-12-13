@@ -4,6 +4,7 @@
  */
 
 import { approvalPendingMessage, isApprovalRequiredResponse } from "./approvalState.js";
+import { wizardPatternMatchesSelection } from "./calibrationWizard.js";
 import { findRegisteredMachine } from "./linkCheck.js";
 import { thicknessesEqual } from "./materialSelectState.js";
 
@@ -639,7 +640,36 @@ export function checkMatrixFitsWorkspace(dimensions, workspaceLimits, { testType
   return { ok: true, widthMm, heightMm };
 }
 
-/** 标定矩阵生成输入快照签名，用于判定修改参数后矩阵预览是否已过期（仅纳入当前测试类型与选中坐标轴真正用到的字段）。 */
+/** 材料实验室机器上下文签名（有效幅面、运动参数、填充设置、连接目标），用于矩阵与向导图案过期判定。 */
+export function wizardPatternContextSignature({
+  workArea = "",
+  motionSig = "",
+  fillSig = "",
+  targetKey = "",
+} = {}) {
+  return JSON.stringify([
+    String(workArea || "").trim(),
+    String(motionSig || "").trim(),
+    String(fillSig || "").trim(),
+    String(targetKey || "").trim(),
+  ]);
+}
+
+/** 判定向导测试图案是否已过期：材料 / 厚度失配，或机器幅面 / 运动参数 / 填充设置 / 连接目标变化均标过期。 */
+export function isWizardPatternStale({
+  pattern,
+  material,
+  thickness,
+  savedContextSig = "",
+  currentContextSig = "",
+} = {}) {
+  if (!pattern?.wizard_pattern) return false;
+  if (!wizardPatternMatchesSelection(pattern, material, thickness)) return true;
+  if (savedContextSig && savedContextSig !== currentContextSig) return true;
+  return false;
+}
+
+/** 标定矩阵生成输入快照签名，用于判定修改参数或切换机器 / 幅面 / 运动 / 填充设置后矩阵预览是否已过期。 */
 export function matrixInputSignature({
   material = "",
   thickness = "",
@@ -660,8 +690,21 @@ export function matrixInputSignature({
   passesMax = 3,
   labels = true,
   laserClass = DEFAULT_LASER_CLASS,
+  workArea = "",
+  motionSig = "",
+  fillSig = "",
+  targetKey = "",
 } = {}) {
   const normMode = mode === "cut" ? "cut" : mode === "outline" ? "outline" : "raster";
+  const hasMachineCtx = Boolean(
+    String(workArea || "").trim()
+    || String(motionSig || "").trim()
+    || String(fillSig || "").trim()
+    || String(targetKey || "").trim(),
+  );
+  const ctxTail = hasMachineCtx
+    ? [wizardPatternContextSignature({ workArea, motionSig, fillSig, targetKey })]
+    : [];
   if (testType === "interval") {
     return JSON.stringify([
       String(material).trim(),
@@ -672,6 +715,7 @@ export function matrixInputSignature({
       Number(intervalMax),
       Number(intervalCount),
       Boolean(labels),
+      ...ctxTail,
     ]);
   }
   if (testType === "card") {
@@ -684,6 +728,7 @@ export function matrixInputSignature({
       Number(rows),
       Number(cols),
       Boolean(labels),
+      ...ctxTail,
     ]);
   }
   const uses = (axis) => xAxis === axis || yAxis === axis;
@@ -705,6 +750,7 @@ export function matrixInputSignature({
     uses("passes") ? Number(passesMin) : null,
     uses("passes") ? Number(passesMax) : null,
     Boolean(labels),
+    ...ctxTail,
   ]);
 }
 

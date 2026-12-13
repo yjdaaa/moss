@@ -11,15 +11,18 @@ import {
 } from "./deviceConnection.js";
 import {
   applyMaterialLayer,
-  localSettingsToStore,
+  diffFillSettingsPatch,
+  localSettingsPatchToStore,
   machineMotionPayload,
   materialLayerFromRecommendation,
   materialLayerPayload,
   materialLayerSaveRequest,
+  mergeWriteFillSettings,
+  normalizeFillSettings,
   readFillSettings,
   readMachineMotionStore,
   resolveMachineMotionForTarget,
-  writeFillSettings,
+  subscribeFillSettingsUpdated,
 } from "./fillOptions.js";
 import {
   applyMachineCalibrationToFillSettings,
@@ -33,7 +36,6 @@ import {
   resetManualWorkspaceLimits,
   saveFramingShapeSetting,
   saveTargetMachineCalibration,
-  stripMachineCalibrationFromFillSettings,
 } from "./machineProfileSync.js";
 import { notifyMaterialsUpdated } from "./materialSelectState.js";
 
@@ -52,6 +54,8 @@ export function useLaserMachineCalibration(target) {
   const [materialApplied, rawSetMaterialApplied] = useState([]);
   const fillSettingsRef = useRef(fillSettings);
   const materialAppliedRef = useRef(materialApplied);
+  const lastSyncedLocalFillRef = useRef(readFillSettings());
+  const writingLocalFillRef = useRef(false);
   fillSettingsRef.current = fillSettings;
   materialAppliedRef.current = materialApplied;
 
@@ -90,14 +94,25 @@ export function useLaserMachineCalibration(target) {
   const updateFillSettings = useCallback(
     (next) => {
       const prev = fillSettingsRef.current;
-      fillSettingsRef.current = next;
-      rawSetFillSettings(next);
-      const toStore = localSettingsToStore(next, readFillSettings(), materialAppliedRef.current);
-      writeFillSettings(
-        isMachineProfilesHydrated() ? stripMachineCalibrationFromFillSettings(toStore) : toStore,
-      );
-      if (isMachineCalibrationChanged(prev, next) && canEditMachineProfiles()) {
-        pendingCalibrationRef.current = { settings: next, target: targetRef.current };
+      const normalizedNext = normalizeFillSettings(next);
+      fillSettingsRef.current = normalizedNext;
+      rawSetFillSettings(normalizedNext);
+      const patch = localSettingsPatchToStore(prev, normalizedNext, materialAppliedRef.current);
+      if (isMachineProfilesHydrated()) {
+        delete patch.accelerationMmS2;
+        delete patch.scanOffsetMm;
+        delete patch.scanOffsetTable;
+      }
+      if (Object.keys(patch).length > 0) {
+        writingLocalFillRef.current = true;
+        try {
+          lastSyncedLocalFillRef.current = mergeWriteFillSettings(patch);
+        } finally {
+          writingLocalFillRef.current = false;
+        }
+      }
+      if (isMachineCalibrationChanged(prev, normalizedNext) && canEditMachineProfiles()) {
+        pendingCalibrationRef.current = { settings: normalizedNext, target: targetRef.current };
         if (calibrationSaveTimerRef.current !== null) clearTimeout(calibrationSaveTimerRef.current);
         calibrationSaveTimerRef.current = setTimeout(() => {
           flushPendingCalibration();
@@ -106,6 +121,22 @@ export function useLaserMachineCalibration(target) {
     },
     [flushPendingCalibration],
   );
+
+  useEffect(() => subscribeFillSettingsUpdated((incomingLocal) => {
+    if (writingLocalFillRef.current) return;
+    const changes = diffFillSettingsPatch(lastSyncedLocalFillRef.current, incomingLocal);
+    lastSyncedLocalFillRef.current = incomingLocal;
+    for (const key of materialAppliedRef.current) {
+      delete changes[key];
+    }
+    if (isMachineProfilesHydrated()) {
+      delete changes.accelerationMmS2;
+      delete changes.scanOffsetMm;
+      delete changes.scanOffsetTable;
+    }
+    if (Object.keys(changes).length === 0) return;
+    setFillSettings((prev) => normalizeFillSettings({ ...prev, ...changes }));
+  }), [setFillSettings]);
 
   const [machineMotionStore, setMachineMotionStore] = useState(() => readMachineMotionStore());
   useEffect(() => {
@@ -196,6 +227,7 @@ export function useLaserMachineCalibration(target) {
     setMaterialLayer(layer);
     if (layer && layer.key !== materialLayerKeyRef.current) {
       materialLayerKeyRef.current = layer.key;
+      lastSyncedLocalFillRef.current = readFillSettings();
       const next = applyMaterialLayer(
         readFillSettingsWithMachineCalibration(readFillSettings, targetRef.current),
         layer,
@@ -209,6 +241,7 @@ export function useLaserMachineCalibration(target) {
     setMaterialLayer(null);
     if (materialLayerKeyRef.current) {
       materialLayerKeyRef.current = "";
+      lastSyncedLocalFillRef.current = readFillSettings();
       setFillSettings(readFillSettingsWithMachineCalibration(readFillSettings, targetRef.current));
       setMaterialApplied([]);
     }

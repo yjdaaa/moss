@@ -479,6 +479,11 @@ impl ApiService {
                 store.list_recent(laser_runtime::RecordKind::Workflow, 15),
             )
         });
+        let material_write_generation = if include_mcp_details {
+            Some(materials::combined_material_write_generation())
+        } else {
+            None
+        };
         http_json(
             200,
             success(serde_json::json!({
@@ -505,6 +510,7 @@ impl ApiService {
                 "active_job_count": active_job_count,
                 "pending_approval_sig": pending_approval_sig,
                 "ai_preview_sig": ai_preview_sig,
+                "material_write_generation": material_write_generation,
                 "actual_port": actual,
                 "preferred_port": preferred,
                 "is_fallback": actual != preferred,
