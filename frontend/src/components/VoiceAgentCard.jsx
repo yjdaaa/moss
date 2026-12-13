@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from "react";
 import { Square } from "lucide-react";
-import { voiceApi } from "../voiceApi.js";
+import { VOICE_STRICT_CHANGED_EVENT, voiceApi } from "../voiceApi.js";
 import { agentErrorText, agentView, formDirty, savedNoteText } from "../voiceState.js";
 import { showConfirm } from "../appDialog.js";
 import { SaveBar, VoiceGroup, useVoiceSurfaceVisible } from "./VoiceLayout.jsx";
@@ -25,7 +25,7 @@ export function shouldSyncAgentFormOnPoll({
   return !formDirty(saved, config);
 }
 
-export default function VoiceAgentCard({ active = true }) {
+export default function VoiceAgentCard({ active = true, strictEnabled = undefined } = {}) {
   const [saved, setSaved] = useState(EMPTY);
   const [config, setConfig] = useState(EMPTY);
   const [info, setInfo] = useState({});
@@ -197,7 +197,19 @@ export default function VoiceAgentCard({ active = true }) {
     }
   };
 
-  const view = agentView({ ...info, configured: saved.enabled });
+  useEffect(() => {
+    const onStrictChanged = (event) => {
+      if (typeof event?.detail?.enabled !== "boolean") return;
+      const nextEnabled = event.detail.enabled;
+      setInfo((prev) => ({ ...(prev || {}), strict_mode: nextEnabled }));
+      if (loadedRef.current) void refreshRef.current(true);
+    };
+    window.addEventListener(VOICE_STRICT_CHANGED_EVENT, onStrictChanged);
+    return () => window.removeEventListener(VOICE_STRICT_CHANGED_EVENT, onStrictChanged);
+  }, []);
+
+  const effectiveStrict = typeof strictEnabled === "boolean" ? strictEnabled : Boolean(info.strict_mode);
+  const view = agentView({ ...info, strict_mode: effectiveStrict, configured: saved.enabled });
   const platformCopy = agentPlatformCopy();
   const detected = info?.detected && typeof info.detected === "object" ? info.detected : {};
   const hasCodex = Boolean(config.codex_executable.trim() || detected.codex_executable);
@@ -223,7 +235,7 @@ export default function VoiceAgentCard({ active = true }) {
         CLI 仍可能读取工作目录外的文件，请指定专用工作目录，切勿指向 MOSS 数据或密钥目录。
       </div>
       {loadError && <div className="voice-hint voice-hint--bad" role="alert">{loadError}</div>}
-      {loaded && saved.enabled && !info.strict_mode && (
+      {loaded && saved.enabled && !effectiveStrict && (
         <div className="voice-hint voice-hint--warn" role="alert">
           严格模式当前未开启，Agent 不会运行：请先打开页面顶部的「严格模式」开关。
         </div>

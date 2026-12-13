@@ -593,6 +593,74 @@ export function machineMotionPayload(settings, stored) {
   return Object.keys(motion).length ? { machine_motion: motion } : {};
 }
 
+/** 标定向导清除工时校准后广播的 window 事件名（常驻工作台 / 画板监听刷新工时说明）。 */
+export const TIME_CALIBRATION_CHANGED_EVENT = "moss:time-calibration-changed";
+
+/** 广播工时校准变更事件。 */
+export function dispatchTimeCalibrationChanged(detail = {}) {
+  if (typeof window === "undefined" || typeof window.dispatchEvent !== "function") return;
+  try {
+    window.dispatchEvent(new CustomEvent(TIME_CALIBRATION_CHANGED_EVENT, { detail }));
+  } catch {
+    // 非浏览器环境忽略
+  }
+}
+
+/** 清除工时校准后，把已生成的 `time_estimate` 对象回退到未校准的原始估算值。 */
+export function stripTimeCalibrationFromEstimate(estimate) {
+  if (!estimate || typeof estimate !== "object" || !estimate.calibration) return estimate;
+  const { calibration: _ignoredCal, raw_estimated_seconds: rawSeconds, ...rest } = estimate;
+  const raw = Number(rawSeconds);
+  if (Number.isFinite(raw) && raw > 0) {
+    const secs = Number(raw.toFixed(1));
+    return {
+      ...rest,
+      estimated_seconds: secs,
+      estimated_minutes: Number((secs / 60).toFixed(2)),
+    };
+  }
+  return rest;
+}
+
+/** 清除工时校准后，把画板状态行里旧的“已按最近 N 次实际用时校准（…）”说明移除。 */
+export function stripTimeCalibrationFromStatus(statusText) {
+  if (typeof statusText !== "string" || !statusText) return statusText;
+  return statusText
+    .replace(/；已按最近\s*\d+\s*次实际用时校准（[^）]*）/g, "")
+    .replace(/已按最近\s*\d+\s*次实际用时校准（[^）]*）(?:；)?/g, "")
+    .trim();
+}
+
+/** 清除工时校准后，同步更新画板已缓存预览结果中的 `artifacts.time_estimate` 与 `job_summary` 预计时间。 */
+export function stripTimeCalibrationFromDrawResult(resultEnvelope) {
+  const rec = resultEnvelope?.result;
+  const est = rec?.artifacts?.time_estimate;
+  if (!est?.calibration) return resultEnvelope;
+  const nextEst = stripTimeCalibrationFromEstimate(est);
+  const nextArtifacts = { ...rec.artifacts, time_estimate: nextEst };
+  let nextDrawLab = rec.draw_lab;
+  if (nextDrawLab?.job_summary && typeof nextDrawLab.job_summary === "object") {
+    const secs = Number(nextEst.estimated_seconds);
+    nextDrawLab = {
+      ...nextDrawLab,
+      job_summary: {
+        ...nextDrawLab.job_summary,
+        ...(Number.isFinite(secs) && secs > 0
+          ? { estimated_seconds: secs, estimated_display: `${secs.toFixed(1)} 秒` }
+          : {}),
+      },
+    };
+  }
+  return {
+    ...resultEnvelope,
+    result: {
+      ...rec,
+      artifacts: nextArtifacts,
+      ...(nextDrawLab ? { draw_lab: nextDrawLab } : {}),
+    },
+  };
+}
+
 /** 工时自校准说明（r40）：`time_estimate.calibration` 存在时返回“已按最近 N 次实际用时校准”。 */
 export function timeCalibrationNote(estimate) {
   const cal = estimate && typeof estimate === "object" ? estimate.calibration : null;

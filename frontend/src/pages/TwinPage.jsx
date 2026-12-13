@@ -39,6 +39,9 @@ import {
   resolveTwinHasZAxis,
   resolveTwinSafetySwitchStatus,
   resolveTwinChannelSyncState,
+  validateManualTravelInput,
+  mergePendingTravelPatch,
+  removePendingTravelField,
   describeMachinePeripherals,
   MAX_XY_TRAVEL_MM,
   buildTwinConnectionPayload,
@@ -309,9 +312,12 @@ export function TwinPage({ onNavigate, connectionStatus, setConnectionStatus, on
     }
   }, [commitManualWorkspaceLimits]);
 
+  const [travelInputError, setTravelInputError] = useState({ x: "", y: "" });
+
   useEffect(() => {
     flushPendingTravelSave();
     setTravelDraft({ x: null, y: null });
+    setTravelInputError({ x: "", y: "" });
   }, [connTargetKey, flushPendingTravelSave]);
 
   useEffect(() => () => flushPendingTravelSave(), [flushPendingTravelSave]);
@@ -327,20 +333,30 @@ export function TwinPage({ onNavigate, connectionStatus, setConnectionStatus, on
     }
     pendingTravelSaveRef.current = null;
     setTravelDraft({ x: null, y: null });
+    setTravelInputError({ x: "", y: "" });
     void commitManualWorkspaceLimits(patch, readUnifiedConnection());
   }, [commitManualWorkspaceLimits]);
   const handleManualTravelInput = useCallback((axis, raw) => {
     if (!canEditMachineProfiles()) return;
     setTravelDraft((prev) => ({ ...prev, [axis]: raw }));
     const field = axis === "x" ? "x_travel_mm" : "y_travel_mm";
-    const trimmed = String(raw ?? "").trim();
-    if (trimmed === "") {
-      pendingTravelSaveRef.current = { patch: { [field]: null }, target: readUnifiedConnection() };
-    } else {
-      const num = Number(trimmed);
-      if (!Number.isFinite(num) || num < 20 || num > MAX_XY_TRAVEL_MM) return;
-      pendingTravelSaveRef.current = { patch: { [field]: num }, target: readUnifiedConnection() };
+    const check = validateManualTravelInput(raw, { minMm: 20, maxMm: MAX_XY_TRAVEL_MM });
+    if (!check.ok) {
+      setTravelInputError((prev) => ({ ...prev, [axis]: check.error }));
+      pendingTravelSaveRef.current = removePendingTravelField(pendingTravelSaveRef.current, field);
+      if (!pendingTravelSaveRef.current && travelSaveTimerRef.current !== null) {
+        clearTimeout(travelSaveTimerRef.current);
+        travelSaveTimerRef.current = null;
+      }
+      return;
     }
+    setTravelInputError((prev) => (prev[axis] ? { ...prev, [axis]: "" } : prev));
+    pendingTravelSaveRef.current = mergePendingTravelPatch(
+      pendingTravelSaveRef.current,
+      readUnifiedConnection(),
+      field,
+      check.value,
+    );
     if (travelSaveTimerRef.current !== null) clearTimeout(travelSaveTimerRef.current);
     travelSaveTimerRef.current = setTimeout(() => {
       flushPendingTravelSave();
@@ -354,6 +370,7 @@ export function TwinPage({ onNavigate, connectionStatus, setConnectionStatus, on
     }
     pendingTravelSaveRef.current = null;
     setTravelDraft({ x: null, y: null });
+    setTravelInputError({ x: "", y: "" });
     const res = await resetManualWorkspaceLimits(readUnifiedConnection());
     setWorkspaceLimitsStore(readWorkspaceLimitsStore());
     if (!res.ok && !res.skipped) {
@@ -1869,7 +1886,7 @@ export function TwinPage({ onNavigate, connectionStatus, setConnectionStatus, on
                     onChange={(e) => handleManualTravelInput("x", e.target.value)}
                     onBlur={() => {
                       flushPendingTravelSave();
-                      setTravelDraft((prev) => ({ ...prev, x: null }));
+                      if (!travelInputError.x) setTravelDraft((prev) => ({ ...prev, x: null }));
                     }}
                     className="text-input"
                     aria-label="X 轴可调行程 (mm)"
@@ -1887,7 +1904,7 @@ export function TwinPage({ onNavigate, connectionStatus, setConnectionStatus, on
                     onChange={(e) => handleManualTravelInput("y", e.target.value)}
                     onBlur={() => {
                       flushPendingTravelSave();
-                      setTravelDraft((prev) => ({ ...prev, y: null }));
+                      if (!travelInputError.y) setTravelDraft((prev) => ({ ...prev, y: null }));
                     }}
                     className="text-input"
                     aria-label="Y 轴可调行程 (mm)"
@@ -1898,6 +1915,17 @@ export function TwinPage({ onNavigate, connectionStatus, setConnectionStatus, on
                   <b>{limitsSourceLabel}</b>
                 </div>
               </div>
+              {travelInputError.x || travelInputError.y ? (
+                <div className="twin-bounds-alert" id="twin-travel-input-error" role="alert">
+                  <AlertTriangle size={15} />
+                  <span>
+                    {[
+                      travelInputError.x ? `X 轴：${travelInputError.x}` : "",
+                      travelInputError.y ? `Y 轴：${travelInputError.y}` : "",
+                    ].filter(Boolean).join("；")}
+                  </span>
+                </div>
+              ) : null}
               {limitsExceedWarning ? (
                 <div className="twin-bounds-alert" id="twin-limits-exceed-warning" role="alert">
                   <AlertTriangle size={15} />

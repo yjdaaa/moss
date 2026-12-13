@@ -268,6 +268,27 @@ export function formatFramingStatus(res, width, height) {
   return `走边框未完成：${errMsg}`;
 }
 
+/** 与后端 `crates/laser-api/src/draw_state.rs::FORM_KEYS` 保持一致的画板持久化配置键。 */
+export const DRAW_BACKEND_CONFIG_KEYS = Object.freeze([
+  "material",
+  "thickness_mm",
+  "width_mm",
+  "height_mm",
+  "image_strategy",
+  "vector_style",
+  "image_mode",
+  "line_interval_scale",
+  "halftone_cell_mm",
+  "halftone_angle_deg",
+  "gray_min_power_percent",
+  "vector_simplify_factor",
+  "custom_params",
+  "custom_power",
+  "custom_feed",
+  "custom_passes",
+  "selected_only",
+]);
+
 /**
  * 画板表单默认值（2026-11-05；2026-11-11 互通升级）：
  * 优先从 `laserLab.*` 读画板自己的记忆；若画板尚未保存过任何设备地址/串口，自动回退复用雕刻工作台已填好的 `laser-forge-*` 连接参数。
@@ -306,6 +327,11 @@ export function readDrawDefaultForm(...args) {
     port: conn.port,
     baudrate: conn.baudrate,
     vector_simplify_factor: read("laserLab.vector_simplify_factor") || "3",
+    custom_params: read("laserLab.custom_params") === "true" ? "true" : "false",
+    custom_power: read("laserLab.custom_power") || "40",
+    custom_feed: read("laserLab.custom_feed") || "1500",
+    custom_passes: read("laserLab.custom_passes") || "1",
+    selected_only: read("laserLab.selected_only") === "true" ? "true" : "false",
   };
 }
 

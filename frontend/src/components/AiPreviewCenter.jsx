@@ -39,7 +39,7 @@ import { externalMachineBusyReason, isExternalMachineBusy } from "../state/hardw
 import { formatDryRunConfirmNotice } from "../laserBenchPrompt.js";
 import { OriginBadge, inferOriginKind } from "./OriginBadge.jsx";
 import { SendOverlay } from "./SendOverlay.jsx";
-import { voiceApi } from "../voiceApi.js";
+import { VOICE_STRICT_CHANGED_EVENT, voiceApi } from "../voiceApi.js";
 import { applyJobPoll, markStopRequested, jobSafetyNotice, startJobPolling } from "../approvalJobMonitor.js";
 
 /**
@@ -295,6 +295,16 @@ export function AiPreviewCenter({
         .catch(() => setStrict(null));
     }
   }, [pending, shown?.workflow_id, failure, busy]);
+
+  useEffect(() => {
+    const onStrictChanged = (event) => {
+      if (typeof event?.detail?.enabled === "boolean") {
+        setStrict(event.detail.enabled);
+      }
+    };
+    window.addEventListener(VOICE_STRICT_CHANGED_EVENT, onStrictChanged);
+    return () => window.removeEventListener(VOICE_STRICT_CHANGED_EVENT, onStrictChanged);
+  }, []);
 
   // 刀路预览图：只在预览图路径变化时重新加载（同一任务的记录刷新不重复下载）
   const shownPreviewPath = shown ? workflowDetails(shown).previewPath : null;

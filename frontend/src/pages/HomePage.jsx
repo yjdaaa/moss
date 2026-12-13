@@ -161,7 +161,7 @@ export function HomePage({
     () => resolveTextStyle(readLocal("laser-forge-text-style", "outline")).style
   );
   // 对刀起点（r48）：后端全局设置，工作台与语音共用；手机连电脑时只改本次
-  const { origin: textOrigin, setOrigin: setTextOrigin } = useTextOrigin();
+  const { origin: textOrigin, setOrigin: setTextOrigin, readOnly: textOriginReadOnly } = useTextOrigin();
   const sendInFlightRef = useRef(false);
   const exportInFlightRef = useRef(false);
   const currentConnectionTarget = {
@@ -184,6 +184,7 @@ export function HomePage({
     saveLayerOptionsToMaterial,
     maxWidthMm,
     maxHeightMm,
+    canEditProfiles,
     motionPayload,
     framingShape,
     handleFramingShapeChange,
@@ -1620,6 +1621,7 @@ export function HomePage({
                 engraveRouteReadOnly={engraveRouteReadOnly}
                 textOrigin={textOrigin}
                 setTextOrigin={setTextOrigin}
+                textOriginReadOnly={textOriginReadOnly}
                 fillSettings={fillSettings}
                 updateFillSettings={handleFillSettingsChange}
                 textUsesFill={textUsesFill}
@@ -1727,6 +1729,7 @@ export function HomePage({
           overlayStatus={overlayStatus}
           framingShape={framingShape}
           setFramingShape={handleFramingShapeChange}
+          framingShapeReadOnly={!canEditProfiles}
           connectionForm={connectionForm}
           connectionStatus={connectionStatus}
           dryRunEnabled={dryRunStatus ? Boolean(dryRunStatus.enabled) : undefined}

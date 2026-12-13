@@ -505,6 +505,8 @@ impl ApiService {
                 "laser_dry_run_ttl_seconds": laser_device::DRY_RUN_TTL_SECS,
                 "machine_profiles": machine_profiles,
                 "laser_framing_shape": self.framing_shape().as_str(),
+                "laser_engrave_route": self.engrave_route().as_str(),
+                "laser_text_origin": self.text_origin().as_str(),
                 "verified_connection_target_key": verified_target_key,
                 "verified_connection_capabilities": verified_capabilities,
                 "laser_connected": laser_connected,

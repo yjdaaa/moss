@@ -22,6 +22,7 @@ export function isVoiceCenterAvailable() {
 }
 
 export const VOICE_BUILTIN_STATUS_EVENT = "moss:voice-builtin-status";
+export const VOICE_STRICT_CHANGED_EVENT = "moss:voice-strict-changed";
 
 const BUILTIN_STATUS_COMMANDS = new Set([
   "voice_builtin_status",
@@ -297,6 +298,20 @@ export const voiceApi = {
     if (action === "start") signalAlertEvent({ type: "watch", what: "models" });
     return result;
   },
-  // 严格模式开关：写运行目录 .env，开与关都立即生效（n27）
-  strictSet: (enabled, confirmed) => invokeVoice("voice_strict_set", { enabled, confirmed }),
+  // 严格模式开关：写运行目录 .env，开与关都立即生效（n27），同步广播给常驻卡片与预览弹窗
+  strictSet: async (enabled, confirmed) => {
+    const res = await invokeVoice("voice_strict_set", { enabled, confirmed });
+    if (typeof window !== "undefined" && typeof window.dispatchEvent === "function") {
+      try {
+        window.dispatchEvent(
+          new CustomEvent(VOICE_STRICT_CHANGED_EVENT, {
+            detail: { enabled: Boolean(res?.enabled ?? enabled) },
+          }),
+        );
+      } catch {
+        // 非浏览器环境忽略
+      }
+    }
+    return res;
+  },
 };

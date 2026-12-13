@@ -8,6 +8,7 @@ import { showAlert } from "./appDialog.js";
 import { isReadOnlyReferenceClient } from "./authSession.js";
 import {
   DEFAULT_ENGRAVE_ROUTE,
+  ENGRAVE_ROUTES,
   ENGRAVE_ROUTE_EVENT,
   engraveRouteFromResponse,
   engraveRouteSaveOutcome,
@@ -26,6 +27,16 @@ function broadcast(route) {
   } catch (_error) {
     // 非浏览器环境：只记住值
   }
+}
+
+/** 从 `/api/system/info` 全局轮询响应同步雕刻路线（多窗口联动；值变化且无在途保存时广播）。 */
+export function syncEngraveRouteFromSystemInfo(rawRoute) {
+  if (!ENGRAVE_ROUTES.includes(rawRoute)) return false;
+  if (pendingSaves === 0 && rawRoute !== lastKnownRoute) {
+    broadcast(rawRoute);
+    return true;
+  }
+  return false;
 }
 
 /** 从后端读一次；读到新值时广播给本窗口内的其他开关。失败返回 null。 */

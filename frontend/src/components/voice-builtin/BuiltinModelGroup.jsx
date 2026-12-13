@@ -59,7 +59,7 @@ import {
   voiceErrorText,
 } from "../../voiceState.js";
 import { restartEffect } from "./shared.js";
-import { remoteCacheKey, REMOTE_MODELS_CACHE } from "./remoteModelsCache.js";
+import { clearRemoteModelsCacheByUrl, remoteCacheKey, REMOTE_MODELS_CACHE } from "./remoteModelsCache.js";
 
 /** 编辑地址 / 密钥时自动读取模型列表前的停手时间 */
 const MODELS_AUTO_FETCH_DEBOUNCE_MS = 1000;
@@ -916,6 +916,7 @@ function BuiltinModelGroup({ section, builtin }) {
               ...form,
               ...(shouldActivate ? { active_profile: "default" } : {}),
             };
+      const submittedKey = String(form.api_key || "").trim();
       const next = await voiceApi.builtinModelsSave({ [section]: sectionPayload(section, submitForm) });
       const nextEntry = next.models?.[section];
       const nextHasProfiles = Array.isArray(nextEntry?.profiles);
@@ -926,6 +927,12 @@ function BuiltinModelGroup({ section, builtin }) {
       setEditingId(savedPid);
       prevActiveIdRef.current = nextEntry?.active_id || activeId;
       const nextForm = nextHasProfiles ? builtinModelForm(section, nextEntry, savedPid) : builtinModelForm(section, nextEntry);
+      if (submittedKey) {
+        clearRemoteModelsCacheByUrl(form.url);
+        if (nextForm.url && nextForm.url !== form.url) {
+          clearRemoteModelsCacheByUrl(nextForm.url);
+        }
+      }
       setStatus(next);
       setForm(nextForm);
       const savedProfileObj = nextHasProfiles ? nextEntry.profiles.find((p) => p.id === savedPid) || null : null;
@@ -1026,6 +1033,9 @@ function BuiltinModelGroup({ section, builtin }) {
         : await voiceApi.builtinModelsSave({}, [section]);
       fetchSeq.current += 1;
       REMOTE_MODELS_CACHE.delete(currentCacheKey);
+      clearRemoteModelsCacheByUrl(form.url);
+      if (selectedProfile?.url) clearRemoteModelsCacheByUrl(selectedProfile.url);
+      if (entry?.url) clearRemoteModelsCacheByUrl(entry.url);
       const nextEntry = next.models?.[section];
       const nextPid = nextEntry?.active_id || "default";
       lastPresetSnapshotRef.current = "";

@@ -4,6 +4,13 @@
 
 ## [Unreleased]
 
+### 修复语音中心卡片、过程记录、审批红标、远程模型列表与雕刻路线等 5 类显示滞后（2026-12-13）
+
+- **现象**：视觉理解 / 长期记忆卡片常驻后不随状态刷新；在偏好设置清空过程记录后底下仍显示「听录音」并报 404；家居审批与顶栏红标、严格模式提示、唤醒词卡片滞后数秒，声纹下拉只显示裸设备编号；换 API 密钥后模型列表仍是旧账号；雕刻路线与文字起点多窗口不联动，画板重启丢自定义功率速度，清工时校准后旧说明不刷新。
+- **根因与修复**：卡片重新显示与关键状态签名变化时静默刷新（未保存输入不被冲掉）；过程记录变更派发 `moss:process-trace-changed`；审批与严格模式操作后立即广播；声纹会话附带设备备注名；提交密钥或删除供应商时清对应模型缓存；`/api/system/info` 增 `laser_engrave_route` / `laser_text_origin`，只读端起点标“只读 · 仅本次”且不被冲回；画板持久化补存自定义参数与 `selectedOnly`；孪生手填行程合并提交；清除工时校准后广播刷新。
+- **验证**：每项先写修前失败的测试（`frontend/tests/syncLagFixes.test.mjs` 与 Rust 声纹名、系统信息字段测试）；`node scripts/verify.mjs --finish` 全部通过（2180 项 Rust 测试、724 项前端单测、浏览器测试、回环 E2E 与本机快更）。未实机验证。
+- **关联**：`frontend/src/components/{VoiceVisionCard,VoiceContextCard,ProcessTraceSection,VoiceHomeApprovalCard,VoiceWakeWordCard,VoicePluginsCard}.jsx`、`frontend/src/components/voice-builtin/{LiveDebugTraces.jsx,remoteModelsCache.js}`、`frontend/src/{useTextOrigin,useEngraveRoute,processTrace}.js`、`crates/laser-api/src/{draw_state,routes/system}.rs`、`crates/moss-voice-host/src/builtin/speaker.rs`。
+
 ### 修复 Jev 加工反馈界面显示就绪而后端用不上、家居保存白名单后残留无法批准的待批单（2026-12-13）
 
 - **现象**：语音中心切到 DeepSeek 对话或只配了自定义中转时仍显示“加工反馈已就绪”，实际 `/api/feedback` 拿不到密钥静默退回本地规则，多处写死“固定 1.13”；家居保存所选设备或关闭语音控制后，顶栏与审批中心一直挂着一条批准按钮置灰的待批单，家居卡开关状态显示反了。

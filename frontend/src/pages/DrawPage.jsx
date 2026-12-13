@@ -73,11 +73,14 @@ import {
 } from "../registrationState.js";
 import { framingOutline } from "../aiPreviewState.js";
 import {
+  TIME_CALIBRATION_CHANGED_EVENT,
   fillResultNote,
   fillSettingsPayload,
   fillSettingsSignature,
   rasterScanPayload,
   rasterScanSignature,
+  stripTimeCalibrationFromDrawResult,
+  stripTimeCalibrationFromStatus,
   timeEstimateNote,
 } from "../fillOptions.js";
 import { isDrawReferenceElement } from "../drawReference.js";
@@ -105,6 +108,7 @@ import {
   validateLayerParams,
 } from "../drawLayers.js";
 import {
+  DRAW_BACKEND_CONFIG_KEYS,
   buildDrawFramingPayload,
   checkDerivedDrawAdoption,
   drawFeedbackInputs,
@@ -131,20 +135,7 @@ import {
   validateDrawDimensions,
 } from "../drawConnection.js";
 
-const BACKEND_CONFIG_KEYS = [
-  "material",
-  "thickness_mm",
-  "width_mm",
-  "height_mm",
-  "image_strategy",
-  "vector_style",
-  "image_mode",
-  "line_interval_scale",
-  "halftone_cell_mm",
-  "halftone_angle_deg",
-  "gray_min_power_percent",
-  "vector_simplify_factor",
-];
+const BACKEND_CONFIG_KEYS = DRAW_BACKEND_CONFIG_KEYS;
 const CONFIG_KEYS = BACKEND_CONFIG_KEYS;
 const EXCALIDRAW_LANG_CODE = "zh-CN";
 
@@ -230,10 +221,40 @@ export function DrawPage({
   const [canUndoClear, setCanUndoClear] = useState(false);
   const [previewSnap, setPreviewSnap] = useState(null);
   const [confirmOpen, setConfirmOpen] = useState(false);
-  const [customParams, setCustomParams] = useState(false);
-  const [customPower, setCustomPower] = useState("40");
-  const [customFeed, setCustomFeed] = useState("1500");
-  const [customPasses, setCustomPasses] = useState("1");
+  // 自定义功率 / 速度 / 遍数与「只刻选中图形」并入持久化 form（localStorage + /api/draw/state），重启恢复后预览不误报过期
+  const customParams = form.custom_params === true || form.custom_params === "true";
+  const customPower = String(form.custom_power ?? "40");
+  const customFeed = String(form.custom_feed ?? "1500");
+  const customPasses = String(form.custom_passes ?? "1");
+  const setCustomParams = (next) => {
+    dirtyFormKeysRef.current.add("custom_params");
+    setForm((current) => {
+      const prev = current.custom_params === true || current.custom_params === "true";
+      const resolved = typeof next === "function" ? next(prev) : next;
+      return { ...current, custom_params: resolved ? "true" : "false" };
+    });
+  };
+  const setCustomPower = (next) => {
+    dirtyFormKeysRef.current.add("custom_power");
+    setForm((current) => ({
+      ...current,
+      custom_power: String(typeof next === "function" ? next(String(current.custom_power ?? "40")) : next),
+    }));
+  };
+  const setCustomFeed = (next) => {
+    dirtyFormKeysRef.current.add("custom_feed");
+    setForm((current) => ({
+      ...current,
+      custom_feed: String(typeof next === "function" ? next(String(current.custom_feed ?? "1500")) : next),
+    }));
+  };
+  const setCustomPasses = (next) => {
+    dirtyFormKeysRef.current.add("custom_passes");
+    setForm((current) => ({
+      ...current,
+      custom_passes: String(typeof next === "function" ? next(String(current.custom_passes ?? "1")) : next),
+    }));
+  };
   const [repeatSend, setRepeatSend] = useState(() => createRepeatSendState(safeBrowserStorage()));
   const {
     fillSettings,
@@ -252,8 +273,16 @@ export function DrawPage({
     framingShape,
     handleFramingShapeChange,
   } = useLaserMachineCalibration(form);
-  // 只刻选中的图形（矢量模式）：选区变化计入预览签名
-  const [selectedOnly, setSelectedOnly] = useState(false);
+  // 只刻选中的图形（矢量模式）：选区变化计入预览签名，开关本身随表单持久化
+  const selectedOnly = form.selected_only === true || form.selected_only === "true";
+  const setSelectedOnly = (next) => {
+    dirtyFormKeysRef.current.add("selected_only");
+    setForm((current) => {
+      const prev = current.selected_only === true || current.selected_only === "true";
+      const resolved = typeof next === "function" ? next(prev) : next;
+      return { ...current, selected_only: resolved ? "true" : "false" };
+    });
+  };
   const [selectionKey, setSelectionKey] = useState("");
   const [hasSceneImages, setHasSceneImages] = useState(() => hasSceneImageElements(initialScene?.elements));
   const [canvasElements, setCanvasElements] = useState(() => initialScene?.elements || []);
@@ -266,8 +295,16 @@ export function DrawPage({
   const [featuresTick, setFeaturesTick] = useState(0);
   useEffect(() => {
     const onFeatures = () => setFeaturesTick((n) => n + 1);
+    const onTimeCalibrationChanged = () => {
+      setResult((prev) => stripTimeCalibrationFromDrawResult(prev));
+      setStatus((prev) => stripTimeCalibrationFromStatus(prev));
+    };
     window.addEventListener(MACHINE_FEATURES_EVENT, onFeatures);
-    return () => window.removeEventListener(MACHINE_FEATURES_EVENT, onFeatures);
+    window.addEventListener(TIME_CALIBRATION_CHANGED_EVENT, onTimeCalibrationChanged);
+    return () => {
+      window.removeEventListener(MACHINE_FEATURES_EVENT, onFeatures);
+      window.removeEventListener(TIME_CALIBRATION_CHANGED_EVENT, onTimeCalibrationChanged);
+    };
   }, []);
   const layersMembership = resolveDrawLayersMembership(layersState, canvasElements);
   const hasAssignedLayers = layersMembership.hasAssignedLayers;
@@ -2103,6 +2140,7 @@ export function DrawPage({
           summaryAllowsSend={summaryAllowsSend}
           framingShape={framingShape}
           setFramingShape={handleFramingShapeChange}
+          framingShapeReadOnly={!canEditProfiles}
           motionPayload={motionPayload}
           workArea={{ width_mm: maxWidthMm, height_mm: maxHeightMm }}
           setStatus={setStatus}

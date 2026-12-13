@@ -1,7 +1,7 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import { FlaskConical, Plus, Trash2 } from "lucide-react";
 import { showConfirm } from "../appDialog.js";
-import { voiceApi } from "../voiceApi.js";
+import { VOICE_BUILTIN_STATUS_EVENT, voiceApi } from "../voiceApi.js";
 import {
   CLOUD_VENDOR_PRESETS,
   activeVendorPresetId,
@@ -15,12 +15,39 @@ import {
   visionSourcePatch,
   visionRuntimeText,
 } from "../voiceState.js";
-import { SaveBar, VoiceGroup, focusVoiceGroup } from "./VoiceLayout.jsx";
+import { SaveBar, VoiceGroup, focusVoiceGroup, useVoiceSurfaceVisible } from "./VoiceLayout.jsx";
 import { AdvancedFold } from "./voice-builtin/AdvancedFold.jsx";
 
 const defaults = { enabled: false, url: "", model: "", use_dialog_llm: false, keep_in_history: false, local_model: "", active_profile: "" };
 
-export default function VoiceVisionCard() {
+/** 提取会影响视觉理解状态摘要与可用性的内置语音状态签名（大模型 / Colab / 本地模型安装态）。 */
+export function visionBuiltinSignal(builtinStatus) {
+  if (!builtinStatus || typeof builtinStatus !== "object") return "";
+  const llm = builtinStatus.models?.llm || {};
+  const colab = builtinStatus.local?.colab || {};
+  const localModels = Array.isArray(builtinStatus.local?.models)
+    ? builtinStatus.local.models.map((item) => `${item?.id || ""}:${Boolean(item?.installed)}:${item?.state || ""}`).join("|")
+    : "";
+  return JSON.stringify({
+    llm: [llm.active_id || "", llm.url || "", llm.model || "", Boolean(llm.configured), Boolean(llm.key_set)],
+    colab: [Boolean(colab.active), Boolean(colab.enabled), colab.url || "", colab.llm_model || ""],
+    localModels,
+  });
+}
+
+export default function VoiceVisionCard({ status: builtinStatus = null } = {}) {
+  const surfaceVisible = useVoiceSurfaceVisible();
+  const [eventBuiltinStatus, setEventBuiltinStatus] = useState(null);
+  useEffect(() => {
+    if (builtinStatus) return undefined;
+    const onStatus = (event) => {
+      if (event?.detail?.status) setEventBuiltinStatus(event.detail.status);
+    };
+    window.addEventListener(VOICE_BUILTIN_STATUS_EVENT, onStatus);
+    return () => window.removeEventListener(VOICE_BUILTIN_STATUS_EVENT, onStatus);
+  }, [builtinStatus]);
+  const effectiveBuiltinStatus = builtinStatus || eventBuiltinStatus;
+  const statusSignal = visionBuiltinSignal(effectiveBuiltinStatus);
   const [saved, setSaved] = useState(defaults);
   const [config, setConfig] = useState(defaults);
   const [profiles, setProfiles] = useState([]);
@@ -79,8 +106,28 @@ export default function VoiceVisionCard() {
   draftSnapshotRef.current = draftSnapshot;
   const saveRef = useRef(null);
   const mountedRef = useRef(true);
+  const loadedRef = useRef(false);
+  const dirtyRef = useRef(dirty);
+  dirtyRef.current = dirty;
+  const busyRef = useRef(busy || testing);
+  busyRef.current = busy || testing;
+  const editingIdRef = useRef(editingId);
+  editingIdRef.current = editingId;
+  const statusSignalRef = useRef(statusSignal);
+  statusSignalRef.current = statusSignal;
+  const lastSyncedSignalRef = useRef(statusSignal);
+  const wasVisibleRef = useRef(surfaceVisible);
+  const refreshInFlightRef = useRef(false);
 
-  const apply = (state, opts = {}) => {
+  const applyReadOnly = useCallback((state) => {
+    setReady(!!state.ready);
+    setDialog(state.dialog_llm || { configured: false, url: "", model: "" });
+    setColabOverride(state.colab_override || { active: false, url: "", model: "" });
+    setLocalModels(Array.isArray(state.local_models) ? state.local_models : []);
+    setRuntime(state.local_runtime || null);
+  }, []);
+
+  const apply = useCallback((state, opts = {}) => {
     const nextProfiles = Array.isArray(state.profiles) ? state.profiles : [];
     const activePid = state.active_id || state.active_profile || nextProfiles[0]?.id || "";
     const activeProf = nextProfiles.find((p) => p.id === activePid) || nextProfiles[0] || null;
@@ -110,20 +157,70 @@ export default function VoiceVisionCard() {
     setSaved(nextSaved);
     setConfig(nextConfig);
     setHasKey(activeProf ? Boolean(activeProf.key_set) : Boolean(state.key_configured));
-    setReady(!!state.ready);
-    setDialog(state.dialog_llm || { configured: false, url: "", model: "" });
-    setColabOverride(state.colab_override || { active: false, url: "", model: "" });
-    setLocalModels(Array.isArray(state.local_models) ? state.local_models : []);
-    setRuntime(state.local_runtime || null);
+    applyReadOnly(state);
     setClearKey(false);
     setKeyValue("");
+    loadedRef.current = true;
     setLoaded(true);
-  };
+  }, [applyReadOnly]);
+
+  const refreshSilent = useCallback(async () => {
+    if (refreshInFlightRef.current || busyRef.current) return;
+    refreshInFlightRef.current = true;
+    try {
+      const state = await voiceApi.visionStatus();
+      if (!mountedRef.current) return;
+      setLoadError("");
+      if (dirtyRef.current || busyRef.current) {
+        applyReadOnly(state);
+      } else {
+        apply(state, { preserveEditingId: editingIdRef.current });
+      }
+    } catch {
+      // 静默刷新不冲掉当前提示
+    } finally {
+      refreshInFlightRef.current = false;
+    }
+  }, [apply, applyReadOnly]);
+  const refreshSilentRef = useRef(refreshSilent);
+  refreshSilentRef.current = refreshSilent;
+
   useEffect(() => {
     mountedRef.current = true;
-    voiceApi.visionStatus().then((state) => { if (mountedRef.current) apply(state); }).catch((e) => { if (mountedRef.current) setLoadError(e.message); });
+    voiceApi.visionStatus().then((state) => {
+      if (!mountedRef.current) return;
+      lastSyncedSignalRef.current = statusSignalRef.current;
+      apply(state);
+    }).catch((e) => {
+      if (mountedRef.current) setLoadError(e.message);
+    });
     return () => { mountedRef.current = false; };
-  }, []);
+  }, [apply]);
+
+  // 卡片常驻：切回可见或 builtin 大模型 / Colab / 本地视觉模型安装态变化时静默刷新；有未保存草稿时只刷新只读状态
+  useEffect(() => {
+    if (!surfaceVisible) {
+      wasVisibleRef.current = false;
+      return undefined;
+    }
+    const justBecameVisible = !wasVisibleRef.current;
+    wasVisibleRef.current = true;
+    const signalChanged = Boolean(statusSignal) && statusSignal !== lastSyncedSignalRef.current;
+    if (loadedRef.current && (justBecameVisible || signalChanged)) {
+      lastSyncedSignalRef.current = statusSignal;
+      void refreshSilentRef.current();
+    }
+    const onVisibility = () => {
+      if (!document.hidden && loadedRef.current) {
+        void refreshSilentRef.current();
+      }
+    };
+    const canListenDoc = typeof document !== "undefined" && typeof document.addEventListener === "function";
+    if (canListenDoc) document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      if (canListenDoc) document.removeEventListener("visibilitychange", onVisibility);
+    };
+  }, [surfaceVisible, statusSignal]);
   // 本地视觉模型加载中时每 2 秒刷新一次运行状态（只更新状态，不覆盖正在编辑的表单；单飞 + 卸载清理 + 显式报错）
   useEffect(() => {
     if (runtime?.state !== "starting") return undefined;

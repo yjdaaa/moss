@@ -1425,6 +1425,94 @@ fn draw_state_recovers_corrupt_files_and_discards_connection_fields() {
     assert_eq!(backups, [r#"{"scene":42}"#, "{broken"]);
 }
 
+#[test]
+fn d5_system_info_includes_engrave_route_and_text_origin() {
+    let temp = tempfile::tempdir().unwrap();
+    let service = cors_test_service().with_runtime_path(temp.path().to_path_buf());
+
+    let (code, info_default) = desktop_request(&service, "GET", "/api/system/info", None, None);
+    assert_eq!(code, 200, "{info_default}");
+    assert_eq!(
+        info_default["result"]["laser_engrave_route"], "vector",
+        "默认雕刻路线应随 /api/system/info 返回：{info_default}"
+    );
+    assert_eq!(
+        info_default["result"]["laser_text_origin"], "center",
+        "默认文字对刀起点应随 /api/system/info 返回：{info_default}"
+    );
+
+    let (code, _) = desktop_request(
+        &service,
+        "POST",
+        "/api/engrave-route",
+        Some(&serde_json::json!({ "route": "image" })),
+        None,
+    );
+    assert_eq!(code, 200);
+    let (code, _) = desktop_request(
+        &service,
+        "POST",
+        "/api/text-origin",
+        Some(&serde_json::json!({ "origin": "lower_left" })),
+        None,
+    );
+    assert_eq!(code, 200);
+
+    let (code, info_updated) = desktop_request(&service, "GET", "/api/system/info", None, None);
+    assert_eq!(code, 200, "{info_updated}");
+    assert_eq!(info_updated["result"]["laser_engrave_route"], "image");
+    assert_eq!(info_updated["result"]["laser_text_origin"], "lower_left");
+
+    // 局域网只读客户端轮询 /api/system/info 同样能同步到最新雕刻路线与文字对刀起点
+    let lan_info = parse_json_response(&service.handle_http_with_ctx(
+        b"GET /api/system/info HTTP/1.1\r\nHost: 192.0.2.5:8080\r\n\r\n",
+        laser_contracts::CallerContext::Lan {
+            pairing_id: "lan-test".into(),
+        },
+    ));
+    assert_eq!(lan_info["result"]["laser_engrave_route"], "image");
+    assert_eq!(lan_info["result"]["laser_text_origin"], "lower_left");
+}
+
+#[test]
+fn d5_draw_state_persists_custom_params_and_selected_only() {
+    let temp = tempfile::tempdir().unwrap();
+    let runtime_path = temp.path().to_path_buf();
+    let service = cors_test_service().with_runtime_path(runtime_path.clone());
+
+    let (code, saved) = desktop_request(
+        &service,
+        "POST",
+        "/api/draw/state",
+        Some(&serde_json::json!({
+            "form": {
+                "material": "椴木",
+                "custom_params": "true",
+                "custom_power": "65",
+                "custom_feed": "1100",
+                "custom_passes": "3",
+                "selected_only": "true",
+            }
+        })),
+        None,
+    );
+    assert_eq!(code, 200, "{saved}");
+    assert_eq!(saved["result"]["form"]["custom_params"], "true", "{saved}");
+    assert_eq!(saved["result"]["form"]["custom_power"], "65", "{saved}");
+    assert_eq!(saved["result"]["form"]["custom_feed"], "1100", "{saved}");
+    assert_eq!(saved["result"]["form"]["custom_passes"], "3", "{saved}");
+    assert_eq!(saved["result"]["form"]["selected_only"], "true", "{saved}");
+
+    let restarted = cors_test_service().with_runtime_path(runtime_path);
+    let (code, reloaded) = desktop_request(&restarted, "GET", "/api/draw/state", None, None);
+    assert_eq!(code, 200, "{reloaded}");
+    assert_eq!(reloaded["result"]["form"]["custom_params"], "true");
+    assert_eq!(reloaded["result"]["form"]["custom_power"], "65");
+    assert_eq!(reloaded["result"]["form"]["custom_feed"], "1100");
+    assert_eq!(reloaded["result"]["form"]["custom_passes"], "3");
+    assert_eq!(reloaded["result"]["form"]["selected_only"], "true");
+}
+
 /// n105 完整过程记录：默认开（n213）；只有桌面（或无桌面会话时的本机回环）能开关、查看与清空，语音 / 局域网一律拒绝。
 #[test]
 fn process_trace_switch_status_and_clear_are_desktop_only() {

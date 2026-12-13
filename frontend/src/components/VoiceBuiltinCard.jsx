@@ -121,7 +121,7 @@ export function PrivateSettingsEntry({ status, active = true }) {
             </summary>
             <div className="voice-private-item-body">
               <PrivateItemDirtyScope itemKey={key} onDirtyChange={handleSubDirty}>
-                {key === "memory" && opened.has("memory") && <VoiceContextCard status={status} />}
+                {key === "memory" && opened.has("memory") && <VoiceContextCard active={active && openKeys.has("memory")} status={status} />}
                 {key === "plugins" && opened.has("plugins") && <VoicePluginsCard active={active && openKeys.has("plugins")} status={status} />}
                 {key === "speaker" && opened.has("speaker") && <VoiceSpeakerCard active={active && openKeys.has("speaker")} />}
                 {key === "home" && opened.has("home") && (

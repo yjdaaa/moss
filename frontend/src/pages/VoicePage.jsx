@@ -918,7 +918,7 @@ export function VoicePage({
                     <div className="voice-stack" id="voice-builtin-models-panel">
                       {/* 1 个总控台 + 3 个分区：云端与自建服务 → 本地模型与声音克隆 → 对话体验 */}
                       <BuiltinModelGroups builtin={builtin} />
-                      <VoiceVisionCard />
+                      <VoiceVisionCard status={builtinStatus} />
                       <BuiltinJevModelGroup builtin={builtin} />
                       {builtinStatus && (
                         <>
@@ -965,7 +965,10 @@ export function VoicePage({
                     </div>
                   )}
                   <VoiceMcpCard defaultOpen={false} active={activeTab === "features"} />
-                  <VoiceAgentCard active={activeTab === "features"} />
+                  <VoiceAgentCard
+                    active={activeTab === "features"}
+                    strictEnabled={typeof status.strict?.enabled === "boolean" ? status.strict.enabled : undefined}
+                  />
                 </div>
               </VoiceGroup>
             </div>

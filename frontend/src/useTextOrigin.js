@@ -8,6 +8,7 @@ import { showAlert } from "./appDialog.js";
 import { isReadOnlyReferenceClient } from "./authSession.js";
 import {
   DEFAULT_TEXT_ORIGIN,
+  TEXT_ORIGINS,
   TEXT_ORIGIN_EVENT,
   normalizeTextOrigin,
   textOriginFromResponse,
@@ -26,6 +27,16 @@ function broadcast(origin) {
   }
 }
 
+/** 从 `/api/system/info` 全局轮询响应同步文字对刀起点（多窗口联动；值变化且无在途保存时广播）。 */
+export function syncTextOriginFromSystemInfo(rawOrigin) {
+  if (!TEXT_ORIGINS.includes(rawOrigin)) return false;
+  if (pendingSaves === 0 && rawOrigin !== lastKnownOrigin) {
+    broadcast(rawOrigin);
+    return true;
+  }
+  return false;
+}
+
 /** 从后端读一次；读到新值时广播。失败返回 null。 */
 export async function fetchTextOrigin() {
   const res = await getJson("/api/text-origin");
@@ -39,6 +50,7 @@ export function useTextOrigin() {
   const readOnly = isReadOnlyReferenceClient();
   const [origin, setOriginState] = useState(() => lastKnownOrigin || DEFAULT_TEXT_ORIGIN);
   const originRef = useRef(origin);
+  const readOnlyOverriddenRef = useRef(false);
   useEffect(() => {
     originRef.current = origin;
   });
@@ -46,11 +58,15 @@ export function useTextOrigin() {
   useEffect(() => {
     let alive = true;
     const onOrigin = (event) => {
-      if (alive) setOriginState(normalizeTextOrigin(event?.detail?.origin));
+      if (!alive || (readOnly && readOnlyOverriddenRef.current)) return;
+      setOriginState(normalizeTextOrigin(event?.detail?.origin));
     };
     const refresh = () => {
+      if (readOnly && readOnlyOverriddenRef.current) return;
       fetchTextOrigin().then((next) => {
-        if (alive && next) setOriginState(next);
+        if (alive && next && !(readOnly && readOnlyOverriddenRef.current)) {
+          setOriginState(next);
+        }
       }).catch(() => {});
     };
     const onVisibility = () => {
@@ -66,14 +82,15 @@ export function useTextOrigin() {
       window.removeEventListener("focus", refresh);
       document.removeEventListener("visibilitychange", onVisibility);
     };
-  }, []);
+  }, [readOnly]);
 
   const setOrigin = useCallback(async (next) => {
     const target = normalizeTextOrigin(next);
     const previous = originRef.current;
     if (target === previous) return;
     if (readOnly) {
-      // 手机连电脑：只改这一次，请求里照样带上
+      // 手机 / 局域网只读：标记本地本次覆盖，防止 focus / 轮询把临时选择静默冲回电脑默认值
+      readOnlyOverriddenRef.current = true;
       setOriginState(target);
       return;
     }

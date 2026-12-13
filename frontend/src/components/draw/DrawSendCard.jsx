@@ -104,6 +104,7 @@ export function DrawSendCard({
   summaryAllowsSend,
   framingShape,
   setFramingShape,
+  framingShapeReadOnly = false,
   motionPayload,
   workArea = null,
   setStatus,
@@ -285,12 +286,21 @@ export function DrawSendCard({
             <span>先走边框</span>
           </button>
           {Array.isArray(result?.result?.artifacts?.frame_hull_mm) && result.result.artifacts.frame_hull_mm.length >= 3 ? (
-            <label className="checkbox-row wb-framing-shape" title="沿图形外轮廓（橡皮筋）走，而不是外接矩形">
+            <label
+              className="checkbox-row wb-framing-shape"
+              title={
+                framingShapeReadOnly
+                  ? "手机 / 局域网只读，请在电脑主窗口修改走边框方式"
+                  : "沿图形外轮廓（橡皮筋）走，而不是外接矩形"
+              }
+            >
               <input
                 type="checkbox"
                 id="draw-framing-hull"
                 checked={framingShape === "hull"}
+                disabled={framingShapeReadOnly}
                 onChange={(event) => {
+                  if (framingShapeReadOnly) return;
                   const next = event.target.checked ? "hull" : "box";
                   setFramingShape(next);
                 }}

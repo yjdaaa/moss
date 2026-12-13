@@ -5047,3 +5047,129 @@ fn c2_1_jev_feedback_status_matches_laser_api_across_relay_edit_and_deepseek_swi
     let api_only_ds = get_jev_status();
     assert_eq!(api_only_ds["configured"], false, "{api_only_ds}");
 }
+
+#[test]
+fn d3_speaker_manage_sessions_include_device_name() {
+    use std::io::{Read, Write};
+    use std::net::TcpStream;
+
+    let temp = tempfile::tempdir().unwrap();
+    let host =
+        Arc::new(laser_host::HostApplication::init_with_runtime_dir(Some(temp.path())).unwrap());
+    let ws_port = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let http_port = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let voice_settings = moss_voice::VoiceSettings {
+        builtin_ws_port: ws_port,
+        builtin_http_port: http_port,
+        ..Default::default()
+    };
+    moss_voice::settings::save(&temp.path().join("settings.json"), &voice_settings).unwrap();
+
+    let builtin = init(Some(host.clone())).0.unwrap();
+    let started = builtin.start().unwrap();
+    assert_eq!(started["running"], true);
+
+    // 预先登记并允许设备，再给它设置备注名；建立真实 WebSocket 会话后检查声纹会话列表是否带出备注名
+    let dev_id = "aa:bb:cc:dd:ee:01";
+    let client_id = "client-d3-speaker";
+    let registry = DbRegistry {
+        db: host.db.clone(),
+        host: host.clone(),
+        settings_file: builtin.settings_file(),
+        chat_log_enabled: builtin.debug_trace_enabled.clone(),
+        chat_log_epoch: builtin.chat_log_epoch.clone(),
+    };
+    let visit = DeviceVisit {
+        device_id: dev_id.into(),
+        client_id: client_id.into(),
+        model: "esp32".into(),
+        firmware_version: "1.0.0".into(),
+        ip: "127.0.0.1".into(),
+    };
+    assert_eq!(registry.seen(&visit).unwrap(), DeviceStatus::Pending);
+    builtin.set_device_status(dev_id, "allowed").unwrap();
+    builtin.rename_device(dev_id, "工作间小智").unwrap();
+    let token = {
+        let db = host.db.lock().unwrap();
+        db.get_secret("voice.builtin.device_token")
+            .unwrap()
+            .unwrap_or_default()
+    };
+
+    let mut stream = TcpStream::connect(("127.0.0.1", ws_port)).unwrap();
+    stream
+        .set_read_timeout(Some(std::time::Duration::from_secs(3)))
+        .unwrap();
+    let mut req = format!(
+        "GET /ws HTTP/1.1\r\n\
+         Host: 127.0.0.1:{ws_port}\r\n\
+         Upgrade: websocket\r\n\
+         Connection: Upgrade\r\n\
+         Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\
+         Sec-WebSocket-Version: 13\r\n\
+         Device-Id: {dev_id}\r\n\
+         Client-Id: {client_id}\r\n\
+         Protocol-Version: 1\r\n"
+    );
+    if !token.is_empty() {
+        req.push_str(&format!("Authorization: Bearer {token}\r\n"));
+    }
+    req.push_str("\r\n");
+    stream.write_all(req.as_bytes()).unwrap();
+    let mut resp_buf = [0u8; 512];
+    let n = stream.read(&mut resp_buf).unwrap();
+    let resp_text = String::from_utf8_lossy(&resp_buf[..n]);
+    assert!(
+        resp_text.starts_with("HTTP/1.1 101"),
+        "WebSocket 握手应成功：{resp_text}"
+    );
+
+    // 发送客户端 masked hello 文本帧（RFC 6455）
+    let hello = br#"{"type":"hello","version":1,"transport":"websocket","audio_params":{"format":"opus","sample_rate":16000,"channels":1,"frame_duration":60}}"#;
+    let mask = [0x12u8, 0x34, 0x56, 0x78];
+    let mut frame = Vec::with_capacity(8 + hello.len());
+    frame.push(0x81);
+    if hello.len() < 126 {
+        frame.push(0x80 | (hello.len() as u8));
+    } else {
+        frame.push(0x80 | 126);
+        frame.extend_from_slice(&(hello.len() as u16).to_be_bytes());
+    }
+    frame.extend_from_slice(&mask);
+    for (i, b) in hello.iter().enumerate() {
+        frame.push(b ^ mask[i % 4]);
+    }
+    stream.write_all(&frame).unwrap();
+
+    // 等待会话登记进入 speaker_manage.sessions
+    let mut sessions = Vec::new();
+    for _ in 0..40 {
+        let view = builtin
+            .speaker_manage(&serde_json::json!({"action": "status"}))
+            .unwrap();
+        let arr = view["sessions"].as_array().cloned().unwrap_or_default();
+        if !arr.is_empty() {
+            sessions = arr;
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    assert_eq!(sessions.len(), 1, "应存在 1 条在线设备会话");
+    assert_eq!(sessions[0]["device_id"], dev_id);
+    assert_eq!(
+        sessions[0]["name"], "工作间小智",
+        "声纹会话列表必须附带设备备注名：{}",
+        sessions[0]
+    );
+
+    drop(stream);
+    builtin.stop();
+}

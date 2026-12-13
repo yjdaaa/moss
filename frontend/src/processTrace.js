@@ -1,5 +1,18 @@
 /** 完整过程记录（n105 / r55；2026-12-04 n213 起默认开）设置页的纯逻辑与文案。 */
 
+/** 偏好设置或对话记录页修改过程记录开关 / 目录 / 清空后派发的同步事件名。 */
+export const PROCESS_TRACE_CHANGED_EVENT = "moss:process-trace-changed";
+
+/** 广播完整过程记录变更事件，通知常驻面板刷新统计、列表与录音可用态。 */
+export function dispatchProcessTraceChanged(detail = {}) {
+  if (typeof window === "undefined" || typeof window.dispatchEvent !== "function") return;
+  try {
+    window.dispatchEvent(new CustomEvent(PROCESS_TRACE_CHANGED_EVENT, { detail }));
+  } catch {
+    // 非浏览器环境忽略
+  }
+}
+
 /** 字节数 → “12.3 MB”这类短文本。 */
 export function formatTraceBytes(bytes) {
   const value = Number(bytes) || 0;

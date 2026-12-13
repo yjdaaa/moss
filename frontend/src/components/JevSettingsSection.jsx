@@ -3,7 +3,7 @@ import { Link2, Eye, EyeOff, Trash2 } from "lucide-react";
 import { getJson, postJson } from "../api/client.js";
 import { showAlert, showConfirm } from "../appDialog.js";
 import { FoldHeader } from "./FoldHeader.jsx";
-import { VoiceGroup } from "./VoiceLayout.jsx";
+import { VoiceGroup, useVoiceSurfaceVisible } from "./VoiceLayout.jsx";
 import {
   DEFAULT_JEV_DECISIONS_URL,
   DEFAULT_JEV_MODEL,
@@ -46,6 +46,7 @@ export function JevSettingsSection({ frame = "settings", onBusyChange = null, on
   const [testingJev, setTestingJev] = useState(false);
   const [jevSaveStatus, setJevSaveStatus] = useState("");
   const settingsFoldRef = useRef(null);
+  const surfaceVisible = useVoiceSurfaceVisible();
 
   const applyJevStatus = useCallback((jev) => {
     setJevMaskedKey(jev.masked_key || "");
@@ -56,22 +57,86 @@ export function JevSettingsSection({ frame = "settings", onBusyChange = null, on
     setJevReason(typeof jev.reason === "string" ? jev.reason : "");
   }, []);
 
-  useEffect(() => {
-    let alive = true;
-    getJson("/api/jev/status").then((res) => {
-      if (!alive) return;
+  const busy = savingJev || testingJev;
+  const jevDirty = jevEnabled !== savedJevEnabled || Boolean(jevApiKeyInput.trim());
+  const mountedRef = useRef(true);
+  const loadedRef = useRef(false);
+  const dirtyRef = useRef(jevDirty);
+  dirtyRef.current = jevDirty;
+  const busyRef = useRef(busy);
+  busyRef.current = busy;
+  const wasVisibleRef = useRef(surfaceVisible);
+  const refreshInFlightRef = useRef(false);
+  const builtinJevSig = frame === "voice" && builtin?.status?.jev
+    ? JSON.stringify([
+        builtin.status.jev.active_id || "",
+        Boolean(builtin.status.jev.key_set),
+        Boolean(builtin.status.jev.feedback_ready),
+        builtin.status.jev.feedback_model || "",
+        builtin.status.jev.feedback_source || "",
+        builtin.status.jev.feedback_reason || "",
+        Boolean(builtin.status.jev.openrouter_llm_key_set),
+      ])
+    : "";
+  const builtinJevSigRef = useRef(builtinJevSig);
+  builtinJevSigRef.current = builtinJevSig;
+  const lastSyncedJevSigRef = useRef(builtinJevSig);
+
+  const refreshJevStatus = useCallback(async ({ initial = false } = {}) => {
+    if (!initial && (refreshInFlightRef.current || busyRef.current)) return;
+    refreshInFlightRef.current = true;
+    try {
+      const res = await getJson("/api/jev/status");
+      if (!mountedRef.current) return;
       if (res.ok && res.data?.success) {
         const jev = res.data.result || {};
         const enabled = Boolean(jev.enabled);
-        setJevEnabled(enabled);
-        setSavedJevEnabled(enabled);
+        if (initial || !dirtyRef.current) {
+          setJevEnabled(enabled);
+          setSavedJevEnabled(enabled);
+        }
         applyJevStatus(jev);
+        loadedRef.current = true;
+        lastSyncedJevSigRef.current = builtinJevSigRef.current;
       }
-    });
-    return () => { alive = false; };
+    } finally {
+      refreshInFlightRef.current = false;
+    }
   }, [applyJevStatus]);
+  const refreshJevStatusRef = useRef(refreshJevStatus);
+  refreshJevStatusRef.current = refreshJevStatus;
 
-  const busy = savingJev || testingJev;
+  useEffect(() => {
+    mountedRef.current = true;
+    void refreshJevStatus({ initial: true });
+    return () => { mountedRef.current = false; };
+  }, [refreshJevStatus]);
+
+  // 语音中心常驻切回可见、builtin Jev 签名变化或窗口恢复可见时重拉 /api/jev/status（有未保存草稿时只刷新只读字段）
+  useEffect(() => {
+    if (!surfaceVisible) {
+      wasVisibleRef.current = false;
+      return undefined;
+    }
+    const justBecameVisible = !wasVisibleRef.current;
+    wasVisibleRef.current = true;
+    const sigChanged = Boolean(builtinJevSig) && builtinJevSig !== lastSyncedJevSigRef.current;
+    if (loadedRef.current && (justBecameVisible || sigChanged)) {
+      lastSyncedJevSigRef.current = builtinJevSig;
+      void refreshJevStatusRef.current();
+    }
+    const onVisibility = () => {
+      if (!document.hidden && loadedRef.current) {
+        void refreshJevStatusRef.current();
+      }
+    };
+    const canListenDoc = typeof document !== "undefined" && typeof document.addEventListener === "function";
+    if (canListenDoc) document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      if (canListenDoc) document.removeEventListener("visibilitychange", onVisibility);
+    };
+  }, [surfaceVisible, builtinJevSig]);
+
   useEffect(() => {
     onBusyChange?.(busy);
   }, [busy, onBusyChange]);
@@ -216,7 +281,6 @@ export function JevSettingsSection({ frame = "settings", onBusyChange = null, on
     setJevEnabled(savedJevEnabledRef.current);
   }, []);
 
-  const jevDirty = jevEnabled !== savedJevEnabled || Boolean(jevApiKeyInput.trim());
   useEffect(() => {
     onDraftChange?.(jevDirty);
     return () => onDraftChange?.(false);
@@ -227,9 +291,12 @@ export function JevSettingsSection({ frame = "settings", onBusyChange = null, on
     const header = settingsFoldRef.current?.querySelector(".ob-fold-toggle");
     if (!header) return undefined;
     const observer = new MutationObserver(() => {
-      if (header.getAttribute("data-open") === "false") {
+      const state = header.getAttribute("data-open");
+      if (state === "false") {
         setJevKeyVisible(false);
         setJevRevealedKey("");
+      } else if (state === "true" && loadedRef.current) {
+        void refreshJevStatusRef.current();
       }
     });
     observer.observe(header, { attributes: true, attributeFilter: ["data-open"] });

@@ -596,7 +596,7 @@ test("B1/B2/B4/B5/B6/B7/B8：界面组件 SSR 渲染与状态交互契约全覆�
     }
     const voicePageSrc = readFileSync(path.join(srcRoot, "pages/VoicePage.jsx"), "utf8");
     assert.match(voicePageSrc, /<VoiceMcpCard defaultOpen=\{false\} active=\{activeTab === "features"\} \/>/);
-    assert.match(voicePageSrc, /<VoiceAgentCard active=\{activeTab === "features"\} \/>/);
+    assert.match(voicePageSrc, /<VoiceAgentCard\s+active=\{activeTab === "features"\}\s+strictEnabled=\{[^}]+\}\s*\/>/);
     const agentSrc = readFileSync(path.join(srcRoot, "components/VoiceAgentCard.jsx"), "utf8");
     assert.match(agentSrc, /if \(loadedRef\.current && !document\.hidden\) void refreshRef\.current\(true\);/, "切回扩展标签时立即刷新一次 Agent 状态");
 

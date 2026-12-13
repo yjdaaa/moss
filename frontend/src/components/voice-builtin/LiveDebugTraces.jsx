@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { Download } from "lucide-react";
 import { showAlert, showChoice, showConfirm } from "../../appDialog.js";
+import { PROCESS_TRACE_CHANGED_EVENT, dispatchProcessTraceChanged } from "../../processTrace.js";
 import { exportFile, tauriInvoke } from "../../saveFile.js";
 import { voiceApi } from "../../voiceApi.js";
 import { VoiceGroup, useVoiceSurfaceVisible } from "../VoiceLayout.jsx";
@@ -328,9 +329,37 @@ function LiveDebugTracesInner({ builtin }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [liveSignature, surfaceVisible, headRetry]);
 
+  const builtinRef = useRef(builtin);
+  builtinRef.current = builtin;
+
+  const clearLoadedAudio = useCallback(() => {
+    pendingAutoPlayKeyRef.current = "";
+    audioElsRef.current.forEach((el) => {
+      try {
+        if (el && !el.paused) el.pause();
+      } catch {
+        // 忽略释放异常
+      }
+    });
+    setAudioUrls({});
+  }, []);
+
   useEffect(() => {
     void loadStats();
   }, [loadStats]);
+
+  // 偏好设置里切换过程记录开关、改目录或清空后，立即刷新统计、列表与录音可用状态
+  useEffect(() => {
+    const onProcessTraceChanged = (event) => {
+      if (event?.detail?.source === "live-debug-traces") return;
+      clearLoadedAudio();
+      void builtinRef.current?.refresh?.();
+      void loadStats();
+      void loadFirstPage(appliedQueryRef.current);
+    };
+    window.addEventListener(PROCESS_TRACE_CHANGED_EVENT, onProcessTraceChanged);
+    return () => window.removeEventListener(PROCESS_TRACE_CHANGED_EVENT, onProcessTraceChanged);
+  }, [clearLoadedAudio, loadFirstPage, loadStats]);
 
   const undoable = useUndoableDelete({
     idOf: (trace) => trace.id,
@@ -447,9 +476,11 @@ function LiveDebugTracesInner({ builtin }) {
     setSaving(true);
     try {
       await voiceApi.chatLogClearProcessTrace();
+      clearLoadedAudio();
       await builtin?.refresh?.();
       await loadStats();
       await loadFirstPage(appliedQuery);
+      dispatchProcessTraceChanged({ action: "clear", source: "live-debug-traces" });
       setFeedback("已清空过程记录与录音（对话文字记录保留）");
     } catch (error) {
       await showAlert(voiceErrorText(error), { title: "清空过程记录失败", tone: "error" });

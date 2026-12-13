@@ -36,6 +36,7 @@ export function WorkbenchTextTool({
   engraveRouteReadOnly = false,
   textOrigin,
   setTextOrigin,
+  textOriginReadOnly = false,
   fillSettings,
   updateFillSettings,
   textUsesFill,
@@ -110,9 +111,15 @@ export function WorkbenchTextTool({
             ))}
           </select>
         </label>
-        <label title={TEXT_ORIGIN_SHARED_HINT}>
+        <label
+          title={
+            textOriginReadOnly
+              ? "只读模式：改动仅对本次预览生效，不修改电脑默认对刀起点"
+              : TEXT_ORIGIN_SHARED_HINT
+          }
+        >
           <span className="wb-origin-label-row">
-            <span>对刀起点</span>
+            <span>{textOriginReadOnly ? "对刀起点（只读 · 仅本次）" : "对刀起点"}</span>
             <OriginBadge origin={textOrigin} />
           </span>
           <select

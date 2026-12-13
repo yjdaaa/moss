@@ -39,6 +39,8 @@ import {
   hydrateMachineProfilesFromSystemInfo,
 } from "./machineProfileSync.js";
 import { advanceMaterialWriteGeneration, notifyMaterialsUpdated } from "./materialSelectState.js";
+import { syncEngraveRouteFromSystemInfo } from "./useEngraveRoute.js";
+import { syncTextOriginFromSystemInfo } from "./useTextOrigin.js";
 import { useDeviceConnection } from "./useDeviceConnection.js";
 import { CyberBackground } from "./components/CyberBackground.jsx";
 import { AppDialogHost } from "./components/AppDialog.jsx";
@@ -610,6 +612,8 @@ function App() {
             : nextHints,
         );
         void hydrateMachineProfilesFromSystemInfo(result, { post: postJson });
+        syncEngraveRouteFromSystemInfo(result.laser_engrave_route);
+        syncTextOriginFromSystemInfo(result.laser_text_origin);
         const matGen = advanceMaterialWriteGeneration(
           materialWriteGenRef.current,
           result.material_write_generation,

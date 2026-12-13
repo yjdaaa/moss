@@ -118,6 +118,8 @@ export default function VoicePluginsCard({ active = true, status = null }) {
         status.models?.llm?.url,
         status.models?.llm?.model,
         status.models?.llm?.active_id,
+        Boolean(status.models?.llm?.key_set),
+        Boolean(status.models?.llm?.configured),
         status.timings?.[0]?.at_ms,
         status.timings?.[0]?.turn,
       ])

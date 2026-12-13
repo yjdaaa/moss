@@ -96,7 +96,7 @@ export default function VoiceSpeakerCard({ active = true }) {
     <div className="voice-form-grid">
     <label>姓名 <input className="text-input" value={name} maxLength={64} onChange={e=>setName(e.target.value)} disabled={busy||data?.enrollment?.active}/></label>
     <label>采集设备 <select className="select-input text-input" value={session} onChange={e=>setSession(e.target.value)} disabled={busy||data?.enrollment?.active}>
-      <option value="">选择当前会话</option>{data?.sessions?.map(row=><option key={JSON.stringify([row.device_id,row.session_id])} value={JSON.stringify([row.device_id,row.session_id])}>{row.device_id}</option>)}
+      <option value="">选择当前会话</option>{data?.sessions?.map(row=>{const name=String(row.name||"").trim();return <option key={JSON.stringify([row.device_id,row.session_id])} value={JSON.stringify([row.device_id,row.session_id])}>{name?`${name} (${row.device_id})`:row.device_id}</option>;})}
     </select></label>
     </div>
     <button type="button" className="btn btn-ghost" disabled={busy||!activeTarget||!name.trim()||data?.enrollment?.active} onClick={begin}>开始三段登记</button>

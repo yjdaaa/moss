@@ -6,7 +6,12 @@ import { showAlert, showConfirm } from "../appDialog.js";
 import { isReadOnlyReferenceClient } from "../authSession.js";
 import { shouldShowExportSettings } from "../exportSettings.js";
 import { tauriInvoke } from "../saveFile.js";
-import { PROCESS_TRACE_CONFIRM, processTraceSummary } from "../processTrace.js";
+import {
+  PROCESS_TRACE_CHANGED_EVENT,
+  PROCESS_TRACE_CONFIRM,
+  dispatchProcessTraceChanged,
+  processTraceSummary,
+} from "../processTrace.js";
 
 /**
  * 偏好设置 → “完整过程记录”（2026-11-22 用户决定，技术书 n105 / 融合技术书 r55）。2026-12-04（n213）起默认开启；关着时 MOSS
@@ -46,10 +51,18 @@ function ProcessTracePanel({ hasVoice = true }) {
   }, [call]);
 
   useEffect(() => {
-    if (busy) return;
+    if (busy) return undefined;
     const refresh = () => { void call({}).catch(() => setStatus(null)); };
+    const onTraceChanged = (event) => {
+      if (event?.detail?.source === "process-trace-section") return;
+      refresh();
+    };
     window.addEventListener("focus", refresh);
-    return () => window.removeEventListener("focus", refresh);
+    window.addEventListener(PROCESS_TRACE_CHANGED_EVENT, onTraceChanged);
+    return () => {
+      window.removeEventListener("focus", refresh);
+      window.removeEventListener(PROCESS_TRACE_CHANGED_EVENT, onTraceChanged);
+    };
   }, [busy, call]);
 
   const directoryCommand = async (command) => {
@@ -58,7 +71,16 @@ function ProcessTracePanel({ hasVoice = true }) {
     requestSeq.current += 1;
     try {
       const result = await tauriInvoke()(command);
-      if (command !== "pick_process_trace_dir" || result !== null) await call({});
+      if (command !== "pick_process_trace_dir" || result !== null) {
+        const next = await call({});
+        if (command !== "open_process_trace_dir") {
+          dispatchProcessTraceChanged({
+            action: command === "reset_process_trace_dir" ? "reset_dir" : "pick_dir",
+            status: next,
+            source: "process-trace-section",
+          });
+        }
+      }
     } catch (error) {
       await showAlert(String(error?.message ?? error), { title: "保存位置设置失败", tone: "error" });
     } finally {
@@ -82,7 +104,13 @@ function ProcessTracePanel({ hasVoice = true }) {
       if (!(res.ok && res.data?.success)) {
         throw new Error(res.data?.result || res.error || "保存失败");
       }
-      await call({});
+      const next = await call({});
+      dispatchProcessTraceChanged({
+        action: "toggle",
+        enabled: Boolean(next?.enabled ?? checked),
+        status: next,
+        source: "process-trace-section",
+      });
     } catch (error) {
       await showAlert(String(error?.message ?? error), { title: "完整过程记录设置失败", tone: "error" });
     } finally {
@@ -101,7 +129,12 @@ function ProcessTracePanel({ hasVoice = true }) {
     if (!ok) return;
     setBusy(true);
     try {
-      await call({ action: "clear" });
+      const next = await call({ action: "clear" });
+      dispatchProcessTraceChanged({
+        action: "clear",
+        status: next,
+        source: "process-trace-section",
+      });
     } catch (error) {
       await showAlert(String(error?.message ?? error), { title: "清空过程记录失败", tone: "error" });
     } finally {

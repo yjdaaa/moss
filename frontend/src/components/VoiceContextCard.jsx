@@ -1,8 +1,8 @@
-import React, { useCallback, useEffect, useState } from "react";
-import { voiceApi } from "../voiceApi.js";
+import React, { useCallback, useEffect, useRef, useState } from "react";
+import { VOICE_BUILTIN_STATUS_EVENT, voiceApi } from "../voiceApi.js";
 import { showConfirm } from "../appDialog.js";
 import { SOURCE_LABEL, VOICE_MEMORY_CHANGED_EVENT, scopeLabel, scopeOptions } from "../voiceContextState.js";
-import { useVoiceDirty } from "./VoiceLayout.jsx";
+import { useVoiceDirty, useVoiceSurfaceVisible } from "./VoiceLayout.jsx";
 import { useUndoableDelete } from "./useUndoableDelete.js";
 
 // 无感合一版语音记忆面板（技术书 n50）：
@@ -89,7 +89,39 @@ function MemoryItemRow({ row, multiScope, busy, onEdit, onDelete, onDraftDirtyCh
   );
 }
 
-export default function VoiceContextCard() {
+/** 提取会影响长期记忆范围、开关与提取状态的内置语音签名（设备列表 / 大模型 / Colab / 记忆开关）。 */
+export function contextBuiltinSignal(builtinStatus) {
+  if (!builtinStatus || typeof builtinStatus !== "object") return "";
+  const devices = Array.isArray(builtinStatus.devices)
+    ? builtinStatus.devices.map((d) => `${d?.device_id || d?.id || ""}:${d?.name || ""}:${d?.status || ""}`).join("|")
+    : "";
+  const llm = builtinStatus.models?.llm || {};
+  const colab = builtinStatus.local?.colab || {};
+  const latestTrace = Array.isArray(builtinStatus.debug_traces) ? builtinStatus.debug_traces[0]?.id || "" : "";
+  return JSON.stringify({
+    devices,
+    memoryEnabled: Boolean(builtinStatus.memory_enabled),
+    llm: [llm.active_id || "", llm.model || "", Boolean(llm.configured), Boolean(llm.key_set)],
+    colab: [Boolean(colab.active), colab.llm_model || ""],
+    latestTrace,
+  });
+}
+
+export default function VoiceContextCard({ active = true, status: builtinStatus = null } = {}) {
+  const surfaceVisible = useVoiceSurfaceVisible();
+  const visible = Boolean(active && surfaceVisible);
+  const [eventBuiltinStatus, setEventBuiltinStatus] = useState(null);
+  useEffect(() => {
+    if (builtinStatus) return undefined;
+    const onStatus = (event) => {
+      if (event?.detail?.status) setEventBuiltinStatus(event.detail.status);
+    };
+    window.addEventListener(VOICE_BUILTIN_STATUS_EVENT, onStatus);
+    return () => window.removeEventListener(VOICE_BUILTIN_STATUS_EVENT, onStatus);
+  }, [builtinStatus]);
+  const effectiveBuiltinStatus = builtinStatus || eventBuiltinStatus;
+  const statusSignal = contextBuiltinSignal(effectiveBuiltinStatus);
+
   const [status, setStatus] = useState(null);
   const [rows, setRows] = useState([]);
   const [scopeKey, setScopeKey] = useState("");
@@ -109,21 +141,90 @@ export default function VoiceContextCard() {
       return next;
     });
   }, []);
-  useVoiceDirty(Boolean(newContent.trim()) || Object.keys(editingDirtyMap).length > 0);
+  const formDirty = Boolean(newContent.trim()) || Object.keys(editingDirtyMap).length > 0;
+  useVoiceDirty(formDirty);
+
+  const mountedRef = useRef(true);
+  const loadedRef = useRef(false);
+  const busyRef = useRef(busy);
+  busyRef.current = busy;
+  const formDirtyRef = useRef(formDirty);
+  formDirtyRef.current = formDirty;
+  const appliedQueryRef = useRef(appliedQuery);
+  appliedQueryRef.current = appliedQuery;
+  const statusSignalRef = useRef(statusSignal);
+  statusSignalRef.current = statusSignal;
+  const lastSyncedSignalRef = useRef(statusSignal);
+  const wasVisibleRef = useRef(visible);
+  const refreshInFlightRef = useRef(false);
 
   const loadAll = useCallback(async (searchText = "") => {
     const [nextStatus, listed] = await Promise.all([
       call("status"),
       call("list_all", searchText ? { query: searchText } : {}),
     ]);
+    if (!mountedRef.current) return;
     setStatus(nextStatus);
     setRows(Array.isArray(listed?.rows) ? listed.rows : []);
     setError("");
+    loadedRef.current = true;
   }, []);
 
-  useEffect(() => {
-    loadAll("").catch((e) => setError(e?.message || "无法读取记忆状态"));
+  const refreshSilent = useCallback(async () => {
+    if (refreshInFlightRef.current || busyRef.current) return;
+    refreshInFlightRef.current = true;
+    try {
+      if (formDirtyRef.current) {
+        const nextStatus = await call("status");
+        if (!mountedRef.current) return;
+        setStatus(nextStatus);
+        setError("");
+      } else {
+        await loadAll(appliedQueryRef.current);
+      }
+    } catch {
+      // 静默刷新失败保留现有界面状态
+    } finally {
+      refreshInFlightRef.current = false;
+    }
   }, [loadAll]);
+  const refreshSilentRef = useRef(refreshSilent);
+  refreshSilentRef.current = refreshSilent;
+
+  useEffect(() => {
+    mountedRef.current = true;
+    loadAll("").then(() => {
+      if (mountedRef.current) lastSyncedSignalRef.current = statusSignalRef.current;
+    }).catch((e) => {
+      if (mountedRef.current) setError(e?.message || "无法读取记忆状态");
+    });
+    return () => { mountedRef.current = false; };
+  }, [loadAll]);
+
+  // 卡片常驻：重新显示或设备 / 大模型 / 记忆状态签名变化时静默刷新；有未保存草稿时只刷新只读 status
+  useEffect(() => {
+    if (!visible) {
+      wasVisibleRef.current = false;
+      return undefined;
+    }
+    const justBecameVisible = !wasVisibleRef.current;
+    wasVisibleRef.current = true;
+    const signalChanged = Boolean(statusSignal) && statusSignal !== lastSyncedSignalRef.current;
+    if (loadedRef.current && (justBecameVisible || signalChanged)) {
+      lastSyncedSignalRef.current = statusSignal;
+      void refreshSilentRef.current();
+    }
+    const onVisibility = () => {
+      if (!document.hidden && loadedRef.current) {
+        void refreshSilentRef.current();
+      }
+    };
+    const canListenDoc = typeof document !== "undefined" && typeof document.addEventListener === "function";
+    if (canListenDoc) document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      if (canListenDoc) document.removeEventListener("visibilitychange", onVisibility);
+    };
+  }, [visible, statusSignal]);
 
   const act = async (work, doneText, { reloadQuery = appliedQuery } = {}) => {
     setBusy(true);

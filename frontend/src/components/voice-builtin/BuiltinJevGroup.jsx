@@ -3,6 +3,7 @@ import { FlaskConical, Trash2, ChevronDown, RefreshCw, Plus, Check } from "lucid
 import { showConfirm } from "../../appDialog.js";
 import { voiceApi } from "../../voiceApi.js";
 import { SaveBar, VoiceGroup } from "../VoiceLayout.jsx";
+import { clearRemoteModelsCacheByUrl } from "./remoteModelsCache.js";
 import { AdvancedFold } from "./AdvancedFold.jsx";
 import {
   CLOUD_VENDOR_PRESETS,
@@ -380,9 +381,13 @@ function BuiltinJevGroup({ builtin }) {
               is_creating_new: shouldActivate,
               ...(shouldActivate ? { active_profile: "default" } : {}),
             };
+      const submittedKey = String(form.api_key || "").trim();
       const next = await voiceApi.builtinModelsSave({
         jev: builtinJevSavePayload(status, submitForm, baseline),
       });
+      if (submittedKey) {
+        clearRemoteModelsCacheByUrl(form.url || DEFAULT_JEV_DECISIONS_URL);
+      }
       const nextHasProfiles = Array.isArray(next?.jev?.profiles);
       const savedPid = submitForm.profile_id || next?.jev?.active_id || "default";
       lastPresetSnapshotRef.current = "";
@@ -461,6 +466,7 @@ function BuiltinJevGroup({ builtin }) {
       const next = deletingSingleFromMany
         ? await voiceApi.builtinModelsSave({ jev: { delete_profile_id: selectedProfile.id } })
         : await voiceApi.builtinModelsSave({}, ["jev"]);
+      clearRemoteModelsCacheByUrl(selectedProfile?.url || form.url || DEFAULT_JEV_DECISIONS_URL);
       const nextHasProfiles = Array.isArray(next?.jev?.profiles);
       const nextPid = next?.jev?.active_id || "default";
       lastPresetSnapshotRef.current = "";

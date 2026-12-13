@@ -55,8 +55,11 @@ export default function VoiceWakeWordCard() {
   const surfaceVisible = useVoiceSurfaceVisible();
   const surfaceVisibleRef = useRef(surfaceVisible);
   surfaceVisibleRef.current = surfaceVisible;
+  const loadedRef = useRef(false);
+  const wasVisibleRef = useRef(surfaceVisible);
   useEffect(() => {
     mountedRef.current = true;
+    loadedRef.current = true;
     void refresh(true, false);
     return () => {
       mountedRef.current = false;
@@ -65,11 +68,29 @@ export default function VoiceWakeWordCard() {
     };
   }, [refresh]);
   useEffect(() => {
-    if (!surfaceVisible) return undefined;
+    if (!surfaceVisible) {
+      wasVisibleRef.current = false;
+      return undefined;
+    }
+    const justBecameVisible = !wasVisibleRef.current;
+    wasVisibleRef.current = true;
+    if (justBecameVisible && loadedRef.current && !document.hidden) {
+      void refresh(false, true);
+    }
     const timer = setInterval(() => {
       if (!document.hidden && surfaceVisibleRef.current) void refresh(false, true);
     }, 5000);
-    return () => clearInterval(timer);
+    const onVisibility = () => {
+      if (!document.hidden && surfaceVisibleRef.current && loadedRef.current) {
+        void refresh(false, true);
+      }
+    };
+    const canListenDoc = typeof document !== "undefined" && typeof document.addEventListener === "function";
+    if (canListenDoc) document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      clearInterval(timer);
+      if (canListenDoc) document.removeEventListener("visibilitychange", onVisibility);
+    };
   }, [surfaceVisible, refresh]);
   const run = async (work, done) => {
     setBusy(true); setError(""); setMessage("");

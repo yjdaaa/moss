@@ -10,7 +10,11 @@ import { isRemoteMode, readAuthToken } from "../../authSession.js";
 import { showAlert } from "../../appDialog.js";
 import { backendTargetMatchesLocal, connectionTargetKey } from "../../deviceConnection.js";
 import { effectiveTextStyle } from "../../engraveRoute.js";
-import { fillResultNote } from "../../fillOptions.js";
+import {
+  TIME_CALIBRATION_CHANGED_EVENT,
+  fillResultNote,
+  stripTimeCalibrationFromEstimate,
+} from "../../fillOptions.js";
 import { findRegisteredMachine, linkCheckTarget } from "../../linkCheck.js";
 import { pickThicknessForMaterial, subscribeMaterialsUpdated } from "../../materialSelectState.js";
 import { extractWorkflowInfo } from "../../state/statusNormalize.js";
@@ -250,8 +254,14 @@ export function useWorkbenchAssets({
     void startup.loadMaterials();
     void startup.loadRuntimeConfig();
     const unsubscribeMaterials = subscribeMaterialsUpdated(() => startupRef.current.loadMaterials());
+    const onTimeCalibrationChanged = () => {
+      setTimeEstimate((prev) => stripTimeCalibrationFromEstimate(prev));
+      setRecRefreshTick((n) => n + 1);
+    };
+    window.addEventListener(TIME_CALIBRATION_CHANGED_EVENT, onTimeCalibrationChanged);
     return () => {
       unsubscribeMaterials();
+      window.removeEventListener(TIME_CALIBRATION_CHANGED_EVENT, onTimeCalibrationChanged);
     };
   }, []);
 

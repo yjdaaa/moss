@@ -542,9 +542,10 @@ impl BuiltinVoice {
             .map_err(|_| internal("数据库锁失败"))?
             .list_voice_speakers()
             .map_err(|_| internal("读取声纹失败"))?;
-        let rows = {
+        let (rows, device_names) = {
             let db = self.host.db.lock().map_err(|_| internal("数据库锁失败"))?;
-            rows.into_iter()
+            let rows = rows
+                .into_iter()
                 .map(|row| {
                     let (summary, revision) = db
                         .voice_person_summary(&row.id)
@@ -556,7 +557,17 @@ impl BuiltinVoice {
                     value["memory_revision"] = Value::from(revision);
                     Ok(value)
                 })
-                .collect::<Result<Vec<_>, CenterError>>()?
+                .collect::<Result<Vec<_>, CenterError>>()?;
+            let names: std::collections::HashMap<String, String> = db
+                .voice_devices()
+                .unwrap_or_default()
+                .into_iter()
+                .filter_map(|d| {
+                    let trimmed = d.name.trim().to_owned();
+                    (!trimmed.is_empty()).then_some((d.device_id, trimmed))
+                })
+                .collect();
+            (rows, names)
         };
         let sessions = self
             .server
@@ -566,7 +577,17 @@ impl BuiltinVoice {
             .map(|s| s.active_device_sessions())
             .unwrap_or_default()
             .into_iter()
-            .map(|r| serde_json::json!({"device_id":r.device_id,"session_id":r.session_id}))
+            .map(|r| {
+                let name = device_names
+                    .get(&r.device_id)
+                    .map(String::as_str)
+                    .unwrap_or("");
+                serde_json::json!({
+                    "device_id": r.device_id,
+                    "name": name,
+                    "session_id": r.session_id,
+                })
+            })
             .collect::<Vec<_>>();
         let valid = self.identity.valid_calibration();
         let calibration = match (

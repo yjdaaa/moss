@@ -1,6 +1,20 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
+import { JOB_WAKEUP_EVENT } from "../api/client.js";
 import { voiceApi } from "../voiceApi.js";
 import { showConfirm } from "../appDialog.js";
+
+function notifyHomeApprovalChanged(action) {
+  if (typeof window === "undefined" || typeof window.dispatchEvent !== "function") return;
+  try {
+    window.dispatchEvent(
+      new CustomEvent(JOB_WAKEUP_EVENT, {
+        detail: { reason: "home_approval", action, source: "voice-home-approval-card" },
+      }),
+    );
+  } catch {
+    // 非浏览器环境忽略
+  }
+}
 
 export default function VoiceHomeApprovalCard({ active = true }) {
   const [items, setItems] = useState([]);
@@ -44,10 +58,18 @@ export default function VoiceHomeApprovalCard({ active = true }) {
     const timer = setInterval(() => {
       if (!document.hidden) void refresh(true);
     }, 5000);
+    const onApprovalWakeup = (event) => {
+      if (event?.detail?.source === "voice-home-approval-card") return;
+      void refresh(false);
+    };
+    window.addEventListener(JOB_WAKEUP_EVENT, onApprovalWakeup);
+    window.addEventListener("moss:approval-executed", onApprovalWakeup);
     return () => {
       pollSeqRef.current += 1;
       inFlightRef.current = false;
       clearInterval(timer);
+      window.removeEventListener(JOB_WAKEUP_EVENT, onApprovalWakeup);
+      window.removeEventListener("moss:approval-executed", onApprovalWakeup);
     };
   }, [active, refresh]);
   const cancel = async (item) => {
@@ -60,6 +82,7 @@ export default function VoiceHomeApprovalCard({ active = true }) {
       });
       if (!["rejected", "expired"].includes(result.status)) throw new Error("撤销状态未确认");
       setMessage("家居审批已撤销；不会自动发送设备命令。");
+      notifyHomeApprovalChanged("cancel");
       await refresh();
     } catch (e) { setError(e?.message || "撤销失败，请重新核对状态"); }
     finally { setBusy(""); }
@@ -71,8 +94,9 @@ export default function VoiceHomeApprovalCard({ active = true }) {
     try {
       const result=await voiceApi.homeApprovalApprove({approval_id:item.approval_id,digest:item.digest,confirmed:true});
       setMessage(result.outcome?.message || "请检查家居审批结果。");
+      notifyHomeApprovalChanged("approve");
       await refresh();
-    } catch (e) {setError(e?.message || "执行结果未确认，请刷新记录；不要重复请求。");await refresh();}
+    } catch (e) {setError(e?.message || "执行结果未确认，请刷新记录；不要重复请求。");notifyHomeApprovalChanged("approve_error");await refresh();}
     finally {setBusy("");}
   };
 const HOME_APPROVAL_STATUS_LABELS = {

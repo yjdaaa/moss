@@ -182,6 +182,7 @@ export function WorkbenchMonitorCard({
   overlayStatus,
   framingShape,
   setFramingShape,
+  framingShapeReadOnly = false,
   connectionForm,
   connectionStatus = null,
   dryRunEnabled = undefined,
@@ -469,13 +470,19 @@ export function WorkbenchMonitorCard({
                   {Array.isArray(currentWorkflow?.artifacts?.frame_hull_mm) && currentWorkflow.artifacts.frame_hull_mm.length >= 3 && (
                     <label
                       className="checkbox-row wb-framing-shape"
-                      title="勾选后沿图形外轮廓（橡皮筋）走，而不是外接矩形"
+                      title={
+                        framingShapeReadOnly
+                          ? "手机 / 局域网只读，请在电脑主窗口修改走边框方式"
+                          : "勾选后沿图形外轮廓（橡皮筋）走，而不是外接矩形"
+                      }
                     >
                       <input
                         type="checkbox"
                         id="wb-framing-hull"
                         checked={framingShape === "hull"}
+                        disabled={framingShapeReadOnly}
                         onChange={(e) => {
+                          if (framingShapeReadOnly) return;
                           const next = e.target.checked ? "hull" : "box";
                           setFramingShape(next);
                         }}

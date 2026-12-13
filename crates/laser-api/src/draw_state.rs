@@ -23,6 +23,11 @@ const FORM_KEYS: &[&str] = &[
     "halftone_angle_deg",
     "gray_min_power_percent",
     "vector_simplify_factor",
+    "custom_params",
+    "custom_power",
+    "custom_feed",
+    "custom_passes",
+    "selected_only",
 ];
 const MAX_FORM_VALUE_BYTES: usize = 4096;
 

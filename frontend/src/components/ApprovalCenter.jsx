@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { HOME_APPROVALS, requestVoiceFocus } from "../voiceFocus.js";
 import { ShieldAlert, X } from "lucide-react";
-import { DEFAULT_READ_TIMEOUT_MS, fetchPreviewBlobUrl, getJson, postJson } from "../api/client.js";
+import { DEFAULT_READ_TIMEOUT_MS, JOB_WAKEUP_EVENT, fetchPreviewBlobUrl, getJson, postJson } from "../api/client.js";
 import { hasDesktopSession } from "../authSession.js";
 import { showAlert } from "../appDialog.js";
 import { isTopmostModalBackdrop } from "./AppDialog.jsx";
@@ -263,6 +263,15 @@ export function ApprovalCenter({
       return;
     }
     removeShown(approval.approval_id);
+    try {
+      window.dispatchEvent(
+        new CustomEvent(JOB_WAKEUP_EVENT, {
+          detail: { reason: "approval_action", action: "approve", kind: approval.kind, source: "approval-center" },
+        }),
+      );
+    } catch {
+      // 非浏览器环境忽略
+    }
     onOpenChange?.(false);
     const result = res.data.result?.result;
     const sendWarnings = result?.send_result?.warnings;
@@ -314,6 +323,15 @@ export function ApprovalCenter({
       return;
     }
     removeShown(approval.approval_id);
+    try {
+      window.dispatchEvent(
+        new CustomEvent(JOB_WAKEUP_EVENT, {
+          detail: { reason: "approval_action", action: "reject", kind: approval.kind, source: "approval-center" },
+        }),
+      );
+    } catch {
+      // 非浏览器环境忽略
+    }
   };
 
   // 查询失败不等于任务失败；轮询互不重叠，旧请求不能覆盖新任务。

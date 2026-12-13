@@ -24,6 +24,7 @@ import {
   writeWizardFold,
 } from "../calibrationWizard.js";
 import {
+  dispatchTimeCalibrationChanged,
   fillSettingsPayload,
   machineMotionPayload,
   mergeWriteFillSettings,
@@ -232,6 +233,7 @@ export function CalibrationWizard({
     const res = await postJson("/api/time-calibration", { action: "reset" });
     if (res.ok && res.data?.success) {
       setTimeStatus(res.data.result);
+      dispatchTimeCalibrationChanged({ action: "reset", status: res.data.result });
     } else {
       showAlert(res.data?.result || res.error || "清除工时校准失败", { title: "清除失败", tone: "error" });
     }

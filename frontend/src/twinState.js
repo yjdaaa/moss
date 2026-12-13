@@ -1,4 +1,4 @@
-import { connectedTargetMismatch, describeConnectedTargetKey } from "./deviceConnection.js";
+import { connectedTargetMismatch, connectionTargetKey, describeConnectedTargetKey } from "./deviceConnection.js";
 import { estopTargetArgs, visibleEstopContext } from "./globalEstop.js";
 import { formatLayerSummaryRows, resolveActiveLayerAtPreparedLine } from "./jobSummaryView.js";
 import {
@@ -1934,4 +1934,46 @@ export function resolveTwinChannelSyncState(connectionStatus, form) {
     liveStatusRaw: typeof connectionStatus?.liveStatus?.raw === "string" ? connectionStatus.liveStatus.raw : "",
     reason: "",
   };
+}
+
+/** 校验数字孪生手填 X/Y 行程输入（空串表示清除手填恢复固件/默认，否则须在 minMm～maxMm 范围内）。 */
+export function validateManualTravelInput(raw, { minMm = 20, maxMm = 2000 } = {}) {
+  const trimmed = String(raw ?? "").trim();
+  if (trimmed === "") {
+    return { ok: true, value: null, error: "" };
+  }
+  const num = Number(trimmed);
+  if (!Number.isFinite(num)) {
+    return { ok: false, value: null, error: `请输入有效数字（${minMm}～${maxMm} mm）` };
+  }
+  if (num < minMm) {
+    return { ok: false, value: null, error: `行程不能小于 ${minMm} mm（留空可恢复默认或固件行程）` };
+  }
+  if (num > maxMm) {
+    return { ok: false, value: null, error: `行程不能超过 ${maxMm} mm` };
+  }
+  return { ok: true, value: num, error: "" };
+}
+
+/** 合并同设备目标的 X/Y 手填行程防抖补丁，防止快速连续输入 X 与 Y 时后者覆盖前者。 */
+export function mergePendingTravelPatch(pending, target, field, value) {
+  if (pending && connectionTargetKey(pending.target) === connectionTargetKey(target)) {
+    return {
+      patch: { ...pending.patch, [field]: value },
+      target,
+    };
+  }
+  return {
+    patch: { [field]: value },
+    target,
+  };
+}
+
+/** 从待提交防抖补丁中移除单轴字段（单轴输入非法时只取消该轴，保留另一轴已合并的有效改动）。 */
+export function removePendingTravelField(pending, field) {
+  if (!pending?.patch || !(field in pending.patch)) return pending;
+  const nextPatch = { ...pending.patch };
+  delete nextPatch[field];
+  if (Object.keys(nextPatch).length === 0) return null;
+  return { ...pending, patch: nextPatch };
 }
