@@ -11,8 +11,8 @@ import {
   IMAGE_MODE_OPTIONS,
   beginOwnedUpload,
   imageAdvancedSummary,
-  midtoneGammaValue,
   midtoneLabel,
+  resolveImageMidtone,
 } from "../../workbenchParams.js";
 import QualityPresetBar from "../QualityPresetBar.jsx";
 import FillOptionsPanel from "../FillOptionsPanel.jsx";
@@ -34,6 +34,10 @@ export function WorkbenchImageTool({
   setImageMode,
   imageExtras,
   setImageExtra,
+  midtoneTouched = false,
+  machineMidtoneGamma = null,
+  onChangeMidtone = null,
+  onResetMidtone = null,
   imageFields,
   applyImageQualityPreset,
   imageWidthMm,
@@ -50,6 +54,17 @@ export function WorkbenchImageTool({
   const limitW = Number(maxWidthMm) > 0 ? Number(maxWidthMm) : 1000;
   const limitH = Number(maxHeightMm) > 0 ? Number(maxHeightMm) : 1000;
   const isOutline = imageEngravingMode === "outline";
+  const effectiveMidtoneTouched = Boolean(midtoneTouched || imageExtras?.midtoneTouched);
+  const activeMachineMidtone = isOutline ? null : machineMidtoneGamma;
+  const midtoneState = resolveImageMidtone({
+    midtoneGamma: imageExtras?.midtoneGamma,
+    midtoneTouched: effectiveMidtoneTouched,
+    machineMidtoneGamma: activeMachineMidtone,
+  });
+  const midtoneText = midtoneLabel(imageExtras?.midtoneGamma, {
+    midtoneTouched: effectiveMidtoneTouched,
+    machineMidtoneGamma: activeMachineMidtone,
+  });
   // 上传序号与存活标志优先用状态拥有者（HomePage）传下来的：切换工具标签卸载本组件时，已发出的上传返回后
   // 仍写回拥有者状态；未传时（单独渲染）退回组件自己的
   const localSeqRef = useRef(0);
@@ -211,7 +226,12 @@ export function WorkbenchImageTool({
       <details className="fill-options" id="wb-image-advanced">
         <summary>
           <span className="fill-options-title">高级设置 · 图像转换与补偿</span>
-          <span className="fill-options-summary">{imageAdvancedSummary(imageMode, imageExtras)}</span>
+          <span className="fill-options-summary">
+            {imageAdvancedSummary(imageMode, imageExtras, {
+              midtoneTouched: effectiveMidtoneTouched,
+              machineMidtoneGamma: activeMachineMidtone,
+            })}
+          </span>
         </summary>
         <div className="wb-params-grid wb-params-grid--2">
           <label>
@@ -295,22 +315,39 @@ export function WorkbenchImageTool({
           )}
           {/* 中间调只作用于位图扫描；矢量轮廓描边不用灰度，隐藏 */}
           {!isOutline && (
-            <label
+            <div
               className="wb-image-midtone"
               title="烧出来中间调太深就往左（更浅），太浅就往右（更深）；不同材料合适的值不一样"
             >
-              <span>中间调 <em id="wb-image-midtone-value">{midtoneLabel(imageExtras.midtoneGamma)}</em></span>
+              <div className="wb-image-midtone-head">
+                <label htmlFor="wb-image-midtone">
+                  <span>中间调 <em id="wb-image-midtone-value">{midtoneText}</em></span>
+                </label>
+                {effectiveMidtoneTouched && activeMachineMidtone != null && onResetMidtone ? (
+                  <button
+                    type="button"
+                    id="wb-image-midtone-reset"
+                    className="btn btn-ghost wb-midtone-reset-btn"
+                    onClick={onResetMidtone}
+                  >
+                    恢复机器实测
+                  </button>
+                ) : null}
+              </div>
               <input
                 id="wb-image-midtone"
                 type="range"
                 min={IMAGE_MIDTONE_LIMITS.min}
                 max={IMAGE_MIDTONE_LIMITS.max}
                 step={IMAGE_MIDTONE_LIMITS.step}
-                value={Number.isFinite(midtoneGammaValue(imageExtras.midtoneGamma)) ? midtoneGammaValue(imageExtras.midtoneGamma) : 1}
-                onChange={(e) => setImageExtra("midtoneGamma", Number(e.target.value) === 1 ? "" : e.target.value)}
-                aria-valuetext={midtoneLabel(imageExtras.midtoneGamma)}
+                value={Number.isFinite(midtoneState.sliderValue) ? midtoneState.sliderValue : 1}
+                onChange={(e) => {
+                  if (onChangeMidtone) onChangeMidtone(e.target.value);
+                  else setImageExtra("midtoneGamma", e.target.value);
+                }}
+                aria-valuetext={midtoneText}
               />
-            </label>
+            </div>
           )}
           <label title="每段出光两端各缩短一半，抵消光斑直径；须小于行间距">
             <span>点宽补偿 mm</span>

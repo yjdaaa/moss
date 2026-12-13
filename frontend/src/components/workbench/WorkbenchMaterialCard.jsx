@@ -3,6 +3,7 @@ import { Sliders } from "lucide-react";
 import { getJson } from "../../api/client.js";
 import { isReadOnlyReferenceClient } from "../../authSession.js";
 import { showAlert } from "../../appDialog.js";
+import { formatParamSourceLabel } from "../../machineMaterials.js";
 import { pickThicknessForMaterial } from "../../materialSelectState.js";
 import { MANUAL_LIMITS, materialRecommendationModes } from "../../workbenchParams.js";
 import { FoldHeader } from "../FoldHeader.jsx";
@@ -23,6 +24,8 @@ export function WorkbenchMaterialCard({
   recommendedFeedRate,
   recommendedPasses,
   hasRecommendation,
+  paramSource = null,
+  recommendedMidtoneGamma = null,
   setMaterialModalData,
   setShowMaterialModal,
   customParams,
@@ -87,8 +90,15 @@ export function WorkbenchMaterialCard({
                     passes: recommendedPasses,
                     laser_mode: recMode.laserMode,
                     engraving_mode: recMode.engravingMode || "cut",
+                    ...(activeTool === "image" && imageEngravingMode !== "outline"
+                      ? {
+                          machine_mode: "photo",
+                          ...(recommendedMidtoneGamma != null ? { midtone_gamma: recommendedMidtoneGamma } : {}),
+                        }
+                      : {}),
                     existing_thicknesses: existingThicknesses,
-                    target_thickness: selectedThickness,
+                    target_thickness: surfaceOnly ? "surface" : selectedThickness,
+                    aliases: currentMaterialObj?.aliases,
                   });
                   setShowMaterialModal(true);
                 }}
@@ -195,8 +205,17 @@ export function WorkbenchMaterialCard({
                   <div className="wb-params-hint">只用于这一次生成，不会改材料库；重新计算轨迹后生效，发送前仍要你确认。</div>
                 </>
               ) : hasRecommendation ? (
-                <div className="wb-params-hint" id="wb-params-recommended">
-                  材料库推荐：功率 {Math.round(powerPercent)}% · 速度 {Math.round(recommendedFeedRate)} mm/min · {recommendedPasses} 遍
+                <div className="wb-params-hint wb-params-rec-row" id="wb-params-recommended">
+                  <span>
+                    推荐参数：功率 {Math.round(powerPercent)}% · 速度 {Math.round(recommendedFeedRate)} mm/min · {recommendedPasses} 遍
+                  </span>
+                  <span
+                    id="wb-params-source"
+                    className={`ob-pill wb-param-source-pill ${paramSource?.kind === "machine" ? "ob-pill--ok" : "ob-pill--off"}`}
+                    title={paramSource?.machine_name ? `来源机器：${paramSource.machine_name}` : undefined}
+                  >
+                    {formatParamSourceLabel(paramSource)}
+                  </span>
                 </div>
               ) : (
                 <div className="wb-params-hint" id="wb-params-recommended">

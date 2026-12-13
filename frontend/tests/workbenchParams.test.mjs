@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   actualParamsText,
+  buildMaterialRecommendationQuery,
   checkDerivedWorkbenchAdoption,
   DEFAULT_IMAGE_EXTRAS,
   IMAGE_MODE_OPTIONS,
@@ -12,9 +13,12 @@ import {
   isWorkbenchPreviewStale,
   manualParamsPayload,
   materialRecommendationModes,
+  resolveImageMidtone,
   resolveTextStyle,
   beginOwnedUpload,
   runExclusive,
+  workflowMidtoneNote,
+  workflowParamSourceInfo,
   workbenchConfirmSendPrompt,
   workbenchFeedbackInputs,
   workbenchInputSignature,
@@ -771,4 +775,135 @@ test("中间调（r107）：为 1 不提交，越界报错，摘要与回填一�
   assert.equal(midtoneLabel("0.8"), "0.80 · 更浅");
   assert.doesNotMatch(imageAdvancedSummary("jarvis", DEFAULT_IMAGE_EXTRAS), /中间调/);
   assert.match(imageAdvancedSummary("jarvis", { ...DEFAULT_IMAGE_EXTRAS, midtoneGamma: "0.8" }), /中间调更浅 0\.80/);
+});
+
+test("中间调与推荐查询（r111）：没动过滑块不提交、按机器值显示与签名；动过（含拖回 1）显式提交", () => {
+  // 1) 推荐查询携带 target；图片光栅另带 purpose=photo，轮廓与文字不带
+  const photoQuery = buildMaterialRecommendationQuery({
+    material: "椴木",
+    thickness: "3",
+    activeTool: "image",
+    imageEngravingMode: "raster",
+    connectionForm: { connection_mode: "network", network_host: "192.168.1.10", network_telnet_port: 23 },
+  });
+  assert.equal(photoQuery.get("target"), "192.168.1.10:23");
+  assert.equal(photoQuery.get("purpose"), "photo");
+  assert.equal(photoQuery.get("engraving_mode"), "raster");
+
+  const outlineQuery = buildMaterialRecommendationQuery({
+    material: "椴木",
+    thickness: "3",
+    activeTool: "image",
+    imageEngravingMode: "outline",
+    target: "COM3@115200",
+  });
+  assert.equal(outlineQuery.get("target"), "COM3@115200");
+  assert.equal(outlineQuery.get("purpose"), null);
+
+  const textQuery = buildMaterialRecommendationQuery({
+    material: "椴木",
+    thickness: "3",
+    activeTool: "text",
+    textStyle: "fill",
+    target: "COM3@115200",
+  });
+  assert.equal(textQuery.get("target"), "COM3@115200");
+  assert.equal(textQuery.get("purpose"), null);
+
+  // 2) 没动过滑块 + 有机器 photo 中间调：不提交 midtone_gamma，显示位置与文案按机器值并标“这台机器实测”
+  const untouchedMachine = resolveImageMidtone({ midtoneGamma: "", midtoneTouched: false, machineMidtoneGamma: 1.35 });
+  assert.equal(untouchedMachine.source, "machine");
+  assert.equal(untouchedMachine.displayValue, 1.35);
+  assert.equal(untouchedMachine.sliderValue, 1.35);
+  assert.equal(untouchedMachine.shouldSubmit, false);
+  assert.equal(untouchedMachine.submitValue, null);
+  assert.equal(midtoneLabel("", { midtoneTouched: false, machineMidtoneGamma: 1.35 }), "1.35 · 更深 · 这台机器实测");
+  assert.match(
+    imageAdvancedSummary("jarvis", DEFAULT_IMAGE_EXTRAS, { midtoneTouched: false, machineMidtoneGamma: 1.35 }),
+    /中间调更深 1\.35（这台机器实测）/,
+  );
+  assert.deepEqual(
+    imageParamsPayload({ imageMode: "jarvis", extras: DEFAULT_IMAGE_EXTRAS, midtoneTouched: false }),
+    { image_mode: "jarvis" },
+  );
+
+  // 3) 动过滑块（包括拖回 1）：必须显式提交 midtone_gamma（覆盖机器值）
+  const touchedOne = resolveImageMidtone({ midtoneGamma: "1", midtoneTouched: true, machineMidtoneGamma: 1.35 });
+  assert.equal(touchedOne.source, "user");
+  assert.equal(touchedOne.shouldSubmit, true);
+  assert.equal(touchedOne.submitValue, 1);
+  assert.equal(midtoneLabel("1", { midtoneTouched: true, machineMidtoneGamma: 1.35 }), "1.00 · 不调整");
+  assert.deepEqual(
+    imageParamsPayload({
+      imageMode: "jarvis",
+      extras: { ...DEFAULT_IMAGE_EXTRAS, midtoneGamma: "1" },
+      midtoneTouched: true,
+    }),
+    { image_mode: "jarvis", midtone_gamma: 1 },
+  );
+  assert.deepEqual(
+    imageParamsPayload({
+      imageMode: "jarvis",
+      extras: { ...DEFAULT_IMAGE_EXTRAS, midtoneGamma: "0.85" },
+      midtoneTouched: true,
+    }),
+    { image_mode: "jarvis", midtone_gamma: 0.85 },
+  );
+
+  // 4) 预览签名：没动过且无机器值时旧签名不变；有机器值、机器值变化或用户动过（含拖回 1）都让签名变化
+  const baseImg = {
+    activeTool: "image",
+    uploadedImagePath: "cat.png",
+    imageMode: "jarvis",
+    imageExtras: { ...DEFAULT_IMAGE_EXTRAS },
+    selectedMaterial: "椴木",
+    selectedThickness: "3",
+  };
+  const sigLegacy = workbenchInputSignature(baseImg);
+  const sigUntouchedNoMachine = workbenchInputSignature({ ...baseImg, midtoneTouched: false, machineMidtoneGamma: null });
+  assert.equal(sigUntouchedNoMachine, sigLegacy, "没动过且无机器值时旧签名保持不变");
+
+  const sigMachine135 = workbenchInputSignature({ ...baseImg, midtoneTouched: false, machineMidtoneGamma: 1.35 });
+  const sigMachine120 = workbenchInputSignature({ ...baseImg, midtoneTouched: false, machineMidtoneGamma: 1.2 });
+  const sigTouchedOne = workbenchInputSignature({
+    ...baseImg,
+    imageExtras: { ...DEFAULT_IMAGE_EXTRAS, midtoneGamma: "1" },
+    midtoneTouched: true,
+    machineMidtoneGamma: 1.35,
+  });
+  assert.notEqual(sigMachine135, sigLegacy, "命中机器中间调后签名必须与默认不同");
+  assert.notEqual(sigMachine135, sigMachine120, "机器中间调变化后旧预览必须过期");
+  assert.notEqual(sigTouchedOne, sigMachine135, "用户把滑块拖回 1 后签名必须变化");
+  assert.notEqual(sigTouchedOne, sigLegacy, "显式拖回 1 与从未动过区分开");
+
+  // 5) 监视舱参数来源与中间调来源
+  const ts = Math.floor(new Date(2026, 11, 13, 9, 0, 0).getTime() / 1000);
+  const wfMachine = {
+    artifacts: {
+      actual_params: { laser_max_power: 450, feed_rate: 1800, passes: 1, power_scale: 1000 },
+      param_source: { kind: "machine", machine_name: "Studio-3020", updated_at: ts },
+      midtone_gamma: 1.35,
+      midtone_gamma_source: "machine",
+    },
+  };
+  assert.equal(actualParamsText(wfMachine), "功率 45% · 1800 mm/min · 1 遍（这台机器实测 · 12/13）");
+  assert.deepEqual(workflowParamSourceInfo(wfMachine), {
+    kind: "machine",
+    label: "这台机器实测 · 12/13",
+    machineName: "Studio-3020",
+  });
+  assert.equal(workflowMidtoneNote(wfMachine), "中间调 1.35（这台机器实测）");
+  assert.equal(
+    workflowParamSourceInfo({ ...wfMachine, input: { manual_params: { power_percent: 45 } } }),
+    null,
+    "本次自定义时不覆盖为机器实测标签",
+  );
+  assert.equal(
+    workflowMidtoneNote({ artifacts: { midtone_gamma: 1, midtone_gamma_source: "default" } }),
+    "",
+  );
+  assert.equal(
+    workflowMidtoneNote({ artifacts: { midtone_gamma: 1, midtone_gamma_source: "request" } }),
+    "中间调 1.00（手动调整）",
+  );
 });

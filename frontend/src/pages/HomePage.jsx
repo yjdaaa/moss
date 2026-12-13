@@ -220,6 +220,9 @@ export function HomePage({
     recommendedFeedRate,
     recommendedPasses,
     hasRecommendation,
+    paramSource,
+    recommendedMidtoneGamma,
+    connectedMachine,
     bumpRecRefresh,
     loadMaterials,
     mcpStatus,
@@ -246,6 +249,8 @@ export function HomePage({
     imageEngravingMode,
     networkHost,
     setNetworkHost,
+    connectionForm: currentConnectionTarget,
+    connectionStatus,
     externalMcpStatus,
     applyRecommendationLayer,
     clearRecommendationLayer,
@@ -323,7 +328,16 @@ export function HomePage({
   const [imageHeightMm, setImageHeightMm] = useState("");
   const [imageMode, setImageMode] = useState("auto");
   const [imageExtras, setImageExtras] = useState(DEFAULT_IMAGE_EXTRAS);
+  const [midtoneTouched, setMidtoneTouched] = useState(false);
   const setImageExtra = (key, value) => setImageExtras((prev) => ({ ...prev, [key]: value }));
+  const handleChangeMidtone = (value) => {
+    setImageExtras((prev) => ({ ...prev, midtoneGamma: String(value) }));
+    setMidtoneTouched(true);
+  };
+  const handleResetMidtone = () => {
+    setImageExtras((prev) => ({ ...prev, midtoneGamma: "" }));
+    setMidtoneTouched(false);
+  };
   const imageFields = imageModeFields(imageMode);
   const applyImageQualityPreset = (key) => {
     const next = applyImagePreset(key);
@@ -369,6 +383,8 @@ export function HomePage({
     imageEngravingMode,
     imageMode,
     imageExtras,
+    midtoneTouched,
+    machineMidtoneGamma: recommendedMidtoneGamma,
     // 图片同样按速度自动过扫描、套用双向扫描偏移表（r45）
     scanSignature: rasterScanSignature(fillSettings) + JSON.stringify(motionPayload),
     uploadedGcodePath,
@@ -426,7 +442,19 @@ export function HomePage({
     if (recall.imageHeightMm != null) setImageHeightMm(recall.imageHeightMm);
     if (recall.imageEngravingMode) setImageEngravingMode(recall.imageEngravingMode);
     if (recall.imageMode) setImageMode(recall.imageMode);
-    if (recall.imageExtras) setImageExtras(recall.imageExtras);
+    if (recall.imageExtras) {
+      const explicitRequestMidtone =
+        workflow?.artifacts?.midtone_gamma_source === "request"
+        && workflow?.input?.midtone_gamma != null
+        && Number.isFinite(Number(workflow.input.midtone_gamma));
+      if (explicitRequestMidtone) {
+        setImageExtras({ ...recall.imageExtras, midtoneGamma: String(workflow.input.midtone_gamma) });
+        setMidtoneTouched(true);
+      } else {
+        setImageExtras(recall.imageExtras);
+        setMidtoneTouched(Boolean(recall.imageExtras.midtoneGamma));
+      }
+    }
     if (recall.gcodePath != null) {
       gcodeUploadSeqRef.current += 1;
       setUploadedGcodePath(recall.gcodePath);
@@ -719,6 +747,7 @@ export function HomePage({
           heightMm: imageHeightMm,
           imageMode,
           extras: imageExtras,
+          midtoneTouched: imageEngravingMode === "outline" ? false : midtoneTouched,
           maxWidthMm: Math.max(1000, maxWidthMm),
           maxHeightMm: Math.max(1000, maxHeightMm),
         });
@@ -1548,6 +1577,10 @@ export function HomePage({
                 setImageMode={setImageMode}
                 imageExtras={imageExtras}
                 setImageExtra={setImageExtra}
+                midtoneTouched={midtoneTouched}
+                machineMidtoneGamma={recommendedMidtoneGamma}
+                onChangeMidtone={handleChangeMidtone}
+                onResetMidtone={handleResetMidtone}
                 imageFields={imageFields}
                 applyImageQualityPreset={applyImageQualityPreset}
                 imageWidthMm={imageWidthMm}
@@ -1590,6 +1623,8 @@ export function HomePage({
           recommendedFeedRate={recommendedFeedRate}
           recommendedPasses={recommendedPasses}
           hasRecommendation={hasRecommendation}
+          paramSource={paramSource}
+          recommendedMidtoneGamma={recommendedMidtoneGamma}
           setMaterialModalData={setMaterialModalData}
           setShowMaterialModal={setShowMaterialModal}
           customParams={customParams}
@@ -1689,6 +1724,7 @@ export function HomePage({
       <MaterialModal
         visible={showMaterialModal}
         initialData={materialModalData}
+        connectedMachine={connectedMachine}
         onClose={() => setShowMaterialModal(false)}
         onSaved={loadMaterials}
         onDeleted={loadMaterials}

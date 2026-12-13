@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { apiFetch, getJson } from "../../api/client.js";
 import { drawRecommendEngravingMode, effectiveDrawVectorStyle } from "../../drawConnection.js";
+import { linkCheckTarget } from "../../linkCheck.js";
 import {
   applyMaterialLibraryRefresh,
   applyMaterialSelectChange,
@@ -27,6 +28,7 @@ export function useDrawMaterials({
   clearRecommendationLayer,
   layersActive = false,
   engraveLayerStyle = "outline",
+  connectionStatus = null,
 }) {
   const [materialLibrary, setMaterialLibrary] = useState([]);
   const [materialMode, setMaterialMode] = useState("custom");
@@ -46,12 +48,14 @@ export function useDrawMaterials({
   const [recFeedMpm, setRecFeedMpm] = useState(1500);
   const [recPasses, setRecPasses] = useState(1);
   const [hasRec, setHasRec] = useState(true);
+  const [recParamSource, setRecParamSource] = useState(null);
   const [layerRecs, setLayerRecs] = useState({
     image: { powerPct: 40, feedMpm: 1500, passes: 1, hasRec: false },
     engrave: { powerPct: 40, feedMpm: 1500, passes: 1, hasRec: false },
     cut: { powerPct: 80, feedMpm: 400, passes: 1, hasRec: false },
   });
   const [recRefreshTick, setRecRefreshTick] = useState(0);
+  const currentTarget = linkCheckTarget(form);
 
   const materialLibraryRef = useRef(materialLibrary);
   const materialModeRef = useRef(materialMode);
@@ -157,6 +161,7 @@ export function useDrawMaterials({
     const thick = String(form.thickness_mm || "").trim();
     if (!mat || !thick || !(Number(thick) > 0)) {
       setHasRec(false);
+      setRecParamSource(null);
       return undefined;
     }
     const recMode = vectorRasterFallback ? "raster" : drawRecommendEngravingMode(drawMode, effectiveVectorStyle);
@@ -165,10 +170,17 @@ export function useDrawMaterials({
         ? { material: mat, thickness_mm: thick, laser_mode: "cut" }
         : { material: mat, thickness_mm: thick, laser_mode: "engrave", engraving_mode: recMode },
     );
+    if (recMode === "raster" && (drawMode === "raster" || vectorRasterFallback)) {
+      query.set("purpose", "photo");
+    }
+    if (currentTarget) {
+      query.set("target", currentTarget);
+    }
     getJson(`/api/ui/material-recommendation?${query.toString()}`).then((res) => {
       if (cancelled) return;
       if (!res.ok || !res.data?.success || !res.data.result) {
         setHasRec(false);
+        setRecParamSource(null);
         clearRecommendationLayer();
         return;
       }
@@ -176,6 +188,7 @@ export function useDrawMaterials({
       if (rec.laser_max_power != null) setRecPowerPct(Math.round(rec.laser_max_power / 10));
       if (rec.feed_rate != null) setRecFeedMpm(Math.round(rec.feed_rate));
       setRecPasses(Math.max(1, Math.round(rec.passes || 1)));
+      setRecParamSource(rec.param_source && typeof rec.param_source === "object" ? rec.param_source : null);
       setHasRec(true);
       applyRecommendationLayer(rec);
     });
@@ -188,6 +201,9 @@ export function useDrawMaterials({
     drawMode,
     effectiveVectorStyle,
     vectorRasterFallback,
+    currentTarget,
+    connectionStatus?.connected,
+    connectionStatus?.targetKey,
     recRefreshTick,
     applyRecommendationLayer,
     clearRecommendationLayer,
@@ -209,7 +225,9 @@ export function useDrawMaterials({
     const engraveMode = engraveLayerStyle === "fill" ? "raster" : "outline";
     const fetchRec = async (params, fallback) => {
       try {
-        const res = await getJson(`/api/ui/material-recommendation?${new URLSearchParams(params).toString()}`);
+        const search = new URLSearchParams(params);
+        if (currentTarget) search.set("target", currentTarget);
+        const res = await getJson(`/api/ui/material-recommendation?${search.toString()}`);
         if (res.ok && res.data?.success && res.data.result) {
           const rec = res.data.result;
           return {
@@ -225,7 +243,7 @@ export function useDrawMaterials({
       return { ...fallback, hasRec: false };
     };
     Promise.all([
-      fetchRec({ material: mat, thickness_mm: thick, laser_mode: "engrave", engraving_mode: "raster" }, { powerPct: 40, feedMpm: 1500, passes: 1 }),
+      fetchRec({ material: mat, thickness_mm: thick, laser_mode: "engrave", engraving_mode: "raster", purpose: "photo" }, { powerPct: 40, feedMpm: 1500, passes: 1 }),
       fetchRec({ material: mat, thickness_mm: thick, laser_mode: "engrave", engraving_mode: engraveMode }, { powerPct: 40, feedMpm: 1500, passes: 1 }),
       fetchRec({ material: mat, thickness_mm: thick, laser_mode: "cut" }, { powerPct: 80, feedMpm: 400, passes: 1 }),
     ]).then(([imageRec, engraveRec, cutRec]) => {
@@ -235,7 +253,7 @@ export function useDrawMaterials({
     return () => {
       cancelled = true;
     };
-  }, [layersActive, form.material, form.thickness_mm, engraveLayerStyle, recRefreshTick]);
+  }, [layersActive, form.material, form.thickness_mm, engraveLayerStyle, currentTarget, connectionStatus?.connected, connectionStatus?.targetKey, recRefreshTick]);
 
   const handleMaterialSelectChange = (selectValue) => {
     dirtyFormKeysRef.current.add("material");
@@ -284,6 +302,7 @@ export function useDrawMaterials({
     recFeedMpm,
     recPasses,
     hasRec,
+    recParamSource,
     layerRecs,
     bumpRecRefresh: () => setRecRefreshTick((n) => n + 1),
     applyHydratedMaterialForm,

@@ -51,9 +51,16 @@ import {
   normalizeLaserClass,
   takeMaterialLabIntent,
 } from "../materialLabState.js";
-import { linkCheckTarget } from "../linkCheck.js";
+import { findRegisteredMachine, linkCheckTarget } from "../linkCheck.js";
+import {
+  buildMachineMaterialClearPayload,
+  buildMachineMaterialSetPayload,
+  defaultSelectCellSaveTarget,
+  machineMaterialModeLabel,
+} from "../machineMaterials.js";
 import {
   WORKSPACE_LIMITS_EVENT,
+  backendTargetMatchesLocal,
   connectedTargetMismatch,
   connectionTargetKey,
   describeConnectedTargetKey,
@@ -72,6 +79,7 @@ import { LabMatrixSettings } from "../components/material-lab/LabMatrixSettings.
 import { LabConnectionBar } from "../components/material-lab/LabConnectionBar.jsx";
 import { useDeviceConnection } from "../useDeviceConnection.js";
 import { LabMatrixGrid } from "../components/material-lab/LabMatrixGrid.jsx";
+import { MaterialSaveTargetModal } from "../components/material-lab/MaterialSaveTargetModal.jsx";
 
 export function MaterialLabPage({
   onNavigate,
@@ -86,6 +94,29 @@ export function MaterialLabPage({
   // Modal State
   const [showMaterialModal, setShowMaterialModal] = useState(false);
   const [materialModalData, setMaterialModalData] = useState(null);
+  const [machinesStatus, setMachinesStatus] = useState(null);
+  const [clearingMode, setClearingMode] = useState("");
+  const [saveTargetPrompt, setSaveTargetPrompt] = useState(null);
+  const saveTargetResolverRef = useRef(null);
+  const mountedRef = useRef(true);
+
+  const askSaveTarget = useCallback((promptConfig) => {
+    if (saveTargetResolverRef.current) {
+      saveTargetResolverRef.current(null);
+      saveTargetResolverRef.current = null;
+    }
+    return new Promise((resolve) => {
+      saveTargetResolverRef.current = resolve;
+      setSaveTargetPrompt(promptConfig);
+    });
+  }, []);
+
+  const finishSaveTarget = useCallback((choice) => {
+    setSaveTargetPrompt(null);
+    const resolve = saveTargetResolverRef.current;
+    saveTargetResolverRef.current = null;
+    resolve?.(choice);
+  }, []);
 
   // Selected Material & Thickness & Mode
   const [selectedMaterial, setSelectedMaterial] = useState(() => readLocalSafe("laser-forge-mat", "椴木") || "椴木");
@@ -166,6 +197,21 @@ export function MaterialLabPage({
     network_telnet_port: String(telnetPort),
   };
   const currentLabTarget = linkCheckTarget(labConnectionForm);
+  const currentTargetKey = connectionTargetKey(labConnectionForm);
+  const isCurrentTargetConnected = Boolean(
+    connectionStatus?.connected
+    && Boolean(currentLabTarget)
+    && (
+      !connectionStatus.targetKey
+      || (Boolean(currentTargetKey) && backendTargetMatchesLocal(connectionStatus.targetKey, currentTargetKey))
+    ),
+  );
+  const registeredMachine = isCurrentTargetConnected
+    ? findRegisteredMachine(machinesStatus, currentLabTarget)
+    : null;
+  const connectedMachineForModal = registeredMachine && currentLabTarget
+    ? { ...registeredMachine, target: currentLabTarget }
+    : null;
   const prevLabTargetRef = useRef(currentLabTarget);
   const labConnectionFormRef = useRef(labConnectionForm);
   labConnectionFormRef.current = labConnectionForm;
@@ -283,20 +329,40 @@ export function MaterialLabPage({
     }
   }, [applyEditorState]);
 
+  const refreshMachines = useCallback(async () => {
+    try {
+      const res = await getJson("/api/machines", { timeoutMs: DEFAULT_READ_TIMEOUT_MS });
+      if (mountedRef.current && res.ok && res.data?.success) {
+        setMachinesStatus(res.data.result);
+        return res.data.result;
+      }
+    } catch {
+      // 机器名册读取失败不影响通用材料库查看
+    }
+    return null;
+  }, []);
+
   useEffect(() => {
+    mountedRef.current = true;
     void loadBootstrap();
     const unsubscribeMaterials = subscribeMaterialsUpdated(() => {
       void loadBootstrap();
+      void refreshMachines();
     });
     return () => {
+      mountedRef.current = false;
       matrixPollRef.current?.();
       if (editorStatusTimerRef.current) {
         clearTimeout(editorStatusTimerRef.current);
         editorStatusTimerRef.current = null;
       }
+      if (saveTargetResolverRef.current) {
+        saveTargetResolverRef.current(null);
+        saveTargetResolverRef.current = null;
+      }
       unsubscribeMaterials();
     };
-  }, [loadBootstrap]);
+  }, [loadBootstrap, refreshMachines]);
 
   // 顶栏常驻急停与本页「停止测试」共用：在途发送先按 calibration_id 停，若刚发完最后一行仍在缓冲执行则按本页设备目标补发 0x18；
   // 不提前终止状态轮询、不伪造 cancelled，等后端落定真实终态后再解锁按钮
@@ -332,7 +398,7 @@ export function MaterialLabPage({
     },
   );
 
-  // 读取当前连接机器在机器名册里的激光器类型（切换连接目标时重新同步，未登记回落二极管 5–10W）
+  // 读取当前连接机器在机器名册里的激光器类型与机器材料实测表（切换连接目标或连通态时重新同步）
   useEffect(() => {
     if (prevLabTargetRef.current !== currentLabTarget) {
       prevLabTargetRef.current = currentLabTarget;
@@ -342,6 +408,7 @@ export function MaterialLabPage({
     getJson("/api/machines", { timeoutMs: DEFAULT_READ_TIMEOUT_MS })
       .then((res) => {
         if (!alive || !res.ok || !res.data?.success) return;
+        setMachinesStatus(res.data.result);
         if (!laserClassEditedRef.current) {
           setMatrixLaserClass(defaultLaserClassForMachine(res.data.result, currentLabTarget));
         }
@@ -453,6 +520,59 @@ export function MaterialLabPage({
     onNavigate?.("/");
   };
 
+  // 清除当前机器某用途的实测材料参数，回到通用推荐（r111）
+  const handleClearMachineParam = async (mode) => {
+    if (readOnly || clearingMode || !registeredMachine || !currentLabTarget || !selectedMaterial || !selectedThickness) {
+      return;
+    }
+    const modeLabel = machineMaterialModeLabel(mode);
+    const thickLabel = thicknessChipLabel(selectedThickness);
+    const machineLabel = registeredMachine.display_name || currentLabTarget;
+    const confirmed = await showConfirm(
+      `确定清除「${selectedMaterial} · ${thickLabel} · ${modeLabel}」在这台机器（${machineLabel}）上的实测值吗？\n\n清除后回到通用推荐。`,
+      {
+        title: "清除实测值",
+        tone: "warning",
+        danger: true,
+        confirmText: "清除实测值",
+        cancelText: "取消",
+      },
+    );
+    if (!confirmed) return;
+
+    const built = buildMachineMaterialClearPayload({
+      target: currentLabTarget,
+      material: selectedMaterial,
+      thickness: selectedThickness,
+      mode,
+    });
+    if (built.error) {
+      flashEditorStatus(`清除失败: ${built.error}`);
+      return;
+    }
+
+    setClearingMode(mode);
+    flashEditorStatus("正在清除实测值...");
+    try {
+      const res = await postJson("/api/machines", built.payload);
+      if (res.ok && res.data?.success) {
+        if (Array.isArray(res.data.result?.machines)) {
+          setMachinesStatus({ machines: res.data.result.machines });
+        } else {
+          await refreshMachines();
+        }
+        notifyMaterialsUpdated();
+        flashEditorStatus("已清除实测值，已回到通用推荐", 3000);
+      } else {
+        flashEditorStatus(`清除失败: ${res.data?.result || "未知错误"}`);
+      }
+    } catch (e) {
+      flashEditorStatus(`清除异常: ${e.message}`);
+    } finally {
+      if (mountedRef.current) setClearingMode("");
+    }
+  };
+
   // Save current parameter cell
   // toSurface=true：存为不分厚度的“表面通用”条目（LightBurn No thickness 条目，只存雕刻参数）
   const handleSaveParams = async (toSurface = false) => {
@@ -494,6 +614,67 @@ export function MaterialLabPage({
     const safeMinP = Number.isFinite(Number(minPower))
       ? Math.max(0, Math.min(Math.round(Number(minPower)), Math.round(maxP)))
       : 0;
+
+    // r111：连着已登记机器时，保存前必须明确选“只改这台机器”或“改通用推荐”（默认不预选）
+    if (registeredMachine && currentLabTarget) {
+      const machineLabel = registeredMachine.display_name || currentLabTarget;
+      const thickLabel = surface ? "表面通用" : `${thickNum} mm`;
+      const modeLabel = machineMaterialModeLabel(activeMode);
+      const saveTarget = await askSaveTarget({
+        title: "选择要修改哪一份参数",
+        subtitle: `「${trimmedMat} · ${thickLabel} · ${modeLabel}」：功率 ${powerScaleToPercent(maxP)}% · 速度 ${Math.round(feedNum)} mm/min · ${passesNum} 遍`,
+        defaultChoice: "",
+        confirmText: "确认保存",
+        options: [
+          {
+            value: "machine",
+            title: `只改这台机器（${machineLabel}）`,
+            detail: "只保存功率、速度、遍数与线距到这台机器，不动通用推荐（别名、标题和备注属于通用材料库）",
+          },
+          {
+            value: "library",
+            title: "改通用推荐",
+            detail: "写入通用材料库，其他机器在没有实测值时也会用它",
+          },
+        ],
+      });
+      if (!saveTarget) return;
+      if (saveTarget === "machine") {
+        const built = buildMachineMaterialSetPayload({
+          target: currentLabTarget,
+          material: trimmedMat,
+          thickness: surface ? "surface" : String(thickNum),
+          mode: activeMode,
+          laserMaxPower: Math.round(maxP),
+          feedRate: feedNum,
+          passes: passesNum,
+          lineIntervalMm: activeMode === "raster" && Number.isFinite(pixNum) && pixNum > 0 ? pixNum : null,
+          source: "manual",
+        });
+        if (built.error) {
+          flashEditorStatus(`保存失败: ${built.error}`);
+          return;
+        }
+        flashEditorStatus("正在保存到这台机器...");
+        try {
+          const res = await postJson("/api/machines", built.payload);
+          if (res.ok && res.data?.success) {
+            if (Array.isArray(res.data.result?.machines)) {
+              setMachinesStatus({ machines: res.data.result.machines });
+            } else {
+              await refreshMachines();
+            }
+            notifyMaterialsUpdated();
+            flashEditorStatus(`已保存到这台机器（${machineLabel}）！`, 3000);
+          } else {
+            flashEditorStatus(`保存失败: ${res.data?.result || "未知错误"}`);
+          }
+        } catch (e) {
+          flashEditorStatus(`保存异常: ${e.message}`);
+        }
+        return;
+      }
+    }
 
     flashEditorStatus("正在保存...");
     const payload = {
@@ -951,8 +1132,6 @@ export function MaterialLabPage({
   // Select Best Cell and Save（按生成该矩阵时绑定的材料、厚度与模式精确写回）
   const handleSaveBestCell = async (cellIndex) => {
     if (!matrixId || savingCellRef.current) return;
-    savingCellRef.current = true;
-    setSavingCell(true);
     const cellNumber = cellIndex + 1;
     const targetMat = matrixPreview?.material || selectedMaterial;
     const targetThick = Number(matrixPreview?.thickness_mm) || Number(selectedThickness);
@@ -962,6 +1141,47 @@ export function MaterialLabPage({
         ? ""
         : matrixPreview?.engraving_mode || (matrixMode === "outline" ? "outline" : "raster");
     const targetUiMode = targetLaserMode === "cut" ? "cut" : targetEngravingMode || "raster";
+    const cell = matrixPreview?.cells?.[cellIndex] || {};
+
+    let saveTo = null;
+    const machineTarget = currentLabTarget;
+    const machineLabel = registeredMachine?.display_name || machineTarget;
+    if (registeredMachine && machineTarget) {
+      const thickLabel = matrixPreview?.surface_entry ? "表面通用" : `${targetThick} mm`;
+      const modeLabel = machineMaterialModeLabel(targetUiMode);
+      const cellSummary = cell.power != null && cell.speed != null
+        ? `功率 ${powerScaleToPercent(cell.power)}% · 速度 ${cell.speed} mm/min · ${cell.passes ?? 1} 遍`
+        : "";
+      const chosen = await askSaveTarget({
+        title: "选这一格存到哪里？",
+        subtitle: `单元格 #${cellNumber}（${targetMat} · ${thickLabel} · ${modeLabel}）${cellSummary ? `：${cellSummary}` : ""}`,
+        defaultChoice: defaultSelectCellSaveTarget(matrixPreview),
+        confirmText: "确认保存",
+        options: [
+          {
+            value: "machine",
+            title: `这台机器（${machineLabel}）`,
+            detail: "只存为这台机器的实测参数，不影响其他机器和通用推荐",
+          },
+          {
+            value: "library",
+            title: "通用推荐",
+            detail: "写入通用材料库，所有机器在没有实测值时都会用它",
+          },
+          {
+            value: "both",
+            title: "两边都存",
+            detail: "同时存为这台机器的实测参数，并更新通用推荐",
+          },
+        ],
+      });
+      if (!chosen) return;
+      if (matrixIdRef.current !== matrixId || savingCellRef.current) return;
+      saveTo = chosen;
+    }
+
+    savingCellRef.current = true;
+    setSavingCell(true);
 
     const prevSelectedCellNum = selectedCellNum;
     setSelectedCellNum(cellNumber);
@@ -975,17 +1195,24 @@ export function MaterialLabPage({
         thickness_mm: targetThick,
         laser_mode: targetLaserMode,
         engraving_mode: targetEngravingMode,
+        ...(saveTo ? { save_to: saveTo, target: machineTarget } : {}),
       });
       if (res.ok && res.data?.success) {
         const savedSurface = res.data.result?.selected_cell?.surface === true;
-        setMatrixStatus(
-          `已将单元格 #${cellNumber} 保存为「${targetMat} ${savedSurface ? "表面通用" : `${targetThick}mm`}」推荐参数！`,
-        );
+        const thickDesc = savedSurface ? "表面通用" : `${targetThick}mm`;
+        if (saveTo === "machine") {
+          setMatrixStatus(`已将单元格 #${cellNumber} 存为这台机器（${machineLabel}）的「${targetMat} ${thickDesc}」实测参数！`);
+        } else if (saveTo === "both") {
+          setMatrixStatus(`已将单元格 #${cellNumber} 同时存为这台机器实测与「${targetMat} ${thickDesc}」通用推荐！`);
+        } else {
+          setMatrixStatus(
+            `已将单元格 #${cellNumber} 保存为「${targetMat} ${thickDesc}」推荐参数！`,
+          );
+        }
         setActiveMode(targetUiMode);
         // 向导的线距 / 矩阵步骤：光栅选格写回成功即算完成
         if (targetLaserMode !== "cut" && targetEngravingMode === "raster") {
           const wizardStep = matrixPreview?.test_type === "interval" ? "interval" : "matrix";
-          const cell = matrixPreview?.cells?.[cellIndex] || {};
           // 进度键与向导读取时一致：厚度用材料库里的原始键（如 "3.0"），不用解析后的数字
           const wizardThickness = savedSurface
             ? "surface"
@@ -998,11 +1225,16 @@ export function MaterialLabPage({
           }));
         }
         notifyMaterialsUpdated();
-        await loadBootstrap({
-          material: targetMat,
-          thickness: savedSurface ? "surface" : String(targetThick),
-          mode: targetUiMode,
-        });
+        if (saveTo === "machine" || saveTo === "both") {
+          await refreshMachines();
+        }
+        if (saveTo !== "machine") {
+          await loadBootstrap({
+            material: targetMat,
+            thickness: savedSurface ? "surface" : String(targetThick),
+            mode: targetUiMode,
+          });
+        }
       } else {
         setSelectedCellNum(prevSelectedCellNum);
         setMatrixStatus(`保存单元格失败: ${res.data?.result || "错误"}`);
@@ -1205,6 +1437,9 @@ export function MaterialLabPage({
           setEntryTitle={setEntryTitle}
           notes={notes}
           setNotes={setNotes}
+          registeredMachine={registeredMachine}
+          clearingMode={clearingMode}
+          onClearMachineParam={handleClearMachineParam}
         />
 
         {/* Right Column: Calibration Grid Matrix */}
@@ -1355,16 +1590,34 @@ export function MaterialLabPage({
       <MaterialModal
         visible={showMaterialModal && !readOnly}
         initialData={materialModalData}
+        connectedMachine={connectedMachineForModal}
         onClose={() => setShowMaterialModal(false)}
         onSaved={(saved) => {
           setShowMaterialModal(false);
+          if (Array.isArray(saved?.machines)) {
+            setMachinesStatus({ machines: saved.machines });
+          } else {
+            void refreshMachines();
+          }
           const nextName = saved?.name || materialModalData?.name || selectedMaterial;
           void loadBootstrap({ material: nextName });
         }}
         onDeleted={() => {
           setShowMaterialModal(false);
           void loadBootstrap();
+          void refreshMachines();
         }}
+      />
+
+      <MaterialSaveTargetModal
+        visible={Boolean(saveTargetPrompt)}
+        title={saveTargetPrompt?.title}
+        subtitle={saveTargetPrompt?.subtitle}
+        options={saveTargetPrompt?.options || []}
+        defaultChoice={saveTargetPrompt?.defaultChoice || ""}
+        confirmText={saveTargetPrompt?.confirmText || "确认保存"}
+        onCancel={() => finishSaveTarget(null)}
+        onConfirm={(choice) => finishSaveTarget(choice)}
       />
     </div>
   );

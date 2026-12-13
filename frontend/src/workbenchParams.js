@@ -7,6 +7,8 @@
 import { normalizeEngraveRoute } from "./engraveRoute.js";
 import { estopTargetArgs, estopTargetFromDescription } from "./globalEstop.js";
 import { extractUploadedAirAssistNotice } from "./jobSummaryView.js";
+import { linkCheckTarget } from "./linkCheck.js";
+import { formatParamSourceLabel } from "./machineMaterials.js";
 import { intervalScaleValue } from "./qualityPresets.js";
 import { parseGrblStatusReport } from "./twinState.js";
 
@@ -69,6 +71,7 @@ export const IMAGE_INTERVAL_SCALE_LIMITS = { min: 0.5, max: 3 };
 
 /** 界面“中间调”滑块范围（后端 `midtone_gamma` 允许 0.4 ~ 2.5，界面取常用的一段）。 */
 export const IMAGE_MIDTONE_LIMITS = { min: 0.5, max: 2, step: 0.05 };
+const BACKEND_MIDTONE_LIMITS = { min: 0.4, max: 2.5 };
 
 /** 中间调输入框原始值 → 数值；留空为 1（不改）。 */
 export function midtoneGammaValue(raw) {
@@ -78,16 +81,112 @@ export function midtoneGammaValue(raw) {
   return Number.isFinite(val) ? Math.round(val * 1000) / 1000 : NaN;
 }
 
-/** 中间调滑块旁的说明文字。 */
-export function midtoneLabel(raw) {
-  const val = midtoneGammaValue(raw);
+function normalizeMachineMidtoneGamma(raw) {
+  if (raw === "" || raw === null || raw === undefined || typeof raw === "boolean") return null;
+  const val = Number(raw);
+  if (!Number.isFinite(val) || val < BACKEND_MIDTONE_LIMITS.min || val > BACKEND_MIDTONE_LIMITS.max) {
+    return null;
+  }
+  return Math.round(val * 1000) / 1000;
+}
+
+/**
+ * 解析图片「中间调」滑块的显示值、来源、是否提交 `midtone_gamma` 及预览签名片段（r111）：
+ * - 用户没动过滑块（`midtoneTouched=false` 且未传非 1 显式值）：不提交 `midtone_gamma`（让机器 `photo` 中间调生效），
+ *   显示位置与说明按 `machineMidtoneGamma`（无则 1）；无机器值时签名片段为空，保持旧签名不变。
+ * - 用户动过滑块（`midtoneTouched=true`，包括拖回 1）：始终提交显式 `midtone_gamma`，签名随之变化。
+ */
+export function resolveImageMidtone({
+  midtoneGamma = "",
+  midtoneTouched = false,
+  machineMidtoneGamma = null,
+} = {}) {
+  const machineVal = normalizeMachineMidtoneGamma(machineMidtoneGamma);
+  const rawTrimmed = String(midtoneGamma ?? "").trim();
+  const touched = Boolean(midtoneTouched);
+  const rangeError = `中间调要在 ${IMAGE_MIDTONE_LIMITS.min} ~ ${IMAGE_MIDTONE_LIMITS.max} 之间（留空为 1，不调整）`;
+
+  if (touched) {
+    const val = midtoneGammaValue(rawTrimmed);
+    if (!Number.isFinite(val) || val < IMAGE_MIDTONE_LIMITS.min || val > IMAGE_MIDTONE_LIMITS.max) {
+      return {
+        error: rangeError,
+        source: "user",
+        displayValue: val,
+        sliderValue: 1,
+        shouldSubmit: true,
+        submitValue: null,
+        signatureToken: `g${rawTrimmed}`,
+      };
+    }
+    return {
+      source: "user",
+      displayValue: val,
+      sliderValue: val,
+      shouldSubmit: true,
+      submitValue: val,
+      signatureToken: `g${val}`,
+    };
+  }
+
+  if (rawTrimmed !== "") {
+    const val = midtoneGammaValue(rawTrimmed);
+    if (!Number.isFinite(val) || val < IMAGE_MIDTONE_LIMITS.min || val > IMAGE_MIDTONE_LIMITS.max) {
+      return {
+        error: rangeError,
+        source: "user",
+        displayValue: val,
+        sliderValue: 1,
+        shouldSubmit: false,
+        submitValue: null,
+        signatureToken: `g${rawTrimmed}`,
+      };
+    }
+    if (val !== 1) {
+      return {
+        source: "user",
+        displayValue: val,
+        sliderValue: val,
+        shouldSubmit: true,
+        submitValue: val,
+        signatureToken: `g${val}`,
+      };
+    }
+  }
+
+  if (machineVal !== null) {
+    const sliderValue = Math.min(IMAGE_MIDTONE_LIMITS.max, Math.max(IMAGE_MIDTONE_LIMITS.min, machineVal));
+    return {
+      source: "machine",
+      displayValue: machineVal,
+      sliderValue,
+      shouldSubmit: false,
+      submitValue: null,
+      signatureToken: `mg${machineVal}`,
+    };
+  }
+
+  return {
+    source: "default",
+    displayValue: 1,
+    sliderValue: 1,
+    shouldSubmit: false,
+    submitValue: null,
+    signatureToken: "",
+  };
+}
+
+/** 中间调滑块旁的说明文字；未手动改动且存在机器实测值时标“这台机器实测”。 */
+export function midtoneLabel(raw, { midtoneTouched = false, machineMidtoneGamma = null } = {}) {
+  const state = resolveImageMidtone({ midtoneGamma: raw, midtoneTouched, machineMidtoneGamma });
+  const val = state.displayValue;
   if (!Number.isFinite(val)) return "?";
-  if (val === 1) return "1.00 · 不调整";
-  return `${val.toFixed(2)} · ${val > 1 ? "更深" : "更浅"}`;
+  const base = val === 1 ? "1.00 · 不调整" : `${val.toFixed(2)} · ${val > 1 ? "更深" : "更浅"}`;
+  return state.source === "machine" ? `${base} · 这台机器实测` : base;
 }
 
 /** 图片“高级设置”折叠时的一行摘要：转换方式、行间距倍数与打开的开关。 */
-export function imageAdvancedSummary(imageMode, extras = {}) {
+export function imageAdvancedSummary(imageMode, extras = {}, { midtoneTouched = false, machineMidtoneGamma = null } = {}) {
   const label = IMAGE_MODE_OPTIONS.find((opt) => opt.value === normalizeImageMode(imageMode))?.label || "自动识别";
   const parts = [label.replace(/（.*）$/, "")];
   const scale = intervalScaleValue(extras.intervalScale);
@@ -95,8 +194,24 @@ export function imageAdvancedSummary(imageMode, extras = {}) {
   else parts.push(`行间距 ×${Number.isFinite(scale) ? scale : "?"}`);
   if (extras.negative) parts.push("反相");
   if (String(extras.dotWidthMm ?? "").trim() && Number(extras.dotWidthMm) > 0) parts.push(`点宽 ${extras.dotWidthMm} mm`);
-  const midtone = midtoneGammaValue(extras.midtoneGamma);
-  if (Number.isFinite(midtone) && midtone !== 1) parts.push(`中间调${midtone > 1 ? "更深" : "更浅"} ${midtone.toFixed(2)}`);
+  const midtone = resolveImageMidtone({
+    midtoneGamma: extras.midtoneGamma,
+    midtoneTouched: Boolean(midtoneTouched || extras.midtoneTouched),
+    machineMidtoneGamma,
+  });
+  if (midtone.source === "machine" && Number.isFinite(midtone.displayValue)) {
+    parts.push(
+      midtone.displayValue === 1
+        ? "中间调 1.00（这台机器实测）"
+        : `中间调${midtone.displayValue > 1 ? "更深" : "更浅"} ${midtone.displayValue.toFixed(2)}（这台机器实测）`,
+    );
+  } else if (midtone.source === "user" && Number.isFinite(midtone.displayValue)) {
+    parts.push(
+      midtone.displayValue === 1
+        ? "中间调 1.00（不调整）"
+        : `中间调${midtone.displayValue > 1 ? "更深" : "更浅"} ${midtone.displayValue.toFixed(2)}`,
+    );
+  }
   return parts.join(" · ");
 }
 
@@ -113,7 +228,7 @@ export function normalizeImageMode(imageMode) {
 }
 
 /** 高级项 → 请求字段；只带当前模式相关、且用户填写过的字段，填错返回 { error }。 */
-function imageExtrasPayload(imageMode, extras = {}) {
+function imageExtrasPayload(imageMode, extras = {}, { midtoneTouched = false } = {}) {
   const payload = {};
   const fields = imageModeFields(imageMode);
   const parse = (raw, check, message) => {
@@ -137,12 +252,15 @@ function imageExtrasPayload(imageMode, extras = {}) {
   const dot = parse(extras.dotWidthMm, (v) => v >= 0 && v < 1, "点宽补偿要是 0 ~ 1 mm 的数字，且须小于行间距（留空不补偿）");
   if (dot.error) return { error: dot.error };
   if (!dot.empty && dot.value > 0) payload.dot_width_mm = dot.value;
-  // 中间调：为 1 时不提交（与以前的请求完全相同）
-  const midtone = midtoneGammaValue(extras.midtoneGamma);
-  if (!Number.isFinite(midtone) || midtone < IMAGE_MIDTONE_LIMITS.min || midtone > IMAGE_MIDTONE_LIMITS.max) {
-    return { error: `中间调要在 ${IMAGE_MIDTONE_LIMITS.min} ~ ${IMAGE_MIDTONE_LIMITS.max} 之间（留空为 1，不调整）` };
+  // 中间调（r111）：用户没动过滑块时不提交（让机器 photo 中间调生效）；动过滑块（含拖回 1）就提交显式值
+  const midtone = resolveImageMidtone({
+    midtoneGamma: extras.midtoneGamma,
+    midtoneTouched: Boolean(midtoneTouched || extras.midtoneTouched),
+  });
+  if (midtone.error) return { error: midtone.error };
+  if (midtone.shouldSubmit && midtone.submitValue !== null) {
+    payload.midtone_gamma = midtone.submitValue;
   }
-  if (midtone !== 1) payload.midtone_gamma = midtone;
   if (fields.halftone) {
     const cell = parse(extras.halftoneCellMm, (v) => v > 0 && v <= 10, "网点网格要是大于 0、不超过 10 mm 的数字（留空自动）");
     if (cell.error) return { error: cell.error };
@@ -197,6 +315,39 @@ export function materialRecommendationModes({ activeTool, textStyle, imageEngrav
 }
 
 /**
+ * 构造工作台 `/api/ui/material-recommendation` 查询参数（r111）：
+ * 附带当前连接目标 `target`（命中已登记机器时按“这台机器实测 → 通用库”叠加并返回 `param_source`），
+ * 图片位图扫描另带 `purpose=photo` 以获取机器 `photo` 参数与 `midtone_gamma`。
+ */
+export function buildMaterialRecommendationQuery({
+  material,
+  thickness,
+  activeTool = "text",
+  textStyle = "outline",
+  imageEngravingMode = "raster",
+  target = "",
+  connectionForm = null,
+} = {}) {
+  const recMode = materialRecommendationModes({ activeTool, textStyle, imageEngravingMode });
+  const query = new URLSearchParams({
+    material: String(material ?? ""),
+    thickness_mm: String(thickness ?? ""),
+    laser_mode: recMode.laserMode,
+  });
+  if (recMode.engravingMode) {
+    query.set("engraving_mode", recMode.engravingMode);
+  }
+  if (activeTool === "image" && imageEngravingMode !== "outline") {
+    query.set("purpose", "photo");
+  }
+  const resolvedTarget = String(target ?? "").trim() || (connectionForm ? linkCheckTarget(connectionForm) : "");
+  if (resolvedTarget) {
+    query.set("target", resolvedTarget);
+  }
+  return query;
+}
+
+/**
  * 图片预览可选尺寸、算法与高级项（反相、直通、点宽补偿、网点网格 / 角度、灰度最小功率）
  * -> `/api/workflow` preview 字段；留空不传，填错返回 `{ error }`。
  */
@@ -205,12 +356,13 @@ export function imageParamsPayload({
   heightMm = "",
   imageMode = "auto",
   extras = {},
+  midtoneTouched = false,
   maxWidthMm = IMAGE_DIMENSION_LIMIT_MM,
   maxHeightMm = IMAGE_DIMENSION_LIMIT_MM,
 } = {}) {
   const mode = normalizeImageMode(imageMode);
   const payload = { image_mode: mode };
-  const extra = imageExtrasPayload(mode, extras);
+  const extra = imageExtrasPayload(mode, extras, { midtoneTouched });
   if (extra.error) return { error: extra.error };
   Object.assign(payload, extra);
   const limitW = Number(maxWidthMm) > 0 ? Number(maxWidthMm) : IMAGE_DIMENSION_LIMIT_MM;
@@ -253,17 +405,60 @@ export function manualParamsPayload({ enabled, powerPercent, feedRate, passes })
   return { power_percent: power, feed_rate: feed, passes: count };
 }
 
+/** 提取预览产物 `artifacts.param_source` 展示信息（仅非手填、非反馈重生成时显示机器/通用来源标签）。 */
+export function workflowParamSourceInfo(workflow) {
+  if (!workflow || workflow.regenerated_from || workflow.input?.manual_params) return null;
+  const ps = workflow?.artifacts?.param_source;
+  if (!ps || typeof ps !== "object") return null;
+  if (ps.kind === "machine") {
+    return {
+      kind: "machine",
+      label: formatParamSourceLabel(ps),
+      machineName: String(ps.machine_name ?? "").trim(),
+    };
+  }
+  if (ps.kind === "library") {
+    return {
+      kind: "library",
+      label: "通用推荐",
+      machineName: "",
+    };
+  }
+  return null;
+}
+
+/** 提取图片预览产物 `artifacts.midtone_gamma_source` 的来源说明（默认 1 不占行）。 */
+export function workflowMidtoneNote(workflow) {
+  const src = workflow?.artifacts?.midtone_gamma_source;
+  const gamma = Number(workflow?.artifacts?.midtone_gamma);
+  if (!Number.isFinite(gamma) || gamma <= 0) return "";
+  if (src === "machine") return `中间调 ${gamma.toFixed(2)}（这台机器实测）`;
+  if (src === "request") return `中间调 ${gamma.toFixed(2)}（手动调整）`;
+  return "";
+}
+
 /** 任务记录里这次实际用的参数，一行文字；没有参数返回空串。 */
-export function actualParamsText(workflow) {
+export function actualParamsText(workflow, { includeSource = true } = {}) {
   const params = workflow?.artifacts?.actual_params;
   const power = Number(params?.laser_max_power);
   const feed = Number(params?.feed_rate);
   if (!Number.isFinite(power) || !Number.isFinite(feed)) return "";
   const scale = Number(params?.power_scale) > 0 ? Number(params.power_scale) : 1000;
   const passes = Number(params?.passes) || 1;
-  const source = workflow?.regenerated_from ? "反馈调参" : workflow?.input?.manual_params ? "本次自定义" : "材料库推荐";
+  const ps = workflow?.artifacts?.param_source;
+  const source = workflow?.regenerated_from
+    ? "反馈调参"
+    : workflow?.input?.manual_params
+      ? "本次自定义"
+      : ps?.kind === "machine"
+        ? formatParamSourceLabel(ps)
+        : ps?.kind === "library"
+          ? "通用推荐"
+          : "材料库推荐";
   const percent = Number((power * 100 / scale).toFixed(3));
-  const base = `功率 ${percent}% · ${Math.round(feed)} mm/min · ${passes} 遍（${source}）`;
+  const base = includeSource
+    ? `功率 ${percent}% · ${Math.round(feed)} mm/min · ${passes} 遍（${source}）`
+    : `功率 ${percent}% · ${Math.round(feed)} mm/min · ${passes} 遍`;
   const fillLabel = TEXT_FILL_LABELS[workflow?.artifacts?.text_fill];
   const withFill = fillLabel ? `${fillLabel} · ${base}` : base;
   const cutParams = workflow?.artifacts?.border_cut_params;
@@ -297,6 +492,8 @@ export function workbenchInputSignature({
   imageMode = "auto",
   imageEngravingMode = "raster",
   imageExtras = DEFAULT_IMAGE_EXTRAS,
+  midtoneTouched = false,
+  machineMidtoneGamma = null,
   scanSignature = "",
   uploadedGcodePath = "",
   selectedMaterial = "",
@@ -351,7 +548,10 @@ export function workbenchInputSignature({
       imageMode: normalizeImageMode(imageMode),
       ...(imageEngravingMode === "outline" ? { engravingMode: "outline" } : {}),
       // 反相、直通、点宽补偿与当前模式的专属项（隐藏的其他模式输入不影响签名）
-      extras: imageExtrasSignature(normalizeImageMode(imageMode), imageExtras),
+      extras: imageExtrasSignature(normalizeImageMode(imageMode), imageExtras, {
+        midtoneTouched: imageEngravingMode === "outline" ? false : Boolean(midtoneTouched || imageExtras?.midtoneTouched),
+        machineMidtoneGamma: imageEngravingMode === "outline" ? null : machineMidtoneGamma,
+      }),
       // 过扫描、双向扫描、扫描偏移与机器加速度（随请求发 fill_options 扫描子集）
       scan: String(scanSignature || ""),
       ...effectiveWorkArea,
@@ -368,9 +568,14 @@ export function workbenchInputSignature({
   return JSON.stringify(base);
 }
 
-function imageExtrasSignature(imageMode, extras = {}) {
+function imageExtrasSignature(imageMode, extras = {}, { midtoneTouched = false, machineMidtoneGamma = null } = {}) {
   const fields = imageModeFields(imageMode);
   const text = (value) => String(value ?? "").trim();
+  const midtone = resolveImageMidtone({
+    midtoneGamma: extras.midtoneGamma,
+    midtoneTouched: Boolean(midtoneTouched || extras.midtoneTouched),
+    machineMidtoneGamma,
+  });
   return [
     extras.negative ? "neg" : "",
     extras.passThrough ? "pass" : "",
@@ -378,8 +583,8 @@ function imageExtrasSignature(imageMode, extras = {}) {
     extras.passThrough ? "" : `x${intervalScaleValue(extras.intervalScale)}`,
     fields.halftone ? `${text(extras.halftoneCellMm)}@${text(extras.halftoneAngleDeg)}` : "",
     fields.grayscale ? text(extras.grayMinPowerPercent) : "",
-    // 中间调为 1 时不写入，旧签名不变
-    ...(midtoneGammaValue(extras.midtoneGamma) !== 1 ? [`g${midtoneGammaValue(extras.midtoneGamma)}`] : []),
+    // r111：没动过滑块且无机器实测值时签名片段为空，旧签名保持不变；有机器值或动过滑块（含拖回 1）随之变化
+    ...(midtone.signatureToken ? [midtone.signatureToken] : []),
   ].join("|");
 }
 

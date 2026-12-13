@@ -330,6 +330,7 @@ export function DrawPage({
     recFeedMpm,
     recPasses,
     hasRec,
+    recParamSource,
     layerRecs,
     bumpRecRefresh,
     applyHydratedMaterialForm,
@@ -348,6 +349,7 @@ export function DrawPage({
     clearRecommendationLayer,
     layersActive: layersPanelOpen || hasAssignedLayers,
     engraveLayerStyle,
+    connectionStatus,
   });
 
   const {
@@ -1977,6 +1979,7 @@ export function DrawPage({
           recPowerPct={recPowerPct}
           recFeedMpm={recFeedMpm}
           recPasses={recPasses}
+          recParamSource={recParamSource}
           customParams={customParams}
           setCustomParams={setCustomParams}
           customPower={customPower}

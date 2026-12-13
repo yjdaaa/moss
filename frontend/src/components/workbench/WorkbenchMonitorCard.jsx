@@ -13,6 +13,8 @@ import {
   formatControllerOverrideText,
   isControllerOverrideModified,
   parseControllerOverride,
+  workflowMidtoneNote,
+  workflowParamSourceInfo,
   workbenchPreviewWarnings,
   workbenchSendWarnings,
   workbenchStatusLabel,
@@ -198,6 +200,9 @@ export function WorkbenchMonitorCard({
 }) {
   const previewWarnings = workbenchPreviewWarnings(currentWorkflow);
   const sendWarnings = workbenchSendWarnings(sendProgress, currentWorkflow);
+  const paramSourceBadge = workflowParamSourceInfo(currentWorkflow);
+  const midtoneSourceNote = workflowMidtoneNote(currentWorkflow);
+  const actualParamsLine = actualParamsText(currentWorkflow, { includeSource: !paramSourceBadge });
   const showStreamingProgress = Boolean(
     (sendProgress && sendProgress.total > 0)
     || ["running", "sending", "preparing", "awaiting_completion", "completed", "cancelled", "failed"].includes(overlayStatus),
@@ -331,8 +336,29 @@ export function WorkbenchMonitorCard({
               左侧内容或参数已改动，当前预览仍是上一轮旧刀路；请先点「重新生成轨迹」后再走边框或开刻。
             </div>
           )}
-          {actualParamsText(currentWorkflow) && (
-            <div className="wb-meta-note" id="wb-actual-params">加工参数：{actualParamsText(currentWorkflow)}</div>
+          {actualParamsLine && (
+            <div className="wb-meta-note wb-actual-params-row" id="wb-actual-params">
+              <span>加工参数：{actualParamsLine}</span>
+              {paramSourceBadge ? (
+                <span
+                  id="wb-actual-params-source"
+                  className={`ob-pill wb-param-source-pill ${paramSourceBadge.kind === "machine" ? "ob-pill--ok" : "ob-pill--off"}`}
+                  title={paramSourceBadge.machineName ? `来源机器：${paramSourceBadge.machineName}` : undefined}
+                >
+                  {paramSourceBadge.label}
+                </span>
+              ) : null}
+              {midtoneSourceNote ? (
+                <span
+                  id="wb-actual-midtone-source"
+                  className={`ob-pill wb-param-source-pill ${
+                    currentWorkflow?.artifacts?.midtone_gamma_source === "machine" ? "ob-pill--ok" : "ob-pill--info"
+                  }`}
+                >
+                  {midtoneSourceNote}
+                </span>
+              ) : null}
+            </div>
           )}
           {dimensions?.originNote && (
             <div className="wb-origin-note" id="wb-origin-note">{dimensions.originNote}</div>

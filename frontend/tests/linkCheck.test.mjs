@@ -93,6 +93,28 @@ test("机器体检（r109）：取机器名优先名册 display_name、无则回
     laser_class: "co2",
   });
 
+  const registryWithMaterials = {
+    machines: [
+      {
+        id: "m-4",
+        display_name: "Studio-Lab",
+        laser_class: "diode_high",
+        materials: {
+          "椴木|3|raster": { laser_max_power: 480, feed_rate: 2100, passes: 1, source: "test_card", updated_at: 100 },
+        },
+        addresses: [{ target: "10.0.0.20:23", kind: "network", last_seen_at: 400 }],
+      },
+    ],
+  };
+  assert.deepEqual(findRegisteredMachine(registryWithMaterials, "10.0.0.20:23"), {
+    id: "m-4",
+    display_name: "Studio-Lab",
+    laser_class: "diode_high",
+    materials: {
+      "椴木|3|raster": { laser_max_power: 480, feed_rate: 2100, passes: 1, source: "test_card", updated_at: 100 },
+    },
+  });
+
   // 本地时间格式化：用本地构造器确保任意时区稳定断言
   const ts = (month, day, hour, minute) => Math.floor(new Date(2026, month - 1, day, hour, minute, 0).getTime() / 1000);
   assert.equal(formatLinkHistoryTime(ts(3, 5, 9, 4)), "3/5 09:04");

@@ -8,11 +8,13 @@ import {
 } from "../../api/client.js";
 import { isRemoteMode, readAuthToken } from "../../authSession.js";
 import { showAlert } from "../../appDialog.js";
+import { backendTargetMatchesLocal, connectionTargetKey } from "../../deviceConnection.js";
 import { effectiveTextStyle } from "../../engraveRoute.js";
 import { fillResultNote } from "../../fillOptions.js";
+import { findRegisteredMachine, linkCheckTarget } from "../../linkCheck.js";
 import { pickThicknessForMaterial, subscribeMaterialsUpdated } from "../../materialSelectState.js";
 import { extractWorkflowInfo } from "../../state/statusNormalize.js";
-import { materialRecommendationModes } from "../../workbenchParams.js";
+import { buildMaterialRecommendationQuery } from "../../workbenchParams.js";
 
 export function countNonEmptyLines(text) {
   if (!text) return 0;
@@ -61,6 +63,8 @@ export function useWorkbenchAssets({
   imageEngravingMode,
   networkHost,
   setNetworkHost,
+  connectionForm = null,
+  connectionStatus = null,
   externalMcpStatus,
   applyRecommendationLayer,
   clearRecommendationLayer,
@@ -75,8 +79,28 @@ export function useWorkbenchAssets({
   const [recommendedFeedRate, setRecommendedFeedRate] = useState(1800);
   const [recommendedPasses, setRecommendedPasses] = useState(1);
   const [hasRecommendation, setHasRecommendation] = useState(true);
+  const [paramSource, setParamSource] = useState(null);
+  const [recommendedMidtoneGamma, setRecommendedMidtoneGamma] = useState(null);
+  const [machinesStatus, setMachinesStatus] = useState(null);
   const [recRefreshTick, setRecRefreshTick] = useState(0);
   const [mcpStatus, setMcpStatus] = useState(null);
+
+  const currentTarget = connectionForm ? linkCheckTarget(connectionForm) : "";
+  const currentTargetKey = connectionForm ? connectionTargetKey(connectionForm) : "";
+  const isCurrentTargetConnected = Boolean(
+    connectionStatus?.connected
+    && Boolean(currentTarget)
+    && (
+      !connectionStatus.targetKey
+      || (Boolean(currentTargetKey) && backendTargetMatchesLocal(connectionStatus.targetKey, currentTargetKey))
+    ),
+  );
+  const registeredMachine = isCurrentTargetConnected
+    ? findRegisteredMachine(machinesStatus, currentTarget)
+    : null;
+  const connectedMachine = registeredMachine && currentTarget
+    ? { ...registeredMachine, target: currentTarget }
+    : null;
 
   const selectedMaterialRef = useRef(selectedMaterial);
   const selectedThicknessRef = useRef(selectedThickness);
@@ -231,26 +255,38 @@ export function useWorkbenchAssets({
   }, []);
 
   useEffect(() => {
+    if (!isCurrentTargetConnected || !currentTarget) return undefined;
+    let alive = true;
+    getJson("/api/machines", { timeoutMs: DEFAULT_READ_TIMEOUT_MS })
+      .then((res) => {
+        if (alive && res.ok && res.data?.success) {
+          setMachinesStatus(res.data.result);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, [isCurrentTargetConnected, currentTarget, recRefreshTick]);
+
+  useEffect(() => {
     let cancelled = false;
     const controller = typeof AbortController !== "undefined" ? new AbortController() : null;
     async function syncMaterialRecommendation() {
       if (!selectedMaterial || !selectedThickness) {
         setHasRecommendation(false);
+        setParamSource(null);
+        setRecommendedMidtoneGamma(null);
         return;
       }
-      const recMode = materialRecommendationModes({
+      const query = buildMaterialRecommendationQuery({
+        material: selectedMaterial,
+        thickness: selectedThickness,
         activeTool,
         textStyle: textStyleEffective,
         imageEngravingMode,
+        target: currentTarget,
       });
-      const query = new URLSearchParams({
-        material: selectedMaterial,
-        thickness_mm: String(selectedThickness),
-        laser_mode: recMode.laserMode,
-      });
-      if (recMode.engravingMode) {
-        query.set("engraving_mode", recMode.engravingMode);
-      }
       const res = await getJson(`/api/ui/material-recommendation?${query.toString()}`, {
         signal: controller?.signal,
         timeoutMs: DEFAULT_READ_TIMEOUT_MS,
@@ -261,10 +297,17 @@ export function useWorkbenchAssets({
         if (rec.laser_max_power != null) setPowerPercent(Math.round(rec.laser_max_power / 10));
         if (rec.feed_rate != null) setRecommendedFeedRate(Math.round(rec.feed_rate));
         setRecommendedPasses(Math.max(1, Math.round(rec.passes || 1)));
+        setParamSource(rec.param_source && typeof rec.param_source === "object" ? rec.param_source : null);
+        const gamma = Number(rec.midtone_gamma);
+        setRecommendedMidtoneGamma(
+          rec.midtone_gamma != null && Number.isFinite(gamma) && gamma >= 0.4 && gamma <= 2.5 ? gamma : null,
+        );
         setHasRecommendation(true);
         applyRecommendationLayer(rec);
       } else {
         setHasRecommendation(false);
+        setParamSource(null);
+        setRecommendedMidtoneGamma(null);
         clearRecommendationLayer();
       }
     }
@@ -279,6 +322,9 @@ export function useWorkbenchAssets({
     activeTool,
     textStyleEffective,
     imageEngravingMode,
+    currentTarget,
+    connectionStatus?.connected,
+    connectionStatus?.targetKey,
     recRefreshTick,
     applyRecommendationLayer,
     clearRecommendationLayer,
@@ -393,6 +439,9 @@ export function useWorkbenchAssets({
     recommendedFeedRate,
     recommendedPasses,
     hasRecommendation,
+    paramSource,
+    recommendedMidtoneGamma,
+    connectedMachine,
     bumpRecRefresh: () => setRecRefreshTick((n) => n + 1),
     loadMaterials,
     mcpStatus,

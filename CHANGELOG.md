@@ -4,6 +4,13 @@
 
 ## [Unreleased]
 
+### 材料实验室与工作台显示“这台机器实测 / 通用推荐”，手动改参数时明确选改哪一份（2026-12-13）
+
+- **现象**：后端已按机器取参数，但界面上看不出当前用的是这台机器实测值还是通用推荐，手动修改也只能改通用库。
+- **根因与修复**：材料实验室连着已登记机器时逐行显示“当前生效 + 来源”与通用推荐，可清除实测值；手动保存与选格存推荐前弹窗选存到这台机器 / 通用推荐（选格可两边都存，测试卡默认这台机器）；工作台、画板推荐参数与预览参数旁标来源；图片中间调未动过时按这台机器实测值显示且不提交，动过（含拖回 1）就显式提交（融合技术书 r111）。
+- **验证**：新增 `machineMaterials.test.mjs` 与工作台中间调提交 / 签名等单测；浏览器截图确认材料实验室两份参数、来源标签与清除按钮；`node scripts/verify.mjs --finish` 全部通过（683 项前端单测、24 项浏览器测试、前端构建与本机快更）。实现由 agy（Gemini 4 Neon XHigh）完成、Claude 审查。未实机验证。
+- **关联**：`frontend/src/{machineMaterials,workbenchParams,linkCheck}.js`、`frontend/src/components/{MaterialModal.jsx,material-lab/{LabParamsPanel,MaterialSaveTargetModal}.jsx,workbench/*,draw/*}`、`frontend/src/pages/{MaterialLabPage,HomePage,DrawPage}.jsx`、`docs/developer/frontend-behavior.md`。
+
 ### 每台机器一张材料参数表：生成刀路按本次手填、这台机器实测、通用材料库的顺序取值并标明来源（2026-12-13）
 
 - **现象**：材料参数只有一份全局材料库，同一种材料在不同雕刻机上需要的功率、速度不同，但无法按机器分别保存，生成刀路时也看不出参数从哪来。

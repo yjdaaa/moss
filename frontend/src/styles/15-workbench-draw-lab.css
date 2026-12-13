@@ -175,10 +175,32 @@ button.conn-pill:hover {
 .fill-options-summary { font-weight: 400; font-size: 11px; opacity: 0.8; min-width: 0; overflow-wrap: anywhere; }
 #wb-image-advanced > .wb-params-grid,
 .wb-recent-body { margin-top: 8px; }
-/* 图片高级设置 · 中间调滑块（r107）：占满一行，数值跟在标题后 */
-#wb-image-advanced .wb-params-grid > label.wb-image-midtone { grid-column: 1 / -1; }
+/* 图片高级设置 · 中间调滑块（r107 / r111）：占满一行，数值跟在标题后，支持一键恢复机器实测值 */
+#wb-image-advanced .wb-params-grid > .wb-image-midtone {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+}
+.wb-image-midtone-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+.wb-image-midtone-head > label {
+  font-size: 11.5px;
+  color: var(--ob-ink-2);
+}
 .wb-image-midtone em { font-style: normal; font-family: var(--ob-mono); color: var(--ob-ink); margin-left: 6px; }
 .wb-image-midtone input[type="range"] { width: 100%; accent-color: var(--ob-accent); }
+.wb-midtone-reset-btn.wb-midtone-reset-btn {
+  padding: 2px 8px;
+  font-size: 11px;
+  line-height: 1.4;
+}
 .fill-options-body { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin-top: 8px; }
 .fill-options-body label { display: flex; flex-direction: column; gap: 4px; font-size: 11px; color: var(--ob-ink-2); min-width: 0; }
 .fill-options-body label.checkbox-row { flex-direction: row; align-items: center; gap: 6px; grid-column: 1 / -1; }
@@ -1671,4 +1693,112 @@ button.conn-pill:hover {
   color: #fecaca;
   background: rgba(224, 49, 49, 0.18);
   border-color: rgba(248, 113, 113, 0.5);
+}
+
+/* r111：每台机器材料实测表（材料实验室两份展示、弹窗保存位置选择、工作台与监视舱来源胶囊） */
+.lab-dual-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+.lab-dual-notice {
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--ob-ink-2);
+  padding: 6px 10px;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid var(--ob-line);
+}
+.lab-dual-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.lab-dual-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 10px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.025);
+  border: 1px solid var(--ob-line);
+}
+.lab-dual-row.is-machine {
+  border-color: rgba(52, 211, 153, 0.32);
+  background: rgba(16, 185, 129, 0.06);
+}
+.lab-dual-row-main {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+  flex: 1 1 200px;
+}
+.lab-dual-row-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.lab-dual-mode-name {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ob-ink);
+}
+.lab-dual-source-pill,
+.wb-param-source-pill {
+  font-size: 11px;
+  padding: 1px 7px;
+  line-height: 1.45;
+}
+.lab-dual-effective {
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--ob-ink);
+  overflow-wrap: anywhere;
+}
+.lab-dual-fallback,
+.lab-dual-hint {
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--ob-ink-3, #94a3b8);
+  overflow-wrap: anywhere;
+}
+.lab-dual-clear-btn.lab-dual-clear-btn {
+  padding: 4px 9px;
+  font-size: 11.5px;
+  white-space: nowrap;
+  flex: none;
+}
+.mat-save-target {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.mat-save-target-legend {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ob-ink-2);
+  padding: 0;
+  margin-bottom: 4px;
+}
+.mat-save-target-backdrop {
+  z-index: 112;
+}
+.mat-save-target-dialog {
+  max-width: 460px;
+}
+.wb-params-rec-row,
+.wb-actual-params-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
 }

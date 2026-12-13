@@ -12,6 +12,7 @@ import {
   normalizeDrawImageStrategy,
 } from "../../drawConnection.js";
 import { materialLayerHint } from "../../fillOptions.js";
+import { formatParamSourceLabel } from "../../machineMaterials.js";
 import { CUSTOM_OPTION_LABEL, CUSTOM_OPTION_VALUE, findMaterialOption } from "../../materialSelectState.js";
 import { IMAGE_PRESET_HINTS, detectImagePreset } from "../../qualityPresets.js";
 import {
@@ -64,6 +65,7 @@ export function DrawMaterialCard({
   recPowerPct,
   recFeedMpm,
   recPasses,
+  recParamSource = null,
   customParams,
   setCustomParams,
   customPower,
@@ -552,8 +554,17 @@ export function DrawMaterialCard({
             <div className="wb-params-hint">只影响这一次生成，不写回材料库；重新生成预览后生效。</div>
           </>
         ) : hasRec ? (
-          <div className="wb-params-hint" id="draw-params-recommended">
-            材料库推荐：功率 {recPowerPct}% · 速度 {recFeedMpm} mm/min · {recPasses} 遍
+          <div className="wb-params-hint wb-params-rec-row" id="draw-params-recommended">
+            <span>
+              推荐参数：功率 {recPowerPct}% · 速度 {recFeedMpm} mm/min · {recPasses} 遍
+            </span>
+            <span
+              id="draw-params-source"
+              className={`ob-pill wb-param-source-pill ${recParamSource?.kind === "machine" ? "ob-pill--ok" : "ob-pill--off"}`}
+              title={recParamSource?.machine_name ? `来源机器：${recParamSource.machine_name}` : undefined}
+            >
+              {formatParamSourceLabel(recParamSource)}
+            </span>
           </div>
         ) : (
           <div className="wb-params-hint" id="draw-params-recommended">

@@ -1,5 +1,6 @@
 import React from "react";
 import { RotateCcw, Save, Settings2, Trash2 } from "lucide-react";
+import { buildMaterialDualRows } from "../../machineMaterials.js";
 import { formatPowerScaleHint, isSurfaceKey, modeOptionsForThickness, thicknessChipLabel } from "../../materialLabState.js";
 import { DraftNumberInput } from "../DraftNumberInput.jsx";
 import { FoldHeader } from "../FoldHeader.jsx";
@@ -36,8 +37,17 @@ export function LabParamsPanel({
   setEntryTitle,
   notes,
   setNotes,
+  registeredMachine = null,
+  clearingMode = "",
+  onClearMachineParam = null,
 }) {
   const modeOptions = modeOptionsForThickness(selectedThickness);
+  const dualView = buildMaterialDualRows({
+    materialsMap: materials,
+    materialName: selectedMaterial,
+    thicknessKey: selectedThickness,
+    registeredMachine,
+  });
   return (
     <div className="hud-card ob-card lab-row-4">
       <FoldHeader id="lab-params" title="材料参数" />
@@ -86,6 +96,7 @@ export function LabParamsPanel({
                   engraving_mode: activeMode === "cut" ? "cut" : activeMode,
                   existing_thicknesses: curMat?.thicknesses,
                   target_thickness: selectedThickness,
+                  aliases: curMat?.aliases,
                 });
                 setShowMaterialModal(true);
               }}
@@ -97,6 +108,65 @@ export function LabParamsPanel({
           )}
         </div>
       </div>
+
+      {/* 当前材料各用途两份参数总览（r111：连着已登记机器时显示当前生效与通用推荐，未连只显示通用推荐） */}
+      {selectedMaterial ? (
+        <div className="lab-dual-section" id="lab-dual-params-list" aria-label="当前材料参数对比">
+          {dualView.headerNotice ? (
+            <div className="lab-dual-notice" id="lab-dual-params-notice" role="note">
+              {dualView.headerNotice}
+            </div>
+          ) : null}
+          <div className="lab-dual-rows">
+            {dualView.rows.map((row) => (
+              <div
+                key={row.mode}
+                className={`lab-dual-row${row.hasMachineValue ? " is-machine" : ""}`}
+                data-dual-mode={row.mode}
+              >
+                <div className="lab-dual-row-main">
+                  <div className="lab-dual-row-head">
+                    <span className="lab-dual-mode-name">{row.label}</span>
+                    <span
+                      className={`ob-pill lab-dual-source-pill ${
+                        row.sourceKind === "machine"
+                          ? "ob-pill--ok"
+                          : row.sourceKind === "machine_fallback"
+                            ? "ob-pill--info"
+                            : "ob-pill--off"
+                      }`}
+                    >
+                      {row.sourceLabel}
+                    </span>
+                  </div>
+                  <div className="lab-dual-effective">
+                    {dualView.connectedRegistered ? "当前生效：" : "通用推荐："}
+                    <span className="mono">{row.effectiveText}</span>
+                  </div>
+                  {row.libraryFallbackText ? (
+                    <div className="lab-dual-fallback">{row.libraryFallbackText}</div>
+                  ) : null}
+                  {row.uncalibratedHint ? (
+                    <div className="lab-dual-hint">{row.uncalibratedHint}</div>
+                  ) : null}
+                </div>
+                {!readOnly && row.canClear && onClearMachineParam ? (
+                  <button
+                    type="button"
+                    id={`lab-clear-machine-${row.mode}`}
+                    className="btn btn-ghost lab-dual-clear-btn"
+                    disabled={clearingMode === row.mode}
+                    onClick={() => onClearMachineParam(row.mode)}
+                    title="清除这台机器的实测值，回到通用推荐"
+                  >
+                    {clearingMode === row.mode ? "清除中…" : "清除实测值"}
+                  </button>
+                ) : null}
+              </div>
+            ))}
+          </div>
+        </div>
+      ) : null}
 
       {/* Mode Tabs */}
       <div className="lab-row-7" role="tablist" aria-label="加工模式">
@@ -223,12 +293,13 @@ export function LabParamsPanel({
         <div className="lab-row-8">
           <button
             type="button"
+            id="lab-save-params"
             className="btn btn-primary lab-btn-3"
-            onClick={handleSaveParams}
+            onClick={() => handleSaveParams(false)}
             disabled={!selectedMaterial}
           >
             <Save size={14} className="lab-icon" />
-            保存到材料库
+            {dualView.connectedRegistered ? "保存参数" : "保存到材料库"}
           </button>
           {activeMode !== "cut" && !isSurfaceKey(selectedThickness) && (
             <button

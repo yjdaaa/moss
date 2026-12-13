@@ -3,6 +3,12 @@ import { createPortal } from "react-dom";
 import { Layers, Trash2, X } from "lucide-react";
 import { getJson, postJson } from "../api/client.js";
 import { showConfirm } from "../appDialog.js";
+import {
+  buildMachineMaterialSetPayload,
+  canSubmitMaterialModalSave,
+  findMachineMaterialEntry,
+  resolveMachineTargetMode,
+} from "../machineMaterials.js";
 import { notifyMaterialsUpdated, thicknessesEqual } from "../materialSelectState.js";
 import { isTopmostModalBackdrop } from "./AppDialog.jsx";
 import { useModalFocusTrap } from "./useModalFocusTrap.js";
@@ -180,15 +186,21 @@ function resolveInitialModalForm(initialData) {
   };
 }
 
-function MaterialModalDialog({ initialData, onClose, onSaved, onDeleted }) {
+function MaterialModalDialog({ initialData, connectedMachine = null, onClose, onSaved, onDeleted }) {
   const isEditing = Boolean(initialData && initialData.name);
+  const hasConnectedMachine = Boolean(connectedMachine && connectedMachine.target);
+  const needsSaveTargetChoice = isEditing && hasConnectedMachine;
+  const machineDisplayName = String(connectedMachine?.display_name || connectedMachine?.target || "").trim();
   const initialForm = resolveInitialModalForm(initialData);
   const [name, setName] = useState(initialForm.name);
   const [thicknessStr, setThicknessStr] = useState(initialForm.thicknessStr);
   const [power, setPower] = useState(initialForm.power);
   const [feedRate, setFeedRate] = useState(initialForm.feedRate);
+  // r111：连着已登记机器编辑时必须明确选“只改这台机器”或“改通用推荐”，默认不预选，未选不能保存
+  const [saveTarget, setSaveTarget] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const canSave = canSubmitMaterialModalSave({ isEditing, hasConnectedMachine, saveTarget });
   const backdropRef = useRef(null);
   const dialogRef = useRef(null);
   const nameInputRef = useRef(null);
@@ -221,19 +233,19 @@ function MaterialModalDialog({ initialData, onClose, onSaved, onDeleted }) {
     setThicknessStr(next.thicknessStr);
     setPower(next.power);
     setFeedRate(next.feedRate);
+    setSaveTarget("");
     setError("");
     setBusy(false);
   }, [initialData]);
 
   const handleSave = async () => {
+    if (needsSaveTargetChoice && !canSave) {
+      setError("请先选择「只改这台机器」还是「改通用推荐」");
+      return;
+    }
     const trimmedName = name.trim();
     if (!trimmedName) {
       setError("材料名称不能为空");
-      return;
-    }
-    const thickList = parseThicknessList(thicknessStr);
-    if (thickList.length === 0) {
-      setError("请至少输入一个有效的厚度（大于0的数字）");
       return;
     }
 
@@ -248,12 +260,90 @@ function MaterialModalDialog({ initialData, onClose, onSaved, onDeleted }) {
       return;
     }
 
+    const roundedFeed = Math.round(feedNum);
+
+    // r111：选“只改这台机器”时写入机器名册（source: "manual"），保留既有线距 / 照片中间调，不动通用库
+    if (needsSaveTargetChoice && saveTarget === "machine") {
+      const parsedList = parseThicknessList(thicknessStr);
+      const rawTargetThick =
+        initialData?.target_thickness != null && String(initialData.target_thickness).trim() !== ""
+          ? String(initialData.target_thickness).trim()
+          : parsedList[0] != null
+            ? String(parsedList[0])
+            : "";
+      const targetMode = resolveMachineTargetMode({
+        machineMode: initialData?.machine_mode,
+        laserMode: initialData?.laser_mode,
+        engravingMode: initialData?.engraving_mode,
+      });
+      const existingMachineHit = findMachineMaterialEntry(
+        connectedMachine,
+        trimmedName,
+        initialData?.aliases,
+        rawTargetThick,
+        targetMode,
+      );
+      const safePasses =
+        Number.isInteger(Number(initialData?.passes)) && Number(initialData.passes) >= 1
+          ? Number(initialData.passes)
+          : existingMachineHit?.entry?.passes ?? 1;
+      const preservedInterval = existingMachineHit?.entry?.line_interval_mm ?? initialData?.line_interval_mm ?? null;
+      const preservedMidtone = targetMode === "photo"
+        ? (existingMachineHit?.entry?.midtone_gamma ?? initialData?.midtone_gamma ?? null)
+        : null;
+      const built = buildMachineMaterialSetPayload({
+        target: connectedMachine.target,
+        material: trimmedName,
+        thickness: rawTargetThick,
+        mode: targetMode,
+        powerPercent: powerNum,
+        feedRate: roundedFeed,
+        passes: safePasses,
+        lineIntervalMm: preservedInterval,
+        midtoneGamma: preservedMidtone,
+        source: "manual",
+      });
+      if (built.error) {
+        setError(built.error);
+        return;
+      }
+
+      setBusy(true);
+      setError("");
+      try {
+        const res = await postJson("/api/machines", built.payload);
+        setBusy(false);
+        if (res.ok && res.data?.success) {
+          notifyMaterialsUpdated();
+          if (onSaved) onSaved({ ...(res.data.result || {}), name: trimmedName });
+          onClose();
+        } else {
+          setError(
+            typeof res.data?.result === "string" && res.data.result
+              ? res.data.result
+              : typeof res.data?.detail === "string" && res.data.detail
+                ? res.data.detail
+                : "保存到这台机器失败",
+          );
+        }
+      } catch (e) {
+        setBusy(false);
+        setError(`保存异常: ${e.message}`);
+      }
+      return;
+    }
+
+    const thickList = parseThicknessList(thicknessStr);
+    if (thickList.length === 0) {
+      setError("请至少输入一个有效的厚度（大于0的数字）");
+      return;
+    }
+
     setBusy(true);
     setError("");
 
     const initialPower = Number(initialData?.power_percent || 50);
     const initialFeed = resolveInitialFeedRate(initialData);
-    const roundedFeed = Math.round(feedNum);
     const paramsChanged = !isEditing || powerNum !== initialPower || roundedFeed !== initialFeed;
 
     let resolvedExistingThicknesses = isEditing ? initialData?.existing_thicknesses : undefined;
@@ -404,6 +494,7 @@ function MaterialModalDialog({ initialData, onClose, onSaved, onDeleted }) {
               type="text"
               placeholder="例如：2, 3, 5"
               value={thicknessStr}
+              disabled={busy || (needsSaveTargetChoice && saveTarget === "machine")}
               onChange={(e) => setThicknessStr(e.target.value)}
               autoComplete="off"
             />
@@ -443,10 +534,64 @@ function MaterialModalDialog({ initialData, onClose, onSaved, onDeleted }) {
             </div>
           </div>
 
+          {needsSaveTargetChoice ? (
+            <fieldset className="mat-save-target" id="mat-save-target-group">
+              <legend className="mat-save-target-legend">保存位置（请先选择）</legend>
+              <div className="close-confirm-row" role="radiogroup" aria-label="选择保存位置">
+                <label className={`close-confirm-option${saveTarget === "machine" ? " is-active" : ""}`}>
+                  <input
+                    id="mat-modal-target-machine"
+                    type="radio"
+                    name="matModalSaveTarget"
+                    value="machine"
+                    checked={saveTarget === "machine"}
+                    onChange={() => {
+                      setSaveTarget("machine");
+                      setError("");
+                    }}
+                    className="close-confirm-field"
+                    disabled={busy}
+                  />
+                  <div>
+                    <div className="close-confirm-box-3">
+                      只改这台机器{machineDisplayName ? `（${machineDisplayName}）` : ""}
+                    </div>
+                    <div className="close-confirm-box-4">
+                      只改这台机器当前厚度和模式的功率与速度，不动通用推荐
+                    </div>
+                  </div>
+                </label>
+                <label className={`close-confirm-option${saveTarget === "library" ? " is-active" : ""}`}>
+                  <input
+                    id="mat-modal-target-library"
+                    type="radio"
+                    name="matModalSaveTarget"
+                    value="library"
+                    checked={saveTarget === "library"}
+                    onChange={() => {
+                      setSaveTarget("library");
+                      setError("");
+                    }}
+                    className="close-confirm-field"
+                    disabled={busy}
+                  />
+                  <div>
+                    <div className="close-confirm-box-3">改通用推荐</div>
+                    <div className="close-confirm-box-4">
+                      改通用材料库里的推荐值，其他机器没有实测值时也会用它
+                    </div>
+                  </div>
+                </label>
+              </div>
+            </fieldset>
+          ) : null}
+
           <p className="mat-modal-hint">
-            {isEditing
-              ? "修改推荐功率与速度仅更新当前选中厚度及本次新增厚度；从上方删掉某个厚度数字会同时移除该厚度的已存参数。"
-              : "可一次填入多个厚度（逗号分隔），各厚度将按上方推荐功率与速度初始化。"}
+            {needsSaveTargetChoice && saveTarget === "machine"
+              ? "只改这台机器仅更新当前厚度与模式的功率、速度；如需增删厚度规格请选择「改通用推荐」。"
+              : isEditing
+                ? "修改推荐功率与速度仅更新当前选中厚度及本次新增厚度；从上方删掉某个厚度数字会同时移除该厚度的已存参数。"
+                : "可一次填入多个厚度（逗号分隔），各厚度将按上方推荐功率与速度初始化。"}
           </p>
 
           {error && (
@@ -471,7 +616,7 @@ function MaterialModalDialog({ initialData, onClose, onSaved, onDeleted }) {
           <button type="button" className="btn btn-ghost" onClick={onClose} disabled={busy}>
             取消
           </button>
-          <button type="button" className="btn btn-primary" onClick={handleSave} disabled={busy}>
+          <button type="button" className="btn btn-primary" onClick={handleSave} disabled={busy || !canSave}>
             {busy ? "保存中..." : isEditing ? "保存修改" : "确认添加"}
           </button>
         </div>
