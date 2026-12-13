@@ -211,12 +211,19 @@
     - `morph(gray, MorphOp, radius_px)`：加粗 / 变细 / 补断线，半径 1～20 像素，欧氏距离（转角是圆的）。输入先按中灰分界当二值图读；`imageproc` 以白为前景，所以黑色加粗 = 白色 `erode`、变细 = `dilate`、补断线 = `open`。变细后整条消失的原有线条计入 `removed_island_count`，全部消失返回 `NothingLeft`。
     - `count_dropouts`：沿剪影切割时会掉出来的内部块数 = 不接触边缘的白色 4 连通块，与 `trace_binary` 的 `is_hole` 一一对应（单测交叉核对），但不受描摹 400 万像素上限约束（2048×2048 输出会超）。`clean` 的二值结果同时带上该数。
     - `cut_frame(gray, CutFrameOptions)`：内容（≤ 245 灰度）用 `resize_darkest` 保守缩到工作栅格（含余量长边 ≤ 1024），`euclidean_squared_distance_transform` 外扩 `offset_mm`，`trace_binary` 只取顶层外轮廓（内部镂空不切），超过 800 节点均匀抽稀；路径单位 mm、以元素左上角为原点，宽高分别换算，兼容非等比拉伸。内容离得比两倍外扩还远时分成多块，返回 `piece_count`。
-    - 挂孔：放在内容最高一行里离水平中心最近的像素正上方；孔边离内容 ≥ max(外扩, 1 mm)，挂耳圆壁厚 ≥ max(外扩, 1.5 mm)，且必与外扩区域相连，不会多出一块；挂孔圆作为最后一条闭合路径。
+    - 挂孔：放在内容最高一行里离水平中心最近的像素正上方（DA-04 起改为优先挂在面积最大的一块上，见 DA-04）；孔边离内容 ≥ max(外扩, 1 mm)，挂耳圆壁厚 ≥ max(外扩, 1.5 mm)，且必与外扩区域相连，不会多出一块；挂孔圆作为最后一条闭合路径。
   - 取舍：加粗时内容离边缘不足半径就四周等量补白边（`pad_px`），不截断；DA-04 返回新宽高，前端按新旧像素比例放大元素并保持中心不动。外框不用多边形偏置库，栅格误差约一个工作像素。
   - 检查：`craft_post` 单测共 30 个，新增 12 个（字母 O / 8 / C 掉块数与 `is_hole` 一致、加粗半径与补边、变细丢细线与全消失、补断线不变粗、参数与空白拦截、灰度输入二值化、圆环外框闭合包住全部内容且半径误差 < 0.3 mm、挂孔位置与壁厚、远近两块分块、非等比拉伸、大外扩工作栅格与节点预算）；clippy 零警告（含 Windows 目标），`type_boundary` 通过。
-- [ ] **DA-04 后端本地微调路由 `POST /api/draw/local-op`**
-  - 做：接通去杂点、加粗 / 变细、外扩切割框，返回处理后 PNG 或路径与孤岛提示；完成 §2.5 登记清单（分发、请求体上限、局域网放行、过程记录摘要、契约文档）。
-  - 检查：路由单测覆盖正常转换、超限输入拦截、非法动作返回 400、过程记录不含图片正文。
+- [x] **DA-04 后端本地微调路由 `POST /api/draw/local-op`**（2026-12-13 完成）
+  - 做：新增 `crates/laser-api/src/draw_ai.rs`（`handle_local_op` / `run_local_op`），六个动作全部接通：`denoise`（新增 `craft_post::denoise`，尺寸不变、不裁边）、`thicken` / `thin` / `close_gaps`、`add_cut_frame`、`reprocess`（重跑 `clean`）。图片只收 `data:image/...;base64,`，先按编码长度和解码字节挡 20 MiB，再走 `decode_limited`；结果编码成黑白 PNG 数据 URL。契约 `DrawLocalOpRequest` 加 `raster_px_per_mm?`（默认 10，供 `reprocess` 重采样）与 `validate()`。
+  - §2.5 登记清单：`routes/workflow.rs` 分发；`routes.rs` `pre_parsed_limit` 按 20 MiB 档；`access.rs` 不进写入名单（局域网与配对手机可调，单测覆盖）；`process_trace.rs` 加中文标签并进 `SUMMARY_ONLY_ROUTES`，请求与响应只记字节数、不另存图片；`api-contracts.md` 路由总表、请求体上限与 §3.2b 改为正式契约。
+  - 取舍：
+    - 失败沿用全站 `{success:false, result, detail:{error_code}}`，不另起 `{code, message}` 格式；状态码由 `DrawAiErrorCode::http_status` 决定。
+    - 输入不是纯黑白时（例如用户对写实图点了加粗），先按中灰分界转黑白并在 `warnings` 提示，不拒绝。
+    - 切割框动作的 `stats` 全为 0，分块数放 `warnings`，不为此扩契约字段。
+    - 挂孔改为优先挂在面积最大的一块上：写路由测试时发现，角落一个离主体较远的杂点会单独成块，而它恰好是全图最高点，孔就挂到了杂点上。若大块上方的孔位离别的内容太近，退回全图最高点（那里上方一定没有内容），孔边离内容的保证不变。
+    - 本动作在 HTTP 处理线程同步执行；2048 像素以内的形态学 / 距离变换是亚秒级，不占急停通道（`server.rs` 每个连接一个线程，回环连接另有预留名额，急停在自己的连接上处理）。
+  - 检查：路由单测 5 个（三种位图动作与统计、灰度输入提示与重调低分辨率提示、切割框闭合 mm 路径与局域网放行与分块提示、8 类非法输入的状态码与错误码、过程记录只有字节数不含图片正文）；`craft_post` 单测 32 个（新增去杂点、挂孔挂大块与被挡回退）；契约单测新增请求校验。
 - [ ] **DA-05a 撤销方案实测（小验证，先于浮条）**
   - 做：在 `DrawPage.jsx` 试 `updateScene` 带 `captureUpdate: CaptureUpdateAction.IMMEDIATELY`，确认 Cmd/Ctrl+Z 能找回元素；图层归属另存快照；按 §1.6 实现“之后又改了画布就作废”。原生撤销不可用时退回全量外部快照，并更新本文 §1.6。
   - 检查：浏览器测试覆盖“AI 改动 → 撤回 → 元素与图层逐项一致”“AI 改动 → 再画一笔 → 撤回按钮失效”。

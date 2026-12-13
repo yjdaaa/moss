@@ -411,6 +411,9 @@ impl ApiService {
                 ))
             }
             ("POST", "/api/draw/preview") => Some(self.handle_draw_preview(body, pre_parsed_body)),
+            ("POST", "/api/draw/local-op") => {
+                Some(crate::draw_ai::handle_local_op(body, pre_parsed_body))
+            }
             ("POST", "/api/upload") => Some(self.handle_upload(body, pre_parsed_body)),
             ("POST", "/api/upload/raw") => {
                 Some(self.handle_upload_raw(path, body, meta.raw_upload_headers))

@@ -309,6 +309,7 @@ impl ApiService {
         // 开启过程记录时对大 JSON 入口只解析一次，同时供 trace_api_begin 与业务处理器复用
         let pre_parsed_limit = match (method, route) {
             ("POST", "/api/draw/preview" | "/api/upload") => Some(20 * 1024 * 1024),
+            ("POST", "/api/draw/local-op") => Some(crate::draw_ai::LOCAL_OP_BODY_LIMIT),
             ("POST", "/api/workflow" | "/api/text-task/generate" | "/api/text-task/send") => {
                 Some(64 * 1024)
             }

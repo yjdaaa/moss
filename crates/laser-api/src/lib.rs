@@ -47,6 +47,7 @@ mod voice_authority;
 mod access;
 mod auth;
 mod connection;
+mod draw_ai;
 mod draw_state;
 mod engrave_route;
 mod events;

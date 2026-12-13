@@ -216,8 +216,8 @@ const READ_ONLY_ACTIONS: &[&str] = &[
     "status", "recent", "list", "get", "history", "query", "search", "detail", "poll",
 ];
 /// 画板编辑时高频自动同步的接口：每步只记一句摘要与字节数，不逐次另存整包画板
-/// （作品在生成预览时整份复制进记录）。
-const SUMMARY_ONLY_ROUTES: &[&str] = &["/api/draw/state", "/api/upload/raw"];
+/// （作品在生成预览时整份复制进记录）。画板本地微调（DA-04）同理：请求与响应都是整张图片，只记大小。
+const SUMMARY_ONLY_ROUTES: &[&str] = &["/api/draw/state", "/api/upload/raw", "/api/draw/local-op"];
 
 const HIDDEN: &str = "[已隐藏]";
 
@@ -734,6 +734,7 @@ pub(crate) fn api_step_label(method: &str, route: &str, body: &serde_json::Value
         "/api/device/framing" => "走边框".into(),
         "/api/registration/preview" => "两点对位：按读到的两点生成对位预览".into(),
         "/api/draw/state" => "画板自动同步编辑内容".into(),
+        "/api/draw/local-op" => "画板本地微调图片（去杂点 / 加粗变细 / 切割外框）".into(),
         "/api/device/pointer-fire" => "低功率点射".into(),
         "/api/device/link-check" => "测通信速度（不运动、不出光）".into(),
         "/api/machines" => match (method, action) {
@@ -1091,6 +1092,8 @@ impl ApiService {
                 .unwrap_or_default();
             let summary_note = if route == "/api/upload/raw" {
                 "原始二进制上传：只记字节数，不落盘日志体"
+            } else if route == "/api/draw/local-op" {
+                "画板本地微调：请求与结果都是图片，只记大小，不另存图片"
             } else {
                 "画板自动同步：只记大小，作品在生成预览时整份另存"
             };

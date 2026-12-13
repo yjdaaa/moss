@@ -1,6 +1,7 @@
 use super::*;
 
 mod calibration_wizard;
+mod draw_ai;
 mod engrave_route;
 mod golden;
 mod material_routes;

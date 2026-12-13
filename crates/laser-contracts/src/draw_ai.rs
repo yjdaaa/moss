@@ -25,6 +25,8 @@ pub const DRAW_AI_MAX_IMAGE_BYTES: usize = 20 * 1024 * 1024;
 pub const DRAW_AI_MAX_INPUT_LONG_SIDE_PX: u32 = 4096;
 /// 后处理重采样后的最大长边像素（设计文档 §2.6，控制画板本机保存体积）。
 pub const DRAW_AI_MAX_OUTPUT_LONG_SIDE_PX: u32 = 2048;
+/// `image` 层每毫米像素数的默认值（请求不传时用于重采样与去杂点面积换算）。
+pub const DRAW_AI_DEFAULT_RASTER_PX_PER_MM: f64 = 10.0;
 /// 落画布默认长边（mm，§2.7 ③ 用户确认）。
 pub const DRAW_AI_DEFAULT_LONG_SIDE_MM: f64 = 50.0;
 /// 落画布长边不超过幅面的比例（§2.7 ③）。
@@ -367,8 +369,26 @@ pub struct DrawLocalOpRequest {
     pub image_data_url: String,
     /// 元素当前在画布上的尺寸，用于毫米与像素换算（外框外扩、挂孔）。
     pub size: DrawAiSizeMm,
+    /// `reprocess` 重采样用的每毫米像素数（由当前行距换算）；不传按 10 px/mm。
+    #[serde(default)]
+    pub raster_px_per_mm: Option<f64>,
     #[serde(flatten)]
     pub action: LocalEditAction,
+}
+
+impl DrawLocalOpRequest {
+    /// 校验尺寸、动作参数与每毫米像素数；图片本身在解码时按体积与像素上限检查。
+    pub fn validate(&self) -> Result<(), DrawAiError> {
+        if self.image_data_url.is_empty() {
+            return Err(DrawAiError::new(
+                DrawAiErrorCode::InvalidRequest,
+                "缺少 image_data_url",
+            ));
+        }
+        self.size.validate()?;
+        self.action.validate()?;
+        validate_px_per_mm(self.raster_px_per_mm)
+    }
 }
 
 /// 后处理统计，前端据此给出提示（§2.2）。
@@ -452,15 +472,17 @@ impl DrawAiGenerateRequest {
         if let Some(area) = self.work_area {
             area.validate()?;
         }
-        if let Some(v) = self.raster_px_per_mm
-            && (!v.is_finite() || !(1.0..=50.0).contains(&v))
-        {
-            return Err(DrawAiError::new(
-                DrawAiErrorCode::InvalidRequest,
-                "raster_px_per_mm 应在 1～50",
-            ));
-        }
-        Ok(())
+        validate_px_per_mm(self.raster_px_per_mm)
+    }
+}
+
+fn validate_px_per_mm(value: Option<f64>) -> Result<(), DrawAiError> {
+    match value {
+        Some(v) if !v.is_finite() || !(1.0..=50.0).contains(&v) => Err(DrawAiError::new(
+            DrawAiErrorCode::InvalidRequest,
+            "raster_px_per_mm 应在 1～50",
+        )),
+        _ => Ok(()),
     }
 }
 
@@ -754,6 +776,28 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn local_op_request_validate_covers_size_action_and_resolution() {
+        let parse = |json: &str| serde_json::from_str::<DrawLocalOpRequest>(json).unwrap();
+        let ok = parse(
+            r#"{"image_data_url":"x","size":{"width_mm":40,"height_mm":30},"raster_px_per_mm":12.5,"action":"reprocess","threshold":140}"#,
+        );
+        assert_eq!(ok.raster_px_per_mm, Some(12.5));
+        assert!(ok.validate().is_ok());
+        for bad in [
+            r#"{"image_data_url":"","size":{"width_mm":40,"height_mm":30},"action":"denoise"}"#,
+            r#"{"image_data_url":"x","size":{"width_mm":0,"height_mm":30},"action":"denoise"}"#,
+            r#"{"image_data_url":"x","size":{"width_mm":40,"height_mm":30},"action":"thicken","radius_px":0}"#,
+            r#"{"image_data_url":"x","size":{"width_mm":40,"height_mm":30},"raster_px_per_mm":60,"action":"denoise"}"#,
+        ] {
+            assert_eq!(
+                parse(bad).validate().unwrap_err().code,
+                DrawAiErrorCode::InvalidRequest,
+                "{bad}"
+            );
+        }
     }
 
     #[test]
