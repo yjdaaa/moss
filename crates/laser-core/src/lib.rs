@@ -1,4 +1,5 @@
 pub mod card_reader;
+pub mod craft_post;
 pub mod cut;
 pub mod engine;
 pub mod fill;

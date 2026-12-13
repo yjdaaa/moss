@@ -196,9 +196,16 @@
   - 检查：`node scripts/check-repo-hygiene.mjs` 通过（原型里不含真实地址、密钥或本机路径）。
 
 ### 阶段 1：画板底部选中浮条 + 本地确定性微调（零外部模型依赖）
-- [ ] **DA-03a `craft_post.rs` 基础清理**
-  - 做：白边自动裁切、Otsu 二值化（`laser_core::image::otsu_threshold`）、连通域小孤岛剔除（`imageproc::region_labelling`）、孤岛数量统计、按目标尺寸重采样（§2.6）；生图与「去杂点」都用这一组。
-  - 检查：`cargo test -p laser-core` 用合成二值 / 灰度图覆盖空图、全黑、单像素孤岛、贴边主体等边界；不引入网络与 `Value`。
+- [x] **DA-03a `craft_post.rs` 基础清理**（2026-12-13）
+  - 做：新增 `crates/laser-core/src/craft_post.rs`：
+    - `decode_limited`：只认 PNG / JPEG / WebP，先读头部、长边超 4096 直接拒绝，透明处按白色合成（复用 `image_job::flatten_on_white`）。
+    - `clean(gray, CleanOptions)`：裁白边 → 重采样 → （二值预设）二值化 → 去黑色小孤岛并填白色小针孔，返回处理后图、实际阈值与去杂点面积、是否裁边、分辨率是否不够、`CraftPostStats`。非二值预设（木刻、写实）只裁边和重采样，保留灰阶。
+    - 复用 `image::{otsu_threshold, threshold, resize_area, crop}` 与 `imageproc::region_labelling::connected_components`；黑色按 8 连通、白色按 4 连通，接触图片边缘的白色是背景，不当针孔填。
+  - 取舍：
+    - 裁白边只忽略不超过 4 像素的孤立小点，防止单个噪点撑大边界，又不会把“字母 i 的点”这类真实小细节裁掉；大图先缩到 1024 再找边界，四周留长边 2%（至少 2 像素）白边。
+    - 重采样只缩不放：长边取“落画布长边 × 每毫米像素数 × 2”，封顶 2048；原图不够时标 `low_resolution`，由界面提示。
+    - 默认去杂点面积按 0.2 mm² 换算成像素（至少 2 像素）；`reprocess` 可传入阈值与面积覆盖默认值。
+  - 检查：`craft_post` 单测 18 个（空白 / 米白底 / 全黑 / 角落噪点 / 远处小细节 / 针孔 / 环内大白洞 / 手动阈值 / 缩放与封顶 / 分辨率不足 / 灰阶保留 / 大图缩小检测 / 斜角连通 / 确定性 / 解码格式与超限）；clippy 零警告（含 Windows 目标），`type_boundary` 通过。
 - [ ] **DA-03b `craft_post.rs` 形态学与切割框**
   - 做：`imageproc::morphology` 膨胀 / 腐蚀 / 闭运算（位图加粗 / 变细 / 补断线，带像素上限）；切割框 = 前景膨胀 + `trace_binary` 最外层轮廓 + `simplify_closed`（可选顶部挂孔）；用 `trace_binary` 的 `is_hole` 统计镂空掉块。
   - 检查：单测验证切割框闭合、包住原图、节点数在预算内；“字母 O”合成图报告 1 个会掉的内部块。
